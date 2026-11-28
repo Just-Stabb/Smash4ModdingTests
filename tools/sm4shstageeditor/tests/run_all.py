@@ -1,0 +1,691 @@
+#!/usr/bin/env python3
+"""Sm4shStageEditor's tests (repository only), on the game's own stage folders.
+
+  python3 tools/sm4shstageeditor/tests/run_all.py WORK VSTAGES VPARAM VUI [VANILLA.rpx] [SM4SHCOMMAND_RUN]
+      [--shots DIR]
+
+VSTAGES: a folder with the game's stage folders (VSTAGES/melee/<Name>/: Battlefield (BattleField_f) is needed; Kongo
+Jungle 64 (64Jungle: moving platforms rigged to animated parts) and Yoshi's Island Melee (DxYorster) are used when
+there). VPARAM / VUI: the game's param folder and ui folder (message/melee.msbt) for the stage clones. VANILLA.rpx:
+the game's v288 executable (the clones' executable patch). SM4SHCOMMAND_RUN: a built Sm4shCommand (its own NUD / NUT /
+VBN loaders open the imported and copied parts). --shots: the window's screenshots (needs PySide6 and a display).
+
+What it checks (results in WORK/results.txt):
+  A. round trips: every file of each stage read and written back byte for byte (the folder, .lvd, model.xmb, model.vbn,
+     .nut ids, .nud texture ids / an identity move / hidden models, .omo);
+  B. collision edits (every edit, undo / redo to the byte, saved and read back) and the checks catching bad collision;
+  C. model imports from test-written OBJ, COLLADA, FBX (binary and ASCII), glTF (.gltf / .glb): the parts' files read
+     back (NUD, NUT pictures, VBN, xmb), big meshes split, collision from the model;
+  D. parts copied between two stages (textures renumbered on a clash, names, animations, rigged collision);
+  E. Sm4shCloneTool: a new stage clone with the edits (its build and the editor's save in one transaction), reopened,
+     saved again (a removed part kept hidden), built, a failed save rolled back, a clone of the clone;
+  F. the command line; G. the window's screenshots.
+"""
+import copy
+import hashlib
+import math
+import os
+import shutil
+import subprocess
+import sys
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOL = os.path.dirname(HERE)
+sys.path.insert(0, TOOL)
+sys.path.insert(0, HERE)
+from sm4shstageeditor import collision as C  # noqa: E402
+from sm4shstageeditor import editor as E  # noqa: E402
+from sm4shstageeditor import formats as FM  # noqa: E402
+from sm4shstageeditor import meshio  # noqa: E402
+from sm4shstageeditor import modelbuild as MB  # noqa: E402
+from sm4shstageeditor import project as PJ  # noqa: E402
+from sm4shstageeditor import stage as ST  # noqa: E402
+import lvd as L  # noqa: E402
+import nud  # noqa: E402
+import nut  # noqa: E402
+import omo  # noqa: E402
+import xmb  # noqa: E402
+import model_writers as MW  # noqa: E402
+
+RES, FAILS = [], []
+CSC = '/usr/lib/dotnet/sdk/8.0.134/Roslyn/bincore/csc.dll'
+MONO = '/usr/lib/mono/4.5'
+
+
+def check(what, got, want=True):
+    ok = got == want
+    RES.append('%s %s%s' % ('ok  ' if ok else 'FAIL', what, '' if ok else ': %r (want %r)' % (got, want)))
+    if not ok:
+        FAILS.append(what)
+    print(RES[-1], flush=True)
+    return ok
+
+
+def tree_hash(folder):
+    h = {}
+    for root, _ds, fs in os.walk(folder):
+        for f in fs:
+            p = os.path.join(root, f)
+            h[os.path.relpath(p, folder)] = hashlib.sha1(open(p, 'rb').read()).hexdigest()
+    return h
+
+
+def null_log(*_a):
+    pass
+
+
+# ---------------------------------------------------------------- A. round trips
+def roundtrips(work, stages):
+    for name, folder in stages.items():
+        doc = ST.StageDoc.load(folder)
+        orig = {}
+        for root, _ds, fs in os.walk(folder):
+            for f in fs:
+                p = os.path.join(root, f)
+                orig[os.path.relpath(p, folder).replace(os.sep, '/')] = open(p, 'rb').read()
+        out = doc.to_files()
+        check('A %s: the editor holds all %d files and gives them back byte for byte' % (name, len(orig)),
+              out == orig)
+        dst = os.path.join(work, 'roundtrip', name)
+        doc.save(dst)
+        check('A %s: saved unchanged, the folder is byte-identical' % name, tree_hash(dst) == tree_hash(folder))
+        shutil.rmtree(dst)
+        check('A %s: the .lvd rewrites byte for byte (%d collisions, %d spawns)' % (
+            name, len(doc.lvd.collisions), len(doc.lvd.spawns)), doc.lvd.write(), doc.lvd_raw)
+        nx = nv = nn = nm = no = 0
+        bad = []
+        for p in doc.parts.values():
+            f = p.files
+            if f.get('model.xmb'):
+                nx += 1
+                if xmb.edit(f['model.xmb'], {}) != f['model.xmb']:
+                    bad.append('%s xmb edit()' % p.name)
+                vals = {e: dict(kv) for e, kv in xmb.parse(f['model.xmb']) if kv}
+                if xmb.edit(f['model.xmb'], vals) != f['model.xmb']:
+                    bad.append('%s xmb same values' % p.name)
+            if f.get('model.vbn'):
+                nv += 1
+                if FM.vbn_write(FM.vbn_read(f['model.vbn'])) != f['model.vbn']:
+                    bad.append('%s vbn' % p.name)
+            if f.get('model.nut'):
+                nn += 1
+                d = f['model.nut']
+                ids = FM.nut_ids(d)
+                if FM.nut_set_ids(d, {}) != d:
+                    bad.append('%s nut ids none' % p.name)
+                fwd = {t: t + 0x1234 for t in ids}
+                back = {v: k for k, v in fwd.items()}
+                if FM.nut_set_ids(FM.nut_set_ids(d, fwd), back) != d or FM.nut_ids(FM.nut_set_ids(d, fwd)) != \
+                        [fwd[t] for t in ids]:
+                    bad.append('%s nut ids renumber' % p.name)
+            if f.get('model.nud'):
+                nm += 1
+                d = f['model.nud']
+                tids = FM.nud_texture_ids(d)
+                fwd = {t: t ^ 0x00F00000 for t in tids}
+                back = {v: k for k, v in fwd.items()}
+                if FM.nud_retexture(d, {}) != d or FM.nud_retexture(FM.nud_retexture(d, fwd), back) != d:
+                    bad.append('%s nud retexture' % p.name)
+                moved = FM.nud_transform(d, np.eye(4))
+                a, b = FM.read_nud(d), FM.read_nud(moved)
+                for ma, mb in zip(a, b):
+                    for pa, pb in zip(ma.polygons, mb.polygons):
+                        pos_a = pa.pos if pa.pos is not None else pa.rpos
+                        pos_b = pb.pos if pb.pos is not None else pb.rpos
+                        if pos_a is not None and not np.array_equal(pos_a, pos_b):
+                            bad.append('%s identity move positions' % p.name)
+                        if pa.nrm is not None and np.abs(pa.nrm - pb.nrm).max() > 2e-3 and \
+                                np.abs(np.linalg.norm(pa.nrm, axis=1) - 1).max() < 0.01:
+                            bad.append('%s identity move normals' % p.name)
+                hid = FM.nud_hidden(d)
+                if len(hid) != len(d) or not FM.nud_is_hidden(hid) or FM.nud_texture_ids(hid) != tids:
+                    bad.append('%s hidden' % p.name)
+            an = p.animation()
+            if p.anims:
+                no += 1
+                if an is None or an.encode() != next(v for k, v in sorted(p.anims.items()) if k.endswith('.omo')):
+                    bad.append('%s omo' % p.name)
+        check('A %s: %d model.xmb (edit with no change / the same values), %d model.vbn, %d .nut (ids renumbered and '
+              'back), %d .nud (texture ids and back; an identity move; hidden), %d .omo: all byte for byte'
+              % (name, nx, nv, nn, nm, no), bad, [])
+
+
+# ---------------------------------------------------------------- B. collision edits
+def collision_edits(work, bf):
+    doc = ST.StageDoc.load(bf)
+    ed = E.Editor(doc, log=null_log)
+    lv = doc.lvd
+    raw0 = lv.write()
+    n0 = len(lv.collisions)
+    # a closed outline drawn counter-clockwise: its normals still point out
+    ci = ed.add_collision([(100, 0), (140, 0), (140, 20), (100, 20)], closed=True, kind=0x01)
+    c = lv.collisions[ci]
+    check('B a drawn outline is closed (first point repeated) with outward normals',
+          (C.is_closed(c), [tuple(round(x, 3) for x in n) for n in c.normals]),
+          (True, [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]))
+    check('B its lines: ceiling, wall, floor, wall; surface 0x01 (Rock)',
+          ([C.line_type(n) for n in c.normals], {m[L.MAT_KIND] for m in c.mats}),
+          (['ceiling', 'wall', 'floor', 'wall'], {1}))
+    top = next(i for i, n in enumerate(c.normals) if C.line_type(n) == 'floor')
+    ed.set_ledge(ci, top, 'L', True)
+    ed.set_ledge(ci, top, 'R', True)
+    check('B ledges at the floor\'s ends: cliffs at (100, 20) left and (140, 20) right, flags 0x40 / 0x80',
+          (sorted((cl.x, cl.y, cl.angle, cl.line) for cl in c.cliffs), c.mats[top][L.MAT_FLAGS]),
+          (sorted([(100.0, 20.0, -1.0, top), (140.0, 20.0, 1.0, top)]), 0xC0))
+    check('B the new outline passes the checks', [str(i) for i in C.check(lv) if 'COL_00_Floor02' in i.text], [])
+    pi = ed.add_collision([(-30, 80), (30, 80)], drop=True)
+    p = lv.collisions[pi]
+    check('B a drawn drop-through platform: flag set, normal up', (p.flags[L.FLAG_DROP], p.normals), (1, [[0.0, 1.0]]))
+    # moving a point keeps each line's side; the ledge follows
+    ed.move_vertex(ci, 3, 98, 24)
+    check('B moving a point: the ledge follows the floor\'s end, normals stay outward',
+          ((c.cliffs[0].x, c.cliffs[0].y), all(n[0] * w[0] + n[1] * w[1] > 0 for n, w in
+                                                zip(c.normals, [C.auto_normal(c, i) for i in range(4)]))),
+          ((98.0, 24.0), True))
+    vi = ed.insert_vertex(ci, top, 120, 26)
+    # the floor runs right to left (the outline is clockwise): its right ledge is on the first half
+    check('B splitting the floor (it runs right to left): 5 lines, the right ledge on the first half, the left on the '
+          'second, each half with its own ledge flag',
+          (C.line_count(c), sorted((cl.line, cl.angle) for cl in c.cliffs), c.mats[top][L.MAT_FLAGS],
+           c.mats[top + 1][L.MAT_FLAGS]), (5, [(top, 1.0), (top + 1, -1.0)], 0x80, 0x40))
+    ed.delete_vertex(ci, vi)
+    check('B deleting that point: 4 lines again, both ledges on the floor (flags 0xC0)',
+          (C.line_count(c), sorted(cl.line for cl in c.cliffs), c.mats[top][L.MAT_FLAGS]), (4, [top, top], 0xC0))
+    ed.set_kind(ci, [0, 1], 0x0C)
+    check('B surface of two lines set to ice (0x0C)', [m[L.MAT_KIND] for m in c.mats][:2], [0x0C, 0x0C])
+    ed.set_line_flag(ci, 1, L.NO_WALL_JUMP, True)
+    check('B no wall jump on a wall (flag 0x10)', c.mats[1][L.MAT_FLAGS], 0x10)
+    # the checks catch bad collision
+    ed.flip_normal(ci, top)
+    iss = [i.text for i in C.check(lv)]
+    check('B check: a floor flipped into its shape is an error', any('points into the shape' in t for t in iss))
+    ed.auto_normals(ci)
+    iss = [i.text for i in C.check(lv) if lv.collisions[ci].name in i.text]
+    check('B Auto normals fixes it', [t for t in iss if 'points into' in t], [])
+    ed.flip_normal(pi, 0)
+    check('B check: a drop-through platform facing down is an error',
+          any('facing down' in i.text for i in C.check(lv)))
+    ed.flip_normal(pi, 0)
+    bad = C.new_collision(lv, [(200, 0), (220, 0), (220, -20)], kind=0)
+    lv.collisions.append(bad)
+    C.set_ledge(bad, 1, 'R', True)            # a ledge on a wall
+    bad.cliffs.append(L.cliff('CLIFF_X', 'X', 210, 0, -1, 0))   # a ledge in the middle of a line
+    lv.collisions.append(C.new_collision(lv, [(300, 0), (300, 0.0)]))
+    iss = [i.text for i in C.check(lv)]
+    check('B check: a ledge hanging from a wall, a ledge off its line\'s end, a zero-length line',
+          [any(k in t for t in iss) for k in ('ledges hang from floors', 'is not at its line', 'zero length')],
+          [True, True, True])
+    lv.collisions.pop()
+    lv.collisions.pop()
+    o = C.new_collision(lv, [(0, -200), (20, -200), (20, -180), (0, -180)])
+    lv.collisions.append(o)
+    lv.spawns.append(L.point('START_00_P99', '00_P99', 1000, 1000))
+    iss = [i.text for i in C.check(lv)]
+    check('B check: an outline with walls left open, a spawn outside the blast zone',
+          [any('not closed' in t for t in iss), any('outside the blast zone' in t for t in iss)], [True, True])
+    lv.collisions.pop()
+    lv.spawns.pop()
+    # points and boxes
+    ed.add_point('spawn', 10, 30)
+    ed.move_point('spawn', len(lv.spawns) - 1, 12, 31)
+    ed.set_box('camera', 0, -180, 180, 140, -90)
+    ed.set_box('blast', 0, -260, 260, 200, -150)
+    ed.add_item_line([(-50, 60), (50, 60)])
+    ed.move_item_point(0, len(lv.items[0].sections) - 1, 1, 55, 61)
+    check('B spawn added and moved (its start follows), boxes set, an item spawner line added and moved',
+          ((lv.spawns[-1].x, lv.spawns[-1].y, lv.spawns[-1].start[:2]), (lv.camera[0].left, lv.camera[0].top),
+           (lv.blast[0].right, lv.blast[0].bottom), lv.items[0].sections[-1].points),
+          ((12.0, 31.0, [12.0, 31.0]), (-180.0, 140.0), (260.0, -150.0), [[-50.0, 60.0], [55.0, 61.0]]))
+    # deleting a line splits an open chain / opens an outline
+    main = 0
+    nl = C.line_count(lv.collisions[main])
+    ed.delete_line(main, 5)
+    check('B deleting a line of a closed outline leaves one open chain of the other lines',
+          (C.is_closed(lv.collisions[main]), C.line_count(lv.collisions[main])), (False, nl - 1))
+    after = lv.write()
+    steps = len(ed.undo_stack)
+    while ed.undo():
+        pass
+    check('B undo of every step (%d) gives the original .lvd byte for byte' % steps, doc.lvd.write(), raw0)
+    while ed.redo():
+        pass
+    check('B redo of every step gives the edited .lvd byte for byte', doc.lvd.write(), after)
+    dst = os.path.join(work, 'edited_bf')
+    doc.save(dst)
+    back = ST.StageDoc.load(dst)
+    check('B saved and read back: the .lvd reads and rewrites byte for byte, %d collisions (was %d)'
+          % (len(back.lvd.collisions), n0), (back.lvd.write() == after, back.lvd.write() == back.lvd_raw), (True, True))
+    c2, c1 = back.lvd.collisions[ci], doc.lvd.collisions[ci]
+
+    def r(v):
+        return [[round(float(x), 4) for x in p] for p in v]
+    check('B the outline read back: points, normals (float32), surfaces, flags, ledges',
+          (r(c2.verts), r(c2.normals), [bytes(m) for m in c2.mats],
+           [(cl.name, round(cl.x, 4), round(cl.y, 4), cl.angle, cl.line) for cl in c2.cliffs]),
+          (r(c1.verts), r(c1.normals), [bytes(m) for m in c1.mats],
+           [(cl.name, round(cl.x, 4), round(cl.y, 4), cl.angle, cl.line) for cl in c1.cliffs]))
+    other = {k: v for k, v in back.to_files().items() if k != back.lvd_rel}
+    first = {k: v for k, v in ST.StageDoc.load(bf).to_files().items() if k != back.lvd_rel}
+    check('B every other file of the stage unchanged', other == first)
+    shutil.rmtree(dst)
+
+
+# ---------------------------------------------------------------- C. imports
+def imports(work, bf, s4c):
+    mdir = os.path.join(work, 'models')
+    paths = MW.write_all(mdir)
+    grass = np.asarray(__import__('PIL.Image', fromlist=['Image']).open(os.path.join(mdir, 'grass.png')).convert('RGBA'))
+    folders = {}
+    for kind, path in paths.items():
+        doc = ST.StageDoc.load(bf)
+        ed = E.Editor(doc, log=null_log)
+        sc = meshio.load(path)
+        lo, hi = sc.bounds()
+        check('C %s: read: 3 meshes, 36 triangles, x -60..100, y -10..32, z -15..15, the grass texture found' % kind,
+              (len(sc.meshes), sc.triangles(), [round(float(x), 3) for x in lo], [round(float(x), 3) for x in hi],
+               sorted(m.name for m in sc.materials.values() if m.texture)),
+              (3, 36, [-60.0, -10.0, -15.0], [100.0, 32.0, 15.0], ['grass']))
+        used = doc.used_texture_ids()
+        name = ed.import_model(sc, MB.ImportOptions('island_' + kind, 'auto', 0, 1.0, (0, 0, 0), (0, 50, 0)))
+        p = doc.parts[name]
+        meshes = FM.read_nud(p.files['model.nud'])
+        allpos = np.concatenate([q.pos for m in meshes for q in m.polygons])
+        tris = sum(len(q.idx) // 3 for m in meshes for q in m.polygons)
+        ids = p.texture_ids()
+        check('C %s: the part %s: model.nud reads back (3 meshes, 36 triangles, moved up 50), %d new texture ids '
+              '(none the stage had)' % (kind, name, len(ids)),
+              (len(meshes), tris, [round(float(x), 3) for x in allpos.min(0)], [round(float(x), 3) for x in allpos.max(0)],
+               len(ids), bool(set(ids) & used)),
+              (3, 36, [-60.0, 40.0, -15.0], [100.0, 82.0, 15.0], 2, False))
+        mats = {q.materials[0].textures[0]['hash'] for m in meshes for q in m.polygons}
+        flags = {hex(q.materials[0].flags) for m in meshes for q in m.polygons}
+        check('C %s: materials: lit (0xA4001041, the game\'s stage ring setup) on the stage layer, each using a '
+              'texture of the part\'s .nut' % kind, (flags, mats <= set(ids)), ({'0xa4001041'}, True))
+        imgs = FM.nut_images(p.files['model.nut'])
+        d, texs = nut.load_bytes(p.files['model.nut'])
+        err = 99.0
+        for t in texs:
+            if (t.w, t.h) == (64, 64) and t.fmt & 0x3F == 0x31:
+                e_ = float(np.abs(nut.decode(d, t)[..., :3].astype(int) - grass[..., :3].astype(int)).mean())
+                err = min(err, e_)
+        gimg = err < 99
+        check('C %s: the grass texture in model.nut (NTWU BC1 64x64), its picture within BC1 error (mean %.1f)' % (
+            kind, err), gimg and err < 12, True)
+        uv = np.concatenate([q.uvs[0] for m in meshes for q in m.polygons])
+        check('C %s: UVs flipped to the game\'s (v down): 0..1' % kind, (round(float(uv.min()), 3),
+                                                                        round(float(uv.max()), 3)), (0.0, 1.0))
+        bones = FM.vbn_read(p.files['model.vbn'])
+        check('C %s: a one-bone model.vbn; model.xmb on the stage layer (draw range 0, the stage\'s light set)' % kind,
+              (len(bones), p.draw_range, p.lightset), (1, 0, 4))
+        new = ed.collision_from_part(name)
+        boxes = sorted((round(min(v[0] for v in c.verts), 2), round(min(v[1] for v in c.verts), 2),
+                        round(max(v[0] for v in c.verts), 2), round(max(v[1] for v in c.verts), 2)) for c in new)
+        check('C %s: collision from the model: 3 closed outlines (the platform, the slope, the slab), ledges on '
+              'their top corners' % kind, (boxes, all(C.is_closed(c) for c in new),
+                                           [len(c.cliffs) for c in new]),
+              ([(-60.0, 40.0, 60.0, 50.0), (-30.0, 80.0, 30.0, 82.0), (60.0, 40.0, 100.0, 70.0)], True, [2, 2, 2]))
+        iss = [i for i in C.check(doc.lvd) if i.severity == 'error']
+        check('C %s: no check errors after the import' % kind, [i.text for i in iss], [])
+        out = os.path.join(work, 'imported', kind)
+        doc.save(out)
+        back = ST.StageDoc.load(out)
+        check('C %s: saved and read back (the part\'s files and the collision byte for byte)' % kind,
+              (back.parts[name].files == p.files, back.lvd.write() == doc.lvd.write()), (True, True))
+        # keep the part's folder only (disk space)
+        keep = os.path.join(work, 'imported_parts', name)
+        shutil.copytree(os.path.join(out, 'model', name), keep)
+        shutil.rmtree(out)
+        folders[kind] = keep
+    # layers and presets
+    doc = ST.StageDoc.load(bf)
+    ed = E.Editor(doc, log=null_log)
+    sc = meshio.load(paths['obj'])
+    n2 = ed.import_model(sc, MB.ImportOptions('far', 'auto', 2, 30.0))
+    p = doc.parts[n2]
+    flags = {hex(q.materials[0].flags) for m in FM.read_nud(p.files['model.nud']) for q in m.polygons}
+    tp = MB.template_xmb(doc, 2)
+    check('C far background layer: draw range 2 with the stage\'s far light set / order (%s), unlit materials' % tp.name,
+          (p.draw_range, p.lightset, p.drawing_order, flags), (2, tp.lightset, tp.drawing_order, {'0xa2001001'}))
+    for key, *_r in MB.PRESETS:
+        n3 = ed.import_model(sc, MB.ImportOptions('p_' + key, key, 0))
+        fl = {(q.materials[0].flags, q.materials[0].src, q.materials[0].dst, q.materials[0].alpha_func)
+              for m in FM.read_nud(doc.parts[n3].files['model.nud']) for q in m.polygons}
+        pr = MB.PRESET[key]
+        want = {(pr[2], pr[3], pr[4], pr[5])} if 'cutout' in key or 'blend' in key or key == 'glow' else \
+            {(pr[2], pr[3], pr[4], pr[5])}
+        check('C preset %s: materials %s' % (key, sorted(hex(x[0]) for x in fl)), fl, want)
+    # a mesh too big for one polygon
+    g = 300
+    yy, xx = np.mgrid[0:g, 0:g].astype(np.float64)
+    pos = np.c_[xx.ravel() - g / 2, np.zeros(g * g), yy.ravel() - g / 2]
+    q = (np.arange(g - 1)[:, None] * g + np.arange(g - 1)[None, :]).ravel()
+    idx = np.c_[q, q + g, q + 1, q + 1, q + g, q + g + 1].ravel()
+    big = meshio.Scene('test')
+    big.meshes = [meshio.Mesh('grid', pos, idx, uv=np.c_[xx.ravel() / g, yy.ravel() / g])]
+    big.materials = {'': meshio.Material('')}
+    n4 = ed.import_model(big, MB.ImportOptions('big', 'auto', 0))
+    polys = [qq for m in FM.read_nud(doc.parts[n4].files['model.nud']) for qq in m.polygons]
+    check('C a %d-vertex, %d-triangle mesh is split into polygons of at most 65535 vertices / indices (%d polygons, '
+          'every triangle kept)' % (g * g, len(idx) // 3, len(polys)),
+          (all(len(x.pos) <= 65535 and len(x.idx) <= 65535 for x in polys), sum(len(x.idx) for x in polys)),
+          (True, len(idx)))
+    if s4c:
+        sm4shcommand(work, s4c, list(folders.values()), 'imported')
+    return folders
+
+
+def sm4shcommand(work, s4c, folders, what):
+    """Sm4shCommand's own loaders (NudModel, Nut, Skeleton) on the folders"""
+    exe = os.path.join(work, 'SseCheck.exe')
+    if not os.path.exists(exe):
+        refs = ['-r:' + os.path.join(s4c, x) for x in ('SM4SHCommand.exe',)] + \
+               ['-r:%s/%s' % (MONO, x) for x in ('mscorlib.dll', 'System.dll', 'System.Core.dll')]
+        r = subprocess.run(['dotnet', CSC, '-nologo', '-nowarn:1701,1702', '-out:' + exe, '-nostdlib'] + refs +
+                           [os.path.join(HERE, 'sm4shcommand_check.cs')], capture_output=True, text=True)
+        if not check('sm4shcommand_check.cs builds against Sm4shCommand (%s)' % s4c, r.returncode, 0):
+            print(r.stdout[-2000:], r.stderr[-2000:])
+            return
+        run_dir = os.path.join(work, 'sm4shcommand_run')
+        if os.path.exists(run_dir):
+            shutil.rmtree(run_dir)
+        os.makedirs(run_dir)
+        for f in os.listdir(s4c):
+            if f.endswith(('.exe', '.dll')):
+                shutil.copyfile(os.path.join(s4c, f), os.path.join(run_dir, f))
+        shutil.copyfile(exe, os.path.join(run_dir, 'SseCheck.exe'))
+    run_dir = os.path.join(work, 'sm4shcommand_run')
+    r = subprocess.run(['mono', os.path.join(run_dir, 'SseCheck.exe')] + folders, capture_output=True, text=True)
+    lines = [x for x in r.stdout.splitlines() if x.strip()]
+    for ln in lines:
+        print('   ' + ln)
+    want = {}
+    for f in folders:
+        ms = FM.read_nud(open(os.path.join(f, 'model.nud'), 'rb').read())
+        polys = [p for m in ms for p in m.polygons]
+        nb = len(FM.vbn_read(open(os.path.join(f, 'model.vbn'), 'rb').read())) if os.path.exists(
+            os.path.join(f, 'model.vbn')) else 0
+        want[os.path.basename(f)] = 'meshes %d polys %d verts %d tris %d bones %d' % (
+            len(ms), len(polys), sum(p.nv for p in polys), sum(len(p.idx) // 3 if p.strip == 0x40 else 0 for p in polys),
+            nb)
+    got = {}
+    for ln in lines:
+        if ln.startswith('folder '):
+            bits = ln.split()
+            got[bits[1]] = ' '.join(bits[2:12])
+            ok_tex = 'unresolved 0' in ln and 'bad 0' in ln
+            check('Sm4shCommand opens %s %s: %s' % (what, bits[1], ' '.join(bits[2:])), ok_tex, True)
+    check('Sm4shCommand\'s loaders agree with the editor\'s on every %s part (meshes, polygons, vertices, triangles, '
+          'bones; exit %d)' % (what, r.returncode), (r.returncode, {k: got.get(k) for k in want}), (0, want))
+
+
+# ---------------------------------------------------------------- D. parts from another stage
+def copies(work, bf, jungle, yoshi, s4c):
+    if not jungle:
+        check('D parts from another stage: skipped (no 64Jungle given)', True)
+        return
+    doc = ST.StageDoc.load(bf)
+    ed = E.Editor(doc, log=null_log)
+    src = ST.StageDoc.load(jungle)
+    rep = ed.copy_parts(src, ['dyr_MovePlate_01', 'stc_Plant_set', 'dyr_Barrel_set'])
+    mp = doc.parts['dyr_MovePlate_01']
+    cols = doc.part_collisions(mp)
+    check('D 3 parts of Kongo Jungle 64 copied into Battlefield: files byte for byte (no texture id clash), '
+          'animations with them',
+          ([doc.parts[n].files == src.parts[n].files for n in ('dyr_MovePlate_01', 'stc_Plant_set', 'dyr_Barrel_set')],
+           sorted(mp.anims), rep['textures']), ([True, True, True], sorted(src.parts['dyr_MovePlate_01'].anims), {}))
+    check('D the moving platform\'s rigged collision came with it (subname = its folder; rig and drop-through flags, '
+          'start point)', [(c.name, c.subname, c.flags, c.use_start, c.start) for c in cols],
+          [(c.name, c.subname, c.flags, c.use_start, c.start) for c in src.part_collisions(src.parts['dyr_MovePlate_01'])])
+    # the same part again: renamed, its collision renamed and re-linked
+    ed.copy_parts(src, ['dyr_MovePlate_01'])
+    mp2 = doc.parts.get('dyr_MovePlate_01_2')
+    cols2 = doc.part_collisions(mp2) if mp2 else []
+    check('D copied again: the folder renamed dyr_MovePlate_01_2, its collision renamed and rigged to it',
+          (mp2 is not None, [(c.name, c.subname) for c in cols2]),
+          (True, [('COL_00_MovingPlatform01_through_2', 'dyr_MovePlate_01_2')]))
+    check('D after the copies: no check errors (texture ids unique per picture)',
+          [i.text for i in ed.checks() if i.severity == 'error'], [])
+    # a texture id clash: one of the stage's ids given to a different picture of the source
+    target_id = doc.parts['stc_c_Ring_set'].texture_ids()[0]
+    src2 = ST.StageDoc.load(yoshi or jungle)
+    pname = next(n for n, p in src2.parts.items() if p.texture_ids())
+    sp = src2.parts[pname]
+    old_id = sp.texture_ids()[0]
+    sp.files['model.nut'] = FM.nut_set_ids(sp.files['model.nut'], {old_id: target_id})
+    sp.files['model.nud'] = FM.nud_retexture(sp.files['model.nud'], {old_id: target_id})
+    pics_before = FM.nut_images(sp.files['model.nut'])
+    rep = ed.copy_parts(src2, [pname])
+    newname = rep['parts'][0][1]
+    np_ = doc.parts[newname]
+    nid = rep['textures'].get((newname, target_id))
+    check('D a clashing texture id (0x%08X: another picture in the stage) renumbered: the .nut, the model\'s '
+          'materials, the pictures unchanged' % target_id,
+          (nid is not None and nid not in (target_id,), nid in np_.texture_ids(), nid in FM.nud_texture_ids(
+              np_.files['model.nud']), target_id in FM.nud_texture_ids(np_.files['model.nud']),
+           all(np.array_equal(pics_before[k if k != target_id else target_id], FM.nut_images(np_.files['model.nut'])[
+               k if k != target_id else nid]) for k in pics_before)),
+          (True, True, True, False, True))
+    check('D after the clash: no check errors', [i.text for i in ed.checks() if i.severity == 'error'], [])
+    # extra collisions picked by hand
+    ed.copy_parts(src, [], True, [1])
+    check('D a collision picked by hand copied (renamed on a clash)', doc.lvd.collisions[-1].name,
+          'COL_00_Platform01_through_2')
+    out = os.path.join(work, 'copied_bf')
+    doc.save(out)
+    back = ST.StageDoc.load(out)
+    check('D saved and read back: %d parts, the .lvd byte for byte' % len(back.parts),
+          (sorted(back.parts) == sorted(doc.parts), back.lvd.write() == doc.lvd.write()), (True, True))
+    if s4c:
+        sm4shcommand(work, s4c, [os.path.join(out, 'model', n) for n in ('dyr_MovePlate_01', 'stc_Plant_set',
+                                                                          'dyr_MovePlate_01_2', newname)], 'copied')
+    shutil.rmtree(out)
+    # background copy
+    ed2 = E.Editor(ST.StageDoc.load(bf), log=null_log)
+    bn = ed2.background_copy('stc_c_Ring_set', 2)
+    bp = ed2.doc.parts[bn]
+    check('D a part copied as a far background: draw range 2, its own texture ids',
+          (bp.draw_range, bool(set(bp.texture_ids()) & set(ed2.doc.parts['stc_c_Ring_set'].texture_ids()))), (2, False))
+
+
+# ---------------------------------------------------------------- E. Sm4shCloneTool
+def fixture_data(work, vstages, vparam, vui):
+    d = os.path.join(work, 'data')
+    if os.path.exists(d):
+        shutil.rmtree(d)
+    os.makedirs(os.path.join(d, 'stage', 'melee'))
+    os.makedirs(os.path.join(d, 'ui'))
+    os.symlink(os.path.abspath(vparam), os.path.join(d, 'param'))
+    os.symlink(os.path.abspath(os.path.join(vui, 'message')), os.path.join(d, 'ui', 'message'))
+    for n in os.listdir(os.path.join(vstages, 'melee')):
+        os.symlink(os.path.abspath(os.path.join(vstages, 'melee', n)), os.path.join(d, 'stage', 'melee', n))
+    if os.path.isdir(os.path.join(vstages, 'end')):
+        os.makedirs(os.path.join(d, 'stage', 'end'))
+        for n in os.listdir(os.path.join(vstages, 'end')):
+            os.symlink(os.path.abspath(os.path.join(vstages, 'end', n)), os.path.join(d, 'stage', 'end', n))
+    # stage-select icons for Battlefield (synthetic: the tests have no UI dump of them)
+    a = np.zeros((128, 256, 4), np.uint8)
+    a[..., 2] = 200
+    a[..., 3] = 255
+    for st in ('stage_10', 'stage_00', 'stage_30'):
+        p = os.path.join(d, 'ui', 'replace', 'stage', st)
+        os.makedirs(p)
+        open(os.path.join(p, '%s_BattleField_f.nut' % st), 'wb').write(nut.write_ntwu([(0x2800F000 + len(st), 0x33,
+                                                                                          a)]))
+    p = os.path.join(d, 'ui', 'replace', 'append', 'stage', 'stage_13')
+    os.makedirs(p)
+    open(os.path.join(p, 'stage_13_BattleField_f.nut'), 'wb').write(nut.write_ntwu([(0x2800634B, 0x33, a)]))
+    return d
+
+
+def project_checks(work, vstages, vparam, vui, exe):
+    data = fixture_data(work, vstages, vparam, vui)
+    out = os.path.join(work, 'project')
+    if os.path.exists(out):
+        shutil.rmtree(out)
+    logs = []
+    proj = PJ.new_project(out, data, exe)
+    proj.log = logs.append
+    doc = proj.open_vanilla('BattleField_f')
+    ed = E.Editor(doc, log=logs.append)
+    sc = meshio.load(os.path.join(work, 'models', 'scene.obj'))
+    iname = ed.import_model(sc, MB.ImportOptions('island', 'auto', 0, 1.0, (0, 0, 0), (0, 60, 0)))
+    ed.collision_from_part(iname)
+    ed.move_point('spawn', 0, -42, 24.23)
+    ed.copy_parts(ST.StageDoc.load(os.path.join(vstages, 'melee', '64Jungle')), ['dyr_MovePlate_01']) \
+        if os.path.isdir(os.path.join(vstages, 'melee', '64Jungle')) else None
+    want_files = doc.to_files(rename=('BattleField_f', 'EditedField'))
+    spec = proj.save_as_clone(doc, 'EditedField', 'Edited Field', 2, None, bool(exe))
+    folder = proj.clone_folder('EditedField')
+    got = tree_hash(folder)
+    check('E a new stage clone EditedField (cosmetic 0x%X) from vanilla Battlefield with the edits: its package folder '
+          'is the edited stage, file names renamed (%d files)' % (spec['cosmetic'], len(want_files)),
+          got == {k.replace('/', os.sep): hashlib.sha1(v).hexdigest() for k, v in want_files.items()})
+    reg = PJ.R.load_project(out)['registry']
+    check('E the project lists the stage clone (Sm4shCloneTool\'s registry): EditedField from BattleField_f, page 2',
+          [(s['name'], s['source'], s['page']) for s in reg['stages']], [('EditedField', 'BattleField_f', 2)])
+    pkg = os.path.join(out, 'INSTALL_TO_data')
+    check('E Sm4shCloneTool\'s files of the clone: ui_stage_db.bin, melee.msbt, its icons',
+          [os.path.exists(os.path.join(pkg, *p.split('/'))) for p in (
+              'param/ui/ui_stage_db.bin', 'ui/message/melee.msbt', 'ui/replace/stage/stage_10/stage_10_EditedField.nut',
+              'ui/replace/append/stage/stage_13/stage_13_EditedField.nut')], [True] * 4)
+    if exe:
+        from sm4shclonetool import exe as X
+        rpx = os.path.join(out, 'INSTALL_TO_code', 'cross_f.rpx')
+        info = X.inspect(rpx) if os.path.exists(rpx) else {}
+        check('E the executable patched with the clone\'s stage kind (its marker lists EditedField)',
+              (info.get('state'), [s['name'] for s in info.get('registry', {}).get('stages', [])]),
+              ('patched', ['EditedField']))
+    # reopen
+    proj = PJ.Project(out, log=logs.append)
+    doc2 = proj.open_clone('EditedField')
+    check('E the clone reopens as it was saved (every file)', doc2.to_files() == want_files)
+    # edit: delete a part, move a point; save
+    ed2 = E.Editor(doc2, log=logs.append)
+    ed2.delete_part('stc_moon__set')
+    ed2.move_point('respawn', 0, 5, 75)
+    before = tree_hash(out)
+    proj.save(doc2)
+    nudp = os.path.join(folder, 'model', 'stc_moon__set', 'model.nud')
+    check('E saved again: the removed part kept as a hidden model (an install over an older one can\'t remove its '
+          'folder), noted in sm4shstageeditor.json',
+          (os.path.exists(nudp) and FM.nud_is_hidden(open(nudp, 'rb').read()),
+           PJ.Project(out).side()['stages']['melee/EditedField']['removed']), (True, ['stc_moon__set']))
+    doc3 = proj.open_clone('EditedField')
+    check('E reopened: the removed part isn\'t listed, the respawn moved',
+          ('stc_moon__set' in doc3.parts, (doc3.lvd.respawns[0].x, doc3.lvd.respawns[0].y)), (False, (5.0, 75.0)))
+    # a save that fails part way: the project folder as it was
+    before = tree_hash(out)
+    real = proj._write_stage
+
+    def broken(doc, name, fresh=False):
+        real(doc, name, fresh)
+        raise RuntimeError('a test failure after writing')
+    proj._write_stage = broken
+    ed3 = E.Editor(doc3, log=logs.append)
+    ed3.move_point('spawn', 1, 33, 24.23)
+    try:
+        proj.save(doc3)
+        failed = False
+    except RuntimeError:
+        failed = True
+    proj._write_stage = real
+    check('E a save that fails after writing is rolled back: the project folder byte for byte as before',
+          (failed, tree_hash(out) == before), (True, True))
+    # build (Sm4shCloneTool's), with the stage saved in it
+    summary = proj.build(doc3)
+    check('E Build: Sm4shCloneTool\'s build of the project with the stage saved in the same transaction (%s)'
+          % '; '.join(summary.get('checks', [])[:2]),
+          ST.StageDoc.load(folder).lvd.spawns[1].x, 33.0)
+    # a clone of the clone
+    doc4 = proj.open_clone('EditedField')
+    spec2 = proj.save_as_clone(doc4, 'EditedField2', 'Edited Field 2', 2, None, bool(exe))
+    reg = PJ.R.load_project(out)['registry']
+    check('E a clone of the clone: EditedField2 (cosmetic 0x%X) from EditedField, its folder the same stage' %
+          spec2['cosmetic'], ([s['name'] for s in reg['stages']], ST.StageDoc.load(proj.clone_folder('EditedField2'))
+                              .lvd.write() == doc4.lvd.write()), (['EditedField', 'EditedField2'], True))
+    open(os.path.join(work, 'project_log.txt'), 'w').write('\n'.join(map(str, logs)))
+    shutil.rmtree(out)                     # disk space: the project's two clones and executable
+    return out, data
+
+
+# ---------------------------------------------------------------- F. the command line
+def cli_checks(work, bf, jungle):
+    py = sys.executable
+    cli = os.path.join(TOOL, 'cli.py')
+    r = subprocess.run([py, cli, 'info', '--stage', bf], capture_output=True, text=True)
+    check('F cli info (exit %d): parts and collisions listed' % r.returncode,
+          (r.returncode, 'stc_c_Ring_set' in r.stdout, 'COL_00_Floor01' in r.stdout), (0, True, True))
+    out = os.path.join(work, 'cli_import')
+    r = subprocess.run([py, cli, 'import', '--stage', bf, '--model', os.path.join(work, 'models', 'scene_bin.fbx'),
+                        '--name', 'cliisland', '--move', '0,60,0', '--collision', '--out', out], capture_output=True,
+                       text=True)
+    ok = r.returncode == 0 and os.path.exists(os.path.join(out, 'model', 'stc_cliisland_set', 'model.nud'))
+    check('F cli import an FBX with collision into a folder (exit %d)' % r.returncode, ok)
+    if jungle:
+        out2 = os.path.join(work, 'cli_copy')
+        r = subprocess.run([py, cli, 'copy', '--stage', bf, '--from', jungle, '--parts', 'dyr_MovePlate_02',
+                            '--out', out2], capture_output=True, text=True)
+        check('F cli copy a part (exit %d)' % r.returncode, (r.returncode, os.path.isdir(
+            os.path.join(out2, 'model', 'dyr_MovePlate_02'))), (0, True))
+    r = subprocess.run([py, cli, 'check', '--stage', out], capture_output=True, text=True)
+    check('F cli check on the imported stage (exit %d: no errors)' % r.returncode, r.returncode, 0)
+    for d in (out, os.path.join(work, 'cli_copy')):
+        if os.path.isdir(d):
+            shutil.rmtree(d)
+
+
+# ---------------------------------------------------------------- G. the window
+def gui_shots(work, data, exe, shots):
+    proj = os.path.join(work, 'gui_project')
+    if os.path.exists(proj):
+        shutil.rmtree(proj)
+    gw = os.path.join(work, 'gui_work')
+    os.makedirs(gw, exist_ok=True)
+    env = dict(os.environ, HOME=gw)
+    cmd = ['xvfb-run', '-a', '-s', '-screen 0 1920x1080x24', sys.executable, os.path.join(TOOL, 'editor.py'),
+           '--project', proj, '--data', data, '--vanilla', 'BattleField_f', '--shots', shots, '--shot-work', gw]
+    if exe:
+        cmd[cmd.index('--vanilla'):cmd.index('--vanilla')] = ['--exe', exe]
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=900)
+    pngs = sorted(f for f in os.listdir(shots) if f.endswith('.png')) if os.path.isdir(shots) else []
+    log = open(os.path.join(shots, 'shots_log.txt')).read() if os.path.exists(os.path.join(shots, 'shots_log.txt')) \
+        else r.stderr[-2000:]
+    check('G the window\'s screenshots (%d): %s' % (len(pngs), ', '.join(pngs)), (r.returncode, len(pngs) >= 17),
+          (0, True))
+    check('G the screenshot run\'s edits: imported, copied, saved as a new clone',
+          ['imported stc_floating_island_set' in log, 'copied {' in log, 'saved as clone EditedField' in log],
+          [True, True, True])
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    shots = None
+    if '--shots' in sys.argv:
+        shots = sys.argv[sys.argv.index('--shots') + 1]
+        args.remove(shots)
+    work, vstages, vparam, vui = args[:4]
+    exe = args[4] if len(args) > 4 and args[4] else None
+    s4c = args[5] if len(args) > 5 else None
+    os.makedirs(work, exist_ok=True)
+    melee = os.path.join(vstages, 'melee')
+    stages = {n: os.path.join(melee, n) for n in sorted(os.listdir(melee))}
+    bf = stages['BattleField_f']
+    jungle, yoshi = stages.get('64Jungle'), stages.get('DxYorster')
+    roundtrips(work, stages)
+    collision_edits(work, bf)
+    imports(work, bf, s4c)
+    copies(work, bf, jungle, yoshi, s4c)
+    _out, data = project_checks(work, vstages, vparam, vui, exe)
+    cli_checks(work, bf, jungle)
+    if shots:
+        gui_shots(work, data, exe, shots)
+    RES.append('%d checks, %d failed' % (len(RES), len(FAILS)))
+    print(RES[-1])
+    open(os.path.join(work, 'results.txt'), 'w').write('\n'.join(RES) + '\n')
+    return 1 if FAILS else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

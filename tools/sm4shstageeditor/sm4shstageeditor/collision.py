@@ -234,11 +234,28 @@ def delete_vertex(c, i):
         if i == 0:
             c.cliffs = [_shift(cl, -1) for cl in c.cliffs]
     else:
+        # lines i - 1 and i become one: ledges at its two ends stay (on the merged line), one at the point removed goes
+        gone = c.verts[i]
+        keep = []
+        for cl in c.cliffs:
+            if cl.line in (i - 1, i):
+                p = ledge_point(c, cl.line, 'L' if cl.angle < 0 else 'R')
+                if math.dist(p, gone) < EPS:
+                    continue
+                cl.line = i - 1
+            elif cl.line > i:
+                cl.line -= 1
+            keep.append(cl)
+        m = c.mats[i - 1]
+        for bit, side in ((L.LEDGE_LEFT, 'L'), (L.LEDGE_RIGHT, 'R')):
+            m[L.MAT_FLAGS] &= ~bit & 0xFF
         del c.verts[i]
         del c.normals[i]
         del c.mats[i]
-        c.cliffs = [cl for cl in c.cliffs if cl.line != i]
-        c.cliffs = [_shift(cl, -1) if cl.line > i else cl for cl in c.cliffs]
+        c.cliffs = keep
+        for cl in keep:
+            if cl.line == i - 1:
+                m[L.MAT_FLAGS] |= L.LEDGE_LEFT if cl.angle < 0 else L.LEDGE_RIGHT
         refresh_normals(c, [i - 1])
     refresh_ledges(c)
     return len(c.verts) >= 2
