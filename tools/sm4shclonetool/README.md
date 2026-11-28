@@ -16,6 +16,13 @@ animations of the fighter's skeleton, from Blender or any other tool: their conv
 found from the file's rest pose, and they become the fighter's `.omo` files (its main and hand / part animations). See
 "Animations from FBX and COLLADA files (2.1)".
 
+**2.1.1: the Aroma plugin, fixed for Aroma's plugin loader.** The plugin shipped with 1.5 - 2.1 was refused by Aroma ("Failed to load plugin"):
+its code section asked for an alignment the plugin loader does not give, and it was built for a WUPS version
+(0.9.1) only the newest loaders accept. The plugin is now built for WUPS 0.8.1 (Aroma's plugin loader since May 2024),
+is small (the code cave is no longer part of its code, see "Without a modified executable"), and the tests check the
+shipped `.wps` as the loader reads it. Replace `sm4shclonetool.wps` on the SD card with this one; patch files are
+unchanged.
+
 ![Fighters tab](screenshots/gui_fighters_vanilla_ui.png)
 
 (Screenshots from a test setup whose UI folder has only a few portraits: the others are drawn as name tiles. With
@@ -251,9 +258,16 @@ starts, so the game's own executable stays installed:
   source; one binary for every project) reads this project's patch file from `sd:/wiiu/sm4shclonetool/<title id>.patch`
   at every start of Smash 4, checks that the game is v288 and that every word the patch changes holds the game's
   original (one difference and it patches nothing: another mod, or the patched rpx installed as well), copies the code
-  into its own memory and writes the hooks through Aroma's kernel access. A notification says "clone patch applied"
+  into its own memory (a 512 KB + 64 KB reserve in its `.bss`, which Aroma allocates when it loads the plugin: about
+  50 fighter clones; a project whose cave is bigger gets a warning at build time, and the plugin can be rebuilt with
+  more) and writes the hooks through Aroma's kernel access. A notification says "clone patch applied"
   or why not. `python cli.py patchinfo --patch FILE.patch --exe cross_f.rpx` says what a patch file holds and whether
   that executable matches it. Details, the file format, building the plugin: `aroma/README.md`.
+  **Needs Aroma with a plugin loader (WiiUPluginLoaderBackend) from May 2024 or later** (v0.3.3 on; the plugin is
+  WUPS 0.8.1). If Aroma shows "Failed to load plugin: .../sm4shclonetool.wps", read the end of the line: "...
+  Incompatible version." means the loader is older than that (update Aroma); the bare message means the loader could
+  not place the plugin in memory (out of plugin memory: remove some plugins; or a plugin older than 2.1.1). See
+  `aroma/README.md`, "When Aroma does not load it".
 - **Cemu graphic pack**: `patches.txt` (Cemu's Cemuhook-style patch format, which Cemu reads) and `rules.txt`;
   `moduleMatches` is Cemu's checksum of the v288 executable as Nintendo ships it (`0x63FAA900`; also the given
   executable's when it is another vanilla copy, e.g. decompressed). Cemu places the code cave; every word that depends
@@ -600,7 +614,9 @@ which.
 - 1.4's not seen in a game: Kirby's own copy scripts (the script lookup hook, his grown `motion.mtable`), the clone's
   own Kirby-copy bank id, the online set without clones, the plates' new weight.
 - 1.5 (the executable outputs), not seen on a console or in Cemu:
-  - **the Aroma plugin** has been built (devkitPPC, wut, WUPS 0.9.1) but not run on a Wii U. Not confirmed: that
+  - **the Aroma plugin** has been built (2.1.1: devkitPPC, wut, WUPS 0.8.1) and checked as Aroma's loader reads it
+    (version, section alignment, size, imports), but not run on a Wii U (1.5 - 2.1's was refused by the loader). Not
+    confirmed: that
     Aroma's application-start hook comes after the game's executable is loaded and before it runs; that the plugin's
     memory (where the code cave goes) is below `0x02000000` (checked at run time: the plugin refuses otherwise),
     executable and writable by the game (if it isn't writable, the game would fault at its first write there, e.g. the

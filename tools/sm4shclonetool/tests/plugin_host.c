@@ -1,7 +1,7 @@
 /*
  * The Aroma plugin's patch code (aroma/src/patch_core.c) on a PC, for patchset_test.py: the game's memory is the
  * word list MEMDUMP gives (big-endian address / word pairs; any other address is unmapped), the cave buffer is at
- * CAVE_ADDR (1 MB + 64 KB, the plugin's default).
+ * CAVE_ADDR (512 KB + 64 KB, the plugin's default CAVE_KB: its .bss reserve).
  *
  *   plugin_host PATCH MEMDUMP CAVE_ADDR TITLE_ID UPDATE_VERSION OUT_CAVE > report
  *
@@ -90,7 +90,7 @@ int main(int argc, char **argv) {
     uint32_t cave_addr = (uint32_t) strtoul(argv[3], NULL, 0);
     uint64_t tid = strtoull(argv[4], NULL, 0);
     int ver = atoi(argv[5]);
-    uint32_t room = 1024u * 1024 + 0x10000;
+    uint32_t room = 512u * 1024 + 0x10000;
     uint8_t *cave = malloc(room);
     memset(cave, 0xA5, room);
     m.cave_lo = cave_addr;

@@ -572,6 +572,10 @@ class Session:
                          'from aroma/ (README "The Aroma plugin")')
             self.log('Aroma: %s/<title id>.patch (%d bytes; %d game words, a %d KB cave)'
                      % (os.path.relpath(pd, self.out), len(blob), len(ps.sites), ps.size >> 10))
+            if ps.size > PS.AROMA_CAVE_KB * 1024:
+                self.log('WARNING: the Aroma plugin holds a cave of up to %d KB, this one is %d KB: the plugin will '
+                         'refuse it (nothing patched) unless it is rebuilt with make CAVE_KB=%d (aroma/README.md)'
+                         % (PS.AROMA_CAVE_KB, (ps.size + 1023) >> 10, 1 << (((ps.size + 1023) >> 10) - 1).bit_length()))
         if 'cemu' in outs:
             gd = os.path.join(self.pkg_cemu, 'graphicPacks', CEMU_PACK)
             os.makedirs(gd, exist_ok=True)

@@ -15,6 +15,7 @@ beside the work folder), Sm4shCommand's own loaders on the imported fighters.
 (2.1) Then anim_import_test.py in WORK/anim: FBX / COLLADA animations (the fixtures' fighters with motions, and the
 vanilla fighter folders listed in $S4CT_ANIM_FIGHTERS, separated by the path separator), a build of its own on the
 vanilla executable.
+(2.1.1) The shipped Aroma plugin as Aroma's plugin loader reads it (plugin_wps_test.py), with the outputs' checks.
 """
 import copy
 import json
@@ -561,6 +562,9 @@ def outputs_checks(work, data, reg, e3, standin):
     check('the Aroma plugin is packaged (wiiu/environments/aroma/plugins/sm4shclonetool.wps = aroma/%s)'
           % os.path.basename(SE.AROMA_PLUGIN), os.path.exists(SE.AROMA_PLUGIN) and
           open(plug, 'rb').read() == open(SE.AROMA_PLUGIN, 'rb').read(), True)
+    import plugin_wps_test                       # 2.1.1: the .wps as Aroma's plugin loader reads it
+    for what, got, want in plugin_wps_test.checks(plug if os.path.exists(plug) else SE.AROMA_PLUGIN):
+        check(what, got, want)
     readme = open(os.path.join(out2, 'README.txt')).read()
     check('README.txt: install steps for the patched rpx, the Aroma plugin and the Cemu graphic pack',
           ['INSTALL_TO_code/cross_f.rpx' in readme, 'INSTALL_TO_sd/' in readme, 'INSTALL_TO_cemu/graphicPacks' in readme],

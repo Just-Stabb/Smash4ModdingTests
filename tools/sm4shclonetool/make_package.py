@@ -20,7 +20,8 @@ TOP = 'Sm4shCloneTool'
 FILES = ['cli.py', 'gui.py', 'setup.bat', 'run.bat', 'run_cli.bat', 'requirements.txt', 'README.md', 'LICENSE.txt',
          'THIRD_PARTY.txt']
 FONTS = ['DF_Mincho_SU.ttf', 'DF_Gothic_SU.ttf']
-AROMA = ['README.md', 'Makefile', 'src/main.c', 'src/patch_core.c', 'src/patch_core.h', 'src/cave.S', 'sm4shclonetool.wps']
+AROMA = ['README.md', 'Makefile', 'src/main.c', 'src/patch_core.c', 'src/patch_core.h', 'src/typecheck-gcc.h',
+         'sm4shclonetool.wps']
 
 
 def build(out, shots):

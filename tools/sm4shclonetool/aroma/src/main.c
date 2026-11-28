@@ -8,8 +8,8 @@
  *        sd:/wiiu/sm4shclonetool/<title id>.patch   (e.g. 0005000010144F00.patch), else sd:/wiiu/sm4shclonetool/sm4sh.patch
  *   3. patch_core.c checks it (magic, format, CRC-32, the title in its list, the update version), compares every word
  *      of the game the patch changes with the original the file records (one mismatch: nothing is written), copies the
- *      code cave into this plugin's memory (cave.S) at an address = the file's link base modulo 0x10000 and relocates
- *      it, and writes the game's words;
+ *      code cave into this plugin's memory (sCave, in its .bss) at an address = the file's link base modulo 0x10000
+ *      and relocates it, and writes the game's words;
  *   4. the game's words go through the kernel (KernelCopyData on physical addresses: the game's code is read-only to
  *      applications); the caches are flushed / invalidated.
  * The file format: ../README.md; the tool's writer and the same algorithm in Python: sm4shclonetool/patchset.py.
@@ -35,7 +35,10 @@
 
 WUPS_PLUGIN_NAME("Sm4shCloneTool");
 WUPS_PLUGIN_DESCRIPTION("New fighter / stage slots for Smash 4 v288 (Sm4shCloneTool), without a modified cross_f.rpx");
-WUPS_PLUGIN_VERSION("v1.5.0");
+#ifndef S4CT_VERSION
+#error "S4CT_VERSION (the tool's version, from sm4shclonetool/__init__.py) is set by the Makefile"
+#endif
+WUPS_PLUGIN_VERSION("v" S4CT_VERSION);
 WUPS_PLUGIN_AUTHOR("the Sm4shCloneTool authors");
 WUPS_PLUGIN_LICENSE("MIT");
 
@@ -44,8 +47,20 @@ WUPS_USE_WUT_DEVOPTAB();
 #define PATCH_DIR "fs:/vol/external01/wiiu/sm4shclonetool"
 #define MAX_FILE  (8u * 1024 * 1024)
 
-/* cave.S: the cave's buffer in this plugin's .text */
-extern uint8_t s4ct_cave[], s4ct_cave_end[];
+/* The code cave's home: CAVE_KB KB + 64 KB (the 64 KB to place the cave at the link base modulo 0x10000) in this
+ * plugin's .bss. The plugin loader allocates .bss with the plugin's .data, from the same heap as its .text (Aroma's
+ * module heap, 0x00800000 - 0x01000000: below 0x02000000, where the game's absolute branches reach it), and keeps it
+ * for as long as the plugin is loaded; the cave is copied in again at every start of the game. Not in .text (1.5 -
+ * 2.1 reserved it there as zeros: a 1 MB plugin, and an alignment the loader refuses) and not from MEMAllocFromDefaultHeap
+ * (in a plugin that is the memory mapping module's heap at 0x80000000 and up, out of the branches' reach).
+ * The game also writes data the patch keeps in the cave (the random pools, Kirby's copy table, the new characters'
+ * records): this relies on that memory being writable as well as executable (../README.md, "Not confirmed on a
+ * console"). Nothing in a plugin may ask for more than 0x40 alignment: the loader places .text and .data at 0x40. */
+#ifndef CAVE_KB
+#define CAVE_KB 512
+#endif
+#define CAVE_ROOM ((uint32_t) CAVE_KB * 1024u + 0x10000u)
+static uint8_t sCave[CAVE_ROOM] __attribute__((aligned(0x40)));
 static uint32_t sWord __attribute__((aligned(0x40)));
 static int sNotify = 0;
 
@@ -140,8 +155,7 @@ static void apply_patch(uint64_t tid) {
     }
     s4ct_env env = {game_read, game_mapped, game_write, cave_flush, NULL};
     s4ct_result res;
-    uint32_t room = (uint32_t) (s4ct_cave_end - s4ct_cave);
-    int r = s4ct_apply(d, n, tid, update_version(tid), s4ct_cave, room, (uint32_t) s4ct_cave, &env, &res);
+    int r = s4ct_apply(d, n, tid, update_version(tid), sCave, CAVE_ROOM, (uint32_t) sCave, &env, &res);
     if (r == S4CT_OK) {
         say(0, res.msg);
     } else {

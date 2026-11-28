@@ -1,11 +1,19 @@
 # Sm4shCloneTool Aroma plugin
 
-A Wii U plugin (Aroma, WUPS 0.9) that applies a Sm4shCloneTool clone patch to Super Smash Bros. for Wii U in memory
+A Wii U plugin (Aroma, WUPS 0.8.1) that applies a Sm4shCloneTool clone patch to Super Smash Bros. for Wii U in memory
 when the game starts, so the console runs the game's **own, unmodified cross_f.rpx**. One plugin binary works for every
 clone set: the clones are in the patch file the tool writes (`--exe-output aroma`, or "Aroma plugin patch file" in the
 window).
 
-**Not yet run on a console.** What was checked, and how, is at the end of this file.
+**Not yet run on a console.** What was checked, and how, is at the end of this file. (1.5 - 2.1 shipped a plugin
+that Aroma refused, "Failed to load plugin": see "When Aroma does not load it". 2.1.1's loads as far as the loader's
+own checks go, which the tests now run on the shipped file.)
+
+## Which Aroma
+
+Aroma's plugin loader (WiiUPluginLoaderBackend) **v0.3.3 (May 2024) or later**: the plugin is built with WUPS 0.8.1,
+which every loader since then accepts, the newest (v0.4.x, 2026) included. An older Aroma refuses it ("Incompatible
+version"): update Aroma (its updater, or a fresh copy of the Aroma files on the SD card).
 
 ## Install
 
@@ -23,6 +31,25 @@ and the clones' data files (`INSTALL_TO_data/`) as for any build (your mod's `co
 
 At every start of Smash 4 the plugin shows a notification: "clone patch applied" or why it patched nothing.
 
+## When Aroma does not load it
+
+Aroma says why it skipped a plugin in a notification at boot (and on its log, `udplogserver`). Read the end of the line:
+
+- `Failed to load plugin: fs:/vol/external01/wiiu/environments/aroma/plugins/sm4shclonetool.wps. Incompatible version.`:
+  the loader does not know the plugin's WUPS version. With 2.1.1's plugin (WUPS 0.8.1): Aroma is older than May 2024,
+  update it. (1.5 - 2.1's plugin was WUPS 0.9.1: every loader older than April 2026 said this.)
+- `Failed to load plugin: .../sm4shclonetool.wps` and nothing after it: the loader read the plugin's information but
+  could not place it in memory or link it. 1.5 - 2.1's plugin always risked this: its code section asked for 256-byte
+  alignment, which the loader's buffers (aligned to 64 bytes) only met by chance, and it was 1.1 MB of code. 2.1.1's
+  asks for at most 64 and is about 90 KB of code; if it still happens, Aroma's plugin memory may be full (the plugin
+  needs about 800 KB of it, the cave's 576 KB included): remove some plugins and try again.
+- "Some plugins have been disabled to avoid potential crashes": the newest loaders (v0.4.0 on) disable plugins of WUPS
+  0.7.1 - 0.9.0 built after January 2026 (newlib's "reent bug" of the wut of that time). 2.1.1's plugin is built with
+  the May 2024 wut and carries that build date, so it is not one of them; if it was disabled anyway, enable it again in
+  Aroma's config menu (L + down + minus).
+- No message, but no "clone patch applied" either when Smash 4 starts: the plugin loaded but found no patch file (its
+  log line: "no patch file for ..."), see Install.
+
 ## What it does
 
 At each application start (`ON_APPLICATION_START`), for the running title only if it is Smash 4 (USA / EUR / JPN):
@@ -33,8 +60,8 @@ At each application start (`ON_APPLICATION_START`), for the running title only i
 3. compares every word of the game the patch changes (about 450 for a few clones) with the original the file records;
    **one mismatch and nothing is written** (another mod, another executable, the tool's patched rpx installed too);
 4. copies the code cave (the tool's code space: code, tables, and the data the game writes at run time) into the
-   plugin's own memory (`src/cave.S`, a 1 MB + 64 KB block of its `.text`) at an address equal to the file's link base
-   modulo 0x10000, and relocates it (below);
+   plugin's own memory (`sCave` in `src/main.c`: a 512 KB + 64 KB block of its `.bss`, see "Where the cave lives") at
+   an address equal to the file's link base modulo 0x10000, and relocates it (below);
 5. writes the game's words through the kernel (`KernelCopyData` on physical addresses, Aroma's libkernel: the game's
    code is read-only to applications) after the cave is flushed; then flushes / invalidates the caches.
 
@@ -81,13 +108,52 @@ word), and the tests run the relocated image in the tool's hook emulations.
 `python cli.py patchinfo --patch FILE.patch [--exe cross_f.rpx]` prints what a file holds (and whether that
 executable's words are the originals).
 
+### Where the cave lives
+
+In the plugin's `.bss` (`static uint8_t sCave[CAVE_KB * 1024 + 0x10000]`, 64-byte aligned): a reserve the plugin
+loader allocates and zeroes when it loads the plugin, kept for as long as the plugin is loaded (the cave is copied in
+again, and the game's words written again, at every start of the game). `.bss` takes no room in the file; the loader
+takes it from the same heap as the plugin's code (Aroma's module heap, `0x00800000`-`0x01000000`: below `0x02000000`,
+where an absolute branch reaches from the game's code; the plugin checks the address and refuses otherwise).
+
+Not in `.text` any more: 1.5 - 2.1 reserved the cave there as 1 MB + 64 KB of zeros with a 256-byte alignment, which
+the loader refuses (above). And not from `MEMAllocFromDefaultHeap(Ex)`: in a plugin the loader redirects those to the
+memory mapping module's heap (`MEMAllocFromMappedMemoryEx`, effective addresses from `0x80000000`), out of the game's
+branches' reach. The reserve is fixed when the plugin is built: 512 KB (`CAVE_KB`) holds about 50 fighter clones
+(40 fighters + 8 stages need 381 KB). A bigger project's patch is refused by the plugin ("the cave needs ... KB, the
+plugin has 512 KB"); the tool warns about it at build time; build the plugin with `make CAVE_KB=1024` (or more) for it
+(it then needs that much more of Aroma's plugin memory).
+
 ## Build
 
-Needs devkitPPC, wut, WUPS and Aroma's libkernel and libnotifications (devkitPro's `wiiu-dev`, and the wiiu-env
-releases / docker images `ghcr.io/wiiu-env/wiiupluginsystem`, `libkernel`, `libnotifications`, installed under
-`$DEVKITPRO/wups` and `$DEVKITPRO/wums`). Then `make` (`make CAVE_KB=2048` for a bigger cave; 1024 KB holds about 140
-fighter clones). The tool ships the plugin it was tested with (`sm4shclonetool.wps`, built with devkitPPC (GCC 16.2),
-wut and WUPS 0.9.1); the package's builds copy it into `INSTALL_TO_sd/`.
+Needs devkitPPC, wut, WUPS 0.8.1 and Aroma's libkernel and libnotifications. The shipped plugin is built with the
+wiiu-env docker images (each one's files under `/artifacts` go to `$DEVKITPRO`):
+
+| image | what | where |
+|---|---|---|
+| `ghcr.io/wiiu-env/devkitppc:20240505` | devkitPPC (release 45.2, GCC 13.1.0) and wut | `/opt/devkitpro` = `$DEVKITPRO` |
+| `ghcr.io/wiiu-env/wiiupluginsystem:20240505` | WUPS 0.8.1 | `$DEVKITPRO/wups` |
+| `ghcr.io/wiiu-env/libkernel:20230621` | `KernelCopyData` (module `homebrew_kernel`) | `$DEVKITPRO/wums` |
+| `ghcr.io/wiiu-env/libnotifications:20240426` | notifications (found at run time) | `$DEVKITPRO/wums` |
+
+Then `make` (`DEVKITPRO`, `DEVKITPPC` set; `make CAVE_KB=1024` for a bigger cave). Keep to WUPS 0.8.1: a plugin built
+with a newer WUPS says so in its meta (`wups=0.9.1`) and every loader older than that WUPS refuses it. The Makefile
+also sets the build date (`SOURCE_DATE_EPOCH`, which WUPS writes as the meta's `buildtimestamp`) to the toolchain's,
+May 2024: the newest loaders disable a WUPS 0.7.1 - 0.9.0 plugin built after January 2026 (see "When Aroma does not
+load it"). `src/typecheck-gcc.h` stands in for a header libnotifications' C header includes but does not install. The
+meta's `version=` is the tool's (`../sm4shclonetool/__init__.py`).
+
+The tool ships the plugin it was tested with (`sm4shclonetool.wps`); the package's builds copy it into `INSTALL_TO_sd/`.
+`tests/plugin_wps_test.py` (run by the tool's test suite) reads it as the loader does and fails on: a WUPS version
+other than 0.8.1, a meta version other than the tool's, a loaded section aligned to more than 64 bytes, a `.text` of
+256 KB or more, a cave reserve other than `patchset.AROMA_CAVE_KB`, an import from a module other than `coreinit`,
+`homebrew_kernel`, `homebrew_notifications`, and a build date the newest loaders disable.
+
+Its imports (2.1.1): `coreinit` (file system: `FSA*`; `MCP_Open` / `MCP_GetTitleInfo` / `MCP_Close`; `OSGetTitleID`,
+`OSEffectiveToPhysical`, `DCFlushRange`, `ICInvalidateRange`, `OSReport`, `OSFatal`, mutexes, atomics, thread cleanup,
+`OSDynLoad_*`; the data imports `MEMAllocFromDefaultHeapEx`, `MEMFreeToDefaultHeap`) and `homebrew_kernel`
+(`KernelCopyData`). The notification module is found at run time (`OSDynLoad`); without it the plugin still patches,
+silently.
 
 ## What was checked, and what was not
 
@@ -101,14 +167,17 @@ Checked (the tool's tests, on the game's v288 executable):
 - the C code (`patch_core.c`, built for a PC) writes the same game words and cave bytes as the Python implementation,
   and refuses (writing nothing) a changed word, a damaged file, another title, another update version, a buffer out of
   reach;
-- the plugin builds (no warnings).
+- the plugin builds (no warnings), and the shipped `.wps` passes the plugin loader's own checks as its source does them
+  (WiiUPluginLoaderBackend: the WUPS versions it accepts, the sections' alignment against its 64-byte buffers, the
+  "reent bug" build-date rule; `tests/plugin_wps_test.py`).
 
 Not confirmed on a console:
 - that `ON_APPLICATION_START` comes after the loader has finished with `cross_f.rpx` and before the game runs (it is
   where Aroma plugins patch game code; the original-word check refuses if the code isn't there yet);
-- that Aroma's plugin memory (where `.text` and so the cave are) is below 0x02000000, executable and **writable** from
-  the game (the plugin refuses an address at or past 0x02000000; it can't test the permissions without risking a
-  crash: if the plugin's text is not writable, the game would fault on its first write to the cave, e.g. at the
-  character select's random pick);
+- that the plugin loads on a console (2.1.1's fixes follow the loader's source; not yet seen on a Wii U);
+- that Aroma's plugin memory (where its `.bss`, and so the cave, are: the same heap as its code) is below 0x02000000,
+  **executable** and **writable** from the game (the plugin refuses an address at or past 0x02000000; it can't test
+  the permissions without risking a crash: if that memory is not executable, the game faults at its first call into
+  the cave; if not writable, at its first write to it, e.g. at the character select's random pick);
 - `MCP_GetTitleInfo` on the update title giving 288 (if it fails, the original words still decide);
 - the other regions' v288 executables being the same as the USA one (the original-word check refuses any difference).

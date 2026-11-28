@@ -40,6 +40,10 @@ PROBE_HI, PROBE_LO, PROBE_CHECK = 0x10000, 0x2000, 0x20000
 MAGIC = b'S4CTPTCH'
 FORMAT = 1
 GAME_VERSION = 288
+# the room the shipped Aroma plugin reserves for the cave (aroma/src/main.c CAVE_KB; + 64 KB to place it at LINK mod
+# ALIGN): a patch with a bigger cave is refused by the plugin ("the cave needs ... KB") until it is rebuilt with a larger
+# CAVE_KB (tests/plugin_wps_test.py checks the .wps reserves this)
+AROMA_CAVE_KB = 512
 # Super Smash Bros. for Wii U: USA, EUR, JPN (the base titles; the code runs from the v288 update)
 TITLE_IDS = (0x0005000010144F00, 0x0005000010145000, 0x0005000010110E00)
 # Cemu's module checksum (RPLModule::patchCRC) of the game's v288 cross_f.rpx as Nintendo ships it

@@ -2,7 +2,7 @@
 
 The tool for other creators (`tools/sm4shclonetool/`, user guide in its `README.md`): clones fighters and stages into
 new slots on a **vanilla** game, BrawlEx-Clone-Engine style, and (2.0) imports animations, effects, sounds and articles
-into any fighter (article cloning included: "2.0" near the end; FBX / COLLADA animations: "2.1" at the end). It is built on the research generators in `tools/`
+into any fighter (article cloning included: "2.0" near the end; FBX / COLLADA animations: "2.1" near the end; the Aroma plugin fixed for Aroma's loader: "2.1.1" at the end). It is built on the research generators in `tools/`
 (kind expansion, weapon kinds, effect banks, custom moves, stage slots) but carries none of this repository's own
 executable patches or fighters: it starts from the creator's own cross_f.rpx and data.
 
@@ -570,8 +570,10 @@ sm4shclonetool/patchset.py   export (relocation classification, veneers), apply 
                              the plugin file (plugin_bytes / read_plugin), Cemu (cemu_patches / cemu_rules / cemu_hash)
 sm4shclonetool/ppcflow.py    PowerPC register reads / writes (decode) and a forward liveness check (dead_at)
 aroma/                       the plugin: src/patch_core.c (parse / check / apply, no Wii U calls), src/main.c (WUPS
-                             hooks, MCP, KernelCopyData, notifications), src/cave.S (the cave buffer in .text),
-                             Makefile, README.md (install, the file format, what is confirmed), sm4shclonetool.wps
+                             hooks, MCP, KernelCopyData, notifications, the cave buffer sCave in .bss; 1.5 - 2.1:
+                             src/cave.S in .text), Makefile (WUPS 0.8.1, 2.1.1), README.md (install, which Aroma,
+                             the loader's errors, the file format, what is confirmed), sm4shclonetool.wps
+tests/plugin_wps_test.py     (2.1.1) the shipped .wps as Aroma's plugin loader reads it
 exe.generate(view, base, reg) the generators run at any base (exe.build = generate + the rpx writing, unchanged)
 tests/patchset_test.py, tests/plugin_host.c   the checks below
 ```
@@ -580,8 +582,8 @@ tests/patchset_test.py, tests/plugin_host.c   the checks below
 
 | the patched rpx | why | Aroma plugin | Cemu graphic pack |
 |---|---|---|---|
-| `.text` grown from `0x04B77E1C` to the code space's end (at least `0x04BB8000`; the section's zlib size prefix and its compressed size) | room for the cave after the game's code | nothing can grow a loaded section: the cave goes into the plugin's own memory (a 1 MB + 64 KB block of its `.text`, `cave.S`), relocated | the cave goes into a Cemu code cave (Cemu allocates it, `codeCaveSize`), relocated |
-| the RPL file info's `textSize` (+4) raised past `0x2BB8670` when the cave passes `0x04BB8670` (about 30+ fighters) | the loader maps the text region the file asks for | not needed (no part of the patch is in the game's region past its code); the limit is the plugin's buffer (`CAVE_KB`, 1024 KB: 40 fighters + 8 stages need 381 KB) | not needed; Cemu's cave area is 4 MB for every pack |
+| `.text` grown from `0x04B77E1C` to the code space's end (at least `0x04BB8000`; the section's zlib size prefix and its compressed size) | room for the cave after the game's code | nothing can grow a loaded section: the cave goes into the plugin's own memory (2.1.1: a 512 KB + 64 KB block of its `.bss`; 1.5 - 2.1: of its `.text`), relocated | the cave goes into a Cemu code cave (Cemu allocates it, `codeCaveSize`), relocated |
+| the RPL file info's `textSize` (+4) raised past `0x2BB8670` when the cave passes `0x04BB8670` (about 30+ fighters) | the loader maps the text region the file asks for | not needed (no part of the patch is in the game's region past its code); the limit is the plugin's buffer (`CAVE_KB`, 512 KB since 2.1.1, 1024 KB before: 40 fighters + 8 stages need 381 KB; the build warns past it) | not needed; Cemu's cave area is 4 MB for every pack |
 | relocations at patched words moved to a dummy word in the marker block (`r_offset`; 124 for run_all's registry: HA16 / LO16 against the game's own sections) | so the loader does not write the original back over a patched word | not needed: the plugin writes after the loader. Its "original" check reads the loaded words; every relocation at a patched word resolves to the file's own word (the main executable loads at its link addresses; checked for all 124: `R_PPC_ADDR16_HA` / `LO` against `.text` / `.data` / `.rodata` symbols, the result = the file's word), so the file's originals are the loaded ones | the same: Cemu applies graphic packs after the module is loaded and relocated |
 | the marker block at `0x04B78000` (registry, originals, moved relocations, zlib JSON) | incremental, idempotent re-patching | the patch file carries the originals (and a JSON summary: tool version, clones, the source's SHA-1); nothing in memory | the originals are not needed (Cemu matches the module checksum) |
 | the CRC section, recompressed sections, the file's layout (`rpx_compact`) | a valid RPX | file only | file only |
@@ -650,13 +652,34 @@ cave stops it), zeroes and fills the cave, relocates it, flushes it (DC flush / 
 words with `KernelCopyData` (physical addresses from `OSEffectiveToPhysical`; the game's code is read-only to
 applications) and flushes each. Nothing of the game is written before every check passes.
 
-Where the cave lives: the plugin's own `.text` (`cave.S`, zeros, 1 MB + 64 KB: the 64 KB to place it at `L` mod
-0x10000). `.text` because that memory is certainly executable (the plugin's own code runs from it); it must also be
-writable (the game writes the cave's run-time data) and below `0x02000000` (the absolute branches). Aroma loads WUMS
-modules and plugins into its module area under `0x01000000` (as far as known), mapped readable / writable / executable;
-the plugin checks the address at run time and refuses past `0x02000000`, but cannot test the permissions without
-risking a fault. If the plugin's `.text` turns out not to be writable from the game, the cave's data part has to move
-to a writable block (the relocation table already tells data from code: ADDR32 / HA16 targets; not built).
+Where the cave lives (2.1.1): the plugin's `.bss` (`sCave` in `src/main.c`, `CAVE_KB` 512 KB + 64 KB: the 64 KB to
+place it at `L` mod 0x10000; 64-byte aligned). It must be executable, writable (the game writes the cave's run-time
+data) and below `0x02000000` (the absolute branches). From Aroma's source (WiiUPluginLoaderBackend
+`PluginLinkInformationFactory::load`, WUMSLoader `RelocationUtils` / `defines.h`): the loader allocates a plugin's
+`.text` and its `.data` / `.bss` with `new[]` in the loader (a WUMS module, whose default heap WUMSLoader points at its
+module heap, `0x00800000`-`0x01000000`), so `.bss` is in the same memory as the plugin's own code: executable as far as
+the code is, and below `0x02000000`. The plugin checks the address at run time and refuses past `0x02000000`, but
+cannot test the permissions without risking a fault. If that memory turns out not to be writable from the game, the
+cave's data part has to move to a writable block (the relocation table already tells data from code: ADDR32 / HA16
+targets; not built). Not from `MEMAllocFromDefaultHeap(Ex)` at run time: in a plugin the loader relocates those
+imports to the memory mapping module's `MEMAllocFromMappedMemory(Ex)` (`PluginManagement::doRelocation`,
+`DefaultPluginHeapMemoryAllocator`), whose heaps are at effective `0x80000000` and up (MemoryMappingModule
+`MEMORY_START_BASE`): out of the branches' reach. So the reserve's size is fixed at build time.
+
+1.5 - 2.1 kept the cave in `.text` (`cave.S`: 1 MB + 64 KB of zeros, `.balign 256`). Aroma refused that plugin on a
+console ("Failed to load plugin: <path>", reported before 2.1.1): the loader places `.text` in a buffer aligned to 0x40 only
+(`HeapMemoryFixedSizePool`, `ROUNDUP(address, 0x40)` after `new[]`) and returns nothing for a section whose
+`sh_addralign` that destination does not meet ("Address not aligned"); `.text` asked for 0x100. It was also built with
+WUPS 0.9.1, which only loaders from April 2026 (v0.4.0) accept ("... Incompatible version." on any older one).
+
+The plugin's build (2.1.1, `aroma/Makefile`): WUPS 0.8.1 (`wups=0.8.1`: accepted by `PluginMetaInformationFactory`
+since 2024-05-05, loader v0.3.3, to the newest), wut / devkitPPC of May 2024 (the `ghcr.io/wiiu-env/devkitppc:20240505`
+image), libkernel 20230621, libnotifications 20240426, linked with the C++ driver (libnotifications needs libstdc++).
+The build date is pinned to the toolchain's (`SOURCE_DATE_EPOCH` 2024-05-05): loaders since v0.4.0 disable a WUPS
+0.7.1 - 0.9.0 plugin whose `buildtimestamp` is on or after 2026-01-25 (`hasPossiblyReentBug`: newlib's reent with the
+wut of 2026), which the plugin, built with the 2024 wut, is not. Every loaded section asks for at most 0x40; `.text` is
+about 94 KB; imports: `coreinit` and `homebrew_kernel` (`KernelCopyData`) only (the notification module is found with
+`OSDynLoad` at run time). `tests/plugin_wps_test.py` checks each of these on the shipped file (run_all runs it).
 
 ### Cemu (`cemu_patches`, `cemu_rules`)
 
@@ -1107,3 +1130,15 @@ weights against the FBX SDK's own evaluation (slopes per second, the weights' 16
 taken from the SDK's documented key attributes, not checked against files the SDK wrote); InheritType 0 / 2 (read as 1);
 COLLADA `skew`, `instance_node` and `library_nodes` skeletons; non-uniform per-bone axis corrections (a file whose bones
 were re-oriented one by one, e.g. Blender's "automatic bone orientation" on import, is refused).
+
+## 2.1.1: the Aroma plugin, fixed for Aroma's plugin loader
+
+A console with Aroma refused 1.5 - 2.1's `sm4shclonetool.wps` ("Failed to load plugin: <path>", no "Incompatible
+version"): its `.text` asked for 0x100 alignment (the cave's `.balign 256` in `cave.S`) and the plugin loader's buffers
+are aligned to 0x40 only. 2.1.1: the cave is a `.bss` reserve (512 KB + 64 KB), nothing asks for more than 0x40, `.text`
+is about 94 KB, and the plugin is built with WUPS 0.8.1 (every loader since May 2024) and a May 2024 build date (the
+newest loaders' "reent bug" rule). Details and the sources each reason comes from: "The plugin's placement and file"
+above, and `aroma/README.md` ("Which Aroma", "When Aroma does not load it", "Where the cave lives"). The tool warns
+when a project's cave passes the plugin's reserve (`patchset.AROMA_CAVE_KB`); `tests/plugin_wps_test.py` checks the
+shipped `.wps`: meta (`wups`, `name`, `version` = the tool's), every loaded section's alignment, `.text` size, the
+cave reserve, the imports' modules, the build date.
