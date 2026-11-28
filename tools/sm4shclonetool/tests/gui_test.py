@@ -66,11 +66,30 @@ def main():
     ok = d.get('voices', 0) > 0
     print('%s voices tab: %d lines of the project\'s last clone with banks listed' % ('ok  ' if ok else 'FAIL', d.get('voices', 0)))
     fails += not ok
-    e = shot(py, ['--tab', 'import', '--import-target', 'szerosuit'], os.path.join(shots, 'gui_import.png'), home)
+    pick = os.path.join(home, 'Animations')             # (2.1) the animation file picker: .omo / .fbx / .dae listed
+    os.makedirs(pick, exist_ok=True)
+    for f in ('Kick.fbx', 'Spin.dae', 'Wave.omo', 'notes.txt', 'model.vbn'):
+        open(os.path.join(pick, f), 'w').close()
+    e = shot(py, ['--tab', 'import', '--import-target', 'szerosuit', '--browse', pick], os.path.join(shots, 'gui_import.png'),
+             home)
     ok = e.get('effect_entries', 0) > 0 and 'error' not in e
     print('%s import tab (2.0): szerosuit\'s effect bank listed (%d entries), %d item(s) imported into it so far'
           % ('ok  ' if ok else 'FAIL', e.get('effect_entries', 0), e.get('imported', 0)))
     fails += not ok
+    pk = e.get('picker') or {}
+    ok = bool(pk.get('png')) and os.path.exists(pk['png']) and pk.get('types', [None])[0] == \
+        'Animations (OMO, FBX, COLLADA)' and {'FBX', 'COLLADA', 'OMO (Smash 4)'} <= set(pk.get('types', []))
+    print('%s import tab (2.1): the animation file picker opens on .omo / .fbx / .dae (types %s; %s)'
+          % ('ok  ' if ok else 'FAIL', pk.get('types'), os.path.basename(pk.get('png') or '') or pk.get('error')))
+    fails += not ok
+    try:                                                # the README's crops: the tabs down, without the folder fields
+        from PIL import Image
+        for f in ('gui_import.png',):
+            im = Image.open(os.path.join(shots, f))
+            if im.height > 900:
+                im.crop((0, 182, im.width, 982)).save(os.path.join(shots, f))
+    except Exception as x:                              # noqa: BLE001
+        print('note: crop: %s' % x)
     sys.exit(1 if fails else 0)
 
 

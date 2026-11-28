@@ -14,7 +14,10 @@ Research and formats
   as such, and must not be misrepresented as being the original software. 3. This notice may not be removed or
   altered from any source distribution.
 - Smash Forge (MIT): the NUT texture header layout and the GX2 (de)swizzle (NUT.cs / GTX.cs) followed by
-  vendor/nut.py; GTX.cs ports AboodXD's GTX Extractor.
+  vendor/nut.py; GTX.cs ports AboodXD's GTX Extractor. The OMO rotation type 10 (OMOOld.cs) read by vendor/omo.py.
+- (2.1) FBX and COLLADA: the files are read by the tool's own code (sm4shclonetool/anim_import.py, vendor/fbx_bin.py),
+  following Autodesk's published FBX SDK documentation (the node transform order, the curve key attributes) and the
+  Khronos COLLADA 1.4.1 specification; no SDK or library code is included.
 - SALT, Sammi Husky (MIT): the ACMD command table (vendor/acmd_info.json, from Scripting/AnimCMD/CMD_INFO.cs).
 - The community parameter spreadsheets (Sm4sh_params.xlsx) for the parameter files' layouts.
 - Lumen (.lm) layout reading: vendor/chara_layout.py.

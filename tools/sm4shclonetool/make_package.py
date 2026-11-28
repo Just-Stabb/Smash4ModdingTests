@@ -61,9 +61,11 @@ def standalone_check(zpath, exe):
         print(r.stdout.strip()[:400], r.stderr.strip()[-800:])
         r2 = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, %r); '
                              'from sm4shclonetool import _paths; import kind_expand, nut, add_fighter; '
-                             'print(kind_expand.__file__)' % top], cwd=tmp, capture_output=True, text=True)
+                             'import omo, fbx_bin; from sm4shclonetool import anim_import, importer; '
+                             'print(kind_expand.__file__); print(omo.__file__); print(fbx_bin.__file__)' % top], cwd=tmp, capture_output=True, text=True)
         print(r2.stdout.strip(), r2.stderr.strip()[-400:])
-        ok = r.returncode == 0 and os.path.join(top, 'vendor') in r2.stdout
+        ok = r.returncode == 0 and all(os.path.join(top, 'vendor', m) in r2.stdout for m in ('kind_expand.py', 'omo.py',
+                                                                                             'fbx_bin.py'))
         print('standalone check: %s' % ('ok' if ok else 'FAILED'))
         return ok
     finally:

@@ -493,7 +493,7 @@ def article_checks(pkg, data, imp, reg):
     check('fox/gun2: the paralyzer bullet\'s effects imported into Fox\'s bank with it (%d)' % len(fx), len(fx) >= 3, True)
 
 
-def sm4shcommand(work, proj, data, imp, s4c):
+def sm4shcommand(work, proj, data, imp, s4c, fighters=('szerosuit', 'zssclone', 'fox', 'foxclone')):
     if not s4c or not os.path.exists(os.path.join(s4c, 'SM4SHCommand.exe')):
         check('Sm4shCommand (its loaders on the imported fighters): skipped, no built SM4SHCommand.exe given', True)
         return
@@ -518,22 +518,22 @@ def sm4shcommand(work, proj, data, imp, s4c):
     merged(view, data, os.path.join(proj, 'INSTALL_TO_data'))
     pr = os.path.join(proj, I.NAMES_FILE)
     try:
-        for fighter in ('szerosuit', 'zssclone', 'fox', 'foxclone'):
+        for fighter in fighters:
             exp = os.path.join(work, 'sc_expect_%s.txt' % fighter)
             root = os.path.join(view, 'fighter', fighter)
             mt = os.path.join(root, 'script', 'animcmd', 'body', 'motion.mtable')
             lines = ['fighter\t%s\t%s' % (root, view), 'names\t%s' % pr,
                      'aliases\t%s' % os.path.join(proj, I.ALIASES_DIR, fighter + '.txt'),
                      'count\t%d' % (os.path.getsize(mt) // 4 if os.path.exists(mt) else -1)]
-            for r in imp['motions'].get(fighter, []):
+            for r in imp.get('motions', {}).get(fighter, []):
                 lines.append('motion\t%d\t%s\t%s.omo\t%d' % (r['index'], r['name'], r['anim'],
                                                              -1 if r['flags_from'] is None else r['flags_from']))
-            for r in imp['sounds'].get(fighter, []):
+            for r in imp.get('sounds', {}).get(fighter, []):
                 b = AU.Bank(open(os.path.join(root, 'sound', r['bank']), 'rb').read())
                 t = b.tones[r['tone']]
                 lines.append('sound\t0x%08X\t%s\t%d\t%d' % (r['id'], r['name'], t['samples'], t['channels']))
                 lines.append('alias\t0x%08X\t%s' % (r['id'], r['alias']))
-            for r in imp['effects'].get(fighter, []):
+            for r in imp.get('effects', {}).get(fighter, []):
                 efc_p, ptcl_p = I.bank_paths(root, fighter)
                 e = EFC.Efc(open(efc_p, 'rb').read())
                 p = PT.Ptcl(open(ptcl_p, 'rb').read())

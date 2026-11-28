@@ -7,7 +7,8 @@ Everything goes into the package (INSTALL_TO_data) as every clone's files do: ea
 registry records what was imported (reg["imports"]), so a rebuild finds it again (same names: same slots and ids) and
 the executable's motion tables (motion_exe.py) are made from it.
 
-Motions (import_motions): per imported animation
+Motions (import_motions): per imported animation (an .omo, or (2.1) an FBX / COLLADA file converted to the fighter's
+.omo files in memory by anim_import.py: its main animation and the part animations whose bones it moves)
   - its .omo added to the fighter's motion/body/main.pac as `<prefix>Main<code><Name>.omo` (prefix: the pack's own,
     e.g. FitSZerosuitBody; code: the file's own [A-Z]NN or Z00), its part animations (hands / props) to their packs;
   - a new motion kind (index = the fighter's motion count + i): an entry in motion.mtable (the hash of the script name
@@ -33,6 +34,7 @@ import shutil
 import struct
 
 from . import _paths  # noqa: F401
+from . import anim_import as AI
 from . import pac as PAC
 from . import roster as R
 
@@ -160,10 +162,104 @@ def _code(fname):
     return m.group(1) if m else 'Z00'
 
 
+def skeleton(tgt):
+    """(2.1) the fighter's anim_import.Skeleton: its model.vbn and its motion packs' layout (the package's copy first,
+    then the data folder; a clone not built yet: its base's)"""
+    names = [tgt.name] + ([tgt.base] if tgt.base and tgt.base != tgt.name else [])
+    vbn = None
+    for nm in names:
+        vbn = R.first([tgt.pkg, tgt.data], os.path.join('fighter', nm, 'model', 'body', 'c00', 'model.vbn'))
+        if vbn:
+            break
+    if not vbn:
+        raise ImportError_('%s: no model/body/c00/model.vbn (the skeleton an FBX / COLLADA animation is mapped onto)'
+                           % tgt.name)
+    packs = {}
+    for nm in names:
+        for root in (tgt.pkg, tgt.data):
+            d = os.path.join(root, 'fighter', nm, 'motion', 'body')
+            for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+                if f.lower().endswith('.pac') and f[:-4].lower() not in packs:
+                    packs[f[:-4].lower()] = os.path.join(d, f)
+        if packs:
+            break
+    import hashlib
+    h = hashlib.sha1(open(vbn, 'rb').read())
+    entries = []
+    for stem, p in sorted(packs.items()):
+        d = open(p, 'rb').read()
+        h.update(stem.encode() + d[:64] + struct.pack('>Q', len(d)))
+        try:
+            entries.append((stem, PAC.Pac(d).entries))
+        except ValueError:
+            continue
+    key = h.hexdigest()
+    if key not in _SKELETONS:
+        try:
+            _SKELETONS[key] = AI.Skeleton(open(vbn, 'rb').read(), entries, tgt.name)
+        except AI.AnimError as e:
+            raise ImportError_(str(e))
+    return key, _SKELETONS[key]
+
+
+_SKELETONS = {}
+
+
+def scene_options(it):
+    return {'take': it.get('take') or None, 'want': it.get('frames') or None,
+            'scale': float(it['scale']) if it.get('scale') not in (None, '') else None,
+            'auto_parts': it.get('auto_parts') or 'moved',
+            'ticks': float(it['ticks']) if it.get('ticks') not in (None, '') else None}
+
+
+def motion_data(tgt, it):
+    """(2.1) an item's animation: (main .omo bytes, {part stem: .omo bytes}, [what the conversion found]). An .omo is
+    taken as it is; an FBX / COLLADA file is converted for the fighter's skeleton (the main animation and the part
+    animations whose bones it moves); a part given as an FBX / COLLADA file gives that part's bones of it."""
+    path = it['omo']
+    notes = []
+    parts = {}
+    if AI.is_scene(path):
+        key, skel = skeleton(tgt)
+        try:
+            res = AI.convert_cached(path, key, skel, **scene_options(it))
+        except AI.AnimError as e:
+            raise ImportError_(str(e))
+        omo = res.main
+        parts.update(res.parts)
+        notes.append(res.summary)
+    else:
+        omo = open(path, 'rb').read()
+        if omo[:4] != b'OMO ':
+            raise ImportError_('%s: not an OMO animation (an .omo, .fbx or .dae file)' % path)
+    for stem, p in sorted((it.get('parts') or {}).items()):
+        stem = stem.lower()
+        if AI.is_scene(p):
+            key, skel = skeleton(tgt)
+            try:
+                res = AI.convert_cached(p, key, skel, **scene_options(it))
+            except AI.AnimError as e:
+                raise ImportError_(str(e))
+            if stem not in res.forced:
+                raise ImportError_('%s: none of the bones of %s.pac\'s animations are in it (it has: %s)' % (
+                    p, stem, ', '.join(sorted(res.forced)) or 'main bones only'))
+            parts[stem] = res.forced[stem]
+            notes.append('part %s from %s' % (stem, res.summary))
+        else:
+            d = open(p, 'rb').read()
+            if d[:4] != b'OMO ':
+                raise ImportError_('%s: not an OMO animation (an .omo, .fbx or .dae file)' % p)
+            parts[stem] = d
+    return omo, parts, notes
+
+
 def import_motions(tgt, items, reg, out_dir, log=print, read=None):
-    """items: [{'name': script name, 'omo': .omo path, 'copy': motion index / script name to copy the scripts, the vl
-    entry and the flags from (None: empty scripts, a zero vl entry), 'loop': bool (vl byte 1 = 6), 'parts': {part
-    pac stem: .omo path}}]. Returns the fighter's import records (all of them, this build's added / replaced)."""
+    """items: [{'name': script name, 'omo': .omo / (2.1) .fbx / .dae path, 'copy': motion index / script name to copy
+    the scripts, the vl entry and the flags from (None: empty scripts, a zero vl entry), 'loop': bool (vl byte 1 = 6),
+    'parts': {part pac stem: .omo / .fbx / .dae path}; (2.1) for an FBX / COLLADA file: 'take' (the take / clip),
+    'frames' ('FIRST-LAST', the file's frames), 'scale' (positions x scale; default fitted from the rest pose),
+    'ticks' (the file's time units a second; default seconds), 'auto_parts' ('moved': the parts whose bones it
+    moves, 'all', 'none')}]. Returns the fighter's import records (all of them, this build's added / replaced)."""
     import acmd
     recs = imports(reg).setdefault('motions', {}).setdefault(tgt.name, [])
     mt_rel = tgt.rel('script', 'animcmd', 'body', 'motion.mtable')
@@ -210,9 +306,9 @@ def import_motions(tgt, items, reg, out_dir, log=print, read=None):
         if not NAME_RX.match(name):
             raise ImportError_('%s: motion name %r: a letter, then letters / digits / _ (up to 63)' % (tgt.name, name))
         h = acmd.crc(name)
-        omo = open(it['omo'], 'rb').read()
-        if omo[:4] != b'OMO ':
-            raise ImportError_('%s: not an OMO animation' % it['omo'])
+        omo, part_blobs, notes = motion_data(tgt, it)
+        for n_ in notes:
+            log('%s: motion %s: %s' % (tgt.name, name, n_))
         anim = it.get('anim') or '%sMain%s%s.omo' % (prefix, _code(it['omo']), name)
         old = by_name.get(name)
         if old is None:
@@ -228,17 +324,13 @@ def import_motions(tgt, items, reg, out_dir, log=print, read=None):
                 pac.entries = [e for e in pac.entries if e[0] != old['anim'] + '.omo']
         pac.put(anim, omo)
         part_hashes = {}
-        for stem, path in sorted((it.get('parts') or {}).items()):
-            stem = stem.lower()
+        for stem, d in sorted(part_blobs.items()):
             if stem not in part_pacs:
-                raise ImportError_('%s: no motion/body/%s.pac for the part animation %s' % (tgt.name, stem, path))
+                raise ImportError_('%s: no motion/body/%s.pac for the part animation of %s' % (tgt.name, stem, name))
             pp = tgt.writable(tgt.rel('motion', 'body', part_pacs[stem]))
             ppac = PAC.Pac.load(pp)
             tag = _part_tag(ppac, prefix) or stem.capitalize()
             pname = (it.get('part_names') or {}).get(stem) or '%s%s%s%s.omo' % (prefix, tag, _code(it['omo']), name)
-            d = open(path, 'rb').read()
-            if d[:4] != b'OMO ':
-                raise ImportError_('%s: not an OMO animation' % path)
             ppac.put(pname, d)
             ppac.save(pp)
             part_hashes[stem] = PAC.anim_hash(pname)
@@ -794,11 +886,17 @@ def plan(items, reg, pkg, data, exe=None):
                     raise ImportError_('motion name %r: a letter, then letters / digits / _' % it.get('name'))
                 if not os.path.exists(it.get('omo') or ''):
                     raise ImportError_('no animation file %r' % it.get('omo'))
+                for p in (it.get('parts') or {}).values():
+                    if not os.path.exists(p or ''):
+                        raise ImportError_('no part animation file %r' % p)
                 if (tgt.name, 'motion', it['name'].lower()) in seen:
                     raise ImportError_('motion %s twice' % it['name'])
                 seen.add((tgt.name, 'motion', it['name'].lower()))
-                files.append('fighter/%s/motion/body/main.pac, script/animcmd/body/ (motion.mtable + the four .bin), '
-                             'param/fighter/fighter_param_vl_%s.bin: motion %s' % (tgt.name, tgt.name, it['name']))
+                _omo, parts, notes = motion_data(tgt, it)        # (2.1) an FBX / COLLADA file: converted (checked)
+                files.append('fighter/%s/motion/body/main.pac%s, script/animcmd/body/ (motion.mtable + the four .bin), '
+                             'param/fighter/fighter_param_vl_%s.bin: motion %s' % (
+                                 tgt.name, ''.join(', %s.pac' % s for s in sorted(parts)), tgt.name, it['name']))
+                files += ['  motion %s: %s' % (it['name'], n_) for n_ in notes]
             elif what == 'effect':
                 efc, _ptcl = effect_source(it, pkg, data)
                 if not os.path.exists(efc):

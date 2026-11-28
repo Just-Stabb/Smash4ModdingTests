@@ -45,9 +45,16 @@ CLONES:
 
 IMPORTER (2.0): `import` adds animations, effects, sounds and articles to a fighter (a vanilla one by its folder name,
 or a clone of the project) and rebuilds the package and the executable patch (check / build take the same options):
-  --motion TARGET:NAME=FILE.omo[,copy=MOTION][,loop=0|1][,part=STEM@FILE.omo...]
-       a new motion kind NAME playing FILE.omo (its index is printed); copy: a motion (its index 0x.., or its script
-       name) whose four scripts, vl group 1 entry and flags the new one starts with (default: empty scripts)
+  --motion TARGET:NAME=FILE[,copy=MOTION][,loop=0|1][,part=STEM@FILE...][,take=NAME][,frames=A-B][,scale=X]
+           [,ticks=N][,parts=moved|all|none]
+       a new motion kind NAME playing FILE (its index is printed): an .omo, or (2.1) an FBX (binary / ASCII 7.x) or
+       COLLADA .dae animation of the fighter's skeleton, converted to its .omo files (the main animation, and the part
+       animations whose bones the file moves: parts=all writes every part whose bones it has, none only the main one);
+       copy: a motion (its index 0x.., or its script name) whose four scripts, vl group 1 entry and flags the new one
+       starts with (default: empty scripts); part: a part animation (.omo, or that part's bones of an FBX / .dae);
+       take: the FBX take / COLLADA clip (default the first); frames: the file's frames A to B (default its span);
+       scale: positions x X (default fitted from the rest pose); ticks: the file's times count N a second (files
+       written by assimp: 1000, or the frame rate)
   --effect TARGET:SOURCE:ENTRY[,name=SETNAME]      entry ENTRY of fighter SOURCE's effect bank (`effects --source`)
   --effect-file TARGET:FILE.efc:ENTRY[,name=..]    ... of any bank (its .ptcl beside it, model/ for its models)
   --sound TARGET:FILE.wav|FILE.idsp[,name=TONE][,alias=TEXT][,bank=se|vc|FILE][,volume=DB][,loop=1][,trim=0][,normalize=0]
@@ -178,6 +185,14 @@ def parse_imports(a):
             elif k == 'part':
                 stem, _, f = v.partition('@')
                 it['parts'][stem] = f
+            elif k in ('take', 'frames'):
+                it[k] = v
+            elif k in ('scale', 'ticks'):
+                it[k] = float(v)
+            elif k == 'parts':
+                it['auto_parts'] = v
+            else:
+                sys.exit('--motion: unknown key %r (copy, loop, part, take, frames, scale, ticks, parts)' % k)
         out.append(it)
     for e in a.effect or []:
         tgt, src, rest = e.split(':', 2)

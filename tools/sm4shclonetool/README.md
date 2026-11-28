@@ -11,6 +11,11 @@ fighter, a vanilla one or a clone the tool made, written so Sm4shCommand opens t
 copy of any fighter's article as a weapon kind of its own (its own model, motions, scripts, effects, sounds), owned
 by a fighter you choose, spawned by a new article id. See "The importer (2.0)".
 
+**2.1: FBX and COLLADA animations.** The importer also takes `.fbx` (binary or ASCII, FBX 7.x) and `.dae` (COLLADA)
+animations of the fighter's skeleton, from Blender or any other tool: their convention (bone axes, up axis, unit) is
+found from the file's rest pose, and they become the fighter's `.omo` files (its main and hand / part animations). See
+"Animations from FBX and COLLADA files (2.1)".
+
 ![Fighters tab](screenshots/gui_fighters_vanilla_ui.png)
 
 (Screenshots from a test setup whose UI folder has only a few portraits: the others are drawn as name tiles. With
@@ -154,12 +159,16 @@ to the import list; **Check** / **Build** (below) build them with the clones (th
 
 | section | what you give | what it makes |
 |---|---|---|
-| Animation | a name (its script name), an `.omo`, optionally a motion to copy the scripts from (its number `0x50` or its script name `Attack11`), "loops", a part animation (`lhand`, `rhand`, `<name>pt1` ...) | a new motion kind (printed: the fighter's motion count + n): the animation in its `motion/body/main.pac`, an entry in `motion.mtable`, a script in game / effect / sound / expression.bin (empty, or the copied motion's), its vl group 1 entry, its names for Sm4shCommand; the executable's motion table grows |
+| Animation | a name (its script name), an `.omo`, `.fbx` or `.dae` file, optionally a motion to copy the scripts from (its number `0x50` or its script name `Attack11`), "loops", a part animation (`lhand`, `rhand`, `<name>pt1` ...: an `.omo`, or that part's bones of an `.fbx` / `.dae`); for an FBX / COLLADA file its take / clip, a frame range and a scale (all optional). **Check file** shows what the conversion finds | a new motion kind (printed: the fighter's motion count + n): the animation in its `motion/body/main.pac`, an entry in `motion.mtable`, a script in game / effect / sound / expression.bin (empty, or the copied motion's), its vl group 1 entry, its names for Sm4shCommand; the executable's motion table grows |
 | Effects | a source fighter (**List** shows its bank's entries) or any `.efc` file, the entries to copy, a new name | the emitter sets (with their textures, shaders, key animations, meshes, effect models) in the fighter's bank, one `.efc` entry each: new effect ids `0x3KK0nnnn` (printed) |
 | Sounds | a WAV (or an IDSP), the bank (`se` / `vc` / a bank file), a tone name, an alias, the volume, "loops" | a new tone of the bank (and its costume banks), a new label of its soundlabeltable row: a new sound id (printed), the alias in Sm4shCommand's aliases file |
 | Article | a new name, the article it copies (any fighter's: pick the fighter, then its article), its max instances | a new weapon kind owned by the fighter, its files copied under the new name, its effects / sounds moved to the fighter's banks: a new article id (printed) |
 
 The right side lists what is waiting to be built and what was imported into that fighter so far (with the ids).
+
+The animation file picker (2.1) lists `.omo`, `.fbx` and `.dae` files (its other choices: each type alone, all files):
+
+![Animation file picker](screenshots/gui_import_picker.png)
 
 ### Plan, Check, Build
 
@@ -418,6 +427,42 @@ the intangible window). An imported animation gets all three:
 change motion, your MSC edit) or a status the base's native code runs (which only knows the game's own numbers). The
 CPU's attack table (`script/ai/attack_data.bin`) has room for motions below 0x611.
 
+### Animations from FBX and COLLADA files (2.1)
+
+An animation made in Blender, Maya, 3ds Max or any other tool can be imported as it is exported: **FBX** (binary or
+ASCII, FBX 7.x: 7.0 to 7.7) or **COLLADA** (`.dae`). It must animate the fighter's own skeleton (its
+`model/body/c00/model.vbn`, e.g. the fighter's model imported into your tool with its bones): the tool matches the bones
+by name, converts the animation and imports it like an `.omo` (a new motion kind, its scripts, names, the executable's
+tables). The conversion happens in memory during the build; the files you give are only read.
+
+- **Bones**: by name (FBX: the node's name; COLLADA: its `name`, `sid` or `id`, also `<armature>_<bone>`). Bones in the
+  file the fighter doesn't have (Blender's `*_end` leaves, helper bones) are listed and skipped. The fighter's bones the
+  file doesn't have keep their rest pose (and a bone's children keep where the file puts them).
+- **The convention is detected, not assumed**: the file's rest pose (its bones' static transforms, or its bind pose) is
+  compared with the fighter's, and the tool uses the bone-axis correction (the game's own axes; Blender's, whose bones
+  are turned 90 degrees about Z; or any other axis-aligned turn) and the scene's axes, unit and placement (Y-up, Z-up,
+  centimetres / metres, an armature object's rotation and scale, even a mirrored scene) that fit it. Check / the log show
+  what was found and the rest-pose error left (e.g. `convention: Blender's bone axes ..., scene up +Z / front -Y (file
+  says up +Z, unit 1 m), positions x1 (fitted); rest pose error: median 0.0000 deg ...`). A file whose rest pose fits
+  no convention (another fighter's skeleton, a rest pose that isn't the model's) is refused, with the best fit's errors.
+- **Animation**: FBX: the take's Lcl Translation / Rotation / Scaling curves (constant, linear and cubic keys), each
+  node's rotation order, pre / post rotation and pivots, the file's frame rate and the take's start / stop; COLLADA:
+  channels on a node's `matrix` or its `translate` / `rotate` / `scale` elements (LINEAR, STEP, BEZIER keys), nested
+  animations, animation clips. It is sampled at the game's 60 frames a second: 1 second of the file is 60 frames.
+- **Options** (Import tab or the command line): **take** (an FBX take / COLLADA clip by name; default the first), **frames**
+  (`A-B`: the file's frames A to B at its frame rate; COLLADA keeps seconds only, so there frames count 60 a second;
+  default the take's whole span), **scale** (positions times this; default fitted from the rest pose), and on the
+  command line `ticks=N` (files written by assimp keep its internal ticks as their times: N = 1000 for one made from a
+  COLLADA file, the frame rate for one made from an FBX) and `parts=moved|all|none`.
+- **The split**: the main animation gets the bones the fighter's own main-pack animations have (its most common bone
+  set: `TransN`, `RotN`, `HipN` ... 26 for most fighters), and each part pack (`lhand.pac`, `rhand.pac`, `<name>pt1.pac`,
+  swing bones ...) its own bones, as the vanilla motions are split. A part animation is written when the file moves its
+  bones away from the rest pose (`parts=all`: whenever the file has them; `none`: the main one only). A bone no vanilla
+  animation has that the file moves goes into the main animation (listed). A part animation you give yourself replaces
+  the converted one.
+- **The .omo**: per bone a constant or a 16-bit interpolated track (as the game's), each frame's quaternion rounded so
+  that the game's rebuilt `w` stays right near half turns.
+
 **In Sm4shCommand**: open `fighter/<name>/script/animcmd/body` as usual: the new motions are listed by their number
 with their scripts. Paste `Sm4shCommand_names.txt` (output folder; a section per fighter) at the end of Sm4shCommand's
 `AnimNames.txt` to see their names and let its Hitbox Viewer play their animation (`Name -> body/<file>.omo`; the viewer
@@ -488,6 +533,8 @@ python cli.py patchinfo --patch OUT/INSTALL_TO_sd/wiiu/sm4shclonetool/0005000010
 python cli.py repair --data DATA --out OUT --exe EXE      (1.5.1: rebuild a package a stopped build left broken)
 python cli.py outputs --data DATA --out OUT --exe EXE --exe-output cemu   (1.5.2: the clones for another output)
 python cli.py import --data DATA --out OUT --exe EXE --motion szerosuit:NewSpin=spin.omo,copy=Attack11,part=lhand@spin_lhand.omo
+python cli.py import --data DATA --out OUT --exe EXE --motion koopa:NewKick=kick.fbx,copy=AttackLw3,take=Kick,frames=0-40
+python cli.py check  --data DATA --out OUT --exe EXE --motion zelda:Twirl=twirl.dae      (2.1: what the conversion finds)
 python cli.py import --data DATA --out OUT --exe EXE --effect fox:szerosuit:5 --effect-file wolf:other.010d0000.efc:3,name=PtcWolfBurst
 python cli.py import --data DATA --out OUT --exe EXE --sound wolf:howl.wav,alias=Howl,bank=vc --sound fox:click.idsp
 python cli.py import --data DATA --out OUT --exe EXE --article fox:blaster2=fox/blaster --article wolf:whip=szerosuit/whip,max=1
@@ -586,6 +633,22 @@ which.
     fighter's params loaded with the owner) were emulated, not run;
   - a clone made from a fighter after motions were imported into it inherits the files but not the motion table
     entries (import into the clone too).
+- **2.1 (FBX / COLLADA animations), not seen in a game.** Verified by the tests: vanilla motions of several fighters
+  (Zero Suit Samus with her hand, prop and swing packs, Kirby's copy motions, and Bowser / Zelda when their files are
+  given) written as COLLADA (matrix channels; translate / rotate / scale channels) and FBX (binary and ASCII; Blender's
+  bone axes and the game's own; Y-up, Z-up; several unit scales; pre / post rotations, a rotation order, pivots; linear,
+  constant and cubic keys) by the tests' own small writers, and by assimp (an independent writer), import back equal to
+  the vanilla `.omo` files frame by frame (every bone's local and world transform); the imported motions build, their
+  executable tables run in emulation and Sm4shCommand opens them. Not confirmed:
+  - an animation from a real Blender, Maya or 3ds Max export: no such file was available to the tests (the convention
+    detection covers Blender's bone axes as they were found on a real Blender export of a fighter's motion while the
+    format was researched, but this tool's import of such a file was not run);
+  - FBX cubic keys' slopes are read as values per second (the FBX SDK's derivatives), their weights and TCB keys as the
+    SDK documents them: checked against the tool's own formulas only; FBX InheritType other than the default (RSrs) and
+    COLLADA `<skew>` are read as the default (noted in the report);
+  - in game: part animations written for bones the vanilla motions also animate (hands, props, swing bones at the rest
+    pose when the file has them there and `parts=all`) were not watched playing; a bone no vanilla animation moves, put
+    in the main animation, may be driven by something else in the game (physics, helper bones).
 - Many clones: 40 fighter and 8 stage clones were built and emulated; the enlarged code region (to about 0x04BD1000,
   356 KB, for 40 fighters and 8 stages), high kinds' resource ids (`kind * 0x11 + n`, map keys) and a select screen with 99 entries were not
   seen in a game.

@@ -26,6 +26,7 @@ from sm4shclonetool import preview as P  # noqa: E402
 from sm4shclonetool import textures as T  # noqa: E402
 from sm4shclonetool.fighter import PORTRAIT_SETS  # noqa: E402
 from sm4shclonetool.session import Session  # noqa: E402
+from sm4shclonetool.anim_import import ANIM_TYPES  # noqa: E402
 
 TITLE = 'Sm4shCloneTool %s' % VERSION
 SETTINGS = os.path.join(os.path.expanduser('~'), '.sm4shclonetool.json')
@@ -577,7 +578,8 @@ class App:
         body.pack(fill='both', expand=True, padx=6)
         left = ttk.Frame(body)
         left.pack(side='left', fill='y')
-        self.iv = {k: tk.StringVar() for k in ('m_name', 'm_omo', 'm_copy', 'm_part', 'm_part_omo', 'e_source', 'e_efc',
+        self.iv = {k: tk.StringVar() for k in ('m_name', 'm_omo', 'm_copy', 'm_part', 'm_part_omo', 'm_take', 'm_frames',
+                                                'm_scale', 'e_source', 'e_efc',
                                                 'e_name', 's_file', 's_name', 's_alias', 's_volume', 's_bank', 'a_name',
                                                 'a_source_owner', 'a_source', 'a_max')}
         self.iv['s_bank'].set('se')
@@ -592,15 +594,26 @@ class App:
             ttk.Entry(r, textvariable=self.iv[key], width=width).pack(side='left')
             if browse:
                 ttk.Button(r, text='...', width=3, command=lambda: self._i_browse(key, browse)).pack(side='left')
-        m = ttk.LabelFrame(left, text='Animation: a new motion kind (an .omo file)')
+        m = ttk.LabelFrame(left, text='Animation: a new motion kind (.omo, FBX or COLLADA .dae)')
         m.pack(fill='x', pady=3)
         row(m, 'Name (its script name)', 'm_name')
-        row(m, 'Animation (.omo)', 'm_omo', [('OMO', '*.omo')])
+        row(m, 'Animation (.omo/.fbx/.dae)', 'm_omo', ANIM_TYPES)
         row(m, 'Copy scripts from', 'm_copy')
         ttk.Checkbutton(m, text='Loops (vl group 1 byte 1 = 6)', variable=self.i_loop).pack(anchor='w')
         row(m, 'Part (lhand, rhand ...)', 'm_part', width=12)
-        row(m, 'Part animation (.omo)', 'm_part_omo', [('OMO', '*.omo')])
-        ttk.Button(m, text='Add motion', command=self._i_add_motion).pack(anchor='e')
+        row(m, 'Part animation', 'm_part_omo', ANIM_TYPES)
+        r = ttk.Frame(m)
+        r.pack(fill='x', pady=1)
+        ttk.Label(r, text='FBX / .dae: take', width=22).pack(side='left')
+        ttk.Entry(r, textvariable=self.iv['m_take'], width=12).pack(side='left')
+        ttk.Label(r, text=' frames').pack(side='left')
+        ttk.Entry(r, textvariable=self.iv['m_frames'], width=8).pack(side='left')
+        ttk.Label(r, text=' scale').pack(side='left')
+        ttk.Entry(r, textvariable=self.iv['m_scale'], width=6).pack(side='left')
+        b = ttk.Frame(m)
+        b.pack(fill='x')
+        ttk.Button(b, text='Add motion', command=self._i_add_motion).pack(side='right')
+        ttk.Button(b, text='Check file', command=self._i_check_anim).pack(side='right', padx=4)
         e = ttk.LabelFrame(left, text='Effects: emitter sets from another bank')
         e.pack(fill='x', pady=3)
         r = ttk.Frame(e)
@@ -649,10 +662,44 @@ class App:
             self.i_done.column(c, width=w)
         self.i_done.pack(fill='both', expand=True)
 
-    def _i_browse(self, key, types):
-        p = filedialog.askopenfilename(filetypes=types)
+    def _i_browse(self, key, types, initialdir=None):
+        p = filedialog.askopenfilename(filetypes=types, **({'initialdir': initialdir} if initialdir else {}))
         if p:
             self.iv[key].set(p)
+
+    def _i_motion_opts(self, it):
+        v = self.iv
+        for k in ('take', 'frames'):
+            if v['m_' + k].get().strip():
+                it[k] = v['m_' + k].get().strip()
+        if v['m_scale'].get().strip():
+            try:
+                it['scale'] = float(v['m_scale'].get())
+            except ValueError:
+                messagebox.showinfo(TITLE, 'Scale: a number (blank: fitted from the rest pose).')
+                return None
+        return it
+
+    def _i_check_anim(self):
+        """(2.1) what the conversion of the chosen FBX / COLLADA file finds for the fighter (its convention, frames,
+        bones and parts), without building"""
+        from sm4shclonetool import importer as I
+        path = self.iv['m_omo'].get()
+        if not self.session or not path:
+            return messagebox.showinfo(TITLE, 'Choose the folders, a fighter and an animation file first.')
+        it = self._i_motion_opts({'what': 'motion', 'name': 'Check', 'omo': path, 'parts': {}})
+        if it is None:
+            return
+        if self.iv['m_part'].get() and self.iv['m_part_omo'].get():
+            it['parts'][self.iv['m_part'].get()] = self.iv['m_part_omo'].get()
+        try:
+            tgt = I.Target(self.session.reg, self.i_target.get(), self.session.pkg_data, self.session.data)
+            _m, parts, notes = I.motion_data(tgt, it)
+            text = '\n\n'.join(notes) or '%s: an .omo, imported as it is' % os.path.basename(path)
+        except Exception as e:                  # noqa: BLE001
+            text = 'refused: %s' % e
+        self.say('animation check: ' + text)
+        messagebox.showinfo(TITLE, text[:3000])
 
     def _i_targets(self):
         if not self.session:
@@ -677,9 +724,11 @@ class App:
     def _i_add_motion(self):
         v = self.iv
         if not v['m_name'].get() or not v['m_omo'].get():
-            return messagebox.showinfo(TITLE, 'A motion needs a name and an .omo file.')
+            return messagebox.showinfo(TITLE, 'A motion needs a name and an animation file (.omo, .fbx or .dae).')
         it = {'what': 'motion', 'name': v['m_name'].get(), 'omo': v['m_omo'].get(), 'loop': self.i_loop.get() or None,
               'parts': {}}
+        if self._i_motion_opts(it) is None:
+            return
         c = v['m_copy'].get().strip()
         if c:
             it['copy'] = int(c, 0) if c[:1].isdigit() else c
@@ -1202,6 +1251,8 @@ def main():
     ap.add_argument('--screenshot')
     ap.add_argument('--tab', default='fighters', help='fighters, extras, voices, stages or import')
     ap.add_argument('--import-target', help='with --screenshot --tab import: the fighter to show')
+    ap.add_argument('--browse', help='with --screenshot --tab import: open the animation file picker on this folder and '
+                    'save a screenshot of it too (FILE_picker.png)')
     ap.add_argument('--fighter', help='with --screenshot: SOURCE:NAME to fill in')
     ap.add_argument('--stage', help='with --screenshot: SOURCE:NAME to fill in')
     ap.add_argument('--repick', action='append', help='with --screenshot: base fighters to pick after --fighter, in order '
@@ -1245,7 +1296,30 @@ def main():
             app.preview()
             app.plate_preview()
             app.check()
-            root.after(1500, grab)
+            root.after(1500, browse if a.browse else grab)
+
+        def browse():
+            root.update()
+            root.after(1500, grab_picker)
+            app._i_browse('m_omo', ANIM_TYPES, a.browse)        # (the dialog: shot and cancelled by grab_picker)
+            grab()
+
+        def grab_picker():
+            from PIL import ImageGrab
+            w = '.__tk_filedialog'
+            try:
+                root.update()
+                x, y = int(root.tk.call('winfo', 'rootx', w)), int(root.tk.call('winfo', 'rooty', w))
+                wd, ht = int(root.tk.call('winfo', 'width', w)), int(root.tk.call('winfo', 'height', w))
+                png = os.path.splitext(a.screenshot)[0] + '_picker.png'
+                ImageGrab.grab(bbox=(x, y, x + wd, y + ht), xdisplay=os.environ.get('DISPLAY')).save(png)
+                picker['png'] = png
+                picker['types'] = [t[0] for t in ANIM_TYPES]
+            except tk.TclError as e:
+                picker['error'] = str(e)
+            root.tk.call('::tk::dialog::file::CancelCmd', w)
+
+        picker = {}
 
         def grab():
             root.update()
@@ -1259,7 +1333,8 @@ def main():
                     'limits': app.limits_label.cget('text'), 'plate': app.plate_info.cget('text'),
                     'voices': len(app.v_lines), 'languages': len(app.lang_tree.get_children()),
                     'imported': len(app.i_done.get_children()), 'effect_entries': app.i_elist.size(),
-                    'repicks': getattr(app, 'repicks', []), 'outputs': app.outputs_state.cget('text')}
+                    'repicks': getattr(app, 'repicks', []), 'outputs': app.outputs_state.cget('text'),
+                    'picker': picker}
             print(json.dumps(info))
             root.destroy()
         root.after(500, shoot)

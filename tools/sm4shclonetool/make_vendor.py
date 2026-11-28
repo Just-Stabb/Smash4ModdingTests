@@ -67,6 +67,9 @@ HEADERS = {
             'textures, shader, shader parameters and mesh with it).',
     'efc': 'Effect control files (.efc, EFCF): the effect list of a bank (an ACMD effect id 0xBBBBnnnn is entry nnnn): '
            'read, rebuild byte for byte, add entries.',
+    'omo': 'Smash 4 bone animations (.omo): read every track type, sample a bone\'s local transform, write tracks; '
+           'model.vbn bones; the matrix helpers (4x4, column vectors).',
+    'fbx_bin': 'Binary FBX (7.x) files: the node tree with its properties (arrays decompressed); reading only.',
 }
 
 # functions / classes taken out (with the statements that call them); UPPERCASE names: module constants taken out
@@ -81,6 +84,8 @@ DROP = {
     'nut': {'main'},
     'result_param': {'main'},
     'ptcl': {'main'}, 'efc': {'main'},
+    'omo': {'pac_read', 'pac_write', '_align', 'vbn_write', 'set_node_full'},
+    'fbx_bin': {'_tree', 'main'},
 }
 
 # source edits before parsing: (module, old, new); old must be found
@@ -222,7 +227,7 @@ def main():
     open(os.path.join(OUT, 'VENDORED.txt'), 'w').write(
         'Sm4shCloneTool\'s own copies of the Smash 4 research tools it runs on (the executable research: the kind,\n'
         'weapon, effect-bank, custom-move and stage-slot patches; the data-file, text, texture, ACMD and layout\n'
-        'readers). Adapted: comments and unused parts taken out, the defaults set to the tool\'s code space\n'
+        'readers; (2.1) the animation (.omo, model.vbn) and binary FBX readers). Adapted: comments and unused parts taken out, the defaults set to the tool\'s code space\n'
         '(0x04B78000-0x04BB8000). acmd_info.json: the game\'s ACMD commands (SALT, Sammi Husky, MIT).\n'
         'kind_expand_ram.json: the game\'s per-kind array sites (static analysis of the game\'s cross_f.rpx).\n'
         'dspadpcm.py (1.3): the DSP-ADPCM encoder, a Python port of jackoalan\'s gc-dspadpcm-encode grok.c (MIT); written for\n'

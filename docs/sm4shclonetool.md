@@ -2,7 +2,7 @@
 
 The tool for other creators (`tools/sm4shclonetool/`, user guide in its `README.md`): clones fighters and stages into
 new slots on a **vanilla** game, BrawlEx-Clone-Engine style, and (2.0) imports animations, effects, sounds and articles
-into any fighter (article cloning included: "2.0" at the end). It is built on the research generators in `tools/`
+into any fighter (article cloning included: "2.0" near the end; FBX / COLLADA animations: "2.1" at the end). It is built on the research generators in `tools/`
 (kind expansion, weapon kinds, effect banks, custom moves, stage slots) but carries none of this repository's own
 executable patches or fighters: it starts from the creator's own cross_f.rpx and data.
 
@@ -28,6 +28,7 @@ tools/sm4shclonetool/
     patchset.py, ppcflow.py      (1.5) the patch as data: relocatable export, the Aroma patch file, the Cemu graphic pack
     importer.py, pac.py          (2.0) the importer's data side: motions (KCAP packs, motion.mtable, scripts, vl group 1),
                                  effects (emitter sets, .efc entries), sounds (the Sound Adder's rules), names / aliases
+    anim_import.py               (2.1) FBX (binary / ASCII) and COLLADA animations -> the fighter's .omo files
     motion_exe.py                (2.0) the grown motion tables (the executable side of imported motions)
     articles.py                  (2.0) new articles / article clones: the files, the weapon_expand spec, the vl hooks
     session.py                   folders, registry, plan (Check), build (the package), post-build checks
@@ -960,3 +961,149 @@ kind_expand_test 171 / 0, extras_test 38 / 0); gui_test (python3.12) 8 ok; packa
 
 Not covered: the game itself (nothing here ran in Cemu or on a console), a cross-fighter article's native behaviour for
 its new owner, the effect memory of a match with imported effects, imported sounds through the game's sound engine.
+
+## 2.1: FBX and COLLADA animations
+
+The importer's motion items take `.fbx` (binary 7.x through `vendor/fbx_bin.py`, ASCII 7.x through the module's own
+parser) and `.dae` (COLLADA 1.4) files besides `.omo`, wherever an `.omo` was accepted: the GUI's animation and part
+animation fields (file picker: "Animations (OMO, FBX, COLLADA)", each type, all files), `cli.py import / check --motion`
+and `importer.import_motions` items. Version 2.1.0.
+
+### Files
+
+```
+sm4shclonetool/anim_import.py  the readers (read_fbx, fbx_ascii, read_dae -> a Scene of Nodes: names, parent, rest
+                               local, bind world, local(times)), the curves (FbxCurve, DaeCurve), Skeleton (model.vbn +
+                               the motion packs' layout), match_bones, fit (the convention), convert (-> Result: main /
+                               parts / forced .omo bytes, the float locals, info, summary), _omo (the encoder)
+sm4shclonetool/importer.py     skeleton(tgt), motion_data(tgt, item): an item's .omo bytes and part bytes (an .omo as
+                               it is; a scene file converted, cached between Check and Build); plan() converts the
+                               items too (errors and the conversion's report in the file list)
+vendor/omo.py, vendor/fbx_bin.py   (make_vendor.py) clean copies of tools/omo.py and tools/fbx_bin.py (fbx_bin now
+                               raises ValueError on a node that ends outside the file, nests deeper than 64 levels or a
+                               short array, instead of asserting / looping)
+tests/anim_import_test.py      (below; run_all runs it in WORK/anim)
+```
+
+### Reading
+
+- FBX: `GlobalSettings` (UpAxis / sign, FrontAxis, UnitScaleFactor, TimeMode / CustomFrameRate), the `Model` property
+  template (`Definitions`), each Model's `Lcl Translation / Rotation / Scaling`, `RotationOrder` (0 XYZ ... 5 ZYX,
+  6 spheric = XYZ), `PreRotation`, `PostRotation`, `RotationOffset`, `RotationPivot`, `ScalingOffset`, `ScalingPivot`:
+  local = T Roff Rp Rpre R Rpost^-1 Rp^-1 Soff Sp S Sp^-1 (the FBX SDK's order; pre / post rotations always applied, as
+  Blender's and assimp's importers do; `InheritType` other than 1 is read as 1 and noted). Takes: the
+  `AnimationStack`s (by name, any case; the first by default), the curve nodes of the stack's first `AnimationLayer`
+  (more layers: noted), linked `OP` to a model's property (assimp's `Lcl Scale` read as `Lcl Scaling`); a curve's
+  `KeyTime` (46186158000 a second), `KeyValueFloat`, `KeyAttrFlags` / `KeyAttrDataFloat` / `KeyAttrRefCount`:
+  constant (0x02; 0x100 = the next key's value), linear (0x04), cubic (0x08): a Bezier in time from the right slope and
+  the next key's left slope (per second) with the weights (`KeyAttrDataFloat[2]`: low / high 16 bits / 9999, when
+  0x01000000 / 0x02000000 are set; else 1/3, the Hermite), TCB (0x200) from tension / continuity / bias
+  (Kochanek-Bartels); before / after the keys the end values. The span: `LocalStart` / `LocalStop` (else Reference*,
+  else the keys). The bind pose: `Pose` "BindPose" `PoseNode` matrices (column-major), used when every matched bone has
+  one. FBX 6 and older are refused (no `Objects` / `Connections` scene).
+- COLLADA: `asset/up_axis`, `unit/@meter`; the instanced visual scene's nodes (any type; `matrix`, `translate`,
+  `rotate`, `scale`, `lookat` in order; `skew` skipped); `library_animations` (nested animations: a parent's id covers its
+  children's channels) with `channel/@target` = `node/sid`, `node/sid.X|Y|Z|ANGLE`, `node/sid(i)`, `node/sid(r)(c)`;
+  samplers' INPUT / OUTPUT / INTERPOLATION / IN_TANGENT / OUT_TANGENT (BEZIER: 2D control points; HERMITE: tangents / 3;
+  1D tangents: at a third of the key gap); a whole-matrix channel is interpolated as translation / scale lerp and a
+  rotation slerp between keys (an element lerp would shrink a bone between keys). `library_animation_clips`: a clip's
+  instanced animations and its start / end. Skins: `INV_BIND_MATRIX` inverted = a bind pose.
+- Malformed files (cut binary records, loops, nesting, short arrays, broken XML, FBX 6, no animation) are refused with a
+  message (`AnimError` -> the plan's errors). The files are only read.
+
+### The convention (`fit`)
+
+Model: file world(b) = A * D * game world(b) * D^-1 * K, A = [alpha R_A | t_A] (the scene's axes, the scale of the
+armature's ancestors, its placement; alpha < 0: mirrored), D = diag(s, s, s, 1) (positions in file units), K the
+bone-axis correction (one rotation for every bone). From the rest pose (each matched bone's world: the static node
+transforms chained, or the bind pose; the better fit is used): for each of the 24 axis-aligned rotations K, every bone
+gives M_b = W_f(b)_lin K^T R_g(b)^-1 = alpha R_A; alpha_b = cbrt(det M_b); R_A = the rotation nearest the sum of
+M_b / alpha_b (again over the bones within max(1 degree, 3 x the median) of it); the score is the median angle between
+each M_b / alpha_b and R_A. Then positions: q_b = R_A^T p_f(b) = beta p_g(b) + c, least squares (beta = alpha s: the file
+units a game unit; a given scale fixes beta = alpha / scale). Accepted when the median angle <= 0.5 degree, 90% of the
+bones within 2 degrees and (no scale given) 90% within 1% of the skeleton's size in position; else refused with the best
+fit's numbers. Ties: the game's axes first, then Blender's (K = [[0,1,0],[-1,0,0],[0,0,1]]: file local = K^-1 game
+local K, the "game (x, y, z) = file (y, -x, z)" tools/fbx_anim.py found on a real Blender FBX).
+Each frame: game world = R_A^T W_f K^T / alpha (rotation / scale), R_A^T (p_f - t_A) / beta (position); the fighter's
+bones the file lacks: their parent's world x their VBN rest; game local = parent world^-1 world (the VBN's parents: a
+missing bone between two present ones keeps its children's world transforms). Reported: the bone axes, where the game's
++Y / +Z are in the file (up / front), the file's declared up axis and unit, mirrored, the position scale, the rest
+error (median / worst angle, worst position, with the bones).
+
+### The split (`Skeleton.parts`, `convert`)
+
+Each motion pack of the fighter (`motion/body/*.pac`, the package's first) gives its most common bone set (by the
+`.omo` node hashes, mapped to VBN bones) and its most common `.omo` head (bytes 4-0x0E): main = 26 bones for every
+fighter checked (TransN ... ThrowN); lhand / rhand the fingers; `<name>pt1` props; `<name>sw1` / `sw2` swing bones;
+Bowser's `koopapt1` toes and tail, `koopapt2` his mouth. A bone goes to the first pack (main first) whose set has it.
+Main is always written (its bones the file lacks at the rest pose) plus the bones the file moves that no pack has. A
+part is written when the file moves one of its bones (a local matrix element > 1e-4 from the rest) or with
+`parts=all` whenever it has them; `forced` keeps every part the file has (what a part-animation field uses). Frames:
+`round((stop - start) x 60) + 1` from the take / clip span or the `frames` range (the file's frames / its frame rate;
+COLLADA: 60), at most 65535; `ticks=N` divides the file's times by N (assimp's exporters write its ticks as times:
+1000 a second from a COLLADA source, the frame rate from an FBX one).
+
+### The .omo encoder (`_omo`)
+
+Per bone position, rotation, scale tracks: constant (pos 0x20, rot 7, scale 0x201: 3 floats) when every frame is within
+1e-6, else interpolated (pos 0x08, rot 5, scale 0x081: 6 floats min / range, 3 u16 a frame), the pack's head. Rotation:
+x y z of the quaternion with w >= 0; the game rebuilds w = sqrt(1 - x^2 - y^2 - z^2), so plain rounding loses w near a
+half turn (7e-3 on a vanilla swing bone at w = 0); the encoder picks, per frame, the floor / ceil combination of the three
+u16 whose rebuilt quaternion is nearest (the worst then 9e-5).
+
+### Tests (`tests/anim_import_test.py WORK DATA [VFIGHTER] [VANILLA.rpx] [EXTRA_FIGHTER_DIR ...]`)
+
+- Round trips: each fighter with `model/body/c00/model.vbn` and motion packs in the fixtures (Zero Suit Samus: Attack11,
+  Wait1, SpecialHi, with lhand / rhand / szerosuitpt1 / szerosuitsw1), Kirby's copy packs (`motion/foxbody`,
+  `motion/szerosuitbody`, his VBN from VFIGHTER) and the extra folders (run_all: `$S4CT_ANIM_FIGHTERS`; run with Bowser
+  and Zelda: four and five part packs): the vanilla motion's game locals (each bone from the first pack that animates
+  it, the rest pose otherwise) written by the test's own writers (not the tool's code) in 7 forms: COLLADA matrix
+  channels (game axes, Y-up, unit 1); COLLADA translate / rotateZ / rotateY / rotateX / scale channels, nested
+  animations, BEZIER keys (tangents at thirds), two clips, Blender's bone axes, Z-up in an armature node, unit 0.01 m,
+  `*_end` leaves; FBX binary, Blender's axes, Z-up in the root bone, UnitScaleFactor 100, `*_end` leaves; FBX ASCII,
+  game axes, positions x100, cubic keys; FBX binary with PreRotation = the rest rotation, PostRotation on every third
+  bone, RotationOrder ZXY, rotation pivots (translation compensated), TimeMode 30 fps, two takes, a BindPose; FBX ASCII,
+  Blender's axes, Z-up and scale 0.01 in an armature node, positions x100, no property templates; FBX binary, a mirrored
+  scene. Each is converted and compared with the vanilla `.omo` files frame by frame: the conversion's float locals
+  (every bone a vanilla pack animates: < 1e-4; every bone's world: < 1e-3) and the written `.omo` files (local < 1e-3,
+  world < 1e-2: 16-bit steps of each track, added up along a chain), every pack the motion has written or at the rest
+  pose, the frame count, the convention reported (bone axes, up, mirrored, position scale).
+- assimp (`apt install assimp-utils`, when on the path): for Attack11 of Zero Suit Samus and Bowser, the COLLADA matrix
+  file exported by assimp to FBX binary, FBX ASCII and COLLADA, and the Blender-axes binary FBX to COLLADA and FBX binary:
+  each imported (with `ticks` = 1000 / 60: assimp's exporters write its ticks as times) and compared as above (the
+  conversion's local tolerance 1e-3 for assimp's FBX: single-precision Euler angles).
+- Curves: FBX linear / constant / cubic (= the Hermite of the slopes) / weighted (= their Bezier, solved densely) / TCB
+  (0, 0, 0 = Catmull-Rom); COLLADA BEZIER control points, STEP, a matrix channel between keys (slerp, no shrinking).
+- Edge cases: missing bones (WaistN, LHaveN, RIndex2N: reported held, at the rest pose, WaistN's children's world kept);
+  extra bones (reported skipped); a rest pose turned per bone (refused); Kirby's animation onto Zero Suit Samus
+  (refused); a frame range (5-15), a frame range in a 30 fps file (its 2-6 = the game's 4-12), takes (unknown refused
+  with the list, any case, the first by default), a COLLADA clip's span, a given scale, `parts=all / none`; malformed
+  files (refused with a message).
+- A build (its own project, the vanilla executable): an FBX (Blender's axes, Z-up, copy Attack11), a COLLADA file
+  (TRS channels, Z-up, unit 0.01, loop, frames 2-12) and an `.omo` motion whose `lhand` part is an ASCII FBX, into
+  vanilla Zero Suit Samus: the plan lists each conversion (format, convention, frames); a refused file and an unknown
+  take are plan errors and a build with one leaves the project untouched; the packs hold the conversion's bytes (main
+  and every moved part, their hashes in the records; the FBX part = that file's left-hand bones); the FBX motion equals
+  vanilla Attack11; the log has each report; the inputs and the data folder unchanged and no temporary file left; the
+  executable's marker has the motions with their part hashes, `import_exe_test` on it; a rebuild changes nothing;
+  Sm4shCommand's loaders (`sm4shcommand_test.cs`) on the installed view.
+- No real FBX / COLLADA export of a fighter (Blender, Maya, 3ds Max) was available here: the files are the tests'
+  writers' and assimp's. The Blender convention is the one tools/fbx_anim.py found on a real Blender FBX of Bowser's
+  Attack11 (matching vanilla to 0.003); that file was not available to run through this importer.
+
+Run for 2.1 (the game's v288 executable; `S4CT_ANIM_FIGHTERS` = vanilla Bowser and Zelda folders; assimp 5.3.1 from
+apt): run_all 259 checks, 0 failed (anim_import_test 116 of them: 5 fighters / 7 motions round-tripped in 7 forms each,
+10 assimp files, curves, edge cases, the build: its `import_exe_test` 6 / 0 and Sm4shCommand opening the FBX / COLLADA
+imports 25 / 0; the rest as 2.0: import_exe_test 72 / 0, sm4shcommand_test 24 + 22 + 7 + 2 / 0, kind_expand_test
+171 / 0, extras_test 38 / 0, patchset_test 30 / 0, rollback_test 27 / 0, outputs_test 11 / 0, weapon_expand_test on
+build 4 142 ok with only its fireball-specific check failing); gui_test (python3.12) 9 ok (the animation file picker:
+.omo / .fbx / .dae listed, a .txt and a .vbn beside them not); package_clean_test 0 hits; make_package --check-exe ok
+(the vendored omo / fbx_bin and anim_import load from the package alone; a binary FBX converted with `python -I`).
+Precision: the conversion matches vanilla to 1e-8 - 3e-5 (local matrix elements; FBX keys are single precision), the
+written .omo files to 5e-4 local / 5e-3 world (the format's 16-bit steps).
+
+Not covered: the game (nothing ran in Cemu or on a console); a real Blender / Maya / 3ds Max export; FBX cubic slopes and
+weights against the FBX SDK's own evaluation (slopes per second, the weights' 16-bit packing and the TCB formula are
+taken from the SDK's documented key attributes, not checked against files the SDK wrote); InheritType 0 / 2 (read as 1);
+COLLADA `skew`, `instance_node` and `library_nodes` skeletons; non-uniform per-bone axis corrections (a file whose bones
+were re-oriented one by one, e.g. Blender's "automatic bone orientation" on import, is refused).

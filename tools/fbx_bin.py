@@ -36,14 +36,20 @@ def _prop(d, o):
         n, enc, clen = struct.unpack_from('<III', d, o)
         o += 12
         raw = d[o:o + clen]
+        fmt, sz = ARRAY[t]
         if enc == 1:
-            raw = zlib.decompress(raw)
-        fmt, _sz = ARRAY[t]
+            raw = zlib.decompressobj().decompress(raw, n * sz)
+        if len(raw) < n * sz:
+            raise ValueError('a property array at 0x%x is shorter than its count' % (o - 12))
+        raw = raw[:n * sz]
         return list(struct.unpack('<%d%s' % (n, fmt), raw)), o + clen
     raise ValueError('property type %r at 0x%x' % (t, o - 1))
 
 
-def _node(d, o, wide):
+def _node(d, o, wide, depth=0):
+    if depth > 64:
+        raise ValueError('nodes nested deeper than 64 at 0x%x' % o)
+    start = o
     if wide:
         end, nprops, _plen = struct.unpack_from('<QQQ', d, o)
         o += 24
@@ -55,6 +61,8 @@ def _node(d, o, wide):
     o += 1 + nl
     if end == 0:
         return None, o
+    if end <= start or end > len(d):
+        raise ValueError('a node at 0x%x ends at 0x%x (outside the file)' % (start, end))
     props = []
     for _ in range(nprops):
         v, o = _prop(d, o)
@@ -62,7 +70,7 @@ def _node(d, o, wide):
     kids = []
     null = 25 if wide else 13
     while o < end - null:
-        k, o = _node(d, o, wide)
+        k, o = _node(d, o, wide, depth + 1)
         if k is None:
             break
         kids.append(k)
@@ -71,7 +79,8 @@ def _node(d, o, wide):
 
 def load(path):
     d = open(path, 'rb').read()
-    assert d[:20] == b'Kaydara FBX Binary  ', 'not a binary FBX'
+    if d[:20] != b'Kaydara FBX Binary  ':
+        raise ValueError('not a binary FBX')
     ver = struct.unpack_from('<I', d, 23)[0]
     wide = ver >= 7500
     o, nodes = 27, []

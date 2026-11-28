@@ -12,6 +12,9 @@ BattleField_f -> CloneField; 2: on build 1's executable, Zero Suit Samus -> zssc
 (2.0) Then import_test.py: a fourth build with imports (motions, effects, sounds, articles) into vanilla fighters and
 the clones, its checks, import_exe_test.py and, when a built Sm4shCommand is found ($SM4SHCOMMAND_RUN, or WORK/../../sm/run
 beside the work folder), Sm4shCommand's own loaders on the imported fighters.
+(2.1) Then anim_import_test.py in WORK/anim: FBX / COLLADA animations (the fixtures' fighters with motions, and the
+vanilla fighter folders listed in $S4CT_ANIM_FIGHTERS, separated by the path separator), a build of its own on the
+vanilla executable.
 """
 import copy
 import json
@@ -279,6 +282,12 @@ def main():
     IT.run(work, out, data, e3, standin, s4c)
     RES.extend(IT.RES)
     FAILS.extend(IT.FAILS)
+    # ---------------------------------------------------------------- (2.1) FBX / COLLADA animations
+    import anim_import_test as AT
+    extra = [d for d in (os.environ.get('S4CT_ANIM_FIGHTERS') or '').split(os.pathsep) if d]
+    AT.run(os.path.join(work, 'anim'), data, vfighter, standin, extra, s4c)
+    RES.extend(AT.RES)
+    FAILS.extend(AT.FAILS)
     open(os.path.join(work, 'results.txt'), 'w').write('\n'.join(RES) + '\n\n%d checks, %d failed\n' % (
         len(RES), len(FAILS)))
     print('%d checks, %d failed' % (len(RES), len(FAILS)))
