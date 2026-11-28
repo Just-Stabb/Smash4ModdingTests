@@ -12,7 +12,9 @@ bone name). Sections: 1 collisions, 2 spawns, 3 respawns, 4 camera bounds, 5 bla
 Collision: vertices (x, y), a normal per line (pointing out of the solid, e.g. (0, 1) for a
 floor), ledges ("cliffs": the grab point, -1 left / 1 right, the line index) and a material per
 line (byte 3: the surface kind, byte 10 flags: 0x40 left ledge, 0x80 right ledge, 0x10 no wall
-jump). flag4 is drop-through (soft platforms).
+jump). flag4 is drop-through (soft platforms); flag2 rigs the collision to a link named by its subname (a model
+folder's name: moving platforms).
+New entries: cliff(), point(), bounds(), item_spawner(), collision() (the game's magics and start positions).
 """
 import struct
 import sys
@@ -307,6 +309,65 @@ class LVD:
             for e in items:
                 b += e.write()
         return bytes(b) + self.tail
+
+
+# material bytes (12 a line): byte 3 the surface kind (CollisionAttribute_cafe.bin's rows, e.g. 0 basic, 1 rock, 2
+# grass, 12 ice), byte 10 flags; the other bytes are kept as read
+MAT_KIND = 3
+MAT_FLAGS = 10
+LEDGE_LEFT, LEDGE_RIGHT, NO_WALL_JUMP = 0x40, 0x80, 0x10
+FLAG_RIG, FLAG_DROP = 1, 3                       # Collision.flags: [?, rigged (a link by subname), ?, drop-through]
+
+
+def material(kind=0, flags=0):
+    m = bytearray(12)
+    m[MAT_KIND], m[MAT_FLAGS] = kind, flags
+    return m
+
+
+def _named(e, name, subname):
+    e.name, e.subname = name, subname
+    for a in ('raw_name', 'raw_subname', 'raw_bone'):
+        if hasattr(e, a):
+            delattr(e, a)
+    return e
+
+
+def cliff(name, subname, x, y, angle, line):
+    """a ledge (grab point (x, y), angle -1 left / 1 right, the index of its line) as the game's: the collision's
+    magic, its start = the point"""
+    c = _named(Cliff('', '', MAGIC_COL), name, subname)
+    c.x, c.y, c.angle, c.line = float(x), float(y), float(angle), int(line)
+    c.start = [float(x), float(y), 0.0]
+    return c
+
+
+def point(name, subname, x, y):
+    """a spawn / respawn point: its start is the point too (as the game's)"""
+    p = _named(Point('', '', MAGIC_2), name, subname)
+    p.x, p.y = float(x), float(y)
+    p.start = [float(x), float(y), 0.0]
+    return p
+
+
+def bounds(name, subname, left, right, top, bottom):
+    """a camera / blast-zone box"""
+    b = _named(Bounds('', '', MAGIC_2), name, subname)
+    b.left, b.right, b.top, b.bottom = map(float, (left, right, top, bottom))
+    b.start = [(b.left + b.right) / 2, (b.top + b.bottom) / 2, 0.0]
+    return b
+
+
+def item_spawner(name, subname, ident, lines):
+    """an item spawner: items appear along each line [(x0, y0), (x1, y1), ...] (section shape type 4, a path)"""
+    it = _named(ItemSpawner('', '', MAGIC_1), name, subname)
+    it.id = int(ident)
+    it.sections = []
+    for pts in lines:
+        s = Shape()
+        s.type, s.v, s.points = 4, [0.0, 0.0, 0.0, 0.0], [[float(x), float(y)] for x, y in pts]
+        it.sections.append(s)
+    return it
 
 
 def collision(name, verts, normals, mats, cliffs=(), drop_through=False):

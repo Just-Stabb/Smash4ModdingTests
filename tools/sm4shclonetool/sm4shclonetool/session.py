@@ -298,15 +298,23 @@ class Session:
                    m['page_slots']))
 
     # ------------------------------------------------------------ build
-    def build(self, fighters=(), stages=(), portraits=None, icons=None, imports=()):
+    def build(self, fighters=(), stages=(), portraits=None, icons=None, imports=(), then=None):
         """portraits: {fighter name: {(set, NN): png}}; icons: {stage name: {set: png}}; imports: the importer's
-        items (importer.run). Returns a summary."""
+        items (importer.run); then(summary): run inside the same transaction once the package is written (e.g.
+        Sm4shStageEditor writing its edited stage folders; if it raises, the whole build is rolled back). Returns a
+        summary."""
         reg, recs, errors, notes, files, exe_items = self.plan(fighters, stages, imports)
         if errors:
             raise X.ExeError('\n'.join(errors))
         for n in notes:
             self.log(n)
-        return self._transaction(lambda: self._write(reg, recs, portraits, icons, imports))
+
+        def work():
+            summary = self._write(reg, recs, portraits, icons, imports)
+            if then is not None:
+                then(summary)
+            return summary
+        return self._transaction(work)
 
     def _transaction(self, work):
         """work() runs with the project folder snapshotted: if it raises, the folder is put back as it was (nothing

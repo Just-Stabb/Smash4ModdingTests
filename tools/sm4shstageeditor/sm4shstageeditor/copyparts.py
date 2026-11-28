@@ -1,0 +1,91 @@
+"""Parts taken from another stage: the model folders (with their textures, skeleton, material animation and their
+animation folder) and the collisions that belong to them (rigged to their link: the subname names the folder, or
+bound to one of their bones), plus any other collisions picked.
+
+A stage folder's texture ids must be unique: a copied texture whose id the stage already uses gets a new one (its
+.nut, the model's materials and the material animation's texture patterns follow). A folder or collision name the
+stage already has gets a number (the collisions rigged to a renamed folder follow it)."""
+import copy
+
+from . import _paths  # noqa: F401
+from . import formats as FM
+from . import stage as ST
+
+
+def copy_parts(doc, src, names, with_collisions=True, extra_collisions=(), log=print):
+    """copies the parts NAMES of the StageDoc src into doc. extra_collisions: indices of src's collisions to copy too.
+    Returns {'parts': [(old, new)], 'textures': {(part, old id): new id}, 'collisions': [names]}"""
+    used = doc.used_texture_ids()
+    have = doc.texture_hashes()           # id -> {picture hash: parts}: an id the stage has for the same picture is kept
+    report = {'parts': [], 'textures': {}, 'collisions': []}
+    taken_cols = set()
+    for name in names:
+        sp = src.parts[name]
+        new = doc.unique_part_name(name)
+        p = ST.Part(new, dict(sp.files), dict(sp.anims), origin='copied from %s' % src.name)
+        ids = sp.texture_ids()
+        hashes = FM.nut_texture_hashes(sp.files['model.nut']) if sp.files.get('model.nut') else {}
+        mp = {}
+        fresh = []
+        for t in ids:
+            same = t in have and set(have[t]) == {hashes.get(t)}
+            if (t in used and not same) or t in mp:
+                fresh.append(t)
+            else:
+                used.add(t)
+                have.setdefault(t, {}).setdefault(hashes.get(t), []).append(new)
+        if fresh:
+            new_ids = doc.new_texture_ids(len(fresh), avoid=used)
+            for old, nid in zip(fresh, new_ids):
+                mp[old] = nid
+                used.add(nid)
+            p.files['model.nut'] = FM.nut_set_ids(p.files['model.nut'], mp)
+            if p.files.get('model.nud'):
+                p.files['model.nud'] = FM.nud_retexture(p.files['model.nud'], mp)
+            if p.files.get('model.mta'):
+                p.files['model.mta'] = FM.mta_retexture(p.files['model.mta'], mp)
+            for old, nid in mp.items():
+                report['textures'][(new, old)] = nid
+        doc.parts[new] = p
+        report['parts'].append((name, new))
+        log('copied %s from %s%s: %d texture(s)%s%s' % (
+            name, src.name, ' as %s (the stage had that name)' % new if new != name else '', len(ids),
+            ', renumbered ' + ', '.join('0x%08X -> 0x%08X' % kv for kv in mp.items()) if mp else ' (ids kept: none clash)',
+            ', with its animation' if p.anims else ''))
+        if with_collisions:
+            for c in ST.collisions_of(src.lvd, sp):
+                k = src.lvd.collisions.index(c)
+                if k in taken_cols:
+                    continue
+                taken_cols.add(k)
+                nc = _copy_collision(doc, c, name, new)
+                report['collisions'].append(nc.name)
+                log('  its collision %s -> %s' % (c.name, nc.name))
+    for k in extra_collisions:
+        if k in taken_cols:
+            continue
+        taken_cols.add(k)
+        c = src.lvd.collisions[k]
+        nc = _copy_collision(doc, c, None, None)
+        report['collisions'].append(nc.name)
+        log('copied collision %s from %s as %s' % (c.name, src.name, nc.name))
+    return report
+
+
+def _copy_collision(doc, c, old_part, new_part):
+    nc = copy.deepcopy(c)
+    for a in ('raw_name', 'raw_subname', 'raw_bone'):
+        if hasattr(nc, a):
+            delattr(nc, a)
+    for cl in nc.cliffs:
+        for a in ('raw_name', 'raw_subname', 'raw_bone'):
+            if hasattr(cl, a):
+                delattr(cl, a)
+    if old_part and new_part and old_part != new_part:
+        for old, new in ((old_part, new_part), (old_part[4:], new_part[4:])):
+            if nc.subname.startswith(old):
+                nc.subname = new + nc.subname[len(old):]
+                break
+    nc.name = doc.unique_collision_name(nc.name)
+    doc.lvd.collisions.append(nc)
+    return nc

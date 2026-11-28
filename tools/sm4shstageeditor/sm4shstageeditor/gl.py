@@ -1,0 +1,419 @@
+"""The viewer's renderer (moderngl, OpenGL 3.3 core): the stage's parts with their textures, bones and animations,
+picking by part, and the camera (orbit / pan / zoom in 3D, or the side view: orthographic along -z, the z = 0 plane
+the fighters play on). Used by the window's viewport (a QOpenGLWidget's context) and by offscreen renders."""
+import math
+
+import numpy as np
+
+from . import formats as FM
+from . import render as RD
+
+VS = '''
+#version 330
+uniform mat4 mvp;
+uniform mat4 model;
+in vec3 in_pos;
+in vec3 in_nrm;
+in vec2 in_uv;
+in vec4 in_col;
+out vec3 v_nrm;
+out vec2 v_uv;
+out vec4 v_col;
+void main() {
+    gl_Position = mvp * model * vec4(in_pos, 1.0);
+    v_nrm = mat3(model) * in_nrm;
+    v_uv = in_uv;
+    v_col = in_col;
+}
+'''
+FS = '''
+#version 330
+uniform sampler2D tex;
+uniform int lit;
+uniform float alpha_ref;
+uniform vec4 tint;
+uniform vec3 sun;
+in vec3 v_nrm;
+in vec2 v_uv;
+in vec4 v_col;
+out vec4 color;
+void main() {
+    vec4 t = texture(tex, v_uv);
+    vec4 c = t * clamp(v_col, 0.0, 2.0);
+    if (c.a < alpha_ref) discard;
+    if (lit == 1) {
+        float d = max(dot(normalize(v_nrm), normalize(sun)), 0.0);
+        c.rgb *= 0.55 + 0.65 * d;
+    }
+    c.rgb = mix(c.rgb, tint.rgb, tint.a);
+    color = c;
+}
+'''
+PICK_FS = '''
+#version 330
+uniform vec4 pick;
+uniform sampler2D tex;
+uniform float alpha_ref;
+in vec2 v_uv;
+in vec4 v_col;
+out vec4 color;
+void main() {
+    if (texture(tex, v_uv).a * v_col.a < alpha_ref) discard;
+    color = pick;
+}
+'''
+
+
+# ---------------------------------------------------------------- camera
+def perspective(fov, aspect, near, far):
+    f = 1.0 / math.tan(math.radians(fov) / 2)
+    m = np.zeros((4, 4))
+    m[0, 0], m[1, 1] = f / aspect, f
+    m[2, 2] = (far + near) / (near - far)
+    m[2, 3] = 2 * far * near / (near - far)
+    m[3, 2] = -1
+    return m
+
+
+def ortho(l, r, b, t, n, f):
+    m = np.eye(4)
+    m[0, 0], m[1, 1], m[2, 2] = 2 / (r - l), 2 / (t - b), -2 / (f - n)
+    m[0, 3], m[1, 3], m[2, 3] = -(r + l) / (r - l), -(t + b) / (t - b), -(f + n) / (f - n)
+    return m
+
+
+def look_at(eye, target, up=(0, 1, 0)):
+    eye, target, up = (np.asarray(x, dtype=np.float64) for x in (eye, target, up))
+    f = target - eye
+    f /= np.linalg.norm(f)
+    s = np.cross(f, up)
+    if np.linalg.norm(s) < 1e-9:
+        s = np.array([1.0, 0, 0])
+    s /= np.linalg.norm(s)
+    u = np.cross(s, f)
+    m = np.eye(4)
+    m[0, :3], m[1, :3], m[2, :3] = s, u, -f
+    m[:3, 3] = -m[:3, :3] @ eye
+    return m
+
+
+class Camera:
+    def __init__(self):
+        self.side = False
+        self.target = np.array([0.0, 20.0, 0.0])
+        self.yaw, self.pitch, self.dist = 0.0, 12.0, 330.0
+        self.fov = 30.0
+        self.half_h = 120.0           # side view: half the height shown (units)
+        self.far_layers = True
+
+    def eye(self):
+        cy, sy = math.cos(math.radians(self.yaw)), math.sin(math.radians(self.yaw))
+        cp, sp = math.cos(math.radians(self.pitch)), math.sin(math.radians(self.pitch))
+        return self.target + self.dist * np.array([sy * cp, sp, cy * cp])
+
+    def view(self):
+        if self.side:
+            return look_at((self.target[0], self.target[1], 5000.0), (self.target[0], self.target[1], 0.0))
+        return look_at(self.eye(), self.target)
+
+    def proj(self, w, h):
+        a = w / max(1, h)
+        if self.side:
+            return ortho(-self.half_h * a, self.half_h * a, -self.half_h, self.half_h, 1.0, 400000.0)
+        near = max(0.5, self.dist / 200.0)
+        far = max(self.dist * 40.0, 400000.0 if self.far_layers else 20000.0)
+        return perspective(self.fov, a, near, far)
+
+    def matrix(self, w, h):
+        return self.proj(w, h) @ self.view()
+
+    def orbit(self, dx, dy):
+        self.yaw -= dx * 0.4
+        self.pitch = max(-89.0, min(89.0, self.pitch + dy * 0.4))
+
+    def pan(self, dx, dy, h):
+        if self.side:
+            k = 2 * self.half_h / max(1, h)
+            self.target += np.array([-dx * k, dy * k, 0.0])
+            return
+        k = 2 * self.dist * math.tan(math.radians(self.fov) / 2) / max(1, h)
+        v = self.view()
+        right, up = v[0, :3], v[1, :3]
+        self.target += (-dx * right + dy * up) * k
+
+    def zoom(self, steps, about=None):
+        f = 0.87 ** steps
+        if self.side:
+            old = self.half_h
+            self.half_h = max(2.0, min(200000.0, self.half_h * f))
+            if about is not None:
+                self.target[:2] = about[:2] + (self.target[:2] - about[:2]) * (self.half_h / old)
+        else:
+            self.dist = max(5.0, min(500000.0, self.dist * f))
+
+    def frame(self, lo, hi):
+        lo, hi = np.asarray(lo, dtype=np.float64), np.asarray(hi, dtype=np.float64)
+        c = (lo + hi) / 2
+        size = max(1.0, float(np.max(hi - lo)))
+        self.target = c.copy()
+        if self.side:
+            self.target[2] = 0
+            self.half_h = max(10.0, max(hi[1] - lo[1], (hi[0] - lo[0]) / 1.6) * 0.6)
+        else:
+            self.dist = size / (2 * math.tan(math.radians(self.fov) / 2)) * 1.1
+
+    def ray(self, x, y, w, h):
+        """(origin, direction) of the ray through pixel (x, y)"""
+        inv = np.linalg.inv(self.matrix(w, h))
+        nx, ny = 2 * x / max(1, w) - 1, 1 - 2 * y / max(1, h)
+        a = inv @ np.array([nx, ny, -1.0, 1.0])
+        b = inv @ np.array([nx, ny, 1.0, 1.0])
+        a, b = a[:3] / a[3], b[:3] / b[3]
+        d = b - a
+        return a, d / np.linalg.norm(d)
+
+    def plane_point(self, x, y, w, h):
+        """where the ray through pixel (x, y) meets the z = 0 plane (x, y), or None"""
+        o, d = self.ray(x, y, w, h)
+        if abs(d[2]) < 1e-9:
+            return None
+        t = -o[2] / d[2]
+        if t < 0:
+            return None
+        p = o + t * d
+        return float(p[0]), float(p[1])
+
+    def project(self, pts, w, h):
+        """[n, 3] world -> [n, 2] pixels (and [n] depth sign: True in front)"""
+        pts = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
+        m = self.matrix(w, h)
+        q = np.c_[pts, np.ones(len(pts))] @ m.T
+        front = q[:, 3] > 1e-6
+        q = q[:, :3] / np.where(np.abs(q[:, 3:4]) < 1e-9, 1e-9, q[:, 3:4])
+        return np.c_[(q[:, 0] + 1) * w / 2, (1 - q[:, 1]) * h / 2], front
+
+    def state(self):
+        return dict(side=self.side, target=list(map(float, self.target)), yaw=self.yaw, pitch=self.pitch,
+                    dist=self.dist, half_h=self.half_h)
+
+
+# ---------------------------------------------------------------- renderer
+class Renderer:
+    def __init__(self, ctx):
+        import moderngl
+        self.mgl = moderngl
+        self.ctx = ctx
+        self.prog = ctx.program(vertex_shader=VS, fragment_shader=FS)
+        self.pick_prog = ctx.program(vertex_shader=VS, fragment_shader=PICK_FS)
+        self.models = {}        # part name -> (key, PartModel, [(vao, vbo, ibo, batch)])
+        self.texsets = {}       # part name -> (key, {tex id: moderngl texture})
+        white = np.full((4, 4, 4), 255, np.uint8)
+        self.white = ctx.texture((4, 4), 4, white.tobytes())
+        self.missing = self.white
+        self.pick_fbo = None
+        self.pick_size = None
+
+    def release(self):
+        for _k, _m, objs in self.models.values():
+            for vao, vbo, ibo, _b in objs:
+                vao.release()
+                vbo.release()
+                ibo.release()
+        for _k, texs in self.texsets.values():
+            for t in texs.values():
+                t.release()
+        self.models, self.texsets = {}, {}
+
+    def _upload(self, name, part):
+        key = RD.part_key(part)
+        have = self.models.get(name)
+        if have is None or have[0] != key:
+            if have:
+                for vao, vbo, ibo, _b in have[2]:
+                    vao.release()
+                    vbo.release()
+                    ibo.release()
+            pm = RD.PartModel(part)
+            objs = []
+            for b in pm.batches:
+                vbo = self.ctx.buffer(b.verts.astype('f4').tobytes())
+                ibo = self.ctx.buffer(b.idx.astype('u4').tobytes())
+                vao = self.ctx.vertex_array(self.prog, [(vbo, '3f 3f 2f 4f', 'in_pos', 'in_nrm', 'in_uv', 'in_col')],
+                                            ibo)
+                objs.append((vao, vbo, ibo, b))
+            self.models[name] = (key, pm, objs)
+        tkey = RD.texture_key(part)
+        th = self.texsets.get(name)
+        if th is None or th[0] != tkey:
+            if th:
+                for t in th[1].values():
+                    t.release()
+            texs = {}
+            if part.files.get('model.nut'):
+                try:
+                    imgs = FM.nut_images(part.files['model.nut'])
+                except Exception:      # noqa: BLE001
+                    imgs = {}
+                for tid, img in imgs.items():
+                    t = self.ctx.texture((img.shape[1], img.shape[0]), 4, np.ascontiguousarray(img).tobytes())
+                    t.build_mipmaps()
+                    t.filter = (self.mgl.LINEAR_MIPMAP_LINEAR, self.mgl.LINEAR)
+                    t.repeat_x = t.repeat_y = True
+                    texs[tid] = t
+            self.texsets[name] = (tkey, texs)
+        return self.models[name]
+
+    def sync(self, doc):
+        for name in list(self.models):
+            if name not in doc.parts:
+                _k, _m, objs = self.models.pop(name)
+                for vao, vbo, ibo, _b in objs:
+                    vao.release()
+                    vbo.release()
+                    ibo.release()
+        for name in list(self.texsets):
+            if name not in doc.parts:
+                for t in self.texsets.pop(name)[1].values():
+                    t.release()
+        for name, part in doc.parts.items():
+            self._upload(name, part)
+
+    def model(self, name):
+        m = self.models.get(name)
+        return m[1] if m else None
+
+    def _tex(self, part_name, tid):
+        t = self.texsets.get(part_name, (None, {}))[1].get(tid)
+        if t is None:
+            for _k, texs in self.texsets.values():
+                if tid in texs:
+                    return texs[tid]
+            return self.missing
+        return t
+
+    def draw(self, doc, cam, w, h, frame=0, visible=None, show_far=True, selected=(), preview=None,
+             clear=(0.16, 0.17, 0.19), fbo=None):
+        """preview: {part name: 4x4} extra transforms (a move being dragged)"""
+        ctx = self.ctx
+        mgl = self.mgl
+        self.sync(doc)
+        if fbo is not None:
+            fbo.use()
+        ctx.viewport = (0, 0, w, h)
+        ctx.clear(*clear, 1.0, depth=1.0)
+        ctx.enable(mgl.DEPTH_TEST)
+        mvp = cam.matrix(w, h)
+        self.prog['mvp'].write(mvp.T.astype('f4').tobytes())
+        self.prog['sun'].value = (0.3, 0.9, 0.5)
+        self.prog['tex'].value = 0
+        opaque, blended = [], []
+        eye = cam.eye() if not cam.side else np.array([cam.target[0], cam.target[1], 5000.0])
+        for name, part in doc.parts.items():
+            if visible is not None and name not in visible:
+                continue
+            if not show_far and part.is_background:
+                continue
+            ent = self.models.get(name)
+            if ent is None:
+                continue
+            _k, pm, objs = ent
+            mats = pm.bone_matrices(frame)
+            extra = (preview or {}).get(name)
+            for vao, vbo, ibo, b in objs:
+                m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
+                if extra is not None:
+                    m = extra @ m
+                item = (name, vao, b, m, part.drawing_order)
+                if b.state.blend:
+                    c = b.verts[:, :3].mean(0)
+                    wc = m[:3, :3] @ c + m[:3, 3]
+                    blended.append((float(np.linalg.norm(wc - eye)), item))
+                else:
+                    opaque.append(item)
+        sel = set(selected)
+        ctx.disable(mgl.BLEND)
+        for it in opaque:
+            self._draw_item(it, sel)
+        ctx.enable(mgl.BLEND)
+        for _d, it in sorted(blended, key=lambda x: -x[0]):
+            b = it[2]
+            ctx.blend_func = (mgl.SRC_ALPHA, mgl.ONE) if b.state.blend == 'add' else \
+                (mgl.SRC_ALPHA, mgl.ONE_MINUS_SRC_ALPHA)
+            ctx.depth_mask = False if b.state.blend == 'add' else True
+            self._draw_item(it, sel)
+        ctx.depth_mask = True
+        ctx.disable(mgl.BLEND)
+
+    def _draw_item(self, it, sel):
+        name, vao, b, m, _order = it
+        mgl = self.mgl
+        if b.state.cull:
+            self.ctx.enable(mgl.CULL_FACE)
+        else:
+            self.ctx.disable(mgl.CULL_FACE)
+        self.prog['model'].write(m.T.astype('f4').tobytes())
+        self.prog['lit'].value = 1 if b.state.lit else 0
+        self.prog['alpha_ref'].value = b.state.alpha_ref
+        self.prog['tint'].value = (1.0, 0.85, 0.2, 0.35) if name in sel else (0.0, 0.0, 0.0, 0.0)
+        self._tex(name, b.tex).use(0)
+        vao.render()
+
+    def pick(self, doc, cam, w, h, x, y, frame=0, visible=None, show_far=True):
+        """the part drawn at pixel (x, y), or None"""
+        ctx, mgl = self.ctx, self.mgl
+        self.sync(doc)
+        if self.pick_size != (w, h):
+            if self.pick_fbo:
+                self.pick_fbo.release()
+            self.pick_fbo = ctx.framebuffer(ctx.renderbuffer((w, h)), ctx.depth_renderbuffer((w, h)))
+            self.pick_size = (w, h)
+        self.pick_fbo.use()
+        ctx.viewport = (0, 0, w, h)
+        ctx.clear(0, 0, 0, 0, depth=1.0)
+        ctx.enable(mgl.DEPTH_TEST)
+        ctx.disable(mgl.BLEND)
+        ctx.disable(mgl.CULL_FACE)
+        p = self.pick_prog
+        p['mvp'].write(cam.matrix(w, h).T.astype('f4').tobytes())
+        names = list(doc.parts)
+        for k, name in enumerate(names):
+            part = doc.parts[name]
+            if visible is not None and name not in visible:
+                continue
+            if not show_far and part.is_background:
+                continue
+            ent = self.models.get(name)
+            if not ent:
+                continue
+            _k, pm, objs = ent
+            mats = pm.bone_matrices(frame)
+            idv = k + 1
+            p['pick'].value = ((idv & 255) / 255.0, ((idv >> 8) & 255) / 255.0, 0.0, 1.0)
+            for _vao, vbo, ibo, b in objs:
+                m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
+                p['model'].write(m.T.astype('f4').tobytes())
+                p['alpha_ref'].value = max(b.state.alpha_ref, 0.02)
+                self._tex(name, b.tex).use(0)
+                vao2 = ctx.vertex_array(p, [(vbo, '3f 3f 2f 4f', 'in_pos', 'in_nrm', 'in_uv', 'in_col')], ibo)
+                vao2.render()
+                vao2.release()
+        px = self.pick_fbo.read(viewport=(int(x), int(h - 1 - y), 1, 1), components=4)
+        idv = px[0] | (px[1] << 8)
+        return names[idv - 1] if 0 < idv <= len(names) else None
+
+
+def offscreen(doc, cam, w, h, **kw):
+    """an RGBA image [h, w, 4] of the stage drawn offscreen (needs an OpenGL 3.3 context: a display, or EGL)"""
+    import moderngl
+    ctx = moderngl.create_standalone_context(require=330)
+    try:
+        r = Renderer(ctx)
+        fbo = ctx.framebuffer(ctx.renderbuffer((w, h), samples=0), ctx.depth_renderbuffer((w, h)))
+        fbo.use()
+        r.draw(doc, cam, w, h, fbo=fbo, **kw)
+        data = fbo.read(components=4)
+        img = np.frombuffer(data, np.uint8).reshape(h, w, 4)[::-1].copy()
+        r.release()
+        return img
+    finally:
+        ctx.release()
