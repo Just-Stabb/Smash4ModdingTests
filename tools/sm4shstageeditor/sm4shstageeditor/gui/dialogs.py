@@ -1,0 +1,470 @@
+"""The editor's dialogs: project, stage picker, model import, parts from another stage, new stage clone, shortcuts."""
+import os
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+                               QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QPushButton, QRadioButton, QSpinBox, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget, QPlainTextEdit)
+
+from .. import collision as C
+from .. import meshio
+from .. import modelbuild as MB
+from .. import stage as ST
+from .panels import spin
+
+
+def _browse(parent, edit, title, folder=True, filt=''):
+    def go():
+        start = edit.text() or os.path.expanduser('~')
+        if folder:
+            p = QFileDialog.getExistingDirectory(parent, title, start)
+        else:
+            p, _ = QFileDialog.getOpenFileName(parent, title, start, filt)
+        if p:
+            edit.setText(p)
+    return go
+
+
+def _row(edit, button):
+    w = QWidget()
+    h = QHBoxLayout(w)
+    h.setContentsMargins(0, 0, 0, 0)
+    h.addWidget(edit, 1)
+    h.addWidget(button)
+    return w
+
+
+class ProjectDialog(QDialog):
+    """open a Sm4shCloneTool project (its output folder), or start one: the game's data folder and executable"""
+
+    def __init__(self, parent, recent=(), settings=None):
+        super().__init__(parent)
+        self.setWindowTitle('Open or start a project')
+        self.setMinimumWidth(720)
+        v = QVBoxLayout(self)
+        t = QLabel('A project is a Sm4shCloneTool output folder: its stage clones are edited and built there. '
+                   'Pick an existing one, or a new empty folder with your game\'s data folder to start one.')
+        t.setWordWrap(True)
+        v.addWidget(t)
+        if recent:
+            g = QGroupBox('Recent projects')
+            gv = QVBoxLayout(g)
+            self.recent = QListWidget()
+            for r in recent:
+                self.recent.addItem(r)
+            self.recent.itemClicked.connect(lambda it: self.out.setText(it.text()))
+            self.recent.itemDoubleClicked.connect(lambda it: (self.out.setText(it.text()), self.accept()))
+            gv.addWidget(self.recent)
+            v.addWidget(g)
+        f = QFormLayout()
+        s = settings or {}
+        self.out = QLineEdit(s.get('out', ''))
+        self.out.setToolTip('Sm4shCloneTool\'s output / project folder (sm4shclonetool_project.json, INSTALL_TO_data)')
+        self.out.textChanged.connect(self._fill)
+        b = QPushButton('Browse...')
+        b.clicked.connect(_browse(self, self.out, 'Project folder'))
+        f.addRow('Project folder', _row(self.out, b))
+        self.data = QLineEdit(s.get('data', ''))
+        self.data.setToolTip('Your game\'s data folder (param/, ui/, stage/, ...)')
+        b = QPushButton('Browse...')
+        b.clicked.connect(_browse(self, self.data, 'Game data folder'))
+        f.addRow('Game data folder', _row(self.data, b))
+        self.exe = QLineEdit(s.get('exe', '') or '')
+        self.exe.setToolTip('cross_f.rpx (the game\'s v288, or one Sm4shCloneTool patched): needed to make new stage '
+                            'clones load. Optional: without it only the data files are built')
+        b = QPushButton('Browse...')
+        b.clicked.connect(_browse(self, self.exe, 'cross_f.rpx', False, 'Executable (*.rpx);;All files (*)'))
+        f.addRow('cross_f.rpx (optional)', _row(self.exe, b))
+        v.addLayout(f)
+        self.note = QLabel()
+        self.note.setObjectName('hint')
+        self.note.setWordWrap(True)
+        v.addWidget(self.note)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText('Open project')
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self._fill()
+
+    def _fill(self):
+        import json
+        p = os.path.join(self.out.text(), 'sm4shclonetool_project.json')
+        if os.path.exists(p):
+            try:
+                st = json.load(open(p)).get('settings') or {}
+                reg = json.load(open(p)).get('registry') or {}
+            except ValueError:
+                st, reg = {}, {}
+            if st.get('data') and not self.data.text():
+                self.data.setText(st['data'])
+            if st.get('exe') and not self.exe.text():
+                self.exe.setText(st['exe'])
+            self.note.setText('A Sm4shCloneTool project: %d stage clone(s), %d fighter clone(s).'
+                              % (len(reg.get('stages', [])), len(reg.get('fighters', []))))
+        else:
+            self.note.setText('No project in this folder yet: one is started there when you save your first stage '
+                              'clone.')
+
+    def values(self):
+        return self.out.text().strip(), self.data.text().strip(), self.exe.text().strip() or None
+
+
+class StagePicker(QDialog):
+    """the stage to edit: one of the project's stage clones, or a vanilla stage (as the base of a new clone)"""
+
+    def __init__(self, parent, project):
+        super().__init__(parent)
+        self.setWindowTitle('Open a stage')
+        self.setMinimumSize(640, 560)
+        self.project = project
+        v = QVBoxLayout(self)
+        h = QHBoxLayout()
+        self.melee = QRadioButton('Normal form (stage/melee)')
+        self.end = QRadioButton('Omega form (stage/end)')
+        self.melee.setChecked(True)
+        self.melee.toggled.connect(self._fill)
+        h.addWidget(self.melee)
+        h.addWidget(self.end)
+        v.addLayout(h)
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText('Filter by name')
+        self.filter.textChanged.connect(self._fill)
+        v.addWidget(self.filter)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(['Stage', 'What'])
+        self.tree.setColumnWidth(0, 260)
+        self.tree.itemDoubleClicked.connect(lambda *_a: self.accept())
+        v.addWidget(self.tree, 1)
+        hint = QLabel('A vanilla stage opens as the base of a new stage clone: File > Save as new stage clone makes '
+                      'the clone with your edits (the vanilla files are never changed).')
+        hint.setObjectName('hint')
+        hint.setWordWrap(True)
+        v.addWidget(hint)
+        bb = QDialogButtonBox(QDialogButtonBox.Open | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self._fill()
+
+    def form(self):
+        return 'melee' if self.melee.isChecked() else 'end'
+
+    def _fill(self):
+        self.tree.clear()
+        flt = self.filter.text().lower()
+        g = QTreeWidgetItem(self.tree, ['This project\'s stage clones', ''])
+        g.setFlags(Qt.ItemIsEnabled)
+        for s in self.project.clones():
+            if flt and flt not in s['name'].lower():
+                continue
+            have = os.path.isdir(self.project.clone_folder(s['name'], self.form()))
+            it = QTreeWidgetItem(g, [s['name'], 'clone of %s, "%s"%s' % (s['source'], s.get('title') or s['name'],
+                                                                          '' if have else ' (no folder yet)')])
+            it.setData(0, Qt.UserRole, ('clone', s['name']))
+        g.setExpanded(True)
+        g2 = QTreeWidgetItem(self.tree, ['Vanilla stages (bases for a new clone)', ''])
+        g2.setFlags(Qt.ItemIsEnabled)
+        for n in self.project.vanilla_stages(self.form()):
+            if flt and flt not in n.lower():
+                continue
+            it = QTreeWidgetItem(g2, [n, 'data/stage/%s/%s' % (self.form(), n)])
+            it.setData(0, Qt.UserRole, ('vanilla', n))
+        g2.setExpanded(True)
+
+    def choice(self):
+        it = self.tree.currentItem()
+        return it.data(0, Qt.UserRole) if it else None
+
+
+class ImportDialog(QDialog):
+    """a 3D model as a new part: the file, where it goes (layer), its materials, its placement"""
+
+    def __init__(self, parent, doc, path=None):
+        super().__init__(parent)
+        self.setWindowTitle('Import a model')
+        self.setMinimumWidth(680)
+        self.doc = doc
+        self.scene = None
+        v = QVBoxLayout(self)
+        f = QFormLayout()
+        self.path = QLineEdit(path or '')
+        self.path.setToolTip('OBJ, FBX (binary / ASCII 7.x), COLLADA .dae or glTF .gltf / .glb')
+        b = QPushButton('Browse...')
+        b.clicked.connect(self._browse)
+        f.addRow('Model file', _row(self.path, b))
+        self.info = QLabel('Choose a file.')
+        self.info.setWordWrap(True)
+        f.addRow('', self.info)
+        self.name = QLineEdit('my_model')
+        self.name.setToolTip('The new folder is model/stc_<name>_set/')
+        f.addRow('Name', self.name)
+        self.layer = QComboBox()
+        for k, (label, _ls, dr, _o) in enumerate(ST.LAYERS):
+            self.layer.addItem('%s (draw range %d)' % (label, dr), k)
+        self.layer.setToolTip('The stage layer (the fighters\' level), or a background layer drawn farther away')
+        f.addRow('Layer', self.layer)
+        self.preset = QComboBox()
+        self.preset.addItem('Automatic (lit on the stage, unlit in the background; cut-out / see-through from the '
+                            'textures\' alpha)', 'auto')
+        for key, label, *_r in MB.PRESETS:
+            self.preset.addItem(label, key)
+        f.addRow('Materials', self.preset)
+        self.scale = spin(0.0001, 100000, 4, 0.1, 'scale')
+        self.scale.setValue(1.0)
+        row = QHBoxLayout()
+        row.addWidget(self.scale)
+        self.fit = QPushButton('Fit to Battlefield size')
+        self.fit.setToolTip('A scale that makes the model about 160 units wide (Battlefield\'s main platform)')
+        self.fit.clicked.connect(self._fit)
+        row.addWidget(self.fit)
+        f.addRow('Scale', row)
+        self.rx, self.ry, self.rz = (spin(-360, 360, 1, 15, 'rotate %s' % a) for a in 'xyz')
+        row = QHBoxLayout()
+        for s in (self.rx, self.ry, self.rz):
+            row.addWidget(s)
+        f.addRow('Rotate x, y, z (degrees)', row)
+        self.tx, self.ty, self.tz = (spin(tip='move %s' % a) for a in 'xyz')
+        row = QHBoxLayout()
+        for s in (self.tx, self.ty, self.tz):
+            row.addWidget(s)
+        f.addRow('Move x, y, z', row)
+        self.flip_v = QCheckBox('Flip texture V (most tools: on)')
+        self.flip_v.setChecked(True)
+        f.addRow('', self.flip_v)
+        self.two = QCheckBox('Two-sided faces')
+        f.addRow('', self.two)
+        self.make_col = QCheckBox('Also make collision from it (its cut at z = 0, as a starting point)')
+        f.addRow('', self.make_col)
+        v.addLayout(f)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText('Import')
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        if path:
+            self._load()
+
+    def _browse(self):
+        filt = ';;'.join('%s (%s)' % t for t in meshio.MODEL_TYPES)
+        p, _ = QFileDialog.getOpenFileName(self, 'Model file', self.path.text() or os.path.expanduser('~'), filt)
+        if p:
+            self.path.setText(p)
+            self._load()
+
+    def _load(self):
+        try:
+            self.scene = meshio.load(self.path.text())
+        except Exception as e:      # noqa: BLE001
+            self.scene = None
+            self.info.setText('Can\'t read it: %s' % e)
+            return
+        sc = self.scene
+        self.name.setText(os.path.splitext(os.path.basename(self.path.text()))[0][:24])
+        tex = sum(1 for m in sc.materials.values() if m.texture)
+        missing = [m.name for m in sc.materials.values() if not m.texture]
+        self.info.setText('%s\nTextures found: %d of %d material(s)%s.' % (
+            sc.summary(), tex, len(sc.materials),
+            ' (plain colours: %s)' % ', '.join(missing[:6]) if missing else ''))
+
+    def _fit(self):
+        if self.scene is None:
+            return
+        lo, hi = self.scene.bounds()
+        w = max(1e-6, float(max(hi[0] - lo[0], hi[2] - lo[2])))
+        self.scale.setValue(160.0 / w)
+
+    def options(self):
+        return MB.ImportOptions(self.name.text().strip() or 'model', self.preset.currentData(),
+                                self.layer.currentData(), self.scale.value(),
+                                (self.rx.value(), self.ry.value(), self.rz.value()),
+                                (self.tx.value(), self.ty.value(), self.tz.value()), self.flip_v.isChecked(),
+                                self.two.isChecked())
+
+
+class CopyPartsDialog(QDialog):
+    """parts of another stage (and their collision) into this one"""
+
+    def __init__(self, parent, project, current):
+        super().__init__(parent)
+        self.setWindowTitle('Take parts from another stage')
+        self.setMinimumSize(760, 620)
+        self.project = project
+        self.current = current
+        self.src = None
+        v = QVBoxLayout(self)
+        h = QHBoxLayout()
+        h.addWidget(QLabel('Stage'))
+        self.stage = QComboBox()
+        self.stage.setToolTip('A vanilla stage of your data folder or a clone of the project')
+        for s in project.clones():
+            self.stage.addItem('%s (clone)' % s['name'], ('clone', s['name']))
+        for n in project.vanilla_stages('melee'):
+            self.stage.addItem(n, ('vanilla', n))
+        self.stage.currentIndexChanged.connect(self._load)
+        h.addWidget(self.stage, 1)
+        v.addLayout(h)
+        g = QGroupBox('Model parts (their textures, skeleton and animation come with them)')
+        gv = QVBoxLayout(g)
+        self.parts = QListWidget()
+        self.parts.setSelectionMode(QAbstractItemView.NoSelection)
+        gv.addWidget(self.parts)
+        v.addWidget(g, 2)
+        self.with_cols = QCheckBox('Copy the collision that belongs to them (moving platforms rigged to a part)')
+        self.with_cols.setChecked(True)
+        v.addWidget(self.with_cols)
+        g = QGroupBox('Other collisions of that stage')
+        gv = QVBoxLayout(g)
+        self.cols = QListWidget()
+        gv.addWidget(self.cols)
+        v.addWidget(g, 1)
+        hint = QLabel('Texture ids that clash with this stage\'s are renumbered; folder and collision names that '
+                      'clash get a number.')
+        hint.setObjectName('hint')
+        hint.setWordWrap(True)
+        v.addWidget(hint)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText('Copy into this stage')
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        if self.stage.count():
+            self._load()
+
+    def _load(self):
+        kind, name = self.stage.currentData()
+        try:
+            self.src = self.project.open_clone(name) if kind == 'clone' else self.project.open_vanilla(name)
+        except Exception as e:      # noqa: BLE001
+            self.src = None
+            self.parts.clear()
+            self.parts.addItem('Can\'t open it: %s' % e)
+            return
+        self.parts.clear()
+        for n, p in self.src.parts.items():
+            cols = [c.name for c in self.src.part_collisions(p)]
+            it = QListWidgetItem('%s   [%s%s%s]' % (n, p.layer, ', animated' if p.anims else '',
+                                                    ', collision: ' + ', '.join(cols) if cols else ''))
+            it.setData(Qt.UserRole, n)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Unchecked)
+            self.parts.addItem(it)
+        self.cols.clear()
+        for k, c in enumerate(self.src.lvd.collisions):
+            it = QListWidgetItem('%s   [%s, %d line(s)]' % (c.name, 'drop-through' if C.drop_through(c) else 'solid',
+                                                           C.line_count(c)))
+            it.setData(Qt.UserRole, k)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Unchecked)
+            self.cols.addItem(it)
+
+    def picked(self):
+        names = [self.parts.item(i).data(Qt.UserRole) for i in range(self.parts.count())
+                 if self.parts.item(i).checkState() == Qt.Checked]
+        cols = [self.cols.item(i).data(Qt.UserRole) for i in range(self.cols.count())
+                if self.cols.item(i).checkState() == Qt.Checked]
+        return self.src, names, self.with_cols.isChecked(), cols
+
+
+class NewCloneDialog(QDialog):
+    def __init__(self, parent, base, has_exe):
+        super().__init__(parent)
+        self.setWindowTitle('Save as a new stage clone')
+        self.setMinimumWidth(560)
+        v = QVBoxLayout(self)
+        t = QLabel('Sm4shCloneTool makes a new stage slot from %s (its stage-select entry, names and icons; the '
+                   'executable\'s new stage kind) and the editor saves your stage as its folder, in one go: if '
+                   'anything fails, the project is left as it was.' % base)
+        t.setWordWrap(True)
+        v.addWidget(t)
+        f = QFormLayout()
+        self.name = QLineEdit()
+        self.name.setPlaceholderText('MyStage')
+        self.name.setToolTip('The folder name (stage/melee/<Name>): a capital letter, then letters, digits or _')
+        f.addRow('Folder name', self.name)
+        self.title = QLineEdit()
+        self.title.setToolTip('The name the stage select shows')
+        f.addRow('Title', self.title)
+        self.series = QLineEdit()
+        self.series.setPlaceholderText('(the base\'s)')
+        f.addRow('Series line', self.series)
+        self.page = QComboBox()
+        self.page.addItem('Page 2 (room for 40 clones)', 2)
+        self.page.addItem('Page 1 (one free slot)', 1)
+        f.addRow('Stage select page', self.page)
+        self.exe = QCheckBox('Patch the executable too (cross_f.rpx / Aroma / Cemu outputs of the project)')
+        self.exe.setChecked(has_exe)
+        self.exe.setEnabled(has_exe)
+        f.addRow('', self.exe)
+        v.addLayout(f)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText('Make the clone')
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+    def values(self):
+        return (self.name.text().strip(), self.title.text().strip() or self.name.text().strip(),
+                self.page.currentData(), self.series.text().strip() or None, self.exe.isChecked())
+
+
+SHORTCUTS = [
+    ('Ctrl+O', 'Open a project'), ('Ctrl+Shift+O', 'Open a stage of the project'), ('Ctrl+S', 'Save'),
+    ('Ctrl+Shift+S', 'Save as a new stage clone'), ('Ctrl+B', 'Build (save, then Sm4shCloneTool\'s build)'),
+    ('Ctrl+Z / Ctrl+Y', 'Undo / redo (Ctrl+Shift+Z too)'), ('Del', 'Delete what is selected'),
+    ('Esc', 'Select nothing / stop drawing'), ('S', 'Select mode'), ('D', 'Draw solid collision'),
+    ('Shift+D', 'Draw a drop-through platform'), ('M', 'Move mode: drag the selected part'),
+    ('Enter', 'Finish the line being drawn'), ('C', 'Close the outline being drawn'),
+    ('Backspace', 'Remove the last point drawn'), ('Insert', 'Split the selected line'),
+    ('N', 'Flip the selected line\'s normal'), ('L / R', 'Ledge at the selected line\'s left / right end'),
+    ('Ctrl+arrows', 'Nudge the selected point by one grid step'), ('Double-click a line', 'Add a point there'),
+    ('Tab', '3D / side view'), ('F', 'Frame the stage'), ('Space', 'Play / pause animations'),
+    ('Right-drag / arrows', 'Orbit (3D) or pan (side view)'), ('Middle-drag / Shift+arrows', 'Pan'),
+    ('Wheel / + / -', 'Zoom'), ('Ctrl+I', 'Import a model'), ('Ctrl+Shift+C', 'Take parts from another stage'),
+    ('Ctrl+K', 'Collision from the selected model'), ('F7', 'Check the stage'), ('P / Shift+P', 'Add a spawn / respawn'),
+    ('Ctrl+= / Ctrl+- / Ctrl+0', 'Text size bigger / smaller / normal'), ('Ctrl+H', 'High contrast on / off'),
+    ('F1', 'This list'),
+]
+
+
+class ShortcutsDialog(QDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle('Keyboard shortcuts')
+        self.setMinimumSize(560, 600)
+        v = QVBoxLayout(self)
+        t = QTreeWidget()
+        t.setHeaderLabels(['Keys', 'What'])
+        t.setColumnWidth(0, 200)
+        for k, w in SHORTCUTS:
+            QTreeWidgetItem(t, [k, w])
+        v.addWidget(t)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+
+class LogDialog(QDialog):
+    def __init__(self, parent, title, text):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumSize(720, 480)
+        v = QVBoxLayout(self)
+        e = QPlainTextEdit(text)
+        e.setReadOnly(True)
+        v.addWidget(e)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+
+def spin_int(lo, hi, v):
+    s = QSpinBox()
+    s.setRange(lo, hi)
+    s.setValue(v)
+    return s
+
+
+__all__ = ['ProjectDialog', 'StagePicker', 'ImportDialog', 'CopyPartsDialog', 'NewCloneDialog', 'ShortcutsDialog',
+           'LogDialog', 'QDoubleSpinBox']

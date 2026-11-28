@@ -57,6 +57,25 @@ class Editor:
         self.changed()
         return out
 
+    def begin(self):
+        """a drag in the viewport: changes go straight into the stage until commit() makes them one undo step (or
+        cancel() puts the stage back)"""
+        self._drag_before = self.doc.snapshot()
+
+    def commit(self, label):
+        before = getattr(self, '_drag_before', None)
+        self._drag_before = None
+        if before is not None:
+            self._push(label, before)
+            self.changed()
+
+    def cancel(self):
+        before = getattr(self, '_drag_before', None)
+        self._drag_before = None
+        if before is not None:
+            self.doc.restore(before)
+            self.changed()
+
     def undo(self):
         if not self.undo_stack:
             return None

@@ -350,7 +350,7 @@ def nut_images(data, max_size=1024):
     out = {}
     if d[:4] == b'NTP3':
         for tid, _fmt, img in nut.read_ntp3(d):
-            out[tid] = _shrink(img, max_size)
+            out[tid] = bleed(_shrink(img, max_size))
         return out
     d, texs = nut.load_bytes(d)
     for t in texs:
@@ -361,7 +361,34 @@ def nut_images(data, max_size=1024):
             img[::2, ::2, :3] = 90
         if t.dim not in (1, 2) and img.shape[0] > img.shape[1] * 2:   # cube maps / arrays: the first face
             img = img[:img.shape[1]]
-        out[t.tex_id] = _shrink(img, max_size)
+        out[t.tex_id] = bleed(_shrink(img, max_size))
+    return out
+
+
+def bleed(img, steps=4):
+    """an RGBA picture with the colour of its fully transparent texels filled from their visible neighbours (and the
+    rest with the visible mean), so mipmaps and filtering don't pull in whatever colour they hold (the viewer only)"""
+    a = img[..., 3]
+    if a.min() > 0 or a.max() == 0:
+        return img
+    rgb = img[..., :3].astype(np.float32)
+    have = a > 0
+    for _ in range(steps):
+        if have.all():
+            break
+        acc = np.zeros_like(rgb)
+        n = np.zeros(have.shape, np.float32)
+        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            h2 = np.roll(have, (dy, dx), (0, 1))
+            acc += np.roll(rgb, (dy, dx), (0, 1)) * h2[..., None]
+            n += h2
+        fill = (~have) & (n > 0)
+        rgb[fill] = acc[fill] / n[fill][:, None]
+        have = have | fill
+    if not have.all():
+        rgb[~have] = rgb[have].mean(0)
+    out = img.copy()
+    out[..., :3] = np.clip(rgb, 0, 255).astype(np.uint8)
     return out
 
 

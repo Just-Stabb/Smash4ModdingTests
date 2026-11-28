@@ -1,0 +1,733 @@
+"""The main window: the viewport in the middle, the stage's contents on the left, the properties on the right, the
+checks and the log below, a toolbar with icons and words, every action in a menu with its shortcut."""
+import json
+import os
+import traceback
+
+from PySide6.QtCore import QObject, QThread, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence
+from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QInputDialog, QLabel, QMainWindow,
+                               QMessageBox, QProgressDialog, QToolBar, QToolButton, QWidget, QDialog)
+
+from .. import VERSION
+from .. import collision as C
+from .. import editor as E
+from .. import project as PJ
+from .. import stage as ST
+from . import dialogs as D
+from . import icons as I
+from .panels import Bottom, Props, StageTree
+from .theme import Theme
+from .viewport import Viewport
+
+SETTINGS = os.path.join(os.path.expanduser('~'), '.sm4shstageeditor.json')
+APP = 'Sm4shStageEditor'
+
+
+def load_settings():
+    try:
+        return json.load(open(SETTINGS))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(s):
+    try:
+        with open(SETTINGS, 'w') as f:
+            json.dump(s, f, indent=1)
+    except OSError:
+        pass
+
+
+class Worker(QObject):
+    done = Signal(object, object)
+    line = Signal(str)
+
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+
+    def go(self):
+        try:
+            r = self.fn(lambda s: self.line.emit(str(s)))
+            self.done.emit(r, None)
+        except Exception as e:      # noqa: BLE001
+            self.done.emit(None, '%s\n\n%s' % (e, traceback.format_exc()))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, settings=None):
+        super().__init__()
+        self.settings = settings if settings is not None else load_settings()
+        self.theme = Theme(self.settings.get('theme', 'dark'), self.settings.get('scale', 1.0))
+        self.theme.apply()
+        self.project = None
+        self.ed = None
+        self.setWindowTitle(APP)
+        self.resize(1500, 920)
+        self.view = Viewport(self)
+        self.setCentralWidget(self.view)
+        self.view.status.connect(lambda s: self.coords.setText(s))
+        self.view.picked.connect(self.refresh_selection)
+        self.tree = StageTree(self)
+        self.tree.selected.connect(self._tree_select)
+        self.tree.visibility.connect(self._visibility)
+        self.props = Props(self)
+        self.bottom = Bottom()
+        self.bottom.goto.connect(self._goto)
+        self._dock(self.tree, 'Stage', Qt.LeftDockWidgetArea, 'stage_dock')
+        self._dock(self.props, 'Properties', Qt.RightDockWidgetArea, 'props_dock')
+        self.bottom_dock = self._dock(self.bottom, 'Checks and log', Qt.BottomDockWidgetArea, 'bottom_dock')
+        self.coords = QLabel('')
+        self.coords.setMinimumWidth(180)
+        self.statusBar().addPermanentWidget(self.coords)
+        self._actions()
+        self._menus()
+        self._toolbar()
+        self.resizeDocks([self.tree.parentWidget(), self.props.parentWidget()], [340, 400], Qt.Horizontal)
+        self.resizeDocks([self.bottom_dock], [170], Qt.Vertical)
+        self.update_title()
+        self.check_timer = QTimer(self)
+        self.check_timer.setSingleShot(True)
+        self.check_timer.timeout.connect(self.run_checks)
+        self.log('%s %s. Open a project (Ctrl+O) to start.' % (APP, VERSION))
+
+    # ------------------------------------------------------------ building the window
+    def _dock(self, w, title, area, name):
+        d = QDockWidget(title, self)
+        d.setObjectName(name)
+        d.setWidget(w)
+        d.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetClosable)
+        self.addDockWidget(area, d)
+        return d
+
+    def _act(self, name, text, fn, key=None, icon=None, tip=None, checkable=False):
+        a = QAction(text, self)
+        if key:
+            a.setShortcuts([QKeySequence(k) for k in (key if isinstance(key, (list, tuple)) else [key])])
+        if icon:
+            a.setIcon(I.icon(icon, self.theme.c['text']))
+            a.setData(icon)
+        t = tip or text.replace('&', '').replace('...', '')
+        if key:
+            t += '  (%s)' % (key if isinstance(key, str) else ' / '.join(key))
+        a.setToolTip(t)
+        a.setStatusTip(t)
+        a.setCheckable(checkable)
+        a.triggered.connect(fn)
+        setattr(self, 'act_' + name, a)
+        keys = key if isinstance(key, (list, tuple)) else [key] if key else []
+        if keys and all('Ctrl' not in k and 'Alt' not in k and not k.startswith('F') or k in ('F',) for k in keys):
+            # a plain key (S, D, Tab, Del, ...): the viewport's own, so typing in a field and moving the focus with
+            # Tab work as usual
+            a.setShortcutContext(Qt.WidgetShortcut)
+            self.view.addAction(a)
+        else:
+            self.addAction(a)
+        return a
+
+    def _actions(self):
+        A = self._act
+        A('project', '&Open project...', self.open_project, 'Ctrl+O', 'open', 'Open (or start) a Sm4shCloneTool project')
+        A('stage', 'Open &stage...', self.open_stage, 'Ctrl+Shift+O', 'open',
+          'Open one of the project\'s stage clones, or a vanilla stage as the base of a new clone')
+        A('save', '&Save', self.save, 'Ctrl+S', 'save', 'Save the stage into the project (all or nothing)')
+        A('save_clone', 'Save as new stage &clone...', self.save_as_clone, 'Ctrl+Shift+S', 'save',
+          'Make a new stage clone with this stage as its folder')
+        A('build', '&Build', self.build, 'Ctrl+B', 'build',
+          'Save, then Sm4shCloneTool\'s build of the project (the patched executable / Aroma / Cemu outputs)')
+        A('quit', '&Quit', self.close, 'Ctrl+Q')
+        A('undo', '&Undo', self.undo, ['Ctrl+Z'], 'undo')
+        A('redo', '&Redo', self.redo, ['Ctrl+Y', 'Ctrl+Shift+Z'], 'redo')
+        A('delete', '&Delete', self.delete_selection, 'Del', 'delete', 'Delete what is selected')
+        A('deselect', 'Select &nothing', self.deselect, 'Esc')
+        A('snap', 'Snapping...', self.snap_settings, None, None, 'Grid size and snapping to points')
+        A('view3d', '&3D / side view', self.toggle_view, 'Tab', 'side', 'Switch between the 3D view and the side view '
+                                                                      '(the z = 0 plane the fighters play on)',
+          checkable=True)
+        A('frame', '&Frame the stage', self.view.frame_all, 'F', 'frame')
+        A('play', '&Play animations', lambda on: self.view.set_playing(on), 'Space', 'play',
+          'Play the parts\' animations (moving platforms, backgrounds)', checkable=True)
+        A('text_up', 'Bigger text', lambda: self.set_scale(self.theme.scale + 0.15), ['Ctrl+=', 'Ctrl++'])
+        A('text_down', 'Smaller text', lambda: self.set_scale(self.theme.scale - 0.15), 'Ctrl+-')
+        A('text_reset', 'Normal text size', lambda: self.set_scale(1.0), 'Ctrl+0')
+        A('contrast', '&High contrast', lambda on: self.set_theme('contrast' if on else
+                                                                  self.settings.get('base_theme', 'dark')),
+          'Ctrl+H', None, 'Black and white with bright, thick lines', checkable=True)
+        A('light', '&Light theme', lambda on: self.set_theme('light' if on else 'dark'), None, None, checkable=True)
+        A('mode_select', '&Select', lambda: self.set_mode('select'), 'S', 'select', 'Select and drag')
+        A('mode_draw', '&Draw collision', lambda: self.set_mode('draw', 'solid'), 'D', 'draw',
+          'Draw solid collision: click points, Enter finishes, C closes the outline')
+        A('mode_drop', 'Draw &platform', lambda: self.set_mode('draw', 'drop'), 'Shift+D', 'platform',
+          'Draw a drop-through (soft) platform')
+        A('mode_move', '&Move part', lambda: self.set_mode('move'), 'M', 'move',
+          'Drag the selected model part (Shift: in depth)')
+        g = QActionGroup(self)
+        for a in (self.act_mode_select, self.act_mode_draw, self.act_mode_drop, self.act_mode_move):
+            a.setCheckable(True)
+            g.addAction(a)
+        self.act_mode_select.setChecked(True)
+        A('import', '&Import model...', self.import_model, 'Ctrl+I', 'import',
+          'A 3D model (OBJ, FBX, COLLADA, glTF) with its textures as a new part')
+        A('copy', '&Take parts from another stage...', self.copy_parts, 'Ctrl+Shift+C', 'copy')
+        A('background', 'Copy part as &background...', self.background_copy, None, 'background',
+          'A copy of the selected part on a background layer')
+        A('slice', 'Collision from &model', self.collision_from_part, 'Ctrl+K', 'slice',
+          'Cut the selected model at z = 0 into collision lines (a starting point)')
+        A('spawn', 'Add &spawn', lambda: self.add_point('spawn'), 'P', 'spawn')
+        A('respawn', 'Add &respawn', lambda: self.add_point('respawn'), 'Shift+P', 'spawn')
+        A('itemline', 'Add &item spawner line', self.add_item_line, None, None,
+          'A line along which items appear, across the view\'s middle')
+        A('check', '&Check the stage', self.run_checks, 'F7', 'check',
+          'Collision, ledges, normals, spawns, boxes, texture ids')
+        A('split', 'Split line', lambda: self._sel_line(lambda ci, li: self.ed.insert_vertex(ci, li)), 'Insert')
+        A('flip', 'Flip normal', lambda: self._sel_line(lambda ci, li: self.ed.flip_normal(ci, li)), 'N')
+        A('ledge_l', 'Left ledge on / off', lambda: self._sel_line(
+            lambda ci, li: self.ed.set_ledge(ci, li, 'L', not C.has_ledge(self.ed.col(ci), li, 'L'))), 'L')
+        A('ledge_r', 'Right ledge on / off', lambda: self._sel_line(
+            lambda ci, li: self.ed.set_ledge(ci, li, 'R', not C.has_ledge(self.ed.col(ci), li, 'R'))), 'R')
+        A('shortcuts', '&Keyboard shortcuts', lambda: D.ShortcutsDialog(self).exec(), 'F1')
+        A('about', '&About', self.about)
+        self.show_acts = {}
+        for key, text in (('models', 'Models'), ('backgrounds', 'Background layers'), ('collision', 'Collision'),
+                          ('normals', 'Normals'), ('points', 'Spawns and respawns'), ('boxes', 'Camera and blast zone'),
+                          ('items', 'Item spawners'), ('labels', 'Labels')):
+            a = QAction(text, self)
+            a.setCheckable(True)
+            a.setChecked(True)
+            a.toggled.connect(lambda on, k=key: self._show(k, on))
+            self.show_acts[key] = a
+
+    def _menus(self):
+        mb = self.menuBar()
+        m = mb.addMenu('&File')
+        for a in (self.act_project, self.act_stage):
+            m.addAction(a)
+        self.recent_menu = m.addMenu('Recent projects')
+        self._fill_recent()
+        m.addSeparator()
+        for a in (self.act_save, self.act_save_clone, self.act_build):
+            m.addAction(a)
+        m.addSeparator()
+        m.addAction(self.act_quit)
+        m = mb.addMenu('&Edit')
+        for a in (self.act_undo, self.act_redo, None, self.act_delete, self.act_deselect, None, self.act_split,
+                  self.act_flip, self.act_ledge_l, self.act_ledge_r, None, self.act_snap):
+            m.addAction(a) if a else m.addSeparator()
+        m = mb.addMenu('&View')
+        for a in (self.act_view3d, self.act_frame, self.act_play, None):
+            m.addAction(a) if a else m.addSeparator()
+        sm = m.addMenu('Show')
+        for a in self.show_acts.values():
+            sm.addAction(a)
+        m.addSeparator()
+        for a in (self.act_text_up, self.act_text_down, self.act_text_reset, self.act_contrast, self.act_light):
+            m.addAction(a)
+        m = mb.addMenu('&Stage')
+        for a in (self.act_mode_select, self.act_mode_draw, self.act_mode_drop, self.act_mode_move, None,
+                  self.act_import, self.act_copy, self.act_background, self.act_slice, None, self.act_spawn,
+                  self.act_respawn, self.act_itemline, None, self.act_check):
+            m.addAction(a) if a else m.addSeparator()
+        m = mb.addMenu('&Help')
+        m.addAction(self.act_shortcuts)
+        m.addAction(self.act_about)
+
+    def _toolbar(self):
+        tb = QToolBar('Tools')
+        tb.setObjectName('tools')
+        tb.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        tb.setMovable(False)
+        self.addToolBar(Qt.TopToolBarArea, tb)
+        self.toolbar = tb
+        self._tb_size()
+        for a in (self.act_project, self.act_save, self.act_build, None, self.act_undo, self.act_redo, None,
+                  self.act_view3d, self.act_frame, self.act_play, None, self.act_mode_select, self.act_mode_draw,
+                  self.act_mode_drop, self.act_mode_move, None, self.act_import, self.act_copy, self.act_slice,
+                  self.act_spawn, None, self.act_check):
+            if a is None:
+                tb.addSeparator()
+            else:
+                tb.addAction(a)
+        tb.addSeparator()
+        tb.addWidget(QLabel(' Snap '))
+        self.snap_box = QComboBox()
+        for v in (0, 0.25, 0.5, 1, 2, 2.5, 5, 10):
+            self.snap_box.addItem('off' if v == 0 else '%g' % v, v)
+        self.snap_box.setToolTip('Grid snapping for points (units). Points also snap to other points nearby')
+        self.snap_box.setCurrentIndex(self.snap_box.findData(self.settings.get('snap', 1)))
+        self.snap_box.currentIndexChanged.connect(self._snap_changed)
+        tb.addWidget(self.snap_box)
+        tb.addWidget(QLabel(' Surface '))
+        self.kind_box = QComboBox()
+        for k, n, _t in C.KINDS[:0x1D]:
+            self.kind_box.addItem(n, k)
+        self.kind_box.setToolTip('The surface new collision lines get')
+        tb.addWidget(self.kind_box)
+        short = {'project': 'Project', 'save': 'Save', 'build': 'Build', 'undo': 'Undo', 'redo': 'Redo',
+                 'view3d': 'Side view', 'frame': 'Frame', 'play': 'Play', 'mode_select': 'Select', 'mode_draw': 'Draw',
+                 'mode_drop': 'Platform', 'mode_move': 'Move', 'import': 'Import', 'copy': 'Take parts',
+                 'slice': 'Cut model', 'spawn': 'Spawn', 'check': 'Check'}
+        for k, t in short.items():
+            getattr(self, 'act_' + k).setIconText(t)
+
+    def _tb_size(self):
+        from PySide6.QtCore import QSize
+        s = int(26 * self.theme.scale)
+        self.toolbar.setIconSize(QSize(s, s))
+
+    def _fill_recent(self):
+        self.recent_menu.clear()
+        for r in self.settings.get('recent', [])[:10]:
+            a = self.recent_menu.addAction(r)
+            a.triggered.connect(lambda _c=False, r=r: self.open_project_path(r))
+        if not self.settings.get('recent'):
+            self.recent_menu.addAction('(none yet)').setEnabled(False)
+
+    # ------------------------------------------------------------ helpers
+    def log(self, text):
+        for line in str(text).splitlines() or ['']:
+            self.bottom.add_log(line)
+        self.statusBar().showMessage(str(text).splitlines()[-1] if str(text).strip() else '', 8000)
+
+    def run(self, fn):
+        """an edit from the window: errors are shown, not raised"""
+        if self.ed is None:
+            return None
+        try:
+            return fn()
+        except Exception as e:      # noqa: BLE001
+            self.log('error: %s' % e)
+            QMessageBox.warning(self, APP, str(e))
+            return None
+
+    def _changed(self, what):
+        if what == 'drag':
+            self.view.update()
+            return
+        if what != 'selection':
+            self.tree.fill(self.ed, self.view.hidden_parts)
+            self.check_timer.start(400)
+            self.update_title()
+        self.refresh_selection()
+
+    def refresh_selection(self):
+        if self.ed is None:
+            return
+        self.tree.show_selection(self.ed.sel)
+        self.props.show_sel()
+        self.act_undo.setText('&Undo %s' % (self.ed.undo_label() or ''))
+        self.act_redo.setText('&Redo %s' % (self.ed.redo_label() or ''))
+        self.act_undo.setIconText('Undo')
+        self.act_redo.setIconText('Redo')
+        self.act_undo.setToolTip('Undo %s  (Ctrl+Z)' % (self.ed.undo_label() or ''))
+        self.act_redo.setToolTip('Redo %s  (Ctrl+Y)' % (self.ed.redo_label() or ''))
+        self.act_undo.setEnabled(bool(self.ed.undo_stack))
+        self.act_redo.setEnabled(bool(self.ed.redo_stack))
+        self.view.update()
+
+    def update_title(self):
+        if self.ed is None or self.ed.doc is None:
+            self.setWindowTitle(APP)
+            return
+        d = self.ed.doc
+        what = 'clone %s' % d.clone if getattr(d, 'clone', None) else 'vanilla %s (base of a new clone)' % d.name
+        self.setWindowTitle('%s%s - %s (%s) - %s' % ('* ' if self.ed.dirty else '', what, d.form,
+                                                     os.path.basename(self.project.out) if self.project else '', APP))
+
+    def default_kind(self):
+        return self.kind_box.currentData() or 0
+
+    def move_collision_too(self):
+        return self.props.with_col.isChecked()
+
+    def _snap_changed(self, _i):
+        v = self.snap_box.currentData()
+        self.settings['snap'] = v
+        save_settings(self.settings)
+        if self.ed:
+            self.ed.snap = v
+
+    def snap_settings(self):
+        v, ok = QInputDialog.getDouble(self, 'Snapping', 'Grid size (0 = off):', self.ed.snap if self.ed else 1.0, 0,
+                                       100, 3)
+        if ok:
+            i = self.snap_box.findData(v)
+            if i < 0:
+                self.snap_box.addItem('%g' % v, v)
+                i = self.snap_box.count() - 1
+            self.snap_box.setCurrentIndex(i)
+        if self.ed:
+            r = QMessageBox.question(self, 'Snapping', 'Snap points to other points nearby?')
+            self.ed.snap_vertices = r == QMessageBox.Yes
+
+    def _show(self, key, on):
+        self.view.show[key] = on
+        self.view.update()
+
+    def _visibility(self, name, on):
+        if on:
+            self.view.hidden_parts.discard(name)
+        else:
+            self.view.hidden_parts.add(name)
+        self.view.update()
+
+    def _tree_select(self, sel):
+        if self.ed:
+            self.ed.select(sel)
+
+    def _goto(self, ref):
+        if ref and self.ed:
+            if ref[0] in ('vertex', 'line', 'collision', 'part', 'spawn', 'respawn', 'camera', 'blast'):
+                self.ed.select(tuple(ref))
+
+    def _sel_line(self, fn):
+        if self.ed and self.ed.sel and self.ed.sel[0] == 'line':
+            ci, li = self.ed.sel[1], self.ed.sel[2]
+            self.run(lambda: fn(ci, li))
+
+    def set_mode(self, mode, kind=None):
+        self.view.mode = mode
+        if kind:
+            self.view.draw_kind = kind
+        self.view.draw_pts = []
+        {'select': self.act_mode_select, 'move': self.act_mode_move}.get(
+            mode, self.act_mode_drop if kind == 'drop' else self.act_mode_draw).setChecked(True)
+        self.view.setFocus()
+        self.view.update()
+
+    def toggle_view(self):
+        self.view.cam.side = not self.view.cam.side
+        self.act_view3d.setChecked(self.view.cam.side)
+        self.view.frame_all()
+
+    def set_scale(self, s):
+        s = max(0.75, min(2.5, s))
+        self.theme.scale = s
+        self.settings['scale'] = s
+        save_settings(self.settings)
+        self.theme.apply()
+        self._tb_size()
+        self.view.update()
+
+    def set_theme(self, name):
+        self.theme = Theme(name, self.theme.scale)
+        self.theme.apply()
+        if name != 'contrast':
+            self.settings['base_theme'] = name
+        self.settings['theme'] = name
+        save_settings(self.settings)
+        self.act_contrast.setChecked(name == 'contrast')
+        self.act_light.setChecked(name == 'light')
+        for a in self.findChildren(QAction):
+            if a.data():
+                a.setIcon(I.icon(a.data(), self.theme.c['text']))
+        self.view.update()
+
+    # ------------------------------------------------------------ project and stage
+    def remember(self, out):
+        r = [out] + [x for x in self.settings.get('recent', []) if x != out]
+        self.settings['recent'] = r[:10]
+        save_settings(self.settings)
+        self._fill_recent()
+
+    def open_project(self):
+        dlg = D.ProjectDialog(self, self.settings.get('recent', []), self.settings.get('last'))
+        if dlg.exec() != QDialog.Accepted:
+            return
+        out, data, exe = dlg.values()
+        self.open_project_path(out, data, exe, pick=True)
+
+    def open_project_path(self, out, data=None, exe=None, pick=True):
+        if not out:
+            return
+        try:
+            if not os.path.exists(os.path.join(out, 'sm4shclonetool_project.json')):
+                if not data:
+                    raise PJ.ProjectError('a new project needs the game\'s data folder')
+                p = PJ.new_project(out, data, exe)
+            else:
+                p = PJ.Project(out, data, exe, log=self.log)
+                if data or exe:
+                    p.data, p.exe = data or p.data, exe or p.exe
+            if not p.data or not os.path.isdir(p.data):
+                raise PJ.ProjectError('the project\'s data folder %s is not there' % p.data)
+        except Exception as e:      # noqa: BLE001
+            QMessageBox.warning(self, APP, str(e))
+            return
+        p.log = self.log
+        self.project = p
+        self.settings['last'] = {'out': p.out, 'data': p.data, 'exe': p.exe}
+        self.remember(p.out)
+        self.log('project %s: %d stage clone(s); data %s; executable %s' % (p.out, len(p.clones()), p.data,
+                                                                         p.exe or '(none: data files only)'))
+        self.update_title()
+        if pick:
+            self.open_stage()
+
+    def open_stage(self):
+        if self.project is None:
+            self.open_project()
+            return
+        if not self.confirm_discard():
+            return
+        dlg = D.StagePicker(self, self.project)
+        if dlg.exec() != QDialog.Accepted or not dlg.choice():
+            return
+        kind, name = dlg.choice()
+        self.load_stage(kind, name, dlg.form())
+
+    def load_stage(self, kind, name, form='melee'):
+        try:
+            doc = self.project.open_clone(name, form) if kind == 'clone' else self.project.open_vanilla(name, form)
+        except Exception as e:      # noqa: BLE001
+            QMessageBox.warning(self, APP, str(e))
+            return
+        self.set_doc(doc)
+        self.log('opened %s %s (%s): %d parts, %d collisions%s' % (
+            'clone' if kind == 'clone' else 'vanilla stage', name, form, len(doc.parts), len(doc.lvd.collisions),
+            '' if kind == 'clone' else ' (save it as a new stage clone: Ctrl+Shift+S)'))
+
+    def set_doc(self, doc):
+        self.ed = E.Editor(doc, log=self.log)
+        self.ed.snap = self.snap_box.currentData() or 0
+        self.ed.listeners.append(self._changed)
+        self.view.hidden_parts = set()
+        self.view.frame = 0
+        if self.view.renderer:
+            self.view.makeCurrent()
+            self.view.renderer.release()
+            self.view.doneCurrent()
+        self.tree.fill(self.ed, self.view.hidden_parts)
+        self.view.frame_all()
+        self.refresh_selection()
+        self.run_checks()
+        self.update_title()
+
+    def confirm_discard(self):
+        if self.ed is None or not self.ed.dirty:
+            return True
+        r = QMessageBox.question(self, APP, 'The stage has unsaved changes. Discard them?',
+                                 QMessageBox.Discard | QMessageBox.Cancel)
+        return r == QMessageBox.Discard
+
+    def closeEvent(self, e):
+        if self.confirm_discard():
+            e.accept()
+        else:
+            e.ignore()
+
+    def _blocking_errors(self):
+        errs = [i for i in self.ed.checks() if i.severity == 'error']
+        if not errs:
+            return True
+        r = QMessageBox.question(self, APP, 'The checks found %d error(s), e.g.:\n\n%s\n\nSave anyway?' % (
+            len(errs), '\n'.join('- ' + i.text for i in errs[:5])), QMessageBox.Save | QMessageBox.Cancel)
+        return r == QMessageBox.Save
+
+    def save(self):
+        if self.ed is None or self.project is None:
+            return
+        if not getattr(self.ed.doc, 'clone', None):
+            self.save_as_clone()
+            return
+        if not self._blocking_errors():
+            return
+        try:
+            self.project.save(self.ed.doc)
+        except Exception as e:      # noqa: BLE001
+            self.log('save failed: %s (the project folder is as it was)' % e)
+            QMessageBox.warning(self, APP, 'Not saved: %s\n\nThe project folder is as it was.' % e)
+            return
+        self.ed.dirty = False
+        self.update_title()
+        self.tree.fill(self.ed, self.view.hidden_parts)
+
+    def save_as_clone(self):
+        if self.ed is None or self.project is None:
+            return
+        if not self._blocking_errors():
+            return
+        base = getattr(self.ed.doc, 'clone', None) or self.ed.doc.name
+        dlg = D.NewCloneDialog(self, base, bool(self.project.exe))
+        if dlg.exec() != QDialog.Accepted:
+            return
+        name, title, page, series, exe = dlg.values()
+        doc = self.ed.doc
+
+        def work(log):
+            self.project.log = log
+            return self.project.save_as_clone(doc, name, title, page, series, exe)
+        self.background_task('Making stage clone %s' % name, work, lambda r: self._saved_clone(name))
+
+    def _saved_clone(self, name):
+        self.ed.dirty = False
+        self.update_title()
+        self.log('the stage is now the clone %s: Save (Ctrl+S) keeps saving into it' % name)
+
+    def build(self):
+        if self.ed is None or self.project is None:
+            return
+        doc = self.ed.doc
+        if not getattr(doc, 'clone', None):
+            QMessageBox.information(self, APP, 'This is a vanilla stage: save it as a new stage clone first '
+                                               '(Ctrl+Shift+S); that builds it too.')
+            return
+        if not self._blocking_errors():
+            return
+
+        def work(log):
+            self.project.log = log
+            return self.project.build(doc)
+        self.background_task('Building the project', work, lambda r: self._built(r))
+
+    def _built(self, summary):
+        self.ed.dirty = False
+        self.update_title()
+        checks = (summary or {}).get('checks', [])
+        self.log('build done%s' % (': ' + '; '.join(checks[:3]) if checks else ''))
+        QMessageBox.information(self, APP, 'Built. The package is in %s\n(INSTALL_TO_data and the executable '
+                                           'outputs: see its README.txt)' % self.project.out)
+
+    def background_task(self, title, work, then, sync=None):
+        """runs work(log) in a thread with a progress window; then(result) after"""
+        if sync is None:
+            sync = os.environ.get('SM4SHSTAGEEDITOR_SYNC') == '1'
+        self.log('--- %s' % title)
+        if sync:
+            try:
+                r = work(self.log)
+            except Exception as e:      # noqa: BLE001
+                self.log('failed: %s' % e)
+                QMessageBox.warning(self, APP, '%s failed: %s\n\nThe project folder is as it was.' % (title, e))
+                return
+            then(r)
+            return
+        dlg = QProgressDialog(title + '...', None, 0, 0, self)
+        dlg.setWindowTitle(APP)
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.show()
+        th = QThread(self)
+        wk = Worker(work)
+        wk.moveToThread(th)
+        th.started.connect(wk.go)
+        wk.line.connect(self.log)
+
+        def done(r, err):
+            th.quit()
+            th.wait()
+            dlg.close()
+            self._task = None
+            if err:
+                self.log('failed: %s' % err)
+                QMessageBox.warning(self, APP, '%s failed: %s\n\nThe project folder is as it was.'
+                                    % (title, err.split('\n\n')[0]))
+                return
+            then(r)
+        wk.done.connect(done)
+        self._task = (th, wk, dlg)
+        th.start()
+
+    # ------------------------------------------------------------ edits
+    def undo(self):
+        if self.ed:
+            self.ed.undo()
+
+    def redo(self):
+        if self.ed:
+            self.ed.redo()
+
+    def deselect(self):
+        if self.view.mode == 'draw' and self.view.draw_pts:
+            self.view.cancel_draw()
+            return
+        if self.ed:
+            self.ed.select(None)
+
+    def delete_selection(self):
+        if self.ed is None or self.ed.sel is None:
+            return
+        s = self.ed.sel
+        k = s[0]
+        if k == 'part':
+            if QMessageBox.question(self, APP, 'Delete the part %s?' % s[1]) != QMessageBox.Yes:
+                return
+            self.run(lambda: self.ed.delete_part(s[1]))
+        elif k == 'vertex':
+            self.run(lambda: self.ed.delete_vertex(s[1], s[2]))
+        elif k == 'line':
+            self.run(lambda: self.ed.delete_line(s[1], s[2]))
+        elif k == 'collision':
+            self.run(lambda: self.ed.delete_collision(s[1]))
+        elif k in ('spawn', 'respawn'):
+            self.run(lambda: self.ed.delete_point(k, s[1]))
+
+    def add_point(self, kind):
+        if self.ed is None:
+            return
+        t = self.view.cam.target
+        self.run(lambda: self.ed.add_point(kind, round(float(t[0])), round(float(t[1]))))
+
+    def add_item_line(self):
+        if self.ed is None:
+            return
+        t = self.view.cam.target
+        self.run(lambda: self.ed.add_item_line([(float(t[0]) - 40, float(t[1]) + 40), (float(t[0]) + 40,
+                                                                                         float(t[1]) + 40)]))
+
+    def import_model(self, path=None):
+        if self.ed is None:
+            return
+        dlg = D.ImportDialog(self, self.ed.doc, path if isinstance(path, str) else None)
+        if dlg.exec() != QDialog.Accepted or dlg.scene is None:
+            return
+        opts = dlg.options()
+        name = self.run(lambda: self.ed.import_model(dlg.scene, opts))
+        if name and dlg.make_col.isChecked():
+            self.run(lambda: self.ed.collision_from_part(name))
+
+    def copy_parts(self):
+        if self.ed is None or self.project is None:
+            return
+        dlg = D.CopyPartsDialog(self, self.project, self.ed.doc)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        src, names, with_cols, cols = dlg.picked()
+        if src is None or not (names or cols):
+            return
+        self.run(lambda: self.ed.copy_parts(src, names, with_cols, cols))
+
+    def background_copy(self):
+        if not (self.ed and self.ed.sel and self.ed.sel[0] == 'part'):
+            QMessageBox.information(self, APP, 'Select a model part first.')
+            return
+        items = [l for l, *_r in ST.LAYERS]
+        lab, ok = QInputDialog.getItem(self, 'Copy as background', 'Layer of the copy:', items, 2, False)
+        if ok:
+            self.run(lambda: self.ed.background_copy(self.ed.sel[1], items.index(lab)))
+
+    def collision_from_part(self):
+        if not (self.ed and self.ed.sel and self.ed.sel[0] == 'part'):
+            QMessageBox.information(self, APP, 'Select a model part first (its cut at z = 0 becomes collision).')
+            return
+        name = self.ed.sel[1]
+        self.run(lambda: self.ed.collision_from_part(name, frame=int(self.view.frame)))
+
+    def rename_part(self):
+        if not (self.ed and self.ed.sel and self.ed.sel[0] == 'part'):
+            return
+        old = self.ed.sel[1]
+        new, ok = QInputDialog.getText(self, 'Rename part', 'New folder name:', text=old)
+        if ok and new and new != old:
+            self.run(lambda: self.ed.rename_part(old, new.strip()))
+
+    def run_checks(self):
+        if self.ed is None:
+            return
+        issues = self.ed.checks()
+        self.bottom.set_checks(issues)
+
+    def about(self):
+        QMessageBox.about(self, APP, '%s %s\n\nA stage editor for Super Smash Bros. for Wii U (v288), on '
+                                     'Sm4shCloneTool projects.\nFormats as Smash Forge (MIT) reads them; FBX / COLLADA '
+                                     'through Sm4shCloneTool\'s readers.' % (APP, VERSION))
