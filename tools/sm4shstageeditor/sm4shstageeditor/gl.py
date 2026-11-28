@@ -32,6 +32,7 @@ uniform sampler2D tex;
 uniform int lit;
 uniform float alpha_ref;
 uniform vec4 tint;
+uniform vec4 gain;
 uniform vec3 sun;
 in vec3 v_nrm;
 in vec2 v_uv;
@@ -39,7 +40,7 @@ in vec4 v_col;
 out vec4 color;
 void main() {
     vec4 t = texture(tex, v_uv);
-    vec4 c = t * clamp(v_col, 0.0, 2.0);
+    vec4 c = t * clamp(v_col, 0.0, 2.0) * gain;
     if (c.a < alpha_ref) discard;
     if (lit == 1) {
         float d = max(dot(normalize(v_nrm), normalize(sun)), 0.0);
@@ -323,7 +324,7 @@ class Renderer:
                 m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
                 if extra is not None:
                     m = extra @ m
-                item = (name, vao, b, m, part.drawing_order)
+                item = (name, vao, b, m, part.drawing_order, frame)
                 if b.state.blend:
                     c = b.verts[:, :3].mean(0)
                     wc = m[:3, :3] @ c + m[:3, 3]
@@ -345,7 +346,10 @@ class Renderer:
         ctx.disable(mgl.BLEND)
 
     def _draw_item(self, it, sel):
-        name, vao, b, m, _order = it
+        name, vao, b, m, _order, frame = it
+        g = b.gain(frame)
+        if g[3] <= 0.001:
+            return                      # faded out by its material animation
         mgl = self.mgl
         if b.state.cull:
             self.ctx.enable(mgl.CULL_FACE)
@@ -355,6 +359,7 @@ class Renderer:
         self.prog['lit'].value = 1 if b.state.lit else 0
         self.prog['alpha_ref'].value = b.state.alpha_ref
         self.prog['tint'].value = (1.0, 0.85, 0.2, 0.35) if name in sel else (0.0, 0.0, 0.0, 0.0)
+        self.prog['gain'].value = g
         self._tex(name, b.tex).use(0)
         vao.render()
 

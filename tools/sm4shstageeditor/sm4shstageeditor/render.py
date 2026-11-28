@@ -8,6 +8,9 @@ How the files are read for display (Smash Forge's conventions for NUD / VBN, che
 - vertex colours: 127 = 1.0; a material's texture: its first texture's id in the folder's model.nut;
 - blending: source 1 / 5 = source alpha, destination 1 = one minus source alpha, 2 = one (additive); the alpha test
   (516 / 518) against the material's reference; culling 1029 = back faces;
+- material animations (model.mta): a material's NU_finalColorGain (its colour) and NU_effColorGain (colour and
+  opacity: Battlefield's sunset backdrop fades in by it) at the current frame, matched by the material's
+  NU_materialHash; texture patterns and UV scrolling are not played;
 - shading: the editor's own simple light (the game's stage lights and shaders aren't emulated): lit materials get a
   sun and an ambient term, unlit ones (flags 0xA2..., 0xA3..., 0xE2...) the texture times the vertex colour.
 """
@@ -23,6 +26,49 @@ class Batch:
         self.mesh_index, self.bone, self.verts, self.idx, self.tex, self.state = mesh_index, bone, verts, idx, tex, \
             state
         self.name = name
+        self.curves = None          # (final colour gain [frames x 4] or None, effect colour gain [frames x 4] or None)
+
+    def gain(self, frame):
+        if not self.curves:
+            return (1.0, 1.0, 1.0, 1.0)
+        out = [1.0, 1.0, 1.0, 1.0]
+        fin, eff = self.curves
+        if fin is not None:
+            v = fin[int(frame) % len(fin)]
+            out[:3] = [out[i] * v[i] for i in range(3)]
+        if eff is not None:
+            v = eff[int(frame) % len(eff)]
+            out = [out[i] * v[i] for i in range(4)]
+        return tuple(out)
+
+
+def material_hash(m):
+    """a NUD material's NU_materialHash (its float's bits), or None"""
+    import struct
+    for n, v in (m.props if m else []):
+        if n == 'NU_materialHash' and v:
+            return struct.unpack('>I', struct.pack('>f', v[0]))[0]
+    return None
+
+
+def mta_curves(data):
+    """{material hash: (final colour gain per frame, effect colour gain per frame)} of a model.mta"""
+    import mta
+    out = {}
+    try:
+        m = mta.read(data)
+    except Exception:          # noqa: BLE001
+        return out
+    for mat in m['mats']:
+        fin = eff = None
+        for pr in mat['props']:
+            if pr['name'] == 'NU_finalColorGain' and pr['values'] and len(pr['values'][0]) >= 4:
+                fin = [tuple(v[:4]) for v in pr['values']]
+            elif pr['name'] == 'NU_effColorGain' and pr['values'] and len(pr['values'][0]) >= 4:
+                eff = [tuple(v[:4]) for v in pr['values']]
+        if fin or eff:
+            out[mat['hash']] = (fin, eff)
+    return out
 
 
 class MatState:
@@ -82,6 +128,7 @@ class PartModel:
         except Exception as e:      # noqa: BLE001
             self.error = 'model.nud: %s' % e
             return
+        curves = mta_curves(part.files['model.mta']) if part.files.get('model.mta') else {}
         for mi, m in enumerate(meshes):
             bone = m.bone if m.bind in (8, 4) and 0 <= m.bone < max(1, len(self.bones)) and self.bones else -1
             for p in m.polygons:
@@ -104,7 +151,13 @@ class PartModel:
                     continue
                 mat = p.materials[0] if p.materials else None
                 tex = mat.textures[0]['hash'] if mat and mat.textures else None
-                self.batches.append(Batch(mi, bone, v, idx.astype(np.uint32), tex, MatState(mat), m.name))
+                b = Batch(mi, bone, v, idx.astype(np.uint32), tex, MatState(mat), m.name)
+                h = material_hash(mat)
+                if h is not None and h in curves:
+                    b.curves = curves[h]
+                    if curves[h][1] is not None and not b.state.blend:
+                        b.state.blend = 'alpha'      # an opacity curve: drawn blended
+                self.batches.append(b)
         self.textures = {}
 
     def bone_matrices(self, frame=0):

@@ -17,7 +17,7 @@ import lvd as L  # noqa: E402
 KINDS = [
     (0x00, 'Basic', 1.0), (0x01, 'Rock', 1.0), (0x02, 'Grass / leaves', 1.5), (0x03, 'Soil / dirt', 1.0),
     (0x04, 'Wood', 1.0), (0x05, 'Light metal', 1.0), (0x06, 'Heavy metal', 1.0), (0x07, 'Carpet / cloth', 1.0),
-    (0x08, 'Fence', 1.0), (0x09, 'Master Fortress', 1.0), (0x0A, 'Water (splash)', 1.0), (0x0B, 'Bubbles', 1.0),
+    (0x08, 'Fence', 1.0), (0x09, 'Fortress (Subspace stage)', 1.0), (0x0A, 'Water (splash)', 1.0), (0x0B, 'Bubbles', 1.0),
     (0x0C, 'Ice (slippery)', 0.1), (0x0D, 'Snow', 1.0), (0x0E, 'Ice 2 (slippery)', 0.2), (0x0F, 'Game & Watch', 1.0),
     (0x10, 'Ice 3 (slippery)', 0.1), (0x11, 'Cardboard', 1.0), (0x12, 'Spikes (damage, unconfirmed)', 1.0),
     (0x13, 'Lava (damage, unconfirmed)', 1.0), (0x14, 'Frostbite (unconfirmed)', 1.0),

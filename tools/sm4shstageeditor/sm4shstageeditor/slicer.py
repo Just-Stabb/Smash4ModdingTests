@@ -53,8 +53,8 @@ def chains(segments, tol=1e-3):
             if k in used:
                 continue
             chain = [s]
-            cur, edge = nb, k
-            used.add(edge)
+            cur, seg = nb, k
+            used.add(seg)
             chain.append(cur)
             while True:
                 nxt = [(n2, k2) for n2, k2 in adj[cur] if k2 not in used]

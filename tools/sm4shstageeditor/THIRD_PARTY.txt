@@ -1,0 +1,19 @@
+Sm4shStageEditor builds on this work. Thank you to everyone below.
+
+- Sm4shCloneTool (MIT; included in clonetool/ with its own LICENSE.txt and THIRD_PARTY.txt): the projects, the stage
+  clones, the builds and their rollback, the executable outputs; and its readers of the game's formats (clonetool/
+  vendor: .lvd, .nud, .nut, .omo, model.xmb, .mta, binary FBX) and its FBX / COLLADA scene readers.
+- Smash Forge (MIT): the layouts of the stage formats as it reads them (LVD.cs: collisions, ledges, spawns, boxes, item
+  spawners; NUD.cs: meshes, polygons, materials; VBN; NUT.cs / GTX.cs: textures, the GX2 swizzle, itself after
+  AboodXD's GTX Extractor; NudEnums: the blend factors; MTA.cs: material animations).
+- The community parameter spreadsheets (Sm4sh_params.xlsx, CollisionAttribute_cafe sheet): the names of the collision
+  surface kinds.
+- Sm4shCommand (its Hitbox Viewer's model loaders were used to check the files the editor writes; nothing of it is
+  included).
+- glTF 2.0 (Khronos), COLLADA 1.4.1 (Khronos), Wavefront OBJ / MTL, FBX 7 (Autodesk's published documentation): the
+  model files are read by the editor's own code; no SDK or library code is included.
+
+Libraries the editor runs on (installed by setup.bat, not included): PySide6 / Qt (LGPL-3.0), moderngl (MIT),
+NumPy (BSD-3-Clause), Pillow (MIT-CMU / HPND).
+
+Super Smash Bros. for Wii U and its files belong to Nintendo; this tool ships none of them.

@@ -537,10 +537,10 @@ class Viewport(QOpenGLWidget):
             sec.points[h[3]] = list(ed.snapped(*wp))
         elif k in ('camera', 'blast'):
             b = ed.items(k)[h[1]]
-            edge = h[2]
-            v = round(wp[0 if edge in ('left', 'right') else 1] / max(ed.snap, 0.01)) * ed.snap if ed.snap else \
-                wp[0 if edge in ('left', 'right') else 1]
-            setattr(b, edge, float(v))
+            side_ = h[2]
+            v = round(wp[0 if side_ in ('left', 'right') else 1] / max(ed.snap, 0.01)) * ed.snap if ed.snap else \
+                wp[0 if side_ in ('left', 'right') else 1]
+            setattr(b, side_, float(v))
 
     def mouseReleaseEvent(self, e):
         d = self.drag

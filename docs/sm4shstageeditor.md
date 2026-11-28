@@ -1,0 +1,150 @@
+# Sm4shStageEditor: internals
+
+A 3D stage editor for Smash 4 (Wii U, v288) for other creators (`tools/sm4shstageeditor/`, user guide in its
+`README.md`): it opens Sm4shCloneTool projects, edits stage folders (a stage clone of the project, or a vanilla stage
+as the base of a new clone) and saves / builds them through Sm4shCloneTool (`docs/sm4shclonetool.md`). Standalone and
+vanilla-based like the clone tool: nothing of this repository's own mods.
+
+## Layout
+
+```
+tools/sm4shstageeditor/
+  editor.py, cli.py            the window (PySide6), the command line
+  sm4shstageeditor/
+    _paths.py                  finds Sm4shCloneTool: ../sm4shclonetool in the repository, clonetool/ in the package;
+                               its vendor/ (lvd, nud, nut, omo, xmb, mta, fbx_bin ...) goes on the path
+    stage.py                   StageDoc: a stage folder as bytes; Parts (model folders + their animation folders);
+                               the lvd; snapshots for undo; texture ids; the collisions that belong to a part
+    formats.py                 byte-level helpers: VBN read / write (rest transforms), NUD layout / move / retexture /
+                               hide, NUT ids (NTWU, NTP3) and pictures, MTA texture-pattern ids, texture bleeding
+    collision.py               line kinds, surface names, normals, ledges, the edit operations, the checks
+    editor.py                  Editor: selection, undo / redo, every edit as a method (the window, the CLI and the
+                               tests call these)
+    meshio.py                  OBJ / FBX / COLLADA / glTF -> triangle meshes (Y-up), materials, textures
+    modelbuild.py              an imported scene -> a new part (NUD, NUT, one-bone VBN, model.xmb); material presets;
+                               layers; background copies
+    copyparts.py               parts (+ their collision) from another stage, texture ids renumbered on a clash
+    slicer.py                  a model cut at z = 0 into collision outlines
+    project.py                 Sm4shCloneTool projects: open a clone / a vanilla stage, save, save as a new clone,
+                               build; removed parts kept hidden; sm4shstageeditor.json
+    render.py, gl.py           what to draw (batches, bones, material curves) and the moderngl renderer / camera
+    gui/                       the window: app, mainwindow, viewport (+ overlay), panels, dialogs, theme, icons, shots
+  tests/                       run_all.py, model_writers.py, sm4shcommand_check.cs, package_clean_test.py (repository)
+  make_package.py              the standalone zip (the editor + clonetool/: Sm4shCloneTool's package, vendor, Aroma plugin)
+```
+
+## The GUI choice
+
+PySide6 (Qt 6) with a QOpenGLWidget and moderngl (OpenGL 3.3 core; one context made current by Qt). It installs with
+pip on Windows (setup.bat). In this container only the needed parts of the PySide6-Essentials wheel were unpacked
+(QtCore / Gui / Widgets / OpenGL / OpenGLWidgets / Svg / DBus, the platform plugins; disk space), with Mesa's llvmpipe
+under Xvfb for the screenshots (`libegl1`, `libxkbcommon-x11-0`, `libxcb-cursor0` and friends installed with apt).
+The overlay (collision, points, boxes, labels, HUD) is a transparent child widget painted with QPainter over the GL
+view: Qt composes it, the GL state is left alone, and `grab()` gets both.
+
+## Formats and conventions (checked on Battlefield, Kongo Jungle 64, Yoshi's Island Melee)
+
+- **Stage folder**: `model/<part>/model.{nud,nut,vbn,xmb,mta}`, `animation/<part>/<x>.omo` (the omo's own name can
+  differ: `animation/dyr_Barrel_in_set/dyr_Barrel_set.omo`), `param/<Name>00.lvd` or `<Name>_00.lvd`, `_stdat.bin`,
+  `_stprm.bin`, `item_stage_gen_param.bin`, `light2.bin`, `render/`, `effect/`, `sound/`. Every file is kept as bytes;
+  a load / save with no edit is byte-identical (tests A).
+- **lvd**: `tools/lvd.py` (Smash Forge's LVD.cs layout) rewrites all three byte for byte. Added: `cliff()`, `point()`,
+  `bounds()`, `item_spawner()` (the game's magics: collisions / cliffs `03 04 01 01 ...`, points / boxes `02 ...`, item
+  spawners / general points `01 ...`; a point's `start` is the point), `material()`, the flag constants. Material
+  byte 3 = the surface kind (`CollisionAttribute_cafe.bin`'s row; names from the community sheet), byte 10 = flags:
+  0x40 left ledge, 0x80 right ledge (on the ledge's line, with a cliff entry at its end: name `CLIFF_<subname>L|R`,
+  angle -1 / 1, the line's index), 0x10 "no wall jump" (Smash Forge's name; Battlefield has it on the walls under its
+  ledges), other bits kept (Yoshi's Island has 0x08 on a slope, 64Jungle byte 11 = 2). Collision flags: [1] rigged
+  (a link by subname), [3] drop-through.
+- **Normals**: the vanilla outlines run either way (Battlefield's main floor clockwise with the left-hand normal
+  (-dy, dx) outward, Yoshi's Island's counter-clockwise with the right-hand one), so the normal is per line: the editor
+  works out "outward" from the winding (signed area) for closed outlines, "up" for open chains, and keeps each line's
+  side when its points move. A closed outline repeats its first point at the end (as the game's).
+- **Rigged collision** (Kongo Jungle 64's moving platforms): flags [0, 1, 0, 1], subname = the model folder
+  (`dyr_MovePlate_01`), `use_start` 1, `start` = the link's origin (= the folder's bone rest position), the points
+  relative to it. The viewer draws them at start (+ the bone's animated offset while playing).
+- **Texture ids**: within a stage an id names one picture; the game's stages share ids between folders for the same
+  picture (Battlefield: dozens), so "unique" is per picture: the copy keeps an id the stage has for the same picture
+  (hash of format, size and image bytes) and renumbers on a different one (NUT GIDX in place, NUD material texture
+  hashes in place, MTA pattern ids). New ids from 0x2000F000 (the game's stage textures are 0x2000xxxx below it).
+- **UVs**: NUD v = 0 is the texture's top row (rendering Battlefield with the decoded image's first row at v = 0 is
+  right), so imports flip v (OBJ / FBX / COLLADA store v up; glTF's v down is turned up when read).
+- **model.xmb**: new parts start from a model.xmb of the stage (the main part for the stage layer: the biggest static
+  model on draw range 0; else a part on the same draw range) edited with `xmb.edit` (values only). Writing an xmb from
+  nothing (its sorted name table at 0x40) wasn't needed.
+- **Material presets** = Battlefield's unbound setups (ring 0xA4001041; rubble 0xA4011001 alpha test 518 / 128; near
+  grass 0xA4001041 blend 5 / 1 + test 516; platforms 0xA2001001 unlit; moon 0xA3C01081 5 / 2) with the property list
+  the stage conversion in `docs/minecraft-world.md` loaded in game (colour sampler, own fog [36000, 42300, 0, 0] (no fog:
+  without one the stage's default fog whitens far models), diffuse, material hash); the glow one keeps the moon's
+  `NU_finalColorGain`. Vertex layout as Battlefield's (positions float, normals half, byte colours 127 = 1.0, one half
+  float UV set: vertex type 6, uv 0x12). Textures NTWU one mip (`nut.write_ntwu`), power-of-two 64-2048, BC1 / BC3.
+  NUD header 0x0E (the highest bone the meshes use) written by `nud.write` (the minecraft-world freeze lesson).
+- **Moving a model** (`formats.nud_transform`): positions by the matrix, normals / bitangents / tangents by its inverse
+  transpose (renormalised), every mesh's and the model's bounding sphere recomputed, nothing else touched. An identity
+  move keeps the positions byte for byte (tests A).
+- **Removed parts**: a part the package's folder had and the stage no longer has is written back hidden
+  (`formats.nud_hidden`: every index zeroed, as `nud.hidden`), listed in `<project>/sm4shstageeditor.json`
+  (`stages / "melee/<Name>" / removed`): an install can't delete the folder from a console's SD card.
+
+## Sm4shCloneTool integration
+
+- `Session.build(..., then=callback)` (added in this release): the callback runs inside the build's transaction once
+  the package is written; the editor writes its stage folder there, so a new clone and its edited folder are one
+  all-or-nothing step (Sm4shCloneTool copies the base's folders, the editor's save replaces the form it edited, file
+  names renamed `<base>` -> `<clone>` as `add_stage.copy_stage` does).
+- Plain saves use `rollback.Transaction(out)` directly (transactions don't nest: `snapshot()` recovers a leftover
+  snapshot first).
+- The editor's Session keeps the project's executable outputs (`present_outputs()` passed as `exe_output`), so a save
+  or build doesn't add a patched rpx to an Aroma-only project.
+- `make_vendor.py` now vendors `lvd`, `nud`, `xmb` and `mta` too (comments stripped as the others).
+
+## Viewer
+
+- Parts become batches (one per polygon): position / normal / UV / colour arrays, the texture id, the material state
+  (blend: source 1 / 5 alpha, destination 1 one minus alpha, 2 additive; alpha test 516 / 518 against the reference;
+  cull 1029 back faces; lit unless the flags' 0x0F000000 nibble is 2 or 3), the bone (bind 8 / 4 meshes) and the
+  material curves (MTA `NU_finalColorGain` colour, `NU_effColorGain` colour and opacity: Battlefield's sunset backdrop is
+  faded out by it at frame 0). Strips (0x04) are turned into lists.
+- Bones: VBN rest (T x Rz Ry Rx x S, Smash Forge's order) or the folder's omo at the frame.
+- Textures: the first mip, at most 1024, transparent texels' colour bled from their neighbours (else mipmaps pull in
+  whatever colour they hold: red / yellow fringes on Battlefield's far islands).
+- Picking: parts by an id render (offscreen framebuffer, alpha-tested); overlay items by screen distance first.
+- Camera: perspective (near / far from the distance; far 400000 with background layers, the sky dome reaches 85000)
+  and the side view (orthographic along -z).
+
+## Tests (`tests/run_all.py WORK VSTAGES VPARAM VUI [VANILLA.rpx] [SM4SHCOMMAND_RUN] [--shots DIR]`)
+
+VSTAGES: the game's stage folders (`melee/BattleField_f`, `64Jungle`, `DxYorster` were used: the user's "stage -
+unmodified" dump, read member by member over HTTP ranges, 37 MB of 1 GB). 133 checks + the screenshot run:
+
+- A: every file of the three stages back byte for byte; xmb edits with no / the same values, VBN write, NUT ids
+  renumbered and back, NUD texture ids and back, an identity move (positions byte for byte, normals within half-float
+  rounding), hidden models, omo re-encode;
+- B: drawing outlines / platforms (normals, kinds), ledges (cliff + flags), moving / splitting / deleting points with
+  the ledges following, kinds, flags, the checks catching each kind of bad collision, spawns / boxes / item spawners,
+  deleting lines, undo of all 20 steps = the original .lvd byte for byte, redo = the edited one, saved and read back;
+- C: imports from OBJ, COLLADA, FBX binary and ASCII, glTF and .glb written by `model_writers.py` (Z-up, units, node
+  transforms, per-polygon materials, index-to-direct UVs): bounds, triangles, texture ids, the BC1 picture, UVs, VBN,
+  xmb, collision from the model (3 outlines with ledges), saved and read back; layers and every preset; a 90000-vertex
+  mesh split; **Sm4shCommand's own loaders** (NudModel / Nut / Skeleton, `sm4shcommand_check.cs`) open every imported
+  part with the same meshes, polygons, vertices, triangles and bones and every texture found;
+- D: Kongo Jungle 64's moving platform, plants and barrel into Battlefield (files byte for byte, animation, rigged
+  collision), the same part again (renamed, collision re-linked), a forced texture-id clash (renumbered in NUT and NUD,
+  pictures unchanged), a collision picked by hand, Sm4shCommand on the copies, a background copy;
+- E: Sm4shCloneTool on the game's v288 executable: a new stage clone from vanilla Battlefield with the edits (package
+  folder = the edited stage, registry, ui_stage_db / melee.msbt / icons, the executable's marker), reopened identical,
+  saved again with a removed part (hidden, noted), a save failing after its write rolled back byte for byte, Build,
+  a clone of the clone;
+- F: the command line (info, import FBX with collision, copy, check);
+- G: the window's screenshot run (`--shots`), 18 screens, with real edits (import, collision, copy, a new clone).
+
+Sm4shCloneTool's own `tests/run_all.py` stays 0 failed with the `then` hook and the new vendored modules.
+
+## Not done in 1.0 (and how they fit)
+
+- Motion (moving platforms with collision following): the stage update hook of `tools/stage_script_cave.py` /
+  `docs/minecraft-world.md` ("Stage code: what moves stage collision") as a Sm4shCloneTool executable part per clone;
+  the editor already keeps rigged collision and part animations together.
+- Water / lava / ladders / trampolines / enemies: lvd sections 6-11 are kept as bytes (lvd.py stops reading at the first
+  non-empty one it can't parse); the gimmick objects need stage code (docs/minecraft-world.md "v18").
+- Hazards from other stages, codable hazards: native code per stage kind; a clone is the generic stage.

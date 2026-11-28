@@ -1,0 +1,272 @@
+# Sm4shStageEditor
+
+A 3D stage editor for **Super Smash Bros. for Wii U** (v288), in the spirit of Reggie! for New Super Mario Bros. Wii:
+open a stage, look at it in 3D or from the side, draw its collision, place its spawns and boxes, bring in your own
+models and parts of other stages, and build it as a new stage slot of the game.
+
+It works on **Sm4shCloneTool projects** (Sm4shCloneTool's core is included): a stage you make is a Sm4shCloneTool
+stage clone (its own slot on the stage select, its own folder), and the build writes it the usual ways: the files for
+your SD card / data folder, a patched `cross_f.rpx`, an Aroma plugin patch file or a Cemu graphic pack. Nothing of the
+game is replaced, and the game's files are never changed.
+
+![The window: Battlefield in 3D](screenshots/01_main_3d.png)
+
+More pictures in `screenshots/`: the side view with collision, a model imported and its collision, parts taken from
+another stage, the checks, high contrast and large text, the dialogs.
+
+**1.0** (this release): the 3D viewer, the collision editor (with spawns, respawns, camera box, blast zone and item
+spawners), model import (OBJ, FBX, COLLADA, glTF), background layers, parts from other stages, save and build through
+Sm4shCloneTool. See "Roadmap" for what comes next.
+
+## What you need
+
+- **Windows with Python 3.9 or later** (python.org; tick "Add python.exe to PATH"). Linux and macOS work too
+  (`python3 editor.py`).
+- A graphics card with **OpenGL 3.3** (any from the last ten years).
+- Your game's **data folder** as installed (dumped, or a mod's data folder): `param/`, `ui/`, `stage/`. The stages you
+  start from are its `stage/melee/<Name>/` (the normal form) and `stage/end/<Name>/` (Omega) folders.
+- To make a new stage load in the game: your **cross_f.rpx** (the game's v288 executable, or one Sm4shCloneTool
+  patched). Without it only the data files are made.
+
+## Install
+
+1. Unzip `Sm4shStageEditor_v1_0.zip` anywhere.
+2. Double-click **setup.bat** once (installs PySide6, moderngl, numpy and Pillow with pip).
+3. Double-click **run.bat** (the window) or use **run_cli.bat** (the command line).
+
+## Getting started
+
+1. **File > Open project** (Ctrl+O). Pick a Sm4shCloneTool project folder (its output folder: the one with
+   `sm4shclonetool_project.json`), or a new empty folder plus your game's data folder (and `cross_f.rpx`) to start a
+   project. The recent projects are listed there and under File > Recent projects.
+2. **Pick the stage** (File > Open stage, Ctrl+Shift+O): one of the project's stage clones, or a **vanilla stage** of
+   your data folder as the base of a new one. Choose the normal form (stage/melee) or Omega (stage/end).
+3. Edit (below). **Ctrl+S** saves. A vanilla stage is saved as a **new stage clone** (File > Save as new stage clone,
+   Ctrl+Shift+S): give it a folder name (`MyStage`), the name the stage select shows, the stage select page (page 2
+   has room for 40 new stages) and the series line. Sm4shCloneTool makes the slot (the stage-select entry, names,
+   icons, the executable's new stage kind) and the editor writes your stage as its folder, in one go.
+4. **Build** (Ctrl+B) writes the project's package again (the executable outputs too). Install it as Sm4shCloneTool's
+   README says (`INSTALL_TO_data/` over your data folder, and one executable output).
+
+From then on, open the clone (not the vanilla stage) to keep working on it: Save writes into it.
+
+## The window
+
+| where | what |
+|---|---|
+| middle | the **viewport**: the stage's models, and on top of them the collision, ledges, spawns (numbered circles), respawns (diamonds, R1 ...), the camera box (dashed), the blast zone (dash-dot) and the item spawners (dotted, square points) |
+| left | the **Stage** list: the model parts (tick to show / hide one in the viewport), the collisions, spawns, respawns, boxes, item spawners. Click one to select it |
+| right | **Properties** of what is selected: everything can be typed in as numbers |
+| bottom | **Checks** (problems found, each with its severity in words; double-click one to select it) and the **Log** |
+| top | the toolbar (icons with their names) and the snapping grid and the surface new collision gets |
+
+**Views**: 3D (orbit with the right mouse button or the arrow keys, pan with the middle button or Shift+arrows, zoom
+with the wheel or + / -), and the **side view** (Tab): looking straight at the plane the fighters play on (z = 0),
+without perspective, which is the easiest way to edit collision. **F** frames the stage. **Space** plays the parts'
+animations (moving platforms, backgrounds); View > Show turns models, background layers, collision, normals, spawns,
+boxes, item spawners and labels on and off.
+
+**Selecting**: click a collision point, line, ledge, spawn, box side or item spawner point (they are picked before the
+models), or a model. Drag a point, a line, a spawn or a box side to move it. Esc selects nothing.
+
+**Accessibility**: every action has a menu entry, a keyboard shortcut (Help > Keyboard shortcuts, F1) and a tooltip;
+nothing is shown by colour only (floors are solid lines, walls dash-dot, ceilings dotted, drop-through platforms
+dashed with little down arrows; ledges are hooks labelled L / R; the legend is in the viewport's corner); **text size**
+Ctrl+= / Ctrl+- / Ctrl+0 (the viewport's lines and labels follow); **High contrast** (Ctrl+H: black and white with bright,
+thicker lines) and a light theme in the View menu.
+
+## Collision
+
+The game's collision is a set of **chains of points** on the z = 0 plane. Each line has a **normal** (the side it
+faces: up for a floor), a **surface** (what it is made of) and flags. A solid shape is a closed outline (its first
+point repeated at its end); a drop-through platform is usually a single line facing up.
+
+- **Draw** (D): click points; **Enter** (or a double-click) finishes an open chain, **C** (or clicking the first
+  point again) closes an outline, **Backspace** removes the last point, **Esc** cancels. **Shift+D** draws a
+  **drop-through platform** instead. New lines get the surface chosen in the toolbar.
+- **Points**: drag them; type their position (Properties); **Ctrl+arrows** nudge the selected one by a grid step;
+  double-click a line (or Insert) to add a point there; Del removes the selected point (its two lines become one).
+- **Lines**: select one to set its **surface** (rock, grass, wood, metal, ice, snow, water, sand, ...: the game's
+  kinds, named as the community's parameter sheets name them), **ledges** at its left / right end (L / R), **no wall
+  jump**, its normal (**Flip normal**: N, or typed in). Dragging a line moves its two points. Del removes a line (an
+  outline is opened there; a chain splits in two).
+- **A whole collision**: its name, **drop-through** on / off, one surface for every line, **Auto normals** (worked out
+  from the points: out of a closed outline, up for an open chain), **Flip all**, **Close outline**, delete.
+- **Normals are worked out for you** as you draw and move points: each line keeps the side it faced.
+- **Snapping**: to a grid (the toolbar's Snap: off, 0.25 ... 10 units) and to other points nearby (Edit > Snapping).
+- **Floor, wall, ceiling** are the editor's names by the normal's direction (within 50 degrees of up: a floor; of
+  down: a ceiling). Slopes at any angle work: the game decides by the normal too.
+
+**Checks** (F7, and after every edit): an outline with walls left open (fighters could get inside), a normal pointing
+into its shape or not at right angles to its line, a drop-through platform facing down, zero-length lines, a ledge on
+a wall or ceiling, a ledge that isn't at its line's end, a ledge that isn't on a corner (the line beyond it is a floor,
+or another shape's floor carries on there), ledge flags without a ledge point, unknown surfaces, spawns not over a
+floor or outside the blast zone, fewer than 4 spawns, an empty camera box or blast zone, the camera box reaching past
+the blast zone, two different textures with one id. Errors ask before saving.
+
+## Spawns, respawns, boxes, item spawners
+
+- **Spawns** (where the fighters start: 8, the first 4 for a 4-player match) and **respawns** (where they come back):
+  drag them, or type x / y. P / Shift+P adds one at the view's centre.
+- **Camera box** and **blast zone**: drag a side, or type left / right / top / bottom.
+- **Item spawners**: lines along which items appear: drag their points; Stage > Add item spawner line adds one.
+
+## Importing your own model
+
+**Stage > Import model** (Ctrl+I) takes **OBJ** (+ its MTL), **FBX** (binary or ASCII, FBX 7), **COLLADA** (.dae) or
+**glTF 2.0** (.gltf / .glb), with its textures (**PNG, TGA, DDS, JPG, BMP**: found where the file says, or beside it).
+The model's own axes (Y-up or Z-up), its node placement and its materials are read; the dialog shows its size.
+
+- **Name**: the new part's folder, `model/stc_<name>_set/`.
+- **Layer**: the stage itself (where the fighters are), a near background, a far background, or the sky / farthest
+  layer (see below).
+- **Materials**: Automatic picks, for each material, lit on the stage layer and unlit in the background, solid,
+  cut-out (alpha test: leaves, fences) or see-through (blending) from its texture's alpha. Or choose one for all: lit,
+  lit cut-out, lit see-through, unlit, unlit cut-out, unlit see-through, glow (additive). Each is a material setup the
+  game's own stage models use (shader flags, blending, alpha test, culling), with no fog of its own.
+- **Scale / rotate / move**: Smash 4's units: Battlefield's main platform is about 156 units wide ("Fit to
+  Battlefield size" scales the model to 160). Most tools' texture V points up: "Flip texture V" (on) turns it the game's
+  way. "Two-sided faces" adds the back faces.
+- **Also make collision from it**: its cut at z = 0 becomes collision (below).
+
+What is written: `model.nud` (triangle lists; positions, normals, vertex colours, one UV set), `model.nut` (one
+texture per material: power-of-two sizes from 64 to 2048, BC1 without alpha, BC3 with; texture ids new to the stage),
+a one-bone `model.vbn`, and `model.xmb` (taken from a part of the stage on the same layer: its light set, draw range and
+drawing order). Untextured materials get a small texture of their colour. Meshes bigger than a polygon can hold
+(65535 vertices) are split.
+
+**Placing it afterwards**: select the part, then **Move mode** (M) and drag it (Shift+drag: towards / away from you),
+or type a move, rotation (degrees) and scale in Properties and **Apply transform** (its collision, if rigged to it,
+moves too). It is one undo step each time.
+
+**Collision from a model** (select a part, Ctrl+K, "Cut model" in the toolbar): the model's triangles cut by the z = 0
+plane, joined into outlines, straight runs merged, normals outward, ledges at each outline's top corners. A starting
+point: check the ledges (where two shapes touch, the checks say so), make the thin ones drop-through platforms, set the
+surfaces.
+
+## Background layers
+
+Each model folder has a `model.xmb`: its **light set** (which of the stage's lights light it), its **draw range** (0
+the stage, 1 near, 2 the far backgrounds and sky: Battlefield draws its sky dome to about 85000 units with it, 4 for
+things within about 27000 units) and its **drawing order** (far to near). Select a part to change them (Properties >
+Drawing), or pick a ready layer. **Stage > Copy part as background** makes a copy of a part on a background layer (with
+its own texture ids). Imported models choose their layer in the import dialog.
+
+## Taking parts from another stage
+
+**Stage > Take parts from another stage** (Ctrl+Shift+C): pick a stage (a vanilla one or a clone of the project), tick
+its model parts: each comes with its textures, skeleton, material animation and **its animation folder**, and (ticked
+by default) **the collision that belongs to it**: a moving platform's collision is rigged to its part (its subname names
+the folder). Tick other collisions of that stage to copy them too.
+
+- A stage folder's **texture ids must be unique**: a copied texture whose id the stage already uses for another
+  picture is renumbered (its `.nut`, the model's materials and its material animation's texture patterns follow). The
+  game's own stages share an id between folders when the picture is the same, and so does the editor.
+- A folder or collision **name** the stage already has gets a number (`dyr_MovePlate_01_2`); the collision rigged to a
+  renamed folder follows it.
+
+## Saving and building
+
+- **Save** (Ctrl+S) writes the stage into the project's package (`INSTALL_TO_data/stage/<form>/<Name>/`). It is all or
+  nothing: the project folder is snapshotted first (Sm4shCloneTool's rollback: hard links, no extra disk space), and if
+  anything fails it is put back exactly as it was.
+- **Save as new stage clone** (Ctrl+Shift+S): Sm4shCloneTool's build of a new stage slot and the editor's save, in one
+  transaction. Works from a vanilla stage or from a clone (a clone of the clone).
+- **Build** (Ctrl+B): Sm4shCloneTool's build of the whole project (the executable outputs the project has: patched rpx,
+  Aroma, Cemu), with the stage saved in the same transaction.
+- **Undo / redo** (Ctrl+Z / Ctrl+Y) for every edit, as far back as 200 steps.
+- Files you didn't change are written **byte for byte as they were**; the collision file is rewritten by a writer that
+  gives the game's files back byte for byte when nothing changed.
+- **A part you delete from a clone you saved before** stays in the package as a **hidden model** (its triangles
+  removed, its files kept): installing over an earlier build can't delete its folder, which would otherwise still be
+  drawn. The project's `sm4shstageeditor.json` remembers it, so the editor doesn't list it.
+
+## Keyboard shortcuts
+
+| keys | what |
+|---|---|
+| Ctrl+O / Ctrl+Shift+O | open a project / a stage |
+| Ctrl+S / Ctrl+Shift+S / Ctrl+B | save / save as a new stage clone / build |
+| Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | undo / redo |
+| S / D / Shift+D / M | select / draw collision / draw a drop-through platform / move a part |
+| Enter / C / Backspace / Esc | finish the chain / close the outline / remove the last point / cancel |
+| Del / Insert / N / L / R | delete / split the line / flip its normal / left / right ledge |
+| Ctrl+arrows | nudge the selected point one grid step |
+| Tab / F / Space | side view / frame the stage / play animations |
+| right-drag, arrows / middle-drag, Shift+arrows / wheel, + - | orbit / pan / zoom |
+| Ctrl+I / Ctrl+Shift+C / Ctrl+K | import a model / take parts from another stage / collision from a model |
+| P / Shift+P / F7 | add a spawn / respawn / check the stage |
+| Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+H / F1 | text size / high contrast / the shortcuts |
+
+## Command line
+
+```
+python cli.py info   --stage DATA/stage/melee/BattleField_f
+python cli.py check  --project OUT --clone MyStage
+python cli.py import --project OUT --clone MyStage --model island.fbx --name island --move 0,40,0 --collision --save
+python cli.py copy   --project OUT --vanilla BattleField_f --from DATA/stage/melee/64Jungle --parts dyr_MovePlate_01 --new-clone MyStage --title "My Stage"
+python cli.py slice  --stage FOLDER --part stc_island_set --out FOLDER2
+python cli.py build  --project OUT --clone MyStage
+python cli.py render --stage FOLDER --png view.png --side
+```
+
+`python cli.py --help` lists every option.
+
+## How the editor reads the files
+
+- The stage folder is read whole and every file kept as its bytes; the model folders (`model/<part>/`: `model.nud`,
+  `model.nut`, `model.vbn`, `model.xmb`, `model.mta`) are the parts, with their animation folders
+  (`animation/<part>/*.omo`); the collision file is `param/<Name>00.lvd` (or `_00.lvd`). Sections of it the editor
+  doesn't read are kept as bytes.
+- Moving a model rewrites only its vertices (positions, normals, tangents) and bounding spheres; renumbering textures
+  only their ids; everything else in those files stays as it was.
+- The viewer draws meshes on their bones (the skeleton's rest pose, or the animation at the current frame), the
+  textures, vertex colours, blending and alpha tests, the material animations' colour (and fade) curves. Its lighting
+  is its own simple light, not the game's.
+
+## What is not confirmed in game
+
+Nothing this release writes has been run in the game yet. What the tests check (on the game's own stage files) is that
+every file reads back as written, that unchanged files stay byte for byte, that the new files are laid out as the
+game's own (and Sm4shCommand's model loaders open them), and that Sm4shCloneTool's build and rollback work with them.
+Not confirmed:
+
+- **Imported models in game**: the material setups (shader flags, blending, alpha test), the vertex layout, the
+  single-mip textures and new model folders are those of the game's own stage models and were seen loading in an
+  earlier stage conversion by the same authors, but an imported model from this editor has not been loaded. The glow
+  preset (additive) was not among those.
+- **Collision**: new collisions are written as the game's (the same writer rebuilds the game's files byte for byte),
+  but drawn collision, ledges, drop-through platforms, the surface kinds and their names (spikes / lava / hurt damage
+  kinds especially, and "no wall jump", whose meaning is Smash Forge's) were not tried in game.
+- **Copied parts**: a copied part's model and animation should play as in its stage (the game plays any `dyr_`
+  folder's animation). But **a copied moving platform's collision does not move**: a new stage is the game's generic
+  stage, and nothing moves rigged collision there (the source stage's own code did). Its collision stays at its start
+  point while the model moves. See Roadmap (motion).
+- Hazards and gimmicks of a copied stage part (anything its stage's code does) don't come with it.
+- **Background layers**: what the draw ranges and light sets mean is read from the game's stages, not documented;
+  light set numbers are the stage's own (another stage's part may be lit differently).
+- **Removed parts kept hidden**: hidden models (no triangles) were seen loading in an earlier stage conversion, not
+  made by this editor.
+- The editor's floor / wall / ceiling labels and its "corner" rule for ledges are its own.
+- Omega forms: editable like the normal form, not tried in game.
+- Everything Sm4shCloneTool's README lists as not confirmed for stage clones (the executable outputs, a clone of a
+  stage with native code).
+
+## Roadmap
+
+Later releases, designed for in this one (the stage document keeps every file and lvd section it doesn't edit, parts
+keep their animations and rigged collision, and builds go through Sm4shCloneTool's code route):
+
+- **Motion**: moving platforms with their collision following (rigged collision moved each frame by a small executable
+  patch on the generic stage's update, through Sm4shCloneTool's build); animating your own parts (keys in the editor).
+- **Water, lava, ladders, trampolines, enemies** (their lvd sections and the game's gimmick objects).
+- **Ready-made hazards** taken from other stages (with what makes them work).
+- **Codable hazards**: your own stage logic.
+
+## Limits and known issues
+
+- The viewer needs OpenGL 3.3. Remote desktops without it can still use the command line.
+- Rigged meshes (skinned to several bones) are drawn in their rest pose.
+- Material texture patterns and UV scrolling aren't played in the viewer; the lighting is the editor's own.
+- An FBX file older than FBX 7 is refused: export as FBX 7.4 or 7.5.
+- The collision from a model joins the shapes it cuts as they are: overlapping objects give overlapping outlines.

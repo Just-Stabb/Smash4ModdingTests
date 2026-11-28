@@ -1,0 +1,9 @@
+@echo off
+rem Sm4shStageEditor: installs what the editor needs (PySide6 for the window, moderngl for the 3D view, numpy, Pillow).
+rem Needs Python 3.9 or later from python.org (tick "Add python.exe to PATH").
+cd /d "%~dp0"
+py -3 -m pip install --upgrade -r requirements.txt || python -m pip install --upgrade -r requirements.txt
+if errorlevel 1 (echo. & echo Setup failed: is Python 3 installed and on PATH? & pause & exit /b 1)
+echo.
+echo Sm4shStageEditor is ready: double-click run.bat
+pause
