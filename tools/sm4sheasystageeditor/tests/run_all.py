@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Sm4shStageEditor's tests (repository only), on the game's own stage folders.
+"""Sm4shEasyStageEditor's tests (repository only), on the game's own stage folders.
 
-  python3 tools/sm4shstageeditor/tests/run_all.py WORK VSTAGES VPARAM VUI [VANILLA.rpx] [SM4SHCOMMAND_RUN]
+  python3 tools/sm4sheasystageeditor/tests/run_all.py WORK VSTAGES VPARAM VUI [VANILLA.rpx] [SM4SHCOMMAND_RUN]
       [--shots DIR]
 
 VSTAGES: a folder with the game's stage folders (VSTAGES/melee/<Name>/: Battlefield (BattleField_f) is needed; Kongo
@@ -35,13 +35,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.dirname(HERE)
 sys.path.insert(0, TOOL)
 sys.path.insert(0, HERE)
-from sm4shstageeditor import collision as C  # noqa: E402
-from sm4shstageeditor import editor as E  # noqa: E402
-from sm4shstageeditor import formats as FM  # noqa: E402
-from sm4shstageeditor import meshio  # noqa: E402
-from sm4shstageeditor import modelbuild as MB  # noqa: E402
-from sm4shstageeditor import project as PJ  # noqa: E402
-from sm4shstageeditor import stage as ST  # noqa: E402
+from sm4sheasystageeditor import collision as C  # noqa: E402
+from sm4sheasystageeditor import editor as E  # noqa: E402
+from sm4sheasystageeditor import formats as FM  # noqa: E402
+from sm4sheasystageeditor import meshio  # noqa: E402
+from sm4sheasystageeditor import modelbuild as MB  # noqa: E402
+from sm4sheasystageeditor import project as PJ  # noqa: E402
+from sm4sheasystageeditor import stage as ST  # noqa: E402
 import lvd as L  # noqa: E402
 import nud  # noqa: E402
 import nut  # noqa: E402
@@ -338,6 +338,29 @@ def imports(work, bf, s4c):
         shutil.copytree(os.path.join(out, 'model', name), keep)
         shutil.rmtree(out)
         folders[kind] = keep
+    # textures as TGA and DDS (Pillow writes them; the import reads them back exactly)
+    from PIL import Image
+    got = {}
+    for ext in ('tga', 'dds', 'jpg', 'bmp'):
+        p_ = os.path.join(mdir, 'grass_t.%s' % ext)
+        try:
+            Image.fromarray(grass if ext not in ('jpg', 'bmp') else grass[..., :3]).save(p_)
+        except Exception as e:      # noqa: BLE001
+            got[ext] = 'Pillow can\'t write it here: %s' % e
+            continue
+        img = MB.load_image(p_)
+        got[ext] = 'exact' if np.array_equal(img[..., :3], grass[..., :3]) else \
+            'within %.1f' % float(np.abs(img[..., :3].astype(int) - grass[..., :3]).mean())
+    check('C textures read from TGA / DDS / JPG / BMP: %s' % got,
+          [got.get('tga'), got.get('dds'), str(got.get('bmp'))], ['exact', 'exact', 'exact'])
+    obj = open(paths['obj']).read()
+    mtl = open(os.path.join(mdir, 'scene.mtl')).read().replace('grass.png', 'grass_t.dds')
+    open(os.path.join(mdir, 'scene_dds.mtl'), 'w').write(mtl)
+    open(os.path.join(mdir, 'scene_dds.obj'), 'w').write(obj.replace('scene.mtl', 'scene_dds.mtl'))
+    sc = meshio.load(os.path.join(mdir, 'scene_dds.obj'))
+    check('C an OBJ whose material uses a DDS texture: found', sorted(os.path.basename(m.texture) for m in
+                                                                     sc.materials.values() if m.texture),
+          ['grass_t.dds'])
     # layers and presets
     doc = ST.StageDoc.load(bf)
     ed = E.Editor(doc, log=null_log)
@@ -569,7 +592,7 @@ def project_checks(work, vstages, vparam, vui, exe):
     proj.save(doc2)
     nudp = os.path.join(folder, 'model', 'stc_moon__set', 'model.nud')
     check('E saved again: the removed part kept as a hidden model (an install over an older one can\'t remove its '
-          'folder), noted in sm4shstageeditor.json',
+          'folder), noted in sm4sheasystageeditor.json',
           (os.path.exists(nudp) and FM.nud_is_hidden(open(nudp, 'rb').read()),
            PJ.Project(out).side()['stages']['melee/EditedField']['removed']), (True, ['stc_moon__set']))
     doc3 = proj.open_clone('EditedField')

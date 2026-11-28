@@ -20,7 +20,7 @@ def pump(ms=150):
 def run(w, a):
     out = a.shots
     os.makedirs(out, exist_ok=True)
-    os.environ['SM4SHSTAGEEDITOR_SYNC'] = '1'
+    os.environ['SM4SHEASYSTAGEEDITOR_SYNC'] = '1'
     log = []
     w.bottom.log.textChanged.connect(lambda: None)
 

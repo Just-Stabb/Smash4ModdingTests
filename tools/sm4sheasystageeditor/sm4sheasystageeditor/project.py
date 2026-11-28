@@ -12,7 +12,7 @@ every later build and by Repair); the vanilla stages are in the game's data fold
 - Build: Sm4shCloneTool's build of the project (its executable outputs: patched rpx, Aroma, Cemu), with the edited
   stage saved in the same transaction.
 
-The editor's own notes (parts removed from a saved clone, kept as hidden models) are in <project>/sm4shstageeditor.json.
+The editor's own notes (parts removed from a saved clone, kept as hidden models) are in <project>/sm4sheasystageeditor.json.
 """
 import json
 import os
@@ -23,7 +23,7 @@ from . import stage as ST
 from sm4shclonetool import roster as R  # noqa: E402
 from sm4shclonetool import rollback as RB  # noqa: E402
 
-SIDE = 'sm4shstageeditor.json'
+SIDE = 'sm4sheasystageeditor.json'
 
 
 class ProjectError(Exception):
@@ -96,7 +96,7 @@ class Project:
                 return json.load(open(p))
             except ValueError:
                 pass
-        return {'tool': 'Sm4shStageEditor', 'stages': {}}
+        return {'tool': 'Sm4shEasyStageEditor', 'stages': {}}
 
     def _apply_side(self, doc):
         rec = self.side()['stages'].get('%s/%s' % (doc.form, doc.name), {})

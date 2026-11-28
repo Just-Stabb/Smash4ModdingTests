@@ -449,8 +449,14 @@ class Viewport(QOpenGLWidget):
             self.update()
             return
         if self.mode == 'move':
-            if self.ed.sel and self.ed.sel[0] == 'part' and wp is not None:
-                self.drag = ('part', self.ed.sel[1], wp, (x, y), bool(e.modifiers() & Qt.ShiftModifier))
+            name = self.pick_part(x, y)
+            if name is None and self.ed.sel and self.ed.sel[0] == 'part':
+                name = self.ed.sel[1]          # dragging beside it moves the selected part
+            if name is not None and wp is not None:
+                if self.ed.sel != ('part', name):
+                    self.ed.select(('part', name))
+                    self.picked.emit()
+                self.drag = ('part', name, wp, (x, y), bool(e.modifiers() & Qt.ShiftModifier))
             return
         h = self.hit(x, y)
         if h is None:

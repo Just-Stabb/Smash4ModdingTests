@@ -1,4 +1,4 @@
-// Sm4shStageEditor's tests: Sm4shCommand's own loaders (its Hitbox Viewer's NudModel, Nut, Skeleton) on model folders
+// Sm4shEasyStageEditor's tests: Sm4shCommand's own loaders (its Hitbox Viewer's NudModel, Nut, Skeleton) on model folders
 // the editor wrote. One line a folder: what they read, and the problems (a polygon's texture not in its .nut, an index
 // past its vertices, a position that isn't finite).
 using System;

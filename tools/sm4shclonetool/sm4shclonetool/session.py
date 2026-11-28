@@ -301,7 +301,7 @@ class Session:
     def build(self, fighters=(), stages=(), portraits=None, icons=None, imports=(), then=None):
         """portraits: {fighter name: {(set, NN): png}}; icons: {stage name: {set: png}}; imports: the importer's
         items (importer.run); then(summary): run inside the same transaction once the package is written (e.g.
-        Sm4shStageEditor writing its edited stage folders; if it raises, the whole build is rolled back). Returns a
+        Sm4shEasyStageEditor writing its edited stage folders; if it raises, the whole build is rolled back). Returns a
         summary."""
         reg, recs, errors, notes, files, exe_items = self.plan(fighters, stages, imports)
         if errors:

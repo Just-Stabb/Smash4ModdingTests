@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sm4shStageEditor from the command line (the window's edits, for scripts and batch jobs).
+"""Sm4shEasyStageEditor from the command line (the window's edits, for scripts and batch jobs).
 
 A stage is given as a folder (--stage FOLDER), or from a project (--project OUT with --clone NAME or --vanilla NAME,
 --form melee|end). The result goes to a folder (--out FOLDER), back into the project's clone (--save), or into a new
@@ -20,11 +20,11 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from sm4shstageeditor import collision as C  # noqa: E402
-from sm4shstageeditor import editor as E  # noqa: E402
-from sm4shstageeditor import modelbuild as MB  # noqa: E402
-from sm4shstageeditor import project as PJ  # noqa: E402
-from sm4shstageeditor import stage as ST  # noqa: E402
+from sm4sheasystageeditor import collision as C  # noqa: E402
+from sm4sheasystageeditor import editor as E  # noqa: E402
+from sm4sheasystageeditor import modelbuild as MB  # noqa: E402
+from sm4sheasystageeditor import project as PJ  # noqa: E402
+from sm4sheasystageeditor import stage as ST  # noqa: E402
 
 
 def _vec(s, n=3):
@@ -129,7 +129,7 @@ def main(argv=None):
                                              sum(i.severity == 'warning' for i in issues)))
         return 1 if any(i.severity == 'error' for i in issues) else 0
     if a.command == 'import':
-        from sm4shstageeditor import meshio
+        from sm4sheasystageeditor import meshio
         sc = meshio.load(a.model)
         print(sc.summary())
         opts = MB.ImportOptions(a.name, a.preset, a.layer, a.scale, _vec(a.rotate), _vec(a.move), not a.no_flip_v,
@@ -159,7 +159,7 @@ def main(argv=None):
         return 0
     if a.command == 'render':
         from PIL import Image
-        from sm4shstageeditor import gl as G
+        from sm4sheasystageeditor import gl as G
         w, h = (int(x) for x in a.size.lower().split('x'))
         cam = G.Camera()
         cam.side = a.side

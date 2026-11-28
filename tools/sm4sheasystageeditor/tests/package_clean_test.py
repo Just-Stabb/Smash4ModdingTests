@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Fails if the standalone Sm4shStageEditor zip names anything of the research repository's own mod (the same list
+"""Fails if the standalone Sm4shEasyStageEditor zip names anything of the research repository's own mod (the same list
 Sm4shCloneTool's package test uses: its fighters, executable builds and caves, paths, the people in its git history,
 the working folders), holds a font, game data (stage / model files) or tests. PNG screenshots: their text chunks.
 
-  python3 tools/sm4shstageeditor/tests/package_clean_test.py Sm4shStageEditor_v1_0.zip
+  python3 tools/sm4sheasystageeditor/tests/package_clean_test.py Sm4shEasyStageEditor_v1_0.zip
 """
 import os
 import re
@@ -51,7 +51,7 @@ def main():
             if s.lower() in text.lower() or s.lower() in name.lower():
                 hits.append('%s: %r' % (name, s))
     top = {i.filename.split('/')[0] for i in z.infolist()}
-    if top != {'Sm4shStageEditor'}:
+    if top != {'Sm4shEasyStageEditor'}:
         hits.append('top folders %s' % sorted(top))
     print('%d files checked for %d names and %d strings, no fonts, no game files, no tests' % (n, len(words), len(subs)))
     for h in hits[:40]:

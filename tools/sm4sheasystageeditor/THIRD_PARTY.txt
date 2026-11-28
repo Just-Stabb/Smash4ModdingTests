@@ -1,4 +1,4 @@
-Sm4shStageEditor builds on this work. Thank you to everyone below.
+Sm4shEasyStageEditor builds on this work. Thank you to everyone below.
 
 - Sm4shCloneTool (MIT; included in clonetool/ with its own LICENSE.txt and THIRD_PARTY.txt): the projects, the stage
   clones, the builds and their rollback, the executable outputs; and its readers of the game's formats (clonetool/

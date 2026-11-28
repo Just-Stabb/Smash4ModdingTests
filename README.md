@@ -19,5 +19,5 @@ Moveset code experiments for Super Smash Bros. for Wii U, written in MSC-C.
 - [`docs/native-notes.md`](docs/native-notes.md): notes from reading the game executable (Kirby BattleObject commands, homing investigation)
 - [`docs/stage-expansion.md`](docs/stage-expansion.md): adding a new stage slot (`NewStage01`) to the stage select
 - [`tools/sm4shclonetool/`](tools/sm4shclonetool/README.md): **Sm4shCloneTool**, a standalone fighter / stage clone tool for vanilla Smash 4 creators (GUI + CLI; internals in [`docs/sm4shclonetool.md`](docs/sm4shclonetool.md))
-- [`tools/sm4shstageeditor/`](tools/sm4shstageeditor/README.md): **Sm4shStageEditor**, a 3D stage editor on Sm4shCloneTool projects (viewer, collision editor, model import, parts from other stages; internals in [`docs/sm4shstageeditor.md`](docs/sm4shstageeditor.md))
+- [`tools/sm4sheasystageeditor/`](tools/sm4sheasystageeditor/README.md): **Sm4shEasyStageEditor**, a 3D stage editor on Sm4shCloneTool projects (viewer, collision editor, model import, parts from other stages; internals in [`docs/sm4sheasystageeditor.md`](docs/sm4sheasystageeditor.md))
 - [`docs/minecraft-world.md`](docs/minecraft-world.md): Smash Ultimate's Minecraft World ported to `NewStage01` (`tools/minecraft_world.py`; Ultimate textures `tools/nutexb.py`, models `tools/nud.py`, collision `tools/lvd.py`)

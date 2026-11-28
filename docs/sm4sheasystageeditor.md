@@ -1,6 +1,6 @@
-# Sm4shStageEditor: internals
+# Sm4shEasyStageEditor: internals
 
-A 3D stage editor for Smash 4 (Wii U, v288) for other creators (`tools/sm4shstageeditor/`, user guide in its
+A 3D stage editor for Smash 4 (Wii U, v288) for other creators (`tools/sm4sheasystageeditor/`, user guide in its
 `README.md`): it opens Sm4shCloneTool projects, edits stage folders (a stage clone of the project, or a vanilla stage
 as the base of a new clone) and saves / builds them through Sm4shCloneTool (`docs/sm4shclonetool.md`). Standalone and
 vanilla-based like the clone tool: nothing of this repository's own mods.
@@ -8,9 +8,9 @@ vanilla-based like the clone tool: nothing of this repository's own mods.
 ## Layout
 
 ```
-tools/sm4shstageeditor/
+tools/sm4sheasystageeditor/
   editor.py, cli.py            the window (PySide6), the command line
-  sm4shstageeditor/
+  sm4sheasystageeditor/
     _paths.py                  finds Sm4shCloneTool: ../sm4shclonetool in the repository, clonetool/ in the package;
                                its vendor/ (lvd, nud, nut, omo, xmb, mta, fbx_bin ...) goes on the path
     stage.py                   StageDoc: a stage folder as bytes; Parts (model folders + their animation folders);
@@ -26,7 +26,7 @@ tools/sm4shstageeditor/
     copyparts.py               parts (+ their collision) from another stage, texture ids renumbered on a clash
     slicer.py                  a model cut at z = 0 into collision outlines
     project.py                 Sm4shCloneTool projects: open a clone / a vanilla stage, save, save as a new clone,
-                               build; removed parts kept hidden; sm4shstageeditor.json
+                               build; removed parts kept hidden; sm4sheasystageeditor.json
     render.py, gl.py           what to draw (batches, bones, material curves) and the moderngl renderer / camera
     gui/                       the window: app, mainwindow, viewport (+ overlay), panels, dialogs, theme, icons, shots
   tests/                       run_all.py, model_writers.py, sm4shcommand_check.cs, package_clean_test.py (repository)
@@ -83,7 +83,7 @@ view: Qt composes it, the GL state is left alone, and `grab()` gets both.
   transpose (renormalised), every mesh's and the model's bounding sphere recomputed, nothing else touched. An identity
   move keeps the positions byte for byte (tests A).
 - **Removed parts**: a part the package's folder had and the stage no longer has is written back hidden
-  (`formats.nud_hidden`: every index zeroed, as `nud.hidden`), listed in `<project>/sm4shstageeditor.json`
+  (`formats.nud_hidden`: every index zeroed, as `nud.hidden`), listed in `<project>/sm4sheasystageeditor.json`
   (`stages / "melee/<Name>" / removed`): an install can't delete the folder from a console's SD card.
 
 ## Sm4shCloneTool integration

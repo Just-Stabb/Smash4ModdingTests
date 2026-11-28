@@ -1143,9 +1143,9 @@ when a project's cave passes the plugin's reserve (`patchset.AROMA_CAVE_KB`); `t
 shipped `.wps`: meta (`wups`, `name`, `version` = the tool's), every loaded section's alignment, `.text` size, the
 cave reserve, the imports' modules, the build date.
 
-## For Sm4shStageEditor (no new clone-tool version)
+## For Sm4shEasyStageEditor (no new clone-tool version)
 
-Sm4shStageEditor (`tools/sm4shstageeditor/`, `docs/sm4shstageeditor.md`) runs on this tool's core. Two additions, no
+Sm4shEasyStageEditor (`tools/sm4sheasystageeditor/`, `docs/sm4sheasystageeditor.md`) runs on this tool's core. Two additions, no
 change to what a build writes: `Session.build(..., then=callback)` runs the callback inside the build's transaction once
 the package is written (the editor writes its edited stage folder there: a new stage clone and its folder are one
 all-or-nothing step), and `make_vendor.py` also vendors `lvd`, `nud`, `xmb` and `mta` (the stage formats the editor

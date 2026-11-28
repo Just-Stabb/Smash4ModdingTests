@@ -1,4 +1,4 @@
-# Sm4shStageEditor
+# Sm4shEasyStageEditor
 
 A 3D stage editor for **Super Smash Bros. for Wii U** (v288), in the spirit of Reggie! for New Super Mario Bros. Wii:
 open a stage, look at it in 3D or from the side, draw its collision, place its spawns and boxes, bring in your own
@@ -30,7 +30,7 @@ Sm4shCloneTool. See "Roadmap" for what comes next.
 
 ## Install
 
-1. Unzip `Sm4shStageEditor_v1_0.zip` anywhere.
+1. Unzip `Sm4shEasyStageEditor_v1_0.zip` anywhere.
 2. Double-click **setup.bat** once (installs PySide6, moderngl, numpy and Pillow with pip).
 3. Double-click **run.bat** (the window) or use **run_cli.bat** (the command line).
 
@@ -179,7 +179,7 @@ the folder). Tick other collisions of that stage to copy them too.
   gives the game's files back byte for byte when nothing changed.
 - **A part you delete from a clone you saved before** stays in the package as a **hidden model** (its triangles
   removed, its files kept): installing over an earlier build can't delete its folder, which would otherwise still be
-  drawn. The project's `sm4shstageeditor.json` remembers it, so the editor doesn't list it.
+  drawn. The project's `sm4sheasystageeditor.json` remembers it, so the editor doesn't list it.
 
 ## Keyboard shortcuts
 

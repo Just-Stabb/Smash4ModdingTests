@@ -20,8 +20,8 @@ from .panels import Bottom, Props, StageTree
 from .theme import Theme
 from .viewport import Viewport
 
-SETTINGS = os.path.join(os.path.expanduser('~'), '.sm4shstageeditor.json')
-APP = 'Sm4shStageEditor'
+SETTINGS = os.path.join(os.path.expanduser('~'), '.sm4sheasystageeditor.json')
+APP = 'Sm4shEasyStageEditor'
 
 
 def load_settings():
@@ -591,7 +591,7 @@ class MainWindow(QMainWindow):
     def background_task(self, title, work, then, sync=None):
         """runs work(log) in a thread with a progress window; then(result) after"""
         if sync is None:
-            sync = os.environ.get('SM4SHSTAGEEDITOR_SYNC') == '1'
+            sync = os.environ.get('SM4SHEASYSTAGEEDITOR_SYNC') == '1'
         self.log('--- %s' % title)
         if sync:
             try:

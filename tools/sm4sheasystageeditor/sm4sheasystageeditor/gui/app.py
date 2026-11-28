@@ -7,7 +7,7 @@ import sys
 def main(argv=None):
     argv = list(sys.argv if argv is None else argv)
     import argparse
-    ap = argparse.ArgumentParser(prog='Sm4shStageEditor')
+    ap = argparse.ArgumentParser(prog='Sm4shEasyStageEditor')
     ap.add_argument('--project', help='a Sm4shCloneTool project (output) folder')
     ap.add_argument('--data', help='the game\'s data folder (a new project)')
     ap.add_argument('--exe', help='cross_f.rpx')
@@ -26,7 +26,7 @@ def main(argv=None):
     fmt.setSamples(4)
     QSurfaceFormat.setDefaultFormat(fmt)
     app = QApplication(argv[:1])
-    app.setApplicationName('Sm4shStageEditor')
+    app.setApplicationName('Sm4shEasyStageEditor')
     from .mainwindow import MainWindow
     settings = {} if a.shots else None
     w = MainWindow(settings)

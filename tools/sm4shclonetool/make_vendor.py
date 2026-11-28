@@ -236,7 +236,7 @@ def main():
         'Sm4shCloneTool\'s own copies of the Smash 4 research tools it runs on (the executable research: the kind,\n'
         'weapon, effect-bank, custom-move and stage-slot patches; the data-file, text, texture, ACMD and layout\n'
         'readers; (2.1) the animation (.omo, model.vbn) and binary FBX readers; the stage formats (.lvd, .nud, model.xmb,\n'
-        '.mta) that Sm4shStageEditor builds on). Adapted: comments and unused parts taken out, the defaults set to the tool\'s code space\n'
+        '.mta) that Sm4shEasyStageEditor builds on). Adapted: comments and unused parts taken out, the defaults set to the tool\'s code space\n'
         '(0x04B78000-0x04BB8000). acmd_info.json: the game\'s ACMD commands (SALT, Sammi Husky, MIT).\n'
         'kind_expand_ram.json: the game\'s per-kind array sites (static analysis of the game\'s cross_f.rpx).\n'
         'dspadpcm.py (1.3): the DSP-ADPCM encoder, a Python port of jackoalan\'s gc-dspadpcm-encode grok.c (MIT); written for\n'

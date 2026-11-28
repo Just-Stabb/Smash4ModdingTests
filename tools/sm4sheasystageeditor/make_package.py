@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the standalone Sm4shStageEditor zip: the editor, Sm4shCloneTool's core it runs on (clonetool/: the
+"""Build the standalone Sm4shEasyStageEditor zip: the editor, Sm4shCloneTool's core it runs on (clonetool/: the
 sm4shclonetool package, its vendor/ readers and executable patches, the Aroma plugin), the launchers, the README, the
 licences and the screenshots. No game data, no tests.
 
@@ -18,7 +18,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CT = os.path.join(os.path.dirname(HERE), 'sm4shclonetool')
-TOP = 'Sm4shStageEditor'
+TOP = 'Sm4shEasyStageEditor'
 FILES = ['editor.py', 'cli.py', 'setup.bat', 'run.bat', 'run_cli.bat', 'requirements.txt', 'README.md', 'LICENSE.txt',
          'THIRD_PARTY.txt']
 CT_FILES = ['LICENSE.txt', 'THIRD_PARTY.txt', 'aroma/README.md', 'aroma/sm4shclonetool.wps']
@@ -37,7 +37,7 @@ def build(out, shots):
     if os.path.exists(out):
         os.unlink(out)
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
-        _tree(z, os.path.join(HERE, 'sm4shstageeditor'), os.path.join(TOP, 'sm4shstageeditor'))
+        _tree(z, os.path.join(HERE, 'sm4sheasystageeditor'), os.path.join(TOP, 'sm4sheasystageeditor'))
         for f in FILES:
             z.write(os.path.join(HERE, f), os.path.join(TOP, f))
         _tree(z, os.path.join(CT, 'sm4shclonetool'), os.path.join(TOP, 'clonetool', 'sm4shclonetool'))
@@ -64,7 +64,7 @@ def standalone_check(zpath, stage):
                            capture_output=True, text=True)
         print(r.stdout.strip()[:600], r.stderr.strip()[-800:])
         r2 = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, %r); '
-                             'from sm4shstageeditor import _paths, stage, editor, project, meshio, modelbuild, '
+                             'from sm4sheasystageeditor import _paths, stage, editor, project, meshio, modelbuild, '
                              'copyparts, slicer, collision, render; import lvd, nud, nut, omo, xmb, mta, fbx_bin; '
                              'from sm4shclonetool import session, anim_import; '
                              'print(lvd.__file__); print(nud.__file__); print(session.__file__)' % top], cwd=tmp,
