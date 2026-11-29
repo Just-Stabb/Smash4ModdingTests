@@ -38031,6 +38031,26 @@ void cem_set_var(int n, float v)
     WorkModule(0, v + 0, 0x0f000300 + n);
 }
 
+// sounds (tools/cementoss_sound.py: MHUR's SeCh101 / VoCh101 audio in Mario's special tones of his own banks):
+// SE 0x0002LLLL (Mario's se row 2, label LL), voice 0x005ELLLL (row 94)
+int cem_se_a_shot() { return 0x20036; }    // Special_N01 <- SeCh101_AttackUnique1Shot
+int cem_se_pillar() { return 0x20037; }    // Special_N02 <- AttackUnique1Wall_0
+int cem_se_wall() { return 0x2003b; }      // Special_S01 <- AttackUnique1Wall_1
+int cem_se_dive() { return 0x2003c; }      // Special_S02 <- AttackUnique1Shotb
+int cem_se_slam() { return 0x2003d; }      // Special_S03 <- AttackUnique1WallCrash_0
+int cem_se_g_hold() { return 0x20031; }    // Special_L01 <- AttackUnique3Charge
+int cem_se_g_shot() { return 0x20032; }    // Special_L02 <- AttackUnique3Shot2
+int cem_se_slab() { return 0x20033; }      // Special_L03 <- AttackUnique1Wall_2
+int cem_vc_a() { return 0x5e002e; }        // 046 <- VoCh101_AttackUnique1M_0
+int cem_vc_b() { return 0x5e002f; }        // 047 <- AttackUnique2M_0
+int cem_vc_g() { return 0x5e0030; }        // 048 <- AttackUnique3M_0
+int cem_vc_b_air() { return 0x5e0031; }    // 049 <- AttackUniqueAir2M_0
+
+void cem_sound(int id)
+{
+    SoundModule(0x2710, id);
+}
+
 void cem_spawn_try()
 {
     if (cem_pend == 0 || cem_var(24) > 0.5f)
@@ -38086,11 +38106,13 @@ void cem_requests()
     {
         cem_seq_p += 1;
         cem_spawn(6, 3 + 16 * lv + 256 * (cem_seq_p % 64), cem_var(29), cem_var(30), (float)surf);
+        cem_sound(cem_se_pillar());
     }
     else if (type == 4)
     {
         cem_seq_s += 1;
         cem_spawn(8, 4 + 16 * lv + 256 * (cem_seq_s % 16), cem_var(29), cem_var(30), (float)surf);
+        cem_sound(cem_se_slab());
     }
     cem_set_var(28, 0);
 }
@@ -38285,6 +38307,8 @@ int cem_a_loop()
     {
         cem_fired = 1;
         cem_use(0);
+        cem_sound(cem_se_a_shot());
+        cem_sound(cem_vc_a());
         cem_spawn(5, 1 + 16 * cem_lv_a, cem_hand_x(12.0f), cem_hand_y(16.0f, 12.0f), cem_screen_aim());
     }
     if (cem_t >= cem_a_shot_len() - 1)
@@ -38369,6 +38393,8 @@ int cem_g_loop()
     {
         cem_fired = 1;
         cem_use(2);
+        cem_sound(cem_se_g_shot());
+        cem_sound(cem_vc_g());
         cem_spawn(5, 2 + 16 * cem_lv_g, cem_hand_x(13.0f), cem_hand_y(13.0f, 13.0f), cem_screen_aim());
         // pushed away from the aim, his momentum kept and multiplied a little (the design)
         a = cem_screen_aim() * 0.0174533f;
@@ -38420,6 +38446,7 @@ void cem_g_main()
     {
         MotionModule(0x1, 0x229, 0, 1.0f);
     }
+    cem_sound(cem_se_g_hold());
     func_78(cem_g_loop);
 }
 
@@ -38516,6 +38543,7 @@ void cem_b_begin()
     float lr;
     lr = PostureModuleF(0);
     cem_use(1);
+    cem_sound(cem_se_wall());
     cem_seq_w += 1;
     cem_wseg = 0;
     cem_wlen = 0;
@@ -38670,6 +38698,7 @@ int cem_b_loop()
         {
             cem_ph = 12;                // landed from the dive: the landing slam
             cem_t = 0;
+            cem_sound(cem_se_slam());
             cem_b_motion(0x21f);
             return 0;
         }
@@ -38751,6 +38780,7 @@ int cem_b_loop()
             cem_ph = 11;
             cem_t = 0;
             cem_b_motion(0x21e);
+            cem_sound(cem_se_dive());
         }
         return 0;
     }
@@ -38786,11 +38816,13 @@ void cem_b_main()
     {
         cem_ph = 10;
         cem_b_motion(0x21d);
+        cem_sound(cem_vc_b_air());
     }
     else
     {
         cem_ph = 0;
         cem_b_motion(0x219);
+        cem_sound(cem_vc_b());
     }
     func_78(cem_b_loop);
 }

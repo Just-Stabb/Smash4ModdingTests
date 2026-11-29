@@ -164,8 +164,12 @@ class V2Game:
         self.turns = 0
         self.floor = True
         self.postures = []
+        self.sounds = []
 
     def sys(self, sid, a):
+        if sid == 0x1E and a[:1] == [0x2710]:                       # SoundModule(0x2710, id): played
+            self.sounds.append(a[1])
+            return 0
         if sid == 0x17 and len(a) == 2 and a[0] == 0:              # WorkModuleF(0, id)
             return f2i(self.vars.get(a[1], 0.0))
         if sid == 0x16:
@@ -328,6 +332,8 @@ def v2_tests(path, check):
     check(len(g.spawns) == 1 and g.spawns[0][0] == 5 and g.spawns[0][1] == 1 + 16 and abs(g.spawns[0][4] - 45) < 0.01,
           'alpha: the ball (article 5, code 17, aim 45 on screen) at the throw: %s' % (g.spawns,))
     check(vm.G('cem_sh_a') == 4, 'alpha: one shot spent')
+    check(g.sounds == [0x20036, 0x5E002E], 'alpha: the shot SE (Special_N01) and line (046) at the throw: %s'
+          % [hex(x) for x in g.sounds])
     for _ in range(50):
         vm.F('cem_a_loop')
     check(vm.changes and vm.changes[-1][0] == 0, 'alpha: back to Wait at the shot strip\'s end')
@@ -357,6 +363,8 @@ def v2_tests(path, check):
     for _ in range(7):
         vm.F('cem_g_loop')
     check(len(g.spawns) == 1 and g.spawns[0][1] == 2 + 16, 'gamma: its ball (code 18) at the fling')
+    check(g.sounds == [0x20031, 0x20032, 0x5E0030], 'gamma: the hold SE (Special_L01), the fling SE (L02) and line '
+          '(048): %s' % [hex(x) for x in g.sounds])
     check(abs(g.energy[3][0] - (1.0 * 1.1 - 1.2)) < 1e-4 and abs(g.energy[1][1] - (-0.5 * 1.1)) < 1e-4,
           'gamma: momentum x 1.1, pushed 1.2 away from the aim (%.3f, %.3f)' % (g.energy[3][0], g.energy[1][1]))
     # ---- beta: the wall's steering rules
