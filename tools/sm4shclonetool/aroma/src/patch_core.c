@@ -98,10 +98,10 @@ int s4ct_apply(const uint8_t *d, uint32_t n, uint64_t tid, int update_version, u
         return fail(res, S4CT_ERR_FILE, "the patch file is truncated");
     if (!listed)
         return fail(res, S4CT_ERR_TITLE, "the patch file is not for this game");
-    if (update_version >= 0 && (uint32_t) update_version != version) {
-        snprintf(res->msg, sizeof(res->msg), "the game's update is v%d, the patch is for v%u", update_version, version);
-        return S4CT_ERR_VERSION;
-    }
+    /* (2.2.1) the update's title version is not checked: the same code ships under different numbers (a console's
+     * update v304 runs Cemu's v288 cross_f.rpx). Every word the patch changes is compared with the original below, so
+     * a different build is still refused, with the update's number in the message. */
+    res->update_version = update_version;
     /* the cave's place: = link (mod 0x10000) in the buffer, below 0x02000000 */
     uint32_t base = (cave_addr & ~0xFFFFu) | (link & 0xFFFFu);
     if (base < cave_addr)
@@ -128,8 +128,12 @@ int s4ct_apply(const uint8_t *d, uint32_t n, uint64_t tid, int update_version, u
         }
     }
     if (res->bad) {
-        snprintf(res->msg, sizeof(res->msg), "%u word(s) of the game are not v288's (first 0x%08X: another mod, or "
-                 "the tool's patched cross_f.rpx installed too?)", res->bad, res->first_bad);
+        if (update_version >= 0 && (uint32_t) update_version != version)
+            snprintf(res->msg, sizeof(res->msg), "%u word(s) of the game are not v%u's (first 0x%08X): update v%d is a "
+                     "different build, or another mod is installed", res->bad, version, res->first_bad, update_version);
+        else
+            snprintf(res->msg, sizeof(res->msg), "%u word(s) of the game are not v288's (first 0x%08X: another mod, or "
+                     "the tool's patched cross_f.rpx installed too?)", res->bad, res->first_bad);
         return S4CT_ERR_ORIGINAL;
     }
     /* the game's new words, all computed before anything is written */

@@ -23,6 +23,12 @@ is small (the code cave is no longer part of its code, see "Without a modified e
 shipped `.wps` as the loader reads it. Replace `sm4shclonetool.wps` on the SD card with this one; patch files are
 unchanged.
 
+**2.2.1: the Aroma plugin patches a console's update "v304".** 2.1.1 - 2.2.0's plugin loaded, then refused: "the
+game's update is v304, the patch is for v288". A console can report the game's last update (the same cross_f.rpx as
+Cemu's v288) as v304, so the update's number is no longer checked; the plugin still compares every word it changes with
+the original first and refuses a different build or another mod. Replace `sm4shclonetool.wps` on the SD card; patch
+files are unchanged.
+
 **2.2: master executable and patch packs.** Put other people's clones into your project without overwriting
 yours: the **master scan** shows what any executable already uses (a patched cross_f.rpx, or the game's with an SD
 patch, an Aroma `.patch` or a Cemu graphic pack over it); **Export pack** turns a project into a `.s4pack` file to share;

@@ -17,7 +17,8 @@ Checks:
   reaching its target;
 - the plugin's own C code (aroma/src/patch_core.c, compiled for this PC with plugin_host.c): the same game words and
   cave bytes as patchset.apply; it refuses (and writes nothing) on a changed word, a damaged file, another title,
-  another update version, a cave out of reach;
+  a changed word under another update version (any update number with v288's code is accepted, 2.2.1), a cave out
+  of reach;
 - the Cemu files parsed by a strict parser of Cemu's patches.txt (Cemuhook) syntax and expression rules (labels,
   ha() / lo(), 8 MB cave-relative addresses, module addresses inside its sections), rules.txt's [Definition];
   moduleMatches = Cemu's checksum of the vanilla file;
@@ -517,12 +518,17 @@ def main():
               'unknown (-1): accepted', (h2.get('rc'), int(h2.get('base', '0'), 16),
                                          h2['w'] == [(s['addr'], w2[s['addr']]) for s in ps.sites], h2['cave'] == c2),
               ('0', 0x00A08000, True, True))
+        h3 = run_host(exe, work, pb, mem, PLUGIN_BASE - 0x8000, tid, 304)
+        check('2.2.1: update v304 with v288\'s code (a console\'s number for the same cross_f.rpx): accepted, the same '
+              'words and cave as v288 (%s)' % h3.get('msg'),
+              (h3.get('rc'), h3['w'] == h['w'], h3['cave'] == h['cave']), ('0', True, True))
         m3 = dict(mem)
         m3[ps.sites[5]['addr']] ^= 4
         cases = [('a word of the game changed (another mod)', run_host(exe, work, pb, m3, PLUGIN_BASE, tid, 288), '6'),
                  ('a damaged file', run_host(exe, work, bytes(bad), mem, PLUGIN_BASE, tid, 288), '1'),
                  ('another title (Mario Kart 8)', run_host(exe, work, pb, mem, PLUGIN_BASE, 0x000500001010EC00, 288), '3'),
-                 ('update v272', run_host(exe, work, pb, mem, PLUGIN_BASE, tid, 272), '4'),
+                 ('update v272 whose code differs (a changed word)', run_host(exe, work, pb, m3, PLUGIN_BASE, tid, 272),
+                  '6'),
                  ('a buffer past 0x02000000 (no absolute branch reaches it)',
                   run_host(exe, work, pb, mem, 0x02100000, tid, 288), '5')]
         for what, r, code in cases:

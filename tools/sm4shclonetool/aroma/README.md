@@ -27,9 +27,16 @@ wiiu/sm4shclonetool/0005000010110E00.patch             (JPN)
 ```
 
 and the clones' data files (`INSTALL_TO_data/`) as for any build (your mod's `content/patch/data`). Keep the game's own
-`code/cross_f.rpx`: the plugin refuses a modified one. The game needs its v288 update.
+`code/cross_f.rpx`: the plugin refuses a modified one. The game needs its last update (Cemu calls it v288; a console
+can report the same update as v304: 2.2.1 accepts any update number whose code is v288's, see below).
 
 At every start of Smash 4 the plugin shows a notification: "clone patch applied" or why it patched nothing.
+
+**The update's number (2.2.1).** 2.1.1 - 2.2.0 refused to patch when the console's update title version was not 288
+("the game's update is v304, the patch is for v288"). A console can report the same last update, the same
+`cross_f.rpx` as Cemu's v288, as v304. The number is no longer checked: every word the patch changes is compared with
+v288's original first (hundreds of words across the executable), so a different build is still refused, writing
+nothing ("N word(s) of the game are not v288's ... update v304 is a different build, or another mod is installed").
 
 ## When Aroma does not load it
 
@@ -171,8 +178,8 @@ Checked (the tool's tests, on the game's v288 executable):
   refill / pick / remove / count, the online helper, the stage refill, the custom-move map) give what they give on the
   patched rpx;
 - the C code (`patch_core.c`, built for a PC) writes the same game words and cave bytes as the Python implementation,
-  and refuses (writing nothing) a changed word, a damaged file, another title, another update version, a buffer out of
-  reach;
+  and refuses (writing nothing) a changed word (with any update number), a damaged file, another title, a buffer out of
+  reach; 2.2.1: update v304 with v288's code is patched exactly as v288;
 - the plugin builds (no warnings), and the shipped `.wps` passes the plugin loader's own checks as its source does them
   (WiiUPluginLoaderBackend: the WUPS versions it accepts, the sections' alignment against its 64-byte buffers, the
   "reent bug" build-date rule; `tests/plugin_wps_test.py`).
@@ -185,5 +192,6 @@ Not confirmed on a console:
   **executable** and **writable** from the game (the plugin refuses an address at or past 0x02000000; it can't test
   the permissions without risking a crash: if that memory is not executable, the game faults at its first call into
   the cave; if not writable, at its first write to it, e.g. at the character select's random pick);
-- `MCP_GetTitleInfo` on the update title giving 288 (if it fails, the original words still decide);
+- that the console's v304 update runs v288's `cross_f.rpx` (the user's console reports v304; 2.2.1 patches it when its
+  words are v288's, else refuses with the update's number in the message);
 - the other regions' v288 executables being the same as the USA one (the original-word check refuses any difference).

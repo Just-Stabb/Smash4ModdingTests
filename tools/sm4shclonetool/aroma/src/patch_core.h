@@ -20,7 +20,7 @@ enum {
     S4CT_ERR_FILE,      /* not a patch file / damaged / truncated */
     S4CT_ERR_FORMAT,    /* a format this code does not read */
     S4CT_ERR_TITLE,     /* not for the running title */
-    S4CT_ERR_VERSION,   /* not for the game's update version */
+    S4CT_ERR_VERSION,   /* not returned since 2.2.1 (the update's number is not checked; kept for the numbering) */
     S4CT_ERR_ROOM,      /* the cave does not fit the buffer, or is not reachable */
     S4CT_ERR_ORIGINAL,  /* a word of the game is not the original the file records */
     S4CT_ERR_BRANCH,    /* a hook can't reach the cave */
@@ -46,6 +46,7 @@ typedef struct s4ct_result {
     uint32_t bad;        /* words that are not the originals (S4CT_ERR_ORIGINAL) */
     uint32_t first_bad;
     uint32_t version;    /* the file's game version */
+    int update_version;  /* the running game's update title version (-1: unknown); informational since 2.2.1 */
     char msg[200];
 } s4ct_result;
 
