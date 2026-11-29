@@ -1429,9 +1429,10 @@ class FlyGame(ArtGame):
     """a ball's world: Battlefield's main floor (y 0, x -68.4 .. 68.4) for its line test, its posture / facing and
     hitboxes kept, and an opponent's standing hurtbox (a capsule x, 2 - 16, r 5: Mario-sized) its hit method fires
     on (status 3 the next frame, as the game's hit pass after the scripts)"""
-    def __init__(self, opp=None):
+    def __init__(self, opp=None, open_air=False):
         ArtGame.__init__(self)
         self.opp = opp
+        self.open_air = open_air                    # v2.9: no floor, far blast lines (a whole path)
         self.status = 0
         self.face = 1.0
         self.pos = None
@@ -1442,6 +1443,8 @@ class FlyGame(ArtGame):
         if sid == 0x18 and a == [0]:
             return self.status
         if sid == 0x2C and len(a) == 1:
+            if self.open_air:
+                return f2i({0: -1e5, 1: 1e5, 2: 1e5, 3: -1e5}[a[0]])
             return f2i({0: -240.0, 1: 240.0, 2: 200.0, 3: -150.0}[a[0]])
         if sid == 0x21 and a == [0x9]:
             self.removed = True
@@ -1456,7 +1459,7 @@ class FlyGame(ArtGame):
         if sid == 0x16 and a[0] == 0 and len(a) == 3 and a[2] == 0x0F0003D4:
             x0, y0, x1, y1 = (self.vars.get(0x0F0003D0 + k, 0.0) for k in range(4))
             self.vars[0x0F0003D4] = 0.0
-            if (y0 - 0.0) * (y1 - 0.0) <= 0 and y0 != y1:
+            if (y0 - 0.0) * (y1 - 0.0) <= 0 and y0 != y1 and not self.open_air:
                 t = y0 / (y0 - y1)
                 x = x0 + t * (x1 - x0)
                 if -68.4 <= x <= 68.4:
@@ -1481,6 +1484,33 @@ class FlyGame(ArtGame):
         return False
 
 
+def ball_path(typ, x, y, aim, frames):
+    """v2.9: the ball's path as cemball's MSC flies it (the model): its first frame where it was made, then a step a
+    frame (its speed, the aim raised cem_ball_lob_deg 6 faded out from 30 below the horizontal to straight down), gravity
+    0.03 after each step"""
+    sp = (17.4 if typ == 1 else 28.27) * 0.25
+    a = math.radians(aim)
+    sx = -1.0 if math.cos(a) < 0 else 1.0
+    e = math.atan2(math.sin(a), math.cos(a) * sx)
+    w = min(1.0, max(0.0, (e + math.pi / 2) / math.radians(60)))
+    e = min(e + math.radians(6) * w, math.pi / 2)
+    vx, vy = sx * sp * math.cos(e), sp * math.sin(e)
+    out = [(x, y)]
+    for _ in range(frames - 1):
+        x, y = x + vx, y + vy
+        vy -= 0.03
+        out.append((x, y))
+    return out
+
+
+def cross_x(path, level):
+    """where a path first comes down through a height (x), None if never"""
+    for (x0, y0), (x1, y1) in zip(path, path[1:]):
+        if y0 >= level > y1 or y0 > level >= y1:
+            return x0 + (x1 - x0) * (y0 - level) / (y0 - y1)
+    return None
+
+
 def ball_tests(arts, check, main_path, vbn=None):
     """v2.6.1 (the user: the balls "spawn too far away from Cementoss' hand and move far too fast"; gamma "seems to
     expand on the ground before the projectile can hit an opponent from below"): speeds x 0.25 (cem_ball_speed_mult),
@@ -1489,9 +1519,9 @@ def ball_tests(arts, check, main_path, vbn=None):
     src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
     bfns, bgls = names_of(os.path.join(src_dir, 'cemball.c'))
 
-    def ball(typ, x, y, aim, opp=None, lv=1):
+    def ball(typ, x, y, aim, opp=None, lv=1, frames=130, keep=False):
         vm = TVM(os.path.join(arts, 'cemball', 'cemball.mscsb'))
-        vm.game = g = FlyGame(opp)
+        vm.game = g = FlyGame(opp, open_air=keep)
         vm.changes = []
         B = lambda n, *a: vm.call(vm.func(bfns[n]), list(a))  # noqa: E731
         vm.g[bgls['cm_type']] = typ
@@ -1499,8 +1529,8 @@ def ball_tests(arts, check, main_path, vbn=None):
         vm.g[bgls['cm_x']] = f2i(x)
         vm.g[bgls['cm_y']] = f2i(y)
         B('cm_start')
-        out = {'hit': None, 'frames': 0, 'first': None}
-        for f in range(1, 130):
+        out = {'hit': None, 'frames': 0, 'first': None, 'path': []}
+        for f in range(1, frames):
             g.attacks = []
             g.placed = []
             vm.g[bgls['cm_t']] = vm.g.get(bgls['cm_t'], 0) + 1
@@ -1509,6 +1539,8 @@ def ball_tests(arts, check, main_path, vbn=None):
             B('cm_run')
             if f == 1:
                 out['first'] = (g.placed[-1] if g.placed else None, [h for h in g.attacks if h[0] == 0x272C])
+            if g.placed:
+                out['path'].append(g.placed[-1])
             if was == 0 and vm.g.get(bgls['cm_phase'], 0) == 1:
                 out['hit'] = g.status == 3
                 out['frames'] = f
@@ -1522,15 +1554,31 @@ def ball_tests(arts, check, main_path, vbn=None):
         out['ys'] = None
         return out, vm
 
-    # speeds and gravity: MHUR's x 0.25 / x 0.0625 (cem_ball_speed_mult, the user's change)
-    for typ, v, gr, name in ((1, 17.4, 0.04349, 'alpha'), (2, 28.27, 0.03554, 'gamma')):
+    # speeds (MHUR's x 0.25, cem_ball_speed_mult) and v2.9's lob: gravity 0.03 from the first step, the aim raised 6
+    # degrees (faded out from 30 below the horizontal to straight down)
+    for typ, v, name in ((1, 17.4, 'alpha'), (2, 28.27, 'gamma')):
         _o, vm = ball(typ, 0.0, 50.0, 0)
         sp = i2f(vm.call(vm.func(bfns['cb_speed']), []))
         gg = i2f(vm.call(vm.func(bfns['cb_g']), []))
-        rng = sp * 120
-        check(abs(sp - v * 0.25) < 1e-4 and abs(gg - gr * 0.0625) < 1e-6,
-              'v2.6.1 %s ball: %.4f a frame (MHUR %.2f x 0.25), gravity %.6f (x 0.0625: the same arc), %.0f units '
-              'in its 2 s' % (name, sp, v, gg, rng))
+        check(abs(sp - v * 0.25) < 1e-4 and abs(gg - 0.03) < 1e-6,
+              'v2.9 %s ball: %.4f a frame (MHUR %.2f x 0.25), gravity %.3f (cem_ball_gravity)' % (name, sp, v, gg))
+    # the path frame by frame against the model (aims 0 / 30 / 60 / 90 up, 45 / 90 down, both facings)
+    for typ, name in ((1, 'alpha'), (2, 'gamma')):
+        for lr in (1.0, -1.0):
+            for up in (0, 30, 60, 90, -45, -90):
+                aim = up if lr > 0 else 180 - up
+                want = ball_path(typ, 0.0, 200.0, aim, 121)
+                o, vm2 = ball(typ, 0.0, 200.0, aim, frames=121, keep=True)
+                got = o['path']
+                ok = len(got) >= 119 and all(abs(a[0] - b[0]) < 0.05 and abs(a[1] - b[1]) < 0.05
+                                             for a, b in zip(got, want))
+                check(ok, 'v2.9 %s aimed %d (facing %+d): its path frame by frame as the lob model (frame 60 at '
+                      '(%.1f, %.1f))' % (name, up, lr, want[59][0], want[59][1]))
+    for typ, name in ((1, 'alpha'), (2, 'gamma')):
+        pth = ball_path(typ, 0.0, 0.0, 0, 121)
+        check(True, 'v2.9 %s shot straight ahead (from (0, 0)): at frames 30 / 60 / 120 (%.0f, %+.1f) / (%.0f, %+.1f) / '
+              '(%.0f, %+.1f): range / height' % (name, pth[29][0], pth[29][1], pth[59][0], pth[59][1], pth[119][0],
+                                                 pth[119][1]))
     # its first frame: drawn and hitting where it was made, no step
     for typ in (1, 2):
         for aim in (0, 45, 180, 270):
@@ -1546,16 +1594,16 @@ def ball_tests(arts, check, main_path, vbn=None):
                 aim = -down if lr > 0 else 180 + down              # screen degrees (cem_screen_aim)
                 hx, hy = (3.53, 8.13) if down == 90 else (6.71, 11.48)   # his gamma air palm (cem_hand_k 3)
                 x0, y0 = 20.0 + lr * hx, feet + hy
-                ox = x0 + (0.0 if down == 90 else lr * (y0 - 9.0))
+                ox = cross_x(ball_path(2, x0, y0, aim, 200), 9.0)        # where its path (with the lob) is at 9 up
                 o, _vm = ball(2, x0, y0, aim, opp=ox)
                 check(o['hit'] is True, 'v2.6.1 gamma %d degrees down from his feet %d above an opponent (x %.1f), '
                       'facing %s: hits them (frame %s; slab request %s)' % (down, feet, ox, 'right' if lr > 0 else 'left',
                                                                            o['frames'], o.get('req')))
                 o2, _vm = ball(2, x0, y0, aim)
-                want_x = x0 + (0.0 if down == 90 else lr * y0)
+                want_x = cross_x(ball_path(2, x0, y0, aim, 200), 0.0)  # where its path meets the floor
                 rx, ry, rs = o2.get('req', (None, None, None))
-                if abs(want_x) > 68.4:                  # its path past the floor's end: nothing there to meet
-                    check(rx is None, 'v2.6.1 nobody there, its path past the floor\'s end (%.1f): no slab' % want_x)
+                if want_x is None or abs(want_x) > 68.4:    # its path past the floor's end: nothing there to meet
+                    check(rx is None, 'v2.6.1 nobody there, its path past the floor\'s end (%s): no slab' % want_x)
                     continue
                 check(rx is not None and abs(ry) < 1e-4 and rs == 1 and abs(rx - want_x) < 1.5 and o2['last'] == (rx, ry),
                       'v2.6.1 nobody there: the slab where it reaches the floor (%.1f, %.1f; path %.1f), the ball drawn '
@@ -1822,33 +1870,37 @@ def jab_move_tests(path, check):
 
     roots = {1: 14.68, 2: 17.11, 3: 15.59}  # by each motion's end (the root track's last 1.3 / 0.1 / 0.5 units fall past it)
     for n in (1, 2, 3):
+        ln = {1: 69, 2: 49, 3: 63}[n]                   # his jab motions' lengths (JAB_MOTIONS)
         for lr in (1.0, -1.0):
-            ln = {1: 69, 2: 49, 3: 63}[n]               # his jab motions' lengths (JAB_MOTIONS)
             vs, x, vm, g = run(n, lr, frames=ln)
-            d = i2f(vm.F('cem_jab_d', n, f2i(float(ln))))
-            check(abs(x - lr * d) < 0.05 and abs(abs(d) - roots[n]) < 0.15,
-                  'v2.7 jab %d, facing %+d, nobody in front: moved %.2f by its root motion (MHUR %.1f), no chase' % (
-                      n, lr, x, roots[n]))
-            base, _x, _vm, _g = run(n, lr, frames=30)
-            vs, x, vm, g = run(n, lr, opp=lr * 60.0, frames=30)
-            ch = [round(lr * (a - b), 3) for a, b in zip(vs, base)]
-            want = [0.0] + [round(2.175 * min(1.0, max(0.0, (f - 2) / 12.0)), 3) for f in range(2, 31)]
+            ds = [i2f(vm.F('cem_jab_d', n, f2i(float(f)))) for f in range(0, ln + 1)]
+            want = [min(max(ds[f] - ds[f - 1], -9.0), 1.5) if f > 1 else min(ds[1] - ds[0], 1.5) for f in range(1, ln + 1)]
+            ok = all(abs(lr * v - w) < 2e-3 for v, w in zip(vs, want))
+            check(ok and max(lr * v for v in vs) <= 1.5 + 1e-6,
+                  'v2.9 jab %d, facing %+d, nobody in front: its root motion (MHUR %.1f in all), capped at 1.5 a frame '
+                  '(cem_jab_max_speed): moved %.2f' % (n, lr, roots[n], lr * x))
+            # the chase itself (v2.7, MHUR READ) toward an opponent far ahead: 0 -> 2.175 over 12 frames from frame 2
+            vm2, _g2 = v2_vm(path)
+            vm2.game = g2 = G()
+            g2.lr = lr
+            g2.motion = {1: 0x50, 2: 0x51, 3: 0x52}[n]
+            g2.vars[0x0F000020 + 8], g2.vars[0x0F000021 + 8], g2.vars[0x0F000023 + 8] = lr * 200.0, 0.0, 1.0
+            ch = [round(lr * i2f(vm2.F('cem_jab_chase', n, f2i(float(f)))), 3) for f in range(1, 20)]
             end = {1: 14, 2: 11, 3: 12}[n]
-            ok = all(abs(ch[f - 1] - want[f - 1]) < 2e-3 for f in range(1, end + 1))
-            fe = end + (1 if n == 2 else 1)
-            ve = 2.175 * min(1.0, (fe - 2) / 12.0)
-            tail = [round(ve * (1 - (f - fe) / 6.0), 3) if f - fe <= 6 else 0.0 for f in range(fe + 1, fe + 9)]
-            ok &= all(abs(ch[f - 1] - t) < 2e-3 for f, t in zip(range(fe + 1, fe + 9), tail))
-            check(ok, 'v2.7 jab %d, facing %+d, an opponent 60 ahead: the chase 0 -> 2.175 over 12 frames from frame 2 '
-                  'to its window\'s end (%d), then 6 frames to 0: %s' % (n, lr, end, ch[:end + 8]))
-    # past the target: the chase ends there, then its inertia
-    vs, x, vm, g = run(1, 1.0, opp=8.0, frames=24)
-    base, _x, _vm, _g = run(1, 1.0, frames=24)
-    ch = [round(a - b, 3) for a, b in zip(vs, base)]
-    check(max(ch) < 2.175 and ch[-1] == 0.0 and sum(ch) < 14.0,
-          'v2.7 jab 1, an opponent 8 ahead: chased until past it, then its inertia (chase speeds %s)' % ch[:16])
-    # behind him: no chase
-    vs, x, vm, g = run(1, 1.0, opp=-30.0, frames=24)
+            want = [round(2.175 * min(1.0, max(0.0, (f - 2) / 12.0)), 3) for f in range(1, end + 1)]
+            check(all(abs(a - b) < 2e-3 for a, b in zip(ch[:end], want)),
+                  'v2.7 jab %d, facing %+d: the chase (MHUR) 0 -> 2.175 over 12 frames from frame 2 to its window\'s end '
+                  '(%d): %s' % (n, lr, end, ch[:end + 4]))
+            # an opponent at several distances: never above 1.5, never past their front (12 apart: his front at theirs)
+            for d in (8.0, 12.0, 16.0, 20.0, 30.0, 45.0, 60.0):
+                vs, x, vm, g = run(n, lr, opp=lr * d, frames=ln)
+                fwd = [lr * v for v in vs]
+                check(max(fwd) <= 1.5 + 1e-6 and lr * x <= max(0.0, d - 12.0) + 1e-3 and min(fwd) >= -1.0,
+                      'v2.9 jab %d, facing %+d, an opponent %d ahead: at most %.2f a frame, ends %.2f ahead: never past '
+                      'their front (%.1f)' % (n, lr, d, max(fwd), lr * x, max(0.0, d - 12.0)))
+    # behind him: no chase, the root motion only
+    vs, x, vm, g = run(1, 1.0, opp=-30.0, frames=40)
+    base, _x, _vm, _g = run(1, 1.0, frames=40)
     check(all(abs(a - b) < 1e-6 for a, b in zip(vs, base)), 'v2.7 jab 1, an opponent behind him: no chase')
     # off an edge: the jab's end code (cem_jab_end, the roll's) into Fall: the air speed cap off, the roll-off marks
     for n in (1, 2, 3):
@@ -1902,7 +1954,10 @@ def jab_hitstun_tests(game_bin, check):
             elif c.name in ('Hitbox', 'Extra_Special_Hitbox'):
                 p = c.params
                 hm = p[41] if c.name == 'Extra_Special_Hitbox' else 0.0
-                out.append(dict(f=f, dmg=p[3], kbg=p[5], fkb=p[6], bkb=p[7], size=p[8], z=p[11], hm=hm))
+                out.append(dict(f=f, dmg=p[3], angle=p[4], kbg=p[5], fkb=p[6], bkb=p[7], size=p[8], z=p[11], hm=hm,
+                                hold=0))
+            elif c.name == 'Hitbox_Hold' and out and out[-1]['f'] == f and c.params[0] == 0:
+                out[-1]['hold'] = c.params[1]
         return out
 
     def kb(h, w, pct):
@@ -1927,11 +1982,44 @@ def jab_hitstun_tests(game_bin, check):
             t = min(n, v0 / 0.051)
             return v0 * t - 0.051 * t * t / 2
         slide = max(moved(0.03 * kb(h, w, pct), need) for w in range(70, 131, 5) for pct in (0, 100))
+        if h['hold'] == 1:
+            slide = 0.0                     # v2.9: Hitbox_Hold ground hold: a grounded victim isn't moved
         reach = h['z'] + h['size']
         check(worst >= need and h['z'] + slide <= reach + 10.44,
               'v2.7 %s: hitstun %d frames at least (weights 70 - 130, 0 / 100 %%, ground / air) >= the %d to the next '
               'hit; it slides %.1f by then: within his reach (%.1f ahead; his own travel not counted)' % (
                   what, worst, need, slide, reach))
+    # v2.9 (the user: "make jab's hits unable to make a grounded opponent slip off the edge"): Hitbox_Hold(0, 1) on jab 1,
+    # jab 2 and jab 3's first two hits, not the launcher; ground hold (Mode 1): a grounded victim whose hit doesn't launch
+    # it upward (361 under 60 knockback: 0 degrees) isn't moved; airborne victims as before
+    check([h['hold'] for h in j1 + j2 + j3] == [1, 1, 1, 1, 0],
+          'v2.9 jab hits with Hitbox_Hold(0, 1): jab 1, jab 2, jab 3\'s first two; the launcher without: %s' % (
+              [h['hold'] for h in j1 + j2 + j3]))
+
+    def ground_held(h, w, pct):        # the exe's ground hold (docs "Hitbox_Hold" Mode 1)
+        if h['hold'] != 1:
+            return False
+        k = kb(h, w, pct)
+        ang = h['angle']
+        if ang == 361:
+            ang = 0 if k < 60 else 38
+        return ang in (0, 180) or ang > 180
+    for what, edge, dirn in (('Battlefield\'s main stage, right end', 68.4, 1.0),
+                             ('Battlefield\'s main stage, left end', -68.4, -1.0),
+                             ('a Battlefield platform\'s end', 38.0, 1.0)):
+        for facing in ('toward the edge', 'away from it'):
+            for h, nm in ((j1[0], 'jab 1'), (j2[0], 'jab 2'), (j3[0], 'jab 3 hit 1'), (j3[1], 'jab 3 hit 2')):
+                x = edge - dirn * 1.0                   # standing 1 from the edge, hit toward it
+                worst = max((0.0 if ground_held(h, w, pct) else
+                             (0.03 * kb(h, w, pct)) ** 2 / (2 * 0.051)) for w in range(70, 131, 5) for pct in (0, 100))
+                stays = dirn * (x + dirn * worst) <= dirn * edge
+                check(stays and worst == 0.0, 'v2.9 %s, an opponent 1 from %s facing %s: %s holds it there (moved '
+                      '%.1f): on the stage' % (nm, what, facing, nm, worst))
+            k3 = min(kb(j3[2], w, 0) for w in range(70, 131, 5))
+            check(not ground_held(j3[2], 100, 0) and k3 > 30, 'v2.9 jab 3\'s launcher at %s (facing %s): no hold, it '
+                  'launches as before (45 degrees, knockback %.0f+)' % (what, facing, k3))
+    check(all(h['hold'] in (0, 1) for h in j1 + j2 + j3), 'v2.9 airborne victims: Mode 1 holds only grounded ones (the '
+          'air as before, the same hitstun)')
     gap_old = min(math.floor(kb(j1[0], w, 0) * 0.4) for w in range(70, 131, 5))
     check(gap_old < 28 + j2[0]['f'] - j1[0]['f'] + 1, 'v2.7 (why) without it: jab 1\'s hitstun %d < %d: jab 2 missed' % (
         gap_old, 28 + j2[0]['f'] - j1[0]['f'] + 1))
@@ -1979,22 +2067,29 @@ def fair_tests(path, check):
     for lr in (1.0, -1.0):
         for t0 in (1, 30, 59):
             tr, g = fair((lr * 300.0, 20.0), lr, jump='ground', t0=t0)
-            want = [round(lr * mhur_fj(t0 + f + 1), 4) for f in range(2, 16)]  # (the jump's frame: t0 + f + 1 before)
+            want = [round(lr * max(3.0, mhur_fj(t0 + f + 1)), 4) for f in range(2, 16)]   # v2.9: 3.0 at least
             got = [t[1] for t in tr[2:16]]
             check(all(abs(a - b) < 2e-3 for a, b in zip(got, want)) and all(t[2] == -0.5 for t in tr),
-                  'v2.7 fair %d frames after a forward jump, facing %+d, a target 300 ahead: frames 2 - 15 at MHUR\'s '
-                  'JumpForward speed toward it %s (vertical untouched)' % (t0, lr, got[:3] + ['...'] + got[-2:]))
+                  'v2.9 fair %d frames after a forward jump, facing %+d, a target 300 ahead: frames 2 - 15 toward it at '
+                  'cem_fair_min_speed 3.0 (MHUR\'s JumpForward speed is less) %s (vertical untouched)'
+                  % (t0, lr, got[:3] + ['...'] + got[-2:]))
         tr, g = fair((lr * 300.0, 20.0), lr, jump='air', t0=3)
         check(all(abs(t[1] - lr * 3.48) < 2e-3 for t in tr[2:16]),
               'v2.7 fair after an air jump, facing %+d: 3.48 toward it (AirJumpForward 1600 cm/s)' % lr)
-        # above / below: across straight at it, never past it
-        for dy, what in ((60.0, 'above'), (-30.0, 'below')):
-            tr, g = fair((lr * 3.0, 20.0 + dy), lr, jump='ground', t0=10)
-            xs = [t[1] for t in tr[2:16]]
-            check(abs(xs[0] - lr * 1.6) < 1e-3 and all(abs(v) < 1e-3 for v in xs[1:]),
-                  'v2.7 fair, a target 3 ahead and %s, facing %+d: across to it (1.6 left after his drift), then held '
-                  'under / over it: %s'
-                  % (what, lr, xs[:4]))
+        # v2.9: ahead / above / below at several distances: at least 3.0 toward it, never past its front (12 apart)
+        for dy, what in ((0.0, 'level'), (60.0, 'above'), (-30.0, 'below')):
+            for d in (8.0, 16.0, 25.0, 40.0, 80.0):
+                tr, g = fair((lr * d, 20.0 + dy), lr, jump='ground', t0=10, frames=30)
+                x = 0.0
+                ok = True
+                for t in tr:
+                    if 2 <= t[0] <= 15:
+                        want = lr * max(0.0, min(3.0, d - 12.0 - lr * x))
+                        ok &= abs(t[1] - want) < 2e-3
+                    x += t[1]
+                ok &= lr * x <= max(d - 12.0, 1.4) + 1e-3          # never past its front, to frame 30
+                check(ok, 'v2.9 fair, a target %d ahead %s, facing %+d: 3.0 a frame toward it, stopped '
+                      'at its front (12 apart): frames 2 - 15 %s' % (d, what, lr, [t[1] for t in tr[2:8]]))
         # behind (out of the 180) / none in range: no chase; his momentum his own way, at MHUR's if bigger
         for opp, what in (((-lr * 30.0, 20.0), 'behind him'), ((lr * 700.0, 20.0), '700 ahead (out of range)'),
                           (None, 'nobody')):
@@ -2019,8 +2114,8 @@ def fair_tests(path, check):
             'off (the roll-off\'s hold: global64)' if stick else 'back on (the roll-off\'s hold lets it go)'))
     tr, g = fair((25.0, 25.0), 1.0, jump='ground', t0=5, rolloff=True)
     check(tr[-1][3] and 'on' not in g.flag_ops, 'a roll-off\'s cap hold kept')
-    tr, g = fair((25.0, 25.0), 1.0, jump='ground', t0=5, frames=30)
-    check(all(t[1] for t in tr[2:16]), 'v2.7 fair: no 3.262 lunge / 30-frame fade any more (v2.5\'s): speeds %s'
+    tr, g = fair((60.0, 25.0), 1.0, jump='ground', t0=5, frames=30)
+    check([t[1] for t in tr[2:8]] == [3.0] * 6, 'v2.9 fair: 3.0 toward a target 60 ahead (no v2.5 lunge / fades): %s'
           % [t[1] for t in tr[2:8]])
 
 

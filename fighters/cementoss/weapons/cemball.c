@@ -1388,14 +1388,12 @@ int cb_gt()                             // 重力変化時刻 0.1 / 0.3 s
     return 18;
 }
 
-float cb_g()                            // 変化後重力 1200 / 980.6 cm/s/s -> units a frame a frame; v2.6.1 x the speed
-{                                       // multiplier squared: the same arc over the same distance
-    if (cm_type == 1)
-    {
-        return 0.04349f * cem_ball_speed_mult() * cem_ball_speed_mult();
-    }
-    return 0.03554f * cem_ball_speed_mult() * cem_ball_speed_mult();
-}
+// v2.9 (the user: "make the projectiles slightly lob / have gravity"): MHUR's gravity x the speed multiplier squared
+// (v2.6.1: ~0.0027 / 0.0022, from 0.1 / 0.3 s) made way for a visible lob: cem_ball_gravity() from the first step, no
+// fall-speed cap, and the aim tilted up by cem_ball_lob_deg() (cm_start)
+float cem_ball_gravity() { return 0.03f; }
+float cem_ball_lob_deg() { return 6.0f; }
+float cb_g() { return cem_ball_gravity(); }
 
 float cb_scale()                        // 0.1 -> 1 over 0.1 / 0.05 s (推移タイプ Sub)
 {
@@ -1442,9 +1440,34 @@ float cb_damage()                       // MHUR / 7.5 at level 1 (v2.8): alpha 4
 void cm_start()
 {
     float a;
+    float e;
+    float w;
+    float sx;
     a = (float)cm_surf * 0.0174533f;    // its parameter: the aim, screen degrees
-    cm_vx = cb_speed() * MathF(0x4, a);
-    cm_vy = cb_speed() * MathF(0x5, a);
+    // v2.9: the lob: its elevation over the horizontal (e) raised cem_ball_lob_deg() (no further than straight up), the
+    // raise faded out from 30 degrees below the horizontal to straight down (shots at his feet / straight down as before)
+    sx = 1.0f;
+    if (MathF(0x4, a) < 0)
+    {
+        sx = -1.0f;
+    }
+    e = MathF(0x1, MathF(0x5, a), MathF(0x4, a) * sx);
+    w = (e + 1.5708f) / 1.0472f;        // 0 at -90, 1 at -30 degrees
+    if (w > 1.0f)
+    {
+        w = 1.0f;
+    }
+    if (w < 0)
+    {
+        w = 0;
+    }
+    e = e + cem_ball_lob_deg() * 0.0174533f * w;
+    if (e > 1.5708f)
+    {
+        e = 1.5708f;
+    }
+    cm_vx = sx * cb_speed() * MathF(0x4, e);
+    cm_vy = cb_speed() * MathF(0x5, e);
     cm_z = 0;
     if (cm_vx < 0)
     {
@@ -1639,10 +1662,7 @@ void cm_run()
     cm_sy = cm_vy;
     cm_x = cm_x + cm_vx;
     cm_y = cm_y + cm_vy;
-    if (cm_t >= cb_gt())
-    {
-        cm_vy = cm_vy - cb_g();
-    }
+    cm_vy = cm_vy - cb_g();             // v2.9: from the first step
     cm_place(cm_x, cm_y, 0);
     ModelModule(0, 0x7d1, cb_scale(), cb_scale(), cb_scale());
     cb_hitbox();

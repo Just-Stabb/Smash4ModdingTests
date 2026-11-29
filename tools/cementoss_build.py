@@ -156,15 +156,19 @@ JAB_ROOT = (11.74, 13.05, 10.44)
 # fighter, weight 130): jab 1 14 -> 28 + 11: 26 needed, 11 given: -15; jab 2 11 -> 23 + 12: 25, 12: -13; jab 3's
 # first two hits (12 -> 18, 18 -> 23: 7 / 6 needed, 11 given): -3 for margin (tools/cementoss_msc_test.py
 # jab_hitstun_tests)
+# v2.9 (the user: "make jab's hits unable to make a grounded opponent slip off the edge"): Hitbox_Hold(0, 1) (ground hold,
+# exe_v46y_hold and later: cem8) on jab 1, jab 2 and jab 3's first two hits: a grounded victim not launched upward isn't
+# moved by the hit (damage, hitstun, hitlag kept); in the air as before. Not on jab 3's launcher
 JAB = {
     'attack11': dict(windows=[(14, 18, 'R')], dmg=2.7, angle=ANG, kbg=100, fkb=15, bkb=0, combo=28, span=33, sfx=0x35,
-                     root=JAB_ROOT, hitstun=-15),
+                     root=JAB_ROOT, hitstun=-15, hold=True),
     'attack12': dict(windows=[(11, 14, 'L')], dmg=4.0, angle=ANG, kbg=100, fkb=20, bkb=0, combo=23, span=28, sfx=0x36,
-                     root=JAB_ROOT, hitstun=-13),
+                     root=JAB_ROOT, hitstun=-13, hold=True),
     'attack13': dict(windows=[(12, 15, 'L'), (18, 20, 'R'),
                               (23, 26, 'L', dict(angle=45, kbg=105, fkb=0, bkb=40, root=(13.05, 13.05, 10.44),
-                                                 hitstun=None))],
-                     dmg=3.3, angle=ANG, kbg=50, fkb=0, bkb=20, combo=None, sfx=0x37, root=JAB_ROOT, hitstun=-3),
+                                                 hitstun=None, hold=False))],
+                     dmg=3.3, angle=ANG, kbg=50, fkb=0, bkb=20, combo=None, sfx=0x37, root=JAB_ROOT, hitstun=-3,
+                     hold=True),
 }
 FAIR = dict(windows=[(13, 25, 'R')], dmg=8.0, angle=55, kbg=80, fkb=0, bkb=30, landing=(3, 36), sfx=0x35)
 # v2.5 (MHUR's own hit volume): at011_AttackAir1_Montage's ANS_Attack_0: a capsule on "root", _radius 80 cm, _height
@@ -186,7 +190,8 @@ def hit_script(spec, sfx_level=0, sfx_type=1, typ=4):
             size, y, z = v['root']
             out += [frame(s)] + ([C('Hit_Log_Clear', Part=0)] if k else []) + [
                 hitbox(0, 0, v['dmg'], v['angle'], v['kbg'], v['fkb'], v['bkb'], size, 0.0, y, z,
-                       sfx_level=sfx_level, sfx_type=sfx_type, typ=typ, hitstun=v.get('hitstun')),
+                       sfx_level=sfx_level, sfx_type=sfx_type, typ=typ, hitstun=v.get('hitstun'))] + \
+                ([C('Hitbox_Hold', ID=0, Mode=1)] if v.get('hold') else []) + [
                 frame(e), C('Remove_All_Hitboxes')]
             continue
         out += [frame(s)] + ([C('Hit_Log_Clear', Part=0)] if k else []) + [

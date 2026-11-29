@@ -37566,7 +37566,41 @@ void cem_jab_move()
     {
         f = 1.0f;
     }
-    KineticModule(0x11, 0x3, PostureModuleF(0) * (cem_jab_d(n, f) - cem_jab_d(n, f - 1.0f)) + cem_jab_chase(n, f), 0);
+    KineticModule(0x11, 0x3, PostureModuleF(0) * cem_jab_fwd((cem_jab_d(n, f) - cem_jab_d(n, f - 1.0f)) +
+                                                         PostureModuleF(0) * cem_jab_chase(n, f)), 0);
+}
+
+// v2.9 (the user: "make the jab clamp speed down past a certain extent and give it tracking in front of Cementoss so
+// that he can't pass the opponent"): his forward speed from a jab (the root motion + the chase) at most
+// cem_jab_max_speed(); and never past the opponent in front (the nearest in front within 652.4, cem_fair_find): he
+// stops where his front meets theirs (cem_jab_stop(): his half width 8 + theirs ~4, well inside the jab's 22.2 reach)
+float cem_jab_max_speed() { return 1.5f; }
+float cem_jab_stop() { return 12.0f; }
+
+float cem_jab_fwd(float v)              // v: forward (along his facing); capped, then cut at the opponent in front
+{
+    int s;
+    float lim;
+    if (v > cem_jab_max_speed())
+    {
+        v = cem_jab_max_speed();
+    }
+    s = cem_fair_find();
+    if (s && v > 0)
+    {
+        s = s - 1;
+        lim = (WorkModuleF(0, 0x0f000020 + 0x4 * s) - WorkModuleF(0, 0x0f000000)) * PostureModuleF(0) -
+              cem_jab_stop();
+        if (lim < 0)
+        {
+            lim = 0;
+        }
+        if (v > lim)
+        {
+            v = lim;
+        }
+    }
+    return v;
 }
 
 // ---- v2.7 (phase 2, MHUR.exe READ): the jabs' ANS_AttackChase. Its NotifyBegin (0x143db47e0) hands the notify's
@@ -37660,7 +37694,7 @@ float cem_jab_chase(int n, float f)     // his chase speed this frame, signed (w
     {
         dx = (WorkModuleF(0, 0x0f000020 + 0x4 * s) - WorkModuleF(0, 0x0f000000)) * PostureModuleF(0);
     }
-    if (dx <= 0 || f > cem_jab_cend(n))     // past it (_endDistance 0) / gone / the window's end
+    if (dx <= cem_jab_stop() || f > cem_jab_cend(n))    // there (v2.9: his front at theirs) / gone / the window's end
     {
         cem_jab_cset(10 + (int)(f * 10.0f));
         return PostureModuleF(0) * cem_jab_cs(f);
@@ -38624,6 +38658,8 @@ float cem_fair_reach() { return 652.4f; }  // the range (a circle on the stage p
 // his own way with none; up / down left to gravity; after it the speed is kept, the air speed cap off while the stick
 // holds that way (the roll-off's global64 / rolloff_hold_update)
 float cem_fair_detect(){ return 2.0f; }    // the chase's begin (Smash frame 2): the target looked for up to it
+float cem_fair_min_speed() { return 3.0f; } // v2.9 (the user: "snap to the opponent faster"): toward a target at least
+float cem_fair_stop() { return 12.0f; }    // v2.9: the approach stops here (centre to centre: his front at theirs)
 float cem_fair_home()  { return 15.0f; }   // the chase's end (Smash frame 15)
 float cem_fair_vx;      // the horizontal speed he carried into the window (its size)
 int cem_fair_slot;      // 0 none, else the target's player slot + 1
@@ -38810,6 +38846,44 @@ void cem_fair_end()
     cem_fair_vx = 0;
 }
 
+// v2.9 (the user: "he can't pass the opponent"): after the chase window his kept speed toward the target is cut where
+// his front would pass theirs (12 apart), for the rest of the forward air
+void cem_fair_hold_front()
+{
+    int s;
+    float dx;
+    float vx;
+    if (cem_fair_slot == 0)
+    {
+        return;
+    }
+    s = cem_fair_slot - 0x1;
+    if (WorkModuleF(0, 0x0f000023 + 0x4 * s) == 0)
+    {
+        return;
+    }
+    dx = WorkModuleF(0, 0x0f000020 + 0x4 * s) - WorkModuleF(0, 0x0f000000);
+    vx = KineticModuleF(0xa, 0x3);
+    if (dx > 0 && vx > 0 && vx > dx - cem_fair_stop())
+    {
+        vx = dx - cem_fair_stop();
+        if (vx < 0)
+        {
+            vx = 0;
+        }
+        KineticModule(0x11, 0x3, vx, KineticModuleF(0xb, 0x3));
+    }
+    else if (dx < 0 && vx < 0 && vx < dx + cem_fair_stop())
+    {
+        vx = dx + cem_fair_stop();
+        if (vx > 0)
+        {
+            vx = 0;
+        }
+        KineticModule(0x11, 0x3, vx, KineticModuleF(0xb, 0x3));
+    }
+}
+
 void cem_fair_update()
 {
     float f;
@@ -38861,6 +38935,7 @@ void cem_fair_update()
             global64 = 1;
             rolloff_dir = 0;
         }
+        cem_fair_hold_front();              // v2.9: still never past the target's front while the forward air lasts
         return;
     }
     KineticModule(0x11, 0x2, 0, KineticModuleF(0xb, 0x2));     // no air control in the window
@@ -38870,6 +38945,10 @@ void cem_fair_update()
     if (m > v)
     {
         v = m;
+    }
+    if (cem_fair_slot && v < cem_fair_min_speed())
+    {
+        v = cem_fair_min_speed();           // v2.9 (the user: "reach them sooner"): toward a target at least this
     }
     vx = KineticModuleF(0xa, 0x3) + KineticModuleF(0xa, 0x2);
     if (cem_fair_slot)
@@ -38883,6 +38962,18 @@ void cem_fair_update()
     if (cem_fair_slot)
     {
         dx = WorkModuleF(0, 0x0f000020 + 0x4 * s) - WorkModuleF(0, 0x0f000000);
+        if (dx > cem_fair_stop())           // v2.9: never past their front (his front meets it: 12 apart)
+        {
+            dx = dx - cem_fair_stop();
+        }
+        else if (dx < -cem_fair_stop())
+        {
+            dx = dx + cem_fair_stop();
+        }
+        else
+        {
+            dx = 0;
+        }
         if (dx > v)                         // straight at it across (_turnRate 1, 2D), never past it
         {
             vx = v;

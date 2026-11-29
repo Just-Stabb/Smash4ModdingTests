@@ -7,7 +7,37 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
-## Status: v2.8.1 (`scratchpad/cementoss_v2_8_1.zip`, over v2.8): the skill HUD at 1.75x
+## Status: v2.9 (`scratchpad/cementoss_v2_9.zip`, over v2.8.1): faster forward air, capped and tracking jabs, held jab hits, lobbed balls
+
+- **Forward air** (the user: "snap to the opponent faster"; "reach them sooner"): through frames 2 - 15, with a target
+  in range, his speed toward it is at least `cem_fair_min_speed()` 3.0 a frame (MHUR's momentum when bigger: an air jump
+  3.48); the approach stops at their front (`cem_fair_stop()` 12 centre to centre: his front at theirs), in the window
+  and after it for the rest of the forward air (the kept speed cut there, `cem_fair_hold_front`). The rest as v2.7:
+  pointed at the target every frame, the speed kept after, the roll-off cap hold.
+- **Jab cap and tracking** (the user: "clamp speed down past a certain extent and give it tracking in front ... so he
+  can't pass the opponent"): his forward speed from a jab (the root motion + the chase) at most `cem_jab_max_speed()`
+  1.5 a frame; never past the nearest opponent in front: cut where his front meets theirs (`cem_jab_stop()` 12, inside
+  the jab's 22.2 reach); the chase ends there too. Edge-cancelling keeps the speed he has at the edge.
+- **Jab hits hold a grounded opponent** (the user: "unable to make a grounded opponent slip off the edge"):
+  `Hitbox_Hold(0, 1)` (ground hold, exe_v46y_hold and later: cem8 has it) after jab 1's, jab 2's and jab 3's first two
+  hitboxes; not on jab 3's launcher. A grounded victim the hit doesn't launch upward (361 under 60 knockback) isn't
+  moved; airborne victims as before; the links hold (no slide at all now).
+- **Lobbed balls** (the user: "make the projectiles slightly lob / have gravity"): gravity `cem_ball_gravity()` 0.03 a
+  frame a frame from the first step (no fall-speed cap; was MHUR's x 0.0625 from 0.1 / 0.3 s), the aim raised
+  `cem_ball_lob_deg()` 6 degrees (never past straight up), the raise faded out from 30 degrees below the horizontal to
+  straight down (shots at his feet as before). Speeds (4.35 / 7.07) and the 2 s kept. Straight ahead from his palm
+  height: alpha at frames 30 / 60 / 120 at (125, +1.0) / (255, -24.5) / (515, -156.5), gamma (204, +9.2) /
+  (415, -7.7) / (836, -122.7) (range, height change). Preview `previews/ball_paths.png`.
+- Globals: his MSC 125 of 128 (none added).
+- Tests (`cementoss_msc_test.py`, 491 checks, 0 failures; wall-run 0 failed): forward air's speed per frame toward a
+  target ahead / above / below at 8 - 80, both facings, never past its front to frame 30; each jab with an opponent
+  8 - 60 ahead both facings: never above 1.5, never past their front; nobody in front: the root motion capped; the
+  hitstun links (no slide now); Hitbox_Hold on the right hits; an opponent 1 from Battlefield's stage ends / a
+  platform's end, either facing: held there by jab 1 / 2 / 3's first hits, the launcher still launches; the balls'
+  paths frame by frame for aims 0 / 30 / 60 / 90 up and 45 / 90 down both facings, gamma from above still hits, the
+  slab where the path really meets the floor, the ride / lift from a shot at his feet, the spawn at his palm.
+
+## v2.8.1 (`scratchpad/cementoss_v2_8_1.zip`, over v2.8): the skill HUD at 1.75x
 
 The user: "Please reduce the size of the hud" (1.75x, asked). `tools/cementoss_hud_flx.py`: one constant, `HUD_SCALE`
 (1.75; was 2.5 since v2.2), scales the whole column (icons, type marks, both bars); its bottom-left corner stays where
