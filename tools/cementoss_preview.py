@@ -7,6 +7,10 @@
   python3 tools/cementoss_preview.py aims FIGHTER_DIR OUT.png
       the aimed strips (alpha's hold and shot, gamma's hold and fling, ground) at 5 of the 13 aims (down .. up), from
       the game's camera, the fighter facing right
+  python3 tools/cementoss_preview.py faces FIGHTER_DIR OUT.png [OLD_FIGHTER_DIR]
+      v2.4 (bug 31): the pillar out of a floor / ceiling / both walls, the wall and the slab, turned 30 degrees off the
+      game's camera (front, then from behind) with back faces culled as the material says, so a face drawn inside out
+      shows; OLD_FIGHTER_DIR (v2.3's) the same way for comparison
 FIGHTER_DIR: a built fighter/cementoss (tools/cementoss_build.py motions / articles).
 """
 import math
@@ -22,7 +26,7 @@ sys.path.insert(0, HERE)
 import nud_preview as P  # noqa: E402
 import omo  # noqa: E402
 
-FULL = {'cempillar': 32.5, 'cemwall': 32.5, 'cemslab': 65.3}       # v2.4: pillar / wall at half MHUR's (bug 28)
+FULL = {'cempillar': 37.6, 'cemwall': 34.8, 'cemslab': 65.3}       # v2.4: pillar / wall at half MHUR's (bug 28: 576 / 533 cm)
 
 
 def grown(names, k, tip, base, frames=1, axis=2):
@@ -89,21 +93,76 @@ def blocks(fdir, out, body=None):
             row.append(P.label(P.draw(man + posed, size, (0.0, 35.0, 150.0), 90.0, floor=(0.0, -70.0, 70.0)),
                                '%s L1 + him (23.5)' % art[3:]))
     tiles.append(row + [np.zeros((size, size, 3), np.uint8)] * (len(tiles[0]) - len(row)))
-    # v2.4 (bug 27): the pillar out of each surface, as its MSC draws it (cp_model: no turns): a floor (up), a wall
-    # facing right (the lying variant along +Z), a wall facing left (mirrored by the facing), a ceiling (down)
+    # v2.4 (bugs 27 / 31): the pillar out of each surface as its MSC draws it (cp_var / cp_model: its own variant each
+    # way, never a Tip moved the other way, which mirrors the mesh and draws it inside out), made facing right or left
+    # (a left-made article turned 180 about Y), then the wall and the slab; the first row from the game's camera, the
+    # second from behind; back faces culled as the material says (1029)
     items, bones, bind = P.load(os.path.join(fdir, 'model', 'cempillar', 'c00'))
     names = [b[0] for b in bones]
-    if 'Tip3N' in names:
-        L = FULL['cempillar'] * 0.5
-        row = []
-        for what, k, tip, axis, mirror in (('floor', 0, L, 1, False), ('wall, right', 3, L, 2, False),
-                                           ('wall, left', 3, L, 2, True), ('ceiling', 0, -L, 1, False)):
-            posed = P.pose(items, bones, bind, grown(names, k, tip, 0.0, axis=axis), 0)
-            if mirror:
-                posed = [dict(it, pos=it['pos'] * [1.0, 1.0, -1.0], nrm=it['nrm'] * [1.0, 1.0, -1.0]) for it in posed]
-            view = (0.0, -12.0 if what == 'ceiling' else (0.0 if 'wall' in what else 15.0), 90.0)
-            row.append(P.label(P.draw(posed, size, view, 90.0), 'pillar out of a %s' % what))
-        tiles.append(row + [np.zeros((size, size, 3), np.uint8)] * (len(tiles[0]) - len(row)))
+    if 'Tip7N' in names:
+        L = FULL['cempillar'] * 0.6
+        cases = [('floor', 0, L, 1, 1), ('ceiling', 4, -L, 1, 1), ('wall R, made R', 3, L, 2, 1),
+                 ('wall L, made R', 7, -L, 2, 1), ('wall R, made L', 7, -L, 2, -1), ('wall L, made L', 3, L, 2, -1)]
+        turn = np.diag([-1.0, 1.0, -1.0])
+        for back in (False, True):
+            row = []
+            for what, k, tip, axis, lr in cases:
+                posed = P.pose(items, bones, bind, grown(names, k, tip, 0.0, axis=axis), 0)
+                if lr < 0:
+                    posed = rot(posed, turn)
+                cy = -10.0 if what == 'ceiling' else (0.0 if 'wall' in what else 12.0)
+                row.append(P.label(P.draw(posed, size, (0.0, cy, 70.0), 270.0 if back else 90.0),
+                                   'pillar %s%s' % (what, ', back' if back else '')))
+            for art in ('cemwall', 'cemslab'):
+                it2, bo2, bi2 = P.load(os.path.join(fdir, 'model', art, 'c00'))
+                n2 = [b_[0] for b_ in bo2]
+                Lf = FULL[art]
+                o = grown(n2, 0, Lf / 2, Lf / 2) if art == 'cemslab' else grown(n2, 0, Lf, 0.0, axis=1)
+                view = (0.0, -3.0, 80.0) if art == 'cemslab' else (0.0, 17.0, 50.0)
+                row.append(P.label(P.draw(P.pose(it2, bo2, bi2, o, 0), size, view, 270.0 if back else 90.0),
+                                   '%s%s' % (art[3:], ', back' if back else '')))
+            tiles.append(row + [np.zeros((size, size, 3), np.uint8)] * (len(tiles[0]) - len(row)))
+    im = Image.new('RGB', (len(tiles[0]) * size, len(tiles) * size))
+    for j, r in enumerate(tiles):
+        for i, t in enumerate(r):
+            im.paste(Image.fromarray(t), (i * size, j * size))
+    im.save(out)
+
+
+def faces(fdir, out, old=None):
+    from PIL import Image
+    size = 170
+    tiles = []
+    for d in [fdir] + ([old] if old else []):
+        items, bones, bind = P.load(os.path.join(d, 'model', 'cempillar', 'c00'))
+        names = [b[0] for b in bones]
+        new = 'Tip7N' in names
+        L = FULL['cempillar'] * 0.6
+        if new:
+            cases = [('floor', 0, L, 1), ('ceiling', 4, -L, 1), ('wall R', 3, L, 2), ('wall L', 7, -L, 2)]
+        else:       # v2.3: one variant moved either way
+            cases = [('floor', 0, L, 1), ('ceiling', 0, -L, 1), ('wall R', 3, L, 2), ('wall L', 3, -L, 2)]
+        tag = 'v2.4' if new else 'v2.3'
+        for yaw in (60.0, 240.0):
+            row = []
+            for what, k, tip, axis in cases:
+                posed = P.pose(items, bones, bind, grown(names, k, tip, 0.0, axis=axis), 0)
+                cy = -10.0 if what == 'ceiling' else (0.0 if 'wall' in what else 12.0)
+                row.append(P.label(P.draw(posed, size, (0.0, cy, 70.0), yaw), '%s pillar %s%s' % (
+                    tag, what, ', back' if yaw > 180 else '')))
+            for art in ('cemwall', 'cemslab'):
+                it2, bo2, bi2 = P.load(os.path.join(d, 'model', art, 'c00'))
+                n2 = [b_[0] for b_ in bo2]
+                Lf = FULL[art]
+                o = grown(n2, 0, Lf / 2, Lf / 2) if art == 'cemslab' else grown(n2, 0, Lf, 0.0, axis=1)
+                view = (0.0, -3.0, 80.0) if art == 'cemslab' else (0.0, 17.0, 50.0)
+                posed = P.pose(it2, bo2, bi2, o, 0)
+                if art == 'cemslab':        # seen a little from above (a slab's top)
+                    c, s_ = math.cos(math.radians(25)), math.sin(math.radians(25))
+                    posed = rot(posed, np.array([[1, 0, 0], [0, c, -s_], [0, s_, c]]))
+                row.append(P.label(P.draw(posed, size, view, yaw), '%s %s%s' % (tag, art[3:],
+                                                                                 ', back' if yaw > 180 else '')))
+            tiles.append(row)
     im = Image.new('RGB', (len(tiles[0]) * size, len(tiles) * size))
     for j, r in enumerate(tiles):
         for i, t in enumerate(r):
@@ -137,4 +196,4 @@ def aims(fdir, out, model=None):
 
 
 if __name__ == '__main__':
-    {'blocks': blocks, 'aims': aims}[sys.argv[1]](*sys.argv[2:])
+    {'blocks': blocks, 'aims': aims, 'faces': faces}[sys.argv[1]](*sys.argv[2:])

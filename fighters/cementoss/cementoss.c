@@ -38421,14 +38421,19 @@ void cem_a_main()
 }
 
 // ---------------------------------------------------------------- gamma: Structural Slab (0x155)
-int cem_g_start_len() { return 6; }     // sa040 / sa050 0 - 5 (MHUR time, x2 stretch: 5 frames + 1)
-int cem_g_hold_len() { return 20; }     // the hold strip's loop (5 - 22, the arms forward: 0.167 - 0.733 s)
+// v2.4 (the user: "make gamma act like how it does in MHUR"): no hold. MHUR's BP_ActionAttack_Unique3 fires at once and
+// plays sa040 (ground) / sa050 (air) to its end (BP_AnimEndDelay); the aim is the stick at the press (set once: the
+// arms posed for it); the ball leaves at the montage's AN_ProjectileNotify (clip 0.733 s, at its time stretch: Smash
+// frame 24). Kept from the user's design: pushed a little away from the aim, a slight air stall until the throw, his
+// momentum kept x 1.1. The strips: the start (clip 0 - 0.167 s), the arms-forward part (0.167 - 0.733 s, the old hold
+// strip, played once), the fling (0.733 s - AN_AttackEnd 1.5 s)
+int cem_g_start_len() { return 6; }     // sa040 / sa050 0 - 0.167 s (x2 time stretch: 5 frames + 1)
+int cem_g_hold_len() { return 20; }     // the arms-forward strip's frames (clip 5 - 22)
 int cem_g_shot_len() { return 47; }     // the fling strip's (22 - 45: to MHUR's AN_AttackEnd 1.5 s)
-int cem_g_fire() { return 1; }          // the fling: MHUR's AN_ProjectileNotify (sa040 0.733 s: the fling's start)
-int cem_g_hold_max() { return 180; }
+int cem_g_fire_at() { return 24; }      // MHUR's AN_ProjectileNotify (sa040 / sa050 0.733 s -> Smash frame 23.9)
 float cem_g_push() { return 1.2f; }     // pushed away from the aim at the fling (units a frame)
 float cem_g_mult() { return 1.1f; }     // his momentum kept, x this
-float cem_g_fall() { return 0.6f; }     // the air stall: fall speed at most this while held
+float cem_g_fall() { return 0.6f; }     // the air stall: fall speed at most this until the throw
 
 int cem_g_loop()
 {
@@ -38436,49 +38441,29 @@ int cem_g_loop()
     float a;
     float vx;
     float vy;
+    int mid;
     if (cem_situation_changed())
     {
         cem_situation();
-        if (cem_ph == 0)
-        {
-            if (global18 == 0x2)
-            {
-                MotionModule(0x3, 0x239);
-            }
-            else
-            {
-                MotionModule(0x3, 0x229);
-            }
-        }
     }
     cem_t += 1;
-    if (cem_ph == 0)                    // the start (arms out), then the hold
+    mid = cem_g_fire_at() - cem_g_start_len();     // the arms-forward part: 18 frames (its 20-frame strip at 20 / 18)
+    if (cem_t < cem_g_start_len())                  // the start (arms out)
     {
-        cem_read_aim();
+        cem_strip(0x229, 0x239, (float)cem_t);
         cem_g_stall();
-        if (cem_t >= cem_g_start_len())
-        {
-            cem_ph = 1;
-            cem_t = 0;
-        }
         return 0;
     }
-    if (cem_ph == 1)
+    if (cem_t < cem_g_fire_at())
     {
-        cem_read_aim();
+        f = (float)((cem_t - cem_g_start_len()) * (cem_g_hold_len() - 1)) / (float)(mid - 1);
+        cem_strip(0x22d, 0x23d, (float)(cem_nv() * cem_min_i((int)f, cem_g_hold_len() - 1)) + cem_aimf());
         cem_g_stall();
-        f = (float)(cem_nv() * (cem_t % cem_g_hold_len())) + cem_aimf();
-        cem_strip(0x22d, 0x23d, f);
-        if (ControlModule(0x2712, 0x1) == 0 || cem_t >= cem_g_hold_max())
-        {
-            cem_ph = 2;
-            cem_t = 0;
-        }
         return 0;
     }
-    f = (float)(cem_nv() * cem_min_i(cem_t, cem_g_shot_len() - 1)) + cem_aimf();
+    f = (float)(cem_nv() * cem_min_i(cem_t - cem_g_fire_at() + 1, cem_g_shot_len() - 1)) + cem_aimf();
     cem_strip(0x231, 0x241, f);
-    if (cem_t >= cem_g_fire() && cem_fired == 0)
+    if (cem_fired == 0)
     {
         cem_fired = 1;
         cem_use(2);
@@ -38501,7 +38486,7 @@ int cem_g_loop()
             KineticModule(0xe, 0x3, 0x6, vx, 0, 0, 0, 0);
         }
     }
-    if (cem_t >= cem_g_shot_len() - 1)
+    if (cem_t - cem_g_fire_at() >= cem_g_shot_len() - 2)
     {
         cem_finish();
     }

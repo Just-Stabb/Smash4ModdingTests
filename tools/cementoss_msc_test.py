@@ -824,27 +824,51 @@ def v2_tests(path, check):
         vm.F('cem_a_loop')
         n += 1
     check(n == 180, 'alpha: a hold ends by itself after 180 frames (%d)' % n)
-    # ---- gamma: start 10, hold (stall in the air), fling: the push away from the aim, momentum x 1.1
-    vm, g = v2_vm(path)
-    vm.F('cem_v2_frame')
-    vm.g[18] = 2
-    g.held = True
-    g.energy[3] = [1.0, 0.0]
-    g.energy[1] = [0.0, -2.0]
-    g.vars[0x0F000260], g.vars[0x0F000111] = 1.0, 0.0
-    vm.F('cem_g_main')
-    for _ in range(12):
-        vm.F('cem_g_loop')
-    check(abs(g.energy[1][1] + 0.6) < 1e-6, 'gamma hold in the air: the fall held at 0.6 (stall)')
-    g.held = False
-    g.energy[1] = [0.0, -0.5]
-    for _ in range(7):
-        vm.F('cem_g_loop')
-    check(len(g.spawns) == 1 and g.spawns[0][1] == 2 + 16, 'gamma: its ball (code 18) at the fling')
-    check(g.sounds == [0x20031, 0x20032, 0x5E0046], 'gamma: the hold SE (Special_L01), the fling SE (L02) and a line '
-          'of the AttackUnique3S pool (0x46 - 0x48): %s' % [hex(x) for x in g.sounds])
-    check(abs(g.energy[3][0] - (1.0 * 1.1 - 1.2)) < 1e-4 and abs(g.energy[1][1] - (-0.5 * 1.1)) < 1e-4,
-          'gamma: momentum x 1.1, pushed 1.2 away from the aim (%.3f, %.3f)' % (g.energy[3][0], g.energy[1][1]))
+    # ---- gamma (v2.4, the user: MHUR's): no hold. It fires at MHUR's AN_ProjectileNotify (Smash frame 24) whether the
+    # button is held or not, the aim the stick at the press (changes after it ignored); stall in the air until the
+    # throw; the push away from the aim, momentum x 1.1
+    for held in (False, True):
+        vm, g = v2_vm(path)
+        vm.F('cem_v2_frame')
+        vm.g[18] = 2
+        g.held = held
+        g.energy[3] = [1.0, 0.0]
+        g.energy[1] = [0.0, -2.0]
+        g.vars[0x0F000260], g.vars[0x0F000111] = 0.7071, 0.7071      # up-forward at the press
+        vm.F('cem_g_main')                                           # (its loop once: frame 1)
+        g.vars[0x0F000260], g.vars[0x0F000111] = 0.0, -1.0           # then the stick down: ignored
+        for _ in range(11):
+            vm.F('cem_g_loop')
+        stall = abs(g.energy[1][1] + 0.6) < 1e-6
+        g.energy[1] = [0.0, -0.5]
+        for _ in range(11):
+            vm.F('cem_g_loop')
+        early = list(g.spawns)
+        vm.F('cem_g_loop')                                           # frame 24
+        fr = [m for m in g.mlog if m[0] == 'frame']
+        check(stall and not early and len(g.spawns) == 1 and g.spawns[0][1] == 2 + 16 and
+              abs(g.spawns[0][4] - 45.0) < 0.6,
+              'v2.4 gamma (button %s): no hold, its ball (code 18) at frame 24 (MHUR\'s notify), aimed 45 as at the '
+              'press though the stick went down after: %s; stalled before (fall 0.6)' % (
+                  'held' if held else 'tapped', [(s_[1], round(s_[4], 1)) for s_ in g.spawns]))
+        if not held:
+            check(g.sounds == [0x20031, 0x20032, 0x5E0046], 'gamma: the start SE (Special_L01), the fling SE (L02) and '
+                  'a line of the AttackUnique3S pool (0x46 - 0x48): %s' % [hex(x) for x in g.sounds])
+            vx = 1.0 * 1.1 - 1.2 * math.cos(math.radians(45))
+            vy = -0.5 * 1.1 - 1.2 * math.sin(math.radians(45))
+            check(abs(g.energy[3][0] - vx) < 2e-3 and abs(g.energy[1][1] - vy) < 2e-3,
+                  'gamma: momentum x 1.1, pushed 1.2 away from the aim (%.3f, %.3f; want %.3f, %.3f)'
+                  % (g.energy[3][0], g.energy[1][1], vx, vy))
+            ok = all(f_[1] in (0x239, 0x23D, 0x241) for f_ in fr)
+            aims = sorted(set(round(f_[2] % 13, 2) for f_ in fr if f_[1] in (0x23D, 0x241)))
+            check(ok and aims == [9.0], 'gamma: the air strips, the arms posed once for the press\'s aim (variant 9: '
+                  '45 deg): %s' % aims)
+        n = 24
+        while not vm.changes and n < 200:
+            vm.F('cem_g_loop')
+            n += 1
+        if not held:
+            check(vm.changes and 68 <= n <= 72, 'gamma: ends at MHUR\'s AN_AttackEnd (Smash frame 69.9): %d' % n)
     # ---- beta: the wall's steering rules
     def beta(sticks, lr=1.0, x=0.0, floor=True):
         vm, g = v2_vm(path)
