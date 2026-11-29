@@ -309,12 +309,25 @@ def main():
                                           ', '.join(ps.meta.get('fighters', [])) or '-',
                                           ', '.join(ps.meta.get('stages', [])) or '-'))
         fc = ps.meta.get('far_hook_check') or {}
-        if ps.format >= 2 and ps.meta.get('far_hooks'):
+        if ps.format >= 3:
+            gs = ps.meta.get('game_relocs') or {}
+            print('  format %d: its %d hooks (%d b, %d bl) checked for Aroma\'s FunctionPatcher; it moves with the game '
+                  '(2.4): %d cave words with a game address, %d game words with one, %d originals the loader relocates; '
+                  'the game is found by a %d-word signature, %d probes and a %d-word data signature: the 2.4 plugin '
+                  'applies it' % (ps.format, fc.get('b', 0) + fc.get('bl', 0), fc.get('b', 0), fc.get('bl', 0),
+                                  len(ps.game_relocs), sum(1 for s_ in ps.sites if s_['grel']),
+                                  sum(1 for s_ in ps.sites if s_['orel']), len(ps.console['sig']),
+                                  len(ps.console['probes']), len(ps.console['dsig'])))
+            if gs.get('unclassified'):
+                print('  cross-check: %d word(s) hold a value in the game\'s sections and are no address by '
+                      'construction' % gs['unclassified'].get('values', 0))
+        elif ps.format == 2 and ps.meta.get('far_hooks'):
             print('  format %d: its %d hooks (%d b, %d bl) checked for Aroma\'s FunctionPatcher (%s dead at each): the '
-                  '2.3 plugin applies it' % (ps.format, fc.get('b', 0) + fc.get('bl', 0), fc.get('b', 0), fc.get('bl', 0),
-                                             ' / '.join(fc.get('regs', []))))
+                  '2.3 plugin applies it; the 2.4 plugin refuses it (link addresses only): rebuild it with 2.4'
+                  % (ps.format, fc.get('b', 0) + fc.get('bl', 0), fc.get('b', 0), fc.get('bl', 0),
+                     ' / '.join(fc.get('regs', []))))
         else:
-            print('  format %d (Sm4shCloneTool 2.2 or older): the 2.3 plugin refuses it, rebuild it with 2.3'
+            print('  format %d (Sm4shCloneTool 2.2 or older): the 2.4 plugin refuses it, rebuild it with 2.4'
                   % ps.format)
         if a.exe:
             from sm4shclonetool.rpx import Rpx

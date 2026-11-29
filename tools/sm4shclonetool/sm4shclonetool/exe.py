@@ -235,6 +235,12 @@ def vanilla_view(path, force=False):
             x.set_reloc_offset(sec, entry, off)
         x.set_text_end(rec['text_end'])
         x.set_text_region(rec['text_region'])
+        for sec, size in (rec.get('rela_sizes') or {}).items():    # (2.4) the relocations the build added
+            dat = x.data(int(sec))
+            del dat[size:]
+            x.dirty.add(int(sec))
+        if rec.get('temp_size') is not None:
+            set_temp_size(x, rec['temp_size'])
         notes.append('patched by Sm4shCloneTool %s before: %d fighter clone(s), %d stage clone(s) kept'
                      % (rec.get('tool'), len(rec['registry']['fighters']), len(rec['registry']['stages'])))
         return x, base, rec['registry'], notes
@@ -413,8 +419,55 @@ def generate(view, base, reg):
             'owners': owners, 'game_refs': refs}
 
 
-def build(in_path, out_path, reg, force=False, log=print, work=None):
-    """patch in_path for registry reg (every clone) into out_path; returns a summary dict"""
+FILEINFO_TEMP = 0x1C               # RPL file info: tempSize, the loader's room for the relocation sections
+
+
+def temp_size(x):
+    return struct.unpack('>I', x.data(x.fileinfo_index())[FILEINFO_TEMP:FILEINFO_TEMP + 4])[0]
+
+
+def set_temp_size(x, v):
+    i = x.fileinfo_index()
+    struct.pack_into('>I', x.data(i), FILEINFO_TEMP, v)
+    x.dirty.add(i)
+
+
+def add_game_relocs(x, items, gr):
+    """(2.4) relocation entries for the patch's words that hold an absolute address of the game's code (the code space
+    is part of it) or data, so that a console's loader, which moves the game, moves them too: items [(address, gamerel
+    type, group, target)] (patchset.rpx_relocations), appended to the relocation section of the address's section,
+    named relative to the section symbols the game's own relocations use (gr: the vanilla view's GameRelocs); the file
+    info's tempSize grown by as much (the loader's room for them). Returns ({relocation section: its size before},
+    tempSize before, entries added)"""
+    from . import gamerel as G
+    by_target = {x.secs[r][7]: r for r in x.reloc_sections()}
+    before, n = {}, 0
+    for a, t, g, tgt in items:
+        sec, _o = x.locate(a)
+        r = by_target.get(sec)
+        if r is None or g not in gr.sym:
+            raise ExeError('no relocation section for the word 0x%08X' % a)
+        w = x.r32(a)
+        if G.apply(w, t, tgt) != w:
+            raise ExeError('0x%08X: 0x%08X is not the relocation of 0x%08X' % (a, w, tgt))
+        si, sv = gr.sym[g]
+        dat = x.data(r)
+        before.setdefault(r, len(dat))
+        dat += struct.pack('>IIi', a + (0 if t == G.R_ADDR32 else 2), (si << 8) | t, ((tgt - sv + 0x80000000) & 0xFFFFFFFF) - 0x80000000)
+        x.dirty.add(r)
+        n += 1
+    old = temp_size(x)
+    grow = sum(((len(x.data(r)) + 63) & ~63) - ((size + 63) & ~63) for r, size in before.items())
+    if grow:
+        set_temp_size(x, old + grow)
+    return before, old, n
+
+
+def build(in_path, out_path, reg, force=False, log=print, work=None, ps=None):
+    """patch in_path for registry reg (every clone) into out_path; returns a summary dict. (2.4) ps: the patch set
+    of the same registry (patchset.export; made here when not given) whose classification gives the relocation entries
+    of the words with game / code space addresses (add_game_relocs: the patched rpx then works where a console's
+    loader puts the game)"""
     x, base, old_reg, notes = vanilla_view(in_path, force)
     for n in notes:
         log(n)
@@ -427,6 +480,8 @@ def build(in_path, out_path, reg, force=False, log=print, work=None):
         words, relocs, parts, lay, hi = g['words'], g['relocs'], g['parts'], g['layout'], g['end']
         # the originals of every word outside the tool's space, read from the vanilla view
         vx = Rpx(view)
+        from . import gamerel as G
+        gr = G.GameRelocs(vx)
         orig = {}
         for a in sorted(words):
             if not lo <= a < hi:
@@ -450,9 +505,20 @@ def build(in_path, out_path, reg, force=False, log=print, work=None):
         clashes = out.reloc_clashes({a: v for a, v in words.items()})
         if clashes:
             raise ExeError('patched words a relocation would still rewrite:\n  ' + '\n  '.join(clashes[:10]))
+        # (2.4) relocation entries for the words with an absolute address of the game or the code space in them
+        rela, temp, nrel = {}, None, 0
+        if base == DEFAULT_BASE:
+            from . import patchset as PS
+            if ps is None:
+                ps = PS.export(in_path, reg, log=lambda _s: None, work=work)
+            rela, temp, nrel = add_game_relocs(out, PS.rpx_relocations(ps), gr)
+        else:
+            log('NOTE: the code space is not at 0x%08X (patch anyway): this patched rpx gets no relocations for its '
+                'own words, so it runs where the game is linked (Cemu), not where a console loads it' % DEFAULT_BASE)
         from . import VERSION
         rec = {'tool': VERSION, 'registry': marker_registry(reg), 'orig': orig, 'relocs': [list(m) for m in moved],
-               'text_end': text_end_orig, 'text_region': region_orig, 'base': base, 'end': hi}
+               'text_end': text_end_orig, 'text_region': region_orig, 'base': base, 'end': hi,
+               'rela_sizes': {str(k): v for k, v in rela.items()}, 'temp_size': temp if rela else None}
         mb = marker_bytes(rec)
         for i in range(0, len(mb), 4):
             out.w32(base + i, struct.unpack('>I', mb[i:i + 4])[0])
@@ -461,9 +527,11 @@ def build(in_path, out_path, reg, force=False, log=print, work=None):
         if os.path.exists(view):
             os.unlink(view)
     summary = {'base': base, 'end': hi, 'layout': lay, 'parts': parts, 'in_place': len(orig), 'relocs_moved': len(moved),
+               'relocs_added': nrel,
                'words': len(words), 'notes': notes, 'sha1': sha1_file(out_path)}
-    log('exe: %d words (%d in place, originals kept in the marker), %d relocations moved; code space '
-        '0x%08X-0x%08X; parts: %s' % (len(words), len(orig), len(moved), lo, hi,
+    log('exe: %d words (%d in place, originals kept in the marker), %d relocations moved, %d added (the words with '
+        'a game / code space address: the loader moves them with the game); code space '
+        '0x%08X-0x%08X; parts: %s' % (len(words), len(orig), len(moved), nrel, lo, hi,
                                         ', '.join('%s %d' % kv for kv in parts.items())))
     return summary
 

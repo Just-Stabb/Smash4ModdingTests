@@ -152,7 +152,8 @@ def run(m, v, reg, name):
             want.append((r['hash'], fl))
         check('%s: %s: the %d imported motions 0x%X-0x%X: their animations\' hashes, the copied flags, vl group 1\'s '
               'byte +4 / flag 0x80' % (name, fname, len(recs), count, n - 1), got[count:], want)
-        tw = [a for a, s in wr if not (t <= a < t + 8 * n or MGR <= a < MGR + 0x8000 or a >= 0x7F000000)]
+        tl = _link(m, t)                              # (2.4) the writes are seen at their link addresses
+        tw = [a for a, s in wr if not (tl <= a < tl + 8 * n or MGR <= a < MGR + 0x8000 or a >= 0x7F000000)]
         check('%s: %s: 0x02EA9064 writes only the table, its descriptor\'s +0x1C and the stack' % (name, fname),
               len(tw) <= 2, True)
         ai = m.call(0x0275BAB0, kind)
@@ -312,6 +313,21 @@ def main():
     mp = M(Rpx(patched))
     run(mp, v, reg, 'patched rpx')
     run_articles(mp, v, reg, 'patched rpx')
+    if work:
+        # (2.4) the patched rpx where a console's loader puts it (its own relocation entries applied with the game's)
+        import patchset_test as PT
+        from sm4shclonetool import gamerel as G
+        for dd in (0, PT.CON_DD):
+            ro = PT.rpx_console_overlay(patched, reg, {G.CODE: PT.CON_DC, G.DATA: dd})
+            PT.trans_uc(sys.modules[__name__])
+            PT._TRANS['mv'] = ro.mv
+            try:
+                mr = M(ro)
+            finally:
+                PT._TRANS['mv'] = None
+            name = 'patched rpx, code at 0x%08X, data at 0x%08X' % (0x02000000 + PT.CON_DC, 0x10000000 + dd)
+            run(mr, v, reg, name)
+            run_articles(mr, v, reg, name)
     if work and (ME.motion_records(reg) or A.records(reg)):
         os.makedirs(work, exist_ok=True)
         from sm4shclonetool import patchset as PS

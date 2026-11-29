@@ -14,7 +14,16 @@ game is replaced, and the game's files are never changed.
 More pictures in `screenshots/`: the side view with collision, a model imported and its collision, parts taken from
 another stage, the checks, high contrast and large text, the dialogs.
 
-**1.1.1** (this release): built on Sm4shCloneTool 2.3.0's core. Its Aroma output works on a real Wii U: the plugin
+**1.1.2** (this release): built on Sm4shCloneTool 2.4.0's core. Its Aroma output now works where a real Wii U loads
+the game: the console puts Smash 4's code at 0x0C000000 (not at 0x02000000, where Cemu puts it) and moves every address
+in it, so the 2.3 plugin found none of the words it patches there. The 2.4 plugin finds where the game's code and data
+are when the game starts and moves the whole patch with them; on Cemu nothing moves. The Aroma patch files it builds
+are format 3: **build your project again** and copy both the new `.wps` and the new `.patch` files to the SD card (the
+2.4 plugin refuses an older patch, "rebuild it with Sm4shCloneTool 2.4"). The patched `cross_f.rpx` also carries
+relocation entries for its own words now. Nothing else changed. See `clonetool/aroma/README.md`, "2.4: where the
+console puts the game".
+
+**1.1.1**: built on Sm4shCloneTool 2.3.0's core. Its Aroma output works on a real Wii U: the plugin
 (`clonetool/aroma/sm4shclonetool.wps`) makes its hooks through Aroma's FunctionPatcher, because Aroma puts a plugin's
 memory at `0x80000000` and up, out of reach of the game's branches (the 2.2 plugin refused there: "the plugin's memory
 (0x8...) is out of the game's branches' reach"). The Aroma patch files it builds are format 2 (their hooks checked for

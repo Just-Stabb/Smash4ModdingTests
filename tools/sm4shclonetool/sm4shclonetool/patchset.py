@@ -592,6 +592,32 @@ def _game_classify(ps, g0, shadow, gr, kinds, cave, s0, vx):
     ps.game_stats = stats
 
 
+def rpx_relocations(ps):
+    """(2.4) the patched rpx's relocation entries (exe.add_game_relocs): every word with an absolute address of the
+    code space (the code group: the cave is in the game's .text there) or of the game, at the link addresses:
+    [(address, gamerel type, group, target)]. The rpx's cave has no veneers (its branches into the game are
+    direct, relative: nothing to relocate)"""
+    pairs = (ps.unclassified or {}).get('pairs')
+    if pairs:
+        raise PatchError('%d lis pair(s) build an address in the game\'s sections that no generator declares (first '
+                         '%s 0x%X)' % (len(pairs), pairs[0][0][0], pairs[0][0][1]))
+    T = {'addr32': G.R_ADDR32, 'ha16': G.R_HA16, 'hi16': G.R_HI16, 'lo16': G.R_LO16}
+    out = []
+    for rec in ps.sites:
+        if rec.get('grel'):
+            out.append((rec['addr'],) + tuple(rec['grel']))
+        elif rec.get('sym') in T:
+            out.append((rec['addr'], T[rec['sym']], G.CODE, (LINK + rec['target']) & 0xFFFFFFFF))
+    n = len(ps.blob_link)
+    for off, (kind, toff, _m) in sorted(ps.cave_syms.items()):
+        if off + 4 <= n and kind in T:
+            out.append((LINK + off, T[kind], G.CODE, (LINK + toff) & 0xFFFFFFFF))
+    for off, t, g, tgt in ps.game_relocs:
+        if off + 4 <= n:
+            out.append((LINK + off, t, g, tgt))
+    return sorted(out)
+
+
 def console_probes(vx, gr, ps):
     """(2.4) what the plugin needs to find where the console put the game (gamerel.py), from the game's own file:
     {'code': (lo, hi), 'data': (lo, hi) (the groups' link ranges), 'sig': [(address, word)] SIG_WORDS words of the code

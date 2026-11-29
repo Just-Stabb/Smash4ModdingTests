@@ -6,8 +6,12 @@
  *   1. the running title must be Smash 4 (USA / EUR / JPN); its update's version is read (MCP);
  *   2. the patch file the tool wrote is read from the SD card:
  *        sd:/wiiu/sm4shclonetool/<title id>.patch   (e.g. 0005000010144F00.patch), else sd:/wiiu/sm4shclonetool/sm4sh.patch
- *   3. patch_core.c checks it (magic, format, CRC-32, the title in its list), compares every word of the game the
- *      patch changes with the original the file records (one mismatch: nothing is written), copies the code cave into
+ *   3. (2.4) patch_core.c finds where the console's loader put the game (a Wii U loads its code at 0x0C000000, Cemu
+ *      at the file's 0x02000000): the file's signature of the game's code (one place only), its probes of words the
+ *      loader relocated (the code's and the data's moves) and its data signature; nothing is patched otherwise;
+ *      then it checks the file (magic, format, CRC-32, the title in its list), compares every word of the game the
+ *      patch changes with the original the file records, as the loader relocated it (one mismatch: nothing is
+ *      written), moves every address of the game the patch holds with the game, copies the code cave into
  *      this plugin's memory (sCave, in its .bss) at an address = the file's link base modulo 0x10000, relocates it,
  *      puts a stub per bl hook after it, adds the hooks and writes the game's other words;
  *   4. (2.3) the hooks (the game's branches into the cave) go through Aroma's FunctionPatcher module: the plugin's
@@ -72,8 +76,8 @@ WUPS_USE_WUT_DEVOPTAB();
 static uint8_t sCave[CAVE_ROOM] __attribute__((aligned(0x40)));
 static uint32_t sWord __attribute__((aligned(0x40)));
 static int sNotify = 0;
-/* (2.3.5) the start, when the game's code isn't there yet: a thread waits for it (2 ms steps, up to 10 s) */
-#define PROBE_ADDR 0x02100000u
+/* (2.3.5) the start, when the game's code isn't there yet: a thread waits for it (2.4: until the search finds it, up
+ * to 10 s) */
 static OSThread sWaitThread __attribute__((aligned(16)));
 static uint8_t sWaitStack[0x8000] __attribute__((aligned(16)));
 static volatile int sWaitRunning = 0, sWaitStop = 0;
@@ -81,8 +85,11 @@ static uint64_t sWaitTid = 0;
 static uint32_t sWaitedMs = 0;
 static char sMemMap[160];
 static char sDataMap[80];
-/* (2.3.6) where the game's code really is: the patch's own original words found in the mapped code area */
-static uint32_t sFoundBase = 0, sFoundHits = 0, sFoundTried = 0;
+static uint8_t *sPatch = NULL;         /* (2.4) the patch file read at this start */
+static uint32_t sPatchSize = 0;
+static char sPatchPath[128];
+static s4ct_layout sLayout;
+static uint32_t sTries = 0;
 static void stop_waiting(void);
 static uint32_t *sRestore = NULL;      /* (2.3.3) s4ct_result.restore of the last apply */
 static uint32_t sRestoreCount = 0;
@@ -199,10 +206,6 @@ static void cave_flush(void *ctx, void *p, uint32_t n) {
     ICInvalidateRange(p, n);
 }
 
-static uint32_t be32r(const uint8_t *p) {
-    return ((uint32_t) p[0] << 24) | ((uint32_t) p[1] << 16) | ((uint32_t) p[2] << 8) | p[3];
-}
-
 static uint8_t *read_file(const char *path, uint32_t *size) {
     FILE *f = fopen(path, "rb");
     if (!f)
@@ -234,9 +237,25 @@ static void write_report(uint64_t tid, int update, const char *patch, int rc, co
     fprintf(f, "game code at the start (0x01000000-0x0FFFFFFF in 2 MB steps, X = mapped, v = valid but no physical address):\n  %s\nwaited for the game's code: %u ms\n",
             sMemMap, sWaitedMs);
     fprintf(f, "data area at the start (0x10000000-0x4FFFFFFF in 16 MB steps):\n  %s\n", sDataMap);
-    if (sFoundTried)
-        fprintf(f, "the game's code searched for in 0x0C000000-0x0FFFFFFF: %s 0x%08X (where Cemu has 0x02000000; %u of %u "
-                "original words there)\n", sFoundBase ? "found at" : "not found", sFoundBase, sFoundHits, sFoundTried);
+    /* (2.4) where the game is */
+    const s4ct_layout *L = &res->layout;
+    fprintf(f, "the game searched for (0x%08X-0x%08X, %u time(s)): %s\n", S4CT_CODE_LO, S4CT_CODE_HI, sTries, L->msg);
+    fprintf(f, "  code at 0x%08X (moved by 0x%08X from 0x02000000; Cemu: 0x02000000), data at 0x%08X (moved by 0x%08X "
+            "from 0x10000000)\n", L->code_at, L->dc, L->data_at, L->dd);
+    fprintf(f, "  signature: key word found %u time(s), the whole %u words %u time(s); probes: code %u, data %u%s; data "
+            "signature %u of %u\n", L->keys, L->sig, L->matches, L->probes_code, L->probes_data,
+            L->bad_probe ? " (one disagreed)" : "", L->dsig, L->dsig_n);
+    static const char *kn[8] = {"code addr32", "code lo16", "code hi16", "code ha16", "data addr32", "data lo16",
+                                "data hi16", "data ha16"};
+    static const char *wn[3] = {"originals checked", "game words written", "cave words"};
+    fprintf(f, "words with a game address (moved with the game; %u changed):\n", res->moved);
+    for (int w = 0; w < 3; w++) {
+        fprintf(f, "  %s:", wn[w]);
+        for (int k = 0; k < 8; k++)
+            if (res->nrel[w][k])
+                fprintf(f, " %s %u", kn[k], res->nrel[w][k]);
+        fprintf(f, "\n");
+    }
     fprintf(f, "cave 0x%08X (%u bytes with its stubs), plugin memory 0x%08X\n", res->base, res->total, (unsigned) (uintptr_t) sCave);
     fprintf(f, "words written %u, hooks %u, already this plugin's %u\n", res->words, res->hooks, res->again);
     fprintf(f, "not the originals: %u (abs %u, ha16 %u, addr32 %u, rel24 %u), first 0x%08X\n", res->bad,
@@ -247,29 +266,46 @@ static void write_report(uint64_t tid, int update, const char *patch, int rc, co
     fclose(f);
 }
 
-static void apply_patch(uint64_t tid) {
-    char path[128];
-    uint32_t n = 0;
-    snprintf(path, sizeof(path), PATCH_DIR "/%016llX.patch", (unsigned long long) tid);
-    uint8_t *d = read_file(path, &n);
-    if (!d) {
-        snprintf(path, sizeof(path), PATCH_DIR "/sm4sh.patch");
-        d = read_file(path, &n);
+/* (2.4) the patch file for this title: sd:/wiiu/sm4shclonetool/<title id>.patch, else sm4sh.patch there */
+static int load_patch(uint64_t tid) {
+    free(sPatch);
+    sPatch = NULL;
+    snprintf(sPatchPath, sizeof(sPatchPath), PATCH_DIR "/%016llX.patch", (unsigned long long) tid);
+    sPatch = read_file(sPatchPath, &sPatchSize);
+    if (!sPatch) {
+        snprintf(sPatchPath, sizeof(sPatchPath), PATCH_DIR "/sm4sh.patch");
+        sPatch = read_file(sPatchPath, &sPatchSize);
     }
-    if (!d) {
+    if (!sPatch) {
         OSReport("[Sm4shCloneTool] no patch file for %016llX: the game runs unpatched\n", (unsigned long long) tid);
-        return;
+        return 0;
     }
+    return 1;
+}
+
+/* (2.4) look for the game where the console put it (s4ct_locate: its code's signature, the relocated probes, its
+ * data's signature); 1: found */
+static int locate(void) {
+    s4ct_env env = {game_read, game_mapped, game_write, NULL, NULL, NULL, NULL};
+    sTries++;
+    return s4ct_locate(sPatch, sPatchSize, &env, &sLayout);
+}
+
+static void apply_patch(uint64_t tid) {
+    if (!sPatch)
+        return;
     if (!sPatcher) {
         say(1, "Aroma's FunctionPatcher module was not found (update Aroma): nothing patched");
-        free(d);
         return;
     }
     s4ct_env env = {game_read, game_mapped, game_write, cave_flush, game_hook, game_unhook_all, NULL};
     s4ct_result res;
     int upd = update_version(tid);
-    int r = s4ct_apply(d, n, tid, upd, sCave, CAVE_ROOM, (uint32_t) sCave, &env, &res);
-    write_report(tid, upd, path, r, &res);
+    int r = s4ct_apply(sPatch, sPatchSize, tid, upd, sCave, CAVE_ROOM, (uint32_t) sCave, &env,
+                       sLayout.found ? &sLayout : NULL, &res);
+    if (!sLayout.found && r != S4CT_ERR_LOCATE)
+        res.layout = sLayout;
+    write_report(tid, upd, sPatchPath, r, &res);
     if (r == S4CT_OK) {
         free(sRestore);
         sRestore = res.restore;
@@ -280,7 +316,6 @@ static void apply_patch(uint64_t tid) {
         snprintf(msg, sizeof(msg), "%s: nothing patched", res.msg);
         say(1, msg);
     }
-    free(d);
 }
 
 INITIALIZE_PLUGIN() {
@@ -291,6 +326,8 @@ INITIALIZE_PLUGIN() {
 DEINITIALIZE_PLUGIN() {
     stop_waiting();
     game_unhook_all(NULL);          /* no hook may outlive the plugin's memory */
+    free(sPatch);
+    sPatch = NULL;
     if (sPatcher)
         FunctionPatcher_DeInitLibrary();
     sPatcher = 0;
@@ -299,77 +336,14 @@ DEINITIALIZE_PLUGIN() {
     sNotify = 0;
 }
 
-static int code_ready(void) {
-    return OSEffectiveToPhysical(PROBE_ADDR) != 0;
-}
-
-/* (2.3.6) the patch's sites: their original words at (site - 0x02000000) from a base in 0x0C000000-0x0FFFFFFF;
- * the base where the most of the first 64 match (32-byte steps) */
-static void find_code(uint64_t tid) {
-    char path[128];
-    uint32_t n = 0;
-    snprintf(path, sizeof(path), PATCH_DIR "/%016llX.patch", (unsigned long long) tid);
-    uint8_t *d = read_file(path, &n);
-    if (!d)
-        return;
-    if (n < S4CT_HEADER_SIZE + 4) {
-        free(d);
-        return;
-    }
-    uint32_t nsites = be32r(d + 28), ntitles = be32r(d + 36), nmeta = be32r(d + 40);
-    uint64_t o = S4CT_HEADER_SIZE + 8ull * ntitles;
-    o += nmeta + ((4 - nmeta % 4) % 4);
-    if (o + 16ull * nsites > n) {
-        free(d);
-        return;
-    }
-    uint32_t addr[64], orig[64], k = 0;
-    for (uint32_t i = 0; i < nsites && k < 64; i++) {
-        uint32_t a = be32r(d + o + 16ull * i);
-        if (a >= 0x02000000u && a < 0x0C000000u) {
-            addr[k] = a - 0x02000000u;
-            orig[k++] = be32r(d + o + 16ull * i + 4);
-        }
-    }
-    free(d);
-    if (!k)
-        return;
-    sFoundTried = k;
-    uint32_t page = 1, page_ok = 0;       /* one translation per 4 KB page, not per candidate */
-    for (uint32_t base = 0x0C000000u; base < 0x10000000u; base += 0x20u) {
-        uint32_t a0 = base + addr[0];
-        if (a0 >= 0x10000000u)
-            break;
-        if ((a0 & ~0xFFFu) != page) {
-            page = a0 & ~0xFFFu;
-            page_ok = OSEffectiveToPhysical(page) != 0;
-        }
-        if (!page_ok || *(volatile uint32_t *) a0 != orig[0])
-            continue;
-        uint32_t hits = 0;
-        for (uint32_t i = 0; i < k; i++) {
-            uint32_t a = base + addr[i];
-            if (a < 0x10000000u && OSEffectiveToPhysical(a & ~0xFFFu) && *(volatile uint32_t *) a == orig[i])
-                hits++;
-        }
-        if (hits > sFoundHits) {
-            sFoundHits = hits;
-            sFoundBase = base;
-            if (hits == k)
-                break;
-        }
-    }
-}
-
 static int wait_for_code(int argc, const char **argv) {
     (void) argc;
     (void) argv;
-    for (uint32_t i = 0; i < 5000u && !sWaitStop && !code_ready(); i++) {
-        OSSleepTicks(OSMillisecondsToTicks(2));
-        sWaitedMs += 2;
+    /* (2.4) until the search finds the game (each search reads the code area once; 50 ms between them) */
+    while (!sWaitStop && sWaitedMs < 10000u && !locate()) {
+        OSSleepTicks(OSMillisecondsToTicks(50));
+        sWaitedMs += 50;
     }
-    if (!sWaitStop && !code_ready())
-        find_code(sWaitTid);
     if (!sWaitStop)
         apply_patch(sWaitTid);
     sWaitRunning = 0;
@@ -401,13 +375,16 @@ ON_APPLICATION_START() {
     for (uint32_t a = 0x10000000u; a < 0x50000000u && k + 1 < sizeof(sDataMap); a += 0x01000000u)
         sDataMap[k++] = OSEffectiveToPhysical(a) ? 'X' : OSIsAddressValid(a) ? 'v' : '.';
     sDataMap[k] = 0;
-    sFoundBase = sFoundHits = sFoundTried = 0;
     sWaitedMs = 0;
-    if (code_ready()) {
+    sTries = 0;
+    memset(&sLayout, 0, sizeof(sLayout));
+    if (!load_patch(tid))
+        return;
+    if (locate()) {
         apply_patch(tid);
         return;
     }
-    /* the game's code isn't mapped yet at this point: wait for it on a thread */
+    /* the game isn't found at this point (its code not mapped yet, or not loaded yet): wait for it on a thread */
     sWaitTid = tid;
     sWaitStop = 0;
     if (OSCreateThread(&sWaitThread, wait_for_code, 0, NULL, sWaitStack + sizeof(sWaitStack), sizeof(sWaitStack), 16,

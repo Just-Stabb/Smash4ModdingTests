@@ -75,10 +75,13 @@ def apply(w, t, target):
 class GameRelocs:
     """the relocations of an RPX's loaded sections: by_word {word address: (type, group, target)} (group CODE / DATA,
     None for an import or an undefined symbol), and the groups' address ranges (code: the executable sections below
-    0x10000000; data: the rest below 0xC0000000, .bss included)"""
+    0x10000000; data: the rest below 0xC0000000, .bss included). strict: a word two relocations name is an error (the
+    game's file has none; the tool's patched rpx parks the relocations of the words it replaces on two words of its
+    marker block, which nothing reads)"""
 
-    def __init__(self, x):
+    def __init__(self, x, strict=True):
         self.x = x
+        self.shared = set()               # (not strict) words two relocations name (the tool's parked ones)
         symi = next(i for i, s in enumerate(x.secs) if s[1] == 2)
         symtab = bytes(x.data(symi))
         syms = [struct.unpack_from('>IIIBBH', symtab, 16 * i) for i in range(len(symtab) // 16)]
@@ -108,7 +111,9 @@ class GameRelocs:
                     self.sym.setdefault(g, (si, s[1]))
                 a = off & ~3
                 if a in self.by_word:
-                    raise GameRelocError('two relocations at 0x%08X' % a)
+                    if strict:
+                        raise GameRelocError('two relocations at 0x%08X' % a)
+                    self.shared.add(a)    # a patched rpx's moved relocations (exe.DUMMY_OFF: never read): the last
                 if t in (R_LO16, R_HI16, R_HA16) and off & 3 != 2:
                     raise GameRelocError('a 16-bit relocation at 0x%08X is not on a word\'s low half' % off)
                 self.by_word[a] = (t, g, tgt)

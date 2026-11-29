@@ -578,14 +578,17 @@ class Session:
         if kept:
             self.log('also made again (already in the package): %s' % ', '.join(EXE_OUTPUT_NAMES[o] for o in kept))
         dst = os.path.join(self.pkg_code, 'cross_f.rpx')
+        ps = None
+        if set(outs) & {'aroma', 'cemu'} or ('rpx' in outs and X.vanilla_view(self.exe, self.force)[1] == X.DEFAULT_BASE):
+            # (2.4) once for every output: the patched rpx's relocation entries come from its classification too
+            ps = PS.export(self.exe, reg, self.log, work=self.out)
         if 'rpx' in outs:
             os.makedirs(self.pkg_code, exist_ok=True)
             tmp = dst + '.new'
-            out['exe'] = X.build(self.exe, tmp, reg, self.force, self.log, work=self.out)
+            out['exe'] = X.build(self.exe, tmp, reg, self.force, self.log, work=self.out, ps=ps)
             os.replace(tmp, dst)
         if not set(outs) & {'aroma', 'cemu'}:
             return out
-        ps = PS.export(self.exe, reg, self.log, work=self.out)
         out['patchset'] = {'sites': len(ps.sites), 'cave': ps.size, 'veneers': len(ps.veneers)}
         if 'aroma' in outs:
             pd = os.path.join(self.pkg_sd, 'wiiu', 'sm4shclonetool')

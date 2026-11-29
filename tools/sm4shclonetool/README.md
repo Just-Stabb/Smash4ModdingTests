@@ -29,6 +29,22 @@ Cemu's v288) as v304, so the update's number is no longer checked; the plugin st
 the original first and refuses a different build or another mod. Replace `sm4shclonetool.wps` on the SD card; patch
 files are unchanged.
 
+**2.4.0: the Aroma plugin patches the game where a Wii U loads it.** 2.3.6's report from a Wii U showed that the
+console loads Smash 4's code at 0x0C000000, not at 0x02000000 as Cemu does, and moves every address in it to match (the
+executable's own relocation table). Every patch until now assumed Cemu's addresses, so on a console the plugin found
+none of its words and patched nothing. 2.4's patch files record, for every word, which of the game's addresses it holds
+and how the console's loader changes it; the plugin finds where the game's code and data really are when the game
+starts (a signature of the game's own code, found at exactly one place, then words the loader moved, then a check of
+the data), and moves the whole patch there before it checks and writes anything (still all or nothing). On Cemu
+nothing moves. The tool finds the addresses by construction, not by guessing: the tables and code it copies from the
+game are traced through a second run of its generators with the game moved, and the addresses it makes itself are
+marked where they are made. The report on the SD card says where the game was found and how many words were moved.
+The patched cross_f.rpx gets the same relocation entries for its own words, so its addresses are right where a
+console loads it (but see "The patched rpx on a console": its code space is still in read-only memory there).
+**Rebuild your project's patch files with 2.4** (the 2.4 plugin refuses 2.3's, "rebuild it with Sm4shCloneTool 2.4")
+and replace `sm4shclonetool.wps` on the SD card. The Cemu graphic pack is unchanged (Cemu loads the game at its own
+addresses). See `aroma/README.md`, "2.4: where the console puts the game".
+
 **2.3.6: where the console puts the game's code.** 2.3.5's report from a Wii U: after 10 seconds nothing was mapped at
 0x02000000 (where Cemu loads the executable) while 0x0C000000 - 0x0FFFFFFF was. 2.3.6 searches that area for the
 patch's own original words and writes where the game's code really starts to the report (still patching nothing
@@ -351,14 +367,26 @@ the hooks (the results announcer call, the sound aliases, Kirby's copy, the rand
 stage random, the custom moves) behave as on the patched rpx; the plugin's own C code, built for a PC with a stand-in
 FunctionPatcher, writes the same words, hooks and cave and refuses a changed word, a damaged file, another title or
 update, a 2.2 patch file, a hook FunctionPatcher refuses (removing the ones added); the Cemu
-files pass a strict parser of the syntax Cemu's parser accepts. **Not confirmed on a console or in Cemu** (see "What
-is not confirmed in game").
+files pass a strict parser of the syntax Cemu's parser accepts. (2.4) With the game's code at 0x0C000000 and its data
+moved as well, every relocation of the executable applied as the console's loader applies it: the plugin's search finds
+the game (and refuses when it is missing, found twice, or its moved words disagree), the plugin's C code writes the
+same words, hooks and cave as the Python reference there, and the emulations (the extras, the random select, the
+custom moves, the importer's tables, articles and vl hooks) behave as at the link addresses; the same for the patched
+rpx moved by its own relocation entries. **Not confirmed on a console or in Cemu** (see "What is not confirmed in
+game").
 
 **The patched rpx on a console.** The tool's code space holds data the game writes while it runs (the character
 select's random pools, Kirby's copy table, the new characters' records). In the patched rpx that data is in the code
 region, which the Wii U maps read-only for the game (Cemu does not enforce it): on a console the patched rpx would
 likely fault at the first such write (e.g. the character select's random pick); not tested. The Aroma plugin keeps
 the whole code space in its own memory instead. Use the patched rpx with Cemu, the Aroma plugin on a console.
+(2.4) The other half of the problem is fixed: a console loads the code at 0x0C000000 and moves every address the
+executable's relocation table names, which until 2.3.6 did not include the tool's own words (its code space's
+addresses, its copies of the game's tables, its jumps into the game). 2.4 adds a relocation entry for each of them
+(and grows the file info's tempSize, the loader's room for the relocation tables, by as much): the tests move the
+patched rpx with its relocation table as the loader does and run the emulations on it. The read-only code region is
+still the reason it is for Cemu; a console's loader has not loaded a 2.4 patched rpx yet (its relocation entries and
+tempSize are not confirmed in game).
 
 ### Switching the executable output (1.5.2)
 
@@ -752,7 +780,8 @@ which.
     evaluated in the emulations, not loaded by Cemu; its `moduleMatches` checksum is computed as Cemu computes it,
     not read from Cemu's log;
   - **the patched rpx on a console** (any version): likely to fault where the game writes into the tool's code space
-    (see "Without a modified executable"); the patched rpx is for Cemu.
+    (see "Without a modified executable"); the patched rpx is for Cemu. (2.4: its addresses are moved with the game
+    by its own relocation entries; that a console's loader accepts the added entries is not confirmed.)
 - 1.5 changes nothing in the patched rpx itself: it is made by the same generators, byte for byte as 1.4 made it (the
   marker names 1.5).
 - **2.0 (the importer, article cloning), not seen in a game.** Verified by the tests (on the game's v288 executable and

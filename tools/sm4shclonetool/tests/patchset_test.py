@@ -232,7 +232,7 @@ class RelocOverlay(Overlay):
     def memory(self):
         if self._mem is None:
             out = {}
-            for a, b in G.relocated_memory(self.v, self.mv.deltas).items():
+            for a, b in G.relocated_memory(self.v, self.mv.deltas, G.GameRelocs(self.v, strict=False)).items():
                 b = bytearray(b)
                 for w, val in self.words.items():
                     if a <= w < a + len(b):
@@ -281,6 +281,16 @@ def console_overlay(ps, vanilla, reg, deltas, base=FAR_BASE):
     words, cave, fp, r, _mem = console_image(ps, vanilla, deltas, base)
     return RelocOverlay(vanilla, words, base, cave, reg, Moved(ps.console, deltas),
                         extra={PS.FP_HEAP: fp.heap_bytes()}), fp
+
+
+def rpx_console_overlay(patched, reg, deltas):
+    """(2.4) the tool's patched cross_f.rpx as a console's loader leaves it: moved by deltas, every relocation of the
+    file applied (the game's and the ones the tool added for its own words). Its code space is in its .text, so it
+    moves with the code (the overlay's base: its link address, the cave labels where the emulations expect them)"""
+    x = Rpx(patched)
+    gr = G.GameRelocs(x, strict=False)
+    mv = Moved({'code': gr.ranges[G.CODE], 'data': gr.ranges[G.DATA]}, deltas)
+    return RelocOverlay(patched, {}, PS.LINK, b'\0' * 4, reg, mv)
 
 
 # ---------------------------------------------------------------- the emulations on an overlay
@@ -815,6 +825,25 @@ def main():
         cov, cfp = console_overlay(ps, vanilla, reg, deltas)
         emulate('plugin, the game at 0x%08X / 0x%08X' % (0x02000000 + CON_DC, 0x10000000 + dd), cov, patched, vanilla,
                 reg, picks, fp=cfp)
+    # (2.4) the patched rpx: its own relocation entries for its words (exe.add_game_relocs), applied by a console's
+    # loader with the rest
+    prec = X.find_marker(Rpx(patched))[1]
+    added = sum(len(Rpx(patched).data(int(k))) - n for k, n in (prec.get('rela_sizes') or {}).items()) // 12
+    check('(2.4) the patched rpx has a relocation entry for each of its words with a game / code space address (%d '
+          'added; the file info\'s tempSize grown with them: 0x%X -> 0x%X)' % (added, prec.get('temp_size') or 0,
+                                                                          X.temp_size(Rpx(patched))),
+          (added, X.temp_size(Rpx(patched)) > (prec.get('temp_size') or 1 << 32)), (len(PS.rpx_relocations(ps)), True))
+    for dd in (0, CON_DD):
+        deltas = {G.CODE: CON_DC, G.DATA: dd}
+        rov = rpx_console_overlay(patched, reg, deltas)
+        _w, _c, _f, crc_, _m = console_image(ps, vanilla, deltas)
+        plain = [x for x in ps.sites if x['kind'] == PS.K_ABS and not x.get('sym')]
+        check('(2.4) the patched rpx relocated as a console\'s loader does (code at 0x%08X, data at 0x%08X): its %d '
+              'plain game words = the plugin\'s there' % (0x02000000 + CON_DC, 0x10000000 + dd, len(plain)),
+              [hex(x['addr']) for x in plain if rov.r32(x['addr']) != crc_['words'][crc_['at'][x['addr']]]][:5], [])
+        emulate('patched rpx, moved by its relocations (code at 0x%08X, data at 0x%08X)' % (0x02000000 + CON_DC,
+                                                                                             0x10000000 + dd),
+                rov, patched, vanilla, reg, picks)
     lay0 = PS.find_layout(rp, v.r32, lambda a: v.has(a), blocks=v.memory())
     check('(2.4) at the link addresses (Cemu\'s 0x02000000) the search finds the game there: nothing moves',
           (lay0['dc'], lay0['dd'], lay0['matches']), (0, 0, 1))

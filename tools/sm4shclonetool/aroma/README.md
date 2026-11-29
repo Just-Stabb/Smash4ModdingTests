@@ -5,10 +5,69 @@ when the game starts, so the console runs the game's **own, unmodified cross_f.r
 clone set: the clones are in the patch file the tool writes (`--exe-output aroma`, or "Aroma plugin patch file" in the
 window).
 
-**2.3's plugin has not been run on a console yet.** What was checked, and how, is at the end of this file. (1.5 - 2.1
+**2.4's plugin has not been run on a console yet.** What was checked, and how, is at the end of this file. (1.5 - 2.1
 shipped a plugin that Aroma refused, "Failed to load plugin": see "When Aroma does not load it". 2.2.1's loaded on a
 Wii U and refused to patch, "the plugin's memory (0x8...) is out of the game's branches' reach": see "2.3: the hooks
-through FunctionPatcher".)
+through FunctionPatcher". 2.3.x's loaded and found none of the game's words where Cemu has them: see "2.4: where the
+console puts the game".)
+
+## 2.4: where the console puts the game
+
+What 2.3.6's report from a Wii U showed (title 0005000010144F00, update v304, whose `cross_f.rpx` is the v288 file Cemu
+runs): the game's code was mapped at 0x0C000000 - 0x0FFFFFFF, nothing at 0x02000000; the patch's original words were
+found at 0x0C000000 + (address - 0x02000000), 52 of the first 64. A Wii U loads the executable's code at 0x0C000000 (the
+top of the application's code area), not at the 0x02000000 the file is linked for (where Cemu loads it), and its
+loader applies the file's relocation sections for the move: every word they name (an absolute address of the game's
+code or data: R_PPC_ADDR32, ADDR16_LO / HI / HA) gets its target's new address. Of the first 64 words of the tests'
+patch (the console's project had other clones), 12 are words of that kind: a `lis` / `addic` pair naming the code and
+5 pairs naming the data. With the code moved by 0x0A000000 (a multiple of 64 KB) only the code's `lis` changes: 63
+would match; with the data moved too by an amount that is not a multiple of 64 KB, 53. The console showed 52: the data
+probably moved as well, and one more word differed (its project's first 64 words are not exactly the tests'). The
+plugin assumes neither: it measures both moves.
+
+What 2.4 does:
+
+1. **The patch file says how each word moves** (format 3, below). For every game word the patch changes: its original
+   as the loader relocates it (the game's own relocation of that word, read from the executable: its type, the code or
+   the data, the target), and the new word's own game address, if it holds one; for the cave: every word that holds an
+   address of the game. The tool finds those words by construction, not by their values: the tables, descriptors,
+   vtables and code it copies from the game are traced by a second run of its generators on a copy of the game whose
+   relocated words are moved (`sm4shclonetool/gamerel.py`: every word that comes out different is a copy of one, and
+   how it changed says its kind); the addresses the generators make themselves (their constants, the switch tables they
+   build from the game's branches, their jumps back into the game) are marked where they are made (`ppcasm.py`'s
+   `NUMBER@ha` / `@h` / `@l` and `.addr`, `game_word`); the veneers' targets are known. A check over the whole patch
+   then looks for any `lis` pair that builds an address in the game's sections and is none of these: the export stops
+   if one is found (none is, for any of the tests' projects); the data words whose value merely falls in those ranges
+   (byte tables, motion tables' hashes and flags) are counted in the meta, not moved.
+2. **The plugin finds the game** when it starts (`s4ct_locate` in `src/patch_core.c`): a signature of 24 words of the
+   game's code that no relocation touches (the first one's value occurs once in the whole code section) is looked for
+   in the code area (0x01000000 - 0x0FFFFFFF, in 32-byte steps: the code section's alignment); it must be found at
+   exactly one place, Cemu's 0x02000000 being one of the candidates like any other. That gives the code's move. Then 4
+   + 8 `lis` / `addi` pairs of the game's code that the loader relocated, read where the code is: their values minus
+   their targets give the code's move (must be the same) and the data's (all 8 the same); then 16 words of the data's
+   constant text are checked where that puts the data. Any of these failing: nothing is patched, "the game's code was
+   not found ..." / "... found at N places" / "the game's relocated words don't agree ...", with the report. If the
+   game is not found at the start (not loaded yet), a thread looks again every 50 ms for up to 10 s.
+3. **Everything moves with it**: each site's address (by the code's or the data's move), each original (compared as
+   the loader relocated it), each new word's game address, the cave's game addresses, the hooks (FunctionPatcher's
+   physical addresses at the moved sites; the `bl` hooks' stubs set lr to the moved site + 4). On Cemu both moves are 0
+   and nothing changes. 2.3.3's restart (its own words accepted, the words put back at the game's end), 2.3.2's "both
+   routes" message, the notifications and the report work as before, on the moved addresses.
+
+The report (`sd:/wiiu/sm4shclonetool/report.txt`) adds where the game was found: the code's and the data's addresses
+and moves, how often the signature's key and the whole signature were found, the probes and the data check, and the
+words moved with the game (the originals checked, the game words written, the cave's), by kind.
+
+A 2.3.x patch file (format 2, Cemu's addresses only) is refused: "the patch file is from Sm4shCloneTool 2.3: rebuild
+it with Sm4shCloneTool 2.4 (or later)".
+
+The other routes: **the patched cross_f.rpx** gets a relocation entry for each of its words with an address of the game
+or of its code space (the code space is in the game's `.text`, so it moves with the code), in the relocation section
+of the word's section, named relative to the same section symbols the game's own entries use; the file info's
+`tempSize` (the loader's room for the relocation tables) grows by as much. The marker records both, so a later build
+starts again from the game's own file. Its code space is still in the read-only code region on a console (see the main
+README, "The patched rpx on a console"). **The Cemu graphic pack** is unchanged: Cemu loads the game at its link
+addresses and applies a pack's addresses to the module as loaded.
 
 ## 2.3: the hooks through FunctionPatcher
 
@@ -144,21 +203,24 @@ Aroma says why it skipped a plugin in a notification at boot (and on its log, `u
 At each application start (`ON_APPLICATION_START`), for the running title only if it is Smash 4 (USA / EUR / JPN):
 
 1. reads `sd:/wiiu/sm4shclonetool/<title id>.patch` (else `sm4sh.patch` in that folder);
-2. checks the file: magic, format (2; 1 is 2.2's: "rebuild it"), CRC-32, the running title in its list (the update's
-   title version, `MCP_GetTitleInfo` of `0005000E-...`, is read for the messages only since 2.2.1);
-3. compares every word of the game the patch changes (about 450 for a few clones) with the original the file records;
-   **one mismatch and nothing is written** (another mod, another executable, the tool's patched rpx installed too);
-4. copies the code cave (the tool's code space: code, tables, and the data the game writes at run time) into the
+2. (2.4) finds where the console put the game's code and data (above; not found: it looks again on a thread for up to
+   10 s, then refuses);
+3. checks the file: magic, format (3; 2 and 1 are 2.3's and 2.2's: "rebuild it"), CRC-32, the running title in its
+   list (the update's title version, `MCP_GetTitleInfo` of `0005000E-...`, is read for the messages only since 2.2.1);
+4. compares every word of the game the patch changes (about 450 for a few clones), where the game is, with the
+   original the file records as the loader relocated it; **one mismatch and nothing is written** (another mod, another
+   executable, the tool's patched rpx installed too);
+5. copies the code cave (the tool's code space: code, tables, and the data the game writes at run time) into the
    plugin's own memory (`sCave` in `src/main.c`: a 512 KB + 64 KB block of its `.bss`, see "Where the cave lives") at
-   an address equal to the file's link base modulo 0x10000, relocates it (below), and puts a stub per `bl` hook after
-   it; then flushes / invalidates the caches;
-5. (2.3) adds every hook through FunctionPatcher (above; all or none);
-6. writes the game's other words through the kernel (`KernelCopyData` on physical addresses, Aroma's libkernel: the
+   an address equal to the file's link base modulo 0x10000, relocates it (below; 2.4: its game addresses moved with
+   the game), and puts a stub per `bl` hook after it; then flushes / invalidates the caches;
+6. (2.3) adds every hook through FunctionPatcher (above; all or none);
+7. writes the game's other words (2.4: their game addresses moved with the game) through the kernel (`KernelCopyData` on physical addresses, Aroma's libkernel: the
    game's code is read-only to applications); then flushes / invalidates the caches.
 
 When the game ends (`ON_APPLICATION_ENDS`) the hooks are removed.
 
-`src/patch_core.c` holds steps 2-6 without any Wii U call (the tool's tests compile it on a PC, with a stand-in of
+`src/patch_core.c` holds steps 2-7 without any Wii U call (the tool's tests compile it on a PC, with a stand-in of
 FunctionPatcher, and compare it with the Python implementation, `sm4shclonetool/patchset.py` `apply_far`), `src/main.c`
 the Wii U side.
 
@@ -184,24 +246,36 @@ the patch at its base and at three probe bases and classifies every word that ch
 The relocation table is checked when it is made (it must predict the generators' own output at another base word for
 word), and the tests run the relocated image in the tool's hook emulations.
 
-## The patch file (format 2, big-endian)
+## The patch file (format 3, big-endian)
 
-Format 2 (2.3) has format 1's layout; its number says its hooks were checked for FunctionPatcher (the meta's
-`far_hooks`). The 2.3 plugin reads format 2 only.
+Format 3 (2.4): every address and word at the game's link addresses (code 0x02000000, data 0x10000000), with how
+each moves where the console's loader puts the game. The 2.4 plugin reads format 3 only (format 2, 2.3's, has format
+1's layout; its hooks were checked for FunctionPatcher, as format 3's are).
 
 ```
 0x00  "S4CTPTCH"
-0x08  u32 format (2)          u32 game version (288)     u32 link base (0x04B78000)   u32 align (0x10000)
+0x08  u32 format (3)          u32 game version (288)     u32 link base (0x04B78000)   u32 align (0x10000)
 0x18  u32 cave size           u32 game words (N)         u32 cave relocations (R)     u32 title ids (T)
-0x28  u32 meta length (M)
-0x2C  T x u64 title ids
-      M bytes: zlib(JSON) {tool, fighters, stages, source_sha1, image, registry, ..., far_hooks, far_hook_check},
-      padded to 4
-      N x {u32 address, u32 original, u32 new (at the link base), u32 kind: 0 abs, 1 HA16, 2 ADDR32, 3 REL24}
+0x28  u32 meta length (M)     u32 cave game relocations (C)
+0x30  u32 code start, end     u32 data start, end        (the game's code and data at their link addresses)
+0x40  u32 signature words (S) u32 probes (P)             u32 data signature words (Q) u32 0
+0x50  T x u64 title ids
+      M bytes: zlib(JSON) {tool, fighters, stages, source_sha1, image, registry, ..., far_hooks, far_hook_check,
+      game_relocs}, padded to 4
+      N x {u32 address, u32 original, u32 new (at the link base), u32 kind: 0 abs, 1 HA16, 2 ADDR32, 3 REL24,
+           u32 original's relocation, u32 its target, u32 new word's game relocation, u32 its target}
       R x u32 (cave offset | kind << 28), kinds 1 / 2
+      C x {u32 cave offset, u32 relocation, u32 target}
+      S x {u32 address, u32 word}           the code signature (the first one the search's key)
+      P x {u32 lis address, u32 addi address, u32 group, u32 target}   the probes (code first, then data)
+      Q x {u32 address, u32 word}           the data signature
       the cave (cave size bytes, as at the link base, veneers included)
       u32 CRC-32 of everything before it
 ```
+
+A relocation is `type | group << 8` (0: none): type 1 ADDR32, 4 LO16, 5 HI16, 6 HA16 (the ELF numbers), group 1 the
+game's code, 2 its data; the target is the address at the link addresses; the word moved by the group's move d is the
+word with that field set for target + d (the low half for the 16-bit types).
 
 `python cli.py patchinfo --patch FILE.patch [--exe cross_f.rpx]` prints what a file holds (its format and hook check
 too, and whether that executable's words are the originals).
@@ -293,6 +367,18 @@ Checked (the tool's tests, on the game's v288 executable):
   (writing nothing) a changed word (with any update number), a damaged file, another title, a 2.2 (format 1) file, a
   hook FunctionPatcher refuses (the ones added before it removed), a cave too big for its reserve; update v304 with
   v288's code is patched exactly as v288;
+- (2.4) with the game's code at 0x0C000000 and its data at 0x10000000 or moved too (to 0x11004000: not by a multiple
+  of 64 KB, so the low halves move as well), the game's image made as the console's loader makes it (every relocation
+  of the file applied; the file is checked to be linked for its own addresses): the Python search and the C search
+  find it at one place (also over the whole 47 MB image), the C code makes the same words at the moved addresses, the
+  same hooks at the moved sites, jump stubs, cave and stubs as `patchset.apply_far` there, and the emulations above
+  (the importer's included) give what they give at the link addresses; taking out the cave's code addresses, or its
+  data addresses with the data moved, makes them crash (the test sees the moves). The C code refuses (writing nothing)
+  the code not found, found twice, a probe disagreeing, the data signature missing, the originals not relocated, one
+  relocated original changed, a 2.3 (format 2) file; 2.3.3's second start and the restore work there. At the link
+  addresses the search finds the game where it is linked and nothing moves;
+- (2.4) the patched rpx moved by its own relocation entries as the loader moves it: its plain game words are the
+  plugin's there, and the emulations give the same results; 2.3's patched rpx (no entries for its words) crashes there;
 - the graphic pack's expressions evaluated at the plugin's base give the plugin's cave and other words (an independent
   relocation);
 - the plugin builds (no warnings), and the shipped `.wps` passes the plugin loader's own checks as its source does them
@@ -300,9 +386,16 @@ Checked (the tool's tests, on the game's v288 executable):
   "reent bug" build-date rule; `tests/plugin_wps_test.py`), uses FunctionPatcher and removes its hooks at
   `ON_APPLICATION_ENDS`.
 
-Seen on a console (2.2.1, the user's Wii U): the plugin loads, finds the patch file, and its memory is at 0x8...
+Seen on a console (2.2.1 - 2.3.6, the user's Wii U): the plugin loads, finds the patch file, and its memory is at
+0x8...; the game's code is mapped at 0x0C000000 - 0x0FFFFFFF when the game starts, and the patch's original words that
+no relocation touches are at 0x0C000000 + (address - 0x02000000).
 
 Not confirmed on a console:
+- (2.4) that the search finds the game there (the code's signature at one place, the probes agreeing, the data
+  signature), where the data is (its move is measured, not assumed: the report will say), and that the moved patch
+  runs; that the code and the data each move as one block (the loader names every target relative to the .syscall or
+  the .rodata section symbol, so the game itself needs that);
+- (2.4) that a console's loader accepts the patched rpx's added relocation entries and its grown tempSize;
 - 2.3's plugin at all: that FunctionPatcher makes the hooks as its source says (`ba` to its jump stub, nothing but r11
   / ctr touched), removes them when the game ends (`ON_APPLICATION_ENDS` is called before the next title's
   application start, and the game's code is still where FunctionPatcher writes the original words back) and has jump
