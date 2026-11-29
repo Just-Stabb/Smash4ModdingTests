@@ -737,9 +737,9 @@ int cm_tier()                           // 0 levels 1-3, 1 levels 4-8, 2 level 9
     return 0;
 }
 
-float cm_size()                         // size+ at levels 4 and 9
+float cm_size()                         // v2.3: one size at every level (MHUR's _L1 - _L3 Projectile children change none)
 {
-    return 1.0f + 0.15f * (float)cm_tier();
+    return 1.0f;
 }
 
 // the owner gone (KO / respawn) or no longer a Cementoss
@@ -776,13 +776,14 @@ int cm_too_old(int type, int cap, int mod)
 // v2.2 (the user's bugs 4 / 5: no hitbox ever came out): v2's ACMD hitbox waited for FRAME 1 of a motion played at
 // rate 0. Now its MSC makes it every frame it is live: AttackModule op 0x272C (Extended_Special_Hitbox's own path: ID 0,
 // Part 0, bone 0), a capsule from (0, y0, z0) to (0, y1, z1) in its own frame (Y its growth, Z its facing); remade
-// each frame the same Part keeps its hit record (one hit a fighter). MHUR's DamageParamTable (group Ch101) gives the
+// each frame the same Part keeps its hit record (one hit a fighter). v2.3: Clang 0 (the user: cement attacks never
+// damage cement: they don't clank with a block's detector). MHUR's DamageParamTable (group Ch101) gives the
 // damage (DamageValue / 7.5) and the kind: DamageType 1 (alpha's ball) no flinch, 2 (gamma's ball, jabs) a flinch, 3
 // (the pillar, wall, slab) a launch, its HitPower the strength, DirectionType the way (4 up: the structures' 柱
 // rows; 1 the attacker's facing: the wall; 3 the projectile's way).
 void cm_hitbox(float dmg, int angle, int kbg, int bkb, float size, float y0, float z0, float y1, float z1, int nf)
 {
-    AttackModule(0x272c, 0, 0, 0, dmg, angle, kbg, 0, bkb, size, 0.0f, y0, z0, 0, 0.0f, 1.0f, 1.0f, 0x1, 0, 0, 0x1,
+    AttackModule(0x272c, 0, 0, 0, dmg, angle, kbg, 0, bkb, size, 0.0f, y0, z0, 0, 0.0f, 1.0f, 1.0f, 0, 0, 0, 0x1,
         0x1, 0x3, 0x2, 0x1, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nf, 0.0f, y1, z1);
 }
 
@@ -809,11 +810,43 @@ void cm_detector(float y0, float z0, float y1, float z1, float size)
         0, 0x3, 0x2, 0x1, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0, 0, 0, 0x1, 0x1, 0x1, 0.0f, y1, z1);
 }
 
+// v2.3 (the user's bug 19: his own attacks hurt his cement; MHUR's DurableBullet _selfAttackDamageMul): his attack's
+// damage to cement (his VAR_31's low 7 bits: cementoss.c cem_attack_word) taken once an attack, when its point (his
+// feet + cm_reach() along his facing, cm_reach_y() up) is within cm_reach_r() of the block (x0, y0) - (x1, y1)
+int cm_atk_taken;
+float cm_reach() { return 9.0f; }       // a guess (his hands' reach): the attack's point
+float cm_reach_y() { return 9.0f; }
+float cm_reach_r() { return 7.0f; }
+
+void cm_owner_attack(float x0, float y0, float x1, float y1)
+{
+    int d;
+    float px;
+    float py;
+    d = (int)(cm_shared(7) + 0.5f) % 128;
+    if (d == 0)
+    {
+        cm_atk_taken = 0;
+        return;
+    }
+    if (cm_atk_taken)
+    {
+        return;
+    }
+    px = cm_slot_pos(cm_slot, 0) + cm_slot_pos(cm_slot, 3) * cm_reach();
+    py = cm_slot_pos(cm_slot, 1) + cm_reach_y();
+    if (px > x0 - cm_reach_r() && px < x1 + cm_reach_r() && py > y0 - cm_reach_r() && py < y1 + cm_reach_r())
+    {
+        cm_hp -= (float)d;
+        cm_atk_taken = 1;
+    }
+}
+
 int cm_damaged()
 {
     if (AttackModule(0x2726, 0x1))
     {
-        cm_hp -= cm_clank();
+        cm_hp -= cm_clank();            // an opponent's attack clanked with its detector
     }
     return cm_hp <= 0;
 }
@@ -1107,6 +1140,8 @@ void cm_run()
     {
         cs_apply();
         cm_detector(-cs_thick() * 0.5f, -cm_len * 0.5f, -cs_thick() * 0.5f, cm_len * 0.5f, cs_thick() * cm_size());
+        cm_owner_attack(WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), WorkModuleF(0, 0x0f0003dd),
+                        WorkModuleF(0, 0x0f0003de));
         if (cm_pt >= cm_life() || cm_too_old(4, cs_cap(), 16) || cm_damaged())
         {
             cm_hit_off();

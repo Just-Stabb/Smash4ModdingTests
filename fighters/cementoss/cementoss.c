@@ -13636,6 +13636,12 @@ void func_690()
     if (global18 == 0)
     {
         func_38();
+        // v2.3 (the user's bug 18: a taunt froze the game on its first frame): the taunt's own button is still down on
+        // its first frame, and func_39's taunt transitions (func_52) went straight back into the taunt, whose main runs
+        // this loop again at once: an endless re-entry. The three taunt transitions stay off inside a taunt.
+        WorkModule(0x1b, 0x1e000039);
+        WorkModule(0x1b, 0x1e00003a);
+        WorkModule(0x1b, 0x1e00003b);
         if (func_39() != 0)
         {
             return;
@@ -37688,7 +37694,8 @@ void cem_fair_update()
 //          the surface (0 none, 1 floor, 2 wall facing right, 3 wall facing left, 4 ceiling); wall section: direction
 //          (1 right, 2 left, 3 in, 4 out) + 8 x section id + 512 x (2 z + 200))
 //   VAR_28 a ball's request (0: free): type (3 pillar / 4 slab) + 16 x level + 256 x surface; VAR_29 / VAR_30 its point
-//   VAR_31 the wall control and the newest of each type: section id growing (1 - 63) + 64 x (1: it grows this frame)
+//   VAR_31 his attack's damage to cement (v2.3; 0 - 127, bit 6 included: v2's wall control is gone) and the newest of
+//          each type
 //          + 128 x (wall seq % 64) + 8192 x (pillar seq % 64) + 524288 x (slab seq % 16): an article older than its
 //          type's cap (cem_cap_*) crumbles
 // The HUD: CEM_HUD_A / B / G (0x0F0003E2 - 0x3E4, tools/cementoss_cave.c) every frame.
@@ -38096,14 +38103,34 @@ void cem_spawn(int art, int code, float x, float y, float p)
     cem_spawn_try();
 }
 
+// v2.3 (the user's bug 19): his own attack's damage to his cement: his body scripts write a hitbox's damage (x the
+// cement multiplier: the jabs x2) to his VAR_23 while it is out (tools/cementoss_build.py cement_marks); cleared on a
+// status change (a script cut short); passed to his cement in VAR_31's low 7 bits (0 none, 1 - 127 %)
+int cem_atk_status;
+int cem_attack_word()
+{
+    float d;
+    if (global4 != cem_atk_status)
+    {
+        cem_atk_status = global4;
+        WorkModule(0, 0, 0x0f000317);
+    }
+    d = WorkModuleF(0, 0x0f000317);
+    if (d < 0.5f)
+    {
+        return 0;
+    }
+    if (d > 127.0f)
+    {
+        return 127;
+    }
+    return (int)(d + 0.5f);
+}
+
 void cem_ctl()
 {
     int w;
-    w = 0;
-    if (cem_wdir != 0 && cem_wseg > 0)
-    {
-        w = cem_wseg + 64 * cem_wgrow;
-    }
+    w = cem_attack_word();
     cem_set_var(31, (float)(w + 128 * (cem_seq_w % 64) + 8192 * (cem_seq_p % 64) + 524288 * (cem_seq_s % 16)));
 }
 
@@ -38514,9 +38541,9 @@ float cem_b_dive_v() { return 3.2f; }   // the dive's fall speed (a guess)
 // (Z, one row each way). The stick picks the next one's way (neutral: on the same way); holding forward goes on
 // forward. Never back onto itself (a reversal is ignored), never back behind the first one on the stage line unless it
 // has been into Z, never through him (around him, into the screen), never past a ledge.
-float cem_b_size() { return 1.0f + 0.15f * (float)cem_tier(cem_lv_b); }
-float cem_b_w() { return 24.8f * cem_b_size(); }      // a section's width (cemwall.c cw_width() x size)
-int cem_b_count() { return 4; }         // sections a wall: v2's 100 / 115 / 130 long walls / the section (a guess)
+float cem_b_size() { return 1.0f; }    // v2.3: one size at every level (MHUR's Projectile children)
+float cem_b_w() { return 43.1f * cem_b_size(); }      // a section's width (cemwall.c cw_width(): MHUR wall_00's 330 cm)
+int cem_b_count() { return 3; }         // sections a wall: ~130 long (v2's longest wall) / the section (a guess)
 int cem_wix;            // the last section's cell (X, Z), from the first one's
 int cem_wiz;
 float cem_wx0;          // the first section's X

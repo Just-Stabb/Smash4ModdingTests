@@ -86,7 +86,7 @@ cem_ent cem_tab[CEM_N];
 float cem_hud_var(u32 wm, u32 idx, u32 write, float val);
 u32 cem_frame = 0;
 u32 cem_live = 0;
-// counters (tests, a future diag): 0 creates, 1 refusals, 2 removes, 3 timeouts, 4 helds, 5 pushes, 6 resets,
+// counters (tests, a future diag): 0 creates, 1 refusals, 2 removes, 3 timeouts, 4 carries (v2.3), 5 pushes, 6 resets,
 // 7 bad handles
 u32 cem_count[8];
 
@@ -202,6 +202,34 @@ static u32 cem_posture(u32 ent)
     return acc ? W32(acc + 0x18) : 0;
 }
 
+// v2.3 (the user's bug 20): a passable platform (gamma's slab) made / grown with a fighter's feet in its thickness:
+// his feet put on its top (he rides it, as on a pillar fired at his feet). Returns 1 when it carried someone.
+static int cem_carry(float *n)
+{
+    u32 tab, ents, cnt, i, ent, pm;
+    int carried = 0;
+    float fx, fy;
+    if (!W32(FIGHTERS) || !(tab = W32(W32(FIGHTERS))))
+        return 0;
+    ents = W32(tab);
+    cnt = W32(tab + 8);
+    if (!ents || cnt > 8)
+        return 0;
+    for (i = 0; i < cnt; i++) {
+        ent = ents + F_ENTRY * i;
+        if (W8(ent + 0x1E) < 4 || !(pm = cem_posture(ent)))
+            continue;
+        fx = WF(pm + 0x10);
+        fy = WF(pm + 0x14);
+        if (fx >= n[0] && fx <= n[2] && fy >= n[1] - RIDE && fy < n[3]) {
+            WF(pm + 0x14) = n[3] + 0.05f;
+            cem_count[4]++;
+            carried = 1;
+        }
+    }
+    return carried;
+}
+
 // the safety pass (v2.2: growth never stops for a fighter, the user's bug 8): n the box asked for, o the box now (live)
 // or 0. A fighter on its top rides it (the game carries him on the moving top); one the box grows into (a side, the
 // bottom, or a new box starting in him) is pushed out: onto the top when his feet are within PUSH_TOP of it, else out of
@@ -223,18 +251,27 @@ static int cem_safety(float *n, const float *o)
             continue;
         fx = WF(pm + 0x10);
         fy = WF(pm + 0x14);
-        if (!(fx > n[0] - MX && fx < n[2] + MX && fy > n[1] - HEAD && fy < n[3] - 0.5f))
+        if (!(fx > n[0] - MX && fx < n[2] + MX && fy > n[1] - HEAD && fy < n[3] + 0.05f))
             continue;                                   // not where the new box is
-        if (o && fy >= o[3] - RIDE)
-            continue;                                   // on top: he rides it up
-        if (!o && fy >= n[3] - RIDE)
-            continue;                                   // a new box under his feet: he stands on it
+        if (fx >= n[0] && fx <= n[2] && fy >= (o ? o[3] : n[1]) - RIDE) {
+            // v2.3 (the user's bug 20: fire at your feet to ride it up): over the block, his feet at / above its top
+            // (or at its base as it starts under him): carried on the top as it grows (his feet put on it each frame:
+            // the game's own carry needs him standing on it first)
+            if (fy < n[3] + 0.05f) {
+                WF(pm + 0x14) = n[3] + 0.05f;
+                cem_count[4]++;
+                pushed = 1;
+            }
+            continue;
+        }
+        if (fy >= n[3] - 0.5f)
+            continue;                                   // beside it, above its top: untouched
         if (o && n[1] < o[1] && fy <= o[1] && !(fx > o[0] && fx < o[2] && fy > o[1])) {
             WF(pm + 0x14) = n[1] - HEAD - 0.1f;         // the bottom grows down onto him: under it
-        } else if (n[3] - fy <= PUSH_TOP) {
-            WF(pm + 0x14) = n[3] + 0.1f;                // near the top: onto it (then carried)
+        } else if (fx >= n[0] && fx <= n[2] && n[3] - fy <= PUSH_TOP) {
+            WF(pm + 0x14) = n[3] + 0.1f;                // inside, near the top: onto it (then carried)
         } else if (fx - n[0] < n[2] - fx) {
-            WF(pm + 0x10) = n[0] - MX;                  // out of the nearer side
+            WF(pm + 0x10) = n[0] - MX;                  // beside it / inside lower down: out of the nearer side
         } else {
             WF(pm + 0x10) = n[2] + MX;
         }
@@ -290,6 +327,8 @@ static u32 cem_apply(cem_ent *e, u32 kind)
     cem_norm(b);
     if (kind == K_SOLID)
         held = cem_safety(b, e->handle ? e->box : 0);   // pushes (v2.2): the box is made / grown as asked
+    else
+        held = cem_carry(b);                            // v2.3: a platform made at his feet carries him up
     if (b[2] - b[0] < MIN_SIZE || b[3] - b[1] < MIN_SIZE) {
         if (!e->handle)
             return e->status = ST_HELD;

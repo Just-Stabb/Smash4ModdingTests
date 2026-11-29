@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 import nud_preview as P  # noqa: E402
 import omo  # noqa: E402
 
-FULL = {'cempillar': 64.9, 'cemwall': 64.9, 'cemslab': 65.3}       # v2.2: MHUR's meshes at his scale
+FULL = {'cempillar': 64.9, 'cemwall': 64.9, 'cemslab': 65.3}       # MHUR's meshes at his scale (v2.3: one size a level)
 
 
 def grown(names, k, tip, base, frames=1, axis=2):
@@ -58,7 +58,7 @@ def blocks(fdir, out, body=None):
         row = []
         for k in range(3):
             for frac in (0.25, 0.5, 1.0):
-                L = FULL[art] * frac * (1 + 0.15 * k)
+                L = FULL[art] * frac
                 if art == 'cemslab':
                     o = grown(names, k, L / 2, L / 2)
                     view = (0.0, -3.0, 140.0)

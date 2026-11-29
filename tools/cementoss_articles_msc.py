@@ -154,9 +154,9 @@ int cm_tier()                           // 0 levels 1-3, 1 levels 4-8, 2 level 9
     return 0;
 }
 
-float cm_size()                         // size+ at levels 4 and 9
+float cm_size()                         // v2.3: one size at every level (MHUR's _L1 - _L3 Projectile children change none)
 {
-    return 1.0f + 0.15f * (float)cm_tier();
+    return 1.0f;
 }
 
 // the owner gone (KO / respawn) or no longer a Cementoss
@@ -193,13 +193,14 @@ int cm_too_old(int type, int cap, int mod)
 // v2.2 (the user's bugs 4 / 5: no hitbox ever came out): v2's ACMD hitbox waited for FRAME 1 of a motion played at
 // rate 0. Now its MSC makes it every frame it is live: AttackModule op 0x272C (Extended_Special_Hitbox's own path: ID 0,
 // Part 0, bone 0), a capsule from (0, y0, z0) to (0, y1, z1) in its own frame (Y its growth, Z its facing); remade
-// each frame the same Part keeps its hit record (one hit a fighter). MHUR's DamageParamTable (group Ch101) gives the
+// each frame the same Part keeps its hit record (one hit a fighter). v2.3: Clang 0 (the user: cement attacks never
+// damage cement: they don't clank with a block's detector). MHUR's DamageParamTable (group Ch101) gives the
 // damage (DamageValue / 7.5) and the kind: DamageType 1 (alpha's ball) no flinch, 2 (gamma's ball, jabs) a flinch, 3
 // (the pillar, wall, slab) a launch, its HitPower the strength, DirectionType the way (4 up: the structures' 柱
 // rows; 1 the attacker's facing: the wall; 3 the projectile's way).
 void cm_hitbox(float dmg, int angle, int kbg, int bkb, float size, float y0, float z0, float y1, float z1, int nf)
 {
-    AttackModule(0x272c, 0, 0, 0, dmg, angle, kbg, 0, bkb, size, 0.0f, y0, z0, 0, 0.0f, 1.0f, 1.0f, 0x1, 0, 0, 0x1,
+    AttackModule(0x272c, 0, 0, 0, dmg, angle, kbg, 0, bkb, size, 0.0f, y0, z0, 0, 0.0f, 1.0f, 1.0f, 0, 0, 0, 0x1,
         0x1, 0x3, 0x2, 0x1, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nf, 0.0f, y1, z1);
 }
 
@@ -226,11 +227,43 @@ void cm_detector(float y0, float z0, float y1, float z1, float size)
         0, 0x3, 0x2, 0x1, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0, 0, 0, 0x1, 0x1, 0x1, 0.0f, y1, z1);
 }
 
+// v2.3 (the user's bug 19: his own attacks hurt his cement; MHUR's DurableBullet _selfAttackDamageMul): his attack's
+// damage to cement (his VAR_31's low 7 bits: cementoss.c cem_attack_word) taken once an attack, when its point (his
+// feet + cm_reach() along his facing, cm_reach_y() up) is within cm_reach_r() of the block (x0, y0) - (x1, y1)
+int cm_atk_taken;
+float cm_reach() { return 9.0f; }       // a guess (his hands' reach): the attack's point
+float cm_reach_y() { return 9.0f; }
+float cm_reach_r() { return 7.0f; }
+
+void cm_owner_attack(float x0, float y0, float x1, float y1)
+{
+    int d;
+    float px;
+    float py;
+    d = (int)(cm_shared(7) + 0.5f) % 128;
+    if (d == 0)
+    {
+        cm_atk_taken = 0;
+        return;
+    }
+    if (cm_atk_taken)
+    {
+        return;
+    }
+    px = cm_slot_pos(cm_slot, 0) + cm_slot_pos(cm_slot, 3) * cm_reach();
+    py = cm_slot_pos(cm_slot, 1) + cm_reach_y();
+    if (px > x0 - cm_reach_r() && px < x1 + cm_reach_r() && py > y0 - cm_reach_r() && py < y1 + cm_reach_r())
+    {
+        cm_hp -= (float)d;
+        cm_atk_taken = 1;
+    }
+}
+
 int cm_damaged()
 {
     if (AttackModule(0x2726, 0x1))
     {
-        cm_hp -= cm_clank();
+        cm_hp -= cm_clank();            // an opponent's attack clanked with its detector
     }
     return cm_hp <= 0;
 }
@@ -623,15 +656,14 @@ void cm_run()
 '''
 
 PILLAR = r'''
-// ---- the pillar (alpha, MHUR's SM_ef_Ch101_wall_00 at his scale: 24.1 wide on the stage, 43 deep, 64.9 tall, x the
-// size 1 / 1.15 / 1.3): rises from the surface the ball met (a floor up, a ceiling down, a wall sideways), its
+// ---- the pillar (alpha, v2.3: MHUR's BPB_Cement, SM_ef_Ch101_wall_01 at his scale: 24.8 wide, 24.5 deep, 64.9 tall): rises from the surface the ball met (a floor up, a ceiling down, a wall sideways), its
 // collision a solid box of the same length every frame; growth never stops for a fighter (the cave pushes him out /
 // carries him on top); its hitbox (個性1(柱)_LevelN: 60 - 80 / 7.5, a launch the way it grows) only while it grows;
 // standing: its health (breakable); it stands cm_life() frames, then crumbles; at most 7 (the oldest crumbles).
 int cp_rise() { return 18; }            // frames to full height (a guess: MHUR's rise time isn't in the uploads)
 int cp_cap() { return 7; }
-float cp_height() { return 64.9f; }     // MHUR wall_00: 497.5 cm x 23.5 / 180.1
-float cp_width() { return 24.1f; }      // its 185 cm side on the stage
+float cp_height() { return 64.9f; }     // v2.3: MHUR BPB_Cement's SM_ef_Ch101_wall_01: 497.6 cm x 23.5 / 180.1
+float cp_width() { return 24.8f; }      // its 190 cm side on the stage (its collision mesh: the same bounds)
 float cp_top_safe() { return 50.0f; }   // its top stays this far under the top blast line (a rider is not KO'd riding)
 float cp_hp() { return 40.0f; }         // health at level 1 (a guess: MHUR gives none), x the size
 
@@ -752,6 +784,8 @@ void cm_run()
     {
         cp_apply();                     // every frame (the collision's heartbeat)
         cm_detector(0, 0, cm_len, 0, cp_width() * cm_size() * 0.5f);
+        cm_owner_attack(WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), WorkModuleF(0, 0x0f0003dd),
+                        WorkModuleF(0, 0x0f0003de));
         if (cm_pt >= cm_life() || cm_too_old(3, cp_cap(), 64) || cm_damaged())
         {
             cm_hit_off();
@@ -877,6 +911,8 @@ void cm_run()
     {
         cs_apply();
         cm_detector(-cs_thick() * 0.5f, -cm_len * 0.5f, -cs_thick() * 0.5f, cm_len * 0.5f, cs_thick() * cm_size());
+        cm_owner_attack(WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), WorkModuleF(0, 0x0f0003dd),
+                        WorkModuleF(0, 0x0f0003de));
         if (cm_pt >= cm_life() || cm_too_old(4, cs_cap(), 16) || cm_damaged())
         {
             cm_hit_off();
@@ -906,8 +942,8 @@ WALL = r'''
 int cw_cap() { return 3; }
 int cw_life() { return 3000; }
 int cw_rise() { return 12; }            // a guess (MHUR's rise time isn't in the uploads)
-float cw_height() { return 64.9f; }     // MHUR wall_01: 497.6 cm x 23.5 / 180.1
-float cw_width() { return 24.8f; }      // its 190 cm side on the stage (= cem_b_w() in cementoss.c)
+float cw_height() { return 64.9f; }     // v2.3: MHUR BPB_RiseCement's SM_ef_Ch101_wall_00: 497.5 cm x 23.5 / 180.1
+float cw_width() { return 43.1f; }      // its 330 cm broad side along the stage (= cem_b_w() in cementoss.c)
 float cw_hp() { return 50.0f; }         // health at level 1 (a guess), x the size
 
 float cw_damage()                       // MHUR ParamDB DamageParamTable 個性2_Level1-9: 125 135 145 155 160 165 170 175 180
@@ -974,6 +1010,8 @@ void cm_run()
     {
         cw_apply();
         cm_detector(0, 0, cm_len, 0, cw_width() * cm_size() * 0.5f);
+        cm_owner_attack(cm_x - cw_width() * cm_size() * 0.5f, cm_y, cm_x + cw_width() * cm_size() * 0.5f,
+                        cm_y + cm_len);
         if (cm_pt >= cw_life() || cm_too_old(5, cw_cap(), 64) || cm_damaged())
         {
             cm_hit_off();

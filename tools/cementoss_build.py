@@ -363,10 +363,16 @@ BALL_COLOUR = (0.223442, 0.244993, 0.25)        # MI_ef_Ch101_skill02Bullet_00
 # Per block: mesh, its growth (model 'y': rises, Tip / Base on Y; 'z': spreads both ways along the facing), the UE axis
 # it grows along and its (start, end) in cm, the UE axes on model X (depth) and on the other cross axis
 MHUR_K = 23.5 / 180.1
+# v2.3 (the user's bugs 21 / 22): MHUR's own blocks from its Projectile blueprints: alpha's pillar BPB_Cement = the
+# square column SM_ef_Ch101_wall_01, beta's section BPB_RiseCement = the wall SM_ef_Ch101_wall_00 (its 330 cm broad
+# side along the stage: attached sections make one wall), gamma's slab BPB_Cement3 = wall_02 (v2.2 had alpha / beta
+# the wrong way round, from the break effects). Their collision meshes (SM_ef_Ch101_wall00 / 01 / 02_collision) have
+# the meshes' own bounds; the per-level children (_L1 / _L2 / _L3) change no size. At his scale (the user's halving is
+# on hold until he has seen the real sizes). The last entry: an extra scale (1: MHUR's).
 BLOCKS = {
-    'cempillar': ('SM_ef_Ch101_wall_00', 'y', 2, (0.0, 497.5), 0, 1),
-    'cemwall': ('SM_ef_Ch101_wall_01', 'y', 2, (0.0, 497.6), 0, 1),
-    'cemslab': ('SM_ef_Ch101_wall_02', 'z', 0, (-250.0, 250.0), 1, 2),
+    'cempillar': ('SM_ef_Ch101_wall_01', 'y', 2, (0.0, 497.6), 0, 1, 1.0),
+    'cemwall': ('SM_ef_Ch101_wall_00', 'y', 2, (0.0, 497.5), 1, 0, 1.0),
+    'cemslab': ('SM_ef_Ch101_wall_02', 'z', 0, (-250.0, 250.0), 1, 2, 1.0),
 }
 BALL_RADIUS = 55.0 * 23.5 / 180.1      # MHUR's SM_ef_Ch101_skill02bullet_00 (r ~55 cm) at his scale: 7.2
 
@@ -411,8 +417,8 @@ def block_polys(mesh, spec, k, tmpl, tex_ids):
     Tip<k>N, along Y for a rising block, +Z / -Z for the slab)"""
     import nud
     import ultimate_fighter as UF
-    _m, grow, gax, (glo, ghi), xax, oax = spec
-    sz = (1.0 + 0.15 * k) * MHUR_K
+    _m, grow, gax, (glo, ghi), xax, oax, scale = spec
+    sz = MHUR_K * scale                  # v2.3: the levels' variants one size (MHUR's _L1 - _L3 children)
     wedges = mesh['wp']
     P = mesh['pts'][wedges]
     N = mesh['nrm'][wedges] if mesh['nrm'] is not None else np.tile([0, 0, 1.0], (len(wedges), 1))
@@ -607,6 +613,50 @@ V2_SLOTS = {0x212: 'SpecialNShot', 0x216: 'SpecialAirNShot', 0x21A: 'SpecialSHol
             0x21E: 'SpecialAirSDive', 0x21F: 'SpecialAirSLand', 0x220: 'SpecialAirSEnd', 0x22A: 'PassiveAir'}
 
 
+# v2.3 (the user's bug 19: his own attacks hurt his cement; MHUR's BPB_Cement / BPB_RiseCement DurableBullet:
+# _friendryFireDamage / _selfAttackDamageMul true): every hitbox of his body scripts also writes its damage (x the
+# cement multiplier) to his VAR_23 while it is out (0 at Remove_All_Hitboxes); his MSC (cem_v2_frame) passes it to his
+# cement in VAR_31's low bits, and a block his attack's point reaches takes it once (cementoss_articles_msc.py
+# cm_owner_attack). The jabs x2 (the user: "his jab does extra damage to it"; MHUR's BGDamageRate for 地上格闘1-4 is
+# 1.0 and its self multiplier's value isn't in the uploads: x2 is the user's). Scripts with blocks (True / Else /
+# loops) are left alone: an inserted command would move their offsets.
+CEMENT_VAR = 0x0F000317          # VAR_23
+CEMENT_MUL = {'attack11': 2.0, 'attack12': 2.0, 'attack13': 2.0}
+BLOCK_CMDS = {0xA5BD4F32, 0x870CF021, 0x47810508, 0xC31DF569, 0x895B9275, 0x0EB375E3, 0x38A3EC78}
+HIT_CMDS = {'hitbox', 'extended_hitbox', 'special_hitbox', 'extended_special_hitbox', 'special_hitbox2',
+            'intensity_special_hitbox', 'intensity_extended_special_hitbox', 'extra_special_hitbox',
+            'extra_extended_special_hitbox', 'collateral_hitbox', 'extended_collateral_hitbox'}
+
+
+def cement_marks(g):
+    names = {acmd.crc(n): n for n in list(CEMENT_MUL)}
+    marked = skipped = 0
+    for h, sc in g.scripts.items():
+        hits = [c for c in sc if c.name.lower() in HIT_CMDS]
+        if not hits:
+            continue
+        if any(c.ident in BLOCK_CMDS for c in sc):
+            skipped += 1
+            continue
+        mul = CEMENT_MUL.get(names.get(h), 1.0)
+        out = []
+        for c in sc:
+            out.append(c)
+            if c.name.lower() in HIT_CMDS:
+                dmg = c.params[3] if len(c.params) > 3 else 0.0
+                try:
+                    dmg = float(dmg)
+                except (TypeError, ValueError):
+                    dmg = 0.0
+                if 0 < dmg < 1000:
+                    out.append(C('SET_FLOAT', Value=round(dmg * mul, 2), Variable=CEMENT_VAR))
+            elif c.name.lower() == 'remove_all_hitboxes':
+                out.append(C('SET_FLOAT', Value=0.0, Variable=CEMENT_VAR))
+        g.scripts[h] = out
+        marked += 1
+    return marked, skipped
+
+
 def v2scripts(a):
     body = os.path.join(a.out, 'script', 'animcmd', 'body')
     mt = os.path.join(body, 'motion.mtable')
@@ -619,6 +669,9 @@ def v2scripts(a):
         g = acmd.ACMDFile.load(path)
         for n in V2_EMPTIED + [v.lower() for v in V2_SLOTS.values()]:
             g.scripts[acmd.crc(n)] = [acmd.Command(acmd.END)]
+        if f == 'game':
+            n_marked, n_skipped = cement_marks(g)
+            print('v2.3 cement marks: %d scripts, %d skipped (blocks)' % (n_marked, n_skipped))
         if f == 'sound':
             # v2.2: his taunts (MHUR's emotes, actionable from frame 1: cementoss.c func_690) say their line at once
             # through a voice pick (tools/cementoss_sound.py TAUNT_SEQ: it isn't cut when the taunt is), Mario's

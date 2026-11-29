@@ -370,7 +370,8 @@ def main():
     e.setf(pm + 0x10, 0.0)
     e.setf(pm + 0x14, 12.0)                     # standing on the top (12)
     var('CEM_Y1', 14)
-    check('safety: a fighter on top: the top rises (he rides it)', (var('CEM_OP', 1), var('CEM_Y1')), (1.0, 14.0))
+    check('safety v2.3: a fighter on top: the top rises and he is carried on it (2, his feet on 14.05)',
+          (var('CEM_OP', 1), var('CEM_Y1'), round(e.fl(pm + 0x14), 2)), (2.0, 14.0, 14.05))
     e.setf(pm + 0x14, 9.0)                      # inside (a carry that failed), 5 under the top
     var('CEM_OP', 1)
     check('safety: a fighter inside near the top is put on it', round(e.fl(pm + 0x14), 2), 14.1)
@@ -383,7 +384,27 @@ def main():
         var(n, v, WM3)
     check('safety v2.2: a new box that would start in a fighter is made at once (2: he was pushed)',
           (var('CEM_OP', 1, WM3), used()[0]), (2.0, 2))
-    check('safety v2.2: ... he is put on its top (his feet 6 under it: PUSH_TOP 10)', round(e.fl(pm + 0x14), 2), 6.1)
+    check('safety v2.3: ... he stands where it starts: carried on its top (6.05)', round(e.fl(pm + 0x14), 2), 6.05)
+    for n, v in (('CEM_Y1', 20),):
+        var(n, v, WM3)
+    check('safety v2.3: it grows under him: he rides it up (his feet on the new top 20.05: bug 20)',
+          (var('CEM_OP', 1, WM3), round(e.fl(pm + 0x14), 2)), (2.0, 20.05))
+    e.setf(pm + 0x10, 56.0)
+    e.setf(pm + 0x14, 0.0)
+    var('CEM_X1', 57, WM3)
+    var('CEM_OP', 1, WM3)
+    check('safety v2.3: one beside it on the ground (its side grows into him) is pushed out sideways, not lifted',
+          (round(e.fl(pm + 0x10), 2), round(e.fl(pm + 0x14), 2)), (61.0, 0.0))
+    WM5 = e.alloc(0x40, b'\0')
+    e.setf(pm + 0x10, 310.0)
+    e.setf(pm + 0x14, 0.0)
+    for n, v in (('CEM_X0', 300), ('CEM_Y0', 0), ('CEM_X1', 320), ('CEM_Y1', 3)):
+        var(n, v, WM5)
+    check('safety v2.3: a platform (gamma\'s slab) made at his feet carries him onto its top (bug 20)',
+          (var('CEM_OP', 2, WM5), round(e.fl(pm + 0x14), 2)), (2.0, 3.05))
+    var('CEM_OP', 0, WM5)
+    frame()
+    e.setf(pm + 0x10, -500.0)
     var('CEM_OP', 0, WM3)
     frame()
     # ---- the stale sweep

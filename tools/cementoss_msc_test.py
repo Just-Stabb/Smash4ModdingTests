@@ -362,22 +362,46 @@ class TauntGame(V2Game):
     def __init__(self):
         V2Game.__init__(self)
         self.groups = set()
+        self.off = set()
+        self.frame = 0
+        self.length = 999
         self.vars.update({0x200001A: -0.66, 0x2000001: 0.18, 0x2000017: 0.6})     # crouch / walk / dash sensitivities
 
     def sys(self, sid, a):
         if sid == 0x16 and a[0] == 0x19 and len(a) == 2:
             self.groups.add(a[1])
             return 0
+        if sid == 0x16 and a[0] == 0x1B and len(a) == 2:
+            self.off.add(a[1])
+            return 0
         if sid == 0x16 and a[0] == 0x15 and len(a) == 2 and (a[1] >> 24) == 0x1E:
-            return int(bool(self.groups))
+            return int(bool(self.groups) and a[1] not in self.off)
+        if sid == 0x12 and a == [0x2712]:
+            return int(self.frame >= self.length)               # the taunt's motion over
         if sid == 0x16 and a[0] in (0x10, 0x6) and len(a) == 2:
             return 0
-        if sid == 0x12 and a == [0x2712]:
-            return 0                                            # the taunt's motion not over
         return V2Game.sys(self, sid, a)
 
 
 def taunt_tests(path, check):
+    # v2.3 (the user's bug 18: frozen on the taunt's first frame): its own button still down on frame 1 (each of the
+    # three) must not go back into the taunt (the endless re-entry); each taunt runs its full length to Wait
+    for g31, name in ((0x2, 'up'), (0x4, 'side'), (0x1, 'down')):
+        vm, g = v2_vm(path)
+        vm.game = g = TauntGame()
+        vm.g[18] = 0
+        vm.g[24] = 0
+        vm.g[31] = g31
+        g.length = 120
+        frames = 0
+        while not vm.changes and frames < 400:
+            g.frame = frames
+            vm.F('func_690')
+            frames += 1
+        st = [c[0] for c in vm.changes]
+        check(0x14D not in st and st[:1] == [0] and frames == 121,
+              'v2.3 taunt %s held from its first frame: never back into the taunt, Wait at its end (frame %d, %s)'
+              % (name, frames - 1, st))
     for g24, name in ((0x0, 'no input'), (0x200000, 'jump'), (0x2000, 'a special'), (0x80000, 'shield'),
                       (0x0, 'walk')):
         vm, g = v2_vm(path)
@@ -461,6 +485,50 @@ def article_tests(arts_dir, check):
     h = [a for a in g.attacks if a[0] == 0x272C][-1]
     check(h[5] == 90 and i2f(h[4]) == MHUR_DMG['pillar'][0] / 7.5 or abs(i2f(h[4]) - 8.0) < 1e-4,
           'v2.2 the pillar hits while it rises: up (90), %.2f, a capsule base -> top (Y2 %.1f)' % (i2f(h[4]), i2f(h[42])))
+
+
+def self_damage_tests(path, check):
+    """v2.3 (the user's bug 19): his own attacks damage his cement (jabs x2), cement's own hitboxes never"""
+    import acmd
+    vm, g = v2_vm(path)
+    vm.g[4] = 0x23
+    vm.F('cem_attack_word')
+    g.vars[0x0F000317] = 5.4
+    w = vm.F('cem_attack_word')
+    vm.g[4] = 0x0
+    w2 = vm.F('cem_attack_word')
+    check(w == 5 and w2 == 0 and g.vars[0x0F000317] == 0.0, 'v2.3 his attack\'s damage word: 5 while a 5.4 hitbox is out, '
+          'cleared by a status change (%d, %d)' % (w, w2))
+    body = os.path.join(os.path.dirname(os.path.dirname(path)), 'animcmd', 'body', 'game.bin')
+    gm = acmd.ACMDFile.load(body)
+    sets = [c.params[0] for c in gm.scripts[acmd.crc('attack11')] if c.name == 'SET_FLOAT' and c.params[1] == 0x0F000317]
+    check(abs(sets[0] - 5.4) < 1e-4 and sets[-1] == 0.0, 'v2.3 jab 1 writes 2.7 x 2 = 5.4 to cement while its hitbox is out, 0 '
+          'after (%s)' % sets)
+    arts = os.path.dirname(path)
+    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+    vm = TVM(os.path.join(arts, 'cempillar', 'cempillar.mscsb'))
+    vm.game = g = ArtGame()
+    vm.changes = []
+    fns, gls = names_of(os.path.join(src_dir, 'cempillar.c'))
+    F = lambda n, *a: vm.call(vm.func(fns[n]), list(a))  # noqa: E731
+    vm.g[gls['cm_slot']] = 2
+    vm.g[gls['cm_hp']] = f2i(40.0)
+    base = 0x0F000340 + 8 * 2
+    g.vars[0x0F000020 + 8] = 0.0                # his feet (slot 2) at 0, 0, facing right
+    g.vars[0x0F000021 + 8] = 0.0
+    g.vars[0x0F000023 + 8] = 1.0
+    hp = []
+    for d, x in ((5.0, 0.0), (5.0, 0.0), (0.0, 0.0), (5.0, 0.0), (5.0, 60.0)):
+        g.vars[base + 7] = float(d)
+        g.vars[0x0F000020 + 8] = x
+        F('cm_owner_attack', f2i(5.0), f2i(0.0), f2i(17.0), f2i(40.0))
+        hp.append(i2f(vm.g[gls['cm_hp']]))
+    check(hp == [35.0, 35.0, 35.0, 30.0, 30.0], 'v2.3 his attack hurts his pillar once an attack (40 -> 35, again only '
+          'after the hitbox ended), not out of reach: %s' % hp)
+    src = open(os.path.join(src_dir, 'cemball.c')).read()
+    check('0x1, 0, 0, 0x1,' not in src.split('void cm_hitbox')[1].split('}')[0] and
+          '1.0f, 1.0f, 0, 0, 0, 0x1,' in src.split('void cm_hitbox')[1].split('}')[0],
+          'v2.3 cement hitboxes (balls, growing blocks) have Clang 0: they never clank with (damage) cement')
 
 
 def timing_tests(path, check):
@@ -654,25 +722,27 @@ def v2_tests(path, check):
                 vm.F('cem_v2_frame')
                 dirs.append(vm.G('cem_wdir'))
         return vm, g, dirs
-    w = 24.8
+    w = 43.1
     x0 = 6.0 + w / 2
     vm, g, d = beta([(0.0, 0.0, 2), (-1.0, 0.0, 2)])
-    check(d == [1, 1, 1, 1] and len(g.spawns) == 4 and abs(vm.GF('cem_wx') - (x0 + 3 * w)) < 1e-3,
-          'beta v2.2: a section a step, each next to the last (x %.1f = %.1f + 3 x %.1f): forward on neutral, a '
+    check(d == [1, 1, 1, 1] and len(g.spawns) == 3 and abs(vm.GF('cem_wx') - (x0 + 2 * w)) < 1e-3,
+          'beta v2.3: a section a step (3 at most), each next to the last (x %.1f = %.1f + 2 x %.1f): forward on neutral, a '
           'reversal ignored, never back behind its start' % (vm.GF('cem_wx'), x0, w))
     xs = [s_[2] for s_ in g.spawns]
     check(all(abs(b - a - w) < 1e-3 for a, b in zip(xs, xs[1:])), 'beta: sections attached, one width apart %s' % xs)
     vm, g, d = beta([(1.0, 0.0, 3)])
-    check(d == [1, 1, 1] and len(g.spawns) == 4, 'beta: holding forward builds forward on the stage (no Z first)')
+    check(d == [1, 1, 1] and len(g.spawns) == 3, 'beta: holding forward builds forward on the stage (no Z first)')
     vm, g, d = beta([(0.0, 1.0, 1), (-1.0, 0.0, 1), (-1.0, 0.0, 1)])
     zs = [round(((int(s_[4]) // 512) % 1024 - 200) * 0.5, 1) for s_ in g.spawns]
-    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -25.0, -25.0, -25.0],
+    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -43.0, -43.0],
           'beta: up -> a section into the screen, then left after the Z turn (behind the start allowed): z %s' % zs)
     vm, g, d = beta([(0.0, 1.0, 3)])
     check(len(g.spawns) == 2 and s32(vm.G('cem_wiz')) == -1, 'beta: never deeper than one row (it waits): %d sections'
           % len(g.spawns))
     vm, g, d = beta([(0.0, 0.0, 3)], lr=-1.0, x=0.0)
-    check(set(d) == {2} and abs(vm.GF('cem_wx') + x0 + 3 * w) < 1e-3, 'beta facing left: builds left')
+    check(set(d) == {2} and abs(vm.GF('cem_wx') + x0 + 2 * w) < 1e-3, 'beta facing left: builds left')
+    check(all(s_[0] == 7 for s_ in g.spawns), 'v2.3 beta: every section is a wall section (article 7, cemwall), never a '
+          'pillar (6): %s' % [s_[0] for s_ in g.spawns])
     vm, g, d = beta([(0.0, 0.0, 3)], floor=False)
     check(len(g.spawns) == 1, 'beta: no floor ahead (a ledge): no section past it')
     def beta_body(hx):
@@ -813,6 +883,7 @@ def main():
     crawl_tests(path, check)
     taunt_tests(path, check)
     timing_tests(path, check)
+    self_damage_tests(path, check)
     article_tests(os.path.join(os.path.dirname(path)), check)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
