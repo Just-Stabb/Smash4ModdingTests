@@ -28,9 +28,10 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
 - **Jab:** 3 hits = MHUR ground melee 1, 2, 3 (`at001_Attack1`, `at002_Attack2`, `at003_Attack3`). MHUR damage 20 / 30
   / 25 -> 2.7% / 4% / 3.3%.
 - **No forward tilt:** a forward-tilt input does the jab.
-- **Forward air:** MHUR air melee 1 (`at011_AttackAir1`), 60 -> 8%. A 40-unit tracking area in front of him: if an
-  opponent is inside, he homes in on them quickly for the first few frames only, then keeps the momentum the tracking
-  gave him. `at012_AttackAir2` is not assigned.
+- **Forward air:** MHUR air melee 1 (`at011_AttackAir1`), 60 -> 8%. Tracking range MHUR's, translated: the nearest
+  opponent in front of him within 5000 cm x 0.13048 = 652.4 units (MHUR's aiming assist distance; the melee's target is
+  the nearest aimed-at character, 180-degree range): he homes in on them during MHUR's chase window only, then keeps the
+  momentum the tracking gave him. `at012_AttackAir2` is not assigned.
 - **Crouch / crouch walk:** his MHUR crouch and crouching walk (Smash's squat / squat-walk). Not in Ch101's animation
   folder (MHUR's crouch is probably a shared animation set): asked the user for it.
 - **MHUR's shared animations (base character Ch000, the user's export):** crouch / crouch walk (co150-co156), getting

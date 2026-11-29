@@ -714,9 +714,10 @@ def timing_tests(path, check):
     got = {k: vm.F(k) for k in want}
     bad = {k: (got[k], v) for k, v in want.items() if got[k] != v}
     check(not bad, 'v2.2 timing: his specials\' MSC frames are MHUR\'s (%d checked) %s' % (len(want), bad or ''))
-    check(abs(i2f(vm.F('cem_fair_hit')) - at('at011_AttackAir1', 0.3)) < 0.01 and
+    check(abs(i2f(vm.F('cem_fair_detect')) - at('at011_AttackAir1', 0.0333)) < 0.05 and
           abs(i2f(vm.F('cem_fair_home')) - at('at011_AttackAir1', 0.3333)) < 0.01,
-          'v2.2 timing: the forward air\'s homing to MHUR\'s ANS_AttackChase end, its hit at ANS_Attack')
+          'v2.5 timing: the forward air\'s chase from MHUR\'s ANS_AttackChase begin to its end (%.2f - %.2f)'
+          % (at('at011_AttackAir1', 0.0333), at('at011_AttackAir1', 0.3333)))
     notes = {c: [x for x in T.load()[c]['notes']] for c in ('at001_Attack1', 'at002_Attack2', 'at003_Attack3',
                                                             'at011_AttackAir1')}
     ok = True
@@ -1278,39 +1279,48 @@ def main():
         if not ok:
             fails.append(what)
 
-    # 1. an opponent 25 ahead, 5 up: homing on 1 - 5 toward 16 ahead / 5 up, arriving by frame 16
-    tr, g = run_fair(path, (25.0, 25.0))
+    # 1. v2.5 (MHUR's ANS_AttackChase): an opponent 35 ahead, level: frames 2 - 15 his speed toward it =
+    # 3.262 x (1 - (f - 2) / 30) (never past it), then the across speed fading to 0 over 60 frames
+    tr, g = run_fair(path, (35.0, 20.0), frames=40, end_status=0x34)
     vx = [t[1][0] for t in tr]
-    check(abs(vx[1] - (25.0 - 9.0 - 0.0) / 12.0) < 1e-3, 'frame 1: across speed (gap 16 over the 12 frames to the hit at '
-          '13: MHUR) = %.4f' % vx[1])
+    want = [0.0, 0.0] + [3.262 * (1 - (f - 2) / 30.0) for f in range(2, 16)]
+    rows = []
+    x = 0.0
+    for f in range(2, 16):
+        w = min(want[f], 35.0 - x)
+        rows.append((f, round(vx[f], 4), round(w, 4)))
+        x += vx[f]
+    check(all(abs(a_ - b_) < 2e-3 for _f, a_, b_ in rows), 'v2.5 fair chase frame by frame (f, speed, MHUR formula): %s'
+          % rows)
+    v15 = vx[15]
+    tail = [(f, round(vx[f], 4), round(v15 * (1 - (f - 15) / 60.0), 4)) for f in range(16, 30)]
+    check(all(abs(a_ - b_) < 2e-3 for _f, a_, b_ in tail), 'v2.5 fair after the chase: _inertiaSpan 1 s (60 frames) '
+          'from %.3f: %s' % (v15, tail[:5]))
     check(all(abs(t[1][1]) < 1e-6 for t in tr), 'energy 3 up / down left at 0')
-    check(abs(tr[1][2] - 5.0 / 12.0) < 1e-3, 'frame 1: up speed (5 over 12) = %.4f' % tr[1][2])
-    check(all(abs(vx[f] - vx[15]) < 1e-6 for f in range(16, 22)), 'after frame 15 (MHUR\'s chase end) the speed is '
-          'kept (%.4f)' % vx[15])
-    check(all(t[3][0] == 0.0 for t in tr[:22]), 'no air control (energy 2 across zeroed) every frame of the move')
+    check(all(t[3][0] == 0.0 for t in tr[2:30]), 'no air control (energy 2 across zeroed) every frame of the move')
+    tr, g = run_fair(path, (25.0, 25.0))
     check(all(t[4] for t in tr[0:22]), 'the air speed cap off for the move')
     check(not tr[-1][4] and tr[-2][3][0] == 0.7, 'out of the move: the cap back, air control back')
-    reach = 25.0 + 9.0 * 0 - 9.0
-    pos13 = sum(vx[1:13])
-    check(abs(pos13 - reach) < 0.6, 'travelled %.2f by the hit (the gap was %.2f)' % (pos13, reach))
+    tr, g = run_fair(path, (400.0, 20.0))
+    check(tr[2][1][0] > 3.0, 'v2.5: an opponent 400 ahead is tracked (MHUR\'s range 652.4): %.3f' % tr[2][1][0])
     tr, g = run_fair(path, (25.0, 55.0))
-    check(tr[1][2] > 0.5, 'v2.2: an opponent 35 above is tracked (the area 40 up / down): up %.3f' % tr[1][2])
+    check(tr[2][2] > 0.5, 'v2.2: an opponent 35 above is tracked: up %.3f' % tr[2][2])
     tr, g = run_fair(path, (25.0, -15.0))
-    check(tr[1][2] < -0.5, 'v2.2: an opponent 35 below is tracked: down %.3f' % tr[1][2])
+    check(tr[2][2] < -0.5, 'v2.2: an opponent 35 below is tracked: down %.3f' % tr[2][2])
     # 2. out of the area: too far, behind, too high, on the ground, another aerial
-    for opp, kw, what in (((45.0, 20.0), {}, '45 ahead'), ((-6.0, 20.0), {}, '6 behind'),
-                          ((20.0, 65.0), {}, '45 above'), ((20.0, 20.0), {'situation': 0}, 'on the ground'),
+    for opp, kw, what in (((680.0, 20.0), {}, '680 ahead (past MHUR\'s 652.4)'), ((-6.0, 20.0), {}, '6 behind'),
+                          ((20.0, 700.0), {}, '680 above'), ((20.0, 20.0), {'situation': 0}, 'on the ground'),
                           ((20.0, 20.0), {'motion': 0x68}, 'neutral air')):
         tr, g = run_fair(path, opp, **kw)
         check(all(t[1] == (0.0, 0.0) and t[3][0] == 0.7 for t in tr) and not g.flag_ops,
               'nobody tracked: %s (no speed, air control kept, cap untouched)' % what)
     # 3. facing left, an opponent 30 to the left
     tr, g = run_fair(path, (-30.0, 20.0), lr=-1.0)
-    check(abs(tr[1][1][0] - (-(30.0 - 9.0) / 12.0)) < 1e-3, 'facing left: speed %.4f to the left' % tr[1][1][0])
-    # 4. the most: 4 a frame (an opponent 40 ahead, 20 below, frame 1: (31, -20) / 15 -> 2.46: under it)
+    check(abs(tr[2][1][0] + 3.262) < 1e-3, 'facing left: speed %.4f to the left (MHUR\'s 1500 cm/s)' % tr[2][1][0])
+    # 4. the most: 3.262 a frame (an opponent 40 ahead, 20 below)
     tr, g = run_fair(path, (40.0, 0.0))
-    sp = (tr[1][1][0] ** 2 + tr[1][2] ** 2) ** 0.5
-    check(sp <= 3.26 + 1e-4, 'speed %.3f within 3.26 (MHUR\'s chase speed 1500 cm/s)' % sp)
+    sp = max((t[1][0] ** 2 + t[2] ** 2) ** 0.5 for t in tr[:16])
+    check(sp <= 3.262 + 1e-3, 'speed %.3f within 3.262 (MHUR\'s chase speed 1500 cm/s)' % sp)
     # 5. a roll-off already holding the cap off: kept off after
     tr, g = run_fair(path, (25.0, 25.0), rolloff=True)
     check(tr[-1][4] and 'on' not in g.flag_ops, 'a roll-off\'s cap hold kept')

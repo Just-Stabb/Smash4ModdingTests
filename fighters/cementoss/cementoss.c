@@ -37611,30 +37611,39 @@ void cem_ftilt_jab()
     func_16(0x25, 0x1);
 }
 
-// ---- Forward air (MHUR air melee 1) tracking (the user): at its start an opponent inside a 40-unit area in front of him
+// ---- Forward air (MHUR air melee 1) tracking (the user): at its start an opponent inside MHUR's range in front of him
 // is homed in on quickly for the first few frames only; then he keeps the speed the tracking gave him (no air control,
 // no air speed cap) until the move ends, then normal air control.
 // Every frame from the per-frame hook (func_82) while in AttackAir (0x34) with the forward air's motion (0x69, the
 // int 0x11000002 func_310 sets):
-//   frame <= cem_fair_detect(): the nearest opponent (a player slot's place, not his own) with its X - his along his
-//     facing in [-cem_fair_back(), cem_fair_reach()] and its Y - his in [-cem_fair_half(), cem_fair_half()] (feet to
-//     feet) is the target (cem_fair_slot);
-//   frames 1 - cem_fair_home() with a target: his speed set toward the point cem_fair_gap() in front of the target's
-//     feet (its live place), so he'd arrive at the forward air's hit (cem_fair_hit()): (gap / frames left to the hit),
-//     at most cem_fair_vmax() a frame; across in energy 3 (energy 2, the stick's, zeroed), up / down in energy 1
+//   frame <= cem_fair_detect(): the nearest opponent (a player slot's place, not his own) in front of him (along his
+//     facing, any height) within cem_fair_reach() (feet to feet: v2.5, MHUR's range, below) is the target (cem_fair_slot);
+//   frames cem_fair_detect() - cem_fair_home() with a target (v2.5: MHUR's ANS_AttackChase, below): his speed set
+//     toward the target's feet (its live place); across in energy 3 (energy 2, the stick's, zeroed), up / down in energy 1
 //     (gravity's, which carries on from that speed afterwards);
 //   after that, until the move ends: energy 2 zeroed every frame (no air control) and the air speed cap off (flag
 //     0x20000044) so the across speed carries; out of the move the cap back (unless a roll-off holds it off,
 //     global64) and the state cleared.
 // Nothing happens when nobody is in the area (Mario's air control as usual).
-float cem_fair_reach() { return 40.0f; }   // the area: 40 in front of him (the user)
-float cem_fair_back()  { return 2.0f; }    // ... from 2 behind his feet
-float cem_fair_half()  { return 40.0f; }   // ... 40 above / below his feet (v2.2: the 40-unit area every way)
-float cem_fair_detect(){ return 2.0f; }    // the target is looked for up to this frame (MHUR's chase starts f2)
-float cem_fair_home()  { return 15.0f; }   // homing frames 2 - 15: MHUR's ANS_AttackChase (at011 0.033 + 0.3 s, timed)
-float cem_fair_hit()   { return 13.0f; }   // the first hit frame: MHUR's ANS_Attack (at011 0.3 s -> Smash frame 13)
-float cem_fair_gap()   { return 9.0f; }    // stop this far in front of the target (the hand hitbox reaches ~9)
-float cem_fair_vmax()  { return 3.26f; }   // MHUR's chase speed 1500 cm/s (ANS_AttackChase _initialSpeed) x 0.1305 / 60
+// v2.5 (the user: MHUR's range): BP_Ch101_ActionAttack_Melee's target is EAttackLaunchTarget::NEAREST_AIMING_CHARACTER
+// with _rangeAngleDegreeForNagara 180 (both launch types; no _attackTargetSetting of its own): the nearest character
+// in his aim's range, the front half. The aim's range: MHUR's aiming assist distance, 5000 cm (DB Character/Ch101/
+// ActionParam.json エイミング アシスト有効距離; ParamDB ActionParamTable AssistableDistance) x 0.13048 = 652.4: anyone
+// in front of him (above / below too) within it. The Melee's own target distance default (AttackTargetSetting
+// _distance, which the Special sets to 3200) is native and wasn't read
+float cem_fair_reach() { return 652.4f; }  // the range (a circle on the stage plane, the front half: angle 180)
+// v2.5 (the user: "accurate to MHUR"): at011_AttackAir1's ANS_AttackChase is the authority: from its begin (clip
+// 0.033 s -> Smash frame 2) to its end (0.333 s -> 15) the speed toward the target (2D: _targetDirectionTo2D) is
+// _initialSpeed 1500 cm/s (3.262 a frame), easing to 0 over _speedSpan 0.5 s (30 frames: linear, my reading: the
+// native curve wasn't traced), turning at _turnRate 1 (straight at it every frame); never past the target; after it,
+// _inertiaSpan 1 s: the across speed fades to 0 over 60 frames, _clearSpeedAsEnd false. The 40-unit area (the user's)
+// picks the target: MHUR's chase has no range of its own in the data
+float cem_fair_detect(){ return 2.0f; }    // the chase's begin (Smash frame 2): the target looked for up to it
+float cem_fair_home()  { return 15.0f; }   // the chase's end (Smash frame 15)
+float cem_fair_v0()    { return 3.262f; }  // _initialSpeed 1500 cm/s x 0.0021747
+float cem_fair_span()  { return 30.0f; }   // _speedSpan 0.5 s
+float cem_fair_inertia() { return 60.0f; } // _inertiaSpan 1.0 s
+float cem_fair_vx;      // the across speed at the chase's end
 int cem_fair_slot;      // 0 none, else the target's player slot + 1
 int cem_fair_on;        // 1 while the forward air's tracking (or the momentum after it) runs
 int cem_fair_cap;       // 1 when cem_fair took the air speed cap off
@@ -37708,7 +37717,7 @@ int cem_fair_find()
             dy = WorkModuleF(0, 0x0f000021 + 0x4 * s) - y;
             if (cem_abs(dx) >= 0.01f || cem_abs(dy) >= 0.01f)       // not his own place
             {
-                if (dx * lr >= -cem_fair_back() && dx * lr <= cem_fair_reach() && cem_abs(dy) <= cem_fair_half())
+                if (dx * lr >= 0 && dx * dx + dy * dy <= cem_fair_reach() * cem_fair_reach())
                 {
                     d = dx * dx + dy * dy;
                     if (k == 0 || d < best)
@@ -37736,6 +37745,7 @@ void cem_fair_end()
     }
     cem_fair_on = 0;
     cem_fair_slot = 0;
+    cem_fair_vx = 0;
 }
 
 void cem_fair_update()
@@ -37781,8 +37791,17 @@ void cem_fair_update()
         return;
     }
     KineticModule(0x11, 0x2, 0, KineticModuleF(0xb, 0x2));     // no air control while it runs
-    if (f < 1.0f || f > cem_fair_home())
+    if (f < cem_fair_detect())
     {
+        return;
+    }
+    if (f > cem_fair_home())            // after the chase: MHUR's _inertiaSpan 1 s: the across speed fades to 0 over 60
+    {                                   // frames (_clearSpeedAsEnd false: not cut at the end); up / down: gravity's
+        d = (f - cem_fair_home()) / cem_fair_inertia();
+        if (d <= 1.0f)
+        {
+            KineticModule(0x11, 0x3, cem_fair_vx * (1.0f - d), 0);
+        }
         return;
     }
     s = cem_fair_slot - 0x1;
@@ -37791,7 +37810,7 @@ void cem_fair_update()
         return;                             // the target is gone: the speed so far carries
     }
     lr = PostureModuleF(0);
-    tx = WorkModuleF(0, 0x0f000020 + 0x4 * s) - lr * cem_fair_gap();
+    tx = WorkModuleF(0, 0x0f000020 + 0x4 * s);
     ty = WorkModuleF(0, 0x0f000021 + 0x4 * s);
     dx = tx - WorkModuleF(0, 0x0f000000);
     dy = ty - WorkModuleF(0, 0x0f000001);
@@ -37799,20 +37818,19 @@ void cem_fair_update()
     {
         dx = 0;                             // already there across: no going back
     }
-    n = cem_fair_hit() - f;
-    if (n < 1.0f)
+    n = cem_sqrt(dx * dx + dy * dy);        // _targetDirectionTo2D: toward the target on the stage plane
+    if (n < 0.01f)
     {
-        n = 1.0f;
+        return;
     }
-    dx = dx / n;
-    dy = dy / n;
-    d = cem_sqrt(dx * dx + dy * dy);
-    if (d > cem_fair_vmax())
+    v = cem_fair_v0() * (1.0f - (f - cem_fair_detect()) / cem_fair_span());   // _initialSpeed over _speedSpan
+    if (v > n)
     {
-        v = cem_fair_vmax() / d;
-        dx = dx * v;
-        dy = dy * v;
+        v = n;                              // never past it
     }
+    dx = dx / n * v;
+    dy = dy / n * v;
+    cem_fair_vx = dx;
     cem_set_speed(dx, dy);
 }
 
