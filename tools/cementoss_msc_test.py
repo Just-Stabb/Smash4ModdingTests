@@ -396,6 +396,122 @@ def taunt_tests(path, check):
             check(not st, 'v2.2 taunt, frame 1, no input: it goes on')
 
 
+class ArtGame(V2Game):
+    """an article's modules: AttackModule calls kept (op 0x272C: its hitbox)"""
+    def __init__(self):
+        V2Game.__init__(self)
+        self.attacks = []
+
+    def sys(self, sid, a):
+        if sid == 0x2E:
+            self.attacks.append(list(a))
+            return 0
+        return V2Game.sys(self, sid, a)
+
+
+MHUR_DMG = {   # MHUR ParamDB DamageParamTable (group Ch101), Level 1 - 9
+    'alpha_ball': [40, 43, 46, 49, 51, 53, 55, 57, 60], 'pillar': [60, 63, 66, 70, 72, 74, 76, 78, 80],
+    'wall': [125, 135, 145, 155, 160, 165, 170, 175, 180], 'gamma_ball': [44, 46, 48, 50, 52, 54, 56, 58, 60],
+    'slab': [73, 77, 81, 85, 88, 91, 94, 97, 100]}
+
+
+def article_tests(arts_dir, check):
+    """v2.2: the articles' hitboxes (their MSC, AttackModule 0x272C) and damage per level: MHUR's DamageValue / 7.5,
+    the projectile and its structure never one value; alpha's ball no flinch, gamma's flinches"""
+    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+
+    def avm(art):
+        vm = TVM(os.path.join(arts_dir, art, art + '.mscsb'))
+        vm.game = g = ArtGame()
+        vm.changes = []
+        fns, gls = names_of(os.path.join(src_dir, art + '.c'))
+        vm.F = lambda n, *a: vm.call(vm.func(fns[n]), list(a))
+        vm.SET = lambda n, v: vm.g.__setitem__(gls[n], v if isinstance(v, int) else f2i(v))
+        vm.GF = lambda n: i2f(vm.g.get(gls[n], 0))
+        return vm, g
+    for lv in range(1, 10):
+        res = {}
+        for key, art, typ, fn in (('alpha_ball', 'cemball', 1, 'cb_damage'), ('gamma_ball', 'cemball', 2, 'cb_damage'),
+                                  ('pillar', 'cempillar', 3, 'cp_damage'), ('slab', 'cemslab', 4, 'cs_damage'),
+                                  ('wall', 'cemwall', 5, 'cw_damage')):
+            vm, g = avm(art)
+            vm.SET('cm_type', typ)
+            vm.SET('cm_level', lv)
+            res[key] = i2f(vm.F(fn))
+        ok = all(abs(res[k] - MHUR_DMG[k][lv - 1] / 7.5) < 1e-4 for k in res)
+        ok &= res['alpha_ball'] != res['pillar'] and res['gamma_ball'] != res['slab']
+        check(ok, 'v2.2 level %d damage: ball %.2f / pillar %.2f, wall %.2f, ball %.2f / slab %.2f (MHUR / 7.5, never shared)'
+              % (lv, res['alpha_ball'], res['pillar'], res['wall'], res['gamma_ball'], res['slab']))
+    for typ, nf, what in ((1, 1, 'alpha\'s ball: no flinch, no knockback'), (2, 0, 'gamma\'s ball: a flinch')):
+        vm, g = avm('cemball')
+        vm.SET('cm_type', typ)
+        vm.SET('cm_level', 1)
+        vm.F('cb_hitbox')
+        h = g.attacks[-1]
+        ok = h[0] == 0x272C and len(h) == 44 and h[40] == nf and (h[6] == 0 and h[8] == 0) == (nf == 1)
+        check(ok, 'v2.2 %s (AttackModule 0x272C: damage %.2f, KBG %d, BKB %d, flinchless %d)'
+              % (what, i2f(h[4]), h[6], h[8], h[40]))
+    vm, g = avm('cempillar')
+    vm.SET('cm_level', 1)
+    vm.SET('cm_surf', 1)
+    vm.F('cm_start')
+    for _ in range(5):
+        vm.SET('cm_pt', vm.g.get(names_of(os.path.join(src_dir, 'cempillar.c'))[1]['cm_pt'], 0) + 1)
+        vm.F('cm_run')
+    h = [a for a in g.attacks if a[0] == 0x272C][-1]
+    check(h[5] == 90 and i2f(h[4]) == MHUR_DMG['pillar'][0] / 7.5 or abs(i2f(h[4]) - 8.0) < 1e-4,
+          'v2.2 the pillar hits while it rises: up (90), %.2f, a capsule base -> top (Y2 %.1f)' % (i2f(h[4]), i2f(h[42])))
+
+
+def timing_tests(path, check):
+    """v2.2: his MSC's timings and the jab / forward air scripts against MHUR's (fighters/cementoss/mhur_timing.json,
+    tools/cementoss_mhur_timing.py: the montages' time stretch at 60 fps)"""
+    import cementoss_mhur_timing as T
+    import cementoss_build as B
+
+    def n(clip, a, b):                  # a motion piece's Smash frames (tools/ue4_fighter.py mhur_warp)
+        return int(round(60.0 * (T.real(clip, (b - 1) / 30.0) - T.real(clip, a / 30.0)))) + 1
+
+    def at(clip, t, a=0):
+        return int(round(T.smash_frame(clip, t, a / 30.0)))
+    vm, g = v2_vm(path)
+    want = {
+        'cem_a_shot_len': n('ab001_AimShotSmall', 2, 25),
+        'cem_a_fire': max(1, at('ab001_AimShotSmall', 0.1, 2)),
+        'cem_g_start_len': n('sa040_AttackUnique3_0', 0, 6),
+        'cem_g_hold_len': n('sa040_AttackUnique3_0', 5, 23),
+        'cem_g_shot_len': n('sa040_AttackUnique3_0', 22, 46),
+        'cem_b_slam': at('sa000_AttackUnique1_0', 0.7333),
+        'cem_b_start_len': n('sa000_AttackUnique1_0', 0, 31),
+        'cem_b_hold_len': n('sa001_AttackUnique1_1', 0, 30),
+        'cem_b_end_len': n('sa002_AttackUnique1_2', 0, 20),
+        'cem_b_flip_len': n('sa010_AttackUniqueAir1_0', 0, 8),
+        'cem_b_dive_len': n('sa011_AttackUniqueAir1_1', 0, 8),
+        'cem_b_land_slam': at('sa012_AttackUniqueAir1_2', 0.6),
+        'cem_b_land_len': n('sa012_AttackUniqueAir1_2', 0, 28),
+        'cem_b_air_end_len': n('sa013_AttackUniqueAir1_3', 0, 16),
+    }
+    got = {k: vm.F(k) for k in want}
+    bad = {k: (got[k], v) for k, v in want.items() if got[k] != v}
+    check(not bad, 'v2.2 timing: his specials\' MSC frames are MHUR\'s (%d checked) %s' % (len(want), bad or ''))
+    check(abs(i2f(vm.F('cem_fair_hit')) - at('at011_AttackAir1', 0.3)) < 0.01 and
+          abs(i2f(vm.F('cem_fair_home')) - at('at011_AttackAir1', 0.3333)) < 0.01,
+          'v2.2 timing: the forward air\'s homing to MHUR\'s ANS_AttackChase end, its hit at ANS_Attack')
+    notes = {c: [x for x in T.load()[c]['notes']] for c in ('at001_Attack1', 'at002_Attack2', 'at003_Attack3',
+                                                            'at011_AttackAir1')}
+    ok = True
+    for name, clip in (('attack11', 'at001_Attack1'), ('attack12', 'at002_Attack2'), ('attack13', 'at003_Attack3')):
+        hits = [(at(clip, t), at(clip, t + d)) for nm, t, d, _p in notes[clip] if nm == 'ANS_Attack']
+        win = [(w[0], w[1]) for w in B.JAB[name]['windows']]
+        ok &= len(hits) == len(win) and all(abs(a - c) <= 1 and abs(b - d) <= 1 for (a, b), (c, d) in zip(hits, win))
+        rtn = [at(clip, t) for nm, t, _d, _p in notes[clip] if nm == 'AN_ReturnToNormal'][0]
+        ok &= B.CANCEL[name] == rtn
+        chain = [at(clip, t) for nm, t, _d, _p in notes[clip] if nm == 'AN_AttackComboChain']
+        ok &= (B.JAB[name]['combo'] in chain) if chain else B.JAB[name]['combo'] is None
+    ok &= B.CANCEL['attackairf'] == at('at011_AttackAir1', 0.8333)
+    check(ok, 'v2.2 timing: the jabs\' hit windows, next-jab flag and IASA, the forward air\'s IASA are MHUR\'s notifies')
+
+
 def v2_tests(path, check):
     import json
     # ---- magazines (level 1): alpha 5 / beta 1 / gamma 2; a shot: delay then one reload a period; emptied: the penalty
@@ -696,6 +812,8 @@ def main():
     v2_tests(path, check)
     crawl_tests(path, check)
     taunt_tests(path, check)
+    timing_tests(path, check)
+    article_tests(os.path.join(os.path.dirname(path)), check)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
 

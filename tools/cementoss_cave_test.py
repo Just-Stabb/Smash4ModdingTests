@@ -359,12 +359,11 @@ def main():
     # ---- the safety pass
     pm = e.fighter(0, 8.5, 0.0)                 # standing right of the box (its right side at 5)
     var('CEM_X1', 15)
-    check('safety: a right side growing into a fighter: held (2)', var('CEM_OP', 1), 2.0)
-    check('safety: ... the side stays at 5 (his feet - 4 = 4.5 is inside it)', var('CEM_X1'), 5.0)
-    e.setf(pm + 0x10, 12.0)
-    var('CEM_X1', 15)
+    check('safety v2.2: a right side growing into a fighter: it grows on (2: he was pushed)', var('CEM_OP', 1), 2.0)
+    check('safety v2.2: ... the side at 15 as asked (growth never stops for a fighter)', var('CEM_X1'), 15.0)
+    check('safety v2.2: ... he is pushed out of the nearer side (15 + 4 = 19)', round(e.fl(pm + 0x10), 2), 19.0)
+    var('CEM_X1', 5)
     var('CEM_OP', 1)
-    check('safety: ... it grows up to him (12 - 4 = 8)', var('CEM_X1'), 8.0)
     e.setf(pm + 0x10, 30.0)
     var('CEM_X1', 15)
     check('safety: ... and past where he was once he is gone', (var('CEM_OP', 1), var('CEM_X1')), (1.0, 15.0))
@@ -382,10 +381,9 @@ def main():
     e.setf(pm + 0x14, 0.0)
     for n, v in (('CEM_X0', 45), ('CEM_Y0', 0), ('CEM_X1', 55), ('CEM_Y1', 6)):
         var(n, v, WM3)
-    check('safety: a new box that would start in a fighter waits (2, nothing made)',
-          (var('CEM_OP', 1, WM3), used()), (2.0, (1, 1, 4, 5)))
-    e.setf(pm + 0x10, 80.0)
-    check('safety: ... made once he has moved', (var('CEM_OP', 1, WM3), used()[0]), (1.0, 2))
+    check('safety v2.2: a new box that would start in a fighter is made at once (2: he was pushed)',
+          (var('CEM_OP', 1, WM3), used()[0]), (2.0, 2))
+    check('safety v2.2: ... he is put on its top (his feet 6 under it: PUSH_TOP 10)', round(e.fl(pm + 0x14), 2), 6.1)
     var('CEM_OP', 0, WM3)
     frame()
     # ---- the stale sweep

@@ -97,8 +97,6 @@ static const float RIDE = 2.5f;        // on top: his feet this close above the 
 static const float PUSH_TOP = 10.0f;   // inside: put on the top when his feet are this close under it
 static const float MIN_SIZE = 0.25f;   // never a zero-length line
 
-static float fmin_(float a, float b) { return a < b ? a : b; }
-static float fmax_(float a, float b) { return a > b ? a : b; }
 
 static cem_ent *cem_find(u32 wm, int make)
 {
