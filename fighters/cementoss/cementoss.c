@@ -1785,6 +1785,7 @@ void func_82()
     rolloff_hold_update(); // roll-off: the air speed cap off while the stick holds the way he moves (universal mechanics)
     cem_fair_update();     // Cementoss: the forward air's tracking
     cem_v2_frame();        // Cementoss v2: the magazines, his HUD, his articles' mail
+    cem_jab_frame();       // Cementoss v2.5: his jab chain (bugs 32 / 36)
 }
 
 float func_83()
@@ -6407,7 +6408,6 @@ void func_262()
 void func_263()
 {
     int var0;
-    cem_jab_skip = 1;       // Cementoss v2.4: the press that started the jab isn't a press for the next one
     func_262();
     var0 = WorkModule(0x6, 0x13000106);
     if (!StopModule(0x1))
@@ -6484,7 +6484,6 @@ void func_266()
 
 void func_267()
 {
-    cem_jab_input();        // Cementoss v2.4 (bug 32): a press any time before the chain frame is kept for it
     func_265();
     if (global38 & 0x1 && WorkModule(0x10, 0x2100000d) == 0x1)
     {
@@ -37466,16 +37465,33 @@ void rolloff_hold_update()
 // ---- No forward tilt: a forward-tilt input does the jab (the user). Every place Mario's MSC went into AttackS3 (0x28:
 // standing, the squat's and the walk's ground checks) goes into the jab (Attack11, 0x25) instead; the stick held back
 // turns him first, as the forward tilt's own back input did.
-// ---- v2.4 (the user's bug 32: jab 2 / 3 unusable): MHUR's chain. Mario's jab (Attack, status 0x25, combo type 1:
-// func_267 each frame) goes on to the next jab only on a press while the ACMD's combo flag 0x2100000D is on (or the
-// button held through a hit): a press before it opened was lost, and his jab 1 opens it at frame 28 of 85 (MHUR's
-// AN_AttackComboChain), so a press in MHUR's way (during the swing) did nothing. Here a new press any time from the
-// jab's 2nd frame to the end of MHUR's input span (ANS_AttackComboInputSpan: jab 1 to 33.4, jab 2 to 28.0) is kept and
-// fires the next jab (flag 0x21000012, func_268 -> func_269) the frame the ACMD opens the chain (jab 1 28, jab 2 23);
-// a press after the span does nothing (the ACMD closes the flag at 34 / 29) until the IASA (Smash's own: a new jab)
+// ---- v2.5 (the user's bugs 32 / 36: jab 2 / 3 unusable in game): his own chain, not Mario's combo flags. Every frame
+// (the per-frame hook: cem_v2_frame) in Attack (0x25): which jab it is from its motion (0x50 / 0x51 / 0x52: func_269's),
+// a fresh attack press (ControlModule 0x2710: pressed this frame) from the jab's 2nd frame to the end of MHUR's input
+// span (ANS_AttackComboInputSpan: jab 1 to 33.4, jab 2 to 28.0) is remembered, and at MHUR's chain frame
+// (AN_AttackComboChain: jab 1 28.4, jab 2 23.1 -> 28 / 23) the next jab starts there and then: the combo count put to
+// this jab's (ComboModule reset, then counted up) and func_269 run (it counts one more and plays that jab's motion,
+// clearing the hitboxes and the status flags, as Mario's own chain does). The ACMD sets no combo flag any more, so
+// Mario's own chaining (a press while 0x2100000D is on, or held through a hit) never fires. A press after the span
+// does nothing until the IASA (44 / 36: Smash's own cancel, a new jab)
 int cem_jab_buf;
-int cem_jab_n;
+int cem_jab_m;
 int cem_jab_skip;
+
+int cem_jab_n()                         // the jab playing: 1 / 2 / 3
+{
+    int m;
+    m = MotionModule(0x7);
+    if (m == 0x52)
+    {
+        return 3;
+    }
+    if (m == 0x51)
+    {
+        return 2;
+    }
+    return 1;
+}
 
 int cem_jab_span(int n)                 // MHUR's ANS_AttackComboInputSpan end (Smash frames 33.4 / 28.0)
 {
@@ -37486,29 +37502,59 @@ int cem_jab_span(int n)                 // MHUR's ANS_AttackComboInputSpan end (
     return 28;
 }
 
-void cem_jab_input()
+int cem_jab_chain(int n)                // MHUR's AN_AttackComboChain (28.4 / 23.1)
+{
+    if (n <= 1)
+    {
+        return 28;
+    }
+    return 23;
+}
+
+void cem_jab_next(int n)                // jab n + 1 now
+{
+    int k;
+    ComboModule(0x2);
+    k = 0;
+    while (k < n)
+    {
+        ComboModule(0x1, 0);
+        k += 1;
+    }
+    func_269();
+}
+
+void cem_jab_frame()
 {
     int n;
-    n = ComboModule(0);
-    if (n != cem_jab_n)
+    int m;
+    float f;
+    if (global4 != 0x25)
     {
-        cem_jab_n = n;
         cem_jab_buf = 0;
-    }
-    if (cem_jab_skip)
-    {
-        cem_jab_skip = 0;
+        cem_jab_m = 0;
         return;
     }
-    if (n >= 1 && n < WorkModule(0x6, 0x13000107) && ControlModule(0x2710, 0) &&
-        MotionModuleF(0x1) <= (float)cem_jab_span(n))
+    m = MotionModule(0x7);
+    if (m != cem_jab_m)                 // a new jab (its first frame: the press that started it isn't a new one)
+    {
+        cem_jab_m = m;
+        cem_jab_buf = 0;
+        cem_jab_skip = 1;
+    }
+    n = cem_jab_n();
+    f = MotionModuleF(0x1);
+    if (cem_jab_skip == 0 && n < 3 && ControlModule(0x2710, 0) && f <= (float)cem_jab_span(n))
     {
         cem_jab_buf = 1;
     }
-    if (cem_jab_buf && WorkModule(0x10, 0x2100000d))
+    cem_jab_skip = 0;
+    if (cem_jab_buf && n < 3 && f >= (float)cem_jab_chain(n))
     {
-        WorkModule(0x2710, 0x21000012);
         cem_jab_buf = 0;
+        cem_jab_next(n);
+        cem_jab_m = MotionModule(0x7);
+        cem_jab_skip = 1;
     }
 }
 
@@ -38522,19 +38568,24 @@ void cem_a_main()
 }
 
 // ---------------------------------------------------------------- gamma: Structural Slab (0x155)
-// v2.4 (the user: "make gamma act like how it does in MHUR"): no hold. MHUR's BP_ActionAttack_Unique3 fires at once and
-// plays sa040 (ground) / sa050 (air) to its end (BP_AnimEndDelay); the aim is the stick at the press (set once: the
-// arms posed for it); the ball leaves at the montage's AN_ProjectileNotify (clip 0.733 s, at its time stretch: Smash
-// frame 24). Kept from the user's design: pushed a little away from the aim, a slight air stall until the throw, his
-// momentum kept x 1.1. The strips: the start (clip 0 - 0.167 s), the arms-forward part (0.167 - 0.733 s, the old hold
-// strip, played once), the fling (0.733 s - AN_AttackEnd 1.5 s)
+// v2.5 (the user): holdable up to 1 s. A tap (the button let go during the start) plays MHUR's sa040 / sa050 straight
+// through (v2.4: MHUR's BP_ActionAttack_Unique3 fires at once), the aim the stick's when it was let go, the ball at the
+// montage's AN_ProjectileNotify (clip 0.733 s at its x2 time stretch: Smash frame 24); held past the start, the
+// arms-forward part loops while the stick aims (front half only, the arms following), and the fling (the ball on its
+// 1st frame: the notify's point) comes on the release or when the second is up. Kept from the user's design: pushed a
+// little away from the aim, a slight air stall until the throw, his momentum kept x 1.1; its ball forms its slab on
+// an opponent. The strips: the start (clip 0 - 0.167 s), the arms-forward part (0.167 - 0.733 s), the fling (0.733 s -
+// AN_AttackEnd 1.5 s)
 int cem_g_start_len() { return 6; }     // sa040 / sa050 0 - 0.167 s (x2 time stretch: 5 frames + 1)
-int cem_g_hold_len() { return 20; }     // the arms-forward strip's frames (clip 5 - 22)
+int cem_g_hold_len() { return 20; }     // the arms-forward strip's frames (clip 5 - 22): its loop while held
 int cem_g_shot_len() { return 47; }     // the fling strip's (22 - 45: to MHUR's AN_AttackEnd 1.5 s)
-int cem_g_fire_at() { return 24; }      // MHUR's AN_ProjectileNotify (sa040 / sa050 0.733 s -> Smash frame 23.9)
+int cem_g_fire_at() { return 24; }      // a tap: MHUR's AN_ProjectileNotify (sa040 / sa050 0.733 s -> Smash frame 23.9)
+int cem_g_hold_max() { return 60; }     // held at most 1 s (the user), from the press
 float cem_g_push() { return 1.2f; }     // pushed away from the aim at the fling (units a frame)
 float cem_g_mult() { return 1.1f; }     // his momentum kept, x this
 float cem_g_fall() { return 0.6f; }     // the air stall: fall speed at most this until the throw
+int cem_g_tap;          // let go during the start: straight through
+int cem_g_t0;           // the frame before the fling's 1st
 
 int cem_g_loop()
 {
@@ -38548,21 +38599,59 @@ int cem_g_loop()
         cem_situation();
     }
     cem_t += 1;
-    mid = cem_g_fire_at() - cem_g_start_len();     // the arms-forward part: 18 frames (its 20-frame strip at 20 / 18)
-    if (cem_t < cem_g_start_len())                  // the start (arms out)
+    mid = cem_g_fire_at() - cem_g_start_len();     // the arms-forward part straight through: 18 frames
+    if (cem_ph == 0)                                // the start (arms out)
     {
+        if (cem_g_tap == 0 && ControlModule(0x2712, 0x1))
+        {
+            cem_read_aim();
+        }
+        else
+        {
+            cem_g_tap = 1;                          // let go: the aim stays as it was then
+        }
         cem_strip(0x229, 0x239, (float)cem_t);
         cem_g_stall();
+        if (cem_t < cem_g_start_len())
+        {
+            return 0;
+        }
+        cem_ph = 1;
+        if (cem_g_tap)
+        {
+            cem_ph = 3;
+        }
         return 0;
     }
-    if (cem_t < cem_g_fire_at())
+    if (cem_ph == 1)                                // the hold: the stick aims, the arms-forward part loops
     {
-        f = (float)((cem_t - cem_g_start_len()) * (cem_g_hold_len() - 1)) / (float)(mid - 1);
-        cem_strip(0x22d, 0x23d, (float)(cem_nv() * cem_min_i((int)f, cem_g_hold_len() - 1)) + cem_aimf());
+        if (ControlModule(0x2712, 0x1))
+        {
+            cem_read_aim();                         // (the release frame keeps the aim it had while held)
+        }
         cem_g_stall();
+        f = (float)(cem_nv() * ((cem_t - cem_g_start_len()) % cem_g_hold_len())) + cem_aimf();
+        cem_strip(0x22d, 0x23d, f);
+        if (ControlModule(0x2712, 0x1) == 0 || cem_t >= cem_g_hold_max())
+        {
+            cem_ph = 2;                             // let go / the second up: the fling from the next frame
+            cem_g_t0 = cem_t;
+        }
         return 0;
     }
-    f = (float)(cem_nv() * cem_min_i(cem_t - cem_g_fire_at() + 1, cem_g_shot_len() - 1)) + cem_aimf();
+    if (cem_ph == 3)                                // a tap: the arms-forward part once, at MHUR's timing
+    {
+        if (cem_t < cem_g_fire_at())
+        {
+            f = (float)((cem_t - cem_g_start_len()) * (cem_g_hold_len() - 1)) / (float)(mid - 1);
+            cem_strip(0x22d, 0x23d, (float)(cem_nv() * cem_min_i((int)f, cem_g_hold_len() - 1)) + cem_aimf());
+            cem_g_stall();
+            return 0;
+        }
+        cem_ph = 2;
+        cem_g_t0 = cem_t - 1;
+    }
+    f = (float)(cem_nv() * cem_min_i(cem_t - cem_g_t0, cem_g_shot_len() - 1)) + cem_aimf();
     cem_strip(0x231, 0x241, f);
     if (cem_fired == 0)
     {
@@ -38587,7 +38676,7 @@ int cem_g_loop()
             KineticModule(0xe, 0x3, 0x6, vx, 0, 0, 0, 0);
         }
     }
-    if (cem_t - cem_g_fire_at() >= cem_g_shot_len() - 2)
+    if (cem_t - cem_g_t0 >= cem_g_shot_len() - 1)
     {
         cem_finish();
     }
@@ -38606,6 +38695,8 @@ void cem_g_stall()
 void cem_g_main()
 {
     cem_ph = 0;
+    cem_g_tap = 0;
+    cem_g_t0 = 0;
     cem_t = 0;
     cem_fired = 0;
     cem_aim = 0;
@@ -38642,9 +38733,16 @@ int cem_b_dive_max() { return 90; }     // the dive never lands: the air ending 
 int cem_b_land_slam() { return 25; }    // sa012: AN_ProjectileNotify (WrappedUnique2) at 0.6 s -> frame 25
 int cem_b_land_len() { return 38; }     // sa012 (0.9 s, x1.5 stretch)
 int cem_b_air_end_len() { return 16; }  // sa013 (0.5 s, x2 stretch)
-int cem_b_hold_max() { return 90; }     // the hold: 1.5 s at most (a guess)
-int cem_b_step() { return 8; }          // a new section every this many frames while held (a guess)
-float cem_b_reach() { return 6.0f; }    // the first section's near side this far in front of him (a guess)
+// v2.5: MHUR's DB (Projectile/Generator/Ch101/Shot.json "Unique2": 数 4 / 6 / 8, 発射間隔 0.1 s, 開始距離 300 cm,
+// 生成距離間隔 295 cm, 生成検知+Z / -Z 300 / -700 (-1000 / -1350) cm; Character/Ch101/AttackParam.json Attack_Unique2
+// 硬直時間 0.4 / 0.45 / 0.5 s), the wall at half MHUR's size (the user)
+int cem_b_hold_max()                    // the hold: until every section is placed (数 x 発射間隔: 24 / 36 / 48 frames;
+{                                       // MHUR's 硬直時間 0.4 s = 24 at L1; 0.45 / 0.5 s at L4 / L9 are shorter: MHUR
+    return cem_b_count() * cem_b_step();        // places the rest during the rise)
+}
+int cem_b_step() { return 6; }          // 発射間隔 0.1 s
+float cem_b_reach() { return 19.6f - 0.5f * cem_b_w(); }    // 開始距離 300 cm to the first section's centre, halved
+                                                            // (19.6), less half its cell (cem_b_begin adds it back)
 float cem_b_body() { return 8.0f; }     // his body: half its width on the stage plane
 float cem_b_dive_v() { return 3.2f; }   // the dive's fall speed (a guess)
 
@@ -38654,8 +38752,26 @@ float cem_b_dive_v() { return 3.2f; }   // the dive's fall speed (a guess)
 // forward. Never back onto itself (a reversal is ignored), never back behind the first one on the stage line unless it
 // has been into Z, never through him (around him, into the screen), never past a ledge.
 float cem_b_size() { return 1.0f; }    // v2.3: one size at every level (MHUR's Projectile children)
-float cem_b_w() { return 21.6f * cem_b_size(); }      // a section's width (cemwall.c cw_width(): wall_00's 330 cm, half)
-int cem_b_count() { return 5; }         // sections a wall: ~108 long at half size (v2's walls 100 - 130; a guess)
+float cem_b_w() { return 19.25f * cem_b_size(); }     // v2.5: the sections' spacing (生成距離間隔 295 cm, half; a section
+                                                        // is 21.6 wide: they overlap a little, as MHUR's)
+int cem_b_count()                       // v2.5: sections a wall (数): 4, 6 at levels 4 - 8, 8 at 9
+{
+    return 4 + 2 * cem_tier(cem_lv_b);
+}
+float cem_b_down()                      // v2.5: how far down the next section looks for its ground (生成検知-Z, half)
+{
+    if (cem_tier(cem_lv_b) == 2)
+    {
+        return 88.1f;
+    }
+    if (cem_tier(cem_lv_b) == 1)
+    {
+        return 65.2f;
+    }
+    return 45.7f;
+}
+float cem_wfy;          // v2.5: the ground the last floor test found (the next section stands on it)
+int cem_wcells3;
 int cem_wix;            // the last section's cell (X, Z), from the first one's
 int cem_wiz;
 float cem_wx0;          // the first section's X
@@ -38705,10 +38821,14 @@ int cem_b_taken(int ix, int iz)
     int w;
     c = cem_b_cell(ix, iz);
     k = 0;
-    while (k < 6)
+    while (k < 9)
     {
         w = cem_wcells;
-        if (k >= 3)
+        if (k >= 6)
+        {
+            w = cem_wcells3;
+        }
+        else if (k >= 3)
         {
             w = cem_wcells2;
         }
@@ -38746,6 +38866,10 @@ void cem_b_take(int ix, int iz)
     {
         cem_wcells2 += cem_b_cell(ix, iz) * cem_pow512(k - 3);
     }
+    else if (k < 9)
+    {
+        cem_wcells3 += cem_b_cell(ix, iz) * cem_pow512(k - 6);
+    }
 }
 
 // a section at cell (ix, iz)
@@ -38757,6 +38881,10 @@ void cem_b_section(int dir, int ix, int iz)
     cem_wiz = iz;
     cem_wx = cem_wx0 + (float)ix * cem_b_w();
     cem_wz = (float)iz * cem_b_w();
+    if (cem_wseg > 1)
+    {
+        cem_wy = cem_wfy;               // v2.5: on the ground its floor test found (MHUR's ground search)
+    }
     cem_b_take(ix, iz);
     cem_spawn(7, 5 + 16 * cem_lv_b + 256 * (cem_seq_w % 64), cem_wx, cem_wy,
               (float)(dir + 8 * cem_wseg + 512 * (int)(2.0f * cem_wz + 200.5f)));
@@ -38774,6 +38902,7 @@ void cem_b_begin()
     cem_wturn = 0;
     cem_wcells = 0;
     cem_wcells2 = 0;
+    cem_wcells3 = 0;
     cem_wy = WorkModuleF(0, 0x0f000001);
     cem_wx0 = WorkModuleF(0, 0x0f000000) + lr * (cem_b_reach() + 0.5f * cem_b_w());
     cem_wfirst = cem_b_xdir(lr);
@@ -38823,11 +38952,16 @@ int cem_b_wanted()
 int cem_b_floor(float x)
 {
     WorkModule(0, x, 0x0f0003d0);
-    WorkModule(0, cem_wy + 6.0f, 0x0f0003d1);
+    WorkModule(0, cem_wy + 19.6f, 0x0f0003d1);     // v2.5: MHUR's 生成検知+Z 300 cm / -Z (cem_b_down), half
     WorkModule(0, x, 0x0f0003d2);
-    WorkModule(0, cem_wy - 12.0f, 0x0f0003d3);
+    WorkModule(0, cem_wy - cem_b_down(), 0x0f0003d3);
     WorkModule(0, 1.0f, 0x0f0003d4);    // world space, passable platforms counted
-    return WorkModuleF(0, 0x0f0003d4) > 0.5f;
+    if (WorkModuleF(0, 0x0f0003d4) < 0.5f || WorkModuleF(0, 0x0f0003d8) != 1.0f)
+    {
+        return 0;                       // no ground (a ledge), or a wall / ceiling met first
+    }
+    cem_wfy = WorkModuleF(0, 0x0f0003d7);
+    return 1;
 }
 
 // can the next section go `dir` from the last one: 1 yes (cem_nix / cem_niz set)

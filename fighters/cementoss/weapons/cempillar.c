@@ -997,16 +997,47 @@ void cm_remove()
 // the model: the variant's motion (0 / 1 / 2: L1 / L2 / L3, the other variants hidden) and its length (ModelModule 7:
 // weapons name joints 0x7D0 + bone, tools/cementoss_build.py blocks): a rising block's Tip up its Y (v2.2: MHUR's
 // mesh at his scale, its base at the origin), the slab's Tip / Base along +Z / -Z
+// v2.5 (MHUR's DB: Any ひび割れ体力): at its crack health MHUR swaps in the block's _Crack mesh; here the cracked copy
+// of its variant (cementoss_build.py: wall / slab 3 - 5, pillar 8 - 15), the intact one scaled to nothing
+float cm_crack_hp;
+int cm_cracked()
+{
+    return cm_hp <= cm_crack_hp;
+}
+
+void cm_scale(int v, float s)           // variant v's Tip / Base scaled (0: hidden)
+{
+    ModelModule(0, 0x7d1 + 2 * v, s, s, s);
+    ModelModule(0, 0x7d2 + 2 * v, s, s, s);
+}
+
+int cm_var3()                           // a wall's / slab's variant: its tier, or its cracked copy (+ 3)
+{
+    if (cm_cracked())
+    {
+        cm_scale(cm_tier(), 0);
+        cm_scale(cm_tier() + 3, 1.0f);
+        return cm_tier() + 3;
+    }
+    cm_scale(cm_tier() + 3, 0);
+    cm_scale(cm_tier(), 1.0f);
+    return cm_tier();
+}
+
 void cm_model(float tip, float base)
 {
-    ModelModule(0x7, 0x7d1 + 2 * cm_tier(), 0, 0, tip);
-    ModelModule(0x7, 0x7d2 + 2 * cm_tier(), 0, 0, -base);
+    int v;
+    v = cm_var3();
+    ModelModule(0x7, 0x7d1 + 2 * v, 0, 0, tip);
+    ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, -base);
 }
 
 void cm_model_up(float len)
 {
-    ModelModule(0x7, 0x7d1 + 2 * cm_tier(), 0, len, 0);
-    ModelModule(0x7, 0x7d2 + 2 * cm_tier(), 0, 0, 0);
+    int v;
+    v = cm_var3();
+    ModelModule(0x7, 0x7d1 + 2 * v, 0, len, 0);
+    ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, 0);
 }
 
 // a rising block's turn (v2.2: its growth is its +Y): 3 up (none), 4 down (ceiling: 180 about X), 1 / 2 sideways
@@ -1182,13 +1213,56 @@ void cem_frame()
 // collision a solid box of the same length every frame; growth never stops for a fighter (the cave pushes him out /
 // carries him on top); its hitbox (個性1(柱)_LevelN: 60 - 80 / 7.5, a launch the way it grows) only while it grows;
 // standing: its health (breakable); it stands cm_life() frames, then crumbles; at most 7 (the oldest crumbles).
-int cp_rise() { return 18; }            // frames to full height (a guess: MHUR's rise time isn't in the uploads)
-int cp_cap() { return 7; }
-float cp_height() { return 37.6f; }     // v2.4: MHUR's pillar length 576 cm x LevelScale (its executable, ACement's
-                                        // spawn 0x1441b17a0) at half his scale (the user, bug 28: 75.2 -> 37.6)
-float cp_width() { return 12.4f; }      // SM_ef_Ch101_wall_01's 190 cm side, halved (its collision mesh: the same bounds)
+// v2.5: MHUR's DB (Projectile/Bullet/Ch101/Unique1.json; L4 = levels 4 - 8, L9 = 9) and Unique1_Shot.json's
+// LevelScale; health in Smash %: MHUR's / 7.5 (as its damage)
+int cp_rise() { return 60 + 12 * cm_tier(); }   // スケール Z 開始から終了への到達時間 1 / 1.2 / 1.4 s (推移タイプ Sub)
+int cp_hit_end() { return 30 + 6 * cm_tier(); } // h1 終了時間 0.5 / 0.6 / 0.7 s: its hitbox from its start
+int cp_cap() { return 3; }              // Any 最大設置数 3
+float cp_height()                       // 576 cm (MHUR's executable, ACement 0x1441b17a0) x LevelScale 1 / 1.6 / 2,
+{                                       // halved (the user): 37.6 / 60.2 / 75.2
+    if (cm_tier() == 2)
+    {
+        return 75.2f;
+    }
+    if (cm_tier() == 1)
+    {
+        return 60.16f;
+    }
+    return 37.6f;
+}
+float cp_width()                        // SM_ef_Ch101_wall_01's 190 cm x スケール XY 2 / 2.4 / 3, halved: 24.8 / 29.8 /
+{                                       // 37.2
+    if (cm_tier() == 2)
+    {
+        return 37.2f;
+    }
+    if (cm_tier() == 1)
+    {
+        return 29.76f;
+    }
+    return 24.8f;
+}
+float cp_xy()                           // its tier's cross-section over L1's (the lying variants: scaled by the MSC)
+{
+    return cp_width() / 24.8f;
+}
 float cp_top_safe() { return 50.0f; }   // its top stays this far under the top blast line (a rider is not KO'd riding)
-float cp_hp() { return 40.0f; }         // health at level 1 (a guess: MHUR gives none), x the size
+float cp_hp()                           // Any 体力 300 / 400 / 500 -> / 7.5
+{
+    return (300.0f + 100.0f * (float)cm_tier()) / 7.5f;
+}
+float cp_crack()                        // Any ひび割れ体力 100 / 133 / 166 -> / 7.5
+{
+    if (cm_tier() == 2)
+    {
+        return 166.0f / 7.5f;
+    }
+    if (cm_tier() == 1)
+    {
+        return 133.0f / 7.5f;
+    }
+    return 100.0f / 7.5f;
+}
 
 float cp_damage()                       // MHUR ParamDB DamageParamTable 個性1(柱)_Level1-9: 60 63 66 70 72 74 76 78 80
 {
@@ -1241,7 +1315,8 @@ void cm_start()
 {
     float top;
     cm_full = cp_height() * cm_size();
-    cm_hp = cp_hp() * cm_size();
+    cm_hp = cp_hp();
+    cm_crack_hp = cp_crack();
     if (cp_dir() == 3)                  // cut short by what is in its way (MHUR's sweep)
     {
         cm_full = cm_free(cm_x, cm_y, 0, 1.0f, cm_full);
@@ -1344,18 +1419,34 @@ int cp_other()                          // its motion's other variant
     return v + 4;
 }
 
-// its model at cm_len along its growth
+// its model at cm_len along its growth; v2.5: cracked (+ 8) at its crack health; a lying one at its tier's size
 void cp_model()
 {
     int v;
+    float s;
     v = cp_var();
-    cp_show(cp_other(), 0);
-    cp_show(v, 1.0f);
+    s = 1.0f;
     if (v == 3 || v == 7)
+    {
+        s = cp_xy();
+    }
+    cp_show(cp_other(), 0);
+    cp_show(cp_other() + 8, 0);
+    if (cm_cracked())
+    {
+        cp_show(v, 0);
+        v = v + 8;
+    }
+    else
+    {
+        cp_show(v + 8, 0);
+    }
+    cp_show(v, s);
+    if (v % 8 == 3 || v % 8 == 7)
     {
         ModelModule(0x7, 0x7d1 + 2 * v, 0, 0, cm_len * cp_zs());
     }
-    else if (v >= 4)
+    else if (v % 8 >= 4)
     {
         ModelModule(0x7, 0x7d1 + 2 * v, 0, -cm_len, 0);
     }
@@ -1428,7 +1519,15 @@ void cm_run()
             cm_len = 0.3f;
         }
         cp_apply();
-        cm_hitbox(cp_damage(), cp_angle(), cm_kbg(1.5f), 40, cp_width() * cm_size() * 0.5f, 0, 0, cp_hy(), cp_hz(), 0);
+        if (cm_pt < cp_hit_end())       // v2.5: its hit lasts MHUR's h1 終了時間 (the rise goes on after it)
+        {
+            cm_hitbox(cp_damage(), cp_angle(), cm_kbg(1.5f), 40, cp_width() * cm_size() * 0.5f, 0, 0, cp_hy(), cp_hz(),
+                      0);
+        }
+        else if (cm_pt == cp_hit_end())
+        {
+            cm_hit_off();
+        }
         if (cm_pt >= cp_rise())
         {
             cm_phase = 1;

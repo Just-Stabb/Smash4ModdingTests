@@ -414,16 +414,47 @@ void cm_remove()
 // the model: the variant's motion (0 / 1 / 2: L1 / L2 / L3, the other variants hidden) and its length (ModelModule 7:
 // weapons name joints 0x7D0 + bone, tools/cementoss_build.py blocks): a rising block's Tip up its Y (v2.2: MHUR's
 // mesh at his scale, its base at the origin), the slab's Tip / Base along +Z / -Z
+// v2.5 (MHUR's DB: Any ひび割れ体力): at its crack health MHUR swaps in the block's _Crack mesh; here the cracked copy
+// of its variant (cementoss_build.py: wall / slab 3 - 5, pillar 8 - 15), the intact one scaled to nothing
+float cm_crack_hp;
+int cm_cracked()
+{
+    return cm_hp <= cm_crack_hp;
+}
+
+void cm_scale(int v, float s)           // variant v's Tip / Base scaled (0: hidden)
+{
+    ModelModule(0, 0x7d1 + 2 * v, s, s, s);
+    ModelModule(0, 0x7d2 + 2 * v, s, s, s);
+}
+
+int cm_var3()                           // a wall's / slab's variant: its tier, or its cracked copy (+ 3)
+{
+    if (cm_cracked())
+    {
+        cm_scale(cm_tier(), 0);
+        cm_scale(cm_tier() + 3, 1.0f);
+        return cm_tier() + 3;
+    }
+    cm_scale(cm_tier() + 3, 0);
+    cm_scale(cm_tier(), 1.0f);
+    return cm_tier();
+}
+
 void cm_model(float tip, float base)
 {
-    ModelModule(0x7, 0x7d1 + 2 * cm_tier(), 0, 0, tip);
-    ModelModule(0x7, 0x7d2 + 2 * cm_tier(), 0, 0, -base);
+    int v;
+    v = cm_var3();
+    ModelModule(0x7, 0x7d1 + 2 * v, 0, 0, tip);
+    ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, -base);
 }
 
 void cm_model_up(float len)
 {
-    ModelModule(0x7, 0x7d1 + 2 * cm_tier(), 0, len, 0);
-    ModelModule(0x7, 0x7d2 + 2 * cm_tier(), 0, 0, 0);
+    int v;
+    v = cm_var3();
+    ModelModule(0x7, 0x7d1 + 2 * v, 0, len, 0);
+    ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, 0);
 }
 
 // a rising block's turn (v2.2: its growth is its +Y): 3 up (none), 4 down (ceiling: 180 about X), 1 / 2 sideways
@@ -605,26 +636,54 @@ float cm_vy;
 float cm_rx;            // the request's point
 float cm_ry;
 int cm_rsurf;
-int cb_life()                           // gamma's ball 2 s (MHUR's); alpha's flies on until a surface or the blast zone
-{                                       // (v2.4, the user's bug 30: it pierces), 10 s at most
+int cb_life() { return 120; }           // v2.5: 寿命 2 s (DB Unique1_Shot / Unique3_Shot.json); alpha's pierces (the user,
+                                        // bug 30) until a surface, the blast zone or this
+
+// v2.5: MHUR's DB (Projectile/Bullet/Ch101/Unique1_Shot.json / Unique3_Shot.json): gravity 変化後重力 from 重力変化時刻
+// (none before), its scale 0.1 -> 1 over スケール XYZ 開始から終了への到達時間 (its hit and its model)
+int cb_gt()                             // 重力変化時刻 0.1 / 0.3 s
+{
     if (cm_type == 1)
     {
-        return 600;
+        return 6;
     }
-    return 120;
+    return 18;
+}
+
+float cb_g()                            // 変化後重力 1200 / 980.6 cm/s/s -> units a frame a frame
+{
+    if (cm_type == 1)
+    {
+        return 0.04349f;
+    }
+    return 0.03554f;
+}
+
+float cb_scale()                        // 0.1 -> 1 over 0.1 / 0.05 s (推移タイプ Sub)
+{
+    float u;
+    if (cm_type == 1)
+    {
+        u = (float)cm_t / 6.0f;
+    }
+    else
+    {
+        u = (float)cm_t / 3.0f;
+    }
+    return 0.1f + 0.9f * cm_ease(u);
 }
 
 int cb_out()                            // past a blast line (StageData 0 left, 1 right, 2 top, 3 bottom)
 {
     return cm_x < StageData(0) || cm_x > StageData(0x1) || cm_y > StageData(0x2) || cm_y < StageData(0x3);
 }
-float cb_speed()
+float cb_speed()                        // v2.5: 基本速度 8000 / 13000 cm/s (DB) -> 17.4 / 28.27 a frame
 {
     if (cm_type == 1)
     {
-        return 3.2f;
+        return 17.4f;
     }
-    return 2.6f;
+    return 28.27f;
 }
 
 float cb_damage()                       // MHUR / 7.5: alpha 40 .. 60, gamma 44 .. 60
@@ -689,9 +748,9 @@ float cb_radius()                       // v2.4: MHUR's hit capsules (BPB_Cement
 {                                       // gamma r 96 cm (8.35 / 12.5)
     if (cm_type == 1)
     {
-        return 8.35f * cm_size();
+        return 8.35f * cb_scale();
     }
-    return 12.5f * cm_size();
+    return 12.5f * cb_scale();
 }
 
 float cb_half()                         // gamma's capsule: half-height 144 cm (its straight part +-48 cm = 6.3)
@@ -700,7 +759,7 @@ float cb_half()                         // gamma's capsule: half-height 144 cm (
     {
         return 0;
     }
-    return 6.3f * cm_size();
+    return 6.3f * cb_scale();
 }
 
 // the stage between here and the next step (LINE_* variables, world space); passable platforms only when falling
@@ -822,7 +881,12 @@ void cm_run()
     }
     cm_x = cm_x + cm_vx;
     cm_y = cm_y + cm_vy;
+    if (cm_t >= cb_gt())
+    {
+        cm_vy = cm_vy - cb_g();
+    }
     cm_place(cm_x, cm_y, 0);
+    ModelModule(0, 0x7d1, cb_scale(), cb_scale(), cb_scale());
     cb_hitbox();
 }
 '''
@@ -832,13 +896,56 @@ PILLAR = r'''
 // collision a solid box of the same length every frame; growth never stops for a fighter (the cave pushes him out /
 // carries him on top); its hitbox (個性1(柱)_LevelN: 60 - 80 / 7.5, a launch the way it grows) only while it grows;
 // standing: its health (breakable); it stands cm_life() frames, then crumbles; at most 7 (the oldest crumbles).
-int cp_rise() { return 18; }            // frames to full height (a guess: MHUR's rise time isn't in the uploads)
-int cp_cap() { return 7; }
-float cp_height() { return 37.6f; }     // v2.4: MHUR's pillar length 576 cm x LevelScale (its executable, ACement's
-                                        // spawn 0x1441b17a0) at half his scale (the user, bug 28: 75.2 -> 37.6)
-float cp_width() { return 12.4f; }      // SM_ef_Ch101_wall_01's 190 cm side, halved (its collision mesh: the same bounds)
+// v2.5: MHUR's DB (Projectile/Bullet/Ch101/Unique1.json; L4 = levels 4 - 8, L9 = 9) and Unique1_Shot.json's
+// LevelScale; health in Smash %: MHUR's / 7.5 (as its damage)
+int cp_rise() { return 60 + 12 * cm_tier(); }   // スケール Z 開始から終了への到達時間 1 / 1.2 / 1.4 s (推移タイプ Sub)
+int cp_hit_end() { return 30 + 6 * cm_tier(); } // h1 終了時間 0.5 / 0.6 / 0.7 s: its hitbox from its start
+int cp_cap() { return 3; }              // Any 最大設置数 3
+float cp_height()                       // 576 cm (MHUR's executable, ACement 0x1441b17a0) x LevelScale 1 / 1.6 / 2,
+{                                       // halved (the user): 37.6 / 60.2 / 75.2
+    if (cm_tier() == 2)
+    {
+        return 75.2f;
+    }
+    if (cm_tier() == 1)
+    {
+        return 60.16f;
+    }
+    return 37.6f;
+}
+float cp_width()                        // SM_ef_Ch101_wall_01's 190 cm x スケール XY 2 / 2.4 / 3, halved: 24.8 / 29.8 /
+{                                       // 37.2
+    if (cm_tier() == 2)
+    {
+        return 37.2f;
+    }
+    if (cm_tier() == 1)
+    {
+        return 29.76f;
+    }
+    return 24.8f;
+}
+float cp_xy()                           // its tier's cross-section over L1's (the lying variants: scaled by the MSC)
+{
+    return cp_width() / 24.8f;
+}
 float cp_top_safe() { return 50.0f; }   // its top stays this far under the top blast line (a rider is not KO'd riding)
-float cp_hp() { return 40.0f; }         // health at level 1 (a guess: MHUR gives none), x the size
+float cp_hp()                           // Any 体力 300 / 400 / 500 -> / 7.5
+{
+    return (300.0f + 100.0f * (float)cm_tier()) / 7.5f;
+}
+float cp_crack()                        // Any ひび割れ体力 100 / 133 / 166 -> / 7.5
+{
+    if (cm_tier() == 2)
+    {
+        return 166.0f / 7.5f;
+    }
+    if (cm_tier() == 1)
+    {
+        return 133.0f / 7.5f;
+    }
+    return 100.0f / 7.5f;
+}
 
 float cp_damage()                       // MHUR ParamDB DamageParamTable 個性1(柱)_Level1-9: 60 63 66 70 72 74 76 78 80
 {
@@ -891,7 +998,8 @@ void cm_start()
 {
     float top;
     cm_full = cp_height() * cm_size();
-    cm_hp = cp_hp() * cm_size();
+    cm_hp = cp_hp();
+    cm_crack_hp = cp_crack();
     if (cp_dir() == 3)                  // cut short by what is in its way (MHUR's sweep)
     {
         cm_full = cm_free(cm_x, cm_y, 0, 1.0f, cm_full);
@@ -994,18 +1102,34 @@ int cp_other()                          // its motion's other variant
     return v + 4;
 }
 
-// its model at cm_len along its growth
+// its model at cm_len along its growth; v2.5: cracked (+ 8) at its crack health; a lying one at its tier's size
 void cp_model()
 {
     int v;
+    float s;
     v = cp_var();
-    cp_show(cp_other(), 0);
-    cp_show(v, 1.0f);
+    s = 1.0f;
     if (v == 3 || v == 7)
+    {
+        s = cp_xy();
+    }
+    cp_show(cp_other(), 0);
+    cp_show(cp_other() + 8, 0);
+    if (cm_cracked())
+    {
+        cp_show(v, 0);
+        v = v + 8;
+    }
+    else
+    {
+        cp_show(v + 8, 0);
+    }
+    cp_show(v, s);
+    if (v % 8 == 3 || v % 8 == 7)
     {
         ModelModule(0x7, 0x7d1 + 2 * v, 0, 0, cm_len * cp_zs());
     }
-    else if (v >= 4)
+    else if (v % 8 >= 4)
     {
         ModelModule(0x7, 0x7d1 + 2 * v, 0, -cm_len, 0);
     }
@@ -1078,7 +1202,15 @@ void cm_run()
             cm_len = 0.3f;
         }
         cp_apply();
-        cm_hitbox(cp_damage(), cp_angle(), cm_kbg(1.5f), 40, cp_width() * cm_size() * 0.5f, 0, 0, cp_hy(), cp_hz(), 0);
+        if (cm_pt < cp_hit_end())       // v2.5: its hit lasts MHUR's h1 終了時間 (the rise goes on after it)
+        {
+            cm_hitbox(cp_damage(), cp_angle(), cm_kbg(1.5f), 40, cp_width() * cm_size() * 0.5f, 0, 0, cp_hy(), cp_hz(),
+                      0);
+        }
+        else if (cm_pt == cp_hit_end())
+        {
+            cm_hit_off();
+        }
         if (cm_pt >= cp_rise())
         {
             cm_phase = 1;
@@ -1118,11 +1250,37 @@ SLAB = r'''
 // ---- the slab (gamma): a platform (drop-through) spreading where the ball met: from a wall out (a shelf), on a floor /
 // under a ceiling / in the air both ways; its collision the line along its top, the same length every frame; stands
 // cm_life() frames, then shrinks away; the 4th newest and older go at once (at most 3 alive).
-int cs_spread() { return 15; }          // a guess (MHUR's spread time isn't in the uploads)
-int cs_cap() { return 3; }
-float cs_length() { return 65.3f; }     // MHUR SM_ef_Ch101_wall_02: 500 cm x 23.5 / 180.1 (x the size)
-float cs_thick() { return 6.5f; }       // its 50 cm
-float cs_hp() { return 30.0f; }         // health at level 1 (a guess), x the size
+// v2.5: MHUR's DB (Projectile/Bullet/Ch101/Unique3.json Any; L4 = levels 4 - 8, L9 = 9): a warning (the slab spreads,
+// nothing solid, no hit: 警告メッシュ補間時間 0.25 s), a wait (補間終了後待ち時間 0.5 / 0.45 / 0.4 s), then the push-up
+// (突き上げ補間時間 0.1 s: it rises 0.7 of its thickness into place, solid from its start, its hitbox only then); without a
+// surface (made on an opponent) it goes 1 s later (設置先が存在しない時に消えるまでのディレイ 1.0)
+int cs_spread() { return 15; }          // 警告メッシュ補間時間 0.25 s
+int cs_wait() { return 30 - 3 * cm_tier(); }    // 補間終了後待ち時間 0.5 / 0.45 / 0.4 s
+int cs_push() { return 6; }             // 突き上げ補間時間 0.1 s
+int cs_cap() { return 3; }              // 最大設置数 3
+int cs_alone() { return 60; }           // 設置先が存在しない時に消えるまでのディレイ 1.0 s
+float cs_length()                       // the user's L1 size (SM_ef_Ch101_wall_02's 500 cm at his scale: v2.3's, "slabs
+{                                       // unchanged"), x MHUR's 補間後メッシュスケール over L1's: x 1 / 1.25 / 1.5
+    return 65.3f * (1.0f + 0.25f * (float)cm_tier());
+}
+float cs_thick()                        // its 50 cm, x 1 / 1.25 / 3 (Z 2 / 2.5 / 6)
+{
+    if (cm_tier() == 2)
+    {
+        return 19.5f;
+    }
+    return 6.5f * (1.0f + 0.25f * (float)cm_tier());
+}
+float cs_hp()                           // 体力 200 / 300 / 400 -> / 7.5
+{
+    return (200.0f + 100.0f * (float)cm_tier()) / 7.5f;
+}
+float cs_crack()                        // ひび割れ体力 100 / 150 / 200 -> / 7.5
+{
+    return (100.0f + 50.0f * (float)cm_tier()) / 7.5f;
+}
+float cs_rise;          // the push-up's offset below its place (its thickness -> 0)
+int cs_solid;           // its collision on (from the push-up)
 
 float cs_damage()                       // MHUR 73 77 81 85 88 91 94 97 100 / 7.5
 {
@@ -1163,9 +1321,12 @@ float cs_side()
 void cm_start()
 {
     cm_full = cs_length() * cm_size();
-    cm_hp = cs_hp() * cm_size();
+    cm_hp = cs_hp();
+    cm_crack_hp = cs_crack();
     cm_turn(1);
     cm_len = 0.5f;
+    cs_rise = cs_thick() * 0.7f;        // the warning shows its top part (on a floor: a sliver above it)
+    cs_solid = 0;
     cs_apply();
 }
 
@@ -1190,14 +1351,17 @@ void cs_apply()
         a = cm_x - cm_len * 0.5f;
         b = cm_x + cm_len * 0.5f;
     }
-    cm_box(a, cs_top() - cs_thick(), b, cs_top(), 3);   // v2.4 (bug 25): solid sides / underside, a drop-through top
-    cm_place((a + b) * 0.5f, cs_top(), 0);
+    if (cs_solid)
+    {
+        cm_box(a, cs_top() - cs_thick(), b, cs_top(), 3);   // v2.4 (bug 25): solid sides / underside, a drop-through top
+    }
+    cm_place((a + b) * 0.5f, cs_top() - cs_rise, 0);
     cm_model((b - a) * 0.5f, (b - a) * 0.5f);
 }
 
 void cm_run()
 {
-    if (cm_phase == 0)
+    if (cm_phase == 0)                  // the warning: it spreads (its thickness below its place), nothing solid
     {
         cm_len = cm_full * cm_ease((float)cm_pt / (float)cs_spread());
         if (cm_len < 0.5f)
@@ -1205,10 +1369,36 @@ void cm_run()
             cm_len = 0.5f;
         }
         cs_apply();
-        // 個性3(柱)_LevelN (73 - 100 / 7.5): a launch up (DirectionType 4), along its whole length while it spreads
+        if (cm_pt >= cs_spread())
+        {
+            cm_phase = 3;
+            cm_pt = 0;
+        }
+        return;
+    }
+    if (cm_phase == 3)                  // the wait
+    {
+        cs_apply();
+        if (cm_pt >= cs_wait())
+        {
+            cm_phase = 4;
+            cm_pt = 0;
+            cs_solid = 1;               // solid from the push-up's start (a fighter on it is carried onto its top)
+        }
+        return;
+    }
+    if (cm_phase == 4)                  // the push-up
+    {
+        cs_rise = cs_thick() * 0.7f * (1.0f - (float)cm_pt / (float)cs_push());
+        if (cs_rise < 0)
+        {
+            cs_rise = 0;
+        }
+        cs_apply();
+        // 個性3(柱)_LevelN (73 - 100 / 7.5): a launch up (DirectionType 4), along its whole length as it pushes up
         cm_hitbox(cs_damage(), 90, cm_kbg(1.2f), 40, cs_thick() * cm_size(), -cs_thick() * 0.5f, -cm_len * 0.5f,
                   -cs_thick() * 0.5f, cm_len * 0.5f, 0);
-        if (cm_pt >= cs_spread())
+        if (cm_pt >= cs_push())
         {
             cm_phase = 1;
             cm_pt = 0;
@@ -1224,7 +1414,7 @@ void cm_run()
                         WorkModuleF(0, 0x0f0003de));
         cm_opp_attacks(WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), WorkModuleF(0, 0x0f0003dd),
                        WorkModuleF(0, 0x0f0003de));
-        if (cm_pt >= cm_life() || cm_too_old(4, cs_cap(), 16) || cm_damaged())
+        if (cm_pt >= cm_life() || cm_too_old(4, cs_cap(), 16) || cm_damaged() || cm_surf == 0 && cm_pt >= cs_alone())
         {
             cm_hit_off();
             cm_phase = 2;
@@ -1252,11 +1442,44 @@ WALL = r'''
 // crumbles; breakable; walls older than the 3 newest crumble at once.
 int cw_cap() { return 3; }
 int cw_life() { return 3000; }
-int cw_rise() { return 12; }            // a guess (MHUR's rise time isn't in the uploads)
-float cw_height() { return 34.8f; }     // v2.4: MHUR's section height 533 cm x MaxScale (its executable, ARiseCement
-                                        // 0x1442a5d90; MaxScale is DB data: 1 taken) at half his scale (bug 28)
+// v2.5: MHUR's DB (Projectile/Bullet/Ch101/Unique2.json Any; L4 = levels 4 - 8, L9 = 9)
+int cw_rise()                           // (最大スケール - 初期スケール 0.01) / 伸びる速度 5 / 7 / 9 a second, linear: 0.148 /
+{                                       // 0.141 / 0.154 s
+    if (cm_tier() == 1)
+    {
+        return 8;
+    }
+    return 9;
+}
+float cw_height()                       // 533 cm (MHUR's executable, ARiseCement 0x1442a5d90) x 最大スケール 0.75 / 1 /
+{                                       // 1.4, halved (the user): 26.1 / 34.8 / 48.7
+    if (cm_tier() == 2)
+    {
+        return 48.68f;
+    }
+    if (cm_tier() == 1)
+    {
+        return 34.77f;
+    }
+    return 26.08f;
+}
 float cw_width() { return 21.6f; }      // SM_ef_Ch101_wall_00's 330 cm broad side, halved (= cem_b_w() in cementoss.c)
-float cw_hp() { return 50.0f; }         // health at level 1 (a guess), x the size
+float cw_hp()                           // 体力 400 / 500 / 600 -> / 7.5
+{
+    return (400.0f + 100.0f * (float)cm_tier()) / 7.5f;
+}
+float cw_crack()                        // ひび割れ体力 133 / 166 / 200 -> / 7.5
+{
+    if (cm_tier() == 2)
+    {
+        return 200.0f / 7.5f;
+    }
+    if (cm_tier() == 1)
+    {
+        return 166.0f / 7.5f;
+    }
+    return 133.0f / 7.5f;
+}
 
 float cw_damage()                       // MHUR ParamDB DamageParamTable 個性2_Level1-9: 125 135 145 155 160 165 170 175 180
 {
@@ -1284,7 +1507,8 @@ void cm_start()
     {
         cm_full = cm_free(cm_x, cm_y, 0, 1.0f, cm_full);     // clamped by a ceiling (MHUR's probe)
     }
-    cm_hp = cw_hp() * cm_size();
+    cm_hp = cw_hp();
+    cm_crack_hp = cw_crack();
     PostureModule(0, cw_lr());
     PostureModule(0x2717, 0, 0, 0);
     cm_len = 0.3f;

@@ -24,6 +24,7 @@ import argparse
 import json
 import os
 import shutil
+import re
 import struct
 import subprocess
 import sys
@@ -353,6 +354,25 @@ ART_BONES = ['TopN', 'Tip0N', 'Base0N', 'Tip1N', 'Base1N', 'Tip2N', 'Base2N']
 # (drawn inside out). Motion k shows variant k and k + 4 (the four motion slots are the base's); the MSC scales the one
 # it doesn't use to nothing (ModelModule 0) and leaves its Tip / Base at the origin (at worst a flat sliver in the surface)
 ART_BONES_H = ART_BONES + ['Tip3N', 'Base3N', 'Tip4N', 'Base4N', 'Tip5N', 'Base5N', 'Tip6N', 'Base6N', 'Tip7N', 'Base7N']
+
+
+def art_bones(n):
+    """TopN and Tip<k>N / Base<k>N for n variants"""
+    return ['TopN'] + [b for k in range(n) for b in ('Tip%dN' % k, 'Base%dN' % k)]
+
+
+# v2.5 (MHUR's DB, Projectile/Bullet/Ch101): each level tier's own size and a cracked copy of every variant (MHUR shows
+# its _Crack mesh once the block's health is down to ひび割れ体力: here the same mesh, its texture cracked by
+# T_ef_Ch101_wall_0N_Crack_C's crack lines; the MSC swaps to it). Pillar (Unique1.json スケール XY 2 / 2.4 / 3 on
+# SM_ef_Ch101_wall_01, then the user's half): variants 0 - 7 as v2.4, 8 - 15 their cracked copies; the standing and
+# ceiling ones at their tier's size, the lying ones (3 / 7) at L1's (the MSC scales them: ModelModule 0). Wall
+# (Unique2.json: no XY scale): 0 - 2, cracked 3 - 5. Slab (Unique3.json 補間後メッシュスケール 2 / 2.5 / (3, 3, 6), on the
+# user's L1 size: x 1 / 1.25 / 1.5 across, x 1 / 1.25 / 3 thick): 0 - 2, cracked 3 - 5
+PILLAR_XY = (1.0, 1.2, 1.5)
+SLAB_XY = (1.0, 1.25, 1.5)
+SLAB_Z = (1.0, 1.25, 3.0)
+CRACK_TEX = {'cempillar': 'T_ef_Ch101_wall_01_Crack_C', 'cemwall': 'T_ef_Ch101_wall_00_Crack_C',
+             'cemslab': 'T_ef_Ch101_wall_02_Crack_C'}
 # MI_ef_Ch101_wall_L1 / L2 / L3: Color (linear), the cement_RGBA channel, the UV tiling (uNum, vNum)
 CEMENT = [((0.38, 0.41, 0.41), 3, (2, 1), 'T_ef_Ch101_Cement_L1_00_N'),
           ((0.25, 0.27, 0.26), 1, (2, 2), 'T_ef_Ch101_Cement_L2_00_N'),
@@ -376,7 +396,7 @@ MHUR_K = 23.5 / 180.1
 # the meshes' own bounds; the per-level children (_L1 / _L2 / _L3) change no size. At his scale (the user's halving is
 # on hold until he has seen the real sizes). The last entry: an extra scale (1: MHUR's).
 BLOCKS = {
-    'cempillar': ('SM_ef_Ch101_wall_01', 'y', 2, (0.0, 497.6), 0, 1, 0.5),
+    'cempillar': ('SM_ef_Ch101_wall_01', 'y', 2, (0.0, 497.6), 0, 1, 1.0),     # v2.5: XY 2 (DB), halved (user)
     'cemwall': ('SM_ef_Ch101_wall_00', 'y', 2, (0.0, 497.5), 1, 0, 0.5),
     'cemslab': ('SM_ef_Ch101_wall_02', 'z', 0, (-250.0, 250.0), 1, 2, 1.0),
 }
@@ -417,7 +437,7 @@ def art_jtb(n):
     return struct.pack('>H', n) + struct.pack('>%dH' % n, *range(n))
 
 
-def block_polys(mesh, spec, k, tmpl, tex_ids, tex=None, turn=None):
+def block_polys(mesh, spec, k, tmpl, tex_ids, tex=None, turn=None, xs=1.0, ys=1.0):
     """variant k's polygon (k: MHUR's L1 / L2 / L3 look, x1 / 1.15 / 1.3 size): MHUR's mesh at his scale, its growth
     axis collapsed onto 0 and weighted Tip / Base by the way along (the article sets the length: ModelModule 7 on
     Tip<k>N, along Y for a rising block, +Z / -Z for the slab). turn (v2.4, bug 31): 'x' the variant turned 180 about
@@ -432,21 +452,21 @@ def block_polys(mesh, spec, k, tmpl, tex_ids, tex=None, turn=None):
     N = mesh['nrm'][wedges] if mesh['nrm'] is not None else np.tile([0, 0, 1.0], (len(wedges), 1))
     tri = mesh['faces'][:, [0, 2, 1]]          # (umodel / FModel wind clockwise against the normals)
     tex = k if tex is None else tex
-    _col, ch, (un, vn), _n = CEMENT[tex]
+    _col, ch, (un, vn), _n = CEMENT[tex % 3]
     g = np.clip((P[:, gax] - glo) / (ghi - glo), 0.0, 1.0)
-    x = (P[:, xax] - 0.5 * (P[:, xax].min() + P[:, xax].max())) * sz
+    x = (P[:, xax] - 0.5 * (P[:, xax].min() + P[:, xax].max())) * sz * xs
     if grow == 'y':
-        z = (P[:, oax] - 0.5 * (P[:, oax].min() + P[:, oax].max())) * sz
+        z = (P[:, oax] - 0.5 * (P[:, oax].min() + P[:, oax].max())) * sz * ys
         pos = [np.stack([x, np.zeros(len(P)), z], 1)]
-        nrm = [np.stack([N[:, xax], N[:, gax], N[:, oax]], 1)]
+        nrm = [np.stack([N[:, xax] / xs, N[:, gax], N[:, oax] / ys], 1)]
     elif grow == 'zc':
-        y = (P[:, oax] - 0.5 * (P[:, oax].min() + P[:, oax].max())) * sz   # a pillar lying along +Z, centred
+        y = (P[:, oax] - 0.5 * (P[:, oax].min() + P[:, oax].max())) * sz * ys   # a pillar lying along +Z, centred
         pos = [np.stack([x, y, np.zeros(len(P))], 1)]
-        nrm = [np.stack([N[:, xax], N[:, oax], N[:, gax]], 1)]
+        nrm = [np.stack([N[:, xax] / xs, N[:, oax] / ys, N[:, gax]], 1)]
     else:
-        y = (P[:, oax] - P[:, oax].max()) * sz          # the slab's top at 0 (its collision line)
+        y = (P[:, oax] - P[:, oax].max()) * sz * ys     # the slab's top at 0 (its collision line)
         pos = [np.stack([x, y, np.zeros(len(P))], 1)]
-        nrm = [np.stack([N[:, xax], N[:, oax], N[:, gax]], 1)]
+        nrm = [np.stack([N[:, xax] / xs, N[:, oax] / ys, N[:, gax]], 1)]
     if turn == 'x':
         pos[0] = pos[0] * [1.0, -1.0, -1.0]
         nrm[0] = nrm[0] * [1.0, -1.0, -1.0]
@@ -506,18 +526,28 @@ def wind_out(pos, nrm, g, tri, dirs, length=20.0):
     return out
 
 
-def cement_textures(tex, fx, keyed=True):
-    """the three variants' (colour, normal) texture ids: colour = sRGB(Color) x (0.4 + 0.6 x its cement_RGBA channel)"""
+def cement_textures(tex, fx, keyed=True, crack=None):
+    """the three variants' (colour, normal) texture ids: colour = sRGB(Color) x (0.4 + 0.6 x its cement_RGBA channel);
+    with crack (a T_ef_Ch101_wall_0N_Crack_C name) three more after them: the same, darkened along its crack lines (G)
+    and shaded by its pieces (R)"""
+    from PIL import Image
     rgba = U.load_rgba(os.path.join(fx, 'Tex', 'T_ef_Ch101_cement_RGBA.png')).astype(np.float64)
     out = []
-    for k, (col, ch, _uv, nmap) in enumerate(CEMENT):
-        a = rgba[..., ch] / 255.0
-        img = np.zeros(rgba.shape[:2] + (4,), np.float64)
-        img[..., :3] = 255.0 * srgb(col) * (0.4 + 0.6 * a[..., None])
-        img[..., 3] = 255
-        c = tex.add(('cement', k), np.clip(np.round(img), 0, 255).astype(np.uint8), 512)
-        n = tex.add(('normal', k), U.load_rgba(os.path.join(fx, 'Tex', nmap + '.png')), 512)
-        out.append((c, n))
+    cr = None
+    if crack:
+        im = Image.open(os.path.join(fx, 'Tex', crack + '.png')).convert('RGB').resize(rgba.shape[1::-1])
+        cr = np.asarray(im).astype(np.float64) / 255.0
+    for pas in ((0, 1) if crack else (0,)):
+        for k, (col, ch, _uv, nmap) in enumerate(CEMENT):
+            a = rgba[..., ch] / 255.0
+            img = np.zeros(rgba.shape[:2] + (4,), np.float64)
+            img[..., :3] = 255.0 * srgb(col) * (0.4 + 0.6 * a[..., None])
+            if pas:
+                img[..., :3] *= ((1.0 - 0.7 * cr[..., 1]) * (0.8 + 0.2 * cr[..., 0]))[..., None]
+            img[..., 3] = 255
+            c = tex.add(('crack' if pas else 'cement', k), np.clip(np.round(img), 0, 255).astype(np.uint8), 512)
+            n = tex.add(('normal', k), U.load_rgba(os.path.join(fx, 'Tex', nmap + '.png')), 512)
+            out.append((c, n))
     return out
 
 
@@ -528,7 +558,8 @@ def art_motion(head, names, k, frames=2):
     for i, n in enumerate(names):
         h = zlib.crc32(n.encode()) & 0xFFFFFFFF
         hide = n[-2:] == 'NN' and False
-        v = int(n[-2]) if n[:-2].endswith(('Tip', 'Base')) or n[-2:-1].isdigit() else None
+        mt = re.match(r'^(?:Tip|Base)(\d+)N$', n)
+        v = int(mt.group(1)) if mt else None
         s = 1.0 if v is None or v in (k if isinstance(k, (set, tuple)) else (k,)) else 0.0
         UF._node(o, h, np.zeros((frames, 3)), np.tile([0, 0, 0, 1.0], (frames, 1)), np.full((frames, 3), s))
     return o.encode()
@@ -585,19 +616,23 @@ def articles(a):
             polys = [p]
             motions = [art_motion(head, names, 0) for _ in range(4)]
         else:
-            names = ART_BONES
             spec = BLOCKS[art]
             mesh = read_pskx(os.path.join(fx, 'Mesh', spec[0] + '.pskx'))
-            ids = cement_textures(tex, fx)
-            polys = [block_polys(mesh, spec, k, tmpl, ids) for k in range(3)]
-            motions = [art_motion(head, names, k) for k in (0, 1, 2, 0)]
+            ids = cement_textures(tex, fx, crack=CRACK_TEX[art])       # 0 - 2 intact, 3 - 5 cracked
             if art == 'cempillar':
-                names = ART_BONES_H
                 hspec = (spec[0], 'zc', spec[2], spec[3], spec[4], spec[5], spec[6])
-                polys.append(block_polys(mesh, hspec, 3, tmpl, ids, tex=0))
-                polys += [block_polys(mesh, spec, 4 + k, tmpl, ids, tex=k, turn='x') for k in range(3)]
-                polys.append(block_polys(mesh, hspec, 7, tmpl, ids, tex=0, turn='y'))
-                motions = [art_motion(head, names, {k, k + 4}) for k in (0, 1, 2, 3)]
+                plan = [(spec, k, None, PILLAR_XY[k]) for k in range(3)] + [(hspec, 0, None, 1.0)] + \
+                    [(spec, k, 'x', PILLAR_XY[k]) for k in range(3)] + [(hspec, 0, 'y', 1.0)]
+                names = art_bones(16)
+                polys = [block_polys(mesh, sp, c * 8 + v, tmpl, ids, tex=t + 3 * c, turn=tn, xs=f, ys=f)
+                         for c in (0, 1) for v, (sp, t, tn, f) in enumerate(plan)]
+                motions = [art_motion(head, names, {k, k + 4, k + 8, k + 12}) for k in (0, 1, 2, 3)]
+            else:
+                names = art_bones(6)
+                fx_, fy_ = (SLAB_XY, SLAB_Z) if art == 'cemslab' else ((1.0,) * 3, (1.0,) * 3)
+                polys = [block_polys(mesh, spec, c * 3 + k, tmpl, ids, tex=k + 3 * c, xs=fx_[k], ys=fy_[k])
+                         for c in (0, 1) for k in range(3)]
+                motions = [art_motion(head, names, {k, k + 3}) for k in (0, 1, 2, 0)]
         meshes = [nud.Mesh('cement', polys, bone=-1, bind=4)]
         for c in range(8):
             out = os.path.join(a.out, 'model', art, 'c%02d' % c)
@@ -679,7 +714,7 @@ HIT_CMDS = {'hitbox', 'extended_hitbox', 'special_hitbox', 'extended_special_hit
 
 
 def jab_chain(g):
-    """v2.4 (the user's bug 32): the next jab's window as MHUR's: Mario's combo flag 0x2100000D on at MHUR's
+    """v2.5 (bug 36): no combo flags at all (his MSC chains the jabs); v2.4 (the user's bug 32): Mario's combo flag 0x2100000D on at MHUR's
     AN_AttackComboChain (jab 1 frame 28, jab 2 frame 23) and off after its ANS_AttackComboInputSpan (33.4 / 28.0: off
     from 34 / 29); 0x21000013 (Mario's held-button restart of jab 1, which v2.2 set with it) left out (MHUR has no
     held repeat). A press any time before the chain is buffered by his MSC (cementoss.c cem_jab_input). Idempotent"""
@@ -692,8 +727,7 @@ def jab_chain(g):
         end = sc.pop() if sc and sc[-1].ident == acmd.END else acmd.Command(acmd.END)
         while sc and sc[-1].name == 'FRAME':        # (the flags' old frame)
             sc.pop()
-        g.scripts[h] = sc + [frame(spec['combo']), C('ON_FLAG', Variable=0x2100000D),
-                             frame(spec['span'] + 1), C('OFF_FLAG', Variable=0x2100000D), end]
+        g.scripts[h] = sc + [end]           # v2.5 (bug 36): no combo flag: his MSC chains (cementoss.c cem_jab_frame)
 
 
 def cement_marks(g):

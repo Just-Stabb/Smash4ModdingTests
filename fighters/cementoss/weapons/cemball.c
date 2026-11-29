@@ -1006,16 +1006,47 @@ void cm_remove()
 // the model: the variant's motion (0 / 1 / 2: L1 / L2 / L3, the other variants hidden) and its length (ModelModule 7:
 // weapons name joints 0x7D0 + bone, tools/cementoss_build.py blocks): a rising block's Tip up its Y (v2.2: MHUR's
 // mesh at his scale, its base at the origin), the slab's Tip / Base along +Z / -Z
+// v2.5 (MHUR's DB: Any ひび割れ体力): at its crack health MHUR swaps in the block's _Crack mesh; here the cracked copy
+// of its variant (cementoss_build.py: wall / slab 3 - 5, pillar 8 - 15), the intact one scaled to nothing
+float cm_crack_hp;
+int cm_cracked()
+{
+    return cm_hp <= cm_crack_hp;
+}
+
+void cm_scale(int v, float s)           // variant v's Tip / Base scaled (0: hidden)
+{
+    ModelModule(0, 0x7d1 + 2 * v, s, s, s);
+    ModelModule(0, 0x7d2 + 2 * v, s, s, s);
+}
+
+int cm_var3()                           // a wall's / slab's variant: its tier, or its cracked copy (+ 3)
+{
+    if (cm_cracked())
+    {
+        cm_scale(cm_tier(), 0);
+        cm_scale(cm_tier() + 3, 1.0f);
+        return cm_tier() + 3;
+    }
+    cm_scale(cm_tier() + 3, 0);
+    cm_scale(cm_tier(), 1.0f);
+    return cm_tier();
+}
+
 void cm_model(float tip, float base)
 {
-    ModelModule(0x7, 0x7d1 + 2 * cm_tier(), 0, 0, tip);
-    ModelModule(0x7, 0x7d2 + 2 * cm_tier(), 0, 0, -base);
+    int v;
+    v = cm_var3();
+    ModelModule(0x7, 0x7d1 + 2 * v, 0, 0, tip);
+    ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, -base);
 }
 
 void cm_model_up(float len)
 {
-    ModelModule(0x7, 0x7d1 + 2 * cm_tier(), 0, len, 0);
-    ModelModule(0x7, 0x7d2 + 2 * cm_tier(), 0, 0, 0);
+    int v;
+    v = cm_var3();
+    ModelModule(0x7, 0x7d1 + 2 * v, 0, len, 0);
+    ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, 0);
 }
 
 // a rising block's turn (v2.2: its growth is its +Y): 3 up (none), 4 down (ceiling: 180 about X), 1 / 2 sideways
@@ -1195,26 +1226,54 @@ float cm_vy;
 float cm_rx;            // the request's point
 float cm_ry;
 int cm_rsurf;
-int cb_life()                           // gamma's ball 2 s (MHUR's); alpha's flies on until a surface or the blast zone
-{                                       // (v2.4, the user's bug 30: it pierces), 10 s at most
+int cb_life() { return 120; }           // v2.5: 寿命 2 s (DB Unique1_Shot / Unique3_Shot.json); alpha's pierces (the user,
+                                        // bug 30) until a surface, the blast zone or this
+
+// v2.5: MHUR's DB (Projectile/Bullet/Ch101/Unique1_Shot.json / Unique3_Shot.json): gravity 変化後重力 from 重力変化時刻
+// (none before), its scale 0.1 -> 1 over スケール XYZ 開始から終了への到達時間 (its hit and its model)
+int cb_gt()                             // 重力変化時刻 0.1 / 0.3 s
+{
     if (cm_type == 1)
     {
-        return 600;
+        return 6;
     }
-    return 120;
+    return 18;
+}
+
+float cb_g()                            // 変化後重力 1200 / 980.6 cm/s/s -> units a frame a frame
+{
+    if (cm_type == 1)
+    {
+        return 0.04349f;
+    }
+    return 0.03554f;
+}
+
+float cb_scale()                        // 0.1 -> 1 over 0.1 / 0.05 s (推移タイプ Sub)
+{
+    float u;
+    if (cm_type == 1)
+    {
+        u = (float)cm_t / 6.0f;
+    }
+    else
+    {
+        u = (float)cm_t / 3.0f;
+    }
+    return 0.1f + 0.9f * cm_ease(u);
 }
 
 int cb_out()                            // past a blast line (StageData 0 left, 1 right, 2 top, 3 bottom)
 {
     return cm_x < StageData(0) || cm_x > StageData(0x1) || cm_y > StageData(0x2) || cm_y < StageData(0x3);
 }
-float cb_speed()
+float cb_speed()                        // v2.5: 基本速度 8000 / 13000 cm/s (DB) -> 17.4 / 28.27 a frame
 {
     if (cm_type == 1)
     {
-        return 3.2f;
+        return 17.4f;
     }
-    return 2.6f;
+    return 28.27f;
 }
 
 float cb_damage()                       // MHUR / 7.5: alpha 40 .. 60, gamma 44 .. 60
@@ -1279,9 +1338,9 @@ float cb_radius()                       // v2.4: MHUR's hit capsules (BPB_Cement
 {                                       // gamma r 96 cm (8.35 / 12.5)
     if (cm_type == 1)
     {
-        return 8.35f * cm_size();
+        return 8.35f * cb_scale();
     }
-    return 12.5f * cm_size();
+    return 12.5f * cb_scale();
 }
 
 float cb_half()                         // gamma's capsule: half-height 144 cm (its straight part +-48 cm = 6.3)
@@ -1290,7 +1349,7 @@ float cb_half()                         // gamma's capsule: half-height 144 cm (
     {
         return 0;
     }
-    return 6.3f * cm_size();
+    return 6.3f * cb_scale();
 }
 
 // the stage between here and the next step (LINE_* variables, world space); passable platforms only when falling
@@ -1412,6 +1471,11 @@ void cm_run()
     }
     cm_x = cm_x + cm_vx;
     cm_y = cm_y + cm_vy;
+    if (cm_t >= cb_gt())
+    {
+        cm_vy = cm_vy - cb_g();
+    }
     cm_place(cm_x, cm_y, 0);
+    ModelModule(0, 0x7d1, cb_scale(), cb_scale(), cb_scale());
     cb_hitbox();
 }

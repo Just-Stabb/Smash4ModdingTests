@@ -997,16 +997,47 @@ void cm_remove()
 // the model: the variant's motion (0 / 1 / 2: L1 / L2 / L3, the other variants hidden) and its length (ModelModule 7:
 // weapons name joints 0x7D0 + bone, tools/cementoss_build.py blocks): a rising block's Tip up its Y (v2.2: MHUR's
 // mesh at his scale, its base at the origin), the slab's Tip / Base along +Z / -Z
+// v2.5 (MHUR's DB: Any ひび割れ体力): at its crack health MHUR swaps in the block's _Crack mesh; here the cracked copy
+// of its variant (cementoss_build.py: wall / slab 3 - 5, pillar 8 - 15), the intact one scaled to nothing
+float cm_crack_hp;
+int cm_cracked()
+{
+    return cm_hp <= cm_crack_hp;
+}
+
+void cm_scale(int v, float s)           // variant v's Tip / Base scaled (0: hidden)
+{
+    ModelModule(0, 0x7d1 + 2 * v, s, s, s);
+    ModelModule(0, 0x7d2 + 2 * v, s, s, s);
+}
+
+int cm_var3()                           // a wall's / slab's variant: its tier, or its cracked copy (+ 3)
+{
+    if (cm_cracked())
+    {
+        cm_scale(cm_tier(), 0);
+        cm_scale(cm_tier() + 3, 1.0f);
+        return cm_tier() + 3;
+    }
+    cm_scale(cm_tier() + 3, 0);
+    cm_scale(cm_tier(), 1.0f);
+    return cm_tier();
+}
+
 void cm_model(float tip, float base)
 {
-    ModelModule(0x7, 0x7d1 + 2 * cm_tier(), 0, 0, tip);
-    ModelModule(0x7, 0x7d2 + 2 * cm_tier(), 0, 0, -base);
+    int v;
+    v = cm_var3();
+    ModelModule(0x7, 0x7d1 + 2 * v, 0, 0, tip);
+    ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, -base);
 }
 
 void cm_model_up(float len)
 {
-    ModelModule(0x7, 0x7d1 + 2 * cm_tier(), 0, len, 0);
-    ModelModule(0x7, 0x7d2 + 2 * cm_tier(), 0, 0, 0);
+    int v;
+    v = cm_var3();
+    ModelModule(0x7, 0x7d1 + 2 * v, 0, len, 0);
+    ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, 0);
 }
 
 // a rising block's turn (v2.2: its growth is its +Y): 3 up (none), 4 down (ceiling: 180 about X), 1 / 2 sideways
@@ -1181,11 +1212,37 @@ void cem_frame()
 // ---- the slab (gamma): a platform (drop-through) spreading where the ball met: from a wall out (a shelf), on a floor /
 // under a ceiling / in the air both ways; its collision the line along its top, the same length every frame; stands
 // cm_life() frames, then shrinks away; the 4th newest and older go at once (at most 3 alive).
-int cs_spread() { return 15; }          // a guess (MHUR's spread time isn't in the uploads)
-int cs_cap() { return 3; }
-float cs_length() { return 65.3f; }     // MHUR SM_ef_Ch101_wall_02: 500 cm x 23.5 / 180.1 (x the size)
-float cs_thick() { return 6.5f; }       // its 50 cm
-float cs_hp() { return 30.0f; }         // health at level 1 (a guess), x the size
+// v2.5: MHUR's DB (Projectile/Bullet/Ch101/Unique3.json Any; L4 = levels 4 - 8, L9 = 9): a warning (the slab spreads,
+// nothing solid, no hit: 警告メッシュ補間時間 0.25 s), a wait (補間終了後待ち時間 0.5 / 0.45 / 0.4 s), then the push-up
+// (突き上げ補間時間 0.1 s: it rises 0.7 of its thickness into place, solid from its start, its hitbox only then); without a
+// surface (made on an opponent) it goes 1 s later (設置先が存在しない時に消えるまでのディレイ 1.0)
+int cs_spread() { return 15; }          // 警告メッシュ補間時間 0.25 s
+int cs_wait() { return 30 - 3 * cm_tier(); }    // 補間終了後待ち時間 0.5 / 0.45 / 0.4 s
+int cs_push() { return 6; }             // 突き上げ補間時間 0.1 s
+int cs_cap() { return 3; }              // 最大設置数 3
+int cs_alone() { return 60; }           // 設置先が存在しない時に消えるまでのディレイ 1.0 s
+float cs_length()                       // the user's L1 size (SM_ef_Ch101_wall_02's 500 cm at his scale: v2.3's, "slabs
+{                                       // unchanged"), x MHUR's 補間後メッシュスケール over L1's: x 1 / 1.25 / 1.5
+    return 65.3f * (1.0f + 0.25f * (float)cm_tier());
+}
+float cs_thick()                        // its 50 cm, x 1 / 1.25 / 3 (Z 2 / 2.5 / 6)
+{
+    if (cm_tier() == 2)
+    {
+        return 19.5f;
+    }
+    return 6.5f * (1.0f + 0.25f * (float)cm_tier());
+}
+float cs_hp()                           // 体力 200 / 300 / 400 -> / 7.5
+{
+    return (200.0f + 100.0f * (float)cm_tier()) / 7.5f;
+}
+float cs_crack()                        // ひび割れ体力 100 / 150 / 200 -> / 7.5
+{
+    return (100.0f + 50.0f * (float)cm_tier()) / 7.5f;
+}
+float cs_rise;          // the push-up's offset below its place (its thickness -> 0)
+int cs_solid;           // its collision on (from the push-up)
 
 float cs_damage()                       // MHUR 73 77 81 85 88 91 94 97 100 / 7.5
 {
@@ -1226,9 +1283,12 @@ float cs_side()
 void cm_start()
 {
     cm_full = cs_length() * cm_size();
-    cm_hp = cs_hp() * cm_size();
+    cm_hp = cs_hp();
+    cm_crack_hp = cs_crack();
     cm_turn(1);
     cm_len = 0.5f;
+    cs_rise = cs_thick() * 0.7f;        // the warning shows its top part (on a floor: a sliver above it)
+    cs_solid = 0;
     cs_apply();
 }
 
@@ -1253,14 +1313,17 @@ void cs_apply()
         a = cm_x - cm_len * 0.5f;
         b = cm_x + cm_len * 0.5f;
     }
-    cm_box(a, cs_top() - cs_thick(), b, cs_top(), 3);   // v2.4 (bug 25): solid sides / underside, a drop-through top
-    cm_place((a + b) * 0.5f, cs_top(), 0);
+    if (cs_solid)
+    {
+        cm_box(a, cs_top() - cs_thick(), b, cs_top(), 3);   // v2.4 (bug 25): solid sides / underside, a drop-through top
+    }
+    cm_place((a + b) * 0.5f, cs_top() - cs_rise, 0);
     cm_model((b - a) * 0.5f, (b - a) * 0.5f);
 }
 
 void cm_run()
 {
-    if (cm_phase == 0)
+    if (cm_phase == 0)                  // the warning: it spreads (its thickness below its place), nothing solid
     {
         cm_len = cm_full * cm_ease((float)cm_pt / (float)cs_spread());
         if (cm_len < 0.5f)
@@ -1268,10 +1331,36 @@ void cm_run()
             cm_len = 0.5f;
         }
         cs_apply();
-        // 個性3(柱)_LevelN (73 - 100 / 7.5): a launch up (DirectionType 4), along its whole length while it spreads
+        if (cm_pt >= cs_spread())
+        {
+            cm_phase = 3;
+            cm_pt = 0;
+        }
+        return;
+    }
+    if (cm_phase == 3)                  // the wait
+    {
+        cs_apply();
+        if (cm_pt >= cs_wait())
+        {
+            cm_phase = 4;
+            cm_pt = 0;
+            cs_solid = 1;               // solid from the push-up's start (a fighter on it is carried onto its top)
+        }
+        return;
+    }
+    if (cm_phase == 4)                  // the push-up
+    {
+        cs_rise = cs_thick() * 0.7f * (1.0f - (float)cm_pt / (float)cs_push());
+        if (cs_rise < 0)
+        {
+            cs_rise = 0;
+        }
+        cs_apply();
+        // 個性3(柱)_LevelN (73 - 100 / 7.5): a launch up (DirectionType 4), along its whole length as it pushes up
         cm_hitbox(cs_damage(), 90, cm_kbg(1.2f), 40, cs_thick() * cm_size(), -cs_thick() * 0.5f, -cm_len * 0.5f,
                   -cs_thick() * 0.5f, cm_len * 0.5f, 0);
-        if (cm_pt >= cs_spread())
+        if (cm_pt >= cs_push())
         {
             cm_phase = 1;
             cm_pt = 0;
@@ -1287,7 +1376,7 @@ void cm_run()
                         WorkModuleF(0, 0x0f0003de));
         cm_opp_attacks(WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), WorkModuleF(0, 0x0f0003dd),
                        WorkModuleF(0, 0x0f0003de));
-        if (cm_pt >= cm_life() || cm_too_old(4, cs_cap(), 16) || cm_damaged())
+        if (cm_pt >= cm_life() || cm_too_old(4, cs_cap(), 16) || cm_damaged() || cm_surf == 0 && cm_pt >= cs_alone())
         {
             cm_hit_off();
             cm_phase = 2;

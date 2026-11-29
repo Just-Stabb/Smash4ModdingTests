@@ -997,16 +997,47 @@ void cm_remove()
 // the model: the variant's motion (0 / 1 / 2: L1 / L2 / L3, the other variants hidden) and its length (ModelModule 7:
 // weapons name joints 0x7D0 + bone, tools/cementoss_build.py blocks): a rising block's Tip up its Y (v2.2: MHUR's
 // mesh at his scale, its base at the origin), the slab's Tip / Base along +Z / -Z
+// v2.5 (MHUR's DB: Any ひび割れ体力): at its crack health MHUR swaps in the block's _Crack mesh; here the cracked copy
+// of its variant (cementoss_build.py: wall / slab 3 - 5, pillar 8 - 15), the intact one scaled to nothing
+float cm_crack_hp;
+int cm_cracked()
+{
+    return cm_hp <= cm_crack_hp;
+}
+
+void cm_scale(int v, float s)           // variant v's Tip / Base scaled (0: hidden)
+{
+    ModelModule(0, 0x7d1 + 2 * v, s, s, s);
+    ModelModule(0, 0x7d2 + 2 * v, s, s, s);
+}
+
+int cm_var3()                           // a wall's / slab's variant: its tier, or its cracked copy (+ 3)
+{
+    if (cm_cracked())
+    {
+        cm_scale(cm_tier(), 0);
+        cm_scale(cm_tier() + 3, 1.0f);
+        return cm_tier() + 3;
+    }
+    cm_scale(cm_tier() + 3, 0);
+    cm_scale(cm_tier(), 1.0f);
+    return cm_tier();
+}
+
 void cm_model(float tip, float base)
 {
-    ModelModule(0x7, 0x7d1 + 2 * cm_tier(), 0, 0, tip);
-    ModelModule(0x7, 0x7d2 + 2 * cm_tier(), 0, 0, -base);
+    int v;
+    v = cm_var3();
+    ModelModule(0x7, 0x7d1 + 2 * v, 0, 0, tip);
+    ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, -base);
 }
 
 void cm_model_up(float len)
 {
-    ModelModule(0x7, 0x7d1 + 2 * cm_tier(), 0, len, 0);
-    ModelModule(0x7, 0x7d2 + 2 * cm_tier(), 0, 0, 0);
+    int v;
+    v = cm_var3();
+    ModelModule(0x7, 0x7d1 + 2 * v, 0, len, 0);
+    ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, 0);
 }
 
 // a rising block's turn (v2.2: its growth is its +Y): 3 up (none), 4 down (ceiling: 180 about X), 1 / 2 sideways
@@ -1186,11 +1217,44 @@ void cem_frame()
 // crumbles; breakable; walls older than the 3 newest crumble at once.
 int cw_cap() { return 3; }
 int cw_life() { return 3000; }
-int cw_rise() { return 12; }            // a guess (MHUR's rise time isn't in the uploads)
-float cw_height() { return 34.8f; }     // v2.4: MHUR's section height 533 cm x MaxScale (its executable, ARiseCement
-                                        // 0x1442a5d90; MaxScale is DB data: 1 taken) at half his scale (bug 28)
+// v2.5: MHUR's DB (Projectile/Bullet/Ch101/Unique2.json Any; L4 = levels 4 - 8, L9 = 9)
+int cw_rise()                           // (最大スケール - 初期スケール 0.01) / 伸びる速度 5 / 7 / 9 a second, linear: 0.148 /
+{                                       // 0.141 / 0.154 s
+    if (cm_tier() == 1)
+    {
+        return 8;
+    }
+    return 9;
+}
+float cw_height()                       // 533 cm (MHUR's executable, ARiseCement 0x1442a5d90) x 最大スケール 0.75 / 1 /
+{                                       // 1.4, halved (the user): 26.1 / 34.8 / 48.7
+    if (cm_tier() == 2)
+    {
+        return 48.68f;
+    }
+    if (cm_tier() == 1)
+    {
+        return 34.77f;
+    }
+    return 26.08f;
+}
 float cw_width() { return 21.6f; }      // SM_ef_Ch101_wall_00's 330 cm broad side, halved (= cem_b_w() in cementoss.c)
-float cw_hp() { return 50.0f; }         // health at level 1 (a guess), x the size
+float cw_hp()                           // 体力 400 / 500 / 600 -> / 7.5
+{
+    return (400.0f + 100.0f * (float)cm_tier()) / 7.5f;
+}
+float cw_crack()                        // ひび割れ体力 133 / 166 / 200 -> / 7.5
+{
+    if (cm_tier() == 2)
+    {
+        return 200.0f / 7.5f;
+    }
+    if (cm_tier() == 1)
+    {
+        return 166.0f / 7.5f;
+    }
+    return 133.0f / 7.5f;
+}
 
 float cw_damage()                       // MHUR ParamDB DamageParamTable 個性2_Level1-9: 125 135 145 155 160 165 170 175 180
 {
@@ -1218,7 +1282,8 @@ void cm_start()
     {
         cm_full = cm_free(cm_x, cm_y, 0, 1.0f, cm_full);     // clamped by a ceiling (MHUR's probe)
     }
-    cm_hp = cw_hp() * cm_size();
+    cm_hp = cw_hp();
+    cm_crack_hp = cw_crack();
     PostureModule(0, cw_lr());
     PostureModule(0x2717, 0, 0, 0);
     cm_len = 0.3f;

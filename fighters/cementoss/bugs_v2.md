@@ -61,3 +61,12 @@ Videos: the user's five Cemu clips (not committed). Each line is the user's repo
     combo flag at MHUR's chain frames 28 / 23, didn't work in Cemu). Wanted: an attack press any time during jab 1 is
     buffered and jab 2 starts at MHUR's chain frame (same for 2 -> 3); a press after the window does nothing (or
     restarts jab 1 after IASA, as Smash does).
+33. Neutral / down special used on the ground at his feet still leave him on the ground (not carried up): the cave's
+    carry works in its test but not in game.
+34. Pillars and walls slightly larger than v2.4's half size (~60 - 65 % of MHUR's); slabs unchanged.
+35. Gamma's slab can't be rolled off its left end (the right end works).
+36. Jab still doesn't work in game. Wanted (the user): his own MSC watches for a fresh attack press during jab 1 / 2
+    (to the end of MHUR's input window), remembers it, and at MHUR's chain frame starts the next jab itself, not
+    through Mario's combo flags.
+37. No damage cracking on the cement: at MHUR's crack health (DB ひび割れ体力) the cracked look; the break visible at 0.
+38. Air tech still doesn't clamp or add speed out of hitstun in game (the knockback keeps going): Smash 4's knockback lives in its own kinetic energy that the usual speed calls don't reach.

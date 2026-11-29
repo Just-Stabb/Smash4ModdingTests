@@ -190,8 +190,10 @@ class V2Game:
             if a[0] == 0 and len(a) == 3:                          # WorkModule(0, value, id): set float
                 v = i2f(a[1])
                 self.vars[a[2]] = v
-                if a[2] == 0x0F0003D4:                             # LINE_TEST: answer
+                if a[2] == 0x0F0003D4:                             # LINE_TEST: answer (a floor at his feet unless set)
                     self.vars[a[2]] = 1.0 if self.floor else 0.0
+                    self.vars.setdefault(0x0F0003D8, 1.0)
+                    self.vars.setdefault(0x0F0003D7, self.vars.get(0x0F000001, 0.0))
                 return 0
             if a[0] == 0x15:
                 return 1
@@ -454,7 +456,7 @@ class BallGame(ArtGame):
         if sid == 0x18 and a == [0]:
             return self.status
         if sid == 0x2C and len(a) == 1:
-            return f2i({0: -240.0, 1: 240.0, 2: 200.0, 3: -150.0}[a[0]])
+            return f2i({0: -1000.0, 1: 1000.0, 2: 1000.0, 3: -1000.0}[a[0]])
         if sid == 0x21 and a == [0x9]:
             self.removed = True
             return 0
@@ -660,14 +662,14 @@ def self_damage_tests(path, check):
     vm.changes = []
     vm.g[bgls['cm_type']] = 1
     vm.g[bgls['cm_level']] = 1
-    vm.g[bgls['cm_x']] = f2i(239.0)
+    vm.g[bgls['cm_x']] = f2i(990.0)
     B = lambda n, *a: vm.call(vm.func(bfns[n]), list(a))  # noqa: E731
     B('cm_start')
-    vm.g[bgls['cm_x']] = f2i(239.0)
+    vm.g[bgls['cm_x']] = f2i(990.0)
     for f in range(5):
         vm.g[bgls['cm_t']] = vm.g.get(bgls['cm_t'], 0) + 1
         B('cm_run')
-    check(g.removed, 'v2.4 alpha\'s ball past the right blast line (240) is gone')
+    check(g.removed, 'v2.4 alpha\'s ball past the right blast line (1000) is gone')
     src = open(os.path.join(src_dir, 'cemball.c')).read()
     check('0x1, 0, 0, 0x1,' not in src.split('void cm_hitbox')[1].split('}')[0] and
           '1.0f, 1.0f, 0, 0, 0, 0x1,' in src.split('void cm_hitbox')[1].split('}')[0],
@@ -841,51 +843,66 @@ def v2_tests(path, check):
     check(res == want, 'v2.4 skill lines: S below the level threshold, M above (alpha 8, gamma 3), never the same '
           'line twice in a row (rolls 0, 0, 0: the repeat re-rolled): %s' % {
               '%s lv%d' % k: [hex(x) for x in v] for k, v in res.items()})
-    # ---- gamma (v2.4, the user: MHUR's): no hold. It fires at MHUR's AN_ProjectileNotify (Smash frame 24) whether the
-    # button is held or not, the aim the stick at the press (changes after it ignored); stall in the air until the
-    # throw; the push away from the aim, momentum x 1.1
-    for held in (False, True):
+    # ---- gamma (v2.5, the user): holdable up to 1 s. A tap (let go in the start) goes straight through: the ball at
+    # MHUR's notify (frame 24) aimed as the stick was when let go; held: the stick aims, the fling (its ball on its 1st
+    # frame) on the release or at 60; the air stall until the throw; the push away from the aim, momentum x 1.1
+    def gamma(script, air=True):
+        """script: {frame: (held, stick x, stick y)} from the press (frame 1 = the main's own run of the loop)"""
         vm, g = v2_vm(path)
         vm.F('cem_v2_frame')
-        vm.g[18] = 2
-        g.held = held
+        vm.g[18] = 2 if air else 0
         g.energy[3] = [1.0, 0.0]
         g.energy[1] = [0.0, -2.0]
-        g.vars[0x0F000260], g.vars[0x0F000111] = 0.7071, 0.7071      # up-forward at the press
-        vm.F('cem_g_main')                                           # (its loop once: frame 1)
-        g.vars[0x0F000260], g.vars[0x0F000111] = 0.0, -1.0           # then the stick down: ignored
-        for _ in range(11):
-            vm.F('cem_g_loop')
-        stall = abs(g.energy[1][1] + 0.6) < 1e-6
-        g.energy[1] = [0.0, -0.5]
-        for _ in range(11):
-            vm.F('cem_g_loop')
-        early = list(g.spawns)
-        vm.F('cem_g_loop')                                           # frame 24
-        fr = [m for m in g.mlog if m[0] == 'frame']
-        check(stall and not early and len(g.spawns) == 1 and g.spawns[0][1] == 2 + 16 and
-              abs(g.spawns[0][4] - 45.0) < 0.6,
-              'v2.4 gamma (button %s): no hold, its ball (code 18) at frame 24 (MHUR\'s notify), aimed 45 as at the '
-              'press though the stick went down after: %s; stalled before (fall 0.6)' % (
-                  'held' if held else 'tapped', [(s_[1], round(s_[4], 1)) for s_ in g.spawns]))
-        if not held:
-            check(g.sounds == [0x20031, 0x20032, 0x5E0046], 'gamma: the start SE (Special_L01), the fling SE (L02) and '
-                  'a line of the AttackUnique3S pool (0x46 - 0x48): %s' % [hex(x) for x in g.sounds])
-            vx = 1.0 * 1.1 - 1.2 * math.cos(math.radians(45))
-            vy = -0.5 * 1.1 - 1.2 * math.sin(math.radians(45))
-            check(abs(g.energy[3][0] - vx) < 2e-3 and abs(g.energy[1][1] - vy) < 2e-3,
-                  'gamma: momentum x 1.1, pushed 1.2 away from the aim (%.3f, %.3f; want %.3f, %.3f)'
-                  % (g.energy[3][0], g.energy[1][1], vx, vy))
-            ok = all(f_[1] in (0x239, 0x23D, 0x241) for f_ in fr)
-            aims = sorted(set(round(f_[2] % 13, 2) for f_ in fr if f_[1] in (0x23D, 0x241)))
-            check(ok and aims == [9.0], 'gamma: the air strips, the arms posed once for the press\'s aim (variant 9: '
-                  '45 deg): %s' % aims)
-        n = 24
-        while not vm.changes and n < 200:
-            vm.F('cem_g_loop')
-            n += 1
-        if not held:
-            check(vm.changes and 68 <= n <= 72, 'gamma: ends at MHUR\'s AN_AttackEnd (Smash frame 69.9): %d' % n)
+        held, sx, sy = script.get(0, (True, 1.0, 0.0))
+        g.held = held
+        g.vars[0x0F000260], g.vars[0x0F000111] = sx, sy
+        fired = None
+        stall = None
+        for f in range(1, 130):
+            if f in script:
+                held, sx, sy = script[f]
+                g.held = held
+                g.vars[0x0F000260], g.vars[0x0F000111] = sx, sy
+            if f == 1:
+                vm.F('cem_g_main')
+            else:
+                vm.F('cem_g_loop')
+            if f == 4 and stall is None:
+                stall = abs(g.energy[1][1] + 0.6) < 1e-6
+                g.energy[1] = [0.0, -0.5]
+            if g.spawns and fired is None:
+                fired = f
+            if vm.changes:
+                break
+        return vm, g, fired, stall, f
+    for (sx, sy), want in (((0.7071, 0.7071), 45.0), ((1.0, 0.0), 0.0), ((0.7071, -0.7071), -45.0), ((0.0, 0.0), 0.0),
+                           ((0.0, 1.0), 90.0), ((-1.0, 0.0), 0.0)):
+        vm, g, fired, stall, end = gamma({0: (True, sx, sy), 2: (False, sx, sy), 3: (False, 0.0, -1.0)})
+        check(fired == 24 and len(g.spawns) == 1 and g.spawns[0][1] == 2 + 16 and abs(g.spawns[0][4] - want) < 0.6 and
+              stall,
+              'v2.5 gamma tapped (let go on frame 2), stick (%.1f, %.1f): its ball at MHUR\'s notify (frame 24), aimed %.0f '
+              'as when let go (the stick moved after): %s, fired %s' % (sx, sy, want,
+                                                                      [round(s_[4], 1) for s_ in g.spawns], fired))
+    vm, g, fired, stall, end = gamma({0: (True, 1.0, 0.0), 2: (False, 1.0, 0.0)})
+    check(g.sounds[:3] == [0x20031, 0x20032, 0x5E0046], 'gamma: the start SE (Special_L01), the fling SE (L02) and a '
+          'line of the AttackUnique3S pool (0x46 - 0x48): %s' % [hex(x) for x in g.sounds])
+    vx = 1.0 * 1.1 - 1.2
+    vy = -0.5 * 1.1
+    check(abs(g.energy[3][0] - vx) < 2e-3 and abs(g.energy[1][1] - vy) < 2e-3,
+          'gamma: momentum x 1.1, pushed 1.2 away from the aim (%.3f, %.3f; want %.3f, %.3f)'
+          % (g.energy[3][0], g.energy[1][1], vx, vy))
+    check(68 <= end <= 72, 'gamma tapped: ends at MHUR\'s AN_AttackEnd (Smash frame 69.9): %d' % end)
+    # held and aimed: forward, then up-forward from 15; let go at 30 -> the fling from 31, aimed 45
+    vm, g, fired, stall, end = gamma({0: (True, 1.0, 0.0), 15: (True, 0.7071, 0.7071), 30: (False, 0.0, -1.0)})
+    fr = [m for m in g.mlog if m[0] == 'frame' and m[1] == 0x23D]
+    loops = sorted(set(round((m[2] - m[2] % 13) / 13) for m in fr))
+    check(fired == 31 and abs(g.spawns[0][4] - 45.0) < 0.6 and 0 in loops and max(loops) >= 18,
+          'v2.5 gamma held: the stick aims (45 at the release), the arms-forward strip loops while held, its ball the '
+          'frame after the release (31): fired %s aim %s' % (fired, [round(s_[4], 1) for s_ in g.spawns]))
+    vm, g, fired, stall, end = gamma({0: (True, 1.0, 0.0), 15: (False, 1.0, 0.0)})
+    check(fired == 16, 'v2.5 gamma let go mid-hold (15): its ball at 16 (%s)' % fired)
+    vm, g, fired, stall, end = gamma({0: (True, 1.0, 0.0)})
+    check(fired == 61, 'v2.5 gamma held past 1 s: the fling by itself, its ball at 61 (%s)' % fired)
     # ---- beta: the wall's steering rules
     def beta(sticks, lr=1.0, x=0.0, floor=True):
         vm, g = v2_vm(path)
@@ -903,25 +920,26 @@ def v2_tests(path, check):
                 vm.F('cem_v2_frame')
                 dirs.append(vm.G('cem_wdir'))
         return vm, g, dirs
-    w = 21.6
-    x0 = 6.0 + w / 2
+    w = 19.25                       # v2.5: MHUR's 生成距離間隔 295 cm, half; the first's centre 開始距離 300 cm, half
+    x0 = 19.6
     vm, g, d = beta([(0.0, 0.0, 2), (-1.0, 0.0, 2)])
-    check(d == [1, 1, 1, 1] and len(g.spawns) == 5 and abs(vm.GF('cem_wx') - (x0 + 4 * w)) < 1e-3,
-          'beta v2.4: a section a step (5 at most), each next to the last (x %.1f = %.1f + 4 x %.1f): forward on neutral, a '
-          'reversal ignored, never back behind its start' % (vm.GF('cem_wx'), x0, w))
+    check(d == [1, 1, 1, 1] and len(g.spawns) == 4 and abs(vm.GF('cem_wx') - (x0 + 3 * w)) < 1e-3,
+          'beta v2.5: a section a step (4 at level 1: MHUR\'s 数), each next to the last (x %.2f = %.1f + 3 x %.2f): '
+          'forward on neutral, a reversal ignored, never back behind its start' % (vm.GF('cem_wx'), x0, w))
     xs = [s_[2] for s_ in g.spawns]
     check(all(abs(b - a - w) < 1e-3 for a, b in zip(xs, xs[1:])), 'beta: sections attached, one width apart %s' % xs)
     vm, g, d = beta([(1.0, 0.0, 3)])
     check(d == [1, 1, 1] and len(g.spawns) == 4, 'beta: holding forward builds forward on the stage (no Z first)')
     vm, g, d = beta([(0.0, 1.0, 1), (-1.0, 0.0, 1), (-1.0, 0.0, 1)])
     zs = [round(((int(s_[4]) // 512) % 1024 - 200) * 0.5, 1) for s_ in g.spawns]
-    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -21.5, -21.5, -21.5],
+    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -19.0, -19.0, -19.0],
           'beta: up -> a section into the screen, then left after the Z turn (behind the start allowed): z %s' % zs)
     vm, g, d = beta([(0.0, 1.0, 3)])
     check(len(g.spawns) == 2 and s32(vm.G('cem_wiz')) == -1, 'beta: never deeper than one row (it waits): %d sections'
           % len(g.spawns))
     vm, g, d = beta([(0.0, 0.0, 3)], lr=-1.0, x=0.0)
-    check(set(d) == {2} and abs(vm.GF('cem_wx') + x0 + 3 * w) < 1e-3, 'beta facing left: builds left')
+    check(set(d) == {2} and abs(vm.GF('cem_wx') + x0 + 3 * w) < 1e-3, 'beta facing left: builds left (%.2f)'
+          % vm.GF('cem_wx'))
     check(all(s_[0] == 7 for s_ in g.spawns), 'v2.3 beta: every section is a wall section (article 7, cemwall), never a '
           'pillar (6): %s' % [s_[0] for s_ in g.spawns])
     vm, g, d = beta([(0.0, 0.0, 3)], floor=False)
@@ -1002,7 +1020,7 @@ def v2_tests(path, check):
                                                'its end) clears the intangibility: nothing carried')
 
 # ---------------------------------------------------------------- v2.4 (the user's bug 32): the jab chain
-JAB_MOTIONS = {0x50: ('attack11', 85, 44), 0x51: ('attack12', 72, 36), 0x52: ('attack13', 70, 51)}   # (script, frames, IASA)
+JAB_MOTIONS = {0x50: ('attack11', 69, 44), 0x51: ('attack12', 49, 36), 0x52: ('attack13', 63, 51)}   # (script, its motion's frames in his pack, IASA)
 
 
 def jab_acmd(game_bin):
@@ -1084,6 +1102,8 @@ class JabGame(V2Game):
                 return 0
             if a[0] == 0x2712:
                 return int(self.frame >= JAB_MOTIONS.get(self.mot, ('', 999, 0))[1])
+            if a[0] == 0x7:
+                return self.mot
             return 0
         if sid == 0x13 and a == [0x1]:
             return f2i(self.frame)
@@ -1119,7 +1139,7 @@ def run_jab(path, game_bin, presses=(), held=(), hit=False, frames=200, old=Fals
     fns, _gls = names_of(SRC)
     stub = {id(vm.func(fns['func_39'])): 'f39', id(vm.func(fns['func_41'])): 'f41'}
     if old:
-        stub[id(vm.func(fns['cem_jab_input']))] = 'none'
+        stub[id(vm.func(fns['cem_jab_frame']))] = 'none'
     base_call = vm.call
 
     def call(script, args=()):
@@ -1140,10 +1160,12 @@ def run_jab(path, game_bin, presses=(), held=(), hit=False, frames=200, old=Fals
         vm.changes = []
         g.flags = set()
         g.first = True
+        vm.g[4] = 0x25
         vm.F('func_263')                # its main: func_268 (the first jab / the next), func_267, the loop once
         g.first = False
     g.trigger, g.held_a = True, 0 in held or True
     enter()
+    vm.F('cem_jab_frame')               # the per-frame hook (func_82) on the press frame
     starts.append((0, g.combo, g.mot))
     seen = (g.combo, g.mot)
     for t in range(1, frames):
@@ -1152,6 +1174,7 @@ def run_jab(path, game_bin, presses=(), held=(), hit=False, frames=200, old=Fals
         g.held_a = t in held
         g.hit_on = hit and g.frame >= 14
         g.acmd()
+        vm.F('cem_jab_frame')           # the per-frame hook (func_82: cem_v2_frame, then cem_jab_frame)
         vm.call(vm.at[vm.g[15]])
         vm.call(vm.at[vm.g[16]])
         if not vm.changes:
@@ -1173,10 +1196,8 @@ def run_jab(path, game_bin, presses=(), held=(), hit=False, frames=200, old=Fals
 def jab_tests(path, check):
     game_bin = os.path.join(os.path.dirname(os.path.dirname(path)), 'animcmd', 'body', 'game.bin')
     ev = jab_acmd(game_bin)
-    check(ev[0x50] == [(28.0, True, 0x2100000D), (34.0, False, 0x2100000D)] and
-          ev[0x51] == [(23.0, True, 0x2100000D), (29.0, False, 0x2100000D)] and not ev[0x52],
-          'v2.4 jab ACMD: the chain flag on at MHUR\'s AN_AttackComboChain (28 / 23), off after its input span '
-          '(34 / 29), no held-restart flag: %s' % ev)
+    check(not ev[0x50] and not ev[0x51] and not ev[0x52],
+          'v2.5 jab ACMD: no combo flag (Mario\'s chaining never fires: his MSC chains): %s' % ev)
     # why v2.2 / v2.3's failed (its flags, no buffer): a press during the swing was lost; the button still held at
     # the chain frame restarted jab 1 (Mario's flag 0x21000013 with the hold) instead of going on
     st, ch, t = run_jab(path, game_bin, presses={16}, old=True)
@@ -1186,8 +1207,8 @@ def jab_tests(path, check):
           'jab 2' % (st, st2[1:]))
     # jab 1 from frame 0; a press during jab 1's chain window (30): jab 2 the next frame
     st, ch, t = run_jab(path, game_bin, presses={30})
-    check([s_[1:] for s_ in st] == [(1, 0x50), (2, 0x51)] and st[1][0] == 31,
-          'jab: a press in the window (frame 30) -> jab 2 at 31: %s' % st)
+    check([s_[1:] for s_ in st] == [(1, 0x50), (2, 0x51)] and st[1][0] == 30,
+          'jab: a press after the chain frame, inside the span (30) -> jab 2 at once: %s' % st)
     # a press BEFORE the window (16, during the swing: MHUR accepts it): kept, jab 2 at the chain frame
     st, ch, t = run_jab(path, game_bin, presses={16})
     check([s_[1:] for s_ in st] == [(1, 0x50), (2, 0x51)] and st[1][0] in (28, 29),
