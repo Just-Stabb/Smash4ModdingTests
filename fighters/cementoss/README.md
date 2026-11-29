@@ -7,6 +7,39 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## v2.7 (in progress: committed, not packaged)
+
+### The jabs' momentum (MHUR's root motion and chase) and edge cancel
+
+- **Root motion** (MHUR's montages move him by the clip's Root bone, `bEnableRootMotion`; his Smash motions have that
+  travel left out): every frame of a jab his energy 3 speed is the Root track's forward step (`cem_jab_d`, generated
+  by `tools/cementoss_jab_root.py` from the psa Root track (MHUR forward = -Y) on the montage's play-rate timing; jab 1
+  x 0.5 from AN_SetRootMotionScale's 0.017 s to its 0.5 s one): 14.7 / 17.1 / 15.6 units by the motions' ends (the
+  track's last 1.3 / 0.1 / 0.5 fall after them).
+- **The chase** (MHUR.exe, READ: `scratchpad/cem2/mhur_exe_values.md` "phase 2"): the jabs' ANS_AttackChase sets the
+  speed (its `_enableSetSpeed` default true): 0 (`_initialSpeed` default) -> 1000 cm/s = 2.175 a frame linearly over
+  `_speedSpan` 0.2 s (12 frames) from frame 2, toward the nearest opponent in front within 652.4 (the Melee BP's
+  target, v2.5), ended when he is past it (`_endDistance` 0) or at the window's end (frames 14 / 11.4 / 12), then
+  falling to 0 over `_inertiaSpan` 0.1 s (6 frames; `_clearSpeedAsEnd` default true, `_inertiaRate` 1.0). Added to the
+  root motion's step. Not done: the chase's turn toward a target behind him (`_turnTime` 0.3 s; a target in front only).
+- **Edge cancel** (the user: "make all jabs edge cancellable and retain their momentum, similar to how our rolloff
+  works"): the Attack status (jabs 1 - 3 and the forward-tilt input's jab, `func_244`) is now kinetic 0x6 (the roll's:
+  his MSC sets the speed) with ground correction 1 (slides off edges; was Mario's 0xF / 0x9); off an edge it goes into
+  Fall (the status's own air check) and its end (`cem_jab_end`, status slot 2) runs the rolls' end code
+  (`rolloff_slid_off`, shared with func_381 / 382): the air speed cap off, the speed carried x `rolloff_air_speed_mult()`
+  once, held while the stick holds his way (global63 / 64), no landing lag (Fall, not a landing).
+- Tests (`cementoss_msc_test.py` `jab_move_tests`): each jab's travel both facings with nobody in front; the chase's
+  speeds frame by frame (an opponent 60 ahead) both facings; ended past an opponent 8 ahead then its inertia; none for
+  one behind; off an edge in each jab, both facings, stick held / neutral: the roll-off's marks; ending on the ground:
+  none.
+
+### MHUR.exe phase 2 (READ results applied / reported)
+
+The chase (above); MHUR's tween types (FScaleImpl, 0x1440a85f0): LINEAR u, ADD u^2, SUB 1 - (1 - u)^2: the blocks' rise /
+spread and the balls' scale already use SUB's curve (no change). Forward air: MHUR's chase sets no speed there
+(`_enableSetSpeed` false: its 1500 cm/s is unused): it turns his own momentum toward the target; v2.5's lunge is kept
+until the user decides.
+
 ## Status: v2.6.1 (`scratchpad/cementoss_v2_6_1.zip`, over v2.6): the user's first v2.6 bugs
 
 ### v2.6.1

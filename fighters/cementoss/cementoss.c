@@ -37566,7 +37566,106 @@ void cem_jab_move()
     {
         f = 1.0f;
     }
-    KineticModule(0x11, 0x3, PostureModuleF(0) * (cem_jab_d(n, f) - cem_jab_d(n, f - 1.0f)), 0);
+    KineticModule(0x11, 0x3, PostureModuleF(0) * (cem_jab_d(n, f) - cem_jab_d(n, f - 1.0f)) + cem_jab_chase(n, f), 0);
+}
+
+// ---- v2.7 (phase 2, MHUR.exe READ): the jabs' ANS_AttackChase. Its NotifyBegin (0x143db47e0) hands the notify's
+// fields to UCharacterAttackComponent::StartChase (0x143deb410); the character's handler (0x143d5c9a0) sets the move
+// speed when _enableSetSpeed (default true: the class constructor 0x143d97f40) through 0x143e80d60: from _initialSpeed
+// (default 0) to _lastSpeed linearly over _speedSpan (acceleration (last - initial) / span, clamped); each tick
+// (0x143d498a0) the move's direction is turned toward the target at _turnRate (1.0: straight at it each frame,
+// 0x143a752c0) and the chase ends (0x143deb820) when within _endDistance (the jabs' 0) or past the target; its end
+// (0x143d5c860) with _clearSpeedAsEnd (default true) runs the inertia (0x143e691f0): the speed x _inertiaRate (1.0)
+// falling linearly to 0 over _inertiaSpan. The jabs: _lastSpeed 1000 cm/s (2.175 a frame), _speedSpan 0.2 s (12
+// frames), _inertiaSpan 0.1 s (6), windows Smash frames 2 - 14 / 2 - 11.4 / 2 - 12. The target: the Melee BP's (as the
+// forward air's: the nearest in front within MHUR's 652.4, cem_fair_find); none: no chase (the end check passes at
+// once). On the ground, across only; his turning toward it (the notify's turn) left out: a target in front only.
+// State in cem_jab_bits / 8 (the 128-global limit): 0 not looked yet, 1 - 8 the target's slot + 1, 9 none, 10 + 10 x
+// the frame it ended at
+float cem_jab_cv() { return 2.175f; }   // _lastSpeed 1000 cm/s
+float cem_jab_cspan() { return 12.0f; } // _speedSpan 0.2 s
+float cem_jab_cin() { return 6.0f; }    // _inertiaSpan 0.1 s
+float cem_jab_cend(int n)               // the window's end (Smash frame)
+{
+    if (n == 2)
+    {
+        return 11.4f;
+    }
+    if (n == 3)
+    {
+        return 12.0f;
+    }
+    return 14.0f;
+}
+
+float cem_jab_cs(float f)               // the chase speed at frame f (0 -> 2.175 over 12 frames from frame 2)
+{
+    float u;
+    u = (f - 2.0f) / cem_jab_cspan();
+    if (u < 0)
+    {
+        u = 0;
+    }
+    if (u > 1.0f)
+    {
+        u = 1.0f;
+    }
+    return cem_jab_cv() * u;
+}
+
+void cem_jab_cset(int v)
+{
+    cem_jab_bits = cem_jab_bits % 8 + 8 * v;
+}
+
+float cem_jab_chase(int n, float f)     // his chase speed this frame, signed (world X)
+{
+    int st;
+    int s;
+    float dx;
+    float v;
+    float fe;
+    st = cem_jab_bits / 8;
+    if (f < 2.0f)
+    {
+        cem_jab_cset(0);
+        return 0;
+    }
+    if (st == 0)
+    {
+        st = cem_fair_find();
+        if (st == 0)
+        {
+            st = 9;
+        }
+        cem_jab_cset(st);
+    }
+    if (st == 9)
+    {
+        return 0;
+    }
+    if (st >= 10)                       // ended: the inertia
+    {
+        fe = (float)(st - 10) * 0.1f;
+        v = cem_jab_cs(fe) * (1.0f - (f - fe) / cem_jab_cin());
+        if (v < 0)
+        {
+            return 0;
+        }
+        return PostureModuleF(0) * v;
+    }
+    s = st - 1;
+    dx = 0;
+    if (WorkModuleF(0, 0x0f000023 + 0x4 * s) != 0)
+    {
+        dx = (WorkModuleF(0, 0x0f000020 + 0x4 * s) - WorkModuleF(0, 0x0f000000)) * PostureModuleF(0);
+    }
+    if (dx <= 0 || f > cem_jab_cend(n))     // past it (_endDistance 0) / gone / the window's end
+    {
+        cem_jab_cset(10 + (int)(f * 10.0f));
+        return PostureModuleF(0) * cem_jab_cs(f);
+    }
+    return PostureModuleF(0) * cem_jab_cs(f);  // (MHUR's step isn't cut at the target: it ends the frame after it)
 }
 
 void cem_jab_end()

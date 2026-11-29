@@ -1793,6 +1793,111 @@ def ride_tests(path, check):
           'something 7 above him')
 
 
+def jab_move_tests(path, check):
+    """v2.7: his jabs move him as MHUR's do (the root motion, tools/cementoss_jab_root.py) plus the jabs'
+    ANS_AttackChase (MHUR.exe READ: 0 -> 2.175 a frame over 12 frames from frame 2 toward the nearest opponent in
+    front, ended past it or at the window's end, then falling to 0 over 6 frames); slid off an edge, a jab goes into
+    Fall with its speed as a roll-off does (the roll's end code: the air speed cap off, global63 / 64)"""
+    import re as _re
+    src = open(SRC).read()
+    knots = {}
+    for n in (1, 2, 3):
+        blk = src.split('    if (n == %d)' % n)[1].split('    if (n ==')[0].split('    return 0;')[0]
+        knots[n] = blk
+
+    class G(V2Game):
+        def __init__(self):
+            V2Game.__init__(self)
+            self.frame = 0.0
+
+        def sys(self, sid, a):
+            if sid == 0x13 and a == [0x1]:
+                return f2i(self.frame)
+            return V2Game.sys(self, sid, a)
+
+    def run(n, lr=1.0, opp=None, frames=40):
+        vm, _g = v2_vm(path)
+        vm.game = g = G()
+        g.lr = lr
+        g.motion = {1: 0x50, 2: 0x51, 3: 0x52}[n]
+        g.vars[0x0F000000], g.vars[0x0F000001] = 0.0, 0.0
+        if opp is not None:
+            g.vars[0x0F000020 + 4 * 2], g.vars[0x0F000021 + 4 * 2], g.vars[0x0F000023 + 4 * 2] = opp, 0.0, 1.0
+        vm.g[4], vm.g[18] = 0x25, 0
+        out = []
+        x = 0.0
+        for f in range(1, frames + 1):
+            g.frame = float(f)
+            g.vars[0x0F000000] = x
+            vm.F('cem_jab_move')
+            vx = g.energy[3][0]
+            out.append(vx)
+            x += vx
+        return out, x, vm, g
+
+    roots = {1: 14.68, 2: 17.11, 3: 15.59}  # by each motion's end (the root track's last 1.3 / 0.1 / 0.5 units fall past it)
+    for n in (1, 2, 3):
+        for lr in (1.0, -1.0):
+            ln = {1: 69, 2: 49, 3: 63}[n]               # his jab motions' lengths (JAB_MOTIONS)
+            vs, x, vm, g = run(n, lr, frames=ln)
+            d = i2f(vm.F('cem_jab_d', n, f2i(float(ln))))
+            check(abs(x - lr * d) < 0.05 and abs(abs(d) - roots[n]) < 0.15,
+                  'v2.7 jab %d, facing %+d, nobody in front: moved %.2f by its root motion (MHUR %.1f), no chase' % (
+                      n, lr, x, roots[n]))
+            base, _x, _vm, _g = run(n, lr, frames=30)
+            vs, x, vm, g = run(n, lr, opp=lr * 60.0, frames=30)
+            ch = [round(lr * (a - b), 3) for a, b in zip(vs, base)]
+            want = [0.0] + [round(2.175 * min(1.0, max(0.0, (f - 2) / 12.0)), 3) for f in range(2, 31)]
+            end = {1: 14, 2: 11, 3: 12}[n]
+            ok = all(abs(ch[f - 1] - want[f - 1]) < 2e-3 for f in range(1, end + 1))
+            fe = end + (1 if n == 2 else 1)
+            ve = 2.175 * min(1.0, (fe - 2) / 12.0)
+            tail = [round(ve * (1 - (f - fe) / 6.0), 3) if f - fe <= 6 else 0.0 for f in range(fe + 1, fe + 9)]
+            ok &= all(abs(ch[f - 1] - t) < 2e-3 for f, t in zip(range(fe + 1, fe + 9), tail))
+            check(ok, 'v2.7 jab %d, facing %+d, an opponent 60 ahead: the chase 0 -> 2.175 over 12 frames from frame 2 '
+                  'to its window\'s end (%d), then 6 frames to 0: %s' % (n, lr, end, ch[:end + 8]))
+    # past the target: the chase ends there, then its inertia
+    vs, x, vm, g = run(1, 1.0, opp=8.0, frames=24)
+    base, _x, _vm, _g = run(1, 1.0, frames=24)
+    ch = [round(a - b, 3) for a, b in zip(vs, base)]
+    check(max(ch) < 2.175 and ch[-1] == 0.0 and sum(ch) < 14.0,
+          'v2.7 jab 1, an opponent 8 ahead: chased until past it, then its inertia (chase speeds %s)' % ch[:16])
+    # behind him: no chase
+    vs, x, vm, g = run(1, 1.0, opp=-30.0, frames=24)
+    check(all(abs(a - b) < 1e-6 for a, b in zip(vs, base)), 'v2.7 jab 1, an opponent behind him: no chase')
+    # off an edge: the jab's end code (cem_jab_end, the roll's) into Fall: the air speed cap off, the roll-off marks
+    for n in (1, 2, 3):
+        for lr in (1.0, -1.0):
+            for stick in (0.0, 1.0):
+                vm, g = v2_vm(path)
+                g.lr = lr
+                g.vars[0x0F000260] = stick * lr
+                vm.g[4], vm.g[6], vm.g[18] = 0x25, 0xE, 2
+                vm.g[63] = vm.g[64] = 0
+                ops = []
+                orig = g.sys
+
+                def sys2(sid, a, orig=orig, ops=ops):
+                    if sid == 0x16 and a[:1] in ([0x13], [0x14]):
+                        ops.append(tuple(a))
+                    return orig(sid, a)
+                g.sys = sys2
+                vm.F('cem_jab_end')
+                check(vm.g.get(63) == 1 and vm.g.get(64) == 1 and (0x13, 1, 0x20000044) in ops,
+                      'v2.7 jab %d off an edge, facing %+d, stick %s: into Fall as a roll-off (cap off, carried x '
+                      'rolloff_air_speed_mult once, held while the stick holds his way)' % (n, lr, 'held' if stick else 'neutral'))
+    vm, g = v2_vm(path)
+    vm.g[4], vm.g[6], vm.g[18] = 0x25, 0x0, 0
+    vm.g[63] = vm.g[64] = 0
+    vm.F('cem_jab_end')
+    check(vm.g.get(63, 0) == 0 and vm.g.get(64, 0) == 0, 'v2.7 a jab ending on the ground (into Wait): no roll-off marks')
+    st = open(SRC).read()
+    check('StatusModule(0x5, 0, 0x6, 0x1, 0, 0x1, 2.0f, 0x40, 0, 0);' in st.split('int func_244')[1][:600] if 'int func_244' in st
+          else 'StatusModule(0x5, 0, 0x6, 0x1, 0, 0x1, 2.0f, 0x40, 0, 0);' in st.split('void func_244')[1][:600],
+          'v2.7 the Attack status: kinetic 0x6 (the roll\'s: his speed set each frame), ground correction 1 (slides off '
+          'edges)')
+
+
 def main():
     path = sys.argv[1]
     if len(sys.argv) > 2:                   # the built fighter_param.bin: his 0x51 / 0x52
@@ -1873,6 +1978,7 @@ def main():
     jab_tests(path, check)
     lift_tests(path, check)
     ride_tests(path, check)
+    jab_move_tests(path, check)
     fair_land_tests(path, check)
     article_tests(os.path.join(os.path.dirname(path)), check)
     ball_tests(os.path.dirname(path), check, path, sys.argv[3] if len(sys.argv) > 3 else None)
