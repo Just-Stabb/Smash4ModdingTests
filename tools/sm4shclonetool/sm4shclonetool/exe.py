@@ -354,6 +354,8 @@ def generate(view, base, reg):
     if base != DEFAULT_BASE:                         # patch anyway / a relocation probe: past the game's code
         K.Image.text_end = lambda self: base
     kinfo = {}
+    import ppcasm
+    ppcasm.GAME_REFS = refs = []                     # (2.4) the absolute game addresses the generators make
     try:
         if reg['fighters']:
             B, info = K.build(spec_path, view)
@@ -400,6 +402,7 @@ def generate(view, base, reg):
             for s, k in zip(reg['stages'], range(SS.KIND_COUNT, count, 2)):
                 assert s['kind'] == k, 'stage %s: kind 0x%X, the slot cave gives 0x%X' % (s['name'], s['kind'], k)
     finally:
+        ppcasm.GAME_REFS = None
         K.Image.text_end = te
         for p in (spec_path, spec_path + '.c'):
             if os.path.exists(p):
@@ -407,7 +410,7 @@ def generate(view, base, reg):
     # the code space's end: the last word written (at least SIZE)
     hi = max(base + SIZE, (max(a for a in words if lo <= a < hi) + 4 + 0xFFF) & ~0xFFF) if words else base + SIZE
     return {'words': words, 'relocs': relocs, 'parts': parts, 'layout': lay, 'base': base, 'end': hi,
-            'owners': owners}
+            'owners': owners, 'game_refs': refs}
 
 
 def build(in_path, out_path, reg, force=False, log=print, work=None):

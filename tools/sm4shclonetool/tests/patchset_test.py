@@ -43,6 +43,7 @@ sys.path.insert(0, TOOL)
 sys.path.insert(0, HERE)
 from sm4shclonetool import exe as X  # noqa: E402
 from sm4shclonetool import patchset as PS  # noqa: E402
+from sm4shclonetool import gamerel as G  # noqa: E402
 from sm4shclonetool import ppcflow as FL  # noqa: E402
 from sm4shclonetool import clone_extras as CE  # noqa: E402
 from sm4shclonetool import roster as R  # noqa: E402
@@ -124,6 +125,164 @@ def far_overlay(ps, vanilla, reg, base=FAR_BASE):
     return Overlay(vanilla, words, base, cave, reg, extra={PS.FP_HEAP: fp.heap_bytes()}), fp
 
 
+# ---------------------------------------------------------------- (2.4) the game where a console's loader puts it
+CON_DC, CON_DD = 0x0A000000, 0x01004000      # the code at 0x0C000000 (a Wii U's), the data moved too (not by 64 KB)
+
+
+class Moved:
+    """the game's link addresses -> where the loader put them (and back): its code and data groups' moves (the
+    moved ranges must not overlap the link ranges, so either way is unambiguous)"""
+
+    def __init__(self, con, deltas):
+        self.r = [(lo, hi, deltas.get(g, 0)) for g, (lo, hi) in ((G.CODE, con['code']), (G.DATA, con['data']))]
+        self.deltas = dict(deltas)
+        for lo, hi, d in self.r:
+            assert not d or not (lo < hi + d and lo + d < hi), 'overlapping move'
+
+    def to(self, v):
+        for lo, hi, d in self.r:
+            if lo <= v < hi:
+                return (v + d) & 0xFFFFFFFF
+        return v
+
+    def back_data(self, v):
+        lo, hi, d = self.r[1]
+        return (v - d) & 0xFFFFFFFF if lo + d <= v < hi + d else v
+
+    def back(self, v):
+        for lo, hi, d in self.r:
+            if lo + d <= v < hi + d:
+                return (v - d) & 0xFFFFFFFF
+        return v
+
+
+class TransUc:
+    """a unicorn engine whose callers use the game's link addresses (the emulations' hard-wired game addresses, the
+    registers they set and read, the addresses they read and write) over a game loaded where a console puts it"""
+
+    def __init__(self, uc, mv):
+        self._uc, self._mv = uc, mv
+
+    def mem_map(self, a, n, *x):
+        return self._uc.mem_map(a, n, *x)
+
+    def mem_write(self, a, d):
+        return self._uc.mem_write(self._mv.to(a), d)
+
+    def mem_read(self, a, n):
+        return self._uc.mem_read(self._mv.to(a), n)
+
+    def reg_write(self, r, v):
+        return self._uc.reg_write(r, self._mv.to(v & 0xFFFFFFFF))
+
+    def reg_read(self, r):
+        # lr / pc back to the link address (a hook's return); the other registers as they are: a value can be an id
+        # in the moved range (a sound id 0x0C24....), and a moved pointer still works (to() keeps it)
+        # (a data pointer, returned by a getter, back too)
+        from unicorn import ppc_const as P
+        v = self._uc.reg_read(r)
+        return self._mv.back(v) if r in (P.UC_PPC_REG_LR, P.UC_PPC_REG_PC) else self._mv.back_data(v)
+
+    def emu_start(self, b, u, timeout=0, count=0):
+        return self._uc.emu_start(self._mv.to(b), self._mv.to(u), timeout, count)
+
+    def hook_add(self, htype, cb, user_data=None, begin=1, end=0, *a):
+        from unicorn import UC_HOOK_CODE
+        mv = self._mv
+        if htype == UC_HOOK_CODE:
+            f = lambda uc, addr, size, ud: cb(self, mv.back(addr), size, ud)  # noqa: E731
+        else:
+            f = lambda uc, acc, addr, size, v, ud: cb(self, acc, mv.back(addr), size, v, ud)  # noqa: E731
+        if begin <= end:
+            begin, end = mv.to(begin), mv.to(end)
+        return self._uc.hook_add(htype, f, user_data, begin, end, *a)
+
+    def __getattr__(self, k):
+        return getattr(self._uc, k)
+
+
+_TRANS = {'mv': None}
+
+
+def trans_uc(module):
+    """module's Uc (an emulation's unicorn) replaced by one that makes a TransUc while _TRANS['mv'] is set"""
+    real = module.__dict__.get('_RealUc') or module.Uc
+    module._RealUc = real
+
+    def make(*a):
+        u = real(*a)
+        return TransUc(u, _TRANS['mv']) if _TRANS['mv'] else u
+    module.Uc = make
+
+
+class RelocOverlay(Overlay):
+    """(2.4) Overlay of the game as the console's loader leaves it (its code and data moved by mv, every relocation
+    of the file applied: gamerel.relocated_memory) with the patch's words at their moved addresses (words: {console
+    address: word}); r32 takes link addresses"""
+
+    def __init__(self, vanilla, words, base, blob, reg, mv, extra=None):
+        Overlay.__init__(self, vanilla, words, base, blob, reg, extra)
+        self.mv = mv
+        self.secs = [list(x) for x in self.v.secs]
+        for x in self.secs:
+            if x[1] == 8 and x[3]:
+                x[3] = mv.to(x[3])
+        self._mem = None
+
+    def memory(self):
+        if self._mem is None:
+            out = {}
+            for a, b in G.relocated_memory(self.v, self.mv.deltas).items():
+                b = bytearray(b)
+                for w, val in self.words.items():
+                    if a <= w < a + len(b):
+                        struct.pack_into('>I', b, w - a, val)
+                out[a] = bytes(b)
+            out[self.base] = self.blob
+            out.update(self.extra)
+            self._mem = out
+        return self._mem
+
+    def r32(self, a):
+        c = self.mv.to(a)
+        if c in self.words:
+            return self.words[c]
+        for b, blob in self.memory().items():
+            if b <= c < b + len(blob):
+                return struct.unpack_from('>I', blob, c - b)[0]
+        raise KeyError(hex(a))
+
+
+def console_image(ps, vanilla, deltas, base=FAR_BASE):
+    """(2.4) apply_far with the game where a console puts it: (every game word written, hooks included {console addr:
+    word}, the cave and its stubs, the mock, apply_far's result, the relocated memory)"""
+    mem = G.relocated_memory(Rpx(vanilla), deltas)
+    ext = {}
+
+    def read(a):
+        if a in ext:
+            return ext[a]
+        for b, d in mem.items():
+            if b <= a < b + len(d):
+                return struct.unpack_from('>I', d, a - b)[0]
+        raise KeyError(hex(a))
+
+    def write(a, w):
+        ext[a] = w & 0xFFFFFFFF
+    fp = PS.FunctionPatcherMock(read, write)
+    r = PS.apply_far(ps, read, write, base, fp, deltas)
+    cave = b''.join(struct.pack('>I', ext[base + i]) for i in range(0, r['size'], 4))
+    words = dict(r['words'])
+    words.update({p['addr']: p['word'] for p in fp.patches})
+    return words, cave, fp, r, mem
+
+
+def console_overlay(ps, vanilla, reg, deltas, base=FAR_BASE):
+    words, cave, fp, r, _mem = console_image(ps, vanilla, deltas, base)
+    return RelocOverlay(vanilla, words, base, cave, reg, Moved(ps.console, deltas),
+                        extra={PS.FP_HEAP: fp.heap_bytes()}), fp
+
+
 # ---------------------------------------------------------------- the emulations on an overlay
 def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
     """extras_test.py / random_select_test.py and the custom-move map on the overlay; [failed check names].
@@ -135,19 +294,25 @@ def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
     real_rpx = (ET.Rpx, RT.Rpx)
     real_m = (ET.M, RT.M)
     ran = set()
-    if fp is not None and fp.jumps:
-        lo, hi = min(fp.jumps), max(fp.jumps)
-        from unicorn import UC_HOOK_CODE
+    real_uc = (ET.Uc, RT.Uc)
+    mv = getattr(overlay, 'mv', None)
+    trans_uc(ET)
+    trans_uc(RT)
+    from unicorn import UC_HOOK_CODE
 
-        def hooked(cls):
-            class H(cls):
-                def __init__(self, path, *a):
+    def hooked(cls):
+        class H(cls):
+            def __init__(self, path, *a):
+                _TRANS['mv'] = mv if path == 'OVERLAY' else None     # (2.4) the game where the console put it
+                try:
                     cls.__init__(self, path, *a)
-                    if path == 'OVERLAY':
-                        self.mu.hook_add(UC_HOOK_CODE, lambda uc, addr, size, ud: ran.add(addr & ~(PS.FP_SLOT - 1)),
-                                         begin=lo, end=hi)
-            return H
-        ET.M, RT.M = hooked(ET.M), hooked(RT.M)
+                finally:
+                    _TRANS['mv'] = None
+                if path == 'OVERLAY' and fp is not None and fp.jumps:
+                    self.mu.hook_add(UC_HOOK_CODE, lambda uc, addr, size, ud: ran.add(addr & ~(PS.FP_SLOT - 1)),
+                                     begin=min(fp.jumps), end=max(fp.jumps))
+        return H
+    ET.M, RT.M = hooked(ET.M), hooked(RT.M)
 
     def find(x):
         if isinstance(x, Overlay):
@@ -195,6 +360,7 @@ def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
         X.find_marker = real_find
         ET.Rpx, RT.Rpx = real_rpx
         ET.M, RT.M = real_m
+        ET.Uc, RT.Uc = real_uc
         ET.m_labels = ml
     if fp is not None:
         nb = sum(1 for p in fp.patches if p['jump'] in ran)
@@ -372,7 +538,31 @@ def host_harness(work):
     return exe
 
 
-def run_host(exe, work, patch_bytes, memwords, cave_addr, tid, ver, refuse_at=-1, again=None):
+def probe_words(ps, read, dc=0, dd=0):
+    """(2.4) the game's words the plugin's search reads (patchset.console_probes: the code signature, the probes'
+    lis / addi, the data signature) at their addresses with the code moved by dc and the data by dd"""
+    c = ps.console
+    out = {}
+    for a, _w in c['sig']:
+        out[a + dc] = read(a + dc)
+    for ha_a, lo_a, _g, _t in c['probes']:
+        for a in (ha_a, lo_a):
+            out[a + dc] = read(a + dc)
+    for a, _w in c['dsig']:
+        out[a + dd] = read(a + dd)
+    return out
+
+
+def mem_reader(mem):
+    def read(a):
+        for b, d in mem.items():
+            if b <= a < b + len(d) - 3:
+                return struct.unpack_from('>I', d, a - b)[0]
+        raise KeyError(hex(a))
+    return read
+
+
+def run_host(exe, work, patch_bytes, memwords, cave_addr, tid, ver, refuse_at=-1, again=None, blocks=None):
     """the plugin's C code on this PC: {'rc', 'msg', 'base', ..., 'w': [(addr, word)] written by the plugin, 'p':
     [(addr, replacement, jump, word)] hooks added (the mock FunctionPatcher), 'j': {addr: word} their jump data,
     'changed': the game's words not as they were at the end, 'cave': the cave and its stubs}"""
@@ -382,6 +572,12 @@ def run_host(exe, work, patch_bytes, memwords, cave_addr, tid, ver, refuse_at=-1
     envv = dict(os.environ)
     if again:
         envv['S4CT_HOST_AGAIN'] = again
+    bf = os.path.join(work, 'h.blk')
+    if blocks:                                         # (2.4) a whole memory image
+        with open(bf, 'wb') as f:
+            for a, b in sorted(blocks.items()):
+                f.write(struct.pack('>II', a, len(b)) + bytes(b))
+        envv['S4CT_HOST_BLOCKS'] = bf
     r = subprocess.run([exe, pf, mf, '0x%X' % cave_addr, '0x%X' % tid, str(ver), cf, str(refuse_at)],
                        capture_output=True, text=True, env=envv)
     out = {'w': [], 'p': [], 'j': {}}
@@ -398,7 +594,7 @@ def run_host(exe, work, patch_bytes, memwords, cave_addr, tid, ver, refuse_at=-1
         else:
             out[k] = v
     out['cave'] = open(cf, 'rb').read() if os.path.exists(cf) else b''
-    for p in (pf, mf, cf):
+    for p in (pf, mf, cf, bf):
         if os.path.exists(p):
             os.unlink(p)
     return out
@@ -560,7 +756,7 @@ def main():
     check('(2.3) the patch\'s meta: far_hooks 1, the liveness proof of r11 / ctr at its %d hooks (%d b, %d bl: '
           'ppcflow, through the cave and back into the game)' % (len(rel), fc.get('b', 0), fc.get('bl', 0)),
           (ps.meta.get('far_hooks'), fc.get('b', 0) + fc.get('bl', 0), fc.get('regs'), rp.format, rp.meta.get('far_hooks')),
-          (1, len(rel), ['r11', 'ctr'], 2, 1))
+          (1, len(rel), ['r11', 'ctr'], 3, 1))
     words, cave, fp, far = far_image(ps, vanilla, FAR_BASE)
     stub_at, stubs, total = PS.far_layout(ps)
     good = []
@@ -590,6 +786,39 @@ def main():
     ov, fpo = far_overlay(ps, vanilla, reg, FAR_BASE)
     emulate('plugin (0x%08X, through FunctionPatcher)' % FAR_BASE, ov, patched, vanilla, reg, picks, fp=fpo)
 
+    # ---------------------------------------------------------------- (2.4) where a console puts the game
+    gs = ps.meta.get('game_relocs') or {}
+    check('(2.4) the patch\'s absolute game addresses are classified by construction (copies %s, made by the '
+          'generators %s, veneers %s; the cave: %s; the game words: %s; their originals the loader relocates: %s); no '
+          'lis pair builds an undeclared game address' % (gs.get('how', {}).get('copy'), gs.get('how', {}).get('made'),
+                                                          gs.get('how', {}).get('veneer'), gs.get('cave'), gs.get('new'),
+                                                          gs.get('orig')),
+          (len(ps.unclassified['pairs']), rp.game_relocs == ps.game_relocs, rp.console == ps.console,
+           [(x['orel'], x['grel']) for x in rp.sites] == [(x['orel'], x['grel']) for x in ps.sites]), (0, True, True, True))
+    print('     cross-check: %d word(s) of the patch hold a value in the game\'s sections but are no address by '
+          'construction (byte / motion / hash tables), e.g. %s' % (len(ps.unclassified['values']), ', '.join(
+              '%s 0x%X = 0x%08X' % (k[0], k[1], w) for k, w in ps.unclassified['values'][:4])))
+    first = [x for x in ps.sites if x['addr'] < 0x0C000000][:64]
+    print('     the first 64 game words: %d of their originals are relocated by the loader (a console\'s 2.3.6 report: '
+          '52 of 64 matched at 0x0C000000)' % sum(1 for x in first if x['orel']))
+    vx_, gr_ = Rpx(vanilla), G.GameRelocs(Rpx(vanilla))
+    check('(2.4) the game\'s file is linked for its own addresses (every code / data relocation\'s value is in it)',
+          gr_.check_prelinked(), [])
+    for dd in (0, CON_DD):
+        deltas = {G.CODE: CON_DC, G.DATA: dd}
+        cmem = G.relocated_memory(vx_, deltas, gr_)
+        cread = mem_reader(cmem)
+        lay = PS.find_layout(rp, cread, lambda a: any(b <= a < b + len(d_) for b, d_ in cmem.items()), blocks=cmem)
+        check('(2.4) the game relocated as a console\'s loader does (code at 0x%08X, data at 0x%08X): the plugin\'s '
+              'search finds it (one place, the probes and the data signature agree)'
+              % (0x02000000 + CON_DC, 0x10000000 + dd), (lay['dc'], lay['dd'], lay['matches']), (CON_DC, dd, 1))
+        cov, cfp = console_overlay(ps, vanilla, reg, deltas)
+        emulate('plugin, the game at 0x%08X / 0x%08X' % (0x02000000 + CON_DC, 0x10000000 + dd), cov, patched, vanilla,
+                reg, picks, fp=cfp)
+    lay0 = PS.find_layout(rp, v.r32, lambda a: v.has(a), blocks=v.memory())
+    check('(2.4) at the link addresses (Cemu\'s 0x02000000) the search finds the game there: nothing moves',
+          (lay0['dc'], lay0['dd'], lay0['matches']), (0, 0, 1))
+
     # ---------------------------------------------------------------- the C code
     exe = host_harness(work)
     if exe is None:
@@ -597,6 +826,8 @@ def main():
     else:
         check('the plugin\'s patch_core.c builds on this PC (-Wall -Wextra -Werror)', bool(exe), True)
         mem = {s['addr']: v.r32(s['addr']) for s in ps.sites}
+        probes = probe_words(ps, v.r32)                # (2.4) the game's words its search reads
+        mem.update(probes)
         tid = PS.TITLE_IDS[0]
 
         def same(h, base):
@@ -629,8 +860,12 @@ def main():
         old = bytearray(pb)                                # a 2.2 file: format 1, its hooks never checked
         struct.pack_into('>I', old, 8, 1)
         struct.pack_into('>I', old, len(old) - 4, zlib.crc32(bytes(old[:-4])) & 0xFFFFFFFF)
+        old2 = bytearray(pb)                               # (2.4) a 2.3 file: format 2, link addresses only
+        struct.pack_into('>I', old2, 8, 2)
+        struct.pack_into('>I', old2, len(old2) - 4, zlib.crc32(bytes(old2[:-4])) & 0xFFFFFFFF)
         big = PS.PatchSet()                                # a cave (with its stubs) past the plugin's 512 KB
         big.sites, big.cave_relocs, big.meta = ps.sites, ps.cave_relocs, ps.meta
+        big.game_relocs, big.console, big.unclassified = ps.game_relocs, ps.console, ps.unclassified
         big.blob = ps.blob + bytes(PS.AROMA_CAVE_KB * 1024 + 0x10000 - len(ps.blob))
         try:
             PS.apply_far(ps, mem.get, lambda a, w: None, FAR_BASE, PS.FunctionPatcherMock(mem.get, lambda a, w: None,
@@ -638,7 +873,7 @@ def main():
             py_refused = False
         except PS.PatchError:
             py_refused = True
-        mall = {a: w ^ 4 for a, w in mem.items()}         # (2.3.1) every word different: a mod's whole executable
+        mall = {a: w ^ 4 if a not in probes else w for a, w in mem.items()}   # (2.3.1) every word different
         mpat = dict(mem)                                   # (2.3.2) the patched rpx of this project in use
         for st in ps.sites:
             mpat[st['addr']] = words[st['addr']] if st['kind'] == PS.K_ABS else mpat[st['addr']] ^ 4
@@ -656,11 +891,14 @@ def main():
                  ('(2.3.1) a modified executable (every word different, update v304)',
                   run_host(exe, work, pb, mall, FAR_BUF, tid, 304), '6'),
                  ('(2.3.2) the tool\'s patched cross_f.rpx of this project in use (both routes at once)',
-                  run_host(exe, work, pb, mpat, FAR_BUF, tid, 304), '6')]
+                  run_host(exe, work, pb, mpat, FAR_BUF, tid, 304), '6'),
+                 ('(2.4) a 2.3 patch file (format 2: link addresses only; "rebuild it with 2.4")',
+                  run_host(exe, work, bytes(old2), mem, FAR_BUF, tid, 304), '2')]
         for what, r, code in cases:
             check('the plugin\'s C code refuses %s (rc %s: %s) and writes nothing' % (what, r.get('rc'), r.get('msg')),
                   (r.get('rc'), r['w'], r['p'], r.get('changed')), (code, [], [], '0'))
-        check('the 2.2 file\'s refusal says to rebuild it with 2.3', '2.3' in cases[4][1].get('msg', ''), True)
+        check('the 2.2 and 2.3 files\' refusals say to rebuild them with 2.4 (%s)' % cases[9][1].get('msg'),
+              ('2.4' in cases[4][1].get('msg', ''), '2.4' in cases[9][1].get('msg', '')), (True, True))
         check('2.3.1: a mostly different executable is named as a modified cross_f.rpx in use (%s)' % cases[7][1].get('msg'),
               ('modified cross_f.rpx' in cases[7][1].get('msg', ''), 'modified' in cases[0][1].get('msg', '')),
               (True, False))
@@ -680,6 +918,81 @@ def main():
         check('2.3.3: at the game\'s end the plugin puts every word back (none left: %s), so the next start is a first '
               'start (%s)' % (k2.get('left'), k2.get('msg2')),
               (k2.get('left'), k2.get('rc2'), k2.get('again2')), ('0', '0', '0'))
+
+        # (2.4) the game where a console's loader put it
+        for dd in (0, CON_DD):
+            deltas = {G.CODE: CON_DC, G.DATA: dd}
+            wc, cc, fpc, rc_, cmem = console_image(ps, vanilla, deltas)
+            cread = mem_reader(cmem)
+            at = rc_['at']
+            cm = {at[x['addr']]: cread(at[x['addr']]) for x in ps.sites}
+            cprobes = probe_words(ps, cread, CON_DC, dd)
+            cm.update(cprobes)
+            where = 'the game\'s code at 0x%08X, its data at 0x%08X' % (0x02000000 + CON_DC, 0x10000000 + dd)
+
+            def csame(h):
+                return (h.get('rc'), h.get('found'), int(h.get('dc', '0'), 16), int(h.get('dd', '0'), 16),
+                        h['w'] == [(at[x['addr']], rc_['words'][at[x['addr']]]) for x in ps.sites
+                                   if x['kind'] != PS.K_REL24],
+                        h['p'] == [(p_['addr'], p_['repl'], p_['jump'] or 0, p_['word']) for p_ in fpc.patches],
+                        h['j'] == fpc.jumps, h['cave'] == cc,
+                        h.get('changed') == str(sum(1 for x in ps.sites if wc[at[x['addr']]] != cm[at[x['addr']]]))), \
+                    ('0', '1', CON_DC, dd, True, True, True, True, True)
+            hc = run_host(exe, work, pb, cm, FAR_BUF, tid, 304)
+            nrel = [int(x) for x in hc.get('nrel', '').split()]
+            check('(2.4) the plugin\'s C code with %s: found (%s keys, %s match), the same %d game words at their moved '
+                  'addresses, %d hooks at the moved sites, jump stubs, cave and stubs as patchset.apply_far there (%d '
+                  'words moved; the originals checked as the loader relocated them: %s; %s)'
+                  % (where, hc.get('keys'), hc.get('matches'), len(rc_['words']), len(rc_['hooks']),
+                     int(hc.get('moved', 0)), sum(nrel[:8]), hc.get('msg')), *csame(hc))
+            if dd:                                     # the whole image: the search over every mapped page
+                hb = run_host(exe, work, pb, {a: w for a, w in cm.items() if a not in cprobes}, FAR_BUF, tid, 304,
+                              blocks=cmem)
+                check('(2.4) ... the same over the whole relocated image (%d MB: every page the search reads; %s key '
+                      'words found, %s whole signature)' % (sum(len(b) for b in cmem.values()) >> 20, hb.get('keys'),
+                                                            hb.get('matches')), *csame(hb))
+            # the refusals: nothing written
+            k0 = ps.console['sig'][0][0] + CON_DC
+            nokey = dict(cm)
+            nokey[k0] ^= 1
+            twice = dict(cm)
+            for a_, w_ in ps.console['sig']:
+                twice[a_ + CON_DC - 0x01000000] = w_
+            badprobe = dict(cm)
+            pa = ps.console['probes'][-1][0] + CON_DC          # a data probe's lis: the data elsewhere
+            badprobe[pa] = (badprobe[pa] & 0xFFFF0000) | ((badprobe[pa] + 1) & 0xFFFF)
+            unrel = dict(cm)                               # the originals not relocated (the link file's words)
+            for x in ps.sites:
+                unrel[at[x['addr']]] = x['orig']
+            one = dict(cm)
+            one[at[ps.sites[5]['addr']]] ^= 4
+            nod = dict(cm)
+            for a_, _w in ps.console['dsig']:
+                nod[a_ + dd] ^= 0x20
+            ccases = [('the game\'s code not found (its signature\'s key word changed)', nokey, '10'),
+                      ('the game\'s code found twice (its signature also at 0x01000000 lower)', twice, '10'),
+                      ('a probe of the data disagreeing with the others', badprobe, '10'),
+                      ('the data signature not at the data\'s address', nod, '10'),
+                      ('the originals as the file has them (not relocated as the loader does)', unrel, '6'),
+                      ('one relocated original changed', one, '6')]
+            for what, mm_, code in ccases:
+                r = run_host(exe, work, pb, mm_, FAR_BUF, tid, 304)
+                py = None
+                try:
+                    PS.find_layout(rp, lambda a, m_=mm_: m_.get(a, 0xDEADBEEF), lambda a, m_=mm_: a in m_,
+                                   blocks={a: struct.pack('>I', w) for a, w in mm_.items()})
+                except PS.PatchError as e:
+                    py = str(e)
+                check('(2.4) %s: the C code refuses %s (rc %s: %s) and writes nothing%s' % (
+                    where, what, r.get('rc'), r.get('msg'), '' if code != '10' else '; find_layout too (%s)' % py),
+                    (r.get('rc'), r['w'], r['p'], r.get('changed'), code != '10' or py is not None),
+                    (code, [], [], '0', True))
+            kc = run_host(exe, work, pb, cm, FAR_BUF, tid, 304, again='keep')
+            check('(2.4) %s: 2.3.3\'s second start with the first start\'s words still there: applied again (%s)'
+                  % (where, kc.get('msg2')), (kc.get('rc2'), 'again' in kc.get('msg2', '')), ('0', True))
+            kr = run_host(exe, work, pb, cm, FAR_BUF, tid, 304, again='restore')
+            check('(2.4) %s: at the game\'s end every word back (none left), the next start a first start'
+                  % where, (kr.get('left'), kr.get('rc2'), kr.get('again2')), ('0', '0', '0'))
 
     # ---------------------------------------------------------------- Cemu
     text, multi = PS.cemu_patches(ps, [PS.V288_CEMU_HASH])

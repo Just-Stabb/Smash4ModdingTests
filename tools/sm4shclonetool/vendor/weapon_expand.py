@@ -570,9 +570,11 @@ def build(spec_path=SPEC, rpx=RPX):
             hi_lo = 'lis r0, 0x%X\naddic r0, r0, %d'
         else:
             hi_lo = 'lis ' + tk + ', 0x%X\naddi ' + tk + ', ' + tk + ', %d'
+        # (2.4) the game's default case, an absolute address the plugin moves with the game's code
+        game_lo = (hi_lo.replace('0x%X', '0x%08X@ha', 1).replace('%d', '0x%08X@l')) % (sw['default'], sw['default'])
         stub = B.alloc(4 * 32)
         orig = 'slwi r{k}, r{k}, 2\n' + hi_lo % (ha(sw['table']), K.slo(sw['table'])) + '\n' + ('add r0, r{k}, r0' if t == 0 else 'add {t}, {t}, r{k}') + '\nmtctr {t}\nbctr'
-        dflt = hi_lo % (ha(sw['default']), K.slo(sw['default'])) + '\nmtctr {t}\nbctr'
+        dflt = game_lo + '\nmtctr {t}\nbctr'
         if a == DESC_SWITCH:
             newpath = 'addi r{k}, r{k}, -0x185\nslwi r{k}, r{k}, 2\n' + hi_lo % (ha(dt), K.slo(dt)) + '\n' + ('lwzx r0, r{k}, r0' if t == 0 else 'lwzx {t}, {t}, r{k}') + '\n' + ('cmpwi r0, 0' if t == 0 else 'cmpwi {t}, 0') + '\nbeq dflt\nmtctr {t}\nbctr'
         else:

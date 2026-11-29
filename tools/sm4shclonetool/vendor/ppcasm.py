@@ -31,6 +31,26 @@ def is_num(s):
     except ValueError:
         return False
 
+# (2.4) the absolute addresses the patches make themselves, for the loaders that move the game (a console loads its
+# code at 0x0C000000, not where the file is linked): when GAME_REFS is a list (exe.generate sets it), every
+# immediate written NUMBER@ha / NUMBER@h / NUMBER@l (or LABEL@...), every `.addr NUMBER` word and every
+# game_word() is recorded as (address of the word, 'ha16' | 'hi16' | 'lo16' | 'addr32', the full address, the word)
+GAME_REFS = None
+
+
+def game_word(addr, value):
+    """(2.4) declare the data word at addr (a table the caller builds as bytes) an absolute address: value"""
+    if GAME_REFS is not None:
+        GAME_REFS.append((addr & 4294967295, 'addr32', value & 4294967295, value & 4294967295))
+
+
+def game_words(addr, values):
+    """(2.4) game_word for consecutive words from addr (None: not an address)"""
+    for i, v in enumerate(values):
+        if v is not None:
+            game_word(addr + 4 * i, v)
+
+
 def ha(v):
     return v + 32768 >> 16 & 65535
 
@@ -43,6 +63,7 @@ class Asm:
         self.base = base
         self.items = []
         self.labels = {}
+        self._refs = None
 
     @property
     def pc(self):
@@ -81,10 +102,12 @@ class Asm:
 
     def value(self, s):
         s = s.strip()
-        m = re.fullmatch('(\\w+)@(ha|l)', s)
+        m = re.fullmatch('(\\w+)@(ha|h|l)', s)
         if m:
             v = self.labels[m.group(1)] if not is_num(m.group(1)) else num(m.group(1))
-            return ha(v) if m.group(2) == 'ha' else lo(v)
+            if self._refs is not None:
+                self._refs.append(({'ha': 'ha16', 'h': 'hi16', 'l': 'lo16'}[m.group(2)], v & 4294967295))
+            return ha(v) if m.group(2) == 'ha' else v >> 16 & 65535 if m.group(2) == 'h' else lo(v)
         return num(s)
 
     def encode(self, line, pc):
@@ -94,6 +117,11 @@ class Asm:
             return FIXED[op]
         if op == '.word':
             return num(args[0]) & 4294967295
+        if op == '.addr':
+            v = self.target(args[0]) & 4294967295
+            if self._refs is not None:
+                self._refs.append(('addr32', v))
+            return v
         if op == '.float':
             return struct.unpack('>I', struct.pack('>f', float(args[0])))[0]
         if op in D_OPS:
@@ -185,4 +213,13 @@ class Asm:
         raise ValueError('unknown instruction %r' % line)
 
     def words(self):
-        return [self.encode(line, self.base + 4 * i) & 4294967295 for i, line in enumerate(self.items)]
+        out = []
+        for i, line in enumerate(self.items):
+            pc = self.base + 4 * i
+            self._refs = [] if GAME_REFS is not None else None
+            w = self.encode(line, pc) & 4294967295
+            if self._refs:
+                GAME_REFS.extend(((pc, k, v, w) for k, v in self._refs))
+            self._refs = None
+            out.append(w)
+        return out

@@ -139,8 +139,8 @@ def build(read, fighters, kinds_of, cave, limit):
     # 1. aliases
     src += ['''
 setup:  mflr r12
-        lis r11, 0x%(sh)X
-        ori r11, r11, 0x%(sl)X
+        lis r11, 0x%(sret)08X@h
+        ori r11, r11, 0x%(sret)08X@l
         cmplw r12, r11
         bne s_out
         lwz r11, 8(r30)
@@ -168,8 +168,8 @@ s_ch:   lwz r0, 12(r12)
 s_out:  lwz r12, 0(r3)
         b 0x%(sback)X
 fs:     mflr r12
-        lis r11, 0x%(fh)X
-        ori r11, r11, 0x%(fl)X
+        lis r11, 0x%(fret)08X@h
+        ori r11, r11, 0x%(fret)08X@l
         cmplw r12, r11
         bne f_out
         lwz r11, 8(r30)
@@ -189,7 +189,7 @@ f_hit:  lwz r0, 16(r12)
         mr r5, r0
 f_out:  lwz r3, 0(r3)
         b 0x%(fback)X
-''' % dict(sh=SETUP_RET >> 16, sl=SETUP_RET & 0xFFFF, fh=FS_RET >> 16, fl=FS_RET & 0xFFFF, se=SE_ALIAS,
+''' % dict(sret=SETUP_RET, fret=FS_RET, se=SE_ALIAS,
            vc=VC_ALIAS, ch=CHEER_ALIAS, cm=COMMON_ALIAS, sback=SETUP_HOOK + 4, fback=FS_HOOK + 4)]
     # 2. the results call
     back = CALL + 16
@@ -210,8 +210,8 @@ c_orig: mflr r0
         stwu r1, -0x10(r1)
         stw r31, 0xc(r1)
         mr r31, r3
-        lis r12, 0x%(bh)X
-        addi r12, r12, %(bl)d
+        lis r12, 0x%(back)08X@ha
+        addi r12, r12, 0x%(back)08X@l
         mtctr r12
         bctr
 c_hit:  mflr r0
@@ -238,7 +238,7 @@ m_done: lwz r30, 0x18(r1)
         mtlr r0
         addi r1, r1, 0x20
         blr
-''' % dict(bh=ha(back), bl=slo(back))]
+''' % dict(back=back)]
 
     # 3. Kirby: kind maps without scratch registers (unrolled), names by the kept kind
     def kmap(reg, tag):
@@ -288,7 +288,7 @@ kmap:   cmpwi r4, 8
         bne k_orig
         mflr r12''']
         for i, (site, reg) in enumerate(KMAP_CALLERS):
-            src += ['lis r11, 0x%X' % ((site + 4) >> 16), 'ori r11, r11, 0x%X' % ((site + 4) & 0xFFFF),
+            src += ['lis r11, 0x%08X@h' % (site + 4), 'ori r11, r11, 0x%08X@l' % (site + 4),
                     'cmplw r12, r11', 'beq k_c%d' % i]
         src += ['b k_orig']
         for i, (site, reg) in enumerate(KMAP_CALLERS):
@@ -345,21 +345,21 @@ k_sn:   addi r11, r11, 12
         bdnz k_s
 k_orig: li r0, 0x10
         li r12, 0
-        lis r11, 0x%(bh)X
-        addi r11, r11, %(bl)d
+        lis r11, 0x%(back)08X@ha
+        addi r11, r11, 0x%(back)08X@l
         mtctr r11
-        bctr''' % dict(n=KTAB_N, bh=ha(back), bl=slo(back))]
+        bctr''' % dict(n=KTAB_N, back=back)]
     if kbank:
         back = COPYID + 8
         src += ['''
 copyid: mflr r0
-        lis r12, 0x%(ch)X
-        ori r12, r12, 0x%(cl)X
+        lis r12, 0x%(caller)08X@h
+        ori r12, r12, 0x%(caller)08X@l
         cmplw r0, r12
         beq ci_hit
 ci_run: stwu r1, -0x10(r1)
-        lis r12, 0x%(bh)X
-        addi r12, r12, %(bl)d
+        lis r12, 0x%(back)08X@ha
+        addi r12, r12, 0x%(back)08X@l
         mtctr r12
         bctr
 ci_hit: stwu r1, -0x10(r1)
@@ -386,7 +386,7 @@ ci_nx:  addi r12, r12, 8
         b ci_lp
 ci_ret: blr
 ci_call: mflr r0
-        b ci_run''' % dict(ch=(COPYID_CALLER + 4) >> 16, cl=(COPYID_CALLER + 4) & 0xFFFF, bh=ha(back), bl=slo(back))]
+        b ci_run''' % dict(caller=COPYID_CALLER + 4, back=back)]
     for hook, reg, keep in RES:
         src += ['res_%X:' % hook]
         if keep:

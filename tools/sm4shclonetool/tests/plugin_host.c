@@ -15,6 +15,10 @@
  * order), "p ADDR REPLACEMENT JUMP WORD" per hook added, "j ADDR WORD" per jump data word of the hooks still in place,
  * "changed N" (the game's words not as MEMDUMP gave them at the end); OUT_CAVE gets the cave's bytes and its stubs
  * (total bytes from base).
+ * (2.4) A page (4 KB) is mapped when MEMDUMP has a word in it, or S4CT_HOST_BLOCKS (a file of {u32 address, u32
+ * length, bytes} blocks: a whole memory image, as the console's loader leaves the game) covers it; MEMDUMP's words
+ * win over the blocks'. The report adds "found", "dc", "dd", "code_at", "data_at", "keys", "matches", "lmsg" (the
+ * search: s4ct_locate) and "nrel" (s4ct_result.nrel, 24 numbers), "moved".
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,8 +35,15 @@ typedef struct {
 } patch_t;
 
 typedef struct {
+    uint32_t addr, len;
+    uint8_t *data;
+} block_t;
+
+typedef struct {
     uint32_t *addr, *word, *orig;
     size_t n;
+    block_t blocks[64];
+    uint32_t nblocks;
     uint32_t cave_lo, cave_hi;
     patch_t patches[MAX_PATCHES];
     uint32_t npatches, slots;
@@ -71,15 +82,44 @@ static long find(mem_t *m, uint32_t a) {
     return lo < m->n && m->addr[lo] == a ? (long) lo : -1;
 }
 
+static block_t *in_block(mem_t *m, uint32_t a) {
+    for (uint32_t i = 0; i < m->nblocks; i++)
+        if (a >= m->blocks[i].addr && a - m->blocks[i].addr < m->blocks[i].len)
+            return &m->blocks[i];
+    return NULL;
+}
+
 static uint32_t rd(void *ctx, uint32_t a) {
     mem_t *m = ctx;
     long i = find(m, a);
-    return i < 0 ? 0xDEADBEEF : m->word[i];
+    if (i >= 0)
+        return m->word[i];
+    block_t *b = in_block(m, a);
+    if (b && a - b->addr + 4 <= b->len)
+        return be(b->data + (a - b->addr));
+    return 0xDEADBEEF;
 }
 
+/* a 4 KB page with a word of MEMDUMP or of a block in it */
 static int mapped(void *ctx, uint32_t a) {
     mem_t *m = ctx;
-    return find(m, a) >= 0 || (a >= m->cave_lo && a < m->cave_hi);
+    if (a >= m->cave_lo && a < m->cave_hi)
+        return 1;
+    uint32_t pg = a & ~0xFFFu;
+    size_t lo = 0, hi = m->n;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (m->addr[mid] < pg)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo < m->n && m->addr[lo] - pg < 0x1000u)
+        return 1;
+    for (uint32_t i = 0; i < m->nblocks; i++)
+        if (pg + 0x1000u > m->blocks[i].addr && pg < m->blocks[i].addr + m->blocks[i].len)
+            return 1;
+    return 0;
 }
 
 static void wr(void *ctx, uint32_t a, uint32_t w) {
@@ -148,6 +188,18 @@ int main(int argc, char **argv) {
         m.word[i] = m.orig[i] = be(dump + 8 * i + 4);
     }
     m.refuse_at = argc == 8 ? atoi(argv[7]) : -1;
+    const char *bpath = getenv("S4CT_HOST_BLOCKS");
+    if (bpath) {
+        uint32_t bn;
+        uint8_t *bb = slurp(bpath, &bn);
+        for (uint32_t o = 0; bb && o + 8 <= bn && m.nblocks < 64;) {
+            block_t *b = &m.blocks[m.nblocks++];
+            b->addr = be(bb + o);
+            b->len = be(bb + o + 4);
+            b->data = bb + o + 8;
+            o += 8 + b->len;
+        }
+    }
     uint32_t cave_addr = (uint32_t) strtoul(argv[3], NULL, 0);
     uint64_t tid = strtoull(argv[4], NULL, 0);
     int ver = atoi(argv[5]);
@@ -158,8 +210,17 @@ int main(int argc, char **argv) {
     m.cave_hi = cave_addr + room;
     s4ct_env env = {rd, mapped, wr, NULL, fp_hook, fp_unhook_all, &m};
     s4ct_result res;
-    int rc = s4ct_apply(patch, n, tid, ver, cave, room, cave_addr, &env, &res);
-    printf("rc %d\nmsg %s\nbase 0x%08X\nsize %u\ntotal %u\n", rc, res.msg, res.base, res.cave_size, res.total);
+    s4ct_layout lay;
+    s4ct_locate(patch, n, &env, &lay);
+    printf("found %d\ndc 0x%08X\ndd 0x%08X\ncode_at 0x%08X\ndata_at 0x%08X\nkeys %u\nmatches %u\nlmsg %s\n",
+           lay.found, lay.dc, lay.dd, lay.code_at, lay.data_at, lay.keys, lay.matches, lay.msg);
+    int rc = s4ct_apply(patch, n, tid, ver, cave, room, cave_addr, &env, lay.found ? &lay : NULL, &res);
+    printf("rc %d\nmsg %s\nbase 0x%08X\nsize %u\ntotal %u\nmoved %u\nnrel", rc, res.msg, res.base, res.cave_size,
+           res.total, res.moved);
+    for (int i = 0; i < 3; i++)
+        for (int k = 0; k < 8; k++)
+            printf(" %u", res.nrel[i][k]);
+    printf("\n");
     printf("badkind %u %u %u %u\nnsample %u\n", res.bad_kind[0], res.bad_kind[1], res.bad_kind[2], res.bad_kind[3],
            res.nsample);
     for (uint32_t i = 0; i < m.npatches; i++) {
@@ -185,7 +246,7 @@ int main(int argc, char **argv) {
             left += m.word[i] != m.orig[i];
         free(res.restore);
         s4ct_result r2;
-        int rc2 = s4ct_apply(patch, n, tid, ver, cave, room, cave_addr, &env, &r2);
+        int rc2 = s4ct_apply(patch, n, tid, ver, cave, room, cave_addr, &env, NULL, &r2);
         size_t changed2 = 0;
         for (size_t i = 0; i < m.n; i++)
             changed2 += m.word[i] != m.orig[i];

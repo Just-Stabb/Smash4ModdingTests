@@ -52,6 +52,7 @@ DB, MASKS = 0x102F7188, 0x1034069C       # [the character database], [the masks 
 F_ENTRY, F_AVAIL, F_MASK, F_MII, F_RANDOM_ID = 0x0309FB24, 0x0301BA44, 0x0293C40C, 0x030A04C0, 0x030A0EFC
 F_INIT_GUARD, F_POOLOBJ, F_PLAYERS_A, F_PLAYERS_B, F_NONE = 0x020013BC, 0x0300174C, 0x0300266C, 0x02868080, 0x030A0F1C
 RNG = 0x105759C0
+GUARD, GUARD_OBJ, POOL_ARG = 0x10492894, 0x1033B0D4, 0x104D162C   # the pick's init guard, its object, the pool getter's argument
 
 
 def slo(v):
@@ -79,7 +80,8 @@ def mask_words(items, key, nwords):
 
 
 def far(fn):
-    return '\nlis r12, 0x%X\naddi r12, r12, %d\nmtctr r12\nbctrl\n' % (ha(fn), slo(fn))
+    # (2.4) NUMBER@ha / @l: an absolute game address (ppcasm records it: the plugin moves it with the game's code)
+    return '\nlis r12, 0x%08X@ha\naddi r12, r12, 0x%08X@l\nmtctr r12\nbctrl\n' % (fn, fn)
 
 
 def lookup(obj, tab, tag):
@@ -158,11 +160,11 @@ refill:                                 # r3 = the pool object
         mflr r0
         stw r0, 0x44(r1)
         mr r27, r3
-        lis r30, 0x%(dbh)X
-        lwz r30, %(dbl)d(r30)
-        lis r31, 0x%(mh)X
-        lwz r31, %(ml)d(r31)
-''' % dict(s, dbh=ha(DB), dbl=slo(DB), mh=ha(MASKS), ml=slo(MASKS)) + lookup('r27', tab, 'rf') + '''
+        lis r30, 0x%(db)08X@ha
+        lwz r30, 0x%(db)08X@l(r30)
+        lis r31, 0x%(masks)08X@ha
+        lwz r31, 0x%(masks)08X@l(r31)
+''' % dict(s, db=DB, masks=MASKS) + lookup('r27', tab, 'rf') + '''
         mr r29, r12
         li r11, 0
 ''' + '\n'.join('        stw r11, %d(r29)' % (4 * i) for i in range(WORDS)) + '''
@@ -268,19 +270,19 @@ pick:                                   # r3 = the player (-1: none) -> r3 = a c
         mflr r0
         stw r0, 0x74(r1)
         mr r30, r3
-        lis r28, 0x%(gh)X
-        lwzu r12, %(gl)d(r28)
+        lis r28, 0x%(guard)08X@ha
+        lwzu r12, 0x%(guard)08X@l(r28)
         cmpwi r12, 0
-        lis r29, 0x1034
+        lis r29, 0x%(gobj)08X@ha
         bne pk_init1
         li r12, 1
-        addi r3, r29, -0x4F2C
+        addi r3, r29, 0x%(gobj)08X@l
         stw r12, 0(r28)
-''' % dict(s, gh=ha(0x10492894), gl=slo(0x10492894)) + far(F_INIT_GUARD) + '''
+''' % dict(s, guard=GUARD, gobj=GUARD_OBJ) + far(F_INIT_GUARD) + '''
 pk_init1:
-        lis r26, 0x104D
-        addi r3, r26, 0x162C
-''' + far(F_POOLOBJ) + lookup('r3', tab, 'pk') + '''
+        lis r26, 0x%(pool)08X@ha
+        addi r3, r26, 0x%(pool)08X@l
+''' % dict(pool=POOL_ARG) + far(F_POOLOBJ) + lookup('r3', tab, 'pk') + '''
         addi r31, r1, 8
 ''' + copy_words('r12', 'r31', 'pk_c') + count_bits('r31', n, 'r27', 'pk_n') + '''
         cmpwi r30, -1
@@ -289,12 +291,12 @@ pk_init1:
         cmpwi r12, 0
         bne pk_init2
         li r12, 1
-        addi r3, r29, -0x4F2C
+        addi r3, r29, 0x%(gobj)08X@l
         stw r12, 0(r28)
-''' + far(F_INIT_GUARD) + '''
+''' % dict(gobj=GUARD_OBJ) + far(F_INIT_GUARD) + '''
 pk_init2:
-        addi r3, r26, 0x162C
-''' + far(F_PLAYERS_A) + far(F_PLAYERS_B) + '''
+        addi r3, r26, 0x%(pool)08X@l
+''' % dict(pool=POOL_ARG) + far(F_PLAYERS_A) + far(F_PLAYERS_B) + '''
         mr r25, r3
         addi r12, r1, 0x24
 ''' + copy_words('r31', 'r12', 'pk_b') + '''
@@ -332,8 +334,8 @@ pk_pick:
 ''' + far(F_NONE) + '''
         cmpwi r27, 0
         beq pk_out
-        lis r10, 0x%(rh)X
-        addi r10, r10, %(rl)d
+        lis r10, 0x%(rng)08X@ha
+        addi r10, r10, 0x%(rng)08X@l
         lwz r12, 0x10(r10)
         slwi r11, r12, 11
         xor r9, r12, r11
@@ -412,7 +414,7 @@ avail_bit:                              # 0x0301CB78: the helper sets the bit of
         b 0x%(skip)X
 ab_set: rlwinm r12, r26, 29, 3, 29
         b 0x%(abk)X
-''' % dict(s, rh=ha(RNG), rl=slo(RNG), av=AVAIL_COUNT + 4, sav=STAGE_AVAIL_COUNT + 4,
+''' % dict(s, rng=RNG, av=AVAIL_COUNT + 4, sav=STAGE_AVAIL_COUNT + 4,
            ab=STAGE_STORE_AB + 4, cd=STAGE_STORE_CD + 4, first=FIRST_ID, last=FIRST_ID + n_fighters, skip=AVAIL_SKIP,
            abk=AVAIL_BIT + 4))
 

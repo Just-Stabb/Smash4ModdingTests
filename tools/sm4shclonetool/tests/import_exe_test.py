@@ -202,7 +202,7 @@ def run_articles(m, v, reg, name):
         d = m.call(0x02E4313C, 0x104D1631, k)
         dv = v.call(0x02E4313C, 0x104D1631, bk)
         al, alv = m.w(d + 8), v.w(dv + 8)
-        rows = [[m.w(m.w(al) + 16 * i + 4 * j) for j in range(4)] for i in range(m.w(al + 4))]
+        rows = [[_link(m, m.w(m.w(al) + 16 * i + 4 * j)) for j in range(4)] for i in range(m.w(al + 4))]
         vrows = [[v.w(v.w(alv) + 16 * i + 4 * j) for j in range(4)] for i in range(v.w(alv + 4))]
         mine = [a for a in recs if a['owner'] == owner]
         want = [list(r) for r in vrows]
@@ -232,7 +232,7 @@ def run_articles(m, v, reg, name):
         sk = next(kk for kk in range(W.OLD_N) if owners_[kk] == A.native(reg, a['source_owner']) and names[kk] == a['source'])
         d1, d0 = m.call(W.DESC_SWITCH, 0, nk), v.call(W.DESC_SWITCH, 0, sk)
         size = 0x28
-        diff = [o for o in range(0, size, 4) if m.w(d1 + o) != v.w(d0 + o)]
+        diff = [o for o in range(0, size, 4) if _link(m, m.w(d1 + o)) != v.w(d0 + o)]
         allowed = {8, 0x14, 0x18, 0x1C, 0x24}
         mi1, mi0 = m.w(d1 + 8), v.w(d0 + 8)
         same_m = (not mi0) or [m.w(m.w(mi1) + 4 * i) for i in range(2 * m.w(mi1 + 4))] == \
@@ -284,6 +284,13 @@ def run_articles(m, v, reg, name):
               all(all(x) for x in res), True)
 
 
+def _link(m, v):
+    """(2.4) a pointer of the game read on an image moved as a console's loader moves it, as its link address
+    (patchset_test.TransUc), to compare with the vanilla image's"""
+    mv = getattr(m.mu, '_mv', None)
+    return mv.back(v) if mv else v
+
+
 def _cstr(m, a):
     b = bytes(m.mu.mem_read(a, 64))
     return b[:b.index(0)].decode('latin1')
@@ -315,6 +322,20 @@ def main():
         ma = M(ov)
         run(ma, v, reg, 'Aroma (0x%08X, through FunctionPatcher)' % PT.FAR_BASE)
         run_articles(ma, v, reg, 'Aroma (0x%08X, through FunctionPatcher)' % PT.FAR_BASE)
+        # (2.4) as the 2.4 plugin leaves it on a console: the game's code at 0x0C000000 and its data moved too, every
+        # relocation of the game applied as the loader does, the patch's game words and game addresses moved with it
+        from sm4shclonetool import gamerel as G
+        for dd in (0, PT.CON_DD):
+            oc, _fpc = PT.console_overlay(ps, vanilla, reg, {G.CODE: PT.CON_DC, G.DATA: dd})
+            PT.trans_uc(sys.modules[__name__])
+            PT._TRANS['mv'] = oc.mv
+            try:
+                mo = M(oc)
+            finally:
+                PT._TRANS['mv'] = None
+            name = 'Aroma, the game\'s code at 0x%08X, its data at 0x%08X' % (0x02000000 + PT.CON_DC, 0x10000000 + dd)
+            run(mo, v, reg, name)
+            run_articles(mo, v, reg, name)
         text, _multi = PS.cemu_patches(ps, [PS.V288_CEMU_HASH])
         secs = [(a, a + len(b)) for a, b in Rpx(vanilla).memory().items()]
         _g, _mm, cw, csize = PT.cemu_parse(text, PT.CEMU_BASE, secs)

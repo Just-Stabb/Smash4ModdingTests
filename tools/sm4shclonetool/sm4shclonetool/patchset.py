@@ -31,6 +31,7 @@ import zlib
 
 from . import _paths  # noqa: F401
 from . import exe as X
+from . import gamerel as G
 from . import ppcflow as F
 from .rpx import Rpx, sha1_file
 
@@ -41,8 +42,15 @@ MAGIC = b'S4CTPTCH'
 # (2.3) format 2: the same layout as format 1, its hooks (REL24 sites) checked for Aroma's FunctionPatcher
 # (far_hook_check, meta far_hooks = 1); the 2.3 plugin refuses a format 1 file (2.2.x's: rebuild it), a 2.2.x plugin
 # a format 2 one ("update the plugin")
-FORMAT = 2
-FORMATS_READ = (1, 2)
+# (2.4) format 3: every word's address and value at the game's link addresses, with what the 2.4 plugin needs to move
+# them to where the console's loader put the game's code and data (found at run time): each game word's relocation
+# (its original's, as the loader relocates it, and its new word's), the cave's words that hold a game address, the
+# game's own words to find its code (a signature), its data (code words the loader relocated) and to check the data.
+# The 2.4 plugin refuses a format 2 file ("rebuild it with Sm4shCloneTool 2.4")
+FORMAT = 3
+FORMATS_READ = (1, 2, 3)
+HEADER3 = 0x50
+SIG_WORDS, CODE_PROBES, DATA_PROBES, DATA_SIG_WORDS = 24, 4, 8, 16
 GAME_VERSION = 288
 # the room the shipped Aroma plugin reserves for the cave (aroma/src/main.c CAVE_KB; + 64 KB to place it at LINK mod
 # ALIGN): a patch with a bigger cave is refused by the plugin ("the cave needs ... KB") until it is rebuilt with a larger
@@ -110,6 +118,10 @@ class PatchSet:
         self.registry = None
         self.notes = []
         self.meta = {}
+        self.game_relocs = []           # (2.4) [(cave offset, gamerel type, group, target)]
+        self.console = None             # (2.4) console_probes()
+        self.unclassified = None
+        self.game_stats = {}
 
     @property
     def size(self):
@@ -126,11 +138,17 @@ def export(in_path, reg, log=print, work=None):
     view = os.path.join(work, '.ce_patchset_view.rpx')
     x.save(view)
     try:
-        gens = {}
-        for d in (0, PROBE_HI, PROBE_LO, PROBE_CHECK):
-            gens[d] = X.generate(view, LINK + d, reg)
+        # (2.4) the shadow run (the game's relocated words moved: gamerel.py) in a child process, beside the probes
+        shadow = G.Shadow(view, reg, LINK, work)
+        try:
+            gens = {}
+            for d in (0, PROBE_HI, PROBE_LO, PROBE_CHECK):
+                gens[d] = X.generate(view, LINK + d, reg)
+        finally:
+            sw = shadow.result()
         vx = Rpx(view)
-        ps = _classify(gens, vx)
+        ps = _classify(gens, vx, sw, shadow.gr)
+        ps.console = console_probes(vx, shadow.gr, ps)
     finally:
         if os.path.exists(view):
             os.unlink(view)
@@ -148,13 +166,18 @@ def export(in_path, reg, log=print, work=None):
     # (far_hook_check); the plugin reads the same fact from the file's format (2)
     ps.meta['far_hooks'] = 1
     ps.meta['far_hook_check'] = ps.far_check
+    # (2.4) the words that hold an absolute game address (the plugin moves them with the game's code / data), the
+    # original words the console's loader relocates, and the cross-check's hits that are not addresses by construction
+    ps.meta['game_relocs'] = ps.game_stats
     imp = reg.get('imports') or {}
     if imp.get('motions') or imp.get('articles'):          # (2.0) what the importer put in the executable
         ps.meta['imports'] = {'motions': {k: len(v) for k, v in (imp.get('motions') or {}).items() if v},
                               'articles': ['%s/%s' % (a['owner'], a['name']) for a in imp.get('articles') or []]}
-    log('patch set: %d words in the game (%s), cave %d bytes (%d relocated words, %d veneers)'
+    log('patch set: %d words in the game (%s), cave %d bytes (%d relocated words, %d veneers); absolute game '
+        'addresses (moved with the game on a console): %s'
         % (len(ps.sites), ', '.join('%s %d' % (KIND_NAMES[k], sum(1 for s in ps.sites if s['kind'] == k))
-                                    for k in sorted(KIND_NAMES)), ps.size, len(ps.cave_relocs), len(ps.veneers)))
+                                    for k in sorted(KIND_NAMES)), ps.size, len(ps.cave_relocs), len(ps.veneers),
+           ', '.join('%s %d' % kv for kv in sorted(ps.game_stats['new'].items())) or 'none'))
     return ps
 
 
@@ -198,7 +221,7 @@ def _norm(g):
     return cave, sites, g['end'] - b
 
 
-def _classify(gens, vx):
+def _classify(gens, vx, shadow=None, gr=None):
     c0, s0, size0 = _norm(gens[0])
     ch, sh, sizeh = _norm(gens[PROBE_HI])
     cl, sl, sizel = _norm(gens[PROBE_LO])
@@ -388,7 +411,309 @@ def _classify(gens, vx):
             rec['multi'] = ('s', a, 'multi') in targets
         ps.sites.append(rec)
     ps.written = ps.written + [o for at, _t, _r in ps.veneers for o in range(at, at + VENEER, 4)]
+    if shadow is not None:
+        _game_classify(ps, gens[0], shadow, gr or G.GameRelocs(vx), kinds, cave, s0, vx)
     return ps
+
+
+# ---------------------------------------------------------------- (2.4) the game's addresses in the patch
+GREL_NAMES = {G.R_ADDR32: 'addr32', G.R_LO16: 'lo16', G.R_HI16: 'hi16', G.R_HA16: 'ha16'}
+_DECLARED = {'addr32': G.R_ADDR32, 'ha16': G.R_HA16, 'hi16': G.R_HI16, 'lo16': G.R_LO16}
+# the D-form / immediate instructions a low half is used in (as the base register: rA; ori / oris: rS)
+_LO_USES = (12, 13, 14, 24, 25, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53,
+            54, 55)
+
+
+def _game_classify(ps, g0, shadow, gr, kinds, cave, s0, vx):
+    """(2.4) every word of the patch that holds an absolute address of the game's code or data (gamerel.py): the
+    copies (the shadow run), the addresses the generators make (their declarations, ppcasm.GAME_REFS), the veneers'
+    targets; each as (relocation type, group, target). Sets each site's 'grel' (its new word's) and 'orel' (the
+    relocation the console's loader applies to its original word), ps.game_relocs [(cave offset, type, group, target)],
+    ps.game_stats and ps.unclassified (the cross-check: in-range values that are none of those)."""
+    def key_of(a):
+        return ('c', a - LINK) if LINK <= a < LINK + X.MAX_SPACE else ('s', a)
+
+    def word(key):
+        where, k = key
+        if where == 'c':
+            return struct.unpack_from('>I', ps.blob, k)[0] if 0 <= k <= len(ps.blob) - 4 else None
+        if k in s0:
+            return s0[k]
+        try:
+            return vx.r32(k)
+        except KeyError:
+            return None
+    refs, how = {}, {}
+    pending = []
+    for a, (k, g) in G.classify_shadow(g0['words'], shadow, gr).items():
+        key = key_of(a)
+        if k == 'addr32':
+            refs[key] = (G.R_ADDR32, g, word(key))
+        elif k == 'lo16':
+            refs[key] = (G.R_LO16, g, None)
+        else:
+            pending.append((key, g))
+        how[key] = 'copy'
+    made = {}
+    for pc, k, v, w in g0.get('game_refs') or ():
+        if g0['words'].get(pc) != w:
+            continue                      # an assembly that is not in the output (a size probe, an original)
+        g = gr.group_of(v)
+        if g is None:
+            continue                      # an address of the cave (the probes have it)
+        key = key_of(pc)
+        r = (_DECLARED[k], g, v)
+        if made.get(key, r) != r:
+            raise PatchError('two game addresses declared for the word 0x%08X' % pc)
+        made[key] = r
+    for key, r in made.items():
+        old = refs.get(key)
+        if old and old[1] != r[1]:
+            raise PatchError('the word %s 0x%X: declared %s, the shadow run says %s' % (key[0], key[1],
+                                                                                    G.GROUP_NAMES[r[1]],
+                                                                                    G.GROUP_NAMES[old[1]]))
+        refs[key] = r
+        how[key] = 'made'
+    multi = []
+    for key, g in pending:
+        if key in made:
+            continue
+        w = word(key)
+        rd, hi = (w >> 21) & 31, w & 0xFFFF
+        found = []
+        for i in range(1, 24):
+            q = (key[0], key[1] + 4 * i)
+            wq = word(q)
+            if wq is None:
+                break
+            ins = F.decode(wq, q[1])
+            r = refs.get(q)
+            if r and r[0] == G.R_LO16 and r[1] == g and wq >> 26 in _LO_USES and _src(wq) == rd:
+                uns = wq >> 26 in (24, 25)
+                found.append((q, ((hi << 16) + ((wq & 0xFFFF) if uns else _sx(wq))) & 0xFFFFFFFF, uns))
+            if 'r%d' % rd in ins[2] or ins[0] != 'op':
+                break
+        if not found:
+            raise PatchError('the high half of a game address at %s 0x%X (0x%08X) has no low half after it'
+                             % (key[0], key[1], w))
+        if any(u for _q, _t, u in found) and not all(u for _q, _t, u in found):
+            raise PatchError('the high half at %s 0x%X has both signed and unsigned low halves' % key)
+        refs[key] = (G.R_HI16 if found[0][2] else G.R_HA16, g, found[0][1])
+        for q, t_, _u in found:
+            if refs[q][2] is None:
+                refs[q] = (G.R_LO16, g, t_)
+        if len({t_ for _q, t_, _u in found}) > 1:
+            multi.append(key)
+    unpaired = 0
+    for key, r in list(refs.items()):
+        if r[2] is None:                  # a low half on its own: only its low half matters
+            refs[key] = (G.R_LO16, r[1], (gr.ranges[r[1]][0] & 0xFFFF0000) | (word(key) & 0xFFFF))
+            unpaired += 1
+    for at, tgt, _reg in ps.veneers:
+        if gr.group_of(tgt) != G.CODE:
+            raise PatchError('the veneer at cave 0x%X jumps to 0x%08X, not into the game\'s code' % (at, tgt))
+        for o, t in ((at, G.R_HI16), (at + 4, G.R_LO16)):
+            refs[('c', o)] = (t, G.CODE, tgt)
+            how[('c', o)] = 'veneer'
+    bad = []
+    for key, (t, g, tgt) in refs.items():
+        w = word(key)
+        if key in kinds:
+            bad.append('%s 0x%X is also an address of the cave' % key)
+        elif w is None or G.apply(w, t, tgt) != w:
+            bad.append('%s 0x%X: 0x%08X is not %s(0x%08X)' % (key[0], key[1], w or 0, GREL_NAMES[t], tgt))
+        elif t != G.R_ADDR32 and w >> 26 == 18:
+            bad.append('%s 0x%X is a branch' % key)
+    if bad:
+        raise PatchError('the game addresses found are not the words: ' + '; '.join(bad[:5]))
+    # the sites: their new words' game addresses, and the relocations of their originals
+    stats = {'new': {}, 'orig': {}, 'cave': {}}
+
+    def count(where, t, g):
+        k = '%s %s' % (G.GROUP_NAMES[g], GREL_NAMES[t])
+        stats[where][k] = stats[where].get(k, 0) + 1
+    for rec in ps.sites:
+        a = rec['addr']
+        rec['grel'] = refs.get(('s', a))
+        if rec['grel']:
+            if rec['kind'] != K_ABS:
+                raise PatchError('the game word 0x%08X is both an address of the cave and of the game' % a)
+            count('new', *rec['grel'][:2])
+        rel = gr.at(a)
+        rec['orel'] = None
+        if rel and rel[0] != G.R_REL24:
+            if rel[1] is None:
+                raise PatchError('the game\'s word at 0x%08X is relocated to an import: its value on a console is '
+                                 'the loader\'s, it can\'t be checked' % a)
+            rec['orel'] = rel
+            count('orig', *rel[:2])
+        elif rel and rel[1] is None:
+            raise PatchError('the game\'s word at 0x%08X is a branch to an import: its value on a console is the '
+                             'loader\'s, it can\'t be checked' % a)
+        if gr.group_of(a) is None:
+            raise PatchError('the game word 0x%08X is in neither the game\'s code nor its data' % a)
+    ps.game_relocs = sorted((k[1],) + r for k, r in refs.items() if k[0] == 'c')
+    for _o, t, g, _tgt in ps.game_relocs:
+        count('cave', t, g)
+    # the cross-check: the words that are none of these but whose value (or lis pair) is in the game's sections
+    pairs, values = [], []
+    keys = [('c', o) for o in ps.written] + [('s', rec['addr']) for rec in ps.sites]
+    for key in keys:
+        if key in kinds:
+            continue
+        w = word(key)
+        if key not in refs and gr.group_of(w) is not None:
+            values.append((key, w))
+        if w >> 26 != 15 or (w >> 16) & 31:
+            continue                      # a lis: its uses
+        rd = (w >> 21) & 31
+        for i in range(1, 24):
+            q = (key[0], key[1] + 4 * i)
+            wq = word(q)
+            if wq is None:
+                break
+            ins = F.decode(wq, q[1])
+            if wq >> 26 in _LO_USES and _src(wq) == rd and wq >> 26 not in (15,):
+                full = ((w & 0xFFFF) << 16) + ((wq & 0xFFFF) if wq >> 26 in (24, 25) else _sx(wq))
+                g = gr.group_of(full & 0xFFFFFFFF)
+                if key in refs or q in refs:
+                    if refs.get(key, (0, None))[1] != refs.get(q, (0, None))[1] or key not in refs or q not in refs:
+                        raise PatchError('%s 0x%X / 0x%X: one half of a game address is classified, the other is not'
+                                         % (key[0], key[1], q[1]))
+                elif g is not None and q not in kinds:
+                    pairs.append((key, q, full & 0xFFFFFFFF))
+            if 'r%d' % rd in ins[2] or ins[0] != 'op':
+                break
+    ps.unclassified = {'pairs': pairs, 'values': values}
+    stats['unclassified'] = {'pairs': len(pairs), 'values': len(values)}
+    stats['how'] = {h: sum(1 for v in how.values() if v == h) for h in ('copy', 'made', 'veneer')}
+    stats['shared_high_halves'] = len(multi)
+    stats['lone_low_halves'] = unpaired
+    ps.game_stats = stats
+
+
+def console_probes(vx, gr, ps):
+    """(2.4) what the plugin needs to find where the console put the game (gamerel.py), from the game's own file:
+    {'code': (lo, hi), 'data': (lo, hi) (the groups' link ranges), 'sig': [(address, word)] SIG_WORDS words of the code
+    no relocation touches (none a site: they are compared before anything is written, and again at a restart), the
+    first one's value found once in the whole code section (the search's key), spread over the code;
+    'probes': [(ha address, lo address, group, target)]: CODE_PROBES + DATA_PROBES lis / addi pairs of the code the
+    loader relocates (their value at the found code base minus the target = that group's move);
+    'dsig': [(address, word)]: DATA_SIG_WORDS words of .rodata no relocation touches, four printable characters each
+    (constant text), to check the data's move}"""
+    i = vx.text_index()
+    tbase, tdat = vx.secs[i][3], bytes(vx.data(i))
+    sites = {rec['addr'] for rec in ps.sites}
+    common = {0, 0xFFFFFFFF, 0x60000000, 0x4E800020, 0x7C0802A6, 0x7C0803A6, 0x38210000}
+
+    def ok(a):
+        if a in sites or gr.at(a) or not tbase <= a < tbase + len(tdat) - 4:
+            return False
+        w = struct.unpack_from('>I', tdat, a - tbase)[0]
+        return w not in common and w >> 16 not in (0x9421, 0x8001, 0x9001)
+    n = len(tdat) // 4
+    sig = []
+    first = None
+    for k in range(1, 400):                     # the key: a value that occurs once in the code section
+        a = tbase + 4 * ((n * k) // 401)
+        if ok(a):
+            w = struct.unpack_from('>I', tdat, a - tbase)[0]
+            if tdat.count(struct.pack('>I', w)) == 1:
+                first = (a, w)
+                break
+    if first is None:
+        raise PatchError('no word of the game\'s code is unique: the plugin\'s search has no key')
+    sig.append(first)
+    for k in range(SIG_WORDS - 1):
+        a = tbase + 4 * ((n * (2 * k + 1)) // (2 * SIG_WORDS))
+        while not ok(a) or a == first[0]:
+            a += 4
+        sig.append((a, struct.unpack_from('>I', tdat, a - tbase)[0]))
+    probes = []
+    for g, want in ((G.CODE, CODE_PROBES), (G.DATA, DATA_PROBES)):
+        got = []
+        for k in range(want):
+            a = tbase + 4 * ((n * (2 * k + 1)) // (2 * want))
+            a &= ~3
+            while a < tbase + len(tdat) - 8:
+                r, r2 = gr.at(a), gr.at(a + 4)
+                if r and r2 and r[:2] == (G.R_HA16, g) and r2[:2] == (G.R_LO16, g) and r[2] == r2[2] and \
+                        a not in sites and a + 4 not in sites:
+                    w, w2 = (struct.unpack_from('>I', tdat, o - tbase)[0] for o in (a, a + 4))
+                    if w >> 26 == 15 and w2 >> 26 in (14, 32) and (w2 >> 16) & 31 == (w >> 21) & 31:
+                        got.append((a, a + 4, g, r[2]))
+                        break
+                a += 4
+        if len(got) != want:
+            raise PatchError('the game\'s code has too few lis / addi pairs of its %s for the plugin\'s probes'
+                             % G.GROUP_NAMES[g])
+        probes += got
+    ro = next(j for j in vx.loadable() if vx.secs[j][3] == gr.ranges[G.DATA][0])
+    rbase, rdat = vx.secs[ro][3], bytes(vx.data(ro))
+    dsig = []
+    m = len(rdat) // 4
+    for k in range(DATA_SIG_WORDS):
+        o = 4 * ((m * (2 * k + 1)) // (2 * DATA_SIG_WORDS))
+        while o < len(rdat) - 4:
+            b = rdat[o:o + 4]
+            if not gr.at(rbase + o) and all(0x20 <= c < 0x7F for c in b):
+                dsig.append((rbase + o, struct.unpack('>I', b)[0]))
+                break
+            o += 4
+    if len(dsig) != DATA_SIG_WORDS:
+        raise PatchError('the game\'s .rodata has too few constant words for the plugin\'s data check')
+    return {'code': gr.ranges[G.CODE], 'data': gr.ranges[G.DATA], 'sig': sig, 'probes': probes, 'dsig': dsig}
+
+
+def find_layout(ps, read, mapped, lo=0x01000000, hi=0x10000000, blocks=None):
+    """(2.4) the plugin's search (aroma/src/patch_core.c s4ct_locate, the same algorithm): the code's move dc (every
+    signature word at its address + dc, dc a multiple of 32, the code inside [lo, hi): exactly one such dc), then the
+    data's dd (every probe's lis / addi value at + dc minus its target: one value for the code probes, = dc, and one
+    for the data's), the data signature at + dd. Returns {'dc', 'dd', 'matches'} or raises PatchError (none / several
+    / inconsistent)"""
+    c = ps.console
+    sig = c['sig']
+    (a0, w0) = sig[0]
+    clo, chi = c['code']
+    found = []
+    if blocks is not None:                      # the tests: the candidates where the key's value is (the same set)
+        cands = []
+        key = struct.pack('>I', w0)
+        for b, dat in blocks.items():
+            i = dat.find(key)
+            while i >= 0:
+                dc = b + i - a0
+                if not dc % 32 and lo <= clo + dc and chi + dc <= hi:
+                    cands.append(dc)
+                i = dat.find(key, i + 1)
+    else:
+        cands = range((lo - clo + 31) & ~31, hi - chi + 1, 32)
+    for dc in cands:
+        a = (a0 + dc) & 0xFFFFFFFF
+        if not mapped(a) or read(a) != w0:
+            continue
+        if all(mapped((a_ + dc) & 0xFFFFFFFF) and read((a_ + dc) & 0xFFFFFFFF) == w_ for a_, w_ in sig):
+            found.append(dc)
+    if len(found) != 1:
+        raise PatchError('the game\'s code was %s' % ('not found' if not found else
+                                                      'found at %d places' % len(found)))
+    dc = found[0]
+    moves = {G.CODE: set(), G.DATA: set()}
+    for ha_a, lo_a, g, tgt in c['probes']:
+        w, w2 = read((ha_a + dc) & 0xFFFFFFFF), read((lo_a + dc) & 0xFFFFFFFF)
+        moves[g].add((((w & 0xFFFF) << 16) + _sx(w2) - tgt) & 0xFFFFFFFF)
+    if moves[G.CODE] != {dc & 0xFFFFFFFF} or len(moves[G.DATA]) != 1:
+        raise PatchError('the game\'s relocated words don\'t agree on where its code and data are (code %s, data '
+                         '%s)' % (sorted(moves[G.CODE]), sorted(moves[G.DATA])))
+    dd = moves[G.DATA].pop()
+    if not all(mapped((a + dd) & 0xFFFFFFFF) and read((a + dd) & 0xFFFFFFFF) == w for a, w in c['dsig']):
+        raise PatchError('the game\'s data is not at its relocated address 0x%08X' % ((c['data'][0] + dd) & 0xFFFFFFFF))
+    return {'dc': dc & 0xFFFFFFFF, 'dd': dd, 'matches': len(found)}
+
+
+def _signed(v):
+    v &= 0xFFFFFFFF
+    return v - (1 << 32) if v & 0x80000000 else v
 
 
 def far_hook_check(s0, kinds, targets, lread, into_cave, vx=None):
@@ -522,32 +847,60 @@ def far_stub(site, stub, target):
             _b(stub + 12, target, 0)]                     # b target (the cave, in the same block)
 
 
-def apply_far(ps, read, write, base, hook):
+def apply_far(ps, read, write, base, hook, deltas=None):
     """(2.3) the Aroma plugin's algorithm (aroma/src/patch_core.c, word for word): apply ps with the cave at base
     (= LINK mod ALIGN, anywhere: the plugin's memory is at 0x80000000 and up) through read / write, and every hook (REL24
     site) through hook(site, replacement) -> True (Aroma's FunctionPatcher on the console: FunctionPatcherMock here).
     A `b` hook's replacement is its cave target, a `bl` hook's its stub (far_stub, past the cave: far_layout).
+    (2.4) deltas {gamerel.CODE: dc, gamerel.DATA: dd}: where the console put the game (find_layout): every site at its
+    address + its group's move, each original as the loader relocated it (the site's 'orel'), each word with a game
+    address in it (a site's 'grel', the cave's game_relocs) moved with it; None: the link addresses (Cemu).
     Order: every original checked (one mismatch: PatchError, nothing written), the cave and the stubs written, the
     hooks added (one refused: every hook removed through hook.remove_all(), PatchError), then the other game words.
-    Returns {'words': {addr: word} (the game words written, the hooks not), 'hooks': [(site, replacement)],
-    'size': the cave and its stubs}."""
+    Returns {'words': {console addr: word} (the game words written, the hooks not), 'hooks': [(console site,
+    replacement)], 'size': the cave and its stubs, 'at': {site: console addr}, 'orig': {console addr: original}}."""
     link = getattr(ps, 'link', LINK)
     if (base - link) % ALIGN:
         raise PatchError('the cave base 0x%08X is not 0x%04X modulo 0x%X' % (base, link % ALIGN, ALIGN))
     delta = (base - link) & 0xFFFFFFFF
+    deltas = {g: v for g, v in (deltas or {}).items() if v}
+    con = getattr(ps, 'console', None)
+    if deltas and not con:
+        raise PatchError('a patch without the game\'s relocations (format %d) can only be applied at the link '
+                         'addresses' % getattr(ps, 'format', 2))
+
+    def group(a):
+        for g, (lo, hi) in ((G.CODE, con['code']), (G.DATA, con['data'])) if con else ():
+            if lo <= a < hi:
+                return g
+        return None
+
+    def moved(a):
+        return (a + deltas.get(group(a), 0)) & 0xFFFFFFFF
+
+    def grel(w, r):
+        return G.apply(w, r[0], r[2] + deltas.get(r[1], 0)) if r and deltas.get(r[1]) else w
+    at = {s['addr']: moved(s['addr']) for s in ps.sites}
+    orig = {at[s['addr']]: G.relocated_word(s['orig'], s.get('orel'), deltas) for s in ps.sites}
+    new = {}
+    for s in ps.sites:
+        if s['kind'] != K_REL24:
+            new[s['addr']] = grel(site_word(s['new'], s['kind'], delta, s['addr']), s.get('grel'))
     # (2.3.3) a word already this plugin's (an earlier start of the game, its code kept loaded) is accepted, as the
     # plugin does; the hooks are always taken off at the game's end, so they must be the originals
-    bad = [s for s in ps.sites if read(s['addr']) != s['orig']
-           and (s['kind'] == K_REL24 or read(s['addr']) != site_word(s['new'], s['kind'], delta, s['addr']))]
+    bad = [s for s in ps.sites if read(at[s['addr']]) != orig[at[s['addr']]]
+           and (s['kind'] == K_REL24 or read(at[s['addr']]) != new[s['addr']])]
     if bad:
+        a = at[bad[0]['addr']]
         raise PatchError('%d word(s) are not the game\'s (first 0x%08X: 0x%08X, expected 0x%08X)'
-                         % (len(bad), bad[0]['addr'], read(bad[0]['addr']), bad[0]['orig']))
+                         % (len(bad), a, read(a), orig[a]))
     stub_at, stubs, total = far_layout(ps)
     stub_of = dict(stubs)
     words, hooks, extra = {}, [], []
     for s in ps.sites:
+        a = at[s['addr']]
         if s['kind'] != K_REL24:
-            words[s['addr']] = site_word(s['new'], s['kind'], delta, s['addr'])
+            words[a] = new[s['addr']]
             continue
         w = s['new']
         if w >> 26 != 18 or w & 2:
@@ -556,15 +909,19 @@ def apply_far(ps, read, write, base, hook):
         if not base <= target < base + ps.size:
             raise PatchError('the hook at 0x%08X does not branch into the cave' % s['addr'])
         if w & 1:
-            at = base + stub_of[s['addr']]
-            extra += [(at + 4 * i, v) for i, v in enumerate(far_stub(s['addr'], at, target))]
-            hooks.append((s['addr'], at))
+            st = base + stub_of[s['addr']]
+            extra += [(st + 4 * i, v) for i, v in enumerate(far_stub(a, st, target))]
+            hooks.append((a, st))
         else:
-            hooks.append((s['addr'], target))
+            hooks.append((a, target))
     blob = bytearray(ps.blob) + bytes(total - ps.size)
     for off, k in ps.cave_relocs:
         w = struct.unpack_from('>I', blob, off)[0]
         struct.pack_into('>I', blob, off, site_word(w, k, delta, base + off))
+    for off, t, g, tgt in getattr(ps, 'game_relocs', ()):
+        if deltas.get(g):
+            w = struct.unpack_from('>I', blob, off)[0]
+            struct.pack_into('>I', blob, off, G.apply(w, t, tgt + deltas[g]))
     for a, v in extra:
         struct.pack_into('>I', blob, a - base, v)
     for i in range(0, len(blob), 4):
@@ -576,7 +933,7 @@ def apply_far(ps, read, write, base, hook):
                              % (a, n, len(hooks)))
     for a, w in words.items():
         write(a, w)
-    return {'words': words, 'hooks': hooks, 'size': total}
+    return {'words': words, 'hooks': hooks, 'size': total, 'at': at, 'orig': orig}
 
 
 # FunctionPatcher's jump data, as its module makes it (FunctionPatcherModule, PatchedFunctionData.cpp
@@ -656,26 +1013,52 @@ def site_word(w, kind, delta, addr):
 
 
 # ---------------------------------------------------------------- the plugin's file
+def _rel(r):
+    return (r[0] | (r[1] << 8), r[2]) if r else (0, 0)
+
+
+def _unrel(v, t):
+    return (v & 0xFF, v >> 8, t) if v else None
+
+
 def plugin_bytes(ps):
-    """the .patch file the Aroma plugin reads (big-endian; layout in aroma/README.md)"""
+    """the .patch file the Aroma plugin reads (big-endian; layout in aroma/README.md); (2.4) format 3"""
+    pairs = (getattr(ps, 'unclassified', None) or {}).get('pairs')
+    if pairs:
+        raise PatchError('%d lis pair(s) of the patch build an address in the game\'s sections that no generator '
+                         'declares (first %s 0x%X): the plugin could not move them on a console'
+                         % (len(pairs), pairs[0][0][0], pairs[0][0][1]))
+    c = ps.console
     meta = zlib.compress(json.dumps(ps.meta, sort_keys=True).encode(), 9)
     head = MAGIC + struct.pack('>IIIIIIIII', FORMAT, GAME_VERSION, LINK, ALIGN, ps.size, len(ps.sites),
                                len(ps.cave_relocs), len(TITLE_IDS), len(meta))
+    head += struct.pack('>9I', len(ps.game_relocs), c['code'][0], c['code'][1], c['data'][0], c['data'][1],
+                        len(c['sig']), len(c['probes']), len(c['dsig']), 0)
+    assert len(head) == HEADER3
     out = bytearray(head)
     for t in TITLE_IDS:
         out += struct.pack('>Q', t)
     out += meta + bytes(-len(meta) % 4)
     for s in ps.sites:
-        out += struct.pack('>IIII', s['addr'], s['orig'], s['new'], s['kind'])
+        out += struct.pack('>8I', s['addr'], s['orig'], s['new'], s['kind'],
+                           *(_rel(s.get('orel')) + _rel(s.get('grel'))))
     for off, k in ps.cave_relocs:
         out += struct.pack('>I', off | (k << 28))
+    for off, t, g, tgt in ps.game_relocs:
+        out += struct.pack('>III', off, t | (g << 8), tgt)
+    for a, w in c['sig']:
+        out += struct.pack('>II', a, w)
+    for ha_a, lo_a, g, tgt in c['probes']:
+        out += struct.pack('>IIII', ha_a, lo_a, g, tgt)
+    for a, w in c['dsig']:
+        out += struct.pack('>II', a, w)
     out += ps.blob
     out += struct.pack('>I', zlib.crc32(bytes(out)) & 0xFFFFFFFF)
     return bytes(out)
 
 
 def read_plugin(data):
-    """parse a .patch file back into a PatchSet (the plugin's parser, in Python)"""
+    """parse a .patch file back into a PatchSet (the plugin's parser, in Python); formats 1 - 3"""
     if data[:8] != MAGIC:
         raise PatchError('not a Sm4shCloneTool patch file')
     crc, = struct.unpack('>I', data[-4:])
@@ -685,19 +1068,40 @@ def read_plugin(data):
     if fmt not in FORMATS_READ or align != ALIGN:  # (2.2) any link base (the plugin takes any; a merge may move it)
         raise PatchError('unsupported patch file (format %d)' % fmt)
     o = 8 + 36
+    ps = PatchSet()
+    if fmt >= 3:
+        ngr, clo, chi, dlo, dhi, nsig, nprobe, ndsig, _r = struct.unpack_from('>9I', data, o)
+        o = HEADER3
     titles = struct.unpack_from('>%dQ' % ntitles, data, o)
     o += 8 * ntitles
-    ps = PatchSet()
     ps.meta = json.loads(zlib.decompress(data[o:o + nmeta]).decode())
     o += nmeta + (-nmeta % 4)
     for i in range(nsites):
-        a, orig, new, k = struct.unpack_from('>4I', data, o + 16 * i)
-        ps.sites.append({'addr': a, 'orig': orig, 'new': new, 'kind': k})
-    o += 16 * nsites
+        if fmt >= 3:
+            a, orig, new, k, orl, ot, nrl, nt = struct.unpack_from('>8I', data, o + 32 * i)
+            ps.sites.append({'addr': a, 'orig': orig, 'new': new, 'kind': k, 'orel': _unrel(orl, ot),
+                             'grel': _unrel(nrl, nt)})
+        else:
+            a, orig, new, k = struct.unpack_from('>4I', data, o + 16 * i)
+            ps.sites.append({'addr': a, 'orig': orig, 'new': new, 'kind': k})
+    o += (32 if fmt >= 3 else 16) * nsites
     for i in range(nrel):
         v, = struct.unpack_from('>I', data, o + 4 * i)
         ps.cave_relocs.append((v & 0x0FFFFFFF, v >> 28))
     o += 4 * nrel
+    if fmt >= 3:
+        ps.game_relocs = []
+        for i in range(ngr):
+            off, r, tgt = struct.unpack_from('>III', data, o + 12 * i)
+            ps.game_relocs.append((off, r & 0xFF, r >> 8, tgt))
+        o += 12 * ngr
+        sig = [struct.unpack_from('>II', data, o + 8 * i) for i in range(nsig)]
+        o += 8 * nsig
+        probes = [struct.unpack_from('>IIII', data, o + 16 * i) for i in range(nprobe)]
+        o += 16 * nprobe
+        dsig = [struct.unpack_from('>II', data, o + 8 * i) for i in range(ndsig)]
+        o += 8 * ndsig
+        ps.console = {'code': (clo, chi), 'data': (dlo, dhi), 'sig': sig, 'probes': probes, 'dsig': dsig}
     ps.blob = data[o:o + size]
     if len(ps.blob) != size or o + size + 4 != len(data):
         raise PatchError('the patch file is truncated')

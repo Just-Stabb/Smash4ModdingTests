@@ -15,7 +15,7 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import rpx_patch
-from ppcasm import Asm, ha
+from ppcasm import Asm, ha, game_words
 RPX = None
 SPEC = None
 RAM_CACHE = os.path.join(HERE, 'kind_expand_ram.json')
@@ -481,7 +481,7 @@ def build(spec_path=SPEC, rpx=RPX):
         recs = B.alloc(SAVE_RECORD_SIZE * n_ui, 8)
         B.data(recs, bytes(SAVE_RECORD_SIZE * n_ui), 'data: save records of the new characters (RAM only)')
         hook = B.alloc(28 * 4)
-        sr = B.code(hook, "\n        lwz r12, 4(r3)                  # the records' count\n        cmplwi r12, %(old)d\n        bne sr_plain                    # not the 82 character records: as the game\n        cmplwi r4, %(first)d\n        blt sr_plain\n        cmplwi r4, %(end)d\n        bge sr_moved\n        addi r4, r4, -%(first)d         # a new character: its own record\n        mulli r4, r4, %(size)d\n        lis r12, 0x%(rh)X\n        addi r12, r12, %(rl)d\n        add r4, r12, r4\n        b sr_make\nsr_moved:\n        addi r4, r4, -%(n)d             # a vanilla entry moved down by the inserted ones\nsr_plain:                               # the game's own: index < count, else its null-record path\n        cmplw r4, r12\n        bge sr_none\n        mulli r0, r4, %(size)d\n        lwz r12, 0(r3)\n        add r4, r12, r0\nsr_make:\n        addi r3, r1, 0xC\n        lis r12, 0x%(mh)X\n        addi r12, r12, %(ml)d\n        mtctr r12                       # (out of a branch's reach)\n        bctr\nsr_none:\n        lis r12, 0x%(nh)X\n        addi r12, r12, %(nl)d\n        mtctr r12\n        bctr" % dict(old=SAVE_RECORDS, first=FIRST_UI, end=FIRST_UI + n_ui, n=n_ui, size=SAVE_RECORD_SIZE, rh=ha(recs), rl=slo(recs), mh=ha(SAVE_RECORD_MAKE), ml=slo(SAVE_RECORD_MAKE), nh=ha(SAVE_RECORD_NONE), nl=slo(SAVE_RECORD_NONE)))
+        sr = B.code(hook, "\n        lwz r12, 4(r3)                  # the records' count\n        cmplwi r12, %(old)d\n        bne sr_plain                    # not the 82 character records: as the game\n        cmplwi r4, %(first)d\n        blt sr_plain\n        cmplwi r4, %(end)d\n        bge sr_moved\n        addi r4, r4, -%(first)d         # a new character: its own record\n        mulli r4, r4, %(size)d\n        lis r12, 0x%(rh)X\n        addi r12, r12, %(rl)d\n        add r4, r12, r4\n        b sr_make\nsr_moved:\n        addi r4, r4, -%(n)d             # a vanilla entry moved down by the inserted ones\nsr_plain:                               # the game's own: index < count, else its null-record path\n        cmplw r4, r12\n        bge sr_none\n        mulli r0, r4, %(size)d\n        lwz r12, 0(r3)\n        add r4, r12, r0\nsr_make:\n        addi r3, r1, 0xC\n        lis r12, 0x%(make)08X@ha\n        addi r12, r12, 0x%(make)08X@l\n        mtctr r12                       # (out of a branch's reach)\n        bctr\nsr_none:\n        lis r12, 0x%(none)08X@ha\n        addi r12, r12, 0x%(none)08X@l\n        mtctr r12\n        bctr" % dict(old=SAVE_RECORDS, first=FIRST_UI, end=FIRST_UI + n_ui, n=n_ui, size=SAVE_RECORD_SIZE, rh=ha(recs), rl=slo(recs), make=SAVE_RECORD_MAKE, none=SAVE_RECORD_NONE))
         assert len(sr.words()) == 28
         for i, (txt, orig) in enumerate([('lis r12, 0x%X' % ha(hook), 'lwz r12, 4(r3)'), ('addi r12, r12, %d' % slo(hook), 'cmplw r4, r12'), ('mtctr r12', None), ('bctr', None)]):
             B.asm(SAVE_RECORD_HOOK + 4 * i, txt, orig)
@@ -577,6 +577,9 @@ def build(spec_path=SPEC, rpx=RPX):
                 entries.append(targets[r['bkind']] if r['ai'] == 'base' else default)
         at = B.alloc(4 * cap)
         B.data(at, b''.join((struct.pack('>I', e) for e in entries)), 'switch ' + name)
+        # (2.4) the game's own cases (and its default) as absolute addresses: the new cases are in the cave
+        cases = {r[c] for r in kinds for c in ('desc_case', 'load_case', 'unload_case') if c in r}
+        game_words(at, [None if e in cases else e for e in entries])
         info['switch_tables'][name] = (at, default)
         B.asm(cmp_, 'cmplwi r%d, %d' % (reg, cap - 1), 'cmplwi r%d, 0x40' % reg)
         if shape in ('r0', 'r0li'):
