@@ -63,7 +63,9 @@ Videos: the user's five Cemu clips (not committed). Each line is the user's repo
     restarts jab 1 after IASA, as Smash does).
 33. Neutral / down special used on the ground at his feet still leave him on the ground (not carried up): the cave's
     carry works in its test but not in game.
-34. Pillars and walls slightly larger than v2.4's half size (~60 - 65 % of MHUR's); slabs unchanged.
+34. Pillars slightly larger than v2.4's half size (~60 - 65 % of MHUR's); beta's walls (the user's v2.4 screenshot:
+    five sections on Smashville, each far taller than him) about 60 % of v2.4's height and width (21.6 x 34.8 ->
+    about 13 x 21), thickness in proportion, the collision matching; slabs unchanged.
 35. Gamma's slab can't be rolled off its left end (the right end works).
 36. Jab still doesn't work in game. Wanted (the user): his own MSC watches for a fresh attack press during jab 1 / 2
     (to the end of MHUR's input window), remembers it, and at MHUR's chain frame starts the next jab itself, not

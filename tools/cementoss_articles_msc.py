@@ -901,33 +901,34 @@ PILLAR = r'''
 int cp_rise() { return 60 + 12 * cm_tier(); }   // スケール Z 開始から終了への到達時間 1 / 1.2 / 1.4 s (推移タイプ Sub)
 int cp_hit_end() { return 30 + 6 * cm_tier(); } // h1 終了時間 0.5 / 0.6 / 0.7 s: its hitbox from its start
 int cp_cap() { return 3; }              // Any 最大設置数 3
-float cp_height()                       // 576 cm (MHUR's executable, ACement 0x1441b17a0) x LevelScale 1 / 1.6 / 2,
-{                                       // halved (the user): 37.6 / 60.2 / 75.2
+// sizes: MHUR's at 62.5 % (the user, bug 34: a little more than v2.4's half)
+float cp_height()                       // 576 cm (MHUR's executable, ACement 0x1441b17a0) x LevelScale 1 / 1.6 / 2:
+{                                       // 47.0 / 75.2 / 94.0
     if (cm_tier() == 2)
     {
-        return 75.2f;
+        return 93.95f;
     }
     if (cm_tier() == 1)
     {
-        return 60.16f;
+        return 75.16f;
     }
-    return 37.6f;
+    return 46.97f;
 }
-float cp_width()                        // SM_ef_Ch101_wall_01's 190 cm x スケール XY 2 / 2.4 / 3, halved: 24.8 / 29.8 /
-{                                       // 37.2
+float cp_width()                        // SM_ef_Ch101_wall_01's 190 cm x スケール XY 2 / 2.4 / 3: 31.0 / 37.2 / 46.5
+{
     if (cm_tier() == 2)
     {
-        return 37.2f;
+        return 46.48f;
     }
     if (cm_tier() == 1)
     {
-        return 29.76f;
+        return 37.19f;
     }
-    return 24.8f;
+    return 30.99f;
 }
 float cp_xy()                           // its tier's cross-section over L1's (the lying variants: scaled by the MSC)
 {
-    return cp_width() / 24.8f;
+    return cp_width() / 30.99f;
 }
 float cp_top_safe() { return 50.0f; }   // its top stays this far under the top blast line (a rider is not KO'd riding)
 float cp_hp()                           // Any 体力 300 / 400 / 500 -> / 7.5
@@ -1451,19 +1452,19 @@ int cw_rise()                           // (最大スケール - 初期スケー
     }
     return 9;
 }
-float cw_height()                       // 533 cm (MHUR's executable, ARiseCement 0x1442a5d90) x 最大スケール 0.75 / 1 /
-{                                       // 1.4, halved (the user): 26.1 / 34.8 / 48.7
+float cw_height()                       // the user (bug 34): 60 % of v2.4's 34.8 at level 1 (20.9), MHUR's 最大スケール
+{                                       // 0.75 / 1 / 1.4 over L1's (533 cm x it, ARiseCement): 20.9 / 27.8 / 39.0
     if (cm_tier() == 2)
     {
-        return 48.68f;
+        return 38.97f;
     }
     if (cm_tier() == 1)
     {
-        return 34.77f;
+        return 27.84f;
     }
-    return 26.08f;
+    return 20.88f;
 }
-float cw_width() { return 21.6f; }      // SM_ef_Ch101_wall_00's 330 cm broad side, halved (= cem_b_w() in cementoss.c)
+float cw_width() { return 12.96f; }     // the user (bug 34): 60 % of v2.4's 21.6 (wall_00's 330 cm at 30 %)
 float cw_hp()                           // 体力 400 / 500 / 600 -> / 7.5
 {
     return (400.0f + 100.0f * (float)cm_tier()) / 7.5f;

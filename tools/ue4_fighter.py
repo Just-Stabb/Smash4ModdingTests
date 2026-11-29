@@ -859,7 +859,7 @@ def source_frames(sk, anim_dir, spec, cfg, cache):
             # play time (the montage's time stretch notifies), so it plays in Smash at the speed MHUR plays it
             one = dict(spec, pieces=[[name, a, b]])
             one.pop('mhur')
-            for k in ('frames', 'hold', 'turn', 'move', 'loop_blend'):
+            for k in ('frames', 'hold', 'turn', 'move', 'loop_blend', 'end_into'):
                 one.pop(k, None)
             fr = source_frames(sk, anim_dir, one, cfg, cache)
             out += mhur_warp(fr, name, a, b)
@@ -882,6 +882,14 @@ def source_frames(sk, anim_dir, spec, cfg, cache):
         out = stretch(out, spec['frames'])
     if spec.get('loop_blend'):
         out = loop_blend(out, spec['loop_blend'])
+    if spec.get('end_into'):
+        # Cementoss v2.5 (the user: the jump snapped into the fall): the last n frames eased into the pose another
+        # clip starts with ([clip, a, b, n]: its first frame, the same pelvis / lift as this one), so the status the
+        # motion hands over to starts where this one ends
+        name, a, b, n = spec['end_into']
+        tgt = source_frames(sk, anim_dir, {'pieces': [[name, a, b]], 'pelvis': spec.get('pelvis'),
+                                           'lift': spec.get('lift', 0.0)}, cfg, cache)[0]
+        out = end_blend(out, tgt, n)
     if spec.get('hold'):
         out = out + [out[-1]] * spec['hold']
     if spec.get('turn'):
@@ -912,6 +920,20 @@ def mhur_warp(frames, clip, a, b):
     r0, r1 = T.real(clip, t0), T.real(clip, t1)
     n = int(round(60.0 * (r1 - r0))) + 1
     return [sample_at(frames, (T.clip_time(clip, r0 + k / 60.0) - t0) * 60.0) for k in range(n)]
+
+
+def end_blend(frames, target, n):
+    """the last n frames eased toward `target` (a pose), the last one reaching it"""
+    n = min(n, len(frames) - 1)
+    out = list(frames)
+    for k in range(n):
+        i = len(frames) - n + k
+        t = (k + 1) / float(n)
+        t = t * t * (3 - 2 * t)
+        R = [qmat(slerp(mat2q(ra), mat2q(rb), t)) for ra, rb in zip(frames[i][0], target[0])]
+        P = [pa + (pb - pa) * t for pa, pb in zip(frames[i][1], target[1])]
+        out[i] = (R, P)
+    return out
 
 
 def loop_blend(frames, n):

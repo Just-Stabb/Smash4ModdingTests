@@ -201,6 +201,8 @@ class V2Game:
         if sid == 0x18:
             if a == [1]:
                 return self.sit
+            if a[:1] == [2] and len(a) == 2:                       # StatusModule(2, situation): set
+                self.situ = getattr(self, 'situ', []) + [a[1]]
             return 0
         if sid == 0xE:
             if a[:2] == [0x2712, 1]:
@@ -219,6 +221,8 @@ class V2Game:
         if sid == 0x15 and a == [0]:
             return f2i(self.lr)
         if sid == 0x14:
+            if a[:1] == [3] and len(a) == 4:                       # PostureModule(3, x, y, z): set the position
+                self.setpos = getattr(self, 'setpos', []) + [(round(i2f(a[1]), 3), round(i2f(a[2]), 3))]
             if a == [0x2710]:
                 self.lr = -self.lr
                 self.turns += 1
@@ -241,6 +245,9 @@ class V2Game:
             elif e == 1:
                 self.energy[1] = [0.0, i2f(a[4])]
             self.resets.append(tuple([e, a[2], round(i2f(a[3]), 4), round(i2f(a[4]), 4)]))
+            return 0
+        if sid == 0x10 and a[0] == 0x7 and len(a) == 2:            # an energy's clear-speed
+            self.cleared = getattr(self, 'cleared', []) + [a[1]]
             return 0
         if sid == 0x10 and a[0] in (0xB, 0xC) and len(a) == 2:     # enable / disable an energy
             self.enabled[a[1]] = a[0] == 0xB
@@ -626,7 +633,7 @@ def self_damage_tests(path, check):
         F2 = lambda n, *a: vm.call(vm.func(fns[n]), list(a))  # noqa: E731
         F2('cm_start')
         full = i2f(vm.g[gls['cm_full']])
-        check(abs(full - (11.0 if blocked else 37.6)) < 1e-3, 'v2.4 a pillar %s: %.1f long (MHUR 576 cm, halved: 37.6; '
+        check(abs(full - (11.0 if blocked else 46.97)) < 1e-3, 'v2.5 a pillar %s: %.1f long (MHUR 576 cm at 62.5 %%: 47.0; '
               'cut where its sweep is blocked)' % ('under a ceiling 11 up' if blocked else 'in the open', full))
     # v2.4 (bug 30): alpha's ball pierces (its hit status ignored), then meets a wall and asks for its pillar there;
     # off the stage it is gone at the blast line; gamma's still stops at a fighter
@@ -920,8 +927,8 @@ def v2_tests(path, check):
                 vm.F('cem_v2_frame')
                 dirs.append(vm.G('cem_wdir'))
         return vm, g, dirs
-    w = 19.25                       # v2.5: MHUR's 生成距離間隔 295 cm, half; the first's centre 開始距離 300 cm, half
-    x0 = 19.6
+    w = 11.55                       # v2.5: MHUR's 生成距離間隔 295 cm, the first's centre 開始距離 300 cm, at the
+    x0 = 11.74                      # wall's 30 % (the user, bug 34)
     vm, g, d = beta([(0.0, 0.0, 2), (-1.0, 0.0, 2)])
     check(d == [1, 1, 1, 1] and len(g.spawns) == 4 and abs(vm.GF('cem_wx') - (x0 + 3 * w)) < 1e-3,
           'beta v2.5: a section a step (4 at level 1: MHUR\'s 数), each next to the last (x %.2f = %.1f + 3 x %.2f): '
@@ -932,7 +939,7 @@ def v2_tests(path, check):
     check(d == [1, 1, 1] and len(g.spawns) == 4, 'beta: holding forward builds forward on the stage (no Z first)')
     vm, g, d = beta([(0.0, 1.0, 1), (-1.0, 0.0, 1), (-1.0, 0.0, 1)])
     zs = [round(((int(s_[4]) // 512) % 1024 - 200) * 0.5, 1) for s_ in g.spawns]
-    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -19.0, -19.0, -19.0],
+    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -11.5, -11.5, -11.5],
           'beta: up -> a section into the screen, then left after the Z turn (behind the start allowed): z %s' % zs)
     vm, g, d = beta([(0.0, 1.0, 3)])
     check(len(g.spawns) == 2 and s32(vm.G('cem_wiz')) == -1, 'beta: never deeper than one row (it waits): %d sections'
@@ -999,10 +1006,10 @@ def v2_tests(path, check):
         g.vars[0x0F000332], g.vars[0x0F000333] = g.energy[3][0], g.energy[1][1]   # SPEED_X / Y: what he moves at
         vm.F('cem_tech_loop')
         ok2 = abs(g.energy[3][0] - (e3b - 1.305 * dx)) < 1e-3
-        ok = ok and g.enabled.get(4) is False and g.enabled.get(5) is False and g.enabled.get(3) is True and \
+        ok = ok and {4, 5} <= set(getattr(g, 'cleared', [])) and g.enabled.get(3) is True and \
             any(r_[0] == 3 and r_[1] == 6 for r_ in g.resets)
         check(ok and ok2,
-              'tech stick (%.1f, %.1f) facing %+d (v2.2: the damage energies 4 / 5 off, the speed through the energies\' '
+              'tech stick (%.1f, %.1f) facing %+d (v2.5: the knockback energies 4 / 5 cleared (op 7), the speed through the energies\' '
               'reset, op 0xE): speed x0.3 + 1.74 along it (v2.4 MHUR 800 cm/s: shift 1.305 x 8 + 0.435 kept), then 0.435 '
               'kept (%.2f, %.2f)' % (stick[0], stick[1], lr, e3, e1))
     vm, g, r = tech()
@@ -1244,6 +1251,24 @@ def jab_tests(path, check):
           'decides 1 or 2): %s' % st)
 
 
+def lift_tests(path, check):
+    """v2.5 (the user's bug 33): grounded with a floor line (a block's top) above his feet: put in the air on it"""
+    for top, sit, want in ((3.0, 0, True), (0.05, 0, False), (3.0, 2, False), (None, 0, False)):
+        vm, g = v2_vm(path)
+        g.vars[0x0F000000], g.vars[0x0F000001] = 10.0, 20.0
+        vm.g[18] = sit
+        g.floor = top is not None
+        if top is not None:
+            g.vars[0x0F0003D7], g.vars[0x0F0003D8] = 20.0 + top, 1.0
+        vm.F('cem_lift')
+        got = getattr(g, 'situ', []) == [2] and getattr(g, 'setpos', []) == [(10.0, round(20.0 + (top or 0) + 0.2, 3))]
+        none = not getattr(g, 'situ', []) and not getattr(g, 'setpos', [])
+        check(got if want else none, 'v2.5 lift: %s -> %s (situation %s, position %s)' % (
+            'a top %s above his feet, %s' % (top, 'grounded' if sit == 0 else 'in the air') if top is not None else
+            'no line above', 'put in the air on it' if want else 'nothing', getattr(g, 'situ', []),
+            getattr(g, 'setpos', [])))
+
+
 def main():
     path = sys.argv[1]
     fails = []
@@ -1308,6 +1333,7 @@ def main():
     timing_tests(path, check)
     self_damage_tests(path, check)
     jab_tests(path, check)
+    lift_tests(path, check)
     article_tests(os.path.join(os.path.dirname(path)), check)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)

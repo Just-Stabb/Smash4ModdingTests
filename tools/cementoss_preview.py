@@ -195,5 +195,34 @@ def aims(fdir, out, model=None):
     im.save(out)
 
 
+def jumps(fdir, out, model, before=None):
+    """v2.5 (the user: the jump snapped into the fall): each jump's last 5 frames then the fall's first 2, from the game's
+    camera; with BEFORE (an older main.pac) its row first"""
+    from PIL import Image
+    items, bones, bind = P.load(model)
+    size = 140
+    tiles = []
+    packs = ([('before', before)] if before else []) + [('v2.5', os.path.join(fdir, 'motion', 'body', 'main.pac'))]
+    for tag, pac in packs:
+        pk = dict(omo.pac_read(pac))
+        fall = omo.Omo(pk['FitMarioBodyMainA04Fall.omo'])
+        for name in ('A03JumpF', 'A03JumpAerialF'):
+            o = omo.Omo(pk['FitMarioBodyMain%s.omo' % name])
+            row = []
+            for k in range(5, 0, -1):
+                fr = o.frames - k
+                img = P.draw(P.pose(items, bones, bind, o, fr), size, (0.0, 13.0, 34.0), 90.0)
+                row.append(P.label(img, '%s %s %d' % (tag, name[3:], fr)))
+            for fr in (0, 1):
+                img = P.draw(P.pose(items, bones, bind, fall, fr), size, (0.0, 13.0, 34.0), 90.0)
+                row.append(P.label(img, '%s Fall %d' % (tag, fr)))
+            tiles.append(row)
+    im = Image.new('RGB', (7 * size, len(tiles) * size))
+    for j, r in enumerate(tiles):
+        for i, t in enumerate(r):
+            im.paste(Image.fromarray(t), (i * size, j * size))
+    im.save(out)
+
+
 if __name__ == '__main__':
-    {'blocks': blocks, 'aims': aims, 'faces': faces}[sys.argv[1]](*sys.argv[2:])
+    {'blocks': blocks, 'aims': aims, 'faces': faces, 'jumps': jumps}[sys.argv[1]](*sys.argv[2:])

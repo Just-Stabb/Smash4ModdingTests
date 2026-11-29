@@ -1226,19 +1226,19 @@ int cw_rise()                           // (最大スケール - 初期スケー
     }
     return 9;
 }
-float cw_height()                       // 533 cm (MHUR's executable, ARiseCement 0x1442a5d90) x 最大スケール 0.75 / 1 /
-{                                       // 1.4, halved (the user): 26.1 / 34.8 / 48.7
+float cw_height()                       // the user (bug 34): 60 % of v2.4's 34.8 at level 1 (20.9), MHUR's 最大スケール
+{                                       // 0.75 / 1 / 1.4 over L1's (533 cm x it, ARiseCement): 20.9 / 27.8 / 39.0
     if (cm_tier() == 2)
     {
-        return 48.68f;
+        return 38.97f;
     }
     if (cm_tier() == 1)
     {
-        return 34.77f;
+        return 27.84f;
     }
-    return 26.08f;
+    return 20.88f;
 }
-float cw_width() { return 21.6f; }      // SM_ef_Ch101_wall_00's 330 cm broad side, halved (= cem_b_w() in cementoss.c)
+float cw_width() { return 12.96f; }     // the user (bug 34): 60 % of v2.4's 21.6 (wall_00's 330 cm at 30 %)
 float cw_hp()                           // 体力 400 / 500 / 600 -> / 7.5
 {
     return (400.0f + 100.0f * (float)cm_tier()) / 7.5f;

@@ -1786,6 +1786,7 @@ void func_82()
     cem_fair_update();     // Cementoss: the forward air's tracking
     cem_v2_frame();        // Cementoss v2: the magazines, his HUD, his articles' mail
     cem_jab_frame();       // Cementoss v2.5: his jab chain (bugs 32 / 36)
+    cem_lift();            // Cementoss v2.5: onto a block growing up under him (bug 33)
 }
 
 float func_83()
@@ -37558,6 +37559,49 @@ void cem_jab_frame()
     }
 }
 
+// ---- v2.5 (the user's bug 33: alpha / gamma at his feet on the ground left him where he stood): a grounded fighter
+// is held on the line he stands on by his ground correction every frame, so the cave's carry (it writes his position)
+// was undone at once (its test only sees the write). A block's top line appearing above his feet isn't his line: he
+// stays on the stage floor inside the block. So when a floor line (a block's top) is above his feet, he is put in the
+// air on it (the game's own situation change, MSC StatusModule(2): func_20(2), air ground correction 5, as Mario's
+// func_102 does), and lands on that line the next frame; standing on it, its vertex moves carry him (the
+// Parabeetle's way, docs/runtime-collision.md)
+float cem_lift_reach() { return 6.0f; }  // a top this far above his feet at most (a block grows < 4 a frame)
+
+void cem_lift()
+{
+    float x;
+    float y;
+    float ty;
+    if (global18 != 0)
+    {
+        return;
+    }
+    x = WorkModuleF(0, 0x0f000000);
+    y = WorkModuleF(0, 0x0f000001);
+    WorkModule(0, x, 0x0f0003d0);
+    WorkModule(0, y + cem_lift_reach(), 0x0f0003d1);
+    WorkModule(0, x, 0x0f0003d2);
+    WorkModule(0, y + 0.15f, 0x0f0003d3);
+    WorkModule(0, 3.0f, 0x0f0003d4);    // world space, drop-through tops too (gamma's slab)
+    if (WorkModuleF(0, 0x0f0003d4) < 0.5f || WorkModuleF(0, 0x0f0003d8) != 1.0f)
+    {
+        return;
+    }
+    ty = WorkModuleF(0, 0x0f0003d7);
+    if (ty <= y + 0.15f)
+    {
+        return;
+    }
+    func_20(0x2);
+    GroundModule(0x2710, 0x5);
+    PostureModule(0x3, x, ty + 0.2f, 0);
+    if (KineticModuleF(0xb, 0x1) < 0)
+    {
+        KineticModule(0x11, 0x1, 0);
+    }
+}
+
 void cem_ftilt_jab()
 {
     if ((global48 < -0.12f && PostureModuleF(0) == 1.0f) || (global48 > 0.12f && PostureModuleF(0) == -1.0f))
@@ -38735,14 +38779,14 @@ int cem_b_land_len() { return 38; }     // sa012 (0.9 s, x1.5 stretch)
 int cem_b_air_end_len() { return 16; }  // sa013 (0.5 s, x2 stretch)
 // v2.5: MHUR's DB (Projectile/Generator/Ch101/Shot.json "Unique2": 数 4 / 6 / 8, 発射間隔 0.1 s, 開始距離 300 cm,
 // 生成距離間隔 295 cm, 生成検知+Z / -Z 300 / -700 (-1000 / -1350) cm; Character/Ch101/AttackParam.json Attack_Unique2
-// 硬直時間 0.4 / 0.45 / 0.5 s), the wall at half MHUR's size (the user)
+// 硬直時間 0.4 / 0.45 / 0.5 s), the wall at 30 % of MHUR's size (the user, bug 34: 60 % of v2.4's half)
 int cem_b_hold_max()                    // the hold: until every section is placed (数 x 発射間隔: 24 / 36 / 48 frames;
 {                                       // MHUR's 硬直時間 0.4 s = 24 at L1; 0.45 / 0.5 s at L4 / L9 are shorter: MHUR
     return cem_b_count() * cem_b_step();        // places the rest during the rise)
 }
 int cem_b_step() { return 6; }          // 発射間隔 0.1 s
-float cem_b_reach() { return 19.6f - 0.5f * cem_b_w(); }    // 開始距離 300 cm to the first section's centre, halved
-                                                            // (19.6), less half its cell (cem_b_begin adds it back)
+float cem_b_reach() { return 11.74f - 0.5f * cem_b_w(); }   // 開始距離 300 cm to the first section's centre at the wall's
+                                                            // 30 % (11.7), less half its cell (cem_b_begin adds it back)
 float cem_b_body() { return 8.0f; }     // his body: half its width on the stage plane
 float cem_b_dive_v() { return 3.2f; }   // the dive's fall speed (a guess)
 
@@ -38752,23 +38796,24 @@ float cem_b_dive_v() { return 3.2f; }   // the dive's fall speed (a guess)
 // forward. Never back onto itself (a reversal is ignored), never back behind the first one on the stage line unless it
 // has been into Z, never through him (around him, into the screen), never past a ledge.
 float cem_b_size() { return 1.0f; }    // v2.3: one size at every level (MHUR's Projectile children)
-float cem_b_w() { return 19.25f * cem_b_size(); }     // v2.5: the sections' spacing (生成距離間隔 295 cm, half; a section
-                                                        // is 21.6 wide: they overlap a little, as MHUR's)
+float cem_b_w() { return 11.55f * cem_b_size(); }     // v2.5: the sections' spacing (生成距離間隔 295 cm at the wall's 30 %:
+                                                        // the user's 60 % of v2.4's half; a section is 12.96 wide: they
+                                                        // overlap a little, as MHUR's)
 int cem_b_count()                       // v2.5: sections a wall (数): 4, 6 at levels 4 - 8, 8 at 9
 {
     return 4 + 2 * cem_tier(cem_lv_b);
 }
-float cem_b_down()                      // v2.5: how far down the next section looks for its ground (生成検知-Z, half)
+float cem_b_down()                      // v2.5: how far down the next section looks for its ground (生成検知-Z, at 30 %)
 {
     if (cem_tier(cem_lv_b) == 2)
     {
-        return 88.1f;
+        return 52.85f;
     }
     if (cem_tier(cem_lv_b) == 1)
     {
-        return 65.2f;
+        return 39.14f;
     }
-    return 45.7f;
+    return 27.4f;
 }
 float cem_wfy;          // v2.5: the ground the last floor test found (the next section stands on it)
 int cem_wcells3;
@@ -38952,7 +38997,7 @@ int cem_b_wanted()
 int cem_b_floor(float x)
 {
     WorkModule(0, x, 0x0f0003d0);
-    WorkModule(0, cem_wy + 19.6f, 0x0f0003d1);     // v2.5: MHUR's 生成検知+Z 300 cm / -Z (cem_b_down), half
+    WorkModule(0, cem_wy + 11.74f, 0x0f0003d1);    // v2.5: MHUR's 生成検知+Z 300 cm / -Z (cem_b_down), at 30 %
     WorkModule(0, x, 0x0f0003d2);
     WorkModule(0, cem_wy - cem_b_down(), 0x0f0003d3);
     WorkModule(0, 1.0f, 0x0f0003d4);    // world space, passable platforms counted
@@ -39240,6 +39285,10 @@ int cem_tech_try()
 int cem_tech_loop()
 {
     cem_t += 1;
+    if (cem_t <= cem_tech_shift_frames())
+    {
+        KineticModule(0x7, 0x4);        // v2.5: no knockback comes back while it shifts
+    }
     if (cem_t == cem_tech_shift_frames() + 1 && (cem_tdx != 0 || cem_tdy != 0))
     {
         // the shift over: the small push stays (cem_tech_keep())
@@ -39333,10 +39382,14 @@ void cem_tech_main()
     KineticModule(0, 0);
     GroundModule(0x2710, 0x5);
     // the held direction: a shift (cem_tech_shift_v() a frame for cem_tech_shift_frames()) plus the small push kept
-    // v2.2: the tumble's own momentum is the damage energy's (4 / 5), which op 0x11 can't reach and v2 left running:
-    // off (the clamp then holds), and the new speed through the energies' reset (cem_set_speed)
-    KineticModule(0xc, 0x4);
-    KineticModule(0xc, 0x5);
+    // v2.5 (the user's bug 38: the knockback kept going in game): a launch's speed is kinetic energy 4's (the hit's
+    // handler gives it there: 0x02C5474C, type 1, and turns it on), which op 0x11 can't reach and op 0xC (v2.2 - v2.4)
+    // only switches off until the game turns it on again; its own clear-speed (op 0x7, its vt +0x24) is what Smash's
+    // own tech does (Mario's func_801 path: KineticModule(0x7, 0x4)): cleared here (and 5's), the user's x0.3 of his
+    // speed kept on energy 3 / gravity, the push added there (tools/cementoss_tech_kinetic_test.py runs these ops
+    // through the game's handlers)
+    KineticModule(0x7, 0x4);
+    KineticModule(0x7, 0x5);
     cem_set_speed(vx + (cem_tech_shift_v() + cem_tech_keep()) * cem_tdx,
                   vy + (cem_tech_shift_v() + cem_tech_keep()) * cem_tdy);
     HitModule(0x2, cem_tech_xlu());
