@@ -25,6 +25,8 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
 - **Forward air:** MHUR air melee 1 (`at011_AttackAir1`), 60 -> 8%. A 40-unit tracking area in front of him: if an
   opponent is inside, he homes in on them quickly for the first few frames only, then keeps the momentum the tracking
   gave him. `at012_AttackAir2` is not assigned.
+- **Crouch / crouch walk:** his MHUR crouch and crouching walk (Smash's squat / squat-walk). Not in Ch101's animation
+  folder (MHUR's crouch is probably a shared animation set): asked the user for it.
 - Everything else: Mario's moves for now (the user gives more later).
 
 ## Specials (MHUR Quirk Skills)
