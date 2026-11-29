@@ -31,6 +31,9 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
   hit (dm102-dm124, dm019 / dm020 / dm023 / dm029), down and get-up (dm030 / dm031 / dm101, dm080 / dm081), stun /
   grabbed / frozen (dm040, dm055 / dm060 / dm061, dm065-dm067, dm050), roll / tech / items (co050_AvoidF,
   co055_PassiveAir, co160-co163) replace Mario's retargeted ones (Smash's timings kept).
+- **Air tech (MHUR's co055_PassiveAir):** tumble recovery only (after hitstun ends, while tumbling: no combo
+  breaking), on the Jump button. Defaults: replaces the double jump in tumble (the double jump stays available),
+  ~10 frames intangible, act from ~frame 16, speed x0.3 at the start, once per airborne stint.
 - Everything else: Mario's moves for now (the user gives more later).
 
 ## Specials (MHUR Quirk Skills)
