@@ -47,6 +47,16 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
   The invulnerability does NOT linger into his next move (the user corrected this): only during the flip itself.
 - Everything else: Mario's moves for now (the user gives more later).
 
+## Wall run (the user, after v2.4; planned for v2.6)
+
+- Dashing or running while holding the dash's direction carries him on, up walls and other surfaces (cement blocks
+  too), like Pikachu's Thunder Jolt following the terrain: up walls and over the top onto the floor above (walls and
+  ledges; not along ceilings), for at most 7 seconds.
+- MHUR's rules for the rest: its wall-run data (ParamDB / DB ActionParam: WallCrawl speeds 50 -> 700 cm/s over 0.4 s,
+  turn spans, WallJump height 250 / speeds 600 -> 500 / span 0.4 s), Jump leaves with a wall jump, attacks / specials
+  as MHUR allows them on a wall (Ch000's wall-crawl blueprints), MHUR's wall-crawl animations (Ch000 co061-co074:
+  WallcrawlBeginAir / Idle / Up / Down / Left / Right / Peak).
+
 ## Specials (MHUR Quirk Skills)
 
 All three are aimable while held (not up special) and make growing cement blocks **with collision**. The collision grows and expands
