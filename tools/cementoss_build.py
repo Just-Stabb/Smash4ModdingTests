@@ -2,7 +2,7 @@
 """Cementoss (fighter kind 0x48, MHUR's Ch101 on Mario's base): the fighter folder's own parts (fighters/cementoss/README.md).
 
   python3 -I tools/cementoss_build.py models SRC KIND_FOLDER MARIO OUT_FIGHTER --empty DIR
-  python3 -I tools/cementoss_build.py motions SRC MARIO OUT_FIGHTER
+  python3 -I tools/cementoss_build.py motions SRC MARIO OUT_FIGHTER --ch000 CH000
   python3 -I tools/cementoss_build.py scripts MARIO_BODY_SCRIPTS OUT_FIGHTER
   python3 -I tools/cementoss_build.py vl VL_IN VL_OUT OUT_FIGHTER
   python3 -I tools/cementoss_build.py msc OUT_FIGHTER
@@ -77,9 +77,23 @@ def models(a):
 
 def motions(a):
     cfg = config()
+    if a.ch000:                     # MHUR's shared motions (Ch000): its rotations on his bones (ue4_fighter pos_scale)
+        cfg['anim_dirs'] = {'Ch000': os.path.join(a.ch000, 'Animation')}
+        cfg['pos_scale'] = {'Ch000': ch000_scale(a.src, a.ch000)}
     plan = json.load(open(os.path.join(CDIR, 'motions.json')))
-    _sk, rep = U.build_motions(psk_of(a.src, 'Default'), a.mario, a.out, cfg, plan, os.path.join(a.src, 'Animation'))
+    _sk, rep = U.build_motions(psk_of(a.src, 'Default'), a.mario, a.out, cfg, plan, os.path.join(a.src, 'Animation'),
+                               only=a.only.split(',') if a.only else None)
     json.dump(rep, open(os.path.join(a.out, '..', '..', 'motion_report.json'), 'w'), indent=0)
+
+
+def ch000_scale(src, ch000):
+    """his pelvis height over Ch000's (jointroot's bind length: 84.9 / 90.3 cm)"""
+    a = U.Psk(psk_of(src, 'Default'))
+    d = os.path.join(ch000, 'Model', 'Default', 'Mesh')
+    b = U.Psk(os.path.join(d, [f for f in os.listdir(d) if f.endswith('.psk')][0]))
+    la = np.linalg.norm([t for n, _p, _q, t in a.bones if n == 'jointroot'][0])
+    lb = np.linalg.norm([t for n, _p, _q, t in b.bones if n == 'jointroot'][0])
+    return float(la / lb)
 
 
 # ---------------------------------------------------------------- scripts
@@ -313,6 +327,8 @@ def main():
     p.add_argument('src')
     p.add_argument('mario')
     p.add_argument('out')
+    p.add_argument('--ch000', help="MHUR's shared character's export (Ch000: Animation/, Model/Default/Mesh/*.psk)")
+    p.add_argument('--only', help='these motions only (keys, comma separated), into the existing packs')
     p = sub.add_parser('scripts')
     p.add_argument('mario_scripts')
     p.add_argument('out')

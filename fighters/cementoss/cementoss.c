@@ -1784,6 +1784,7 @@ void func_82()
     }
     rolloff_hold_update(); // roll-off: the air speed cap off while the stick holds the way he moves (universal mechanics)
     cem_fair_update();     // Cementoss: the forward air's tracking
+    cem_v2_frame();        // Cementoss v2: the magazines, his HUD, his articles' mail
 }
 
 float func_83()
@@ -36291,9 +36292,9 @@ void func_2241()
     global54 = 0xffffffff;
     global55 = 0xffffffff;
     global33 = 0;
-    global28 = 0;
-    global25 = 0;
-    global27 = 0;
+    global28 = cem_can_a;   // Cementoss v2: a special only with a magazine shot
+    global25 = cem_can_b;
+    global27 = cem_can_g;
     global26 = 0;
     global37 = 0;
     global11 = func_79;
@@ -36332,9 +36333,9 @@ void func_2243()
 
 void func_2244()
 {
-    sv_set_mem(0x1, 0x1, 0x152, func_2256);
-    sv_set_mem(0x1, 0x1, 0x153, func_2259);
-    sv_set_mem(0x1, 0x1, 0x155, func_2265);
+    sv_set_mem(0x1, 0x1, 0x152, cem_a_main);    // Cementoss v2: alpha (was Mario's fireball, func_2256)
+    sv_set_mem(0x1, 0x1, 0x153, cem_b_main);    // beta (was the cape, func_2259)
+    sv_set_mem(0x1, 0x1, 0x155, cem_g_main);    // gamma (was F.L.U.D.D.'s start, func_2265)
     sv_set_mem(0x1, 0x1, 0x154, func_2287);
     sv_set_mem(0x1, 0x1, 0x156, func_2276);
     sv_set_mem(0x1, 0x1, 0x157, func_2268);
@@ -36343,9 +36344,9 @@ void func_2244()
 
 void func_2245()
 {
-    sv_set_mem(0x1, 0x2, 0x152, func_2279);
-    sv_set_mem(0x1, 0x2, 0x153, func_2280);
-    sv_set_mem(0x1, 0x2, 0x155, func_2282);
+    sv_set_mem(0x1, 0x2, 0x152, cem_end);       // Cementoss v2 (Mario's: func_2279, func_2280, func_2282 the pump)
+    sv_set_mem(0x1, 0x2, 0x153, cem_end);
+    sv_set_mem(0x1, 0x2, 0x155, cem_end);
     sv_set_mem(0x1, 0x2, 0x154, func_2289);
     sv_set_mem(0x1, 0x2, 0x156, func_2285);
     sv_set_mem(0x1, 0x2, 0x157, func_2283);
@@ -36355,18 +36356,18 @@ void func_2245()
 
 void func_2246()
 {
-    sv_set_mem(0x1, 0x3, 0x153, func_2262);
+    sv_set_mem(0x1, 0x3, 0x153, cem_nop);       // Cementoss v2: the cape's air stall gone (func_2262)
     sv_set_mem(0x1, 0x3, 0x158, func_2275);
 }
 
 void func_2247()
 {
-    sv_set_mem(0x1, 0x4, 0x153, func_2264);
+    sv_set_mem(0x1, 0x4, 0x153, cem_nop);       // ... and its air speeds (func_2264)
 }
 
 void func_2248()
 {
-    sv_set_mem(0x1, 0x6, 0x153, func_2281);
+    sv_set_mem(0x1, 0x6, 0x153, cem_nop);       // ... and its mantle article (func_2281)
 }
 
 void func_2249()
@@ -37644,4 +37645,1158 @@ void cem_fair_update()
     }
     KineticModule(0x11, 0x3, dx, 0);       // across: energy 3 (the roll-off's)
     KineticModule(0x11, 0x1, dy);          // up / down: gravity's energy, which carries on from it
+}
+
+// =====================================================================================================================
+// Cementoss v2 (fighters/cementoss/README.md "v2"): his three specials, as designed (fighters/cementoss/design.md).
+//   neutral special (status 0x152) = alpha, Pillar Split: held, aimed; a cement ball that becomes a pillar
+//   side special    (status 0x153) = beta, Load-Bearing Wall: slam, held and steered (X along the stage, Z in / out)
+//   down special    (status 0x155) = gamma, Structural Slab: held, aimed; a cement ball that becomes a slab (a platform)
+// Each spends a magazine shot (cem_use); the shots reload one at a time after a delay, an emptied magazine takes the
+// longer penalty reload (cem_tick, the design's table by level). Levels: cem_lv_a / b / g (1 - 9: v3's level-up menu
+// sets them), every value below is by level. His articles (tools/extra_kinds.json): 5 cemball, 6 cempillar, 7 cemwall,
+// 8 cemslab (fighters/cementoss/weapons/*.c). They talk through his shared variables VAR_24 - VAR_31 (any object reads /
+// writes them as SLOTn_SHARED_k):
+//   VAR_24 spawn code (0: free): type (1 alpha ball, 2 gamma ball, 3 pillar, 4 slab, 5 wall section) + 16 x level
+//          + 256 x seq (that type's count); the article reads it in its first frame and clears it
+//   VAR_25 / VAR_26 the spawn point (world X / Y); VAR_27 its parameter (ball: the aim, screen degrees; pillar / slab:
+//          the surface (0 none, 1 floor, 2 wall facing right, 3 wall facing left, 4 ceiling); wall section: direction
+//          (1 right, 2 left, 3 in, 4 out) + 8 x section id + 512 x (2 z + 200))
+//   VAR_28 a ball's request (0: free): type (3 pillar / 4 slab) + 16 x level + 256 x surface; VAR_29 / VAR_30 its point
+//   VAR_31 the wall control and the newest of each type: section id growing (1 - 63) + 64 x (1: it grows this frame)
+//          + 128 x (wall seq % 64) + 8192 x (pillar seq % 64) + 524288 x (slab seq % 16): an article older than its
+//          type's cap (cem_cap_*) crumbles
+// The HUD: CEM_HUD_A / B / G (0x0F0003E2 - 0x3E4, tools/cementoss_cave.c) every frame.
+int cem_lv_a;
+int cem_lv_b;
+int cem_lv_g;
+int cem_sh_a;
+int cem_sh_b;
+int cem_sh_g;
+int cem_tm_a;
+int cem_tm_b;
+int cem_tm_g;
+int cem_ph_a;
+int cem_ph_b;
+int cem_ph_g;
+int cem_ready;          // the magazines set up (first frame / after a KO)
+int cem_ph;             // the special's phase
+int cem_t;              // frames in it
+float cem_aim;          // the aim, degrees along his facing (90 up, -90 down)
+int cem_fired;
+int cem_seq_p;
+int cem_seq_w;
+int cem_seq_s;
+int cem_pend;           // a spawn waiting for VAR_24 to be free: its code (0 none) ...
+int cem_pend_art;       // ... its article
+float cem_pend_x;
+float cem_pend_y;
+float cem_pend_p;
+float cem_wx;           // beta: the wall's tip (world X, its depth Z), its base Y
+float cem_wz;
+float cem_wy;
+int cem_wdir;           // the growing section's direction (1 right, 2 left, 3 in, 4 out), 0: none
+int cem_wseg;           // its id (1 - 63)
+float cem_wlen;         // the wall's length so far
+int cem_wturn;          // 1 once it has turned into Z (it may then pass behind its start)
+int cem_wdet;           // going around him: 0 no, 1 in, 2 along, 3 back out
+int cem_wdet_dir;       // the X direction it was going (1 / 2)
+int cem_wfirst;         // the first section's X direction
+int cem_wgrow;          // 1: the tip moved this frame
+float cem_vx;           // gamma: his speed at the fling
+float cem_vy;
+
+// ---------------------------------------------------------------- values by level (the design's table)
+int cem_lv(int k)
+{
+    if (k == 0)
+    {
+        return cem_lv_a;
+    }
+    if (k == 1)
+    {
+        return cem_lv_b;
+    }
+    return cem_lv_g;
+}
+
+int cem_tier(int lv)            // 0 levels 1-3, 1 levels 4-8, 2 level 9 (MHUR's L1 / L2 / L3 variation)
+{
+    if (lv >= 9)
+    {
+        return 2;
+    }
+    if (lv >= 4)
+    {
+        return 1;
+    }
+    return 0;
+}
+
+int cem_max(int k)              // shots: alpha 5 5 5 6 6 6 6 6 7, beta 1 1 1 2 2 2 2 2 3, gamma 2
+{
+    int t;
+    t = cem_tier(cem_lv(k));
+    if (k == 0)
+    {
+        return 5 + t;
+    }
+    if (k == 1)
+    {
+        return 1 + t;
+    }
+    return 2;
+}
+
+int cem_reload(int k)           // frames a shot: alpha 2.5 s; beta 4 / 3 / 2.5 s; gamma 9 / 8 / 7 s
+{
+    int t;
+    t = cem_tier(cem_lv(k));
+    if (k == 0)
+    {
+        return 150;
+    }
+    if (k == 1)
+    {
+        if (t == 2)
+        {
+            return 150;
+        }
+        if (t == 1)
+        {
+            return 180;
+        }
+        return 240;
+    }
+    if (t == 2)
+    {
+        return 420;
+    }
+    if (t == 1)
+    {
+        return 480;
+    }
+    return 540;
+}
+
+int cem_delay(int k)            // before the first reload: alpha 1 s, beta / gamma 1.5 s
+{
+    if (k == 0)
+    {
+        return 60;
+    }
+    return 90;
+}
+
+int cem_penalty(int k)          // the emptied magazine's reload: alpha 8.5 s; beta 4 / 6 / 7.5 s; gamma 12 / 10.5 / 9 s
+{
+    int t;
+    t = cem_tier(cem_lv(k));
+    if (k == 0)
+    {
+        return 510;
+    }
+    if (k == 1)
+    {
+        if (t == 2)
+        {
+            return 450;
+        }
+        if (t == 1)
+        {
+            return 360;
+        }
+        return 240;
+    }
+    if (t == 2)
+    {
+        return 540;
+    }
+    if (t == 1)
+    {
+        return 630;
+    }
+    return 720;
+}
+
+int cem_pdelay(int k)           // before it: alpha 2 s, beta / gamma 3 s
+{
+    if (k == 0)
+    {
+        return 120;
+    }
+    return 180;
+}
+
+// ---------------------------------------------------------------- the magazines
+int cem_shots(int k)
+{
+    if (k == 0)
+    {
+        return cem_sh_a;
+    }
+    if (k == 1)
+    {
+        return cem_sh_b;
+    }
+    return cem_sh_g;
+}
+
+int cem_timer(int k)
+{
+    if (k == 0)
+    {
+        return cem_tm_a;
+    }
+    if (k == 1)
+    {
+        return cem_tm_b;
+    }
+    return cem_tm_g;
+}
+
+int cem_phase(int k)            // 0 full / waiting, 1 delay, 2 reloading, 3 penalty delay, 4 penalty reload
+{
+    if (k == 0)
+    {
+        return cem_ph_a;
+    }
+    if (k == 1)
+    {
+        return cem_ph_b;
+    }
+    return cem_ph_g;
+}
+
+void cem_set(int k, int shots, int timer, int phase)
+{
+    if (k == 0)
+    {
+        cem_sh_a = shots;
+        cem_tm_a = timer;
+        cem_ph_a = phase;
+    }
+    else if (k == 1)
+    {
+        cem_sh_b = shots;
+        cem_tm_b = timer;
+        cem_ph_b = phase;
+    }
+    else
+    {
+        cem_sh_g = shots;
+        cem_tm_g = timer;
+        cem_ph_g = phase;
+    }
+}
+
+void cem_fill()
+{
+    cem_set(0, cem_max(0), 0, 0);
+    cem_set(1, cem_max(1), 0, 0);
+    cem_set(2, cem_max(2), 0, 0);
+}
+
+int cem_has(int k)
+{
+    return cem_shots(k) > 0;
+}
+
+// a shot spent: the last one -> the penalty; else the reload starts (it goes on if it already runs)
+void cem_use(int k)
+{
+    int s;
+    s = cem_shots(k) - 1;
+    if (s <= 0)
+    {
+        cem_set(k, 0, cem_pdelay(k), 3);
+        return;
+    }
+    if (cem_phase(k) == 0)
+    {
+        cem_set(k, s, cem_delay(k), 1);
+        return;
+    }
+    cem_set(k, s, cem_timer(k), cem_phase(k));
+}
+
+void cem_tick(int k)
+{
+    int s;
+    int tm;
+    int ph;
+    s = cem_shots(k);
+    tm = cem_timer(k);
+    ph = cem_phase(k);
+    if (s > cem_max(k))
+    {
+        s = cem_max(k);             // a level change (v3) that lowered the count
+    }
+    if (ph == 0)
+    {
+        if (s < cem_max(k))
+        {
+            ph = 1;                 // a level change that raised it: reload the new ones
+            tm = cem_delay(k);
+        }
+        cem_set(k, s, tm, ph);
+        return;
+    }
+    tm -= 1;
+    if (tm > 0)
+    {
+        cem_set(k, s, tm, ph);
+        return;
+    }
+    if (ph == 1)
+    {
+        cem_set(k, s, cem_reload(k), 2);
+    }
+    else if (ph == 2)
+    {
+        s += 1;
+        if (s >= cem_max(k))
+        {
+            cem_set(k, cem_max(k), 0, 0);
+        }
+        else
+        {
+            cem_set(k, s, cem_reload(k), 2);
+        }
+    }
+    else if (ph == 3)
+    {
+        cem_set(k, 0, cem_penalty(k), 4);
+    }
+    else
+    {
+        cem_set(k, cem_max(k), 0, 0);
+    }
+}
+
+// the HUD word: shots + 8 x max + 64 x reload left (0 - 100) + 6464 x penalty + 12928 x variation
+int cem_hud_word(int k)
+{
+    int ph;
+    int left;
+    ph = cem_phase(k);
+    left = 0;
+    if (ph == 1 || ph == 3)
+    {
+        left = 100;
+    }
+    else if (ph == 2)
+    {
+        left = (cem_timer(k) * 100 + cem_reload(k) - 1) / cem_reload(k);
+    }
+    else if (ph == 4)
+    {
+        left = (cem_timer(k) * 100 + cem_penalty(k) - 1) / cem_penalty(k);
+    }
+    if (left > 100)
+    {
+        left = 100;
+    }
+    return cem_shots(k) + 8 * cem_max(k) + 64 * left + 6464 * (ph >= 3) + 12928 * cem_tier(cem_lv(k));
+}
+
+// the special inputs' checks (Mario's func_72 hooks: global28 N, global25 S, global27 Lw): only with a shot
+int cem_can_a()
+{
+    return cem_has(0);
+}
+
+int cem_can_b()
+{
+    return cem_has(1);
+}
+
+int cem_can_g()
+{
+    return cem_has(2);
+}
+
+// ---------------------------------------------------------------- shared variables / articles
+float cem_var(int n)
+{
+    return WorkModuleF(0, 0x0f000300 + n);
+}
+
+void cem_set_var(int n, float v)
+{
+    WorkModule(0, v + 0, 0x0f000300 + n);
+}
+
+void cem_spawn_try()
+{
+    if (cem_pend == 0 || cem_var(24) > 0.5f)
+    {
+        return;
+    }
+    cem_set_var(25, cem_pend_x);
+    cem_set_var(26, cem_pend_y);
+    cem_set_var(27, cem_pend_p);
+    cem_set_var(24, (float)cem_pend);
+    ArticleModule(0x2710, cem_pend_art);
+    cem_pend = 0;
+}
+
+// an article made now if VAR_24 is free, else on the next free frame (one waits; a newer one replaces it)
+void cem_spawn(int art, int code, float x, float y, float p)
+{
+    cem_pend = code;
+    cem_pend_art = art;
+    cem_pend_x = x;
+    cem_pend_y = y;
+    cem_pend_p = p;
+    cem_spawn_try();
+}
+
+void cem_ctl()
+{
+    int w;
+    w = 0;
+    if (cem_wdir != 0 && cem_wseg > 0)
+    {
+        w = cem_wseg + 64 * cem_wgrow;
+    }
+    cem_set_var(31, (float)(w + 128 * (cem_seq_w % 64) + 8192 * (cem_seq_p % 64) + 524288 * (cem_seq_s % 16)));
+}
+
+// a ball's request (VAR_28): its pillar / slab
+void cem_requests()
+{
+    int c;
+    int type;
+    int lv;
+    int surf;
+    c = (int)(cem_var(28) + 0.5f);
+    if (c <= 0 || cem_pend != 0)
+    {
+        return;
+    }
+    type = c % 16;
+    lv = (c / 16) % 16;
+    surf = c / 256;
+    if (type == 3)
+    {
+        cem_seq_p += 1;
+        cem_spawn(6, 3 + 16 * lv + 256 * (cem_seq_p % 64), cem_var(29), cem_var(30), (float)surf);
+    }
+    else if (type == 4)
+    {
+        cem_seq_s += 1;
+        cem_spawn(8, 4 + 16 * lv + 256 * (cem_seq_s % 16), cem_var(29), cem_var(30), (float)surf);
+    }
+    cem_set_var(28, 0);
+}
+
+// every frame (the per-frame hook): the magazines, the HUD, the articles' mail
+void cem_v2_frame()
+{
+    if (cem_ready == 0 || global4 == 0xb1 || global4 == 0xb2)
+    {
+        if (cem_lv_a <= 0)
+        {
+            cem_lv_a = 1;
+            cem_lv_b = 1;
+            cem_lv_g = 1;
+        }
+        cem_fill();                     // full at the start and at every KO / respawn
+        cem_ready = 1;
+        cem_wdir = 0;
+        cem_pend = 0;
+    }
+    cem_tick(0);
+    cem_tick(1);
+    cem_tick(2);
+    WorkModule(0, (float)cem_hud_word(0), 0x0f0003e2);
+    WorkModule(0, (float)cem_hud_word(1), 0x0f0003e3);
+    WorkModule(0, (float)cem_hud_word(2), 0x0f0003e4);
+    if (global4 != 0x153)
+    {
+        cem_wdir = 0;                   // the wall stops growing out of beta
+        cem_wgrow = 0;
+    }
+    cem_requests();
+    cem_spawn_try();
+    cem_ctl();
+}
+
+// ---------------------------------------------------------------- aiming
+float cem_stick_x()                     // along his facing
+{
+    return WorkModuleF(0, 0x0f000260) * PostureModuleF(0);
+}
+
+float cem_stick_y()
+{
+    return WorkModuleF(0, 0x0f000111);
+}
+
+// the aim from the stick (degrees along his facing, -90 down to 90 up); the stick held back turns him round
+void cem_read_aim()
+{
+    float x;
+    float y;
+    x = cem_stick_x();
+    y = cem_stick_y();
+    if (x * x + y * y < 0.0625f)
+    {
+        return;                         // neutral: the aim kept
+    }
+    if (x < -0.6f)
+    {
+        PostureModule(0x2710);          // turned round
+        x = -x;
+    }
+    if (x < 0)
+    {
+        x = 0;
+    }
+    cem_aim = MathF(0x1, y, x) * 57.29578f;
+    if (cem_aim > 90.0f)
+    {
+        cem_aim = 90.0f;
+    }
+    if (cem_aim < -90.0f)
+    {
+        cem_aim = -90.0f;
+    }
+}
+
+int cem_step()                          // the strip's variant: 13 steps of 15 degrees, 0 straight down - 12 straight up
+{
+    int k;
+    k = (int)((cem_aim + 90.0f) / 15.0f + 0.5f);
+    if (k < 0)
+    {
+        k = 0;
+    }
+    if (k > 12)
+    {
+        k = 12;
+    }
+    return k;
+}
+
+// a strip's frame on the ground / in the air (the two slots), the motion changed only when the slot does
+void cem_strip(int ground, int air, float f)
+{
+    int slot;
+    slot = ground;
+    if (global18 == 0x2)
+    {
+        slot = air;
+    }
+    if (MotionModule(0x7) != slot)
+    {
+        MotionModule(0x1, slot, f, 0.0f);
+    }
+    MotionModule(0x2713, f);
+}
+
+// the kinetic / ground set-up for his situation (Mario's specials' way)
+void cem_situation()
+{
+    if (global18 == 0)
+    {
+        KineticModule(0, 0x6);
+        GroundModule(0x2710, 0x9);
+    }
+    else
+    {
+        KineticModule(0, 0);
+        GroundModule(0x2710, 0x5);
+    }
+}
+
+int cem_situation_changed()
+{
+    return StatusModule(0x6) == 0x1 || global19 == 0 && global18 == 0x2 || global19 != 0 && global18 == 0;
+}
+
+void cem_finish()
+{
+    if (global18 == 0)
+    {
+        func_16(0, 0);
+    }
+    else
+    {
+        func_16(0xe, 0);
+    }
+}
+
+// the ball's spawn point: his hand, out along the aim (his facing; the shoulder line 16 up, the arm 12)
+float cem_hand_x(float reach)
+{
+    return WorkModuleF(0, 0x0f000000) + PostureModuleF(0) * reach * MathF(0x4, cem_aim * 0.0174533f);
+}
+
+float cem_hand_y(float height, float reach)
+{
+    return WorkModuleF(0, 0x0f000001) + height + reach * MathF(0x5, cem_aim * 0.0174533f);
+}
+
+float cem_screen_aim()                  // the aim on screen (0 right, 90 up, 180 left)
+{
+    if (PostureModuleF(0) < 0)
+    {
+        return 180.0f - cem_aim;
+    }
+    return cem_aim;
+}
+
+// ---------------------------------------------------------------- alpha: Pillar Split (0x152)
+int cem_a_hold_len() { return 24; }     // the hold strip's variant (tools/cementoss_build.py: ai000 0-48 in 24)
+int cem_a_shot_len() { return 43; }     // the shot strip's (ab001 2-24)
+int cem_a_fire() { return 5; }          // the throw (ab001's hand fastest: 3 - 5 at 30 fps)
+int cem_a_hold_max() { return 180; }    // held at most 3 s
+
+int cem_a_loop()
+{
+    float f;
+    if (cem_situation_changed())
+    {
+        cem_situation();
+    }
+    cem_t += 1;
+    if (cem_ph == 0)
+    {
+        cem_read_aim();
+        f = (float)(cem_step() * cem_a_hold_len() + cem_t % cem_a_hold_len());
+        cem_strip(0x211, 0x215, f);
+        if (ControlModule(0x2712, 0x1) == 0 || cem_t >= cem_a_hold_max())
+        {
+            cem_ph = 1;                 // released: the shot
+            cem_t = 0;
+        }
+        return 0;
+    }
+    f = (float)(cem_step() * cem_a_shot_len() + cem_t);
+    cem_strip(0x212, 0x216, f);
+    if (cem_t >= cem_a_fire() && cem_fired == 0)
+    {
+        cem_fired = 1;
+        cem_use(0);
+        cem_spawn(5, 1 + 16 * cem_lv_a, cem_hand_x(12.0f), cem_hand_y(16.0f, 12.0f), cem_screen_aim());
+    }
+    if (cem_t >= cem_a_shot_len() - 1)
+    {
+        cem_finish();
+    }
+    return 0;
+}
+
+
+void cem_a_main()
+{
+    cem_ph = 0;
+    cem_t = 0;
+    cem_fired = 0;
+    cem_aim = 0;
+    cem_situation();
+    cem_read_aim();
+    cem_strip(0x211, 0x215, (float)(cem_step() * cem_a_hold_len()));
+    func_78(cem_a_loop);
+}
+
+// ---------------------------------------------------------------- gamma: Structural Slab (0x155)
+int cem_g_start_len() { return 10; }    // sa040 / sa050 0 - 5
+int cem_g_hold_len() { return 18; }     // the hold strip's variant (5 - 22, the arms forward)
+int cem_g_shot_len() { return 53; }     // the fling strip's (22 - 49)
+int cem_g_fire() { return 6; }          // the fling (the hands fastest: 23 - 26 at 30 fps)
+int cem_g_hold_max() { return 180; }
+float cem_g_push() { return 1.2f; }     // pushed away from the aim at the fling (units a frame)
+float cem_g_mult() { return 1.1f; }     // his momentum kept, x this
+float cem_g_fall() { return 0.6f; }     // the air stall: fall speed at most this while held
+
+int cem_g_loop()
+{
+    float f;
+    float a;
+    float vx;
+    float vy;
+    if (cem_situation_changed())
+    {
+        cem_situation();
+        if (cem_ph == 0)
+        {
+            if (global18 == 0x2)
+            {
+                MotionModule(0x3, 0x239);
+            }
+            else
+            {
+                MotionModule(0x3, 0x229);
+            }
+        }
+    }
+    cem_t += 1;
+    if (cem_ph == 0)                    // the start (arms out), then the hold
+    {
+        cem_read_aim();
+        cem_g_stall();
+        if (cem_t >= cem_g_start_len())
+        {
+            cem_ph = 1;
+            cem_t = 0;
+        }
+        return 0;
+    }
+    if (cem_ph == 1)
+    {
+        cem_read_aim();
+        cem_g_stall();
+        f = (float)(cem_step() * cem_g_hold_len() + cem_t % cem_g_hold_len());
+        cem_strip(0x22d, 0x23d, f);
+        if (ControlModule(0x2712, 0x1) == 0 || cem_t >= cem_g_hold_max())
+        {
+            cem_ph = 2;
+            cem_t = 0;
+        }
+        return 0;
+    }
+    f = (float)(cem_step() * cem_g_shot_len() + cem_t);
+    cem_strip(0x231, 0x241, f);
+    if (cem_t >= cem_g_fire() && cem_fired == 0)
+    {
+        cem_fired = 1;
+        cem_use(2);
+        cem_spawn(5, 2 + 16 * cem_lv_g, cem_hand_x(13.0f), cem_hand_y(13.0f, 13.0f), cem_screen_aim());
+        // pushed away from the aim, his momentum kept and multiplied a little (the design)
+        a = cem_screen_aim() * 0.0174533f;
+        if (global18 == 0x2)
+        {
+            vx = KineticModuleF(0xa, 0x3) + KineticModuleF(0xa, 0x2);
+            vy = KineticModuleF(0xb, 0x1);
+            vx = vx * cem_g_mult() - cem_g_push() * MathF(0x4, a);
+            vy = vy * cem_g_mult() - cem_g_push() * MathF(0x5, a);
+            KineticModule(0x11, 0x3, vx, 0);
+            KineticModule(0x11, 0x2, 0, 0);
+            KineticModule(0x11, 0x1, vy);
+        }
+        else
+        {
+            vx = -cem_g_push() * MathF(0x4, a);
+            KineticModule(0x11, 0x3, vx, 0);
+        }
+    }
+    if (cem_t >= cem_g_shot_len() - 1)
+    {
+        cem_finish();
+    }
+    return 0;
+}
+
+
+void cem_g_stall()
+{
+    if (global18 == 0x2 && KineticModuleF(0xb, 0x1) < -cem_g_fall())
+    {
+        KineticModule(0x11, 0x1, -cem_g_fall());
+    }
+}
+
+void cem_g_main()
+{
+    cem_ph = 0;
+    cem_t = 0;
+    cem_fired = 0;
+    cem_aim = 0;
+    cem_situation();
+    cem_read_aim();
+    if (global18 == 0x2)
+    {
+        MotionModule(0x1, 0x239, 0, 1.0f);
+    }
+    else
+    {
+        MotionModule(0x1, 0x229, 0, 1.0f);
+    }
+    func_78(cem_g_loop);
+}
+
+// ---------------------------------------------------------------- beta: Load-Bearing Wall (0x153)
+// Ground: 0 the slam (sa000, 0x219) -> 1 the hold (sa001 loop, 0x21A) -> 2 the rise (sa002, 0x21B). Air: 10 the flip
+// (sa010, 0x21D) -> 11 the dive (sa011 loop, 0x21E) until he lands -> 12 the landing slam (sa012, 0x21F) -> 1 -> 2;
+// 13 the air ending (sa013, 0x220) when the dive never lands. The wall starts at the slam, in front of his hands, on
+// the ground he stands on; while held (cem_b_hold_max) its tip grows cem_b_speed a frame, the stick steering it:
+// along his facing / back along the stage (X), up = into the screen, down = out of it (Z). No straight reversal; on its
+// first line (before any Z turn) never back behind its start; on the stage plane it goes around his body (in, along,
+// back out), not through it; never past cem_b_depth in Z; it stops at a ledge (no floor under the next step).
+int cem_b_slam() { return 26; }         // sa000 6-22: the hands hit the ground (its frame 19)
+int cem_b_start_len() { return 31; }
+int cem_b_hold_len() { return 61; }     // sa001's loop
+int cem_b_end_len() { return 49; }      // sa002
+int cem_b_flip_len() { return 15; }     // sa010
+int cem_b_dive_len() { return 17; }     // sa011's loop
+int cem_b_dive_max() { return 90; }     // the dive never lands: the air ending
+int cem_b_land_slam() { return 32; }    // sa012: the hands hit the ground (its frame 16)
+int cem_b_land_len() { return 55; }
+int cem_b_air_end_len() { return 31; }  // sa013
+int cem_b_hold_max() { return 90; }     // the hold: 1.5 s at most
+float cem_b_speed() { return 2.5f; }    // the tip, units a frame
+float cem_b_min() { return 30.0f; }     // the wall grows at least this far (a tap)
+float cem_b_reach() { return 14.0f; }   // the wall starts this far in front of him
+float cem_b_depth() { return 36.0f; }   // Z at most this far either way
+float cem_b_body() { return 8.0f; }     // his body: half its width on the stage plane
+float cem_b_round() { return 12.0f; }   // going around him: this deep
+int cem_b_sections() { return 16; }     // sections a wall (each turn starts one)
+float cem_b_dive_v() { return 3.2f; }   // the dive's fall speed
+
+float cem_b_max()                       // the wall's length: 100 / 115 / 130 by tier (size+ at levels 4 / 9)
+{
+    return 100.0f + 15.0f * (float)cem_tier(cem_lv_b);
+}
+
+int cem_b_xdir(float d)                 // the X direction toward d (1 right, 2 left)
+{
+    if (d > 0)
+    {
+        return 1;
+    }
+    return 2;
+}
+
+float cem_b_dx(int dir)
+{
+    if (dir == 1)
+    {
+        return 1.0f;
+    }
+    if (dir == 2)
+    {
+        return -1.0f;
+    }
+    return 0;
+}
+
+float cem_b_dz(int dir)                 // in = away from the camera (-Z)
+{
+    if (dir == 3)
+    {
+        return -1.0f;
+    }
+    if (dir == 4)
+    {
+        return 1.0f;
+    }
+    return 0;
+}
+
+int cem_b_opposite(int a, int b)
+{
+    return a == 1 && b == 2 || a == 2 && b == 1 || a == 3 && b == 4 || a == 4 && b == 3;
+}
+
+// a new section at the tip, growing toward dir
+void cem_b_section(int dir)
+{
+    if (cem_wseg >= cem_b_sections())
+    {
+        cem_wdir = 0;                   // no more sections: the wall stops
+        return;
+    }
+    cem_wseg += 1;
+    cem_wdir = dir;
+    cem_spawn(7, 5 + 16 * cem_lv_b + 256 * (cem_seq_w % 64), cem_wx, cem_wy,
+              (float)(dir + 8 * cem_wseg + 512 * (int)(2.0f * cem_wz + 200.5f)));
+}
+
+// the wall begins at the slam
+void cem_b_begin()
+{
+    float lr;
+    lr = PostureModuleF(0);
+    cem_use(1);
+    cem_seq_w += 1;
+    cem_wseg = 0;
+    cem_wlen = 0;
+    cem_wturn = 0;
+    cem_wdet = 0;
+    cem_wx = WorkModuleF(0, 0x0f000000) + lr * cem_b_reach();
+    cem_wy = WorkModuleF(0, 0x0f000001);
+    cem_wz = 0;
+    cem_wfirst = cem_b_xdir(lr);
+    cem_b_section(cem_wfirst);
+}
+
+// the stick's direction (0: neutral)
+int cem_b_wanted()
+{
+    float x;
+    float y;
+    x = WorkModuleF(0, 0x0f000260);
+    y = cem_stick_y();
+    if (cem_abs(x) >= cem_abs(y))
+    {
+        if (x > 0.5f)
+        {
+            return 1;
+        }
+        if (x < -0.5f)
+        {
+            return 2;
+        }
+        return 0;
+    }
+    if (y > 0.5f)
+    {
+        return 3;
+    }
+    if (y < -0.5f)
+    {
+        return 4;
+    }
+    return 0;
+}
+
+// is there floor under X (a line test down from his base Y)
+int cem_b_floor(float x)
+{
+    WorkModule(0, x, 0x0f0003d0);
+    WorkModule(0, cem_wy + 6.0f, 0x0f0003d1);
+    WorkModule(0, x, 0x0f0003d2);
+    WorkModule(0, cem_wy - 12.0f, 0x0f0003d3);
+    WorkModule(0, 1.0f, 0x0f0003d4);    // world space, passable platforms counted
+    return WorkModuleF(0, 0x0f0003d4) > 0.5f;
+}
+
+// one frame of steering and growth (the rules above)
+void cem_b_grow()
+{
+    int want;
+    int dir;
+    float cx;
+    float nx;
+    float nz;
+    cem_wgrow = 0;
+    if (cem_wdir == 0)
+    {
+        return;
+    }
+    cx = WorkModuleF(0, 0x0f000000);
+    dir = cem_wdir;
+    if (cem_wdet == 1 && cem_wz <= -cem_b_round())
+    {
+        cem_wdet = 2;
+        dir = cem_wdet_dir;             // along, behind him
+    }
+    else if (cem_wdet == 2 && cem_abs(cem_wx - cx) > cem_b_body() &&
+             (cem_wx - cx) * cem_b_dx(cem_wdet_dir) > 0)
+    {
+        cem_wdet = 3;
+        dir = 4;                        // back out onto the stage plane
+    }
+    else if (cem_wdet == 3 && cem_wz >= 0)
+    {
+        cem_wz = 0;
+        cem_wdet = 0;
+        dir = cem_wdet_dir;
+    }
+    if (cem_wdet == 0)
+    {
+        want = cem_b_wanted();
+        if (want != 0 && want != dir && !cem_b_opposite(want, dir))
+        {
+            if (want == 1 || want == 2)
+            {
+                if (cem_wturn != 0 || want == cem_wfirst)
+                {
+                    dir = want;         // back behind its start only after a Z turn
+                }
+            }
+            else if (want == 3 && cem_wz > -cem_b_depth() || want == 4 && cem_wz < cem_b_depth())
+            {
+                dir = want;
+                cem_wturn = 1;
+            }
+        }
+        // on the stage plane, about to go through his body: around him instead
+        if ((dir == 1 || dir == 2) && cem_abs(cem_wz) < 0.5f)
+        {
+            nx = cem_wx + cem_b_dx(dir) * cem_b_speed();
+            if (cem_abs(nx - cx) <= cem_b_body() && (cx - cem_wx) * cem_b_dx(dir) > 0)
+            {
+                cem_wdet = 1;
+                cem_wdet_dir = dir;
+                cem_wturn = 1;
+                dir = 3;
+            }
+        }
+    }
+    if (dir != cem_wdir)
+    {
+        cem_b_section(dir);
+        if (cem_wdir == 0)
+        {
+            return;
+        }
+    }
+    nx = cem_wx + cem_b_dx(dir) * cem_b_speed();
+    nz = cem_wz + cem_b_dz(dir) * cem_b_speed();
+    if (cem_abs(nz) > cem_b_depth())
+    {
+        return;                         // at the depth limit: waits for another direction
+    }
+    if ((dir == 1 || dir == 2) && cem_abs(cem_wz) < 0.5f && cem_b_floor(nx) == 0)
+    {
+        return;                         // a ledge: no floor under the next step
+    }
+    cem_wx = nx;
+    cem_wz = nz;
+    cem_wlen += cem_b_speed();
+    cem_wgrow = 1;
+}
+
+void cem_b_motion(int slot)
+{
+    MotionModule(0x1, slot, 0, 1.0f);
+}
+
+int cem_b_loop()
+{
+    if (cem_situation_changed())
+    {
+        cem_situation();
+        if (global18 == 0 && cem_ph == 11)
+        {
+            cem_ph = 12;                // landed from the dive: the landing slam
+            cem_t = 0;
+            cem_b_motion(0x21f);
+            return 0;
+        }
+        if (global18 == 0x2 && cem_ph <= 2 && cem_ph != 12)
+        {
+            cem_wdir = 0;               // pushed off the ground: the wall stops, he falls
+            cem_finish();
+            return 0;
+        }
+    }
+    cem_t += 1;
+    if (cem_ph == 0)                    // the slam
+    {
+        if (cem_t == cem_b_slam())
+        {
+            cem_b_begin();
+        }
+        if (cem_t > cem_b_slam())
+        {
+            cem_b_grow();
+        }
+        if (cem_t >= cem_b_start_len())
+        {
+            cem_ph = 1;
+            cem_t = 0;
+            cem_b_motion(0x21a);
+        }
+        return 0;
+    }
+    if (cem_ph == 12)                   // the landing slam
+    {
+        if (cem_t == cem_b_land_slam())
+        {
+            cem_b_begin();
+        }
+        if (cem_t > cem_b_land_slam())
+        {
+            cem_b_grow();
+        }
+        if (cem_t >= cem_b_land_len())
+        {
+            cem_ph = 1;
+            cem_t = 0;
+            cem_b_motion(0x21a);
+        }
+        return 0;
+    }
+    if (cem_ph == 1)                    // the hold: grows while held (at least cem_b_min), cem_b_hold_max at most
+    {
+        cem_b_grow();
+        if (cem_t % cem_b_hold_len() == 0)
+        {
+            cem_b_motion(0x21a);        // the loop restarted
+        }
+        if (cem_wdir == 0 || cem_t >= cem_b_hold_max() || cem_wlen >= cem_b_max() ||
+            ControlModule(0x2712, 0x1) == 0 && cem_wlen >= cem_b_min())
+        {
+            cem_wdir = 0;
+            cem_wgrow = 0;
+            cem_ph = 2;
+            cem_t = 0;
+            cem_b_motion(0x21b);
+        }
+        return 0;
+    }
+    if (cem_ph == 2)                    // the rise
+    {
+        if (cem_t >= cem_b_end_len())
+        {
+            cem_finish();
+        }
+        return 0;
+    }
+    if (cem_ph == 10)                   // the flip into the dive
+    {
+        KineticModule(0x11, 0x1, 0.4f);
+        if (cem_t >= cem_b_flip_len())
+        {
+            cem_ph = 11;
+            cem_t = 0;
+            cem_b_motion(0x21e);
+        }
+        return 0;
+    }
+    if (cem_ph == 11)                   // the dive, until he lands
+    {
+        KineticModule(0x11, 0x1, -cem_b_dive_v());
+        if (cem_t % cem_b_dive_len() == 0)
+        {
+            cem_b_motion(0x21e);
+        }
+        if (cem_t >= cem_b_dive_max())
+        {
+            cem_ph = 13;
+            cem_t = 0;
+            cem_b_motion(0x220);
+        }
+        return 0;
+    }
+    if (cem_t >= cem_b_air_end_len())   // 13: the air ending
+    {
+        cem_finish();
+    }
+    return 0;
+}
+
+void cem_b_main()
+{
+    cem_t = 0;
+    cem_wdir = 0;
+    cem_wgrow = 0;
+    cem_situation();
+    if (global18 == 0x2)
+    {
+        cem_ph = 10;
+        cem_b_motion(0x21d);
+    }
+    else
+    {
+        cem_ph = 0;
+        cem_b_motion(0x219);
+    }
+    func_78(cem_b_loop);
+}
+
+// a special's end (status key 2): nothing left growing
+void cem_end()
+{
+    cem_wdir = 0;
+    cem_wgrow = 0;
+}
+
+void cem_nop()
+{
 }

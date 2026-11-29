@@ -585,9 +585,12 @@ def build_model(psk_path, base, out, cfg, tex_id, log=print):
 
 
 # ---------------------------------------------------------------- motions
-def psa_frames(sk, psa_path, cfg, start=0, end=None, lift=0.0, flat=False, pelvis=None, yaw_deg=None, local_fn=None):
+def psa_frames(sk, psa_path, cfg, start=0, end=None, lift=0.0, flat=False, pelvis=None, yaw_deg=None, local_fn=None,
+               pos_scale=None):
     """world (R, P) per bone per frame of a psa, our skeleton, at 30 fps: list of (R list, P list). local_fn(ue names,
-    quats): changes the UE local rotations of a frame in place before anything else (Cementoss's aim: aim_fn)"""
+    quats): changes the UE local rotations of a frame in place before anything else. pos_scale: the psa is another
+    skeleton's with the same bones (MHUR's shared Ch000 motions on Ch101): its rotations only, every bone at our own
+    bind length, the pelvis's keyed place x pos_scale (our pelvis height / its), `pelvis` given in our units"""
     names, keys = read_psa(psa_path)
     low = {n.lower(): i for i, n in enumerate(names)}
     s = cfg['scale']
@@ -607,7 +610,7 @@ def psa_frames(sk, psa_path, cfg, start=0, end=None, lift=0.0, flat=False, pelvi
                 continue
             k = keys[f, j]
             qs.append(k[3:7])
-            ps.append(k[0:3])
+            ps.append(k[0:3] if pos_scale is None or len(ps) <= 1 else sk.ue_local[n][1])
         if local_fn is not None:
             local_fn(ue_names, qs)
         qs[0] = sk.ue_local[ue_names[0]][0]           # the root: its bind (UE's Y-up -> Z-up turn), no root motion
@@ -616,11 +619,11 @@ def psa_frames(sk, psa_path, cfg, start=0, end=None, lift=0.0, flat=False, pelvi
         # the body ~60 above the ground point); flat: its height held at the first frame's
         jr = ps[1].copy()
         if pelvis is not None:                       # held at this height (cm), the pose's own bob left out
-            flat, lift = True, keys[start, low.get(ue_names[1].lower()), 1] - pelvis
+            flat, lift = True, keys[start, low.get(ue_names[1].lower()), 1] - pelvis / (pos_scale or 1.0)
         if flat:
             jr[1] = keys[start, low.get(ue_names[1].lower()), 1]
         jr[1] -= lift
-        ps[1] = jr
+        ps[1] = jr if pos_scale is None else jr * pos_scale
         w = ue_world(ue_par, qs, ps)
         uw = {n: (yw @ C @ r, s * (yw @ C @ p)) for n, (r, p) in zip(ue_names, w)}
         R, P = [None] * len(sk.bones), [None] * len(sk.bones)
@@ -841,9 +844,15 @@ def source_frames(sk, anim_dir, spec, cfg, cache):
     aim = spec.get('aim')
     for name, a, b in spec['pieces']:
         key = (name, a, b, spec.get('lift', 0.0), spec.get('flat', False), spec.get('pelvis'), spec.get('yaw'))
+        src, sep, nm = name.partition(':')         # "Ch000:dm110_DmgFrontWeak": another skeleton's (cfg anim_dirs)
         if key not in cache:
-            cache[key] = resample(psa_frames(sk, psa_path(anim_dir, name), cfg, a, b, spec.get('lift', 0.0),
-                                             spec.get('flat', False), spec.get('pelvis'), spec.get('yaw')))
+            if sep:
+                path = psa_path(cfg['anim_dirs'][src], nm)
+                scale = cfg['pos_scale'][src]
+            else:
+                path, scale = psa_path(anim_dir, name), None
+            cache[key] = resample(psa_frames(sk, path, cfg, a, b, spec.get('lift', 0.0), spec.get('flat', False),
+                                             spec.get('pelvis'), spec.get('yaw'), pos_scale=scale))
         fr = cache[key]
         if aim:
             fr = aim_frames(sk, fr, aim)
@@ -852,6 +861,22 @@ def source_frames(sk, anim_dir, spec, cfg, cache):
         out = stretch(out, spec['frames'])
     if spec.get('hold'):
         out = out + [out[-1]] * spec['hold']
+    if spec.get('turn'):
+        out = turn_frames(out, *spec['turn'])
+    return out
+
+
+def turn_frames(frames, deg, f0, f1):
+    """the whole body turned about the model's vertical through the origin: 0 before fraction f0 of the motion, deg
+    after f1, eased in between (a forward roll that ends facing back: Smash's EscapeF)"""
+    n = len(frames)
+    out = []
+    for i, (R, P) in enumerate(frames):
+        u = i / max(n - 1, 1)
+        t = 0.0 if u <= f0 else 1.0 if u >= f1 else (u - f0) / (f1 - f0)
+        t = t * t * (3 - 2 * t)
+        Y = yaw(deg * t)
+        out.append(([Y @ r for r in R], [Y @ np.asarray(p) for p in P]))
     return out
 
 
