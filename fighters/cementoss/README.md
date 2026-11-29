@@ -75,10 +75,22 @@ formula over weights 70 - 130, 0 / 100 %).
 
 ### MHUR.exe phase 2 (READ results applied / reported)
 
-The chase (above); MHUR's tween types (FScaleImpl, 0x1440a85f0): LINEAR u, ADD u^2, SUB 1 - (1 - u)^2: the blocks' rise /
-spread and the balls' scale already use SUB's curve (no change). Forward air: MHUR's chase sets no speed there
-(`_enableSetSpeed` false: its 1500 cm/s is unused): it turns his own momentum toward the target; v2.5's lunge is kept
-until the user decides.
+The chase (above); MHUR's tween types (FScaleImpl, 0x1440a85f0, READ): LINEAR u, ADD u^2, SUB 1 - (1 - u)^2: the
+blocks' rise / spread and the balls' scale already use SUB's curve: no change, now READ rather than a guess.
+
+### Forward air (MHUR.exe READ; the user's choice (b))
+
+| item | v2.7 | source |
+|---|---|---|
+| the chase's speed | none: at011's ANS_AttackChase has `_enableSetSpeed` false, and the begin handler (0x143d5c9a0) sets a speed (0x143e80d60) only with it: its `_initialSpeed` 1500 cm/s is unused (v2.5's 3.262 lunge and its 30 / 60-frame fades removed) | montage; MHUR.exe |
+| the speed he moves at | MHUR: BP_InheritSpeed(all) at the air melee's begin (BP_Ch101_ActionAttack_Melee) restores the movement's five speed channels, saved and zeroed as the attack began (0x143e79fa0 / 0x143e73c30): his momentum. In Smash (the user's (b)): through frames 2 - 15 the bigger of his own horizontal speed and MHUR's movement speed for the jump before it: a forward jump (Jump with the stick sideways) 1.74 -> 1.52 a frame over the 60 frames from the jump (JumpForward 800 -> 700 cm/s, 1 s), an air jump 3.48 (AirJumpForward 1400 -> 1600 cm/s over 0.01 s); a straight-up jump, a fall, a wall-run jump, a roll-off: his own speed | Kismet; MHUR.exe; ParamDB ActionParamTable Ch101 |
+| its direction | with a target (the nearest in front within 652.4; ActionMain turns the chase flag on when one is found): straight at it across (the chase tick 0x143d498a0 turns channels 1 and 5 at `_turnRate` 1: 0x143a752c0, straight every frame; `_targetDirectionTo2D`: across only), never past it (Smash: under / over a target he stays there); none: his own way | MHUR.exe; montage |
+| up / down | untouched (gravity's) | `_targetDirectionTo2D` |
+| after frame 15 | nothing cleared (`_clearSpeedAsEnd` false: the end handler 0x143d5c860 does nothing): the speed kept; the air speed cap off while the stick holds that way, back with the roll-off's hold (global64 / rolloff_hold_update) | MHUR.exe; the user |
+
+Tests (`cementoss_msc_test.py` `fair_tests`): 1 / 30 / 59 frames after a forward jump and after an air jump (frame by
+frame through the window), a target ahead / above / below / behind / out of range / none, both facings, 20 frames
+after the window with the stick held and let go, a roll-off's hold kept; no jump: as it is.
 
 ## Status: v2.6.1 (`scratchpad/cementoss_v2_6_1.zip`, over v2.6): the user's first v2.6 bugs
 
@@ -222,7 +234,7 @@ Sources: **DB** = MHUR's `Content/DB` JSON (the user's upload: `Projectile/Bulle
 | cracked look | from ひび割れ体力: the block's cracked copy (the same mesh, its texture darkened along T_ef_Ch101_wall_0N_Crack_C's crack lines (G) and shaded by its pieces (R)); MHUR swaps in a _Crack mesh (5 - 7 thousand triangles each: too heavy for 8 - 16 variants x 8 costumes) | DB; the textures (first upload); the mesh swap approximated |
 | a break | health 0: its collision gone at once, a quick crumble (8 frames) | user (bug 37) |
 | jab | fighter_param 0x51 / 0x52 (combo_input_frame_attack12 / 13: the frame the game stops reading the attack button for jab 2 / 3) = 33.4 / 28.0, MHUR's ANS_AttackComboInputSpan ends (Mario's 24 / 24 were the in-game bug); his MSC keeps a press from the jab's 2nd frame and starts the next jab at AN_AttackComboChain (28 / 23); hit volumes: a sphere r 11.74 (90 cm; jab 3's last 13.05: 100 cm) 10.44 ahead, 13.05 up | montage (at001 - at003); coordinator / user (the param) |
-| forward air | chase from frame 2 to 15 (ANS_AttackChase), 3.262 a frame (_initialSpeed 1500 cm/s) easing to 0 over 30 frames (_speedSpan 0.5 s: linear, my reading), straight at the target (_turnRate 1, 2D), never past it; after it the across speed fades over 60 frames (_inertiaSpan 1 s; _clearSpeedAsEnd false); target: the nearest in front within 652.4 (BP_Ch101_ActionAttack_Melee: NEAREST_AIMING_CHARACTER, 180 degrees; the aim's range 5000 cm: ActionParam エイミング アシスト有効距離); hit volume: r 10.44 (80 cm capsule, half height 145) from 12.4 to 29.4 ahead, 10.44 up; landing only from frame 36 (AN_SetEnableAttackLanding 0.833 s), before it on the ground the move goes on (braked x 0.8 a frame); buffered in the jumpsquat (bug 39) | montage (at011), BP, DB |
+| forward air | (v2.7: rewritten, see "Forward air" at the top) v2.5: chase from frame 2 to 15 (ANS_AttackChase), 3.262 a frame (_initialSpeed 1500 cm/s) easing to 0 over 30 frames, straight at the target, never past it; after it the across speed fades over 60 frames; target: the nearest in front within 652.4 (BP_Ch101_ActionAttack_Melee: NEAREST_AIMING_CHARACTER, 180 degrees; the aim's range 5000 cm: ActionParam エイミング アシスト有効距離); hit volume: r 10.44 (80 cm capsule, half height 145) from 12.4 to 29.4 ahead, 10.44 up; landing only from frame 36 (AN_SetEnableAttackLanding 0.833 s), before it on the ground the move goes on (braked x 0.8 a frame); buffered in the jumpsquat (bug 39) | montage (at011), BP, DB |
 | air tech | the knockback (kinetic energy 4) cleared with its own clear-speed (op 7), as Smash's own tech; 1.74 -> 0.435 a frame along the stick; actionable at 24 | exe / game code (tools/cementoss_tech_kinetic_test.py); exe (BP_ActionDamageAirRecover) |
 | gamma | holdable 1 s (user): a tap plays MHUR's sa040 / sa050 straight through, the ball at frame 24 (AN_ProjectileNotify) aimed as the stick was when let go; held, the stick aims, the fling on the release or at 60 | user; montage |
 | jump -> fall | the jumps' (and double jumps') last 8 frames eased into co023_Fall's first pose (`motions.json` "end_into"; `previews/jump_fall.png`) | user |

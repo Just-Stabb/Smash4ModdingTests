@@ -38615,21 +38615,105 @@ void cem_ftilt_jab()
 // in front of him (above / below too) within it. The Melee's own target distance default (AttackTargetSetting
 // _distance, which the Special sets to 3200) is native and wasn't read
 float cem_fair_reach() { return 652.4f; }  // the range (a circle on the stage plane, the front half: angle 180)
-// v2.5 (the user: "accurate to MHUR"): at011_AttackAir1's ANS_AttackChase is the authority: from its begin (clip
-// 0.033 s -> Smash frame 2) to its end (0.333 s -> 15) the speed toward the target (2D: _targetDirectionTo2D) is
-// _initialSpeed 1500 cm/s (3.262 a frame), easing to 0 over _speedSpan 0.5 s (30 frames: linear, my reading: the
-// native curve wasn't traced), turning at _turnRate 1 (straight at it every frame); never past the target; after it,
-// _inertiaSpan 1 s: the across speed fades to 0 over 60 frames, _clearSpeedAsEnd false. The 40-unit area (the user's)
-// picks the target: MHUR's chase has no range of its own in the data
+// v2.7 (MHUR.exe READ; the user's choice (b): "the speed being added"): at011_AttackAir1's ANS_AttackChase has
+// _enableSetSpeed false, so the chase sets no speed (its handler 0x143d5c9a0 sets it only with it: its 1500 cm/s is
+// unused); the air melee's begin (BP_Ch101_ActionAttack_Melee BP_OnBeginActionAttackAir) runs BP_InheritSpeed(all):
+// the movement's five speed channels, saved and zeroed as the attack began (0x143e79fa0), come back as they were
+// (0x143e73c30): his MHUR momentum (a forward jump's 800 -> 700 cm/s over 1 s, an air jump's 1400 -> 1600: ParamDB
+// ActionParamTable Ch101 JumpForward / AirJumpForward); with a target (ActionMain turns the chase flag on when one is
+// found) the chase tick (0x143d498a0) turns channels 1 and 5 toward it on the horizontal plane (_targetDirectionTo2D)
+// at _turnRate 1 (0x143a752c0: straight at it every frame) from its begin (clip 0.033 s -> Smash frame 2) to its end
+// (0.333 s -> 15); its end clears nothing (_clearSpeedAsEnd false). In Smash (the user's (b)): through frames 2 - 15
+// his horizontal speed is the bigger of what he carries (Smash's) and MHUR's movement speed for what came before
+// (cem_jmp: a forward jump / an air jump and the frames since it), pointed at the target (never past it across), or
+// his own way with none; up / down left to gravity; after it the speed is kept, the air speed cap off while the stick
+// holds that way (the roll-off's global64 / rolloff_hold_update)
 float cem_fair_detect(){ return 2.0f; }    // the chase's begin (Smash frame 2): the target looked for up to it
 float cem_fair_home()  { return 15.0f; }   // the chase's end (Smash frame 15)
-float cem_fair_v0()    { return 3.262f; }  // _initialSpeed 1500 cm/s x 0.0021747
-float cem_fair_span()  { return 30.0f; }   // _speedSpan 0.5 s
-float cem_fair_inertia() { return 60.0f; } // _inertiaSpan 1.0 s
-float cem_fair_vx;      // the across speed at the chase's end
+float cem_fair_vx;      // the horizontal speed he carried into the window (its size)
 int cem_fair_slot;      // 0 none, else the target's player slot + 1
-int cem_fair_on;        // 1 while the forward air's tracking (or the momentum after it) runs
+int cem_fair_on;        // 1 while the forward air's window runs (or its speed's hold)
 int cem_fair_cap;       // 1 when cem_fair took the air speed cap off
+int cem_jmp;            // v2.7: the jump this airtime: 1000 x (1 forward jump right, 2 left, 3 air jump right, 4 left)
+                        // + the frames since it (0 none)
+
+// v2.7: MHUR's horizontal movement speed now for the jump he made (ParamDB ActionParamTable Ch101: JumpForward
+// 800 -> 700 cm/s over 1 s; AirJumpForward 1400 -> 1600 over 0.01 s), units a frame; 0 none
+float cem_jmp_speed()
+{
+    int k;
+    float t;
+    k = cem_jmp / 1000;
+    t = (float)(cem_jmp % 1000);
+    if (k == 1 || k == 2)
+    {
+        if (t > 60.0f)
+        {
+            t = 60.0f;
+        }
+        return 1.74f - 0.2175f * t / 60.0f;
+    }
+    if (k == 3 || k == 4)
+    {
+        if (t >= 1.0f)
+        {
+            return 3.48f;
+        }
+        return 3.04f;
+    }
+    return 0;
+}
+
+float cem_jmp_dir()                     // its way on screen (1 right, -1 left)
+{
+    if (cem_jmp / 1000 == 2 || cem_jmp / 1000 == 4)
+    {
+        return -1.0f;
+    }
+    return 1.0f;
+}
+
+// every frame: a Jump (0xB) started with the stick held sideways is a forward jump (MHUR's JumpForward), a
+// JumpAerial (0xC) an air jump; counted while in the air, cleared on the ground
+void cem_jmp_track()
+{
+    float sx;
+    if (global18 != 0x2 && global4 != 0xb && global4 != 0xc && global4 != 0xa)
+    {
+        cem_jmp = 0;
+        return;
+    }
+    if ((global4 == 0xb || global4 == 0xc) && MotionModuleF(0x1) < 1.0f)
+    {
+        sx = WorkModuleF(0, 0x0f000260);
+        if (global4 == 0xc)
+        {
+            cem_jmp = 3000;
+            if (sx < -0.3f || sx > -0.3f && sx < 0.3f && PostureModuleF(0) < 0)
+            {
+                cem_jmp = 4000;
+            }
+            return;
+        }
+        if (sx > 0.3f)
+        {
+            cem_jmp = 1000;
+        }
+        else if (sx < -0.3f)
+        {
+            cem_jmp = 2000;
+        }
+        else
+        {
+            cem_jmp = 0;                // a straight-up jump: no forward speed in MHUR (JumpVertical)
+        }
+        return;
+    }
+    if (cem_jmp > 0 && cem_jmp % 1000 < 999)
+    {
+        cem_jmp += 1;
+    }
+}
 
 float cem_abs(float v)
 {
@@ -38735,14 +38819,12 @@ void cem_fair_update()
 {
     float f;
     float lr;
-    float tx;
-    float ty;
     float dx;
-    float dy;
-    float n;
     float v;
-    float d;
+    float vx;
+    float m;
     int s;
+    cem_jmp_track();
     if (global4 != 0x34 || WorkModule(0x6, 0x11000002) != 0x69 || StatusModule(0x1) != 0x2)
     {
         if (cem_fair_on)
@@ -38756,65 +38838,82 @@ void cem_fair_update()
     {
         cem_fair_end();                     // a new forward air
     }
-    if (cem_fair_slot == 0 && f <= cem_fair_detect())
-    {
-        cem_fair_slot = cem_fair_find();
-        if (cem_fair_slot)
-        {
-            cem_fair_on = 0x1;
-            if (WorkModule(0x10, 0x20000044) == 0)
-            {
-                WorkModule(0x13, 0x1, 0x20000044);  // no air speed cap: the tracking's speed carries
-                cem_fair_cap = 0x1;
-            }
-        }
-    }
     if (cem_fair_on == 0)
     {
-        return;
-    }
-    KineticModule(0x11, 0x2, 0, KineticModuleF(0xb, 0x2));     // no air control while it runs
-    if (f < cem_fair_detect())
-    {
-        return;
-    }
-    if (f > cem_fair_home())            // after the chase: MHUR's _inertiaSpan 1 s: the across speed fades to 0 over 60
-    {                                   // frames (_clearSpeedAsEnd false: not cut at the end); up / down: gravity's
-        d = (f - cem_fair_home()) / cem_fair_inertia();
-        if (d <= 1.0f)
+        if (f < cem_fair_detect() || f >= cem_fair_detect() + 1.0f)
         {
-            KineticModule(0x11, 0x3, cem_fair_vx * (1.0f - d), 0);
+            return;                         // the window's first frame decides it
+        }
+        cem_fair_slot = cem_fair_find();
+        vx = KineticModuleF(0xa, 0x3) + KineticModuleF(0xa, 0x2);
+        cem_fair_vx = cem_abs(vx);
+        if (cem_fair_slot == 0 && cem_jmp_speed() <= cem_fair_vx)
+        {
+            return;                         // no target, no MHUR momentum bigger than his own: as it is
+        }
+        cem_fair_on = 0x1;
+        if (WorkModule(0x10, 0x20000044) == 0)
+        {
+            WorkModule(0x13, 0x1, 0x20000044);  // no air speed cap: the speed carries
+            cem_fair_cap = 0x1;
+        }
+    }
+    if (f > cem_fair_home())                // after the window: nothing cleared; the cap to the roll-off's hold
+    {
+        if (cem_fair_cap)
+        {
+            cem_fair_cap = 0;
+            global64 = 1;
+            rolloff_dir = 0;
         }
         return;
     }
-    s = cem_fair_slot - 0x1;
-    if (WorkModuleF(0, 0x0f000023 + 0x4 * s) == 0)
-    {
-        return;                             // the target is gone: the speed so far carries
-    }
+    KineticModule(0x11, 0x2, 0, KineticModuleF(0xb, 0x2));     // no air control in the window
     lr = PostureModuleF(0);
-    tx = WorkModuleF(0, 0x0f000020 + 0x4 * s);
-    ty = WorkModuleF(0, 0x0f000021 + 0x4 * s);
-    dx = tx - WorkModuleF(0, 0x0f000000);
-    dy = ty - WorkModuleF(0, 0x0f000001);
-    if (dx * lr < 0)
+    v = cem_fair_vx;                        // what he carries, or MHUR's movement speed if that's bigger
+    m = cem_jmp_speed();
+    if (m > v)
     {
-        dx = 0;                             // already there across: no going back
+        v = m;
     }
-    n = cem_sqrt(dx * dx + dy * dy);        // _targetDirectionTo2D: toward the target on the stage plane
-    if (n < 0.01f)
+    vx = KineticModuleF(0xa, 0x3) + KineticModuleF(0xa, 0x2);
+    if (cem_fair_slot)
     {
-        return;
+        s = cem_fair_slot - 0x1;
+        if (WorkModuleF(0, 0x0f000023 + 0x4 * s) == 0)
+        {
+            cem_fair_slot = 0;              // the target is gone: on as it goes
+        }
     }
-    v = cem_fair_v0() * (1.0f - (f - cem_fair_detect()) / cem_fair_span());   // _initialSpeed over _speedSpan
-    if (v > n)
+    if (cem_fair_slot)
     {
-        v = n;                              // never past it
+        dx = WorkModuleF(0, 0x0f000020 + 0x4 * s) - WorkModuleF(0, 0x0f000000);
+        if (dx > v)                         // straight at it across (_turnRate 1, 2D), never past it
+        {
+            vx = v;
+        }
+        else if (dx < -v)
+        {
+            vx = -v;
+        }
+        else
+        {
+            vx = dx;
+        }
     }
-    dx = dx / n * v;
-    dy = dy / n * v;
-    cem_fair_vx = dx;
-    cem_set_speed(dx, dy);
+    else if (vx > 0.01f)
+    {
+        vx = v;
+    }
+    else if (vx < -0.01f)
+    {
+        vx = -v;
+    }
+    else
+    {
+        vx = v * cem_jmp_dir();
+    }
+    cem_set_speed(vx, KineticModuleF(0xb, 0x1));
 }
 
 // =====================================================================================================================

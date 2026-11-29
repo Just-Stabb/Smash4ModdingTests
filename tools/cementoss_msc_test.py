@@ -48,8 +48,8 @@ class Game:
                 return f2i(self.x)
             if v == 0x0F000001:
                 return f2i(self.y)
-            if v == 0x0F000260:                                     # the stick, held the way he faces
-                return f2i(self.lr)
+            if v == 0x0F000260:                                     # the stick, held the way he faces (or .stick)
+                return f2i(self.stick if getattr(self, 'stick', None) is not None else self.lr)
             if 0x0F000020 <= v < 0x0F000040:
                 s, n = divmod(v - 0x0F000020, 4)
                 if s == self.self_slot:
@@ -1955,6 +1955,93 @@ def jab_hitstun_tests(game_bin, check):
         gap_old, 28 + j2[0]['f'] - j1[0]['f'] + 1))
 
 
+def fair_tests(path, check):
+    """v2.7 (MHUR.exe READ, the user's choice (b)): forward air: frames 2 - 15 his horizontal speed = the bigger of
+    what he carries and MHUR's movement speed for his jump (JumpForward 1.74 -> 1.52 over 60 frames, AirJumpForward
+    3.48), pointed at the nearest opponent in front within 652.4 (never past it across), his own way with none;
+    vertical untouched; after it the speed kept, the cap off while the stick holds that way (the roll-off's hold)"""
+    def fair(opp, lr=1.0, jump=None, t0=0, frames=40, stick=True, vx0=0.7, rolloff=False):
+        vm, g = vm_for(path)
+        g.lr, g.motion, g.situation = lr, 0x69, 2
+        if opp is not None:
+            g.slots[3] = opp
+        g.e1 = -0.5
+        if rolloff:
+            g.flag = True
+            vm.g[64] = 1
+        g.stick = lr                                            # the stick held his way through the jump
+        vm.g[18] = 2                                            # in the air (the status framework's situation)
+        if jump:                                                # the jump's first frame, then t0 frames falling
+            g.frame = 0.0
+            vm.g[4] = 0xB if jump == 'ground' else 0xC
+            g.motion = 0
+            vm.call(vm.hook_fn)
+            for _ in range(t0):
+                g.frame = 5.0
+                vm.g[4] = 0xE
+                vm.call(vm.hook_fn)
+        g.motion = 0x69
+        g.stick = lr if stick else 0.0
+        tr = []
+        for f in range(frames):
+            g.frame = float(f)
+            vm.g[4] = 0x34
+            g.e2 = [vx0 * lr if f < 2 else g.e2[0], g.e2[1]]    # his air drift into it
+            vm.call(vm.hook_fn)
+            tr.append((f, round(g.e3[0] + g.e2[0], 4), round(g.e1, 4), g.flag, vm.g.get(64, 0)))
+            g.x += g.e3[0] + g.e2[0]
+        return tr, g
+
+    def mhur_fj(t):
+        return 1.74 - 0.2175 * min(1.0, t / 60.0)
+    for lr in (1.0, -1.0):
+        for t0 in (1, 30, 59):
+            tr, g = fair((lr * 300.0, 20.0), lr, jump='ground', t0=t0)
+            want = [round(lr * mhur_fj(t0 + f + 1), 4) for f in range(2, 16)]  # (the jump's frame: t0 + f + 1 before)
+            got = [t[1] for t in tr[2:16]]
+            check(all(abs(a - b) < 2e-3 for a, b in zip(got, want)) and all(t[2] == -0.5 for t in tr),
+                  'v2.7 fair %d frames after a forward jump, facing %+d, a target 300 ahead: frames 2 - 15 at MHUR\'s '
+                  'JumpForward speed toward it %s (vertical untouched)' % (t0, lr, got[:3] + ['...'] + got[-2:]))
+        tr, g = fair((lr * 300.0, 20.0), lr, jump='air', t0=3)
+        check(all(abs(t[1] - lr * 3.48) < 2e-3 for t in tr[2:16]),
+              'v2.7 fair after an air jump, facing %+d: 3.48 toward it (AirJumpForward 1600 cm/s)' % lr)
+        # above / below: across straight at it, never past it
+        for dy, what in ((60.0, 'above'), (-30.0, 'below')):
+            tr, g = fair((lr * 3.0, 20.0 + dy), lr, jump='ground', t0=10)
+            xs = [t[1] for t in tr[2:16]]
+            check(abs(xs[0] - lr * 1.6) < 1e-3 and all(abs(v) < 1e-3 for v in xs[1:]),
+                  'v2.7 fair, a target 3 ahead and %s, facing %+d: across to it (1.6 left after his drift), then held '
+                  'under / over it: %s'
+                  % (what, lr, xs[:4]))
+        # behind (out of the 180) / none in range: no chase; his momentum his own way, at MHUR's if bigger
+        for opp, what in (((-lr * 30.0, 20.0), 'behind him'), ((lr * 700.0, 20.0), '700 ahead (out of range)'),
+                          (None, 'nobody')):
+            tr, g = fair(opp, lr, jump='ground', t0=10)
+            check(all(abs(t[1] - lr * mhur_fj(10 + t[0] + 1)) < 2e-3 for t in tr[2:16]),
+                  'v2.7 fair, %s, facing %+d: no chase, his forward jump\'s MHUR speed his way (%.3f ...)' % (
+                      what, lr, tr[2][1]))
+            tr, g = fair(opp, lr)
+            check(all(abs(t[1] - lr * 0.7) < 1e-3 for t in tr[2:30]) and not g.flag_ops,
+                  'v2.7 fair, %s, facing %+d, no jump (fell off): as it is (0.7), the cap untouched' % (what, lr))
+    # after the window: the speed kept 20 frames; the cap off while the stick holds his way, back when let go
+    for stick in (True, False):
+        tr, g = fair((300.0, 20.0), 1.0, jump='ground', t0=10, frames=36, stick=stick)
+        after = [t[1] for t in tr[16:36]]
+        v15 = tr[15][1]
+        if stick:
+            ok = all(abs(v - v15) < 1e-3 for v in after) and all(t[3] for t in tr[16:36]) and tr[20][4] == 1
+        else:
+            ok = all(abs(v - v15) < 1e-3 for v in after) and not tr[20][3] and tr[20][4] == 0
+        check(ok, 'v2.7 fair after the window, stick %s: the speed kept (%.3f: nothing cleared), the air speed cap %s' % (
+            'held his way' if stick else 'let go', v15,
+            'off (the roll-off\'s hold: global64)' if stick else 'back on (the roll-off\'s hold lets it go)'))
+    tr, g = fair((25.0, 25.0), 1.0, jump='ground', t0=5, rolloff=True)
+    check(tr[-1][3] and 'on' not in g.flag_ops, 'a roll-off\'s cap hold kept')
+    tr, g = fair((25.0, 25.0), 1.0, jump='ground', t0=5, frames=30)
+    check(all(t[1] for t in tr[2:16]), 'v2.7 fair: no 3.262 lunge / 30-frame fade any more (v2.5\'s): speeds %s'
+          % [t[1] for t in tr[2:8]])
+
+
 def main():
     path = sys.argv[1]
     if len(sys.argv) > 2:                   # the built fighter_param.bin: his 0x51 / 0x52
@@ -1969,51 +2056,8 @@ def main():
         if not ok:
             fails.append(what)
 
-    # 1. v2.5 (MHUR's ANS_AttackChase): an opponent 35 ahead, level: frames 2 - 15 his speed toward it =
-    # 3.262 x (1 - (f - 2) / 30) (never past it), then the across speed fading to 0 over 60 frames
-    tr, g = run_fair(path, (35.0, 20.0), frames=40, end_status=0x34)
-    vx = [t[1][0] for t in tr]
-    want = [0.0, 0.0] + [3.262 * (1 - (f - 2) / 30.0) for f in range(2, 16)]
-    rows = []
-    x = 0.0
-    for f in range(2, 16):
-        w = min(want[f], 35.0 - x)
-        rows.append((f, round(vx[f], 4), round(w, 4)))
-        x += vx[f]
-    check(all(abs(a_ - b_) < 2e-3 for _f, a_, b_ in rows), 'v2.5 fair chase frame by frame (f, speed, MHUR formula): %s'
-          % rows)
-    v15 = vx[15]
-    tail = [(f, round(vx[f], 4), round(v15 * (1 - (f - 15) / 60.0), 4)) for f in range(16, 30)]
-    check(all(abs(a_ - b_) < 2e-3 for _f, a_, b_ in tail), 'v2.5 fair after the chase: _inertiaSpan 1 s (60 frames) '
-          'from %.3f: %s' % (v15, tail[:5]))
-    check(all(abs(t[1][1]) < 1e-6 for t in tr), 'energy 3 up / down left at 0')
-    check(all(t[3][0] == 0.0 for t in tr[2:30]), 'no air control (energy 2 across zeroed) every frame of the move')
-    tr, g = run_fair(path, (25.0, 25.0))
-    check(all(t[4] for t in tr[0:22]), 'the air speed cap off for the move')
-    check(not tr[-1][4] and tr[-2][3][0] == 0.7, 'out of the move: the cap back, air control back')
-    tr, g = run_fair(path, (400.0, 20.0))
-    check(tr[2][1][0] > 3.0, 'v2.5: an opponent 400 ahead is tracked (MHUR\'s range 652.4): %.3f' % tr[2][1][0])
-    tr, g = run_fair(path, (25.0, 55.0))
-    check(tr[2][2] > 0.5, 'v2.2: an opponent 35 above is tracked: up %.3f' % tr[2][2])
-    tr, g = run_fair(path, (25.0, -15.0))
-    check(tr[2][2] < -0.5, 'v2.2: an opponent 35 below is tracked: down %.3f' % tr[2][2])
-    # 2. out of the area: too far, behind, too high, on the ground, another aerial
-    for opp, kw, what in (((680.0, 20.0), {}, '680 ahead (past MHUR\'s 652.4)'), ((-6.0, 20.0), {}, '6 behind'),
-                          ((20.0, 700.0), {}, '680 above'), ((20.0, 20.0), {'situation': 0}, 'on the ground'),
-                          ((20.0, 20.0), {'motion': 0x68}, 'neutral air')):
-        tr, g = run_fair(path, opp, **kw)
-        check(all(t[1] == (0.0, 0.0) and t[3][0] == 0.7 for t in tr) and not g.flag_ops,
-              'nobody tracked: %s (no speed, air control kept, cap untouched)' % what)
-    # 3. facing left, an opponent 30 to the left
-    tr, g = run_fair(path, (-30.0, 20.0), lr=-1.0)
-    check(abs(tr[2][1][0] + 3.262) < 1e-3, 'facing left: speed %.4f to the left (MHUR\'s 1500 cm/s)' % tr[2][1][0])
-    # 4. the most: 3.262 a frame (an opponent 40 ahead, 20 below)
-    tr, g = run_fair(path, (40.0, 0.0))
-    sp = max((t[1][0] ** 2 + t[2] ** 2) ** 0.5 for t in tr[:16])
-    check(sp <= 3.262 + 1e-3, 'speed %.3f within 3.262 (MHUR\'s chase speed 1500 cm/s)' % sp)
-    # 5. a roll-off already holding the cap off: kept off after
-    tr, g = run_fair(path, (25.0, 25.0), rolloff=True)
-    check(tr[-1][4] and 'on' not in g.flag_ops, 'a roll-off\'s cap hold kept')
+    fair_tests(path, check)
+
 
     # forward-tilt input -> the jab
     for stick, lr, turned, what in ((0.0, 1.0, False, 'neutral'), (-0.6, 1.0, True, 'stick back (facing right)'),
