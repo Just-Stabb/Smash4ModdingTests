@@ -16,6 +16,8 @@ beside the work folder), Sm4shCommand's own loaders on the imported fighters.
 vanilla fighter folders listed in $S4CT_ANIM_FIGHTERS, separated by the path separator), a build of its own on the
 vanilla executable.
 (2.1.1) The shipped Aroma plugin as Aroma's plugin loader reads it (plugin_wps_test.py), with the outputs' checks.
+(2.2) masterscan_test.py (the master scan on every output route) and merge_test.py (patch packs merged = built in
+sequence), in WORK/masterscan and WORK/merge.
 """
 import copy
 import json
@@ -227,6 +229,7 @@ def main():
     outputs_checks(work, data, reg, e3, standin)
     rollback_checks(work, data, standin, fx)
     switch_checks(work, data, standin)
+    master_checks(work, data, standin, fx)
     st_icon = os.path.join(pkg, 'ui', 'replace', 'stage', 'stage_10', 'stage_10_CloneField.nut')
     check('stage icon stage_10_CloneField.nut: the imported PNG, a new texture id',
           [T.decode(st_icon) is not None, T.texture_ids(T.read_nut(st_icon))[0][1] != 0x28000999], [True, True])
@@ -508,6 +511,29 @@ def rollback_checks(work, data, standin, fx):
           '%d ok, 0 failed (exit %d)' % (text.count('\nok ') + text.startswith('ok '), rc),
           [x for x in text.splitlines() if x.startswith(('FAIL', 'Traceback'))] + ([] if rc == 0 else ['exit %d' % rc]),
           [])
+
+
+def master_checks(work, data, standin, fx):
+    """2.2: the master scan on every output route of project_outputs, and the merge of patch packs (merge_test.py:
+    merged = built in sequence, byte for byte; refusals; the rollback). A project of the previous release is merged
+    too when its package is found ($S4CT_OLD_PACKAGE, or Sm4shCloneTool_v2_1_1.zip two folders above WORK)"""
+    for name, cmd in (('masterscan_test', [os.path.join(work, 'masterscan'), standin,
+                                           os.path.join(work, 'project_outputs')]),
+                      ('merge_test', [os.path.join(work, 'merge'), data, standin, os.path.join(fx, 'png'),
+                                      os.environ.get('S4CT_OLD_PACKAGE') or os.path.join(
+                                          os.path.dirname(os.path.dirname(os.path.abspath(work))),
+                                          'Sm4shCloneTool_v2_1_1.zip')])):
+        o = os.path.join(work, name + '.txt')
+        rc = run([sys.executable, os.path.join(HERE, name + '.py')] + cmd, o)
+        text = open(o).read()
+        check('%s (2.2: %s): %d ok, 0 failed (exit %d)' % (
+            name, 'the master scan: vanilla empty, every output route decoded alike, a synthetic master'
+            if name == 'masterscan_test' else 'two packs merged in either order = the projects built in sequence, '
+            'byte for byte, every output; refusals; rollback', text.count('\nok ') + text.startswith('ok '), rc),
+            [x for x in text.splitlines() if x.startswith(('FAIL', 'Traceback'))] + ([] if rc == 0 else ['exit %d' % rc]),
+            [])
+    import shutil
+    shutil.rmtree(os.path.join(work, 'merge'), ignore_errors=True)
 
 
 def switch_checks(work, data, standin):

@@ -23,6 +23,12 @@ is small (the code cave is no longer part of its code, see "Without a modified e
 shipped `.wps` as the loader reads it. Replace `sm4shclonetool.wps` on the SD card with this one; patch files are
 unchanged.
 
+**2.2: master executable and patch packs.** Put other people's clones into your project without overwriting
+yours: the **master scan** shows what any executable already uses (a patched cross_f.rpx, or the game's with an SD
+patch, an Aroma `.patch` or a Cemu graphic pack over it); **Export pack** turns a project into a `.s4pack` file to share;
+**Merge** puts packs into your project in the order you choose, each moved to the next free ids with its files and
+edits kept. See "Master executable and patch packs (2.2)".
+
 ![Fighters tab](screenshots/gui_fighters_vanilla_ui.png)
 
 (Screenshots from a test setup whose UI folder has only a few portraits: the others are drawn as name tiles. With
@@ -530,6 +536,63 @@ fighter you import into, under a name of its own:
 So **cloning an article** for the fighter itself (a second blaster with its own model and scripts) or for another fighter
 (Zero Suit Samus's whip on a Fox clone) is the same thing: pick the article, name the copy, choose the owner.
 
+## Master executable and patch packs (2.2)
+
+![Master & packs tab](screenshots/gui_master.png)
+
+The **Master & packs** tab (and the command line below). Everything here works on a project whose executable is the
+game's own v288 `cross_f.rpx` or one this tool patched; an executable another tool modified can be scanned, not merged
+onto yet.
+
+### Master scan: what an executable already uses
+
+Pick the master `cross_f.rpx` (or press "Use the Executable field"), optionally a patch applied over it (an Aroma
+`.patch` file, an SD folder such as `INSTALL_TO_sd/`, or a Cemu graphic pack folder), and press **Scan**. It changes
+nothing. For an executable another tool made, also give the game's own v288 `cross_f.rpx` (the reference). The report:
+
+- how many words differ from the game's, by section, and what kind (branches into new code, changed counts...);
+- the code past the game's, by 64 KB block, and which reserved area it is in;
+- which of this tool's hook points are already taken, and how (a branch / call, its target);
+- the expansions it found: fighter kinds (how many, the room left, the next free kind and character id), weapon kinds,
+  stage kinds and stage-select ids, grown motion tables;
+- this tool's records found in it (a patched rpx's marker; a 2.2 SD / Aroma patch or Cemu pack carries its clone list).
+
+The game's own executable gives "Nothing: every word is the game's".
+
+### Export a patch pack
+
+**Export pack...** writes your project as one `.s4pack` file: its clones and stages, what you imported, the files
+they own (with your edits: portraits, voices, scripts edited in Sm4shCommand...), your hand edits to the shared files
+(parameters, `melee.msbt`, scripts of vanilla fighters) and the WAVs / fonts its clones were made with. Title and
+creator are shown to whoever merges it. The export rebuilds your clones once in a temporary folder to tell your edits
+apart from what the tool made (it takes about as long as a build). Your project is not changed.
+
+### Merge patch packs
+
+Add packs to the list, order them with **Up** / **Down** (the first has the highest priority), **Check merge** shows the
+ids each one gets, **Merge** does it. Your project's own clones keep everything; each pack goes after them in the
+order of the list:
+
+- its fighter kinds, character ids, stage-select ids and stage kinds move to the next free ones (as a block, in its own
+  order); its weapon kinds are numbered again; what it imported into a vanilla fighter is numbered after what the packs
+  before it imported there;
+- its files are made again at the new ids, and its creator's edits are put back on top (texture ids, effect ids, sound
+  ids moved with them);
+- its hand edits to shared files are applied on top of yours; if two packs change the same parameter, label or script
+  differently, the merge stops (or, with "Higher pack wins", keeps the first one's);
+- the executable outputs (patched rpx, SD / Aroma, Cemu) are made again for everything.
+
+A name that is taken (a clone, a stage, or an import into the same vanilla fighter) is refused with the name and a
+free one to use: rename it in that pack's project and export it again. Merging is all or nothing: if anything fails,
+the project is left exactly as it was. `merge_report.txt` in the project lists every id that moved; scripts outside
+ACMD (MSC, CPU AI) keep the numbers they were written with, so check those of a moved clone.
+
+Merging pack A then pack B gives exactly what building A's clones and then B's in one project gives.
+
+From 2.2 the SD / Aroma patch file and the Cemu pack also carry the project's clone list (the plugin and Cemu ignore
+it), so later versions can renumber them too. Packs made on an executable another tool modified, raw executable
+patches and fixed ids are not merged yet.
+
 ## Command line
 
 ```
@@ -553,6 +616,10 @@ python cli.py import --data DATA --out OUT --exe EXE --effect fox:szerosuit:5 --
 python cli.py import --data DATA --out OUT --exe EXE --sound wolf:howl.wav,alias=Howl,bank=vc --sound fox:click.idsp
 python cli.py import --data DATA --out OUT --exe EXE --article fox:blaster2=fox/blaster --article wolf:whip=szerosuit/whip,max=1
 python cli.py effects --data DATA --source szerosuit
+python cli.py inspect-master --exe cross_f.rpx [--patch INSTALL_TO_sd | --patch X.patch | --patch PACKFOLDER] [--vanilla v288.rpx] [--json]
+python cli.py export-pack --out OUT --to mine.s4pack --title "My clones" --creator me      (2.2)
+python cli.py packinfo --pack theirs.s4pack
+python cli.py merge --data DATA --out OUT --exe EXE --exe-output all --pack a.s4pack --pack b.s4pack [--check] [--prefer-higher]
 ```
 
 `python cli.py --help` lists every key.
@@ -570,7 +637,7 @@ The window shows the current counts and limits under the plan ("Fighter clones: 
 | stage clones | **41**: 1 on page 1, 40 on page 2 | the stage select has 48 slots a page (`img_01`-`img_48`) and 2 pages; the game has 47 + 8 stages. More pages are not supported |
 | stage clones in random stage select | **every stage clone** (the 41) | the random stage pools cover ids below 0x63, which every stage clone has (0x38-0x60); any can be left out with "In the random stage select" off |
 | stage-select ids | 0x38-0xC7 | ids up to 0xC7 are found by position |
-| code space | grows with the clones (about 6.5 KB a fighter, more with articles) | from `0x04B78000`; past `0x04BB8000` the executable's code region is enlarged (as other code mods do; tested on Cemu by such mods, not on a console) |
+| code space | grows with the clones (about 6.5 KB a fighter, more with articles), at most 2 MB (2.2: the tool's reserved area) | from `0x04B78000`; past `0x04BB8000` the executable's code region is enlarged (as other code mods do; tested on Cemu by such mods, not on a console) |
 | effect banks in one match | 8 | the game's bank slot table; a clone whose base isn't in the match uses two. A per-match limit, not a clone count |
 | (2.0) imported motions | up to 0x610 for the CPU to use them; the motion number is otherwise unbounded | the AI's attack table index has 0x611 slots (`0x02DFC8CC`); the grown tables take the code space (8 + 4 a part bytes a motion) |
 | (2.0) imported effects | 65535 entries a bank | `.efc` entry counts are 16-bit; the game's effect memory for a match is fixed (not measured with imported effects) |

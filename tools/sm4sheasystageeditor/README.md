@@ -14,7 +14,13 @@ game is replaced, and the game's files are never changed.
 More pictures in `screenshots/`: the side view with collision, a model imported and its collision, parts taken from
 another stage, the checks, high contrast and large text, the dialogs.
 
-**1.0** (this release): the 3D viewer with playback of the stage's animations and lighting, the collision editor (with spawns, respawns, camera box, blast zone and item
+**1.1.0** (this release): built on Sm4shCloneTool 2.2.0's core (`clonetool/` in the package): its builds now drop a
+placed clone's transient sort shifts from the executable's marker, carry the clone list in the SD / Aroma patch file
+and the Cemu pack, and a clone of a vanilla fighter something was imported into gets that fighter's whole folder. A
+project the editor builds can be exported as a patch pack and merged in Sm4shCloneTool ("Master executable and patch
+packs (2.2)" in its README); the stages it saved are the pack's own files, merged with their new ids.
+
+**1.0**: the 3D viewer with playback of the stage's animations and lighting, the collision editor (with spawns, respawns, camera box, blast zone and item
 spawners), model import (OBJ, FBX, COLLADA, glTF), background layers, parts from other stages, save and build through
 Sm4shCloneTool. See "Roadmap" for what comes next.
 

@@ -173,3 +173,14 @@ Sm4shCloneTool's own `tests/run_all.py` stays 0 failed with the `then` hook and 
 - Water / lava / ladders / trampolines / enemies: lvd sections 6-11 are kept as bytes (lvd.py stops reading at the first
   non-empty one it can't parse); the gimmick objects need stage code (docs/minecraft-world.md "v18").
 - Hazards from other stages, codable hazards: native code per stage kind; a clone is the generic stage.
+
+## 1.1.0
+
+Built on Sm4shCloneTool 2.2.0's core, which the package vendors as `clonetool/` (`make_package.py`); nothing of the
+editor itself changed. What the core's 2.2 changes mean for a stage project: `Session.build(..., then=)` is as
+before (the edited stage folder written inside the build's transaction); the SD / Aroma patch file's meta and the Cemu
+pack's `sm4shclonetool_pack.json` carry the registry; the executable's marker no longer records a placed fighter's
+`renumber` (the patch's words are unchanged); a project can be exported as a patch pack (`pack.export`) and merged
+(`merge.merge`), its stage clones' folders (the editor's edits included) being the pack's own files: made again at the
+new cosmetic id / stage kinds with the edited bytes put back (`docs/sm4shclonetool.md`, "2.2: master executable and
+patch packs"). The master / packs panel is in Sm4shCloneTool's window only (Phase 4: the editor shows it too).

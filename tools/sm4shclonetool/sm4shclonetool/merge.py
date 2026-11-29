@@ -443,7 +443,6 @@ def _jsonable(maps):
 def _own_files(s, p, maps, log):
     meta = p['meta']
     clones = {f['name']: f for f in p['fighters']}
-    old_kind = {r['name']: r['kind'] for r in meta['registry']['fighters']}
     old_ui = {r['name']: r['ui_id'] for r in meta['registry']['fighters']}
     stages = {x['name']: x for x in p['stages']}
     old_cos = {x['name']: x['cosmetic'] for x in meta['registry']['stages']}

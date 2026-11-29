@@ -83,7 +83,7 @@ registry)` sets each generator's `CAVE` / `LIMIT`):
 | random | 0x8000-0x8100 | `random_select.py` (the allow mask, the store stub) |
 | extras (1.3) | after the weapons, `0x800 + 0x1C0` per fighter (rounded to 0x1000) | `clone_extras.py` |
 | weapons | 0xA000- (past the file's import-call targets, which end at 0x04B811D0), 0x10000 + 0x1800 per own article | `weapon_expand` |
-| kinds | after the extras, up to `MAX_SPACE` (3 MB) | `kind_expand` (about 5-6 KB a fighter: descriptor, motion table, vl cases) |
+| kinds | after the extras, up to `MAX_SPACE` (2 MB from 2.2: the tool's reserved area; 3 MB before) | `kind_expand` (about 5-6 KB a fighter: descriptor, motion table, vl cases) |
 
 The code section is grown to the last word written, at least to `0x04BB8000` (`SIZE`); past the text region's end
 the region is raised (`textregion`). The marker records the end. `MAX_SPACE` keeps the copied vl load / unload cases'
@@ -235,7 +235,7 @@ Every cap on the number of clones found, and what the tool does about it:
 | resource ids | `kind * 0x11 + n`, `kind * 9 + n` (map keys, `0x030C010C` ...) | | not a cap; collisions for high kinds not checked |
 | custom moves | owned-move bits `0x02A51368` (51 ids) | | mapped to the base (base_customs_cave; the table covers every new id) |
 | save records | `0x02A53C54` | | the new ids' records in the code space (RAM only), one per clone |
-| code space | `0x04B78000`-`0x04BB8000` | v1 fixed 256 KB (kinds part 160 KB: ~27 fighters) | grows with the clones (text region raised), up to 3 MB |
+| code space | `0x04B78000`-`0x04BB8000` | v1 fixed 256 KB (kinds part 160 KB: ~27 fighters) | grows with the clones (text region raised), up to 3 MB (2 MB from 2.2, its reserved area) |
 
 ## Random pools (1.2)
 
@@ -1366,6 +1366,15 @@ order matters only for register-level dependencies (GRANT's `mr r28, r6`: a pre 
 fallback for a master made before the standard: the dispatcher's displaced word is then the master's own hook word,
 relocated. Far-jump sites (shape D, 4 words) are not dispatched in standard 1 (Phase 3 decides: a far jump into a
 dispatcher, or chaining).
+
+### Also fixed in 2.2
+
+- A fighter clone of a vanilla fighter that something had been imported into (a motion, an effect, a sound: the
+  package holds a few of that fighter's files) was copied from the package's few files only, not the whole folder
+  (`R.first` picked the package's partial folder): the clone had no model, effects, MSC... `fighter.build` now copies
+  the installed view of the base (the data folder's folder with the package's files over it; `_installed_view`, links
+  where the drive has them). Found by the merge test (a pack's clone built after another pack's imports).
+- A placed fighter's `renumber` is no longer recorded in the executable's marker / the patch files' meta (above).
 
 ### What Phases 2-4 need (not built)
 

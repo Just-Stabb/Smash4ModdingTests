@@ -143,6 +143,12 @@ May 2024: the newest loaders disable a WUPS 0.7.1 - 0.9.0 plugin built after Jan
 load it"). `src/typecheck-gcc.h` stands in for a header libnotifications' C header includes but does not install. The
 meta's `version=` is the tool's (`../sm4shclonetool/__init__.py`).
 
+(2.2.0) The shipped `.wps` is 2.1.1's build with its meta's `version=` string set to `v2.2.0` (the same length; the
+`.wups.meta` section recompressed at zlib level 6, its size unchanged, and its CRC in the RPL CRC table updated): the
+version string is the only place the tool's version is in the plugin (`WUPS_PLUGIN_VERSION`), so the code is what
+`make` builds from this source; the patch file's format is unchanged (2.2's meta also holds the registry, which the
+plugin skips).
+
 The tool ships the plugin it was tested with (`sm4shclonetool.wps`); the package's builds copy it into `INSTALL_TO_sd/`.
 `tests/plugin_wps_test.py` (run by the tool's test suite) reads it as the loader does and fails on: a WUPS version
 other than 0.8.1, a meta version other than the tool's, a loaded section aligned to more than 64 bytes, a `.text` of

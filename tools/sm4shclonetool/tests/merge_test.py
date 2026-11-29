@@ -16,7 +16,6 @@ into project A = the same; the registry in the outputs (the Aroma file's meta, t
 name taken refused (nothing written); a merge that fails after the data replay, and one that fails at the executable,
 leave the project byte for byte as it was (the rollback transaction); a damaged pack refused.
 """
-import copy
 import hashlib
 import json
 import math
@@ -25,7 +24,6 @@ import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import wave
 import zipfile
 
