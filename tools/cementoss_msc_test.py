@@ -178,6 +178,9 @@ class V2Game:
         self.enabled = {}
 
     def sys(self, sid, a):
+        if sid == 0x9:                                              # randi(lo, hi): scripted rolls (else lo)
+            rolls = getattr(self, 'rolls', None)
+            return rolls.pop(0) if rolls else a[0]
         if sid == 0x1E and a[:1] == [0x2710]:                       # SoundModule(0x2710, id): played
             self.sounds.append(a[1])
             return 0
@@ -824,6 +827,20 @@ def v2_tests(path, check):
         vm.F('cem_a_loop')
         n += 1
     check(n == 180, 'alpha: a hold ends by itself after 180 frames (%d)' % n)
+    # ---- v2.4 (MHUR's ACB): each skill cue RandomNoRepeat, its S / M set by the level (Unique1 HIGH from 8, Unique3
+    # MIDDLE from 3)
+    vm, g = v2_vm(path)
+    res = {}
+    for fn, lvn, lv in (('cem_vc_a', 'cem_lv_a', 1), ('cem_vc_a', 'cem_lv_a', 8), ('cem_vc_g', 'cem_lv_g', 2),
+                        ('cem_vc_g', 'cem_lv_g', 3)):
+        vm.SET(lvn, lv)
+        g.rolls = [0, 0, 0, 0, 1]
+        res[(fn, lv)] = [vm.F(fn) - 0x5E0000 for _ in range(3)]
+    want = {('cem_vc_a', 1): [0x40, 0x41, 0x40], ('cem_vc_a', 8): [0x2E, 0x4C, 0x2E],
+            ('cem_vc_g', 2): [0x46, 0x47, 0x46], ('cem_vc_g', 3): [0x30, 0x50, 0x30]}
+    check(res == want, 'v2.4 skill lines: S below the level threshold, M above (alpha 8, gamma 3), never the same '
+          'line twice in a row (rolls 0, 0, 0: the repeat re-rolled): %s' % {
+              '%s lv%d' % k: [hex(x) for x in v] for k, v in res.items()})
     # ---- gamma (v2.4, the user: MHUR's): no hold. It fires at MHUR's AN_ProjectileNotify (Smash frame 24) whether the
     # button is held or not, the aim the stick at the press (changes after it ignored); stall in the air until the
     # throw; the push away from the aim, momentum x 1.1
@@ -957,18 +974,18 @@ def v2_tests(path, check):
         vm.F('cem_tech_main')
         dx, dy = want
         e3, e1 = g.energy[3][0], g.energy[1][1]
-        ok = abs(e3 - (10.0 * 0.3 + 2.0 * dx)) < 1e-3 and abs(e1 - (5.0 * 0.3 + 2.0 * dy)) < 1e-3
+        ok = abs(e3 - (10.0 * 0.3 + 1.74 * dx)) < 1e-3 and abs(e1 - (5.0 * 0.3 + 1.74 * dy)) < 1e-3
         for _ in range(7):              # (+ the main's own run: frame 8)
             vm.F('cem_tech_loop')
         e3b = g.energy[3][0]
         g.vars[0x0F000332], g.vars[0x0F000333] = g.energy[3][0], g.energy[1][1]   # SPEED_X / Y: what he moves at
         vm.F('cem_tech_loop')
-        ok2 = abs(g.energy[3][0] - (e3b - 1.5 * dx)) < 1e-3
+        ok2 = abs(g.energy[3][0] - (e3b - 1.305 * dx)) < 1e-3
         ok = ok and g.enabled.get(4) is False and g.enabled.get(5) is False and g.enabled.get(3) is True and \
             any(r_[0] == 3 and r_[1] == 6 for r_ in g.resets)
         check(ok and ok2,
               'tech stick (%.1f, %.1f) facing %+d (v2.2: the damage energies 4 / 5 off, the speed through the energies\' '
-              'reset, op 0xE): speed x0.3 + 2.0 along it (shift 1.5 x 8 + 0.5 kept), then 0.5 '
+              'reset, op 0xE): speed x0.3 + 1.74 along it (v2.4 MHUR 800 cm/s: shift 1.305 x 8 + 0.435 kept), then 0.435 '
               'kept (%.2f, %.2f)' % (stick[0], stick[1], lr, e3, e1))
     vm, g, r = tech()
     vm.F('cem_tech_main')
@@ -983,6 +1000,227 @@ def v2_tests(path, check):
     vm.F('cem_tech_end')
     check(g.hit[-2:] == [(2, 0), (0x2710, 0)], 'tech: leaving it (an aerial / double jump / air dodge out of it, or '
                                                'its end) clears the intangibility: nothing carried')
+
+# ---------------------------------------------------------------- v2.4 (the user's bug 32): the jab chain
+JAB_MOTIONS = {0x50: ('attack11', 85, 44), 0x51: ('attack12', 72, 36), 0x52: ('attack13', 70, 51)}   # (script, frames, IASA)
+
+
+def jab_acmd(game_bin):
+    """the built ACMD's combo-flag events per jab: [(frame, on, flag)]"""
+    import acmd
+    g = acmd.ACMDFile.load(game_bin)
+    out = {}
+    for mot, (name, _n, _c) in JAB_MOTIONS.items():
+        f, ev = 0.0, []
+        for c in g.scripts[acmd.crc(name)]:
+            if c.name == 'FRAME':
+                f = c.params[0]
+            elif c.name in ('ON_FLAG', 'OFF_FLAG'):
+                ev.append((f, c.name == 'ON_FLAG', c.params[-1]))
+        out[mot] = ev
+    return out
+
+
+class JabGame(V2Game):
+    """his Attack status (0x25) as the engine runs it: status-work flags, the fighter params Mario's jab reads (combo
+    type 1, 3 jabs, no rapid jab), the attack button (held / pressed this frame / the command bits), ComboModule's
+    count, the motion's frame and end, its IASA (CancelModule), its ACMD's combo flags, whether it hit"""
+    def __init__(self, acmd_ev):
+        V2Game.__init__(self)
+        self.flags = set()
+        self.ev = acmd_ev
+        self.combo = 0
+        self.frame = 0.0
+        self.mot = 0
+        self.first = False
+        self.trigger = False
+        self.held_a = False
+        self.hit_on = False
+        self.done = set()
+
+    def set_motion(self, m):
+        self.mot, self.frame, self.done = m, 0.0, set()
+
+    def acmd(self):
+        for i, (f, on, fl) in enumerate(self.ev.get(self.mot, [])):
+            if i not in self.done and f <= self.frame:
+                self.done.add(i)
+                (self.flags.add if on else self.flags.discard)(fl)
+
+    def sys(self, sid, a):
+        if sid == 0x16:
+            op = a[0]
+            if op == 0x2710:
+                self.flags.add(a[1])
+            elif op == 0x2711:
+                self.flags.discard(a[1])
+            elif op in (0x10, 0x2712):
+                return int(a[1] in self.flags)
+            elif op == 0x6:
+                return {0x13000106: 1, 0x13000107: 3, 0x13000108: 0}.get(a[1], 0)
+            elif op == 0x15:
+                return 0
+            return 0
+        if sid == 0xE:
+            if a == [0x2712, 0]:
+                return int(self.held_a)
+            if a == [0x2710, 0]:
+                return int(self.trigger)
+            if a == [0x9]:
+                return 1 if self.trigger else 0
+            return 0
+        if sid == 0x26:
+            if a == [0]:
+                return self.combo
+            if a[0] == 1:
+                self.combo += 1
+            elif a[0] == 2:
+                self.combo = 0
+            return 0
+        if sid == 0x12:
+            if a[0] == 0x1:
+                self.set_motion(a[1])
+                self.mlog.append(('change', a[1], 0.0))
+                return 0
+            if a[0] == 0x2712:
+                return int(self.frame >= JAB_MOTIONS.get(self.mot, ('', 999, 0))[1])
+            return 0
+        if sid == 0x13 and a == [0x1]:
+            return f2i(self.frame)
+        if sid == 0x23:
+            if a == [0x2713]:
+                return int(self.frame >= JAB_MOTIONS.get(self.mot, ('', 0, 999))[2])
+            return 0
+        if sid == 0x18:
+            if a == [6]:
+                return int(self.first)
+            if a == [1]:
+                return 0
+            return 0
+        if sid == 0x2E:
+            return int(self.hit_on) if a == [0x2727] else 0
+        if sid == 0xC and a[:1] == [0x1E]:
+            return 0x50
+        if sid in (0x30, 0x21, 0x1A, 0x10, 0x1C, 0x1E, 0x20):
+            return 0
+        return V2Game.sys(self, sid, a)
+
+
+def run_jab(path, game_bin, presses=(), held=(), hit=False, frames=200, old=False):
+    """the jab from a press on frame 0 (Wait -> Attack), then `presses` (new presses on those frames, counted from
+    jab 1's start) and the button held on `held` frames; returns [(frame, jab, its frame)] where each jab starts, and
+    the status changes"""
+    vm, _g = v2_vm(path)
+    ev = jab_acmd(game_bin)
+    if old:                 # v2.2 / v2.3: the flags on at the chain frame, Mario's held restart with them, no buffer
+        ev[0x50] = [(28.0, True, 0x2100000D), (28.0, True, 0x21000013)]
+        ev[0x51] = [(23.0, True, 0x2100000D), (23.0, True, 0x21000013)]
+    vm.game = g = JabGame(ev)
+    fns, _gls = names_of(SRC)
+    stub = {id(vm.func(fns['func_39'])): 'f39', id(vm.func(fns['func_41'])): 'f41'}
+    if old:
+        stub[id(vm.func(fns['cem_jab_input']))] = 'none'
+    base_call = vm.call
+
+    def call(script, args=()):
+        k = stub.get(id(script)) if not isinstance(script, str) else None
+        if k == 'f39':                  # a ground attack's input at the IASA: a new jab (Attack again)
+            if g.trigger:
+                vm.changes.append([0x25, 0])
+                return 1
+            return 0
+        if k in ('f41', 'none'):
+            return 0
+        return base_call(script, args)
+    vm.call = call
+    starts = []
+    t = 0
+
+    def enter():
+        vm.changes = []
+        g.flags = set()
+        g.first = True
+        vm.F('func_263')                # its main: func_268 (the first jab / the next), func_267, the loop once
+        g.first = False
+    g.trigger, g.held_a = True, 0 in held or True
+    enter()
+    starts.append((0, g.combo, g.mot))
+    seen = (g.combo, g.mot)
+    for t in range(1, frames):
+        g.frame += 1
+        g.trigger = t in presses
+        g.held_a = t in held
+        g.hit_on = hit and g.frame >= 14
+        g.acmd()
+        vm.call(vm.at[vm.g[15]])
+        vm.call(vm.at[vm.g[16]])
+        if not vm.changes:
+            vm.F('func_270')
+        if (g.combo, g.mot) != seen:
+            seen = (g.combo, g.mot)
+            starts.append((t, g.combo, g.mot))
+        if vm.changes:
+            ch = vm.changes[-1][0]
+            if ch == 0x25:
+                enter()
+                seen = (g.combo, g.mot)
+                starts.append((t, g.combo, g.mot))     # (a re-entry: a new jab, even the same one)
+                continue
+            return starts, ch, t
+    return starts, None, t
+
+
+def jab_tests(path, check):
+    game_bin = os.path.join(os.path.dirname(os.path.dirname(path)), 'animcmd', 'body', 'game.bin')
+    ev = jab_acmd(game_bin)
+    check(ev[0x50] == [(28.0, True, 0x2100000D), (34.0, False, 0x2100000D)] and
+          ev[0x51] == [(23.0, True, 0x2100000D), (29.0, False, 0x2100000D)] and not ev[0x52],
+          'v2.4 jab ACMD: the chain flag on at MHUR\'s AN_AttackComboChain (28 / 23), off after its input span '
+          '(34 / 29), no held-restart flag: %s' % ev)
+    # why v2.2 / v2.3's failed (its flags, no buffer): a press during the swing was lost; the button still held at
+    # the chain frame restarted jab 1 (Mario's flag 0x21000013 with the hold) instead of going on
+    st, ch, t = run_jab(path, game_bin, presses={16}, old=True)
+    st2, ch2, t2 = run_jab(path, game_bin, held=set(range(0, 41)), old=True)
+    check([s_[1:] for s_ in st] == [(1, 0x50)] and len(st2) >= 2 and all(s_[2] == 0x50 for s_ in st2),
+          'v2.3\'s jab reproduced: a press at 16 lost (%s); the starting press held past 28: jab 1 again at %s, never '
+          'jab 2' % (st, st2[1:]))
+    # jab 1 from frame 0; a press during jab 1's chain window (30): jab 2 the next frame
+    st, ch, t = run_jab(path, game_bin, presses={30})
+    check([s_[1:] for s_ in st] == [(1, 0x50), (2, 0x51)] and st[1][0] == 31,
+          'jab: a press in the window (frame 30) -> jab 2 at 31: %s' % st)
+    # a press BEFORE the window (16, during the swing: MHUR accepts it): kept, jab 2 at the chain frame
+    st, ch, t = run_jab(path, game_bin, presses={16})
+    check([s_[1:] for s_ in st] == [(1, 0x50), (2, 0x51)] and st[1][0] in (28, 29),
+          'jab: a press before the window (16) is kept -> jab 2 at MHUR\'s chain (28): %s' % st)
+    # a press on jab 1's 2nd frame
+    st, ch, t = run_jab(path, game_bin, presses={2})
+    check([s_[1:] for s_ in st][:2] == [(1, 0x50), (2, 0x51)] and st[1][0] in (28, 29),
+          'jab: a press on jab 1\'s 2nd frame is kept -> jab 2 at 28: %s' % st)
+    # the starting press held, no new press: no jab 2 (MHUR needs a press); jab 1 ends in Wait
+    st, ch, t = run_jab(path, game_bin, held=set(range(0, 200)))
+    check([s_[1:] for s_ in st] == [(1, 0x50)] and ch == 0,
+          'jab: the button held (no new press, no hit) -> jab 1 only, then Wait (%s, status 0x%X at %d)'
+          % (st, ch if ch is not None else -1, t))
+    # mashing every 6 frames: jab 1 -> 2 at 28 -> 3 at jab 2's 23
+    st, ch, t = run_jab(path, game_bin, presses=set(range(4, 200, 6)))
+    js = [s_[1:] for s_ in st]
+    check(js[:3] == [(1, 0x50), (2, 0x51), (3, 0x52)] and st[1][0] in (28, 29) and
+          st[2][0] - st[1][0] in (23, 24),
+          'jab: mashing (every 6 frames) -> jab 2 at 28, jab 3 at jab 2\'s 23: %s' % st[:3])
+    # jab 2 -> 3 with one press early in jab 2
+    st, ch, t = run_jab(path, game_bin, presses={16, 35})
+    check([s_[1:] for s_ in st][:3] == [(1, 0x50), (2, 0x51), (3, 0x52)] and st[2][0] - st[1][0] in (23, 24),
+          'jab: one press in jab 1 (16), one early in jab 2 (frame 35 = its 7th) -> jab 3 at jab 2\'s 23: %s' % st)
+    # a press after jab 1's input span (38): nothing then; jab 1 runs to its IASA / end
+    st, ch, t = run_jab(path, game_bin, presses={38})
+    check([s_[1:] for s_ in st] == [(1, 0x50)] and ch == 0,
+          'jab: a press after the input span (38) does nothing (jab 1 to its end, Wait): %s, status %s at %d'
+          % (st, ch, t))
+    # after the IASA (44) a press starts a jab again (Smash's own cancel)
+    st, ch, t = run_jab(path, game_bin, presses={50})
+    check(len(st) == 2 and st[1][0] == 50,
+          'jab: a press after jab 1\'s IASA (50) starts a jab again (Smash\'s cancel: the engine\'s combo count '
+          'decides 1 or 2): %s' % st)
 
 
 def main():
@@ -1048,6 +1286,7 @@ def main():
     taunt_tests(path, check)
     timing_tests(path, check)
     self_damage_tests(path, check)
+    jab_tests(path, check)
     article_tests(os.path.join(os.path.dirname(path)), check)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)

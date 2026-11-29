@@ -133,8 +133,8 @@ ANG = 361          # the Sakurai angle
 # out: the user's "only jab 1") = AN_AttackComboChain, the IASA (CANCEL, vl) = AN_ReturnToNormal. (start, end, hand
 # [, a launch: MHUR DamageType 3 / HitPower]) per hit; the jab 3's three hits each hit (Hit_Log_Clear between)
 JAB = {
-    'attack11': dict(windows=[(14, 18, 'R')], dmg=2.7, angle=ANG, kbg=100, fkb=15, bkb=0, combo=28, sfx=0x35),
-    'attack12': dict(windows=[(11, 14, 'L')], dmg=4.0, angle=ANG, kbg=100, fkb=20, bkb=0, combo=23, sfx=0x36),
+    'attack11': dict(windows=[(14, 18, 'R')], dmg=2.7, angle=ANG, kbg=100, fkb=15, bkb=0, combo=28, span=33, sfx=0x35),
+    'attack12': dict(windows=[(11, 14, 'L')], dmg=4.0, angle=ANG, kbg=100, fkb=20, bkb=0, combo=23, span=28, sfx=0x36),
     'attack13': dict(windows=[(12, 15, 'L'), (18, 20, 'R'), (23, 26, 'L', dict(angle=45, kbg=105, fkb=0, bkb=40))],
                      dmg=3.3, angle=ANG, kbg=50, fkb=0, bkb=20, combo=None, sfx=0x37),
 }
@@ -168,9 +168,8 @@ def scripts(a):
     end = [acmd.Command(acmd.END)]
     for name, spec in JAB.items():
         s = hit_script(spec, sfx_level=1 if name == 'attack13' else 0)
-        if spec['combo'] is not None:
-            s += [frame(spec['combo']), C('ON_FLAG', Variable=0x2100000D), C('ON_FLAG', Variable=0x21000013)]
         g.scripts[acmd.crc(name)] = s + end
+    jab_chain(g)
     lo, hi = FAIR['landing']
     s = [frame(lo), C('ON_FLAG', Variable=0x2100000D)] + hit_script(FAIR, sfx_level=1) + \
         [frame(hi), C('OFF_FLAG', Variable=0x2100000D)]
@@ -679,10 +678,29 @@ HIT_CMDS = {'hitbox', 'extended_hitbox', 'special_hitbox', 'extended_special_hit
             'extra_extended_special_hitbox', 'collateral_hitbox', 'extended_collateral_hitbox'}
 
 
+def jab_chain(g):
+    """v2.4 (the user's bug 32): the next jab's window as MHUR's: Mario's combo flag 0x2100000D on at MHUR's
+    AN_AttackComboChain (jab 1 frame 28, jab 2 frame 23) and off after its ANS_AttackComboInputSpan (33.4 / 28.0: off
+    from 34 / 29); 0x21000013 (Mario's held-button restart of jab 1, which v2.2 set with it) left out (MHUR has no
+    held repeat). A press any time before the chain is buffered by his MSC (cementoss.c cem_jab_input). Idempotent"""
+    for name, spec in JAB.items():
+        if spec['combo'] is None:
+            continue
+        h = acmd.crc(name)
+        sc = [c for c in g.scripts[h] if not (c.name in ('ON_FLAG', 'OFF_FLAG') and
+                                               c.params and c.params[-1] in (0x2100000D, 0x21000013))]
+        end = sc.pop() if sc and sc[-1].ident == acmd.END else acmd.Command(acmd.END)
+        while sc and sc[-1].name == 'FRAME':        # (the flags' old frame)
+            sc.pop()
+        g.scripts[h] = sc + [frame(spec['combo']), C('ON_FLAG', Variable=0x2100000D),
+                             frame(spec['span'] + 1), C('OFF_FLAG', Variable=0x2100000D), end]
+
+
 def cement_marks(g):
     names = {acmd.crc(n): n for n in list(CEMENT_MUL)}
     marked = skipped = 0
     for h, sc in g.scripts.items():
+        sc = [c for c in sc if not (c.name == 'SET_FLOAT' and c.params and c.params[-1] == CEMENT_VAR)]
         hits = [c for c in sc if c.name.lower() in HIT_CMDS]
         if not hits:
             continue
@@ -721,6 +739,7 @@ def v2scripts(a):
         for n in V2_EMPTIED + [v.lower() for v in V2_SLOTS.values()]:
             g.scripts[acmd.crc(n)] = [acmd.Command(acmd.END)]
         if f == 'game':
+            jab_chain(g)
             n_marked, n_skipped = cement_marks(g)
             print('v2.3 cement marks: %d scripts, %d skipped (blocks)' % (n_marked, n_skipped))
         if f == 'sound':

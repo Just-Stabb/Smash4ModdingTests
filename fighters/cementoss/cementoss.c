@@ -6407,6 +6407,7 @@ void func_262()
 void func_263()
 {
     int var0;
+    cem_jab_skip = 1;       // Cementoss v2.4: the press that started the jab isn't a press for the next one
     func_262();
     var0 = WorkModule(0x6, 0x13000106);
     if (!StopModule(0x1))
@@ -6483,6 +6484,7 @@ void func_266()
 
 void func_267()
 {
+    cem_jab_input();        // Cementoss v2.4 (bug 32): a press any time before the chain frame is kept for it
     func_265();
     if (global38 & 0x1 && WorkModule(0x10, 0x2100000d) == 0x1)
     {
@@ -37464,6 +37466,52 @@ void rolloff_hold_update()
 // ---- No forward tilt: a forward-tilt input does the jab (the user). Every place Mario's MSC went into AttackS3 (0x28:
 // standing, the squat's and the walk's ground checks) goes into the jab (Attack11, 0x25) instead; the stick held back
 // turns him first, as the forward tilt's own back input did.
+// ---- v2.4 (the user's bug 32: jab 2 / 3 unusable): MHUR's chain. Mario's jab (Attack, status 0x25, combo type 1:
+// func_267 each frame) goes on to the next jab only on a press while the ACMD's combo flag 0x2100000D is on (or the
+// button held through a hit): a press before it opened was lost, and his jab 1 opens it at frame 28 of 85 (MHUR's
+// AN_AttackComboChain), so a press in MHUR's way (during the swing) did nothing. Here a new press any time from the
+// jab's 2nd frame to the end of MHUR's input span (ANS_AttackComboInputSpan: jab 1 to 33.4, jab 2 to 28.0) is kept and
+// fires the next jab (flag 0x21000012, func_268 -> func_269) the frame the ACMD opens the chain (jab 1 28, jab 2 23);
+// a press after the span does nothing (the ACMD closes the flag at 34 / 29) until the IASA (Smash's own: a new jab)
+int cem_jab_buf;
+int cem_jab_n;
+int cem_jab_skip;
+
+int cem_jab_span(int n)                 // MHUR's ANS_AttackComboInputSpan end (Smash frames 33.4 / 28.0)
+{
+    if (n <= 1)
+    {
+        return 33;
+    }
+    return 28;
+}
+
+void cem_jab_input()
+{
+    int n;
+    n = ComboModule(0);
+    if (n != cem_jab_n)
+    {
+        cem_jab_n = n;
+        cem_jab_buf = 0;
+    }
+    if (cem_jab_skip)
+    {
+        cem_jab_skip = 0;
+        return;
+    }
+    if (n >= 1 && n < WorkModule(0x6, 0x13000107) && ControlModule(0x2710, 0) &&
+        MotionModuleF(0x1) <= (float)cem_jab_span(n))
+    {
+        cem_jab_buf = 1;
+    }
+    if (cem_jab_buf && WorkModule(0x10, 0x2100000d))
+    {
+        WorkModule(0x2710, 0x21000012);
+        cem_jab_buf = 0;
+    }
+}
+
 void cem_ftilt_jab()
 {
     if ((global48 < -0.12f && PostureModuleF(0) == 1.0f) || (global48 > 0.12f && PostureModuleF(0) == -1.0f))
@@ -38094,10 +38142,63 @@ int cem_pick(int k, int a, int b, int c, int d, int e, int f)
     return f;
 }
 
-int cem_vc_a() { return 0x5e0000 + cem_pick(randi(0, 0x6), 0x40, 0x41, 0x42, 0x2e, 0x4c, 0x4d); }
-int cem_vc_b() { return 0x5e0000 + cem_pick(randi(0, 0x6), 0x43, 0x44, 0x45, 0x2f, 0x4e, 0x4f); }
-int cem_vc_g() { return 0x5e0000 + cem_pick(randi(0, 0x6), 0x46, 0x47, 0x48, 0x30, 0x50, 0x51); }
-int cem_vc_b_air() { return 0x5e0000 + cem_pick(randi(0, 0x4), 0x49, 0x4a, 0x4b, 0x31, 0x31, 0x31); }
+// v2.4 (MHUR's executable / ACB, VoCh101: the skill cues are SwitchSelectors on Selector_VisualLevel picking the S / M
+// / L line set by the skill's visual level, each set a RandomNoRepeat): alpha (Unique1) S below level 8, HIGH from 8
+// (its L lines aren't in his bank: M stands in); gamma (Unique3) S at levels 1 - 2, MIDDLE from 3; beta (Unique2) has
+// no level data in the uploads: S and M both. Never the same line twice in a row (RandomNoRepeat), each cue its own
+int cem_vc_prev_a;
+int cem_vc_prev_b;
+int cem_vc_prev_g;
+int cem_vc_prev_ba;
+
+int cem_vc_roll(int n, int prev, int off, int a, int b, int c, int d, int e, int f)    // a line of the n from off on,
+{                                                                                       // never prev
+    int k;
+    k = randi(0, n);
+    if (cem_pick(off + k, a, b, c, d, e, f) == prev && n > 1)
+    {
+        k = (k + 1 + randi(0, n - 1)) % n;
+    }
+    return cem_pick(off + k, a, b, c, d, e, f);
+}
+
+int cem_vc_a()
+{
+    if (cem_lv_a >= 8)
+    {
+        cem_vc_prev_a = cem_vc_roll(3, cem_vc_prev_a, 3, 0x40, 0x41, 0x42, 0x2e, 0x4c, 0x4d);
+    }
+    else
+    {
+        cem_vc_prev_a = cem_vc_roll(3, cem_vc_prev_a, 0, 0x40, 0x41, 0x42, 0x2e, 0x4c, 0x4d);
+    }
+    return 0x5e0000 + cem_vc_prev_a;
+}
+
+int cem_vc_b()
+{
+    cem_vc_prev_b = cem_vc_roll(6, cem_vc_prev_b, 0, 0x43, 0x44, 0x45, 0x2f, 0x4e, 0x4f);
+    return 0x5e0000 + cem_vc_prev_b;
+}
+
+int cem_vc_g()
+{
+    if (cem_lv_g >= 3)
+    {
+        cem_vc_prev_g = cem_vc_roll(3, cem_vc_prev_g, 3, 0x46, 0x47, 0x48, 0x30, 0x50, 0x51);
+    }
+    else
+    {
+        cem_vc_prev_g = cem_vc_roll(3, cem_vc_prev_g, 0, 0x46, 0x47, 0x48, 0x30, 0x50, 0x51);
+    }
+    return 0x5e0000 + cem_vc_prev_g;
+}
+
+int cem_vc_b_air()
+{
+    cem_vc_prev_ba = cem_vc_roll(4, cem_vc_prev_ba, 0, 0x49, 0x4a, 0x4b, 0x31, 0x31, 0x31);
+    return 0x5e0000 + cem_vc_prev_ba;
+}
 
 void cem_sound(int id)
 {
@@ -38966,12 +39067,16 @@ void cem_nop()
 // its end), once per airborne stint (again after he lands, grabs a ledge or is hit).
 int cem_tech_used;
 int cem_tech_xlu() { return 10; }        // intangible the flip's first 10 frames, only in the tech (cem_tech_end clears it)
-int cem_tech_act() { return 16; }
+// v2.4: MHUR's numbers where they fit the user's rules (MHUR's executable, BP_ActionDamageAirRecover: BP_SetSpeedEasy
+// 800 -> 200 cm/s, BP_ActionDelay(0.4) then BP_EndDamage): actionable at 0.4 s, the push 800 cm/s (1.74 units a frame)
+// easing to 200 (0.435) kept. The user's own (kept): Jump in tumble only, along the stick (not MHUR's facing), the
+// speed cut x0.3, intangible only in the flip; MHUR's +200 cm/s vertical pop is left out (the user's neutral: no move)
+int cem_tech_act() { return 24; }       // MHUR 0.4 s
 int cem_tech_len() { return 25; }       // co055 0-13 at 60 fps
 float cem_tech_slow() { return 0.3f; }
 int cem_tech_shift_frames() { return 8; }     // the user: a small move along the held direction ...
-float cem_tech_shift_v() { return 1.5f; }     // ... 12 units over the first 8 frames ...
-float cem_tech_keep() { return 0.5f; }        // ... then this much speed that way, kept (gravity / friction as normal)
+float cem_tech_shift_v() { return 1.305f; }   // ... at MHUR's 800 cm/s (1.74 = 1.305 + 0.435) its first 8 frames ...
+float cem_tech_keep() { return 0.435f; }      // ... then MHUR's 200 cm/s that way, kept (gravity / friction as normal)
 float cem_tdx;
 float cem_tdy;
 
