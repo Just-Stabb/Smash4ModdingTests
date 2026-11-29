@@ -2298,8 +2298,8 @@ void func_113()
     sv_set_mem(0x1, 0, 0x9, func_708);
     sv_set_mem(0x1, 0, 0x11, func_593);
     sv_set_mem(0x1, 0, 0x12, func_594);
-    sv_set_mem(0x1, 0, 0x13, func_595);
-    sv_set_mem(0x1, 0, 0x14, func_596);
+    sv_set_mem(0x1, 0, 0x13, cem_crawl_pre_f);  // Cementoss v2.1: his crawl speeds, then the game's (func_595)
+    sv_set_mem(0x1, 0, 0x14, cem_crawl_pre_b);  // (func_596)
     sv_set_mem(0x1, 0, 0x15, func_597);
     sv_set_mem(0x1, 0, 0x1b, func_388);
     sv_set_mem(0x1, 0, 0x1c, func_389);
@@ -3289,8 +3289,8 @@ void func_116()
     sv_set_mem(0x1, 0x3, 0xb2, func_234);
     sv_set_mem(0x1, 0x3, 0x11, func_622);
     sv_set_mem(0x1, 0x3, 0x12, func_622);
-    sv_set_mem(0x1, 0x3, 0x13, func_626);
-    sv_set_mem(0x1, 0x3, 0x14, func_626);
+    sv_set_mem(0x1, 0x3, 0x13, cem_crawl_init); // Cementoss v2.1: his crawl speeds, then the game's (func_626)
+    sv_set_mem(0x1, 0x3, 0x14, cem_crawl_init);
     sv_set_mem(0x1, 0x3, 0x69, func_1721);
     sv_set_mem(0x1, 0x3, 0x6a, func_1721);
     sv_set_mem(0x1, 0x3, 0x14f, func_2161);
@@ -38904,6 +38904,38 @@ int cem_tech_loop()
         return 0x1;
     }
     return 0;
+}
+
+// ---- v2.1: the crawl (the user: MHUR's crouching walk). fighter_param 0x11B squat_walk_enable = 1 turns on the game's
+// own SquatF / SquatB (statuses 0x13 / 0x14: SquatWait func_601 -> func_619 / func_621 on the crawl inputs; func_626 /
+// func_627 / func_632: the speed toward the stick's rate x the max, the motion's rate from it, MOTION_LOOP moving him
+// by the animation's TransN). The max speeds are instance floats 0x16 (forward) / 0x17 (back), which a crawler's own
+// native set-up fills from its vl (Greninja's 0.7 / 0.5) and nothing fills for Mario's kind: set here, before the
+// statuses read them. MHUR's crouching move rate: 0.6 x his walk speed (fighter_param 0x3 walk_speed_max, 1.1: 0.66)
+float cem_crawl_rate() { return 0.6f; }
+
+void cem_crawl_speeds()
+{
+    WorkModule(0, WorkModuleF(0, 0x3000003) * cem_crawl_rate(), 0x16);
+    WorkModule(0, WorkModuleF(0, 0x3000003) * cem_crawl_rate(), 0x17);
+}
+
+int cem_crawl_pre_f()
+{
+    cem_crawl_speeds();
+    return func_595();
+}
+
+int cem_crawl_pre_b()
+{
+    cem_crawl_speeds();
+    return func_596();
+}
+
+void cem_crawl_init()
+{
+    cem_crawl_speeds();
+    func_626();
 }
 
 // leaving the tech: no intangibility carried into what he does next (the user)

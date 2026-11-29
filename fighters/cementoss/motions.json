@@ -67,6 +67,8 @@
   "A05SquatWait": {"pieces": [["Ch000:co150_CrouchIdle", 0, 31]], "frames": "base"},
   "A05SquatWaitItem": {"pieces": [["Ch000:co150_CrouchIdle", 0, 31]], "frames": "base"},
   "A05SquatRv": {"pieces": [["Ch000:co152_CrouchEnd", 0, 17]], "frames": "base"},
+  "A05SquatF": {"new": "FitMarioBodyMainA05SquatF", "pieces": [["Ch000:co153_CrouchFront", 0, 23]], "move": 29.04},
+  "A05SquatB": {"new": "FitMarioBodyMainA05SquatB", "pieces": [["Ch000:co154_CrouchBack", 0, 23]], "move": -29.04},
   "F00DamageHi1": {"pieces": [["Ch000:dm102_DmgFrontNagara", 0, 21]], "frames": "base", "yaw": 10},
   "F00DamageN1": {"pieces": [["Ch000:dm102_DmgFrontNagara", 0, 21]], "frames": "base", "yaw": 10},
   "F00DamageLw1": {"pieces": [["Ch000:dm102_DmgFrontNagara", 0, 21]], "frames": "base", "yaw": 10},

@@ -212,6 +212,10 @@ def main():
     check('motions: kind 0x48\'s table slots get his animations (%d), Mario\'s before' % len(C.MOTIONS),
           [(pimg.w(mt + 8 * k) == C.anim_hash(n), bimg.w(mt + 8 * k) == C.anim_hash(o)) for k, (o, n) in
            sorted(C.MOTIONS.items())], [(True, True)] * len(C.MOTIONS))
+    check('motions: the crawl slots 0x37 / 0x38 (empty in Mario\'s table) get SquatF / SquatB and the crawlers\' flags',
+          [((bimg.w(mt + 8 * k), bimg.w(mt + 8 * k + 4)), (pimg.w(mt + 8 * k), pimg.w(mt + 8 * k + 4)))
+           for k in sorted(C.CRAWL)],
+          [((0, 0), (C.anim_hash(n), fl)) for k, (n, fl) in sorted(C.CRAWL.items())])
     diff = 0
     for base_, data in bimg.mem:
         for o in range(0, len(data) - 3, 4):

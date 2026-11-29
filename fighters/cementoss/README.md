@@ -7,6 +7,8 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## Status: v2.1 (`scratchpad/cementoss_v2_1.zip`, over v2): he crawls (see "v2.1: the crawl")
+
 ## Status: v2 (`scratchpad/cementoss_v2.zip`, over v1): his three specials with cement collision, the skill HUD, MHUR sounds / voice, the facing fix, Ch000's shared animations, the air tech
 
 v2 is described in "v2" below; v1's notes follow it unchanged (where v2 changed something, v2's section says so).
@@ -303,11 +305,47 @@ MHUR's shared character's clips retargeted rotation-only onto his bind (Ch000's 
 | LightGet / HeavyGet, LightEat | co160 PickUpItem, co161 UseItemStart |
 | PassiveAir (new, the air tech) | co055 PassiveAir |
 
-Kept Mario's, and why: SquatF / SquatB (co153 / co154): Mario can't crawl (no such status for him); EscapeB, EscapeN,
+v2.1 adds SquatF / SquatB (co153 / co154: the crawl, below). Kept Mario's, and why: EscapeB, EscapeN,
 PassiveStandB: MHUR has only a forward dodge roll; FuraFuraStart / End, FuraSleepStart / End, CaptureCut: no matching
 clip (the loops are mapped); dm065 - dm067 (freezing): Smash's freeze is a held pose, no motion; co162 / co163 UseItem:
 Smash's item uses are throws / swings (Mario's fit); the other dm1xx variants (back / side hits): Smash 4 has front
 damage motions only.
+
+### v2.1: the crawl (the user: MHUR's crouching walk)
+
+Smash 4's crawl is the game's own common code once a fighter has it; what a kind that never crawled needs:
+- **The flag**: fighter_param **0x11B** (`0x1300011B`, squat_walk_enable; `reference/fighter_param_attributes.csv`
+  column 285 "Has Crawl", its row 1 the ID) = 1 for kind 0x48 (`tools/fighter_param.py set`; the file v1 installed,
+  one byte changed, round trip OK). The flag's 13 fighters (Yoshi, Pikachu, Luigi, Bowser, Sheik, Wario, Zero Suit,
+  Diddy, Lucario, Rosalina, Wii Fit, Duck Hunt, Greninja, Pac-Man, + Giga Bowser, Wario-Man, Mega Lucario) are
+  exactly the ones whose motion tables in the executable name SquatF / SquatB (checked: Lucario, Wario, Diddy, Duck
+  Hunt, Greninja, Bowser, Luigi, Pac-Man, Pikachu, Rosalina, Sheik, Wii Fit, Yoshi; Mario's slots are empty).
+- **The statuses are already in his MSC** (every fighter's mscsb has the common code): SquatWait's main (func_601)
+  reads the flag and enables the crawl transitions (func_618 / 620 -> func_619 / 621 on the crawl commands
+  `global31` 0x400 / 0x800); SquatF / SquatB are statuses 0x13 / 0x14 (main func_605 / 607, kinetic type 0xE
+  MOTION_LOOP: the animation's TransN moves him); func_626 / 627 / 632 take the speed toward the stick's rate (common
+  sensitivities 0x200001B - 1E) x the max and set the motion's rate so the TransN travel matches it.
+- **The max speeds** are instance floats 0x16 / 0x17 (func_629), which a crawler's own native set-up fills from its
+  vl (Greninja's m17 "Crawling" 0.7 / 0.5) and nothing fills for Mario's kind: his MSC sets them (`cem_crawl_speeds`,
+  in the statuses' pre and init keys before the game's func_595 / 596 / 626): **0.66** forward and back (MHUR's
+  crouching move rate 0.6 x his walk_speed_max 1.1).
+- **The motions**: `A05SquatF` / `A05SquatB` from co153 / co154 (MHUR's 22-frame loops, 30 fps -> 45 frames), the facing
+  rule (yaw -20), and TransN carried 29.04 / -29.04 along +Z over the loop (`motions.json` "move",
+  `tools/ue4_fighter.py move_frames`), as the game's crawls are made (Greninja's SquatF: TransN 0 -> 8 over 21 frames,
+  SquatB 0 -> -8, the last frame the first's pose); MHUR's clips have no root motion (bEnableRootMotion false).
+- **The executable** (exe_v46z_gkb21_cem4 = cem3 + 4 words): kind 0x48's motion table slots 0x37 / 0x38 were empty
+  ({0, 0}): `cementoss_cave.py` CRAWL gives them FitMarioBodyMainA05SquatF / B and the crawlers' flags 0x06000006
+  (extra_kinds.json "motions" records the same, so a kind_expand rebuild writes them).
+- No ACMD scripts on the crawl (his motion.mtable has none for 0x37 / 0x38: silent, as Mario's unused slots).
+
+Tests: `cementoss_msc_test.py` crawl checks (SquatWait + the forward / back crawl input -> 0x13 / 0x14 with the flag,
+nothing without it; the speeds 0.66; the motion rate at full speed 0x1000007 = 0.66 / (29.04 / 45); a second of full
+stick: speed ratio 1, about 0.66 a frame of TransN), the cave test's slot check (72 / 0), port_check over v1, v2,
+v2.1 (v2's three non-Ultimate errors only). Preview: `facing_SquatF_SquatB.png` (from the game camera next to
+Greninja's, TransN held at the origin for the drawing; chest / feet yaw -21 / -22, as his other motions).
+Not known until in game: what the game's MotionModuleF(0, motion) reads as a motion's travel (the test assumes the
+TransN travel; if it read under 0.5 the game's code takes 20, and he would crawl at about 1.0 a frame), and whether
+the frame count it divides by is 45 or 44 (0.675 or 0.66 a frame).
 
 ### Air tech (status 0x157, `cem_tech_*`; the user's design)
 
@@ -405,6 +443,9 @@ python3 tools/weapon_expand_append.py test CEM3.rpx CEM2.rpx KINDS_V1.json tools
 python3 tools/cementoss_msc_test.py KF/fighter/cementoss/script/msc/cementoss.mscsb
 python3 tools/port_check.py cementoss cementoss_v1.zip cementoss_v2.zip
 ```
+v2.1: `cementoss_build.py motions ... --only A05SquatF,A05SquatB`, `cementoss_build.py msc`, `fighter_param.py set
+V1/param/fighter/fighter_param.bin OUT 0x48 0x11B=1`, the cave built again (`cementoss_cave.py`: CRAWL) and patched as
+above (CEM4.rpx), `cementoss_cave_test.py CEM2.rpx CEM4.rpx E/weap_args.txt`.
 KINDS_V1.json: extra_kinds.json as v1 built it (Cementoss's record without "weapons").
 
 ## MHUR cooked assets (`tools/ue4_cooked.py`; the asset library for v2 / v3)

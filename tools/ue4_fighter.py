@@ -829,7 +829,8 @@ def aim_frames(sk, frames, aim):
 
 def source_frames(sk, anim_dir, spec, cfg, cache):
     """a motion spec's frames on our skeleton at 60 fps: spec = {"pieces": [[psa, first, end (exclusive)], ...]
-    (psa frames, 30 fps), "frames": N (re-timed to N), "hold": K (the last frame held K more frames), "aim":
+    (psa frames, 30 fps), "frames": N (re-timed to N), "hold": K (the last frame held K more frames), "move": D (the
+    body carried D along +Z over the motion: move_frames), "aim":
     {"weights": {bone: share}} with "angle" (aim_frames), "strip": [angles] (the motion once per angle, back to back: a
     pose strip a status picks from by frame)}"""
     if spec.get('strip') is not None:
@@ -863,6 +864,20 @@ def source_frames(sk, anim_dir, spec, cfg, cache):
         out = out + [out[-1]] * spec['hold']
     if spec.get('turn'):
         out = turn_frames(out, *spec['turn'])
+    if spec.get('move'):
+        out = move_frames(out, spec['move'])
+    return out
+
+
+def move_frames(frames, dist):
+    """the whole body moved along the model's +Z (the fighter's facing), linearly from 0 on the first frame to dist on
+    the last: the TransN travel of a motion the game moves the fighter by (kinetic type MOTION_LOOP: the crawl; the
+    game's own crawls, e.g. Greninja's SquatF 0 -> 8 over 21 frames, SquatB 0 -> -8, the last frame the first's pose)"""
+    n = len(frames)
+    out = []
+    for i, (R, P) in enumerate(frames):
+        d = np.array([0.0, 0.0, dist * i / max(n - 1, 1)])
+        out.append((R, [np.asarray(p) + d for p in P]))
     return out
 
 

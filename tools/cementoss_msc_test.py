@@ -252,6 +252,90 @@ def v2_vm(path):
     return vm, g
 
 
+class CrawlGame(V2Game):
+    """v2.1's crawl: his params (fighter_param 0x11B, walk), fighter_param_common's crawl sensitivities, the status
+    flags, the status kind, the crawl motions (45 frames, TransN 29.04 / -29.04), the motion rate"""
+    def __init__(self, crawl=1):
+        V2Game.__init__(self)
+        self.ints = {0x1300011B: crawl}
+        self.vars.update({0x3000001: 0.1, 0x3000002: 0.1, 0x3000003: 1.1, 0x3000007: 0.045, 0x2000002: 0.5,
+                          0x200001A: -0.66, 0x200001B: 0.3, 0x200001C: 0.65, 0x200001D: -0.3, 0x200001E: -0.65})
+        self.flags = set()
+        self.status = 0x12
+        self.speed = 0.0
+        self.rates = []
+
+    def sys(self, sid, a):
+        if sid == 0x16 and a[0] in (0x6, 0x16, 0x1B, 0x15, 0x19) and len(a) == 2:
+            if a[0] == 0x6:                                        # WorkModule(6, id): an int param
+                return self.ints.get(a[1], 0)
+            if a[0] == 0x16:
+                self.flags.add(a[1])
+            elif a[0] == 0x1B:
+                self.flags.discard(a[1])
+            elif a[0] == 0x15:
+                return int(a[1] in self.flags)
+            return 0
+        if sid == 0x18 and a == [0]:
+            return self.status
+        if sid == 0x18 and a == [0x6]:
+            return 0
+        if sid == 0x12 and a[0] == 0 and len(a) == 2:              # MotionModule(0, kind): its frames
+            return 45 if a[1] in (0x37, 0x38) else 0
+        if sid == 0x13 and a[0] == 0 and len(a) == 2:              # MotionModuleF(0, kind): its TransN travel
+            return f2i({0x37: 29.04, 0x38: -29.04}.get(a[1], 0.0))
+        if sid == 0x12 and a[0] == 0x4:                            # MotionModule(4, rate)
+            self.rates.append(i2f(a[1]))
+            return 0
+        if sid == 0x11 and a == [0, 1]:                            # KineticModuleF(0, 1): his speed
+            return f2i(self.speed)
+        return V2Game.sys(self, sid, a)
+
+
+def crawl_tests(path, check):
+    """v2.1: the crawl through the game's own SquatWait / SquatF / SquatB code (func_601 / 602, 605 - 608, 626 / 627 /
+    632) once fighter_param 0x11B is 1, with his speeds"""
+    for crawl in (0, 1):
+        for stick, want, what in ((0.8, 0x13, 'forward'), (-0.8, 0x14, 'back')):
+            vm, g = v2_vm(path)
+            vm.game = g = CrawlGame(crawl)
+            vm.g[18] = 0
+            vm.g[24] = 0
+            vm.g[31] = 0x400 if stick > 0 else 0x800      # the crawl commands (the stick's tilt while crouching)
+            vm.g[48] = f2i(stick)
+            vm.g[32] = f2i(-0.9)
+            g.status = 0x12
+            vm.F('func_601')
+            got = [c for c in vm.changes if c[0] in (0x13, 0x14)]
+            if crawl:
+                check(got == [[want, 1]], 'crawl (0x11B = 1): SquatWait + the %s crawl input -> status 0x%X: %s'
+                      % (what, want, vm.changes))
+            else:
+                check(not got, 'no crawl (0x11B = 0, as Mario): SquatWait + the %s input stays: %s' % (what, vm.changes))
+    vm, g = v2_vm(path)
+    vm.game = g = CrawlGame(1)
+    vm.F('cem_crawl_pre_f')
+    check(abs(g.vars.get(0x16, 0) - 0.66) < 1e-6 and abs(g.vars.get(0x17, 0) - 0.66) < 1e-6,
+          'crawl speeds: instance floats 0x16 / 0x17 = 0.6 x walk 1.1 = 0.66 (%s / %s)'
+          % (g.vars.get(0x16), g.vars.get(0x17)))
+    for st, stick, what in ((0x13, 1.0, 'forward'), (0x14, -1.0, 'back')):
+        vm, g = v2_vm(path)
+        vm.game = g = CrawlGame(1)
+        g.status = st
+        vm.g[48] = f2i(stick)
+        vm.F('cem_crawl_init')
+        r7 = g.vars.get(0x1000007, 0.0)
+        check(abs(r7 - 0.66 / (29.04 / 45)) < 1e-4, 'crawl %s: the motion rate at full speed 0x1000007 = %.4f (0.66 / '
+              '(29.04 / 45))' % (what, r7))
+        for _ in range(60):
+            vm.F('func_627')
+        ratio = g.vars.get(0x1000006, 0.0)
+        per = g.rates[-1] * 29.04 / 44 if g.rates else 0
+        check(abs(ratio - 1.0) < 1e-3 and abs(per - 0.66 * 45 / 44) < 0.02,
+              'crawl %s, stick full: speed ratio %.3f after a second, the motion at rate %.3f: %.3f a frame (0.66)'
+              % (what, ratio, g.rates[-1] if g.rates else 0, per))
+
+
 def v2_tests(path, check):
     import json
     # ---- magazines (level 1): alpha 5 / beta 1 / gamma 2; a shot: delay then one reload a period; emptied: the penalty
@@ -515,6 +599,7 @@ def main():
         check(vm.changes == [[0x25, 1]] and (([0x2710] in g.posture) == turned),
               'forward tilt input, %s: status %s, turned %s' % (what, vm.changes, [0x2710] in g.posture))
     v2_tests(path, check)
+    crawl_tests(path, check)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
 

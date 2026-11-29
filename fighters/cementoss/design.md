@@ -14,6 +14,8 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
   slightly toward the camera, like most Smash attacks.
 - **Effects:** do NOT build the missing MHUR effects; the user sends them later. (The game's own item-vanish smoke for
   cards is fine: it's the game's.)
+- **Crawl** (the user, after v2): he crawls with MHUR's crouching walk (Ch000 co153_CrouchFront / co154_CrouchBack),
+  as Smash 4's crawlers do; speed MHUR's crouching move rate 0.6 x his walk speed unless the user gives one (v2.1).
 - **Art:** the user sends the menu / card / HUD art. Until then, placeholders that REUSE existing assets (his MHUR GUI
   pngs, the game's own UI). Do not make any art.
 

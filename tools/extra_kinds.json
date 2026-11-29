@@ -293,7 +293,9 @@
         "0x21E": {"anim": "FitMarioBodyMainD01SpecialAirSDive", "flags": "0x0", "motion": "beta's dive (sa011)"},
         "0x21F": {"anim": "FitMarioBodyMainD01SpecialAirSLand", "flags": "0x0", "motion": "beta's landing (sa012)"},
         "0x220": {"anim": "FitMarioBodyMainD01SpecialAirSEnd", "flags": "0x0", "motion": "beta's air ending (sa013)"},
-        "0x22A": {"anim": "FitMarioBodyMainF05PassiveAir", "flags": "0x0", "motion": "the air tech (Ch000 co055)"}
+        "0x22A": {"anim": "FitMarioBodyMainF05PassiveAir", "flags": "0x0", "motion": "the air tech (Ch000 co055)"},
+        "0x37": {"anim": "FitMarioBodyMainA05SquatF", "flags": "0x6000006", "motion": "v2.1: the crawl forward (Ch000 co153; empty in Mario's table)"},
+        "0x38": {"anim": "FitMarioBodyMainA05SquatB", "flags": "0x6000006", "motion": "v2.1: the crawl back (Ch000 co154)"}
       },
       "weapons": {
         "cemball": {"kind": "0x1A5", "base": "fireball", "max": 8, "on_hit": 3, "nop2": ["0x1C", "0x3C"], "on_hit_bits": "0x17",

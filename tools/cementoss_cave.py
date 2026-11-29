@@ -65,6 +65,13 @@ MOTIONS = {
     0x220: ('FitMarioBodyMainD01SpecialAirS', 'FitMarioBodyMainD01SpecialAirSEnd'),   # beta's air ending (sa013)
     0x22A: ('FitMarioBodyMainD03SpecialLwStart', 'FitMarioBodyMainF05PassiveAir'),    # the air tech (co055)
 }
+# v2.1: his crawl (fighter_param 0x11B squat_walk_enable = 1): Mario's table has no SquatF / SquatB (slots 0x37 / 0x38
+# {0, 0}: Mario can't crawl) -> the files in his main.pac, with the flags every crawler's slots have (0x06000006:
+# Greninja, Luigi, Pikachu, Yoshi, Bowser, Lucario, Diddy, Duck Hunt, Pac-Man, Rosalina, Sheik, Wii Fit; Wario's 0x6)
+CRAWL = {
+    0x37: ('FitMarioBodyMainA05SquatF', 0x06000006),     # the crawl forward (Ch000 co153_CrouchFront)
+    0x38: ('FitMarioBodyMainA05SquatB', 0x06000006),     # the crawl back (co154_CrouchBack)
+}
 KIND = 0x48
 CFLAGS = ['--target=powerpc-unknown-eabi', '-mcpu=750', '-O2', '-ffreestanding', '-fno-builtin', '-fno-pic',
           '-fno-common', '-fno-stack-protector', '-fno-jump-tables',
@@ -179,6 +186,11 @@ def build(img):
         a = mtable + 8 * slot
         assert orig(a) == anim_hash(old), 'motion 0x%X: 0x%08X, not %s' % (slot, orig(a), old)
         words[a] = anim_hash(new)
+    for slot, (new, flags) in CRAWL.items():
+        a = mtable + 8 * slot
+        assert (orig(a), orig(a + 4)) == (0, 0), 'motion 0x%X: 0x%08X 0x%08X, not empty' % (slot, orig(a), orig(a + 4))
+        words[a] = anim_hash(new)
+        words[a + 4] = flags
     info = dict(syms=syms, size=len(blob), var_prev=var_prev, panel_prev=panel_prev, hv=s, mtable=mtable)
     return words, info
 
