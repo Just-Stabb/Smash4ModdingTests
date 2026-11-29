@@ -36,3 +36,15 @@ Videos: the user's five Cemu clips (not committed). Each line is the user's repo
     and the side special's wall sections (beta); keep gamma's floor / slab at its v2.2 size.) On hold (the user): v2.3
     shows MHUR's real sizes (its Projectile blueprints) first; the halving waits for the user's look at them. The user: halve the pillars (alpha) and the side
     special's wall sections (beta) only; the floors / slabs (gamma) keep their size.
+
+## Round 3: the user's v2.3 test (Cemu; clip v6)
+
+23. The blocks still don't take damage and don't take hits.
+24. Any block move used on the ground under Cementoss (or under an invincible grounded opponent): they don't ride the
+    pillar / block up (only works airborne); they're teleported to the side instead.
+25. Down special's floors / ceilings have no side collision, and can't be fully dropped through: the fighter is left
+    floating inside the slab, unable to land.
+26. The specials' HUD should be slightly more transparent.
+27. Pillars / blocks don't visually switch sides when attaching to a surface: the model clips into the surface it's on
+    (attached to a wall / ceiling it should face out of it).
+28. Pillars and walls are too large: cut them to half (the user, after seeing MHUR's real sizes; slabs unchanged).
