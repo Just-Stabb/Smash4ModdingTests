@@ -192,3 +192,37 @@ python3 tools/cementoss_msc_test.py KF/fighter/cementoss/script/msc/cementoss.ms
 ```
 Executable: as "The slot" above, then sound_alias_cave's table row (`sound_alias_cave.build()` against the executable:
 only the 0x48 row differs).
+
+## MHUR cooked assets (`tools/ue4_cooked.py`; the asset library for v2 / v3)
+
+The user's second upload is MHUR's raw cooked UE4 packages (uasset / uexp / ubulk, legacy file version -7, UE4 version
+0), plus GUI.zip's `GUI/InGame` and `GUI/Common` (read from Drive by range requests) and the loose English CriWare voice
+banks. `tools/ue4_cooked.py` (tool code only; the outputs are game data, never committed) reads them without a .usmap:
+- **Properties parse without mappings**: MHUR cooks without `PKG_UnversionedProperties`, so every property is tagged.
+  Material parameters, data assets / tables, sprite rectangles, blueprint defaults and **UMG widget trees** (slot
+  anchors / offsets / sizes, brushes, progress-bar styles, text) come out as JSON (`dump_package`, `widget_tree`).
+- **Textures** (FTexturePlatformData by its PF_ FString, then the mip table; BC1-7, BGRA8, G8, FloatRGBA ...; cubes as
+  crosses), **static meshes** (vertex / index buffers found by structure, materials from StaticMaterials -> OBJ + the
+  umodel-style static .pskx `ue4_fighter.Psk` reads), **sounds** (ACB @UTF tables -> cue names -> AFS2 / HCA ->
+  ffmpeg -> wav; streamed voices from `<bank>.awb`, matched by the ACB's MD5), **StringTables**, **PaperSprite** crops,
+  **.locres** (none uploaded yet).
+- Checked against umodel / the user's UModel fork: the 56 Ch101 effect meshes and 38 Supply meshes match (triangles,
+  positions, UVs, winding, per-triangle materials); 252 HUD pngs are pixel-identical; 80 HUD material instances'
+  parameters match. `pskx_mesh()` reads UModel exports, so later ones drop into the same tools.
+
+The library (`scratchpad/cem2/assets/`, built by `ue4_cooked.py library OUT raw gui_raw --awb raw/CriWare/en`):
+5564 packages indexed in `index.json`, 1389 textures, 312 meshes, 289 sprites, 420 widget outlines, 393 wavs (16 SE,
+377 English voice lines; HCA cipher 0, no key), `props/` (every package's properties), contact sheets in `_sheets/` and
+card renders in `_renders/`, and `SUMMARY.md` (what each item is). The points the next parts depend on:
+- **Level-up card** = MHUR's rainbow "Lv. UP" card, supply **Su011** (`DA_Su011` = LEVELUP): mesh `SM_Su011` (face
+  `MI_Su011_hologrampaper_B` with `T_ef_Rainbow_Supply` over `T_Su011_Item_D` / `_ColorMask` / `T_Su_kira_N`, frame
+  `MII_Su011_main`, vertical glow beams), HUD icon `T_ui_HUD_Su011`, pickup effect `PS_it000_get_03`, vanish dissolve
+  from `BP_SuBase`. (`SM_Su021_levelCard`, despite its name, is the pink "Re" respawn card, DA_Su021 = RESPAWN.)
+- **Skill icons**: `T_ui_Skill_Ch101_Unique1` = alpha pillar, `_Unique2` = beta wall, `_Unique3` = gamma slab (MHUR's
+  Unique1 / 2 / 3 everywhere: icons, DataAssets, effects `PS_Ch101_skill01/02/03*`, SE `SeCh101_AttackUnique1/2/3*`).
+- **HUD widgets** (layouts in their `.widget.txt`): skill slot `WBP_UniqueInfo` (magazine bar + cooldown bar, level
+  counter `WBP_AbilityLevelCounter` = "Lv." + `T_ui_level_number` digit flipbook), level-up message `WBP_LvupMessage`,
+  level-up menu `LVupShortcut/WBP_LVupShortcut`, Plus Ultra gauge `WBP_PUInfo`, HP / GP `WBP_PlayerStatus`.
+- **Voices**: every in-battle cue by name (attacks, AttackUnique1-3 S/M/L, PlusUltraH, damage, KO, Win, CharaSelect).
+- Not in the upload: the English (or any) **text**: MHUR's StringTables hold placeholder keys; the translations live in
+  `Localization/Game/<culture>/Game.locres`. The Japanese voice AWBs. Ch101's `Unique*_2` skill icons.
