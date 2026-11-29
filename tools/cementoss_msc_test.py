@@ -574,13 +574,14 @@ def self_damage_tests(path, check):
         mm = g.model[-2:]
         ok = not turns
         if surf in (2, 3):
-            ok &= g.motions[-1:] == [3] and mm[0][1] == 0x7D7 and abs(i2f(mm[0][4]) - 10.0) < 1e-4 and \
-                i2f(lr[-1]) == (1.0 if surf == 2 else -1.0)
+            ok &= g.motions[-1:] == [3] and mm[0][1] == 0x7D7 and \
+                abs(i2f(mm[0][4]) - (10.0 if surf == 2 else -10.0)) < 1e-4 and not lr
         elif surf == 4:
             ok &= abs(i2f(mm[0][3]) + 10.0) < 1e-4
         else:
             ok &= abs(i2f(mm[0][3]) - 10.0) < 1e-4
-        check(ok, 'v2.4 a pillar from %s grows out of it (model %s, facing %s, no turns)'
+        check(ok, 'v2.4 a pillar from %s grows out of it (model %s; made facing right, its facing left alone (W9): %s, '
+              'no turns)'
               % (what, [(hex(m[1]), round(i2f(m[2]), 1), round(i2f(m[3]), 1), round(i2f(m[4]), 1)) for m in mm],
                  [i2f(x) for x in lr]))
     src = open(os.path.join(src_dir, 'cemball.c')).read()

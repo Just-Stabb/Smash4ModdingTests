@@ -1195,7 +1195,11 @@ int cp_angle()                          // the launch: the way it grows (MHUR Di
     {
         return 90;
     }
-    return 0;                           // sideways: along its facing (turned toward the growth)
+    if (cp_zs() > 0)
+    {
+        return 0;                       // sideways: along its made facing ...
+    }
+    return 180;                         // ... or against it (out of the wall either way)
 }
 
 void cm_start()
@@ -1220,26 +1224,33 @@ void cm_start()
     cp_apply();
 }
 
-// v2.4 (the user's bug 27: on a wall / ceiling it grew into it): no 0x2717 turns (they did nothing in game). Up: the
+// v2.4 (the user's bug 27: on a wall / ceiling it grew into it): no 0x2717 turns (they did nothing in game) and no
+// facing change (an article's model keeps the facing it was made with: port_check W9, Sephiroth test 127). Up: the
 // standing variant; a ceiling: the standing variant drawn downward (its Tip below its base); a wall: the lying variant
-// (motion 3, Tip3N along +Z) facing out of the wall (the facing: +1 right, -1 left)
+// (motion 3, Tip3N along its +Z, which is the facing it was made with: cp_zs() the sign that points out of the wall)
+float cm_lr0;
 void cp_face()
 {
     int d;
     d = cp_dir();
-    PostureModule(0x2717, 0, 0, 0);
-    if (d == 2)
+    cm_lr0 = PostureModuleF(0);
+    if (cm_lr0 == 0)
     {
-        PostureModule(0, -1.0f);
-    }
-    else
-    {
-        PostureModule(0, 1.0f);
+        cm_lr0 = 1.0f;
     }
     if (d == 1 || d == 2)
     {
         MotionModule(0x1, 0x3, 0, 0.0f);
     }
+}
+
+float cp_zs()                           // model +Z (its made facing) toward the growth: +1 / -1
+{
+    if (cp_dir() == 2)
+    {
+        return -cm_lr0;
+    }
+    return cm_lr0;
 }
 
 // its model at cm_len along its growth (cm_model_up's variants: up, down from a ceiling, out of a wall)
@@ -1249,7 +1260,7 @@ void cp_model()
     d = cp_dir();
     if (d == 1 || d == 2)
     {
-        ModelModule(0x7, 0x7d7, 0, 0, cm_len);
+        ModelModule(0x7, 0x7d7, 0, 0, cm_len * cp_zs());
         ModelModule(0x7, 0x7d8, 0, 0, 0);
     }
     else if (d == 4)
@@ -1280,7 +1291,7 @@ float cp_hz()
 {
     if (cp_dir() == 1 || cp_dir() == 2)
     {
-        return cm_len;
+        return cm_len * cp_zs();
     }
     return 0;
 }
