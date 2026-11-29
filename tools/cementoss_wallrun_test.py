@@ -46,13 +46,15 @@ class World:
         self.lines += [(x0, y0, x0, y1, -1.0, 0.0, False), (x0, y1, x1, y1, 0.0, 1.0, False),
                        (x1, y1, x1, y0, 1.0, 0.0, False), (x1, y0, x0, y0, 0.0, -1.0, False)]
 
+    two_sided = False                                       # v2.7: a test model whose line test meets either side
+
     def ray(self, ax, ay, bx, by, passable):
         dx, dy = bx - ax, by - ay
         best = None
         for x0, y0, x1, y1, nx, ny, pas in self.lines:
             if pas and not passable:
                 continue
-            if dx * nx + dy * ny >= 0:
+            if dx * nx + dy * ny >= 0 and not self.two_sided:
                 continue                                    # met from behind: the game's test passes through
             ex, ey = x1 - x0, y1 - y0
             den = dx * ey - dy * ex

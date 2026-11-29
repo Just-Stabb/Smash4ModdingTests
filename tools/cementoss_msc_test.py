@@ -2044,15 +2044,16 @@ def fair_tests(path, check):
 
 def support_tests(arts, check, stage_root=None):
     """v2.7 (the user: pillars and walls in the air break unless they touch ground; slabs exempt and ground): the
-    articles' MSC (cempillar / cemwall) run against a line-test world (tools/cementoss_wallrun_test.py World: lines
-    met from their front only, the block's own box among them as the cave makes it)"""
+    articles' MSC (cempillar / cemwall) run against a line-test world (tools/cementoss_wallrun_test.py World), every case
+    with the line test one-sided (the game's, as modelled) and two-sided: the same results either way"""
     from cementoss_wallrun_test import World
     src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
 
     class SupGame(MoveGame):
-        def __init__(self, world):
+        def __init__(self, world, two):
             MoveGame.__init__(self)
             self.world = world
+            self.two = two
             self.own = []
 
         def sys(self, sid, a):
@@ -2070,13 +2071,16 @@ def support_tests(arts, check, stage_root=None):
             if sid == 0x16 and a[0] == 0 and len(a) == 3 and a[2] == 0x0F0003D4:
                 v = self.vars
                 w = World()
+                w.two_sided = self.two
                 w.lines = self.world.lines + self.own
                 hit = w.ray(v.get(0x0F0003D0, 0.0), v.get(0x0F0003D1, 0.0), v.get(0x0F0003D2, 0.0),
                             v.get(0x0F0003D3, 0.0), i2f(a[1]) > 2.5)
                 if hit:
                     t, x, y, nx, ny = hit
-                    v.update({0x0F0003D4: 1.0, 0x0F0003D6: x, 0x0F0003D7: y, 0x0F0003D9: nx, 0x0F0003DA: ny,
-                              0x0F0003D8: 1.0 if ny >= 0.6 else (3.0 if ny <= -0.6 else 2.0)})
+                    ln = math.hypot(v.get(0x0F0003D2, 0.0) - v.get(0x0F0003D0, 0.0),
+                                    v.get(0x0F0003D3, 0.0) - v.get(0x0F0003D1, 0.0))
+                    v.update({0x0F0003D4: 1.0, 0x0F0003D5: t * ln, 0x0F0003D6: x, 0x0F0003D7: y, 0x0F0003D9: nx,
+                              0x0F0003DA: ny, 0x0F0003D8: 1.0 if ny >= 0.6 else (3.0 if ny <= -0.6 else 2.0)})
                 else:
                     v[0x0F0003D4] = 0.0
                 return 0
@@ -2084,9 +2088,9 @@ def support_tests(arts, check, stage_root=None):
                 return f2i({0: -240.0, 1: 240.0, 2: 200.0, 3: -150.0}[a[0]])
             return MoveGame.sys(self, sid, a)
 
-    def block(art, typ, x, y, surf, world, frames=120, change=None):
+    def block(art, typ, x, y, surf, world, two, frames=120, change=None):
         vm = TVM(os.path.join(arts, art, art + '.mscsb'))
-        vm.game = g = SupGame(world)
+        vm.game = g = SupGame(world, two)
         vm.changes = []
         fns, gls = names_of(os.path.join(src_dir, art + '.c'))
         F = lambda n, *a_: vm.call(vm.func(fns[n]), list(a_))  # noqa: E731
@@ -2106,84 +2110,127 @@ def support_tests(arts, check, stage_root=None):
             if vm.g.get(gls['cm_broken'], 0) and broke is None:
                 broke = f
         box = tuple(round(g.vars.get(0x0F0003DB + k, 0.0), 2) for k in range(4))
-        return broke, box, vm, gls
+        return broke, box
+
+    PW, PH = 30.99, 46.97                   # an L1 pillar
+    WW, WH = 330 * 0.13048 * 0.625, 533 * 0.75 * 0.13048 * 0.625     # an L1 wall section
+    WALL = 1 + 8 + 512 * 200                # a wall section's parameter: facing right, its 1st, on the stage plane
 
     def floor(w, x0=-100.0, x1=100.0, y=0.0, passable=False):
         w.lines.append((x0, y, x1, y, 0.0, 1.0, passable))
-    # a pillar floating (fired at nothing: made in the air) breaks when its growth ends (60 frames at L1)
-    w = World()
-    broke, box, vm, gls = block('cempillar', 3, 0.0, 60.0, 1, w)
-    check(broke is not None and 58 <= broke <= 64, 'v2.7 a pillar in the air touching nothing: broken as its growth '
-          'ends (frame %s; box %s)' % (broke, box))
-    w = World()
-    floor(w)
-    broke, box, vm, gls = block('cempillar', 3, 0.0, 0.0, 1, w)
-    check(broke is None, 'v2.7 a pillar on the floor: stands (box %s)' % (box,))
-    # a pillar touching only a stage wall (its side against it)
-    w = World()
-    w.lines.append((25.0, 100.0, 25.0, -50.0, -1.0, 0.0, False))      # a wall facing left at x 25
-    broke, box, vm, gls = block('cempillar', 3, 25.0 - 15.49, 30.0, 1, w)
-    check(broke is None and abs(box[2] - 25.0) < 0.6, 'v2.7 a pillar in the air touching only a stage wall: stands '
-          '(box %s)' % (box,))
-    # a pillar under a floating slab, its top against the slab's underside (the slab: solid sides / underside, a
-    # drop-through top: the cave's K_SLAB)
-    w = World()
-    w.add_box(-40.0, 47.0, 40.0, 53.5)
-    w.lines = [l_ if not (l_[5] > 0.5) else l_[:6] + (True,) for l_ in w.lines]
-    broke, box, vm, gls = block('cempillar', 3, 0.0, 0.0, 1, w)
-    check(broke is None and box[3] <= 47.05, 'v2.7 a pillar (from the air, 47 tall) its top against a floating slab\'s '
-          'underside: stands (box %s)' % (box,))
-    # a wall section on a slab (its top: a drop-through line) stands
-    w = World()
-    w.add_box(-40.0, -6.5, 40.0, 0.0)
-    w.lines = [l_ if not (l_[5] > 0.5) else l_[:6] + (True,) for l_ in w.lines]
-    broke, box, vm, gls = block('cemwall', 5, 0.0, 0.0, 1 + 8 + 512 * 200, w)
-    check(broke is None, 'v2.7 a wall section standing on a slab: stands (box %s)' % (box,))
-    # chain: wall section on a pillar on the floor stands; the pillar breaks -> the section on its next check
-    w = World()
-    floor(w)
-    w.add_box(-15.49, 0.0, 15.49, 46.97)
-    pil = list(w.lines[-4:])
-    broke, box, vm, gls = block('cemwall', 5, 0.0, 46.97, 1 + 8 + 512 * 200, w, frames=120)
-    check(broke is None, 'v2.7 chain: a wall section on a pillar on the floor stands')
-    def drop_pillar(world):
-        for l_ in pil:
-            world.lines.remove(l_)
-    w = World()
-    floor(w)
-    w.add_box(-15.49, 0.0, 15.49, 46.97)
-    pil = list(w.lines[-4:])
-    broke, box, vm, gls = block('cemwall', 5, 0.0, 46.97, 1 + 8 + 512 * 200, w, frames=120, change=(60, drop_pillar))
-    check(broke is not None and 60 <= broke <= 67, 'v2.7 chain: its pillar breaks at 60 -> the section breaks on its '
-          'next check (%s)' % broke)
-    # a platform carrying a block away (Battlefield's left platform; Smashville's lvd isn't in the uploads: its
-    # moving platform taken away instead)
-    bf = os.path.join(stage_root or '', 'stage', 'melee', 'BattleField_f', 'param', 'BattleField_f00.lvd')
-    if stage_root and os.path.exists(bf):
+
+    def slab(w, x0, y0, x1, y1):            # a slab as the cave makes it: solid sides / underside, a drop-through top
+        w.add_box(x0, y0, x1, y1)
+        w.lines = [l_ if not (l_[5] > 0.5 and l_[1] == y1 and l_[3] == y1) else l_[:6] + (True,) for l_ in w.lines]
+
+    def blk(w, x0, y0, x1, y1):             # another pillar / wall section (its collision inset as cm_box makes it)
+        e = 0.02
+        w.add_box(x0 + e, y0 + e, x1 - e, y1 - e)
+        return list(w.lines[-4:])
+
+    def cases(two):
+        out = []
+        # 1. a pillar in the air touching nothing breaks when its growth ends (60 frames at L1)
         w = World()
-        w.add_lvd(bf)
-        plats = [l_ for l_ in w.lines if l_[6]]
-        lx = min(l_[0] for l_ in plats)
-        left = [l_ for l_ in plats if min(l_[0], l_[2]) < lx + 1.0]
-        py = left[0][1]
-        px = (left[0][0] + left[0][2]) / 2
-        broke, box, vm, gls = block('cempillar', 3, px, py, 1, w)
-        check(broke is None, 'v2.7 Battlefield: a pillar on its left platform (%.1f, %.1f): stands' % (px, py))
-        def gone(world):
-            for l_ in left:
-                world.lines.remove(l_)
+        r, box = block('cempillar', 3, 0.0, 60.0, 1, w, two)
+        out.append((r is not None and 58 <= r <= 64, 'a pillar in the air touching nothing: broken as its growth ends '
+                    '(frame %s)' % r))
+        # 2. on the floor: stands
         w = World()
-        w.add_lvd(bf)
-        left = [l_ for l_ in w.lines if l_[6] and min(l_[0], l_[2]) < lx + 1.0]
-        broke, box, vm, gls = block('cempillar', 3, px, py, 1, w, frames=150, change=(90, gone))
-        check(broke is not None and 90 <= broke <= 97, 'v2.7 Battlefield: the platform under it gone (as a moving '
-              'platform carrying it away) at 90 -> broken at %s' % broke)
-    else:
+        floor(w)
+        r, box = block('cempillar', 3, 0.0, 0.0, 1, w, two)
+        out.append((r is None, 'a pillar on the floor: stands'))
+        # 3. touching only a stage wall (its side against it)
+        w = World()
+        w.lines.append((25.0, 100.0, 25.0, -50.0, -1.0, 0.0, False))
+        r, box = block('cempillar', 3, 25.0 - PW / 2, 30.0, 1, w, two)
+        out.append((r is None, 'a pillar in the air against a stage wall only: stands (box %s)' % (box,)))
+        # 4. its top against a floating slab's underside
+        w = World()
+        slab(w, -40.0, PH, 40.0, PH + 6.5)
+        r, box = block('cempillar', 3, 0.0, 0.0, 1, w, two)
+        out.append((r is None, 'a pillar (in the air) whose top touches a floating slab\'s underside: stands'))
+        # 5. a wall section on a slab
+        w = World()
+        slab(w, -40.0, -6.5, 40.0, 0.0)
+        r, box = block('cemwall', 5, 0.0, 0.0, WALL, w, two)
+        out.append((r is None, 'a wall section standing on a slab: stands'))
+        # 6. a pillar beside a floating slab (the slab's side): the slab counts as ground from any side
+        w = World()
+        slab(w, PW / 2, 10.0, PW / 2 + 60.0, 16.5)
+        r, box = block('cempillar', 3, 0.0, 0.0, 1, w, two)
+        out.append((r is None, 'a pillar in the air touching only a floating slab\'s side: stands'))
+        # 7. a pillar standing on a wall section on the floor stays
+        w = World()
+        floor(w)
+        blk(w, -WW / 2, 0.0, WW / 2, WH)
+        r, box = block('cempillar', 3, 0.0, WH, 1, w, two)
+        out.append((r is None, 'a pillar standing on a wall section on the floor: stands'))
+        # 8. chain: the wall section under it breaks -> the pillar on its next check
+        w = World()
+        floor(w)
+        under = blk(w, -WW / 2, 0.0, WW / 2, WH)
+        r, box = block('cempillar', 3, 0.0, WH, 1, w, two, frames=150,
+                       change=(90, lambda world: [world.lines.remove(l_) for l_ in under]))
+        out.append((r is not None and 90 <= r <= 97, 'chain: the wall section under it breaks at 90 -> the pillar '
+                    'breaks on its next check (%s)' % r))
+        # 9. the screenshot's cluster: a floating pillar with wall sections joined to its side and on its top. The pillar
+        # (only blocks beside / above it) breaks as its growth ends; the section on its top stands on it until then and
+        # breaks on its next check after; the section joined to its side (nothing under it) breaks
+        px0, py0 = 0.0, 40.0
+        w = World()
+        blk(w, px0 + PW / 2, py0, px0 + PW / 2 + WW, py0 + WH)              # joined to its right side
+        blk(w, -WW / 2, py0 + PH, WW / 2, py0 + PH + WH)                    # on its top
+        r, box = block('cempillar', 3, px0, py0, 1, w, two)
+        out.append((r is not None and 58 <= r <= 64, 'the cluster (a floating pillar, wall sections joined to its side '
+                    'and on its top): the pillar breaks as its growth ends (%s)' % r))
+        w = World()
+        pil = blk(w, -PW / 2, py0, PW / 2, py0 + PH)
+        blk(w, PW / 2 + WW, py0, PW / 2 + 2 * WW, py0 + WH)                 # another section beyond it
+        r, box = block('cemwall', 5, PW / 2 + WW / 2, py0, WALL, w, two)
+        out.append((r is not None and r <= 16, 'the cluster: a section joined to the pillar\'s side (and to another '
+                    'section), nothing under it: breaks at its first check (%s)' % r))
+        w = World()
+        pil = blk(w, -PW / 2, py0, PW / 2, py0 + PH)
+        r, box = block('cemwall', 5, 0.0, py0 + PH, WALL, w, two, frames=150,
+                       change=(61, lambda world: [world.lines.remove(l_) for l_ in pil]))
+        out.append((r is not None and 61 <= r <= 68, 'the cluster: the section on the pillar\'s top stands on it, '
+                    'then breaks on its next check after the pillar went (61 -> %s)' % r))
+        # 10. two floating blocks side by side: both break
+        w = World()
+        blk(w, PW / 2, 30.0, PW / 2 + PW, 30.0 + PH)
+        r, box = block('cempillar', 3, 0.0, 30.0, 1, w, two)
+        out.append((r is not None and 58 <= r <= 64, 'two floating pillars side by side: this one breaks as its growth '
+                    'ends (%s), and so does the other by the same rule' % r))
+        # 11. a platform carrying it away (Battlefield's left platform; Smashville's lvd isn't in the uploads)
+        bf = os.path.join(stage_root or '', 'stage', 'melee', 'BattleField_f', 'param', 'BattleField_f00.lvd')
+        if stage_root and os.path.exists(bf):
+            w = World()
+            w.add_lvd(bf)
+            plats = [l_ for l_ in w.lines if l_[6]]
+            lx = min(min(l_[0], l_[2]) for l_ in plats)
+            left = [l_ for l_ in plats if min(l_[0], l_[2]) < lx + 1.0]
+            py = left[0][1]
+            px = (left[0][0] + left[0][2]) / 2
+            r, box = block('cempillar', 3, px, py, 1, w, two)
+            out.append((r is None, 'Battlefield: a pillar on its left platform: stands'))
+            w = World()
+            w.add_lvd(bf)
+            left = [l_ for l_ in w.lines if l_[6] and min(l_[0], l_[2]) < lx + 1.0]
+            r, box = block('cempillar', 3, px, py, 1, w, two, frames=150,
+                           change=(90, lambda world: [world.lines.remove(l_) for l_ in left]))
+            out.append((r is not None and 90 <= r <= 97, 'Battlefield: its platform taken away at 90 -> broken at %s' % r))
+        return out
+    one = cases(False)
+    two = cases(True)
+    for (ok1, w1), (ok2, w2) in zip(one, two):
+        check(ok1, 'v2.7 support (one-sided line test): ' + w1)
+        check(ok2 and ok1 == ok2, 'v2.7 support (two-sided line test): ' + w2)
+    if not (stage_root and os.path.exists(os.path.join(stage_root, 'stage'))):
         check(False, 'v2.7 support: no stage root given (argv 4): the platform case not run')
     src = open(os.path.join(src_dir, 'cemslab.c')).read()
     check('cm_support_check()' not in src.split('void cm_run()')[1], 'v2.7 the slab: never checked (the user\'s '
           'exception: it never breaks for want of ground)')
-
 
 def main():
     path = sys.argv[1]

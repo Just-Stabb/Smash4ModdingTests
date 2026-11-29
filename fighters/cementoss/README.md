@@ -60,23 +60,31 @@ left, a ledge, round him, the start clear of him), all passing.
   (vanish this long after the surface / the wall it was set on is gone) are read for every bullet (MHUR.exe 0x143caeb3a /
   0x143caebca), but Cementoss's DB sets them only for gamma's slab (1.0 / 1.2 s); the pillar (Unique1) and beta's
   wall (Unique2) have none. The slab is exempt here (the user), so the rule for pillars and walls is the coordinator's.
-- A pillar / wall section is supported while it touches stage collision (floors, platforms, walls, ceilings) or another
-  block (cement is stage collision; a slab's drop-through top and its solid underside count): line tests out of each
-  of its four faces at three points (from 0.3 inside to 1.5 out; the game's line test meets a line from its front
-  only, so the block's own lines don't count). Checked when its growth ends and every 6 frames after; unsupported it
-  breaks at once (collision gone, the quick crumble). Slabs never checked.
-- Chains: a block resting only on one that breaks loses it and breaks on its next check (up to 6 frames later).
-  Not covered: two blocks propping only each other in the air after their ground went (no shared state between the
-  blocks: the owner's shared variables are all used) stay up.
-- Beta's link choice: **each section its own block** (MHUR's wall is 4 - 8 bullets, each set on the ground its generator
-  found; the sections overlap their neighbours, so a section's probes don't see them). A section off the stage plane
-  (a Z row) has no collision and isn't checked.
-- Tests (`cementoss_msc_test.py` `support_tests`, the articles' MSC against a line-test world): a floating pillar
-  breaks as its growth ends (frame 61), one on the floor stands, one touching only a stage wall stands, one whose top
-  touches a floating slab's underside stands, a wall section on a slab stands, a wall section on a pillar on the floor
-  stands and breaks 4 frames after the pillar goes, Battlefield's left platform: a pillar on it stands and breaks the
-  frame after the platform is taken away (Smashville's lvd isn't in the uploads: its moving platform simulated that
-  way), the slab never checked.
+- **Directional** (so a cluster can't hold itself up: the user's screenshot): a pillar / wall section is supported while
+  something is **under** it (a probe down out of its bottom meets stage, a slab or another block), or a probe out of a
+  **side or its top** meets **stage or a slab** (a pillar / wall block counts only from below: "below" has no cycle, so
+  a floating cluster loses its lowest block first, then the rest, a check at a time; a chain on the ground holds).
+  What a side / top probe met: a slab or a stage platform when a drop-through line is near (line tests with and without
+  passable lines, 21 up / down through it); else a pillar / wall block when it is a closed box no deeper than a block
+  along the probe (a probe back from 95 past the contact meets its far face; the longest block is 94); else stage.
+  Probes: 3 a face (0.15 / 0.5 / 0.85 along it), 1.5 out, plus a sweep along each side and the top 0.3 outside it for
+  a slab touching between them (counted only when a drop-through line is there). Checked when its growth ends and
+  every 6 frames after; unsupported it breaks at once (collision gone, the quick crumble). Slabs never checked.
+- **Either line test**: each block's collision is its box inset 0.02 (`cm_box`), and its probes start 0.01 inside its
+  nominal face: outside its own collision (never met, one-sided or two-sided) and before anything touching it (at the
+  nominal face), which is met either way. Tested with the test model's line test one-sided and two-sided: the same.
+- Limits: a stage piece thinner than 95 across reads as a block from the side or above (a pillar touching only that is
+  not held); a stage platform within 21 of a block's contact reads as ground.
+- Beta's link choice: **each section its own block** (MHUR's wall is 4 - 8 bullets, each set on the ground its
+  generator found). A section off the stage plane (a Z row) has no collision and isn't checked.
+- Tests (`cementoss_msc_test.py` `support_tests`, the articles' MSC against a line-test world, one-sided and
+  two-sided): a floating pillar breaks as its growth ends; on the floor, against a stage wall only, its top against a
+  floating slab's underside, beside a floating slab's side: stands; a wall section on a slab stands; a pillar on a
+  wall section on the floor stands and breaks on its next check after the section goes; the screenshot's cluster (a
+  floating pillar, wall sections joined to its side and on its top): the pillar breaks as its growth ends, the side
+  section at its first check, the top one on its next check after the pillar; two floating pillars side by side
+  break; Battlefield's left platform: a pillar on it stands, breaks the frame after the platform goes (Smashville's
+  lvd isn't in the uploads); the slab never checked.
 
 ### Jab hitstun (the user: "jabs don't have enough hitstun to connect into themselves")
 

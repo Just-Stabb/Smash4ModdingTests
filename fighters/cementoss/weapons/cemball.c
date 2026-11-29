@@ -978,24 +978,81 @@ float cm_shake_x()
 // "that's how it works in MHUR"): MHUR's projectile DB gives a block a delay to vanish once the surface it was set on is
 // gone (設置先が存在しない時に消えるまでのディレイ / 設置先の壁が..., read for every bullet: MHUR.exe 0x143caeb3a /
 // 0x143caebca) but sets it only for gamma's slab (1.0 / 1.2 s), and the slab is exempt here (the user's exception:
-// it never breaks for want of ground and counts as ground itself). The rest is the coordinator's rule: a pillar / wall
-// section is supported while it touches stage collision (floors, platforms, walls, ceilings, ledges) or another block
-// (cement is stage collision: the cave's grounds, a slab's top and underside included): short line tests out of each
-// of its four faces (3 along each, from 0.3 inside to 1.5 out; the line test meets a line only from its front, so its
-// own lines aren't seen). Checked when its growth ends, then every 6 frames; unsupported, it breaks (its collision gone
-// at once, the quick crumble). A chain falls in turn: a block standing only on one that broke loses it and breaks on
-// its next check. Two blocks propping only each other in the air after their ground went stay (no shared state
-// between blocks: the owner's shared variables are all in use); a beta wall's sections each stand on their own (they
-// overlap their neighbours, so a section's probes don't see them: the link choice "each section its own block", as
-// MHUR's wall is four to eight bullets, each set on the ground its generator found)
-int cm_probe(float x0, float y0, float x1, float y1)
+// it never breaks for want of ground and counts as ground). The rest is the coordinator's rule, directional so that a
+// cluster of blocks can't hold itself up: a pillar / wall section is supported while
+//   - something is under it (a probe down out of its bottom meets stage, a slab or another block), or
+//   - a probe out of a side or its top meets stage collision or a slab: not a pillar / wall block (one of those
+//     counts only from below: "below" makes no cycle, so a floating cluster loses its lowest block first, then the
+//     rest, a check at a time; a chain on the ground holds).
+// What a side / top probe met: a slab or a stage platform if a drop-through line is near (line tests with and without
+// passable lines, 21 up / down through it: a slab is 19.5 thick at most); else a block if it is a closed box no deeper
+// than a block along the probe (a probe back from 95 past the contact meets its far face; the longest block is 94),
+// else stage (a stage piece thinner than 95 across reads as a block: not counted from the side).
+// Line tests either way: each block's collision is its box inset by cm_inset() (cm_box), and its probes start
+// cm_inset() / 2 inside its nominal face: outside its own collision, so they never meet it, one-sided or two-sided,
+// while something touching its face (at the nominal face) is met. 3 probes a face (0.15 / 0.5 / 0.85 along it), 1.5
+// out. Checked when its growth ends, then every 6 frames; unsupported, it breaks (its collision gone at once, the quick
+// crumble). A beta wall's sections each stand on their own (each MHUR section is its own bullet set on its own ground).
+// A slab touching a side between the probes: a sweep along the side 0.3 out (cm_supported's last part)
+float cm_inset() { return 0.02f; }
+float cm_hx;            // the last probe's contact (world)
+float cm_hy;
+
+int cm_probe(float x0, float y0, float x1, float y1, int pass)
 {
     WorkModule(0, x0, 0x0f0003d0);
     WorkModule(0, y0, 0x0f0003d1);
     WorkModule(0, x1, 0x0f0003d2);
     WorkModule(0, y1, 0x0f0003d3);
-    WorkModule(0, 3.0f, 0x0f0003d4);    // world space, passable platforms counted
-    return WorkModuleF(0, 0x0f0003d4) > 0.5f;
+    if (pass)
+    {
+        WorkModule(0, 3.0f, 0x0f0003d4);    // world space, passable platforms counted
+    }
+    else
+    {
+        WorkModule(0, 1.0f, 0x0f0003d4);    // solid lines only
+    }
+    if (WorkModuleF(0, 0x0f0003d4) < 0.5f)
+    {
+        return 0;
+    }
+    cm_hx = WorkModuleF(0, 0x0f0003d6);
+    cm_hy = WorkModuleF(0, 0x0f0003d7);
+    return 1;
+}
+
+// a drop-through line within 21 above / below (x, y): a slab's top or a stage platform
+int cm_passable_near(float x, float y)
+{
+    float y3;
+    if (cm_probe(x, y + 21.0f, x, y - 21.0f, 1) == 0)
+    {
+        return 0;
+    }
+    y3 = cm_hy;
+    if (cm_probe(x, y + 21.0f, x, y - 21.0f, 0) == 0)
+    {
+        return 1;
+    }
+    return y3 > cm_hy + 0.01f;
+}
+
+// what a probe out of a side / the top (direction dx, dy) met at the contact: 1 support (stage or a slab), 0 a block
+int cm_side_support(float dx, float dy)
+{
+    float px;
+    float py;
+    px = cm_hx;
+    py = cm_hy;
+    if (cm_passable_near(px + dx * 0.5f, py + dy * 0.5f))
+    {
+        return 1;
+    }
+    if (cm_probe(px + dx * 95.0f, py + dy * 95.0f, px + dx * 0.1f, py + dy * 0.1f, 0))
+    {
+        return 0;                       // a closed box no deeper than a block: a pillar / wall
+    }
+    return 1;
 }
 
 int cm_supported(float x0, float y0, float x1, float y1)
@@ -1004,30 +1061,53 @@ int cm_supported(float x0, float y0, float x1, float y1)
     float u;
     float px;
     float py;
+    float e;
+    e = cm_inset() * 0.5f;
     k = 0;
     while (k < 3)
     {
         u = 0.15f + 0.35f * (float)k;   // 0.15, 0.5, 0.85 along each face
         px = x0 + (x1 - x0) * u;
         py = y0 + (y1 - y0) * u;
-        if (cm_probe(px, y0 + 0.3f, px, y0 - 1.5f) || cm_probe(px, y1 - 0.3f, px, y1 + 1.5f) ||
-            cm_probe(x0 + 0.3f, py, x0 - 1.5f, py) || cm_probe(x1 - 0.3f, py, x1 + 1.5f, py))
+        if (cm_probe(px, y0 + e, px, y0 - 1.5f, 1))
+        {
+            return 1;                   // under it: anything
+        }
+        if (cm_probe(px, y1 - e, px, y1 + 1.5f, 1) && cm_side_support(0, 1.0f))
+        {
+            return 1;
+        }
+        if (cm_probe(x0 + e, py, x0 - 1.5f, py, 1) && cm_side_support(-1.0f, 0))
+        {
+            return 1;
+        }
+        if (cm_probe(x1 - e, py, x1 + 1.5f, py, 1) && cm_side_support(1.0f, 0))
         {
             return 1;
         }
         k += 1;
+    }
+    // a slab / platform touching a face between the probes (a slab is only 6.5 thick): a sweep along each side and the
+    // top, 0.3 outside it; what it meets counts only if a drop-through line is there (a slab / a platform)
+    if (cm_probe(x0 - e - 0.3f, y0 + e, x0 - e - 0.3f, y1 - e, 1) && cm_passable_near(cm_hx - 0.5f, cm_hy) ||
+        cm_probe(x1 + e + 0.3f, y0 + e, x1 + e + 0.3f, y1 - e, 1) && cm_passable_near(cm_hx + 0.5f, cm_hy) ||
+        cm_probe(x0 + e, y1 + e + 0.3f, x1 - e, y1 + e + 0.3f, 1) && cm_passable_near(cm_hx, cm_hy + 0.5f))
+    {
+        return 1;
     }
     return 0;
 }
 
 int cm_support_check()                  // in its standing phase: 1 when it has to break now
 {
+    float e;
     if (cm_live == 0 || cm_pt % 6 != 1)
     {
         return 0;
     }
-    if (cm_supported(WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), WorkModuleF(0, 0x0f0003dd),
-                     WorkModuleF(0, 0x0f0003de)))
+    e = cm_inset();                     // its nominal box: the collision (read back) less the inset
+    if (cm_supported(WorkModuleF(0, 0x0f0003db) - e, WorkModuleF(0, 0x0f0003dc) - e, WorkModuleF(0, 0x0f0003dd) + e,
+                     WorkModuleF(0, 0x0f0003de) + e))
     {
         return 0;
     }
@@ -1060,10 +1140,10 @@ int cm_box(float x0, float y0, float x1, float y1, int op)
     {
         return 0;                       // broken: no collision while it crumbles
     }
-    WorkModule(0, x0, 0x0f0003db);
-    WorkModule(0, y0, 0x0f0003dc);
-    WorkModule(0, x1, 0x0f0003dd);
-    WorkModule(0, y1, 0x0f0003de);
+    WorkModule(0, x0 + cm_inset(), 0x0f0003db);     // v2.7: the collision inset a little (cm_supported's probes)
+    WorkModule(0, y0 + cm_inset(), 0x0f0003dc);
+    WorkModule(0, x1 - cm_inset(), 0x0f0003dd);
+    WorkModule(0, y1 - cm_inset(), 0x0f0003de);
     WorkModule(0, (float)op + 0, 0x0f0003df);
     st = (int)(WorkModuleF(0, 0x0f0003df) + 0.5f);
     if (st == 1 || st == 2)
