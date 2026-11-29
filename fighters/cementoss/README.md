@@ -7,6 +7,10 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## Status: v2.2 (`scratchpad/cementoss_v2_2.zip`, over v2.1): the user's 17 bugs from Cemu (`bugs_v2.md`), MHUR's own timing / data
+
+See "v2.2" below (before "v2"). Earlier versions' notes follow, unchanged where v2.2 doesn't say otherwise.
+
 ## Status: v2.1 (`scratchpad/cementoss_v2_1.zip`, over v2): he crawls (see "v2.1: the crawl")
 
 ## Status: v2 (`scratchpad/cementoss_v2.zip`, over v1): his three specials with cement collision, the skill HUD, MHUR sounds / voice, the facing fix, Ch000's shared animations, the air tech
@@ -175,6 +179,102 @@ Everything: the slot and executable, the model / costumes / textures in Smash 4'
 chain, the forward air's tracking (energy 3 / 1 in an aerial is Hero's fix 88 pattern, which was), the retargeted
 Mario moves' hitboxes on his bones, the hurtboxes, the ledge hang, the portraits / CSS, the loser panel framing, the
 sounds with Mario in the match.
+
+## v2.2
+
+Install over v2.1 (only the changed files): `INSTALL_TO_code/cross_f.rpx` = **exe_v46z_gkb21_cem5** (sha1 1e92088d...:
+cem4 + the cave's new safety pass; the weapon kinds, Greninja's case, Kirby's pool hooks and the sound-alias row as
+before), `INSTALL_TO_data/` (his body motions, the four articles' models / motions / scripts / MSC, his MSC and body
+scripts, sound banks + soundseq, the HUD's `ui/info/dmg`), `INSTALL_TO_data_and_data_us_en/param/fighter/`
+(`fighter_param.bin`: run / dash speeds; `fighter_param_vl_cementoss.bin`: the jab / forward air IASA).
+
+### Where every value comes from
+
+"MHUR data" = read from MHUR's own files: the montages / sequences (raw `Character/Ch101/Animation/**`, through
+`tools/cementoss_mhur_timing.py` -> `fighters/cementoss/mhur_timing.json`), the meshes (`Effect/Mesh/*.pskx`), the
+Cascade effect props, the ParamDB master tables (`ParamDB/MasterParam/*.json`, group / row Ch101). "guess" = no MHUR
+data for it in the uploads.
+
+| value | v2.2 | source |
+|---|---|---|
+| every MHUR-sourced motion's speed | MHUR's real play time at 60 fps: sequence RateScale (1) x montage segment rate (1) x the `ANS_AttackAnimSpeed` time stretch (`_defaultRate`) | MHUR data (montages) |
+| jab 1 / 2 / 3: hit frames | 14-17 / 11-13 / 12-14, 18-19, 23-25 (the third hit 地上格闘4: a launch) | MHUR data (`ANS_Attack`) |
+| jab: next jab (flag 0x2100000D, which v1 left out: bug 16) | jab 1 frame 28, jab 2 frame 23 | MHUR data (`AN_AttackComboChain`) |
+| IASA (vl cancel frame) | jab 44 / 36 / 51, forward air 36 | MHUR data (`AN_ReturnToNormal`) |
+| forward air hit / homing / landing lag | hit 13-24, homing frames 1-15 at most 3.26 a frame (1500 cm/s), landing lag 3-36 | MHUR data (`ANS_Attack`, `ANS_AttackChase _initialSpeed`, `AN_SetEnableAttackLanding`) |
+| specials' frames (MSC) | alpha shot 44 (fire 1); beta slam 23 / 33, hold loop 59, rise 14, flip 11, dive loop 15, landing slam 25 / 38, air end 16; gamma start 6, hold loop 20, fling 47 (fire 1) | MHUR data (montages + `AN_ProjectileNotify` / `BP_ProjectileNotify2`) |
+| loops | Wait1-3: co000's Loop section (0.8 - 1.83 s); beta's hold sa001 and gamma's hold segment eased into their start (loop_blend) | MHUR data (sections) / seam blend (mine) |
+| damage | ball / pillar / wall / ball / slab per level = DamageValue / 7.5 (alpha 個性1 + 個性1(柱), beta 個性2, gamma 個性3 + 個性3(柱); jabs 地上格闘1-4, forward air 空中格闘1) | MHUR ParamDB DamageParamTable |
+| hit kind | DamageType 1 no flinch (alpha's ball: flinchless, 0 knockback), 2 a flinch (gamma's ball: 361 / KBG 30 / BKB 20), 3 a launch (KBG 60 + 25 x HitPower, BKB 40) the way DirectionType says (structures 4: up / the growth; wall 1: forward 40) | MHUR ParamDB (DamageType / HitPower / DirectionType); the Smash numbers from them: mine |
+| magazines | as v2 (the table matched) | MHUR ParamDB MagazineParamTable (identical to design.md's) |
+| block sizes | pillar (alpha) = SM_ef_Ch101_wall_00: 24.1 wide x 64.9 tall (43 deep); wall section (beta) = wall_01: 24.8 x 64.9 (24.5 deep); slab (gamma) = wall_02: 65.3 x 6.5 (65.3 deep); ball r 7.2 (hitbox 5.8); x1 / 1.15 / 1.3 at L1 / L2 / L3 | MHUR data (meshes, cm x 23.5 / 180.1: his SK_Ch101 is 180.1 cm); which mesh is which: the skills' break effects' pieces (wallBreak_00-09 / 10-19 / 20-29) and the projectile generators (Unique1 / WrappedUnique2 / Unique3); the x1.15 / x1.3: guess |
+| block orientation | broad side across the shot (seen edge-on from the camera), as MHUR faces a wall to its shooter | MHUR (meshes); preview `blocks.png` |
+| run / dash | run max 1.833 (walk 1.1 x DashLastSpeed / RunLastSpeed 1000 / 600), dash 1.467 (x DashInitial / DashLast 0.8); walk, jumps, gravity: Mario's | MHUR ParamDB ActionParamTable (Ch101; ActionParamSGTable is the same row plus ParkourableAssistMaxHeight: SG not used) as ratios on his Smash walk |
+| crawl 0.66 | CrouchMoveRate 0.6 x walk | MHUR ParamDB ActionParamTable |
+| block health | pillar 40, wall section 50, slab 30 (x size); an attack's clank with its detector hitbox takes 8 | guess (MHUR gives none; BGDamageRate 1.0: attacks hurt cement fully) |
+| rise / spread times | pillar 18, wall section 12, slab 15 frames | guess |
+| projectile speeds / life | alpha 3.2, gamma 2.6 a frame, 2 s | guess (life: website) |
+| hold limits | alpha 3 s, beta 90 frames, a section every 8 frames, 4 sections | guess |
+| air tech | user's numbers (x0.3, 12 units / 8 frames + 0.5, intangible 10, act 16); MHUR's BP_ActionDamageAirRecover constants (Kismet scan: 0.8, 0.3, 800 / 200 / 1.0, 200 / -10 / 500, 0.4, 1.5) noted as leads only | user / MHUR blueprint leads |
+
+### The bugs (`bugs_v2.md`) and what changed
+
+1. **Walk / dash / run didn't move him**: Smash moves walks, runs and rolls by the motion's root (TransN) travel and
+   MHUR's clips have none. Walk Slow / Middle / Fast, Run, the forward roll (EscapeF) and the tech roll (PassiveStandF)
+   now carry Mario's travel per frame (`motions.json` `"move": "base"`, `tools/ue4_fighter.py base_root`: his own curve
+   when the lengths match, else its rate per frame). Every other MHUR / Ch000 motion was checked: the rest of Mario's
+   travelling motions (dash attack, get-up rolls, ledge, items) are Mario's retargeted ones with his travel.
+2. **Air tech**: the tumble's momentum is the damage energy (4 / 5), which v2 left on, and v2's speeds (KineticModule op
+   0x11 on energy 3) do nothing in the air. Now: the damage energies off at the tech's start, and every speed through
+   the energies' reset (op 0xE: Mario's cape does it so) - `cem_set_speed`.
+3. **Forward air**: the same speed fix (it only got gravity's part before); the area now 40 above / below him too;
+   MHUR's chase window and speed.
+4. / 5. **No hitboxes**: the articles' ACMD hitbox waited for FRAME 1 of a motion played at rate 0. Their MSC now makes
+   the hitbox every frame through AttackModule op 0x272C (ACMD Extended_Special_Hitbox's own path): the balls while
+   they fly, the pillar / wall section / slab only while growing (a capsule base to tip, launching the way it grows).
+6. **Choppy aim**: the aim strips are interleaved (frame = time x 13 + aim): the MSC sets a fractional aim index, and
+   the game's own in-between of two frames blends the two neighbouring aims: the arms follow the stick continuously.
+7. **Loops**: Wait1-3 loop MHUR's Loop section only; the holds' loops are seamless (loop_blend); the strips loop inside
+   their own segment.
+8. **Growth blocked by fighters**: the cave no longer holds a box for a fighter: he rides the top, or is pushed out of
+   the side / onto the top / under it (`tools/cementoss_cave.c cem_safety`; cave test: 72 / 0).
+9. / 15. **Orientation / size**: the blocks rebuilt from MHUR's meshes at his scale and orientation (above).
+10. / 11. / 13. **Beta**: built as sections - each step (8 frames while held) one more column next to the last on a grid
+   of its width: forward on neutral or forward, Z only when steered there (one row each way), never onto itself, never
+   back behind its start on the stage line unless it has been in Z, around him (into the screen) instead of through
+   him, never past a ledge. Sections never move or grow sideways (no jutting); collision only for the stage-plane ones.
+12. **Breakable**: health per block; while standing a harmless detector hitbox (0 damage, no flinch, no effect) clanks
+   with attacks (AttackModule op 0x2726, kind 0) and each clank takes 8; at 0 it breaks (crumbles at once). MHUR's
+   break effects (wallBreak_*) are Cascade particle systems: not built (effects are a to-do); no crack textures yet.
+14. **Aim behind**: never: a back input aims straight up / down (or keeps the aim when level), no turn.
+16. **Cancel windows**: MHUR's (above); the jab combo flag v1 had left out.
+17. **HUD**: each slot 2.5x, the three stacked above his portrait, lower (previews `hud_before_after.png`; fits a
+   4-player panel, clear of the percentage and name).
+- **Taunts** (the user): actionable from their first frame (the Wait status's transitions in the appeal loop, `func_690`:
+  tested walk / jump / special / shield), each says its emote's own line (MHUR's emNNN with VoCh101_EmotionNNN)
+  through a voice pick (Low_Voice_Clip 0x8000000B-D) at once, not cut when cancelled.
+- **Voice pools** (the user): MHUR's cues pick among their waveforms; the variants are added (tones 51-76 at Mario's
+  labels 0x36-0x4F) and the voice picks roll among each pool (equal weights: MHUR's ACB pick rule isn't in the decoded
+  cue sheets): attacks (Attack1 / S / M _0-2), strong attacks (L / L2 _0-2), damage (DamageMedium_0-4), launched
+  (BlowOff_0-2 + Hard_0-4), teeter (Surprise_0-2); the skills' lines one of AttackUnique1S / 2S / 3S / UniqueAir2S _0-2
+  at random (MSC randi).
+
+### Tests
+
+`cementoss_msc_test.py` 0 failures (v2's, v2.1's and: aim fractional / never behind, beta sections (attached, forward,
+Z, depth, facing left, ledge, around him), air tech energies, forward air 40 up / down, taunt cancels, MHUR timing of
+the specials / jabs / forward air against `mhur_timing.json`, the articles' damage per level 1-9 (never shared between a
+projectile and its structure), alpha no flinch / gamma flinch, the pillar's rising hitbox); `cementoss_cave_test.py`
+72 / 0 (the safety pass's pushes); msc_stack_check 0 (globals 115 / 128); `import_call_check` 0; port_check over v1,
+v2, v2.1, v2.2: the three non-Ultimate errors only (P1, R1, E12), the C4 warning gone. Previews: `blocks.png` (the
+blocks at growth stages, L1-L3, next to him), `aims.png`, `hud_before_after.png`.
+
+### Not known until tested in game
+
+The fractional strip frames' blend (the game interpolating a set frame), the article hitboxes from MSC (0x272C on a
+weapon), the clank-based breaking (a weapon's detector hitbox clanking with fighters' attacks: may also make an
+attacker rebound), the articles' turned hitbox axes (pillars from walls / ceilings), the energy resets in the air,
+the taunt sequences' persistence, the pushes' feel.
 
 ## v2
 
