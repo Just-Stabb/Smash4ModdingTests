@@ -1251,19 +1251,27 @@ int cw_rise()                           // (最大スケール - 初期スケー
     }
     return 9;
 }
-float cw_height()                       // the user (bug 34): 60 % of v2.4's 34.8 at level 1 (20.9), MHUR's 最大スケール
-{                                       // 0.75 / 1 / 1.4 over L1's (533 cm x it, ARiseCement): 20.9 / 27.8 / 39.0
+// v2.7 (the user: "adjust the size of the beta walls to match the other blocks"): the wall at the pillars' fraction of
+// MHUR's real size, 62.5 % (was 30 %), from MHUR's own dimensions: a section's height ARiseCement's 533 cm x 最大スケール
+// 0.75 / 1 / 1.4 (DB Unique2 L1 / L4 / L9; v2.5 had taken L1's as 1), its width SM_ef_Ch101_wall_00's 330 cm (the
+// mesh, its own at every level); x 0.13048 x 0.625. Before / after: height 20.88 / 27.84 / 38.97 -> 32.60 / 43.47 /
+// 60.85, width 12.96 -> 26.91
+float cw_scale() { return 0.625f; }     // the share of MHUR's size (the pillars': bug 34)
+float cw_height()
+{
+    float s;
+    s = 0.75f;
     if (cm_tier() == 2)
     {
-        return 38.97f;
+        s = 1.4f;
     }
-    if (cm_tier() == 1)
+    else if (cm_tier() == 1)
     {
-        return 27.84f;
+        s = 1.0f;
     }
-    return 20.88f;
+    return 533.0f * s * 0.13048f * cw_scale();
 }
-float cw_width() { return 12.96f; }     // the user (bug 34): 60 % of v2.4's 21.6 (wall_00's 330 cm at 30 %)
+float cw_width() { return 330.0f * 0.13048f * cw_scale(); }
 float cw_hp()                           // 体力 400 / 500 / 600 -> / 7.5
 {
     return (400.0f + 100.0f * (float)cm_tier()) / 7.5f;

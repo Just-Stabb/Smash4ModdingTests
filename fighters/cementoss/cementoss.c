@@ -39998,8 +39998,10 @@ int cem_b_hold_max()                    // the hold: until every section is plac
     return cem_b_count() * cem_b_step();        // places the rest during the rise)
 }
 int cem_b_step() { return 6; }          // 発射間隔 0.1 s
-float cem_b_reach() { return 11.74f - 0.5f * cem_b_w(); }   // 開始距離 300 cm to the first section's centre at the wall's
-                                                            // 30 % (11.7), less half its cell (cem_b_begin adds it back)
+float cem_b_scale() { return 0.625f; }  // v2.7 (the user): the wall at the pillars' share of MHUR's size (was 0.3)
+float cem_b_cm(float cm) { return cm * 0.13048f * cem_b_scale(); }
+float cem_b_reach() { return cem_b_cm(300.0f) - 0.5f * cem_b_w(); }    // 開始距離 300 cm to the first section's centre
+                                                            // (24.46; was 11.74), less half its cell (cem_b_begin adds it)
 float cem_b_body() { return 8.0f; }     // his body: half its width on the stage plane
 float cem_b_dive_v() { return 3.2f; }   // the dive's fall speed (a guess)
 
@@ -40009,9 +40011,9 @@ float cem_b_dive_v() { return 3.2f; }   // the dive's fall speed (a guess)
 // forward. Never back onto itself (a reversal is ignored), never back behind the first one on the stage line unless it
 // has been into Z, never through him (around him, into the screen), never past a ledge.
 float cem_b_size() { return 1.0f; }    // v2.3: one size at every level (MHUR's Projectile children)
-float cem_b_w() { return 11.55f * cem_b_size(); }     // v2.5: the sections' spacing (生成距離間隔 295 cm at the wall's 30 %:
-                                                        // the user's 60 % of v2.4's half; a section is 12.96 wide: they
-                                                        // overlap a little, as MHUR's)
+float cem_b_w() { return cem_b_cm(295.0f) * cem_b_size(); }    // the sections' spacing (生成距離間隔 295 cm: 24.06,
+                                                        // was 11.55; a section is 26.91 wide: they overlap a little,
+                                                        // as MHUR's)
 int cem_b_count()                       // v2.5: sections a wall (数): 4, 6 at levels 4 - 8, 8 at 9
 {
     return 4 + 2 * cem_tier(cem_lv_b);
@@ -40020,13 +40022,13 @@ float cem_b_down()                      // v2.5: how far down the next section l
 {
     if (cem_tier(cem_lv_b) == 2)
     {
-        return 52.85f;
+        return cem_b_cm(1350.0f);       // 110.07 (was 52.85)
     }
     if (cem_tier(cem_lv_b) == 1)
     {
-        return 39.14f;
+        return cem_b_cm(1000.0f);       // 81.53 (was 39.14)
     }
-    return 27.4f;
+    return cem_b_cm(700.0f);            // 57.07 (was 27.4)
 }
 float cem_wfy;          // v2.5: the ground the last floor test found (the next section stands on it)
 int cem_wcells3;
@@ -40210,7 +40212,7 @@ int cem_b_wanted()
 int cem_b_floor(float x)
 {
     WorkModule(0, x, 0x0f0003d0);
-    WorkModule(0, cem_wy + 11.74f, 0x0f0003d1);    // v2.5: MHUR's 生成検知+Z 300 cm / -Z (cem_b_down), at 30 %
+    WorkModule(0, cem_wy + cem_b_cm(300.0f), 0x0f0003d1);  // MHUR's 生成検知+Z 300 cm (24.46) / -Z (cem_b_down)
     WorkModule(0, x, 0x0f0003d2);
     WorkModule(0, cem_wy - cem_b_down(), 0x0f0003d3);
     WorkModule(0, 1.0f, 0x0f0003d4);    // world space, passable platforms counted

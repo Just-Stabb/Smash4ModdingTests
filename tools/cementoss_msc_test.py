@@ -928,8 +928,8 @@ def v2_tests(path, check):
                 vm.F('cem_v2_frame')
                 dirs.append(vm.G('cem_wdir'))
         return vm, g, dirs
-    w = 11.55                       # v2.5: MHUR's 生成距離間隔 295 cm, the first's centre 開始距離 300 cm, at the
-    x0 = 11.74                      # wall's 30 % (the user, bug 34)
+    w = 295 * 0.13048 * 0.625       # v2.7: MHUR's 生成距離間隔 295 cm, the first's centre 開始距離 300 cm, at the
+    x0 = 300 * 0.13048 * 0.625      # wall's 62.5 % (the pillars', the user; was 30 %): 24.06 / 24.46
     vm, g, d = beta([(0.0, 0.0, 2), (-1.0, 0.0, 2)])
     check(d == [1, 1, 1, 1] and len(g.spawns) == 4 and abs(vm.GF('cem_wx') - (x0 + 3 * w)) < 1e-3,
           'beta v2.5: a section a step (4 at level 1: MHUR\'s 数), each next to the last (x %.2f = %.1f + 3 x %.2f): '
@@ -940,7 +940,7 @@ def v2_tests(path, check):
     check(d == [1, 1, 1] and len(g.spawns) == 4, 'beta: holding forward builds forward on the stage (no Z first)')
     vm, g, d = beta([(0.0, 1.0, 1), (-1.0, 0.0, 1), (-1.0, 0.0, 1)])
     zs = [round(((int(s_[4]) // 512) % 1024 - 200) * 0.5, 1) for s_ in g.spawns]
-    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -11.5, -11.5, -11.5],
+    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -24.0, -24.0, -24.0],
           'beta: up -> a section into the screen, then left after the Z turn (behind the start allowed): z %s' % zs)
     vm, g, d = beta([(0.0, 1.0, 3)])
     check(len(g.spawns) == 2 and s32(vm.G('cem_wiz')) == -1, 'beta: never deeper than one row (it waits): %d sections'
@@ -962,6 +962,9 @@ def v2_tests(path, check):
         vm.F('cem_b_grow')
         vm.F('cem_v2_frame')
         return vm, g
+    sec_w = 330 * 0.13048 * 0.625
+    check(x0 - sec_w / 2 > 8.0, 'v2.7 beta at 62.5 %%: the first section (%.2f wide, its centre %.2f ahead) starts %.2f '
+          'ahead of him: clear of his body (half width 8)' % (sec_w, x0, x0 - sec_w / 2))
     vm, g = beta_body(x0 + w)
     check(s32(vm.G('cem_wiz')) == -1 and vm.G('cem_wix') == 0, 'beta: the next cell on the stage would be through him: into '
           'the screen instead (around him)')

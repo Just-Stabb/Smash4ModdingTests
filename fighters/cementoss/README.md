@@ -33,6 +33,27 @@ Ultimate-port rules apply only where they make sense (below).
   one behind; off an edge in each jab, both facings, stick held / neutral: the roll-off's marks; ending on the ground:
   none.
 
+### Beta's wall at the other blocks' size (the user: "adjust the size of the beta walls to match the other blocks")
+
+The whole wall at 62.5 % of MHUR's real size (the pillars' share, bug 34; it was 30 %), every length from MHUR's own
+(cm x 0.13048 x 0.625): a section's height ARiseCement's 533 cm x 最大スケール 0.75 / 1 / 1.4 (DB Unique2 L1 / L4 / L9;
+v2.5 had taken L1's as 1 and scaled the others from it), its width SM_ef_Ch101_wall_00's 330 cm (its own at every
+level), the generator's 開始距離 300, 生成距離間隔 295, 生成検知 +300 / -700 / -1000 / -1350 cm (DB Generator Unique2).
+
+| | before (30 %) | after (62.5 %) |
+|---|---|---|
+| section height L1 / L4 / L9 | 20.88 / 27.84 / 38.97 | 32.60 / 43.47 / 60.85 |
+| section width (all levels) | 12.96 | 26.91 |
+| spacing (生成距離間隔) | 11.55 | 24.06 |
+| first section's centre (開始距離) | 11.74 | 24.46 |
+| ground search up / down L1 / L4 / L9 | 11.74 / 27.4 / 39.1 / 52.8 | 24.46 / 57.07 / 81.53 / 110.07 |
+| model (wall_00 mesh scale) | 0.3 | 0.625 |
+
+Its collision and hitbox follow the section (cw_width / its length, as before); the grid steering (sideways, one row
+in / out, round him) works on the new spacing. At start the first section's near edge is 11.0 ahead of him (centre
+24.46 - half width 13.45): clear of his body. Tests: `cementoss_msc_test.py` beta (spacing, attached, Z turn, facing
+left, a ledge, round him, the start clear of him), all passing.
+
 ### Jab hitstun (the user: "jabs don't have enough hitstun to connect into themselves")
 
 MHUR's jab hits (ParamDB DamageParamTable 地上格闘1 - 3: DamageType 2, a weak flinch, AdditinalSeconds 0; hitstop

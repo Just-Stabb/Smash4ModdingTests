@@ -439,7 +439,7 @@ MHUR_K = 23.5 / 180.1
 # on hold until he has seen the real sizes). The last entry: an extra scale (1: MHUR's).
 BLOCKS = {
     'cempillar': ('SM_ef_Ch101_wall_01', 'y', 2, (0.0, 497.6), 0, 1, 1.25),    # v2.5: XY 2 (DB) at 62.5 % (bug 34)
-    'cemwall': ('SM_ef_Ch101_wall_00', 'y', 2, (0.0, 497.5), 1, 0, 0.3),       # v2.5: 60 % of v2.4's half (bug 34)
+    'cemwall': ('SM_ef_Ch101_wall_00', 'y', 2, (0.0, 497.5), 1, 0, 0.625),     # v2.7: 62.5 % (the pillars', the user)
     'cemslab': ('SM_ef_Ch101_wall_02', 'z', 0, (-250.0, 250.0), 1, 2, 1.0),
 }
 BALL_RADIUS = 55.0 * 23.5 / 180.1      # MHUR's SM_ef_Ch101_skill02bullet_00 (r ~55 cm) at his scale: 7.2
