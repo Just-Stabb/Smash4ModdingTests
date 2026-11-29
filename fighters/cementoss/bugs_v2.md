@@ -32,4 +32,5 @@ Videos: the user's five Cemu clips (not committed). Each line is the user's repo
 20. Neutral / down special aimed below him: he should ride the pillar / floor up as it grows under him, not be
     teleported away.
 21. Side special now spawns several neutral-special pillars instead of its own segmented wall.
-22. The pillars are too big for Smash's scale: about half the size.
+22. The pillars are too big for Smash's scale: about half the size. The user: halve the pillars (alpha) and the side
+    special's wall sections (beta) only; the floors / slabs (gamma) keep their size.
