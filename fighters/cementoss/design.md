@@ -44,8 +44,8 @@ website; the user may give others later).
   `sa013` = the air ending. On the ground or after landing it's holdable for a limited time; while held the stick
   steers where the wall's new sections grow: left / right along the stage, up / down into / out of the screen (Z), so
   a full ring can be built around him or an opponent. It can't steer back behind its starting point on the same line,
-  except after turning into Z and coming back onto the stage plane, or onto his own body (open question: around him or
-  through him; default around him). Collision is where the wall crosses the stage plane.
+  except after turning into Z and coming back onto the stage plane, or onto his own body, where it goes around him
+  (the user: around him, not through him). Collision is where the wall crosses the stage plane.
 - **Down special = gamma, Structural Slab** (`sa040` ground, `sa050` air). Fires a cement ball that becomes a platform
   where it hits. Arms-forward part (about f5-22) loops while held and aimed; the fling plays on release. Waits for the
   special button's release, aimed with the stick, arms follow the aim. Pushes him slightly away from the aimed
