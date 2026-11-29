@@ -28,6 +28,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 import numpy as np
 
@@ -35,6 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import acmd  # noqa: E402
+import omo  # noqa: E402
 import ue4_fighter as U  # noqa: E402
 
 CDIR = os.path.join(ROOT, 'fighters', 'cementoss')
@@ -315,6 +317,256 @@ def msc(a):
     print('cementoss.mscsb: %d bytes' % os.path.getsize(out))
 
 
+# ---------------------------------------------------------------- v2: his articles (cement ball, pillar, wall, slab)
+# Models from MHUR's effect meshes (the first upload's Effect/Mesh pskx: SM_ef_Ch101_wall_01 the pillar, wall_00 the
+# wall, wall_02 the slab, skill02bullet_00 the ball) and their materials (MI_ef_Ch101_wall_L1 / L2 / L3: colour x the
+# cement_RGBA channel (A / G / B), the variation's normal map, the UV tiling): three variants a block (MHUR's L1 / L2 /
+# L3, levels 1-3 / 4-8 / 9; their cross-section x 1 / 1.15 / 1.3: size+ at levels 4 and 9), motion k showing variant k
+# (the others' bones scaled to 0). A block lies along +Z (weapon models do; the facing / 0x2717 turn it): each variant's
+# mesh in its bind collapsed onto the origin's plane, its vertices on Tip<k>N / Base<k>N weighted by how far along the
+# mesh they are, so the MSC draws any length by moving Base<k>N back (and Tip<k>N forward: the slab) along Z (ModelModule
+# 7, joints 0x7D0 + bone). The ball: one rigid mesh.
+ART_BONES = ['TopN', 'Tip0N', 'Base0N', 'Tip1N', 'Base1N', 'Tip2N', 'Base2N']
+# MI_ef_Ch101_wall_L1 / L2 / L3: Color (linear), the cement_RGBA channel, the UV tiling (uNum, vNum)
+CEMENT = [((0.38, 0.41, 0.41), 3, (2, 1), 'T_ef_Ch101_Cement_L1_00_N'),
+          ((0.25, 0.27, 0.26), 1, (2, 2), 'T_ef_Ch101_Cement_L2_00_N'),
+          ((0.209767, 0.223958, 0.221721), 2, (2, 2), 'T_ef_Ch101_Cement_L3_00_N')]
+BALL_COLOUR = (0.223442, 0.244993, 0.25)        # MI_ef_Ch101_skill02Bullet_00
+# per block: mesh, its length axis (UE), the tiles along it, the cross-section's two UE axes -> local X / Y as
+# (axis, UE min, UE max, local min, local max) at variant 0 (level 1)
+BLOCKS = {
+    'cempillar': ('SM_ef_Ch101_wall_01', 2, 2, (0, -95.0, 95.0, -4.5, 4.5), (1, -95.0, 95.0, -4.5, 4.5)),
+    'cemwall': ('SM_ef_Ch101_wall_00', 0, 4, (1, -92.0, 92.0, -1.6, 1.6), (2, -35.0, 497.0, 0.0, 18.0)),
+    'cemslab': ('SM_ef_Ch101_wall_02', 0, 2, (1, -250.0, 250.0, -7.0, 7.0), (2, -25.0, 25.0, -3.0, 0.0)),
+}
+BALL_RADIUS = 3.5
+
+
+def srgb(c):
+    c = np.asarray(c, np.float64)
+    return np.where(c <= 0.0031308, 12.92 * c, 1.055 * np.power(c, 1 / 2.4) - 0.055)
+
+
+def read_pskx(path):
+    """a static mesh pskx (no skeleton): points, wedges (point, uv, material), faces, materials, normals"""
+    b = open(path, 'rb').read()
+    c = U.chunks(b)
+    ds, dc, o = c['PNTS0000']
+    pts = np.frombuffer(b, '<f4', dc * 3, o).reshape(-1, 3).astype(np.float64)
+    ds, dc, o = c['VTXW0000']
+    w = np.frombuffer(b, np.dtype([('p', '<u2'), ('pad', '<u2'), ('u', '<f4'), ('v', '<f4'), ('m', 'u1'), ('r', 'u1'),
+                                   ('pad2', '<u2')]), dc, o)
+    ds, dc, o = c['FACE0000']
+    f = np.frombuffer(b, np.dtype([('w', '<u2', 3), ('m', 'u1'), ('a', 'u1'), ('s', '<u4')]), dc, o)
+    nrm = None
+    for k in c:
+        if k.startswith('VTXNORMS'):
+            ds, dc, o = c[k]
+            nrm = np.frombuffer(b, '<f4', dc * 3, o).reshape(-1, 3).astype(np.float64)
+    return dict(pts=pts, wp=w['p'].astype(np.int64), uv=np.stack([w['u'], w['v']], 1).astype(np.float64),
+                faces=f['w'].astype(np.int64), nrm=nrm)
+
+
+def art_vbn(names):
+    import edge_snake_articles as ES
+    return ES.vbn(names)
+
+
+def art_jtb(n):
+    return struct.pack('>H', n) + struct.pack('>%dH' % n, *range(n))
+
+
+def block_polys(mesh, spec, k, tmpl, tex_ids):
+    """variant k's polygon: the mesh tiled along its length, collapsed onto z 0, weighted Tip / Base by the way along"""
+    import nud
+    import ultimate_fighter as UF
+    _m, lax, tiles, xa, ya = spec
+    sz = 1.0 + 0.15 * k
+    wedges = mesh['wp']
+    P = mesh['pts'][wedges]
+    N = mesh['nrm'][wedges] if mesh['nrm'] is not None else np.tile([0, 0, 1.0], (len(wedges), 1))
+    lo, hi = P[:, lax].min(), P[:, lax].max()
+    pos, nrm, uv, fr, idx = [], [], [], [], []
+    tri = mesh['faces'][:, [0, 2, 1]]          # (umodel / FModel wind clockwise against the normals)
+    _col, ch, (un, vn), _n = CEMENT[k]
+    for t in range(tiles):
+        base = len(pos) and sum(len(x) for x in pos)
+        x = xa[3] + (P[:, xa[0]] - xa[1]) / (xa[2] - xa[1]) * (xa[4] - xa[3])
+        y = ya[3] + (P[:, ya[0]] - ya[1]) / (ya[2] - ya[1]) * (ya[4] - ya[3])
+        pos.append(np.stack([x * sz, y * sz, np.zeros(len(P))], 1))
+        sx = (xa[4] - xa[3]) / (xa[2] - xa[1])
+        sy = (ya[4] - ya[3]) / (ya[2] - ya[1])
+        n = np.stack([N[:, xa[0]] / max(sx, 1e-6), N[:, ya[0]] / max(sy, 1e-6), N[:, lax] * 1e-3], 1)
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+        nrm.append(n)
+        uv.append(mesh['uv'] * [un, vn])
+        fr.append((t + (P[:, lax] - lo) / (hi - lo)) / tiles)
+        idx.append(tri + base)
+    pos, nrm, uv, fr = np.concatenate(pos), np.concatenate(nrm), np.concatenate(uv), np.concatenate(fr)
+    p = nud.Polygon()
+    p.pos, p.nrm = pos, nrm
+    tn = np.cross(nrm, [0.0, 1.0, 0.0])
+    bad = np.linalg.norm(tn, axis=1) < 1e-4
+    tn[bad] = np.cross(nrm[bad], [1.0, 0.0, 0.0])
+    tn /= np.linalg.norm(tn, axis=1, keepdims=True)
+    p.tan, p.bit = tn, np.cross(nrm, tn)
+    bi = np.zeros((len(pos), 4), np.int64)
+    bw = np.zeros((len(pos), 4), np.int64)
+    bi[:, 0], bi[:, 1] = 1 + 2 * k, 2 + 2 * k           # Tip<k>N, Base<k>N
+    wt = np.round(255 * fr).astype(np.int64)
+    bw[:, 0], bw[:, 1] = wt, 255 - wt
+    p.bones, p.weights = bi, bw
+    p.uvs = [uv]
+    p.col = np.full((len(pos), 4), UF.WHITE)
+    p.idx = np.concatenate(idx).ravel()
+    m = tmpl['opaque'].copy()
+    m.textures[0]['hash'], m.textures[1]['hash'] = tex_ids[k]
+    for tt in m.textures[:2]:
+        tt['wrap_s'], tt['wrap_t'] = 1, 1
+    p.materials = [m]
+    return p
+
+
+def cement_textures(tex, fx, keyed=True):
+    """the three variants' (colour, normal) texture ids: colour = sRGB(Color) x (0.4 + 0.6 x its cement_RGBA channel)"""
+    rgba = U.load_rgba(os.path.join(fx, 'Tex', 'T_ef_Ch101_cement_RGBA.png')).astype(np.float64)
+    out = []
+    for k, (col, ch, _uv, nmap) in enumerate(CEMENT):
+        a = rgba[..., ch] / 255.0
+        img = np.zeros(rgba.shape[:2] + (4,), np.float64)
+        img[..., :3] = 255.0 * srgb(col) * (0.4 + 0.6 * a[..., None])
+        img[..., 3] = 255
+        c = tex.add(('cement', k), np.clip(np.round(img), 0, 255).astype(np.uint8), 512)
+        n = tex.add(('normal', k), U.load_rgba(os.path.join(fx, 'Tex', nmap + '.png')), 512)
+        out.append((c, n))
+    return out
+
+
+def art_motion(head, names, k, frames=2):
+    """motion k: variant k shown, the others' Tip / Base scaled to nothing"""
+    import ultimate_fighter as UF
+    o = omo.Omo(b'OMO ' + head + struct.pack('>HHH', 0, frames, 0) + struct.pack('>III', 0x20, 0x20, 0x20))
+    for i, n in enumerate(names):
+        h = zlib.crc32(n.encode()) & 0xFFFFFFFF
+        hide = n[-2:] == 'NN' and False
+        v = int(n[-2]) if n[:-2].endswith(('Tip', 'Base')) or n[-2:-1].isdigit() else None
+        s = 1.0 if v is None or v == k else 0.0
+        UF._node(o, h, np.zeros((frames, 3)), np.tile([0, 0, 0, 1.0], (frames, 1)), np.full((frames, 3), s))
+    return o.encode()
+
+
+def articles(a):
+    """OUT_FIGHTER/model/<article>/c00-c07, motion/<article>/main.pac, script/animcmd/weapon/<article>/ (game: the
+    hitbox from VAR_0 / VAR_1, effect / sound empty), script/msc/<article> (tools/cementoss_articles_msc.py)"""
+    import nud
+    import ultimate_fighter as UF
+    import fighter_texture_ids as TX
+    fx = os.path.join(a.src, 'Effect')
+    mario = a.mario
+    tmpl = UF.templates(nud.read(os.path.join(mario, 'model', 'body', 'c00', 'model.nud')))
+    fb_model = os.path.join(mario, 'model', 'fireball', 'c00')
+    head = omo.Omo(omo.pac_read(os.path.join(mario, 'motion', 'fireball', 'main.pac'))[0][1]).head
+    anims = {n: s['anims'] for n, s in
+             next(r for r in json.load(open(os.path.join(HERE, 'extra_kinds.json')))['kinds']
+                  if r['name'] == 'cementoss')['weapons'].items()}
+    for art in ('cempillar', 'cemwall', 'cemslab', 'cemball'):
+        tex = UF.Textures(None, TX.article_id('cementoss', art))
+        if art == 'cemball':
+            names = ['TopN', 'BallN']
+            m = read_pskx(os.path.join(fx, 'Mesh', 'SM_ef_Ch101_skill02bullet_00.pskx'))
+            P = m['pts'][m['wp']]
+            kk = BALL_RADIUS / 55.0
+            p = nud.Polygon()
+            p.pos = np.stack([P[:, 1], P[:, 2], P[:, 0]], 1) * kk
+            N = m['nrm'][m['wp']]
+            p.nrm = np.stack([N[:, 1], N[:, 2], N[:, 0]], 1)
+            p.nrm /= np.maximum(np.linalg.norm(p.nrm, axis=1, keepdims=True), 1e-9)
+            tn = np.cross(p.nrm, [0.0, 1.0, 0.0])
+            bad = np.linalg.norm(tn, axis=1) < 1e-4
+            tn[bad] = np.cross(p.nrm[bad], [1.0, 0.0, 0.0])
+            tn /= np.linalg.norm(tn, axis=1, keepdims=True)
+            p.tan, p.bit = tn, np.cross(p.nrm, tn)
+            p.bones = np.zeros((len(P), 4), np.int64)
+            p.bones[:, 0] = 1
+            p.weights = np.zeros((len(P), 4), np.int64)
+            p.weights[:, 0] = 255
+            p.uvs = [m['uv'] * 0.3]
+            p.col = np.full((len(P), 4), UF.WHITE)
+            p.idx = m['faces'][:, [0, 2, 1]].ravel()
+            rgba = U.load_rgba(os.path.join(fx, 'Tex', 'T_ef_Ch101_cement_RGBA.png')).astype(np.float64)
+            img = np.zeros(rgba.shape[:2] + (4,), np.float64)
+            img[..., :3] = 255.0 * srgb(BALL_COLOUR) * (0.45 + 0.55 * rgba[..., 3:4] / 255.0)
+            img[..., 3] = 255
+            mt = tmpl['opaque'].copy()
+            mt.textures[0]['hash'] = tex.add('ball', np.clip(np.round(img), 0, 255).astype(np.uint8), 256)
+            mt.textures[1]['hash'] = tex.add('n', U.load_rgba(os.path.join(fx, 'Tex', 'T_ef_Ch101_concrete_00_N.png')), 256)
+            for tt in mt.textures[:2]:
+                tt['wrap_s'], tt['wrap_t'] = 1, 1
+            p.materials = [mt]
+            polys = [p]
+            motions = [art_motion(head, names, 0) for _ in range(4)]
+        else:
+            names = ART_BONES
+            spec = BLOCKS[art]
+            mesh = read_pskx(os.path.join(fx, 'Mesh', spec[0] + '.pskx'))
+            ids = cement_textures(tex, fx)
+            polys = [block_polys(mesh, spec, k, tmpl, ids) for k in range(3)]
+            motions = [art_motion(head, names, k) for k in (0, 1, 2, 0)]
+        meshes = [nud.Mesh('cement', polys, bone=-1, bind=4)]
+        for c in range(8):
+            out = os.path.join(a.out, 'model', art, 'c%02d' % c)
+            os.makedirs(out, exist_ok=True)
+            for f in ('model.sb', 'model.nhb', 'model.xmb'):
+                shutil.copy(os.path.join(fb_model, f), os.path.join(out, f))
+            open(os.path.join(out, 'model.mta'), 'wb').close()
+            open(os.path.join(out, 'model.vbn'), 'wb').write(art_vbn(names))
+            open(os.path.join(out, 'model.jtb'), 'wb').write(art_jtb(len(names)))
+            open(os.path.join(out, 'model.nud'), 'wb').write(nud.write(meshes, top_bone=len(names) - 1))
+            open(os.path.join(out, 'model.nut'), 'wb').write(tex.nut())
+        md = os.path.join(a.out, 'motion', art)
+        os.makedirs(md, exist_ok=True)
+        uniq = []
+        for i, nm in enumerate(anims[art]):
+            if nm + '.omo' not in [u for u, _d in uniq]:
+                uniq.append((nm + '.omo', motions[i]))
+        omo.pac_write(os.path.join(md, 'main.pac'), uniq)
+        print('%s: %d bones, %d polygons, textures %s, motions %s' % (
+            art, len(names), len(polys), ', '.join('0x%08X' % i for i, _im in tex.images), [u for u, _d in uniq]))
+    article_scripts(a.out)
+
+
+def var_param(ident, follow=True):
+    """a hitbox field read from a variable (exe_v43: the ID's bits in the parameter, |FOLLOW 0x00100000)"""
+    return struct.unpack('>f', struct.pack('>I', ident | (0x00100000 if follow else 0)))[0]
+
+
+ART_HITS = {   # angle, KBG, FKB, BKB, SFX type, reflectable / absorbable
+    'cemball': (361, 50, 0, 25, 0x1D, 1),
+    'cempillar': (85, 70, 0, 45, 0x1D, 0),
+    'cemwall': (50, 80, 0, 50, 0x1D, 0),
+    'cemslab': (70, 60, 0, 40, 0x1D, 0),
+}
+
+
+def article_scripts(out):
+    """each article's 4 motion slots' game script: from frame 1, one Extra_Special_Hitbox on its root (Damage VAR_0,
+    Size VAR_1, both |FOLLOW: its MSC sets them every frame, size 0 = no hit); effect / sound scripts empty"""
+    names = ['cemballmain', 'cemballmain2', 'cemballmain3', 'cemballmain4']
+    for art, (ang, kbg, fkb, bkb, sfx, refl) in ART_HITS.items():
+        d = os.path.join(out, 'script', 'animcmd', 'weapon', art)
+        os.makedirs(d, exist_ok=True)
+        scr = ['%s%d' % (art, i) for i in range(4)]
+        open(os.path.join(d, 'motion.mtable'), 'wb').write(b''.join(struct.pack('>I', acmd.crc(n)) for n in scr))
+        hit = C('Extra_Special_Hitbox', **dict(zip(acmd.INFO[acmd.BY_NAME['extra_special_hitbox']]['syntax'], [
+            0, 0, 0, var_param(0x0F000300), ang, kbg, fkb, bkb, var_param(0x0F000301), 0.0, 0.0, 0.0, 0, 0.0, 1.0, 1.0,
+            1, 1, 0, 1, sfx, 3, 0, 0, 0x3F, 0, 0xF, 0, 1, refl, refl, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+            0.0, 0.0, 0, 0.0, 0, 0.0])))
+        game = {acmd.crc(n): [frame(1), hit, acmd.Command(acmd.END)] for n in scr}
+        acmd.ACMDFile(game).save(os.path.join(d, 'game.bin'))
+        for f in ('effect.bin', 'sound.bin', 'expression.bin'):
+            acmd.ACMDFile({acmd.crc(n): [acmd.Command(acmd.END)] for n in scr}).save(os.path.join(d, f))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -340,8 +592,12 @@ def main():
     p.add_argument('out')
     p = sub.add_parser('msc')
     p.add_argument('out')
+    p = sub.add_parser('articles')
+    p.add_argument('src')
+    p.add_argument('mario')
+    p.add_argument('out')
     a = ap.parse_args()
-    {'models': models, 'motions': motions, 'scripts': scripts, 'vl': vl, 'msc': msc}[a.cmd](a)
+    {'models': models, 'motions': motions, 'scripts': scripts, 'vl': vl, 'msc': msc, 'articles': articles}[a.cmd](a)
 
 
 if __name__ == '__main__':
