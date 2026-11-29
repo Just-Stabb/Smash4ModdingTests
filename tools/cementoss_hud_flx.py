@@ -42,9 +42,11 @@ DARK_RED = (99, 8, 8, 255)         # _coolTime fill (0.39, 0.03, 0.03)
 FILL_STEPS = 16                    # the magazine bar's frames 2 - 17
 SWEEP_STEPS = 24                   # the reload bar's frames 2 - 25 (tools/cementoss_cave.c SWEEP_STEPS)
 ROW_FACE = 2.5                     # v2's row of three slots: this x the portrait hexagon's width across (the size unit)
-SIZE_UP = 2.5                      # v2.2 (the user's bug 17: "at least 2.5x, closer to the fighter icon"): each slot
-                                   # 2.5 x v2's, the three stacked in a column (alpha on top) so it fits a 4-player
-                                   # panel's width ...
+HUD_SCALE = 1.75                   # v2.8.1 (the user: "reduce the size of the hud", 1.75x): each slot this x v2's (v2.2
+                                   # - v2.8: 2.5, the user's bug 17), the three stacked in a column (alpha on top);
+                                   # its bottom-left corner stays where v2.2 - v2.8's 2.5x column had it (ANCHOR_SCALE):
+                                   # as close to the portrait, no gap, inside the old column's area
+ANCHOR_SCALE = 2.5                 # the column whose bottom-left corner sets the anchor (v2.2's placement, 2.5x) ...
 COL_UP = 0.25                      # ... the column's bottom this x the hexagon's height over the hexagon's top ...
 COL_RIGHT = 0.45                   # ... its centre this x the hexagon's width right of the hexagon's centre
 SLOT_SPACE = 12.0                  # between slots (slot units)
@@ -156,9 +158,10 @@ def build(src, root, out, preview=False):
         fx, fy = m[4], m[5]
         fs = (m[0] ** 2 + m[1] ** 2) ** 0.5
         width = ROW_FACE * GG.FACE_W * fs
-        sc = SIZE_UP * width / (3 * SLOT_W + 2 * SLOT_SPACE)
-        x = fx + COL_RIGHT * GG.FACE_W * fs
-        y = fy - GG.FACE_H / 2 * fs - COL_UP * GG.FACE_H * fs - (1.5 * SLOT_H + SLOT_SPACE) * sc
+        sc0 = ANCHOR_SCALE * width / (3 * SLOT_W + 2 * SLOT_SPACE)
+        sc = HUD_SCALE * width / (3 * SLOT_W + 2 * SLOT_SPACE)
+        x = fx + COL_RIGHT * GG.FACE_W * fs + SLOT_W / 2 * (sc - sc0)   # its left edge where the 2.5x column's was
+        y = fy - GG.FACE_H / 2 * fs - COL_UP * GG.FACE_H * fs - (1.5 * SLOT_H + SLOT_SPACE) * sc  # its bottom too
         places[panel] = (round(x, 3), round(y, 3), round(sc, 4))
         top = max(f.places[pi].depth for pi in k.places)
         f.insert_place(panel, f.sprite_place(hud, 'cemhud_mc', flx.Transform.make(x, y, sc), color=col,

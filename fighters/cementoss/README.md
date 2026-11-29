@@ -7,7 +7,23 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
-## Status: v2.8 (`scratchpad/cementoss_v2_8.zip`, over v2.7): no levels
+## Status: v2.8.1 (`scratchpad/cementoss_v2_8_1.zip`, over v2.8): the skill HUD at 1.75x
+
+The user: "Please reduce the size of the hud" (1.75x, asked). `tools/cementoss_hud_flx.py`: one constant, `HUD_SCALE`
+(1.75; was 2.5 since v2.2), scales the whole column (icons, type marks, both bars); its bottom-left corner stays where
+the 2.5x column had it (`ANCHOR_SCALE` 2.5: v2.2's placement), so it sits as close to the portrait as before (the same
+gap over the portrait's top: 29.0 / 18.3 / 30.5 / 30.5 in the four panel layouts) inside the old column's area: nothing
+newly overlapped. The executable (cem8) holds no scale or position for it (only its 75 % opacity, `CTF_HUD`, and the
+clips' frames): unchanged. Only `ui/info/dmg/dmg.flx` changes; at 2.5 the builder still gives v2.8's file byte for
+byte; the sheet (img-00137.nut) and texlist.lst are unchanged.
+
+| panel layout (dmg.flx sprites 1 - 4) | 2.5x: centre, scale | 1.75x: centre, scale |
+|---|---|---|
+| 1 | (-57.41, -196.74) 0.7454 | (-90.95, -163.19) 0.5218 |
+| 2 (the small 5 - 8 player panel) | (-97.68, -101.52) 0.4708 | (-118.87, -80.33) 0.3295 |
+| 3 / 4 | (-51.80, -206.20) 0.7846 | (-87.11, -170.89) 0.5492 |
+
+## v2.8 (`scratchpad/cementoss_v2_8.zip`, over v2.7): no levels
 
 The user: "We're cutting the level-up gimmick"; every special stays at MHUR's level 1 for good (design.md, 412a802).
 Gameplay is level 1's, unchanged: the same sizes, damage, shots, reloads and penalties as before (the level
