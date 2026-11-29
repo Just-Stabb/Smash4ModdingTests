@@ -23,3 +23,13 @@ Videos: the user's five Cemu clips (not committed). Each line is the user's repo
 16. Wanted: MHUR's cancel windows where possible. Now only jab 1 can be used: it can't cancel into jab 2 / 3.
 17. The UI is too small and too high up. Wanted: the skill UI at least 2.5x its size, still around its current area
     but closer to the fighter icon.
+
+## Round 2: the user's v2.2 test (Cemu)
+
+18. Using a taunt freezes the game.
+19. Cementoss can't damage his own cement. Wanted: he can (his jab does extra damage to it); cement attacks (balls,
+    growing blocks) never damage other cement.
+20. Neutral / down special aimed below him: he should ride the pillar / floor up as it grows under him, not be
+    teleported away.
+21. Side special now spawns several neutral-special pillars instead of its own segmented wall.
+22. The pillars are too big for Smash's scale: about half the size.
