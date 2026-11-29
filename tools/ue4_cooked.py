@@ -1382,6 +1382,49 @@ def math_isfinite(x):
     return x == x and x not in (float('inf'), float('-inf'))
 
 
+def kismet_constants(pkg):
+    """the literal constants in each Function export's Kismet bytecode (a scan, not a disassembly: the byte after an
+    EX_FloatConst 0x1E / EX_VectorConst 0x23 / EX_IntConst 0x1D / EX_ByteConst 0x24 token read as its operand, kept
+    when it looks like one: finite, |x| < 1e6, a short decimal). {function name: [(offset, kind, value)]}. Used for
+    MHUR's action blueprints (Cementoss v2.2: the numbers their ExecuteUbergraph uses); each value is a lead to check
+    against the graph's meaning, not proof of it."""
+    import math
+    out = {}
+    for k, e in enumerate(pkg.exports):
+        if e['class'] != 'Function':
+            continue
+        d = pkg.export_data(k)
+        found = []
+
+        def nice(v):
+            return math.isfinite(v) and abs(v) < 1e6 and (v == 0 or abs(v) >= 1e-4) and \
+                abs(round(v, 4) - v) < 1e-6 * max(1.0, abs(v))
+        i = 0
+        while i < len(d) - 4:
+            t = d[i]
+            if t == 0x1E:
+                v = struct.unpack('<f', d[i + 1:i + 5])[0]
+                if nice(v) and v != 0:
+                    found.append((i, 'float', round(v, 4)))
+                    i += 5
+                    continue
+            elif t == 0x23 and i + 13 <= len(d):
+                v = struct.unpack('<3f', d[i + 1:i + 13])
+                if all(nice(x) for x in v) and any(v):
+                    found.append((i, 'vector', tuple(round(x, 4) for x in v)))
+                    i += 13
+                    continue
+            elif t == 0x1D:
+                v = struct.unpack('<i', d[i + 1:i + 5])[0]
+                if 0 < abs(v) < 100000:
+                    found.append((i, 'int', v))
+                    i += 5
+                    continue
+            i += 1
+        out[e['name']] = found
+    return out
+
+
 def dump_package(pkg):
     """every export's class / outer / properties (+ a DataTable's rows, a StringTable's entries)"""
     out = []
@@ -1862,6 +1905,9 @@ def main(argv):
             print(json.dumps(dump_package(pkg), ensure_ascii=False, indent=1))
         if pkg.asset_class == 'WidgetBlueprintGeneratedClass':
             print('\n'.join(widget_outline(widget_tree(pkg))))
+    elif cmd == 'kismet':
+        for fn, vals in kismet_constants(Package(a[0])).items():
+            print('%s: %s' % (fn, ', '.join('%s %s @%d' % (kd, v, o) for o, kd, v in vals) or '-'))
     elif cmd == 'textures':
         e = export_textures(a[0], a[1])
         print('%d textures, %d failed' % (len(e), sum('error' in x for x in e)))

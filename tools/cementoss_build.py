@@ -127,27 +127,32 @@ def hitbox(i, bone, dmg, angle, kbg, fkb, bkb, size, x, y=0.0, z=0.0, sfx_level=
 L_ARM, L_HAND, R_ARM, R_HAND = 0x10, 0x11, 0x16, 0x17
 ANG = 361          # the Sakurai angle
 
-# his jab (MHUR ground melee 1 - 3: 20 / 30 / 25 -> 2.7 / 4.0 / 3.3 %) and forward air (air melee 1: 60 -> 8 %), the
-# frames from his animations (fighters/cementoss/README.md "Normals"): (start, end) windows of a hit, the hand
+# his jab (MHUR ParamDB DamageParamTable 地上格闘1 - 4: 20 / 30 / 25 / 25 -> 2.7 / 4.0 / 3.3 / 3.3 %) and forward air
+# (空中格闘1: 60 -> 8 %). v2.2: every frame MHUR's own (tools/cementoss_mhur_timing.py, the motions play at MHUR's
+# speed): the hit windows = the montages' ANS_Attack, the next jab (flag 0x2100000D, Mario's own combo flag v1 left
+# out: the user's "only jab 1") = AN_AttackComboChain, the IASA (CANCEL, vl) = AN_ReturnToNormal. (start, end, hand
+# [, a launch: MHUR DamageType 3 / HitPower]) per hit; the jab 3's three hits each hit (Hit_Log_Clear between)
 JAB = {
-    'attack11': dict(windows=[(12, 16, 'R')], dmg=2.7, angle=ANG, kbg=100, fkb=15, bkb=0, combo=20, sfx=0x35),
-    'attack12': dict(windows=[(17, 21, 'L')], dmg=4.0, angle=ANG, kbg=100, fkb=20, bkb=0, combo=24, sfx=0x36),
-    'attack13': dict(windows=[(12, 16, 'L'), (20, 24, 'R'), (30, 34, 'L'), (40, 44, 'R')], dmg=3.3, angle=ANG,
-                     kbg=80, fkb=0, bkb=45, combo=None, sfx=0x37),
+    'attack11': dict(windows=[(14, 18, 'R')], dmg=2.7, angle=ANG, kbg=100, fkb=15, bkb=0, combo=28, sfx=0x35),
+    'attack12': dict(windows=[(11, 14, 'L')], dmg=4.0, angle=ANG, kbg=100, fkb=20, bkb=0, combo=23, sfx=0x36),
+    'attack13': dict(windows=[(12, 15, 'L'), (18, 20, 'R'), (23, 26, 'L', dict(angle=45, kbg=105, fkb=0, bkb=40))],
+                     dmg=3.3, angle=ANG, kbg=50, fkb=0, bkb=20, combo=None, sfx=0x37),
 }
-FAIR = dict(windows=[(16, 22, 'R')], dmg=8.0, angle=55, kbg=90, fkb=0, bkb=30, landing=(3, 58), sfx=0x35)
-CANCEL = {'attack11': 36, 'attack12': 40, 'attack13': 100, 'attackairf': 58}
+FAIR = dict(windows=[(13, 25, 'R')], dmg=8.0, angle=55, kbg=80, fkb=0, bkb=30, landing=(3, 36), sfx=0x35)
+CANCEL = {'attack11': 44, 'attack12': 36, 'attack13': 51, 'attackairf': 36}
 HAND = {'L': (L_HAND, L_ARM), 'R': (R_HAND, R_ARM)}
 
 
 def hit_script(spec, sfx_level=0, sfx_type=1, typ=4):
     out = []
-    for s, e, side in spec['windows']:
+    for k, w in enumerate(spec['windows']):
+        s, e, side = w[:3]
+        v = dict(spec, **(w[3] if len(w) > 3 else {}))
         hand, arm = HAND[side]
-        out += [frame(s),
-                hitbox(0, hand, spec['dmg'], spec['angle'], spec['kbg'], spec['fkb'], spec['bkb'], 3.6, 2.0,
+        out += [frame(s)] + ([C('Hit_Log_Clear', Part=0)] if k else []) + [
+                hitbox(0, hand, v['dmg'], v['angle'], v['kbg'], v['fkb'], v['bkb'], 3.6, 2.0,
                        sfx_level=sfx_level, sfx_type=sfx_type, typ=typ),
-                hitbox(1, arm, spec['dmg'], spec['angle'], spec['kbg'], spec['fkb'], spec['bkb'], 2.6, 1.5,
+                hitbox(1, arm, v['dmg'], v['angle'], v['kbg'], v['fkb'], v['bkb'], 2.6, 1.5,
                        sfx_level=sfx_level, sfx_type=sfx_type, typ=typ),
                 frame(e), C('Remove_All_Hitboxes')]
     return out
@@ -164,7 +169,7 @@ def scripts(a):
     for name, spec in JAB.items():
         s = hit_script(spec, sfx_level=1 if name == 'attack13' else 0)
         if spec['combo'] is not None:
-            s += [frame(spec['combo']), C('ON_FLAG', Variable=0x21000013)]
+            s += [frame(spec['combo']), C('ON_FLAG', Variable=0x2100000D), C('ON_FLAG', Variable=0x21000013)]
         g.scripts[acmd.crc(name)] = s + end
     lo, hi = FAIR['landing']
     s = [frame(lo), C('ON_FLAG', Variable=0x2100000D)] + hit_script(FAIR, sfx_level=1) + \
@@ -292,6 +297,21 @@ def vl(a):
     for h in hurt:
         print('  hurtbox joint 0x%X: (%.2f %.2f %.2f) - (%.2f %.2f %.2f) r %.2f' % (
             h['bone'], h['x1'], h['y1'], h['z1'], h['x2'], h['y2'], h['z2'], h['radius']))
+
+
+def vl_cancel(a):
+    """v2.2: only the cancel (IASA) frames (CANCEL: MHUR's AN_ReturnToNormal) written into an existing vl file (v1's)"""
+    import fighter_param_vl as V
+    body = os.path.join(a.out, 'script', 'animcmd', 'body')
+    mt = list(struct.unpack('>%dI' % (os.path.getsize(os.path.join(body, 'motion.mtable')) // 4),
+                            open(os.path.join(body, 'motion.mtable'), 'rb').read()))
+    vf = V.load(a.vl_in, 'mario')
+    for name, c in CANCEL.items():
+        i = mt.index(acmd.crc(name))
+        (_p, t), = V.find(vf, 'm0[%d].2' % i, '0', {})
+        print('  0x%03X %-11s cancel %d (was %d)' % (i, name, c, t.value))
+        t.set(c)
+    open(a.vl_out, 'wb').write(vf.build())
 
 
 def vl_shapes_json(path, hurt, ecb):
@@ -599,6 +619,14 @@ def v2scripts(a):
         g = acmd.ACMDFile.load(path)
         for n in V2_EMPTIED + [v.lower() for v in V2_SLOTS.values()]:
             g.scripts[acmd.crc(n)] = [acmd.Command(acmd.END)]
+        if f == 'sound':
+            # v2.2: his taunts (MHUR's emotes, actionable from frame 1: cementoss.c func_690) say their line at once
+            # through a voice pick (tools/cementoss_sound.py TAUNT_SEQ: it isn't cut when the taunt is), Mario's
+            # taunt sounds out
+            for k, nm in enumerate(('appealhi', 'appeals', 'appeallw')):
+                for side in ('r', 'l'):
+                    g.scripts[acmd.crc(nm + side)] = [C('Low_Voice_Clip', Sequence=0x8000000B + k),
+                                                      acmd.Command(acmd.END)]
         g.save(path)
     print('v2 scripts: %d emptied, %d slots named (%s)' % (len(V2_EMPTIED), len(V2_SLOTS), ', '.join(V2_SLOTS.values())))
 
@@ -628,6 +656,10 @@ def main():
     p.add_argument('out')
     p = sub.add_parser('msc')
     p.add_argument('out')
+    p = sub.add_parser('vl_cancel')
+    p.add_argument('vl_in')
+    p.add_argument('vl_out')
+    p.add_argument('out')
     p = sub.add_parser('v2scripts')
     p.add_argument('out')
     p = sub.add_parser('articles')
@@ -635,7 +667,7 @@ def main():
     p.add_argument('mario')
     p.add_argument('out')
     a = ap.parse_args()
-    {'models': models, 'motions': motions, 'scripts': scripts, 'vl': vl, 'msc': msc, 'articles': articles,
+    {'models': models, 'motions': motions, 'scripts': scripts, 'vl': vl, 'vl_cancel': vl_cancel, 'msc': msc, 'articles': articles,
      'v2scripts': v2scripts}[a.cmd](a)
 
 

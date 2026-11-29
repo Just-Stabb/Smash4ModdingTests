@@ -13631,6 +13631,16 @@ void func_689()
 
 void func_690()
 {
+    // Cementoss v2.2 (the user: MHUR's emotes don't lock him): his taunts are actionable from their first frame: the
+    // ground transitions (walk, dash, jump, attacks, specials, shield, grab, dodges: the Wait status's func_39) on
+    if (global18 == 0)
+    {
+        func_38();
+        if (func_39() != 0)
+        {
+            return;
+        }
+    }
     if (CancelModule(0x2713) == 0x1 && (func_39() != 0 || func_41() != 0))
     {
         return;
@@ -38049,10 +38059,12 @@ int cem_se_slam() { return 0x2003d; }      // Special_S03 <- AttackUnique1WallCr
 int cem_se_g_hold() { return 0x20031; }    // Special_L01 <- AttackUnique3Charge
 int cem_se_g_shot() { return 0x20032; }    // Special_L02 <- AttackUnique3Shot2
 int cem_se_slab() { return 0x20033; }      // Special_L03 <- AttackUnique1Wall_2
-int cem_vc_a() { return 0x5e002e; }        // 046 <- VoCh101_AttackUnique1M_0
-int cem_vc_b() { return 0x5e002f; }        // 047 <- AttackUnique2M_0
-int cem_vc_g() { return 0x5e0030; }        // 048 <- AttackUnique3M_0
-int cem_vc_b_air() { return 0x5e0031; }    // 049 <- AttackUniqueAir2M_0
+// v2.2 (the user: MHUR's random voice pools): each skill line one of MHUR's cue's three waveforms at random
+// (tools/cementoss_sound.py EXTRA: VoCh101_AttackUnique1S / 2S / 3S / UniqueAir2S _0 - _2 at labels 0x40 - 0x4B)
+int cem_vc_a() { return 0x5e0040 + randi(0, 0x3); }        // AttackUnique1S_0 - 2
+int cem_vc_b() { return 0x5e0043 + randi(0, 0x3); }        // AttackUnique2S_0 - 2
+int cem_vc_g() { return 0x5e0046 + randi(0, 0x3); }        // AttackUnique3S_0 - 2
+int cem_vc_b_air() { return 0x5e0049 + randi(0, 0x3); }    // AttackUniqueAir2S_0 - 2
 
 void cem_sound(int id)
 {

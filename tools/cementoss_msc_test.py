@@ -357,6 +357,45 @@ def crawl_tests(path, check):
               % (what, ratio, g.rates[-1] if g.rates else 0, per))
 
 
+class TauntGame(V2Game):
+    """v2.2's taunt cancel: the transition terms answer as enabled once a term group is enabled (WorkModule 0x19)"""
+    def __init__(self):
+        V2Game.__init__(self)
+        self.groups = set()
+        self.vars.update({0x200001A: -0.66, 0x2000001: 0.18, 0x2000017: 0.6})     # crouch / walk / dash sensitivities
+
+    def sys(self, sid, a):
+        if sid == 0x16 and a[0] == 0x19 and len(a) == 2:
+            self.groups.add(a[1])
+            return 0
+        if sid == 0x16 and a[0] == 0x15 and len(a) == 2 and (a[1] >> 24) == 0x1E:
+            return int(bool(self.groups))
+        if sid == 0x16 and a[0] in (0x10, 0x6) and len(a) == 2:
+            return 0
+        if sid == 0x12 and a == [0x2712]:
+            return 0                                            # the taunt's motion not over
+        return V2Game.sys(self, sid, a)
+
+
+def taunt_tests(path, check):
+    for g24, name in ((0x0, 'no input'), (0x200000, 'jump'), (0x2000, 'a special'), (0x80000, 'shield'),
+                      (0x0, 'walk')):
+        vm, g = v2_vm(path)
+        vm.game = g = TauntGame()
+        vm.g[18] = 0
+        vm.g[24] = g24
+        if name == 'walk':
+            vm.g[48] = f2i(0.4)
+            g24 = 1
+        vm.F('func_690')                # the taunt's loop (status 0x14D), its first frame (no IASA yet)
+        st = [c[0] for c in vm.changes]
+        if g24:
+            check(len(st) == 1 and st[0] not in (0, 0x14D), 'v2.2 taunt, frame 1, %s: out at once (status 0x%X)'
+                  % (name, st[0] if st else -1))
+        else:
+            check(not st, 'v2.2 taunt, frame 1, no input: it goes on')
+
+
 def v2_tests(path, check):
     import json
     # ---- magazines (level 1): alpha 5 / beta 1 / gamma 2; a shot: delay then one reload a period; emptied: the penalty
@@ -447,7 +486,7 @@ def v2_tests(path, check):
     check(len(g.spawns) == 1 and g.spawns[0][0] == 5 and g.spawns[0][1] == 1 + 16 and abs(g.spawns[0][4] - 30) < 0.01,
           'alpha: the ball (article 5, code 17, aim 30 on screen) at the throw (MHUR: 1 frame in): %s' % (g.spawns,))
     check(vm.G('cem_sh_a') == 4, 'alpha: one shot spent')
-    check(g.sounds == [0x20036, 0x5E002E], 'alpha: the shot SE (Special_N01) and line (046) at the throw: %s'
+    check(g.sounds == [0x20036, 0x5E0040], 'alpha: the shot SE (Special_N01) and a line of MHUR\'s AttackUnique1S pool (labels 0x40 - 0x42: randi) at the throw: %s'
           % [hex(x) for x in g.sounds])
     for _ in range(50):
         vm.F('cem_a_loop')
@@ -478,8 +517,8 @@ def v2_tests(path, check):
     for _ in range(7):
         vm.F('cem_g_loop')
     check(len(g.spawns) == 1 and g.spawns[0][1] == 2 + 16, 'gamma: its ball (code 18) at the fling')
-    check(g.sounds == [0x20031, 0x20032, 0x5E0030], 'gamma: the hold SE (Special_L01), the fling SE (L02) and line '
-          '(048): %s' % [hex(x) for x in g.sounds])
+    check(g.sounds == [0x20031, 0x20032, 0x5E0046], 'gamma: the hold SE (Special_L01), the fling SE (L02) and a line '
+          'of the AttackUnique3S pool (0x46 - 0x48): %s' % [hex(x) for x in g.sounds])
     check(abs(g.energy[3][0] - (1.0 * 1.1 - 1.2)) < 1e-4 and abs(g.energy[1][1] - (-0.5 * 1.1)) < 1e-4,
           'gamma: momentum x 1.1, pushed 1.2 away from the aim (%.3f, %.3f)' % (g.energy[3][0], g.energy[1][1]))
     # ---- beta: the wall's steering rules
@@ -656,6 +695,7 @@ def main():
               'forward tilt input, %s: status %s, turned %s' % (what, vm.changes, [0x2710] in g.posture))
     v2_tests(path, check)
     crawl_tests(path, check)
+    taunt_tests(path, check)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
 

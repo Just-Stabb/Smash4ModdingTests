@@ -55,7 +55,9 @@ EFFORT = ['Attack1_0', 'Attack1_1', 'Attack1_2', 'AttackAir1_0', 'AttackAir1_1',
           'AttackS_1', 'AttackS_2', 'AttackM_0', 'AttackM_1', 'AttackM_2', 'AttackL_0', 'AttackL_1', 'AttackL_2',
           'AttackL2_0', 'AttackL2_1', 'AttackL2_2', 'AttackCharge_0', 'AttackCharge_1']
 VC_MAP = {
-    'Appeal01': CMC % 'Emotion000', 'Appeal02': CMC % 'Emotion001', 'Appeal03': CMC % 'Emotion002',
+    # v2.2: each taunt's own emote line (MHUR's emote animation emNNN with its VoCh101_EmotionNNN: up em002, side em007,
+    # down em003)
+    'Appeal01': CMC % 'Emotion002', 'Appeal02': CMC % 'Emotion007', 'Appeal03': CMC % 'Emotion003',
     'Attack01': VO % 'Attack1_0', 'Attack02': VO % 'Attack1_1', 'Attack03': VO % 'AttackS_0',
     'Attack04': VO % 'AttackM_0', 'Attack05': VO % 'AttackL_0', 'Attack06': VO % 'AttackL2_0',
     'Attack07': VO % 'AttackCharge_0',
@@ -71,6 +73,55 @@ VC_MAP = {
 }
 for k, n in enumerate(EFFORT):
     VC_MAP['%03d' % (k + 1)] = VO % n
+
+# v2.2 (the user: "many of the same audio rolls"): MHUR's voice cues pick among their waveforms (VoCh101 cues.json:
+# e.g. VoCh101_DamageMedium -> 5, VoCh101_AttackUnique1S -> 3). The variants Mario's tones above don't hold yet are
+# appended as tones 51 - 79 (labels 0x36 - 0x52 of Mario's vc row 94 point at tones 51 - 79, which his 51-tone bank
+# didn't have), and the voice picks (soundseq: Low_Voice_Clip / the game's own damage / fly / teeter voices) roll among
+# each cue's whole pool. MHUR's ACB pick rule (random / no-repeat / in order) isn't in the decoded cue sheets: Smash's
+# sequences pick by weight, so each pool is equal weights (MHUR's cues pick at random among their waveforms).
+EXTRA = [  # (tone name, wav): appended in this order from tone 51 (label 0x36)
+    ('DamageMedium_1', VO % 'DamageMedium_1'), ('DamageMedium_2', VO % 'DamageMedium_2'),
+    ('DamageMedium_3', VO % 'DamageMedium_3'), ('DamageMedium_4', VO % 'DamageMedium_4'),
+    ('DamageBlowOff_1', VO % 'DamageBlowOff_1'), ('DamageBlowOff_2', VO % 'DamageBlowOff_2'),
+    ('DamageHard_1', VO % 'DamageHard_1'), ('DamageHard_3', VO % 'DamageHard_3'), ('DamageHard_4', VO % 'DamageHard_4'),
+    ('DamageSurprise_2', VO % 'DamageSurprise_2'),
+    ('Unique1S_0', VO % 'AttackUnique1S_0'), ('Unique1S_1', VO % 'AttackUnique1S_1'), ('Unique1S_2', VO % 'AttackUnique1S_2'),
+    ('Unique2S_0', VO % 'AttackUnique2S_0'), ('Unique2S_1', VO % 'AttackUnique2S_1'), ('Unique2S_2', VO % 'AttackUnique2S_2'),
+    ('Unique3S_0', VO % 'AttackUnique3S_0'), ('Unique3S_1', VO % 'AttackUnique3S_1'), ('Unique3S_2', VO % 'AttackUnique3S_2'),
+    ('UniqueAir2S_0', VO % 'AttackUniqueAir2S_0'), ('UniqueAir2S_1', VO % 'AttackUniqueAir2S_1'),
+    ('UniqueAir2S_2', VO % 'AttackUniqueAir2S_2'),
+    ('Jump_1', VO % 'Jump_1'), ('Jump_2', VO % 'Jump_2'), ('Jump_3', VO % 'Jump_3'), ('Jump_4', VO % 'Jump_4'),
+]
+FIRST_EXTRA_LABEL = 0x36
+TAUNT_SEQ = 11                   # sequences 11 - 13: AppealHi / S / Lw (0x8000000B - D)
+
+
+def vlabel(name):
+    """a voice's label (0x005ELLLL) by its tone name: Mario's tone index, or an EXTRA one's"""
+    names = list(VC_ORDER)
+    if name in names:
+        return 0x5E0000 + names.index(name)
+    return 0x5E0000 + FIRST_EXTRA_LABEL + [n for n, _w in EXTRA].index(name)
+
+
+VC_ORDER = ['Appeal01', 'Appeal02', 'Appeal03', 'Attack01', 'Attack02', 'Attack03', 'Attack04', 'Attack05', 'Attack06',
+            'Attack07', 'CliffCatch', 'Damage_hoshikie', 'Damage02', 'DamageFly01', 'DamageFly02', 'FuraFura',
+            'FuraSleep', 'HeavyGet', 'MissFoot01', 'MissFoot02', 'Ottotto', 'Passive', 'SwimUp', 'Win01', 'Win02',
+            'Win03'] + ['%03d' % k for k in range(1, 21)] + ['046', '047', '048', '049', 'Mario']
+# the voice pools (MHUR cue -> its waveforms as tones), equal weights, and how often anything is said (Mario's own
+# sequences' "none" share kept: the game rolls these on every hit / attack)
+POOLS = {
+    6: (['Ottotto', 'FuraFura', 'DamageSurprise_2'], 20),                             # teeter: DamageSurprise_0-2
+    7: (['001', '002', '003', '007', '008', '009', '010', '011', '012'], 80),          # attacks: Attack1 / S / M _0-2
+    8: (['013', '014', '015', '016', '017', '018'], 70),                               # strong: AttackL / L2 _0-2
+    9: (['Damage02', 'DamageMedium_1', 'DamageMedium_2', 'DamageMedium_3', 'DamageMedium_4'], 80),  # DamageMedium_0-4
+    10: (['DamageFly01', 'DamageBlowOff_1', 'DamageBlowOff_2', 'DamageFly02', 'DamageHard_1', 'MissFoot01',
+          'DamageHard_3', 'DamageHard_4'], 100),                                       # BlowOff_0-2 + Hard_0-4
+}
+# the skills' lines from MSC (cementoss.c cem_vc_*: one of the three at random, MSC randi): MHUR's AttackUnique<N>S
+SKILL_POOLS = {'a': ['Unique1S_0', 'Unique1S_1', 'Unique1S_2'], 'b': ['Unique2S_0', 'Unique2S_1', 'Unique2S_2'],
+               'g': ['Unique3S_0', 'Unique3S_1', 'Unique3S_2'], 'b_air': ['UniqueAir2S_0', 'UniqueAir2S_1', 'UniqueAir2S_2']}
 
 
 def pcm_of(path, keep=None):
@@ -102,8 +153,37 @@ def swap(path, root, table, exe, log):
         wav, keep = hit if isinstance(hit, tuple) else (hit, None)
         replace[i] = (FB.idsp_oneshot(exe, pcm_of(os.path.join(root, wav), keep)), None)
         log.append('%s %d %s <- %s' % (name, i, rest, os.path.basename(wav)))
-    blob, _first = US.bank(data, prefix, name, bank_id, [], (b'', '', b''), replace)
+    sounds = []
+    if 'vc' in name:
+        for nm, wav in EXTRA:
+            sounds.append((nm, FB.idsp_oneshot(exe, pcm_of(os.path.join(root, wav))), None))
+            log.append('%s %d (label 0x%X) %s <- %s (added)' % (name, len(tones) + len(sounds) - 1,
+                                                                 0x5E0000 + FIRST_EXTRA_LABEL + len(sounds) - 1, nm,
+                                                                 os.path.basename(wav)))
+    tmpl = US.template_tone(data) if sounds else (b'', '', b'')
+    blob, _first = US.bank(data, prefix, name, bank_id, sounds, tmpl, replace)
     return compact(blob), kept
+
+
+def sequences(sqb_in, sqb_out):
+    """his soundseq with MHUR's pools (POOLS) in Mario's voice picks"""
+    import struct
+    sid, seqs = US.s4_sqb(open(sqb_in, 'rb').read())
+    first = next(x for x in seqs if x)
+    seq_const = struct.unpack('<H', first[6:8])[0]
+    choice_const = struct.unpack('<H', first[8 + 14:8 + 16])[0]
+    for i, (pool, say) in POOLS.items():
+        w = say // len(pool)
+        picks = [(vlabel(n), w) for n in pool]
+        picks.append((-1, 100 - w * len(pool)))
+        seqs[i] = US.s4_sequence(picks, seq_const, choice_const)
+    # the taunts' lines as voice picks of their own (0x8000000B - D: Low_Voice_Clip, on the voice channel, and not
+    # stopped by the status ending: a taunt cancelled keeps its line; tools/cementoss_build.py v2scripts)
+    while len(seqs) < TAUNT_SEQ:
+        seqs.append(None)
+    seqs[TAUNT_SEQ:TAUNT_SEQ + 3] = [US.s4_sequence([(vlabel(n), 100)], seq_const, choice_const)
+                                     for n in ('Appeal01', 'Appeal02', 'Appeal03')]
+    open(sqb_out, 'wb').write(US.s4_sqb_data(sid, seqs))
 
 
 def compact(data):
@@ -160,6 +240,7 @@ def main():
             print('%s: %d bytes, Mario\'s kept: %s' % (fn, len(blob), ' '.join(kept)))
     finally:
         os.remove(exe)
+    sequences(os.path.join(src, 'soundseq_Cementoss.sqb'), os.path.join(out, 'soundseq_Cementoss.sqb'))
     if '--list' in sys.argv:
         print('\n'.join(log))
 
