@@ -80,6 +80,9 @@ static volatile int sWaitRunning = 0, sWaitStop = 0;
 static uint64_t sWaitTid = 0;
 static uint32_t sWaitedMs = 0;
 static char sMemMap[160];
+static char sDataMap[80];
+/* (2.3.6) where the game's code really is: the patch's own original words found in the mapped code area */
+static uint32_t sFoundBase = 0, sFoundHits = 0, sFoundTried = 0;
 static void stop_waiting(void);
 static uint32_t *sRestore = NULL;      /* (2.3.3) s4ct_result.restore of the last apply */
 static uint32_t sRestoreCount = 0;
@@ -196,6 +199,10 @@ static void cave_flush(void *ctx, void *p, uint32_t n) {
     ICInvalidateRange(p, n);
 }
 
+static uint32_t be32r(const uint8_t *p) {
+    return ((uint32_t) p[0] << 24) | ((uint32_t) p[1] << 16) | ((uint32_t) p[2] << 8) | p[3];
+}
+
 static uint8_t *read_file(const char *path, uint32_t *size) {
     FILE *f = fopen(path, "rb");
     if (!f)
@@ -226,6 +233,10 @@ static void write_report(uint64_t tid, int update, const char *patch, int rc, co
             (unsigned long long) tid, update, patch, rc, res->msg);
     fprintf(f, "game code at the start (0x01000000-0x0FFFFFFF in 2 MB steps, X = mapped, v = valid but no physical address):\n  %s\nwaited for the game's code: %u ms\n",
             sMemMap, sWaitedMs);
+    fprintf(f, "data area at the start (0x10000000-0x4FFFFFFF in 16 MB steps):\n  %s\n", sDataMap);
+    if (sFoundTried)
+        fprintf(f, "the game's code searched for in 0x0C000000-0x0FFFFFFF: %s 0x%08X (where Cemu has 0x02000000; %u of %u "
+                "original words there)\n", sFoundBase ? "found at" : "not found", sFoundBase, sFoundHits, sFoundTried);
     fprintf(f, "cave 0x%08X (%u bytes with its stubs), plugin memory 0x%08X\n", res->base, res->total, (unsigned) (uintptr_t) sCave);
     fprintf(f, "words written %u, hooks %u, already this plugin's %u\n", res->words, res->hooks, res->again);
     fprintf(f, "not the originals: %u (abs %u, ha16 %u, addr32 %u, rel24 %u), first 0x%08X\n", res->bad,
@@ -292,6 +303,64 @@ static int code_ready(void) {
     return OSEffectiveToPhysical(PROBE_ADDR) != 0;
 }
 
+/* (2.3.6) the patch's sites: their original words at (site - 0x02000000) from a base in 0x0C000000-0x0FFFFFFF;
+ * the base where the most of the first 64 match (32-byte steps) */
+static void find_code(uint64_t tid) {
+    char path[128];
+    uint32_t n = 0;
+    snprintf(path, sizeof(path), PATCH_DIR "/%016llX.patch", (unsigned long long) tid);
+    uint8_t *d = read_file(path, &n);
+    if (!d)
+        return;
+    if (n < S4CT_HEADER_SIZE + 4) {
+        free(d);
+        return;
+    }
+    uint32_t nsites = be32r(d + 28), ntitles = be32r(d + 36), nmeta = be32r(d + 40);
+    uint64_t o = S4CT_HEADER_SIZE + 8ull * ntitles;
+    o += nmeta + ((4 - nmeta % 4) % 4);
+    if (o + 16ull * nsites > n) {
+        free(d);
+        return;
+    }
+    uint32_t addr[64], orig[64], k = 0;
+    for (uint32_t i = 0; i < nsites && k < 64; i++) {
+        uint32_t a = be32r(d + o + 16ull * i);
+        if (a >= 0x02000000u && a < 0x0C000000u) {
+            addr[k] = a - 0x02000000u;
+            orig[k++] = be32r(d + o + 16ull * i + 4);
+        }
+    }
+    free(d);
+    if (!k)
+        return;
+    sFoundTried = k;
+    uint32_t page = 1, page_ok = 0;       /* one translation per 4 KB page, not per candidate */
+    for (uint32_t base = 0x0C000000u; base < 0x10000000u; base += 0x20u) {
+        uint32_t a0 = base + addr[0];
+        if (a0 >= 0x10000000u)
+            break;
+        if ((a0 & ~0xFFFu) != page) {
+            page = a0 & ~0xFFFu;
+            page_ok = OSEffectiveToPhysical(page) != 0;
+        }
+        if (!page_ok || *(volatile uint32_t *) a0 != orig[0])
+            continue;
+        uint32_t hits = 0;
+        for (uint32_t i = 0; i < k; i++) {
+            uint32_t a = base + addr[i];
+            if (a < 0x10000000u && OSEffectiveToPhysical(a & ~0xFFFu) && *(volatile uint32_t *) a == orig[i])
+                hits++;
+        }
+        if (hits > sFoundHits) {
+            sFoundHits = hits;
+            sFoundBase = base;
+            if (hits == k)
+                break;
+        }
+    }
+}
+
 static int wait_for_code(int argc, const char **argv) {
     (void) argc;
     (void) argv;
@@ -299,6 +368,8 @@ static int wait_for_code(int argc, const char **argv) {
         OSSleepTicks(OSMillisecondsToTicks(2));
         sWaitedMs += 2;
     }
+    if (!sWaitStop && !code_ready())
+        find_code(sWaitTid);
     if (!sWaitStop)
         apply_patch(sWaitTid);
     sWaitRunning = 0;
@@ -326,6 +397,11 @@ ON_APPLICATION_START() {
     for (uint32_t a = 0x01000000u; a < 0x10000000u && k + 1 < sizeof(sMemMap); a += 0x00200000u)
         sMemMap[k++] = OSEffectiveToPhysical(a) ? 'X' : OSIsAddressValid(a) ? 'v' : '.';
     sMemMap[k] = 0;
+    k = 0;
+    for (uint32_t a = 0x10000000u; a < 0x50000000u && k + 1 < sizeof(sDataMap); a += 0x01000000u)
+        sDataMap[k++] = OSEffectiveToPhysical(a) ? 'X' : OSIsAddressValid(a) ? 'v' : '.';
+    sDataMap[k] = 0;
+    sFoundBase = sFoundHits = sFoundTried = 0;
     sWaitedMs = 0;
     if (code_ready()) {
         apply_patch(tid);

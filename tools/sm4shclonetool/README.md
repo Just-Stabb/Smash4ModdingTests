@@ -29,6 +29,11 @@ Cemu's v288) as v304, so the update's number is no longer checked; the plugin st
 the original first and refuses a different build or another mod. Replace `sm4shclonetool.wps` on the SD card; patch
 files are unchanged.
 
+**2.3.6: where the console puts the game's code.** 2.3.5's report from a Wii U: after 10 seconds nothing was mapped at
+0x02000000 (where Cemu loads the executable) while 0x0C000000 - 0x0FFFFFFF was. 2.3.6 searches that area for the
+patch's own original words and writes where the game's code really starts to the report (still patching nothing
+there: the patch's addresses are Cemu's; moving them is the next step once the console's layout is confirmed).
+
 **2.3.5: waiting for the game's code.** A Wii U's report showed that when Aroma started the plugin, none of Smash 4's
 code was mapped yet ("not v288's" for every word, none of them readable). The plugin now checks that first; if the
 code isn't there, it waits on a thread (2 ms steps, up to 10 seconds) and patches as soon as it is. The report adds
