@@ -3666,6 +3666,79 @@ _SOUND_IDS = [
     'Viewer (Ctrl+Shift+E) lists every sound of the fighter and the common bank, plays it, names it (Aliases/sounds/) '
     'and adds this command with its id at the caret (Add to Script).',
 ]
+# --- Cementoss v2 (exe_v46z_gkb21_cem3, tools/cementoss_cave.py): his cement collision and skill HUD variables --------
+# No command changed: SET_FLOAT / Float_Var_Compare (and MSC's WorkModule) take the new IDs 0x0F0003DB - 0x0F0003E4.
+_ov = GROUP_HELP[NEW_GROUP]
+_ov[_ov.index('## More'):_ov.index('## More')] = [
+    '## Cement variables (exe_v46z_gkb21_cem3, Cementoss v2)',
+    'CEM_X0 / CEM_Y0 / CEM_X1 / CEM_Y1 (0x0F0003DB-3DE), CEM_OP (3DF), CEM_FREE (3E0), CEM_LIVE (3E1) give any object '
+    'a box of stage collision of its own (Cementoss\'s pillars, walls and slabs), and CEM_HUD_A / _B / _G (3E2-3E4) '
+    'are his skill HUD\'s words. SET_FLOAT and Float_Var_Compare are unchanged: they take these IDs. See '
+    'Float_Var_Compare\'s help (group "Variables") for every value.',
+    '',
+]
+_CEM_VARS = [
+    '## Cement variables (new in exe_v46z_gkb21_cem3: Float_Var_Compare / SET_FLOAT accept these IDs)',
+    'Each object (a fighter or an article) may own one box of stage collision, made, reshaped and removed through '
+    'these variables (tools/cementoss_cave.py; docs/runtime-collision.md). Cementoss\'s cement articles use them '
+    'every frame; any object\'s script or MSC can.',
+    '- CEM_X0 / CEM_Y0 / CEM_X1 / CEM_Y1 (0x0F0003DB-3DE): the box, in world units (left, bottom, right, top). '
+    'Write the four, then CEM_OP. Read: the box the collision has now (after the safety pass below).',
+    '- CEM_OP (3DF): write 1 a solid box (floor on top, walls on the sides, a ceiling under it), 2 a passable '
+    'platform (one drop-through line along the top), 0 remove it. Writing 1 / 2 again with a new box reshapes the '
+    'same collision (it may grow every frame: riders on top are carried). Read: 0 none, 1 live, 2 held (a fighter '
+    'stands where the new box would be: it is made once he is clear, or put under him), 3 refused (no room: the '
+    'pools or the cap of 40 boxes are full).',
+    '- CEM_FREE (3E0, read): how many more boxes fit now. CEM_LIVE (3E1, read): boxes alive, every object\'s.',
+    '- A box not rewritten for 20 frames, or whose owner is gone, is removed by itself; every box goes at the end '
+    'of a match. A fighter inside a new or grown box is put on its top (or out of its nearer side): nobody is '
+    'left inside.',
+    '- CEM_HUD_A / _B / _G (3E2-3E4): Cementoss\'s skill HUD words for alpha / beta / gamma (neutral / side / down '
+    'special): shots + 8 x max + 64 x reload left (0-100) + 6464 x penalty (1 while an emptied magazine reloads) + '
+    '12928 x level (1-9). His MSC writes them every frame; the damage panel shows them for a Cementoss only.',
+    '',
+    '## Gotchas',
+    '- One box per object: a second CEM_OP write reshapes the first. Cementoss\'s wall is many articles, one box '
+    'each.',
+    '- A size under 0.25 is not made. The game\'s own stage collision is never changed.',
+    '- An executable without the cave reads 0 for every one of them and does nothing on a write.',
+]
+VANILLA_HELP.update({
+    'Float_Var_Compare': _CEM_VARS,
+    'SET_FLOAT': _CEM_VARS,
+})
+VANILLA_EXAMPLES.update({
+    'Float_Var_Compare': [
+        '// Cementoss\'s pillar article (game script): its box asked for, then a hitbox only while the box is live',
+        '// (CEM_OP 1) and not held (2: a fighter in the way)',
+        'SET_FLOAT(Value=-10, Variable=CEM_X0)',
+        'SET_FLOAT(Value=0, Variable=CEM_Y0)',
+        'SET_FLOAT(Value=10, Variable=CEM_X1)',
+        'SET_FLOAT(Value=40, Variable=CEM_Y1)',
+        'SET_FLOAT(Value=1, Variable=CEM_OP)',
+        'Float_Var_Compare(Variable=CEM_OP, Method=0, Value=1)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=1, Variable=VAR_2)',
+        '}',
+        '',
+        '// no room for another box (CEM_FREE 0): spend nothing (VAR_3 = 0)',
+        'Float_Var_Compare(Variable=CEM_FREE, Method=0, Value=0)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=0, Variable=VAR_3)',
+        '}',
+    ],
+    'SET_FLOAT': [
+        '// a passable cement slab 32 wide at height 30 (world X -16 to 16), then removed at frame 120',
+        'SET_FLOAT(Value=-16, Variable=CEM_X0)',
+        'SET_FLOAT(Value=27, Variable=CEM_Y0)',
+        'SET_FLOAT(Value=16, Variable=CEM_X1)',
+        'SET_FLOAT(Value=30, Variable=CEM_Y1)',
+        'SET_FLOAT(Value=2, Variable=CEM_OP)',
+        'FRAME(Frames=120)',
+        'SET_FLOAT(Value=0, Variable=CEM_OP)',
+    ],
+})
+
 VANILLA_HELP.update({
     'Sound_Effect': _SOUND_IDS + ['', 'Sound_Effect (PLAY_SE) plays the sound once from the fighter (a looping tone loops '
                                   'until stopped: use Transient_Sound_Effect for those, which ends with the status).'],

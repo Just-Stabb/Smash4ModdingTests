@@ -401,6 +401,9 @@ def alias_lines():
     import line_test_cave                                     # Byleth v9: the stage line test (Line_Test's variables)
     out += [(name, 0x0F000000 + vid, note + (" (exe_v46v_line)" if vid == line_test_cave.VAR_LO else ""))
             for vid, name, note in line_test_cave.VARS]
+    import cementoss_cave                                     # Cementoss v2: his cement collision and skill HUD words
+    out += [(name, 0x0F000000 + vid, note + (" (exe_v46z_gkb21_cem3)" if vid == cementoss_cave.VARS[0][0] else ""))
+            for vid, name, note in cementoss_cave.VARS]
     out += [("SLOT%d_SHARED_%d" % (slot + 1, k), 0x0F000340 + 8 * slot + k,
              "VAR_24-VAR_31 of the fighter in that player slot (any object may use them)" if slot == k == 0 else "")
             for slot in range(8) for k in range(8)]

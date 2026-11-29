@@ -916,6 +916,11 @@ A block with a problem is skipped and reported in the log at startup.
   other 5 are else-if chains that SALT writes as nested Else blocks (same behaviour, different offsets;
   unchanged from upstream).
 - Events.cfg written by Tools > Command Definitions reads back with no errors.
+- Cementoss v2 (data only, no code change: Events.cfg, Aliases/variables.txt, ModAnimNames.txt, SoundBanks.txt
+  regenerated): the CEM_* variables (0x0F0003DB-3E4, exe_v46z_gkb21_cem3) named in the aliases, documented in the New
+  Commands overview and in Float_Var_Compare's / SET_FLOAT's help with examples; rebuilt (xbuild, 0 errors) and
+  `new_var_test.cs` (its filter widened to those two commands for the run): every new example compiles and round-trips
+  (Float_Var_Compare 3, SET_FLOAT 2, the aliases resolved), 58 commands with help.
 - v1.4.10 (Mono, the same `new_var_test.cs`, counts updated): Events.cfg loads with no errors (620 commands, 36 with help); Gravity_Set's 4 examples (its `GRAVITY` alias included) compile and round-trip; everything below still passes (134 checks, 0 failures).
 - v1.4.9 (Mono, `new_var_test.cs`): Events.cfg loads with no errors (619 commands, 9 group help blocks, 35 commands with
   help); New_Var's bytes, text and round trip; defaults, positional and numeric forms, a name used above its

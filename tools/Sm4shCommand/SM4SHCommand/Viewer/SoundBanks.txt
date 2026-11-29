@@ -47,3 +47,6 @@
 46211 = 6023   # master snd_vc_Master_c03 (vc)
 46213 = 6023   # master snd_vc_Master_c05 (vc)
 46215 = 6023   # master snd_vc_Master_c07 (vc)
+46224 = 2004   # cementoss snd_se_Cementoss (se)
+46225 = 6001   # cementoss snd_vc_Cementoss (vc)
+46226 = 6086   # cementoss snd_vc_Cementoss_ouen (ouen)

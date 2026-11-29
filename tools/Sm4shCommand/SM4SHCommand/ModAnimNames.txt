@@ -569,6 +569,35 @@ WhipD02SpecialAirHiPullL24
 // v1: no scripts or motion slots of his own. His jab (attack11 / 12 / 13), forward air (attackairf) and the rest are
 // Mario's slots and names (motion.mtable, body/main.pac FitMarioBodyMain*.omo with his animations: tools/cementoss_build.py,
 // fighters/cementoss/motions.json); a forward-tilt input does the jab (MSC), so attacks3* stay Mario's, unused.
+// v2: his specials (MSC: fighters/cementoss/cementoss.c) on Mario's special slots; the slots given his own animations
+// (tools/cementoss_cave.py MOTIONS: the executable's motion table for kind 0x48) named after them in his motion.mtable
+// (tools/cementoss_build.py V2_SLOTS; their scripts empty), and the air tech (status 0x157) on slot 0x22A
+SpecialNShot -> body/FitMarioBodyMainD00SpecialNShot.omo
+SpecialAirNShot -> body/FitMarioBodyMainD00SpecialAirNShot.omo
+SpecialSHold -> body/FitMarioBodyMainD01SpecialSHold.omo
+SpecialSEnd -> body/FitMarioBodyMainD01SpecialSEnd.omo
+SpecialAirSDive -> body/FitMarioBodyMainD01SpecialAirSDive.omo
+SpecialAirSLand -> body/FitMarioBodyMainD01SpecialAirSLand.omo
+SpecialAirSEnd -> body/FitMarioBodyMainD01SpecialAirSEnd.omo
+PassiveAir -> body/FitMarioBodyMainF05PassiveAir.omo
+// v2: his cement articles (weapon kinds 0x1A5 - 0x1A8: script/animcmd/weapon/<article>, 4 motion slots each; slot k
+// plays its block at MHUR's L1 / L2 / L3 variation, slot 3 the L1 again; tools/cementoss_build.py article_scripts)
+cemball0 -> cemball/FitCementossCemballMain.omo
+cemball1 -> cemball/FitCementossCemballMain.omo
+cemball2 -> cemball/FitCementossCemballMain.omo
+cemball3 -> cemball/FitCementossCemballMain.omo
+cempillar0 -> cempillar/FitCementossCempillarL1.omo
+cempillar1 -> cempillar/FitCementossCempillarL2.omo
+cempillar2 -> cempillar/FitCementossCempillarL3.omo
+cempillar3 -> cempillar/FitCementossCempillarL1.omo
+cemwall0 -> cemwall/FitCementossCemwallL1.omo
+cemwall1 -> cemwall/FitCementossCemwallL2.omo
+cemwall2 -> cemwall/FitCementossCemwallL3.omo
+cemwall3 -> cemwall/FitCementossCemwallL1.omo
+cemslab0 -> cemslab/FitCementossCemslabL1.omo
+cemslab1 -> cemslab/FitCementossCemslabL2.omo
+cemslab2 -> cemslab/FitCementossCemslabL3.omo
+cemslab3 -> cemslab/FitCementossCemslabL1.omo
 
 // ---- Greninja (gekkouga)
 // Clones v1 (fighters/gekkouga/README.md): the clone article (weapon kind 0x1A1, folder "clone": script/animcmd/weapon/clone)
