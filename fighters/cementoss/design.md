@@ -29,7 +29,8 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
 
 ## Specials (MHUR Quirk Skills)
 
-All three are aimable while held (not up special) and make growing cement blocks **with collision**. Each uses his
+All three are aimable while held (not up special) and make growing cement blocks **with collision**. The collision grows and expands
+with the block (pillars rise, walls extend, slabs spread): never one fixed size. Each uses his
 MHUR skill UI (icon with the reload shown on his HUD) and a **magazine**: a use spends one shot; shots reload one at a
 time (after a delay); emptying the magazine gives the longer penalty reload. Values per level are below (from the
 website; the user may give others later).
