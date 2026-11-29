@@ -3,7 +3,7 @@
 and whip), without moving anything already there. Prints / writes rpx_patch.py arguments.
 
   python3 tools/weapon_expand_append.py EXE OLD_KINDS.json NEW_KINDS.json ARGS_OUT [--info]
-  python3 tools/weapon_expand_append.py test PATCHED EXE OLD_KINDS.json NEW_KINDS.json
+  python3 tools/weapon_expand_append.py test PATCHED EXE OLD_KINDS.json NEW_KINDS.json [APPEND_AT APPEND_LIMIT]
       tools/weapon_expand_test.py on PATCHED with EXE as its original: every weapon kind (the old new ones too) through
       the 13 switches, the descriptors, getters, accessors, path builders, module rows and the new fighter's article
       list (the old new kinds are compared with their bases on EXE, as the appended ones). Its "cave within
@@ -25,8 +25,10 @@ come after OLD's, as weapon_expand.py numbers them) the way weapon_expand.py's b
   the game's), a stub each;
 - the new fighter's article list (its base's, the copied kinds remapped, brand-new articles before the first special
   entry) and kind_expand.py's descriptor copy +8 pointing at it;
-all in APPEND (weapon_expand.py's own cave is full), after its last used word. Not supported (asserted): on_hit / nop / modules /
-kirby_copy / spawn_from articles, a fighter whose list already exists, bases with copies already.
+all in APPEND (weapon_expand.py's own cave is full), after its last used word, or the space --append-at / --append-limit
+names (Cementoss v2: past the text, grown by the same patch). "on_hit" (+ on_hit_bits / nop / nop2) articles get their
+own singleton as weapon_expand.py makes it (Cementoss v2). Not supported (asserted): modules / kirby_copy / spawn_from /
+motions articles, a fighter whose list already exists, bases with copies already.
 
 The switch parsers read the patched form: the descriptor getter's original jump table is still in place after the far
 jump weapon_expand.py wrote (its last 1 - 2 words are the game's: bctr, or mtctr r0 / bctr). Tests:
@@ -98,7 +100,10 @@ def find_table(img, addr, es, cap):
     return W.CAVE + at
 
 
-def build(exe, old_spec, new_spec):
+def build(exe, old_spec, new_spec, append=None):
+    """append: (start, limit) of the space the appended kinds' data / code go to (default APPEND, APPEND_LIMIT); a space
+    past the executable's text (grown by the same patch: rpx_patch.py grow:) reads as zero"""
+    lo, hi = append or (APPEND, APPEND_LIMIT)
     import kind_expand_incremental as KI
     KI._install(exe)                      # kind_expand's own switches read as the originals (fighter descriptors)
     img = K.Image(exe)
@@ -116,7 +121,7 @@ def build(exe, old_spec, new_spec):
             continue
         assert K.num(r['kind']) not in old_fighters, 'fighter 0x%X has an article list already' % K.num(r['kind'])
         assert len(add) == len(lst)
-        for key in ('on_hit', 'modules', 'kirby_copy', 'spawn_from', 'motions'):
+        for key in ('modules', 'kirby_copy', 'spawn_from', 'motions'):
             # ("motions" also holds the fighter's own body-motion changes, keyed by motion: only weapon kinds count)
             assert not any(nk in (r.get(key) or {}) for nk, _b, _a in lst), \
                 'weapon_expand_append: "%s" not supported' % key
@@ -127,10 +132,13 @@ def build(exe, old_spec, new_spec):
     assert new and min(new) > max(old_kinds), 'the new kinds must come after the old ones'
     B = W.Build(img)
     # weapon_expand.py's cave is full (exe_v46p: 0x04BB7EB8 of 0x04BB8000): the appended kinds go to APPEND
-    blob = img.blob(APPEND, APPEND_LIMIT - APPEND)
+    try:
+        blob = img.blob(lo, hi - lo)
+    except KeyError:
+        blob = b''                                       # past the text: grown by the patch
     used = len(blob.rstrip(b'\0'))
-    B.pc = APPEND + ((used + 0xF) & ~0xF)
-    W.LIMIT = APPEND_LIMIT
+    B.pc = lo + ((used + 0xF) & ~0xF)
+    W.LIMIT = hi
     info = {'start': B.pc}
     # ---- strings: the owners, brand-new names
     sblob, sptr = bytearray(), {}
@@ -252,6 +260,62 @@ def build(exe, old_spec, new_spec):
         B.put(dt + 4 * (nk - W.OLD_N), c_at, 'descriptor case 0x%X' % nk)
         B.put(bt + 4 * (nk - W.OLD_N), bk, 'base kind 0x%X' % nk)
         info['descriptors'][nk] = (d_at, d, size, getters)
+    # ---- own singletons (on_hit): weapon_expand.build's (the vtable copy with its hit method at +0xAC, the methods
+    #      storing the base singleton's +4 moved to the copy's, the singleton {vtable, vtable 2}), its singleton case
+    for nk in sorted(new):
+        bk, r, _art = new[nk]
+        status = r.get('on_hit', {}).get(nk)
+        if status is None:
+            continue
+        _at, vt, vt2 = W.singleton_of(img, bk)
+        size = W.vtable_size(img, vt)
+        old_hit = img.w(vt + W.HIT_METHOD)
+        assert size > W.HIT_METHOD and 0x02000000 <= old_hit < 0x10000000
+        fn = B.alloc(4 * 32)
+        hit = B.code(fn, (
+            'andi. r0, r5, %d\nbeq base\n'
+            'mflr r0\nstwu r1, -0x18(r1)\nstw r0, 0x1C(r1)\nstw r31, 0x14(r1)\n'
+            'lwz r12, 0x28(r4)\nlwz r31, 0x20(r12)\n'
+            'lwz r12, 0(r31)\nlwz r12, 0x8C(r12)\nmtctr r12\nmr r3, r31\nbctrl\n'
+            'cmpwi r3, %d\nbge done\n'
+            'lwz r12, 0(r31)\nlwz r12, 0x2C(r12)\nmtctr r12\nmr r3, r31\nli r4, %d\nbctrl\n'
+            'done:\nlwz r0, 0x1C(r1)\nlwz r31, 0x14(r1)\nmtlr r0\naddi r1, r1, 0x18\nli r3, 0\nblr\n'
+            'base:\nb 0x%X') % (r.get('on_hit_bits', {}).get(nk, W.HIT_BITS), status, status, old_hit))
+        assert len(hit.words()) <= 32
+        nops = r.get('nop', {}).get(nk, [])
+        nops2 = r.get('nop2', {}).get(nk, [])
+        nop_at = B.alloc(4)
+        B.code(nop_at, 'blr')
+        o_at = B.alloc(8, 8)
+        v_at = B.alloc(size, 8)
+        size2 = W.vtable_size(img, vt2) if vt2 else 0
+        v2_at = B.alloc(size2, 8) if vt2 else 0
+        vb = bytearray(img.blob(vt, size))
+        struct.pack_into('>I', vb, W.HIT_METHOD, fn)
+        for off in nops:
+            assert off % 8 == 4 and off < size and off != W.HIT_METHOD, 'vtable slot 0x%X' % off
+            struct.pack_into('>I', vb, off, nop_at)
+        moved = []
+        for off in range(4, size, 8):
+            ws = W.sub_ref_copy(img, img.w(vt + off), _at + 4, o_at + 4)
+            if ws is None:
+                continue
+            m_at = B.alloc(4 * len(ws))
+            for i, w in enumerate(ws):
+                B.put(m_at + 4 * i, w, ('singleton +4 method copy', off, i))
+            struct.pack_into('>I', vb, off, m_at)
+            moved.append((off, m_at))
+        assert moved or not vt2, 'no method of 0x%08X stores the singleton +4: vtable 2 not reachable' % vt
+        B.data(v_at, bytes(vb), 'weapon 0x%X vtable (copy of 0x%08X)' % (nk, vt))
+        if vt2:
+            vb2 = bytearray(img.blob(vt2, size2))
+            for off in nops2:
+                assert off % 8 == 4 and off < size2, 'vtable 2 slot 0x%X' % off
+                struct.pack_into('>I', vb2, off, nop_at)
+            B.data(v2_at, bytes(vb2), 'weapon 0x%X vtable 2 (copy of 0x%08X)' % (nk, vt2))
+        B.data(o_at, struct.pack('>II', v_at, v2_at), 'weapon 0x%X singleton' % nk)
+        B.put(st + 4 * (nk - W.OLD_N), o_at, 'singleton case 0x%X' % nk)
+        info.setdefault('singletons', {})[nk] = (o_at, v_at, fn, status)
     # ---- inline kind compares of the bases (none hooked before: asserted by the site's word)
     W.kind_compares(B, img, new, info)
     # ---- the fighters' article lists, kind_expand's descriptor copies +8
@@ -284,7 +348,7 @@ def build(exe, old_spec, new_spec):
         assert img.w(own_desc) == K.num(r['kind']) and img.w(own_desc + 8) == alist
         B.put(own_desc + 8, at, 'fighter 0x%X descriptor +8: its article list' % K.num(r['kind']))
         info['lists'][K.num(r['kind'])] = (at, rows, own_desc)
-    assert B.pc <= APPEND_LIMIT, 'append space full'
+    assert B.pc <= hi, 'append space full'
     info['end'] = B.pc
     return B, info, new
 
@@ -305,11 +369,11 @@ def args(B, img_end):
     return out + ['0x%08X=0x%08X' % (a, w) for a, w in sorted(B.words.items())]
 
 
-def cmd_test(patched, exe, old, new_spec):
+def cmd_test(patched, exe, old, new_spec, append_at=None, append_limit=None):
     """weapon_expand_test.main with W.build / K.build answering from the patched layout"""
     import kind_expand_incremental as KI
     import weapon_expand_test as T
-    B, info, _new = build(exe, old, new_spec)
+    B, info, _new = build(exe, old, new_spec, (int(append_at, 0), int(append_limit, 0)) if append_at else None)
     img = K.Image(exe)
     pimg = K.Image(patched)
     recs, cap = W.load_weapons(new_spec, img)
@@ -380,7 +444,7 @@ def new_fighter_descriptor_any(img, kind):
 
 def main():
     if sys.argv[1:2] == ['test']:
-        cmd_test(*sys.argv[2:6])
+        cmd_test(*sys.argv[2:8])
         return
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('exe')
@@ -388,8 +452,10 @@ def main():
     ap.add_argument('new')
     ap.add_argument('out')
     ap.add_argument('--info', action='store_true')
+    ap.add_argument('--append-at', type=lambda v: int(v, 0), help='the space for the new kinds\' data (default 0x%08X)' % APPEND)
+    ap.add_argument('--append-limit', type=lambda v: int(v, 0))
     a = ap.parse_args()
-    B, info, new = build(a.exe, a.old, a.new)
+    B, info, new = build(a.exe, a.old, a.new, (a.append_at, a.append_limit) if a.append_at else None)
     img = K.Image(a.exe)
     text_end = img.text_end() if hasattr(img, 'text_end') else W.LIMIT
     open(a.out, 'w').write(' '.join(args(B, text_end)))

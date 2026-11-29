@@ -35,7 +35,8 @@ import line_test_cave as LT  # noqa: E402
 SRC_C = os.path.join(HERE, 'cementoss_cave.c')
 SRC_S = os.path.join(HERE, 'cementoss_cave_hooks.S')
 CAVE = 0x04BF8000                 # past the text the executable has (gekkouga_clone_cave.py's LIMIT_CART 0x04BF8000)
-LIMIT = 0x04C00000                # the text region grown to here (32 KB)
+LIMIT = 0x04BFD000                # the cave's end (then the weapon kinds' data: weapon_expand_append.py --append-at)
+GROW = 0x04C00000                 # the text region grown to here (32 KB)
 FRAME_SITE = 0x02FF4F18           # bl 0x02D48510 (the ground manager's update), r3 = [0x102F7DB4]
 MGR_UPDATE = 0x02D48510
 INIT_SITE = 0x02D47B28            # the ground manager's init: stwu r1, -0x40(r1)
@@ -163,7 +164,7 @@ def build(img):
 
 
 def args(img, words):
-    return ['textregion:0x%X' % (LIMIT - 0x02000000), 'grow:0x%08X' % LIMIT] + \
+    return ['textregion:0x%X' % (GROW - 0x02000000), 'grow:0x%08X' % GROW] + \
         ['0x%08X=0x%08X' % kv for kv in sorted(words.items())]
 
 

@@ -193,10 +193,15 @@ def load_weapons(path, img):
     # every new kind once, together consecutive from 0x185; a fighter's own needn't be (Sephiroth's held forward air
     # articles 0x199 / 0x19A after Squirtle's 0x198: the kinds already shipped keep their numbers). The tables are
     # indexed by kind; a fighter's article ids follow its kinds' order
+    # "reserved_weapon_kinds": kinds other tools made in the weapon cave's tables (Greninja's 0x1A1 - 0x1A4,
+    # tools/gekkouga_clone_cave.py): counted as used, never made here
+    reserved = {K.num(k) for k in raw.get('reserved_weapon_kinds', [])}
     allk = sorted(nk for _r, lst in out for nk, _b, _a in lst)
-    assert allk == list(range(OLD_N, OLD_N + len(allk))), \
-        'weapon kinds must be consecutive from 0x185: %s' % ', '.join('0x%X' % k for k in allk)
-    nxt = OLD_N + len(allk)
+    assert not reserved & set(allk), 'a reserved weapon kind is in a record'
+    allr = sorted(set(allk) | reserved)
+    assert allr == list(range(OLD_N, OLD_N + len(allr))), \
+        'weapon kinds must be consecutive from 0x185: %s' % ', '.join('0x%X' % k for k in allr)
+    nxt = OLD_N + len(allr)
     assert nxt <= cap, 'weapon capacity 0x%X too small' % cap
     assert cap <= 0x7FFF
     return out, cap

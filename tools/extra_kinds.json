@@ -284,8 +284,15 @@
       "cap": "Cementoss",
       "base": "mario",
       "ai": "base",
-      "ui": {"id": 66, "name": "Cementoss", "subtitle": "Pro Hero"}
+      "ui": {"id": 66, "name": "Cementoss", "subtitle": "Pro Hero"},
+      "weapons": {
+        "cemball": {"kind": "0x1A5", "base": "fireball", "max": 8, "on_hit": 3, "on_hit_bits": "0x17"},
+        "cempillar": {"kind": "0x1A6", "base": "fireball", "max": 8, "on_hit": 0, "on_hit_bits": "0x1F"},
+        "cemwall": {"kind": "0x1A7", "base": "fireball", "max": 16, "on_hit": 0, "on_hit_bits": "0x1F"},
+        "cemslab": {"kind": "0x1A8", "base": "fireball", "max": 4, "on_hit": 0, "on_hit_bits": "0x1F"}
+      }
     }
   ],
+  "reserved_weapon_kinds": ["0x1A1", "0x1A2", "0x1A3", "0x1A4"],
   "weapon_capacity": "0x1C0"
 }

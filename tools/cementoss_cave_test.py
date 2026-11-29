@@ -2,7 +2,10 @@
 """Runs tools/cementoss_cave.py's cave in unicorn, on the game's own ground manager code (docs/runtime-collision.md's
 test plan), in a patched executable.
 
-  python3 tools/cementoss_cave_test.py BASE.rpx PATCHED.rpx
+  python3 tools/cementoss_cave_test.py BASE.rpx PATCHED.rpx [ALSO_ARGS.txt]
+
+ALSO_ARGS: other rpx_patch.py arguments built into PATCHED (Cementoss v2's weapon kinds: weapon_expand_append.py's):
+their words must be in PATCHED too and are not counted as differences.
 
 BASE: the executable the cave was built on (exe_v46z_gkb21_cem2); PATCHED: BASE + tools/cementoss_cave.py's arguments.
 Nothing of the ground manager is stubbed but the heap allocator (0x03374530: a bump allocator here) and the OS mutex
@@ -188,6 +191,14 @@ def main():
     words, info = C.build(bimg)
     syms = info['syms']
     # ---- words
+    also = {}
+    if len(sys.argv) > 3:
+        for t in open(sys.argv[3]).read().split():
+            if '=' in t and not t.startswith(('grow', 'textregion')):
+                a_, w_ = t.split('=')
+                also[int(a_, 16)] = int(w_, 16)
+    check('words: the other arguments\' words are in PATCHED (%d)' % len(also),
+          sum(1 for a, w in also.items() if pimg.w(a) != w), 0)
     bad = [a for a, w in words.items() if pimg.w(a) != w]
     check('words: every word of the cave and its hooks is in PATCHED', len(bad), 0)
     hv = info['hv']
@@ -201,7 +212,7 @@ def main():
     for base_, data in bimg.mem:
         for o in range(0, len(data) - 3, 4):
             a = base_ + o
-            if a in words:
+            if a in words or a in also:
                 continue
             try:
                 if pimg.w(a) != struct.unpack_from('>I', data, o)[0]:
