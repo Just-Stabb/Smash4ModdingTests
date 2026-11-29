@@ -19,7 +19,8 @@ What it writes:
   (Greninja's gk_panel -> the trait badge -> the game's) then his HUD;
 - the pools' slack (the stage's computed path 0x02D48068 and Stage Builder's 0x0264B228): + RESERVE_G grounds and
   handles, + RESERVE_L lines, + RESERVE_V vertices;
-- cem_acc_of = the acmd_ext cave's acc_of (WorkModule -> accessor, for the layer pick).
+- cem_acc_of = the acmd_ext cave's acc_of (WorkModule -> accessor, for the layer pick);
+- kind 0x48's motion table: the slots in MOTIONS get his own animations (aim strips' shots, beta's parts, the air tech).
 """
 import argparse
 import os
@@ -51,6 +52,20 @@ SLACK = [  # (address, the game's word, the field, how much more)
     (0x0264B234, 0x392001FE, 'lines (Stage Builder) li r9, 0x1FE', RESERVE_L),
     (0x0264B23C, 0x3940023A, 'vertices (Stage Builder) li r10, 0x23A', RESERVE_V),
 ]
+# his motion slots with an animation of their own (fighters/cementoss/motions.json "new"): Mario's slot (a custom move's,
+# unused: Cementoss has no custom moves) -> the file in his main.pac. The kind's motion table is kind_expand.py's copy in
+# its cave ({anim hash, flags} a slot); the hash asserted Mario's before (extra_kinds.json "motions" records the same)
+MOTIONS = {
+    0x212: ('FitMarioBodyMainD00SpecialN', 'FitMarioBodyMainD00SpecialNShot'),        # alpha's shot (ground)
+    0x216: ('FitMarioBodyMainD00SpecialAirN', 'FitMarioBodyMainD00SpecialAirNShot'),  # alpha's shot (air)
+    0x21A: ('FitMarioBodyMainD01SpecialS', 'FitMarioBodyMainD01SpecialSHold'),        # beta's hold (sa001)
+    0x21B: ('FitMarioBodyMainD01SpecialS', 'FitMarioBodyMainD01SpecialSEnd'),         # beta's rise (sa002)
+    0x21E: ('FitMarioBodyMainD01SpecialAirS', 'FitMarioBodyMainD01SpecialAirSDive'),  # beta's dive (sa011)
+    0x21F: ('FitMarioBodyMainD01SpecialAirS', 'FitMarioBodyMainD01SpecialAirSLand'),  # beta's landing (sa012)
+    0x220: ('FitMarioBodyMainD01SpecialAirS', 'FitMarioBodyMainD01SpecialAirSEnd'),   # beta's air ending (sa013)
+    0x22A: ('FitMarioBodyMainD03SpecialLwStart', 'FitMarioBodyMainF05PassiveAir'),    # the air tech (co055)
+}
+KIND = 0x48
 CFLAGS = ['--target=powerpc-unknown-eabi', '-mcpu=750', '-O2', '-ffreestanding', '-fno-builtin', '-fno-pic',
           '-fno-common', '-fno-stack-protector', '-fno-jump-tables',
           '-Wall', '-Werror']
@@ -159,8 +174,28 @@ def build(img):
     words[PANEL_VT] = syms['cem_panel_hook']
     for a, w, _what, n in SLACK:
         words[a] = (w & 0xFFFF0000) | ((w & 0xFFFF) + n)
-    info = dict(syms=syms, size=len(blob), var_prev=var_prev, panel_prev=panel_prev, hv=s)
+    mtable = motion_table(img)
+    for slot, (old, new) in MOTIONS.items():
+        a = mtable + 8 * slot
+        assert orig(a) == anim_hash(old), 'motion 0x%X: 0x%08X, not %s' % (slot, orig(a), old)
+        words[a] = anim_hash(new)
+    info = dict(syms=syms, size=len(blob), var_prev=var_prev, panel_prev=panel_prev, hv=s, mtable=mtable)
     return words, info
+
+
+def anim_hash(name):
+    import zlib
+    return zlib.crc32(name.encode(), 0xFFFFFFFF)
+
+
+def motion_table(img):
+    """kind 0x48's motion table: its descriptor copy (kind_expand.py's cave: {kind, motion info, article list}) -> the
+    motion info's first word"""
+    import kind_expand as K
+    import weapon_expand as W
+    found = [a for a in range(K.CAVE, W.CAVE, 8) if img.w(a) == KIND and K.CAVE <= img.w(a + 4) < W.CAVE]
+    assert len(found) == 1, 'kind 0x%X descriptor: %s' % (KIND, found)
+    return img.w(img.w(found[0] + 4))
 
 
 def args(img, words):

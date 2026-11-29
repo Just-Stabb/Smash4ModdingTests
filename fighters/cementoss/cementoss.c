@@ -16667,6 +16667,10 @@ void func_815()
 
 void func_816()
 {
+    if (cem_tech_try())                 // Cementoss v2: the air tech (Jump in tumble)
+    {
+        return 0x1;
+    }
     if (func_56())
     {
         return 0x1;
@@ -36338,7 +36342,7 @@ void func_2244()
     sv_set_mem(0x1, 0x1, 0x155, cem_g_main);    // gamma (was F.L.U.D.D.'s start, func_2265)
     sv_set_mem(0x1, 0x1, 0x154, func_2287);
     sv_set_mem(0x1, 0x1, 0x156, func_2276);
-    sv_set_mem(0x1, 0x1, 0x157, func_2268);
+    sv_set_mem(0x1, 0x1, 0x157, cem_tech_main); // Cementoss v2: the air tech (was F.L.U.D.D.'s charge, unused since v2)
     sv_set_mem(0x1, 0x1, 0x158, func_2272);
 }
 
@@ -36349,7 +36353,7 @@ void func_2245()
     sv_set_mem(0x1, 0x2, 0x155, cem_end);
     sv_set_mem(0x1, 0x2, 0x154, func_2289);
     sv_set_mem(0x1, 0x2, 0x156, func_2285);
-    sv_set_mem(0x1, 0x2, 0x157, func_2283);
+    sv_set_mem(0x1, 0x2, 0x157, cem_end);
     sv_set_mem(0x1, 0x2, 0x158, func_2284);
     sv_set_mem(0x1, 0x2, 0x14d, func_2290);
 }
@@ -38121,6 +38125,7 @@ void cem_v2_frame()
     cem_requests();
     cem_spawn_try();
     cem_ctl();
+    cem_tech_reset();
 }
 
 // ---------------------------------------------------------------- aiming
@@ -38799,4 +38804,76 @@ void cem_end()
 
 void cem_nop()
 {
+}
+
+// ---------------------------------------------------------------- the air tech (MHUR's co055_PassiveAir; the user)
+// Jump pressed while tumbling (DamageFall 0x4C: hitstun over; SELF_HITSTUN 0x0F000040 <= 0) does the tech instead of a
+// double jump (his jumps untouched): status 0x157 (F.L.U.D.D.'s charge status, free since v2), motion 0x22A
+// (FitMarioBodyMainF05PassiveAir, tools/cementoss_cave.py MOTIONS). Intangible cem_tech_xlu() frames, his speed x
+// cem_tech_slow() at once (gravity as normal), actions from cem_tech_act() (or its end), once per airborne stint (again
+// after he lands, grabs a ledge or is hit).
+int cem_tech_used;
+int cem_tech_xlu() { return 10; }
+int cem_tech_act() { return 16; }
+int cem_tech_len() { return 25; }       // co055 0-13 at 60 fps
+float cem_tech_slow() { return 0.3f; }
+
+void cem_tech_reset()
+{
+    if (StatusModule(0x1) != 0x2 || global4 >= 0x45 && global4 <= 0x4b)
+    {
+        cem_tech_used = 0;
+    }
+}
+
+int cem_tech_try()
+{
+    if (global18 != 0x2 || cem_tech_used != 0 || WorkModuleF(0, 0x0f000040) > 0)
+    {
+        return 0;
+    }
+    if (global24 & 0x200000 || global24 & 0x100000 && ControlModule(0x271c))
+    {
+        cem_tech_used = 1;
+        func_16(0x157, 0x1);
+        return 0x1;
+    }
+    return 0;
+}
+
+int cem_tech_loop()
+{
+    cem_t += 1;
+    if (global18 == 0)
+    {
+        func_16(0x17, 0);               // landed: a light landing
+        return 0x1;
+    }
+    if (cem_t >= cem_tech_act() && func_56())
+    {
+        return 0x1;
+    }
+    if (cem_t >= cem_tech_len())
+    {
+        func_16(0xe, 0);
+        return 0x1;
+    }
+    return 0;
+}
+
+void cem_tech_main()
+{
+    float vx;
+    float vy;
+    vx = WorkModuleF(0, 0x0f000332);    // his speed now (SPEED_X / SPEED_Y: every energy)
+    vy = WorkModuleF(0, 0x0f000333);
+    cem_t = 0;
+    KineticModule(0, 0);
+    GroundModule(0x2710, 0x5);
+    KineticModule(0x11, 0x3, vx * cem_tech_slow(), 0);
+    KineticModule(0x11, 0x2, 0, 0);
+    KineticModule(0x11, 0x1, vy * cem_tech_slow());
+    HitModule(0x2, cem_tech_xlu());
+    MotionModule(0x1, 0x22a, 0, 1.0f);
+    func_78(cem_tech_loop);
 }

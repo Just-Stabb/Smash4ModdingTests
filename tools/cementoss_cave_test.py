@@ -208,6 +208,10 @@ def main():
     check('hook: 0x02D47B28 was the game\'s stwu r1, -0x40(r1)', bimg.w(C.INIT_SITE), 0x9421FFC0)
     for a, w, what, n in C.SLACK:
         check('slack: %s + %d' % (what, n), (bimg.w(a), pimg.w(a) & 0xFFFF), (w, (w & 0xFFFF) + n))
+    mt = info['mtable']
+    check('motions: kind 0x48\'s table slots get his animations (%d), Mario\'s before' % len(C.MOTIONS),
+          [(pimg.w(mt + 8 * k) == C.anim_hash(n), bimg.w(mt + 8 * k) == C.anim_hash(o)) for k, (o, n) in
+           sorted(C.MOTIONS.items())], [(True, True)] * len(C.MOTIONS))
     diff = 0
     for base_, data in bimg.mem:
         for o in range(0, len(data) - 3, 4):

@@ -285,6 +285,16 @@
       "base": "mario",
       "ai": "base",
       "ui": {"id": 66, "name": "Cementoss", "subtitle": "Pro Hero"},
+      "motions": {
+        "0x212": {"anim": "FitMarioBodyMainD00SpecialNShot", "flags": "0x0", "motion": "alpha's shot (v2; written by tools/cementoss_cave.py MOTIONS)"},
+        "0x216": {"anim": "FitMarioBodyMainD00SpecialAirNShot", "flags": "0x0", "motion": "alpha's shot, air"},
+        "0x21A": {"anim": "FitMarioBodyMainD01SpecialSHold", "flags": "0x0", "motion": "beta's hold (sa001)"},
+        "0x21B": {"anim": "FitMarioBodyMainD01SpecialSEnd", "flags": "0x0", "motion": "beta's rise (sa002)"},
+        "0x21E": {"anim": "FitMarioBodyMainD01SpecialAirSDive", "flags": "0x0", "motion": "beta's dive (sa011)"},
+        "0x21F": {"anim": "FitMarioBodyMainD01SpecialAirSLand", "flags": "0x0", "motion": "beta's landing (sa012)"},
+        "0x220": {"anim": "FitMarioBodyMainD01SpecialAirSEnd", "flags": "0x0", "motion": "beta's air ending (sa013)"},
+        "0x22A": {"anim": "FitMarioBodyMainF05PassiveAir", "flags": "0x0", "motion": "the air tech (Ch000 co055)"}
+      },
       "weapons": {
         "cemball": {"kind": "0x1A5", "base": "fireball", "max": 8, "on_hit": 3, "on_hit_bits": "0x17",
                     "anims": ["FitCementossCemballMain", "FitCementossCemballMain", "FitCementossCemballMain",
