@@ -28,6 +28,8 @@
 #include <coreinit/debug.h>
 #include <coreinit/mcp.h>
 #include <coreinit/memorymap.h>
+#include <coreinit/thread.h>
+#include <coreinit/time.h>
 #include <coreinit/title.h>
 #include <function_patcher/function_patching.h>
 #include <kernel/kernel.h>
@@ -70,6 +72,15 @@ WUPS_USE_WUT_DEVOPTAB();
 static uint8_t sCave[CAVE_ROOM] __attribute__((aligned(0x40)));
 static uint32_t sWord __attribute__((aligned(0x40)));
 static int sNotify = 0;
+/* (2.3.5) the start, when the game's code isn't there yet: a thread waits for it (2 ms steps, up to 10 s) */
+#define PROBE_ADDR 0x02100000u
+static OSThread sWaitThread __attribute__((aligned(16)));
+static uint8_t sWaitStack[0x8000] __attribute__((aligned(16)));
+static volatile int sWaitRunning = 0, sWaitStop = 0;
+static uint64_t sWaitTid = 0;
+static uint32_t sWaitedMs = 0;
+static char sMemMap[160];
+static void stop_waiting(void);
 static uint32_t *sRestore = NULL;      /* (2.3.3) s4ct_result.restore of the last apply */
 static uint32_t sRestoreCount = 0;
 static int sPatcher = 0;
@@ -213,6 +224,8 @@ static void write_report(uint64_t tid, int update, const char *patch, int rc, co
         return;
     fprintf(f, "Sm4shCloneTool plugin v%s\ntitle %016llX, update v%d\npatch file %s\nresult %d: %s\n", S4CT_VERSION,
             (unsigned long long) tid, update, patch, rc, res->msg);
+    fprintf(f, "game code at the start (0x01000000-0x0FFFFFFF in 2 MB steps, X = mapped, v = valid but no physical address):\n  %s\nwaited for the game's code: %u ms\n",
+            sMemMap, sWaitedMs);
     fprintf(f, "cave 0x%08X (%u bytes with its stubs), plugin memory 0x%08X\n", res->base, res->total, (unsigned) (uintptr_t) sCave);
     fprintf(f, "words written %u, hooks %u, already this plugin's %u\n", res->words, res->hooks, res->again);
     fprintf(f, "not the originals: %u (abs %u, ha16 %u, addr32 %u, rel24 %u), first 0x%08X\n", res->bad,
@@ -265,6 +278,7 @@ INITIALIZE_PLUGIN() {
 }
 
 DEINITIALIZE_PLUGIN() {
+    stop_waiting();
     game_unhook_all(NULL);          /* no hook may outlive the plugin's memory */
     if (sPatcher)
         FunctionPatcher_DeInitLibrary();
@@ -274,11 +288,59 @@ DEINITIALIZE_PLUGIN() {
     sNotify = 0;
 }
 
+static int code_ready(void) {
+    return OSEffectiveToPhysical(PROBE_ADDR) != 0;
+}
+
+static int wait_for_code(int argc, const char **argv) {
+    (void) argc;
+    (void) argv;
+    for (uint32_t i = 0; i < 5000u && !sWaitStop && !code_ready(); i++) {
+        OSSleepTicks(OSMillisecondsToTicks(2));
+        sWaitedMs += 2;
+    }
+    if (!sWaitStop)
+        apply_patch(sWaitTid);
+    sWaitRunning = 0;
+    return 0;
+}
+
+static void stop_waiting(void) {
+    if (sWaitRunning) {
+        sWaitStop = 1;
+        int r;
+        OSJoinThread(&sWaitThread, &r);
+    }
+    sWaitRunning = 0;
+    sWaitStop = 0;
+}
+
 ON_APPLICATION_START() {
+    stop_waiting();
     game_unhook_all(NULL);          /* (nothing left from an earlier start, normally) */
     uint64_t tid = OSGetTitleID();
-    if (is_smash(tid))
+    if (!is_smash(tid))
+        return;
+    /* (2.3.5) which of the game's code area is mapped right now (for the report) */
+    uint32_t k = 0;
+    for (uint32_t a = 0x01000000u; a < 0x10000000u && k + 1 < sizeof(sMemMap); a += 0x00200000u)
+        sMemMap[k++] = OSEffectiveToPhysical(a) ? 'X' : OSIsAddressValid(a) ? 'v' : '.';
+    sMemMap[k] = 0;
+    sWaitedMs = 0;
+    if (code_ready()) {
         apply_patch(tid);
+        return;
+    }
+    /* the game's code isn't mapped yet at this point: wait for it on a thread */
+    sWaitTid = tid;
+    sWaitStop = 0;
+    if (OSCreateThread(&sWaitThread, wait_for_code, 0, NULL, sWaitStack + sizeof(sWaitStack), sizeof(sWaitStack), 16,
+                       OS_THREAD_ATTRIB_AFFINITY_ANY)) {
+        sWaitRunning = 1;
+        OSResumeThread(&sWaitThread);
+    } else {
+        apply_patch(tid);           /* no thread: try now (refuses cleanly, with the report) */
+    }
 }
 
 /* (2.3) the game has ended: its hooks go. FunctionPatcher patches an address in every title loaded after (its
@@ -286,6 +348,7 @@ ON_APPLICATION_START() {
  * they must not outlive Smash 4: the next title at 0x02000000 is never patched, and Smash 4's next start adds them
  * again. (Not at ON_RELEASE_FOREGROUND: the HOME menu leaves the game running, hooked.) */
 ON_APPLICATION_ENDS() {
+    stop_waiting();
     game_unhook_all(NULL);
     /* (2.3.3) and the game's own words back: the system may keep the game's code loaded for its next start (Smash 4
      * restarts itself at boot), which 2.3 - 2.3.2 then refused as "not v288's" */
