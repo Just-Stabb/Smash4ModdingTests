@@ -29,6 +29,19 @@ Cemu's v288) as v304, so the update's number is no longer checked; the plugin st
 the original first and refuses a different build or another mod. Replace `sm4shclonetool.wps` on the SD card; patch
 files are unchanged.
 
+**2.3: the Aroma plugin's hooks go through Aroma's FunctionPatcher.** 2.2.1's plugin loaded on a Wii U, then refused:
+"the plugin's memory (0x8...) is out of the game's branches' reach" (2.1.1 - 2.2.0's had the same check, after their
+update-number refusal). It assumed Aroma gives a plugin's memory (its
+`.bss`, where the code cave goes) from the module heap below `0x02000000`, which an absolute branch reaches from the
+game's code; Aroma's plugin loader gives it the memory mapping module's memory instead (effective addresses from
+`0x80000000`: executable, the plugin's own code runs there, and writable, but out of reach of the game's 24-bit
+branches). The plugin now makes every hook into the cave through Aroma's own FunctionPatcher module (its jump stub,
+`lis r11 / ori r11 / mtctr r11 / bctr`, sits in the module's memory, which the game's branches reach); r11 and ctr are
+proven unused at every hook when the patch is made (the build stops otherwise); the hooks are removed when the game
+ends, so no other game is patched. **Rebuild your project's patch files with 2.3** (their format changed: the 2.3
+plugin refuses 2.2's, "rebuild it with Sm4shCloneTool 2.3") and replace `sm4shclonetool.wps` on the SD card. The
+patched rpx and the Cemu graphic pack are unchanged. See `aroma/README.md`, "2.3: the hooks through FunctionPatcher".
+
 **2.2: master executable and patch packs.** Put other people's clones into your project without overwriting
 yours: the **master scan** shows what any executable already uses (a patched cross_f.rpx, or the game's with an SD
 patch, an Aroma `.patch` or a Cemu graphic pack over it); **Export pack** turns a project into a `.s4pack` file to share;
@@ -272,7 +285,8 @@ starts, so the game's own executable stays installed:
   original (one difference and it patches nothing: another mod, or the patched rpx installed as well), copies the code
   into its own memory (a 512 KB + 64 KB reserve in its `.bss`, which Aroma allocates when it loads the plugin: about
   50 fighter clones; a project whose cave is bigger gets a warning at build time, and the plugin can be rebuilt with
-  more) and writes the hooks through Aroma's kernel access. A notification says "clone patch applied"
+  more), makes the hooks through Aroma's FunctionPatcher module (2.3: the plugin's memory is out of the game's
+  branches' reach) and writes the other words through Aroma's kernel access. A notification says "clone patch applied"
   or why not. `python cli.py patchinfo --patch FILE.patch --exe cross_f.rpx` says what a patch file holds and whether
   that executable matches it. Details, the file format, building the plugin: `aroma/README.md`.
   **Needs Aroma with a plugin loader (WiiUPluginLoaderBackend) from May 2024 or later** (v0.3.3 on; the plugin is
@@ -291,14 +305,18 @@ patched rpx asks for more). The tool generates the patch at its base and at prob
 changes with the base (a cave address as data, the high / low half of one, a branch between the game and the cave):
 anything else, or a table that does not predict the generators' own output at another base, stops the export. The
 cave's calls and jumps back into the game go through small veneers whose scratch register is checked to be free at
-the target; the game's hooks into the cave become absolute branches (the plugin's and Cemu's caves are below
-`0x02000000`).
+the target. The game's hooks into the cave: in Cemu absolute branches (Cemu's cave is below `0x02000000`); with the
+Aroma plugin (2.3) FunctionPatcher hooks (its memory is at `0x80000000` and up), whose jump stub clobbers r11 and ctr:
+the tool proves both unused at every hook (a `b` hook: written before they are read from its target on; a `bl` hook:
+the same from the hook, the cave code followed and back into the game) and stops the build if one is not.
 
 What is verified (tests on the game's v288 executable): applied at the tool's own base, the patch set gives the patched
-rpx's memory image byte for byte; relocated where the plugin puts it and where Cemu would (any 256-byte-aligned
-address), the tool's emulations of the hooks (the results announcer call, the sound aliases, Kirby's copy, the random
-select, the online helper, the stage random, the custom moves) behave as on the patched rpx; the plugin's own C code,
-built for a PC, writes the same words and refuses a changed word, a damaged file, another title or update; the Cemu
+rpx's memory image byte for byte; relocated where the plugin puts it (2.3: at `0x8xxxxxxx`, every hook through a
+stand-in of FunctionPatcher's jump stub) and where Cemu would (any 256-byte-aligned address), the tool's emulations of
+the hooks (the results announcer call, the sound aliases, Kirby's copy, the random select, the online helper, the
+stage random, the custom moves) behave as on the patched rpx; the plugin's own C code, built for a PC with a stand-in
+FunctionPatcher, writes the same words, hooks and cave and refuses a changed word, a damaged file, another title or
+update, a 2.2 patch file, a hook FunctionPatcher refuses (removing the ones added); the Cemu
 files pass a strict parser of the syntax Cemu's parser accepts. **Not confirmed on a console or in Cemu** (see "What
 is not confirmed in game").
 
@@ -687,14 +705,15 @@ which.
 - 1.4's not seen in a game: Kirby's own copy scripts (the script lookup hook, his grown `motion.mtable`), the clone's
   own Kirby-copy bank id, the online set without clones, the plates' new weight.
 - 1.5 (the executable outputs), not seen on a console or in Cemu:
-  - **the Aroma plugin** has been built (2.1.1: devkitPPC, wut, WUPS 0.8.1) and checked as Aroma's loader reads it
-    (version, section alignment, size, imports), but not run on a Wii U (1.5 - 2.1's was refused by the loader). Not
-    confirmed: that
-    Aroma's application-start hook comes after the game's executable is loaded and before it runs; that the plugin's
-    memory (where the code cave goes) is below `0x02000000` (checked at run time: the plugin refuses otherwise),
-    executable and writable by the game (if it isn't writable, the game would fault at its first write there, e.g. the
-    character select's random pick); the update version read from the system (if it fails, the original words still
-    decide); the EUR / JPN v288 executables being the USA one (any difference: the plugin refuses);
+  - **the Aroma plugin** has been built (2.1.1: devkitPPC, wut, WUPS 0.8.1; 2.3: with libfunctionpatcher) and checked
+    as Aroma's loader reads it (version, section alignment, size, imports). 2.2.1's loaded on a Wii U and refused to
+    patch (its memory was at `0x8...`, out of the branches' reach: 2.3's fix); 2.3's has not been run on one. Not
+    confirmed: that Aroma's application-start hook comes after the game's executable is loaded and before it runs;
+    that the plugin's memory (where the code cave goes) is executable and writable by the game (Aroma runs the plugin's
+    code from the same kind of memory, so it should be; if it isn't writable, the game would fault at its first write
+    there, e.g. the character select's random pick); that FunctionPatcher makes the hooks as its source says (its
+    `ba` to its jump stub, `lis r11 / ori r11 / mtctr r11 / bctr`, nothing else touched) and removes them when the game
+    ends; the EUR / JPN v288 executables being the USA one (any difference: the plugin refuses);
   - **the Cemu graphic pack**: parsed by a checker written from Cemu's parser (its syntax and expression rules) and
     evaluated in the emulations, not loaded by Cemu; its `moduleMatches` checksum is computed as Cemu computes it,
     not read from Cemu's log;
