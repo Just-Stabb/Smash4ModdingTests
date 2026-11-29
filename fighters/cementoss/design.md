@@ -54,8 +54,8 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
   ledges; not along ceilings), for at most 7 seconds.
 - MHUR's rules for the rest: its wall-run data (ParamDB / DB ActionParam: WallCrawl speeds 50 -> 700 cm/s over 0.4 s,
   turn spans, WallJump height 250 / speeds 600 -> 500 / span 0.4 s), Jump leaves with a wall jump, attacks / specials
-  as MHUR allows them on a wall (Ch000's wall-crawl blueprints), MHUR's wall-crawl animations (Ch000 co061-co074:
-  WallcrawlBeginAir / Idle / Up / Down / Left / Right / Peak).
+  as MHUR allows them on a wall (Ch000's wall-crawl blueprints). Animation: his own RUN animation, turned to follow
+  the surface (the user: MHUR's wall crawl is a different thing; not the Ch000 wall-crawl animations).
 
 ## Specials (MHUR Quirk Skills)
 
