@@ -505,14 +505,13 @@ def article_tests(arts_dir, check):
         vm.SET = lambda n, v: vm.g.__setitem__(gls[n], v if isinstance(v, int) else f2i(v))
         vm.GF = lambda n: i2f(vm.g.get(gls[n], 0))
         return vm, g
-    for lv in range(1, 10):
+    for lv in (1,):                 # v2.8: level 1 only (the level-up gimmick cut)
         res = {}
         for key, art, typ, fn in (('alpha_ball', 'cemball', 1, 'cb_damage'), ('gamma_ball', 'cemball', 2, 'cb_damage'),
                                   ('pillar', 'cempillar', 3, 'cp_damage'), ('slab', 'cemslab', 4, 'cs_damage'),
                                   ('wall', 'cemwall', 5, 'cw_damage')):
             vm, g = avm(art)
             vm.SET('cm_type', typ)
-            vm.SET('cm_level', lv)
             res[key] = i2f(vm.F(fn))
         ok = all(abs(res[k] - MHUR_DMG[k][lv - 1] / 7.5) < 1e-4 for k in res)
         ok &= res['alpha_ball'] != res['pillar'] and res['gamma_ball'] != res['slab']
@@ -521,14 +520,12 @@ def article_tests(arts_dir, check):
     for typ, nf, what in ((1, 1, 'alpha\'s ball: no flinch, no knockback'), (2, 0, 'gamma\'s ball: a flinch')):
         vm, g = avm('cemball')
         vm.SET('cm_type', typ)
-        vm.SET('cm_level', 1)
         vm.F('cb_hitbox')
         h = g.attacks[-1]
         ok = h[0] == 0x272C and len(h) == 44 and h[40] == nf and (h[6] == 0 and h[8] == 0) == (nf == 1)
         check(ok, 'v2.2 %s (AttackModule 0x272C: damage %.2f, KBG %d, BKB %d, flinchless %d)'
               % (what, i2f(h[4]), h[6], h[8], h[40]))
     vm, g = avm('cempillar')
-    vm.SET('cm_level', 1)
     vm.SET('cm_surf', 1)
     vm.F('cm_start')
     for _ in range(5):
@@ -596,7 +593,6 @@ def self_damage_tests(path, check):
         vm.game = g = MoveGame()
         vm.changes = []
         vm.g[gls['cm_surf']] = surf
-        vm.g[gls['cm_level']] = 1
         F2 = lambda n, *a: vm.call(vm.func(fns[n]), list(a))  # noqa: E731
         F2('cm_start')
         vm.g[gls['cm_len']] = f2i(10.0)
@@ -629,7 +625,6 @@ def self_damage_tests(path, check):
         g.floor = blocked
         g.vars[0x0F0003D5] = 10.0
         vm.g[gls['cm_surf']] = 1
-        vm.g[gls['cm_level']] = 1
         F2 = lambda n, *a: vm.call(vm.func(fns[n]), list(a))  # noqa: E731
         F2('cm_start')
         full = i2f(vm.g[gls['cm_full']])
@@ -644,7 +639,6 @@ def self_damage_tests(path, check):
         bfns, bgls = names_of(os.path.join(src_dir, 'cemball.c'))
         B = lambda n, *a: vm.call(vm.func(bfns[n]), list(a))  # noqa: E731
         vm.g[bgls['cm_type']] = typ
-        vm.g[bgls['cm_level']] = 1
         vm.g[bgls['cm_surf']] = 0           # aimed straight ahead
         B('cm_start')
         log = []
@@ -668,7 +662,6 @@ def self_damage_tests(path, check):
     vm.game = g = BallGame()
     vm.changes = []
     vm.g[bgls['cm_type']] = 1
-    vm.g[bgls['cm_level']] = 1
     vm.g[bgls['cm_x']] = f2i(990.0)
     B = lambda n, *a: vm.call(vm.func(bfns[n]), list(a))  # noqa: E731
     B('cm_start')
@@ -758,7 +751,7 @@ def v2_tests(path, check):
     run(1)
     check(vm.G('cem_sh_a') == 5, 'alpha penalty over at 630: full again')
     w = vm.F('cem_hud_word', 0)
-    check(w == 5 + 8 * 5 + 12928, 'HUD word full alpha level 1: 5 + 8 x 5 + 12928 (%d)' % w)
+    check(w == 5 + 8 * 5, 'HUD word full alpha: 5 + 8 x 5 (v2.8: no level in it) (%d)' % w)
     vm.F('cem_use', 2)
     run(90 + 270)
     w = vm.F('cem_hud_word', 2)
@@ -769,16 +762,9 @@ def v2_tests(path, check):
     check(vm.G('cem_ph_b') == 3 and (vm.F('cem_hud_word', 1) // 6464) % 2 == 1, 'beta: its one shot -> penalty (HUD bit)')
     run(180 + 240)
     check(vm.G('cem_sh_b') == 1, 'beta back after 3 s + 4 s')
-    # levels (v3's menu): every value by level
-    vm.SET('cem_lv_a', 9)
-    vm.SET('cem_lv_b', 4)
-    vm.SET('cem_lv_g', 9)
-    check([vm.F('cem_max', k) for k in range(3)] == [7, 2, 2], 'level 9 / 4 / 9 maxima 7 / 2 / 2')
-    check([vm.F('cem_reload', k) for k in range(3)] == [150, 180, 420] and
-          [vm.F('cem_penalty', k) for k in range(3)] == [510, 360, 540], 'reloads / penalties by level')
-    run(61)
-    check(vm.G('cem_sh_a') == 5 and vm.G('cem_ph_a') == 2, 'a level up starts reloading the new shots')
-    check(vm.F('cem_hud_word', 0) // 12928 == 9, 'HUD word: level 9')
+    check([vm.F('cem_max', k) for k in range(3)] == [5, 1, 2] and [vm.F('cem_reload', k) for k in range(3)] ==
+          [150, 240, 540] and [vm.F('cem_penalty', k) for k in range(3)] == [510, 240, 720],
+          'v2.8 the magazines: level 1\'s for good (5 / 1 / 2 shots, reloads 150 / 240 / 540, penalties 510 / 240 / 720)')
     # ---- aiming (stick -> degrees along his facing, 13 steps)
     for (x, y, lr), (deg, k, turned) in (((0.0, 0.0, 1.0), (0, 6, 0)), ((0.7, 0.7, 1.0), (45, 9, 0)),
                                          ((0.0, -1.0, 1.0), (-90, 0, 0)), ((0.0, 1.0, 1.0), (90, 12, 0)),
@@ -820,8 +806,8 @@ def v2_tests(path, check):
     vm.F('cem_a_loop')
     check(not g.spawns, 'alpha: nothing spawned on the release frame')
     vm.F('cem_a_loop')
-    check(len(g.spawns) == 1 and g.spawns[0][0] == 5 and g.spawns[0][1] == 1 + 16 and abs(g.spawns[0][4] - 30) < 0.01,
-          'alpha: the ball (article 5, code 17, aim 30 on screen) at the throw (MHUR: 1 frame in): %s' % (g.spawns,))
+    check(len(g.spawns) == 1 and g.spawns[0][0] == 5 and g.spawns[0][1] == 1 and abs(g.spawns[0][4] - 30) < 0.01,
+          'alpha: the ball (article 5, code 1 (v2.8: no level), aim 30 on screen) at the throw (MHUR: 1 frame in): %s' % (g.spawns,))
     check(vm.G('cem_sh_a') == 4, 'alpha: one shot spent')
     check(g.sounds == [0x20036, 0x5E0040], 'alpha: the shot SE (Special_N01) and a line of MHUR\'s AttackUnique1S pool (labels 0x40 - 0x42: randi) at the throw: %s'
           % [hex(x) for x in g.sounds])
@@ -841,14 +827,11 @@ def v2_tests(path, check):
     # MIDDLE from 3)
     vm, g = v2_vm(path)
     res = {}
-    for fn, lvn, lv in (('cem_vc_a', 'cem_lv_a', 1), ('cem_vc_a', 'cem_lv_a', 8), ('cem_vc_g', 'cem_lv_g', 2),
-                        ('cem_vc_g', 'cem_lv_g', 3)):
-        vm.SET(lvn, lv)
+    for fn, lv in (('cem_vc_a', 1), ('cem_vc_g', 1)):    # v2.8: level 1 for good: the S lines
         g.rolls = [0, 0, 0, 0, 1]
         res[(fn, lv)] = [vm.F(fn) - 0x5E0000 for _ in range(3)]
-    want = {('cem_vc_a', 1): [0x40, 0x41, 0x40], ('cem_vc_a', 8): [0x2E, 0x4C, 0x2E],
-            ('cem_vc_g', 2): [0x46, 0x47, 0x46], ('cem_vc_g', 3): [0x30, 0x50, 0x30]}
-    check(res == want, 'v2.4 skill lines: S below the level threshold, M above (alpha 8, gamma 3), never the same '
+    want = {('cem_vc_a', 1): [0x40, 0x41, 0x40], ('cem_vc_g', 1): [0x46, 0x47, 0x46]}
+    check(res == want, 'v2.4 skill lines: level 1\'s S lines (alpha / gamma), never the same '
           'line twice in a row (rolls 0, 0, 0: the repeat re-rolled): %s' % {
               '%s lv%d' % k: [hex(x) for x in v] for k, v in res.items()})
     # ---- gamma (v2.5, the user): holdable up to 1 s. A tap (let go in the start) goes straight through: the ball at
@@ -886,7 +869,7 @@ def v2_tests(path, check):
     for (sx, sy), want in (((0.7071, 0.7071), 45.0), ((1.0, 0.0), 0.0), ((0.7071, -0.7071), -45.0), ((0.0, 0.0), 0.0),
                            ((0.0, 1.0), 90.0), ((-1.0, 0.0), 0.0)):
         vm, g, fired, stall, end = gamma({0: (True, sx, sy), 2: (False, sx, sy), 3: (False, 0.0, -1.0)})
-        check(fired == 24 and len(g.spawns) == 1 and g.spawns[0][1] == 2 + 16 and abs(g.spawns[0][4] - want) < 0.6 and
+        check(fired == 24 and len(g.spawns) == 1 and g.spawns[0][1] == 2 and abs(g.spawns[0][4] - want) < 0.6 and
               stall,
               'v2.5 gamma tapped (let go on frame 2), stick (%.1f, %.1f): its ball at MHUR\'s notify (frame 24), aimed %.0f '
               'as when let go (the stick moved after): %s, fired %s' % (sx, sy, want,
@@ -1512,7 +1495,6 @@ def ball_tests(arts, check, main_path, vbn=None):
         vm.changes = []
         B = lambda n, *a: vm.call(vm.func(bfns[n]), list(a))  # noqa: E731
         vm.g[bgls['cm_type']] = typ
-        vm.g[bgls['cm_level']] = lv
         vm.g[bgls['cm_surf']] = aim
         vm.g[bgls['cm_x']] = f2i(x)
         vm.g[bgls['cm_y']] = f2i(y)
@@ -1703,7 +1685,7 @@ def ride_tests(path, check):
         if slab is not None:                                # his slab asked for at his feet: its push-up later
             vm.SET('cem_sl_x', 0.0)
             vm.SET('cem_sl_y', 0.0)
-            vm.SET('cem_rs', 2 * slab[2] + 200 * slab[3])
+            vm.SET('cem_rs', 2 * slab[2])
         for f in range(1, frames + 40):
             if slab is None:
                 g.top = height * min(1.0, f / float(frames))
@@ -1728,7 +1710,7 @@ def ride_tests(path, check):
                         [c[0] for c in vm.changes]))
         return log, vm, g
 
-    for lv, (h, fr) in ((1, (46.97, 60)), (4, (75.16, 72)), (9, (93.95, 84))):
+    for lv, (h, fr) in ((1, (46.97, 60)),):      # v2.8: level 1's pillar only
         for lr in (1.0, -1.0):
             log, vm, g = ride(h, fr, lr)
             lifted = next((r for r in log if r[1] == 2), None)
@@ -1767,7 +1749,7 @@ def ride_tests(path, check):
         landed = g.sit == 0
         check(landed == want, 'v2.6.1 %s: %s' % (what, 'landed (LandingLight)' if landed else 'left alone'))
     # D: his slab at his feet (L1 6.5 thick / L4 8.1 / L9 19.5), its push-up: lifted onto its top, then grounded
-    for lv, thick, tier in ((1, 6.5, 0), (4, 8.125, 1), (9, 19.5, 2)):
+    for lv, thick, tier in ((1, 6.5, 0),):          # v2.8: level 1's slab only
         for lr in (1.0, -1.0):
             frames = 15 + 30 - 3 * tier + 6 + 8
             log, vm, g = ride(0, 60, lr, slab=(thick, 32.65 * (1 + 0.25 * tier), frames, tier))
@@ -2095,7 +2077,6 @@ def support_tests(arts, check, stage_root=None):
         fns, gls = names_of(os.path.join(src_dir, art + '.c'))
         F = lambda n, *a_: vm.call(vm.func(fns[n]), list(a_))  # noqa: E731
         vm.g[gls['cm_type']] = typ
-        vm.g[gls['cm_level']] = 1
         vm.g[gls['cm_surf']] = surf
         vm.g[gls['cm_x']] = f2i(x)
         vm.g[gls['cm_y']] = f2i(y)

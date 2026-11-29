@@ -403,6 +403,8 @@ def art_bones(n):
     return ['TopN'] + [b for k in range(n) for b in ('Tip%dN' % k, 'Base%dN' % k)]
 
 
+# v2.8 (the user: the level-up gimmick cut): only level 1's variants are built (the L2 / L3 ones' slots stay empty:
+# the variant numbers below unchanged); the per-level sizes are kept in the README.
 # v2.5 (MHUR's DB, Projectile/Bullet/Ch101): each level tier's own size and a cracked copy of every variant (MHUR shows
 # its _Crack mesh once the block's health is down to ひび割れ体力: here the same mesh, its texture cracked by
 # T_ef_Ch101_wall_0N_Crack_C's crack lines; the MSC swaps to it). Pillar (Unique1.json スケール XY 2 / 2.4 / 3 on
@@ -568,7 +570,7 @@ def wind_out(pos, nrm, g, tri, dirs, length=20.0):
     return out
 
 
-def cement_textures(tex, fx, keyed=True, crack=None):
+def cement_textures(tex, fx, keyed=True, crack=None, levels_cut=True):
     """the three variants' (colour, normal) texture ids: colour = sRGB(Color) x (0.4 + 0.6 x its cement_RGBA channel);
     with crack (a T_ef_Ch101_wall_0N_Crack_C name) three more after them: the same, darkened along its crack lines (G)
     and shaded by its pieces (R)"""
@@ -581,6 +583,9 @@ def cement_textures(tex, fx, keyed=True, crack=None):
         cr = np.asarray(im).astype(np.float64) / 255.0
     for pas in ((0, 1) if crack else (0,)):
         for k, (col, ch, _uv, nmap) in enumerate(CEMENT):
+            if k and levels_cut:
+                out.append((None, None))        # v2.8: MHUR's L2 / L3 looks not built (no levels)
+                continue
             a = rgba[..., ch] / 255.0
             img = np.zeros(rgba.shape[:2] + (4,), np.float64)
             img[..., :3] = 255.0 * srgb(col) * (0.4 + 0.6 * a[..., None])
@@ -667,13 +672,13 @@ def articles(a):
                     [(spec, k, 'x', PILLAR_XY[k]) for k in range(3)] + [(hspec, 0, 'y', 1.0)]
                 names = art_bones(16)
                 polys = [block_polys(mesh, sp, c * 8 + v, tmpl, ids, tex=t + 3 * c, turn=tn, xs=f, ys=f)
-                         for c in (0, 1) for v, (sp, t, tn, f) in enumerate(plan)]
+                         for c in (0, 1) for v, (sp, t, tn, f) in enumerate(plan) if t == 0]  # v2.8: L1's only
                 motions = [art_motion(head, names, {k, k + 4, k + 8, k + 12}) for k in (0, 1, 2, 3)]
             else:
                 names = art_bones(6)
                 fx_, fy_ = (SLAB_XY, SLAB_Z) if art == 'cemslab' else ((1.0,) * 3, (1.0,) * 3)
                 polys = [block_polys(mesh, spec, c * 3 + k, tmpl, ids, tex=k + 3 * c, xs=fx_[k], ys=fy_[k])
-                         for c in (0, 1) for k in range(3)]
+                         for c in (0, 1) for k in range(1)]     # v2.8 (no levels): L1's variant only
                 motions = [art_motion(head, names, {k, k + 3}) for k in (0, 1, 2, 0)]
         meshes = [nud.Mesh('cement', polys, bone=-1, bind=4)]
         for c in range(8):

@@ -38146,24 +38146,19 @@ void cem_jab_frame()
 // air on it (the game's own situation change, MSC StatusModule(2): func_20(2), air ground correction 5, as Mario's
 // func_102 does), and lands on that line the next frame; standing on it, its vertex moves carry him (the
 // Parabeetle's way, docs/runtime-collision.md)
-int cem_rs;             // v2.6.1: 2 x the frames until a slab of his has pushed up (+ 8), + 200 x its tier
+int cem_rs;             // v2.6.1: 2 x the frames until a slab of his has pushed up (+ 8)
 float cem_sl_x;         // v2.6.1: that slab's point (where its ball met a floor)
 float cem_sl_y;
 
 int cem_sl_t() { return (cem_rs / 2) % 100; }
 
 float cem_lift_reach()                  // a top this far above his feet at most (a block grows < 4 a frame); v2.6.1
-{                                       // (the user: "the gamma floor doesn't move Cementoss up at all": an L1 slab is
-    float t;                            // 6.5 thick): over a slab of his pushing up on his floor, its thickness + 1.5
-    t = (float)(cem_rs / 200);
+{                                       // (the user: "the gamma floor doesn't move Cementoss up at all": the slab is
+                                        // 6.5 thick): over a slab of his pushing up on his floor, its thickness + 1.5
     if (cem_sl_t() > 0 && cem_sl_t() <= 20 && cem_abs(WorkModuleF(0, 0x0f000001) - cem_sl_y) < 2.0f &&
-        cem_abs(WorkModuleF(0, 0x0f000000) - cem_sl_x) <= 32.65f * (1.0f + 0.25f * t) + 1.0f)
+        cem_abs(WorkModuleF(0, 0x0f000000) - cem_sl_x) <= 32.65f + 1.0f)
     {
-        if (t > 1.5f)
-        {
-            return 21.0f;
-        }
-        return 6.5f * (1.0f + 0.25f * t) + 1.5f;
+        return 8.0f;
     }
     return 6.0f;
 }
@@ -38922,24 +38917,21 @@ void cem_fair_update()
 //   side special    (status 0x153) = beta, Load-Bearing Wall: slam, held and steered (X along the stage, Z in / out)
 //   down special    (status 0x155) = gamma, Structural Slab: held, aimed; a cement ball that becomes a slab (a platform)
 // Each spends a magazine shot (cem_use); the shots reload one at a time after a delay, an emptied magazine takes the
-// longer penalty reload (cem_tick, the design's table by level). Levels: cem_lv_a / b / g (1 - 9: v3's level-up menu
-// sets them), every value below is by level. His articles (tools/extra_kinds.json): 5 cemball, 6 cempillar, 7 cemwall,
+// longer penalty reload (cem_tick). v2.8 (the user: "we're cutting the level-up gimmick"): every special stays at
+// MHUR's level 1 for good: the values below are level 1's (the per-level table: README). His articles (tools/extra_kinds.json): 5 cemball, 6 cempillar, 7 cemwall,
 // 8 cemslab (fighters/cementoss/weapons/*.c). They talk through his shared variables VAR_24 - VAR_31 (any object reads /
 // writes them as SLOTn_SHARED_k):
-//   VAR_24 spawn code (0: free): type (1 alpha ball, 2 gamma ball, 3 pillar, 4 slab, 5 wall section) + 16 x level
+//   VAR_24 spawn code (0: free): type (1 alpha ball, 2 gamma ball, 3 pillar, 4 slab, 5 wall section)
 //          + 256 x seq (that type's count); the article reads it in its first frame and clears it
 //   VAR_25 / VAR_26 the spawn point (world X / Y); VAR_27 its parameter (ball: the aim, screen degrees; pillar / slab:
 //          the surface (0 none, 1 floor, 2 wall facing right, 3 wall facing left, 4 ceiling); wall section: direction
 //          (1 right, 2 left, 3 in, 4 out) + 8 x section id + 512 x (2 z + 200))
-//   VAR_28 a ball's request (0: free): type (3 pillar / 4 slab) + 16 x level + 256 x surface; VAR_29 / VAR_30 its point
+//   VAR_28 a ball's request (0: free): type (3 pillar / 4 slab) + 256 x surface; VAR_29 / VAR_30 its point
 //   VAR_31 his attack's damage to cement (v2.3; 0 - 127, bit 6 included: v2's wall control is gone) and the newest of
 //          each type
 //          + 128 x (wall seq % 64) + 8192 x (pillar seq % 64) + 524288 x (slab seq % 16): an article older than its
 //          type's cap (cem_cap_*) crumbles
 // The HUD: CEM_HUD_A / B / G (0x0F0003E2 - 0x3E4, tools/cementoss_cave.c) every frame.
-int cem_lv_a;
-int cem_lv_b;
-int cem_lv_g;
 int cem_sh_a;
 int cem_sh_b;
 int cem_sh_g;
@@ -38971,75 +38963,29 @@ int cem_wturn;          // 1 once it has turned into Z (it may then pass behind 
 int cem_wfirst;         // the first section's X direction
 int cem_wgrow;          // 1: the tip moved this frame
 
-// ---------------------------------------------------------------- values by level (the design's table)
-int cem_lv(int k)
+// ---------------------------------------------------------------- the magazines' values (level 1's: v2.8)
+int cem_max(int k)              // shots: alpha 5, beta 1, gamma 2
 {
     if (k == 0)
     {
-        return cem_lv_a;
+        return 5;
     }
     if (k == 1)
-    {
-        return cem_lv_b;
-    }
-    return cem_lv_g;
-}
-
-int cem_tier(int lv)            // 0 levels 1-3, 1 levels 4-8, 2 level 9 (MHUR's L1 / L2 / L3 variation)
-{
-    if (lv >= 9)
-    {
-        return 2;
-    }
-    if (lv >= 4)
     {
         return 1;
-    }
-    return 0;
-}
-
-int cem_max(int k)              // shots: alpha 5 5 5 6 6 6 6 6 7, beta 1 1 1 2 2 2 2 2 3, gamma 2
-{
-    int t;
-    t = cem_tier(cem_lv(k));
-    if (k == 0)
-    {
-        return 5 + t;
-    }
-    if (k == 1)
-    {
-        return 1 + t;
     }
     return 2;
 }
 
-int cem_reload(int k)           // frames a shot: alpha 2.5 s; beta 4 / 3 / 2.5 s; gamma 9 / 8 / 7 s
+int cem_reload(int k)           // frames a shot: alpha 2.5 s, beta 4 s, gamma 9 s
 {
-    int t;
-    t = cem_tier(cem_lv(k));
     if (k == 0)
     {
         return 150;
     }
     if (k == 1)
     {
-        if (t == 2)
-        {
-            return 150;
-        }
-        if (t == 1)
-        {
-            return 180;
-        }
         return 240;
-    }
-    if (t == 2)
-    {
-        return 420;
-    }
-    if (t == 1)
-    {
-        return 480;
     }
     return 540;
 }
@@ -39053,33 +38999,15 @@ int cem_delay(int k)            // before the first reload: alpha 1 s, beta / ga
     return 90;
 }
 
-int cem_penalty(int k)          // the emptied magazine's reload: alpha 8.5 s; beta 4 / 6 / 7.5 s; gamma 12 / 10.5 / 9 s
+int cem_penalty(int k)          // the emptied magazine's reload: alpha 8.5 s, beta 4 s, gamma 12 s
 {
-    int t;
-    t = cem_tier(cem_lv(k));
     if (k == 0)
     {
         return 510;
     }
     if (k == 1)
     {
-        if (t == 2)
-        {
-            return 450;
-        }
-        if (t == 1)
-        {
-            return 360;
-        }
         return 240;
-    }
-    if (t == 2)
-    {
-        return 540;
-    }
-    if (t == 1)
-    {
-        return 630;
     }
     return 720;
 }
@@ -39193,17 +39121,8 @@ void cem_tick(int k)
     s = cem_shots(k);
     tm = cem_timer(k);
     ph = cem_phase(k);
-    if (s > cem_max(k))
-    {
-        s = cem_max(k);             // a level change (v3) that lowered the count
-    }
     if (ph == 0)
     {
-        if (s < cem_max(k))
-        {
-            ph = 1;                 // a level change that raised it: reload the new ones
-            tm = cem_delay(k);
-        }
         cem_set(k, s, tm, ph);
         return;
     }
@@ -39239,7 +39158,8 @@ void cem_tick(int k)
     }
 }
 
-// the HUD word: shots + 8 x max + 64 x reload left (0 - 100) + 6464 x penalty + 12928 x level (1 - 9)
+// the HUD word: shots + 8 x max + 64 x reload left (0 - 100) + 6464 x penalty (v2.8: no level; the executable reads
+// level 1 from a 0)
 int cem_hud_word(int k)
 {
     int ph;
@@ -39262,7 +39182,7 @@ int cem_hud_word(int k)
     {
         left = 100;
     }
-    return cem_shots(k) + 8 * cem_max(k) + 64 * left + 6464 * (ph >= 3) + 12928 * cem_lv(k);
+    return cem_shots(k) + 8 * cem_max(k) + 64 * left + 6464 * (ph >= 3);
 }
 
 // the special inputs' checks (Mario's func_72 hooks: global28 N, global25 S, global27 Lw): only with a shot
@@ -39376,14 +39296,7 @@ int cem_vc_roll(int n, int prev, int off, int a, int b, int c, int d, int e, int
 
 int cem_vc_a()
 {
-    if (cem_lv_a >= 8)
-    {
-        cem_vc_keep(0, cem_vc_roll(3, cem_vc_last(0), 3, 0x40, 0x41, 0x42, 0x2e, 0x4c, 0x4d));
-    }
-    else
-    {
-        cem_vc_keep(0, cem_vc_roll(3, cem_vc_last(0), 0, 0x40, 0x41, 0x42, 0x2e, 0x4c, 0x4d));
-    }
+    cem_vc_keep(0, cem_vc_roll(3, cem_vc_last(0), 0, 0x40, 0x41, 0x42, 0x2e, 0x4c, 0x4d));     // level 1: its S lines
     return 0x5e0000 + cem_vc_last(0);
 }
 
@@ -39395,14 +39308,7 @@ int cem_vc_b()
 
 int cem_vc_g()
 {
-    if (cem_lv_g >= 3)
-    {
-        cem_vc_keep(2, cem_vc_roll(3, cem_vc_last(2), 3, 0x46, 0x47, 0x48, 0x30, 0x50, 0x51));
-    }
-    else
-    {
-        cem_vc_keep(2, cem_vc_roll(3, cem_vc_last(2), 0, 0x46, 0x47, 0x48, 0x30, 0x50, 0x51));
-    }
+    cem_vc_keep(2, cem_vc_roll(3, cem_vc_last(2), 0, 0x46, 0x47, 0x48, 0x30, 0x50, 0x51));     // level 1: its S lines
     return 0x5e0000 + cem_vc_last(2);
 }
 
@@ -39478,7 +39384,6 @@ void cem_requests()
 {
     int c;
     int type;
-    int lv;
     int surf;
     c = (int)(cem_var(28) + 0.5f);
     if (c <= 0 || cem_pend != 0)
@@ -39486,21 +39391,20 @@ void cem_requests()
         return;
     }
     type = c % 16;
-    lv = (c / 16) % 16;
     surf = c / 256;
     if (type == 3)
     {
         cem_seq_p += 1;
-        cem_spawn(6, 3 + 16 * lv + 256 * (cem_seq_p % 64), cem_var(29), cem_var(30), (float)surf);
+        cem_spawn(6, 3 + 256 * (cem_seq_p % 64), cem_var(29), cem_var(30), (float)surf);
         cem_sound(cem_se_pillar());
     }
     else if (type == 4)
     {
         cem_seq_s += 1;
-        cem_spawn(8, 4 + 16 * lv + 256 * (cem_seq_s % 16), cem_var(29), cem_var(30), (float)surf);
+        cem_spawn(8, 4 + 256 * (cem_seq_s % 16), cem_var(29), cem_var(30), (float)surf);
         if (surf == 1)                  // v2.6.1: on a floor: its push-up (cemslab.c: spread, wait, push) + 8 frames
         {
-            cem_rs = 2 * (15 + 30 - 3 * cem_tier(lv) + 6 + 8) + 200 * cem_tier(lv);
+            cem_rs = 2 * (15 + 30 + 6 + 8);
             cem_sl_x = cem_var(29);
             cem_sl_y = cem_var(30);
         }
@@ -39514,12 +39418,6 @@ void cem_v2_frame()
 {
     if (cem_ready == 0 || global4 == 0xb1 || global4 == 0xb2)
     {
-        if (cem_lv_a <= 0)
-        {
-            cem_lv_a = 1;
-            cem_lv_b = 1;
-            cem_lv_g = 1;
-        }
         cem_fill();                     // full at the start and at every KO / respawn
         cem_ready = 1;
         cem_wdir = 0;
@@ -39901,7 +39799,7 @@ int cem_a_loop()
         cem_use(0);
         cem_sound(cem_se_a_shot());
         cem_sound(cem_vc_a());
-        cem_spawn(5, 1 + 16 * cem_lv_a, cem_hand_x(0), cem_hand_y(0), cem_screen_aim());
+        cem_spawn(5, 1, cem_hand_x(0), cem_hand_y(0), cem_screen_aim());
     }
     if (cem_t >= cem_a_shot_len() - 1)
     {
@@ -40015,7 +39913,7 @@ int cem_g_loop()
         cem_use(2);
         cem_sound(cem_se_g_shot());
         cem_sound(cem_vc_g());
-        cem_spawn(5, 2 + 16 * cem_lv_g, cem_hand_x(1), cem_hand_y(1), cem_screen_aim());
+        cem_spawn(5, 2, cem_hand_x(1), cem_hand_y(1), cem_screen_aim());
         // pushed away from the aim, his momentum kept and multiplied a little (the design)
         a = cem_screen_aim() * 0.0174533f;
         if (global18 == 0x2)
@@ -40113,21 +40011,13 @@ float cem_b_size() { return 1.0f; }    // v2.3: one size at every level (MHUR's 
 float cem_b_w() { return cem_b_cm(295.0f) * cem_b_size(); }    // the sections' spacing (生成距離間隔 295 cm: 24.06,
                                                         // was 11.55; a section is 26.91 wide: they overlap a little,
                                                         // as MHUR's)
-int cem_b_count()                       // v2.5: sections a wall (数): 4, 6 at levels 4 - 8, 8 at 9
+int cem_b_count()                       // v2.5: sections a wall (数): 4 (level 1's)
 {
-    return 4 + 2 * cem_tier(cem_lv_b);
+    return 4;
 }
-float cem_b_down()                      // v2.5: how far down the next section looks for its ground (生成検知-Z, at 30 %)
+float cem_b_down()                      // how far down the next section looks for its ground (生成検知-Z 700 cm: level 1's)
 {
-    if (cem_tier(cem_lv_b) == 2)
-    {
-        return cem_b_cm(1350.0f);       // 110.07 (was 52.85)
-    }
-    if (cem_tier(cem_lv_b) == 1)
-    {
-        return cem_b_cm(1000.0f);       // 81.53 (was 39.14)
-    }
-    return cem_b_cm(700.0f);            // 57.07 (was 27.4)
+    return cem_b_cm(700.0f);            // 57.07
 }
 float cem_wfy;          // v2.5: the ground the last floor test found (the next section stands on it)
 int cem_wcells3;
@@ -40245,7 +40135,7 @@ void cem_b_section(int dir, int ix, int iz)
         cem_wy = cem_wfy;               // v2.5: on the ground its floor test found (MHUR's ground search)
     }
     cem_b_take(ix, iz);
-    cem_spawn(7, 5 + 16 * cem_lv_b + 256 * (cem_seq_w % 64), cem_wx, cem_wy,
+    cem_spawn(7, 5 + 256 * (cem_seq_w % 64), cem_wx, cem_wy,
               (float)(dir + 8 * cem_wseg + 512 * (int)(2.0f * cem_wz + 200.5f)));
 }
 

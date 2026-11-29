@@ -17,8 +17,8 @@ right), each with (positions from WBP_UniqueInfo: the slot's centre at 0, 0):
   T_ui_hud_skill_card_<alpha|beta|gamma>_icon (30 x 30 at 140, -39), the magazine bar ("cem_n_mc", 17 frames: frame 1
   empty, 1 + k: k / 16 of the bar: shots / max) MHUR's yellow (1, 0.99, 0) 92 x 10 in its frame
   T_ui_hud_ActionInfo_BulletGauge (98 x 14 at -92, 18), the reload bar ("cem_sw_mc", 25 frames: 1 empty, 2 - 25 the part
-  still reloading, 24 steps) MHUR's dark red (0.39, 0.03, 0.03) 92 x 6 in its frame (98 x 10 at -92, 30), and the level
-  ("cem_lv_mc", 9 frames: T_ui_level_number's digit 1 - 9) after "Lv." (T_ui_level_01).
+  still reloading, 24 steps) MHUR's dark red (0.39, 0.03, 0.03) 92 x 6 in its frame (98 x 10 at -92, 30). v2.8: the level
+  ("cem_lv_mc", T_ui_level_number's digit after "Lv.") is gone (no levels: the user); its sheet cells kept.
 The bars' fills are MHUR's ProgressBar fill colours on a flat cell (the widget draws them as flat colour too).
 """
 import os
@@ -123,13 +123,11 @@ def build(src, root, out, preview=False):
     base = image_sprite(f, img('base'), SLOT_W, SLOT_H)
     gauge_n = image_sprite(f, img('gauge'), 98, 14)
     gauge_s = image_sprite(f, img('gauge'), 98, 10)
-    lv = image_sprite(f, img('lv'), 40, 40)
     # the bars: frame 1 empty, then k / steps of the bar, from its left end
     fill = f.add_sprite([[]] + [[f.image_place(img('yellow'), 92.0 * k / FILL_STEPS, 10, 0.0, 0.5)]
                                 for k in range(1, FILL_STEPS + 1)])
     sweep = f.add_sprite([[]] + [[f.image_place(img('red'), 92.0 * k / SWEEP_STEPS, 6, 0.0, 0.5)]
                                  for k in range(1, SWEEP_STEPS + 1)])
-    digits = f.add_sprite([[f.image_place(img('digit_%d' % k), 30, 40)] for k in range(1, 10)])
     skills = []
     for i, (_n, t) in enumerate(SKILLS):
         icon = f.add_sprite([[f.image_place(img('icon_' + t), 200, 109)]] * 3)
@@ -140,9 +138,9 @@ def build(src, root, out, preview=False):
                  at(f, gauge_n, -92, 18, depth=4, slot=3),
                  at(f, fill, -138, 18, 'cem_n_mc', depth=5, slot=4),
                  at(f, gauge_s, -92, 30, depth=6, slot=5),
-                 at(f, sweep, -138, 30, 'cem_sw_mc', depth=7, slot=6),
-                 at(f, lv, -122, -20, depth=8, slot=7),
-                 at(f, digits, -95, -22, 'cem_lv_mc', depth=9, slot=8)]
+                 at(f, sweep, -138, 30, 'cem_sw_mc', depth=7, slot=6)]
+        # v2.8 (the user: the level-up gimmick cut): no level text ("Lv." + the digit, cem_lv_mc) any more; their sheet
+        # cells stay (texlist / img unchanged); the executable's goto on cem_lv_mc finds no clip and does nothing
         skills.append(f.add_sprite([parts]))
     row = []
     for i, sp in enumerate(skills):

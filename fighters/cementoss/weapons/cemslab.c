@@ -613,7 +613,6 @@ int cm_on;              // 1 once started (its owner and code known)
 int cm_wait;            // frames waited for its code
 int cm_slot;            // its owner's player slot (0 - 7)
 int cm_type;            // 1 alpha ball, 2 gamma ball, 3 pillar, 4 slab, 5 wall section
-int cm_level;           // 1 - 9
 int cm_seq;             // its count (wall: the wall's) in its type, mod cm_seq_mod()
 int cm_t;               // frames alive
 int cm_phase;           // 0 growing / flying, 1 standing, 2 crumbling
@@ -704,7 +703,7 @@ int cm_find_owner()
     return best;
 }
 
-// its code: type + 16 x level + 256 x seq; its point and parameter (VAR_25 - 27); the code cleared (taken)
+// its code: type + 256 x seq (v2.8: no level); its point and parameter (VAR_25 - 27); the code cleared (taken)
 int cm_take()
 {
     int c;
@@ -715,35 +714,14 @@ int cm_take()
     }
     c = (int)(cm_shared(0) + 0.5f);
     cm_type = c % 16;
-    cm_level = (c / 16) % 16;
     cm_seq = c / 256;
     cm_x = cm_shared(1);
     cm_y = cm_shared(2);
     cm_surf = (int)(cm_shared(3) + 0.5f);
     cm_share(0, 0);
-    if (cm_level < 1)
-    {
-        cm_level = 1;
-    }
-    if (cm_level > 9)
-    {
-        cm_level = 9;
-    }
     return 1;
 }
 
-int cm_tier()                           // 0 levels 1-3, 1 levels 4-8, 2 level 9: MHUR's L1 / L2 / L3
-{
-    if (cm_level >= 9)
-    {
-        return 2;
-    }
-    if (cm_level >= 4)
-    {
-        return 1;
-    }
-    return 0;
-}
 
 float cm_size()                         // v2.3: one size at every level (MHUR's _L1 - _L3 Projectile children change none)
 {
@@ -1177,17 +1155,17 @@ void cm_scale(int v, float s)           // variant v's Tip / Base scaled (0: hid
     ModelModule(0, 0x7d2 + 2 * v, s, s, s);
 }
 
-int cm_var3()                           // a wall's / slab's variant: its tier, or its cracked copy (+ 3)
+int cm_var3()                           // a wall's / slab's variant: 0, or its cracked copy (3) (v2.8: level 1's only)
 {
     if (cm_cracked())
     {
-        cm_scale(cm_tier(), 0);
-        cm_scale(cm_tier() + 3, 1.0f);
-        return cm_tier() + 3;
+        cm_scale(0, 0);
+        cm_scale(3, 1.0f);
+        return 3;
     }
-    cm_scale(cm_tier() + 3, 0);
-    cm_scale(cm_tier(), 1.0f);
-    return cm_tier();
+    cm_scale(3, 0);
+    cm_scale(0, 1.0f);
+    return 0;
 }
 
 void cm_model(float tip, float base)
@@ -1358,7 +1336,7 @@ void cem_frame()
         cm_pt = 0;
         cm_live = 0;
         cm_len = 0;
-        MotionModule(0x1, cm_tier(), 0, 0.0f);
+        MotionModule(0x1, 0, 0, 0.0f);       // v2.8: level 1's variant only
         VisibilityModule(0x2710, 1);
         cm_start();
     }
@@ -1384,41 +1362,18 @@ void cem_frame()
 // (突き上げ補間時間 0.1 s: it rises 0.7 of its thickness into place, solid from its start, its hitbox only then); without a
 // surface (made on an opponent) it goes 1 s later (設置先が存在しない時に消えるまでのディレイ 1.0)
 int cs_spread() { return 15; }          // 警告メッシュ補間時間 0.25 s
-int cs_wait() { return 30 - 3 * cm_tier(); }    // 補間終了後待ち時間 0.5 / 0.45 / 0.4 s
+int cs_wait() { return 30; }            // 補間終了後待ち時間 0.5 s (L1)
 int cs_push() { return 6; }             // 突き上げ補間時間 0.1 s
 int cs_cap() { return 3; }              // 最大設置数 3
 int cs_alone() { return 60; }           // 設置先が存在しない時に消えるまでのディレイ 1.0 s
-float cs_length()                       // the user's L1 size (SM_ef_Ch101_wall_02's 500 cm at his scale: v2.3's, "slabs
-{                                       // unchanged"), x MHUR's 補間後メッシュスケール over L1's: x 1 / 1.25 / 1.5
-    return 65.3f * (1.0f + 0.25f * (float)cm_tier());
-}
-float cs_thick()                        // its 50 cm, x 1 / 1.25 / 3 (Z 2 / 2.5 / 6)
-{
-    if (cm_tier() == 2)
-    {
-        return 19.5f;
-    }
-    return 6.5f * (1.0f + 0.25f * (float)cm_tier());
-}
-float cs_hp()                           // 体力 200 / 300 / 400 -> / 7.5
-{
-    return (200.0f + 100.0f * (float)cm_tier()) / 7.5f;
-}
-float cs_crack()                        // ひび割れ体力 100 / 150 / 200 -> / 7.5
-{
-    return (100.0f + 50.0f * (float)cm_tier()) / 7.5f;
-}
+float cs_length() { return 65.3f; }     // the user's L1 size (SM_ef_Ch101_wall_02's 500 cm at his scale)
+float cs_thick() { return 6.5f; }       // its 50 cm (L1)
+float cs_hp() { return 200.0f / 7.5f; } // 体力 200 (L1) -> / 7.5
+float cs_crack() { return 100.0f / 7.5f; }  // ひび割れ体力 100 (L1) -> / 7.5
 float cs_rise;          // the push-up's offset below its place (its thickness -> 0)
 int cs_solid;           // its collision on (from the push-up)
 
-float cs_damage()                       // MHUR 73 77 81 85 88 91 94 97 100 / 7.5
-{
-    if (cm_level <= 4)
-    {
-        return (69.0f + 4.0f * (float)cm_level) / 7.5f;
-    }
-    return (73.0f + 3.0f * (float)cm_level) / 7.5f;
-}
+float cs_damage() { return 73.0f / 7.5f; }  // MHUR 個性3(柱)_Level1: 73 / 7.5
 
 // its top's Y and the side it spreads to (0 both ways, 1 right, -1 left)
 float cs_top()

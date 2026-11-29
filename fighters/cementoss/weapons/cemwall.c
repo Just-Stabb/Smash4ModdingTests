@@ -613,7 +613,6 @@ int cm_on;              // 1 once started (its owner and code known)
 int cm_wait;            // frames waited for its code
 int cm_slot;            // its owner's player slot (0 - 7)
 int cm_type;            // 1 alpha ball, 2 gamma ball, 3 pillar, 4 slab, 5 wall section
-int cm_level;           // 1 - 9
 int cm_seq;             // its count (wall: the wall's) in its type, mod cm_seq_mod()
 int cm_t;               // frames alive
 int cm_phase;           // 0 growing / flying, 1 standing, 2 crumbling
@@ -704,7 +703,7 @@ int cm_find_owner()
     return best;
 }
 
-// its code: type + 16 x level + 256 x seq; its point and parameter (VAR_25 - 27); the code cleared (taken)
+// its code: type + 256 x seq (v2.8: no level); its point and parameter (VAR_25 - 27); the code cleared (taken)
 int cm_take()
 {
     int c;
@@ -715,35 +714,14 @@ int cm_take()
     }
     c = (int)(cm_shared(0) + 0.5f);
     cm_type = c % 16;
-    cm_level = (c / 16) % 16;
     cm_seq = c / 256;
     cm_x = cm_shared(1);
     cm_y = cm_shared(2);
     cm_surf = (int)(cm_shared(3) + 0.5f);
     cm_share(0, 0);
-    if (cm_level < 1)
-    {
-        cm_level = 1;
-    }
-    if (cm_level > 9)
-    {
-        cm_level = 9;
-    }
     return 1;
 }
 
-int cm_tier()                           // 0 levels 1-3, 1 levels 4-8, 2 level 9: MHUR's L1 / L2 / L3
-{
-    if (cm_level >= 9)
-    {
-        return 2;
-    }
-    if (cm_level >= 4)
-    {
-        return 1;
-    }
-    return 0;
-}
 
 float cm_size()                         // v2.3: one size at every level (MHUR's _L1 - _L3 Projectile children change none)
 {
@@ -1177,17 +1155,17 @@ void cm_scale(int v, float s)           // variant v's Tip / Base scaled (0: hid
     ModelModule(0, 0x7d2 + 2 * v, s, s, s);
 }
 
-int cm_var3()                           // a wall's / slab's variant: its tier, or its cracked copy (+ 3)
+int cm_var3()                           // a wall's / slab's variant: 0, or its cracked copy (3) (v2.8: level 1's only)
 {
     if (cm_cracked())
     {
-        cm_scale(cm_tier(), 0);
-        cm_scale(cm_tier() + 3, 1.0f);
-        return cm_tier() + 3;
+        cm_scale(0, 0);
+        cm_scale(3, 1.0f);
+        return 3;
     }
-    cm_scale(cm_tier() + 3, 0);
-    cm_scale(cm_tier(), 1.0f);
-    return cm_tier();
+    cm_scale(3, 0);
+    cm_scale(0, 1.0f);
+    return 0;
 }
 
 void cm_model(float tip, float base)
@@ -1358,7 +1336,7 @@ void cem_frame()
         cm_pt = 0;
         cm_live = 0;
         cm_len = 0;
-        MotionModule(0x1, cm_tier(), 0, 0.0f);
+        MotionModule(0x1, 0, 0, 0.0f);       // v2.8: level 1's variant only
         VisibilityModule(0x2710, 1);
         cm_start();
     }
@@ -1385,14 +1363,7 @@ void cem_frame()
 int cw_cap() { return 3; }
 int cw_life() { return 3000; }
 // v2.5: MHUR's DB (Projectile/Bullet/Ch101/Unique2.json Any; L4 = levels 4 - 8, L9 = 9)
-int cw_rise()                           // (最大スケール - 初期スケール 0.01) / 伸びる速度 5 / 7 / 9 a second, linear: 0.148 /
-{                                       // 0.141 / 0.154 s
-    if (cm_tier() == 1)
-    {
-        return 8;
-    }
-    return 9;
-}
+int cw_rise() { return 9; }             // (最大スケール 0.75 - 初期スケール 0.01) / 伸びる速度 5 a second: 0.148 s (L1)
 // v2.7 (the user: "adjust the size of the beta walls to match the other blocks"): the wall at the pillars' fraction of
 // MHUR's real size, 62.5 % (was 30 %), from MHUR's own dimensions: a section's height ARiseCement's 533 cm x 最大スケール
 // 0.75 / 1 / 1.4 (DB Unique2 L1 / L4 / L9; v2.5 had taken L1's as 1), its width SM_ef_Ch101_wall_00's 330 cm (the
@@ -1401,44 +1372,13 @@ int cw_rise()                           // (最大スケール - 初期スケー
 float cw_scale() { return 0.625f; }     // the share of MHUR's size (the pillars': bug 34)
 float cw_height()
 {
-    float s;
-    s = 0.75f;
-    if (cm_tier() == 2)
-    {
-        s = 1.4f;
-    }
-    else if (cm_tier() == 1)
-    {
-        s = 1.0f;
-    }
-    return 533.0f * s * 0.13048f * cw_scale();
+    return 533.0f * 0.75f * 0.13048f * cw_scale();     // 最大スケール 0.75 (L1): 32.60
 }
 float cw_width() { return 330.0f * 0.13048f * cw_scale(); }
-float cw_hp()                           // 体力 400 / 500 / 600 -> / 7.5
-{
-    return (400.0f + 100.0f * (float)cm_tier()) / 7.5f;
-}
-float cw_crack()                        // ひび割れ体力 133 / 166 / 200 -> / 7.5
-{
-    if (cm_tier() == 2)
-    {
-        return 200.0f / 7.5f;
-    }
-    if (cm_tier() == 1)
-    {
-        return 166.0f / 7.5f;
-    }
-    return 133.0f / 7.5f;
-}
+float cw_hp() { return 400.0f / 7.5f; } // 体力 400 (L1) -> / 7.5
+float cw_crack() { return 133.0f / 7.5f; }  // ひび割れ体力 133 (L1) -> / 7.5
 
-float cw_damage()                       // MHUR ParamDB DamageParamTable 個性2_Level1-9: 125 135 145 155 160 165 170 175 180
-{
-    if (cm_level <= 4)
-    {
-        return (115.0f + 10.0f * (float)cm_level) / 7.5f;
-    }
-    return (135.0f + 5.0f * (float)cm_level) / 7.5f;
-}
+float cw_damage() { return 125.0f / 7.5f; }  // MHUR ParamDB DamageParamTable 個性2_Level1: 125
 
 float cw_lr()                           // its facing: 1 right, 2 left (its owner's)
 {

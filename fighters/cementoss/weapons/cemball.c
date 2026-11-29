@@ -622,7 +622,6 @@ int cm_on;              // 1 once started (its owner and code known)
 int cm_wait;            // frames waited for its code
 int cm_slot;            // its owner's player slot (0 - 7)
 int cm_type;            // 1 alpha ball, 2 gamma ball, 3 pillar, 4 slab, 5 wall section
-int cm_level;           // 1 - 9
 int cm_seq;             // its count (wall: the wall's) in its type, mod cm_seq_mod()
 int cm_t;               // frames alive
 int cm_phase;           // 0 growing / flying, 1 standing, 2 crumbling
@@ -713,7 +712,7 @@ int cm_find_owner()
     return best;
 }
 
-// its code: type + 16 x level + 256 x seq; its point and parameter (VAR_25 - 27); the code cleared (taken)
+// its code: type + 256 x seq (v2.8: no level); its point and parameter (VAR_25 - 27); the code cleared (taken)
 int cm_take()
 {
     int c;
@@ -724,35 +723,14 @@ int cm_take()
     }
     c = (int)(cm_shared(0) + 0.5f);
     cm_type = c % 16;
-    cm_level = (c / 16) % 16;
     cm_seq = c / 256;
     cm_x = cm_shared(1);
     cm_y = cm_shared(2);
     cm_surf = (int)(cm_shared(3) + 0.5f);
     cm_share(0, 0);
-    if (cm_level < 1)
-    {
-        cm_level = 1;
-    }
-    if (cm_level > 9)
-    {
-        cm_level = 9;
-    }
     return 1;
 }
 
-int cm_tier()                           // 0 levels 1-3, 1 levels 4-8, 2 level 9: MHUR's L1 / L2 / L3
-{
-    if (cm_level >= 9)
-    {
-        return 2;
-    }
-    if (cm_level >= 4)
-    {
-        return 1;
-    }
-    return 0;
-}
 
 float cm_size()                         // v2.3: one size at every level (MHUR's _L1 - _L3 Projectile children change none)
 {
@@ -1186,17 +1164,17 @@ void cm_scale(int v, float s)           // variant v's Tip / Base scaled (0: hid
     ModelModule(0, 0x7d2 + 2 * v, s, s, s);
 }
 
-int cm_var3()                           // a wall's / slab's variant: its tier, or its cracked copy (+ 3)
+int cm_var3()                           // a wall's / slab's variant: 0, or its cracked copy (3) (v2.8: level 1's only)
 {
     if (cm_cracked())
     {
-        cm_scale(cm_tier(), 0);
-        cm_scale(cm_tier() + 3, 1.0f);
-        return cm_tier() + 3;
+        cm_scale(0, 0);
+        cm_scale(3, 1.0f);
+        return 3;
     }
-    cm_scale(cm_tier() + 3, 0);
-    cm_scale(cm_tier(), 1.0f);
-    return cm_tier();
+    cm_scale(3, 0);
+    cm_scale(0, 1.0f);
+    return 0;
 }
 
 void cm_model(float tip, float base)
@@ -1367,7 +1345,7 @@ void cem_frame()
         cm_pt = 0;
         cm_live = 0;
         cm_len = 0;
-        MotionModule(0x1, cm_tier(), 0, 0.0f);
+        MotionModule(0x1, 0, 0, 0.0f);       // v2.8: level 1's variant only
         VisibilityModule(0x2710, 1);
         cm_start();
     }
@@ -1451,31 +1429,15 @@ float cb_speed()                        // v2.5: 基本速度 8000 / 13000 cm/s 
     return 28.27f * cem_ball_speed_mult();
 }
 
-float cb_damage()                       // MHUR / 7.5: alpha 40 .. 60, gamma 44 .. 60
+float cb_damage()                       // MHUR / 7.5 at level 1 (v2.8): alpha 40, gamma 44
 {
     if (cm_type == 1)
     {
-        return cb_alpha_dmg(cm_level) / 7.5f;
+        return 40.0f / 7.5f;
     }
-    return (42.0f + 2.0f * (float)cm_level) / 7.5f;
+    return 44.0f / 7.5f;
 }
 
-float cb_alpha_dmg(int lv)
-{
-    if (lv <= 4)
-    {
-        return 37.0f + 3.0f * (float)lv;
-    }
-    if (lv <= 6)
-    {
-        return 41.0f + 2.0f * (float)lv;
-    }
-    if (lv <= 8)
-    {
-        return 41.0f + 2.0f * (float)lv;
-    }
-    return 60.0f;
-}
 
 void cm_start()
 {
@@ -1585,7 +1547,7 @@ int cb_request()
     }
     cm_share(5, cm_rx);
     cm_share(6, cm_ry);
-    cm_share(4, (float)(cm_type + 2 + 16 * cm_level + 256 * cm_rsurf));
+    cm_share(4, (float)(cm_type + 2 + 256 * cm_rsurf));
     return 1;
 }
 

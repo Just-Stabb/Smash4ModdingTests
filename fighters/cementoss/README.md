@@ -7,7 +7,35 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
-## Status: v2.7 (`scratchpad/cementoss_v2_7.zip`, over v2.6.1)
+## Status: v2.8 (`scratchpad/cementoss_v2_8.zip`, over v2.7): no levels
+
+The user: "We're cutting the level-up gimmick"; every special stays at MHUR's level 1 for good (design.md, 412a802).
+Gameplay is level 1's, unchanged: the same sizes, damage, shots, reloads and penalties as before (the level
+variables were always 1).
+
+- **Removed:** `cem_lv_a` / `cem_lv_b` / `cem_lv_g`, `cem_lv()` and `cem_tier()` (cementoss.c), `cm_level` / `cm_tier()`
+  and the per-level switches (the articles), the level digit in the spawn / request codes (now type + 256 x seq /
+  surface) and in the HUD word, the "level change" handling in the magazines, the level-picked voice sets (level 1's S
+  lines always). Level 1's values are constants: magazines 5 / 1 / 2 shots, reloads 150 / 240 / 540 frames, penalties
+  510 / 240 / 720; ball damage 40 / 44, pillar 60, slab 73, wall 125 (MHUR / 7.5); pillar 30.99 x 46.97, rise 60,
+  hit 30; slab 65.3 x 6.5, wait 30; wall section 26.91 x 32.60, rise 9; beta 4 sections, ground search 57.07 down;
+  health / crack 300 / 100, 200 / 100, 400 / 133 (/ 7.5). Globals: his MSC **125 of 128** (3 free), each article one
+  fewer.
+- **Not built any more:** MHUR's L2 / L3 block variants (their polygons and their two cement looks): `cementoss_build.py`
+  builds level 1's variant and its cracked copy only (the variant numbers kept, the L2 / L3 slots empty; the 4 motion
+  slots kept, the article plays motion 0). Each block's model: 8 / 2 / 2 polygons (pillar / wall / slab; was 24 / 6 / 6),
+  3 textures (was 9). The per-level data stays below (v2.5 / v2.7 tables) as reference.
+- **The skill HUD:** the "Lv." text and its digit (`cem_lv_mc`) are no longer placed (`tools/cementoss_hud_flx.py`);
+  the icons, the type marks, the magazine and reload bars stay where they were. Only `ui/info/dmg/dmg.flx` changes
+  (its texture sheet and texlist unchanged: the "Lv." / digit cells are left unused). The executable (cem8, unchanged)
+  still sends a goto to `cem_lv_mc`, which now finds no clip and does nothing (`hud_goto` checks for none); its level
+  from the word is 0 -> 1: the icon's frame 1, as before.
+- No card / menu code existed (the only v3 mention, a comment about a level menu, is gone).
+- Tests: the level cases dropped (damage by level, maxima / reloads by level, the level-up reload, HUD level, alpha /
+  gamma M lines, L4 / L9 pillar ride and slab lift); level 1's kept. `cementoss_msc_test.py` 366 checks 0 failures,
+  `cementoss_wallrun_test.py` 0 failed.
+
+## v2.7 (`scratchpad/cementoss_v2_7.zip`, over v2.6.1)
 
 ### The jabs' momentum (MHUR's root motion and chase) and edge cancel
 
