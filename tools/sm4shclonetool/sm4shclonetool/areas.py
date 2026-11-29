@@ -27,8 +27,8 @@ space is the 3 MB window 0x04B78000-0x04E78000 that Sm4shCloneTool's code space 
   A tool writes only inside its own area (and the game words it hooks, through a dispatcher once Phase 3 is in).
   The text region (RPL file info) grows to the highest area written, as today.
 
-Aroma (the plugin's cave, its .bss: patchset.AROMA_CAVE_KB + 64 KB): one format-1 file, one link base, one cave
-blob; the areas are packed in the order 1, 2, 3, 4, 0 (an empty area takes no room), each starting 64 KB-aligned
+Aroma (the plugin's cave, its .bss: patchset.AROMA_CAVE_KB + 64 KB): one format-2 file (format 1 before 2.3), one link
+base, one cave blob; the areas are packed in the order 1, 2, 3, 4, 0 (an empty area takes no room), each starting 64 KB-aligned
 from the link base (so one delta relocates all of them and every LO16 stays valid), each sized to its need (rounded up
 to 64 KB). The plugin's memory is the tightest: aroma_layout() refuses a set of areas that doesn't fit.
 

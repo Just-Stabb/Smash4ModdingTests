@@ -11,7 +11,10 @@ so a plugin that a console refuses can't ship again (2.1.1: 1.5 - 2.1 shipped on
 - .text is small (under 256 KB: 1.x reserved the 1 MB code cave there, in the loader's text buffer);
 - the code cave's reserve (sCave, in .bss) is patchset.AROMA_CAVE_KB KB + 64 KB, the room the tool checks a patch
   against;
-- every import comes from coreinit or Aroma's kernel / notification modules;
+- every import comes from coreinit or Aroma's kernel / notification / function patcher modules;
+- (2.3) it uses Aroma's FunctionPatcher for its hooks (libfunctionpatcher's FunctionPatcher_AddFunctionPatch /
+  RemoveFunctionPatch linked in, the module's name "homebrew_functionpatcher" for OSDynLoad_Acquire), and removes them
+  when the game ends (an ON_APPLICATION_ENDS hook, beside INITIALIZE / DEINITIALIZE_PLUGIN and ON_APPLICATION_START);
 - its buildtimestamp is before Jan 25 2026: the loader since v0.4.0 (2026-04) disables a WUPS 0.7.1 - 0.9.0 plugin
   built on or after that day as possibly having newlib's "reent bug" (PluginManagement.cpp hasPossiblyReentBug; the
   Makefile sets the build date to its May 2024 toolchain's).
@@ -37,7 +40,14 @@ WPS = os.path.join(TOOL, 'aroma', 'sm4shclonetool.wps')
 WUPS_OK = ('0.8.1',)
 TEXT_MAX = 256 * 1024
 ALIGN_MAX = 0x40
-IMPORTS_OK = ('coreinit', 'homebrew_kernel', 'homebrew_notifications')
+# (2.3) homebrew_functionpatcher: Aroma's FunctionPatcher module, which the plugin's hooks go through (its memory is
+# out of the game's branches' reach). The libfunctionpatcher it is built with (aroma/Makefile) finds the module at run
+# time (OSDynLoad_Acquire / FindExport, coreinit imports), as libnotifications finds homebrew_notifications, so the
+# .wps has no import from either; both are allowed so that a library that links them directly (as libkernel links
+# homebrew_kernel) still passes: they are modules of every Aroma (FunctionPatcherModule is one of its base modules).
+IMPORTS_OK = ('coreinit', 'homebrew_kernel', 'homebrew_notifications', 'homebrew_functionpatcher')
+# the WUPS 0.8.1 hook types (wups/hooks.h wups_loader_hook_type_t) the plugin must have
+HOOKS_NEEDED = {15: 'INITIALIZE_PLUGIN', 16: 'DEINITIALIZE_PLUGIN', 17: 'ON_APPLICATION_START', 21: 'ON_APPLICATION_ENDS'}
 
 REENT_THRESHOLD = datetime.date(2026, 1, 25)
 MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
@@ -147,6 +157,16 @@ def checks(path=WPS):
     bad = [i for i in imps if i[0] not in IMPORTS_OK]
     out.append(('the .wps\'s imports (%d functions / data from %s) are from %s only'
                 % (len(imps), ', '.join(mods), ', '.join(IMPORTS_OK)), bad, []))
+    syms = r.symbols()
+    ro = b''.join(r.data(i) for i, n in enumerate(r.names) if n in ('.rodata', '.data'))
+    hk = r.data(r.index('.wups.hooks')) if '.wups.hooks' in r.names else b''
+    types = {struct.unpack_from('>I', hk, o)[0] for o in range(0, len(hk) - 7, 8)}
+    out.append(('(2.3) the .wps hooks the game through Aroma\'s FunctionPatcher (FunctionPatcher_InitLibrary / '
+                'AddFunctionPatch / RemoveFunctionPatch linked, "homebrew_functionpatcher" looked up) and has the hooks '
+                '%s (the game\'s hooks removed at ON_APPLICATION_ENDS)' % ', '.join(HOOKS_NEEDED.values()),
+                ([f for f in ('FunctionPatcher_InitLibrary', 'FunctionPatcher_AddFunctionPatch',
+                              'FunctionPatcher_RemoveFunctionPatch') if f not in syms],
+                 b'homebrew_functionpatcher\0' in ro, sorted(set(HOOKS_NEEDED) - types)), ([], True, [])))
     wv = tuple(int(x) for x in meta.get('wups', '0.0.0').split('.'))
     bd = build_date(meta.get('buildtimestamp'))
     out.append(('the .wps\'s buildtimestamp "%s" is before %s (WUPS %s: the loader disables a 0.7.1 - 0.9.0 plugin built '

@@ -51,12 +51,8 @@ int s4ct_site_word(uint32_t w, uint32_t kind, uint32_t delta, uint32_t addr, uin
         case S4CT_K_ADDR32:
             *out = w + delta;
             return 1;
-        case S4CT_K_REL24: { /* a branch into the cave: absolute (ba / bla) when the cave is below 0x02000000 */
+        case S4CT_K_REL24: { /* a branch re-aimed by delta, relative (2.3: the hooks go through FunctionPatcher) */
             uint32_t target = ((w & 2u) ? 0u : addr) + (uint32_t) branch_offset(w) + delta;
-            if (target < 0x02000000u) {
-                *out = (w & 0xFC000001u) | 2u | target;
-                return 1;
-            }
             int64_t rel = (int64_t) (int32_t) (target - addr);
             if (rel < -0x02000000 || rel >= 0x02000000)
                 return 0;
@@ -72,6 +68,10 @@ static int fail(s4ct_result *res, int code, const char *msg) {
     return code;
 }
 
+static uint32_t rel_b(uint32_t from, uint32_t to) {
+    return 0x48000000u | ((to - from) & 0x03FFFFFCu);
+}
+
 int s4ct_apply(const uint8_t *d, uint32_t n, uint64_t tid, int update_version, uint8_t *cave, uint32_t cave_room,
                uint32_t cave_addr, const s4ct_env *env, s4ct_result *res) {
     memset(res, 0, sizeof(*res));
@@ -83,8 +83,13 @@ int s4ct_apply(const uint8_t *d, uint32_t n, uint64_t tid, int update_version, u
     uint32_t cave_size = be32(d + 24), nsites = be32(d + 28), nrel = be32(d + 32), ntitles = be32(d + 36);
     uint32_t nmeta = be32(d + 40);
     res->version = version;
+    if (format == S4CT_FORMAT_OLD)      /* (2.3) its hooks were not checked for FunctionPatcher's r11 / ctr */
+        return fail(res, S4CT_ERR_FORMAT, "the patch file is from Sm4shCloneTool 2.2 or older: rebuild it with "
+                    "Sm4shCloneTool 2.3 (or later)");
     if (format != S4CT_FORMAT || align != S4CT_ALIGN)
         return fail(res, S4CT_ERR_FORMAT, "the patch file's format is not this plugin's: update the plugin");
+    if (!env->hook || !env->unhook_all)
+        return fail(res, S4CT_ERR_HOOK, "Aroma's FunctionPatcher module is not there (update Aroma)");
     /* the sections, with every size checked against the file's length */
     uint64_t o = S4CT_HEADER_SIZE;
     int listed = 0;
@@ -102,19 +107,32 @@ int s4ct_apply(const uint8_t *d, uint32_t n, uint64_t tid, int update_version, u
      * update v304 runs Cemu's v288 cross_f.rpx). Every word the patch changes is compared with the original below, so
      * a different build is still refused, with the update's number in the message. */
     res->update_version = update_version;
-    /* the cave's place: = link (mod 0x10000) in the buffer, below 0x02000000 */
+    /* (2.3) the hooks: a bl hook gets a stub past the cave (16-byte aligned), a b hook jumps to the cave itself */
+    uint32_t nhooks = 0, nstubs = 0;
+    for (uint32_t i = 0; i < nsites; i++) {
+        const uint8_t *s = d + sites + 16ull * i;
+        if (be32(s + 12) == S4CT_K_REL24) {
+            nhooks++;
+            nstubs += be32(s + 8) & 1u;
+        }
+    }
+    uint32_t stub_off = (cave_size + 0xFu) & ~0xFu;
+    uint64_t total = (uint64_t) stub_off + (uint64_t) S4CT_STUB * nstubs;
+    /* the cave's place: = link (mod 0x10000) in the buffer; any address (2.3: the hooks reach it through
+     * FunctionPatcher, the cave's own branches into the game are veneers, its addresses full 32-bit words) */
     uint32_t base = (cave_addr & ~0xFFFFu) | (link & 0xFFFFu);
     if (base < cave_addr)
         base += 0x10000u;
     res->cave_size = cave_size;
     res->base = base;
-    if ((uint64_t) base + cave_size > (uint64_t) cave_addr + cave_room) {
+    res->total = (uint32_t) total;
+    if ((uint64_t) base + total > (uint64_t) cave_addr + cave_room) {
         snprintf(res->msg, sizeof(res->msg), "the cave needs %u KB, the plugin has %u KB (rebuild it with a larger "
-                 "CAVE_KB)", cave_size >> 10, cave_room > 0x10000 ? (cave_room - 0x10000) >> 10 : 0);
+                 "CAVE_KB)", (uint32_t) ((total + 1023) >> 10), cave_room > 0x10000 ? (cave_room - 0x10000) >> 10 : 0);
         return S4CT_ERR_ROOM;
     }
-    if ((uint64_t) base + cave_size > 0x02000000ull || !env->mapped(env->ctx, base)) {
-        snprintf(res->msg, sizeof(res->msg), "the plugin's memory (0x%08X) is out of the game's branches' reach", base);
+    if (!env->mapped(env->ctx, base) || !env->mapped(env->ctx, (uint32_t) (base + (total >= 4 ? total - 4 : 0)))) {
+        snprintf(res->msg, sizeof(res->msg), "the plugin's memory (0x%08X) is not mapped", base);
         return S4CT_ERR_ROOM;
     }
     uint32_t delta = base - link;
@@ -136,19 +154,33 @@ int s4ct_apply(const uint8_t *d, uint32_t n, uint64_t tid, int update_version, u
                      "the tool's patched cross_f.rpx installed too?)", res->bad, res->first_bad);
         return S4CT_ERR_ORIGINAL;
     }
-    /* the game's new words, all computed before anything is written */
+    /* the game's new words and the hooks' replacements, all computed before anything is written */
     uint32_t *words = (uint32_t *) malloc(4u * (nsites ? nsites : 1u));
     if (!words)
         return fail(res, S4CT_ERR_MEMORY, "out of memory");
-    for (uint32_t i = 0; i < nsites; i++) {
+    for (uint32_t i = 0, j = 0; i < nsites; i++) {
         const uint8_t *s = d + sites + 16ull * i;
-        if (!s4ct_site_word(be32(s + 8), be32(s + 12), delta, be32(s), &words[i])) {
-            snprintf(res->msg, sizeof(res->msg), "the hook at 0x%08X can't reach the cave", be32(s));
+        uint32_t addr = be32(s), w = be32(s + 8), kind = be32(s + 12);
+        if (kind != S4CT_K_REL24) {
+            if (!s4ct_site_word(w, kind, delta, addr, &words[i])) {
+                snprintf(res->msg, sizeof(res->msg), "the word at 0x%08X has an unknown kind", addr);
+                free(words);
+                return S4CT_ERR_FILE;
+            }
+            continue;
+        }
+        uint32_t target = addr + (uint32_t) branch_offset(w) + delta;
+        if ((w >> 26) != 18u || (w & 2u) || target - base >= cave_size) {
+            snprintf(res->msg, sizeof(res->msg), "the hook at 0x%08X is not a branch into the cave", addr);
             free(words);
             return S4CT_ERR_BRANCH;
         }
+        if (w & 1u)
+            words[i] = base + stub_off + S4CT_STUB * j++;   /* the bl hook's stub */
+        else
+            words[i] = target;
     }
-    /* the cave: copied (zeros around it), relocated */
+    /* the cave: copied (zeros around it), relocated; the stubs after it */
     uint8_t *c = cave + (base - cave_addr);
     memset(cave, 0, cave_room);
     memcpy(c, d + blob, cave_size);
@@ -158,14 +190,46 @@ int s4ct_apply(const uint8_t *d, uint32_t n, uint64_t tid, int update_version, u
         if (off + 4u <= cave_size && s4ct_site_word(be32(c + off), kind, delta, base + off, &w))
             put32(c + off, w);
     }
+    for (uint32_t i = 0; i < nsites; i++) {
+        const uint8_t *s = d + sites + 16ull * i;
+        uint32_t addr = be32(s), w = be32(s + 8);
+        if (be32(s + 12) != S4CT_K_REL24 || !(w & 1u))
+            continue;
+        uint32_t stub = words[i], ret = addr + 4u, target = addr + (uint32_t) branch_offset(w) + delta;
+        uint8_t *p = c + (stub - base);
+        put32(p, 0x3D600000u | (ret >> 16));           /* lis r11, (hook + 4)@h */
+        put32(p + 4, 0x616B0000u | (ret & 0xFFFFu));   /* ori r11, r11, (hook + 4)@l */
+        put32(p + 8, 0x7D6803A6u);                     /* mtlr r11: lr as the bl sets it */
+        put32(p + 12, rel_b(stub + 12u, target));      /* b target */
+    }
     if (env->flush)
         env->flush(env->ctx, cave, cave_room);
-    /* the game's words (the cave is in place before any hook points at it) */
-    for (uint32_t i = 0; i < nsites; i++)
-        env->write(env->ctx, be32(d + sites + 16ull * i), words[i]);
-    res->words = nsites;
+    /* the hooks (the cave is in place before any points at it): through FunctionPatcher, all or none */
+    for (uint32_t i = 0, k = 0; i < nsites; i++) {
+        const uint8_t *s = d + sites + 16ull * i;
+        if (be32(s + 12) != S4CT_K_REL24)
+            continue;
+        if (!env->hook(env->ctx, be32(s), words[i])) {
+            env->unhook_all(env->ctx);
+            snprintf(res->msg, sizeof(res->msg), "Aroma's FunctionPatcher refused the hook at 0x%08X (%u of %u added, "
+                     "all removed)", be32(s), k, nhooks);
+            free(words);
+            return S4CT_ERR_HOOK;
+        }
+        k++;
+    }
+    /* the game's other words */
+    for (uint32_t i = 0; i < nsites; i++) {
+        const uint8_t *s = d + sites + 16ull * i;
+        if (be32(s + 12) != S4CT_K_REL24) {
+            env->write(env->ctx, be32(s), words[i]);
+            res->words++;
+        }
+    }
+    res->hooks = nhooks;
+    res->stubs = nstubs;
     free(words);
-    snprintf(res->msg, sizeof(res->msg), "clone patch applied: %u words, a %u KB cave at 0x%08X", nsites,
-             cave_size >> 10, base);
+    snprintf(res->msg, sizeof(res->msg), "clone patch applied: %u words, %u hooks, a %u KB cave at 0x%08X",
+             res->words, nhooks, cave_size >> 10, base);
     return S4CT_OK;
 }

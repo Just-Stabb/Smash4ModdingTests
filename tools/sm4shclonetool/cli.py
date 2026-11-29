@@ -308,6 +308,14 @@ def main():
                                           len(ps.sites), len(ps.blob), len(ps.cave_relocs),
                                           ', '.join(ps.meta.get('fighters', [])) or '-',
                                           ', '.join(ps.meta.get('stages', [])) or '-'))
+        fc = ps.meta.get('far_hook_check') or {}
+        if ps.format >= 2 and ps.meta.get('far_hooks'):
+            print('  format %d: its %d hooks (%d b, %d bl) checked for Aroma\'s FunctionPatcher (%s dead at each): the '
+                  '2.3 plugin applies it' % (ps.format, fc.get('b', 0) + fc.get('bl', 0), fc.get('b', 0), fc.get('bl', 0),
+                                             ' / '.join(fc.get('regs', []))))
+        else:
+            print('  format %d (Sm4shCloneTool 2.2 or older): the 2.3 plugin refuses it, rebuild it with 2.3'
+                  % ps.format)
         if a.exe:
             from sm4shclonetool.rpx import Rpx
             x = Rpx(a.exe)

@@ -6,13 +6,19 @@
  *   1. the running title must be Smash 4 (USA / EUR / JPN); its update's version is read (MCP);
  *   2. the patch file the tool wrote is read from the SD card:
  *        sd:/wiiu/sm4shclonetool/<title id>.patch   (e.g. 0005000010144F00.patch), else sd:/wiiu/sm4shclonetool/sm4sh.patch
- *   3. patch_core.c checks it (magic, format, CRC-32, the title in its list, the update version), compares every word
- *      of the game the patch changes with the original the file records (one mismatch: nothing is written), copies the
- *      code cave into this plugin's memory (sCave, in its .bss) at an address = the file's link base modulo 0x10000
- *      and relocates it, and writes the game's words;
- *   4. the game's words go through the kernel (KernelCopyData on physical addresses: the game's code is read-only to
- *      applications); the caches are flushed / invalidated.
- * The file format: ../README.md; the tool's writer and the same algorithm in Python: sm4shclonetool/patchset.py.
+ *   3. patch_core.c checks it (magic, format, CRC-32, the title in its list), compares every word of the game the
+ *      patch changes with the original the file records (one mismatch: nothing is written), copies the code cave into
+ *      this plugin's memory (sCave, in its .bss) at an address = the file's link base modulo 0x10000, relocates it,
+ *      puts a stub per bl hook after it, adds the hooks and writes the game's other words;
+ *   4. (2.3) the hooks (the game's branches into the cave) go through Aroma's FunctionPatcher module: the plugin's
+ *      memory is the memory mapping module's (0x80000000 and up), out of the reach of the game's 24-bit branches, so
+ *      each hook word becomes FunctionPatcher's `ba` to its jump stub (in the module's own data, below 0x02000000:
+ *      lis r11 / ori r11 / mtctr r11 / bctr, the tool proves r11 / ctr dead at every hook); they are removed when the
+ *      game ends (ON_APPLICATION_ENDS), so no other title is patched, and added again at its next start;
+ *   5. the game's other words go through the kernel (KernelCopyData on physical addresses: the game's code is
+ *      read-only to applications); the caches are flushed / invalidated.
+ * The file format: ../README.md; the tool's writer and the same algorithm in Python: sm4shclonetool/patchset.py
+ * (apply_far).
  *
  * MIT License, the Sm4shCloneTool authors.
  */
@@ -23,6 +29,7 @@
 #include <coreinit/mcp.h>
 #include <coreinit/memorymap.h>
 #include <coreinit/title.h>
+#include <function_patcher/function_patching.h>
 #include <kernel/kernel.h>
 #include <notifications/notifications.h>
 
@@ -47,15 +54,15 @@ WUPS_USE_WUT_DEVOPTAB();
 #define PATCH_DIR "fs:/vol/external01/wiiu/sm4shclonetool"
 #define MAX_FILE  (8u * 1024 * 1024)
 
-/* The code cave's home: CAVE_KB KB + 64 KB (the 64 KB to place the cave at the link base modulo 0x10000) in this
- * plugin's .bss. The plugin loader allocates .bss with the plugin's .data, from the same heap as its .text (Aroma's
- * module heap, 0x00800000 - 0x01000000: below 0x02000000, where the game's absolute branches reach it), and keeps it
- * for as long as the plugin is loaded; the cave is copied in again at every start of the game. Not in .text (1.5 -
- * 2.1 reserved it there as zeros: a 1 MB plugin, and an alignment the loader refuses) and not from MEMAllocFromDefaultHeap
- * (in a plugin that is the memory mapping module's heap at 0x80000000 and up, out of the branches' reach).
- * The game also writes data the patch keeps in the cave (the random pools, Kirby's copy table, the new characters'
- * records): this relies on that memory being writable as well as executable (../README.md, "Not confirmed on a
- * console"). Nothing in a plugin may ask for more than 0x40 alignment: the loader places .text and .data at 0x40. */
+/* The code cave's home: CAVE_KB KB + 64 KB (the 64 KB to place the cave at the link base modulo 0x10000, and room
+ * for the bl hooks' stubs) in this plugin's .bss. The plugin loader (WiiUPluginLoaderBackend) allocates the plugin's
+ * .data / .bss, like its .text, with make_unique_nothrow, from the memory mapping module's memory: effective addresses
+ * from 0x80000000, executable (the plugin's own code runs from the same kind of memory) and writable, but out of the
+ * reach of the game's 24-bit branches (2.1.1 - 2.2.1 assumed Aroma's module heap, below 0x02000000, and refused this
+ * memory). So the hooks into the cave go through FunctionPatcher (above); the cave's own jumps back into the game are
+ * veneers (lis / ori / mtctr / bctr) in the file, its addresses full 32-bit words. The loader keeps .bss for as long
+ * as the plugin is loaded; the cave is copied in again at every start of the game. Nothing in a plugin may ask for more
+ * than 0x40 alignment: the loader places .text and .data at 0x40. */
 #ifndef CAVE_KB
 #define CAVE_KB 512
 #endif
@@ -63,6 +70,16 @@ WUPS_USE_WUT_DEVOPTAB();
 static uint8_t sCave[CAVE_ROOM] __attribute__((aligned(0x40)));
 static uint32_t sWord __attribute__((aligned(0x40)));
 static int sNotify = 0;
+static int sPatcher = 0;
+
+/* (2.3) the hooks added through FunctionPatcher (its handle, and the word it writes its jump to the original into) */
+#define MAX_HOOKS 1024
+typedef struct {
+    PatchedFunctionHandle handle;
+    uint32_t real;
+} hook_t;
+static hook_t sHooks[MAX_HOOKS];
+static uint32_t sHookCount = 0;
 
 static void say(int error, const char *msg) {
     OSReport("[Sm4shCloneTool] %s\n", msg);
@@ -114,6 +131,48 @@ static void game_write(void *ctx, uint32_t addr, uint32_t value) {
     ICInvalidateRange((void *) addr, 4);
 }
 
+/* (2.3) one hook: the game's word at addr jumps to replacement (in this plugin's memory), through FunctionPatcher
+ * (REPLACE_FUNCTION_VIA_ADDRESS for every process: with a replacement past 0x01FFFFFC its jump stub is lis r11 /
+ * ori r11 / mtctr r11 / bctr, nothing else touched) */
+static int game_hook(void *ctx, uint32_t addr, uint32_t replacement) {
+    (void) ctx;
+    if (!sPatcher || sHookCount >= MAX_HOOKS)
+        return 0;
+    uint32_t phys = (uint32_t) OSEffectiveToPhysical(addr);
+    if (!phys)
+        return 0;
+    hook_t *h = &sHooks[sHookCount];
+    h->handle = 0;
+    h->real = 0;
+    function_replacement_data_t fd;
+    memset(&fd, 0, sizeof(fd));
+    fd.version = FUNCTION_REPLACEMENT_DATA_STRUCT_VERSION;
+    fd.type = FUNCTION_PATCHER_REPLACE_BY_LIB_OR_ADDRESS;
+    fd.physicalAddr = phys;
+    fd.virtualAddr = addr;
+    fd.replaceAddr = replacement;
+    fd.replaceCall = &h->real;
+    fd.targetProcess = FP_TARGET_PROCESS_ALL;
+    fd.ReplaceInRPL.function_name = "sm4shclonetool_hook";
+    fd.ReplaceInRPL.library = LIBRARY_OTHER;
+    bool patched = false;
+    if (FunctionPatcher_AddFunctionPatch(&fd, &h->handle, &patched) != FUNCTION_PATCHER_RESULT_SUCCESS)
+        return 0;
+    sHookCount++;
+    return patched ? 1 : 0;   /* added but not patched: counted, so unhook_all removes it */
+}
+
+/* (2.3) every hook removed (FunctionPatcher writes the game's original words back), newest first */
+static void game_unhook_all(void *ctx) {
+    (void) ctx;
+    while (sHookCount > 0) {
+        sHookCount--;
+        if (sHooks[sHookCount].handle)
+            FunctionPatcher_RemoveFunctionPatch(sHooks[sHookCount].handle);
+        sHooks[sHookCount].handle = 0;
+    }
+}
+
 static void cave_flush(void *ctx, void *p, uint32_t n) {
     (void) ctx;
     DCFlushRange(p, n);
@@ -153,7 +212,12 @@ static void apply_patch(uint64_t tid) {
         OSReport("[Sm4shCloneTool] no patch file for %016llX: the game runs unpatched\n", (unsigned long long) tid);
         return;
     }
-    s4ct_env env = {game_read, game_mapped, game_write, cave_flush, NULL};
+    if (!sPatcher) {
+        say(1, "Aroma's FunctionPatcher module was not found (update Aroma): nothing patched");
+        free(d);
+        return;
+    }
+    s4ct_env env = {game_read, game_mapped, game_write, cave_flush, game_hook, game_unhook_all, NULL};
     s4ct_result res;
     int r = s4ct_apply(d, n, tid, update_version(tid), sCave, CAVE_ROOM, (uint32_t) sCave, &env, &res);
     if (r == S4CT_OK) {
@@ -168,16 +232,30 @@ static void apply_patch(uint64_t tid) {
 
 INITIALIZE_PLUGIN() {
     sNotify = NotificationModule_InitLibrary() == NOTIFICATION_MODULE_RESULT_SUCCESS;
+    sPatcher = FunctionPatcher_InitLibrary() == FUNCTION_PATCHER_RESULT_SUCCESS;
 }
 
 DEINITIALIZE_PLUGIN() {
+    game_unhook_all(NULL);          /* no hook may outlive the plugin's memory */
+    if (sPatcher)
+        FunctionPatcher_DeInitLibrary();
+    sPatcher = 0;
     if (sNotify)
         NotificationModule_DeInitLibrary();
     sNotify = 0;
 }
 
 ON_APPLICATION_START() {
+    game_unhook_all(NULL);          /* (nothing left from an earlier start, normally) */
     uint64_t tid = OSGetTitleID();
     if (is_smash(tid))
         apply_patch(tid);
+}
+
+/* (2.3) the game has ended: its hooks go. FunctionPatcher patches an address in every title loaded after (its
+ * VIA_ADDRESS patches are re-applied at each application start and RPL load, whatever is at that address now), so
+ * they must not outlive Smash 4: the next title at 0x02000000 is never patched, and Smash 4's next start adds them
+ * again. (Not at ON_RELEASE_FOREGROUND: the HOME menu leaves the game running, hooked.) */
+ON_APPLICATION_ENDS() {
+    game_unhook_all(NULL);
 }

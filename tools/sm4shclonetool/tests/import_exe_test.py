@@ -310,10 +310,11 @@ def main():
         from sm4shclonetool import patchset as PS
         import patchset_test as PT
         ps = PS.export(vanilla, reg, log=lambda s: None, work=work)
-        words, cave = PT.plugin_image(ps, vanilla, PT.PLUGIN_BASE)
-        ma = M(PT.Overlay(vanilla, words, PT.PLUGIN_BASE, cave, reg))
-        run(ma, v, reg, 'Aroma (0x%08X)' % PT.PLUGIN_BASE)
-        run_articles(ma, v, reg, 'Aroma (0x%08X)' % PT.PLUGIN_BASE)
+        # (2.3) as the plugin leaves it: the cave at 0x8xxxxxxx, the hooks through FunctionPatcher's jump stubs
+        ov, _fp = PT.far_overlay(ps, vanilla, reg, PT.FAR_BASE)
+        ma = M(ov)
+        run(ma, v, reg, 'Aroma (0x%08X, through FunctionPatcher)' % PT.FAR_BASE)
+        run_articles(ma, v, reg, 'Aroma (0x%08X, through FunctionPatcher)' % PT.FAR_BASE)
         text, _multi = PS.cemu_patches(ps, [PS.V288_CEMU_HASH])
         secs = [(a, a + len(b)) for a, b in Rpx(vanilla).memory().items()]
         _g, _mm, cw, csize = PT.cemu_parse(text, PT.CEMU_BASE, secs)

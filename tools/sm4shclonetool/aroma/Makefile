@@ -6,6 +6,15 @@
 #   ghcr.io/wiiu-env/wiiupluginsystem:20240505     (WUPS 0.8.1)  -> $(DEVKITPRO)/wups
 #   ghcr.io/wiiu-env/libkernel:20230621            -> $(DEVKITPRO)/wums
 #   ghcr.io/wiiu-env/libnotifications:20240426     -> $(DEVKITPRO)/wums
+#   libfunctionpatcher (2.3), built from source with the toolchain above (devkitPPC 45.2, its C++ compiler too):
+#     git clone https://github.com/wiiu-env/libfunctionpatcher; git checkout 5173f86 (2024-10-12, "Removed
+#     function_replacement_data_v2_t"; its source and headers are the current main's, 8e6f361 2026-03-31, which changed
+#     only CI / Docker files and dropped -save-temps from its Makefile since), then in it: make; then copy its lib/ and
+#     include/ to $(DEVKITPRO)/wums (as the wiiu-env/libfunctionpatcher image does), or pass FUNCTIONPATCHER=<its dir>.
+#     The API it builds against: FunctionPatcher_InitLibrary / AddFunctionPatch / RemoveFunctionPatch and
+#     function_replacement_data_t version 3, which the FunctionPatcher module in every Aroma since 2023 accepts (its
+#     FPAddFunctionPatch takes versions 2 and 3; API version 2). It finds the module at run time (OSDynLoad_Acquire
+#     "homebrew_functionpatcher"), so the plugin has no import from it.
 # Build against WUPS 0.8.1, not a newer one: the plugin's meta then says wups=0.8.1, which every Aroma plugin loader
 # since May 2024 accepts (a 0.9.x plugin is refused, "Incompatible version", by every loader older than its WUPS).
 # The build date is the toolchain's (SOURCE_DATE_EPOCH, GCC's __DATE__ / __TIME__, which WUPS writes as the meta's
@@ -28,6 +37,7 @@ include $(DEVKITPRO)/wups/share/wups_rules
 
 WUT_ROOT	:=	$(DEVKITPRO)/wut
 WUMS_ROOT	:=	$(DEVKITPRO)/wums
+FUNCTIONPATCHER	?=	$(WUMS_ROOT)
 
 TARGET		:=	sm4shclonetool
 BUILD		:=	build
@@ -48,8 +58,8 @@ CXXFLAGS	:=	$(CFLAGS)
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-g $(ARCH) $(RPXSPECS) -Wl,-Map,$(notdir $*.map) -T$(WUMS_ROOT)/share/libkernel.ld $(WUPSSPECS)
 
-LIBS	:=	-lnotifications -lkernel -lwups -lwut
-LIBDIRS	:=	$(PORTLIBS) $(WUMS_ROOT) $(WUPS_ROOT) $(WUT_ROOT)
+LIBS	:=	-lfunctionpatcher -lnotifications -lkernel -lwups -lwut
+LIBDIRS	:=	$(PORTLIBS) $(FUNCTIONPATCHER) $(WUMS_ROOT) $(WUPS_ROOT) $(WUT_ROOT)
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 
@@ -60,7 +70,7 @@ export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 
 CFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.S)))
-# libnotifications is C++ (std::map): link with the C++ driver, for libstdc++
+# libnotifications and libfunctionpatcher are C++: link with the C++ driver, for libstdc++
 export LD	:=	$(CXX)
 export OFILES	:=	$(CFILES:.c=.o) $(SFILES:.S=.o)
 export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \

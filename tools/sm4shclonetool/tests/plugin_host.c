@@ -2,11 +2,19 @@
  * The Aroma plugin's patch code (aroma/src/patch_core.c) on a PC, for patchset_test.py: the game's memory is the
  * word list MEMDUMP gives (big-endian address / word pairs; any other address is unmapped), the cave buffer is at
  * CAVE_ADDR (512 KB + 64 KB, the plugin's default CAVE_KB: its .bss reserve).
+ * (2.3) Aroma's FunctionPatcher is a mock that does what the module does for the plugin's patches
+ * (FunctionPatcherModule PatchedFunctionData.cpp generateReplacementJump, FP_TARGET_PROCESS_ALL): it reads the hook's
+ * original word, puts its jump data in the next 0x40 bytes of a jump heap at 0x00B00000 (lis r11 / ori r11 /
+ * mtctr r11 / bctr for a replacement past 0x01FFFFFC) and writes `ba` to it at the hook (patchset.FunctionPatcherMock
+ * is the same in Python); removing a patch writes the original back. REFUSE_AT (optional): the index of the hook the
+ * mock refuses (-1: none).
  *
- *   plugin_host PATCH MEMDUMP CAVE_ADDR TITLE_ID UPDATE_VERSION OUT_CAVE > report
+ *   plugin_host PATCH MEMDUMP CAVE_ADDR TITLE_ID UPDATE_VERSION OUT_CAVE [REFUSE_AT] > report
  *
- * report: "rc N", "msg ...", "base 0x...", "size N", then "w ADDR WORD" per game word written (in order); OUT_CAVE gets
- * the cave's bytes (size bytes from base).
+ * report: "rc N", "msg ...", "base 0x...", "size N", "total N", then "w ADDR WORD" per game word the plugin writes (in
+ * order), "p ADDR REPLACEMENT JUMP WORD" per hook added, "j ADDR WORD" per jump data word of the hooks still in place,
+ * "changed N" (the game's words not as MEMDUMP gave them at the end); OUT_CAVE gets the cave's bytes and its stubs
+ * (total bytes from base).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,10 +22,22 @@
 
 #include "../aroma/src/patch_core.h"
 
+#define FP_HEAP 0x00B00000u
+#define FP_SLOT 0x40u
+#define MAX_PATCHES 4096
+
 typedef struct {
-    uint32_t *addr, *word;
+    uint32_t addr, repl, jump, orig, word;
+} patch_t;
+
+typedef struct {
+    uint32_t *addr, *word, *orig;
     size_t n;
     uint32_t cave_lo, cave_hi;
+    patch_t patches[MAX_PATCHES];
+    uint32_t npatches, slots;
+    uint32_t jump[MAX_PATCHES][4];
+    int refuse_at;
 } mem_t;
 
 static uint8_t *slurp(const char *path, uint32_t *n) {
@@ -70,23 +90,64 @@ static void wr(void *ctx, uint32_t a, uint32_t w) {
     printf("w 0x%08X 0x%08X\n", a, w);
 }
 
+/* the mock FunctionPatcher: FPAddFunctionPatch (REPLACE_BY_LIB_OR_ADDRESS, LIBRARY_OTHER, FP_TARGET_PROCESS_ALL) */
+static int fp_hook(void *ctx, uint32_t a, uint32_t repl) {
+    mem_t *m = ctx;
+    long i = find(m, a);
+    if (i < 0 || m->npatches >= MAX_PATCHES || (int) m->npatches == m->refuse_at)
+        return 0;
+    patch_t *p = &m->patches[m->npatches];
+    p->addr = a;
+    p->repl = repl;
+    p->orig = m->word[i];
+    p->jump = 0;
+    if (repl > 0x01FFFFFCu) {
+        uint32_t *j = m->jump[m->npatches];
+        p->jump = FP_HEAP + FP_SLOT * m->slots++;
+        j[0] = 0x3D600000u | (repl >> 16);       /* lis r11, repl@h */
+        j[1] = 0x616B0000u | (repl & 0xFFFFu);   /* ori r11, r11, repl@l */
+        j[2] = 0x7D6903A6u;                      /* mtctr r11 */
+        j[3] = 0x4E800420u;                      /* bctr */
+        p->word = 0x48000002u | p->jump;         /* ba jump */
+    } else {
+        p->word = 0x48000002u | (repl & 0x01FFFFFCu);
+    }
+    m->word[i] = p->word;
+    m->npatches++;
+    return 1;
+}
+
+/* FPRemoveFunctionPatch of every patch, newest first: the originals back */
+static void fp_unhook_all(void *ctx) {
+    mem_t *m = ctx;
+    while (m->npatches) {
+        patch_t *p = &m->patches[--m->npatches];
+        long i = find(m, p->addr);
+        if (i >= 0 && m->word[i] == p->word)
+            m->word[i] = p->orig;
+    }
+    m->slots = 0;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 7) {
-        fprintf(stderr, "usage: plugin_host PATCH MEMDUMP CAVE_ADDR TITLE_ID UPDATE_VERSION OUT_CAVE\n");
+    if (argc != 7 && argc != 8) {
+        fprintf(stderr, "usage: plugin_host PATCH MEMDUMP CAVE_ADDR TITLE_ID UPDATE_VERSION OUT_CAVE [REFUSE_AT]\n");
         return 2;
     }
     uint32_t n, dn;
     uint8_t *patch = slurp(argv[1], &n), *dump = slurp(argv[2], &dn);
     if (!patch || !dump)
         return 2;
-    mem_t m;
+    static mem_t m;
     m.n = dn / 8;
     m.addr = malloc(4 * (m.n + 1));
     m.word = malloc(4 * (m.n + 1));
+    m.orig = malloc(4 * (m.n + 1));
     for (size_t i = 0; i < m.n; i++) {
         m.addr[i] = be(dump + 8 * i);
-        m.word[i] = be(dump + 8 * i + 4);
+        m.word[i] = m.orig[i] = be(dump + 8 * i + 4);
     }
+    m.refuse_at = argc == 8 ? atoi(argv[7]) : -1;
     uint32_t cave_addr = (uint32_t) strtoul(argv[3], NULL, 0);
     uint64_t tid = strtoull(argv[4], NULL, 0);
     int ver = atoi(argv[5]);
@@ -95,14 +156,24 @@ int main(int argc, char **argv) {
     memset(cave, 0xA5, room);
     m.cave_lo = cave_addr;
     m.cave_hi = cave_addr + room;
-    s4ct_env env = {rd, mapped, wr, NULL, &m};
+    s4ct_env env = {rd, mapped, wr, NULL, fp_hook, fp_unhook_all, &m};
     s4ct_result res;
     int rc = s4ct_apply(patch, n, tid, ver, cave, room, cave_addr, &env, &res);
-    printf("rc %d\nmsg %s\nbase 0x%08X\nsize %u\n", rc, res.msg, res.base, res.cave_size);
+    printf("rc %d\nmsg %s\nbase 0x%08X\nsize %u\ntotal %u\n", rc, res.msg, res.base, res.cave_size, res.total);
+    for (uint32_t i = 0; i < m.npatches; i++) {
+        patch_t *p = &m.patches[i];
+        printf("p 0x%08X 0x%08X 0x%08X 0x%08X\n", p->addr, p->repl, p->jump, p->word);
+        for (int k = 0; p->jump && k < 4; k++)
+            printf("j 0x%08X 0x%08X\n", p->jump + 4u * k, m.jump[i][k]);
+    }
+    size_t changed = 0;
+    for (size_t i = 0; i < m.n; i++)
+        changed += m.word[i] != m.orig[i];
+    printf("changed %zu\n", changed);
     FILE *o = fopen(argv[6], "wb");
     if (o) {
         if (rc == S4CT_OK)
-            fwrite(cave + (res.base - cave_addr), 1, res.cave_size, o);
+            fwrite(cave + (res.base - cave_addr), 1, res.total, o);
         fclose(o);
     }
     return 0;

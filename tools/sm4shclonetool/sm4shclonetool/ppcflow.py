@@ -156,20 +156,43 @@ def decode(w, addr=0):
     return UNKNOWN
 
 
-def dead_at(read, addr, candidates, limit=600, follow=None):
+def dead_at(read, addr, candidates, limit=600, follow=None, consts=False):
     """the registers of `candidates` that are dead at addr in the code read(a) -> word: on every path from addr, written
     before they are read. A path is followed through branches; it ends at a write, a call (for the volatile registers
     a call leaves undefined), or a return (for the volatile registers); anything else that can't be followed is a read.
     follow(target) -> True: a call to target is not an ABI call (a hook into patch code that replaced instructions
-    in place): its body is followed, and its blr returns to the instruction after the call."""
+    in place): its body is followed, and its blr returns to the instruction after the call.
+    consts (2.3): a jump to a constant (far_jump: lis / addi / mtctr / bctr) is followed to its target instead of
+    counting as an indirect jump (off by default, so the veneers' registers stay as 2.2 chose them)."""
     out = []
     for reg in candidates:
-        if _dead(read, addr, reg, limit, follow):
+        if _dead(read, addr, reg, limit, follow, consts):
             out.append(reg)
     return out
 
 
-def _dead(read, start, reg, limit, follow):
+def far_jump(read, a):
+    """(2.3) (rN, target) if the four words at a are `lis rN, hi / addi rN, rN, lo (or ori) / mtctr rN / bctr`, a jump
+    to a constant (the tool's veneers, and its cave code's jumps back into the game), else None. Only the whole pattern,
+    entered at its first word, counts: it runs straight through, so the target is known."""
+    try:
+        w0, w1, w2, w3 = (read(a + 4 * i) for i in range(4))
+    except Exception:
+        return None
+    n = (w0 >> 21) & 31
+    if w0 >> 26 != 15 or (w0 >> 16) & 31 or not n or w3 != 0x4E800420 or w2 != (0x7C0903A6 | (n << 21)):
+        return None
+    if w1 >> 26 == 14 and (w1 >> 21) & 31 == n and (w1 >> 16) & 31 == n:          # addi rN, rN, lo
+        lo = w1 & 0xFFFF
+        lo -= 0x10000 if lo & 0x8000 else 0
+    elif w1 >> 26 == 24 and (w1 >> 21) & 31 == n and (w1 >> 16) & 31 == n:        # ori rN, rN, lo
+        lo = w1 & 0xFFFF
+    else:
+        return None
+    return _r(n), (((w0 & 0xFFFF) << 16) + lo) & 0xFFFFFFFF
+
+
+def _dead(read, start, reg, limit, follow, consts=False):
     seen = set()
     todo = [(start, ())]
     steps = 0
@@ -185,6 +208,13 @@ def _dead(read, start, reg, limit, follow):
             w = read(a)
         except Exception:
             return False
+        far = far_jump(read, a) if consts else None
+        if far is not None:                    # (2.3) lis rN / addi|ori rN / mtctr rN / bctr: a jump to a constant
+            rn, t = far
+            if reg in (rn, 'ctr'):             # written before anything reads it
+                continue
+            todo.append((t, stack))
+            continue
         ins = decode(w, a)
         kind, reads, writes = ins[0], ins[1], ins[2]
         if kind == 'call' and follow and ins[3] and follow(ins[3][0]):

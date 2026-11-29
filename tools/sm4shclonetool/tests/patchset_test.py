@@ -10,15 +10,18 @@ Checks:
 - the patch set applied at the tool's own base without veneers = PATCHED's memory image byte for byte (the code
   section, every data section), but for the marker block; its game words = the words PATCHED's marker records;
 - the plugin file: read back = the patch set; its cave with the veneers undone = the rpx's cave;
-- relocated (as the plugin places it, 0x00908000) and as Cemu evaluates the graphic pack (a 256-aligned cave at
-  0x01800100): the hook emulations of extras_test.py (results call, sound aliases, Kirby's grant / resources / names /
-  voice bound / copy scripts / copy bank) and random_select_test.py (refill, pick, remove, count, helper, stage
-  refill), and the custom-move map 0x02A4D40C, all as on PATCHED; every game -> cave branch absolute, every veneer
-  reaching its target;
-- the plugin's own C code (aroma/src/patch_core.c, compiled for this PC with plugin_host.c): the same game words and
-  cave bytes as patchset.apply; it refuses (and writes nothing) on a changed word, a damaged file, another title,
-  a changed word under another update version (any update number with v288's code is accepted, 2.2.1), a cave out
-  of reach;
+- relocated as the 2.3 plugin places it (the cave in its memory at 0x81238000, as the memory mapping module's memory
+  at 0x80000000 and up, every hook through FunctionPatcher's jump stub, which clobbers r11 / ctr, the bl hooks
+  through the plugin's stubs: patchset.apply_far with FunctionPatcherMock) and as Cemu evaluates the graphic pack (a
+  256-aligned cave at 0x01800100): the hook emulations of extras_test.py (results call, sound aliases, Kirby's grant /
+  resources / names / voice bound / copy scripts / copy bank) and random_select_test.py (refill, pick, remove, count,
+  helper, stage refill), and the custom-move map 0x02A4D40C, all as on PATCHED; every hook made through
+  FunctionPatcher, every veneer reaching its target; the hooks' liveness proof (meta far_hooks);
+- the plugin's own C code (aroma/src/patch_core.c, compiled for this PC with plugin_host.c and its mock
+  FunctionPatcher): the same game words, hooks, jump stubs and cave bytes (stubs included) as patchset.apply_far with
+  the cave at 0x8xxxxxxx; it refuses (and writes nothing) on a changed word, a damaged file, another title, a changed
+  word under another update version (any update number with v288's code is accepted, 2.2.1), a 2.2 (format 1) patch,
+  a hook FunctionPatcher refuses (the hooks added before it removed), a cave too big for the plugin;
 - the Cemu files parsed by a strict parser of Cemu's patches.txt (Cemuhook) syntax and expression rules (labels,
   ha() / lo(), 8 MB cave-relative addresses, module addresses inside its sections), rules.txt's [Definition];
   moduleMatches = Cemu's checksum of the vanilla file;
@@ -46,7 +49,9 @@ from sm4shclonetool import roster as R  # noqa: E402
 from sm4shclonetool.rpx import Rpx  # noqa: E402
 
 FAILS = []
-PLUGIN_BASE = 0x00908000            # where the plugin's buffer could be (Aroma's plugin area), = LINK mod 0x10000
+PLUGIN_BASE = 0x00908000            # 2.2's assumed plugin area (below 0x02000000), = LINK mod 0x10000: patchset.apply
+FAR_BUF = 0x81234560                # (2.3) the plugin's .bss buffer in the memory mapping module's memory (unaligned)
+FAR_BASE = 0x81238000               # the cave in it, = LINK mod 0x10000
 CEMU_BASE = 0x01800100              # a Cemu code cave (256-aligned, from 0x01800000), not = LINK mod 0x10000
 
 
@@ -61,11 +66,12 @@ def check(what, got, want=True):
 class Overlay:
     """an executable's memory with words replaced and an extra block (the cave), for the emulations"""
 
-    def __init__(self, vanilla, words, base, blob, reg):
+    def __init__(self, vanilla, words, base, blob, reg, extra=None):
         self.v = Rpx(vanilla)
         self.secs = self.v.secs
         self.words = dict(words)
         self.base, self.blob, self.reg = base, bytes(blob), reg
+        self.extra = dict(extra or {})          # (2.3) more blocks: FunctionPatcher's jump heap
 
     def memory(self):
         out = {}
@@ -76,6 +82,7 @@ class Overlay:
                     struct.pack_into('>I', b, w - a, v)
             out[a] = bytes(b)
         out[self.base] = self.blob
+        out.update(self.extra)
         return out
 
     def r32(self, a):
@@ -83,24 +90,64 @@ class Overlay:
             return self.words[a]
         if self.base <= a < self.base + len(self.blob):
             return struct.unpack_from('>I', self.blob, a - self.base)[0]
+        for b, blob in self.extra.items():
+            if b <= a < b + len(blob):
+                return struct.unpack_from('>I', blob, a - b)[0]
         return self.v.r32(a)
 
 
 def plugin_image(ps, vanilla, base):
-    """patchset.apply at base on the vanilla image: (game words, cave bytes)"""
+    """patchset.apply (2.2's plugin, Cemu's placement) at base on the vanilla image: (game words, cave bytes)"""
     img = PS.Image(Rpx(vanilla))
     words = PS.apply(ps, img.read, img.write, base)
     cave = b''.join(struct.pack('>I', img.extra[base + i]) for i in range(0, ps.size, 4))
     return words, cave
 
 
+def far_image(ps, vanilla, base=FAR_BASE, refuse_at=None):
+    """(2.3) patchset.apply_far at base on the vanilla image through FunctionPatcherMock: (every game word written,
+    hooks included {addr: word}, the cave and its stubs, the mock, apply_far's result)"""
+    img = PS.Image(Rpx(vanilla))
+    fp = PS.FunctionPatcherMock(img.read, img.write, refuse_at=refuse_at)
+    r = PS.apply_far(ps, img.read, img.write, base, fp)
+    cave = b''.join(struct.pack('>I', img.extra[base + i]) for i in range(0, r['size'], 4))
+    words = dict(r['words'])
+    words.update({p['addr']: p['word'] for p in fp.patches})
+    return words, cave, fp, r
+
+
+def far_overlay(ps, vanilla, reg, base=FAR_BASE):
+    """(2.3) the game as the 2.3 plugin leaves it, for the emulations: the hooks `ba` to FunctionPatcher's jump stubs
+    (lis r11 / ori r11 / mtctr r11 / bctr, the jump heap at patchset.FP_HEAP), the cave and the bl hooks' stubs at
+    base (0x8xxxxxxx)"""
+    words, cave, fp, r = far_image(ps, vanilla, base)
+    return Overlay(vanilla, words, base, cave, reg, extra={PS.FP_HEAP: fp.heap_bytes()}), fp
+
+
 # ---------------------------------------------------------------- the emulations on an overlay
-def emulate(name, overlay, patched, vanilla, reg, picks):
-    """extras_test.py / random_select_test.py and the custom-move map on the overlay; [failed check names]"""
+def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
+    """extras_test.py / random_select_test.py and the custom-move map on the overlay; [failed check names].
+    fp (2.3): the FunctionPatcherMock whose jump stubs the overlay holds: which of them the emulations run is counted
+    (each one writes r11 and ctr, as on the console)"""
     import extras_test as ET
     import random_select_test as RT
     real_find = X.find_marker
     real_rpx = (ET.Rpx, RT.Rpx)
+    real_m = (ET.M, RT.M)
+    ran = set()
+    if fp is not None and fp.jumps:
+        lo, hi = min(fp.jumps), max(fp.jumps)
+        from unicorn import UC_HOOK_CODE
+
+        def hooked(cls):
+            class H(cls):
+                def __init__(self, path, *a):
+                    cls.__init__(self, path, *a)
+                    if path == 'OVERLAY':
+                        self.mu.hook_add(UC_HOOK_CODE, lambda uc, addr, size, ud: ran.add(addr & ~(PS.FP_SLOT - 1)),
+                                         begin=lo, end=hi)
+            return H
+        ET.M, RT.M = hooked(ET.M), hooked(RT.M)
 
     def find(x):
         if isinstance(x, Overlay):
@@ -147,7 +194,13 @@ def emulate(name, overlay, patched, vanilla, reg, picks):
     finally:
         X.find_marker = real_find
         ET.Rpx, RT.Rpx = real_rpx
+        ET.M, RT.M = real_m
         ET.m_labels = ml
+    if fp is not None:
+        nb = sum(1 for p in fp.patches if p['jump'] in ran)
+        check('%s: the emulations went through FunctionPatcher\'s jump stubs (r11 / ctr clobbered) at %d of the %d hooks '
+              '(%s)' % (name, nb, len(fp.patches), ', '.join('0x%08X' % p['addr'] for p in fp.patches
+                                                             if p['jump'] in ran)), nb > 0, True)
     return out
 
 
@@ -319,17 +372,26 @@ def host_harness(work):
     return exe
 
 
-def run_host(exe, work, patch_bytes, memwords, cave_addr, tid, ver):
+def run_host(exe, work, patch_bytes, memwords, cave_addr, tid, ver, refuse_at=-1):
+    """the plugin's C code on this PC: {'rc', 'msg', 'base', ..., 'w': [(addr, word)] written by the plugin, 'p':
+    [(addr, replacement, jump, word)] hooks added (the mock FunctionPatcher), 'j': {addr: word} their jump data,
+    'changed': the game's words not as they were at the end, 'cave': the cave and its stubs}"""
     pf, mf, cf = (os.path.join(work, n) for n in ('h.patch', 'h.mem', 'h.cave'))
     open(pf, 'wb').write(patch_bytes)
     open(mf, 'wb').write(b''.join(struct.pack('>II', a, w) for a, w in sorted(memwords.items())))
-    r = subprocess.run([exe, pf, mf, '0x%X' % cave_addr, '0x%X' % tid, str(ver), cf], capture_output=True, text=True)
-    out = {'w': []}
+    r = subprocess.run([exe, pf, mf, '0x%X' % cave_addr, '0x%X' % tid, str(ver), cf, str(refuse_at)],
+                       capture_output=True, text=True)
+    out = {'w': [], 'p': [], 'j': {}}
     for line in r.stdout.splitlines():
         k, _, v = line.partition(' ')
         if k == 'w':
             a, w = v.split()
             out['w'].append((int(a, 16), int(w, 16)))
+        elif k == 'p':
+            out['p'].append(tuple(int(x, 16) for x in v.split()))
+        elif k == 'j':
+            a, w = v.split()
+            out['j'][int(a, 16)] = int(w, 16)
         else:
             out[k] = v
     out['cave'] = open(cf, 'rb').read() if os.path.exists(cf) else b''
@@ -489,15 +551,41 @@ def main():
                for at, t, r in ps.veneers)
     check('every veneer is lis / ori / mtctr / bctr to its target, its register dead there (ppcflow)', good, True)
 
-    # ---------------------------------------------------------------- relocated: the plugin's placement
-    words, cave = plugin_image(ps, vanilla, PLUGIN_BASE)
+    # ---------------------------------------------------------------- relocated: the plugin's placement (2.3)
     rel = [s for s in ps.sites if s['kind'] == PS.K_REL24]
-    absb = all(words[s['addr']] & 2 and (words[s['addr']] & 0x3FFFFFC) - PLUGIN_BASE ==
-               (FL.decode(s['new'], s['addr'])[3][0] - PS.LINK) for s in rel)
-    check('relocated to 0x%08X: the %d game -> cave branches are absolute (ba / bla) to the same cave offsets'
-          % (PLUGIN_BASE, len(rel)), absb, True)
-    ov = Overlay(vanilla, words, PLUGIN_BASE, cave, reg)
-    emulate('plugin (0x%08X)' % PLUGIN_BASE, ov, patched, vanilla, reg, picks)
+    fc = ps.meta.get('far_hook_check') or {}
+    check('(2.3) the patch\'s meta: far_hooks 1, the liveness proof of r11 / ctr at its %d hooks (%d b, %d bl: '
+          'ppcflow, through the cave and back into the game)' % (len(rel), fc.get('b', 0), fc.get('bl', 0)),
+          (ps.meta.get('far_hooks'), fc.get('b', 0) + fc.get('bl', 0), fc.get('regs'), rp.format, rp.meta.get('far_hooks')),
+          (1, len(rel), ['r11', 'ctr'], 2, 1))
+    words, cave, fp, far = far_image(ps, vanilla, FAR_BASE)
+    stub_at, stubs, total = PS.far_layout(ps)
+    good = []
+    for s_, (a, r_), p_ in zip(rel, far['hooks'], fp.patches):
+        tgt = FL.decode(s_['new'], s_['addr'])[3][0] - PS.LINK + FAR_BASE
+        if s_['new'] & 1:
+            st = struct.unpack_from('>4I', cave, r_ - FAR_BASE)
+            ok = (st[:3] == tuple(PS.far_stub(a, r_, tgt)[:3]) and FL.decode(st[3], r_ + 12)[3][0] == tgt
+                  and FL.decode(st[2], r_ + 8)[2] == {'lr'})
+        else:
+            ok = r_ == tgt
+        jw = [fp.jumps.get(p_['jump'] + 4 * i) for i in range(4)]
+        good.append(ok and a == s_['addr'] == p_['addr'] and p_['word'] == 0x48000002 | p_['jump'] and
+                    jw == [0x3D600000 | (r_ >> 16), 0x616B0000 | (r_ & 0xFFFF), 0x7D6903A6, 0x4E800420])
+    check('relocated to 0x%08X (the memory mapping module\'s memory): every one of the %d game -> cave branches is a '
+          'FunctionPatcher hook (ba to its jump stub, lis r11 / ori r11 / mtctr r11 / bctr) to its cave target (b) or '
+          'to a stub past the cave that sets lr = hook + 4 and branches to it (%d bl); no hook written by the plugin '
+          'itself' % (FAR_BASE, len(rel), sum(1 for _a, o in stubs if o is not None)),
+          (all(good), len(good) == len(rel) == len(fp.patches), set(far['words']) & {s_['addr'] for s_ in rel}),
+          (True, True, set()))
+    dfar = (FAR_BASE - PS.LINK) & 0xFFFFFFFF
+    by = {x['addr']: x for x in ps.sites}
+    check('... its other %d game words written as in the file (abs) or moved with the cave (ha16 / addr32); the bl '
+          'hooks\' stubs past the cave (from cave + 0x%X, %d bytes in all)' % (len(far['words']), stub_at, total),
+          ([a for a, w in far['words'].items() if w != PS.site_word(by[a]['new'], by[a]['kind'], dfar, a)][:5],
+           len(far['words']) + len(rel) == len(ps.sites), stub_at >= ps.size, len(cave)), ([], True, True, total))
+    ov, fpo = far_overlay(ps, vanilla, reg, FAR_BASE)
+    emulate('plugin (0x%08X, through FunctionPatcher)' % FAR_BASE, ov, patched, vanilla, reg, picks, fp=fpo)
 
     # ---------------------------------------------------------------- the C code
     exe = host_harness(work)
@@ -507,33 +595,61 @@ def main():
         check('the plugin\'s patch_core.c builds on this PC (-Wall -Wextra -Werror)', bool(exe), True)
         mem = {s['addr']: v.r32(s['addr']) for s in ps.sites}
         tid = PS.TITLE_IDS[0]
-        h = run_host(exe, work, pb, mem, PLUGIN_BASE - 0x8000, tid, 288)
-        check('the plugin\'s C code at a buffer at 0x%08X: the cave at 0x%08X, the same %d game words (in order) and '
-              'cave bytes as patchset.apply (%s)' % (PLUGIN_BASE - 0x8000, PLUGIN_BASE, len(words), h.get('msg')),
-              (h.get('rc'), int(h.get('base', '0'), 16), h['w'] == [(s['addr'], words[s['addr']]) for s in ps.sites],
-               h['cave'] == cave), ('0', PLUGIN_BASE, True, True))
-        h2 = run_host(exe, work, pb, mem, 0x00A01234, tid, -1)
-        w2, c2 = plugin_image(ps, vanilla, 0x00A08000)
-        check('... a buffer at 0x00A01234 (unaligned): the cave at 0x00A08000, as patchset.apply there; update version '
-              'unknown (-1): accepted', (h2.get('rc'), int(h2.get('base', '0'), 16),
-                                         h2['w'] == [(s['addr'], w2[s['addr']]) for s in ps.sites], h2['cave'] == c2),
-              ('0', 0x00A08000, True, True))
-        h3 = run_host(exe, work, pb, mem, PLUGIN_BASE - 0x8000, tid, 304)
+
+        def same(h, base):
+            """the C code's run = patchset.apply_far's at base, through the same mock FunctionPatcher"""
+            w_, c_, fp_, r_ = far_image(ps, vanilla, base)
+            return (h.get('rc'), int(h.get('base', '0'), 16), int(h.get('total', '0')),
+                    h['w'] == [(s_['addr'], r_['words'][s_['addr']]) for s_ in ps.sites if s_['kind'] != PS.K_REL24],
+                    h['p'] == [(p_['addr'], p_['repl'], p_['jump'] or 0, p_['word']) for p_ in fp_.patches],
+                    h['j'] == fp_.jumps, h['cave'] == c_,
+                    h.get('changed') == str(sum(1 for s_ in ps.sites if w_[s_['addr']] != s_['orig']))), \
+                ('0', base, r_['size'], True, True, True, True, True)
+        h = run_host(exe, work, pb, mem, FAR_BUF, tid, 288)
+        got, want = same(h, FAR_BASE)
+        check('the plugin\'s C code at a buffer at 0x%08X (the memory mapping module\'s memory): the cave at 0x%08X, the '
+              'same %d game words (in order), %d FunctionPatcher hooks and their jump stubs, the cave bytes and its %d '
+              'stubs as patchset.apply_far (%s)' % (FAR_BUF, FAR_BASE, len(far['words']), len(far['hooks']),
+                                                    sum(1 for _a, o in stubs if o is not None), h.get('msg')), got, want)
+        h2 = run_host(exe, work, pb, mem, 0x8F001234, tid, -1)
+        check('... a buffer at 0x8F001234: the cave at 0x8F008000, as patchset.apply_far there; update version unknown '
+              '(-1): accepted', *same(h2, 0x8F008000))
+        h4 = run_host(exe, work, pb, mem, 0x00A01234, tid, 288)
+        check('... a buffer below 0x02000000 (0x00A01234: 2.2\'s assumed module heap): the cave at 0x00A08000, the hooks '
+              'FunctionPatcher\'s direct ba (no jump stub), as patchset.apply_far there', *same(h4, 0x00A08000))
+        h3 = run_host(exe, work, pb, mem, FAR_BUF, tid, 304)
         check('2.2.1: update v304 with v288\'s code (a console\'s number for the same cross_f.rpx): accepted, the same '
-              'words and cave as v288 (%s)' % h3.get('msg'),
-              (h3.get('rc'), h3['w'] == h['w'], h3['cave'] == h['cave']), ('0', True, True))
+              'words, hooks and cave as v288 (%s)' % h3.get('msg'),
+              (h3.get('rc'), h3['w'] == h['w'], h3['p'] == h['p'], h3['cave'] == h['cave']), ('0', True, True, True))
         m3 = dict(mem)
         m3[ps.sites[5]['addr']] ^= 4
-        cases = [('a word of the game changed (another mod)', run_host(exe, work, pb, m3, PLUGIN_BASE, tid, 288), '6'),
-                 ('a damaged file', run_host(exe, work, bytes(bad), mem, PLUGIN_BASE, tid, 288), '1'),
-                 ('another title (Mario Kart 8)', run_host(exe, work, pb, mem, PLUGIN_BASE, 0x000500001010EC00, 288), '3'),
-                 ('update v272 whose code differs (a changed word)', run_host(exe, work, pb, m3, PLUGIN_BASE, tid, 272),
+        old = bytearray(pb)                                # a 2.2 file: format 1, its hooks never checked
+        struct.pack_into('>I', old, 8, 1)
+        struct.pack_into('>I', old, len(old) - 4, zlib.crc32(bytes(old[:-4])) & 0xFFFFFFFF)
+        big = PS.PatchSet()                                # a cave (with its stubs) past the plugin's 512 KB
+        big.sites, big.cave_relocs, big.meta = ps.sites, ps.cave_relocs, ps.meta
+        big.blob = ps.blob + bytes(PS.AROMA_CAVE_KB * 1024 + 0x10000 - len(ps.blob))
+        try:
+            PS.apply_far(ps, mem.get, lambda a, w: None, FAR_BASE, PS.FunctionPatcherMock(mem.get, lambda a, w: None,
+                                                                                          refuse_at=7))
+            py_refused = False
+        except PS.PatchError:
+            py_refused = True
+        cases = [('a word of the game changed (another mod)', run_host(exe, work, pb, m3, FAR_BUF, tid, 288), '6'),
+                 ('a damaged file', run_host(exe, work, bytes(bad), mem, FAR_BUF, tid, 288), '1'),
+                 ('another title (Mario Kart 8)', run_host(exe, work, pb, mem, FAR_BUF, 0x000500001010EC00, 288), '3'),
+                 ('update v272 whose code differs (a changed word)', run_host(exe, work, pb, m3, FAR_BUF, tid, 272),
                   '6'),
-                 ('a buffer past 0x02000000 (no absolute branch reaches it)',
-                  run_host(exe, work, pb, mem, 0x02100000, tid, 288), '5')]
+                 ('(2.3) a 2.2 patch file (format 1: its hooks not checked for FunctionPatcher; "rebuild it")',
+                  run_host(exe, work, bytes(old), mem, FAR_BUF, tid, 288), '2'),
+                 ('(2.3) the 8th hook, refused by FunctionPatcher (the 7 added before it removed; patchset.apply_far '
+                  'refuses it too: %s)' % py_refused, run_host(exe, work, pb, mem, FAR_BUF, tid, 288, refuse_at=7), '9'),
+                 ('(2.3) a cave and stubs bigger than the plugin\'s %d KB' % PS.AROMA_CAVE_KB,
+                  run_host(exe, work, PS.plugin_bytes(big), mem, FAR_BUF, tid, 288), '5')]
         for what, r, code in cases:
             check('the plugin\'s C code refuses %s (rc %s: %s) and writes nothing' % (what, r.get('rc'), r.get('msg')),
-                  (r.get('rc'), r['w']), (code, []))
+                  (r.get('rc'), r['w'], r['p'], r.get('changed')), (code, [], [], '0'))
+        check('the 2.2 file\'s refusal says to rebuild it with 2.3', '2.3' in cases[4][1].get('msg', ''), True)
 
     # ---------------------------------------------------------------- Cemu
     text, multi = PS.cemu_patches(ps, [PS.V288_CEMU_HASH])
@@ -566,17 +682,32 @@ def main():
         for a, w in cw.items():
             if CEMU_BASE <= a < CEMU_BASE + csize:
                 struct.pack_into('>I', cblob, a - CEMU_BASE, w)
-        # at a base = LINK (mod 0x10000) the graphic pack and the plugin give the same image
+        # at a base = LINK (mod 0x10000) the graphic pack and patchset.apply (2.2's placement) give the same image
+        written = set(ps.written)
+        nwords, ncave = plugin_image(ps, vanilla, PLUGIN_BASE)
         _grp, _m, mw, msize = cemu_parse(text, PLUGIN_BASE, secs)
-        same_w = {a: w for a, w in mw.items() if not PLUGIN_BASE <= a < PLUGIN_BASE + msize} == words
+        same_w = {a: w for a, w in mw.items() if not PLUGIN_BASE <= a < PLUGIN_BASE + msize} == nwords
         mblob = bytearray(ps.size)
         for a, w in mw.items():
             if PLUGIN_BASE <= a < PLUGIN_BASE + msize:
                 struct.pack_into('>I', mblob, a - PLUGIN_BASE, w)
-        written = set(ps.written)
-        same_c = all(mblob[o:o + 4] == cave[o:o + 4] for o in written)
-        check('the graphic pack evaluated at 0x%08X = the plugin\'s image there (every game word, every written cave '
-              'word)' % PLUGIN_BASE, (same_w, same_c), (True, True))
+        same_c = all(mblob[o:o + 4] == ncave[o:o + 4] for o in written)
+        check('the graphic pack evaluated at 0x%08X = patchset.apply\'s image there (every game word, every written '
+              'cave word)' % PLUGIN_BASE, (same_w, same_c), (True, True))
+        # (2.3) and at the plugin's 0x8xxxxxxx base, but for the hooks (Cemu's are ba, the plugin's FunctionPatcher's):
+        # its expressions (an independent relocation) = apply_far's cave and other game words
+        hook_lines = {'0x%08X ' % s_['addr'] for s_ in rel}
+        ftext = '\n'.join(x for x in text.split('\n') if x[:11] not in hook_lines)
+        _grp, _m, fw, fsize = cemu_parse(ftext, FAR_BASE, secs)
+        fblob = bytearray(ps.size)
+        for a, w in fw.items():
+            if FAR_BASE <= a < FAR_BASE + fsize:
+                struct.pack_into('>I', fblob, a - FAR_BASE, w)
+        check('(2.3) the graphic pack evaluated at 0x%08X but for its %d hook lines = apply_far\'s image there (every '
+              'other game word, every written cave word)' % (FAR_BASE, len(hook_lines)),
+              ({a: w for a, w in fw.items() if not FAR_BASE <= a < FAR_BASE + fsize} == far['words'],
+               all(fblob[o:o + 4] == cave[o:o + 4] for o in written), text.count('\n') - ftext.count('\n')),
+              (True, True, len(rel)))
         ovc = Overlay(vanilla, cwords, CEMU_BASE, bytes(cblob), reg)
         emulate('Cemu (0x%08X)' % CEMU_BASE, ovc, patched, vanilla, reg, picks)
 

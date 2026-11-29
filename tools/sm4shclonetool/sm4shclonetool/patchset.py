@@ -38,7 +38,11 @@ LINK = X.DEFAULT_BASE
 ALIGN = 0x10000
 PROBE_HI, PROBE_LO, PROBE_CHECK = 0x10000, 0x2000, 0x20000
 MAGIC = b'S4CTPTCH'
-FORMAT = 1
+# (2.3) format 2: the same layout as format 1, its hooks (REL24 sites) checked for Aroma's FunctionPatcher
+# (far_hook_check, meta far_hooks = 1); the 2.3 plugin refuses a format 1 file (2.2.x's: rebuild it), a 2.2.x plugin
+# a format 2 one ("update the plugin")
+FORMAT = 2
+FORMATS_READ = (1, 2)
 GAME_VERSION = 288
 # the room the shipped Aroma plugin reserves for the cave (aroma/src/main.c CAVE_KB; + 64 KB to place it at LINK mod
 # ALIGN): a patch with a bigger cave is refused by the plugin ("the cave needs ... KB") until it is rebuilt with a larger
@@ -49,11 +53,16 @@ TITLE_IDS = (0x0005000010144F00, 0x0005000010145000, 0x0005000010110E00)
 # Cemu's module checksum (RPLModule::patchCRC) of the game's v288 cross_f.rpx as Nintendo ships it
 V288_CEMU_HASH = 0x63FAA900
 VENEER = 16
+FAR_STUB = 16                   # (2.3) the plugin's stub for a bl hook (far_stub)
 # kinds (the plugin file's numbers)
 K_ABS, K_HA16, K_ADDR32, K_REL24 = 0, 1, 2, 3
 KIND_NAMES = {K_ABS: 'abs', K_HA16: 'ha16', K_ADDR32: 'addr32', K_REL24: 'rel24'}
 # veneer scratch registers, in order of preference
 SCRATCH = ['r12', 'r11', 'r0', 'r10', 'r9', 'r8', 'r7', 'r6', 'r5']
+# (2.3) what a hook made through Aroma's FunctionPatcher clobbers (its jump stub: lis r11 / ori r11 / mtctr r11 / bctr),
+# proven dead at every hook when the patch is made (far_hook_check), and the search limit of that proof
+FAR_CLOBBERS = ('r11', 'ctr')
+FAR_LIMIT = 4000
 
 
 class PatchError(Exception):
@@ -135,6 +144,10 @@ def export(in_path, reg, log=print, work=None):
     ps.meta['registry'] = reg
     ps.meta['master'] = master_info(in_path, x)
     ps.meta['standard'] = {'version': _areas().STANDARD, 'area': _areas().CLONETOOL}
+    # (2.3) the hooks go through Aroma's FunctionPatcher (r11 / ctr clobbered): proven harmless at every one
+    # (far_hook_check); the plugin reads the same fact from the file's format (2)
+    ps.meta['far_hooks'] = 1
+    ps.meta['far_hook_check'] = ps.far_check
     imp = reg.get('imports') or {}
     if imp.get('motions') or imp.get('articles'):          # (2.0) what the importer put in the executable
         ps.meta['imports'] = {'motions': {k: len(v) for k, v in (imp.get('motions') or {}).items() if v},
@@ -353,6 +366,7 @@ def _classify(gens, vx):
             ps.veneers.append((at, tgt, use))
         struct.pack_into('>I', blob, off, _b(off, vby[vk], link))
     ps.blob = bytes(blob)
+    ps.far_check = far_hook_check(s0, kinds, targets, lread, into_cave)
     # relocations of the cave (plugin: base = LINK mod ALIGN) and its symbolic words (Cemu: any base)
     for key, t in sorted(kinds.items()):
         where, k = key
@@ -377,6 +391,34 @@ def _classify(gens, vx):
     return ps
 
 
+def far_hook_check(s0, kinds, targets, lread, into_cave):
+    """(2.3) every game -> cave branch (a hook) is made by the Aroma plugin through Aroma's FunctionPatcher: the hook
+    word becomes `ba` to the module's jump stub, `lis r11 / ori r11 / mtctr r11 / bctr` to the plugin's memory
+    (0x80000000 and up). So r11 and ctr are clobbered at every hook (and lr, by the plugin's own stub, at a `bl` hook,
+    set to the hook + 4 as the bl does). Proven here on the code as it runs (the patched image at the link base):
+    - `b` hook: r11 and ctr dead at its target (written before they are read on every path through the cave and on,
+      back in the game);
+    - `bl` hook: the same from the hook itself, the cave code it calls followed as code (its blr returns after the
+      hook), so neither a value the game left in r11 / ctr nor one the cave code was to keep reaches a read.
+    A hook that fails is an error (the patch is not made). Returns {'b': n, 'bl': n, 'regs': [...]}."""
+    out = {'b': 0, 'bl': 0, 'regs': list(FAR_CLOBBERS)}
+    bad = []
+    for a in sorted(s0):
+        if kinds.get(('s', a)) != 'rel24_to_cave':
+            continue
+        w = s0[a]
+        start = a if w & 1 else targets[('s', a)]
+        dead = F.dead_at(lread, start, FAR_CLOBBERS, limit=FAR_LIMIT, follow=into_cave, consts=True)
+        if set(dead) != set(FAR_CLOBBERS):
+            bad.append('0x%08X (%s to cave 0x%X: %s live)' % (a, 'bl' if w & 1 else 'b', targets[('s', a)] - LINK,
+                                                               ', '.join(r for r in FAR_CLOBBERS if r not in dead)))
+        out['bl' if w & 1 else 'b'] += 1
+    if bad:
+        raise PatchError('%d hook(s) would clobber live registers through Aroma\'s FunctionPatcher (r11 / ctr): %s'
+                         % (len(bad), '; '.join(bad[:6])))
+    return out
+
+
 def _src(w):
     """the register a low half is added to: rS for ori / oris, rA otherwise"""
     return (w >> 21) & 31 if w >> 26 in (24, 25) else (w >> 16) & 31
@@ -399,8 +441,9 @@ def _relocate(w, t, delta, addr, addr_delta):
 # ---------------------------------------------------------------- applying (the plugin's algorithm, in Python)
 def apply(ps, read, write, base):
     """apply ps into memory through read(addr) -> word / write(addr, word) with the cave at base (= LINK mod ALIGN),
-    as the Aroma plugin does: verify every original, copy the cave, relocate it, write the hooks. Returns the words
-    written outside the cave {addr: word}. Raises PatchError (nothing written) on a mismatch."""
+    as the Aroma plugins up to 2.2.1 did (the cave below 0x02000000, the hooks absolute ba / bla; Cemu's placement
+    too): verify every original, copy the cave, relocate it, write the hooks. Returns the words written outside the cave
+    {addr: word}. Raises PatchError (nothing written) on a mismatch. The 2.3 plugin's algorithm is apply_far."""
     link = getattr(ps, 'link', LINK)
     if (base - link) % ALIGN:
         raise PatchError('the cave base 0x%08X is not 0x%04X modulo 0x%X' % (base, link % ALIGN, ALIGN))
@@ -421,6 +464,142 @@ def apply(ps, read, write, base):
     for a, w in out.items():
         write(a, w)
     return out
+
+
+def far_layout(ps):
+    """(2.3) the plugin's memory past the cave: one 16-byte stub per `bl` hook, from the cave's end rounded up to 16.
+    (stub offset from the cave base, [(site address, stub offset or None for a `b` hook)], the whole size)"""
+    at = (ps.size + 0xF) & ~0xF
+    stubs, n = [], 0
+    for s in ps.sites:
+        if s['kind'] == K_REL24:
+            stubs.append((s['addr'], at + FAR_STUB * n if s['new'] & 1 else None))
+            n += bool(s['new'] & 1)
+    return at, stubs, at + FAR_STUB * n
+
+
+def far_stub(site, stub, target):
+    """(2.3) the plugin's stub for a `bl` hook at site (FunctionPatcher's jump is a `ba`: no link): lr = site + 4, as
+    the bl sets it (through r11, which the jump has already clobbered), then a branch to the cave code"""
+    ret = (site + 4) & 0xFFFFFFFF
+    return [0x3D600000 | (ret >> 16),                     # lis r11, (site + 4)@h
+            0x616B0000 | (ret & 0xFFFF),                  # ori r11, r11, (site + 4)@l
+            0x7D6803A6,                                   # mtlr r11
+            _b(stub + 12, target, 0)]                     # b target (the cave, in the same block)
+
+
+def apply_far(ps, read, write, base, hook):
+    """(2.3) the Aroma plugin's algorithm (aroma/src/patch_core.c, word for word): apply ps with the cave at base
+    (= LINK mod ALIGN, anywhere: the plugin's memory is at 0x80000000 and up) through read / write, and every hook (REL24
+    site) through hook(site, replacement) -> True (Aroma's FunctionPatcher on the console: FunctionPatcherMock here).
+    A `b` hook's replacement is its cave target, a `bl` hook's its stub (far_stub, past the cave: far_layout).
+    Order: every original checked (one mismatch: PatchError, nothing written), the cave and the stubs written, the
+    hooks added (one refused: every hook removed through hook.remove_all(), PatchError), then the other game words.
+    Returns {'words': {addr: word} (the game words written, the hooks not), 'hooks': [(site, replacement)],
+    'size': the cave and its stubs}."""
+    link = getattr(ps, 'link', LINK)
+    if (base - link) % ALIGN:
+        raise PatchError('the cave base 0x%08X is not 0x%04X modulo 0x%X' % (base, link % ALIGN, ALIGN))
+    delta = (base - link) & 0xFFFFFFFF
+    bad = [s for s in ps.sites if read(s['addr']) != s['orig']]
+    if bad:
+        raise PatchError('%d word(s) are not the game\'s (first 0x%08X: 0x%08X, expected 0x%08X)'
+                         % (len(bad), bad[0]['addr'], read(bad[0]['addr']), bad[0]['orig']))
+    stub_at, stubs, total = far_layout(ps)
+    stub_of = dict(stubs)
+    words, hooks, extra = {}, [], []
+    for s in ps.sites:
+        if s['kind'] != K_REL24:
+            words[s['addr']] = site_word(s['new'], s['kind'], delta, s['addr'])
+            continue
+        w = s['new']
+        if w >> 26 != 18 or w & 2:
+            raise PatchError('the hook at 0x%08X is not a relative branch' % s['addr'])
+        target = (_bt(s['addr'], w) + delta) & 0xFFFFFFFF
+        if not base <= target < base + ps.size:
+            raise PatchError('the hook at 0x%08X does not branch into the cave' % s['addr'])
+        if w & 1:
+            at = base + stub_of[s['addr']]
+            extra += [(at + 4 * i, v) for i, v in enumerate(far_stub(s['addr'], at, target))]
+            hooks.append((s['addr'], at))
+        else:
+            hooks.append((s['addr'], target))
+    blob = bytearray(ps.blob) + bytes(total - ps.size)
+    for off, k in ps.cave_relocs:
+        w = struct.unpack_from('>I', blob, off)[0]
+        struct.pack_into('>I', blob, off, site_word(w, k, delta, base + off))
+    for a, v in extra:
+        struct.pack_into('>I', blob, a - base, v)
+    for i in range(0, len(blob), 4):
+        write(base + i, struct.unpack_from('>I', blob, i)[0])
+    for n, (a, r) in enumerate(hooks):
+        if not hook(a, r):
+            getattr(hook, 'remove_all', lambda: None)()
+            raise PatchError('Aroma\'s FunctionPatcher refused the hook at 0x%08X (%d of %d added, all removed)'
+                             % (a, n, len(hooks)))
+    for a, w in words.items():
+        write(a, w)
+    return {'words': words, 'hooks': hooks, 'size': total}
+
+
+# FunctionPatcher's jump data, as its module makes it (FunctionPatcherModule, PatchedFunctionData.cpp
+# generateReplacementJump, for FP_TARGET_PROCESS_ALL): a replacement past 0x01FFFFFC is reached through
+# `lis r11 / ori r11 / mtctr r11 / bctr` in the module's jump heap (its .data, gJumpHeapData, below 0x02000000) and the
+# hook word becomes `ba` to it; a nearer one is a plain `ba` to it. FP_HEAP stands in for the jump heap in the tests.
+FP_HEAP = 0x00B00000
+FP_SLOT = 0x40
+
+
+def fp_jump(repl):
+    """the jump data FunctionPatcher writes for a replacement address (None: no jump data, a direct ba)"""
+    if repl > 0x01FFFFFC:
+        return [0x3D600000 | (repl >> 16), 0x616B0000 | (repl & 0xFFFF), 0x7D6903A6, 0x4E800420]
+    return None
+
+
+class FunctionPatcherMock:
+    """Aroma's FunctionPatcher for apply_far in the tests (as tests/plugin_host.c's): each patch reads the original
+    word, puts its jump data in the next FP_SLOT bytes of the jump heap and writes `ba` to it at the hook;
+    remove_all() writes the originals back. patches: [{'addr', 'repl', 'jump', 'orig', 'word'}]."""
+
+    def __init__(self, read, write, heap=FP_HEAP, refuse_at=None):
+        self.read, self.write, self.heap, self.refuse_at = read, write, heap, refuse_at
+        self.patches = []
+        self.jumps = {}
+        self.slots = 0
+
+    def __call__(self, addr, repl):
+        if self.refuse_at is not None and len(self.patches) == self.refuse_at:
+            return False
+        j = fp_jump(repl)
+        at = None
+        if j:
+            at = self.heap + FP_SLOT * self.slots
+            self.slots += 1
+            for i, v in enumerate(j):
+                self.jumps[at + 4 * i] = v
+            word = 0x48000002 | at
+        else:
+            word = 0x48000002 | (repl & 0x01FFFFFC)
+        self.patches.append({'addr': addr, 'repl': repl, 'jump': at, 'orig': self.read(addr), 'word': word})
+        self.write(addr, word)
+        return True
+
+    def remove_all(self):
+        for p in reversed(self.patches):
+            self.write(p['addr'], p['orig'])
+        self.patches = []
+        self.jumps = {}
+        self.slots = 0
+
+    def heap_bytes(self):
+        """the jump heap's used bytes (FP_HEAP up)"""
+        if not self.jumps:
+            return b''
+        out = bytearray(max(self.jumps) + 4 - self.heap)
+        for a, v in self.jumps.items():
+            struct.pack_into('>I', out, a - self.heap, v)
+        return bytes(out)
 
 
 def site_word(w, kind, delta, addr):
@@ -466,7 +645,7 @@ def read_plugin(data):
     if zlib.crc32(data[:-4]) & 0xFFFFFFFF != crc:
         raise PatchError('the patch file is damaged (CRC)')
     fmt, ver, link, align, size, nsites, nrel, ntitles, nmeta = struct.unpack_from('>9I', data, 8)
-    if fmt != FORMAT or align != ALIGN:           # (2.2) any link base (the plugin takes any; a merge may move it)
+    if fmt not in FORMATS_READ or align != ALIGN:  # (2.2) any link base (the plugin takes any; a merge may move it)
         raise PatchError('unsupported patch file (format %d)' % fmt)
     o = 8 + 36
     titles = struct.unpack_from('>%dQ' % ntitles, data, o)
@@ -485,7 +664,7 @@ def read_plugin(data):
     ps.blob = data[o:o + size]
     if len(ps.blob) != size or o + size + 4 != len(data):
         raise PatchError('the patch file is truncated')
-    ps.titles, ps.version, ps.link = titles, ver, link
+    ps.titles, ps.version, ps.link, ps.format = titles, ver, link, fmt
     return ps
 
 
