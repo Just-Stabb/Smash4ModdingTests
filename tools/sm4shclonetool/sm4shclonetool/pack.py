@@ -108,7 +108,7 @@ def rebuild(session, into, log=None):
     t._build_batches(t._batches(reg), reg, log_placed=placed)
     old_imp = copy.deepcopy(reg.get('imports') or {})
     if any(old_imp.get(k) for k in ('motions', 'effects', 'sounds', 'articles')):
-        I.replay(old_imp, reg, session.pkg_data, t.pkg_data, session.data, t.out, quiet)
+        I.replay(old_imp, reg, session.pkg_data, t.pkg_data, session.data, t.out, quiet, clones=True)
     t._prune()
     return reg, placement
 

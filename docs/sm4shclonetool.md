@@ -1245,7 +1245,8 @@ a shared edit: `param`, `msbt`, `acmd`, `bytes`), `deleted` (own files the recor
 have), `inputs`, `raw`, `notes`. Zip entries carry a fixed date.
 
 The export **rebuilds the project's records alone** into a temporary folder (`pack.rebuild`: Session's batches from
-the data folder as a repair does, the imports replayed from the package) and compares the package with it file by
+the data folder as a repair does, the imports replayed from the package, those into its clones too:
+`importer.replay(..., clones=True)`) and compares the package with it file by
 file: an own file equal to the rebuild's is the tool's (`edited` false: a merge makes it again at the new ids); one
 that differs is its creator's (portraits from PNGs, voices replaced, files edited in Sm4shCommand, imported articles'
 folders: the rebuild doesn't replay articles); a shared file that differs is a hand edit. The same rebuild gives the
@@ -1278,10 +1279,12 @@ Priority: the project's own clones first, then the packs in the order given. `pl
    imports replayed (a repair);
 3. per pack, in order: its batches rebuilt (`Session._build_batches` with its placement: the sort keys computed against
    the package before each batch, as the build that placed them did); the maps read off the rebuild: its own banks'
-   new BINF ids (the rebuilt banks) and soundlabeltable rows (`row_of`); its import records renumbered (its clones'
-   effect ids by kind, its clones' sound ids by row, article ids after the owner's articles of the packs before it) and
-   replayed from its own copies (`importer.replay(..., reset=False)`: its imports into vanilla fighters numbered after
-   the ones before it; the authored -> new ids of those read back by name); then its own files: one the tool made is
+   new BINF ids (the rebuilt banks) and soundlabeltable rows (`row_of`); its article ids moved after the owner's
+   articles of the packs before it; its imports
+   replayed from its own copies (`importer.replay(..., reset=False, clones=True)`: its imports into vanilla fighters
+   and into its clones made again, numbered after what is there; an effect a pack before it imported from the same
+   source entry is shared, not imported twice, as a sequential build does; the authored -> new ids read back: motions
+   and sounds by name, effects by source entry); then its own files: one the tool made is
    left as rebuilt; one its creator edited gets its ids moved (texture ids in the clone's character-id block
    `0x28010000 + 0x100 (id - 59)` or the stage's cosmetic block `0x2800FF00 + 0x10 (cos - 0x38)`; ACMD effect ids by
    kind and exactly for the vanilla imports' effects, sound ids by row and exactly; a bank's BINF id) and is merged
@@ -1304,6 +1307,9 @@ drops it before the executable is built (no word of the patch changes; the marke
 the merge replays per pack (its clones, then its imports), as a sequential build of the packs does: the
 soundlabeltable's label area and the names file depend on that order. Within one pack, its imports are replayed after
 all its clones (a repair's order): a pack whose project imported before a later clone's build merges in that order.
+The imports into a pack's clones are made again (not carried as the creator's files): a clone of a vanilla fighter
+built after another pack imported into that fighter inherits that import (its bank has the extra tone, its effect
+bank the extra entry), so its own imports come after it, as in a sequential build.
 
 **Tested** (`tests/merge_test.py`, in run_all): project A (fox -> foxclone placed after Fox, a PNG portrait, a stage;
 then a motion and a sound into vanilla Zero Suit Samus, an effect and an article into vanilla Fox) and project B

@@ -7,7 +7,7 @@ copy with its own hat / motions / scripts / voices, a stage clone, an article of
 fighter: the vl hooks), and every word they write outside the tool's code space is a site. The motion infos the
 importer moves (motion_exe: per vanilla fighter, +0 / +4 / +8 of its descriptor's motion info) are added per kind.
 
-Shapes (docs/sm4shclonetool.md, "Merging"):
+Shapes:
   A  branch hook      `b cave` (the cave replays the displaced word, returns with `b site + 4`)
   B  call hook        `bl cave` (a subroutine ending in blr)
   C  call redirect    `bl F` made `bl W` (W calls F): the game's word is a call too

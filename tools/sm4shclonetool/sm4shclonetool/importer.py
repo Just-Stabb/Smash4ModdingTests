@@ -950,7 +950,7 @@ def run(items, reg, pkg, data, out_dir, log=print, exe=None):
 
 
 # ---------------------------------------------------------------- a repair: the recorded imports made again
-def replay(old_imp, reg, old_pkg, pkg, data, out_dir, log=print, reset=True):
+def replay(old_imp, reg, old_pkg, pkg, data, out_dir, log=print, reset=True, clones=False):
     """after a repair rebuilt the shared files from the data folder (session._repair): the recorded imports put back
     from the broken package's own files (old_pkg), with the same motion numbers, effect ids and sound ids.
     - into a vanilla fighter (its files are shared: rebuilt from the data folder): each imported motion (its .omo and
@@ -963,7 +963,10 @@ def replay(old_imp, reg, old_pkg, pkg, data, out_dir, log=print, reset=True):
     Returns a list of problems (an id that came out different: the data folder changed since).
     (2.2) reset False (a merge: one replay per patch pack, in priority order): the registry's imports are kept and
     added to (each pack's vanilla fighters' motions / effects / sounds numbered after the ones before it; a changed id
-    is then the merge's renumbering, not a problem)."""
+    is then the merge's renumbering, not a problem). clones True (a pack's export and its merge): the imports into
+    clones are made again too, from old_pkg's copies of the clones' files (whose own files are then made again); an
+    effect a target already has from the same source entry (a pack before it imported it) is not imported twice, as a
+    build doesn't."""
     import acmd
     import tempfile
     from . import audio as AU
@@ -978,7 +981,7 @@ def replay(old_imp, reg, old_pkg, pkg, data, out_dir, log=print, reset=True):
         # ---- motions
         for t, recs in sorted((old_imp.get('motions') or {}).items()):
             tgt = Target(reg, t, pkg, data)
-            if tgt.clone:
+            if tgt.clone and not clones:
                 imp.setdefault('motions', {})[t] = copy.deepcopy(recs)
                 write_names(out_dir, '// ---- %s: imported motions' % t,
                             [r['name'] for r in recs] + ['%s -> body/%s.omo' % (r['name'], r['anim']) for r in recs])
@@ -1015,9 +1018,14 @@ def replay(old_imp, reg, old_pkg, pkg, data, out_dir, log=print, reset=True):
         # ---- effects
         for t, recs in sorted((old_imp.get('effects') or {}).items()):
             tgt = Target(reg, t, pkg, data)
-            if tgt.clone:
+            if tgt.clone and not clones:
                 imp.setdefault('effects', {})[t] = copy.deepcopy(recs)
                 continue
+            if not reset:                               # (2.2) a merge: an effect already there is not imported again
+                have = {(x.get('source'), x.get('entry')) for x in imp.get('effects', {}).get(t, [])}
+                recs = [r for r in recs if (r.get('source'), r.get('entry')) not in have]
+                if not recs:
+                    continue
             efc, ptcl = bank_paths(os.path.join(old_pkg, 'fighter', t), t)
             items = [{'efc': efc, 'ptcl': ptcl, 'entry': r['id'] & 0xFFFF, 'name': r['name']} for r in recs]
             before = len(imp.get('effects', {}).get(t, []))
@@ -1033,7 +1041,7 @@ def replay(old_imp, reg, old_pkg, pkg, data, out_dir, log=print, reset=True):
         tp = os.path.join(pkg, 'sound', 'config', 'soundlabeltable.bin')
         for t, recs in sorted((old_imp.get('sounds') or {}).items()):
             tgt = Target(reg, t, pkg, data)
-            if tgt.clone:
+            if tgt.clone and not clones:
                 table = SND.Table(open(R.first([pkg, data], os.path.join('sound', 'config', 'soundlabeltable.bin')),
                                        'rb').read())
                 for r in sorted(recs, key=lambda x: x['id']):

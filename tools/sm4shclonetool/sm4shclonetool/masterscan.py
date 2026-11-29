@@ -1,5 +1,5 @@
 """(2.2) The master scan: what an executable (and the patches applied over it) already uses, read only. Phase 0 of
-merging (docs/sm4shclonetool.md "Master executable and patch packs").
+merging (README: "Master executable and patch packs (2.2)").
 
 The master in any form:
   - a cross_f.rpx (vanilla, patched by this tool, or modified by anything else);

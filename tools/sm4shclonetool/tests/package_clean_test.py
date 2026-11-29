@@ -25,6 +25,9 @@ def forbidden():
         words |= {r['name'].lower(), (r.get('cap') or '').lower(), ((r.get('ui') or {}).get('name') or '').lower()}
         words |= {w.lower() for w in (r.get('weapons') or {})}
     words.discard('')
+    # (2.2) "master" is also this tool's own word for the executable patches are merged onto ("master executable",
+    # "master scan"): as a word it is allowed; its uses as a fighter's name are checked by NAME_USES below
+    words.discard('master')
     # the article names of new kinds are often vanilla words (fireball, water, fire, ...): only the specific ones
     words -= {'fireball', 'mantle', 'pump', 'pumpwater', 'hugeflame', 'dokan', 'fire', 'flash', 'trail', 'fill',
               'water', 'explosion', 'tornado', 'spark', 'sleep', 'crash', 'whip', 'phantom', 'arrow1', 'arrow2',
@@ -53,6 +56,10 @@ def font_hashes():
     return {k: hashlib.sha256(open(os.path.join(d, os.path.basename(k)), 'rb').read()).hexdigest() for k in FONTS}
 
 
+# a fighter named master: its folder, scripts, banks, Kirby copy folders, Capitalised file names
+NAME_USES = re.compile(r'fighter[/\\]master\b|\bmaster\.mscsb|\bmaster(body|cap)\b|_Master\b|vl_master\b')
+
+
 def main():
     import hashlib
     words, subs = forbidden()
@@ -74,7 +81,7 @@ def main():
             text = b''.join(re.findall(rb'tEXt(.{0,200})', data)).decode('latin1')
         else:
             text = data.decode('utf-8', 'replace')
-        for m in rx.finditer(text):
+        for m in list(rx.finditer(text)) + list(NAME_USES.finditer(text)):
             hits.append('%s: %r' % (info.filename, text[max(0, m.start() - 30):m.end() + 30]))
         for s in subs:
             if s.lower() in text.lower() or s.lower() in info.filename.lower():

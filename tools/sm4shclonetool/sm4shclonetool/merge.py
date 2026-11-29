@@ -1,5 +1,5 @@
-"""(2.2) Merging patch packs (.s4pack, pack.py) into a project, in priority order, on a vanilla master (Phase 1 of
-docs/sm4shclonetool.md "Master executable and patch packs").
+"""(2.2) Merging patch packs (.s4pack, pack.py) into a project, in priority order, on a vanilla master (README "Master
+executable and patch packs (2.2)").
 
 Priority: the project's own clones first (its ids are kept), then the packs in the order given. Each pack's ids are
 shifted to the next free ones (kinds, character ids, stage cosmetic ids and kinds as blocks, in the pack's own order;
@@ -250,9 +250,8 @@ def _work(s, reg, own_imp, plans, log, prefer_higher):
         before = copy.deepcopy(reg.get('imports') or {})
         if any(imp.get(k) for k in ('motions', 'effects', 'sounds', 'articles')):
             ppkg = os.path.join(p['dir'], 'files', 'INSTALL_TO_data')
-            I.replay(imp, reg, ppkg, s.pkg_data, s.data, s.out, log, reset=False)
-        maps['imports'] = _import_map(meta['registry'].get('imports') or {}, before, reg.get('imports') or {},
-                                      {f['name'] for f in p['fighters']})
+            I.replay(imp, reg, ppkg, s.pkg_data, s.data, s.out, log, reset=False, clones=True)
+        maps['imports'] = _import_map(meta['registry'].get('imports') or {}, before, reg.get('imports') or {})
         files = _own_files(s, p, maps, log)
         for rel in meta.get('deleted') or []:
             q = os.path.join(s.out, rel)
@@ -389,41 +388,35 @@ def _maps_after_build(s, p):
 
 
 def _renumber_imports(p, maps, reg, art_count):
-    """the pack's import records with its ids moved: its clones' effect ids (kind) and sound ids (row), article ids
-    after the owner's articles before it"""
+    """the pack's import records for the replay: article ids after the owner's articles of the packs before it (the
+    replay numbers the motions, effects and sounds itself, into vanilla fighters and its clones alike)"""
     imp = copy.deepcopy(p['imports'])
     clones = {f['name'] for f in p['fighters']}
-    km, rm = maps['kind'], maps['row']
-    for t, rs in (imp.get('effects') or {}).items():
-        if t in clones:
-            for r in rs:
-                k = (r['id'] >> 16) & 0xFF
-                r['id'] = (r['id'] & 0xFF00FFFF) | (km.get(k, k) << 16)
-    for t, rs in (imp.get('sounds') or {}).items():
-        if t in clones:
-            for r in rs:
-                row = r['id'] >> 16
-                r['id'] = (rm.get(row, row) << 16) | (r['id'] & 0xFFFF)
     for a in imp.get('articles') or []:            # after the owner's articles of the packs before it
         if a['owner'] not in clones and a.get('article_id', -1) >= 0:
             a['article_id'] += art_count.get(a['owner'], 0)
     for a in imp.get('articles') or []:
         if a['owner'] not in clones:
             art_count[a['owner']] = art_count.get(a['owner'], 0) + 1
+    _ = (maps, reg)
     return imp
 
 
-def _import_map(authored, before, after, clones):
-    """{what: {target: {authored id: new id}}} of the pack's imports into vanilla fighters (by name)"""
+def _import_map(authored, before, after):
+    """{what: {target: {authored id: new id}}} of the pack's imports whose id moved: motions and sounds by name, effects
+    by their source entry (one a pack before it imported from the same entry is shared, as a build shares it)"""
     out = {}
     for k, idk in (('motions', 'index'), ('effects', 'id'), ('sounds', 'id')):
         for t, rs in (authored.get(k) or {}).items():
-            if t in clones:
-                continue
-            new = [r for r in (after.get(k) or {}).get(t, [])][len((before.get(k) or {}).get(t, [])):]
+            allnew = (after.get(k) or {}).get(t, [])
+            new = allnew[len((before.get(k) or {}).get(t, [])):]
             m = {}
             for r in rs:
-                hit = next((x for x in new if x['name'] == r['name']), None)
+                if k == 'effects':
+                    hit = next((x for x in allnew if (x.get('source'), x.get('entry')) ==
+                                (r.get('source'), r.get('entry'))), None)
+                else:
+                    hit = next((x for x in new if x['name'] == r['name'] and x.get('bank') == r.get('bank')), None)
                 if hit is not None and hit[idk] != r[idk]:
                     m[r[idk]] = hit[idk]
             if m:
