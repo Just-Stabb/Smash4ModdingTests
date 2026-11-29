@@ -629,7 +629,15 @@ float cm_full;          // its length when grown
 float cm_crumble_from;
 
 int cm_life() { return 3000; }          // frames standing (pillar / slab 30 s; the wall's own: 50 s)
-int cm_crumble_frames() { return 20; }  // its end: back to nothing in this many frames
+int cm_broken;          // v2.5 (bug 37): broken (its health gone): its collision gone at once, a quick crumble
+int cm_crumble_frames()                 // its end: back to nothing in this many frames
+{
+    if (cm_broken)
+    {
+        return 8;
+    }
+    return 20;
+}
 int cm_wait_max() { return 30; }
 
 float cm_shared(int k)
@@ -957,7 +965,13 @@ int cm_damaged()
     {
         cm_hp -= cm_clank();            // an opponent's attack clanked with its detector
     }
-    return cm_hp <= 0;
+    if (cm_hp <= 0)
+    {
+        cm_broken = 1;
+        cm_box_off();
+        return 1;
+    }
+    return 0;
 }
 
 // the collision (tools/cementoss_cave.c): a solid box (1) or a passable platform's line along its top (2), 0 removed.
@@ -965,6 +979,10 @@ int cm_damaged()
 int cm_box(float x0, float y0, float x1, float y1, int op)
 {
     int st;
+    if (cm_broken)
+    {
+        return 0;                       // broken: no collision while it crumbles
+    }
     WorkModule(0, x0, 0x0f0003db);
     WorkModule(0, y0, 0x0f0003dc);
     WorkModule(0, x1, 0x0f0003dd);
@@ -1186,6 +1204,7 @@ void cem_frame()
             return;
         }
         cm_on = 1;
+        cm_broken = 0;
         cm_t = 0;
         cm_phase = 0;
         cm_pt = 0;

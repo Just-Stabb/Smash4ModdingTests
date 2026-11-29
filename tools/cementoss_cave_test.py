@@ -275,6 +275,13 @@ def main():
             v = e.w(v + 4)
         return out
 
+    def line_ptrs(g):
+        out, ln = [], e.w(g + 0x40)
+        for _ in range(e.w(g + 0x38)):
+            out.append(ln)
+            ln = e.w(ln + 4)
+        return out
+
     def lines(g):
         out, ln = [], e.w(g + 0x40)
         for _ in range(e.w(g + 0x38)):
@@ -318,10 +325,14 @@ def main():
     g = e.w(ent + 8)
     check('create: the entry has the game\'s handle / ground (handle +0 = ground, ground +0xC = handle)',
           (e.w(e.w(ent + 4)) == g, e.w(g + 0xC) == e.w(ent + 4)), (True, True))
-    check('create: the 5 vertices (Mario Maker\'s box order)', [v[:2] for v in verts(g)],
-          [(-5, 2), (-5, 0), (5, 0), (5, 2), (-5, 2)])
-    check('create: the 4 lines: attribute / length / normal (left, bottom, right, top)', lines(g),
-          [('1200', 2.0, -1.0, 0.0), ('400', 10.0, 0.0, -1.0), ('1100', 2.0, 1.0, 0.0), ('800', 10.0, 0.0, 1.0)])
+    check('create: the 5 vertices (v2.5, bug 35: the top the middle line, both its ends shared with a side)',
+          [v[:2] for v in verts(g)], [(-5, 0), (-5, 2), (5, 2), (5, 0), (-5, 0)])
+    check('create: the 4 lines: attribute / length / normal (left, top, right, bottom)', lines(g),
+          [('1200', 2.0, -1.0, 0.0), ('800', 10.0, 0.0, 1.0), ('1100', 2.0, 1.0, 0.0), ('400', 10.0, 0.0, -1.0)])
+    lv = [(e.w(ln + 0x40), e.w(ln + 0x44)) for ln in line_ptrs(g)]
+    top = lv[1]
+    check('create: the top line\'s two vertices are its sides\' own (left side\'s upper, right side\'s upper): no end '
+          'joined to nothing', (top[0] in lv[0], top[1] in lv[2]), (True, True))
     # (the game's line set-up adds 0x1000 to the sides and keeps 0x800 on the top: Mario Maker's words come out the same)
     check('create: the ground is on (masks -1, +0x72 1)', ('%08X' % e.w(g + 0x68), e.mu.mem_read(g + 0x72, 1)[0]),
           ('FFFFFFFF', 1))
@@ -334,7 +345,7 @@ def main():
     var('CEM_Y1', 12)
     st = var('CEM_OP', 1)
     check('grow: CEM_OP 1 -> 1', st, 1.0)
-    check('grow: current = the new top, previous = the old one (top-left / top-right)', [verts(g)[i] for i in (0, 3)],
+    check('grow: current = the new top, previous = the old one (top-left / top-right)', [verts(g)[i] for i in (1, 2)],
           [(-5, 12, -5, 2), (5, 12, 5, 2)])
     check('grow: the sides\' lengths recomputed (12)', [ln[1] for ln in lines(g)], [12.0, 10.0, 12.0, 10.0])
     check('grow: the ray meets the new top', ray(0, 30, 0, -10), (0.0, 12.2))

@@ -178,11 +178,15 @@ static int cem_verts(u32 kind, const float *b, float *v)
         v[2] = b[2]; v[3] = b[3];
         return 2;
     }
-    v[0] = b[0]; v[1] = b[3];
-    v[2] = b[0]; v[3] = b[1];
-    v[4] = b[2]; v[5] = b[1];
-    v[6] = b[2]; v[7] = b[3];
-    v[8] = b[0]; v[9] = b[3];
+    // v2.5 (the user's bug 35: the slab's left end couldn't be rolled off, its right end could): the top is the middle
+    // line, both its ends shared with a side (Mario Maker's order made it the last line: its right end shared with
+    // the right side, its left end the closing copy of vertex 0, joined to nothing): left side up, top, right side
+    // down, bottom (its closing copy at the bottom-left, where nobody stands)
+    v[0] = b[0]; v[1] = b[1];
+    v[2] = b[0]; v[3] = b[3];
+    v[4] = b[2]; v[5] = b[3];
+    v[6] = b[2]; v[7] = b[1];
+    v[8] = b[0]; v[9] = b[1];
     return 5;
 }
 
@@ -350,10 +354,10 @@ static u32 cem_apply(cem_ent *e, u32 kind)
             attrs[0] = 0x2000;                          // drop-through
         } else {
             normals[0] = -1.0f; normals[1] = 0.0f; attrs[0] = 0x200;   // left side
-            normals[2] = 0.0f; normals[3] = -1.0f; attrs[1] = 0x400;   // the bottom
-            normals[4] = 1.0f; normals[5] = 0.0f; attrs[2] = 0x100;    // right side
-            normals[6] = 0.0f; normals[7] = 1.0f; attrs[3] = kind == K_SLAB ? 0x800 | 0x2000 : 0x800;  // the top (a slab's
+            normals[2] = 0.0f; normals[3] = 1.0f; attrs[1] = kind == K_SLAB ? 0x800 | 0x2000 : 0x800;  // the top (a slab's
                                                                                                     // drop-through)
+            normals[4] = 1.0f; normals[5] = 0.0f; attrs[2] = 0x100;    // right side
+            normals[6] = 0.0f; normals[7] = -1.0f; attrs[3] = 0x400;   // the bottom
         }
         mats[0] = mats[1] = mats[2] = mats[3] = MAT_ROCK;
         e->handle = G_CREATE(mgr, cem_layer(mgr, e->wm), v, nv, normals, pos2, attrs, mats, 0);

@@ -26,7 +26,10 @@ sys.path.insert(0, HERE)
 import nud_preview as P  # noqa: E402
 import omo  # noqa: E402
 
-FULL = {'cempillar': 37.6, 'cemwall': 34.8, 'cemslab': 65.3}       # v2.4: pillar / wall at half MHUR's (bug 28: 576 / 533 cm)
+FULL = {'cempillar': 46.97, 'cemwall': 20.88, 'cemslab': 65.3}    # v2.5 (L1): pillar MHUR's 576 cm at 62.5 %, wall the
+# user's 60 % of v2.4's (bug 34), slab the user's; the levels' lengths
+TIER_LEN = {'cempillar': (1.0, 1.6, 2.0), 'cemwall': (1.0, 1.0 / 0.75, 1.4 / 0.75), 'cemslab': (1.0, 1.25, 1.5)}
+CRACKED = {'cempillar': 8, 'cemwall': 3, 'cemslab': 3}               # the cracked copy of variant k: k + this
 
 
 def grown(names, k, tip, base, frames=1, axis=2):
@@ -35,7 +38,9 @@ def grown(names, k, tip, base, frames=1, axis=2):
                 struct.pack('>III', 0x20, 0x20, 0x20))
     for n in names:
         h = zlib.crc32(n.encode()) & 0xFFFFFFFF
-        v = int(n[-2]) if n[-2].isdigit() else None
+        import re
+        mt = re.match(r'^(?:Tip|Base)(\d+)N$', n)
+        v = int(mt.group(1)) if mt else None
         s = 1.0 if v is None or v == k else 0.0
         t = [0.0, 0.0, 0.0]
         if v == k and n.startswith('Tip'):
@@ -62,7 +67,7 @@ def blocks(fdir, out, body=None):
         row = []
         for k in range(3):
             for frac in (0.25, 0.5, 1.0):
-                L = FULL[art] * frac
+                L = FULL[art] * TIER_LEN[art][k] * frac
                 if art == 'cemslab':
                     o = grown(names, k, L / 2, L / 2)
                     view = (0.0, -3.0, 140.0)
@@ -73,6 +78,20 @@ def blocks(fdir, out, body=None):
                 img = P.draw(posed, size, view, 90.0, floor=(0.0, -60.0, 60.0))
                 row.append(P.label(img, '%s L%d %d%%' % (art[3:], k + 1, round(frac * 100))))
         tiles.append(row)
+        # v2.5 (bug 37): each level's cracked copy (shown from MHUR's crack health), full size, next to the intact one
+        row = []
+        for k in range(3):
+            L = FULL[art] * TIER_LEN[art][k]
+            for v, tag in ((k, 'intact'), (k + CRACKED[art], 'cracked')):
+                if art == 'cemslab':
+                    o = grown(names, v, L / 2, L / 2)
+                    view = (0.0, -3.0, 140.0)
+                else:
+                    o = grown(names, v, L, 0.0, axis=1)
+                    view = (0.0, 40.0, 140.0) if art == 'cempillar' else (0.0, 20.0, 70.0)
+                img = P.draw(P.pose(items, bones, bind, o, 0), size, view, 90.0, floor=(0.0, -60.0, 60.0))
+                row.append(P.label(img, '%s L%d %s' % (art[3:], k + 1, tag)))
+        tiles.append(row + [np.zeros((size, size, 3), np.uint8)] * (9 - len(row)))
     items, bones, bind = P.load(os.path.join(fdir, 'model', 'cemball', 'c00'))
     row = []
     for yw in (90.0, 45.0, 0.0):

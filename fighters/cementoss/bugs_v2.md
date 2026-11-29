@@ -72,3 +72,7 @@ Videos: the user's five Cemu clips (not committed). Each line is the user's repo
     through Mario's combo flags.
 37. No damage cracking on the cement: at MHUR's crack health (DB ひび割れ体力) the cracked look; the break visible at 0.
 38. Air tech still doesn't clamp or add speed out of hitstun in game (the knockback keeps going): Smash 4's knockback lives in its own kinetic energy that the usual speed calls don't reach.
+39. Forward air buffered in jumpsquat as MHUR's air melee: an attack press during JumpSquat (forward / neutral stick)
+    comes out as forward air on the first airborne frame; other ground attacks out of jumpsquat unchanged.
+40. He lands out of forward air too early: before MHUR's landing-enable time touching the ground keeps him in the
+    forward air (grounded, the motion going on, his speed handled); from it, landing as normal.
