@@ -504,6 +504,40 @@ void cm_place(float x, float y, float z)
     PostureModule(0x3, x + cm_shake_x(), y, z);
 }
 
+// v2.4 (MHUR's executable, ACement 0x1441b17a0 / ARiseCement 0x1442a5d90: a sweep from the base along the growth, cut
+// short where it is blocked): the free length from (x, y) along (dx, dy) up to len (the stage's solid lines: a ceiling
+// or the wall across; passable platforms don't stop it)
+float cm_free(float x, float y, float dx, float dy, float len)
+{
+    WorkModule(0, x + dx, 0x0f0003d0);
+    WorkModule(0, y + dy, 0x0f0003d1);
+    WorkModule(0, x + dx * len, 0x0f0003d2);
+    WorkModule(0, y + dy * len, 0x0f0003d3);
+    WorkModule(0, 1.0f, 0x0f0003d4);
+    if (WorkModuleF(0, 0x0f0003d4) < 0.5f)
+    {
+        return len;
+    }
+    if (WorkModuleF(0, 0x0f0003d5) + 1.0f < 4.0f)
+    {
+        return 4.0f;
+    }
+    return WorkModuleF(0, 0x0f0003d5) + 1.0f;
+}
+
+float cm_lin(float u)
+{
+    if (u >= 1.0f)
+    {
+        return 1.0f;
+    }
+    if (u <= 0)
+    {
+        return 0;
+    }
+    return u;
+}
+
 float cm_ease(float u)                  // 0 - 1, fast then easing in
 {
     if (u >= 1.0f)
@@ -571,7 +605,19 @@ float cm_vy;
 float cm_rx;            // the request's point
 float cm_ry;
 int cm_rsurf;
-int cb_life() { return 120; }
+int cb_life()                           // gamma's ball 2 s (MHUR's); alpha's flies on until a surface or the blast zone
+{                                       // (v2.4, the user's bug 30: it pierces), 10 s at most
+    if (cm_type == 1)
+    {
+        return 600;
+    }
+    return 120;
+}
+
+int cb_out()                            // past a blast line (StageData 0 left, 1 right, 2 top, 3 bottom)
+{
+    return cm_x < StageData(0) || cm_x > StageData(0x1) || cm_y > StageData(0x2) || cm_y < StageData(0x3);
+}
 float cb_speed()
 {
     if (cm_type == 1)
@@ -635,11 +681,27 @@ void cb_hitbox()
     }
     else
     {
-        cm_hitbox(cb_damage(), 361, 30, 20, cb_radius(), 0, 0, 0, 0, 0);
+        cm_hitbox(cb_damage(), 361, 30, 20, cb_radius(), -cb_half(), 0, cb_half(), 0, 0);
     }
 }
 
-float cb_radius() { return 5.8f * cm_size(); }  // MHUR's bullet mesh (r 55 cm) at his scale 7.2, x 0.8
+float cb_radius()                       // v2.4: MHUR's hit capsules (BPB_CementShot / BPB_Cement3Shot h1): alpha r 64 cm,
+{                                       // gamma r 96 cm (8.35 / 12.5)
+    if (cm_type == 1)
+    {
+        return 8.35f * cm_size();
+    }
+    return 12.5f * cm_size();
+}
+
+float cb_half()                         // gamma's capsule: half-height 144 cm (its straight part +-48 cm = 6.3)
+{
+    if (cm_type == 1)
+    {
+        return 0;
+    }
+    return 6.3f * cm_size();
+}
 
 // the stage between here and the next step (LINE_* variables, world space); passable platforms only when falling
 int cb_meet()
@@ -648,7 +710,7 @@ int cb_meet()
     WorkModule(0, cm_y, 0x0f0003d1);
     WorkModule(0, cm_x + cm_vx, 0x0f0003d2);
     WorkModule(0, cm_y + cm_vy, 0x0f0003d3);
-    if (cm_vy > 0)
+    if (cm_vy < 0)                      // v2.4: was the other way (rising met platforms, falling went through)
     {
         WorkModule(0, 3.0f, 0x0f0003d4);
     }
@@ -732,7 +794,8 @@ void cm_run()
         }
         return;
     }
-    if (StatusModule(0) == 3)           // its hitbox met a fighter / a shield
+    if (StatusModule(0) == 3 && cm_type != 1)   // its hitbox met a fighter / a shield (alpha's pierces: v2.4, bug 30;
+                                                // each fighter once: its hit record)
     {
         cb_hit_fighter();
         cm_phase = 1;
@@ -741,7 +804,7 @@ void cm_run()
         VisibilityModule(0x2710, 0);
         return;
     }
-    if (cm_t >= cb_life())
+    if (cm_t >= cb_life() || cb_out())
     {
         cm_remove();
         return;
@@ -771,8 +834,9 @@ PILLAR = r'''
 // standing: its health (breakable); it stands cm_life() frames, then crumbles; at most 7 (the oldest crumbles).
 int cp_rise() { return 18; }            // frames to full height (a guess: MHUR's rise time isn't in the uploads)
 int cp_cap() { return 7; }
-float cp_height() { return 32.5f; }     // v2.4: MHUR BPB_Cement's SM_ef_Ch101_wall_01 (497.6 cm) at half his scale (the
-float cp_width() { return 12.4f; }      // user, bug 28); its 190 cm side on the stage (its collision mesh: the same bounds)
+float cp_height() { return 37.6f; }     // v2.4: MHUR's pillar length 576 cm x LevelScale (its executable, ACement's
+                                        // spawn 0x1441b17a0) at half his scale (the user, bug 28: 75.2 -> 37.6)
+float cp_width() { return 12.4f; }      // SM_ef_Ch101_wall_01's 190 cm side, halved (its collision mesh: the same bounds)
 float cp_top_safe() { return 50.0f; }   // its top stays this far under the top blast line (a rider is not KO'd riding)
 float cp_hp() { return 40.0f; }         // health at level 1 (a guess: MHUR gives none), x the size
 
@@ -828,6 +892,22 @@ void cm_start()
     float top;
     cm_full = cp_height() * cm_size();
     cm_hp = cp_hp() * cm_size();
+    if (cp_dir() == 3)                  // cut short by what is in its way (MHUR's sweep)
+    {
+        cm_full = cm_free(cm_x, cm_y, 0, 1.0f, cm_full);
+    }
+    else if (cp_dir() == 4)
+    {
+        cm_full = cm_free(cm_x, cm_y, 0, -1.0f, cm_full);
+    }
+    else if (cp_dir() == 1)
+    {
+        cm_full = cm_free(cm_x, cm_y, 1.0f, 0, cm_full);
+    }
+    else
+    {
+        cm_full = cm_free(cm_x, cm_y, -1.0f, 0, cm_full);
+    }
     if (cp_dir() == 3)
     {
         top = StageData(0x2) - cp_top_safe();
@@ -874,24 +954,66 @@ float cp_zs()                           // model +Z (its made facing) toward the
     return cm_lr0;
 }
 
-// its model at cm_len along its growth (cm_model_up's variants: up, down from a ceiling, out of a wall)
-void cp_model()
+// v2.4 (the user's bug 31: its near side didn't draw): each way has its own variant, never a Tip moved the other way
+// (that mirrors the mesh, which then draws inside out): up the standing variant (tier v), down from a ceiling its turned
+// copy (v + 4, cementoss_build.py turn 'x'), out of a wall the lying one along +Z (3) or its turned copy along -Z (7).
+// Motion v shows v and v + 4; the one not used is scaled to nothing (ModelModule 0), its Tip / Base left at the origin
+void cp_show(int v, float s)
+{
+    ModelModule(0, 0x7d1 + 2 * v, s, s, s);
+    ModelModule(0, 0x7d2 + 2 * v, s, s, s);
+}
+
+int cp_var()                            // the variant drawn
 {
     int d;
     d = cp_dir();
     if (d == 1 || d == 2)
     {
-        ModelModule(0x7, 0x7d7, 0, 0, cm_len * cp_zs());
-        ModelModule(0x7, 0x7d8, 0, 0, 0);
+        if (cp_zs() > 0)
+        {
+            return 3;
+        }
+        return 7;
     }
-    else if (d == 4)
+    if (d == 4)
     {
-        cm_model_up(-cm_len);
+        return cm_tier() + 4;
+    }
+    return cm_tier();
+}
+
+int cp_other()                          // its motion's other variant
+{
+    int v;
+    v = cp_var();
+    if (v >= 4)
+    {
+        return v - 4;
+    }
+    return v + 4;
+}
+
+// its model at cm_len along its growth
+void cp_model()
+{
+    int v;
+    v = cp_var();
+    cp_show(cp_other(), 0);
+    cp_show(v, 1.0f);
+    if (v == 3 || v == 7)
+    {
+        ModelModule(0x7, 0x7d1 + 2 * v, 0, 0, cm_len * cp_zs());
+    }
+    else if (v >= 4)
+    {
+        ModelModule(0x7, 0x7d1 + 2 * v, 0, -cm_len, 0);
     }
     else
     {
-        cm_model_up(cm_len);
+        ModelModule(0x7, 0x7d1 + 2 * v, 0, cm_len, 0);
     }
+    ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, 0);
 }
 
 // its hitbox capsule's end in its own frame (Y up, Z its facing)
@@ -1131,8 +1253,9 @@ WALL = r'''
 int cw_cap() { return 3; }
 int cw_life() { return 3000; }
 int cw_rise() { return 12; }            // a guess (MHUR's rise time isn't in the uploads)
-float cw_height() { return 32.5f; }     // v2.4: MHUR BPB_RiseCement's SM_ef_Ch101_wall_00 (497.5 cm) at half his scale
-float cw_width() { return 21.6f; }      // (bug 28); its 330 cm broad side along the stage (= cem_b_w() in cementoss.c)
+float cw_height() { return 34.8f; }     // v2.4: MHUR's section height 533 cm x MaxScale (its executable, ARiseCement
+                                        // 0x1442a5d90; MaxScale is DB data: 1 taken) at half his scale (bug 28)
+float cw_width() { return 21.6f; }      // SM_ef_Ch101_wall_00's 330 cm broad side, halved (= cem_b_w() in cementoss.c)
 float cw_hp() { return 50.0f; }         // health at level 1 (a guess), x the size
 
 float cw_damage()                       // MHUR ParamDB DamageParamTable 個性2_Level1-9: 125 135 145 155 160 165 170 175 180
@@ -1157,6 +1280,10 @@ void cm_start()
 {
     cm_z = (float)((cm_surf / 512) % 1024 - 200) * 0.5f;
     cm_full = cw_height() * cm_size();
+    if (cm_abs(cm_z) < 0.5f)
+    {
+        cm_full = cm_free(cm_x, cm_y, 0, 1.0f, cm_full);     // clamped by a ceiling (MHUR's probe)
+    }
     cm_hp = cw_hp() * cm_size();
     PostureModule(0, cw_lr());
     PostureModule(0x2717, 0, 0, 0);
@@ -1180,7 +1307,7 @@ void cm_run()
 {
     if (cm_phase == 0)
     {
-        cm_len = cm_full * cm_ease((float)cm_pt / (float)cw_rise());
+        cm_len = cm_full * cm_lin((float)cm_pt / (float)cw_rise());     // MHUR: linear (Tick 0x1442c2b40)
         if (cm_len < 0.3f)
         {
             cm_len = 0.3f;

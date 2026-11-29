@@ -349,7 +349,11 @@ def msc(a):
 ART_BONES = ['TopN', 'Tip0N', 'Base0N', 'Tip1N', 'Base1N', 'Tip2N', 'Base2N']
 # v2.4 (the user's bug 27): the pillar's 4th variant lies along its facing (+Z), its cross-section centred: a pillar
 # from a wall grows out of it by the facing alone (the 0x2717 turns did nothing in game: it clipped into the wall)
-ART_BONES_H = ART_BONES + ['Tip3N', 'Base3N']
+# v2.4 (bug 31): its variants 4 - 6 the standing L1 - L3 turned 180 about X (a ceiling's, growing down) and 7 the lying
+# one turned 180 about Y (out of a wall the other way): growing them by moving a Tip the other way mirrored the mesh
+# (drawn inside out). Motion k shows variant k and k + 4 (the four motion slots are the base's); the MSC scales the one
+# it doesn't use to nothing (ModelModule 0) and leaves its Tip / Base at the origin (at worst a flat sliver in the surface)
+ART_BONES_H = ART_BONES + ['Tip3N', 'Base3N', 'Tip4N', 'Base4N', 'Tip5N', 'Base5N', 'Tip6N', 'Base6N', 'Tip7N', 'Base7N']
 # MI_ef_Ch101_wall_L1 / L2 / L3: Color (linear), the cement_RGBA channel, the UV tiling (uNum, vNum)
 CEMENT = [((0.38, 0.41, 0.41), 3, (2, 1), 'T_ef_Ch101_Cement_L1_00_N'),
           ((0.25, 0.27, 0.26), 1, (2, 2), 'T_ef_Ch101_Cement_L2_00_N'),
@@ -414,10 +418,12 @@ def art_jtb(n):
     return struct.pack('>H', n) + struct.pack('>%dH' % n, *range(n))
 
 
-def block_polys(mesh, spec, k, tmpl, tex_ids, tex=None):
+def block_polys(mesh, spec, k, tmpl, tex_ids, tex=None, turn=None):
     """variant k's polygon (k: MHUR's L1 / L2 / L3 look, x1 / 1.15 / 1.3 size): MHUR's mesh at his scale, its growth
     axis collapsed onto 0 and weighted Tip / Base by the way along (the article sets the length: ModelModule 7 on
-    Tip<k>N, along Y for a rising block, +Z / -Z for the slab)"""
+    Tip<k>N, along Y for a rising block, +Z / -Z for the slab). turn (v2.4, bug 31): 'x' the variant turned 180 about
+    X (it grows down -Y: a ceiling's), 'y' turned 180 about Y (it grows along -Z: a wall's the other way); a Tip moved
+    the other way would mirror the mesh, and a mirrored mesh draws inside out (its front faces culled)"""
     import nud
     import ultimate_fighter as UF
     _m, grow, gax, (glo, ghi), xax, oax, scale = spec
@@ -442,7 +448,14 @@ def block_polys(mesh, spec, k, tmpl, tex_ids, tex=None):
         y = (P[:, oax] - P[:, oax].max()) * sz          # the slab's top at 0 (its collision line)
         pos = [np.stack([x, y, np.zeros(len(P))], 1)]
         nrm = [np.stack([N[:, xax], N[:, oax], N[:, gax]], 1)]
+    if turn == 'x':
+        pos[0] = pos[0] * [1.0, -1.0, -1.0]
+        nrm[0] = nrm[0] * [1.0, -1.0, -1.0]
+    elif turn == 'y':
+        pos[0] = pos[0] * [-1.0, 1.0, -1.0]
+        nrm[0] = nrm[0] * [-1.0, 1.0, -1.0]
     nrm[0] = nrm[0] / np.maximum(np.linalg.norm(nrm[0], axis=1, keepdims=True), 1e-9)
+    tri = wind_out(pos[0], nrm[0], g, tri, grow_dirs(grow, turn))
     uv = [mesh['uv'] * [un, vn]]
     fr = [g]
     idx = [tri]
@@ -471,6 +484,29 @@ def block_polys(mesh, spec, k, tmpl, tex_ids, tex=None):
     return p
 
 
+def grow_dirs(grow, turn=None):
+    """the way a variant's Tip (and Base) move as the article grows it: (tip, base) unit vectors"""
+    if grow == 'y':
+        return (0.0, -1.0 if turn == 'x' else 1.0, 0.0), (0.0, 0.0, 0.0)
+    if grow == 'zc':
+        return (0.0, 0.0, -1.0 if turn == 'y' else 1.0), (0.0, 0.0, 0.0)
+    return (0.0, 0.0, 1.0), (0.0, 0.0, -1.0)            # the slab: Tip +Z, Base -Z
+
+
+def wind_out(pos, nrm, g, tri, dirs, length=20.0):
+    """v2.4 (the user's bug 31: the pillar's near side didn't draw, its back faces showed): every triangle wound
+    counter-clockwise seen from the side its normals face (NUD / GX2 front faces; the material culls the back), with the
+    variant grown (its collapsed mesh's winding can't be read at length 0). umodel's order flipped by the axis swap of
+    a mesh read Y-up from MHUR's Z-up (the pillar's x / z / y: a mirror) came out inside out"""
+    tip, base = np.asarray(dirs[0]), np.asarray(dirs[1])
+    q = pos + length * (g[:, None] * tip + (1.0 - g[:, None]) * base)
+    gn = np.cross(q[tri[:, 1]] - q[tri[:, 0]], q[tri[:, 2]] - q[tri[:, 0]])
+    flip = (gn * nrm[tri].sum(1)).sum(1) < 0
+    out = tri.copy()
+    out[flip] = tri[flip][:, [0, 2, 1]]
+    return out
+
+
 def cement_textures(tex, fx, keyed=True):
     """the three variants' (colour, normal) texture ids: colour = sRGB(Color) x (0.4 + 0.6 x its cement_RGBA channel)"""
     rgba = U.load_rgba(os.path.join(fx, 'Tex', 'T_ef_Ch101_cement_RGBA.png')).astype(np.float64)
@@ -487,14 +523,14 @@ def cement_textures(tex, fx, keyed=True):
 
 
 def art_motion(head, names, k, frames=2):
-    """motion k: variant k shown, the others' Tip / Base scaled to nothing"""
+    """motion k: variant k (an int, or a set of them) shown, the others' Tip / Base scaled to nothing"""
     import ultimate_fighter as UF
     o = omo.Omo(b'OMO ' + head + struct.pack('>HHH', 0, frames, 0) + struct.pack('>III', 0x20, 0x20, 0x20))
     for i, n in enumerate(names):
         h = zlib.crc32(n.encode()) & 0xFFFFFFFF
         hide = n[-2:] == 'NN' and False
         v = int(n[-2]) if n[:-2].endswith(('Tip', 'Base')) or n[-2:-1].isdigit() else None
-        s = 1.0 if v is None or v == k else 0.0
+        s = 1.0 if v is None or v in (k if isinstance(k, (set, tuple)) else (k,)) else 0.0
         UF._node(o, h, np.zeros((frames, 3)), np.tile([0, 0, 0, 1.0], (frames, 1)), np.full((frames, 3), s))
     return o.encode()
 
@@ -560,7 +596,9 @@ def articles(a):
                 names = ART_BONES_H
                 hspec = (spec[0], 'zc', spec[2], spec[3], spec[4], spec[5], spec[6])
                 polys.append(block_polys(mesh, hspec, 3, tmpl, ids, tex=0))
-                motions = [art_motion(head, names, k) for k in (0, 1, 2, 3)]
+                polys += [block_polys(mesh, spec, 4 + k, tmpl, ids, tex=k, turn='x') for k in range(3)]
+                polys.append(block_polys(mesh, hspec, 7, tmpl, ids, tex=0, turn='y'))
+                motions = [art_motion(head, names, {k, k + 4}) for k in (0, 1, 2, 3)]
         meshes = [nud.Mesh('cement', polys, bone=-1, bind=4)]
         for c in range(8):
             out = os.path.join(a.out, 'model', art, 'c%02d' % c)

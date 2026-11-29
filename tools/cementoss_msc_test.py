@@ -440,6 +440,24 @@ MHUR_DMG = {   # MHUR ParamDB DamageParamTable (group Ch101), Level 1 - 9
     'slab': [73, 77, 81, 85, 88, 91, 94, 97, 100]}
 
 
+class BallGame(ArtGame):
+    """the ball's world: its status (3: its hit method fired), the stage's blast lines +-240 / 200 / -150"""
+    def __init__(self):
+        ArtGame.__init__(self)
+        self.status = 0
+        self.removed = False
+
+    def sys(self, sid, a):
+        if sid == 0x18 and a == [0]:
+            return self.status
+        if sid == 0x2C and len(a) == 1:
+            return f2i({0: -240.0, 1: 240.0, 2: 200.0, 3: -150.0}[a[0]])
+        if sid == 0x21 and a == [0x9]:
+            self.removed = True
+            return 0
+        return ArtGame.sys(self, sid, a)
+
+
 class MoveGame(ArtGame):
     """an article's posture / model / motion calls kept"""
     def __init__(self):
@@ -456,6 +474,8 @@ class MoveGame(ArtGame):
         if sid == 0x12 and a[:1] == [0x1]:
             self.motions.append(a[1])
             return 0
+        if sid == 0x2C and len(a) == 1:             # StageData: blast lines +-240 / 200 / -150
+            return f2i({0: -240.0, 1: 240.0, 2: 200.0, 3: -150.0}[a[0]])
         return ArtGame.sys(self, sid, a)
 
 
@@ -571,19 +591,80 @@ def self_damage_tests(path, check):
         F2('cp_model')
         lr = [a_[1] for a_ in g.posture if a_[0] == 0]
         turns = [a_ for a_ in g.posture if a_[0] == 0x2717 and any(i2f(x) != 0 for x in a_[1:])]
-        mm = g.model[-2:]
+        mm = [m for m in g.model if m[0] == 7][-2:]
+        sc = {m[1]: i2f(m[2]) for m in g.model if m[0] == 0}     # the joints' scale overrides (bug 31)
         ok = not turns
-        if surf in (2, 3):
-            ok &= g.motions[-1:] == [3] and mm[0][1] == 0x7D7 and \
-                abs(i2f(mm[0][4]) - (10.0 if surf == 2 else -10.0)) < 1e-4 and not lr
-        elif surf == 4:
-            ok &= abs(i2f(mm[0][3]) + 10.0) < 1e-4
+        if surf in (2, 3):      # v2.4 (bug 31): the other way out of a wall is the lying variant's turned copy (7)
+            tip = 0x7D7 if surf == 2 else 0x7DF
+            ok &= g.motions[-1:] == [3] and mm[0][1] == tip and \
+                abs(i2f(mm[0][4]) - (10.0 if surf == 2 else -10.0)) < 1e-4 and not lr and \
+                sc.get(tip) == 1.0 and sc.get(0x7DF if surf == 2 else 0x7D7) == 0.0
+        elif surf == 4:         # a ceiling: the standing variant's turned copy (4), growing down
+            ok &= mm[0][1] == 0x7D9 and abs(i2f(mm[0][3]) + 10.0) < 1e-4 and sc.get(0x7D9) == 1.0 and \
+                sc.get(0x7D1) == 0.0
         else:
-            ok &= abs(i2f(mm[0][3]) - 10.0) < 1e-4
+            ok &= mm[0][1] == 0x7D1 and abs(i2f(mm[0][3]) - 10.0) < 1e-4 and sc.get(0x7D1) == 1.0 and \
+                sc.get(0x7D9) == 0.0
         check(ok, 'v2.4 a pillar from %s grows out of it (model %s; made facing right, its facing left alone (W9): %s, '
               'no turns)'
               % (what, [(hex(m[1]), round(i2f(m[2]), 1), round(i2f(m[3]), 1), round(i2f(m[4]), 1)) for m in mm],
                  [i2f(x) for x in lr]))
+    # v2.4 (MHUR's executable: ACement's sweep): a pillar under a low ceiling is cut short where it is blocked
+    for blocked in (False, True):
+        vm = TVM(os.path.join(arts, 'cempillar', 'cempillar.mscsb'))
+        vm.game = g = MoveGame()
+        vm.changes = []
+        g.floor = blocked
+        g.vars[0x0F0003D5] = 10.0
+        vm.g[gls['cm_surf']] = 1
+        vm.g[gls['cm_level']] = 1
+        F2 = lambda n, *a: vm.call(vm.func(fns[n]), list(a))  # noqa: E731
+        F2('cm_start')
+        full = i2f(vm.g[gls['cm_full']])
+        check(abs(full - (11.0 if blocked else 37.6)) < 1e-3, 'v2.4 a pillar %s: %.1f long (MHUR 576 cm, halved: 37.6; '
+              'cut where its sweep is blocked)' % ('under a ceiling 11 up' if blocked else 'in the open', full))
+    # v2.4 (bug 30): alpha's ball pierces (its hit status ignored), then meets a wall and asks for its pillar there;
+    # off the stage it is gone at the blast line; gamma's still stops at a fighter
+    for typ in (1, 2):
+        vm = TVM(os.path.join(arts, 'cemball', 'cemball.mscsb'))
+        vm.game = g = BallGame()
+        vm.changes = []
+        bfns, bgls = names_of(os.path.join(src_dir, 'cemball.c'))
+        B = lambda n, *a: vm.call(vm.func(bfns[n]), list(a))  # noqa: E731
+        vm.g[bgls['cm_type']] = typ
+        vm.g[bgls['cm_level']] = 1
+        vm.g[bgls['cm_surf']] = 0           # aimed straight ahead
+        B('cm_start')
+        log = []
+        for f in range(40):
+            g.status = 3 if f in (5, 12) else 0     # a fighter hit on frames 5 and 12
+            g.floor = f >= 30
+            g.vars.update({0x0F0003D6: 100.0, 0x0F0003D7: 0.0, 0x0F0003D8: 2.0, 0x0F0003D9: -1.0})
+            vm.g[bgls['cm_t']] = vm.g.get(bgls['cm_t'], 0) + 1
+            vm.g[bgls['cm_pt']] = vm.g.get(bgls['cm_pt'], 0) + 1
+            B('cm_run')
+            log.append(vm.g.get(bgls['cm_phase'], 0))
+            if g.removed:
+                break
+        if typ == 1:
+            check(log[:30] == [0] * 30 and log[30] == 1,
+                  'v2.4 alpha\'s ball flies on through two fighters (frames 5, 12), meets the wall at 30 (its pillar '
+                  'asked for): %s' % log[:32])
+        else:
+            check(log[5] == 1, 'v2.4 gamma\'s ball still stops at a fighter (its slab there)')
+    vm = TVM(os.path.join(arts, 'cemball', 'cemball.mscsb'))
+    vm.game = g = BallGame()
+    vm.changes = []
+    vm.g[bgls['cm_type']] = 1
+    vm.g[bgls['cm_level']] = 1
+    vm.g[bgls['cm_x']] = f2i(239.0)
+    B = lambda n, *a: vm.call(vm.func(bfns[n]), list(a))  # noqa: E731
+    B('cm_start')
+    vm.g[bgls['cm_x']] = f2i(239.0)
+    for f in range(5):
+        vm.g[bgls['cm_t']] = vm.g.get(bgls['cm_t'], 0) + 1
+        B('cm_run')
+    check(g.removed, 'v2.4 alpha\'s ball past the right blast line (240) is gone')
     src = open(os.path.join(src_dir, 'cemball.c')).read()
     check('0x1, 0, 0, 0x1,' not in src.split('void cm_hitbox')[1].split('}')[0] and
           '1.0f, 1.0f, 0, 0, 0, 0x1,' in src.split('void cm_hitbox')[1].split('}')[0],

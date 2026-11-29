@@ -52,3 +52,12 @@ Videos: the user's five Cemu clips (not committed). Each line is the user's repo
     special plays its own MHUR skill lines, and every in-battle MHUR voice cue with a Smash equivalent is used.
 29. His voice leaves out the lines specific to alpha, beta and gamma (and a few others). Wanted: each special its own
     MHUR skill lines, and every MHUR in-battle cue with a Smash equivalent used.
+30. Neutral special's (alpha's) projectile disappears when it hits an opponent. Wanted: it pierces opponents (each hit
+    once, no flinch) and flies on until it meets a surface (then the pillar) or leaves through the blast zone.
+31. The pillar's side facing the camera renders open: you see through the front into the inside of its back faces
+    (the user's Cemu screenshot). Wanted: every visible face of the pillar, wall and slab draws from the game camera in
+    every orientation (floor / both walls / ceiling).
+32. Jab 2 / 3 are still unusable in game: the cancel window doesn't work the way MHUR's does (v2.2's fix, Mario's
+    combo flag at MHUR's chain frames 28 / 23, didn't work in Cemu). Wanted: an attack press any time during jab 1 is
+    buffered and jab 2 starts at MHUR's chain frame (same for 2 -> 3); a press after the window does nothing (or
+    restarts jab 1 after IASA, as Smash does).
