@@ -182,6 +182,14 @@ int s4ct_apply(const uint8_t *d, uint32_t n, uint64_t tid, int update_version, u
         }
         if (!res->bad++)
             res->first_bad = addr;
+        res->bad_kind[be32(s + 12) & 3u]++;
+        if (res->nsample < 16u) {
+            uint32_t *t = res->sample[res->nsample++];
+            t[0] = addr;
+            t[1] = env->mapped(env->ctx, addr) ? env->read(env->ctx, addr) : 0xFFFFFFFFu;
+            t[2] = orig;
+            t[3] = be32(s + 12) == S4CT_K_REL24 ? 0u : words[i];
+        }
     }
     if (res->bad) {
         /* 2.3.2: the patch's own words already there (its absolute words: they don't depend on where the cave goes) =

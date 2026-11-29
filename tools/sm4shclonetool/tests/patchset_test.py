@@ -666,6 +666,9 @@ def main():
               (True, False))
         check('2.3.2: the patched rpx in use is named as both routes at once (%s)' % cases[8][1].get('msg'),
               'not both' in cases[8][1].get('msg', ''), True)
+        bk = [int(x) for x in cases[7][1].get('badkind', '0 0 0 0').split()]
+        check('2.3.4: a refusal records the mismatching words for the SD card report (by kind %s, %s samples)'
+              % (bk, cases[7][1].get('nsample')), (sum(bk) == len(ps.sites), cases[7][1].get('nsample')), (True, '16'))
         # (2.3.3) the game starts again with its code still loaded (Smash 4 restarts itself at boot)
         k1 = run_host(exe, work, pb, mem, FAR_BUF, tid, 304, again='keep')
         nh = sum(1 for st in ps.sites if st['kind'] == PS.K_REL24)

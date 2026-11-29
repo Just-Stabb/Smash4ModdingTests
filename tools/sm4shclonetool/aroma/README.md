@@ -91,6 +91,8 @@ and the clones' data files (`INSTALL_TO_data/`) as for any build (your mod's `co
 can report the same update as v304: 2.2.1 accepts any update number whose code is v288's, see below).
 
 At every start of Smash 4 the plugin shows a notification: "clone patch applied" or why it patched nothing.
+(2.3.4) It also writes `sd:/wiiu/sm4shclonetool/report.txt` at every start: what it read, what it did, and when it
+refused, which words of the game differ (the first 16 with their values).
 
 **The update's number (2.2.1).** 2.1.1 - 2.2.0 refused to patch when the console's update title version was not 288
 ("the game's update is v304, the patch is for v288"). A console can report the same last update, the same

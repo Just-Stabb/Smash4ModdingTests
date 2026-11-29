@@ -4,5 +4,5 @@ it was (1.5.1); an Aroma plugin built for Aroma's plugin loader (2.1.1); a maste
 into a project (2.2); the plugin patches any update number whose code is v288's (2.2.1); the plugin's hooks go through
 Aroma's FunctionPatcher, so the cave works in the plugin's memory at 0x80000000 and up (2.3); notifications that stay up long enough to read and a clear message when a modified
 cross_f.rpx is in use (2.3.1); it recognises its own patched cross_f.rpx in use (2.3.2); a restart of the game with its code still loaded is patched again, and the game's words
-are put back at its end (2.3.3)."""
-VERSION = "2.3.3"
+are put back at its end (2.3.3); a report of every start on the SD card (2.3.4)."""
+VERSION = "2.3.4"

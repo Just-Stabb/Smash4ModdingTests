@@ -29,6 +29,11 @@ Cemu's v288) as v304, so the update's number is no longer checked; the plugin st
 the original first and refuses a different build or another mod. Replace `sm4shclonetool.wps` on the SD card; patch
 files are unchanged.
 
+**2.3.4: a report on the SD card.** At every start of Smash 4 the plugin writes `sd:/wiiu/sm4shclonetool/report.txt`:
+the plugin's version, the update, which patch file it read, the result and its message, the cave's address, and when
+it refuses, how many of the game's words differ (by kind) with the first 16 of them (the game's word, the original
+and the plugin's own). Send that file when the plugin refuses.
+
 **2.3.3: Smash 4 restarting itself.** On a Wii U the plugin patched the game, Smash 4 restarted itself (as it does
 while booting) with its code still loaded, and at that second start the plugin found its own words from the first and
 refused ("N words not v288's ... a modified cross_f.rpx is in use"). Now the plugin accepts its own words from an

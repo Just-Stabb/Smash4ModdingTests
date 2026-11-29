@@ -160,6 +160,8 @@ int main(int argc, char **argv) {
     s4ct_result res;
     int rc = s4ct_apply(patch, n, tid, ver, cave, room, cave_addr, &env, &res);
     printf("rc %d\nmsg %s\nbase 0x%08X\nsize %u\ntotal %u\n", rc, res.msg, res.base, res.cave_size, res.total);
+    printf("badkind %u %u %u %u\nnsample %u\n", res.bad_kind[0], res.bad_kind[1], res.bad_kind[2], res.bad_kind[3],
+           res.nsample);
     for (uint32_t i = 0; i < m.npatches; i++) {
         patch_t *p = &m.patches[i];
         printf("p 0x%08X 0x%08X 0x%08X 0x%08X\n", p->addr, p->repl, p->jump, p->word);

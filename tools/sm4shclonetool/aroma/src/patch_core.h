@@ -58,6 +58,9 @@ typedef struct s4ct_result {
     uint32_t total;      /* (2.3) the cave and its stubs, bytes from base */
     uint32_t bad;        /* words that are not the originals (S4CT_ERR_ORIGINAL) */
     uint32_t first_bad;
+    uint32_t bad_kind[4];  /* (2.3.4) the words not the originals, by kind (abs, ha16, addr32, rel24) */
+    uint32_t nsample;      /* (2.3.4) the first of them: address, the game's word, the original, this plugin's word */
+    uint32_t sample[16][4];
     uint32_t version;    /* the file's game version */
     int update_version;  /* the running game's update title version (-1: unknown); informational since 2.2.1 */
     uint32_t again;      /* (2.3.3) words already this plugin's from an earlier start of the game (accepted) */

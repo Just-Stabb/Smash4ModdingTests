@@ -205,6 +205,24 @@ static uint8_t *read_file(const char *path, uint32_t *size) {
     return buf;
 }
 
+/* (2.3.4) what happened at this start, for the user to send: sd:/wiiu/sm4shclonetool/report.txt (rewritten at every
+ * start of Smash 4) */
+static void write_report(uint64_t tid, int update, const char *patch, int rc, const s4ct_result *res) {
+    FILE *f = fopen(PATCH_DIR "/report.txt", "w");
+    if (!f)
+        return;
+    fprintf(f, "Sm4shCloneTool plugin v%s\ntitle %016llX, update v%d\npatch file %s\nresult %d: %s\n", S4CT_VERSION,
+            (unsigned long long) tid, update, patch, rc, res->msg);
+    fprintf(f, "cave 0x%08X (%u bytes with its stubs), plugin memory 0x%08X\n", res->base, res->total, (unsigned) (uintptr_t) sCave);
+    fprintf(f, "words written %u, hooks %u, already this plugin's %u\n", res->words, res->hooks, res->again);
+    fprintf(f, "not the originals: %u (abs %u, ha16 %u, addr32 %u, rel24 %u), first 0x%08X\n", res->bad,
+            res->bad_kind[0], res->bad_kind[1], res->bad_kind[2], res->bad_kind[3], res->first_bad);
+    for (uint32_t i = 0; i < res->nsample; i++)
+        fprintf(f, "  0x%08X: game 0x%08X, original 0x%08X, this plugin's 0x%08X\n", res->sample[i][0],
+                res->sample[i][1], res->sample[i][2], res->sample[i][3]);
+    fclose(f);
+}
+
 static void apply_patch(uint64_t tid) {
     char path[128];
     uint32_t n = 0;
@@ -225,7 +243,9 @@ static void apply_patch(uint64_t tid) {
     }
     s4ct_env env = {game_read, game_mapped, game_write, cave_flush, game_hook, game_unhook_all, NULL};
     s4ct_result res;
-    int r = s4ct_apply(d, n, tid, update_version(tid), sCave, CAVE_ROOM, (uint32_t) sCave, &env, &res);
+    int upd = update_version(tid);
+    int r = s4ct_apply(d, n, tid, upd, sCave, CAVE_ROOM, (uint32_t) sCave, &env, &res);
+    write_report(tid, upd, path, r, &res);
     if (r == S4CT_OK) {
         free(sRestore);
         sRestore = res.restore;
