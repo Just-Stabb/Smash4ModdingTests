@@ -133,11 +133,18 @@ ANG = 361          # the Sakurai angle
 # speed): the hit windows = the montages' ANS_Attack, the next jab (flag 0x2100000D, Mario's own combo flag v1 left
 # out: the user's "only jab 1") = AN_AttackComboChain, the IASA (CANCEL, vl) = AN_ReturnToNormal. (start, end, hand
 # [, a launch: MHUR DamageType 3 / HitPower]) per hit; the jab 3's three hits each hit (Hit_Log_Clear between)
+# v2.5 (MHUR's own hit volumes): the jab montages' ANS_Attack: a sphere on "root", _radius 90 cm (jab 3's last hit,
+# 地上格闘4: 100), offset (0, -80, 100) cm (Ch000's: 80 ahead, 100 up; MHUR's root faces -Y) -> x 0.13048: (size, y up,
+# z ahead) on TransN (bone 0), one hitbox a hit
+JAB_ROOT = (11.74, 13.05, 10.44)
 JAB = {
-    'attack11': dict(windows=[(14, 18, 'R')], dmg=2.7, angle=ANG, kbg=100, fkb=15, bkb=0, combo=28, span=33, sfx=0x35),
-    'attack12': dict(windows=[(11, 14, 'L')], dmg=4.0, angle=ANG, kbg=100, fkb=20, bkb=0, combo=23, span=28, sfx=0x36),
-    'attack13': dict(windows=[(12, 15, 'L'), (18, 20, 'R'), (23, 26, 'L', dict(angle=45, kbg=105, fkb=0, bkb=40))],
-                     dmg=3.3, angle=ANG, kbg=50, fkb=0, bkb=20, combo=None, sfx=0x37),
+    'attack11': dict(windows=[(14, 18, 'R')], dmg=2.7, angle=ANG, kbg=100, fkb=15, bkb=0, combo=28, span=33, sfx=0x35,
+                     root=JAB_ROOT),
+    'attack12': dict(windows=[(11, 14, 'L')], dmg=4.0, angle=ANG, kbg=100, fkb=20, bkb=0, combo=23, span=28, sfx=0x36,
+                     root=JAB_ROOT),
+    'attack13': dict(windows=[(12, 15, 'L'), (18, 20, 'R'),
+                              (23, 26, 'L', dict(angle=45, kbg=105, fkb=0, bkb=40, root=(13.05, 13.05, 10.44)))],
+                     dmg=3.3, angle=ANG, kbg=50, fkb=0, bkb=20, combo=None, sfx=0x37, root=JAB_ROOT),
 }
 FAIR = dict(windows=[(13, 25, 'R')], dmg=8.0, angle=55, kbg=80, fkb=0, bkb=30, landing=(3, 36), sfx=0x35)
 # v2.5 (MHUR's own hit volume): at011_AttackAir1_Montage's ANS_Attack_0: a capsule on "root", _radius 80 cm, _height
@@ -155,6 +162,13 @@ def hit_script(spec, sfx_level=0, sfx_type=1, typ=4):
         s, e, side = w[:3]
         v = dict(spec, **(w[3] if len(w) > 3 else {}))
         hand, arm = HAND[side]
+        if v.get('root'):
+            size, y, z = v['root']
+            out += [frame(s)] + ([C('Hit_Log_Clear', Part=0)] if k else []) + [
+                hitbox(0, 0, v['dmg'], v['angle'], v['kbg'], v['fkb'], v['bkb'], size, 0.0, y, z,
+                       sfx_level=sfx_level, sfx_type=sfx_type, typ=typ),
+                frame(e), C('Remove_All_Hitboxes')]
+            continue
         out += [frame(s)] + ([C('Hit_Log_Clear', Part=0)] if k else []) + [
                 hitbox(0, hand, v['dmg'], v['angle'], v['kbg'], v['fkb'], v['bkb'], 3.6, 2.0,
                        sfx_level=sfx_level, sfx_type=sfx_type, typ=typ),

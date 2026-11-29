@@ -1063,6 +1063,13 @@ class JabGame(V2Game):
         self.held_a = False
         self.hit_on = False
         self.done = set()
+        self.combo_frames = (24.0, 24.0)    # fighter_param 0x51 / 0x52 (combo_input_frame_attack12 / 13): Mario's
+
+    def attack_read(self):
+        """the game reads the attack button during jab 1 / 2 only up to fighter_param 0x51 / 0x52 (v2.5: the jab
+        bug's cause: Mario's 24 / 24, before MHUR's chain frames)"""
+        lim = {0x50: self.combo_frames[0], 0x51: self.combo_frames[1]}.get(self.mot)
+        return lim is None or self.frame <= lim
 
     def set_motion(self, m):
         self.mot, self.frame, self.done = m, 0.0, set()
@@ -1089,11 +1096,11 @@ class JabGame(V2Game):
             return 0
         if sid == 0xE:
             if a == [0x2712, 0]:
-                return int(self.held_a)
+                return int(self.held_a and self.attack_read())
             if a == [0x2710, 0]:
-                return int(self.trigger)
+                return int(self.trigger and self.attack_read())
             if a == [0x9]:
-                return 1 if self.trigger else 0
+                return 1 if self.trigger and self.attack_read() else 0
             return 0
         if sid == 0x26:
             if a == [0]:
@@ -1134,7 +1141,10 @@ class JabGame(V2Game):
         return V2Game.sys(self, sid, a)
 
 
-def run_jab(path, game_bin, presses=(), held=(), hit=False, frames=200, old=False):
+JAB_PARAM = [None]          # fighter_param.bin's 0x51 / 0x52 for kind 0x48 (main(): the file given), else Mario's 24 / 24
+
+
+def run_jab(path, game_bin, presses=(), held=(), hit=False, frames=200, old=False, combo=None):
     """the jab from a press on frame 0 (Wait -> Attack), then `presses` (new presses on those frames, counted from
     jab 1's start) and the button held on `held` frames; returns [(frame, jab, its frame)] where each jab starts, and
     the status changes"""
@@ -1144,6 +1154,7 @@ def run_jab(path, game_bin, presses=(), held=(), hit=False, frames=200, old=Fals
         ev[0x50] = [(28.0, True, 0x2100000D), (28.0, True, 0x21000013)]
         ev[0x51] = [(23.0, True, 0x2100000D), (23.0, True, 0x21000013)]
     vm.game = g = JabGame(ev)
+    g.combo_frames = combo or JAB_PARAM[0] or (24.0, 24.0)
     fns, _gls = names_of(SRC)
     stub = {id(vm.func(fns['func_39'])): 'f39', id(vm.func(fns['func_41'])): 'f41'}
     if old:
@@ -1208,11 +1219,12 @@ def jab_tests(path, check):
           'v2.5 jab ACMD: no combo flag (Mario\'s chaining never fires: his MSC chains): %s' % ev)
     # why v2.2 / v2.3's failed (its flags, no buffer): a press during the swing was lost; the button still held at
     # the chain frame restarted jab 1 (Mario's flag 0x21000013 with the hold) instead of going on
-    st, ch, t = run_jab(path, game_bin, presses={16}, old=True)
-    st2, ch2, t2 = run_jab(path, game_bin, held=set(range(0, 41)), old=True)
-    check([s_[1:] for s_ in st] == [(1, 0x50)] and len(st2) >= 2 and all(s_[2] == 0x50 for s_ in st2),
-          'v2.3\'s jab reproduced: a press at 16 lost (%s); the starting press held past 28: jab 1 again at %s, never '
-          'jab 2' % (st, st2[1:]))
+    mashing = set(range(4, 44, 6))         # (to the IASA: after it a new jab is Smash's own cancel)
+    st, ch, t = run_jab(path, game_bin, presses=mashing, old=True, combo=(24.0, 24.0))
+    st2, ch2, t2 = run_jab(path, game_bin, presses={16}, old=True, combo=(24.0, 24.0))
+    check(all(s_[2] == 0x50 for s_ in st + st2),
+          'v2.3 / v2.4\'s jab reproduced (their combo flag at 28, Mario\'s 0x51 = 24, no buffer): mashing never gets jab 2 '
+          '(%s), nor a press at 16 (%s)' % (st[:3], st2))
     # jab 1 from frame 0; a press during jab 1's chain window (30): jab 2 the next frame
     st, ch, t = run_jab(path, game_bin, presses={30})
     check([s_[1:] for s_ in st] == [(1, 0x50), (2, 0x51)] and st[1][0] == 30,
@@ -1240,6 +1252,14 @@ def jab_tests(path, check):
     st, ch, t = run_jab(path, game_bin, presses={16, 35})
     check([s_[1:] for s_ in st][:3] == [(1, 0x50), (2, 0x51), (3, 0x52)] and st[2][0] - st[1][0] in (23, 24),
           'jab: one press in jab 1 (16), one early in jab 2 (frame 35 = its 7th) -> jab 3 at jab 2\'s 23: %s' % st)
+    # v2.5 (the jab bug's cause): Mario's fighter_param 0x51 / 0x52 (24 / 24) stop the game reading the button
+    # before MHUR's chain frames: a press at 30 (after 24) is never seen; his own (MHUR's input spans) let it through
+    st24, _c, _t = run_jab(path, game_bin, presses={30}, combo=(24.0, 24.0))
+    check([s_[1:] for s_ in st24] == [(1, 0x50)], 'v2.5 with Mario\'s 0x51 / 0x52 (24 / 24): a press at 30 lost '
+          '(the in-game bug, reproduced): %s' % st24)
+    check(JAB_PARAM[0] is not None and abs(JAB_PARAM[0][0] - 33.4) < 1e-3 and abs(JAB_PARAM[0][1] - 28.0) < 1e-3,
+          'v2.5 his fighter_param 0x51 / 0x52 = MHUR\'s input span ends (33.4 / 28.0): %s (pass the built '
+          'fighter_param.bin as the 2nd argument)' % (JAB_PARAM[0],))
     # v2.5: a press seen only as the button going down (its "pressed this frame" input never set): kept the same
     st, ch, t = run_jab(path, game_bin, held={16, 17, 18})
     check([s_[1:] for s_ in st][:2] == [(1, 0x50), (2, 0x51)] and st[1][0] == 28,
@@ -1354,6 +1374,11 @@ def fair_land_tests(path, check):
 
 def main():
     path = sys.argv[1]
+    if len(sys.argv) > 2:                   # the built fighter_param.bin: his 0x51 / 0x52
+        import subprocess
+        out = subprocess.run([sys.executable, os.path.join(HERE, 'fighter_param.py'), 'get', sys.argv[2], '0x48',
+                              '0x51', '0x52'], capture_output=True, text=True, check=True).stdout.split()
+        JAB_PARAM[0] = (float(out[2]), float(out[5]))
     fails = []
 
     def check(ok, what):
