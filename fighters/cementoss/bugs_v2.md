@@ -21,3 +21,5 @@ Videos: the user's five Cemu clips (not committed). Each line is the user's repo
 14. The aimable specials can be aimed behind him. Wanted: never behind him.
 15. All the cement blocks are too small. Wanted: even the smallest pillar is taller than Cementoss.
 16. Wanted: MHUR's cancel windows where possible. Now only jab 1 can be used: it can't cancel into jab 2 / 3.
+17. The UI is too small and too high up. Wanted: the skill UI at least 2.5x its size, still around its current area
+    but closer to the fighter icon.
