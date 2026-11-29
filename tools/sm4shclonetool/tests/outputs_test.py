@@ -72,7 +72,8 @@ def main():
     check('... the data files untouched, the clones the same', (tree(os.path.join(out, 'INSTALL_TO_data')) == data1,
                                                                s.reg == reg1), (True, True))
     gp = os.path.join(out, 'INSTALL_TO_cemu', 'graphicPacks', 'Sm4shCloneTool_Clones')
-    check('... the Cemu graphic pack is there', sorted(os.listdir(gp)), ['patches.txt', 'rules.txt'])
+    check('... the Cemu graphic pack is there (2.2: with its registry file)', sorted(os.listdir(gp)),
+          ['patches.txt', 'rules.txt', PS.PACK_JSON])
 
     # later: a patched rpx
     s = sess(van, 'rpx')
@@ -119,12 +120,14 @@ def main():
 
 def sd_patches(out):
     """the Aroma patch files decoded: what the plugin applies (meta without source_sha1, the input file's SHA-1, which
-    the plugin doesn't read)"""
+    the plugin doesn't read; (2.2) nor the master record's input file SHA-1 / state: the master is its image)"""
     pd = os.path.join(out, 'INSTALL_TO_sd', 'wiiu', 'sm4shclonetool')
     got = {}
     for f in sorted(os.listdir(pd)):
         ps = PS.read_plugin(open(os.path.join(pd, f), 'rb').read())
         meta = {k: v for k, v in ps.meta.items() if k != 'source_sha1'}
+        if 'master' in meta:
+            meta['master'] = {k: v for k, v in meta['master'].items() if not k.startswith('input_')}
         got[f] = (repr(ps.sites), hashlib.sha1(ps.blob).hexdigest(), repr(ps.cave_relocs), repr(sorted(meta.items())),
                   repr(ps.titles), ps.version)
     return got
