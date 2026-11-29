@@ -37737,6 +37737,8 @@ float cem_wr_span() { return 240.0f; }  // ... over DashAccelSpan 4 s
 float cem_wr_push() { return 1.305f; }  // WallJumpInitialSpeed 600 cm/s, along the normal
 float cem_wr_rise() { return 2.384f; }  // WallJumpHeight 250 cm (32.6) under his gravity (fighter_param 0x18 0.08715)
 float cem_wr_sign() { return 1.0f; }    // the pitch's sign (ModelModule's rotation sense: not seen in game yet)
+float cem_wr_floor() { return 0.4995f; } // a floor: a normal's Y from cos 60 (Ch000 ActionParam.json MovableFloorDegrees
+                                        // 60; a wall: MovableWallDegrees_Max / Min +-30 from upright)
 
 int cem_wr_lt(float x0, float y0, float x1, float y1)      // the stage's solid lines between two points (world)
 {
@@ -37795,9 +37797,10 @@ void cem_wr_frame()
     {
         return;
     }
-    if (WorkModuleF(0, 0x0f0003d9) * lr > -0.5f || WorkModuleF(0, 0x0f0003da) > 0.7f || WorkModuleF(0, 0x0f0003da) < -0.3f)
+    if (WorkModuleF(0, 0x0f0003d9) * lr > -0.5f || WorkModuleF(0, 0x0f0003da) >= cem_wr_floor() ||
+        WorkModuleF(0, 0x0f0003da) <= -cem_wr_floor())
     {
-        return;                         // not a wall facing him
+        return;                         // not a wall facing him (MHUR: within 30 degrees of upright)
     }
     cem_wx = WorkModuleF(0, 0x0f0003d6);
     cem_wy = y;
@@ -37904,15 +37907,15 @@ int cem_wr_loop()
             return 0;
         }
     }
-    if (cem_tdy < -0.3f)
+    if (cem_tdy <= -cem_wr_floor())
     {
-        cem_wr_off(0xe, 0, 0);          // a ceiling: never along one
+        cem_wr_off(0xe, 0, 0);          // a ceiling (overhanging more than 30 degrees): never along one
         return 0;
     }
     cem_wr_place();
-    if (cem_tdy > 0.7f)
+    if (cem_tdy >= cem_wr_floor())
     {
-        cem_wr_pitch(0);                // a floor (over the top): running on
+        cem_wr_pitch(0);                // a floor (over the top, or a slope he could walk): running on
         GroundModule(0x2710, 0x1);
         func_16(0x4, 0);
         return 0;

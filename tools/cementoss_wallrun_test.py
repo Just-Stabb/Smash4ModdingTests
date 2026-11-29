@@ -175,23 +175,20 @@ def main():
     w3 = World()
     w3.add_lvd(yi)
     trail, ch, g, vm = run(path, w3, -66.0, 29.88, -1.0, frames=80)
-    check(trail and ch and ch[-1][0] == 0x4 and trail[-1][1] > 35.0,
-          'DxYorster (Yoshi\'s Island Melee), facing left on the left mound\'s 45-degree side: up its 60-degree face '
-          '(pitched %s), over its top: Run at (%.2f, %.2f) after %d frames %s' % (
-              sorted(set(t[2] for t in trail if t[2] is not None)), trail[-1][0] if trail else 0,
-              trail[-1][1] if trail else 0, len(trail), ch))
+    check(not trail, 'DxYorster (Yoshi\'s Island Melee), facing left at its left mound\'s 60-degree face: no wall run '
+          '(MHUR: a floor up to 60 degrees, MovableFloorDegrees)')
     # the jump at a slope / the top edge: the velocity's direction follows the surface's normal there
     w4 = World()
     w4.add_box(0.0, -10.0, 40.0, 0.0)
-    w4.lines += [(40.0, 0.0, 60.0, 30.0, -0.832, 0.555, False)]      # a 56-degree slope up to the right
+    w4.lines += [(40.0, 0.0, 50.92, 30.0, -0.9397, 0.342, False)]   # a 70-degree slope up to the right
     trail, ch, g, vm = run(path, w4, 36.0, 0.0, 1.0, frames=40, jump_at=8)
     vx, vy = i2f(vm.g.get(names('cem_wz'), 0)), i2f(vm.g.get(names('cem_wfy'), 0))
     v = 1.74 + 0.435 * 7 / 240.0
-    want = (0.555 * v - 0.832 * 1.305, 0.832 * v + 0.555 * 1.305 + 2.384)
-    check(trail and ch and ch[-1][0] == 0xB and all(t[2] == round(math.degrees(math.atan2(-0.832, 0.555)), 1)
+    want = (0.342 * v - 0.9397 * 1.305, 0.9397 * v + 0.342 * 1.305 + 2.384)
+    check(trail and ch and ch[-1][0] == 0xB and all(t[2] == round(math.degrees(math.atan2(-0.9397, 0.342)), 1)
                                                      for t in trail[2:-1]) and
           abs(vx - want[0]) < 0.02 and abs(vy - want[1]) < 0.02,
-          'a 56-degree slope: up it pitched %.1f, the jump at frame 8: (%.3f, %.3f) = the run along it + MHUR\'s push '
+          'a 70-degree slope: up it pitched %.1f, the jump at frame 8: (%.3f, %.3f) = the run along it + MHUR\'s push '
           'along its normal + rise %s' % (trail[-2][2], vx, vy, tuple(round(x_, 3) for x_ in want)))
     # the top edge: a jump the frame he is round it (on the floor above it is Run: the ground jump there)
     trail, ch, g, vm = run(path, w, 12.0, 0.11, 1.0, jump_at=24)

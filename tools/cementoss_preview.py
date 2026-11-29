@@ -243,5 +243,40 @@ def jumps(fdir, out, model, before=None):
     im.save(out)
 
 
+def wallrun(fdir, out, model):
+    """v2.6: his run turned to the surface as the wall run's MSC turns it (TransN pitched by atan2(N.x x facing, N.y),
+    the feet on the surface): a floor, a 70-degree slope, a wall, each made facing right and left, with the surface
+    drawn; from the game's camera"""
+    from PIL import Image
+    items, bones, bind = P.load(model)
+    pk = dict(omo.pac_read(os.path.join(fdir, 'motion', 'body', 'main.pac')))
+    run = omo.Omo(pk['FitMarioBodyMainA02Run.omo'])
+    size = 170
+    row = []
+    for lr in (1.0, -1.0):
+        for what, nx, ny in (('floor', 0.0, 1.0), ('slope 70', -0.9397 * lr, 0.342), ('wall', -1.0 * lr, 0.0)):
+            th = math.atan2(nx * lr, ny)
+            c, s_ = math.cos(th), math.sin(th)
+            pitch = np.array([[1, 0, 0], [0, c, -s_], [0, s_, c]])      # about the model's X (side) axis
+            posed = rot(P.pose(items, bones, bind, run, 10), pitch)
+            if lr < 0:
+                posed = rot(posed, np.diag([-1.0, 1.0, -1.0]))
+            img = P.draw(posed, size, (0.0, 0.0, 60.0), 90.0)
+            # the surface through his feet (the origin), along its tangent
+            tx, ty = ny * lr, -nx * lr
+            for k in range(-60, 61):
+                u = k * 0.5
+                px = int(round((u * tx / 60.0 + 0.5) * size))
+                py = int(round((0.5 - u * ty / 60.0) * size))
+                if 0 <= px < size and 0 <= py < size:
+                    img[py, px] = (40, 200, 90)
+            row.append(P.label(img, '%s, facing %s (pitch %.0f)' % (what, 'right' if lr > 0 else 'left',
+                                                                     math.degrees(th))))
+    im = Image.new('RGB', (len(row) * size, size))
+    for i, t in enumerate(row):
+        im.paste(Image.fromarray(t), (i * size, 0))
+    im.save(out)
+
+
 if __name__ == '__main__':
-    {'blocks': blocks, 'aims': aims, 'faces': faces, 'jumps': jumps}[sys.argv[1]](*sys.argv[2:])
+    {'blocks': blocks, 'aims': aims, 'faces': faces, 'jumps': jumps, 'wallrun': wallrun}[sys.argv[1]](*sys.argv[2:])
