@@ -316,7 +316,7 @@ damage motions only.
 Smash 4's crawl is the game's own common code once a fighter has it; what a kind that never crawled needs:
 - **The flag**: fighter_param **0x11B** (`0x1300011B`, squat_walk_enable; `reference/fighter_param_attributes.csv`
   column 285 "Has Crawl", its row 1 the ID) = 1 for kind 0x48 (`tools/fighter_param.py set`; the file v1 installed,
-  one byte changed, round trip OK). The flag's 13 fighters (Yoshi, Pikachu, Luigi, Bowser, Sheik, Wario, Zero Suit,
+  one byte changed, round trip OK). The fighters with the flag set (Yoshi, Pikachu, Luigi, Bowser, Sheik, Wario, Zero Suit,
   Diddy, Lucario, Rosalina, Wii Fit, Duck Hunt, Greninja, Pac-Man, + Giga Bowser, Wario-Man, Mega Lucario) are
   exactly the ones whose motion tables in the executable name SquatF / SquatB (checked: Lucario, Wario, Diddy, Duck
   Hunt, Greninja, Bowser, Luigi, Pac-Man, Pikachu, Rosalina, Sheik, Wii Fit, Yoshi; Mario's slots are empty).
