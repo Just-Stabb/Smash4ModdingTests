@@ -180,11 +180,12 @@ def export(in_path, reg, log=print, work=None):
     if imp.get('motions') or imp.get('articles'):          # (2.0) what the importer put in the executable
         ps.meta['imports'] = {'motions': {k: len(v) for k, v in (imp.get('motions') or {}).items() if v},
                               'articles': ['%s/%s' % (a['owner'], a['name']) for a in imp.get('articles') or []]}
-    log('patch set: %d words in the game (%s), cave %d bytes (%d relocated words, %d veneers); absolute game '
-        'addresses (moved with the game on a console): %s'
+    gs = ps.game_stats
+    log('patch set: %d words in the game (%s), cave %d bytes (%d relocated words, %d veneers); words with a game '
+        'address (moved with the game on a console): %d in the cave, %d game words, %d originals the loader relocates'
         % (len(ps.sites), ', '.join('%s %d' % (KIND_NAMES[k], sum(1 for s in ps.sites if s['kind'] == k))
                                     for k in sorted(KIND_NAMES)), ps.size, len(ps.cave_relocs), len(ps.veneers),
-           ', '.join('%s %d' % kv for kv in sorted(ps.game_stats['new'].items())) or 'none'))
+           sum(gs['cave'].values()), sum(gs['new'].values()), sum(gs['orig'].values())))
     return ps
 
 
