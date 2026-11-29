@@ -308,7 +308,8 @@ cave's calls and jumps back into the game go through small veneers whose scratch
 the target. The game's hooks into the cave: in Cemu absolute branches (Cemu's cave is below `0x02000000`); with the
 Aroma plugin (2.3) FunctionPatcher hooks (its memory is at `0x80000000` and up), whose jump stub clobbers r11 and ctr:
 the tool proves both unused at every hook (a `b` hook: written before they are read from its target on; a `bl` hook:
-the same from the hook, the cave code followed and back into the game) and stops the build if one is not.
+the same from the hook, the cave code followed and back into the game; a `b` hook on a called function's first word:
+by the ABI) and stops the build if one is not.
 
 What is verified (tests on the game's v288 executable): applied at the tool's own base, the patch set gives the patched
 rpx's memory image byte for byte; relocated where the plugin puts it (2.3: at `0x8xxxxxxx`, every hook through a

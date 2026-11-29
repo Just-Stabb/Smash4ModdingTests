@@ -39,7 +39,13 @@ is used at any hook (`patchset.far_hook_check`, with `ppcflow.py`, the liveness 
 - a `b` hook: r11 and ctr are written before they are read on every path from its target, through the cave and back
   into the game's code;
 - a `bl` hook: the same from the hook itself, the cave code it calls followed as code (its `blr` returns after the
-  hook), so neither a value the game left in r11 / ctr nor one the cave code was to keep reaches a read.
+  hook), so neither a value the game left in r11 / ctr nor one the cave code was to keep reaches a read;
+- else, a `b` hook on a function's first word (the game's word there is the prologue's `stwu r1, -N(r1)`, and the
+  game's code calls that address with a `bl`): dead by the Wii U's EABI (r11 and ctr are volatile and carry no
+  argument at a call). The path search alone can't prove it there when the function itself has a jump table (an
+  indirect `bctr` counts as reading everything): the importer's fighter_param_vl unload hook (`0x02EA5D64`, made when
+  an article is imported for another fighter's params). The hooks proven this way are listed in the meta
+  (`far_hook_check.abi`).
 
 A hook that fails stops the build (none does: 39 hooks, 18 `b` and 21 `bl`, for the tests' clone set; the one that
 first failed, Kirby's copy-id hook at `0x033EC060`, jumps back into the game with `lis r12 / addi r12 / mtctr r12 /

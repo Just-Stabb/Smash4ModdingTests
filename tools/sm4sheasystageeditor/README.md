@@ -14,7 +14,15 @@ game is replaced, and the game's files are never changed.
 More pictures in `screenshots/`: the side view with collision, a model imported and its collision, parts taken from
 another stage, the checks, high contrast and large text, the dialogs.
 
-**1.1.0** (this release): built on Sm4shCloneTool 2.2.0's core (`clonetool/` in the package): its builds now drop a
+**1.1.1** (this release): built on Sm4shCloneTool 2.3.0's core. Its Aroma output works on a real Wii U: the plugin
+(`clonetool/aroma/sm4shclonetool.wps`) makes its hooks through Aroma's FunctionPatcher, because Aroma puts a plugin's
+memory at `0x80000000` and up, out of reach of the game's branches (the 2.2 plugin refused there: "the plugin's memory
+(0x8...) is out of the game's branches' reach"). The Aroma patch files it builds are format 2 (their hooks checked for
+FunctionPatcher): **build your project again** and copy both the new `.wps` and the new `.patch` files to the SD card
+(the 2.3 plugin refuses an older patch, "rebuild it with Sm4shCloneTool 2.3"). Nothing else changed. See
+`clonetool/aroma/README.md`.
+
+**1.1.0**: built on Sm4shCloneTool 2.2.0's core (`clonetool/` in the package): its builds now drop a
 placed clone's transient sort shifts from the executable's marker, carry the clone list in the SD / Aroma patch file
 and the Cemu pack, and a clone of a vanilla fighter something was imported into gets that fighter's whole folder. A
 project the editor builds can be exported as a patch pack and merged in Sm4shCloneTool ("Master executable and patch
@@ -36,7 +44,7 @@ Sm4shCloneTool. See "Roadmap" for what comes next.
 
 ## Install
 
-1. Unzip `Sm4shEasyStageEditor_v1_0.zip` anywhere.
+1. Unzip `Sm4shEasyStageEditor_v1_1_1.zip` anywhere.
 2. Double-click **setup.bat** once (installs PySide6, moderngl, numpy and Pillow with pip).
 3. Double-click **run.bat** (the window) or use **run_cli.bat** (the command line).
 

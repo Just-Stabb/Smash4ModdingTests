@@ -366,7 +366,7 @@ def _classify(gens, vx):
             ps.veneers.append((at, tgt, use))
         struct.pack_into('>I', blob, off, _b(off, vby[vk], link))
     ps.blob = bytes(blob)
-    ps.far_check = far_hook_check(s0, kinds, targets, lread, into_cave)
+    ps.far_check = far_hook_check(s0, kinds, targets, lread, into_cave, vx)
     # relocations of the cave (plugin: base = LINK mod ALIGN) and its symbolic words (Cemu: any base)
     for key, t in sorted(kinds.items()):
         where, k = key
@@ -391,7 +391,7 @@ def _classify(gens, vx):
     return ps
 
 
-def far_hook_check(s0, kinds, targets, lread, into_cave):
+def far_hook_check(s0, kinds, targets, lread, into_cave, vx=None):
     """(2.3) every game -> cave branch (a hook) is made by the Aroma plugin through Aroma's FunctionPatcher: the hook
     word becomes `ba` to the module's jump stub, `lis r11 / ori r11 / mtctr r11 / bctr` to the plugin's memory
     (0x80000000 and up). So r11 and ctr are clobbered at every hook (and lr, by the plugin's own stub, at a `bl` hook,
@@ -399,16 +399,27 @@ def far_hook_check(s0, kinds, targets, lread, into_cave):
     - `b` hook: r11 and ctr dead at its target (written before they are read on every path through the cave and on,
       back in the game);
     - `bl` hook: the same from the hook itself, the cave code it calls followed as code (its blr returns after the
-      hook), so neither a value the game left in r11 / ctr nor one the cave code was to keep reaches a read.
-    A hook that fails is an error (the patch is not made). Returns {'b': n, 'bl': n, 'regs': [...]}."""
-    out = {'b': 0, 'bl': 0, 'regs': list(FAR_CLOBBERS)}
+      hook), so neither a value the game left in r11 / ctr nor one the cave code was to keep reaches a read;
+    - else, a `b` hook on a function's entry (the game's word there is the prologue's `stwu r1, -N(r1)` and the
+      game's code calls that address with a `bl`): dead by the Wii U's EABI, r11 and ctr being volatile and no
+      argument at a call (the path search can't see that through a function's own jump table: the vl unload hook).
+    A hook that fails is an error (the patch is not made). Returns {'b': n, 'bl': n, 'regs': [...], 'abi': [hooks
+    proven by the entry rule]}."""
+    out = {'b': 0, 'bl': 0, 'regs': list(FAR_CLOBBERS), 'abi': []}
     bad = []
+    called = None
     for a in sorted(s0):
         if kinds.get(('s', a)) != 'rel24_to_cave':
             continue
         w = s0[a]
         start = a if w & 1 else targets[('s', a)]
         dead = F.dead_at(lread, start, FAR_CLOBBERS, limit=FAR_LIMIT, follow=into_cave, consts=True)
+        if set(dead) != set(FAR_CLOBBERS) and not w & 1 and vx is not None and _is_prologue(vx, a):
+            if called is None:
+                called = _call_targets(vx)
+            if a in called:
+                dead = list(FAR_CLOBBERS)
+                out['abi'].append('0x%08X' % a)
         if set(dead) != set(FAR_CLOBBERS):
             bad.append('0x%08X (%s to cave 0x%X: %s live)' % (a, 'bl' if w & 1 else 'b', targets[('s', a)] - LINK,
                                                                ', '.join(r for r in FAR_CLOBBERS if r not in dead)))
@@ -416,6 +427,29 @@ def far_hook_check(s0, kinds, targets, lread, into_cave):
     if bad:
         raise PatchError('%d hook(s) would clobber live registers through Aroma\'s FunctionPatcher (r11 / ctr): %s'
                          % (len(bad), '; '.join(bad[:6])))
+    return out
+
+
+def _is_prologue(vx, a):
+    """the game's own word at a is `stwu r1, -N(r1)`: a function's first instruction"""
+    try:
+        w = vx.r32(a)
+    except KeyError:
+        return False
+    return w >> 16 == 0x9421 and w & 0x8000
+
+
+def _call_targets(vx):
+    """every address the game's code calls with a relative `bl` (its text section)"""
+    i = vx.text_index()
+    base, dat = vx.secs[i][3], bytes(vx.data(i))
+    out = set()
+    for n, (w,) in enumerate(struct.iter_unpack('>I', dat[:len(dat) & ~3])):
+        if w & 0xFC000003 == 0x48000001:
+            off = w & 0x3FFFFFC
+            if off & 0x2000000:
+                off -= 0x4000000
+            out.add((base + 4 * n + off) & 0xFFFFFFFF)
     return out
 
 
