@@ -114,17 +114,13 @@ def main():
     check('non-DLC 0x01', call(mu, 0x030A8D78, 0x7F008020, 0x01), 0)
     # DLC content record (0x030A8E58): new ids pass without reading the record list
     check('page-2 0x38 has its DLC content record', call(mu, 0x030A8E58, 0x7F008020, 0x38), 1)
-    # the loader applies relocations (unicorn doesn't): none may be left on a patched table pointer
-    d, _s, _e, secs = R.load(sys.argv[1])
-    left = []
-    for sec in secs:
-        if sec[1] == 4:  # SHT_RELA
-            data = R.section_data(d, sec)
-            for o in range(0, len(data), 12):
-                off = struct.unpack('>I', data[o:o + 4])[0]
-                if any(a <= off < a + 4 for a in C.TABLE_SITES):
-                    left.append(hex(off))
-    check('no relocation on the patched table pointers', left, [])
+    # the loader applies relocations (unicorn doesn't): none may be left on a patched table pointer, but one that
+    # gives the patched word itself (Sm4shCloneTool 2.4 adds those for its words with an address, so a console's
+    # loader moves them with the game)
+    from kind_expand_test import stale_relocs
+    import kind_expand as K
+    left = [hex(a) for a in stale_relocs(K.Image(sys.argv[1]), [a & ~3 for a in C.TABLE_SITES])]
+    check('no relocation on the patched table pointers (but the ones that give the word itself)', left, [])
     print('FAILS', fails)
     sys.exit(1 if fails else 0)
 

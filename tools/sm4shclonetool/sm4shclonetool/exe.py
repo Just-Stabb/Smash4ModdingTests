@@ -334,7 +334,9 @@ def weapon_kinds(reg, imported=False):
 # ---------------------------------------------------------------- build
 def generate(view, base, reg):
     """run the generators on the vanilla view file `view` with the tool's code space at `base`:
-    {'words': {address: word}, 'relocs': [...], 'parts': {name: count}, 'layout': ..., 'end': code space end}"""
+    {'words': {address: word}, 'relocs': [...], 'parts': {name: count}, 'layout': ..., 'end': code space end,
+    'game_refs': (2.4) [(address, kind, absolute address, word)]: the addresses the generators made themselves, as they
+    declared them (ppcasm.GAME_REFS)}"""
     import kind_expand as K
     import weapon_expand as W
     import base_effects_cave as BE

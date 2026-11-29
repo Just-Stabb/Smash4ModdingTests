@@ -163,6 +163,33 @@ def reads_before_write(img_mem, start, regs, limit=12):
     return False
 
 
+def stale_relocs(img, addrs):
+    """the words of addrs a relocation of the patched file still names with another value than the word itself.
+    (Sm4shCloneTool 2.4 adds a relocation entry for each of its words with an address of the game or of its code
+    space, so a console's loader, which moves the game, moves them too: each gives the word as it is at the link
+    address; a relocation the build forgot to move off a patched word gives the game's old value)"""
+    want = set(addrs)
+    sym = next(R.section_data(img.d, sec) for sec in img.secs if sec[1] == 2)
+    out = set()
+    for sec in img.secs:
+        if sec[1] != 4:
+            continue
+        data = R.section_data(img.d, sec)
+        for o in range(0, len(data), 12):
+            off, info, add = struct.unpack('>IIi', data[o:o + 12])
+            a = off & ~3
+            if a not in want:
+                continue
+            t = info & 0xFF
+            tgt = (struct.unpack('>I', sym[16 * (info >> 8) + 4:16 * (info >> 8) + 8])[0] + add) & 0xFFFFFFFF
+            w = img.w(a)
+            v = {1: lambda: tgt, 4: lambda: (w & 0xFFFF0000) | (tgt & 0xFFFF), 5: lambda: (w & 0xFFFF0000) | (tgt >> 16),
+                 6: lambda: (w & 0xFFFF0000) | (((tgt + 0x8000) >> 16) & 0xFFFF)}.get(t, lambda: None)()
+            if v != w:
+                out.add(a)
+    return sorted(out)
+
+
 def main():
     argv = sys.argv[1:]
     others = []
@@ -228,9 +255,9 @@ def main():
                 bad.append((hex(a), what, cs))
     check('cave code: %d assembled words and %d copied case words decode as intended' % (ncode, ncopy), bad, [])
     # relocations left on in-place words
-    rel = pimg.relocs()
-    left = [hex(a) for a in B.inplace if a in rel]
-    check('no relocation left on a patched in-place word (%d moved)' % len(B.reloc_args()), left, [])
+    left = [hex(a) for a in stale_relocs(pimg, B.inplace)]
+    check('no relocation left on a patched in-place word (%d moved; but the ones that give the word itself, which '
+          'Sm4shCloneTool 2.4 adds for its words with an address)' % len(B.reloc_args()), left, [])
     # overlap with the other caves
     mine = set(B.words)
     for path in others:

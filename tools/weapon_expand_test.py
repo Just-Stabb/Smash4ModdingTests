@@ -99,7 +99,9 @@ def main():
         theirs = set(read_args(p))
         check('no overlap with %s' % os.path.basename(p), sorted(mine & theirs)[:4], [])
     check('the patched RPX has every word', [hex(x) for x in sorted(mine) if pimg.w(x) != B.words[x]][:4], [])
-    check('no relocation left on a patched in-place word', [hex(x) for x in B.inplace if x in pimg.relocs()][:4], [])
+    from kind_expand_test import stale_relocs
+    check('no relocation left on a patched in-place word (but the ones that give the word itself: Sm4shCloneTool 2.4\'s '
+          'for its words with an address)', [hex(x) for x in stale_relocs(pimg, B.inplace)][:4], [])
     check('cave within 0x%08X-0x%08X' % (W.CAVE, W.LIMIT), W.CAVE <= min(x for x in mine if x >= W.CAVE) and
           info['cave_end'] <= W.LIMIT, True)
 

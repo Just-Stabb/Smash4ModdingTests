@@ -23,6 +23,13 @@ Where the cave goes:
 - Cemu: in a code cave at an address Cemu chooses (256-aligned, 0x01800000 up): every base-dependent word is written
   as an expression of the cave's symbol (_cave + offset, ha() / lo() of it), HA16 paired with its LO16 to know the
   full address.
+
+(2.4) Where the game itself is: a Wii U loads cross_f.rpx's code at 0x0C000000, not at the 0x02000000 the file is
+linked for (Cemu's), and relocates it (gamerel.py). Every word with an absolute address of the game in it is found
+(_game_classify: the generators' copies by the shadow run, the addresses they make by their declarations, the veneers'
+targets) and written to the format 3 file with the relocation of each game word's original; the plugin finds the
+game's code and data at run time (console_probes, find_layout) and moves all of it (apply_far's deltas). The patched
+rpx gets relocation entries for its own words (rpx_relocations, exe.add_game_relocs).
 """
 import json
 import os
