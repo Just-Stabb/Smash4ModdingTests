@@ -7,6 +7,10 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## Status: v2 (`scratchpad/cementoss_v2.zip`, over v1): his three specials with cement collision, the skill HUD, MHUR sounds / voice, the facing fix, Ch000's shared animations, the air tech
+
+v2 is described in "v2" below; v1's notes follow it unchanged (where v2 changed something, v2's section says so).
+
 ## Status: v1 (`scratchpad/cementoss_v1.zip`): playable slot, model, animations, placeholder UI, jab / forward air
 
 Install over everything installed so far (the newest: corrin_cyan_trail_v1's exe_v46z_gkb21 and every data package
@@ -170,6 +174,196 @@ chain, the forward air's tracking (energy 3 / 1 in an aerial is Hero's fix 88 pa
 Mario moves' hitboxes on his bones, the hurtboxes, the ledge hang, the portraits / CSS, the loser panel framing, the
 sounds with Mario in the match.
 
+## v2
+
+Install over v1 (no wrapper folder: `INSTALL_TO_code/cross_f.rpx` = **exe_v46z_gkb21_cem3**, sha1 3869497d...;
+`INSTALL_TO_data/` fighter/cementoss and ui/info/dmg). The scope the user set: his three specials as designed
+(`design.md`), cement with growing collision, magazines, the skill HUD, MHUR's sounds / voice, the facing fix,
+Ch000's shared animations, the air tech. Not in v2: effects (MHUR's are Cascade particle systems: none built; to do),
+level-up cards (levels are variables, fixed at 1: below), Plus Ultra, the up special (the user's), his art.
+
+### The executable (exe_v46z_gkb21_cem2 -> exe_v46z_gkb21_cem3)
+
+Two patches on v1's executable, nothing else changed (Greninja's descriptor case 0x04BAB6D4 = 0x04BF49E0, Kirby's copy
+pool cave / hook and the sound-alias row 0x04BAE12C compared word for word: unchanged; `import_call_check` 0):
+- `tools/cementoss_cave.py` (C: `tools/cementoss_cave.c` + `cementoss_cave_hooks.S`, clang for the 750, ld.lld at
+  0x04BF8000): the text grown to 0x04C00000. **The cement table**: any object may own one box of stage collision
+  (docs/runtime-collision.md's recommendation): made with the game's own ground creator (0x02D49F2C: a solid box is
+  Mario Maker's 5-vertex block, a passable slab one 0x2000 line), reshaped every frame its owner rewrites it (vertex
+  move 0x02D5D668 + recompute 0x02D5C3F4: the box grows, riders carried by the game's moving-ground code), removed
+  through the game's queue (0x02D4A27C); a safety pass (a fighter in a new / grown box is put on top or out of the
+  nearer side; "held" while one stands where it would appear); the pools checked before every create (grounds +48,
+  lines / vertices +240, handles +48 raised in the manager's sizing, computed path and Stage Builder's), at most 40
+  boxes alive, a box not rewritten for 20 frames (owner gone) removed, all cleared at the manager's init. The
+  user_entry variables CEM_X0 ... CEM_LIVE (0x0F0003DB - 0x3E1) and the HUD words CEM_HUD_A / _B / _G (0x3E2 - 0x3E4)
+  on the hv_var chain before Line_Test's. **The HUD**: a hook on the damage panel's update (vtable 0x10087214 +0x3C,
+  chained after Greninja's gauge / the trait badge) shows "cemhud_mc" on a Cementoss's panel and drives its frames. **His
+  motion table**: 8 of Mario's special slots for kind 0x48 renamed to his new animations (0x212 SpecialNShot, 0x216
+  SpecialAirNShot, 0x21A SpecialSHold, 0x21B SpecialSEnd, 0x21E SpecialAirSDive, 0x21F SpecialAirSLand, 0x220
+  SpecialAirSEnd, 0x22A PassiveAir).
+- `tools/weapon_expand_append.py --append-at 0x04BFD000 --append-limit 0x04C00000` (the grown space): his four articles,
+  weapon kinds **0x1A5 cemball, 0x1A6 cempillar, 0x1A7 cemwall, 0x1A8 cemslab** (Mario's fireball copies with their own
+  singletons, the fireball's native per-frame code off: `nop2` 0x1C / 0x3C, port_check W1), after Greninja's reserved
+  0x1A1 - 0x1A4 (`reserved_weapon_kinds`); his article list 0x0, 0x1, 0x2, 0x4, 0x5, 0x1A5 - 0x1A8.
+
+**The next build on top of this one** (Greninja's or anyone's): build on exe_v46z_gkb21_cem3; the cement cave owns
+0x04BF8000 - 0x04BFD000, the appended kinds 0x04BFD000 - 0x04C00000, the hv_var chain's 0x3DB - 0x3E4 and the damage
+panel vtable +0x3C (chain to it, as it chains to the previous one).
+
+Tests: `tools/cementoss_cave_test.py` (unicorn on the game's own ground manager, constructed and sized by its own code):
+71 checks, 0 failures (the words, the slack, the motion table; create / grow / ray hits / platform / remove / safety
+push / owner sweep / pool limits / reset; the HUD words and frames on a fake panel). `weapon_expand_append.py test`:
+the four kinds through the 13 switches, descriptors, getters, accessors, path builders, singletons (nop2 slots lead to
+a blr), the article list; its 22 failures are the known ones (the by-design "cave within", Greninja's 0x1A1 - 0x1A3 not
+in the spec, the motion info check that fails the same for Byleth's arrows / whip).
+
+### The specials (`cementoss.c` "Cementoss v2", `fighters/cementoss/weapons/*.c` from `tools/cementoss_articles_msc.py`)
+
+Damage = MHUR's / 7.5 (alpha ball 5.3 - 8, pillar 8 - 10.7; beta wall 16.7 - 24; gamma ball 5.9 - 8, slab 9.7 - 13.3,
+level 1 - 9). Levels: `cem_lv_a / b / g` (MSC globals, 1 until the cards come: everything below reads them: shots,
+reloads, penalties, size+ at 4 and 9, MHUR's L1 / L2 / L3 cement variation at 1-3 / 4-8 / 9).
+- **Magazines** (design.md's table): a use spends a shot; shots reload one at a time after the delay; emptying it
+  starts the penalty (its delay, then its reload). Refilled at the match start and after a KO.
+- **alpha, Pillar Split** (neutral, status 0x152): held (at most 3 s), aimed with the stick (13 steps of 15 degrees
+  from straight down to straight up; a back input turns him), the arms / bust / waist follow the aim (the hold pose is
+  ab001 frame 5 with the aim applied procedurally: MHUR's ai000 - ai005 poses are mesh-space additive and could not be
+  checked). On release the throw (ab001 2 - 24, its strip per aim): the cement ball (speed 3.2, 2 s) flies; where it
+  meets the stage a pillar rises (18 frames) out of the surface's normal (floor, wall or ceiling): 42 tall x 9 wide at
+  level 1 (x1.15 / x1.3 at 4 / 9), solid, 30 s, at most 7 (the oldest goes). Fired at his feet, he rides it up (its
+  top carries him).
+- **beta, Load-Bearing Wall** (side, 0x153): ground sa000 (the slam, the wall starts 14 in front) -> sa001 hold (at
+  most 90 frames) -> sa002; air sa010 flip -> sa011 dive (falls at 3.2 until he lands, at most 90 frames; sa013 if it
+  ends in the air) -> sa012 landing slam -> hold -> rise. While held the tip grows 2.5 a frame where the stick points:
+  left / right along the stage, up / down into / out of the screen (Z, at most 36 deep), never back behind its start on
+  its first line (a reversal is ignored) unless it has been into Z and come back, and around his body (in, along, back
+  out) rather than through it; it waits at a ledge (no floor ahead: Line_Test). Each turn starts a new section (an article: at
+  most 16 a wall); the whole wall is 100 / 115 / 130 long at most by level (30 at least, a tap), 18 tall x 3.2 thick
+  (x size), standing 50 s; collision where a section crosses the stage plane (its on-plane part as a solid box; a
+  section crossing in Z: its thickness). At most 3 walls (the oldest goes) and 16 sections alive.
+- **gamma, Structural Slab** (down, 0x155): sa040 / sa050 start (10 frames), the arms-forward part (5 - 22) looped
+  while held and aimed (a slight air stall: fall speed 0.6), the fling on release: the ball (speed 2.6) becomes a
+  passable slab where it lands (32 x 3 at level 1, x size; spreads in 15 frames), 30 s, at most 3; he is pushed 1.2
+  away from the aim and his momentum is kept x1.1.
+- Cement **grows with its collision** every frame (the model's joints and the box from the same length); a fighter in
+  the way stops a pillar / slab growing until he is clear (nobody inside); riders are carried; at the end it shrinks
+  away and its collision goes with it.
+- Hitboxes: each article's game script is one Extra_Special_Hitbox whose damage / size are its MSC's VAR_0 / VAR_1
+  (size 0 = off): the ball while flying, the pillar / slab / wall section while growing.
+
+### Skill HUD (`tools/cementoss_hud_flx.py`, cave `cem_panel`)
+
+MHUR's own skill slot (WBP_UniqueInfo) rebuilt from its sprites (no art made): the magazine base, the skill picture,
+the alpha / beta / gamma type mark, the yellow magazine bar (shots / max), the dark red reload bar, "Lv." + digit. Three
+slots in a row **above his damage panel** (2.5 x the portrait hexagon's width, centred 0.55 of it to the right, its
+bottom 0.62 of the hexagon's height above the hexagon's top), on his panel only; a skill in its penalty reload is
+dimmed. The data: `ui/info/dmg/dmg.flx` + `texlist.lst` (the newest installed, Greninja's beetle safety v1, + texture
+slot 137 `img-00137.nut`, id 0x2800FE32). Previews: `hud_row.png`, `hud_panel1.png`, `hud_panel3.png`.
+
+### Sounds and voice (`tools/cementoss_sound.py`)
+
+His own banks (ids 46224 / 46225 from v1) with MHUR's audio swapped in by tone index (Mario's labels and volumes kept;
+the packed audio rebuilt without the replaced tones'): se swings / dash / aerial whooshes <- SeCh101_Attack1 /
+AttackKillWhoosh; the specials' tones <- SeCh101's shot, wall rise, wall crash, Unique3 charge / shot (played from MSC:
+`cem_sound`, alpha's shot, the pillar, beta's start / dive / landing, gamma's hold / fling, the slab). Voice: every one
+of Mario's 50 named tones but his name call <- VoCh101 (attacks: Attack1 / AttackAir1 / AttackS / M / L / L2 /
+AttackCharge variants; damage: DamageMedium / BlowOff / Hard / Light; KO: DamageDead; Climb, Recover (tech), ItemGet,
+Jump, DamageSurprise (teeter, dizzy), DamageKnockDown (sleep); taunts: chat emotes Emotion000-002; wins: Win, ResultS,
+ResultA); the specials' lines (AttackUnique1M / Unique2M / UniqueAir2M / Unique3M) on Mario's unused 046 - 049.
+Kept Mario's: footsteps, landing, jumps, rolls, smash charge sounds, the up special and Final Smash sounds (MHUR has no
+such cue in the upload), the cheer bank. The cement crumble at the end of a block is silent (an article plays no fighter
+sound: to do).
+
+### Facing fix (the user's v1 report: walk / forward air facing the camera)
+
+MHUR's forward is the model's +Z turned 20 degrees toward the camera (`ue4_config.json` yaw -20; v1's -72 put his
+front to the camera). Every MHUR-sourced motion rebuilt; Mario's retargeted motions byte for byte as v1 (247 same, the
+46 that differ are exactly the MHUR-sourced ones). Proof: `tools/cementoss_facing.py` (chest / feet yaw, 0 = his
+facing; Mario's in the same measure) and game-camera sheets side by side with Mario: previews `facing_*.png` (Wait1,
+WalkMiddle, Dash, Run, AttackAirF, Attack11, the crouch, damage, rolls, down, capture, the air tech, the specials).
+
+### Ch000 shared animations (`motions.json`, `"Ch000:"` pieces; `tools/cementoss_build.py motions --ch000`)
+
+MHUR's shared character's clips retargeted rotation-only onto his bind (Ch000's bind differs: pelvis height x
+84.9 / 90.3), re-timed to Smash's frame counts ("frames": "base"), the same facing rule:
+
+| Smash motion | MHUR clip |
+|---|---|
+| Squat / SquatWait (+Item) / SquatRv | co151 CrouchBegin / co150 CrouchIdle / co152 CrouchEnd |
+| DamageHi1 / N1 / Lw1 | dm102 DmgFrontNagara (yaw 10) |
+| DamageHi2-3 / N2-3 / Lw2-3 | dm110 DmgFrontWeak (yaw 10) |
+| DamageAir1-3 | dm118 DmgFrontWeakAir (yaw 10) |
+| DamageFlyN / Top, Hi, Lw, Roll | dm020 BlowOffBack, dm029 BlowOffFront, dm019 FallOffBack, dm023 BlowOffBackMomi |
+| DamageElec | dm050 DmgElectricShock |
+| DownBoundU / WaitU / StandU | dm030 KnockDownFaceUp (its last frame for the wait) / dm080 GetUpFaceUp |
+| DownBoundD / WaitD / StandD | dm031 KnockDownFaceDown / dm101 DownFaceDown / dm081 GetUpFaceDown |
+| Passive (ground tech), PassiveStandF | dm090 RecoverFront, co050 AvoidF |
+| FuraFura, FuraSleepLoop | dm040 DmgStun |
+| CaptureWaitHi / Lw, CapturePulledHi / Lw, CaptureDamageHi / Lw, CaptureJump | dm060 DmgCaptured, dm055 DmgCaught 0-20 / 20-40, dm061 DmgCapturedAir |
+| EscapeF (forward roll) | co050 AvoidF, turned -70 over 25-85 % (the roll ends facing back, as Smash's) |
+| LightGet / HeavyGet, LightEat | co160 PickUpItem, co161 UseItemStart |
+| PassiveAir (new, the air tech) | co055 PassiveAir |
+
+Kept Mario's, and why: SquatF / SquatB (co153 / co154): Mario can't crawl (no such status for him); EscapeB, EscapeN,
+PassiveStandB: MHUR has only a forward dodge roll; FuraFuraStart / End, FuraSleepStart / End, CaptureCut: no matching
+clip (the loops are mapped); dm065 - dm067 (freezing): Smash's freeze is a held pose, no motion; co162 / co163 UseItem:
+Smash's item uses are throws / swings (Mario's fit); the other dm1xx variants (back / side hits): Smash 4 has front
+damage motions only.
+
+### Air tech (status 0x157, `cem_tech_*`; the user's design)
+
+Tumble recovery only: tumbling in the air after hitstun (DamageFall), the jump button does the tech instead of the
+double jump (the double jump is still there otherwise). co055 PassiveAir; intangible its first 10 frames only (leaving
+the status ends it: nothing lingers); actionable from frame 16 (aerials, jump, air dodge, specials), Fall at its end
+(25); momentum x0.3; the stick at its first frame picks a direction (8 directions; neutral none): a 12-unit shift over
+the first 8 frames, then 0.5 a frame extra that way; once per airborne stint (reset on landing, the ledge, being hit).
+
+### Sm4shCommand
+
+Script / motion names (`ModAnimNames.txt`: his 8 new body slots, his articles' 16 scripts with their animations),
+the CEM_* variable aliases, their help in New Commands' overview and Float_Var_Compare's / SET_FLOAT's help with
+examples (`acmd_ext_help.py`, Events.cfg regenerated; every example compiles and round-trips). The package's
+`OPTIONAL_Sm4shCommand/` holds the three data files (no exe change).
+
+### Tests
+
+- `tools/cementoss_msc_test.py` (cementoss.mscsb): 0 failures: magazines (shots, delays, reloads, penalties, levels,
+  the HUD word), aim steps and the back turn, alpha's hold / release / 180-frame cap / throw frame / ball code, gamma's
+  stall / fling / push / momentum, beta's steering (no reversal on its first line, Z turns, depth cap, facing left,
+  ledge wait, the detour around him), the air tech (directions incl. diagonals, both facings, intangibility only in
+  it, act-out leaves none, once per stint), the specials' sounds. msc_stack_check 0 problems (globals 111 / 128); the
+  articles' four mscsb 0 problems.
+- `tools/cementoss_cave_test.py` 71 / 0, `weapon_expand_append.py test` (above), `import_call_check` 0.
+- Renders: `blocks.png` (each block at growth stages and L1 / L2 / L3), `aims.png` (the specials' poses at several
+  aims), the facing sheets, the HUD.
+- `tools/port_check.py cementoss cementoss_v1.zip pkg_v2`: 3 errors, all v1's non-Ultimate ones below (P1 stats-base:
+  Mario's stats on purpose; R1 win-camera: MHUR has none; E12 effect-leak: Mario's own fireball-variant hand fire in
+  his custom-move slots, 6 scripts now (v2 emptied two)). v1's M8 (the motion table naming animations main.pac lacked)
+  is gone with v2's main.pac. W1 (the fireball's native code in his articles) was real and is fixed (nop2). WARNs as
+  v1: A1, E1, E3, F1, and C4 on the air tech's shift (world X on purpose: the stick's direction on screen, tested
+  facing both ways).
+
+### Defaults chosen (not in the design; the user may change them)
+
+Hold times: alpha 3 s, beta 90 frames (and a 90-frame dive cap), gamma until release (stall 0.6); block sizes above
+(pillar 42 x 9, wall 18 x 3.2 (100 - 130 long), slab 32 x 3, x1 / 1.15 / 1.3 by level); no block health (cement
+stands its full time; MHUR's health values are not on the page); caps: 7 pillars, 3 walls / 16 sections, 3 slabs, 40
+collision boxes in all; HUD placement above the panel (above).
+
+### Approximations
+
+The aim poses are procedural (rotations of waist / bust / shoulders on MHUR's throw), not MHUR's additive ai poses;
+article turns for wall / ceiling pillars use one sign rule (`cm_zsign`) not yet seen in game; the HUD's L1 / L2 / L3
+pictures are the same image (the variants' pictures are not in the upload); the skill sounds are MHUR's cues on the
+closest moment (MHUR's own cue timing is in its Blueprints, not read).
+
+### Not yet tested in game
+
+Everything new: the cave's grounds in a real match (layer pick, carry of riders on moving cave grounds, the safety
+push's writes, the raised pool reserve on the heap), the articles (op 7 joint translation on weapon joints, the
+0x2717 turn signs, the fireball base with nop2), the HUD (placement in the flx, frames / visibility), the specials'
+feel, the sounds' timing and volume, the air tech's intangibility clear, gamma's ground push (energy 3), one pending
+spawn at a time (VAR_24 mail).
+
 ## Rebuild
 
 Inputs: his rip (`SRC` = `.../Ch101`), Mario's vanilla fighter folder (the user's `mario - Copy.zip`), the user's newest
@@ -192,6 +386,26 @@ python3 tools/cementoss_msc_test.py KF/fighter/cementoss/script/msc/cementoss.ms
 ```
 Executable: as "The slot" above, then sound_alias_cave's table row (`sound_alias_cave.build()` against the executable:
 only the 0x48 row differs).
+
+v2 (over v1's KF; ASSETS = the MHUR asset library, CH000 = MHUR's Ch000 export, E = a work folder):
+```
+python3 -I tools/cementoss_build.py motions SRC MARIO KF/fighter/cementoss --ch000 CH000
+python3 -I tools/cementoss_build.py articles SRC MARIO KF/fighter/cementoss
+python3 tools/cementoss_build.py v2scripts KF/fighter/cementoss
+python3 tools/cementoss_build.py msc KF/fighter/cementoss
+python3 tools/cementoss_articles_msc.py --compile KF/fighter/cementoss
+python3 tools/cementoss_sound.py V1/fighter/cementoss/sound ASSETS KF/fighter/cementoss/sound
+python3 -I tools/cementoss_hud_flx.py INSTALLED/ui/info/dmg ASSETS OUT/ui/info/dmg
+python3 tools/weapon_expand_append.py CEM2.rpx KINDS_V1.json tools/extra_kinds.json E/weap_args.txt \
+    --append-at 0x04BFD000 --append-limit 0x04C00000
+python3 tools/cementoss_cave.py --rpx CEM2.rpx --out E/cave_args.txt
+python3 tools/rpx_patch.py CEM2.rpx CEM3.rpx $(cat E/cave_args.txt) $(sed 's/grow:0x[0-9A-F]* //' E/weap_args.txt)
+python3 tools/cementoss_cave_test.py CEM2.rpx CEM3.rpx E/weap_args.txt
+python3 tools/weapon_expand_append.py test CEM3.rpx CEM2.rpx KINDS_V1.json tools/extra_kinds.json 0x04BFD000 0x04C00000
+python3 tools/cementoss_msc_test.py KF/fighter/cementoss/script/msc/cementoss.mscsb
+python3 tools/port_check.py cementoss cementoss_v1.zip cementoss_v2.zip
+```
+KINDS_V1.json: extra_kinds.json as v1 built it (Cementoss's record without "weapons").
 
 ## MHUR cooked assets (`tools/ue4_cooked.py`; the asset library for v2 / v3)
 
