@@ -636,6 +636,9 @@ def main():
         except PS.PatchError:
             py_refused = True
         mall = {a: w ^ 4 for a, w in mem.items()}         # (2.3.1) every word different: a mod's whole executable
+        mpat = dict(mem)                                   # (2.3.2) the patched rpx of this project in use
+        for st in ps.sites:
+            mpat[st['addr']] = words[st['addr']] if st['kind'] == PS.K_ABS else mpat[st['addr']] ^ 4
         cases = [('a word of the game changed (another mod)', run_host(exe, work, pb, m3, FAR_BUF, tid, 288), '6'),
                  ('a damaged file', run_host(exe, work, bytes(bad), mem, FAR_BUF, tid, 288), '1'),
                  ('another title (Mario Kart 8)', run_host(exe, work, pb, mem, FAR_BUF, 0x000500001010EC00, 288), '3'),
@@ -648,7 +651,9 @@ def main():
                  ('(2.3) a cave and stubs bigger than the plugin\'s %d KB' % PS.AROMA_CAVE_KB,
                   run_host(exe, work, PS.plugin_bytes(big), mem, FAR_BUF, tid, 304), '5'),
                  ('(2.3.1) a modified executable (every word different, update v304)',
-                  run_host(exe, work, pb, mall, FAR_BUF, tid, 304), '6')]
+                  run_host(exe, work, pb, mall, FAR_BUF, tid, 304), '6'),
+                 ('(2.3.2) the tool\'s patched cross_f.rpx of this project in use (both routes at once)',
+                  run_host(exe, work, pb, mpat, FAR_BUF, tid, 304), '6')]
         for what, r, code in cases:
             check('the plugin\'s C code refuses %s (rc %s: %s) and writes nothing' % (what, r.get('rc'), r.get('msg')),
                   (r.get('rc'), r['w'], r['p'], r.get('changed')), (code, [], [], '0'))
@@ -656,6 +661,8 @@ def main():
         check('2.3.1: a mostly different executable is named as a modified cross_f.rpx in use (%s)' % cases[7][1].get('msg'),
               ('modified cross_f.rpx' in cases[7][1].get('msg', ''), 'modified' in cases[0][1].get('msg', '')),
               (True, False))
+        check('2.3.2: the patched rpx in use is named as both routes at once (%s)' % cases[8][1].get('msg'),
+              'not both' in cases[8][1].get('msg', ''), True)
 
     # ---------------------------------------------------------------- Cemu
     text, multi = PS.cemu_patches(ps, [PS.V288_CEMU_HASH])

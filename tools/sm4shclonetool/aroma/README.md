@@ -106,6 +106,12 @@ modified executable: a mod's `code/cross_f.rpx`, for example through SDCafiine o
 written. Start the game with its own executable (turn that mod's code replacement off) to use the plugin. Messages
 stay on screen for 20 seconds (2.3.1) and are also in Aroma's log.
 
+## "the clones are already in the game's executable ... not both"
+
+(2.3.2) The tool's patched `cross_f.rpx` is the executable in use (for example loaded by SDCafiine from your SD card)
+while the plugin is on too: the clones are already there. Use one route: the plugin with the game's own executable,
+or the patched `cross_f.rpx` without the plugin (remove `sm4shclonetool.wps` or the patch file).
+
 ## When Aroma does not load it
 
 Aroma says why it skipped a plugin in a notification at boot (and on its log, `udplogserver`). Read the end of the line:

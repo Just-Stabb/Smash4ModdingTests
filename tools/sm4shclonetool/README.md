@@ -29,6 +29,11 @@ Cemu's v288) as v304, so the update's number is no longer checked; the plugin st
 the original first and refuses a different build or another mod. Replace `sm4shclonetool.wps` on the SD card; patch
 files are unchanged.
 
+**2.3.2: one route at a time.** When the game is already running the tool's patched `cross_f.rpx` (for example
+loaded by SDCafiine) and the plugin is on too, the plugin now says so: "the clones are already in the game's executable
+... use the plugin OR the patched cross_f.rpx, not both", writing nothing. Use the Aroma plugin with the game's own
+executable, or the patched executable without the plugin.
+
 **2.3.1: notifications you can read.** The plugin's error notification now stays on screen for 20 seconds (the
 "clone patch applied" line 8 s), and when most of the game's words are not the originals it says what that means: a
 modified `cross_f.rpx` is in use (a mod's executable, e.g. loaded by SDCafiine). The plugin patches the game's own

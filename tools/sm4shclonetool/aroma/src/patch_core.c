@@ -146,6 +146,22 @@ int s4ct_apply(const uint8_t *d, uint32_t n, uint64_t tid, int update_version, u
         }
     }
     if (res->bad) {
+        /* 2.3.2: the patch's own words already there (its absolute words: they don't depend on where the cave goes) =
+         * the tool's patched cross_f.rpx of this project is the executable in use: both routes at once */
+        uint32_t abs_sites = 0, already = 0;
+        for (uint32_t i = 0; i < nsites; i++) {
+            const uint8_t *s = d + sites + 16ull * i;
+            if (be32(s + 12) != S4CT_K_ABS)
+                continue;
+            abs_sites++;
+            if (env->mapped(env->ctx, be32(s)) && env->read(env->ctx, be32(s)) == be32(s + 8))
+                already++;
+        }
+        if (abs_sites && already * 2 > abs_sites) {
+            snprintf(res->msg, sizeof(res->msg), "the clones are already in the game's executable (the tool's patched "
+                     "cross_f.rpx is in use): use the plugin OR the patched cross_f.rpx, not both");
+            return S4CT_ERR_ORIGINAL;
+        }
         /* 2.3.1: most of the words different = the whole executable is modified (a mod's cross_f.rpx in use,
          * e.g. through SDCafiine / a code folder), not a different update */
         if (res->bad * 2 > nsites)
