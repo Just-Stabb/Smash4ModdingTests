@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 import nud_preview as P  # noqa: E402
 import omo  # noqa: E402
 
-FULL = {'cempillar': 64.9, 'cemwall': 64.9, 'cemslab': 65.3}       # MHUR's meshes at his scale (v2.3: one size a level)
+FULL = {'cempillar': 32.5, 'cemwall': 32.5, 'cemslab': 65.3}       # v2.4: pillar / wall at half MHUR's (bug 28)
 
 
 def grown(names, k, tip, base, frames=1, axis=2):
@@ -89,6 +89,21 @@ def blocks(fdir, out, body=None):
             row.append(P.label(P.draw(man + posed, size, (0.0, 35.0, 150.0), 90.0, floor=(0.0, -70.0, 70.0)),
                                '%s L1 + him (23.5)' % art[3:]))
     tiles.append(row + [np.zeros((size, size, 3), np.uint8)] * (len(tiles[0]) - len(row)))
+    # v2.4 (bug 27): the pillar out of each surface, as its MSC draws it (cp_model: no turns): a floor (up), a wall
+    # facing right (the lying variant along +Z), a wall facing left (mirrored by the facing), a ceiling (down)
+    items, bones, bind = P.load(os.path.join(fdir, 'model', 'cempillar', 'c00'))
+    names = [b[0] for b in bones]
+    if 'Tip3N' in names:
+        L = FULL['cempillar'] * 0.5
+        row = []
+        for what, k, tip, axis, mirror in (('floor', 0, L, 1, False), ('wall, right', 3, L, 2, False),
+                                           ('wall, left', 3, L, 2, True), ('ceiling', 0, -L, 1, False)):
+            posed = P.pose(items, bones, bind, grown(names, k, tip, 0.0, axis=axis), 0)
+            if mirror:
+                posed = [dict(it, pos=it['pos'] * [1.0, 1.0, -1.0], nrm=it['nrm'] * [1.0, 1.0, -1.0]) for it in posed]
+            view = (0.0, -12.0 if what == 'ceiling' else (0.0 if 'wall' in what else 15.0), 90.0)
+            row.append(P.label(P.draw(posed, size, view, 90.0), 'pillar out of a %s' % what))
+        tiles.append(row + [np.zeros((size, size, 3), np.uint8)] * (len(tiles[0]) - len(row)))
     im = Image.new('RGB', (len(tiles[0]) * size, len(tiles) * size))
     for j, r in enumerate(tiles):
         for i, t in enumerate(r):

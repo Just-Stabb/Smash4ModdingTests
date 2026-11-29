@@ -38066,12 +38066,38 @@ int cem_se_slam() { return 0x2003d; }      // Special_S03 <- AttackUnique1WallCr
 int cem_se_g_hold() { return 0x20031; }    // Special_L01 <- AttackUnique3Charge
 int cem_se_g_shot() { return 0x20032; }    // Special_L02 <- AttackUnique3Shot2
 int cem_se_slab() { return 0x20033; }      // Special_L03 <- AttackUnique1Wall_2
-// v2.2 (the user: MHUR's random voice pools): each skill line one of MHUR's cue's three waveforms at random
-// (tools/cementoss_sound.py EXTRA: VoCh101_AttackUnique1S / 2S / 3S / UniqueAir2S _0 - _2 at labels 0x40 - 0x4B)
-int cem_vc_a() { return 0x5e0040 + randi(0, 0x3); }        // AttackUnique1S_0 - 2
-int cem_vc_b() { return 0x5e0043 + randi(0, 0x3); }        // AttackUnique2S_0 - 2
-int cem_vc_g() { return 0x5e0046 + randi(0, 0x3); }        // AttackUnique3S_0 - 2
-int cem_vc_b_air() { return 0x5e0049 + randi(0, 0x3); }    // AttackUniqueAir2S_0 - 2
+// v2.2 / v2.4 (the user: MHUR's random voice pools; bug 29: each special its own lines): each special rolls among its
+// MHUR skill cue's six lines (tools/cementoss_sound.py: VoCh101_AttackUnique<N>S_0 - 2 at labels 0x40 - 0x48, M_0 at
+// 046 - 048, M_1 / M_2 at 0x4C - 0x51); beta in the air its AttackUniqueAir2S_0 - 2 / M_0 (0x49 - 0x4B, 049)
+int cem_pick(int k, int a, int b, int c, int d, int e, int f)
+{
+    if (k == 0)
+    {
+        return a;
+    }
+    if (k == 1)
+    {
+        return b;
+    }
+    if (k == 2)
+    {
+        return c;
+    }
+    if (k == 3)
+    {
+        return d;
+    }
+    if (k == 4)
+    {
+        return e;
+    }
+    return f;
+}
+
+int cem_vc_a() { return 0x5e0000 + cem_pick(randi(0, 0x6), 0x40, 0x41, 0x42, 0x2e, 0x4c, 0x4d); }
+int cem_vc_b() { return 0x5e0000 + cem_pick(randi(0, 0x6), 0x43, 0x44, 0x45, 0x2f, 0x4e, 0x4f); }
+int cem_vc_g() { return 0x5e0000 + cem_pick(randi(0, 0x6), 0x46, 0x47, 0x48, 0x30, 0x50, 0x51); }
+int cem_vc_b_air() { return 0x5e0000 + cem_pick(randi(0, 0x4), 0x49, 0x4a, 0x4b, 0x31, 0x31, 0x31); }
 
 void cem_sound(int id)
 {
@@ -38542,8 +38568,8 @@ float cem_b_dive_v() { return 3.2f; }   // the dive's fall speed (a guess)
 // forward. Never back onto itself (a reversal is ignored), never back behind the first one on the stage line unless it
 // has been into Z, never through him (around him, into the screen), never past a ledge.
 float cem_b_size() { return 1.0f; }    // v2.3: one size at every level (MHUR's Projectile children)
-float cem_b_w() { return 43.1f * cem_b_size(); }      // a section's width (cemwall.c cw_width(): MHUR wall_00's 330 cm)
-int cem_b_count() { return 3; }         // sections a wall: ~130 long (v2's longest wall) / the section (a guess)
+float cem_b_w() { return 21.6f * cem_b_size(); }      // a section's width (cemwall.c cw_width(): wall_00's 330 cm, half)
+int cem_b_count() { return 5; }         // sections a wall: ~108 long at half size (v2's walls 100 - 130; a guess)
 int cem_wix;            // the last section's cell (X, Z), from the first one's
 int cem_wiz;
 float cem_wx0;          // the first section's X

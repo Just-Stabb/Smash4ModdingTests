@@ -839,7 +839,116 @@ void cm_owner_attack(float x0, float y0, float x1, float y1)
     {
         cm_hp -= (float)d;
         cm_atk_taken = 1;
+        cm_shake = 8;
     }
+}
+
+// v2.4 (the user's bug 23: still no damage in game: clanks between a fighter's attack and an article's hitbox don't
+// fire): every other fighter's attack status near the block hurts it, once per attack: a jab 3, a tilt / dash attack /
+// aerial 8, a smash 15 (Smash's typical damages: their exact hitboxes aren't readable from here). The point: his feet +
+// 10 along his facing, 10 up, within 9 of the block.
+int cm_opp_st0;         // the attack status each slot last hurt it with (6 bits a slot: slots 0 - 3, 4 - 7)
+int cm_opp_st1;
+int cm_shake;           // frames of the hit shake left
+
+float cm_opp_dmg(int st)
+{
+    if (st == 0x25 || st == 0x26)
+    {
+        return 3.0f;
+    }
+    if (st == 0x2d || st == 0x30 || st == 0x33)
+    {
+        return 15.0f;
+    }
+    if (st == 0x27 || st == 0x28 || st == 0x29 || st == 0x2a || st == 0x34)
+    {
+        return 8.0f;
+    }
+    return 0;
+}
+
+int cm_p64(int k)
+{
+    if (k == 0)
+    {
+        return 1;
+    }
+    if (k == 1)
+    {
+        return 64;
+    }
+    if (k == 2)
+    {
+        return 4096;
+    }
+    return 262144;
+}
+
+void cm_opp_attacks(float x0, float y0, float x1, float y1)
+{
+    int s;
+    int st;
+    int w;
+    int was;
+    float d;
+    float px;
+    float py;
+    s = 0;
+    while (s < 8)
+    {
+        if (s != cm_slot && cm_slot_pos(s, 3) != 0)
+        {
+            st = cm_slot_status(s);
+            d = cm_opp_dmg(st);
+            w = cm_opp_st0;
+            if (s >= 4)
+            {
+                w = cm_opp_st1;
+            }
+            was = (w / cm_p64(s % 4)) % 64;
+            if (d <= 0)
+            {
+                was = 0;                    // out of the attack: the next one may hurt again
+            }
+            else if (was != st % 64)
+            {
+                px = cm_slot_pos(s, 0) + cm_slot_pos(s, 3) * 10.0f;
+                py = cm_slot_pos(s, 1) + 10.0f;
+                if (px > x0 - 9.0f && px < x1 + 9.0f && py > y0 - 9.0f && py < y1 + 9.0f)
+                {
+                    cm_hp -= d;
+                    cm_shake = 8;
+                    was = st % 64;
+                }
+            }
+            w = w - ((w / cm_p64(s % 4)) % 64) * cm_p64(s % 4) + was * cm_p64(s % 4);
+            if (s >= 4)
+            {
+                cm_opp_st1 = w;
+            }
+            else
+            {
+                cm_opp_st0 = w;
+            }
+        }
+        s += 1;
+    }
+}
+
+// the hit shake: its model nudged a little each frame for cm_shake frames
+float cm_shake_x()
+{
+    if (cm_shake <= 0)
+    {
+        return 0;
+    }
+    cm_shake -= 1;
+    if (cm_shake % 2)
+    {
+        return 0.6f;
+    }
+    return -0.6f;
 }
 
 int cm_damaged()
@@ -975,7 +1084,7 @@ void cm_turn(int d)
 
 void cm_place(float x, float y, float z)
 {
-    PostureModule(0x3, x, y, z);
+    PostureModule(0x3, x + cm_shake_x(), y, z);
 }
 
 float cm_ease(float u)                  // 0 - 1, fast then easing in
@@ -1044,8 +1153,8 @@ void cem_frame()
 int cw_cap() { return 3; }
 int cw_life() { return 3000; }
 int cw_rise() { return 12; }            // a guess (MHUR's rise time isn't in the uploads)
-float cw_height() { return 64.9f; }     // v2.3: MHUR BPB_RiseCement's SM_ef_Ch101_wall_00: 497.5 cm x 23.5 / 180.1
-float cw_width() { return 43.1f; }      // its 330 cm broad side along the stage (= cem_b_w() in cementoss.c)
+float cw_height() { return 32.5f; }     // v2.4: MHUR BPB_RiseCement's SM_ef_Ch101_wall_00 (497.5 cm) at half his scale
+float cw_width() { return 21.6f; }      // (bug 28); its 330 cm broad side along the stage (= cem_b_w() in cementoss.c)
 float cw_hp() { return 50.0f; }         // health at level 1 (a guess), x the size
 
 float cw_damage()                       // MHUR ParamDB DamageParamTable 個性2_Level1-9: 125 135 145 155 160 165 170 175 180
@@ -1114,6 +1223,8 @@ void cm_run()
         cm_detector(0, 0, cm_len, 0, cw_width() * cm_size() * 0.5f);
         cm_owner_attack(cm_x - cw_width() * cm_size() * 0.5f, cm_y, cm_x + cw_width() * cm_size() * 0.5f,
                         cm_y + cm_len);
+        cm_opp_attacks(cm_x - cw_width() * cm_size() * 0.5f, cm_y, cm_x + cw_width() * cm_size() * 0.5f,
+                       cm_y + cm_len);
         if (cm_pt >= cw_life() || cm_too_old(5, cw_cap(), 64) || cm_damaged())
         {
             cm_hit_off();

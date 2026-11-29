@@ -303,7 +303,7 @@
                               "FitCementossCemballMain"]},
         "cempillar": {"kind": "0x1A6", "base": "fireball", "max": 8, "on_hit": 0, "nop2": ["0x1C", "0x3C"], "on_hit_bits": "0x1F",
                       "anims": ["FitCementossCempillarL1", "FitCementossCempillarL2", "FitCementossCempillarL3",
-                                "FitCementossCempillarL1"]},
+                                "FitCementossCempillarH"]},
         "cemwall": {"kind": "0x1A7", "base": "fireball", "max": 16, "on_hit": 0, "nop2": ["0x1C", "0x3C"], "on_hit_bits": "0x1F",
                     "anims": ["FitCementossCemwallL1", "FitCementossCemwallL2", "FitCementossCemwallL3",
                               "FitCementossCemwallL1"]},

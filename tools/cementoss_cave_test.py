@@ -374,7 +374,7 @@ def main():
           (var('CEM_OP', 1), var('CEM_Y1'), round(e.fl(pm + 0x14), 2)), (2.0, 14.0, 14.05))
     e.setf(pm + 0x14, 9.0)                      # inside (a carry that failed), 5 under the top
     var('CEM_OP', 1)
-    check('safety: a fighter inside near the top is put on it', round(e.fl(pm + 0x14), 2), 14.1)
+    check('safety: a fighter inside near the top is put on it (v2.4: carried, 14.05)', round(e.fl(pm + 0x14), 2), 14.05)
     e.mu.mem_write(e.ents + 0x1E, bytes([0]))   # not live: ignored
     WM3 = e.alloc(0x40, b'\0')
     e.mu.mem_write(e.ents + 0x1E, bytes([4]))
@@ -403,6 +403,36 @@ def main():
     check('safety v2.3: a platform (gamma\'s slab) made at his feet carries him onto its top (bug 20)',
           (var('CEM_OP', 2, WM5), round(e.fl(pm + 0x14), 2)), (2.0, 3.05))
     var('CEM_OP', 0, WM5)
+    frame()
+    # v2.4 (bug 24): a grounded fighter the game puts back on the stage floor each frame is still carried (not pushed)
+    WM6 = e.alloc(0x40, b'\0')
+    e.setf(pm + 0x10, 410.0)
+    e.setf(pm + 0x14, 0.0)
+    for n, v in (('CEM_X0', 400), ('CEM_Y0', 0), ('CEM_X1', 420), ('CEM_Y1', 1)):
+        var(n, v, WM6)
+    var('CEM_OP', 1, WM6)
+    e.setf(pm + 0x14, 0.0)                      # the game snapped him back onto the stage floor
+    var('CEM_Y1', 8, WM6)
+    check('safety v2.4: a grounded fighter at the base (snapped to the floor) is carried onto the rising top, not '
+          'pushed aside (bug 24)', (var('CEM_OP', 1, WM6), round(e.fl(pm + 0x10), 2), round(e.fl(pm + 0x14), 2)),
+          (2.0, 410.0, 8.05))
+    var('CEM_OP', 0, WM6)
+    frame()
+    # v2.4 (bug 25): gamma's slab: solid sides / underside, a drop-through top; one who dropped into it stays there
+    WM7 = e.alloc(0x40, b'\0')
+    e.setf(pm + 0x10, -500.0)
+    for n, v in (('CEM_X0', 500), ('CEM_Y0', 20), ('CEM_X1', 540), ('CEM_Y1', 26)):
+        var(n, v, WM7)
+    check('slab v2.4: made (op 3)', var('CEM_OP', 3, WM7), 1.0)
+    check('slab v2.4: its side stops a ray (a wall)', ray(490, 23, 520, 23) is not None, True)
+    check('slab v2.4: its underside stops a ray from below (a ceiling)', ray(520, 10, 520, 30) is not None, True)
+    check('slab v2.4: its top is drop-through (left out of the solid-ground test)', ray(520, 40, 520, 23, solid=True), None)
+    e.setf(pm + 0x10, 520.0)
+    e.setf(pm + 0x14, 23.0)                     # dropped into it
+    var('CEM_X1', 545, WM7)
+    var('CEM_OP', 3, WM7)
+    check('slab v2.4: a fighter who dropped into it is left alone (falls on through)', round(e.fl(pm + 0x14), 2), 23.0)
+    var('CEM_OP', 0, WM7)
     frame()
     e.setf(pm + 0x10, -500.0)
     var('CEM_OP', 0, WM3)

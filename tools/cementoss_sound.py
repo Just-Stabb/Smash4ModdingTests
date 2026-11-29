@@ -91,7 +91,10 @@ EXTRA = [  # (tone name, wav): appended in this order from tone 51 (label 0x36)
     ('Unique3S_0', VO % 'AttackUnique3S_0'), ('Unique3S_1', VO % 'AttackUnique3S_1'), ('Unique3S_2', VO % 'AttackUnique3S_2'),
     ('UniqueAir2S_0', VO % 'AttackUniqueAir2S_0'), ('UniqueAir2S_1', VO % 'AttackUniqueAir2S_1'),
     ('UniqueAir2S_2', VO % 'AttackUniqueAir2S_2'),
-    ('Jump_1', VO % 'Jump_1'), ('Jump_2', VO % 'Jump_2'), ('Jump_3', VO % 'Jump_3'), ('Jump_4', VO % 'Jump_4'),
+    # v2.4 (the user's bug 29): each skill's M lines too (046 - 048 hold the M_0s), so each special rolls among six
+    ('Unique1M_1', VO % 'AttackUnique1M_1'), ('Unique1M_2', VO % 'AttackUnique1M_2'),
+    ('Unique2M_1', VO % 'AttackUnique2M_1'), ('Unique2M_2', VO % 'AttackUnique2M_2'),
+    ('Unique3M_1', VO % 'AttackUnique3M_1'), ('Unique3M_2', VO % 'AttackUnique3M_2'),
 ]
 FIRST_EXTRA_LABEL = 0x36
 TAUNT_SEQ = 11                   # sequences 11 - 13: AppealHi / S / Lw (0x8000000B - D)

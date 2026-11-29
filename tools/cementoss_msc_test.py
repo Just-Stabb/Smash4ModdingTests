@@ -21,6 +21,7 @@ sys.path.insert(0, HERE)
 import rolloff_hold_test as R  # noqa: E402
 
 FLAG = 0x20000044
+MODEL_SID = 0x27                  # ModelModule (tools/mscinfo.xml)
 f2i, i2f, s32 = R.f2i, R.i2f, R.s32
 
 
@@ -439,6 +440,25 @@ MHUR_DMG = {   # MHUR ParamDB DamageParamTable (group Ch101), Level 1 - 9
     'slab': [73, 77, 81, 85, 88, 91, 94, 97, 100]}
 
 
+class MoveGame(ArtGame):
+    """an article's posture / model / motion calls kept"""
+    def __init__(self):
+        ArtGame.__init__(self)
+        self.posture, self.model, self.motions = [], [], []
+
+    def sys(self, sid, a):
+        if sid == 0x14:
+            self.posture.append(list(a))
+            return 0
+        if sid == MODEL_SID:
+            self.model.append(list(a))
+            return 0
+        if sid == 0x12 and a[:1] == [0x1]:
+            self.motions.append(a[1])
+            return 0
+        return ArtGame.sys(self, sid, a)
+
+
 def article_tests(arts_dir, check):
     """v2.2: the articles' hitboxes (their MSC, AttackModule 0x272C) and damage per level: MHUR's DamageValue / 7.5,
     the projectile and its structure never one value; alpha's ball no flinch, gamma's flinches"""
@@ -525,6 +545,44 @@ def self_damage_tests(path, check):
         hp.append(i2f(vm.g[gls['cm_hp']]))
     check(hp == [35.0, 35.0, 35.0, 30.0, 30.0], 'v2.3 his attack hurts his pillar once an attack (40 -> 35, again only '
           'after the hitbox ended), not out of reach: %s' % hp)
+    # v2.4 (bug 23): another fighter's attack status near the block hurts it once (a smash 15)
+    vm.g[gls['cm_hp']] = f2i(40.0)
+    g.vars[0x0F000020 + 4] = 0.0                # slot 1: at 0, 0 facing right
+    g.vars[0x0F000021 + 4] = 0.0
+    g.vars[0x0F000023 + 4] = 1.0
+    hp = []
+    for st in (0x2D, 0x2D, 0x0, 0x34):
+        g.vars[0x0F0000A0 + 8 * (1 + 3) + 2] = float(st)
+        F('cm_opp_attacks', f2i(5.0), f2i(0.0), f2i(17.0), f2i(40.0))
+        hp.append(i2f(vm.g[gls['cm_hp']]))
+    check(hp == [25.0, 25.0, 25.0, 17.0], 'v2.4 an opponent\'s attack near his block hurts it once an attack (smash 15, '
+          'aerial 8): %s' % hp)
+    # v2.4 (bug 27): a pillar from a wall grows out of it (the lying variant, motion 3, along its facing); from a
+    # ceiling downward; no 0x2717 turns
+    for surf, what in ((2, 'a wall facing right'), (3, 'a wall facing left'), (4, 'a ceiling'), (1, 'a floor')):
+        vm = TVM(os.path.join(arts, 'cempillar', 'cempillar.mscsb'))
+        vm.game = g = MoveGame()
+        vm.changes = []
+        vm.g[gls['cm_surf']] = surf
+        vm.g[gls['cm_level']] = 1
+        F2 = lambda n, *a: vm.call(vm.func(fns[n]), list(a))  # noqa: E731
+        F2('cm_start')
+        vm.g[gls['cm_len']] = f2i(10.0)
+        F2('cp_model')
+        lr = [a_[1] for a_ in g.posture if a_[0] == 0]
+        turns = [a_ for a_ in g.posture if a_[0] == 0x2717 and any(i2f(x) != 0 for x in a_[1:])]
+        mm = g.model[-2:]
+        ok = not turns
+        if surf in (2, 3):
+            ok &= g.motions[-1:] == [3] and mm[0][1] == 0x7D7 and abs(i2f(mm[0][4]) - 10.0) < 1e-4 and \
+                i2f(lr[-1]) == (1.0 if surf == 2 else -1.0)
+        elif surf == 4:
+            ok &= abs(i2f(mm[0][3]) + 10.0) < 1e-4
+        else:
+            ok &= abs(i2f(mm[0][3]) - 10.0) < 1e-4
+        check(ok, 'v2.4 a pillar from %s grows out of it (model %s, facing %s, no turns)'
+              % (what, [(hex(m[1]), round(i2f(m[2]), 1), round(i2f(m[3]), 1), round(i2f(m[4]), 1)) for m in mm],
+                 [i2f(x) for x in lr]))
     src = open(os.path.join(src_dir, 'cemball.c')).read()
     check('0x1, 0, 0, 0x1,' not in src.split('void cm_hitbox')[1].split('}')[0] and
           '1.0f, 1.0f, 0, 0, 0, 0x1,' in src.split('void cm_hitbox')[1].split('}')[0],
@@ -722,25 +780,25 @@ def v2_tests(path, check):
                 vm.F('cem_v2_frame')
                 dirs.append(vm.G('cem_wdir'))
         return vm, g, dirs
-    w = 43.1
+    w = 21.6
     x0 = 6.0 + w / 2
     vm, g, d = beta([(0.0, 0.0, 2), (-1.0, 0.0, 2)])
-    check(d == [1, 1, 1, 1] and len(g.spawns) == 3 and abs(vm.GF('cem_wx') - (x0 + 2 * w)) < 1e-3,
-          'beta v2.3: a section a step (3 at most), each next to the last (x %.1f = %.1f + 2 x %.1f): forward on neutral, a '
+    check(d == [1, 1, 1, 1] and len(g.spawns) == 5 and abs(vm.GF('cem_wx') - (x0 + 4 * w)) < 1e-3,
+          'beta v2.4: a section a step (5 at most), each next to the last (x %.1f = %.1f + 4 x %.1f): forward on neutral, a '
           'reversal ignored, never back behind its start' % (vm.GF('cem_wx'), x0, w))
     xs = [s_[2] for s_ in g.spawns]
     check(all(abs(b - a - w) < 1e-3 for a, b in zip(xs, xs[1:])), 'beta: sections attached, one width apart %s' % xs)
     vm, g, d = beta([(1.0, 0.0, 3)])
-    check(d == [1, 1, 1] and len(g.spawns) == 3, 'beta: holding forward builds forward on the stage (no Z first)')
+    check(d == [1, 1, 1] and len(g.spawns) == 4, 'beta: holding forward builds forward on the stage (no Z first)')
     vm, g, d = beta([(0.0, 1.0, 1), (-1.0, 0.0, 1), (-1.0, 0.0, 1)])
     zs = [round(((int(s_[4]) // 512) % 1024 - 200) * 0.5, 1) for s_ in g.spawns]
-    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -43.0, -43.0],
+    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -21.5, -21.5, -21.5],
           'beta: up -> a section into the screen, then left after the Z turn (behind the start allowed): z %s' % zs)
     vm, g, d = beta([(0.0, 1.0, 3)])
     check(len(g.spawns) == 2 and s32(vm.G('cem_wiz')) == -1, 'beta: never deeper than one row (it waits): %d sections'
           % len(g.spawns))
     vm, g, d = beta([(0.0, 0.0, 3)], lr=-1.0, x=0.0)
-    check(set(d) == {2} and abs(vm.GF('cem_wx') + x0 + 2 * w) < 1e-3, 'beta facing left: builds left')
+    check(set(d) == {2} and abs(vm.GF('cem_wx') + x0 + 3 * w) < 1e-3, 'beta facing left: builds left')
     check(all(s_[0] == 7 for s_ in g.spawns), 'v2.3 beta: every section is a wall section (article 7, cemwall), never a '
           'pillar (6): %s' % [s_[0] for s_ in g.spawns])
     vm, g, d = beta([(0.0, 0.0, 3)], floor=False)

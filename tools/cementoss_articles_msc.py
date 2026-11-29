@@ -256,7 +256,116 @@ void cm_owner_attack(float x0, float y0, float x1, float y1)
     {
         cm_hp -= (float)d;
         cm_atk_taken = 1;
+        cm_shake = 8;
     }
+}
+
+// v2.4 (the user's bug 23: still no damage in game: clanks between a fighter's attack and an article's hitbox don't
+// fire): every other fighter's attack status near the block hurts it, once per attack: a jab 3, a tilt / dash attack /
+// aerial 8, a smash 15 (Smash's typical damages: their exact hitboxes aren't readable from here). The point: his feet +
+// 10 along his facing, 10 up, within 9 of the block.
+int cm_opp_st0;         // the attack status each slot last hurt it with (6 bits a slot: slots 0 - 3, 4 - 7)
+int cm_opp_st1;
+int cm_shake;           // frames of the hit shake left
+
+float cm_opp_dmg(int st)
+{
+    if (st == 0x25 || st == 0x26)
+    {
+        return 3.0f;
+    }
+    if (st == 0x2d || st == 0x30 || st == 0x33)
+    {
+        return 15.0f;
+    }
+    if (st == 0x27 || st == 0x28 || st == 0x29 || st == 0x2a || st == 0x34)
+    {
+        return 8.0f;
+    }
+    return 0;
+}
+
+int cm_p64(int k)
+{
+    if (k == 0)
+    {
+        return 1;
+    }
+    if (k == 1)
+    {
+        return 64;
+    }
+    if (k == 2)
+    {
+        return 4096;
+    }
+    return 262144;
+}
+
+void cm_opp_attacks(float x0, float y0, float x1, float y1)
+{
+    int s;
+    int st;
+    int w;
+    int was;
+    float d;
+    float px;
+    float py;
+    s = 0;
+    while (s < 8)
+    {
+        if (s != cm_slot && cm_slot_pos(s, 3) != 0)
+        {
+            st = cm_slot_status(s);
+            d = cm_opp_dmg(st);
+            w = cm_opp_st0;
+            if (s >= 4)
+            {
+                w = cm_opp_st1;
+            }
+            was = (w / cm_p64(s % 4)) % 64;
+            if (d <= 0)
+            {
+                was = 0;                    // out of the attack: the next one may hurt again
+            }
+            else if (was != st % 64)
+            {
+                px = cm_slot_pos(s, 0) + cm_slot_pos(s, 3) * 10.0f;
+                py = cm_slot_pos(s, 1) + 10.0f;
+                if (px > x0 - 9.0f && px < x1 + 9.0f && py > y0 - 9.0f && py < y1 + 9.0f)
+                {
+                    cm_hp -= d;
+                    cm_shake = 8;
+                    was = st % 64;
+                }
+            }
+            w = w - ((w / cm_p64(s % 4)) % 64) * cm_p64(s % 4) + was * cm_p64(s % 4);
+            if (s >= 4)
+            {
+                cm_opp_st1 = w;
+            }
+            else
+            {
+                cm_opp_st0 = w;
+            }
+        }
+        s += 1;
+    }
+}
+
+// the hit shake: its model nudged a little each frame for cm_shake frames
+float cm_shake_x()
+{
+    if (cm_shake <= 0)
+    {
+        return 0;
+    }
+    cm_shake -= 1;
+    if (cm_shake % 2)
+    {
+        return 0.6f;
+    }
+    return -0.6f;
 }
 
 int cm_damaged()
@@ -392,7 +501,7 @@ void cm_turn(int d)
 
 void cm_place(float x, float y, float z)
 {
-    PostureModule(0x3, x, y, z);
+    PostureModule(0x3, x + cm_shake_x(), y, z);
 }
 
 float cm_ease(float u)                  // 0 - 1, fast then easing in
@@ -662,8 +771,8 @@ PILLAR = r'''
 // standing: its health (breakable); it stands cm_life() frames, then crumbles; at most 7 (the oldest crumbles).
 int cp_rise() { return 18; }            // frames to full height (a guess: MHUR's rise time isn't in the uploads)
 int cp_cap() { return 7; }
-float cp_height() { return 64.9f; }     // v2.3: MHUR BPB_Cement's SM_ef_Ch101_wall_01: 497.6 cm x 23.5 / 180.1
-float cp_width() { return 24.8f; }      // its 190 cm side on the stage (its collision mesh: the same bounds)
+float cp_height() { return 32.5f; }     // v2.4: MHUR BPB_Cement's SM_ef_Ch101_wall_01 (497.6 cm) at half his scale (the
+float cp_width() { return 12.4f; }      // user, bug 28); its 190 cm side on the stage (its collision mesh: the same bounds)
 float cp_top_safe() { return 50.0f; }   // its top stays this far under the top blast line (a rider is not KO'd riding)
 float cp_hp() { return 40.0f; }         // health at level 1 (a guess: MHUR gives none), x the size
 
@@ -727,9 +836,74 @@ void cm_start()
             cm_full = 4.0f;
         }
     }
-    cm_turn_up(cp_dir());
+    cp_face();
     cm_len = 0.3f;
     cp_apply();
+}
+
+// v2.4 (the user's bug 27: on a wall / ceiling it grew into it): no 0x2717 turns (they did nothing in game). Up: the
+// standing variant; a ceiling: the standing variant drawn downward (its Tip below its base); a wall: the lying variant
+// (motion 3, Tip3N along +Z) facing out of the wall (the facing: +1 right, -1 left)
+void cp_face()
+{
+    int d;
+    d = cp_dir();
+    PostureModule(0x2717, 0, 0, 0);
+    if (d == 2)
+    {
+        PostureModule(0, -1.0f);
+    }
+    else
+    {
+        PostureModule(0, 1.0f);
+    }
+    if (d == 1 || d == 2)
+    {
+        MotionModule(0x1, 0x3, 0, 0.0f);
+    }
+}
+
+// its model at cm_len along its growth (cm_model_up's variants: up, down from a ceiling, out of a wall)
+void cp_model()
+{
+    int d;
+    d = cp_dir();
+    if (d == 1 || d == 2)
+    {
+        ModelModule(0x7, 0x7d7, 0, 0, cm_len);
+        ModelModule(0x7, 0x7d8, 0, 0, 0);
+    }
+    else if (d == 4)
+    {
+        cm_model_up(-cm_len);
+    }
+    else
+    {
+        cm_model_up(cm_len);
+    }
+}
+
+// its hitbox capsule's end in its own frame (Y up, Z its facing)
+float cp_hy()
+{
+    if (cp_dir() == 3)
+    {
+        return cm_len;
+    }
+    if (cp_dir() == 4)
+    {
+        return -cm_len;
+    }
+    return 0;
+}
+
+float cp_hz()
+{
+    if (cp_dir() == 1 || cp_dir() == 2)
+    {
+        return cm_len;
+    }
+    return 0;
 }
 
 // its box and model at cm_len (its origin at its base, on the surface)
@@ -757,7 +931,7 @@ int cp_apply()
         st = cm_box(cm_x - cm_len, cm_y - w, cm_x, cm_y + w, 1);
     }
     cm_place(cm_x, cm_y, 0);
-    cm_model_up(cm_len);
+    cp_model();
     return st;
 }
 
@@ -771,7 +945,7 @@ void cm_run()
             cm_len = 0.3f;
         }
         cp_apply();
-        cm_hitbox(cp_damage(), cp_angle(), cm_kbg(1.5f), 40, cp_width() * cm_size() * 0.5f, 0, 0, cm_len, 0, 0);
+        cm_hitbox(cp_damage(), cp_angle(), cm_kbg(1.5f), 40, cp_width() * cm_size() * 0.5f, 0, 0, cp_hy(), cp_hz(), 0);
         if (cm_pt >= cp_rise())
         {
             cm_phase = 1;
@@ -783,9 +957,11 @@ void cm_run()
     if (cm_phase == 1)
     {
         cp_apply();                     // every frame (the collision's heartbeat)
-        cm_detector(0, 0, cm_len, 0, cp_width() * cm_size() * 0.5f);
+        cm_detector(0, 0, cp_hy(), cp_hz(), cp_width() * cm_size() * 0.5f);
         cm_owner_attack(WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), WorkModuleF(0, 0x0f0003dd),
                         WorkModuleF(0, 0x0f0003de));
+        cm_opp_attacks(WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), WorkModuleF(0, 0x0f0003dd),
+                       WorkModuleF(0, 0x0f0003de));
         if (cm_pt >= cm_life() || cm_too_old(3, cp_cap(), 64) || cm_damaged())
         {
             cm_hit_off();
@@ -881,7 +1057,7 @@ void cs_apply()
         a = cm_x - cm_len * 0.5f;
         b = cm_x + cm_len * 0.5f;
     }
-    cm_box(a, cs_top() - cs_thick(), b, cs_top(), 2);
+    cm_box(a, cs_top() - cs_thick(), b, cs_top(), 3);   // v2.4 (bug 25): solid sides / underside, a drop-through top
     cm_place((a + b) * 0.5f, cs_top(), 0);
     cm_model((b - a) * 0.5f, (b - a) * 0.5f);
 }
@@ -913,6 +1089,8 @@ void cm_run()
         cm_detector(-cs_thick() * 0.5f, -cm_len * 0.5f, -cs_thick() * 0.5f, cm_len * 0.5f, cs_thick() * cm_size());
         cm_owner_attack(WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), WorkModuleF(0, 0x0f0003dd),
                         WorkModuleF(0, 0x0f0003de));
+        cm_opp_attacks(WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), WorkModuleF(0, 0x0f0003dd),
+                       WorkModuleF(0, 0x0f0003de));
         if (cm_pt >= cm_life() || cm_too_old(4, cs_cap(), 16) || cm_damaged())
         {
             cm_hit_off();
@@ -942,8 +1120,8 @@ WALL = r'''
 int cw_cap() { return 3; }
 int cw_life() { return 3000; }
 int cw_rise() { return 12; }            // a guess (MHUR's rise time isn't in the uploads)
-float cw_height() { return 64.9f; }     // v2.3: MHUR BPB_RiseCement's SM_ef_Ch101_wall_00: 497.5 cm x 23.5 / 180.1
-float cw_width() { return 43.1f; }      // its 330 cm broad side along the stage (= cem_b_w() in cementoss.c)
+float cw_height() { return 32.5f; }     // v2.4: MHUR BPB_RiseCement's SM_ef_Ch101_wall_00 (497.5 cm) at half his scale
+float cw_width() { return 21.6f; }      // (bug 28); its 330 cm broad side along the stage (= cem_b_w() in cementoss.c)
 float cw_hp() { return 50.0f; }         // health at level 1 (a guess), x the size
 
 float cw_damage()                       // MHUR ParamDB DamageParamTable 個性2_Level1-9: 125 135 145 155 160 165 170 175 180
@@ -1012,6 +1190,8 @@ void cm_run()
         cm_detector(0, 0, cm_len, 0, cw_width() * cm_size() * 0.5f);
         cm_owner_attack(cm_x - cw_width() * cm_size() * 0.5f, cm_y, cm_x + cw_width() * cm_size() * 0.5f,
                         cm_y + cm_len);
+        cm_opp_attacks(cm_x - cw_width() * cm_size() * 0.5f, cm_y, cm_x + cw_width() * cm_size() * 0.5f,
+                       cm_y + cm_len);
         if (cm_pt >= cw_life() || cm_too_old(5, cw_cap(), 64) || cm_damaged())
         {
             cm_hit_off();

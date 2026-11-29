@@ -50,3 +50,5 @@ Videos: the user's five Cemu clips (not committed). Each line is the user's repo
 28. Pillars and walls are too large: cut them to half (the user, after seeing MHUR's real sizes; slabs unchanged).
 29. The voice lines he uses leave out the lines specific to alpha, beta and gamma, and a few others. Wanted: each
     special plays its own MHUR skill lines, and every in-battle MHUR voice cue with a Smash equivalent is used.
+29. His voice leaves out the lines specific to alpha, beta and gamma (and a few others). Wanted: each special its own
+    MHUR skill lines, and every MHUR in-battle cue with a Smash equivalent used.

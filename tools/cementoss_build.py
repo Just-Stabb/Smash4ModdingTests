@@ -347,6 +347,9 @@ def msc(a):
 # mesh they are, so the MSC draws any length by moving Base<k>N back (and Tip<k>N forward: the slab) along Z (ModelModule
 # 7, joints 0x7D0 + bone). The ball: one rigid mesh.
 ART_BONES = ['TopN', 'Tip0N', 'Base0N', 'Tip1N', 'Base1N', 'Tip2N', 'Base2N']
+# v2.4 (the user's bug 27): the pillar's 4th variant lies along its facing (+Z), its cross-section centred: a pillar
+# from a wall grows out of it by the facing alone (the 0x2717 turns did nothing in game: it clipped into the wall)
+ART_BONES_H = ART_BONES + ['Tip3N', 'Base3N']
 # MI_ef_Ch101_wall_L1 / L2 / L3: Color (linear), the cement_RGBA channel, the UV tiling (uNum, vNum)
 CEMENT = [((0.38, 0.41, 0.41), 3, (2, 1), 'T_ef_Ch101_Cement_L1_00_N'),
           ((0.25, 0.27, 0.26), 1, (2, 2), 'T_ef_Ch101_Cement_L2_00_N'),
@@ -370,8 +373,8 @@ MHUR_K = 23.5 / 180.1
 # the meshes' own bounds; the per-level children (_L1 / _L2 / _L3) change no size. At his scale (the user's halving is
 # on hold until he has seen the real sizes). The last entry: an extra scale (1: MHUR's).
 BLOCKS = {
-    'cempillar': ('SM_ef_Ch101_wall_01', 'y', 2, (0.0, 497.6), 0, 1, 1.0),
-    'cemwall': ('SM_ef_Ch101_wall_00', 'y', 2, (0.0, 497.5), 1, 0, 1.0),
+    'cempillar': ('SM_ef_Ch101_wall_01', 'y', 2, (0.0, 497.6), 0, 1, 0.5),
+    'cemwall': ('SM_ef_Ch101_wall_00', 'y', 2, (0.0, 497.5), 1, 0, 0.5),
     'cemslab': ('SM_ef_Ch101_wall_02', 'z', 0, (-250.0, 250.0), 1, 2, 1.0),
 }
 BALL_RADIUS = 55.0 * 23.5 / 180.1      # MHUR's SM_ef_Ch101_skill02bullet_00 (r ~55 cm) at his scale: 7.2
@@ -411,7 +414,7 @@ def art_jtb(n):
     return struct.pack('>H', n) + struct.pack('>%dH' % n, *range(n))
 
 
-def block_polys(mesh, spec, k, tmpl, tex_ids):
+def block_polys(mesh, spec, k, tmpl, tex_ids, tex=None):
     """variant k's polygon (k: MHUR's L1 / L2 / L3 look, x1 / 1.15 / 1.3 size): MHUR's mesh at his scale, its growth
     axis collapsed onto 0 and weighted Tip / Base by the way along (the article sets the length: ModelModule 7 on
     Tip<k>N, along Y for a rising block, +Z / -Z for the slab)"""
@@ -423,13 +426,18 @@ def block_polys(mesh, spec, k, tmpl, tex_ids):
     P = mesh['pts'][wedges]
     N = mesh['nrm'][wedges] if mesh['nrm'] is not None else np.tile([0, 0, 1.0], (len(wedges), 1))
     tri = mesh['faces'][:, [0, 2, 1]]          # (umodel / FModel wind clockwise against the normals)
-    _col, ch, (un, vn), _n = CEMENT[k]
+    tex = k if tex is None else tex
+    _col, ch, (un, vn), _n = CEMENT[tex]
     g = np.clip((P[:, gax] - glo) / (ghi - glo), 0.0, 1.0)
     x = (P[:, xax] - 0.5 * (P[:, xax].min() + P[:, xax].max())) * sz
     if grow == 'y':
         z = (P[:, oax] - 0.5 * (P[:, oax].min() + P[:, oax].max())) * sz
         pos = [np.stack([x, np.zeros(len(P)), z], 1)]
         nrm = [np.stack([N[:, xax], N[:, gax], N[:, oax]], 1)]
+    elif grow == 'zc':
+        y = (P[:, oax] - 0.5 * (P[:, oax].min() + P[:, oax].max())) * sz   # a pillar lying along +Z, centred
+        pos = [np.stack([x, y, np.zeros(len(P))], 1)]
+        nrm = [np.stack([N[:, xax], N[:, oax], N[:, gax]], 1)]
     else:
         y = (P[:, oax] - P[:, oax].max()) * sz          # the slab's top at 0 (its collision line)
         pos = [np.stack([x, y, np.zeros(len(P))], 1)]
@@ -456,7 +464,7 @@ def block_polys(mesh, spec, k, tmpl, tex_ids):
     p.col = np.full((len(pos), 4), UF.WHITE)
     p.idx = np.concatenate(idx).ravel()
     m = tmpl['opaque'].copy()
-    m.textures[0]['hash'], m.textures[1]['hash'] = tex_ids[k]
+    m.textures[0]['hash'], m.textures[1]['hash'] = tex_ids[tex]
     for tt in m.textures[:2]:
         tt['wrap_s'], tt['wrap_t'] = 1, 1
     p.materials = [m]
@@ -548,6 +556,11 @@ def articles(a):
             ids = cement_textures(tex, fx)
             polys = [block_polys(mesh, spec, k, tmpl, ids) for k in range(3)]
             motions = [art_motion(head, names, k) for k in (0, 1, 2, 0)]
+            if art == 'cempillar':
+                names = ART_BONES_H
+                hspec = (spec[0], 'zc', spec[2], spec[3], spec[4], spec[5], spec[6])
+                polys.append(block_polys(mesh, hspec, 3, tmpl, ids, tex=0))
+                motions = [art_motion(head, names, k) for k in (0, 1, 2, 3)]
         meshes = [nud.Mesh('cement', polys, bone=-1, bind=4)]
         for c in range(8):
             out = os.path.join(a.out, 'model', art, 'c%02d' % c)

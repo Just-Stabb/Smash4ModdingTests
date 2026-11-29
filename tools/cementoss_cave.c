@@ -64,6 +64,7 @@ u32 cem_acc_of = 0;
 #define MARGIN_V 40                    // vertices
 #define K_SOLID 1
 #define K_PASS 2
+#define K_SLAB 3          // v2.3+ (bug 25): a solid box whose top is drop-through (gamma's slab)
 #define ST_NONE 0
 #define ST_LIVE 1
 #define ST_HELD 2
@@ -137,7 +138,7 @@ static int cem_room(u32 mgr, u32 kind, int n)
     s32 l = (s32)W32(mgr + 0x28) - (s32)W32(mgr + 0x2C);
     s32 v = (s32)W32(mgr + 0x40) - (s32)W32(mgr + 0x44);
     s32 h = (s32)W32(mgr + 0x78) - (s32)W32(mgr + 0x7C);
-    s32 nl = kind == K_SOLID ? 4 : 1, nv = kind == K_SOLID ? 5 : 2;
+    s32 nl = kind != K_PASS ? 4 : 1, nv = kind != K_PASS ? 5 : 2;
     return g >= MARGIN_G + n && h >= MARGIN_G + n && l >= MARGIN_L + nl * n && v >= MARGIN_V + nv * n;
 }
 
@@ -253,10 +254,11 @@ static int cem_safety(float *n, const float *o)
         fy = WF(pm + 0x14);
         if (!(fx > n[0] - MX && fx < n[2] + MX && fy > n[1] - HEAD && fy < n[3] + 0.05f))
             continue;                                   // not where the new box is
-        if (fx >= n[0] && fx <= n[2] && fy >= (o ? o[3] : n[1]) - RIDE) {
-            // v2.3 (the user's bug 20: fire at your feet to ride it up): over the block, his feet at / above its top
-            // (or at its base as it starts under him): carried on the top as it grows (his feet put on it each frame:
-            // the game's own carry needs him standing on it first)
+        if (fx >= (o ? o[0] : n[0]) && fx <= (o ? o[2] : n[2]) && fy >= n[1] - RIDE) {
+            // v2.3 / v2.4 (the user's bugs 20 / 24: ride it up, on the ground too): over the block's footprint (as it
+            // was: one its side grows into is pushed instead), his feet
+            // anywhere from its base up to its top: carried on the top as it grows, every frame (a grounded fighter is
+            // put back on the stage floor by the game each frame: v2.3 then saw him inside and pushed him aside)
             if (fy < n[3] + 0.05f) {
                 WF(pm + 0x14) = n[3] + 0.05f;
                 cem_count[4]++;
@@ -327,8 +329,9 @@ static u32 cem_apply(cem_ent *e, u32 kind)
     cem_norm(b);
     if (kind == K_SOLID)
         held = cem_safety(b, e->handle ? e->box : 0);   // pushes (v2.2): the box is made / grown as asked
-    else
-        held = cem_carry(b);                            // v2.3: a platform made at his feet carries him up
+    else if (!e->handle)
+        held = cem_carry(b);                            // a platform / slab made at his feet carries him up: only as it
+                                                        // is made (v2.4, bug 25: one who dropped into it isn't put back)
     if (b[2] - b[0] < MIN_SIZE || b[3] - b[1] < MIN_SIZE) {
         if (!e->handle)
             return e->status = ST_HELD;
@@ -349,7 +352,8 @@ static u32 cem_apply(cem_ent *e, u32 kind)
             normals[0] = -1.0f; normals[1] = 0.0f; attrs[0] = 0x200;   // left side
             normals[2] = 0.0f; normals[3] = -1.0f; attrs[1] = 0x400;   // the bottom
             normals[4] = 1.0f; normals[5] = 0.0f; attrs[2] = 0x100;    // right side
-            normals[6] = 0.0f; normals[7] = 1.0f; attrs[3] = 0x800;    // the top
+            normals[6] = 0.0f; normals[7] = 1.0f; attrs[3] = kind == K_SLAB ? 0x800 | 0x2000 : 0x800;  // the top (a slab's
+                                                                                                    // drop-through)
         }
         mats[0] = mats[1] = mats[2] = mats[3] = MAT_ROCK;
         e->handle = G_CREATE(mgr, cem_layer(mgr, e->wm), v, nv, normals, pos2, attrs, mats, 0);
@@ -397,7 +401,7 @@ float cem_var(u32 wm, u32 idx, u32 write, float val)
         if (!write)
             return (float)e->status;
         op = (int)val;
-        if (op == K_SOLID || op == K_PASS)
+        if (op == K_SOLID || op == K_PASS || op == K_SLAB)
             return (float)cem_apply(e, (u32)op);
         cem_drop(e);
         e->wm = 0;                                      // the entry freed
@@ -480,6 +484,8 @@ static const char *const HUD_NAMES[] = {"cemhud_mc", "cem_sk0_mc", "cem_sk1_mc",
 static const u8 HUD_LEN[] = {9, 10, 10, 10, 9, 9, 8, 9};
 // colour transforms {mul A R G B (0 - 100), add A R G B (s16)}
 static const u8 CTF_ON[12] = {100, 100, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0};
+// v2.4 (the user's bug 26: slightly more transparent): the whole skill HUD at 75 % (alpha first)
+static const u8 CTF_HUD[12] = {75, 100, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0};
 static const u8 CTF_DIM[12] = {100, 45, 45, 50, 0, 0, 0, 0, 0, 0, 0, 0};
 
 static cem_hud_ent *hud_find(u32 wm, int make)
@@ -594,7 +600,7 @@ void cem_panel(u32 panel)
         if (!(hud = hud_child(root, 0)))
             continue;
         ((visible_t)FLX_VISIBLE)(hud, 1);
-        ((colour_t)FLX_COLOUR)(hud, CTF_ON);
+        ((colour_t)FLX_COLOUR)(hud, CTF_HUD);
         h = hud_find(wm, 0);
         for (k = 0; k < 3; k++) {
             u32 sk = hud_child(hud, 1 + k), w = h ? h->word[k] : 0, ic, sw, n, lv;
