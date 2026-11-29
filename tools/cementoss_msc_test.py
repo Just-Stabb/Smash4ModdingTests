@@ -273,7 +273,7 @@ def v2_tests(path, check):
     run(1)
     check(vm.G('cem_sh_a') == 5, 'alpha penalty over at 630: full again')
     w = vm.F('cem_hud_word', 0)
-    check(w == 5 + 8 * 5, 'HUD word full alpha: 45 (%d)' % w)
+    check(w == 5 + 8 * 5 + 12928, 'HUD word full alpha level 1: 5 + 8 x 5 + 12928 (%d)' % w)
     vm.F('cem_use', 2)
     run(90 + 270)
     w = vm.F('cem_hud_word', 2)
@@ -293,7 +293,7 @@ def v2_tests(path, check):
           [vm.F('cem_penalty', k) for k in range(3)] == [510, 360, 540], 'reloads / penalties by level')
     run(61)
     check(vm.G('cem_sh_a') == 5 and vm.G('cem_ph_a') == 2, 'a level up starts reloading the new shots')
-    check((vm.F('cem_hud_word', 0) // 12928) % 3 == 2, 'HUD variation L3 at level 9')
+    check(vm.F('cem_hud_word', 0) // 12928 == 9, 'HUD word: level 9')
     # ---- aiming (stick -> degrees along his facing, 13 steps)
     for (x, y, lr), (deg, k, turned) in (((0.0, 0.0, 1.0), (0, 6, 0)), ((0.7, 0.7, 1.0), (45, 9, 0)),
                                          ((0.0, -1.0, 1.0), (-90, 0, 0)), ((0.0, 1.0, 1.0), (90, 12, 0)),

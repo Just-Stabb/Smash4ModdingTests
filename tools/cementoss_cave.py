@@ -80,7 +80,7 @@ VARS = [
     (0x3E0, 'CEM_FREE', 'read: how many more boxes fit now'),
     (0x3E1, 'CEM_LIVE', 'read: boxes alive (every object)'),
     (0x3E2, 'CEM_HUD_A', 'Cementoss skill HUD word, alpha (neutral special): shots + 8 x max + 64 x reload left '
-                         '(0-100) + 6464 x penalty + 12928 x variation (0-2)'),
+                         '(0-100) + 6464 x penalty + 12928 x level (1-9)'),
     (0x3E3, 'CEM_HUD_B', 'Cementoss skill HUD word, beta (side special)'),
     (0x3E4, 'CEM_HUD_G', 'Cementoss skill HUD word, gamma (down special)'),
 ]

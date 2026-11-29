@@ -37978,7 +37978,7 @@ void cem_tick(int k)
     }
 }
 
-// the HUD word: shots + 8 x max + 64 x reload left (0 - 100) + 6464 x penalty + 12928 x variation
+// the HUD word: shots + 8 x max + 64 x reload left (0 - 100) + 6464 x penalty + 12928 x level (1 - 9)
 int cem_hud_word(int k)
 {
     int ph;
@@ -38001,7 +38001,7 @@ int cem_hud_word(int k)
     {
         left = 100;
     }
-    return cem_shots(k) + 8 * cem_max(k) + 64 * left + 6464 * (ph >= 3) + 12928 * cem_tier(cem_lv(k));
+    return cem_shots(k) + 8 * cem_max(k) + 64 * left + 6464 * (ph >= 3) + 12928 * cem_lv(k);
 }
 
 // the special inputs' checks (Mario's func_72 hooks: global28 N, global25 S, global27 Lw): only with a shot

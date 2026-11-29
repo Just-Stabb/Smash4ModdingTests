@@ -228,7 +228,7 @@ def main():
     e = Run(patched)
     ue = find_user_entry(pimg)
 
-    def var(name, value=None, wm=None):
+    def var(name, value=None, wm=None):  # noqa: E306
         """a read, or a write (user_entry returns the written value to a write: CEM_OP's result is read back)"""
         wm = wm or WM
         if value is None:
@@ -445,8 +445,87 @@ def main():
     sweep = syms['cem_sweep_frame']
     got = [e.call(sweep, 64 * left) for left in (0, 1, 50, 99, 100)]
     check('hud: sweep frames (reload left 0 / 1 / 50 / 99 / 100 -> 1 / 2 / 13 / 25 / 25)', got, [1, 2, 13, 25, 25])
+    check('hud: fill frames (0 / 3 / 5 of 5, 6 of 7 -> 1 / 11 / 17 / 15)',
+          [e.call(syms['cem_fill_frame'], w) for w in (8 * 5, 3 + 8 * 5, 5 + 8 * 5, 6 + 8 * 7)], [1, 11, 17, 15])
+    hud_checks(e, syms, ue, var)
     print('%d checks, %d failures' % (checks, fails))
     return fails
+
+
+def hud_checks(e, syms, ue, var):
+    """cem_panel on a fake damage panel: a Cementoss slot's clips sent to their frames (the game's flx calls stubbed),
+    a Mario slot's never touched"""
+    atoms, children, calls = {}, {}, []
+
+    def intern(e_):
+        n = bytes(e_.mu.mem_read(e_.r(4), e_.r(5))).decode()
+        atoms.setdefault(n, 0x7000 + len(atoms))
+        return atoms[n]
+
+    def find(e_):
+        atom = e_.w(e_.r(4))
+        name = [k for k, v in atoms.items() if v == atom][0]
+        return children.get((e_.r(3), name), 0)
+    e.stub(0x032CB1B8, intern)
+    e.stub(0x032CCAA0, find)
+    e.stub(0x032CDFFC, lambda e_: calls.append(('visible', e_.r(3), e_.r(4))))
+    e.stub(0x032CCC44, lambda e_: calls.append(('goto', e_.r(3), e_.r(4))))
+    e.stub(0x032CDF80, lambda e_: calls.append(('colour', e_.r(3), tuple(e_.mu.mem_read(e_.r(4), 4)))))
+    e.setw(0x102FCAA4, e.alloc(0x40, b'\0'))
+    clip = lambda: e.alloc(0x100, b'\0')                  # noqa: E731
+    panel = e.alloc(0xC0 + 0x30C0 * 8, b'\0')
+    fm = e.alloc(0x100, b'\0')
+    e.setw(0x102F7024, fm)
+    e.setw(fm + 0x18, 2)
+    named = {}
+    for i, kind in ((0, 0x48), (1, 0x01)):
+        slot = panel + 0xC0 + 0x30C0 * i
+        e.mu.mem_write(slot, struct.pack('>h', i))
+        e.mu.mem_write(slot + 8, struct.pack('>h', 0))
+        e.mu.mem_write(slot + 0xA, bytes([kind]))
+        root = clip()
+        e.setw(slot + 0x5C, root)
+        fe = e.alloc(0x2000, b'\0')
+        e.setw(fm + 0x24 + 4 * i, fe)
+        e.setw(fe + 0xDB4, 1)
+        obj = e.alloc(0x40, b'\0')
+        e.setw(fe + 0xDC0, obj)
+        e.setw(obj + 4, kind)
+        acc = e.alloc(0x40, b'\0')
+        e.setw(obj + 0xC, acc)
+        wm = e.alloc(0x40, b'\0')
+        e.setw(acc + 0x28, wm)
+        hud = clip()
+        children[(root, 'cemhud_mc')] = hud
+        named[(i, 'hud')] = hud
+        for k in range(3):
+            sk = clip()
+            children[(hud, 'cem_sk%d_mc' % k)] = sk
+            for c in ('cem_ic_mc', 'cem_sw_mc', 'cem_n_mc', 'cem_lv_mc'):
+                children[(sk, c)] = named[(i, k, c)] = clip()
+        if i == 0:
+            wm0 = wm
+    # alpha: 3 of 5, reload 50 left, level 4; beta: 0 of 1, penalty, level 9; gamma: full 2, level 1
+    var('CEM_HUD_A', 3 + 8 * 5 + 64 * 50 + 12928 * 4, wm=wm0)
+    var('CEM_HUD_B', 0 + 8 * 1 + 64 * 100 + 6464 + 12928 * 9, wm=wm0)
+    var('CEM_HUD_G', 2 + 8 * 2 + 12928 * 1, wm=wm0)
+    e.call(syms['cem_panel'], panel, count=2000000)
+    got = {c[1]: c[2] for c in calls if c[0] == 'goto'}
+    want = {named[(0, 0, 'cem_ic_mc')]: 2, named[(0, 0, 'cem_sw_mc')]: 13, named[(0, 0, 'cem_n_mc')]: 11,
+            named[(0, 0, 'cem_lv_mc')]: 4, named[(0, 1, 'cem_ic_mc')]: 3, named[(0, 1, 'cem_sw_mc')]: 25,
+            named[(0, 1, 'cem_n_mc')]: 1, named[(0, 1, 'cem_lv_mc')]: 9, named[(0, 2, 'cem_ic_mc')]: 1,
+            named[(0, 2, 'cem_sw_mc')]: 1, named[(0, 2, 'cem_n_mc')]: 17, named[(0, 2, 'cem_lv_mc')]: 1}
+    check('hud panel: his slot\'s clips on their frames (picture variation, reload bar, magazine bar, level)',
+          sorted(got.items()), sorted(want.items()))
+    check('hud panel: cemhud_mc shown on his slot, the penalty skill\'s picture dimmed',
+          (('visible', named[(0, 'hud')], 1) in calls,
+           ('colour', named[(0, 1, 'cem_ic_mc')], (100, 45, 45, 50)) in calls), (True, True))
+    check('hud panel: the Mario slot untouched', [c for c in calls if c[1] in [v for k, v in named.items()
+                                                                            if k[0] == 1]], [])
+    n = len(calls)
+    e.call(syms['cem_panel'], panel, count=2000000)
+    check('hud panel: the next frame sends the same frames again (12 gotos: the clips may have been rebuilt)',
+          sorted((c[1], c[2]) for c in calls[n:] if c[0] == 'goto'), sorted(want.items()))
 
 
 if __name__ == '__main__':

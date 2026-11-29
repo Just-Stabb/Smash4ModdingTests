@@ -415,15 +415,17 @@ void cem_reset(void)
 }
 
 // ============================================================================================================ HUD
-// 2. THE SKILL HUD: his three skills on his damage panel (MHUR's skill UI: the icon, the shots left, the reload
-//    sweep). His MSC writes one word a skill every frame, CEM_HUD_A / B / G (0x0F0003E2 - 0x3E4, kept per WorkModule):
-//      shots + 8 x max shots + 64 x (reload left, 0 - 100: 0 = nothing reloading) + 6464 x penalty (1: the empty
-//      magazine's longer reload) + 12928 x (variation 0 - 2: MHUR's L1 / L2 / L3, levels 1-3 / 4-8 / 9)
+// 2. THE SKILL HUD: his three skills on his damage panel (MHUR's skill slot: the picture, the magazine bar, the reload
+//    bar, the level). His MSC writes one word a skill every frame, CEM_HUD_A / B / G (0x0F0003E2 - 0x3E4, kept per
+//    WorkModule): shots + 8 x max shots + 64 x (reload left, 0 - 100: 0 = nothing reloading) + 6464 x penalty (1: the
+//    empty magazine's longer reload) + 12928 x level (1 - 9)
 //    The panel (data/ui/info/dmg/dmg.flx, tools/cementoss_hud_flx.py) has `cemhud_mc` in every panel sprite, alpha 0;
 //    for a Cementoss slot it is shown, and in each of its `cem_sk0_mc` / `cem_sk1_mc` / `cem_sk2_mc`:
-//      `cem_ic_mc`  the icon on the variation's frame (1 - 3), dimmed while the penalty reload runs;
-//      `cem_sw_mc`  the reload sweep: frame 1 nothing (no reload), 2 - 25 the part still reloading (24 steps);
-//      `cem_n_mc`   the shots left: frame 1 + shots (0 - 7).
+//      `cem_ic_mc`  the skill picture on the variation's frame (1 - 3: MHUR's L1 / L2 / L3, levels 1-3 / 4-8 / 9),
+//                   dimmed while the penalty reload runs;
+//      `cem_sw_mc`  the reload bar: frame 1 nothing (no reload), 2 - 25 the part still reloading (24 steps);
+//      `cem_n_mc`   the magazine bar: frame 1 + 16 x shots / max (rounded);
+//      `cem_lv_mc`  the level's digit: frame level (1 - 9).
 //    Other fighters' panels are never touched. A missing clip is skipped.
 #define FM_PTR 0x102F7024u
 #define KIND_CEM 0x48
@@ -448,12 +450,13 @@ typedef struct {
 } cem_hud_ent;
 cem_hud_ent cem_hud[8];
 u32 cem_atoms[8];
-// the last frame each clip was sent to (slot x skill x {icon, sweep, shots}): only changes are sent
-u32 cem_shown[8][3][3];
+#define FILL_STEPS 16
+// the last frame each clip was sent to (slot x skill x {picture, reload, magazine, level}: tests, a future diag)
+u32 cem_shown[8][3][4];
 
 static const char *const HUD_NAMES[] = {"cemhud_mc", "cem_sk0_mc", "cem_sk1_mc", "cem_sk2_mc", "cem_ic_mc",
-                                        "cem_sw_mc", "cem_n_mc"};
-static const u8 HUD_LEN[] = {9, 10, 10, 10, 9, 9, 8};
+                                        "cem_sw_mc", "cem_n_mc", "cem_lv_mc"};
+static const u8 HUD_LEN[] = {9, 10, 10, 10, 9, 9, 8, 9};
 // colour transforms {mul A R G B (0 - 100), add A R G B (s16)}
 static const u8 CTF_ON[12] = {100, 100, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0};
 static const u8 CTF_DIM[12] = {100, 45, 45, 50, 0, 0, 0, 0, 0, 0, 0, 0};
@@ -502,10 +505,11 @@ static u32 hud_child(u32 clip, int name)
 
 static void hud_goto(u32 clip, u32 frame, u32 *shown)
 {
-    if (!clip || *shown == frame)
+    // sent every frame (a panel's clips are rebuilt between matches and replayed by the flx runtime): goto, stopped
+    if (!clip)
         return;
     ((goto_t)FLX_GOTO)(clip, frame);
-    W16(clip + 0x9C) = 1;                               // stopped
+    W16(clip + 0x9C) = 1;
     *shown = frame;
 }
 
@@ -539,6 +543,22 @@ u32 cem_sweep_frame(u32 word)
     return f > 1 + SWEEP_STEPS ? 1 + SWEEP_STEPS : f;
 }
 
+u32 cem_tier(u32 level)
+{
+    return level >= 9 ? 2 : level >= 4 ? 1 : 0;
+}
+
+// the magazine bar's frame: 1 + 16 x shots / max, rounded
+u32 cem_fill_frame(u32 word)
+{
+    u32 shots = word % 8, max = (word / 8) % 8;
+    if (!max)
+        return 1;
+    if (shots > max)
+        shots = max;
+    return 1 + (FILL_STEPS * shots + max / 2) / max;
+}
+
 void cem_panel(u32 panel)
 {
     u32 i, k;
@@ -556,18 +576,24 @@ void cem_panel(u32 panel)
         ((colour_t)FLX_COLOUR)(hud, CTF_ON);
         h = hud_find(wm, 0);
         for (k = 0; k < 3; k++) {
-            u32 sk = hud_child(hud, 1 + k), w = h ? h->word[k] : 0, ic, sw, n;
-            u32 shots = w % 8, var = (w / 12928) % 3, pen = (w / 6464) % 2;
+            u32 sk = hud_child(hud, 1 + k), w = h ? h->word[k] : 0, ic, sw, n, lv;
+            u32 level = w / 12928, pen = (w / 6464) % 2;
             if (!sk)
                 continue;
+            if (level < 1)
+                level = 1;
+            if (level > 9)
+                level = 9;
             ic = hud_child(sk, 4);
             sw = hud_child(sk, 5);
             n = hud_child(sk, 6);
-            hud_goto(ic, 1 + var, &cem_shown[i][k][0]);
+            lv = hud_child(sk, 7);
+            hud_goto(ic, 1 + cem_tier(level), &cem_shown[i][k][0]);
             if (ic)
                 ((colour_t)FLX_COLOUR)(ic, pen ? CTF_DIM : CTF_ON);
             hud_goto(sw, cem_sweep_frame(w), &cem_shown[i][k][1]);
-            hud_goto(n, 1 + shots, &cem_shown[i][k][2]);
+            hud_goto(n, cem_fill_frame(w), &cem_shown[i][k][2]);
+            hud_goto(lv, level, &cem_shown[i][k][3]);
         }
     }
 }
