@@ -7,6 +7,49 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## Status: v2.6 (`scratchpad/cementoss_v2_6.zip`, over v2.5): the wall run
+
+### v2.6
+
+Install over v2.5: `INSTALL_TO_data/fighter/cementoss/script/msc/cementoss.mscsb` (the executable stays cem8).
+
+**The wall run** (design.md "Wall run", the user; `cementoss.c` "the WALL RUN"): dashing / running (Dash 0x3, Run 0x4)
+with the stick held his way into a wall carries him up it, following the surface (Thunder Jolt's way: up walls and
+steep faces, round convex edges, over the top onto the floor above, where he runs on), never along a ceiling, at most
+7 s; letting go drops him off; Jump leaves with his regular jump carrying the momentum; a hit ends it. Status 0x158
+(F.L.U.D.D.'s shot, free since v2): in the air, ground correction 0, no kinetic energy; his MSC puts his feet on the
+surface every frame with the stage line test (the cave's LINE_* variables), the model turned with TransN
+(`ModelModule(1, 0, pitch, 0, 0, 1)`, as Ryu's MSC turns a joint; the pitch = atan2(N.x x facing, N.y)).
+
+| value | v2.6 | source |
+|---|---|---|
+| Iida | MHUR character Ch005 (DB `Character/Ch005`: run 700, dash 700 -> 1200 cm/s, its Unique1 / 2 "突進" rushes at 3000 cm/s, the only `ジャンプ` `壁` (wall jump) entry: 0.4 s, 250 cm, 400 -> 600 cm/s); the staff roll's Tenya Iida | DB, ParamDB StaffRollTable |
+| the wall dash | BP_ActionWallDash (Ch000): the dash's own speeds (BP_SetSpeedEasy(_actionDash_InitialSpeed, _LastSpeed, _AccelSpan)), gravity off, the surface's normal as his "vertical", its dash loop animation; Cementoss's dash: 800 -> 1000 cm/s over 4 s = 1.74 -> 2.175 a frame over 240 frames | Kismet (`scratchpad/cemexe/py/kis.py`), ParamDB ActionParamTable Ch101 |
+| Wall Runner T.U.N.I.N.G. | ParamDB RollSlotParamTable `ActionParam_WallDash`: x 1.01 / 1.02 / 1.03 / 1.04 the wall dash's speed (a T.U.N.I.N.G. slot; also Ch006's unique variation 0); not applied (no T.U.N.I.N.G. in Smash) | ParamDB |
+| what may follow | only a jump (AirJumpBegin) or another wall dash (BP_ActionWallDash BP_IsEnableShiftAction): no attacks / specials on the wall | Kismet |
+| the jump off it | his regular jump (Jump 0xB, his MHUR jump motion: the user) with the run's velocity along the surface plus MHUR's wall jump (BP_ActionWallJump: along the wall's normal SetSpeedEasy(WallJumpInitialSpeed 600 -> 500 cm/s over 1 s): 1.305 a frame at the start; up SetSpeedJump(WallJumpHeight 250 cm, WallJumpSpan 0.4 s): risen 32.6, 2.384 a frame under his gravity); the air speed cap off while the stick holds his way (the roll-off's global64) | Kismet, ParamDB Ch101 (WallJump*) |
+| floor / wall / ceiling | a floor up to 60 degrees (normal Y >= 0.5: ends the run into Run), a wall within 30 degrees of upright, a ceiling past that (drops him) | DB Ch000 ActionParam.json MovableFloorDegrees 60, MovableWallDegrees_Max / Min +-30 |
+| over the top | wrapped round the edge onto the floor above (the user's Thunder Jolt way); MHUR's own BP_ActionRideOverWall hops it (SetSpeedEasy 100 -> 500 cm/s over 0.2 s, SetSpeedJump(capsule half height + radius, 0.2 s)) | user; Kismet |
+| 7 s, the stick held, the reach into it (8 ahead, 4 up), the run animation | the user (7 s, his run); guesses (the rest) | |
+
+Tests: `tools/cementoss_wallrun_test.py MSCSB STAGE_ROOT` runs the status in the MSC VM against Battlefield's and Yoshi's
+Island (Melee)'s lvd lines plus cement boxes laid out as the cave makes them (the game's line test answered from them):
+up a pillar's side and onto its top both facings (feet on the side, pitched -90), the speed curve, no run without a
+wall / the stick / running, 7 s up a tall wall, the jump's velocity on a wall (both facings), a 70-degree slope and
+just under the top edge, the Jump status taking it, no run at a 60-degree face (a floor in MHUR). 0 failed.
+Preview: `previews/wallrun.png` (his run turned on a floor / a 70-degree slope / a wall, both facings).
+Not known until seen in game: ModelModule's rotation sense on TransN (`cem_wr_sign()` flips it), that the engine
+leaves his position alone with ground correction 0 and every energy at 0, Smashville (its lvd isn't in the uploads).
+
+Guesses looked at again (v2.6): the hit volumes' axis is MHUR's (umodel writes psk / psa facing -Y:
+`tools/ue4_fighter.py`), no longer a guess. Still guesses, and exactly what is missing: the blocks' rise curve (MHUR's
+"Sub" tween: the FScaleImpl evaluator in MHUR.exe wasn't found), forward air's and the jabs' chase curves (the native
+ANS_AttackChase code: its initial speed default and curve; the jabs' data is _lastSpeed 1000 cm/s, _speedSpan 0.2 s,
+_turnTime 0.3 s, _inertiaSpan 0.1 s: not implemented), alpha's 3 s hold (MHUR has none: kept as a Smash safety), the
+balls' hit capsules' offsets (-30 / -40 cm: the axis of the BP's h1 location isn't known), opponents' damage to blocks
+by status group and the clank detector's 8 (no hurtbox on the articles: Smash-side), the cracked look (a texture on the
+intact mesh: MHUR's _Crack meshes are too heavy), the lift's 6-unit reach and the wall run's reach (Smash-side).
+
 ## Status: v2.5 (`scratchpad/cementoss_v2_5.zip`, over v2.4): MHUR's DB values, bugs 33 - 40, gamma holdable 1 s, the jab's real cause
 
 ### v2.5
