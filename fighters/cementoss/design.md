@@ -68,6 +68,11 @@ website; the user may give others later).
 Source: https://ultrarumble.com/character/101 (base values before role bonuses / tuning; 100 MHUR units = 1 m).
 Not on the page: wall / pillar / slab health and sizes (to choose).
 
+## Order of work (the user)
+
+v1 slot / model / normals (sent); v2 specials + real assets; **v3 = level-up cards + level-up menu** (next, the
+user's choice); then his particle effects from MHUR's Cascade data; Plus Ultra after.
+
 ## Level-up cards (universal system: any future fighter that uses cards can collect them)
 
 - Hitting an opponent: each opponent has a hidden damage goal, random 20-50% dealt by him; reaching it drops 1-3 cards
