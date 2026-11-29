@@ -7,7 +7,7 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
-## v2.7 (in progress: committed, not packaged)
+## Status: v2.7 (`scratchpad/cementoss_v2_7.zip`, over v2.6.1)
 
 ### The jabs' momentum (MHUR's root motion and chase) and edge cancel
 
@@ -124,7 +124,7 @@ Tests (`cementoss_msc_test.py` `fair_tests`): 1 / 30 / 59 frames after a forward
 frame through the window), a target ahead / above / below / behind / out of range / none, both facings, 20 frames
 after the window with the stick held and let go, a roll-off's hold kept; no jump: as it is.
 
-## Status: v2.6.1 (`scratchpad/cementoss_v2_6_1.zip`, over v2.6): the user's first v2.6 bugs
+## v2.6.1 (`scratchpad/cementoss_v2_6_1.zip`, over v2.6): the user's first v2.6 bugs
 
 ### v2.6.1
 
