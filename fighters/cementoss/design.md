@@ -59,6 +59,7 @@ values from MHUR's data for Iida / that tuning where they exist.
   turn spans, WallJump height 250 / speeds 600 -> 500 / span 0.4 s), Jump leaves with a wall jump, attacks / specials
   as MHUR allows them on a wall (Ch000's wall-crawl blueprints). Animation: his own RUN animation, turned to follow
   the surface (the user: MHUR's wall crawl is a different thing; not the Ch000 wall-crawl animations).
+- Jumping off a wall run: his regular jump animation, carrying the wall run's momentum (the user).
 
 ## Specials (MHUR Quirk Skills)
 
