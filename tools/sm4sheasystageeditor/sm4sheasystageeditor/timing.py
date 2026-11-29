@@ -1,0 +1,102 @@
+"""What plays over time in a stage, for the timeline: each element with the length of its loop and where its timing
+comes from.
+
+From the files (the editor plays them, each looping on its own length, all at the game's 60 frames a second):
+- a part's bone animation (animation/<part>/*.omo: its frame count);
+- a part's material animation (model.mta: colour / opacity curves, UV scrolling, texture swaps, visibility);
+- the stage's lighting (animation/light.bin: a record every 3 frames);
+- the ambient sound sequence (sound/sequence.bin: sounds started at given frames, a loop point): listed and marked on
+  the timeline, not played (the editor plays no sound).
+Set by the game's code, not by the files (listed as such, not guessed): a dyr_ part without an animation (its stage's
+code moves it), the stage's effects (effect/: placed and timed by code), the stage's own gimmicks (param/*_stdat.bin
+holds their parameters). A stage clone is the game's generic stage: it plays every dyr_ folder's animation from the
+match's start and loops it; a vanilla stage's own code may start some of them itself (Kongo Jungle 64's barrel)."""
+import struct
+
+
+class Element:
+    def __init__(self, label, length, source, kind, markers=(), note=''):
+        self.label, self.length, self.source, self.kind = label, int(length), source, kind
+        self.markers = list(markers)       # frames to mark (texture swaps, sounds, visibility changes)
+        self.note = note
+
+    @property
+    def by_game(self):
+        return self.kind == 'game'
+
+
+def sequence(data):
+    """sound/sequence.bin ('SQB\0', little-endian as the game's: entries of 16 bytes from 0x1C: sound id, 1, frame
+    (16-bit), zeros; id -2: the loop, at its frame): [(frame, sound id)], loop frame or None"""
+    if not data or data[:4] != b'SQB\0':
+        return [], None
+    out, loop = [], None
+    o = 0x1C
+    while o + 8 <= len(data):
+        sid, one, frame = struct.unpack('<iHH', data[o:o + 8])
+        if sid == -2:
+            loop = frame
+        elif sid not in (0, -1) and one == 1:
+            out.append((frame, sid))
+        o += 16
+    return out, loop
+
+
+def elements(doc, lights=None, models=None):
+    """[Element]: models {part name: render.PartModel} (for their animations' lengths)"""
+    out = []
+    if lights is not None and lights.kind == 'animated':
+        out.append(Element('Lighting (day / night)', lights.frames, lights.source, 'data',
+                           note='light sets 0-15 and the fighters\' lights, a record every %d frames' % lights.step))
+    elif lights is not None and lights.kind == 'static':
+        out.append(Element('Lighting', 0, lights.source, 'static', note='fixed: no light animation in the files'))
+    for name, p in doc.parts.items():
+        pm = (models or {}).get(name)
+        an = pm.anim if pm is not None else p.animation()
+        if an is not None:
+            out.append(Element('%s: animation' % name, an.frames, 'animation/%s/' % name, 'data',
+                               note='bones %d' % len(an.nodes)))
+        if p.files.get('model.mta'):
+            from .render import mta_entries
+            mats, vis = mta_entries(p.files['model.mta'], p.texture_ids())
+            kinds = set()
+            markers = []
+            length = 0
+            for e in mats.values():
+                length = max(length, e['frames'])
+                for k, w in (('final', 'colour'), ('eff', 'fade'), ('uv', 'UV scroll'), ('pattern', 'texture swaps')):
+                    if e.get(k):
+                        kinds.add(w)
+                if e.get('pattern'):
+                    markers += [f for f, _t in e['pattern'][2]]
+            for frames, keys in vis.values():
+                length = max(length, frames)
+                kinds.add('visibility')
+                markers += [f for f, _s in keys]
+            if kinds:
+                out.append(Element('%s: material (%s)' % (name, ', '.join(sorted(kinds))), length,
+                                   'model/%s/model.mta' % name, 'data', sorted(set(markers))[:200]))
+        if an is None and p.dynamic:
+            out.append(Element('%s: moves' % name, 0, 'stage code', 'game',
+                               note='a dyr_ part with no animation in the files: its stage\'s code moves it'))
+    seq = doc.files.get('sound/sequence.bin')
+    if seq:
+        ev, loop = sequence(seq)
+        if ev:
+            out.append(Element('Ambient sounds (not played)', loop or max(f for f, _s in ev) + 1, 'sound/sequence.bin',
+                               'data', [f for f, _s in ev], note='%d sound(s) started on frames' % len(ev)))
+    if any(p.anims for p in doc.parts.values()):
+        out.append(Element('When the animations start', 0, 'stage code', 'game',
+                           note='a stage clone plays them from the match\'s start and loops them; the original stage\'s '
+                                'own code may start some itself'))
+    if any(r.startswith('effect/') for r in doc.files):
+        out.append(Element('Effects', 0, 'effect/', 'game', note='placed and timed by the stage\'s code'))
+    if any(r.endswith('_stdat.bin') for r in doc.files):
+        out.append(Element('Stage gimmicks', 0, 'param/*_stdat.bin', 'game',
+                           note='hazards and events of the original stage: its own code (a clone has none)'))
+    return out
+
+
+def length(els):
+    """the timeline's length: the longest element that has one (at least 60 frames)"""
+    return max([e.length for e in els if e.kind == 'data'] + [60])

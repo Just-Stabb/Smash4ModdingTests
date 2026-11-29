@@ -152,18 +152,27 @@ def run(w, a):
         log.append('save as clone failed: %s' % e)
     w.bottom.setCurrentIndex(1)
     shot('17_saved_as_clone_log')
+    # the lighting over time (Battlefield's day / night: light.bin), the timeline
+    w.view.cam.side = False
+    w.view.frame_all()
+    w.view.seek(2835)
+    w.bottom.setCurrentIndex(2)
+    shot('19_lighting_and_timeline')
     w.bottom.setCurrentIndex(0)
+    w.view.seek(0)
     # an animated stage
     if '64Jungle' in w.project.vanilla_stages():
         w.load_stage('vanilla', '64Jungle')
         w.view.cam.side = False
         w.view.frame_all()
-        w.view.frame = 200
+        w.view.seek(200)
         w.act_play.setChecked(True)
         w.view.set_playing(True)
         pump(600)
-        shot('18_animated_stage')
+        w.bottom.setCurrentIndex(2)
+        shot('18_animated_stage_playing')
         w.view.set_playing(False)
+        w.bottom.setCurrentIndex(0)
     open(os.path.join(out, 'shots_log.txt'), 'w').write('\n'.join(log) + '\n\nwindow log:\n' +
                                                         w.bottom.log.toPlainText())
     w.ed.dirty = False

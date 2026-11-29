@@ -66,7 +66,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(APP)
         self.resize(1500, 920)
         self.view = Viewport(self)
-        self.setCentralWidget(self.view)
+        self.timeline = None
         self.view.status.connect(lambda s: self.coords.setText(s))
         self.view.picked.connect(self.refresh_selection)
         self.tree = StageTree(self)
@@ -82,6 +82,18 @@ class MainWindow(QMainWindow):
         self.coords.setMinimumWidth(180)
         self.statusBar().addPermanentWidget(self.coords)
         self._actions()
+        from PySide6.QtWidgets import QVBoxLayout
+        from .playback import PlayBar, Timeline, timeline_scroll
+        central = QWidget()
+        cv = QVBoxLayout(central)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(0)
+        cv.addWidget(self.view, 1)
+        self.playbar = PlayBar(self)
+        cv.addWidget(self.playbar)
+        self.setCentralWidget(central)
+        self.timeline = Timeline(self)
+        self.bottom.addTab(timeline_scroll(self.timeline), 'Timeline')
         self._menus()
         self._toolbar()
         self.resizeDocks([self.tree.parentWidget(), self.props.parentWidget()], [340, 400], Qt.Horizontal)
@@ -146,8 +158,15 @@ class MainWindow(QMainWindow):
                                                                       '(the z = 0 plane the fighters play on)',
           checkable=True)
         A('frame', '&Frame the stage', self.view.frame_all, 'F', 'frame')
-        A('play', '&Play animations', lambda on: self.view.set_playing(on), 'Space', 'play',
-          'Play the parts\' animations (moving platforms, backgrounds)', checkable=True)
+        A('play', '&Play', lambda on: self.view.set_playing(on), 'Space', 'play',
+          'Play / pause every animation of the stage together at 60 frames a second: the parts\' bone and material '
+          'animations, visibility, texture swaps, the lighting', checkable=True)
+        self.act_play.setShortcutContext(Qt.WindowShortcut)      # Space plays wherever the focus is (fields keep it)
+        self.view.removeAction(self.act_play)
+        self.addAction(self.act_play)
+        A('step_back', 'Step back', lambda: self.view.step(-1), ',', 'step_back', 'One frame back')
+        A('step_fwd', 'Step forward', lambda: self.view.step(1), '.', 'step_fwd', 'One frame forward')
+        A('rewind', 'Frame 0', lambda: self.view.seek(0), 'Home', 'rewind', 'Back to frame 0')
         A('text_up', 'Bigger text', lambda: self.set_scale(self.theme.scale + 0.15), ['Ctrl+=', 'Ctrl++'])
         A('text_down', 'Smaller text', lambda: self.set_scale(self.theme.scale - 0.15), 'Ctrl+-')
         A('text_reset', 'Normal text size', lambda: self.set_scale(1.0), 'Ctrl+0')
@@ -215,7 +234,8 @@ class MainWindow(QMainWindow):
                   self.act_flip, self.act_ledge_l, self.act_ledge_r, None, self.act_snap):
             m.addAction(a) if a else m.addSeparator()
         m = mb.addMenu('&View')
-        for a in (self.act_view3d, self.act_frame, self.act_play, None):
+        for a in (self.act_view3d, self.act_frame, None, self.act_play, self.act_step_back, self.act_step_fwd,
+                  self.act_rewind, None):
             m.addAction(a) if a else m.addSeparator()
         sm = m.addMenu('Show')
         for a in self.show_acts.values():
@@ -241,7 +261,7 @@ class MainWindow(QMainWindow):
         self.toolbar = tb
         self._tb_size()
         for a in (self.act_project, self.act_save, self.act_build, None, self.act_undo, self.act_redo, None,
-                  self.act_view3d, self.act_frame, self.act_play, None, self.act_mode_select, self.act_mode_draw,
+                  self.act_view3d, self.act_frame, None, self.act_mode_select, self.act_mode_draw,
                   self.act_mode_drop, self.act_mode_move, None, self.act_import, self.act_copy, self.act_slice,
                   self.act_spawn, None, self.act_check):
             if a is None:
@@ -264,7 +284,7 @@ class MainWindow(QMainWindow):
         self.kind_box.setToolTip('The surface new collision lines get')
         tb.addWidget(self.kind_box)
         short = {'project': 'Project', 'save': 'Save', 'build': 'Build', 'undo': 'Undo', 'redo': 'Redo',
-                 'view3d': 'Side view', 'frame': 'Frame', 'play': 'Play', 'mode_select': 'Select', 'mode_draw': 'Draw',
+                 'view3d': 'Side view', 'frame': 'Frame', 'mode_select': 'Select', 'mode_draw': 'Draw',
                  'mode_drop': 'Platform', 'mode_move': 'Move', 'import': 'Import', 'copy': 'Take parts',
                  'slice': 'Cut model', 'spawn': 'Spawn', 'check': 'Check'}
         for k, t in short.items():
@@ -306,9 +326,23 @@ class MainWindow(QMainWindow):
             return
         if what != 'selection':
             self.tree.fill(self.ed, self.view.hidden_parts)
+            self.refresh_timing()
             self.check_timer.start(400)
             self.update_title()
         self.refresh_selection()
+
+    def refresh_timing(self):
+        """the timeline's elements (again when the parts changed)"""
+        from .. import timing
+        doc = self.ed.doc
+        key = tuple((n, len(p.files.get('model.mta', b'')), tuple(sorted((k, len(v)) for k, v in p.anims.items())))
+                    for n, p in doc.parts.items())
+        if key == getattr(self, '_timing_key', None):
+            return
+        self._timing_key = key
+        els = timing.elements(doc, self.view.lights)
+        self.timeline.set_elements(els)
+        self.playbar.set_length(timing.length(els))
 
     def refresh_selection(self):
         if self.ed is None:
@@ -498,6 +532,12 @@ class MainWindow(QMainWindow):
             self.view.renderer.release()
             self.view.doneCurrent()
         self.tree.fill(self.ed, self.view.hidden_parts)
+        from .. import lighting
+        self.view.lights = lighting.Lights(doc.files)
+        self.view.frame = 0.0
+        self._timing_key = None
+        self.refresh_timing()
+        self.log('lighting: %s' % self.view.lights.describe())
         self.view.frame_all()
         self.refresh_selection()
         self.run_checks()

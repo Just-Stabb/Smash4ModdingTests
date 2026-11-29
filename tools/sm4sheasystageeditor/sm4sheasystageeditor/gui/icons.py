@@ -74,6 +74,20 @@ def draw(name, p, c):
     elif name == 'play':
         p.setBrush(c)
         p.drawPolygon(QPolygonF([QPointF(20, 12), QPointF(52, 32), QPointF(20, 52)]))
+    elif name == 'pause':
+        p.setBrush(c)
+        p.drawRect(QRectF(18, 12, 9, 40))
+        p.drawRect(QRectF(37, 12, 9, 40))
+    elif name in ('step_fwd', 'step_back', 'rewind'):
+        p.setBrush(c)
+        if name == 'step_fwd':
+            p.drawPolygon(QPolygonF([QPointF(14, 14), QPointF(40, 32), QPointF(14, 50)]))
+            p.drawRect(QRectF(44, 14, 6, 36))
+        else:
+            p.drawPolygon(QPolygonF([QPointF(50, 14), QPointF(24, 32), QPointF(50, 50)]))
+            p.drawRect(QRectF(14, 14, 6, 36))
+            if name == 'rewind':
+                p.drawPolygon(QPolygonF([QPointF(36, 14), QPointF(20, 32), QPointF(36, 50)]))
     elif name == 'select':
         path = QPainterPath()
         path.moveTo(16, 8)

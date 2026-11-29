@@ -8,11 +8,14 @@ How the files are read for display (Smash Forge's conventions for NUD / VBN, che
 - vertex colours: 127 = 1.0; a material's texture: its first texture's id in the folder's model.nut;
 - blending: source 1 / 5 = source alpha, destination 1 = one minus source alpha, 2 = one (additive); the alpha test
   (516 / 518) against the material's reference; culling 1029 = back faces;
-- material animations (model.mta): a material's NU_finalColorGain (its colour) and NU_effColorGain (colour and
-  opacity: Battlefield's sunset backdrop fades in by it) at the current frame, matched by the material's
-  NU_materialHash; texture patterns and UV scrolling are not played;
-- shading: the editor's own simple light (the game's stage lights and shaders aren't emulated): lit materials get a
-  sun and an ambient term, unlit ones (flags 0xA2..., 0xA3..., 0xE2...) the texture times the vertex colour.
+- material animations (model.mta), matched by the material's NU_materialHash: NU_finalColorGain (its colour),
+  NU_effColorGain (colour and opacity: Battlefield's sunset backdrop fades in by it), NU_colorSamplerUV (UV scrolling),
+  texture patterns (swaps: a texture id from a frame on), and the meshes' visibility tracks; each on its own length;
+- lighting (lighting.py): each part lit by its model.xmb light set from the stage's light.bin (animated) or
+  light_set_param.bin;
+- shading: the lights' directions and colours on the normals plus the set's ambient (the game's shaders aren't
+  emulated: no specular, fog, shadows or bloom); unlit materials (flags 0xA2..., 0xA3..., 0xE2...) are the texture times
+  the vertex colour.
 """
 import numpy as np
 
@@ -21,25 +24,52 @@ from . import formats as FM
 STRIDE = 12      # floats a vertex: pos 3, normal 3, uv 2, colour 4
 
 
+def wrap(frame, length, loop=True):
+    """an element's own frame: looping on its length, or held on its last frame"""
+    if length <= 1:
+        return 0
+    f = int(frame)
+    return f % length if loop else min(max(f, 0), length - 1)
+
+
 class Batch:
     def __init__(self, mesh_index, bone, verts, idx, tex, state, name=''):
         self.mesh_index, self.bone, self.verts, self.idx, self.tex, self.state = mesh_index, bone, verts, idx, tex, \
             state
         self.name = name
-        self.curves = None          # (final colour gain [frames x 4] or None, effect colour gain [frames x 4] or None)
+        self.anim = None            # the material's MTA entry (see mta_entries), or None
+        self.vis = None             # the mesh's MTA visibility track (frames, [(frame, state)]), or None
+
+    def at(self, frame, loop=True):
+        """(colour gain rgba, uv (scale u, scale v, move u, move v), texture id, visible) at the frame"""
+        gain, uv, tex, vis = [1.0, 1.0, 1.0, 1.0], (1.0, 1.0, 0.0, 0.0), self.tex, True
+        a = self.anim
+        if a:
+            if a.get('final'):
+                v = a['final'][wrap(frame, len(a['final']), loop)]
+                gain[:3] = [gain[i] * v[i] for i in range(3)]
+            if a.get('eff'):
+                v = a['eff'][wrap(frame, len(a['eff']), loop)]
+                gain = [gain[i] * v[i] for i in range(4)]
+            if a.get('uv'):
+                uv = tuple(a['uv'][wrap(frame, len(a['uv']), loop)])
+            if a.get('pattern'):
+                frames, default, keys = a['pattern']
+                f = wrap(frame, frames, loop)
+                tex = default
+                for kf, tid in keys:
+                    if kf <= f:
+                        tex = tid
+        if self.vis:
+            frames, keys = self.vis
+            f = wrap(frame, frames, loop)
+            for kf, st in keys:
+                if kf <= f:
+                    vis = bool(st)
+        return tuple(gain), uv, tex, vis
 
     def gain(self, frame):
-        if not self.curves:
-            return (1.0, 1.0, 1.0, 1.0)
-        out = [1.0, 1.0, 1.0, 1.0]
-        fin, eff = self.curves
-        if fin is not None:
-            v = fin[int(frame) % len(fin)]
-            out[:3] = [out[i] * v[i] for i in range(3)]
-        if eff is not None:
-            v = eff[int(frame) % len(eff)]
-            out = [out[i] * v[i] for i in range(4)]
-        return tuple(out)
+        return self.at(frame)[0]
 
 
 def material_hash(m):
@@ -51,24 +81,45 @@ def material_hash(m):
     return None
 
 
-def mta_curves(data):
-    """{material hash: (final colour gain per frame, effect colour gain per frame)} of a model.mta"""
+def mta_entries(data, texture_ids=()):
+    """({material hash: {'final', 'eff', 'uv': [per frame], 'pattern': (frames, default id, [(frame, id)]), 'frames'}},
+    {mesh name: (frames, [(frame, visible)])}) of a model.mta: colour gains (NU_finalColorGain; NU_effColorGain with
+    its opacity), UV scrolling (NU_colorSamplerUV: scale u, v, move u, v), texture swaps (the pattern's keys: a texture
+    id and the frame it starts) and visibility"""
     import mta
-    out = {}
+    mats, vis = {}, {}
     try:
         m = mta.read(data)
     except Exception:          # noqa: BLE001
-        return out
+        return mats, vis
+    ids = set(texture_ids)
     for mat in m['mats']:
-        fin = eff = None
+        e = {}
         for pr in mat['props']:
-            if pr['name'] == 'NU_finalColorGain' and pr['values'] and len(pr['values'][0]) >= 4:
-                fin = [tuple(v[:4]) for v in pr['values']]
-            elif pr['name'] == 'NU_effColorGain' and pr['values'] and len(pr['values'][0]) >= 4:
-                eff = [tuple(v[:4]) for v in pr['values']]
-        if fin or eff:
-            out[mat['hash']] = (fin, eff)
-    return out
+            vals = pr['values']
+            if not vals or len(vals[0]) < 4:
+                continue
+            if pr['name'] == 'NU_finalColorGain':
+                e['final'] = [tuple(v[:4]) for v in vals]
+            elif pr['name'] == 'NU_effColorGain':
+                e['eff'] = [tuple(v[:4]) for v in vals]
+            elif pr['name'] == 'NU_colorSamplerUV' and len(vals) > 1:
+                e['uv'] = [tuple(v[:4]) for v in vals]
+        pat = mat.get('pattern')
+        if pat and pat.get('keys'):
+            keys = []
+            for a, b in pat['keys']:
+                a, b = a & 0xFFFFFFFF, b & 0xFFFFFFFF
+                tid, fr = (a, b) if a in ids or b not in ids else (b, a)
+                keys.append((int(fr), tid))
+            e['pattern'] = (max(1, int(pat['frames'])), pat['default'] & 0xFFFFFFFF, sorted(keys))
+        if e:
+            e['frames'] = max([len(e.get(k) or ()) for k in ('final', 'eff', 'uv')] +
+                              [e['pattern'][0] if 'pattern' in e else 0])
+            mats[mat['hash']] = e
+    for v in m.get('vis', []):
+        vis[v['name']] = (max(1, int(v['frames']) + 1), sorted((int(k[0]), int(k[1])) for k in v['keys']))
+    return mats, vis
 
 
 class MatState:
@@ -128,7 +179,10 @@ class PartModel:
         except Exception as e:      # noqa: BLE001
             self.error = 'model.nud: %s' % e
             return
-        curves = mta_curves(part.files['model.mta']) if part.files.get('model.mta') else {}
+        tids = part.texture_ids()
+        curves, vis = mta_entries(part.files['model.mta'], tids) if part.files.get('model.mta') else ({}, {})
+        self.mta_frames = max([e['frames'] for e in curves.values()] + [v[0] for v in vis.values()] + [0])
+        self.lightset = part.lightset or 0
         for mi, m in enumerate(meshes):
             bone = m.bone if m.bind in (8, 4) and 0 <= m.bone < max(1, len(self.bones)) and self.bones else -1
             for p in m.polygons:
@@ -154,16 +208,19 @@ class PartModel:
                 b = Batch(mi, bone, v, idx.astype(np.uint32), tex, MatState(mat), m.name)
                 h = material_hash(mat)
                 if h is not None and h in curves:
-                    b.curves = curves[h]
-                    if curves[h][1] is not None and not b.state.blend:
+                    b.anim = curves[h]
+                    if curves[h].get('eff') and not b.state.blend:
                         b.state.blend = 'alpha'      # an opacity curve: drawn blended
+                if m.name in vis:
+                    b.vis = vis[m.name]
                 self.batches.append(b)
         self.textures = {}
 
-    def bone_matrices(self, frame=0):
+    def bone_matrices(self, frame=0, loop=True):
         if not self.bones:
             return []
-        return FM.bone_worlds(self.bones, self.anim, frame)
+        f = wrap(frame, self.anim.frames, loop) if self.anim is not None else 0
+        return FM.bone_worlds(self.bones, self.anim, f)
 
     def bounds(self, frame=0):
         """(min, max) of its vertices as drawn at the frame"""

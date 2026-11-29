@@ -60,6 +60,13 @@ class Viewport(QOpenGLWidget):
         self.renderer = None
         self.frame = 0.0
         self.playing = False
+        self.speed = 1.0                  # playback speed (the game's 60 frames a second x this)
+        self.loop = True                  # each element loops on its own length (off: held on its last frame)
+        self.length = 60                  # the timeline's length (the longest element)
+        self.lights = None                # lighting.Lights of the stage
+        self.frame_changed = None         # callback(frame)
+        from PySide6.QtCore import QElapsedTimer
+        self.clock = QElapsedTimer()
         self.mode = 'select'             # select / draw / move
         self.draw_kind = 'solid'          # solid / drop
         self.draw_pts = []
@@ -120,7 +127,8 @@ class Viewport(QOpenGLWidget):
             visible = set(self.ed.doc.parts) - self.hidden_parts if self.show['models'] else set()
             sel = [self.ed.sel[1]] if self.ed.sel and self.ed.sel[0] == 'part' else []
             self.renderer.draw(self.ed.doc, self.cam, int(w * dpr), int(h * dpr), int(self.frame), visible,
-                               self.show['backgrounds'], sel, self.preview, clear=self.theme.c['viewport'], fbo=fbo)
+                               self.show['backgrounds'], sel, self.preview, clear=self.theme.c['viewport'], fbo=fbo,
+                               lights=self.lights, loop=self.loop)
             self.gl_error = None
         except Exception as e:      # noqa: BLE001
             self.gl_error = str(e)
@@ -137,7 +145,7 @@ class Viewport(QOpenGLWidget):
             if part is not None and self.renderer is not None:
                 pm = self.renderer.model(part.name)
                 if pm is not None and pm.bones and pm.anim is not None:
-                    w = pm.bone_matrices(int(self.frame))
+                    w = pm.bone_matrices(int(self.frame), self.loop)
                     if w:
                         rest = FM.bone_worlds(pm.bones)[0]
                         off = (off[0] + float(w[0][0, 3] - rest[0, 3]), off[1] + float(w[0][1, 3] - rest[1, 3]))
@@ -324,8 +332,9 @@ class Viewport(QOpenGLWidget):
                   'draw': 'Draw %s: click to add points, Enter to finish, Esc to cancel'
                           % ('drop-through platform' if self.draw_kind == 'drop' else 'solid collision'),
                   'move': 'Move part: drag (Shift: in depth)'}[self.mode]]
-        if self.playing:
-            lines.append('frame %d' % int(self.frame))
+        if self.playing or self.frame:
+            lines.append('frame %d of %d%s' % (int(self.frame), self.length, '  (playing, %gx)' % self.speed
+                                               if self.playing else ''))
         p.setPen(Qt.NoPen)
         fm = p.fontMetrics()
         y = 8
@@ -645,16 +654,39 @@ class Viewport(QOpenGLWidget):
     def set_playing(self, on):
         self.playing = on
         if on:
+            if not self.loop and self.frame >= self.length - 1:
+                self.frame = 0.0
+            self.clock.start()
             self.timer.start(16)
         else:
             self.timer.stop()
         self.update()
+        if self.frame_changed:
+            self.frame_changed(self.frame)
 
     def _tick(self):
-        self.frame += 1
-        if self.frame > 100000:
-            self.frame = 0
+        """the game's 60 frames a second (times the speed), from the real time passed"""
+        ms = self.clock.restart()
+        self.frame += ms * 60.0 / 1000.0 * self.speed
+        if self.frame >= self.length:
+            if self.loop:
+                self.frame %= self.length
+            else:
+                self.frame = float(self.length - 1)
+                self.set_playing(False)
         self.update()
+        if self.frame_changed:
+            self.frame_changed(self.frame)
+
+    def seek(self, frame):
+        self.frame = float(max(0, min(self.length - 1, int(frame))))
+        self.update()
+        if self.frame_changed:
+            self.frame_changed(self.frame)
+
+    def step(self, n):
+        f = int(self.frame) + n
+        self.seek(f % self.length if self.loop else f)
 
     def frame_all(self):
         """the camera on the stage's collision (and its spawns), or its camera box when it has none"""

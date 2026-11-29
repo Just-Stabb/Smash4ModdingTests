@@ -12,6 +12,7 @@ VS = '''
 #version 330
 uniform mat4 mvp;
 uniform mat4 model;
+uniform vec4 uvx;
 in vec3 in_pos;
 in vec3 in_nrm;
 in vec2 in_uv;
@@ -22,7 +23,7 @@ out vec4 v_col;
 void main() {
     gl_Position = mvp * model * vec4(in_pos, 1.0);
     v_nrm = mat3(model) * in_nrm;
-    v_uv = in_uv;
+    v_uv = in_uv * uvx.xy + uvx.zw;
     v_col = in_col;
 }
 '''
@@ -33,7 +34,9 @@ uniform int lit;
 uniform float alpha_ref;
 uniform vec4 tint;
 uniform vec4 gain;
-uniform vec3 sun;
+uniform vec3 amb;
+uniform vec3 ldir[3];
+uniform vec3 lcol[3];
 in vec3 v_nrm;
 in vec2 v_uv;
 in vec4 v_col;
@@ -43,8 +46,10 @@ void main() {
     vec4 c = t * clamp(v_col, 0.0, 2.0) * gain;
     if (c.a < alpha_ref) discard;
     if (lit == 1) {
-        float d = max(dot(normalize(v_nrm), normalize(sun)), 0.0);
-        c.rgb *= 0.55 + 0.65 * d;
+        vec3 n = normalize(v_nrm);
+        vec3 l = amb;
+        for (int i = 0; i < 3; i++) l += lcol[i] * max(dot(n, ldir[i]), 0.0);
+        c.rgb *= l;
     }
     c.rgb = mix(c.rgb, tint.rgb, tint.a);
     color = c;
@@ -292,8 +297,10 @@ class Renderer:
             return self.missing
         return t
 
+    DEFAULT_LIGHT = ((0.5, 0.5, 0.5), [((0.3, 0.9, 0.5), (0.65, 0.65, 0.65))])
+
     def draw(self, doc, cam, w, h, frame=0, visible=None, show_far=True, selected=(), preview=None,
-             clear=(0.16, 0.17, 0.19), fbo=None):
+             clear=(0.16, 0.17, 0.19), fbo=None, lights=None, loop=True):
         """preview: {part name: 4x4} extra transforms (a move being dragged)"""
         ctx = self.ctx
         mgl = self.mgl
@@ -305,7 +312,6 @@ class Renderer:
         ctx.enable(mgl.DEPTH_TEST)
         mvp = cam.matrix(w, h)
         self.prog['mvp'].write(mvp.T.astype('f4').tobytes())
-        self.prog['sun'].value = (0.3, 0.9, 0.5)
         self.prog['tex'].value = 0
         opaque, blended = [], []
         eye = cam.eye() if not cam.side else np.array([cam.target[0], cam.target[1], 5000.0])
@@ -318,13 +324,15 @@ class Renderer:
             if ent is None:
                 continue
             _k, pm, objs = ent
-            mats = pm.bone_matrices(frame)
+            mats = pm.bone_matrices(frame, loop)
             extra = (preview or {}).get(name)
+            ls = lights.light_set(part.lightset or 0, frame, loop) if lights is not None else None
+            ls = ls or self.DEFAULT_LIGHT
             for vao, vbo, ibo, b in objs:
                 m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
                 if extra is not None:
                     m = extra @ m
-                item = (name, vao, b, m, part.drawing_order, frame)
+                item = (name, vao, b, m, ls, b.at(frame, loop))
                 if b.state.blend:
                     c = b.verts[:, :3].mean(0)
                     wc = m[:3, :3] @ c + m[:3, 3]
@@ -346,21 +354,28 @@ class Renderer:
         ctx.disable(mgl.BLEND)
 
     def _draw_item(self, it, sel):
-        name, vao, b, m, _order, frame = it
-        g = b.gain(frame)
-        if g[3] <= 0.001:
-            return                      # faded out by its material animation
+        name, vao, b, m, ls, (g, uv, tex, vis) = it
+        if not vis or g[3] <= 0.001:
+            return                      # hidden / faded out by its material animation
         mgl = self.mgl
         if b.state.cull:
             self.ctx.enable(mgl.CULL_FACE)
         else:
             self.ctx.disable(mgl.CULL_FACE)
-        self.prog['model'].write(m.T.astype('f4').tobytes())
-        self.prog['lit'].value = 1 if b.state.lit else 0
-        self.prog['alpha_ref'].value = b.state.alpha_ref
-        self.prog['tint'].value = (1.0, 0.85, 0.2, 0.35) if name in sel else (0.0, 0.0, 0.0, 0.0)
-        self.prog['gain'].value = g
-        self._tex(name, b.tex).use(0)
+        p = self.prog
+        p['model'].write(m.T.astype('f4').tobytes())
+        p['lit'].value = 1 if b.state.lit else 0
+        p['alpha_ref'].value = b.state.alpha_ref
+        p['tint'].value = (1.0, 0.85, 0.2, 0.35) if name in sel else (0.0, 0.0, 0.0, 0.0)
+        p['gain'].value = g
+        p['uvx'].value = uv
+        amb, dirs = ls
+        p['amb'].value = tuple(float(x) for x in amb)
+        dl = [tuple(float(x) for x in d) for d, _c in dirs] + [(0.0, 1.0, 0.0)] * (3 - len(dirs))
+        cl = [tuple(float(x) for x in c) for _d, c in dirs] + [(0.0, 0.0, 0.0)] * (3 - len(dirs))
+        p['ldir'].write(np.array(dl[:3], 'f4').tobytes())
+        p['lcol'].write(np.array(cl[:3], 'f4').tobytes())
+        self._tex(name, tex).use(0)
         vao.render()
 
     def pick(self, doc, cam, w, h, x, y, frame=0, visible=None, show_far=True):
@@ -394,6 +409,8 @@ class Renderer:
             mats = pm.bone_matrices(frame)
             idv = k + 1
             p['pick'].value = ((idv & 255) / 255.0, ((idv >> 8) & 255) / 255.0, 0.0, 1.0)
+            if 'uvx' in p:
+                p['uvx'].value = (1.0, 1.0, 0.0, 0.0)
             for _vao, vbo, ibo, b in objs:
                 m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
                 p['model'].write(m.T.astype('f4').tobytes())
@@ -410,6 +427,9 @@ class Renderer:
 def offscreen(doc, cam, w, h, **kw):
     """an RGBA image [h, w, 4] of the stage drawn offscreen (needs an OpenGL 3.3 context: a display, or EGL)"""
     import moderngl
+    if 'lights' not in kw:
+        from . import lighting
+        kw['lights'] = lighting.Lights(doc.files)
     ctx = moderngl.create_standalone_context(require=330)
     try:
         r = Renderer(ctx)

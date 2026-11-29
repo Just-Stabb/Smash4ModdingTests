@@ -14,7 +14,7 @@ game is replaced, and the game's files are never changed.
 More pictures in `screenshots/`: the side view with collision, a model imported and its collision, parts taken from
 another stage, the checks, high contrast and large text, the dialogs.
 
-**1.0** (this release): the 3D viewer, the collision editor (with spawns, respawns, camera box, blast zone and item
+**1.0** (this release): the 3D viewer with playback of the stage's animations and lighting, the collision editor (with spawns, respawns, camera box, blast zone and item
 spawners), model import (OBJ, FBX, COLLADA, glTF), background layers, parts from other stages, save and build through
 Sm4shCloneTool. See "Roadmap" for what comes next.
 
@@ -62,9 +62,9 @@ From then on, open the clone (not the vanilla stage) to keep working on it: Save
 
 **Views**: 3D (orbit with the right mouse button or the arrow keys, pan with the middle button or Shift+arrows, zoom
 with the wheel or + / -), and the **side view** (Tab): looking straight at the plane the fighters play on (z = 0),
-without perspective, which is the easiest way to edit collision. **F** frames the stage. **Space** plays the parts'
-animations (moving platforms, backgrounds); View > Show turns models, background layers, collision, normals, spawns,
-boxes, item spawners and labels on and off.
+without perspective, which is the easiest way to edit collision. **F** frames the stage. **Space** plays the stage's
+animations (below); View > Show turns models, background layers, collision, normals, spawns, boxes, item spawners and
+labels on and off.
 
 **Selecting**: click a collision point, line, ledge, spawn, box side or item spawner point (they are picked before the
 models), or a model. Drag a point, a line, a spawn or a box side to move it. Esc selects nothing.
@@ -74,6 +74,33 @@ nothing is shown by colour only (floors are solid lines, walls dash-dot, ceiling
 dashed with little down arrows; ledges are hooks labelled L / R; the legend is in the viewport's corner); **text size**
 Ctrl+= / Ctrl+- / Ctrl+0 (the viewport's lines and labels follow); **High contrast** (Ctrl+H: black and white with bright,
 thicker lines) and a light theme in the View menu.
+
+## Playing the stage's animations
+
+The bar under the viewport plays everything the stage's files animate, together and in step at the game's 60 frames a
+second: **Play / Pause** (Space), **Step back / forward** one frame (, and .), **Frame 0** (Home), the **frame slider**
+(drag to scrub; the frame and the time are shown beside it), **Loop** (on: each animation loops on its own length; off:
+each stops on its last frame) and the **speed** (0.25x to 2x). The **Timeline** tab (below the viewport) lists every
+element with its length, where it loops and its events, and follows the current frame (click it to go to a frame).
+
+Played from the files:
+
+| what | from | shown as |
+|---|---|---|
+| parts' bone animations (moving platforms, birds, clouds, backgrounds) | `animation/<part>/*.omo` | the models move; collision rigged to a part follows its bone |
+| material animations | `model/<part>/model.mta` | colour (`NU_finalColorGain`), fading in / out (`NU_effColorGain`: Battlefield's sunset), UV scrolling (`NU_colorSamplerUV`), texture swaps (texture patterns: the grass, Kongo Jungle 64's birds), meshes shown / hidden (visibility) |
+| the lighting | `animation/light.bin` (Battlefield's day and night: 7203 frames, a light record every 3 frames); else `render/light_set_param.bin` (fixed) | each part lit by its light set (`model.xmb`) with that set's lights and ambient at the frame |
+| ambient sounds | `sound/sequence.bin` (the frames sounds start on, its loop) | marks on the timeline (no sound is played) |
+
+**Timing set by the game** (listed on the timeline as such, not guessed): when the animations start (a stage clone, the
+game's generic stage, plays every animated part from the match's start and loops it; a vanilla stage's own code may
+start some itself, e.g. Kongo Jungle 64's barrel), animated (`dyr_`) parts without an animation file (their stage's
+code moves them), the stage's effects (`effect/`: placed and timed by code), the original stage's hazards and events
+(`param/*_stdat.bin` holds their settings; their code is the stage's own).
+
+Not played yet: `light.bin`'s five colour tracks (their use isn't known), the fog, bloom and colour settings of
+`render/render_param.bin`, the second / third texture layers' scrolling of multi-texture materials, `param/light2.bin`
+(one light: read, not used), sounds and effects.
 
 ## Collision
 
@@ -192,7 +219,8 @@ the folder). Tick other collisions of that stage to copy them too.
 | Enter / C / Backspace / Esc | finish the chain / close the outline / remove the last point / cancel |
 | Del / Insert / N / L / R | delete / split the line / flip its normal / left / right ledge |
 | Ctrl+arrows | nudge the selected point one grid step |
-| Tab / F / Space | side view / frame the stage / play animations |
+| Tab / F | side view / frame the stage |
+| Space / , / . / Home | play or pause / a frame back / a frame forward / frame 0 |
 | right-drag, arrows / middle-drag, Shift+arrows / wheel, + - | orbit / pan / zoom |
 | Ctrl+I / Ctrl+Shift+C / Ctrl+K | import a model / take parts from another stage / collision from a model |
 | P / Shift+P / F7 | add a spawn / respawn / check the stage |
@@ -221,8 +249,8 @@ python cli.py render --stage FOLDER --png view.png --side
 - Moving a model rewrites only its vertices (positions, normals, tangents) and bounding spheres; renumbering textures
   only their ids; everything else in those files stays as it was.
 - The viewer draws meshes on their bones (the skeleton's rest pose, or the animation at the current frame), the
-  textures, vertex colours, blending and alpha tests, the material animations' colour (and fade) curves. Its lighting
-  is its own simple light, not the game's.
+  textures, vertex colours, blending and alpha tests, the material animations (see "Playing"), lit by each part's
+  light set (directional lights and ambient; no specular, fog, shadows or bloom: not the game's shaders).
 
 ## What is not confirmed in game
 
@@ -267,6 +295,7 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
 
 - The viewer needs OpenGL 3.3. Remote desktops without it can still use the command line.
 - Rigged meshes (skinned to several bones) are drawn in their rest pose.
-- Material texture patterns and UV scrolling aren't played in the viewer; the lighting is the editor's own.
+- The viewer's lighting uses the stage's light sets but not the game's shaders; `light_set_param.bin`'s light
+  directions are read with an angle convention that isn't confirmed.
 - An FBX file older than FBX 7 is refused: export as FBX 7.4 or 7.5.
 - The collision from a model joins the shapes it cuts as they are: overlapping objects give overlapping outlines.

@@ -19,7 +19,8 @@ What it checks (results in WORK/results.txt):
   D. parts copied between two stages (textures renumbered on a clash, names, animations, rigged collision);
   E. Sm4shCloneTool: a new stage clone with the edits (its build and the editor's save in one transaction), reopened,
      saved again (a removed part kept hidden), built, a failed save rolled back, a clone of the clone;
-  F. the command line; G. the window's screenshots.
+  F. the command line; G. the window's screenshots; H. playback (the lighting files, the timeline's elements, the
+     material animations' colour / fade / UV / texture swaps, looping).
 """
 import copy
 import hashlib
@@ -633,6 +634,56 @@ def project_checks(work, vstages, vparam, vui, exe):
     return out, data
 
 
+# ---------------------------------------------------------------- H. playback
+def playback(stages):
+    from sm4sheasystageeditor import lighting, render as RD, timing
+    bf = ST.StageDoc.load(stages['BattleField_f'])
+    L = lighting.Lights(bf.files)
+    check('H Battlefield\'s lighting: animation/light.bin, 7203 frames, a record every 3', (L.kind, L.frames, L.step),
+          ('animated', 7203, 3))
+    a, b = L.light_set(4, 0), L.light_set(4, 945)
+    check('H light set 4 (the ring\'s) changes over the day: night at 0 dimmer than midday (945)',
+          sum(sum(c) for _d, c in a[1]) < sum(sum(c) for _d, c in b[1]), True)
+    check('H a light\'s direction points towards it (from above for the main lights)', all(d[1] > 0 for d, _c in b[1][:1]),
+          True)
+    els = timing.elements(bf, L)
+    names = [e.label for e in els]
+    check('H Battlefield\'s timeline: lighting, part animations, material curves (colour, fade, UV scroll, texture '
+          'swaps), the ambient sounds, and what the game times',
+          ['Lighting (day / night)' in names, any('dyr_n1_sunset_set: material (fade)' in n for n in names),
+           any('texture swaps' in n and 'UV scroll' in n for n in names), 'Ambient sounds (not played)' in names,
+           sum(e.by_game for e in els) >= 2, timing.length(els)], [True, True, True, True, True, 7203])
+    snd = next(e for e in els if e.label.startswith('Ambient'))
+    check('H the ambient sounds\' frames (sound/sequence.bin): 0, 3120, 5040, 5760, looping at 7200',
+          (snd.markers, snd.length), ([0, 3120, 5040, 5760], 7200))
+    pm = RD.PartModel(bf.parts['dyr_n1_sunset_set'])
+    bt = next(x for x in pm.batches if x.anim)
+    check('H the sunset backdrop: faded out at frame 0 (night), shown later (its NU_effColorGain)',
+          (bt.at(0)[0][3] <= 0.001, max(bt.at(f)[0][3] for f in range(0, 7200, 150)) > 0.1), (True, True))
+    pm = RD.PartModel(bf.parts['stc_s_ring_kusa_set'])
+    sw = [x for x in pm.batches if x.anim and x.anim.get('pattern')]
+    texs = {x.at(f)[2] for x in sw for f in range(0, 120)}
+    check('H the grass\'s texture swaps: several textures over 2 seconds, each in the part\'s .nut',
+          (len(texs) > 2, texs <= set(bf.parts['stc_s_ring_kusa_set'].texture_ids())), (True, True))
+    pm = RD.PartModel(bf.parts['dyr_m_SKY_DOME_set'])
+    uvs = {x.at(f)[1] for x in pm.batches if x.anim and x.anim.get('uv') for f in (0, 1800, 3600)}
+    check('H the sky dome\'s UV scrolling changes over time', len(uvs) > 1, True)
+    check('H looping on an element\'s own length; held on its last frame without loop',
+          (RD.wrap(1300, 1201), RD.wrap(1300, 1201, False), RD.wrap(5, 1)), (99, 1200, 0))
+    if '64Jungle' in stages:
+        j = ST.StageDoc.load(stages['64Jungle'])
+        L2 = lighting.Lights(j.files)
+        els = timing.elements(j, L2)
+        mp = RD.PartModel(j.parts['dyr_MovePlate_01'])
+        p0, p1 = mp.bone_matrices(0)[0][:3, 3], mp.bone_matrices(250)[0][:3, 3]
+        check('H Kongo Jungle 64: fixed lighting (render/light_set_param.bin), the moving platform\'s 500-frame loop '
+              'moves its bone, the birds\' texture swaps',
+              (L2.kind, L2.light_set(4, 0) is not None, next(e.length for e in els if e.label ==
+                                                              'dyr_MovePlate_01: animation'),
+               bool(np.abs(p0 - p1).max() > 1), any('dyr_Bird_L_set: material (texture swaps)' == e.label for e in els)),
+              ('static', True, 500, True, True))
+
+
 # ---------------------------------------------------------------- F. the command line
 def cli_checks(work, bf, jungle):
     py = sys.executable
@@ -700,6 +751,7 @@ def main():
     collision_edits(work, bf)
     imports(work, bf, s4c)
     copies(work, bf, jungle, yoshi, s4c)
+    playback(stages)
     _out, data = project_checks(work, vstages, vparam, vui, exe)
     cli_checks(work, bf, jungle)
     if shots:

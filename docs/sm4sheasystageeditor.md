@@ -112,6 +112,27 @@ view: Qt composes it, the GL state is left alone, and `grab()` gets both.
 - Camera: perspective (near / far from the distance; far 400000 with background layers, the sky dome reaches 85000)
   and the side view (orthographic along -z).
 
+## Playback (render.py, lighting.py, timing.py, gui/playback.py)
+
+- One global frame at 60 a second (real time x the speed, `QElapsedTimer`); each element samples it on its own
+  length (`render.wrap`: modulo, or held on its last frame without Loop). The timeline's length is the longest data
+  element.
+- **Lighting**, found in the stage files: `model.xmb` names a part's light set; `animation/light.bin` ('LIGH' v5:
+  count, frames per record 3, records' offset, five 3-byte colour tracks, then per record 17 blocks of 116 bytes, block
+  0 the fighters', 1 + n light set n, 4 lights of 28 bytes: enabled (1 directional, 0 the ambient), the direction the
+  light travels, hue (degrees), saturation, value; then 16 bytes, the shadows' light position, as
+  docs/minecraft-world.md read it) is Battlefield's day / night (7203 frames; light set 4, the ring's, dim at night,
+  bright at frame 945); `render/light_set_param.bin` (every stage) holds the same 17 x 4 lights as a typed param file
+  (a group of 68 entries: enabled, ?, hue, saturation, value, three angles): the fixed lighting of stages without a
+  light.bin (Kongo Jungle 64, Yoshi's Island). Its angles are read as (0, 0, -1) turned by X then Y (the lights come
+  from above that way; unconfirmed). `param/light2.bin` (64 bytes, one light) isn't used.
+- **MTA**: colour gain, effect gain (with opacity), `NU_colorSamplerUV` (scale / move, a uniform on the UVs), texture
+  patterns (keys = (texture id, start frame); the default id before the first), visibility tracks by mesh name.
+- **Timeline** (`timing.elements`): lighting, each omo (its frame count), each mta (what it animates, its markers:
+  texture swaps, visibility keys), `sound/sequence.bin` (little-endian 'SQB': 16-byte entries from 0x1C, sound id,
+  1, a 16-bit frame; -2 = the loop frame: Battlefield's ambience at 0 / 3120 / 5040 / 5760, loop 7200), and the
+  elements timed by code (when animations start, `dyr_` parts without an omo, effects, the stage's `_stdat` gimmicks).
+
 ## Tests (`tests/run_all.py WORK VSTAGES VPARAM VUI [VANILLA.rpx] [SM4SHCOMMAND_RUN] [--shots DIR]`)
 
 VSTAGES: the game's stage folders (`melee/BattleField_f`, `64Jungle`, `DxYorster` were used: the user's "stage -
@@ -136,6 +157,10 @@ unmodified" dump, read member by member over HTTP ranges, 37 MB of 1 GB). 133 ch
   saved again with a removed part (hidden, noted), a save failing after its write rolled back byte for byte, Build,
   a clone of the clone;
 - F: the command line (info, import FBX with collision, copy, check);
+- H: playback: Battlefield's light.bin (7203 frames, night dimmer than midday), its timeline (lighting, animations,
+  material colour / fade / UV / texture swaps, the ambient sounds' frames, the game-timed elements), the sunset faded
+  out at frame 0, the grass's texture swaps, the sky's UV scroll, looping; Kongo Jungle 64's fixed lights, its
+  platform's 500-frame loop, its birds' texture swaps;
 - G: the window's screenshot run (`--shots`), 18 screens, with real edits (import, collision, copy, a new clone).
 
 Sm4shCloneTool's own `tests/run_all.py` stays 0 failed with the `then` hook and the new vendored modules.
