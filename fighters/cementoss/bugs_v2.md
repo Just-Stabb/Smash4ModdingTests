@@ -1,0 +1,23 @@
+# Cementoss v2 / v2.1: the user's bug report (Cemu, 2026-11-29)
+
+Videos: the user's five Cemu clips (not committed). Each line is the user's report; "Wanted" is the behaviour asked for.
+
+1. Walk / dash / run don't move him.
+2. Air tech doesn't clamp his speed when it starts, and doesn't add enough speed to move him anywhere.
+3. Forward air only moves him downwards and doesn't track even slightly above or below him.
+4. Alpha and gamma have no hitbox while the projectile travels. Wanted: alpha's projectile does NOT flinch and does
+   low damage; gamma's projectile flinches and does more damage than alpha's.
+5. Alpha's pillar, beta's wall and gamma's floor have no hitboxes at all.
+6. The holding animations look choppy when following the aim in 15-degree steps.
+7. Every looping animation loops the whole animation from its loop point instead of its looping segment (e.g. idle,
+   all holdable animations).
+8. Pillars' growth is blocked by fighters, Cementoss included.
+9. The pillars, walls and floors face the wrong direction (as Cementoss did before the facing fix).
+10. Holding forward during beta doesn't move the wall forward unless it's first moved into the Z axis away from him.
+11. Walls shot into each other, or moved backwards, jut backwards at once, their collision not matching the model,
+    seemingly bouncing away rather than attaching.
+12. All the blocks are unbreakable. Wanted: breakable.
+13. Side special grows the wall in a direction while held, instead of creating new wall segments.
+14. The aimable specials can be aimed behind him. Wanted: never behind him.
+15. All the cement blocks are too small. Wanted: even the smallest pillar is taller than Cementoss.
+16. Wanted: MHUR's cancel windows where possible. Now only jab 1 can be used: it can't cancel into jab 2 / 3.
