@@ -86,10 +86,14 @@ static void say(int error, const char *msg) {
     if (sNotify) {
         char buf[300];
         snprintf(buf, sizeof(buf), "Sm4shCloneTool: %s", msg);
+        /* 2.3.1: on screen long enough to read (an error 20 s, the "applied" line 8 s); shown even if the overlay
+         * isn't ready yet at the game's start (keepUntilShown) */
         if (error)
-            NotificationModule_AddErrorNotification(buf);
+            NotificationModule_AddErrorNotificationEx(buf, 20.0f, 0.5f, (NMColor) {255, 255, 255, 255},
+                                                      (NMColor) {237, 28, 36, 255}, NULL, NULL, true);
         else
-            NotificationModule_AddInfoNotification(buf);
+            NotificationModule_AddInfoNotificationEx(buf, 8.0f, (NMColor) {255, 255, 255, 255},
+                                                     (NMColor) {100, 100, 100, 255}, NULL, NULL, true);
     }
 }
 

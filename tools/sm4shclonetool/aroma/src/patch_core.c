@@ -146,7 +146,12 @@ int s4ct_apply(const uint8_t *d, uint32_t n, uint64_t tid, int update_version, u
         }
     }
     if (res->bad) {
-        if (update_version >= 0 && (uint32_t) update_version != version)
+        /* 2.3.1: most of the words different = the whole executable is modified (a mod's cross_f.rpx in use,
+         * e.g. through SDCafiine / a code folder), not a different update */
+        if (res->bad * 2 > nsites)
+            snprintf(res->msg, sizeof(res->msg), "%u of %u words not v288's (first 0x%08X): a modified "
+                     "cross_f.rpx is in use (a mod's, e.g. by SDCafiine); use the game's own", res->bad, nsites, res->first_bad);
+        else if (update_version >= 0 && (uint32_t) update_version != version)
             snprintf(res->msg, sizeof(res->msg), "%u word(s) of the game are not v%u's (first 0x%08X): update v%d is a "
                      "different build, or another mod is installed", res->bad, version, res->first_bad, update_version);
         else

@@ -635,6 +635,7 @@ def main():
             py_refused = False
         except PS.PatchError:
             py_refused = True
+        mall = {a: w ^ 4 for a, w in mem.items()}         # (2.3.1) every word different: a mod's whole executable
         cases = [('a word of the game changed (another mod)', run_host(exe, work, pb, m3, FAR_BUF, tid, 288), '6'),
                  ('a damaged file', run_host(exe, work, bytes(bad), mem, FAR_BUF, tid, 288), '1'),
                  ('another title (Mario Kart 8)', run_host(exe, work, pb, mem, FAR_BUF, 0x000500001010EC00, 288), '3'),
@@ -645,11 +646,16 @@ def main():
                  ('(2.3) the 8th hook, refused by FunctionPatcher (the 7 added before it removed; patchset.apply_far '
                   'refuses it too: %s)' % py_refused, run_host(exe, work, pb, mem, FAR_BUF, tid, 288, refuse_at=7), '9'),
                  ('(2.3) a cave and stubs bigger than the plugin\'s %d KB' % PS.AROMA_CAVE_KB,
-                  run_host(exe, work, PS.plugin_bytes(big), mem, FAR_BUF, tid, 288), '5')]
+                  run_host(exe, work, PS.plugin_bytes(big), mem, FAR_BUF, tid, 304), '5'),
+                 ('(2.3.1) a modified executable (every word different, update v304)',
+                  run_host(exe, work, pb, mall, FAR_BUF, tid, 304), '6')]
         for what, r, code in cases:
             check('the plugin\'s C code refuses %s (rc %s: %s) and writes nothing' % (what, r.get('rc'), r.get('msg')),
                   (r.get('rc'), r['w'], r['p'], r.get('changed')), (code, [], [], '0'))
         check('the 2.2 file\'s refusal says to rebuild it with 2.3', '2.3' in cases[4][1].get('msg', ''), True)
+        check('2.3.1: a mostly different executable is named as a modified cross_f.rpx in use (%s)' % cases[7][1].get('msg'),
+              ('modified cross_f.rpx' in cases[7][1].get('msg', ''), 'modified' in cases[0][1].get('msg', '')),
+              (True, False))
 
     # ---------------------------------------------------------------- Cemu
     text, multi = PS.cemu_patches(ps, [PS.V288_CEMU_HASH])

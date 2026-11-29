@@ -29,6 +29,13 @@ Cemu's v288) as v304, so the update's number is no longer checked; the plugin st
 the original first and refuses a different build or another mod. Replace `sm4shclonetool.wps` on the SD card; patch
 files are unchanged.
 
+**2.3.1: notifications you can read.** The plugin's error notification now stays on screen for 20 seconds (the
+"clone patch applied" line 8 s), and when most of the game's words are not the originals it says what that means: a
+modified `cross_f.rpx` is in use (a mod's executable, e.g. loaded by SDCafiine). The plugin patches the game's own
+executable: to use it, run the game without that mod's `code/cross_f.rpx` (or build your clones into that mod's
+executable instead, once merging onto a modified master is supported). Replace `sm4shclonetool.wps`; 2.3 patch files
+work unchanged.
+
 **2.3: the Aroma plugin's hooks go through Aroma's FunctionPatcher.** 2.2.1's plugin loaded on a Wii U, then refused:
 "the plugin's memory (0x8...) is out of the game's branches' reach" (2.1.1 - 2.2.0's had the same check, after their
 update-number refusal). It assumed Aroma gives a plugin's memory (its

@@ -98,6 +98,14 @@ At every start of Smash 4 the plugin shows a notification: "clone patch applied"
 v288's original first (hundreds of words across the executable), so a different build is still refused, writing
 nothing ("N word(s) of the game are not v288's ... update v304 is a different build, or another mod is installed").
 
+## "N of M words not v288's ... a modified cross_f.rpx is in use"
+
+The plugin compares every word it changes with the game's own `cross_f.rpx` first. When most of them differ (2.3.1
+names it this way; 2.2.1 - 2.3.0 said "update v304 is a different build, or another mod"), the game is running a
+modified executable: a mod's `code/cross_f.rpx`, for example through SDCafiine or a mod pack's code folder. Nothing is
+written. Start the game with its own executable (turn that mod's code replacement off) to use the plugin. Messages
+stay on screen for 20 seconds (2.3.1) and are also in Aroma's log.
+
 ## When Aroma does not load it
 
 Aroma says why it skipped a plugin in a notification at boot (and on its log, `udplogserver`). Read the end of the line:

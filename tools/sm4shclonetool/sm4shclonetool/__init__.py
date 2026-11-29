@@ -2,5 +2,6 @@
 articles into a fighter (2.0), animations from FBX and COLLADA files too (2.1); a build that fails leaves the package as
 it was (1.5.1); an Aroma plugin built for Aroma's plugin loader (2.1.1); a master scan of any executable, patch packs and their merge
 into a project (2.2); the plugin patches any update number whose code is v288's (2.2.1); the plugin's hooks go through
-Aroma's FunctionPatcher, so the cave works in the plugin's memory at 0x80000000 and up (2.3)."""
-VERSION = "2.3.0"
+Aroma's FunctionPatcher, so the cave works in the plugin's memory at 0x80000000 and up (2.3); notifications that stay up long enough to read and a clear message when a modified
+cross_f.rpx is in use (2.3.1)."""
+VERSION = "2.3.1"
