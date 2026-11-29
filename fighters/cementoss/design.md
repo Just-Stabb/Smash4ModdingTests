@@ -81,6 +81,8 @@ Not on the page: wall / pillar / slab health and sizes (to choose).
   up special. Stick or D-pad up / down scrolls; Attack levels the highlighted skill, or doing that special's input
   picks it; Shield or Jump cancels. The game keeps running: he keeps his momentum / gravity, his inputs only drive the
   menu.
+- Card look: MHUR's regular RAINBOW level-up card (not the alpha / beta / gamma skill cards); the menu chooses the
+  skill.
 - Levels 1-9, every special starts at level 1, each level costs 1 card. The variation (MHUR L1 / L2 / L3 look) changes
   at levels 4 and 9.
 
