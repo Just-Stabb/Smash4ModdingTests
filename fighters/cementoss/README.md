@@ -7,6 +7,44 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## Status: v2.3 (`scratchpad/cementoss_v2_3.zip`, over v2.2): the user's round-2 bugs 18 - 22
+
+### v2.3
+
+Install over v2.2: `INSTALL_TO_code/cross_f.rpx` = **exe_v46z_gkb21_cem6** (sha1 0f7d2f17...: cem5's cave with the
+carry; every other word as cem5), `INSTALL_TO_data/fighter/cementoss` (articles, MSC, body scripts).
+- **18 (a taunt froze the game on its first frame)**: v2.2's frame-1 cancel ran the Wait status's transitions inside
+  the taunt, and the taunt's own button (still down on its first frame) matched func_52's taunt transition: back into
+  the taunt, whose main runs its loop again at once: an endless re-entry in one frame. The three taunt transitions
+  (terms 0x1E000039 / 3A / 3B) are now off inside a taunt. Regression test: each taunt held from its first frame runs
+  its whole length to Wait without re-entering; the cancels (walk, jump, special, shield) still leave at once.
+- **19 (his attacks didn't hurt his cement)**: MHUR's blocks take damage from their owner too (Projectile
+  BPB_Cement / BPB_RiseCement DurableBullet `_friendryFireDamage` / `_selfAttackDamageMul` true; the multiplier's value
+  isn't in the uploads). Clanks can't see his own attacks, so every hitbox of his body scripts writes its damage to his
+  VAR_23 while out (`cementoss_build.py cement_marks`, 29 scripts; 2 with blocks left alone), his MSC passes it in
+  VAR_31's low bits, and a block his attack's point reaches (9 ahead, 9 up, within 7: a guess) takes it once an attack.
+  The jabs x2 (MHUR's BGDamageRate for 地上格闘1-4 is 1.0: x2 is the user's "extra"). Cement hitboxes (balls, growing
+  blocks) have Clang 0: they never clank with, so never damage, cement; opponents' clanks still do (8 each: a guess).
+- **20 (riding)**: the cave carries a fighter whose feet are over a solid block at / above its top (or at its base as it
+  starts under him) onto the rising top each frame, and a passable platform (gamma's slab) made at his feet the same;
+  only fighters beside a block are pushed out (cave test 75 / 0).
+- **21 (beta made pillars)**: v2.2's beta sections were tall columns like alpha's pillars. MHUR's Projectile
+  blueprints settle it: alpha's pillar BPB_Cement = the column SM_ef_Ch101_wall_01, beta's BPB_RiseCement = the wall
+  SM_ef_Ch101_wall_00 (v2.2 had them the wrong way round, from the break effects), gamma's BPB_Cement3 = wall_02. Beta
+  now builds sections of the wall mesh, its broad side along the stage, side by side (3 at most: ~130 long, a guess);
+  test: every beta spawn is article 7 (cemwall), never 6.
+- **22 (too big)**: on hold (the user): v2.3 shows MHUR's real sizes first. The blueprints' collision meshes
+  (SM_ef_Ch101_wall00 / 01 / 02_collision) have the meshes' own bounds, so collision = model; the per-level children
+  (_L1 / _L2 / _L3) change no size (so one size at every level now: the x1.15 / x1.3 of v2.2 is gone). At his scale
+  (180.1 cm = 23.5): pillar 24.8 wide x 24.5 deep x 64.9 tall; wall section 43.1 long x 24.1 thick x 64.9 tall; slab
+  65.3 x 65.3 x 6.5; ball r 7.2. The blocks are 2.76x his height. MHUR's hit boxes (BoxExtent) are a little larger:
+  pillar 220 x 220 x 520 cm, wall 400 x 280 x 560, slab 520 x 520 x 60.
+- Still guesses: block health (40 / 50 / 30), the opponents' clank damage (8), his attack's reach to cement, rise /
+  spread times, ball speeds, hold limits, beta's 3 sections (the uploads' generators / bullets hold no speeds, times,
+  counts or HP).
+- Leads not used yet: sa040's AN_ProjectileNotify (generator Unique3, socket chest, offset 15 / -50 / 0 for Ch101): the
+  balls' spawn points; BPB_Cement's Kismet constant 1.2.
+
 ## Status: v2.2 (`scratchpad/cementoss_v2_2.zip`, over v2.1): the user's 17 bugs from Cemu (`bugs_v2.md`), MHUR's own timing / data
 
 See "v2.2" below (before "v2"). Earlier versions' notes follow, unchanged where v2.2 doesn't say otherwise.
