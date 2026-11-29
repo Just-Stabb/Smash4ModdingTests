@@ -34,6 +34,9 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
 - **Air tech (MHUR's co055_PassiveAir):** tumble recovery only (after hitstun ends, while tumbling: no combo
   breaking), on the Jump button. Defaults: replaces the double jump in tumble (the double jump stays available),
   ~10 frames intangible, act from ~frame 16, speed x0.3 at the start, once per airborne stint.
+  As in MHUR, the tech moves him a small distance in the direction held when he techs and gives a very small speed in
+  that direction (defaults: launch momentum x0.3, a ~12-unit shift over ~8 frames, then +0.5 units/frame; neutral: no
+  shift).
 - Everything else: Mario's moves for now (the user gives more later).
 
 ## Specials (MHUR Quirk Skills)
