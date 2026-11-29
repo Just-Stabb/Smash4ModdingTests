@@ -1,0 +1,38 @@
+{
+ "_comment": "tools/ue4_fighter.py settings for Cementoss (MHUR Ch101) on Mario's base (fighters/cementoss/README.md)",
+ "scale": 0.13,
+ "hip_ratio": 2.01,
+ "yaw": -72.0,
+ "mesh_slot": "Gamemodel",
+ "fold": ["hip", "spine"],
+ "drop_under": ["face"],
+ "keep": ["L_eye", "R_eye", "jaw_A"],
+ "dirs": {
+  "HipN": ["WaistN", "waist"],
+  "LLegJ": ["LKneeJ", "L_knee"], "LKneeJ": ["LFootJ", "L_ankle"], "LFootJ": ["LToeN", "L_toe"],
+  "RLegJ": ["RKneeJ", "R_knee"], "RKneeJ": ["RFootJ", "R_ankle"], "RFootJ": ["RToeN", "R_toe"],
+  "WaistN": ["BustN", "chest"], "BustN": ["NeckN", "neck"],
+  "LShoulderN": ["LShoulderJ", "L_arm"], "LShoulderJ": ["LArmJ", "L_elbow"], "LArmJ": ["LHandN", "L_hand"],
+  "LHandN": ["LMiddle1N", "L_middlefinger_A"],
+  "RShoulderN": ["RShoulderJ", "R_arm"], "RShoulderJ": ["RArmJ", "R_elbow"], "RArmJ": ["RHandN", "R_hand"],
+  "RHandN": ["RMiddle1N", "R_middlefinger_A"],
+  "NeckN": ["HeadN", "head"]
+ },
+ "fingers": {
+  "LFingerBaseN": "L_fingerBase",
+  "LThumb1N": "L_thumbfinger_A", "LThumb2N": "L_thumbfinger_B", "LThumb3N": "L_thumbfinger_C",
+  "LIndex1N": "L_indexfinger_A", "LIndex2N": "L_indexfinger_B", "LIndex3N": "L_indexfinger_C",
+  "LMiddle1N": "L_middlefinger_A", "LMiddle2N": "L_middlefinger_B", "LMiddle3N": "L_middlefinger_C",
+  "LRing1N": "L_ringfinger_A", "LRing2N": "L_ringfinger_B", "LRing3N": "L_ringfinger_C",
+  "LPinky1N": "L_littlefinger_A", "LPinky2N": "L_littlefinger_B", "LPinky3N": "L_littlefinger_C",
+  "RFingerBaseN": "R_fingerBase",
+  "RThumb1N": "R_thumbfinger_A", "RThumb2N": "R_thumbfinger_B", "RThumb3N": "R_thumbfinger_C",
+  "RIndex1N": "R_indexfinger_A", "RIndex2N": "R_indexfinger_B", "RIndex3N": "R_indexfinger_C",
+  "RMiddle1N": "R_middlefinger_A", "RMiddle2N": "R_middlefinger_B", "RMiddle3N": "R_middlefinger_C",
+  "RRing1N": "R_ringfinger_A", "RRing2N": "R_ringfinger_B", "RRing3N": "R_ringfinger_C",
+  "RPinky1N": "R_littlefinger_A", "RPinky2N": "R_littlefinger_B", "RPinky3N": "R_littlefinger_C"
+ },
+ "spine_blend": {"spine": ["WaistN", "BustN", 0.5]},
+ "grip": {"G01CliffCatch": "last", "G01CliffWait": "first", "G02CliffAttackQuick": "release",
+          "G02CliffClimbQuick": "release", "G02CliffEscapeQuick": "release", "G02CliffJumpQuick1": "release"}
+}

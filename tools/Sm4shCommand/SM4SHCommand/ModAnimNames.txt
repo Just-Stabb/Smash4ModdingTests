@@ -565,6 +565,11 @@ WhipD02SpecialAirHiPullL40
 WhipD02SpecialAirHiPullL32
 WhipD02SpecialAirHiPullL24
 
+// ---- Cementoss (cementoss)
+// v1: no scripts or motion slots of his own. His jab (attack11 / 12 / 13), forward air (attackairf) and the rest are
+// Mario's slots and names (motion.mtable, body/main.pac FitMarioBodyMain*.omo with his animations: tools/cementoss_build.py,
+// fighters/cementoss/motions.json); a forward-tilt input does the jab (MSC), so attacks3* stay Mario's, unused.
+
 // ---- Greninja (gekkouga)
 // Clones v1 (fighters/gekkouga/README.md): the clone article (weapon kind 0x1A1, folder "clone": script/animcmd/weapon/clone)
 // runs copies of his body's hitbox scripts (tools/gekkouga_build.py) under his own motion names, and plays his body

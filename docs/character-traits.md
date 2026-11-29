@@ -25,6 +25,7 @@ Traits: **Rush**, **Shooter**, **Strike**, **Juggernaut**, **Normal**, **Technic
 | Hero (`brave`, new kind, Ultimate port on Robin's base) | `0x45` | Technical |
 | Squirtle (`pzenigame`, new kind, Ultimate port on Mario's base) | `0x46` | Shooter |
 | Byleth (`master`, new kind, Ultimate port on Zero Suit Samus's base) | `0x47` | Strike |
+| Cementoss (`cementoss`, new kind, My Hero Ultra Rumble's Ch101 on Mario's base) | `0x48` | Shooter |
 | Meta Knight | `0x17` | Normal |
 | Samus | `0x06` | Shooter |
 | Roy | `0x36` | Technical |

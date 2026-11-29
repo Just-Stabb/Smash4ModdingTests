@@ -277,6 +277,14 @@
         "arrow2": {"kind": "0x19F", "base": "paralyzer_bullet", "max": 1},
         "whip": "0x1A0"
       }
+    },
+    {
+      "kind": "0x48",
+      "name": "cementoss",
+      "cap": "Cementoss",
+      "base": "mario",
+      "ai": "base",
+      "ui": {"id": 66, "name": "Cementoss", "subtitle": "Pro Hero"}
     }
   ],
   "weapon_capacity": "0x1C0"
