@@ -118,10 +118,20 @@ HIT_KEYS = ('ID', 'Part', 'Bone', 'Damage', 'Angle', 'KBG', 'FKB', 'BKB', 'Size'
             'Direct/Indirect', 'Type')
 
 
-def hitbox(i, bone, dmg, angle, kbg, fkb, bkb, size, x, y=0.0, z=0.0, sfx_level=0, sfx_type=1, typ=4):
+def hitbox(i, bone, dmg, angle, kbg, fkb, bkb, size, x, y=0.0, z=0.0, sfx_level=0, sfx_type=1, typ=4, hitstun=None):
     vals = [i, 0, bone, float(dmg), angle, kbg, fkb, bkb, float(size), float(x), float(y), float(z), 0, 0, 1.0, 1.0,
             1, 1, 0, sfx_level, sfx_type, 3, 1, typ]
-    return C('Hitbox', **dict(zip(HIT_KEYS, vals)))
+    if hitstun is None:
+        return C('Hitbox', **dict(zip(HIT_KEYS, vals)))
+    # v2.7: an Extra hitbox (docs/acmd-extra-commands.md): the plain Hitbox's fields, the specials at a plain hitbox's
+    # own (HitBits 0x3F, CollisionPart 0xF, Shieldable, FacingRestrict 3), and HitstunMul (negative: frames added)
+    kw = dict(zip(HIT_KEYS, vals))
+    kw.update({'HitBits': 0x3F, 'Unk41': 0, 'CollisionPart': 0xF, 'NoScale': 0, 'Shieldable': 1, 'Reflectable': 0,
+               'Absorbable': 0, 'Rehit': 0, 'IgnoreInvuln': 0, 'HitAllStates': 0, 'FacingRestrict': 3,
+               'NoGrabRelease': 0, 'TeamDamage': 0, 'DisableHitlag': 0, 'NoGFX': 0, 'Flinchless': 0, 'Shape': 0,
+               'HitstunMul': float(hitstun), 'HitstopMul': 0.0, 'HitstopFrames': 0, 'SelfHitstopMul': 0.0,
+               'SelfHitstopFrames': 0, 'DIMul': 0.0})
+    return C('Extra_Special_Hitbox', **kw)
 
 
 # joint ids (0 TransN, n = model.jtb table 0 entry n - 1; Mario's table): his hands / forearms
@@ -137,14 +147,24 @@ ANG = 361          # the Sakurai angle
 # 地上格闘4: 100), offset (0, -80, 100) cm (Ch000's: 80 ahead, 100 up; MHUR's root faces -Y) -> x 0.13048: (size, y up,
 # z ahead) on TransN (bone 0), one hitbox a hit
 JAB_ROOT = (11.74, 13.05, 10.44)
+# v2.7 (the user: "jabs don't have enough hitstun to connect into themselves"): MHUR's jab hits are DamageType 2 (a
+# weak flinch, ParamDB DamageParamTable 地上格闘1 - 3, AdditinalSeconds 0): the victim plays its weak damage reaction
+# (Ch000 dm102_DmgFrontNagara: 0.7 s), which outlasts the gap to the next jab's hit; Smash's hitstun from the same
+# knockback (set 15 / 20 -> ~30 -> 11 - 13 frames) doesn't. Kept MHUR's timing and knockback; frames added with an
+# Extra hitbox's HitstunMul (negative: that many frames more): the gap from this hit's first frame to the next jab's
+# first hit (its chain frame + its first hit frame) + 1, less the hitstun of the lightest case (the heaviest
+# fighter, weight 130): jab 1 14 -> 28 + 11: 26 needed, 11 given: -15; jab 2 11 -> 23 + 12: 25, 12: -13; jab 3's
+# first two hits (12 -> 18, 18 -> 23: 7 / 6 needed, 11 given): -3 for margin (tools/cementoss_msc_test.py
+# jab_hitstun_tests)
 JAB = {
     'attack11': dict(windows=[(14, 18, 'R')], dmg=2.7, angle=ANG, kbg=100, fkb=15, bkb=0, combo=28, span=33, sfx=0x35,
-                     root=JAB_ROOT),
+                     root=JAB_ROOT, hitstun=-15),
     'attack12': dict(windows=[(11, 14, 'L')], dmg=4.0, angle=ANG, kbg=100, fkb=20, bkb=0, combo=23, span=28, sfx=0x36,
-                     root=JAB_ROOT),
+                     root=JAB_ROOT, hitstun=-13),
     'attack13': dict(windows=[(12, 15, 'L'), (18, 20, 'R'),
-                              (23, 26, 'L', dict(angle=45, kbg=105, fkb=0, bkb=40, root=(13.05, 13.05, 10.44)))],
-                     dmg=3.3, angle=ANG, kbg=50, fkb=0, bkb=20, combo=None, sfx=0x37, root=JAB_ROOT),
+                              (23, 26, 'L', dict(angle=45, kbg=105, fkb=0, bkb=40, root=(13.05, 13.05, 10.44),
+                                                 hitstun=None))],
+                     dmg=3.3, angle=ANG, kbg=50, fkb=0, bkb=20, combo=None, sfx=0x37, root=JAB_ROOT, hitstun=-3),
 }
 FAIR = dict(windows=[(13, 25, 'R')], dmg=8.0, angle=55, kbg=80, fkb=0, bkb=30, landing=(3, 36), sfx=0x35)
 # v2.5 (MHUR's own hit volume): at011_AttackAir1_Montage's ANS_Attack_0: a capsule on "root", _radius 80 cm, _height
@@ -166,7 +186,7 @@ def hit_script(spec, sfx_level=0, sfx_type=1, typ=4):
             size, y, z = v['root']
             out += [frame(s)] + ([C('Hit_Log_Clear', Part=0)] if k else []) + [
                 hitbox(0, 0, v['dmg'], v['angle'], v['kbg'], v['fkb'], v['bkb'], size, 0.0, y, z,
-                       sfx_level=sfx_level, sfx_type=sfx_type, typ=typ),
+                       sfx_level=sfx_level, sfx_type=sfx_type, typ=typ, hitstun=v.get('hitstun')),
                 frame(e), C('Remove_All_Hitboxes')]
             continue
         out += [frame(s)] + ([C('Hit_Log_Clear', Part=0)] if k else []) + [
@@ -795,6 +815,9 @@ def v2scripts(a):
         for n in V2_EMPTIED + [v.lower() for v in V2_SLOTS.values()]:
             g.scripts[acmd.crc(n)] = [acmd.Command(acmd.END)]
         if f == 'game':
+            for name, spec in JAB.items():      # v2.7: the jabs' hitboxes made again (their hitstun: JAB above)
+                g.scripts[acmd.crc(name)] = hit_script(spec, sfx_level=1 if name == 'attack13' else 0) + \
+                    [acmd.Command(acmd.END)]
             jab_chain(g)
             n_marked, n_skipped = cement_marks(g)
             print('v2.3 cement marks: %d scripts, %d skipped (blocks)' % (n_marked, n_skipped))

@@ -33,6 +33,25 @@ Ultimate-port rules apply only where they make sense (below).
   one behind; off an edge in each jab, both facings, stick held / neutral: the roll-off's marks; ending on the ground:
   none.
 
+### Jab hitstun (the user: "jabs don't have enough hitstun to connect into themselves")
+
+MHUR's jab hits (ParamDB DamageParamTable 地上格闘1 - 3: DamageType 2, a weak flinch, AdditinalSeconds 0; hitstop
+HitSlow 0.15 / 0.15 / 0.06 s) put the victim in its weak damage reaction (Ch000 dm102_DmgFrontNagara, 0.7 s), longer
+than the gap to the next jab's hit; Smash's hitstun from the same knockback (set 15 / 20: KB ~30 -> 11 - 13 frames)
+isn't. MHUR's timing and knockback kept; frames added with Extra hitboxes' HitstunMul (negative = frames more):
+
+| hit | gap to the next jab's hit (its first frame -> chain + first hit, + 1) | Smash hitstun (weights 70 - 130) | HitstunMul |
+|---|---|---|---|
+| jab 1 (f 14 - 18) | 28 + 11 - 14 + 1 = 26 | 11 - 12 | -15 |
+| jab 2 (f 11 - 14) | 23 + 12 - 11 + 1 = 25 | 12 - 13 | -13 |
+| jab 3 hits 1 / 2 | 7 / 6 | 11+ | -3 (margin) |
+| jab 3 hit 3 | (the launch) | | none |
+
+Set knockback (jabs 1 / 2): the same at any percent; grounded or airborne the same hitstun. The victim's slide by the
+next hit (9 / 11.5 / 9.6 / 8.4 units at most) keeps it inside the 22.2-unit reach (his own travel and chase not
+counted), so no Hitbox_Hold. Tests: `cementoss_msc_test.py` `jab_hitstun_tests` (the built game.bin's hitboxes; the
+formula over weights 70 - 130, 0 / 100 %).
+
 ### MHUR.exe phase 2 (READ results applied / reported)
 
 The chase (above); MHUR's tween types (FScaleImpl, 0x1440a85f0): LINEAR u, ADD u^2, SUB 1 - (1 - u)^2: the blocks' rise /

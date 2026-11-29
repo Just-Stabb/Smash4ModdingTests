@@ -1898,6 +1898,60 @@ def jab_move_tests(path, check):
           'edges)')
 
 
+def jab_hitstun_tests(game_bin, check):
+    """v2.7 (the user: "jabs don't have enough hitstun to connect into themselves"): the built jab hitboxes (Extra
+    hitboxes with HitstunMul) against Smash 4's knockback / hitstun (set knockback: ((1 + FKB x 10 / 20) x 200 / (W +
+    100) x 1.4 + 18) x KBG / 100 + BKB; else the damage formula; hitstun floor(KB x 0.4), a negative HitstunMul adding
+    frames): every victim weight 70 - 130, at 0 and 100 %, grounded or airborne (the same hitstun), stays in hitstun
+    until the next jab's first hit (chained at MHUR's frame) from this hit's earliest frame, + 1; and stays in reach:
+    its slide (launch 0.03 x KB, slowing 0.051 a frame) within the next hit's reach from him (he moves forward too:
+    not counted, the worst case)"""
+    import acmd
+    g = acmd.ACMDFile.load(game_bin)
+
+    def hits(name):
+        f, out = 0.0, []
+        for c in g.scripts[acmd.crc(name)]:
+            if c.name == 'FRAME':
+                f = c.params[0]
+            elif c.name in ('Hitbox', 'Extra_Special_Hitbox'):
+                p = c.params
+                hm = p[41] if c.name == 'Extra_Special_Hitbox' else 0.0
+                out.append(dict(f=f, dmg=p[3], kbg=p[5], fkb=p[6], bkb=p[7], size=p[8], z=p[11], hm=hm))
+        return out
+
+    def kb(h, w, pct):
+        if h['fkb']:
+            return ((1 + h['fkb'] * 10 / 20.0) * 200 / (w + 100) * 1.4 + 18) * h['kbg'] / 100.0 + h['bkb']
+        p = pct + h['dmg']
+        return (((p / 10 + p * h['dmg'] / 20) * 200 / (w + 100) * 1.4) + 18) * h['kbg'] / 100.0 + h['bkb']
+
+    def stun(h, w, pct):
+        s = math.floor(kb(h, w, pct) * 0.4)
+        return s - h['hm'] if h['hm'] < 0 else s
+    j1, j2, j3 = hits('attack11'), hits('attack12'), hits('attack13')
+    check(all(h['hm'] == -15 for h in j1) and all(h['hm'] == -13 for h in j2) and [h['hm'] for h in j3] == [-3, -3, 0],
+          'v2.7 the jabs\' hitboxes: Extra hitboxes, HitstunMul -15 / -13 / -3 -3 (the last hit plain): %s' % (
+              [h['hm'] for h in j1 + j2 + j3]))
+    chain = [(j1[0], 28 + j2[0]['f'], 'jab 1 -> jab 2'), (j2[0], 23 + j3[0]['f'], 'jab 2 -> jab 3'),
+             (j3[0], j3[1]['f'], 'jab 3: hit 1 -> 2'), (j3[1], j3[2]['f'], 'jab 3: hit 2 -> 3')]
+    for h, nxt, what in chain:
+        need = nxt - h['f'] + 1
+        worst = min(stun(h, w, pct) for w in range(70, 131, 5) for pct in (0, 100))
+        def moved(v0, n):                  # the slide over the n frames to the next hit (slowing 0.051 a frame)
+            t = min(n, v0 / 0.051)
+            return v0 * t - 0.051 * t * t / 2
+        slide = max(moved(0.03 * kb(h, w, pct), need) for w in range(70, 131, 5) for pct in (0, 100))
+        reach = h['z'] + h['size']
+        check(worst >= need and h['z'] + slide <= reach + 10.44,
+              'v2.7 %s: hitstun %d frames at least (weights 70 - 130, 0 / 100 %%, ground / air) >= the %d to the next '
+              'hit; it slides %.1f by then: within his reach (%.1f ahead; his own travel not counted)' % (
+                  what, worst, need, slide, reach))
+    gap_old = min(math.floor(kb(j1[0], w, 0) * 0.4) for w in range(70, 131, 5))
+    check(gap_old < 28 + j2[0]['f'] - j1[0]['f'] + 1, 'v2.7 (why) without it: jab 1\'s hitstun %d < %d: jab 2 missed' % (
+        gap_old, 28 + j2[0]['f'] - j1[0]['f'] + 1))
+
+
 def main():
     path = sys.argv[1]
     if len(sys.argv) > 2:                   # the built fighter_param.bin: his 0x51 / 0x52
@@ -1979,6 +2033,7 @@ def main():
     lift_tests(path, check)
     ride_tests(path, check)
     jab_move_tests(path, check)
+    jab_hitstun_tests(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(path))), 'script', 'animcmd', 'body', 'game.bin') if False else os.path.join(os.path.dirname(os.path.dirname(path)), 'animcmd', 'body', 'game.bin'), check)
     fair_land_tests(path, check)
     article_tests(os.path.join(os.path.dirname(path)), check)
     ball_tests(os.path.dirname(path), check, path, sys.argv[3] if len(sys.argv) > 3 else None)
