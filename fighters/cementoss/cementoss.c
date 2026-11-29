@@ -7398,9 +7398,9 @@ int func_311()
 {
     int var0;
     int var1;
-    if (cem_fair_force)                 // Cementoss v2.5 (bug 39): a forward air kept from the jumpsquat
+    if (cem_fair_jsq == 2)              // Cementoss v2.5 (bug 39): a forward air kept from the jumpsquat
     {
-        cem_fair_force = 0;
+        cem_fair_jsq = 0;
         cem_fair_gnd = 0;
         BattleObject(0xd, 0x2, 0xf);
         return 0x69;
@@ -37679,8 +37679,7 @@ int cem_fair_stay()
 // button gives air melee 1 as soon as he is off the ground): an attack press during JumpSquat (0xA) with the stick not
 // up (up + attack keeps the game's own up smash out of the jumpsquat) is kept; on his first frame of Jump (0xB) in the
 // air, AttackAir (0x34) with the forward air (func_311 gives 0x69 once). Any other status in between drops it
-int cem_fair_jsq;
-int cem_fair_force;
+int cem_fair_jsq;       // 1 kept in the jumpsquat, 2 the next AttackAir's motion forced to the forward air
 
 void cem_jsq_frame()
 {
@@ -37692,17 +37691,19 @@ void cem_jsq_frame()
         }
         return;
     }
-    if (global4 == 0xb && cem_fair_jsq)
+    if (global4 == 0xb && cem_fair_jsq == 1)
     {
         if (global18 == 0x2)
         {
-            cem_fair_jsq = 0;
-            cem_fair_force = 1;
+            cem_fair_jsq = 2;
             func_16(0x34, 0);
         }
         return;
     }
-    cem_fair_jsq = 0;
+    if (global4 != 0x34 && global4 != 0xb)
+    {
+        cem_fair_jsq = 0;
+    }
 }
 
 void cem_ftilt_jab()
@@ -37991,8 +37992,6 @@ int cem_wseg;           // its id (1 - 63)
 int cem_wturn;          // 1 once it has turned into Z (it may then pass behind its start)
 int cem_wfirst;         // the first section's X direction
 int cem_wgrow;          // 1: the tip moved this frame
-float cem_vx;           // gamma: his speed at the fling
-float cem_vy;
 
 // ---------------------------------------------------------------- values by level (the design's table)
 int cem_lv(int k)
@@ -38357,10 +38356,34 @@ int cem_pick(int k, int a, int b, int c, int d, int e, int f)
 // / L line set by the skill's visual level, each set a RandomNoRepeat): alpha (Unique1) S below level 8, HIGH from 8
 // (its L lines aren't in his bank: M stands in); gamma (Unique3) S at levels 1 - 2, MIDDLE from 3; beta (Unique2) has
 // no level data in the uploads: S and M both. Never the same line twice in a row (RandomNoRepeat), each cue its own
-int cem_vc_prev_a;
-int cem_vc_prev_b;
-int cem_vc_prev_g;
-int cem_vc_prev_ba;
+int cem_vc_prev;        // each cue's last line, a byte each (alpha, beta, gamma, beta air: the 128-global limit)
+
+int cem_vc_last(int k)
+{
+    return (cem_vc_prev / cem_pow256(k)) % 256;
+}
+
+void cem_vc_keep(int k, int v)
+{
+    cem_vc_prev = cem_vc_prev - cem_vc_last(k) * cem_pow256(k) + v * cem_pow256(k);
+}
+
+int cem_pow256(int k)
+{
+    if (k == 0)
+    {
+        return 1;
+    }
+    if (k == 1)
+    {
+        return 256;
+    }
+    if (k == 2)
+    {
+        return 65536;
+    }
+    return 16777216;
+}
 
 int cem_vc_roll(int n, int prev, int off, int a, int b, int c, int d, int e, int f)    // a line of the n from off on,
 {                                                                                       // never prev
@@ -38377,38 +38400,38 @@ int cem_vc_a()
 {
     if (cem_lv_a >= 8)
     {
-        cem_vc_prev_a = cem_vc_roll(3, cem_vc_prev_a, 3, 0x40, 0x41, 0x42, 0x2e, 0x4c, 0x4d);
+        cem_vc_keep(0, cem_vc_roll(3, cem_vc_last(0), 3, 0x40, 0x41, 0x42, 0x2e, 0x4c, 0x4d));
     }
     else
     {
-        cem_vc_prev_a = cem_vc_roll(3, cem_vc_prev_a, 0, 0x40, 0x41, 0x42, 0x2e, 0x4c, 0x4d);
+        cem_vc_keep(0, cem_vc_roll(3, cem_vc_last(0), 0, 0x40, 0x41, 0x42, 0x2e, 0x4c, 0x4d));
     }
-    return 0x5e0000 + cem_vc_prev_a;
+    return 0x5e0000 + cem_vc_last(0);
 }
 
 int cem_vc_b()
 {
-    cem_vc_prev_b = cem_vc_roll(6, cem_vc_prev_b, 0, 0x43, 0x44, 0x45, 0x2f, 0x4e, 0x4f);
-    return 0x5e0000 + cem_vc_prev_b;
+    cem_vc_keep(1, cem_vc_roll(6, cem_vc_last(1), 0, 0x43, 0x44, 0x45, 0x2f, 0x4e, 0x4f));
+    return 0x5e0000 + cem_vc_last(1);
 }
 
 int cem_vc_g()
 {
     if (cem_lv_g >= 3)
     {
-        cem_vc_prev_g = cem_vc_roll(3, cem_vc_prev_g, 3, 0x46, 0x47, 0x48, 0x30, 0x50, 0x51);
+        cem_vc_keep(2, cem_vc_roll(3, cem_vc_last(2), 3, 0x46, 0x47, 0x48, 0x30, 0x50, 0x51));
     }
     else
     {
-        cem_vc_prev_g = cem_vc_roll(3, cem_vc_prev_g, 0, 0x46, 0x47, 0x48, 0x30, 0x50, 0x51);
+        cem_vc_keep(2, cem_vc_roll(3, cem_vc_last(2), 0, 0x46, 0x47, 0x48, 0x30, 0x50, 0x51));
     }
-    return 0x5e0000 + cem_vc_prev_g;
+    return 0x5e0000 + cem_vc_last(2);
 }
 
 int cem_vc_b_air()
 {
-    cem_vc_prev_ba = cem_vc_roll(4, cem_vc_prev_ba, 0, 0x49, 0x4a, 0x4b, 0x31, 0x31, 0x31);
-    return 0x5e0000 + cem_vc_prev_ba;
+    cem_vc_keep(3, cem_vc_roll(4, cem_vc_last(3), 0, 0x49, 0x4a, 0x4b, 0x31, 0x31, 0x31));
+    return 0x5e0000 + cem_vc_last(3);
 }
 
 void cem_sound(int id)
