@@ -2042,6 +2042,149 @@ def fair_tests(path, check):
           % [t[1] for t in tr[2:8]])
 
 
+def support_tests(arts, check, stage_root=None):
+    """v2.7 (the user: pillars and walls in the air break unless they touch ground; slabs exempt and ground): the
+    articles' MSC (cempillar / cemwall) run against a line-test world (tools/cementoss_wallrun_test.py World: lines
+    met from their front only, the block's own box among them as the cave makes it)"""
+    from cementoss_wallrun_test import World
+    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+
+    class SupGame(MoveGame):
+        def __init__(self, world):
+            MoveGame.__init__(self)
+            self.world = world
+            self.own = []
+
+        def sys(self, sid, a):
+            if sid == 0x16 and a[0] == 0 and len(a) == 3 and a[2] == 0x0F0003DF:
+                v = i2f(a[1])
+                self.vars[0x0F0003DF] = v
+                if v > 0.5:                                     # the cave: its box's lines (left, top, right, bottom)
+                    x0, y0, x1, y1 = (self.vars.get(0x0F0003DB + k, 0.0) for k in range(4))
+                    w = World()
+                    w.add_box(x0, y0, x1, y1)
+                    self.own = w.lines
+                else:
+                    self.own = []
+                return 0
+            if sid == 0x16 and a[0] == 0 and len(a) == 3 and a[2] == 0x0F0003D4:
+                v = self.vars
+                w = World()
+                w.lines = self.world.lines + self.own
+                hit = w.ray(v.get(0x0F0003D0, 0.0), v.get(0x0F0003D1, 0.0), v.get(0x0F0003D2, 0.0),
+                            v.get(0x0F0003D3, 0.0), i2f(a[1]) > 2.5)
+                if hit:
+                    t, x, y, nx, ny = hit
+                    v.update({0x0F0003D4: 1.0, 0x0F0003D6: x, 0x0F0003D7: y, 0x0F0003D9: nx, 0x0F0003DA: ny,
+                              0x0F0003D8: 1.0 if ny >= 0.6 else (3.0 if ny <= -0.6 else 2.0)})
+                else:
+                    v[0x0F0003D4] = 0.0
+                return 0
+            if sid == 0x2C and len(a) == 1:
+                return f2i({0: -240.0, 1: 240.0, 2: 200.0, 3: -150.0}[a[0]])
+            return MoveGame.sys(self, sid, a)
+
+    def block(art, typ, x, y, surf, world, frames=120, change=None):
+        vm = TVM(os.path.join(arts, art, art + '.mscsb'))
+        vm.game = g = SupGame(world)
+        vm.changes = []
+        fns, gls = names_of(os.path.join(src_dir, art + '.c'))
+        F = lambda n, *a_: vm.call(vm.func(fns[n]), list(a_))  # noqa: E731
+        vm.g[gls['cm_type']] = typ
+        vm.g[gls['cm_level']] = 1
+        vm.g[gls['cm_surf']] = surf
+        vm.g[gls['cm_x']] = f2i(x)
+        vm.g[gls['cm_y']] = f2i(y)
+        F('cm_start')
+        broke = None
+        for f in range(1, frames):
+            if change and f == change[0]:
+                change[1](world)
+            vm.g[gls['cm_t']] = vm.g.get(gls['cm_t'], 0) + 1
+            vm.g[gls['cm_pt']] = vm.g.get(gls['cm_pt'], 0) + 1
+            F('cm_run')
+            if vm.g.get(gls['cm_broken'], 0) and broke is None:
+                broke = f
+        box = tuple(round(g.vars.get(0x0F0003DB + k, 0.0), 2) for k in range(4))
+        return broke, box, vm, gls
+
+    def floor(w, x0=-100.0, x1=100.0, y=0.0, passable=False):
+        w.lines.append((x0, y, x1, y, 0.0, 1.0, passable))
+    # a pillar floating (fired at nothing: made in the air) breaks when its growth ends (60 frames at L1)
+    w = World()
+    broke, box, vm, gls = block('cempillar', 3, 0.0, 60.0, 1, w)
+    check(broke is not None and 58 <= broke <= 64, 'v2.7 a pillar in the air touching nothing: broken as its growth '
+          'ends (frame %s; box %s)' % (broke, box))
+    w = World()
+    floor(w)
+    broke, box, vm, gls = block('cempillar', 3, 0.0, 0.0, 1, w)
+    check(broke is None, 'v2.7 a pillar on the floor: stands (box %s)' % (box,))
+    # a pillar touching only a stage wall (its side against it)
+    w = World()
+    w.lines.append((25.0, 100.0, 25.0, -50.0, -1.0, 0.0, False))      # a wall facing left at x 25
+    broke, box, vm, gls = block('cempillar', 3, 25.0 - 15.49, 30.0, 1, w)
+    check(broke is None and abs(box[2] - 25.0) < 0.6, 'v2.7 a pillar in the air touching only a stage wall: stands '
+          '(box %s)' % (box,))
+    # a pillar under a floating slab, its top against the slab's underside (the slab: solid sides / underside, a
+    # drop-through top: the cave's K_SLAB)
+    w = World()
+    w.add_box(-40.0, 47.0, 40.0, 53.5)
+    w.lines = [l_ if not (l_[5] > 0.5) else l_[:6] + (True,) for l_ in w.lines]
+    broke, box, vm, gls = block('cempillar', 3, 0.0, 0.0, 1, w)
+    check(broke is None and box[3] <= 47.05, 'v2.7 a pillar (from the air, 47 tall) its top against a floating slab\'s '
+          'underside: stands (box %s)' % (box,))
+    # a wall section on a slab (its top: a drop-through line) stands
+    w = World()
+    w.add_box(-40.0, -6.5, 40.0, 0.0)
+    w.lines = [l_ if not (l_[5] > 0.5) else l_[:6] + (True,) for l_ in w.lines]
+    broke, box, vm, gls = block('cemwall', 5, 0.0, 0.0, 1 + 8 + 512 * 200, w)
+    check(broke is None, 'v2.7 a wall section standing on a slab: stands (box %s)' % (box,))
+    # chain: wall section on a pillar on the floor stands; the pillar breaks -> the section on its next check
+    w = World()
+    floor(w)
+    w.add_box(-15.49, 0.0, 15.49, 46.97)
+    pil = list(w.lines[-4:])
+    broke, box, vm, gls = block('cemwall', 5, 0.0, 46.97, 1 + 8 + 512 * 200, w, frames=120)
+    check(broke is None, 'v2.7 chain: a wall section on a pillar on the floor stands')
+    def drop_pillar(world):
+        for l_ in pil:
+            world.lines.remove(l_)
+    w = World()
+    floor(w)
+    w.add_box(-15.49, 0.0, 15.49, 46.97)
+    pil = list(w.lines[-4:])
+    broke, box, vm, gls = block('cemwall', 5, 0.0, 46.97, 1 + 8 + 512 * 200, w, frames=120, change=(60, drop_pillar))
+    check(broke is not None and 60 <= broke <= 67, 'v2.7 chain: its pillar breaks at 60 -> the section breaks on its '
+          'next check (%s)' % broke)
+    # a platform carrying a block away (Battlefield's left platform; Smashville's lvd isn't in the uploads: its
+    # moving platform taken away instead)
+    bf = os.path.join(stage_root or '', 'stage', 'melee', 'BattleField_f', 'param', 'BattleField_f00.lvd')
+    if stage_root and os.path.exists(bf):
+        w = World()
+        w.add_lvd(bf)
+        plats = [l_ for l_ in w.lines if l_[6]]
+        lx = min(l_[0] for l_ in plats)
+        left = [l_ for l_ in plats if min(l_[0], l_[2]) < lx + 1.0]
+        py = left[0][1]
+        px = (left[0][0] + left[0][2]) / 2
+        broke, box, vm, gls = block('cempillar', 3, px, py, 1, w)
+        check(broke is None, 'v2.7 Battlefield: a pillar on its left platform (%.1f, %.1f): stands' % (px, py))
+        def gone(world):
+            for l_ in left:
+                world.lines.remove(l_)
+        w = World()
+        w.add_lvd(bf)
+        left = [l_ for l_ in w.lines if l_[6] and min(l_[0], l_[2]) < lx + 1.0]
+        broke, box, vm, gls = block('cempillar', 3, px, py, 1, w, frames=150, change=(90, gone))
+        check(broke is not None and 90 <= broke <= 97, 'v2.7 Battlefield: the platform under it gone (as a moving '
+              'platform carrying it away) at 90 -> broken at %s' % broke)
+    else:
+        check(False, 'v2.7 support: no stage root given (argv 4): the platform case not run')
+    src = open(os.path.join(src_dir, 'cemslab.c')).read()
+    check('cm_support_check()' not in src.split('void cm_run()')[1], 'v2.7 the slab: never checked (the user\'s '
+          'exception: it never breaks for want of ground)')
+
+
 def main():
     path = sys.argv[1]
     if len(sys.argv) > 2:                   # the built fighter_param.bin: his 0x51 / 0x52
@@ -2084,6 +2227,7 @@ def main():
     fair_land_tests(path, check)
     article_tests(os.path.join(os.path.dirname(path)), check)
     ball_tests(os.path.dirname(path), check, path, sys.argv[3] if len(sys.argv) > 3 else None)
+    support_tests(os.path.dirname(path), check, sys.argv[4] if len(sys.argv) > 4 else None)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
 

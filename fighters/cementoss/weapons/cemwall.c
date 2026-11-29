@@ -965,6 +965,68 @@ float cm_shake_x()
     return -0.6f;
 }
 
+// ---- v2.7 (the user: "make it so pillars and walls in the air have to touch some type of ground or they break";
+// "that's how it works in MHUR"): MHUR's projectile DB gives a block a delay to vanish once the surface it was set on is
+// gone (設置先が存在しない時に消えるまでのディレイ / 設置先の壁が..., read for every bullet: MHUR.exe 0x143caeb3a /
+// 0x143caebca) but sets it only for gamma's slab (1.0 / 1.2 s), and the slab is exempt here (the user's exception:
+// it never breaks for want of ground and counts as ground itself). The rest is the coordinator's rule: a pillar / wall
+// section is supported while it touches stage collision (floors, platforms, walls, ceilings, ledges) or another block
+// (cement is stage collision: the cave's grounds, a slab's top and underside included): short line tests out of each
+// of its four faces (3 along each, from 0.3 inside to 1.5 out; the line test meets a line only from its front, so its
+// own lines aren't seen). Checked when its growth ends, then every 6 frames; unsupported, it breaks (its collision gone
+// at once, the quick crumble). A chain falls in turn: a block standing only on one that broke loses it and breaks on
+// its next check. Two blocks propping only each other in the air after their ground went stay (no shared state
+// between blocks: the owner's shared variables are all in use); a beta wall's sections each stand on their own (they
+// overlap their neighbours, so a section's probes don't see them: the link choice "each section its own block", as
+// MHUR's wall is four to eight bullets, each set on the ground its generator found)
+int cm_probe(float x0, float y0, float x1, float y1)
+{
+    WorkModule(0, x0, 0x0f0003d0);
+    WorkModule(0, y0, 0x0f0003d1);
+    WorkModule(0, x1, 0x0f0003d2);
+    WorkModule(0, y1, 0x0f0003d3);
+    WorkModule(0, 3.0f, 0x0f0003d4);    // world space, passable platforms counted
+    return WorkModuleF(0, 0x0f0003d4) > 0.5f;
+}
+
+int cm_supported(float x0, float y0, float x1, float y1)
+{
+    int k;
+    float u;
+    float px;
+    float py;
+    k = 0;
+    while (k < 3)
+    {
+        u = 0.15f + 0.35f * (float)k;   // 0.15, 0.5, 0.85 along each face
+        px = x0 + (x1 - x0) * u;
+        py = y0 + (y1 - y0) * u;
+        if (cm_probe(px, y0 + 0.3f, px, y0 - 1.5f) || cm_probe(px, y1 - 0.3f, px, y1 + 1.5f) ||
+            cm_probe(x0 + 0.3f, py, x0 - 1.5f, py) || cm_probe(x1 - 0.3f, py, x1 + 1.5f, py))
+        {
+            return 1;
+        }
+        k += 1;
+    }
+    return 0;
+}
+
+int cm_support_check()                  // in its standing phase: 1 when it has to break now
+{
+    if (cm_live == 0 || cm_pt % 6 != 1)
+    {
+        return 0;
+    }
+    if (cm_supported(WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), WorkModuleF(0, 0x0f0003dd),
+                     WorkModuleF(0, 0x0f0003de)))
+    {
+        return 0;
+    }
+    cm_broken = 1;
+    cm_box_off();
+    return 1;
+}
+
 int cm_damaged()
 {
     if (AttackModule(0x2726, 0x1))
@@ -1362,7 +1424,7 @@ void cm_run()
                         cm_y + cm_len);
         cm_opp_attacks(cm_x - cw_width() * cm_size() * 0.5f, cm_y, cm_x + cw_width() * cm_size() * 0.5f,
                        cm_y + cm_len);
-        if (cm_pt >= cw_life() || cm_too_old(5, cw_cap(), 64) || cm_damaged())
+        if (cm_pt >= cw_life() || cm_too_old(5, cw_cap(), 64) || cm_damaged() || cm_support_check())
         {
             cm_hit_off();
             cm_phase = 2;
