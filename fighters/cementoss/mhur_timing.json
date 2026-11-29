@@ -1,0 +1,1294 @@
+{
+ "ab001_AimShotSmall": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "ab001_AimShotSmall",
+    0.0,
+    0.833333,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [
+   [
+    0.0,
+    0.1,
+    1.5
+   ]
+  ],
+  "notes": [
+   [
+    "BP_ProjectileNotify2_C",
+    0.1,
+    0.0,
+    {
+     "_generatorDataName": "Unique1"
+    }
+   ]
+  ],
+  "len": 0.833333,
+  "frames": 26,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 0.833333
+ },
+ "at001_Attack1": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "at001_Attack1",
+    0.0,
+    1.8,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [
+   [
+    0.0333,
+    0.2333,
+    2.5
+   ],
+   [
+    0.3,
+    1.6,
+    1.25
+   ]
+  ],
+  "notes": [
+   [
+    "ANS_AttackChase",
+    0.0333,
+    0.3333,
+    {}
+   ],
+   [
+    "AN_AttackDedicatedEvent",
+    0.167,
+    0.0,
+    {}
+   ],
+   [
+    "ANS_Attack",
+    0.3667,
+    0.0667,
+    {
+     "_attackParam": "地上格闘1",
+     "_radius": 90.0
+    }
+   ],
+   [
+    "ANS_AttackComboInputSpan",
+    0.3703,
+    0.3997,
+    {}
+   ],
+   [
+    "AN_AttackComboChain",
+    0.6667,
+    0.0,
+    {}
+   ],
+   [
+    "AN_ReturnToNormal",
+    1.0,
+    0.0,
+    {}
+   ],
+   [
+    "AN_AttackEnd",
+    1.5,
+    0.0,
+    {}
+   ]
+  ],
+  "len": 1.8,
+  "frames": 55,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 1.8
+ },
+ "at002_Attack2": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "at002_Attack2",
+    0.0,
+    1.733333,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [
+   [
+    0.0333,
+    1.3333,
+    1.7
+   ]
+  ],
+  "notes": [
+   [
+    "ANS_AttackChase",
+    0.0333,
+    0.2667,
+    {}
+   ],
+   [
+    "AN_AttackDedicatedEvent",
+    0.167,
+    0.0,
+    {}
+   ],
+   [
+    "ANS_Attack",
+    0.3,
+    0.0667,
+    {
+     "_attackParam": "地上格闘2",
+     "_radius": 90.0
+    }
+   ],
+   [
+    "ANS_AttackComboInputSpan",
+    0.47,
+    0.3,
+    {}
+   ],
+   [
+    "AN_AttackComboChain",
+    0.63,
+    0.0,
+    {}
+   ],
+   [
+    "AN_ReturnToNormal",
+    1.0,
+    0.0,
+    {}
+   ],
+   [
+    "AN_AttackEnd",
+    1.3333,
+    0.0,
+    {}
+   ]
+  ],
+  "len": 1.733333,
+  "frames": 53,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 1.733333
+ },
+ "at003_Attack3": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "at003_Attack3",
+    0.0,
+    1.966667,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [
+   [
+    0.0333,
+    1.8333,
+    1.8
+   ]
+  ],
+  "notes": [
+   [
+    "ANS_AttackChase",
+    0.0333,
+    0.3,
+    {}
+   ],
+   [
+    "ANS_Attack",
+    0.3333,
+    0.0642,
+    {
+     "_attackParam": "地上格闘3",
+     "_radius": 90.0
+    }
+   ],
+   [
+    "AN_AttackDedicatedEvent",
+    0.3333,
+    0.0,
+    {}
+   ],
+   [
+    "ANS_Attack",
+    0.5,
+    0.0667,
+    {
+     "_attackParam": "地上格闘3",
+     "_radius": 90.0
+    }
+   ],
+   [
+    "ANS_Attack",
+    0.6667,
+    0.0667,
+    {
+     "_attackParam": "地上格闘4",
+     "_radius": 100.0
+    }
+   ],
+   [
+    "AN_ReturnToNormal",
+    1.4973,
+    0.0,
+    {}
+   ],
+   [
+    "AN_AttackEnd",
+    1.8333,
+    0.0,
+    {}
+   ]
+  ],
+  "len": 1.966667,
+  "frames": 60,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 1.966667
+ },
+ "at011_AttackAir1": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "at011_AttackAir1",
+    0.0,
+    1.133333,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [
+   [
+    0.0333,
+    0.2,
+    2.0
+   ],
+   [
+    0.4667,
+    1.0667,
+    1.75
+   ]
+  ],
+  "notes": [
+   [
+    "ANS_AttackChase",
+    0.0333,
+    0.3,
+    {}
+   ],
+   [
+    "AN_AttackDedicatedEvent",
+    0.2333,
+    0.0,
+    {}
+   ],
+   [
+    "ANS_Attack",
+    0.3,
+    0.2,
+    {
+     "_attackParam": "空中格闘1",
+     "_radius": 80.0,
+     "_height": 145.0
+    }
+   ],
+   [
+    "ANS_AttackComboInputSpan",
+    0.4333,
+    0.2367,
+    {}
+   ],
+   [
+    "AN_AttackComboChain",
+    0.5667,
+    0.0,
+    {}
+   ],
+   [
+    "AN_AttackDedicatedEvent",
+    0.7,
+    0.0,
+    {
+     "_eventId": "EAttackDedicatedEventId::AD_EV_B"
+    }
+   ],
+   [
+    "AN_ReturnToNormal",
+    0.8333,
+    0.0,
+    {}
+   ],
+   [
+    "AN_SetEnableAttackLanding",
+    0.8333,
+    0.0,
+    {
+     "_flag": true
+    }
+   ],
+   [
+    "AN_AttackEnd",
+    1.0667,
+    0.0,
+    {}
+   ]
+  ],
+  "len": 1.133333,
+  "frames": 35,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 1.133333
+ },
+ "co000_Idle": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "Loop",
+    0.0
+   ],
+   [
+    "Loop",
+    "Loop",
+    0.8
+   ]
+  ],
+  "segments": [
+   [
+    "co000_Idle",
+    0.0,
+    1.833333,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 1.833333,
+  "frames": 56,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 1.833333
+ },
+ "co010_RunFront": {
+  "montage": false,
+  "sections": [],
+  "segments": [],
+  "speed": [],
+  "notes": [],
+  "len": 0.8,
+  "frames": 25,
+  "rate": 1.0
+ },
+ "co020_JumpBegin": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "co020_JumpBegin",
+    0.0,
+    0.2,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 0.2,
+  "frames": 7,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 0.2
+ },
+ "co021_JumpRise": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "co021_JumpRise",
+    0.0,
+    0.666667,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 0.833333,
+  "frames": 26,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 0.666667
+ },
+ "co023_Fall": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "Default",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "co023_Fall",
+    0.0,
+    1.666667,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 1.666667,
+  "frames": 51,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 1.666667
+ },
+ "co026_ForwardJumpRise": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "co026_ForwardJumpRise",
+    0.0,
+    0.833333,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 0.833333,
+  "frames": 26,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 0.833333
+ },
+ "co028_ForwardFall": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "Default",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "co028_ForwardFall",
+    0.0,
+    1.666667,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 1.666667,
+  "frames": 51,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 1.666667
+ },
+ "co030_Land": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "co030_Land",
+    0.0,
+    0.666667,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 0.666667,
+  "frames": 21,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 0.666667
+ },
+ "co040_DashBegin": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "co040_DashBegin",
+    0.0,
+    0.166667,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 0.166667,
+  "frames": 6,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 0.166667
+ },
+ "co044_DashStop": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "co044_DashStop",
+    0.0,
+    0.766667,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [
+   [
+    "AN_ReturnToNormal",
+    0.4,
+    0.0,
+    {}
+   ]
+  ],
+  "len": 0.766667,
+  "frames": 24,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 0.766667
+ },
+ "co110_WalkFront": {
+  "montage": false,
+  "sections": [],
+  "segments": [],
+  "speed": [],
+  "notes": [],
+  "len": 1.066667,
+  "frames": 33,
+  "rate": 1.0
+ },
+ "em002_EmotionAct002": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "em002_EmotionAct002",
+    0.0,
+    3.4,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 3.4,
+  "frames": 103,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 3.4
+ },
+ "em003_EmotionAct003": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "Loop",
+    0.0
+   ],
+   [
+    "Loop",
+    "Loop",
+    1.1667
+   ]
+  ],
+  "segments": [
+   [
+    "em003_EmotionAct003",
+    0.0,
+    1.633333,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 1.633333,
+  "frames": 50,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 1.633333
+ },
+ "em007_EmotionAct007": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "Loop",
+    0.0
+   ],
+   [
+    "Loop",
+    "Loop",
+    0.6667
+   ]
+  ],
+  "segments": [
+   [
+    "em007_EmotionAct007",
+    0.0,
+    1.866667,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 1.866667,
+  "frames": 57,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 1.866667
+ },
+ "em008_EmotionAct008": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "em008_EmotionAct008",
+    0.0,
+    3.0,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 3.0,
+  "frames": 91,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 3.0
+ },
+ "ga100_GatyaAct100": {
+  "montage": false,
+  "sections": [],
+  "segments": [],
+  "speed": [],
+  "notes": [],
+  "len": 1.666667,
+  "frames": 51,
+  "rate": 1.0
+ },
+ "ou000_CharaSeleFall": {
+  "montage": false,
+  "sections": [],
+  "segments": [],
+  "speed": [],
+  "notes": [],
+  "len": 1.666667,
+  "frames": 51,
+  "rate": 1.0
+ },
+ "ou001_CharaSeleLand": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "Loop",
+    0.0
+   ],
+   [
+    "Loop",
+    "Loop",
+    2.0
+   ]
+  ],
+  "segments": [
+   [
+    "ou001_CharaSeleLand",
+    0.0,
+    2.0,
+    1.0,
+    0.0
+   ],
+   [
+    "ou002_CharaSeleIdle",
+    0.0,
+    1.0,
+    1.0,
+    2.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 2.0,
+  "frames": 61,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 3.0
+ },
+ "ou003_CharaSeleDecid": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "Loop",
+    0.0
+   ],
+   [
+    "Loop",
+    "Loop",
+    2.5
+   ]
+  ],
+  "segments": [
+   [
+    "ou003_CharaSeleDecid",
+    0.0,
+    2.5,
+    1.0,
+    0.0
+   ],
+   [
+    "ou002_CharaSeleIdle",
+    0.0,
+    1.0,
+    1.0,
+    2.5
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 2.5,
+  "frames": 76,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 3.5
+ },
+ "ou004_CharaSeleDecidIdle": {
+  "montage": false,
+  "sections": [],
+  "segments": [],
+  "speed": [],
+  "notes": [],
+  "len": 1.166667,
+  "frames": 36,
+  "rate": 1.0
+ },
+ "sa000_AttackUnique1_0": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "sa000_AttackUnique1_0",
+    0.0,
+    1.0,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [
+   [
+    0.03,
+    0.97,
+    2.0
+   ]
+  ],
+  "notes": [
+   [
+    "ANS_AttackChase",
+    0.0333,
+    0.7,
+    {}
+   ],
+   [
+    "AN_ProjectileNotify_C",
+    0.7333,
+    0.0,
+    {
+     "_generatorDataName": "WrappedUnique2"
+    }
+   ],
+   [
+    "AN_AttackDedicatedEvent",
+    0.7333,
+    0.0,
+    {}
+   ]
+  ],
+  "len": 1.0,
+  "frames": 31,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 1.0
+ },
+ "sa001_AttackUnique1_1": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "sa001_AttackUnique1_1",
+    0.0,
+    1.0,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 1.0,
+  "frames": 31,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 1.0
+ },
+ "sa002_AttackUnique1_2": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "sa002_AttackUnique1_2",
+    0.0,
+    0.8,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [
+   [
+    0.0,
+    0.63,
+    3.0
+   ]
+  ],
+  "notes": [
+   [
+    "AN_ReturnToNormal",
+    0.4333,
+    0.0,
+    {}
+   ],
+   [
+    "AN_AttackEnd",
+    0.63,
+    0.0,
+    {}
+   ]
+  ],
+  "len": 0.8,
+  "frames": 25,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 0.8
+ },
+ "sa010_AttackUniqueAir1_0": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "Loop",
+    0.0
+   ],
+   [
+    "Loop",
+    "Loop",
+    0.2333
+   ]
+  ],
+  "segments": [
+   [
+    "sa010_AttackUniqueAir1_0",
+    0.0,
+    0.233333,
+    1.0,
+    0.0
+   ],
+   [
+    "sa011_AttackUniqueAir1_1",
+    0.0,
+    0.266667,
+    1.0,
+    0.233333
+   ]
+  ],
+  "speed": [
+   [
+    0.0333,
+    0.2333,
+    1.5
+   ]
+  ],
+  "notes": [
+   [
+    "AN_AttackSetSpeedH",
+    0.03,
+    0.0,
+    {}
+   ]
+  ],
+  "len": 0.233333,
+  "frames": 8,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 0.5
+ },
+ "sa011_AttackUniqueAir1_1": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "Loop",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "sa011_AttackUniqueAir1_1",
+    0.0,
+    0.266667,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [],
+  "notes": [],
+  "len": 0.266667,
+  "frames": 9,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 0.266667
+ },
+ "sa012_AttackUniqueAir1_2": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "sa012_AttackUniqueAir1_2",
+    0.0,
+    0.9,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [
+   [
+    0.0333,
+    0.9,
+    1.5
+   ]
+  ],
+  "notes": [
+   [
+    "ANS_AttackChase",
+    0.1333,
+    0.4667,
+    {}
+   ],
+   [
+    "AN_AttackDedicatedEvent",
+    0.5,
+    0.0,
+    {
+     "_eventId": "EAttackDedicatedEventId::AD_EV_B"
+    }
+   ],
+   [
+    "AN_AttackDedicatedEvent",
+    0.6,
+    0.0,
+    {}
+   ],
+   [
+    "AN_ProjectileNotify_C",
+    0.6,
+    0.0,
+    {
+     "_generatorDataName": "WrappedUnique2"
+    }
+   ]
+  ],
+  "len": 0.9,
+  "frames": 28,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 0.9
+ },
+ "sa013_AttackUniqueAir1_3": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "sa013_AttackUniqueAir1_3",
+    0.0,
+    0.5,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [
+   [
+    0.0,
+    0.5,
+    2.0
+   ]
+  ],
+  "notes": [],
+  "len": 0.5,
+  "frames": 16,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 0.5
+ },
+ "sa040_AttackUnique3_0": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "sa040_AttackUnique3_0",
+    0.0,
+    1.6,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [
+   [
+    0.0,
+    0.67,
+    2.0
+   ]
+  ],
+  "notes": [
+   [
+    "AN_ProjectileNotify_C",
+    0.7333,
+    0.0,
+    {
+     "_generatorDataName": "Unique3"
+    }
+   ],
+   [
+    "AN_ReturnToNormal",
+    1.1667,
+    0.0,
+    {}
+   ],
+   [
+    "AN_AttackEnd",
+    1.5,
+    0.0,
+    {}
+   ]
+  ],
+  "len": 1.6,
+  "frames": 49,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 1.6
+ },
+ "sa050_AttackUniqueAir3_0": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "sa050_AttackUniqueAir3_0",
+    0.0,
+    1.6,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [
+   [
+    0.0,
+    0.67,
+    2.0
+   ]
+  ],
+  "notes": [
+   [
+    "AN_AttackSetSpeedH",
+    0.0167,
+    0.0,
+    {}
+   ],
+   [
+    "AN_ProjectileNotify_C",
+    0.7333,
+    0.0,
+    {
+     "_generatorDataName": "Unique3"
+    }
+   ],
+   [
+    "AN_AttackDedicatedEvent",
+    0.7333,
+    0.0,
+    {}
+   ],
+   [
+    "AN_AttackSetSpeedH",
+    0.7667,
+    0.0,
+    {}
+   ],
+   [
+    "AN_AttackDedicatedEvent",
+    1.1667,
+    0.0,
+    {
+     "_eventId": "EAttackDedicatedEventId::AD_EV_B"
+    }
+   ],
+   [
+    "AN_AttackEnd",
+    1.5,
+    0.0,
+    {}
+   ]
+  ],
+  "len": 1.6,
+  "frames": 49,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 1.6
+ }
+}

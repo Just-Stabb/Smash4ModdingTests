@@ -11,13 +11,13 @@
 //          2 = a passable platform (one drop-through line along the top), 0 = remove. A write of 1 / 2 makes the
 //          collision the first time (if the pools have room: a full pool is a crash in the game's own code) and
 //          moves its vertices to the box every time after (one vertex move each, so riders are carried).
-//          Read: 0 none, 1 live (the box as asked), 2 held (a fighter is in the way: the box kept or clamped on the
-//          side growing into him; nobody ends up inside), 3 refused (no room, or CEM_MAX boxes alive).
+//          Read: 0 none, 1 live (the box as asked), 2 live and a fighter was pushed out of it this frame (v2.2:
+//          growth never stops for a fighter; v2's "held"), 3 refused (no room, or CEM_MAX boxes alive).
 //      CEM_FREE (0x3E0): read: how many more boxes fit now (the pools' free room past a margin, the table's).
 //      CEM_LIVE (0x3E1): read: boxes alive (all objects).
 //    The safety pass (solid boxes): every live fighter's position (feet) against the new box; one standing on top
-//    rides it (the vertex moves carry him); a side or bottom growing into one stops at him that frame (held); one
-//    already inside (a carry that failed) is put on the top when he is near it, else out of the nearer side.
+//    rides it (the vertex moves carry him); one the box grows into (a side, the bottom, a new box) is pushed out:
+//    onto the top when he is near it, else out of the nearer side (v2.2; v2 stopped the growth at him).
 //    An entry no object has touched for CEM_TIMEOUT frames is removed (its object is gone, by any route); a write
 //    after that makes it again. The table is cleared at every ground manager init (each stage).
 //    The pools (the stage's computed slack: 22 grounds / handles, 184 lines, 206 vertices) get CEM_RESERVE more
@@ -204,12 +204,14 @@ static u32 cem_posture(u32 ent)
     return acc ? W32(acc + 0x18) : 0;
 }
 
-// the safety pass: n (the box asked for) clamped so no fighter ends up inside; o the box now (live) or 0.
-// Returns 1 when it held / clamped something.
+// the safety pass (v2.2: growth never stops for a fighter, the user's bug 8): n the box asked for, o the box now (live)
+// or 0. A fighter on its top rides it (the game carries him on the moving top); one the box grows into (a side, the
+// bottom, or a new box starting in him) is pushed out: onto the top when his feet are within PUSH_TOP of it, else out of
+// the nearer side (or under a box growing down onto him). Returns 1 when it pushed someone.
 static int cem_safety(float *n, const float *o)
 {
     u32 tab, ents, cnt, i, ent, pm;
-    int held = 0;
+    int pushed = 0;
     float fx, fy;
     if (!W32(FIGHTERS) || !(tab = W32(W32(FIGHTERS))))
         return 0;
@@ -227,37 +229,21 @@ static int cem_safety(float *n, const float *o)
             continue;                                   // not where the new box is
         if (o && fy >= o[3] - RIDE)
             continue;                                   // on top: he rides it up
-        if (!o) {
-            if (fy >= n[3] - RIDE)
-                continue;                               // a new box under his feet: he stands on it
-            // a new box would start in him: wait (asked again next frame)
-            n[0] = n[2] = fx;
-            held = 2;
-            continue;
+        if (!o && fy >= n[3] - RIDE)
+            continue;                                   // a new box under his feet: he stands on it
+        if (o && n[1] < o[1] && fy <= o[1] && !(fx > o[0] && fx < o[2] && fy > o[1])) {
+            WF(pm + 0x14) = n[1] - HEAD - 0.1f;         // the bottom grows down onto him: under it
+        } else if (n[3] - fy <= PUSH_TOP) {
+            WF(pm + 0x14) = n[3] + 0.1f;                // near the top: onto it (then carried)
+        } else if (fx - n[0] < n[2] - fx) {
+            WF(pm + 0x10) = n[0] - MX;                  // out of the nearer side
+        } else {
+            WF(pm + 0x10) = n[2] + MX;
         }
-        if (n[2] > o[2] && fx >= o[2] - 0.01f) {        // the right side grows toward him
-            n[2] = fmax_(o[2], fmin_(n[2], fx - MX));
-            held = 1;
-        } else if (n[0] < o[0] && fx <= o[0] + 0.01f) { // the left side
-            n[0] = fmin_(o[0], fmax_(n[0], fx + MX));
-            held = 1;
-        } else if (n[1] < o[1] && fy + HEAD > n[1] && fy <= o[1]) {   // the bottom grows down onto him
-            n[1] = fmin_(o[1], fy + HEAD);
-            held = 1;
-        } else if (fx > o[0] && fx < o[2] && fy > o[1] - 0.01f && fy < o[3]) {
-            // already inside (a carry that failed): out, to the top when near it, else the nearer side
-            if (n[3] - fy <= PUSH_TOP) {
-                WF(pm + 0x14) = n[3] + 0.1f;
-            } else if (fx - n[0] < n[2] - fx) {
-                WF(pm + 0x10) = n[0] - MX;
-            } else {
-                WF(pm + 0x10) = n[2] + MX;
-            }
-            cem_count[5]++;
-            held = 1;
-        }
+        cem_count[5]++;
+        pushed = 1;
     }
-    return held;
+    return pushed;
 }
 
 static void cem_drop(cem_ent *e)
@@ -305,9 +291,7 @@ static u32 cem_apply(cem_ent *e, u32 kind)
         b[i] = e->req[i];
     cem_norm(b);
     if (kind == K_SOLID)
-        held = cem_safety(b, e->handle ? e->box : 0);
-    if (held == 2)
-        return e->status = ST_HELD;                     // not made yet: a fighter in the way
+        held = cem_safety(b, e->handle ? e->box : 0);   // pushes (v2.2): the box is made / grown as asked
     if (b[2] - b[0] < MIN_SIZE || b[3] - b[1] < MIN_SIZE) {
         if (!e->handle)
             return e->status = ST_HELD;

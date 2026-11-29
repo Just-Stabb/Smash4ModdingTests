@@ -41,10 +41,12 @@ YELLOW = (255, 252, 0, 255)        # WBP_UniqueInfo _remainingBullet fill (1, 0.
 DARK_RED = (99, 8, 8, 255)         # _coolTime fill (0.39, 0.03, 0.03)
 FILL_STEPS = 16                    # the magazine bar's frames 2 - 17
 SWEEP_STEPS = 24                   # the reload bar's frames 2 - 25 (tools/cementoss_cave.c SWEEP_STEPS)
-ROW_FACE = 2.5                     # the row of three slots: this x the portrait hexagon's width across ...
-ROW_UP = 0.62                      # ... its bottom this x the hexagon's height over the hexagon's top (over the
-                                   # panel's top row: the trait badge, the CPU level) ...
-ROW_RIGHT = 0.55                   # ... its centre this x the hexagon's width right of the hexagon's centre
+ROW_FACE = 2.5                     # v2's row of three slots: this x the portrait hexagon's width across (the size unit)
+SIZE_UP = 2.5                      # v2.2 (the user's bug 17: "at least 2.5x, closer to the fighter icon"): each slot
+                                   # 2.5 x v2's, the three stacked in a column (alpha on top) so it fits a 4-player
+                                   # panel's width ...
+COL_UP = 0.25                      # ... the column's bottom this x the hexagon's height over the hexagon's top ...
+COL_RIGHT = 0.45                   # ... its centre this x the hexagon's width right of the hexagon's centre
 SLOT_SPACE = 12.0                  # between slots (slot units)
 NAMES = ('cemhud_mc', 'cem_sk0_mc', 'cem_sk1_mc', 'cem_sk2_mc', 'cem_ic_mc', 'cem_sw_mc', 'cem_n_mc', 'cem_lv_mc')
 SKILLS = (('Unique1', 'alpha'), ('Unique2', 'beta'), ('Unique3', 'gamma'))
@@ -144,8 +146,8 @@ def build(src, root, out, preview=False):
         skills.append(f.add_sprite([parts]))
     row = []
     for i, sp in enumerate(skills):
-        x = (i - 1) * (SLOT_W + SLOT_SPACE)
-        row.append(at(f, sp, x, 0, 'cem_sk%d_mc' % i, depth=i + 1, slot=i))
+        y = (i - 1) * (SLOT_H + SLOT_SPACE)              # alpha on top (flx y grows downward)
+        row.append(at(f, sp, 0, y, 'cem_sk%d_mc' % i, depth=i + 1, slot=i))
     hud = f.add_sprite([row])
     places = {}
     col = flx.Color((100 if preview else 0, 100, 100, 100), (0, 0, 0, 0))
@@ -156,9 +158,9 @@ def build(src, root, out, preview=False):
         fx, fy = m[4], m[5]
         fs = (m[0] ** 2 + m[1] ** 2) ** 0.5
         width = ROW_FACE * GG.FACE_W * fs
-        sc = width / (3 * SLOT_W + 2 * SLOT_SPACE)
-        x = fx + ROW_RIGHT * GG.FACE_W * fs
-        y = fy - GG.FACE_H / 2 * fs - ROW_UP * GG.FACE_H * fs - SLOT_H * sc / 2
+        sc = SIZE_UP * width / (3 * SLOT_W + 2 * SLOT_SPACE)
+        x = fx + COL_RIGHT * GG.FACE_W * fs
+        y = fy - GG.FACE_H / 2 * fs - COL_UP * GG.FACE_H * fs - (1.5 * SLOT_H + SLOT_SPACE) * sc
         places[panel] = (round(x, 3), round(y, 3), round(sc, 4))
         top = max(f.places[pi].depth for pi in k.places)
         f.insert_place(panel, f.sprite_place(hud, 'cemhud_mc', flx.Transform.make(x, y, sc), color=col,

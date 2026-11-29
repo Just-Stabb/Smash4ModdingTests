@@ -773,11 +773,49 @@ int cm_too_old(int type, int cap, int mod)
     return age >= cap;
 }
 
-// the hitbox (its ACMD: Extra_Special_Hitbox, Damage = VAR_0, Size = VAR_1 |FOLLOW): size 0 = off
-void cm_hit(float dmg, float size)
+// v2.2 (the user's bugs 4 / 5: no hitbox ever came out): v2's ACMD hitbox waited for FRAME 1 of a motion played at
+// rate 0. Now its MSC makes it every frame it is live: AttackModule op 0x272C (Extended_Special_Hitbox's own path: ID 0,
+// Part 0, bone 0), a capsule from (0, y0, z0) to (0, y1, z1) in its own frame (Y its growth, Z its facing); remade
+// each frame the same Part keeps its hit record (one hit a fighter). MHUR's DamageParamTable (group Ch101) gives the
+// damage (DamageValue / 7.5) and the kind: DamageType 1 (alpha's ball) no flinch, 2 (gamma's ball, jabs) a flinch, 3
+// (the pillar, wall, slab) a launch, its HitPower the strength, DirectionType the way (4 up: the structures' 柱
+// rows; 1 the attacker's facing: the wall; 3 the projectile's way).
+void cm_hitbox(float dmg, int angle, int kbg, int bkb, float size, float y0, float z0, float y1, float z1, int nf)
 {
-    WorkModule(0, dmg, 0x0f000300);
-    WorkModule(0, size, 0x0f000301);
+    AttackModule(0x272c, 0, 0, 0, dmg, angle, kbg, 0, bkb, size, 0.0f, y0, z0, 0, 0.0f, 1.0f, 1.0f, 0x1, 0, 0, 0x1,
+        0x1, 0x3, 0x2, 0x1, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nf, 0.0f, y1, z1);
+}
+
+int cm_kbg(float power)                 // a launch (DamageType 3): KBG from MHUR's HitPower (1.0 -> 85)
+{
+    return (int)(60.0f + 25.0f * power);
+}
+
+void cm_hit_off()
+{
+    AttackModule(0x2719);
+}
+
+// v2.2 (the user's bug 12: unbreakable): its health (cm_hp, % of damage at level 1, x the size); while standing it keeps
+// a harmless detector hitbox (0 damage, no flinch, no effect) whose clanks with an attack this frame (AttackModule op
+// 0x2726, mask 1: kind 0) take cm_clank() off (MHUR's BGDamageRate 1.0: an attack hurts cement by its damage; the
+// attack's own damage can't be read here: a fixed share). At 0 it breaks (crumbles at once).
+float cm_hp;
+float cm_clank() { return 8.0f; }
+
+void cm_detector(float y0, float z0, float y1, float z1, float size)
+{
+    AttackModule(0x272c, 0, 0, 0, 0.0f, 0, 0, 0, 0, size, 0.0f, y0, z0, 0, 0.0f, 0.0f, 0.0f, 0x1, 0, 0, 0,
+        0, 0x3, 0x2, 0x1, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0, 0, 0, 0x1, 0x1, 0x1, 0.0f, y1, z1);
+}
+
+int cm_damaged()
+{
+    if (AttackModule(0x2726, 0x1))
+    {
+        cm_hp -= cm_clank();
+    }
+    return cm_hp <= 0;
 }
 
 // the collision (tools/cementoss_cave.c): a solid box (1) or a passable platform's line along its top (2), 0 removed.
@@ -810,16 +848,51 @@ void cm_box_off()
 void cm_remove()
 {
     cm_box_off();
-    cm_hit(0, 0);
+    cm_hit_off();
     BattleObject(0x9);
 }
 
-// the model: the variant's motion (0 / 1 / 2: L1 / L2 / L3, the other variants hidden) and its length: TipN / BaseN
-// moved along its +Z (ModelModule 7: weapons name joints 0x7D0 + bone, tools/cementoss_build.py blocks)
+// the model: the variant's motion (0 / 1 / 2: L1 / L2 / L3, the other variants hidden) and its length (ModelModule 7:
+// weapons name joints 0x7D0 + bone, tools/cementoss_build.py blocks): a rising block's Tip up its Y (v2.2: MHUR's
+// mesh at his scale, its base at the origin), the slab's Tip / Base along +Z / -Z
 void cm_model(float tip, float base)
 {
     ModelModule(0x7, 0x7d1 + 2 * cm_tier(), 0, 0, tip);
     ModelModule(0x7, 0x7d2 + 2 * cm_tier(), 0, 0, -base);
+}
+
+void cm_model_up(float len)
+{
+    ModelModule(0x7, 0x7d1 + 2 * cm_tier(), 0, len, 0);
+    ModelModule(0x7, 0x7d2 + 2 * cm_tier(), 0, 0, 0);
+}
+
+// a rising block's turn (v2.2: its growth is its +Y): 3 up (none), 4 down (ceiling: 180 about X), 1 / 2 sideways
+// (a wall: +Y turned onto its facing, +90 about X; the facing toward the growth)
+void cm_turn_up(int d)
+{
+    if (d == 4)
+    {
+        PostureModule(0, 1.0f);
+        PostureModule(0x2717, 180.0f, 0, 0);
+    }
+    else if (d == 1 || d == 2)
+    {
+        if (d == 1)
+        {
+            PostureModule(0, 1.0f);
+        }
+        else
+        {
+            PostureModule(0, -1.0f);
+        }
+        PostureModule(0x2717, 90.0f, 0, 0);
+    }
+    else
+    {
+        PostureModule(0, 1.0f);
+        PostureModule(0x2717, 0, 0, 0);
+    }
 }
 
 void cm_still()
@@ -929,16 +1002,19 @@ void cem_frame()
     cm_run();
 }
 
-// ---- the pillar (alpha): rises from the surface the ball met (a floor up, a ceiling down, a wall sideways), its
-// collision a solid box of the same length every frame; a fighter on top rides it; it stands cm_life() frames, then
-// crumbles; the 8th newest and older crumble at once (at most 7 alive).
-int cp_rise() { return 18; }            // frames to full height
+// ---- the pillar (alpha, MHUR's SM_ef_Ch101_wall_00 at his scale: 24.1 wide on the stage, 43 deep, 64.9 tall, x the
+// size 1 / 1.15 / 1.3): rises from the surface the ball met (a floor up, a ceiling down, a wall sideways), its
+// collision a solid box of the same length every frame; growth never stops for a fighter (the cave pushes him out /
+// carries him on top); its hitbox (個性1(柱)_LevelN: 60 - 80 / 7.5, a launch the way it grows) only while it grows;
+// standing: its health (breakable); it stands cm_life() frames, then crumbles; at most 7 (the oldest crumbles).
+int cp_rise() { return 18; }            // frames to full height (a guess: MHUR's rise time isn't in the uploads)
 int cp_cap() { return 7; }
-float cp_height() { return 42.0f; }     // at level 1 (x the size: 1 / 1.15 / 1.3)
-float cp_width() { return 9.0f; }
+float cp_height() { return 64.9f; }     // MHUR wall_00: 497.5 cm x 23.5 / 180.1
+float cp_width() { return 24.1f; }      // its 185 cm side on the stage
 float cp_top_safe() { return 50.0f; }   // its top stays this far under the top blast line (a rider is not KO'd riding)
+float cp_hp() { return 40.0f; }         // health at level 1 (a guess: MHUR gives none), x the size
 
-float cp_damage()                       // MHUR 60 63 66 70 72 74 76 78 80 / 7.5
+float cp_damage()                       // MHUR ParamDB DamageParamTable 個性1(柱)_Level1-9: 60 63 66 70 72 74 76 78 80
 {
     if (cm_level <= 3)
     {
@@ -968,10 +1044,24 @@ int cp_dir()                            // its growth: 3 up (floor / under a fig
     return 3;
 }
 
+int cp_angle()                          // the launch: the way it grows (MHUR DirectionType 4 / its growth)
+{
+    if (cp_dir() == 4)
+    {
+        return 270;
+    }
+    if (cp_dir() == 3)
+    {
+        return 90;
+    }
+    return 0;                           // sideways: along its facing (turned toward the growth)
+}
+
 void cm_start()
 {
     float top;
     cm_full = cp_height() * cm_size();
+    cm_hp = cp_hp() * cm_size();
     if (cp_dir() == 3)
     {
         top = StageData(0x2) - cp_top_safe();
@@ -984,81 +1074,66 @@ void cm_start()
             cm_full = 4.0f;
         }
     }
-    cm_turn(cp_dir());
+    cm_turn_up(cp_dir());
     cm_len = 0.3f;
     cp_apply();
 }
 
-// its box and model at cm_len (the origin at its tip: the hitbox rides the top)
+// its box and model at cm_len (its origin at its base, on the surface)
 int cp_apply()
 {
     float w;
-    float tx;
-    float ty;
     int d;
     int st;
     w = cp_width() * cm_size() * 0.5f;
     d = cp_dir();
-    tx = cm_x;
-    ty = cm_y;
     if (d == 3)
     {
-        ty = cm_y + cm_len;
-        st = cm_box(cm_x - w, cm_y, cm_x + w, ty, 1);
+        st = cm_box(cm_x - w, cm_y, cm_x + w, cm_y + cm_len, 1);
     }
     else if (d == 4)
     {
-        ty = cm_y - cm_len;
-        st = cm_box(cm_x - w, ty, cm_x + w, cm_y, 1);
+        st = cm_box(cm_x - w, cm_y - cm_len, cm_x + w, cm_y, 1);
     }
     else if (d == 1)
     {
-        tx = cm_x + cm_len;
-        st = cm_box(cm_x, cm_y - w, tx, cm_y + w, 1);
+        st = cm_box(cm_x, cm_y - w, cm_x + cm_len, cm_y + w, 1);
     }
     else
     {
-        tx = cm_x - cm_len;
-        st = cm_box(tx, cm_y - w, cm_x, cm_y + w, 1);
+        st = cm_box(cm_x - cm_len, cm_y - w, cm_x, cm_y + w, 1);
     }
-    cm_place(tx, ty, 0);
-    cm_model(0, cm_len);
+    cm_place(cm_x, cm_y, 0);
+    cm_model_up(cm_len);
     return st;
 }
 
 void cm_run()
 {
-    float before;
-    int st;
     if (cm_phase == 0)
     {
-        before = cm_len;
         cm_len = cm_full * cm_ease((float)cm_pt / (float)cp_rise());
         if (cm_len < 0.3f)
         {
             cm_len = 0.3f;
         }
-        cm_hit(cp_damage(), 0.6f * cp_width() * cm_size());
-        st = cp_apply();
-        if (st == 2)
-        {
-            cm_len = before;            // a fighter in the way: it waits (model and collision together)
-            cm_pt -= 1;
-            cp_apply();
-        }
-        if (cm_pt >= cp_rise() && st != 2)
+        cp_apply();
+        cm_hitbox(cp_damage(), cp_angle(), cm_kbg(1.5f), 40, cp_width() * cm_size() * 0.5f, 0, 0, cm_len, 0, 0);
+        if (cm_pt >= cp_rise())
         {
             cm_phase = 1;
             cm_pt = 0;
-            cm_hit(0, 0);
+            cm_hit_off();
         }
         return;
     }
     if (cm_phase == 1)
     {
         cp_apply();                     // every frame (the collision's heartbeat)
-        if (cm_pt >= cm_life() || cm_too_old(3, cp_cap(), 64))
+        cm_detector(0, 0, cm_len, 0, cp_width() * cm_size() * 0.5f);
+        if (cm_pt >= cm_life() || cm_too_old(3, cp_cap(), 64) || cm_damaged())
         {
+            cm_hit_off();
             cm_phase = 2;
             cm_pt = 0;
             cm_crumble_from = cm_len;

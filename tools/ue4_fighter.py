@@ -835,15 +835,35 @@ def source_frames(sk, anim_dir, spec, cfg, cache):
     pose strip a status picks from by frame)}"""
     if spec.get('strip') is not None:
         out = []
+        per = []
         for ang in spec['strip']:
             one = dict(spec)
             one.pop('strip')
+            one.pop('interleave', None)
             one['aim'] = dict(spec['aim'], angle=ang)
-            out += source_frames(sk, anim_dir, one, cfg, cache)
+            per.append(source_frames(sk, anim_dir, one, cfg, cache))
+        if spec.get('interleave'):
+            # Cementoss v2.2: frame t x N + v is time t of variant v, so a fractional variant (the game's own
+            # in-between of two frames) blends two neighbouring aims at the same time: the aim follows the stick
+            # continuously (his MSC sets frame t x N + aim index, fractional)
+            assert len({len(f) for f in per}) == 1
+            return [per[v][t] for t in range(len(per[0])) for v in range(len(per))]
+        for f in per:
+            out += f
         return out
     out = []
     aim = spec.get('aim')
     for name, a, b in spec['pieces']:
+        if spec.get('mhur') and ':' not in name:
+            # MHUR's own timing (tools/cementoss_mhur_timing.py): the piece's 60 fps frames re-sampled at its real
+            # play time (the montage's time stretch notifies), so it plays in Smash at the speed MHUR plays it
+            one = dict(spec, pieces=[[name, a, b]])
+            one.pop('mhur')
+            for k in ('frames', 'hold', 'turn', 'move', 'loop_blend'):
+                one.pop(k, None)
+            fr = source_frames(sk, anim_dir, one, cfg, cache)
+            out += mhur_warp(fr, name, a, b)
+            continue
         key = (name, a, b, spec.get('lift', 0.0), spec.get('flat', False), spec.get('pelvis'), spec.get('yaw'))
         src, sep, nm = name.partition(':')         # "Ch000:dm110_DmgFrontWeak": another skeleton's (cfg anim_dirs)
         if key not in cache:
@@ -860,6 +880,8 @@ def source_frames(sk, anim_dir, spec, cfg, cache):
         out += fr
     if spec.get('frames'):
         out = stretch(out, spec['frames'])
+    if spec.get('loop_blend'):
+        out = loop_blend(out, spec['loop_blend'])
     if spec.get('hold'):
         out = out + [out[-1]] * spec['hold']
     if spec.get('turn'):
@@ -867,6 +889,58 @@ def source_frames(sk, anim_dir, spec, cfg, cache):
     if spec.get('move'):
         out = move_frames(out, spec['move'])
     return out
+
+
+def sample_at(frames, x):
+    """the pose at fractional frame x (slerp / lerp between the nearest two)"""
+    x = min(max(x, 0.0), len(frames) - 1.0)
+    a = int(math.floor(x))
+    b = min(a + 1, len(frames) - 1)
+    t = x - a
+    if t < 1e-6 or a == b:
+        return frames[a]
+    R = [qmat(slerp(mat2q(ra), mat2q(rb), t)) for ra, rb in zip(frames[a][0], frames[b][0])]
+    P = [pa + (pb - pa) * t for pa, pb in zip(frames[a][1], frames[b][1])]
+    return (R, P)
+
+
+def mhur_warp(frames, clip, a, b):
+    """a piece's frames (60 fps of clip time from psa frame a, 30 fps, to b - 1) re-timed to MHUR's real play: one
+    output frame every 1/60 s of real time (tools/cementoss_mhur_timing.py real / clip_time)"""
+    import cementoss_mhur_timing as T
+    t0, t1 = a / 30.0, (b - 1) / 30.0
+    r0, r1 = T.real(clip, t0), T.real(clip, t1)
+    n = int(round(60.0 * (r1 - r0))) + 1
+    return [sample_at(frames, (T.clip_time(clip, r0 + k / 60.0) - t0) * 60.0) for k in range(n)]
+
+
+def loop_blend(frames, n):
+    """a seamless loop: the last n frames eased toward the first frame's pose (the loop's end meets its start)"""
+    n = min(n, len(frames) - 1)
+    out = list(frames)
+    first = frames[0]
+    for k in range(n):
+        i = len(frames) - n + k
+        t = (k + 1) / (n + 1.0)
+        t = t * t * (3 - 2 * t)
+        R = [qmat(slerp(mat2q(ra), mat2q(rb), t)) for ra, rb in zip(frames[i][0], first[0])]
+        P = [pa + (pb - pa) * t for pa, pb in zip(frames[i][1], first[1])]
+        out[i] = (R, P)
+    return out
+
+
+def base_root(sk, data, n):
+    """the base motion's TransN translation per frame, for a motion of n frames: its own curve when the lengths match,
+    else its travel per frame carried linearly (the rate the game moves the base at, so the clip plays at its own
+    speed at the base's reference speeds)"""
+    o = omo.Omo(data)
+    h = next(b[2] for b in sk.base_bones if b[0] == 'TransN')
+    pos = [np.array((o.sample(h, f) or ((0.0, 0.0, 0.0),))[0], np.float64) for f in range(o.frames)]
+    pos = [p - pos[0] for p in pos]
+    if o.frames == n:
+        return pos
+    per = pos[-1] / max(o.frames - 1, 1)
+    return [per * i for i in range(n)]
 
 
 def move_frames(frames, dist):
@@ -937,7 +1011,14 @@ def build_motions(psk_path, base_fighter, out, cfg, plan, anim_dir, log=print, o
                 spec = dict(spec)
                 if spec.get('frames') == 'base':
                     spec['frames'] = nbase
+                base_move = spec.get('move') == 'base'
+                if base_move:
+                    spec.pop('move')
                 frames = source_frames(sk, anim_dir, spec, cfg, cache)
+                if base_move:
+                    # the base's root travel (Smash moves walks, runs and rolls by it: kinetic type MOTION)
+                    rt = base_root(sk, data, len(frames))
+                    frames = [(R, [np.asarray(p) + d for p in P]) for (R, P), d in zip(frames, rt)]
                 report[folder + '/' + key] = ('source', len(frames), nbase, spec['pieces'])
             else:
                 frames = retarget_frames(sk, data, cfg, cfg.get('grip', {}).get(key))

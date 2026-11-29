@@ -332,14 +332,23 @@ CEMENT = [((0.38, 0.41, 0.41), 3, (2, 1), 'T_ef_Ch101_Cement_L1_00_N'),
           ((0.25, 0.27, 0.26), 1, (2, 2), 'T_ef_Ch101_Cement_L2_00_N'),
           ((0.209767, 0.223958, 0.221721), 2, (2, 2), 'T_ef_Ch101_Cement_L3_00_N')]
 BALL_COLOUR = (0.223442, 0.244993, 0.25)        # MI_ef_Ch101_skill02Bullet_00
-# per block: mesh, its length axis (UE), the tiles along it, the cross-section's two UE axes -> local X / Y as
-# (axis, UE min, UE max, local min, local max) at variant 0 (level 1)
+# v2.2: the blocks at MHUR's own size and orientation (the user's bugs 9 / 15). MHUR's meshes are in cm and his body
+# (SK_Ch101_Default_00) is 180.1 cm tall: K = 23.5 / 180.1 Smash units a cm (his Smash height 23.5). Which mesh is
+# which (MHUR data): the skills' projectiles name their generators Unique1 / WrappedUnique2 / Unique3 (ab001 / sa000 /
+# sa040 notifies), and their break effects' pieces (PS_Ch101_skill01 / 02 / 03 WallBreak: SM_ef_Ch101_wallBreak_00-09 /
+# 10-19 / 20-29) match SM_ef_Ch101_wall_00 (330 x 185 cm, 497 tall) / wall_01 (188 x 190, 497) / wall_02
+# (500 x 500 x 50): alpha's pillar = wall_00, beta's wall section = wall_01, gamma's slab = wall_02. A wall in MHUR
+# faces the way it was shot (its broad side across the path), so the broad side spans the depth (model X) and the
+# narrow one the stage (model Z, the facing): seen from the game camera edge-on, as MHUR shows it to the shooter.
+# Per block: mesh, its growth (model 'y': rises, Tip / Base on Y; 'z': spreads both ways along the facing), the UE axis
+# it grows along and its (start, end) in cm, the UE axes on model X (depth) and on the other cross axis
+MHUR_K = 23.5 / 180.1
 BLOCKS = {
-    'cempillar': ('SM_ef_Ch101_wall_01', 2, 2, (0, -95.0, 95.0, -4.5, 4.5), (1, -95.0, 95.0, -4.5, 4.5)),
-    'cemwall': ('SM_ef_Ch101_wall_00', 0, 4, (1, -92.0, 92.0, -1.6, 1.6), (2, -35.0, 497.0, 0.0, 18.0)),
-    'cemslab': ('SM_ef_Ch101_wall_02', 0, 2, (1, -250.0, 250.0, -7.0, 7.0), (2, -25.0, 25.0, -3.0, 0.0)),
+    'cempillar': ('SM_ef_Ch101_wall_00', 'y', 2, (0.0, 497.5), 0, 1),
+    'cemwall': ('SM_ef_Ch101_wall_01', 'y', 2, (0.0, 497.6), 0, 1),
+    'cemslab': ('SM_ef_Ch101_wall_02', 'z', 0, (-250.0, 250.0), 1, 2),
 }
-BALL_RADIUS = 3.5
+BALL_RADIUS = 55.0 * 23.5 / 180.1      # MHUR's SM_ef_Ch101_skill02bullet_00 (r ~55 cm) at his scale: 7.2
 
 
 def srgb(c):
@@ -377,31 +386,32 @@ def art_jtb(n):
 
 
 def block_polys(mesh, spec, k, tmpl, tex_ids):
-    """variant k's polygon: the mesh tiled along its length, collapsed onto z 0, weighted Tip / Base by the way along"""
+    """variant k's polygon (k: MHUR's L1 / L2 / L3 look, x1 / 1.15 / 1.3 size): MHUR's mesh at his scale, its growth
+    axis collapsed onto 0 and weighted Tip / Base by the way along (the article sets the length: ModelModule 7 on
+    Tip<k>N, along Y for a rising block, +Z / -Z for the slab)"""
     import nud
     import ultimate_fighter as UF
-    _m, lax, tiles, xa, ya = spec
-    sz = 1.0 + 0.15 * k
+    _m, grow, gax, (glo, ghi), xax, oax = spec
+    sz = (1.0 + 0.15 * k) * MHUR_K
     wedges = mesh['wp']
     P = mesh['pts'][wedges]
     N = mesh['nrm'][wedges] if mesh['nrm'] is not None else np.tile([0, 0, 1.0], (len(wedges), 1))
-    lo, hi = P[:, lax].min(), P[:, lax].max()
-    pos, nrm, uv, fr, idx = [], [], [], [], []
     tri = mesh['faces'][:, [0, 2, 1]]          # (umodel / FModel wind clockwise against the normals)
     _col, ch, (un, vn), _n = CEMENT[k]
-    for t in range(tiles):
-        base = len(pos) and sum(len(x) for x in pos)
-        x = xa[3] + (P[:, xa[0]] - xa[1]) / (xa[2] - xa[1]) * (xa[4] - xa[3])
-        y = ya[3] + (P[:, ya[0]] - ya[1]) / (ya[2] - ya[1]) * (ya[4] - ya[3])
-        pos.append(np.stack([x * sz, y * sz, np.zeros(len(P))], 1))
-        sx = (xa[4] - xa[3]) / (xa[2] - xa[1])
-        sy = (ya[4] - ya[3]) / (ya[2] - ya[1])
-        n = np.stack([N[:, xa[0]] / max(sx, 1e-6), N[:, ya[0]] / max(sy, 1e-6), N[:, lax] * 1e-3], 1)
-        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
-        nrm.append(n)
-        uv.append(mesh['uv'] * [un, vn])
-        fr.append((t + (P[:, lax] - lo) / (hi - lo)) / tiles)
-        idx.append(tri + base)
+    g = np.clip((P[:, gax] - glo) / (ghi - glo), 0.0, 1.0)
+    x = (P[:, xax] - 0.5 * (P[:, xax].min() + P[:, xax].max())) * sz
+    if grow == 'y':
+        z = (P[:, oax] - 0.5 * (P[:, oax].min() + P[:, oax].max())) * sz
+        pos = [np.stack([x, np.zeros(len(P)), z], 1)]
+        nrm = [np.stack([N[:, xax], N[:, gax], N[:, oax]], 1)]
+    else:
+        y = (P[:, oax] - P[:, oax].max()) * sz          # the slab's top at 0 (its collision line)
+        pos = [np.stack([x, y, np.zeros(len(P))], 1)]
+        nrm = [np.stack([N[:, xax], N[:, oax], N[:, gax]], 1)]
+    nrm[0] = nrm[0] / np.maximum(np.linalg.norm(nrm[0], axis=1, keepdims=True), 1e-9)
+    uv = [mesh['uv'] * [un, vn]]
+    fr = [g]
+    idx = [tri]
     pos, nrm, uv, fr = np.concatenate(pos), np.concatenate(nrm), np.concatenate(uv), np.concatenate(fr)
     p = nud.Polygon()
     p.pos, p.nrm = pos, nrm

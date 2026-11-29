@@ -37475,12 +37475,12 @@ void cem_ftilt_jab()
 // Nothing happens when nobody is in the area (Mario's air control as usual).
 float cem_fair_reach() { return 40.0f; }   // the area: 40 in front of him (the user)
 float cem_fair_back()  { return 2.0f; }    // ... from 2 behind his feet
-float cem_fair_half()  { return 20.0f; }   // ... 20 above / below his feet
-float cem_fair_detect(){ return 2.0f; }    // the target is looked for up to this frame
-float cem_fair_home()  { return 5.0f; }    // homing frames (the user: about 1 - 5, before the hit)
-float cem_fair_hit()   { return 16.0f; }   // the forward air's first hit frame (tools/cementoss_build.py FAIR)
+float cem_fair_half()  { return 40.0f; }   // ... 40 above / below his feet (v2.2: the 40-unit area every way)
+float cem_fair_detect(){ return 2.0f; }    // the target is looked for up to this frame (MHUR's chase starts f2)
+float cem_fair_home()  { return 15.0f; }   // homing frames 2 - 15: MHUR's ANS_AttackChase (at011 0.033 + 0.3 s, timed)
+float cem_fair_hit()   { return 13.0f; }   // the first hit frame: MHUR's ANS_Attack (at011 0.3 s -> Smash frame 13)
 float cem_fair_gap()   { return 9.0f; }    // stop this far in front of the target (the hand hitbox reaches ~9)
-float cem_fair_vmax()  { return 4.0f; }    // the homing speed's most (units a frame; his run is Mario's 1.6)
+float cem_fair_vmax()  { return 3.26f; }   // MHUR's chase speed 1500 cm/s (ANS_AttackChase _initialSpeed) x 0.1305 / 60
 int cem_fair_slot;      // 0 none, else the target's player slot + 1
 int cem_fair_on;        // 1 while the forward air's tracking (or the momentum after it) runs
 int cem_fair_cap;       // 1 when cem_fair took the air speed cap off
@@ -37514,6 +37514,18 @@ float cem_sqrt(float v)
         i += 1;
     }
     return g;
+}
+
+// v2.2 (the user: the forward air only moved him down, the air tech didn't move him): set his air speed through the
+// energies' reset (KineticModule op 0xE, the game's own way: Mario's cape, func_2263, sets energy 3 so; the jump sets
+// gravity's 1 so); v2's op 0x11 on energy 3 did nothing in the air. Across: the stop energy (3, type 6); up / down:
+// gravity's (1); air control's (2) zeroed.
+void cem_set_speed(float vx, float vy)
+{
+    KineticModule(0xb, 0x3);
+    KineticModule(0xe, 0x3, 0x6, vx, 0, 0, 0, 0);
+    KineticModule(0xe, 0x2, 0, 0, 0, 0, 0, 0);
+    KineticModule(0xe, 0x1, 0, 0, vy, 0, 0, 0);
 }
 
 // the opponent in the area in front of him nearest to him (its slot + 1), 0 none
@@ -37647,8 +37659,7 @@ void cem_fair_update()
         dx = dx * v;
         dy = dy * v;
     }
-    KineticModule(0x11, 0x3, dx, 0);       // across: energy 3 (the roll-off's)
-    KineticModule(0x11, 0x1, dy);          // up / down: gravity's energy, which carries on from it
+    cem_set_speed(dx, dy);
 }
 
 // =====================================================================================================================
@@ -37701,10 +37712,7 @@ float cem_wz;
 float cem_wy;
 int cem_wdir;           // the growing section's direction (1 right, 2 left, 3 in, 4 out), 0: none
 int cem_wseg;           // its id (1 - 63)
-float cem_wlen;         // the wall's length so far
 int cem_wturn;          // 1 once it has turned into Z (it may then pass behind its start)
-int cem_wdet;           // going around him: 0 no, 1 in, 2 along, 3 back out
-int cem_wdet_dir;       // the X direction it was going (1 / 2)
 int cem_wfirst;         // the first section's X direction
 int cem_wgrow;          // 1: the tip moved this frame
 float cem_vx;           // gamma: his speed at the fling
@@ -38172,14 +38180,14 @@ void cem_read_aim()
     {
         return;                         // neutral: the aim kept
     }
-    if (x < -0.6f)
-    {
-        PostureModule(0x2710);          // turned round
-        x = -x;
-    }
     if (x < 0)
     {
-        x = 0;
+        x = 0;                          // v2.2 (the user): never behind him, no turn: a back input aims straight up /
+                                        // down, or keeps the aim when level
+        if (cem_abs(y) < 0.25f)
+        {
+            return;
+        }
     }
     cem_aim = MathF(0x1, y, x) * 57.29578f;
     if (cem_aim > 90.0f)
@@ -38190,6 +38198,20 @@ void cem_read_aim()
     {
         cem_aim = -90.0f;
     }
+}
+
+float cem_aimf()                        // v2.2: the aim as a fractional variant index, 0 straight down - 12 straight up
+{
+    return (cem_aim + 90.0f) / 15.0f;
+}
+
+int cem_min_i(int a, int b)
+{
+    if (a < b)
+    {
+        return a;
+    }
+    return b;
 }
 
 int cem_step()                          // the strip's variant: 13 steps of 15 degrees, 0 straight down - 12 straight up
@@ -38276,9 +38298,12 @@ float cem_screen_aim()                  // the aim on screen (0 right, 90 up, 18
 }
 
 // ---------------------------------------------------------------- alpha: Pillar Split (0x152)
-int cem_a_hold_len() { return 24; }     // the hold strip's variant (tools/cementoss_build.py: ai000 0-48 in 24)
-int cem_a_shot_len() { return 43; }     // the shot strip's (ab001 2-24)
-int cem_a_fire() { return 5; }          // the throw (ab001's hand fastest: 3 - 5 at 30 fps)
+// v2.2 timings: MHUR's own (tools/cementoss_mhur_timing.py: the montages' time stretch, 60 fps; checked against
+// fighters/cementoss/mhur_timing.json by tools/cementoss_msc_test.py). Strips interleaved (frame t x 13 + aim index,
+// fractional: the game's in-between of two frames blends two neighbouring aims, so the aim follows the stick smoothly)
+int cem_nv() { return 13; }             // the aims: 13, 15 degrees apart, from straight down
+int cem_a_shot_len() { return 44; }     // the shot strip's length (ab001 2 - 24, MHUR time: 0.044 - 0.778 s)
+int cem_a_fire() { return 1; }          // the throw: MHUR's BP_ProjectileNotify2 (ab001 0.1 s -> 1.3 frames in)
 int cem_a_hold_max() { return 180; }    // held at most 3 s
 
 int cem_a_loop()
@@ -38292,8 +38317,7 @@ int cem_a_loop()
     if (cem_ph == 0)
     {
         cem_read_aim();
-        f = (float)(cem_step() * cem_a_hold_len() + cem_t % cem_a_hold_len());
-        cem_strip(0x211, 0x215, f);
+        cem_strip(0x211, 0x215, cem_aimf());
         if (ControlModule(0x2712, 0x1) == 0 || cem_t >= cem_a_hold_max())
         {
             cem_ph = 1;                 // released: the shot
@@ -38301,7 +38325,7 @@ int cem_a_loop()
         }
         return 0;
     }
-    f = (float)(cem_step() * cem_a_shot_len() + cem_t);
+    f = (float)(cem_nv() * cem_min_i(cem_t, cem_a_shot_len() - 1)) + cem_aimf();
     cem_strip(0x212, 0x216, f);
     if (cem_t >= cem_a_fire() && cem_fired == 0)
     {
@@ -38327,15 +38351,15 @@ void cem_a_main()
     cem_aim = 0;
     cem_situation();
     cem_read_aim();
-    cem_strip(0x211, 0x215, (float)(cem_step() * cem_a_hold_len()));
+    cem_strip(0x211, 0x215, cem_aimf());
     func_78(cem_a_loop);
 }
 
 // ---------------------------------------------------------------- gamma: Structural Slab (0x155)
-int cem_g_start_len() { return 10; }    // sa040 / sa050 0 - 5
-int cem_g_hold_len() { return 18; }     // the hold strip's variant (5 - 22, the arms forward)
-int cem_g_shot_len() { return 53; }     // the fling strip's (22 - 49)
-int cem_g_fire() { return 6; }          // the fling (the hands fastest: 23 - 26 at 30 fps)
+int cem_g_start_len() { return 6; }     // sa040 / sa050 0 - 5 (MHUR time, x2 stretch: 5 frames + 1)
+int cem_g_hold_len() { return 20; }     // the hold strip's loop (5 - 22, the arms forward: 0.167 - 0.733 s)
+int cem_g_shot_len() { return 47; }     // the fling strip's (22 - 45: to MHUR's AN_AttackEnd 1.5 s)
+int cem_g_fire() { return 1; }          // the fling: MHUR's AN_ProjectileNotify (sa040 0.733 s: the fling's start)
 int cem_g_hold_max() { return 180; }
 float cem_g_push() { return 1.2f; }     // pushed away from the aim at the fling (units a frame)
 float cem_g_mult() { return 1.1f; }     // his momentum kept, x this
@@ -38378,7 +38402,7 @@ int cem_g_loop()
     {
         cem_read_aim();
         cem_g_stall();
-        f = (float)(cem_step() * cem_g_hold_len() + cem_t % cem_g_hold_len());
+        f = (float)(cem_nv() * (cem_t % cem_g_hold_len())) + cem_aimf();
         cem_strip(0x22d, 0x23d, f);
         if (ControlModule(0x2712, 0x1) == 0 || cem_t >= cem_g_hold_max())
         {
@@ -38387,7 +38411,7 @@ int cem_g_loop()
         }
         return 0;
     }
-    f = (float)(cem_step() * cem_g_shot_len() + cem_t);
+    f = (float)(cem_nv() * cem_min_i(cem_t, cem_g_shot_len() - 1)) + cem_aimf();
     cem_strip(0x231, 0x241, f);
     if (cem_t >= cem_g_fire() && cem_fired == 0)
     {
@@ -38404,14 +38428,12 @@ int cem_g_loop()
             vy = KineticModuleF(0xb, 0x1);
             vx = vx * cem_g_mult() - cem_g_push() * MathF(0x4, a);
             vy = vy * cem_g_mult() - cem_g_push() * MathF(0x5, a);
-            KineticModule(0x11, 0x3, vx, 0);
-            KineticModule(0x11, 0x2, 0, 0);
-            KineticModule(0x11, 0x1, vy);
+            cem_set_speed(vx, vy);
         }
         else
         {
             vx = -cem_g_push() * MathF(0x4, a);
-            KineticModule(0x11, 0x3, vx, 0);
+            KineticModule(0xe, 0x3, 0x6, vx, 0, 0, 0, 0);
         }
     }
     if (cem_t >= cem_g_shot_len() - 1)
@@ -38458,39 +38480,36 @@ void cem_g_main()
 // along his facing / back along the stage (X), up = into the screen, down = out of it (Z). No straight reversal; on its
 // first line (before any Z turn) never back behind its start; on the stage plane it goes around his body (in, along,
 // back out), not through it; never past cem_b_depth in Z; it stops at a ledge (no floor under the next step).
-int cem_b_slam() { return 26; }         // sa000 6-22: the hands hit the ground (its frame 19)
-int cem_b_start_len() { return 31; }
-int cem_b_hold_len() { return 61; }     // sa001's loop
-int cem_b_end_len() { return 49; }      // sa002
-int cem_b_flip_len() { return 15; }     // sa010
-int cem_b_dive_len() { return 17; }     // sa011's loop
-int cem_b_dive_max() { return 90; }     // the dive never lands: the air ending
-int cem_b_land_slam() { return 32; }    // sa012: the hands hit the ground (its frame 16)
-int cem_b_land_len() { return 55; }
-int cem_b_air_end_len() { return 31; }  // sa013
-int cem_b_hold_max() { return 90; }     // the hold: 1.5 s at most
-float cem_b_speed() { return 2.5f; }    // the tip, units a frame
-float cem_b_min() { return 30.0f; }     // the wall grows at least this far (a tap)
-float cem_b_reach() { return 14.0f; }   // the wall starts this far in front of him
-float cem_b_depth() { return 36.0f; }   // Z at most this far either way
+// v2.2 timings: MHUR's own (tools/cementoss_mhur_timing.py; the montages' time stretch at 60 fps)
+int cem_b_slam() { return 23; }         // sa000: AN_ProjectileNotify (WrappedUnique2) at 0.733 s -> frame 23
+int cem_b_start_len() { return 33; }    // sa000 0 - 1.0 s (x2 stretch)
+int cem_b_hold_len() { return 59; }     // sa001's loop (1.0 s, eased into its start: loop_blend)
+int cem_b_end_len() { return 14; }      // sa002 to AN_AttackEnd (0.63 s, x3 stretch)
+int cem_b_flip_len() { return 11; }     // sa010 (0.233 s)
+int cem_b_dive_len() { return 15; }     // sa011's loop (0.267 s)
+int cem_b_dive_max() { return 90; }     // the dive never lands: the air ending (a guess)
+int cem_b_land_slam() { return 25; }    // sa012: AN_ProjectileNotify (WrappedUnique2) at 0.6 s -> frame 25
+int cem_b_land_len() { return 38; }     // sa012 (0.9 s, x1.5 stretch)
+int cem_b_air_end_len() { return 16; }  // sa013 (0.5 s, x2 stretch)
+int cem_b_hold_max() { return 90; }     // the hold: 1.5 s at most (a guess)
+int cem_b_step() { return 8; }          // a new section every this many frames while held (a guess)
+float cem_b_reach() { return 6.0f; }    // the first section's near side this far in front of him (a guess)
 float cem_b_body() { return 8.0f; }     // his body: half its width on the stage plane
-float cem_b_round() { return 12.0f; }   // going around him: this deep
-int cem_b_sections() { return 16; }     // sections a wall (each turn starts one)
-float cem_b_dive_v() { return 3.2f; }   // the dive's fall speed
+float cem_b_dive_v() { return 3.2f; }   // the dive's fall speed (a guess)
 
-float cem_b_max()                       // the wall's length: 100 / 115 / 130 by tier (size+ at levels 4 / 9)
-{
-    return 100.0f + 15.0f * (float)cem_tier(cem_lv_b);
-}
-
-int cem_b_xdir(float d)                 // the X direction toward d (1 right, 2 left)
-{
-    if (d > 0)
-    {
-        return 1;
-    }
-    return 2;
-}
+// v2.2 (the user's bugs 10 / 11 / 13): the wall is built as sections (MHUR's columns, wall_01: cemwall.c), one at a
+// time while held, each next to the last on a grid of its own width: along the stage (X) or in / out of the screen
+// (Z, one row each way). The stick picks the next one's way (neutral: on the same way); holding forward goes on
+// forward. Never back onto itself (a reversal is ignored), never back behind the first one on the stage line unless it
+// has been into Z, never through him (around him, into the screen), never past a ledge.
+float cem_b_size() { return 1.0f + 0.15f * (float)cem_tier(cem_lv_b); }
+float cem_b_w() { return 24.8f * cem_b_size(); }      // a section's width (cemwall.c cw_width() x size)
+int cem_b_count() { return 4; }         // sections a wall: v2's 100 / 115 / 130 long walls / the section (a guess)
+int cem_wix;            // the last section's cell (X, Z), from the first one's
+int cem_wiz;
+float cem_wx0;          // the first section's X
+int cem_wcells;         // the cells taken (3 x 9 bits a word: (ix + 16) + 32 x (iz + 1) + 1, 0 none)
+int cem_wcells2;
 
 float cem_b_dx(int dir)
 {
@@ -38505,15 +38524,15 @@ float cem_b_dx(int dir)
     return 0;
 }
 
-float cem_b_dz(int dir)                 // in = away from the camera (-Z)
+int cem_b_dz(int dir)                   // in = away from the camera (-Z)
 {
     if (dir == 3)
     {
-        return -1.0f;
+        return -1;
     }
     if (dir == 4)
     {
-        return 1.0f;
+        return 1;
     }
     return 0;
 }
@@ -38523,21 +38542,76 @@ int cem_b_opposite(int a, int b)
     return a == 1 && b == 2 || a == 2 && b == 1 || a == 3 && b == 4 || a == 4 && b == 3;
 }
 
-// a new section at the tip, growing toward dir
-void cem_b_section(int dir)
+int cem_b_cell(int ix, int iz)
 {
-    if (cem_wseg >= cem_b_sections())
+    return (ix + 16) + 32 * (iz + 1) + 1;
+}
+
+int cem_b_taken(int ix, int iz)
+{
+    int c;
+    int k;
+    int w;
+    c = cem_b_cell(ix, iz);
+    k = 0;
+    while (k < 6)
     {
-        cem_wdir = 0;                   // no more sections: the wall stops
-        return;
+        w = cem_wcells;
+        if (k >= 3)
+        {
+            w = cem_wcells2;
+        }
+        if ((w / cem_pow512(k % 3)) % 512 == c)
+        {
+            return 1;
+        }
+        k += 1;
     }
+    return 0;
+}
+
+int cem_pow512(int k)
+{
+    if (k == 0)
+    {
+        return 1;
+    }
+    if (k == 1)
+    {
+        return 512;
+    }
+    return 262144;
+}
+
+void cem_b_take(int ix, int iz)
+{
+    int k;
+    k = cem_wseg - 1;                   // the section's index (0 - 5)
+    if (k < 3)
+    {
+        cem_wcells += cem_b_cell(ix, iz) * cem_pow512(k);
+    }
+    else if (k < 6)
+    {
+        cem_wcells2 += cem_b_cell(ix, iz) * cem_pow512(k - 3);
+    }
+}
+
+// a section at cell (ix, iz)
+void cem_b_section(int dir, int ix, int iz)
+{
     cem_wseg += 1;
     cem_wdir = dir;
+    cem_wix = ix;
+    cem_wiz = iz;
+    cem_wx = cem_wx0 + (float)ix * cem_b_w();
+    cem_wz = (float)iz * cem_b_w();
+    cem_b_take(ix, iz);
     cem_spawn(7, 5 + 16 * cem_lv_b + 256 * (cem_seq_w % 64), cem_wx, cem_wy,
               (float)(dir + 8 * cem_wseg + 512 * (int)(2.0f * cem_wz + 200.5f)));
 }
 
-// the wall begins at the slam
+// the wall begins at the slam: its first section in front of him
 void cem_b_begin()
 {
     float lr;
@@ -38546,14 +38620,22 @@ void cem_b_begin()
     cem_sound(cem_se_wall());
     cem_seq_w += 1;
     cem_wseg = 0;
-    cem_wlen = 0;
     cem_wturn = 0;
-    cem_wdet = 0;
-    cem_wx = WorkModuleF(0, 0x0f000000) + lr * cem_b_reach();
+    cem_wcells = 0;
+    cem_wcells2 = 0;
     cem_wy = WorkModuleF(0, 0x0f000001);
-    cem_wz = 0;
+    cem_wx0 = WorkModuleF(0, 0x0f000000) + lr * (cem_b_reach() + 0.5f * cem_b_w());
     cem_wfirst = cem_b_xdir(lr);
-    cem_b_section(cem_wfirst);
+    cem_b_section(cem_wfirst, 0, 0);
+}
+
+int cem_b_xdir(float d)                 // the X direction toward d (1 right, 2 left)
+{
+    if (d > 0)
+    {
+        return 1;
+    }
+    return 2;
 }
 
 // the stick's direction (0: neutral)
@@ -38597,90 +38679,73 @@ int cem_b_floor(float x)
     return WorkModuleF(0, 0x0f0003d4) > 0.5f;
 }
 
-// one frame of steering and growth (the rules above)
+// can the next section go `dir` from the last one: 1 yes (cem_nix / cem_niz set)
+int cem_nix;
+int cem_niz;
+int cem_b_can(int dir)
+{
+    int ix;
+    int iz;
+    float x;
+    if (dir == 0 || cem_b_opposite(dir, cem_wdir))
+    {
+        return 0;
+    }
+    if ((dir == 1 || dir == 2) && dir != cem_wfirst && cem_wturn == 0)
+    {
+        return 0;                       // back behind its start on the stage line: only after a Z turn
+    }
+    ix = cem_wix + (int)cem_b_dx(dir);
+    iz = cem_wiz + cem_b_dz(dir);
+    if (iz < -1 || iz > 1 || cem_b_taken(ix, iz))
+    {
+        return 0;
+    }
+    x = cem_wx0 + (float)ix * cem_b_w();
+    if (iz == 0 && cem_abs(x - WorkModuleF(0, 0x0f000000)) < 0.5f * cem_b_w() + cem_b_body())
+    {
+        return 0;                       // through him: no (around him instead: cem_b_grow)
+    }
+    if (cem_b_floor(x) == 0)
+    {
+        return 0;                       // a ledge
+    }
+    cem_nix = ix;
+    cem_niz = iz;
+    return 1;
+}
+
+// one step: the next section the way the stick says (else on the same way; else around him into the screen)
 void cem_b_grow()
 {
     int want;
-    int dir;
-    float cx;
-    float nx;
-    float nz;
     cem_wgrow = 0;
-    if (cem_wdir == 0)
+    if (cem_wdir == 0 || cem_wseg >= cem_b_count())
     {
         return;
     }
-    cx = WorkModuleF(0, 0x0f000000);
-    dir = cem_wdir;
-    if (cem_wdet == 1 && cem_wz <= -cem_b_round())
+    want = cem_b_wanted();
+    if (want != 0 && cem_b_can(want))
     {
-        cem_wdet = 2;
-        dir = cem_wdet_dir;             // along, behind him
-    }
-    else if (cem_wdet == 2 && cem_abs(cem_wx - cx) > cem_b_body() &&
-             (cem_wx - cx) * cem_b_dx(cem_wdet_dir) > 0)
-    {
-        cem_wdet = 3;
-        dir = 4;                        // back out onto the stage plane
-    }
-    else if (cem_wdet == 3 && cem_wz >= 0)
-    {
-        cem_wz = 0;
-        cem_wdet = 0;
-        dir = cem_wdet_dir;
-    }
-    if (cem_wdet == 0)
-    {
-        want = cem_b_wanted();
-        if (want != 0 && want != dir && !cem_b_opposite(want, dir))
+        if (want == 3 || want == 4)
         {
-            if (want == 1 || want == 2)
-            {
-                if (cem_wturn != 0 || want == cem_wfirst)
-                {
-                    dir = want;         // back behind its start only after a Z turn
-                }
-            }
-            else if (want == 3 && cem_wz > -cem_b_depth() || want == 4 && cem_wz < cem_b_depth())
-            {
-                dir = want;
-                cem_wturn = 1;
-            }
+            cem_wturn = 1;
         }
-        // on the stage plane, about to go through his body: around him instead
-        if ((dir == 1 || dir == 2) && cem_abs(cem_wz) < 0.5f)
-        {
-            nx = cem_wx + cem_b_dx(dir) * cem_b_speed();
-            if (cem_abs(nx - cx) <= cem_b_body() && (cx - cem_wx) * cem_b_dx(dir) > 0)
-            {
-                cem_wdet = 1;
-                cem_wdet_dir = dir;
-                cem_wturn = 1;
-                dir = 3;
-            }
-        }
+        cem_b_section(want, cem_nix, cem_niz);
     }
-    if (dir != cem_wdir)
+    else if (cem_b_can(cem_wdir))
     {
-        cem_b_section(dir);
-        if (cem_wdir == 0)
-        {
-            return;
-        }
+        cem_b_section(cem_wdir, cem_nix, cem_niz);
     }
-    nx = cem_wx + cem_b_dx(dir) * cem_b_speed();
-    nz = cem_wz + cem_b_dz(dir) * cem_b_speed();
-    if (cem_abs(nz) > cem_b_depth())
+    else if (cem_wiz == 0 && cem_b_can(3))
     {
-        return;                         // at the depth limit: waits for another direction
+        cem_wturn = 1;                  // blocked on the stage line (him, a ledge): into the screen
+        cem_b_section(3, cem_nix, cem_niz);
     }
-    if ((dir == 1 || dir == 2) && cem_abs(cem_wz) < 0.5f && cem_b_floor(nx) == 0)
+    else
     {
-        return;                         // a ledge: no floor under the next step
+        return;                         // nowhere to go this step (the depth, a ledge, him): it waits
     }
-    cem_wx = nx;
-    cem_wz = nz;
-    cem_wlen += cem_b_speed();
     cem_wgrow = 1;
 }
 
@@ -38716,7 +38781,7 @@ int cem_b_loop()
         {
             cem_b_begin();
         }
-        if (cem_t > cem_b_slam())
+        if (cem_t > cem_b_slam() && (cem_t - cem_b_slam()) % cem_b_step() == 0)
         {
             cem_b_grow();
         }
@@ -38734,7 +38799,7 @@ int cem_b_loop()
         {
             cem_b_begin();
         }
-        if (cem_t > cem_b_land_slam())
+        if (cem_t > cem_b_land_slam() && (cem_t - cem_b_land_slam()) % cem_b_step() == 0)
         {
             cem_b_grow();
         }
@@ -38746,15 +38811,18 @@ int cem_b_loop()
         }
         return 0;
     }
-    if (cem_ph == 1)                    // the hold: grows while held (at least cem_b_min), cem_b_hold_max at most
+    if (cem_ph == 1)                    // the hold: a section every cem_b_step frames while held, cem_b_hold_max at most
     {
-        cem_b_grow();
+        if (cem_t % cem_b_step() == 0 && ControlModule(0x2712, 0x1))
+        {
+            cem_b_grow();
+        }
         if (cem_t % cem_b_hold_len() == 0)
         {
             cem_b_motion(0x21a);        // the loop restarted
         }
-        if (cem_wdir == 0 || cem_t >= cem_b_hold_max() || cem_wlen >= cem_b_max() ||
-            ControlModule(0x2712, 0x1) == 0 && cem_wlen >= cem_b_min())
+        if (cem_wdir == 0 || cem_t >= cem_b_hold_max() || cem_wseg >= cem_b_count() ||
+            ControlModule(0x2712, 0x1) == 0)
         {
             cem_wdir = 0;
             cem_wgrow = 0;
@@ -38886,8 +38954,8 @@ int cem_tech_loop()
     if (cem_t == cem_tech_shift_frames() + 1 && (cem_tdx != 0 || cem_tdy != 0))
     {
         // the shift over: the small push stays (cem_tech_keep())
-        KineticModule(0x11, 0x3, KineticModuleF(0xa, 0x3) - cem_tech_shift_v() * cem_tdx, 0);
-        KineticModule(0x11, 0x1, KineticModuleF(0xb, 0x1) - cem_tech_shift_v() * cem_tdy);
+        cem_set_speed(WorkModuleF(0, 0x0f000332) - cem_tech_shift_v() * cem_tdx,
+                      WorkModuleF(0, 0x0f000333) - cem_tech_shift_v() * cem_tdy);
     }
     if (global18 == 0)
     {
@@ -38976,9 +39044,12 @@ void cem_tech_main()
     KineticModule(0, 0);
     GroundModule(0x2710, 0x5);
     // the held direction: a shift (cem_tech_shift_v() a frame for cem_tech_shift_frames()) plus the small push kept
-    KineticModule(0x11, 0x3, vx + (cem_tech_shift_v() + cem_tech_keep()) * cem_tdx, 0);
-    KineticModule(0x11, 0x2, 0, 0);
-    KineticModule(0x11, 0x1, vy + (cem_tech_shift_v() + cem_tech_keep()) * cem_tdy);
+    // v2.2: the tumble's own momentum is the damage energy's (4 / 5), which op 0x11 can't reach and v2 left running:
+    // off (the clamp then holds), and the new speed through the energies' reset (cem_set_speed)
+    KineticModule(0xc, 0x4);
+    KineticModule(0xc, 0x5);
+    cem_set_speed(vx + (cem_tech_shift_v() + cem_tech_keep()) * cem_tdx,
+                  vy + (cem_tech_shift_v() + cem_tech_keep()) * cem_tdy);
     HitModule(0x2, cem_tech_xlu());
     MotionModule(0x1, 0x22a, 0, 1.0f);
     func_78(cem_tech_loop);
