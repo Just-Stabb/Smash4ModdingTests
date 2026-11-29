@@ -1,0 +1,573 @@
+// Cementoss's executable cave (tools/cementoss_cave.py builds it: clang --target=powerpc -mcpu=750, linked at CAVE).
+// fighters/cementoss/README.md "v2"; the research: docs/runtime-collision.md.
+//
+// 1. CEMENT COLLISION: stage collision made, grown and removed during a match with the game's own ground manager
+//    ([0x102F7DB4], the programmatic maker Mario Maker's blocks use). Any object's MSC / ACMD drives it with the
+//    user_entry variables 0x0F0003DB - 0x0F0003E1 (CEM_*: hooked after Line_Test's 0x3D0 - 0x3DA), one table entry per
+//    object (keyed by its WorkModule):
+//      CEM_X0 / CEM_Y0 / CEM_X1 / CEM_Y1 (0x3DB - 0x3DE): the box, world coordinates (left, bottom, right, top).
+//          Write: the box asked for. Read: the box the collision has now.
+//      CEM_OP (0x3DF): write 1 = a solid box (Mario Maker's block: floor top, walls both sides, ceiling under),
+//          2 = a passable platform (one drop-through line along the top), 0 = remove. A write of 1 / 2 makes the
+//          collision the first time (if the pools have room: a full pool is a crash in the game's own code) and
+//          moves its vertices to the box every time after (one vertex move each, so riders are carried).
+//          Read: 0 none, 1 live (the box as asked), 2 held (a fighter is in the way: the box kept or clamped on the
+//          side growing into him; nobody ends up inside), 3 refused (no room, or CEM_MAX boxes alive).
+//      CEM_FREE (0x3E0): read: how many more boxes fit now (the pools' free room past a margin, the table's).
+//      CEM_LIVE (0x3E1): read: boxes alive (all objects).
+//    The safety pass (solid boxes): every live fighter's position (feet) against the new box; one standing on top
+//    rides it (the vertex moves carry him); a side or bottom growing into one stops at him that frame (held); one
+//    already inside (a carry that failed) is put on the top when he is near it, else out of the nearer side.
+//    An entry no object has touched for CEM_TIMEOUT frames is removed (its object is gone, by any route); a write
+//    after that makes it again. The table is cleared at every ground manager init (each stage).
+//    The pools (the stage's computed slack: 22 grounds / handles, 184 lines, 206 vertices) get CEM_RESERVE more
+//    (tools/cementoss_cave.py's immediates).
+// 2. THE SKILL HUD (cem_panel): see the second half.
+
+typedef unsigned int u32;
+typedef int s32;
+typedef short s16;
+typedef signed char s8;
+typedef unsigned short u16;
+typedef unsigned char u8;
+
+#define W32(a) (*(volatile u32 *)(a))
+#define WF(a) (*(volatile float *)(a))
+#define W16(a) (*(volatile u16 *)(a))
+#define W8(a) (*(volatile u8 *)(a))
+
+// ---------------------------------------------------------------------------------------------------------- game
+#define MGR_PTR 0x102F7DB4u           // the ground manager
+#define FIGHTERS 0x1035184Cu          // [[FIGHTERS]]: +0 entries (0x76B0 each, live: byte +0x1E >= 4), +8 count
+#define F_ENTRY 0x76B0u
+typedef u32 (*create_t)(u32 mgr, s32 layer, const float *verts, u32 n, const float *normals, const float *pos2,
+                        const u32 *attrs, const u32 *mats, u32 reg);
+typedef void (*vmove_t)(u32 ground, u32 i, const float *xy);
+typedef void (*recalc_t)(u32 ground);
+typedef void (*remove_t)(u32 mgr, u32 *handle);
+typedef u32 (*acc_of_t)(u32 wm);
+#define G_CREATE ((create_t)0x02D49F2Cu)
+#define G_VMOVE ((vmove_t)0x02D5D668u)
+#define G_RECALC ((recalc_t)0x02D5C3F4u)
+#define G_REMOVE ((remove_t)0x02D4A27Cu)
+#define LAYER_SRC 0x100D3078u          // the article maker's area-bit -> layer table (0x02AC2C10: its copy 0x1049636C)
+
+// the acmd_ext cave's WorkModule -> accessor cache (tools/cementoss_cave.py writes its address here)
+u32 cem_acc_of = 0;
+
+// ---------------------------------------------------------------------------------------------------------- table
+#define CEM_N 48
+#define CEM_MAX 40                     // boxes alive at once (every owner)
+#define CEM_TIMEOUT 20                 // frames without an op: its object is gone
+#define MARGIN_G 8                     // pool room left for everything else (grounds / handles)
+#define MARGIN_L 32                    // lines
+#define MARGIN_V 40                    // vertices
+#define K_SOLID 1
+#define K_PASS 2
+#define ST_NONE 0
+#define ST_LIVE 1
+#define ST_HELD 2
+#define ST_REFUSED 3
+#define MAT_ROCK 1                     // the lines' surface kind (CollisionAttribute rows: 1 rock)
+
+typedef struct {
+    u32 wm;            // its object's WorkModule (0 = free)
+    u32 handle;        // the game's handle (0 = no collision)
+    u32 ground;
+    u32 kind;
+    float req[4];      // asked: x0 y0 x1 y1
+    float box[4];      // applied
+    u32 seen;          // cem_frame at its last op
+    u32 status;
+    u32 pad[2];
+} cem_ent;
+
+cem_ent cem_tab[CEM_N];
+float cem_hud_var(u32 wm, u32 idx, u32 write, float val);
+u32 cem_frame = 0;
+u32 cem_live = 0;
+// counters (tests, a future diag): 0 creates, 1 refusals, 2 removes, 3 timeouts, 4 helds, 5 pushes, 6 resets,
+// 7 bad handles
+u32 cem_count[8];
+
+// the safety pass's sizes (world units; a fighter's position is his feet)
+static const float MX = 4.0f;          // side margin: a side stops this far from his feet
+static const float HEAD = 16.0f;       // his body above his feet (a box bottom growing down stops over it)
+static const float RIDE = 2.5f;        // on top: his feet this close above the old top or higher
+static const float PUSH_TOP = 10.0f;   // inside: put on the top when his feet are this close under it
+static const float MIN_SIZE = 0.25f;   // never a zero-length line
+
+static float fmin_(float a, float b) { return a < b ? a : b; }
+static float fmax_(float a, float b) { return a > b ? a : b; }
+
+static cem_ent *cem_find(u32 wm, int make)
+{
+    int i;
+    cem_ent *fr = 0;
+    for (i = 0; i < CEM_N; i++) {
+        if (cem_tab[i].wm == wm)
+            return &cem_tab[i];
+        if (!fr && cem_tab[i].wm == 0)
+            fr = &cem_tab[i];
+    }
+    if (!make || !fr)
+        return 0;
+    fr->wm = wm;
+    fr->handle = fr->ground = fr->kind = 0;
+    fr->status = ST_NONE;
+    fr->req[0] = fr->req[1] = fr->req[2] = fr->req[3] = 0.0f;
+    fr->box[0] = fr->box[1] = fr->box[2] = fr->box[3] = 0.0f;
+    fr->seen = cem_frame;
+    return fr;
+}
+
+// the handle still ours (not freed, not reused by a new stage's ground)
+static int cem_valid(cem_ent *e)
+{
+    u32 h = e->handle;
+    if (!h || W16(h + 0x160) == 0xFFFF || W32(h) != e->ground || !e->ground)
+        return 0;
+    if (W16(e->ground + 0x70) == 0xFFFF || W32(e->ground + 0xC) != h)
+        return 0;
+    return 1;
+}
+
+// room for one more box of this kind (a full pool is a null write in the game's own code: checked first)
+static int cem_room(u32 mgr, u32 kind, int n)
+{
+    s32 g = (s32)W32(mgr + 0xC) - (s32)W32(mgr + 0x10);
+    s32 l = (s32)W32(mgr + 0x28) - (s32)W32(mgr + 0x2C);
+    s32 v = (s32)W32(mgr + 0x40) - (s32)W32(mgr + 0x44);
+    s32 h = (s32)W32(mgr + 0x78) - (s32)W32(mgr + 0x7C);
+    s32 nl = kind == K_SOLID ? 4 : 1, nv = kind == K_SOLID ? 5 : 2;
+    return g >= MARGIN_G + n && h >= MARGIN_G + n && l >= MARGIN_L + nl * n && v >= MARGIN_V + nv * n;
+}
+
+static int cem_free_boxes(void)
+{
+    u32 mgr = W32(MGR_PTR);
+    int n = 0;
+    if (!mgr)
+        return 0;
+    while (n < CEM_MAX - (int)cem_live && cem_room(mgr, K_SOLID, n + 1))
+        n++;
+    return n;
+}
+
+// the layer the article maker would use for this object ([mgr +0x19C] 0: the last; else by its area)
+static s32 cem_layer(u32 mgr, u32 wm)
+{
+    u32 acc, gm, obj, area, idx;
+    if (!W8(mgr + 0x19C) || !cem_acc_of)
+        return -1;
+    acc = ((acc_of_t)cem_acc_of)(wm);
+    if (!acc || !(gm = W32(acc + 0x2C)) || !(obj = W32(gm + 0x18)))
+        return -1;
+    area = W32(obj + 0x244);
+    if (!area)
+        return -1;
+    idx = ((area & (0u - area)) * 0x04653ADFu) >> 27;     // the lowest set bit's index (de Bruijn, as the game)
+    return (s32)W32(LAYER_SRC + 4 * idx);
+}
+
+// the 5 vertices of a box (Mario Maker's order: top-left, bottom-left, bottom-right, top-right, top-left again) or
+// the 2 of a platform line
+static int cem_verts(u32 kind, const float *b, float *v)
+{
+    if (kind == K_PASS) {
+        v[0] = b[0]; v[1] = b[3];
+        v[2] = b[2]; v[3] = b[3];
+        return 2;
+    }
+    v[0] = b[0]; v[1] = b[3];
+    v[2] = b[0]; v[3] = b[1];
+    v[4] = b[2]; v[5] = b[1];
+    v[6] = b[2]; v[7] = b[3];
+    v[8] = b[0]; v[9] = b[3];
+    return 5;
+}
+
+static void cem_norm(float *b)
+{
+    float t;
+    if (b[0] > b[2]) { t = b[0]; b[0] = b[2]; b[2] = t; }
+    if (b[1] > b[3]) { t = b[1]; b[1] = b[3]; b[3] = t; }
+    if (b[2] - b[0] < MIN_SIZE)
+        b[2] = b[0] + MIN_SIZE;
+    if (b[3] - b[1] < MIN_SIZE)
+        b[3] = b[1] + MIN_SIZE;
+}
+
+static u32 cem_posture(u32 ent)
+{
+    u32 acc = W32(ent + 0xC);
+    return acc ? W32(acc + 0x18) : 0;
+}
+
+// the safety pass: n (the box asked for) clamped so no fighter ends up inside; o the box now (live) or 0.
+// Returns 1 when it held / clamped something.
+static int cem_safety(float *n, const float *o)
+{
+    u32 tab, ents, cnt, i, ent, pm;
+    int held = 0;
+    float fx, fy;
+    if (!W32(FIGHTERS) || !(tab = W32(W32(FIGHTERS))))
+        return 0;
+    ents = W32(tab);
+    cnt = W32(tab + 8);
+    if (!ents || cnt > 8)
+        return 0;
+    for (i = 0; i < cnt; i++) {
+        ent = ents + F_ENTRY * i;
+        if (W8(ent + 0x1E) < 4 || !(pm = cem_posture(ent)))
+            continue;
+        fx = WF(pm + 0x10);
+        fy = WF(pm + 0x14);
+        if (!(fx > n[0] - MX && fx < n[2] + MX && fy > n[1] - HEAD && fy < n[3] - 0.5f))
+            continue;                                   // not where the new box is
+        if (o && fy >= o[3] - RIDE)
+            continue;                                   // on top: he rides it up
+        if (!o) {
+            if (fy >= n[3] - RIDE)
+                continue;                               // a new box under his feet: he stands on it
+            // a new box would start in him: wait (asked again next frame)
+            n[0] = n[2] = fx;
+            held = 2;
+            continue;
+        }
+        if (n[2] > o[2] && fx >= o[2] - 0.01f) {        // the right side grows toward him
+            n[2] = fmax_(o[2], fmin_(n[2], fx - MX));
+            held = 1;
+        } else if (n[0] < o[0] && fx <= o[0] + 0.01f) { // the left side
+            n[0] = fmin_(o[0], fmax_(n[0], fx + MX));
+            held = 1;
+        } else if (n[1] < o[1] && fy + HEAD > n[1] && fy <= o[1]) {   // the bottom grows down onto him
+            n[1] = fmin_(o[1], fy + HEAD);
+            held = 1;
+        } else if (fx > o[0] && fx < o[2] && fy > o[1] - 0.01f && fy < o[3]) {
+            // already inside (a carry that failed): out, to the top when near it, else the nearer side
+            if (n[3] - fy <= PUSH_TOP) {
+                WF(pm + 0x14) = n[3] + 0.1f;
+            } else if (fx - n[0] < n[2] - fx) {
+                WF(pm + 0x10) = n[0] - MX;
+            } else {
+                WF(pm + 0x10) = n[2] + MX;
+            }
+            cem_count[5]++;
+            held = 1;
+        }
+    }
+    return held;
+}
+
+static void cem_drop(cem_ent *e)
+{
+    u32 mgr = W32(MGR_PTR);
+    if (e->handle && mgr && cem_valid(e)) {
+        G_REMOVE(mgr, &e->handle);
+        cem_count[2]++;
+    }
+    if (e->handle && cem_live)
+        cem_live--;
+    e->handle = e->ground = 0;
+    e->kind = 0;
+}
+
+static void cem_move(cem_ent *e, const float *b)
+{
+    float v[10];
+    int n = cem_verts(e->kind, b, v), i;
+    for (i = 0; i < n; i++)
+        G_VMOVE(e->ground, i, &v[2 * i]);
+    G_RECALC(e->ground);
+}
+
+static u32 cem_apply(cem_ent *e, u32 kind)
+{
+    u32 mgr = W32(MGR_PTR);
+    float b[4], v[10], normals[8], pos2[2];
+    u32 attrs[4], mats[4];
+    int i, held = 0, nv;
+    e->seen = cem_frame;
+    if (!mgr)
+        return e->status = ST_NONE;
+    if (e->handle && (!cem_valid(e) || e->kind != kind)) {
+        if (!cem_valid(e)) {
+            cem_count[7]++;
+            if (cem_live)
+                cem_live--;
+            e->handle = e->ground = 0;
+        } else {
+            cem_drop(e);
+        }
+    }
+    for (i = 0; i < 4; i++)
+        b[i] = e->req[i];
+    cem_norm(b);
+    if (kind == K_SOLID)
+        held = cem_safety(b, e->handle ? e->box : 0);
+    if (held == 2)
+        return e->status = ST_HELD;                     // not made yet: a fighter in the way
+    if (b[2] - b[0] < MIN_SIZE || b[3] - b[1] < MIN_SIZE) {
+        if (!e->handle)
+            return e->status = ST_HELD;
+        for (i = 0; i < 4; i++)
+            b[i] = e->box[i];
+    }
+    if (!e->handle) {
+        if ((int)cem_live >= CEM_MAX || !cem_room(mgr, kind, 1)) {
+            cem_count[1]++;
+            return e->status = ST_REFUSED;
+        }
+        nv = cem_verts(kind, b, v);
+        pos2[0] = pos2[1] = 0.0f;
+        if (kind == K_PASS) {
+            normals[0] = 0.0f; normals[1] = 1.0f;
+            attrs[0] = 0x2000;                          // drop-through
+        } else {
+            normals[0] = -1.0f; normals[1] = 0.0f; attrs[0] = 0x200;   // left side
+            normals[2] = 0.0f; normals[3] = -1.0f; attrs[1] = 0x400;   // the bottom
+            normals[4] = 1.0f; normals[5] = 0.0f; attrs[2] = 0x100;    // right side
+            normals[6] = 0.0f; normals[7] = 1.0f; attrs[3] = 0x800;    // the top
+        }
+        mats[0] = mats[1] = mats[2] = mats[3] = MAT_ROCK;
+        e->handle = G_CREATE(mgr, cem_layer(mgr, e->wm), v, nv, normals, pos2, attrs, mats, 0);
+        if (!e->handle) {
+            cem_count[1]++;
+            return e->status = ST_REFUSED;
+        }
+        e->ground = W32(e->handle);
+        e->kind = kind;
+        cem_live++;
+        cem_count[0]++;
+    } else {
+        cem_move(e, b);
+    }
+    for (i = 0; i < 4; i++)
+        e->box[i] = b[i];
+    if (held)
+        cem_count[4]++;
+    return e->status = held ? ST_HELD : ST_LIVE;
+}
+
+// the user_entry variables (from the acmd_ext cave's hv_var chain): r3 WorkModule, r4 index, r5 write, f1 value
+float cem_var(u32 wm, u32 idx, u32 write, float val)
+{
+    cem_ent *e;
+    int op;
+    if (idx >= 0x3E2)
+        return cem_hud_var(wm, idx, write, val);
+    if (idx == 0x3E0)
+        return (float)cem_free_boxes();
+    if (idx == 0x3E1)
+        return (float)cem_live;
+    e = cem_find(wm, write != 0);
+    if (!e)
+        return 0.0f;
+    if (idx >= 0x3DB && idx <= 0x3DE) {
+        if (write) {
+            e->req[idx - 0x3DB] = val;
+            e->seen = cem_frame;
+            return val;
+        }
+        return e->box[idx - 0x3DB];
+    }
+    if (idx == 0x3DF) {
+        if (!write)
+            return (float)e->status;
+        op = (int)val;
+        if (op == K_SOLID || op == K_PASS)
+            return (float)cem_apply(e, (u32)op);
+        cem_drop(e);
+        e->wm = 0;                                      // the entry freed
+        e->status = ST_NONE;
+        return 0.0f;
+    }
+    return 0.0f;
+}
+
+// every frame, before the ground manager's own update (which frees what was removed): entries whose object stopped
+void cem_tick(void)
+{
+    int i;
+    cem_frame++;
+    for (i = 0; i < CEM_N; i++) {
+        cem_ent *e = &cem_tab[i];
+        if (e->wm && cem_frame - e->seen > CEM_TIMEOUT) {
+            cem_drop(e);
+            e->wm = 0;
+            e->status = ST_NONE;
+            cem_count[3]++;
+        }
+    }
+}
+
+// the ground manager's init (each stage): the old handles are gone
+void cem_reset(void)
+{
+    int i;
+    for (i = 0; i < CEM_N; i++) {
+        cem_tab[i].wm = cem_tab[i].handle = cem_tab[i].ground = cem_tab[i].kind = 0;
+        cem_tab[i].status = ST_NONE;
+    }
+    cem_live = 0;
+    cem_count[6]++;
+}
+
+// ============================================================================================================ HUD
+// 2. THE SKILL HUD: his three skills on his damage panel (MHUR's skill UI: the icon, the shots left, the reload
+//    sweep). His MSC writes one word a skill every frame, CEM_HUD_A / B / G (0x0F0003E2 - 0x3E4, kept per WorkModule):
+//      shots + 8 x max shots + 64 x (reload left, 0 - 100: 0 = nothing reloading) + 6464 x penalty (1: the empty
+//      magazine's longer reload) + 12928 x (variation 0 - 2: MHUR's L1 / L2 / L3, levels 1-3 / 4-8 / 9)
+//    The panel (data/ui/info/dmg/dmg.flx, tools/cementoss_hud_flx.py) has `cemhud_mc` in every panel sprite, alpha 0;
+//    for a Cementoss slot it is shown, and in each of its `cem_sk0_mc` / `cem_sk1_mc` / `cem_sk2_mc`:
+//      `cem_ic_mc`  the icon on the variation's frame (1 - 3), dimmed while the penalty reload runs;
+//      `cem_sw_mc`  the reload sweep: frame 1 nothing (no reload), 2 - 25 the part still reloading (24 steps);
+//      `cem_n_mc`   the shots left: frame 1 + shots (0 - 7).
+//    Other fighters' panels are never touched. A missing clip is skipped.
+#define FM_PTR 0x102F7024u
+#define KIND_CEM 0x48
+#define PANEL_SLOT 0x30C0u
+#define FLX_INTERN 0x032CB1B8u
+#define FLX_POOL 0x102FCAA4u
+#define FLX_FIND 0x032CCAA0u
+#define FLX_VISIBLE 0x032CDFFCu
+#define FLX_GOTO 0x032CCC44u
+#define FLX_COLOUR 0x032CDF80u
+#define SWEEP_STEPS 24
+typedef u32 (*intern_t)(u32 pool, const char *s, u32 len);
+typedef u32 (*find_t)(u32 clip, u32 *atom);
+typedef void (*visible_t)(u32 clip, u32 v);
+typedef void (*goto_t)(u32 clip, u32 frame);
+typedef void (*colour_t)(u32 clip, const void *ctf);
+
+typedef struct {
+    u32 wm;
+    u32 word[3];
+    u32 seen;
+} cem_hud_ent;
+cem_hud_ent cem_hud[8];
+u32 cem_atoms[8];
+// the last frame each clip was sent to (slot x skill x {icon, sweep, shots}): only changes are sent
+u32 cem_shown[8][3][3];
+
+static const char *const HUD_NAMES[] = {"cemhud_mc", "cem_sk0_mc", "cem_sk1_mc", "cem_sk2_mc", "cem_ic_mc",
+                                        "cem_sw_mc", "cem_n_mc"};
+static const u8 HUD_LEN[] = {9, 10, 10, 10, 9, 9, 8};
+// colour transforms {mul A R G B (0 - 100), add A R G B (s16)}
+static const u8 CTF_ON[12] = {100, 100, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0};
+static const u8 CTF_DIM[12] = {100, 45, 45, 50, 0, 0, 0, 0, 0, 0, 0, 0};
+
+static cem_hud_ent *hud_find(u32 wm, int make)
+{
+    int i;
+    cem_hud_ent *old = &cem_hud[0];
+    for (i = 0; i < 8; i++) {
+        if (cem_hud[i].wm == wm)
+            return &cem_hud[i];
+        if (cem_hud[i].seen < old->seen)
+            old = &cem_hud[i];
+    }
+    if (!make)
+        return 0;
+    old->wm = wm;
+    old->word[0] = old->word[1] = old->word[2] = 0;
+    return old;
+}
+
+float cem_hud_var(u32 wm, u32 idx, u32 write, float val)
+{
+    cem_hud_ent *h = hud_find(wm, write != 0);
+    if (!h)
+        return 0.0f;
+    if (write) {
+        h->word[idx - 0x3E2] = val > 0.0f ? (u32)val : 0;
+        h->seen = cem_frame;
+        return val;
+    }
+    return (float)h->word[idx - 0x3E2];
+}
+
+static u32 hud_child(u32 clip, int name)
+{
+    u32 pool = W32(FLX_POOL), atom;
+    if (!clip || !pool)
+        return 0;
+    atom = ((intern_t)FLX_INTERN)(pool + 0x24, HUD_NAMES[name], HUD_LEN[name]);
+    if (!atom)
+        return 0;
+    cem_atoms[name] = atom;
+    return ((find_t)FLX_FIND)(clip, &cem_atoms[name]);
+}
+
+static void hud_goto(u32 clip, u32 frame, u32 *shown)
+{
+    if (!clip || *shown == frame)
+        return;
+    ((goto_t)FLX_GOTO)(clip, frame);
+    W16(clip + 0x9C) = 1;                               // stopped
+    *shown = frame;
+}
+
+// the slot's fighter object (the trait badge's way), 0 if not a live Cementoss
+static u32 hud_fighter(u32 slot)
+{
+    s32 entry = (s16)W16(slot);
+    u32 fm = W32(FM_PTR), fe, k, obj;
+    if (entry < 0 || !fm || (u32)entry >= W32(fm + 0x18))
+        return 0;
+    fe = W32(fm + 0x24 + 4 * entry);
+    if (!fe)
+        return 0;
+    k = W8(fe + 0x14E9);
+    if (k >= W32(fe + 0xDB4))
+        return 0;
+    obj = W32(fe + 0xDC0 + 4 * k);
+    if (!obj || W32(obj + 4) != KIND_CEM)
+        return 0;
+    return obj;
+}
+
+// sweep frame for a word: 1 none, else 2 + the part left (24 steps)
+u32 cem_sweep_frame(u32 word)
+{
+    u32 left = (word / 64) % 101;
+    u32 f;
+    if (!left)
+        return 1;
+    f = 2 + (left * SWEEP_STEPS - 1) / 100;
+    return f > 1 + SWEEP_STEPS ? 1 + SWEEP_STEPS : f;
+}
+
+void cem_panel(u32 panel)
+{
+    u32 i, k;
+    for (i = 0; i < 8; i++) {
+        u32 slot = panel + 0xC0 + PANEL_SLOT * i, obj, acc, wm, root, hud;
+        cem_hud_ent *h;
+        if ((s16)W16(slot + 8) == 2 || (s8)W8(slot + 0xA) != KIND_CEM)
+            continue;
+        if (!(obj = hud_fighter(slot)) || !(acc = W32(obj + 0xC)) || !(wm = W32(acc + 0x28)))
+            continue;
+        root = W32(slot + 0x5C);
+        if (!(hud = hud_child(root, 0)))
+            continue;
+        ((visible_t)FLX_VISIBLE)(hud, 1);
+        ((colour_t)FLX_COLOUR)(hud, CTF_ON);
+        h = hud_find(wm, 0);
+        for (k = 0; k < 3; k++) {
+            u32 sk = hud_child(hud, 1 + k), w = h ? h->word[k] : 0, ic, sw, n;
+            u32 shots = w % 8, var = (w / 12928) % 3, pen = (w / 6464) % 2;
+            if (!sk)
+                continue;
+            ic = hud_child(sk, 4);
+            sw = hud_child(sk, 5);
+            n = hud_child(sk, 6);
+            hud_goto(ic, 1 + var, &cem_shown[i][k][0]);
+            if (ic)
+                ((colour_t)FLX_COLOUR)(ic, pen ? CTF_DIM : CTF_ON);
+            hud_goto(sw, cem_sweep_frame(w), &cem_shown[i][k][1]);
+            hud_goto(n, 1 + shots, &cem_shown[i][k][2]);
+        }
+    }
+}

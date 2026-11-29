@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Cementoss v2's executable cave: runtime cement collision (docs/runtime-collision.md) and his skill HUD
+(fighters/cementoss/README.md "v2"). The code is C (tools/cementoss_cave.c) and assembly hooks
+(tools/cementoss_cave_hooks.S), compiled with clang --target=powerpc-unknown-eabi -mcpu=750 (Espresso: a 750CL) and
+linked with ld.lld at CAVE; this prints / writes rpx_patch.py arguments for an executable that has the acmd_ext cave,
+Line_Test (tools/line_test_cave.py) and Greninja's panel hook (exe_v46z_gkb21_cem2 and later). Every replaced word is
+asserted (the game's, or the previous cave's branch it chains to).
+
+  python3 tools/cementoss_cave.py --rpx IN.rpx [--out ARGS.txt] [--info]
+  python3 tools/rpx_patch.py IN.rpx OUT.rpx $(cat ARGS.txt)
+
+What it writes:
+- the cave at CAVE (the text region grown to LIMIT: textregion / grow), its tables in its .bss (zero in the RPX);
+- hv_var's hvv_zero (user_entry IDs nothing earlier answers; Line_Test's lt_var holds it now): b cem_var_hook, which
+  takes 0x3DB - 0x3E4 (CEM_X0 ... CEM_HUD_G) and sends the rest to Line_Test as before;
+- 0x02FF4F18 (bl 0x02D48510, the ground manager's per-frame update): bl cem_frame_hook (the stale-entry sweep first);
+- 0x02D47B28 (the ground manager's init, its first word): b cem_init_hook (the table cleared per stage);
+- the damage panel's update (InfoGadgetDmg vtable +0x3C, a data word): cem_panel_hook, which calls what it pointed at
+  (Greninja's gk_panel -> the trait badge -> the game's) then his HUD;
+- the pools' slack (the stage's computed path 0x02D48068 and Stage Builder's 0x0264B228): + RESERVE_G grounds and
+  handles, + RESERVE_L lines, + RESERVE_V vertices;
+- cem_acc_of = the acmd_ext cave's acc_of (WorkModule -> accessor, for the layer pick).
+"""
+import argparse
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import line_test_cave as LT  # noqa: E402
+
+SRC_C = os.path.join(HERE, 'cementoss_cave.c')
+SRC_S = os.path.join(HERE, 'cementoss_cave_hooks.S')
+CAVE = 0x04BF8000                 # past the text the executable has (gekkouga_clone_cave.py's LIMIT_CART 0x04BF8000)
+LIMIT = 0x04C00000                # the text region grown to here (32 KB)
+FRAME_SITE = 0x02FF4F18           # bl 0x02D48510 (the ground manager's update), r3 = [0x102F7DB4]
+MGR_UPDATE = 0x02D48510
+INIT_SITE = 0x02D47B28            # the ground manager's init: stwu r1, -0x40(r1)
+PANEL_VT = 0x100871D8 + 0x3C      # InfoGadgetDmg's update
+RESERVE_G, RESERVE_L, RESERVE_V = 48, 240, 240
+SLACK = [  # (address, the game's word, the field, how much more)
+    (0x02D480B0, 0x38A50016, 'grounds (computed path) addi r5, r5, 0x16', RESERVE_G),
+    (0x02D480B8, 0x394A0016, 'handles (computed path) addi r10, r10, 0x16', RESERVE_G),
+    (0x02D480D0, 0x38C600B8, 'lines (computed path) addi r6, r6, 0xB8', RESERVE_L),
+    (0x02D480DC, 0x38E700CE, 'vertices (computed path) addi r7, r7, 0xCE', RESERVE_V),
+    (0x0264B22C, 0x3800003C, 'grounds / handles (Stage Builder) li r0, 0x3C', RESERVE_G),
+    (0x0264B234, 0x392001FE, 'lines (Stage Builder) li r9, 0x1FE', RESERVE_L),
+    (0x0264B23C, 0x3940023A, 'vertices (Stage Builder) li r10, 0x23A', RESERVE_V),
+]
+CFLAGS = ['--target=powerpc-unknown-eabi', '-mcpu=750', '-O2', '-ffreestanding', '-fno-builtin', '-fno-pic',
+          '-fno-common', '-fno-stack-protector', '-fno-jump-tables',
+          '-Wall', '-Werror']
+# user_entry IDs
+VARS = [
+    (0x3DB, 'CEM_X0', 'Cement box left, world X (write: the box asked for; read: the box the collision has)'),
+    (0x3DC, 'CEM_Y0', 'Cement box bottom, world Y'),
+    (0x3DD, 'CEM_X1', 'Cement box right, world X'),
+    (0x3DE, 'CEM_Y1', 'Cement box top, world Y'),
+    (0x3DF, 'CEM_OP', 'write 1 solid box / 2 passable platform (made, then moved to the box) / 0 remove; read: 0 '
+                      'none, 1 live, 2 held (a fighter in the way), 3 refused (no room)'),
+    (0x3E0, 'CEM_FREE', 'read: how many more boxes fit now'),
+    (0x3E1, 'CEM_LIVE', 'read: boxes alive (every object)'),
+    (0x3E2, 'CEM_HUD_A', 'Cementoss skill HUD word, alpha (neutral special): shots + 8 x max + 64 x reload left '
+                         '(0-100) + 6464 x penalty + 12928 x variation (0-2)'),
+    (0x3E3, 'CEM_HUD_B', 'Cementoss skill HUD word, beta (side special)'),
+    (0x3E4, 'CEM_HUD_G', 'Cementoss skill HUD word, gamma (down special)'),
+]
+
+
+def bl(src, dst, link=True):
+    off = dst - src
+    assert -0x2000000 <= off < 0x2000000 and off % 4 == 0, '0x%08X -> 0x%08X out of reach' % (src, dst)
+    return (18 << 26) | (off & 0x3FFFFFC) | (1 if link else 0)
+
+
+def compile_link(syms, workdir):
+    """the cave image (bytes from CAVE) and its symbols"""
+    oc, os_, elf = (os.path.join(workdir, n) for n in ('c.o', 's.o', 'cave.elf'))
+    subprocess.run(['clang'] + CFLAGS + ['-c', SRC_C, '-o', oc], check=True)
+    subprocess.run(['clang', '--target=powerpc-unknown-eabi', '-mcpu=750', '-c', SRC_S, '-o', os_], check=True)
+    ld = os.path.join(workdir, 'cave.ld')
+    with open(ld, 'w') as f:
+        f.write('SECTIONS {\n  . = 0x%08X;\n  .text : { *(.text*) }\n  .rodata : { *(.rodata*) *(.sdata2*) }\n'
+                '  .data : { *(.data*) *(.sdata*) }\n  .bss : { *(.bss*) *(.sbss*) *(COMMON) }\n'
+                '  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }\n}\n' % CAVE)
+    args = ['ld.lld', '-T', ld, '-o', elf, oc, os_, '--no-dynamic-linker', '-static', '-e', '0']
+    for k, v in sorted(syms.items()):
+        args.append('--defsym=%s=0x%08X' % (k, v))
+    subprocess.run(args, check=True)
+    return read_elf(elf)
+
+
+def read_elf(path):
+    d = open(path, 'rb').read()
+    assert d[:4] == b'\x7fELF' and d[5] == 2, 'a big-endian ELF'
+    shoff, = struct.unpack_from('>I', d, 0x20)
+    shentsize, shnum, shstrndx = struct.unpack_from('>HHH', d, 0x2E)
+    secs = [struct.unpack_from('>10I', d, shoff + i * shentsize) for i in range(shnum)]
+    strtab = secs[shstrndx]
+    name = lambda off, base: d[base + off:d.index(b'\0', base + off)].decode()  # noqa: E731
+    image = {}
+    symtab = None
+    for s in secs:
+        nm = name(s[0], strtab[4])
+        typ, flags, addr, off, size = s[1], s[2], s[3], s[4], s[5]
+        if flags & 2 and size:                          # SHF_ALLOC
+            assert addr >= CAVE, nm
+            image[(addr, nm)] = b'\0' * size if typ == 8 else d[off:off + size]
+        if typ == 2:
+            symtab = s
+    syms = {}
+    if symtab:
+        strs = secs[symtab[6]]
+        for i in range(symtab[5] // 16):
+            st_name, st_value, _sz, info, _o, shndx = struct.unpack_from('>IIIBBH', d, symtab[4] + 16 * i)
+            if st_name and shndx:
+                syms[name(st_name, strs[4])] = st_value
+    end = max(a + len(b) for (a, _n), b in image.items())
+    blob = bytearray(end - CAVE)
+    for (a, _n), b in image.items():
+        blob[a - CAVE:a - CAVE + len(b)] = b
+    return bytes(blob), syms
+
+
+def build(img):
+    orig = img.w
+    s = LT.find(orig)
+    hz = orig(s['hvv_zero'])
+    assert hz >> 26 == 18, 'hvv_zero 0x%08X: 0x%08X is not a b (Line_Test not installed?)' % (s['hvv_zero'], hz)
+    var_prev = LT.bdecode(s['hvv_zero'], hz)
+    assert orig(FRAME_SITE) == bl(FRAME_SITE, MGR_UPDATE), 'the manager update call: 0x%08X' % orig(FRAME_SITE)
+    assert orig(INIT_SITE) == 0x9421FFC0, 'the manager init: 0x%08X' % orig(INIT_SITE)
+    panel_prev = orig(PANEL_VT)
+    assert 0x02000000 <= panel_prev < 0x05000000, 'the panel update 0x%08X' % panel_prev
+    for a, w, what, _n in SLACK:
+        assert orig(a) == w, '%s 0x%08X: 0x%08X' % (what, a, orig(a))
+    syms_in = dict(UE_OUT=s['ue_out'], VAR_PREV=var_prev, MGR_UPDATE=MGR_UPDATE, INIT_BACK=INIT_SITE + 4,
+                   PANEL_PREV=panel_prev)
+    with tempfile.TemporaryDirectory() as td:
+        blob, syms = compile_link(syms_in, td)
+    assert CAVE + len(blob) <= LIMIT, 'cave too big: 0x%X bytes' % len(blob)
+    blob = bytearray(blob)
+    struct.pack_into('>I', blob, syms['cem_acc_of'] - CAVE, s['acc_of'])
+    words = {}
+    for i in range(0, len(blob), 4):
+        w = struct.unpack_from('>I', blob + b'\0' * 4, i)[0]
+        if w:
+            words[CAVE + i] = w
+    relocs = img.relocs()
+    for a in (s['hvv_zero'], FRAME_SITE, INIT_SITE, PANEL_VT) + tuple(a for a, _w, _t, _n in SLACK):
+        assert a not in relocs or a == PANEL_VT, '0x%08X has a relocation' % a
+    words[s['hvv_zero']] = bl(s['hvv_zero'], syms['cem_var_hook'], link=False)
+    words[FRAME_SITE] = bl(FRAME_SITE, syms['cem_frame_hook'])
+    words[INIT_SITE] = bl(INIT_SITE, syms['cem_init_hook'], link=False)
+    words[PANEL_VT] = syms['cem_panel_hook']
+    for a, w, _what, n in SLACK:
+        words[a] = (w & 0xFFFF0000) | ((w & 0xFFFF) + n)
+    info = dict(syms=syms, size=len(blob), var_prev=var_prev, panel_prev=panel_prev, hv=s)
+    return words, info
+
+
+def args(img, words):
+    return ['textregion:0x%X' % (LIMIT - 0x02000000), 'grow:0x%08X' % LIMIT] + \
+        ['0x%08X=0x%08X' % kv for kv in sorted(words.items())]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--rpx', required=True)
+    ap.add_argument('--out')
+    ap.add_argument('--info', action='store_true')
+    a = ap.parse_args()
+    import kind_expand as K
+    img = K.Image(a.rpx)
+    for x in range(CAVE, min(LIMIT, CAVE + 0x10000), 4):
+        try:
+            assert img.w(x) == 0, 'cave word 0x%08X not free' % x
+        except KeyError:
+            break                                       # past the text: grown
+    words, info = build(img)
+    out = args(img, words)
+    if a.out:
+        open(a.out, 'w').write(' '.join(out) + '\n')
+    else:
+        print(' '.join(out))
+    sys.stderr.write('cementoss cave: 0x%08X - 0x%08X (%d bytes), %d words; var chain -> 0x%08X, panel -> 0x%08X\n' % (
+        CAVE, CAVE + info['size'], info['size'], len(words), info['var_prev'], info['panel_prev']))
+    if a.info:
+        for k, v in sorted(info['syms'].items(), key=lambda kv: kv[1]):
+            sys.stderr.write('  0x%08X %s\n' % (v, k))
+
+
+if __name__ == '__main__':
+    main()

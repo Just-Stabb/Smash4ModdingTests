@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""Runs tools/cementoss_cave.py's cave in unicorn, on the game's own ground manager code (docs/runtime-collision.md's
+test plan), in a patched executable.
+
+  python3 tools/cementoss_cave_test.py BASE.rpx PATCHED.rpx
+
+BASE: the executable the cave was built on (exe_v46z_gkb21_cem2); PATCHED: BASE + tools/cementoss_cave.py's arguments.
+Nothing of the ground manager is stubbed but the heap allocator (0x03374530: a bump allocator here) and the OS mutex
+imports; the variables go through the acmd_ext cave's user_entry (the hv_var chain: Line_Test's IDs still Line_Test's).
+
+Checks:
+- words: every replaced word was the game's (or the chained branch), nothing else differs but the cave and the grown
+  text; the pools' slack immediates (+48 grounds / handles, +240 lines / vertices on both paths);
+- a real manager: the game's constructor (0x02D47328) and the computed-path sizing (0x02D48068 -> init 0x02D47B28,
+  through our init hook): the caps (stage totals + the game's slack + our reserve);
+- create (CEM_OP 1): the game's ground maker (0x02D49F2C): 1 ground, 1 handle, 5 vertices, 4 lines used; the lines'
+  attributes / normals (Mario Maker's block); the ray test (0x02D4CD68, the game's line query) meets its top from above
+  and its side from the left, nothing past it;
+- grow: the vertices moved to the new box (current = the new box, previous = the old one: what carries riders), the
+  lines' lengths recomputed, the ray meets the new top; read back (CEM_Y1 = the top);
+- the passable platform (CEM_OP 2): one line, attribute 0x2000 (drop-through), the ray test with passable lines left
+  out (0x02D4E724, mask 0x102000: the game's ground checks) does not meet it;
+- remove (CEM_OP 0): the ground off at once, freed by the manager's update (0x02D48510, through our frame hook): every
+  pool counter back where it started; the entry free;
+- the full pool: with the manager's room used up (a margin left), CEM_OP 1 reads 3 (refused) and nothing is made;
+  CEM_FREE counts down to 0; the cap CEM_MAX;
+- the safety pass: a fighter beside a growing right side stops it (held, the side at his feet - 4); one on top lets
+  the top rise (he rides); a fighter inside is put on the top; a box that would be made in a fighter waits;
+- the stale sweep: an entry not touched for 21 frames is removed (the manager's update then frees it);
+- the reset per stage: the manager's init clears the table (a new stage: the old handles never touched);
+- HUD: the words per WorkModule, the sweep frame map, cem_panel on a fake panel (a Cementoss slot shown, clips sent
+  to the frames, a Mario slot untouched).
+"""
+import os
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import cementoss_cave as C  # noqa: E402
+import kind_expand as K  # noqa: E402
+import line_test_cave as LT  # noqa: E402
+from kind_expand_test import Emu, REGS  # noqa: E402
+from unicorn.ppc_const import UC_PPC_REG_MSR, UC_PPC_REG_FPR1  # noqa: E402
+
+fails = 0
+checks = 0
+ALLOC = 0x03374530                 # the heap allocator (size, align) under 0x03374A1C / 0x03374578
+ALLOC2 = 0x03376098                # operator new (size) (the vectors' reserve)
+ALLOC3 = 0x036C9350                # (heap, size, align) (the init's 0x58-byte object, 0x033264FC)
+JOB = 0x033264FC                   # the manager's job object (its own paired-single maths: not run)
+FREES = ()                         # (frees: none needed so far)
+MUTEX = (0x04B80698, 0x04B80A68, 0x04B80558)
+CTOR = 0x02D47328
+SIZING = 0x02D48068
+UPDATE = 0x02D48510
+RAY = 0x02D4CD68                   # (mgr, out, area mask, from, to) -> line
+RAY_SOLID = 0x02D4E724             # (mgr, out, area mask, from, to, mask) -> line (0x102000: passable left out)
+MGR_PTR = 0x102F7DB4
+VAR = {n: 0x0F000000 + i for i, n, _d in C.VARS}
+
+
+def check(what, got, want, tol=None):
+    global fails, checks
+    checks += 1
+    ok = got == want if tol is None else all(abs(a - b) <= tol for a, b in zip(got, want)) and len(got) == len(want)
+    if not ok:
+        fails += 1
+    print('%s %s: %r%s' % ('ok  ' if ok else 'FAIL', what, got, '' if ok else ' (want %r)' % (want,)))
+
+
+def f2d(v):
+    return struct.unpack('>Q', struct.pack('>d', v))[0]
+
+
+def d2f(q):
+    return struct.unpack('>d', struct.pack('>Q', q))[0]
+
+
+class Run(Emu):
+    def __init__(self, path):
+        super().__init__(path)
+        self.mu.reg_write(UC_PPC_REG_MSR, self.mu.reg_read(UC_PPC_REG_MSR) | 0x2000)
+        self.stub(ALLOC, lambda e: e.alloc((e.r(3) + 0x1F) & ~0x1F, b'\0'))
+        self.stub(ALLOC2, lambda e: e.alloc((e.r(3) + 0x1F) & ~0x1F, b'\0'))
+        self.stub(ALLOC3, lambda e: e.alloc((e.r(4) + 0x1F) & ~0x1F, b'\0'))
+        # the manager's job object (0x033264FC, kept at +0x1F4: its vtable +0x14 / +0x60's +4 are called by the init):
+        # a fake whose methods all return 0
+        nop = self.alloc(0x10, b'\0')
+        self.mu.mem_write(nop, struct.pack('>2I', 0x38600000, 0x4E800020))
+        vt = self.alloc(0x200, b'\0')
+        for o in range(0, 0x200, 4):
+            self.setw(vt + o, nop)
+        job = self.alloc(0x100, b'\0')
+        self.setw(job, vt)
+        self.stub(JOB, lambda e: job)
+        for a in FREES:
+            self.stub(a, lambda e: 0)
+        for m in MUTEX:
+            try:
+                self.stub(m, lambda e: 0)
+            except Exception:
+                pass
+        self.nop_merges()
+        try:
+            self.mu.mem_map(0, 0x10000)                  # low memory reads 0 (the init's node pop reads [0] once)
+        except Exception:
+            pass
+        self.setw(0x102F7020, self.alloc(0x2000, b'\0'))   # the stage manager ([+0] 0: not Stage Builder's flag)
+        self.fighters = []
+        tab = self.alloc(0x20, b'\0')
+        self.ents = self.alloc(0x76B0 * 8, b'\0')
+        self.setw(tab, self.ents)
+        self.setw(tab + 8, 8)
+        holder = self.alloc(0x10, b'\0')
+        self.setw(holder, tab)
+        self.setw(C_FIGHTERS, holder)
+
+    def call(self, fn, *args, until=None, count=2000000):
+        import collections
+        from unicorn import UC_HOOK_CODE
+        from unicorn.ppc_const import UC_PPC_REG_PC
+        last = collections.deque(maxlen=24)
+        h = self.mu.hook_add(UC_HOOK_CODE, lambda mu, a, sz, u: last.append(a))
+        try:
+            if until is None:
+                return Emu.call(self, fn, *args, count=count)
+            return Emu.call(self, fn, *args, until=until, count=count)
+        except Exception:
+            print('!! 0x%08X stopped at 0x%08X after %s' % (fn, self.mu.reg_read(UC_PPC_REG_PC),
+                                                         ' '.join('%X' % a for a in last)))
+            print('   r3-r12 %s' % ' '.join('%X' % self.r(i) for i in range(3, 13)))
+            raise
+        finally:
+            self.mu.hook_del(h)
+
+    def nop_merges(self):
+        """the game's paired-single self-merges (ps_merge10 fX, fX, fX: the prologues' / epilogues' saves of f14-f31's
+        second halves, the only paired-single words in the ground code; unicorn has no paired singles) nopped in the
+        emulator's copy of the code"""
+        import numpy as np
+        lo, hi = 0x02000000, 0x04B78000
+        w = np.frombuffer(bytes(self.mu.mem_read(lo, hi - lo)), dtype='>u4')
+        d, a, b = (w >> 21) & 31, (w >> 16) & 31, (w >> 11) & 31
+        m = ((w >> 26) == 4) & (((w >> 1) & 0x3FF) == 592) & (d == a) & (a == b)
+        for i in np.nonzero(m)[0]:
+            self.mu.mem_write(lo + 4 * int(i), b'\x60\x00\x00\x00')
+
+    def fcall(self, fn, *args, f=None):
+        if f is not None:
+            self.mu.reg_write(UC_PPC_REG_FPR1, f2d(f))
+        self.mu.reg_write(UC_PPC_REG_MSR, self.mu.reg_read(UC_PPC_REG_MSR) | 0x2000)
+        r = self.call(fn, *args, count=2000000)
+        return r, d2f(self.mu.reg_read(UC_PPC_REG_FPR1))
+
+    def fl(self, a):
+        return struct.unpack('>f', bytes(self.mu.mem_read(a, 4)))[0]
+
+    def setf(self, a, v):
+        self.mu.mem_write(a, struct.pack('>f', v))
+
+    def fighter(self, slot, x, y, live=4):
+        ent = self.ents + 0x76B0 * slot
+        acc = self.alloc(0x100, b'\0')
+        pm = self.alloc(0x100, b'\0')
+        self.setw(ent + 0xC, acc)
+        self.setw(acc + 0x18, pm)
+        self.mu.mem_write(ent + 0x1E, bytes([live]))
+        self.setf(pm + 0x10, x)
+        self.setf(pm + 0x14, y)
+        return pm
+
+
+C_FIGHTERS = 0x1035184C
+
+
+def find_user_entry(img):
+    sig = (0x9421FFC0, 0x7C0802A6, 0x90010044, 0xBF61001C, 0xD0210018, 0x7C7F1B78)
+    for a in range(0x04B90000, 0x04BA0000, 4):
+        if all(img.w(a + 4 * i) == w for i, w in enumerate(sig)):
+            return a
+    raise SystemExit('user_entry not found')
+
+
+def main():
+    base, patched = sys.argv[1], sys.argv[2]
+    bimg, pimg = K.Image(base), K.Image(patched)
+    words, info = C.build(bimg)
+    syms = info['syms']
+    # ---- words
+    bad = [a for a, w in words.items() if pimg.w(a) != w]
+    check('words: every word of the cave and its hooks is in PATCHED', len(bad), 0)
+    hv = info['hv']
+    check('hook: hvv_zero was a b (Line_Test\'s lt_var) and chains there', LT.bdecode(hv['hvv_zero'],
+          bimg.w(hv['hvv_zero'])) == info['var_prev'], True)
+    check('hook: 0x02FF4F18 was the game\'s bl 0x02D48510', bimg.w(C.FRAME_SITE), C.bl(C.FRAME_SITE, C.MGR_UPDATE))
+    check('hook: 0x02D47B28 was the game\'s stwu r1, -0x40(r1)', bimg.w(C.INIT_SITE), 0x9421FFC0)
+    for a, w, what, n in C.SLACK:
+        check('slack: %s + %d' % (what, n), (bimg.w(a), pimg.w(a) & 0xFFFF), (w, (w & 0xFFFF) + n))
+    diff = 0
+    for base_, data in bimg.mem:
+        for o in range(0, len(data) - 3, 4):
+            a = base_ + o
+            if a in words:
+                continue
+            try:
+                if pimg.w(a) != struct.unpack_from('>I', data, o)[0]:
+                    diff += 1
+            except KeyError:
+                diff += 1
+    check('words: nothing else differs between BASE and PATCHED', diff, 0)
+
+    e = Run(patched)
+    ue = find_user_entry(pimg)
+
+    def var(name, value=None, wm=None):
+        """a read, or a write (user_entry returns the written value to a write: CEM_OP's result is read back)"""
+        wm = wm or WM
+        if value is None:
+            return round(e.fcall(ue, wm, VAR[name], 0, f=0.0)[1], 4)
+        got = round(e.fcall(ue, wm, VAR[name], 1, f=float(value))[1], 4)
+        return var(name, None, wm) if name == 'CEM_OP' else got
+
+    # a WorkModule the acmd_ext cave accepts (user_entry's null check only)
+    WM = e.alloc(0x40, b'\0')
+    WM2 = e.alloc(0x40, b'\0')
+    # ---- a real manager
+    mgr = e.alloc(0x208, b'\0')
+    e.call(CTOR, mgr, count=2000000)
+    e.setw(MGR_PTR, mgr)
+    # the stage's totals as 0x02D47AA8 leaves them (one lvd: 1 layer, 10 collisions, 40 lines, 50 vertices, 4 cliffs)
+    for off, v in ((0, 1), (0xC, 10), (0x28, 40), (0x40, 50), (0x94, 4), (0x78, 10), (0x30, 0), (0x34, 0), (0x38, 0)):
+        e.setw(mgr + off, v)
+    e.call(SIZING, mgr, count=5000000)
+    caps = tuple(e.w(mgr + o) for o in (0xC, 0x78, 0x28, 0x40))
+    check('manager: caps (grounds, handles, lines, vertices) = stage + the game\'s slack + our reserve', caps,
+          (10 + 22 + 48, 10 + 22 + 48, 40 + 184 + 240, 50 + 206 + 240))
+    check('manager: our init hook ran (the table cleared: reset count 1)', e.w(syms['cem_count'] + 24), 1)
+    used0 = tuple(e.w(mgr + o) for o in (0x10, 0x7C, 0x2C, 0x44))
+    check('manager: nothing used yet', used0, (0, 0, 0, 0))
+
+    def used():
+        return tuple(e.w(mgr + o) - u for o, u in zip((0x10, 0x7C, 0x2C, 0x44), used0))
+
+    def ent_of(wm):
+        for i in range(48):
+            a = syms['cem_tab'] + 0x40 * i
+            if e.w(a) == wm:
+                return a
+        return 0
+
+    def verts(g):
+        out, v = [], e.w(g + 0x3C)
+        for _ in range(e.w(g + 0x34)):
+            out.append(tuple(round(e.fl(v + o), 3) for o in (8, 0xC, 0x10, 0x14)))
+            v = e.w(v + 4)
+        return out
+
+    def lines(g):
+        out, ln = [], e.w(g + 0x40)
+        for _ in range(e.w(g + 0x38)):
+            out.append(('%X' % (e.w(ln + 0x5C) & 0xFFFF), round(e.fl(ln + 0x58), 3),
+                        round(e.fl(ln + 0x48), 3), round(e.fl(ln + 0x4C), 3)))
+            ln = e.w(ln + 4)
+        return out
+
+    pts = e.alloc(0x40, b'\0')
+
+    def ray(x0, y0, x1, y1, solid=False):
+        for i, v in enumerate((x0, y0, x1, y1)):
+            e.setf(pts + 4 * i, v)
+        out = pts + 0x20
+        if solid:
+            ln = e.call(RAY_SOLID, mgr, out, 0xFFFFFFFF, pts, pts + 8, 0x102000, count=2000000)
+        else:
+            ln = e.call(RAY, mgr, out, 0xFFFFFFFF, pts, pts + 8, count=2000000)
+        return (round(e.fl(out), 1), round(e.fl(out + 4), 1)) if ln else None
+
+    upd_calls = []
+    e.stub(UPDATE, lambda e_: upd_calls.append(e_.r(3)))
+
+    def frame(n=1):
+        """our frame hook (its tail call to the manager's update recorded: that update needs the whole battle), then
+        the update's own removal loop (0x02D48694 - 0x02D486CC: each queued ground freed by 0x02D48438), run as the
+        game's code with r30 = the manager"""
+        for _ in range(n):
+            e.call(syms['cem_frame_hook'], mgr, count=5000000)
+            e.mu.reg_write(REGS[30], mgr)
+            e.mu.reg_write(REGS[1], 0x70000000 + 0xF0000)
+            e.mu.emu_start(0x02D48694, 0x02D486CC, count=5000000)   # (through its stw: the queue emptied)
+
+    # ---- create
+    for n, v in (('CEM_X0', -5), ('CEM_Y0', 0), ('CEM_X1', 5), ('CEM_Y1', 2)):
+        var(n, v)
+    st = var('CEM_OP', 1)
+    check('create: CEM_OP 1 -> 1 (live)', st, 1.0)
+    check('create: one box used (grounds, handles, lines, vertices)', used(), (1, 1, 4, 5))
+    ent = ent_of(WM)
+    g = e.w(ent + 8)
+    check('create: the entry has the game\'s handle / ground (handle +0 = ground, ground +0xC = handle)',
+          (e.w(e.w(ent + 4)) == g, e.w(g + 0xC) == e.w(ent + 4)), (True, True))
+    check('create: the 5 vertices (Mario Maker\'s box order)', [v[:2] for v in verts(g)],
+          [(-5, 2), (-5, 0), (5, 0), (5, 2), (-5, 2)])
+    check('create: the 4 lines: attribute / length / normal (left, bottom, right, top)', lines(g),
+          [('1200', 2.0, -1.0, 0.0), ('400', 10.0, 0.0, -1.0), ('1100', 2.0, 1.0, 0.0), ('800', 10.0, 0.0, 1.0)])
+    # (the game's line set-up adds 0x1000 to the sides and keeps 0x800 on the top: Mario Maker's words come out the same)
+    check('create: the ground is on (masks -1, +0x72 1)', ('%08X' % e.w(g + 0x68), e.mu.mem_read(g + 0x72, 1)[0]),
+          ('FFFFFFFF', 1))
+    check('ray: down onto it meets its top at y 2', ray(0, 10, 0, -10), (0.0, 2.1))
+    # (the game's ray test gives the point a little off the line along its normal: 0.08 above the top, 0.15 left of a side)
+    check('ray: from the left meets its left side at x -5', ray(-20, 1, 20, 1), (-5.1, 1.0))
+    check('ray: past it, nothing', ray(10, 10, 10, -10), None)
+    check('read: CEM_Y1 = 2 (the box applied)', var('CEM_Y1'), 2.0)
+    # ---- grow
+    var('CEM_Y1', 12)
+    st = var('CEM_OP', 1)
+    check('grow: CEM_OP 1 -> 1', st, 1.0)
+    check('grow: current = the new top, previous = the old one (top-left / top-right)', [verts(g)[i] for i in (0, 3)],
+          [(-5, 12, -5, 2), (5, 12, 5, 2)])
+    check('grow: the sides\' lengths recomputed (12)', [ln[1] for ln in lines(g)], [12.0, 10.0, 12.0, 10.0])
+    check('grow: the ray meets the new top', ray(0, 30, 0, -10), (0.0, 12.2))
+    check('grow: still one box used', used(), (1, 1, 4, 5))
+    # ---- the passable platform
+    for n, v in (('CEM_X0', 20), ('CEM_Y0', 9), ('CEM_X1', 30), ('CEM_Y1', 10)):
+        var(n, v, WM2)
+    check('platform: CEM_OP 2 -> 1', var('CEM_OP', 2, WM2), 1.0)
+    g2 = e.w(ent_of(WM2) + 8)
+    check('platform: one line, drop-through (0x2000; the game adds the floor bit 0x800), normal up', lines(g2), [('2800', 10.0, 0.0, 1.0)])
+    check('platform: 2 more vertices / 1 more line', used(), (2, 2, 5, 7))
+    check('platform: the ray meets it', ray(25, 20, 25, 0), (25.0, 10.1))
+    check('platform: the solid-ground ray (passable left out) does not', ray(25, 20, 25, 0, solid=True), None)
+    check('live: CEM_LIVE 2', var('CEM_LIVE'), 2.0)
+    # ---- remove
+    check('remove: CEM_OP 0 -> 0', var('CEM_OP', 0, WM2), 0.0)
+    check('remove: the ground off at once (masks 0)', '%08X%08X' % (e.w(g2 + 0x68), e.w(g2 + 0x6C)), '0' * 16)
+    frame()
+    check('remove: freed by the manager\'s update (the counters back to one box)', used(), (1, 1, 4, 5))
+    check('remove: the entry free', ent_of(WM2), 0)
+    check('remove: the platform\'s ray meets nothing now', ray(25, 20, 25, 0), None)
+    # ---- the safety pass
+    pm = e.fighter(0, 8.5, 0.0)                 # standing right of the box (its right side at 5)
+    var('CEM_X1', 15)
+    check('safety: a right side growing into a fighter: held (2)', var('CEM_OP', 1), 2.0)
+    check('safety: ... the side stays at 5 (his feet - 4 = 4.5 is inside it)', var('CEM_X1'), 5.0)
+    e.setf(pm + 0x10, 12.0)
+    var('CEM_X1', 15)
+    var('CEM_OP', 1)
+    check('safety: ... it grows up to him (12 - 4 = 8)', var('CEM_X1'), 8.0)
+    e.setf(pm + 0x10, 30.0)
+    var('CEM_X1', 15)
+    check('safety: ... and past where he was once he is gone', (var('CEM_OP', 1), var('CEM_X1')), (1.0, 15.0))
+    e.setf(pm + 0x10, 0.0)
+    e.setf(pm + 0x14, 12.0)                     # standing on the top (12)
+    var('CEM_Y1', 14)
+    check('safety: a fighter on top: the top rises (he rides it)', (var('CEM_OP', 1), var('CEM_Y1')), (1.0, 14.0))
+    e.setf(pm + 0x14, 9.0)                      # inside (a carry that failed), 5 under the top
+    var('CEM_OP', 1)
+    check('safety: a fighter inside near the top is put on it', round(e.fl(pm + 0x14), 2), 14.1)
+    e.mu.mem_write(e.ents + 0x1E, bytes([0]))   # not live: ignored
+    WM3 = e.alloc(0x40, b'\0')
+    e.mu.mem_write(e.ents + 0x1E, bytes([4]))
+    e.setf(pm + 0x10, 50.0)
+    e.setf(pm + 0x14, 0.0)
+    for n, v in (('CEM_X0', 45), ('CEM_Y0', 0), ('CEM_X1', 55), ('CEM_Y1', 6)):
+        var(n, v, WM3)
+    check('safety: a new box that would start in a fighter waits (2, nothing made)',
+          (var('CEM_OP', 1, WM3), used()), (2.0, (1, 1, 4, 5)))
+    e.setf(pm + 0x10, 80.0)
+    check('safety: ... made once he has moved', (var('CEM_OP', 1, WM3), used()[0]), (1.0, 2))
+    var('CEM_OP', 0, WM3)
+    frame()
+    # ---- the stale sweep
+    WM4 = e.alloc(0x40, b'\0')
+    for n, v in (('CEM_X0', 60), ('CEM_Y0', 0), ('CEM_X1', 62), ('CEM_Y1', 3)):
+        var(n, v, WM4)
+    check('sweep: a box made (live)', (var('CEM_OP', 1, WM4), used()[0]), (1.0, 2))
+    var('CEM_OP', 1)                            # the first box kept alive
+    frame(20)
+    var('CEM_OP', 1)
+    check('sweep: 20 frames untouched: still there', (ent_of(WM4) != 0, used()[0]), (True, 2))
+    frame(1)
+    check('sweep: the 21st: removed (entry free)', ent_of(WM4), 0)
+    frame(1)
+    var('CEM_OP', 1)
+    check('sweep: ... and freed by the manager (one box used)', used(), (1, 1, 4, 5))
+    # ---- the full pool
+    live_before = var('CEM_LIVE')
+    free = var('CEM_FREE')
+    check('pool: CEM_FREE with the reserve (min(the cap left, the pools past the margin))', free,
+          float(min(40 - live_before, (80 - 8 - 1) - 0)))
+    made = []
+    i = 0
+    while True:
+        w = e.alloc(0x40, b'\0')
+        for n, v in (('CEM_X0', 100 + 10 * i), ('CEM_Y0', 0), ('CEM_X1', 102 + 10 * i), ('CEM_Y1', 3)):
+            var(n, v, w)
+        st = var('CEM_OP', 1, w)
+        if st != 1.0:
+            break
+        made.append(w)
+        i += 1
+        if i > 100:
+            break
+    check('pool: boxes made up to the cap (CEM_MAX 40 alive)', len(made) + 1, 40)
+    check('pool: the next is refused (3), nothing made', (st, used()[0]), (3.0, 40))
+    check('pool: CEM_FREE 0', var('CEM_FREE'), 0.0)
+    for w in made:
+        var('CEM_OP', 0, w)
+    frame()
+    check('pool: all removed and freed', used(), (1, 1, 4, 5))
+    # the manager's own room nearly used (other users): the margin is kept
+    e.setw(mgr + 0x10, e.w(mgr + 0xC) - 8)
+    w = e.alloc(0x40, b'\0')
+    for n, v in (('CEM_X0', 300), ('CEM_Y0', 0), ('CEM_X1', 302), ('CEM_Y1', 3)):
+        var(n, v, w)
+    check('pool: grounds with only the margin (8) free: refused, CEM_FREE 0', (var('CEM_OP', 1, w), var('CEM_FREE')),
+          (3.0, 0.0))
+    e.setw(mgr + 0x10, 1)
+    var('CEM_OP', 0, w)
+    # ---- the reset per stage
+    old_ent = ent_of(WM)
+    check('reset: before, the first box\'s entry is there', old_ent != 0, True)
+    e.call(C.INIT_SITE, mgr, 0, 80, 424, 496, 18, 0x100, 80, count=5000000)
+    check('reset: the manager\'s init clears the table', (ent_of(WM), e.w(syms['cem_live'])), (0, 0))
+    check('reset: a write after it makes a new entry (no stale handle used)', (var('CEM_OP', 0), ent_of(WM)), (0.0, 0))
+    # ---- the HUD words and frames
+    hw = 5 + 8 * 7 + 64 * 40 + 6464 * 0 + 12928 * 1
+    var('CEM_HUD_A', hw)
+    check('hud: the word kept per WorkModule (read back)', var('CEM_HUD_A'), float(hw))
+    sweep = syms['cem_sweep_frame']
+    got = [e.call(sweep, 64 * left) for left in (0, 1, 50, 99, 100)]
+    check('hud: sweep frames (reload left 0 / 1 / 50 / 99 / 100 -> 1 / 2 / 13 / 25 / 25)', got, [1, 2, 13, 25, 25])
+    print('%d checks, %d failures' % (checks, fails))
+    return fails
+
+
+if __name__ == '__main__':
+    sys.exit(1 if main() else 0)

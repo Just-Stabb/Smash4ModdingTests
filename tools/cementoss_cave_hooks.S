@@ -1,0 +1,86 @@
+# Cementoss's cave: the hooks into the game (tools/cementoss_cave.py links them with tools/cementoss_cave.c).
+# Symbols from the linker (--defsym): UE_OUT (the acmd_ext cave's user_entry return: f1 to a read), VAR_PREV (what
+# hv_var's hvv_zero branched to before: Line_Test's lt_var), MGR_UPDATE (0x02D48510), INIT_BACK (0x02D47B2C),
+# PANEL_PREV (the damage panel update's previous target).
+
+        .text
+        .globl cem_var_hook
+        .globl cem_frame_hook
+        .globl cem_init_hook
+        .globl cem_panel_hook
+
+# --- from hv_var's hvv_zero (inside user_entry's frame: r31 WorkModule, r30 index, r29 write, the written float at
+#     0x18(r1)); ours 0x3DB - 0x3E1, the rest to the previous chain
+cem_var_hook:
+        cmplwi 30, 0x3DB
+        blt 1f
+        cmplwi 30, 0x3E4
+        bgt 1f
+        mr 3, 31
+        mr 4, 30
+        mr 5, 29
+        lfs 1, 0x18(1)
+        bl cem_var
+        b UE_OUT
+1:      b VAR_PREV
+
+# --- the ground manager's per-frame update (0x02FF4F18: bl 0x02D48510, r3 the manager): ours first
+cem_frame_hook:
+        stwu 1, -0x20(1)
+        mflr 0
+        stw 0, 0x24(1)
+        stw 3, 0x10(1)
+        bl cem_tick
+        lwz 3, 0x10(1)
+        lwz 0, 0x24(1)
+        mtlr 0
+        addi 1, 1, 0x20
+        b MGR_UPDATE
+
+# --- the ground manager's init (0x02D47B28, its first word stwu r1, -0x40(r1)): the table cleared, the arguments
+#     (r3 - r10) kept
+cem_init_hook:
+        stwu 1, -0x40(1)
+        mflr 0
+        stw 0, 0x44(1)
+        stw 3, 0x10(1)
+        stw 4, 0x14(1)
+        stw 5, 0x18(1)
+        stw 6, 0x1C(1)
+        stw 7, 0x20(1)
+        stw 8, 0x24(1)
+        stw 9, 0x28(1)
+        stw 10, 0x2C(1)
+        bl cem_reset
+        lwz 3, 0x10(1)
+        lwz 4, 0x14(1)
+        lwz 5, 0x18(1)
+        lwz 6, 0x1C(1)
+        lwz 7, 0x20(1)
+        lwz 8, 0x24(1)
+        lwz 9, 0x28(1)
+        lwz 10, 0x2C(1)
+        lwz 0, 0x44(1)
+        mtlr 0
+        addi 1, 1, 0x40
+        stwu 1, -0x40(1)                # the replaced word
+        b INIT_BACK
+
+# --- the damage panel's update (its vtable +0x3C, r3 the panel): the previous update (Greninja's gauge, the trait
+#     badge, the game's), then his skill HUD (cem_panel)
+cem_panel_hook:
+        stwu 1, -0x20(1)
+        mflr 0
+        stw 0, 0x24(1)
+        stw 31, 0x1C(1)
+        mr 31, 3
+        bl PANEL_PREV
+        stw 3, 0x10(1)
+        mr 3, 31
+        bl cem_panel
+        lwz 3, 0x10(1)
+        lwz 31, 0x1C(1)
+        lwz 0, 0x24(1)
+        mtlr 0
+        addi 1, 1, 0x20
+        blr
