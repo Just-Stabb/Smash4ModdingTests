@@ -76,3 +76,13 @@ Videos: the user's five Cemu clips (not committed). Each line is the user's repo
     comes out as forward air on the first airborne frame; other ground attacks out of jumpsquat unchanged.
 40. He lands out of forward air too early: before MHUR's landing-enable time touching the ground keeps him in the
     forward air (grounded, the motion going on, his speed handled); from it, landing as normal.
+41. Wall run (v2.6, the user's screenshot 60): he doesn't stand on the wall; the model leans / slides into it.
+    Wanted: on the surface, running up it, both facings, slopes, over the top.
+42. A dash started right next to a wall goes into StopWall instead of the wall run (stick held his way).
+43. Riding a pillar upwards from the ground keeps him airborne until he attacks or jumps. Wanted: landed on its top.
+44. The gamma floor doesn't move him up at all. Wanted: the slab lifts him (and opponents on it) onto its top.
+45. The balls spawn too far from his hand and move far too fast (screenshot 62); gamma seems to expand on the ground
+    before it can hit an opponent below him. Wanted: at his hand, speeds x 0.25 (gravity x 0.0625), hits first.
+46. Forward air buffered from jumpsquat even when it wasn't the aerial pressed (jump + attack, stick neutral, gives
+    forward air). Wanted: the aerial the stick / C-stick chose; only forward air keeps the MHUR buffer.
+

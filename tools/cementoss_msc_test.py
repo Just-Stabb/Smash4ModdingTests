@@ -659,9 +659,9 @@ def self_damage_tests(path, check):
             if g.removed:
                 break
         if typ == 1:
-            check(log[:30] == [0] * 30 and log[30] == 1,
-                  'v2.4 alpha\'s ball flies on through two fighters (frames 5, 12), meets the wall at 30 (its pillar '
-                  'asked for): %s' % log[:32])
+            check(log[:31] == [0] * 31 and log[31] == 1,
+                  'v2.4 alpha\'s ball flies on through two fighters (frames 5, 12), meets the wall at 30, reaches it '
+                  '(v2.6.1: its hitbox there one frame), its pillar asked for at 31: %s' % log[:33])
         else:
             check(log[5] == 1, 'v2.4 gamma\'s ball still stops at a fighter (its slab there)')
     vm = TVM(os.path.join(arts, 'cemball', 'cemball.mscsb'))
@@ -678,8 +678,8 @@ def self_damage_tests(path, check):
         B('cm_run')
     check(g.removed, 'v2.4 alpha\'s ball past the right blast line (1000) is gone')
     src = open(os.path.join(src_dir, 'cemball.c')).read()
-    check('0x1, 0, 0, 0x1,' not in src.split('void cm_hitbox')[1].split('}')[0] and
-          '1.0f, 1.0f, 0, 0, 0, 0x1,' in src.split('void cm_hitbox')[1].split('}')[0],
+    hb = src.split('void cm_hitbox_id')[1].split('}')[0]
+    check('0x1, 0, 0, 0x1,' not in hb and '1.0f, 1.0f, 0, 0, 0, 0x1,' in hb,
           'v2.3 cement hitboxes (balls, growing blocks) have Clang 0: they never clank with (damage) cement')
 
 
@@ -1282,7 +1282,8 @@ def lift_tests(path, check):
         vm, g = v2_vm(path)
         g.vars[0x0F000000], g.vars[0x0F000001] = 10.0, 20.0
         vm.g[18] = sit
-        g.floor = top is not None
+        vm.g[4] = 0x34 if sit == 2 else 0       # (in the air: an aerial, so v2.6.1's landing on a top under him,
+        g.floor = top is not None               # this stub's line test answering 3 above, stays out of it)
         if top is not None:
             g.vars[0x0F0003D7], g.vars[0x0F0003D8] = 20.0 + top, 1.0
         vm.F('cem_lift')
@@ -1304,6 +1305,16 @@ def fair_land_tests(path, check):
             self.ended = False
             self.mlog2 = []
 
+        def air_kind(self):
+            """the game's aerial from the stick (or the C-stick: `cstick` overrides it), facing-relative: 1 neutral,
+            2 forward, 3 back, 4 up, 5 down"""
+            sx, sy = getattr(self, 'cstick', None) or (self.vars.get(0x0F000260, 0.0), self.vars.get(0x0F000111, 0.0))
+            if abs(sx) < 0.25 and abs(sy) < 0.25:
+                return 1
+            if abs(sy) > abs(sx):
+                return 4 if sy > 0 else 5
+            return 2 if sx * self.lr > 0 else 3
+
         def sys(self, sid, a):
             if sid == 0x16 and a[:1] == [0x6] and a[1:] == [0x11000002]:
                 return 0x69
@@ -1313,6 +1324,10 @@ def fair_land_tests(path, check):
                 return int(self.ended)
             if sid == 0xE and a == [0x2710, 0]:
                 return int(self.trig)
+            if sid == 0xE and a == [0x2710, 1]:
+                return int(getattr(self, 'special', False))
+            if sid == 0xE and a == [0x10]:                     # the game's aerial choice (func_311's)
+                return self.air_kind()
             if sid == 0x10 and a[:1] == [0] and len(a) == 2:
                 self.mlog2.append(('kinetic', a[1]))
             if sid == 0x1A and a[:1] == [0x2710]:
@@ -1346,6 +1361,7 @@ def fair_land_tests(path, check):
     for press_at in (1, 2, 3, 4):
         vm, g = v2_vm(path)
         vm.game = g2 = G()
+        g2.vars[0x0F000260] = 1.0           # stick forward (facing right)
         got = None
         for f in range(1, 9):
             jsq = f <= 4
@@ -1359,17 +1375,422 @@ def fair_land_tests(path, check):
         motion = vm.F('func_311')
         check(got == (5, 0x34) and motion == 0x69, 'v2.5 attack on jumpsquat frame %d: AttackAir on the first airborne '
               'frame (5) %s, the forward air (func_311: 0x%X)' % (press_at, got, motion))
+    # v2.6.1 (the user: "pressing jump and attack facing right still gives forward air"): only the game's forward air
+    # choice is kept; every other direction (stick or C-stick, either facing) and a special press left to the game
+    names = {1: 'neutral', 2: 'forward', 3: 'back', 4: 'up', 5: 'down'}
+    for lr in (1.0, -1.0):
+        for src in ('stick', 'C-stick'):
+            for (sx, sy), want in (((0.0, 0.0), 1), ((1.0, 0.0), 2), ((-1.0, 0.0), 3), ((0.0, 1.0), 4), ((0.0, -1.0), 5)):
+                vm, g = v2_vm(path)
+                vm.game = g2 = G()
+                g2.lr = lr
+                if src == 'stick':
+                    g2.vars[0x0F000260], g2.vars[0x0F000111] = sx * lr, sy
+                else:
+                    g2.cstick = (sx * lr, sy) if (sx, sy) != (0.0, 0.0) else (0.0, 0.0)
+                    if want == 1:
+                        continue                    # no C-stick "neutral"
+                vm.g[4], vm.g[18] = 0xa, 0
+                g2.trig = True
+                vm.F('cem_jsq_frame')
+                g2.trig = False
+                vm.g[4], vm.g[18] = 0xb, 2
+                vm.changes = []
+                vm.F('cem_jsq_frame')
+                forced = bool(vm.changes) and vm.changes[-1][0] == 0x34
+                motion = vm.F('func_311')
+                game = {1: 0x68, 2: 0x69, 3: 0x6A, 4: 0x6B, 5: 0x6C}[want]
+                check(g2.air_kind() == want and forced == (want == 2) and motion == game,
+                      'v2.6.1 jumpsquat + attack, %s %s, facing %s: %s (kept by him: %s; func_311 0x%X)'
+                      % (src, names[want], 'right' if lr > 0 else 'left', names[want] + ' air', forced, motion))
     vm, g = v2_vm(path)
     vm.game = g2 = G()
+    g2.vars[0x0F000260] = 1.0
     vm.g[4], vm.g[18] = 0xa, 0
-    g2.trig = True
-    g2.vars[0x0F000111] = 1.0               # stick up: the game's up smash out of the jumpsquat, not this
+    g2.special = True                       # a special press, the stick forward: not this
     vm.F('cem_jsq_frame')
     vm.g[4], vm.g[18] = 0xb, 2
-    g2.trig = False
+    g2.special = False
     vm.changes = []
     vm.F('cem_jsq_frame')
-    check(not vm.changes, 'v2.5 up + attack in the jumpsquat: not kept (the game\'s up smash)')
+    check(not vm.changes, 'v2.6.1 a special press in the jumpsquat (stick forward): not kept')
+
+
+def _seg_dist(p0, p1, q0, q1):
+    """the closest distance between segments p0-p1 and q0-q1 (2D)"""
+    def clamp(v):
+        return max(0.0, min(1.0, v))
+
+    def pt_seg(p, a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        L = dx * dx + dy * dy
+        t = clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L) if L > 1e-12 else 0.0
+        return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+    best = min(pt_seg(p0, q0, q1), pt_seg(p1, q0, q1), pt_seg(q0, p0, p1), pt_seg(q1, p0, p1))
+    # a crossing
+    d1 = (p1[0] - p0[0], p1[1] - p0[1])
+    d2 = (q1[0] - q0[0], q1[1] - q0[1])
+    den = d1[0] * d2[1] - d1[1] * d2[0]
+    if abs(den) > 1e-12:
+        t = ((q0[0] - p0[0]) * d2[1] - (q0[1] - p0[1]) * d2[0]) / den
+        u = ((q0[0] - p0[0]) * d1[1] - (q0[1] - p0[1]) * d1[0]) / den
+        if 0 <= t <= 1 and 0 <= u <= 1:
+            return 0.0
+    return best
+
+
+class FlyGame(ArtGame):
+    """a ball's world: Battlefield's main floor (y 0, x -68.4 .. 68.4) for its line test, its posture / facing and
+    hitboxes kept, and an opponent's standing hurtbox (a capsule x, 2 - 16, r 5: Mario-sized) its hit method fires
+    on (status 3 the next frame, as the game's hit pass after the scripts)"""
+    def __init__(self, opp=None):
+        ArtGame.__init__(self)
+        self.opp = opp
+        self.status = 0
+        self.face = 1.0
+        self.pos = None
+        self.placed = []
+        self.removed = False
+
+    def sys(self, sid, a):
+        if sid == 0x18 and a == [0]:
+            return self.status
+        if sid == 0x2C and len(a) == 1:
+            return f2i({0: -240.0, 1: 240.0, 2: 200.0, 3: -150.0}[a[0]])
+        if sid == 0x21 and a == [0x9]:
+            self.removed = True
+            return 0
+        if sid == 0x14 and a[:1] == [0] and len(a) == 2:
+            self.face = i2f(a[1])
+            return 0
+        if sid == 0x14 and a[:1] == [3] and len(a) == 4:
+            self.pos = (i2f(a[1]), i2f(a[2]))
+            self.placed.append(self.pos)
+            return 0
+        if sid == 0x16 and a[0] == 0 and len(a) == 3 and a[2] == 0x0F0003D4:
+            x0, y0, x1, y1 = (self.vars.get(0x0F0003D0 + k, 0.0) for k in range(4))
+            self.vars[0x0F0003D4] = 0.0
+            if (y0 - 0.0) * (y1 - 0.0) <= 0 and y0 != y1:
+                t = y0 / (y0 - y1)
+                x = x0 + t * (x1 - x0)
+                if -68.4 <= x <= 68.4:
+                    self.vars.update({0x0F0003D4: 1.0, 0x0F0003D6: x, 0x0F0003D7: 0.0, 0x0F0003D8: 1.0,
+                                      0x0F0003D9: 0.0, 0x0F0003DA: 1.0})
+            return 0
+        return ArtGame.sys(self, sid, a)
+
+    def hits(self):
+        """this frame's hitboxes (AttackModule 0x272C: its own frame Y up, Z its facing) against the opponent"""
+        if not self.opp or not self.pos:
+            return False
+        ox = self.opp
+        for h in self.attacks:
+            if h[0] != 0x272C or i2f(h[9]) <= 0:
+                continue
+            r = i2f(h[9])
+            a = (self.pos[0] + self.face * i2f(h[12]), self.pos[1] + i2f(h[11]))
+            b = (self.pos[0] + self.face * i2f(h[43]), self.pos[1] + i2f(h[42]))
+            if _seg_dist(a, b, (ox, 2.0), (ox, 16.0)) <= r + 5.0:
+                return True
+        return False
+
+
+def ball_tests(arts, check, main_path, vbn=None):
+    """v2.6.1 (the user: the balls "spawn too far away from Cementoss' hand and move far too fast"; gamma "seems to
+    expand on the ground before the projectile can hit an opponent from below"): speeds x 0.25 (cem_ball_speed_mult),
+    gravity x 0.0625; a ball drawn and hitting at its start point on its first frame; at his palm; gamma from above
+    hits an opponent below him; with nobody there its slab is asked for where it really reaches the floor"""
+    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+    bfns, bgls = names_of(os.path.join(src_dir, 'cemball.c'))
+
+    def ball(typ, x, y, aim, opp=None, lv=1):
+        vm = TVM(os.path.join(arts, 'cemball', 'cemball.mscsb'))
+        vm.game = g = FlyGame(opp)
+        vm.changes = []
+        B = lambda n, *a: vm.call(vm.func(bfns[n]), list(a))  # noqa: E731
+        vm.g[bgls['cm_type']] = typ
+        vm.g[bgls['cm_level']] = lv
+        vm.g[bgls['cm_surf']] = aim
+        vm.g[bgls['cm_x']] = f2i(x)
+        vm.g[bgls['cm_y']] = f2i(y)
+        B('cm_start')
+        out = {'hit': None, 'frames': 0, 'first': None}
+        for f in range(1, 130):
+            g.attacks = []
+            g.placed = []
+            vm.g[bgls['cm_t']] = vm.g.get(bgls['cm_t'], 0) + 1
+            vm.g[bgls['cm_pt']] = vm.g.get(bgls['cm_pt'], 0) + 1
+            was = vm.g.get(bgls['cm_phase'], 0)
+            B('cm_run')
+            if f == 1:
+                out['first'] = (g.placed[-1] if g.placed else None, [h for h in g.attacks if h[0] == 0x272C])
+            if was == 0 and vm.g.get(bgls['cm_phase'], 0) == 1:
+                out['hit'] = g.status == 3
+                out['frames'] = f
+                out['req'] = (i2f(vm.g.get(bgls['cm_rx'], 0)), i2f(vm.g.get(bgls['cm_ry'], 0)),
+                              s32(vm.g.get(bgls['cm_rsurf'], 0)))
+                out['last'] = g.pos
+                break
+            g.status = 3 if g.hits() else 0
+            if g.removed:
+                break
+        out['ys'] = None
+        return out, vm
+
+    # speeds and gravity: MHUR's x 0.25 / x 0.0625 (cem_ball_speed_mult, the user's change)
+    for typ, v, gr, name in ((1, 17.4, 0.04349, 'alpha'), (2, 28.27, 0.03554, 'gamma')):
+        _o, vm = ball(typ, 0.0, 50.0, 0)
+        sp = i2f(vm.call(vm.func(bfns['cb_speed']), []))
+        gg = i2f(vm.call(vm.func(bfns['cb_g']), []))
+        rng = sp * 120
+        check(abs(sp - v * 0.25) < 1e-4 and abs(gg - gr * 0.0625) < 1e-6,
+              'v2.6.1 %s ball: %.4f a frame (MHUR %.2f x 0.25), gravity %.6f (x 0.0625: the same arc), %.0f units '
+              'in its 2 s' % (name, sp, v, gg, rng))
+    # its first frame: drawn and hitting where it was made, no step
+    for typ in (1, 2):
+        for aim in (0, 45, 180, 270):
+            o, _vm = ball(typ, 10.0, 40.0, aim)
+            pos, hb = o['first']
+            check(pos == (10.0, 40.0) and hb and all(i2f(h[42]) == 0 and i2f(h[43]) == 0 for h in hb if h[1] == 1),
+                  'v2.6.1 %s ball aimed %d: its first frame at its start (10, 40): %s, its hitbox there (%d)'
+                  % ('alpha' if typ == 1 else 'gamma', aim, pos, len(hb)))
+    # gamma from above an opponent standing on the floor: straight down and 45 degrees down, both facings, heights
+    for lr in (1.0, -1.0):
+        for down in (90, 45):
+            for feet in (12.0, 25.0, 45.0, 80.0, 120.0, 170.0):
+                aim = -down if lr > 0 else 180 + down              # screen degrees (cem_screen_aim)
+                hx, hy = (3.53, 8.13) if down == 90 else (6.71, 11.48)   # his gamma air palm (cem_hand_k 3)
+                x0, y0 = 20.0 + lr * hx, feet + hy
+                ox = x0 + (0.0 if down == 90 else lr * (y0 - 9.0))
+                o, _vm = ball(2, x0, y0, aim, opp=ox)
+                check(o['hit'] is True, 'v2.6.1 gamma %d degrees down from his feet %d above an opponent (x %.1f), '
+                      'facing %s: hits them (frame %s; slab request %s)' % (down, feet, ox, 'right' if lr > 0 else 'left',
+                                                                           o['frames'], o.get('req')))
+                o2, _vm = ball(2, x0, y0, aim)
+                want_x = x0 + (0.0 if down == 90 else lr * y0)
+                rx, ry, rs = o2.get('req', (None, None, None))
+                if abs(want_x) > 68.4:                  # its path past the floor's end: nothing there to meet
+                    check(rx is None, 'v2.6.1 nobody there, its path past the floor\'s end (%.1f): no slab' % want_x)
+                    continue
+                check(rx is not None and abs(ry) < 1e-4 and rs == 1 and abs(rx - want_x) < 1.5 and o2['last'] == (rx, ry),
+                      'v2.6.1 nobody there: the slab where it reaches the floor (%.1f, %.1f; path %.1f), the ball drawn '
+                      'there first' % (rx or 0, ry or 0, want_x))
+    # alpha / gamma aimed down at his feet: the block still under him (the ride / the lift): pillar half 15.5, slab
+    # half 32.65 at level 1
+    vm, g = v2_vm(main_path)
+    fns, _gls = names_of(os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'cementoss.c'))
+    for typ, half, name in ((1, 15.5, 'alpha'), (2, 32.65, 'gamma')):
+        for lr in (1.0, -1.0):
+            g.lr = lr
+            g.vars[0x0F000000], g.vars[0x0F000001] = 0.0, 0.0
+            vm.SET('cem_aim', -90.0)
+            vm.g[18] = 0
+            x = i2f(vm.F('cem_hand_x', typ - 1))
+            y = i2f(vm.F('cem_hand_y', typ - 1))
+            o, _vm = ball(typ, x, y, -90 if lr > 0 else 270)
+            rx = o.get('req', (99,))[0]
+            check(abs(rx) < half, 'v2.6.1 %s aimed down at his feet (facing %s): from his palm (%.1f, %.1f), the block '
+                  'at %.1f: under him (half its width %.1f): the ride / lift still start' % (name, 'right' if lr > 0 else
+                                                                                          'left', x, y, rx, half))
+    # his palm: the hand table against his motions' joints (tools/cementoss_hand_table.py), both facings, ground / air
+    if vbn and os.path.exists(vbn):
+        import omo
+        import cementoss_hand_table as HT
+        pac = dict(omo.pac_read(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(main_path))), 'motion',
+                                             'body', 'main.pac')))
+        tab = HT.palms(pac, omo.vbn_read(vbn))
+        for typ in (0, 1):
+            for air in (0, 2):
+                for lr in (1.0, -1.0):
+                    for aim in (-90, -45, 0, 30, 90):
+                        g.lr = lr
+                        g.vars[0x0F000000], g.vars[0x0F000001] = 100.0, 50.0
+                        vm.SET('cem_aim', float(aim))
+                        vm.g[18] = air
+                        x = i2f(vm.F('cem_hand_x', typ))
+                        y = i2f(vm.F('cem_hand_y', typ))
+                        fz, fy = tab[2 * typ + (1 if air else 0)][(aim + 90) // 15]
+                        ok = abs(x - (100.0 + lr * fz)) < 0.02 and abs(y - (50.0 + fy)) < 0.02
+                        check(ok, 'v2.6.1 %s spawn, %s, facing %s, aim %d: (%.2f, %.2f) = his palm on the throw frame '
+                              '(%.2f, %.2f)' % ('alpha' if typ == 0 else 'gamma', 'air' if air else 'ground',
+                                                'right' if lr > 0 else 'left', aim, x, y, 100 + lr * fz, 50 + fy))
+    else:
+        check(False, 'v2.6.1 spawn: his model.vbn not given (argv 3): the palm table not checked')
+
+
+class RideGame(V2Game):
+    """v2.6.1: a block rising under him (its footprint bx0 - bx1, its top top(f)) on a stage floor (y 0, x -100 - 100);
+    the line test answers the highest floor line its segment crosses; the game's physics each frame: in the air,
+    gravity (0.087, falls at most 1.5) and a landing on the stage floor, but never on the block's top (the cave's
+    safety pass puts his feet back 0.05 above it every frame: the user's bug); grounded on the block, its top carries
+    him (its vertex moves)"""
+    def __init__(self, bx0, bx1):
+        V2Game.__init__(self)
+        self.bx = (bx0, bx1)
+        self.top = 0.0
+        self.base = 0.0
+        self.on_block = False
+
+    def floors(self, x):
+        out = [0.0] if -100.0 <= x <= 100.0 else []
+        if self.bx[0] <= x <= self.bx[1] and self.top > self.base:
+            out.append(self.top)
+        return out
+
+    def sys(self, sid, a):
+        if sid == 0x16 and a[0] == 0 and len(a) == 3 and a[2] == 0x0F0003D4:
+            v = self.vars
+            x0, y0, x1, y1 = (v.get(0x0F0003D0 + k, 0.0) for k in range(4))
+            hits = [fy for fy in self.floors(x0) if min(y0, y1) <= fy <= max(y0, y1)]
+            if hits:
+                v.update({0x0F0003D4: 1.0, 0x0F0003D6: x0, 0x0F0003D7: max(hits), 0x0F0003D8: 1.0})
+            else:
+                v[0x0F0003D4] = 0.0
+            return 0
+        if sid == 0x18 and a[:1] == [2] and len(a) == 2:
+            self.sit = a[1]
+            self.on_block = a[1] == 0 and self.vars.get(0x0F000001, 0.0) > 0.01
+        if sid == 0x14 and a[:1] == [3] and len(a) == 4:
+            self.vars[0x0F000001] = i2f(a[2])
+        return V2Game.sys(self, sid, a)
+
+    def physics(self, vm, on_block):
+        x, y = self.vars[0x0F000000], self.vars[0x0F000001]
+        if self.sit == 2:
+            vy = max(self.energy[1][1] - 0.087, -1.5)
+            self.energy[1] = [0.0, vy]
+            ny = y + vy
+            if y >= 0.0 > ny - 1e-9 and -100 <= x <= 100 and not (self.bx[0] <= x <= self.bx[1] and self.top > 0.05):
+                ny = 0.0                                    # lands on the stage floor (the game's own landing)
+                self.sit = 0
+                vm.g[18] = 0
+                self.energy[1] = [0.0, 0.0]
+                if vm.g.get(4) in (0xE, 0xF, 0xB):
+                    vm.g[4] = 0x17
+            if (self.bx[0] <= x <= self.bx[1] and self.top > 0.05 and y > self.top + 0.06 and ny <= self.top and
+                    vy < 0):
+                ny = self.top                               # falling onto it from above (after a jump): the game lands
+                self.sit = 0                                # him as on any floor
+                vm.g[18] = 0
+                self.on_block = True
+                self.energy[1] = [0.0, 0.0]
+                if vm.g.get(4) in (0xE, 0xF, 0xB):
+                    vm.g[4] = 0x17
+            elif self.bx[0] <= x <= self.bx[1] and self.base - 2.0 <= ny < self.top + 0.05:
+                ny = self.top + 0.05                        # the cave's safety pass (rising into him / hovering)
+            y = ny
+        elif self.on_block and self.bx[0] <= x <= self.bx[1]:
+            y = self.top                                    # grounded on it: carried (grounded on the stage floor
+                                                            # under it: left there, the block rising through him)
+        self.vars[0x0F000001] = y
+
+
+def ride_tests(path, check):
+    """v2.6.1 C (the user: "riding a pillar upwards from the ground keeps Cementoss airborne until he does an attack or
+    jumps") and D ("the gamma floor doesn't move Cementoss up at all"): the lift puts him on the block's top in the
+    air; the next frame he's on it he's put on the ground there (LandingLight out of Fall), while it rises and after;
+    a jump during the ride is left alone; a ground attack after is his own"""
+    def ride(height, frames, lr, jump_at=None, attack_after=False, slab=None):
+        vm, _g = v2_vm(path)
+        vm.game = g = RideGame(-15.5, 15.5) if slab is None else RideGame(-slab[1], slab[1])
+        g.lr = lr
+        g.vars[0x0F000000], g.vars[0x0F000001] = 2.0 * lr, 0.0
+        vm.g[4], vm.g[18] = 0x0, 0
+        log = []
+        if slab is not None:                                # his slab asked for at his feet: its push-up later
+            vm.SET('cem_sl_x', 0.0)
+            vm.SET('cem_sl_y', 0.0)
+            vm.SET('cem_rs', 2 * slab[2] + 200 * slab[3])
+        for f in range(1, frames + 40):
+            if slab is None:
+                g.top = height * min(1.0, f / float(frames))
+            else:
+                push = slab[2] - 8                         # frames until the push-up ends
+                g.top = slab[0] if f >= push - 6 else 0.0  # solid at the push-up's start, its whole box
+            if vm.g[4] == 0x0 and g.sit == 2:
+                vm.g[4] = 0xE                               # the game: Wait in the air -> Fall
+            if jump_at == f:
+                vm.g[4] = 0xB
+                g.sit, vm.g[18] = 2, 2
+                g.energy[1] = [0.0, 2.4]
+                g.vars[0x0F000001] += 0.5
+            if attack_after and f == frames + 30 and g.sit == 0:
+                vm.g[4] = 0x25
+            g.physics(vm, True)
+            vm.changes = []
+            vm.F('cem_lift')
+            for c in vm.changes:
+                vm.g[4] = c[0]
+            log.append((f, g.sit, vm.g[4], round(g.vars[0x0F000001], 2), round(g.top, 2),
+                        [c[0] for c in vm.changes]))
+        return log, vm, g
+
+    for lv, (h, fr) in ((1, (46.97, 60)), (4, (75.16, 72)), (9, (93.95, 84))):
+        for lr in (1.0, -1.0):
+            log, vm, g = ride(h, fr, lr)
+            lifted = next((r for r in log if r[1] == 2), None)
+            landed = next((r for r in log if lifted and r[0] > lifted[0] and r[1] == 0), None)
+            after = [r for r in log if landed and r[0] >= landed[0]]
+            ok = (lifted and landed and landed[0] - lifted[0] <= 2 and all(r[1] == 0 for r in after) and
+                  abs(log[-1][3] - h) < 0.01 and landed[0] < fr)
+            check(ok, 'v2.6.1 L%d pillar (%.1f over %d frames) at his feet, facing %+d: lifted at %s, on the ground on '
+                  'its top at %s (still rising), grounded to the end at %.2f %s' % (
+                      lv, h, fr, lr, lifted and lifted[0], landed and landed[0], log[-1][3],
+                      sorted(set(x for r in log for x in r[5]))))
+            # a jump during the ride: left alone (no landing forced while he goes up), down on it later as usual
+            log, vm, g = ride(h, fr, lr, jump_at=20)
+            j = [r for r in log if 20 <= r[0] <= 40]
+            check(all(r[1] == 2 and 0x17 not in r[5] for r in j[:8]) and log[-1][1] == 0 and log[-1][2] == 0x17,
+                  'v2.6.1 L%d, facing %+d: a jump at frame 20 of the ride goes up (no landing forced: %s), down on the '
+                  'top later (%s)' % (lv, lr, [(r[1], r[2]) for r in j[:4]], log[-1][:4]))
+            log, vm, g = ride(h, fr, lr, attack_after=True)
+            check(log[-1][2] == 0x25 and log[-1][1] == 0 and not any(r[5] for r in log[fr + 30:]),
+                  'v2.6.1 L%d, facing %+d: a ground attack after it (Attack on the ground, untouched)' % (lv, lr))
+    # the landing's limits: a platform he dropped through (its line 0.5 above his feet), an aerial / the wall run /
+    # going up over a top: left to the game
+    for feet, st, vy, want, what in ((20.5, 0xE, -0.5, False, 'Fall, a platform 0.5 above his feet (dropped through)'),
+                                     (20.05, 0xE, -0.5, True, 'Fall, 0.05 over a top'),
+                                     (20.05, 0x34, -0.5, False, 'an aerial 0.05 over a top'),
+                                     (20.05, 0x158, 0.0, False, 'the wall run 0.05 over a top'),
+                                     (20.05, 0xB, 1.2, False, 'Jump going up 0.05 over a top')):
+        vm, _g = v2_vm(path)
+        vm.game = g = RideGame(-50.0, 50.0)
+        g.top = 20.0 if feet < 20.4 else feet + 0.5
+        g.vars[0x0F000000], g.vars[0x0F000001] = 0.0, feet if feet < 20.4 else 20.0
+        g.sit, vm.g[18], vm.g[4] = 2, 2, st
+        g.energy[1] = [0.0, vy]
+        vm.changes = []
+        vm.F('cem_lift')
+        landed = g.sit == 0
+        check(landed == want, 'v2.6.1 %s: %s' % (what, 'landed (LandingLight)' if landed else 'left alone'))
+    # D: his slab at his feet (L1 6.5 thick / L4 8.1 / L9 19.5), its push-up: lifted onto its top, then grounded
+    for lv, thick, tier in ((1, 6.5, 0), (4, 8.125, 1), (9, 19.5, 2)):
+        for lr in (1.0, -1.0):
+            frames = 15 + 30 - 3 * tier + 6 + 8
+            log, vm, g = ride(0, 60, lr, slab=(thick, 32.65 * (1 + 0.25 * tier), frames, tier))
+            lifted = next((r for r in log if r[1] == 2), None)
+            check(lifted is not None and log[-1][1] == 0 and abs(log[-1][3] - thick) < 0.01,
+                  'v2.6.1 L%d slab (%.1f thick) pushing up at his feet, facing %+d: lifted at frame %s, on the ground '
+                  'on its top (%.2f)' % (lv, thick, lr, lifted and lifted[0], log[-1][3]))
+    # D, the window only: a floor line 15 above him with no slab of his: not lifted (the default reach 6)
+    vm, _g = v2_vm(path)
+    vm.game = g = RideGame(-50.0, 50.0)
+    g.top = 15.0
+    g.vars[0x0F000000], g.vars[0x0F000001] = 10.0, 0.0
+    vm.g[18] = 0
+    vm.F('cem_lift')
+    check(not getattr(g, 'situ', []), 'v2.6.1 a platform 15 above him, no slab of his pushing up: not lifted')
+    vm, _g = v2_vm(path)
+    vm.game = g = RideGame(50.0, 70.0)                      # a block 7 tall at x 50 - 70; his slab at 0 (L1, half 32.65)
+    g.top = 7.0
+    g.vars[0x0F000000], g.vars[0x0F000001] = 60.0, 0.0
+    vm.SET('cem_sl_x', 0.0)
+    vm.SET('cem_sl_y', 0.0)
+    vm.SET('cem_rs', 2 * 15)
+    vm.g[18] = 0
+    vm.F('cem_lift')
+    check(not getattr(g, 'situ', []), 'v2.6.1 his slab pushing up 60 away (past its end): he isn\'t lifted onto '
+          'something 7 above him')
 
 
 def main():
@@ -1451,8 +1872,10 @@ def main():
     self_damage_tests(path, check)
     jab_tests(path, check)
     lift_tests(path, check)
+    ride_tests(path, check)
     fair_land_tests(path, check)
     article_tests(os.path.join(os.path.dirname(path)), check)
+    ball_tests(os.path.dirname(path), check, path, sys.argv[3] if len(sys.argv) > 3 else None)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
 

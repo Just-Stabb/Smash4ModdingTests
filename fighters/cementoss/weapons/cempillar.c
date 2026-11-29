@@ -791,7 +791,13 @@ int cm_too_old(int type, int cap, int mod)
 // rows; 1 the attacker's facing: the wall; 3 the projectile's way).
 void cm_hitbox(float dmg, int angle, int kbg, int bkb, float size, float y0, float z0, float y1, float z1, int nf)
 {
-    AttackModule(0x272c, 0, 0, 0, dmg, angle, kbg, 0, bkb, size, 0.0f, y0, z0, 0, 0.0f, 1.0f, 1.0f, 0, 0, 0, 0x1,
+    cm_hitbox_id(0, dmg, angle, kbg, bkb, size, y0, z0, y1, z1, nf);
+}
+
+void cm_hitbox_id(int id, float dmg, int angle, int kbg, int bkb, float size, float y0, float z0, float y1, float z1,
+    int nf)
+{
+    AttackModule(0x272c, id, 0, 0, dmg, angle, kbg, 0, bkb, size, 0.0f, y0, z0, 0, 0.0f, 1.0f, 1.0f, 0, 0, 0, 0x1,
         0x1, 0x3, 0x2, 0x1, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nf, 0.0f, y1, z1);
 }
 

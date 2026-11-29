@@ -1786,6 +1786,7 @@ void func_82()
     cem_fair_update();     // Cementoss: the forward air's tracking
     cem_v2_frame();        // Cementoss v2: the magazines, his HUD, his articles' mail
     cem_jab_frame();       // Cementoss v2.5: his jab chain (bugs 32 / 36)
+    cem_jab_move();        // Cementoss v2.7: the jab's momentum (MHUR's root motion), off an edge as a roll-off
     cem_lift();            // Cementoss v2.5: onto a block growing up under him (bug 33)
     cem_jsq_frame();       // Cementoss v2.5: forward air kept from the jumpsquat (bug 39)
     cem_wr_frame();        // Cementoss v2.6: into the wall run; a wall jump's momentum
@@ -3000,7 +3001,7 @@ void func_115()
     sv_set_mem(0x1, 0x2, 0x87, func_1950);
     sv_set_mem(0x1, 0x2, 0x88, func_1954);
     sv_set_mem(0x1, 0x2, 0x89, func_1958);
-    sv_set_mem(0x1, 0x2, 0x25, func_320);
+    sv_set_mem(0x1, 0x2, 0x25, cem_jab_end);    // Cementoss v2.7: a jab carried off an edge (was func_320: empty)
     sv_set_mem(0x1, 0x2, 0x26, func_339);
     sv_set_mem(0x1, 0x2, 0x27, func_321);
     sv_set_mem(0x1, 0x2, 0x28, func_322);
@@ -6255,7 +6256,9 @@ void func_243()
 
 int func_244()
 {
-    StatusModule(0x5, 0, 0xf, 0x9, 0, 0x1, 2.0f, 0x40, 0, 0);
+    // Cementoss v2.7: the jab moved by an energy (kinetic 0x6, the roll-off's; his MSC sets it from MHUR's root motion:
+    // cem_jab_move) and free to slide off an edge (ground correction 1) instead of Mario's (0xF motion, 0x9)
+    StatusModule(0x5, 0, 0x6, 0x1, 0, 0x1, 2.0f, 0x40, 0, 0);
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x1, 0, 0x1, 0);
     return 0;
 }
@@ -8502,26 +8505,27 @@ void func_380()
 
 void func_381()
 {
-    if (global6 == 0xe || StatusModule(0x1) == 0x2) // roll-off: slid off an edge (into Fall, or an attack buffered off the edge) -> no air speed cap (universal mechanics)
-    {
-        WorkModule(0x13, 0x1, 0x20000044);
-        global63 = 1; // roll-off: the speed carried off x rolloff_air_speed_mult(), once (rolloff_fall_speed)
-        global64 = 1; // roll-off: the cap stays off while the stick holds the way he moves (rolloff_hold_update)
-        rolloff_dir = 0; // roll-off: that way, from his movement once he's off (rolloff_hold_update)
-    }
+    rolloff_slid_off();
     func_383();
 }
 
 void func_382()
 {
-    if (global6 == 0xe || StatusModule(0x1) == 0x2) // roll-off: slid off an edge (into Fall, or an attack buffered off the edge) -> no air speed cap (universal mechanics)
+    rolloff_slid_off();
+    func_383();
+}
+
+// roll-off: slid off an edge (into Fall, or an attack buffered off the edge) -> no air speed cap (universal
+// mechanics). Cementoss v2.7: the rolls' ends' code, shared with his jab's end (cem_jab_end)
+void rolloff_slid_off()
+{
+    if (global6 == 0xe || StatusModule(0x1) == 0x2)
     {
         WorkModule(0x13, 0x1, 0x20000044);
         global63 = 1; // roll-off: the speed carried off x rolloff_air_speed_mult(), once (rolloff_fall_speed)
         global64 = 1; // roll-off: the cap stays off while the stick holds the way he moves (rolloff_hold_update)
         rolloff_dir = 0; // roll-off: that way, from his movement once he's off (rolloff_hold_update)
     }
-    func_383();
 }
 
 void func_383()
@@ -12795,6 +12799,10 @@ int func_641()
 {
     float var0;
     float var1;
+    if (cem_wr_try())                   // Cementoss v2.6.1: the wall run before Smash's wall stop
+    {
+        return 0x1;
+    }
     var0 = (float)0xffffffff;
     var1 = (float)0x1;
     if (GroundModule(0x2722, 0x2))
@@ -37489,10 +37497,18 @@ void rolloff_hold_update()
 // clearing the hitboxes and the status flags, as Mario's own chain does). The ACMD sets no combo flag any more, so
 // Mario's own chaining (a press while 0x2100000D is on, or held through a hit) never fires. A press after the span
 // does nothing until the IASA (44 / 36: Smash's own cancel, a new jab)
-int cem_jab_buf;
 int cem_jab_m;
-int cem_jab_skip;
-int cem_jab_held;       // the attack button held last frame (a press = held now, not then: whatever "trigger" means)
+int cem_jab_bits;       // v2.6.1 (the 128-global limit): 1 a press kept, 2 the jab's first frame, 4 the button held last
+                        // frame (a press = held now, not then: whatever "trigger" means)
+int cem_jab_get(int b)
+{
+    return (cem_jab_bits / b) % 2;
+}
+
+void cem_jab_set(int b, int v)
+{
+    cem_jab_bits = cem_jab_bits - cem_jab_get(b) * b + v * b;
+}
 int cem_jab_debug() { return 0; }       // 1 in the jab debug build (cementoss_v2_5_jabdebug): a sound when a press is
                                         // kept (Special_L01) and when the chain fires (Special_L02)
 
@@ -37529,6 +37545,442 @@ int cem_jab_chain(int n)                // MHUR's AN_AttackComboChain (28.4 / 23
     return 23;
 }
 
+// ---- v2.7: the jab's momentum (MHUR's root motion: the montages move him by the clip's Root; his Smash motions have
+// none) and its edge (the user: "edge cancellable and retain their momentum, similar to how our rolloff works").
+// Every frame of a jab his energy 3 speed (the Attack status's kinetic type is now the roll's 0x6) is the root
+// motion's travel that frame, along his facing; ground correction 1 lets it slide off an edge, where Attack's own loop
+// (func_270: in the air -> Fall) ends it and the speed carries into Fall as a roll-off's does; its end (cem_jab_end)
+// then takes the roll-off's marks (rolloff_slid_off: the air speed cap off while the stick holds his way,
+// rolloff_air_speed_mult() once in Fall)
+void cem_jab_move()
+{
+    float f;
+    int n;
+    if (global4 != 0x25 || global18 != 0)
+    {
+        return;
+    }
+    n = cem_jab_n();
+    f = MotionModuleF(0x1);
+    if (f < 1.0f)
+    {
+        f = 1.0f;
+    }
+    KineticModule(0x11, 0x3, PostureModuleF(0) * (cem_jab_d(n, f) - cem_jab_d(n, f - 1.0f)), 0);
+}
+
+void cem_jab_end()
+{
+    rolloff_slid_off();
+}
+
+// ---- generated: tools/cementoss_jab_root.py (MHUR's jab root motion: units forward by Smash frame f) ----
+float cem_jab_d(int n, float f)
+{
+    if (n == 1)                        // at001_Attack1: 16.0 units in all
+    {
+        if (f <= 6.80f)
+        {
+            return 0.000f + (0.539f) * (f - 0.00f) / 6.80f;
+        }
+        if (f <= 8.80f)
+        {
+            return 0.539f + (1.409f) * (f - 6.80f) / 2.00f;
+        }
+        if (f <= 10.80f)
+        {
+            return 1.948f + (1.969f) * (f - 8.80f) / 2.00f;
+        }
+        if (f <= 12.40f)
+        {
+            return 3.917f + (2.218f) * (f - 10.80f) / 1.60f;
+        }
+        if (f <= 14.00f)
+        {
+            return 6.135f + (2.824f) * (f - 12.40f) / 1.60f;
+        }
+        if (f <= 15.60f)
+        {
+            return 8.959f + (1.912f) * (f - 14.00f) / 1.60f;
+        }
+        if (f <= 17.20f)
+        {
+            return 10.871f + (0.332f) * (f - 15.60f) / 1.60f;
+        }
+        if (f <= 18.80f)
+        {
+            return 11.203f + (0.125f) * (f - 17.20f) / 1.60f;
+        }
+        if (f <= 47.60f)
+        {
+            return 11.328f + (0.032f) * (f - 18.80f) / 28.80f;
+        }
+        if (f <= 49.20f)
+        {
+            return 11.360f + (0.024f) * (f - 47.60f) / 1.60f;
+        }
+        if (f <= 50.80f)
+        {
+            return 11.384f + (0.033f) * (f - 49.20f) / 1.60f;
+        }
+        if (f <= 52.40f)
+        {
+            return 11.417f + (0.043f) * (f - 50.80f) / 1.60f;
+        }
+        if (f <= 54.00f)
+        {
+            return 11.460f + (0.056f) * (f - 52.40f) / 1.60f;
+        }
+        if (f <= 55.60f)
+        {
+            return 11.516f + (0.070f) * (f - 54.00f) / 1.60f;
+        }
+        if (f <= 57.20f)
+        {
+            return 11.586f + (0.085f) * (f - 55.60f) / 1.60f;
+        }
+        if (f <= 58.80f)
+        {
+            return 11.671f + (0.164f) * (f - 57.20f) / 1.60f;
+        }
+        if (f <= 60.40f)
+        {
+            return 11.835f + (0.288f) * (f - 58.80f) / 1.60f;
+        }
+        if (f <= 62.00f)
+        {
+            return 12.123f + (0.386f) * (f - 60.40f) / 1.60f;
+        }
+        if (f <= 63.60f)
+        {
+            return 12.509f + (0.457f) * (f - 62.00f) / 1.60f;
+        }
+        if (f <= 65.20f)
+        {
+            return 12.966f + (0.502f) * (f - 63.60f) / 1.60f;
+        }
+        if (f <= 66.80f)
+        {
+            return 13.468f + (0.521f) * (f - 65.20f) / 1.60f;
+        }
+        if (f <= 68.40f)
+        {
+            return 13.989f + (0.513f) * (f - 66.80f) / 1.60f;
+        }
+        if (f <= 70.00f)
+        {
+            return 14.502f + (0.478f) * (f - 68.40f) / 1.60f;
+        }
+        if (f <= 71.60f)
+        {
+            return 14.980f + (0.418f) * (f - 70.00f) / 1.60f;
+        }
+        if (f <= 73.20f)
+        {
+            return 15.398f + (0.332f) * (f - 71.60f) / 1.60f;
+        }
+        if (f <= 75.20f)
+        {
+            return 15.730f + (0.218f) * (f - 73.20f) / 2.00f;
+        }
+        if (f <= 77.20f)
+        {
+            return 15.948f + (0.078f) * (f - 75.20f) / 2.00f;
+        }
+        if (f <= 85.20f)
+        {
+            return 16.026f + (0.000f) * (f - 77.20f) / 8.00f;
+        }
+        return 16.026f;
+    }
+    if (n == 2)                        // at002_Attack2: 17.2 units in all
+    {
+        if (f <= 6.71f)
+        {
+            return 0.000f + (0.736f) * (f - 0.00f) / 6.71f;
+        }
+        if (f <= 7.88f)
+        {
+            return 0.736f + (1.633f) * (f - 6.71f) / 1.17f;
+        }
+        if (f <= 9.06f)
+        {
+            return 2.369f + (3.021f) * (f - 7.88f) / 1.18f;
+        }
+        if (f <= 10.23f)
+        {
+            return 5.390f + (3.020f) * (f - 9.06f) / 1.17f;
+        }
+        if (f <= 11.41f)
+        {
+            return 8.410f + (4.344f) * (f - 10.23f) / 1.18f;
+        }
+        if (f <= 12.59f)
+        {
+            return 12.754f + (2.939f) * (f - 11.41f) / 1.18f;
+        }
+        if (f <= 13.76f)
+        {
+            return 15.693f + (-0.460f) * (f - 12.59f) / 1.17f;
+        }
+        if (f <= 14.94f)
+        {
+            return 15.233f + (-0.516f) * (f - 13.76f) / 1.18f;
+        }
+        if (f <= 16.12f)
+        {
+            return 14.717f + (-0.109f) * (f - 14.94f) / 1.18f;
+        }
+        if (f <= 17.29f)
+        {
+            return 14.608f + (-0.100f) * (f - 16.12f) / 1.17f;
+        }
+        if (f <= 18.47f)
+        {
+            return 14.508f + (-0.091f) * (f - 17.29f) / 1.18f;
+        }
+        if (f <= 19.65f)
+        {
+            return 14.417f + (-0.081f) * (f - 18.47f) / 1.18f;
+        }
+        if (f <= 20.82f)
+        {
+            return 14.336f + (-0.073f) * (f - 19.65f) / 1.17f;
+        }
+        if (f <= 22.00f)
+        {
+            return 14.263f + (-0.065f) * (f - 20.82f) / 1.18f;
+        }
+        if (f <= 23.18f)
+        {
+            return 14.198f + (-0.055f) * (f - 22.00f) / 1.18f;
+        }
+        if (f <= 24.35f)
+        {
+            return 14.143f + (-0.047f) * (f - 23.18f) / 1.17f;
+        }
+        if (f <= 25.53f)
+        {
+            return 14.096f + (-0.038f) * (f - 24.35f) / 1.18f;
+        }
+        if (f <= 26.71f)
+        {
+            return 14.058f + (-0.029f) * (f - 25.53f) / 1.18f;
+        }
+        if (f <= 27.88f)
+        {
+            return 14.029f + (-0.021f) * (f - 26.71f) / 1.17f;
+        }
+        if (f <= 32.59f)
+        {
+            return 14.008f + (0.083f) * (f - 27.88f) / 4.71f;
+        }
+        if (f <= 33.76f)
+        {
+            return 14.091f + (0.119f) * (f - 32.59f) / 1.17f;
+        }
+        if (f <= 34.94f)
+        {
+            return 14.210f + (0.160f) * (f - 33.76f) / 1.18f;
+        }
+        if (f <= 36.12f)
+        {
+            return 14.370f + (0.197f) * (f - 34.94f) / 1.18f;
+        }
+        if (f <= 37.29f)
+        {
+            return 14.567f + (0.231f) * (f - 36.12f) / 1.17f;
+        }
+        if (f <= 38.47f)
+        {
+            return 14.798f + (0.259f) * (f - 37.29f) / 1.18f;
+        }
+        if (f <= 39.65f)
+        {
+            return 15.057f + (0.285f) * (f - 38.47f) / 1.18f;
+        }
+        if (f <= 40.82f)
+        {
+            return 15.342f + (0.306f) * (f - 39.65f) / 1.17f;
+        }
+        if (f <= 42.00f)
+        {
+            return 15.648f + (0.324f) * (f - 40.82f) / 1.18f;
+        }
+        if (f <= 43.18f)
+        {
+            return 15.972f + (0.306f) * (f - 42.00f) / 1.18f;
+        }
+        if (f <= 44.35f)
+        {
+            return 16.278f + (0.257f) * (f - 43.18f) / 1.17f;
+        }
+        if (f <= 45.53f)
+        {
+            return 16.535f + (0.212f) * (f - 44.35f) / 1.18f;
+        }
+        if (f <= 46.71f)
+        {
+            return 16.747f + (0.171f) * (f - 45.53f) / 1.18f;
+        }
+        if (f <= 47.88f)
+        {
+            return 16.918f + (0.135f) * (f - 46.71f) / 1.17f;
+        }
+        if (f <= 49.88f)
+        {
+            return 17.053f + (0.101f) * (f - 47.88f) / 2.00f;
+        }
+        if (f <= 51.88f)
+        {
+            return 17.154f + (0.073f) * (f - 49.88f) / 2.00f;
+        }
+        if (f <= 53.88f)
+        {
+            return 17.227f + (0.046f) * (f - 51.88f) / 2.00f;
+        }
+        if (f <= 55.88f)
+        {
+            return 17.273f + (0.026f) * (f - 53.88f) / 2.00f;
+        }
+        if (f <= 63.88f)
+        {
+            return 17.299f + (-0.035f) * (f - 55.88f) / 8.00f;
+        }
+        if (f <= 65.88f)
+        {
+            return 17.264f + (-0.023f) * (f - 63.88f) / 2.00f;
+        }
+        if (f <= 67.88f)
+        {
+            return 17.241f + (-0.022f) * (f - 65.88f) / 2.00f;
+        }
+        if (f <= 71.88f)
+        {
+            return 17.219f + (-0.022f) * (f - 67.88f) / 4.00f;
+        }
+        return 17.197f;
+    }
+    if (n == 3)                        // at003_Attack3: 16.1 units in all
+    {
+        if (f <= 2.00f)
+        {
+            return 0.000f + (-0.260f) * (f - 0.00f) / 2.00f;
+        }
+        if (f <= 3.11f)
+        {
+            return -0.260f + (-0.240f) * (f - 2.00f) / 1.11f;
+        }
+        if (f <= 4.22f)
+        {
+            return -0.500f + (-0.197f) * (f - 3.11f) / 1.11f;
+        }
+        if (f <= 5.33f)
+        {
+            return -0.697f + (-0.133f) * (f - 4.22f) / 1.11f;
+        }
+        if (f <= 6.44f)
+        {
+            return -0.830f + (-0.050f) * (f - 5.33f) / 1.11f;
+        }
+        if (f <= 7.55f)
+        {
+            return -0.880f + (1.140f) * (f - 6.44f) / 1.11f;
+        }
+        if (f <= 8.67f)
+        {
+            return 0.260f + (2.717f) * (f - 7.55f) / 1.12f;
+        }
+        if (f <= 9.78f)
+        {
+            return 2.977f + (3.243f) * (f - 8.67f) / 1.11f;
+        }
+        if (f <= 10.89f)
+        {
+            return 6.220f + (2.717f) * (f - 9.78f) / 1.11f;
+        }
+        if (f <= 12.00f)
+        {
+            return 8.937f + (1.139f) * (f - 10.89f) / 1.11f;
+        }
+        if (f <= 47.55f)
+        {
+            return 10.076f + (0.085f) * (f - 12.00f) / 35.55f;
+        }
+        if (f <= 48.67f)
+        {
+            return 10.161f + (0.235f) * (f - 47.55f) / 1.12f;
+        }
+        if (f <= 49.78f)
+        {
+            return 10.396f + (0.357f) * (f - 48.67f) / 1.11f;
+        }
+        if (f <= 50.89f)
+        {
+            return 10.753f + (0.448f) * (f - 49.78f) / 1.11f;
+        }
+        if (f <= 52.00f)
+        {
+            return 11.201f + (0.511f) * (f - 50.89f) / 1.11f;
+        }
+        if (f <= 53.11f)
+        {
+            return 11.712f + (0.544f) * (f - 52.00f) / 1.11f;
+        }
+        if (f <= 54.22f)
+        {
+            return 12.256f + (0.548f) * (f - 53.11f) / 1.11f;
+        }
+        if (f <= 55.33f)
+        {
+            return 12.804f + (0.523f) * (f - 54.22f) / 1.11f;
+        }
+        if (f <= 56.44f)
+        {
+            return 13.327f + (0.469f) * (f - 55.33f) / 1.11f;
+        }
+        if (f <= 57.55f)
+        {
+            return 13.796f + (0.385f) * (f - 56.44f) / 1.11f;
+        }
+        if (f <= 58.67f)
+        {
+            return 14.181f + (0.337f) * (f - 57.55f) / 1.12f;
+        }
+        if (f <= 59.78f)
+        {
+            return 14.518f + (0.335f) * (f - 58.67f) / 1.11f;
+        }
+        if (f <= 60.89f)
+        {
+            return 14.853f + (0.320f) * (f - 59.78f) / 1.11f;
+        }
+        if (f <= 62.00f)
+        {
+            return 15.173f + (0.292f) * (f - 60.89f) / 1.11f;
+        }
+        if (f <= 64.00f)
+        {
+            return 15.465f + (0.249f) * (f - 62.00f) / 2.00f;
+        }
+        if (f <= 66.00f)
+        {
+            return 15.714f + (0.195f) * (f - 64.00f) / 2.00f;
+        }
+        if (f <= 68.00f)
+        {
+            return 15.909f + (0.127f) * (f - 66.00f) / 2.00f;
+        }
+        if (f <= 70.00f)
+        {
+            return 16.036f + (0.045f) * (f - 68.00f) / 2.00f;
+        }
+        return 16.081f;
+    }
+    return 0;
+}
+// ---- end of the generated jab root motion ----
+
 void cem_jab_next(int n)                // jab n + 1 now
 {
     int k;
@@ -37548,11 +38000,11 @@ void cem_jab_frame()
     int m;
     float f;
     int press;
-    press = ControlModule(0x2710, 0) || ControlModule(0x2712, 0) && cem_jab_held == 0;
-    cem_jab_held = ControlModule(0x2712, 0);
+    press = ControlModule(0x2710, 0) || ControlModule(0x2712, 0) && cem_jab_get(4) == 0;
+    cem_jab_set(4, ControlModule(0x2712, 0));
     if (global4 != 0x25)
     {
-        cem_jab_buf = 0;
+        cem_jab_set(1, 0);
         cem_jab_m = 0;
         return;
     }
@@ -37560,31 +38012,31 @@ void cem_jab_frame()
     if (m != cem_jab_m)                 // a new jab (its first frame: the press that started it isn't a new one)
     {
         cem_jab_m = m;
-        cem_jab_buf = 0;
-        cem_jab_skip = 1;
+        cem_jab_set(1, 0);
+        cem_jab_set(2, 1);
     }
     n = cem_jab_n();
     f = MotionModuleF(0x1);
-    if (cem_jab_skip == 0 && n < 3 && press && f <= (float)cem_jab_span(n) && cem_jab_buf == 0)
+    if (cem_jab_get(2) == 0 && n < 3 && press && f <= (float)cem_jab_span(n) && cem_jab_get(1) == 0)
     {
-        cem_jab_buf = 1;
+        cem_jab_set(1, 1);
         if (cem_jab_debug())
         {
             cem_sound(cem_se_g_hold());
         }
     }
-    cem_jab_skip = 0;
+    cem_jab_set(2, 0);
     // at the chain frame; or (a fallback) when its motion is ending before it
-    if (cem_jab_buf && n < 3 && (f >= (float)cem_jab_chain(n) || MotionModule(0x2712)))
+    if (cem_jab_get(1) && n < 3 && (f >= (float)cem_jab_chain(n) || MotionModule(0x2712)))
     {
-        cem_jab_buf = 0;
+        cem_jab_set(1, 0);
         if (cem_jab_debug())
         {
             cem_sound(cem_se_g_shot());
         }
         cem_jab_next(n);
         cem_jab_m = MotionModule(0x7);
-        cem_jab_skip = 1;
+        cem_jab_set(2, 1);
     }
 }
 
@@ -37595,13 +38047,84 @@ void cem_jab_frame()
 // air on it (the game's own situation change, MSC StatusModule(2): func_20(2), air ground correction 5, as Mario's
 // func_102 does), and lands on that line the next frame; standing on it, its vertex moves carry him (the
 // Parabeetle's way, docs/runtime-collision.md)
-float cem_lift_reach() { return 6.0f; }  // a top this far above his feet at most (a block grows < 4 a frame)
+int cem_rs;             // v2.6.1: 2 x the frames until a slab of his has pushed up (+ 8), + 200 x its tier
+float cem_sl_x;         // v2.6.1: that slab's point (where its ball met a floor)
+float cem_sl_y;
+
+int cem_sl_t() { return (cem_rs / 2) % 100; }
+
+float cem_lift_reach()                  // a top this far above his feet at most (a block grows < 4 a frame); v2.6.1
+{                                       // (the user: "the gamma floor doesn't move Cementoss up at all": an L1 slab is
+    float t;                            // 6.5 thick): over a slab of his pushing up on his floor, its thickness + 1.5
+    t = (float)(cem_rs / 200);
+    if (cem_sl_t() > 0 && cem_sl_t() <= 20 && cem_abs(WorkModuleF(0, 0x0f000001) - cem_sl_y) < 2.0f &&
+        cem_abs(WorkModuleF(0, 0x0f000000) - cem_sl_x) <= 32.65f * (1.0f + 0.25f * t) + 1.0f)
+    {
+        if (t > 1.5f)
+        {
+            return 21.0f;
+        }
+        return 6.5f * (1.0f + 0.25f * t) + 1.5f;
+    }
+    return 6.0f;
+}
+
+// v2.6.1 (the user: "riding a pillar upwards from the ground keeps Cementoss airborne until he does an attack or
+// jumps"): the lift put him in the air on the rising top, and the cave's safety pass put his feet back 0.05 above it
+// every frame (the top rising into him from below each frame: no landing the game sees; after a jump the same when he
+// comes back down onto a top still rising). Now, in the air, not going up (0.5 a frame at most), in a state that lands
+// (Wait / walk / dash / run on the lift's frame, Jump, Fall, his specials; not an aerial, a hit, the air tech or the
+// wall run), with a floor line within 0.3 under his feet (never one above them: a platform he drops through), he is
+// put on the ground there: the ground situation and correction, his fall stopped, a light landing (LandingLight 0x17)
+// out of Jump / Fall; his specials switch to their ground strips themselves
+void cem_ride_land()
+{
+    float x;
+    float y;
+    if (global18 != 0x2)
+    {
+        return;
+    }
+    if (global4 > 0x8 && global4 != 0xb && global4 != 0xc && global4 != 0xe && global4 != 0xf &&
+        (global4 < 0x152 || global4 > 0x155))
+    {
+        return;
+    }
+    if (func_91() > 0.5f)
+    {
+        return;
+    }
+    x = WorkModuleF(0, 0x0f000000);
+    y = WorkModuleF(0, 0x0f000001);
+    WorkModule(0, x, 0x0f0003d0);
+    WorkModule(0, y + 0.02f, 0x0f0003d1);
+    WorkModule(0, x, 0x0f0003d2);
+    WorkModule(0, y - 0.3f, 0x0f0003d3);
+    WorkModule(0, 3.0f, 0x0f0003d4);
+    if (WorkModuleF(0, 0x0f0003d4) < 0.5f || WorkModuleF(0, 0x0f0003d8) != 1.0f)
+    {
+        return;
+    }
+    PostureModule(0x3, x, WorkModuleF(0, 0x0f0003d7), 0);
+    func_20(0);
+    GroundModule(0x2710, 0x1);
+    KineticModule(0x11, 0x1, 0);
+    if (global4 == 0xb || global4 == 0xc || global4 == 0xe || global4 == 0xf)
+    {
+        func_16(0x17, 0);
+    }
+}
 
 void cem_lift()
 {
     float x;
     float y;
     float ty;
+    if (cem_sl_t() > 0)
+    {
+        cem_rs -= 2;
+    }
+    cem_ride_land();
     if (global18 != 0)
     {
         return;
@@ -37677,8 +38200,8 @@ int cem_fair_stay()
 }
 
 // ---- v2.5 (the user's bug 39): forward air buffered in the jumpsquat, as MHUR's air melee (a jump then the attack
-// button gives air melee 1 as soon as he is off the ground): an attack press during JumpSquat (0xA) with the stick not
-// up (up + attack keeps the game's own up smash out of the jumpsquat) is kept; on his first frame of Jump (0xB) in the
+// button gives air melee 1 as soon as he is off the ground): an attack press during JumpSquat (0xA) the game reads as
+// forward air (v2.6.1; was: any with the stick not up) is kept; on his first frame of Jump (0xB) in the
 // air, AttackAir (0x34) with the forward air (func_311 gives 0x69 once). Any other status in between drops it
 int cem_fair_jsq;       // 1 kept in the jumpsquat, 2 the next AttackAir's motion forced to the forward air
 
@@ -37686,10 +38209,12 @@ void cem_jsq_frame()
 {
     if (global4 == 0xa)
     {
-        if (ControlModule(0x2710, 0) && cem_stick_y() < 0.5f)
+        if (ControlModule(0x2710, 0) && ControlModule(0x10) == 0x2)
         {
-            cem_fair_jsq = 1;
-        }
+            cem_fair_jsq = 1;           // v2.6.1 (the user: "pressing jump and attack facing right still gives forward
+        }                               // air"): only when the game's own aerial choice (ControlModule 0x10, func_311's:
+                                        // 1 neutral, 2 forward, 3 back, 4 up, 5 down; stick or C-stick, his facing)
+                                        // is forward air; any other press is left to the game's own buffer
         return;
     }
     if (global4 == 0xb && cem_fair_jsq == 1)
@@ -37758,9 +38283,58 @@ void cem_wr_take()                      // P and N from the last line test
     cem_tdy = WorkModuleF(0, 0x0f0003da);
 }
 
+// v2.6.1 (the user's in-game test: he lay tilted into the wall, not running up it): the pitch is right (the fighter
+// ModelModule's rotate: vt +0x13C 0x02E607A8, degrees x 0.0174533 -> set_node_rotate 0x02C64188 on TransN, replacing
+// its rotation), but his run motion moves TransN along its +Z (the run's travel over its loop: 29), which, with no
+// motion kinetics here, slid the model 0 - 29 forward of his position: into the wall. So TransN's translation is held at
+// 0 too (op 7: vt +0x144 0x02E60828), and both overrides come off at the end (op 2: vt +0x14C 0x02E608B0 ->
+// 0x02C643F4, which removes the joint's override entry: one a call)
 void cem_wr_pitch(float deg)
 {
     ModelModule(0x1, 0, deg * cem_wr_sign(), 0, 0, 0x1);
+    ModelModule(0x7, 0, 0, 0, 0);
+}
+
+void cem_wr_upright()
+{
+    ModelModule(0x2, 0);
+    ModelModule(0x2, 0);
+}
+
+// v2.6.1 (the user: a dash started next to a wall did Smash's wall stop): Dash / Run's own loop (func_715 / func_717)
+// runs func_641 after this hook and asked for StopWall (0x69) when touching a wall at speed, over this hook's request:
+// func_641 now asks cem_wr_try first. Also from the dash's turn (0x7) and the run's (0x8)
+int cem_wr_try()
+{
+    float lr;
+    float x;
+    float y;
+    if (global4 != 0x3 && global4 != 0x4 && global4 != 0x7 && global4 != 0x8 || global18 != 0)
+    {
+        return 0;
+    }
+    lr = PostureModuleF(0);
+    if (WorkModuleF(0, 0x0f000260) * lr < 0.6f)
+    {
+        return 0;
+    }
+    x = WorkModuleF(0, 0x0f000000);
+    y = WorkModuleF(0, 0x0f000001);
+    if (cem_wr_lt(x - lr * 2.0f, y + 4.0f, x + lr * 8.0f, y + 4.0f) == 0)
+    {
+        return 0;                       // (from 2 behind his position: one touching the wall is caught too)
+    }
+    if (WorkModuleF(0, 0x0f0003d9) * lr > -0.5f || WorkModuleF(0, 0x0f0003da) >= cem_wr_floor() ||
+        WorkModuleF(0, 0x0f0003da) <= -cem_wr_floor())
+    {
+        return 0;                       // not a wall facing him (MHUR: within 30 degrees of upright)
+    }
+    cem_wx = WorkModuleF(0, 0x0f0003d6);
+    cem_wy = y;
+    cem_tdx = WorkModuleF(0, 0x0f0003d9);
+    cem_tdy = WorkModuleF(0, 0x0f0003da);
+    func_16(0x158, 0);
+    return 1;
 }
 
 // into it: in Dash / Run on the ground, the stick held his way, a wall (a face toward him, not a floor) just ahead
@@ -37782,31 +38356,7 @@ void cem_wr_frame()
     {
         cem_wseg = 0;                   // (its jump never came: dropped)
     }
-    if (global4 != 0x3 && global4 != 0x4 || global18 != 0)
-    {
-        return;
-    }
-    lr = PostureModuleF(0);
-    if (WorkModuleF(0, 0x0f000260) * lr < 0.6f)
-    {
-        return;
-    }
-    x = WorkModuleF(0, 0x0f000000);
-    y = WorkModuleF(0, 0x0f000001);
-    if (cem_wr_lt(x, y + 4.0f, x + lr * 8.0f, y + 4.0f) == 0)
-    {
-        return;
-    }
-    if (WorkModuleF(0, 0x0f0003d9) * lr > -0.5f || WorkModuleF(0, 0x0f0003da) >= cem_wr_floor() ||
-        WorkModuleF(0, 0x0f0003da) <= -cem_wr_floor())
-    {
-        return;                         // not a wall facing him (MHUR: within 30 degrees of upright)
-    }
-    cem_wx = WorkModuleF(0, 0x0f0003d6);
-    cem_wy = y;
-    cem_tdx = WorkModuleF(0, 0x0f0003d9);
-    cem_tdy = WorkModuleF(0, 0x0f0003da);
-    func_16(0x158, 0);
+    cem_wr_try();
 }
 
 int cem_wr_pre()
@@ -37839,13 +38389,13 @@ void cem_wr_place()                     // his feet at P, his body turned to N
 
 void cem_wr_end()
 {
-    cem_wr_pitch(0);
+    cem_wr_upright();
     KineticModule(0xb, 0x1);
 }
 
 void cem_wr_off(int status, float vx, float vy)       // off it: upright, air physics, his velocity, that status
 {
-    cem_wr_pitch(0);
+    cem_wr_upright();
     KineticModule(0, 0);
     GroundModule(0x2710, 0x5);
     KineticModule(0xb, 0x1);
@@ -37872,7 +38422,7 @@ int cem_wr_loop()
         cem_wz = tx * v + cem_tdx * cem_wr_push();
         cem_wfy = ty * v + cem_tdy * cem_wr_push() + cem_wr_rise();
         cem_wseg = -1;
-        cem_wr_pitch(0);
+        cem_wr_upright();
         KineticModule(0xb, 0x1);
         GroundModule(0x2710, 0x5);
         func_16(0xb, 0);
@@ -37915,7 +38465,7 @@ int cem_wr_loop()
     cem_wr_place();
     if (cem_tdy >= cem_wr_floor())
     {
-        cem_wr_pitch(0);                // a floor (over the top, or a slope he could walk): running on
+        cem_wr_upright();                // a floor (over the top, or a slope he could walk): running on
         GroundModule(0x2710, 0x1);
         func_16(0x4, 0);
         return 0;
@@ -38750,6 +39300,12 @@ void cem_requests()
     {
         cem_seq_s += 1;
         cem_spawn(8, 4 + 16 * lv + 256 * (cem_seq_s % 16), cem_var(29), cem_var(30), (float)surf);
+        if (surf == 1)                  // v2.6.1: on a floor: its push-up (cemslab.c: spread, wait, push) + 8 frames
+        {
+            cem_rs = 2 * (15 + 30 - 3 * cem_tier(lv) + 6 + 8) + 200 * cem_tier(lv);
+            cem_sl_x = cem_var(29);
+            cem_sl_y = cem_var(30);
+        }
         cem_sound(cem_se_slab());
     }
     cem_set_var(28, 0);
@@ -38908,14 +39464,198 @@ void cem_finish()
 }
 
 // the ball's spawn point: his hand, out along the aim (his facing; the shoulder line 16 up, the arm 12)
-float cem_hand_x(float reach)
+// v2.6.1 (the user: "they spawn too far away from Cementoss' hand and move far too fast"): a ball appears at his
+// throwing palm as his motion has it on the throw frame (alpha: the right hand; gamma: between both palms, where MHUR's
+// AN_ProjectileNotify puts it too: socket chest + 50 cm forward), per aim step, ground or air: the generated table
+// below (tools/cementoss_hand_table.py). Was a guess: 12 / 13 along the aim from 16 / 13 above his feet
+// ---- generated: tools/cementoss_hand_table.py (his throwing palm at the throw, per aim step) ----
+float cem_hand_k(int kind, int k, int axis)
 {
-    return WorkModuleF(0, 0x0f000000) + PostureModuleF(0) * reach * MathF(0x4, cem_aim * 0.0174533f);
+    if (kind == 0)                     // D00SpecialNShot
+    {
+        if (axis == 0)
+        {
+            if (k == 0) { return 7.34f; }
+            if (k == 1) { return 5.79f; }
+            if (k == 2) { return 4.04f; }
+            if (k == 3) { return 2.18f; }
+            if (k == 4) { return 0.33f; }
+            if (k == 5) { return -1.43f; }
+            if (k == 6) { return -2.98f; }
+            if (k == 7) { return -4.26f; }
+            if (k == 8) { return -5.20f; }
+            if (k == 9) { return -5.75f; }
+            if (k == 10) { return -5.91f; }
+            if (k == 11) { return -5.68f; }
+            return -5.11f;
+        }
+        if (axis == 1)
+        {
+            if (k == 0) { return 19.48f; }
+            if (k == 1) { return 20.48f; }
+            if (k == 2) { return 21.12f; }
+            if (k == 3) { return 21.37f; }
+            if (k == 4) { return 21.19f; }
+            if (k == 5) { return 20.62f; }
+            if (k == 6) { return 19.69f; }
+            if (k == 7) { return 18.45f; }
+            if (k == 8) { return 17.00f; }
+            if (k == 9) { return 15.42f; }
+            if (k == 10) { return 13.81f; }
+            if (k == 11) { return 12.28f; }
+            return 10.92f;
+        }
+    }
+    if (kind == 1)                     // D00SpecialAirNShot
+    {
+        if (axis == 0)
+        {
+            if (k == 0) { return 7.34f; }
+            if (k == 1) { return 5.79f; }
+            if (k == 2) { return 4.04f; }
+            if (k == 3) { return 2.18f; }
+            if (k == 4) { return 0.33f; }
+            if (k == 5) { return -1.43f; }
+            if (k == 6) { return -2.98f; }
+            if (k == 7) { return -4.26f; }
+            if (k == 8) { return -5.20f; }
+            if (k == 9) { return -5.75f; }
+            if (k == 10) { return -5.91f; }
+            if (k == 11) { return -5.68f; }
+            return -5.11f;
+        }
+        if (axis == 1)
+        {
+            if (k == 0) { return 20.33f; }
+            if (k == 1) { return 21.33f; }
+            if (k == 2) { return 21.97f; }
+            if (k == 3) { return 22.22f; }
+            if (k == 4) { return 22.04f; }
+            if (k == 5) { return 21.47f; }
+            if (k == 6) { return 20.54f; }
+            if (k == 7) { return 19.30f; }
+            if (k == 8) { return 17.85f; }
+            if (k == 9) { return 16.27f; }
+            if (k == 10) { return 14.66f; }
+            if (k == 11) { return 13.13f; }
+            return 11.77f;
+        }
+    }
+    if (kind == 2)                     // D03SpecialLwLight
+    {
+        if (axis == 0)
+        {
+            if (k == 0) { return 3.33f; }
+            if (k == 1) { return 4.68f; }
+            if (k == 2) { return 5.85f; }
+            if (k == 3) { return 6.77f; }
+            if (k == 4) { return 7.33f; }
+            if (k == 5) { return 7.50f; }
+            if (k == 6) { return 7.24f; }
+            if (k == 7) { return 6.55f; }
+            if (k == 8) { return 5.45f; }
+            if (k == 9) { return 4.01f; }
+            if (k == 10) { return 2.30f; }
+            if (k == 11) { return 0.41f; }
+            return -1.54f;
+        }
+        if (axis == 1)
+        {
+            if (k == 0) { return 5.55f; }
+            if (k == 1) { return 6.15f; }
+            if (k == 2) { return 7.12f; }
+            if (k == 3) { return 8.42f; }
+            if (k == 4) { return 9.96f; }
+            if (k == 5) { return 11.66f; }
+            if (k == 6) { return 13.40f; }
+            if (k == 7) { return 15.07f; }
+            if (k == 8) { return 16.57f; }
+            if (k == 9) { return 17.80f; }
+            if (k == 10) { return 18.68f; }
+            if (k == 11) { return 19.16f; }
+            return 19.19f;
+        }
+    }
+    if (kind == 3)                     // D03SpecialAirLwLight
+    {
+        if (axis == 0)
+        {
+            if (k == 0) { return 3.53f; }
+            if (k == 1) { return 4.83f; }
+            if (k == 2) { return 5.92f; }
+            if (k == 3) { return 6.71f; }
+            if (k == 4) { return 7.13f; }
+            if (k == 5) { return 7.14f; }
+            if (k == 6) { return 6.71f; }
+            if (k == 7) { return 5.85f; }
+            if (k == 8) { return 4.61f; }
+            if (k == 9) { return 3.05f; }
+            if (k == 10) { return 1.25f; }
+            if (k == 11) { return -0.68f; }
+            return -2.64f;
+        }
+        if (axis == 1)
+        {
+            if (k == 0) { return 8.13f; }
+            if (k == 1) { return 8.91f; }
+            if (k == 2) { return 10.05f; }
+            if (k == 3) { return 11.48f; }
+            if (k == 4) { return 13.12f; }
+            if (k == 5) { return 14.87f; }
+            if (k == 6) { return 16.62f; }
+            if (k == 7) { return 18.26f; }
+            if (k == 8) { return 19.69f; }
+            if (k == 9) { return 20.81f; }
+            if (k == 10) { return 21.56f; }
+            if (k == 11) { return 21.89f; }
+            return 21.77f;
+        }
+    }
+    return 0;
+}
+// ---- end of the generated hand table ----
+
+float cem_hand_d(int kind, int axis)
+{
+    float a;
+    int k;
+    a = cem_aimf();
+    if (a < 0)
+    {
+        a = 0;
+    }
+    if (a > 12.0f)
+    {
+        a = 12.0f;
+    }
+    k = (int)a;
+    if (k >= 12)
+    {
+        return cem_hand_k(kind, 12, axis);
+    }
+    return cem_hand_k(kind, k, axis) + (cem_hand_k(kind, k + 1, axis) - cem_hand_k(kind, k, axis)) * (a - (float)k);
 }
 
-float cem_hand_y(float height, float reach)
+float cem_hand_x(int gamma)             // world X of the palm (kind: alpha 0 / 1, gamma 2 / 3; air the odd one)
 {
-    return WorkModuleF(0, 0x0f000001) + height + reach * MathF(0x5, cem_aim * 0.0174533f);
+    int kind;
+    kind = 2 * gamma;
+    if (global18 == 0x2)
+    {
+        kind += 1;
+    }
+    return WorkModuleF(0, 0x0f000000) + PostureModuleF(0) * cem_hand_d(kind, 0);
+}
+
+float cem_hand_y(int gamma)
+{
+    int kind;
+    kind = 2 * gamma;
+    if (global18 == 0x2)
+    {
+        kind += 1;
+    }
+    return WorkModuleF(0, 0x0f000001) + cem_hand_d(kind, 1);
 }
 
 float cem_screen_aim()                  // the aim on screen (0 right, 90 up, 180 left)
@@ -38963,7 +39703,7 @@ int cem_a_loop()
         cem_use(0);
         cem_sound(cem_se_a_shot());
         cem_sound(cem_vc_a());
-        cem_spawn(5, 1 + 16 * cem_lv_a, cem_hand_x(12.0f), cem_hand_y(16.0f, 12.0f), cem_screen_aim());
+        cem_spawn(5, 1 + 16 * cem_lv_a, cem_hand_x(0), cem_hand_y(0), cem_screen_aim());
     }
     if (cem_t >= cem_a_shot_len() - 1)
     {
@@ -39077,7 +39817,7 @@ int cem_g_loop()
         cem_use(2);
         cem_sound(cem_se_g_shot());
         cem_sound(cem_vc_g());
-        cem_spawn(5, 2 + 16 * cem_lv_g, cem_hand_x(13.0f), cem_hand_y(13.0f, 13.0f), cem_screen_aim());
+        cem_spawn(5, 2 + 16 * cem_lv_g, cem_hand_x(1), cem_hand_y(1), cem_screen_aim());
         // pushed away from the aim, his momentum kept and multiplied a little (the design)
         a = cem_screen_aim() * 0.0174533f;
         if (global18 == 0x2)

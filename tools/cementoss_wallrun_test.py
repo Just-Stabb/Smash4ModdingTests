@@ -70,6 +70,7 @@ class WallGame(V2Game):
         V2Game.__init__(self)
         self.world = world
         self.pitch = []
+        self.mops = []                                      # v2.6.1: every ModelModule op on joint 0
         self.motion_end = False
 
     def sys(self, sid, a):
@@ -86,14 +87,22 @@ class WallGame(V2Game):
             return 0
         if sid == 0x27 and a[:2] == [1, 0]:                  # ModelModule(1, joint 0, pitch, ...)
             self.pitch.append(round(i2f(a[2]), 1))
+            self.mops.append(('rot', round(i2f(a[2]), 1)))
+            return 0
+        if sid == 0x27 and a[:2] == [7, 0]:                  # ModelModule(7, joint 0, x, y, z): its translation held
+            self.mops.append(('trans', tuple(round(i2f(v), 3) for v in a[2:5])))
+            return 0
+        if sid == 0x27 and a[:2] == [2, 0]:                  # ModelModule(2, joint 0): an override removed
+            self.mops.append(('remove',))
             return 0
         if sid == 0x12 and a == [0x2712]:
             return 0
         return V2Game.sys(self, sid, a)
 
 
-def run(path, world, x, y, lr, frames=500, status=0x4, stick=(1.0, 0.0), jump_at=None):
-    """running at (x, y) facing lr into the wall run; returns the path (x, y, pitch) and the status changes"""
+def run(path, world, x, y, lr, frames=500, status=0x4, stick=(1.0, 0.0), jump_at=None, entry='cem_wr_frame'):
+    """running at (x, y) facing lr into the wall run; returns the path (x, y, pitch) and the status changes. entry:
+    the per-frame hook (cem_wr_frame) or Dash / Run's own wall check (func_641, StopWall's)"""
     vm, _g = v2_vm(path)
     vm.game = g = WallGame(world)
     g.lr = lr
@@ -101,7 +110,7 @@ def run(path, world, x, y, lr, frames=500, status=0x4, stick=(1.0, 0.0), jump_at
     g.vars[0x0F000260], g.vars[0x0F000111] = stick[0] * lr, stick[1]
     vm.g[4], vm.g[18] = status, 0
     vm.changes = []
-    vm.F('cem_wr_frame')
+    vm.F(entry)
     if not vm.changes or vm.changes[-1][0] != 0x158:
         return [], vm.changes, g, vm
     vm.changes = []
@@ -195,6 +204,38 @@ def main():
     vx, vy = i2f(vm.g.get(names('cem_wz'), 0)), i2f(vm.g.get(names('cem_wfy'), 0))
     check(ch and ch[-1][0] == 0xB and vy > 3.5 and abs(vx + 1.305) < 0.01,
           'a jump just under the top edge (frame 24): (%.3f, %.3f): up the wall + the push off it' % (vx, vy))
+    # v2.6.1 A (the user's screenshot: the model slid into the wall, his run's TransN travel turned into it): every
+    # frame the pitch is set his joint 0's translation is held at 0; leaving the run removes both overrides (op 2 x 2)
+    for lr, x, end in ((1.0, 12.0, None), (-1.0, 56.0, None), (1.0, 12.0, 10)):
+        trail, ch, g, vm = run(path, w, x, 0.11, lr, jump_at=end)
+        rots = [i for i, m in enumerate(g.mops) if m[0] == 'rot']
+        held = all(i + 1 < len(g.mops) and g.mops[i + 1] == ('trans', (0.0, 0.0, 0.0)) for i in rots)
+        tail = g.mops[-2:]
+        check(rots and held and tail == [('remove',), ('remove',)] and ch,
+              'v2.6.1 facing %+d%s: each frame turned (%d) with TransN\'s translation held at 0, both removed at the '
+              'end (%s -> 0x%X)' % (lr, ', a jump at 10' if end else '', len(rots), tail, ch[-1][0] if ch else -1))
+    # v2.6.1 B (the user: a dash started next to a wall went to StopWall): Dash / Run's own wall check (func_641)
+    # starts the wall run first; 0, 1, 4 from the pillar's face, both facings, dash and run, and from the hook
+    for st, sname in ((0x3, 'dash'), (0x4, 'run'), (0x7, 'turn'), (0x8, 'run turn')):
+        for d in (0.0, 1.0, 4.0):
+            for lr in (1.0, -1.0):
+                for entry in ('func_641', 'cem_wr_frame'):
+                    x = 20.0 - d if lr > 0 else 50.99 + d
+                    trail, ch, g, vm = run(path, w, x, 0.11, lr, status=st, entry=entry)
+                    top = trail and trail[-1][1] > 47.0
+                    check(bool(trail) and top and ch and ch[-1][0] == 0x4,
+                          'v2.6.1 %s started %.0f from the pillar, facing %+d (%s): the wall run, up and onto it (%s)'
+                          % (sname, d, lr, entry, ch))
+    for d in (0.0, 4.0):
+        trail, ch, g, vm = run(path, w, 20.0 - d, 0.11, 1.0, status=0x3, entry='func_641', stick=(0.0, 0.0))
+        check(not trail, 'v2.6.1 a dash %.0f from it, the stick let go: no wall run (StopWall as before)' % d)
+    # Battlefield's own walls: its main stage's sides only go down from the floor's ends (no wall rises from a floor
+    # he can dash on), so there's no Battlefield wall to dash into: its edges are the roll-off's (checked here: the
+    # stage alone, a dash to the right end, no wall run)
+    wb = World()
+    wb.add_lvd(bf)
+    trail, ch, g, vm = run(path, wb, 66.0, 0.11, 1.0, status=0x3, entry='func_641')
+    check(not trail, 'v2.6.1 Battlefield alone, a dash at its right end: no wall to run up (its sides go down)')
     print('%d failed' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

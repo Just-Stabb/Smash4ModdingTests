@@ -208,7 +208,13 @@ int cm_too_old(int type, int cap, int mod)
 // rows; 1 the attacker's facing: the wall; 3 the projectile's way).
 void cm_hitbox(float dmg, int angle, int kbg, int bkb, float size, float y0, float z0, float y1, float z1, int nf)
 {
-    AttackModule(0x272c, 0, 0, 0, dmg, angle, kbg, 0, bkb, size, 0.0f, y0, z0, 0, 0.0f, 1.0f, 1.0f, 0, 0, 0, 0x1,
+    cm_hitbox_id(0, dmg, angle, kbg, bkb, size, y0, z0, y1, z1, nf);
+}
+
+void cm_hitbox_id(int id, float dmg, int angle, int kbg, int bkb, float size, float y0, float z0, float y1, float z1,
+    int nf)
+{
+    AttackModule(0x272c, id, 0, 0, dmg, angle, kbg, 0, bkb, size, 0.0f, y0, z0, 0, 0.0f, 1.0f, 1.0f, 0, 0, 0, 0x1,
         0x1, 0x3, 0x2, 0x1, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nf, 0.0f, y1, z1);
 }
 
@@ -655,6 +661,9 @@ float cm_vy;
 float cm_rx;            // the request's point
 float cm_ry;
 int cm_rsurf;
+float cm_sx;            // v2.6.1: its last step (world): its hitbox stretches back along it
+float cm_sy;
+int cm_touch;           // v2.6.1: 1 on the frame it has reached the surface it met (its hitbox there, the block next)
 int cb_life() { return 120; }           // v2.5: 寿命 2 s (DB Unique1_Shot / Unique3_Shot.json); alpha's pierces (the user,
                                         // bug 30) until a surface, the blast zone or this
 
@@ -669,13 +678,13 @@ int cb_gt()                             // 重力変化時刻 0.1 / 0.3 s
     return 18;
 }
 
-float cb_g()                            // 変化後重力 1200 / 980.6 cm/s/s -> units a frame a frame
-{
+float cb_g()                            // 変化後重力 1200 / 980.6 cm/s/s -> units a frame a frame; v2.6.1 x the speed
+{                                       // multiplier squared: the same arc over the same distance
     if (cm_type == 1)
     {
-        return 0.04349f;
+        return 0.04349f * cem_ball_speed_mult() * cem_ball_speed_mult();
     }
-    return 0.03554f;
+    return 0.03554f * cem_ball_speed_mult() * cem_ball_speed_mult();
 }
 
 float cb_scale()                        // 0.1 -> 1 over 0.1 / 0.05 s (推移タイプ Sub)
@@ -696,13 +705,18 @@ int cb_out()                            // past a blast line (StageData 0 left, 
 {
     return cm_x < StageData(0) || cm_x > StageData(0x1) || cm_y > StageData(0x2) || cm_y < StageData(0x3);
 }
-float cb_speed()                        // v2.5: 基本速度 8000 / 13000 cm/s (DB) -> 17.4 / 28.27 a frame
+// v2.6.1 (the user: "they ... move far too fast"): MHUR's speeds x this (the user's change from MHUR: Smash's camera
+// and distances are smaller); gravity x its square (cb_g), its start time kept in seconds. 0.25: alpha 4.35, gamma 7.07
+// units a frame (a fast Smash projectile: a laser's range)
+float cem_ball_speed_mult() { return 0.25f; }
+
+float cb_speed()                        // v2.5: 基本速度 8000 / 13000 cm/s (DB) -> 17.4 / 28.27 a frame (x the multiplier)
 {
     if (cm_type == 1)
     {
-        return 17.4f;
+        return 17.4f * cem_ball_speed_mult();
     }
-    return 28.27f;
+    return 28.27f * cem_ball_speed_mult();
 }
 
 float cb_damage()                       // MHUR / 7.5: alpha 40 .. 60, gamma 44 .. 60
@@ -750,16 +764,23 @@ void cm_start()
 }
 
 // its hitbox while it flies: alpha's (個性1_LevelN: DamageType 1) no flinch, no knockback; gamma's (個性3_LevelN:
-// DamageType 2, HitPower 0.2) a light flinch along its flight (361)
+// DamageType 2, HitPower 0.2) a light flinch along its flight (361). v2.6.1 (the user: gamma "seems to expand on the
+// ground before the projectile can hit an opponent from below"): a step (gamma 28.3, alpha 17.4) is longer than the
+// ball is wide (25 / 16.7), so it stepped over part of its path; a second capsule (ID 1, the same Part: one hit record)
+// now runs from where it is back to where it was, the whole path swept (its own frame: Y up, Z its facing)
 void cb_hitbox()
 {
+    float bz;
+    bz = -cm_abs(cm_sx);
     if (cm_type == 1)
     {
         cm_hitbox(cb_damage(), 0, 0, 0, cb_radius(), 0, 0, 0, 0, 1);
+        cm_hitbox_id(1, cb_damage(), 0, 0, 0, cb_radius(), 0, 0, -cm_sy, bz, 1);
     }
     else
     {
         cm_hitbox(cb_damage(), 361, 30, 20, cb_radius(), -cb_half(), 0, cb_half(), 0, 0);
+        cm_hitbox_id(1, cb_damage(), 361, 30, 20, cb_radius(), 0, 0, -cm_sy, bz, 0);
     }
 }
 
@@ -836,11 +857,16 @@ int cb_request()
     return 1;
 }
 
-// hit a fighter: alpha's pillar from the floor under it (60 down), gamma's slab where it is (no surface)
+// hit a fighter: alpha's pillar from the floor under it (60 down), gamma's slab where it is (no surface; v2.6.1: on the
+// surface it had reached, if it hit as it got there)
 void cb_hit_fighter()
 {
     cm_rx = cm_x;
     cm_ry = cm_y;
+    if (cm_touch)
+    {
+        return;
+    }
     cm_rsurf = 0;
     if (cm_type != 1)
     {
@@ -882,22 +908,41 @@ void cm_run()
         VisibilityModule(0x2710, 0);
         return;
     }
-    if (cm_t >= cb_life() || cb_out())
-    {
-        cm_remove();
+    if (cm_t <= 1)                      // v2.6.1: its first frame where it was made (his palm): drawn and hitting there,
+    {                                   // no step before (it was a whole step out on its first drawn frame)
+        cm_sx = 0;
+        cm_sy = 0;
+        cm_place(cm_x, cm_y, 0);
+        ModelModule(0, 0x7d1, cb_scale(), cb_scale(), cb_scale());
+        cb_hitbox();
         return;
     }
-    if (cb_meet())
+    if (cm_touch)                       // v2.6.1: it reached the surface last frame and hit no one on the way: its block
     {
-        cm_x = cm_rx;
-        cm_y = cm_ry;
-        cm_place(cm_x, cm_y, 0);
         cm_phase = 1;
         cm_pt = 0;
         cm_hit_off();
         VisibilityModule(0x2710, 0);
         return;
     }
+    if (cm_t >= cb_life() || cb_out())
+    {
+        cm_remove();
+        return;
+    }
+    if (cb_meet())                      // v2.6.1: was the block at once, from a frame before it got there (the line
+    {                                   // test looks a step ahead): now it goes there, its hitbox swept along that
+        cm_sx = cm_rx - cm_x;           // last part, and the block the frame after unless it hit someone (gamma:
+        cm_sy = cm_ry - cm_y;           // the slab is then made where it hit, on that surface)
+        cm_x = cm_rx;
+        cm_y = cm_ry;
+        cm_place(cm_x, cm_y, 0);
+        cm_touch = 1;
+        cb_hitbox();
+        return;
+    }
+    cm_sx = cm_vx;
+    cm_sy = cm_vy;
     cm_x = cm_x + cm_vx;
     cm_y = cm_y + cm_vy;
     if (cm_t >= cb_gt())

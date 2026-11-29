@@ -245,7 +245,7 @@ def jumps(fdir, out, model, before=None):
 
 def wallrun(fdir, out, model):
     """v2.6: his run turned to the surface as the wall run's MSC turns it (TransN pitched by atan2(N.x x facing, N.y),
-    the feet on the surface): a floor, a 70-degree slope, a wall, each made facing right and left, with the surface
+    v2.6.1: its translation held at 0; the feet on the surface): a floor, a 70-degree slope, a wall, each made facing right and left, with the surface
     drawn; from the game's camera"""
     from PIL import Image
     items, bones, bind = P.load(model)
@@ -258,7 +258,12 @@ def wallrun(fdir, out, model):
             th = math.atan2(nx * lr, ny)
             c, s_ = math.cos(th), math.sin(th)
             pitch = np.array([[1, 0, 0], [0, c, -s_], [0, s_, c]])      # about the model's X (side) axis
-            posed = rot(P.pose(items, bones, bind, run, 10), pitch)
+            # v2.6.1: TransN as the game has it in the wall run (cem_wr_pitch): its rotation replaced by the pitch,
+            # its translation held at 0 (his run's TransN travel, 15 forward at frame 10, slid him into the wall)
+            tn = np.linalg.inv(np.array(omo.world(run, bones, 10)['TransN']))
+            posed = [dict(it, pos=(np.c_[it['pos'], np.ones(len(it['pos']))] @ tn.T)[:, :3], nrm=it['nrm'] @ tn[:3, :3].T)
+                     for it in P.pose(items, bones, bind, run, 10)]
+            posed = rot(posed, pitch)
             if lr < 0:
                 posed = rot(posed, np.diag([-1.0, 1.0, -1.0]))
             img = P.draw(posed, size, (0.0, 0.0, 60.0), 90.0)
