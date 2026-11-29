@@ -60,6 +60,10 @@ typedef struct s4ct_result {
     uint32_t first_bad;
     uint32_t version;    /* the file's game version */
     int update_version;  /* the running game's update title version (-1: unknown); informational since 2.2.1 */
+    uint32_t again;      /* (2.3.3) words already this plugin's from an earlier start of the game (accepted) */
+    uint32_t *restore;   /* (2.3.3) on success: nrestore (address, original, written) triples, malloc'd: the caller
+                          * keeps them for s4ct_restore at the game's end and frees them */
+    uint32_t nrestore;
     char msg[200];
 } s4ct_result;
 
@@ -71,6 +75,10 @@ typedef struct s4ct_result {
  * S4CT_ERR_*. The same algorithm in Python: sm4shclonetool/patchset.py apply_far. */
 int s4ct_apply(const uint8_t *file, uint32_t n, uint64_t tid, int update_version, uint8_t *cave, uint32_t cave_room,
                uint32_t cave_addr, const s4ct_env *env, s4ct_result *res);
+
+/* (2.3.3) put the game's original words back where this plugin's words still are (the hooks are FunctionPatcher's to
+ * remove); list = s4ct_result.restore. Returns the number of words written back. */
+uint32_t s4ct_restore(const uint32_t *list, uint32_t nrestore, const s4ct_env *env);
 
 /* the relocation of one word (kinds S4CT_K_ABS / HA16 / ADDR32; REL24: the branch re-aimed, relative), delta = cave
  * base - link base; 0 if a branch can't reach */

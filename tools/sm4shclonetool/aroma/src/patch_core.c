@@ -136,45 +136,6 @@ int s4ct_apply(const uint8_t *d, uint32_t n, uint64_t tid, int update_version, u
         return S4CT_ERR_ROOM;
     }
     uint32_t delta = base - link;
-    /* every original first */
-    for (uint32_t i = 0; i < nsites; i++) {
-        const uint8_t *s = d + sites + 16ull * i;
-        uint32_t addr = be32(s), orig = be32(s + 4);
-        if (!env->mapped(env->ctx, addr) || env->read(env->ctx, addr) != orig) {
-            if (!res->bad++)
-                res->first_bad = addr;
-        }
-    }
-    if (res->bad) {
-        /* 2.3.2: the patch's own words already there (its absolute words: they don't depend on where the cave goes) =
-         * the tool's patched cross_f.rpx of this project is the executable in use: both routes at once */
-        uint32_t abs_sites = 0, already = 0;
-        for (uint32_t i = 0; i < nsites; i++) {
-            const uint8_t *s = d + sites + 16ull * i;
-            if (be32(s + 12) != S4CT_K_ABS)
-                continue;
-            abs_sites++;
-            if (env->mapped(env->ctx, be32(s)) && env->read(env->ctx, be32(s)) == be32(s + 8))
-                already++;
-        }
-        if (abs_sites && already * 2 > abs_sites) {
-            snprintf(res->msg, sizeof(res->msg), "the clones are already in the game's executable (the tool's patched "
-                     "cross_f.rpx is in use): use the plugin OR the patched cross_f.rpx, not both");
-            return S4CT_ERR_ORIGINAL;
-        }
-        /* 2.3.1: most of the words different = the whole executable is modified (a mod's cross_f.rpx in use,
-         * e.g. through SDCafiine / a code folder), not a different update */
-        if (res->bad * 2 > nsites)
-            snprintf(res->msg, sizeof(res->msg), "%u of %u words not v288's (first 0x%08X): a modified "
-                     "cross_f.rpx is in use (a mod's, e.g. by SDCafiine); use the game's own", res->bad, nsites, res->first_bad);
-        else if (update_version >= 0 && (uint32_t) update_version != version)
-            snprintf(res->msg, sizeof(res->msg), "%u word(s) of the game are not v%u's (first 0x%08X): update v%d is a "
-                     "different build, or another mod is installed", res->bad, version, res->first_bad, update_version);
-        else
-            snprintf(res->msg, sizeof(res->msg), "%u word(s) of the game are not v288's (first 0x%08X: another mod, or "
-                     "the tool's patched cross_f.rpx installed too?)", res->bad, res->first_bad);
-        return S4CT_ERR_ORIGINAL;
-    }
     /* the game's new words and the hooks' replacements, all computed before anything is written */
     uint32_t *words = (uint32_t *) malloc(4u * (nsites ? nsites : 1u));
     if (!words)
@@ -200,6 +161,59 @@ int s4ct_apply(const uint8_t *d, uint32_t n, uint64_t tid, int update_version, u
             words[i] = base + stub_off + S4CT_STUB * j++;   /* the bl hook's stub */
         else
             words[i] = target;
+    }
+    /* every original first */
+    for (uint32_t i = 0; i < nsites; i++) {
+        const uint8_t *s = d + sites + 16ull * i;
+        uint32_t addr = be32(s), orig = be32(s + 4);
+        if (!env->mapped(env->ctx, addr)) {
+            if (!res->bad++)
+                res->first_bad = addr;
+            continue;
+        }
+        uint32_t cur = env->read(env->ctx, addr);
+        if (cur == orig)
+            continue;
+        /* (2.3.3) this plugin's own word from an earlier start of the game: the system can keep the game's code
+         * loaded when it starts again (Smash 4 restarts itself), and only the hooks are taken off at its end */
+        if (be32(s + 12) != S4CT_K_REL24 && cur == words[i]) {
+            res->again++;
+            continue;
+        }
+        if (!res->bad++)
+            res->first_bad = addr;
+    }
+    if (res->bad) {
+        /* 2.3.2: the patch's own words already there (its absolute words: they don't depend on where the cave goes) =
+         * the tool's patched cross_f.rpx of this project is the executable in use: both routes at once */
+        uint32_t abs_sites = 0, already = 0;
+        for (uint32_t i = 0; i < nsites; i++) {
+            const uint8_t *s = d + sites + 16ull * i;
+            if (be32(s + 12) != S4CT_K_ABS)
+                continue;
+            abs_sites++;
+            if (env->mapped(env->ctx, be32(s)) && env->read(env->ctx, be32(s)) == be32(s + 8))
+                already++;
+        }
+        if (abs_sites && already * 2 > abs_sites) {
+            snprintf(res->msg, sizeof(res->msg), "the clones are already in the game's executable (the tool's patched "
+                     "cross_f.rpx is in use): use the plugin OR the patched cross_f.rpx, not both");
+            free(words);
+            return S4CT_ERR_ORIGINAL;
+        }
+        /* 2.3.1: most of the words different = the whole executable is modified (a mod's cross_f.rpx in use,
+         * e.g. through SDCafiine / a code folder), not a different update */
+        if (res->bad * 2 > nsites)
+            snprintf(res->msg, sizeof(res->msg), "%u of %u words not v288's (first 0x%08X): a modified "
+                     "cross_f.rpx is in use (a mod's, e.g. by SDCafiine); use the game's own", res->bad, nsites, res->first_bad);
+        else if (update_version >= 0 && (uint32_t) update_version != version)
+            snprintf(res->msg, sizeof(res->msg), "%u word(s) of the game are not v%u's (first 0x%08X): update v%d is a "
+                     "different build, or another mod is installed", res->bad, version, res->first_bad, update_version);
+        else
+            snprintf(res->msg, sizeof(res->msg), "%u word(s) of the game are not v288's (first 0x%08X: another mod, or "
+                     "the tool's patched cross_f.rpx installed too?)", res->bad, res->first_bad);
+        free(words);
+        return S4CT_ERR_ORIGINAL;
     }
     /* the cave: copied (zeros around it), relocated; the stubs after it */
     uint8_t *c = cave + (base - cave_addr);
@@ -249,8 +263,33 @@ int s4ct_apply(const uint8_t *d, uint32_t n, uint64_t tid, int update_version, u
     }
     res->hooks = nhooks;
     res->stubs = nstubs;
+    /* (2.3.3) what to put back at the game's end */
+    res->restore = (uint32_t *) malloc(12u * (res->words ? res->words : 1u));
+    if (res->restore) {
+        for (uint32_t i = 0; i < nsites; i++) {
+            const uint8_t *s = d + sites + 16ull * i;
+            if (be32(s + 12) == S4CT_K_REL24)
+                continue;
+            uint32_t *t = res->restore + 3u * res->nrestore++;
+            t[0] = be32(s);
+            t[1] = be32(s + 4);
+            t[2] = words[i];
+        }
+    }
     free(words);
-    snprintf(res->msg, sizeof(res->msg), "clone patch applied: %u words, %u hooks, a %u KB cave at 0x%08X",
-             res->words, nhooks, cave_size >> 10, base);
+    snprintf(res->msg, sizeof(res->msg), "clone patch applied%s: %u words, %u hooks, a %u KB cave at 0x%08X",
+             res->again ? " again" : "", res->words, nhooks, cave_size >> 10, base);
     return S4CT_OK;
+}
+
+uint32_t s4ct_restore(const uint32_t *list, uint32_t nrestore, const s4ct_env *env) {
+    uint32_t back = 0;
+    for (uint32_t i = 0; list && i < nrestore; i++) {
+        const uint32_t *t = list + 3u * i;
+        if (env->mapped(env->ctx, t[0]) && env->read(env->ctx, t[0]) == t[2] && t[1] != t[2]) {
+            env->write(env->ctx, t[0], t[1]);
+            back++;
+        }
+    }
+    return back;
 }

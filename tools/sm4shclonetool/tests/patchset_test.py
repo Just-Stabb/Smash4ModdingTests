@@ -372,15 +372,18 @@ def host_harness(work):
     return exe
 
 
-def run_host(exe, work, patch_bytes, memwords, cave_addr, tid, ver, refuse_at=-1):
+def run_host(exe, work, patch_bytes, memwords, cave_addr, tid, ver, refuse_at=-1, again=None):
     """the plugin's C code on this PC: {'rc', 'msg', 'base', ..., 'w': [(addr, word)] written by the plugin, 'p':
     [(addr, replacement, jump, word)] hooks added (the mock FunctionPatcher), 'j': {addr: word} their jump data,
     'changed': the game's words not as they were at the end, 'cave': the cave and its stubs}"""
     pf, mf, cf = (os.path.join(work, n) for n in ('h.patch', 'h.mem', 'h.cave'))
     open(pf, 'wb').write(patch_bytes)
     open(mf, 'wb').write(b''.join(struct.pack('>II', a, w) for a, w in sorted(memwords.items())))
+    envv = dict(os.environ)
+    if again:
+        envv['S4CT_HOST_AGAIN'] = again
     r = subprocess.run([exe, pf, mf, '0x%X' % cave_addr, '0x%X' % tid, str(ver), cf, str(refuse_at)],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=envv)
     out = {'w': [], 'p': [], 'j': {}}
     for line in r.stdout.splitlines():
         k, _, v = line.partition(' ')
@@ -663,6 +666,17 @@ def main():
               (True, False))
         check('2.3.2: the patched rpx in use is named as both routes at once (%s)' % cases[8][1].get('msg'),
               'not both' in cases[8][1].get('msg', ''), True)
+        # (2.3.3) the game starts again with its code still loaded (Smash 4 restarts itself at boot)
+        k1 = run_host(exe, work, pb, mem, FAR_BUF, tid, 304, again='keep')
+        nh = sum(1 for st in ps.sites if st['kind'] == PS.K_REL24)
+        check('2.3.3: a second start with the first start\'s words still in the code (hooks taken off at the end): '
+              'applied again, every hook added again (%s)' % k1.get('msg2'),
+              (k1.get('rc2'), 'again' in k1.get('msg2', ''), int(k1.get('again2', 0)) > 0, k1.get('hooks2')),
+              ('0', True, True, str(nh)))
+        k2 = run_host(exe, work, pb, mem, FAR_BUF, tid, 304, again='restore')
+        check('2.3.3: at the game\'s end the plugin puts every word back (none left: %s), so the next start is a first '
+              'start (%s)' % (k2.get('left'), k2.get('msg2')),
+              (k2.get('left'), k2.get('rc2'), k2.get('again2')), ('0', '0', '0'))
 
     # ---------------------------------------------------------------- Cemu
     text, multi = PS.cemu_patches(ps, [PS.V288_CEMU_HASH])

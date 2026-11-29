@@ -535,7 +535,10 @@ def apply_far(ps, read, write, base, hook):
     if (base - link) % ALIGN:
         raise PatchError('the cave base 0x%08X is not 0x%04X modulo 0x%X' % (base, link % ALIGN, ALIGN))
     delta = (base - link) & 0xFFFFFFFF
-    bad = [s for s in ps.sites if read(s['addr']) != s['orig']]
+    # (2.3.3) a word already this plugin's (an earlier start of the game, its code kept loaded) is accepted, as the
+    # plugin does; the hooks are always taken off at the game's end, so they must be the originals
+    bad = [s for s in ps.sites if read(s['addr']) != s['orig']
+           and (s['kind'] == K_REL24 or read(s['addr']) != site_word(s['new'], s['kind'], delta, s['addr']))]
     if bad:
         raise PatchError('%d word(s) are not the game\'s (first 0x%08X: 0x%08X, expected 0x%08X)'
                          % (len(bad), bad[0]['addr'], read(bad[0]['addr']), bad[0]['orig']))

@@ -9,7 +9,7 @@
  * is the same in Python); removing a patch writes the original back. REFUSE_AT (optional): the index of the hook the
  * mock refuses (-1: none).
  *
- *   plugin_host PATCH MEMDUMP CAVE_ADDR TITLE_ID UPDATE_VERSION OUT_CAVE [REFUSE_AT] > report
+ *   [S4CT_HOST_AGAIN=keep|restore] plugin_host PATCH MEMDUMP CAVE_ADDR TITLE_ID UPDATE_VERSION OUT_CAVE [REFUSE_AT] > report
  *
  * report: "rc N", "msg ...", "base 0x...", "size N", "total N", then "w ADDR WORD" per game word the plugin writes (in
  * order), "p ADDR REPLACEMENT JUMP WORD" per hook added, "j ADDR WORD" per jump data word of the hooks still in place,
@@ -170,6 +170,27 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < m.n; i++)
         changed += m.word[i] != m.orig[i];
     printf("changed %zu\n", changed);
+    /* (2.3.3) S4CT_HOST_AGAIN=keep|restore: the game ends (the hooks taken off, and with "restore" the plugin's
+     * s4ct_restore) and starts again with its code still loaded: the second apply's result */
+    const char *again = getenv("S4CT_HOST_AGAIN");
+    if (rc == S4CT_OK && again) {
+        fp_unhook_all(&m);
+        uint32_t back = 0;
+        if (!strcmp(again, "restore"))
+            back = s4ct_restore(res.restore, res.nrestore, &env);
+        size_t left = 0;
+        for (size_t i = 0; i < m.n; i++)
+            left += m.word[i] != m.orig[i];
+        free(res.restore);
+        s4ct_result r2;
+        int rc2 = s4ct_apply(patch, n, tid, ver, cave, room, cave_addr, &env, &r2);
+        size_t changed2 = 0;
+        for (size_t i = 0; i < m.n; i++)
+            changed2 += m.word[i] != m.orig[i];
+        printf("restored %u\nleft %zu\nrc2 %d\nmsg2 %s\nagain2 %u\nhooks2 %u\nchanged2 %zu\n", back, left, rc2, r2.msg,
+               r2.again, m.npatches, changed2);
+        free(r2.restore);
+    }
     FILE *o = fopen(argv[6], "wb");
     if (o) {
         if (rc == S4CT_OK)

@@ -29,6 +29,12 @@ Cemu's v288) as v304, so the update's number is no longer checked; the plugin st
 the original first and refuses a different build or another mod. Replace `sm4shclonetool.wps` on the SD card; patch
 files are unchanged.
 
+**2.3.3: Smash 4 restarting itself.** On a Wii U the plugin patched the game, Smash 4 restarted itself (as it does
+while booting) with its code still loaded, and at that second start the plugin found its own words from the first and
+refused ("N words not v288's ... a modified cross_f.rpx is in use"). Now the plugin accepts its own words from an
+earlier start ("clone patch applied again"), and when the game ends it puts the game's own words back (the hooks were
+already removed then). Replace `sm4shclonetool.wps`; patch files are unchanged.
+
 **2.3.2: one route at a time.** When the game is already running the tool's patched `cross_f.rpx` (for example
 loaded by SDCafiine) and the plugin is on too, the plugin now says so: "the clones are already in the game's executable
 ... use the plugin OR the patched cross_f.rpx, not both", writing nothing. Use the Aroma plugin with the game's own

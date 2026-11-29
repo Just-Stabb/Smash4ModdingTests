@@ -70,6 +70,8 @@ WUPS_USE_WUT_DEVOPTAB();
 static uint8_t sCave[CAVE_ROOM] __attribute__((aligned(0x40)));
 static uint32_t sWord __attribute__((aligned(0x40)));
 static int sNotify = 0;
+static uint32_t *sRestore = NULL;      /* (2.3.3) s4ct_result.restore of the last apply */
+static uint32_t sRestoreCount = 0;
 static int sPatcher = 0;
 
 /* (2.3) the hooks added through FunctionPatcher (its handle, and the word it writes its jump to the original into) */
@@ -225,6 +227,9 @@ static void apply_patch(uint64_t tid) {
     s4ct_result res;
     int r = s4ct_apply(d, n, tid, update_version(tid), sCave, CAVE_ROOM, (uint32_t) sCave, &env, &res);
     if (r == S4CT_OK) {
+        free(sRestore);
+        sRestore = res.restore;
+        sRestoreCount = res.nrestore;
         say(0, res.msg);
     } else {
         char msg[280];
@@ -262,4 +267,13 @@ ON_APPLICATION_START() {
  * again. (Not at ON_RELEASE_FOREGROUND: the HOME menu leaves the game running, hooked.) */
 ON_APPLICATION_ENDS() {
     game_unhook_all(NULL);
+    /* (2.3.3) and the game's own words back: the system may keep the game's code loaded for its next start (Smash 4
+     * restarts itself at boot), which 2.3 - 2.3.2 then refused as "not v288's" */
+    if (sRestore) {
+        s4ct_env env = {game_read, game_mapped, game_write, NULL, NULL, NULL, NULL};
+        s4ct_restore(sRestore, sRestoreCount, &env);
+        free(sRestore);
+        sRestore = NULL;
+        sRestoreCount = 0;
+    }
 }

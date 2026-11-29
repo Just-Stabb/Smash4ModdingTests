@@ -106,6 +106,12 @@ modified executable: a mod's `code/cross_f.rpx`, for example through SDCafiine o
 written. Start the game with its own executable (turn that mod's code replacement off) to use the plugin. Messages
 stay on screen for 20 seconds (2.3.1) and are also in Aroma's log.
 
+## "N of M words not v288's" right after "clone patch applied"
+
+(Fixed in 2.3.3.) Smash 4 restarts itself while booting, and the system can keep its code loaded across that restart:
+2.3 - 2.3.2 took the hooks off at the game's end but left the other words in place, then refused its own words at the
+next start. 2.3.3 accepts them ("clone patch applied again") and puts the game's words back at the game's end.
+
 ## "the clones are already in the game's executable ... not both"
 
 (2.3.2) The tool's patched `cross_f.rpx` is the executable in use (for example loaded by SDCafiine from your SD card)
