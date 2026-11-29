@@ -745,3 +745,7 @@ which.
 - Mii Fighters, transformations and Mii enemies are not offered as bases.
 - The character-select preview approximates the game's layout when your UI folder has no `chara.lm`, and the
   stage-select grid; ties between equal sort keys are drawn in id order (the game's order for ties is not known).
+- **Merged packs (2.2)**: a merge gives exactly the files and executable outputs a build of the same clones in the
+  same order gives (tested); MSC scripts and CPU AI files keep the numbers they were written with (a moved kind,
+  motion, article or sound id there is not rewritten: `merge_report.txt` lists what moved), and hand edits to shared
+  files are merged per parameter field, text label or script (other files only when they keep their size).
