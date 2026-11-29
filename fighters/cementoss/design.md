@@ -27,6 +27,10 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
   gave him. `at012_AttackAir2` is not assigned.
 - **Crouch / crouch walk:** his MHUR crouch and crouching walk (Smash's squat / squat-walk). Not in Ch101's animation
   folder (MHUR's crouch is probably a shared animation set): asked the user for it.
+- **MHUR's shared animations (base character Ch000, the user's export):** crouch / crouch walk (co150-co156), getting
+  hit (dm102-dm124, dm019 / dm020 / dm023 / dm029), down and get-up (dm030 / dm031 / dm101, dm080 / dm081), stun /
+  grabbed / frozen (dm040, dm055 / dm060 / dm061, dm065-dm067, dm050), roll / tech / items (co050_AvoidF,
+  co055_PassiveAir, co160-co163) replace Mario's retargeted ones (Smash's timings kept).
 - Everything else: Mario's moves for now (the user gives more later).
 
 ## Specials (MHUR Quirk Skills)
