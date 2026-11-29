@@ -5,7 +5,8 @@
   "resampled to 60. frames: 'base' re-times it to Mario's motion's length (his status / script timing kept), a number to that;",
   "pelvis: the pelvis held at that height (cm; standing 73), the pose's own rise left out (MHUR's air motions hold the body",
   "~60 above the ground point); yaw: the body's turn about Y (default ue4_config.json's -72: facing -X, 18 degrees toward the",
-  "camera as Mario's idle); hold: the last frame held that many more frames. Every motion not listed is Mario's, retargeted."
+  "camera as Mario's idle); hold: the last frame held that many more frames. Every motion not listed is Mario's, retargeted.",
+  "v2: yaw -20 (the config): MHUR's forward (the way he moves / attacks) is the model's +Z (the game turns +Z to the fighter's facing), 20 degrees toward the camera; v1's -72 put his front to the camera (user, in game). Taunts -45, the entry / wins as v1. Strips: \"aim\" + \"strip\" (tools/ue4_fighter.py aim_frames: the variant per angle back to back, 13 x 15 degrees from straight down to straight up, his status picks the frame); \"new\": a file Mario's main.pac has no motion for (its slot's animation hash patched: tools/cementoss_cave.py MOTIONS)."
  ],
  "body": {
   "A00Wait1": {"pieces": [["co000_Idle", 0, 56]]},
@@ -39,22 +40,28 @@
   "C00Attack12": {"pieces": [["at002_Attack2", 0, 25]]},
   "C00Attack13": {"pieces": [["at003_Attack3", 0, 60]]},
   "C05AttackAirF": {"pieces": [["at011_AttackAir1", 0, 35]], "pelvis": 73},
-  "D00SpecialN": {"pieces": [["ab001_AimShotSmall", 2, 24]], "frames": "base"},
-  "D00SpecialAirN": {"pieces": [["ab001_AimShotSmall", 2, 24]], "frames": "base", "pelvis": 73},
-  "D01SpecialS": {"pieces": [["sa000_AttackUnique1_0", 0, 31], ["sa002_AttackUnique1_2", 0, 25]], "frames": "base"},
-  "D01SpecialAirS": {"pieces": [["sa010_AttackUniqueAir1_0", 0, 8], ["sa011_AttackUniqueAir1_1", 0, 9],
-                                ["sa013_AttackUniqueAir1_3", 0, 16]], "pelvis": 73, "frames": "base"},
-  "D03SpecialLwStart": {"pieces": [["sa040_AttackUnique3_0", 0, 6]], "frames": "base"},
-  "D03SpecialLwHold": {"pieces": [["sa040_AttackUnique3_0", 5, 23]], "frames": "base"},
-  "D03SpecialLwLight": {"pieces": [["sa040_AttackUnique3_0", 22, 49]], "frames": "base"},
+  "D00SpecialN": {"pieces": [["ai000_AimingIdle", 0, 48]], "frames": 24, "aim": {"weights": {"WaistN": 0.15, "BustN": 0.25, "LShoulderJ": 0.6, "RShoulderJ": 0.6}}, "strip": [-90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75, 90]},
+  "D00SpecialAirN": {"pieces": [["ai000_AimingIdle", 0, 48]], "frames": 24, "pelvis": 73, "aim": {"weights": {"WaistN": 0.15, "BustN": 0.25, "LShoulderJ": 0.6, "RShoulderJ": 0.6}}, "strip": [-90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75, 90]},
+  "D01SpecialS": {"pieces": [["sa000_AttackUnique1_0", 6, 22]]},
+  "D01SpecialAirS": {"pieces": [["sa010_AttackUniqueAir1_0", 0, 99]], "pelvis": 73},
+  "D03SpecialLwStart": {"pieces": [["sa040_AttackUnique3_0", 0, 6]]},
+  "D03SpecialLwHold": {"pieces": [["sa040_AttackUnique3_0", 5, 23]], "frames": 18, "aim": {"weights": {"WaistN": 0.15, "BustN": 0.25, "LShoulderJ": 0.6, "RShoulderJ": 0.6}}, "strip": [-90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75, 90]},
+  "D03SpecialLwLight": {"pieces": [["sa040_AttackUnique3_0", 22, 49]], "aim": {"weights": {"WaistN": 0.15, "BustN": 0.25, "LShoulderJ": 0.6, "RShoulderJ": 0.6}}, "strip": [-90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75, 90]},
   "D03SpecialLwHeavy": {"pieces": [["sa040_AttackUnique3_0", 22, 49]], "frames": "base"},
-  "D03SpecialAirLwStart": {"pieces": [["sa050_AttackUniqueAir3_0", 0, 6]], "pelvis": 73, "frames": "base"},
-  "D03SpecialAirLwHold": {"pieces": [["sa050_AttackUniqueAir3_0", 5, 23]], "pelvis": 73, "frames": "base"},
-  "D03SpecialAirLwLight": {"pieces": [["sa050_AttackUniqueAir3_0", 22, 49]], "pelvis": 73, "frames": "base"},
+  "D03SpecialAirLwStart": {"pieces": [["sa050_AttackUniqueAir3_0", 0, 6]], "pelvis": 73},
+  "D03SpecialAirLwHold": {"pieces": [["sa050_AttackUniqueAir3_0", 5, 23]], "frames": 18, "pelvis": 73, "aim": {"weights": {"WaistN": 0.15, "BustN": 0.25, "LShoulderJ": 0.6, "RShoulderJ": 0.6}}, "strip": [-90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75, 90]},
+  "D03SpecialAirLwLight": {"pieces": [["sa050_AttackUniqueAir3_0", 22, 49]], "pelvis": 73, "aim": {"weights": {"WaistN": 0.15, "BustN": 0.25, "LShoulderJ": 0.6, "RShoulderJ": 0.6}}, "strip": [-90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75, 90]},
   "D03SpecialAirLwHeavy": {"pieces": [["sa050_AttackUniqueAir3_0", 22, 49]], "pelvis": 73, "frames": "base"},
-  "J01AppealHi": {"pieces": [["em002_EmotionAct002", 0, 103]], "yaw": -50},
-  "J01AppealS": {"pieces": [["em007_EmotionAct007", 0, 57]], "yaw": -50},
-  "J01AppealLw": {"pieces": [["em003_EmotionAct003", 0, 50]], "yaw": -50}
+  "J01AppealHi": {"pieces": [["em002_EmotionAct002", 0, 103]], "yaw": -45},
+  "J01AppealS": {"pieces": [["em007_EmotionAct007", 0, 57]], "yaw": -45},
+  "J01AppealLw": {"pieces": [["em003_EmotionAct003", 0, 50]], "yaw": -45},
+  "D00SpecialNShot": {"new": "FitMarioBodyMainD00SpecialNShot", "pieces": [["ab001_AimShotSmall", 2, 24]], "aim": {"weights": {"WaistN": 0.15, "BustN": 0.25, "LShoulderJ": 0.6, "RShoulderJ": 0.6}}, "strip": [-90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75, 90]},
+  "D00SpecialAirNShot": {"new": "FitMarioBodyMainD00SpecialAirNShot", "pieces": [["ab001_AimShotSmall", 2, 24]], "pelvis": 73, "aim": {"weights": {"WaistN": 0.15, "BustN": 0.25, "LShoulderJ": 0.6, "RShoulderJ": 0.6}}, "strip": [-90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75, 90]},
+  "D01SpecialSHold": {"new": "FitMarioBodyMainD01SpecialSHold", "pieces": [["sa001_AttackUnique1_1", 0, 99]]},
+  "D01SpecialSEnd": {"new": "FitMarioBodyMainD01SpecialSEnd", "pieces": [["sa002_AttackUnique1_2", 0, 99]]},
+  "D01SpecialAirSDive": {"new": "FitMarioBodyMainD01SpecialAirSDive", "pieces": [["sa011_AttackUniqueAir1_1", 0, 99]], "pelvis": 73},
+  "D01SpecialAirSLand": {"new": "FitMarioBodyMainD01SpecialAirSLand", "pieces": [["sa012_AttackUniqueAir1_2", 0, 99]]},
+  "D01SpecialAirSEnd": {"new": "FitMarioBodyMainD01SpecialAirSEnd", "pieces": [["sa013_AttackUniqueAir1_3", 0, 99]], "pelvis": 73}
  },
  "bodyentry": {
   "J00Entry": {"pieces": [["ou000_CharaSeleFall", 40, 51], ["ou001_CharaSeleLand", 0, 61]], "frames": "base", "yaw": -40}
@@ -71,6 +78,6 @@
   "A00Wait1": {"pieces": [["co000_Idle", 0, 56]]},
   "A00Wait2": {"pieces": [["co000_Idle", 0, 56]]},
   "A00Wait3": {"pieces": [["co000_Idle", 0, 56]]},
-  "J01AppealS": {"pieces": [["em007_EmotionAct007", 0, 57]], "yaw": -50}
+  "J01AppealS": {"pieces": [["em007_EmotionAct007", 0, 57]], "yaw": -45}
  }
 }

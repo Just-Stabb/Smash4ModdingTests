@@ -585,8 +585,9 @@ def build_model(psk_path, base, out, cfg, tex_id, log=print):
 
 
 # ---------------------------------------------------------------- motions
-def psa_frames(sk, psa_path, cfg, start=0, end=None, lift=0.0, flat=False, pelvis=None, yaw_deg=None):
-    """world (R, P) per bone per frame of a psa, our skeleton, at 30 fps: list of (R list, P list)"""
+def psa_frames(sk, psa_path, cfg, start=0, end=None, lift=0.0, flat=False, pelvis=None, yaw_deg=None, local_fn=None):
+    """world (R, P) per bone per frame of a psa, our skeleton, at 30 fps: list of (R list, P list). local_fn(ue names,
+    quats): changes the UE local rotations of a frame in place before anything else (Cementoss's aim: aim_fn)"""
     names, keys = read_psa(psa_path)
     low = {n.lower(): i for i, n in enumerate(names)}
     s = cfg['scale']
@@ -607,6 +608,8 @@ def psa_frames(sk, psa_path, cfg, start=0, end=None, lift=0.0, flat=False, pelvi
             k = keys[f, j]
             qs.append(k[3:7])
             ps.append(k[0:3])
+        if local_fn is not None:
+            local_fn(ue_names, qs)
         qs[0] = sk.ue_local[ue_names[0]][0]           # the root: its bind (UE's Y-up -> Z-up turn), no root motion
         ps[0] = np.zeros(3)
         # the pelvis (jointroot, the root's child: its local Y is up) lowered by `lift` cm (MHUR's air motions hold
@@ -784,16 +787,66 @@ def stretch(frames, n):
     return out
 
 
+def aim_frames(sk, frames, aim):
+    """an aimed variant (Cementoss v2: his arms follow the stick): each bone in aim["weights"] {bone: share} turned, with
+    everything under it, about the model's side axis (-X: the model faces +Z, so a turn up takes +Z toward +Y) through
+    its own place, by share x aim["angle"] degrees (90 up, -90 down), the bones in the order listed (the waist, the
+    chest, then the arms: the arms end up turned by the sum of their chain's shares)"""
+    ang = aim.get('angle', 0.0)
+    if not ang:
+        return frames
+    names = [b[0] for b in sk.bones]
+    kids = {i: [] for i in range(len(names))}
+    for i, (_n, p, _h, _s) in enumerate(sk.bones):
+        if p >= 0:
+            kids[p].append(i)
+
+    def subtree(i):
+        out, todo = [], [i]
+        while todo:
+            k = todo.pop()
+            out.append(k)
+            todo += kids[k]
+        return out
+    sub = {b: subtree(names.index(b)) for b in aim['weights']}
+    out = []
+    for R, P in frames:
+        R, P = list(R), list(P)
+        for b, share in aim['weights'].items():
+            a = math.radians(ang * share)
+            c, sn = math.cos(a), math.sin(a)
+            Q = np.array([[1, 0, 0], [0, c, sn], [0, -sn, c]])      # about -X: +Z -> (0, sin, cos)
+            piv = np.array(P[sub[b][0]])
+            for k in sub[b]:
+                R[k] = Q @ R[k]
+                P[k] = piv + Q @ (np.array(P[k]) - piv)
+        out.append((R, P))
+    return out
+
+
 def source_frames(sk, anim_dir, spec, cfg, cache):
     """a motion spec's frames on our skeleton at 60 fps: spec = {"pieces": [[psa, first, end (exclusive)], ...]
-    (psa frames, 30 fps), "frames": N (re-timed to N), "hold": K (the last frame held K more frames)}"""
+    (psa frames, 30 fps), "frames": N (re-timed to N), "hold": K (the last frame held K more frames), "aim":
+    {"weights": {bone: share}} with "angle" (aim_frames), "strip": [angles] (the motion once per angle, back to back: a
+    pose strip a status picks from by frame)}"""
+    if spec.get('strip') is not None:
+        out = []
+        for ang in spec['strip']:
+            one = dict(spec)
+            one.pop('strip')
+            one['aim'] = dict(spec['aim'], angle=ang)
+            out += source_frames(sk, anim_dir, one, cfg, cache)
+        return out
     out = []
+    aim = spec.get('aim')
     for name, a, b in spec['pieces']:
         key = (name, a, b, spec.get('lift', 0.0), spec.get('flat', False), spec.get('pelvis'), spec.get('yaw'))
         if key not in cache:
             cache[key] = resample(psa_frames(sk, psa_path(anim_dir, name), cfg, a, b, spec.get('lift', 0.0),
                                              spec.get('flat', False), spec.get('pelvis'), spec.get('yaw')))
         fr = cache[key]
+        if aim:
+            fr = aim_frames(sk, fr, aim)
         out += fr
     if spec.get('frames'):
         out = stretch(out, spec['frames'])
@@ -821,7 +874,20 @@ def build_motions(psk_path, base_fighter, out, cfg, plan, anim_dir, log=print, o
         head = omo.Omo(main[0][1]).head
         fplan = plan.get(folder, {})
         entries = []
-        for name, data in main:
+        # motions the base has no file for (a plan entry with "new": the file name, e.g. Cementoss's aim strips)
+        known = {n[len(prefix):-4] for n, _d in main}
+        extra = [(spec['new'] + '.omo', None) for k, spec in sorted(fplan.items())
+                 if isinstance(spec, dict) and spec.get('new') and k not in known]
+        for name, data in main + extra:
+            if data is None:
+                key = [k for k, sp in fplan.items() if isinstance(sp, dict) and sp.get('new') == name[:-4]][0]
+                if only and key not in only:
+                    continue
+                spec = dict(fplan[key])
+                frames = source_frames(sk, anim_dir, spec, cfg, cache)
+                report[folder + '/' + key] = ('source', len(frames), 0, spec['pieces'])
+                entries.append((name, omo_bytes(head, sk, frames)))
+                continue
             key = name[len(prefix):-4]
             if only and key not in only:
                 continue
@@ -843,7 +909,7 @@ def build_motions(psk_path, base_fighter, out, cfg, plan, anim_dir, log=print, o
             if os.path.exists(path):
                 have = dict(omo.pac_read(path))
                 have.update(dict(entries))
-                entries = [(n, have[n]) for n, _d in main if n in have]
+                entries = [(n, have[n]) for n, _d in main + extra if n in have]
         omo.pac_write(out + '/motion/%s/main.pac' % folder, entries)
         log('%s/main.pac: %d motions (%d from the source)' % (folder, len(entries),
                                                              sum(1 for k, v in report.items() if k.startswith(folder + '/')

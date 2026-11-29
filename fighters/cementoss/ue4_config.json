@@ -2,7 +2,7 @@
  "_comment": "tools/ue4_fighter.py settings for Cementoss (MHUR Ch101) on Mario's base (fighters/cementoss/README.md)",
  "scale": 0.13,
  "hip_ratio": 2.01,
- "yaw": -72.0,
+ "yaw": -20.0,
  "mesh_slot": "Gamemodel",
  "fold": ["hip", "spine"],
  "drop_under": ["face"],

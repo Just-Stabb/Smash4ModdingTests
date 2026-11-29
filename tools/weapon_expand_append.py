@@ -27,7 +27,7 @@ come after OLD's, as weapon_expand.py numbers them) the way weapon_expand.py's b
   entry) and kind_expand.py's descriptor copy +8 pointing at it;
 all in APPEND (weapon_expand.py's own cave is full), after its last used word, or the space --append-at / --append-limit
 names (Cementoss v2: past the text, grown by the same patch). "on_hit" (+ on_hit_bits / nop / nop2) articles get their
-own singleton as weapon_expand.py makes it (Cementoss v2). Not supported (asserted): modules / kirby_copy / spawn_from /
+own singleton as weapon_expand.py makes it, "anims" names each motion slot's animation (Cementoss v2). Not supported (asserted): modules / kirby_copy / spawn_from /
 motions articles, a fighter whose list already exists, bases with copies already.
 
 The switch parsers read the patched form: the descriptor getter's original jump table is still in place after the far
@@ -205,6 +205,15 @@ def build(exe, old_spec, new_spec, append=None):
     vl_new = K.mgr_layout(fcap)[0]['vl'][1]
     descs = W.all_descriptors(img)
     info['descriptors'] = {}
+    # "anims": [name, ...] in a brand-new article's spec: its motion info copy's animation per motion slot (the pack
+    # loader's key, crc32(name, ~0)), else the base's
+    import json
+    import zlib
+    anims = {}
+    for rr in json.load(open(new_spec)).get('kinds', []):
+        for _art, spec in (rr.get('weapons') or {}).items():
+            if isinstance(spec, dict) and spec.get('anims'):
+                anims[K.num(spec['kind'])] = list(spec['anims'])
     for nk in sorted(new):
         bk, r, art = new[nk]
         d = W.descriptor_of(img, bk)
@@ -222,7 +231,10 @@ def build(exe, old_spec, new_spec, append=None):
             struct.pack_into('>II', mib, 0, e_at if cnt else ents, cnt)
             B.data(m_at, bytes(mib), 'weapon 0x%X motion info' % nk)
             if cnt:
-                B.data(e_at, img.blob(ents, 8 * cnt), 'weapon 0x%X motions' % nk)
+                eb = bytearray(img.blob(ents, 8 * cnt))
+                for i, nm in enumerate(anims.get(nk, [])[:cnt]):      # "anims": each motion's animation (Cementoss v2)
+                    struct.pack_into('>I', eb, 8 * i, zlib.crc32(nm.encode(), 0xFFFFFFFF))
+                B.data(e_at, bytes(eb), 'weapon 0x%X motions' % nk)
             struct.pack_into('>I', blob, 8, m_at)
         sub = img.w(d + 0x14)
         if sub:

@@ -286,10 +286,18 @@
       "ai": "base",
       "ui": {"id": 66, "name": "Cementoss", "subtitle": "Pro Hero"},
       "weapons": {
-        "cemball": {"kind": "0x1A5", "base": "fireball", "max": 8, "on_hit": 3, "on_hit_bits": "0x17"},
-        "cempillar": {"kind": "0x1A6", "base": "fireball", "max": 8, "on_hit": 0, "on_hit_bits": "0x1F"},
-        "cemwall": {"kind": "0x1A7", "base": "fireball", "max": 16, "on_hit": 0, "on_hit_bits": "0x1F"},
-        "cemslab": {"kind": "0x1A8", "base": "fireball", "max": 4, "on_hit": 0, "on_hit_bits": "0x1F"}
+        "cemball": {"kind": "0x1A5", "base": "fireball", "max": 8, "on_hit": 3, "on_hit_bits": "0x17",
+                    "anims": ["FitCementossCemballMain", "FitCementossCemballMain", "FitCementossCemballMain",
+                              "FitCementossCemballMain"]},
+        "cempillar": {"kind": "0x1A6", "base": "fireball", "max": 8, "on_hit": 0, "on_hit_bits": "0x1F",
+                      "anims": ["FitCementossCempillarL1", "FitCementossCempillarL2", "FitCementossCempillarL3",
+                                "FitCementossCempillarL1"]},
+        "cemwall": {"kind": "0x1A7", "base": "fireball", "max": 16, "on_hit": 0, "on_hit_bits": "0x1F",
+                    "anims": ["FitCementossCemwallL1", "FitCementossCemwallL2", "FitCementossCemwallL3",
+                              "FitCementossCemwallL1"]},
+        "cemslab": {"kind": "0x1A8", "base": "fireball", "max": 4, "on_hit": 0, "on_hit_bits": "0x1F",
+                    "anims": ["FitCementossCemslabL1", "FitCementossCemslabL2", "FitCementossCemslabL3",
+                              "FitCementossCemslabL1"]}
       }
     }
   ],
