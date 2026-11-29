@@ -13,6 +13,9 @@ console puts the game".)
 
 ## 2.4: where the console puts the game
 
+**Confirmed on a real Wii U (2026-11-29):** a project rebuilt with 2.4 and the 2.4 `.wps` patches the game and the
+clones work on console (Aroma, title 0005000010144F00, update v304).
+
 What 2.3.6's report from a Wii U showed (title 0005000010144F00, update v304, whose `cross_f.rpx` is the v288 file Cemu
 runs): the game's code was mapped at 0x0C000000 - 0x0FFFFFFF, nothing at 0x02000000; the patch's original words were
 found at 0x0C000000 + (address - 0x02000000), 52 of the first 64. A Wii U loads the executable's code at 0x0C000000 (the
