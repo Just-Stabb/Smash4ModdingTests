@@ -11,6 +11,7 @@ across, energy 1 up / down); energy 2 (air control) zeroed every frame of the mo
 and back after (unless a roll-off holds it). Nothing out of the area, behind him, too high, in another aerial, or on the
 ground. Exits 1 on a failure.
 """
+import math
 import os
 import struct
 import sys
@@ -136,6 +137,323 @@ def run_fair(path, opp, lr=1.0, motion=0x69, situation=2, frames=24, end_status=
     return trace, g
 
 
+# ===================================================================================================== v2
+SRC = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'cementoss.c')
+
+
+def names_of(src):
+    import re
+    text = open(src).read()
+    fns = re.findall(r'^(?:void|int|float)\s+(\w+)\s*\(', text, re.M)
+    gls = re.findall(r'^(?:int|float)\s+(\w+);', text, re.M)
+    return {n: i for i, n in enumerate(fns)}, {n: i for i, n in enumerate(gls)}
+
+
+class V2Game:
+    """the modules his v2 code reads / writes"""
+    def __init__(self):
+        self.vars = {0x0F000000: 0.0, 0x0F000001: 0.0}
+        self.lr = 1.0
+        self.sit = 0
+        self.held = False
+        self.motion = 0
+        self.mlog = []
+        self.spawns = []
+        self.energy = {1: [0.0, 0.0], 2: [0.0, 0.0], 3: [0.0, 0.0]}
+        self.hit = []
+        self.turns = 0
+        self.floor = True
+        self.postures = []
+
+    def sys(self, sid, a):
+        if sid == 0x17 and len(a) == 2 and a[0] == 0:              # WorkModuleF(0, id)
+            return f2i(self.vars.get(a[1], 0.0))
+        if sid == 0x16:
+            if a[0] == 0 and len(a) == 3:                          # WorkModule(0, value, id): set float
+                v = i2f(a[1])
+                self.vars[a[2]] = v
+                if a[2] == 0x0F0003D4:                             # LINE_TEST: answer
+                    self.vars[a[2]] = 1.0 if self.floor else 0.0
+                return 0
+            if a[0] == 0x15:
+                return 1
+            return 0
+        if sid == 0x18:
+            if a == [1]:
+                return self.sit
+            return 0
+        if sid == 0xE:
+            if a[:2] == [0x2712, 1]:
+                return int(self.held)
+            return 0
+        if sid == 0xA:
+            if a[0] == 1:
+                return f2i(math.atan2(i2f(a[1]), i2f(a[2])))
+            if a[0] == 4:
+                return f2i(math.cos(i2f(a[1])))
+            if a[0] == 5:
+                return f2i(math.sin(i2f(a[1])))
+            if a[0] == 0:
+                return f2i(math.sqrt(max(i2f(a[1]), 0.0)))
+            return 0
+        if sid == 0x15 and a == [0]:
+            return f2i(self.lr)
+        if sid == 0x14:
+            if a == [0x2710]:
+                self.lr = -self.lr
+                self.turns += 1
+            return 0
+        if sid == 0x12:
+            if a[0] == 0x1:
+                self.motion = a[1]
+                self.mlog.append(('change', a[1], i2f(a[2])))
+            elif a[0] == 0x7:
+                return self.motion
+            elif a[0] == 0x2713:
+                self.mlog.append(('frame', self.motion, i2f(a[1])))
+            elif a[0] == 0x3:
+                self.motion = a[1]
+            return 0
+        if sid == 0x10 and a[0] == 0x11:
+            e = a[1]
+            if e in (2, 3):
+                self.energy[e] = [i2f(a[2]), i2f(a[3])]
+            elif e == 1:
+                self.energy[1] = [0.0, i2f(a[2])]
+            return 0
+        if sid == 0x11 and len(a) == 2:
+            e = self.energy.get(a[1], [0.0, 0.0])
+            return f2i(e[0] if a[0] == 0xA else e[1])
+        if sid == 0x20 and a[0] == 0x2710:                         # ArticleModule generate
+            self.spawns.append((a[1],) + tuple(self.vars.get(0x0F000318 + k, 0.0) for k in range(4)))
+            self.vars[0x0F000318] = 0.0                            # the article takes its code (its first frame)
+            return 1
+        if sid == 0x2D:
+            self.hit.append(tuple(a))
+            return 0
+        return 0
+
+
+def v2_vm(path):
+    vm = TVM(path)
+    vm.game = g = V2Game()
+    vm.changes = []
+    vm.at[0xDEAD0000] = 'STATUS'
+    vm.g[11] = 0xDEAD0000
+    fns, gls = names_of(SRC)
+    vm.F = lambda n, *a: vm.call(vm.func(fns[n]), list(a))
+    vm.G = lambda n: vm.g.get(gls[n], 0)
+    vm.GF = lambda n: i2f(vm.g.get(gls[n], 0))
+    vm.SET = lambda n, v: vm.g.__setitem__(gls[n], v if isinstance(v, int) else f2i(v))
+    return vm, g
+
+
+def v2_tests(path, check):
+    import json
+    # ---- magazines (level 1): alpha 5 / beta 1 / gamma 2; a shot: delay then one reload a period; emptied: the penalty
+    vm, g = v2_vm(path)
+    vm.g[4] = 0
+    vm.F('cem_v2_frame')
+    check((vm.G('cem_sh_a'), vm.G('cem_sh_b'), vm.G('cem_sh_g')) == (5, 1, 2), 'level 1 magazines full: 5 / 1 / 2')
+    check(vm.F('cem_can_a') == 1, 'alpha usable with shots')
+    vm.F('cem_use', 0)
+
+    def run(n):
+        for _ in range(n):
+            vm.F('cem_v2_frame')
+    run(60 + 149)
+    check(vm.G('cem_sh_a') == 4, 'alpha: 4 shots 209 frames after a shot (delay 60 + reload 150 not yet over)')
+    run(1)
+    check(vm.G('cem_sh_a') == 5, 'alpha: the 5th back at frame 210 (1 s delay + 2.5 s)')
+    for _ in range(5):
+        vm.F('cem_use', 0)
+    check(vm.G('cem_sh_a') == 0 and vm.F('cem_can_a') == 0, 'alpha emptied: no special N (the input check)')
+    run(120 + 509)
+    check(vm.G('cem_sh_a') == 0, 'alpha penalty: still empty at 629 frames (2 s + 8.5 s)')
+    run(1)
+    check(vm.G('cem_sh_a') == 5, 'alpha penalty over at 630: full again')
+    w = vm.F('cem_hud_word', 0)
+    check(w == 5 + 8 * 5, 'HUD word full alpha: 45 (%d)' % w)
+    vm.F('cem_use', 2)
+    run(90 + 270)
+    w = vm.F('cem_hud_word', 2)
+    check(w % 8 == 1 and (w // 64) % 101 == 50 and (w // 6464) % 2 == 0,
+          'HUD word gamma mid-reload: 1 shot, 50 left (%d)' % w)
+    # beta: one shot = emptied = its penalty (4 s after 3 s)
+    vm.F('cem_use', 1)
+    check(vm.G('cem_ph_b') == 3 and (vm.F('cem_hud_word', 1) // 6464) % 2 == 1, 'beta: its one shot -> penalty (HUD bit)')
+    run(180 + 240)
+    check(vm.G('cem_sh_b') == 1, 'beta back after 3 s + 4 s')
+    # levels (v3's menu): every value by level
+    vm.SET('cem_lv_a', 9)
+    vm.SET('cem_lv_b', 4)
+    vm.SET('cem_lv_g', 9)
+    check([vm.F('cem_max', k) for k in range(3)] == [7, 2, 2], 'level 9 / 4 / 9 maxima 7 / 2 / 2')
+    check([vm.F('cem_reload', k) for k in range(3)] == [150, 180, 420] and
+          [vm.F('cem_penalty', k) for k in range(3)] == [510, 360, 540], 'reloads / penalties by level')
+    run(61)
+    check(vm.G('cem_sh_a') == 5 and vm.G('cem_ph_a') == 2, 'a level up starts reloading the new shots')
+    check((vm.F('cem_hud_word', 0) // 12928) % 3 == 2, 'HUD variation L3 at level 9')
+    # ---- aiming (stick -> degrees along his facing, 13 steps)
+    for (x, y, lr), (deg, k, turned) in (((0.0, 0.0, 1.0), (0, 6, 0)), ((0.7, 0.7, 1.0), (45, 9, 0)),
+                                         ((0.0, -1.0, 1.0), (-90, 0, 0)), ((0.0, 1.0, 1.0), (90, 12, 0)),
+                                         ((-0.7, 0.7, -1.0), (45, 9, 0)), ((-0.9, 0.0, 1.0), (0, 6, 1)),
+                                         ((0.4, -0.4, 1.0), (-45, 3, 0))):
+        vm, g = v2_vm(path)
+        g.lr = lr
+        g.vars[0x0F000260], g.vars[0x0F000111] = x, y
+        vm.F('cem_read_aim')
+        a = vm.GF('cem_aim')
+        check(abs(a - deg) < 0.01 and vm.F('cem_step') == k and g.turns == turned,
+              'aim stick (%.1f, %.1f) facing %+d: %.1f deg, step %d, turned %d' % (x, y, lr, a, vm.F('cem_step'), g.turns))
+    # ---- alpha: held until released (or 180 frames), the shot strip, the ball spawned with its aim / code
+    vm, g = v2_vm(path)
+    vm.g[4] = 0x152
+    vm.F('cem_v2_frame')
+    vm.g[18] = 0
+    g.held = True
+    g.vars[0x0F000260], g.vars[0x0F000111] = 0.7, 0.7
+    vm.F('cem_a_main')
+    for _ in range(30):
+        vm.F('cem_a_loop')
+    fr = [m for m in g.mlog if m[0] == 'frame'][-1]
+    # (31 loop frames: func_78 runs the loop once in the main)
+    check(fr[1] == 0x211 and fr[2] == 9 * 24 + 31 % 24, 'alpha hold: strip 0x211 at variant 9 (45 deg) frame %s' % (fr,))
+    g.held = False
+    for _ in range(4):
+        vm.F('cem_a_loop')
+    check(not g.spawns, 'alpha: nothing spawned before the throw frame')
+    vm.F('cem_a_loop')
+    vm.F('cem_a_loop')
+    check(len(g.spawns) == 1 and g.spawns[0][0] == 5 and g.spawns[0][1] == 1 + 16 and abs(g.spawns[0][4] - 45) < 0.01,
+          'alpha: the ball (article 5, code 17, aim 45 on screen) at the throw: %s' % (g.spawns,))
+    check(vm.G('cem_sh_a') == 4, 'alpha: one shot spent')
+    for _ in range(50):
+        vm.F('cem_a_loop')
+    check(vm.changes and vm.changes[-1][0] == 0, 'alpha: back to Wait at the shot strip\'s end')
+    vm, g = v2_vm(path)
+    vm.F('cem_v2_frame')
+    g.held = True
+    vm.F('cem_a_main')
+    n = 1                               # (the main's own run of the loop)
+    while vm.G('cem_ph') == 0 and n < 400:
+        vm.F('cem_a_loop')
+        n += 1
+    check(n == 180, 'alpha: a hold ends by itself after 180 frames (%d)' % n)
+    # ---- gamma: start 10, hold (stall in the air), fling: the push away from the aim, momentum x 1.1
+    vm, g = v2_vm(path)
+    vm.F('cem_v2_frame')
+    vm.g[18] = 2
+    g.held = True
+    g.energy[3] = [1.0, 0.0]
+    g.energy[1] = [0.0, -2.0]
+    g.vars[0x0F000260], g.vars[0x0F000111] = 1.0, 0.0
+    vm.F('cem_g_main')
+    for _ in range(12):
+        vm.F('cem_g_loop')
+    check(abs(g.energy[1][1] + 0.6) < 1e-6, 'gamma hold in the air: the fall held at 0.6 (stall)')
+    g.held = False
+    g.energy[1] = [0.0, -0.5]
+    for _ in range(7):
+        vm.F('cem_g_loop')
+    check(len(g.spawns) == 1 and g.spawns[0][1] == 2 + 16, 'gamma: its ball (code 18) at the fling')
+    check(abs(g.energy[3][0] - (1.0 * 1.1 - 1.2)) < 1e-4 and abs(g.energy[1][1] - (-0.5 * 1.1)) < 1e-4,
+          'gamma: momentum x 1.1, pushed 1.2 away from the aim (%.3f, %.3f)' % (g.energy[3][0], g.energy[1][1]))
+    # ---- beta: the wall's steering rules
+    def beta(sticks, lr=1.0, x=0.0, floor=True):
+        vm, g = v2_vm(path)
+        vm.F('cem_v2_frame')
+        g.lr = lr
+        g.floor = floor
+        g.vars[0x0F000000] = x
+        vm.g[4] = 0x153
+        vm.F('cem_b_begin')
+        dirs = []
+        for sx, sy, n in sticks:
+            g.vars[0x0F000260], g.vars[0x0F000111] = sx, sy
+            for _ in range(n):
+                vm.F('cem_b_grow')
+                vm.F('cem_v2_frame')
+                dirs.append(vm.G('cem_wdir'))
+        return vm, g, dirs
+    vm, g, d = beta([(0.0, 0.0, 4), (-1.0, 0.0, 4)])
+    check(set(d) == {1}, 'beta: no straight reversal, never back behind its start on its first line (all right)')
+    check(abs(vm.GF('cem_wx') - (14.0 + 8 * 2.5)) < 1e-4, 'beta: the tip 2.5 a frame from 14 in front')
+    vm, g, d = beta([(0.0, 0.0, 2), (0.0, 1.0, 4), (-1.0, 0.0, 4)])
+    check(d[2] == 3 and d[-1] == 2 and vm.G('cem_wturn') == 1 and len(g.spawns) == 3,
+          'beta: up -> into the screen, then left after a Z turn (behind the start allowed): 3 sections')
+    check(abs(vm.GF('cem_wz') + 10.0) < 1e-4, 'beta: 4 frames in = Z -10')
+    vm, g, d = beta([(0.0, 1.0, 20)])
+    check(abs(vm.GF('cem_wz') + 35.0) < 1e-4 and d[-1] == 3, 'beta: never past 36 deep (held at -35)')
+    vm, g, d = beta([(0.0, 0.0, 30)], lr=-1.0, x=0.0)
+    check(set(d) == {2} and abs(vm.GF('cem_wx') + 14.0 + 30 * 2.5) < 1e-4, 'beta facing left: grows left')
+    vm, g, d = beta([(0.0, 0.0, 6)], floor=False)
+    check(vm.GF('cem_wlen') == 0.0, 'beta: no floor ahead (a ledge): it waits')
+    # around his body: out (Z+), left behind him... no: in front of the camera, back onto the plane on his left, then
+    # right along the plane toward him: it goes around him (in, along, back out) instead of through him
+    vm, g, d = beta([(0.0, -1.0, 4), (-1.0, 0.0, 14), (0.0, 1.0, 4), (1.0, 0.0, 30)])
+    tail = d[22:]
+    check(3 in tail and 4 in tail and tail[-1] == 1 and vm.G('cem_wdet') == 0 and vm.GF('cem_wx') > 8.0,
+          'beta: on the plane heading through him: around him (in, along, out) and on past him (x %.1f)' % vm.GF('cem_wx'))
+    # ---- air tech: Jump in tumble after hitstun, once a stint, the timed intangibility, the held direction
+    def tech(stick=(0.0, 0.0), lr=1.0, hitstun=0.0, speed=(10.0, 5.0)):
+        vm, g = v2_vm(path)
+        vm.F('cem_v2_frame')
+        vm.g[4] = 0x4C
+        vm.g[18] = 2
+        g.sit = 2
+        g.lr = lr
+        g.vars[0x0F000040] = hitstun
+        g.vars[0x0F000332], g.vars[0x0F000333] = speed
+        g.vars[0x0F000260], g.vars[0x0F000111] = stick
+        vm.g[24] = 0x200000
+        r = vm.F('cem_tech_try')
+        return vm, g, r
+    vm, g, r = tech()
+    check(r == 1 and vm.changes[-1][0] == 0x157, 'tech: Jump in tumble (hitstun over) -> status 0x157')
+    vm, g, r = tech(hitstun=5.0)
+    check(r == 0 and not vm.changes, 'tech: not while hitstun runs')
+    vm, g, r = tech()
+    r2 = vm.F('cem_tech_try')
+    check(r2 == 0, 'tech: once per stint')
+    g.sit = 0
+    vm.g[4] = 0
+    vm.F('cem_v2_frame')
+    g.sit = 2
+    vm.g[4] = 0x4C
+    check(vm.F('cem_tech_try') == 1, 'tech: again after landing')
+    for stick, lr, want in (((0.0, 0.0), 1.0, (0.0, 0.0)), ((1.0, 0.0), 1.0, (1.0, 0.0)), ((-1.0, 0.0), 1.0, (-1.0, 0.0)),
+                            ((0.0, 1.0), 1.0, (0.0, 1.0)), ((0.0, -1.0), 1.0, (0.0, -1.0)),
+                            ((0.7, 0.7), 1.0, (0.7071, 0.7071)), ((-0.7, -0.7), -1.0, (-0.7071, -0.7071)),
+                            ((1.0, 0.0), -1.0, (1.0, 0.0))):
+        vm, g, r = tech(stick, lr)
+        vm.F('cem_tech_main')
+        dx, dy = want
+        e3, e1 = g.energy[3][0], g.energy[1][1]
+        ok = abs(e3 - (10.0 * 0.3 + 2.0 * dx)) < 1e-3 and abs(e1 - (5.0 * 0.3 + 2.0 * dy)) < 1e-3
+        for _ in range(7):              # (+ the main's own run: frame 8)
+            vm.F('cem_tech_loop')
+        e3b = g.energy[3][0]
+        vm.F('cem_tech_loop')
+        ok2 = abs(g.energy[3][0] - (e3b - 1.5 * dx)) < 1e-3
+        check(ok and ok2,
+              'tech stick (%.1f, %.1f) facing %+d: speed x0.3 + 2.0 along it (shift 1.5 x 8 + 0.5 kept), then 0.5 '
+              'kept (%.2f, %.2f)' % (stick[0], stick[1], lr, e3, e1))
+    vm, g, r = tech()
+    vm.F('cem_tech_main')
+    acted = None
+    for f in range(1, 26):
+        vm.g[24] = 0
+        before = len(vm.changes)
+        vm.F('cem_tech_loop')
+        if len(vm.changes) > before and acted is None:
+            acted = f
+    check((2, 10) in g.hit and acted == 24, 'tech: intangible its first 10 frames; Fall at its end (frame 25: 24 loops + the main\'s)')
+    vm.F('cem_tech_end')
+    check(g.hit[-2:] == [(2, 0), (0x2710, 0)], 'tech: leaving it (an aerial / double jump / air dodge out of it, or '
+                                               'its end) clears the intangibility: nothing carried')
+
+
 def main():
     path = sys.argv[1]
     fails = []
@@ -188,6 +506,7 @@ def main():
         vm.call(vm.func(47))
         check(vm.changes == [[0x25, 1]] and (([0x2710] in g.posture) == turned),
               'forward tilt input, %s: status %s, turned %s' % (what, vm.changes, [0x2710] in g.posture))
+    v2_tests(path, check)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
 

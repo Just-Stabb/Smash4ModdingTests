@@ -36353,7 +36353,7 @@ void func_2245()
     sv_set_mem(0x1, 0x2, 0x155, cem_end);
     sv_set_mem(0x1, 0x2, 0x154, func_2289);
     sv_set_mem(0x1, 0x2, 0x156, func_2285);
-    sv_set_mem(0x1, 0x2, 0x157, cem_end);
+    sv_set_mem(0x1, 0x2, 0x157, cem_tech_end);
     sv_set_mem(0x1, 0x2, 0x158, func_2284);
     sv_set_mem(0x1, 0x2, 0x14d, func_2290);
 }
@@ -38809,14 +38809,21 @@ void cem_nop()
 // ---------------------------------------------------------------- the air tech (MHUR's co055_PassiveAir; the user)
 // Jump pressed while tumbling (DamageFall 0x4C: hitstun over; SELF_HITSTUN 0x0F000040 <= 0) does the tech instead of a
 // double jump (his jumps untouched): status 0x157 (F.L.U.D.D.'s charge status, free since v2), motion 0x22A
-// (FitMarioBodyMainF05PassiveAir, tools/cementoss_cave.py MOTIONS). Intangible cem_tech_xlu() frames, his speed x
-// cem_tech_slow() at once (gravity as normal), actions from cem_tech_act() (or its end), once per airborne stint (again
-// after he lands, grabs a ledge or is hit).
+// (FitMarioBodyMainF05PassiveAir, tools/cementoss_cave.py MOTIONS). Intangible its first cem_tech_xlu() frames, only in
+// the tech (leaving it ends it: cem_tech_end), his speed x
+// cem_tech_slow() at once (gravity as normal), then along the stick held at its start (8 ways, neutral none): a shift of
+// cem_tech_shift_v() x cem_tech_shift_frames() and a small push (cem_tech_keep()) kept; actions from cem_tech_act() (or
+// its end), once per airborne stint (again after he lands, grabs a ledge or is hit).
 int cem_tech_used;
-int cem_tech_xlu() { return 10; }
+int cem_tech_xlu() { return 10; }        // intangible the flip's first 10 frames, only in the tech (cem_tech_end clears it)
 int cem_tech_act() { return 16; }
 int cem_tech_len() { return 25; }       // co055 0-13 at 60 fps
 float cem_tech_slow() { return 0.3f; }
+int cem_tech_shift_frames() { return 8; }     // the user: a small move along the held direction ...
+float cem_tech_shift_v() { return 1.5f; }     // ... 12 units over the first 8 frames ...
+float cem_tech_keep() { return 0.5f; }        // ... then this much speed that way, kept (gravity / friction as normal)
+float cem_tdx;
+float cem_tdy;
 
 void cem_tech_reset()
 {
@@ -38844,6 +38851,12 @@ int cem_tech_try()
 int cem_tech_loop()
 {
     cem_t += 1;
+    if (cem_t == cem_tech_shift_frames() + 1 && (cem_tdx != 0 || cem_tdy != 0))
+    {
+        // the shift over: the small push stays (cem_tech_keep())
+        KineticModule(0x11, 0x3, KineticModuleF(0xa, 0x3) - cem_tech_shift_v() * cem_tdx, 0);
+        KineticModule(0x11, 0x1, KineticModuleF(0xb, 0x1) - cem_tech_shift_v() * cem_tdy);
+    }
     if (global18 == 0)
     {
         func_16(0x17, 0);               // landed: a light landing
@@ -38861,18 +38874,47 @@ int cem_tech_loop()
     return 0;
 }
 
+// leaving the tech: no intangibility carried into what he does next (the user)
+void cem_tech_end()
+{
+    HitModule(0x2, 0);
+    HitModule(0x2710, 0);
+}
+
+// the tech's direction: the stick on the frame it starts (screen; neutral: none), a unit vector
+void cem_tech_dir()
+{
+    float x;
+    float y;
+    float n;
+    x = WorkModuleF(0, 0x0f000260);
+    y = cem_stick_y();
+    n = x * x + y * y;
+    cem_tdx = 0;
+    cem_tdy = 0;
+    if (n < 0.0625f)
+    {
+        return;
+    }
+    n = cem_sqrt(n);
+    cem_tdx = x / n;
+    cem_tdy = y / n;
+}
+
 void cem_tech_main()
 {
     float vx;
     float vy;
-    vx = WorkModuleF(0, 0x0f000332);    // his speed now (SPEED_X / SPEED_Y: every energy)
-    vy = WorkModuleF(0, 0x0f000333);
+    vx = WorkModuleF(0, 0x0f000332) * cem_tech_slow();    // his speed (SPEED_X / SPEED_Y: every energy), cut
+    vy = WorkModuleF(0, 0x0f000333) * cem_tech_slow();
     cem_t = 0;
+    cem_tech_dir();
     KineticModule(0, 0);
     GroundModule(0x2710, 0x5);
-    KineticModule(0x11, 0x3, vx * cem_tech_slow(), 0);
+    // the held direction: a shift (cem_tech_shift_v() a frame for cem_tech_shift_frames()) plus the small push kept
+    KineticModule(0x11, 0x3, vx + (cem_tech_shift_v() + cem_tech_keep()) * cem_tdx, 0);
     KineticModule(0x11, 0x2, 0, 0);
-    KineticModule(0x11, 0x1, vy * cem_tech_slow());
+    KineticModule(0x11, 0x1, vy + (cem_tech_shift_v() + cem_tech_keep()) * cem_tdy);
     HitModule(0x2, cem_tech_xlu());
     MotionModule(0x1, 0x22a, 0, 1.0f);
     func_78(cem_tech_loop);

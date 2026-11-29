@@ -567,6 +567,32 @@ def article_scripts(out):
             acmd.ACMDFile({acmd.crc(n): [acmd.Command(acmd.END)] for n in scr}).save(os.path.join(d, f))
 
 
+# ---------------------------------------------------------------- v2: the specials' body scripts
+# His specials are MSC (cementoss.c "Cementoss v2"): the strips' frames are set from his status, so no ACMD hitbox /
+# article / effect runs on them; Mario's scripts on those slots (the fireball, cape, F.L.U.D.D.) emptied, and the slots
+# that got his own animations (tools/cementoss_cave.py MOTIONS) named after them (motion.mtable; ModAnimNames.txt)
+V2_EMPTIED = ['specialn', 'specialairn', 'specials', 'specialairs', 'speciallwstart', 'speciallwhold', 'speciallwlight',
+              'specialairlwstart', 'specialairlwhold', 'specialairlwlight']
+V2_SLOTS = {0x212: 'SpecialNShot', 0x216: 'SpecialAirNShot', 0x21A: 'SpecialSHold', 0x21B: 'SpecialSEnd',
+            0x21E: 'SpecialAirSDive', 0x21F: 'SpecialAirSLand', 0x220: 'SpecialAirSEnd', 0x22A: 'PassiveAir'}
+
+
+def v2scripts(a):
+    body = os.path.join(a.out, 'script', 'animcmd', 'body')
+    mt = os.path.join(body, 'motion.mtable')
+    tab = bytearray(open(mt, 'rb').read())
+    for slot, name in V2_SLOTS.items():
+        struct.pack_into('>I', tab, 4 * slot, acmd.crc(name))
+    open(mt, 'wb').write(bytes(tab))
+    for f in ('game', 'effect', 'sound', 'expression'):
+        path = os.path.join(body, f + '.bin')
+        g = acmd.ACMDFile.load(path)
+        for n in V2_EMPTIED + [v.lower() for v in V2_SLOTS.values()]:
+            g.scripts[acmd.crc(n)] = [acmd.Command(acmd.END)]
+        g.save(path)
+    print('v2 scripts: %d emptied, %d slots named (%s)' % (len(V2_EMPTIED), len(V2_SLOTS), ', '.join(V2_SLOTS.values())))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -592,12 +618,15 @@ def main():
     p.add_argument('out')
     p = sub.add_parser('msc')
     p.add_argument('out')
+    p = sub.add_parser('v2scripts')
+    p.add_argument('out')
     p = sub.add_parser('articles')
     p.add_argument('src')
     p.add_argument('mario')
     p.add_argument('out')
     a = ap.parse_args()
-    {'models': models, 'motions': motions, 'scripts': scripts, 'vl': vl, 'msc': msc, 'articles': articles}[a.cmd](a)
+    {'models': models, 'motions': motions, 'scripts': scripts, 'vl': vl, 'msc': msc, 'articles': articles,
+     'v2scripts': v2scripts}[a.cmd](a)
 
 
 if __name__ == '__main__':
