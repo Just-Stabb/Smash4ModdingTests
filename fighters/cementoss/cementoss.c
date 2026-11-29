@@ -1788,6 +1788,7 @@ void func_82()
     cem_jab_frame();       // Cementoss v2.5: his jab chain (bugs 32 / 36)
     cem_lift();            // Cementoss v2.5: onto a block growing up under him (bug 33)
     cem_jsq_frame();       // Cementoss v2.5: forward air kept from the jumpsquat (bug 39)
+    cem_wr_frame();        // Cementoss v2.6: into the wall run; a wall jump's momentum
 }
 
 float func_83()
@@ -36363,7 +36364,7 @@ void func_2243()
     sv_set_mem(0x1, 0, 0x154, func_2286);
     sv_set_mem(0x1, 0, 0x156, func_2255);
     sv_set_mem(0x1, 0, 0x157, func_2253);
-    sv_set_mem(0x1, 0, 0x158, func_2254);
+    sv_set_mem(0x1, 0, 0x158, cem_wr_pre);     // Cementoss v2.6: the wall run (was F.L.U.D.D.'s shot, func_2254)
 }
 
 void func_2244()
@@ -36374,7 +36375,7 @@ void func_2244()
     sv_set_mem(0x1, 0x1, 0x154, func_2287);
     sv_set_mem(0x1, 0x1, 0x156, func_2276);
     sv_set_mem(0x1, 0x1, 0x157, cem_tech_main); // Cementoss v2: the air tech (was F.L.U.D.D.'s charge, unused since v2)
-    sv_set_mem(0x1, 0x1, 0x158, func_2272);
+    sv_set_mem(0x1, 0x1, 0x158, cem_wr_main);  // Cementoss v2.6: the wall run (func_2272)
 }
 
 void func_2245()
@@ -36385,14 +36386,14 @@ void func_2245()
     sv_set_mem(0x1, 0x2, 0x154, func_2289);
     sv_set_mem(0x1, 0x2, 0x156, func_2285);
     sv_set_mem(0x1, 0x2, 0x157, cem_tech_end);
-    sv_set_mem(0x1, 0x2, 0x158, func_2284);
+    sv_set_mem(0x1, 0x2, 0x158, cem_wr_end);   // Cementoss v2.6 (func_2284)
     sv_set_mem(0x1, 0x2, 0x14d, func_2290);
 }
 
 void func_2246()
 {
     sv_set_mem(0x1, 0x3, 0x153, cem_nop);       // Cementoss v2: the cape's air stall gone (func_2262)
-    sv_set_mem(0x1, 0x3, 0x158, func_2275);
+    sv_set_mem(0x1, 0x3, 0x158, cem_nop);      // Cementoss v2.6 (func_2275: F.L.U.D.D.'s push back)
 }
 
 void func_2247()
@@ -37704,6 +37705,232 @@ void cem_jsq_frame()
     {
         cem_fair_jsq = 0;
     }
+}
+
+// ---- v2.6: the WALL RUN (design.md "Wall run": the user; MHUR's wall dash, BP_ActionWallDash). Dashing or running
+// (Dash 0x3 / Run 0x4) holding the way he runs into a wall carries him on up it, following the surface like Pikachu's
+// Thunder Jolt: up walls and steep slopes, round convex edges, over the top onto the floor above (there: Run again);
+// never along a ceiling; 7 s at most (the user). Status 0x158 (F.L.U.D.D.'s shot, free since v2): in the air, no stage
+// collision (ground correction 0) and no kinetic energy: his MSC places him on the surface every frame with the
+// stage line test (LINE_*), from his feet point P on it and its normal N (into the air), moving cem_wr_v() along the
+// tangent T = facing x (N.y, -N.x):
+//   1. a surface ahead (a concave corner: the wall at the floor's end, a steeper face): a ray from P + N along T;
+//   2. else the surface under the next point Q = P + T v: a ray from Q + 3N to Q - 3N;
+//   3. else round a convex edge: a ray from Q - 3N back along -T (the top of a wall: the floor above);
+//   4. else he runs off it: Fall with the run's velocity.
+// MHUR (BP_ActionWallDash): the dash's speeds (BP_SetSpeedEasy(_actionDash_InitialSpeed, _LastSpeed, _AccelSpan):
+// ParamDB ActionParamTable Ch101 Dash 800 -> 1000 cm/s over 4 s: 1.74 -> 2.175 a frame over 240 frames), gravity
+// off, the run animation (his co010_RunFront: the user; MHUR plays its dash loop) turned to the surface, and only a
+// jump (AirJumpBegin) or another wall dash may follow it (its BP_IsEnableShiftAction): no attacks / specials on it.
+// The jump off it: his regular jump (Jump 0xB, his MHUR jump motion: the user) carrying the run's velocity T v plus
+// MHUR's wall jump (BP_ActionWallJump: along the wall's normal WallJumpInitialSpeed 600 cm/s = 1.305 a frame, up
+// WallJumpHeight 250 cm = 32.6 risen: 2.38 a frame under his gravity), the air speed cap off while the stick holds
+// the way he goes (the roll-off's: global64). Letting go of the stick drops him off; a hit ends it (the status goes).
+// The model turned with TransN (joint 0: ModelModule(1, 0, pitch, 0, 0, 1), as Ryu's MSC turns his joint 2).
+// v2.6's own state (the 128-global limit) lives in other statuses' globals (none of them runs meanwhile): P in
+// cem_wx / cem_wy (beta's), N in cem_tdx / cem_tdy (the tech's), the speed in cem_aim; the jump's velocity in
+// cem_wz / cem_wfy with cem_wseg -1 (beta's) until the Jump status takes it
+int cem_wr_max() { return 420; }        // 7 s (the user)
+float cem_wr_v0() { return 1.74f; }     // MHUR Dash 800 cm/s
+float cem_wr_v1() { return 2.175f; }    // ... 1000 cm/s
+float cem_wr_span() { return 240.0f; }  // ... over DashAccelSpan 4 s
+float cem_wr_push() { return 1.305f; }  // WallJumpInitialSpeed 600 cm/s, along the normal
+float cem_wr_rise() { return 2.384f; }  // WallJumpHeight 250 cm (32.6) under his gravity (fighter_param 0x18 0.08715)
+float cem_wr_sign() { return 1.0f; }    // the pitch's sign (ModelModule's rotation sense: not seen in game yet)
+
+int cem_wr_lt(float x0, float y0, float x1, float y1)      // the stage's solid lines between two points (world)
+{
+    WorkModule(0, x0, 0x0f0003d0);
+    WorkModule(0, y0, 0x0f0003d1);
+    WorkModule(0, x1, 0x0f0003d2);
+    WorkModule(0, y1, 0x0f0003d3);
+    WorkModule(0, 1.0f, 0x0f0003d4);
+    return WorkModuleF(0, 0x0f0003d4) > 0.5f;
+}
+
+void cem_wr_take()                      // P and N from the last line test
+{
+    cem_wx = WorkModuleF(0, 0x0f0003d6);
+    cem_wy = WorkModuleF(0, 0x0f0003d7);
+    cem_tdx = WorkModuleF(0, 0x0f0003d9);
+    cem_tdy = WorkModuleF(0, 0x0f0003da);
+}
+
+void cem_wr_pitch(float deg)
+{
+    ModelModule(0x1, 0, deg * cem_wr_sign(), 0, 0, 0x1);
+}
+
+// into it: in Dash / Run on the ground, the stick held his way, a wall (a face toward him, not a floor) just ahead
+void cem_wr_frame()
+{
+    float lr;
+    float x;
+    float y;
+    if (global4 == 0xb && cem_wseg == -1)
+    {
+        cem_wseg = 0;                   // a wall jump's first frame: its velocity (the run's + MHUR's push / rise)
+        cem_set_speed(cem_wz, cem_wfy);
+        WorkModule(0x13, 0x1, 0x20000044);
+        global64 = 1;                   // the air speed cap off while the stick holds his way (the roll-off's)
+        rolloff_dir = 0;
+        return;
+    }
+    if (cem_wseg == -1 && global4 != 0x158 && global4 != 0xb)
+    {
+        cem_wseg = 0;                   // (its jump never came: dropped)
+    }
+    if (global4 != 0x3 && global4 != 0x4 || global18 != 0)
+    {
+        return;
+    }
+    lr = PostureModuleF(0);
+    if (WorkModuleF(0, 0x0f000260) * lr < 0.6f)
+    {
+        return;
+    }
+    x = WorkModuleF(0, 0x0f000000);
+    y = WorkModuleF(0, 0x0f000001);
+    if (cem_wr_lt(x, y + 4.0f, x + lr * 8.0f, y + 4.0f) == 0)
+    {
+        return;
+    }
+    if (WorkModuleF(0, 0x0f0003d9) * lr > -0.5f || WorkModuleF(0, 0x0f0003da) > 0.7f || WorkModuleF(0, 0x0f0003da) < -0.3f)
+    {
+        return;                         // not a wall facing him
+    }
+    cem_wx = WorkModuleF(0, 0x0f0003d6);
+    cem_wy = y;
+    cem_tdx = WorkModuleF(0, 0x0f0003d9);
+    cem_tdy = WorkModuleF(0, 0x0f0003da);
+    func_16(0x158, 0);
+}
+
+int cem_wr_pre()
+{
+    StatusModule(0x5, 0x2, 0x32, 0, 0, 0x1, 0, 0, 0, 0);
+    StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x1, 0, 0x400, 0);
+    return 0;
+}
+
+void cem_wr_main()
+{
+    cem_t = 0;
+    cem_ph = 0;
+    cem_aim = cem_wr_v0();
+    KineticModule(0, 0);
+    GroundModule(0x2710, 0);
+    KineticModule(0xc, 0x1);
+    cem_set_speed(0, 0);
+    MotionModule(0x1, 0x12, 0, 1.0f);
+    cem_wr_place();
+    func_78(cem_wr_loop);
+}
+
+void cem_wr_place()                     // his feet at P, his body turned to N
+{
+    WorkModule(0, cem_wx + cem_tdx * 0.05f, 0x0f000000);
+    WorkModule(0, cem_wy + cem_tdy * 0.05f, 0x0f000001);
+    cem_wr_pitch(MathF(0x1, cem_tdx * PostureModuleF(0), cem_tdy) * 57.29578f);
+}
+
+void cem_wr_end()
+{
+    cem_wr_pitch(0);
+    KineticModule(0xb, 0x1);
+}
+
+void cem_wr_off(int status, float vx, float vy)       // off it: upright, air physics, his velocity, that status
+{
+    cem_wr_pitch(0);
+    KineticModule(0, 0);
+    GroundModule(0x2710, 0x5);
+    KineticModule(0xb, 0x1);
+    cem_set_speed(vx, vy);
+    func_16(status, 0);
+}
+
+int cem_wr_loop()
+{
+    float lr;
+    float tx;
+    float ty;
+    float qx;
+    float qy;
+    float v;
+    cem_t += 1;
+    lr = PostureModuleF(0);
+    v = cem_aim;
+    tx = lr * cem_tdy;
+    ty = -lr * cem_tdx;
+    if (global24 & 0x200000 || global24 & 0x100000 && ControlModule(0x271c))
+    {
+        // the jump: his regular jump with the run's velocity plus MHUR's wall jump push / rise
+        cem_wz = tx * v + cem_tdx * cem_wr_push();
+        cem_wfy = ty * v + cem_tdy * cem_wr_push() + cem_wr_rise();
+        cem_wseg = -1;
+        cem_wr_pitch(0);
+        KineticModule(0xb, 0x1);
+        GroundModule(0x2710, 0x5);
+        func_16(0xb, 0);
+        return 0;
+    }
+    if (cem_t > cem_wr_max() || WorkModuleF(0, 0x0f000260) * lr < 0.2f && cem_stick_y() < 0.2f)
+    {
+        cem_wr_off(0xe, tx * v + cem_tdx * 0.5f, ty * v + cem_tdy * 0.5f);    // 7 s up / let go: off it
+        return 0;
+    }
+    cem_aim = cem_wr_v0() + (cem_wr_v1() - cem_wr_v0()) * cem_min_f((float)cem_t / cem_wr_span(), 1.0f);
+    if (cem_wr_lt(cem_wx + cem_tdx, cem_wy + cem_tdy, cem_wx + cem_tdx + tx * (v + 1.0f), cem_wy + cem_tdy + ty * (v + 1.0f)))
+    {
+        cem_wr_take();                  // 1. a face ahead (a concave corner)
+    }
+    else
+    {
+        qx = cem_wx + tx * v;
+        qy = cem_wy + ty * v;
+        if (cem_wr_lt(qx + cem_tdx * 3.0f, qy + cem_tdy * 3.0f, qx - cem_tdx * 3.0f, qy - cem_tdy * 3.0f))
+        {
+            cem_wr_take();              // 2. on along it
+        }
+        else if (cem_wr_lt(qx - cem_tdx * 3.0f, qy - cem_tdy * 3.0f, qx - cem_tdx * 3.0f - tx * (v + 3.0f),
+                           qy - cem_tdy * 3.0f - ty * (v + 3.0f)))
+        {
+            cem_wr_take();              // 3. round a convex edge
+        }
+        else
+        {
+            cem_wr_off(0xe, tx * v, ty * v);                // 4. run off it
+            return 0;
+        }
+    }
+    if (cem_tdy < -0.3f)
+    {
+        cem_wr_off(0xe, 0, 0);          // a ceiling: never along one
+        return 0;
+    }
+    cem_wr_place();
+    if (cem_tdy > 0.7f)
+    {
+        cem_wr_pitch(0);                // a floor (over the top): running on
+        GroundModule(0x2710, 0x1);
+        func_16(0x4, 0);
+        return 0;
+    }
+    if (MotionModule(0x2712))
+    {
+        MotionModule(0x1, 0x12, 0, 1.0f);   // the run loops
+    }
+    return 0;
+}
+
+float cem_min_f(float a, float b)
+{
+    if (a < b)
+    {
+        return a;
+    }
+    return b;
 }
 
 void cem_ftilt_jab()
