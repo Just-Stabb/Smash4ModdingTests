@@ -564,7 +564,13 @@ def check_params(inst, name, kind, base, vanilla, ult_param, labels, rep):
         except (OSError, KeyError, ValueError):
             js = (1.0, 1.0)
         so = US.stats_override(name)     # port.json stats.override (Incineroar's 263, fighter_params_v2)
-        want = US.values(US.entry(ult_param, labels, base.get('ult', name)), js, so)
+        try:
+            want = US.values(US.entry(ult_param, labels, base.get('ult', name)), js, so)
+        except SystemExit:
+            # not an Ultimate fighter (Cementoss: a My Hero Ultra Rumble model on Mario's base): no stats to expect
+            rep.add('INFO', 'P2 stats-ultimate', 'kind 0x%X: no fighter_kind_%s in Ultimate\'s fighter_param.prc (not an '
+                    'Ultimate port): P2 / P4 don\'t apply' % (kind, base.get('ult', name)))
+            return
         if so:
             rep.add('INFO', 'P2 stats-ultimate', 'kind 0x%X: port.json stats.override keeps %s over Ultimate\'s' % (
                 kind, ', '.join('%d %s %s' % (i, US.MAP[i][0], v) for i, v in sorted(so.items()))))

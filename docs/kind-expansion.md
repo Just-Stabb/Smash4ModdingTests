@@ -208,6 +208,13 @@ the new spec changes are the patch; then `kirby_copy_pool_cave.py` again on the 
 load / unload cases). `test` runs the cave tests the same way. First used for Byleth (exe_v46n -> exe_v46o,
 fighters/master/README.md).
 
+**Kind 0x48 (Cementoss, exe_v46z_gkb21 -> gkb21_cem2, fighters/cementoss/README.md):** adding a kind re-lays all of
+kind_expand's cave (strings first, then the tables, switches and cases), so every table moves. Other caves that wrote
+*into* that region must be redone at the new place: kirby_copy_pool_cave.py (run again on the result) and Greninja's
+descriptor case (`gekkouga_clone_cave.py` `DESC_TABLE` + 4 x 0x30: the descriptor switch table moved 0x04BAA208 ->
+0x04BAB614; its entry 0x30 set to his case 0x04BF49E0 again). The incremental build's "N differ from the executable" list
+names these words. sound_alias_cave.py's cave (0x04BAE000) doesn't move; a new kind's alias row is three words in it.
+
 ### Adding a fighter to a pack that already has one
 
 How Sephiroth v1 (`build/sephiroth_v1_test.zip`) was built on top of Supamario (v5 data, test 18

@@ -37471,8 +37471,8 @@ void cem_ftilt_jab()
 float cem_fair_reach() { return 40.0f; }   // the area: 40 in front of him (the user)
 float cem_fair_back()  { return 2.0f; }    // ... from 2 behind his feet
 float cem_fair_half()  { return 20.0f; }   // ... 20 above / below his feet
-int   cem_fair_detect(){ return 2; }       // the target is looked for up to this frame
-int   cem_fair_home()  { return 5; }       // homing frames (the user: about 1 - 5, before the hit)
+float cem_fair_detect(){ return 2.0f; }    // the target is looked for up to this frame
+float cem_fair_home()  { return 5.0f; }    // homing frames (the user: about 1 - 5, before the hit)
 float cem_fair_hit()   { return 16.0f; }   // the forward air's first hit frame (tools/cementoss_build.py FAIR)
 float cem_fair_gap()   { return 9.0f; }    // stop this far in front of the target (the hand hitbox reaches ~9)
 float cem_fair_vmax()  { return 4.0f; }    // the homing speed's most (units a frame; his run is Mario's 1.6)

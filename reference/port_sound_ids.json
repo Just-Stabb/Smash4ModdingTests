@@ -137,6 +137,21 @@
     "snd_vc_Master_c07": 46215,
     "snd_vc_Master_ouen": 46194
    }
+  },
+  "cementoss": {
+   "kind": "0x48",
+   "cap": "Cementoss",
+   "base": "mario",
+   "alias": {
+    "se": 2004,
+    "vc": 6001,
+    "ouen": 6086
+   },
+   "banks": {
+    "snd_se_Cementoss": 46224,
+    "snd_vc_Cementoss": 46225,
+    "snd_vc_Cementoss_ouen": 46226
+   }
   }
  }
 }
