@@ -49,6 +49,9 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
 
 ## Wall run (the user, after v2.4; planned for v2.6)
 
+Based on how Iida runs on walls in MHUR and on the "Wall Runner" T.U.N.I.N.G. (the user): take its behaviour and
+values from MHUR's data for Iida / that tuning where they exist.
+
 - Dashing or running while holding the dash's direction carries him on, up walls and other surfaces (cement blocks
   too), like Pikachu's Thunder Jolt following the terrain: up walls and over the top onto the floor above (walls and
   ledges; not along ceilings), for at most 7 seconds.
