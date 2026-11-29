@@ -67,9 +67,10 @@ website; the user may give others later).
   except after turning into Z and coming back onto the stage plane, or onto his own body, where it goes around him
   (the user: around him, not through him). Collision is where the wall crosses the stage plane.
 - **Down special = gamma, Structural Slab** (`sa040` ground, `sa050` air). Fires a cement ball that becomes a platform
-  where it hits. Arms-forward part (about f5-22) loops while held and aimed; the fling plays on release. Waits for the
-  special button's release, aimed with the stick, arms follow the aim. Pushes him slightly away from the aimed
-  direction, a slight air stall, keeps his momentum and multiplies it slightly.
+  where it hits. **As in MHUR (the user, v2.4): no hold.** It fires at once, the animation plays straight through at
+  MHUR's timing, the ball leaves at the montage's projectile notify; the aim is the stick at the press (front half
+  only), the arms posed for it. (Before v2.4: held and aimed, fired on release.) Pushes him slightly away from the
+  aimed direction, a slight air stall, keeps his momentum and multiplies it slightly.
 - **Up special:** the user makes it.
 - **Special action** (`sp000_SpecialAction0`, icon `T_ui_SpecialSkill_Ch101`): unused for now.
 
