@@ -37,6 +37,8 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
   As in MHUR, the tech moves him a small distance in the direction held when he techs and gives a very small speed in
   that direction (defaults: launch momentum x0.3, a ~12-unit shift over ~8 frames, then +0.5 units/frame; neutral: no
   shift).
+  The tech's invulnerability lingers into whatever he does out of it (a timer from the tech's start; defaults: 20
+  frames invulnerable, actionable from frame 10).
 - Everything else: Mario's moves for now (the user gives more later).
 
 ## Specials (MHUR Quirk Skills)
