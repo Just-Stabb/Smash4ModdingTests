@@ -7,7 +7,123 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
-## Status: v2.3 (`scratchpad/cementoss_v2_3.zip`, over v2.2): the user's round-2 bugs 18 - 22
+## Status: v2.4 (`scratchpad/cementoss_v2_4.zip`, over v2.3): the user's round-3 bugs 23 - 32, gamma as MHUR's, MHUR executable values
+
+### v2.4
+
+Install over v2.3: `INSTALL_TO_code/cross_f.rpx` = **exe_v46z_gkb21_cem7** (sha1 f5161734...: cem6 plus the cave's
+slab kind, the grounded carry and the HUD alpha; every trap kept: Greninja's descriptor case 0x04BAB6D4, the Kirby
+copy-pool hooks, the sound-alias row 0x04BAE12C, weapon kinds 0x1A5 - 0x1A8), `INSTALL_TO_data/fighter/cementoss`
+(the articles' models / motions / scripts / MSC, his MSC and body scripts; the sound bank from the v2.4 build).
+Sources: **MHUR data** = the uploads (ParamDB, montages, Projectile blueprints, meshes); **MHUR exe** = MHUR's
+executable read statically (`scratchpad/cem2/mhur_exe_values.md`: READ = at an address, INFERRED = a reading); **user**
+= the user's design / bug reports; **guess** = mine.
+
+- **23 (blocks took no damage)**: his own attacks: every body hitbox writes its damage (jabs x2: user) to VAR_23 while
+  out, his MSC passes it to the blocks, and the block his attack's point reaches takes it once an attack. Opponents:
+  a block takes damage from an opponent whose attack status (jab 3, tilt / dash 8, smash 15: a guess per status
+  group) puts him within reach, once a status; the detector's clanks (8: guess) stay. Hit shake on damage. Cement
+  never damages cement (Clang 0). **Approximation**: no real hurtbox; an opponent's hit is inferred from his status
+  and distance, not from his hitbox. The reliable route is a native hurtbox (the hydrant / tree way: weapon HitModule
+  slot 6 / DamageModule slot 20), not built (Greninja's clone hurtbox attempt crashed in v3 / v4), untested.
+- **24 (riding from the ground)**: a fighter standing at a block's base as it grows under him is carried up on its top
+  (the carry tests the block's old footprint), never teleported aside; side growth only pushes (cave tests).
+- **25 (the slab)**: gamma's slab is a new cave kind (op 3): solid sides and underside, a top that is a drop-through
+  platform (line attributes 0x800 | 0x2000); a fighter who drops through is left alone inside it (cave tests: landing,
+  dropping through, side, underside).
+- **26 (HUD)**: the skill HUD at 75 % alpha (user).
+- **27 / 31 (pillars on walls / ceilings; the pillar's near side didn't draw)**: no turns (0x2717 did nothing in game)
+  and no facing change (an article's model keeps its made facing: port_check W9). The pillar has 8 variants: 0 - 2 the
+  standing L1 - L3 (up), 3 lying along +Z (out of a wall the made facing's way), and their copies turned 180 degrees
+  (4 - 6 about X: down from a ceiling; 7 about Y: out of a wall the other way). v2.3's ceiling / left-wall pillars
+  moved a Tip the other way, which mirrors the mesh: drawn inside out (front faces culled, back faces showing, the
+  user's screenshot). Worse, every standing pillar was inside out already: MHUR's Z-up mesh read with Y and Z swapped
+  is a mirror, and the triangles kept umodel's order (the wall's and slab's axis swaps are rotations, so they drew).
+  Now every triangle is wound counter-clockwise seen from its normals' side, checked on the grown variant
+  (`cementoss_build.py wind_out`): 652 / 652 front-facing outward on every pillar variant, 268 / 268 wall, 44 / 44 slab;
+  MHUR's three meshes are closed (no open face). Motion k shows variants k and k + 4; the MSC scales the unused one to
+  nothing (`ModelModule(0, joint, 0, 0, 0)`; if that override didn't take, it is a flat sliver inside the surface).
+  Renders (back faces culled as the material says: 1029): `previews/faces.png` (each case 30 degrees off the game's
+  camera, then from behind; v2.3's for comparison: its floor pillar shows its inside), `previews/blocks.png` (last two
+  rows: floor, ceiling, both walls made facing right / left, wall, slab; front and back).
+- **28 (half size)**: pillar and wall at half MHUR's (user); the slab unchanged. Pillar 12.4 wide x **37.6** long
+  (MHUR exe: ACement's length 576 cm x LevelScale, 0x1441b17a0, halved; v2.4's first cut used the mesh's 497.6 cm);
+  wall section 21.6 x **34.8** (MHUR exe: ARiseCement 533 cm x MaxScale, 0x1442a5d90; MaxScale is DB data: 1
+  taken; halved); slab 65.3 x 6.5 (MHUR data).
+- **29 (voice lines)**: each special its own MHUR skill lines (table below). MHUR exe (ACB): each skill cue is a
+  SwitchSelector on the skill's visual level over S / M / L line sets, each a RandomNoRepeat: alpha says its S lines
+  below level 8 and its M lines from 8 (MHUR: HIGH = L, not in his bank: M stands in), gamma S at levels 1 - 2 and M
+  from 3 (MHUR: MIDDLE from 3), beta S and M both (no level data in the uploads); never the same line twice in a row.
+- **30 (alpha's ball vanished on a hit)**: alpha's ball ignores its hit status (a fighter, a shield, a reflect or a
+  clank all report it, and none removes it now), hits each fighter once (its hitbox's hit record: rehit 0) with no
+  flinch, flies on until it meets a surface (its pillar there) or passes a blast line (StageData 0 - 3: removed), 10 s
+  at most. Gamma's ball keeps v2.3's: it forms its slab on hitting an opponent (user). Tests: through two fighters, then
+  the wall's pillar asked for; past the right blast line, gone. Also fixed: the ball's line test took passable
+  platforms when rising and not when falling (the other way round from its comment).
+- **32 (jab 2 / 3 unusable)**: found by running his Attack status (Mario's func_263 / 267 / 268 / 270, combo type 1, 3
+  jabs) in the MSC test with the built ACMD's flags and real input patterns. Mario's jab goes on only on a press while
+  the combo flag 0x2100000D is on (or the button held through a hit); v2.2 opened it at MHUR's chain frame (28 of 85),
+  so a press during the swing, MHUR's way, was lost; and with Mario's 0x21000013 set at the same frame, the starting
+  press held to 28 restarted jab 1 (both reproduced in the test). Now (MHUR data: the montages' ANS_AttackComboInputSpan
+  and AN_AttackComboChain): a new press any time from the jab's 2nd frame to the input span's end (jab 1 33.4, jab 2
+  28.0) is kept (`cem_jab_input` in func_267) and the next jab starts at the chain frame (jab 1 28, jab 2 23: Smash
+  frame 29 / 24, MHUR's 28.4 / 23.1); a press after the span does nothing (the ACMD closes the flag at 34 / 29) until
+  Smash's IASA (44 / 36), where a press starts a jab again; no held restart; held through a hit still chains (Smash's).
+  MHUR's input span starts at 14.2 / 17.4: presses from the start are the coordinator's / user's rule. Ch000's
+  BP_ActionAttack's own buffering wasn't read (its Kismet isn't decoded for this).
+- **Gamma (user: "make gamma act like how it does in MHUR")**: no hold (MHUR exe: BP_ActionAttack_Unique3 fires at
+  once and plays sa040 / sa050 to its end). The aim is the stick at the press, set once (the arms posed for it); the
+  ball leaves at the montage's AN_ProjectileNotify (clip 0.733 s at its x2 time stretch: Smash frame 24; MHUR data);
+  the move ends at AN_AttackEnd (frame 70). Kept from the user's design: pushed 1.2 away from the aim, the air stall
+  until the throw (fall at most 0.6), momentum x 1.1.
+- **MHUR exe values folded in**: the balls' hit capsules (alpha r 64 cm = 8.35; gamma r 96 cm = 12.5, half-height
+  144 cm: a capsule +-6.3 along its Y; the offsets -30 / -40 cm not applied); a pillar / wall section cut short where a
+  sweep along its growth meets the stage (ACement / ARiseCement: a ceiling or the wall across; `cm_free`, test: a
+  ceiling 11 up -> 11 long); the wall section grows linearly (ARiseCement's Tick) with its hitbox only while rising;
+  the air tech actionable at 0.4 s (24 frames: BP_ActionDelay(0.4)) and its push at MHUR's 800 -> 200 cm/s (1.74 ->
+  0.435 a frame) along the user's stick direction (the user's rules kept: tumble only, Jump, intangible only in the
+  flip, x0.3; MHUR's +200 cm/s vertical pop left out: the user's neutral moves nothing). Not used: block HP (MHUR
+  `体力` is DB data, not uploaded), the x10 self-damage multiplier (INFERRED), beta's generator steps (spacing, count,
+  interval: DB data), Damage / Attack pools' no-repeat (they are Smash sound sequences, which pick by weight).
+- Still guesses: block health (40 / 50 / 30), the opponents' damage per status group and their reach, his attack's
+  reach to cement, rise / spread times and curves (MHUR's scaleInfo is DB data), ball speeds, alpha's hold limit (3 s;
+  MHUR: none), beta's hold (1.5 s) and 3 sections, the ball's lifetime cap (alpha 10 s), the tech's 10 intangible
+  frames.
+
+#### Voice: every MHUR in-battle cue (VoCh101) and where it plays
+
+| MHUR cue | Smash event | how |
+|---|---|---|
+| AttackUnique1 S_0-2 / M_0-2 | alpha (neutral special) at the throw | MSC `cem_vc_a`: S below level 8, M from 8 |
+| AttackUnique2 S_0-2 / M_0-2 | beta (side special) at the wall's start on the ground | MSC `cem_vc_b` |
+| AttackUniqueAir2 S_0-2 / M_0 | beta in the air (the dive) | MSC `cem_vc_b_air` |
+| AttackUnique3 S_0-2 / M_0-2 | gamma (down special) at the throw | MSC `cem_vc_g`: S at levels 1 - 2, M from 3 |
+| Attack1 / AttackAir1 / AttackS / AttackM _0-2 | his attacks' voice (soundseq 7: jabs, tilts, aerials) | Mario's attack voice picks, equal weights |
+| AttackL / AttackL2 _0-2 | strong attacks (soundseq 8: smashes, jab 3) | Mario's strong-attack picks |
+| AttackCharge_0-1 | a smash attack's charge | tones 019 / 020 |
+| DamageMedium_0-4 | damage (soundseq 9) | Mario's damage voice pick |
+| DamageBlowOff_0-2, DamageHard_0-4 | launched (soundseq 10, DamageFly01 / 02, MissFoot01) | Mario's fly voice pick |
+| DamageDead | star KO (Damage_hoshikie), MissFoot02 | tone |
+| DamageSurprise_0-2 | teetering (Ottotto, FuraFura; soundseq 6) | MHUR: in order (Sequential); Smash's sequence picks at random |
+| DamageKnockDown_0 | asleep / dizzy (FuraSleep) | tone |
+| ItemGet_0 | a heavy item picked up (HeavyGet) | tone |
+| Climb_0 | a ledge caught (CliffCatch) | tone |
+| Recover | a tech (Passive) | tone |
+| Jump_0 | swimming up (SwimUp) | tone |
+| Win; Out ResultS / ResultA | the win poses (Win01 - 03) | tones |
+| Cmc Emotion002 / 007 / 003 | up / side / down taunt | soundseq 11 - 13 |
+
+Unused, and why: **AttackUnique1-3 L** and the **UniqueAir1 / Air3** lines (not in his bank yet: 30 more tones; alpha
+level 8+ says M instead of L; alpha / gamma in the air use their ground pools); **AttackUnique1-3 b S/M/L** (MHUR's
+second-phase lines, e.g. a skill's follow-up: his specials have one voiced moment each); **Assult / AssultFinish**
+(MHUR's assault rush: no such move); **AttackKill / AttackFinish / AttackProjectile** (Smash has no KO-hit / finisher
+/ projectile voice event: his specials voice their own); **PlusUltraH / V, SpAction*** (Plus Ultra: his Final Smash,
+not made yet); **CardUse*** (MHUR's cards: v3); **OutOfAmmo** (a press on an empty magazine: a good fit, not in his
+bank yet); **DamageLight, DamageElectric / Ice / Captured / Seal / DeadPoisonFog** (Smash plays one damage voice
+pick for every damage kind); **Dash, Jump_1-4, Land, LandHigh, ClimbUp, Getup, Guard, GuardPoint0** (Smash fighters
+have no voice on these: Mario's bank has none); **AppearSolo / Squad / SquadMember, Respawn, RespawnThank, Dying*,
+DeadMember, Rescue*, SallyDecide, SidekickJoining, Pin_* (27 callouts), Lose** (MHUR's team / match flow: Smash has no
+such events; the results screen's loser has no voice); **ItemUse*** (Smash has no item-use voice).
 
 ### v2.3
 

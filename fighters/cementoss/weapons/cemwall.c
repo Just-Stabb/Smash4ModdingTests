@@ -1087,6 +1087,40 @@ void cm_place(float x, float y, float z)
     PostureModule(0x3, x + cm_shake_x(), y, z);
 }
 
+// v2.4 (MHUR's executable, ACement 0x1441b17a0 / ARiseCement 0x1442a5d90: a sweep from the base along the growth, cut
+// short where it is blocked): the free length from (x, y) along (dx, dy) up to len (the stage's solid lines: a ceiling
+// or the wall across; passable platforms don't stop it)
+float cm_free(float x, float y, float dx, float dy, float len)
+{
+    WorkModule(0, x + dx, 0x0f0003d0);
+    WorkModule(0, y + dy, 0x0f0003d1);
+    WorkModule(0, x + dx * len, 0x0f0003d2);
+    WorkModule(0, y + dy * len, 0x0f0003d3);
+    WorkModule(0, 1.0f, 0x0f0003d4);
+    if (WorkModuleF(0, 0x0f0003d4) < 0.5f)
+    {
+        return len;
+    }
+    if (WorkModuleF(0, 0x0f0003d5) + 1.0f < 4.0f)
+    {
+        return 4.0f;
+    }
+    return WorkModuleF(0, 0x0f0003d5) + 1.0f;
+}
+
+float cm_lin(float u)
+{
+    if (u >= 1.0f)
+    {
+        return 1.0f;
+    }
+    if (u <= 0)
+    {
+        return 0;
+    }
+    return u;
+}
+
 float cm_ease(float u)                  // 0 - 1, fast then easing in
 {
     if (u >= 1.0f)
@@ -1153,8 +1187,9 @@ void cem_frame()
 int cw_cap() { return 3; }
 int cw_life() { return 3000; }
 int cw_rise() { return 12; }            // a guess (MHUR's rise time isn't in the uploads)
-float cw_height() { return 32.5f; }     // v2.4: MHUR BPB_RiseCement's SM_ef_Ch101_wall_00 (497.5 cm) at half his scale
-float cw_width() { return 21.6f; }      // (bug 28); its 330 cm broad side along the stage (= cem_b_w() in cementoss.c)
+float cw_height() { return 34.8f; }     // v2.4: MHUR's section height 533 cm x MaxScale (its executable, ARiseCement
+                                        // 0x1442a5d90; MaxScale is DB data: 1 taken) at half his scale (bug 28)
+float cw_width() { return 21.6f; }      // SM_ef_Ch101_wall_00's 330 cm broad side, halved (= cem_b_w() in cementoss.c)
 float cw_hp() { return 50.0f; }         // health at level 1 (a guess), x the size
 
 float cw_damage()                       // MHUR ParamDB DamageParamTable 個性2_Level1-9: 125 135 145 155 160 165 170 175 180
@@ -1179,6 +1214,10 @@ void cm_start()
 {
     cm_z = (float)((cm_surf / 512) % 1024 - 200) * 0.5f;
     cm_full = cw_height() * cm_size();
+    if (cm_abs(cm_z) < 0.5f)
+    {
+        cm_full = cm_free(cm_x, cm_y, 0, 1.0f, cm_full);     // clamped by a ceiling (MHUR's probe)
+    }
     cm_hp = cw_hp() * cm_size();
     PostureModule(0, cw_lr());
     PostureModule(0x2717, 0, 0, 0);
@@ -1202,7 +1241,7 @@ void cm_run()
 {
     if (cm_phase == 0)
     {
-        cm_len = cm_full * cm_ease((float)cm_pt / (float)cw_rise());
+        cm_len = cm_full * cm_lin((float)cm_pt / (float)cw_rise());     // MHUR: linear (Tick 0x1442c2b40)
         if (cm_len < 0.3f)
         {
             cm_len = 0.3f;

@@ -1096,6 +1096,40 @@ void cm_place(float x, float y, float z)
     PostureModule(0x3, x + cm_shake_x(), y, z);
 }
 
+// v2.4 (MHUR's executable, ACement 0x1441b17a0 / ARiseCement 0x1442a5d90: a sweep from the base along the growth, cut
+// short where it is blocked): the free length from (x, y) along (dx, dy) up to len (the stage's solid lines: a ceiling
+// or the wall across; passable platforms don't stop it)
+float cm_free(float x, float y, float dx, float dy, float len)
+{
+    WorkModule(0, x + dx, 0x0f0003d0);
+    WorkModule(0, y + dy, 0x0f0003d1);
+    WorkModule(0, x + dx * len, 0x0f0003d2);
+    WorkModule(0, y + dy * len, 0x0f0003d3);
+    WorkModule(0, 1.0f, 0x0f0003d4);
+    if (WorkModuleF(0, 0x0f0003d4) < 0.5f)
+    {
+        return len;
+    }
+    if (WorkModuleF(0, 0x0f0003d5) + 1.0f < 4.0f)
+    {
+        return 4.0f;
+    }
+    return WorkModuleF(0, 0x0f0003d5) + 1.0f;
+}
+
+float cm_lin(float u)
+{
+    if (u >= 1.0f)
+    {
+        return 1.0f;
+    }
+    if (u <= 0)
+    {
+        return 0;
+    }
+    return u;
+}
+
 float cm_ease(float u)                  // 0 - 1, fast then easing in
 {
     if (u >= 1.0f)
@@ -1161,7 +1195,19 @@ float cm_vy;
 float cm_rx;            // the request's point
 float cm_ry;
 int cm_rsurf;
-int cb_life() { return 120; }
+int cb_life()                           // gamma's ball 2 s (MHUR's); alpha's flies on until a surface or the blast zone
+{                                       // (v2.4, the user's bug 30: it pierces), 10 s at most
+    if (cm_type == 1)
+    {
+        return 600;
+    }
+    return 120;
+}
+
+int cb_out()                            // past a blast line (StageData 0 left, 1 right, 2 top, 3 bottom)
+{
+    return cm_x < StageData(0) || cm_x > StageData(0x1) || cm_y > StageData(0x2) || cm_y < StageData(0x3);
+}
 float cb_speed()
 {
     if (cm_type == 1)
@@ -1225,11 +1271,27 @@ void cb_hitbox()
     }
     else
     {
-        cm_hitbox(cb_damage(), 361, 30, 20, cb_radius(), 0, 0, 0, 0, 0);
+        cm_hitbox(cb_damage(), 361, 30, 20, cb_radius(), -cb_half(), 0, cb_half(), 0, 0);
     }
 }
 
-float cb_radius() { return 5.8f * cm_size(); }  // MHUR's bullet mesh (r 55 cm) at his scale 7.2, x 0.8
+float cb_radius()                       // v2.4: MHUR's hit capsules (BPB_CementShot / BPB_Cement3Shot h1): alpha r 64 cm,
+{                                       // gamma r 96 cm (8.35 / 12.5)
+    if (cm_type == 1)
+    {
+        return 8.35f * cm_size();
+    }
+    return 12.5f * cm_size();
+}
+
+float cb_half()                         // gamma's capsule: half-height 144 cm (its straight part +-48 cm = 6.3)
+{
+    if (cm_type == 1)
+    {
+        return 0;
+    }
+    return 6.3f * cm_size();
+}
 
 // the stage between here and the next step (LINE_* variables, world space); passable platforms only when falling
 int cb_meet()
@@ -1238,7 +1300,7 @@ int cb_meet()
     WorkModule(0, cm_y, 0x0f0003d1);
     WorkModule(0, cm_x + cm_vx, 0x0f0003d2);
     WorkModule(0, cm_y + cm_vy, 0x0f0003d3);
-    if (cm_vy > 0)
+    if (cm_vy < 0)                      // v2.4: was the other way (rising met platforms, falling went through)
     {
         WorkModule(0, 3.0f, 0x0f0003d4);
     }
@@ -1322,7 +1384,8 @@ void cm_run()
         }
         return;
     }
-    if (StatusModule(0) == 3)           // its hitbox met a fighter / a shield
+    if (StatusModule(0) == 3 && cm_type != 1)   // its hitbox met a fighter / a shield (alpha's pierces: v2.4, bug 30;
+                                                // each fighter once: its hit record)
     {
         cb_hit_fighter();
         cm_phase = 1;
@@ -1331,7 +1394,7 @@ void cm_run()
         VisibilityModule(0x2710, 0);
         return;
     }
-    if (cm_t >= cb_life())
+    if (cm_t >= cb_life() || cb_out())
     {
         cm_remove();
         return;

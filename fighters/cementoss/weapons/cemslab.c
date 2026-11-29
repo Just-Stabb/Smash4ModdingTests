@@ -1087,6 +1087,40 @@ void cm_place(float x, float y, float z)
     PostureModule(0x3, x + cm_shake_x(), y, z);
 }
 
+// v2.4 (MHUR's executable, ACement 0x1441b17a0 / ARiseCement 0x1442a5d90: a sweep from the base along the growth, cut
+// short where it is blocked): the free length from (x, y) along (dx, dy) up to len (the stage's solid lines: a ceiling
+// or the wall across; passable platforms don't stop it)
+float cm_free(float x, float y, float dx, float dy, float len)
+{
+    WorkModule(0, x + dx, 0x0f0003d0);
+    WorkModule(0, y + dy, 0x0f0003d1);
+    WorkModule(0, x + dx * len, 0x0f0003d2);
+    WorkModule(0, y + dy * len, 0x0f0003d3);
+    WorkModule(0, 1.0f, 0x0f0003d4);
+    if (WorkModuleF(0, 0x0f0003d4) < 0.5f)
+    {
+        return len;
+    }
+    if (WorkModuleF(0, 0x0f0003d5) + 1.0f < 4.0f)
+    {
+        return 4.0f;
+    }
+    return WorkModuleF(0, 0x0f0003d5) + 1.0f;
+}
+
+float cm_lin(float u)
+{
+    if (u >= 1.0f)
+    {
+        return 1.0f;
+    }
+    if (u <= 0)
+    {
+        return 0;
+    }
+    return u;
+}
+
 float cm_ease(float u)                  // 0 - 1, fast then easing in
 {
     if (u >= 1.0f)
