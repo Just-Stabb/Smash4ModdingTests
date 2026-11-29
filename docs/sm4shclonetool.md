@@ -1150,3 +1150,254 @@ change to what a build writes: `Session.build(..., then=callback)` runs the call
 the package is written (the editor writes its edited stage folder there: a new stage clone and its folder are one
 all-or-nothing step), and `make_vendor.py` also vendors `lvd`, `nud`, `xmb` and `mta` (the stage formats the editor
 reads). The editor's package includes this tool's `sm4shclonetool/`, `vendor/` and Aroma plugin as `clonetool/`.
+
+## 2.2: master executable and patch packs (merging, phases 0 and 1)
+
+Every tool that touches the executable is to let its user set a **master executable** and put other people's patches
+onto it without overwriting their data, in a priority order the user sets, whatever the patch method (patched rpx, SD
+patch, Cemu graphic pack, Aroma `.patch` file). 2.2 builds the first two phases of that: the master scan (read only,
+any form) and patch packs merged onto a vanilla master, with the registry carried in every output; and the groundwork
+for the shared standard (fixed reserved areas, the hook dispatcher). Sm4shEasyStageEditor has it through the shared
+core (it builds through `Session`).
+
+### Files
+
+| file | what |
+|---|---|
+| `masterscan.py` | the master scan: `scan(master, patches, vanilla)` -> a report dict, `text(report)`, `summary(report)` |
+| `sitecat.py` | the site catalogue: every game word the generators can write, with its part and shape (A-H) |
+| `cemupack.py` | Cemu graphic packs as input: `rules.txt`, Cemuhook `patches.txt` evaluated at a cave base, the 2.2 json |
+| `pack.py` | patch packs (`.s4pack`): `export(session, path)`, `read(path)`, `extract`, `text`; `rebuild` (the records alone) |
+| `merge.py` | `plan(session, metas)`, `merge(session, paths)`: ids, refusals, the replay, own files 3-way, shared edits |
+| `areas.py` | the shared standard 1: the reserved areas per route, the hub, the dispatcher's format (constants and readers) |
+| `patchset.py` | (changed) the format-1 meta and the Cemu pack carry the registry; `read_plugin` takes any link base |
+| `session.py` | (changed) `_build_batches` (repair / export / merge), `data_roots`; `renumber` out before the exe is built |
+| `importer.py` | (changed) `replay(..., reset=False)`: a merge's per-pack replay adds to the registry |
+| `tests/masterscan_test.py`, `tests/merge_test.py` | run by `run_all.py` (below) |
+
+### Phase 0: the master scan (`masterscan.py`, `cli.py inspect-master`, the window's "Master & packs" tab)
+
+The master in any form: an rpx (vanilla, this tool's, another tool's), or a vanilla rpx with an Aroma `.patch`, an SD
+folder (`INSTALL_TO_sd/` or an SD root: `wiiu/sm4shclonetool/*.patch`, the three title files compared) or Cemu pack(s)
+(a pack folder, a `graphicPacks` folder or `INSTALL_TO_cemu/`: every folder with a `rules.txt` under it) applied over
+it. The patches are applied in memory: the `.patch` with its cave at its own link base (delta 0: its words read as the
+patched rpx's), a Cemu group's cave at 0x01800000 (Cemu's code cave area, where its `ba` hooks reach), the next groups
+after it 64 KB apart.
+
+The vanilla reference: the file given (`--vanilla`; it must inspect as vanilla), else the master's own vanilla view
+when this tool patched it (the marker's originals), else the master itself when it is vanilla; another tool's
+executable needs `--vanilla`.
+
+The report:
+- **changed words** per loaded section (a 4 KB block compare, then words), and the `.text` ones classified: a branch
+  into the game / into new code (past the game's `.text`, or below 0x02000000: a cave of the emulator / plugin), the same
+  instruction with another immediate, a `lis` into new code, other; changed relocation entries; `.text` end and text
+  region against the game's;
+- **code areas**: nonzero words past the game's code (the grown `.text`, the patches' caves), by 64 KB block, each with
+  the standard area it falls in (`areas.area_of`);
+- **this tool's sites** (`sitecat.build`): for every catalogued word the master doesn't hold the game's word at, how
+  (`b` / `bl` / `ba` / a far jump with its target, an immediate's value, changed) and whether it has this tool's shape
+  there; per part, taken of total;
+- **known expansions decoded** from the master's words (the generators' own sites): fighter kinds (the count from the
+  first `count` immediate, the capacity from a `cap` one, the character rows from `CHR_COUNT_SITE`, the lower-name table
+  from its reader pair and the added kinds' names from it, the save-record range from the far jump's target block),
+  weapon kinds (the capacity from `BOUND`; the used ones from the owner table, found through the vanilla relocations to
+  the game's owner table), stage kinds and cosmetic rows (`GROUPS['kinds'][0]`, `GROUPS['names'][1]`, the kind table's
+  reader), the vanilla fighters' motion tables (motion info +0 / +4 changed); each with its next free id;
+- **registries found**: the rpx marker, a 2.2 `.patch`'s meta, a 2.2 Cemu pack's `sm4shclonetool_pack.json`; a `.patch`
+  made before 2.2 is noted (its clones known by name only).
+
+The catalogue is made by the generators themselves: `exe.generate` on the vanilla view with a sample registry that
+uses every part (two fighter clones, one with an article and custom moves, Kirby's copy with its own hat / motions /
+scripts / voice bank, a stage clone, a cross-fighter article for a vanilla fighter: the vl hooks); every word written
+outside the tool's space is a site (`generate` now records the part that wrote each word, `owners`, without changing
+what it writes); the motion infos of the vanilla fighters (+0 / +4 / +8) are added per kind. Shapes: A branch hook,
+B call hook, C call redirect (the game's word is a call too), D far jump (4 words), E immediate, F table pointer, G
+block, H data. On v288: 614 words (A 18, B 8, C 13, D 14 + 42 tail words, E 212, F 112, G 29, H 166), 53 hooks. Cached
+per memory image (about 6 s to make).
+
+Measured [V]:
+- vanilla v288: nothing (0 changed words, 0 hooks, no registry);
+- every output route of a tool project (the patched rpx; vanilla + `INSTALL_TO_sd`; vanilla + one `.patch`; vanilla +
+  `INSTALL_TO_cemu`): the same expansion decoded (kinds, next character id, stage kinds, next cosmetic id, the weapon
+  kinds used = the registry's), the same hook sites, the registry found (`tests/masterscan_test.py`);
+- a synthetic master (vanilla + `b` / `bl` at 5 catalogued sites, a bumped count, code past the game's): exactly those;
+- a modified executable another tool made (repository test data, not shipped): 1765 changed words (314 branches, 175
+  into new code), `.text` to 0x04BE2000, 240 relocations changed, code in all eight 64 KB blocks from 0x04B78000;
+  kinds 0x48 of capacity 0x60 (next character id 66, save records for ids 59-65), weapon capacity 0x1C0 (28 used, next
+  0x1A1), stage kinds 0x96 (11 stages added, next cosmetic 0x43); 38 of the 53 hooks taken: all the kind expansion's,
+  the weapons', the base effects', the customs', the stage slots' and 8 of clone_extras' 15 (SETUP, FS, GRANT, RES x3,
+  BODY, HAT), none of the random select's or the article vl hooks; no registry. These are the merge design's numbers.
+
+### Patch packs (`pack.py`, `cli.py export-pack` / `packinfo`, the tab's "Export pack...")
+
+A pack is a zip: `pack.json`, `files/<top>/<rel>` (package files: the clones' own files, the shared files edited by
+hand, and the files of vanilla fighters that imports went into: the merge imports again from them), `base/<top>/<rel>`
+(for each edited own file and each hand-edited shared file: the file as the records alone make it, the 3-way base),
+`inputs/<n>/` (the files the records name by path: WAVs, fonts, a Kirby hat folder) and `raw/` (raw executable
+segments: none yet, the format has the `raw` list for them). `pack.json` (format 1): `kind`, `tool`, `title`,
+`creator`, `created`, `game`, `built_against` (`patchset.master_info`: the image digest of the vanilla view, v288 or
+not, the input file's SHA-1 and state), `registry` (ids as authored), `builds`, `placement`, `ids` (kinds, character
+ids, cosmetics, stage kinds, weapon kinds, imported motions / effects / sounds / articles, its own banks' BINF ids and
+soundlabeltable rows, the texture ids of its `.nut` files), `fixed_ids` (false: decision 3's "fixed ids requested",
+not used yet), `files` (role `own` / `shared_edit` / `replay`, SHA-1, size, `edited`, `base_sha1`, `kind` of merge for
+a shared edit: `param`, `msbt`, `acmd`, `bytes`), `deleted` (own files the records make that the package doesn't
+have), `inputs`, `raw`, `notes`. Zip entries carry a fixed date.
+
+The export **rebuilds the project's records alone** into a temporary folder (`pack.rebuild`: Session's batches from
+the data folder as a repair does, the imports replayed from the package) and compares the package with it file by
+file: an own file equal to the rebuild's is the tool's (`edited` false: a merge makes it again at the new ids); one
+that differs is its creator's (portraits from PNGs, voices replaced, files edited in Sm4shCommand, imported articles'
+folders: the rebuild doesn't replay articles); a shared file that differs is a hand edit. The same rebuild gives the
+**placement**: for each fighter with sort keys, the character-select entry whose first key was its own minus one
+before its batch was built (`{"after": id or clone name}`), else `{"sort_key": n}`; a merge places it the same way in
+the merged character select (the keys a build gives depend on what is already there).
+
+`pack.read` checks `kind` and `format` (a newer format is refused: "update Sm4shCloneTool"), defaults every optional
+part (an older or partial pack reads), refuses a pack whose listed files are missing ("damaged") and, for now, a pack
+with raw segments (Phase 2).
+
+### Phase 1: the merge on a vanilla master (`merge.py`, `cli.py merge`, the tab's "Merge")
+
+Priority: the project's own clones first, then the packs in the order given. `plan`:
+- refuses a foreign master (an executable another tool modified: Phase 3), a pack whose ids aren't 0x41... / 59... /
+  0x38... in order (made on another master), a data folder with a package installed;
+- refuses a taken name: a fighter's internal / Cap / UI name or a stage name the game, the project or a higher pack has,
+  and an import into a vanilla fighter (motion name, sound bank + name, article name) a higher pack also makes, each
+  with a free name suggested (`_free_name`: base + 2, 3...) to rename in that pack's project;
+- shifts each pack's ids as blocks after the ones before it (kinds, character ids, cosmetic ids, stage kinds `0x80 +
+  2i`), in the pack's own order; `source_kind` of a clone of the pack's own clone follows; weapon kinds are re-derived
+  (`exe.weapon_kinds` over the union, as every build does);
+- checks the limits on the union (141 fighters, 0xC7 cosmetics, the CSS layout's capacity, 48 stages a page).
+
+`merge` runs in the session's transaction:
+1. the packs are unzipped into `OUT/.sm4shclonetool_merge/` (inside the snapshot), the project's own package moved to
+   `.sm4shclonetool_merge_old/`, and each pack's inputs put back where the records name them (kept where the same file
+   is; else under `OUT/merged_inputs/<pack>/`, the records' paths rewritten);
+2. the project's own batches are rebuilt from the data folder (recorded sort keys), its own files put back, its
+   imports replayed (a repair);
+3. per pack, in order: its batches rebuilt (`Session._build_batches` with its placement: the sort keys computed against
+   the package before each batch, as the build that placed them did); the maps read off the rebuild: its own banks'
+   new BINF ids (the rebuilt banks) and soundlabeltable rows (`row_of`); its import records renumbered (its clones'
+   effect ids by kind, its clones' sound ids by row, article ids after the owner's articles of the packs before it) and
+   replayed from its own copies (`importer.replay(..., reset=False)`: its imports into vanilla fighters numbered after
+   the ones before it; the authored -> new ids of those read back by name); then its own files: one the tool made is
+   left as rebuilt; one its creator edited gets its ids moved (texture ids in the clone's character-id block
+   `0x28010000 + 0x100 (id - 59)` or the stage's cosmetic block `0x2800FF00 + 0x10 (cos - 0x38)`; ACMD effect ids by
+   kind and exactly for the vanilla imports' effects, sound ids by row and exactly; a bank's BINF id) and is merged
+   3-way against its base (the creator's bytes where they differ from the authored rebuild, the merged rebuild's
+   elsewhere: same size) or, with no base or another size, taken as the creator made it; files the creator deleted are
+   deleted;
+4. the packs' hand edits to shared files, in priority order, 3-way onto the merged file: per parameter entry field
+   (`s4param`; an entry found by its key moved through the file's id space: kind for `fighter_param*`, the AI and
+   simple / audience tables, character id for the ui databases, cosmetic for the stage databases; a vanilla entry by its
+   place), per msbt label, per ACMD script, else per byte (same size only); a unit two packs edit differently is a
+   conflict: refused, or with "the higher pack wins" (`--prefer-higher`) the first one's kept and reported;
+5. the project file gets the packs' builds after its own (tagged with the pack), `packs` (name, tool, maps) and the
+   executable outputs are made once over the union (`_finish`: every output the package has or is asked for);
+   `merge_report.txt` / `.json` list every map, the own files' fate, the hand edits, and what isn't rewritten (MSC
+   and CPU AI constants).
+
+Two details made "a merge = a sequential build" exact: the build used to record each fighter's transient `renumber`
+(the ids its placement shifted) in the executable's marker and the patch files' meta, a replay didn't: `_finish` now
+drops it before the executable is built (no word of the patch changes; the marker's JSON of a placed clone does); and
+the merge replays per pack (its clones, then its imports), as a sequential build of the packs does: the
+soundlabeltable's label area and the names file depend on that order. Within one pack, its imports are replayed after
+all its clones (a repair's order): a pack whose project imported before a later clone's build merges in that order.
+
+**Tested** (`tests/merge_test.py`, in run_all): project A (fox -> foxclone placed after Fox, a PNG portrait, a stage;
+then a motion and a sound into vanilla Zero Suit Samus, an effect and an article into vanilla Fox) and project B
+(szerosuit -> zssclone placed after Fox, a page-2 stage; then a motion and a sound into vanilla Zero Suit Samus, an
+effect and an article into vanilla Fox, a sound and an effect into its own clone), B built by the previous release
+(2.1.1's package, when found: a project of an older version exported by this one); both exported, merged into an empty
+project in both orders: each equals the project that built both sets in that order with the command line, byte for
+byte (every file of `INSTALL_TO_data*`, `Sm4shCommand_names.txt`, the aliases, the patched rpx, the three `.patch`
+files, the Cemu pack with its json) and the registries are equal; B merged into project A itself is the same; the
+`.patch` meta and the Cemu json carry the registry; a pack whose names are taken is refused with nothing written; a
+merge that fails after the data replay, and one that fails at the executable, leave the project byte for byte as it
+was; a damaged pack is refused.
+
+### The registry in the outputs (decision 4)
+
+From 2.2 the SD / Aroma patch file's format-1 meta (zlib JSON the plugin skips: `patch_core.c` reads `nmeta` and steps
+over it, `o += nmeta + pad`) has `registry` (the whole registry, ids as built, data-only imports included), `master`
+(`patchset.master_info`) and `standard` (`{version 1, area 1}`); the Cemu pack gets `sm4shclonetool_pack.json` beside
+`rules.txt` (the same, plus its `moduleMatches`). Cemu reads a pack's `rules.txt`, its `patch_*.asm` files or else
+`patches.txt` only (Cemu's `GraphicPack2Patches.cpp`, `LoadPatchFiles`): the json is never read by it. The plugin's C
+code is unchanged; `tests/patchset_test.py` runs it (`plugin_host.c`) on the new files. The Aroma `.wps`'s code is
+unchanged: its meta's `version=` string is the tool's (`plugin_wps_test.py` checks it), so 2.2.0's `.wps` is 2.1.1's
+build with that string (same length) set to `v2.2.0` and the section's CRC updated; every other guard holds (wups 0.8.1,
+loaded sections aligned to at most 0x40, the build date pinned to May 2024, the cave reserve, the imports).
+
+### The shared standard (decisions 1 and 2: groundwork, `areas.py`)
+
+**Reserved areas.** Each tool writes only inside its own area of the code space:
+
+| id | owner | patched rpx / SD (absolute) | Aroma (one cave, `AROMA_ORDER`) | Cemu (one group each) |
+|---|---|---|---|---|
+| 1 | Sm4shCloneTool | `0x04B78000`, 2 MB (its code space: marker, parts) | first, from the link base | `Sm4shCloneTool_v288`, `_cave` |
+| 2 | Sm4shEasyStageEditor | `0x04D78000`, 256 KB | next, 64 KB-aligned | `Sm4shEasyStageEditor_v288`, `_cave_sse` |
+| 3 | spare | `0x04DB8000`, 128 KB | next | `S4Spare3_v288`, `_cave_spare3` |
+| 4 | spare | `0x04DD8000`, 128 KB | next | `S4Spare4_v288`, `_cave_spare4` |
+| 0 | master (its own changes, carried patches) | `0x04DF8000`, 512 KB | last | `S4Master_v288`, `_cave_master` |
+| hub | the dispatchers | `0x04B811E0`, 3616 bytes, inside area 1 | inside area 1 | inside `_cave` (`+0x91E0`) |
+
+The areas tile `0x04B78000-0x04E78000`, the 3 MB Sm4shCloneTool's space could grow to before 2.2: `exe.MAX_SPACE` is
+now area 1's 2 MB (no project came near it: about 10 KB a fighter, 141 fighters at most), so nothing Sm4shCloneTool
+writes moved or changed. In the Aroma cave each area starts 64 KB-aligned from the link base, so one delta relocates
+them all and every LO16 word stays valid, and is sized to its need (`aroma_layout` refuses a set that passes the
+plugin's `CAVE_KB`); an empty area takes no room. The hub is the hole between area 1's random-select part (`0x8000`)
+and its weapons part (`0xA000`) past the file's last import-call target (`0x04B811D0`), which no part writes (the
+catalogue test checks it). It is where dispatchers go because of the branch reach: a game hook is a relative `b` /
+`bl` (32 MB); the lowest catalogued one is `0x02BCB5C0` (a weapons call hook), so only `0x04B78000-0x04BCB5C0` is in
+every hook's reach. Areas 2-4 and 0 are out of the lowest hooks' reach; a handler there is reached from a hub slot
+(`b handler` reaches the whole 3 MB window).
+
+**The dispatcher** (`DISPATCH_*`, `dispatch_header`, `read_dispatch`). At a hook site H the first tool installs, in
+the hub, a 0x80-byte block: an 8-word header before the entry E (`'S4DP'`, version 1 << 16 | call flag, H, the word H
+held before, pre / post slot counts, the owner table's offset from E, 0, the CRC-32 of the 7 words), then at E 4 pre
+slots, the displaced word relocated to run there, 4 post slots, the exit (`b H+4` for a branch hook; `blr` for a call
+hook, entered by `bl E` so LR = H+4 throughout), the owner table (area id << 24 | the tool's tag, 0 free) and room for
+a 4-word veneer when the displaced word is a branch out of the hub's reach. A slot is `nop` or `b handler`; a handler
+is entered by `b` with the hooked code's registers and leaves with `b slot+4`, keeping every register its hook's
+contract doesn't name; pre handlers run before the displaced word, post handlers after. Every Sm4shCloneTool hook
+dispatches on its own kinds / ids and passes the others through, so its handlers commute with another tool's; the
+order matters only for register-level dependencies (GRANT's `mr r28, r6`: a pre variant maps r6). Chaining stays the
+fallback for a master made before the standard: the dispatcher's displaced word is then the master's own hook word,
+relocated. Far-jump sites (shape D, 4 words) are not dispatched in standard 1 (Phase 3 decides: a far jump into a
+dispatcher, or chaining).
+
+### What Phases 2-4 need (not built)
+
+- **Phase 2, binary inputs and outputs**: segments from a `.patch` (format 1 relocations; `read_plugin` already takes
+  any link base) and from Cemu packs (`cemupack`: add labels and Cemu's own `patch_*.asm` format; classify relocatable
+  words by evaluating at two cave bases, `patchset._classify`'s rules); the 3-way word check (expected = the author's
+  master, `built_against`); segments placed in all three outputs (rpx: after the tool's areas at their link residue;
+  Aroma: in area 0 of the one cave; Cemu: their own groups); a `.patch` / Cemu pack with a 2.2 registry read as a
+  semantic pack (its data files still needed: the registry alone can't make the clones' files); `pack.read` accepting
+  `raw`.
+- **Phase 3, a foreign master**: `Slots` (the first free ids from the scan's decode instead of 0x41 / 59 / 0x38 / 0x80 /
+  0x185) through `fighter.next_slots`, `stage.next_slots`, `exe.kind_spec`, `kind_expand.OLD_N` / `FIRST_UI`,
+  `stage_slot_cave.KIND_COUNT`, `weapon_expand.OLD_N`; every generator's site checks fed an expected-word map (the
+  master's words) instead of the vanilla text; the hooks the master took: the dispatcher installed in the hub with the
+  master's word as the displaced one (decision 2's fallback), or chained (pre / post variants per hook, the master's
+  exit spliced for a post chain); filling the master's spare capacity (kinds: 24 left in the example; weapons) instead
+  of re-laying out its tables, moving the tables it sized exactly (the character-name table, the stage-kind / cosmetic
+  tables, the save-record range) after checking no other reader of the old address; the tool's base after the master's
+  code where the master uses area 1 (the example does: 0x04B78000-0x04BE0C0C), with the hub then moved into reach.
+- **Phase 4**: Cemu's `settings.xml` (which packs are enabled, a replace-packs report), an optional Aroma format 2
+  (relocations with full targets, a segments table; a plugin rebuild), the master / packs panel shown by
+  Sm4shEasyStageEditor too, fixed ids (reserved ranges with hidden placeholder entries) for creators who ask.
+
+### Not verified
+
+- Nothing of 2.2 ran in a game, Cemu or on a console (the outputs are byte for byte the ones a sequential build makes,
+  which are tested as before).
+- The 3-way merge of hand edits is tested on the units' logic only through the merge test's clean packs (no shared
+  edits there); a pack with real parameter / msbt / script edits wasn't merged in a test.
+- ACMD references to a moved article id, and MSC / CPU AI constants naming a moved kind, motion, article or sound, are
+  not rewritten (listed in the report).
+- A pack whose project imported into a vanilla fighter before a later clone's build merges in the repair's order (its
+  clones first), which can differ from its own build's soundlabeltable layout.
+- Cemu resolving a symbol across groups of one pack (the hub's `_cave` from another area's group) is from a comment in
+  Cemu's source, not tried.

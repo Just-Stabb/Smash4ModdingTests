@@ -82,17 +82,20 @@ class App:
         self.nb = nb
         self.ftab, self.stab, self.xtab, self.vtab = ttk.Frame(nb), ttk.Frame(nb), ttk.Frame(nb), ttk.Frame(nb)
         self.itab = ttk.Frame(nb)
+        self.mtab = ttk.Frame(nb)
         self.pending_i = []
         nb.add(self.ftab, text='Fighters')
         nb.add(self.xtab, text='Fighter extras (call, fanfare, Kirby, plates, languages)')
         nb.add(self.vtab, text='Voices (a built clone)')
         nb.add(self.stab, text='Stages')
         nb.add(self.itab, text='Import (animations, effects, sounds, articles)')
+        nb.add(self.mtab, text='Master & packs (2.2)')
         self._fighter_tab()
         self._extras_tab()
         self._voices_tab()
         self._stage_tab()
         self._import_tab()
+        self._master_tab()
         self._bottom()
         root.after(100, self._poll)
         if all(self.vars[k].get() for k in ('data', 'out')):
@@ -858,6 +861,199 @@ class App:
         self.log = tk.Text(f, height=8, wrap='word', background='#10141c', foreground='#d8e0f0')
         self.log.pack(side='left', fill='both', expand=True, padx=6)
 
+    # ------------------------------------------------------------ (2.2) master executable and patch packs
+    def _master_tab(self):
+        t = self.mtab
+        st = load_settings()
+        self.mv = {k: tk.StringVar(value=st.get('master_' + k, '')) for k in ('exe', 'patch', 'vanilla', 'title',
+                                                                             'creator')}
+        top = ttk.LabelFrame(t, text='Master scan: what an executable already uses (read only)')
+        top.pack(fill='x', padx=6, pady=4)
+        rows = [('exe', 'Master cross_f.rpx (any: vanilla, this tool\'s, another tool\'s)', 'file'),
+                ('patch', 'Applied over it (optional): an Aroma .patch, an SD folder or a Cemu pack folder', 'any'),
+                ('vanilla', 'The game\'s v288 cross_f.rpx (needed for another tool\'s executable)', 'file')]
+        for i, (k, label, kind) in enumerate(rows):
+            ttk.Label(top, text=label).grid(row=i, column=0, sticky='w', padx=4)
+            ttk.Entry(top, textvariable=self.mv[k], width=70).grid(row=i, column=1, sticky='we', padx=4)
+            ttk.Button(top, text='Browse...', command=lambda k=k, kind=kind: self._m_browse(k, kind)).grid(
+                row=i, column=2)
+            if kind == 'any':
+                ttk.Button(top, text='Folder...', command=lambda k=k: self._m_browse(k, 'dir')).grid(row=i, column=3)
+        b = ttk.Frame(top)
+        b.grid(row=3, column=0, columnspan=4, sticky='w', pady=4)
+        ttk.Button(b, text='Scan', command=self.master_scan).pack(side='left', padx=4)
+        ttk.Button(b, text='Use the Executable field', command=lambda: self.mv['exe'].set(self.vars['exe'].get())
+                   ).pack(side='left', padx=4)
+        self.m_summary = ttk.Label(b, text='', foreground='#205080')
+        self.m_summary.pack(side='left', padx=8)
+        top.columnconfigure(1, weight=1)
+        mid = ttk.Frame(t)
+        mid.pack(fill='both', expand=True, padx=6)
+        ex = ttk.LabelFrame(mid, text='Export this project as a patch pack (.s4pack)')
+        ex.pack(side='left', fill='y', padx=(0, 6), pady=4)
+        for i, (k, label) in enumerate((('title', 'Title'), ('creator', 'Creator'))):
+            ttk.Label(ex, text=label).grid(row=i, column=0, sticky='w', padx=4)
+            ttk.Entry(ex, textvariable=self.mv[k], width=28).grid(row=i, column=1, sticky='we', padx=4)
+        ttk.Button(ex, text='Export pack...', command=self.export_pack).grid(row=2, column=0, columnspan=2, pady=6)
+        ttk.Label(ex, text='Its clones, imports, own files and your\nedits to the shared files; another project\n'
+                  'merges it with its ids moved to the next\nfree ones.', foreground='#405060').grid(
+            row=3, column=0, columnspan=2, padx=4)
+        mg = ttk.LabelFrame(mid, text='Merge patch packs into this project (highest priority first; the project\'s own '
+                            'clones keep their ids)')
+        mg.pack(side='left', fill='both', expand=True, pady=4)
+        self.m_packs = tk.Listbox(mg, height=6, width=70)
+        self.m_packs.pack(side='left', fill='both', expand=True, padx=4, pady=4)
+        for p in st.get('master_packs', []):
+            self.m_packs.insert('end', p)
+        bb = ttk.Frame(mg)
+        bb.pack(side='left', fill='y', padx=4)
+        for label, cmd in (('Add pack...', self._m_add), ('Up', lambda: self._m_move(-1)), ('Down', lambda: self._m_move(1)),
+                           ('Remove', self._m_remove), ('Check merge', self.merge_check), ('Merge', self.merge_packs)):
+            ttk.Button(bb, text=label, command=cmd).pack(fill='x', pady=1)
+        self.m_prefer = tk.BooleanVar(value=False)
+        ttk.Checkbutton(bb, text='Higher pack wins\non an edit clash', variable=self.m_prefer).pack(anchor='w')
+        self.m_text = tk.Text(t, height=18, wrap='none', background='#10141c', foreground='#d8e0f0')
+        self.m_text.pack(fill='both', expand=True, padx=6, pady=4)
+
+    def _m_save(self):
+        st = load_settings()
+        for k, v in self.mv.items():
+            st['master_' + k] = v.get()
+        st['master_packs'] = list(self.m_packs.get(0, 'end'))
+        save_settings(st)
+
+    def _m_browse(self, k, kind):
+        if kind == 'dir':
+            p = filedialog.askdirectory()
+        else:
+            p = filedialog.askopenfilename(filetypes=[('cross_f.rpx', '*.rpx'), ('Aroma patch', '*.patch'),
+                                                      ('all', '*.*')])
+        if p:
+            self.mv[k].set(p)
+            self._m_save()
+
+    def _m_add(self):
+        for p in filedialog.askopenfilenames(filetypes=[('patch pack', '*.s4pack'), ('all', '*.*')]) or ():
+            self.m_packs.insert('end', p)
+        self._m_save()
+
+    def _m_move(self, d):
+        sel = self.m_packs.curselection()
+        if not sel:
+            return
+        i = sel[0]
+        j = i + d
+        if not 0 <= j < self.m_packs.size():
+            return
+        v = self.m_packs.get(i)
+        self.m_packs.delete(i)
+        self.m_packs.insert(j, v)
+        self.m_packs.selection_set(j)
+        self._m_save()
+
+    def _m_remove(self):
+        for i in reversed(self.m_packs.curselection()):
+            self.m_packs.delete(i)
+        self._m_save()
+
+    def _m_show(self, text):
+        def put():
+            self.m_text.delete('1.0', 'end')
+            self.m_text.insert('end', text)
+        self.root.after(0, put)
+
+    def master_scan(self, wait=False):
+        from sm4shclonetool import masterscan as MS
+        self._m_save()
+        exe = self.mv['exe'].get() or self.vars['exe'].get()
+        if not exe:
+            self.say('Master scan: choose the master cross_f.rpx')
+            return
+        patches = [self.mv['patch'].get()] if self.mv['patch'].get() else []
+
+        def run():
+            try:
+                rep = MS.scan(exe, patches, self.mv['vanilla'].get() or None)
+                self.m_report = rep
+                self._m_show(MS.text(rep))
+                self.root.after(0, lambda: self.m_summary.config(text=MS.summary(rep)))
+                self.say('=== Master scan: %s' % MS.summary(rep))
+            except Exception as e:
+                self.say('MASTER SCAN FAILED: %s' % e)
+                self._m_show('Master scan failed: %s' % e)
+        if wait:
+            run()
+        else:
+            threading.Thread(target=run, daemon=True).start()
+
+    def export_pack(self):
+        from sm4shclonetool import pack as PK
+        if not self.session:
+            return
+        p = filedialog.asksaveasfilename(defaultextension=PK.EXT, filetypes=[('patch pack', '*' + PK.EXT)],
+                                         initialfile=(self.mv['title'].get() or os.path.basename(self.session.out) or
+                                                      'pack') + PK.EXT)
+        if not p:
+            return
+        self._m_save()
+
+        def run():
+            try:
+                meta = PK.export(self.session, p, self.mv['title'].get() or None, self.mv['creator'].get() or None,
+                                 self.say)
+                self._m_show(PK.text(meta))
+                self.say('=== Pack written: %s' % p)
+            except Exception as e:
+                self.say('EXPORT FAILED: %s' % e)
+        threading.Thread(target=run, daemon=True).start()
+
+    def merge_check(self):
+        from sm4shclonetool import merge as MG
+        from sm4shclonetool import pack as PK
+        if not self.session:
+            return
+        packs = list(self.m_packs.get(0, 'end'))
+        try:
+            metas = [PK.read(p) for p in packs]
+            _reg, _imp, plans, errors, notes = MG.plan(self.session, metas)
+        except Exception as e:
+            self._m_show('Check merge: %s' % e)
+            return
+        lines = ['Merge plan (the project\'s %d fighter / %d stage clone(s) first):' % (
+            len(self.session.reg['fighters']), len(self.session.reg['stages']))]
+        for p in plans:
+            lines.append('  %s: kinds %s; character ids %s; cosmetic ids %s' % (
+                p['name'], ', '.join('0x%X -> 0x%X' % kv for kv in p['maps']['kind'].items()) or '-',
+                ', '.join('%d -> %d' % kv for kv in p['maps']['ui_id'].items()) or '-',
+                ', '.join('0x%X -> 0x%X' % kv for kv in p['maps']['cosmetic'].items()) or '-'))
+        lines += ['note: ' + n for n in notes] + ['ERROR: ' + e for e in errors]
+        lines.append('ready to merge' if not errors else 'refused: fix the errors above')
+        self._m_show('\n'.join(lines) + '\n')
+
+    def merge_packs(self):
+        from sm4shclonetool import merge as MG
+        if not self.session:
+            return
+        packs = list(self.m_packs.get(0, 'end'))
+        if not packs:
+            self.say('Merge: add a pack first')
+            return
+        if not messagebox.askyesno('Merge packs', 'Merge %d pack(s) into %s?\n\nThe package and the executable '
+                                   'outputs are made again with every clone; if it fails, the project is left as it '
+                                   'is now.' % (len(packs), self.session.out)):
+            return
+
+        def run():
+            try:
+                MG.merge(self.session, packs, self.say, prefer_higher=self.m_prefer.get())
+                self._m_show(open(os.path.join(self.session.out, 'merge_report.txt')).read())
+                self.say('=== Merged %d pack(s): merge_report.txt' % len(packs))
+                self.root.after(0, self.reload)
+            except Exception as e:
+                self.say('MERGE REFUSED (the project is as it was): %s' % e)
+                self._m_show('Merge refused (nothing written):\n%s' % e)
+        threading.Thread(target=run, daemon=True).start()
+
     # ------------------------------------------------------------ data
     def say(self, text):
         self.q.put(text)
@@ -1249,7 +1445,10 @@ def main():
         ap.add_argument('--' + k)
     ap.add_argument('--exe-output', dest='exe_output', help='rpx (default), aroma, cemu or all')
     ap.add_argument('--screenshot')
-    ap.add_argument('--tab', default='fighters', help='fighters, extras, voices, stages or import')
+    ap.add_argument('--tab', default='fighters', help='fighters, extras, voices, stages, import or master')
+    ap.add_argument('--master', help='with --screenshot --tab master: the executable to scan')
+    ap.add_argument('--master-patch', help='with --screenshot --tab master: a patch applied over it')
+    ap.add_argument('--pack', action='append', help='with --screenshot --tab master: packs listed for a merge')
     ap.add_argument('--import-target', help='with --screenshot --tab import: the fighter to show')
     ap.add_argument('--browse', help='with --screenshot --tab import: open the animation file picker on this folder and '
                     'save a screenshot of it too (FILE_picker.png)')
@@ -1279,7 +1478,17 @@ def main():
                 app.sv['name'].set(name)
                 app.sv['page'].set(pg[0] if pg else '1')
                 app.sv['cosmetic'].set('0x%X' % (0x38 + len(app.session.reg['stages'])))
-            tabs = {'fighters': 0, 'extras': 1, 'voices': 2, 'stages': 3, 'import': 4}
+            tabs = {'fighters': 0, 'extras': 1, 'voices': 2, 'stages': 3, 'import': 4, 'master': 5}
+            if a.tab == 'master':
+                if a.master:
+                    app.mv['exe'].set(a.master)
+                if a.master_patch:
+                    app.mv['patch'].set(a.master_patch)
+                for p in a.pack or []:
+                    app.m_packs.insert('end', p)
+                app.master_scan(wait=True)
+                if a.pack:
+                    app.merge_check()
             if a.tab == 'import' and app.session:
                 if a.import_target:
                     app.i_target.set(a.import_target)
@@ -1334,7 +1543,8 @@ def main():
                     'voices': len(app.v_lines), 'languages': len(app.lang_tree.get_children()),
                     'imported': len(app.i_done.get_children()), 'effect_entries': app.i_elist.size(),
                     'repicks': getattr(app, 'repicks', []), 'outputs': app.outputs_state.cget('text'),
-                    'picker': picker}
+                    'picker': picker, 'master': app.m_summary.cget('text'),
+                    'master_lines': int(app.m_text.index('end-1c').split('.')[0])}
             print(json.dumps(info))
             root.destroy()
         root.after(500, shoot)

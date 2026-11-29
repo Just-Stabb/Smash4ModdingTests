@@ -130,6 +130,11 @@ def export(in_path, reg, log=print, work=None):
     ps.meta = {'tool': _version(), 'fighters': [f['name'] for f in reg['fighters']],
                'stages': [s['name'] for s in reg['stages']], 'source_sha1': sha1_file(in_path),
                'image': x.image_digest()}
+    # (2.2) the whole registry (ids as built, the data-only imports too) and the executable it was built for, so a
+    # later merge can renumber this patch's clones instead of carrying it as words (the plugin skips the meta)
+    ps.meta['registry'] = reg
+    ps.meta['master'] = master_info(in_path, x)
+    ps.meta['standard'] = {'version': _areas().STANDARD, 'area': _areas().CLONETOOL}
     imp = reg.get('imports') or {}
     if imp.get('motions') or imp.get('articles'):          # (2.0) what the importer put in the executable
         ps.meta['imports'] = {'motions': {k: len(v) for k, v in (imp.get('motions') or {}).items() if v},
@@ -143,6 +148,30 @@ def export(in_path, reg, log=print, work=None):
 def _version():
     from . import VERSION
     return VERSION
+
+
+def _areas():
+    from . import areas
+    return areas
+
+
+def master_info(path, view=None):
+    """(2.2) the executable a patch is made for: the memory image digest of the game it patches (the vanilla view:
+    the game's own v288 executable for every output this tool makes on vanilla), the input file's SHA-1 and state"""
+    info = X.inspect(path)
+    image = (view or X.vanilla_view(path)[0]).image_digest()
+    return {'image': image, 'v288': image == X.V288_IMAGE, 'input_sha1': info['sha1'], 'input_state': info['state']}
+
+
+PACK_JSON = 'sm4shclonetool_pack.json'          # (2.2) beside a Cemu pack's rules.txt (Cemu reads rules.txt,
+                                                # patches.txt and patch_*.asm only: GraphicPack2Patches.cpp)
+
+
+def pack_json(ps, hashes):
+    """(2.2) the registry file beside the Cemu pack's rules.txt (what the Aroma file's meta holds)"""
+    out = {'format': 1, 'what': 'Sm4shCloneTool Cemu pack registry', 'moduleMatches': ['0x%08X' % h for h in hashes]}
+    out.update(ps.meta)
+    return json.dumps(out, indent=1, sort_keys=True) + '\n'
 
 
 def _norm(g):
@@ -372,9 +401,10 @@ def apply(ps, read, write, base):
     """apply ps into memory through read(addr) -> word / write(addr, word) with the cave at base (= LINK mod ALIGN),
     as the Aroma plugin does: verify every original, copy the cave, relocate it, write the hooks. Returns the words
     written outside the cave {addr: word}. Raises PatchError (nothing written) on a mismatch."""
-    if (base - LINK) % ALIGN:
-        raise PatchError('the cave base 0x%08X is not 0x%04X modulo 0x%X' % (base, LINK % ALIGN, ALIGN))
-    delta = (base - LINK) & 0xFFFFFFFF
+    link = getattr(ps, 'link', LINK)
+    if (base - link) % ALIGN:
+        raise PatchError('the cave base 0x%08X is not 0x%04X modulo 0x%X' % (base, link % ALIGN, ALIGN))
+    delta = (base - link) & 0xFFFFFFFF
     bad = [s for s in ps.sites if read(s['addr']) != s['orig']]
     if bad:
         raise PatchError('%d word(s) are not the game\'s (first 0x%08X: 0x%08X, expected 0x%08X)'
@@ -436,7 +466,7 @@ def read_plugin(data):
     if zlib.crc32(data[:-4]) & 0xFFFFFFFF != crc:
         raise PatchError('the patch file is damaged (CRC)')
     fmt, ver, link, align, size, nsites, nrel, ntitles, nmeta = struct.unpack_from('>9I', data, 8)
-    if fmt != FORMAT or link != LINK or align != ALIGN:
+    if fmt != FORMAT or align != ALIGN:           # (2.2) any link base (the plugin takes any; a merge may move it)
         raise PatchError('unsupported patch file (format %d)' % fmt)
     o = 8 + 36
     titles = struct.unpack_from('>%dQ' % ntitles, data, o)
@@ -455,7 +485,7 @@ def read_plugin(data):
     ps.blob = data[o:o + size]
     if len(ps.blob) != size or o + size + 4 != len(data):
         raise PatchError('the patch file is truncated')
-    ps.titles, ps.version = titles, ver
+    ps.titles, ps.version, ps.link = titles, ver, link
     return ps
 
 

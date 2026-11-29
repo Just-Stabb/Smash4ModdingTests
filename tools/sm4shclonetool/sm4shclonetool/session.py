@@ -359,13 +359,15 @@ class Session:
         return self._finish(reg, summary, entry)
 
     def _finish(self, reg, summary, build_entry):
+        # (2.2) the sort-key shifts a placement made are the build's own (the package has them): out of the registry
+        # before the executable records it, so a rebuild or a merge of the same clones writes the same marker
+        for f in reg['fighters']:
+            f.pop('renumber', None)
         if self.exe:
             summary.update(self._build_exe(reg))
         removed = self._prune()
         if removed:
             self.log('left out %d file(s) equal to the data folder\'s' % removed)
-        for f in reg['fighters']:
-            f.pop('renumber', None)
         self.reg = reg
         self.proj['registry'] = reg
         self.proj['settings'] = {'data': self.data, 'ui': self.ui, 'exe': self.exe, 'out': self.out}
@@ -470,6 +472,40 @@ class Session:
             f['weapon_kinds'] = wk.get(f['name'], f.get('weapon_kinds', {}))
         return self._transaction(lambda: self._repair(reg))
 
+    def data_roots(self):
+        """{package top folder name: the data folder it installs over} (INSTALL_TO_data, INSTALL_TO_data(<region>))"""
+        from . import languages as L
+        roots = {'INSTALL_TO_data': self.data}
+        for k, d in L.region_dirs(self.data).items():
+            roots[os.path.basename(L.out_root(self.pkg_data, k))] = d
+        return roots
+
+    def _build_batches(self, batches, reg, placement=None, log_placed=None):
+        """the clones of batches built again in order (repair, export, merge). A fighter's sort keys: (2.2) from
+        placement {name: {'after': X} | {'sort_key': V}} when given (computed as the build placing it did: against the
+        package before its batch), else the recorded ones; log_placed(rec, db) is called before each batch (the
+        export reads the placement there)"""
+        csb_names, read = self._exe_reader()
+        for batch in batches:
+            if log_placed is not None:
+                g, _ = R.load_db(self.param_dirs(), 'ui/ui_character_db.bin')
+                for what, rec in batch:
+                    if what == 'fighter':
+                        log_placed(rec, g)
+            for what, rec in batch:               # the shifts the build placing them computed (before the batch)
+                pl = (placement or {}).get(rec['name']) if what == 'fighter' else None
+                if pl:
+                    keys, shift = F.sort_keys(self.param_dirs(), reg, pl.get('after'), pl.get('sort_key'))
+                    rec['sort'], rec['renumber'] = keys, shift
+                elif what == 'fighter' and rec.get('sort'):
+                    g, _ = R.load_db(self.param_dirs(), 'ui/ui_character_db.bin')
+                    rec['renumber'] = [e[0][1] for e in g[2] if e[0][1] < 200 and e[0][1] != rec['ui_id']
+                                       and e[13][1] >= rec['sort'][0]]
+            for what, rec in batch:
+                self._build_rec(what, rec, reg, None, None, csb_names, read)
+            for what, rec in batch:
+                rec.pop('renumber', None)             # (as the next build found them)
+
     def _repair(self, reg):
         from . import languages as L
         from .kirby_copy import NAMES_FILE
@@ -483,21 +519,9 @@ class Session:
         self.log('=== repair: rebuilding the package of %d fighter / %d stage clone(s) from the project'
                  % (len(reg['fighters']), len(reg['stages'])))
         os.makedirs(self.pkg_data, exist_ok=True)
-        csb_names, read = self._exe_reader()
-        for batch in self._batches(reg):
-            for what, rec in batch:               # the shifts the build placing them computed (before the batch)
-                if what == 'fighter' and rec.get('sort'):
-                    g, _ = R.load_db(self.param_dirs(), 'ui/ui_character_db.bin')
-                    rec['renumber'] = [e[0][1] for e in g[2] if e[0][1] < 200 and e[0][1] != rec['ui_id']
-                                       and e[13][1] >= rec['sort'][0]]
-            for what, rec in batch:
-                self._build_rec(what, rec, reg, None, None, csb_names, read)
-            for what, rec in batch:
-                rec.pop('renumber', None)             # (as the next build found them)
+        self._build_batches(self._batches(reg), reg)
         # each clone's own files (new files, not the data folder's) as they were in the package
-        roots = {'INSTALL_TO_data': self.data}
-        for k, d in L.region_dirs(self.data).items():
-            roots[os.path.basename(L.out_root(self.pkg_data, k))] = d
+        roots = self.data_roots()
         strays = self._stray_names(old, reg)
         if strays:
             self.log('repair: the unfinished clone(s) in the package: %s' % ', '.join(sorted(strays)))
@@ -595,6 +619,8 @@ class Session:
             text, _multi = PS.cemu_patches(ps, hashes)
             open(os.path.join(gd, 'patches.txt'), 'w', newline='\n').write(text)
             open(os.path.join(gd, 'rules.txt'), 'w', newline='\n').write(PS.cemu_rules(ps, CEMU_PACK))
+            # (2.2) the registry beside it (Cemu doesn't read it), so the pack can be renumbered by a later merge
+            open(os.path.join(gd, PS.PACK_JSON), 'w', newline='\n').write(PS.pack_json(ps, hashes))
             self.log('Cemu: %s (moduleMatches %s)' % (os.path.relpath(gd, self.out),
                                                        ', '.join('0x%08X' % h for h in hashes)))
         return out

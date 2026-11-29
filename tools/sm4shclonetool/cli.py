@@ -43,6 +43,24 @@ CLONES:
        cemu: INSTALL_TO_cemu/graphicPacks/Sm4shCloneTool_Clones/ (rules.txt, patches.txt), a Cemu graphic pack
   python cli.py patchinfo --patch FILE.patch   what an Aroma patch file holds (and its checks)
 
+MASTER EXECUTABLE AND PATCH PACKS (2.2):
+  python cli.py inspect-master --exe MASTER.rpx [--patch P ...] [--vanilla V288.rpx] [--json]
+       what an executable already uses (read only): MASTER alone (vanilla, patched by this tool or by anything else),
+       or a vanilla MASTER with patches applied over it: --patch an Aroma .patch file, an SD folder (INSTALL_TO_sd/ or
+       an SD card's root) or a Cemu graphic pack folder (or a graphicPacks / INSTALL_TO_cemu folder). Changed words,
+       code past the game's, this tool's hook sites taken, the fighter / weapon / stage expansions and their next free
+       ids, the registries found. --vanilla: the game's v288 cross_f.rpx (needed for an executable another tool made)
+  python cli.py export-pack --out PROJECT --to PACK.s4pack [--title T] [--creator NAME]
+       the project as a patch pack another project can merge: its clones' records (ids as built), build batches, own
+       files, your hand edits to the shared files and the files its records name
+  python cli.py packinfo --pack PACK.s4pack                     what a pack holds
+  python cli.py merge --data DATA --out PROJECT --exe EXE [--exe-output ...] --pack A.s4pack [--pack B.s4pack ...]
+       [--prefer-higher] [--check]
+       the packs merged into the project, in the order given (the project's own clones first, then A, then B): each
+       keeps its files and edits, its ids move to the next free ones; a name taken is refused (rename it in its
+       project); --prefer-higher: a shared-file edit two packs make differently keeps the first one's (else refused);
+       --check: only the plan (ids, refusals)
+
 IMPORTER (2.0): `import` adds animations, effects, sounds and articles to a fighter (a vanilla one by its folder name,
 or a clone of the project) and rebuilds the package and the executable patch (check / build take the same options):
   --motion TARGET:NAME=FILE[,copy=MOTION][,loop=0|1][,part=STEM@FILE...][,take=NAME][,frames=A-B][,scale=X]
@@ -230,7 +248,8 @@ def main():
     ap = argparse.ArgumentParser(description='Sm4shCloneTool %s' % VERSION, epilog=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('command', choices=['info', 'roster', 'check', 'build', 'css', 'sss', 'voices', 'plate',
-                                        'patchinfo', 'repair', 'outputs', 'import', 'effects'])
+                                        'patchinfo', 'repair', 'outputs', 'import', 'effects', 'inspect-master',
+                                        'export-pack', 'packinfo', 'merge'])
     ap.add_argument('--motion', action='append')
     ap.add_argument('--effect', action='append')
     ap.add_argument('--effect-file', action='append')
@@ -238,7 +257,14 @@ def main():
     ap.add_argument('--article', action='append')
     ap.add_argument('--source')
     ap.add_argument('--exe-output', default='rpx')
-    ap.add_argument('--patch')
+    ap.add_argument('--patch', action='append')
+    ap.add_argument('--vanilla')
+    ap.add_argument('--pack', action='append')
+    ap.add_argument('--to')
+    ap.add_argument('--title')
+    ap.add_argument('--creator')
+    ap.add_argument('--prefer-higher', action='store_true')
+    ap.add_argument('--check', action='store_true')
     ap.add_argument('--name')
     ap.add_argument('--replace', action='append')
     ap.add_argument('--import-folder')
@@ -275,6 +301,7 @@ def main():
         return
     if a.command == 'patchinfo':
         from sm4shclonetool import patchset as PS
+        a.patch = a.patch[0]
         ps = PS.read_plugin(open(a.patch, 'rb').read())
         print('%s: Sm4shCloneTool %s patch for v%d (titles %s): %d game words, a %d byte cave (%d relocated words); '
               'fighters %s, stages %s' % (a.patch, ps.meta.get('tool'), ps.version, ', '.join('%016X' % t for t in ps.titles),
@@ -288,6 +315,22 @@ def main():
             print('%s: %s' % (a.exe, 'every original word matches (the plugin would patch it)' if not bad else
                               '%d word(s) differ (first 0x%08X): the plugin would refuse' % (len(bad), bad[0])))
         return
+    if a.command == 'inspect-master':
+        from sm4shclonetool import masterscan as MS
+        try:
+            rep = MS.scan(a.exe, a.patch or [], a.vanilla)
+        except MS.ScanError as e:
+            sys.exit('inspect-master: %s' % e)
+        if a.json:
+            print(json.dumps(rep, indent=1, default=str))
+        else:
+            sys.stdout.write(MS.text(rep))
+        return
+    if a.command == 'packinfo':
+        from sm4shclonetool import pack as PK
+        for p in a.pack or []:
+            sys.stdout.write(PK.text(PK.read(p)))
+        return
     if a.command == 'plate':
         from sm4shclonetool import plates as PL
         font = PL.resolve_font(a.font, 'plate', [a.data] if a.data else [])
@@ -295,6 +338,13 @@ def main():
         img.save(a.png or 'plate.png')
         print('%s: %s (%s), font %s' % (a.png or 'plate.png', ' / '.join(lines), a.set, font))
         return
+    if a.out and not a.data:                 # (2.2) the project's own folders when none are given
+        st = R.load_project(a.out).get('settings') or {}
+        a.data, a.ui, a.exe = st.get('data'), a.ui or st.get('ui'), a.exe or st.get('exe')
+        if a.ui and a.data and os.path.abspath(a.ui) == os.path.join(os.path.abspath(a.data), 'ui'):
+            a.ui = None
+    if not a.data:
+        sys.exit('%s: give --data (the game\'s data folder)' % a.command)
     s = Session(a.data, a.out or os.path.join(os.getcwd(), 'sm4shclonetool_out'), a.exe, a.ui, a.force,
                 exe_output=a.exe_output)
     if a.command == 'voices':
@@ -331,6 +381,37 @@ def main():
         efc, ptcl = I.effect_source({'source': a.source}, s.pkg_data, s.data)
         for i, st, model, fl in I.list_effects(efc, ptcl):
             print('%3d  %-40s %-34s flags 0x%X' % (i, st or '-', ('model ' + model) if model else '', fl))
+        return
+    if a.command == 'export-pack':
+        from sm4shclonetool import pack as PK
+        if not a.to:
+            sys.exit('export-pack: give --to PACK.s4pack')
+        meta = PK.export(s, a.to, a.title, a.creator)
+        sys.stdout.write(PK.text(meta))
+        return
+    if a.command == 'merge':
+        from sm4shclonetool import merge as MG
+        from sm4shclonetool import pack as PK
+        if not a.pack:
+            sys.exit('merge: give --pack PACK.s4pack (one or more, highest priority first)')
+        if a.check:
+            reg, _imp, plans, errors, notes = MG.plan(s, [PK.read(p) for p in a.pack])
+            for p in plans:
+                print('%s: kinds %s; character ids %s; cosmetic ids %s' % (p['name'], ', '.join(
+                    '0x%X -> 0x%X' % kv for kv in p['maps']['kind'].items()) or '-', ', '.join(
+                    '%d -> %d' % kv for kv in p['maps']['ui_id'].items()) or '-', ', '.join(
+                    '0x%X -> 0x%X' % kv for kv in p['maps']['cosmetic'].items()) or '-'))
+            for n in notes:
+                print('note: ' + n)
+            for e in errors:
+                print('ERROR: ' + e)
+            sys.exit(1 if errors else 0)
+        try:
+            summary = MG.merge(s, a.pack, prefer_higher=a.prefer_higher)
+        except (MG.MergeError, PK.PackError, X.ExeError) as e:
+            sys.exit('merge refused (nothing written):\n%s' % e)
+        print('merged %d pack(s) into %s (merge_report.txt): %d fighter / %d stage clone(s) now' % (
+            len(summary['merged']['packs']), s.out, len(s.reg['fighters']), len(s.reg['stages'])))
         return
     if a.command == 'outputs':
         s.rebuild_outputs()

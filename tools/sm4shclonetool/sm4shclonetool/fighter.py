@@ -205,11 +205,23 @@ def build(rec, data_dir, ui_dir, out_data, reg, portraits=None, log=print, renum
     out += _portraits(r, rec, a, ui_dirs, portraits or {}, logs)
     # the fighter folder
     src = R.first([os.path.join(out_data, 'fighter'), os.path.join(data_dir, 'fighter')], rec['source'])
-    if src:
-        a.folder = (src, out_data)
-        A.copy_folder([r], a, logs)
-    else:
-        logs.append('MISSING fighter/%s/ in the data folder: no fighter folder copied' % rec['source'])
+    view = None
+    if src and sk < 0x41 and os.path.isdir(os.path.join(data_dir, 'fighter', rec['source'])) and \
+            os.path.abspath(src) != os.path.abspath(os.path.join(data_dir, 'fighter', rec['source'])):
+        # (2.2) a vanilla base the package holds files of (an import went into it): the folder as installed, the data
+        # folder's with the package's over it (before 2.2 the clone got the package's few files only)
+        view = _installed_view([os.path.join(data_dir, 'fighter', rec['source']), src],
+                               os.path.join(os.path.dirname(os.path.abspath(out_data)), '.sm4shclonetool_view'))
+        src = view
+    try:
+        if src:
+            a.folder = (src, out_data)
+            A.copy_folder([r], a, logs)
+        else:
+            logs.append('MISSING fighter/%s/ in the data folder: no fighter folder copied' % rec['source'])
+    finally:
+        if view:
+            shutil.rmtree(os.path.dirname(view), ignore_errors=True)
     if rec.get('customs'):
         logs += customs(rec, data_dir, ui_dir, out_data, ui_dirs)
     if rec.get('fanfare', True):
@@ -245,6 +257,31 @@ def build(rec, data_dir, ui_dir, out_data, reg, portraits=None, log=print, renum
     for line in logs:
         log(line)
     return logs
+
+
+def _installed_view(layers, tmp):
+    """a folder that reads as layers[0] with each later layer's files over it (links where the drive has them, else
+    copies); returns its path (tmp/view)"""
+    if os.path.exists(tmp):
+        shutil.rmtree(tmp)
+    view = os.path.join(tmp, 'view')
+    os.makedirs(view)
+    for layer in layers:
+        for root, _ds, fs in os.walk(layer):
+            for f in fs:
+                p = os.path.join(root, f)
+                q = os.path.join(view, os.path.relpath(p, layer))
+                os.makedirs(os.path.dirname(q), exist_ok=True)
+                if os.path.lexists(q):
+                    os.unlink(q)
+                try:
+                    os.symlink(os.path.abspath(p), q)
+                except (OSError, NotImplementedError, AttributeError):
+                    try:
+                        os.link(p, q)
+                    except OSError:
+                        shutil.copyfile(p, q)
+    return view
 
 
 def _copy_tree(src, dst, rename=None):

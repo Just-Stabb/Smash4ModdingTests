@@ -950,7 +950,7 @@ def run(items, reg, pkg, data, out_dir, log=print, exe=None):
 
 
 # ---------------------------------------------------------------- a repair: the recorded imports made again
-def replay(old_imp, reg, old_pkg, pkg, data, out_dir, log=print):
+def replay(old_imp, reg, old_pkg, pkg, data, out_dir, log=print, reset=True):
     """after a repair rebuilt the shared files from the data folder (session._repair): the recorded imports put back
     from the broken package's own files (old_pkg), with the same motion numbers, effect ids and sound ids.
     - into a vanilla fighter (its files are shared: rebuilt from the data folder): each imported motion (its .omo and
@@ -960,15 +960,19 @@ def replay(old_imp, reg, old_pkg, pkg, data, out_dir, log=print):
       soundlabeltable row of its imported sounds is grown again;
     - articles: their records (the executable makes them again); their folders are the owner's own files (kept), the
       effects / sounds imported with them are put back as above.
-    Returns a list of problems (an id that came out different: the data folder changed since)."""
+    Returns a list of problems (an id that came out different: the data folder changed since).
+    (2.2) reset False (a merge: one replay per patch pack, in priority order): the registry's imports are kept and
+    added to (each pack's vanilla fighters' motions / effects / sounds numbered after the ones before it; a changed id
+    is then the merge's renumbering, not a problem)."""
     import acmd
     import tempfile
     from . import audio as AU
     from . import sound as SND
     problems = []
     imp = imports(reg)
-    for k in ('motions', 'effects', 'sounds', 'articles'):
-        imp.pop(k, None)
+    if reset:
+        for k in ('motions', 'effects', 'sounds', 'articles'):
+            imp.pop(k, None)
     tmp = tempfile.mkdtemp(prefix='s4ct_replay_')
     try:
         # ---- motions
@@ -1016,8 +1020,13 @@ def replay(old_imp, reg, old_pkg, pkg, data, out_dir, log=print):
                 continue
             efc, ptcl = bank_paths(os.path.join(old_pkg, 'fighter', t), t)
             items = [{'efc': efc, 'ptcl': ptcl, 'entry': r['id'] & 0xFFFF, 'name': r['name']} for r in recs]
+            before = len(imp.get('effects', {}).get(t, []))
             got = import_effects(tgt, items, reg, out_dir, log)
-            imp['effects'][t] = copy.deepcopy(recs)          # their keys: the sources first imported from
+            if reset:
+                imp['effects'][t] = copy.deepcopy(recs)      # their keys: the sources first imported from
+            else:                                            # (2.2) a merge: the keys too, the new ids kept
+                for r, new in zip(recs, imp['effects'][t][before:]):
+                    new.update({k: copy.deepcopy(v) for k, v in r.items() if k != 'id'})
             problems += ['%s: effect %s is 0x%08X again, was 0x%08X' % (t, r['name'], e, r['id'])
                          for (_n, e), r in zip(got, recs) if e != r['id']]
         # ---- sounds
@@ -1055,9 +1064,11 @@ def replay(old_imp, reg, old_pkg, pkg, data, out_dir, log=print):
                              for (_n, i), r in zip(got, mine) if i != r['id']]
         # ---- articles: their records
         if old_imp.get('articles'):
-            imp['articles'] = copy.deepcopy(old_imp['articles'])
+            imp.setdefault('articles', []).extend(copy.deepcopy(old_imp['articles']))
     finally:
         shutil.rmtree(tmp)
+    if not reset:                                   # (2.2) a merge: changed ids are its renumbering
+        return problems
     for p in problems:
         log('repair: ' + p)
     return problems

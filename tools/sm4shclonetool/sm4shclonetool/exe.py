@@ -27,7 +27,10 @@ VANILLA_TEXT_END = 0x04B77E1C        # the game's .text ends here (v288)
 VANILLA_REGION = 0x2BB8670           # RPL file info textRegionSize: code space to 0x04BB8670
 DEFAULT_BASE = 0x04B78000
 SIZE = 0x40000                       # the tool's code space at least (to 0x04BB8000, inside the game's text region)
-MAX_SPACE = 0x300000                 # at most (3 MB: the kinds part's calls back into the game stay in a branch's reach)
+# at most: (2.2) Sm4shCloneTool's reserved area of the shared standard (areas.py: 2 MB from 0x04B78000; the 1 MB after
+# it, to 0x04E78000, is the other tools', the master's and the hook dispatchers'). Before 2.2 the space could grow to
+# 3 MB; no project came near it (141 clones need about 1.5 MB), so no output changes
+MAX_SPACE = 0x200000
 # offsets in the code space; the weapons part grows with the articles, the kinds part (last) with the fighters
 # (the effect wrappers stay where v1 put them: the game's own calls to imported functions point into this space in
 # the file, and a wrapper on one of those addresses would look like such a call to tools that check for them)
@@ -337,13 +340,14 @@ def generate(view, base, reg):
     spec_path = os.path.join(work, '.ce_spec_%x.json' % base)
     spec = kind_spec(reg)
     json.dump(spec, open(spec_path, 'w'), indent=1)
-    words, relocs, parts = {}, [], {}
+    words, relocs, parts, owners = {}, [], {}, {}
 
     def add(name, w, rel=(), override=()):
         for a, v in w.items():
             if a in words and words[a] != v and a not in override:
                 raise ExeError('%s and another part both patch 0x%08X' % (name, a))
             words[a] = v & 0xFFFFFFFF
+            owners[a] = name                         # (2.2) which part wrote it (masterscan's site catalogue)
         relocs.extend(rel)
         parts[name] = len(w)
     te = K.Image.text_end
@@ -402,7 +406,8 @@ def generate(view, base, reg):
                 os.unlink(p)
     # the code space's end: the last word written (at least SIZE)
     hi = max(base + SIZE, (max(a for a in words if lo <= a < hi) + 4 + 0xFFF) & ~0xFFF) if words else base + SIZE
-    return {'words': words, 'relocs': relocs, 'parts': parts, 'layout': lay, 'base': base, 'end': hi}
+    return {'words': words, 'relocs': relocs, 'parts': parts, 'layout': lay, 'base': base, 'end': hi,
+            'owners': owners}
 
 
 def build(in_path, out_path, reg, force=False, log=print, work=None):
