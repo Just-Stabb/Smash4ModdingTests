@@ -1,0 +1,92 @@
+# Cementoss: the user's design
+
+Collected from the user's messages (2026-11-29). Source game: My Hero Ultra Rumble (MHUR), character Ch101: UE4
+psk / psa / png rips in the user's Drive zip `Cementoss_Ch101_effects_missing.zip` (game data: never committed).
+Not an Ultimate port: the Ultimate-port rules apply only where they make sense (no Ultimate files exist for him).
+
+## Basics
+
+- New fighter kind on **Mario's base**. Trait **Shooter** (`docs/character-traits.md`, `kirby_copy_trait()`).
+- Universal mechanics as for every fighter (CLAUDE.md): roll-off (Hero's implementation, 2.2 / 1.0), reverse tilts,
+  tilts / down smash / shield out of run etc.
+- **Damage scale:** Smash % = MHUR damage / 7.5.
+- **Orientation:** MHUR animations are made from behind (third person). In Smash he faces mostly to the side, turned
+  slightly toward the camera, like most Smash attacks.
+- **Effects:** do NOT build the missing MHUR effects; the user sends them later. (The game's own item-vanish smoke for
+  cards is fine: it's the game's.)
+- **Art:** the user sends the menu / card / HUD art. Until then, placeholders that REUSE existing assets (his MHUR GUI
+  pngs, the game's own UI). Do not make any art.
+
+## Normals
+
+- **Jab:** 3 hits = MHUR ground melee 1, 2, 3 (`at001_Attack1`, `at002_Attack2`, `at003_Attack3`). MHUR damage 20 / 30
+  / 25 -> 2.7% / 4% / 3.3%.
+- **No forward tilt:** a forward-tilt input does the jab.
+- **Forward air:** MHUR air melee 1 (`at011_AttackAir1`), 60 -> 8%. A 40-unit tracking area in front of him: if an
+  opponent is inside, he homes in on them quickly for the first few frames only, then keeps the momentum the tracking
+  gave him. `at012_AttackAir2` is not assigned.
+- Everything else: Mario's moves for now (the user gives more later).
+
+## Specials (MHUR Quirk Skills)
+
+All three are aimable while held (not up special) and make growing cement blocks **with collision**. Each uses his
+MHUR skill UI (icon with the reload shown on his HUD) and a **magazine**: a use spends one shot; shots reload one at a
+time (after a delay); emptying the magazine gives the longer penalty reload. Values per level are below (from the
+website; the user may give others later).
+
+- **Neutral special = alpha, Pillar Split** (`ab001_AimShotSmall`, the aiming poses `ai000`-`ai005` for the aim).
+  Fires a cement ball that becomes a pillar where it hits; firing at his feet lets him ride the pillar up. Waits for
+  the special button's release; aimed with the stick while held. His arm positions follow the aim (while held and in
+  the release).
+- **Side special = beta, Load-Bearing Wall** (the files' `AttackUnique1` set). Ground: `sa000` (arms up, slams hands
+  to the ground) -> `sa001` (crouched, hands on the ground: hold loop) -> `sa002` (rise). Air: `sa010` (flip into a
+  head-first dive) -> `sa011` (dive loop, until he lands) -> `sa012` (lands, slams into the crouch) -> `sa001` -> `sa002`;
+  `sa013` = the air ending. On the ground or after landing it's holdable for a limited time; while held the stick
+  steers where the wall's new sections grow: left / right along the stage, up / down into / out of the screen (Z), so
+  a full ring can be built around him or an opponent. It can't steer back behind its starting point on the same line,
+  except after turning into Z and coming back onto the stage plane, or onto his own body (open question: around him or
+  through him; default around him). Collision is where the wall crosses the stage plane.
+- **Down special = gamma, Structural Slab** (`sa040` ground, `sa050` air). Fires a cement ball that becomes a platform
+  where it hits. Arms-forward part (about f5-22) loops while held and aimed; the fling plays on release. Waits for the
+  special button's release, aimed with the stick, arms follow the aim. Pushes him slightly away from the aimed
+  direction, a slight air stall, keeps his momentum and multiplies it slightly.
+- **Up special:** the user makes it.
+- **Special action** (`sp000_SpecialAction0`, icon `T_ui_SpecialSkill_Ch101`): unused for now.
+
+| | alpha | beta | gamma |
+|---|---|---|---|
+| MHUR damage Lv1-9 | ball 40,43,46,49,51,53,55,57,60; pillar 60,63,66,70,72,74,76,78,80 | 125,135,145,155,160,165,170,175,180 | ball 44,46,48,50,52,54,56,58,60; slab 73,77,81,85,88,91,94,97,100 |
+| shots Lv1-9 | 5,5,5,6,6,6,6,6,7 | 1,1,1,2,2,2,2,2,3 | 2 |
+| reload per shot (delay) | 2.5 s (1 s) | 4,4,4,3,3,3,3,3,2.5 s (1.5 s) | 9,9,9,8,8,8,8,8,7 s (1.5 s) |
+| empty penalty (delay) | 8.5 s (2 s) | 4,4,4,6,6,6,6,6,7.5 s (3 s) | 12,12,12,10.5,10.5,10.5,10.5,10.5,9 s (3 s) |
+| Lv4 / Lv9 | rounds+, size+ | rounds+, reload speed+, size+ | reload speed+, size+ |
+| lasts | shot 2 s, pillar 30 s | wall 50 s | shot 2 s, slab 30 s |
+
+Source: https://ultrarumble.com/character/101 (base values before role bonuses / tuning; 100 MHUR units = 1 m).
+Not on the page: wall / pillar / slab health and sizes (to choose).
+
+## Level-up cards (universal system: any future fighter that uses cards can collect them)
+
+- Hitting an opponent: each opponent has a hidden damage goal, random 20-50% dealt by him; reaching it drops 1-3 cards
+  from them, then a new goal starts.
+- KO: 3-6 cards on each KO he gets (credited, or he hit the KO'd opponent less than 8 s before). They fly from where the
+  opponent was KO'd toward him, ignoring collision until they reach the height he was at when the KO happened, then act
+  as normal dropped cards.
+- Dropped cards: float down gently when they come out of an airborne opponent; opponents can hit them to move them;
+  destroyed only by the blast zone or the timeout: 26 s, blinking faster and faster over the last 6 s, then a small
+  item-vanish smoke.
+- His card count shows above his emblem on his damage HUD.
+- **Menu:** Shield + Special opens it in any state (actionable or not). It shows each special's level (MHUR GUI), not
+  up special. Stick or D-pad up / down scrolls; Attack levels the highlighted skill, or doing that special's input
+  picks it; Shield or Jump cancels. The game keeps running: he keeps his momentum / gravity, his inputs only drive the
+  menu.
+- Levels 1-9, every special starts at level 1, each level costs 1 card. The variation (MHUR L1 / L2 / L3 look) changes
+  at levels 4 and 9.
+
+## Plus Ultra
+
+- Own gauge on his HUD. Fills only from damage he takes (not shield damage): full after 185%.
+- With a full gauge, Attack + Special during hitstun or shieldstun uses it (Plus Ultra wins over the Shield + Special
+  menu when both match). Using it closes the level-up menu (no card spent).
+- Animations: `co180_PlusUltraBegin` / `co181_PlusUltraBeginAir`, `at103_KillAttackStart`, `at102_KillAttackLoop`,
+  `at100_KillAttack`. What it does: the user explains later.
