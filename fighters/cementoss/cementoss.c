@@ -1787,6 +1787,7 @@ void func_82()
     cem_v2_frame();        // Cementoss v2: the magazines, his HUD, his articles' mail
     cem_jab_frame();       // Cementoss v2.5: his jab chain (bugs 32 / 36)
     cem_lift();            // Cementoss v2.5: onto a block growing up under him (bug 33)
+    cem_jsq_frame();       // Cementoss v2.5: forward air kept from the jumpsquat (bug 39)
 }
 
 float func_83()
@@ -7397,6 +7398,14 @@ int func_311()
 {
     int var0;
     int var1;
+    if (cem_fair_force)                 // Cementoss v2.5 (bug 39): a forward air kept from the jumpsquat
+    {
+        cem_fair_force = 0;
+        cem_fair_gnd = 0;
+        BattleObject(0xd, 0x2, 0xf);
+        return 0x69;
+    }
+    cem_fair_gnd = 0;
     var0 = 0x68;
     var1 = ControlModule(0x10);
     if (var1 == 0x1)
@@ -7473,6 +7482,10 @@ void func_316()
 
 void func_317()
 {
+    if (cem_fair_stay())                // Cementoss v2.5 (bug 40): forward air goes on on the ground until MHUR's landing
+    {
+        return 0;
+    }
     if (global18 == 0)
     {
         if (WorkModule(0x10, 0x2100000d) == 0x1)
@@ -37478,6 +37491,9 @@ void rolloff_hold_update()
 int cem_jab_buf;
 int cem_jab_m;
 int cem_jab_skip;
+int cem_jab_held;       // the attack button held last frame (a press = held now, not then: whatever "trigger" means)
+int cem_jab_debug() { return 0; }       // 1 in the jab debug build (cementoss_v2_5_jabdebug): a sound when a press is
+                                        // kept (Special_L01) and when the chain fires (Special_L02)
 
 int cem_jab_n()                         // the jab playing: 1 / 2 / 3
 {
@@ -37530,6 +37546,9 @@ void cem_jab_frame()
     int n;
     int m;
     float f;
+    int press;
+    press = ControlModule(0x2710, 0) || ControlModule(0x2712, 0) && cem_jab_held == 0;
+    cem_jab_held = ControlModule(0x2712, 0);
     if (global4 != 0x25)
     {
         cem_jab_buf = 0;
@@ -37545,14 +37564,23 @@ void cem_jab_frame()
     }
     n = cem_jab_n();
     f = MotionModuleF(0x1);
-    if (cem_jab_skip == 0 && n < 3 && ControlModule(0x2710, 0) && f <= (float)cem_jab_span(n))
+    if (cem_jab_skip == 0 && n < 3 && press && f <= (float)cem_jab_span(n) && cem_jab_buf == 0)
     {
         cem_jab_buf = 1;
+        if (cem_jab_debug())
+        {
+            cem_sound(cem_se_g_hold());
+        }
     }
     cem_jab_skip = 0;
-    if (cem_jab_buf && n < 3 && f >= (float)cem_jab_chain(n))
+    // at the chain frame; or (a fallback) when its motion is ending before it
+    if (cem_jab_buf && n < 3 && (f >= (float)cem_jab_chain(n) || MotionModule(0x2712)))
     {
         cem_jab_buf = 0;
+        if (cem_jab_debug())
+        {
+            cem_sound(cem_se_g_shot());
+        }
         cem_jab_next(n);
         cem_jab_m = MotionModule(0x7);
         cem_jab_skip = 1;
@@ -37600,6 +37628,81 @@ void cem_lift()
     {
         KineticModule(0x11, 0x1, 0);
     }
+}
+
+// ---- v2.5 (the user's bug 40): forward air lands only from MHUR's AN_SetEnableAttackLanding (at011 0.833 s: Smash frame
+// 35.6 -> 36, where the ACMD's landing flag 0x2100000D goes off too). Before it, touching the ground keeps him in the
+// forward air: on the ground (its motion going on, ground correction 1: he slides off an edge into the air again, where
+// it goes on as before), his speed across braked to 0.8 a frame (no endless slide); from 36 the landing as usual
+int cem_fair_gnd;       // 1 while the forward air is on the ground
+float cem_fair_land() { return 36.0f; }
+float cem_fair_brake() { return 0.8f; }
+
+int cem_fair_stay()
+{
+    if (global4 != 0x34 || WorkModule(0x6, 0x11000002) != 0x69)
+    {
+        return 0;
+    }
+    if (global18 != 0)
+    {
+        if (cem_fair_gnd)               // off an edge: the air again
+        {
+            cem_fair_gnd = 0;
+            KineticModule(0, 0);
+            GroundModule(0x2710, 0x5);
+        }
+        return 0;
+    }
+    if (MotionModuleF(0x1) >= cem_fair_land())
+    {
+        return 0;                       // landing as usual
+    }
+    if (cem_fair_gnd == 0)
+    {
+        cem_fair_gnd = 1;
+        KineticModule(0, 0x6);
+        GroundModule(0x2710, 0x1);
+        KineticModule(0xe, 0x3, 0x6, KineticModuleF(0xa, 0x3) + KineticModuleF(0xa, 0x2), 0, 0, 0, 0);
+        KineticModule(0xe, 0x2, 0, 0, 0, 0, 0, 0);
+        KineticModule(0xe, 0x1, 0, 0, 0, 0, 0, 0);
+    }
+    KineticModule(0x11, 0x3, KineticModuleF(0xa, 0x3) * cem_fair_brake(), 0);
+    if (MotionModule(0x2712) == 0x1)
+    {
+        func_16(0, 0);                  // (its motion ended on the ground first: Wait)
+    }
+    return 1;
+}
+
+// ---- v2.5 (the user's bug 39): forward air buffered in the jumpsquat, as MHUR's air melee (a jump then the attack
+// button gives air melee 1 as soon as he is off the ground): an attack press during JumpSquat (0xA) with the stick not
+// up (up + attack keeps the game's own up smash out of the jumpsquat) is kept; on his first frame of Jump (0xB) in the
+// air, AttackAir (0x34) with the forward air (func_311 gives 0x69 once). Any other status in between drops it
+int cem_fair_jsq;
+int cem_fair_force;
+
+void cem_jsq_frame()
+{
+    if (global4 == 0xa)
+    {
+        if (ControlModule(0x2710, 0) && cem_stick_y() < 0.5f)
+        {
+            cem_fair_jsq = 1;
+        }
+        return;
+    }
+    if (global4 == 0xb && cem_fair_jsq)
+    {
+        if (global18 == 0x2)
+        {
+            cem_fair_jsq = 0;
+            cem_fair_force = 1;
+            func_16(0x34, 0);
+        }
+        return;
+    }
+    cem_fair_jsq = 0;
 }
 
 void cem_ftilt_jab()

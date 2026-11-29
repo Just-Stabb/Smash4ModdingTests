@@ -140,6 +140,11 @@ JAB = {
                      dmg=3.3, angle=ANG, kbg=50, fkb=0, bkb=20, combo=None, sfx=0x37),
 }
 FAIR = dict(windows=[(13, 25, 'R')], dmg=8.0, angle=55, kbg=80, fkb=0, bkb=30, landing=(3, 36), sfx=0x35)
+# v2.5 (MHUR's own hit volume): at011_AttackAir1_Montage's ANS_Attack_0: a capsule on "root", _radius 80 cm, _height
+# 145 cm (UE's half height, the caps included: its straight part +-65 cm), offset (0, -160, 80) cm turned -90 about X
+# (its axis along the facing; MHUR's root faces -Y), Ch000's offset (_editCharaId Ch101). x 0.13048: radius 10.44,
+# centre 20.88 ahead and 10.44 up, from 12.4 to 29.4 ahead: two spheres on TransN (bone 0) at its ends
+FAIR_MHUR = [(0, 10.44, 10.44, 12.40), (1, 10.44, 10.44, 29.36)]      # (id, size, y up, z ahead)
 CANCEL = {'attack11': 44, 'attack12': 36, 'attack13': 51, 'attackairf': 36}
 HAND = {'L': (L_HAND, L_ARM), 'R': (R_HAND, R_ARM)}
 
@@ -172,8 +177,11 @@ def scripts(a):
         g.scripts[acmd.crc(name)] = s + end
     jab_chain(g)
     lo, hi = FAIR['landing']
-    s = [frame(lo), C('ON_FLAG', Variable=0x2100000D)] + hit_script(FAIR, sfx_level=1) + \
-        [frame(hi), C('OFF_FLAG', Variable=0x2100000D)]
+    s0, e0 = FAIR['windows'][0][:2]
+    s = [frame(lo), C('ON_FLAG', Variable=0x2100000D), frame(s0)] + \
+        [hitbox(i, 0, FAIR['dmg'], FAIR['angle'], FAIR['kbg'], FAIR['fkb'], FAIR['bkb'], size, 0.0, y, z, sfx_level=1)
+         for i, size, y, z in FAIR_MHUR] + [frame(e0), C('Remove_All_Hitboxes'), frame(hi),
+                                             C('OFF_FLAG', Variable=0x2100000D)]
     g.scripts[acmd.crc('attackairf')] = s + end
     g.save(tmp)
     # effects: none of his yet (the user sends them); Mario's would fire at Mario's frames

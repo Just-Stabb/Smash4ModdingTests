@@ -1240,6 +1240,10 @@ def jab_tests(path, check):
     st, ch, t = run_jab(path, game_bin, presses={16, 35})
     check([s_[1:] for s_ in st][:3] == [(1, 0x50), (2, 0x51), (3, 0x52)] and st[2][0] - st[1][0] in (23, 24),
           'jab: one press in jab 1 (16), one early in jab 2 (frame 35 = its 7th) -> jab 3 at jab 2\'s 23: %s' % st)
+    # v2.5: a press seen only as the button going down (its "pressed this frame" input never set): kept the same
+    st, ch, t = run_jab(path, game_bin, held={16, 17, 18})
+    check([s_[1:] for s_ in st][:2] == [(1, 0x50), (2, 0x51)] and st[1][0] == 28,
+          'v2.5 jab: a press seen only as the button going down (16) is kept -> jab 2 at 28: %s' % st)
     # a press after jab 1's input span (38): nothing then; jab 1 runs to its IASA / end
     st, ch, t = run_jab(path, game_bin, presses={38})
     check([s_[1:] for s_ in st] == [(1, 0x50)] and ch == 0,
@@ -1268,6 +1272,84 @@ def lift_tests(path, check):
             'a top %s above his feet, %s' % (top, 'grounded' if sit == 0 else 'in the air') if top is not None else
             'no line above', 'put in the air on it' if want else 'nothing', getattr(g, 'situ', []),
             getattr(g, 'setpos', [])))
+
+
+def fair_land_tests(path, check):
+    """v2.5 (bugs 39 / 40): forward air kept from the jumpsquat; no landing out of it before MHUR's frame 36"""
+    class G(V2Game):
+        def __init__(self):
+            V2Game.__init__(self)
+            self.frame = 0.0
+            self.trig = False
+            self.ended = False
+            self.mlog2 = []
+
+        def sys(self, sid, a):
+            if sid == 0x16 and a[:1] == [0x6] and a[1:] == [0x11000002]:
+                return 0x69
+            if sid == 0x13 and a == [0x1]:
+                return f2i(self.frame)
+            if sid == 0x12 and a == [0x2712]:
+                return int(self.ended)
+            if sid == 0xE and a == [0x2710, 0]:
+                return int(self.trig)
+            if sid == 0x10 and a[:1] == [0] and len(a) == 2:
+                self.mlog2.append(('kinetic', a[1]))
+            if sid == 0x1A and a[:1] == [0x2710]:
+                self.mlog2.append(('correct', a[1]))
+            return V2Game.sys(self, sid, a)
+    # 40: landing at frames 10 (in the hit) and 40 (after MHUR's landing)
+    for fr, stays in ((10.0, True), (35.0, True), (36.0, False), (40.0, False)):
+        vm, g = v2_vm(path)
+        vm.game = g2 = G()
+        vm.g[4] = 0x34
+        vm.g[18] = 0
+        g2.frame = fr
+        g2.energy[3] = [2.0, 0.0]
+        vm.F('func_317')
+        landed = bool(vm.changes) and vm.changes[-1][0] in (0x16, 0x18)
+        check(landed != stays and (not stays or ('kinetic', 6) in g2.mlog2 and ('correct', 1) in g2.mlog2),
+              'v2.5 forward air touching the ground at frame %d: %s (status changes %s)' % (
+                  fr, 'stays in it (on the ground, slides off edges)' if stays else 'lands as usual', vm.changes))
+    vm, g = v2_vm(path)
+    vm.game = g2 = G()
+    vm.g[4] = 0x34
+    vm.g[18] = 0
+    g2.frame = 10.0
+    g2.energy[3] = [2.0, 0.0]
+    vs = []
+    for k in range(4):
+        vm.F('cem_fair_stay')
+        vs.append(round(g2.energy[3][0], 3))
+    check(vs == [1.6, 1.28, 1.024, 0.819], 'v2.5 forward air on the ground: its speed braked x 0.8 a frame %s' % vs)
+    # 39: a press on each jumpsquat frame -> forward air on the first airborne Jump frame
+    for press_at in (1, 2, 3, 4):
+        vm, g = v2_vm(path)
+        vm.game = g2 = G()
+        got = None
+        for f in range(1, 9):
+            jsq = f <= 4
+            vm.g[4] = 0xa if jsq else 0xb
+            vm.g[18] = 0 if jsq else 2
+            g2.trig = f == press_at
+            vm.changes = []
+            vm.F('cem_jsq_frame')
+            if vm.changes and got is None:
+                got = (f, vm.changes[-1][0])
+        motion = vm.F('func_311')
+        check(got == (5, 0x34) and motion == 0x69, 'v2.5 attack on jumpsquat frame %d: AttackAir on the first airborne '
+              'frame (5) %s, the forward air (func_311: 0x%X)' % (press_at, got, motion))
+    vm, g = v2_vm(path)
+    vm.game = g2 = G()
+    vm.g[4], vm.g[18] = 0xa, 0
+    g2.trig = True
+    g2.vars[0x0F000111] = 1.0               # stick up: the game's up smash out of the jumpsquat, not this
+    vm.F('cem_jsq_frame')
+    vm.g[4], vm.g[18] = 0xb, 2
+    g2.trig = False
+    vm.changes = []
+    vm.F('cem_jsq_frame')
+    check(not vm.changes, 'v2.5 up + attack in the jumpsquat: not kept (the game\'s up smash)')
 
 
 def main():
@@ -1344,6 +1426,7 @@ def main():
     self_damage_tests(path, check)
     jab_tests(path, check)
     lift_tests(path, check)
+    fair_land_tests(path, check)
     article_tests(os.path.join(os.path.dirname(path)), check)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
