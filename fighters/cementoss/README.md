@@ -7,7 +7,72 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
-## Status: v2.4 (`scratchpad/cementoss_v2_4.zip`, over v2.3): the user's round-3 bugs 23 - 32, gamma as MHUR's, MHUR executable values
+## Status: v2.5 (`scratchpad/cementoss_v2_5.zip`, over v2.4): MHUR's DB values, bugs 33 - 40, gamma holdable 1 s, the jab's real cause
+
+### v2.5
+
+Install over v2.4: `INSTALL_TO_code/cross_f.rpx` = **exe_v46z_gkb21_cem8** (sha1 0decb88b...: cem7 with the box's top as
+its middle line; every trap kept), `INSTALL_TO_data/fighter/cementoss` (articles, body motions, body / weapon scripts, MSC),
+`INSTALL_TO_data_and_data_us_en/param/fighter/fighter_param.bin` (v2.2's file, his row's 0x51 / 0x52 only: 5 bytes
+differ). A debug build, `cementoss_v2_5_jabdebug.zip`, is the same with `cem_jab_debug()` 1: a sound (Special_L01)
+when a jab press is kept, another (Special_L02) when the chain fires.
+Sources: **DB** = MHUR's `Content/DB` JSON (the user's upload: `Projectile/Bullet/Ch101/*.json`,
+`Projectile/Generator/Ch101/Shot.json`, `Character/Ch101/*.json`); **montage** = the montages' notifies
+(`tools/ue4_cooked.py info ... --props`); **exe** = MHUR's executable (`scratchpad/cem2/mhur_exe_values.md`); **user**;
+**guess**. Conversions: 1 cm = 0.13048 units, cm/s x 0.0021747 = units a frame, s x 60 = frames; health / damage / 7.5
+(the % scale of v2.2's damage). Levels: L1 1 - 3, L4 4 - 8, L9 9.
+
+| value | v2.5 | source |
+|---|---|---|
+| pillar width / length | 31.0 / 37.2 / 46.5 wide (wall_01's 190 cm x スケール XY 2 / 2.4 / 3), 47.0 / 75.2 / 94.0 long (576 cm x LevelScale 1 / 1.6 / 2), all at 62.5 % | DB Unique1.json, Unique1_Shot.json; exe (576 cm); user (bug 34: 62.5 %) |
+| pillar rise / hit / health / crack / max | 60 / 72 / 84 frames (Z 開始から終了への到達時間 1 / 1.2 / 1.4 s, Sub: eased, its curve a guess); hitbox the first 30 / 36 / 42 frames (h1 終了時間); health 40 / 53.3 / 66.7 (体力 300 / 400 / 500); cracked from 13.3 / 17.7 / 22.1 (ひび割れ体力); 3 at most (最大設置数); 30 s (寿命) | DB Unique1.json |
+| wall section | 12.96 wide, 20.9 / 27.8 / 39.0 tall (the user's 60 % of v2.4's at L1, MHUR's 最大スケール 0.75 / 1 / 1.4 over it); rises linearly in 9 / 8 / 9 frames ((最大スケール - 初期スケール 0.01) / 伸びる速度 5 / 7 / 9); health 53.3 / 66.7 / 80 (400 / 500 / 600), cracked from 17.7 / 22.1 / 26.7 (133 / 166 / 200); 50 s | DB Unique2.json; exe (linear, hit only while rising); user (sizes) |
+| beta's wall | 4 / 6 / 8 sections (数), one every 6 frames (発射間隔 0.1 s), 11.55 apart (生成距離間隔 295 cm), the first's centre 11.74 ahead (開始距離 300 cm), each on the ground found from 11.7 above to 27.4 / 39.1 / 52.8 below (生成検知 +300 / -700 / -1000 / -1350 cm): all at the wall's 30 %; the hold until every section is placed (24 / 36 / 48 frames; AttackParam 硬直時間 0.4 / 0.45 / 0.5 s: equal at L1) | DB Generator/Ch101/Shot.json "Unique2", AttackParam.json |
+| slab | 65.3 / 81.6 / 97.9 long, 6.5 / 8.2 / 19.5 thick (the user's L1 size, x MHUR's 補間後メッシュスケール 2 / 2.5 / (3, 3, 6) over L1's; MHUR's own is twice this); a warning (spreads, nothing solid: 警告メッシュ補間時間 0.25 s), a wait (補間終了後待ち時間 0.5 / 0.45 / 0.4 s), the push-up (突き上げ補間時間 0.1 s: solid, its hitbox); without a surface (on an opponent) gone 1 s after (設置先が存在しない時に消えるまでのディレイ); health 26.7 / 40 / 53.3 (200 / 300 / 400), cracked from 13.3 / 20 / 26.7; 3 at most; 30 s | DB Unique3.json; user (sizes) |
+| balls | alpha 8000 cm/s = 17.4 a frame, gravity 1200 cm/s/s (0.0435) from 0.1 s; gamma 13000 = 28.27, 980.6 (0.0355) from 0.3 s; both 2 s; scale 0.1 -> 1 over 0.1 / 0.05 s (hit and model) | DB Unique1_Shot / Unique3_Shot.json |
+| cracked look | from ひび割れ体力: the block's cracked copy (the same mesh, its texture darkened along T_ef_Ch101_wall_0N_Crack_C's crack lines (G) and shaded by its pieces (R)); MHUR swaps in a _Crack mesh (5 - 7 thousand triangles each: too heavy for 8 - 16 variants x 8 costumes) | DB; the textures (first upload); the mesh swap approximated |
+| a break | health 0: its collision gone at once, a quick crumble (8 frames) | user (bug 37) |
+| jab | fighter_param 0x51 / 0x52 (combo_input_frame_attack12 / 13: the frame the game stops reading the attack button for jab 2 / 3) = 33.4 / 28.0, MHUR's ANS_AttackComboInputSpan ends (Mario's 24 / 24 were the in-game bug); his MSC keeps a press from the jab's 2nd frame and starts the next jab at AN_AttackComboChain (28 / 23); hit volumes: a sphere r 11.74 (90 cm; jab 3's last 13.05: 100 cm) 10.44 ahead, 13.05 up | montage (at001 - at003); coordinator / user (the param) |
+| forward air | chase from frame 2 to 15 (ANS_AttackChase), 3.262 a frame (_initialSpeed 1500 cm/s) easing to 0 over 30 frames (_speedSpan 0.5 s: linear, my reading), straight at the target (_turnRate 1, 2D), never past it; after it the across speed fades over 60 frames (_inertiaSpan 1 s; _clearSpeedAsEnd false); target: the nearest in front within 652.4 (BP_Ch101_ActionAttack_Melee: NEAREST_AIMING_CHARACTER, 180 degrees; the aim's range 5000 cm: ActionParam エイミング アシスト有効距離); hit volume: r 10.44 (80 cm capsule, half height 145) from 12.4 to 29.4 ahead, 10.44 up; landing only from frame 36 (AN_SetEnableAttackLanding 0.833 s), before it on the ground the move goes on (braked x 0.8 a frame); buffered in the jumpsquat (bug 39) | montage (at011), BP, DB |
+| air tech | the knockback (kinetic energy 4) cleared with its own clear-speed (op 7), as Smash's own tech; 1.74 -> 0.435 a frame along the stick; actionable at 24 | exe / game code (tools/cementoss_tech_kinetic_test.py); exe (BP_ActionDamageAirRecover) |
+| gamma | holdable 1 s (user): a tap plays MHUR's sa040 / sa050 straight through, the ball at frame 24 (AN_ProjectileNotify) aimed as the stick was when let go; held, the stick aims, the fling on the release or at 60 | user; montage |
+| jump -> fall | the jumps' (and double jumps') last 8 frames eased into co023_Fall's first pose (`motions.json` "end_into"; `previews/jump_fall.png`) | user |
+
+Bugs 33 - 40 (`bugs_v2.md`):
+- **33 (not carried up from the ground)**: a grounded fighter stays on the line he stands on (his ground correction
+  each frame), so the cave's position writes were undone in game (its test only sees the write). Now his per-frame hook
+  (`cem_lift`) line-tests up to 6 above his feet: a floor line there (a block's top) puts him in the air on it (MSC
+  `StatusModule(2, 2)`, air ground correction 5) and he lands on that line next frame, then rides its vertex moves (the
+  Parabeetle's way). MSC test: the lift and its conditions; **not emulated**: the engine's landing on the line (its
+  ground / landing code isn't run here). Only Cementoss is lifted (opponents at the spot get the cave's push).
+- **34 (sizes)**: pillars at 62.5 % of MHUR's (with the DB's XY 2: 31 wide at L1); walls 60 % of v2.4's (12.96 x 20.9 at
+  L1, thickness in proportion, collision the same); slabs unchanged at L1.
+- **35 (slab's left end)**: the box's vertices were Mario Maker's order: its top the last line, its right end shared with
+  the right side and its left end the closing copy of the first vertex, joined to nothing. Now the top is the middle
+  line, both ends shared with a side (cave test: the top line's vertices are the sides' own). Rolling off either end not
+  emulated (the fighters' edge code isn't run here).
+- **36 / 32 (jab)**: the cause (the coordinator / the user, found in the data): Mario's fighter_param 0x51 / 0x52 (24 /
+  24) stop the game reading the attack button before MHUR's chain frames, so a press never counted after 24 and the
+  chain flag only came at 28: no window at all. Shipped: the param (33.4 / 28.0) **and** his own chain (a press kept
+  from the 2nd frame, read as the button's "pressed" input or its going down; the next jab started at the chain frame by
+  func_269, or at the motion's end if that comes first; Mario's combo flags no longer set). The MSC test models the
+  param (a press after it is not seen): with 24 / 24 it fails (the in-game bug), with the shipped file it passes
+  (`cementoss_msc_test.py MSCSB FIGHTER_PARAM`). Other frame params checked: 0x56 (rapid jab inputs) 0, jab type 1 / 3
+  jabs / no rapid jab (0x106 - 0x108) fit; landing_attack_air_frame_f 26 no longer used (forward air lands without
+  landing lag from 36).
+- **37 (cracks)**: above. **38 (air tech)**: the knockback is energy 4, set by the hit (0x02C5474C: type 1, then turned
+  on); MSC op 0x11 can't reach it and op 0xC (v2.2 - v2.4) only switched it off until the game turned it on again; op 7
+  (its clear-speed, vt +0x24) is what Smash's own tech uses: run through the game's handlers in unicorn.
+- **39 / 40**: above (forward air).
+
+Still guesses / approximations: the rise curves (MHUR's "Sub" tween: eased here), the forward air's speed curve shape
+(linear over _speedSpan), block health's % scale (/ 7.5 as damage), the opponents' damage to blocks by status group,
+alpha's hold limit (3 s), the cracked look (a texture, not MHUR's crack mesh), the lift's 6-unit reach, the jab chase
+(at001 - at003 have ANS_AttackChase: _lastSpeed 1000 cm/s, _speedSpan 0.2 s, _turnTime 0.3 s, _inertiaSpan 0.1 s: not
+implemented), the hit volumes' offsets read as "MHUR's root faces -Y". DB values not used, and why: DamageParam.json
+and MagazineParam.json differ from ParamDB (which has the slab's damage the DB lacks: ParamDB is the newer; the
+magazines are the user's design) and ActionParam.json's run / dash speeds differ from ParamDB's too (kept ParamDB's;
+its air jumps 0 would remove his double jump, which the design keeps).
 
 ### v2.4
 
