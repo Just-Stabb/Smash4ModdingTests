@@ -66,7 +66,8 @@ values from MHUR's data for Iida / that tuning where they exist.
 All three are aimable while held (not up special) and make growing cement blocks **with collision**. The collision grows and expands
 with the block (pillars rise, walls extend, slabs spread): never one fixed size. Each uses his
 MHUR skill UI (icon with the reload shown on his HUD) and a **magazine**: a use spends one shot; shots reload one at a
-time (after a delay); emptying the magazine gives the longer penalty reload. Values per level are below (from the
+time (after a delay); emptying the magazine gives the longer penalty reload. He uses level 1's values (the level-up
+gimmick is cut); values per level are below (from the
 website; the user may give others later).
 
 - **Neutral special = alpha, Pillar Split** (`ab001_AimShotSmall`, the aiming poses `ai000`-`ai005` for the aim).
@@ -103,33 +104,18 @@ Not on the page: wall / pillar / slab health and sizes (to choose).
 
 ## Order of work (the user)
 
-v1 slot / model / normals (sent); v2 specials + real assets; **v3 = level-up cards + level-up menu** (next, the
-user's choice); then his particle effects from MHUR's Cascade data; Plus Ultra after.
+v1 slot / model / normals (sent); v2 specials + real assets; ~~v3 = level-up cards + level-up menu~~ (cut by the
+user); then his particle effects from MHUR's Cascade data; Plus Ultra after.
 
-## Level-up cards (universal system: any future fighter that uses cards can collect them)
+## Level-up cards: CUT (the user, 2026-11-29)
 
-- Hitting an opponent: each opponent has a hidden damage goal, random 20-50% dealt by him; reaching it drops 1-3 cards
-  from them, then a new goal starts.
-- KO: 3-6 cards on each KO he gets (credited, or he hit the KO'd opponent less than 8 s before). They fly from where the
-  opponent was KO'd toward him, ignoring collision until they reach the height he was at when the KO happened, then act
-  as normal dropped cards.
-- Dropped cards: float down gently when they come out of an airborne opponent; opponents can hit them to move them;
-  destroyed only by the blast zone or the timeout: 26 s, blinking faster and faster over the last 6 s, then a small
-  item-vanish smoke.
-- His card count shows above his emblem on his damage HUD.
-- **Menu:** Shield + Special opens it in any state (actionable or not). It shows each special's level (MHUR GUI), not
-  up special. Stick or D-pad up / down scrolls; Attack levels the highlighted skill, or doing that special's input
-  picks it; Shield or Jump cancels. The game keeps running: he keeps his momentum / gravity, his inputs only drive the
-  menu.
-- Card look: MHUR's regular RAINBOW level-up card (not the alpha / beta / gamma skill cards); the menu chooses the
-  skill.
-- Levels 1-9, every special starts at level 1, each level costs 1 card. The variation (MHUR L1 / L2 / L3 look) changes
-  at levels 4 and 9.
+The level-up gimmick (cards, the level-up menu, levels 1-9) is cut. Every special stays at **MHUR level 1** for good
+(the user): level 1's sizes, damage, shots, reloads and penalties from the table above; the Lv4 / Lv9 columns are
+reference only. The skill HUD shows no level.
 
 ## Plus Ultra
 
 - Own gauge on his HUD. Fills only from damage he takes (not shield damage): full after 185%.
-- With a full gauge, Attack + Special during hitstun or shieldstun uses it (Plus Ultra wins over the Shield + Special
-  menu when both match). Using it closes the level-up menu (no card spent).
+- With a full gauge, Attack + Special during hitstun or shieldstun uses it.
 - Animations: `co180_PlusUltraBegin` / `co181_PlusUltraBeginAir`, `at103_KillAttackStart`, `at102_KillAttackLoop`,
   `at100_KillAttack`. What it does: the user explains later.
