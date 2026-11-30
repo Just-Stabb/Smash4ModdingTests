@@ -2473,7 +2473,7 @@ class V30Game(V2Game):
         return super().sys(sid, a)
 
 
-def run_dair(path, hit_at=None, hitstop=0, shield=False, frames=40):
+def run_dair(path, hit_at=None, hitstop=0, shield=False, frames=40, ids=0):
     """frames 0 .. frames-1 of the down air (AttackAir 0x34, motion 0x6C): the chop hits at hit_at (its records from
     the next frame), his hitstop the hitstop frames after it; the AttackAir loop's check (cem_dair_frame) and the
     per-frame hook's (cem_v30_frame) each frame. Returns (the frame it bounced or None, vm, game)"""
@@ -2486,6 +2486,7 @@ def run_dair(path, hit_at=None, hitstop=0, shield=False, frames=40):
         if hit_at is not None and f > hit_at:
             g.hit_on, g.shield_on = not shield, shield
             g.stop = f <= hit_at + hitstop
+            g.vars[0x0F0003E7] = float(ids)             # v3.3.1: cem11's CEM_HITID (the ids that hit a hurtbox)
         r = vm.call(vm.func(fns['cem_dair_frame']), [])
         vm.call(vm.func(fns['cem_v30_frame']), [])
         if r:
@@ -2530,18 +2531,22 @@ def v30_tests(path, check, game_bin=None):
         sweet = max(h for h, a in hl['chop'] if a < 180)
         sour = max(h for h, a in hl['chop'] if 180 <= a < 360)
         link = max(h for h, _a in hl['link'])
-        check(sweet >= 11 > sour, "the chop's hitstop: sweetspot %d, sourspot %d frames (11 or more bounces)" % (sweet, sour))
+        check(sweet > sour, "the chop's hitstop: sweetspot %d, sourspot %d frames" % (sweet, sour))
         check(after_reset and link < 11, 'a Hit_Reset before the chop (the link hits, %d frames, never count)' % link)
-    for hs, want, what in ((sweet or 14, True, 'sweetspot (v3.3: its own hitstop 14)'), (sour or 5, False, 'sourspot'),
-                           (10, False, '10 frames'), (11, True, '11 frames')):
-        b, vm, g = run_dair(path, hit_at=14, hitstop=hs)
+    # v3.3.1: the sweetspot (ids 0 - 3) told by the hit logs (cem11's CEM_HITID), whatever the hitstop
+    for hs, ids, want, what in ((sweet or 14, 1, True, 'sweetspot id 0'), (sour or 5, 16, False, 'sourspot id 4'),
+                                (5, 8, True, 'sweetspot id 3, a short hitstop'), (14, 32, False, 'sourspot id 5, 14 '
+                                'frames'), (14, 2 + 16, True, 'ids 1 and 4 both')):
+        b, vm, g = run_dair(path, hit_at=14, hitstop=hs, ids=ids)
         check((b is not None) == want and (b is None or (b == 14 + hs + 1 and vm.changes[-1] == [0xC, 0])),
               'down air chop, %s (%d frames of hitstop): bounce %s at %s, status %s' % (what, hs, want, b, vm.changes))
     b, vm, g = run_dair(path, hit_at=14, hitstop=14, shield=True)
     check(b is None, 'down air chop on a shield (14 frames): no bounce')
+    b, vm, g = run_dair(path, hit_at=14, hitstop=14, ids=0)
+    check(b is None, 'v3.3.1: a hit the logs don\'t show (CEM_HITID 0): no bounce')
     b, vm, g = run_dair(path, hit_at=11, hitstop=14, frames=13)
     check(b is None, 'a hit before the chop (frame 11): nothing counted before frame 14')
-    b, vm, g = run_dair(path, hit_at=14, hitstop=14, frames=60)
+    b, vm, g = run_dair(path, hit_at=14, hitstop=14, frames=60, ids=1)
     st = vm.g.get(gls['cem_v30'], 0)
     check(b is not None and (st & 2) and st // 8 == 63, 'once a bounce: owed to the JumpAerial (bit 2), the count done (%d)' % st)
     # the bounce's JumpAerial (func_495): the back aerial jump's motion, his jump count kept, the terms off

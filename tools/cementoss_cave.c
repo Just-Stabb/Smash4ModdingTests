@@ -573,6 +573,49 @@ static u32 cem_apply(cem_ent *e, u32 kind)
     return e->status = held ? ST_HELD : ST_LIVE;
 }
 
+// v3.3.1 (cem11; the user: "down air's bounce never happens when hitting an opponent with the sweetspot"): CEM_HITID,
+// which of the object's hitbox ids hit a hurtbox, read straight from the game's hit logs (v3.3 told the sweetspot by
+// its 14 frames of hitstop: not what the game gave in play). The AttackModule (accessor +0x50) +0x14 its entries
+// (0x174 bytes, one per hitbox id; +0x18 their count), an entry's hit log [entry +0x130] (a ring: +4 the first node,
+// a node +4 next, +0x23 what it hit: 1 a hurtbox, 2 a shield ...; the collision pass appends 0x02C10F40, a new Hitbox
+// command on the id frees its records: gekkouga_clone_cave.py's burn reads the same). The sum of 2^id, ids 0 - 15
+#define AM_OF 0x50
+#define AM_ENTS 0x14
+#define AM_COUNT 0x18
+#define AE_SIZE 0x174
+#define AE_LOG 0x130
+#define LOG_TYPE 0x23
+static int cem_inram(u32 a)
+{
+    return a >= 0x10000000u && a < 0x80000000u;
+}
+
+static u32 cem_hit_ids(u32 wm)
+{
+    u32 acc, am, ents, n, i, log, node, bits = 0;
+    int k;
+    if (!cem_acc_of || !(acc = ((acc_of_t)cem_acc_of)(wm)) || !cem_inram(am = W32(acc + AM_OF)))
+        return 0;
+    ents = W32(am + AM_ENTS);
+    n = W32(am + AM_COUNT);
+    if (!cem_inram(ents))
+        return 0;
+    if (n > 16)
+        n = 16;
+    for (i = 0; i < n; i++) {
+        log = W32(ents + AE_SIZE * i + AE_LOG);
+        if (!cem_inram(log))
+            continue;
+        node = W32(log + 4);
+        for (k = 0; k < 64 && cem_inram(node) && node != log; k++, node = W32(node + 4))
+            if (W8(node + LOG_TYPE) == 1) {
+                bits |= 1u << i;
+                break;
+            }
+    }
+    return bits;
+}
+
 // the user_entry variables (from the acmd_ext cave's hv_var chain): r3 WorkModule, r4 index, r5 write, f1 value
 float cem_var(u32 wm, u32 idx, u32 write, float val)
 {
@@ -580,6 +623,8 @@ float cem_var(u32 wm, u32 idx, u32 write, float val)
     int op;
     if (idx >= 0x3E2 && idx <= 0x3E5)
         return cem_hud_var(wm, idx, write, val);
+    if (idx == 0x3E7)                                   // v3.3.1: CEM_HITID (read only)
+        return (float)cem_hit_ids(wm);
     if (idx == 0x3E6) {                                 // v3.1: CEM_BELT, a ramp's belt speed
         e = cem_find(wm, write != 0);
         if (!e)

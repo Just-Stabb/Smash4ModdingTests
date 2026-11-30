@@ -40920,7 +40920,8 @@ void cem_v30_setn(int n)
 }
 
 float cem_dair_chop() { return 14.0f; }     // the chop's first frame (Sonic's second hit; its Hit_Reset)
-int cem_dair_sweet() { return 11; }         // v3.3: his hitstop frames: the sweetspot 14 (its Extra hitbox's SelfHitstopFrames, tools/cementoss_v33.py), the sourspot 5
+int cem_dair_sweet() { return 40; }         // v3.3.1: the count's mark for a sweetspot hit (v3.3: 11 hitstop frames)
+int cem_dair_sweet_ids() { return 16; }     // v3.3.1: the sweetspot's hitbox ids 0 - 3 (the legs): CEM_HITID mod 16
 
 int cem_pummel_motion()
 {
@@ -40958,18 +40959,20 @@ int cem_dair_frame()
             return 0;
         }
         n = 1;
+        // v3.3.1 (the user: "the bounce never happens when hitting an opponent with the sweetspot"): which hitbox hit,
+        // from the game's hit logs (cem11's CEM_HITID: the sum of 2^id of the ids that hit a hurtbox), not its hitstop
+        if ((int)(WorkModuleF(0, 0x0f0003e7) + 0.5f) % cem_dair_sweet_ids() != 0)
+        {
+            n = cem_dair_sweet();
+        }
     }
     if (StopModule(0x1))
     {
-        if (n < 62)
-        {
-            n += 1;
-        }
         cem_v30_setn(n);
         return 0;
     }
     cem_v30_setn(63);                       // the hitstop is over: once a down air
-    if (n - 1 >= cem_dair_sweet())
+    if (n == cem_dair_sweet())
     {
         cem_v30_set(2, 1);
         ControlModule(0x271f);

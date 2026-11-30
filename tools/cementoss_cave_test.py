@@ -578,6 +578,7 @@ def main():
     e.setw(mgr + 0x10, 1)
     var('CEM_OP', 0, w)
     grounded_checks(e, syms, var, mgr, ent_of)
+    hitid_checks(e, var, hv['acc_of'])
     # ---- the reset per stage
     old_ent = ent_of(WM)
     check('reset: before, the first box\'s entry is there', old_ent != 0, True)
@@ -824,6 +825,39 @@ def grounded_checks(e, syms, var, mgr, ent_of):
         var('CEM_OP', 0, w)
     for slot in (5, 6, 7):
         e.mu.mem_write(e.ents + 0x76B0 * slot + 0x1E, b'\0')
+
+
+def hitid_checks(e, var, acc_of):
+    """v3.3.1 (cem11): CEM_HITID (0x3E7) reads which hitbox ids of the object's AttackModule hit a hurtbox, from the
+    game's hit logs (entries 0x174 each at AttackModule +0x14, count +0x18; an entry's log [+0x130] a ring of nodes,
+    +0x23 what it hit: 1 a hurtbox, 2 a shield)"""
+    wm = e.alloc(0x40, b'\0')
+    acc = e.alloc(0x100, b'\0')
+    am = e.alloc(0x40, b'\0')
+    ents = e.alloc(0x174 * 6, b'\0')
+    e.stub(acc_of, lambda e_: acc if e_.r(3) == wm else 0)
+    e.setw(acc + 0x50, am)
+    e.setw(am + 0x14, ents)
+    e.setw(am + 0x18, 6)
+
+    def ring(entry, types):
+        head = e.alloc(0x10, b'\0')
+        nodes = [e.alloc(0x30, b'\0') for _ in types]
+        chain = [head] + nodes
+        for a_, b_ in zip(chain, chain[1:] + [head]):
+            e.setw(a_ + 4, b_)
+        for n_, t in zip(nodes, types):
+            e.mu.mem_write(n_ + 0x23, bytes([t]))
+        e.setw(ents + 0x174 * entry + 0x130, head)
+    check('hitid: no logs -> 0', var('CEM_HITID', None, wm), 0.0)
+    ring(0, [2])                                     # id 0 hit a shield only
+    ring(2, [1])                                     # id 2 hit a fighter
+    ring(3, [])                                      # id 3: an empty log
+    check('hitid: id 2 hit a hurtbox, id 0 only a shield -> 4', var('CEM_HITID', None, wm), 4.0)
+    ring(0, [2, 1])
+    ring(5, [1, 1])
+    check('hitid: ids 0, 2 and 5 -> 1 + 4 + 32 = 37', var('CEM_HITID', None, wm), 37.0)
+    check('hitid: another object (no accessor) -> 0', var('CEM_HITID', None, e.alloc(0x40, b'\0')), 0.0)
 
 
 def hud_checks(e, syms, ue, var):

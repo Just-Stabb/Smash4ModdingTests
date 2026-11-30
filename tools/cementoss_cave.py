@@ -12,7 +12,7 @@ asserted (the game's, or the previous cave's branch it chains to).
 What it writes:
 - the cave at CAVE (the text region grown to LIMIT: textregion / grow), its tables in its .bss (zero in the RPX);
 - hv_var's hvv_zero (user_entry IDs nothing earlier answers; Line_Test's lt_var holds it now): b cem_var_hook, which
-  takes 0x3DB - 0x3E6 (CEM_X0 ... CEM_HUD_U, CEM_BELT: v3.1's up special word and ramp belt) and sends the rest to Line_Test as before;
+  takes 0x3DB - 0x3E7 (CEM_X0 ... CEM_HUD_U, CEM_BELT: v3.1's up special word and ramp belt; CEM_HITID: v3.3.1) and sends the rest to Line_Test as before;
 - v3.1 (cem9): CEM_OP 4, a ramp (one sloped floor line: his stairs); --over PREV_ARGS builds over cem8 (its cave
   replaced word for word);
 - 0x02FF4F18 (bl 0x02D48510, the ground manager's per-frame update): bl cem_frame_hook (the stale-entry sweep first);
@@ -95,6 +95,8 @@ VARS = [
     (0x3E5, 'CEM_HUD_U', 'Cementoss skill HUD word, the up special (v3.1, cem9): 64 x the cooldown left (0-100)'),
     (0x3E6, 'CEM_BELT', 'v3.1 (cem9): a ramp\'s belt speed, units a frame along it (+ toward X1, Y1): its riders carried '
                         'by the game\'s moving-ground carry'),
+    (0x3E7, 'CEM_HITID', 'v3.3.1 (cem11): read: which of this object\'s hitbox ids hit a hurtbox (its AttackModule\'s '
+                         'hit logs): the sum of 2^id, ids 0 - 15'),
 ]
 
 
