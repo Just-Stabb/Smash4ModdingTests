@@ -52,6 +52,8 @@ COL_RIGHT = 0.45                   # ... its centre this x the hexagon's width r
 SLOT_SPACE = 12.0                  # between slots (slot units)
 NAMES = ('cemhud_mc', 'cem_sk0_mc', 'cem_sk1_mc', 'cem_sk2_mc', 'cem_ic_mc', 'cem_sw_mc', 'cem_n_mc', 'cem_lv_mc')
 SKILLS = (('Unique1', 'alpha'), ('Unique2', 'beta'), ('Unique3', 'gamma'))
+UP_ENTRY = True                    # v3.1: a 4th entry, the up special's cooldown (T_ui_SpecialSkill_Ch101); False: v2.8.1's
+NAMES = NAMES + ('cem_sk3_mc',)
 
 
 def rgba(path):
@@ -70,6 +72,7 @@ def assets(root):
     for n, t in SKILLS:
         out['icon_' + t] = rgba(os.path.join(sk, 'T_ui_Skill_Ch101_%s.png' % n))
         out['type_' + t] = rgba(os.path.join(inv, 'T_ui_hud_skill_card_%s_icon_Sprite.png' % t))
+    out['icon_special'] = rgba(os.path.join(sk, 'T_ui_SpecialSkill_Ch101.png'))     # v3.1: the up special's
     return out
 
 
@@ -94,6 +97,8 @@ def sheet_of(a):
         put('icon_' + t, a['icon_' + t])
     for _n, t in SKILLS:
         put('type_' + t, a['type_' + t])
+    if UP_ENTRY:
+        put('icon_special', a['icon_special'])
     put('gauge', a['gauge'])
     put('lv', a['lv'])
     dg = a['digits']
@@ -118,7 +123,8 @@ def build(src, root, out, preview=False):
     tl = flx.Tlst(open(os.path.join(src, 'texlist.lst'), 'rb').read())
     tslot = len(tl.slots)
     tl.slots.append(0)
-    sh, cells = sheet_of(assets(root))
+    a_sp = assets(root)
+    sh, cells = sheet_of(a_sp)
     for n, (x, y, w, h) in cells.items():
         tl.add('inf_dmg_cem_' + n, tslot, x, y, w, h, SHEET, SHEET)
     img = lambda n: 'inf_dmg_cem_' + n        # noqa: E731
@@ -144,9 +150,22 @@ def build(src, root, out, preview=False):
         # v2.8 (the user: the level-up gimmick cut): no level text ("Lv." + the digit, cem_lv_mc) any more; their sheet
         # cells stay (texlist / img unchanged); the executable's goto on cem_lv_mc finds no clip and does nothing
         skills.append(f.add_sprite([parts]))
+    if UP_ENTRY:
+        # v3.1: the up special's entry (cem_sk3_mc): MHUR's slot with his special-action picture (one frame) and the
+        # cooldown bar (cem_sw_mc, as the reload bar); no magazine, no type mark. On top of the column (above alpha),
+        # so the column's bottom-left corner (its anchor by the portrait) stays where it was
+        sh_ = a_sp['icon_special'].shape
+        icon = f.add_sprite([[f.image_place(img('icon_special'), 109.0 * sh_[1] / sh_[0], 109)]])
+        parts = [at(f, base, 0, 0, depth=1, slot=0),
+                 at(f, icon, 70, -4, 'cem_ic_mc', depth=2, slot=1),
+                 at(f, gauge_s, -92, 30, depth=3, slot=2),
+                 at(f, sweep, -138, 30, 'cem_sw_mc', depth=4, slot=3)]
+        skills.append(f.add_sprite([parts]))
     row = []
     for i, sp in enumerate(skills):
         y = (i - 1) * (SLOT_H + SLOT_SPACE)              # alpha on top (flx y grows downward)
+        if i == 3:
+            y = -2 * (SLOT_H + SLOT_SPACE)              # v3.1: the up special above alpha
         row.append(at(f, sp, 0, y, 'cem_sk%d_mc' % i, depth=i + 1, slot=i))
     hud = f.add_sprite([row])
     places = {}

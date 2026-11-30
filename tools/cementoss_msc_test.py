@@ -2428,6 +2428,225 @@ def v30_tests(path, check, game_bin=None):
     check(not vm.call(vm.func(fns['cem_dair_frame']), []), 'another aerial (forward air): never')
 
 
+# ===================================================================================================== v3.1
+def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=False):
+    """his up special (status 0x154) from its main, frames of its loop; the special button held until held_until;
+    stick: {frame: stick y}. Returns (vm, game, trace [(frame, VAR_27, motion, energy 3 x, lr)])"""
+    vm, g = v2_vm(path)
+    fns, gls = names_of(SRC)
+    vm.g[4] = 0x154
+    vm.g[18] = 2 if air else 0
+    vm.g[19] = vm.g[18]
+    g.lr = lr
+    g.held = True
+    vm.call(vm.func(fns['cem_u_main']), [])
+    trace = []
+    for f in range(1, frames + 1):
+        g.held = f < held_until
+        if stick and f in stick:
+            g.vars[0x0F000111] = stick[f]
+        n = len(vm.changes)
+        vm.call(vm.func(fns['cem_u_loop']), [])
+        if land and getattr(g, 'situ', None) and g.situ[-1] == 0:
+            vm.g[18] = vm.g[19] = 0                 # the game found the stairs under him: on the ground
+        trace.append((f, g.vars.get(0x0F00031B), g.motion, g.energy[3][0], g.lr))
+        if len(vm.changes) > n:
+            break
+    return vm, g, trace
+
+
+def v31_tests(path, check, arts_dir=None):
+    fns, gls = names_of(SRC)
+    # the start: the stairs (cemslab, code 6) at his feet his way, MHUR's special action (0x221 ground / 0x225 air)
+    vm, g, tr = run_u(path, 1)
+    check(g.spawns[:1] == [(8, 6.0, 0.0, 0.0, 1.0)] and [m[1] for m in g.mlog if m[0] == 'change'][:1] == [0x221],
+          'up special start: stairs spawned (cemslab, code 6, at his feet, rising right), motion 0x221: %s' % g.spawns)
+    vm, g, tr = run_u(path, 1, air=True, lr=-1.0)
+    sp = g.spawns[0] if g.spawns else None
+    check(sp is not None and sp[0] == 8 and sp[1] == 6 and sp[4] == 2.0 and abs(sp[2] - 4 * 0.766044) < 1e-3 and
+          abs(sp[3] + 0.5 + 4 * 0.642788) < 1e-3 and [m[1] for m in g.mlog if m[0] == 'change'][:1] == [0x225],
+          'up special in the air, facing left: the stairs rising left, passing 0.5 under his feet from 4 behind, motion '
+          '0x225: %s' % (sp,))
+    # held through the start: the ride at frame 24 (WalkFast 0xC), building + up (VAR_27 103)
+    vm, g, tr = run_u(path, 40)
+    d = {f: v for f, v, _m, _e, _l in tr}
+    m24 = [t for t in tr if t[0] == 24][0]
+    check(d[10] == 101.0 and m24[2] == 0xC and d[25] == 103.0,
+          'held: the start builds (VAR_27 101: building, no belt), the ride from frame 24 (WalkFast) building + up (103): '
+          '%s / %s / %s' % (d[10], hex(m24[2]), d[25]))
+    # his own walk onto the stairs only at their foot; none once on them (the belt carries him)
+    check(tr[24][3] > 0.8 and tr[24][3] < 0.85, 'ride at the stairs\' foot: his own walk 1.1 x cos 40 = %.3f' % tr[24][3])
+    vm, g, tr = run_u(path, 30, stick={26: -1.0})
+    t27 = [t for t in tr if t[0] == 27][0]
+    check(t27[1] == 105.0 and t27[4] == -1.0 and g.turns == 1 and t27[3] == 0.0,
+          'stick down in the ride: down the stairs (VAR_27 105), he turns to face down, no own walk: %s' % (t27,))
+    vm, g, tr = run_u(path, 30, stick={26: -1.0, 28: 1.0})
+    t29 = [t for t in tr if t[0] == 29][0]
+    check(t29[1] == 103.0 and g.turns == 2, 'stick up again: up (103), turned back: %s, turns %d' % (t29, g.turns))
+    # 2 s of building at most: the building bit off from frame 120
+    vm, g, tr = run_u(path, 130)
+    d = {f: v for f, v, _m, _e, _l in tr}
+    # (the loop's first run is in the main's frame: loop call f is the move's frame f + 1)
+    check(d[118] == 103.0 and d[119] == 102.0, 'building stops after 120 frames (2 s): VAR_27 %s at 118, %s at 119'
+          % (d[118], d[119]))
+    # released in the ride (ground): the stairs stopped (100), 5 frames of end lag, then Wait
+    vm, g, tr = run_u(path, 60, held_until=35)
+    check(vm.changes[-1:] == [[0, 0]] and tr[-1][0] == 35 + 5 and g.vars.get(0x0F00031B) == 100.0,
+          'released in the ride on the ground: stopped (100), Wait after 5 frames (frame %d): %s' % (tr[-1][0], vm.changes))
+    vm, g, tr = run_u(path, 60, air=True)
+    check(vm.changes[-1:] == [[0xE, 0]] and tr[-1][0] == 24, 'in the air, the ride\'s start puts him on the stairs '
+          '(StatusModule 2, 0); if the game finds no ground (still in the air): Fall (not special fall): %s at %d, situ %s'
+          % (vm.changes, tr[-1][0], getattr(g, 'situ', None)))
+    vm, g, tr = run_u(path, 60, held_until=35, air=True, land=True)
+    check(vm.changes[-1:] == [[0, 0]] and tr[-1][0] == 40, 'in the air, landed on the stairs: rides; released: the ground '
+          'end (Wait after 5): %s at %d' % (vm.changes, tr[-1][0]))
+    # released in the start: 15 more frames of building, then it ends at the start's cancel or when they're built
+    for rel, last, end in ((5, 18, 23), (20, 33, 34)):
+        vm, g, tr = run_u(path, 60, held_until=rel)
+        built = [f for f, v, _m, _e, _l in tr if v == 101.0]
+        check(tr[-1][0] == end + 5 and max(built) == last,
+              'released at call %d of the start: building through %d (15 frames from the release), the end at %d '
+              '(+5 lag): %d, %d' % (rel, max(built), end, max(built), tr[-1][0]))
+    # the cooldown: 840 frames from the move's end, the up special refused meanwhile, its HUD word
+    vm, g = v2_vm(path)
+    vm.g[4] = 0x154
+    vm.call(vm.func(fns['cem_u_end']), [])
+    vm.g[4] = 0
+    can = vm.call(vm.func(fns['cem_can_u']), [])
+    vm.call(vm.func(fns['cem_u_frame']), [])
+    w0 = g.vars.get(0x0F0003E5)
+    for _ in range(419):
+        vm.call(vm.func(fns['cem_u_frame']), [])
+    w1 = g.vars.get(0x0F0003E5)
+    for _ in range(420):
+        vm.call(vm.func(fns['cem_u_frame']), [])
+    check(can == 0 and w0 == 64.0 * 100 and w1 == 64.0 * 50 and g.vars.get(0x0F0003E5) == 0 and
+          vm.call(vm.func(fns['cem_can_u']), []) == 1,
+          'cooldown: 840 frames (refused at once; HUD 6400 -> 3200 half way -> 0, ready): %s %s %s' % (can, w0, w1))
+    vm, g = v2_vm(path)
+    vm.call(vm.func(fns['cem_u_end']), [])
+    vm.g[4] = 0x154
+    for _ in range(100):
+        vm.call(vm.func(fns['cem_u_frame']), [])
+    check(vm.call(vm.func(fns['cem_u_cooldown']), []) == 840, 'cooldown: not counting during the move itself')
+    vm.g[4] = 0xB1
+    vm.call(vm.func(fns['cem_u_frame']), [])
+    check(vm.call(vm.func(fns['cem_u_cooldown']), []) == 0, 'cooldown: a KO resets it')
+    # the cooldown shares cem_v30 with v3.0's state: the pummel bit and the dair count survive it, and the reverse
+    vm, g = v2_vm(path)
+    vm.call(vm.func(fns['cem_u_end']), [])
+    vm.call(vm.func(fns['cem_v30_setn']), [5])
+    vm.call(vm.func(fns['cem_v30_set']), [1, 1])
+    check(vm.call(vm.func(fns['cem_u_cooldown']), []) == 840 and vm.call(vm.func(fns['cem_v30_n']), []) == 5 and
+          vm.call(vm.func(fns['cem_v30_get']), [1]) == 1, 'cem_v30 packing: cooldown 840, chop count 5, pummel bit kept')
+    if arts_dir:
+        stairs_tests(arts_dir, check)
+
+
+class StairsGame(MoveGame):
+    def __init__(self):
+        MoveGame.__init__(self)
+        self.removed = False
+        self.floor = False                          # LINE_TEST: no wall / ceiling in the way
+
+    def sys(self, sid, a):
+        if sid == 0x21 and a == [0x9]:
+            self.removed = True
+            return 0
+        r = MoveGame.sys(self, sid, a)
+        if sid == 0x16 and a[:1] == [0] and len(a) == 3 and a[2] == 0x0F0003DF and i2f(a[1]) == 4.0:
+            self.vars[0x0F0003DF] = 1.0             # the cave's answer to a ramp: live
+        return r
+
+
+def stairs_tests(arts_dir, check):
+    src = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons', 'cemslab.c')
+    fns, gls = names_of(src)
+
+    def svm(surf=1):
+        vm = TVM(os.path.join(arts_dir, 'cemslab', 'cemslab.mscsb'))
+        vm.game = g = StairsGame()
+        vm.changes = []
+        vm.SET = lambda n, v: vm.g.__setitem__(gls[n], v if isinstance(v, int) else f2i(v))
+        vm.GF = lambda n: i2f(vm.g.get(gls[n], 0))
+        vm.GI = lambda n: s32(vm.g.get(gls[n], 0))
+        vm.SET('cm_type', 6)
+        vm.SET('cm_surf', surf)
+        vm.SET('cm_x', 10.0)
+        vm.SET('cm_y', 2.0)
+        vm.SET('cm_slot', 0)
+        g.vars[0x0F0000A0 + 8 * 3 + 2] = float(0x154)          # his status
+        g.vars[0x0F0000A0 + 8 * 3 + 5] = float(0x48)           # a Cementoss
+        vm.call(vm.func(fns['cm_start']), [])
+        return vm, g
+
+    def frame(vm, g, state=None):
+        if state is not None:
+            g.vars[0x0F000343] = float(state)
+        vm.SET('cm_t', vm.GI('cm_t') + 1)
+        vm.SET('cm_pt', vm.GI('cm_pt') + 1)
+        vm.call(vm.func(fns['cm_run']), [])
+        return (round(g.vars.get(0x0F0003DB, 0), 3), round(g.vars.get(0x0F0003DC, 0), 3),
+                round(g.vars.get(0x0F0003DD, 0), 3), round(g.vars.get(0x0F0003DE, 0), 3),
+                round(g.vars.get(0x0F0003E6, 0), 3), g.vars.get(0x0F0003DF))
+
+    def shown(g):
+        last = {}
+        for m in g.model:
+            if m[0] == 0 and 0x7D0 + 13 <= m[1] < 0x7D0 + 13 + 24:
+                last[m[1]] = i2f(m[2])
+        return sum(1 for v in last.values() if v > 0.5)
+    vm, g = svm()
+    check(g.motions[:1] == [1] and [0, f2i(1.0)] in g.posture,
+          'stairs article: motion 1 (the steps), facing right: %s' % g.motions)
+    r = frame(vm, g, 101)
+    c, s_ = 0.76604444, 0.64278761
+    check(r == (10.0, 2.0, round(10 + 1.1 * c, 3), round(2 + 1.1 * s_, 3), 0.0, 1.0),
+          'first frame building (101): a ramp (CEM_OP 4) 1.1 along 40 degrees from the base, no belt: %s' % (r,))
+    for _ in range(9):
+        r = frame(vm, g, 103)
+    check(r[2:] == (round(10 + 11 * c, 3), round(2 + 11 * s_, 3), 1.1, 1.0) and shown(g) == 2,
+          'building + up (103): 1.1 a frame (11 after 10), belt +1.1 (riders carried up), 2 steps shown: %s, %d'
+          % (r, shown(g)))
+    r = frame(vm, g, 105)
+    check(r[4] == -1.1, 'down (105): belt -1.1 (carried down): %s' % (r,))
+    for _ in range(200):
+        r = frame(vm, g, 103)
+    check(abs(r[2] - (10 + 132 * c)) < 0.01 and shown(g) == 24, 'built at most 132 along (24 steps): %s, %d' % (r, shown(g)))
+    r = frame(vm, g, 100)
+    r = frame(vm, g, 100)
+    check(r[4] == 0.0 and vm.GI('cm_phase') == 1, 'stopped (100): no belt, it stands: %s' % (r,))
+    for _ in range(179):
+        frame(vm, g)
+    st = vm.GI('cm_phase')
+    for _ in range(25):
+        frame(vm, g)
+    check(st == 2 and g.removed and g.vars.get(0x0F0003DF) == 0.0,
+          'stands 180 frames, then crumbles (collision off) and goes: phase %d, removed %s' % (st, g.removed))
+    vm, g = svm(surf=2)
+    r = frame(vm, g, 103)
+    check([0, f2i(-1.0)] in g.posture and r[2] < 10.0 and r[3] > 2.0, 'rising left (code 2): facing left, the ramp to '
+          'the left: %s' % (r,))
+    vm, g = svm()
+    frame(vm, g, 103)
+    frame(vm, g, 103)
+    g.vars[0x0F0000A0 + 8 * 3 + 2] = float(0x0)                # his up special over (a hit, the ledge ...)
+    frame(vm, g, 103)
+    r = frame(vm, g, 103)
+    check(vm.GI('cm_phase') == 1 and r[4] == 0.0, 'his up special over by any route: it stops (stands): %s' % (r,))
+    vm, g = svm()
+    frame(vm, g, 103)
+    g.vars[0x0F000343] = 2.0                                   # a spawn parameter of another article of his
+    r = frame(vm, g)
+    check(r[4] == 1.1 and vm.GI('cm_phase') == 0, 'another spawn\'s VAR_27 (under 100): its state kept: %s' % (r,))
+    vm, g = svm()
+    g.floor = True                                              # a wall / ceiling 0 along: the free length 4 (min)
+    g.vars[0x0F0003D5] = 2.0
+    for _ in range(10):
+        r = frame(vm, g, 103)
+    check(abs(r[2] - (10 + 4.0 * c)) < 0.01, 'a wall in the way: it stops there (4 along): %s' % (r,))
+
+
 def main():
     path = sys.argv[1]
     if len(sys.argv) > 2:                   # the built fighter_param.bin: his 0x51 / 0x52
@@ -2472,6 +2691,7 @@ def main():
     ball_tests(os.path.dirname(path), check, path, sys.argv[3] if len(sys.argv) > 3 else None)
     support_tests(os.path.dirname(path), check, sys.argv[4] if len(sys.argv) > 4 else None)
     v30_tests(path, check, os.path.join(os.path.dirname(os.path.dirname(path)), 'animcmd', 'body', 'game.bin'))
+    v31_tests(path, check, os.path.dirname(path))
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
 
