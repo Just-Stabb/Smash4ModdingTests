@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Cementoss v3.3: the user's playtest list (fighters/cementoss/README.md "v3.3"), the script and motion side.
+
+  python3 -I tools/cementoss_v33.py scripts GAME_IN GAME_OUT
+  python3 -I tools/cementoss_v33.py motions BODY_IN BODY_OUT NESS_BODY_PAC NESS_VBN HIS_VBN
+GAME_IN: v3.2's game.bin; BODY_IN: v3.2's motion/body/main.pac; NESS_*: vanilla Ness's motion/body/main.pac and
+model/body/c00/model.vbn.
+
+scripts (every number one constant below):
+- every hitbox of his marks his cement with x2 its damage (CEMENT_ALL; the jabs were x2 already): his blocks take
+  double damage from all his moves (the user);
+- forward air: its hitboxes Extra hitboxes with the opponent's hitstop x FAIR_HITSTOP (3; his own unchanged);
+- jab 3's last hit: KBG JAB3_KBG (105 -> 160);
+- up air: the wind-up (frames 0 - 8) slowed so the hit comes UAIR_DELAY (6: the user, "more than 3") frames later
+  (Set_Frame_Duration 14 / 8 over 0 - 8, then 1: the motion, the hitbox and the cancel window all move with it); KBG / BKB x UAIR_KB (0.8);
+- down throw: angle DTHROW_ANGLE (30), KBG DTHROW_KBG (100 -> 120);
+- down air: the link hits (frames 10 - 12) angle 365 (Smash 4's autolink: the attacker's momentum x 0.5); the
+  sweetspot (the chop's legs, IDs 0 - 3) x DAIR_SWEET_SIZE (1.4), and an Extra hitbox whose own hitstop is
+  DAIR_SELF_STOP frames (14): his MSC tells the sweetspot by it (cementoss.c cem_dair_sweet: the sourspot gives 5);
+- pummels: x PUMMEL_SPEED (1.6) as fast (Set_Frame_Duration 1 / 1.6), the hitbox on the catch bone (ThrowN, joint
+  0x1A: where the held fighter is) instead of 10 ahead of his feet, size PUMMEL_SIZE.
+motions:
+- neutral air / up air: centred on his own middle (CENTRED below);
+- up air: Ness's head scale (his HeadN scale track, frame for frame) on his HeadN.
+"""
+import os
+import sys
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+CEMENT_ALL = 2.0
+FAIR_HITSTOP = 3.0
+JAB3_KBG = 160
+UAIR_DELAY = 6                   # cem_uair_startup_add: frames added to the up air's wind-up (the user: "more than 3")
+UAIR_WINDUP = 8                  # the up air's hit frame (the wind-up's end)
+UAIR_KB = 0.8
+DTHROW_ANGLE = 30
+DTHROW_KBG = 120
+DAIR_LINK_ANGLE = 365
+DAIR_SWEET_SIZE = 1.4
+DAIR_SELF_STOP = 14
+PUMMEL_SPEED = 1.6
+PUMMEL_SIZE = 6.0
+THROW_N = 0x1A                   # ThrowN's joint (his Throw_Applier's bone)
+
+EXTRA_DEFAULTS = {'HitBits': 0x3F, 'Unk41': 0, 'CollisionPart': 0xF, 'NoScale': 0, 'Shieldable': 1, 'Reflectable': 0,
+                  'Absorbable': 0, 'Rehit': 0, 'IgnoreInvuln': 0, 'HitAllStates': 0, 'FacingRestrict': 3,
+                  'NoGrabRelease': 0, 'TeamDamage': 0, 'DisableHitlag': 0, 'NoGFX': 0, 'Flinchless': 0, 'Shape': 0,
+                  'HitstunMul': 0.0, 'HitstopMul': 0.0, 'HitstopFrames': 0, 'SelfHitstopMul': 0.0,
+                  'SelfHitstopFrames': 0, 'DIMul': 0.0}
+
+
+def _p(c):
+    return dict(zip(c.info.get('syntax') or [], c.params))
+
+
+def extra(c, **over):
+    """a Hitbox / Special_Hitbox / Extra_Special_Hitbox as an Extra_Special_Hitbox with `over` set"""
+    from cementoss_build import C
+    kw = dict(EXTRA_DEFAULTS)
+    kw.update(_p(c))
+    kw.update(over)
+    return C('Extra_Special_Hitbox', **kw)
+
+
+def is_hit(c):
+    return c.name in ('Hitbox', 'Special_Hitbox', 'Extra_Special_Hitbox')
+
+
+def scripts(gin, gout):
+    import acmd
+    import cementoss_borrow as BR
+    import cementoss_build as B
+    from cementoss_build import C
+    g = acmd.ACMDFile.load(gin)
+    S = lambda n: g.scripts[acmd.crc(n)]
+
+    def put(n, sc):
+        g.scripts[acmd.crc(n)] = sc
+    # forward air: the opponent's hitstop x 3
+    put('attackairf', [extra(c, HitstopMul=FAIR_HITSTOP) if is_hit(c) else c for c in S('attackairf')])
+    # jab 3's last hit
+    sc = S('attack13')
+    last = [c for c in sc if is_hit(c)][-1]
+    BR.set_p(last, 'KBG', JAB3_KBG)
+    # up air
+    sc = []
+    for c in S('attackairhi'):
+        if is_hit(c):
+            BR.set_p(c, 'KBG', int(round(int(BR.get_p(c, 'KBG')) * UAIR_KB)))
+            BR.set_p(c, 'BKB', int(round(int(BR.get_p(c, 'BKB')) * UAIR_KB)))
+        if c.name == 'FRAME' and float(c.params[0]) == UAIR_WINDUP:
+            sc.append(c)
+            sc.append(C('Set_Frame_Duration', Speed=1.0))
+            continue
+        sc.append(c)
+    put('attackairhi', [C('Set_Frame_Duration', Speed=(UAIR_WINDUP + UAIR_DELAY) / float(UAIR_WINDUP))] + sc)
+    # down throw
+    for c in S('throwlw'):
+        if c.name == 'Throw_Specifier' and int(BR.get_p(c, 'Kind')) == 0:
+            BR.set_p(c, 'Angle', DTHROW_ANGLE)
+            BR.set_p(c, 'KBG', DTHROW_KBG)
+    # down air
+    fr, sc = 0.0, []
+    for c in S('attackairlw'):
+        if c.name == 'FRAME':
+            fr = float(c.params[0])
+        if is_hit(c) and fr < 14:
+            BR.set_p(c, 'Angle', DAIR_LINK_ANGLE)
+        if is_hit(c) and fr >= 14 and int(BR.get_p(c, 'ID')) <= 3:
+            c = extra(c, Size=round(float(BR.get_p(c, 'Size')) * DAIR_SWEET_SIZE, 3), SelfHitstopFrames=DAIR_SELF_STOP)
+        sc.append(c)
+    put('attackairlw', sc)
+    # pummels
+    for n in ('catchattack', 'catchattack2'):
+        sc = [C('Set_Frame_Duration', Speed=round(1.0 / PUMMEL_SPEED, 4))]
+        for c in S(n):
+            if is_hit(c):
+                for k, v in (('Bone', THROW_N), ('X', 0.0), ('Y', 0.0), ('Z', 0.0), ('Size', PUMMEL_SIZE)):
+                    BR.set_p(c, k, v)
+            sc.append(c)
+        put(n, sc)
+    # every move x2 on his cement (re-marked after the hitbox edits)
+    marked, skipped = B.cement_marks(g, default=CEMENT_ALL)
+    g.save(gout)
+    print('game.bin: %d scripts marked x%.1f on his cement (%d with blocks skipped)' % (marked, CEMENT_ALL, skipped))
+
+
+# the borrowed aerials whose source spins its body round its middle (Villager's neutral air flip, Ness's up air):
+# retargeted by copying the source's hip place about TransN x the hip ratio (2.01 - 2.97), his hip swung round a circle
+# that much bigger, his body rising ~17 units off his origin and snapping back (the user). Now each frame's body is
+# moved so its middle (half way from HipN to HeadN) stays where his Fall pose has it (A04Fall frame 0): the turns as
+# the source's, round his own middle; no root travel (TransN stays at the origin, as it was)
+CENTRED = ['C05AttackAirN', 'C05AttackAirHi']
+CENTRED_FLAT = ['C05LandingAirN', 'C05LandingAirHi']   # their landings: the middle kept over his origin (no
+                                                        # sideways / depth offset), its height (the crouch) as it was
+DRIFT_KEEP = 0.0                # the share of the retargeted middle's drift kept (0: none; 1: v3.0 - v3.2's)
+
+
+def body_centre(w):
+    return (np.array(w['HipN'])[:3, 3] + np.array(w['HeadN'])[:3, 3]) / 2
+
+
+def centred(data, bones, c_target, flat=False):
+    import omo
+    import ultimate_fighter as UF
+    o = omo.Omo(data)
+    names = [n for n, _p, _h in bones]
+    hi = names.index('HipN')
+    par = names[bones[hi][1]]
+    hh = bones[hi][2]
+    pos, rot, scl = [], [], []
+    for f in range(o.frames):
+        w = omo.world(o, bones, f)
+        c = body_centre(w)
+        d = (DRIFT_KEEP - 1.0) * (c - c_target)
+        if flat:
+            d[1] = 0.0
+        P = np.array(w[par])
+        R = P[:3, :3] / np.linalg.norm(P[:3, :3], axis=0)
+        p, q, sc = o.sample(hh, f)
+        pos.append(np.array(p) + R.T @ d)
+        rot.append(q)
+        scl.append(sc)
+    UF._node(o, hh, np.array(pos), np.array(rot), np.array(scl))
+    new = o.nodes.pop()
+    o.nodes[[k for k, nd in enumerate(o.nodes) if nd[1] == hh][0]] = new
+    return o.encode()
+
+
+def motions(bin_, bout, ness_pac, ness_vbn, his_vbn):
+    import nud_preview as NP
+    import omo
+    import ultimate_fighter as UF
+    nb, _ = NP.vbn_bind(ness_vbn)
+    hb, _ = NP.vbn_bind(his_vbn)
+    nh = {n: h for n, _p, h in nb}['HeadN']
+    hh = {n: h for n, _p, h in hb}['HeadN']
+    ness = dict(omo.pac_read(ness_pac))
+    no = omo.Omo(ness[[k for k in ness if k.endswith('C05AttackAirHi.omo')][0]])
+    out = []
+    src = dict(omo.pac_read(bin_))
+    fall = omo.Omo(src[[k for k in src if k.endswith('MainA04Fall.omo')][0]])
+    c_fall = body_centre(omo.world(fall, hb, 0))
+    for name, data in omo.pac_read(bin_):
+        if any(name.endswith('Main%s.omo' % m) for m in CENTRED):
+            data = centred(data, hb, c_fall)
+        if any(name.endswith('Main%s.omo' % m) for m in CENTRED_FLAT):
+            data = centred(data, hb, c_fall, flat=True)
+        if name.endswith('C05AttackAirHi.omo'):
+            o = omo.Omo(data)
+            assert o.frames == no.frames, (o.frames, no.frames)
+            smp = [o.sample(hh, f) for f in range(o.frames)]
+            scl = [no.sample(nh, f)[2] for f in range(o.frames)]
+            UF._node(o, hh, np.array([s[0] for s in smp]), np.array([s[1] for s in smp]), np.array(scl))
+            new = o.nodes.pop()
+            o.nodes[[k for k, nd in enumerate(o.nodes) if nd[1] == hh][0]] = new
+            data = o.encode()
+            print('C05AttackAirHi: HeadN scale from Ness\'s (peak %.3f)' % max(max(s) for s in scl))
+        out.append((name, data))
+    omo.pac_write(bout, out)
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ['scripts'] and len(a) == 3:
+        scripts(*a[1:])
+    elif a[:1] == ['motions'] and len(a) == 6:
+        motions(*a[1:])
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == '__main__':
+    main()

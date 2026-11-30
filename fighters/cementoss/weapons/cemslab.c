@@ -775,8 +775,16 @@ void cm_hitbox(float dmg, int angle, int kbg, int bkb, float size, float y0, flo
 void cm_hitbox_id(int id, float dmg, int angle, int kbg, int bkb, float size, float y0, float z0, float y1, float z1,
     int nf)
 {
+    cm_hitbox_full(id, dmg, angle, kbg, bkb, size, y0, z0, y1, z1, nf, 0);
+}
+
+// v3.3: facing: the hitbox's Facing Restriction (0 away from the hitbox's centre; 3 always along the attacker's facing,
+// the article's own: its owner's when it was made)
+void cm_hitbox_full(int id, float dmg, int angle, int kbg, int bkb, float size, float y0, float z0, float y1, float z1,
+    int nf, int facing)
+{
     AttackModule(0x272c, id, 0, 0, dmg, angle, kbg, 0, bkb, size, 0.0f, y0, z0, 0, 0.0f, 1.0f, 1.0f, 0, 0, 0, 0x1,
-        0x1, 0x3, 0x2, 0x1, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nf, 0.0f, y1, z1);
+        0x1, 0x3, 0x2, 0x1, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, facing, 0, 0, 0, 0, nf, 0.0f, y1, z1);
 }
 
 int cm_kbg(float power)                 // a launch (DamageType 3): KBG from MHUR's HitPower (1.0 -> 85)
@@ -795,6 +803,7 @@ void cm_hit_off()
 // attack's own damage can't be read here: a fixed share). At 0 it breaks (crumbles at once).
 float cm_hp;
 float cm_clank() { return 8.0f; }
+float cm_hp_scale() { return 0.5f; }   // v3.3 (the user: "less health"): every block's health and crack health x this
 
 void cm_detector(float y0, float z0, float y1, float z1, float size)
 {
@@ -1368,8 +1377,8 @@ int cs_cap() { return 3; }              // 最大設置数 3
 int cs_alone() { return 60; }           // 設置先が存在しない時に消えるまでのディレイ 1.0 s
 float cs_length() { return 65.3f; }     // the user's L1 size (SM_ef_Ch101_wall_02's 500 cm at his scale)
 float cs_thick() { return 6.5f; }       // its 50 cm (L1)
-float cs_hp() { return 200.0f / 7.5f; } // 体力 200 (L1) -> / 7.5
-float cs_crack() { return 100.0f / 7.5f; }  // ひび割れ体力 100 (L1) -> / 7.5
+float cs_hp() { return cm_hp_scale() * 200.0f / 7.5f; } // 体力 200 (L1) -> / 7.5
+float cs_crack() { return cm_hp_scale() * 100.0f / 7.5f; }  // ひび割れ体力 100 (L1) -> / 7.5
 float cs_rise;          // the push-up's offset below its place (its thickness -> 0)
 int cs_solid;           // its collision on (from the push-up)
 

@@ -775,8 +775,16 @@ void cm_hitbox(float dmg, int angle, int kbg, int bkb, float size, float y0, flo
 void cm_hitbox_id(int id, float dmg, int angle, int kbg, int bkb, float size, float y0, float z0, float y1, float z1,
     int nf)
 {
+    cm_hitbox_full(id, dmg, angle, kbg, bkb, size, y0, z0, y1, z1, nf, 0);
+}
+
+// v3.3: facing: the hitbox's Facing Restriction (0 away from the hitbox's centre; 3 always along the attacker's facing,
+// the article's own: its owner's when it was made)
+void cm_hitbox_full(int id, float dmg, int angle, int kbg, int bkb, float size, float y0, float z0, float y1, float z1,
+    int nf, int facing)
+{
     AttackModule(0x272c, id, 0, 0, dmg, angle, kbg, 0, bkb, size, 0.0f, y0, z0, 0, 0.0f, 1.0f, 1.0f, 0, 0, 0, 0x1,
-        0x1, 0x3, 0x2, 0x1, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nf, 0.0f, y1, z1);
+        0x1, 0x3, 0x2, 0x1, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, facing, 0, 0, 0, 0, nf, 0.0f, y1, z1);
 }
 
 int cm_kbg(float power)                 // a launch (DamageType 3): KBG from MHUR's HitPower (1.0 -> 85)
@@ -795,6 +803,7 @@ void cm_hit_off()
 // attack's own damage can't be read here: a fixed share). At 0 it breaks (crumbles at once).
 float cm_hp;
 float cm_clank() { return 8.0f; }
+float cm_hp_scale() { return 0.5f; }   // v3.3 (the user: "less health"): every block's health and crack health x this
 
 void cm_detector(float y0, float z0, float y1, float z1, float size)
 {
@@ -1360,7 +1369,8 @@ void cem_frame()
 // moving): it rises there (its hitbox 個性2_LevelN 125 - 180 / 7.5, a launch forward: MHUR's DirectionType 1), its
 // collision a solid box only on the stage plane (Z 0: a section in / out of the screen has none); stands 50 s, then
 // crumbles; breakable; walls older than the 3 newest crumble at once.
-int cw_cap() { return 3; }
+int cw_cap() { return 1; }      // v3.3: one wall at a time (was 3): 8 sections a wall now, and the executable's 16
+                                // cemwall cap holds one standing wall + the last one's 8 crumbling
 int cw_life() { return 3000; }
 // v2.5: MHUR's DB (Projectile/Bullet/Ch101/Unique2.json Any; L4 = levels 4 - 8, L9 = 9)
 int cw_rise() { return 9; }             // (最大スケール 0.75 - 初期スケール 0.01) / 伸びる速度 5 a second: 0.148 s (L1)
@@ -1374,7 +1384,8 @@ float cw_height()
 {
     return 533.0f * 0.75f * 0.13048f * cw_scale();     // 最大スケール 0.75 (L1): 32.60
 }
-float cw_width() { return 330.0f * 0.13048f * cw_scale(); }
+float cw_seg() { return 0.6f; }         // v3.3 (the user): a section 60 % as wide (cementoss.c cem_b_seg)
+float cw_width() { return 330.0f * 0.13048f * cw_scale() * cw_seg(); }
 // v3.1.1 (the user: "Beta's wall into the Z axis and sometimes X look like they do not connect"): a section in a run
 // in / out of the screen (its direction 3 / 4) is turned along its run (the model's variant 1 / 4, motion 1: L1's
 // section turned a quarter about Y, cementoss_build.py turn 'q'), so its 26.9 length lies along the run and its 15.1
@@ -1432,14 +1443,21 @@ void cw_model(float len)                // cm_model_up on its own variant (cw_vb
     ModelModule(0x7, 0x7d1 + 2 * v, 0, len, 0);
     ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, 0);
 }
-float cw_hp() { return 400.0f / 7.5f; } // 体力 400 (L1) -> / 7.5
-float cw_crack() { return 133.0f / 7.5f; }  // ひび割れ体力 133 (L1) -> / 7.5
+float cw_hp() { return cm_hp_scale() * 400.0f / 7.5f; } // 体力 400 (L1) -> / 7.5
+float cw_crack() { return cm_hp_scale() * 133.0f / 7.5f; }  // ひび割れ体力 133 (L1) -> / 7.5
 
 float cw_damage() { return 125.0f / 7.5f; }  // MHUR ParamDB DamageParamTable 個性2_Level1: 125
+// v3.3 (the user: KO "around 118%", "always hits in the direction Cementoss is facing"): KBG / BKB for a KO on Mario
+// (weight 98, gravity 0.087) at 118 % from mid-Battlefield (blast zones 224 / 200), no DI (Smash 4's knockback and
+// launch decay: tools/supamario_sf_build.py ko_percent); was KBG 90 (cm_kbg(1.2)) / BKB 40: 90 %. Facing Restriction 3:
+// always launched along his facing at the time (the section's own, set from his when it was made), whichever side of
+// the section the opponent is on
+int cw_kbg() { return 76; }
+int cw_bkb() { return 34; }
 
-float cw_lr()                           // its facing: 1 right, 2 left (its owner's)
-{
-    if (cm_surf % 8 == 2)
+float cw_lr()                           // its facing: its owner's when it was made (v3.3: his VAR_27 bit 2^19; v2.2 -
+{                                       // v3.2 took the run's way, so a run into the screen faced right)
+    if ((cm_surf / 524288) % 2 == 1)
     {
         return -1.0f;
     }
@@ -1491,7 +1509,7 @@ void cm_run()
             cm_len = 0.3f;
         }
         cw_apply();
-        cm_hitbox(cw_damage(), 40, cm_kbg(1.2f), 40, cw_half(), cw_sink, 0, cw_sink + cm_len, 0, 0);
+        cm_hitbox_full(0, cw_damage(), 40, cw_kbg(), cw_bkb(), cw_half(), cw_sink, 0, cw_sink + cm_len, 0, 0, 3);
         if (cm_pt >= cw_rise())
         {
             cm_phase = 1;

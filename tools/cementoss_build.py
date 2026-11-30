@@ -450,6 +450,7 @@ BLOCKS = {
     'cemwall': ('SM_ef_Ch101_wall_00', 'y', 2, (0.0, 497.5), 1, 0, 0.625),     # v2.7: 62.5 % (the pillars', the user)
     'cemslab': ('SM_ef_Ch101_wall_02', 'z', 0, (-250.0, 250.0), 1, 2, 1.0),
 }
+WALL_SEG = 0.6                         # v3.3: beta's sections x this along the wall (cementoss.c cem_b_seg)
 BALL_RADIUS = 55.0 * 23.5 / 180.1      # MHUR's SM_ef_Ch101_skill02bullet_00 (r ~55 cm) at his scale: 7.2
 
 
@@ -775,6 +776,8 @@ def articles(a):
             else:
                 names = art_bones(6)
                 fx_, fy_ = (SLAB_XY, SLAB_Z) if art == 'cemslab' else ((1.0,) * 3, (1.0,) * 3)
+                if art == 'cemwall':
+                    fx_ = (WALL_SEG,) * 3                       # v3.3: a section 60 % as wide (the user)
                 polys = [block_polys(mesh, spec, c * 3 + k, tmpl, ids, tex=k + 3 * c, xs=fx_[k], ys=fy_[k])
                          for c in (0, 1) for k in range(1)]     # v2.8 (no levels): L1's variant only
                 if art == 'cemwall':
@@ -783,7 +786,7 @@ def articles(a):
                     # motion 1), freed by the level cut, holds L1's section turned a quarter about Y (its 26.9 length
                     # across the stage plane, its 15.1 depth along it). An article can't be turned after it is made
                     # (0x2717 did nothing in game: v2.4), so the turn is in the model
-                    polys += [block_polys(mesh, spec, c * 3 + 1, tmpl, ids, tex=3 * c, turn='q')
+                    polys += [block_polys(mesh, spec, c * 3 + 1, tmpl, ids, tex=3 * c, turn='q', xs=WALL_SEG)
                               for c in (0, 1)]
                 motions = [art_motion(head, names, {k, k + 3}) for k in (0, 1, 2, 0)]
                 if art == 'cemslab':
@@ -890,7 +893,8 @@ def jab_chain(g):
         g.scripts[h] = sc + [end]           # v2.5 (bug 36): no combo flag: his MSC chains (cementoss.c cem_jab_frame)
 
 
-def cement_marks(g):
+def cement_marks(g, default=1.0):
+    """default: the multiplier of every script not in CEMENT_MUL (v3.3: 2.0, every move x2 on his blocks)"""
     names = {acmd.crc(n): n for n in list(CEMENT_MUL)}
     marked = skipped = 0
     for h, sc in g.scripts.items():
@@ -901,7 +905,7 @@ def cement_marks(g):
         if any(c.ident in BLOCK_CMDS for c in sc):
             skipped += 1
             continue
-        mul = CEMENT_MUL.get(names.get(h), 1.0)
+        mul = CEMENT_MUL.get(names.get(h), default)
         out = []
         for c in sc:
             out.append(c)

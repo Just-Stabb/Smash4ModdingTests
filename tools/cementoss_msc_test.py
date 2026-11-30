@@ -671,7 +671,7 @@ def self_damage_tests(path, check):
         B('cm_run')
     check(g.removed, 'v2.4 alpha\'s ball past the right blast line (1000) is gone')
     src = open(os.path.join(src_dir, 'cemball.c')).read()
-    hb = src.split('void cm_hitbox_id')[1].split('}')[0]
+    hb = src.split('void cm_hitbox_full')[1].split('}')[0]          # (v3.3: cm_hitbox_id calls it)
     check('0x1, 0, 0, 0x1,' not in hb and '1.0f, 1.0f, 0, 0, 0, 0x1,' in hb,
           'v2.3 cement hitboxes (balls, growing blocks) have Clang 0: they never clank with (damage) cement')
 
@@ -882,6 +882,7 @@ def v2_tests(path, check):
                 g.energy[1] = [0.0, -0.5]
             if g.spawns and fired is None:
                 fired = f
+            g.trace = getattr(g, 'trace', []) + [(f, g.energy[3][0], g.energy[1][1])]
             if vm.changes:
                 break
         return vm, g, fired, stall, f
@@ -897,7 +898,11 @@ def v2_tests(path, check):
     check(g.sounds[:3] == [0x20031, 0x20032, 0x5E004B], 'gamma in the air: the start SE (Special_L01), the fling SE '
           '(L02) and a line of the AttackUniqueAir3L pool (v3.2: 0x4B - 0x4D): %s' % [hex(x) for x in g.sounds])
     vx = 1.0 * 1.1 - 1.2
-    vy = -0.5 * 1.1
+    vy = 0.0                    # v3.3: falling at the fling (-0.5): its fall not given back
+    tr = {f: (a, b) for f, a, b in g.trace}
+    check(all(tr[f] == (0.0, 0.0) for f in range(fired, fired + 4)) and abs(tr[fired + 4][0] - vx) < 2e-3,
+          'v3.3 gamma: at the fling his speed zeroed and held 4 frames (%d - %d: %s), then given back (frame %d: %s)'
+          % (fired, fired + 3, [tr[f] for f in range(fired, fired + 4)], fired + 4, tr[fired + 4]))
     check(abs(g.energy[3][0] - vx) < 2e-3 and abs(g.energy[1][1] - vy) < 2e-3,
           'gamma: momentum x 1.1, pushed 1.2 away from the aim (%.3f, %.3f; want %.3f, %.3f)'
           % (g.energy[3][0], g.energy[1][1], vx, vy))
@@ -930,27 +935,30 @@ def v2_tests(path, check):
                 vm.F('cem_v2_frame')
                 dirs.append(vm.G('cem_wdir'))
         return vm, g, dirs
-    w = 295 * 0.13048 * 0.625       # v2.7: MHUR's 生成距離間隔 295 cm, the first's centre 開始距離 300 cm, at the
+    w = 295 * 0.13048 * 0.625 * 0.6  # v3.3: x 0.6 (the user); v2.7: MHUR's 生成距離間隔 295 cm, the first's centre 開始距離 300 cm, at the
     x0 = 300 * 0.13048 * 0.625      # wall's 62.5 % (the pillars', the user; was 30 %): 24.06 / 24.46
     vm, g, d = beta([(0.0, 0.0, 2), (-1.0, 0.0, 2)])
-    check(d == [1, 1, 1, 1] and len(g.spawns) == 4 and abs(vm.GF('cem_wx') - (x0 + 3 * w)) < 1e-3,
-          'beta v2.5: a section a step (4 at level 1: MHUR\'s 数), each next to the last (x %.2f = %.1f + 3 x %.2f): '
+    check(d == [1, 1, 1, 1] and len(g.spawns) == 5 and abs(vm.GF('cem_wx') - (x0 + 4 * w)) < 1e-3,
+          'beta v2.5 / v3.3: a section a step (8 a wall now: level 9\'s 数), each next to the last (x %.2f = %.1f + 4 x %.2f): '
           'forward on neutral, a reversal ignored, never back behind its start' % (vm.GF('cem_wx'), x0, w))
     xs = [s_[2] for s_ in g.spawns]
     check(all(abs(b - a - w) < 1e-3 for a, b in zip(xs, xs[1:])), 'beta: sections attached, one width apart %s' % xs)
     vm, g, d = beta([(1.0, 0.0, 3)])
     check(d == [1, 1, 1] and len(g.spawns) == 4, 'beta: holding forward builds forward on the stage (no Z first)')
+    vm, g, d = beta([(0.0, 0.0, 12)])
+    check(len(g.spawns) == 8 and vm.F('cem_b_hold_max') == 48,
+          'v3.3 beta: 8 sections a wall at most (level 9\'s 数), its hold 8 x 6 = 48 frames: %d sections' % len(g.spawns))
     vm, g, d = beta([(0.0, 1.0, 1), (-1.0, 0.0, 1), (-1.0, 0.0, 1)])
     zs = [round(((int(s_[4]) // 512) % 1024 - 200) * 0.5, 1) for s_ in g.spawns]
-    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -19.5, -24.0, -24.0],
+    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -11.5, -14.5, -14.5],
           'beta: up -> a section into the screen, then left after the Z turn (behind the start allowed): z %s (v3.1.1: '
-          'the Z run drawn 4.5 back toward its corner, -24.06 + 4.5)' % zs)
+          'the Z run drawn 2.7 back toward its corner, -14.44 + 2.7; v3.3 x 0.6)' % zs)
     # v3.1.1 (the user: "Beta's wall into the Z axis and sometimes X look like they do not connect"): every pair of
     # consecutive sections meets, each steering case: a section along the stage (direction 1 / 2) is 26.91 along X by
     # 15.05 deep (SM_ef_Ch101_wall_00 330 x 184.5 cm at 0.13048 x 0.625), one in a run in / out of the screen (3 / 4)
     # the same turned (cemwall's variant 1); their footprints (X, Z) overlap by at least 1 on the axis they join along and
     # cover each other across it
-    sec_l, sec_d = 330 * 0.13048 * 0.625, 184.5 * 0.13048 * 0.625
+    sec_l, sec_d = 330 * 0.13048 * 0.625 * 0.6, 184.5 * 0.13048 * 0.625      # v3.3: x 0.6 along
 
     def foot(sp):
         dr = int(sp[4]) % 8
@@ -986,6 +994,25 @@ def v2_tests(path, check):
     vm, g, d = beta([(0.0, 0.0, 3)], lr=-1.0, x=0.0)
     check(set(d) == {2} and abs(vm.GF('cem_wx') + x0 + 3 * w) < 1e-3, 'beta facing left: builds left (%.2f)'
           % vm.GF('cem_wx'))
+    # v3.3 (the user: "always hits in the direction Cementoss is facing"): every section carries his facing (VAR_27
+    # bit 2^19), whichever way it is built; cemwall launches along it (Facing Restriction 3, its facing from that bit)
+    for sticks, lr, what in (([(0.0, 0.0, 3)], -1.0, 'facing left, built left'), ([(0.0, 0.0, 3)], 1.0, 'facing right'),
+                             ([(0.0, 1.0, 1), (-1.0, 0.0, 2), (0.0, -1.0, 1)], 1.0, 'facing right, round behind the start'),
+                             ([(0.0, 1.0, 1), (1.0, 0.0, 2), (0.0, -1.0, 2)], -1.0, 'facing left, a ring the other way')):
+        vm2, g2, d2 = beta(sticks, lr=lr)
+        bits = {(int(s_[4]) // 524288) % 2 for s_ in g2.spawns}
+        check(bits == {1 if lr < 0 else 0}, 'v3.3 beta, %s: every section carries his facing (%s)' % (what, bits))
+    wsrc = open(os.path.join(os.path.dirname(SRC), 'weapons', 'cemwall.c')).read()
+    check('cm_hitbox_full(0, cw_damage(), 40, cw_kbg(), cw_bkb(), cw_half(), cw_sink, 0, cw_sink + cm_len, 0, 0, 3);' in wsrc
+          and '(cm_surf / 524288) % 2 == 1' in wsrc,
+          'v3.3 cemwall: its hit at 40 degrees, KBG / BKB cw_kbg / cw_bkb, Facing Restriction 3 (along its facing: his)')
+    import supamario_sf_build as SFB
+    ko = SFB.ko_percent(dict(Damage=125 / 7.5, Angle=40, KBG=76, BKB=34, FKB=0), 0, 'Mario')
+    check(abs(ko - 118) <= 1, 'v3.3 beta\'s hit KOs Mario from mid-Battlefield (no DI) at %d %% (the user: ~118)' % ko)
+    hp = {n: 'cm_hp_scale() { return 0.5f; }' in open(os.path.join(os.path.dirname(SRC), 'weapons', n + '.c')).read()
+          for n in ('cempillar', 'cemwall', 'cemslab')}
+    check(all(hp.values()), 'v3.3: every block\'s health and crack health x 0.5 (pillar 20, wall 26.7, slab / stairs '
+          '13.3): %s' % hp)
     check(all(s_[0] == 7 for s_ in g.spawns), 'v2.3 beta: every section is a wall section (article 7, cemwall), never a '
           'pillar (6): %s' % [s_[0] for s_ in g.spawns])
     vm, g, d = beta([(0.0, 0.0, 3)], floor=False)
@@ -1936,17 +1963,19 @@ def jab_move_tests(path, check):
         for lr in (1.0, -1.0):
             vs, x, vm, g = run(n, lr, frames=ln)
             ds = [i2f(vm.F('cem_jab_d', n, f2i(float(f)))) for f in range(0, ln + 1)]
-            want = [min(max(ds[f] - ds[f - 1], -9.0), 1.5) if f > 1 else min(ds[1] - ds[0], 1.5) for f in range(1, ln + 1)]
+            tk, cap = (2.5, 3.0) if n == 1 else (1.0, 1.5)    # v3.3: jab 1's travel x 2.5, its cap 3.0
+            want = [min(max(tk * (ds[f] - ds[f - 1]), -9.0 * tk), cap) if f > 1 else min(tk * (ds[1] - ds[0]), cap)
+                    for f in range(1, ln + 1)]
             ok = all(abs(lr * v - w) < 2e-3 for v, w in zip(vs, want))
-            check(ok and max(lr * v for v in vs) <= 1.5 + 1e-6,
-                  'v2.9 jab %d, facing %+d, nobody in front: its root motion (MHUR %.1f in all), capped at 1.5 a frame '
-                  '(cem_jab_max_speed): moved %.2f' % (n, lr, roots[n], lr * x))
+            check(ok and max(lr * v for v in vs) <= cap + 1e-6,
+                  'v2.9 jab %d, facing %+d, nobody in front: its root motion (MHUR %.1f in all) x %.1f (v3.3), capped at '
+                  '%.1f a frame: moved %.2f' % (n, lr, roots[n], tk, cap, lr * x))
             # the chase itself (v2.7, MHUR READ) toward an opponent far ahead: 0 -> 2.175 over 12 frames from frame 2
             vm2, _g2 = v2_vm(path)
             vm2.game = g2 = G()
             g2.lr = lr
             g2.motion = {1: 0x50, 2: 0x51, 3: 0x52}[n]
-            g2.vars[0x0F000020 + 8], g2.vars[0x0F000021 + 8], g2.vars[0x0F000023 + 8] = lr * 200.0, 0.0, 1.0
+            g2.vars[0x0F000020 + 8], g2.vars[0x0F000021 + 8], g2.vars[0x0F000023 + 8] = lr * 45.0, 0.0, 1.0
             ch = [round(lr * i2f(vm2.F('cem_jab_chase', n, f2i(float(f)))), 3) for f in range(1, 20)]
             end = {1: 14, 2: 11, 3: 12}[n]
             want = [round(2.175 * min(1.0, max(0.0, (f - 2) / 12.0)), 3) for f in range(1, end + 1)]
@@ -1954,10 +1983,10 @@ def jab_move_tests(path, check):
                   'v2.7 jab %d, facing %+d: the chase (MHUR) 0 -> 2.175 over 12 frames from frame 2 to its window\'s end '
                   '(%d): %s' % (n, lr, end, ch[:end + 4]))
             # an opponent at several distances: never above 1.5, never past their front (12 apart: his front at theirs)
-            for d in (8.0, 12.0, 16.0, 20.0, 30.0, 45.0, 60.0):
+            for d in (8.0, 12.0, 16.0, 20.0, 30.0, 45.0, 50.0):    # (v3.3: within the 51 box)
                 vs, x, vm, g = run(n, lr, opp=lr * d, frames=ln)
                 fwd = [lr * v for v in vs]
-                check(max(fwd) <= 1.5 + 1e-6 and lr * x <= max(0.0, d - 12.0) + 1e-3 and min(fwd) >= -1.0,
+                check(max(fwd) <= cap + 1e-6 and lr * x <= max(0.0, d - 12.0) + 1e-3 and min(fwd) >= -1.0 * tk,
                       'v2.9 jab %d, facing %+d, an opponent %d ahead: at most %.2f a frame, ends %.2f ahead: never past '
                       'their front (%.1f)' % (n, lr, d, max(fwd), lr * x, max(0.0, d - 12.0)))
     # behind him: no chase, the root motion only
@@ -2128,19 +2157,19 @@ def fair_tests(path, check):
         return 1.74 - 0.2175 * min(1.0, t / 60.0)
     for lr in (1.0, -1.0):
         for t0 in (1, 30, 59):
-            tr, g = fair((lr * 300.0, 20.0), lr, jump='ground', t0=t0)
-            want = [round(lr * max(3.0, mhur_fj(t0 + f + 1)), 4) for f in range(2, 16)]   # v2.9: 3.0 at least
-            got = [t[1] for t in tr[2:16]]
+            tr, g = fair((lr * 50.0, 20.0), lr, jump='ground', t0=t0)     # v3.3: within the 51 box
+            want = [round(lr * max(3.0, mhur_fj(t0 + f + 1)), 4) for f in range(2, 13)]   # v2.9: 3.0 at least
+            got = [t[1] for t in tr[2:13]]
             check(all(abs(a - b) < 2e-3 for a, b in zip(got, want)) and all(t[2] == -0.5 for t in tr),
-                  'v2.9 fair %d frames after a forward jump, facing %+d, a target 300 ahead: frames 2 - 15 toward it at '
+                  'v2.9 fair %d frames after a forward jump, facing %+d, a target 50 ahead: frames 2 - 12 toward it at '
                   'cem_fair_min_speed 3.0 (MHUR\'s JumpForward speed is less) %s (vertical untouched)'
                   % (t0, lr, got[:3] + ['...'] + got[-2:]))
-        tr, g = fair((lr * 300.0, 20.0), lr, jump='air', t0=3)
+        tr, g = fair((lr * 300.0, 20.0), lr, jump='air', t0=3)       # v3.3: out of the 51 box: his own way
         check(all(abs(t[1] - lr * 3.48) < 2e-3 for t in tr[2:16]),
               'v2.7 fair after an air jump, facing %+d: 3.48 toward it (AirJumpForward 1600 cm/s)' % lr)
         # v2.9: ahead / above / below at several distances: at least 3.0 toward it, never past its front (12 apart)
-        for dy, what in ((0.0, 'level'), (60.0, 'above'), (-30.0, 'below')):
-            for d in (8.0, 16.0, 25.0, 40.0, 80.0):
+        for dy, what in ((0.0, 'level'), (45.0, 'above'), (-30.0, 'below')):     # v3.3: within the 51 box
+            for d in (8.0, 16.0, 25.0, 40.0, 50.0):
                 tr, g = fair((lr * d, 20.0 + dy), lr, jump='ground', t0=10, frames=30)
                 x = 0.0
                 ok = True
@@ -2154,7 +2183,9 @@ def fair_tests(path, check):
                       'at its front (12 apart): frames 2 - 15 %s' % (d, what, lr, [t[1] for t in tr[2:8]]))
         # behind (out of the 180) / none in range: no chase; his momentum his own way, at MHUR's if bigger
         for opp, what in (((-lr * 30.0, 20.0), 'behind him'), ((lr * 700.0, 20.0), '700 ahead (out of range)'),
-                          (None, 'nobody')):
+                          ((lr * 53.0, 20.0), 'v3.3: 53 ahead (out of the 51 box)'),
+                          ((lr * 30.0, 20.0 + 53.0), 'v3.3: 30 ahead, 53 above (out of the box)'),
+                          ((lr * 30.0, 20.0 - 53.0), 'v3.3: 30 ahead, 53 below (out of the box)'), (None, 'nobody')):
             tr, g = fair(opp, lr, jump='ground', t0=10)
             check(all(abs(t[1] - lr * mhur_fj(10 + t[0] + 1)) < 2e-3 for t in tr[2:16]),
                   'v2.7 fair, %s, facing %+d: no chase, his forward jump\'s MHUR speed his way (%.3f ...)' % (
@@ -2164,7 +2195,7 @@ def fair_tests(path, check):
                   'v2.7 fair, %s, facing %+d, no jump (fell off): as it is (0.7), the cap untouched' % (what, lr))
     # after the window: the speed kept 20 frames; the cap off while the stick holds his way, back when let go
     for stick in (True, False):
-        tr, g = fair((300.0, 20.0), 1.0, jump='ground', t0=10, frames=36, stick=stick)
+        tr, g = fair((700.0, 20.0), 1.0, jump='ground', t0=10, frames=36, stick=stick)
         after = [t[1] for t in tr[16:36]]
         v15 = tr[15][1]
         if stick:
@@ -2176,8 +2207,8 @@ def fair_tests(path, check):
             'off (the roll-off\'s hold: global64)' if stick else 'back on (the roll-off\'s hold lets it go)'))
     tr, g = fair((25.0, 25.0), 1.0, jump='ground', t0=5, rolloff=True)
     check(tr[-1][3] and 'on' not in g.flag_ops, 'a roll-off\'s cap hold kept')
-    tr, g = fair((60.0, 25.0), 1.0, jump='ground', t0=5, frames=30)
-    check([t[1] for t in tr[2:8]] == [3.0] * 6, 'v2.9 fair: 3.0 toward a target 60 ahead (no v2.5 lunge / fades): %s'
+    tr, g = fair((45.0, 25.0), 1.0, jump='ground', t0=5, frames=30)
+    check([t[1] for t in tr[2:8]] == [3.0] * 6, 'v2.9 fair: 3.0 toward a target 45 ahead (no v2.5 lunge / fades): %s'
           % [t[1] for t in tr[2:8]])
 
 
@@ -2254,7 +2285,7 @@ def support_tests(arts, check, stage_root=None):
         return broke, box
 
     PW, PH = 30.99, 46.97                   # an L1 pillar
-    WW, WH = 330 * 0.13048 * 0.625, 533 * 0.75 * 0.13048 * 0.625     # an L1 wall section
+    WW, WH = 330 * 0.13048 * 0.625 * 0.6, 533 * 0.75 * 0.13048 * 0.625     # an L1 wall section
     WALL = 1 + 8 + 512 * 200                # a wall section's parameter: facing right, its 1st, on the stage plane
 
     def floor(w, x0=-100.0, x1=100.0, y=0.0, passable=False):
@@ -2490,25 +2521,27 @@ def v30_tests(path, check, game_bin=None):
         for c in sc:
             if c.name == 'Hit_Reset':
                 after_reset = True
-            if c.name == 'Special_Hitbox':
+            if c.name in ('Special_Hitbox', 'Extra_Special_Hitbox'):
                 p = dict(zip(c.info['syntax'], c.params))
+                own = int(p.get('SelfHitstopFrames', 0))        # v3.3: the sweetspot's own hitstop, set (14)
                 hl['chop' if after_reset else 'link'].add(
-                    (int(math.floor((float(p['Damage']) * 0.3846154 + 5.0) * float(p['Hitlag']))), int(p['Angle'])))
+                    (own or int(math.floor((float(p['Damage']) * 0.3846154 + 5.0) * float(p['Hitlag']))),
+                     int(p['Angle'])))
         sweet = max(h for h, a in hl['chop'] if a < 180)
-        sour = max(h for h, a in hl['chop'] if a >= 180)
+        sour = max(h for h, a in hl['chop'] if 180 <= a < 360)
         link = max(h for h, _a in hl['link'])
-        check(sweet >= 7 > sour, "the chop's hitstop: sweetspot %d, sourspot %d frames (7 or more bounces)" % (sweet, sour))
-        check(after_reset and link < 7, 'a Hit_Reset before the chop (the link hits, %d frames, never count)' % link)
-    for hs, want, what in ((sweet or 9, True, 'sweetspot'), (sour or 5, False, 'sourspot'), (6, False, '6 frames'),
-                           (7, True, '7 frames')):
+        check(sweet >= 11 > sour, "the chop's hitstop: sweetspot %d, sourspot %d frames (11 or more bounces)" % (sweet, sour))
+        check(after_reset and link < 11, 'a Hit_Reset before the chop (the link hits, %d frames, never count)' % link)
+    for hs, want, what in ((sweet or 14, True, 'sweetspot (v3.3: its own hitstop 14)'), (sour or 5, False, 'sourspot'),
+                           (10, False, '10 frames'), (11, True, '11 frames')):
         b, vm, g = run_dair(path, hit_at=14, hitstop=hs)
         check((b is not None) == want and (b is None or (b == 14 + hs + 1 and vm.changes[-1] == [0xC, 0])),
               'down air chop, %s (%d frames of hitstop): bounce %s at %s, status %s' % (what, hs, want, b, vm.changes))
-    b, vm, g = run_dair(path, hit_at=14, hitstop=9, shield=True)
-    check(b is None, 'down air chop on a shield (9 frames): no bounce')
-    b, vm, g = run_dair(path, hit_at=11, hitstop=9, frames=13)
+    b, vm, g = run_dair(path, hit_at=14, hitstop=14, shield=True)
+    check(b is None, 'down air chop on a shield (14 frames): no bounce')
+    b, vm, g = run_dair(path, hit_at=11, hitstop=14, frames=13)
     check(b is None, 'a hit before the chop (frame 11): nothing counted before frame 14')
-    b, vm, g = run_dair(path, hit_at=14, hitstop=9, frames=60)
+    b, vm, g = run_dair(path, hit_at=14, hitstop=14, frames=60)
     st = vm.g.get(gls['cem_v30'], 0)
     check(b is not None and (st & 2) and st // 8 == 63, 'once a bounce: owed to the JumpAerial (bit 2), the count done (%d)' % st)
     # the bounce's JumpAerial (func_495): the back aerial jump's motion, his jump count kept, the terms off

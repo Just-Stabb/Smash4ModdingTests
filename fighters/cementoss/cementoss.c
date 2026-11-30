@@ -37563,6 +37563,20 @@ int cem_jab_chain(int n)                // MHUR's AN_AttackComboChain (28.4 / 23
     return 23;
 }
 
+// v3.3 (the user: "move him much more forward"): jab 1's travel x cem_jab1_travel() (about 15 -> 37 units), its speed
+// cap cem_jab1_max_speed(); jabs 2 / 3 unchanged
+float cem_jab1_travel() { return 2.5f; }
+float cem_jab1_max_speed() { return 3.0f; }
+
+float cem_jab_travel(int n)
+{
+    if (n == 1)
+    {
+        return cem_jab1_travel();
+    }
+    return 1.0f;
+}
+
 // ---- v2.7: the jab's momentum (MHUR's root motion: the montages move him by the clip's Root; his Smash motions have
 // none) and its edge (the user: "edge cancellable and retain their momentum, similar to how our rolloff works").
 // Every frame of a jab his energy 3 speed (the Attack status's kinetic type is now the roll's 0x6) is the root
@@ -37584,8 +37598,9 @@ void cem_jab_move()
     {
         f = 1.0f;
     }
-    KineticModule(0x11, 0x3, PostureModuleF(0) * cem_jab_fwd((cem_jab_d(n, f) - cem_jab_d(n, f - 1.0f)) +
-                                                         PostureModuleF(0) * cem_jab_chase(n, f)), 0);
+    KineticModule(0x11, 0x3, PostureModuleF(0) * cem_jab_fwd(cem_jab_travel(n) * ((cem_jab_d(n, f) -
+                                                         cem_jab_d(n, f - 1.0f)) +
+                                                         PostureModuleF(0) * cem_jab_chase(n, f)), n), 0);
 }
 
 // v2.9 (the user: "make the jab clamp speed down past a certain extent and give it tracking in front of Cementoss so
@@ -37594,14 +37609,19 @@ void cem_jab_move()
 // stops where his front meets theirs (cem_jab_stop(): his half width 8 + theirs ~4, well inside the jab's 22.2 reach)
 float cem_jab_max_speed() { return 1.5f; }
 float cem_jab_stop() { return 12.0f; }
-
-float cem_jab_fwd(float v)              // v: forward (along his facing); capped, then cut at the opponent in front
+float cem_jab_fwd(float v, int n)       // v: forward (along his facing); capped, then cut at the opponent in front
 {
     int s;
     float lim;
-    if (v > cem_jab_max_speed())
+    float cap;
+    cap = cem_jab_max_speed();
+    if (n == 1)
     {
-        v = cem_jab_max_speed();
+        cap = cem_jab1_max_speed();
+    }
+    if (v > cap)
+    {
+        v = cap;
     }
     s = cem_fair_find();
     if (s && v > 0)
@@ -38661,7 +38681,10 @@ void cem_ftilt_jab()
 // ActionParam.json エイミング アシスト有効距離; ParamDB ActionParamTable AssistableDistance) x 0.13048 = 652.4: anyone
 // in front of him (above / below too) within it. The Melee's own target distance default (AttackTargetSetting
 // _distance, which the Special sets to 3200) is native and wasn't read
-float cem_fair_reach() { return 652.4f; }  // the range (a circle on the stage plane, the front half: angle 180)
+float cem_fair_reach() { return 51.0f; }   // v3.3 (the user's screenshot: Smashville, DK beside him ~260 px at 1265
+                                           // px wide, his 23.5 units ~119 px tall: ~51 units): an opponent within this
+                                           // ahead AND within this above / below, in front only (was MHUR's 652.4
+                                           // circle)
 // v2.7 (MHUR.exe READ; the user's choice (b): "the speed being added"): at011_AttackAir1's ANS_AttackChase has
 // _enableSetSpeed false, so the chase sets no speed (its handler 0x143d5c9a0 sets it only with it: its 1500 cm/s is
 // unused); the air melee's begin (BP_Ch101_ActionAttack_Melee BP_OnBeginActionAttackAir) runs BP_InheritSpeed(all):
@@ -38833,7 +38856,7 @@ int cem_fair_find()
             dy = WorkModuleF(0, 0x0f000021 + 0x4 * s) - y;
             if (cem_abs(dx) >= 0.01f || cem_abs(dy) >= 0.01f)       // not his own place
             {
-                if (dx * lr >= 0 && dx * dx + dy * dy <= cem_fair_reach() * cem_fair_reach())
+                if (dx * lr >= 0 && dx * lr <= cem_fair_reach() && cem_abs(dy) <= cem_fair_reach())
                 {
                     d = dx * dx + dy * dy;
                     if (k == 0 || d < best)
@@ -39948,7 +39971,11 @@ int cem_g_hold_max() { return 60; }     // held at most 1 s (the user), from the
 float cem_g_push() { return 1.2f; }     // pushed away from the aim at the fling (units a frame)
 float cem_g_mult() { return 1.1f; }     // his momentum kept, x this
 float cem_g_fall() { return 0.6f; }     // the air stall: fall speed at most this until the throw
-int cem_g_tap;          // let go during the start: straight through
+// v3.3 (the user): at the fling in the air his speed is saved and zeroed (gravity's fall too), held at 0 for
+// cem_g_stall_frames() frames (a stall), then given back x cem_g_mult(), its upward part only (a fall doesn't come back),
+// with the push away from the aim. Saved in the status's own floats 0x1000006 / 7; the frames left in cem_g_tap / 2
+int cem_g_stall_frames() { return 4; }
+int cem_g_tap;          // 1: let go during the start (straight through); + 2 x the stall's frames left
 int cem_g_t0;           // the frame before the fling's 1st
 
 int cem_g_loop()
@@ -39966,7 +39993,7 @@ int cem_g_loop()
     mid = cem_g_fire_at() - cem_g_start_len();     // the arms-forward part straight through: 18 frames
     if (cem_ph == 0)                                // the start (arms out)
     {
-        if (cem_g_tap == 0 && ControlModule(0x2712, 0x1))
+        if (cem_g_tap % 2 == 0 && ControlModule(0x2712, 0x1))
         {
             cem_read_aim();
         }
@@ -39981,7 +40008,7 @@ int cem_g_loop()
             return 0;
         }
         cem_ph = 1;
-        if (cem_g_tap)
+        if (cem_g_tap % 2)
         {
             cem_ph = 3;
         }
@@ -40028,16 +40055,39 @@ int cem_g_loop()
         a = cem_screen_aim() * 0.0174533f;
         if (global18 == 0x2)
         {
-            vx = KineticModuleF(0xa, 0x3) + KineticModuleF(0xa, 0x2);
-            vy = KineticModuleF(0xb, 0x1);
-            vx = vx * cem_g_mult() - cem_g_push() * MathF(0x4, a);
-            vy = vy * cem_g_mult() - cem_g_push() * MathF(0x5, a);
-            cem_set_speed(vx, vy);
+            WorkModule(0, KineticModuleF(0xa, 0x3) + KineticModuleF(0xa, 0x2), 0x1000006);
+            WorkModule(0, KineticModuleF(0xb, 0x1), 0x1000007);
+            cem_set_speed(0, 0);
+            cem_g_tap = cem_g_tap % 2 + 2 * cem_g_stall_frames();
         }
         else
         {
             vx = -cem_g_push() * MathF(0x4, a);
             KineticModule(0xe, 0x3, 0x6, vx, 0, 0, 0, 0);
+        }
+    }
+    else if (cem_g_tap >= 2)
+    {
+        cem_g_tap -= 2;
+        if (global18 != 0x2)
+        {
+            cem_g_tap = cem_g_tap % 2;              // landed in the stall: nothing to give back
+        }
+        else if (cem_g_tap >= 2)
+        {
+            cem_set_speed(0, 0);                    // the stall
+        }
+        else
+        {
+            a = cem_screen_aim() * 0.0174533f;
+            vx = WorkModuleF(0, 0x1000006) * cem_g_mult() - cem_g_push() * MathF(0x4, a);
+            vy = WorkModuleF(0, 0x1000007);
+            if (vy < 0)
+            {
+                vy = 0;
+            }
+            vy = vy * cem_g_mult() - cem_g_push() * MathF(0x5, a);
+            cem_set_speed(vx, vy);
         }
     }
     if (cem_t - cem_g_t0 >= cem_g_shot_len() - 1)
@@ -40118,12 +40168,25 @@ float cem_b_dive_v() { return 3.2f; }   // the dive's fall speed (a guess)
 // forward. Never back onto itself (a reversal is ignored), never back behind the first one on the stage line unless it
 // has been into Z, never through him (around him, into the screen), never past a ledge.
 float cem_b_size() { return 1.0f; }    // v2.3: one size at every level (MHUR's Projectile children)
-float cem_b_w() { return cem_b_cm(295.0f) * cem_b_size(); }    // the sections' spacing (生成距離間隔 295 cm: 24.06,
+int cem_left()                          // 1 facing left
+{
+    if (PostureModuleF(0) < 0)
+    {
+        return 1;
+    }
+    return 0;
+}
+
+// v3.3 (the user: "about 60% of the horizontal distance for each segment, but ... more segments, as if he was at level
+// 9"): each section x cem_b_seg() along the wall (cemwall.c cw_seg, the model too), their spacing and the corners' shift
+// with it (the overlap and the joined corners kept); level 9's count, 8 (MHUR's 数 L9) and so its hold, 48 frames
+float cem_b_seg() { return 0.6f; }
+float cem_b_w() { return cem_b_cm(295.0f) * cem_b_size() * cem_b_seg(); }    // the sections' spacing (生成距離間隔 295 cm: 24.06,
                                                         // was 11.55; a section is 26.91 wide: they overlap a little,
                                                         // as MHUR's)
-int cem_b_count()                       // v2.5: sections a wall (数): 4 (level 1's)
+int cem_b_count()                       // v2.5: sections a wall (数): 4 (level 1's); v3.3: 8 (level 9's)
 {
-    return 4;
+    return 8;
 }
 float cem_b_down()                      // how far down the next section looks for its ground (生成検知-Z 700 cm: level 1's)
 {
@@ -40241,7 +40304,7 @@ void cem_b_take(int ix, int iz)
 // corner then overlaps by 1.4. Only the drawing (and so its collision, where it crosses the stage plane) moves: the
 // cells, the floor tests and the steering stay on the grid. MHUR's joining section (two points over 230 cm apart) is
 // not used: the corners close without it and the article cap (16 cemwall, in the executable) has no room for one
-float cem_b_corner() { return 4.5f; }
+float cem_b_corner() { return 4.5f * cem_b_seg(); }
 
 // a section at cell (ix, iz)
 void cem_b_section(int dir, int ix, int iz)
@@ -40264,7 +40327,8 @@ void cem_b_section(int dir, int ix, int iz)
         sh = cem_b_corner();            // v3.1.1: a run after a corner (the first run, along the stage, has none)
     }
     cem_spawn(7, 5 + 256 * (cem_seq_w % 64), cem_wx - cem_b_dx(dir) * sh, cem_wy,
-              (float)(dir + 8 * cem_wseg + 512 * (int)(2.0f * (cem_wz - (float)cem_b_dz(dir) * sh) + 200.5f)));
+              (float)(dir + 8 * cem_wseg + 512 * (int)(2.0f * (cem_wz - (float)cem_b_dz(dir) * sh) + 200.5f) +
+                      524288 * cem_left()));     // v3.3: his facing (the section's launch way)
 }
 
 // the wall begins at the slam: its first section in front of him
@@ -40767,7 +40831,7 @@ void cem_v30_setn(int n)
 }
 
 float cem_dair_chop() { return 14.0f; }     // the chop's first frame (Sonic's second hit; its Hit_Reset)
-int cem_dair_sweet() { return 7; }          // hitstop frames: the sweetspot 9, the sourspot 5
+int cem_dair_sweet() { return 11; }         // v3.3: his hitstop frames: the sweetspot 14 (its Extra hitbox's SelfHitstopFrames, tools/cementoss_v33.py), the sourspot 5
 
 int cem_pummel_motion()
 {
