@@ -10,7 +10,8 @@ asserted (the game's, or the previous cave's branch it chains to).
   python3 tools/rpx_patch.py IN.rpx OUT.rpx $(cat ARGS.txt)
 
 What it writes:
-- the cave at CAVE (the text region grown to LIMIT: textregion / grow), its tables in its .bss (zero in the RPX);
+- the cave at CAVE (the text region grown to LIMIT: textregion / grow), its tables in its .bss (zero in the RPX; v3.3.3.1,
+  cem13: at BSS 0x04BFE800, the grown text's last 6 KB, past the weapon kinds' data);
 - hv_var's hvv_zero (user_entry IDs nothing earlier answers; Line_Test's lt_var holds it now): b cem_var_hook, which
   takes 0x3DB - 0x3E7 (CEM_X0 ... CEM_HUD_U, CEM_BELT: v3.1's up special word and ramp belt; CEM_HITID: v3.3.1) and sends the rest to Line_Test as before;
 - v3.1 (cem9): CEM_OP 4, a ramp (one sloped floor line: his stairs); --over PREV_ARGS builds over cem8 (its cave
@@ -41,6 +42,13 @@ SRC_S = os.path.join(HERE, 'cementoss_cave_hooks.S')
 CAVE = 0x04BF8000                 # past the text the executable has (gekkouga_clone_cave.py's LIMIT_CART 0x04BF8000)
 LIMIT = 0x04BFD000                # the cave's end (then the weapon kinds' data: weapon_expand_append.py --append-at)
 GROW = 0x04C00000                 # the text region grown to here (32 KB)
+# v3.3.3.1 (cem13): the cave's .bss (its tables, zero in the RPX) moved out of the cave to the grown text's last 6 KB, so
+# the cave's code has LIMIT - CAVE to itself (cem12's code + tables filled it to 0x04BFCD6C). Reserved: the weapon kinds'
+# data (weapon_expand_append.py --append-at 0x04BFD000) ends at 0x04BFE258 (Cementoss's article list and its zero
+# terminator entry 0x04BFE248 - 0x04BFE257; cem12's last non-zero word 0x04BFE240), so a later append must stop at BSS
+# (--append-limit 0x04BFE800): 1.4 KB left for it
+BSS = 0x04BFE800
+WEAPON_DATA_END = 0x04BFE258
 FRAME_SITE = 0x02FF4F18           # bl 0x02D48510 (the ground manager's update), r3 = [0x102F7DB4]
 MGR_UPDATE = 0x02D48510
 INIT_SITE = 0x02D47B28            # the ground manager's init: stwu r1, -0x40(r1)
@@ -120,8 +128,8 @@ def compile_link(syms, workdir):
     ld = os.path.join(workdir, 'cave.ld')
     with open(ld, 'w') as f:
         f.write('SECTIONS {\n  . = 0x%08X;\n  .text : { *(.text*) }\n  .rodata : { *(.rodata*) *(.sdata2*) }\n'
-                '  .data : { *(.data*) *(.sdata*) }\n  .bss : { *(.bss*) *(.sbss*) *(COMMON) }\n'
-                '  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }\n}\n' % CAVE)
+                '  .data : { *(.data*) *(.sdata*) }\n  . = 0x%08X;\n  .bss : { *(.bss*) *(.sbss*) *(COMMON) }\n'
+                '  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }\n}\n' % (CAVE, BSS))
     args = ['ld.lld', '-T', ld, '-o', elf, oc, os_, '--no-dynamic-linker', '-static', '-e', '0']
     for k, v in sorted(syms.items()):
         args.append('--defsym=%s=0x%08X' % (k, v))
@@ -154,10 +162,15 @@ def read_elf(path):
             st_name, st_value, _sz, info, _o, shndx = struct.unpack_from('>IIIBBH', d, symtab[4] + 16 * i)
             if st_name and shndx:
                 syms[name(st_name, strs[4])] = st_value
-    end = max(a + len(b) for (a, _n), b in image.items())
+    bss = [(a, len(b)) for (a, n), b in image.items() if n.startswith(('.bss', '.sbss'))]
+    for a, n in bss:                                    # v3.3.3.1: the tables at BSS, inside the grown text
+        assert BSS <= a and a + n <= GROW, '.bss 0x%08X + 0x%X outside 0x%08X - 0x%08X' % (a, n, BSS, GROW)
+    code = {k: b for k, b in image.items() if not k[1].startswith(('.bss', '.sbss'))}
+    end = max(a + len(b) for (a, _n), b in code.items())
     blob = bytearray(end - CAVE)
-    for (a, _n), b in image.items():
+    for (a, _n), b in code.items():
         blob[a - CAVE:a - CAVE + len(b)] = b
+    syms['__bss_end'] = max([a + n for a, n in bss] + [BSS])
     return bytes(blob), syms
 
 
@@ -186,6 +199,12 @@ def build(img):
         w = struct.unpack_from('>I', blob + b'\0' * 4, i)[0]
         if w:
             words[CAVE + i] = w
+    # v3.3.3.1: over an older cave (--over) every word the old one wrote and the new one doesn't is written 0: only
+    # non-zero words are written, so an old word under a new zero one (a double's zero half, a 0.0f, a zeroed table)
+    # stayed (cem13's first build: the int -> float constant 0x43300000 00000000 kept cem12's code word: 0 read 5e-05)
+    for a in getattr(img, 'prev', {}):
+        if (CAVE <= a < LIMIT or BSS <= a < GROW) and a not in words:
+            words[a] = 0
     relocs = img.relocs()
     for a in (s['hvv_zero'], FRAME_SITE, INIT_SITE, PANEL_VT, LOG_SITE) + tuple(a for a, _w, _t, _n in SLACK):
         assert a not in relocs or a == PANEL_VT, '0x%08X has a relocation' % a
@@ -291,19 +310,22 @@ def main():
     img = K.Image(a.rpx)
     if a.over:
         img = OverImage(img, a.over)
-    for x in range(CAVE, min(LIMIT, CAVE + 0x10000), 4):
+    for x in list(range(CAVE, min(LIMIT, CAVE + 0x10000), 4)) + list(range(WEAPON_DATA_END, GROW, 4)):
         try:
             assert img.w(x) == 0 or (a.over and x in img.prev), 'cave word 0x%08X not free' % x
         except KeyError:
-            break                                       # past the text: grown
+            if x < LIMIT:
+                break                                   # past the text: grown
     words, info = build(img)
     out = args(img, words)
     if a.out:
         open(a.out, 'w').write(' '.join(out) + '\n')
     else:
         print(' '.join(out))
-    sys.stderr.write('cementoss cave: 0x%08X - 0x%08X (%d bytes), %d words; var chain -> 0x%08X, panel -> 0x%08X\n' % (
-        CAVE, CAVE + info['size'], info['size'], len(words), info['var_prev'], info['panel_prev']))
+    sys.stderr.write('cementoss cave: 0x%08X - 0x%08X (%d bytes, %d free), .bss 0x%08X - 0x%08X, %d words; var chain -> '
+                     '0x%08X, panel -> 0x%08X\n' % (CAVE, CAVE + info['size'], info['size'], LIMIT - CAVE - info['size'],
+                                                   BSS, info['syms']['__bss_end'], len(words), info['var_prev'],
+                                                   info['panel_prev']))
     if a.info:
         for k, v in sorted(info['syms'].items(), key=lambda kv: kv[1]):
             sys.stderr.write('  0x%08X %s\n' % (v, k))

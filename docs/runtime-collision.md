@@ -379,3 +379,18 @@ Risks:
   - training reset with blocks alive;
   - pillars near the top blast zone;
   - CPU behaviour.
+
+## 7. The executable's layout for Cementoss's cave (cem13 on)
+
+The grown text region (`textregion` / `grow:0x04C00000`) holds, in order:
+
+| range | what | owner |
+|---|---|---|
+| `0x04BF8000` - `0x04BFD000` | the cave's code, read-only data and `.data` (`CAVE` - `LIMIT`; cem13 uses 15 064 bytes) | `tools/cementoss_cave.py` |
+| `0x04BFD000` - `0x04BFE258` | the appended weapon kinds' data (0x1A5 - 0x1A8 and his article list, its zero terminator entry `0x04BFE248` - `0x04BFE257`) | `tools/weapon_expand_append.py --append-at 0x04BFD000` |
+| `0x04BFE258` - `0x04BFE800` | free: room for a later weapon append (`--append-limit 0x04BFE800`) | |
+| `0x04BFE800` - `0x04C00000` | **reserved: the cave's `.bss`** (its tables, zero in the RPX; cem13 0x04BFE800 - 0x04BFFA84) | `tools/cementoss_cave.py` `BSS` |
+
+Before cem13 the `.bss` sat inside the cave right after its code (cem12: to `0x04BFCD6C`). The builder asserts every
+word from `0x04BFE258` to `0x04C00000` is zero (or its own, over an older cave). Over an older cave (`--over`) it writes
+0 wherever the old cave wrote a word the new one doesn't (rpx_patch arguments only carry the words given).

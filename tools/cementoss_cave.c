@@ -58,7 +58,7 @@ typedef u32 (*acc_of_t)(u32 wm);
 #define LAYER_SRC 0x100D3078u          // the article maker's area-bit -> layer table (0x02AC2C10: its copy 0x1049636C)
 
 // the acmd_ext cave's WorkModule -> accessor cache (tools/cementoss_cave.py writes its address here)
-u32 cem_acc_of = 0;
+u32 cem_acc_of __attribute__((section(".data"))) = 0;    // set by the builder (a .data word: in the cave, not .bss)
 
 // ---------------------------------------------------------------------------------------------------------- table
 #define CEM_N 48
@@ -631,6 +631,11 @@ static u32 cem_hit_ids(u32 wm)
 // past its members' attack frames (each write of the key merges the member's log; a write of 0 merges, then leaves):
 // a section standing (its 0-damage detector) or crumbled still counts its hit. Groups are freed when no member has
 // written for HG_STALE frames
+// v3.3.3.1 (cem13; the user: "Side special's wall doesn't hit opponents anymore"): only HURTBOX records (+0x23 1) make a
+// victim, and only the hurtbox question (type 1) is answered. cem12 also took shield records (2): a section that met a
+// shield (a CPU shields as the wall comes) made the whole use pass through that fighter for good, his body never hit by
+// another section; a shield contact is the game's business again (each section's own log, as before cem12). Tested on
+// the game's own pair pass 0x02C0F6F0 (cementoss_cave_test.py "hitgroup pass")
 #define HG_M 24
 #define HG_G 8
 #define HG_V 8
@@ -684,8 +689,8 @@ static int hg_scan(u32 am, hg_grp *g, u32 obj)
         node = W32(log + 4);
         for (k = 0; k < 64 && cem_inram(node) && node != log; k++, node = W32(node + 4)) {
             t = W8(node + LOG_TYPE);
-            if (t != 1 && t != 2)
-                continue;
+            if (t != 1)
+                continue;                               // v3.3.3.1: a hurtbox hit only (a shield's isn't a hit)
             o = W32(node + 0x18);
             if (obj && o == obj)
                 found = 1;
@@ -738,8 +743,8 @@ int cem_hg_blocked(u32 entry, u32 obj, u32 type)
     u32 am, ents, n;
     hg_grp *g;
     int i, j;
-    if (!hg_live || cem_frame + 1 - hg_live > 2 || (type != 1 && type != 2))
-        return 0;
+    if (!hg_live || cem_frame + 1 - hg_live > 2 || type != 1)
+        return 0;                                       // v3.3.3.1: the body only (a shield: the game's own search)
     for (i = 0; i < HG_M; i++) {
         am = hg_mems[i].am;
         if (!am || !hg_mems[i].key || cem_frame - hg_mems[i].seen > 2)

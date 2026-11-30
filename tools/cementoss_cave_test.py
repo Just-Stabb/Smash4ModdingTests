@@ -604,6 +604,7 @@ def main():
     grounded_checks(e, syms, var, mgr, ent_of)
     hitid_checks(e, var, hv['acc_of'])
     hitgroup_checks(e, var, hv['acc_of'], syms)
+    hitgroup_pass_checks(e, var, syms)
     # ---- the reset per stage
     old_ent = ent_of(WM)
     check('reset: before, the first box\'s entry is there', old_ent != 0, True)
@@ -939,7 +940,8 @@ def hitgroup_checks(e, var, acc_of, syms):
           % r, (r, hits), ([0, 1, 1, 1], [(0, 0x10010000)]))
     check('hitgroup: ... each section asked again (the next frames): still once', [ask(k, 0x10010000) for k in range(4)],
           [1, 1, 1, 1])
-    check('hitgroup: ... his shield too (type 2): skipped', ask(2, 0x10010000, 2), 1)
+    check('hitgroup v3.3.3.1: ... his shield (type 2): the group doesn\'t answer (the game\'s own search: this section has '
+          'no record of it, 0)', ask(2, 0x10010000, 2), 0)
     check('hitgroup: another fighter: hit by the first section that meets him, then skipped',
           [ask(3, 0x10020000), ask(1, 0x10020000)], [0, 1])
     var('CEM_HITGROUP', 0, secs[0][0])          # section 0 stands (its detector): out of the group, its hit kept
@@ -951,6 +953,123 @@ def hitgroup_checks(e, var, acc_of, syms):
     check('hitgroup: the next use (another key) hits him again', ask(4, 0x10010000), 0)
     check('hitgroup: a fighter the group hasn\'t hit: the game\'s own search (no record: 0)',
           e.call(hook, secs[4][2] + 0x174, 0x7777, 0x10030000, 1) & 0xFFFFFFFF, 0)
+
+
+PAIR_PASS = 0x02C0F6F0              # the collision pair pass (A, B, flag): the log checks 0x02C0F2D0 both ways, then
+PASS_FACING = 0x02C0F2E8            # the facing test (reached only when both log checks let the pair through)
+PASS_POOL = 0x10338CB0              # the record pools' owner the pass reads
+
+
+def hitgroup_pass_checks(e, var, syms):
+    """v3.3.3.1 (cem13; the user: "Side special's wall doesn't hit opponents anymore"): beta's hit groups on the game's own
+    pair pass 0x02C0F6F0 (the shield / attack pair (2, 0) before the attack / hurtbox pair (0, 1), as 0x02C117F8 runs
+    them), frame by frame: 8 sections of a use rising one after another (members while they rise, 9 frames each, the
+    next every 6), a fighter standing where sections 2 - 4 rise (each one's hitbox meets him all its rise). The pass's
+    containers have no shapes, so it stops at the facing test 0x02C0F2E8, reached only when both log questions let the
+    pair through: there the test makes the records the game would (a hurtbox hit: a hit, type 1; a shield met: type 2),
+    on the attack entry's log. cem12 let a shield met by one section (a CPU shielding the wall) make the whole use pass
+    through him: here his shield is up for section 2's first 4 frames"""
+    acc_map = e.acc_map
+
+    def ring():
+        h = e.alloc(0x10, b'\0')
+        e.setw(h, h)
+        e.setw(h + 4, h)
+        return h
+
+    def obj(oid, typ):
+        wm, acc, am = e.alloc(0x40, b'\0'), e.alloc(0x100, b'\0'), e.alloc(0x40, b'\0')
+        ents = e.alloc(0x174, b'\0')
+        for o in (0x130, 0x134, 0x138):
+            e.setw(ents + o, ring())
+        e.setw(ents + 0x154, oid ^ 0x5A5A)                  # the entry's key (a record's +0x14 on the other side)
+        e.setw(acc + 0x50, am)
+        e.setw(am + 0x14, ents)
+        e.setw(am + 0x18, 1)
+        acc_map[wm] = acc
+        cont = e.alloc(0x40, b'\0')
+        for o, v in ((0xC, ents), (0x10, 1), (0x14, typ), (0x18, oid)):
+            e.setw(cont + o, v)
+        e.mu.mem_write(cont + 0x26, b'\x01')               # 0x02C0F180: not one team (no skip)
+        return dict(wm=wm, ents=ents, cont=cont, oid=oid)
+
+    def clear(o):
+        h = e.w(o['ents'] + 0x130)
+        e.setw(h, h)
+        e.setw(h + 4, h)
+        e.setw(h + 8, 0)
+
+    def record(entry, key, oid, typ):
+        head = e.w(entry + 0x130)
+        node = e.alloc(0x30, b'\0')
+        last = e.w(head)
+        e.setw(node + 4, head)
+        e.setw(node, last)
+        e.setw(last + 4, node)
+        e.setw(head, node)
+        e.setw(node + 0x14, key)
+        e.setw(node + 0x18, oid)
+        e.mu.mem_write(node + 0x23, bytes([typ]))
+        e.setw(head + 8, e.w(head + 8) + 1)
+    if e.w(PASS_POOL) == 0:
+        e.setw(PASS_POOL, e.alloc(0x200, b'\0'))
+    from unicorn import UC_HOOK_CODE
+    met = []
+    h = e.mu.hook_add(UC_HOOK_CODE, lambda mu, a, sz, u: met.append((e.r(3), e.r(4), e.r(5))), begin=PASS_FACING,
+                      end=PASS_FACING)
+    tick = syms['cem_frame']
+
+    def use(key, secs, victim, shield, shield_frames, frames=60):
+        """one use: the sections' frames; returns (body hits per section, shield records)"""
+        hits, shields = [], []
+        for s_ in secs:
+            clear(s_)
+        for f in range(frames):
+            e.setw(tick, e.w(tick) + 1)                     # cem_frame (the manager's update)
+            for k, s_ in enumerate(secs):
+                if 6 * k <= f < 6 * k + 9:
+                    var('CEM_HITGROUP', key, s_['wm'])      # rising: its hitbox remade, the key written
+                elif f == 6 * k + 9:
+                    var('CEM_HITGROUP', 0, s_['wm'])        # stands: leaves
+            for k, s_ in enumerate(secs):
+                if not (6 * k <= f < 6 * k + 9) or k not in (1, 2, 3):
+                    continue                                # his hitbox only while it rises; it meets him: 2 - 4
+                if (k, f - 6 * k) in shield_frames:
+                    del met[:]
+                    e.call(PAIR_PASS, shield['cont'], s_['cont'], 0)      # (2, 0): his shield vs the section
+                    if met:
+                        record(s_['ents'], e.w(shield['ents'] + 0x154), victim['oid'], 2)
+                        shields.append((k, f))
+                    continue                                # shielded: the body behind it isn't met
+                del met[:]
+                e.call(PAIR_PASS, s_['cont'], victim['cont'], 1)          # (0, 1): the section vs his hurtboxes
+                if met:
+                    record(s_['ents'], e.w(victim['ents'] + 0x154), victim['oid'], 1)
+                    hits.append((k, f))
+        return hits, shields
+    secs = [obj(0x40010000 + k, 0) for k in range(8)]
+    him = obj(0x10010000, 1)
+    his_shield = obj(0x10010000, 2)
+    key = 1 + 0 + 8 * 7
+    hits, sh = use(key, secs, him, his_shield, ())
+    check('hitgroup pass v3.3.3.1: a fighter standing where sections 2 - 4 rise: hit once a use (section 2, its first '
+          'frame), the others pass him on the game\'s own pass: %s' % hits, [k for k, _f in hits], [1])
+    secs2 = [obj(0x40020000 + k, 0) for k in range(8)]
+    hits, sh = use(key + 8, secs2, him, his_shield, ())
+    check('hitgroup pass: a second use later (its own key): hit once again', [k for k, _f in hits], [1])
+    secs3 = [obj(0x40030000 + k, 0) for k in range(8)]
+    hits, sh = use(key + 16, secs3, him, his_shield, {(1, t) for t in range(4)})
+    check('hitgroup pass v3.3.3.1: his shield up for section 2\'s first 4 frames (it meets the shield), then down: his body '
+          'is hit once, by section 3 (section 2 met his shield: the game keeps it off his body); cem12 never hit him: '
+          '%s / shield %s' % (hits, sh), ([k for k, _f in hits], len(sh) >= 1), ([2], True))
+    other = obj(0x10020000, 0)                          # another fighter's attack / an item's: never a member
+    item = obj(0x40990000, 0)
+    del met[:]
+    for o in (other, item):
+        e.call(PAIR_PASS, o['cont'], him['cont'], 1)
+    check('hitgroup pass: another fighter\'s and an item\'s attack against the same fighter (hit by the group): the '
+          'pass lets both through (not members: the game\'s own search)', len(met), 2)
+    e.mu.hook_del(h)
 
 
 def hud_checks(e, syms, ue, var):

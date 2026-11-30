@@ -7,6 +7,46 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## v3.3.3.1 (`scratchpad/cementoss_v3_3_3_1.zip`, over v3.3.3): beta's wall hits again
+
+Executable: **cem13** (`exe_v46z_gkb21_cem13`, sha1 6cbecf77, over cem12 with `tools/cementoss_cave.py --rpx cem12 --over
+cave12_args.txt`; scratch `v3331/exe/`, word diff `v3331/exe/cem13_vs_cem12.txt`). MSC unchanged.
+
+The user: "Side special's wall doesn't hit opponents anymore" (v3.3.2 / v3.3.3). What was checked, in order:
+- **The MSC side** (`wall_hit_tests`): an opponent 20 / 40 / 60 / 95 ahead (both facings) is covered by a section his
+  MSC places, and that section's own MSC makes its hitbox (16.67, bone 0, base to top, radius half its width) every
+  rising frame with the group key after it; the capsule meets his legs on the floor in it (cem10's case) and carried
+  on its top (cem11's cem_ground) on every rising frame. The beta changes of v3.3.2 (corner shift, footprint guard) and
+  v3.3's facing / VAR_27 don't move a section off him.
+- **The hook, on the game's own code**: 0x02C0F2D0 is called both ways for EVERY pair type by the pair pass 0x02C0F6F0
+  (0x02C117F8 runs it over the table 0x10351914, (0, 1) attack / hurtbox included: native-notes "The collision pair
+  pass"), so it is the hitbox-vs-hurtbox log question. Run in unicorn on cem12 (`cementoss_cave_test.py` "hitgroup
+  pass"): the hook gets (the attack entry, the hurt container's id, 1) and a first contact goes through to the shape
+  tests (0x02C0F2E8); a fighter standing in the path is hit once a use.
+- **The cause**: cem12's groups also took SHIELD records (+0x23 2) as victims and answered the shield question. A
+  section that met a shield (a CPU shields as the wall comes) made the whole use pass through that fighter: the game
+  keeps that section's own hit off his body (same object, another type), and the group kept every other section off
+  him. Reproduced on cem12's own pass: his shield up for one section's first 4 frames, then down: **0 hits** (cem13: 1,
+  from the next section).
+- **The fix (cem13)**: only hurtbox records (type 1) make a victim and only the hurtbox question is answered; a shield is
+  each section's own business again (as before cem12). Still once a use for a body hit; a second use hits again;
+  another fighter's / an item's attack on the same fighter is never asked of the group (`hitgroup pass` checks).
+- Not confirmed in game (no emulator here): that the user's opponent shielded. Left as before: a first contact on an
+  INVINCIBLE fighter (respawn / ledge: the game logs it, no damage) still counts as the use's hit on him.
+
+Also in cem13 (the cave's room for v3.3.4):
+- the cave's .bss (its tables, 4.7 KB) moved to **0x04BFE800 - 0x04BFFA84** (`BSS`; the grown text's last 6 KB): the
+  cave's code / data now 15 064 bytes of 20 480 (5.4 KB free; cem12's code + tables filled it to 0x04BFCD6C). The
+  weapon kinds' data (`weapon_expand_append.py --append-at 0x04BFD000`) ends at 0x04BFE258 (his article list and its
+  zero terminator 0x04BFE248 - 0x04BFE257; the proposed 0x04BFE244 would have overwritten the terminator): a later
+  append must use `--append-limit 0x04BFE800`. The builder asserts 0x04BFE258 - 0x04C00000 is zero.
+- **Builder fix**: over an older cave every word the old one wrote and the new one doesn't is now written 0 (only
+  non-zero words were written: cem13's first build kept a cem12 code word as the low half of the int -> float
+  constant 0x43300000 00000000, so a 0 read as 5e-05). cem12 itself had no such word (checked).
+
+Tests: `cementoss_cave_test.py cem12 cem13 --over cave12_args.txt` 155 / 0 (151 + the 4 pass checks; the shield check
+of v3.3.2 now expects the game's own answer); `wall_hit_tests` 0 failures.
+
 ## v3.3.3 (`scratchpad/cementoss_v3_3_3.zip`, sha1 e9745fd3, over v3.3.2): the wall run's axis, the gamma slab, the stairs, down air, up air
 
 Executable: none (cem12 kept). `tools/cementoss_cave.py --over` now builds over cem12 (its hit-log hook word accounted
@@ -1618,7 +1658,8 @@ pool cave / hook and the sound-alias row 0x04BAE12C compared word for word: unch
   motion table**: 8 of Mario's special slots for kind 0x48 renamed to his new animations (0x212 SpecialNShot, 0x216
   SpecialAirNShot, 0x21A SpecialSHold, 0x21B SpecialSEnd, 0x21E SpecialAirSDive, 0x21F SpecialAirSLand, 0x220
   SpecialAirSEnd, 0x22A PassiveAir).
-- `tools/weapon_expand_append.py --append-at 0x04BFD000 --append-limit 0x04C00000` (the grown space): his four articles,
+- `tools/weapon_expand_append.py --append-at 0x04BFD000 --append-limit 0x04C00000` (the grown space; from cem13 on the
+  limit is **0x04BFE800**: the cave's .bss lives above it, v3.3.3.1): his four articles,
   weapon kinds **0x1A5 cemball, 0x1A6 cempillar, 0x1A7 cemwall, 0x1A8 cemslab** (Mario's fireball copies with their own
   singletons, the fireball's native per-frame code off: `nop2` 0x1C / 0x3C, port_check W1), after Greninja's reserved
   0x1A1 - 0x1A4 (`reserved_weapon_kinds`); his article list 0x0, 0x1, 0x2, 0x4, 0x5, 0x1A5 - 0x1A8.
@@ -1850,7 +1891,7 @@ python3 tools/cementoss_articles_msc.py --compile KF/fighter/cementoss
 python3 tools/cementoss_sound.py V1/fighter/cementoss/sound ASSETS KF/fighter/cementoss/sound
 python3 -I tools/cementoss_hud_flx.py INSTALLED/ui/info/dmg ASSETS OUT/ui/info/dmg
 python3 tools/weapon_expand_append.py CEM2.rpx KINDS_V1.json tools/extra_kinds.json E/weap_args.txt \
-    --append-at 0x04BFD000 --append-limit 0x04C00000
+    --append-at 0x04BFD000 --append-limit 0x04BFE800      # (0x04C00000 before cem13: v3.3.3.1)
 python3 tools/cementoss_cave.py --rpx CEM2.rpx --out E/cave_args.txt
 python3 tools/rpx_patch.py CEM2.rpx CEM3.rpx $(cat E/cave_args.txt) $(sed 's/grow:0x[0-9A-F]* //' E/weap_args.txt)
 python3 tools/cementoss_cave_test.py CEM2.rpx CEM3.rpx E/weap_args.txt

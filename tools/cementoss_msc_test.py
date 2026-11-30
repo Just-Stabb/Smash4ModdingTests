@@ -2762,6 +2762,123 @@ def beta_tests(path, check, every=False):
                                                                               broken[:4]))
 
 
+def wall_hit_tests(path, check):
+    """v3.3.3.1 (the user: "Side special's wall doesn't hit opponents anymore"): an opponent standing on the stage line
+    where beta's wall goes (in front of him, both facings): the sections his MSC places (cem_b_begin / cem_b_grow, the
+    stick neutral) cover him, and each covering section's own MSC (cemwall cm_start / cm_run, on a floor) makes its
+    hitbox every frame of its rise (9 frames, AttackModule 0x272C: damage 16.67, bone 0, a capsule from its base to
+    its top, radius its half width) with the hit group key written after it (CEM_HITGROUP, 1 + slot + 8 x the use),
+    and that capsule meets him every rising frame (1 - 8; on 9 it has risen: hitbox off, group left) whether he stays on the floor in it (cem10) or is carried on its top
+    (cem11's cem_ground: feet at top + 0.05): his legs a capsule from 1.5 to 7 above his feet, radius 2 (Mario's
+    size), at his x"""
+    from cementoss_wallrun_test import World
+    arts = os.path.dirname(path)
+    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+    vm, g = v2_vm(path)
+    vm.F('cem_v2_frame')
+    base = dict(vm.g)
+
+    class WGame(MoveGame):
+        def __init__(self):
+            MoveGame.__init__(self)
+            self.world = World()
+            self.world.lines.append((-300.0, 0.0, 300.0, 0.0, 0.0, 1.0, False))
+            self.own = []
+
+        def sys(self, sid, a):
+            if sid == 0x16 and a[0] == 0 and len(a) == 3 and a[2] == 0x0F0003D4:
+                v = self.vars
+                w = World()
+                w.lines = self.world.lines
+                hit = w.ray(v.get(0x0F0003D0, 0.0), v.get(0x0F0003D1, 0.0), v.get(0x0F0003D2, 0.0),
+                            v.get(0x0F0003D3, 0.0), i2f(a[1]) > 2.5)
+                if hit:
+                    t, x, y, nx, ny = hit
+                    ln = math.hypot(v.get(0x0F0003D2, 0.0) - v.get(0x0F0003D0, 0.0),
+                                    v.get(0x0F0003D3, 0.0) - v.get(0x0F0003D1, 0.0))
+                    v.update({0x0F0003D4: 1.0, 0x0F0003D5: t * ln, 0x0F0003D6: x, 0x0F0003D7: y, 0x0F0003D9: nx,
+                              0x0F0003DA: ny, 0x0F0003D8: 1.0 if ny >= 0.6 else (3.0 if ny <= -0.6 else 2.0)})
+                else:
+                    v[0x0F0003D4] = 0.0
+                return 0
+            if sid == 0x2C and len(a) == 1:
+                return f2i({0: -240.0, 1: 240.0, 2: 200.0, 3: -150.0}[a[0]])
+            return MoveGame.sys(self, sid, a)
+
+    def seg_d(p0, p1, q0, q1):
+        best = 1e9
+        for i in range(21):
+            t = i / 20.0
+            px, py = p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t
+            for j in range(21):
+                u = j / 20.0
+                qx, qy = q0[0] + (q1[0] - q0[0]) * u, q0[1] + (q1[1] - q0[1]) * u
+                best = min(best, math.hypot(px - qx, py - qy))
+        return best
+    bad, rows = [], []
+    for lr in (1.0, -1.0):
+        for ox in (20.0, 40.0, 60.0, 95.0):
+            vm.g.clear()
+            vm.g.update(base)
+            g.spawns = []
+            g.lr = lr
+            g.floor = True
+            g.vars[0x0F000000] = 0.0
+            g.vars[0x0F000001] = 0.0
+            vm.g[4] = 0x153
+            vm.F('cem_b_begin')
+            for _ in range(7):
+                g.vars[0x0F000260], g.vars[0x0F000111] = 0.0, 0.0
+                vm.F('cem_b_grow')
+            x = lr * ox
+            cover = [sp for sp in g.spawns if abs(sp[2] - x) <= 330 * 0.13048 * 0.625 * 0.6 * 0.5]
+            if not cover:
+                bad.append((lr, ox, 'no section covers him'))
+                continue
+            for sp in cover:
+                avm = TVM(os.path.join(arts, 'cemwall', 'cemwall.mscsb'))
+                avm.game = ag = WGame()
+                avm.changes = []
+                fns, gls = names_of(os.path.join(src_dir, 'cemwall.c'))
+                F = lambda n, *a_: avm.call(avm.func(fns[n]), list(a_))  # noqa: E731
+                avm.g[gls['cm_type']] = 5
+                avm.g[gls['cm_surf']] = int(sp[4])
+                avm.g[gls['cm_x']] = f2i(sp[2])
+                avm.g[gls['cm_y']] = f2i(sp[3])
+                avm.g[gls['cm_seq']] = int(sp[1]) // 256
+                F('cm_start')
+                frames = 0
+                for f in range(1, 10):
+                    ag.attacks, ag.posture, ag.vars[0x0F0003E8] = [], [], -1.0
+                    avm.g[gls['cm_t']] = avm.g.get(gls['cm_t'], 0) + 1
+                    avm.g[gls['cm_pt']] = avm.g.get(gls['cm_pt'], 0) + 1
+                    F('cm_run')
+                    if f == 9:                          # its last rising frame: risen, the hitbox off and the group left
+                        if not (ag.attacks and ag.attacks[-1][:1] == [0x2719] and ag.vars.get(0x0F0003E8) == 0.0):
+                            bad.append((lr, ox, f, 'not left'))
+                        continue
+                    hb = [h for h in ag.attacks if h[0] == 0x272C and i2f(h[4]) > 1.0]
+                    pos = [p for p in ag.posture if p[:1] == [3]]
+                    if not hb or not pos:
+                        bad.append((lr, ox, f, 'no hitbox / place'))
+                        continue
+                    h, p = hb[-1], pos[-1]
+                    oy = i2f(p[2])
+                    c0, c1, r = (i2f(p[1]), oy + i2f(h[11])), (i2f(p[1]), oy + i2f(h[42])), i2f(h[9])
+                    top = c1[1]
+                    key = ag.vars.get(0x0F0003E8)
+                    ok_key = key == 1 + 0 + 8 * (int(sp[1]) // 256 % 64)
+                    for feet in (0.01, top + 0.05):
+                        d = seg_d(c0, c1, (x, feet + 1.5), (x, feet + 7.0))
+                        if d > r + 2.0 or not ok_key:
+                            bad.append((lr, ox, f, round(feet, 2), round(d, 2), key))
+                    frames += 1
+                rows.append((lr, ox, round(sp[2], 1), frames))
+    check(bool(not bad and rows), 'v3.3.3.1 beta wall: an opponent in its path (20 / 40 / 60 / 95 ahead, both facings) '
+          'is covered by a section whose hitbox (16.67, base to top, radius half its width, its hit group key after it) '
+          'meets him on the floor in it and carried on its top, every frame of its rise: %s; bad %s' % (rows, bad[:4]))
+
+
 def v33_tests(path, check):
     """v3.3: the forward air buffered out of a ground attack (its last 8 frames before the cancel / end) and hovering"""
     class G(V2Game):
@@ -3295,6 +3412,7 @@ def main():
     v31_tests(path, check, os.path.dirname(path))
     v33_tests(path, check)
     beta_tests(path, check)
+    wall_hit_tests(path, check)
     fair_aim_tests(path, check)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
