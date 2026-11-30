@@ -41,6 +41,11 @@ What it checks (results in WORK/results.txt):
      editor's reader, Sm4shCommand's), a keyed platform with its bound collision built as a stage clone and the game's
      code (unicorn on the build) against the preview and the keys, saved / opened again, older projects, the key
      editor in the window.
+  O. (1.6) gimmicks (gimmick_checks.py, gimmicks_gui_test.py): every game collision file under VSTAGES (the stage
+     folders and VSTAGES/lvd_only/, the game's .lvd files alone) read whole and written back byte for byte, the
+     editor's damage shapes / areas / paths / points as the game's own, editing (drag, typed, renamed, under a part,
+     deleted, undo / redo to the byte, saved and read back), the checks (Final Smash points, damage floors), the code
+     the statements rest on (the executable), and the window (Scene panel status, drawn, picked, dragged, Add gimmick).
 """
 import copy
 import hashlib
@@ -852,6 +857,9 @@ def main():
     scene_gui_checks(work, data, jungle)
     import keyframe_checks as KC                         # (1.5) N. keyframes
     KC.keyframe_checks(check, work, bf, data, exe, s4c, (lambda f, w: sm4shcommand(work, s4c, f, w)) if s4c else None)
+    import gimmick_checks as GC                          # (1.6) O. gimmicks
+    GC.gimmick_checks(check, work, vstages, bf, exe)
+    GC.gimmick_gui(check, work, vstages, bf)
     if shots:
         gui_shots(work, data, exe, shots)
     RES.append('%d checks, %d failed' % (len(RES), len(FAILS)))

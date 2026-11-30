@@ -11,6 +11,7 @@ from . import _paths  # noqa: F401
 from . import collision as C
 from . import copyparts as CP
 from . import formats as FM
+from . import gimmicks as GM
 from . import keyframes as KF
 from . import modelbuild as MB
 from . import scene as SC
@@ -55,6 +56,8 @@ class Editor:
         try:
             out = fn(*a, **kw)
             self.doc.scene.sync(self.doc)
+            if not self._valid(self.sel):        # (1.6) what was selected is gone (deleted): nothing selected
+                self.sel = None
         except Exception:
             self.doc.restore(before)
             raise
@@ -125,7 +128,7 @@ class Editor:
                 return sel[1] < len(lv.collisions) and sel[2] < C.line_count(lv.collisions[sel[1]])
             if k == 'vertex':
                 return sel[1] < len(lv.collisions) and sel[2] < len(lv.collisions[sel[1]].verts)
-            if k in ('spawn', 'respawn', 'camera', 'blast', 'item'):
+            if k in ('spawn', 'respawn', 'camera', 'blast', 'item') or k in SC.GIMMICK_KINDS:
                 return sel[1] < len(self.items(k))
             if k == 'group':
                 return sel[1] in self.doc.scene.data['groups']
@@ -151,7 +154,7 @@ class Editor:
     def items(self, kind):
         lv = self.doc.lvd
         return {'spawn': lv.spawns, 'respawn': lv.respawns, 'camera': lv.camera, 'blast': lv.blast,
-                'item': lv.items}[kind]
+                'item': lv.items, 'dmg': lv.damage, 'shape': lv.shapes, 'gpt': lv.points}[kind]
 
     # ------------------------------------------------------------ snapping
     def snapped(self, x, y, exclude=None):
@@ -358,6 +361,101 @@ class Editor:
             return len(lv.items) - 1
         self.edit('add item spawner line', go)
 
+    # ------------------------------------------------------------ (1.6) gimmicks: damage shapes, general shapes / points
+    def add_gimmick(self, what, x, y, size=20.0):
+        """what: 'final:<Pikmin|Ike1|Ike2|Ness|Pit>', 'damager-sphere', 'damagee-sphere', 'damager-capsule',
+        'damagee-capsule', 'rect', 'circle', 'path', 'point'; at (x, y). Selects it."""
+        lv = self.doc.lvd
+        x, y = float(x), float(y)
+
+        def fresh(fmt):
+            names = {e.subname for e in lv.damage + lv.shapes + lv.points}
+            n = 1
+            while fmt % n in names:
+                n += 1
+            return fmt % n, n
+
+        def go():
+            if what.startswith('final:'):
+                w = what[6:]
+                if w not in dict(GM.KIRIFUDA):
+                    raise EditError('no Final Smash point "%s" (the game reads %s)' % (
+                        w, ', '.join(k for k, _ in GM.KIRIFUDA)))
+                if any(GM.kirifuda(p) == w for p in lv.points):
+                    raise EditError('the stage has a Final Smash point "%s" already: move it' % w)
+                lv.points.append(GM.final_smash_point(w, x, y))
+                return 'gpt', len(lv.points) - 1
+            if what.startswith(('damager-', 'damagee-')):
+                role, shape = what.split('-')
+                sub, _n = fresh('00_Edit' + shape.capitalize() + '%02d')
+                lv.damage.append(GM.new_damage(role, shape, sub, x, y, size / 4.0, 0.0, size))
+                return 'dmg', len(lv.damage) - 1
+            if what in ('rect', 'circle', 'path'):
+                sub, n = fresh('_tag_EDT%04d_00_Area')
+                if what == 'rect':
+                    g = GM.new_rect(sub, x - size, x + size, y - size / 2, y + size / 2, 'EDT', n)
+                elif what == 'circle':
+                    g = GM.new_circle(sub, x, y, size / 2, 'EDT', n)
+                else:
+                    g = GM.new_path(sub, [(x - size, y), (x + size, y)])
+                lv.shapes.append(g)
+                return 'shape', len(lv.shapes) - 1
+            if what == 'point':
+                sub, n = fresh('_tag_EDP%04d_Point')
+                lv.points.append(GM.new_point(sub, x, y, 0.0, 'EDP', n))
+                return 'gpt', len(lv.points) - 1
+            raise EditError('unknown gimmick "%s"' % what)
+        sel = self.edit('add %s' % what.split(':')[0].replace('-', ' '), go)
+        self.sel = sel
+        self.changed('selection')
+        return sel
+
+    def add_final_smash_points(self):
+        """the Final Smash points the stage hasn't got (Pikmin, Ike1, Ness: what the game's stages all have) at the
+        middle of its camera box, raised a little"""
+        lv = self.doc.lvd
+        have = {GM.kirifuda(p) for p in lv.points}
+        want = [w for w in ('Pikmin', 'Ike1', 'Ness') if w not in have]
+        if not want:
+            raise EditError('the stage has its Final Smash points (Pikmin, Ike1, Ness) already')
+        if lv.camera:
+            b = lv.camera[0]
+            x, y = (b.left + b.right) / 2, b.bottom + (b.top - b.bottom) * 0.5
+        else:
+            x, y = 0.0, 90.0
+
+        def go():
+            for w in want:
+                lv.points.append(GM.final_smash_point(w, x, y + (70.0 if w == 'Ness' else 0.0)))
+        self.edit('add Final Smash points', go)
+        return want
+
+    def set_gimmick(self, k, i, **fields):
+        """Properties edits of a gimmick: x, y, z, radius, width, height, dx, dy; name (its subname)"""
+        def go():
+            e = self.items(k)[i]
+            for f, val in fields.items():
+                if f == 'name':
+                    val = str(val).strip()
+                    if not val:
+                        raise EditError('a name can\'t be empty')
+                    pre = e.name.split('_tag_')[0] if '_tag_' in e.name else e.name.split('_')[0] + '_'
+                    GM._fresh(e, GM._name(pre, val), val)
+                else:
+                    GM.set_field(k, e, f, val)
+        self.edit('%s %s' % (GM.TITLES[k], ', '.join(fields)), go)
+
+    def move_gimmick(self, k, i, dx, dy):
+        self.edit('move %s' % GM.TITLES[k], lambda: GM.move(k, self.items(k)[i], float(dx), float(dy)))
+
+    def delete_gimmick(self, k, i):
+        def go():
+            self.items(k).pop(i)
+            self.doc.scene.shifted(k, i)
+        self.edit('delete %s' % GM.TITLES[k], go)
+        self.sel = None
+        self.changed('selection')
+
     # ------------------------------------------------------------ parts
     def part(self, name):
         return self.doc.parts[name]
@@ -394,6 +492,8 @@ class Editor:
             elif k == 'item':
                 for sec in doc.lvd.items[int(v)].sections:
                     sec.points = SC.transform_points(m, sec.points)
+            elif k in SC.GIMMICK_KINDS:
+                GM.transform(k, self.items(k)[int(v)], m)
 
     def set_layer(self, name, layer=None, lightset=None, draw_range=None, order=None, shadow=None):
         def go():
@@ -860,6 +960,7 @@ class Editor:
     # ------------------------------------------------------------ checks
     def checks(self):
         out = C.check(self.doc.lvd)
+        out += GM.check(self.doc.lvd, C.Issue)       # (1.6) gimmicks and damage floors
         for p in self.doc.parts.values():
             if p.files.get('model.nud') is None:
                 out.append(C.Issue('warning', 'part %s has no model.nud' % p.name, ('part', p.name)))

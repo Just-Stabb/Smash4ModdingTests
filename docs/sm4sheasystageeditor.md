@@ -31,6 +31,9 @@ tools/sm4sheasystageeditor/
     grid.py                    (1.3) the grid's lines for a camera (level of detail, 3D fading and clipping)
     keyframes.py               (1.5) keys on a part's bones: the data, easing, values, the .omo written (bake), making
                                a part animatable (dyr_ folder, one-bone skeleton, meshes on it), the game's loop
+    gimmicks.py                (1.6) the lvd's gimmick sections (damage shapes, general shapes / points, enemy
+                               generators read): what the game does with each, geometry and handles, the game's
+                               naming, the checks, the damage floors
     project.py                 Sm4shCloneTool projects: open a clone / a vanilla stage, save, save as a new clone,
                                build; removed parts kept hidden; sm4sheasystageeditor.json
     render.py, gl.py           what to draw (batches, bones, material curves) and the moderngl renderer / camera
@@ -299,3 +302,237 @@ machine: three grounds on one link) over two loops against `scene.game_points` a
 reopened / re-saved; notes without keys (1.4) and without notes; the window's key editor (K, double-click, select,
 values, easing, drag with snap, copy / paste / delete, length, ping-pong, once disabled, undo / redo, the preview and
 the bound collision's transform). H checks the 499-frame loop of Kongo Jungle 64's platform.
+
+## Gimmicks (1.6)
+
+Research on the game's v288 code (`cross_f.rpx`) and on every vanilla collision file (the user's "stage - unmodified"
+dump: all 207 `.lvd` files, 3 MB, read member by member). Addresses are the RPX's (Cemu's); stage classes are named by
+the stage factory `0x03163B3C`'s constructor for each kind (class code is attributed to the nearest constructor,
+which is approximate between two classes). Manifold's `src/cross/gimmick` / `src/cross/stage` headers (read as data,
+docs/manifold-notes.md) gave the vtable slot names; every address below was checked in the RPX.
+
+### What the collision files hold
+
+`tools/lvd.py`'s fifteen sections, over the 206 files of the current layout (`Pyrosphere25B_00.lvd` is an older one,
+header `04 01`, not a stage's main file; it is kept as bytes like any file):
+
+| section | in the game's files | what it is |
+|---|---|---|
+| 0-4 collisions, spawns, respawns, camera, blast | every stage | (1.0) |
+| 5 enemy generators (Smash Forge's EnemyGenerator) | End_f's `End_f_enemy_03 / 04.lvd` (9 and 10) | spawn and zone shapes, ids: the Master Core battle's |
+| 6-10 (two unknown, two camera-box lists) | empty everywhere | |
+| 11 damage shapes | Cave (`DamagerSphere_00_Truck01Front`, linked to `dyr_truck01_set`), Luigi's Mansion (`DamageeCapsule_00_*_Pillar`), Castle Siege `XEmblem01` (`DamageeCapsule_01_Zou1/2`), End_f's Hit files (`DamageeSphere_01_WeakPoint`, `_Heart`) | type 2 sphere (centre, radius), 3 capsule (start, vector, radius); Damager = hurts, Damagee = takes hits |
+| 12 item spawners | every stage | (1.0) |
+| 13 general shapes | Cave (4 `GeneralRect` wind areas `_tag_AIR000n_00_WindNN`), Gamer (234 rects / circles: hiding places), Mario Maker (187), Flat Zone X (20 `GeneralPoint` fire-step places), Wrecking Crew (paths per floor), Peach's Castle 64 (conveyor points), Mushroom Kingdom U (paths), Smash Run's Allstar_f (paths), End_f's Hit files | type 1 point, 2 circle (x, y, r), 3 rectangle (left, right, bottom, top), 4 path (points) |
+| 14 general points | every stage: three Final Smash points (`_tag____0000_Kirifuda{Pikmin, Ike1, Ness}`); Cave (barrel cannons, treasure boxes), Luigi's Mansion (pillar places), ... | id, type 4, x, y, z |
+
+Names: an element's name is its kind's prefix + its tag, cut to 31 characters (`GeneralRect__tag_AIR0001_00_Win`);
+the tag's id is the three letters, 5 bits each (A = 1), shifted left 14, plus its number (`AIR0001` = `0x014C8001`,
+`GEN0001` = `0x072B8001`), `____` tags 0. Each element's start is its middle (a few of the game's aren't: Skyworld's
+Final Smash points, End_f's camera planes; the game reads x / y, not the start). The bytes after a name's end are whatever the game's exporter left (kept as read).
+
+### What the game reads (StageBase, the generic stage)
+
+- `0x03147410` loads every `param/*.lvd` of the stage (`*.lvd`, the string at `0x1016BBCD`), files the elements by
+  kind, and calls the class's `notify_loaded_lvd_element` / `filter_loaded_lvd_element` (vtable `+0x34C` / `+0x354`;
+  StageBase's do nothing: `0x0314B9C8` `blr`, `0x0314B9CC` `li r3, 1; blr`; only Mario Maker overrides the filter,
+  `0x024825F8`). The generic stage's vtable is `0x1011D27C` (StageBaseCafe, at stage `+0x111C`).
+- **Final Smash points (generic)**: the lvd setup `0x0314B060` calls `0x03160E78` (`0x0314B458`) for each lvd, which
+  looks up `_tag____0000_Kirifuda{Pikmin, Ike1, Ike2, Ness, Pit}` (strings `0x1016C5A4`..`0x1016C614`) with the tag
+  lookup `0x03160DBC` (the element list `+0x74`, 0x10C bytes each, the tag at `+0x40`), takes those of type 4 (`+0xEC`)
+  and keeps their x, y, z (`+0xF0`..`+0xF8`): Ike2 falls back to Ike1, Ness to Ike2. So the Final Smash points work on
+  a new stage slot as on every stage.
+- **Everything else is the stage class's**: damage shapes are looked up by name with `0x03142A48(stage, name)` (callers
+  `0x02D0E610` / `0x02D0E6B0` Castle Siege, `0x02D19C44` Luigi's Mansion's pillars); general points / shapes by their
+  tag or tag id in each class's own code (Peach's Castle 64's conveyor by name at `0x023F14F0`). A new stage slot runs
+  StageBaseCafe, which calls none of them: the editor writes them and the game keeps them, unused.
+
+### Damage floors (generic, partly)
+
+A surface kind's CollisionAttribute_cafe row (`stage +0x4D8`, 0x54 bytes a kind, `0x0314273C`) has a damage type at
+`+8`: 1 spikes (0x12), 2 lava (0x13), 3 frostbite (0x14), 4 hurt (0x1F) (the community sheet's column after
+traction). The fighter's ground code (`0x02C38780`, the call at `0x02C3895C`) asks the stage with `0x03142764(stage,
+type, &attack)`: types 1-3 call vtable `+0x35C` (with type - 1), type 4 calls `+0x364`; a 1 back means "hurt with
+this attack" (0x68 bytes copied into the fighter's). StageBase's answers:
+
+- `+0x35C` = `0x0314C218`: fills a default attack and returns **0**: spikes, lava and frostbite floors **don't hurt**
+  on a stage whose class doesn't override it. Overrides: Mario Maker `0x024886B8`, Orbital Gate (Assault) `0x02C9BC8C`,
+  the Great Cave Offensive `0x02CA49EC` (its attack from `stage +0x1368`), My Stage (StageEdit) `0x0264AF88`, and
+  `0x024D1B24` (vtable `0x10067C20`).
+- `+0x364` = `0x0314C330`: fills a default attack (25.0 at `+0x1C`, 1.0 at `+0x20`, angle 361 at `+0x24`, 100 at
+  `+0x28`, 50 at `+0x30`, the rest of the attack data's defaults) and returns **1**: **Hurt floors hurt on every
+  stage**, a new slot included (the Great Cave Offensive and `0x024D1B8C` override it). What those fields are in a
+  match (the damage especially) is the attack data's layout as read elsewhere (docs/native-notes.md): not seen in game.
+
+### Gimmick objects (stage code only)
+
+Made by stage classes' own code, with their places in that code; none reads an lvd section:
+
+- **GimmickControllerBase** `0x03133A8C(w, kind, flags, groups)` (0x34 bytes; docs/minecraft-world.md v18), 95
+  constructions in stage code.
+- **Ladders**: GconEventLadder (`0x02A878D4`, 0xD8 bytes, owns a GconArea): `0x0256FD58` (75m, XDonkey: the
+  `StgXDonkeyLadderNN` names), `0x02558CD4` (Wrecking Crew's), `0x02C91788` (Angeland: `stc_Ladder_set`). Manifold's
+  StageXMadein shows the calls: ctor (model folder), `set_gimmick_data` `0x02A87E0C` (width, height), place
+  `0x02A87C2C`, activate `0x03133DAC`, `0x03133E4C(w, 0)`.
+- **Springs**: GconEventSpring (`0x0312B814`, 0xF8 bytes, owns a GconArea): `0x02CE86F4` (Windy Hill), `0x02CBBEE0`
+  (PAC-LAND), `0x0244E0B8` (Flat Zone X), `0x02C90AC8` (Angeland: `dys_Spring_set`), `0x02563254`, `0x02CD0EC4`; set
+  up with `0x0312BB48` (data: rate, width, height) and `0x0312BACC(w, &pos, rate)`.
+- **Areas** (water, wind and the like): GconArea (`0x031280C0`, 0xA0 bytes, kind 0xA, flags 0x80, vtable
+  `0x10167AEC`; 23 callers): Delfino Plaza `0x02D06E80` (one area at `stage +0x1208`, its data by `0x0312893C`, turned
+  on / off as the platform travels), Wuhu Island `0x02CEB1C0` (data through vtable `+0x94` = `0x03128998`), Kalos
+  (two), Orbital Gate (two), Wrecking Crew (two), the ladder and the spring. The data goes into the gimmick object's
+  module (`0x03136BEC` / `0x03136CFC`: shape groups 0x12 / 0x1B / 0x15); which data makes a fighter swim was not
+  found. The water surface kind 0x0A (Delfino's `XDolpic_06 / 10`, Wuhu's `_09`, Kalos) is a splash sound / effect only
+  (its attribute row: no damage type).
+- **Damage shapes** in a stage's code: Luigi's Mansion's pillars (GconXMansionPillar, ctor `0x02D17220`, set up at
+  `0x02D19788` with `0x03142A48` and `0x03134014`), the Great Cave Offensive's trucks, Castle Siege's statues.
+- **Enemies**: the only lvd enemy generators are the Master Core battle's (End_f), read by that class; the stages'
+  own enemies (PAC-LAND's ghosts, Wrecking Crew's, Find Mii's...) are stage code.
+
+### Every stage's own hazards (survey)
+
+Each vanilla stage class's code, by its calls to the game's generic gimmick functions (call sites attributed to the
+nearest stage constructor: approximate where two classes' code meets, e.g. Wrecking Crew's ladder lands under
+"WiiFit/O"): `area` GconArea `0x031280C0`, `ladder` `0x02A878D4`, `spring` `0x0312B814`, `gimmick` a gimmick
+controller `0x03133A8C`, `attack` its attack data `0x031343CC` (a hazard that hits), `dmgshape` `0x03142A48`,
+`link` a link by name `0x03142954`, `linkmove` moving a link's collision `0x0315EF88`, `linkonoff` turning it off / on
+`0x0315EDD8` (falling / breaking platforms), `newground` collision made at run time `0x02D49F2C`, `obj60` a 0x60-byte
+stage object `0x0313CDD4` (Peach's Castle 64's conveyors are built with it, `0x023F1264`), `model` a model by name
+`0x03141D2C`, `jointfollow` `0x0312CD5C`:
+
+```
+64Jungle           model 2
+64Jungle/O         model 4
+?                  model 4
+Allstar_f          area 1, model 7
+Angeland           gimmick 1, ladder 1, link 8, linkonoff 2, model 9, spring 1
+Assault            area 2, linkmove 1, linkonoff 3, model 6
+Assault/O          model 1
+BattleFieldL_f     area 1, attack 3, gimmick 3, linkmove 3, linkonoff 4, model 7, obj60 2
+Battlefieldk_f     model 1, newground 3
+Bomb_f             attack 3, model 7, newground 5
+Cave               attack 1, gimmick 1, linkmove 1, linkonoff 4, model 4
+Colloseum_f        area 1, attack 3, gimmick 2, model 4
+DKReturns          gimmick 1, linkmove 1, linkonoff 5, model 19, obj60 1
+DxOnett            link 1, model 1
+DxShrine           gimmick 1, model 1, newground 1
+DxYorster          area 2, attack 2, gimmick 4, linkmove 3, linkonoff 12, model 27
+End_f              model 2, newground 3
+Gamer              attack 3, gimmick 1, linkonoff 1, model 9
+Gw3                attack 6, gimmick 2, linkmove 4, linkonoff 16, model 2, spring 1
+Homerun_f          gimmick 1, model 17
+Hyrule64_f         area 1, gimmick 1, model 5
+Kalos              area 2, attack 15, gimmick 2, link 12, linkmove 3, linkonoff 26, model 13, obj60 1
+MarioKart          attack 3, gimmick 1, link 1, linkmove 1, linkonoff 2, model 10, newground 1
+MarioMaker_f       area 1, attack 3, gimmick 10, model 12, newground 6
+MarioMaker_f/O     model 3
+MarioU             model 1
+MarioU/O           model 1
+Metroid            attack 4, gimmick 2, linkonoff 3, model 4
+Midgar_f           attack 1, gimmick 4, linkonoff 1, model 4
+Miiverse           jointfollow 1
+Pacland            attack 2, gimmick 1, linkmove 8, linkonoff 9, model 1, newground 6, spring 1
+PeachCastle64_f    area 1, attack 1, gimmick 4, link 2, linkmove 1, model 7, obj60 2
+PikminU            area 1, attack 2, gimmick 3, linkonoff 15, model 11
+Pilotwings         model 3
+Pilotwings/O       model 1
+Playable_roll_f    area 2, model 10, newground 1
+PunchOut2          area 1, model 3, spring 1
+Rush_f             attack 2, newground 1
+Skyward            link 1, linkmove 8, linkonoff 6, model 10
+StageEdit          area 1, attack 1, gimmick 1, link 2, linkonoff 1, model 1, newground 2
+StreetFighter_f    gimmick 2, linkmove 1, linkonoff 3, model 21, obj60 2
+StreetFighter_f/O  model 2
+Village2           linkonoff 2, model 3
+Village2/O         model 6
+WiiFit             linkonoff 2, model 2, newground 1
+WiiFit/O           attack 7, gimmick 5, ladder 1, model 10, newground 2
+Wily               model 24
+Windyhill          attack 6, link 1, linkmove 1, model 4, spring 1
+Wrecking           area 2, attack 2, link 1, linkonoff 1, model 6
+Wufu               area 1, link 18, linkmove 3, model 42, newground 1
+Wufu/O             model 2
+XDolpic            area 1, linkmove 3, linkonoff 2, model 20
+XDonkey            attack 10, gimmick 8, ladder 1, linkmove 1, linkonoff 2, model 4, newground 1
+XEmblem            dmgshape 2, gimmick 2, linkonoff 2, model 7, newground 3
+XFzero             model 17, newground 2
+XFzero/O           model 2
+XHalberd           gimmick 2, linkmove 6, linkonoff 20, model 12, obj60 4
+XHalberd/O         model 1
+XKart/O            gimmick 1, linkmove 1, linkonoff 5, model 1
+XMansion           area 1, attack 1, dmgshape 2, gimmick 9, link 1, linkmove 2, linkonoff 8, model 11, newground 2, obj60 3
+XNorfair           attack 2, gimmick 6, link 2, linkmove 1, model 13
+XOldin             attack 3, gimmick 5, linkonoff 14, model 5
+XPalutena          model 5
+XPirates_f         attack 1, gimmick 4, linkmove 1
+XPirates_f/O       gimmick 2, model 6
+XStadium           gimmick 2, model 25
+XStarfox           area 1, link 1, model 12, obj60 2
+XStarfox/O         model 2
+XVillage           gimmick 1, link 1, linkmove 1, linkonoff 1, model 18
+XVillage/O         model 4
+XenoBlade          link 1, linkmove 2, linkonoff 1, model 15, obj60 1, spring 1
+XenoBlade/O        model 1
+YoshiU             link 3, linkmove 1, linkonoff 2, model 9
+YoshiU/O           link 1, model 5
+```
+
+What a custom stage could reuse, and why none is in 1.6:
+
+| hazard | stage(s) | driven by | why not in 1.6 |
+|---|---|---|---|
+| conveyor (treadmill) | Peach's Castle 64 (`_tag____0000_conveyer_l / _r` points, read at `0x023F14B4` / `0x023F14F0`, built by `0x023F1264` with `0x0313CDD4`, `0x0313D40C`, `0x0313DAC0`), Mario Maker (its block kinds `Conveyor` / `ConveyorGrip`, `0x0247F708`) | each stage's class | how the belt moves riders (the ground's speed) not traced yet |
+| barrel cannon | Kongo Jungle 64 (`dyr_Barrel_in_set`, its class `0x023EEF1C`), the Great Cave Offensive (barrel cannon points `_tag_BLC000n`), Jungle Hijinxs | each stage's class | the capture / launch (a gimmick event on the fighter) not traced; a copied barrel part moves (1.4) but doesn't launch |
+| moving platforms | many | the part's animation + its bound collision | **done** (1.4 / 1.5: copy one, or key your own) |
+| falling / breaking platforms | Pyrosphere (`dyr_Ring_ashibaN_set_break`), Wrecking Crew, Gaur Plain, Halberd, Kalos | `linkonoff` (and `attack` for what breaks them) in the class | needs code per hazard (a timer or a life, then the link off): an executable part |
+| wind | the Great Cave Offensive (its `GeneralRect` AIR areas), Hyrule Castle 64's tornado | GconArea + class code | the area's push not traced |
+| Pyrosphere's Ridley / Metroid, Halberd's cannon / laser, Norfair's lava waves | Metroid, XHalberd, XNorfair | `gimmick` + `attack` + animated parts in the class | whole hazards of their own (their state machines in their classes) |
+| springs, ladders, water, spikes / lava / frostbite floors | above | above | 1.7 plan below |
+
+No hazard of another stage runs on a new stage slot from its files alone (the generic stage calls none of the
+functions above), so each needs a Sm4shCloneTool executable part; 1.6 ships none (no word diff), and copying a
+hazard's parts (Take parts from another stage) brings its models, animations and bound collision but not its code.
+
+### What 1.6 does with it
+
+`gimmicks.py`: the sections as scene kinds `dmg` / `shape` / `gpt` (ids `dmg:<k>` ...; `scene.GIMMICK_KINDS`), their
+In game status (`live` for the Final Smash points, `code` for the rest), labels, geometry (outline, middle, handles:
+middle / corners / capsule end / radius / path points), moves (`move`, `drag`, `transform` for a parent's move),
+Properties fields (`fields`, `set_field`), the game's naming (`new_rect`, `new_circle`, `new_path`, `new_point`,
+`final_smash_point`, `new_damage`, `tag_id`), the checks, and `LVD`: vendor/lvd.py's reader with the enemy generators
+read (`EnemyGenerator`, Smash Forge's layout, the marker bytes kept), so End_f's enemy files read whole (the
+vendored module is unchanged: the clone tool's core is 2.5.0 as before). `StageDoc` reads the main collision file
+with it. `Editor.add_gimmick / set_gimmick / move_gimmick / delete_gimmick / add_final_smash_points`; `Editor.edit`
+now drops a selection the edit deleted. The viewport draws them (live: solid in the `live` colour; stage code: dashed
+in the `gimmick` colour; handles on the selected one), picks a handle or the inside of a closed shape, drags as one
+undo step; View > Show > Gimmicks (setting `show.gimmicks`). Surface kinds 0x12-0x14 are named "(damage: stage code
+only)", 0x1F "(damage floor, works in a new stage)".
+
+**Tests** (`tests/gimmick_checks.py`, `tests/gimmicks_gui_test.py`, section O): every collision file under VSTAGES
+(the three stage folders and `VSTAGES/lvd_only/`, the game's 207 .lvd files) read whole and written back byte for
+byte (the older Pyrosphere file skipped and named); the constructors rebuild the game's rectangles, circles, paths and
+Final Smash points byte for byte (872 of 872 compared, the leftover name bytes aside); editing on Battlefield's folder
+with the Great Cave Offensive's collision file (every kind added, corner / end / radius drags, typed values, renamed,
+under a part, deleted, undo of all steps to the byte, redo, saved and read back); the checks; with the executable,
+the code words the statements rest on (the vtable slots, the two default answers, the dispatch, the fighter's call,
+the Final Smash tags and the setup's call); and the window (the Scene panel's status, drawn and hidden, a click inside
+an area, middle / corner / radius drags, typed width, Add gimmick, Del, undo / redo to the byte).
+
+### Not done (1.7 plan)
+
+No executable change in 1.6 (Sm4shCloneTool stays 2.5.0). What a stage-code gimmick would need on a new stage slot,
+as a Sm4shCloneTool part on the generic stage's post-setup / update (the way 2.5's stage motion hooks its update,
+kind-checked to the tool's clones):
+
+1. **Ladders and springs**: for each general rectangle the editor tags as one (e.g. `_tag_LDR` / `_tag_SPR`), make the
+   game's own GconEventLadder / GconEventSpring with its place and size (the calls above; the model folder named in the
+   tag). Their constructors, data setters and activation are known; to do: run them in unicorn on the game's code
+   (the allocator and the battle object manager they need), then in game.
+2. **Spikes / lava / frostbite floors**: answer vtable `+0x35C` for the tool's clones with an attack (the Great Cave
+   Offensive's override copying 0x78 bytes from its params is the model): a small patch of the generic stage's slot
+   (`0x0314C218` is StageBase's: it would get a kind check). The attack's fields (damage, angle, knockback, element)
+   would come from the editor (per surface kind).
+3. **Water**: find which GconArea data makes fighters swim (run Delfino's `0x02D06E58` and a fighter's swim check in
+   unicorn), then a GconArea per water rectangle the editor tags.
+4. **Damage shapes**: a Damager shape needs an attack each frame (`as_set_attack_data` `0x031343CC` on a gimmick
+   controller), a Damagee one a life and what happens at 0 (docs/minecraft-world.md v18's blocks are the model).

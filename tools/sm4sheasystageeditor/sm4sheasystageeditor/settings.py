@@ -33,7 +33,7 @@ SPEEDS = (0.25, 0.5, 1.0, 1.5, 2.0)
 SNAPS = (0, 0.25, 0.5, 1, 2, 2.5, 5, 10)
 SHOW = (('models', 'Models'), ('backgrounds', 'Background layers'), ('collision', 'Collision'),
         ('normals', 'Normals'), ('points', 'Spawns and respawns'), ('boxes', 'Camera and blast zone'),
-        ('items', 'Item spawners'), ('labels', 'Labels'))
+        ('items', 'Item spawners'), ('gimmicks', 'Gimmicks'), ('labels', 'Labels'))
 
 
 class Setting:

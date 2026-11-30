@@ -22,7 +22,8 @@ ROLE = Qt.UserRole
 LEGEND = ('In game: <b>bound</b> = written as the game\'s moving-platform binding: it moves with its bone in game '
           '(1.4: Sm4shCloneTool 2.5\'s stage motion); <b>baked</b> = written where it is, moved with its parent only in the editor; '
           '<b>editor only</b> = groups and names; <b>keys</b> (and a key icon) = a part animated with keys (1.5): it plays '
-          'them in game. Hover a row for more.')
+          'them in game; (1.6) gimmicks: <b>live</b> = read by every stage (the Final Smash points), <b>stage code '
+          'only</b> = kept, but only a stage\'s own code uses it. Hover a row for more.')
 
 
 class Tree(QTreeWidget):
@@ -214,6 +215,10 @@ class SceneTree(QWidget):
             out = 'x %.0f..%.0f, y %.0f..%.0f' % (b.left, b.right, b.bottom, b.top)
         elif k == 'item':
             out = '%d line(s)' % len(doc.lvd.items[int(v)].sections)
+        elif k in SC.GIMMICK_KINDS:                          # (1.6)
+            from .. import gimmicks as GM
+            e = SC._items(doc, k)[int(v)]
+            out = '%s at (%.1f, %.1f)' % (GM.shape_kind(k, e), *GM.center(k, e))
         elif k == 'group':
             out = 'group (editor only)'
         rel = SC.relative(doc, nid)

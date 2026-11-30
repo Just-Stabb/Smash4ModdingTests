@@ -13,9 +13,37 @@ game is replaced, and the game's files are never changed.
 
 More pictures in `screenshots/`: the side view with collision, a model imported and its collision, parts taken from
 another stage, the checks, high contrast and large text, the dialogs, the Settings tab, the scene tree, the grid, a
-bound moving platform following its bone (1.4), the keys of an animated part in the Timeline tab (1.5).
+bound moving platform following its bone (1.4), the keys of an animated part in the Timeline tab (1.5), the gimmicks
+(1.6).
 
-**1.5.0** (this release): **animate your own parts with keys.** Select a model you imported (or a part taken from
+**1.6.0** (this release): **gimmicks: the collision file's gimmick sections, and what the game does with each.** Water,
+lava, ladders, trampolines and enemies were looked for in the game's code and in every one of its collision files
+(all 207): what a new stage slot (the game's generic stage) does on its own and what only a stage's own code does is
+now said in the editor, and everything the files hold for it can be edited:
+
+- **Damage floors work in a new stage with the Hurt surface** (0x1F): the game asks the stage for a damage floor's
+  attack, and the generic stage answers for Hurt lines (its own default attack) but not for **spikes, lava or
+  frostbite** (0x12-0x14), which hurt only on stages whose own code gives them an attack (Mario Maker, Orbital Gate,
+  the Great Cave Offensive, My Stage). The surface list says which is which, and the checks warn about a spikes /
+  lava / frostbite line ("use Hurt").
+- **Final Smash points** (the general points every stage has: where Olimar's, Ike's, Ness's and Pit's Final Smashes
+  happen) are read by every stage, a new one too: they are in the scene tree (**live (works in game)**), drawn in the
+  viewport, dragged or typed; Stage > Add gimmick > Add Final Smash points adds the ones a stage lacks.
+- **Damage shapes** (spheres / capsules that hurt or take hits: the Great Cave Offensive's trucks, Luigi's Mansion's
+  pillars), **general shapes** (rectangles, circles, paths, points: wind areas, hiding places, floors' paths) and the
+  other **general points** (barrel cannons, treasure chests) are read only by a stage's own code: they are kept, shown
+  (**stage code only**), and editable (drag the middle, a corner, an end, the radius; type their values; rename, add
+  from Stage > Add gimmick, delete), written as the game's own (the editor's rebuild the game's entries byte for
+  byte), but a new stage slot doesn't use them.
+- **Water, ladders, springs (trampolines) and the stages' enemies aren't in the collision files at all**: they are
+  objects each stage's own code makes, with their places in that code (the game's ladder, spring and area objects are
+  known: see "Gimmicks (1.6)"); the only enemy generators are the Master Core battle's. Making them on a new stage slot
+  needs an executable part like 1.4's stage motion: that is **1.7** (planned below). Enemy generators are read (and
+  kept byte for byte) so that every collision file of the game now reads whole.
+
+Projects, saving and building are unchanged: Sm4shCloneTool's core is 2.5.0 as in 1.5 (no new executable patch).
+
+**1.5.0**: **animate your own parts with keys.** Select a model you imported (or a part taken from
 another stage, or one of the stage's own) and **Animate with keys** (its Properties, or Stage > Animate part with keys):
 it becomes an animated part the way the game's own are (a `dyr_` folder with a skeleton: a still model gets one bone at
 its middle, or at the pivot you type, and its meshes are put on that bone without moving), and the collision under it
@@ -197,6 +225,9 @@ in it: the editor plays them but doesn't edit them.
   back where the group was.
 - (1.5) A part **animated with keys** has a key icon and says **keys (plays in game)**; collision under it is **bound
   (moves in game)** (see "Animating your own parts (1.5)").
+- (1.6) The collision file's **gimmicks** (damage shapes, general shapes and points) are rows too: **live (works in
+  game)** for the Final Smash points, **stage code only** for the rest (see "Gimmicks (1.6)"). They can be put under a
+  model or a collision (they move with it in the editor and are written where they are).
 - The **filter** field keeps the rows whose name has its text (and their parents). F frames the selected row in the
   viewport, Del deletes it. Every change is one undo step (Ctrl+Z).
 - The tree is saved with the stage, in the project's `sm4sheasystageeditor.json`. A stage saved before 1.3 (or a
@@ -292,6 +323,46 @@ only a stage's own code ever turns it off; the generic stage a new stage slot ru
 written into the frames (forward, then back: 2L + 1 frames) and plays the same in game; **Once** can't be written (it
 is listed but can't be picked). To hold a pose, make the animation long (up to 65534 frames, about 18 minutes) with
 its last key early: the part holds it until the loop's end.
+
+## Gimmicks (1.6)
+
+![A Battlefield clone in the side view: its Final Smash points (live), an area and a damage shape added (stage code only)](screenshots/27_gimmicks.png)
+
+A stage's collision file holds, besides its collision, spawns and boxes, **gimmick sections**: damage shapes, general
+shapes and general points (and, on one stage, enemy generators). The game's own stages use them from their own code;
+a new stage slot runs the game's generic stage, so what each does there was read in the game's code (v288):
+
+| what | where in the game | in a new stage slot | in the editor |
+|---|---|---|---|
+| **Hurt** surface (0x1F) | the Great Cave Offensive's danger zones, Master Core's arena | **hurts** (the generic stage's own attack) | a surface kind of any line |
+| **Spikes / Lava / Frostbite** surfaces (0x12-0x14) | Mario Maker, Orbital Gate | **don't hurt** (only some stages' code gives them an attack) | a surface kind; the checks warn |
+| **Final Smash points** (general points `_tag____0000_Kirifuda...`) | every stage (Pikmin, Ike1, Ness) | **live**: read by every stage | drawn (a triangle, solid), dragged / typed; Stage > Add gimmick > Add Final Smash points |
+| **damage shapes** (sphere, capsule; Damager hurts, Damagee takes hits) | the Great Cave Offensive's trucks, Luigi's Mansion's pillars, Castle Siege's statues, Master Core | kept, not used (stage code only) | drawn dashed, dragged (middle, capsule end, radius), typed, renamed, added, deleted |
+| **general shapes** (rectangle, circle, path, point) | the Great Cave Offensive's wind areas, Gamer's hiding places, Wrecking Crew's floors, Flat Zone X's fire steps | kept, not used | drawn dashed (filled lightly), dragged (middle, corners, radius, path points), typed, added |
+| **other general points** | barrel cannons, treasure chests, pillar places | kept, not used | as the Final Smash points |
+| **enemy generators** | the Master Core battle's own files | (not a stage's main file) | read and kept byte for byte (not shown) |
+| **water, ladders, springs / trampolines, stage enemies** | Delfino Plaza, Wuhu Island; 75m, Wrecking Crew; Windy Hill, PAC-LAND, Flat Zone X | not in the files: each stage's own code makes them | **1.7** (Roadmap) |
+
+- **Add one**: Stage > Add gimmick (at the view's middle): Add Final Smash points; Damage shape: hurts (sphere) /
+  takes hits (capsule); Area (rectangle / circle); Path; Point. It is selected: drag it in the viewport, or type its
+  values in Properties (x, y of its middle, width / height, radius, a capsule's length along x / y, z for a point) and
+  its **name** (its tag: a stage's own code finds it by it).
+- **Select and drag**: click its middle, a handle (a corner, an end, the radius) or inside an area; the selected one
+  shows its handles. Del deletes it. Every change is one undo step. View > Show > Gimmicks hides them all (the Settings
+  tab has it too); the scene tree hides / locks one.
+- **The checks** (F7): a gimmick outside the blast zone, an empty rectangle or a radius of 0, a Final Smash point the
+  game can't read (not a 3D point) or far from the stage, a missing Final Smash point (info), spikes / lava / frostbite
+  lines (warning: they don't hurt in a new stage), Hurt lines (info), and how many gimmicks only a stage's own code
+  would use (info).
+- The game's own names are kept; new ones are named as the game names them (`GeneralRect__tag_EDT0001_00_Area`,
+  `DamagerSphere_00_EditSphere01`, its tag's id worked out the game's way).
+
+**Other stages' hazards** (Kongo Jungle 64's barrel, Peach's Castle 64's and Mario Maker's conveyors, Pyrosphere's
+and Wrecking Crew's breaking platforms, the Great Cave Offensive's wind, Halberd's cannon, Norfair's lava...): every
+one of them is its own stage's code (surveyed class by class in the game's code: which of the game's gimmick
+functions each stage's code calls): a new stage slot runs none, and Take parts from another stage brings a hazard's models,
+animations and moving collision but not what it does. Moving platforms are the exception (1.4 / 1.5). The others need
+an executable part each and are planned with the ladders and springs (Roadmap).
 
 ## The grid
 
@@ -429,7 +500,8 @@ point repeated at its end); a drop-through platform is usually a single line fac
 - **Points**: drag them; type their position (Properties); **Ctrl+arrows** nudge the selected one by a grid step;
   double-click a line (or Insert) to add a point there; Del removes the selected point (its two lines become one).
 - **Lines**: select one to set its **surface** (rock, grass, wood, metal, ice, snow, water, sand, ...: the game's
-  kinds, named as the community's parameter sheets name them), **ledges** at its left / right end (L / R), **no wall
+  kinds, named as the community's parameter sheets name them; (1.6) the damage floors say what they do in a new stage:
+  Hurt hurts, spikes / lava / frostbite don't: "Gimmicks (1.6)"), **ledges** at its left / right end (L / R), **no wall
   jump**, its normal (**Flip normal**: N, or typed in). Dragging a line moves its two points. Del removes a line (an
   outline is opened there; a chain splits in two).
 - **A whole collision**: its name, **drop-through** on / off, one surface for every line, **Auto normals** (worked out
@@ -577,8 +649,9 @@ python cli.py render --stage FOLDER --png view.png --side
 
 - The stage folder is read whole and every file kept as its bytes; the model folders (`model/<part>/`: `model.nud`,
   `model.nut`, `model.vbn`, `model.xmb`, `model.mta`) are the parts, with their animation folders
-  (`animation/<part>/*.omo`); the collision file is `param/<Name>00.lvd` (or `_00.lvd`). Sections of it the editor
-  doesn't read are kept as bytes.
+  (`animation/<part>/*.omo`); the collision file is `param/<Name>00.lvd` (or `_00.lvd`). (1.6) Every section of it is
+  read (the enemy generators too: all 206 of the game's current-layout collision files read whole and write back byte
+  for byte); a section it couldn't read would be kept as bytes, as before.
 - Moving a model rewrites only its vertices (positions, normals, tangents) and bounding spheres; renumbering textures
   only their ids; everything else in those files stays as it was.
 - (1.5) How the game plays a stage part's animation (read in its v288 code;
@@ -624,6 +697,13 @@ Not confirmed:
   animated part of the game is, so it doesn't matter for them); that the loop's length (frame count - 1, read in the
   game's code and seen in its files) shows as such in a match.
 - Hazards and gimmicks of a copied stage part (anything its stage's code does) don't come with it.
+- **Gimmicks (1.6)**: what a new stage slot does with each gimmick section was read in the game's code (and the words
+  it rests on are checked in the executable by the tests), not seen in a game: that **Hurt lines hurt** on a new stage
+  (and how much: the generic stage's default attack, 25.0 in its damage field by the attack data's layout as read
+  elsewhere, angle 361, knockback 100 / 50), that **spikes / lava / frostbite lines don't**, and that the **Final Smash
+  points** are where those Final Smashes happen (which Final Smash uses which point is by the points' names). The
+  editor's gimmicks are written as the game's (its rectangles, circles, paths and Final Smash points rebuild the game's
+  entries byte for byte); new damage shapes and areas are kept by the game but unused on a new stage slot.
 - **The scene tree's links** (1.3): a bound collision is written as the game's own (Kongo Jungle 64's file comes out
   of the editor byte for byte), and that the generic stage moves none was read in the game's code (its update never
   moves a link, nor does anything it calls directly); 1.4's patch moving it is emulated, not seen in a game. A bound
@@ -658,7 +738,17 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
   collision following it in the preview and in game (1.4's patch, unchanged), with undo / redo and saving.
 - **Motion, part 3**: animations that start on an event or play once (a stage-code part like 1.4's: the game's model
   calls to set a frame and to switch the loop off are known), and keys for material colours / visibility.
-- **Water, lava, ladders, trampolines, enemies** (their lvd sections and the game's gimmick objects).
+- **Water, lava, ladders, trampolines, enemies, part 1 (done in 1.6)**: the research (what the collision files hold,
+  what the game's generic stage reads, which gimmicks are stage code: "Gimmicks (1.6)"), the gimmick sections edited
+  (damage shapes, general shapes and points, the Final Smash points, which work in game), the damage floors said and
+  checked (Hurt works in a new stage; spikes / lava / frostbite don't).
+- **Gimmicks, part 2 (1.7)**: the stage-code gimmicks on a new stage slot through a Sm4shCloneTool executable part (as
+  1.4's stage motion), made from rectangles the editor tags: **ladders** and **springs** (the game's own ladder and
+  spring objects, whose constructors and set-up calls are known), **spikes / lava / frostbite floors** with an attack
+  you set (the generic stage's damage floor answer for the tool's clones), **water** (the game's area object; which of
+  its data makes fighters swim is still to be found), damage shapes that hurt or take hits, and other stages' hazards
+  that would suit a custom stage (conveyors, barrel cannons, falling / breaking platforms, wind). Each run on the
+  game's code in an emulator first.
 - **Ready-made hazards** taken from other stages (with what makes them work).
 - **Codable hazards**: your own stage logic.
 

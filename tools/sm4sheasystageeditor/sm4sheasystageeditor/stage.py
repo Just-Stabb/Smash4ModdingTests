@@ -13,6 +13,7 @@ import re
 
 from . import _paths  # noqa: F401
 from . import formats as FM
+from . import gimmicks as GM
 import lvd as L  # noqa: E402
 import xmb as XMB  # noqa: E402
 
@@ -181,12 +182,12 @@ class StageDoc:
             pick = next((r for r in lvds if re.search(r'_?00\.lvd$', r)), lvds[0])
             doc.lvd_rel = pick
             doc.lvd_raw = raw[pick]
-            doc.lvd = L.LVD()
+            doc.lvd = GM.LVD()             # (1.6) the enemy generators read too
             doc.lvd.read(doc.lvd_raw)
             if doc.lvd.write() != doc.lvd_raw:
                 raise StageError('%s: the collision file does not read back byte for byte' % pick)
         else:
-            doc.lvd = L.LVD()
+            doc.lvd = GM.LVD()
             doc.lvd_rel = 'param/%s00.lvd' % doc.name
         doc.scene.derive(doc)
         return doc

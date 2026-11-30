@@ -1,7 +1,7 @@
 """The 3D viewport: the stage's models (moderngl in a QOpenGLWidget), and on top of them, on the z = 0 plane, the
-collision, ledges, spawns, respawns, camera box, blast zone and item spawners (QPainter). Selection by clicking (the
-overlay's items first, then the models), dragging to move, drawing new collision, the camera (orbit / pan / zoom,
-side view)."""
+collision, ledges, spawns, respawns, camera box, blast zone, item spawners and (1.6) the gimmick sections (QPainter).
+Selection by clicking (the overlay's items first, then the models), dragging to move, drawing new collision, the
+camera (orbit / pan / zoom, side view)."""
 import math
 
 import numpy as np
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QWidget
 
 from .. import collision as C
 from .. import formats as FM
+from .. import gimmicks as GM
 from .. import gl as G
 from .. import grid as GR
 from .. import scene as SC
@@ -79,7 +80,7 @@ class Viewport(QOpenGLWidget):
         self.col_move = None              # (collision, dx, dy) while one is dragged in Move mode
         self.grid = None                  # (1.3) the grid: {'show', 'step', 'major'} (the window sets it)
         self.show = dict(models=True, backgrounds=True, collision=True, points=True, boxes=True, items=True,
-                         normals=True, labels=True)
+                         normals=True, labels=True, gimmicks=True)
         self.hidden_parts = set()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -263,6 +264,8 @@ class Viewport(QOpenGLWidget):
                         p.drawRect(QRectF(q.x() - 3, q.y() - 3, 6, 6))
                     if s == 0:
                         self._label(p, pts[0], 'Items', 'item')
+        if self.show.get('gimmicks', True):
+            self._paint_gimmicks(p, lv, sel)
         if self.show['collision']:
             for ci, c in enumerate(lv.collisions):
                 if self._col_shown(c):
@@ -454,6 +457,46 @@ class Viewport(QOpenGLWidget):
                 p.setPen(th.color('text'))
                 p.drawText(QPointF(x + 42 * th.scale, y), text)
 
+    def _paint_gimmicks(self, p, lv, sel):
+        """(1.6) damage shapes (spheres / capsules), general shapes (rectangles, circles, paths, points), general points
+        (the Final Smash points in the 'live' colour: the generic stage reads them; the others in the gimmick colour,
+        dashed: only a stage's own code reads them)"""
+        th = self.theme
+        for k in SC.GIMMICK_KINDS:
+            for i, e in enumerate(SC._items(self.ed.doc, k)):
+                nid = '%s:%d' % (k, i)
+                if not self._shown(nid):
+                    continue
+                pts, closed = GM.outline(k, e)
+                qs, front = self.P(pts)
+                if not front.all():
+                    continue
+                on = (sel is not None and sel[0] == k and sel[1] == i) or nid in self.multi
+                key = 'live' if GM.live(k, e) else 'gimmick'
+                p.setPen(self._pen('select' if on else key, 3 if on else 1.5,
+                                   Qt.SolidLine if key == 'live' else Qt.DashLine))
+                if len(qs) == 1:
+                    q = qs[0]
+                    r = 7 * th.scale
+                    p.setBrush(self.theme.color('label_bg'))
+                    p.drawPolygon(QPolygonF([QPointF(q.x(), q.y() - r), QPointF(q.x() + r * 0.8, q.y() + r * 0.6),
+                                             QPointF(q.x() - r * 0.8, q.y() + r * 0.6)]))
+                elif closed:
+                    c = QColor(self.theme.color('select' if on else key))
+                    c.setAlpha(40)
+                    p.setBrush(c)
+                    p.drawPolygon(QPolygonF(qs))
+                else:
+                    p.setBrush(Qt.NoBrush)
+                    p.drawPolyline(QPolygonF(qs))
+                if on:
+                    p.setBrush(self.theme.color('select'))
+                    hq, hf = self.P([xy for _h, xy in GM.handles(k, e)])
+                    for q, f in zip(hq, hf):
+                        if f:
+                            p.drawRect(QRectF(q.x() - 3.5, q.y() - 3.5, 7, 7))
+                self._label(p, qs[0], GM.label(k, e), key)
+
     # ------------------------------------------------------------ hit testing
     def hit(self, x, y):
         """the overlay item under pixel (x, y): a selection tuple or None"""
@@ -503,6 +546,23 @@ class Viewport(QOpenGLWidget):
                     for pi, q in enumerate(pts):
                         if fr[pi]:
                             consider(('item', k, s, pi), math.dist((q.x(), q.y()), (x, y)))
+        if best is None and self.show.get('gimmicks', True):           # (1.6) a gimmick's handles, then its inside
+            inside = None
+            for k in SC.GIMMICK_KINDS:
+                for i, e in enumerate(SC._items(self.ed.doc, k)):
+                    if not self._shown('%s:%d' % (k, i), True):
+                        continue
+                    hq, hf = self.P([xy for _h, xy in GM.handles(k, e)])
+                    for (h, _xy), q, f in zip(GM.handles(k, e), hq, hf):
+                        if f:
+                            consider((k, i, h), math.dist((q.x(), q.y()), (x, y)))
+                    pts, closed = GM.outline(k, e)
+                    if closed and inside is None:
+                        qs, fr = self.P(pts)
+                        if fr.all() and QPolygonF(qs).containsPoint(QPointF(x, y), Qt.OddEvenFill):
+                            inside = (k, i, 'c')
+            if best is None and inside is not None:
+                best = inside
         if best is None and self.show['boxes']:
             for kind, items in (('camera', lv.camera), ('blast', lv.blast)):
                 for k, b in enumerate(items):
@@ -585,7 +645,7 @@ class Viewport(QOpenGLWidget):
                 name = self.pick_part(x, y)
                 got = ('part', name) if name else None
             if got is not None:
-                if got[0] in ('camera', 'blast', 'item'):
+                if got[0] in ('camera', 'blast', 'item') or got[0] in SC.GIMMICK_KINDS:
                     got = got[:2]
                 nid = SC.node_of(self.ed.doc, got)
                 have = self.ed.selected_nodes()
@@ -603,13 +663,14 @@ class Viewport(QOpenGLWidget):
             self.picked.emit()
             return
         sel = h if h[0] not in ('camera', 'blast') else h[:2]
-        if h[0] == 'item':
-            sel = ('item', h[1])
+        if h[0] == 'item' or h[0] in SC.GIMMICK_KINDS:
+            sel = (h[0], h[1])
         self.ed.select(sel)
         self.picked.emit()
         if wp is None:
             return
-        if h[0] in ('vertex', 'spawn', 'respawn', 'item', 'line') or h[0] in ('camera', 'blast'):
+        if h[0] in ('vertex', 'spawn', 'respawn', 'item', 'line') or h[0] in ('camera', 'blast') or \
+                h[0] in SC.GIMMICK_KINDS:
             self.ed.begin()
             self.drag = ('edit', h, wp, wp)
 
@@ -686,6 +747,12 @@ class Viewport(QOpenGLWidget):
         elif k == 'item':
             sec = lv.items[h[1]].sections[h[2]]
             sec.points[h[3]] = list(ed.snapped(*wp))
+        elif k in SC.GIMMICK_KINDS:                                    # (1.6)
+            e = ed.items(k)[h[1]]
+            if h[2] == 'c':
+                GM.move(k, e, wp[0] - prev[0], wp[1] - prev[1])
+            else:
+                GM.drag(k, e, h[2], *ed.snapped(*wp))
         elif k in ('camera', 'blast'):
             b = ed.items(k)[h[1]]
             side_ = h[2]
@@ -703,7 +770,8 @@ class Viewport(QOpenGLWidget):
             if moved:
                 self.ed.commit({'vertex': 'move point', 'line': 'move line', 'spawn': 'move spawn',
                                 'respawn': 'move respawn', 'item': 'move item spawner point', 'camera': 'camera box',
-                                'blast': 'blast zone'}.get(d[1][0], 'move'))
+                                'blast': 'blast zone', 'dmg': 'move damage shape', 'shape': 'move general shape',
+                                'gpt': 'move general point'}.get(d[1][0], 'move'))
             else:
                 self.ed.cancel()
         elif d[0] == 'colmove':

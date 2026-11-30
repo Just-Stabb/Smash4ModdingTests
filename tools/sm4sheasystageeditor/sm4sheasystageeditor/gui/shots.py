@@ -298,10 +298,30 @@ def run(w, a):
             w.tree.tree.scrollToItem(it, QAbstractItemView.PositionAtTop)
             shot('26_keyframes_timeline')
             w.view.seek(0)
+    # (1.6) gimmicks: the stage's Final Smash points (live: every stage reads them), an area and a damage shape (stage
+    # code only), in the side view, the area selected
+    gim = None
+    if w.ed is not None and w.ed.doc is not None:
+        ed = w.ed
+        w.bottom.setCurrentIndex(0)
+        gim = ed.add_gimmick('rect', -45, 45, size=28)
+        ed.add_gimmick('damagee-capsule', 55, 5, size=22)
+        ed.select(gim)
+        w.refresh_selection()
+        if not w.view.cam.side:
+            w.toggle_view()
+        w.view.frame_all()
+        it = w.tree.items.get('%s:%d' % gim)
+        if it is not None:
+            from PySide6.QtWidgets import QAbstractItemView
+            w.tree.tree.scrollToItem(it, QAbstractItemView.PositionAtCenter)
+        w.run_checks()
+        shot('27_gimmicks')
+        w.toggle_view()
     w.default_docks()
     # the layout at the usual screen sizes
     model = paths['dae'] if a.shot_work else None
-    probs = layout_pass(w, out, log, model, keyed)
+    probs = layout_pass(w, out, log, model, keyed, gim)
     open(os.path.join(out, 'layout_check.txt'), 'w').write(''.join(p + '\n' for p in probs))
     log.append('layout check: %d problem(s)' % len(probs))
     open(os.path.join(out, 'shots_log.txt'), 'w').write('\n'.join(log) + '\n\nwindow log:\n' +
@@ -310,7 +330,7 @@ def run(w, a):
     QApplication.instance().quit()
 
 
-def layout_pass(w, out, log, model=None, keyed=None):
+def layout_pass(w, out, log, model=None, keyed=None, gim=None):
     """the window and the dialogs at the usual screen sizes, normal and large text with high contrast: what
     layoutcheck finds (each window shown at the size it gets on that screen: the room a title bar and taskbar
     leave; the window's panels at their default sizes for it, as on a first start there)"""
@@ -322,6 +342,10 @@ def layout_pass(w, out, log, model=None, keyed=None):
     doc = ed.doc
     sels = [('nothing', None), ('part', ('part', max(doc.parts, key=len))), ('collision', ('collision', 0)),
             ('line', ('line', 0, 0)), ('point', ('vertex', 0, 0)), ('spawn', ('spawn', 0)), ('box', ('camera', 0))]
+    if gim is not None and gim[1] < len(ed.items(gim[0])):       # (1.6) a gimmick's page (an area: every field)
+        sels.append(('gimmick', gim))
+    if doc.lvd.points:
+        sels.append(('final smash point', ('gpt', 0)))
     groups = list(doc.scene.data['groups'])
     if groups:
         sels.append(('group', ('group', groups[0])))

@@ -12,6 +12,7 @@ from .. import VERSION
 from .. import collision as C
 from .. import editor as E
 from .. import project as PJ
+from .. import scene as SC
 from .. import settings as SET
 from .. import stage as ST
 from . import dialogs as D
@@ -221,6 +222,26 @@ class MainWindow(QMainWindow):
         A('respawn', 'Add &respawn', lambda: self.add_point('respawn'), 'Shift+P', 'spawn')
         A('itemline', 'Add &item spawner line', self.add_item_line, None, None,
           'A line along which items appear, across the view\'s middle')
+        A('final_points', 'Add &Final Smash points', self.add_final_smash_points, None, None,
+          'The Final Smash points every stage reads (Olimar\'s, Ike\'s, Ness\'s) that the stage hasn\'t got, at its '
+          'middle: they work in a new stage slot')
+        self.gimmick_acts = []
+        for what, text, tip in (
+                ('damager-sphere', 'Damage shape: hurts (sphere)', 'A damager sphere (as the Great Cave Offensive\'s '
+                                                                    'trucks): read only by a stage\'s own code'),
+                ('damagee-capsule', 'Damage shape: takes hits (capsule)', 'A damagee capsule (as Luigi\'s Mansion\'s '
+                                                                          'pillars): read only by a stage\'s own code'),
+                ('rect', 'Area (rectangle)', 'A general rectangle (as the Great Cave Offensive\'s wind areas): read '
+                                             'only by a stage\'s own code'),
+                ('circle', 'Area (circle)', 'A general circle: read only by a stage\'s own code'),
+                ('path', 'Path', 'A general path (as Wrecking Crew\'s floors): read only by a stage\'s own code'),
+                ('point', 'Point', 'A general point (as the barrel cannons\' places): read only by a stage\'s own '
+                                   'code')):
+            a = QAction(text, self)
+            a.setToolTip(tip)
+            a.setStatusTip(tip)
+            a.triggered.connect(lambda _c=False, w=what: self.add_gimmick(w))
+            self.gimmick_acts.append(a)
         A('animate', 'Animate part with &keys', self.animate_part, None, 'key',
           'Make the selected part ready for keys (a dyr_ folder with a skeleton; the collision under it bound to it), '
           'then show its keys in the Timeline tab')
@@ -290,6 +311,12 @@ class MainWindow(QMainWindow):
                   self.act_respawn, self.act_itemline, None, self.act_animate, self.act_key, self.act_key_prev,
                   self.act_key_next, self.act_edit_keys, None, self.act_check):
             m.addAction(a) if a else m.addSeparator()
+            if a is self.act_itemline:                       # (1.6) the gimmicks
+                gm = m.addMenu('Add &gimmick')
+                gm.addAction(self.act_final_points)
+                gm.addSeparator()
+                for g in self.gimmick_acts:
+                    gm.addAction(g)
         m = mb.addMenu('&Help')
         m.addAction(self.act_shortcuts)
         m.addAction(self.act_about)
@@ -1090,6 +1117,8 @@ class MainWindow(QMainWindow):
             self.run(lambda: self.ed.delete_collision(s[1]))
         elif k in ('spawn', 'respawn'):
             self.run(lambda: self.ed.delete_point(k, s[1]))
+        elif k in SC.GIMMICK_KINDS:                          # (1.6)
+            self.run(lambda: self.ed.delete_gimmick(k, s[1]))
         elif k == 'group':
             self.run(lambda: self.ed.delete_group('group:' + s[1]))
 
@@ -1105,6 +1134,18 @@ class MainWindow(QMainWindow):
         t = self.view.cam.target
         self.run(lambda: self.ed.add_item_line([(float(t[0]) - 40, float(t[1]) + 40), (float(t[0]) + 40,
                                                                                          float(t[1]) + 40)]))
+
+    def add_gimmick(self, what):
+        """(1.6) a gimmick element at the view's middle"""
+        if self.ed is None:
+            return
+        t = self.view.cam.target
+        self.run(lambda: self.ed.add_gimmick(what, round(float(t[0])), round(float(t[1]))))
+
+    def add_final_smash_points(self):
+        if self.ed is None:
+            return
+        self.run(lambda: self.ed.add_final_smash_points())
 
     def import_model(self, path=None):
         if self.ed is None:

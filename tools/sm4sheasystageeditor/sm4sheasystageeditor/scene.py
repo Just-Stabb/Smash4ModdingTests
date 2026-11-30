@@ -21,7 +21,8 @@ What the game does with a link (shown in the tree for each one; README "The scen
   the project's sm4sheasystageeditor.json).
 
 Node ids: `part:<folder>`, `col:<collision name>`, `spawn:<k>`, `respawn:<k>`, `camera:<k>`, `blast:<k>`, `item:<k>`,
-`group:<n>`. The data (Scene.data) is plain JSON, kept with the stage (its undo snapshots) and saved in the project's
+`group:<n>`; (1.6) the gimmick sections `dmg:<k>` (damage shapes), `shape:<k>` (general shapes), `gpt:<k>` (general
+points). The data (Scene.data) is plain JSON, kept with the stage (its undo snapshots) and saved in the project's
 sm4sheasystageeditor.json under the stage (`tree`); a stage with none (an older project, a vanilla stage) starts flat,
 with the collisions already rigged to a part under that part.
 """
@@ -33,22 +34,26 @@ import numpy as np
 from . import _paths  # noqa: F401
 from . import collision as C
 from . import formats as FM
+from . import gimmicks as GM
 import lvd as L  # noqa: E402
 
 VERSION = 1
-POINT_KINDS = ('spawn', 'respawn', 'camera', 'blast', 'item')
+POINT_KINDS = ('spawn', 'respawn', 'camera', 'blast', 'item', 'dmg', 'shape', 'gpt')
+GIMMICK_KINDS = ('dmg', 'shape', 'gpt')        # (1.6)
 KIND_TITLES = {'part': 'model part', 'col': 'collision', 'line': 'collision line', 'spawn': 'spawn',
                'respawn': 'respawn', 'camera': 'camera box', 'blast': 'blast zone', 'item': 'item spawner',
-               'group': 'group'}
+               'group': 'group', 'dmg': 'damage shape', 'shape': 'general shape', 'gpt': 'general point'}
 # who can be a parent, and of what
 PARENTS = ('part', 'col', 'group')
-CHILDREN = ('part', 'col', 'spawn', 'respawn', 'item', 'group')
+CHILDREN = ('part', 'col', 'spawn', 'respawn', 'item', 'group', 'dmg', 'shape', 'gpt')
 
 STATUS_TEXT = {
     'root': 'as written',
     'bound': 'bound (moves in game)',
     'baked': 'baked',
     'editor': 'editor only',
+    'live': 'live (works in game)',          # (1.6) gimmick elements the generic stage reads
+    'code': 'stage code only',              # (1.6) ... and those only a stage's own code reads
 }
 
 
@@ -115,7 +120,8 @@ def col_index(doc, name):
 
 def _items(doc, k):
     lv = doc.lvd
-    return {'spawn': lv.spawns, 'respawn': lv.respawns, 'camera': lv.camera, 'blast': lv.blast, 'item': lv.items}[k]
+    return {'spawn': lv.spawns, 'respawn': lv.respawns, 'camera': lv.camera, 'blast': lv.blast, 'item': lv.items,
+            'dmg': lv.damage, 'shape': lv.shapes, 'gpt': lv.points}[k]
 
 
 def all_ids(doc):
@@ -349,6 +355,8 @@ class Scene:
             return 'Blast zone' if v == '0' else 'Blast zone %d' % (int(v) + 1)
         if k == 'item':
             return 'Item spawner %d' % (int(v) + 1)
+        if k in GIMMICK_KINDS:
+            return GM.label(k, _items(doc, k)[int(v)])
         return v
 
     def can_parent(self, doc, child, parent):
@@ -374,6 +382,12 @@ class Scene:
         if k == 'group':
             return 'editor', 'A group is the editor\'s own: the game has nothing like it (its children are written ' \
                              'where they are).'
+        if k in GIMMICK_KINDS:
+            code, text = GM.status(k, _items(doc, k)[int(key(nid))])
+            if self.parent(nid) is not None:
+                text += ' Under %s in the editor: it moves with it there, and is written where it is.' % (
+                    self.label(doc, self.parent(nid)))
+            return code, text
         p = self.parent(nid)
         if p is None or sel_of(doc, p) is None:
             return 'root', 'Written as it is.'
@@ -533,6 +547,8 @@ def world_point(doc, nid):
         it = doc.lvd.items[int(v)]
         pts = [p for s in it.sections for p in s.points]
         return (float(pts[0][0]), float(pts[0][1])) if pts else None
+    if k in GIMMICK_KINDS:
+        return GM.center(k, _items(doc, k)[int(v)])
     return None
 
 

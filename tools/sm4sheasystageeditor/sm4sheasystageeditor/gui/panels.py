@@ -9,6 +9,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import collision as C
+from .. import gimmicks as GM
+from .. import scene as SC
 from .. import stage as ST
 import lvd as L  # noqa: E402
 
@@ -593,6 +595,33 @@ class Props(QScrollArea):
         self.item_info = Wrap()
         v.addWidget(self.item_info)
         v.addStretch(1)
+        # ---- (1.6) a gimmick: damage shape, general shape, general point
+        v = self._page('gimmick', 'Gimmick')
+        self.gim_info = Wrap()
+        self.gim_info.setAccessibleName('What the game does with it')
+        v.addWidget(self.gim_info)
+        f = form()
+        self.gim_name = QLineEdit()
+        self.gim_name.setToolTip('Its name in the collision file (its tag: a stage\'s own code finds it by it)')
+        self.gim_name.setAccessibleName('Gimmick name')
+        self.gim_name.editingFinished.connect(self._gim_name)
+        f.addRow('Name', self.gim_name)
+        self.gim_spins = {}
+        for fld, tip in (('x', 'its middle, x'), ('y', 'its middle, y'), ('z', 'depth (z)'),
+                         ('width', 'the rectangle\'s width'), ('height', 'the rectangle\'s height'),
+                         ('radius', 'radius'), ('dx', 'the capsule\'s length along x'),
+                         ('dy', 'the capsule\'s length along y')):
+            s = spin(tip=tip)
+            s.valueChanged.connect(lambda _v, fl=fld: self._gim_field(fl))
+            f.addRow(fld if len(fld) < 3 else fld.capitalize(), s)
+            self.gim_spins[fld] = s
+        self.gim_form = f
+        v.addLayout(f)
+        b = QPushButton('Delete')
+        b.setToolTip('Delete it from the collision file (Del)')
+        b.clicked.connect(lambda: self._run(lambda: self.ed.delete_gimmick(self.ed.sel[0], self.ed.sel[1])))
+        v.addWidget(b)
+        v.addStretch(1)
 
     # ---- helpers
     def _ci(self):
@@ -720,6 +749,37 @@ class Props(QScrollArea):
                                        '; '.join(' - '.join('(%.0f, %.0f)' % tuple(p) for p in s.points)
                                                  for s in it.sections)))
             self.stack.setCurrentWidget(self.forms['item'][0])
+        elif k in SC.GIMMICK_KINDS:
+            e = ed.items(k)[sel[1]]
+            code, why = GM.status(k, e)
+            self.forms['gimmick'][2].setText('%s (%s, %s)' % (GM.label(k, e), GM.TITLES[k], GM.shape_kind(k, e)))
+            self.gim_info.setText('%s: %s\nDrag it (or its corners / ends / radius handles) in the viewport, or type '
+                                  'its values.' % (SC.STATUS_TEXT[code].capitalize(), why))
+            self.gim_name.setText(e.subname)
+            vals = dict(GM.fields(k, e))
+            for fld, s in self.gim_spins.items():
+                on = fld in vals
+                s.setVisible(on)
+                lab = self.gim_form.labelForField(s)
+                if lab is not None:
+                    lab.setVisible(on)
+                if on:
+                    s.setValue(vals[fld])
+            self.stack.setCurrentWidget(self.forms['gimmick'][0])
+
+    def _gim_field(self, fld):
+        if self._updating or not (self.ed.sel and self.ed.sel[0] in SC.GIMMICK_KINDS):
+            return
+        sel = self.ed.sel
+        self._run(lambda: self.ed.set_gimmick(sel[0], sel[1], **{fld: self.gim_spins[fld].value()}))
+
+    def _gim_name(self):
+        if self._updating or not (self.ed.sel and self.ed.sel[0] in SC.GIMMICK_KINDS):
+            return
+        sel = self.ed.sel
+        e = self.ed.items(sel[0])[sel[1]]
+        if self.gim_name.text().strip() and self.gim_name.text().strip() != e.subname:
+            self._run(lambda: self.ed.set_gimmick(sel[0], sel[1], name=self.gim_name.text()))
 
     def _show_anim(self, p):
         """(1.5) the part's keys, or what Animate with keys would do"""

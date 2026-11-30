@@ -2,4 +2,4 @@
 models, edit its collision, spawns, camera and blast zones, import your own models, copy parts from other stages, and
 save / build through Sm4shCloneTool (1.4: on Sm4shCloneTool 2.5, whose stage motion moves bound collision in game;
 1.5: your own parts animated with keys)."""
-VERSION = "1.5.0"
+VERSION = "1.6.0"
