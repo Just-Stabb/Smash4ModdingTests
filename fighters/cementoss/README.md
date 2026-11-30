@@ -7,6 +7,87 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## v3.3.4 (`scratchpad/cementoss_v3_3_4.zip`, over v3.3.3.1): opponents break blocks, no block inside another
+
+Executable: **cem14** (`exe_v46z_gkb21_cem14`, sha1 602e0031, over cem13 with `tools/cementoss_cave.py --rpx cem13 --over
+cave13_args.txt`; scratch `v334/exe/`, word diff `v334/exe/cem14_vs_cem13.txt`: the cave and its five hook words
+re-pointed, plus one new hook word, 0x02FF5118 `bl 0x02C117F4` -> `bl cem_pair_hook`). The cave's code is 20 292 bytes
+of 20 480 (188 free: the new code and the HUD / reset / cem_apply functions are compiled for size), its .bss to
+0x04BFFF0C. MSC: cementoss.mscsb (one line) and the four articles. Platforms (item 3), sloped cement (item 4) and the
+leftovers are **not** in v3.3.4 (v3.3.5: see the end of this section).
+
+**1. Opponents break the blocks** (the user: "It seems like the cement blocks aren't breakable to opponents").
+- v2.2 - v3.3.3 never saw a real hit: a 0-damage "detector" hitbox whose clanks never fired in game (and an opponent's
+  attack could clank with it), plus guesses: an opponent in an attack status near the block (cm_opp_attacks), his own
+  VAR_31 damage word near his hands (cm_owner_attack). All three are gone.
+- **The game's own hurt collision for articles** (Pac-Man's hydrant, Villager's tree: a weapon HitModule + DamageModule)
+  was not used: Greninja's clones v3 / v4 gave a weapon kind hurtboxes and crashed in game when one was made
+  (docs/native-notes.md "Clones v4"); Cementoss's blocks are fireball-based kinds without those modules.
+- **cem14's pass** (`cementoss_cave.c cem_hitpass`): the battle step runs the collision pair pass at 0x02FF5118 (`bl
+  0x02C117F4`, r3 the collision manager `[0x10338CB0]`); its attack list (list 0: mgr +4 / +8, emptied at the frame's
+  start by 0x02C118C4 and filled by the objects' updates) is walked just before it: each container is an AttackModule
+  + 8 (+0x18 the object id, +0x20 its team object), each hitbox `[AM +0x40] + id x 0x84` (AM +0x3C of them: +0x6C out,
+  +0x68 its collision node, +0x18 damage, +0x74 its Part), each node's own swept box (+0x18 - +0x24, the box the pair
+  pass culls with; on: +0x3C). A hitbox meets a block when its box meets the block's (a round hitbox, a square box: its
+  circle); the stairs: the band 6 under their line. **Once a hitbox Part a block** (the Part's hitboxes share one hit
+  log in the game: a move's sweet / sour spots count once, the lower id's damage), again only after that Part has had
+  no hitbox out for a frame (a multi-hit's next hit, the next attack).
+- Whose: his own body's attacks (the container's object = his hurt container's, `[acc +0x58] + 8`) go to CEM_DMG_OWN
+  (x 2 in the MSC, as before: `cm_own_mult`); anything the game's own team / owner test 0x02C0F180 (the one asked
+  before an attack meets his hurtbox) would keep off HIM is skipped (a teammate's attack with friendly fire off, his
+  own projectiles, items and blocks); the rest is CEM_DMG at its damage. Opponents' projectiles count (a weapon's
+  attack container like any other).
+- No hit record is made: nothing in the game sees a hit on the block (no hitlag for the attacker, never a hit on him).
+- Every block reads it every frame it has collision, growing included (`cm_hits`: pillar, wall section, slab from its
+  push-up, stairs); health and crack as before (v3.3's halved values, cracked at 2/3, broken at 0).
+- **Not done: the game's hit effect / sound on the block.** An article spawning a common effect from its MSC
+  (EffectModule 0x2711) isn't proven anywhere in the repo and I can't see it here; the block shakes (v2.4) as before.
+- Variables (Sm4shCommand help / examples / aliases): CEM_DMG 0x3E9 (write his slot; read others' damage, then 0),
+  CEM_DMG_OWN 0x3EA, CEM_HIT_X / _Y 0x3EB / 0x3EC (the latest hit's point).
+
+**2. A pillar into a growing pillar** (the user: "a 2nd pillar being made inside of the first one").
+- The cause, as suspected: the game's line test meets a line from its front only and the boxes' faces look out, so a
+  ball whose step starts inside a box that grew over it (a pillar rising past it) passes through it to the floor
+  under it, and the new pillar was made there, inside the first.
+- **The ball meets the growing collision**: `cb_sweep` (CEM_SWEEP 0x3EF) tests each step against every live box (a
+  start inside one: the face it came in through, back along its step; slab tops only falling, as its line test); the
+  nearer of that and the line test is its contact.
+- **No block overlaps another's full size**: each block registers its full size (CEM_FINAL 0x3ED: the box it will have
+  grown, before it grows; a slab during its warning / wait too). A new pillar / slab / wall section asks CEM_PLACE
+  (0x3EE) with its full size: overlapping another's (0.25 of slack; a wall's own sections are one family and ignore
+  each other), it is moved out through the face its ball came from (the ball's flight, in 22.5-degree steps, rides on
+  its request: surface + 16 x way, `cb_way`; his MSC passes it on, `surf % 16` for the slab's floor test), its far side
+  flush with it; with no ball (beta), up onto it. Moved: its base there, its length swept again from there (cm_free).
+  Still overlapping after 6 moves: refused (it isn't made, nothing drawn). Stairs aren't placed (they build while he
+  holds the button).
+
+Tests:
+- `cementoss_cave_test.py cem13 cem14 --over cave13_args.txt`: **177 / 0** (155 + 22: the hook word; the pass on fake
+  containers with the game's own team test (stub team objects): an opponent's jab once while out and again after a
+  gap, a corner its circle misses, a smash's two hitboxes of one Part once + another Part, a projectile on the slab and
+  its hit point, the stairs' band, his own (CEM_DMG_OWN), a teammate with friendly fire off and his own ball (nothing),
+  friendly fire on, one hitbox over two blocks, an idle / 0-damage hitbox, the hook then the game's pass; the sweep:
+  from above, from inside falling / moving right / moving out, a miss, a slab's top falling / rising; the placement:
+  from above onto the full top, from the left / right beside it, as is, onto a placed one, a wall's family, a row of 7:
+  refused, gone after their CEM_OP 0).
+- `cementoss_msc_test.py` (`v334_tests` with a Python model of the cave, PyCave, the C code's rules line for line):
+  an opponent's jab 3 / smash 15 / projectile 6 and his own jab 2.7 (x 2) on a pillar, a slab and the stairs (broken
+  when the health runs out), a wall section cracked by a smash and broken after, a pillar broken while it grows; a
+  second ball at frames 1 / 10 / 30 of a pillar's rise from above, the side, the side low and steeply down: its pillar
+  never overlaps the first one's full size, from above it stands on its full top; a ball the pillar has grown over
+  meets the face it came in through, not the floor; cm_take's surface + 16 x way. `self_damage_tests`: CEM_DMG as it is,
+  CEM_DMG_OWN x 2, the owner written each frame, the guesses gone. Full run: **730 ok, 0 failures** (log `v334/log/msc_a.log`); `cementoss_wallrun_test.py` 0 failed; msc_stack_check 0 problems (globals 128 / 128 his, cemball 61, cempillar 51, cemwall 52, cemslab 62). Sm4shCommand: the seven aliases added, Events.cfg regenerated; every SET_FLOAT / Float_Var_Compare example compiles and round-trips (`new_var_test.cs` with those two commands in its example filter: 304 ok; its one failure, the effect.bin else-if count, is the body used, not the help).
+
+In game, check first: an opponent's jab / smash / projectile on a pillar, a slab, a wall section and the stairs (they
+crack and break); a teammate with friendly fire off doesn't break them; his own attacks still do (x 2); a second ball
+into a growing pillar (from above: on its full top; from the side: beside it).
+
+**Not in v3.3.4** (v3.3.5): platforms (item 3: blocks on drop-through platforms, following moving ones, breaking when
+the platform goes), sloped cement (item 4: oriented boxes and tilted models), and the leftovers (animation blending:
+the motion table's high flag byte looks like the blend frames, 6 on Wait / walks, 3 on dashes, 0 on the aerials, not
+read in the code yet; the jab holding airborne opponents; back throw's mid-throw hits; the pummel tests). The cave has
+188 bytes left: v3.3.5's cave work needs room (a second cave region, or the weapon append room 0x04BFE258 - 0x04BFE800).
+
 ## v3.3.3.1 (`scratchpad/cementoss_v3_3_3_1.zip`, over v3.3.3): beta's wall hits again
 
 Executable: **cem13** (`exe_v46z_gkb21_cem13`, sha1 6cbecf77, over cem12 with `tools/cementoss_cave.py --rpx cem12 --over

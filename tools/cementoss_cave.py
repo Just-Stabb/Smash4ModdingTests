@@ -13,12 +13,14 @@ What it writes:
 - the cave at CAVE (the text region grown to LIMIT: textregion / grow), its tables in its .bss (zero in the RPX; v3.3.3.1,
   cem13: at BSS 0x04BFE800, the grown text's last 6 KB, past the weapon kinds' data);
 - hv_var's hvv_zero (user_entry IDs nothing earlier answers; Line_Test's lt_var holds it now): b cem_var_hook, which
-  takes 0x3DB - 0x3E7 (CEM_X0 ... CEM_HUD_U, CEM_BELT: v3.1's up special word and ramp belt; CEM_HITID: v3.3.1) and sends the rest to Line_Test as before;
+  takes 0x3DB - 0x3EF (CEM_X0 ... CEM_HUD_U, CEM_BELT: v3.1's up special word and ramp belt; CEM_HITID: v3.3.1) and sends the rest to Line_Test as before;
 - v3.1 (cem9): CEM_OP 4, a ramp (one sloped floor line: his stairs); --over PREV_ARGS builds over cem8 (its cave
   replaced word for word);
 - 0x02FF4F18 (bl 0x02D48510, the ground manager's per-frame update): bl cem_frame_hook (the stale-entry sweep first);
 - 0x02D47B28 (the ground manager's init, its first word): b cem_init_hook (the table cleared per stage);
 - v3.3.2 (cem12): 0x02C0F2E4 (b 0x02C1118C, the hit log search before every hit): b cem_log_hook (hit groups);
+- v3.3.4 (cem14): 0x02FF5118 (bl 0x02C117F4, the battle step's collision pair pass): bl cem_pair_hook (the blocks hit
+  by attacks first: cem_hitpass); 0x3E9 - 0x3EF (CEM_DMG ... CEM_SWEEP: damage, full size, placement, the balls' sweep);
 - the damage panel's update (InfoGadgetDmg vtable +0x3C, a data word): cem_panel_hook, which calls what it pointed at
   (Greninja's gk_panel -> the trait badge -> the game's) then his HUD;
 - the pools' slack (the stage's computed path 0x02D48068 and Stage Builder's 0x0264B228): + RESERVE_G grounds and
@@ -54,6 +56,8 @@ MGR_UPDATE = 0x02D48510
 INIT_SITE = 0x02D47B28            # the ground manager's init: stwu r1, -0x40(r1)
 LOG_SITE = 0x02C0F2E4             # v3.3.2 (cem12): the hit log question's tail call b 0x02C1118C (the search)
 LOG_SEARCH = 0x02C1118C
+PAIR_SITE = 0x02FF5118            # v3.3.4 (cem14): the battle step's collision pair pass call bl 0x02C117F4 (r3 [0x10338CB0])
+PAIR_UPDATE = 0x02C117F4
 PANEL_VT = 0x100871D8 + 0x3C      # InfoGadgetDmg's update
 RESERVE_G, RESERVE_L, RESERVE_V = 48, 240, 240
 SLACK = [  # (address, the game's word, the field, how much more)
@@ -111,6 +115,21 @@ VARS = [
     (0x3E8, 'CEM_HITGROUP', 'v3.3.2 (cem12): write a key (1 or more) every frame: this object joins hit group key; a '
                             'fighter any member has hit (a hurtbox or shield record in its hit logs) is never hit by '
                             'another member (the group keeps its victims while it lives); write 0: leave'),
+    (0x3E9, 'CEM_DMG', 'v3.3.4 (cem14): write its owner\'s player slot (0 - 7); read: the damage other fighters\' attacks '
+                       'and projectiles did to this block (its box) since the last read, then 0 (once a hitbox Part; '
+                       'an attack the game would not let hit its owner, e.g. a teammate\'s with friendly fire off, none)'),
+    (0x3EA, 'CEM_DMG_OWN', 'v3.3.4 (cem14): read: the damage its owner\'s own attacks did to it since the last read, then 0'),
+    (0x3EB, 'CEM_HIT_X', 'v3.3.4 (cem14): read: the latest hit\'s point on the block, world X'),
+    (0x3EC, 'CEM_HIT_Y', 'v3.3.4 (cem14): read: the latest hit\'s point, world Y'),
+    (0x3ED, 'CEM_FINAL', 'v3.3.4 (cem14): write a family key (0 none): the box written (CEM_X0 - CEM_Y1) is this block\'s '
+                         'full size (what CEM_PLACE keeps other blocks out of); read: 1 when it has one'),
+    (0x3EE, 'CEM_PLACE', 'v3.3.4 (cem14): write base + 8 x way: the box written is a new block\'s full size; moved out of '
+                         'every other block\'s full size (not its family) through the face its ball came from (way 1 - 16, '
+                         'its flight in 22.5-degree steps from -180) or along its growth (base 1 +X, 2 -X, 3 +Y, 4 -Y); '
+                         'read: 1 as it was, 2 moved (X0 - Y1 read the moved box), 3 refused, 0 no entry'),
+    (0x3EF, 'CEM_SWEEP', 'v3.3.4 (cem14): write 1 (3: slab tops too): the step written (X0, Y0) -> (X1, Y1) against the live '
+                         'blocks; read: 0 none, 10 + kind (1 floor, 2 wall, 3 ceiling); X0 / Y0 read the point, X1 the '
+                         'normal X, Y1 the fraction of the step (a start inside a box: the face it came in through)'),
 ]
 
 
@@ -183,12 +202,13 @@ def build(img):
     assert orig(FRAME_SITE) == bl(FRAME_SITE, MGR_UPDATE), 'the manager update call: 0x%08X' % orig(FRAME_SITE)
     assert orig(INIT_SITE) == 0x9421FFC0, 'the manager init: 0x%08X' % orig(INIT_SITE)
     assert orig(LOG_SITE) == bl(LOG_SITE, LOG_SEARCH, link=False), 'the hit log search: 0x%08X' % orig(LOG_SITE)
+    assert orig(PAIR_SITE) == bl(PAIR_SITE, PAIR_UPDATE), 'the pair pass call: 0x%08X' % orig(PAIR_SITE)
     panel_prev = orig(PANEL_VT)
     assert 0x02000000 <= panel_prev < 0x05000000, 'the panel update 0x%08X' % panel_prev
     for a, w, what, _n in SLACK:
         assert orig(a) == w, '%s 0x%08X: 0x%08X' % (what, a, orig(a))
     syms_in = dict(UE_OUT=s['ue_out'], VAR_PREV=var_prev, MGR_UPDATE=MGR_UPDATE, INIT_BACK=INIT_SITE + 4,
-                   PANEL_PREV=panel_prev, LOG_SEARCH=LOG_SEARCH)
+                   PANEL_PREV=panel_prev, LOG_SEARCH=LOG_SEARCH, PAIR_UPDATE=PAIR_UPDATE)
     with tempfile.TemporaryDirectory() as td:
         blob, syms = compile_link(syms_in, td)
     assert CAVE + len(blob) <= LIMIT, 'cave too big: 0x%X bytes' % len(blob)
@@ -206,13 +226,14 @@ def build(img):
         if (CAVE <= a < LIMIT or BSS <= a < GROW) and a not in words:
             words[a] = 0
     relocs = img.relocs()
-    for a in (s['hvv_zero'], FRAME_SITE, INIT_SITE, PANEL_VT, LOG_SITE) + tuple(a for a, _w, _t, _n in SLACK):
+    for a in (s['hvv_zero'], FRAME_SITE, INIT_SITE, PANEL_VT, LOG_SITE, PAIR_SITE) + tuple(a for a, _w, _t, _n in SLACK):
         assert a not in relocs or a == PANEL_VT, '0x%08X has a relocation' % a
     words[s['hvv_zero']] = bl(s['hvv_zero'], syms['cem_var_hook'], link=False)
     words[FRAME_SITE] = bl(FRAME_SITE, syms['cem_frame_hook'])
     words[INIT_SITE] = bl(INIT_SITE, syms['cem_init_hook'], link=False)
     words[PANEL_VT] = syms['cem_panel_hook']
     words[LOG_SITE] = bl(LOG_SITE, syms['cem_log_hook'], link=False)
+    words[PAIR_SITE] = bl(PAIR_SITE, syms['cem_pair_hook'])
     for a, w, _what, n in SLACK:
         words[a] = (w & 0xFFFF0000) | ((w & 0xFFFF) + n)
     mtable = motion_table(img)
@@ -274,6 +295,8 @@ class OverImage:
         self.pre[INIT_SITE] = 0x9421FFC0
         if LOG_SITE in prev:                            # v3.3.3: over cem12, whose cave hooks the hit log search
             self.pre[LOG_SITE] = bl(LOG_SITE, LOG_SEARCH, link=False)
+        if PAIR_SITE in prev:                           # v3.3.4: over cem14, whose cave hooks the pair pass call
+            self.pre[PAIR_SITE] = bl(PAIR_SITE, PAIR_UPDATE)
         ph = img.w(PANEL_VT)
         self.pre[PANEL_VT] = LT.bdecode(ph + 0x14, img.w(ph + 0x14) & ~1)     # its bl PANEL_PREV
         for a, w, _what, _n in SLACK:

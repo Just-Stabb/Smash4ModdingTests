@@ -3743,6 +3743,46 @@ _CEM_VARS = [
     '- Gotcha: a member whose first contact was an INVINCIBLE body (just respawned, a ledge get-up) still uses up the '
     'group\'s hit on him (the game logs the contact).',
     '',
+    '## New in exe_v46z_gkb21_cem14 (Cementoss v3.3.4): blocks hit by attacks, full sizes, placement, a ball\'s sweep',
+    '- CEM_DMG (0x0F0003E9, new). Write: the player slot (0 - 7) of the fighter who owns this block (his attacks count as '
+    'his own; write it every frame, or at least once). Read: the damage OTHER fighters\' attacks and projectiles did to '
+    'this object\'s box since the last read, then 0 (the read takes it). Every frame the executable tests every attack '
+    'hitbox and projectile out in the game (the game\'s own attack collision: a hitbox\'s swept box, a round hitbox as '
+    'a circle) against every live box (CEM_OP 1 / 3; a ramp, CEM_OP 4: a band 6 deep under its line; a platform, 2, '
+    'never), once a hitbox Part a box (the Part\'s hitboxes share one hit as in the game: a move\'s sweet and sour spots '
+    'count once, the lower id\'s damage), again only after that Part has had no hitbox out for a frame. Not counted: '
+    'an attack the game would not let hit the owner himself (its own team / owner test: a teammate\'s with friendly '
+    'fire off, the owner\'s projectiles, items and blocks), windboxes (damage 0). The hit makes no hit record: the '
+    'attacker gets no hitlag, nobody sees a hit, and a hit on a block is never a hit on its owner. Damage counted this '
+    'frame is read the next frame.',
+    '- CEM_DMG_OWN (0x0F0003EA, new, read): the damage the OWNER\'s own attacks (his body\'s hitboxes) did to this box '
+    'since the last read, then 0 (Cementoss\'s blocks take it x 2).',
+    '- CEM_HIT_X / CEM_HIT_Y (0x0F0003EB / 3EC, new, read): where the latest hit (any block\'s) was: the hitbox\'s middle '
+    'put into the box it hit, world units.',
+    '- CEM_FINAL (0x0F0003ED, new). Write a family key (0 none, else any whole number: only its value mod 256 counts): '
+    'the box written last (CEM_X0 - CEM_Y1) becomes this object\'s FULL SIZE: where it will stand once grown, kept '
+    'while its entry lives (it has a box, or writes one of the CEM_ variables at least every 20 frames). Full sizes are '
+    'what CEM_PLACE keeps other blocks out of; blocks of one family never keep each other out (Cementoss\'s wall: the '
+    'use\'s hit group key). Read: 1 when it has a full size.',
+    '- CEM_PLACE (0x0F0003EE, new). Write BASE + 8 x WAY: the box written (CEM_X0 - CEM_Y1) is a NEW block\'s full size; '
+    'it is moved out of every other block\'s full size it overlaps (by more than 0.25), at most 6 moves. BASE: the side '
+    'on its surface (1 its left side, growing +X; 2 its right side, -X; 3 its bottom, +Y; 4 its top, -Y; 5 its middle). '
+    'WAY: how the thing that made it flew (1 - 16: 22.5-degree steps, 1 = flying left (180 degrees), 5 = straight down, '
+    '9 = right, 13 = up), 0 none. It goes out through the face of the other block it came from (back along WAY from '
+    'its base\'s middle: the face crossed first), its far side flush with it; with no WAY, along its growth (+X / -X / '
+    '+Y / -Y; BASE 5: up). Read: 1 placed as written, 2 moved (CEM_X0 - CEM_Y1 then read the moved box, while it has '
+    'no collision yet), 3 refused (it would still overlap: don\'t make it), 0 no entry (an old executable, or the '
+    'table full: place it as written). The placed box is its full size from then on (as CEM_FINAL).',
+    '- CEM_SWEEP (0x0F0003EF, new). Write 1 (3: drop-through tops too, for a fall): the step from (CEM_X0, CEM_Y0) to '
+    '(CEM_X1, CEM_Y1) against every live box (CEM_OP 1 / 3). Read: 0 nothing met, 10 + KIND (11 a floor, 12 a wall, '
+    '13 a ceiling: Line_Test\'s LINE_KIND + 10) for the first face it crosses in; a step STARTING INSIDE a box (one '
+    'that grew over it) meets the face it came in through, back along the step (the game\'s line test meets faces from '
+    'outside only, so it passes through a box from inside). Then CEM_X0 / CEM_Y0 read the point, CEM_X1 the face\'s '
+    'normal X (-1 left side, 1 right side, 0 top / bottom), CEM_Y1 the fraction of the step (0 from inside). Write '
+    'CEM_OP 0 after it to free the entry (a projectile has no box of its own).',
+    '- Gotcha (cem14): CEM_FINAL / CEM_PLACE boxes are kept to an eighth of a unit; CEM_HIT_X / _Y is the latest hit '
+    'anywhere (read it on the frame CEM_DMG or CEM_DMG_OWN read more than 0). Before cem14 all seven read 0.',
+    '',
     '## Gotchas',
     '- One box per object: a second CEM_OP write reshapes the first. Cementoss\'s wall is many articles, one box '
     'each.',
@@ -3794,6 +3834,38 @@ VANILLA_EXAMPLES.update({
         'True(Offset=0){',
         '    SET_FLOAT(Value=1, Variable=VAR_6)',
         '}',
+        '',
+        '// (cem14) a block owned by slot 1, hit by anyone else this frame (CEM_DMG above 0): VAR_7 = 1 (a shake)',
+        'SET_FLOAT(Value=1, Variable=CEM_DMG)',
+        'Float_Var_Compare(Variable=CEM_DMG, Method=5, Value=0)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=1, Variable=VAR_7)',
+        '}',
+        '',
+        '// (cem14) a pillar 31 wide and 47 tall asked on the floor at (0, 0), its ball flying straight down (way 5):',
+        '// refused (3: it would overlap another block whatever the move) -> VAR_8 = 1 (don\'t make it)',
+        'SET_FLOAT(Value=-15.5, Variable=CEM_X0)',
+        'SET_FLOAT(Value=0, Variable=CEM_Y0)',
+        'SET_FLOAT(Value=15.5, Variable=CEM_X1)',
+        'SET_FLOAT(Value=47, Variable=CEM_Y1)',
+        'SET_FLOAT(Value=43, Variable=CEM_PLACE)',
+        'Float_Var_Compare(Variable=CEM_PLACE, Method=0, Value=3)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=1, Variable=VAR_8)',
+        '}',
+        '',
+        '// (cem14) a projectile\'s next step from (20, 30) to (24, 26) against the blocks: a floor met (11) -> VAR_9 = 1;',
+        '// its entry freed after (CEM_OP 0)',
+        'SET_FLOAT(Value=20, Variable=CEM_X0)',
+        'SET_FLOAT(Value=30, Variable=CEM_Y0)',
+        'SET_FLOAT(Value=24, Variable=CEM_X1)',
+        'SET_FLOAT(Value=26, Variable=CEM_Y1)',
+        'SET_FLOAT(Value=3, Variable=CEM_SWEEP)',
+        'Float_Var_Compare(Variable=CEM_SWEEP, Method=0, Value=11)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=1, Variable=VAR_9)',
+        '}',
+        'SET_FLOAT(Value=0, Variable=CEM_OP)',
     ],
     'SET_FLOAT': [
         '// a passable cement slab 32 wide at height 30 (world X -16 to 16), then removed at frame 120',
@@ -3816,6 +3888,17 @@ VANILLA_EXAMPLES.update({
         'FRAME(Frames=9)',
         'Remove_All_Hitboxes()',
         'SET_FLOAT(Value=0, Variable=CEM_HITGROUP)',
+        '',
+        '// (cem14) a wall section 27 wide and 33 tall rising from (40, 0): its full size in family 17 (its use) and',
+        '// placed out of every other block\'s (base 3: its bottom on the floor; no way: up onto one in its way); its',
+        '// owner (slot 0) told so that hits on it count (others\' read from CEM_DMG, his own from CEM_DMG_OWN)',
+        'SET_FLOAT(Value=26.5, Variable=CEM_X0)',
+        'SET_FLOAT(Value=0, Variable=CEM_Y0)',
+        'SET_FLOAT(Value=53.5, Variable=CEM_X1)',
+        'SET_FLOAT(Value=33, Variable=CEM_Y1)',
+        'SET_FLOAT(Value=17, Variable=CEM_FINAL)',
+        'SET_FLOAT(Value=3, Variable=CEM_PLACE)',
+        'SET_FLOAT(Value=0, Variable=CEM_DMG)',
         '',
         '// (cem9) a 40-degree ramp 30 long rising to the right from (0, 0), its belt carrying riders up it at 1.1 a',
         '// frame (Cementoss\'s stairs: his slab article sets these every frame); CEM_OP 4 again moves / grows it',

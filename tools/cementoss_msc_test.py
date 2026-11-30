@@ -185,11 +185,15 @@ class V2Game:
             self.sounds.append(a[1])
             return 0
         if sid == 0x17 and len(a) == 2 and a[0] == 0:              # WorkModuleF(0, id)
+            if 0x0F0003E9 <= a[1] <= 0x0F0003EF:                   # v3.3.4: cem14's block variables (the cave's answer)
+                return f2i(self.cave_read(a[1]))
             return f2i(self.vars.get(a[1], 0.0))
         if sid == 0x16:
             if a[0] == 0 and len(a) == 3:                          # WorkModule(0, value, id): set float
                 v = i2f(a[1])
                 self.vars[a[2]] = v
+                if 0x0F0003E9 <= a[2] <= 0x0F0003EF:
+                    self.cave_write(a[2], v)
                 if a[2] == 0x0F0003D4:                             # LINE_TEST: answer (a floor at his feet unless set)
                     self.vars[a[2]] = 1.0 if self.floor else 0.0
                     self.vars.setdefault(0x0F0003D8, 1.0)
@@ -271,6 +275,21 @@ class V2Game:
             self.hit.append(tuple(a))
             return 0
         return 0
+
+
+def _v2_cave_read(self, vid):
+    """v3.3.4: cem14's answers with no cave modelled: no damage (CEM_DMG / CEM_DMG_OWN: what a test put in
+    .cavev, taken by the read), CEM_PLACE 1 (placed as it was), the rest 0 (no sweep hit)"""
+    c = self.__dict__.setdefault('cavev', {})
+    if vid in (0x0F0003E9, 0x0F0003EA):
+        return c.pop(vid, 0.0)
+    if vid == 0x0F0003EE:
+        return c.get(vid, 1.0)
+    return c.get(vid, 0.0)
+
+
+V2Game.cave_read = _v2_cave_read
+V2Game.cave_write = lambda self, vid, v: self.__dict__.setdefault('cave_writes', []).append((vid, v))
 
 
 def v2_vm(path):
@@ -563,30 +582,19 @@ def self_damage_tests(path, check):
     F = lambda n, *a: vm.call(vm.func(fns[n]), list(a))  # noqa: E731
     vm.g[gls['cm_slot']] = 2
     vm.g[gls['cm_hp']] = f2i(40.0)
-    base = 0x0F000340 + 8 * 2
-    g.vars[0x0F000020 + 8] = 0.0                # his feet (slot 2) at 0, 0, facing right
-    g.vars[0x0F000021 + 8] = 0.0
-    g.vars[0x0F000023 + 8] = 1.0
     hp = []
-    for d, x in ((5.0, 0.0), (5.0, 0.0), (0.0, 0.0), (5.0, 0.0), (5.0, 60.0)):
-        g.vars[base + 7] = float(d)
-        g.vars[0x0F000020 + 8] = x
-        F('cm_owner_attack', f2i(5.0), f2i(0.0), f2i(17.0), f2i(40.0))
-        hp.append(i2f(vm.g[gls['cm_hp']]))
-    check(hp == [35.0, 35.0, 35.0, 30.0, 30.0], 'v2.3 his attack hurts his pillar once an attack (40 -> 35, again only '
-          'after the hitbox ended), not out of reach: %s' % hp)
-    # v2.4 (bug 23): another fighter's attack status near the block hurts it once (a smash 15)
-    vm.g[gls['cm_hp']] = f2i(40.0)
-    g.vars[0x0F000020 + 4] = 0.0                # slot 1: at 0, 0 facing right
-    g.vars[0x0F000021 + 4] = 0.0
-    g.vars[0x0F000023 + 4] = 1.0
-    hp = []
-    for st in (0x2D, 0x2D, 0x0, 0x34):
-        g.vars[0x0F0000A0 + 8 * (1 + 3) + 2] = float(st)
-        F('cm_opp_attacks', f2i(5.0), f2i(0.0), f2i(17.0), f2i(40.0))
-        hp.append(i2f(vm.g[gls['cm_hp']]))
-    check(hp == [25.0, 25.0, 25.0, 17.0], 'v2.4 an opponent\'s attack near his block hurts it once an attack (smash 15, '
-          'aerial 8): %s' % hp)
+    for dmg, own in ((5.0, 0.0), (0.0, 0.0), (0.0, 2.7), (3.0, 4.0)):
+        g.cavev = {0x0F0003E9: dmg, 0x0F0003EA: own}
+        F('cm_hits')
+        hp.append(round(i2f(vm.g[gls['cm_hp']]), 3))
+    owner = [v for vid, v in g.cave_writes if vid == 0x0F0003E9]
+    check(hp == [35.0, 35.0, 29.6, 18.6] and set(owner) == {2.0} and len(owner) == 4,
+          'v3.3.4 (cem14) its hits from the executable\'s pass: others\' damage as it is (CEM_DMG 5), his own x 2 (CEM_DMG_OWN '
+          '2.7 -> 5.4); its owner\'s slot written each frame (2): %s %s' % (hp, owner))
+    src = open(os.path.join(src_dir, 'cempillar.c')).read()
+    check(all(n not in src for n in ('cm_detector', 'cm_owner_attack', 'cm_opp_attacks', 'AttackModule(0x2726')),
+          'v3.3.4: the guesses (v2.3 his VAR_31 near his hands, v2.4 an attack status near it) and the detector hitbox '
+          '(its clanks) are gone')
     # v2.4 (bug 27): a pillar from a wall grows out of it (the lying variant, motion 3, along its facing); from a
     # ceiling downward; no 0x2717 turns
     for surf, what in ((2, 'a wall facing right'), (3, 'a wall facing left'), (4, 'a ceiling'), (1, 'a floor')):
@@ -3365,6 +3373,387 @@ def stairs_tests(arts_dir, check):
     check(abs(r[2] - (10 + 4.0 * c)) < 0.01, 'a wall in the way: it stops there (4 along): %s' % (r,))
 
 
+class PyCave:
+    """v3.3.4: tools/cementoss_cave.c's table as the articles' MSC sees it (cem14): boxes (CEM_OP 1 / 3 / 4, 0 frees),
+    damage (CEM_DMG / CEM_DMG_OWN, put by the test as the executable's hit pass would), full sizes (CEM_FINAL), CEM_PLACE
+    and CEM_SWEEP (the C code's own rules, line for line: cem_place / cem_sweep)"""
+    DIR16 = [(-1.0, 0.0), (-0.9239, -0.3827), (-0.7071, -0.7071), (-0.3827, -0.9239), (0.0, -1.0), (0.3827, -0.9239),
+             (0.7071, -0.7071), (0.9239, -0.3827), (1.0, 0.0), (0.9239, 0.3827), (0.7071, 0.7071), (0.3827, 0.9239),
+             (0.0, 1.0), (-0.3827, 0.9239), (-0.7071, 0.7071), (-0.9239, 0.3827)]
+
+    def __init__(self):
+        self.ents = {}
+
+    def ent(self, eid, make=True):
+        if eid not in self.ents and make:
+            self.ents[eid] = dict(req=[0.0] * 4, box=[0.0] * 4, kind=0, fin=None, fam=0, owner=0, dmg=0.0, own=0.0,
+                                  res=0, status=0)
+        return self.ents.get(eid)
+
+    @staticmethod
+    def norm(b):
+        x0, x1 = sorted((b[0], b[2]))
+        y0, y1 = sorted((b[1], b[3]))
+        return [x0, y0, max(x1, x0 + 0.25), max(y1, y0 + 0.25)]
+
+    def write(self, eid, vid, v):
+        k = vid - 0x0F000000
+        e = self.ent(eid, k not in (0x3EA, 0x3EB, 0x3EC))
+        if e is None:
+            return
+        if 0x3DB <= k <= 0x3DE:
+            e['req'][k - 0x3DB] = v
+        elif k == 0x3DF:
+            op = int(v)
+            if op in (1, 2, 3, 4):
+                e['kind'] = op
+                e['box'] = list(e['req']) if op == 4 else self.norm(e['req'])
+                e['status'] = 1
+            else:
+                del self.ents[eid]
+        elif k == 0x3E9:
+            e['owner'] = int(v + 0.5) + 1
+        elif k == 0x3ED:
+            e['fin'] = [round(x * 8) / 8 for x in self.norm(e['req'])]
+            e['fam'] = int(v + 0.5) % 256 if v > 0.5 else 0
+        elif k == 0x3EE:
+            e['res'] = self.place(eid, int(v + 0.5) if v > 0.5 else 0)
+        elif k == 0x3EF:
+            e['res'] = self.sweep(eid, int(v + 0.5) if v > 0.5 else 0)
+
+    def read(self, eid, vid):
+        k = vid - 0x0F000000
+        e = self.ent(eid, False)
+        if e is None:
+            return 0.0
+        if 0x3DB <= k <= 0x3DE:
+            return e['box'][k - 0x3DB]
+        if k == 0x3DF:
+            return float(e['status'])
+        if k in (0x3E9, 0x3EA):
+            n = 'dmg' if k == 0x3E9 else 'own'
+            r, e[n] = e[n], 0.0
+            return r
+        if k == 0x3ED:
+            return 1.0 if e['fin'] else 0.0
+        if k in (0x3EE, 0x3EF):
+            return float(e['res'])
+        return 0.0
+
+    def live(self):
+        return [(i, e) for i, e in self.ents.items() if e['kind'] in (1, 3) and e['status']]
+
+    def sweep(self, eid, mode):
+        e0 = self.ents[eid]
+        p0x, p0y = e0['req'][0], e0['req'][1]
+        dx, dy = e0['req'][2] - p0x, e0['req'][3] - p0y
+        if dx == 0 and dy == 0:
+            return 0
+        best = None
+        BIG = 1e9
+        for i, e in self.live():
+            if i == eid:
+                continue
+            b = e['box']
+            tx0, tx1, ty0, ty1 = -BIG, BIG, -BIG, BIG
+            if dx != 0:
+                t1, t2 = (b[0] - p0x) / dx, (b[2] - p0x) / dx
+                tx0, tx1 = min(t1, t2), max(t1, t2)
+            elif p0x <= b[0] or p0x >= b[2]:
+                continue
+            if dy != 0:
+                t1, t2 = (b[1] - p0y) / dy, (b[3] - p0y) / dy
+                ty0, ty1 = min(t1, t2), max(t1, t2)
+            elif p0y <= b[1] or p0y >= b[3]:
+                continue
+            t, to = max(tx0, ty0), min(tx1, ty1)
+            if t > to or t > 1 or to <= 0:
+                continue
+            fx = (0 if dx > 0 else 1) if tx0 > ty0 else (2 if dy > 0 else 3)
+            if fx == 3 and e['kind'] == 3 and not mode & 2:
+                continue
+            tt = max(t, 0.0)
+            if best is None or tt < best[0]:
+                best = (tt, min(max(p0x + t * dx, b[0]), b[2]), min(max(p0y + t * dy, b[1]), b[3]),
+                        -1.0 if fx == 0 else 1.0 if fx == 1 else 0.0, 1 if fx == 3 else 3 if fx == 2 else 2)
+        if best is None:
+            return 0
+        e0['box'] = [best[1], best[2], best[3], best[0]]
+        return 10 + best[4]
+
+    def overlap(self, eid, n):
+        fam = self.ents[eid]['fam']
+        for i, e in self.ents.items():
+            f = e['fin']
+            if i == eid or not f or (fam and e['fam'] == fam):
+                continue
+            if n[0] < f[2] - 0.25 and n[2] > f[0] + 0.25 and n[1] < f[3] - 0.25 and n[3] > f[1] + 0.25:
+                return f
+        return None
+
+    def place(self, eid, code):
+        e0 = self.ents[eid]
+        g, w = code % 8, code // 8
+        n = self.norm(e0['req'])
+        dx, dy = self.DIR16[w - 1] if 1 <= w <= 16 else (0.0, 0.0)
+        moved = False
+        BIG = 1e9
+        for _ in range(6):
+            f = self.overlap(eid, n)
+            if f is None:
+                break
+            if dx or dy:
+                px = n[0] if g == 1 else n[2] if g == 2 else (n[0] + n[2]) / 2
+                py = n[1] if g == 3 else n[3] if g == 4 else (n[1] + n[3]) / 2
+                sx = (px - f[0]) / dx if dx > 0 else (px - f[2]) / dx if dx < 0 else BIG
+                sy = (py - f[1]) / dy if dy > 0 else (py - f[3]) / dy if dy < 0 else BIG
+                face = (0 if dx > 0 else 1) if sx <= sy else (2 if dy > 0 else 3)
+            else:
+                face = 1 if g == 1 else 0 if g == 2 else 2 if g == 4 else 3
+            if face == 0:
+                sh = f[0] - n[2]; n[0] += sh; n[2] += sh          # noqa: E702
+            elif face == 1:
+                sh = f[2] - n[0]; n[0] += sh; n[2] += sh          # noqa: E702
+            elif face == 2:
+                sh = f[1] - n[3]; n[1] += sh; n[3] += sh          # noqa: E702
+            else:
+                sh = f[3] - n[1]; n[1] += sh; n[3] += sh          # noqa: E702
+            moved = True
+        if self.overlap(eid, n) is not None:
+            return 3
+        e0['fin'] = [round(x * 8) / 8 for x in n]
+        if not e0['status']:
+            e0['box'] = list(n)
+        return 2 if moved else 1
+
+
+class CaveGame(MoveGame):
+    """v3.3.4: an article in a shared world: the stage's lines (tools/cementoss_wallrun_test.py World) and every live
+    block's collision (the cave's boxes: a slab's top drop-through) for its line tests, the cave (PyCave) for 0x3DB -
+    0x3EF; its blast lines, status (0: no hit) and removal"""
+    def __init__(self, cave, eid, world):
+        MoveGame.__init__(self)
+        self.cave, self.eid, self.world = cave, eid, world
+        self.status = 0
+        self.removed = False
+
+    def cave_read(self, vid):
+        return self.cave.read(self.eid, vid)
+
+    def cave_write(self, vid, v):
+        self.cave.write(self.eid, vid, v)
+
+    def sys(self, sid, a):
+        from cementoss_wallrun_test import World
+        if sid == 0x17 and len(a) == 2 and a[0] == 0 and 0x0F0003DB <= a[1] <= 0x0F0003DF:
+            return f2i(self.cave.read(self.eid, a[1]))
+        if sid == 0x16 and a[0] == 0 and len(a) == 3 and 0x0F0003DB <= a[2] <= 0x0F0003DF:
+            self.cave.write(self.eid, a[2], i2f(a[1]))
+            return 0
+        if sid == 0x16 and a[0] == 0 and len(a) == 3 and a[2] == 0x0F0003D4:
+            v = self.vars
+            w = World()
+            w.lines = list(self.world.lines)
+            for _i, e in self.cave.live():
+                b = e['box']
+                n0 = len(w.lines)
+                w.add_box(*b)
+                if e['kind'] == 3:
+                    w.lines[n0 + 1] = w.lines[n0 + 1][:6] + (True,)
+            hit = w.ray(v.get(0x0F0003D0, 0.0), v.get(0x0F0003D1, 0.0), v.get(0x0F0003D2, 0.0),
+                        v.get(0x0F0003D3, 0.0), i2f(a[1]) > 2.5)
+            if hit:
+                t, x, y, nx, ny = hit
+                ln = math.hypot(v.get(0x0F0003D2, 0.0) - v.get(0x0F0003D0, 0.0),
+                                v.get(0x0F0003D3, 0.0) - v.get(0x0F0003D1, 0.0))
+                v.update({0x0F0003D4: 1.0, 0x0F0003D5: t * ln, 0x0F0003D6: x, 0x0F0003D7: y, 0x0F0003D9: nx,
+                          0x0F0003DA: ny, 0x0F0003D8: 1.0 if ny >= 0.6 else (3.0 if ny <= -0.6 else 2.0)})
+            else:
+                v[0x0F0003D4] = 0.0
+            return 0
+        if sid == 0x18 and a == [0]:
+            return self.status
+        if sid == 0x21 and a == [0x9]:
+            self.removed = True
+            return 0
+        if sid == 0x2C and len(a) == 1:
+            return f2i({0: -240.0, 1: 240.0, 2: 200.0, 3: -150.0}[a[0]])
+        return MoveGame.sys(self, sid, a)
+
+
+def v334_tests(arts, check):
+    """v3.3.4 (cem14): the blocks' hits from the executable's pass (an opponent's jab, smash and projectile damage a
+    pillar, a slab and the stairs; his own x 2), and a second ball into a growing pillar (frames 1 / 10 / 30 of its rise,
+    from the side and from above, and a ball the pillar has grown over): its block never overlaps the first one's full
+    size"""
+    from cementoss_wallrun_test import World
+    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+    names = {n: names_of(os.path.join(src_dir, n + '.c')) for n in ('cemball', 'cempillar', 'cemslab', 'cemwall')}
+
+    class Art:
+        def __init__(self, art, cave, world, eid, **gl):
+            self.vm = TVM(os.path.join(arts, art, art + '.mscsb'))
+            self.g = CaveGame(cave, eid, world)
+            self.vm.game = self.g
+            self.vm.changes = []
+            self.fns, self.gls = names[art]
+            for k, v in gl.items():
+                self.vm.g[self.gls[k]] = v if isinstance(v, int) else f2i(v)
+            self.F('cm_start')
+
+        def F(self, n, *a):
+            return self.vm.call(self.vm.func(self.fns[n]), list(a))
+
+        def G(self, n):
+            return self.vm.g.get(self.gls[n], 0)
+
+        def GF(self, n):
+            return i2f(self.G(n))
+
+        def step(self):
+            for n in ('cm_t', 'cm_pt'):
+                self.vm.g[self.gls[n]] = self.G(n) + 1
+            self.F('cm_run')
+
+    def floor(w):
+        w.lines.append((-200.0, 0.0, 200.0, 0.0, 0.0, 1.0, False))
+
+    # ---- 1. hits: a pillar, a slab, the stairs; an opponent's jab (3), smash (15), projectile (6); his own jab (2.7 x 2)
+    out = []
+    for name, art, gl, after in (
+            ('pillar', 'cempillar', dict(cm_type=3, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0), 70),
+            ('slab', 'cemslab', dict(cm_type=4, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0), 60),
+            ('stairs', 'cemslab', dict(cm_type=6, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0), 20)):
+        cave, w = PyCave(), World()
+        floor(w)
+        a = Art(art, cave, w, 1, **gl)
+        a.g.vars[0x0F0000A0 + 8 * 3 + 2] = float(0x154)        # his status (the stairs build while he is in 0x154)
+        a.g.vars[0x0F0000A0 + 8 * 3 + 5] = float(0x48)
+        for f in range(after):
+            if art == 'cemslab' and gl['cm_type'] == 6:
+                a.g.vars[0x0F000343] = 101.0                    # building
+            a.step()
+        hp0 = a.GF('cm_hp')
+        hps, owners = [], set()
+        for d, own in ((3.0, 0.0), (15.0, 0.0), (6.0, 0.0), (0.0, 2.7)):
+            if 1 not in cave.ents:
+                break                                           # broken: its entry (collision) gone
+            cave.ents[1]['dmg'] += d
+            cave.ents[1]['own'] += own
+            a.step()
+            hps.append(round(a.GF('cm_hp'), 3))
+            owners.add(cave.ents[1]['owner'] if 1 in cave.ents else 1)
+        want = [round(hp0 - 3, 3), round(hp0 - 18, 3), round(hp0 - 24, 3), round(hp0 - 29.4, 3)]
+        broke = a.G('cm_phase') == 2 and a.G('cm_broken') == 1
+        out.append((name, hp0, hps, want, owners, broke))
+        check(hps == want[:len(hps)] and owners == {1} and (broke if hp0 <= 29.4 else hps == want),
+              'v3.3.4 hits on the %s (health %.2f): an opponent\'s jab 3, smash 15, projectile 6, his own jab 2.7 (x 2): '
+              '%s (want %s); its owner (slot 0 + 1) told; broken when its health runs out: %s'
+              % (name, hp0, hps, want, broke))
+    # cracked at 2/3: a wall section (26.67) after one smash (15: 11.67 left, under 17.78)
+    cave, w = PyCave(), World()
+    floor(w)
+    wall = Art('cemwall', cave, w, 1, cm_type=5, cm_surf=1 + 8 + 512 * 200, cm_x=0.0, cm_y=0.0, cm_slot=0)
+    for _ in range(12):
+        wall.step()
+    cave.ents[1]['dmg'] += 15.0
+    wall.step()
+    check(abs(wall.GF('cm_hp') - (26.6667 - 15)) < 0.01 and wall.GF('cm_hp') <= wall.GF('cm_crack_hp') and
+          not wall.G('cm_broken'), 'v3.3.4 a wall section hit by a smash (15 of 26.67): cracked (2/3), standing')
+    cave.ents[1]['dmg'] += 12.0
+    wall.step()
+    wall.step()
+    check(wall.G('cm_broken') == 1 and 1 not in cave.ents, 'v3.3.4 ... and broken by a 12 after it: its collision gone')
+    # a pillar hit while it grows (v3.3.4: its hits from its first frame)
+    cave, w = PyCave(), World()
+    floor(w)
+    p = Art('cempillar', cave, w, 1, cm_type=3, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0)
+    for _ in range(5):
+        p.step()
+    cave.ents[1]['dmg'] += 25.0
+    p.step()
+    check(p.G('cm_phase') == 2 and p.G('cm_broken') == 1, 'v3.3.4 a pillar hit for 25 while it grows (health 20): broken')
+
+    # ---- 2. a second ball into a growing pillar
+    def apart(a, b):
+        return a[2] <= b[0] + 0.3 or b[2] <= a[0] + 0.3 or a[3] <= b[1] + 0.3 or b[3] <= a[1] + 0.3
+
+    def scenario(at, sx, sy, aim, label, frames=140):
+        cave, w = PyCave(), World()
+        floor(w)
+        first = Art('cempillar', cave, w, 1, cm_type=3, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0)
+        fin1 = list(cave.ents[1]['fin'])
+        arts_, ball, second, req = [first], None, None, None
+        fin3, worst = None, None
+        for f in range(1, frames):
+            if f == at:
+                ball = Art('cemball', cave, w, 2, cm_type=1, cm_surf=aim, cm_x=sx, cm_y=sy, cm_slot=0)
+                arts_.append(ball)
+            for a_ in list(arts_):
+                if a_.g.removed:
+                    continue
+                a_.step()
+            if ball is not None and req is None:
+                c = int(ball.g.vars.get(0x0F000340 + 4, 0.0) + 0.5)
+                if c > 0:
+                    surf = c // 256
+                    req = (ball.g.vars.get(0x0F000345, 0.0), ball.g.vars.get(0x0F000346, 0.0), surf)
+                    second = Art('cempillar', cave, w, 3, cm_type=3, cm_surf=surf % 16, cm_way=surf // 16,
+                                 cm_x=req[0], cm_y=req[1], cm_slot=0)
+                    arts_.append(second)
+                    ball.g.removed = True
+                    fin3 = cave.ents[3]['fin'] if 3 in cave.ents else None
+            if 3 in cave.ents and cave.ents[3]['status']:        # its collision every frame it has one
+                b = cave.ents[3]['box']
+                if worst is None or not apart(b, fin1):
+                    worst = list(b)
+        return label, fin3, req, fin1, worst
+
+    res = []
+    for at in (1, 10, 30):
+        for (sx, sy, aim, way) in ((0.0, 110.0, -90, 'above'), (-60.0, 12.0, 0, 'the side'),
+                                   (-45.0, 8.0, -12, 'the side, low'), (-20.0, 12.0, -60, 'the side, steeply down')):
+            label, fin, req, fin1, box = scenario(at, sx, sy, aim, '%s at frame %d' % (way, at))
+            res.append((label, fin, req))
+            ok = fin is not None and apart(fin, fin1) and box is not None and apart(box, fin1)
+            if way == 'above':
+                ok &= abs(fin[1] - fin1[3]) < 0.2                   # on its full top
+            check(ok, 'v3.3.4 a ball from %s into a pillar at frame %d of its rise: its pillar made (asked at %s) out of the '
+                  'first one\'s full size %s: %s (its collision, every frame: %s)' % (way, at, req, [round(x, 2) for x in fin1],
+                                                                 fin and [round(x, 2) for x in fin],
+                                                                 box and [round(x, 2) for x in box]))
+    # a ball the pillar has grown over (its start inside the rising box): meets the face it came in through
+    for at in (10, 30):
+        cave, w = PyCave(), World()
+        floor(w)
+        first = Art('cempillar', cave, w, 1, cm_type=3, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0)
+        for _ in range(at):
+            first.step()
+        top = cave.ents[1]['box'][3]
+        ball = Art('cemball', cave, w, 2, cm_type=1, cm_surf=-20, cm_x=-4.0, cm_y=top - 3.0, cm_slot=0)
+        for _ in range(6):
+            ball.step()
+            if ball.G('cm_phase') == 1:
+                break
+        req = (ball.GF('cm_rx'), ball.GF('cm_ry'), s32(ball.G('cm_rsurf')))
+        check(ball.G('cm_phase') == 1 and req[2] in (1, 3) and req[1] > 0.5,
+              'v3.3.4 a ball inside a pillar rising over it (frame %d, top %.1f) meets its face it came in through (%s), '
+              'not the floor under it' % (at, top, req))
+    # cm_take: the request's surface + 16 x its ball's flight
+    cave, w = PyCave(), World()
+    p = Art('cempillar', cave, w, 1, cm_type=3, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0)
+    g = p.g
+    g.vars[0x0F000020] = 0.0
+    g.vars[0x0F0000A0 + 8 * 3 + 5] = float(0x48)
+    g.vars[0x0F000340] = 1.0
+    g.vars[0x0F000340 + 0] = float(3 + 256 * 5)
+    g.vars[0x0F000340 + 3] = float(1 + 16 * 5)
+    p.F('cm_take')
+    check((p.G('cm_surf'), p.G('cm_way')) == (1, 5), 'v3.3.4 cm_take: a pillar\'s parameter = its surface + 16 x its '
+          'ball\'s flight (1 floor, 5: straight down): %s' % ((p.G('cm_surf'), p.G('cm_way')),))
+
+
+
 def main():
     path = sys.argv[1]
     if len(sys.argv) > 2:                   # the built fighter_param.bin: his 0x51 / 0x52
@@ -3413,6 +3802,7 @@ def main():
     v33_tests(path, check)
     beta_tests(path, check)
     wall_hit_tests(path, check)
+    v334_tests(os.path.dirname(path), check)
     fair_aim_tests(path, check)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)

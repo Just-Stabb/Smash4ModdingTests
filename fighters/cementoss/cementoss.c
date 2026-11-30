@@ -39232,7 +39232,8 @@ void cem_fair_update()
 //   VAR_25 / VAR_26 the spawn point (world X / Y); VAR_27 its parameter (ball: the aim, screen degrees; pillar / slab:
 //          the surface (0 none, 1 floor, 2 wall facing right, 3 wall facing left, 4 ceiling); wall section: direction
 //          (1 right, 2 left, 3 in, 4 out) + 8 x section id + 512 x (2 z + 200))
-//   VAR_28 a ball's request (0: free): type (3 pillar / 4 slab) + 256 x surface; VAR_29 / VAR_30 its point
+//   VAR_28 a ball's request (0: free): type (3 pillar / 4 slab) + 256 x (surface + 16 x its flight, v3.3.4); VAR_29 /
+//   VAR_30 its point
 //   VAR_31 his attack's damage to cement (v2.3; 0 - 127, bit 6 included: v2's wall control is gone) and the newest of
 //          each type
 //          + 128 x (wall seq % 64) + 8192 x (pillar seq % 64) + 524288 x (slab seq % 16): an article older than its
@@ -39718,7 +39719,8 @@ void cem_requests()
     {
         cem_seq_s += 1;
         cem_spawn(8, 4 + 256 * (cem_seq_s % 16), cem_var(29), cem_var(30), (float)surf);
-        if (surf == 1)                  // v2.6.1: on a floor: its push-up (cemslab.c: spread, wait, push) + 8 frames
+        if (surf % 16 == 1)             // v2.6.1: on a floor: its push-up (cemslab.c: spread, wait, push) + 8 frames
+                                        // (v3.3.4: surf + 16 x its ball's flight, cemball cb_way)
         {
             cem_rs = 2 * (15 + 30 + 6 + 8);
             cem_sl_x = cem_var(29);

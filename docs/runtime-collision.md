@@ -386,11 +386,33 @@ The grown text region (`textregion` / `grow:0x04C00000`) holds, in order:
 
 | range | what | owner |
 |---|---|---|
-| `0x04BF8000` - `0x04BFD000` | the cave's code, read-only data and `.data` (`CAVE` - `LIMIT`; cem13 uses 15 064 bytes) | `tools/cementoss_cave.py` |
+| `0x04BF8000` - `0x04BFD000` | the cave's code, read-only data and `.data` (`CAVE` - `LIMIT`; cem13 uses 15 064 bytes, cem14 20 292: 188 free) | `tools/cementoss_cave.py` |
 | `0x04BFD000` - `0x04BFE258` | the appended weapon kinds' data (0x1A5 - 0x1A8 and his article list, its zero terminator entry `0x04BFE248` - `0x04BFE257`) | `tools/weapon_expand_append.py --append-at 0x04BFD000` |
 | `0x04BFE258` - `0x04BFE800` | free: room for a later weapon append (`--append-limit 0x04BFE800`) | |
-| `0x04BFE800` - `0x04C00000` | **reserved: the cave's `.bss`** (its tables, zero in the RPX; cem13 0x04BFE800 - 0x04BFFA84) | `tools/cementoss_cave.py` `BSS` |
+| `0x04BFE800` - `0x04C00000` | **reserved: the cave's `.bss`** (its tables, zero in the RPX; cem13 0x04BFE800 - 0x04BFFA84, cem14 - 0x04BFFF0C) | `tools/cementoss_cave.py` `BSS` |
 
 Before cem13 the `.bss` sat inside the cave right after its code (cem12: to `0x04BFCD6C`). The builder asserts every
 word from `0x04BFE258` to `0x04C00000` is zero (or its own, over an older cave). Over an older cave (`--over`) it writes
 0 wherever the old cave wrote a word the new one doesn't (rpx_patch arguments only carry the words given).
+
+cem14 (v3.3.4) filled the cave: its new code (the blocks' hit pass, the balls' sweep, the placement) and the HUD /
+reset / cem_apply functions are compiled for size (`__attribute__((minsize))`), the per-block extension table (`cem_xt`,
+20 bytes a block: damage, full size in eighths of a unit) and the hit log (`cem_hls`) are in the .bss. A later version
+with more cave code needs another region (or the weapon append room above, which would then shrink).
+
+## 8. Blocks hit by attacks (cem14)
+
+The collision manager `[0x10338CB0]` keeps one list per container type at `mgr + 0x10 t + 4` (begin) / `+ 8` (end), t
+0 - 6 (0 attack, 1 hurtbox, 2 shield, 3 reflector, 4 absorber, 5 search, 6 catch), then the node pools (`+0x70 + 0x10 x
+shape`, `0x02C118E4`) and the record pool (`+0xB4` - `+0xC4`). The battle step (`0x02FF4E7C`) empties every list at the
+frame's start (`0x02C118C4`: end = begin), the objects' updates fill them, and the pair pass runs at `0x02FF5118` (`bl
+0x02C117F4`) **[read]**. An attack container is its AttackModule + 8 (`+0xC` = AM `+0x14` the Part entries, `+0x14` type
+0, `+0x18` the object id, `+0x20` the team object, `+0x26` a "hits teammates" byte); a hurt container its HitModule + 8
+(`0x02C42D7C`: `addi r4, r31, 8`). A hitbox (`[AM +0x40] + id x 0x84`): `+0x18` damage, `+0x68` its collision node,
+`+0x6C` out, `+0x74` its Part. A node: `+0x18` - `+0x24` its box in the world (x0 y0 x1 y1: swept from the last frame,
+what the pass culls with), `+0x38` its shape kind, `+0x3C` on, `+0x40` its shape vtable **[read]**. `0x02C0F180(A, B)`
+is the pass's team / owner test (1: the pair skipped: one object unless `vt +0x44` says it hits itself; else neither
+`+0x26` set and one team (`vt +0x14`) or one owner (`vt +0x34`)) **[read]**. cem14 hooks 0x02FF5118 and walks list 0
+before the game's pass (cementoss_cave.c `cem_hitpass`; README v3.3.4); unicorn-tested on fake containers with the
+game's own team test, not seen in game yet.
+

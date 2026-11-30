@@ -9,14 +9,16 @@
         .globl cem_init_hook
         .globl cem_panel_hook
         .globl cem_log_hook
+        .globl cem_pair_hook
 
 # --- from hv_var's hvv_zero (inside user_entry's frame: r31 WorkModule, r30 index, r29 write, the written float at
 #     0x18(r1)); ours 0x3DB - 0x3E8 (v3.1: 0x3E5 the up special HUD word, 0x3E6 a ramp belt; v3.3.1: 0x3E7 the hitbox ids that hit;
-#     v3.3.2: 0x3E8 the hit group), the rest to the previous chain
+#     v3.3.2: 0x3E8 the hit group; v3.3.4: 0x3E9 - 0x3EF the blocks' damage, full size, placement and the balls' sweep),
+#     the rest to the previous chain
 cem_var_hook:
         cmplwi 30, 0x3DB
         blt 1f
-        cmplwi 30, 0x3E8
+        cmplwi 30, 0x3EF
         bgt 1f
         mr 3, 31
         mr 4, 30
@@ -114,3 +116,17 @@ cem_log_hook:
 2:      li 3, 1
         addi 1, 1, 0x30
         blr
+
+# --- v3.3.4 (cem14): the battle step's collision pair pass (0x02FF5118: bl 0x02C117F4, r3 the collision manager): the
+#     blocks' hits (cem_hitpass: the attack list as the objects' updates filled it this frame) first, then the game's pass
+cem_pair_hook:
+        stwu 1, -0x20(1)
+        mflr 0
+        stw 0, 0x24(1)
+        stw 3, 0x10(1)
+        bl cem_hitpass
+        lwz 3, 0x10(1)
+        lwz 0, 0x24(1)
+        mtlr 0
+        addi 1, 1, 0x20
+        b PAIR_UPDATE

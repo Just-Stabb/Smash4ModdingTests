@@ -618,6 +618,7 @@ int cm_t;               // frames alive
 int cm_phase;           // 0 growing / flying, 1 standing, 2 crumbling
 int cm_pt;              // frames in the phase
 int cm_surf;            // pillar / slab: the surface it grew from; wall: its direction
+int cm_way;             // v3.3.4: a pillar's / slab's ball's flight (CEM_PLACE's way 1 - 16; 0 none)
 int cm_id;              // wall section: its id
 int cm_live;            // the collision made (CEM_OP read 1 / 2 once)
 float cm_x;             // its start (world)
@@ -718,6 +719,11 @@ int cm_take()
     cm_x = cm_shared(1);
     cm_y = cm_shared(2);
     cm_surf = (int)(cm_shared(3) + 0.5f);
+    if (cm_type == 3 || cm_type == 4)
+    {
+        cm_way = cm_surf / 16;          // v3.3.4: its ball's flight (cemball cb_way) over the surface
+        cm_surf = cm_surf % 16;
+    }
     cm_share(0, 0);
     return 1;
 }
@@ -797,146 +803,79 @@ void cm_hit_off()
     AttackModule(0x2719);
 }
 
-// v2.2 (the user's bug 12: unbreakable): its health (cm_hp, % of damage at level 1, x the size); while standing it keeps
-// a harmless detector hitbox (0 damage, no flinch, no effect) whose clanks with an attack this frame (AttackModule op
-// 0x2726, mask 1: kind 0) take cm_clank() off (MHUR's BGDamageRate 1.0: an attack hurts cement by its damage; the
-// attack's own damage can't be read here: a fixed share). At 0 it breaks (crumbles at once).
+// v2.2 (the user's bug 12: unbreakable): its health (cm_hp, % of damage at level 1, x the size); at 0 it breaks (crumbles
+// at once)
 float cm_hp;
-float cm_clank() { return 8.0f; }
 float cm_hp_scale() { return 0.5f; }   // v3.3 (the user: "less health"): every block's health and crack health x this
 float cm_crack_frac() { return 0.6667f; }  // v3.3.1 (the user: "show cracking earlier"): cracked at 2/3 of its health
                                            // left, every block (MHUR's: 1/3 pillar / wall, 1/2 slab)
+int cm_shake;           // frames of the hit shake left
 
-void cm_detector(float y0, float z0, float y1, float z1, float size)
+// v3.3.4 (cem14; the user: "It seems like the cement blocks aren't breakable to opponents"): its hits come from the
+// executable's pass over the game's own attack collision (tools/cementoss_cave.c cem_hitpass): every attack hitbox and
+// projectile that meets its box, once a hitbox Part (one hit an attack, as the game's own hit logs), by its damage:
+// CEM_DMG (0x0F0003E9: other fighters' attacks and projectiles; a teammate's with friendly fire off, his own projectiles
+// and blocks never: the game's own team test) and CEM_DMG_OWN (0x0F0003EA: his own attacks, x cm_own_mult(): v2.3's
+// "his moves x 2", MHUR's DurableBullet _selfAttackDamageMul). Gone: v2.2's detector hitbox (its clanks never fired in
+// game, and an opponent's attack could clank with it), v2.3's guess at his attacks (his VAR_31 word near his hands) and
+// v2.4's at an opponent's (an attack status near it). The pass leaves no hit record: a hit on a block is never a hit on
+// him (no hitlag, no hit effect: the block shakes)
+float cm_own_mult() { return 2.0f; }
+
+void cm_hits()
 {
-    AttackModule(0x272c, 0, 0, 0, 0.0f, 0, 0, 0, 0, size, 0.0f, y0, z0, 0, 0.0f, 0.0f, 0.0f, 0x1, 0, 0, 0,
-        0, 0x3, 0x2, 0x1, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0, 0, 0, 0x1, 0x1, 0x1, 0.0f, y1, z1);
-}
-
-// v2.3 (the user's bug 19: his own attacks hurt his cement; MHUR's DurableBullet _selfAttackDamageMul): his attack's
-// damage to cement (his VAR_31's low 7 bits: cementoss.c cem_attack_word) taken once an attack, when its point (his
-// feet + cm_reach() along his facing, cm_reach_y() up) is within cm_reach_r() of the block (x0, y0) - (x1, y1)
-int cm_atk_taken;
-float cm_reach() { return 9.0f; }       // a guess (his hands' reach): the attack's point
-float cm_reach_y() { return 9.0f; }
-float cm_reach_r() { return 7.0f; }
-
-void cm_owner_attack(float x0, float y0, float x1, float y1)
-{
-    int d;
-    float px;
-    float py;
-    d = (int)(cm_shared(7) + 0.5f) % 128;
-    if (d == 0)
+    float d;
+    WorkModule(0, (float)cm_slot, 0x0f0003e9);      // its owner (the team test's side)
+    d = WorkModuleF(0, 0x0f0003e9) + cm_own_mult() * WorkModuleF(0, 0x0f0003ea);
+    if (d > 0)
     {
-        cm_atk_taken = 0;
-        return;
-    }
-    if (cm_atk_taken)
-    {
-        return;
-    }
-    px = cm_slot_pos(cm_slot, 0) + cm_slot_pos(cm_slot, 3) * cm_reach();
-    py = cm_slot_pos(cm_slot, 1) + cm_reach_y();
-    if (px > x0 - cm_reach_r() && px < x1 + cm_reach_r() && py > y0 - cm_reach_r() && py < y1 + cm_reach_r())
-    {
-        cm_hp -= (float)d;
-        cm_atk_taken = 1;
+        cm_hp -= d;
         cm_shake = 8;
     }
 }
 
-// v2.4 (the user's bug 23: still no damage in game: clanks between a fighter's attack and an article's hitbox don't
-// fire): every other fighter's attack status near the block hurts it, once per attack: a jab 3, a tilt / dash attack /
-// aerial 8, a smash 15 (Smash's typical damages: their exact hitboxes aren't readable from here). The point: his feet +
-// 10 along his facing, 10 up, within 9 of the block.
-int cm_opp_st0;         // the attack status each slot last hurt it with (6 bits a slot: slots 0 - 3, 4 - 7)
-int cm_opp_st1;
-int cm_shake;           // frames of the hit shake left
+// v3.3.4 (cem14; the user: "throwing a pillar projectile into a pillar while another one is forming results in a 2nd
+// pillar being made inside of the first one"): a block's full size (its box grown, cm_b*) never overlaps another
+// block's: the executable (CEM_PLACE 0x0F0003EE) moves it out of theirs through the face its ball came from (cm_way),
+// else along its growth (base), or refuses it (0: it isn't made); then it is its full size (CEM_FINAL 0x0F0003ED)
+float cm_bx0;
+float cm_by0;
+float cm_bx1;
+float cm_by1;
 
-float cm_opp_dmg(int st)
+void cm_box_write(float x0, float y0, float x1, float y1)
 {
-    if (st == 0x25 || st == 0x26)
-    {
-        return 3.0f;
-    }
-    if (st == 0x2d || st == 0x30 || st == 0x33)
-    {
-        return 15.0f;
-    }
-    if (st == 0x27 || st == 0x28 || st == 0x29 || st == 0x2a || st == 0x34)
-    {
-        return 8.0f;
-    }
-    return 0;
+    WorkModule(0, x0, 0x0f0003db);
+    WorkModule(0, y0, 0x0f0003dc);
+    WorkModule(0, x1, 0x0f0003dd);
+    WorkModule(0, y1, 0x0f0003de);
 }
 
-int cm_p64(int k)
+int cm_place_full(int base, int fam)
 {
-    if (k == 0)
+    int r;
+    cm_box_write(cm_bx0, cm_by0, cm_bx1, cm_by1);
+    WorkModule(0, (float)fam, 0x0f0003ed);         // its family (beta: its use; the others none)
+    WorkModule(0, (float)(base + 8 * cm_way), 0x0f0003ee);
+    r = (int)(WorkModuleF(0, 0x0f0003ee) + 0.5f);
+    if (r == 3)
     {
-        return 1;
+        return 0;
     }
-    if (k == 1)
+    if (r == 2)
     {
-        return 64;
+        cm_bx0 = WorkModuleF(0, 0x0f0003db);
+        cm_by0 = WorkModuleF(0, 0x0f0003dc);
+        cm_bx1 = WorkModuleF(0, 0x0f0003dd);
+        cm_by1 = WorkModuleF(0, 0x0f0003de);
     }
-    if (k == 2)
-    {
-        return 4096;
-    }
-    return 262144;
+    return 1;
 }
 
-void cm_opp_attacks(float x0, float y0, float x1, float y1)
+void cm_final(int fam)                  // cm_b* is its full size (kept while it lives)
 {
-    int s;
-    int st;
-    int w;
-    int was;
-    float d;
-    float px;
-    float py;
-    s = 0;
-    while (s < 8)
-    {
-        if (s != cm_slot && cm_slot_pos(s, 3) != 0)
-        {
-            st = cm_slot_status(s);
-            d = cm_opp_dmg(st);
-            w = cm_opp_st0;
-            if (s >= 4)
-            {
-                w = cm_opp_st1;
-            }
-            was = (w / cm_p64(s % 4)) % 64;
-            if (d <= 0)
-            {
-                was = 0;                    // out of the attack: the next one may hurt again
-            }
-            else if (was != st % 64)
-            {
-                px = cm_slot_pos(s, 0) + cm_slot_pos(s, 3) * 10.0f;
-                py = cm_slot_pos(s, 1) + 10.0f;
-                if (px > x0 - 9.0f && px < x1 + 9.0f && py > y0 - 9.0f && py < y1 + 9.0f)
-                {
-                    cm_hp -= d;
-                    cm_shake = 8;
-                    was = st % 64;
-                }
-            }
-            w = w - ((w / cm_p64(s % 4)) % 64) * cm_p64(s % 4) + was * cm_p64(s % 4);
-            if (s >= 4)
-            {
-                cm_opp_st1 = w;
-            }
-            else
-            {
-                cm_opp_st0 = w;
-            }
-        }
-        s += 1;
-    }
+    cm_box_write(cm_bx0, cm_by0, cm_bx1, cm_by1);
+    WorkModule(0, (float)fam, 0x0f0003ed);
 }
 
 // the hit shake: its model nudged a little each frame for cm_shake frames
@@ -1098,10 +1037,6 @@ int cm_support_check()                  // in its standing phase: 1 when it has 
 
 int cm_damaged()
 {
-    if (AttackModule(0x2726, 0x1))
-    {
-        cm_hp -= cm_clank();            // an opponent's attack clanked with its detector
-    }
     if (cm_hp <= 0)
     {
         cm_broken = 1;
@@ -1475,6 +1410,71 @@ float cs_side()
     return 0;
 }
 
+// v3.3.4 (cem14): its full size (cm_b*), the side on its surface (CEM_PLACE's base: 3 its bottom on a floor, 4 its top
+// under a ceiling, 1 / 2 its left / right end on a wall, 5 none: in the air), and its place back from a moved box
+void cs_full_box()
+{
+    float s;
+    s = cs_side();
+    cm_bx0 = cm_x - cm_full * 0.5f;
+    if (s > 0)
+    {
+        cm_bx0 = cm_x;
+    }
+    else if (s < 0)
+    {
+        cm_bx0 = cm_x - cm_full;
+    }
+    cm_bx1 = cm_bx0 + cm_full;
+    cm_by1 = cs_top();
+    cm_by0 = cm_by1 - cs_thick();
+}
+
+int cs_base()
+{
+    if (cm_surf == 1)
+    {
+        return 3;
+    }
+    if (cm_surf == 4)
+    {
+        return 4;
+    }
+    if (cm_surf == 2)
+    {
+        return 1;
+    }
+    if (cm_surf == 3)
+    {
+        return 2;
+    }
+    return 5;
+}
+
+void cs_from_box()
+{
+    float s;
+    s = cs_side();
+    cm_x = (cm_bx0 + cm_bx1) * 0.5f;
+    if (s > 0)
+    {
+        cm_x = cm_bx0;
+    }
+    else if (s < 0)
+    {
+        cm_x = cm_bx1;
+    }
+    cm_y = cm_by1 - cs_thick() * 0.5f;
+    if (cm_surf == 1)
+    {
+        cm_y = cm_by1 - cs_thick();
+    }
+    else if (cm_surf == 4)
+    {
+        cm_y = cm_by1 + 0.5f;
+    }
+}
+
 
 // ---- v3.1 (the user): the cement stairs, his up special's (cementoss.c "v3.1"): code 6, its base (VAR_25 / 26) under
 // his feet, VAR_27 1 rising to the right / 2 to the left (its facing). Motion 1 (the slab's L2 slot, unused since the
@@ -1614,17 +1614,6 @@ void st_place()                         // the model: at its foot (descending: s
     cm_place(cm_x, cm_y, 0);
 }
 
-void st_detect()                        // its detector along the built part (the model's frame, from its foot)
-{
-    float a;
-    a = 0;
-    if (st_down)
-    {
-        a = st_full - cm_len;
-    }
-    cm_detector(a * st_sin(), a * st_cos(), (a + cm_len) * st_sin(), (a + cm_len) * st_cos(), 4.0f);
-}
-
 void st_start()
 {
     st_lr = 1.0f;
@@ -1694,8 +1683,6 @@ void st_run()
 {
     int v;
     float f;
-    float x1;
-    float y1;
     v = (int)(cm_shared(3) + 0.5f);
     if (v >= 100 && cm_phase == 0)
     {
@@ -1747,7 +1734,6 @@ void st_run()
         st_steps_show(st_steps_for(cm_len));
         st_ramp(st_belt());
         st_place();
-        st_detect();
         if (st_state % 16 == 0 && cm_t > 1)
         {
             cm_phase = 1;               // stopped: it stands
@@ -1759,7 +1745,6 @@ void st_run()
         st_steps_show(st_steps_for(cm_len));
         st_ramp(0);
         st_place();
-        st_detect();
         if (cm_pt >= st_stay())
         {
             cm_phase = 2;
@@ -1781,18 +1766,7 @@ void st_run()
         }
         return;
     }
-    x1 = st_hi_x();
-    y1 = st_hi_y();
-    if (st_lo_x() < x1)
-    {
-        cm_owner_attack(st_lo_x(), st_lo_y(), x1, y1);
-        cm_opp_attacks(st_lo_x(), st_lo_y(), x1, y1);
-    }
-    else
-    {
-        cm_owner_attack(x1, st_lo_y(), st_lo_x(), y1);
-        cm_opp_attacks(x1, st_lo_y(), st_lo_x(), y1);
-    }
+    cm_hits();                          // v3.3.4: the band under its line (the executable's pass)
     if (cm_damaged())
     {
         cm_hit_off();
@@ -1812,6 +1786,20 @@ void cm_start()
     cm_full = cs_length() * cm_size();
     cm_hp = cs_hp();
     cm_crack_hp = cs_crack();
+    // v3.3.4 (cem14): out of every other block's full size (its ball's way), else not made
+    cs_full_box();
+    if (cm_place_full(cs_base(), 0) == 0)
+    {
+        cm_broken = 1;                  // refused: gone at once
+        cm_phase = 2;
+        cm_crumble_from = 0;
+        cm_len = 0;
+        VisibilityModule(0x2710, 0);
+        return;
+    }
+    cs_from_box();
+    cs_full_box();
+    cm_final(0);
     cm_turn(1);
     cm_len = 0.5f;
     cs_rise = cs_thick() * 0.7f;        // the warning shows its top part (on a floor: a sliver above it)
@@ -1843,6 +1831,10 @@ void cs_apply()
     if (cs_solid)
     {
         cm_box(a, cs_top() - cs_thick(), b, cs_top(), 3);   // v2.4 (bug 25): solid sides / underside, a drop-through top
+    }
+    else
+    {
+        WorkModule(0, a, 0x0f0003db);   // v3.3.4: no collision yet: its entry (its full size) kept alive
     }
     cm_place((a + b) * 0.5f, cs_top() - cs_rise, 0);
     cm_model((b - a) * 0.5f, (b - a) * 0.5f);
@@ -1893,6 +1885,7 @@ void cm_run()
             cs_rise = 0;
         }
         cs_apply();
+        cm_hits();                      // v3.3.4: solid from the push-up: hit from then
         // 個性3(柱)_LevelN (73 - 100 / 7.5): a launch up (DirectionType 4), along its whole length as it pushes up
         cm_hitbox(cs_damage(), 90, cm_kbg(1.2f), 40, cs_thick() * cm_size(), -cs_thick() * 0.5f, -cm_len * 0.5f,
                   -cs_thick() * 0.5f, cm_len * 0.5f, 0);
@@ -1907,11 +1900,7 @@ void cm_run()
     if (cm_phase == 1)
     {
         cs_apply();
-        cm_detector(-cs_thick() * 0.5f, -cm_len * 0.5f, -cs_thick() * 0.5f, cm_len * 0.5f, cs_thick() * cm_size());
-        cm_owner_attack(WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), WorkModuleF(0, 0x0f0003dd),
-                        WorkModuleF(0, 0x0f0003de));
-        cm_opp_attacks(WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), WorkModuleF(0, 0x0f0003dd),
-                       WorkModuleF(0, 0x0f0003de));
+        cm_hits();
         if (cm_pt >= cm_life() || cm_too_old(4, cs_cap(), 16) || cm_damaged() ||
             cm_surf == 0 && cs_rest == 0 && cm_pt >= cs_alone())
         {

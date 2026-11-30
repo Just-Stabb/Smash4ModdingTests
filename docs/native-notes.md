@@ -3603,6 +3603,11 @@ exe_v46z_outline4 (the user's). Test `tools/supamario_ui_cave_test.py BASE [PATC
     facing / position test (`+0x15C` / `+0x16D` front only; 0 skips), then per node pair the bounding boxes, the mask
     test `0x02D42C44` and the shapes (`0x02D42CEC` / `0x02D430D8`), and a record on both sides (`0x02C10F40`). So a
     shield meets an attack before the hurtboxes, and its record keeps the attack off the body.
+  - **The lists and the frame (cem14, Cementoss v3.3.4)**: the manager is `[0x10338CB0]` (the battle step's r21);
+    list t at `+0x10 t + 4` / `+8`; `0x02C118C4` empties all 7 at the frame's start (`0x02FF4E80`), the objects' updates
+    fill them, the pass runs at `0x02FF5118`. An attack container is AttackModule + 8, a hurt container HitModule + 8.
+    A hitbox `[AM +0x40] + id x 0x84`: +0x18 damage, +0x68 its node, +0x6C out, +0x74 its Part; a node: +0x18 - +0x24
+    its world box (x0 y0 x1 y1), +0x38 shape kind, +0x3C on. docs/runtime-collision.md section 8.
   - **The masks** (`0x02D42C44`): for each field of the two words (bits 25-31, 19-24, 16-18, 12-15, 8-11, 5-7, 3-4, 0-2)
     A.w0 & B.w1 and A.w1 & B.w0 must both be non-zero. An attack node (`0x02C0E77C`): w0 = type 1 (attack) in bits
     25-31, its object class `1 << [AttackModule + 0x110]` in 19-24, 1 / +2 reflectable / +4 absorbable in 5-7, the rest

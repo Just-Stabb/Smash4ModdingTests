@@ -26,6 +26,11 @@
 //    after that makes it again. The table is cleared at every ground manager init (each stage).
 //    The pools (the stage's computed slack: 22 grounds / handles, 184 lines, 206 vertices) get CEM_RESERVE more
 //    (tools/cementoss_cave.py's immediates).
+//    v3.3.4 (cem14): the blocks are hit by attacks (cem_hitpass, from the hook on the battle step's collision pair
+//    pass 0x02FF5118: every attack hitbox and projectile in the collision manager's attack list against every live
+//    block, once a hitbox Part a block), CEM_DMG / CEM_DMG_OWN / CEM_HIT_X / CEM_HIT_Y (0x3E9 - 0x3EC); a block's
+//    full size (CEM_FINAL 0x3ED) and its placement out of the others' (CEM_PLACE 0x3EE); a ball's sweep through the
+//    live boxes (CEM_SWEEP 0x3EF: a start inside a growing box meets the face it came in through).
 // 2. THE SKILL HUD (cem_panel): see the second half.
 
 typedef unsigned int u32;
@@ -94,6 +99,24 @@ typedef struct {
 u32 cem_born = 0;
 
 cem_ent cem_tab[CEM_N];
+// v3.3.4 (cem14): each entry's damage taken and full size (20 bytes an entry: the .bss's 6 KB hold it)
+typedef struct {
+    float dmg, own;    // damage taken since its MSC last read it: others' attacks, its owner's own
+    s16 fin[4];        // its full size (CEM_FINAL): x0 y0 x1 y1, in eighths of a unit
+    u8 fam;            // its family (CEM_FINAL's value mod 256: beta's sections of one use share one; 0 none)
+    u8 owner;          // its owner's player slot + 1 (CEM_DMG's write; 0 unknown)
+    u8 has_fin;
+    u8 res;            // CEM_PLACE's / CEM_SWEEP's answer (its read)
+} cem_x;
+cem_x cem_xt[CEM_N];
+float cem_hit_pt[2];   // the latest hit's point (any block's: its MSC puts it into its own box)
+__attribute__((minsize, noinline)) static void cem_x_clear(int i)
+{
+    cem_x *x = &cem_xt[i];
+    x->dmg = x->own = 0.0f;
+    x->fin[0] = x->fin[1] = x->fin[2] = x->fin[3] = 0;
+    x->fam = x->owner = x->has_fin = x->res = 0;
+}
 float cem_hud_var(u32 wm, u32 idx, u32 write, float val);
 u32 cem_frame = 0;
 u32 cem_live = 0;
@@ -129,6 +152,7 @@ static cem_ent *cem_find(u32 wm, int make)
     fr->seen = cem_frame;
     fr->belt = 0.0f;
     fr->born = 0;
+    cem_x_clear(fr - cem_tab);
     return fr;
 }
 
@@ -490,7 +514,7 @@ static void cem_move_belt(cem_ent *e, const float *b)
     G_RECALC(e->ground);
 }
 
-static u32 cem_apply(cem_ent *e, u32 kind)
+__attribute__((minsize)) static u32 cem_apply(cem_ent *e, u32 kind)
 {
     u32 mgr = W32(MGR_PTR);
     float b[4], v[10], normals[8], pos2[2];
@@ -646,7 +670,7 @@ static hg_mem hg_mems[HG_M];
 static hg_grp hg_grps[HG_G];
 static u32 hg_live;                                     // members written within the last 2 frames (a fast way out)
 
-static hg_grp *hg_group(u32 key, int make)
+__attribute__((minsize)) static hg_grp *hg_group(u32 key, int make)
 {
     int i, free_ = -1;
     for (i = 0; i < HG_G; i++) {
@@ -701,7 +725,7 @@ static int hg_scan(u32 am, hg_grp *g, u32 obj)
     return found;
 }
 
-static void hg_write(u32 wm, u32 key)
+__attribute__((minsize)) static void hg_write(u32 wm, u32 key)
 {
     u32 acc, am;
     hg_grp *g;
@@ -767,6 +791,417 @@ int cem_hg_blocked(u32 entry, u32 obj, u32 type)
     return 0;
 }
 
+
+// ============================================================================ v3.3.4 (cem14): blocks hit by attacks
+// The user: "It seems like the cement blocks aren't breakable to opponents" (v2.4 - v3.3.3 guessed an opponent's attack
+// from his status and place: cemslab's cm_opp_attacks). Now the game's own attack collision: the battle step's pair
+// pass (0x02FF5118: bl 0x02C117F4, r3 the collision manager [0x10338CB0]) is hooked, and before it every container in
+// the manager's attack list (list 0: mgr +4 begin / +8 end, refilled every frame by the objects' updates after the
+// frame start's 0x02C118C4 empties them; a container is its AttackModule + 8: +0x14 its type 0, +0x18 the object id,
+// +0x20 its team object) is tested against every live block: each hitbox ([AM +0x40] + id x 0x84, AM +0x3C of them;
+// +0x6C on, +0x68 its collision node, +0x18 its damage, +0x74 its Part) whose node is on (+0x3C) and whose box (node
+// +0x18 - +0x24: x0 y0 x1 y1, the game's own swept box the pair pass culls with; a round hitbox's box is square: its
+// circle against the block) meets the block's box (a ramp, his stairs: the band STAIR_DEPTH under its line). Once a
+// hitbox Part a block (the Part's hitboxes share one hit log in the game: a move's sweet / sour spots hit once): the
+// pair (block, AttackModule, Part) is logged while any hitbox of that Part stays out, so a new attack after it hits
+// again. Whose: an attack of the block's owner himself (the attack container's object = his hurt container's, his
+// HitModule [acc +0x58] + 8) is his own (CEM_DMG_OWN: his MSC's x 2); else the game's own team / owner test 0x02C0F180
+// (the one the pair pass asks before an attack meets a fighter's hurtbox) against his hurt container: an attack the
+// game wouldn't let hit HIM (a teammate's with friendly fire off, his own projectiles, items and blocks) doesn't hurt
+// his blocks either; the rest is CEM_DMG. The block takes no hit record, so nothing in the game sees a hit on it (a
+// hit on a block is never a hit on him, and the attacker has no hitlag)
+#define COL_MGR 0x10338CB0u
+#define TEAM_TEST 0x02C0F180u
+typedef u32 (*team_t)(u32 a, u32 b);
+#define CON_TYPE 0x14
+#define CON_OBJ 0x18
+#define HB_COUNT 0x3C
+#define HB_DATA 0x40
+#define HB_SIZE 0x84
+#define HB_DMG 0x18
+#define HB_NODE 0x68
+#define HB_ON 0x6C
+#define HB_PART 0x74
+#define ND_BOX 0x18
+#define ND_ON 0x3C
+#define HL_N 24
+static const float STAIR_DEPTH = 6.0f;  // the stairs' steps under their line (cementoss_build.py stairs_polys: 5.2)
+typedef struct { u32 am; u16 seen; u8 blk, part; } cem_hl;     // seen: cem_frame's low 16 bits
+static cem_hl cem_hls[HL_N];
+// counters 9 hits taken (others'), 10 own hits, 11 skipped (the team test)
+
+__attribute__((minsize, noinline)) static float cem_clamp(float v, float lo, float hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+// the hitbox's box nb (x0 y0 x1 y1) against block e: 1 (and the hit point) if they meet
+__attribute__((minsize, noinline)) static int cem_hit_box(cem_ent *e, const float *nb, float *hx, float *hy)
+{
+    const float *b = e->box;
+    float cx = 0.5f * (nb[0] + nb[2]), cy = 0.5f * (nb[1] + nb[3]), rx = 0.5f * (nb[2] - nb[0]);
+    float ry = 0.5f * (nb[3] - nb[1]), x0, x1, y0, y1, px, py, dx, dy, r, ly;
+    if (e->kind == K_RAMP) {
+        int sw = b[2] < b[0];
+        x0 = sw ? b[2] : b[0]; y0 = sw ? b[3] : b[1];
+        x1 = sw ? b[0] : b[2]; y1 = sw ? b[1] : b[3];
+        if (nb[2] < x0 || nb[0] > x1)
+            return 0;
+        px = cem_clamp(cx, x0, x1);
+        ly = x1 - x0 < 0.1f ? (y0 > y1 ? y0 : y1) : y0 + (y1 - y0) * (px - x0) / (x1 - x0);
+        if (nb[1] > ly + 0.5f || nb[3] < ly - STAIR_DEPTH)
+            return 0;
+        *hx = px;
+        *hy = cem_clamp(cy, ly - STAIR_DEPTH, ly);
+        return 1;
+    }
+    if (nb[2] < b[0] || nb[0] > b[2] || nb[3] < b[1] || nb[1] > b[3])
+        return 0;
+    px = cem_clamp(cx, b[0], b[2]);
+    py = cem_clamp(cy, b[1], b[3]);
+    r = 0.5f * (rx + ry);
+    if (rx - ry < 0.05f * r && ry - rx < 0.05f * r) {   // a round hitbox (a sphere: a square box): its circle
+        dx = cx - px;
+        dy = cy - py;
+        if (dx * dx + dy * dy > r * r)
+            return 0;
+    }
+    *hx = px;
+    *hy = py;
+    return 1;
+}
+
+__attribute__((minsize, noinline)) static int cem_hl_find(u32 am, u32 part, int blk)
+{
+    int i;
+    for (i = 0; i < HL_N; i++)
+        if (cem_hls[i].am == am && cem_hls[i].part == part && cem_hls[i].blk == blk)
+            return i;
+    return -1;
+}
+
+// a Part still out this frame: its logs kept
+__attribute__((minsize, noinline)) static void cem_hl_seen(u32 am, u32 part)
+{
+    int i;
+    for (i = 0; i < HL_N; i++)
+        if (cem_hls[i].am == am && cem_hls[i].part == part)
+            cem_hls[i].seen = (u16)cem_frame;
+}
+
+__attribute__((minsize, noinline)) static int cem_hl_add(u32 am, u32 part, int blk)
+{
+    int i;
+    for (i = 0; i < HL_N; i++)
+        if (!cem_hls[i].am) {
+            cem_hls[i].am = am;
+            cem_hls[i].part = (u8)part;
+            cem_hls[i].blk = (u8)blk;
+            cem_hls[i].seen = (u16)cem_frame;
+            return 1;
+        }
+    return 0;                                           // full: not taken (never a hit every frame)
+}
+
+__attribute__((minsize, noinline)) static void cem_hl_age(void)
+{
+    int i;
+    for (i = 0; i < HL_N; i++)
+        if (cem_hls[i].am && cem_hls[i].seen != (u16)cem_frame)
+            cem_hls[i].am = 0;
+}
+
+// the hurt container of the fighter in player slot slot1 - 1 (its HitModule + 8), 0 if none / not live
+__attribute__((minsize, noinline)) static u32 cem_owner_hurt(u32 slot1)
+{
+    u32 tab, ents, cnt, ent, acc, hm;
+    if (!slot1 || !W32(FIGHTERS) || !(tab = W32(W32(FIGHTERS))))
+        return 0;
+    ents = W32(tab);
+    cnt = W32(tab + 8);
+    if (!ents || cnt > 8 || slot1 > cnt)
+        return 0;
+    ent = ents + F_ENTRY * (slot1 - 1);
+    if (W8(ent + 0x1E) < 4 || !cem_inram(acc = W32(ent + 0xC)) || !cem_inram(hm = W32(acc + 0x58)))
+        return 0;
+    return hm + 8;
+}
+
+__attribute__((minsize, noinline)) static void cem_credit(int k, u32 cont, float dmg, float hx, float hy)
+{
+    cem_x *x = &cem_xt[k];
+    u32 hurt = cem_owner_hurt(x->owner);
+    if (hurt && W32(cont + CON_OBJ) == W32(hurt + CON_OBJ)) {
+        x->own += dmg;
+        cem_count[10]++;
+    } else if (hurt && ((team_t)TEAM_TEST)(cont, hurt)) {
+        cem_count[11]++;
+        return;                                         // not one the game would let hit him
+    } else {
+        x->dmg += dmg;
+        cem_count[9]++;
+    }
+    cem_hit_pt[0] = hx;
+    cem_hit_pt[1] = hy;
+}
+
+__attribute__((minsize, noinline)) void cem_hitpass(u32 mgr)
+{
+    u32 *p, *end, cont, am, data, n, i, h, node, part;
+    int k, j, any = 0;
+    float nb[4], dmg, hx, hy;
+    for (k = 0; k < CEM_N; k++)
+        if (cem_tab[k].wm && cem_tab[k].handle && cem_tab[k].kind != K_PASS)
+            any = 1;
+    if (!any) {
+        cem_hl_age();
+        return;
+    }
+    if (!cem_inram(mgr))
+        return;
+    p = (u32 *)W32(mgr + 4);
+    end = (u32 *)W32(mgr + 8);
+    if (!cem_inram((u32)p) || end < p || end - p > 512)
+        return;
+    for (; p < end; p++) {
+        cont = *p;
+        if (!cem_inram(cont) || W32(cont + CON_TYPE) != 0)
+            continue;
+        am = cont - 8;
+        data = W32(am + HB_DATA);
+        n = W32(am + HB_COUNT);
+        if (!cem_inram(data) || n > 16)
+            continue;
+        for (i = 0; i < n; i++) {
+            h = data + HB_SIZE * i;
+            if (!W32(h + HB_ON) || !cem_inram(node = W32(h + HB_NODE)) || !W8(node + ND_ON))
+                continue;
+            dmg = WF(h + HB_DMG);
+            if (!(dmg > 0.0f && dmg < 1000.0f))
+                continue;                               // a windbox / a 0-damage detector, or not a number
+            part = W32(h + HB_PART) & 0xFF;
+            for (j = 0; j < 4; j++)
+                nb[j] = WF(node + ND_BOX + 4 * j);
+            if (!(nb[0] <= nb[2] && nb[1] <= nb[3] && nb[2] - nb[0] < 2000.0f && nb[3] - nb[1] < 2000.0f))
+                continue;
+            cem_hl_seen(am, part);
+            for (k = 0; k < CEM_N; k++) {
+                cem_ent *e = &cem_tab[k];
+                if (!e->wm || !e->handle || e->kind == K_PASS || !cem_hit_box(e, nb, &hx, &hy))
+                    continue;
+                if (cem_hl_find(am, part, k) >= 0 || !cem_hl_add(am, part, k))
+                    continue;
+                cem_credit(k, cont, dmg, hx, hy);
+            }
+        }
+    }
+    cem_hl_age();
+}
+
+// ------------------------------------------------------------------- v3.3.4 (cem14): a ball's sweep, a block's place
+// The user: "throwing a pillar projectile into a pillar while another one is forming results in a 2nd pillar being made
+// inside of the first one". A ball whose step starts inside a box that grew over it meets nothing (the game's line test
+// meets lines from their front only: the box's faces look out), and its pillar was made on the floor under the other
+// one. CEM_SWEEP: the ball's step (X0, Y0) -> (X1, Y1) against every live solid box / slab: the first face it crosses
+// in, or, from inside one, the face it came in through (back along its step); a slab's drop-through top only when
+// asked (3: falling). Read: 0 none, 10 + the kind (LINE_KIND's: 1 floor, 2 wall, 3 ceiling); then X0 / Y0 read the
+// point, X1 the face's normal X, Y1 the fraction of the step. The ball's entry is freed after (its CEM_OP 0).
+__attribute__((minsize, noinline)) static u32 cem_sweep(cem_ent *self, u32 mode)
+{
+    float p0x = self->req[0], p0y = self->req[1], dx = self->req[2] - p0x, dy = self->req[3] - p0y;
+    float best = 2.0f, bx = 0.0f, by = 0.0f, bn = 0.0f, t, to, t1, t2, tx0, tx1, ty0, ty1;
+    u32 bk = 0;
+    int i, fx;
+    const float BIG = 1.0e9f;
+    if (dx == 0.0f && dy == 0.0f)
+        return 0;
+    for (i = 0; i < CEM_N; i++) {
+        cem_ent *e = &cem_tab[i];
+        const float *b = e->box;
+        if (e == self || !e->wm || !e->handle || (e->kind != K_SOLID && e->kind != K_SLAB))
+            continue;
+        // the step's line through the box (its slabs): in at t (its last face crossed in), out at to; a start inside
+        // the box has t < 0: the face it came in through, back along the step
+        tx0 = -BIG; tx1 = BIG; ty0 = -BIG; ty1 = BIG;
+        if (dx != 0.0f) {
+            t1 = (b[0] - p0x) / dx; t2 = (b[2] - p0x) / dx;
+            tx0 = t1 < t2 ? t1 : t2; tx1 = t1 < t2 ? t2 : t1;
+        } else if (p0x <= b[0] || p0x >= b[2]) {
+            continue;
+        }
+        if (dy != 0.0f) {
+            t1 = (b[1] - p0y) / dy; t2 = (b[3] - p0y) / dy;
+            ty0 = t1 < t2 ? t1 : t2; ty1 = t1 < t2 ? t2 : t1;
+        } else if (p0y <= b[1] || p0y >= b[3]) {
+            continue;
+        }
+        t = tx0 > ty0 ? tx0 : ty0;
+        to = tx1 < ty1 ? tx1 : ty1;
+        if (t > to || t > 1.0f || to <= 0.0f)
+            continue;
+        fx = tx0 > ty0 ? (dx > 0.0f ? 0 : 1) : (dy > 0.0f ? 2 : 3);    // left, right, bottom, top
+        if (fx == 3 && e->kind == K_SLAB && !(mode & 2))
+            continue;                                   // a slab's top: drop-through (met falling only)
+        if ((t < 0.0f ? 0.0f : t) < best) {
+            best = t < 0.0f ? 0.0f : t;
+            bx = cem_clamp(p0x + t * dx, b[0], b[2]);
+            by = cem_clamp(p0y + t * dy, b[1], b[3]);
+            bn = fx == 0 ? -1.0f : fx == 1 ? 1.0f : 0.0f;
+            bk = fx == 3 ? 1 : fx == 2 ? 3 : 2;
+        }
+    }
+    if (best > 1.0f)
+        return 0;
+    self->box[0] = bx;
+    self->box[1] = by;
+    self->box[2] = bn;
+    self->box[3] = best;
+    return 10 + bk;
+}
+
+// CEM_FINAL (write the family: 0 none): the box written (X0 - Y1) is this block's full size (where it will stand
+// grown), kept while its entry lives. CEM_PLACE (write g + 8 x k): the box written is the block's full size as it would
+// be made; g its base (1 its left side on the surface, growing +X; 2 its right side, -X; 3 its bottom, +Y; 4 its top,
+// -Y; 0 / 5 its middle), k the way its ball flew (1 - 16: (k - 1) x 22.5 - 180 degrees; 0 none). While it overlaps
+// another block's full size (not of its family; 0.25 of slack), it is moved out of that block through the face its
+// ball came from (back along k from its base's middle: the face of the other block it crosses first going back; with
+// no k, the face its growth points to: +X / -X / +Y / -Y, its middle up), its far side on that face; 6 moves at most.
+// Read: 1 placed as it was, 2 moved (X0 - Y1 read the moved box while it has no collision yet), 3 refused (it would
+// still overlap: the block isn't made), 0 no entry. The box placed is its full size from then on
+static const float DIR16[16][2] = {
+    {-1.0f, 0.0f}, {-0.9239f, -0.3827f}, {-0.7071f, -0.7071f}, {-0.3827f, -0.9239f}, {0.0f, -1.0f},
+    {0.3827f, -0.9239f}, {0.7071f, -0.7071f}, {0.9239f, -0.3827f}, {1.0f, 0.0f}, {0.9239f, 0.3827f},
+    {0.7071f, 0.7071f}, {0.3827f, 0.9239f}, {0.0f, 1.0f}, {-0.3827f, 0.9239f}, {-0.7071f, 0.7071f},
+    {-0.9239f, 0.3827f}};
+static const float PLACE_TOL = 0.25f;
+
+static s16 cem_q(float v)                     // to eighths of a unit, rounded
+{
+    return (s16)(v * 8.0f + (v < 0.0f ? -0.5f : 0.5f));
+}
+
+static void cem_fin(int i, float *f)
+{
+    int k;
+    for (k = 0; k < 4; k++)
+        f[k] = (float)cem_xt[i].fin[k] * 0.125f;
+}
+
+__attribute__((minsize, noinline)) static int cem_overlap_fin(int self, const float *n)
+{
+    int i;
+    u32 fam = cem_xt[self].fam;
+    float f[4];
+    for (i = 0; i < CEM_N; i++) {
+        if (i == self || !cem_tab[i].wm || !cem_xt[i].has_fin || (fam && cem_xt[i].fam == fam))
+            continue;
+        cem_fin(i, f);
+        if (n[0] < f[2] - PLACE_TOL && n[2] > f[0] + PLACE_TOL && n[1] < f[3] - PLACE_TOL && n[3] > f[1] + PLACE_TOL)
+            return i;
+    }
+    return -1;
+}
+
+__attribute__((minsize, noinline)) static u32 cem_place(cem_ent *self, u32 code)
+{
+    int k = self - cem_tab, it, o, face;
+    u32 g = code % 8, w = code / 8;
+    float n[4], px, py, dx = 0.0f, dy = 0.0f, sx, sy, sh;
+    const float BIG = 1.0e9f;
+    int moved = 0;
+    for (it = 0; it < 4; it++)
+        n[it] = self->req[it];
+    cem_norm(n);
+    if (w >= 1 && w <= 16) {
+        dx = DIR16[w - 1][0];
+        dy = DIR16[w - 1][1];
+    }
+    for (it = 0; it < 6; it++) {
+        float f[4];
+        if ((o = cem_overlap_fin(k, n)) < 0)
+            break;
+        cem_fin(o, f);
+        if (dx != 0.0f || dy != 0.0f) {
+            px = g == 1 ? n[0] : g == 2 ? n[2] : 0.5f * (n[0] + n[2]);
+            py = g == 3 ? n[1] : g == 4 ? n[3] : 0.5f * (n[1] + n[3]);
+            // back along the ball's way from its base: the other block's face it crosses first (one it is already
+            // past on that side: that one)
+            sx = dx > 0.0f ? (px - f[0]) / dx : dx < 0.0f ? (px - f[2]) / dx : BIG;
+            sy = dy > 0.0f ? (py - f[1]) / dy : dy < 0.0f ? (py - f[3]) / dy : BIG;
+            if (sx <= sy)
+                face = dx > 0.0f ? 0 : 1;               // its left / right face
+            else
+                face = dy > 0.0f ? 2 : 3;               // its bottom / top
+        } else {
+            face = g == 1 ? 1 : g == 2 ? 0 : g == 4 ? 2 : 3;
+        }
+        if (face == 0) { sh = f[0] - n[2]; n[0] += sh; n[2] += sh; }
+        else if (face == 1) { sh = f[2] - n[0]; n[0] += sh; n[2] += sh; }
+        else if (face == 2) { sh = f[1] - n[3]; n[1] += sh; n[3] += sh; }
+        else { sh = f[3] - n[1]; n[1] += sh; n[3] += sh; }
+        moved = 1;
+    }
+    if (cem_overlap_fin(k, n) >= 0) {
+        cem_count[1]++;
+        return 3;
+    }
+    for (it = 0; it < 4; it++) {
+        cem_xt[k].fin[it] = cem_q(n[it]);
+        if (!self->handle)
+            self->box[it] = n[it];
+    }
+    cem_xt[k].has_fin = 1;
+    return moved ? 2 : 1;
+}
+
+__attribute__((minsize, noinline)) static float cem_var_x(u32 wm, u32 idx, u32 write, float val)
+{
+    cem_ent *e;
+    float r;
+    cem_x *x;
+    e = cem_find(wm, write != 0 && idx != 0x3EA && idx != 0x3EB && idx != 0x3EC);
+    if (!e)
+        return 0.0f;
+    x = &cem_xt[e - cem_tab];
+    if (write)
+        e->seen = cem_frame;
+    if (idx == 0x3E9) {                             // CEM_DMG: write his slot; read others' damage (then 0)
+        if (write) {
+            x->owner = val >= 0.0f && val < 8.0f ? (u8)((u32)(val + 0.5f) + 1) : 0;
+            return val;
+        }
+        r = x->dmg;
+        x->dmg = 0.0f;
+        return r;
+    }
+    if (idx == 0x3EA) {                             // CEM_DMG_OWN: read his own attacks' damage (then 0)
+        r = x->own;
+        x->own = 0.0f;
+        return r;
+    }
+    if (idx == 0x3EB || idx == 0x3EC)
+        return cem_hit_pt[idx - 0x3EB];                 // CEM_HIT_X / CEM_HIT_Y: the latest hit's point
+    if (idx == 0x3ED) {                             // CEM_FINAL: write the family; the box written is its full size
+        if (write) {
+            float b[4];
+            int i;
+            for (i = 0; i < 4; i++)
+                b[i] = e->req[i];
+            cem_norm(b);
+            for (i = 0; i < 4; i++)
+                x->fin[i] = cem_q(b[i]);
+            x->fam = val > 0.5f ? (u8)(u32)(val + 0.5f) : 0;
+            x->has_fin = 1;
+            return val;
+        }
+        return (float)x->has_fin;
+    }
+    if (write)                                      // CEM_PLACE / CEM_SWEEP: run now, the answer read after
+        x->res = (u8)(idx == 0x3EE ? cem_place(e, val > 0.5f ? (u32)(val + 0.5f) : 0)
+                                   : cem_sweep(e, val > 0.5f ? (u32)(val + 0.5f) : 0));
+    return (float)x->res;
+}
+
 // the user_entry variables (from the acmd_ext cave's hv_var chain): r3 WorkModule, r4 index, r5 write, f1 value
 float cem_var(u32 wm, u32 idx, u32 write, float val)
 {
@@ -774,6 +1209,8 @@ float cem_var(u32 wm, u32 idx, u32 write, float val)
     int op;
     if (idx >= 0x3E2 && idx <= 0x3E5)
         return cem_hud_var(wm, idx, write, val);
+    if (idx >= 0x3E9 && idx <= 0x3EF)                   // v3.3.4 (cem14): damage, full size, placement, sweep
+        return cem_var_x(wm, idx, write, val);
     if (idx == 0x3E7)                                   // v3.3.1: CEM_HITID (read only)
         return (float)cem_hit_ids(wm);
     if (idx == 0x3E8) {                                 // v3.3.2: CEM_HITGROUP (write: join / stay; 0 leave)
@@ -816,6 +1253,7 @@ float cem_var(u32 wm, u32 idx, u32 write, float val)
         cem_drop(e);
         e->wm = 0;                                      // the entry freed
         e->status = ST_NONE;
+        cem_x_clear(e - cem_tab);
         return 0.0f;
     }
     return 0.0f;
@@ -832,13 +1270,14 @@ void cem_tick(void)
             cem_drop(e);
             e->wm = 0;
             e->status = ST_NONE;
+            cem_x_clear(i);
             cem_count[3]++;
         }
     }
 }
 
 // the ground manager's init (each stage): the old handles are gone
-void cem_reset(void)
+__attribute__((minsize)) void cem_reset(void)
 {
     int i;
     for (i = 0; i < HG_M; i++)
@@ -849,7 +1288,10 @@ void cem_reset(void)
     for (i = 0; i < CEM_N; i++) {
         cem_tab[i].wm = cem_tab[i].handle = cem_tab[i].ground = cem_tab[i].kind = 0;
         cem_tab[i].status = ST_NONE;
+        cem_x_clear(i);
     }
+    for (i = 0; i < HL_N; i++)
+        cem_hls[i].am = 0;
     cem_live = 0;
     cem_count[6]++;
 }
@@ -933,7 +1375,7 @@ u32 cem_fade_wm[8];                   // the WorkModule it was for (a new fighte
 u32 cem_fade_in[8];                   // tests: 1 when something was in the rect this frame
 float cem_fade_rect[8][4];            // tests: the column's screen rect
 
-static int col_hit(u32 panel, const float *r)
+__attribute__((minsize)) static int col_hit(u32 panel, const float *r)
 {
     u32 fm = W32(FM_PTR), g, j;
     for (j = 0; j < 8; j++) {
@@ -970,7 +1412,7 @@ static int col_hit(u32 panel, const float *r)
 // frame, damage_info_param) both ways, never faster; (2) its faded floor is HUD_FADE_FLOOR (40 alpha), not the
 // game's 0.2 x 75 = 15, which looked like nothing at all
 #define HUD_FADE_FLOOR 40
-u32 cem_fade_step(u32 panel, u32 i, u32 hud, u32 wm)
+__attribute__((minsize)) u32 cem_fade_step(u32 panel, u32 i, u32 hud, u32 wm)
 {
     float mn = WF(DIP_FADE_MIN), fr = WF(DIP_FADE_FRAMES), rate, f, t, pf, *r = cem_fade_rect[i];
     float a = WF(hud + 0x5C), d = WF(hud + 0x68), tx = WF(hud + 0x6C), ty = WF(hud + 0x70);
@@ -1008,7 +1450,7 @@ u32 cem_fade_step(u32 panel, u32 i, u32 hud, u32 wm)
     return (u32)((float)HUD_ALPHA * (1.0f - f) + 0.5f);
 }
 
-static cem_hud_ent *hud_find(u32 wm, int make)
+__attribute__((minsize)) static cem_hud_ent *hud_find(u32 wm, int make)
 {
     int i;
     cem_hud_ent *old = &cem_hud[0];
@@ -1106,7 +1548,7 @@ u32 cem_fill_frame(u32 word)
     return 1 + (FILL_STEPS * shots + max / 2) / max;
 }
 
-void cem_panel(u32 panel)
+__attribute__((minsize)) void cem_panel(u32 panel)
 {
     u32 i, k;
     for (i = 0; i < 8; i++) {

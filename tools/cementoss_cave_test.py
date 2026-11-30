@@ -605,6 +605,11 @@ def main():
     hitid_checks(e, var, hv['acc_of'])
     hitgroup_checks(e, var, hv['acc_of'], syms)
     hitgroup_pass_checks(e, var, syms)
+    check('hook v3.3.4: 0x02FF5118 was the game\'s bl 0x02C117F4 (the battle step\'s pair pass), now bl cem_pair_hook',
+          (bimg.w(C.PAIR_SITE), pimg.w(C.PAIR_SITE)), (C.bl(C.PAIR_SITE, C.PAIR_UPDATE),
+                                                       C.bl(C.PAIR_SITE, syms['cem_pair_hook'])))
+    hitpass_checks(e, var, syms, ent_of)
+    sweep_place_checks(e, var, syms, ent_of)
     # ---- the reset per stage
     old_ent = ent_of(WM)
     check('reset: before, the first box\'s entry is there', old_ent != 0, True)
@@ -1070,6 +1075,265 @@ def hitgroup_pass_checks(e, var, syms):
     check('hitgroup pass: another fighter\'s and an item\'s attack against the same fighter (hit by the group): the '
           'pass lets both through (not members: the game\'s own search)', len(met), 2)
     e.mu.hook_del(h)
+
+
+def stub_ret(e, value):
+    """a function returning value (lis / ori r3; blr)"""
+    a = e.alloc(0x10, b'\0')
+    e.mu.mem_write(a, struct.pack('>3I', 0x3C600000 | (value >> 16), 0x60630000 | (value & 0xFFFF), 0x4E800020))
+    return a
+
+
+def team_obj(e, team, owner, hits_self=0):
+    """the team object a collision container keeps at +0x20 (0x02C0F180 calls its vt +0x44, +0x14 the team, +0x34 the
+    owner)"""
+    vt = e.alloc(0x60, b'\0')
+    for o, v in ((0x14, team), (0x34, owner), (0x44, hits_self)):
+        e.setw(vt + o, stub_ret(e, v & 0xFFFFFFFF))
+    t = e.alloc(0x10, b'\0')
+    e.setw(t, vt)
+    return t
+
+
+def hitpass_checks(e, var, syms, ent_of):
+    """v3.3.4 (cem14; the user: "the cement blocks aren't breakable to opponents"): cem_hitpass over a collision manager's
+    attack list (list 0: +4 / +8), each container an AttackModule + 8 (+0x14 type 0, +0x18 the object, +0x20 its team
+    object; the AttackModule's +0x3C hitboxes of 0x84 at +0x40: +0x18 damage, +0x68 the node, +0x6C on, +0x74 the Part;
+    a node's box +0x18 - +0x24, +0x3C on); the team test is the game's own 0x02C0F180 against the owner's hurt container
+    (his HitModule [acc +0x58] + 8). A pillar, a slab and the stairs (real boxes), owned by slot 0"""
+    mgr = e.alloc(0x40, b'\0')
+    lst = e.alloc(0x100, b'\0')
+    tick = syms['cem_frame']
+    # the owner (slot 0): his hurt container, team 1
+    own_id = 0x10000000
+    ent = e.ents
+    acc = e.w(ent + 0xC)
+    if not acc:
+        e.fighter(0, -900.0, 0.0)
+        acc = e.w(ent + 0xC)
+    e.mu.mem_write(ent + 0x1E, b'\x04')
+    hm = e.alloc(0x80, b'\0')
+    e.setw(acc + 0x58, hm)
+    hurt = hm + 8
+    e.setw(hurt + 0x14, 1)
+    e.setw(hurt + 0x18, own_id)
+    e.setw(hurt + 0x20, team_obj(e, 1, own_id))
+    blocks = {}
+    for name, op, box in (('pillar', 1, (100.0, 0.0, 130.0, 47.0)), ('slab', 3, (200.0, 10.0, 265.0, 16.5)),
+                          ('stairs', 4, (300.0, 0.0, 340.0, 33.6))):
+        wm = e.alloc(0x40, b'\0')
+        for n, v in zip(('CEM_X0', 'CEM_Y0', 'CEM_X1', 'CEM_Y1'), box):
+            var(n, v, wm)
+        var('CEM_OP', op, wm)
+        var('CEM_DMG', 0, wm)                                       # its owner: slot 0
+        blocks[name] = wm
+
+    def attack(oid, team, owner, hbs, ff=0):
+        """an attack container: hbs = [(damage, part, (cx, cy, r) or a box (x0, y0, x1, y1), on)]"""
+        am = e.alloc(0x60, b'\0')
+        cont = am + 8
+        data = e.alloc(0x84 * len(hbs), b'\0')
+        e.setw(cont + 0x14, 0)
+        e.setw(cont + 0x18, oid)
+        e.setw(cont + 0x20, team_obj(e, team, owner))
+        e.mu.mem_write(cont + 0x26, bytes([ff]))
+        e.setw(am + 0x3C, len(hbs))
+        e.setw(am + 0x40, data)
+        nodes = []
+        for i, (dmg, part, shp, on) in enumerate(hbs):
+            h = data + 0x84 * i
+            node = e.alloc(0x50, b'\0')
+            e.setf(h + 0x18, dmg)
+            e.setw(h + 0x68, node)
+            e.setw(h + 0x6C, 1 if on else 0)
+            e.setw(h + 0x74, part)
+            bx = (shp[0] - shp[2], shp[1] - shp[2], shp[0] + shp[2], shp[1] + shp[2]) if len(shp) == 3 else shp
+            for k, v in enumerate(bx):
+                e.setf(node + 0x18 + 4 * k, v)
+            e.mu.mem_write(node + 0x3C, b'\x01' if on else b'\x00')
+            nodes.append((h, node))
+        return dict(cont=cont, nodes=nodes)
+
+    def run(*atts):
+        e.setw(tick, e.w(tick) + 1)
+        for i, a in enumerate(atts):
+            e.setw(lst + 4 * i, a['cont'])
+        e.setw(mgr + 4, lst)
+        e.setw(mgr + 8, lst + 4 * len(atts))
+        e.call(syms['cem_hitpass'], mgr)
+        return {n: (var('CEM_DMG', None, wm), var('CEM_DMG_OWN', None, wm)) for n, wm in blocks.items()}
+
+    def off(a, on=False):
+        for h, node in a['nodes']:
+            e.setw(h + 0x6C, 1 if on else 0)
+            e.mu.mem_write(node + 0x3C, b'\x01' if on else b'\x00')
+    opp = 0x10010000
+    jab = attack(opp, 2, opp, [(3.0, 0, (98.0, 10.0, 4.0), 1)])
+    got = [run(jab)['pillar'][0] for _ in range(3)]
+    off(jab)
+    got.append(run(jab)['pillar'][0])
+    off(jab, True)
+    got.append(run(jab)['pillar'][0])
+    check('hitpass v3.3.4: an opponent\'s jab (3 %%, a sphere r 4 over the pillar\'s left side) hurts it once while its '
+          'hitbox stays out, again after a frame without it: %s' % got, got, [3.0, 0.0, 0.0, 0.0, 3.0])
+    off(jab)
+    run(jab)
+    corner = attack(opp, 2, opp, [(3.0, 0, (97.0, 50.0, 4.0), 1)])
+    check('hitpass: a sphere whose box meets the pillar\'s top-left corner but whose circle doesn\'t (4.24 from it): no '
+          'hit', run(corner)['pillar'][0], 0.0)
+    smash = attack(opp, 2, opp, [(15.0, 0, (125.0, 30.0, 8.0), 1), (12.0, 0, (128.0, 30.0, 6.0), 1),
+                                 (10.0, 1, (126.0, 20.0, 5.0), 1)])
+    r = [run(smash)['pillar'][0] for _ in range(2)]
+    check('hitpass: a smash: two hitboxes of one Part (15, 12) hit once (the lower id\'s 15), a hitbox of another Part '
+          '(10) on its own: %s' % r, r, [25.0, 0.0])
+    off(smash)
+    run()
+    shot = attack(0x40050000, 2, opp, [(6.0, 0, (210.0, 18.0, 3.0), 1)])
+    got = run(shot)
+    check('hitpass: an opponent\'s projectile (a weapon\'s container, its team / owner the opponent\'s) hurts the slab it '
+          'meets (its top), nothing else: %s' % got, (got['slab'], got['pillar'], got['stairs']), ((6.0, 0.0), (0.0, 0.0),
+                                                                                                    (0.0, 0.0)))
+    check('hitpass: the hit point (CEM_HIT_X / Y): the hitbox\'s centre put into the slab', (var('CEM_HIT_X', None,
+          blocks['slab']), var('CEM_HIT_Y', None, blocks['slab'])), (210.0, 16.5))
+    off(shot)
+    run()
+    over = attack(opp, 2, opp, [(5.0, 0, (320.0, 20.0, 1.5), 1)])                 # the line at x 320: y 16.8
+    under = attack(opp, 2, opp, [(5.0, 0, (330.0, 22.0, 2.0), 1)])                # x 330: y 25.2 (over: 20 - 24)
+    got = (run(over)['stairs'][0], run(under)['stairs'][0])
+    check('hitpass: the stairs: a hitbox over their line (y 18.5 - 21.5 over 16.8) misses, one on the band under it (20 '
+          '- 24 at 25.2) hits: %s' % (got,), got, (0.0, 5.0))
+    off(over)
+    off(under)
+    run()
+    mine = attack(own_id, 1, own_id, [(8.0, 0, (110.0, 40.0, 5.0), 1)])
+    got = run(mine)['pillar']
+    check('hitpass: his own attack (his own object\'s container) is CEM_DMG_OWN (his MSC: x 2), not CEM_DMG: %s' % (got,),
+          got, (0.0, 8.0))
+    off(mine)
+    run()
+    mate = attack(0x10020000, 1, 0x10020000, [(9.0, 0, (110.0, 30.0, 5.0), 1)])
+    ball = attack(0x40060000, 1, own_id, [(5.0, 0, (110.0, 20.0, 5.0), 1)])
+    got = run(mate, ball)['pillar']
+    check('hitpass: a teammate\'s attack (friendly fire off: the game\'s team test 0x02C0F180 skips him) and his own '
+          'ball (owner him) do nothing: %s' % (got,), got, (0.0, 0.0))
+    off(mate)
+    off(ball)
+    run()
+    mate_ff = attack(0x10020000, 1, 0x10020000, [(9.0, 0, (110.0, 30.0, 5.0), 1)], ff=1)
+    check('hitpass: a teammate\'s attack with friendly fire on (the container\'s +0x26) hurts it', run(mate_ff)['pillar'],
+          (9.0, 0.0))
+    off(mate_ff)
+    run()
+    wide = attack(opp, 2, opp, [(7.0, 0, (90.0, 5.0, 210.0, 12.0), 1)])           # a long capsule's box over both
+    got = run(wide)
+    check('hitpass: one hitbox over two blocks hurts each once: %s' % ((got['pillar'][0], got['slab'][0]),),
+          (got['pillar'][0], got['slab'][0]), (7.0, 7.0))
+    off(wide)
+    run()
+    idle = attack(opp, 2, opp, [(7.0, 0, (110.0, 20.0, 5.0), 0), (0.0, 1, (110.0, 20.0, 5.0), 1)])
+    check('hitpass: a hitbox not out (+0x6C 0) and a 0-damage one (a windbox, his blocks\' detector): nothing',
+          run(idle)['pillar'], (0.0, 0.0))
+    jab2 = attack(opp, 2, opp, [(3.0, 0, (98.0, 10.0, 4.0), 1)])
+    e.setw(tick, e.w(tick) + 1)
+    e.setw(lst, jab2['cont'])
+    e.setw(mgr + 4, lst)
+    e.setw(mgr + 8, lst + 4)
+    e.call(syms['cem_pair_hook'], mgr, until=C.PAIR_UPDATE)
+    r3 = e.r(3)
+    check('hitpass: the hook (cem_pair_hook) runs the pass, then goes on to the game\'s pair pass with r3 the manager',
+          (var('CEM_DMG', None, blocks['pillar']), r3), (3.0, mgr))
+    for wm in blocks.values():
+        var('CEM_OP', 0, wm)
+    check('hitpass: the blocks removed: their entries free', [ent_of(wm) for wm in blocks.values()], [0, 0, 0])
+
+
+def sweep_place_checks(e, var, syms, ent_of):
+    """v3.3.4 (cem14; the user: "throwing a pillar projectile into a pillar while another one is forming results in a 2nd
+    pillar being made inside of the first one"): CEM_SWEEP (a ball's step against the live boxes, a start inside one
+    included) and CEM_FINAL / CEM_PLACE (a new block moved out of the others' full size)"""
+    box = e.alloc(0x40, b'\0')
+    for n, v in zip(('CEM_X0', 'CEM_Y0', 'CEM_X1', 'CEM_Y1'), (500.0, 0.0, 530.0, 40.0)):
+        var(n, v, box)
+    var('CEM_OP', 1, box)
+    slab = e.alloc(0x40, b'\0')
+    for n, v in zip(('CEM_X0', 'CEM_Y0', 'CEM_X1', 'CEM_Y1'), (400.0, 10.0, 465.0, 16.5)):
+        var(n, v, slab)
+    var('CEM_OP', 3, slab)
+
+    def sweep(x0, y0, x1, y1, mode=1):
+        b = e.alloc(0x40, b'\0')
+        for n, v in zip(('CEM_X0', 'CEM_Y0', 'CEM_X1', 'CEM_Y1'), (x0, y0, x1, y1)):
+            var(n, v, b)
+        var('CEM_SWEEP', mode, b)
+        r = (var('CEM_SWEEP', None, b),) + tuple(var(n, None, b) for n in ('CEM_X0', 'CEM_Y0', 'CEM_X1', 'CEM_Y1'))
+        var('CEM_OP', 0, b)
+        return r, ent_of(b)
+    got = [sweep(515, 60, 515, 30), sweep(515, 20, 515, 15), sweep(510, 20, 514, 20), sweep(526, 30, 534, 34),
+           sweep(600, 20, 600, 0)]
+    check('sweep v3.3.4: from above onto the box (11 floor at (515, 40), 2/3 of the step); a start inside it falling: its '
+          'top, where it came in (fraction 0); inside moving right: its left side (12, normal -1); inside moving out '
+          'of its right side: the left side it came in through; nothing in the way: 0. The ball\'s entry freed: %s' % got,
+          got, [((11.0, 515.0, 40.0, 0.0, 0.6667), 0), ((11.0, 515.0, 40.0, 0.0, 0.0), 0),
+                ((12.0, 500.0, 20.0, -1.0, 0.0), 0), ((12.0, 500.0, 17.0, -1.0, 0.0), 0),
+                ((0.0, 0.0, 0.0, 0.0, 0.0), 0)])
+    got = [sweep(430, 30, 430, 0, 1)[0][:3], sweep(430, 30, 430, 0, 3)[0][:3], sweep(430, 0, 430, 30, 1)[0][:3]]
+    check('sweep: the slab: falling onto its drop-through top passes (mode 1), met with mode 3 (falling, the ball\'s '
+          'line test\'s own rule); rising into its solid underside: a ceiling (13): %s' % got, got,
+          [(0.0, 0.0, 0.0), (11.0, 430.0, 16.5), (13.0, 430.0, 10.0)])
+    var('CEM_OP', 0, box)
+    var('CEM_OP', 0, slab)
+
+    def final(x0, y0, x1, y1, fam=0):
+        b = e.alloc(0x40, b'\0')
+        for n, v in zip(('CEM_X0', 'CEM_Y0', 'CEM_X1', 'CEM_Y1'), (x0, y0, x1, y1)):
+            var(n, v, b)
+        var('CEM_FINAL', fam, b)
+        return b
+
+    def place(x0, y0, x1, y1, base, way, fam=None):
+        b = e.alloc(0x40, b'\0')
+        for n, v in zip(('CEM_X0', 'CEM_Y0', 'CEM_X1', 'CEM_Y1'), (x0, y0, x1, y1)):
+            var(n, v, b)
+        if fam is not None:
+            var('CEM_FINAL', fam, b)
+        var('CEM_PLACE', base + 8 * way, b)
+        return (var('CEM_PLACE', None, b),) + tuple(var(n, None, b) for n in ('CEM_X0', 'CEM_Y0', 'CEM_X1', 'CEM_Y1')), b
+    old = final(600, 0, 631, 47)
+    made = [old]
+    r1, b1 = place(605, 20, 636, 67, 3, 5)        # its ball straight down onto the growing one's top (20 now)
+    r2, b2 = place(590, 0, 621, 47, 3, 9)         # its ball flying right (0 degrees) onto the floor overlapping it
+    r3, b3 = place(620, 0, 651, 47, 3, 1)         # its ball flying left (180) onto the floor overlapping its right half
+    made += [b1, b2, b3]
+    check('place v3.3.4: a pillar asked inside a growing one\'s full size (600 - 631, 0 - 47): its ball from above -> '
+          'moved onto its full top (2: 47 - 94); a ball from the left onto the floor overlapping it -> beside it on '
+          'the left (569 - 600); one from the right -> on the right (631 - 662): %s' % ([r1, r2, r3],), [r1, r2, r3],
+          [(2.0, 605.0, 47.0, 636.0, 94.0), (2.0, 569.0, 0.0, 600.0, 47.0), (2.0, 631.0, 0.0, 662.0, 47.0)])
+    r4, b4 = place(700, 0, 731, 47, 3, 5)
+    made.append(b4)
+    check('place: nothing in the way: placed as it is (1)', r4, (1.0, 700.0, 0.0, 731.0, 47.0))
+    r5, b5 = place(640, 30, 671, 77, 3, 5)
+    made.append(b5)
+    check('place: the placed blocks\' full sizes count too (the one moved right, 631 - 662): onto its top', r5,
+          (2.0, 640.0, 47.0, 671.0, 94.0))
+    wa = final(800, 0, 826.9, 32.6, fam=17)
+    made.append(wa)
+    r6, b6 = place(820, 0, 846.9, 32.6, 3, 0, fam=17)
+    r7, b7 = place(820, 0, 846.9, 32.6, 3, 0, fam=18)
+    made += [b6, b7]
+    check('place: a wall section of the same use (its family) beside one it overlaps: as it is; of another use (no ball: '
+          'its growth, up): onto its top (eighths of a unit: 32.6 -> 32.625): %s' % ([r6, r7],), list(r6 + r7),
+          [1.0, 820.0, 0.0, 846.9, 32.6, 2.0, 820.0, 32.625, 846.9, 65.225], tol=0.02)
+    row = [final(1000 - 31 * k, 0, 1031 - 31 * k, 47) for k in range(7)]
+    made += row
+    r8, b8 = place(1010, 0, 1041, 47, 3, 9)
+    made.append(b8)
+    check('place: a ball from the left into a row of 7 blocks: moved left past one after another, still inside after 6 '
+          'moves: refused (3)', r8[0], 3.0)
+    for b in made:
+        var('CEM_OP', 0, b)
+    r9, b9 = place(605, 20, 636, 67, 3, 5)
+    var('CEM_OP', 0, b9)
+    check('place: the blocks gone (CEM_OP 0: their entries freed): nothing in the way any more', r9[0], 1.0)
 
 
 def hud_checks(e, syms, ue, var):
