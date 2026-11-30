@@ -11,6 +11,21 @@ from PySide6.QtWidgets import QApplication
 
 from .. import collision as C
 
+# (1.3) the example paths the pictures show (not the test machine's): a Windows user's
+EXAMPLE = {'out': 'C:\\Users\\you\\Documents\\Smash stages\\MyProject',
+           'data': 'C:\\Users\\you\\Documents\\Smash stages\\data',
+           'exe': 'C:\\Users\\you\\Documents\\Smash stages\\cross_f.rpx',
+           'settings': 'C:\\Users\\you\\.sm4sheasystageeditor.json'}
+
+
+def clean_log(w, a):
+    """the log as the pictures show it: the test machine's folders replaced by the example ones"""
+    text = w.bottom.log.toPlainText()
+    for real, ex in ((a.project, EXAMPLE['out']), (a.data, EXAMPLE['data']), (a.exe, EXAMPLE['exe'])):
+        if real:
+            text = text.replace(os.path.abspath(real), ex).replace(real, ex)
+    w.bottom.log.setPlainText(text)
+
 
 def pump(ms=150):
     loop = QEventLoop()
@@ -44,7 +59,8 @@ def run(w, a):
     w.default_docks()
     from .dialogs import (CopyPartsDialog, ImportDialog, NewCloneDialog, ProjectDialog, ShortcutsDialog,
                           StagePicker)
-    dialog('05_project_dialog', ProjectDialog(w, [a.project], {'out': a.project}))
+    dialog('05_project_dialog', ProjectDialog(w, [EXAMPLE['out']], {'out': EXAMPLE['out'], 'data': EXAMPLE['data'],
+                                                                    'exe': EXAMPLE['exe']}))
     w.open_project_path(a.project, a.data, a.exe, pick=False)
     dialog('04_stage_picker', StagePicker(w, w.project))
     w.load_stage('vanilla', a.vanilla or 'BattleField_f', a.form)
@@ -154,7 +170,10 @@ def run(w, a):
     except Exception as e:      # noqa: BLE001
         log.append('save as clone failed: %s' % e)
     w.bottom.setCurrentIndex(1)
+    real_log = w.bottom.log.toPlainText()
+    clean_log(w, a)
     shot('17_saved_as_clone_log')
+    w.bottom.log.setPlainText(real_log)
     # the lighting over time (Battlefield's day / night: light.bin), the timeline
     w.view.cam.side = False
     w.view.frame_all()
@@ -176,7 +195,18 @@ def run(w, a):
         shot('18_animated_stage_playing')
         w.view.set_playing(False)
         w.bottom.setCurrentIndex(0)
-    # the Settings tab (beside Properties), the whole page, and the question Reset all asks
+    # the Settings tab (beside Properties), the whole page, and the question Reset all asks; (1.3) shown with the
+    # example paths (the settings themselves are put back after)
+    import copy
+    from .. import settings as SET
+    real = copy.deepcopy(w.settings)
+    SET.put(w.settings, 'last.out', EXAMPLE['out'])
+    SET.put(w.settings, 'last.data', EXAMPLE['data'])
+    SET.put(w.settings, 'last.exe', EXAMPLE['exe'])
+    SET.put(w.settings, 'recent', [EXAMPLE['out'], EXAMPLE['out'].replace('MyProject', 'Tournament stages')])
+    w.settings_page.refresh()
+    from .settingspage import wrap_path
+    w.settings_page.file_label.setText('Settings file: %s' % wrap_path(EXAMPLE['settings']))
     w.view.cam.side = False
     w.show_settings()
     shot('20_settings')
@@ -190,7 +220,40 @@ def run(w, a):
     pump(300)
     shot('22_reset_settings_question', box)
     box.close()
+    w.settings.clear()
+    w.settings.update(real)
+    w.settings_page.refresh()
     w.props_dock.raise_()
+    # (1.3) the scene tree: Kongo Jungle 64's moving platforms (bound), a group, models and collision linked
+    ed = w.ed
+    if ed.doc.name == '64Jungle':
+        ed.add_group('Starting spawns', nodes=['spawn:%d' % k for k in range(4)])
+        ed.set_parent(['col:COL_00_Platform01_through', 'col:COL_00_Platform02_through'], 'part:stc_BattleStage_set')
+        ed.set_parent(['part:stc_Plant_set', 'part:stc_BattleStage_shadow_set'], 'part:stc_BattleStage_set')
+        ed.set_flag(['part:stc_Background_set'], 'locked', True)
+        log.append('scene tree: %s' % ed.doc.scene.to_json()['parent'])
+    w.view.cam.side = False
+    w.view.seek(0)
+    w.view.frame_all()
+    w.set_grid(show=True, linked=True)
+    w.resizeDocks([w.stage_dock], [430], Qt.Horizontal)
+    sel = ('collision', next((i for i, c in enumerate(ed.doc.lvd.collisions) if C.rigged(c)), 0))
+    ed.select(sel)
+    w.refresh_selection()
+    w.tree.tree.collapseAll()
+    for n, it in w.tree.items.items():
+        if n.startswith(('group:', 'part:')) and it.childCount():
+            it.setExpanded(True)
+    w.tree.tree.scrollToTop()
+    shot('23_scene_tree')
+    # (1.3) the grid in the side view: its own size (5), a major line every 4
+    w.set_grid(show=True, linked=False, size=5.0, major=4)
+    w.toggle_view()
+    ed.select(None)
+    shot('24_grid_side_view')
+    w.toggle_view()
+    w.set_grid(linked=True, size=10.0, major=10)
+    w.default_docks()
     # the layout at the usual screen sizes
     model = paths['dae'] if a.shot_work else None
     probs = layout_pass(w, out, log, model)
@@ -214,6 +277,9 @@ def layout_pass(w, out, log, model=None):
     doc = ed.doc
     sels = [('nothing', None), ('part', ('part', max(doc.parts, key=len))), ('collision', ('collision', 0)),
             ('line', ('line', 0, 0)), ('point', ('vertex', 0, 0)), ('spawn', ('spawn', 0)), ('box', ('camera', 0))]
+    groups = list(doc.scene.data['groups'])
+    if groups:
+        sels.append(('group', ('group', groups[0])))
     old = (w.theme.name, w.theme.scale)
     for look in ('normal', 'large'):
         if look == 'large':

@@ -6,13 +6,15 @@ import math
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF  # noqa: F401
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
 from .. import collision as C
 from .. import formats as FM
 from .. import gl as G
+from .. import grid as GR
+from .. import scene as SC
 
 PICK_PX = 9
 
@@ -74,6 +76,8 @@ class Viewport(QOpenGLWidget):
         self.cursor = None                # (x, y) on the plane
         self.drag = None
         self.preview = {}
+        self.col_move = None              # (collision, dx, dy) while one is dragged in Move mode
+        self.grid = None                  # (1.3) the grid: {'show', 'step', 'major'} (the window sets it)
         self.show = dict(models=True, backgrounds=True, collision=True, points=True, boxes=True, items=True,
                          normals=True, labels=True)
         self.hidden_parts = set()
@@ -103,6 +107,19 @@ class Viewport(QOpenGLWidget):
     def theme(self):
         return self.win.theme
 
+    # ------------------------------------------------------------ (1.3) the scene tree's hidden / locked
+    def visible_parts(self):
+        doc = self.ed.doc
+        return {n for n in doc.parts if n not in self.hidden_parts and not doc.scene.hidden('part:' + n)}
+
+    def _shown(self, nid, pick=False):
+        """drawn (not hidden in the scene tree), and for picking not locked either"""
+        sc = self.ed.doc.scene
+        return not sc.hidden(nid) and not (pick and sc.locked(nid))
+
+    def _col_shown(self, c, pick=False):
+        return self._shown('col:' + c.name, pick)
+
     # ------------------------------------------------------------ GL
     def initializeGL(self):
         try:
@@ -125,8 +142,8 @@ class Viewport(QOpenGLWidget):
             fbo = self.ctx.detect_framebuffer(self.defaultFramebufferObject())
             fbo.use()
             self.cam.far_layers = self.show['backgrounds']
-            visible = set(self.ed.doc.parts) - self.hidden_parts if self.show['models'] else set()
-            sel = [self.ed.sel[1]] if self.ed.sel and self.ed.sel[0] == 'part' else []
+            visible = self.visible_parts() if self.show['models'] else set()
+            sel = [SC.key(n) for n in self.ed.selected_nodes() if SC.kind(n) == 'part']
             self.renderer.draw(self.ed.doc, self.cam, int(w * dpr), int(h * dpr), int(self.frame), visible,
                                self.show['backgrounds'], sel, self.preview, clear=self.theme.c['viewport'], fbo=fbo,
                                lights=self.lights if self.stage_lighting else None, loop=self.loop)
@@ -138,18 +155,21 @@ class Viewport(QOpenGLWidget):
     def col_offset(self, c):
         """(dx, dy) a collision's points are drawn at: a rigged collision's points are relative to its link's start
         (use_start), which follows its part's bone when the animation plays"""
+        mv = self.col_move if self.col_move and self.col_move[0] is c else None
+        extra = (mv[1], mv[2]) if mv else (0.0, 0.0)
         if not (C.rigged(c) and c.use_start):
-            return (0.0, 0.0)
-        off = (float(c.start[0]), float(c.start[1]))
+            return extra
+        off = (float(c.start[0]) + extra[0], float(c.start[1]) + extra[1])
         if self.playing or self.frame:
             part = self._link_part(c)
             if part is not None and self.renderer is not None:
                 pm = self.renderer.model(part.name)
                 if pm is not None and pm.bones and pm.anim is not None:
                     w = pm.bone_matrices(int(self.frame), self.loop)
-                    if w:
-                        rest = FM.bone_worlds(pm.bones)[0]
-                        off = (off[0] + float(w[0][0, 3] - rest[0, 3]), off[1] + float(w[0][1, 3] - rest[1, 3]))
+                    bi = next((k for k, b in enumerate(pm.bones) if c.bone and b.name == c.bone), 0)
+                    if w and bi < len(w):
+                        rest = FM.bone_worlds(pm.bones)[bi]
+                        off = (off[0] + float(w[bi][0, 3] - rest[0, 3]), off[1] + float(w[bi][1, 3] - rest[1, 3]))
         return off
 
     def _link_part(self, c):
@@ -190,25 +210,31 @@ class Viewport(QOpenGLWidget):
         lv = self.ed.doc.lvd
         sel = self.ed.sel
         th = self.theme
+        self.multi = set(self.ed.multi)
+        self._paint_grid(p, w, h)
         if self.show['boxes']:
             for kind, items, key, style, label in (('blast', lv.blast, 'blast', Qt.DashDotLine, 'Blast zone'),
                                                    ('camera', lv.camera, 'camera', Qt.DashLine, 'Camera')):
                 for k, b in enumerate(items):
+                    if not self._shown('%s:%d' % (kind, k)):
+                        continue
                     pts, front = self.P([(b.left, b.top), (b.right, b.top), (b.right, b.bottom), (b.left, b.bottom)])
                     if not front.all():
                         continue
-                    on = sel == (kind, k)
+                    on = sel == (kind, k) or '%s:%d' % (kind, k) in self.multi
                     p.setPen(self._pen('select' if on else key, 3 if on else 1.5, style))
                     p.setBrush(Qt.NoBrush)
                     p.drawPolygon(QPolygonF(pts))
                     self._label(p, pts[0], label, key)
         if self.show['items']:
             for k, it in enumerate(lv.items):
+                if not self._shown('item:%d' % k):
+                    continue
                 for s, sec in enumerate(it.sections):
                     pts, front = self.P(sec.points)
                     if len(pts) < 2 or not front.all():
                         continue
-                    on = sel is not None and sel[0] == 'item' and sel[1] == k
+                    on = sel is not None and sel[0] == 'item' and sel[1] == k or 'item:%d' % k in self.multi
                     p.setPen(self._pen('select' if on else 'item', 2, Qt.DotLine))
                     p.drawPolyline(QPolygonF(pts))
                     for q in pts:
@@ -218,14 +244,17 @@ class Viewport(QOpenGLWidget):
                         self._label(p, pts[0], 'Items', 'item')
         if self.show['collision']:
             for ci, c in enumerate(lv.collisions):
-                self._paint_collision(p, ci, c, sel)
+                if self._col_shown(c):
+                    self._paint_collision(p, ci, c, sel)
         if self.show['points']:
             for kind, items, key in (('spawn', lv.spawns, 'spawn'), ('respawn', lv.respawns, 'respawn')):
                 for k, pt in enumerate(items):
+                    if not self._shown('%s:%d' % (kind, k)):
+                        continue
                     (q,), front = self.P([(pt.x, pt.y)])
                     if not front.all():
                         continue
-                    on = sel == (kind, k)
+                    on = sel == (kind, k) or '%s:%d' % (kind, k) in self.multi
                     r = 9 * th.scale
                     p.setPen(self._pen('select' if on else key, 3 if on else 2))
                     p.setBrush(self.theme.color('label_bg'))
@@ -257,6 +286,43 @@ class Viewport(QOpenGLWidget):
                 self._label(p, qs[0], 'start (click it to close the outline)', key)
         self._paint_hud(p, w, h)
 
+    def grid_lines(self):
+        """(1.3) what the grid draws now (grid.lines), or None when it is off"""
+        g = self.grid
+        if not g or not g.get('show'):
+            return None
+        return GR.lines(self.cam, self.width(), self.height(), g['step'], g['major'],
+                        min_px=GR.MIN_PX * self.theme.scale)
+
+    def _paint_grid(self, p, w, h):
+        """the grid on the z = 0 plane, before (under) everything else of the overlay: thin minor lines, brighter
+        major lines, the x = 0 / y = 0 axes brighter and thicker still; in 3D fading with the distance"""
+        g = self.grid_lines()
+        self._grid_drawn = g
+        if g is None or not len(g['segs']):
+            return
+        segs = g['segs']
+        q, front = self.cam.project(segs.reshape(-1, 3), w, h)
+        q = q.reshape(-1, 2, 2)
+        front = front.reshape(-1, 2)
+        th = self.theme
+        widths = (0.8, 1.4, 2.0)
+        strength = (0.75, 1.0, 1.0)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, False)
+        for kind_ in (0, 1, 2):
+            col = QColor(th.color('grid_major' if kind_ else 'grid'))
+            for i in np.nonzero((g['kind'] == kind_) & front.all(1))[0]:
+                a = float(g['alpha'][i])
+                if a <= 0.02:
+                    continue
+                c = QColor(col)
+                c.setAlphaF(min(1.0, c.alphaF() * a * strength[kind_]))
+                p.setPen(QPen(c, th.line_width(widths[kind_]), Qt.SolidLine, Qt.FlatCap))
+                (x0, y0), (x1, y1) = q[i]
+                p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
+        p.restore()
+
     def _paint_collision(self, p, ci, c, sel):
         n = C.line_count(c)
         if n == 0:
@@ -264,13 +330,14 @@ class Viewport(QOpenGLWidget):
         pts, front = self.CP(c)
         off = self.col_offset(c)
         drop = C.drop_through(c)
-        col_sel = sel is not None and sel[0] in ('collision', 'line', 'vertex') and sel[1] == ci
+        in_multi = 'col:' + c.name in self.multi
+        col_sel = sel is not None and sel[0] in ('collision', 'line', 'vertex') and sel[1] == ci or in_multi
         for i in range(n):
             if not (front[i] and front[i + 1]):
                 continue
             t = 'soft' if drop else C.line_type(c.normals[i]) if i < len(c.normals) else 'floor'
             style = {'floor': Qt.SolidLine, 'soft': Qt.DashLine, 'wall': Qt.DashDotLine, 'ceiling': Qt.DotLine}[t]
-            on = sel == ('line', ci, i) or sel == ('collision', ci)
+            on = sel == ('line', ci, i) or sel == ('collision', ci) or in_multi
             if on:
                 p.setPen(self._pen('select', 7))
                 p.drawLine(pts[i], pts[i + 1])
@@ -332,7 +399,10 @@ class Viewport(QOpenGLWidget):
                  {'select': 'Select: click to pick, drag to move',
                   'draw': 'Draw %s: click to add points, Enter to finish, Esc to cancel'
                           % ('drop-through platform' if self.draw_kind == 'drop' else 'solid collision'),
-                  'move': 'Move part: drag (Shift: in depth)'}[self.mode]]
+                  'move': 'Move: drag a part (Shift: in depth) or a collision line'}[self.mode]]
+        gd = getattr(self, '_grid_drawn', None)
+        if gd is not None:
+            lines.append(GR.describe(gd))
         if self.playing or self.frame:
             lines.append('frame %d of %d%s' % (int(self.frame), self.length, '  (playing, %gx)' % self.speed
                                                if self.playing else ''))
@@ -380,17 +450,23 @@ class Viewport(QOpenGLWidget):
         if self.show['points']:
             for kind, items in (('spawn', lv.spawns), ('respawn', lv.respawns)):
                 for k, pt in enumerate(items):
+                    if not self._shown('%s:%d' % (kind, k), True):
+                        continue
                     (q,), fr = self.P([(pt.x, pt.y)])
                     if fr.all():
                         consider((kind, k), math.dist((q.x(), q.y()), (x, y)) - 4)
         if self.show['collision']:
             for ci, c in enumerate(lv.collisions):
+                if not self._col_shown(c, True):
+                    continue
                 pts, fr = self.CP(c)
                 for vi, q in enumerate(pts):
                     if fr[vi]:
                         consider(('vertex', ci, vi), math.dist((q.x(), q.y()), (x, y)) - 3)
             if best is None:
                 for ci, c in enumerate(lv.collisions):
+                    if not self._col_shown(c, True):
+                        continue
                     pts, fr = self.CP(c)
                     for i in range(C.line_count(c)):
                         if fr[i] and fr[i + 1]:
@@ -399,6 +475,8 @@ class Viewport(QOpenGLWidget):
                             consider(('line', ci, i), d)
         if best is None and self.show['items']:
             for k, it in enumerate(lv.items):
+                if not self._shown('item:%d' % k, True):
+                    continue
                 for s, sec in enumerate(it.sections):
                     pts, fr = self.P(sec.points)
                     for pi, q in enumerate(pts):
@@ -407,6 +485,8 @@ class Viewport(QOpenGLWidget):
         if best is None and self.show['boxes']:
             for kind, items in (('camera', lv.camera), ('blast', lv.blast)):
                 for k, b in enumerate(items):
+                    if not self._shown('%s:%d' % (kind, k), True):
+                        continue
                     pts, fr = self.P([(b.left, b.top), (b.right, b.top), (b.right, b.bottom), (b.left, b.bottom)])
                     if not fr.all():
                         continue
@@ -422,7 +502,7 @@ class Viewport(QOpenGLWidget):
         self.makeCurrent()
         dpr = self.devicePixelRatioF()
         try:
-            visible = set(self.ed.doc.parts) - self.hidden_parts
+            visible = {n for n in self.visible_parts() if not self.ed.node_locked('part:' + n)}
             name = self.renderer.pick(self.ed.doc, self.cam, int(self.width() * dpr), int(self.height() * dpr),
                                       x * dpr, y * dpr, int(self.frame), visible, self.show['backgrounds'])
         finally:
@@ -459,6 +539,14 @@ class Viewport(QOpenGLWidget):
             self.update()
             return
         if self.mode == 'move':
+            h = self.hit(x, y)
+            if h is not None and h[0] in ('line', 'vertex') and wp is not None:
+                c = self.ed.doc.lvd.collisions[h[1]]
+                self.ed.select(('collision', h[1]))
+                self.picked.emit()
+                self.drag = ('colmove', h[1], wp)
+                self.col_move = (c, 0.0, 0.0)
+                return
             name = self.pick_part(x, y)
             if name is None and self.ed.sel and self.ed.sel[0] == 'part':
                 name = self.ed.sel[1]          # dragging beside it moves the selected part
@@ -469,6 +557,25 @@ class Viewport(QOpenGLWidget):
                 self.drag = ('part', name, wp, (x, y), bool(e.modifiers() & Qt.ShiftModifier))
             return
         h = self.hit(x, y)
+        if e.modifiers() & Qt.ControlModifier:
+            # (1.3) Ctrl+click: one more selected (or one less), as in the scene tree
+            got = h
+            if got is None:
+                name = self.pick_part(x, y)
+                got = ('part', name) if name else None
+            if got is not None:
+                if got[0] in ('camera', 'blast', 'item'):
+                    got = got[:2]
+                nid = SC.node_of(self.ed.doc, got)
+                have = self.ed.selected_nodes()
+                if nid in have:
+                    have.remove(nid)
+                else:
+                    have.append(nid)
+                first = SC.sel_of(self.ed.doc, have[0]) if have else None
+                self.ed.select(first, have[1:])
+                self.picked.emit()
+            return
         if h is None:
             name = self.pick_part(x, y)
             self.ed.select(('part', name) if name else None)
@@ -514,6 +621,13 @@ class Viewport(QOpenGLWidget):
             self._drag_edit(h, start, wp, prev)
             self.drag = ('edit', h, start, wp)
             self.ed.changed('drag')
+            return
+        if d[0] == 'colmove':
+            dx, dy = wp[0] - d[2][0], wp[1] - d[2][1]
+            if self.ed.snap:
+                dx, dy = round(dx / self.ed.snap) * self.ed.snap, round(dy / self.ed.snap) * self.ed.snap
+            self.col_move = (self.col_move[0], dx, dy)
+            self.update()
             return
         if d[0] == 'part':
             name, start, (sx, sy), depth = d[1], d[2], d[3], d[4]
@@ -571,6 +685,11 @@ class Viewport(QOpenGLWidget):
                                 'blast': 'blast zone'}.get(d[1][0], 'move'))
             else:
                 self.ed.cancel()
+        elif d[0] == 'colmove':
+            _c, dx, dy = self.col_move
+            self.col_move = None
+            if abs(dx) > 1e-9 or abs(dy) > 1e-9:
+                self.win.run(lambda: self.ed.move_collision(d[1], dx, dy, self.win.move_collision_too()))
         elif d[0] == 'part' and self.preview:
             name, m = next(iter(self.preview.items()))
             self.preview = {}

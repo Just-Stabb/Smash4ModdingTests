@@ -25,10 +25,15 @@ tools/sm4sheasystageeditor/
                                layers; background copies
     copyparts.py               parts (+ their collision) from another stage, texture ids renumbered on a clash
     slicer.py                  a model cut at z = 0 into collision outlines
+    scene.py                   (1.3) the scene tree: node ids, parents, groups, names, hidden / locked (plain JSON kept
+                               in the undo snapshots and the project notes), what a link means in game (bound / baked /
+                               editor only), binding a collision to a part the game's way and back
+    grid.py                    (1.3) the grid's lines for a camera (level of detail, 3D fading and clipping)
     project.py                 Sm4shCloneTool projects: open a clone / a vanilla stage, save, save as a new clone,
                                build; removed parts kept hidden; sm4sheasystageeditor.json
     render.py, gl.py           what to draw (batches, bones, material curves) and the moderngl renderer / camera
-    gui/                       the window: app, mainwindow, viewport (+ overlay), panels, dialogs, theme, icons, shots
+    gui/                       the window: app, mainwindow, viewport (+ overlay), panels, scenetree (1.3), dialogs,
+                               theme, icons, shots
   tests/                       run_all.py, model_writers.py, sm4shcommand_check.cs, package_clean_test.py (repository)
   make_package.py              the standalone zip (the editor + clonetool/: Sm4shCloneTool's package, vendor, Aroma plugin)
 ```
@@ -184,3 +189,26 @@ pack's `sm4shclonetool_pack.json` carry the registry; the executable's marker no
 (`merge.merge`), its stage clones' folders (the editor's edits included) being the pack's own files: made again at the
 new cosmetic id / stage kinds with the edited bytes put back (`docs/sm4shclonetool.md`, "2.2: master executable and
 patch packs"). The master / packs panel is in Sm4shCloneTool's window only (Phase 4: the editor shows it too).
+
+## The scene tree and the grid (1.3)
+
+- **Ids** (`scene.py`): `part:<folder>`, `col:<collision name>`, `spawn:<k>` / `respawn:<k>` / `camera:<k>` /
+  `blast:<k>` / `item:<k>` (index: deleting one shifts the later ids, `Scene.shifted`), `group:<g>`. The tree is
+  `doc.scene.data` (parent map, bone map, groups, labels, hidden, locked, sibling order); `StageDoc.snapshot` keeps a
+  copy for undo; every edit ends with `Scene.sync` (drops what is gone, puts a rigged collision without a place under
+  its link's part). Saved in `sm4sheasystageeditor.json` (`stages/<form>/<name>/tree`); no tree: flat (derived).
+- **Places**: the objects stay in world space in their files (vertices, points); a parent's move is applied to every
+  descendant (`Editor._carry`: parts by `nud_transform`, collisions by `scene.transform_collision` in world space,
+  points). Re-parenting changes no place, so "keeps its world position" holds by construction.
+- **Binding** (`scene.bind` / `unbind`): Kongo Jungle 64's moving platforms are `flags [0, 1, 0, 1]`, subname = the
+  folder (`dyr_MovePlate_01`), `use_start 1`, `start` = the folder's bone at rest (-12.2, 46.24, 0), points relative,
+  `unk3` -1, bone ''. Unbinding and binding its collision again rebuilds the game's file byte for byte (test J). A
+  bone other than the first gets `bone` = its name and `unk3` = its index (the game's link keeps a joint index
+  `+0xA0` and a bone name `+0xA4`: docs/minecraft-world.md's link notes; no game stage uses them: unconfirmed).
+- **In game**: the generic stage class of new slots (StageBaseCafe, update `0x02D1CF9C` -> base update
+  `0x031415C8`) updates the stage models (`0x031591DC` per model) but moves no link (`0x0315EF88` is only called by
+  stage classes' own code): bound collision stays at its start. Motion (1.4) is the patch that moves the links.
+- **Grid** (`grid.py`): lines on z = 0 covering the picture (3D: the plane where the picture's rays meet it, at most
+  2.2 x the camera distance from the target), every `step` (coarser by `major` while the lines would be closer than
+  7 pixels at the target, or more than 400 a direction); 3D: clipped in front of the camera, faded from 45 % of the
+  covered radius. Painted by the viewport's overlay before the collision (so always under it).

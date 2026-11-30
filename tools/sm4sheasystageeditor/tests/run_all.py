@@ -23,7 +23,15 @@ What it checks (results in WORK/results.txt):
      normal and with large text / high contrast (nothing cut off, overlapping, off-screen or out of tab order);
   H. playback (the lighting files, the timeline's elements, the material animations' colour / fade / UV / texture
      swaps, looping); I. the settings (settings_test.py: the Settings tab shows every setting, the file is written and
-     read back, reset / a group's reset / clear recent, projects and game files untouched).
+     read back, reset / a group's reset / clear recent, projects and game files untouched);
+  J. (1.3) the scene tree (scene_checks.py): a stage opens flat with its moving platforms' collisions under their
+     parts, parenting keeps world places, children move with their parents, refusals, groups / names / hidden /
+     locked, undo / redo to the byte, the game's moving-platform binding written (Kongo Jungle 64's own file rebuilt
+     byte for byte), saved in the project and in the package's collision file, read back, an older project flat;
+  K. (1.3) the grid's lines (spacing, majors, axes, zoomed out, 3D fading and clipping);
+  L. (1.3) the Scene panel and the grid in the window (scene_gui_test.py: selection both ways, drops, keys, renaming,
+     undo, filter; the grid drawn under the collision in both views, its toolbar field / action / settings, read back,
+     reset).
 """
 import copy
 import hashlib
@@ -52,6 +60,7 @@ import nut  # noqa: E402
 import omo  # noqa: E402
 import xmb  # noqa: E402
 import model_writers as MW  # noqa: E402
+import scene_checks as SCK  # noqa: E402
 
 RES, FAILS = [], []
 CSC = '/usr/lib/dotnet/sdk/8.0.134/Roslyn/bincore/csc.dll'
@@ -729,7 +738,7 @@ def gui_shots(work, data, exe, shots):
     pngs = sorted(f for f in os.listdir(shots) if f.endswith('.png')) if os.path.isdir(shots) else []
     log = open(os.path.join(shots, 'shots_log.txt')).read() if os.path.exists(os.path.join(shots, 'shots_log.txt')) \
         else r.stderr[-2000:]
-    check('G the window\'s screenshots (%d): %s' % (len(pngs), ', '.join(pngs)), (r.returncode, len(pngs) >= 22),
+    check('G the window\'s screenshots (%d): %s' % (len(pngs), ', '.join(pngs)), (r.returncode, len(pngs) >= 24),
           (0, True))
     check('G the screenshot run\'s edits: imported, copied, saved as a new clone',
           ['imported stc_floating_island_set' in log, 'copied {' in log, 'saved as clone EditedField' in log],
@@ -770,6 +779,36 @@ def settings_checks(work, data):
     shutil.rmtree(sw, ignore_errors=True)
 
 
+# ---------------------------------------------------------------- L. the Scene panel and the grid (1.3)
+def scene_gui_checks(work, data, jungle):
+    if not jungle:
+        check('L the Scene panel test needs Kongo Jungle 64', False)
+        return
+    sw = os.path.join(work, 'scene_gui_work')
+    if os.path.exists(sw):
+        shutil.rmtree(sw)
+    os.makedirs(sw)
+    project = os.path.join(sw, 'project')
+    PJ.new_project(project, data)
+    env = dict(os.environ, HOME=sw)
+    cmd = [sys.executable, os.path.join(HERE, 'scene_gui_test.py'), project,
+           os.path.join(data, 'stage', 'melee', os.path.basename(jungle)), sw]
+    if shutil.which('xvfb-run'):
+        cmd = ['xvfb-run', '-a', '-s', '-screen 0 1920x1080x24'] + cmd
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=900)
+    except subprocess.TimeoutExpired as e:
+        r = subprocess.CompletedProcess(cmd, -1, (e.stdout or b'').decode('utf-8', 'replace') if isinstance(
+            e.stdout, bytes) else e.stdout or '', 'timed out')
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': ')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('L the Scene panel and grid test ran to its end (exit %d)%s' % (r.returncode, '' if r.returncode == 0 else
+                                                                         ': ' + r.stderr[-600:]),
+          (r.returncode, '0 failed' in r.stdout, len(lines) >= 25), (0, True, True))
+    shutil.rmtree(sw, ignore_errors=True)
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     shots = None
@@ -792,6 +831,8 @@ def main():
     _out, data = project_checks(work, vstages, vparam, vui, exe)
     cli_checks(work, bf, jungle)
     settings_checks(work, data)
+    SCK.scene_checks(check, work, bf, jungle, yoshi, data)
+    scene_gui_checks(work, data, jungle)
     if shots:
         gui_shots(work, data, exe, shots)
     RES.append('%d checks, %d failed' % (len(RES), len(FAILS)))

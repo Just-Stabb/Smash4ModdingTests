@@ -190,6 +190,32 @@ class SettingsPage(QScrollArea):
         f.addRow(grid)
         f.addRow(_hint('Hiding a kind only hides it in the view: it stays in the stage and is saved.'))
 
+    def _group_grid(self, f):
+        b = QCheckBox(SET.BY_KEY['grid.show'].label)
+        b.toggled.connect(lambda on: self._busy or self.win.set_grid(show=on))
+        self._add(f, 'grid.show', b)
+        b = QCheckBox(SET.BY_KEY['grid.linked'].label)
+        b.toggled.connect(lambda on: self._busy or self.win.set_grid(linked=on))
+        self._add(f, 'grid.linked', b)
+        s = QDoubleSpinBox()
+        s.setRange(0.05, 10000)
+        s.setDecimals(2)
+        s.setSingleStep(1.0)
+        s.setSuffix(' units')
+        s.setKeyboardTracking(False)
+        s.valueChanged.connect(lambda val: self._busy or self.win.set_grid(size=float(val)))
+        self._add(f, 'grid.size', s)
+        s = QSpinBox()
+        s.setRange(2, 100)
+        s.setSuffix(' cells')
+        s.setKeyboardTracking(False)
+        s.valueChanged.connect(lambda val: self._busy or self.win.set_grid(major=int(val)))
+        self._add(f, 'grid.major', s)
+        self.grid_now = QLabel()
+        self.grid_now.setWordWrap(True)
+        self.grid_now.setAccessibleName('The grid now')
+        f.addRow(self.grid_now)
+
     def _group_editing(self, f):
         s = QDoubleSpinBox()
         s.setRange(0, 100)
@@ -287,6 +313,14 @@ class SettingsPage(QScrollArea):
             self.controls['start_side'].setChecked(SET.get(s, 'start_side'))
             for key, _t in SET.SHOW:
                 self.controls['show.' + key].setChecked(SET.get(s, 'show.' + key))
+            for key in ('grid.show', 'grid.linked'):
+                self.controls[key].setChecked(SET.get(s, key))
+            self.controls['grid.size'].setValue(SET.get(s, 'grid.size'))
+            self.controls['grid.major'].setValue(SET.get(s, 'grid.major'))
+            self.controls['grid.size'].setEnabled(not SET.get(s, 'grid.linked') or not SET.get(s, 'snap'))
+            self.grid_now.setText('Now: a cell of %g units%s, a major line every %g units.' % (
+                self.win.grid_step(), ' (the snapping grid\'s)' if SET.get(s, 'grid.linked') and SET.get(s, 'snap')
+                else '', self.win.grid_step() * SET.get(s, 'grid.major')))
             self.controls['snap'].setValue(SET.get(s, 'snap'))
             self.controls['snap_vertices'].setChecked(SET.get(s, 'snap_vertices'))
             c = self.controls['surface']

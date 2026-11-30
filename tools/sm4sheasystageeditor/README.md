@@ -12,9 +12,27 @@ game is replaced, and the game's files are never changed.
 ![The window: Battlefield in 3D](screenshots/01_main_3d.png)
 
 More pictures in `screenshots/`: the side view with collision, a model imported and its collision, parts taken from
-another stage, the checks, high contrast and large text, the dialogs, the Settings tab.
+another stage, the checks, high contrast and large text, the dialogs, the Settings tab, the scene tree, the grid.
 
-**1.2.0** (this release): a **Settings tab** (beside Properties; Edit > Settings, Ctrl+,) showing every setting the
+**1.3.0** (this release): a **scene tree** (the Scene panel, left, in place of the Stage list) listing every object of
+the stage, Godot-style: the model parts, the collisions (their lines under them), spawns, respawns, the camera box,
+the blast zone, the item spawners, and groups of your own. **Drag** one onto another to make it its child (a
+collision of a model, a model of a collision, a spawn of a model ...), between two to put it there, onto the empty
+space to take it out; it keeps its place and moves with its parent from then on (in Move mode, M, a collision can now
+be dragged whole too). Rename (F2), hide (H), lock (L), group (Ctrl+G), several selected (in the tree and with
+Ctrl+click in the viewport, in step both ways), a menu, undo / redo for all of it; saved in the project, an older
+project opens flat. **What the game does with each link is said in the tree** (its "In game" column and tooltip):
+a collision under an animated part is written as the game's own moving-platform binding (**bound**: Kongo Jungle
+64's file comes out of the editor byte for byte), but **it doesn't move in game yet**: a new stage slot runs the
+game's generic stage, which moves no rigged collision (found in its code: see "The scene tree"); the other links are
+**baked** (written where they are) and groups are **editor only**. A **grid** over the stage in the 3D view and the
+side view (the fighters' plane), under the collision, with major lines, fading with the distance in 3D: G or View >
+Show > Grid, its size in the toolbar (as the snapping grid's, or its own) and in the Settings tab's new **Grid** group
+(with its reset); snapping still uses the snapping grid. The Settings screenshots show example paths now.
+**Motion** (moving platforms whose collision follows them in game, your own parts animated with keys) moves to
+**1.4**: see "Roadmap". Sm4shCloneTool's core is 2.4.0 as in 1.2: projects, saving and building are unchanged.
+
+**1.2.0**: a **Settings tab** (beside Properties; Edit > Settings, Ctrl+,) showing every setting the
 editor remembers, grouped (folders and files, look, 3D view, editing, playback and lighting, recent projects, window),
 each with its control and a line saying what it does; a change takes effect and is saved at once, as the menus' and
 the toolbar's own. **Reset all settings to defaults** (it asks first and says what you lose: the remembered folders,
@@ -69,7 +87,7 @@ Sm4shCloneTool. See "Roadmap" for what comes next.
 
 ## Install
 
-1. Unzip `Sm4shEasyStageEditor_v1_2.zip` anywhere.
+1. Unzip `Sm4shEasyStageEditor_v1_3.zip` anywhere.
 2. Double-click **setup.bat** once (installs PySide6, moderngl, numpy and Pillow with pip).
 3. Double-click **run.bat** (the window) or use **run_cli.bat** (the command line).
 
@@ -94,19 +112,20 @@ From then on, open the clone (not the vanilla stage) to keep working on it: Save
 | where | what |
 |---|---|
 | middle | the **viewport**: the stage's models, and on top of them the collision, ledges, spawns (numbered circles), respawns (diamonds, R1 ...), the camera box (dashed), the blast zone (dash-dot) and the item spawners (dotted, square points) |
-| left | the **Stage** list: the model parts (tick to show / hide one in the viewport), the collisions, spawns, respawns, boxes, item spawners. Click one to select it |
+| left | the **Scene** tree (1.3): every object of the stage as a hierarchy (tick to show / hide one in the viewport); drag one onto another to make it its child. See "The scene tree" |
 | right | **Properties** of what is selected: everything can be typed in as numbers; beside it the **Settings** tab (below) |
 | bottom | **Checks** (problems found, each with its severity in words; double-click one to select it) and the **Log** |
-| top | the toolbars (icons with their names: file and view, the stage's tools) and the snapping grid and the surface new collision gets; in a narrow window a toolbar that doesn't fit goes on a second row |
+| top | the toolbars (icons with their names: file and view, the stage's tools), the snapping grid, the grid's size and the surface new collision gets; in a narrow window a toolbar that doesn't fit goes on a second row |
 
 **Views**: 3D (orbit with the right mouse button or the arrow keys, pan with the middle button or Shift+arrows, zoom
 with the wheel or + / -), and the **side view** (Tab): looking straight at the plane the fighters play on (z = 0),
 without perspective, which is the easiest way to edit collision. **F** frames the stage. **Space** plays the stage's
-animations (below); View > Show turns models, background layers, collision, normals, spawns, boxes, item spawners and
-labels on and off.
+animations (below); View > Show turns the grid (G), models, background layers, collision, normals, spawns, boxes, item
+spawners and labels on and off.
 
 **Selecting**: click a collision point, line, ledge, spawn, box side or item spawner point (they are picked before the
-models), or a model. Drag a point, a line, a spawn or a box side to move it. Esc selects nothing.
+models), or a model; Ctrl+click adds one more (or takes it out). Drag a point, a line, a spawn or a box side to move it;
+in Move mode (M) drag a model, or a whole collision by one of its lines. Esc selects nothing.
 
 **Accessibility**: every action has a menu entry, a keyboard shortcut (Help > Keyboard shortcuts, F1) and a tooltip;
 nothing is shown by colour only (floors are solid lines, walls dash-dot, ceilings dotted, drop-through platforms
@@ -114,6 +133,75 @@ dashed with little down arrows; ledges are hooks labelled L / R; the legend is i
 Ctrl+= / Ctrl+- / Ctrl+0 (the viewport's lines and labels follow); **High contrast** (Ctrl+H: black and white with bright,
 thicker lines) and a light theme in the View menu. The panels are docks: drag them elsewhere, or close one; View >
 Panels shows it again (and Reset the panels puts them all back).
+
+## The scene tree
+
+![The Scene panel: Kongo Jungle 64's moving platforms bound, a group, models and collision linked](screenshots/23_scene_tree.png)
+
+The **Scene** panel (left; View > Panels brings it back) lists every object of the stage as a tree, the way Godot's
+scene dock does: the model parts, the collisions (their lines under them: select one to edit it), the spawns and
+respawns, the camera box, the blast zone, the item spawners, and **groups** of your own. The stage's lights are not
+in it: the editor plays them but doesn't edit them.
+
+- **Parent and child**: drag one row (or several) **onto** another to make them its children, **between** two rows to
+  put them there, onto the **empty space** below the rows to take them back to the top level. Or right-click > Make a
+  child of, Ctrl+Right (a child of the row above), Ctrl+Left (out of its parent, one level). A child **keeps its
+  place** when it gets its parent, and **moves with its parent** from then on: moving or turning a model (Move mode,
+  or Properties > Move / rotate / scale, "What is under it moves too") or moving a collision (Move mode: drag it by a
+  line, or Properties > Move by) moves everything under it, children of children too.
+- What can be under what: models, collisions and groups can have children; models, collisions, spawns, respawns,
+  item spawners and groups can be children. The camera box and the blast zone belong to the whole stage (they stay at
+  the top level). Something can't go under itself or its own children. A refused drop says why in the log.
+- **Rename** (F2, or click the selected row's name): a model renames its folder, a collision its name; a group, a
+  spawn or a box gets a name in the editor only (the game's own names of spawns and boxes are kept).
+- **Hide** (the row's tick box, or H) and **lock** (L): hidden objects aren't drawn in the viewport, locked ones can't
+  be picked or dragged there (they can still be selected in the tree); both count for the children too.
+- **Several selected**: Ctrl / Shift+click in the tree, Ctrl+click in the viewport; the two show the same selection.
+  Properties shows the first (and says how many more).
+- **Groups**: Ctrl+G (or the Group button) puts the selected in a new group; deleting a group (Del) puts its objects
+  back where the group was.
+- The **filter** field keeps the rows whose name has its text (and their parents). F frames the selected row in the
+  viewport, Del deletes it. Every change is one undo step (Ctrl+Z).
+- The tree is saved with the stage, in the project's `sm4sheasystageeditor.json`. A stage saved before 1.3 (or a
+  vanilla stage) opens flat, its moving platforms' collision already under their parts.
+
+### What the game does with a link
+
+The game has no scene tree: what a link becomes in the files is shown in the tree's **In game** column (and its
+tooltip, and the top of Properties), so nothing is a surprise in game:
+
+| link | In game | what is written |
+|---|---|---|
+| a collision under an **animated part** (a `dyr_` folder with a skeleton) | **bound (1.4)** | the game's own moving-platform binding, as Kongo Jungle 64's: the rig flag, the part's folder as the collision's link (its subname), its points relative to the bone's rest position (use_start / start). Under a part with several bones, right-click > Follow the bone picks one (its name and index are written too; the game's own stages leave them empty). **It doesn't move in game yet** (below) |
+| a collision under a **still model** or under another collision | **baked** | its points where they are (the editor moved it with its parent) |
+| a **model** under a model or a collision | **baked** | its vertices where they are: the stage's model list has no parent, so in game it is a model of its own. Under an animated part it doesn't follow that part's animation |
+| a **spawn**, respawn or item spawner under a model or a collision | **baked** | its point where it is: spawns are fixed points in game, under a moving model too |
+| a **group**, a name given in the editor, hidden, locked | **editor only** | nothing in the stage's files (only in `sm4sheasystageeditor.json`); an object in a group is written where it is |
+| no parent | (blank) | written as it is |
+
+**Why a bound collision doesn't move in game yet**: in Smash 4 the stage's own code moves rigged collision. The game
+files a rigged collision under its link name when the stage loads; each stage class with moving parts then moves its
+links every frame in its own code (Kongo Jungle 64's class, for example). A new stage slot runs the game's **generic
+stage class** (StageBaseCafe; StageBaseEnd for Omega), and its update moves no link: a bound collision stays where it
+was saved (at its bone's rest position), as a copied moving platform's does (see "Taking parts from another stage").
+The binding is still written the game's way, so that **Motion** (1.4: a small executable patch on the generic stage's
+update, through Sm4shCloneTool's build) makes every bound collision follow its bone without changing the stage again.
+
+## The grid
+
+![The grid in the side view: 5 units, a major line every 4 cells](screenshots/24_grid_side_view.png)
+
+A grid drawn over the stage on the fighters' plane (z = 0), in the 3D view and the side view: thin lines every cell,
+brighter **major lines** every so many cells, the lines through x = 0 and y = 0 brighter still. It is drawn under the
+collision, the spawns and the boxes (they are never hidden by it), in each theme's own colours (high contrast:
+grey and light grey); in 3D it fades out with the distance from the view's centre. Zoomed far out, the cells smaller
+than a few pixels are left out (the HUD says which lines are drawn).
+
+- **On / off**: G, View > Show > Grid, or the toolbar's Grid button.
+- **Size**: the toolbar's **Grid** field: "as Snap" (the default: the snapping grid's size, following it) or a size of
+  its own in game units (Battlefield's main platform is about 156 wide). The Settings tab's **Grid** group has the same
+  with any size, the link to the snapping grid, and the major lines (every 10 cells by default); its Reset button puts
+  them back. Points still snap to the **snapping grid** (Snap), whatever the grid shows.
 
 ## Settings
 
@@ -127,6 +215,7 @@ tab always agree).
 | Folders and files | the project folder, game data folder and cross_f.rpx the Open project window starts with (the last ones you opened). Builds go into the project folder (INSTALL_TO_data/ and the executable outputs): the editor keeps no other output, Cemu or SD card folder |
 | Look | dark or light theme, high contrast, text size (75 % to 250 %) |
 | 3D view | the camera's field of view (default 30 degrees), open stages in the side view, what View > Show draws (models, background layers, collision, normals, spawns, boxes, item spawners, labels) |
+| Grid (1.3) | the grid shown or not, its size the same as the snapping grid's (default) or its own, its own size in units (default 10), a major line every so many cells (default 10) |
 | Editing | snap to grid (the toolbar's Snap), snap to points nearby, the surface of new collision lines (the toolbar's Surface) |
 | Playback and lighting | loop, speed, stage lighting (off: one plain light for every part, handy to see dark parts) |
 | Recent projects | the last 10 projects opened: remove some, or **Clear recent list** |
@@ -134,9 +223,9 @@ tab always agree).
 
 Each group has its own **Reset** button (that group back to its defaults, nothing else). **Reset all settings to
 defaults...** asks first and says what is lost: the remembered folders, the recent projects list, the look, the view,
-snapping and playback choices, and the window's size and panels. Neither touches your projects, stages or game files:
-open a project again with File > Open project. **Clear recent list** (in the tab and in File > Recent projects) empties
-the list; the projects stay where they are.
+grid, snapping and playback choices, and the window's size and panels. Neither touches your projects, stages or game
+files: open a project again with File > Open project. **Clear recent list** (in the tab and in File > Recent projects)
+empties the list; the projects stay where they are.
 
 **The settings file** is named in the tab ("Settings file: ...", with an **Open folder** button). It is one JSON file
 in your home folder:
@@ -310,6 +399,8 @@ the folder). Tick other collisions of that stage to copy them too.
   game's own stages share an id between folders when the picture is the same, and so does the editor.
 - A folder or collision **name** the stage already has gets a number (`dyr_MovePlate_01_2`); the collision rigged to a
   renamed folder follows it.
+- (1.3) A copied moving platform's collision is under its part in the scene tree, **bound (1.4)**: it doesn't move in
+  game yet (see "What the game does with a link").
 
 ## Saving and building
 
@@ -326,6 +417,9 @@ the folder). Tick other collisions of that stage to copy them too.
 - **A part you delete from a clone you saved before** stays in the package as a **hidden model** (its triangles
   removed, its files kept): installing over an earlier build can't delete its folder, which would otherwise still be
   drawn. The project's `sm4sheasystageeditor.json` remembers it, so the editor doesn't list it.
+- **The scene tree** (1.3) is saved in the same `sm4sheasystageeditor.json`, under the stage: parents, groups, names
+  given in the editor, hidden and locked. What it means in the stage's files is written in them at once (see "What the
+  game does with a link"): the notes only keep the tree. A project saved before 1.3 opens with a flat tree.
 
 ## Keyboard shortcuts
 
@@ -334,11 +428,15 @@ the folder). Tick other collisions of that stage to copy them too.
 | Ctrl+O / Ctrl+Shift+O | open a project / a stage |
 | Ctrl+S / Ctrl+Shift+S / Ctrl+B | save / save as a new stage clone / build |
 | Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | undo / redo |
-| S / D / Shift+D / M | select / draw collision / draw a drop-through platform / move a part |
+| S / D / Shift+D / M | select / draw collision / draw a drop-through platform / move a part or a collision |
 | Enter / C / Backspace / Esc | finish the chain / close the outline / remove the last point / cancel |
 | Del / Insert / N / L / R | delete / split the line / flip its normal / left / right ledge |
 | Ctrl+arrows | nudge the selected point one grid step |
-| Tab / F | side view / frame the stage |
+| Tab / F / G | side view / frame the stage / the grid on or off |
+| Ctrl+click | one more selected (or one less), in the viewport and the scene tree |
+| scene tree: drag onto / between / below the rows | make a child of it / put it there / back to the top level |
+| scene tree: F2 / H / L / Ctrl+G | rename / hide or show / lock or unlock / group the selected |
+| scene tree: Ctrl+Right / Ctrl+Left / F / Del | a child of the row above / out of its parent / frame it / delete |
 | Space / , / . / Home | play or pause / a frame back / a frame forward / frame 0 |
 | right-drag, arrows / middle-drag, Shift+arrows / wheel, + - | orbit / pan / zoom |
 | Ctrl+I / Ctrl+Shift+C / Ctrl+K | import a model / take parts from another stage / collision from a model |
@@ -391,6 +489,12 @@ Not confirmed:
   stage, and nothing moves rigged collision there (the source stage's own code did). Its collision stays at its start
   point while the model moves. See Roadmap (motion).
 - Hazards and gimmicks of a copied stage part (anything its stage's code does) don't come with it.
+- **The scene tree's links** (1.3): a bound collision is written as the game's own (Kongo Jungle 64's file comes out
+  of the editor byte for byte), and that the generic stage moves none was read in the game's code (its update never
+  moves a link), not tried in game with a bound collision of the editor. A bound collision's **bone name and joint
+  index** (written for a part's second and later bones) are fields the game's stages leave empty: what the game does
+  with them is not known. Baked links and groups change nothing the game reads but the places they write.
+- **The grid** is the editor's only (nothing of it is written).
 - **Background layers**: what the draw ranges and light sets mean is read from the game's stages, not documented;
   light set numbers are the stage's own (another stage's part may be lit differently).
 - **Removed parts kept hidden**: hidden models (no triangles) were seen loading in an earlier stage conversion, not
@@ -399,7 +503,7 @@ Not confirmed:
 - Omega forms: editable like the normal form, not tried in game.
 - Everything Sm4shCloneTool's README lists as not confirmed for stage clones (the executable outputs, a clone of a
   stage with native code).
-- **The 1.2 layout** was checked on Linux (Qt's Fusion style, 96 dpi) on a virtual screen, the window sized to each
+- **The 1.2 layout** (and 1.3's Scene panel and toolbar) was checked on Linux (Qt's Fusion style, 96 dpi) on a virtual screen, the window sized to each
   screen's room less a title bar and taskbar (70 pixels); Windows' and macOS's own styles and display scaling (125 %,
   150 %) were not looked at, and large text was checked at 140 % (the screenshots' size: at 200 % and more on a
   1280x720 screen the window is crowded).
@@ -409,8 +513,13 @@ Not confirmed:
 Later releases, designed for in this one (the stage document keeps every file and lvd section it doesn't edit, parts
 keep their animations and rigged collision, and builds go through Sm4shCloneTool's code route):
 
-- **Motion**: moving platforms with their collision following (rigged collision moved each frame by a small executable
-  patch on the generic stage's update, through Sm4shCloneTool's build); animating your own parts (keys in the editor).
+- **Motion (1.4)**: moving platforms with their collision following them in game (rigged collision moved each frame by
+  a small executable patch on the generic stage's update, through Sm4shCloneTool's build routes: patched rpx, Aroma,
+  Cemu), which makes the scene tree's **bound** links move: copied moving platforms and your own collision under an
+  animated part; animating your own parts (position / rotation / scale keys in the editor's timeline, loop, ping-pong
+  or once, written as the part's `.omo`, which the game plays for any `dyr_` folder). Planned for 1.3, moved to 1.4 so
+  that its executable patch gets its own release and tests (on the game's own code: a bound line moving with its
+  bone and carrying a fighter standing on it).
 - **Water, lava, ladders, trampolines, enemies** (their lvd sections and the game's gimmick objects).
 - **Ready-made hazards** taken from other stages (with what makes them work).
 - **Codable hazards**: your own stage logic.

@@ -16,7 +16,8 @@ from .. import settings as SET
 from .. import stage as ST
 from . import dialogs as D
 from . import icons as I
-from .panels import Bottom, Props, StageTree
+from .panels import Bottom, Props
+from .scenetree import SceneTree
 from .settingspage import SettingsPage
 from .theme import Theme
 from .viewport import Viewport
@@ -66,13 +67,13 @@ class MainWindow(QMainWindow):
         self.timeline = None
         self.view.status.connect(lambda s: self.coords.setText(s))
         self.view.picked.connect(self.refresh_selection)
-        self.tree = StageTree(self)
+        self.tree = SceneTree(self)
         self.tree.selected.connect(self._tree_select)
         self.tree.visibility.connect(self._visibility)
         self.props = Props(self)
         self.bottom = Bottom()
         self.bottom.goto.connect(self._goto)
-        self.stage_dock = self._dock(self.tree, 'Stage', Qt.LeftDockWidgetArea, 'stage_dock')
+        self.stage_dock = self._dock(self.tree, 'Scene', Qt.LeftDockWidgetArea, 'stage_dock')
         self.props_dock = self._dock(self.props, 'Properties', Qt.RightDockWidgetArea, 'props_dock')
         self.bottom_dock = self._dock(self.bottom, 'Checks and log', Qt.BottomDockWidgetArea, 'bottom_dock')
         self.coords = QLabel('')
@@ -107,6 +108,7 @@ class MainWindow(QMainWindow):
         self.check_timer = QTimer(self)
         self.check_timer.setSingleShot(True)
         self.check_timer.timeout.connect(self.run_checks)
+        self.apply_grid()
         self.settings_page.refresh()
         self.log('%s %s. Open a project (Ctrl+O) to start.' % (APP, VERSION))
 
@@ -171,6 +173,10 @@ class MainWindow(QMainWindow):
                                                                       '(the z = 0 plane the fighters play on)',
           checkable=True)
         A('frame', '&Frame the stage', self.view.frame_all, 'F', 'frame')
+        A('grid', 'Show the &grid', lambda on: self.set_setting_and_grid('grid.show', bool(on)), 'G', 'grid',
+          'The grid over the stage on the fighters\' plane (z = 0): its size is the toolbar\'s Grid (the Settings '
+          'tab\'s Grid group)', checkable=True)
+        self.act_grid.setChecked(SET.get(self.settings, 'grid.show'))
         A('play', '&Play', lambda on: self.view.set_playing(on), 'Space', 'play',
           'Play / pause every animation of the stage together at 60 frames a second: the parts\' bone and material '
           'animations, visibility, texture swaps, the lighting', checkable=True)
@@ -254,6 +260,8 @@ class MainWindow(QMainWindow):
                   self.act_rewind, None):
             m.addAction(a) if a else m.addSeparator()
         sm = m.addMenu('Show')
+        sm.addAction(self.act_grid)
+        sm.addSeparator()
         for a in self.show_acts.values():
             sm.addAction(a)
         pm = m.addMenu('Panels')
@@ -279,7 +287,7 @@ class MainWindow(QMainWindow):
         self.toolbars = []
         for name, title, acts in (
                 ('tools', 'File and view', (self.act_project, self.act_save, self.act_build, None, self.act_undo,
-                                            self.act_redo, None, self.act_view3d, self.act_frame)),
+                                            self.act_redo, None, self.act_view3d, self.act_frame, self.act_grid)),
                 ('stage_tools', 'Stage tools', (self.act_mode_select, self.act_mode_draw, self.act_mode_drop,
                                                 self.act_mode_move, None, self.act_import, self.act_copy,
                                                 self.act_slice, self.act_spawn, None, self.act_check)),
@@ -299,7 +307,7 @@ class MainWindow(QMainWindow):
         self._tb_size()
         tb = self.toolbars[2]
         self.draw_box = QWidget()
-        self.draw_labels = (QLabel(' Snap '), QLabel(' Surface '))
+        self.draw_labels = (QLabel(' Snap '), QLabel(' Surface '), QLabel(' Grid '))
         lab = self.draw_labels[0]
         self.snap_box = QComboBox()
         for v in SET.SNAPS:
@@ -319,6 +327,14 @@ class MainWindow(QMainWindow):
         self.kind_box.setAccessibleName('Surface of new lines')
         lab.setBuddy(self.kind_box)
         self.kind_box.setCurrentIndex(max(0, self.kind_box.findData(self.settings['surface'])))
+        lab = self.draw_labels[2]
+        self.grid_box = QComboBox()
+        self.grid_box.setToolTip('The grid\'s size (units): "as Snap" follows the snapping grid; another size gives '
+                                 'the grid its own (points still snap to Snap). G shows / hides it')
+        self.grid_box.setAccessibleName('Grid size')
+        lab.setBuddy(self.grid_box)
+        self._fill_grid_box()
+        self.grid_box.activated.connect(self._grid_box_changed)
         self.kind_box.currentIndexChanged.connect(lambda _i: self.set_setting('surface', self.kind_box.currentData()))
         from PySide6.QtWidgets import QGridLayout
         g = QGridLayout(self.draw_box)
@@ -328,13 +344,14 @@ class MainWindow(QMainWindow):
         self._stack_drawing(False)
         tb.addWidget(self.draw_box)
         # Tab: the toolbar's fields, then the viewport and the play bar (reading order)
-        QWidget.setTabOrder(self.snap_box, self.kind_box)
+        QWidget.setTabOrder(self.snap_box, self.grid_box)
+        QWidget.setTabOrder(self.grid_box, self.kind_box)
         QWidget.setTabOrder(self.kind_box, self.view)
         QWidget.setTabOrder(self.view, self.playbar.first_focus())
         short = {'project': 'Project', 'save': 'Save', 'build': 'Build', 'undo': 'Undo', 'redo': 'Redo',
                  'view3d': 'Side view', 'frame': 'Frame', 'mode_select': 'Select', 'mode_draw': 'Draw',
                  'mode_drop': 'Platform', 'mode_move': 'Move', 'import': 'Import', 'copy': 'Take parts',
-                 'slice': 'Cut model', 'spawn': 'Spawn', 'check': 'Check'}
+                 'slice': 'Cut model', 'spawn': 'Spawn', 'check': 'Check', 'grid': 'Grid'}
         for k, t in short.items():
             getattr(self, 'act_' + k).setIconText(t)
 
@@ -352,12 +369,14 @@ class MainWindow(QMainWindow):
             return
         self.draw_stacked = stacked
         g = self.draw_box.layout()
-        ws = (self.draw_labels[0], self.snap_box, self.draw_labels[1], self.kind_box)
+        ws = (self.draw_labels[0], self.snap_box, self.draw_labels[2], self.grid_box, self.draw_labels[1],
+              self.kind_box)
         for w in ws:
             g.removeWidget(w)
         for k, w in enumerate(ws):
-            if stacked:
-                g.addWidget(w, k // 2, k % 2)
+            if stacked:                       # Snap and Grid on the first row, Surface under them
+                r, c = (0, k) if k < 4 else (1, k - 4)
+                g.addWidget(w, r, c, 1, 1 if k < 4 else (1 if k == 4 else 3))
             else:
                 g.addWidget(w, 0, k)
         g.invalidate()
@@ -507,6 +526,95 @@ class MainWindow(QMainWindow):
     def set_snap(self, v):
         self._snap_index(v)
 
+    # ------------------------------------------------------------ (1.3) the grid
+    GRID_SIZES = (0.25, 0.5, 1, 2, 2.5, 5, 10, 16, 20, 25, 50, 100)
+
+    def grid_step(self):
+        from .. import grid as GR
+        s = self.settings
+        return GR.effective_step(SET.get(s, 'snap'), SET.get(s, 'grid.size'), SET.get(s, 'grid.linked'))
+
+    def apply_grid(self):
+        """the viewport's grid, the toolbar's field and the action follow the settings"""
+        s = self.settings
+        self.view.grid = {'show': SET.get(s, 'grid.show'), 'step': self.grid_step(), 'major': SET.get(s, 'grid.major')}
+        self.act_grid.blockSignals(True)
+        self.act_grid.setChecked(SET.get(s, 'grid.show'))
+        self.act_grid.blockSignals(False)
+        if hasattr(self, 'grid_box'):
+            self._fill_grid_box()
+        self.view.update()
+
+    def _fill_grid_box(self):
+        s = self.settings
+        b = self.grid_box
+        b.blockSignals(True)
+        b.clear()
+        b.addItem('as Snap', 'linked')
+        sizes = list(self.GRID_SIZES)
+        own = float(SET.get(s, 'grid.size'))
+        if not any(abs(own - v) < 1e-9 for v in sizes):
+            sizes.append(own)
+        for v in sorted(sizes):
+            b.addItem('%g' % v, float(v))
+        if SET.get(s, 'grid.linked'):
+            b.setCurrentIndex(0)
+        else:
+            b.setCurrentIndex(max(0, b.findData(own)))
+        b.blockSignals(False)
+
+    def _grid_box_changed(self, _i):
+        v = self.grid_box.currentData()
+        if v == 'linked':
+            self.set_grid(linked=True)
+        else:
+            self.set_grid(linked=False, size=float(v))
+
+    def set_grid(self, show=None, size=None, linked=None, major=None):
+        for k, v in (('grid.show', show), ('grid.size', size), ('grid.linked', linked), ('grid.major', major)):
+            if v is not None:
+                SET.put(self.settings, k, v)
+        self.store()
+        self.apply_grid()
+
+    def set_setting_and_grid(self, key, value):
+        self.set_setting(key, value)
+        self.apply_grid()
+
+    def frame_node(self, nid):
+        """(1.3) the viewport framed on a node of the scene tree (and it selected)"""
+        from .. import scene as SC
+        import numpy as np
+        doc = self.ed.doc
+        pts = []
+        for n in [nid] + doc.scene.descendants(doc, nid):
+            k = SC.kind(n)
+            if k == 'part' and self.view.renderer is not None:
+                pm = self.view.renderer.model(SC.key(n))
+                if pm is not None:
+                    lo, hi = pm.bounds(int(self.view.frame))
+                    if np.isfinite(lo).all():
+                        pts += [lo[:2], hi[:2]]
+            elif k == 'col':
+                pts += [np.array(v) for v in SC.col_world(doc.lvd.collisions[SC.col_index(doc, SC.key(n))])]
+            else:
+                q = SC.world_point(doc, n)
+                if q is not None:
+                    pts.append(np.array(q))
+        if not pts:
+            q = SC.world_point(doc, nid)
+            if q is None:
+                return
+            pts = [np.array(q)]
+        a = np.array(pts, dtype=np.float64)
+        lo, hi = a.min(0), a.max(0)
+        pad = max(10.0, 0.2 * float((hi - lo).max()))
+        self.view.cam.frame(np.r_[lo - pad, -20.0], np.r_[hi + pad, 20.0])
+        sel = SC.sel_of(doc, nid)
+        if sel is not None:
+            self.ed.select(sel)
+        self.view.update()
+
     def set_snap_vertices(self, on):
         if self.ed:
             self.ed.snap_vertices = on
@@ -544,6 +652,7 @@ class MainWindow(QMainWindow):
         self.playbar.loop.setChecked(s['loop'])
         self.playbar.set_speed(s['speed'], store=False)
         self._fill_recent()
+        self.apply_grid()
         self.view.update()
 
     def reset_settings(self, group=None):
@@ -635,6 +744,8 @@ class MainWindow(QMainWindow):
         if self.ed:
             self.ed.snap = v
         self.set_setting('snap', v)
+        if hasattr(self, 'act_grid'):
+            self.apply_grid()
 
     def snap_settings(self):
         v, ok = QInputDialog.getDouble(self, 'Snapping', 'Grid size (0 = off):', self.ed.snap if self.ed else 1.0, 0,
@@ -963,6 +1074,8 @@ class MainWindow(QMainWindow):
             self.run(lambda: self.ed.delete_collision(s[1]))
         elif k in ('spawn', 'respawn'):
             self.run(lambda: self.ed.delete_point(k, s[1]))
+        elif k == 'group':
+            self.run(lambda: self.ed.delete_group('group:' + s[1]))
 
     def add_point(self, kind):
         if self.ed is None:

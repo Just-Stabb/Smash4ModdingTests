@@ -12,7 +12,9 @@ every later build and by Repair); the vanilla stages are in the game's data fold
 - Build: Sm4shCloneTool's build of the project (its executable outputs: patched rpx, Aroma, Cemu), with the edited
   stage saved in the same transaction.
 
-The editor's own notes (parts removed from a saved clone, kept as hidden models) are in <project>/sm4sheasystageeditor.json.
+The editor's own notes (parts removed from a saved clone, kept as hidden models; (1.3) the scene tree: parents,
+groups, names, hidden / locked) are in <project>/sm4sheasystageeditor.json, per stage. A stage saved before 1.3 has no
+tree there: it opens flat (scene.py), its rigged collisions under their parts.
 """
 import json
 import os
@@ -104,6 +106,9 @@ class Project:
             if n in doc.parts:
                 p = doc.parts.pop(n)
                 doc.hidden_parts.append((n, p.files))
+        if isinstance(rec.get('tree'), dict):           # (1.3) the scene tree; none: flat (derived on load)
+            doc.scene.load(rec['tree'])
+        doc.scene.sync(doc)
 
     def _write_side(self, doc, name, removed):
         s = self.side()
@@ -111,6 +116,7 @@ class Project:
         rec = s['stages'].setdefault(key, {})
         rec['removed'] = sorted(set(removed))
         rec['parts'] = {n: p.origin for n, p in doc.parts.items() if p.origin != 'stage'}
+        rec['tree'] = doc.scene.to_json()
         with open(os.path.join(self.out, SIDE), 'w') as f:
             json.dump(s, f, indent=1, sort_keys=True)
 

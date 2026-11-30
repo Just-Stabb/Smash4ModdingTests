@@ -329,8 +329,18 @@ class Props(QScrollArea):
         self.win = win
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body = QWidget()
+        bv = QVBoxLayout(body)
+        bv.setContentsMargins(0, 0, 0, 0)
+        bv.setSpacing(0)
+        self.scene_info = Wrap()            # (1.3) where it is in the scene tree and what that means in game
+        self.scene_info.setObjectName('hint')
+        self.scene_info.setContentsMargins(9, 6, 9, 0)
+        self.scene_info.setAccessibleName('Scene tree link')
+        bv.addWidget(self.scene_info)
         self.stack = QStackedWidget()
-        self.setWidget(self.stack)
+        bv.addWidget(self.stack, 1)
+        self.setWidget(body)
         self.forms = {}
         self._updating = False
         self._make()
@@ -357,7 +367,7 @@ class Props(QScrollArea):
 
     def _make(self):
         v = self._page('none', 'Nothing selected',
-                       'Click a model, a collision line, a point or a box in the viewport (or in the Stage list).\n\n'
+                       'Click a model, a collision line, a point or a box in the viewport (or in the Scene tree, left).\n\n'
                        'Draw collision: D, then click points; Enter finishes, C closes an outline.\n'
                        'Side view: Tab. Frame the stage: F. Undo: Ctrl+Z.')
         v.addStretch(1)
@@ -403,9 +413,10 @@ class Props(QScrollArea):
         self.sc = spin(0.001, 1000, 3, 0.1, 'scale')
         self.sc.setValue(1.0)
         f.addRow('Scale', self.sc)
-        self.with_col = QCheckBox('Its collision moves with it')
+        self.with_col = QCheckBox('What is under it moves too')
         self.with_col.setChecked(True)
-        self.with_col.setToolTip('The collisions rigged to this part (moving platforms) move too')
+        self.with_col.setToolTip('Everything under it in the Scene tree (its collision, models, spawns ...) moves '
+                                 'with it')
         f.addRow('', self.with_col)
         b = QPushButton('Apply transform')
         b.setToolTip('Moves the model\'s vertices (one undo step). Drag in Move mode (M) to move it by hand')
@@ -440,6 +451,15 @@ class Props(QScrollArea):
         self.col_kind.activated.connect(lambda _i: self._run(lambda: self.ed.set_kind(
             self._ci(), range(C.line_count(self.ed.col(self._ci()))), self.col_kind.currentData())))
         f.addRow('Surface (all lines)', self.col_kind)
+        self.mdx, self.mdy = spin(tip='move x by'), spin(tip='move y by')
+        mrow = Spins(self.mdx, self.mdy)
+        b = QPushButton('Move')
+        b.setToolTip('Move the whole collision by x, y (what is under it in the Scene tree too; Move mode, M: drag '
+                     'it by a line)')
+        b.clicked.connect(lambda: self._run(lambda: self.ed.move_collision(self._ci(), self.mdx.value(),
+                                                                           self.mdy.value())))
+        mrow.layout().addWidget(b)
+        f.addRow('Move by x, y', mrow)
         v.addLayout(f)
         row, _b = buttons([(text, lambda _c=False, fn=fn: self._run(fn), tip) for text, fn, tip in (
             ('Auto normals', lambda: self.ed.auto_normals(self._ci()),
@@ -531,6 +551,21 @@ class Props(QScrollArea):
             f.addRow(t, s)
         v.addLayout(f)
         v.addStretch(1)
+        # ---- (1.3) group
+        v = self._page('group', 'Group', 'A group of the Scene tree: the editor\'s own (the game has none). Drag '
+                                         'objects into it; hide or lock them together. Its objects are written where '
+                                         'they are.')
+        self.group_name = QLineEdit()
+        self.group_name.setToolTip('The group\'s name (the editor\'s only)')
+        self.group_name.setAccessibleName('Group name')
+        self.group_name.editingFinished.connect(self._rename_group)
+        f = form()
+        f.addRow('Name', self.group_name)
+        v.addLayout(f)
+        row, _b = buttons((('Delete the group', lambda: self.win.delete_selection(),
+                            'Its objects go to its parent (Del)'),))
+        v.addWidget(row)
+        v.addStretch(1)
         # ---- item spawner
         v = self._page('item', 'Item spawner')
         self.item_info = Wrap()
@@ -560,10 +595,18 @@ class Props(QScrollArea):
 
     def _show(self, sel):
         ed = self.ed
+        self._scene_line(sel)
         if sel is None or ed is None or ed.doc is None:
             self.stack.setCurrentWidget(self.forms['none'][0])
             return
         k = sel[0]
+        if k == 'group':
+            w, v, t = self.forms['group']
+            name = ed.doc.scene.data['groups'].get(sel[1], sel[1])
+            t.setText('Group: %s' % name)
+            self.group_name.setText(name)
+            self.stack.setCurrentWidget(w)
+            return
         lv = ed.doc.lvd
         if k == 'part':
             p = ed.doc.parts[sel[1]]
@@ -654,6 +697,36 @@ class Props(QScrollArea):
                                        '; '.join(' - '.join('(%.0f, %.0f)' % tuple(p) for p in s.points)
                                                  for s in it.sections)))
             self.stack.setCurrentWidget(self.forms['item'][0])
+
+    def _scene_line(self, sel):
+        from .. import scene as SC
+        ed = self.ed
+        nid = SC.node_of(ed.doc, sel) if ed is not None and ed.doc is not None and sel else None
+        extra = len(ed.multi) if ed is not None and ed.doc is not None else 0
+        text = ''
+        if nid:
+            sc = ed.doc.scene
+            p = sc.parent(nid)
+            code, why = sc.status(ed.doc, nid)
+            if p is not None:
+                rel = SC.relative(ed.doc, nid)
+                text = 'Scene: under %s%s. In game: %s. %s' % (
+                    sc.label(ed.doc, p), ' (%+.1f, %+.1f from it)' % rel if rel else '', SC.STATUS_TEXT[code], why)
+            elif SC.kind(nid) != 'group':
+                kids = sc.children(ed.doc, nid)
+                if kids:
+                    text = 'Scene: %d object(s) under it move with it.' % len(kids)
+        if extra:
+            text = ('%d more selected (Scene tree / Ctrl+click). ' % extra) + text
+        self.scene_info.setText(text)
+        self.scene_info.setVisible(bool(text))
+
+    def _rename_group(self):
+        if self.ed and self.ed.sel and self.ed.sel[0] == 'group':
+            name = self.group_name.text().strip()
+            gid = self.ed.sel[1]
+            if name and name != self.ed.doc.scene.data['groups'].get(gid):
+                self._run(lambda: self.ed.rename_node('group:' + gid, name))
 
     # ---- edits from the forms
     def _layer(self, _i):

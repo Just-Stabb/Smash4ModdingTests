@@ -136,6 +136,8 @@ class StageDoc:
         self.lvd_rel = None
         self.lvd_raw = None
         self.hidden_parts = []           # parts removed from a saved clone: written as hidden models (see save)
+        from .scene import Scene
+        self.scene = Scene()             # (1.3) the scene tree: parents, groups, hidden / locked (scene.py)
 
     # ------------------------------------------------------------ read
     @classmethod
@@ -177,6 +179,7 @@ class StageDoc:
         else:
             doc.lvd = L.LVD()
             doc.lvd_rel = 'param/%s00.lvd' % doc.name
+        doc.scene.derive(doc)
         return doc
 
     # ------------------------------------------------------------ write
@@ -224,10 +227,11 @@ class StageDoc:
     # ------------------------------------------------------------ undo snapshots
     def snapshot(self):
         return (copy.deepcopy(self.lvd), [p.state() for p in self.parts.values()], dict(self.files),
-                list(self.hidden_parts))
+                list(self.hidden_parts), self.scene.state())
 
     def restore(self, snap):
-        lv, parts, files, hidden = snap
+        lv, parts, files, hidden, scene = snap
+        self.scene.load(scene)
         self.lvd = copy.deepcopy(lv)
         self.parts = {}
         for st in parts:

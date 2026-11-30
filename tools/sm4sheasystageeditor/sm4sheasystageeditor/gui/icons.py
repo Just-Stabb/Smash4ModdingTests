@@ -151,6 +151,24 @@ def draw(name, p, c):
         p.drawLine(30, 38, 42, 18)
         p.drawLine(42, 18, 58, 46)
         p.drawEllipse(QPointF(14, 14), 5, 5)
+    elif name == 'grid':
+        _pen(p, c, 3)
+        for k in (12, 24, 40, 52):
+            p.drawLine(k, 6, k, 58)
+            p.drawLine(6, k, 58, k)
+        _pen(p, c, 5)
+        p.drawLine(32, 6, 32, 58)
+        p.drawLine(6, 32, 58, 32)
+    elif name == 'group':
+        p.drawRect(QRectF(8, 18, 48, 34))
+        p.drawLine(8, 18, 14, 10)
+        p.drawLine(14, 10, 28, 10)
+        p.drawLine(28, 10, 32, 18)
+    elif name == 'parent':
+        p.drawRect(QRectF(8, 8, 22, 16))
+        p.drawRect(QRectF(34, 40, 22, 16))
+        p.drawLine(19, 24, 19, 48)
+        p.drawLine(19, 48, 34, 48)
     elif name == 'text':
         f = p.font()
         f.setPixelSize(40)

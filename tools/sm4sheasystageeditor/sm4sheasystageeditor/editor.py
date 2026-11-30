@@ -12,6 +12,7 @@ from . import collision as C
 from . import copyparts as CP
 from . import formats as FM
 from . import modelbuild as MB
+from . import scene as SC
 from . import slicer as SL
 from . import stage as ST
 import lvd as L  # noqa: E402
@@ -33,6 +34,7 @@ class Editor:
         self.listeners = []
         self.snap = 1.0              # grid snapping (units; 0 = off)
         self.snap_vertices = True
+        self.multi = []              # (1.3) more selected nodes (the scene tree's multi-selection): scene ids
 
     # ------------------------------------------------------------ undo
     def changed(self, what='all'):
@@ -50,6 +52,7 @@ class Editor:
         before = self.doc.snapshot()
         try:
             out = fn(*a, **kw)
+            self.doc.scene.sync(self.doc)
         except Exception:
             self.doc.restore(before)
             raise
@@ -66,6 +69,7 @@ class Editor:
         before = getattr(self, '_drag_before', None)
         self._drag_before = None
         if before is not None:
+            self.doc.scene.sync(self.doc)
             self._push(label, before)
             self.changed()
 
@@ -121,13 +125,26 @@ class Editor:
                 return sel[1] < len(lv.collisions) and sel[2] < len(lv.collisions[sel[1]].verts)
             if k in ('spawn', 'respawn', 'camera', 'blast', 'item'):
                 return sel[1] < len(self.items(k))
+            if k == 'group':
+                return sel[1] in self.doc.scene.data['groups']
         except (IndexError, TypeError):
             return False
         return False
 
-    def select(self, sel):
+    def select(self, sel, multi=None):
+        """sel: the primary selection (its Properties); multi: (1.3) the other selected nodes (scene ids), [] none"""
         self.sel = sel if self._valid(sel) else None
+        have = set(SC.all_ids(self.doc)) if self.doc is not None else set()
+        self.multi = [n for n in (multi or []) if n in have]
         self.changed('selection')
+
+    def selected_nodes(self):
+        """(1.3) every selected node: the primary's first"""
+        out = []
+        p = SC.node_of(self.doc, self.sel) if self.sel else None
+        if p:
+            out.append(p)
+        return out + [n for n in self.multi if n != p]
 
     def items(self, kind):
         lv = self.doc.lvd
@@ -161,8 +178,16 @@ class Editor:
             C.move_vertex(self.col(ci), vi, x, y)
         self.edit('move point', go)
 
-    def move_collision(self, ci, dx, dy):
-        self.edit('move collision', lambda: C.translate(self.col(ci), dx, dy))
+    def move_collision(self, ci, dx, dy, with_children=True):
+        """a whole collision moved (and, (1.3), what is under it in the scene tree)"""
+        def go():
+            c = self.col(ci)
+            C.translate(c, dx, dy)
+            if with_children:
+                m = np.eye(4)
+                m[0, 3], m[1, 3] = dx, dy
+                self._carry('col:' + c.name, m)
+        self.edit('move collision', go)
 
     def add_collision(self, points, closed=False, drop=False, kind=0):
         def go():
@@ -202,7 +227,10 @@ class Editor:
         self.changed('selection')
 
     def delete_collision(self, ci):
-        self.edit('delete collision', lambda: self.doc.lvd.collisions.pop(ci))
+        def go():
+            c = self.doc.lvd.collisions.pop(ci)
+            self.doc.scene.removed(self.doc, 'col:' + c.name)
+        self.edit('delete collision', go)
         self.sel = None
         self.changed('selection')
 
@@ -264,10 +292,16 @@ class Editor:
         self.edit('close outline', go)
 
     def rename_collision(self, ci, name):
+        if any(c.name == name for k, c in enumerate(self.doc.lvd.collisions) if k != ci):
+            raise EditError('the stage has a collision %s' % name)
+
         def go():
             c = self.col(ci)
+            old = c.name
             c.name = name
-            c.subname = name[4:] if name.startswith('COL_') else name
+            if not C.rigged(c):              # a rigged collision's subname is its link: kept
+                c.subname = name[4:] if name.startswith('COL_') else name
+            self.doc.scene.rename('col:' + old, 'col:' + name)
         self.edit('rename collision', go)
 
     # ------------------------------------------------------------ points and boxes
@@ -290,7 +324,10 @@ class Editor:
         self.changed('selection')
 
     def delete_point(self, kind, k):
-        self.edit('delete %s' % kind, lambda: self.items(kind).pop(k))
+        def go():
+            self.items(kind).pop(k)
+            self.doc.scene.shifted(kind, k)
+        self.edit('delete %s' % kind, go)
         self.sel = None
         self.changed('selection')
 
@@ -325,20 +362,36 @@ class Editor:
 
     def transform_part(self, name, m, with_collision=True):
         """moves / rotates / scales a part's model (its vertices; for a part on bones, in its bones' space) and, with
-        with_collision, the collisions that belong to it (their points on the z = 0 plane)"""
+        with_collision, (1.3) everything under it in the scene tree (its collision, models, spawns ...: in world
+        space, on the z = 0 plane for the points)"""
         m = np.asarray(m, dtype=np.float64)
 
         def go():
             p = self.part(name)
             p.files['model.nud'] = FM.nud_transform(p.files['model.nud'], m)
             if with_collision:
-                for c in self.doc.part_collisions(p):
-                    for v in c.verts:
-                        q = m[:3, :3] @ np.array([v[0], v[1], 0.0]) + m[:3, 3]
-                        v[0], v[1] = float(q[0]), float(q[1])
-                    C.refresh_normals(c)
-                    C.refresh_ledges(c)
+                self._carry('part:' + name, m)
         self.edit('move part %s' % name, go)
+
+    def _carry(self, nid, m):
+        """everything under nid moved by m (world space)"""
+        doc = self.doc
+        for d in doc.scene.descendants(doc, nid):
+            k, v = SC.kind(d), SC.key(d)
+            if k == 'part' and v in doc.parts and doc.parts[v].files.get('model.nud'):
+                doc.parts[v].files['model.nud'] = FM.nud_transform(doc.parts[v].files['model.nud'], m)
+            elif k == 'col':
+                ci = SC.col_index(doc, v)
+                if ci is not None:
+                    SC.transform_collision(doc.lvd.collisions[ci], m)
+            elif k in ('spawn', 'respawn'):
+                pt = self.items(k)[int(v)]
+                (x, y), = SC.transform_points(m, [(pt.x, pt.y)])
+                pt.x, pt.y = x, y
+                pt.start = [x, y, pt.start[2] if len(pt.start) > 2 else 0.0]
+            elif k == 'item':
+                for sec in doc.lvd.items[int(v)].sections:
+                    sec.points = SC.transform_points(m, sec.points)
 
     def set_layer(self, name, layer=None, lightset=None, draw_range=None, order=None, shadow=None):
         def go():
@@ -360,7 +413,11 @@ class Editor:
 
     def delete_part(self, name):
         def go():
+            for c in self.doc.part_collisions(name):
+                if C.rigged(c) and c.subname == name:
+                    SC.unbind(c)             # its link would name a folder the stage no longer has
             p = self.doc.parts.pop(name)
+            self.doc.scene.removed(self.doc, 'part:' + name)
             return p
         self.edit('delete part %s' % name, go)
         self.sel = None
@@ -384,6 +441,7 @@ class Editor:
                                 break
                     p.name = new
                     parts[new] = p
+                    self.doc.scene.rename('part:' + name, 'part:' + new)
                 else:
                     parts[k] = p
             self.doc.parts = parts
@@ -447,6 +505,132 @@ class Editor:
             off += len(t.pos)
         chains = SL.outlines(np.concatenate(pos), np.concatenate(idx))
         return self.edit('collision from model', lambda: SL.to_collisions(self.doc.lvd, chains, ledges, kind, drop))
+
+    # ------------------------------------------------------------ (1.3) the scene tree
+    def set_parent(self, nodes, parent, before=None, bone=None):
+        """nodes (scene ids) made children of parent (None: the top level), in place of `before` (a sibling id) or
+        last; each keeps where it is. A collision put under an animated part (a dyr_ folder with a skeleton) is bound
+        to it the game's way (scene.bind; bone: which of the part's bones, else its first), one taken out of it is
+        written as a still collision again (scene.unbind). One undo step; nothing changes if one can't go there."""
+        doc = self.doc
+        sc = doc.scene
+        if parent is not None and parent in nodes:
+            raise EditError('%s: a node can\'t be put under itself' % sc.label(doc, parent))
+        for n in nodes:
+            ok, why = sc.can_parent(doc, n, parent)
+            if not ok:
+                raise EditError('%s: %s' % (sc.label(doc, n), why))
+
+        def go():
+            for n in nodes:
+                if parent is None:
+                    sc.data['parent'].pop(n, None)
+                else:
+                    sc.data['parent'][n] = parent
+                sc.data['bone'].pop(n, None)
+                if SC.kind(n) == 'col':
+                    self._rebind(n, bone)
+            sib = [x for x in (sc.children(doc, parent) if parent else sc.roots(doc)) if x not in nodes]
+            i = sib.index(before) if before in sib else len(sib)
+            sib[i:i] = nodes
+            order = [x for x in sc.data['order'] if x not in sib] + sib
+            sc.data['order'] = order
+        what = 'top level' if parent is None else sc.label(doc, parent)
+        self.edit('parent: %s under %s' % (', '.join(sc.label(doc, n) for n in nodes[:3]) +
+                                           (' ...' if len(nodes) > 3 else ''), what), go)
+
+    def _rebind(self, nid, bone=None):
+        """a collision's binding after its parent changed: bound to the animated part above it (no group between
+        counts as above), else a still collision"""
+        doc = self.doc
+        sc = doc.scene
+        c = doc.lvd.collisions[SC.col_index(doc, SC.key(nid))]
+        up = next((a for a in sc.ancestors(nid) if SC.kind(a) != 'group'), None)
+        part = doc.parts.get(SC.key(up)) if up and SC.kind(up) == 'part' else None
+        if part is not None and SC.bindable(part):
+            SC.bind(c, part, bone)
+            if bone:
+                sc.data['bone'][nid] = bone
+        elif C.rigged(c):
+            SC.unbind(c)
+
+    def bind_bone(self, nid, bone):
+        """(1.3) which bone of its part a bound collision follows"""
+        self.edit('bind %s to bone %s' % (SC.key(nid), bone), lambda: self._rebind(nid, bone))
+
+    def add_group(self, name='Group', parent=None, nodes=()):
+        """a group (the editor's own) at the top level or under parent; nodes moved into it. Its id"""
+        sc = self.doc.scene
+        k = 1
+        while 'g%d' % k in sc.data['groups']:
+            k += 1
+        gid = 'g%d' % k
+
+        def go():
+            sc.data['groups'][gid] = name
+            if parent:
+                sc.data['parent']['group:' + gid] = parent
+            sc.data['order'].append('group:' + gid)
+            for n in nodes:
+                sc.data['parent'][n] = 'group:' + gid
+                if SC.kind(n) == 'col':
+                    self._rebind(n)
+        ok, why = (True, '') if not parent else sc.can_parent(self.doc, 'group:x', parent)
+        if not ok:
+            raise EditError(why)
+        self.edit('add group %s' % name, go)
+        return 'group:' + gid
+
+    def delete_group(self, nid):
+        """the group removed; what was in it goes to the group's parent"""
+        sc = self.doc.scene
+
+        def go():
+            kids = sc.children(self.doc, nid)
+            sc.removed(self.doc, nid)
+            del sc.data['groups'][SC.key(nid)]
+            for n in kids:
+                if SC.kind(n) == 'col':
+                    self._rebind(n)
+        self.edit('delete group', go)
+        if self.sel == ('group', SC.key(nid)):
+            self.sel = None
+            self.changed('selection')
+
+    def rename_node(self, nid, name):
+        """a model part: its folder; a collision: its name; a group: its name; a point or a box: a name in the editor
+        only (the game's names of spawns and boxes are kept)"""
+        name = name.strip()
+        if not name:
+            raise EditError('a name can\'t be empty')
+        k, v = SC.kind(nid), SC.key(nid)
+        if k == 'part':
+            return self.rename_part(v, name)
+        if k == 'col':
+            return self.rename_collision(SC.col_index(self.doc, v), name)
+        sc = self.doc.scene
+        if k == 'group':
+            return self.edit('rename group', lambda: sc.data['groups'].__setitem__(v, name))
+        return self.edit('name %s' % sc.label(self.doc, nid), lambda: sc.data['labels'].__setitem__(nid, name))
+
+    def set_flag(self, nodes, which, on):
+        """which: 'hidden' (not drawn in the viewport, nor its children) or 'locked' (can't be picked or dragged in
+        the viewport, nor its children); the editor's only (kept in the project)"""
+        sc = self.doc.scene
+
+        def go():
+            lst = [n for n in sc.data[which] if n not in nodes]
+            if on:
+                lst += list(nodes)
+            sc.data[which] = lst
+        self.edit('%s %s' % ({'hidden': ('show', 'hide'), 'locked': ('unlock', 'lock')}[which][int(bool(on))],
+                             ', '.join(sc.label(self.doc, n) for n in list(nodes)[:3])), go)
+
+    def node_hidden(self, nid):
+        return self.doc.scene.hidden(nid)
+
+    def node_locked(self, nid):
+        return self.doc.scene.locked(nid)
 
     # ------------------------------------------------------------ checks
     def checks(self):

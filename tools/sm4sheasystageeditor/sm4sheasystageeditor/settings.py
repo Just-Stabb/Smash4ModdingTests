@@ -1,5 +1,5 @@
 """The editor's settings: what the window remembers between runs (the last project's folders, the recent projects, the
-look, the 3D view, snapping, playback, the window's size and panels), in one JSON file in your home folder:
+look, the 3D view, the grid, snapping, playback, the window's size and panels), in one JSON file in your home folder:
 
   Windows   C:\\Users\\<you>\\.sm4sheasystageeditor.json
   Linux     /home/<you>/.sm4sheasystageeditor.json
@@ -21,6 +21,7 @@ GROUPS = [
     ('paths', 'Folders and files'),
     ('look', 'Look'),
     ('view', '3D view'),
+    ('grid', 'Grid'),
     ('editing', 'Editing'),
     ('playback', 'Playback and lighting'),
     ('recent', 'Recent projects'),
@@ -86,6 +87,18 @@ SPEC = [
 ] + [S('show.' + k, 'view', 'Show ' + t.lower(), True, 'bool',
        'View > Show > %s: drawn in the viewport (it is only hidden in the view, never removed from the stage).' % t)
      for k, t in SHOW] + [
+    S('grid.show', 'grid', 'Show the grid', True, 'bool',
+      'A grid drawn over the stage on the fighters\' plane (z = 0), in the 3D view and the side view, under the '
+      'collision lines (View > Show > Grid, and the toolbar\'s Grid).'),
+    S('grid.linked', 'grid', 'Same size as the snapping grid', True, 'bool',
+      'The grid shows the snapping grid (Editing > Snap to grid; the toolbar\'s Snap). Off: the grid has a size of '
+      'its own (below), and points still snap to the snapping grid.'),
+    S('grid.size', 'grid', 'Grid size', 10.0, 'float',
+      'The grid\'s cell, in the game\'s units (Battlefield\'s main platform is about 156 wide), when it is not the '
+      'snapping grid\'s size (or when snapping is off). Also in the toolbar.', lo=0.05, hi=10000.0),
+    S('grid.major', 'grid', 'A major line every', 10, 'int',
+      'Every so many cells a line is drawn brighter (the major lines); the lines through x = 0 and y = 0 brighter '
+      'still.', lo=2, hi=100),
     S('snap', 'editing', 'Snap to grid', 1, 'float',
       'Grid step points snap to when you draw or drag them, in the game\'s units (0: off). Also in the toolbar.',
       lo=0.0, hi=100.0),
@@ -230,6 +243,7 @@ def describe_group(group):
         'paths': 'the project, data folder and cross_f.rpx the Open project window starts with',
         'look': 'the theme, high contrast and text size',
         'view': 'the 3D view\'s field of view, side view at start and the View > Show choices',
+        'grid': 'the grid shown or not, its size, its link to the snapping grid and its major lines',
         'editing': 'the snapping grid, snapping to points and the surface of new lines',
         'playback': 'loop, speed and the stage lighting choice',
         'recent': 'the recent projects list',
