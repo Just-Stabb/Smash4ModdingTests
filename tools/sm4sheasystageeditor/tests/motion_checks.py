@@ -9,7 +9,8 @@ build) where the editor's preview puts it (repository tests: run_all.py's projec
   (rig flag, its folder as the link, use_start / start at the bone's rest), its scene status "bound (moves in game)";
 - the game's code (unicorn on the built executable: the generic update, the cave, the ground manager; Sm4shCloneTool's
   tests/stage_motion_test.py's machine) puts the platform's line where the editor's preview does (scene.game_points)
-  over its animation's 500-frame loop, the joint's matrix being the editor's bone matrix at that frame;
+  over its animation's 499-frame loop (500 frames: the game loops every frame count - 1), the joint's matrix being
+  the editor's bone matrix at that frame;
 - rotation, scale and another joint: the editor's formula (scene.game_transform) = the game's code for turned / scaled
   joints.
 """
@@ -85,7 +86,8 @@ def motion_checks(check, doc, rpx, folder, work):
         if not all(abs(a - b) < 2e-3 for p, q in zip(got, want) for a, b in zip(p, q)):
             bad.append((f, got, want))
     check('M the game\'s code (the generic update, the patch, the ground manager, in unicorn on the build) puts the '
-          'platform where the editor\'s preview does, over its %d-frame loop (%d frames)' % (anim.frames, n), bad[:2], [])
+          'platform where the editor\'s preview does, over its %d-frame loop (%d frames)' % (anim.frames - 1, n), bad[:2],
+          [])
     # turned, scaled, another joint
     cases = [(0, (5.0, 60.0), 30.0, 2.0, 0.5), (0, (-40.0, 10.0), -135.0, 1.0, 1.5), (0, (0.0, 0.0), 0.0, 1.0, 1.0)]
     bad = []

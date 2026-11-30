@@ -13,9 +13,30 @@ game is replaced, and the game's files are never changed.
 
 More pictures in `screenshots/`: the side view with collision, a model imported and its collision, parts taken from
 another stage, the checks, high contrast and large text, the dialogs, the Settings tab, the scene tree, the grid, a
-bound moving platform following its bone (1.4).
+bound moving platform following its bone (1.4), the keys of an animated part in the Timeline tab (1.5).
 
-**1.4.0** (this release): **moving platforms move in game.** Collision bound to an animated part (the scene tree's
+**1.5.0** (this release): **animate your own parts with keys.** Select a model you imported (or a part taken from
+another stage, or one of the stage's own) and **Animate with keys** (its Properties, or Stage > Animate part with keys):
+it becomes an animated part the way the game's own are (a `dyr_` folder with a skeleton: a still model gets one bone at
+its middle, or at the pivot you type, and its meshes are put on that bone without moving), and the collision under it
+in the scene tree is bound to it. Then key its **position, rotation and scale** (its root bone, or any bone of a
+skeleton) in the **Timeline tab**: **K** keys the bone at the frame shown, a double-click on a lane adds a key there,
+click / Ctrl+click selects, a drag moves keys (whole frames, on a snap of 1 to 60 frames), Del, Ctrl+C / Ctrl+V, the
+value fields, the **easing** of each segment (linear, ease in, ease out, ease in-out, step), the **length** in frames
+and the **play mode** (Loop, Ping-pong). The viewport plays it at once (Space, or scrub), the bound collision drawn
+where the game puts it; every change is one undo step; the keys are saved in the project (an older project opens as
+before). It is written as the part's **`.omo`**, the animation the game plays for a model folder, laid out as the
+game's own animated stage parts', and read back frame by frame by the editor's reader and by Sm4shCommand's. **In
+game** the part plays it through the game's own animation of its folder, and Sm4shCloneTool 2.5's stage motion (no new
+executable patch) moves the bound collision with it: checked on the game's code in an emulator, not yet in a game.
+**The game loops every stage animation** (read in its code: nothing in the files picks once or ping-pong), so
+Ping-pong is written into the frames (there and back) and **Once can't be done** (listed, not selectable; "Animating
+your own parts (1.5)" has a way to hold a pose). Also read in its code: the game loops an animation every frame count
+- 1 frames (its last frame never shows: the game's own looping parts repeat their first frame there), so the editor
+now plays the stage's animations that way (Kongo Jungle 64's platform: a 499-frame loop; 1.4 played 500).
+Sm4shCloneTool's core is 2.5.0 as in 1.4: building is unchanged.
+
+**1.4.0**: **moving platforms move in game.** Collision bound to an animated part (the scene tree's
 "bound" links: a moving platform copied from another stage, such as Kongo Jungle 64's, or your own collision under a
 `dyr_` part) now follows that part's bone in game, and carries whoever stands on it: the editor is built on
 **Sm4shCloneTool 2.5.0**, whose executable patch (stage motion) makes the game's generic stage, which every new stage
@@ -26,7 +47,7 @@ editor, the scene tree says **bound (moves in game)**, and while the stage's ani
 drawn where the game puts it (rotation and scale too; a bone whose rest is turned or scaled is said in the row's
 tooltip). Checked on the game's own code (in an emulator: the stage's update, the patch, the game's ground manager and
 a fighter standing on the platform), not yet in a game: see "Moving platforms in game (1.4)". Animating your own
-parts with keys in the timeline moves to **1.5** (see "Roadmap").
+parts with keys in the timeline moved to **1.5** (done: above).
 
 **1.3.0**: a **scene tree** (the Scene panel, left, in place of the Stage list) listing every object of
 the stage, Godot-style: the model parts, the collisions (their lines under them), spawns, respawns, the camera box,
@@ -101,7 +122,7 @@ Sm4shCloneTool. See "Roadmap" for what comes next.
 
 ## Install
 
-1. Unzip `Sm4shEasyStageEditor_v1_4.zip` anywhere.
+1. Unzip `Sm4shEasyStageEditor_v1_5.zip` anywhere.
 2. Double-click **setup.bat** once (installs PySide6, moderngl, numpy and Pillow with pip).
 3. Double-click **run.bat** (the window) or use **run_cli.bat** (the command line).
 
@@ -128,7 +149,7 @@ From then on, open the clone (not the vanilla stage) to keep working on it: Save
 | middle | the **viewport**: the stage's models, and on top of them the collision, ledges, spawns (numbered circles), respawns (diamonds, R1 ...), the camera box (dashed), the blast zone (dash-dot) and the item spawners (dotted, square points) |
 | left | the **Scene** tree (1.3): every object of the stage as a hierarchy (tick to show / hide one in the viewport); drag one onto another to make it its child. See "The scene tree" |
 | right | **Properties** of what is selected: everything can be typed in as numbers; beside it the **Settings** tab (below) |
-| bottom | **Checks** (problems found, each with its severity in words; double-click one to select it) and the **Log** |
+| bottom | **Checks** (problems found, each with its severity in words; double-click one to select it), the **Log** and the **Timeline** (what plays over time; (1.5) the selected part's keys on top) |
 | top | the toolbars (icons with their names: file and view, the stage's tools), the snapping grid, the grid's size and the surface new collision gets; in a narrow window a toolbar that doesn't fit goes on a second row |
 
 **Views**: 3D (orbit with the right mouse button or the arrow keys, pan with the middle button or Shift+arrows, zoom
@@ -174,6 +195,8 @@ in it: the editor plays them but doesn't edit them.
   Properties shows the first (and says how many more).
 - **Groups**: Ctrl+G (or the Group button) puts the selected in a new group; deleting a group (Del) puts its objects
   back where the group was.
+- (1.5) A part **animated with keys** has a key icon and says **keys (plays in game)**; collision under it is **bound
+  (moves in game)** (see "Animating your own parts (1.5)").
 - The **filter** field keeps the rows whose name has its text (and their parents). F frames the selected row in the
   viewport, Del deletes it. Every change is one undo step (Ctrl+Z).
 - The tree is saved with the stage, in the project's `sm4sheasystageeditor.json`. A stage saved before 1.3 (or a
@@ -186,7 +209,7 @@ tooltip, and the top of Properties), so nothing is a surprise in game:
 
 | link | In game | what is written |
 |---|---|---|
-| a collision under an **animated part** (a `dyr_` folder with a skeleton) | **bound (moves in game)** | the game's own moving-platform binding, as Kongo Jungle 64's: the rig flag, the part's folder as the collision's link (its subname), its points relative to the bone's rest position (use_start / start). Under a part with several bones, right-click > Follow the bone picks one (its name and index are written too; the game's own stages leave them empty). **In game it moves with that bone** (1.4, below) |
+| a collision under an **animated part** (a `dyr_` folder with a skeleton; (1.5) a part you animated with keys) | **bound (moves in game)** | the game's own moving-platform binding, as Kongo Jungle 64's: the rig flag, the part's folder as the collision's link (its subname), its points relative to the bone's rest position (use_start / start). Under a part with several bones, right-click > Follow the bone picks one (its name and index are written too; the game's own stages leave them empty). **In game it moves with that bone** (1.4, below) |
 | a collision under a **still model** or under another collision | **baked** | its points where they are (the editor moved it with its parent) |
 | a **model** under a model or a collision | **baked** | its vertices where they are: the stage's model list has no parent, so in game it is a model of its own. Under an animated part it doesn't follow that part's animation |
 | a **spawn**, respawn or item spawner under a model or a collision | **baked** | its point where it is: spawns are fixed points in game, under a moving model too |
@@ -217,6 +240,58 @@ In the editor, while the animations play (or at any frame but 0) a bound collisi
 relative to the bone's rest place, as Kongo Jungle 64's are. A bone whose rest is turned (about the fighters' axis)
 or scaled turns / scales its collision in game too: the scene tree's tooltip says so (the bones of the game's moving
 platforms and of imported parts have no such rest).
+
+## Animating your own parts (1.5)
+
+![An imported island animated with keys: its keys in the Timeline tab, its bound collision moving with it](screenshots/26_keyframes_timeline.png)
+
+**Animate with keys** (the part's Properties, Stage > Animate part with keys) makes a part ready for keys the way the
+game's own animated parts are made, in one undo step:
+
+- its folder becomes a **`dyr_` folder** (`stc_island_set` -> `dyr_island_set`): every animated part of the game's
+  stages is one (the game's links to animated models, and Sm4shCloneTool 2.5's stage motion, find them by that name);
+- it gets a **skeleton** if its model isn't on one: an imported model (its meshes on no bone) gets a one-bone skeleton,
+  the bone at its **pivot** (the model's middle, or the x, y, z you type in Properties first) and its meshes put on that
+  bone (bind 8, their vertices in the bone's space: the model doesn't move), as Kongo Jungle 64's platforms are; a part
+  on bones already (a copied moving platform, Yoshi's Island's blocks) keeps its skeleton, its first bone the pivot;
+- the **collision under it** in the scene tree is **bound** to it: **bound (moves in game)**, as in 1.4;
+- its keys start empty: a part with an animation of its own (copied from another stage) plays it until its first key,
+  which replaces it.
+
+The scene tree shows it with a **key icon** and **keys (plays in game)** (its tooltip: how many keys, the length, the
+mode). Then its keys, in the **Timeline tab** (Properties > Edit keys raises it, taller): the bone picked (an imported
+model has one; any bone of a skeleton can be keyed), its **length** in frames (60 a second), how it **plays**, the
+**snap** for dragged and added keys, and a lane each for **position**, **rotation** and **scale**:
+
+| what | how |
+|---|---|
+| add keys | **K** (or Add key): position, rotation and scale of the bone at the frame shown, each at its value there now (the motion doesn't change until you change the key); a double-click on a lane: that channel there |
+| select | click a key; Ctrl+click one more; Ctrl+A all of the bone's |
+| move | drag (whole frames, on the snap's step; the selected keys together, kept inside the length) |
+| values | the value fields (the selected keys of one channel: each field sets that axis of every one): position in units, added to the bone's rest; rotation in degrees about x, y, z (turned in that order, after the rest's); scale times the rest's |
+| easing | of the segment from a key to the next: **linear**, **ease in** (slow start), **ease out** (slow end), **ease in-out**, **step** (the value held, then a jump); the key's shape says which (diamond linear, circle with a tick on the eased side, square step: not colour only) |
+| delete, copy, paste | Del; Ctrl+C; Ctrl+V at the frame shown (each key at its distance from the first) |
+| go to | click / drag the ruler or a lane; Left / Right (Alt+, / Alt+. anywhere): the previous / next key |
+| length, play mode | **Loop**: from frame 0 to the length, again and again (the last key eases on to the first key one length later, so it joins up); **Ping-pong**: there and back; **Once**: not possible in game (below) |
+
+Every change is one undo step (Ctrl+Z / Ctrl+Y); the viewport shows it at once, playing (Space) or at the frame shown,
+the bound collision where the game puts it. Stop animating (Properties) removes the keys and the animation (the part
+stays a `dyr_` part with its skeleton, at rest). The keys are saved in the project's `sm4sheasystageeditor.json`, with
+the stage; a project from before 1.5 opens as it did (its parts' `.omo` files play as they are).
+
+**What is written**: the part's animation, `animation/<folder>/<folder>.omo`, which the game plays for that model
+folder, in the layout of the game's own animated stage parts (Battlefield's kind of node: position, rotation and scale
+tracks, 16 bits over their range, a constant track where nothing moves); the skeleton (`model.vbn`), the model on its
+bone (`model.nud`) and the collision's binding as above. A key's frame is a whole frame; an animation of L frames is
+written as L + 1 frames, its last one a copy of its first, as the game's looping parts are (the game never shows that
+frame: below). The checks (F7) say when a keyed part has no key yet, or keys on bones its skeleton doesn't have.
+
+**Loop, ping-pong, once in game**: the game turns looping on for every stage model's animation when it loads it, and
+only a stage's own code ever turns it off; the generic stage a new stage slot runs never does (its code, read through:
+"How the editor reads the files"). Nothing in the stage's files picks it. So every animation loops: **Ping-pong** is
+written into the frames (forward, then back: 2L + 1 frames) and plays the same in game; **Once** can't be written (it
+is listed but can't be picked). To hold a pose, make the animation long (up to 65534 frames, about 18 minutes) with
+its last key early: the part holds it until the loop's end.
 
 ## The grid
 
@@ -318,7 +393,8 @@ the screen, toolbar buttons hidden, tab order). Before / after pictures are in `
 
 The bar under the viewport plays everything the stage's files animate, together and in step at the game's 60 frames a
 second: **Play / Pause** (Space), **Step back / forward** one frame (, and .), **Frame 0** (Home), the **frame slider**
-(drag to scrub; the frame and the time are shown beside it), **Loop** (on: each animation loops on its own length; off:
+(drag to scrub; the frame and the time are shown beside it), **Loop** (on: each animation loops on its own length, a
+bone animation every frame count - 1 frames as the game loops it (1.5); off:
 each stops on its last frame) and the **speed** (0.25x to 2x). The **Timeline** tab (below the viewport) lists every
 element with its length, where it loops and its events, and follows the current frame (click it to go to a frame).
 
@@ -326,7 +402,7 @@ Played from the files:
 
 | what | from | shown as |
 |---|---|---|
-| parts' bone animations (moving platforms, birds, clouds, backgrounds) | `animation/<part>/*.omo` | the models move; collision bound to a part follows its bone where the game puts it (1.4: place, rotation, scale) |
+| parts' bone animations (moving platforms, birds, clouds, backgrounds; (1.5) your keys) | `animation/<part>/*.omo` | the models move, (1.5) looping every frame count - 1 frames as the game does (its last frame, a copy of the first, never shows); collision bound to a part follows its bone where the game puts it (1.4: place, rotation, scale) |
 | material animations | `model/<part>/model.mta` | colour (`NU_finalColorGain`), fading in / out (`NU_effColorGain`: Battlefield's sunset), UV scrolling (`NU_colorSamplerUV`), texture swaps (texture patterns: the grass, Kongo Jungle 64's birds), meshes shown / hidden (visibility) |
 | the lighting | `animation/light.bin` (Battlefield's day and night: 7203 frames, a light record every 3 frames); else `render/light_set_param.bin` (fixed) | each part lit by its light set (`model.xmb`) with that set's lights and ambient at the frame |
 | ambient sounds | `sound/sequence.bin` (the frames sounds start on, its loop) | marks on the timeline (no sound is played) |
@@ -399,7 +475,8 @@ What is written: `model.nud` (triangle lists; positions, normals, vertex colours
 texture per material: power-of-two sizes from 64 to 2048, BC1 without alpha, BC3 with; texture ids new to the stage),
 a one-bone `model.vbn`, and `model.xmb` (taken from a part of the stage on the same layer: its light set, draw range and
 drawing order). Untextured materials get a small texture of their colour. Meshes bigger than a polygon can hold
-(65535 vertices) are split.
+(65535 vertices) are split. (1.5) To make it move, **Animate with keys** (see "Animating your own parts (1.5)"): its
+meshes are put on that bone, at the pivot you choose, and it becomes a `dyr_` folder.
 
 **Placing it afterwards**: select the part, then **Move mode** (M) and drag it (Shift+drag: towards / away from you),
 or type a move, rotation (degrees) and scale in Properties and **Apply transform** (its collision, if rigged to it,
@@ -432,6 +509,8 @@ the folder). Tick other collisions of that stage to copy them too.
   renamed folder follows it.
 - (1.3) A copied moving platform's collision is under its part in the scene tree, **bound (moves in game)**: (1.4) it
   moves with its part in game, carrying whoever stands on it (see "Moving platforms in game (1.4)").
+- (1.5) A copied part can be animated with your own keys too: its first key replaces the animation it came with (undo
+  brings it back).
 
 ## Saving and building
 
@@ -451,6 +530,8 @@ the folder). Tick other collisions of that stage to copy them too.
 - **The scene tree** (1.3) is saved in the same `sm4sheasystageeditor.json`, under the stage: parents, groups, names
   given in the editor, hidden and locked. What it means in the stage's files is written in them at once (see "What the
   game does with a link"): the notes only keep the tree. A project saved before 1.3 opens with a flat tree.
+- (1.5) **Keys**: a keyed part's keys are saved in the same file (its `.omo`, written from them, is in the stage's
+  folder); a project saved before 1.5 has none there and opens as it was.
 
 ## Keyboard shortcuts
 
@@ -469,6 +550,9 @@ the folder). Tick other collisions of that stage to copy them too.
 | scene tree: F2 / H / L / Ctrl+G | rename / hide or show / lock or unlock / group the selected |
 | scene tree: Ctrl+Right / Ctrl+Left / F / Del | a child of the row above / out of its parent / frame it / delete |
 | Space / , / . / Home | play or pause / a frame back / a frame forward / frame 0 |
+| K / Alt+, / Alt+. | (1.5) key the selected part's bone at the frame shown / its previous / next key |
+| key lanes: click, Ctrl+click, drag / double-click | (1.5) select a key, one more, move them / add a key there |
+| key lanes: Del / Ctrl+C / Ctrl+V / Left / Right | (1.5) delete / copy / paste at the frame shown / previous / next key |
 | right-drag, arrows / middle-drag, Shift+arrows / wheel, + - | orbit / pan / zoom |
 | Ctrl+I / Ctrl+Shift+C / Ctrl+K | import a model / take parts from another stage / collision from a model |
 | P / Shift+P / F7 | add a spawn / respawn / check the stage |
@@ -497,6 +581,11 @@ python cli.py render --stage FOLDER --png view.png --side
   doesn't read are kept as bytes.
 - Moving a model rewrites only its vertices (positions, normals, tangents) and bounding spheres; renumbering textures
   only their ids; everything else in those files stays as it was.
+- (1.5) How the game plays a stage part's animation (read in its v288 code;
+  keyframes.py's docstring has the addresses): every model of the stage gets its folder's `animation/<folder>/` .omo and a player that loops it (the
+  loop is switched on for every model when it is loaded; only a stage's own code switches it off, and the generic stage
+  of a new slot has none that does); each frame adds 1 to the frame and, at the frame count - 1, goes back to 0. The
+  editor plays the stage's bone animations that way and writes keys for it.
 - The viewer draws meshes on their bones (the skeleton's rest pose, or the animation at the current frame), the
   textures, vertex colours, blending and alpha tests, the material animations (see "Playing"), lit by each part's
   light set (directional lights and ambient; no specular, fog, shadows or bloom: not the game's shaders).
@@ -525,6 +614,15 @@ Not confirmed:
   the patch reads (the model's skeleton, as the game's own joint-follow object reads it) is that frame's (a frame of
   lag is possible), the ride in a real match, Omega forms, and how Kongo Jungle 64's own stage moves its platforms (it
   wasn't found in its code; the patch does what the game's joint-follow object does).
+- **Keyed parts in game (1.5)**: the `.omo` written for your keys is laid out as the game's own stage parts' (its
+  header, node table and track types are the ones the game's reader takes: read in its code, not run, its track decoder
+  being paired-single maths the emulator doesn't have) and Sm4shCommand's reader (Smash Forge's layout) reads it frame
+  by frame as the editor does; the keyed platform's bound collision was put where the editor draws it by the game's
+  own stage motion code in an emulator, the bone's matrix taken from the written file. Not seen in a game: the part
+  playing its keys, its collision riding along, a fighter on it. Not settled: whether the game would play the animation
+  of a folder that isn't named `dyr_` (its loader reads every folder's; the editor names keyed parts `dyr_` as every
+  animated part of the game is, so it doesn't matter for them); that the loop's length (frame count - 1, read in the
+  game's code and seen in its files) shows as such in a match.
 - Hazards and gimmicks of a copied stage part (anything its stage's code does) don't come with it.
 - **The scene tree's links** (1.3): a bound collision is written as the game's own (Kongo Jungle 64's file comes out
   of the editor byte for byte), and that the generic stage moves none was read in the game's code (its update never
@@ -554,10 +652,12 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
 - **Motion, part 1 (done in 1.4)**: moving platforms with their collision following them in game (Sm4shCloneTool
   2.5's stage motion, an executable patch on the generic stage's update through its three build routes), which makes
   the scene tree's **bound** links move: copied moving platforms and your own collision under an animated part.
-- **Motion, part 2 (1.5)**: animating your own parts: position / rotation / scale keys per part in the Timeline tab,
-  loop, ping-pong or once, linear or ease in-out, written as the part's `.omo` (the `dyr_` folder animation the game
-  already plays), the bound collision following it in the preview and in game (1.4's patch), with undo / redo and
-  saving. Moved from 1.4 so that the executable patch got its own release and tests first.
+- **Motion, part 2 (done in 1.5)**: animating your own parts: position / rotation / scale keys per part (any bone) in
+  the Timeline tab, loop or ping-pong (once isn't possible in game: it loops every stage animation), linear / ease in /
+  out / in-out / step, written as the part's `.omo` (the `dyr_` folder animation the game already plays), the bound
+  collision following it in the preview and in game (1.4's patch, unchanged), with undo / redo and saving.
+- **Motion, part 3**: animations that start on an event or play once (a stage-code part like 1.4's: the game's model
+  calls to set a frame and to switch the loop off are known), and keys for material colours / visibility.
 - **Water, lava, ladders, trampolines, enemies** (their lvd sections and the game's gimmick objects).
 - **Ready-made hazards** taken from other stages (with what makes them work).
 - **Codable hazards**: your own stage logic.
@@ -565,7 +665,8 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
 ## Limits and known issues
 
 - The viewer needs OpenGL 3.3. Remote desktops without it can still use the command line.
-- Rigged meshes (skinned to several bones) are drawn in their rest pose.
+- Rigged meshes (skinned to several bones) are drawn in their rest pose (so keys on the bones of such a mesh don't show
+  in the viewport; meshes bound whole to a bone, as every imported or keyed model's, do).
 - The viewer's lighting uses the stage's light sets but not the game's shaders; `light_set_param.bin`'s light
   directions are read with an angle convention that isn't confirmed.
 - An FBX file older than FBX 7 is refused: export as FBX 7.4 or 7.5.

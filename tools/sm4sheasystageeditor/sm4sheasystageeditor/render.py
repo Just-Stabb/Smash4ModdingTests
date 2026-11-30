@@ -32,6 +32,16 @@ def wrap(frame, length, loop=True):
     return f % length if loop else min(max(f, 0), length - 1)
 
 
+def motion_frame(frame, frames, loop=True):
+    """(1.5) a bone animation's (.omo) frame as the game plays it: its loop is frames - 1 long (the game sets the frame
+    back to 0 when it reaches the last one, which the game's looping parts make a copy of the first:
+    keyframes.game_frame); without Loop, held on its last frame"""
+    if frames <= 1:
+        return 0
+    f = max(0, int(frame))
+    return f % (frames - 1) if loop else min(f, frames - 1)
+
+
 class Batch:
     def __init__(self, mesh_index, bone, verts, idx, tex, state, name=''):
         self.mesh_index, self.bone, self.verts, self.idx, self.tex, self.state = mesh_index, bone, verts, idx, tex, \
@@ -219,7 +229,7 @@ class PartModel:
     def bone_matrices(self, frame=0, loop=True):
         if not self.bones:
             return []
-        f = wrap(frame, self.anim.frames, loop) if self.anim is not None else 0
+        f = motion_frame(frame, self.anim.frames, loop) if self.anim is not None else 0
         return FM.bone_worlds(self.bones, self.anim, f)
 
     def bounds(self, frame=0):
@@ -235,15 +245,20 @@ class PartModel:
 
 
 def part_key(part):
-    """a cache key of a part's drawn content"""
+    """a cache key of a part's drawn content (its meshes and skeleton; (1.5) its animation has its own: anim_key)"""
     import zlib
     k = []
-    for f in ('model.nud', 'model.vbn'):
+    for f in ('model.nud', 'model.vbn', 'model.mta'):
         b = part.files.get(f, b'')
         k.append((len(b), zlib.crc32(b)))
-    for n in sorted(part.anims):
-        k.append((n, len(part.anims[n]), zlib.crc32(part.anims[n])))
     return tuple(k)
+
+
+def anim_key(part):
+    """(1.5) a cache key of a part's bone animation: a new one (keys edited) is read again without uploading the
+    meshes again"""
+    import zlib
+    return tuple((n, len(b), zlib.crc32(b)) for n, b in sorted(part.anims.items()))
 
 
 def texture_key(part):

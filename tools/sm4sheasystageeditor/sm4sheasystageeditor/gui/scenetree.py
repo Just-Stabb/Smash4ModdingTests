@@ -16,11 +16,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QInputDialog, QLa
 
 from .. import collision as C
 from .. import scene as SC
+from . import icons as I
 
 ROLE = Qt.UserRole
 LEGEND = ('In game: <b>bound</b> = written as the game\'s moving-platform binding: it moves with its bone in game '
           '(1.4: Sm4shCloneTool 2.5\'s stage motion); <b>baked</b> = written where it is, moved with its parent only in the editor; '
-          '<b>editor only</b> = groups and names. Hover a row for more.')
+          '<b>editor only</b> = groups and names; <b>keys</b> (and a key icon) = a part animated with keys (1.5): it plays '
+          'them in game. Hover a row for more.')
 
 
 class Tree(QTreeWidget):
@@ -154,6 +156,16 @@ class SceneTree(QWidget):
             tip = '%s (%s). %s%s' % (label, SC.KIND_TITLES.get(k, k), why,
                                       '\nLocked: it can\'t be picked or dragged in the viewport.' if sc.locked(nid)
                                       else '')
+            part = doc.parts.get(SC.key(nid)) if k == 'part' else None
+            if part is not None and part.keyed:              # (1.5) animated with keys: a key icon, "keys"
+                from .. import keyframes as KF
+                a = part.keys
+                it.setIcon(0, I.icon('key', self.win.theme.c['text']))
+                it.setText(1, (it.text(1) + ', keys') if it.text(1) else 'keys (plays in game)')
+                tip += ('\nAnimated with keys: %d key(s), %d frames, %s. In game it plays them (its animation, '
+                        'animation/%s/%s); a collision under it is bound to it and moves with it.' % (
+                            KF.count(a), a['length'], KF.MODE_TITLES[a['mode']].lower(), part.name,
+                            KF.omo_name(part)))
             for col in range(3):
                 it.setToolTip(col, tip)
             if k == 'group':

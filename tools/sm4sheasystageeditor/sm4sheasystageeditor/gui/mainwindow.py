@@ -91,7 +91,10 @@ class MainWindow(QMainWindow):
         cv.addWidget(self.playbar)
         self.setCentralWidget(central)
         self.timeline = Timeline(self)
-        self.bottom.addTab(timeline_scroll(self.timeline), 'Timeline')
+        from .keys import TimelineTab
+        self.timeline_tab = TimelineTab(self, self.timeline)      # (1.5) the keys of the selected part on top
+        self.keys = self.timeline_tab.keys
+        self.bottom.addTab(timeline_scroll(self.timeline_tab), 'Timeline')
         self.playbar.loop.setChecked(self.settings['loop'])
         self.playbar.set_speed(self.settings['speed'], store=False)
         self.settings_page = SettingsPage(self)
@@ -218,6 +221,15 @@ class MainWindow(QMainWindow):
         A('respawn', 'Add &respawn', lambda: self.add_point('respawn'), 'Shift+P', 'spawn')
         A('itemline', 'Add &item spawner line', self.add_item_line, None, None,
           'A line along which items appear, across the view\'s middle')
+        A('animate', 'Animate part with &keys', self.animate_part, None, 'key',
+          'Make the selected part ready for keys (a dyr_ folder with a skeleton; the collision under it bound to it), '
+          'then show its keys in the Timeline tab')
+        A('key', 'Add &key', lambda: self.keys.add_key('all'), 'K', 'key',
+          'Key position, rotation and scale of the selected part\'s bone at the frame shown')
+        A('key_prev', 'Previous key', lambda: self.keys.jump(-1), 'Alt+,', None, 'The selected part\'s previous key')
+        A('key_next', 'Next key', lambda: self.keys.jump(1), 'Alt+.', None, 'The selected part\'s next key')
+        A('edit_keys', 'Edit keys in the &Timeline', self.show_keys, None, None,
+          'The Timeline tab with the selected part\'s keys (taller)')
         A('check', '&Check the stage', self.run_checks, 'F7', 'check',
           'Collision, ledges, normals, spawns, boxes, texture ids')
         A('split', 'Split line', lambda: self._sel_line(lambda ci, li: self.ed.insert_vertex(ci, li)), 'Insert')
@@ -275,7 +287,8 @@ class MainWindow(QMainWindow):
         m = mb.addMenu('&Stage')
         for a in (self.act_mode_select, self.act_mode_draw, self.act_mode_drop, self.act_mode_move, None,
                   self.act_import, self.act_copy, self.act_background, self.act_slice, None, self.act_spawn,
-                  self.act_respawn, self.act_itemline, None, self.act_check):
+                  self.act_respawn, self.act_itemline, None, self.act_animate, self.act_key, self.act_key_prev,
+                  self.act_key_next, self.act_edit_keys, None, self.act_check):
             m.addAction(a) if a else m.addSeparator()
         m = mb.addMenu('&Help')
         m.addAction(self.act_shortcuts)
@@ -697,10 +710,12 @@ class MainWindow(QMainWindow):
         self.refresh_selection()
 
     def refresh_timing(self):
-        """the timeline's elements (again when the parts changed)"""
+        """the timeline's elements (again when the parts changed: (1.5) their keys too)"""
+        import zlib
         from .. import timing
         doc = self.ed.doc
-        key = tuple((n, len(p.files.get('model.mta', b'')), tuple(sorted((k, len(v)) for k, v in p.anims.items())))
+        key = tuple((n, len(p.files.get('model.mta', b'')), tuple(sorted((k, len(v), zlib.crc32(v))
+                                                                         for k, v in p.anims.items())), p.keyed)
                     for n, p in doc.parts.items())
         if key == getattr(self, '_timing_key', None):
             return
@@ -722,6 +737,7 @@ class MainWindow(QMainWindow):
         self.act_redo.setToolTip('Redo %s  (Ctrl+Y)' % (self.ed.redo_label() or ''))
         self.act_undo.setEnabled(bool(self.ed.undo_stack))
         self.act_redo.setEnabled(bool(self.ed.redo_stack))
+        self.keys.refresh()
         self.view.update()
 
     def update_title(self):
@@ -1135,6 +1151,27 @@ class MainWindow(QMainWindow):
         new, ok = QInputDialog.getText(self, 'Rename part', 'New folder name:', text=old)
         if ok and new and new != old:
             self.run(lambda: self.ed.rename_part(old, new.strip()))
+
+    def animate_part(self):
+        """(1.5) the selected part made ready for keys, then its keys shown"""
+        sel = self.ed.sel if self.ed else None
+        if not sel or sel[0] != 'part':
+            self.log('select a model part to animate it with keys')
+            return
+        piv = self.props.pivot() if hasattr(self.props, 'pivot') else None
+        new = self.run(lambda: self.ed.animate_part(sel[1], piv))
+        if new:
+            self.show_keys()
+
+    def show_keys(self):
+        """(1.5) the Timeline tab with the keys, the bottom panel made taller for them"""
+        self.bottom_dock.show()
+        self.bottom_dock.raise_()
+        self.bottom.setCurrentIndex(2)
+        want = self.keys.sizeHint().height() + 120
+        if self.bottom_dock.height() < want:
+            self.resizeDocks([self.bottom_dock], [min(want, int(self.height() * 0.55))], Qt.Vertical)
+        self.keys.refresh()
 
     def run_checks(self):
         if self.ed is None:

@@ -1,4 +1,5 @@
 """Sm4shEasyStageEditor: a 3D stage editor for Super Smash Bros. for Wii U (v288) on Sm4shCloneTool projects: view a stage's
 models, edit its collision, spawns, camera and blast zones, import your own models, copy parts from other stages, and
-save / build through Sm4shCloneTool (1.4: on Sm4shCloneTool 2.5, whose stage motion moves bound collision in game)."""
-VERSION = "1.4.0"
+save / build through Sm4shCloneTool (1.4: on Sm4shCloneTool 2.5, whose stage motion moves bound collision in game;
+1.5: your own parts animated with keys)."""
+VERSION = "1.5.0"

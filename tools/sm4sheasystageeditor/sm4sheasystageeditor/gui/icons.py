@@ -169,6 +169,17 @@ def draw(name, p, c):
         p.drawRect(QRectF(34, 40, 22, 16))
         p.drawLine(19, 24, 19, 48)
         p.drawLine(19, 48, 34, 48)
+    elif name == 'key':                     # (1.5) a keyframe: a diamond on a lane
+        p.drawLine(4, 32, 60, 32)
+        path = QPainterPath()
+        path.moveTo(32, 12)
+        path.lineTo(50, 32)
+        path.lineTo(32, 52)
+        path.lineTo(14, 32)
+        path.closeSubpath()
+        p.setBrush(c)
+        p.drawPath(path)
+        p.setBrush(Qt.NoBrush)
     elif name == 'text':
         f = p.font()
         f.setPixelSize(40)

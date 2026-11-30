@@ -233,6 +233,9 @@ class Renderer:
     def _upload(self, name, part):
         key = RD.part_key(part)
         have = self.models.get(name)
+        if have is not None and have[0] == key and have[1].anim_key != RD.anim_key(part):
+            have[1].anim = part.animation()          # (1.5) keys edited: the animation only
+            have[1].anim_key = RD.anim_key(part)
         if have is None or have[0] != key:
             if have:
                 for vao, vbo, ibo, _b in have[2]:
@@ -240,6 +243,7 @@ class Renderer:
                     vbo.release()
                     ibo.release()
             pm = RD.PartModel(part)
+            pm.anim_key = RD.anim_key(part)
             objs = []
             for b in pm.batches:
                 vbo = self.ctx.buffer(b.verts.astype('f4').tobytes())

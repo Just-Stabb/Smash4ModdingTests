@@ -423,6 +423,28 @@ class Props(QScrollArea):
         b.clicked.connect(self._transform)
         f.addRow('', b)
         v.addWidget(g)
+        # (1.5) keys
+        g = QGroupBox('Animation with keys')
+        gv = QVBoxLayout(g)
+        self.anim_info = Wrap()
+        self.anim_info.setAccessibleName('Animation with keys')
+        gv.addWidget(self.anim_info)
+        self.pivot_row = QWidget()
+        f = form(self.pivot_row)
+        f.setContentsMargins(0, 0, 0, 0)
+        self.pvx, self.pvy, self.pvz = (spin(tip='pivot %s: the bone the keys turn and scale it about' % a)
+                                        for a in 'xyz')
+        f.addRow('Pivot x, y, z', Spins(self.pvx, self.pvy, self.pvz))
+        gv.addWidget(self.pivot_row)
+        row, (self.anim_btn, self.keys_btn, self.stop_btn) = buttons((
+            ('Animate with keys', lambda: self.win.animate_part(),
+             'Make it ready for keys: a dyr_ folder with a skeleton (a still model gets one bone at the pivot), the '
+             'collision under it bound to it; then its keys in the Timeline tab'),
+            ('Edit keys', lambda: self.win.show_keys(), 'Its keys in the Timeline tab (K adds one)'),
+            ('Stop animating', lambda: self._run(lambda: self.ed.stop_animating(self.ed.sel[1])),
+             'Remove its keys and its animation (it stays a dyr_ part with its skeleton, at rest)')))
+        gv.addWidget(row)
+        v.addWidget(g)
         row, _b = buttons((('Collision from it', lambda: self.win.act_slice.trigger(),
                             'Cut the model at z = 0 into collision lines'),
                            ('Copy as background', lambda: self.win.background_copy(),
@@ -628,6 +650,7 @@ class Props(QScrollArea):
             for s in (self.tx, self.ty, self.tz, self.rx, self.ry, self.rz):
                 s.setValue(0)
             self.sc.setValue(1.0)
+            self._show_anim(p)
             self.stack.setCurrentWidget(w)
         elif k == 'collision':
             c = lv.collisions[sel[1]]
@@ -697,6 +720,47 @@ class Props(QScrollArea):
                                        '; '.join(' - '.join('(%.0f, %.0f)' % tuple(p) for p in s.points)
                                                  for s in it.sections)))
             self.stack.setCurrentWidget(self.forms['item'][0])
+
+    def _show_anim(self, p):
+        """(1.5) the part's keys, or what Animate with keys would do"""
+        from .. import keyframes as KF
+        if p.keyed:
+            a = p.keys
+            self.anim_info.setText('Animated with %d key(s): %d frames (%.2f s), %s; the pivot (its bone) at %s. In '
+                                   'game it plays as the part\'s animation (%s); the collision under it moves with it.'
+                                   % (KF.count(a), a['length'], a['length'] / 60.0, KF.MODE_TITLES[a['mode']].lower(),
+                                      ', '.join('%.1f' % v for v in a.get('pivot', (0, 0, 0))), KF.omo_name(p)))
+        else:
+            sk, loose = KF.needs_skeleton(p) if p.files.get('model.nud') else (False, [])
+            what = []
+            if KF.dyr_name(p.name) != p.name:
+                what.append('its folder becomes %s' % KF.dyr_name(p.name))
+            if sk or loose:
+                what.append('a bone at the pivot below (the model doesn\'t move)' if sk else
+                            'its model is put on its first bone, moved to the pivot')
+            if p.animation() is not None:
+                what.append('its own animation is replaced from the first key')
+            self.anim_info.setText('Not animated with keys. Animate with keys: %s; the collision under it is bound to '
+                                   'it (moves in game).' % ', '.join(what or ['its keys start empty']))
+            if sk or loose:
+                try:
+                    r = self.win.view.renderer
+                    c = KF.centre(p, r.model(p.name) if r is not None else None)
+                except Exception:      # noqa: BLE001
+                    c = [0.0, 0.0, 0.0]
+                for s_, val in zip((self.pvx, self.pvy, self.pvz), c):
+                    s_.setValue(val)
+        self.pivot_row.setVisible(not p.keyed and any(KF.needs_skeleton(p)) if p.files.get('model.nud') else False)
+        self.anim_btn.setVisible(not p.keyed)
+        self.anim_btn.setEnabled(bool(p.files.get('model.nud')))
+        self.keys_btn.setVisible(p.keyed)
+        self.stop_btn.setVisible(p.keyed)
+
+    def pivot(self):
+        """(1.5) the pivot typed for Animate with keys (None: the part has a skeleton already)"""
+        if not self.pivot_row.isVisibleTo(self):
+            return None
+        return [self.pvx.value(), self.pvy.value(), self.pvz.value()]
 
     def _scene_line(self, sel):
         from .. import scene as SC

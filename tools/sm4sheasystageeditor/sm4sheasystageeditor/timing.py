@@ -13,6 +13,8 @@ holds their parameters). A stage clone is the game's generic stage: it plays eve
 match's start and loops it; a vanilla stage's own code may start some of them itself (Kongo Jungle 64's barrel)."""
 import struct
 
+from . import keyframes as KF
+
 
 class Element:
     def __init__(self, label, length, source, kind, markers=(), note=''):
@@ -53,9 +55,21 @@ def elements(doc, lights=None, models=None):
     for name, p in doc.parts.items():
         pm = (models or {}).get(name)
         an = pm.anim if pm is not None else p.animation()
-        if an is not None:
-            out.append(Element('%s: animation' % name, an.frames, 'animation/%s/' % name, 'data',
-                               note='bones %d' % len(an.nodes)))
+        if an is not None and p.keyed and KF.count(p.keys):
+            a = p.keys
+            L = a['length']
+            marks = KF.all_frames(a)
+            if a['mode'] == 'pingpong':
+                marks = sorted(set(marks) | {2 * L - f for f in marks})
+            out.append(Element('%s: keys (%s)' % (name, KF.MODE_TITLES[a['mode']]), KF.loop_length(an.frames),
+                               'animation/%s/ (your keys)' % name, 'data', marks,
+                               note='%d key(s), %d frames%s' % (KF.count(a), L, ', there and back' if
+                                                                a['mode'] == 'pingpong' else '')))
+        elif an is not None:
+            # (1.5) the game loops an .omo every frame count - 1 frames (its last frame = its first: keyframes.py)
+            out.append(Element('%s: animation' % name, KF.loop_length(an.frames), 'animation/%s/' % name, 'data',
+                               note='bones %d; %d frames in the file, the game loops every %d' % (
+                                   len(an.nodes), an.frames, KF.loop_length(an.frames))))
         if p.files.get('model.mta'):
             from .render import mta_entries
             mats, vis = mta_entries(p.files['model.mta'], p.texture_ids())

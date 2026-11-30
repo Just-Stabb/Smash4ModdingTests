@@ -44,14 +44,23 @@ class Part:
         self.anims = dict(anims or {})
         self.origin = origin            # 'stage' (the stage's own), 'imported', 'copied from X'
         self.note = note
+        self.keys = None                # (1.5) its keyframe animation (keyframes.py, plain JSON), or None
 
     def state(self):
-        return (self.name, dict(self.files), dict(self.anims), self.origin, self.note)
+        import copy as _copy
+        return (self.name, dict(self.files), dict(self.anims), self.origin, self.note, _copy.deepcopy(self.keys))
 
     @classmethod
     def from_state(cls, st):
+        import copy as _copy
         p = cls(st[0], st[1], st[2], st[3], st[4])
+        p.keys = _copy.deepcopy(st[5]) if len(st) > 5 else None
         return p
+
+    @property
+    def keyed(self):
+        """(1.5) animated with the editor's keys"""
+        return self.keys is not None
 
     # ---- the folder's settings
     def xmb(self):

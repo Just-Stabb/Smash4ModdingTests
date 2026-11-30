@@ -86,6 +86,7 @@ def run(w, a):
     ed.select(('part', main.name))
     shot('03_part_selected')
     # importing a model
+    island_cols = []
     if a.shot_work:
         import sys
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
@@ -101,7 +102,8 @@ def run(w, a):
         opts = dlg.options()
         name = ed.import_model(dlg.scene, opts)
         ed.collision_from_part(name)
-        log.append('imported %s, its collision: %s' % (name, [c.name for c in ed.doc.lvd.collisions[-3:]]))
+        island_cols[:] = [c.name for c in ed.doc.lvd.collisions[-3:]]
+        log.append('imported %s, its collision: %s' % (name, island_cols))
         ed.select(('part', name))
         w.view.cam.side = False
         w.view.frame_all()
@@ -264,10 +266,42 @@ def run(w, a):
         shot('25_bound_platform_moving')
         w.view.seek(0)
         w.toggle_view()
+    # (1.5) keys on your own part: the island imported into the clone saved above, its collision under it, animated
+    # (a bob up and down with a slight turn, ease in-out), its keys in the Timeline tab
+    keyed = None
+    if 'EditedField' in [c['name'] for c in w.project.clones()]:
+        w.load_stage('clone', 'EditedField')
+        ed = w.ed
+        isl = next((n for n in ed.doc.parts if 'floating_island' in n), None)
+        if isl:
+            have = {c.name for c in ed.doc.lvd.collisions}
+            ed.set_parent(['col:' + c for c in island_cols if c in have], 'part:' + isl)
+            ed.select(('part', isl))
+            keyed = ed.animate_part(isl)
+            ed.set_animation(keyed, length=180)
+            for ch, f, v, e in (('pos', 0, (0, 0, 0), 'inout'), ('pos', 90, (0, 18, 0), 'inout'),
+                                ('rot', 0, (0, 0, 0), 'inout'), ('rot', 90, (0, 0, 8), 'inout'),
+                                ('scl', 0, (1, 1, 1), 'linear'), ('pos', 150, (-6, 6, 0), 'out')):
+                ed.add_key(keyed, None, ch, f, v, e)
+            log.append('keyed %s: %s' % (keyed, ed.doc.parts[keyed].keys))
+            w.view.cam.side = False
+            w.view.frame_all()
+            ed.select(('part', keyed))
+            w.show_keys()
+            w.keys.lanes.sel = {(w.keys.bone, 'pos', 90)}
+            w.keys.selection_changed()
+            w.view.seek(60)
+            pump(200)
+            from PySide6.QtWidgets import QAbstractItemView
+            it = w.tree.items['part:' + keyed]
+            it.setExpanded(True)
+            w.tree.tree.scrollToItem(it, QAbstractItemView.PositionAtTop)
+            shot('26_keyframes_timeline')
+            w.view.seek(0)
     w.default_docks()
     # the layout at the usual screen sizes
     model = paths['dae'] if a.shot_work else None
-    probs = layout_pass(w, out, log, model)
+    probs = layout_pass(w, out, log, model, keyed)
     open(os.path.join(out, 'layout_check.txt'), 'w').write(''.join(p + '\n' for p in probs))
     log.append('layout check: %d problem(s)' % len(probs))
     open(os.path.join(out, 'shots_log.txt'), 'w').write('\n'.join(log) + '\n\nwindow log:\n' +
@@ -276,7 +310,7 @@ def run(w, a):
     QApplication.instance().quit()
 
 
-def layout_pass(w, out, log, model=None):
+def layout_pass(w, out, log, model=None, keyed=None):
     """the window and the dialogs at the usual screen sizes, normal and large text with high contrast: what
     layoutcheck finds (each window shown at the size it gets on that screen: the room a title bar and taskbar
     leave; the window's panels at their default sizes for it, as on a first start there)"""
@@ -312,6 +346,14 @@ def layout_pass(w, out, log, model=None):
                 probs += LC.check(w, 'window %s, %s selected' % (tag, k), (rw, rh))
                 if k == 'part':
                     w.grab().save(os.path.join(out, 'layout', 'window_%s.png' % tag))
+            if keyed and keyed in doc.parts:           # (1.5) the Timeline tab with a keyed part's keys
+                ed.select(('part', keyed))
+                w.bottom.setCurrentIndex(2)
+                pump(100)
+                probs += LC.check(w, 'window %s, keys in the Timeline tab' % tag, (rw, rh))
+                if size == LC.SIZES[0]:
+                    w.grab().save(os.path.join(out, 'layout', 'keys_%s.png' % tag))
+                w.bottom.setCurrentIndex(0)
             ed.select(None)
             w.show_settings()
             pump(150)

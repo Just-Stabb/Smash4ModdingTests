@@ -36,6 +36,11 @@ What it checks (results in WORK/results.txt):
      patched rpx's hook and code, the patch set's site and cave), the copied moving platform's collision bound, and the
      game's own code (unicorn on the build) putting it where the editor's preview does, its animation's whole loop,
      turned / scaled joints.
+  N. (1.5) keyframes (keyframe_checks.py, keys_gui_test.py): easing, an imported model given a skeleton, key editing and
+     undo, the .omo written (what the game's reader takes, its loop, ping-pong) and read back frame by frame (the
+     editor's reader, Sm4shCommand's), a keyed platform with its bound collision built as a stage clone and the game's
+     code (unicorn on the build) against the preview and the keys, saved / opened again, older projects, the key
+     editor in the window.
 """
 import copy
 import hashlib
@@ -695,12 +700,17 @@ def playback(stages):
         els = timing.elements(j, L2)
         mp = RD.PartModel(j.parts['dyr_MovePlate_01'])
         p0, p1 = mp.bone_matrices(0)[0][:3, 3], mp.bone_matrices(250)[0][:3, 3]
-        check('H Kongo Jungle 64: fixed lighting (render/light_set_param.bin), the moving platform\'s 500-frame loop '
+        check('H Kongo Jungle 64: fixed lighting (render/light_set_param.bin), the moving platform\'s 499-frame loop '
               'moves its bone, the birds\' texture swaps',
               (L2.kind, L2.light_set(4, 0) is not None, next(e.length for e in els if e.label ==
                                                               'dyr_MovePlate_01: animation'),
                bool(np.abs(p0 - p1).max() > 1), any('dyr_Bird_L_set: material (texture swaps)' == e.label for e in els)),
-              ('static', True, 500, True, True))
+              ('static', True, 499, True, True))
+        mp_an = j.parts['dyr_MovePlate_01'].animation()
+        check('H (1.5) a bone animation loops as the game plays it: every frame count - 1 frames (Kongo Jungle 64\'s '
+              'platform: 500 frames, its last a copy of its first, a 499-frame loop): frame 499 shows frame 0',
+              (RD.motion_frame(499, mp_an.frames), RD.motion_frame(500, mp_an.frames), bool(np.allclose(
+                  mp.bone_matrices(499)[0], mp.bone_matrices(0)[0]))), (0, 1, True))
 
 
 # ---------------------------------------------------------------- F. the command line
@@ -840,6 +850,8 @@ def main():
     settings_checks(work, data)
     SCK.scene_checks(check, work, bf, jungle, yoshi, data)
     scene_gui_checks(work, data, jungle)
+    import keyframe_checks as KC                         # (1.5) N. keyframes
+    KC.keyframe_checks(check, work, bf, data, exe, s4c, (lambda f, w: sm4shcommand(work, s4c, f, w)) if s4c else None)
     if shots:
         gui_shots(work, data, exe, shots)
     RES.append('%d checks, %d failed' % (len(RES), len(FAILS)))

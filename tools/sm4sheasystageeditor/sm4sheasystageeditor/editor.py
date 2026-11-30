@@ -11,6 +11,7 @@ from . import _paths  # noqa: F401
 from . import collision as C
 from . import copyparts as CP
 from . import formats as FM
+from . import keyframes as KF
 from . import modelbuild as MB
 from . import scene as SC
 from . import slicer as SL
@@ -35,6 +36,7 @@ class Editor:
         self.snap = 1.0              # grid snapping (units; 0 = off)
         self.snap_vertices = True
         self.multi = []              # (1.3) more selected nodes (the scene tree's multi-selection): scene ids
+        self.key_clip = None         # (1.5) copied keys: [(bone, channel, frame offset, value, ease)]
 
     # ------------------------------------------------------------ undo
     def changed(self, what='all'):
@@ -430,23 +432,26 @@ class Editor:
         if new in self.doc.parts:
             raise EditError('the stage has a part %s' % new)
 
-        def go():
-            parts = {}
-            for k, p in self.doc.parts.items():
-                if k == name:
-                    for c in self.doc.part_collisions(p):
-                        for old, nn in ((name, new), (name[4:], new[4:])):
-                            if c.subname.startswith(old):
-                                c.subname = nn + c.subname[len(old):]
-                                break
-                    p.name = new
-                    parts[new] = p
-                    self.doc.scene.rename('part:' + name, 'part:' + new)
-                else:
-                    parts[k] = p
-            self.doc.parts = parts
-        self.edit('rename part', go)
+        self.edit('rename part', self._rename, name, new)
         self.sel = ('part', new)
+
+    def _rename(self, name, new):
+        parts = {}
+        for k, p in self.doc.parts.items():
+            if k == name:
+                for c in self.doc.part_collisions(p):
+                    for old, nn in ((name, new), (name[4:], new[4:])):
+                        if c.subname.startswith(old):
+                            c.subname = nn + c.subname[len(old):]
+                            break
+                p.name = new
+                parts[new] = p
+                self.doc.scene.rename('part:' + name, 'part:' + new)
+                if p.keyed:
+                    self._rebake(p)          # (1.5) its .omo is named after its folder
+            else:
+                parts[k] = p
+        self.doc.parts = parts
 
     def import_model(self, scene, opts):
         part = MB.build_part(self.doc, scene, opts, self.log)
@@ -505,6 +510,226 @@ class Editor:
             off += len(t.pos)
         chains = SL.outlines(np.concatenate(pos), np.concatenate(idx))
         return self.edit('collision from model', lambda: SL.to_collisions(self.doc.lvd, chains, ledges, kind, drop))
+
+    # ------------------------------------------------------------ (1.5) keyframes
+    def keyed_part(self, name):
+        p = self.part(name)
+        if not p.keyed:
+            raise EditError('%s isn\'t animated with keys yet (Animate with keys)' % name)
+        return p
+
+    def _rebake(self, p):
+        """the part's .omo written again from its keys (named after its folder; a part's other .omo replaced). No key:
+        no .omo (the part stays at rest)"""
+        data = KF.bake(p.keys, p.bones())
+        p.anims = {n: b for n, b in p.anims.items() if not n.lower().endswith('.omo')}
+        if data is not None:
+            p.anims[KF.omo_name(p)] = data
+
+    def animate_part(self, name, pivot=None, length=KF.DEFAULT_LENGTH, mode='loop'):
+        """(1.5) a part made ready for keys, as the game's animated parts are: a dyr_ folder (renamed: stc_X -> dyr_X),
+        a skeleton (an imported / still model gets a one-bone skeleton at the pivot, its meshes put on that bone in
+        its space: the model doesn't move), and the collision under it in the scene tree bound to it (it moves with
+        it in game). Its animation starts empty (no key: a copied part's own animation plays until the first key).
+        One undo step; returns the part's (new) name"""
+        p = self.part(name)
+        if p.keyed:
+            return name
+        if mode not in KF.GAME_MODES:
+            raise EditError(KF.ONCE_WHY)
+        if not p.files.get('model.nud'):
+            raise EditError('%s has no model.nud' % name)
+        if any(KF.needs_skeleton(p)):
+            piv = [float(v) for v in (pivot if pivot is not None else KF.centre(p))]
+        else:                                # on its skeleton already: its first bone is the pivot
+            w = FM.bone_worlds(p.bones())[0]
+            piv = [float(w[0, 3]), float(w[1, 3]), float(w[2, 3])]
+        new = KF.dyr_name(name)
+        if new != name and new in self.doc.parts:
+            new = self.doc.unique_part_name(new)
+        out = {}
+
+        def go():
+            part = self.part(name)
+            done = KF.give_skeleton(part, piv) if any(KF.needs_skeleton(part)) else []
+            if new != name:
+                self._rename(name, new)
+                done.append('its folder renamed %s (the game\'s animated parts are dyr_ folders)' % new)
+            part.keys = KF.new(length, mode, piv)
+            sc = self.doc.scene
+            bound = []
+            for d in sc.descendants(self.doc, 'part:' + new):
+                if SC.kind(d) != 'col':
+                    continue
+                up = next((a for a in sc.ancestors(d) if SC.kind(a) != 'group'), None)
+                if up == 'part:' + new:
+                    self._rebind(d, sc.data['bone'].get(d))
+                    bound.append(SC.key(d))
+            if bound:
+                done.append('its collision bound to it (moves in game): %s' % ', '.join(bound))
+            out['done'] = done
+            self.sel = ('part', new)         # (before the window hears of the edit: the old name is gone)
+        old_sel = self.sel
+        try:
+            self.edit('animate %s with keys' % name, go)
+        except Exception:
+            self.sel = old_sel
+            raise
+        self.log('%s animated with keys%s' % (new, ': ' + '; '.join(out['done']) if out.get('done') else ''))
+        self.changed('selection')
+        return new
+
+    def stop_animating(self, name):
+        """(1.5) the part's keys and its .omo removed (it stays a dyr_ part with its skeleton, at rest)"""
+        def go():
+            p = self.keyed_part(name)
+            p.keys = None
+            p.anims = {n: b for n, b in p.anims.items() if not n.lower().endswith('.omo')}
+        self.edit('stop animating %s' % name, go)
+
+    def _key_edit(self, label, name, fn):
+        def go():
+            p = self.keyed_part(name)
+            r = fn(p, p.keys)
+            KF._prune(p.keys)
+            self._rebake(p)
+            return r
+        try:
+            return self.edit(label, go)
+        except KF.KeyError_ as e:
+            raise EditError(str(e))
+
+    def _bone(self, p, bone):
+        bones = p.bones()
+        if not bones:
+            raise EditError('%s has no skeleton' % p.name)
+        if bone is None:
+            return bones[0].name
+        if bone not in [b.name for b in bones]:
+            raise EditError('%s has no bone %s' % (p.name, bone))
+        return bone
+
+    def add_key(self, name, bone=None, ch='all', frame=0, value=None, ease=None):
+        """a key at a frame (one there replaced): ch a channel (pos / rot / scl) or 'all' (the three); value None: the
+        animation's value there now (a key that keeps the motion as it is); ease None: the replaced key's, else
+        linear"""
+        chans = KF.CHANNELS if ch == 'all' else (ch,)
+        if value is not None and ch == 'all':
+            raise EditError('one value for one channel')
+
+        def fn(p, a):
+            b = self._bone(p, bone)
+            for c in chans:
+                old = next((k for k in KF.keys(a, b, c) if k[0] == int(round(frame))), None)
+                v = value if value is not None else KF.value(a, b, c, frame)
+                KF.put(a, b, c, frame, v, ease or (old[2] if old else 'linear'))
+        return self._key_edit('key %s at frame %d' % (name, int(round(frame))), name, fn)
+
+    def set_keys(self, name, refs, value=None, ease=None, axis=None):
+        """the keys refs [(bone, channel, frame)] given a value (all three numbers, or with axis 0-2 that one) and / or
+        an easing"""
+        def fn(p, a):
+            for b, c, f in refs:
+                k = next((k for k in KF.keys(a, b, c) if k[0] == f), None)
+                if k is None:
+                    raise EditError('no %s key of %s at frame %d' % (c, b, f))
+                if value is not None:
+                    if axis is None:
+                        k[1] = [float(x) for x in value]
+                    else:
+                        k[1][axis] = float(value)
+                if ease is not None:
+                    if ease not in KF.EASES:
+                        raise EditError('no easing %r' % ease)
+                    k[2] = ease
+        return self._key_edit('set %d key(s)' % len(refs), name, fn)
+
+    def delete_keys(self, name, refs):
+        def fn(p, a):
+            for b, c, f in refs:
+                KF.remove(a, b, c, f)
+        return self._key_edit('delete %d key(s)' % len(refs), name, fn)
+
+    def move_keys(self, name, refs, df):
+        """the keys moved by df frames (whole frames; the group kept inside 0 .. length: a move past an end stops
+        there); a key landing on another of its channel replaces it. Returns the moved keys' refs"""
+        p = self.keyed_part(name)
+        L = p.keys['length']
+        df = int(round(df))
+        if refs:
+            lo = min(f for _b, _c, f in refs)
+            hi = max(f for _b, _c, f in refs)
+            df = max(-lo, min(L - hi, df))
+
+        def fn(p, a):
+            moving = []
+            for b, c, f in refs:
+                k = next((k for k in KF.keys(a, b, c) if k[0] == f), None)
+                if k is not None:
+                    moving.append((b, c, k))
+            for b, c, k in moving:
+                KF.keys(a, b, c).remove(k)
+            for b, c, k in moving:
+                KF.put(a, b, c, k[0] + df, k[1], k[2])
+            return [(b, c, k[0] + df) for b, c, k in moving]
+        if df == 0:
+            return list(refs)
+        return self._key_edit('move %d key(s) by %+d' % (len(refs), df), name, fn)
+
+    def copy_keys(self, name, refs):
+        """the keys refs kept to paste (at their frames from the first one); no undo step"""
+        p = self.keyed_part(name)
+        out = []
+        f0 = min((f for _b, _c, f in refs), default=0)
+        for b, c, f in refs:
+            k = next((k for k in KF.keys(p.keys, b, c) if k[0] == f), None)
+            if k is not None:
+                out.append((b, c, f - f0, list(k[1]), k[2]))
+        self.key_clip = out
+        return len(out)
+
+    def paste_keys(self, name, frame, bone=None):
+        """the copied keys put at frame (each at its offset from the first; past the length: dropped); bone: on that
+        bone (copied from one bone), else on the bones they came from (the part's first bone when it has no such one)"""
+        clip = self.key_clip or []
+        if not clip:
+            raise EditError('no keys copied')
+
+        def fn(p, a):
+            names = [b.name for b in p.bones()]
+            n = 0
+            for b, c, off, v, e in clip:
+                tb = bone if bone is not None else (b if b in names else names[0])
+                f = int(round(frame)) + off
+                if 0 <= f <= a['length']:
+                    KF.put(a, tb, c, f, v, e)
+                    n += 1
+            return n
+        return self._key_edit('paste %d key(s) at frame %d' % (len(clip), int(round(frame))), name, fn)
+
+    def set_animation(self, name, length=None, mode=None):
+        """the animation's length (frames) and / or play mode (loop, ping-pong; 'once' isn't possible in game: refused
+        with the reason). Keys past a shorter length are dropped (undo brings them back)"""
+        if mode is not None and mode not in KF.GAME_MODES:
+            raise EditError(KF.ONCE_WHY if mode == 'once' else 'no play mode %r' % mode)
+
+        def fn(p, a):
+            m = mode or a['mode']
+            n = int(length) if length is not None else a['length']
+            if not 1 <= n <= KF.max_length(m):
+                raise EditError('the length: 1 to %d frames (%s; the .omo holds %d frames)' % (
+                    KF.max_length(m), KF.MODE_TITLES[m], KF.MAX_FRAMES))
+            gone = 0
+            for chans in a['bones'].values():
+                for ks in chans.values():
+                    gone += sum(1 for k in ks if k[0] > n)
+                    ks[:] = [k for k in ks if k[0] <= n]
+            a['length'], a['mode'] = n, m
+            if gone:
+                self.log('%d key(s) past frame %d dropped' % (gone, n))
+        return self._key_edit('animation of %s: %s' % (name, ', '.join(
+            x for x in ('%d frames' % length if length is not None else '', KF.MODE_TITLES.get(mode, '')
+                        if mode else '') if x)), name, fn)
 
     # ------------------------------------------------------------ (1.3) the scene tree
     def set_parent(self, nodes, parent, before=None, bone=None):
@@ -640,6 +865,23 @@ class Editor:
                 out.append(C.Issue('warning', 'part %s has no model.nud' % p.name, ('part', p.name)))
             if p.files.get('model.xmb') is None:
                 out.append(C.Issue('warning', 'part %s has no model.xmb (the game may not draw it)' % p.name,
+                                   ('part', p.name)))
+        for p in self.doc.parts.values():          # (1.5) keyed parts
+            if not p.keyed:
+                continue
+            if not KF.count(p.keys):
+                out.append(C.Issue('info', 'part %s is animated with keys but has none yet: it stays where it is (add '
+                                   'a key in the Timeline tab, K)' % p.name, ('part', p.name)))
+                continue
+            names = {b.name for b in p.bones()}
+            lost = [b for b in KF.keyed_bones(p.keys) if b not in names]
+            if lost:
+                out.append(C.Issue('warning', 'part %s has keys on bones its skeleton doesn\'t have (%s): they aren\'t '
+                                   'written' % (p.name, ', '.join(lost)), ('part', p.name)))
+            data = p.anims.get(KF.omo_name(p))
+            ok, why = KF.game_readable(data) if data else (False, 'no .omo written')
+            if not ok:
+                out.append(C.Issue('error', 'part %s: its animation file isn\'t what the game reads (%s)' % (p.name, why),
                                    ('part', p.name)))
         for t, hs in self.doc.texture_hashes().items():
             if len(hs) > 1:

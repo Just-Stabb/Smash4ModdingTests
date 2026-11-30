@@ -13,14 +13,16 @@ every later build and by Repair); the vanilla stages are in the game's data fold
   stage saved in the same transaction.
 
 The editor's own notes (parts removed from a saved clone, kept as hidden models; (1.3) the scene tree: parents,
-groups, names, hidden / locked) are in <project>/sm4sheasystageeditor.json, per stage. A stage saved before 1.3 has no
-tree there: it opens flat (scene.py), its rigged collisions under their parts.
+groups, names, hidden / locked; (1.5) the parts' keys, `keys`, and where parts came from) are in
+<project>/sm4sheasystageeditor.json, per stage. A stage saved before 1.3 has no tree there: it opens flat (scene.py), its
+rigged collisions under their parts; one saved before 1.5 has no keys (its parts' .omo files play as they are).
 """
 import json
 import os
 
 from . import _paths  # noqa: F401
 from . import formats as FM
+from . import keyframes as KF
 from . import stage as ST
 from sm4shclonetool import roster as R  # noqa: E402
 from sm4shclonetool import rollback as RB  # noqa: E402
@@ -108,6 +110,12 @@ class Project:
                 doc.hidden_parts.append((n, p.files))
         if isinstance(rec.get('tree'), dict):           # (1.3) the scene tree; none: flat (derived on load)
             doc.scene.load(rec['tree'])
+        for n, origin in (rec.get('parts') or {}).items():   # (1.5) where the parts came from (imported, copied)
+            if n in doc.parts and isinstance(origin, str):
+                doc.parts[n].origin = origin
+        for n, anim in (rec.get('keys') or {}).items():      # (1.5) the parts' keys; a project before 1.5 has none
+            if n in doc.parts:
+                doc.parts[n].keys = KF.clean(anim)
         doc.scene.sync(doc)
 
     def _write_side(self, doc, name, removed):
@@ -117,6 +125,7 @@ class Project:
         rec['removed'] = sorted(set(removed))
         rec['parts'] = {n: p.origin for n, p in doc.parts.items() if p.origin != 'stage'}
         rec['tree'] = doc.scene.to_json()
+        rec['keys'] = {n: KF.as_json(p.keys) for n, p in doc.parts.items() if p.keyed}
         with open(os.path.join(self.out, SIDE), 'w') as f:
             json.dump(s, f, indent=1, sort_keys=True)
 

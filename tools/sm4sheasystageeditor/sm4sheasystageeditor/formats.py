@@ -221,14 +221,26 @@ def _xform_block(buf, start, nv, stride, m, slots, pos=True):
     return p2
 
 
-def nud_transform(data, m):
+def nud_transform(data, m, meshes=None):
     """the .nud's bytes with every vertex moved by the 4x4 matrix m (positions; normals / tangents by its inverse
-    transpose), the meshes' and the model's bounding spheres recomputed; every other byte kept"""
+    transpose), the meshes' and the model's bounding spheres recomputed; every other byte kept. meshes: (1.5) only
+    those mesh indices moved"""
     d, packed = unpack(data)
     buf = bytearray(d)
     allp = []
-    for o, _name, _bind, _bone, polys in nud_layout(d):
+    for mi, (o, _name, _bind, _bone, polys) in enumerate(nud_layout(d)):
         mp = []
+        if meshes is not None and mi not in meshes:
+            for p in polys:
+                if p.vs >> 4 == 0:
+                    a = np.frombuffer(bytes(buf[p.vert:p.vert + p.nv * nud._vertex_stride(p.vs, p.us)]), np.uint8)
+                    st = nud._vertex_stride(p.vs, p.us)
+                else:
+                    st = nud._vertex_add_stride(p.vs)
+                    a = np.frombuffer(bytes(buf[p.vadd:p.vadd + p.nv * st]), np.uint8)
+                if p.nv:
+                    allp.append(a.reshape(p.nv, st)[:, :12].copy().view('>f4').reshape(p.nv, 3).astype(np.float64))
+            continue
         for p in polys:
             vt = p.vs & 0xF
             if p.vs >> 4 == 0:
@@ -245,6 +257,20 @@ def nud_transform(data, m):
             struct.pack_into('>8f', buf, o, *sph, sph[0], sph[1], sph[2], sort_bias)
     if allp:
         struct.pack_into('>4f', buf, 0x20, *nud._sphere(np.concatenate(allp)))
+    return repack(bytes(buf), packed)
+
+
+def nud_bind(data, meshes, bind, bone):
+    """(1.5) the .nud's bytes with those meshes put on a bone (bind 8: the whole mesh on one bone, as the game's animated
+    stage parts) and the header's highest bone (0x0E) kept at least that bone; every other byte kept"""
+    d, packed = unpack(data)
+    buf = bytearray(d)
+    for mi, (o, _name, _bind, _bone, _polys) in enumerate(nud_layout(d)):
+        if mi in set(meshes):
+            struct.pack_into('>Hh', buf, o + 38, bind, bone)
+    top, = struct.unpack('>h', buf[0x0E:0x10])
+    if bone > top:
+        struct.pack_into('>h', buf, 0x0E, bone)
     return repack(bytes(buf), packed)
 
 

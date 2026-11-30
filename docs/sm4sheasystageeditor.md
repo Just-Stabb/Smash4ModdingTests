@@ -29,11 +29,13 @@ tools/sm4sheasystageeditor/
                                in the undo snapshots and the project notes), what a link means in game (bound / baked /
                                editor only), binding a collision to a part the game's way and back
     grid.py                    (1.3) the grid's lines for a camera (level of detail, 3D fading and clipping)
+    keyframes.py               (1.5) keys on a part's bones: the data, easing, values, the .omo written (bake), making
+                               a part animatable (dyr_ folder, one-bone skeleton, meshes on it), the game's loop
     project.py                 Sm4shCloneTool projects: open a clone / a vanilla stage, save, save as a new clone,
                                build; removed parts kept hidden; sm4sheasystageeditor.json
     render.py, gl.py           what to draw (batches, bones, material curves) and the moderngl renderer / camera
-    gui/                       the window: app, mainwindow, viewport (+ overlay), panels, scenetree (1.3), dialogs,
-                               theme, icons, shots
+    gui/                       the window: app, mainwindow, viewport (+ overlay), panels, scenetree (1.3), keys (1.5:
+                               the key editor in the Timeline tab), dialogs, theme, icons, shots
   tests/                       run_all.py, model_writers.py, sm4shcommand_check.cs, package_clean_test.py (repository)
   make_package.py              the standalone zip (the editor + clonetool/: Sm4shCloneTool's package, vendor, Aroma plugin)
 ```
@@ -238,3 +240,62 @@ unk3 for a later bone) is what it follows; the joint index (the link's +0xA0) pi
   scaled joints the same.
 - Keyframing your own parts (the roadmap's Motion part 2) is 1.5.
 
+
+## Keyframes (1.5)
+
+Your own parts animated with keys (`keyframes.py`, `Editor.animate_part / add_key / set_keys / move_keys /
+delete_keys / copy_keys / paste_keys / set_animation / stop_animating`, `gui/keys.py`). No executable change: a keyed
+part is a `dyr_` folder whose `.omo` the game plays, and Sm4shCloneTool 2.5's stage motion moves collision bound to it.
+
+**What the game does with a stage part's animation** (v288, read in its code):
+
+- The stage's model pass `0x0315A970` (from StageBaseCafe's init `0x02D1DD18` -> `0x031433B0`) walks every stage model
+  and calls `0x0315A678`, which builds `animation/<folder>/` from the model's path (`/model/` replaced, `0x1016C268`) and,
+  when an .omo is there, loads it (`0x0315A46C`) and gives the model a motion player (`0x03158A70`: player `+0xF4`,
+  frame set to 0.0, the pose computed). No name test on the way: any folder with an animation folder gets it (every
+  animated part of the game's stages is a `dyr_` folder all the same; the editor names keyed parts so).
+- `0x03158A70` (and `0x03158B08`, a player without animation) end in `0x03158A2C`: **loop on** (player `+0x36` = 1 via
+  `0x033091C4`, model `+0xFC` = 1). `0x03159458` turns it off; it is called only by stage classes' own code (225 call
+  sites, `0x023C93D4` to `0x0312B940`, none reachable from StageBaseCafe's vtable `0x1011D27C` or the Omega classes' (the
+  vtables holding `0x0264CEBC`) in a 7-deep static call graph). So a stage clone loops every part's animation: no flag
+  in the files (the .omo header's bytes 8-11 are a date: month, day, hour, minute; model.xmb's `visibility_anime` is the
+  visibility animation's). Ping-pong is baked (2L + 1 frames); once is refused (`KF.ONCE_WHY`).
+- The frame: the model's update `0x03158E24` -> `0x03308ED0(player, f1 x rate)`: frame (`[player + 0xC] + 0x24`) +=
+  f1 x `+0x88`; with the loop flag and an animation (`+0x30`), when frame >= count - 1 (count: the animation's vtable
+  `+0x7C`, `0x036CCC90`: the .omo's frame count at +0x10) it is set to 0 (`0x036C82B8(f1 = 0.0)`); below 0, to count - 1.
+  So the loop is count - 1 frames and the last frame never shows; the game's looping parts repeat their first frame
+  there (Kongo Jungle 64's platforms 500 / 499, Battlefield's 7201 / 7200; its one-shot barrels don't). The editor writes
+  L + 1 frames, the last = frame 0 (`KF.key_frame`), and plays every .omo that way (`render.motion_frame`,
+  `scene.game_points`; 1.4 looped on the count).
+- The .omo reader: `0x036CC7D8` checks 'OMO ' (or its byte-swapped form) and version 1 / 3 (u16 at 4 and 6) and keeps the
+  node table / constants / frames (+0x14 / +0x18 / +0x1C from the file); `0x036CC984(anim, frame, node, pos, rot,
+  scale)` reads a node's frame: flags bit 24 / 25 / 26 position / rotation / scale, types `(flags >> 18) & 0x3F`
+  (position: 1 floats in the frame, 2 interpolated, 8 constant), `(flags >> 12) & 0x3F` (rotation 5 / 6 / 7 / 9 / 10),
+  `(flags >> 6) & 0x3F` (scale), decoders `0x036C9594` / `0x036C999C` (paired-single quantized loads, GQR7: not run in
+  unicorn). The editor writes Battlefield's node kind (`omo.set_node`): position 8 << 16 (type 2), rotation 5 / 7,
+  scale 0x081 / 0x201, all three bits set (`KF.game_readable` checks a file against this).
+
+**Making a part animatable** (`KF.give_skeleton`, `Editor.animate_part`): no skeleton -> a one-bone VBN (the folder's
+name without `stc_` / `dyr_`, CRC-32 hash, rest at the pivot); a skeleton no mesh is on (an import's) -> its first bone
+moved to the pivot; meshes not on a bone (bind 0) -> `FM.nud_transform` by the inverse of bone 0's rest world (only
+those meshes: `meshes=`) and `FM.nud_bind` (bind 8, bone 0; header 0x0E kept), as Kongo Jungle 64's platforms (bind 8,
+bone 0, vertices around the origin, the bone at (-12.2, 46.24)). Then the folder renamed `dyr_` (`Editor._rename`: links,
+scene ids, the .omo's name) and the collisions whose nearest non-group ancestor is the part bound (`_rebind`).
+
+**Keys** (`part.keys`, in the undo snapshots as `Part.state()`'s sixth item, in the project notes' `stages/<form>/<name>/
+keys`, with `parts` (origins) now read back too): `{'version': 1, 'length', 'mode', 'pivot', 'bones': {bone: {'pos' |
+'rot' | 'scl': [[frame, [x, y, z], ease]]}}}`. Values are offsets from the bone's rest: position added, rotation Euler
+degrees (Rz Ry Rx, after the rest's quaternion), scale multiplied. `KF.value` interpolates per component (Euler: a key
+can turn more than 180 degrees) with the segment's easing (in t^2, out 1 - (1 - t)^2, in-out piecewise, step 0); in
+Loop mode the last key's segment runs to the first key + L. Every key edit re-bakes the .omo (`Editor._rebake`; no key:
+no .omo). The renderer reloads only the animation when it changes (`render.anim_key`).
+
+**Tests** (`tests/keyframe_checks.py`, N; `tests/keys_gui_test.py`): easing values; an import animated (dyr_, one bone
+at the pivot, bind 8, drawn in place, bound collision, Sm4shCommand's loaders); key edits and undo to the byte; the .omo
+(game-readable, L + 1, last = first, ping-pong 2L + 1 symmetric) read back by the editor's reader and by Sm4shCommand's
+(`tests/sm4shcommand_omo.cs`: its Skeleton.World with its Omo) frame by frame; a stage clone built with the keyed
+platform, the patched executable's stage motion in unicorn (`motion_checks` / Sm4shCloneTool's `stage_motion_test`
+machine: three grounds on one link) over two loops against `scene.game_points` and the keys' own matrices; saved /
+reopened / re-saved; notes without keys (1.4) and without notes; the window's key editor (K, double-click, select,
+values, easing, drag with snap, copy / paste / delete, length, ping-pong, once disabled, undo / redo, the preview and
+the bound collision's transform). H checks the 499-frame loop of Kongo Jungle 64's platform.

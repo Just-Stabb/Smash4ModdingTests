@@ -168,6 +168,8 @@ class PlayBar(QWidget):
             self.win.act_play.setIcon(I.icon(want, self.win.theme.c['text']))
         if self.win.timeline is not None:
             self.win.timeline.update()
+        if getattr(self.win, 'keys', None) is not None:
+            self.win.keys.update_frame()
 
     def _slid(self, v):
         if not self._busy:

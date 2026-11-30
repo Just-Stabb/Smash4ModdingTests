@@ -213,8 +213,8 @@ def apply_2d(t, pts):
 
 def game_points(c, part, frame=0, loop=True, anim=None, bones=None):
     """a bound collision's points where the game puts them at frame (its part's animation played as the game plays it:
-    looping on its own length), or None when the game doesn't move it (no skeleton, a joint it doesn't have); a
-    collision not bound is None too"""
+    (1.5) looping every frame count - 1 frames, render.motion_frame), or None when the game doesn't move it (no
+    skeleton, a joint it doesn't have); a collision not bound is None too"""
     if part is None:
         return None
     bones = part.bones() if bones is None else bones
@@ -224,7 +224,8 @@ def game_points(c, part, frame=0, loop=True, anim=None, bones=None):
     anim = part.animation() if anim is None else anim
     f = 0
     if anim is not None and anim.frames:
-        f = frame % anim.frames if loop else min(frame, anim.frames - 1)
+        from .render import motion_frame
+        f = motion_frame(frame, anim.frames, loop)
     w = FM.bone_worlds(bones, anim, f)[j]
     return apply_2d(game_transform(w), [(float(v[0]), float(v[1])) for v in c.verts])
 
