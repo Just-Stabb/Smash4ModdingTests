@@ -97,7 +97,15 @@ website; the user may give others later).
   after trying MHUR's no-hold version): while held the stick aims (front half only, arms follow); it fires on release
   or when the second runs out. **Tapped**, it fires at once toward the stick direction (neutral: straight forward).
   Pushes him slightly away from the aimed direction, a slight air stall, keeps his momentum and multiplies it slightly.
-- **Up special:** the user makes it.
+- **Up special = cement stairs** (the user, after v2.9): while the special button is held, stairs build diagonally in
+  his facing direction, and he, and nearby opponents and teammates standing on them, ride them that way until the
+  button is let go. The stick held up or down switches him between walking up and walking down the stairs. The stairs
+  have collision and act as a slope; they build while the button is held and stay a few seconds afterwards. Cooldown
+  14 s, starting when the move ends. He can act out of it quickly. Body animation: his special action
+  (`sp000_SpecialAction0`). Defaults until the user says otherwise: stairs at 40 degrees; built and ridden at about
+  his walk speed; at most 2 s of building; they stay 3 s after; usable in the air too (the stairs start under his
+  feet); the cooldown shown on his skill HUD with MHUR's special-action icon (`T_ui_SpecialSkill_Ch101`); the steps'
+  look reuses his MHUR cement meshes (no new art).
 - **Special action** (`sp000_SpecialAction0`, icon `T_ui_SpecialSkill_Ch101`): unused for now.
 
 | | alpha | beta | gamma |
