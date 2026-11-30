@@ -42,6 +42,10 @@ The `set` lines only apply to a Cemu started from that window.
 - **A1: done** (run 1, 2026-11-30: DK vs Mario, 1 stock, on Battlefield and then the Minecraft World;
   results below).
 - **Still to do: A2 and A3**, the fixed-seed pair. About 10 minutes.
+- **No 0001 build any more?** Use the new build (0001 + 0002) with probe 2 switched off: add
+  `set CEMU_SMASH4_PROBE2_OFF=1` to the `set` lines for A2 and A3. Its install then returns before any
+  of 0002's hooks are made, so the run behaves like the 0001 build (0001's logging and seed overrides
+  stay on). The log then has a `probe 2 off` line.
 - **A2, the fixed-seed match.** Start Cemu from the command prompt with the two `set` lines above.
   Set up a match with no human player: Smash mode, 1 minute, items off, Battlefield, CPU level 9
   Mario against CPU level 9 Link, the default costumes. Don't touch the controller once it starts.
