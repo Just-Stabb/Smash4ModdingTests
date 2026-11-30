@@ -755,7 +755,9 @@ first battle logic step after a battle seed until the battle world idles for a m
 
 ### Phase 1 status
 
-- MSVC build on Actions: see the commit's run (Actions tab, "Cemu (Smash 4 patches)").
+- MSVC build on Actions: **run 46507325659** (commit 7304795), artifact `cemu-smash4-windows-x64`: apply,
+  configure, build, package and upload all passed; `Smash4Probe.cpp` compiled without a warning. Its first attempt
+  stopped before compiling (vcpkg.exe download, HTTP 618); the re-run passed.
 - **Unproven until the user runs it:**
   - that the replays match (that's the test);
   - that nothing on the logic thread breaks on a clock that only moves once a frame (a wait loop on the clock
