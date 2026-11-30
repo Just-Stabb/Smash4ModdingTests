@@ -83,7 +83,8 @@ Or build it yourself in Visual Studio: `cemu/README.md`, "Build on Windows yours
 **The sessions.** About 10 minutes. Same settings as part A. Part B only measures what's new; A2 /
 A3 stay with the old build.
 
-- **B1, a timed match on the Minecraft World.** Start the new `Cemu.exe` normally (no `set` lines).
+- **B1, a timed match on Battlefield.** Start the new `Cemu.exe` normally (no `set` lines). (Not the
+  Minecraft World: it picks a random layout each time, so a run couldn't be repeated or compared.)
   Smash mode, **2 minutes, timed** (not stock: the probe needs at least a minute of battle), you as DK
   against a CPU Mario, as in run 1. Play the match out, back to the main menu, close Cemu. Rename the
   logs `B1_...`.
