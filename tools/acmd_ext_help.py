@@ -3712,6 +3712,21 @@ _CEM_VARS = [
     '- CEM_HUD_U (0x0F0003E5, new): Cementoss\'s fourth HUD word, the up special\'s cooldown: 64 x the part left '
     '(0-100; 0 = ready). The damage panel dims its picture and fills its bar while it runs.',
     '',
+    '## New in exe_v46z_gkb21_cem11 (Cementoss v3.3.1): which hitbox hit, fighters put onto new cement',
+    '- CEM_HITID (0x0F0003E7, new, read only): which of THIS object\'s hitbox ids have hit a hurtbox (a fighter\'s or '
+    'an article\'s body: shields, reflectors, absorbers and grabs don\'t count), read straight from the game\'s hit '
+    'logs: the sum of 2^id, ids 0 - 15 (id 0 = 1, id 1 = 2, id 3 = 8, ids 0 and 4 = 17). A hitbox\'s log is kept '
+    'while it is out and emptied when the id is set again (a new Hitbox command on it, Hit_Reset): read it in the '
+    'frames after the hit (the hitstop frames are the safe place). To test one id, compare a value range: ids 0 - 3 '
+    '(a sweetspot) hit when CEM_HITID mod 16 is not 0 (MSC); in a script, Float_Var_Compare against exact sums, or '
+    'give the sweetspot the lowest id and test CEM_HITID >= 1 while only it can hit. A write does nothing.',
+    '- CEM_OP (changed in cem11): a fighter standing (grounded) on the stage or a platform where a new box\'s top '
+    'appears or rises (his feet from the box\'s bottom up to its top: a pillar fired at his feet, a slab made around '
+    'him) is put ON its top and grounded on it, so it carries him up; the same for a ramp (CEM_OP 4) built from his '
+    'feet (his feet up to 3 under it or 1.5 over it: stairs from his feet, descending stairs off a ledge), and from '
+    'older ramps onto newer ones. Before cem11 the game kept him on his old floor inside the box. Airborne fighters '
+    'are left to land on it themselves; a slab (3) / platform (2) only takes them as it is made.',
+    '',
     '## Gotchas',
     '- One box per object: a second CEM_OP write reshapes the first. Cementoss\'s wall is many articles, one box '
     'each.',
@@ -3749,6 +3764,19 @@ VANILLA_EXAMPLES.update({
         'Float_Var_Compare(Variable=CEM_HUD_U, Method=5, Value=0)',
         'True(Offset=0){',
         '    SET_FLOAT(Value=1, Variable=VAR_4)',
+        '}',
+        '',
+        '// (cem11) a down air whose sweetspot is hitbox id 0: VAR_5 = 1 if id 0 (and nothing else) hit a fighter',
+        'FRAME(Frames=16)',
+        'Float_Var_Compare(Variable=CEM_HITID, Method=0, Value=1)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=1, Variable=VAR_5)',
+        '}',
+        '',
+        '// (cem11) any of its hitboxes hit a body (not a shield): VAR_6 = 1',
+        'Float_Var_Compare(Variable=CEM_HITID, Method=5, Value=0)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=1, Variable=VAR_6)',
         '}',
     ],
     'SET_FLOAT': [

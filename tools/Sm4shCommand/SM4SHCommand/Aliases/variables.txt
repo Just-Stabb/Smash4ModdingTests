@@ -797,6 +797,7 @@ CEM_HUD_B              = 0x0F0003E3   # Cementoss skill HUD word, beta (side spe
 CEM_HUD_G              = 0x0F0003E4   # Cementoss skill HUD word, gamma (down special)
 CEM_HUD_U              = 0x0F0003E5   # Cementoss skill HUD word, the up special's cooldown: 64 x the part left (0-100) (exe_v46z_gkb21_cem9)
 CEM_BELT               = 0x0F0003E6   # a ramp's (CEM_OP 4) belt speed, units a frame along it (+ toward X1, Y1): riders carried (exe_v46z_gkb21_cem9)
+CEM_HITID              = 0x0F0003E7   # read: which of this object's hitbox ids hit a hurtbox (its hit logs): the sum of 2^id, ids 0-15 (exe_v46z_gkb21_cem11)
 SLOT1_SHARED_0         = 0x0F000340   # VAR_24-VAR_31 of the fighter in that player slot (any object may use them)
 SLOT1_SHARED_1         = 0x0F000341
 SLOT1_SHARED_2         = 0x0F000342
