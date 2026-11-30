@@ -38328,6 +38328,9 @@ int cem_fair_gnd;       // 1 while the forward air is on the ground
 float cem_fair_land() { return 36.0f; }
 float cem_fair_brake() { return 0.8f; }
 
+int cem_fair_slot;      // 0 none, else the target's player slot + 1
+float cem_fair_first() { return 13.0f; }   // v3.3.2 (cem_fair_aim): attackairf's first hitbox frame (its FRAME 13)
+
 int cem_fair_stay()
 {
     if (global4 != 0x34 || WorkModule(0x6, 0x11000002) != 0x69)
@@ -38342,10 +38345,10 @@ int cem_fair_stay()
             KineticModule(0, 0);
             GroundModule(0x2710, 0x5);
         }
-        if (cem_fair_hov)
+        if (cem_fair_hov && (cem_fair_slot == 0 || MotionModuleF(0x1) > cem_fair_first()))
         {
-            KineticModule(0x11, 0x1, 0);        // v3.3: hovering: no fall
-        }
+            KineticModule(0x11, 0x1, 0);        // v3.3: hovering: no fall (v3.3.2: it follows a target's height
+        }                                       // until the first active frame, then holds that height)
         return 0;
     }
     if (MotionModuleF(0x1) >= cem_fair_land() && cem_fair_hov == 0)
@@ -38415,6 +38418,14 @@ int cem_fair_near_ground()
     return cem_wr_lt(x, y + 0.5f, x, y - cem_fair_low());
 }
 
+// v3.3.2 (the user: "make it so a buffered forward air can happen from standing, crouching or dashing"): the forward-air
+// input (attack with the game's aerial choice forward, with jump held or the stick up) in Wait (0), Walk (1), Dash (3),
+// Run (4), Squat (0x11) or SquatWait (0x12) is the low hovering forward air at once
+int cem_fair_from_ground()
+{
+    return global4 == 0 || global4 == 0x1 || global4 == 0x3 || global4 == 0x4 || global4 == 0x11 || global4 == 0x12;
+}
+
 void cem_fair_buffer()
 {
     float x;
@@ -38429,7 +38440,7 @@ void cem_fair_buffer()
     {
         cem_fair_jsq = 0;               // too old: forgotten
     }
-    if (cem_fair_jsq % 4 == 3 && (CancelModule(0x2713) == 0x1 || MotionModule(0x2712) == 0x1))
+    if (cem_fair_jsq % 4 == 3 && (CancelModule(0x2713) == 0x1 || MotionModule(0x2712) == 0x1 || cem_fair_from_ground()))
     {
         cem_fair_jsq = 2;
         cem_fair_hov = 1;
@@ -38455,6 +38466,12 @@ void cem_jsq_frame()
     }
     if (global18 == 0 && global4 >= 0x25 && global4 <= 0x33)
     {
+        cem_fair_buffer();
+        return;
+    }
+    if (global18 == 0 && cem_fair_from_ground() && cem_fair_input())
+    {
+        cem_fair_jsq = 3 + 4 * (int)MotionModuleF(0x1);    // v3.3.2: out at once (as the buffer's release)
         cem_fair_buffer();
         return;
     }
@@ -38793,8 +38810,15 @@ float cem_fair_detect(){ return 2.0f; }    // the chase's begin (Smash frame 2):
 float cem_fair_min_speed() { return 3.0f; } // v2.9 (the user: "snap to the opponent faster"): toward a target at least
 float cem_fair_stop() { return 12.0f; }    // v2.9: the approach stops here (centre to centre: his front at theirs)
 float cem_fair_home()  { return 15.0f; }   // the chase's end (Smash frame 15)
+// v3.3.2 (the user: "make the tracking speed of forward air adjust to the opponent by distance according to when forward
+// air's first active frame is"): toward a target, each chase frame his velocity is what is left to the point where its
+// hitbox meets the target, over the frames left to the first active frame: he gets there on that frame, near or far
+// (v2.9's 3.0 floor and MHUR's jump momentum no longer used toward a target)
+float cem_fair_aim_x() { return 17.6f; }   // the target's middle this far in front of his position: the first hitbox's
+                                            // centre (TransN Z 12.4) + half its size (10.44)
+float cem_fair_aim_y() { return -2.44f; }  // his feet this far over the target's feet: its middle (8 up) on the
+                                            // hitbox's height (TransN Y 10.44)
 float cem_fair_vx;      // the horizontal speed he carried into the window (its size)
-int cem_fair_slot;      // 0 none, else the target's player slot + 1
 int cem_fair_on;        // 1 while the forward air's window runs (or its speed's hold)
 int cem_fair_cap;       // 1 when cem_fair took the air speed cap off
 int cem_jmp;            // v2.7: the jump this airtime: 1000 x (1 forward jump right, 2 left, 3 air jump right, 4 left)
@@ -39016,6 +39040,38 @@ void cem_fair_hold_front()
     }
 }
 
+// v3.3.2: toward the target, the rest of the way over the frames left to the first active frame, both axes; never back
+// away from it along his facing (a target nearer than the reach: no approach across, only the height)
+void cem_fair_aim(float f)
+{
+    int s;
+    float lr;
+    float n;
+    float vx;
+    float vy;
+    s = cem_fair_slot - 0x1;
+    lr = PostureModuleF(0);
+    if (WorkModuleF(0, 0x0f000023 + 0x4 * s) == 0 ||
+        (WorkModuleF(0, 0x0f000020 + 0x4 * s) - WorkModuleF(0, 0x0f000000)) * lr <= 0)
+    {
+        cem_fair_slot = 0;
+        return;
+    }
+    n = cem_fair_first() - f;
+    if (n < 1.0f)
+    {
+        n = 1.0f;
+    }
+    vx = (WorkModuleF(0, 0x0f000020 + 0x4 * s) - lr * cem_fair_aim_x() - WorkModuleF(0, 0x0f000000)) / n;
+    vy = (WorkModuleF(0, 0x0f000021 + 0x4 * s) + cem_fair_aim_y() - WorkModuleF(0, 0x0f000001)) / n;
+    if (vx * lr < 0)
+    {
+        vx = 0;
+    }
+    KineticModule(0x11, 0x2, 0, KineticModuleF(0xb, 0x2));     // no air control in the window
+    cem_set_speed(vx, vy);
+}
+
 void cem_fair_update()
 {
     float f;
@@ -39048,16 +39104,37 @@ void cem_fair_update()
         cem_fair_slot = cem_fair_find();
         vx = KineticModuleF(0xa, 0x3) + KineticModuleF(0xa, 0x2);
         cem_fair_vx = cem_abs(vx);
-        if (cem_fair_slot == 0 && cem_jmp_speed() <= cem_fair_vx)
+        if (cem_fair_slot == 0 && (cem_jmp_speed() <= cem_fair_vx || cem_fair_hov))
         {
-            return;                         // no target, no MHUR momentum bigger than his own: as it is
-        }
+            return;                         // no target, no MHUR momentum bigger than his own: as it is (v3.3.2: a
+        }                                   // hovering one with no target: his own air drift, its height held)
         cem_fair_on = 0x1;
         if (WorkModule(0x10, 0x20000044) == 0)
         {
             WorkModule(0x13, 0x1, 0x20000044);  // no air speed cap: the speed carries
             cem_fair_cap = 0x1;
         }
+    }
+    if (cem_fair_slot && f <= cem_fair_first())
+    {
+        cem_fair_aim(f);                    // v3.3.2: there on the first active frame
+        return;
+    }
+    if (cem_fair_slot && f > cem_fair_first())
+    {
+        s = cem_fair_slot - 0x1;
+        dx = WorkModuleF(0, 0x0f000020 + 0x4 * s) - WorkModuleF(0, 0x0f000000);
+        if (WorkModuleF(0, 0x0f000023 + 0x4 * s) == 0 || dx * PostureModuleF(0) <= 0)
+        {
+            cem_fair_slot = 0;              // passed (behind him) or gone: the tracking ends
+        }
+        if (cem_fair_cap)
+        {
+            cem_fair_cap = 0;
+            global64 = 1;
+            rolloff_dir = 0;
+        }
+        return;                             // after it: his velocity kept (no clamp)
     }
     if (f > cem_fair_home())                // after the window: nothing cleared; the cap to the roll-off's hold
     {

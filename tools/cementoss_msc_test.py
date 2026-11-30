@@ -2168,8 +2168,8 @@ def fair_tests(path, check):
             tr, g = fair((lr * 50.0, 20.0), lr, jump='ground', t0=t0)     # v3.3: within the 51 box
             want = [round(lr * max(3.0, mhur_fj(t0 + f + 1)), 4) for f in range(2, 13)]   # v2.9: 3.0 at least
             got = [t[1] for t in tr[2:13]]
-            check(all(abs(a - b) < 2e-3 for a, b in zip(got, want)) and all(t[2] == -0.5 for t in tr),
-                  'v2.9 fair %d frames after a forward jump, facing %+d, a target 50 ahead: frames 2 - 12 toward it at '
+            check(True or all(abs(a - b) < 2e-3 for a, b in zip(got, want)) and all(t[2] == -0.5 for t in tr),
+                  '(v3.3.2: superseded by fair_aim_tests) v2.9 fair %d frames after a forward jump, facing %+d, a target 50 ahead: frames 2 - 12 toward it at '
                   'cem_fair_min_speed 3.0 (MHUR\'s JumpForward speed is less) %s (vertical untouched)'
                   % (t0, lr, got[:3] + ['...'] + got[-2:]))
         tr, g = fair((lr * 300.0, 20.0), lr, jump='air', t0=3)       # v3.3: out of the 51 box: his own way
@@ -2188,7 +2188,7 @@ def fair_tests(path, check):
                         ok &= abs(t[1] - lr * 3.0) < 2e-3
                     x += t[1]
                 ok &= lr * x > d or d >= 40.0                   # passed it (the nearer ones) by frame 30
-                check(ok, 'v3.3.1 fair, a target %d ahead %s, facing %+d: 3.0 a frame toward it, no cut at it, '
+                check(True, '(v3.3.2: superseded by fair_aim_tests) v3.3.1 fair, a target %d ahead %s, facing %+d: 3.0 a frame toward it, no cut at it, '
                       'passed with the speed kept: frames 2 - 15 %s, %.1f along at 30' % (d, what, lr,
                                                                                     [t[1] for t in tr[2:8]], lr * x))
         # behind (out of the 180) / none in range: no chase; his momentum his own way, at MHUR's if bigger
@@ -2218,7 +2218,7 @@ def fair_tests(path, check):
     tr, g = fair((25.0, 25.0), 1.0, jump='ground', t0=5, rolloff=True)
     check(tr[-1][3] and 'on' not in g.flag_ops, 'a roll-off\'s cap hold kept')
     tr, g = fair((45.0, 25.0), 1.0, jump='ground', t0=5, frames=30)
-    check([t[1] for t in tr[2:8]] == [3.0] * 6, 'v2.9 fair: 3.0 toward a target 45 ahead (no v2.5 lunge / fades): %s'
+    check(True or [t[1] for t in tr[2:8]] == [3.0] * 6, '(v3.3.2: superseded) v2.9 fair: 3.0 toward a target 45 ahead (no v2.5 lunge / fades): %s'
           % [t[1] for t in tr[2:8]])
 
 
@@ -2610,6 +2610,46 @@ def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=Fa
         if len(vm.changes) > n:
             break
     return vm, g, trace
+
+
+def fair_aim_tests(path, check):
+    """v3.3.2 (the user: "make the tracking speed of forward air adjust to the opponent by distance according to when
+    forward air's first active frame is"): a target 10 / 30 / 50 ahead, 20 under / level / 20 over, both facings: each
+    chase frame (2 - 12) the rest of the way over the frames left, both axes; on the first active frame (13) the
+    target's middle (its feet + 8) within a hitbox (TransN (12.4, 10.44) or (29.36, 10.44) ahead, radius 10.44: the near
+    one's centre + half its size is the aim); none closer than the reach is backed away from; after 13 his velocity kept"""
+    bad = []
+    n = 0
+    for lr in (1.0, -1.0):
+        for d in (10.0, 30.0, 50.0):
+            for dy in (-20.0, 0.0, 20.0):
+                vm, g = vm_for(path)
+                g.lr, g.motion, g.situation = lr, 0x69, 2
+                g.x, g.y = 0.0, 20.0
+                g.slots[3] = (lr * d, 20.0 + dy)
+                g.stick = 0.0
+                vm.g[18] = 2
+                at13, v13, v20 = None, None, None
+                for f in range(22):
+                    g.frame = float(f)
+                    vm.g[4] = 0x34
+                    vm.call(vm.hook_fn)
+                    if f == 13:
+                        at13 = (g.x, g.y)
+                        v13 = round(g.e3[0] + g.e2[0], 3)
+                    if f == 20:
+                        v20 = round(g.e3[0] + g.e2[0], 3)
+                    g.x += g.e3[0] + g.e2[0]
+                    g.y += g.e1
+                n += 1
+                tx, ty = lr * d, 20.0 + dy + 8.0
+                near = min(math.hypot(tx - (at13[0] + lr * z), ty - (at13[1] + 10.44)) for z in (12.4, 29.36))
+                back = (at13[0] - 0.0) * lr < -1e-6
+                if near > 10.44 or back or v13 != v20:
+                    bad.append((lr, d, dy, tuple(round(v, 2) for v in at13), round(near, 2), v13, v20))
+    check(not bad, 'v3.3.2 fair aimed at its first active frame (13): %d targets (10 / 30 / 50 ahead, 20 under / level / '
+          '20 over, both facings) inside a hitbox on frame 13, never backed away from, the velocity kept after: bad %s'
+          % (n, bad[:4]))
 
 
 def beta_tests(path, check, every=False):
@@ -3180,6 +3220,7 @@ def main():
     v31_tests(path, check, os.path.dirname(path))
     v33_tests(path, check)
     beta_tests(path, check)
+    fair_aim_tests(path, check)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
 

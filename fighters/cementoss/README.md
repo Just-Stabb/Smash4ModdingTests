@@ -7,6 +7,68 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## v3.3.2 (in progress, over v3.3.1): the rest of the user's playtest list
+
+Executable: **cem12** (`exe_v46z_gkb21_cem12`, over cem11 with `tools/cementoss_cave.py --rpx cem11 --over
+cave11_args.txt`; scratch `v332/exe/`, sha1 76ac67f5). Two changes: the safety pass leaves sides that don't move, and
+hit groups (CEM_HITGROUP 0x3E8) with one new hook word, 0x02C0F2E4 (`b 0x02C1118C` -> `b cem_log_hook`).
+`cementoss_cave_test.py cem11 cem12 --over cave11_args.txt`: 151 / 0.
+
+- **Wall run drawn in the middle of the stage** (the user's clip). Cause: `ModelModule(7, 0, x, y, z)` (op 7 on joint 0)
+  is not a bone override. MotionModuleImpl's override pass skips node 0 (0x02C6006C), and the game's only use of op 7
+  on joint 0 is the Star KO (func_223, every fighter): it puts the whole model at that WORLD point. v2.6.1's
+  `ModelModule(7, 0, 0, 0, 0)` (meant to hold TransN's travel at 0) drew his body at the stage's origin, Smashville's
+  floor centre, turned, for the whole run. Now op 7 gets his feet (the point the run just set) every frame.
+  `cementoss_wallrun_test.py`: the drawn root is at his feet and his middle 11 from them every frame, on a pillar (both
+  sides) and on a stage-style wall (v3.3.1's build: off by 50 - 84). Also (cem12) the safety pass no longer pushes a
+  fighter beside a box whose side by him didn't move this frame: cem11 moved anyone within 4 of a pillar's side 4 out
+  of it every frame of its life (the run's feet, set on the face by his MSC, and anyone standing against a pillar).
+- **Face reset**: every motion (body 303, result 7) keys all 55 bones under `face` (eyes, jaw, eyelids, cheeks, lips,
+  the 8 type bones) at their bind wherever it doesn't key them (`cementoss_v33.py with_face_rest`, last in the motion
+  build): the angry plate no longer stays out after an attack. Tracks in vbn order. `cementoss_motion_test.py`.
+- **Up air head**: Ness's HeadN scale x `UAIR_HEAD_GAIN` 3.125 about 1 (peak 1.5). The face, plates, HatN and FaceN are
+  HeadN's children: they grow with it.
+- **Beta sections inside each other**: the corner shift (v3.3: 4.5 x 0.6 = 2.7) pushed every run after a corner 3.8
+  into the corner section (the x 0.6 sections are 16.15 long on a 14.44 grid but still 15.05 deep: a corner already
+  overlaps 1.16). Now `cem_b_corner()` is computed so a corner overlaps exactly as a run's join (1.71): 0.55. And a
+  footprint guard (`cem_b_inside`, each section's cell + direction + shift packed in 10 bits): a section that would
+  overlap any placed one by more than a join on both axes is skipped (the next choice, or it waits).
+  `beta_tests`: every stick sequence (neutral / forward / back / up / down) of 5 steps, both facings, with him in the
+  way and not (12 500 walls); the full 7 steps (312 500) run once (log `v332/log/beta_full.log`).
+- **Beta hits once a use** (cem12 hit groups): every section of one use writes CEM_HITGROUP = 1 + his slot + 8 x the
+  use's number while it rises (its hitbox), 0 when it stands. The game asks an attack entry's hit log before every hit
+  (0x02C0F2D0 -> 0x02C1118C: entry, the other container, its object id, its type; 1 = already hit); the hook answers 1
+  for a member's entry when the group's members' logs (kept after they leave) hold that object (hurtbox or shield).
+  Cave test: a fighter through 4 sections is hit once; another fighter once; the next use hits again.
+- **Stairs, down in the ride** (the user's v3.3.1 clip): the new descending stairs were drawn far ahead at his height.
+  An article takes its owner's facing as it's made; `cm_turn`'s set_lr (PostureModule 0) never turned the model (the
+  game turns it on update_rot_y_lr, MSC PostureModule(2), as vanilla weapons' func_35 does after 0x271C). Descending
+  stairs (their model rises back toward him) and stairs turned in the start were drawn unturned. Now cm_turn calls
+  PostureModule(2). Test: the drawn model's top at his feet, both facings, held down at the start and in the ride.
+- **Stairs, stick his way / back** = up / down in the ride (fixed in the world for the ride: his way as it began, so a
+  turn never flips a held stick); back = down makes the new descending stairs as stick down did. Back in the start
+  still turns. **His control energy (3) is off in the ride** once on the stairs (the stick's walk added to the belt:
+  "faster than the stairs are created"); on only for his step onto their foot. Not confirmed in game: that energy 3 is
+  what the stick fed.
+- **Down throw** (the user: KOs ~70 %, wanted ~120 % mid-stage, more damage): its hit 10 -> 12 (14 % with the throw's 2),
+  BKB 90 -> 72 (`dthrow_fit`: the knockback at 120 % equals v3.3's at 70 %, what KO'd in game), KBG 120 and 30 degrees
+  kept. By `supamario_sf_build.ko_percent` (Smash 4's formula, throws weight-dependent as other hits, mid-Battlefield, no
+  DI) v3.3's KOs Mario at 165 %, not the 70 % the user sees: the in-game launch is stronger than that model; the fit is
+  relative (+50 %), so the new one reads 216 % there.
+- **Jabs** x 1.15 (Set_Frame_Duration 1 / 1.15 on all three: the chain / input span are motion frames, they follow);
+  jab 3's finisher BKB 40 -> 55, KBG 160 -> 190. **Forward air** opponent hitstop x 2.
+- **Forward air tracking by distance**: toward a target (the 51 / 51 box, in front) each frame from 2 to its first
+  active frame (13) his velocity is the rest of the way to the aim point over the frames left (x and y): the target's
+  middle (feet + 8) on the first hitbox's centre + half its size (17.6 ahead, 10.44 up). Never backed away from; after
+  13 the velocity kept (no clamp), the tracking ends once the target is behind. v2.9's 3.0 floor and MHUR's jump
+  momentum are no longer used toward a target. A hovering forward air with a target follows its height until 13, then
+  holds that height; **with no target, a hovering one keeps his own air drift** (its height held).
+- **Forward air from standing / walking / dashing / running / crouching** (Wait, Walk, Dash, Run, Squat, SquatWait): the
+  forward-air input (attack with the aerial choice forward, jump held or stick up) is the low hovering forward air at once.
+
+Not done in v3.3.2 (for the coordinator): see the hand-back report (the jab hold, the down air sourspot, blending,
+back throw's mid-throw hits, pummel tests, the gamma slab's vanish, platforms (v3.3.3)).
+
 ## v3.3.1 (in progress): the items v3.3 didn't finish, the user's newer playtest lists
 
 Executable: **cem11** (`exe_v46z_gkb21_cem11`, built over cem10 with `tools/cementoss_cave.py --rpx cem10 --over
