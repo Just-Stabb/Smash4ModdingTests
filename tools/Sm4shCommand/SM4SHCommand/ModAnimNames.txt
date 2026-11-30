@@ -605,6 +605,10 @@ cemslab3 -> cemslab/FitCementossCemslabL1.omo
 // nothing else plays it): its motion.mtable entry named CatchAttack2, its animation the slot's own file
 CatchAttack2
 CatchAttack2 -> body/FitMarioBodyMainC01AttackS3Lw.omo
+// v3.2: no new scripts or slots. His effect bank's new entry 0x16 (effect id 0x03480016, emitter set PtcCementossSlash:
+// MHUR's melee slash arc, tools/cementoss_fx.py) is called from his jab 1 / 2, forward air and every script that called
+// sys_attack_arc / arc_b / line / line_b / impact (effect.bin); his face bones are keyed in A00Wait2 / 3, the side / down
+// taunts and the third win (tools/cementoss_face.py)
 
 // ---- Greninja (gekkouga)
 // Clones v1 (fighters/gekkouga/README.md): the clone article (weapon kind 0x1A1, folder "clone": script/animcmd/weapon/clone)
