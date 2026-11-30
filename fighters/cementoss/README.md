@@ -66,6 +66,11 @@ hit groups (CEM_HITGROUP 0x3E8) with one new hook word, 0x02C0F2E4 (`b 0x02C1118
 - **Forward air from standing / walking / dashing / running / crouching** (Wait, Walk, Dash, Run, Squat, SquatWait): the
   forward-air input (attack with the aerial choice forward, jump held or stick up) is the low hovering forward air at once.
 
+Tests (this build): `cementoss_msc_test.py` 629 / 0 (the v2.9 / v3.3.1 fair checks of the 3.0 floor marked superseded by
+`fair_aim_tests`); `cementoss_wallrun_test.py` 0 failed; `cementoss_cave_test.py` 151 / 0; `cementoss_motion_test.py`
+0 failed. Package `scratchpad/cementoss_v3_3_2.zip` (sha1 3447c33e): cem12, his MSC and the four articles', game.bin,
+body and bodyresult main.pac, preview `previews/wallrun.png`.
+
 Not done in v3.3.2 (for the coordinator): see the hand-back report (the jab hold, the down air sourspot, blending,
 back throw's mid-throw hits, pummel tests, the gamma slab's vanish, platforms (v3.3.3)).
 
