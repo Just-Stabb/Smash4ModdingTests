@@ -45,6 +45,16 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
   that direction (defaults: launch momentum x0.3, a ~12-unit shift over ~8 frames, then +0.5 units/frame; neutral: no
   shift).
   The invulnerability does NOT linger into his next move (the user corrected this): only during the flip itself.
+- **Moves from other fighters (the user, v3.0):** each with its source's own Smash 4 animation (retargeted) and ACMD:
+  - Up air: Ness's up air, every hitbox at angle 350, more hitstop (default hitlag x1.5).
+  - Down air: Sonic's up air turned so his head is at the top and his legs chop downward. Sweetspot on the legs sends
+    the opponent up with medium-low growth and bounces Cementoss (like Greninja's down air); sourspot on the feet and
+    lower ankles: no bounce, a weak spike.
+  - Neutral air: Villager's neutral air.
+  - Pummel: Peach's jab 1 / jab 2 (alternating).
+  - Down tilt: Ganondorf's down tilt with less startup (default: the first hit at 70 % of Ganondorf's frame).
+  - Back throw: Incineroar's (the Ultimate port's). Forward throw: Roy's. Down throw: Bowser's with more knockback
+    (default KBG x1.25). Up throw: Donkey Kong's (the normal throw, not the cargo carry).
 - Everything else: Mario's moves for now (the user gives more later).
 
 ## Wall run (the user, after v2.4; planned for v2.6)
