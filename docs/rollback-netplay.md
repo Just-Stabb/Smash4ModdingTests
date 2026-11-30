@@ -326,7 +326,8 @@ Replaced by the revised phase plan above.
     - write attribution by thread over one logic step every 1800;
     - frame / unit / user heap and large default-heap block logging.
 
-    The revision is syntax-checked here, and the next push builds it on Windows. Part B of the checklist runs it.
+    The revision is syntax-checked here and built with MSVC on Actions (run 46411401530, artifact
+    `cemu-smash4-windows-x64`, all steps passed). Not run yet. Part B of the checklist runs it.
 - **Smash4PC:** ruled out for now (below).
 
 ### Phase 0 decision (2026-11-30): (A), the Cemu patch
