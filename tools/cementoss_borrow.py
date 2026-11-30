@@ -76,7 +76,14 @@ def our_skeleton(src, mario):
 
 
 def unit(m):
-    return m / np.linalg.norm(m, axis=0)
+    """the rotation of a world matrix's 3x3 (polar: a squashed / stretched parent's shear left out; Sonic's landing
+    squashes his bust to x0.27 and his hand x2, Incineroar stretches his limbs up to x1.45, Ultimate's way)"""
+    u, _s, vt = np.linalg.svd(m)
+    r = u @ vt
+    if np.linalg.det(r) < 0:
+        u[:, -1] *= -1
+        r = u @ vt
+    return r
 
 
 # ---------------------------------------------------------------- sources: bind and per-frame world, by bone name
@@ -577,8 +584,7 @@ def squeeze_map(at, share):
 # Incineroar's back throw: Ultimate's game script (the smashline dump, WuBoytH/SSBU-Dumped-Scripts
 # smashline/gaogaen/gaogaen/ThrowB.txt) through the port pipeline's translator (tools/ultimate_acmd.py: ATTACK_ABS ->
 # Throw_Specifier, ATTACK + set_catch_only_all -> a hitbox on the held fighter with NoGrabRelease, ATK_HIT_ABS ->
-# Throw_Applier on ThrowN, REVERSE_LR -> Reverse_Direction), its top-bone hitbox's size / offsets x his body ratio to
-# the port's; its effect / sound / expression scripts by hand from the dump's (Ultimate's names have no Smash 4 ids
+# Throw_Applier on ThrowN, REVERSE_LR -> Reverse_Direction), its frame-28 hit folded into the throw (GAO_FOLD below); its effect / sound / expression scripts by hand from the dump's (Ultimate's names have no Smash 4 ids
 # of their own): sys_atk_smoke 22 and sys_crown 28 (reference/ultimate_sys_effects.json), the grab swing / heavy
 # throw / slam common sounds at 1 / 18 / 28 and his voice at 15 (vc_gaogaen_attack06's frame), rbkind_attackm + quake
 # L at 28 (reference/ultimate_sound_map.json: RUMBLE 13, QUAKE 5)
@@ -600,22 +606,61 @@ GAO_OTHERS = {
 }
 
 
+# Ultimate's frame-28 hit (14 %, 32 deg, KBG 80 / BKB 60, set_catch_only_all: only the held fighter, and its
+# disable_hitlag argument true: no hitstop) touches nobody but the thrown fighter there; Smash 4 has no catch-only hitbox
+# (a NoGrabRelease one still hits bystanders: the coordinator / user: it mustn't), so its 14 % is folded into the throw:
+# the throw's ABS damage (applied at the release, frame 30, 2 frames after Ultimate's hit). The launch kept: Ultimate's
+# throw is 0 % with KBG 340 / BKB 57 on a percent that already holds the 14; with the 14 in the throw's own damage the
+# knockback formula ((p/10 + p d/20) 200/(w+100) 1.4 + 18) kbg/100 + bkb gives the same launch with KBG 340 x 0.1/0.8 =
+# 42.5 and BKB 57 + 18 x (3.4 - 0.425) = 110.55: KBG 43 / BKB 110 (within 0.42 % of Ultimate's launch for weights 60 -
+# 140 at 0 - 200 %: tools/cementoss_borrow_test.py)
+GAO_FOLD = dict(frame=28.0, damage=14.0, kbg=43, bkb=110)
+
+
+def throw_kb(p, d, w, kbg, bkb):
+    return ((p / 10.0 + p * d / 20.0) * 200.0 / (w + 100.0) * 1.4 + 18.0) * kbg / 100.0 + bkb
+
+
 def gaogaen_throwb(dump_txt, ours_dir, ratio):
+    """the translated script with the catch-only hit folded into the throw (GAO_FOLD); returns (commands, skipped,
+    the hit as Ultimate has it: {damage, angle, kbg, bkb, no_hitlag ...} for the README / tests)"""
     import acmd
     import ultimate_acmd as UA
     body = UA.functions(open(dump_txt).read())['game_throwb']
     tr = UA.Translator(UA.joint_ids(ours_dir))
     cmds = tr.script(body)
-    for c in cmds:
-        syn = c.info.get('syntax') or []
+    hit = None
+    out = []
+    i = 0
+    while i < len(cmds):
+        c = cmds[i]
         if c.name.lower() in HIT_CMDS_L:
-            for g in HIT_GEOM:
-                if g in syn:
-                    f = min(max(ratio, SIZE_CLAMP[0]), SIZE_CLAMP[1]) if g == 'Size' else ratio
-                    c.params[syn.index(g)] = round(float(c.params[syn.index(g)]) * f, 3)
-    if not cmds or cmds[-1].ident != acmd.END:
-        cmds.append(acmd.Command(acmd.END))
-    return cmds, tr.skipped
+            syn = c.info['syntax']
+            hit = {k: c.params[syn.index(k)] for k in ('Damage', 'Angle', 'KBG', 'BKB', 'Hitlag', 'DisableHitlag',
+                                                       'NoGrabRelease')}
+            i += 1
+            continue
+        if c.name == 'Remove_All_Hitboxes' and hit is not None:
+            i += 1
+            continue
+        if c.name == 'Throw_Specifier' and int(get_p(c, 'Kind')) == 0:
+            assert float(get_p(c, 'Damage')) == 0.0 and int(get_p(c, 'KBG')) == 340 and int(get_p(c, 'BKB')) == 57
+            set_p(c, 'Damage', GAO_FOLD['damage'])
+            set_p(c, 'KBG', GAO_FOLD['kbg'])
+            set_p(c, 'BKB', GAO_FOLD['bkb'])
+        out.append(c)
+        i += 1
+    assert hit and float(hit['Damage']) == GAO_FOLD['damage'], hit
+    # the frames the hit's lines left without anything after them (28 / 29) go: the release's FRAME(30) stays
+    cleaned = []
+    for j, c in enumerate(out):
+        if c.name == 'FRAME' and j + 1 < len(out) and out[j + 1].name == 'FRAME':
+            continue
+        cleaned.append(c)
+    if not cleaned or cleaned[-1].ident != acmd.END:
+        cleaned.append(acmd.Command(acmd.END))
+    del ratio
+    return cleaned, tr.skipped, hit
 
 
 def scripts(a):
@@ -659,17 +704,20 @@ def scripts(a):
                             set_p(c, 'Y', round(2.0 * hip - float(get_p(c, 'Y')), 3))
                             set_p(c, 'Z', round(-float(get_p(c, 'Z')), 3))
             files[kind].scripts[acmd.crc(name)] = new
+            for c in new:                   # no -0.0 (Sm4shCommand shows it as 0 and compiles +0: not a round trip)
+                c.params = [0.0 if isinstance(v, float) and v == 0 else v for v in c.params]
         log.append((name, src, sname, remap.r, remap.log))
     # Incineroar's back throw
     gsrc = UltimateSource(os.path.join(a.sources, 'gaogaen', 'model', 'body', 'c00'),
                           os.path.join(a.sources, 'koopa', 'model', 'body', 'c00', 'model.vbn'),
                           os.path.join(a.sources, 'gaogaen', 'motion', 'body', 'c00', 'e01throwb.nuanmb'))
     gr = body_ratios(joints(ours_dir)[1], gsrc.bind)['body']
-    cmds, skipped = gaogaen_throwb(a.gao_dump, ours_dir, gr)
+    cmds, skipped, hit = gaogaen_throwb(a.gao_dump, ours_dir, gr)
     files['game'].scripts[acmd.crc('throwb')] = cmds
     for kind, seq in GAO_OTHERS.items():
         files[kind].scripts[acmd.crc('throwb')] = [C(n, **kw) for n, kw in seq] + [acmd.Command(acmd.END)]
-    log.append(('throwb', 'gaogaen', 'ThrowB (Ultimate)', {'body': gr}, ['skipped: %s' % skipped]))
+    log.append(('throwb', 'gaogaen', 'ThrowB (Ultimate)', {'body': gr}, ['skipped: %s' % skipped,
+                                                                       'frame-28 hit folded into the throw: %s' % hit]))
     n_marked, n_skipped = B.cement_marks(files['game'])
     for kind, f in files.items():
         f.save(os.path.join(body, kind + '.bin'))
@@ -701,7 +749,11 @@ CANCEL = {0x6B: (42, 'Ness up air'), 0x6C: (40, "Sonic's up air"), 0x68: (36, 'V
           0x5B: (0, 'the second pummel: a pummel ends with its motion (CatchAttack 0x76 has 0)')}
 # landing lag (fighter_param, his kind 0x48): the sources' aerials' own
 LANDING = {'landing_attack_air_frame_n': (14, 'Villager'), 'landing_attack_air_frame_hi': (14, 'Ness'),
-           'landing_attack_air_frame_lw': (11, "Sonic (his up air's)")}
+           'landing_attack_air_frame_lw': (11, "Sonic (his up air's)"),
+           # which throws the held fighter's weight slows (bit = motion - 0x78: F 1, B 2, Hi 4, Lw 8; the Throw status
+           # init, func_1081, reads it): Bowser's down throw is (his row: 12, up + down); Roy's forward / DK's up 0;
+           # the back throw: Mario's 0 kept (Ultimate's flag isn't in the files here)
+           'throw_weight_flags': (8, "Bowser's down throw")}
 
 
 def params(a):
