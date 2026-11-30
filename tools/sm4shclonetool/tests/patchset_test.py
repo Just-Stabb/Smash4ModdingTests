@@ -15,7 +15,8 @@ Checks:
   through the plugin's stubs: patchset.apply_far with FunctionPatcherMock) and as Cemu evaluates the graphic pack (a
   256-aligned cave at 0x01800100): the hook emulations of extras_test.py (results call, sound aliases, Kirby's grant /
   resources / names / voice bound / copy scripts / copy bank) and random_select_test.py (refill, pick, remove, count,
-  helper, stage refill), and the custom-move map 0x02A4D40C, all as on PATCHED; every hook made through
+  helper, stage refill), (2.5) stage_motion_test.py (bound collision following its bone on the stage clones, carrying
+  a fighter; vanilla stages untouched), and the custom-move map 0x02A4D40C, all as on PATCHED; every hook made through
   FunctionPatcher, every veneer reaching its target; the hooks' liveness proof (meta far_hooks);
 - the plugin's own C code (aroma/src/patch_core.c, compiled for this PC with plugin_host.c and its mock
   FunctionPatcher): the same game words, hooks, jump stubs and cave bytes (stubs included) as patchset.apply_far with
@@ -300,14 +301,16 @@ def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
     (each one writes r11 and ctr, as on the console)"""
     import extras_test as ET
     import random_select_test as RT
+    import stage_motion_test as MT
     real_find = X.find_marker
-    real_rpx = (ET.Rpx, RT.Rpx)
-    real_m = (ET.M, RT.M)
+    real_rpx = (ET.Rpx, RT.Rpx, MT.Rpx)
+    real_m = (ET.M, RT.M, MT.M)
     ran = set()
-    real_uc = (ET.Uc, RT.Uc)
+    real_uc = (ET.Uc, RT.Uc, MT.Uc)
     mv = getattr(overlay, 'mv', None)
     trans_uc(ET)
     trans_uc(RT)
+    trans_uc(MT)
     from unicorn import UC_HOOK_CODE
 
     def hooked(cls):
@@ -322,7 +325,7 @@ def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
                     self.mu.hook_add(UC_HOOK_CODE, lambda uc, addr, size, ud: ran.add(addr & ~(PS.FP_SLOT - 1)),
                                      begin=min(fp.jumps), end=max(fp.jumps))
         return H
-    ET.M, RT.M = hooked(ET.M), hooked(RT.M)
+    ET.M, RT.M, MT.M = hooked(ET.M), hooked(RT.M), hooked(MT.M)
 
     def find(x):
         if isinstance(x, Overlay):
@@ -338,11 +341,14 @@ def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
         return {k: a - PS.LINK + overlay.base for k, a in info['labels'].items()}
     out = []
     X.find_marker = find
-    ET.Rpx = RT.Rpx = rpx
+    ET.Rpx = RT.Rpx = MT.Rpx = rpx
     ml = ET.m_labels
     ET.m_labels = labels
     try:
-        for mod, argv in ((ET, ['extras_test.py', 'OVERLAY', vanilla]), (RT, ['random_select_test.py', 'OVERLAY', str(picks)])):
+        mods = [(ET, ['extras_test.py', 'OVERLAY', vanilla]), (RT, ['random_select_test.py', 'OVERLAY', str(picks)])]
+        if reg.get('stages'):                       # (2.5) stage motion: the generic stage's update on the image
+            mods.append((MT, ['stage_motion_test.py', 'OVERLAY']))
+        for mod, argv in mods:
             del mod.FAILS[:]
             buf = io.StringIO()
             sys.argv = argv
@@ -368,9 +374,9 @@ def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
         check('%s: the custom-move map 0x02A4D40C, ids 0-63 = the patched rpx\'s' % name, ids(mo), ids(mp))
     finally:
         X.find_marker = real_find
-        ET.Rpx, RT.Rpx = real_rpx
-        ET.M, RT.M = real_m
-        ET.Uc, RT.Uc = real_uc
+        ET.Rpx, RT.Rpx, MT.Rpx = real_rpx
+        ET.M, RT.M, MT.M = real_m
+        ET.Uc, RT.Uc, MT.Uc = real_uc
         ET.m_labels = ml
     if fp is not None:
         nb = sum(1 for p in fp.patches if p['jump'] in ran)

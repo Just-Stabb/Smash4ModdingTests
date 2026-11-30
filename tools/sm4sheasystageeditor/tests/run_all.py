@@ -31,7 +31,11 @@ What it checks (results in WORK/results.txt):
   K. (1.3) the grid's lines (spacing, majors, axes, zoomed out, 3D fading and clipping);
   L. (1.3) the Scene panel and the grid in the window (scene_gui_test.py: selection both ways, drops, keys, renaming,
      undo, filter; the grid drawn under the collision in both views, its toolbar field / action / settings, read back,
-     reset).
+     reset);
+  M. (1.4) motion (motion_checks.py, with the executable): the build carries Sm4shCloneTool 2.5's stage motion (the
+     patched rpx's hook and code, the patch set's site and cave), the copied moving platform's collision bound, and the
+     game's own code (unicorn on the build) putting it where the editor's preview does, its animation's whole loop,
+     turned / scaled joints.
 """
 import copy
 import hashlib
@@ -593,6 +597,9 @@ def project_checks(work, vstages, vparam, vui, exe):
         check('E the executable patched with the clone\'s stage kind (its marker lists EditedField)',
               (info.get('state'), [s['name'] for s in info.get('registry', {}).get('stages', [])]),
               ('patched', ['EditedField']))
+        if 'dyr_MovePlate_01' in doc.parts:            # (1.4) M. motion: the bound platform moves in game
+            import motion_checks as MC
+            MC.motion_checks(check, doc, rpx, folder, work)
     # reopen
     proj = PJ.Project(out, log=logs.append)
     doc2 = proj.open_clone('EditedField')

@@ -212,3 +212,29 @@ patch packs"). The master / packs panel is in Sm4shCloneTool's window only (Phas
   2.2 x the camera distance from the target), every `step` (coarser by `major` while the lines would be closer than
   7 pixels at the target, or more than 400 a direction); 3D: clipped in front of the camera, faded from 45 % of the
   covered radius. Painted by the viewport's overlay before the collision (so always under it).
+
+## Motion in game (1.4)
+
+Built on Sm4shCloneTool 2.5.0 (its `stage_motion.py`, docs/sm4shclonetool.md "2.5: stage motion"): the generic stage's
+update moves a stage clone's rigged collision whose link names a model folder to that model's joint each frame (the
+game's joint-follow object's computation: position = the joint's translation, rotation = atan2(m10, m00), scale =
+|column 0|, |column 1|; the ground manager places each point at position + R S p and carries riders). Nothing in the
+stage files changed: the 1.3 binding (rig flag, subname = the folder, use_start / start = the bone's rest, joint index
+unk3 for a later bone) is what it follows; the joint index (the link's +0xA0) picks the joint, -1 the first.
+
+- `scene.py`: `bound_part` (the game's rule: subname = a folder of the stage, whole; a skeleton), `game_joint`,
+  `game_transform` (the 2D transform from a joint's world matrix, as the game computes it), `apply_2d`, `game_points`
+  (a bound collision where the game puts it at a frame, the animation looping as the game plays it), `rest_turned`
+  (a bone whose rest is turned about z or scaled: the game turns / scales the points too; said in the row's tooltip).
+  Status text "bound (moves in game)".
+- `gui/viewport.py`: `game_xform` / `CP`: while playing (or at a frame but 0) a bound collision is drawn with
+  `game_transform` of its joint's matrix at the frame (rotation and scale too; 1.3 drew the translation only). At rest
+  and while dragging, as before (start + points).
+- Tests (`tests/motion_checks.py`, section M, with the executable): the build's patched rpx carries the hook and code
+  (= the generator's words for the project), the patch set has the hook as a rel24 site and the code in its cave, the
+  copied Kongo Jungle 64 platform is bound in the clone's collision file, and Sm4shCloneTool's
+  `tests/stage_motion_test.py` machine (unicorn on the build: the generic update, the patch, the ground manager) puts
+  the platform where `scene.game_points` does over its 500-frame loop (the joint matrices the editor's), and turned /
+  scaled joints the same.
+- Keyframing your own parts (the roadmap's Motion part 2) is 1.5.
+

@@ -18,6 +18,7 @@ vanilla executable.
 (2.1.1) The shipped Aroma plugin as Aroma's plugin loader reads it (plugin_wps_test.py), with the outputs' checks.
 (2.2) masterscan_test.py (the master scan on every output route) and merge_test.py (patch packs merged = built in
 sequence), in WORK/masterscan and WORK/merge.
+(2.5) stage_motion_test.py on build 3 (its stage clone): bound collision following its bone, in unicorn.
 """
 import copy
 import json
@@ -414,6 +415,15 @@ def extras_checks(work, out, pkg, data, reg, e3, standin, fx):
     check('extras_test emulated Kirby\'s own copy scripts (the lookup from all three binds) and the own copy bank',
           [sum(1 for x in text.splitlines() if x.startswith('ok') and 'the script lookup from 0x' in x),
            any(x.startswith('ok') and 'copy-handle finder' in x for x in text.splitlines())], [3, True])
+    # (2.5) stage motion: bound collision follows its bone on the stage clones (the game's own update, ground manager
+    # and fighter step in unicorn)
+    o = os.path.join(work, 'stage_motion_test.txt')
+    rc = run([sys.executable, os.path.join(HERE, 'stage_motion_test.py'), e3], o)
+    text = open(o).read()
+    check('stage_motion_test (a bound line follows its bone, carries a fighter; vanilla stages and stages without '
+          'bound collision untouched: emulated): %d ok, 0 failed (exit %d)'
+          % (text.count('\nok ') + text.startswith('ok '), rc),
+          ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
     fs = {f['name']: f for f in reg['fighters']}
     # the announcer call
     t0 = SND.Table(open(os.path.join(data, 'sound', 'config', 'soundlabeltable.bin'), 'rb').read())

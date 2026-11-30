@@ -9,8 +9,9 @@ What the game does with a link (shown in the tree for each one; README "The scen
   the game's own moving-platform binding (Kongo Jungle 64's): the rig flag, the part's folder as its link (subname),
   its points relative to the bone's rest position (use_start / start), and the bone when it is not the part's first
   (bone name + joint index; the game's own stages leave those empty: not confirmed). The game's stage code is what
-  moves rigged collision each frame, and a new stage slot runs the game's generic stage, whose code moves none: until
-  the Motion patch (planned: 1.4), a bound collision stays where it was saved, in game.
+  moves rigged collision each frame, and a new stage slot runs the game's generic stage, whose code moves none: from
+  1.4, Sm4shCloneTool 2.5's executable patch (stage motion) makes the generic stage move a stage clone's bound
+  collision with its bone (position, rotation, scale), so it moves in game (game_points: where the game puts it).
 - **baked**: anything else under a parent (a model under a model or a collision, a collision under a still model or
   under another collision, a spawn / respawn / item spawner under a model or a collision): the editor moves it with
   its parent, and the files get its place as it is (a model's vertices, the points). Nothing in the game links them:
@@ -45,7 +46,7 @@ CHILDREN = ('part', 'col', 'spawn', 'respawn', 'item', 'group')
 
 STATUS_TEXT = {
     'root': 'as written',
-    'bound': 'bound (1.4)',
+    'bound': 'bound (moves in game)',
     'baked': 'baked',
     'editor': 'editor only',
 }
@@ -177,6 +178,69 @@ def bind(c, part, bone=None):
     c.start = [float(w[0, 3]), float(w[1, 3]), 0.0]
     c.bone, c.unk3 = (name, i) if i > 0 else ('', -1)
     set_col_world(c, pts)
+
+
+def bound_part(doc, c):
+    """the part a collision follows in game (Sm4shCloneTool 2.5's stage motion): a rigged collision whose link (its
+    subname, whole) is a model folder of the stage with a skeleton, or None"""
+    if not C.rigged(c):
+        return None
+    part = doc.parts.get(c.subname or '')
+    return part if bindable(part) else None
+
+
+def game_joint(c):
+    """the joint the game follows: the collision's joint index (lvd unk3, the link's +0xA0), the first when -1"""
+    return int(c.unk3) if int(c.unk3) >= 0 else 0
+
+
+def game_transform(world):
+    """(a, b, c, d, tx, ty): the 2D transform the game gives a bound collision's points from its joint's world matrix
+    (4x4, column vectors), as Sm4shCloneTool 2.5's stage motion and the game's joint-follow object compute it: position
+    the translation, rotation atan2(m10, m00), scale |column 0| and |column 1| (3D lengths); a point p goes to
+    position + R(rotation) (scale x p)"""
+    m = np.asarray(world, dtype=np.float64)
+    rot = math.atan2(m[1, 0], m[0, 0])
+    sx, sy = float(np.linalg.norm(m[:3, 0])), float(np.linalg.norm(m[:3, 1]))
+    cs, sn = math.cos(rot), math.sin(rot)
+    return cs * sx, -sn * sy, sn * sx, cs * sy, float(m[0, 3]), float(m[1, 3])
+
+
+def apply_2d(t, pts):
+    a, b, c_, d, tx, ty = t
+    return [(tx + a * x + b * y, ty + c_ * x + d * y) for x, y in pts]
+
+
+def game_points(c, part, frame=0, loop=True, anim=None, bones=None):
+    """a bound collision's points where the game puts them at frame (its part's animation played as the game plays it:
+    looping on its own length), or None when the game doesn't move it (no skeleton, a joint it doesn't have); a
+    collision not bound is None too"""
+    if part is None:
+        return None
+    bones = part.bones() if bones is None else bones
+    j = game_joint(c)
+    if not bones or j >= len(bones):
+        return None
+    anim = part.animation() if anim is None else anim
+    f = 0
+    if anim is not None and anim.frames:
+        f = frame % anim.frames if loop else min(frame, anim.frames - 1)
+    w = FM.bone_worlds(bones, anim, f)[j]
+    return apply_2d(game_transform(w), [(float(v[0]), float(v[1])) for v in c.verts])
+
+
+def rest_turned(part, c):
+    """(degrees, sx, sy) of the bone's rest the game applies to the points, when it isn't (0, 1, 1); else None"""
+    bones = part.bones() if part is not None else []
+    j = game_joint(c)
+    if not bones or j >= len(bones):
+        return None
+    a, _b, c_, d, _tx, _ty = game_transform(FM.bone_worlds(bones)[j])
+    deg = math.degrees(math.atan2(c_, a))
+    sx, sy = math.hypot(a, c_), math.hypot(_b, d)
+    if abs(deg) < 0.01 and abs(sx - 1) < 1e-4 and abs(sy - 1) < 1e-4:
+        return None
+    return deg, sx, sy
 
 
 def unbind(c):
@@ -322,12 +386,20 @@ class Scene:
         if k == 'col':
             c = doc.lvd.collisions[col_index(doc, key(nid))]
             if part is not None and bindable(part) and C.rigged(c) and c.subname == part.name:
-                bone = c.bone or (part.bones()[0].name if part.bones() else '')
-                return 'bound', (
-                    'Bound to %s (bone %s) in the collision file, as the game\'s own moving platforms are. In game it '
-                    'doesn\'t move yet: a new stage slot runs the game\'s generic stage, which moves no rigged '
-                    'collision. The Motion patch (planned for 1.4) makes it follow the bone; until then it stays where '
-                    'it was saved (the bone\'s rest position).' % (part.name, bone))
+                bones = part.bones()
+                j = game_joint(c)
+                bone = bones[j].name if j < len(bones) else '(none: joint %d)' % j
+                text = ('Bound to %s (bone %s) in the collision file, as the game\'s own moving platforms are. In game '
+                        'it moves with that bone (Sm4shCloneTool 2.5\'s stage motion, built into the project\'s '
+                        'executable outputs: rebuild the project once with it): the bone\'s place, rotation and scale '
+                        'every frame, and it carries whoever stands on it.' % (part.name, bone))
+                if j >= len(bones):
+                    text += ' Its joint index is past the part\'s bones: the game leaves it where it was saved.'
+                turned = rest_turned(part, c)
+                if turned:
+                    text += (' The bone\'s rest is turned %.1f degrees / scaled %.2f x %.2f: the game applies it to the '
+                             'points too, so in game it sits turned / scaled that way (the timeline shows it).' % turned)
+                return 'bound', text
             what = 'a still model' if part is not None else 'another collision'
             return 'baked', ('Moves with %s in the editor; written where it is (%s can\'t move collision in game).'
                              % (self.label(doc, p), what))

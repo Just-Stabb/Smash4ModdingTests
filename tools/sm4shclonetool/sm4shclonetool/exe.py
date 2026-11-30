@@ -74,7 +74,12 @@ def layout(base, reg=None):
     from . import articles as A
     asize = A.size_for(reg)
     out['article_hooks'] = (at + isize, at + isize + asize)
-    out['kinds'] = (at + isize + asize, base + MAX_SPACE)
+    # (2.5) stage motion (stage_motion.py): empty without stage clones, so a registry without them lays out as 2.4 did
+    from . import stage_motion as SM
+    at += isize + asize
+    msize = SM.size_for(reg)
+    out['stage_motion'] = (at, at + msize)
+    out['kinds'] = (at + msize, base + MAX_SPACE)
     return out
 
 
@@ -213,6 +218,11 @@ def check_sites(path):
             out.append(str(e))
         try:
             CE.check(img.w)
+        except AssertionError as e:
+            out.append(str(e))
+        from . import stage_motion as SM
+        try:
+            SM.check(img.w)
         except AssertionError as e:
             out.append(str(e))
     finally:
@@ -409,6 +419,10 @@ def generate(view, base, reg):
             add('stage slots', w, [a for a in SS.TABLE_SITES])
             for s, k in zip(reg['stages'], range(SS.KIND_COUNT, count, 2)):
                 assert s['kind'] == k, 'stage %s: kind 0x%X, the slot cave gives 0x%X' % (s['name'], s['kind'], k)
+            # (2.5) bound collision follows its bone on the stage clones (the generic stage's update)
+            from . import stage_motion as SM
+            rv = Rpx(view)
+            add('stage motion', SM.build(rv.r32, reg['stages'], *lay['stage_motion'])[0])
     finally:
         ppcasm.GAME_REFS = None
         K.Image.text_end = te
@@ -575,4 +589,6 @@ def plan(in_path, reg, force=False):
     if reg['stages']:
         items.append('stage slots: %d new stage(s), kinds 0x80-0x%X' % (len(reg['stages']),
                                                                        0x80 + 2 * len(reg['stages']) - 1))
+        items.append('stage motion: on those kinds, collision bound to a part follows its bone each frame (the generic '
+                     'stage\'s update, 0x02D1CFDC)')
     return notes, items

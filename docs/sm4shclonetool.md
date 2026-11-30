@@ -1416,3 +1416,26 @@ dispatcher, or chaining).
   clones first), which can differ from its own build's soundlabeltable layout.
 - Cemu resolving a symbol across groups of one pack (the hub's `_cave` from another area's group) is from a comment in
   Cemu's source, not tried.
+
+## 2.5: stage motion
+
+`sm4shclonetool/stage_motion.py` (its docstring has the research): a call hook on StageBaseCafe's update
+(`0x02D1CFDC`, `bl 0x031415C8` -> `bl motion`; StageBaseEnd's update calls the same function), the code in the code
+space's `stage_motion` part (`exe.layout`: after `article_hooks`, before `kinds`, 0x400 bytes, empty without stage
+clones so a registry without them lays out as 2.4). For the tool's stage kinds (0x80 .. 0x80 + 2n - 1) it walks the
+link manager (`stage +0x1C8`, its links at `+4 / +8`), and for a link with grounds (`0x0315C7A4`) named after a model of
+the stage (`0x03141D2C`) with a skeleton instance (`model +0xF4`) and the link's joint (`+0xA0`, -1 = 0) in range
+(`0x0330A300`), it reads the joint's world matrix (`0x0330A380`) and moves the grounds with `0x0315F0A0(grounds, &(m03,
+m13), &(|col0|, |col1|), atan2(m10, m00))` (sqrt `0x04ADEAB8`, atan2 `0x04ADF57C`): the game's joint-follow object
+`0x0312CD5C` without its change cache (`0x02D59E40` skips equal values itself). No absolute game address, no data: it
+classifies as every other part (cave -> game calls through veneers on Aroma, expressions on Cemu); the hook is a B shape
+(call hook) in the site catalogue; FunctionPatcher's r11 / ctr are dead at it (the update writes both before reading).
+
+Research notes: rigged lvd grounds get pivot = position = start at load (`0x03143078` / `0x03143090`), so their offsets
+are the lvd's relative points and a later position / rotation / scale places them at pos + R S p (`0x02D5D964`,
+`0x02D5CE2C`); no direct call path from StageBaseCafe's or Kongo Jungle 64's vtable functions reaches a ground mover
+(`0x0315EF88`, `0x0315F0A0`, `0x02D59E40`) but the load (a 6-deep static call graph; virtual calls not followed), so
+how vanilla Kongo Jungle 64 moves its platforms was not found. `tests/stage_motion_test.py` runs it all in unicorn
+(the ground manager's environment as docs/runtime-collision.md's tests set it up; the ground's just-on flags `+0x77` /
+`+0x78`, which make a move teleport, cleared as the next frame's object pass / manager update do).
+

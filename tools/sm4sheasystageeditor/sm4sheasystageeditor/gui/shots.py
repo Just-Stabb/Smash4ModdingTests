@@ -253,6 +253,17 @@ def run(w, a):
     shot('24_grid_side_view')
     w.toggle_view()
     w.set_grid(linked=True, size=10.0, major=10)
+    # (1.4) a bound moving platform drawn where the game puts it, a quarter into its loop (the side view, its row
+    # "bound (moves in game)")
+    if ed.doc.name == '64Jungle':
+        w.toggle_view()
+        w.view.seek(125)
+        ed.select(sel)
+        w.refresh_selection()
+        w.view.frame_all()
+        shot('25_bound_platform_moving')
+        w.view.seek(0)
+        w.toggle_view()
     w.default_docks()
     # the layout at the usual screen sizes
     model = paths['dae'] if a.shot_work else None

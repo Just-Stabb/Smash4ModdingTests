@@ -12,9 +12,23 @@ game is replaced, and the game's files are never changed.
 ![The window: Battlefield in 3D](screenshots/01_main_3d.png)
 
 More pictures in `screenshots/`: the side view with collision, a model imported and its collision, parts taken from
-another stage, the checks, high contrast and large text, the dialogs, the Settings tab, the scene tree, the grid.
+another stage, the checks, high contrast and large text, the dialogs, the Settings tab, the scene tree, the grid, a
+bound moving platform following its bone (1.4).
 
-**1.3.0** (this release): a **scene tree** (the Scene panel, left, in place of the Stage list) listing every object of
+**1.4.0** (this release): **moving platforms move in game.** Collision bound to an animated part (the scene tree's
+"bound" links: a moving platform copied from another stage, such as Kongo Jungle 64's, or your own collision under a
+`dyr_` part) now follows that part's bone in game, and carries whoever stands on it: the editor is built on
+**Sm4shCloneTool 2.5.0**, whose executable patch (stage motion) makes the game's generic stage, which every new stage
+slot runs, move a stage clone's bound collision every frame the way the game binds collision to a model joint (the
+bone's place, rotation and scale). It is part of every executable output a build makes (the patched `cross_f.rpx`, the
+Aroma patch file, the Cemu graphic pack): **build your project again** and install its new executable output. In the
+editor, the scene tree says **bound (moves in game)**, and while the stage's animations play the bound collision is
+drawn where the game puts it (rotation and scale too; a bone whose rest is turned or scaled is said in the row's
+tooltip). Checked on the game's own code (in an emulator: the stage's update, the patch, the game's ground manager and
+a fighter standing on the platform), not yet in a game: see "Moving platforms in game (1.4)". Animating your own
+parts with keys in the timeline moves to **1.5** (see "Roadmap").
+
+**1.3.0**: a **scene tree** (the Scene panel, left, in place of the Stage list) listing every object of
 the stage, Godot-style: the model parts, the collisions (their lines under them), spawns, respawns, the camera box,
 the blast zone, the item spawners, and groups of your own. **Drag** one onto another to make it its child (a
 collision of a model, a model of a collision, a spawn of a model ...), between two to put it there, onto the empty
@@ -87,7 +101,7 @@ Sm4shCloneTool. See "Roadmap" for what comes next.
 
 ## Install
 
-1. Unzip `Sm4shEasyStageEditor_v1_3.zip` anywhere.
+1. Unzip `Sm4shEasyStageEditor_v1_4.zip` anywhere.
 2. Double-click **setup.bat** once (installs PySide6, moderngl, numpy and Pillow with pip).
 3. Double-click **run.bat** (the window) or use **run_cli.bat** (the command line).
 
@@ -172,20 +186,37 @@ tooltip, and the top of Properties), so nothing is a surprise in game:
 
 | link | In game | what is written |
 |---|---|---|
-| a collision under an **animated part** (a `dyr_` folder with a skeleton) | **bound (1.4)** | the game's own moving-platform binding, as Kongo Jungle 64's: the rig flag, the part's folder as the collision's link (its subname), its points relative to the bone's rest position (use_start / start). Under a part with several bones, right-click > Follow the bone picks one (its name and index are written too; the game's own stages leave them empty). **It doesn't move in game yet** (below) |
+| a collision under an **animated part** (a `dyr_` folder with a skeleton) | **bound (moves in game)** | the game's own moving-platform binding, as Kongo Jungle 64's: the rig flag, the part's folder as the collision's link (its subname), its points relative to the bone's rest position (use_start / start). Under a part with several bones, right-click > Follow the bone picks one (its name and index are written too; the game's own stages leave them empty). **In game it moves with that bone** (1.4, below) |
 | a collision under a **still model** or under another collision | **baked** | its points where they are (the editor moved it with its parent) |
 | a **model** under a model or a collision | **baked** | its vertices where they are: the stage's model list has no parent, so in game it is a model of its own. Under an animated part it doesn't follow that part's animation |
 | a **spawn**, respawn or item spawner under a model or a collision | **baked** | its point where it is: spawns are fixed points in game, under a moving model too |
 | a **group**, a name given in the editor, hidden, locked | **editor only** | nothing in the stage's files (only in `sm4sheasystageeditor.json`); an object in a group is written where it is |
 | no parent | (blank) | written as it is |
 
-**Why a bound collision doesn't move in game yet**: in Smash 4 the stage's own code moves rigged collision. The game
-files a rigged collision under its link name when the stage loads; each stage class with moving parts then moves its
-links every frame in its own code (Kongo Jungle 64's class, for example). A new stage slot runs the game's **generic
-stage class** (StageBaseCafe; StageBaseEnd for Omega), and its update moves no link: a bound collision stays where it
-was saved (at its bone's rest position), as a copied moving platform's does (see "Taking parts from another stage").
-The binding is still written the game's way, so that **Motion** (1.4: a small executable patch on the generic stage's
-update, through Sm4shCloneTool's build) makes every bound collision follow its bone without changing the stage again.
+### Moving platforms in game (1.4)
+
+![Kongo Jungle 64's moving platform a quarter into its loop: its collision drawn where the game puts it](screenshots/25_bound_platform_moving.png)
+
+In Smash 4 a stage's own code moves its rigged collision; a new stage slot runs the game's **generic stage class**
+(StageBaseCafe; StageBaseEnd for Omega), whose update moved none, so until 1.4 a bound collision stayed where it was
+saved while its model moved. **1.4 is built on Sm4shCloneTool 2.5**, whose executable patch (its README's "Stage motion
+(2.5)") adds that to the generic stage's update, for the project's stage clones only (every vanilla stage runs as
+before):
+
+- each frame, a collision **bound** to a part (the rig flag, its link naming the part's folder: what the scene tree
+  writes, and what a copied moving platform has) is moved to the part's bone (the first, or the one Follow the bone
+  picked: the joint index written for it) the way the game binds collision to a model joint: the bone's place, its
+  rotation about the fighters' axis and its scale, given to the collision's ground by the game's own functions;
+- the game's ground manager then places every point at the bone's place + rotation x (scale x point), after keeping
+  its previous place: the game's moving-ground carry, so **a fighter standing on it rides it**;
+- it is in every executable output a build makes (patched `cross_f.rpx`, Aroma patch file, Cemu graphic pack): **build
+  the project again** (Ctrl+B) and install the new output once; the stage's own files don't change.
+
+In the editor, while the animations play (or at any frame but 0) a bound collision is drawn where the game puts it
+(position, rotation, scale), so what you see is what the game does. Its points are the bone's local space: written
+relative to the bone's rest place, as Kongo Jungle 64's are. A bone whose rest is turned (about the fighters' axis)
+or scaled turns / scales its collision in game too: the scene tree's tooltip says so (the bones of the game's moving
+platforms and of imported parts have no such rest).
 
 ## The grid
 
@@ -295,7 +326,7 @@ Played from the files:
 
 | what | from | shown as |
 |---|---|---|
-| parts' bone animations (moving platforms, birds, clouds, backgrounds) | `animation/<part>/*.omo` | the models move; collision rigged to a part follows its bone |
+| parts' bone animations (moving platforms, birds, clouds, backgrounds) | `animation/<part>/*.omo` | the models move; collision bound to a part follows its bone where the game puts it (1.4: place, rotation, scale) |
 | material animations | `model/<part>/model.mta` | colour (`NU_finalColorGain`), fading in / out (`NU_effColorGain`: Battlefield's sunset), UV scrolling (`NU_colorSamplerUV`), texture swaps (texture patterns: the grass, Kongo Jungle 64's birds), meshes shown / hidden (visibility) |
 | the lighting | `animation/light.bin` (Battlefield's day and night: 7203 frames, a light record every 3 frames); else `render/light_set_param.bin` (fixed) | each part lit by its light set (`model.xmb`) with that set's lights and ambient at the frame |
 | ambient sounds | `sound/sequence.bin` (the frames sounds start on, its loop) | marks on the timeline (no sound is played) |
@@ -399,8 +430,8 @@ the folder). Tick other collisions of that stage to copy them too.
   game's own stages share an id between folders when the picture is the same, and so does the editor.
 - A folder or collision **name** the stage already has gets a number (`dyr_MovePlate_01_2`); the collision rigged to a
   renamed folder follows it.
-- (1.3) A copied moving platform's collision is under its part in the scene tree, **bound (1.4)**: it doesn't move in
-  game yet (see "What the game does with a link").
+- (1.3) A copied moving platform's collision is under its part in the scene tree, **bound (moves in game)**: (1.4) it
+  moves with its part in game, carrying whoever stands on it (see "Moving platforms in game (1.4)").
 
 ## Saving and building
 
@@ -485,15 +516,22 @@ Not confirmed:
   but drawn collision, ledges, drop-through platforms, the surface kinds and their names (spikes / lava / hurt damage
   kinds especially, and "no wall jump", whose meaning is Smash Forge's) were not tried in game.
 - **Copied parts**: a copied part's model and animation should play as in its stage (the game plays any `dyr_`
-  folder's animation). But **a copied moving platform's collision does not move**: a new stage is the game's generic
-  stage, and nothing moves rigged collision there (the source stage's own code did). Its collision stays at its start
-  point while the model moves. See Roadmap (motion).
+  folder's animation). (1.4) A copied moving platform's collision moves with it through Sm4shCloneTool 2.5's stage
+  motion (below).
+- **Moving platforms in game (1.4)**: Sm4shCloneTool 2.5's stage motion was run on the game's own code in an emulator
+  (the generic stage's update with the patch, the game's link / model / skeleton lookups, its ground manager placing
+  the platform, a fighter's own collision step riding it; the build's executable putting Kongo Jungle 64's copied
+  platform where the editor's preview does over its whole loop), not in a game. Not confirmed: that the bone matrix
+  the patch reads (the model's skeleton, as the game's own joint-follow object reads it) is that frame's (a frame of
+  lag is possible), the ride in a real match, Omega forms, and how Kongo Jungle 64's own stage moves its platforms (it
+  wasn't found in its code; the patch does what the game's joint-follow object does).
 - Hazards and gimmicks of a copied stage part (anything its stage's code does) don't come with it.
 - **The scene tree's links** (1.3): a bound collision is written as the game's own (Kongo Jungle 64's file comes out
   of the editor byte for byte), and that the generic stage moves none was read in the game's code (its update never
-  moves a link), not tried in game with a bound collision of the editor. A bound collision's **bone name and joint
-  index** (written for a part's second and later bones) are fields the game's stages leave empty: what the game does
-  with them is not known. Baked links and groups change nothing the game reads but the places they write.
+  moves a link, nor does anything it calls directly); 1.4's patch moving it is emulated, not seen in a game. A bound
+  collision's **bone name and joint index** (written for a part's second and later bones) are fields the game's stages
+  leave empty: the game files the joint index in the link (+0xA0) and 1.4's patch follows that joint (the bone name
+  isn't read by it). Baked links and groups change nothing the game reads but the places they write.
 - **The grid** is the editor's only (nothing of it is written).
 - **Background layers**: what the draw ranges and light sets mean is read from the game's stages, not documented;
   light set numbers are the stage's own (another stage's part may be lit differently).
@@ -513,13 +551,13 @@ Not confirmed:
 Later releases, designed for in this one (the stage document keeps every file and lvd section it doesn't edit, parts
 keep their animations and rigged collision, and builds go through Sm4shCloneTool's code route):
 
-- **Motion (1.4)**: moving platforms with their collision following them in game (rigged collision moved each frame by
-  a small executable patch on the generic stage's update, through Sm4shCloneTool's build routes: patched rpx, Aroma,
-  Cemu), which makes the scene tree's **bound** links move: copied moving platforms and your own collision under an
-  animated part; animating your own parts (position / rotation / scale keys in the editor's timeline, loop, ping-pong
-  or once, written as the part's `.omo`, which the game plays for any `dyr_` folder). Planned for 1.3, moved to 1.4 so
-  that its executable patch gets its own release and tests (on the game's own code: a bound line moving with its
-  bone and carrying a fighter standing on it).
+- **Motion, part 1 (done in 1.4)**: moving platforms with their collision following them in game (Sm4shCloneTool
+  2.5's stage motion, an executable patch on the generic stage's update through its three build routes), which makes
+  the scene tree's **bound** links move: copied moving platforms and your own collision under an animated part.
+- **Motion, part 2 (1.5)**: animating your own parts: position / rotation / scale keys per part in the Timeline tab,
+  loop, ping-pong or once, linear or ease in-out, written as the part's `.omo` (the `dyr_` folder animation the game
+  already plays), the bound collision following it in the preview and in game (1.4's patch), with undo / redo and
+  saving. Moved from 1.4 so that the executable patch got its own release and tests first.
 - **Water, lava, ladders, trampolines, enemies** (their lvd sections and the game's gimmick objects).
 - **Ready-made hazards** taken from other stages (with what makes them work).
 - **Codable hazards**: your own stage logic.

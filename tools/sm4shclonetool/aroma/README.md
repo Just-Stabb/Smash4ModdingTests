@@ -11,6 +11,12 @@ Wii U and refused to patch, "the plugin's memory (0x8...) is out of the game's b
 through FunctionPatcher". 2.3.x's loaded and found none of the game's words where Cemu has them: see "2.4: where the
 console puts the game".)
 
+## 2.5: the same plugin
+
+2.5 adds a part to the patch (stage motion: a call hook at `0x02D1CFDC` and its code in the cave, for projects with
+stage clones), made relocatable like every other part; the file format is still 3 and the plugin's code is unchanged.
+The `.wps` was rebuilt only for its version (`v2.5.0` in its meta); a 2.4 `.wps` applies 2.5 patch files too.
+
 ## 2.4: where the console puts the game
 
 **Confirmed on a real Wii U (2026-11-29):** a project rebuilt with 2.4 and the 2.4 `.wps` patches the game and the

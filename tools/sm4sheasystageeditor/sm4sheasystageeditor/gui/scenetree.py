@@ -18,8 +18,8 @@ from .. import collision as C
 from .. import scene as SC
 
 ROLE = Qt.UserRole
-LEGEND = ('In game: <b>bound</b> = written as the game\'s moving-platform binding (it doesn\'t move in game until the '
-          'Motion patch, 1.4); <b>baked</b> = written where it is, moved with its parent only in the editor; '
+LEGEND = ('In game: <b>bound</b> = written as the game\'s moving-platform binding: it moves with its bone in game '
+          '(1.4: Sm4shCloneTool 2.5\'s stage motion); <b>baked</b> = written where it is, moved with its parent only in the editor; '
           '<b>editor only</b> = groups and names. Hover a row for more.')
 
 

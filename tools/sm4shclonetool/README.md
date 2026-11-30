@@ -6,6 +6,19 @@ stage select, and build a package to install. A fighter clone is a real new figh
 own character id, folder, parameters, names and portraits; a stage clone is a new stage kind with its own stage-select
 slot, folder, icons and names. Nothing of the game is replaced.
 
+**2.5.0: stage clones' moving platforms move in game.** A stage clone runs the game's generic stage, whose update moves
+no collision: a moving platform copied from another stage (Kongo Jungle 64's, made by Sm4shEasyStageEditor), or any
+collision bound to an animated part, stayed at its start while the part's model moved. 2.5's executable patch makes
+the generic stage's update move, **on the tool's stage clones only** (their kinds; every vanilla stage runs as before),
+each collision bound to a part (the lvd's rig flag, its link naming the part's model folder) to the part's animated
+bone every frame, the way the game binds collision to a model joint (the joint's world position, rotation and scale;
+the game's own functions read and apply it), so the collision follows its model and the game's moving-ground carry
+takes whoever stands on it along. It goes through all three outputs (the patched cross_f.rpx, the Aroma patch file,
+the Cemu graphic pack) and merges with packs like every other part. Tested in unicorn on the game's own code (the
+stage update, the link / model / skeleton lookups, the ground manager, a fighter's own collision step): see "Stage
+motion (2.5)". **Rebuild your project** to get it (the patch files' format is unchanged: format 3); the plugin's only
+change is its version (replace `sm4shclonetool.wps` to have the version shown right).
+
 **2.0: the importer.** New animations (motion kinds with their script slots), effects, sounds and articles for any
 fighter, a vanilla one or a clone the tool made, written so Sm4shCommand opens the result; and **article cloning**: a
 copy of any fighter's article as a weapon kind of its own (its own model, motions, scripts, effects, sounds), owned
@@ -304,6 +317,8 @@ clone to the ones already there.
   - (1.3) sound: the clone's own banks answer for its base's bank ids (the SoundModule set-up's aliases, so sounds the
     game plays from code by the base's ids play the clone's tones); the results screen's announcer call for its kind;
     Kirby: a clone is copied as its base's kind, with its own hat / copy-motion folder names and Kirby-copy voice bank.
+  - (2.5) stage motion: on the stage clones' kinds, the generic stage's update moves each collision bound to an
+    animated part with its bone (see "Stage motion (2.5)");
   - (1.4) Kirby's copy scripts: the per-kind script lookup (`0x02E42518`) gives Kirby, while he holds a clone's copy,
     the clone's own `motion.mtable` entries for the copy's motions; the clone's own Kirby-copy bank id answers for the
     base's (`0x033EC060` from Kirby's copy-handle finder); the online session's announced-fighters set leaves the clones
@@ -398,6 +413,40 @@ of them again, so none is left with an older set of clones. To drop one, delete 
 or `INSTALL_TO_cemu` folder. The executable read can be the game's own or the one this tool patched (also the package's
 own `INSTALL_TO_code/cross_f.rpx`, which a switch no longer deletes); the outputs are the same either way. Install only
 one of them in the game.
+
+## Stage motion (2.5)
+
+A stage clone is the game's generic stage (StageBaseCafe; StageBaseEnd for Omega): its own models, collision and
+parameters, none of the original stage's code. The game plays any animated (`dyr_`) part's animation there, but only a
+stage's own code moved collision, so a moving platform's collision stayed put. 2.5 adds that to the generic stage's
+update, for the tool's stage clones:
+
+- **Which collision moves**: a collision with the lvd's rig flag (it is filed in a *link* named by its subname when the
+  stage loads) whose link names a model folder of the stage (`dyr_MovePlate_01`), when that model has a skeleton
+  instance. It follows the model's first bone, or the bone the collision's joint index names (the lvd entry's `unk3`;
+  Sm4shEasyStageEditor writes it for a part's second and later bones). Its points are that bone's local space: the
+  lvd's points relative to the entry's start (use_start), the start being the bone's rest place. That is how Kongo
+  Jungle 64's moving platforms are written, so a copied one now moves with its model.
+- **How**: every frame, after the base update (which plays the models' animations), for each such link: the bone's world
+  matrix (the skeleton's own), then its translation, rotation (atan2 of its first column) and scale (its first two
+  columns' lengths) given to the link's grounds through the game's own function (`0x0315F0A0`), as the game's object
+  that binds collision to a model joint (`0x0312CD5C`) does. The ground manager places every vertex at position +
+  rotation x (scale x point), copying its previous place first: the moving-ground carry, so a fighter standing on it
+  rides it.
+- **What doesn't move**: vanilla stages (the same update; the patch checks the stage's kind first), a collision whose link
+  names no model of the stage (Battlefield's Omega `Ring`, a collision nobody bound), a model without a skeleton
+  instance, a joint index the skeleton doesn't have.
+- **The hook**: StageBaseCafe's update `0x02D1CF9C` calls the base update with `bl 0x031415C8` at `0x02D1CFDC` (Omega's
+  update `0x0264CEBC` calls `0x02D1CF9C`); that call goes to the patch's code, which makes it and returns its result. It
+  is checked to be the game's word (the tool refuses another mod's executable that changed it), lives in the code
+  space's "stage motion" part (1 KB, only when the project has stage clones), keeps no state, and is in every output.
+
+Tested (`tests/stage_motion_test.py`, in unicorn on the game's v288 code; also on the patch relocated as the Aroma plugin
+and Cemu place it, and with the console's addresses, `tests/patchset_test.py`): a bound line built by the game's ground
+maker and placed as the stage load places a rigged collision follows its bone each frame through the generic update
+itself (a 40-frame circle, a rotation and a scale, a second bone), a fighter's own collision step lands it on the
+platform and the platform carries it, a vanilla stage's update moves nothing, a stage clone without bound collision is
+unaffected. Not seen in a game yet (see "What is not confirmed in game").
 
 ## What a clone owns, and what it shares
 
@@ -764,6 +813,9 @@ which.
   the stand-in carried pre-patched).
 - 1.3's new parts not seen in a game: the announcer's results call, the bank aliases (the base's ids played from the
   clone's banks), Kirby copying a clone (hat / motions / voices), the own fanfare BGM, region-folder names.
+- 2.5's not seen in a game: stage motion (a stage clone's bound collision following its bone, its riders carried; see
+  "Stage motion (2.5)" and "Stages" below). Emulated on the game's own code at the link addresses, relocated as the
+  Aroma plugin and Cemu place it and with the console's addresses.
 - 1.4's not seen in a game: Kirby's own copy scripts (the script lookup hook, his grown `motion.mtable`), the clone's
   own Kirby-copy bank id, the online set without clones, the plates' new weight.
 - 1.5 (the executable outputs), not seen on a console or in Cemu:
@@ -829,7 +881,12 @@ which.
   (1.3); the Kirby-copy voice bank keeps the base's id (see "What a clone owns").
 - **Records / Classic mode**: the new characters' records live in memory only (the save file has no room for them).
 - **Stages**: a clone is the base's folder renamed; the game builds it as a generic stage (its own models, collision
-  and parameters). Stages whose behaviour is native code (moving platforms, hazards) may not move (not tested).
+  and parameters). Stages whose behaviour is native code (hazards, gimmicks) don't come with it. (2.5) Moving
+  platforms whose collision is bound to their model's bone (Kongo Jungle 64's) move with it: emulated on the game's
+  code, not seen in a game: the joint's matrix being the one the model is drawn with that frame (read from the
+  skeleton's matrices as the game's own joint-follow object reads them; a frame's lag is possible), the carry of a
+  fighter standing on it in a match, and how Kongo Jungle 64's own class moves its platforms (no call to the game's
+  link moves was found in it: it may not be this way).
 - Mii Fighters, transformations and Mii enemies are not offered as bases.
 - The character-select preview approximates the game's layout when your UI folder has no `chara.lm`, and the
   stage-select grid; ties between equal sort keys are drawn in id order (the game's order for ties is not known).

@@ -178,9 +178,30 @@ class Viewport(QOpenGLWidget):
         doc = self.ed.doc
         return doc.parts.get(ln) or doc.parts.get('dyr_' + ln)
 
+    def game_xform(self, c):
+        """(1.4) while the animations play (or at a frame), a collision bound to a part is drawn where the game puts it
+        (Sm4shCloneTool 2.5's stage motion: its bone's place, rotation and scale; scene.game_transform): the transform,
+        or None (drawn at its start, as saved)"""
+        if not (self.playing or self.frame) or self.renderer is None:
+            return None
+        if self.col_move and self.col_move[0] is c:
+            return None
+        part = SC.bound_part(self.ed.doc, c)
+        if part is None:
+            return None
+        pm = self.renderer.model(part.name)
+        j = SC.game_joint(c)
+        if pm is None or not pm.bones or pm.anim is None or j >= len(pm.bones):
+            return None
+        w = pm.bone_matrices(int(self.frame), self.loop)
+        return SC.game_transform(w[j]) if j < len(w) else None
+
     def CP(self, c, pts=None):
-        dx, dy = self.col_offset(c)
         pts = c.verts if pts is None else pts
+        t = self.game_xform(c)
+        if t is not None:
+            return self.P(SC.apply_2d(t, [(float(v[0]), float(v[1])) for v in pts]))
+        dx, dy = self.col_offset(c)
         return self.P([(v[0] + dx, v[1] + dy) for v in pts])
 
     # ------------------------------------------------------------ overlay
