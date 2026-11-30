@@ -1,10 +1,9 @@
 """The main window: the viewport in the middle, the stage's contents on the left, the properties on the right, the
 checks and the log below, a toolbar with icons and words, every action in a menu with its shortcut."""
-import json
 import os
 import traceback
 
-from PySide6.QtCore import QObject, QThread, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QObject, QThread, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QInputDialog, QLabel, QMainWindow,
                                QMessageBox, QProgressDialog, QToolBar, QToolButton, QWidget, QDialog)
@@ -13,30 +12,25 @@ from .. import VERSION
 from .. import collision as C
 from .. import editor as E
 from .. import project as PJ
+from .. import settings as SET
 from .. import stage as ST
 from . import dialogs as D
 from . import icons as I
 from .panels import Bottom, Props, StageTree
+from .settingspage import SettingsPage
 from .theme import Theme
 from .viewport import Viewport
 
-SETTINGS = os.path.join(os.path.expanduser('~'), '.sm4sheasystageeditor.json')
 APP = 'Sm4shEasyStageEditor'
 
 
 def load_settings():
-    try:
-        return json.load(open(SETTINGS))
-    except (OSError, ValueError):
-        return {}
+    """the settings file (sm4sheasystageeditor/settings.py: every key filled in)"""
+    return SET.load()
 
 
 def save_settings(s):
-    try:
-        with open(SETTINGS, 'w') as f:
-            json.dump(s, f, indent=1)
-    except OSError:
-        pass
+    SET.save(s)
 
 
 class Worker(QObject):
@@ -58,14 +52,17 @@ class Worker(QObject):
 class MainWindow(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
-        self.settings = settings if settings is not None else load_settings()
-        self.theme = Theme(self.settings.get('theme', 'dark'), self.settings.get('scale', 1.0))
+        self.settings = SET.complete(settings) if settings is not None else SET.load()
+        self.theme = Theme(self.settings['theme'], self.settings['scale'])
         self.theme.apply()
         self.project = None
         self.ed = None
+        self.settings_page = None
         self.setWindowTitle(APP)
-        self.resize(1500, 920)
+        self.resize(*self.default_size())
         self.view = Viewport(self)
+        self.view.cam.fov = float(self.settings['fov'])
+        self.view.stage_lighting = self.settings['stage_lighting']
         self.timeline = None
         self.view.status.connect(lambda s: self.coords.setText(s))
         self.view.picked.connect(self.refresh_selection)
@@ -75,8 +72,8 @@ class MainWindow(QMainWindow):
         self.props = Props(self)
         self.bottom = Bottom()
         self.bottom.goto.connect(self._goto)
-        self._dock(self.tree, 'Stage', Qt.LeftDockWidgetArea, 'stage_dock')
-        self._dock(self.props, 'Properties', Qt.RightDockWidgetArea, 'props_dock')
+        self.stage_dock = self._dock(self.tree, 'Stage', Qt.LeftDockWidgetArea, 'stage_dock')
+        self.props_dock = self._dock(self.props, 'Properties', Qt.RightDockWidgetArea, 'props_dock')
         self.bottom_dock = self._dock(self.bottom, 'Checks and log', Qt.BottomDockWidgetArea, 'bottom_dock')
         self.coords = QLabel('')
         self.coords.setMinimumWidth(180)
@@ -94,14 +91,23 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.timeline = Timeline(self)
         self.bottom.addTab(timeline_scroll(self.timeline), 'Timeline')
+        self.playbar.loop.setChecked(self.settings['loop'])
+        self.playbar.set_speed(self.settings['speed'], store=False)
+        self.settings_page = SettingsPage(self)
+        self.settings_dock = self._dock(self.settings_page, 'Settings', Qt.RightDockWidgetArea, 'settings_dock')
+        self.tabifyDockWidget(self.props_dock, self.settings_dock)
+        self.props_dock.raise_()
         self._menus()
         self._toolbar()
-        self.resizeDocks([self.tree.parentWidget(), self.props.parentWidget()], [340, 400], Qt.Horizontal)
-        self.resizeDocks([self.bottom_dock], [170], Qt.Vertical)
+        self.default_docks()
+        self._default_state = self.saveState()
+        self._layout_restored = self.restore_layout()
+        self._shown_once = False
         self.update_title()
         self.check_timer = QTimer(self)
         self.check_timer.setSingleShot(True)
         self.check_timer.timeout.connect(self.run_checks)
+        self.settings_page.refresh()
         self.log('%s %s. Open a project (Ctrl+O) to start.' % (APP, VERSION))
 
     # ------------------------------------------------------------ building the window
@@ -154,6 +160,13 @@ class MainWindow(QMainWindow):
         A('delete', '&Delete', self.delete_selection, 'Del', 'delete', 'Delete what is selected')
         A('deselect', 'Select &nothing', self.deselect, 'Esc')
         A('snap', 'Snapping...', self.snap_settings, None, None, 'Grid size and snapping to points')
+        A('settings', 'Se&ttings...', self.show_settings, 'Ctrl+,', None,
+          'Every setting the editor remembers (paths, look, view, snapping, playback, recent projects, window), and '
+          'resetting them')
+        A('reset_layout', 'Reset the panels', self.reset_layout, None, None,
+          'The window\'s default size and panel layout')
+        A('clear_recent', 'Clear recent list', self.clear_recent, None, None,
+          'Empty the recent projects list (the projects stay where they are)')
         A('view3d', '&3D / side view', self.toggle_view, 'Tab', 'side', 'Switch between the 3D view and the side view '
                                                                       '(the z = 0 plane the fighters play on)',
           checkable=True)
@@ -171,7 +184,7 @@ class MainWindow(QMainWindow):
         A('text_down', 'Smaller text', lambda: self.set_scale(self.theme.scale - 0.15), 'Ctrl+-')
         A('text_reset', 'Normal text size', lambda: self.set_scale(1.0), 'Ctrl+0')
         A('contrast', '&High contrast', lambda on: self.set_theme('contrast' if on else
-                                                                  self.settings.get('base_theme', 'dark')),
+                                                                  self.settings['base_theme']),
           'Ctrl+H', None, 'Black and white with bright, thick lines', checkable=True)
         A('light', '&Light theme', lambda on: self.set_theme('light' if on else 'dark'), None, None, checkable=True)
         A('mode_select', '&Select', lambda: self.set_mode('select'), 'S', 'select', 'Select and drag')
@@ -186,6 +199,8 @@ class MainWindow(QMainWindow):
             a.setCheckable(True)
             g.addAction(a)
         self.act_mode_select.setChecked(True)
+        self.act_contrast.setChecked(self.theme.name == 'contrast')
+        self.act_light.setChecked(self.settings['base_theme'] == 'light')
         A('import', '&Import model...', self.import_model, 'Ctrl+I', 'import',
           'A 3D model (OBJ, FBX, COLLADA, glTF) with its textures as a new part')
         A('copy', '&Take parts from another stage...', self.copy_parts, 'Ctrl+Shift+C', 'copy')
@@ -208,12 +223,12 @@ class MainWindow(QMainWindow):
         A('shortcuts', '&Keyboard shortcuts', lambda: D.ShortcutsDialog(self).exec(), 'F1')
         A('about', '&About', self.about)
         self.show_acts = {}
-        for key, text in (('models', 'Models'), ('backgrounds', 'Background layers'), ('collision', 'Collision'),
-                          ('normals', 'Normals'), ('points', 'Spawns and respawns'), ('boxes', 'Camera and blast zone'),
-                          ('items', 'Item spawners'), ('labels', 'Labels')):
+        for key, text in SET.SHOW:
             a = QAction(text, self)
             a.setCheckable(True)
-            a.setChecked(True)
+            on = SET.get(self.settings, 'show.' + key)
+            a.setChecked(on)
+            self.view.show[key] = on
             a.toggled.connect(lambda on, k=key: self._show(k, on))
             self.show_acts[key] = a
 
@@ -224,6 +239,7 @@ class MainWindow(QMainWindow):
             m.addAction(a)
         self.recent_menu = m.addMenu('Recent projects')
         self._fill_recent()
+        m.addAction(self.act_settings)
         m.addSeparator()
         for a in (self.act_save, self.act_save_clone, self.act_build):
             m.addAction(a)
@@ -231,7 +247,7 @@ class MainWindow(QMainWindow):
         m.addAction(self.act_quit)
         m = mb.addMenu('&Edit')
         for a in (self.act_undo, self.act_redo, None, self.act_delete, self.act_deselect, None, self.act_split,
-                  self.act_flip, self.act_ledge_l, self.act_ledge_r, None, self.act_snap):
+                  self.act_flip, self.act_ledge_l, self.act_ledge_r, None, self.act_snap, self.act_settings):
             m.addAction(a) if a else m.addSeparator()
         m = mb.addMenu('&View')
         for a in (self.act_view3d, self.act_frame, None, self.act_play, self.act_step_back, self.act_step_fwd,
@@ -240,6 +256,11 @@ class MainWindow(QMainWindow):
         sm = m.addMenu('Show')
         for a in self.show_acts.values():
             sm.addAction(a)
+        pm = m.addMenu('Panels')
+        for d in (self.stage_dock, self.props_dock, self.settings_dock, self.bottom_dock):
+            pm.addAction(d.toggleViewAction())
+        pm.addSeparator()
+        pm.addAction(self.act_reset_layout)
         m.addSeparator()
         for a in (self.act_text_up, self.act_text_down, self.act_text_reset, self.act_contrast, self.act_light):
             m.addAction(a)
@@ -253,36 +274,63 @@ class MainWindow(QMainWindow):
         m.addAction(self.act_about)
 
     def _toolbar(self):
-        tb = QToolBar('Tools')
-        tb.setObjectName('tools')
-        tb.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-        tb.setMovable(False)
-        self.addToolBar(Qt.TopToolBarArea, tb)
-        self.toolbar = tb
+        """three toolbars in a row (file and view, the stage's tools, the drawing settings); a narrow window puts the
+        next one on a row of its own instead of hiding its buttons in an overflow menu"""
+        self.toolbars = []
+        for name, title, acts in (
+                ('tools', 'File and view', (self.act_project, self.act_save, self.act_build, None, self.act_undo,
+                                            self.act_redo, None, self.act_view3d, self.act_frame)),
+                ('stage_tools', 'Stage tools', (self.act_mode_select, self.act_mode_draw, self.act_mode_drop,
+                                                self.act_mode_move, None, self.act_import, self.act_copy,
+                                                self.act_slice, self.act_spawn, None, self.act_check)),
+                ('drawing', 'Drawing', ())):
+            tb = QToolBar(title)
+            tb.setObjectName(name)
+            tb.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            tb.setMovable(False)
+            self.addToolBar(Qt.TopToolBarArea, tb)
+            self.toolbars.append(tb)
+            for a in acts:
+                if a is None:
+                    tb.addSeparator()
+                else:
+                    tb.addAction(a)
+        self.toolbar = self.toolbars[0]
         self._tb_size()
-        for a in (self.act_project, self.act_save, self.act_build, None, self.act_undo, self.act_redo, None,
-                  self.act_view3d, self.act_frame, None, self.act_mode_select, self.act_mode_draw,
-                  self.act_mode_drop, self.act_mode_move, None, self.act_import, self.act_copy, self.act_slice,
-                  self.act_spawn, None, self.act_check):
-            if a is None:
-                tb.addSeparator()
-            else:
-                tb.addAction(a)
-        tb.addSeparator()
-        tb.addWidget(QLabel(' Snap '))
+        tb = self.toolbars[2]
+        self.draw_box = QWidget()
+        self.draw_labels = (QLabel(' Snap '), QLabel(' Surface '))
+        lab = self.draw_labels[0]
         self.snap_box = QComboBox()
-        for v in (0, 0.25, 0.5, 1, 2, 2.5, 5, 10):
+        for v in SET.SNAPS:
             self.snap_box.addItem('off' if v == 0 else '%g' % v, v)
         self.snap_box.setToolTip('Grid snapping for points (units). Points also snap to other points nearby')
-        self.snap_box.setCurrentIndex(self.snap_box.findData(self.settings.get('snap', 1)))
+        self.snap_box.setAccessibleName('Snap to grid')
+        lab.setBuddy(self.snap_box)
+        self._snap_index(self.settings['snap'])
         self.snap_box.currentIndexChanged.connect(self._snap_changed)
-        tb.addWidget(self.snap_box)
-        tb.addWidget(QLabel(' Surface '))
+        lab = self.draw_labels[1]
         self.kind_box = QComboBox()
         for k, n, _t in C.KINDS[:0x1D]:
             self.kind_box.addItem(n, k)
+        self.kind_box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.kind_box.setMinimumContentsLength(14)
         self.kind_box.setToolTip('The surface new collision lines get')
-        tb.addWidget(self.kind_box)
+        self.kind_box.setAccessibleName('Surface of new lines')
+        lab.setBuddy(self.kind_box)
+        self.kind_box.setCurrentIndex(max(0, self.kind_box.findData(self.settings['surface'])))
+        self.kind_box.currentIndexChanged.connect(lambda _i: self.set_setting('surface', self.kind_box.currentData()))
+        from PySide6.QtWidgets import QGridLayout
+        g = QGridLayout(self.draw_box)
+        g.setContentsMargins(2, 0, 2, 0)
+        g.setVerticalSpacing(2)
+        self.draw_stacked = None
+        self._stack_drawing(False)
+        tb.addWidget(self.draw_box)
+        # Tab: the toolbar's fields, then the viewport and the play bar (reading order)
+        QWidget.setTabOrder(self.snap_box, self.kind_box)
+        QWidget.setTabOrder(self.kind_box, self.view)
+        QWidget.setTabOrder(self.view, self.playbar.first_focus())
         short = {'project': 'Project', 'save': 'Save', 'build': 'Build', 'undo': 'Undo', 'redo': 'Redo',
                  'view3d': 'Side view', 'frame': 'Frame', 'mode_select': 'Select', 'mode_draw': 'Draw',
                  'mode_drop': 'Platform', 'mode_move': 'Move', 'import': 'Import', 'copy': 'Take parts',
@@ -293,15 +341,223 @@ class MainWindow(QMainWindow):
     def _tb_size(self):
         from PySide6.QtCore import QSize
         s = int(26 * self.theme.scale)
-        self.toolbar.setIconSize(QSize(s, s))
+        for tb in self.toolbars:
+            tb.setIconSize(QSize(s, s))
+        self.wrap_toolbars()
+
+    def _stack_drawing(self, stacked):
+        """the drawing settings side by side (Snap, Surface) or one above the other (narrow windows: beside the
+        stage tools instead of on a row of their own)"""
+        if stacked == self.draw_stacked:
+            return
+        self.draw_stacked = stacked
+        g = self.draw_box.layout()
+        ws = (self.draw_labels[0], self.snap_box, self.draw_labels[1], self.kind_box)
+        for w in ws:
+            g.removeWidget(w)
+        for k, w in enumerate(ws):
+            if stacked:
+                g.addWidget(w, k // 2, k % 2)
+            else:
+                g.addWidget(w, 0, k)
+        g.invalidate()
+        self.draw_box.adjustSize()
+
+    def _rows(self, widths, room):
+        """the toolbars' rows: where each starts a new one"""
+        x, out = 0, []
+        for need in widths:
+            brk = x > 0 and x + need > room
+            out.append(brk)
+            x = need if brk else x + need
+        return out
+
+    def wrap_toolbars(self):
+        """a toolbar that doesn't fit on the row any more starts a new row (the drawing settings stacked when that
+        saves a row)"""
+        tbs = getattr(self, 'toolbars', None)
+        if not tbs or getattr(self, 'draw_stacked', None) is None:
+            return
+        room = self.width()
+        layouts = []
+        for stacked in (False, True):
+            self._stack_drawing(stacked)
+            layouts.append(self._rows([tb.sizeHint().width() for tb in tbs], room))
+        stacked = sum(layouts[1]) < sum(layouts[0])
+        self._stack_drawing(stacked)
+        for tb, brk in zip(tbs, layouts[stacked]):
+            if brk != self.toolBarBreak(tb):
+                if brk:
+                    self.insertToolBarBreak(tb)
+                else:
+                    self.removeToolBarBreak(tb)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.wrap_toolbars()
+        if self.settings_page is not None:
+            self.settings_page.refresh_window()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not self._shown_once:
+            self._shown_once = True
+            if not self._layout_restored:
+                QTimer.singleShot(0, self.default_docks)
+
+    def default_size(self):
+        """1500 x 920, or less on a smaller screen"""
+        scr = QApplication.primaryScreen()
+        if scr is None:
+            return 1500, 920
+        g = scr.availableGeometry()
+        return min(1500, int(g.width() * 0.96)), min(920, int(g.height() * 0.92))
+
+    def default_docks(self):
+        """the panels' default sizes, for the window's size: the Stage list, Properties / Settings, the checks"""
+        w, h = self.width(), self.height()
+        big = max(1.0, self.theme.scale) ** 0.5          # large text: wider panels
+        left = min(340, max(200, int(w * 0.2)))
+        right = min(int(400 * big), max(280, int(w * 0.27 * big)))
+        self.resizeDocks([self.stage_dock, self.props_dock], [left, right], Qt.Horizontal)
+        self.resizeDocks([self.bottom_dock], [min(170, max(110, int(h * 0.2)))], Qt.Vertical)
+
+    def restore_layout(self):
+        """the window's size, place and panels as they were when the editor was last closed"""
+        geo, st = self.settings['geometry'], self.settings['window_state']
+        ok = False
+        try:
+            if geo:
+                self.restoreGeometry(QByteArray.fromHex(geo.encode('ascii')))
+            if st:
+                ok = self.restoreState(QByteArray.fromHex(st.encode('ascii')))
+        except (UnicodeError, ValueError):
+            ok = False
+        self.wrap_toolbars()
+        return ok
+
+    def save_layout(self):
+        self.settings['geometry'] = bytes(self.saveGeometry().toHex()).decode('ascii')
+        self.settings['window_state'] = bytes(self.saveState().toHex()).decode('ascii')
+        self.store()
+
+    def reset_layout(self, _checked=False, store=True):
+        """the default size and panels (now; saved again when you quit)"""
+        self.restoreState(self._default_state)
+        for d in (self.stage_dock, self.props_dock, self.settings_dock, self.bottom_dock):
+            d.setFloating(False)
+            d.show()
+        self.props_dock.raise_()
+        if not self.isMaximized() and not self.isFullScreen():
+            self.resize(*self.default_size())
+        self.default_docks()
+        self.wrap_toolbars()
+        self.settings['geometry'] = ''
+        self.settings['window_state'] = ''
+        if store:
+            self.store()
+
+    def show_settings(self):
+        self.settings_dock.show()
+        self.settings_dock.raise_()
+        self.settings_page.setFocus()
 
     def _fill_recent(self):
         self.recent_menu.clear()
-        for r in self.settings.get('recent', [])[:10]:
+        for r in self.settings['recent'][:10]:
             a = self.recent_menu.addAction(r)
             a.triggered.connect(lambda _c=False, r=r: self.open_project_path(r))
-        if not self.settings.get('recent'):
+        if not self.settings['recent']:
             self.recent_menu.addAction('(none yet)').setEnabled(False)
+        self.recent_menu.addSeparator()
+        self.recent_menu.addAction(self.act_clear_recent)
+        self.act_clear_recent.setEnabled(bool(self.settings['recent']))
+
+    # ------------------------------------------------------------ settings
+    def store(self):
+        """the settings saved (at once, like every change), and the Settings tab shows them"""
+        SET.save(self.settings)
+        if self.settings_page is not None:
+            self.settings_page.refresh()
+
+    def set_setting(self, key, value):
+        SET.put(self.settings, key, value)
+        self.store()
+
+    def set_base_theme(self, name):
+        """dark or light (under high contrast: the theme it goes back to)"""
+        if self.settings['theme'] == 'contrast':
+            self.set_setting('base_theme', name)
+        else:
+            self.set_theme(name)
+
+    def set_fov(self, deg):
+        self.view.cam.fov = float(deg)
+        self.set_setting('fov', float(deg))
+        self.view.update()
+
+    def _snap_index(self, v):
+        for i in range(self.snap_box.count()):
+            if abs(float(self.snap_box.itemData(i)) - float(v)) < 1e-9:
+                self.snap_box.setCurrentIndex(i)
+                return
+        self.snap_box.addItem('%g' % v, v)
+        self.snap_box.setCurrentIndex(self.snap_box.count() - 1)
+
+    def set_snap(self, v):
+        self._snap_index(v)
+
+    def set_snap_vertices(self, on):
+        if self.ed:
+            self.ed.snap_vertices = on
+        self.set_setting('snap_vertices', bool(on))
+
+    def set_surface(self, k):
+        self.kind_box.setCurrentIndex(max(0, self.kind_box.findData(k)))
+
+    def set_stage_lighting(self, on):
+        self.view.stage_lighting = bool(on)
+        self.set_setting('stage_lighting', bool(on))
+        self.view.update()
+
+    def clear_recent(self):
+        SET.clear_recent(self.settings)
+        self.store()
+        self._fill_recent()
+        self.log('the recent projects list is cleared (the projects are where they were)')
+
+    def apply_settings(self):
+        """the window follows self.settings (after a reset)"""
+        s = self.settings
+        if self.theme.name != s['theme']:
+            self.set_theme(s['theme'])
+        if abs(self.theme.scale - s['scale']) > 1e-9:
+            self.set_scale(s['scale'])
+        self.view.cam.fov = float(s['fov'])
+        self.view.stage_lighting = s['stage_lighting']
+        for key, a in self.show_acts.items():
+            a.setChecked(SET.get(s, 'show.' + key))
+        self._snap_index(s['snap'])
+        self.set_surface(s['surface'])
+        if self.ed:
+            self.ed.snap_vertices = s['snap_vertices']
+        self.playbar.loop.setChecked(s['loop'])
+        self.playbar.set_speed(s['speed'], store=False)
+        self._fill_recent()
+        self.view.update()
+
+    def reset_settings(self, group=None):
+        """a group's settings (all of them when group is None) back to the defaults; projects and game files are
+        not touched"""
+        changed = SET.reset(self.settings, group)
+        self.apply_settings()
+        if group in (None, 'window'):
+            self.reset_layout(store=False)
+        self.store()
+        what = 'every setting' if group is None else 'the %s settings' % SET.group_name(group)
+        self.log('%s back to the defaults (%d changed); projects and game files are not touched' % (what,
+                                                                                                   len(changed)))
+        return changed
 
     # ------------------------------------------------------------ helpers
     def log(self, text):
@@ -376,10 +632,9 @@ class MainWindow(QMainWindow):
 
     def _snap_changed(self, _i):
         v = self.snap_box.currentData()
-        self.settings['snap'] = v
-        save_settings(self.settings)
         if self.ed:
             self.ed.snap = v
+        self.set_setting('snap', v)
 
     def snap_settings(self):
         v, ok = QInputDialog.getDouble(self, 'Snapping', 'Grid size (0 = off):', self.ed.snap if self.ed else 1.0, 0,
@@ -390,13 +645,15 @@ class MainWindow(QMainWindow):
                 self.snap_box.addItem('%g' % v, v)
                 i = self.snap_box.count() - 1
             self.snap_box.setCurrentIndex(i)
-        if self.ed:
+        if ok:
             r = QMessageBox.question(self, 'Snapping', 'Snap points to other points nearby?')
-            self.ed.snap_vertices = r == QMessageBox.Yes
+            self.set_snap_vertices(r == QMessageBox.Yes)
 
     def _show(self, key, on):
         self.view.show[key] = on
         self.view.update()
+        if SET.get(self.settings, 'show.' + key) != on:
+            self.set_setting('show.' + key, on)
 
     def _visibility(self, name, on):
         if on:
@@ -435,13 +692,13 @@ class MainWindow(QMainWindow):
         self.view.frame_all()
 
     def set_scale(self, s):
-        s = max(0.75, min(2.5, s))
+        s = round(max(0.75, min(2.5, s)), 4)
         self.theme.scale = s
         self.settings['scale'] = s
-        save_settings(self.settings)
         self.theme.apply()
         self._tb_size()
         self.view.update()
+        self.store()
 
     def set_theme(self, name):
         self.theme = Theme(name, self.theme.scale)
@@ -449,23 +706,23 @@ class MainWindow(QMainWindow):
         if name != 'contrast':
             self.settings['base_theme'] = name
         self.settings['theme'] = name
-        save_settings(self.settings)
         self.act_contrast.setChecked(name == 'contrast')
-        self.act_light.setChecked(name == 'light')
+        self.act_light.setChecked(self.settings['base_theme'] == 'light')
         for a in self.findChildren(QAction):
             if a.data():
                 a.setIcon(I.icon(a.data(), self.theme.c['text']))
         self.view.update()
+        self.store()
 
     # ------------------------------------------------------------ project and stage
     def remember(self, out):
-        r = [out] + [x for x in self.settings.get('recent', []) if x != out]
+        r = [out] + [x for x in self.settings['recent'] if x != out]
         self.settings['recent'] = r[:10]
-        save_settings(self.settings)
+        self.store()
         self._fill_recent()
 
     def open_project(self):
-        dlg = D.ProjectDialog(self, self.settings.get('recent', []), self.settings.get('last'))
+        dlg = D.ProjectDialog(self, self.settings['recent'], self.settings['last'])
         if dlg.exec() != QDialog.Accepted:
             return
         out, data, exe = dlg.values()
@@ -524,6 +781,10 @@ class MainWindow(QMainWindow):
     def set_doc(self, doc):
         self.ed = E.Editor(doc, log=self.log)
         self.ed.snap = self.snap_box.currentData() or 0
+        self.ed.snap_vertices = self.settings['snap_vertices']
+        if self.settings['start_side']:
+            self.view.cam.side = True
+            self.act_view3d.setChecked(True)
         self.ed.listeners.append(self._changed)
         self.view.hidden_parts = set()
         self.view.frame = 0
@@ -552,6 +813,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e):
         if self.confirm_discard():
+            self.save_layout()
             e.accept()
         else:
             e.ignore()

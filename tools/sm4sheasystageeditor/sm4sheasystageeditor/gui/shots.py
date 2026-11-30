@@ -1,7 +1,9 @@
 """(tests) The screenshot run: every main screen of the window and its dialogs, on the project and stages given, saved
 as PNGs (python editor.py --project P --vanilla BattleField_f --shots DIR --shot-work WORK). Runs real edits too
 (import, collision from the model, parts from another stage, a new stage clone) and writes what it did to
-DIR/shots_log.txt."""
+DIR/shots_log.txt. Then the layout check (layoutcheck.py): the window (every Properties page, the Settings tab) and
+the dialogs at 1280x720, 1366x768 and 1920x1080, with normal text and with large text and high contrast; its findings
+in DIR/layout_check.txt, its pictures in DIR/layout/."""
 import os
 
 from PySide6.QtCore import QCoreApplication, QEventLoop, Qt, QTimer
@@ -39,6 +41,7 @@ def run(w, a):
         dlg.close()
 
     w.resize(1600, 960)
+    w.default_docks()
     from .dialogs import (CopyPartsDialog, ImportDialog, NewCloneDialog, ProjectDialog, ShortcutsDialog,
                           StagePicker)
     dialog('05_project_dialog', ProjectDialog(w, [a.project], {'out': a.project}))
@@ -173,7 +176,99 @@ def run(w, a):
         shot('18_animated_stage_playing')
         w.view.set_playing(False)
         w.bottom.setCurrentIndex(0)
+    # the Settings tab (beside Properties), the whole page, and the question Reset all asks
+    w.view.cam.side = False
+    w.show_settings()
+    shot('20_settings')
+    body = w.settings_page.widget()
+    pump(200)
+    img = body.grab()
+    img.save(os.path.join(out, '21_settings_page.png'))
+    log.append('shot 21_settings_page %dx%d' % (img.width(), img.height()))
+    box = w.settings_page.confirm_box()
+    box.show()
+    pump(300)
+    shot('22_reset_settings_question', box)
+    box.close()
+    w.props_dock.raise_()
+    # the layout at the usual screen sizes
+    model = paths['dae'] if a.shot_work else None
+    probs = layout_pass(w, out, log, model)
+    open(os.path.join(out, 'layout_check.txt'), 'w').write(''.join(p + '\n' for p in probs))
+    log.append('layout check: %d problem(s)' % len(probs))
     open(os.path.join(out, 'shots_log.txt'), 'w').write('\n'.join(log) + '\n\nwindow log:\n' +
                                                         w.bottom.log.toPlainText())
     w.ed.dirty = False
     QApplication.instance().quit()
+
+
+def layout_pass(w, out, log, model=None):
+    """the window and the dialogs at the usual screen sizes, normal and large text with high contrast: what
+    layoutcheck finds (each window shown at the size it gets on that screen: the room a title bar and taskbar
+    leave; the window's panels at their default sizes for it, as on a first start there)"""
+    from . import layoutcheck as LC
+    from . import dialogs as D
+    os.makedirs(os.path.join(out, 'layout'), exist_ok=True)
+    probs = []
+    ed = w.ed
+    doc = ed.doc
+    sels = [('nothing', None), ('part', ('part', max(doc.parts, key=len))), ('collision', ('collision', 0)),
+            ('line', ('line', 0, 0)), ('point', ('vertex', 0, 0)), ('spawn', ('spawn', 0)), ('box', ('camera', 0))]
+    old = (w.theme.name, w.theme.scale)
+    for look in ('normal', 'large'):
+        if look == 'large':
+            w.set_theme('contrast')
+            w.set_scale(1.4)
+        else:
+            w.set_theme('dark')
+            w.set_scale(1.0)
+        for size in LC.SIZES:
+            tag = '%s_%dx%d' % (look, size[0], size[1])
+            rw, rh = LC.room(size)
+            w.resize(rw, rh)
+            pump(100)
+            w.default_docks()
+            pump(200)
+            for k, sel in sels:
+                ed.select(sel)
+                pump(60)
+                probs += LC.check(w, 'window %s, %s selected' % (tag, k), (rw, rh))
+                if k == 'part':
+                    w.grab().save(os.path.join(out, 'layout', 'window_%s.png' % tag))
+            ed.select(None)
+            w.show_settings()
+            pump(150)
+            probs += LC.check(w, 'window %s, Settings tab' % tag, (rw, rh))
+            w.grab().save(os.path.join(out, 'layout', 'settings_%s.png' % tag))
+            w.props_dock.raise_()
+            dl = [('project', lambda: D.ProjectDialog(w, [w.project.out, os.path.join(os.path.dirname(w.project.out),
+                                                                                  'another', 'project', 'folder')],
+                                                      {'out': w.project.out})),
+                  ('stage_picker', lambda: D.StagePicker(w, w.project)),
+                  ('copy_parts', lambda: D.CopyPartsDialog(w, w.project, doc)),
+                  ('new_clone', lambda: D.NewCloneDialog(w, doc.name, True)),
+                  ('shortcuts', lambda: D.ShortcutsDialog(w)),
+                  ('reset_question', lambda: w.settings_page.confirm_box())]
+            if model:
+                dl.insert(2, ('import', lambda: D.ImportDialog(w, doc, model)))
+            for name, mk in dl:
+                dlg = mk()
+                dlg.show()
+                dlg.adjustSize()
+                D.fit_screen(dlg, (rw, rh))
+                mn = dlg.minimumSize().expandedTo(dlg.minimumSizeHint())
+                if mn.width() > rw or mn.height() > rh:
+                    probs.append('dialog %s %s: needs at least %dx%d, more than the screen\'s %dx%d' % (
+                        name, tag, mn.width(), mn.height(), rw, rh))
+                pump(150)
+                probs += LC.check(dlg, 'dialog %s %s' % (name, tag), (rw, rh))
+                if size == LC.SIZES[0]:
+                    dlg.grab().save(os.path.join(out, 'layout', 'dialog_%s_%s.png' % (name, tag)))
+                dlg.close()
+                dlg.deleteLater()
+            log.append('layout %s: checked' % tag)
+    w.set_theme(old[0])
+    w.set_scale(old[1])
+    w.resize(1600, 960)
+    w.default_docks()
+    return probs

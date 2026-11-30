@@ -64,6 +64,7 @@ class Viewport(QOpenGLWidget):
         self.loop = True                  # each element loops on its own length (off: held on its last frame)
         self.length = 60                  # the timeline's length (the longest element)
         self.lights = None                # lighting.Lights of the stage
+        self.stage_lighting = True        # off: one plain light for every part (the settings)
         self.frame_changed = None         # callback(frame)
         from PySide6.QtCore import QElapsedTimer
         self.clock = QElapsedTimer()
@@ -80,7 +81,7 @@ class Viewport(QOpenGLWidget):
         self.timer.timeout.connect(self._tick)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)
-        self.setMinimumSize(320, 240)
+        self.setMinimumSize(240, 150)
         self.setAccessibleName('Stage viewport')
         self.setToolTip('')
         self.gl_error = None
@@ -128,7 +129,7 @@ class Viewport(QOpenGLWidget):
             sel = [self.ed.sel[1]] if self.ed.sel and self.ed.sel[0] == 'part' else []
             self.renderer.draw(self.ed.doc, self.cam, int(w * dpr), int(h * dpr), int(self.frame), visible,
                                self.show['backgrounds'], sel, self.preview, clear=self.theme.c['viewport'], fbo=fbo,
-                               lights=self.lights, loop=self.loop)
+                               lights=self.lights if self.stage_lighting else None, loop=self.loop)
             self.gl_error = None
         except Exception as e:      # noqa: BLE001
             self.gl_error = str(e)

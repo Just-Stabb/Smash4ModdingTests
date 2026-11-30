@@ -1,7 +1,8 @@
 """Looks: dark (default), light and high-contrast themes, the text size (scalable), and the viewport's overlay colours.
 Nothing relies on colour alone: every kind of line / point also has its own pattern, glyph or label."""
-from PySide6.QtGui import QColor, QFont, QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPalette, QPen
+from PySide6.QtWidgets import QApplication, QProxyStyle, QStyle, QStyleFactory
 
 THEMES = {
     'dark': dict(window='#24262b', base='#1b1d21', alt='#2b2e34', text='#e8e8ea', dim='#9aa0a8', button='#30333a',
@@ -22,6 +23,67 @@ THEMES = {
                      blast='#ff4040', item='#ffff00', normal='#ffffff', draw='#ffff00', grid='#808080',
                      label_bg='#000000'),
 }
+
+
+class IndicatorStyle(QProxyStyle):
+    """the platform's style, with check boxes and radio buttons (in dialogs and in lists) drawn so they show in every
+    theme: an outlined box in the text's colour family, filled and ticked when on (the dark and high-contrast
+    palettes made an empty box black on black)"""
+
+    def __init__(self, base):
+        super().__init__(base)
+        self.c = None
+
+    def pixelMetric(self, m, opt=None, w=None):
+        v = super().pixelMetric(m, opt, w)
+        if self.c is not None and m in (QStyle.PM_IndicatorWidth, QStyle.PM_IndicatorHeight,
+                                        QStyle.PM_ExclusiveIndicatorWidth, QStyle.PM_ExclusiveIndicatorHeight):
+            return max(v, int(round(14 * self.c['scale'])))      # the boxes grow with the text
+        return v
+
+    def drawPrimitive(self, el, opt, p, w=None):
+        radio = el == QStyle.PE_IndicatorRadioButton
+        if self.c is None or el not in (QStyle.PE_IndicatorCheckBox, QStyle.PE_IndicatorItemViewItemCheck) \
+                and not radio:
+            return super().drawPrimitive(el, opt, p, w)
+        c = self.c
+        st = opt.state
+        on, part = bool(st & QStyle.State_On), bool(st & QStyle.State_NoChange)
+        enabled = bool(st & QStyle.State_Enabled)
+        r = QRectF(opt.rect)
+        side = min(r.width(), r.height()) - 2
+        box = QRectF(r.center().x() - side / 2, r.center().y() - side / 2, side, side)
+        bw = 2.0 if c['contrast'] else 1.4
+        line = QColor(c['text'] if c['contrast'] or on or part else c['dim'])
+        if not enabled:
+            line = QColor(c['dim'])
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(line, bw))
+        fill = QColor(c['highlight'] if (on or part) and enabled else c['base'])
+        p.setBrush(fill)
+        if radio:
+            p.drawEllipse(box.adjusted(bw / 2, bw / 2, -bw / 2, -bw / 2))
+            if on:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(c['hitext']))
+                p.drawEllipse(box.center(), side * 0.2, side * 0.2)
+        else:
+            p.drawRoundedRect(box.adjusted(bw / 2, bw / 2, -bw / 2, -bw / 2), 2.5, 2.5)
+            p.setPen(QPen(QColor(c['hitext']), max(1.6, side / 7.0), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
+            if on:
+                path = QPainterPath(QPointF(box.left() + side * 0.24, box.top() + side * 0.52))
+                path.lineTo(QPointF(box.left() + side * 0.43, box.top() + side * 0.71))
+                path.lineTo(QPointF(box.left() + side * 0.77, box.top() + side * 0.30))
+                p.drawPath(path)
+            elif part:
+                p.drawLine(QPointF(box.left() + side * 0.25, box.center().y()),
+                           QPointF(box.right() - side * 0.25, box.center().y()))
+        p.restore()
+
+
+_STYLE = []
 
 
 class Theme:
@@ -48,6 +110,11 @@ class Theme:
     def apply(self, app=None):
         app = app or QApplication.instance()
         c = self.c
+        if not _STYLE:
+            st = IndicatorStyle(QStyleFactory.create(app.style().name()))
+            _STYLE.append(st)
+            app.setStyle(st)
+        _STYLE[0].c = dict(c, contrast=self.contrast, scale=self.scale)
         pal = QPalette()
         for role, key in ((QPalette.Window, 'window'), (QPalette.Base, 'base'), (QPalette.AlternateBase, 'alt'),
                           (QPalette.Text, 'text'), (QPalette.WindowText, 'text'), (QPalette.Button, 'button'),
@@ -71,7 +138,7 @@ class Theme:
             QToolButton:checked { background: %(highlight)s; color: %(hitext)s; border: %(bw)dpx solid %(text)s; }
             QToolButton:focus { border: %(bw)dpx dashed %(text)s; }
             QDockWidget::title { padding: 5px; background: %(alt)s; font-weight: bold; }
-            QGroupBox { border: %(bw)dpx solid %(border)s; border-radius: 6px; margin-top: 1.2em; padding: 6px; }
+            QGroupBox { border: %(bw)dpx solid %(border)s; border-radius: 6px; margin-top: 1.2em; padding: 6px 0px; }
             QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; font-weight: bold; }
             QPushButton { padding: 5px 12px; border-radius: 5px; border: %(bw)dpx solid %(border)s;
                           background: %(button)s; }
@@ -83,6 +150,12 @@ class Theme:
                           border-radius: 4px; background: %(base)s; }
             QTreeWidget, QListWidget, QPlainTextEdit { border: %(bw)dpx solid %(border)s; background: %(base)s; }
             QStatusBar { border-top: %(bw)dpx solid %(border)s; }
-            QLabel#hint { color: %(dim)s; }
+            QLabel#hint { color: %(dim)s; }%(slider)s
             QLabel#title { font-size: %(big)fpt; font-weight: bold; }
-        ''' % dict(c, bw=bw, big=size * 1.3))
+        ''' % dict(c, bw=bw, big=size * 1.3, slider=self.SLIDER % c if self.contrast else ''))
+
+    # high contrast: the frame slider's groove and handle in white (the style drew them black on black)
+    SLIDER = '''
+            QSlider::groove:horizontal { height: 4px; background: %(border)s; border-radius: 2px; }
+            QSlider::handle:horizontal { background: %(text)s; width: 14px; margin: -6px 0; border-radius: 7px; }
+            QSlider::handle:horizontal:focus { background: %(highlight)s; }'''

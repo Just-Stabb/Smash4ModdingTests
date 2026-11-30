@@ -12,9 +12,25 @@ game is replaced, and the game's files are never changed.
 ![The window: Battlefield in 3D](screenshots/01_main_3d.png)
 
 More pictures in `screenshots/`: the side view with collision, a model imported and its collision, parts taken from
-another stage, the checks, high contrast and large text, the dialogs.
+another stage, the checks, high contrast and large text, the dialogs, the Settings tab.
 
-**1.1.2** (this release): built on Sm4shCloneTool 2.4.0's core. Its Aroma output now works where a real Wii U loads
+**1.2.0** (this release): a **Settings tab** (beside Properties; Edit > Settings, Ctrl+,) showing every setting the
+editor remembers, grouped (folders and files, look, 3D view, editing, playback and lighting, recent projects, window),
+each with its control and a line saying what it does; a change takes effect and is saved at once, as the menus' and
+the toolbar's own. **Reset all settings to defaults** (it asks first and says what you lose: the remembered folders,
+the recent list, the window's layout), a reset button per group, **Clear recent list** (also in File > Recent
+projects), and the settings file's place with an Open folder button: see "Settings" and "How do I reset the
+settings?" below. The editor now also remembers the View > Show choices, snapping to points, the surface of new lines,
+loop and speed, the window's size and panels; and three settings are new: the 3D view's field of view, opening
+stages in the side view, and one plain light instead of the stage's lighting. **Layout**: the window and its dialogs
+were checked at 1280x720, 1366x768 and 1920x1080, with normal and with large text / high contrast, and fixed where
+text was cut off or things didn't fit (the toolbar's hidden tools, the Properties panel wider than itself, squeezed
+panels, check boxes that didn't show in the dark and high-contrast themes, a dialog taller than the screen: "Layout
+fixes in 1.2" below, with before / after pictures in `screenshots/layout_1_2/`); the look is otherwise the same.
+View > Panels brings back a panel you closed. Sm4shCloneTool's core is 2.4.0 as in 1.1.2: projects, saving and
+building are unchanged.
+
+**1.1.2**: built on Sm4shCloneTool 2.4.0's core. Its Aroma output now works where a real Wii U loads
 the game: the console puts Smash 4's code at 0x0C000000 (not at 0x02000000, where Cemu puts it) and moves every address
 in it, so the 2.3 plugin found none of the words it patches there. The 2.4 plugin finds where the game's code and data
 are when the game starts and moves the whole patch with them; on Cemu nothing moves. The Aroma patch files it builds
@@ -53,7 +69,7 @@ Sm4shCloneTool. See "Roadmap" for what comes next.
 
 ## Install
 
-1. Unzip `Sm4shEasyStageEditor_v1_1_1.zip` anywhere.
+1. Unzip `Sm4shEasyStageEditor_v1_2.zip` anywhere.
 2. Double-click **setup.bat** once (installs PySide6, moderngl, numpy and Pillow with pip).
 3. Double-click **run.bat** (the window) or use **run_cli.bat** (the command line).
 
@@ -79,9 +95,9 @@ From then on, open the clone (not the vanilla stage) to keep working on it: Save
 |---|---|
 | middle | the **viewport**: the stage's models, and on top of them the collision, ledges, spawns (numbered circles), respawns (diamonds, R1 ...), the camera box (dashed), the blast zone (dash-dot) and the item spawners (dotted, square points) |
 | left | the **Stage** list: the model parts (tick to show / hide one in the viewport), the collisions, spawns, respawns, boxes, item spawners. Click one to select it |
-| right | **Properties** of what is selected: everything can be typed in as numbers |
+| right | **Properties** of what is selected: everything can be typed in as numbers; beside it the **Settings** tab (below) |
 | bottom | **Checks** (problems found, each with its severity in words; double-click one to select it) and the **Log** |
-| top | the toolbar (icons with their names) and the snapping grid and the surface new collision gets |
+| top | the toolbars (icons with their names: file and view, the stage's tools) and the snapping grid and the surface new collision gets; in a narrow window a toolbar that doesn't fit goes on a second row |
 
 **Views**: 3D (orbit with the right mouse button or the arrow keys, pan with the middle button or Shift+arrows, zoom
 with the wheel or + / -), and the **side view** (Tab): looking straight at the plane the fighters play on (z = 0),
@@ -96,7 +112,87 @@ models), or a model. Drag a point, a line, a spawn or a box side to move it. Esc
 nothing is shown by colour only (floors are solid lines, walls dash-dot, ceilings dotted, drop-through platforms
 dashed with little down arrows; ledges are hooks labelled L / R; the legend is in the viewport's corner); **text size**
 Ctrl+= / Ctrl+- / Ctrl+0 (the viewport's lines and labels follow); **High contrast** (Ctrl+H: black and white with bright,
-thicker lines) and a light theme in the View menu.
+thicker lines) and a light theme in the View menu. The panels are docks: drag them elsewhere, or close one; View >
+Panels shows it again (and Reset the panels puts them all back).
+
+## Settings
+
+**Edit > Settings** (or File > Settings; the keys: Ctrl and comma) raises the **Settings** tab beside Properties.
+It shows everything the editor remembers between runs, in groups, each setting with its control and a line saying
+what it does. A change takes effect at once and is saved at once (as the menus' and the toolbar's own: they and the
+tab always agree).
+
+| group | settings |
+|---|---|
+| Folders and files | the project folder, game data folder and cross_f.rpx the Open project window starts with (the last ones you opened). Builds go into the project folder (INSTALL_TO_data/ and the executable outputs): the editor keeps no other output, Cemu or SD card folder |
+| Look | dark or light theme, high contrast, text size (75 % to 250 %) |
+| 3D view | the camera's field of view (default 30 degrees), open stages in the side view, what View > Show draws (models, background layers, collision, normals, spawns, boxes, item spawners, labels) |
+| Editing | snap to grid (the toolbar's Snap), snap to points nearby, the surface of new collision lines (the toolbar's Surface) |
+| Playback and lighting | loop, speed, stage lighting (off: one plain light for every part, handy to see dark parts) |
+| Recent projects | the last 10 projects opened: remove some, or **Clear recent list** |
+| Window | the window's size and place and where its panels are, saved when you quit; **Put the panels back now** |
+
+Each group has its own **Reset** button (that group back to its defaults, nothing else). **Reset all settings to
+defaults...** asks first and says what is lost: the remembered folders, the recent projects list, the look, the view,
+snapping and playback choices, and the window's size and panels. Neither touches your projects, stages or game files:
+open a project again with File > Open project. **Clear recent list** (in the tab and in File > Recent projects) empties
+the list; the projects stay where they are.
+
+**The settings file** is named in the tab ("Settings file: ...", with an **Open folder** button). It is one JSON file
+in your home folder:
+
+| system | the file |
+|---|---|
+| Windows | `C:\Users\<you>\.sm4sheasystageeditor.json` |
+| Linux | `/home/<you>/.sm4sheasystageeditor.json` (`~/.sm4sheasystageeditor.json`) |
+| macOS | `/Users/<you>/.sm4sheasystageeditor.json` |
+
+(The environment variable `SM4SHEASYSTAGEEDITOR_SETTINGS`, if set, names another file.) A setting missing from it or
+not valid gets its default; a file that can't be read gives the defaults.
+
+### How do I reset the settings?
+
+- In the editor: **Edit > Settings** (Ctrl+,), then **Reset all settings to defaults...** at the bottom of the tab
+  (or a group's own Reset button for just that group). It asks first.
+- By hand: quit the editor, delete the settings file (above; the tab's **Open folder** shows it), and start the
+  editor again: it starts with the defaults. Quit first, or the editor writes its settings again when you quit.
+
+Either way your projects, stages and game files are not touched.
+
+### Layout fixes in 1.2
+
+The window and its dialogs were checked at 1280x720, 1366x768 and 1920x1080, with normal and with large text and high
+contrast (the screenshot run's layout check: text cut off, widgets overlapping, outside their window or bigger than
+the screen, toolbar buttons hidden, tab order). Before / after pictures are in `screenshots/layout_1_2/`.
+
+- **Toolbar**: at 1280 and 1366 wide the Snap and Surface fields, and with large text Cut model, Spawn and Check too,
+  were hidden in the toolbar's overflow menu. Now three toolbars (file and view, the stage's tools, drawing): one that
+  doesn't fit goes on a second row, and Snap / Surface stand one above the other when that saves a row.
+- **Properties**: at 1280x720 its contents were wider than the panel (a sideways scroll bar; the part's name, Apply
+  and the right of the fields cut off). Now long names wrap, a field goes under its label when there is no room beside
+  it, rows of buttons wrap, and the rows of number fields fit.
+- **Panels squeezed**: with large text the Stage and Properties panels were squeezed to about 120 pixels (the play
+  bar's single row held the middle wide). The panels now get sizes that fit the window on a first start, wider with
+  large text (View > Panels > Reset the panels gives them again).
+- **Play bar**: with large text the frame counter was cut off. Its text now has room at any text size; in a narrow
+  middle the slider and the frame go on a second row, and narrower still the step buttons show their icons (their
+  names in their tooltips).
+- **Check boxes**: an empty check box hardly showed in the dark theme and not at all in high contrast (the lists of
+  Take parts from another stage, Import's "Two-sided faces"). They are now an outlined box in every theme, filled and
+  ticked when on, and grow with the text.
+- **High contrast**: the frame slider's groove was black on black; now white.
+- **Dialogs**: Take parts from another stage opened taller than a 1280x720 screen with large text (its buttons under
+  the taskbar). Every dialog now opens no bigger than the screen and on it, and the minimum sizes are smaller (Open a
+  stage, Take parts, Keyboard shortcuts).
+- **Window size**: the window opened at 1500x920 whatever the screen; now at most the screen's free area.
+- **Forms**: fields beside a group box's labels came out a few pixels narrower than their text (the group boxes'
+  side padding); the padding is now the layout's own.
+- **Open project**: long recent paths were cut at the end; now shortened in the middle, whole in a tooltip.
+- **Tab order**: Tab went from the play bar back up to the toolbar's Snap field; now Snap, Surface, the viewport, the
+  play bar, in the order they are shown (in the play bar's two-row form too).
+- **Menus**: no way to bring back a closed panel (now View > Panels); High contrast / Light theme weren't ticked at
+  start when the saved theme was one of them; Edit > Snapping's "snap to points" answer was lost when you opened
+  another stage (now kept, and saved).
 
 ## Playing the stage's animations
 
@@ -248,6 +344,7 @@ the folder). Tick other collisions of that stage to copy them too.
 | Ctrl+I / Ctrl+Shift+C / Ctrl+K | import a model / take parts from another stage / collision from a model |
 | P / Shift+P / F7 | add a spawn / respawn / check the stage |
 | Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+H / F1 | text size / high contrast / the shortcuts |
+| Ctrl+, | the Settings tab |
 
 ## Command line
 
@@ -302,6 +399,10 @@ Not confirmed:
 - Omega forms: editable like the normal form, not tried in game.
 - Everything Sm4shCloneTool's README lists as not confirmed for stage clones (the executable outputs, a clone of a
   stage with native code).
+- **The 1.2 layout** was checked on Linux (Qt's Fusion style, 96 dpi) on a virtual screen, the window sized to each
+  screen's room less a title bar and taskbar (70 pixels); Windows' and macOS's own styles and display scaling (125 %,
+  150 %) were not looked at, and large text was checked at 140 % (the screenshots' size: at 200 % and more on a
+  1280x720 screen the window is crowded).
 
 ## Roadmap
 

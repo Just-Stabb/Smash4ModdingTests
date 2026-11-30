@@ -2,7 +2,8 @@
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+                               QDoubleSpinBox,
                                QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QPushButton, QRadioButton, QSpinBox, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget, QPlainTextEdit)
@@ -26,6 +27,37 @@ def _browse(parent, edit, title, folder=True, filt=''):
     return go
 
 
+def fit_screen(dlg, room=None):
+    """a dialog no bigger than the screen's free area, and on it (its buttons stay on screen on a small screen or with
+    large text); room: (width, height) instead of the screen's"""
+    scr = dlg.screen() or QApplication.primaryScreen()
+    g = scr.availableGeometry() if scr is not None else None
+    if room is None:
+        if g is None:
+            return
+        room = (g.width() - 16, g.height() - 48)          # the window's frame and title bar
+    mw, mh = dlg.minimumWidth(), dlg.minimumHeight()
+    w = max(mw, min(dlg.width(), room[0]))
+    h = max(mh, min(dlg.height(), room[1]))
+    if (w, h) != (dlg.width(), dlg.height()):
+        dlg.resize(w, h)
+    if g is not None and dlg.isVisible():
+        x = min(max(g.left() + 8, dlg.x()), g.right() - w - 8)
+        y = min(max(g.top() + 32, dlg.y()), g.bottom() - h - 16)
+        if (x, y) != (dlg.x(), dlg.y()):
+            dlg.move(max(g.left(), x), max(g.top(), y))
+
+
+class Dialog(QDialog):
+    """the editor's dialogs: sized to fit the screen when they open"""
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not getattr(self, '_fitted', False):
+            self._fitted = True
+            fit_screen(self)
+
+
 def _row(edit, button):
     w = QWidget()
     h = QHBoxLayout(w)
@@ -35,7 +67,7 @@ def _row(edit, button):
     return w
 
 
-class ProjectDialog(QDialog):
+class ProjectDialog(Dialog):
     """open a Sm4shCloneTool project (its output folder), or start one: the game's data folder and executable"""
 
     def __init__(self, parent, recent=(), settings=None):
@@ -51,8 +83,12 @@ class ProjectDialog(QDialog):
             g = QGroupBox('Recent projects')
             gv = QVBoxLayout(g)
             self.recent = QListWidget()
+            self.recent.setTextElideMode(Qt.ElideMiddle)
+            self.recent.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            self.recent.setMaximumHeight(180)
             for r in recent:
                 self.recent.addItem(r)
+                self.recent.item(self.recent.count() - 1).setToolTip(r)
             self.recent.itemClicked.connect(lambda it: self.out.setText(it.text()))
             self.recent.itemDoubleClicked.connect(lambda it: (self.out.setText(it.text()), self.accept()))
             gv.addWidget(self.recent)
@@ -111,13 +147,14 @@ class ProjectDialog(QDialog):
         return self.out.text().strip(), self.data.text().strip(), self.exe.text().strip() or None
 
 
-class StagePicker(QDialog):
+class StagePicker(Dialog):
     """the stage to edit: one of the project's stage clones, or a vanilla stage (as the base of a new clone)"""
 
     def __init__(self, parent, project):
         super().__init__(parent)
         self.setWindowTitle('Open a stage')
-        self.setMinimumSize(640, 560)
+        self.setMinimumSize(520, 400)
+        self.resize(640, 560)
         self.project = project
         v = QVBoxLayout(self)
         h = QHBoxLayout()
@@ -178,7 +215,7 @@ class StagePicker(QDialog):
         return it.data(0, Qt.UserRole) if it else None
 
 
-class ImportDialog(QDialog):
+class ImportDialog(Dialog):
     """a 3D model as a new part: the file, where it goes (layer), its materials, its placement"""
 
     def __init__(self, parent, doc, path=None):
@@ -283,13 +320,14 @@ class ImportDialog(QDialog):
                                 self.two.isChecked())
 
 
-class CopyPartsDialog(QDialog):
+class CopyPartsDialog(Dialog):
     """parts of another stage (and their collision) into this one"""
 
     def __init__(self, parent, project, current):
         super().__init__(parent)
         self.setWindowTitle('Take parts from another stage')
-        self.setMinimumSize(760, 620)
+        self.setMinimumSize(600, 460)
+        self.resize(760, 620)
         self.project = project
         self.current = current
         self.src = None
@@ -367,7 +405,7 @@ class CopyPartsDialog(QDialog):
         return self.src, names, self.with_cols.isChecked(), cols
 
 
-class NewCloneDialog(QDialog):
+class NewCloneDialog(Dialog):
     def __init__(self, parent, base, has_exe):
         super().__init__(parent)
         self.setWindowTitle('Save as a new stage clone')
@@ -424,15 +462,16 @@ SHORTCUTS = [
     ('Wheel / + / -', 'Zoom'), ('Ctrl+I', 'Import a model'), ('Ctrl+Shift+C', 'Take parts from another stage'),
     ('Ctrl+K', 'Collision from the selected model'), ('F7', 'Check the stage'), ('P / Shift+P', 'Add a spawn / respawn'),
     ('Ctrl+= / Ctrl+- / Ctrl+0', 'Text size bigger / smaller / normal'), ('Ctrl+H', 'High contrast on / off'),
-    ('F1', 'This list'),
+    ('Ctrl+,', 'Settings (every setting the editor remembers, and resetting them)'), ('F1', 'This list'),
 ]
 
 
-class ShortcutsDialog(QDialog):
+class ShortcutsDialog(Dialog):
     def __init__(self, parent):
         super().__init__(parent)
         self.setWindowTitle('Keyboard shortcuts')
-        self.setMinimumSize(560, 600)
+        self.setMinimumSize(460, 380)
+        self.resize(560, 600)
         v = QVBoxLayout(self)
         t = QTreeWidget()
         t.setHeaderLabels(['Keys', 'What'])
@@ -445,11 +484,12 @@ class ShortcutsDialog(QDialog):
         v.addWidget(bb)
 
 
-class LogDialog(QDialog):
+class LogDialog(Dialog):
     def __init__(self, parent, title, text):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.setMinimumSize(720, 480)
+        self.setMinimumSize(480, 320)
+        self.resize(720, 480)
         v = QVBoxLayout(self)
         e = QPlainTextEdit(text)
         e.setReadOnly(True)

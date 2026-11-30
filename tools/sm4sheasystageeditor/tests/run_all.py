@@ -19,8 +19,11 @@ What it checks (results in WORK/results.txt):
   D. parts copied between two stages (textures renumbered on a clash, names, animations, rigged collision);
   E. Sm4shCloneTool: a new stage clone with the edits (its build and the editor's save in one transaction), reopened,
      saved again (a removed part kept hidden), built, a failed save rolled back, a clone of the clone;
-  F. the command line; G. the window's screenshots; H. playback (the lighting files, the timeline's elements, the
-     material animations' colour / fade / UV / texture swaps, looping).
+  F. the command line; G. the window's screenshots, and the layout check at 1280x720, 1366x768 and 1920x1080 with
+     normal and with large text / high contrast (nothing cut off, overlapping, off-screen or out of tab order);
+  H. playback (the lighting files, the timeline's elements, the material animations' colour / fade / UV / texture
+     swaps, looping); I. the settings (settings_test.py: the Settings tab shows every setting, the file is written and
+     read back, reset / a group's reset / clear recent, projects and game files untouched).
 """
 import copy
 import hashlib
@@ -726,11 +729,45 @@ def gui_shots(work, data, exe, shots):
     pngs = sorted(f for f in os.listdir(shots) if f.endswith('.png')) if os.path.isdir(shots) else []
     log = open(os.path.join(shots, 'shots_log.txt')).read() if os.path.exists(os.path.join(shots, 'shots_log.txt')) \
         else r.stderr[-2000:]
-    check('G the window\'s screenshots (%d): %s' % (len(pngs), ', '.join(pngs)), (r.returncode, len(pngs) >= 17),
+    check('G the window\'s screenshots (%d): %s' % (len(pngs), ', '.join(pngs)), (r.returncode, len(pngs) >= 22),
           (0, True))
     check('G the screenshot run\'s edits: imported, copied, saved as a new clone',
           ['imported stc_floating_island_set' in log, 'copied {' in log, 'saved as clone EditedField' in log],
           [True, True, True])
+    lc = os.path.join(shots, 'layout_check.txt')
+    probs = open(lc).read().splitlines() if os.path.exists(lc) else ['(no layout check: %s)' % r.stderr[-400:]]
+    sizes = [ln for ln in log.splitlines() if ln.startswith('layout ') and ln.endswith(': checked')]
+    check('G the layout check: the window (every Properties page, the Settings tab) and the dialogs at 1280x720, '
+          '1366x768 and 1920x1080, normal and large text / high contrast: nothing cut off, overlapping, off-screen, '
+          'bigger than the screen or out of tab order (%d sizes checked)%s' % (
+              len(sizes), ''.join('\n     ' + p for p in probs[:20])), (len(sizes), len(probs)), (6, 0))
+
+
+# ---------------------------------------------------------------- I. the settings
+def settings_checks(work, data):
+    sw = os.path.join(work, 'settings_work')
+    if os.path.exists(sw):
+        shutil.rmtree(sw)
+    os.makedirs(sw)
+    project = os.path.join(sw, 'project')
+    PJ.new_project(project, data)                       # a project to open (the test never changes it)
+    env = dict(os.environ, HOME=sw)
+    cmd = [sys.executable, os.path.join(HERE, 'settings_test.py'), project,
+           os.path.join(data, 'stage', 'melee', 'BattleField_f'), sw]
+    if shutil.which('xvfb-run'):
+        cmd = ['xvfb-run', '-a', '-s', '-screen 0 1920x1080x24'] + cmd
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=600)
+    except subprocess.TimeoutExpired as e:
+        r = subprocess.CompletedProcess(cmd, -1, (e.stdout or b'').decode('utf-8', 'replace') if isinstance(
+            e.stdout, bytes) else e.stdout or '', 'timed out')
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': ')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('I the settings test ran to its end (exit %d)%s' % (r.returncode, '' if r.returncode == 0 else
+                                                              ': ' + r.stderr[-600:]),
+          (r.returncode, '0 failed' in r.stdout, len(lines) >= 20), (0, True, True))
+    shutil.rmtree(sw, ignore_errors=True)
 
 
 def main():
@@ -754,6 +791,7 @@ def main():
     playback(stages)
     _out, data = project_checks(work, vstages, vparam, vui, exe)
     cli_checks(work, bf, jungle)
+    settings_checks(work, data)
     if shots:
         gui_shots(work, data, exe, shots)
     RES.append('%d checks, %d failed' % (len(RES), len(FAILS)))

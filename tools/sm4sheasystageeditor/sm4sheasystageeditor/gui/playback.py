@@ -1,8 +1,9 @@
 """Playback: the bar under the viewport (play / pause, step, the frame slider, loop, speed) and the timeline (every
 element that plays over time, its loop length, where its timing comes from, the current frame)."""
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter, QPen
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QScrollArea, QSlider, QToolButton, QWidget
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QScrollArea, QSlider, QToolButton,
+                               QVBoxLayout, QWidget)
 
 from . import icons as I
 
@@ -10,46 +11,143 @@ SPEEDS = (0.25, 0.5, 1.0, 1.5, 2.0)
 
 
 class PlayBar(QWidget):
+    """one row; under the viewport of a narrow window (or with large text) the frame slider and the frame go on a
+    second row, so every control keeps its words"""
+
     def __init__(self, win):
         super().__init__()
         self.win = win
         self.view = win.view
-        h = QHBoxLayout(self)
-        h.setContentsMargins(6, 2, 6, 2)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(6, 2, 6, 2)
+        v.setSpacing(2)
+        self.row1 = h = QHBoxLayout()
+        self.row2 = QHBoxLayout()
+        v.addLayout(self.row1)
+        v.addLayout(self.row2)
         self.play = QToolButton()
         self.play.setDefaultAction(win.act_play)
         self.play.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         h.addWidget(self.play)
+        self.buttons = [self.play]
         for act in (win.act_step_back, win.act_step_fwd, win.act_rewind):
             b = QToolButton()
             b.setDefaultAction(act)
             b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             h.addWidget(b)
+            self.buttons.append(b)
         self.slider = QSlider(Qt.Horizontal)
         self.slider.setRange(0, 60)
         self.slider.setToolTip('The frame shown (drag to scrub; Home: frame 0)')
         self.slider.setAccessibleName('Frame')
+        self.slider.setMinimumWidth(80)
         self.slider.valueChanged.connect(self._slid)
-        h.addWidget(self.slider, 1)
         self.label = QLabel()
-        self.label.setMinimumWidth(170)
         self.label.setAccessibleName('Current frame')
-        h.addWidget(self.label)
         self.loop = QCheckBox('Loop')
         self.loop.setChecked(True)
         self.loop.setToolTip('Each animation loops on its own length (off: it stops on its last frame)')
         self.loop.toggled.connect(self._loop)
-        h.addWidget(self.loop)
-        h.addWidget(QLabel('Speed'))
+        self.speed_label = QLabel('Speed')
         self.speed = QComboBox()
         for s in SPEEDS:
             self.speed.addItem('%gx' % s, s)
         self.speed.setCurrentIndex(SPEEDS.index(1.0))
         self.speed.setToolTip('Playback speed (1x: the game\'s 60 frames a second)')
-        self.speed.currentIndexChanged.connect(lambda _i: setattr(self.view, 'speed', self.speed.currentData()))
-        h.addWidget(self.speed)
+        self.speed.setAccessibleName('Speed')
+        self.speed_label.setBuddy(self.speed)
+        self.speed.currentIndexChanged.connect(self._speed)
+        self.tail = [self.loop, self.speed_label, self.speed]
+        self.compact = None
+        self._fit_label()
+        self._arrange('wide')
         self._busy = False
         self.view.frame_changed = self.show_frame
+
+    def first_focus(self):
+        return self.play
+
+    def _fit_label(self):
+        """room for the frame text at the current text size, and the widths the bar needs in each of its forms"""
+        self.label.setMinimumWidth(self.label.fontMetrics().horizontalAdvance('frame 0000 / 0000  (000.00 s)') + 8)
+        old = [b.toolButtonStyle() for b in self.buttons]
+        w = {}
+        for style in (Qt.ToolButtonTextBesideIcon, Qt.ToolButtonIconOnly):
+            for b in self.buttons[1:]:
+                b.setToolButtonStyle(style)
+            w[style] = sum(b.sizeHint().width() for b in self.buttons)
+        for b, st in zip(self.buttons, old):
+            b.setToolButtonStyle(st)
+        m = self.layout().contentsMargins()
+        sp = 6
+        tail = sum(x.sizeHint().width() for x in self.tail) + sp * (len(self.tail) + len(self.buttons)) + m.left() \
+            + m.right()
+        self.need = {'wide': w[Qt.ToolButtonTextBesideIcon] + tail + self.label.minimumWidth() + 160,
+                     'rows': w[Qt.ToolButtonTextBesideIcon] + tail + 20,
+                     'icons': w[Qt.ToolButtonIconOnly] + tail + 20}
+
+    def _form(self):
+        w = self.width()
+        return 'wide' if w >= self.need['wide'] else 'rows' if w >= self.need['rows'] else 'icons'
+
+    def _arrange(self, form):
+        """wide: one row; rows: the slider and the frame on a second row; icons: that, and the step buttons show
+        their icons only (their names in their tooltips)"""
+        if form == self.compact:
+            return
+        self.compact = form
+        for row in (self.row1, self.row2):
+            while row.count():
+                row.takeAt(0)
+        for b in self.buttons[1:]:
+            b.setToolButtonStyle(Qt.ToolButtonIconOnly if form == 'icons' else Qt.ToolButtonTextBesideIcon)
+            b.setAccessibleName(b.defaultAction().text())
+        for b in self.buttons:
+            self.row1.addWidget(b)
+        if form != 'wide':
+            self.row1.addStretch(1)
+            for w in self.tail:
+                self.row1.addWidget(w)
+            self.row2.addWidget(self.slider, 1)
+            self.row2.addWidget(self.label)
+        else:
+            self.row1.addWidget(self.slider, 1)
+            self.row1.addWidget(self.label)
+            for w in self.tail:
+                self.row1.addWidget(w)
+        order = self.buttons + (self.tail + [self.slider] if form != 'wide' else [self.slider] + self.tail)
+        for a, b in zip(order, order[1:]):
+            QWidget.setTabOrder(a, b)
+        # the bar never asks for more room than its narrowest form needs
+        self.setMinimumWidth(max(self.need['icons'], self.label.minimumWidth() + self.slider.minimumWidth() + 30))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._arrange(self._form())
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.FontChange and hasattr(self, 'need'):
+            QTimer.singleShot(0, self._refit)          # once the buttons have the new font too
+
+    def _refit(self):
+        self._fit_label()
+        self.compact = None
+        self._arrange(self._form())
+
+    def set_speed(self, sp, store=True):
+        i = self.speed.findData(sp)
+        if i < 0:
+            i = SPEEDS.index(1.0)
+        self._store_speed = store
+        self.speed.setCurrentIndex(i)
+        self._store_speed = True
+        self.view.speed = self.speed.currentData()
+
+    def _speed(self, _i):
+        self.view.speed = self.speed.currentData()
+        if getattr(self, '_store_speed', True) and self.win.settings.get('speed') != self.view.speed:
+            self.win.set_setting('speed', self.view.speed)
 
     def set_length(self, n):
         self.view.length = max(1, int(n))
@@ -78,6 +176,8 @@ class PlayBar(QWidget):
     def _loop(self, on):
         self.view.loop = on
         self.view.update()
+        if self.win.settings.get('loop') != on:
+            self.win.set_setting('loop', on)
 
 
 class Timeline(QWidget):

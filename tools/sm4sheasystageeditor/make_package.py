@@ -48,10 +48,13 @@ def build(out, shots):
                 z.write(p, os.path.join(TOP, 'clonetool', f))
             else:
                 print('NOTE: clonetool/%s is not there: the Aroma output of builds needs it' % f)
-        for d in shots:
-            for f in sorted(os.listdir(d)):
-                if f.endswith('.png'):
-                    z.write(os.path.join(d, f), os.path.join(TOP, 'screenshots', f))
+        for d in shots:                    # the screenshots, and their folders (layout_1_2/: before / after)
+            for root, ds, fs in os.walk(d):
+                ds.sort()
+                for f in sorted(fs):
+                    if f.endswith('.png'):
+                        p = os.path.join(root, f)
+                        z.write(p, os.path.join(TOP, 'screenshots', os.path.relpath(p, d)))
     print('wrote %s (%d bytes)' % (out, os.path.getsize(out)))
 
 

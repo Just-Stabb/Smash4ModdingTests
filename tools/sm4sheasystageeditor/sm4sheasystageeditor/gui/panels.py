@@ -1,10 +1,12 @@
 """The side panels: the stage tree (left), the properties of what is selected (right), the checks and the log
 (bottom)."""
-from PySide6.QtCore import Qt, Signal
+import re
+
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea,
-                               QSpinBox, QStackedWidget, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-                               QWidget)
+                               QLayout, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
+                               QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTabWidget, QTreeWidget,
+                               QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import collision as C
 from .. import stage as ST
@@ -22,6 +24,194 @@ def spin(lo=-100000.0, hi=100000.0, dec=2, step=1.0, tip=''):
     s.setToolTip(tip)
     s.setAccessibleName(tip)
     return s
+
+
+def soft(text):
+    """text a word-wrapped label can break inside long names (after _ and every 16 characters of a long word)"""
+    text = re.sub(r'(\S{16})(?=\S)', '\\1\u200b', text)
+    return text.replace('_', '_\u200b')
+
+
+def narrow(combo, chars=12):
+    """a combo box that can be narrower than its longest item (the list still shows them whole)"""
+    combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(chars)
+    return combo
+
+
+class _Indented(QWidget):
+    """a form row with no label of its own: under the fields when there is room beside the labels, else from the
+    left side (a field squeezed beside the labels would be cut off)"""
+
+    def __init__(self, form, w):
+        super().__init__()
+        self.form = form
+        self.w = w
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(w, 1)
+
+    def _indent(self):
+        f = self.form
+        lw = 0
+        for i in range(f.rowCount()):
+            it = f.itemAt(i, QFormLayout.LabelRole)
+            if it is not None and isinstance(it.widget(), QLabel):
+                lw = max(lw, it.widget().sizeHint().width())
+        return lw + max(0, f.horizontalSpacing()) if lw else 0
+
+    def _place(self):
+        ind = self._indent()
+        m = ind if self.width() - ind >= self.w.sizeHint().width() else 0
+        if self.layout().contentsMargins().left() != m:
+            self.layout().setContentsMargins(m, 0, 0, 0)
+
+    def resizeEvent(self, e):
+        self._place()
+        super().resizeEvent(e)
+
+    def minimumSizeHint(self):
+        return QSize(self.w.sizeHint().width(), self.w.minimumSizeHint().height())
+
+
+class Form(QFormLayout):
+    """a form whose fields go under their labels when the panel is too narrow for both on one row"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent) if parent is not None else super().__init__()
+        self.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        self.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+
+    def addRow(self, *a):
+        if len(a) == 2 and a[0] == '' and isinstance(a[1], QWidget):
+            return super().addRow(_Indented(self, a[1]))
+        return super().addRow(*a)
+
+
+def form(parent=None):
+    return Form(parent)
+
+
+def keep_words(w):
+    """check boxes and buttons below w are never squeezed narrower than their words"""
+    for b in w.findChildren(QCheckBox) + w.findChildren(QPushButton):
+        b.setSizePolicy(QSizePolicy.Minimum, b.sizePolicy().verticalPolicy())
+
+
+class Flow(QLayout):
+    """widgets in a row, going on to the next row when the row is full (buttons keep their words in a narrow
+    panel)"""
+
+    def __init__(self, parent=None, spacing=6):
+        super().__init__(parent)
+        self.items = []
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(spacing)
+
+    def addItem(self, item):
+        self.items.append(item)
+
+    def count(self):
+        return len(self.items)
+
+    def itemAt(self, i):
+        return self.items[i] if 0 <= i < len(self.items) else None
+
+    def takeAt(self, i):
+        return self.items.pop(i) if 0 <= i < len(self.items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientations(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        return self._place(QRect(0, 0, w, 0), False)
+
+    def setGeometry(self, r):
+        super().setGeometry(r)
+        self._place(r, True)
+
+    def sizeHint(self):
+        w = sum(i.sizeHint().width() for i in self.items) + self.spacing() * max(0, len(self.items) - 1)
+        h = max([i.sizeHint().height() for i in self.items] or [0])
+        m = self.contentsMargins()
+        return QSize(w + m.left() + m.right(), h + m.top() + m.bottom())
+
+    def minimumSize(self):
+        s = QSize()
+        for i in self.items:
+            s = s.expandedTo(i.minimumSize()).expandedTo(QSize(i.sizeHint().width(), 0))
+        m = self.contentsMargins()
+        return s + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _place(self, r, move):
+        m = self.contentsMargins()
+        r = r.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x, y, line = r.x(), r.y(), 0
+        sp = self.spacing()
+        for i in self.items:
+            hint = i.sizeHint()
+            if x + hint.width() > r.right() + 1 and line > 0:
+                x, y, line = r.x(), y + line + sp, 0
+            if move:
+                i.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + sp
+            line = max(line, hint.height())
+        return y + line - r.y() + m.top() + m.bottom()
+
+
+def buttons(items):
+    """push buttons in a row that wraps in a narrow panel"""
+    w = QWidget()
+    f = Flow(w)
+    out = []
+    for text, fn, tip in items:
+        b = QPushButton(text)
+        if tip:
+            b.setToolTip(tip)
+        b.clicked.connect(fn)
+        f.addWidget(b)
+        out.append(b)
+    return w, out
+
+
+class Wrap(QLabel):
+    """a word-wrapped label that can break long names"""
+
+    def __init__(self, text=''):
+        super().__init__()
+        self.setWordWrap(True)
+        self.setText(text)
+
+    def setText(self, text):
+        super().setText(soft(text))
+
+
+class Spins(QWidget):
+    """a row of number fields that fits a narrow panel: each field as wide as a stage's numbers need"""
+
+    def __init__(self, *spins):
+        super().__init__()
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.spins = spins
+        for s in spins:
+            h.addWidget(s, 1)
+        self._fit()
+
+    def _fit(self):
+        # this row's own font: on a text size change it is the new one before its fields get theirs
+        w = self.fontMetrics().horizontalAdvance('-000.00') + 30
+        for s in self.spins:
+            s.setMinimumWidth(w)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.FontChange:
+            self._fit()
+            QTimer.singleShot(0, self._fit)
 
 
 class StageTree(QTreeWidget):
@@ -138,11 +328,13 @@ class Props(QScrollArea):
         super().__init__()
         self.win = win
         self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.stack = QStackedWidget()
         self.setWidget(self.stack)
         self.forms = {}
         self._updating = False
         self._make()
+        keep_words(self)
 
     @property
     def ed(self):
@@ -151,7 +343,7 @@ class Props(QScrollArea):
     def _page(self, key, title, hint=''):
         w = QWidget()
         v = QVBoxLayout(w)
-        t = QLabel(title)
+        t = Wrap(title)
         t.setObjectName('title')
         v.addWidget(t)
         if hint:
@@ -171,13 +363,12 @@ class Props(QScrollArea):
         v.addStretch(1)
         # ---- part
         v = self._page('part', 'Model part')
-        self.part_info = QLabel()
-        self.part_info.setWordWrap(True)
+        self.part_info = Wrap()
         self.part_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(self.part_info)
         g = QGroupBox('Drawing (model.xmb)')
-        f = QFormLayout(g)
-        self.layer = QComboBox()
+        f = form(g)
+        self.layer = narrow(QComboBox())
         self.layer.addItem('(keep its own)', None)
         for k, (label, _ls, dr, _o) in enumerate(ST.LAYERS):
             self.layer.addItem('%s (draw range %d)' % (label, dr), k)
@@ -204,17 +395,11 @@ class Props(QScrollArea):
         f.addRow('', b)
         v.addWidget(g)
         g = QGroupBox('Move / rotate / scale the model')
-        f = QFormLayout(g)
+        f = form(g)
         self.tx, self.ty, self.tz = spin(tip='move x'), spin(tip='move y'), spin(tip='move z (depth)')
-        row = QHBoxLayout()
-        for s in (self.tx, self.ty, self.tz):
-            row.addWidget(s)
-        f.addRow('Move x, y, z', row)
+        f.addRow('Move x, y, z', Spins(self.tx, self.ty, self.tz))
         self.rx, self.ry, self.rz = (spin(-360, 360, 1, 5, 'rotate about %s (degrees)' % a) for a in 'xyz')
-        row = QHBoxLayout()
-        for s in (self.rx, self.ry, self.rz):
-            row.addWidget(s)
-        f.addRow('Rotate x, y, z', row)
+        f.addRow('Rotate x, y, z', Spins(self.rx, self.ry, self.rz))
         self.sc = spin(0.001, 1000, 3, 0.1, 'scale')
         self.sc.setValue(1.0)
         f.addRow('Scale', self.sc)
@@ -227,25 +412,19 @@ class Props(QScrollArea):
         b.clicked.connect(self._transform)
         f.addRow('', b)
         v.addWidget(g)
-        row = QHBoxLayout()
-        for text, fn, tip in (('Collision from it', lambda: self.win.act_slice.trigger(),
-                               'Cut the model at z = 0 into collision lines'),
-                              ('Copy as background', lambda: self.win.background_copy(),
-                               'A copy of this part on a background layer'),
-                              ('Rename...', lambda: self.win.rename_part(), 'Rename the folder'),
-                              ('Delete', lambda: self.win.delete_selection(), 'Delete the part (Del)')):
-            b = QPushButton(text)
-            b.setToolTip(tip)
-            b.clicked.connect(fn)
-            row.addWidget(b)
-        v.addLayout(row)
+        row, _b = buttons((('Collision from it', lambda: self.win.act_slice.trigger(),
+                            'Cut the model at z = 0 into collision lines'),
+                           ('Copy as background', lambda: self.win.background_copy(),
+                            'A copy of this part on a background layer'),
+                           ('Rename...', lambda: self.win.rename_part(), 'Rename the folder'),
+                           ('Delete', lambda: self.win.delete_selection(), 'Delete the part (Del)')))
+        v.addWidget(row)
         v.addStretch(1)
         # ---- collision (whole)
         v = self._page('collision', 'Collision')
-        self.col_info = QLabel()
-        self.col_info.setWordWrap(True)
+        self.col_info = Wrap()
         v.addWidget(self.col_info)
-        f = QFormLayout()
+        f = form()
         self.col_name = QLineEdit()
         self.col_name.setToolTip('Its name (COL_00_...); the subname follows')
         self.col_name.editingFinished.connect(self._rename_col)
@@ -254,7 +433,7 @@ class Props(QScrollArea):
         self.col_drop.setToolTip('Fighters can stand on it and drop through it (press down)')
         self.col_drop.clicked.connect(lambda on: self._run(lambda: self.ed.set_drop_through(self._ci(), on)))
         f.addRow('', self.col_drop)
-        self.col_kind = QComboBox()
+        self.col_kind = narrow(QComboBox())
         for k, n, t in C.KINDS:
             self.col_kind.addItem('%s (0x%02X)%s' % (n, k, '' if t == 1.0 else ', traction %.1f' % t), k)
         self.col_kind.setToolTip('The surface of every line of it (footstep sounds, effects, ice, damage)')
@@ -262,28 +441,20 @@ class Props(QScrollArea):
             self._ci(), range(C.line_count(self.ed.col(self._ci()))), self.col_kind.currentData())))
         f.addRow('Surface (all lines)', self.col_kind)
         v.addLayout(f)
-        row = QHBoxLayout()
-        for text, fn, tip in (('Auto normals', lambda: self.ed.auto_normals(self._ci()),
-                               'Normals worked out from the points (out of a closed outline, up for a platform)'),
-                              ('Flip all', lambda: self.ed.flip_all(self._ci()), 'Flip every line\'s normal'),
-                              ('Close outline', lambda: self.ed.close_collision(self._ci()),
-                               'Join the last point to the first')):
-            b = QPushButton(text)
-            b.setToolTip(tip)
-            b.clicked.connect(lambda _c=False, fn=fn: self._run(fn))
-            row.addWidget(b)
-        v.addLayout(row)
-        b = QPushButton('Delete collision')
-        b.clicked.connect(lambda: self._run(lambda: self.ed.delete_collision(self._ci())))
-        v.addWidget(b)
+        row, _b = buttons([(text, lambda _c=False, fn=fn: self._run(fn), tip) for text, fn, tip in (
+            ('Auto normals', lambda: self.ed.auto_normals(self._ci()),
+             'Normals worked out from the points (out of a closed outline, up for a platform)'),
+            ('Flip all', lambda: self.ed.flip_all(self._ci()), 'Flip every line\'s normal'),
+            ('Close outline', lambda: self.ed.close_collision(self._ci()), 'Join the last point to the first'),
+            ('Delete collision', lambda: self.ed.delete_collision(self._ci()), 'Delete the whole collision'))])
+        v.addWidget(row)
         v.addStretch(1)
         # ---- line
         v = self._page('line', 'Collision line')
-        self.line_info = QLabel()
-        self.line_info.setWordWrap(True)
+        self.line_info = Wrap()
         v.addWidget(self.line_info)
-        f = QFormLayout()
-        self.kind = QComboBox()
+        f = form()
+        self.kind = narrow(QComboBox())
         for k, n, t in C.KINDS:
             self.kind.addItem('%s (0x%02X)%s' % (n, k, '' if t == 1.0 else ', traction %.1f' % t), k)
         self.kind.setToolTip('The line\'s surface (material byte 3)')
@@ -301,42 +472,33 @@ class Props(QScrollArea):
                                                                                        L.NO_WALL_JUMP, on)))
         f.addRow('', self.nowall)
         self.nx, self.ny = spin(-1, 1, 4, 0.05, 'normal x'), spin(-1, 1, 4, 0.05, 'normal y')
-        row = QHBoxLayout()
-        row.addWidget(self.nx)
-        row.addWidget(self.ny)
+        nrow = Spins(self.nx, self.ny)
         b = QPushButton('Set')
+        b.setToolTip('Set the normal to these x, y')
         b.clicked.connect(lambda: self._run(lambda: self.ed.set_normal(self._ci(), self._li(), self.nx.value(),
                                                                        self.ny.value())))
-        row.addWidget(b)
-        f.addRow('Normal x, y', row)
-        row = QHBoxLayout()
-        b = QPushButton('Flip normal')
-        b.setToolTip('Point the normal the other way (N)')
-        b.clicked.connect(lambda: self._run(lambda: self.ed.flip_normal(self._ci(), self._li())))
-        row.addWidget(b)
-        b = QPushButton('Split line')
-        b.setToolTip('Add a point in its middle (Insert)')
-        b.clicked.connect(lambda: self._run(lambda: self.ed.insert_vertex(self._ci(), self._li())))
-        row.addWidget(b)
-        b = QPushButton('Delete line')
-        b.clicked.connect(lambda: self._run(lambda: self.ed.delete_line(self._ci(), self._li())))
-        row.addWidget(b)
-        f.addRow('', row)
+        nrow.layout().addWidget(b)
+        f.addRow('Normal x, y', nrow)
+        row, _b = buttons((
+            ('Flip normal', lambda: self._run(lambda: self.ed.flip_normal(self._ci(), self._li())),
+             'Point the normal the other way (N)'),
+            ('Split line', lambda: self._run(lambda: self.ed.insert_vertex(self._ci(), self._li())),
+             'Add a point in its middle (Insert)'),
+            ('Delete line', lambda: self._run(lambda: self.ed.delete_line(self._ci(), self._li())),
+             'Delete the line (Del)')))
+        f.addRow(row)
         self.p0x, self.p0y, self.p1x, self.p1y = (spin(tip=t) for t in ('start x', 'start y', 'end x', 'end y'))
         for a, b2, k in ((self.p0x, self.p0y, 0), (self.p1x, self.p1y, 1)):
-            row = QHBoxLayout()
-            row.addWidget(a)
-            row.addWidget(b2)
             a.valueChanged.connect(lambda _v, k=k: self._line_point(k))
             b2.valueChanged.connect(lambda _v, k=k: self._line_point(k))
-            f.addRow('Start x, y' if k == 0 else 'End x, y', row)
+            f.addRow('Start x, y' if k == 0 else 'End x, y', Spins(a, b2))
         v.addLayout(f)
         v.addStretch(1)
         # ---- vertex
         v = self._page('vertex', 'Collision point')
-        self.v_info = QLabel()
+        self.v_info = Wrap()
         v.addWidget(self.v_info)
-        f = QFormLayout()
+        f = form()
         self.vx, self.vy = spin(tip='point x'), spin(tip='point y')
         self.vx.valueChanged.connect(self._vertex)
         self.vy.valueChanged.connect(self._vertex)
@@ -349,7 +511,7 @@ class Props(QScrollArea):
         v.addStretch(1)
         # ---- spawn / respawn
         v = self._page('point', 'Spawn point')
-        f = QFormLayout()
+        f = form()
         self.px, self.py = spin(tip='x'), spin(tip='y')
         self.px.valueChanged.connect(self._point)
         self.py.valueChanged.connect(self._point)
@@ -362,7 +524,7 @@ class Props(QScrollArea):
         v.addStretch(1)
         # ---- box
         v = self._page('box', 'Box')
-        f = QFormLayout()
+        f = form()
         self.bl, self.br, self.bt, self.bb = (spin(tip=t) for t in ('left', 'right', 'top', 'bottom'))
         for s, t in ((self.bl, 'Left'), (self.br, 'Right'), (self.bt, 'Top'), (self.bb, 'Bottom')):
             s.valueChanged.connect(self._box)
@@ -371,8 +533,7 @@ class Props(QScrollArea):
         v.addStretch(1)
         # ---- item spawner
         v = self._page('item', 'Item spawner')
-        self.item_info = QLabel()
-        self.item_info.setWordWrap(True)
+        self.item_info = Wrap()
         v.addWidget(self.item_info)
         v.addStretch(1)
 
