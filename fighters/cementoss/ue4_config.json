@@ -7,6 +7,8 @@
  "fold": ["hip", "spine"],
  "drop_under": ["face"],
  "keep": ["L_eye", "R_eye", "jaw_A"],
+ "_keep_late": "v3.2 (the user): MHUR's face rig restored after v1's 81 bones (fighters/cementoss/README.md v3.2): the eyelids, cheeks and lips (every face bone a vertex or an fa pose moves) and the alternate-geometry type bones; not the eyebrows / nose / tongue / lower teeth (no vertices) or T_teeth (never moves)",
+ "keep_late": ["LI_eyelid", "LT_eyelid_A", "LT_eyelid_B", "LT_eyelid_C", "LT_eyelid_D", "LO_eyelid", "LU_eyelid_A", "LU_eyelid_B", "LU_eyelid_C", "LU_eyelid_D", "RI_eyelid", "RT_eyelid_A", "RT_eyelid_B", "RT_eyelid_C", "RT_eyelid_D", "RO_eyelid", "RU_eyelid_A", "RU_eyelid_B", "RU_eyelid_C", "RU_eyelid_D", "L_cheek_A", "L_cheek_B", "L_cheek_C", "L_cheek_D", "R_cheek_A", "R_cheek_B", "R_cheek_C", "R_cheek_D", "T_lip", "LT_lip_A", "LT_lip_B", "LT_lip_C", "LT_lip_D", "RT_lip_A", "RT_lip_B", "RT_lip_C", "RT_lip_D", "U_lip", "LU_lip_A", "LU_lip_B", "LU_lip_C", "RU_lip_A", "RU_lip_B", "RU_lip_C", "eyetype_A", "eyetype_B", "eyetype_C", "eyetype_D", "facetype_X", "mouthtype_A", "mouthtype_B", "wrinkle"],
  "dirs": {
   "HipN": ["WaistN", "waist"],
   "LLegJ": ["LKneeJ", "L_knee"], "LKneeJ": ["LFootJ", "L_ankle"], "LFootJ": ["LToeN", "L_toe"],

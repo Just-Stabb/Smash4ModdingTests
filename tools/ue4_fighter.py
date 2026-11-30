@@ -264,7 +264,9 @@ class Skeleton:
         self.ue_parent = {n: (psk.names[p] if p >= 0 else None) for n, p in zip(psk.names, psk.parent)}
         self.ue_local = {n: (q, t) for n, _p, q, t in psk.bones}
         keepset = set(cfg['keep'])
-        self.kept = [n for n in psk.names if n in keepset or not self._dropped(n, cfg.get('drop_under', ()))]
+        late = set(cfg.get('keep_late', ())) & set(psk.names)
+        self.kept = [n for n in psk.names if n not in late and
+                     (n in keepset or not self._dropped(n, cfg.get('drop_under', ())))]
         bones = []
         index = {}
         std_src = dict(STANDARD)
@@ -305,6 +307,14 @@ class Skeleton:
                 b = bb[b][1]
             bones.append([name, self.std[bname[b]], zlib.crc32((name + '#jtb').encode()) & 0xFFFFFFFF, None])
             self.own.append(name)
+        # cfg 'keep_late': bones kept after all the others (their parents kept before them), so the earlier bones keep
+        # their indices (Cementoss v3.2: the face rig's bones restored after v1's skeleton)
+        for n in [n for n in psk.names if n in late]:
+            p = self.ue_parent[n]
+            while p is not None and p not in index:
+                p = self.ue_parent[p]
+            index[n] = len(bones)
+            bones.append([n, index[p] if p is not None else 0, zlib.crc32(n.encode()) & 0xFFFFFFFF, n])
         assert len(set(b[2] for b in bones)) == len(bones), 'bone hash collision'
         self.bones = bones
         self.by_name = {b[0]: i for i, b in enumerate(bones)}
