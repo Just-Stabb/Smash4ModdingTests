@@ -13,6 +13,10 @@
 //          moves its vertices to the box every time after (one vertex move each, so riders are carried).
 //          Read: 0 none, 1 live (the box as asked), 2 live and a fighter was pushed out of it this frame (v2.2:
 //          growth never stops for a fighter; v2's "held"), 3 refused (no room, or CEM_MAX boxes alive).
+//          v3.1 (cem9): 4 = a ramp: one floor line (not drop-through) between (X0, Y0) and (X1, Y1) as written (not
+//          sorted into a box), at any slope; made left to right so its normal points up.
+//      CEM_BELT (0x3E6, v3.1 cem9): a ramp's belt speed, units a frame along it (+ toward (X1, Y1)): each CEM_OP 4
+//          write moves its line by the game's own vertex moves so that riders are carried that far (cem_move_belt).
 //      CEM_FREE (0x3E0): read: how many more boxes fit now (the pools' free room past a margin, the table's).
 //      CEM_LIVE (0x3E1): read: boxes alive (all objects).
 //    The safety pass (solid boxes): every live fighter's position (feet) against the new box; one standing on top
@@ -48,6 +52,7 @@ typedef void (*remove_t)(u32 mgr, u32 *handle);
 typedef u32 (*acc_of_t)(u32 wm);
 #define G_CREATE ((create_t)0x02D49F2Cu)
 #define G_VMOVE ((vmove_t)0x02D5D668u)
+#define G_VSET ((vmove_t)0x02D5D5F0u)      // v3.1: the same, a teleport (previous = current = xy: carries nobody)
 #define G_RECALC ((recalc_t)0x02D5C3F4u)
 #define G_REMOVE ((remove_t)0x02D4A27Cu)
 #define LAYER_SRC 0x100D3078u          // the article maker's area-bit -> layer table (0x02AC2C10: its copy 0x1049636C)
@@ -65,6 +70,9 @@ u32 cem_acc_of = 0;
 #define K_SOLID 1
 #define K_PASS 2
 #define K_SLAB 3          // v2.3+ (bug 25): a solid box whose top is drop-through (gamma's slab)
+#define K_RAMP 4          // v3.1 (cem9): one sloped floor line from (X0, Y0) to (X1, Y1) as written (his up special's
+                          // stairs): not drop-through (his stick down walks down them), made left to right (its normal
+                          // up), grown by moving its vertices
 #define ST_NONE 0
 #define ST_LIVE 1
 #define ST_HELD 2
@@ -80,7 +88,8 @@ typedef struct {
     float box[4];      // applied
     u32 seen;          // cem_frame at its last op
     u32 status;
-    u32 pad[2];
+    float belt;        // v3.1 (cem9): a ramp's belt speed (CEM_BELT: units a frame along it, + toward (X1, Y1))
+    u32 pad;
 } cem_ent;
 
 cem_ent cem_tab[CEM_N];
@@ -117,6 +126,7 @@ static cem_ent *cem_find(u32 wm, int make)
     fr->req[0] = fr->req[1] = fr->req[2] = fr->req[3] = 0.0f;
     fr->box[0] = fr->box[1] = fr->box[2] = fr->box[3] = 0.0f;
     fr->seen = cem_frame;
+    fr->belt = 0.0f;
     return fr;
 }
 
@@ -138,7 +148,7 @@ static int cem_room(u32 mgr, u32 kind, int n)
     s32 l = (s32)W32(mgr + 0x28) - (s32)W32(mgr + 0x2C);
     s32 v = (s32)W32(mgr + 0x40) - (s32)W32(mgr + 0x44);
     s32 h = (s32)W32(mgr + 0x78) - (s32)W32(mgr + 0x7C);
-    s32 nl = kind != K_PASS ? 4 : 1, nv = kind != K_PASS ? 5 : 2;
+    s32 nl = kind != K_PASS && kind != K_RAMP ? 4 : 1, nv = kind != K_PASS && kind != K_RAMP ? 5 : 2;
     return g >= MARGIN_G + n && h >= MARGIN_G + n && l >= MARGIN_L + nl * n && v >= MARGIN_V + nv * n;
 }
 
@@ -178,6 +188,12 @@ static int cem_verts(u32 kind, const float *b, float *v)
         v[2] = b[2]; v[3] = b[3];
         return 2;
     }
+    if (kind == K_RAMP) {                   // v3.1: the two points, the left one first (the up normal)
+        int sw = b[2] < b[0];
+        v[0] = sw ? b[2] : b[0]; v[1] = sw ? b[3] : b[1];
+        v[2] = sw ? b[0] : b[2]; v[3] = sw ? b[1] : b[3];
+        return 2;
+    }
     // v2.5 (the user's bug 35: the slab's left end couldn't be rolled off, its right end could): the top is the middle
     // line, both its ends shared with a side (Mario Maker's order made it the last line: its right end shared with
     // the right side, its left end the closing copy of vertex 0, joined to nothing): left side up, top, right side
@@ -199,6 +215,32 @@ static void cem_norm(float *b)
         b[2] = b[0] + MIN_SIZE;
     if (b[3] - b[1] < MIN_SIZE)
         b[3] = b[1] + MIN_SIZE;
+}
+
+// v3.1: a ramp never shorter than MIN_SIZE (its tip moved out along its slope, else to the right)
+static void cem_ramp_len(float *b)
+{
+    float dx = b[2] - b[0], dy = b[3] - b[1];
+    if (dx * dx + dy * dy >= MIN_SIZE * MIN_SIZE)
+        return;
+    b[2] = b[0] + MIN_SIZE;
+    b[3] = b[1];
+}
+
+// the unit normal of the line v[0..1] -> v[2..3] (left to right), turned up: (-dy, dx) / length, by Newton's square root
+static void cem_ramp_normal(const float *v, float *n)
+{
+    float dx = v[2] - v[0], dy = v[3] - v[1], l2 = dx * dx + dy * dy, r = 1.0f;
+    int k;
+    if (l2 <= 0.0f) {
+        n[0] = 0.0f; n[1] = 1.0f;
+        return;
+    }
+    r = l2 > 1.0f ? l2 : 1.0f;
+    for (k = 0; k < 24; k++)
+        r = 0.5f * (r + l2 / r);                    // sqrt(l2)
+    n[0] = -dy / r;
+    n[1] = dx / r;
 }
 
 static u32 cem_posture(u32 ent)
@@ -309,6 +351,32 @@ static void cem_move(cem_ent *e, const float *b)
     G_RECALC(e->ground);
 }
 
+// v3.1 (cem9): a ramp's belt. Each vertex first teleported to where it should be less the belt (along the line), then
+// moved there: the line stays put, but its vertices' previous positions lie the belt behind the current ones, which is
+// what a moving ground looks like to the fighters' ground correction (a vertex move copies current to previous; riders
+// follow current - previous: the Parabeetle's, the pillars' carry). Everyone standing on it is carried the belt along
+// it each frame, their own movement on top: a conveyor made of the game's own moving-ground carry.
+static void cem_move_belt(cem_ent *e, const float *b)
+{
+    float v[4], w[2], d[2], n[2];
+    int i;
+    cem_verts(K_RAMP, b, v);
+    cem_ramp_normal(v, n);                  // (-dy, dx) / len: the direction left to right is (n[1], -n[0])
+    d[0] = n[1];
+    d[1] = -n[0];
+    if (b[2] < b[0]) {                      // the belt's + is toward (X1, Y1): right to left here
+        d[0] = -d[0];
+        d[1] = -d[1];
+    }
+    for (i = 0; i < 2; i++) {
+        w[0] = v[2 * i] - d[0] * e->belt;
+        w[1] = v[2 * i + 1] - d[1] * e->belt;
+        G_VSET(e->ground, i, w);
+        G_VMOVE(e->ground, i, &v[2 * i]);
+    }
+    G_RECALC(e->ground);
+}
+
 static u32 cem_apply(cem_ent *e, u32 kind)
 {
     u32 mgr = W32(MGR_PTR);
@@ -330,13 +398,16 @@ static u32 cem_apply(cem_ent *e, u32 kind)
     }
     for (i = 0; i < 4; i++)
         b[i] = e->req[i];
-    cem_norm(b);
+    if (kind == K_RAMP)
+        cem_ramp_len(b);
+    else
+        cem_norm(b);
     if (kind == K_SOLID)
         held = cem_safety(b, e->handle ? e->box : 0);   // pushes (v2.2): the box is made / grown as asked
     else if (!e->handle)
         held = cem_carry(b);                            // a platform / slab made at his feet carries him up: only as it
                                                         // is made (v2.4, bug 25: one who dropped into it isn't put back)
-    if (b[2] - b[0] < MIN_SIZE || b[3] - b[1] < MIN_SIZE) {
+    if (kind != K_RAMP && (b[2] - b[0] < MIN_SIZE || b[3] - b[1] < MIN_SIZE)) {
         if (!e->handle)
             return e->status = ST_HELD;
         for (i = 0; i < 4; i++)
@@ -352,6 +423,9 @@ static u32 cem_apply(cem_ent *e, u32 kind)
         if (kind == K_PASS) {
             normals[0] = 0.0f; normals[1] = 1.0f;
             attrs[0] = 0x2000;                          // drop-through
+        } else if (kind == K_RAMP) {
+            cem_ramp_normal(v, normals);                // v3.1: up, square to the slope
+            attrs[0] = 0x800;                           // a floor (the solid box's top's), not drop-through
         } else {
             normals[0] = -1.0f; normals[1] = 0.0f; attrs[0] = 0x200;   // left side
             normals[2] = 0.0f; normals[3] = 1.0f; attrs[1] = kind == K_SLAB ? 0x800 | 0x2000 : 0x800;  // the top (a slab's
@@ -369,6 +443,8 @@ static u32 cem_apply(cem_ent *e, u32 kind)
         e->kind = kind;
         cem_live++;
         cem_count[0]++;
+    } else if (kind == K_RAMP && e->belt != 0.0f) {
+        cem_move_belt(e, b);
     } else {
         cem_move(e, b);
     }
@@ -384,8 +460,19 @@ float cem_var(u32 wm, u32 idx, u32 write, float val)
 {
     cem_ent *e;
     int op;
-    if (idx >= 0x3E2)
+    if (idx >= 0x3E2 && idx <= 0x3E5)
         return cem_hud_var(wm, idx, write, val);
+    if (idx == 0x3E6) {                                 // v3.1: CEM_BELT, a ramp's belt speed
+        e = cem_find(wm, write != 0);
+        if (!e)
+            return 0.0f;
+        if (write) {
+            e->belt = val;
+            e->seen = cem_frame;
+            return val;
+        }
+        return e->belt;
+    }
     if (idx == 0x3E0)
         return (float)cem_free_boxes();
     if (idx == 0x3E1)
@@ -405,7 +492,7 @@ float cem_var(u32 wm, u32 idx, u32 write, float val)
         if (!write)
             return (float)e->status;
         op = (int)val;
-        if (op == K_SOLID || op == K_PASS || op == K_SLAB)
+        if (op == K_SOLID || op == K_PASS || op == K_SLAB || op == K_RAMP)
             return (float)cem_apply(e, (u32)op);
         cem_drop(e);
         e->wm = 0;                                      // the entry freed
@@ -474,18 +561,18 @@ typedef void (*colour_t)(u32 clip, const void *ctf);
 
 typedef struct {
     u32 wm;
-    u32 word[3];
+    u32 word[4];                        // v3.1 (cem9): the 4th, CEM_HUD_U (the up special's cooldown)
     u32 seen;
 } cem_hud_ent;
 cem_hud_ent cem_hud[8];
-u32 cem_atoms[8];
+u32 cem_atoms[9];
 #define FILL_STEPS 16
 // the last frame each clip was sent to (slot x skill x {picture, reload, magazine, level}: tests, a future diag)
-u32 cem_shown[8][3][4];
+u32 cem_shown[8][4][4];
 
 static const char *const HUD_NAMES[] = {"cemhud_mc", "cem_sk0_mc", "cem_sk1_mc", "cem_sk2_mc", "cem_ic_mc",
-                                        "cem_sw_mc", "cem_n_mc", "cem_lv_mc"};
-static const u8 HUD_LEN[] = {9, 10, 10, 10, 9, 9, 8, 9};
+                                        "cem_sw_mc", "cem_n_mc", "cem_lv_mc", "cem_sk3_mc"};
+static const u8 HUD_LEN[] = {9, 10, 10, 10, 9, 9, 8, 9, 10};
 // colour transforms {mul A R G B (0 - 100), add A R G B (s16)}
 static const u8 CTF_ON[12] = {100, 100, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0};
 // v2.4 (the user's bug 26: slightly more transparent): the whole skill HUD at 75 % (alpha first)
@@ -505,7 +592,7 @@ static cem_hud_ent *hud_find(u32 wm, int make)
     if (!make)
         return 0;
     old->wm = wm;
-    old->word[0] = old->word[1] = old->word[2] = 0;
+    old->word[0] = old->word[1] = old->word[2] = old->word[3] = 0;
     return old;
 }
 
@@ -625,6 +712,19 @@ void cem_panel(u32 panel)
             hud_goto(sw, cem_sweep_frame(w), &cem_shown[i][k][1]);
             hud_goto(n, cem_fill_frame(w), &cem_shown[i][k][2]);
             hud_goto(lv, level, &cem_shown[i][k][3]);
+        }
+        // v3.1 (cem9): the up special's entry, cem_sk3_mc (MHUR's special-action picture, no magazine): its picture
+        // dimmed while the cooldown runs, the reload bar the cooldown left (CEM_HUD_U: 64 x the part left, 0 - 100)
+        {
+            u32 sk = hud_child(hud, 8), w = h ? h->word[3] : 0, ic, sw;
+            if (sk) {
+                ic = hud_child(sk, 4);
+                sw = hud_child(sk, 5);
+                hud_goto(ic, 1, &cem_shown[i][3][0]);
+                if (ic)
+                    ((colour_t)FLX_COLOUR)(ic, (w / 64) % 101 ? CTF_DIM : CTF_ON);
+                hud_goto(sw, cem_sweep_frame(w), &cem_shown[i][3][1]);
+            }
         }
     }
 }

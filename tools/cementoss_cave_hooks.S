@@ -10,11 +10,11 @@
         .globl cem_panel_hook
 
 # --- from hv_var's hvv_zero (inside user_entry's frame: r31 WorkModule, r30 index, r29 write, the written float at
-#     0x18(r1)); ours 0x3DB - 0x3E1, the rest to the previous chain
+#     0x18(r1)); ours 0x3DB - 0x3E6 (v3.1: 0x3E5 the up special HUD word, 0x3E6 a ramp belt), the rest to the previous chain
 cem_var_hook:
         cmplwi 30, 0x3DB
         blt 1f
-        cmplwi 30, 0x3E4
+        cmplwi 30, 0x3E6
         bgt 1f
         mr 3, 31
         mr 4, 30

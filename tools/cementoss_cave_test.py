@@ -186,8 +186,15 @@ def find_user_entry(img):
 
 
 def main():
+    over = None
+    if '--over' in sys.argv:                # v3.1: BASE already has the cave (cem8), PREV its args: seen as before it
+        i = sys.argv.index('--over')
+        over = sys.argv[i + 1]
+        del sys.argv[i:i + 2]
     base, patched = sys.argv[1], sys.argv[2]
     bimg, pimg = K.Image(base), K.Image(patched)
+    if over:
+        bimg = C.OverImage(bimg, over)
     words, info = C.build(bimg)
     syms = info['syms']
     # ---- words
@@ -360,6 +367,80 @@ def main():
     check('platform: the ray meets it', ray(25, 20, 25, 0), (25.0, 10.1))
     check('platform: the solid-ground ray (passable left out) does not', ray(25, 20, 25, 0, solid=True), None)
     check('live: CEM_LIVE 2', var('CEM_LIVE'), 2.0)
+    # ---- v3.1 (cem9): the ramp (CEM_OP 4): one floor line at 40 degrees, not drop-through, grown along its slope
+    WM8 = e.alloc(0x40, b'\0')
+    import math as _m
+    c40, s40 = _m.cos(_m.radians(40)), _m.sin(_m.radians(40))
+    for n, v in (('CEM_X0', 40), ('CEM_Y0', 0), ('CEM_X1', 40 + 10 * c40), ('CEM_Y1', 10 * s40)):
+        var(n, v, WM8)
+    check('ramp: CEM_OP 4 -> 1', var('CEM_OP', 4, WM8), 1.0)
+    g8 = e.w(ent_of(WM8) + 8)
+    nx, ny = round(-s40, 3), round(c40, 3)
+    check('ramp: one line, a floor (0x800), length 10, its normal up and square to the 40-degree slope', lines(g8),
+          [('800', 10.0, nx, ny)])
+    check('ramp: 2 vertices / 1 line more', used(), (3, 3, 6, 9))
+    check('ramp: its two points as written', [v[:2] for v in verts(g8)], [(40.0, 0.0), (round(40 + 10 * c40, 3),
+                                                                                round(10 * s40, 3))])
+    hit = ray(40 + 5 * c40, 20, 40 + 5 * c40, -5)
+    # (the ray stops a little off the line, as on the platform's 10.1: within 0.25 above y = 5 sin 40 on the slope)
+    hs = ray(40 + 5 * c40, 20, 40 + 5 * c40, -5, solid=True)
+    check('ramp: the ray from above meets it half way up (y = 5 sin 40, the stop within 0.25 above)',
+          bool(hit) and abs(hit[0] - (40 + 5 * c40)) < 0.1 and 0 <= hit[1] - 5 * s40 < 0.25, True)
+    check('ramp: the solid-ground ray (passable left out) meets it too: not drop-through', hs == hit, True)
+    check('ramp: nothing from below (a floor line is one-sided)', ray(40 + 5 * c40, -5, 40 + 5 * c40, 20) is None or
+          ray(40 + 5 * c40, -5, 40 + 5 * c40, 20, solid=True) is None, True)
+    for n, v in (('CEM_X1', 40 + 30 * c40), ('CEM_Y1', 30 * s40)):
+        var(n, v, WM8)
+    check('ramp: grown to 30 along the slope (its tip moved, its base kept)', (var('CEM_OP', 4, WM8),
+          [v[:2] for v in verts(g8)], lines(g8)), (1.0, [(40.0, 0.0), (round(40 + 30 * c40, 3), round(30 * s40, 3))],
+                                                   [('800', 30.0, nx, ny)]))
+    check('ramp: read back (CEM_X1, CEM_Y1)', (var('CEM_X1', None, WM8), var('CEM_Y1', None, WM8)),
+          (round(40 + 30 * c40, 4), round(30 * s40, 4)))
+    WM9 = e.alloc(0x40, b'\0')
+    for n, v in (('CEM_X0', 120), ('CEM_Y0', 0), ('CEM_X1', 120 - 10 * c40), ('CEM_Y1', 10 * s40)):
+        var(n, v, WM9)
+    check('ramp, built to the left: made left to right, its normal up (+x side)', (var('CEM_OP', 4, WM9),
+          [v[:2] for v in verts(e.w(ent_of(WM9) + 8))], lines(e.w(ent_of(WM9) + 8))),
+          (1.0, [(round(120 - 10 * c40, 3), round(10 * s40, 3)), (120.0, 0.0)], [('800', 10.0, round(s40, 3), ny)]))
+    # the belt (CEM_BELT, 0x3E6): the line stays put, each vertex's previous position the belt behind its current one
+    # (the game's moving-ground carry: a vertex move copies current to previous, riders follow current - previous)
+    var('CEM_BELT', 0.84, WM8)
+    check('belt: CEM_BELT reads back', var('CEM_BELT', None, WM8), 0.84)
+    check('belt: CEM_OP 4 with the same points -> 1', var('CEM_OP', 4, WM8), 1.0)
+    tip = (round(40 + 30 * c40, 3), round(30 * s40, 3))
+    vb = verts(g8)
+    check('belt: the line kept (current = the points, length 30, normal up)', ([v[:2] for v in vb], lines(g8)),
+          ([(40.0, 0.0), tip], [('800', 30.0, nx, ny)]))
+    check('belt: each vertex\'s previous 0.84 behind along the slope (up it: + toward (X1, Y1))',
+          [(round(v[0] - v[2], 3), round(v[1] - v[3], 3)) for v in vb],
+          [(round(0.84 * c40, 3), round(0.84 * s40, 3))] * 2)
+    check('belt: the ground marked moved (+0x76)', e.mu.mem_read(g8 + 0x76, 1)[0], 1)
+    var('CEM_BELT', -0.84, WM8)
+    var('CEM_OP', 4, WM8)
+    check('belt: -0.84 carries down the slope (previous above)', [(round(v[0] - v[2], 2), round(v[1] - v[3], 2))
+                                                                  for v in verts(g8)],
+          [(round(-0.84 * c40, 2), round(-0.84 * s40, 2))] * 2)
+    for n, v in (('CEM_X1', 40 + 31 * c40), ('CEM_Y1', 31 * s40)):
+        var(n, v, WM8)
+    var('CEM_BELT', 0.84, WM8)
+    var('CEM_OP', 4, WM8)
+    check('belt while growing: the tip at its new place, every previous the belt behind (no growth in the carry)',
+          [(round(v[0], 3), round(v[1], 3), round(v[0] - v[2], 3), round(v[1] - v[3], 3)) for v in verts(g8)],
+          [(40.0, 0.0, round(0.84 * c40, 3), round(0.84 * s40, 3)),
+           (round(40 + 31 * c40, 3), round(31 * s40, 3), round(0.84 * c40, 3), round(0.84 * s40, 3))])
+    var('CEM_BELT', 0, WM8)
+    var('CEM_OP', 4, WM8)
+    check('belt off: previous = current (nobody carried)', [(round(v[0] - v[2], 3), round(v[1] - v[3], 3))
+                                                            for v in verts(g8)], [(0.0, 0.0)] * 2)
+    var('CEM_BELT', 0.84, WM9)
+    var('CEM_OP', 4, WM9)
+    check('belt on the left-built ramp: + carries toward (X1, Y1) (up it, to the left)',
+          [(round(v[0] - v[2], 3), round(v[1] - v[3], 3)) for v in verts(e.w(ent_of(WM9) + 8))],
+          [(round(-0.84 * c40, 3), round(0.84 * s40, 3))] * 2)
+    for w_ in (WM8, WM9):
+        var('CEM_OP', 0, w_)
+    frame()
+    check('ramp: removed, its line / vertices freed', used(), (2, 2, 5, 7))
     # ---- remove
     check('remove: CEM_OP 0 -> 0', var('CEM_OP', 0, WM2), 0.0)
     check('remove: the ground off at once (masks 0)', '%08X%08X' % (e.w(g2 + 0x68), e.w(g2 + 0x6C)), '0' * 16)
@@ -562,10 +643,10 @@ def hud_checks(e, syms, ue, var):
         hud = clip()
         children[(root, 'cemhud_mc')] = hud
         named[(i, 'hud')] = hud
-        for k in range(3):
+        for k in range(4):
             sk = clip()
             children[(hud, 'cem_sk%d_mc' % k)] = sk
-            for c in ('cem_ic_mc', 'cem_sw_mc', 'cem_n_mc', 'cem_lv_mc'):
+            for c in ('cem_ic_mc', 'cem_sw_mc', 'cem_n_mc', 'cem_lv_mc')[:2 if k == 3 else 4]:
                 children[(sk, c)] = named[(i, k, c)] = clip()
         if i == 0:
             wm0 = wm
@@ -573,22 +654,26 @@ def hud_checks(e, syms, ue, var):
     var('CEM_HUD_A', 3 + 8 * 5 + 64 * 50 + 12928 * 4, wm=wm0)
     var('CEM_HUD_B', 0 + 8 * 1 + 64 * 100 + 6464 + 12928 * 9, wm=wm0)
     var('CEM_HUD_G', 2 + 8 * 2 + 12928 * 1, wm=wm0)
+    var('CEM_HUD_U', 64 * 25, wm=wm0)       # v3.1: the up special's cooldown, a quarter left
     e.call(syms['cem_panel'], panel, count=2000000)
     got = {c[1]: c[2] for c in calls if c[0] == 'goto'}
     want = {named[(0, 0, 'cem_ic_mc')]: 2, named[(0, 0, 'cem_sw_mc')]: 13, named[(0, 0, 'cem_n_mc')]: 11,
             named[(0, 0, 'cem_lv_mc')]: 4, named[(0, 1, 'cem_ic_mc')]: 3, named[(0, 1, 'cem_sw_mc')]: 25,
             named[(0, 1, 'cem_n_mc')]: 1, named[(0, 1, 'cem_lv_mc')]: 9, named[(0, 2, 'cem_ic_mc')]: 1,
-            named[(0, 2, 'cem_sw_mc')]: 1, named[(0, 2, 'cem_n_mc')]: 17, named[(0, 2, 'cem_lv_mc')]: 1}
+            named[(0, 2, 'cem_sw_mc')]: 1, named[(0, 2, 'cem_n_mc')]: 17, named[(0, 2, 'cem_lv_mc')]: 1,
+            named[(0, 3, 'cem_ic_mc')]: 1, named[(0, 3, 'cem_sw_mc')]: 7}
     check('hud panel: his slot\'s clips on their frames (picture variation, reload bar, magazine bar, level)',
           sorted(got.items()), sorted(want.items()))
-    check('hud panel: cemhud_mc shown on his slot, the penalty skill\'s picture dimmed',
-          (('visible', named[(0, 'hud')], 1) in calls,
-           ('colour', named[(0, 1, 'cem_ic_mc')], (100, 45, 45, 50)) in calls), (True, True))
+    check('hud panel: cemhud_mc shown on his slot, the penalty skill\'s picture dimmed, the up special\'s while its '
+          'cooldown runs', (('visible', named[(0, 'hud')], 1) in calls,
+                           ('colour', named[(0, 1, 'cem_ic_mc')], (100, 45, 45, 50)) in calls,
+                           ('colour', named[(0, 3, 'cem_ic_mc')], (100, 45, 45, 50)) in calls), (True, True, True))
+    check('hud: CEM_HUD_U reads back (0x3E5)', var('CEM_HUD_U', None, wm=wm0), 64 * 25.0)
     check('hud panel: the Mario slot untouched', [c for c in calls if c[1] in [v for k, v in named.items()
                                                                             if k[0] == 1]], [])
     n = len(calls)
     e.call(syms['cem_panel'], panel, count=2000000)
-    check('hud panel: the next frame sends the same frames again (12 gotos: the clips may have been rebuilt)',
+    check('hud panel: the next frame sends the same frames again (14 gotos: the clips may have been rebuilt)',
           sorted((c[1], c[2]) for c in calls[n:] if c[0] == 'goto'), sorted(want.items()))
 
 

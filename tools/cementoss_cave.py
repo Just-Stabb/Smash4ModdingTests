@@ -12,7 +12,9 @@ asserted (the game's, or the previous cave's branch it chains to).
 What it writes:
 - the cave at CAVE (the text region grown to LIMIT: textregion / grow), its tables in its .bss (zero in the RPX);
 - hv_var's hvv_zero (user_entry IDs nothing earlier answers; Line_Test's lt_var holds it now): b cem_var_hook, which
-  takes 0x3DB - 0x3E4 (CEM_X0 ... CEM_HUD_G) and sends the rest to Line_Test as before;
+  takes 0x3DB - 0x3E6 (CEM_X0 ... CEM_HUD_U, CEM_BELT: v3.1's up special word and ramp belt) and sends the rest to Line_Test as before;
+- v3.1 (cem9): CEM_OP 4, a ramp (one sloped floor line: his stairs); --over PREV_ARGS builds over cem8 (its cave
+  replaced word for word);
 - 0x02FF4F18 (bl 0x02D48510, the ground manager's per-frame update): bl cem_frame_hook (the stale-entry sweep first);
 - 0x02D47B28 (the ground manager's init, its first word): b cem_init_hook (the table cleared per stage);
 - the damage panel's update (InfoGadgetDmg vtable +0x3C, a data word): cem_panel_hook, which calls what it pointed at
@@ -90,6 +92,9 @@ VARS = [
                          '(0-100) + 6464 x penalty + 12928 x level (1-9)'),
     (0x3E3, 'CEM_HUD_B', 'Cementoss skill HUD word, beta (side special)'),
     (0x3E4, 'CEM_HUD_G', 'Cementoss skill HUD word, gamma (down special)'),
+    (0x3E5, 'CEM_HUD_U', 'Cementoss skill HUD word, the up special (v3.1, cem9): 64 x the cooldown left (0-100)'),
+    (0x3E6, 'CEM_BELT', 'v3.1 (cem9): a ramp\'s belt speed, units a frame along it (+ toward X1, Y1): its riders carried '
+                        'by the game\'s moving-ground carry'),
 ]
 
 
@@ -215,17 +220,68 @@ def args(img, words):
         ['0x%08X=0x%08X' % kv for kv in sorted(words.items())]
 
 
+class OverImage:
+    """v3.1 (cem9): an executable that already has this cave (cem8), seen as it was before it (PREV_ARGS: the args that
+    put it there): the cave's words 0, every hook site the word the builder found then (the Line_Test branch and the
+    panel's previous update read back out of the old cave's own hooks, the motion slots Mario's), so the new cave's
+    args replace the old one word for word"""
+
+    def __init__(self, img, prev_args):
+        self.img = img
+        prev = {}
+        for tok in open(prev_args).read().split():
+            if '=' in tok:
+                k, v = tok.split('=')
+                prev[int(k, 16)] = int(v, 16)
+        self.prev = prev
+        s = LT.find(img.w)
+        self.pre = {}
+        for a in prev:
+            if CAVE <= a < LIMIT:
+                self.pre[a] = 0
+        hook = LT.bdecode(s['hvv_zero'], img.w(s['hvv_zero']))
+        self.pre[s['hvv_zero']] = bl(s['hvv_zero'], LT.bdecode(hook + 0x28, img.w(hook + 0x28)), link=False)
+        self.pre[FRAME_SITE] = bl(FRAME_SITE, MGR_UPDATE)
+        self.pre[INIT_SITE] = 0x9421FFC0
+        ph = img.w(PANEL_VT)
+        self.pre[PANEL_VT] = LT.bdecode(ph + 0x14, img.w(ph + 0x14) & ~1)     # its bl PANEL_PREV
+        for a, w, _what, _n in SLACK:
+            self.pre[a] = w
+        mtable = motion_table(img)
+        for slot, (old, _new) in MOTIONS.items():
+            self.pre[mtable + 8 * slot] = anim_hash(old)
+        for slot in CRAWL:
+            self.pre[mtable + 8 * slot] = self.pre[mtable + 8 * slot + 4] = 0
+        missing = [a for a in prev if a not in self.pre]
+        assert not missing, 'the old args touch words not accounted for: %s' % ', '.join('0x%08X' % a for a in missing)
+        for a, w in prev.items():
+            assert img.w(a) == w, 'not the old cave: 0x%08X = 0x%08X, its args say 0x%08X' % (a, img.w(a), w)
+
+    def w(self, a):
+        return self.pre[a] if a in self.pre else self.img.w(a)
+
+    def relocs(self):
+        return self.img.relocs()
+
+    def __getattr__(self, n):
+        return getattr(self.img, n)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--rpx', required=True)
     ap.add_argument('--out')
     ap.add_argument('--info', action='store_true')
+    ap.add_argument('--over', metavar='PREV_ARGS', help='v3.1: RPX already has this cave, put there by PREV_ARGS (cem8\'s '
+                    'cave_args.txt): build against it as it was before, the new words replacing the old')
     a = ap.parse_args()
     import kind_expand as K
     img = K.Image(a.rpx)
+    if a.over:
+        img = OverImage(img, a.over)
     for x in range(CAVE, min(LIMIT, CAVE + 0x10000), 4):
         try:
-            assert img.w(x) == 0, 'cave word 0x%08X not free' % x
+            assert img.w(x) == 0 or (a.over and x in img.prev), 'cave word 0x%08X not free' % x
         except KeyError:
             break                                       # past the text: grown
     words, info = build(img)
