@@ -101,7 +101,9 @@ Four entries: our current plan (A); a static recompilation (B, the ssbu-recomp /
   - Smash4PC is v0.1.2 by one author, with open crash and hang reports on entering a match.
   - The modpack's visuals are verified on Cemu only.
   - Smash4PC runs guest threads truly in parallel, which rollback has to stop and park.
-  - Smash4PC targets an update it calls v304, while our docs say v288. Same update or not is unresolved.
+  - Smash4PC targets an update it calls v304, while our docs say v288. Resolved: v288 is the executable's own
+    version and v304 the title update's; the v304 update's `cross_f.rpx` is byte-identical to the v288 file (sha1
+    a4cc56d8..., checked for Sm4shCloneTool 2.2.1 against a real console's update), so both name the same executable.
   - Every executable release must be rebuilt on each player's PC.
 - **Performance.** The best of the four. Native code should re-run a Smash 4 frame in about 1-2 ms (estimate from
   OpenSmash's Ultimate numbers).

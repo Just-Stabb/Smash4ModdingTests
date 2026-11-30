@@ -115,7 +115,9 @@ It already exists for Smash 4 itself.
   - Open issues include crashes and hangs entering a match (#8, #9, #13) and a missing `third_party/stb` breaking a fresh
     build (#11). — [issues](https://github.com/josiahg2502-glitch/Smash4PC/issues)
   - **Version:** Smash4PC targets the update it calls v304 (`kTitleVersion = 304` in
-    `runtime/src/os/nn_services.cpp`; "Mods are made for v304"). This repo's docs call the modpack's executable v288.
+    `runtime/src/os/nn_services.cpp`; "Mods are made for v304"). This repo's docs call the modpack's executable v288. Resolved
+    (2026-11-30, main session): the v304 title update's `cross_f.rpx` is byte-identical to the v288 file (sha1 a4cc56d8...),
+    so it is the same executable.
     **Not resolved:** whether these are the same update under two numbering schemes or two different executables.
     Check the title version of the user's update folder before any spike.
   - Recompiler details ([docs/ARCHITECTURE.md](https://github.com/josiahg2502-glitch/Smash4PC/blob/main/docs/ARCHITECTURE.md),
