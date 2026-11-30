@@ -390,6 +390,8 @@ The grown text region (`textregion` / `grow:0x04C00000`) holds, in order:
 | `0x04BFD000` - `0x04BFE258` | the appended weapon kinds' data (0x1A5 - 0x1A8 and his article list, its zero terminator entry `0x04BFE248` - `0x04BFE257`) | `tools/weapon_expand_append.py --append-at 0x04BFD000` |
 | `0x04BFE258` - `0x04BFE800` | free: room for a later weapon append (`--append-limit 0x04BFE800`) | |
 | `0x04BFE800` - `0x04C00000` | **reserved: the cave's `.bss`** (its tables, zero in the RPX; cem13 0x04BFE800 - 0x04BFFA84, cem14 - 0x04BFFF0C) | `tools/cementoss_cave.py` `BSS` |
+| `0x04C00000` - `0x04C0C000` | **the cave's second region** (cem15 on): code put in `.text.cave2` (`CAVE2` in cementoss_cave.c), then all the cave's read-only data and `.data` (cem15: 3 660 bytes) | `tools/cementoss_cave.py` `CAVE2` / `LIMIT2` |
+| `0x04C0C000` - `0x04C10000` | its tables (`.bss.cave2`, zero in the RPX; cem15 to 0x04C0CA80) | `tools/cementoss_cave.py` `BSS2` |
 
 Before cem13 the `.bss` sat inside the cave right after its code (cem12: to `0x04BFCD6C`). The builder asserts every
 word from `0x04BFE258` to `0x04C00000` is zero (or its own, over an older cave). Over an older cave (`--over`) it writes
@@ -399,6 +401,19 @@ cem14 (v3.3.4) filled the cave: its new code (the blocks' hit pass, the balls' s
 reset / cem_apply functions are compiled for size (`__attribute__((minsize))`), the per-block extension table (`cem_xt`,
 20 bytes a block: damage, full size in eighths of a unit) and the hit log (`cem_hls`) are in the .bss. A later version
 with more cave code needs another region (or the weapon append room above, which would then shrink).
+
+**cem15 (v3.3.5): the second region.** The text region is grown past 0x04C00000 to **0x04C10000** (`textregion:0x2C10000
+grow:0x04C10000`, the same rpx_patch mechanism every cave since the first grow uses: the RPL file info's textRegionSize,
+the code section zero-filled to the new end). Nothing else in the repo uses or grows past 0x04C00000: every other cave's
+`CAVE` / `LIMIT` / `grow:` is at or below 0x04C00000 (the highest: this cave's and gekkouga_clone_cave.py's `LIMIT_CART`
+0x04BF8000; outline_cave.py only range-checks `CAVES_HI` 0x04C00000), the weapon append tools stop at
+`--append-limit 0x04BFE800`, kind_expand.py / weapon_expand.py's own caves are below 0x04BA0000, and Sm4shCloneTool has no
+executable caves (checked: no `textregion` or 0x04C0xxxx address in tools/sm4shclonetool). The builder links
+`.text.cave2` and every `.rodata*` / `.sdata2*` / `.data*` input section there first (lld gives an input section to
+the first rule it matches), so the first region keeps only code: cem14's 20 292 bytes became 19 848 of 20 480 (632
+free) with cem15's new hooks; region 2 holds the platform code and the constants (3 660 of 49 152 bytes). `cem_acc_of`
+(a .data word) is now in region 2 (the builder finds it by symbol). The word diff: `v335/exe/cem15_vs_cem14.txt`. A
+later cave version puts new code in `CAVE2` functions.
 
 ## 8. Blocks hit by attacks (cem14)
 
@@ -415,4 +430,38 @@ is the pass's team / owner test (1: the pair skipped: one object unless `vt +0x4
 `+0x26` set and one team (`vt +0x14`) or one owner (`vt +0x34`)) **[read]**. cem14 hooks 0x02FF5118 and walks list 0
 before the game's pass (cementoss_cave.c `cem_hitpass`; README v3.3.4); unicorn-tested on fake containers with the
 game's own team test, not seen in game yet.
+
+## 9. Blocks carried by the line they stand on (cem15)
+
+The user (v3.3.5): "make cement formable over platforms and follow the platform", "If the platform disappears, the
+block should break as if it wasn't on the ground", "The gamma slabs should still be the exception to the ground rule".
+
+- **Which line.** A block writes `CEM_PLAT` (0x3F0) once with the way to its surface (1 floor under, 2 / 3 wall at its
+  left / right side, 4 ceiling over). On each read the cave (`pl_find`, region 2) casts the game's line query
+  `0x02D4CD68(mgr, out, mask -1, from, to)` (drop-through lines included; it meets a line from its front only) from 1.5
+  inside that face's middle to 4 past it, passing over the block's own lines (`cem_of_line`); a ramp (the stairs) from
+  its higher end first (his feet on a platform, not the air under a descending flight's foot). It keeps the line, its
+  ground, and the place along it (t, by projection: the query's point sits ~0.1 off the line along its normal)
+  **[run: unicorn on the game's query]**.
+- **Its move.** Each read: that place on the line's current vertices (`+0x40` / `+0x44` vertex `+8` / `+0xC`) minus
+  where it was at the last read: the block's own record, not the vertices' "previous" words (which a vertex move or the
+  handle pass rewrite only when they move: a platform that stops would leave a stale difference). The block's MSC moves
+  itself (its start and full size) and writes its box: the cave's vertex moves then carry its riders as before. The read
+  that finds the line gives the move that puts the face back on it when more than 0.1 off (to 0.02 off: the MSC's
+  collision inset): a block made from a contact a frame or more old sat sunk in / over a moving platform by that much,
+  and its support probes (which start 0.01 inside its bottom) missed the platform (found by the MSC test).
+- **Moving stage platforms** move by the handle pass (`0x02D59F6C` pivot, `0x02D59E40` position / rotation / scale, the
+  manager's `0x02D4A758` walks `mgr +0x88` - `+0x8C` and places every vertex): run in unicorn on a ground the cave made,
+  the block on it read the pass's move **[run]**. Rotation: the place's own point moves with the line (a tilting
+  platform carries the block's base point; the block itself stays upright).
+- **Gone.** `0x02D5D870(ground, 1)` (what `G_REMOVE` and the stages' off calls use) clears the ground's byte `+0x72` (and
+  `+0x73`, `+0x77`, `+0x78`) **[read]**; the line queries pass over a ground with `+0x72` 0 or `+0x7A` set
+  (`0x02D4D098` - `0x02D4D0AC`; the loop's object is the ground, not the line: a live line's own `+0x72` byte reads 0
+  **[run]**). The cave's test: the line still its ground's, the ground on (`+0x72`), not skipped (`+0x7A`), not freed
+  (`+0x70` 0xFFFF), the line not freed (`+0x7A` 0xFFFF): else 2, sticky. A jump of more than 40 in a frame is 2 too.
+- **What the articles do with 2** (tools/cementoss_articles_msc.py `cm_pl_read`): a pillar / wall section runs its
+  support check at once (v2.7's rule: unsupported, it breaks; a side against a stage wall still holds it), the stairs
+  crumble, a slab stays where it is (still ground).
+- Not covered: a wall section off the stage plane (no collision, no entry) isn't carried; a block on a rotating platform
+  keeps its own angle.
 

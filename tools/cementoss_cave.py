@@ -11,7 +11,9 @@ asserted (the game's, or the previous cave's branch it chains to).
 
 What it writes:
 - the cave at CAVE (the text region grown to LIMIT: textregion / grow), its tables in its .bss (zero in the RPX; v3.3.3.1,
-  cem13: at BSS 0x04BFE800, the grown text's last 6 KB, past the weapon kinds' data);
+  cem13: at BSS 0x04BFE800, the grown text's last 6 KB, past the weapon kinds' data); v3.3.5 (cem15): its second region
+  CAVE2 0x04C00000 - LIMIT2 (the text grown to 0x04C10000): `.text.cave2` code, all its read-only data and .data, its
+  `.bss.cave2` tables from BSS2; 0x3F0 - 0x3F2 (CEM_PLAT, CEM_PDX, CEM_PDY: a block carried by the line it stands on);
 - hv_var's hvv_zero (user_entry IDs nothing earlier answers; Line_Test's lt_var holds it now): b cem_var_hook, which
   takes 0x3DB - 0x3EF (CEM_X0 ... CEM_HUD_U, CEM_BELT: v3.1's up special word and ramp belt; CEM_HITID: v3.3.1) and sends the rest to Line_Test as before;
 - v3.1 (cem9): CEM_OP 4, a ramp (one sloped floor line: his stairs); --over PREV_ARGS builds over cem8 (its cave
@@ -43,14 +45,22 @@ SRC_C = os.path.join(HERE, 'cementoss_cave.c')
 SRC_S = os.path.join(HERE, 'cementoss_cave_hooks.S')
 CAVE = 0x04BF8000                 # past the text the executable has (gekkouga_clone_cave.py's LIMIT_CART 0x04BF8000)
 LIMIT = 0x04BFD000                # the cave's end (then the weapon kinds' data: weapon_expand_append.py --append-at)
-GROW = 0x04C00000                 # the text region grown to here (32 KB)
 # v3.3.3.1 (cem13): the cave's .bss (its tables, zero in the RPX) moved out of the cave to the grown text's last 6 KB, so
 # the cave's code has LIMIT - CAVE to itself (cem12's code + tables filled it to 0x04BFCD6C). Reserved: the weapon kinds'
 # data (weapon_expand_append.py --append-at 0x04BFD000) ends at 0x04BFE258 (Cementoss's article list and its zero
 # terminator entry 0x04BFE248 - 0x04BFE257; cem12's last non-zero word 0x04BFE240), so a later append must stop at BSS
 # (--append-limit 0x04BFE800): 1.4 KB left for it
 BSS = 0x04BFE800
+BSS_END = 0x04C00000              # (the grown text's end until cem14)
 WEAPON_DATA_END = 0x04BFE258
+# v3.3.5 (cem15): the cave's second region, the text grown past 0x04C00000 (nothing else in the repo grows there:
+# docs/runtime-collision.md section 7): code put in `.text.cave2` (CAVE2 in cementoss_cave.c), then the cave's whole
+# read-only data and .data (out of the first region, which v3.3.4 had filled), to LIMIT2; its tables (`.bss.cave2`)
+# from BSS2. The first region keeps the rest of the code (its hooks' targets unchanged in kind)
+CAVE2 = 0x04C00000
+LIMIT2 = 0x04C0C000
+BSS2 = 0x04C0C000
+GROW = 0x04C10000                 # the text region grown to here (cem13 - cem14: 0x04C00000)
 FRAME_SITE = 0x02FF4F18           # bl 0x02D48510 (the ground manager's update), r3 = [0x102F7DB4]
 MGR_UPDATE = 0x02D48510
 INIT_SITE = 0x02D47B28            # the ground manager's init: stwu r1, -0x40(r1)
@@ -130,6 +140,12 @@ VARS = [
     (0x3EF, 'CEM_SWEEP', 'v3.3.4 (cem14): write 1 (3: slab tops too): the step written (X0, Y0) -> (X1, Y1) against the live '
                          'blocks; read: 0 none, 10 + kind (1 floor, 2 wall, 3 ceiling); X0 / Y0 read the point, X1 the '
                          'normal X, Y1 the fraction of the step (a start inside a box: the face it came in through)'),
+    (0x3F0, 'CEM_PLAT', 'v3.3.5 (cem15): write the way to the surface this block stands on (1 a floor under it, 2 / 3 a '
+                        'wall at its left / right face, 4 a ceiling over it; 0 forget it); read every frame: 0 not on a '
+                        'line (yet), 1 on it (CEM_PDX / CEM_PDY read its move since the last read), 2 that line went '
+                        '(switched off or freed: sticky)'),
+    (0x3F1, 'CEM_PDX', 'v3.3.5 (cem15): read: X move of its surface at the last CEM_PLAT read (move the block by it)'),
+    (0x3F2, 'CEM_PDY', 'v3.3.5 (cem15): read: Y move of its surface at the last CEM_PLAT read'),
 ]
 
 
@@ -146,9 +162,13 @@ def compile_link(syms, workdir):
     subprocess.run(['clang', '--target=powerpc-unknown-eabi', '-mcpu=750', '-c', SRC_S, '-o', os_], check=True)
     ld = os.path.join(workdir, 'cave.ld')
     with open(ld, 'w') as f:
-        f.write('SECTIONS {\n  . = 0x%08X;\n  .text : { *(.text*) }\n  .rodata : { *(.rodata*) *(.sdata2*) }\n'
-                '  .data : { *(.data*) *(.sdata*) }\n  . = 0x%08X;\n  .bss : { *(.bss*) *(.sbss*) *(COMMON) }\n'
-                '  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }\n}\n' % (CAVE, BSS))
+        # v3.3.5 (cem15): region 2 first (lld gives an input section to the first rule it matches): `.text.cave2`, then
+        # every read-only constant and .data word (region 1 keeps only code), its tables at BSS2
+        f.write('SECTIONS {\n  .text2 0x%08X : { *(.text.cave2) *(.rodata*) *(.sdata2*) *(.data*) *(.sdata*) }\n'
+                '  .bss2 0x%08X (NOLOAD) : { *(.bss.cave2) }\n'
+                '  .text 0x%08X : { *(.text*) }\n'
+                '  .bss 0x%08X (NOLOAD) : { *(.bss*) *(.sbss*) *(COMMON) }\n'
+                '  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }\n}\n' % (CAVE2, BSS2, CAVE, BSS))
     args = ['ld.lld', '-T', ld, '-o', elf, oc, os_, '--no-dynamic-linker', '-static', '-e', '0']
     for k, v in sorted(syms.items()):
         args.append('--defsym=%s=0x%08X' % (k, v))
@@ -181,16 +201,23 @@ def read_elf(path):
             st_name, st_value, _sz, info, _o, shndx = struct.unpack_from('>IIIBBH', d, symtab[4] + 16 * i)
             if st_name and shndx:
                 syms[name(st_name, strs[4])] = st_value
-    bss = [(a, len(b)) for (a, n), b in image.items() if n.startswith(('.bss', '.sbss'))]
-    for a, n in bss:                                    # v3.3.3.1: the tables at BSS, inside the grown text
-        assert BSS <= a and a + n <= GROW, '.bss 0x%08X + 0x%X outside 0x%08X - 0x%08X' % (a, n, BSS, GROW)
+    bss = [(a, len(b), n) for (a, n), b in image.items() if n.startswith(('.bss', '.sbss'))]
+    for a, n, nm in bss:                                # v3.3.3.1: the tables at BSS; v3.3.5: region 2's at BSS2
+        lo, hi = (BSS2, GROW) if nm == '.bss2' else (BSS, BSS_END)
+        assert lo <= a and a + n <= hi, '%s 0x%08X + 0x%X outside 0x%08X - 0x%08X' % (nm, a, n, lo, hi)
     code = {k: b for k, b in image.items() if not k[1].startswith(('.bss', '.sbss'))}
-    end = max(a + len(b) for (a, _n), b in code.items())
-    blob = bytearray(end - CAVE)
-    for (a, _n), b in code.items():
-        blob[a - CAVE:a - CAVE + len(b)] = b
-    syms['__bss_end'] = max([a + n for a, n in bss] + [BSS])
-    return bytes(blob), syms
+    blobs = []
+    for lo, hi in ((CAVE, LIMIT), (CAVE2, LIMIT2)):
+        mine = {k: b for k, b in code.items() if lo <= k[0] < hi}
+        assert all(k[0] + len(b) <= hi for k, b in mine.items()), 'region 0x%08X too big' % lo
+        end = max([a + len(b) for (a, _n), b in mine.items()] + [lo])
+        blob = bytearray(end - lo)
+        for (a, _n), b in mine.items():
+            blob[a - lo:a - lo + len(b)] = b
+        blobs.append(bytes(blob))
+    syms['__bss_end'] = max([a + n for a, n, nm in bss if nm != '.bss2'] + [BSS])
+    syms['__bss2_end'] = max([a + n for a, n, nm in bss if nm == '.bss2'] + [BSS2])
+    return blobs, syms
 
 
 def build(img):
@@ -210,20 +237,23 @@ def build(img):
     syms_in = dict(UE_OUT=s['ue_out'], VAR_PREV=var_prev, MGR_UPDATE=MGR_UPDATE, INIT_BACK=INIT_SITE + 4,
                    PANEL_PREV=panel_prev, LOG_SEARCH=LOG_SEARCH, PAIR_UPDATE=PAIR_UPDATE)
     with tempfile.TemporaryDirectory() as td:
-        blob, syms = compile_link(syms_in, td)
+        (blob, blob2), syms = compile_link(syms_in, td)
     assert CAVE + len(blob) <= LIMIT, 'cave too big: 0x%X bytes' % len(blob)
-    blob = bytearray(blob)
-    struct.pack_into('>I', blob, syms['cem_acc_of'] - CAVE, s['acc_of'])
+    assert CAVE2 + len(blob2) <= LIMIT2, 'cave region 2 too big: 0x%X bytes' % len(blob2)
+    blob, blob2 = bytearray(blob), bytearray(blob2)
+    acc = syms['cem_acc_of']
+    struct.pack_into('>I', *((blob, acc - CAVE) if acc < LIMIT else (blob2, acc - CAVE2)), s['acc_of'])
     words = {}
-    for i in range(0, len(blob), 4):
-        w = struct.unpack_from('>I', blob + b'\0' * 4, i)[0]
-        if w:
-            words[CAVE + i] = w
+    for base, bl_ in ((CAVE, blob), (CAVE2, blob2)):
+        for i in range(0, len(bl_), 4):
+            w = struct.unpack_from('>I', bl_ + b'\0' * 4, i)[0]
+            if w:
+                words[base + i] = w
     # v3.3.3.1: over an older cave (--over) every word the old one wrote and the new one doesn't is written 0: only
     # non-zero words are written, so an old word under a new zero one (a double's zero half, a 0.0f, a zeroed table)
     # stayed (cem13's first build: the int -> float constant 0x43300000 00000000 kept cem12's code word: 0 read 5e-05)
     for a in getattr(img, 'prev', {}):
-        if (CAVE <= a < LIMIT or BSS <= a < GROW) and a not in words:
+        if (CAVE <= a < LIMIT or BSS <= a < BSS_END or CAVE2 <= a < GROW) and a not in words:
             words[a] = 0
     relocs = img.relocs()
     for a in (s['hvv_zero'], FRAME_SITE, INIT_SITE, PANEL_VT, LOG_SITE, PAIR_SITE) + tuple(a for a, _w, _t, _n in SLACK):
@@ -246,7 +276,7 @@ def build(img):
         assert (orig(a), orig(a + 4)) == (0, 0), 'motion 0x%X: 0x%08X 0x%08X, not empty' % (slot, orig(a), orig(a + 4))
         words[a] = anim_hash(new)
         words[a + 4] = flags
-    info = dict(syms=syms, size=len(blob), var_prev=var_prev, panel_prev=panel_prev, hv=s, mtable=mtable)
+    info = dict(syms=syms, size=len(blob), size2=len(blob2), var_prev=var_prev, panel_prev=panel_prev, hv=s, mtable=mtable)
     return words, info
 
 
@@ -287,7 +317,7 @@ class OverImage:
         s = LT.find(img.w)
         self.pre = {}
         for a in prev:
-            if CAVE <= a < LIMIT:
+            if CAVE <= a < LIMIT or CAVE2 <= a < GROW:
                 self.pre[a] = 0
         hook = LT.bdecode(s['hvv_zero'], img.w(s['hvv_zero']))
         self.pre[s['hvv_zero']] = bl(s['hvv_zero'], LT.bdecode(hook + 0x28, img.w(hook + 0x28)), link=False)
@@ -345,10 +375,12 @@ def main():
         open(a.out, 'w').write(' '.join(out) + '\n')
     else:
         print(' '.join(out))
-    sys.stderr.write('cementoss cave: 0x%08X - 0x%08X (%d bytes, %d free), .bss 0x%08X - 0x%08X, %d words; var chain -> '
-                     '0x%08X, panel -> 0x%08X\n' % (CAVE, CAVE + info['size'], info['size'], LIMIT - CAVE - info['size'],
-                                                   BSS, info['syms']['__bss_end'], len(words), info['var_prev'],
-                                                   info['panel_prev']))
+    sys.stderr.write('cementoss cave: 0x%08X - 0x%08X (%d bytes, %d free), region 2 0x%08X - 0x%08X (%d bytes, %d free), '
+                     '.bss 0x%08X - 0x%08X, .bss2 0x%08X - 0x%08X, %d words; var chain -> 0x%08X, panel -> 0x%08X\n' % (
+                         CAVE, CAVE + info['size'], info['size'], LIMIT - CAVE - info['size'], CAVE2,
+                         CAVE2 + info['size2'], info['size2'], LIMIT2 - CAVE2 - info['size2'], BSS,
+                         info['syms']['__bss_end'], BSS2, info['syms']['__bss2_end'], len(words), info['var_prev'],
+                         info['panel_prev']))
     if a.info:
         for k, v in sorted(info['syms'].items(), key=lambda kv: kv[1]):
             sys.stderr.write('  0x%08X %s\n' % (v, k))

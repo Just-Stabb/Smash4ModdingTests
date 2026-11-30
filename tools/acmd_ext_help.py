@@ -3783,6 +3783,22 @@ _CEM_VARS = [
     '- Gotcha (cem14): CEM_FINAL / CEM_PLACE boxes are kept to an eighth of a unit; CEM_HIT_X / _Y is the latest hit '
     'anywhere (read it on the frame CEM_DMG or CEM_DMG_OWN read more than 0). Before cem14 all seven read 0.',
     '',
+    '## New in exe_v46z_gkb21_cem15 (Cementoss v3.3.5): blocks carried by the line they stand on',
+    '- CEM_PLAT (0x0F0003F0, new). Write WAY once: the side this object\'s box stands on (1 a floor under its bottom, 2 a '
+    'wall at its left side, 3 a wall at its right side, 4 a ceiling over its top; 0 forgets it). The executable finds '
+    'that line with the game\'s own line query (drop-through platforms included, the object\'s own box passed over) '
+    'from 1.5 inside that side to 4 outside it (its middle; a ramp, CEM_OP 4: from its higher end, then its lower one). '
+    'Read it EVERY FRAME: 0 no line found (yet: looked for on each read for 60 reads; write WAY again to look again), 1 '
+    'on its line (CEM_PDX / CEM_PDY then read how far that spot of the line moved since the last read: move the object '
+    'and its box by it), 2 the line went (its ground switched off or freed: a platform that vanished; or it jumped more '
+    'than 40 in a frame): stays 2 until WAY is written again. The read that finds the line gives the move that puts the '
+    'side back on it (when more than 0.1 off: a box made from a contact a frame or more old). The object\'s full size '
+    '(CEM_FINAL) moves with it. Works on any line: a moving stage platform, a floor, a wall, another block.',
+    '- CEM_PDX / CEM_PDY (0x0F0003F1 / 3F2, new, read): the X / Y move given by the last CEM_PLAT read (0 when it read 0 '
+    'or 2).',
+    '- Gotcha (cem15): read CEM_PLAT before writing the box each frame, then write the moved box: the box\'s vertex '
+    'moves carry whoever stands on it. Before cem15 the three read 0 (nothing found: the object stays put).',
+    '',
     '## Gotchas',
     '- One box per object: a second CEM_OP write reshapes the first. Cementoss\'s wall is many articles, one box '
     'each.',
@@ -3866,6 +3882,24 @@ VANILLA_EXAMPLES.update({
         '    SET_FLOAT(Value=1, Variable=VAR_9)',
         '}',
         'SET_FLOAT(Value=0, Variable=CEM_OP)',
+        '',
+        '// (cem15) a block on a platform: its surface asked once (1: the floor under it), then each frame its place',
+        '// (VAR_13 / VAR_14) moved by its line\'s move (VAR_10 / VAR_11 = 0 - the move; SUB_FLOAT_2 of them adds it),',
+        '// before its box is written from VAR_13 / VAR_14; the line gone (2) -> VAR_12 = 1',
+        'SET_FLOAT(Value=1, Variable=CEM_PLAT)',
+        'Float_Var_Compare(Variable=CEM_PLAT, Method=0, Value=1)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=0, Variable=VAR_10)',
+        '    SUB_FLOAT_2(Variable=VAR_10, SourceVariable=CEM_PDX)',
+        '    SUB_FLOAT_2(Variable=VAR_13, SourceVariable=VAR_10)',
+        '    SET_FLOAT(Value=0, Variable=VAR_11)',
+        '    SUB_FLOAT_2(Variable=VAR_11, SourceVariable=CEM_PDY)',
+        '    SUB_FLOAT_2(Variable=VAR_14, SourceVariable=VAR_11)',
+        '}',
+        'Float_Var_Compare(Variable=CEM_PLAT, Method=0, Value=2)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=1, Variable=VAR_12)',
+        '}',
     ],
     'SET_FLOAT': [
         '// a passable cement slab 32 wide at height 30 (world X -16 to 16), then removed at frame 120',

@@ -1017,12 +1017,17 @@ int cm_supported(float x0, float y0, float x1, float y1)
     return 0;
 }
 
+int cm_pl;              // v3.3.5: 0 looking for its surface's line, 1 on it, 2 that line just went, 3 gone (checked)
 int cm_support_check()                  // in its standing phase: 1 when it has to break now
 {
     float e;
-    if (cm_live == 0 || cm_pt % 6 != 1)
+    if (cm_live == 0 || cm_pt % 6 != 1 && cm_pl != 2)
     {
         return 0;
+    }
+    if (cm_pl == 2)
+    {
+        cm_pl = 3;                      // v3.3.5: its surface's line went: checked at once
     }
     e = cm_inset();                     // its nominal box: the collision (read back) less the inset
     if (cm_supported(WorkModuleF(0, 0x0f0003db) - e, WorkModuleF(0, 0x0f0003dc) - e, WorkModuleF(0, 0x0f0003dd) + e,
@@ -1032,6 +1037,53 @@ int cm_support_check()                  // in its standing phase: 1 when it has 
     }
     cm_broken = 1;
     cm_box_off();
+    return 1;
+}
+
+// ---- v3.3.5 (the user: "make cement formable over platforms and follow the platform", "If the platform disappears,
+// the block should break as if it wasn't on the ground", "The gamma slabs should still be the exception to the ground
+// rule"): a block on a line (a platform, a moving floor, a wall, another block) moves with it. Each frame it reads the
+// executable's CEM_PLAT (0x0F0003F0: the line at its base face, found by the game's own line query, drop-through lines
+// in: tools/cementoss_cave.c "v3.3.5"), and moves its start and its full size by that line's move since the last read
+// (CEM_PDX / CEM_PDY 0x0F0003F1 / 2); its collision follows by the vertex moves, which carry its riders. way: 1 a floor
+// under it, 2 / 3 a wall at its left / right face, 4 a ceiling over it. Nothing found (0): the way written again, looked
+// for each frame. Its line gone (2): cm_pl 2, and the article decides (a pillar / wall section: its support check at
+// once, cm_support_check; the stairs: they crumble; a slab: it stays where it is, still ground)
+float cm_pdx;
+float cm_pdy;
+int cm_pl_read(int way)
+{
+    int st;
+    cm_pdx = 0;
+    cm_pdy = 0;
+    if (way == 0 || cm_pl >= 2 || cm_broken)
+    {
+        return 0;
+    }
+    if (cm_pl == 0)
+    {
+        WorkModule(0, (float)way + 0, 0x0f0003f0);
+    }
+    st = (int)(WorkModuleF(0, 0x0f0003f0) + 0.5f);
+    if (st == 2)
+    {
+        cm_pl = 2;
+        return 2;
+    }
+    if (st == 0)
+    {
+        cm_pl = 0;
+        return 0;
+    }
+    cm_pl = 1;
+    cm_pdx = WorkModuleF(0, 0x0f0003f1);
+    cm_pdy = WorkModuleF(0, 0x0f0003f2);
+    cm_x += cm_pdx;
+    cm_y += cm_pdy;
+    cm_bx0 += cm_pdx;
+    cm_bx1 += cm_pdx;
+    cm_by0 += cm_pdy;
+    cm_by1 += cm_pdy;
     return 1;
 }
 
@@ -1840,13 +1892,34 @@ void cs_apply()
     cm_model((b - a) * 0.5f, (b - a) * 0.5f);
 }
 
+int cs_way()                            // v3.3.5: its surface's way (cm_pl_read): a floor 1, a wall 2 / 3, a ceiling 4
+{
+    if (cm_surf % 16 > 4)
+    {
+        return 0;
+    }
+    return cm_surf % 16;                // (0: made in the air, on an opponent: none)
+}
+
 void cm_run()
 {
     if (cm_type == 6)
     {
+        // v3.3.5: the stairs ride the line under them (their higher end first: his feet); it gone, they crumble
+        if (cm_pl_read(1) == 2 && cm_phase < 2)
+        {
+            cm_phase = 2;
+            cm_pt = 0;
+            cm_crumble_from = cm_len;
+            cm_hit_off();
+            cm_box_off();
+        }
+        st_top_x += cm_pdx;
+        st_top_y += cm_pdy;
         st_run();
         return;
     }
+    cm_pl_read(cs_way());               // v3.3.5: carried by its surface; it gone, the slab stays (still ground)
     if (cm_phase == 0)                  // the warning: it spreads (its thickness below its place), nothing solid
     {
         cm_len = cm_full * cm_ease((float)cm_pt / (float)cs_spread());

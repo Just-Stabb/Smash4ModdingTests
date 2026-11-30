@@ -40666,20 +40666,38 @@ int cem_b_wanted()
     return 0;
 }
 
-// is there floor under X (a line test down from his base Y)
+// is there floor under X (a line test down from his base Y). v3.3.5 (the user: "make cement formable over platforms"):
+// the probe from 24.46 over his base took solid lines only (its comment said platforms counted), so a wall on a
+// drop-through platform had no floor; now a second probe, drop-through lines in, from just over his base down (never a
+// platform over his feet: the high start is for steps of solid ground), and the higher floor of the two
 int cem_b_floor(float x)
 {
+    int f;
+    f = 0;
     WorkModule(0, x, 0x0f0003d0);
     WorkModule(0, cem_wy + cem_b_cm(300.0f), 0x0f0003d1);  // MHUR's 生成検知+Z 300 cm (24.46) / -Z (cem_b_down)
     WorkModule(0, x, 0x0f0003d2);
     WorkModule(0, cem_wy - cem_b_down(), 0x0f0003d3);
-    WorkModule(0, 1.0f, 0x0f0003d4);    // world space, passable platforms counted
-    if (WorkModuleF(0, 0x0f0003d4) < 0.5f || WorkModuleF(0, 0x0f0003d8) != 1.0f)
+    WorkModule(0, 1.0f, 0x0f0003d4);    // world space, solid lines
+    if (WorkModuleF(0, 0x0f0003d4) > 0.5f && WorkModuleF(0, 0x0f0003d8) == 1.0f)
     {
-        return 0;                       // no ground (a ledge), or a wall / ceiling met first
+        cem_wfy = WorkModuleF(0, 0x0f0003d7);
+        f = 1;                          // (else no ground, a ledge, or a wall / ceiling met first)
     }
-    cem_wfy = WorkModuleF(0, 0x0f0003d7);
-    return 1;
+    WorkModule(0, x, 0x0f0003d0);
+    WorkModule(0, cem_wy + 0.5f, 0x0f0003d1);
+    WorkModule(0, x, 0x0f0003d2);
+    WorkModule(0, cem_wy - cem_b_down(), 0x0f0003d3);
+    WorkModule(0, 3.0f, 0x0f0003d4);    // world space, drop-through platforms counted
+    if (WorkModuleF(0, 0x0f0003d4) > 0.5f && WorkModuleF(0, 0x0f0003d8) == 1.0f)
+    {
+        if (f == 0 || WorkModuleF(0, 0x0f0003d7) > cem_wfy)
+        {
+            cem_wfy = WorkModuleF(0, 0x0f0003d7);
+            f = 1;
+        }
+    }
+    return f;
 }
 
 // can the next section go `dir` from the last one: 1 yes (cem_nix / cem_niz set)

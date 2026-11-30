@@ -31,6 +31,9 @@
 //    block, once a hitbox Part a block), CEM_DMG / CEM_DMG_OWN / CEM_HIT_X / CEM_HIT_Y (0x3E9 - 0x3EC); a block's
 //    full size (CEM_FINAL 0x3ED) and its placement out of the others' (CEM_PLACE 0x3EE); a ball's sweep through the
 //    live boxes (CEM_SWEEP 0x3EF: a start inside a growing box meets the face it came in through).
+//    v3.3.5 (cem15): a block carried by the line it stands on (CEM_PLAT / CEM_PDX / CEM_PDY 0x3F0 - 0x3F2: a moving
+//    platform's, a wall's, another block's move each frame; 2 when that line's ground goes); its code and tables in the
+//    cave's second region (CAVE2 / BSS2, 0x04C00000 - 0x04C10000: docs/runtime-collision.md sections 7 and 9).
 // 2. THE SKILL HUD (cem_panel): see the second half.
 
 typedef unsigned int u32;
@@ -110,12 +113,14 @@ typedef struct {
 } cem_x;
 cem_x cem_xt[CEM_N];
 float cem_hit_pt[2];   // the latest hit's point (any block's: its MSC puts it into its own box)
+void cem_pl_clear(int i);
 __attribute__((minsize, noinline)) static void cem_x_clear(int i)
 {
     cem_x *x = &cem_xt[i];
     x->dmg = x->own = 0.0f;
     x->fin[0] = x->fin[1] = x->fin[2] = x->fin[3] = 0;
     x->fam = x->owner = x->has_fin = x->res = 0;
+    cem_pl_clear(i);                    // v3.3.5: its platform
 }
 float cem_hud_var(u32 wm, u32 idx, u32 write, float val);
 u32 cem_frame = 0;
@@ -1202,11 +1207,214 @@ __attribute__((minsize, noinline)) static float cem_var_x(u32 wm, u32 idx, u32 w
     return (float)x->res;
 }
 
+// ======================================================================================= v3.3.5 (cem15): platforms
+// The user: "make cement formable over platforms and follow the platform", "If the platform disappears, the block should
+// break as if it wasn't on the ground", "The gamma slabs should still be the exception to the ground rule".
+// A block asks once (CEM_PLAT 0x3F0, write its surface's way: 1 a floor under it, 2 / 3 a wall at its left / right
+// face, 4 a ceiling over it; 0 forget it) and from then on reads CEM_PLAT every frame: the line it stands on is found
+// by the game's own line query (0x02D4CD68, drop-through lines in) from PL_IN inside that face to PL_REACH past it,
+// its own lines passed over (a ramp: from its higher end first, then its lower one); the point where it met is kept as
+// its place along that line (t), and each read gives that point's move since the last read (CEM_PDX / CEM_PDY 0x3F1 /
+// 0x3F2): the block's MSC moves itself by it (its collision then moved by the vertex moves, which carry its riders).
+// The read that finds it gives the move that puts its face back on the line (more than PL_SNAP off: 0.02 off it, the
+// MSC's collision inset; 0 off for a full size with no collision yet; not for a ramp): a block made from a contact a
+// frame or more old sits sunk in / over a moving platform by that much (its support probes then missed it).
+// Read: 0 nothing (not found yet: tried on each read for PL_TRIES reads, then given up), 1 on it (the move read),
+// 2 its line went (its ground switched off or freed, the line freed, or a jump over PL_JUMP in a frame): sticky. The
+// block's full size (CEM_FINAL) moves with it. Positions are its own (the line's current vertices against the last
+// read), not the vertices' "previous" words, so a platform that stops leaves nothing behind.
+// The code and these tables are in the cave's second region (CAVE2, BSS2: tools/cementoss_cave.py).
+#define CAVE2 __attribute__((section(".text.cave2"), noinline))
+#define BSS2 __attribute__((section(".bss.cave2")))
+typedef u32 (*ray_t)(u32 mgr, float *out, u32 mask, const float *from, const float *to);
+#define G_RAY ((ray_t)0x02D4CD68u)          // (mgr, out, area mask, from, to) -> the first line met (front faces)
+#define PL_TRIES 60
+static const float PL_REACH = 4.0f;
+static const float PL_IN = 1.5f;
+static const float PL_SNAP = 0.1f;
+static const float PL_JUMP = 40.0f;
+typedef struct {
+    u32 line, ground;   // the line it stands on, its ground (0: none found)
+    float t;            // its place along the line (0 the line's +0x40 vertex, 1 its +0x44 one)
+    float px, py;       // that place when last read
+    float dx, dy;       // the last read's move
+    float ox, oy;       // its moves so far (its full size moved by them)
+    float fin0[4];      // its full size when found
+    u8 way, st, tries, fin;
+} cem_pl;
+BSS2 cem_pl cem_plt[CEM_N];
+
+CAVE2 void cem_pl_clear(int i)
+{
+    u32 *w = (u32 *)&cem_plt[i];
+    u32 k;
+    for (k = 0; k < sizeof(cem_pl) / 4; k++)
+        w[k] = 0;
+}
+
+CAVE2 static int pl_at(u32 line, float t, float *q)
+{
+    u32 a = W32(line + 0x40), b = W32(line + 0x44);
+    if (!a || !b)
+        return 0;
+    q[0] = WF(a + 8) + (WF(b + 8) - WF(a + 8)) * t;
+    q[1] = WF(a + 0xC) + (WF(b + 0xC) - WF(a + 0xC)) * t;
+    return 1;
+}
+
+CAVE2 static int pl_ok(const cem_pl *p)
+{
+    u32 l = p->line, g = p->ground;
+    // the queries' own test (0x02D4D098: a ground with +0x72 0 or +0x7A set is passed over), the ground not freed
+    // (+0x70 0xFFFF), the line still its (a freed line: +0x7A 0xFFFF)
+    return l && g && W32(l + 8) == g && W8(g + 0x72) && !W8(g + 0x7A) && W16(g + 0x70) != 0xFFFF && !W8(l + 0x7A);
+}
+
+// the line under (over / beside) the face its way names, from (fx, fy) 0.3 inside it: 1 found
+CAVE2 static int pl_cast(cem_ent *e, cem_pl *p, float fx, float fy)
+{
+    u32 mgr = W32(MGR_PTR), line, a, b;
+    float from[2], to[2], out[2], d[2], ux, uy, l2, t;
+    int k;
+    d[0] = p->way == 2 ? -1.0f : p->way == 3 ? 1.0f : 0.0f;
+    d[1] = p->way == 1 ? -1.0f : p->way == 4 ? 1.0f : 0.0f;
+    from[0] = fx - d[0] * PL_IN;
+    from[1] = fy - d[1] * PL_IN;
+    for (k = 0; k < 3; k++) {
+        to[0] = from[0] + d[0] * (PL_REACH + PL_IN);
+        to[1] = from[1] + d[1] * (PL_REACH + PL_IN);
+        line = G_RAY(mgr, out, 0xFFFFFFFFu, from, to);
+        if (!line)
+            return 0;
+        if (cem_of_line(line) != e)
+            break;
+        from[0] = out[0] + d[0] * 0.01f;                // its own line: on past it
+        from[1] = out[1] + d[1] * 0.01f;
+    }
+    if (k == 3 || !(a = W32(line + 0x40)) || !(b = W32(line + 0x44)))
+        return 0;
+    ux = WF(b + 8) - WF(a + 8);
+    uy = WF(b + 0xC) - WF(a + 0xC);
+    l2 = ux * ux + uy * uy;
+    t = l2 > 0.0001f ? ((out[0] - WF(a + 8)) * ux + (out[1] - WF(a + 0xC)) * uy) / l2 : 0.0f;
+    p->t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+    p->line = line;
+    p->ground = W32(line + 8);
+    return pl_at(line, p->t, &p->px);
+}
+
+CAVE2 static int pl_find(cem_ent *e, cem_pl *p)
+{
+    int i = e - cem_tab, k;
+    float b[4];
+    if (!W32(MGR_PTR))
+        return 0;
+    if (e->handle) {
+        for (k = 0; k < 4; k++)
+            b[k] = e->box[k];
+    } else if (cem_xt[i].has_fin) {
+        cem_fin(i, b);
+    } else {
+        return 0;
+    }
+    if (e->handle && e->kind == K_RAMP) {               // the stairs: their higher end first, then the lower one
+        k = b[3] > b[1] ? 2 : 0;
+        if (!pl_cast(e, p, b[k], b[k + 1]) && !pl_cast(e, p, b[2 - k], b[3 - k]))
+            return 0;
+    } else if (!pl_cast(e, p, p->way == 2 ? b[0] : p->way == 3 ? b[2] : 0.5f * (b[0] + b[2]),
+                        p->way == 1 ? b[1] : p->way == 4 ? b[3] : 0.5f * (b[1] + b[3]))) {
+        return 0;
+    }
+    p->fin = cem_xt[i].has_fin;
+    if (p->fin)
+        cem_fin(i, p->fin0);
+    if (!(e->handle && e->kind == K_RAMP)) {           // its face back on the line
+        float in = e->handle ? 0.02f : 0.0f, g;
+        if (p->way == 1 || p->way == 4) {
+            g = p->way == 1 ? p->py + in - b[1] : p->py - in - b[3];
+            if (g > PL_SNAP || g < -PL_SNAP)
+                p->dy = g;
+        } else {
+            g = p->way == 2 ? p->px + in - b[0] : p->px - in - b[2];
+            if (g > PL_SNAP || g < -PL_SNAP)
+                p->dx = g;
+        }
+    }
+    return 1;
+}
+
+CAVE2 static void pl_moved(cem_pl *p, int i)          // its full size moved with it
+{
+    int k;
+    if (!p->fin || (p->dx == 0.0f && p->dy == 0.0f))
+        return;
+    p->ox += p->dx;
+    p->oy += p->dy;
+    for (k = 0; k < 4; k++)
+        cem_xt[i].fin[k] = cem_q(p->fin0[k] + (k & 1 ? p->oy : p->ox));
+}
+
+CAVE2 static float pl_read(cem_ent *e, cem_pl *p)
+{
+    float q[2];
+    int i = e - cem_tab;
+    p->dx = p->dy = 0.0f;
+    if (!p->way)
+        return 0.0f;
+    if (p->st == 2)
+        return 2.0f;
+    if (!p->line) {
+        if (p->tries >= PL_TRIES)
+            return 0.0f;
+        p->tries++;
+        if (!pl_find(e, p))
+            return 0.0f;
+        pl_moved(p, i);
+        return 1.0f;
+    }
+    if (!pl_ok(p) || !pl_at(p->line, p->t, q) || (q[0] - p->px) * (q[0] - p->px) + (q[1] - p->py) * (q[1] - p->py) >
+                                                     PL_JUMP * PL_JUMP) {
+        p->st = 2;
+        return 2.0f;
+    }
+    p->dx = q[0] - p->px;
+    p->dy = q[1] - p->py;
+    p->px = q[0];
+    p->py = q[1];
+    pl_moved(p, i);
+    return 1.0f;
+}
+
+// 0x3F0 - 0x3F7 (v3.3.5): CEM_PLAT, CEM_PDX, CEM_PDY; the rest read 0
+CAVE2 float cem_var2(u32 wm, u32 idx, u32 write, float val)
+{
+    cem_ent *e = idx <= 0x3F2 ? cem_find(wm, write != 0) : 0;
+    cem_pl *p;
+    u32 w;
+    if (!e)
+        return 0.0f;
+    p = &cem_plt[e - cem_tab];
+    if (idx == 0x3F0) {
+        if (!write)
+            return pl_read(e, p);
+        e->seen = cem_frame;
+        w = val > 0.5f ? (u32)(val + 0.5f) : 0;
+        cem_pl_clear(e - cem_tab);
+        p->way = w <= 4 ? (u8)w : 0;
+        return val;
+    }
+    if (write)
+        return val;
+    return idx == 0x3F1 ? p->dx : p->dy;
+}
+
 // the user_entry variables (from the acmd_ext cave's hv_var chain): r3 WorkModule, r4 index, r5 write, f1 value
 float cem_var(u32 wm, u32 idx, u32 write, float val)
 {
     cem_ent *e;
     int op;
+    if (idx >= 0x3F0)                                   // v3.3.5 (cem15): platforms
+        return cem_var2(wm, idx, write, val);
     if (idx >= 0x3E2 && idx <= 0x3E5)
         return cem_hud_var(wm, idx, write, val);
     if (idx >= 0x3E9 && idx <= 0x3EF)                   // v3.3.4 (cem14): damage, full size, placement, sweep

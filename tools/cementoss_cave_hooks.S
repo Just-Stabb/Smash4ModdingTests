@@ -13,12 +13,13 @@
 
 # --- from hv_var's hvv_zero (inside user_entry's frame: r31 WorkModule, r30 index, r29 write, the written float at
 #     0x18(r1)); ours 0x3DB - 0x3E8 (v3.1: 0x3E5 the up special HUD word, 0x3E6 a ramp belt; v3.3.1: 0x3E7 the hitbox ids that hit;
-#     v3.3.2: 0x3E8 the hit group; v3.3.4: 0x3E9 - 0x3EF the blocks' damage, full size, placement and the balls' sweep),
-#     the rest to the previous chain
+#     v3.3.2: 0x3E8 the hit group; v3.3.4: 0x3E9 - 0x3EF the blocks' damage, full size, placement and the balls' sweep;
+#     v3.3.5: 0x3F0 - 0x3F7 the platforms (CEM_PLAT, CEM_PDX, CEM_PDY; the rest reserved: read 0)), the rest to the
+#     previous chain (the diag caves' 0x3F0 - 0x3FF writes are not in a build with this cave)
 cem_var_hook:
         cmplwi 30, 0x3DB
         blt 1f
-        cmplwi 30, 0x3EF
+        cmplwi 30, 0x3F7
         bgt 1f
         mr 3, 31
         mr 4, 30

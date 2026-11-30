@@ -7,6 +7,69 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## v3.3.5 (`scratchpad/cementoss_v3_3_5.zip`, sha1 acde9041, over v3.3.4): cement on platforms, carried by them
+
+Executable: **cem15** (`exe_v46z_gkb21_cem15`, sha1 af20d042, over cem14 with `tools/cementoss_cave.py --rpx cem14 --over
+cave14_args.txt`; scratch `v335/exe/`, word diff `v335/exe/cem15_vs_cem14.txt`: the cave rebuilt, its six hook words
+re-pointed as every rebuild does, and **the text region grown to 0x04C10000**, textRegionSize 0x2C00000 -> 0x2C10000).
+MSC: cementoss.mscsb (beta's floor probe) and the four articles.
+
+**The cave's second region** (docs/runtime-collision.md section 7): the first region was full (188 bytes left).
+0x04C00000 - 0x04C0C000 is new code (`CAVE2` functions) plus every read-only constant and .data word of the cave (moved
+out of the first region: it now holds code only, 19 848 of 20 480 bytes, 632 free), 0x04C0C000 - 0x04C10000 its
+tables. Nothing else in the repo grows or uses the text past 0x04C00000 (every cave's limits, the weapon-append and
+extra-kinds tools, Sm4shCloneTool checked); the weapon-append gap 0x04BFE258 - 0x04BFE800 is left free for them.
+
+**Platforms** (the user: "make cement formable over platforms and follow the platform", "If the platform disappears, the
+block should break as if it wasn't on the ground", "The gamma slabs should still be the exception to the ground rule"):
+- Forming: the balls already met drop-through platforms when falling (never rising: ceilings stay solid-only) and the
+  support rule already counted them. **Beta's floor probe didn't** (`cem_b_floor`, solid lines only though its comment
+  said otherwise): now a second probe with drop-through lines from just over his base down, the higher floor of the
+  two (never a platform over his feet), so his wall forms on a platform.
+- Following: every block (pillar, slab, wall section on the stage plane, stairs) asks the executable for the line its
+  base face is on (CEM_PLAT 0x3F0, the game's own line query, drop-through lines in, its own box passed over; the stairs
+  from their higher end) and each frame moves itself by that line's move (CEM_PDX / CEM_PDY; its start, its full size
+  in the cave and the model); its collision moves by the game's vertex moves, which carry whoever rides it. Positions
+  are the cave's own record of the spot on the line (not the vertices' "previous" words: no drift when a platform
+  stops). The first read puts its face back on the line when it is more than 0.1 off (a block made from a contact a
+  frame or more old on a moving platform: sunk in it, its support probes missed it). Any line: a moving stage platform
+  (the game's handle pass), a moving floor, a wall (a sideways pillar), another block (a block on a block).
+- The platform gone (its ground switched off or freed, or a jump of more than 40 in a frame): a pillar or wall section
+  runs its support check at once (v2.7's rule as before: a stage wall beside it still holds it; v3.3.4 waited up to 6
+  frames), the stairs crumble, a slab stays where it is and still counts as ground.
+- Not covered: a beta section off the stage plane (no collision) isn't carried; a block on a tilting platform keeps
+  its own angle (its base point follows the line).
+
+Tests:
+- `cementoss_cave_test.py cem14 cem15 --over cave14_args.txt`: **189 / 0** (177 + 12 `platform_checks`, on the game's own
+  ground code: a pillar on a drop-through platform reads the game's vertex moves (+3 +1, none, -1.5 -1.5), its full size
+  moved with it, a block on a block carried by the lower one's moves, a platform moved by the game's handle pass (pivot,
+  position, the manager's pass 0x02D4A758) read the same, the platform removed: 2 (gone, sticky), a block on a wall,
+  a floating block (nothing), descending stairs found by their higher end, a 200-unit jump: gone, the snap onto the line
+  (0.6 under / 0.9 over; 0.05 left), CEM_PLAT 0, the entries freed).
+- `cementoss_msc_test.py` `v335_tests` (the articles' MSC on a line-test world whose lines move, CEM_PLAT modelled as the
+  cave does it): Battlefield's left platform (its lvd) moving 0.5 right / 0.2 up a frame carries a pillar, a slab and a
+  wall section exactly (39.0, 15.6 over frames 71 - 149) and none breaks; taken away at 110: the pillar and the section
+  break at 110, the slab stays put; a pillar on a still floor never moves; a pillar out of a sinking wall is carried down;
+  beta's floor probe: a platform at his base is floor (v3.3.4: none), one over his feet is not, a solid step over a
+  platform wins. Full run: **739 ok, 0 failures** (730 + 9; log `v335/log/msc_a.log`). Preview `v335/previews/
+  platforms.png` (`cementoss_preview.py platforms`, the MSC test's boxes: `CEM_DUMP`). `cementoss_motion_test.py`: not
+  run (no motion file changed). `cementoss_wallrun_test.py` 0 failed; msc_stack_check 0 problems (globals 128 / 128
+  his, cemball 64, cempillar 54, cemslab 65, cemwall 55).
+- Sm4shCommand: CEM_PLAT / CEM_PDX / CEM_PDY in its variable aliases and in SET_FLOAT / Float_Var_Compare's help (what
+  they do, the ways, the reads, the snap, gotchas) with an example (a block moved by its line's move with SUB_FLOAT_2,
+  the gone case); Events.cfg regenerated; every SET_FLOAT / Float_Var_Compare example compiles and round-trips (`nvx`,
+  new_var_test.cs with those two in its filter: 305 ok, its one known failure the effect.bin else-if count). Data files
+  only (no Sm4shCommand code changed).
+
+In game, check first: a pillar, a slab and a wall on Battlefield's platforms (they form and stand); on a moving
+platform (Delfino's ride, Town and City's, Wuhu's, Smashville's): the block rides it with him on top; a platform that
+vanishes (Mute City, Wily Castle, Delfino's): pillars / walls / stairs on it break at once, a slab stays.
+
+**Not in v3.3.5** (next): sloped cement (oriented boxes, tilted models; the v3.3.4 sideways pillar sunk in the floor),
+animation blending (the motion table's high flag byte: not yet read in code), the jab holding airborne opponents, back
+throw's mid-throw hits, the pummel tests, the block hit effect / sound.
+
 ## v3.3.4 (`scratchpad/cementoss_v3_3_4.zip`, over v3.3.3.1): opponents break blocks, no block inside another
 
 Executable: **cem14** (`exe_v46z_gkb21_cem14`, sha1 602e0031, over cem13 with `tools/cementoss_cave.py --rpx cem13 --over

@@ -610,6 +610,7 @@ def main():
                                                        C.bl(C.PAIR_SITE, syms['cem_pair_hook'])))
     hitpass_checks(e, var, syms, ent_of)
     sweep_place_checks(e, var, syms, ent_of)
+    platform_checks(e, var, syms, ent_of, mgr, ray)
     # ---- the reset per stage
     old_ent = ent_of(WM)
     check('reset: before, the first box\'s entry is there', old_ent != 0, True)
@@ -1334,6 +1335,135 @@ def sweep_place_checks(e, var, syms, ent_of):
     r9, b9 = place(605, 20, 636, 67, 3, 5)
     var('CEM_OP', 0, b9)
     check('place: the blocks gone (CEM_OP 0: their entries freed): nothing in the way any more', r9[0], 1.0)
+
+
+def platform_checks(e, var, syms, ent_of, mgr, ray):
+    """v3.3.5 (cem15; the user: "make cement formable over platforms and follow the platform", "If the platform
+    disappears, the block should break as if it wasn't on the ground"): CEM_PLAT / CEM_PDX / CEM_PDY on the game's own
+    ground code: the line under a block found by the game's line query (drop-through lines in, its own passed over),
+    its move each frame by the game's vertex moves and by the handle pass (a moving stage platform: 0x02D59F6C pivot,
+    0x02D59E40 position, 0x02D4A758 the manager's handle pass), the line gone when its ground is removed (switched off),
+    a block on a block, a block on a wall, the stairs (a ramp) by their higher end, its full size moved with it"""
+    def mk(kind, b, wm=None):
+        wm = wm or e.alloc(0x40, b'\0')
+        for n, v in zip(('CEM_X0', 'CEM_Y0', 'CEM_X1', 'CEM_Y1'), b):
+            var(n, v, wm)
+        var('CEM_OP', kind, wm)
+        return wm
+
+    def rd(wm):
+        return tuple(round(v, 3) + 0.0 for v in (var('CEM_PLAT', None, wm), var('CEM_PDX', None, wm),
+                                                  var('CEM_PDY', None, wm)))
+
+    plat = mk(2, (700.0, 50.0, 760.0, 50.0))                    # a drop-through platform (its line at 50.25: a
+    blk = mk(1, (720.02, 50.27, 729.98, 80.0))                   # platform's box is 0.25 tall at least, the line its
+                                                                 # top); a pillar standing on it (the MSC's inset)
+    var('CEM_PLAT', 1, blk)
+    got = [rd(blk)]
+
+    mk(2, (703.0, 51.0, 763.0, 51.0), plat)                      # the platform moved (+3, +1): the game's vertex moves
+    got.append(rd(blk))
+    mk(2, (703.0, 51.0, 763.0, 51.0), plat)                      # not moved
+    got.append(rd(blk))
+    mk(2, (701.5, 49.5, 761.5, 49.5), plat)
+    got.append(rd(blk))
+    check('platform: a pillar on a drop-through platform finds it (1, no move yet), then reads its moves: +3 +1, none, '
+          '-1.5 -1.5: %s' % got, got, [(1.0, 0.0, 0.0), (1.0, 3.0, 1.0), (1.0, 0.0, 0.0), (1.0, -1.5, -1.5)])
+    # its full size moves with it (CEM_FINAL, in eighths)
+    fb = mk(1, (705.02, 49.77, 709.98, 60.0))
+    var('CEM_FINAL', 0, fb)
+    var('CEM_PLAT', 1, fb)
+    rd(fb)
+    mk(2, (705.5, 51.5, 765.5, 51.5), plat)
+    m = rd(fb)
+    x = ent_of(fb)
+    fin = [struct.unpack('>h', bytes(e.mu.mem_read(syms['cem_xt'] + 20 * ((x - syms["cem_tab"]) // 0x40) + 8 + 2 * k,
+                                                   2)))[0] / 8.0 for k in range(4)]
+    check('platform: the block\'s full size moves with it (+4, +2: %s): %s' % (m, fin), fin, [709.0, 51.75, 714.0, 62.0],
+          tol=0.13)
+    # the read that finds the line puts the face back on it: a pillar made 0.6 under a platform's line (a contact a
+    # frame old on a rising platform) and one 0.9 over another's: moved +0.6 / -0.9 (to 0.02 off it); 0.05 off: as is
+    sn = [mk(1, (735.02, 51.77 - 0.6, 739.98, 70.0)), mk(1, (745.02, 51.77 + 0.9, 749.98, 70.0)),
+          mk(1, (755.02, 51.77 + 0.05, 759.98, 70.0))]
+    got = []
+    for wm in sn:
+        var('CEM_PLAT', 1, wm)
+        got.append(rd(wm))
+    check('platform: found 0.6 under / 0.9 over its line: snapped back onto it (+0.6 / -0.9), 0.05 off: left: %s' % got,
+          got, [(1.0, 0.0, 0.6), (1.0, 0.0, -0.9), (1.0, 0.0, 0.0)])
+    for wm in sn:
+        var('CEM_OP', 0, wm)
+    # a block on that block: found through the lower block's top (cement), its moves are the lower one's
+    top = mk(1, (722.02, 80.02, 727.98, 90.0))
+    var('CEM_PLAT', 1, top)
+    a = rd(top)
+    mk(1, (724.02, 52.02, 733.98, 82.0), blk)                    # the lower pillar carried (+4, +2) by its MSC
+    b_ = rd(top)
+    check('platform: a block on a block: found on the lower one\'s top, carried by its moves: %s %s' % (a, b_),
+          [a, b_], [(1.0, 0.0, 0.0), (1.0, 4.0, 2.0)])
+    # the handle pass (how every stage platform moves: pivot, position, the manager's pass)
+    h = e.w(ent_of(plat) + 4)
+    pv = e.alloc(0x10, b'\0')
+    hp = None
+    try:
+        e.call(0x02D59F6C, h, pv, count=2000000)                # the pivot at its position (0, 0): offsets = vertices
+        e.call(0x02D4A758, mgr, count=5000000)
+        e.setf(pv, 5.0)
+        e.setf(pv + 4, -2.0)
+        from unicorn.ppc_const import UC_PPC_REG_FPR2, UC_PPC_REG_FPR3
+        e.mu.reg_write(UC_PPC_REG_FPR1, f2d(0.0))
+        e.mu.reg_write(UC_PPC_REG_FPR2, f2d(1.0))
+        e.mu.reg_write(UC_PPC_REG_FPR3, f2d(1.0))
+        e.call(0x02D59E40, h, pv, count=2000000)                # position (5, -2), rotation 0, scale 1
+        e.call(0x02D4A758, mgr, count=5000000)
+        g_ = e.w(h)
+        v_ = e.w(g_ + 0x3C)
+        print('   (the platform\'s vertices after the handle pass: (%.2f, %.2f) - (%.2f, %.2f))' % (
+            e.fl(v_ + 8), e.fl(v_ + 0xC), e.fl(e.w(v_ + 4) + 8), e.fl(e.w(v_ + 4) + 0xC)))
+        hp = rd(blk)
+    except Exception as ex:                                     # noqa: BLE001
+        print('   (the handle pass not run here: %s)' % ex)
+    check('platform: moved by the handle pass (how stage platforms move: pivot, then position (5, -2); the pass put '
+          'its line at y 49.75): the first pillar (last read before the +4 +2 move) reads both moves since: +9 +0.25: '
+          '%s' % (hp,), hp, (1.0, 9.0, 0.25), tol=0.3)
+    check('ray: the platform is where the handle pass put it (the ray meets it at y 49.5)', ray(740, 60, 740, 40) or (),
+          (740.0, 49.6), tol=0.35)
+    # the platform removed (its ground off at once): gone (2), sticky; the block on the block: gone too
+    var('CEM_OP', 0, plat)
+    got = [rd(blk), rd(blk), rd(fb)]
+    check('platform: removed (its ground switched off): the pillars read 2 (gone), every read after too: %s' % got,
+          got, [(2.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 0.0, 0.0)])
+    # a block on a wall (way 2: its left face against a wall) and nothing found (floating: 0 each read, given up)
+    wall = mk(1, (800.0, 0.0, 810.0, 100.0))
+    side = mk(1, (810.02, 40.0, 830.0, 46.0))
+    var('CEM_PLAT', 2, side)
+    a = rd(side)
+    mk(1, (800.0, 3.0, 810.0, 103.0), wall)
+    b_ = rd(side)
+    fl = mk(1, (900.0, 40.0, 910.0, 60.0))
+    var('CEM_PLAT', 1, fl)
+    c = [rd(fl)[0] for _ in range(70)]
+    check('platform: a block on a wall (way 2) follows it (+0 +3); a floating one reads 0 (looked for 60 reads, then '
+          'not): %s %s %s' % (a, b_, set(c)), [a, b_, set(c)], [(1.0, 0.0, 0.0), (1.0, 0.0, 3.0), {0.0}])
+    # the stairs (a ramp, CEM_OP 4): found from their higher end (descending stairs: his feet on a platform)
+    p2 = mk(2, (1000.0, 30.0, 1100.0, 30.0))
+    st = mk(4, (1050.0, 30.05, 1020.0, 4.88))                   # descending from (1050, 30) down to the left
+    var('CEM_PLAT', 1, st)
+    a = rd(st)
+    mk(2, (1002.0, 30.0, 1102.0, 30.0), p2)
+    b_ = rd(st)
+    check('platform: descending stairs from a platform: found by their higher end (on the platform, not the air under '
+          'their foot), carried: %s %s' % (a, b_), [a, b_], [(1.0, 0.0, 0.0), (1.0, 2.0, 0.0)])
+    # a teleport (more than 40 in a frame): gone
+    mk(2, (1202.0, 30.0, 1302.0, 30.0), p2)
+    check('platform: its line jumping 200 in a frame: gone (2)', rd(st)[0], 2.0)
+    # CEM_PLAT 0: forgotten; an object's entry freed: its platform cleared with it
+    var('CEM_PLAT', 0, side)
+    check('platform: CEM_PLAT 0: nothing (0)', rd(side), (0.0, 0.0, 0.0))
+    for wm in (blk, fb, top, wall, side, fl, p2, st):
+        var('CEM_OP', 0, wm)
+    check('platform: the entries freed (and their platforms with them)', [ent_of(wm) for wm in (blk, side, st)],
+          [0, 0, 0])
 
 
 def hud_checks(e, syms, ue, var):

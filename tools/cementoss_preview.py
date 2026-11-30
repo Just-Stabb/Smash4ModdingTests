@@ -17,6 +17,10 @@
   python3 tools/cementoss_preview.py walls FIGHTER_DIR OUT.png
       v3.1.1: beta's wall (cemwall sections) as v3.1 drew them and as v3.1.1 does: a straight wall, one turning into the
       screen, a ring round a point, and one over a slope and a step in the floor, from a 3/4 camera
+  python3 tools/cementoss_preview.py platforms DUMP.json OUT.png
+      v3.3.5: a pillar, a slab and a wall section carried by Battlefield's left platform (moving 0.5 right / 0.2 up a
+      frame), at frames 1, 71 and 149, side on (the stage's lines grey, the moving platform blue, the block's
+      collision box as its MSC wrote it): DUMP from `CEM_DUMP=DUMP.json CEM_ONLY=v335 tools/cementoss_msc_test.py ...`
 FIGHTER_DIR: a built fighter/cementoss (tools/cementoss_build.py motions / articles).
 """
 import math
@@ -59,6 +63,40 @@ def grown(names, k, tip, base, frames=1, axis=2):
 
 def rot(posed, R):
     return [dict(it, pos=it['pos'] @ R.T, nrm=it['nrm'] @ R.T) for it in posed]
+
+
+def platforms(dump, out):
+    """v3.3.5: the MSC test's boxes over Battlefield's moving left platform (a 2D side view)"""
+    import json
+    from PIL import Image, ImageDraw
+    d = json.load(open(dump))
+    arts = [a for a in ('cempillar', 'cemslab', 'cemwall') if a in d]
+    picks = (1, 71, 149)
+    W, H, sc, vx, vy = 360, 260, 2.0, -90.0, 110.0          # each panel: x -90 .. 90, y -20 .. 110
+    img = Image.new('RGB', (W * len(picks), H * len(arts) + 18), (250, 250, 247))
+    dr = ImageDraw.Draw(img)
+    for r, art in enumerate(arts):
+        lines = d[art]['lines']
+        frames = {f: (box, plat) for f, box, plat in d[art]['frames']}
+        for c, f in enumerate(picks):
+            if f not in frames:
+                continue
+            box, plat = frames[f]
+            pan = Image.new('RGB', (W - 4, H - 4), (250, 250, 247))
+            pd = ImageDraw.Draw(pan)
+            P = lambda x, y: ((x - vx) * sc, (vy - y) * sc)  # noqa: E731
+            for x0, y0, x1, y1, pas in lines:
+                pd.line([P(x0, y0), P(x1, y1)], fill=(170, 170, 170), width=1 if pas else 2)
+            for ln in plat:
+                if ln:
+                    pd.line([P(ln[0], ln[1]), P(ln[2], ln[3])], fill=(40, 110, 220), width=3)
+            if box[2] > box[0]:
+                pd.rectangle([P(box[0], box[3]), P(box[2], box[1])], outline=(90, 80, 70), fill=(196, 188, 172))
+            pd.text((6, 4), '%s, frame %d' % (art[3:], f), fill=(20, 20, 20))
+            img.paste(pan, (W * c + 2, H * r + 2))
+    dr.text((6, H * len(arts) + 3), 'v3.3.5: blocks carried by Battlefield\'s left platform (blue, 0.5 right / 0.2 up '
+            'a frame); grey: the stage', fill=(60, 60, 60))
+    img.save(out)
 
 
 def blocks(fdir, out, body=None):
@@ -414,4 +452,5 @@ def walls(fdir, out):
 
 
 if __name__ == '__main__':
-    {'blocks': blocks, 'aims': aims, 'faces': faces, 'jumps': jumps, 'wallrun': wallrun, 'stairs': stairs, 'walls': walls}[sys.argv[1]](*sys.argv[2:])
+    {'blocks': blocks, 'aims': aims, 'faces': faces, 'jumps': jumps, 'wallrun': wallrun, 'stairs': stairs, 'walls': walls,
+     'platforms': platforms}[sys.argv[1]](*sys.argv[2:])

@@ -185,14 +185,15 @@ class V2Game:
             self.sounds.append(a[1])
             return 0
         if sid == 0x17 and len(a) == 2 and a[0] == 0:              # WorkModuleF(0, id)
-            if 0x0F0003E9 <= a[1] <= 0x0F0003EF:                   # v3.3.4: cem14's block variables (the cave's answer)
+            if 0x0F0003E9 <= a[1] <= 0x0F0003F7:                   # v3.3.4: cem14's block variables (the cave's answer;
+                                                                   # v3.3.5: cem15's platforms 0x3F0 - 0x3F2)
                 return f2i(self.cave_read(a[1]))
             return f2i(self.vars.get(a[1], 0.0))
         if sid == 0x16:
             if a[0] == 0 and len(a) == 3:                          # WorkModule(0, value, id): set float
                 v = i2f(a[1])
                 self.vars[a[2]] = v
-                if 0x0F0003E9 <= a[2] <= 0x0F0003EF:
+                if 0x0F0003E9 <= a[2] <= 0x0F0003F7:
                     self.cave_write(a[2], v)
                 if a[2] == 0x0F0003D4:                             # LINE_TEST: answer (a floor at his feet unless set)
                     self.vars[a[2]] = 1.0 if self.floor else 0.0
@@ -3754,6 +3755,251 @@ def v334_tests(arts, check):
 
 
 
+def v335_tests(path, check, stage_root=None):
+    """v3.3.5 (the user: "make cement formable over platforms and follow the platform", "If the platform disappears,
+    the block should break as if it wasn't on the ground", "The gamma slabs should still be the exception to the ground
+    rule"): the articles' MSC against a line-test world whose lines move (a moving platform) or go, with cem15's
+    CEM_PLAT / CEM_PDX / CEM_PDY modelled as tools/cementoss_cave.c does them (the line at the block's base face, found
+    from 0.3 inside it to 4 past it, drop-through lines in, its own box passed over; the point's move since the last
+    read; 2 once the line is gone). Battlefield's left platform (its lvd) carried 0.5 right / 0.2 up a frame: a pillar,
+    a slab and a wall section on it ride it, never break while it is there; it taken away: the pillar and the section
+    break at once (no 6-frame wait), the slab stays; on the main floor (not moving) nothing moves. And his MSC's beta
+    floor probe: a drop-through platform under his base is a floor (cem_b_floor), one over his feet is not"""
+    from cementoss_wallrun_test import World
+    arts = os.path.dirname(path)
+    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+
+    def ray(lines, ax, ay, bx, by):         # the nearest line met from its front (drop-through in): (index, x, y)
+        best = None
+        for i, ln in enumerate(lines):
+            if ln is None:
+                continue
+            x0, y0, x1, y1, nx, ny, _p = ln
+            dx, dy = bx - ax, by - ay
+            if dx * nx + dy * ny >= 0:
+                continue
+            ex, ey = x1 - x0, y1 - y0
+            den = dx * ey - dy * ex
+            if abs(den) < 1e-9:
+                continue
+            t = ((x0 - ax) * ey - (y0 - ay) * ex) / den
+            u = ((x0 - ax) * dy - (y0 - ay) * dx) / den
+            if 0 <= t <= 1 and 0 <= u <= 1 and (best is None or t < best[0]):
+                best = (t, i, ax + dx * t, ay + dy * t)
+        return best and best[1:]
+
+    class PlatGame(MoveGame):
+        def __init__(self, world):
+            MoveGame.__init__(self)
+            self.world = world              # .lines: a list (None: a line gone)
+            self.own = []
+            self.box = None
+            self.fin = None
+            self.pl = None                  # [way, line index, t, px, py] (index None: not found)
+
+        def cave_write(self, vid, v):
+            if vid == 0x0F0003F0:
+                self.pl = [int(v + 0.5), None, 0.0, 0.0, 0.0] if v > 0.5 else None
+            elif vid == 0x0F0003ED:
+                self.fin = tuple(self.vars.get(0x0F0003DB + k, 0.0) for k in range(4))
+
+        def cave_read(self, vid):
+            if vid == 0x0F0003F0:
+                self.vars[0x0F0003F1] = self.vars[0x0F0003F2] = 0.0
+                p = self.pl
+                if not p:
+                    return 0.0
+                if p[1] == 'gone':
+                    return 2.0
+                lines = self.world.lines
+                if p[1] is None:
+                    b = self.box or self.fin
+                    if not b:
+                        return 0.0
+                    way = p[0]
+                    fx = b[0] if way == 2 else b[2] if way == 3 else (b[0] + b[2]) / 2
+                    fy = b[1] if way == 1 else b[3] if way == 4 else (b[1] + b[3]) / 2
+                    d = {1: (0, -1), 2: (-1, 0), 3: (1, 0), 4: (0, 1)}[way]
+                    hit = ray(lines, fx - d[0] * 1.5, fy - d[1] * 1.5, fx + d[0] * 4, fy + d[1] * 4)
+                    if not hit:
+                        return 0.0
+                    i, hx, hy = hit
+                    x0, y0, x1, y1 = lines[i][:4]
+                    l2 = (x1 - x0) ** 2 + (y1 - y0) ** 2
+                    t = min(1.0, max(0.0, ((hx - x0) * (x1 - x0) + (hy - y0) * (y1 - y0)) / l2)) if l2 else 0.0
+                    p[1:] = [i, t, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t]
+                    inset = 0.02 if self.box else 0.0       # the snap: its face back on the line (more than 0.1 off)
+                    gap = {1: p[4] + inset - b[1], 4: p[4] - inset - b[3], 2: p[3] + inset - b[0],
+                           3: p[3] - inset - b[2]}[way]
+                    if abs(gap) > 0.1:
+                        self.vars[0x0F0003F1 if way in (2, 3) else 0x0F0003F2] = gap
+                    return 1.0
+                ln = lines[p[1]]
+                if ln is None:
+                    p[1] = 'gone'
+                    return 2.0
+                qx, qy = ln[0] + (ln[2] - ln[0]) * p[2], ln[1] + (ln[3] - ln[1]) * p[2]
+                self.vars[0x0F0003F1], self.vars[0x0F0003F2] = qx - p[3], qy - p[4]
+                p[3], p[4] = qx, qy
+                return 1.0
+            if vid in (0x0F0003F1, 0x0F0003F2):
+                return self.vars.get(vid, 0.0)
+            return _v2_cave_read(self, vid)
+
+        def sys(self, sid, a):
+            if sid == 0x16 and a[0] == 0 and len(a) == 3 and a[2] == 0x0F0003DF:
+                v = i2f(a[1])
+                self.vars[0x0F0003DF] = v
+                if v > 0.5:
+                    self.box = tuple(self.vars.get(0x0F0003DB + k, 0.0) for k in range(4))
+                    w = World()
+                    w.add_box(*self.box)
+                    self.own = w.lines
+                else:
+                    self.own, self.box = [], None
+                return 0
+            if sid == 0x16 and a[0] == 0 and len(a) == 3 and a[2] == 0x0F0003D4:
+                v = self.vars
+                w = World()
+                w.lines = [l_ for l_ in self.world.lines if l_ is not None] + self.own
+                hit = w.ray(v.get(0x0F0003D0, 0.0), v.get(0x0F0003D1, 0.0), v.get(0x0F0003D2, 0.0),
+                            v.get(0x0F0003D3, 0.0), i2f(a[1]) > 2.5)
+                if hit:
+                    t, x, y, nx, ny = hit
+                    ln = math.hypot(v.get(0x0F0003D2, 0.0) - v.get(0x0F0003D0, 0.0),
+                                    v.get(0x0F0003D3, 0.0) - v.get(0x0F0003D1, 0.0))
+                    v.update({0x0F0003D4: 1.0, 0x0F0003D5: t * ln, 0x0F0003D6: x, 0x0F0003D7: y, 0x0F0003D9: nx,
+                              0x0F0003DA: ny, 0x0F0003D8: 1.0 if ny >= 0.6 else (3.0 if ny <= -0.6 else 2.0)})
+                else:
+                    v[0x0F0003D4] = 0.0
+                return 0
+            return MoveGame.sys(self, sid, a)
+
+    dumps = {}
+
+    def block(art, typ, x, y, surf, world, frames, move=None, gone_at=None, dump=None):
+        """move: (line indexes, vx, vy) each frame; gone_at: those lines taken away then. -> (frame broken, frame
+        removed, its box's X0 / Y0 per frame)"""
+        vm = TVM(os.path.join(arts, art, art + '.mscsb'))
+        vm.game = g = PlatGame(world)
+        vm.changes = []
+        fns, gls = names_of(os.path.join(src_dir, art + '.c'))
+        F = lambda n, *a_: vm.call(vm.func(fns[n]), list(a_))  # noqa: E731
+        vm.g[gls['cm_type']] = typ
+        vm.g[gls['cm_surf']] = surf
+        vm.g[gls['cm_x']] = f2i(x)
+        vm.g[gls['cm_y']] = f2i(y)
+        vm.g[gls['cm_live']] = 0
+        F('cm_start')
+        broke = gone = None
+        boxes = []
+        for f in range(1, frames):
+            if move and (gone_at is None or f < gone_at):
+                for i in move[0]:
+                    x0, y0, x1, y1, nx, ny, pas = world.lines[i]
+                    world.lines[i] = (x0 + move[1], y0 + move[2], x1 + move[1], y1 + move[2], nx, ny, pas)
+            if gone_at and f == gone_at:
+                for i in move[0]:
+                    world.lines[i] = None
+            vm.g[gls['cm_t']] = vm.g.get(gls['cm_t'], 0) + 1
+            vm.g[gls['cm_pt']] = vm.g.get(gls['cm_pt'], 0) + 1
+            F('cm_run')
+            if vm.g.get(gls['cm_broken'], 0) and broke is None:
+                broke = f
+            if g.vars.get(0x0F0003DF, 0.0) < 0.5 and gone is None and f > 2 and g.box is None:
+                gone = f
+            boxes.append((round(g.vars.get(0x0F0003DB, 0.0), 2), round(g.vars.get(0x0F0003DC, 0.0), 2)))
+            if dump is not None:
+                dump.append([f, [round(g.vars.get(0x0F0003DB + k, 0.0), 2) for k in range(4)],
+                             [list(world.lines[i][:4]) if world.lines[i] else None for i in (move[0] if move else [])]])
+        return broke, gone, boxes, vm, gls
+
+    bf = os.path.join(stage_root or '', 'stage', 'melee', 'BattleField_f', 'param', 'BattleField_f00.lvd')
+    if not (stage_root and os.path.exists(bf)):
+        check(False, 'v3.3.5 platforms: Battlefield\'s lvd not found under %s' % stage_root)
+        return
+
+    def bfw():
+        w = World()
+        w.add_lvd(bf)
+        plats = [i for i, l_ in enumerate(w.lines) if l_[6]]
+        lx = min(min(w.lines[i][0], w.lines[i][2]) for i in plats)
+        left = [i for i in plats if min(w.lines[i][0], w.lines[i][2]) < lx + 1.0]
+        ln = w.lines[left[0]]
+        return w, left, (ln[0] + ln[2]) / 2, ln[1]
+
+    WALL = 1 + 8 + 512 * 200
+    for art, typ, surf, what in (('cempillar', 3, 1, 'a pillar'), ('cemslab', 4, 1, 'a slab'),
+                                 ('cemwall', 5, WALL, 'a wall section')):
+        w, left, px, py = bfw()
+        dumps[art] = {'lines': [list(l_[:4]) + [l_[6]] for l_ in w.lines], 'frames': []}
+        r, gone, boxes, vm, gls = block(art, typ, px, py, surf, w, 150, (left, 0.5, 0.2), dump=dumps[art]['frames'])
+        n = len(boxes) - 1 - 70                 # from frame 71 (grown; the slab pushed up) to the end
+        d = (round(boxes[-1][0] - boxes[70][0], 2), round(boxes[-1][1] - boxes[70][1], 2))
+        check(r is None and abs(d[0] - 0.5 * n) < 0.05 and abs(d[1] - 0.2 * n) < 0.05,
+              'v3.3.5: %s on Battlefield\'s left platform moving 0.5 right / 0.2 up a frame rides it (its box moved %s '
+              'over frames 71 - 149, the platform %s) and never breaks (%s)' % (what, d, (0.5 * n, round(0.2 * n, 2)), r))
+        w, left, px, py = bfw()
+        r, gone, boxes, vm, gls = block(art, typ, px, py, surf, w, 170, (left, 0.5, 0.2), gone_at=110)
+        if typ == 4:
+            check(r is None and boxes[-1] == boxes[115],
+                  'v3.3.5: %s on it, the platform taken away at 110: it stays where it was (the slab: still ground), '
+                  'broken %s, its box at 115 %s / at the end %s' % (what, r, boxes[115], boxes[-1]))
+        else:
+            check(r is not None and 110 <= r <= 111,
+                  'v3.3.5: %s on it, the platform taken away at 110: broken at once (%s; v3.3.4 waited for its next '
+                  'check, up to 6 frames)' % (what, r))
+    if os.environ.get('CEM_DUMP'):          # (the preview's data: tools/cementoss_preview.py platforms)
+        import json
+        json.dump(dumps, open(os.environ['CEM_DUMP'], 'w'))
+    # on a floor that doesn't move: nothing moves (its box as v3.3.4's)
+    w = World()
+    w.lines.append((-100.0, 0.0, 100.0, 0.0, 0.0, 1.0, False))
+    r, gone, boxes, vm, gls = block('cempillar', 3, 0.0, 0.0, 1, w, 90)
+    check(r is None and len(set(boxes[5:])) == 1 and vm.g.get(gls['cm_pl']) == 1,
+          'v3.3.5: a pillar on a still floor: on its line (cm_pl 1), never moved (%s), stands' % (set(boxes[5:]),))
+    # a pillar out of a wall that moves down (way 2): carried down with it
+    w = World()
+    w.lines.append((-20.0, -100.0, -20.0, 100.0, 1.0, 0.0, False))      # a wall facing right
+    r, gone, boxes, vm, gls = block('cempillar', 3, -20.0, 30.0, 2, w, 90, ([0], 0.0, -0.3))
+    live = [b_ for b_ in boxes if b_ != (0.0, 0.0)]
+    check(abs((live[-1][1] - live[20][1]) - (-0.3 * (len(live) - 21))) < 0.05,
+          'v3.3.5: a pillar out of a wall (way 2) sinking 0.3 a frame: carried down with it (%.2f over %d frames)' % (
+              live[-1][1] - live[20][1], len(live) - 21))
+    # his beta floor probe: a drop-through platform under his base is floor; one over his feet is not
+    vm, g = v2_vm(path)
+    fns, gls = names_of(os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'cementoss.c'))
+    vm.g[gls['cem_wy']] = f2i(30.0)
+    res = []
+    for plat_y, solid_y in ((30.0, None), (40.0, None), (30.0, 0.0), (None, 0.0), (28.0, 31.0)):
+        def lt(game, plat_y=plat_y, solid_y=solid_y):
+            v = game.vars
+            y0, y1, mode = v.get(0x0F0003D1), v.get(0x0F0003D3), v.get(0x0F0003D4)
+            ys = [y for y, pas in ((plat_y, True), (solid_y, False)) if y is not None and (mode > 2.5 or not pas)
+                  and y1 <= y <= y0]
+            if ys:
+                v.update({0x0F0003D4: 1.0, 0x0F0003D7: max(ys), 0x0F0003D8: 1.0})
+            else:
+                v[0x0F0003D4] = 0.0
+        g.floor = True
+        orig = g.sys
+
+        def sys2(sid, a, orig=orig, lt=lt):
+            r_ = orig(sid, a)
+            if sid == 0x16 and a[0] == 0 and len(a) == 3 and a[2] == 0x0F0003D4:
+                g.vars[0x0F0003D4] = i2f(a[1])
+                lt(g)
+            return r_
+        g.sys = sys2
+        got = vm.call(vm.func(fns['cem_b_floor']), [f2i(0.0)])
+        res.append((got, round(i2f(vm.g.get(gls['cem_wfy'], 0)), 2) if got else None))
+        g.sys = orig
+    check(res == [(1, 30.0), (0, None), (1, 30.0), (1, 0.0), (1, 31.0)],
+          'v3.3.5: beta\'s floor probe (base 30): a platform at his base: floor 30 (v3.3.4: none); a platform 10 over '
+          'his feet only: none; a platform at his base over a floor at 0: 30; only the floor: 0; a solid step at 31 over '
+          'a platform at 28: 31: %s' % res)
+
+
 def main():
     path = sys.argv[1]
     if len(sys.argv) > 2:                   # the built fighter_param.bin: his 0x51 / 0x52
@@ -3768,6 +4014,10 @@ def main():
         if not ok:
             fails.append(what)
 
+    if os.environ.get('CEM_ONLY') == 'v335':    # v3.3.5's tests alone (the full run takes ~15 min)
+        v335_tests(path, check, sys.argv[4] if len(sys.argv) > 4 else None)
+        print('%d failures' % len(fails))
+        sys.exit(1 if fails else 0)
     fair_tests(path, check)
 
 
@@ -3804,6 +4054,7 @@ def main():
     wall_hit_tests(path, check)
     v334_tests(os.path.dirname(path), check)
     fair_aim_tests(path, check)
+    v335_tests(path, check, sys.argv[4] if len(sys.argv) > 4 else None)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
 
