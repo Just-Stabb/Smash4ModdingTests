@@ -253,6 +253,8 @@ class OverImage:
         self.pre[s['hvv_zero']] = bl(s['hvv_zero'], LT.bdecode(hook + 0x28, img.w(hook + 0x28)), link=False)
         self.pre[FRAME_SITE] = bl(FRAME_SITE, MGR_UPDATE)
         self.pre[INIT_SITE] = 0x9421FFC0
+        if LOG_SITE in prev:                            # v3.3.3: over cem12, whose cave hooks the hit log search
+            self.pre[LOG_SITE] = bl(LOG_SITE, LOG_SEARCH, link=False)
         ph = img.w(PANEL_VT)
         self.pre[PANEL_VT] = LT.bdecode(ph + 0x14, img.w(ph + 0x14) & ~1)     # its bl PANEL_PREV
         for a, w, _what, _n in SLACK:

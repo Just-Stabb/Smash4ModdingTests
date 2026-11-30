@@ -38523,7 +38523,8 @@ void cem_jsq_frame()
 // MHUR's wall jump (BP_ActionWallJump: along the wall's normal WallJumpInitialSpeed 600 cm/s = 1.305 a frame, up
 // WallJumpHeight 250 cm = 32.6 risen: 2.38 a frame under his gravity), the air speed cap off while the stick holds
 // the way he goes (the roll-off's: global64). Letting go of the stick drops him off; a hit ends it (the status goes).
-// The model turned with TransN (joint 0: ModelModule(1, 0, pitch, 0, 0, 1), as Ryu's MSC turns his joint 2).
+// The model turned in the stage plane (v3.3.3: the posture rotation, PostureModule(4, tilt, 0, 0); v2.6.1 - v3.3.2 used
+// ModelModule(1, 0, ...), which turned it out of the plane), drawn at his feet (ModelModule(7, 0, ...)).
 // v2.6's own state (the 128-global limit) lives in other statuses' globals (none of them runs meanwhile): P in
 // cem_wx / cem_wy (beta's), N in cem_tdx / cem_tdy (the tech's), the speed in cem_aim; the jump's velocity in
 // cem_wz / cem_wfy with cem_wseg -1 (beta's) until the Jump status takes it
@@ -38533,7 +38534,7 @@ float cem_wr_v1() { return 2.175f; }    // ... 1000 cm/s
 float cem_wr_span() { return 240.0f; }  // ... over DashAccelSpan 4 s
 float cem_wr_push() { return 1.305f; }  // WallJumpInitialSpeed 600 cm/s, along the normal
 float cem_wr_rise() { return 2.384f; }  // WallJumpHeight 250 cm (32.6) under his gravity (fighter_param 0x18 0.08715)
-float cem_wr_sign() { return 1.0f; }    // the pitch's sign (ModelModule's rotation sense: not seen in game yet)
+float cem_wr_sign() { return 1.0f; }    // the tilt's sign (v3.3.3: PostureModule(4)'s X, + forward)
 float cem_wr_floor() { return 0.4995f; } // a floor: a normal's Y from cos 60 (Ch000 ActionParam.json MovableFloorDegrees
                                         // 60; a wall: MovableWallDegrees_Max / Min +-30 from upright)
 
@@ -38559,14 +38560,25 @@ void cem_wr_take()                      // P and N from the last line test
 // body at the stage's origin (Smashville's floor centre) every frame of the run, turned, while he went up the pillar.
 // Now op 7 is given his feet P (the point just set), so the model is drawn where he is, turned about his feet, and
 // his run's own TransN travel is still left out
+// v3.3.3 (the user, after v3.3.2: "The wall running is once again on the wrong axis"; his screenshot: drawn at the
+// pillar, but leaning back with his legs toward the camera): joint 0's rotate override (ModelModule op 1 on TransN,
+// v2.6.1's turn) is no bone rotation either: node 0 is skipped by the override pass like its translate, and what it
+// did with the angle was a turn about a horizontal axis out of the stage plane. The whole body is now turned the
+// way the game turns a whole object in the stage plane: the posture's rotation, PostureModule(4, x, y, z) (degrees,
+// relative to the facing, +X tilting it forward: the Star KO's own call (func_223), proven in game on articles
+// (Squirtle's water, PostureModule(4, -aim, 0, 0)) and fighters (Supamario's Rotation_Set, Greninja's clones)). The
+// tilt is atan2(N.x x lr, N.y): -90 up a wall in front of him (his head away from it, his front up it), both facings.
+// Op 7 on joint 0 keeps his drawn root at his feet (v3.3.2). Upright again: the rotation zeroed (nothing else zeroes
+// it: Supamario's lesson), the override removed
 void cem_wr_pitch(float deg, float x, float y)
 {
-    ModelModule(0x1, 0, deg * cem_wr_sign(), 0, 0, 0x1);
+    PostureModule(0x4, deg * cem_wr_sign(), 0, 0);
     ModelModule(0x7, 0, x, y, PostureModuleF(0x3));
 }
 
 void cem_wr_upright()
 {
+    PostureModule(0x4, 0, 0, 0);
     ModelModule(0x2, 0);
     ModelModule(0x2, 0);
 }

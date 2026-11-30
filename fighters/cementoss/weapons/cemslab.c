@@ -1393,6 +1393,61 @@ int cs_solid;           // its collision on (from the push-up)
 
 float cs_damage() { return 73.0f / 7.5f; }  // MHUR 個性3(柱)_Level1: 73 / 7.5
 
+// v3.3.3 (the user: "When the slab forms, it will sometimes disappear immediately if its center wasn't on solid
+// ground"): the only vanish it has besides its life, its cap and its health is MHUR's "no surface" delay (cs_alone:
+// 1 s once it stands), taken by a slab made with no surface (cm_surf 0): its ball hit a fighter or a shield on the way
+// (cemball cb_hit_fighter: the slab is made where the ball was, its centre in the air whenever the opponent stood near
+// a ledge or the ball came in low). Now a slab with no surface stays when any part of it rests on a surface: at the
+// end of its wait (before its own collision exists, so the probes only meet the stage and other blocks), probes down
+// through it at its contact point and cs_rest_n() points along its length, from just over its top to cs_rest_gap()
+// under its bottom (platforms counted), and out of both its ends at mid-thickness; any hit keeps it (cs_rest)
+int cs_rest;            // 1: it rests on something (kept as a slab on a surface)
+int cs_rest_n() { return 7; }
+float cs_rest_gap() { return 3.0f; }
+
+int cs_rests(float a, float b)
+{
+    int k;
+    float x;
+    float t;
+    float y;
+    t = cs_top();
+    if (cm_probe(cm_x, t + 0.5f, cm_x, t - cs_thick() - cs_rest_gap(), 1))
+    {
+        return 1;                       // its contact point
+    }
+    k = 0;
+    while (k < cs_rest_n())
+    {
+        x = a + (b - a) * (float)k / (float)(cs_rest_n() - 1);
+        if (cm_probe(x, t + 0.5f, x, t - cs_thick() - cs_rest_gap(), 1))
+        {
+            return 1;
+        }
+        k += 1;
+    }
+    y = t - cs_thick() * 0.5f;
+    if (cm_probe((a + b) * 0.5f, y, a - 1.0f, y, 1) || cm_probe((a + b) * 0.5f, y, b + 1.0f, y, 1))
+    {
+        return 1;                       // an end against a wall / a block
+    }
+    return 0;
+}
+
+// its extent along the stage now (cs_apply's)
+float cs_a()
+{
+    if (cs_side() > 0)
+    {
+        return cm_x;
+    }
+    if (cs_side() < 0)
+    {
+        return cm_x - cm_len;
+    }
+    return cm_x - cm_len * 0.5f;
+}
+
 // its top's Y and the side it spreads to (0 both ways, 1 right, -1 left)
 float cs_top()
 {
@@ -1822,6 +1877,10 @@ void cm_run()
         {
             cm_phase = 4;
             cm_pt = 0;
+            if (cm_surf == 0)
+            {
+                cs_rest = cs_rests(cs_a(), cs_a() + cm_len);    // v3.3.3: before its own collision is made
+            }
             cs_solid = 1;               // solid from the push-up's start (a fighter on it is carried onto its top)
         }
         return;
@@ -1853,7 +1912,8 @@ void cm_run()
                         WorkModuleF(0, 0x0f0003de));
         cm_opp_attacks(WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), WorkModuleF(0, 0x0f0003dd),
                        WorkModuleF(0, 0x0f0003de));
-        if (cm_pt >= cm_life() || cm_too_old(4, cs_cap(), 16) || cm_damaged() || cm_surf == 0 && cm_pt >= cs_alone())
+        if (cm_pt >= cm_life() || cm_too_old(4, cs_cap(), 16) || cm_damaged() ||
+            cm_surf == 0 && cs_rest == 0 && cm_pt >= cs_alone())
         {
             cm_hit_off();
             cm_phase = 2;

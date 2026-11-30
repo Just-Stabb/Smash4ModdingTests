@@ -87,9 +87,13 @@ class WallGame(V2Game):
             else:
                 v[0x0F0003D4] = 0.0
             return 0
-        if sid == 0x27 and a[:2] == [1, 0]:                  # ModelModule(1, joint 0, pitch, ...)
-            self.pitch.append(round(i2f(a[2]), 1))
-            self.mops.append(('rot', round(i2f(a[2]), 1)))
+        if sid == 0x27 and a[:2] == [1, 0]:                  # ModelModule(1, joint 0, ...): v3.3.3 never used (it
+            self.mops.append(('jrot', round(i2f(a[2]), 1)))  # turned him out of the stage plane in game)
+            return 0
+        if sid == 0x14 and a[:1] == [4]:                     # v3.3.3: PostureModule(4, x, y, z): the posture rotation
+            r = tuple(round(i2f(v), 1) for v in a[1:4])      # (degrees, relative to his facing, +X tilts forward)
+            self.pitch.append(r[0])
+            self.mops.append(('rot', r[0]) if r[1:] == (0.0, 0.0) else ('rot3', r))
             return 0
         if sid == 0x27 and a[:2] == [7, 0]:                  # ModelModule(7, joint 0, x, y, z): its translation held
             self.mops.append(('trans', tuple(round(i2f(v), 3) for v in a[2:5])))
@@ -213,10 +217,13 @@ def main():
     for lr, x, end in ((1.0, 12.0, None), (-1.0, 56.0, None), (1.0, 12.0, 10)):
         trail, ch, g, vm = run(path, w, x, 0.11, lr, jump_at=end)
         rots = [i for i, m in enumerate(g.mops) if m[0] == 'rot']
-        held = all(i + 1 < len(g.mops) and g.mops[i + 1][0] == 'trans' for i in rots)
-        tail = g.mops[-2:]
-        check(rots and held and tail == [('remove',), ('remove',)] and ch,
-              'v2.6.1 facing %+d%s: each frame turned (%d) and placed (op 7), both removed at the end (%s -> 0x%X)'
+        held = all(i + 1 < len(g.mops) and (g.mops[i + 1][0] == 'trans' or g.mops[i:i + 2] == [('rot', 0.0), ('remove',)])
+                   for i in rots)
+        tail = g.mops[-3:]
+        check(rots and held and tail == [('rot', 0.0), ('remove',), ('remove',)] and ch and
+              not any(m[0] in ('jrot', 'rot3') for m in g.mops),
+              'v2.6.1 / v3.3.3 facing %+d%s: each frame turned (the posture rotation, X only) and placed (op 7) (%d), '
+              'upright and the override removed at the end (%s -> 0x%X)'
               % (lr, ', a jump at 10' if end else '', len(rots), tail, ch[-1][0] if ch else -1))
     # v3.3.2: where his body is drawn, each frame of the run: the model's root at op 7's point (else his position),
     # turned by the pitch about it; his body's middle (HipN, 11.03 above TransN in his skeleton) along the turned up
@@ -230,9 +237,17 @@ def main():
         drawn = body_path(path, world, x, 0.11, lr)
         worst_root = max(d[0] for d in drawn) if drawn else 99.0
         worst_mid = max(d[1] for d in drawn) if drawn else 99.0
+        worst_up = max(d[2] for d in drawn) if drawn else 99.0
+        worst_fwd = max(d[3] for d in drawn) if drawn else 99.0
         check(drawn and worst_root < 0.1 and worst_mid < 12.0,
               'v3.3.2 %s: his model drawn at his feet every frame (%d, root off by %.3f at most, his middle %.2f from '
               'his feet)' % (wname, len(drawn), worst_root, worst_mid))
+        # v3.3.3 (the user: "once again on the wrong axis"): his drawn body (the posture rotation applied to his
+        # model's axes: up Y, front his facing, turned about the side axis, + forward) has its up along the surface's
+        # normal (away from the wall) and its front along the way he runs (up the wall), within 3 degrees every frame
+        check(drawn and worst_up < 3.0 and worst_fwd < 3.0,
+              'v3.3.3 %s, facing %+d: his body\'s up away from the surface (worst %.2f degrees off its normal), his '
+              'front the way he runs (worst %.2f degrees)' % (wname, lr, worst_up, worst_fwd))
     # v2.6.1 B (the user: a dash started next to a wall went to StopWall): Dash / Run's own wall check (func_641)
     # starts the wall run first; 0, 1, 4 from the pillar's face, both facings, dash and run, and from the hook
     for st, sname in ((0x3, 'dash'), (0x4, 'run'), (0x7, 'turn'), (0x8, 'run turn')):
@@ -262,7 +277,8 @@ def main():
 def body_path(path, world, x, y, lr, frames=500):
     """each frame of a wall run: (how far the drawn model root is from his position, how far his drawn middle is).
     The game's rules (v3.3.2): a joint 0 op 7 places the model's root at that world point until removed (op 2), else
-    it is at his position; joint 0 op 1 turns it (pitch about the side axis, degrees, his facing's sense)"""
+    it is at his position; v3.3.3: the posture rotation (PostureModule 4) turns it (about its side axis, + forward);
+    with the angles of his drawn up / front from the surface's normal / the way he runs"""
     vm, _g = v2_vm(path)
     vm.game = g = WallGame(world)
     g.lr = lr
@@ -290,18 +306,25 @@ def body_path(path, world, x, y, lr, frames=500):
                 root, pitch = None, 0.0
         px, py = g.vars[0x0F000000], g.vars[0x0F000001]
         rx, ry = (root[0], root[1]) if root else (px, py)
-        a = math.radians(pitch) * lr
-        mx, my = rx - math.sin(a) * 11.03 * 1.0, ry + math.cos(a) * 11.03
+        # v3.3.3: the posture rotation turns his model about its side axis, + forward (toward his facing): his up
+        # (0, 1) goes to (lr sin a, cos a), his front (lr, 0) to (lr cos a, -sin a)
+        a = math.radians(pitch)
+        ux, uy = lr * math.sin(a), math.cos(a)
+        fx, fy = lr * math.cos(a), -math.sin(a)
+        mx, my = rx + ux * 11.03, ry + uy * 11.03
         hip = math.hypot(mx - px, my - py)
-        return n, math.hypot(rx - px, ry - py), hip
+        nx, ny = i2f(vm.g.get(names('cem_tdx'), 0)), i2f(vm.g.get(names('cem_tdy'), 0))
+        tx, ty = lr * ny, -lr * nx                          # the way he runs (cem_wr_loop's T)
+        ang = lambda ax, ay, bx, by: abs(math.degrees(math.atan2(ax * by - ay * bx, ax * bx + ay * by)))  # noqa: E731
+        return n, math.hypot(rx - px, ry - py), hip, ang(ux, uy, nx, ny), ang(fx, fy, tx, ty)
 
     frame('cem_wr_main')
     for f in range(1, frames):
         if vm.changes:
             break
-        _n, droot, dmid = frame('cem_wr_loop')
+        _n, droot, dmid, dup, dfwd = frame('cem_wr_loop')
         if not vm.changes:
-            out.append((droot, dmid))
+            out.append((droot, dmid, dup, dfwd))
     return out
 
 

@@ -2444,7 +2444,52 @@ def support_tests(arts, check, stage_root=None):
             r, box = block('cempillar', 3, px, py, 1, w, two, frames=150,
                            change=(90, lambda world: [world.lines.remove(l_) for l_ in left]))
             out.append((r is not None and 90 <= r <= 97, 'Battlefield: its platform taken away at 90 -> broken at %s' % r))
+        # v3.3.3 (the user: "When the slab forms, it will sometimes disappear immediately if its center wasn't on solid
+        # ground"): a slab with no surface (its ball hit a fighter / shield: cm_surf 0) goes 1 s after it stands
+        # (MHUR's cs_alone) unless some part of it rests on a surface: its contact point or any point along its
+        # length within 3 under its bottom (or overlapping), or an end against a wall
+        for what, lines, y, x, stays in (
+                ('in the air, nothing near', [], 40.0, 0.0, False),
+                ('by a ledge, its centre over the air, its bottom 0.75 over the floor', [(-100.0, 0.0, 0.0, 0.0)],
+                 4.0, 20.0, True),
+                ('by a ledge, its centre over the air, sunk 2.25 in the floor', [(-100.0, 0.0, 0.0, 0.0)], 1.0, 25.0,
+                 True),
+                ('by a ledge, only its far end over the floor (0.5 of it)', [(-100.0, 0.0, -32.0, 0.0)], 4.0, 0.0, True),
+                ('over a floor 6.75 under its bottom', [(-100.0, 0.0, 100.0, 0.0)], 10.0, 0.0, False),
+                ('over a drop-through platform', [(-100.0, 0.0, 100.0, 0.0, 'pass')], 4.0, 50.0, True),
+                ('its right end against a wall', [(33.0, -50.0, 33.0, 50.0, 'wall')], 40.0, 0.0, True)):
+            w = World()
+            for l_ in lines:
+                if l_[-1] == 'wall':
+                    w.lines.append((l_[0], l_[1], l_[2], l_[3], -1.0, 0.0, False))
+                else:
+                    w.lines.append((l_[0], l_[1], l_[2], l_[3], 0.0, 1.0, l_[-1] == 'pass'))
+            gone = slab_alone(x, y, w, two)
+            out.append(((gone is None) == stays, 'v3.3.3 a slab with no surface (its ball hit a fighter), %s: %s'
+                        % (what, 'stays' if gone is None else 'goes at frame %d' % gone)))
         return out
+
+    def slab_alone(x, y, world, two, frames=200):
+        vm = TVM(os.path.join(arts, 'cemslab', 'cemslab.mscsb'))
+        vm.game = SupGame(world, two)
+        vm.changes = []
+        fns, gls = names_of(os.path.join(src_dir, 'cemslab.c'))
+        F = lambda n, *a_: vm.call(vm.func(fns[n]), list(a_))  # noqa: E731
+        vm.g[gls['cm_type']] = 4
+        vm.g[gls['cm_surf']] = 0
+        vm.g[gls['cm_x']] = f2i(x)
+        vm.g[gls['cm_y']] = f2i(y)
+        F('cm_start')
+        for f in range(1, frames):
+            vm.g[gls['cm_t']] = vm.g.get(gls['cm_t'], 0) + 1
+            vm.g[gls['cm_pt']] = vm.g.get(gls['cm_pt'], 0) + 1
+            ph = vm.g.get(gls['cm_phase'], 0)
+            F('cm_run')
+            if vm.g.get(gls['cm_phase'], 0) != ph:
+                vm.g[gls['cm_pt']] = 0
+            if vm.g.get(gls['cm_phase'], 0) == 2:
+                return f
+        return None
     one = cases(False)
     two = cases(True)
     for (ok1, w1), (ok2, w2) in zip(one, two):
