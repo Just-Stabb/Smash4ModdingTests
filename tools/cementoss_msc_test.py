@@ -2584,7 +2584,7 @@ def v30_tests(path, check, game_bin=None):
 
 
 # ===================================================================================================== v3.1
-def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=False):
+def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=False, stickx=None):
     """his up special (status 0x154) from its main, frames of its loop; the special button held until held_until;
     stick: {frame: stick y}. Returns (vm, game, trace [(frame, VAR_27, motion, energy 3 x, lr)])"""
     vm, g = v2_vm(path)
@@ -2600,6 +2600,8 @@ def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=Fa
         g.held = f < held_until
         if stick and f in stick:
             g.vars[0x0F000111] = stick[f]
+        if stickx and f in stickx:
+            g.vars[0x0F000260] = stickx[f]              # (world X: + right)
         n = len(vm.changes)
         vm.call(vm.func(fns['cem_u_loop']), [])
         if land and getattr(g, 'situ', None) and g.situ[-1] == 0:
@@ -2825,6 +2827,54 @@ def v31_tests(path, check, arts_dir=None):
     check(t31[1] == 137.0 and g.turns == 2 and len([sp for sp in g.spawns if sp[0] == 8]) == 2,
           'down again on the descending stairs: down them (137), turned back, no third stairs: %s, turns %d' %
           (t31, g.turns))
+    # v3.3.2 (the user: "make facing / opposite of facing direction count as up / down"; "holding forward makes
+    # Cementoss walk faster than the stairs are created"): in the ride the stick toward the way his stairs rise = up,
+    # away = down, both facings; and his control energy (3, the stick's walk) off in the ride once on the stairs
+    import types as _types
+    for lr in (1.0, -1.0):
+        vm, g, tr = run_u(path, 30, stickx={26: -lr}, lr=lr)
+        t27 = [t for t in tr if t[0] == 27][0]
+        new = [sp for sp in g.spawns if sp[0] == 8 and int(sp[1]) == 6 + 256]
+        t30 = [t for t in tr if t[0] == 30][0]
+        check(t27[1] == 137.0 and t30[1] == 137.0 and g.turns == 0 and len(new) == 1 and
+              new[0][4] == (13.0 if lr > 0 else 14.0),
+              'v3.3.2 ride, facing %+d: the stick back = down: new descending stairs from his feet his way (%s), down '
+              '(137), held: still down, no turn: %s' % (lr, new, t30))
+        vm, g, tr = run_u(path, 30, stickx={26: lr}, lr=lr)
+        t27 = [t for t in tr if t[0] == 27][0]
+        check(t27[1] == 103.0 and g.turns == 0 and not [sp for sp in g.spawns if int(sp[1]) == 6 + 256],
+              'v3.3.2 ride, facing %+d: the stick forward = up (as stick up: 103, no turn, no new stairs): %s' % (lr, t27))
+        vm, g, tr = run_u(path, 34, stickx={26: -lr, 28: lr}, lr=lr)
+        t29 = [t for t in tr if t[0] == 29][0]
+        check(t29[1] == 135.0 and g.turns == 1, 'v3.3.2 ride, facing %+d: on the new descending stairs the stick forward '
+              '(his way as the ride began) = up them (135), turned: %s, turns %d' % (lr, t29, g.turns))
+        # the energy: once off the foot, forward held: energy 3 off every frame, its speed 0 (only the belt carries him)
+        ops = []
+        vm, g = v2_vm(path)
+        fns, _gl = names_of(SRC)
+        vm.g[4], vm.g[18], vm.g[19] = 0x154, 0, 0
+        g.lr, g.held = lr, True
+        base_sys = g.sys
+
+        far = []
+
+        def sys_(self, sid, a, _b=base_sys, _o=ops, _far=far, _lr=lr):
+            if sid == 0x10 and a[:2] in ([0xb, 3], [0xc, 3]):
+                _o.append(a[0])
+            if sid == 0x15 and a == [1] and _far:
+                return f2i(30.0 * _lr)                  # his x: well up the stairs (off their foot)
+            return _b(sid, a)
+        g.sys = _types.MethodType(sys_, g)
+        vm.call(vm.func(fns['cem_u_main']), [])
+        for f in range(1, 41):
+            if f == 26:
+                far.append(1)
+            g.vars[0x0F000260] = lr
+            del ops[:]
+            vm.call(vm.func(fns['cem_u_loop']), [])
+        check(ops == [0xc] and abs(g.energy[3][0]) < 1e-6,
+              'v3.3.2 ride, facing %+d, forward held on the stairs: his control energy off (%s), its speed 0: the belt '
+              'alone carries him (the building\'s speed)' % (lr, ops))
     # 2 s of building at most: the building bit off from frame 120
     vm, g, tr = run_u(path, 130)
     d = {f: v for f, v, _m, _e, _l in tr}
@@ -3027,6 +3077,30 @@ def stairs_tests(arts_dir, check):
           and r[4] == -1.1 and shown(g) == 4 and vm.GI('cm_phase') == 0,
           'v3.3.1 new descending stairs (down in the ride): probed from 0.5 under his feet (its first point 1 along: %s), 2.2 a frame: its line from '
           '22 down / ahead %s up to his feet, belt -1.1, the top 4 steps (%d): %s' % (probe, lo, shown(g), (r,)))
+    # v3.3.2 (the user's clip: down in the ride, the new stairs drawn far ahead at his height): where the model is drawn.
+    # An article is made facing its owner (his facing: code 1 right, 2 left); a set_lr (PostureModule 0) turns the
+    # model only with the game's update_rot_y_lr after it (PostureModule 2). The model rises along its drawn facing from
+    # its foot (the last PostureModule 3): its top must be his feet (10, 2), both facings, at the start and in the ride
+    for surf, seq, st, what in ((5, 0, 105, 'held down at the start, facing right'),
+                                (6, 0, 105, 'held down at the start, facing left'),
+                                (13, 1, 137, 'down in the ride (new stairs), facing right'),
+                                (14, 1, 137, 'down in the ride (new stairs), facing left')):
+        vm, g = svm(surf=surf, seq=seq)
+        for _ in range(10):
+            frame(vm, g, st)
+        drawn = 1.0 if surf % 4 == 1 else -1.0       # made facing him
+        pend = None
+        for a_ in g.posture:
+            if a_[0] == 0:
+                pend = i2f(a_[1])
+            elif a_[0] == 0x2 and pend is not None:
+                drawn = pend
+        foot = [(i2f(a_[1]), i2f(a_[2])) for a_ in g.posture if a_[0] == 0x3][-1]
+        full = vm.GF('st_full')
+        top = (foot[0] + drawn * full * c, foot[1] + full * s_)
+        check(abs(top[0] - 10.0) < 1.0 and abs(top[1] - 2.0) < 1.0,
+              'v3.3.2 descending stairs %s: the model drawn turned (facing %+d), its top at his feet: %s (foot %s, %.1f '
+              'long)' % (what, drawn, tuple(round(v_, 2) for v_ in top), tuple(round(v_, 2) for v_ in foot), full))
     vm, g = svm(surf=13, seq=1)
     frame(vm, g, 137 + 16)
     r = frame(vm, g, 137 + 16)

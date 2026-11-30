@@ -651,11 +651,17 @@ void cm_still()
 // (weapon models lie along +Z; the facing turns +Z to his side, 0x2717 pitches it: Sephiroth's snake runs)
 float cm_zsign() { return 1.0f; }       // the Z turns' sign (unconfirmed in game: flip if a Z section is mirrored)
 
+// v3.3.2 (the user's clip: down in the stairs ride, the new descending stairs drawn far ahead at his height): a facing
+// set here (PostureModule 0: set_lr) doesn't turn the model by itself; the game turns it on update_rot_y_lr (MSC
+// PostureModule(2), vanilla weapons' func_35 after 0x271C). An article takes its owner's facing as it is made, so only
+// one facing the other way was drawn wrong: descending stairs (their model rises back toward him) and stairs turned in
+// his start were drawn unturned, rising away from their foot (st_place puts the foot ahead / below)
 void cm_turn(int d)
 {
     if (d == 2)
     {
         PostureModule(0, -1.0f);
+        PostureModule(0x2);
         PostureModule(0x2717, 0, 0, 0);
     }
     else if (d == 3)
@@ -681,6 +687,7 @@ void cm_turn(int d)
     else
     {
         PostureModule(0, 1.0f);
+        PostureModule(0x2);
         PostureModule(0x2717, 0, 0, 0);
     }
 }

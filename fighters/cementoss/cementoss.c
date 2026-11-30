@@ -41348,15 +41348,43 @@ int cem_u_own_walk()
     return cem_u_get(512, 4) == 1 && (PostureModuleF(0x1) - cem_pend_x) * cem_u_slr() < 1.0f;
 }
 
+// v3.3.2 (the user: "holding forward makes Cementoss walk faster than the stairs are created"): his control energy (3:
+// the stick's walk) is off in the ride, so the stick adds nothing on top of the belt (it carries him at the building's
+// speed); on only for his own step onto the stairs at their foot (cem_u_own_walk), at the belt's speed
 void cem_u_ride_speed()
 {
     float v;
-    v = 0;
     if (cem_u_own_walk())
     {
         v = cem_stairs_push() * cem_u_cos() * PostureModuleF(0);
+        KineticModule(0xb, 0x3);
+        KineticModule(0x11, 0x3, v, 0);
+        return;
     }
-    KineticModule(0x11, 0x3, v, 0);
+    KineticModule(0x11, 0x3, 0, 0);
+    KineticModule(0xc, 0x3);
+}
+
+// v3.3.2 (the user: "make facing / opposite of facing direction count as up / down"): in the ride the stick his way
+// (his facing as the ride began: the way his stairs rise, cem_u 2048, a turn in the start included) is up, the other
+// way down (stick up / down as before; the bigger of the two axes). Fixed in the world for the whole ride: on new
+// descending stairs (down: they go on his way) holding back keeps him going down, forward takes him back up
+float cem_u_rise_lr()                   // (the way his first stairs rise, his way as the ride began: fixed for the
+{                                       // whole ride, so a turn never flips what a held stick means)
+    return cem_u_slr();
+}
+
+float cem_u_ride_stick()
+{
+    float sy;
+    float a;
+    sy = WorkModuleF(0, 0x0f000111);
+    a = WorkModuleF(0, 0x0f000260) * cem_u_rise_lr();
+    if (cem_abs(a) > cem_abs(sy))
+    {
+        return a;
+    }
+    return sy;
 }
 
 int cem_u_loop()
@@ -41417,7 +41445,7 @@ int cem_u_loop()
             cem_u_finish();             // released, or off the stairs into the air
             return 0x1;
         }
-        sy = WorkModuleF(0, 0x0f000111);
+        sy = cem_u_ride_stick();
         cem_u_new_check();
         if (sy < -0.5f && dir != 2 && cem_u_get(8192, 2) == 0 && cem_pend == 0 && cem_var(24) < 0.5f)
         {
