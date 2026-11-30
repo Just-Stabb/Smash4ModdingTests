@@ -97,8 +97,8 @@ float cem_hud_var(u32 wm, u32 idx, u32 write, float val);
 u32 cem_frame = 0;
 u32 cem_live = 0;
 // counters (tests, a future diag): 0 creates, 1 refusals, 2 removes, 3 timeouts, 4 carries (v2.3), 5 pushes, 6 resets,
-// 7 bad handles
-u32 cem_count[8];
+// 7 bad handles, 8 fighters put onto a cement line (v3.3.1, cem11: cem_ground)
+u32 cem_count[12];
 
 // the safety pass's sizes (world units; a fighter's position is his feet)
 static const float MX = 4.0f;          // side margin: a side stops this far from his feet
@@ -329,6 +329,87 @@ static int cem_safety(float *n, const float *o)
     return pushed;
 }
 
+// v3.3.1 (cem11, the user: "cement made under Cementoss: he and opponents don't move up them", "on the floor the stairs
+// don't take him off the ground he was on"). A grounded fighter's GroundCollisionObject (GroundModule [acc +0x2C] +0x18)
+// keeps the floor line it stands on in its ground contact slot (+0x30 the line, +0x34 / +0x38 the contact point; slot k
+// of 8 at +0x10 k is touch bit 1 << k: get_ground_normal 0x02D64ABC reads slot 3 for mask 8; +0x238 1 / 3 grounded,
+// 2 airborne: set_correct 0x02C3645C), and its collision step (0x02D62E84, from the ground manager's object pass
+// 0x02D4996C) keeps it on that line, only following that line's own ground: a new box's top appearing at / around his
+// feet, or a ramp from his feet, is never stepped onto, so moving his posture onto it (cem_safety / cem_carry) was
+// undone every frame. Read and run on the game's own step (cementoss_cave_test.py "grounded"): with his contact line
+// set to the new line (and his collision position onto it) the step keeps him on it from then on, and its vertex moves
+// carry him (the same carry as anyone who landed on it).
+static u32 cem_gco(u32 ent)
+{
+    u32 acc = W32(ent + 0xC), gm;
+    if (!acc || !(gm = W32(acc + 0x2C)))
+        return 0;
+    return W32(gm + 0x18);
+}
+
+// the line's height at x (its current vertices), 0 if x is outside it (or it is vertical)
+static int cem_line_y(u32 line, float x, float *y)
+{
+    u32 a = W32(line + 0x40), b = W32(line + 0x44);
+    float x0, y0, x1, y1;
+    if (!a || !b)
+        return 0;
+    x0 = WF(a + 8); y0 = WF(a + 0xC); x1 = WF(b + 8); y1 = WF(b + 0xC);
+    if (x1 < x0) {
+        float t = x0; x0 = x1; x1 = t;
+        t = y0; y0 = y1; y1 = t;
+    }
+    if (x1 - x0 < 0.1f || x < x0 || x > x1)
+        return 0;
+    *y = y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+    return 1;
+}
+
+// every grounded fighter whose feet are on / in the new surface (x in [x0, x1], his feet from lo to hi relative to the
+// line's height at his x, and not already at that height) is put on its line
+static int cem_ground(cem_ent *e, float x0, float x1, float lo, float hi)
+{
+    u32 tab, ents, cnt, i, ent, pm, g, line, cur, st;
+    int n = 0;
+    float px, gx, gy, ly, cy;
+    if (!e->ground || !(line = W32(e->ground + 0x40)))
+        return 0;
+    if (e->kind != K_PASS && e->kind != K_RAMP && !(line = W32(line + 4)))
+        return 0;                                       // a box's top: its second line (cem_verts)
+    if (!W32(FIGHTERS) || !(tab = W32(W32(FIGHTERS))))
+        return 0;
+    ents = W32(tab);
+    cnt = W32(tab + 8);
+    if (!ents || cnt > 8)
+        return 0;
+    for (i = 0; i < cnt; i++) {
+        ent = ents + F_ENTRY * i;
+        if (W8(ent + 0x1E) < 4 || !(pm = cem_posture(ent)) || !(g = cem_gco(ent)))
+            continue;
+        st = W32(g + 0x238);
+        cur = W32(g + 0x30);
+        if ((st != 1 && st != 3) || !cur || cur == line)
+            continue;                                   // airborne (he lands on it himself), or on it already
+        px = WF(pm + 0x10);
+        gx = WF(g + 0x1D0);
+        gy = WF(g + 0x1D4);                             // where the game has his feet (the posture may be moved)
+        if (px < x0 || px > x1 || gx < x0 || gx > x1 || !cem_line_y(line, gx, &ly))
+            continue;
+        if (gy - ly < lo || gy - ly > hi)
+            continue;
+        if (cem_line_y(cur, gx, &cy) && cy - ly < 0.2f && ly - cy < 0.2f)
+            continue;                                   // his own floor at that height (a joined / level surface)
+        W32(g + 0x30) = line;
+        WF(g + 0x34) = gx;
+        WF(g + 0x38) = ly;
+        WF(g + 0x1D4) = ly + 0.05f;
+        WF(pm + 0x14) = ly + 0.05f;
+        cem_count[8]++;
+        n++;
+    }
+    return n;
+}
+
 static void cem_drop(cem_ent *e)
 {
     u32 mgr = W32(MGR_PTR);
@@ -382,7 +463,7 @@ static u32 cem_apply(cem_ent *e, u32 kind)
     u32 mgr = W32(MGR_PTR);
     float b[4], v[10], normals[8], pos2[2];
     u32 attrs[4], mats[4];
-    int i, held = 0, nv;
+    int i, held = 0, nv, made = 0;
     e->seen = cem_frame;
     if (!mgr)
         return e->status = ST_NONE;
@@ -443,6 +524,7 @@ static u32 cem_apply(cem_ent *e, u32 kind)
         e->kind = kind;
         cem_live++;
         cem_count[0]++;
+        made = 1;
     } else if (kind == K_RAMP && e->belt != 0.0f) {
         cem_move_belt(e, b);
     } else {
@@ -450,6 +532,15 @@ static u32 cem_apply(cem_ent *e, u32 kind)
     }
     for (i = 0; i < 4; i++)
         e->box[i] = b[i];
+    // v3.3.1 (cem11): grounded fighters onto the new surface. A solid box (pillar, wall section): every frame, his feet
+    // from its bottom - RIDE up to its top (the safety pass's riders); a slab / platform: as it is made (v2.4, bug 25:
+    // one who dropped into it later isn't put back); a ramp (the stairs): every frame, his feet from 1.5 above its line
+    // (descending stairs from his feet) to 3 below it (rising stairs from his feet)
+    // (the answer stays as before: a fighter put on it isn't "held")
+    if (kind == K_RAMP)
+        cem_ground(e, b[0] < b[2] ? b[0] : b[2], b[0] < b[2] ? b[2] : b[0], -3.0f, 1.5f);
+    else if (kind == K_SOLID || made)
+        cem_ground(e, b[0], b[2], b[1] - b[3] - RIDE, 0.3f);
     if (held)
         cem_count[4]++;
     return e->status = held ? ST_HELD : ST_LIVE;

@@ -116,6 +116,28 @@ out is a null-pointer write, not a clean failure**. Raising the pools is 4 + 3 i
 - **Off / on without freeing:** `0x02D5D870(ground, 1)` (off) and `0x02D5D6E0(ground, ...)` (on), as Luigi's Mansion's
   floors do through `0x0315EDD8` **[repo]**.
 
+### A grounded fighter keeps its floor line (v3.3.1, cem11) **[read + run]**
+
+A fighter's ground state is its GroundCollisionObject (GroundModule `acc +0x2C`, its `+0x18`; made by `0x02D60E90`,
+0x2C0 bytes, put in the manager's object list `+0x68`):
+- `+0x00` - `+0x7F`: 8 touch slots of 0x10, slot k for touch bit `1 << k` (`0x02D64CB8` is_touch, `0x02D64ABC`
+  get_ground_normal); slot 3 (`+0x30`, mask 8) is the **floor contact: `+0x30` the line, `+0x34` / `+0x38` the contact
+  point**; `+0x80` - `+0xFF` the previous frame's slots.
+- `+0x238`: 1 grounded (3 the cliff-stop variant), 2 airborne (written by set_correct `0x02C3645C` and by the step).
+- `+0x1D0` / `+0x1D4` its position (the feet), `+0x1D8` / `+0x1DC` the previous one, `+0x1E0` / `+0x1E4` the target
+  the GroundModule's pre-step (`0x02C35C9C` -> `0x02C350E0`) sets from the posture each frame; `+0x160` - `+0x17C` the
+  rhombus (set_rhombus `0x02D644A8`); `+0x244` the layer mask (ANDed with a ground's `+0` layer bit); `+0x248` bit 4:
+  the full collision step.
+- The manager's object pass `0x02D4996C` (from `0x02FF4FB0`) runs the step `0x02D62E84(gco, mgr)` on each object.
+
+On the game's own step (unicorn, `tools/cementoss_cave_test.py` "grounded"): a grounded object stays on its contact
+line, whatever its posture / target says: a box made or grown at its feet, or a ramp from its feet, is never stepped
+onto (cem10: under a pillar rising 1 a frame he stayed at y 0.01 on the floor line every frame, the posture the cave
+wrote undone). **With slot 3's line set to the new line (and the contact point / its y onto it), the step keeps it on
+that line from then on and the line's vertex moves carry it** (the same carry as anyone who landed there). cem11's
+`cem_ground` does that for every grounded fighter on / in a new surface (solid boxes every frame, slabs as made, ramps
+every frame).
+
 ### How the queries find lines
 
 The line tests (e.g. the ray test `0x02D4CD68`) loop over the manager's layers (`mgr+4`, 0x2C each) selected by the

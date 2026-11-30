@@ -577,6 +577,7 @@ def main():
           (3.0, 0.0))
     e.setw(mgr + 0x10, 1)
     var('CEM_OP', 0, w)
+    grounded_checks(e, syms, var, mgr, ent_of)
     # ---- the reset per stage
     old_ent = ent_of(WM)
     check('reset: before, the first box\'s entry is there', old_ent != 0, True)
@@ -595,6 +596,183 @@ def main():
     hud_checks(e, syms, ue, var)
     print('%d checks, %d failures' % (checks, fails))
     return fails
+
+
+GCO_NEW = 0x02D60E90               # the GroundCollisionObject's maker (0x2C0 bytes, put in the manager's object list +0x68)
+GCO_RHOMBUS = 0x02D644A8           # its set_rhombus(gco, float[8]: top, bottom, left, right points from the feet)
+GCO_STEP = 0x02D62E84              # its collision step (gco, mgr): the manager's object pass 0x02D4996C runs it each frame
+MEMCPY = 0x04B811C0                # an import (the step copies its touch slots)
+
+
+def grounded_checks(e, syms, var, mgr, ent_of):
+    """v3.3.1 (cem11): a fighter standing on a floor is put onto a cement surface made / grown at his feet, on the game's
+    own collision step: a real GroundCollisionObject (the game's maker, a fighter-sized rhombus) lands on a stage floor
+    and then stands there; each frame as in the game: the cave's op (which may move his posture), the GroundModule's
+    pre-step (the step's target = his posture + his motion), the game's step, the posture back from it. Without cem11's
+    cem_ground the step kept him on the floor line under a rising pillar (cem10: y 0.01 every frame, the user's bug)."""
+    def memcpy(e_):
+        e_.mu.mem_write(e_.r(3), bytes(e_.mu.mem_read(e_.r(4), e_.r(5))))
+        return e_.r(3)
+    e.stub(MEMCPY, memcpy)
+    walls = []
+
+    def wall(x0, y0, x1, y1, op=1):
+        w = e.alloc(0x40, b'\0')
+        for n, v in (('CEM_X0', x0), ('CEM_Y0', y0), ('CEM_X1', x1), ('CEM_Y1', y1)):
+            var(n, v, w)
+        st = var('CEM_OP', op, w)
+        walls.append(w)
+        return w, st
+
+    def top_line(w, k=1):
+        ln = e.w(e.w(ent_of(w) + 8) + 0x40)
+        for _ in range(k):
+            ln = e.w(ln + 4)
+        return ln
+
+    floor, _st = wall(900, -20, 1300, 0)                # the stage floor (a box: its top line at y 0)
+    floor_line = top_line(floor)
+    rh = e.alloc(0x20, b'\0')
+    for i, v in enumerate((0.0, 12.0, 0.0, 0.0, -3.0, 6.0, 3.0, 6.0)):
+        e.setf(rh + 4 * i, v)
+
+    def fighter(slot, x, y):
+        pm = e.fighter(slot, x, y)
+        gco = e.call(GCO_NEW, 0, 0, count=2000000)
+        e.call(GCO_RHOMBUS, gco, rh, count=2000000)
+        e.setw(gco + 0x144, 1)
+        e.setw(gco + 0x244, 0xFFFFFFFF)              # every layer (a fighter's area mask)
+        e.setw(gco + 0x238, 2)                       # airborne
+        e.setf(gco + 0x1D0, x)
+        e.setf(gco + 0x1D4, y)
+        acc = e.w(e.ents + 0x76B0 * slot + 0xC)
+        gm = e.alloc(0x100, b'\0')
+        e.setw(acc + 0x2C, gm)
+        e.setw(gm + 0x18, gco)
+        return pm, gco
+
+    def step(pm, gco, dx=0.0, dy=0.0):
+        e.setf(gco + 0x1E0, e.fl(pm + 0x10) + dx)
+        e.setf(gco + 0x1E4, e.fl(pm + 0x14) + dy)
+        e.mu.mem_write(gco + 0x2B6, b'\1')
+        e.call(GCO_STEP, gco, mgr, count=5000000)
+        e.setf(pm + 0x10, e.fl(gco + 0x1D0))
+        e.setf(pm + 0x14, e.fl(gco + 0x1D4))
+
+    def at(gco):
+        return round(e.fl(gco + 0x1D0), 2), round(e.fl(gco + 0x1D4), 2)
+
+    pm, gco = fighter(5, 1000.0, 30.0)
+    for _ in range(30):
+        step(pm, gco, 0.0, -2.0)
+        if e.w(gco + 0x30):
+            break
+    check('grounded: the game\'s step lands him on the floor (contact line = the floor\'s top, +0x238 1, y 0.01)',
+          (e.w(gco + 0x30) == floor_line, e.w(gco + 0x238), at(gco)[1]), (True, 1, 0.01))
+    step(pm, gco)
+    check('grounded: and he stands there', (e.w(gco + 0x30) == floor_line, at(gco)), (True, (1000.0, 0.01)))
+    n0 = e.w(syms['cem_count'] + 32)
+    # a pillar from his feet, its top 1 a frame higher
+    pil = e.alloc(0x40, b'\0')
+    walls.append(pil)
+    path = []
+    for k in range(8):
+        for n, v in (('CEM_X0', 995), ('CEM_Y0', 0), ('CEM_X1', 1005), ('CEM_Y1', 0.25 + k)):
+            var(n, v, pil)
+        var('CEM_OP', 1, pil)
+        step(pm, gco)
+        path.append((e.w(gco + 0x30) == top_line(pil), at(gco)[1]))
+    check('grounded: a pillar rising from his feet: on its top line every frame, carried up with it (top + 0.01 once '
+          'on it: the game\'s own carry)', path, [(True, 0.3)] + [(True, round(k + 0.26, 2)) for k in range(1, 8)])
+    check('grounded: put on it once (cem_count[8])', e.w(syms['cem_count'] + 32) - n0, 1)
+    # a second fighter on the floor beside the pillar: left on the floor
+    pm2, gco2 = fighter(6, 1020.0, 5.0)
+    for _ in range(5):
+        step(pm2, gco2, 0.0, -2.0)
+    var('CEM_OP', 1, pil)
+    step(pm2, gco2)
+    check('grounded: a fighter on the floor beside it is left on the floor', (e.w(gco2 + 0x30) == floor_line,
+                                                                              at(gco2)), (True, (1020.0, 0.01)))
+    # an airborne fighter in its footprint is left to the game (he lands on it himself)
+    e.setf(pm2 + 0x10, 1001.0)
+    e.setf(gco2 + 0x1D0, 1001.0)
+    e.setf(gco2 + 0x1D4, 20.0)
+    e.setf(pm2 + 0x14, 20.0)
+    e.setw(gco2 + 0x238, 2)
+    e.setw(gco2 + 0x30, 0)
+    var('CEM_OP', 1, pil)
+    check('grounded: an airborne fighter over it is not touched', (e.w(gco2 + 0x30), at(gco2)), (0, (1001.0, 20.0)))
+    for _ in range(8):
+        step(pm2, gco2, 0.0, -2.0)
+    check('grounded: ... and lands on its top by the game\'s step', (e.w(gco2 + 0x30) == top_line(pil),
+                                                                    at(gco2)[1]), (True, 7.26))
+    var('CEM_OP', 0, pil)
+    e.setf(pm2 + 0x10, -2000.0)
+    e.setf(gco2 + 0x1D0, -2000.0)
+    # the floor again: down by the game's step (the pillar gone)
+    for _ in range(8):
+        step(pm, gco, 0.0, -2.0)
+        if e.w(gco + 0x30) == floor_line:
+            break
+    check('grounded: (the pillar removed: he falls back onto the floor)', (e.w(gco + 0x30) == floor_line, at(gco)),
+          (True, (1000.0, 0.01)))
+    # gamma's slab (op 3: solid sides / underside, a drop-through top) made on the floor at his feet, 6.5 thick
+    slab, st = wall(990, 0, 1010, 6.5, 3)
+    step(pm, gco)
+    check('grounded: a slab made at his feet (op 3: 2, he was carried): he is on its top', (st, e.w(gco + 0x30) ==
+          top_line(slab), at(gco)), (2.0, True, (1000.0, 6.55)))
+    var('CEM_OP', 3, slab)
+    step(pm, gco)
+    check('grounded: ... and stays there', (e.w(gco + 0x30) == top_line(slab), at(gco)), (True, (1000.0, 6.55)))
+    var('CEM_OP', 0, slab)
+    for _ in range(8):
+        step(pm, gco, 0.0, -2.0)
+    # the stairs (op 4, a ramp from his feet at 40 degrees, its belt 1.1): he walks at 1.1 a frame along it
+    c40, s40 = 0.76604444, 0.64278761
+    stairs = e.alloc(0x40, b'\0')
+    walls.append(stairs)
+    trace = []
+    for k in range(10):
+        ln = 1.1 * (k + 3)
+        for n, v in (('CEM_X0', 1000.0), ('CEM_Y0', 0.0), ('CEM_X1', 1000.0 + ln * c40), ('CEM_Y1', ln * s40),
+                     ('CEM_BELT', 0.0)):
+            var(n, v, stairs)
+        var('CEM_OP', 4, stairs)
+        step(pm, gco, 1.1 * c40, 0.0)
+        x, y = at(gco)
+        trace.append((e.w(gco + 0x30) == top_line(stairs, 0), round(y - (x - 1000.0) * s40 / c40, 1)))
+    check('grounded: stairs built from his feet: once his feet are 0.2 under them he is on their line (rising with it: '
+          'his feet on the slope)', trace[2:], [(True, 0.0)] * 8)
+    check('grounded: (he got off the floor: y %.2f after 10 frames, x %.2f)' % at(gco)[::-1], at(gco)[1] > 5.0, True)
+    var('CEM_OP', 0, stairs)
+    # descending stairs off a ledge: a floor ending at 1100, he stands at its edge; the ramp from his feet down
+    ledge, _st = wall(1080, -20, 1100, 30)
+    e.setf(pm + 0x10, 1099.5)
+    e.setf(pm + 0x14, 40.0)
+    e.setf(gco + 0x1D0, 1099.5)
+    e.setf(gco + 0x1D4, 40.0)
+    e.setw(gco + 0x238, 2)
+    e.setw(gco + 0x30, 0)
+    for _ in range(10):
+        step(pm, gco, 0.0, -2.0)
+    on_ledge = (e.w(gco + 0x30) == top_line(ledge), at(gco))
+    down = e.alloc(0x40, b'\0')
+    walls.append(down)
+    trace = []
+    for k in range(10):
+        for n, v in (('CEM_X0', 1099.5 + 30 * c40), ('CEM_Y0', 30.0 - 30 * s40), ('CEM_X1', 1099.5), ('CEM_Y1', 30.0),
+                     ('CEM_BELT', 0.0)):
+            var(n, v, down)
+        var('CEM_OP', 4, down)
+        step(pm, gco, 1.1 * c40, 0.0)
+        x, y = at(gco)
+        trace.append((e.w(gco + 0x30) == top_line(down, 0), round(y - (30.0 - (x - 1099.5) * s40 / c40), 1)))
+    check('grounded: descending stairs from his feet at a ledge (stood on it: %r): on their line, down the slope' %
+          (on_ledge,), (on_ledge[0], trace[1:]), (True, [(True, 0.0)] * 9))
+    for w in walls:
+        var('CEM_OP', 0, w)
+    for slot in (5, 6):
+        e.mu.mem_write(e.ents + 0x76B0 * slot + 0x1E, b'\0')
 
 
 def hud_checks(e, syms, ue, var):
