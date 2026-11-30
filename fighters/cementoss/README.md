@@ -7,6 +7,76 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## v3.3.3 (`scratchpad/cementoss_v3_3_3.zip`, over v3.3.2): the wall run's axis, the gamma slab, the stairs, down air, up air
+
+Executable: none (cem12 kept). `tools/cementoss_cave.py --over` now builds over cem12 (its hit-log hook word accounted
+for: cem12 rebuilt over itself gives cave12_args.txt word for word).
+
+- **Wall run on the wrong axis** (the user's v3.3.2 screenshot: drawn at the pillar, leaning back with his legs toward
+  the camera). Joint 0's rotate (`ModelModule(1, 0, ...)`, v2.6.1's turn, copied from Ryu's joint 2) is no bone
+  rotation: node 0 is skipped by the override pass (like its translate, the Star KO's world point) and the angle
+  turned him out of the stage plane. Now his whole body is turned by the posture's rotation, `PostureModule(4, tilt, 0,
+  0)` (degrees, relative to his facing, + tilting forward: the Star KO's own call, func_223; proven in game on
+  Squirtle's water, Greninja's clones and Supamario's Rotation_Set), tilt = atan2(N.x x lr, N.y) (-90 up a wall in
+  front of him). Op 7 on joint 0 still draws him at his feet; upright again: rotation 0, the override removed (status
+  end, any route). `cementoss_wallrun_test.py`: the drawn up vector along the surface's normal and the front along the
+  run, 0 degrees off every frame (pillar both sides, a stage wall); preview `previews/wallrun_v333.png` (his run pose
+  turned that way: body flat to the wall, feet on it, head away, facing up it, both facings).
+- **Gamma slab vanishing** (the user: "disappear immediately if its center wasn't on solid ground"). cemslab's only
+  vanishes are its life, its cap, its health and MHUR's "no surface" delay (cs_alone, 1 s after it stands) for a slab
+  made with no surface: cm_surf 0, a ball that hit a fighter or a shield (cb_hit_fighter: the slab made where the ball
+  was, its centre in the air when the opponent stood by a ledge or the ball came in low). The weapon framework, the
+  cave and cem_requests have no centre / ground check (read: the fireball base's per-frame life / bounce are nop2'd, the
+  articles' on_hit takes every hit bit, the cave removes a box only on its op 0 or a 20-frame silence). Now a slab with
+  no surface stays when any part rests on something: at the end of its wait (before its own collision exists) probes
+  down through it at its contact point and 7 points along its length (from 0.5 over its top to 3 under its bottom,
+  platforms counted) and out of both ends; any hit keeps it (`cs_rest`). Not reproduced in game (no emulator here):
+  the cause is read, the rule tested in the MSC VM (`support_tests`: a ledge with the centre over air, sunk in the
+  floor, only an end over the floor, a platform, an end against a wall stay; nothing near / a floor 6.75 under go).
+- **Up special** (the user's four messages):
+  - the stance: the first step on frame 14 (`cem_u_spawn_at`; was frame 1), sp000's start played at 24 / 38 to fit,
+    the ride from frame 38 (`cem_u_ride_at`); build and ride speeds v3.3.2's;
+  - before the first step the stick back turns HIM (facing and model) and the stairs he will make; held back from the
+    start it turns him at once (a B-reverse), ground and air. `PostureModule(0x2710)` is reverse_lr alone (the MSC int
+    handler -> vt +0x84): v3.1 - v3.3.2 turned his facing and the stairs, never his model; now `PostureModule(2)` after
+    it. Up / down there pick rising / descending;
+  - from the first step the way is locked: in the ride forward = up, back = down, a stick with a horizontal part past
+    0.3 goes by it (forward-down = up, back-up = down: "diagonals prefer the facing direction input"), else its
+    vertical part; never a turn, never a walk (his speed the ride's);
+  - **stuck going down** (the user's clip: the new stairs built from where he pressed, he left on the old ones walking
+    in place): the old stairs learnt of the new ones only once the spawn's code was taken (VAR_27 is the spawn's
+    parameter meanwhile), so their belt carried him on up a frame or two and his feet were out of the cave's hand-over
+    window (1.5 over the new line at most) when the new floor appeared; then the old stairs stopped under him (his walk
+    energy off). Now a two-step hand-over: the frame he asks, the new generation goes out (the old stairs stop, no belt),
+    the next frame the new stairs spawn at his feet as they are (`cem_u_new_ask`, `cem_u_new_stairs`);
+  - the stairs stay 5.5 s (`st_stay` 330; was 3 s) after they stop.
+  `u333_tests`: the stance (no stairs through frame 13, rate 24 / 38, the spawn on 14), up / down picks, back turns
+  (from the start / at frame 8: facing and model, the stairs his new way; after the first step: no turn), ground / air,
+  both facings; all 8 stick directions + neutral at 3 points of the ride, both facings; the two-step hand-over; 2 s of
+  building from the first step; releases.
+- **Down air**: the sweetspot (IDs 0 - 3, x 1.4 as before) on the thighs only (joints 4 / 8 LLegJ / RLegJ at 1.0 and 2.4
+  along them), the sourspot (IDs 4 - 5, a weak spike, no bounce) on the shins 3.4 down with radius 3 (knee to past the
+  ankle, the foot mostly in); v3.0 - v3.3.2 had the sweetspot on the thighs and shins, the sourspot on the feet. The
+  spheres overlap round the knee, where the lower ID wins (the sweetspot reaches ~1.6 under it). CEM_HITID's sweet test
+  (IDs 0 - 3) unchanged. Six IDs kept (no ID past 5 is known to work). Preview `previews/dair_v333.png`.
+- **Up air** (the user: "make Cementoss's upper body larger during up air, like ness"): Ness's up air scales only his
+  HeadN (frames 7 - 13, peak 1.16 at 7). His BustN (chest: shoulders, arms, neck, head) now follows that curve to
+  `UAIR_BUST_PEAK` 1.35 and his HeadN on top to `UAIR_HEAD_PEAK` 1.35 (the head 1.82 at the peak; v3.3.2's head alone
+  1.5). Its hitbox (on HeadN) grows with the head: 10.8 x 1.81 = 19.56 on its first frame, then `Change_Hitbox_Size`
+  each frame (19.05, 17.57, 15.36). Preview `previews/uair_v333.png` (v3.3.2 / v3.3.3 at frames 0, 7, 10, 13).
+
+Tests: `cementoss_msc_test.py` (see the hand-back), `cementoss_wallrun_test.py` 0 failed, `cementoss_motion_test.py`
+0 failed (the up air's peaks / frames, BustN's children), msc_stack_check 0 problems (globals 128 / 128 his, cemslab
+60). game.bin: only attackairlw / attackairhi differ from v3.3.2's; main.pac: only C05AttackAirHi.
+
+In game, check first: the wall run's body (both facings, a pillar and a stage wall); the stairs (back held as he starts:
+he faces the new way; down / back in the ride: onto the new stairs, never stuck; forward / back no longer turn him);
+the slab from a ball that hit an opponent by a ledge; down air's sweet / sour by where it hits; up air's size and hitbox.
+
+Not done in v3.3.3 (v3.3.4): the pillar formed inside a growing one (item 5: cem13), opponents breaking his blocks
+(cem13), platforms (cem13), sloped cement, and the leftovers (blending, the jab hold, back throw's mid-throw hits, pummel
+tests, CEM_HITGROUP in Sm4shCommand).
+
 ## v3.3.2 (in progress, over v3.3.1): the rest of the user's playtest list
 
 Executable: **cem12** (`exe_v46z_gkb21_cem12`, over cem11 with `tools/cementoss_cave.py --rpx cem11 --over
