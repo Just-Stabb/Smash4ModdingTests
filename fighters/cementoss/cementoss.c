@@ -39446,9 +39446,18 @@ int cem_vc_b_air()
     return cem_vc_line(4, 0x31, 0x46, 0x47);        // AttackUniqueAir2L_0 - 2
 }
 
-int cem_vc_u()                                      // the stairs' start: MHUR's support callout (SpAction2toH: 1toH /
-{                                                   // V are silent in MHUR's bank)
-    return 0x5e004e;
+int cem_vc_u()                                      // the stairs' start (v3.3, the user): one of MHUR's low-level (S)
+{                                                   // skill lines at random, never the last one again (labels 0x4E -
+    int last;                                       // 0x52: Unique1 / 2 / 3 S, UniqueAir1 / 3 S); its last pick in
+    int i;                                          // cem_vc_prev's 7th base-4 digit and up (4096 x (pick + 1))
+    last = cem_vc_prev / 4096;
+    i = randi(0, 5);
+    if (i + 1 == last)
+    {
+        i = (i + 1 + randi(0, 4)) % 5;
+    }
+    cem_vc_prev = cem_vc_prev % 4096 + 4096 * (i + 1);
+    return 0x5e004e + i;
 }
 
 void cem_sound(int id)

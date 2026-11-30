@@ -20,6 +20,7 @@ scripts (every number one constant below):
 - pummels: x PUMMEL_SPEED (1.6) as fast (Set_Frame_Duration 1 / 1.6), the hitbox on the catch bone (ThrowN, joint
   0x1A: where the held fighter is) instead of 10 ahead of his feet, size PUMMEL_SIZE.
 motions:
+- his attack / damage / KO faces: MHUR's alternate eye plates by motion (EXPRESSIONS below);
 - neutral air / up air: centred on his own middle (CENTRED below);
 - up air: Ness's head scale (his HeadN scale track, frame for frame) on his HeadN.
 """
@@ -171,6 +172,49 @@ def centred(data, bones, c_target, flat=False):
     return o.encode()
 
 
+# v3.3 (the user: "Yes, pick by look"): MHUR's alternate face plates (the type bones: in the mesh at 0.01 scale, shown
+# at x 100; cementoss_face.py) as his attack / damage / KO faces, keyed by motion (the whole motion): eyetype_A (angry
+# brows over the eyes) attacking, eyetype_C (one eye shut: a wince) hurt, eyetype_D (both eyes shut) asleep / lying out /
+# drowning. Each plate is moved PLATE_FRONT forward of its own place (the face's front, its local +Y) so it lies clear
+# in front of the base eye plate it covers (MHUR hides that one by a material flag Smash 4 hasn't). The mouth plates
+# aren't used: their opening would show the closed mouth behind (MHUR hides it the same way)
+PLATE_FRONT = 0.6 * 0.13        # 0.6 cm at his scale
+EXPRESSIONS = {
+    'eyetype_A': ['C00Attack', 'C01Attack', 'C02Attack', 'C03Attack', 'C04Attack', 'C05AttackAir', 'D00Special',
+                  'D01Special', 'D02Special', 'D03Special', 'E00CatchAttack', 'E01ThrowB', 'E01ThrowF', 'E01ThrowHi',
+                  'E01ThrowLw', 'F03DownAttackU', 'F04DownAttackD', 'G02CliffAttackQuick', 'G03SlipAttack', 'H04Swing',
+                  'H06Swing4Bat'],
+    'eyetype_C': ['F00Damage', 'F01Damage', 'F02DamageElec', 'F03DownDamageU', 'F04DownDamageD', 'F03DownBoundU',
+                  'F04DownBoundD', 'E01Thrown', 'E02CaptureDamageHi', 'E03CaptureDamageLw', 'G00WallDamage',
+                  'A04DamageFall'],
+    'eyetype_D': ['F07FuraSleep', 'F03DownWaitU', 'F04DownWaitD', 'I01SwimDrown'],
+}
+
+
+def expression_of(motion):
+    for bone, prefixes in EXPRESSIONS.items():
+        if any(motion.startswith(p) for p in prefixes):
+            return bone
+    return None
+
+
+def with_expression(data, bone, bones, hashes):
+    """the motion with `bone`'s plate shown (x 100, PLATE_FRONT forward) its whole length"""
+    import omo
+    import ultimate_fighter as UF
+    import cementoss_face as F
+    bl, _h, _o = F.bind_locals(HIS_VBN[0])
+    q, t = bl[bone]
+    o = omo.Omo(data)
+    n = o.frames
+    t = np.array(t) + np.array([0.0, PLATE_FRONT, 0.0])
+    UF._node(o, hashes[bone], np.tile(t, (n, 1)), np.tile(q, (n, 1)), np.full((n, 3), 100.0))
+    return o.encode()
+
+
+HIS_VBN = [None]
+
+
 def motions(bin_, bout, ness_pac, ness_vbn, his_vbn):
     import nud_preview as NP
     import omo
@@ -182,6 +226,9 @@ def motions(bin_, bout, ness_pac, ness_vbn, his_vbn):
     ness = dict(omo.pac_read(ness_pac))
     no = omo.Omo(ness[[k for k in ness if k.endswith('C05AttackAirHi.omo')][0]])
     out = []
+    HIS_VBN[0] = his_vbn
+    n_ex = {}
+    hashes = {n: h for n, _p, h in hb}
     src = dict(omo.pac_read(bin_))
     fall = omo.Omo(src[[k for k in src if k.endswith('MainA04Fall.omo')][0]])
     c_fall = body_centre(omo.world(fall, hb, 0))
@@ -200,8 +247,14 @@ def motions(bin_, bout, ness_pac, ness_vbn, his_vbn):
             o.nodes[[k for k, nd in enumerate(o.nodes) if nd[1] == hh][0]] = new
             data = o.encode()
             print('C05AttackAirHi: HeadN scale from Ness\'s (peak %.3f)' % max(max(s) for s in scl))
+        key = name.split('Main', 1)[-1][:-4] if 'Main' in name else ''
+        ex = expression_of(key)
+        if ex:
+            data = with_expression(data, ex, hb, hashes)
+            n_ex[ex] = n_ex.get(ex, 0) + 1
         out.append((name, data))
     omo.pac_write(bout, out)
+    print('expressions: %s motions' % n_ex)
 
 
 def main():

@@ -97,9 +97,12 @@ EXTRA = [  # (tone name, wav): appended in this order from tone 51 (label 0x36)
     ('UniqueAir1L_2', VO % 'AttackUniqueAir1L_2'),
     ('UniqueAir3L_0', VO % 'AttackUniqueAir3L_0'), ('UniqueAir3L_1', VO % 'AttackUniqueAir3L_1'),
     ('UniqueAir3L_2', VO % 'AttackUniqueAir3L_2'),
-    # the up special (the stairs' start): MHUR's support callout. SpAction1toH / V (the user's pick) are silent in
-    # MHUR's own bank (cues 34 / 35: 141 / 104 ms of zeros), so SpAction2toH, the same callout's other set
-    ('SpAction2toH', VO % 'SpAction2toH'),
+    # v3.3 (the user: "Use a pool of low level voicelines"): the up special (the stairs' start) says one of MHUR's
+    # LOW-level skill lines (the S sets) at random. Mario's voice row has labels up to 0x52 only, so five of them (one a
+    # cue: 0x4E - 0x52); v3.2's SpAction2toH (0x4E) gone
+    ('Up_Unique1S_0', VO % 'AttackUnique1S_0'), ('Up_Unique2S_0', VO % 'AttackUnique2S_0'),
+    ('Up_Unique3S_0', VO % 'AttackUnique3S_0'), ('Up_UniqueAir1S_0', VO % 'AttackUniqueAir1S_0'),
+    ('Up_UniqueAir3S_0', VO % 'AttackUniqueAir3S_0'),
 ]
 FIRST_EXTRA_LABEL = 0x36
 TAUNT_SEQ = 11                   # sequences 11 - 13: AppealHi / S / Lw (0x8000000B - D)
@@ -132,7 +135,8 @@ POOLS = {
 SKILL_POOLS = {'a': ['046', 'Unique1L_1', 'Unique1L_2'], 'b': ['047', 'Unique2L_1', 'Unique2L_2'],
                'g': ['048', 'Unique3L_1', 'Unique3L_2'], 'a_air': ['UniqueAir1L_0', 'UniqueAir1L_1', 'UniqueAir1L_2'],
                'b_air': ['049', 'UniqueAir2L_1', 'UniqueAir2L_2'],
-               'g_air': ['UniqueAir3L_0', 'UniqueAir3L_1', 'UniqueAir3L_2'], 'u': ['SpAction2toH']}
+               'g_air': ['UniqueAir3L_0', 'UniqueAir3L_1', 'UniqueAir3L_2'],
+               'u': ['Up_Unique1S_0', 'Up_Unique2S_0', 'Up_Unique3S_0', 'Up_UniqueAir1S_0', 'Up_UniqueAir3S_0']}
 
 
 def pcm_of(path, keep=None):

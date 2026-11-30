@@ -2601,8 +2601,16 @@ def v31_tests(path, check, arts_dir=None):
     vm, g, tr = run_u(path, 1)
     check(g.spawns[:1] == [(8, 6.0, 0.0, 0.0, 1.0)] and [m[1] for m in g.mlog if m[0] == 'change'][:1] == [0x221],
           'up special start: stairs spawned (cemslab, code 6, at his feet, rising right), motion 0x221: %s' % g.spawns)
-    check(g.sounds == [0x5E004E], 'v3.2 up special start: his support callout (SpAction2toH, label 0x4E) once: %s'
-          % [hex(x) for x in g.sounds])
+    check(len(g.sounds) == 1 and 0x5E004E <= g.sounds[0] <= 0x5E0052,
+          'v3.3 up special start: one of his five low-level lines (labels 0x4E - 0x52) once: %s' % [hex(x) for x in g.sounds])
+    vm_, g_ = v2_vm(path)
+    picks, ok = [], True
+    for k in range(40):
+        g_.rolls = [k % 5, (k * 3) % 4]
+        picks.append(vm_.F('cem_vc_u') - 0x5E0000)
+        ok &= 0x4E <= picks[-1] <= 0x52 and (len(picks) < 2 or picks[-1] != picks[-2])
+    check(ok and len(set(picks)) == 5, 'v3.3 up special lines: all five in 40 picks, never the same twice in a row %s'
+          % [hex(p_) for p_ in picks[:10]])
     vm, g, tr = run_u(path, 1, air=True, lr=-1.0)
     sp = g.spawns[0] if g.spawns else None
     check(sp is not None and sp[0] == 8 and sp[1] == 6 and sp[4] == 2.0 and abs(sp[2] - 4 * 0.766044) < 1e-3 and
