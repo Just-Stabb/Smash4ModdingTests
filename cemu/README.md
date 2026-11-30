@@ -231,6 +231,8 @@ runs; every site's word is checked first, and the log says `no hook at ...` if i
   `CEMU_SMASH4_CHECKSUM_REF` the first frame that differs from the reference is logged and the regions dumped to
   `smash4_dump_s<session>_f<frame>.bin` (a text header with the regions and left-out ranges, then the bytes).
 
+**Built** with MSVC on Actions: run 46507325659 (all steps passed). Not run yet: `docs/rollback-phase1.md` is the test.
+
 **Comparing runs.** `tools/rollback/compare_checksums.py A_smash4_checksums.log B_smash4_checksums.log` gives each
 session's first differing frame, the regions and 64 KiB ranges that differ there, and whether it's after the match
 ended; with two dumps it lists the differing byte ranges by region. Tests: `tools/rollback/compare_checksums_test.py`.
