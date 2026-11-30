@@ -10,9 +10,10 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 |---|---|
 | `patches/0001-smash4-rollback-probe.patch` | Probe: logs battle seeds, clock seeds, threads, time reads, heap creation, frame times and which memory a battle writes; can force the seeds |
 | `patches/0002-smash4-rollback-probe2.patch` | Probe 2 (phase 0, on top of 0001): CPU time per battle logic step for every guest thread, logic steps per input read / per presented frame, which thread reads the pads, Latte's writes into guest memory, snapshot save / restore timings |
+| `patches/0003-smash4-rollback-determinism.patch` | Determinism (phase 1, on top of 0001 + 0002): seeds from settings, a virtual clock on the battle's logic thread, one logic step per main-loop pass, an input tape (record / replay) of the three pad reads, per-frame checksums of the battle memory with dumps on a mismatch |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
-`docs/rollback-phase0.md`.
+`docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`.
 
 ## Ready-made build (GitHub Actions)
 
@@ -35,6 +36,7 @@ git checkout 29f2f1fae4631e2317977debd9eacd55cc28dd7d
 git submodule update --init --recursive
 git apply path\to\Smash4ModdingTests\cemu\patches\0001-smash4-rollback-probe.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0002-smash4-rollback-probe2.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0003-smash4-rollback-determinism.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -46,8 +48,9 @@ sits next to the exe, in which case it keeps its own settings there.
 Checked here: the patches apply to that commit in order (also with the workflow's own apply step), and
 every file they change compiles (g++ 13 `-fsyntax-only -std=c++20` against Cemu's headers with
 Cemu's precompiled header forced in, and fmt 12.1, Boost 1.83, glm, pugixml and the EGL headers;
-0002's probe file also with `-Wall -Wextra`, clean). A full build wasn't possible here (no room for
-the dependencies), and nothing could be run: no Windows build, no game.
+the probe file (0001 + 0002 + 0003) also with `-Wall -Wextra`, clean). A full build wasn't possible here (no room for
+the dependencies), and nothing could be run: no Windows build, no game. The MSVC build on Actions is the
+compile check that counts.
 
 ## Probe (0001): how to run it and what to send back
 
@@ -153,6 +156,89 @@ Added after run 1 (0001's first results, `docs/rollback-netplay.md` "Phase 0 res
   KiB or more (0001 logs only kind 0, the expanded heaps).
 
 How to run it and what to send back: `docs/rollback-phase0.md`, part B.
+
+## Determinism (0003)
+
+Phase 1 of the rollback plan (`docs/rollback-netplay.md`, "Phase 1"). The user's test is
+`docs/rollback-phase1.md`. It is off unless one of `CEMU_SMASH4_DET=1`, `CEMU_SMASH4_TAPE` or
+`CEMU_SMASH4_CHECKSUM` is set; then it logs to the same `smash4_probe.log` (lines starting `[det]`, and a
+`determinism (0003) on: ...` line listing its hooks). The probe's own switches stay as they were; with
+`CEMU_SMASH4_PROBE_OFF=1` the probe's logging is off but the determinism features still work.
+
+**Settings.** Every switch (0001's and 0002's too) is read from the environment first, then from
+`smash4_rollback.ini` next to `Cemu.exe` (or the file `CEMU_SMASH4_INI` names): one `NAME=value` per line,
+`#` or `;` for comments, a leading `set ` is ignored (so lines copied from a command prompt work). The log's
+`settings file ...` line says which file was read. Example: `cemu/smash4_rollback.ini.example` (it's in the
+build's artifact too).
+
+| setting | what |
+|---|---|
+| `CEMU_SMASH4_SEED`, `CEMU_SMASH4_CLOCKSEED` | the battle seed (RNG instance 0) and the clock seed (RNG instance 1, our biome / monster picks), as 0001 |
+| `CEMU_SMASH4_DET` | `1` turns the determinism features on without a tape or checksums; `0` keeps them off even with them |
+| `CEMU_SMASH4_TAPE` | `record` or `replay` |
+| `CEMU_SMASH4_TAPE_FILE` | the tape (default `smash4_tape.bin`; a relative path is in Cemu's user folder, next to `log.txt`) |
+| `CEMU_SMASH4_CHECKSUM` | a checksum every N frames (default 1 with a tape, else 0 = off) |
+| `CEMU_SMASH4_CHECKSUM_REF` | a checksum log to compare with as the game runs (relative: the user folder); the first mismatch dumps the regions |
+| `CEMU_SMASH4_DUMP_AT` | frames to dump anyway (`600,1200`) |
+| `CEMU_SMASH4_VCLOCK`, `CEMU_SMASH4_ONE_STEP` | `0` turns the virtual clock / one step per pass off (to see what each one fixes) |
+| `CEMU_SMASH4_VOLATILE` | `0` hashes the fields normally left out (below) |
+| `CEMU_SMASH4_REGIONS` | `name:start:size,...` replaces the checksum's region set |
+| `CEMU_SMASH4_EXCLUDE` | `start-end` or `start+size`, comma-separated: more ranges to leave out |
+| `CEMU_SMASH4_CHECKSUM_BLOCKS` | `0`: no per-block lines (smaller log, but the comparison can't say where) |
+| `CEMU_SMASH4_IDLE_FRAMES` | frames without a battle step that end a session (default 3600, one minute) |
+
+**The battle session.** It starts at the first battle logic step (`0x02BF2544`) after a battle seed (`0x02D87E00`),
+and ends when the battle world hasn't stepped for `CEMU_SMASH4_IDLE_FRAMES` frames (the match is over: a pause
+shorter than that doesn't end it) or at the next battle seed. A **frame** is one scene step of the game's main loop:
+the hook at `0x033FA7D4` (and `0x033FA840` in its catch-up loop) runs before each one. Frame 0 is the rest of the scene
+step the session started in. Pad reads earlier in that first scene step aren't on the tape (it's in the countdown).
+
+**What it changes during a session** (hooks are HLE opcodes in place of one instruction, which the handler then
+runs; every site's word is checked first, and the log says `no hook at ...` if it isn't the expected one):
+- **Virtual clock.** On the logic step's thread only, `OSGetTime`, `OSGetSystemTime`, `OSGetTick`,
+  `OSGetSystemTick` (the exports in `coreinit_Time.cpp`) and `mftb` (the recompiler's `PPCRecompiler_GetTBL` /
+  `GetTBU`) return `600 s + frame x 62,156,250 / 60` timer ticks (plus 2000-01-01 to 2026-01-01 for `OSGetTime` /
+  `OSGetTick`: frame 0 is 2026-01-01 00:10:00). The same value for every read in a frame; past 20,000 reads in one
+  frame (a wait loop) it creeps 1 us per read. Other threads (render, sound, Cemu itself) keep the real clock. Not
+  covered: `mftb` in code Cemu runs in its interpreter (the recompiler compiles nearly everything).
+- **One logic step per main-loop pass.** The frame pacer's catch-up test `0x033F3AA8` returns 0, so the loop never
+  runs an extra scene step after a stall (the game slows down instead). The `[det] every 600 frames` lines count the
+  passes by the scene steps they ran (`passes by scene steps 0:.. 1:.. 2:.. 3+:..`) and the catch-up steps it
+  suppressed.
+- **The main loop's frame stopwatch** (start at `8(r1)` of the main loop, end read at `0x033FA718`) is re-based at
+  the first end read after each clock switch (hook `0x033FA71C`), so the frame time it stores at `0x1042BA90`
+  never spans the jump between the real and the virtual clock.
+- **Input tape.** Right after each of the game's three pad calls (`0x03370888` after `VPADRead`, `0x03371D88`
+  after `KPADReadEx`, `0x03458680` after `HPADRead`), on the logic step's thread: record writes the return value,
+  `VPADRead`'s error word and the buffer Cemu fills (one `VPADStatus`, 0xAC bytes; one `KPADStatus`, 0xF0;
+  `HPADRead` has no Cemu implementation and returns 0, so only that) keyed by (session, frame, read index in the
+  frame); replay writes them back instead of the live result. A tape that ends early, or a read that doesn't match
+  the tape's next one (another kind, more or fewer reads in a frame), is logged (`[det] tape: replay stopped ...`)
+  and the pads are live from there. Format: `S4TAPE01` header (the forced seeds), then 28-byte records
+  (`TapeRecord` in the patch) each followed by its buffer bytes.
+- **Checksums** (`smash4_checksums.log` in the user folder, overwritten at each start like the probe log): after
+  every Nth frame (taken before the next scene step), a 64-bit hash per region and one in all (`F` lines), plus the
+  64 KiB blocks whose hash changed (`B` lines). Regions (`R` lines): `data` (.data / .bss `0x102F6C00`-`0x10CFAAD4`),
+  `rng` (`0x105759C0`, 64 bytes, also inside `data`), `heap` (the 60 MiB battle heap `0x47E00000`), `sub1` / `sub2`
+  (the battle sub-heaps `0x11A78500` 8 MiB and `0x12D2FF80` 0x1C2000), `cave` (the modpack's grown `.text` from
+  `0x04B78000`: the caves' data). The heaps are placed at each session start on the newest expanded heap of that
+  size created since the last session (logged when that moves them). Not in it: rendering (`0x36600000`-`0x42220000`),
+  sound (`0x4E8xxxxx`), GX2 / OS fence and timestamp memory. Left out of the hashes (`X` lines; `CEMU_SMASH4_VOLATILE=0`
+  hashes them): the frame pacer's host-timed words (`0x1042B9A0`, `0x1042B9B4`-`B9BB`, `0x1042B9C0`-`B9C7`), the
+  main loop's pass count since boot (`0x1042BA94`), every stopwatch found in the regions at session start (the
+  stopwatch class `{s64 start; s64 elapsed; vtable 0x1019E458}`: the pad layer's hold timers keep start times from
+  the menus until a button changes), and every OS thread object and stack (looked up at each checksum). With
+  `CEMU_SMASH4_CHECKSUM_REF` the first frame that differs from the reference is logged and the regions dumped to
+  `smash4_dump_s<session>_f<frame>.bin` (a text header with the regions and left-out ranges, then the bytes).
+
+**Comparing runs.** `tools/rollback/compare_checksums.py A_smash4_checksums.log B_smash4_checksums.log` gives each
+session's first differing frame, the regions and 64 KiB ranges that differ there, and whether it's after the match
+ended; with two dumps it lists the differing byte ranges by region. Tests: `tools/rollback/compare_checksums_test.py`.
+
+**Cost.** Hashing the regions (about 80 MB) takes a few ms per frame (the `checksums ... ms avg` figure in the
+`[det]` lines); `CEMU_SMASH4_CHECKSUM=2` or more halves it. A tape grows about 2.3 KB per frame (17 MB for two
+minutes); the checksum log a few KB per frame (its `B` lines list every 64 KiB block the frame changed), so tens of
+MB for a match: zip it before sending.
 
 ## Updating the base
 

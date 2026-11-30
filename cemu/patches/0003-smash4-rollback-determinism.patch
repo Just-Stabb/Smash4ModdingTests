@@ -1,0 +1,1398 @@
+Smash 4 rollback phase 1 (determinism), applied after 0001 and 0002 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+During a battle session (from the first battle logic step after a battle seed until the battle world idles): a virtual
+clock on the logic step's thread (OSGetTime / OSGetSystemTime / OSGetTick / OSGetSystemTick and mftb = a fixed base + the
+frame count x one 60 Hz frame); one scene step per main-loop pass (the frame pacer's catch-up test 0x033F3AA8 returns 0);
+the main loop's frame stopwatch re-based at each clock switch; an input tape of the three pad reads (record / replay, by
+session, frame and read index); per-frame checksums of the battle region set with a dump on the first mismatch against a
+reference. Settings from the environment or smash4_rollback.ini next to Cemu.exe (the seeds too). Off unless
+CEMU_SMASH4_DET, CEMU_SMASH4_TAPE or CEMU_SMASH4_CHECKSUM is set; the probe's own switches stay. See cemu/README.md
+"Determinism (0003)" and docs/rollback-phase1.md in the Smash4ModdingTests repository.
+
+diff --git a/src/Cafe/HW/Espresso/Recompiler/PPCRecompilerImlGen.cpp b/src/Cafe/HW/Espresso/Recompiler/PPCRecompilerImlGen.cpp
+index 89e805d..47c1823 100644
+--- a/src/Cafe/HW/Espresso/Recompiler/PPCRecompilerImlGen.cpp
++++ b/src/Cafe/HW/Espresso/Recompiler/PPCRecompilerImlGen.cpp
+@@ -7,6 +7,7 @@
+ #include "IML/IMLRegisterAllocatorRanges.h"
+ #include "PPCFunctionBoundaryTracker.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_Time.h"
++#include "Cafe/Smash4/Smash4Probe.h"
+ 
+ bool PPCRecompiler_decodePPCInstruction(ppcImlGenContext_t* ppcImlGenContext);
+ 
+@@ -481,11 +482,17 @@ bool PPCRecompilerImlGen_MFSPR(ppcImlGenContext_t* ppcImlGenContext, uint32 opco
+ 
+ ATTR_MS_ABI uint32 PPCRecompiler_GetTBL()
+ {
++	uint64 v; // Smash 4 patch 0003: the virtual clock on the battle logic step's thread during a battle session
++	if (Smash4Probe::VirtualTime(4, v))
++		return (uint32)v;
+ 	return (uint32)coreinit::OSGetSystemTime();
+ }
+ 
+ ATTR_MS_ABI uint32 PPCRecompiler_GetTBU()
+ {
++	uint64 v;
++	if (Smash4Probe::VirtualTime(4, v))
++		return (uint32)(v >> 32);
+ 	return (uint32)(coreinit::OSGetSystemTime() >> 32);
+ }
+ 
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_Time.cpp b/src/Cafe/OS/libs/coreinit/coreinit_Time.cpp
+index 9968937..948ccd5 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_Time.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_Time.cpp
+@@ -353,11 +353,12 @@ namespace coreinit
+ 		}
+ 	}
+ 
+-	// the exports, counted by the Smash 4 probe (Cemu's own calls go to the functions above)
+-	uint64 export_OSGetTime() { Smash4Probe::OnTimeRead(0); return OSGetTime(); }
+-	uint64 export_OSGetSystemTime() { Smash4Probe::OnTimeRead(1); return OSGetSystemTime(); }
+-	uint32 export_OSGetTick() { Smash4Probe::OnTimeRead(2); return OSGetTick(); }
+-	uint32 export_OSGetSystemTick() { Smash4Probe::OnTimeRead(3); return OSGetSystemTick(); }
++	// the exports, counted by the Smash 4 probe (Cemu's own calls go to the functions above); in a Smash 4 battle session the
++	// logic step's thread reads the virtual clock instead (patch 0003)
++	uint64 export_OSGetTime() { Smash4Probe::OnTimeRead(0); uint64 v; return Smash4Probe::VirtualTime(0, v) ? v : OSGetTime(); }
++	uint64 export_OSGetSystemTime() { Smash4Probe::OnTimeRead(1); uint64 v; return Smash4Probe::VirtualTime(1, v) ? v : OSGetSystemTime(); }
++	uint32 export_OSGetTick() { Smash4Probe::OnTimeRead(2); uint64 v; return Smash4Probe::VirtualTime(2, v) ? (uint32)v : OSGetTick(); }
++	uint32 export_OSGetSystemTick() { Smash4Probe::OnTimeRead(3); uint64 v; return Smash4Probe::VirtualTime(3, v) ? (uint32)v : OSGetSystemTick(); }
+ 
+ 	void InitializeTimeAndCalendar()
+ 	{
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 1ce2658..b0e5755 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -72,6 +72,18 @@ namespace Smash4Probe
+ 	static void P2_OnPadRead();
+ 	static void InstallProbe2();
+ 
++	// determinism (patch 0003): defined below
++	static void LoadSettingsFile();
++	static const char* Setting(const char* name);
++	static bool SettingOn(const char* name);
++	static void Det_OnBattleSeed(uint32 seed);
++	static void Det_OnLogicStep(PPCInterpreter_t* hCPU);
++	static void Det_OnHeapCreate(uint32 kind, uint32 start, uint32 size);
++	static bool Det_Wanted();
++	static void InstallDeterminism();
++	static std::string s_settingsFile;
++	static std::map<std::string, std::string> s_settings;
++
+ 	template<typename... T>
+ 	static void Log(fmt::format_string<T...> f, T&&... args)
+ 	{
+@@ -103,7 +115,7 @@ namespace Smash4Probe
+ 
+ 	static bool ParseEnv(const char* name, uint32& out)
+ 	{
+-		const char* v = std::getenv(name);
++		const char* v = Setting(name); // the environment, else smash4_rollback.ini (patch 0003)
+ 		if (!v || !*v)
+ 			return false;
+ 		out = (uint32)std::strtoul(v, nullptr, 0);
+@@ -124,6 +136,7 @@ namespace Smash4Probe
+ 			LogThreads();
+ 			P2_BattleStart();
+ 		}
++		Det_OnBattleSeed(hCPU->gpr[4]);
+ 		hCPU->gpr[3] = 0x10570000;
+ 		hCPU->instructionPointer += 4;
+ 	}
+@@ -229,6 +242,7 @@ namespace Smash4Probe
+ 
+ 	void OnHeapCreate(uint32 kind, uint32 start, uint32 size)
+ 	{
++		Det_OnHeapCreate(kind, start, size);
+ 		if (!s_active)
+ 			return;
+ 		PPCInterpreter_t* hCPU = PPCInterpreter_getCurrentInstance();
+@@ -856,6 +870,7 @@ namespace Smash4Probe
+ 	{
+ 		if (s_p2)
+ 			HLE_LogicStep(hCPU);
++		Det_OnLogicStep(hCPU);
+ 		RunDisplaced(hCPU, STEP_SITE, s_stepWord);
+ 	}
+ 
+@@ -1136,7 +1151,7 @@ namespace Smash4Probe
+ 	static void InstallProbe2()
+ 	{
+ 		s_p2 = false;
+-		if (std::getenv("CEMU_SMASH4_PROBE2_OFF"))
++		if (SettingOn("CEMU_SMASH4_PROBE2_OFF"))
+ 		{
+ 			Log("probe 2 off (CEMU_SMASH4_PROBE2_OFF)");
+ 			return;
+@@ -1170,6 +1185,1212 @@ namespace Smash4Probe
+ 			s_attribOn ? "on" : "off", ATTRIB_EVERY);
+ 	}
+ 
++	// ---------------------------------------------------------------------------------------------------------------
++	// Determinism (patch 0003, phase 1 of the rollback plan; cemu/README.md "Determinism (0003)", docs/rollback-phase1.md)
++	//
++	// A battle session starts at the first battle logic step (0x02BF2544) after a battle seed (0x02D87E00) and ends when
++	// the battle world hasn't stepped for CEMU_SMASH4_IDLE_FRAMES frames (default 3600: the match is over), at the next
++	// battle seed, or when the game leaves. Frames: every call of the game framework's scene step from the main loop
++	// (0x033FA7D4; 0x033FA840 in its catch-up loop) begins a new frame; frame 0 is the rest of the scene step in which
++	// the session started. During a session:
++	// - virtual clock: on the logic step's thread only, OSGetTime / OSGetSystemTime / OSGetTick / OSGetSystemTick (the
++	//   exports) and mftb (the recompiler's TBL / TBU) return VCLOCK_SYS_BASE + frame * one 60 Hz frame of timer ticks
++	//   (+ VCLOCK_TIME_OFFSET for OSGetTime / OSGetTick: 2026-01-01 00:10:00 at frame 0). Other threads keep the real clock;
++	// - one logic step per main-loop pass: the frame pacer's catch-up test 0x033F3AA8 (vsync counter 0x1042B9C4, fed by the
++	//   GX2 vsync callback 0x033F3B78 in host time) returns 0, so the loop never runs extra steps after a stall;
++	// - the main loop's frame stopwatch (start at 8(r1), read back at 0x033FA718) is re-based once at each clock switch
++	//   (hook 0x033FA71C), so the frame time it stores at 0x1042BA90 never spans the real / virtual jump;
++	// - input tape (CEMU_SMASH4_TAPE=record / replay): the results of the game's three pad reads (VPADRead 0x03370884,
++	//   KPADReadEx 0x03371D84, HPADRead 0x0345867C; hooks right after each call) by (session, frame, read index);
++	// - checksums (CEMU_SMASH4_CHECKSUM=N): every N frames, a hash of the region set (.data/.bss, the battle heaps, the
++	//   caves' data), host-timed fields left out, into smash4_checksums.log; a dump of the regions on the first mismatch
++	//   against CEMU_SMASH4_CHECKSUM_REF, or at CEMU_SMASH4_DUMP_AT frames.
++
++	constexpr uint32 DET_SCENE_STEP_SITE = 0x033FA7D4;   // lwz r11, 0x160(r31): the main loop's step loop, before each scene step
++	constexpr uint32 DET_SCENE_STEP_WORD = 0x817F0160;
++	constexpr uint32 DET_EXTRA_STEP_SITE = 0x033FA840;   // lwz r6, 0x160(r31): the catch-up loop, before each extra scene step
++	constexpr uint32 DET_EXTRA_STEP_WORD = 0x80DF0160;
++	constexpr uint32 DET_CATCHUP_SITE = 0x033F3AA8;      // mflr r0: the frame pacer's "run one more step?" test
++	constexpr uint32 DET_CATCHUP_WORD = 0x7C0802A6;
++	constexpr uint32 DET_CATCHUP_PASS_LR = 0x033FA830;   // its call once per pass (bl at 0x033FA82C)
++	constexpr uint32 DET_STOPWATCH_SITE = 0x033FA71C;    // lwz r10, 0xc(r1): right after the main loop reads the frame's end time
++	constexpr uint32 DET_STOPWATCH_WORD = 0x8141000C;
++	constexpr uint32 PACER_STEPS = 0x1042B9A4, PACER_EXTRA = 0x1042B9A8, PACER_VSYNC = 0x1042B9C4, PACER_CATCHUP_ON = 0x1042B9C9;
++	constexpr uint32 STOPWATCH_VTABLE = 0x1019E458;      // the game's stopwatch class {s64 start; s64 elapsed; vtable}: 0x033FA678
++
++	// the pad reads: the instruction right after each call (replaced by an HLE opcode, then emulated)
++	struct DetPadSite
++	{
++		uint32 site, word;
++		const char* name;
++		const char* hle;
++	};
++	static const DetPadSite DET_PAD[3] = {
++		{ 0x03370888, 0x7C601B78, "VPADRead", "detPadV" },   // mr r0, r3      (VPADRead(0, 0x10574160, 16, 0x10574154); r31 = 0x10574150)
++		{ 0x03371D88, 0x7C651B79, "KPADReadEx", "detPadK" }, // or. r5, r3, r3 (KPADReadEx(chan, r30, 16, NULL))
++		{ 0x03458680, 0x2C030000, "HPADRead", "detPadH" },   // cmpwi r3, 0    (HPADRead(chan, r31 + 0x90, 16); not in Cemu: returns 0)
++	};
++	constexpr uint32 VPAD_STATUS_SIZE = 0xAC, KPAD_STATUS_SIZE = 0xF0; // what Cemu writes: the first VPADStatus / KPADStatus
++
++	// the virtual clock
++	constexpr uint64 TIMER_HZ = (uint64)ESPRESSO_TIMER_CLOCK;           // 62,156,250 ticks per second
++	constexpr uint64 VCLOCK_SYS_BASE = 600ull * TIMER_HZ;               // OSGetSystemTime at frame 0: 10 minutes after boot
++	constexpr uint64 VCLOCK_TIME_OFFSET = 820540800ull * TIMER_HZ;      // OSGetTime - OSGetSystemTime: 2000-01-01 -> 2026-01-01
++	constexpr uint64 VCLOCK_SPIN_READS = 20000;                         // reads in one frame before the clock creeps (a wait loop)
++	constexpr uint64 FRAME_NS = 16666667;                               // one 60 Hz frame for the stopwatch fix
++
++	static bool s_detOn = false, s_vclockOn = true, s_oneStepOn = true, s_volatileOn = true;
++	static uint32 s_tapeMode = 0;                  // 0 off, 1 record, 2 replay
++	static uint32 s_csEvery = 0;                   // checksum every N frames (0 = off)
++	static uint32 s_idleFrames = 3600;
++	static bool s_detArmed = false, s_session = false;
++	static bool s_vclock = false;                  // the virtual clock is on (a session with CEMU_SMASH4_VCLOCK on)
++	static bool s_fixStopwatch = false;            // re-base the main loop's frame stopwatch at its next end read
++	static uint32 s_sessionIndex = 0;              // sessions started since Cemu started the game (the first is 1)
++	static uint64 s_frame = 0, s_lastWorldFrame = 0, s_worldSteps = 0;
++	static uint32 s_logicThread = 0;
++	static uint32 s_battleSeed = 0;
++	static uint32 s_padIndex = 0;                  // pad reads in this frame
++	static uint64 s_vreadsInFrame = 0;
++	static bool s_worldThisFrame = false;          // the battle world stepped in this frame
++	static bool s_spinLogged = false, s_otherThreadLogged = false;
++	// statistics (logged every 600 frames and at the session end)
++	static uint64 s_stPass[4] = {};                // main-loop passes by the scene steps they ran: 0 / 1 / 2 / 3+
++	static uint64 s_stepsSincePass = 0;
++	static uint64 s_stExtra = 0, s_stSuppressed = 0, s_stVReads[5] = {}, s_stPadReads[3] = {};
++	static uint64 s_stCsCount = 0;
++	static sint64 s_stCsNs = 0, s_stCsMaxNs = 0;
++
++	// ---- settings: the environment first, then smash4_rollback.ini (next to Cemu.exe, or CEMU_SMASH4_INI) ----
++	static std::string Trim(std::string v)
++	{
++		const char* ws = " \t\r\n";
++		size_t a = v.find_first_not_of(ws);
++		if (a == std::string::npos)
++			return "";
++		size_t b = v.find_last_not_of(ws);
++		return v.substr(a, b - a + 1);
++	}
++
++	static void LoadSettingsFile()
++	{
++		s_settings.clear();
++		s_settingsFile.clear();
++		fs::path path;
++		if (const char* p = std::getenv("CEMU_SMASH4_INI"); p && *p)
++			path = fs::path(p);
++		else
++			path = ActiveSettings::GetExecutablePath().parent_path() / "smash4_rollback.ini";
++		std::ifstream f(path);
++		if (!f.is_open())
++			return;
++		s_settingsFile = path.string();
++		std::string line;
++		while (std::getline(f, line))
++		{
++			line = Trim(line);
++			if (line.empty() || line[0] == '#' || line[0] == ';' || line[0] == '[')
++				continue;
++			size_t eq = line.find('=');
++			if (eq == std::string::npos)
++				continue;
++			std::string key = Trim(line.substr(0, eq)), val = Trim(line.substr(eq + 1));
++			if (key.rfind("set ", 0) == 0)     // tolerate lines copied from a command prompt: "set NAME=value"
++				key = Trim(key.substr(4));
++			if (!key.empty())
++				s_settings[key] = val;
++		}
++	}
++
++	static const char* Setting(const char* name)
++	{
++		const char* v = std::getenv(name);
++		if (v && *v)
++			return v;
++		auto it = s_settings.find(name);
++		if (it == s_settings.end() || it->second.empty())
++			return nullptr;
++		return it->second.c_str();
++	}
++
++	static bool IEq(const char* a, const char* b)
++	{
++		return boost::iequals(std::string_view(a), std::string_view(b));
++	}
++
++	static bool SettingOn(const char* name)
++	{
++		const char* v = Setting(name);
++		return v && strcmp(v, "0") != 0 && !IEq(v, "off") && !IEq(v, "no") && !IEq(v, "false");
++	}
++
++	static fs::path UserFile(const char* value, const char* fallback)
++	{
++		fs::path p = value && *value ? fs::path(value) : fs::path(fallback);
++		if (p.is_relative())
++			p = ActiveSettings::GetUserDataPath(p.string());
++		return p;
++	}
++
++	static uint32 TapeModeSetting()
++	{
++		const char* v = Setting("CEMU_SMASH4_TAPE");
++		if (!v)
++			return 0;
++		if (IEq(v, "record"))
++			return 1;
++		if (IEq(v, "replay"))
++			return 2;
++		return 0;
++	}
++
++	static bool Det_Wanted()
++	{
++		if (Setting("CEMU_SMASH4_DET"))
++			return SettingOn("CEMU_SMASH4_DET");
++		uint32 cs = 0;
++		return TapeModeSetting() != 0 || (ParseEnv("CEMU_SMASH4_CHECKSUM", cs) && cs != 0);
++	}
++
++	static uint32 CurThreadDet()
++	{
++		OSThread_t* t = coreinit::OSGetCurrentThread();
++		return t ? memory_getVirtualOffsetFromPointer(t) : 0;
++	}
++
++	// ---- displaced instructions at the mid-function sites ----
++	static void SetCr(PPCInterpreter_t* hCPU, uint32 field, sint32 a, sint32 b)
++	{
++		// hCPU->cr: one byte per bit, LT / GT / EQ / SO of each field (CR_BIT_* in PPCInterpreterInternal.h)
++		hCPU->cr[field * 4 + 0] = a < b;
++		hCPU->cr[field * 4 + 1] = a > b;
++		hCPU->cr[field * 4 + 2] = a == b;
++		hCPU->cr[field * 4 + 3] = hCPU->xer_so;
++	}
++
++	// lwz, or / or. (mr), cmpwi; anything else goes to RunDisplaced (mflr r0, stwu r1, b, lis, stw)
++	static void RunDisplacedDet(PPCInterpreter_t* hCPU, uint32 site, uint32 w)
++	{
++		const uint32 op = w >> 26, rD = (w >> 21) & 31, rA = (w >> 16) & 31, rB = (w >> 11) & 31;
++		if (op == 32)                                  // lwz rD, d(rA)
++		{
++			hCPU->gpr[rD] = memory_readU32((rA ? hCPU->gpr[rA] : 0) + (uint32)(sint32)(sint16)(w & 0xFFFF));
++			hCPU->instructionPointer = site + 4;
++		}
++		else if (op == 31 && ((w >> 1) & 0x3FF) == 444) // or rA, rS, rB (mr), or.
++		{
++			hCPU->gpr[rA] = hCPU->gpr[rD] | hCPU->gpr[rB];
++			if (w & 1)
++				SetCr(hCPU, 0, (sint32)hCPU->gpr[rA], 0);
++			hCPU->instructionPointer = site + 4;
++		}
++		else if (op == 11)                             // cmpwi crfD, rA, simm
++		{
++			SetCr(hCPU, (w >> 23) & 7, (sint32)hCPU->gpr[rA], (sint32)(sint16)(w & 0xFFFF));
++			hCPU->instructionPointer = site + 4;
++		}
++		else
++			RunDisplaced(hCPU, site, w);
++	}
++
++	static bool HookExact(uint32 site, uint32 word, const char* hleName, const char* what)
++	{
++		uint32 w = memory_readU32(site);
++		if (w != word)
++		{
++			Log("[det] no hook at 0x{:08x} ({}): its word is 0x{:08x}, expected 0x{:08x}", site, what, w, word);
++			return false;
++		}
++		memory_writeU32(site, (1 << 26) | (uint32)osLib_getFunctionIndex("smash4probe", hleName));
++		return true;
++	}
++
++	// ---- the virtual clock ----
++	static uint64 VirtualSystemTime(uint64 frame)
++	{
++		return VCLOCK_SYS_BASE + frame * TIMER_HZ / 60;
++	}
++
++	// kind: 0 OSGetTime, 1 OSGetSystemTime, 2 OSGetTick, 3 OSGetSystemTick, 4 mftb (the recompiler's TBL / TBU)
++	bool VirtualTime(uint32 kind, uint64& out)
++	{
++		if (!s_vclock)
++			return false;
++		if (CurThreadDet() != s_logicThread)
++			return false;
++		uint64 sys = VirtualSystemTime(s_frame);
++		if (++s_vreadsInFrame > VCLOCK_SPIN_READS)
++		{
++			// a loop waiting on the clock: let it creep 1 microsecond per read so it ends (deterministic: counts reads)
++			sys += (s_vreadsInFrame - VCLOCK_SPIN_READS) * (TIMER_HZ / 1000000);
++			if (!s_spinLogged)
++			{
++				s_spinLogged = true;
++				Log("[det] virtual clock: over {} time reads in frame {} (a wait loop?): the clock now creeps 1 us per read in such frames", VCLOCK_SPIN_READS, s_frame);
++			}
++		}
++		s_stVReads[std::min<uint32>(kind, 4)]++;
++		switch (kind)
++		{
++		case 0: out = sys + VCLOCK_TIME_OFFSET; break;
++		case 2: out = (uint32)(sys + VCLOCK_TIME_OFFSET); break;
++		case 3: out = (uint32)sys; break;
++		default: out = sys; break;
++		}
++		return true;
++	}
++
++	// ---- heaps seen (to place the battle heap regions) ----
++	struct HeapSeen
++	{
++		uint32 kind, start, size, caller;
++	};
++	static std::vector<HeapSeen> s_heapsSeen;      // since the last session ended
++
++	static void Det_OnHeapCreate(uint32 kind, uint32 start, uint32 size)
++	{
++		if (!s_detOn || kind != 0)
++			return;
++		PPCInterpreter_t* hCPU = PPCInterpreter_getCurrentInstance();
++		if (s_heapsSeen.size() < 1024)
++			s_heapsSeen.push_back({ kind, start, size, hCPU ? hCPU->spr.LR : 0 });
++	}
++
++	// ---- input tape ----
++#pragma pack(push, 1)
++	struct TapeHeader
++	{
++		char magic[8];                            // "S4TAPE01"
++		uint32 version;                           // 1
++		uint32 seedForced, clockSeedForced;       // the overrides in force when it was recorded (0xFFFFFFFF: none)
++		uint32 reserved;
++	};
++	struct TapeRecord
++	{
++		uint32 session, frame;
++		uint16 index;                             // the read's index in its frame (all three kinds counted together)
++		uint8 kind, flags;                        // kind: 0 VPADRead, 1 KPADReadEx, 2 HPADRead
++		sint32 ret;                               // the call's return value (r3)
++		uint32 err;                               // VPADRead: the error word; otherwise 0
++		uint32 addr;                              // the buffer's address
++		uint16 len, reserved;                     // the buffer bytes that follow
++	};
++#pragma pack(pop)
++	static_assert(sizeof(TapeRecord) == 28);
++	static std::ofstream s_tapeOut;
++	static std::vector<uint8> s_tapeBuf;           // record: pending bytes
++	static std::vector<uint8> s_tapeIn;            // replay: the whole tape
++	static std::vector<size_t> s_tapeRecs;         // replay: offsets of the records
++	static size_t s_tapeCursor = 0;
++	static bool s_replayOn = false;
++	static uint64 s_tapeRecordsWritten = 0, s_tapeRecordsReplayed = 0;
++	static fs::path s_tapePath;
++
++	static void TapeFlush()
++	{
++		if (s_tapeOut.is_open() && !s_tapeBuf.empty())
++		{
++			s_tapeOut.write((const char*)s_tapeBuf.data(), s_tapeBuf.size());
++			s_tapeOut.flush();
++			s_tapeBuf.clear();
++		}
++	}
++
++	static void TapeOpen()
++	{
++		s_tapePath = UserFile(Setting("CEMU_SMASH4_TAPE_FILE"), "smash4_tape.bin");
++		if (s_tapeMode == 1)
++		{
++			s_tapeOut.open(s_tapePath, std::ios::binary | std::ios::trunc);
++			if (!s_tapeOut.is_open())
++			{
++				Log("[det] tape: can't write {}; recording off", s_tapePath.string());
++				s_tapeMode = 0;
++				return;
++			}
++			TapeHeader h{};
++			memcpy(h.magic, "S4TAPE01", 8);
++			h.version = 1;
++			h.seedForced = s_haveSeedOverride ? s_seedOverride : 0xFFFFFFFF;
++			h.clockSeedForced = s_haveClockOverride ? s_clockOverride : 0xFFFFFFFF;
++			s_tapeOut.write((const char*)&h, sizeof(h));
++			s_tapeOut.flush();
++			Log("[det] tape: recording to {}", s_tapePath.string());
++		}
++		else if (s_tapeMode == 2)
++		{
++			std::ifstream f(s_tapePath, std::ios::binary);
++			if (!f.is_open())
++			{
++				Log("[det] tape: can't read {}; replay off (live pads)", s_tapePath.string());
++				s_tapeMode = 0;
++				return;
++			}
++			s_tapeIn.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
++			TapeHeader h{};
++			if (s_tapeIn.size() < sizeof(h) || memcmp(s_tapeIn.data(), "S4TAPE01", 8) != 0)
++			{
++				Log("[det] tape: {} isn't a tape (S4TAPE01); replay off", s_tapePath.string());
++				s_tapeMode = 0;
++				return;
++			}
++			memcpy(&h, s_tapeIn.data(), sizeof(h));
++			size_t off = sizeof(h);
++			while (off + sizeof(TapeRecord) <= s_tapeIn.size())
++			{
++				TapeRecord r;
++				memcpy(&r, s_tapeIn.data() + off, sizeof(r));
++				if (off + sizeof(r) + r.len > s_tapeIn.size())
++					break;                            // a record cut short (Cemu closed while recording): the tape ends before it
++				s_tapeRecs.push_back(off);
++				off += sizeof(r) + r.len;
++			}
++			s_tapeCursor = 0;
++			s_replayOn = true;
++			uint32 lastSession = 0, lastFrame = 0;
++			if (!s_tapeRecs.empty())
++			{
++				TapeRecord r;
++				memcpy(&r, s_tapeIn.data() + s_tapeRecs.back(), sizeof(r));
++				lastSession = r.session;
++				lastFrame = r.frame;
++			}
++			Log("[det] tape: replaying {} ({} reads, up to session {} frame {}); recorded with battle seed {}, clock seed {}", s_tapePath.string(),
++				s_tapeRecs.size(), lastSession, lastFrame,
++				h.seedForced == 0xFFFFFFFF ? std::string("not forced") : fmt::format("0x{:08x}", h.seedForced),
++				h.clockSeedForced == 0xFFFFFFFF ? std::string("not forced") : fmt::format("0x{:08x}", h.clockSeedForced));
++			const uint32 nowSeed = s_haveSeedOverride ? s_seedOverride : 0xFFFFFFFF, nowClock = s_haveClockOverride ? s_clockOverride : 0xFFFFFFFF;
++			if (nowSeed != h.seedForced || nowClock != h.clockSeedForced)
++				Log("[det] tape: WARNING: the seeds forced now differ from the recording's; the replay will part from it");
++		}
++	}
++
++	static TapeRecord TapeAt(size_t i)
++	{
++		TapeRecord r;
++		memcpy(&r, s_tapeIn.data() + s_tapeRecs[i], sizeof(r));
++		return r;
++	}
++
++	static void ReplayStop(const std::string& why)
++	{
++		Log("[det] tape: replay stopped at session {} frame {} read {}: {}; live pads from here ({} reads replayed)", s_sessionIndex, s_frame, s_padIndex, why,
++			s_tapeRecordsReplayed);
++		s_replayOn = false;
++	}
++
++	// end of a frame in replay: the tape still holds reads for it (or an earlier one): the game made fewer reads
++	static void ReplayCheckFrameEnd()
++	{
++		if (!s_replayOn || s_tapeCursor >= s_tapeRecs.size())
++			return;
++		TapeRecord r = TapeAt(s_tapeCursor);
++		if (r.session < s_sessionIndex || (r.session == s_sessionIndex && r.frame <= s_frame))
++			ReplayStop(fmt::format("call-count mismatch: the tape has more reads for session {} frame {} (next: read {} {}) than the game made ({})",
++				r.session, r.frame, r.index, DET_PAD[std::min<uint32>(r.kind, 2)].name, s_padIndex));
++	}
++
++	static void Det_OnPadResult(PPCInterpreter_t* hCPU, uint32 kind)
++	{
++		if (!s_session)
++			return;
++		if (CurThreadDet() != s_logicThread)
++		{
++			if (!s_otherThreadLogged)
++			{
++				s_otherThreadLogged = true;
++				Log("[det] {} returned on thread 0x{:08x}, not the logic step's (0x{:08x}): not taped", DET_PAD[kind].name, CurThreadDet(), s_logicThread);
++			}
++			return;
++		}
++		s_stPadReads[kind]++;
++		const uint32 index = s_padIndex++;
++		if (s_tapeMode == 0)
++			return;
++		uint32 addr = 0, len = 0, errAddr = 0;
++		if (kind == 0)
++		{
++			addr = hCPU->gpr[31] + 0x10;
++			len = VPAD_STATUS_SIZE;
++			errAddr = hCPU->gpr[31] + 4;
++		}
++		else if (kind == 1)
++		{
++			addr = hCPU->gpr[30];
++			len = KPAD_STATUS_SIZE;
++		}
++		else
++			addr = hCPU->gpr[31] + 0x90;              // HPADRead: Cemu has no implementation (r3 = 0, nothing written)
++		if (s_tapeMode == 1)
++		{
++			TapeRecord r{};
++			r.session = s_sessionIndex;
++			r.frame = (uint32)s_frame;
++			r.index = (uint16)std::min<uint32>(index, 0xFFFF);
++			r.kind = (uint8)kind;
++			r.ret = (sint32)hCPU->gpr[3];
++			r.err = errAddr ? memory_readU32(errAddr) : 0;
++			r.addr = addr;
++			r.len = (uint16)len;
++			const size_t at = s_tapeBuf.size();
++			s_tapeBuf.resize(at + sizeof(r) + len);
++			memcpy(s_tapeBuf.data() + at, &r, sizeof(r));
++			if (len)
++				memcpy(s_tapeBuf.data() + at + sizeof(r), memory_base + addr, len);
++			s_tapeRecordsWritten++;
++			return;
++		}
++		// replay
++		if (!s_replayOn)
++			return;
++		if (s_tapeCursor >= s_tapeRecs.size())
++		{
++			ReplayStop("the tape ended");
++			return;
++		}
++		TapeRecord r = TapeAt(s_tapeCursor);
++		if (r.session != s_sessionIndex || r.frame != s_frame || r.index != index || r.kind != kind)
++		{
++			if (r.session > s_sessionIndex || (r.session == s_sessionIndex && r.frame > s_frame))
++				ReplayStop(fmt::format("call-count mismatch: the game made more reads than the tape (this one: {} read {}; the tape's next: session {} frame {} read {} {})",
++					DET_PAD[kind].name, index, r.session, r.frame, r.index, DET_PAD[std::min<uint32>(r.kind, 2)].name));
++			else
++				ReplayStop(fmt::format("mismatch: the game read {} as read {}, the tape has {} (session {} frame {} read {})", DET_PAD[kind].name, index,
++					DET_PAD[std::min<uint32>(r.kind, 2)].name, r.session, r.frame, r.index));
++			return;
++		}
++		if (r.addr != addr && r.len)
++			Log("[det] tape: {} buffer at 0x{:08x}, recorded at 0x{:08x} (frame {}); written to the current one", DET_PAD[kind].name, addr, r.addr, s_frame);
++		const uint32 n = std::min<uint32>(r.len, len);
++		if (n)
++			memcpy(memory_base + addr, s_tapeIn.data() + s_tapeRecs[s_tapeCursor] + sizeof(TapeRecord), n);
++		if (errAddr)
++			memory_writeU32(errAddr, r.err);
++		hCPU->gpr[3] = (uint32)r.ret;
++		s_tapeCursor++;
++		s_tapeRecordsReplayed++;
++	}
++
++	// ---- checksums ----
++	constexpr uint32 CS_BLOCK = 0x10000;
++	struct CsRegion
++	{
++		std::string name;
++		uint32 start = 0, size = 0;
++		bool bySize = false;                      // placed at session start on the newest expanded heap of this size
++		std::vector<uint64> prev;                 // block hashes at the last checksum (for the B lines)
++	};
++	struct Range
++	{
++		uint32 start, end;
++		std::string why;
++	};
++	static std::vector<CsRegion> s_csRegions;
++	static std::vector<Range> s_csStatic, s_csSession; // left out of the hashes (CEMU_SMASH4_VOLATILE=0: only CEMU_SMASH4_EXCLUDE)
++	static std::ofstream s_csLog;
++	static std::map<uint64, std::string> s_csRef;  // (session << 32 | frame) -> total, from CEMU_SMASH4_CHECKSUM_REF
++	static bool s_csRefLoaded = false, s_csMismatchDumped = false;
++	static uint64 s_csMismatches = 0;
++	static std::set<uint64> s_dumpAt;
++	static bool s_csBlocks = true;
++	static std::vector<uint8> s_csTmp;
++
++	static inline uint64 Mix64(uint64 h)
++	{
++		h ^= h >> 33;
++		h *= 0xFF51AFD7ED558CCDull;
++		h ^= h >> 33;
++		h *= 0xC4CEB9FE1A85EC53ull;
++		h ^= h >> 33;
++		return h;
++	}
++
++	static uint64 HashBytes(const uint8* p, size_t n, uint64 seed)
++	{
++		constexpr uint64 P1 = 0x9E3779B185EBCA87ull, P2 = 0xC2B2AE3D27D4EB4Full, P3 = 0x165667B19E3779F9ull, P4 = 0x85EBCA77C2B2AE63ull;
++		uint64 a = seed ^ P1, b = seed ^ P2, c = seed ^ P3, d = seed ^ P4;
++		size_t i = 0;
++		for (; i + 32 <= n; i += 32)
++		{
++			uint64 x[4];
++			memcpy(x, p + i, 32);
++			a = std::rotl(a ^ x[0], 31) * P1;
++			b = std::rotl(b ^ x[1], 27) * P2;
++			c = std::rotl(c ^ x[2], 33) * P3;
++			d = std::rotl(d ^ x[3], 29) * P4;
++		}
++		if (i < n)
++		{
++			uint64 x[4] = {};
++			memcpy(x, p + i, n - i);
++			a = std::rotl(a ^ x[0], 31) * P1;
++			b = std::rotl(b ^ x[1], 27) * P2;
++			c = std::rotl(c ^ x[2], 33) * P3;
++			d = std::rotl(d ^ x[3], 29) * P4;
++		}
++		return Mix64(a ^ std::rotl(b, 17) ^ std::rotl(c, 31) ^ std::rotl(d, 47) ^ (uint64)n);
++	}
++
++	static bool ParseRanges(const char* v, std::vector<Range>& out, const char* why)
++	{
++		// "0xSTART-0xEND,0xSTART+0xSIZE,..."
++		if (!v)
++			return false;
++		std::string s(v);
++		size_t pos = 0;
++		while (pos < s.size())
++		{
++			size_t comma = s.find(',', pos);
++			std::string item = Trim(s.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos));
++			pos = comma == std::string::npos ? s.size() : comma + 1;
++			if (item.empty())
++				continue;
++			char* e = nullptr;
++			uint32 a = (uint32)std::strtoul(item.c_str(), &e, 0);
++			if (!e || (*e != '-' && *e != '+'))
++				continue;
++			const bool plus = *e == '+';
++			uint32 b = (uint32)std::strtoul(e + 1, nullptr, 0);
++			if (plus)
++				b = a + b;
++			if (b > a)
++				out.push_back({ a, b, why });
++		}
++		return true;
++	}
++
++	static void CsSetupRegions()
++	{
++		s_csRegions.clear();
++		if (const char* v = Setting("CEMU_SMASH4_REGIONS"))
++		{
++			// "name:start:size,..." replaces the default set
++			std::string s(v);
++			size_t pos = 0;
++			while (pos < s.size())
++			{
++				size_t comma = s.find(',', pos);
++				std::string item = Trim(s.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos));
++				pos = comma == std::string::npos ? s.size() : comma + 1;
++				size_t c1 = item.find(':'), c2 = c1 == std::string::npos ? std::string::npos : item.find(':', c1 + 1);
++				if (c2 == std::string::npos)
++					continue;
++				CsRegion r;
++				r.name = item.substr(0, c1);
++				r.start = (uint32)std::strtoul(item.substr(c1 + 1, c2 - c1 - 1).c_str(), nullptr, 0);
++				r.size = (uint32)std::strtoul(item.substr(c2 + 1).c_str(), nullptr, 0);
++				if (r.size)
++					s_csRegions.push_back(r);
++			}
++			return;
++		}
++		// the default set (phase 0, run 1 and run 3): what the battle writes, less rendering, sound and GX2 / OS memory
++		auto add = [](const char* name, uint32 start, uint32 size, bool bySize) {
++			CsRegion r;
++			r.name = name;
++			r.start = start;
++			r.size = size;
++			r.bySize = bySize;
++			s_csRegions.push_back(r);
++		};
++		add("data", 0x102F6C00, 0x10CFAAD4 - 0x102F6C00, false); // the executable's .data / .bss (the RNGs, game globals)
++		add("rng", RNG_BASE, 0x40, false);                    // the 4 RNG instances (also inside "data")
++		add("heap", 0x47E00000, 0x03C00000, true);             // the 60 MiB battle heap (0x04A49AC4, each battle start)
++		add("sub1", 0x11A78500, 0x00800000, true);             // the battle sub-heaps in the root heap
++		add("sub2", 0x12D2FF80, 0x001C2000, true);
++		add("cave", 0x04B78000, 0, false);                     // the modpack's grown .text (cave data: ACC_CACHE, THREADS, ...)
++	}
++
++	static void CsPlaceRegions()
++	{
++		for (auto& r : s_csRegions)
++		{
++			if (r.name == "cave" && r.size == 0)
++			{
++				const uint32 maxCode = RPLLoader_GetMaxCodeOffset();
++				r.size = maxCode > r.start ? std::min<uint32>(maxCode - r.start, 0x01000000) : 0;
++				continue;
++			}
++			if (!r.bySize)
++				continue;
++			const HeapSeen* best = nullptr;
++			for (auto& h : s_heapsSeen)
++				if (h.size == r.size)
++					best = &h;                         // the newest of that size
++			if (best && best->start != r.start)
++			{
++				Log("[det] region {}: the expanded heap of size 0x{:x} was created at 0x{:08x} (caller 0x{:08x}), not 0x{:08x}: using it", r.name, r.size,
++					best->start, best->caller, r.start);
++				r.start = best->start;
++			}
++			else if (!best)
++				Log("[det] region {}: no expanded heap of size 0x{:x} created since the last battle; 0x{:08x} kept", r.name, r.size, r.start);
++		}
++		// drop what isn't mapped
++		for (auto it = s_csRegions.begin(); it != s_csRegions.end();)
++		{
++			if (it->size == 0 || !memory_isAddressRangeAccessible(it->start, it->size))
++			{
++				if (it->size)
++					Log("[det] region {} 0x{:08x}+0x{:x} isn't mapped: left out", it->name, it->start, it->size);
++				it = s_csRegions.erase(it);
++			}
++			else
++			{
++				it->prev.clear();
++				++it;
++			}
++		}
++	}
++
++	static void CsSetupStatic()
++	{
++		s_csStatic.clear();
++		if (s_volatileOn)
++		{
++			// host-timed words found by reading the frame pacer (0x033F3720-0x033F3BD8) and the main loop (0x033FA64C)
++			s_csStatic.push_back({ 0x1042B9A0, 0x1042B9A4, "frame pacer: catch-up lag count (follows the vsync counter)" });
++			s_csStatic.push_back({ 0x1042B9B4, 0x1042B9BC, "frame pacer: passes and steps in its 180-pass window (counted since boot)" });
++			s_csStatic.push_back({ 0x1042B9C0, 0x1042B9C8, "frame pacer: average steps per pass, and the vsync counter (GX2 vsync callback 0x033F3B78)" });
++			s_csStatic.push_back({ 0x1042BA94, 0x1042BA98, "main loop: passes since boot" });
++		}
++		ParseRanges(Setting("CEMU_SMASH4_EXCLUDE"), s_csStatic, "CEMU_SMASH4_EXCLUDE");
++	}
++
++	// at session start: the game's stopwatches in the regions ({s64 start; s64 elapsed; vtable 0x1019E458}): the pad layer's
++	// button-hold timers keep real start times from the menus until a button changes in the battle
++	static void CsScanSession()
++	{
++		s_csSession.clear();
++		if (!s_volatileOn)
++			return;
++		const uint32 vt = _swapEndianU32(STOPWATCH_VTABLE);
++		uint32 found = 0;
++		std::string list;
++		for (auto& r : s_csRegions)
++		{
++			const uint8* p = memory_base + r.start;
++			for (uint32 o = (0x10 + 3) & ~3u; o + 4 <= r.size; o += 4)
++			{
++				if (((r.start + o) & 3) != 0)
++					continue;
++				uint32 w;
++				memcpy(&w, p + o, 4);
++				if (w != vt)
++					continue;
++				const uint32 a = r.start + o;
++				s_csSession.push_back({ a - 0x10, a, "stopwatch start / elapsed (vtable 0x1019E458)" });
++				if (found++ < 16)
++					list += fmt::format(" 0x{:08x}", a - 0x10);
++			}
++		}
++		Log("[det] checksum: {} stopwatches in the regions left out (start / elapsed: real times from before the battle until restarted):{}{}", found, list,
++			found > 16 ? " ..." : "");
++	}
++
++	static void CsCollectExclusions(std::vector<Range>& ex)
++	{
++		ex = s_csStatic;
++		ex.insert(ex.end(), s_csSession.begin(), s_csSession.end());
++		if (s_volatileOn)
++		{
++			// every OS thread object and stack (registers, wake times, scheduler links; other threads' stacks)
++			srwlock_activeThreadList.LockRead();
++			for (sint32 i = 0; i < activeThreadCount; i++)
++			{
++				const uint32 t = activeThread[i];
++				ex.push_back({ t, t + (uint32)sizeof(OSThread_t), "thread" });
++				auto* th = (OSThread_t*)memory_getPointerFromVirtualOffset(t);
++				const uint32 lo = th->stackEnd.GetMPTR(), hi = th->stackBase.GetMPTR();
++				if (lo && hi > lo && hi - lo <= 0x04000000)
++					ex.push_back({ lo, hi, "thread stack" });
++			}
++			srwlock_activeThreadList.UnlockRead();
++		}
++		std::sort(ex.begin(), ex.end(), [](const Range& a, const Range& b) { return a.start < b.start; });
++	}
++
++	static uint64 CsHashBlock(uint32 addr, uint32 len, const std::vector<Range>& ex)
++	{
++		const uint8* p = memory_base + addr;
++		const uint32 end = addr + len;
++		// any exclusion overlapping [addr, end)? (ex is sorted by start; few entries)
++		bool overlap = false;
++		for (auto& r : ex)
++		{
++			if (r.start >= end)
++				break;
++			if (r.end > addr)
++			{
++				overlap = true;
++				break;
++			}
++		}
++		if (!overlap)
++			return HashBytes(p, len, addr);
++		if (s_csTmp.size() < CS_BLOCK)
++			s_csTmp.resize(CS_BLOCK);
++		memcpy(s_csTmp.data(), p, len);
++		for (auto& r : ex)
++		{
++			if (r.start >= end)
++				break;
++			if (r.end <= addr)
++				continue;
++			const uint32 a = std::max(r.start, addr), b = std::min(r.end, end);
++			memset(s_csTmp.data() + (a - addr), 0, b - a);
++		}
++		return HashBytes(s_csTmp.data(), len, addr);
++	}
++
++	static void CsDump(const char* why)
++	{
++		fs::path p = ActiveSettings::GetUserDataPath(fmt::format("smash4_dump_s{}_f{}.bin", s_sessionIndex, s_frame));
++		std::ofstream f(p, std::ios::binary | std::ios::trunc);
++		if (!f.is_open())
++		{
++			Log("[det] dump: can't write {}", p.string());
++			return;
++		}
++		std::vector<Range> ex;
++		CsCollectExclusions(ex);
++		std::string head = "S4DUMP01\n";
++		head += fmt::format("session {} frame {} why {}\n", s_sessionIndex, s_frame, why);
++		for (auto& r : s_csRegions)
++			head += fmt::format("R {} 0x{:08x} 0x{:x}\n", r.name, r.start, r.size);
++		for (auto& r : ex)
++			head += fmt::format("X 0x{:08x} 0x{:08x} {}\n", r.start, r.end, r.why);
++		head += "END\n";
++		f.write(head.data(), head.size());
++		for (auto& r : s_csRegions)
++			f.write((const char*)(memory_base + r.start), r.size);
++		Log("[det] dump ({}): {} ({} regions after the header)", why, p.string(), s_csRegions.size());
++	}
++
++	static void CsLoadRef()
++	{
++		s_csRef.clear();
++		s_csRefLoaded = false;
++		const char* v = Setting("CEMU_SMASH4_CHECKSUM_REF");
++		if (!v)
++			return;
++		fs::path p = UserFile(v, "");
++		std::ifstream f(p);
++		if (!f.is_open())
++		{
++			Log("[det] checksum: can't read the reference {}", p.string());
++			return;
++		}
++		std::string line;
++		while (std::getline(f, line))
++		{
++			if (line.size() < 2 || line[0] != 'F' || line[1] != ' ')
++				continue;
++			unsigned long long sess = 0, frame = 0, w = 0;
++			char total[32] = {};
++			if (sscanf(line.c_str(), "F %llu %llu %llu %31s", &sess, &frame, &w, total) == 4)
++				s_csRef[(sess << 32) | frame] = total;
++		}
++		s_csRefLoaded = true;
++		Log("[det] checksum: reference {}: {} frames", p.string(), s_csRef.size());
++	}
++
++	static void CsOpen()
++	{
++		fs::path p = ActiveSettings::GetUserDataPath("smash4_checksums.log");
++		s_csLog.open(p, std::ios::out | std::ios::trunc);
++		if (!s_csLog.is_open())
++		{
++			Log("[det] checksum: can't write {}; checksums off", p.string());
++			s_csEvery = 0;
++			return;
++		}
++		s_csLog << "# smash4 checksums v1 (Cemu patch 0003); tools/rollback/compare_checksums.py compares two of these\n";
++		s_csLog << fmt::format("# every {} frames; block 0x{:x}; volatile fields {}; tape {}\n", s_csEvery, CS_BLOCK, s_volatileOn ? "left out" : "hashed",
++			s_tapeMode == 1 ? "record" : s_tapeMode == 2 ? "replay" : "off");
++		s_csLog << "# F session frame world_stepped total region=hash ...: the state after that frame's scene step\n";
++		s_csLog << "# B session frame region:block:hash ...: the 64 KiB blocks whose hash changed since the last F line of the session\n";
++		s_csLog.flush();
++		Log("[det] checksum: every {} frames into {}", s_csEvery, p.string());
++	}
++
++	static void CsSessionStart()
++	{
++		CsPlaceRegions();
++		CsScanSession();
++		if (!s_csLog.is_open())
++			return;
++		s_csLog << fmt::format("S {} battle_seed 0x{:08x}\n", s_sessionIndex, s_battleSeed);
++		for (auto& r : s_csRegions)
++			s_csLog << fmt::format("R {} {} 0x{:08x} 0x{:x}\n", s_sessionIndex, r.name, r.start, r.size);
++		for (auto& r : s_csStatic)
++			s_csLog << fmt::format("X {} 0x{:08x} 0x{:08x} {}\n", s_sessionIndex, r.start, r.end, r.why);
++		for (auto& r : s_csSession)
++			s_csLog << fmt::format("X {} 0x{:08x} 0x{:08x} {}\n", s_sessionIndex, r.start, r.end, r.why);
++		if (s_volatileOn)
++			s_csLog << fmt::format("X {} threads - OS thread objects and stacks (looked up at each checksum)\n", s_sessionIndex);
++		s_csLog.flush();
++	}
++
++	// the state after frame s_frame (called before the next scene step)
++	static void CsFrame()
++	{
++		if (!s_csEvery || s_frame % s_csEvery != 0 || !s_csLog.is_open())
++			return;
++		const sint64 t0 = NowNs();
++		std::vector<Range> ex;
++		CsCollectExclusions(ex);
++		uint64 total = 0x5341534834ull; // "SASH4"
++		std::string fields, blocks;
++		for (auto& r : s_csRegions)
++		{
++			const uint32 nb = (r.size + CS_BLOCK - 1) / CS_BLOCK;
++			const bool havePrev = r.prev.size() == nb;
++			if (!havePrev)
++				r.prev.assign(nb, 0);
++			uint64 rh = Mix64(r.start ^ ((uint64)r.size << 32));
++			for (uint32 b = 0; b < nb; b++)
++			{
++				const uint32 a = r.start + b * CS_BLOCK;
++				const uint32 len = std::min<uint32>(CS_BLOCK, r.start + r.size - a);
++				const uint64 h = CsHashBlock(a, len, ex);
++				rh = Mix64(rh ^ h) + b;
++				if (s_csBlocks && (!havePrev || r.prev[b] != h))
++					blocks += fmt::format(" {}:{}:{:016x}", r.name, b, h);
++				r.prev[b] = h;
++			}
++			fields += fmt::format(" {}={:016x}", r.name, rh);
++			total = Mix64(total ^ rh);
++		}
++		const std::string totalStr = fmt::format("{:016x}", total);
++		s_csLog << fmt::format("F {} {} {} {}{}\n", s_sessionIndex, s_frame, s_worldThisFrame ? 1 : 0, totalStr, fields);
++		if (s_csBlocks && !blocks.empty())
++			s_csLog << fmt::format("B {} {}{}\n", s_sessionIndex, s_frame, blocks);
++		if (s_frame % 60 == 0)
++			s_csLog.flush();
++		const sint64 dt = NowNs() - t0;
++		s_stCsCount++;
++		s_stCsNs += dt;
++		s_stCsMaxNs = std::max(s_stCsMaxNs, dt);
++		// against the reference
++		if (s_csRefLoaded)
++		{
++			auto it = s_csRef.find(((uint64)s_sessionIndex << 32) | s_frame);
++			if (it != s_csRef.end() && it->second != totalStr)
++			{
++				if (s_csMismatches++ == 0)
++				{
++					Log("[det] checksum: FIRST MISMATCH with the reference at session {} frame {}: {} here, {} there", s_sessionIndex, s_frame, totalStr, it->second);
++					s_csLog << fmt::format("# first mismatch with the reference at session {} frame {} (reference {})\n", s_sessionIndex, s_frame, it->second);
++					s_csLog.flush();
++					if (!s_csMismatchDumped)
++					{
++						s_csMismatchDumped = true;
++						CsDump("first mismatch with the reference");
++					}
++				}
++			}
++		}
++		if (s_dumpAt.count(s_frame))
++			CsDump("CEMU_SMASH4_DUMP_AT");
++	}
++
++	// ---- sessions ----
++	static void Det_LogStats(const char* when)
++	{
++		Log("[det] {} session {} frame {}: passes by scene steps 0:{} 1:{} 2:{} 3+:{}; catch-up steps suppressed {}, extra steps run {}; battle world steps {} (last at frame {}); "
++			"virtual time reads OSGetTime {} OSGetSystemTime {} OSGetTick {} OSGetSystemTick {} mftb {}; pad reads VPAD {} KPAD {} HPAD {}; tape {}; checksums {} ({:.2f} ms avg, {:.2f} max)",
++			when, s_sessionIndex, s_frame, s_stPass[0], s_stPass[1], s_stPass[2], s_stPass[3], s_stSuppressed, s_stExtra, s_worldSteps, s_lastWorldFrame,
++			s_stVReads[0], s_stVReads[1], s_stVReads[2], s_stVReads[3], s_stVReads[4], s_stPadReads[0], s_stPadReads[1], s_stPadReads[2],
++			s_tapeMode == 1 ? fmt::format("recorded {} reads", s_tapeRecordsWritten)
++				: s_tapeMode == 2 ? fmt::format("replayed {} reads{}", s_tapeRecordsReplayed, s_replayOn ? "" : " (stopped)") : std::string("off"),
++			s_stCsCount, s_stCsCount ? s_stCsNs / 1e6 / s_stCsCount : 0.0, s_stCsMaxNs / 1e6);
++		std::fill(std::begin(s_stPass), std::end(s_stPass), 0);
++		std::fill(std::begin(s_stVReads), std::end(s_stVReads), 0);
++		std::fill(std::begin(s_stPadReads), std::end(s_stPadReads), 0);
++		s_stExtra = s_stSuppressed = 0;
++		s_stCsCount = 0;
++		s_stCsNs = s_stCsMaxNs = 0;
++	}
++
++	static void Det_EndSession(const char* why)
++	{
++		if (!s_session)
++			return;
++		Det_LogStats("end of");
++		Log("[det] session {} ends at frame {} ({}); battle world last stepped at frame {}; real clock again", s_sessionIndex, s_frame, why, s_lastWorldFrame);
++		if (s_csLog.is_open())
++		{
++			s_csLog << fmt::format("E {} {} last_world_frame {} {}\n", s_sessionIndex, s_frame, s_lastWorldFrame, why);
++			s_csLog.flush();
++		}
++		if (s_tapeMode == 1)
++			TapeFlush();
++		if (s_vclock)
++			s_fixStopwatch = true;                    // the next frame time would span virtual -> real
++		s_vclock = false;
++		s_session = false;
++		s_heapsSeen.clear();
++	}
++
++	static void Det_StartSession(uint32 self)
++	{
++		s_session = true;
++		s_detArmed = false;
++		s_sessionIndex++;
++		s_frame = 0;
++		s_lastWorldFrame = 0;
++		s_worldSteps = 0;
++		s_logicThread = self;
++		s_padIndex = 0;
++		s_vreadsInFrame = 0;
++		s_stepsSincePass = 1;                         // the scene step this session starts in
++		s_spinLogged = s_otherThreadLogged = false;
++		std::fill(std::begin(s_stPass), std::end(s_stPass), 0);
++		std::fill(std::begin(s_stVReads), std::end(s_stVReads), 0);
++		std::fill(std::begin(s_stPadReads), std::end(s_stPadReads), 0);
++		s_stExtra = s_stSuppressed = s_stCsCount = 0;
++		s_stCsNs = s_stCsMaxNs = 0;
++		s_vclock = s_vclockOn;
++		if (s_vclock)
++			s_fixStopwatch = true;                    // the frame time that ends in this pass started on the real clock
++		Log("[det] session {} starts: battle seed 0x{:08x}; the first battle logic step on thread 0x{:08x}; virtual clock {}, one step per pass {}, tape {}, checksum {}",
++			s_sessionIndex, s_battleSeed, self, s_vclock ? "on" : "OFF", s_oneStepOn ? "on" : "OFF",
++			s_tapeMode == 1 ? "record" : s_tapeMode == 2 ? (s_replayOn ? "replay" : "replay (stopped)") : "off",
++			s_csEvery ? fmt::format("every {} frames", s_csEvery) : std::string("off"));
++		if (s_csEvery)
++		{
++			CsSessionStart();
++			std::string regions;
++			for (auto& r : s_csRegions)
++				regions += fmt::format(" {} 0x{:08x}+0x{:x}", r.name, r.start, r.size);
++			Log("[det] checksum regions:{}", regions);
++		}
++		if (s_tapeMode == 2 && s_replayOn && s_tapeCursor < s_tapeRecs.size())
++		{
++			TapeRecord r = TapeAt(s_tapeCursor);
++			if (r.session != s_sessionIndex)
++				Log("[det] tape: WARNING: the tape's next read is in session {}, this is session {}", r.session, s_sessionIndex);
++		}
++	}
++
++	static void Det_OnBattleSeed(uint32 seed)
++	{
++		if (!s_detOn)
++			return;
++		if (s_session)
++			Det_EndSession("a new battle seed");
++		s_battleSeed = s_haveSeedOverride ? s_seedOverride : seed;
++		s_detArmed = true;
++		Log("[det] armed: battle seed 0x{:08x}; the session starts at the next battle logic step", s_battleSeed);
++	}
++
++	static void Det_OnLogicStep(PPCInterpreter_t* hCPU)
++	{
++		if (!s_detOn)
++			return;
++		const uint32 self = CurThreadDet();
++		if (!s_session)
++		{
++			if (!s_detArmed)
++				return;
++			Det_StartSession(self);
++		}
++		if (self == s_logicThread)
++		{
++			s_worldThisFrame = true;
++			s_lastWorldFrame = s_frame;
++			s_worldSteps++;
++		}
++		(void)hCPU;
++	}
++
++	// before every scene step the main loop runs (a new frame)
++	static void Det_OnSceneStep(PPCInterpreter_t* hCPU, bool extra)
++	{
++		if (!s_session)
++			return;
++		if (CurThreadDet() != s_logicThread)
++			return;
++		s_stepsSincePass++;
++		if (extra)
++			s_stExtra++;
++		// close the frame that just ended
++		if (s_tapeMode == 2)
++			ReplayCheckFrameEnd();
++		CsFrame();
++		if (s_frame - s_lastWorldFrame >= s_idleFrames)
++		{
++			Det_EndSession(fmt::format("the battle world hasn't stepped for {} frames", s_idleFrames).c_str());
++			return;
++		}
++		s_frame++;
++		s_padIndex = 0;
++		s_vreadsInFrame = 0;
++		s_worldThisFrame = false;
++		if (s_tapeMode == 1 && s_frame % 60 == 0)
++			TapeFlush();
++		if (s_frame % 600 == 0)
++			Det_LogStats("every 600 frames:");
++		(void)hCPU;
++	}
++
++	// ---- the HLE handlers ----
++	static void HLE_DetSceneStep(PPCInterpreter_t* hCPU)
++	{
++		Det_OnSceneStep(hCPU, false);
++		RunDisplacedDet(hCPU, DET_SCENE_STEP_SITE, DET_SCENE_STEP_WORD);
++	}
++
++	static void HLE_DetExtraStep(PPCInterpreter_t* hCPU)
++	{
++		Det_OnSceneStep(hCPU, true);
++		RunDisplacedDet(hCPU, DET_EXTRA_STEP_SITE, DET_EXTRA_STEP_WORD);
++	}
++
++	// 0x033F3AA8: "run one more scene step in this pass?" (catch-up enabled at 0x1042B9C9, fewer than 2 steps run in this
++	// pass, and the vsync counter at least the planned steps). Called once per pass (0x033FA82C) and after each extra step.
++	static void HLE_DetCatchup(PPCInterpreter_t* hCPU)
++	{
++		if (s_session && hCPU->spr.LR == DET_CATCHUP_PASS_LR && CurThreadDet() == s_logicThread)
++		{
++			s_stPass[std::min<uint64>(s_stepsSincePass, 3)]++;
++			s_stepsSincePass = 0;
++		}
++		if (s_session && s_oneStepOn && CurThreadDet() == s_logicThread)
++		{
++			const bool on = memory_readU8(PACER_CATCHUP_ON) != 0;
++			const uint32 steps = memory_readU32(PACER_STEPS), extra = memory_readU32(PACER_EXTRA);
++			const sint32 vsync = (sint32)memory_readU32(PACER_VSYNC);
++			if (on && steps + extra < 2 && vsync >= (sint32)steps)
++				s_stSuppressed++;                     // the game would have run a catch-up step here
++			osLib_returnFromFunction(hCPU, 0);
++			return;
++		}
++		RunDisplacedDet(hCPU, DET_CATCHUP_SITE, DET_CATCHUP_WORD);
++	}
++
++	// 0x033FA71C, right after the main loop read the frame's end time (r3:r4, ns from 0x033FB734) and before it subtracts
++	// the start (8(r1)): after a clock switch, make the start one frame before the end
++	static void HLE_DetStopwatch(PPCInterpreter_t* hCPU)
++	{
++		if (s_fixStopwatch && (!s_logicThread || CurThreadDet() == s_logicThread))
++		{
++			s_fixStopwatch = false;
++			const uint64 end = ((uint64)hCPU->gpr[3] << 32) | hCPU->gpr[4];
++			memory_writeU64(hCPU->gpr[1] + 8, end - FRAME_NS);
++		}
++		RunDisplacedDet(hCPU, DET_STOPWATCH_SITE, DET_STOPWATCH_WORD);
++	}
++
++	template<int K>
++	static void HLE_DetPad(PPCInterpreter_t* hCPU)
++	{
++		Det_OnPadResult(hCPU, K);
++		RunDisplacedDet(hCPU, DET_PAD[K].site, DET_PAD[K].word);
++	}
++
++	static void RegisterDeterminismHLE()
++	{
++		osLib_addFunction("smash4probe", "detSceneStep", HLE_DetSceneStep);
++		osLib_addFunction("smash4probe", "detExtraStep", HLE_DetExtraStep);
++		osLib_addFunction("smash4probe", "detCatchup", HLE_DetCatchup);
++		osLib_addFunction("smash4probe", "detStopwatch", HLE_DetStopwatch);
++		osLib_addFunction("smash4probe", DET_PAD[0].hle, HLE_DetPad<0>);
++		osLib_addFunction("smash4probe", DET_PAD[1].hle, HLE_DetPad<1>);
++		osLib_addFunction("smash4probe", DET_PAD[2].hle, HLE_DetPad<2>);
++	}
++
++	static void InstallDeterminism()
++	{
++		s_detOn = s_session = s_detArmed = s_vclock = s_fixStopwatch = false;
++		s_sessionIndex = 0;
++		s_heapsSeen.clear();
++		s_tapeRecs.clear();
++		s_tapeIn.clear();
++		s_tapeBuf.clear();
++		s_replayOn = false;
++		s_tapeRecordsWritten = s_tapeRecordsReplayed = 0;
++		s_csMismatches = 0;
++		s_csMismatchDumped = false;
++		if (s_tapeOut.is_open())
++			s_tapeOut.close();
++		if (s_csLog.is_open())
++			s_csLog.close();
++		if (!Det_Wanted())
++		{
++			Log("determinism (0003): off (CEMU_SMASH4_DET, CEMU_SMASH4_TAPE or CEMU_SMASH4_CHECKSUM turns it on)");
++			return;
++		}
++		s_vclockOn = !Setting("CEMU_SMASH4_VCLOCK") || SettingOn("CEMU_SMASH4_VCLOCK");
++		s_oneStepOn = !Setting("CEMU_SMASH4_ONE_STEP") || SettingOn("CEMU_SMASH4_ONE_STEP");
++		s_volatileOn = !Setting("CEMU_SMASH4_VOLATILE") || SettingOn("CEMU_SMASH4_VOLATILE");
++		s_csBlocks = !Setting("CEMU_SMASH4_CHECKSUM_BLOCKS") || SettingOn("CEMU_SMASH4_CHECKSUM_BLOCKS");
++		s_tapeMode = TapeModeSetting();
++		uint32 v = 0;
++		s_csEvery = s_tapeMode ? 1 : 0;               // checksums every frame with a tape, unless set
++		if (ParseEnv("CEMU_SMASH4_CHECKSUM", v))
++			s_csEvery = v;
++		s_idleFrames = 3600;
++		if (ParseEnv("CEMU_SMASH4_IDLE_FRAMES", v) && v)
++			s_idleFrames = v;
++		s_dumpAt.clear();
++		if (const char* d = Setting("CEMU_SMASH4_DUMP_AT"))
++		{
++			std::string s(d);
++			size_t pos = 0;
++			while (pos < s.size())
++			{
++				size_t comma = s.find(',', pos);
++				std::string item = Trim(s.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos));
++				pos = comma == std::string::npos ? s.size() : comma + 1;
++				if (!item.empty())
++					s_dumpAt.insert(std::strtoull(item.c_str(), nullptr, 0));
++			}
++		}
++		// hooks
++		bool stepOk = s_stepHooked;
++		if (!stepOk)
++			stepOk = s_stepHooked = HookEntry(STEP_SITE, s_stepWord, "logicStep");
++		const bool sceneOk = HookExact(DET_SCENE_STEP_SITE, DET_SCENE_STEP_WORD, "detSceneStep", "main loop: before each scene step");
++		const bool extraOk = HookExact(DET_EXTRA_STEP_SITE, DET_EXTRA_STEP_WORD, "detExtraStep", "main loop: before each catch-up scene step");
++		const bool catchOk = HookExact(DET_CATCHUP_SITE, DET_CATCHUP_WORD, "detCatchup", "frame pacer: catch-up test");
++		const bool watchOk = HookExact(DET_STOPWATCH_SITE, DET_STOPWATCH_WORD, "detStopwatch", "main loop: frame stopwatch end read");
++		bool padOk[3];
++		for (int k = 0; k < 3; k++)
++			padOk[k] = HookExact(DET_PAD[k].site, DET_PAD[k].word, DET_PAD[k].hle, DET_PAD[k].name);
++		if (!stepOk || !sceneOk)
++		{
++			Log("determinism (0003): OFF: the logic step or the main loop's scene step hook is missing (an executable this patch doesn't know)");
++			return;
++		}
++		if (!catchOk)
++			s_oneStepOn = false;
++		s_detOn = true;
++		CsSetupRegions();
++		CsSetupStatic();
++		if (s_tapeMode)
++			TapeOpen();
++		if (s_csEvery)
++		{
++			CsOpen();
++			CsLoadRef();
++		}
++		Log("determinism (0003) on: virtual clock {}, one step per pass {} (catch-up hook {}), frame stopwatch fix {}, tape {} ({}), checksum {}{}, volatile fields {}; "
++			"hooks: logic step 0x{:08x} {}, scene step 0x{:08x} {}, catch-up step 0x{:08x} {}, pads VPAD 0x{:08x} {} KPAD 0x{:08x} {} HPAD 0x{:08x} {}; "
++			"session ends after {} frames without a battle step; dump at {} frames; CPU mode {}",
++			s_vclockOn ? "on" : "OFF", s_oneStepOn ? "on" : "OFF", catchOk ? "on" : "MISSING", watchOk ? "on" : "MISSING",
++			s_tapeMode == 1 ? "record" : s_tapeMode == 2 ? "replay" : "off", s_tapeMode ? s_tapePath.string() : std::string("-"),
++			s_csEvery ? fmt::format("every {} frames", s_csEvery) : std::string("off"), s_csRefLoaded ? " (against a reference)" : "",
++			s_volatileOn ? "left out" : "hashed",
++			STEP_SITE, stepOk ? "on" : "OFF", DET_SCENE_STEP_SITE, sceneOk ? "on" : "OFF", DET_EXTRA_STEP_SITE, extraOk ? "on" : "OFF",
++			DET_PAD[0].site, padOk[0] ? "on" : "OFF", DET_PAD[1].site, padOk[1] ? "on" : "OFF", DET_PAD[2].site, padOk[2] ? "on" : "OFF",
++			s_idleFrames, s_dumpAt.size(),
++			ActiveSettings::GetCPUMode() == CPUMode::SinglecoreRecompiler ? "single-core recompiler" : "NOT single-core recompiler (set it: the determinism features assume one host thread)");
++		if (s_tapeMode && (!padOk[0] || !padOk[1] || !padOk[2]))
++			Log("[det] tape: WARNING: not every pad read is hooked; those reads stay live");
++	}
++
+ 	static bool Matches(uint32 addr, const uint32 (&words)[2])
+ 	{
+ 		return memory_readU32(addr) == words[0] && memory_readU32(addr + 4) == words[1];
+@@ -1180,7 +2401,11 @@ namespace Smash4Probe
+ 		s_active = false;
+ 		if (!Matches(SEED_SITE, SEED_WORDS) || !Matches(CLOCKSEED_SITE, CLOCKSEED_WORDS))
+ 			return;
+-		if (std::getenv("CEMU_SMASH4_PROBE_OFF"))
++		s_p2 = false;
++		s_stepHooked = false;
++		LoadSettingsFile(); // patch 0003: smash4_rollback.ini next to Cemu.exe (the environment wins)
++		const bool probeOff = SettingOn("CEMU_SMASH4_PROBE_OFF");
++		if (probeOff && !Det_Wanted())
+ 			return;
+ 		s_log.open(ActiveSettings::GetUserDataPath("smash4_probe.log"), std::ios::out | std::ios::trunc);
+ 		s_haveSeedOverride = ParseEnv("CEMU_SMASH4_SEED", s_seedOverride);
+@@ -1192,10 +2417,23 @@ namespace Smash4Probe
+ 		memory_writeU32(CLOCKSEED_SITE, (1 << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "clockSeed"));
+ 		s_padReads = 0;
+ 		s_battleSeedRead = 0;
++		if (!s_settingsFile.empty())
++			Log("settings file {}: {} entries (the environment overrides it)", s_settingsFile, s_settings.size());
++		if (probeOff)
++		{
++			// patch 0003: the probe's own logging is off, but the determinism features need the seed hooks and this log
++			s_hashEvery = 0;
++			Log("Smash 4 probe off (CEMU_SMASH4_PROBE_OFF); seed hooks 0x{:08x} / 0x{:08x} kept for the determinism features{}{}", SEED_SITE, CLOCKSEED_SITE,
++				s_haveSeedOverride ? fmt::format(", battle seed forced 0x{:08x}", s_seedOverride) : "",
++				s_haveClockOverride ? fmt::format(", clock seed forced 0x{:08x}", s_clockOverride) : "");
++			InstallDeterminism();
++			return;
++		}
+ 		s_active = true;
+ 		Log("Smash 4 probe installed: battle seed hook 0x{:08x}, clock seed hook 0x{:08x}, MEM2 0x{:08x}+0x{:x}, hash every {} reads",
+ 			SEED_SITE, CLOCKSEED_SITE, mmuRange_MEM2.getBase(), mmuRange_MEM2.getSize(), s_hashEvery);
+ 		InstallProbe2();
++		InstallDeterminism();
+ 	}
+ }
+ 
+@@ -1204,4 +2442,5 @@ RunAtCemuBoot _loadSmash4Probe([]()
+ 		osLib_addFunction("smash4probe", "battleSeed", Smash4Probe::HLE_BattleSeed);
+ 		osLib_addFunction("smash4probe", "clockSeed", Smash4Probe::HLE_ClockSeed);
+ 		Smash4Probe::RegisterProbe2HLE();
++		Smash4Probe::RegisterDeterminismHLE();
+ 	});
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index c87c7f6..42efb61 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -35,5 +35,10 @@ namespace Smash4Probe
+ 		GPU_KIND_COUNT
+ 	};
+ 	bool GpuProbeActive();
++
++	// determinism (patch 0003, phase 1; cemu/README.md "Determinism (0003)"): during a battle session, on the battle logic
++	// step's thread only, the guest's time reads get the virtual clock (a fixed base + the frame count). kind: 0 OSGetTime,
++	// 1 OSGetSystemTime, 2 OSGetTick, 3 OSGetSystemTick, 4 mftb (the recompiler's TBL / TBU). false: use the real clock.
++	bool VirtualTime(uint32 kind, uint64& out);
+ 	void OnGpuWrite(uint32 kind, uint32 addr, uint32 size); // Latte (or the vsync timer) wrote guest memory
+ }

@@ -1,0 +1,20 @@
+# Smash 4 rollback settings for the patched Cemu (cemu/README.md, "Determinism (0003)").
+# Copy this file next to Cemu.exe as smash4_rollback.ini and remove the # in front of the lines you want.
+# One NAME=value per line; the same names as the environment variables (a variable set in the command prompt wins).
+# Delete or rename the file to go back to normal play.
+
+# fixed seeds: the battle RNG and the clock-seeded RNG (instance 1: menus, biome / monster picks, battle)
+#CEMU_SMASH4_SEED=0x12345678
+#CEMU_SMASH4_CLOCKSEED=0x9ABCDEF0
+
+# probe measurements that cost time (phase 0); off for phase 1 sessions
+#CEMU_SMASH4_PROBE2_OFF=1
+#CEMU_SMASH4_HASH_EVERY=0
+
+# input tape: record or replay (the file is in Cemu's user folder, next to log.txt)
+#CEMU_SMASH4_TAPE=record
+#CEMU_SMASH4_TAPE_FILE=tape_C1.bin
+
+# checksums every N frames (1 with a tape unless set); compare with an earlier run's log as the game runs
+#CEMU_SMASH4_CHECKSUM=1
+#CEMU_SMASH4_CHECKSUM_REF=C1_smash4_checksums.log

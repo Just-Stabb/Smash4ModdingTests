@@ -243,7 +243,7 @@ against (B).**
 | phase | what | size |
 |---|---|---|
 | 0 | **Measure and decide.** (1) Run probe 0001 on the user's PC (written, compile-checked). Add to it: CPU time per battle frame for each guest thread; which thread calls each pad read; whether the main loop ever runs two logic steps in one pass; Latte's writes into guest memory during a battle; snapshot save / restore timing (probe 2, patch 0002: written, compile-checked). (2) Smash4PC spike: **done, (B) ruled out for now** (it runs only the unmodified executable; "Phase 0 decision" below). (3) Measure whether (A) fits: the user's checklist `docs/rollback-phase0.md`. **Status: done** (2026-11-30): the gate passed (R about 3 ms, k = 3-4); "Phase 0 results: run 3". | 1-2 wk |
-| 1 | **Determinism.** Forced battle seed and clock seed; the clock-based caves (biome, monsters) take the netplay seed; a battle-only virtual guest clock (`PPCInterpreter_getMainCoreCycleCounter` and alarms advance by frame count); one logic step per loop pass. Frame-anchored input at the three pad reads; the match starts at the first simulation frame behind a barrier. Test: the same input tape on two PCs, compared by a per-frame gameplay checksum, not just the RNG. | 2-4 wk |
+| 1 | **Determinism.** **Status: built** (patch 0003, 2026-11-30; "Phase 1" below); the user's test is `docs/rollback-phase1.md`. Forced battle seed and clock seed; the clock-based caves (biome, monsters) take the netplay seed; a battle-only virtual guest clock (`PPCInterpreter_getMainCoreCycleCounter` and alarms advance by frame count); one logic step per loop pass. Frame-anchored input at the three pad reads; the match starts at the first simulation frame behind a barrier. Test: the same input tape on two PCs, compared by a per-frame gameplay checksum, not just the RNG. | 2-4 wk |
 | 2 | **Snapshot / restore and the harness.** Region set as data: heaps by name from `MEMCreateExpHeapEx`; RPX .data/.bss; cave data areas from the patch tools' claimed regions; the update thread's stack above the loop; the main thread's registers at the loop top. Exclusions only by proof: GX2 command-buffer rings, OS objects, stdio, sound. Dirty tracking through write watch / page protection on MEM2 (MEM1 compared in full). A headless harness mode the user can run: a sync test (restore N back every frame), a misprediction test, and a no-rollback ground truth, each logging checksums, pass logs and the first differing bytes. | 4-8 wk |
 | 3 | **Re-run path.** Re-run frames run all guest code; Latte completes sync and timestamp work deterministically but skips draws for non-presented frames, if proven safe; Cemu's AX frame tick is held during re-runs; nus3 sound de-dup or stop hooks. Measure k frames per 16.7 ms. | 3-5 wk |
 | 4 | **Netplay.** GekkoNet session; input tape keyed by battle frame; input delay from measured RTT (OpenSmash's rule as a start); per-frame checksum, desync report with a dump; executable and gameplay-file hash check before connecting; direct IP with hole punching, relay later; a small UI. | 3-6 wk |
@@ -622,16 +622,151 @@ The logic step's own thread is about half of R. Without the sound thread R is ab
   instance, or a generic `rand(instance)`. Forcing its seed at the battle start (as in A2 / A3) is still enough for
   determinism. Phase 1's checksum catches it if not.
 - **Time reads.** About 45 per step, all on the logic step's thread, through `0x033FB734`, which turns `OSGetTime`
-  ticks into microseconds (`* 32000 / 31250`):
+  ticks into microseconds (`* 32000 / 31250`; phase 1's reading: nanoseconds, see "Phase 1"):
   - `0x0336FD3C`-`0x033700C0` (12 + 12 + 12 + about 2.3 x 4 per step) and `0x0337023C`: the pad layer. It compares
     each pad's button masks with the last ones and stores the time a change happened, then divides the elapsed time
     by 1000 into ms (`0x04AE0C1C` is a 64-bit divide). **Button hold times are measured in real time.**
   - `0x033FA71C` / `0x033FA774`: the main loop timing its own frame. It times the step (the virtual call before it)
     in ms and stores it at `-0x4570(r28)`. That is very likely what makes the loop run 2 steps after a stall.
+    (Phase 1's reading: it isn't. The value is in microseconds and feeds a frame-time switch at `0x0208F744`; the
+    2-step passes come from a vsync counter. See "Phase 1".)
   - The NU timer (`0x04AE185C`): 4 per step, from `core0_scene_render` / `NU::CommandManager` (render).
   - Phase 1's virtual clock must cover the logic thread's `OSGetTime` during a battle: hold times and the loop's
     frame timing then come from the frame count. A2 / A3 (no inputs) couldn't exercise the hold times. Phase 1's
     input-tape test does.
+
+## Phase 1: determinism (patch 0003, 2026-11-30)
+
+**Status:** written, compile-checked here, built with MSVC on Actions (run in "Phase 1 status" below). Not run yet.
+The user's test is `docs/rollback-phase1.md`: record a match (DK vs a CPU Mario, Battlefield) to an input tape,
+replay it twice, compare the per-frame checksums. The patch's settings and log lines: `cemu/README.md`,
+"Determinism (0003)".
+
+### What the code reading showed (2026-11-30)
+
+Read in the vanilla v288 executable; the modpack's installed `cross_f.rpx` has the same bytes in every function
+below (the main loop, the frame pacer, the pad wrappers, the time helper, the pad layer), and the same `.data` /
+`.bss` layout.
+
+**The main loop** (`0x033FA64C`, on 'Default Core 1'). One pass:
+1. `0x033FA718`: the frame's end time (`0x033FB734`); end - start through the stopwatch's vtable (`0x1019E458`,
+   +0x24 returns the elapsed ns) / 1000 into `0x1042BA90` (so microseconds, not ms).
+2. `0x033FA770`: the next frame's start time, into `8(r1)`.
+3. `0x033F3868`: the frame pacer's update (below).
+4. The framework's virtual +0x2C (probably the drawing side).
+5. `0x033F3BAC` (steps for this pass, `0x1042B9A4`), then that many scene steps: the framework's virtual +0x14 at
+   `0x033FA7E4`. The battle logic step `0x02BF2544` runs inside one (called from `0x02FF4F50`, gated by
+   `0x02FEFDD0(8)`, probably the pause flag).
+6. While `0x033F3AA8()` returns 1: one more scene step (`0x033FA850`), counted at `0x1042B9A8`.
+7. ProcUI messages, then back to 1.
+
+**What decides the steps per pass** (the frame pacer, globals `0x1042B994`-`0x1042B9CA`):
+- The planned steps `0x1042B9A4` come from an accumulator against the mode's rate (`0x033F3758` sets the rate
+  `0x1042B998` and the vsync interval `0x1042B9B0` for 7 modes: rate 60, 60, 40, 90, 120, 180, 240, interval 1 except
+  mode 1's 2; on average rate x interval / 60 steps per pass). That's arithmetic only, no clock: in the normal mode
+  it's 1 every pass.
+- The extra steps: `0x033F3AA8` returns 1 while catch-up is on (byte `0x1042B9C9`, set through `0x033F3840` by the
+  match set-ups among others), the pass has run fewer than 2 steps, and the **vsync counter** `0x1042B9C4` is at
+  least the planned steps. `0x033F3B24` takes one off the counter per extra step.
+- The vsync counter is raised by `0x033F3B78`, which counts only event 2 (GX2's vsync event). Its address goes
+  into the framework's init parameters at `0x0332BD5C`, and `GX2SetEventCallback(2, ...)` at `0x036F5264` registers
+  the vsync callback from such parameters (the link between the two wasn't traced). `0x033F3868` resets it each pass
+  (to vsyncs - interval; to -interval past 5; to 0 when passes keep running 2 steps and stay behind for more than 10
+  in a row). In Cemu the vsync event comes from the host's vsync timer: real time.
+- So **the catch-up after a stall comes from vsyncs, not from `OSGetTime`**. Run 3's guess (the loop's frame time
+  at `-0x4570(r28)`) was wrong, and the virtual clock alone would not stop the 2-step passes. 0003 makes
+  `0x033F3AA8` return 0 during a battle; the planned steps stay 1 without help.
+- Other readers of the pacer, all constant once each pass runs one step: the steps per pass (`0x033F3BAC`, read by
+  `0x028801D0`, `0x028D57CC`, `0x028F98B4`, `0x028F9980`, `0x028F9CB0`), the "catching up" flag (`0x033F3BC4`, read by
+  `0x023A7DDC`), planned + extra (`0x033F3BB8`, read by `0x02483A24`, `0x025B01CC`, `0x03422F80`).
+
+**What the time reads on the logic thread do** (run 3's ~45 per step through `0x033FB734`):
+- `0x033FB734` returns **nanoseconds**: `OSGetTime x 32000 / (bus clock / 4 / 31250)` (= 1989). The 64-bit product
+  wraps for real dates (every ~107 days of clock); that's the game's own quirk.
+- **The pad layer** (`0x0336FD00`-`0x03370084`, `0x0337020C`): per button group, a stopwatch (`{s64 start; s64
+  elapsed; vtable}`) restarted when the group's buttons change, its elapsed ms compared with a first delay (+0x74)
+  and a repeat interval (+0x78) to set a key-repeat mask (+0x70). Menu-style key repeat, measured in real time.
+- **The main loop's frame time** `0x1042BA90` (µs) has one reader, `0x0208F744` (through `0x033FB600`): a
+  frame-time switch in some object (flag +0xB23 toggled by `0x0208BD50`, a counter at +0xB24, thresholds at
+  [+0xB48]+0x104 / +0x108 / +0x10C). Real frame times can flip it at different moments in different runs; what it
+  switches isn't known yet. With the virtual clock every frame takes exactly 16,666 µs.
+- `0x1042BA94` counts passes since boot; `0x02A48DF8` / `0x02A49908` read it only to notice a new pass (they flip a
+  double-buffer bit).
+- The clock seed `0x033740D8` reads `OSGetTime` directly (forced by the seed settings).
+- The NU timer `0x04AE185C` (`OSGetTime` through a virtual call at `0x04AE1880`) runs on `core0_scene_render` /
+  `NU::CommandManager`: rendering, not the logic thread.
+- The executable has 34 `OSGetTime` call sites, 17 `OSGetSystemTime`, 1 `OSGetTick` and 821 inline `mftb`; which of
+  the direct ones run on the logic thread in a battle isn't known, which is one reason for the choice below.
+
+### Where the virtual clock goes, and why
+
+At Cemu's coreinit level, gated on the logic step's thread, not at the game helper `0x033FB734` (nor the NU timer):
+- The exports `OSGetTime`, `OSGetSystemTime`, `OSGetTick`, `OSGetSystemTick` (0001 already wraps them) and `mftb`
+  (Cemu's recompiler turns it into a call to `PPCRecompiler_GetTBL` / `GetTBU`, which read `OSGetSystemTime`) cover
+  every way the game reads the clock: the helper's callers, the 34 + 17 + 1 direct call sites and the 821 inline
+  `mftb`. A hook at the helper would miss all the direct reads, and any cave or mod that reads the time itself.
+- The thread gate keeps everything else on the real clock: rendering (the NU timer), the sound thread's
+  `OSGetSystemTime`, Cemu's scheduler, alarms and GX2. The NU timer needs no hook: its reads are on render threads.
+- Cemu's own internal reads stay real: `VPADRead`'s DRC delay and `KPADRead`'s 1 ms throttle. What they change (a
+  read that returns no sample) is on the tape.
+- The plan's row named `PPCInterpreter_getMainCoreCycleCounter()` and alarms. That counter also drives Cemu's
+  scheduler and every other thread, so 0003 leaves it alone and changes only what the guest reads on the logic
+  thread. Alarms and sleeps keep host time; one that changed battle state would show up in the test.
+- The value: `600 s + frame x 62,156,250 / 60` ticks (+ 2000-01-01 to 2026-01-01 for `OSGetTime`), the same for every
+  read in a frame. A fixed base, not the real time at the battle start: the pad layer stores absolute start times,
+  and those have to match between runs and between the two PCs.
+- The jump at each switch (real to virtual at the battle start, back at the end) would make one frame time
+  garbage, and that value feeds `0x0208F744`. 0003 re-bases the main loop's stopwatch at the first end read after
+  each switch (`0x033FA71C`), so that frame time is one frame too.
+- Pre-battle stopwatches (pad layer hold timers whose buttons don't change in the battle) keep a real start time,
+  so their elapsed values differ between runs until a button in their group changes. They're left out of the
+  checksum (found by their vtable at the session start). Whether one ever changes what happens in a battle (a key
+  repeat at the start) is for the test to show.
+
+### What 0003 does
+
+Details, settings and log lines: `cemu/README.md`, "Determinism (0003)". In short, during a battle session (from the
+first battle logic step after a battle seed until the battle world idles for a minute):
+1. **Seeds** from the environment or `smash4_rollback.ini` next to `Cemu.exe` (every probe switch can live there too).
+2. **The virtual clock** on the logic step's thread (above).
+3. **One scene step per main-loop pass**: `0x033F3AA8` returns 0. The `[det]` lines count passes by the scene steps
+   they ran and the catch-up steps suppressed (the proof in the log that it holds).
+4. **The input tape**: right after each of the three pad calls (`0x03370888`, `0x03371D88`, `0x03458680`), record
+   or replay the return value, `VPADRead`'s error word and the buffer Cemu writes, by (session, frame, read index).
+   A tape that ends, or a read that doesn't match, is logged and the pads go live.
+5. **Checksums** per frame of `.data` / `.bss`, the battle heap and its two sub-heaps (placed by size at each
+   session start), the RNGs and the caves' data, with the host-timed fields left out (the frame pacer's words, the
+   pass count, stopwatches, thread objects and stacks); 64 KiB block hashes for locating a difference; a dump on the
+   first mismatch with a reference log. `tools/rollback/compare_checksums.py` compares two logs or two dumps.
+
+### Checked here
+
+- 0001 + 0002 + 0003 apply cleanly at `29f2f1f` with the workflow's own apply loop; the result is identical to the
+  tree the patch was made from.
+- Every changed file compiles (g++ 13 `-fsyntax-only -std=c++20`, Cemu's precompiled header, fmt 12.1, Boost 1.83,
+  glm, pugixml, EGL headers): `Smash4Probe.cpp` (also `-Wall -Wextra`, clean), `coreinit_Time.cpp`,
+  `PPCRecompilerImlGen.cpp`.
+- Every hook site's word read in the vanilla executable and three of the modpack's (the latest installed
+  `cross_f.rpx` among them): all as expected (the new ones: `0x033FA7D4` `lwz r11,0x160(r31)`, `0x033FA840`
+  `lwz r6,0x160(r31)`, `0x033F3AA8` `mflr r0`, `0x033FA71C` `lwz r10,0xC(r1)`, `0x03370888` `mr r0,r3`,
+  `0x03371D88` `or. r5,r3,r3`, `0x03458680` `cmpwi r3,0`). The patch checks each word again at install.
+- `tools/rollback/compare_checksums_test.py`: 16 tests (log parsing, first difference, block ranges, healed
+  differences, after-the-match differences, dumps, left-out ranges, bad input).
+
+### Phase 1 status
+
+- MSVC build on Actions: see the commit's run (Actions tab, "Cemu (Smash 4 patches)").
+- **Unproven until the user runs it:**
+  - that the replays match (that's the test);
+  - that nothing on the logic thread breaks on a clock that only moves once a frame (a wait loop on the clock
+    gets the 20,000-read creep);
+  - that suppressing the catch-up step has no side effect beyond slowing down after a stall;
+  - that the battle heaps are where the defaults say (the log shows the placement), and that the left-out
+    fields are the only host-timed ones in the regions;
+  - that frame 0's pad reads before the session start (in the countdown) don't matter;
+  - that the tape covers the user's controller (VPAD for the GamePad, KPAD for Wii remotes / Pro Controller);
+  - `mftb` in code Cemu interprets is not covered.
+- Not in 0003 (later phases): the barrier at the battle start between two PCs, the snapshot, the audio hold.
 
 ## Risks (known now)
 
