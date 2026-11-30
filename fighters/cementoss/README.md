@@ -161,6 +161,16 @@ landing_attack_air_frame_lw=11 throw_weight_flags=8`.
   Sm4shCommand v1.7.20's build with the repository's Events.cfg). The `CatchAttack2` name and its animation line are in
   ModAnimNames.txt, a data file the exe reads, so the exe needs no rebuild (`OPTIONAL_Sm4shCommand/`).
 
+### Rebuild (over v2.9's KF; SOURCES = the vanilla fighters' files + gaogaen/ as in the tool's help)
+```
+python3 -I tools/cementoss_borrow.py motions SRC MARIO SOURCES KF/.../motion/body/main.pac OUT/motion/body/main.pac
+python3 -I tools/cementoss_borrow.py scripts KF/fighter/cementoss MODEL_C00 SOURCES DUMP/smashline/gaogaen/gaogaen/ThrowB.txt
+python3 -I tools/cementoss_borrow.py params VL_V22 VL_OUT PARAM_V25 PARAM_OUT
+python3 tools/cementoss_build.py msc KF/fighter/cementoss
+python3 -I tools/cementoss_borrow_test.py SRC MARIO SOURCES KF/fighter/cementoss MODEL_C00 VL_OUT PARAM_OUT DUMP_THROWB
+python3 -I tools/cementoss_borrow.py sheet SRC MARIO SOURCES PAC MODEL_C00 OUT.png --game GAME_BIN "C05AttackAirLw@10,14:attackairlw"
+```
+
 ### Not confirmed (not run in game)
 
 - The down air's sweet / sour split by hitstop rests on Smash 4's hitlag formula. Hitting a crouching or
