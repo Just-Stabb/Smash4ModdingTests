@@ -7,6 +7,97 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## v3.4 (`scratchpad/cementoss_v3_4.zip`, sha1 f0c98478, over v3.3.6): the trail fix
+
+The user: "The trails for every attack are timed incorrectly and placed on the wrong axis". In their clip, his
+aerials show the arc as big rings around him and long horizontal green streaks away from his body. No executable,
+MSC, motion or game-script change. The package holds his ptcl (the slash set rebuilt; the efc is v3.2's, byte for
+byte) and his effect.bin. `tools/cementoss_fx.py` (build / scripts / preview).
+
+**Why** (three causes):
+- **The look and the timing.** MHUR draws each slash emitter through `M_ef_uvscrollparam_tr`. The dynamic parameter
+  `texV_sp` (-1 -> 2.5 over the particle's life, clamped) slides the alpha texture along the mesh's V (the arc's
+  length), so one band crosses the arc while the mesh spins (MeshRotationRate). v3.2 kept Smash's arc texture with its
+  UV animation (made for a 7-frame life; U scale +0.05 a frame) for MHUR's 24 - 30 frames, and no sweep. So all 240
+  degrees of the mesh lit up as a ring from the call frame on, and stayed half a second.
+- **The axis.** The game draws a type-4 (polygon-XZ) mesh emitter turned 180 degrees about its Y from the call's frame
+  (G). The vanilla arc's lit band (`vanilla_models` / `sweep_stats`: PtcCommonAttackArc's mesh, texture, UV animation,
+  keyed emitter turn and alpha, simulated) was turned by 8 vanilla calls with known look (`G_CHECK`: Mario's / Ness's up
+  tilt and up air, the forward tilts, Mario's down tilt). It lands over the head / ahead / low ahead in all 8 only with
+  G: cosines 0.62 - 1.0, without G -0.62 - -1.0, a mirror in X or Z mixed. v3.2 placed MHUR's mesh without G, so every
+  band sat on the far side of its arc.
+- **The streaks.** v3.2 had replaced the impact streaks (sys_attack_impact, the flat flash at the hit) with the arc.
+  Laid flat, they drew as long horizontal bars (the down tilt's at 11.7 ahead).
+
+**v3.4:**
+- **The set** (`build`, `arc_models`): each of the three emitters (slash01, trail_sub_orange, slash_glow_green) draws
+  MHUR's own alpha texture: `T_ef_mistMask_00` squared for slash01 / glow (their material's colour texture is the same
+  mask); `T_ef_wind_02_RGBA`'s A for the orange (alphaA 1, colour white). Size 128, RGB = the mask. Slot 0 scrolls V
+  by texV_sp (+ texV_sp_start): initial -1.0 / -1.0 / -1.49, +0.117 / +0.146 / +0.146 a frame. The game's own uniform
+  fill (eft_static on cem16) gives shtAnim0 = (0, 0.117, 0, -1.0), scale 1. The spin is the emitter's Y turn keyed over
+  the particle's life (targets 5 / 6 / 7 together, as line1_b keys them): 54 + 3.0, 72, 54 + 1.2 deg a frame. The
+  template's vertex program reads no particle rotation (eft_vertex `rot` False), so v3.2's particle spin never showed.
+  The mesh is stored turned by G (x, z negated), so the game draws it where the calls and previews put it. MHUR's
+  colours / alpha / lives / delay / sizes as v3.2.
+- **His MHUR melee** (`melee_calls`, unchanged: MHUR's notify, socket, offset, rotator): checked against his hand
+  (`blob` along the built motion). The band runs the way the hand swings and ends where it ends (jab 1: 3.2 - 4.8
+  units at frames 26 - 28; jab 2: 1.7; forward air: 2.6). As in MHUR it trails the punch: brightest 6 - 9 frames after
+  the hit starts. The jabs' game script speeds their motion by x1.15 (Set_Frame_Duration 0.8696), so their slash gets
+  LAST_EFFECT_SET_RATE 1.15. Their frames: jab 1 / 2 at 11, forward air at 12 (MHUR 0.300 / 0.275 / 0.286 s).
+- **Borrowed / Mario's trails** (`scripts`, `swing`, `limb_fit`): each sys_attack_arc / arc_b / line / line_b call
+  in the KF's effect.bin (before v3.2's rewrite) becomes the slash, laid along the swing it marked:
+  - the limb that moves most from 2 frames before the call to 8 after, over the frames it moves at least a third of
+    its fastest. `LIMB_PICK`: the head in up air (Ness's headbutt), the toes in back air and down tilt;
+  - the circle through that path. A near-straight thrust gets a circle half its length (4 - 10) with its centre to
+    the side, so the band stays near the thrust;
+  - the band turning the swing's way (right-handed about the circle's normal), its mean place (MHUR's band, frame 9.47)
+    on the swing's speed-weighted middle, size = the swing's radius over the band's (15.35), 0.5 - 1.6;
+  - called 9.47 game frames before the middle (the game script's Set_Frame_Duration counted). A call that would come
+    before frame 0 is put at 0 and sped up by LAST_EFFECT_SET_RATE (up to 3);
+  - following TransN (EFFECT_FOLLOW_FLIP, FlipType 1; Ness's Graphic_Effect6 too);
+  - the moved trail's own rate block (Ganondorf's down tilt: LAST_EFFECT_SET_RATE 1.2 under a test) goes with it;
+  - Terminate_Graphic_Effect of the replaced ids dropped.
+  The down air's two arcs: one along each leg's chop (toes, frames 11 - 13, `DAIR_LEGS`). Sonic's own were a model
+  effect, not simulated. Impact streaks are the game's own again.
+  Script -> motion for the renamed ones: `MOTION_OF` (catchattack2 -> C01AttackS3Lw, attacks3 / attacks4).
+
+| move | trail | old frame -> v3.4 | limb, swing (middle) | size | rate |
+|---|---|---|---|---|---|
+| jab 1 / 2 | MHUR notify | 11 | socket | 1.0 | 1.15 |
+| forward air | MHUR notify | 12 | socket | 1.0 | 1 |
+| up air | arc | 9 -> 2 | HeadN 7 - 9 (7.9) | 0.5 | 1 |
+| down air | Sonic's x 2 | 12 -> 3 | LToeN / RToeN 11 - 13 | 0.5 / 0.64 | 1 |
+| down tilt | line | 7 -> 0 | RToeN 5 - 7 (5.85) | 0.5 | 1.62 |
+| up tilt | arc | 5 -> 0 | RHandN 3 - 6 (4.47) | 0.85 | 2.12 |
+| forward smash s / hi / lw | line | 14 -> 3 | LHandN 12 - 14 | 1.30 / 0.84 / 1.12 | 1 |
+| back air | line | 6 -> 0 | LToeN 4 - 6 (4.59) | 0.5 | 2.07 |
+| pummel 1 / 2 | arc_b | 2 -> 0 | LHandN 0 - 3 / 0 - 2 | 0.54 / 0.5 | 3 |
+| get-up attacks (u) | arc x 2 | 20, 26 -> 11, 16 | RToeN 18 - 23, LToeN 24 - 27 | 1.27, 0.61 | 1 |
+| get-up attacks (d) | line x 2 | 15, 21 -> 9, 10 | RHandN 16 - 20, 19 - 21 | 1.6 | 1 |
+| trip attack | line x 2 | 18, 30 -> 8, 20 | RToeN 16 - 18, 28 - 30 | 0.85, 1.6 | 1 |
+| ledge attack (0xFC753CE8) | line | 23 -> 13 | RToeN 21 - 24 | 0.5 | 1 |
+| forward tilts (Mario's, unused) | arc | 3 / 4 / 4 -> 0 | hands | 0.5 - 0.56 | 3 |
+
+Tests:
+- Every effect.bin script round-trips through acmd (saved = loaded bytes).
+- The ptcl validates and round-trips; the efc equals v3.2's.
+- eft_static (the game's uniform fill) on the new emitter: the scroll as above.
+- Preview `v34/prev/arcs.png` (`cementoss_fx.py preview`, in the package): jabs 1 / 2, forward air, up air, down air,
+  down tilt, up tilt, forward smash, back air, pummel, get-up attack. Each at 4 frames of its sweep (the band's light
+  simulated, added over his posed model), with the limb's path as dots.
+- `cementoss_msc_test.py` / wall-run / motion: not run (no MSC, motion or game-script change).
+
+Not confirmed in game:
+- G is inferred from vanilla calls, not traced in the eft code.
+- The scroll running on the particle's age at 60 fps (as the vanilla arc's does).
+- LAST_EFFECT_SET_RATE on an EFFECT_FOLLOW_FLIP effect (vanilla uses it after Graphic_Effect2).
+- MHUR's material: no distortion, normal map or camera fade (Smash's arc shader with MHUR's masks). The blob reading
+  of texV_sp (the mask's centre at V = 0.5 + texV_sp) is inferred: the cooked material has no graph. The band ending
+  on the hand in all three melee moves supports it.
+
+**Not in v3.4** (next, v3.4.1): the rest of MHUR's effects (jab 3, the hand glow, beta, gamma, the balls / blocks,
+taunts, jump / land), the block hit effect / sound, animation blending, the pummel tests.
+
 ## v3.3.6 (`scratchpad/cementoss_v3_3_6.zip`, sha1 1f2a4ece, over v3.3.5): sloped cement, the jab hold, back throw's hit
 
 Executable: **cem16** (`exe_v46z_gkb21_cem16`, sha1 0fe76825, over cem15 with `tools/cementoss_cave.py --rpx cem15 --over
