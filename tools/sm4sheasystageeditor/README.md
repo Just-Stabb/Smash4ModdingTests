@@ -14,9 +14,21 @@ game is replaced, and the game's files are never changed.
 More pictures in `screenshots/`: the side view with collision, a model imported and its collision, parts taken from
 another stage, the checks, high contrast and large text, the dialogs, the Settings tab, the scene tree, the grid, a
 bound moving platform following its bone (1.4), the keys of an animated part in the Timeline tab (1.5), the gimmicks
-(1.6).
+(1.6), the hazards and the Damage floors dialog (1.7).
 
-**1.6.0** (this release): **gimmicks: the collision file's gimmick sections, and what the game does with each.** Water,
+**1.7.0** (this release, on **Sm4shCloneTool 2.6**): **ladders, springs, water and damage floors that work in game.**
+Stage > Add gimmick > **Ladder**, **Spring**, **Water** put the game's own hazards on your stage clone: Sm4shCloneTool
+2.6's executable patch makes them in game with the game's own objects (the ladder of Angeland and 75m, the spring of
+Flat Zone X and Windy Hill, Delfino Plaza's water) from the rectangles the editor writes, the way those stages make
+theirs. A spring's **Power** is typed in Properties. Stage > **Damage floors** gives spikes, lava and frostbite lines an
+attack (damage, angle, knockback, effect): in a new stage slot they now hurt. Run on the game's code in an emulator,
+not yet in a match. Other stages' own hazards (Kongo Jungle 64's barrels, Mario Maker's conveyors, breaking platforms,
+wind, enemies) are their stages' code: what was traced and why they aren't in this release is in "Hazards in game
+(1.7)".
+
+![Hazards: a ladder, a spring (its power on its page) and water on a Battlefield clone](screenshots/28_hazards.png)
+
+**1.6.0**: **gimmicks: the collision file's gimmick sections, and what the game does with each.** Water,
 lava, ladders, trampolines and enemies were looked for in the game's code and in every one of its collision files
 (all 207): what a new stage slot (the game's generic stage) does on its own and what only a stage's own code does is
 now said in the editor, and everything the files hold for it can be edited:
@@ -38,10 +50,10 @@ now said in the editor, and everything the files hold for it can be edited:
 - **Water, ladders, springs (trampolines) and the stages' enemies aren't in the collision files at all**: they are
   objects each stage's own code makes, with their places in that code (the game's ladder, spring and area objects are
   known: see "Gimmicks (1.6)"); the only enemy generators are the Master Core battle's. Making them on a new stage slot
-  needs an executable part like 1.4's stage motion: that is **1.7** (planned below). Enemy generators are read (and
+  needs an executable part like 1.4's stage motion: that is **1.7** (above: ladders, springs and water). Enemy generators are read (and
   kept byte for byte) so that every collision file of the game now reads whole.
 
-Projects, saving and building are unchanged: Sm4shCloneTool's core is 2.5.0 as in 1.5 (no new executable patch).
+1.6's projects, saving and building were unchanged (Sm4shCloneTool's core 2.5.0); 1.7 includes Sm4shCloneTool 2.6.0.
 
 **1.5.0**: **animate your own parts with keys.** Select a model you imported (or a part taken from
 another stage, or one of the stage's own) and **Animate with keys** (its Properties, or Stage > Animate part with keys):
@@ -335,13 +347,14 @@ a new stage slot runs the game's generic stage, so what each does there was read
 | what | where in the game | in a new stage slot | in the editor |
 |---|---|---|---|
 | **Hurt** surface (0x1F) | the Great Cave Offensive's danger zones, Master Core's arena | **hurts** (the generic stage's own attack) | a surface kind of any line |
-| **Spikes / Lava / Frostbite** surfaces (0x12-0x14) | Mario Maker, Orbital Gate | **don't hurt** (only some stages' code gives them an attack) | a surface kind; the checks warn |
+| **Spikes / Lava / Frostbite** surfaces (0x12-0x14) | Mario Maker, Orbital Gate | **don't hurt** (only some stages' code gives them an attack); **1.7: hurt on the stage clones with Stage > Damage floors' attack** | a surface kind; Stage > Damage floors; the checks warn when a type has no attack |
 | **Final Smash points** (general points `_tag____0000_Kirifuda...`) | every stage (Pikmin, Ike1, Ness) | **live**: read by every stage | drawn (a triangle, solid), dragged / typed; Stage > Add gimmick > Add Final Smash points |
 | **damage shapes** (sphere, capsule; Damager hurts, Damagee takes hits) | the Great Cave Offensive's trucks, Luigi's Mansion's pillars, Castle Siege's statues, Master Core | kept, not used (stage code only) | drawn dashed, dragged (middle, capsule end, radius), typed, renamed, added, deleted |
 | **general shapes** (rectangle, circle, path, point) | the Great Cave Offensive's wind areas, Gamer's hiding places, Wrecking Crew's floors, Flat Zone X's fire steps | kept, not used | drawn dashed (filled lightly), dragged (middle, corners, radius, path points), typed, added |
 | **other general points** | barrel cannons, treasure chests, pillar places | kept, not used | as the Final Smash points |
 | **enemy generators** | the Master Core battle's own files | (not a stage's main file) | read and kept byte for byte (not shown) |
-| **water, ladders, springs / trampolines, stage enemies** | Delfino Plaza, Wuhu Island; 75m, Wrecking Crew; Windy Hill, PAC-LAND, Flat Zone X | not in the files: each stage's own code makes them | **1.7** (Roadmap) |
+| **water, ladders, springs / trampolines** | Delfino Plaza, Wuhu Island; 75m, Wrecking Crew; Windy Hill, PAC-LAND, Flat Zone X | not in the files: each stage's own code makes them; **1.7: made on the stage clones** (Sm4shCloneTool 2.6) from tagged rectangles | Stage > Add gimmick > Ladder / Spring / Water ("Hazards in game (1.7)") |
+| **stage enemies** | PAC-LAND, Wrecking Crew, the Master Core battle | each stage's own code | not done ("Hazards in game (1.7)") |
 
 - **Add one**: Stage > Add gimmick (at the view's middle): Add Final Smash points; Damage shape: hurts (sphere) /
   takes hits (capsule); Area (rectangle / circle); Path; Point. It is selected: drag it in the viewport, or type its
@@ -363,6 +376,44 @@ one of them is its own stage's code (surveyed class by class in the game's code:
 functions each stage's code calls): a new stage slot runs none, and Take parts from another stage brings a hazard's models,
 animations and moving collision but not what it does. Moving platforms are the exception (1.4 / 1.5). The others need
 an executable part each and are planned with the ladders and springs (Roadmap).
+
+## Hazards in game (1.7)
+
+![Stage > Damage floors](screenshots/29_damage_floors.png)
+
+On a **stage clone** built with Sm4shCloneTool 2.6, these work in game (its executable patch makes them at the end of
+the stage's setup, with the game's own objects and data, as the stages that have them do; on the tool's stage clones
+only):
+
+| what | how to add it | what the game gets |
+|---|---|---|
+| **Ladder** | Stage > Add gimmick > Ladder (a 10 x 60 rectangle from the view's middle up) | the game's ladder (GconEventLadder, as Angeland's and 75m's): from the rectangle's bottom to its top, climbable across its width |
+| **Spring** | Stage > Add gimmick > Spring (24 x 8, Flat Zone X's size); **Power** in Properties | the game's spring (GconEventSpring, as Flat Zone X's and Windy Hill's): its area the rectangle, its power the one you type (the game's own 2.0 by default; Flat Zone X's 3.5) |
+| **Water** | Stage > Add gimmick > Water (160 x 40) | a water area with the game's water data (Delfino Plaza's): fighters swim in the rectangle |
+| **Spikes / lava / frostbite floors** | give a line the surface (Properties), then Stage > **Damage floors**: tick the type, set its damage, angle, knockback growth, base and set knockback, effect | the generic stage's floor attack with your values when a fighter touches the line (untick: no attack, the line doesn't hurt) |
+
+- They are tagged rectangles in the collision file (`_tag_LDR0001_Ladder`, `_tag_SPR0001_Spring`, `_tag_WTR0001_Water`;
+  a spring's power and each floor type's attack are general points with the same tag: `_tag_SPR0001_Power`,
+  `_tag_DMG0001_Spikes` / `_tag_DMK0001_Spikes`), drawn with rungs / a coil / waves, **live (works in game)** in the
+  scene tree. Drag and resize them like any area; the settings points aren't drawn. Deleting a spring deletes its power.
+- The checks (F7) say which damage floor types have an attack (info) and warn about lines of a type without one, an
+  attack no line uses, a power point with no spring.
+- Built for your stage clones only: a vanilla stage, or a stage opened in another tool, keeps the tags but the game
+  ignores them there.
+
+**Other stages' hazards** (what was traced in the game's code):
+
+- **Mario Maker's conveyors** are objects of Mario Maker's own code (made from its `Conveyor` rectangles); how they move
+  fighters wasn't traced and the game has no generic conveyor. **Peach's Castle 64's "conveyer" points** are its
+  rotating triangle platforms, not a belt.
+- **Kongo Jungle 64's barrel cannon**: catching a fighter is the game's generic event area (like the ladder's), but
+  firing it (when, at what angle, letting go) is Kongo Jungle 64's own code, not traced: a barrel made from the area
+  alone would hold a fighter and never fire.
+- **Breaking / falling platforms** and **damage shapes that take hits** need a life or a timer per platform each frame
+  (the game's calls for them are known: a link's collision off, a gimmick's damage taken); **damage shapes that hurt** use calls that
+  are known but not yet run in the emulator. Planned.
+- **Wind** (the Great Cave Offensive's): its own code, not traced. **Enemies**: only the Master Core battle has enemy
+  generators, read by its own code; not feasible yet.
 
 ## The grid
 
@@ -697,6 +748,12 @@ Not confirmed:
   animated part of the game is, so it doesn't matter for them); that the loop's length (frame count - 1, read in the
   game's code and seen in its files) shows as such in a match.
 - Hazards and gimmicks of a copied stage part (anything its stage's code does) don't come with it.
+- **Hazards in game (1.7)**: Sm4shCloneTool 2.6's ladders, springs, water and damage floor attacks were run on the
+  game's own code in an emulator (the floor call, the setup making the game's own objects with the data the vanilla
+  stages give, their areas read back with the game's own functions as a fighter reads them), with the battle object
+  system under the objects stood in for; the project build's stage clone was checked so. Not seen in a match: a fighter
+  climbing the ladder, bouncing off the spring (how high a power is), swimming in the water, hurt by the floors as set;
+  the **effect** value's meaning (the hitbox's effect field by the attack data's layout; the community sheet's ids).
 - **Gimmicks (1.6)**: what a new stage slot does with each gimmick section was read in the game's code (and the words
   it rests on are checked in the executable by the tests), not seen in a game: that **Hurt lines hurt** on a new stage
   (and how much: the generic stage's default attack, 25.0 in its damage field by the attack data's layout as read
@@ -742,13 +799,12 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
   what the game's generic stage reads, which gimmicks are stage code: "Gimmicks (1.6)"), the gimmick sections edited
   (damage shapes, general shapes and points, the Final Smash points, which work in game), the damage floors said and
   checked (Hurt works in a new stage; spikes / lava / frostbite don't).
-- **Gimmicks, part 2 (1.7)**: the stage-code gimmicks on a new stage slot through a Sm4shCloneTool executable part (as
-  1.4's stage motion), made from rectangles the editor tags: **ladders** and **springs** (the game's own ladder and
-  spring objects, whose constructors and set-up calls are known), **spikes / lava / frostbite floors** with an attack
-  you set (the generic stage's damage floor answer for the tool's clones), **water** (the game's area object; which of
-  its data makes fighters swim is still to be found), damage shapes that hurt or take hits, and other stages' hazards
-  that would suit a custom stage (conveyors, barrel cannons, falling / breaking platforms, wind). Each run on the
-  game's code in an emulator first.
+- **Gimmicks, part 2 (done in 1.7)**: **ladders**, **springs** and **water** (the game's own objects, made by
+  Sm4shCloneTool 2.6 on the stage clones from rectangles the editor tags) and **spikes / lava / frostbite floors** with
+  an attack you set, run on the game's code in an emulator.
+- **Gimmicks, part 3**: breaking / falling platforms and damage shapes that take hits (a per-frame part with a life /
+  timer each; the game's calls known), damage shapes that hurt, then other stages' hazards once their own code is
+  traced (Kongo Jungle 64's barrel launch, Mario Maker's conveyor push, wind).
 - **Ready-made hazards** taken from other stages (with what makes them work).
 - **Codable hazards**: your own stage logic.
 

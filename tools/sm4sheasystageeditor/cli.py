@@ -122,9 +122,14 @@ def main(argv=None):
         for k in ('dmg', 'shape', 'gpt'):
             for e in GM.section(doc.lvd, k):
                 code, _why = GM.status(k, e)
+                if GM.settings_point(k, e):                      # (1.7) values, not a place
+                    print('  %-13s %-40s values (%g, %g, %g): live (stage clones, Sm4shCloneTool 2.6)' % (
+                        GM.TITLES[k], GM.label(k, e), e.x, e.y, e.z))
+                    continue
                 print('  %-13s %-40s %-9s at (%.1f, %.1f): %s' % (
                     GM.TITLES[k], GM.label(k, e), GM.shape_kind(k, e), *GM.center(k, e),
-                    'live (works in a new stage)' if code == 'live' else 'stage code only'))
+                    ('live (stage clones, Sm4shCloneTool 2.6)' if GM.hazard(k, e) else 'live (works in a new stage)')
+                    if code == 'live' else 'stage code only'))
         for i in ed.checks():
             print('check: %r' % i)
         return 0

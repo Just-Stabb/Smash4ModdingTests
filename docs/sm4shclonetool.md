@@ -1439,3 +1439,43 @@ how vanilla Kongo Jungle 64 moves its platforms was not found. `tests/stage_moti
 (the ground manager's environment as docs/runtime-collision.md's tests set it up; the ground's just-on flags `+0x77` /
 `+0x78`, which make a move teleport, cleared as the next frame's object pass / manager update do).
 
+
+## 2.6: stage gimmicks
+
+`sm4shclonetool/stage_gimmicks.py` (its docstring has the research; the whole trace is docs/sm4sheasystageeditor.md
+"Gimmicks in game (1.7)"): the stage file's ladders, springs and water made in game with the game's own gimmick objects,
+and spikes / lava / frostbite floors hurting with the attack the file sets, on the tool's stage clones (kinds 0x80 ..
+0x80 + 2n - 1; vanilla stages run every hooked word as before).
+
+- **Two branch hooks** (shape A; both above `areas.LOWEST_HOOK`): `0x0314279C` (`lwz r0, 0x35C(r12)` in `0x03142764`,
+  the fighter's floor call's dispatch to the class's spikes / lava / frostbite answer) -> `floor`; `0x02D1CF64` (`lmw
+  r26, 0x240(r1)`, the generic setup `0x02D1C65C`'s epilogue, every path's) -> `setup`. FunctionPatcher's r11 / ctr
+  are written before they are read on every path from both (the meta's liveness proof: 13 hooks for a stage-only
+  registry, all proven). Neither displaced word holds an address (nothing for a console's loader to relocate).
+- **floor**: for a stage clone, the stage's lvd general points (the records `stage +0x1D4`, `0x0314C5B8` /
+  `0x0314C5F0`, the document's `+0x74` / `+0x78`) are searched for `_tag_DMG000k` (k = the type: x damage, y angle, z
+  growth) and `_tag_DMK000k` (x base, y set knockback, z effect); with the first, the attack is StageBase's own fill
+  (`0x0314C218`) with those values and 1 goes back after the call (`0x031427C0`); without it, the class's answer.
+- **setup**: for a stage clone, every general rectangle (`+0x6C` / `+0x70`, type 3) tagged `_tag_LDR` -> GconEventLadder
+  (`0x02A878D4`, data vtable `+0x94`, place `0x02A87C2C`, `0x03133DAC`, `0x03133E4C`), `_tag_SPR` -> GconEventSpring
+  (`0x0312B814`, data `+0x94` with the size, place `0x0312BACC` with 0.0, power `+0xAC` from the general point with the
+  same tag, `0x03133E4C`), `_tag_WTR` -> GconArea (`0x031280C0`) with Delfino Plaza's water data (`0x0312893C`), its
+  place (`+0x8C`), `0x03133E4C`. Calls below 0x03000000 (the ladder's two) go through ctr (`lis / addi / mtctr / bctrl`,
+  declared game addresses: relocated on a console like 2.4's other declared ones), the rest are `bl`.
+- The part: `stage_gimmicks` in `exe.layout` (after `stage_motion`, 0x800 bytes, the code about 0x610), empty without
+  stage clones, so a registry without them lays out as 2.5's; with them the `kinds` part starts 0x800 later than 2.5's
+  (its words move with it: the word diff below). No state, no data: the game owns the objects (deleted with the stage).
+- **Tests**: `tests/stage_gimmicks_test.py PATCHED.rpx` (run_all on build 3; patchset_test on every relocated image:
+  the plugin through FunctionPatcher, a console's loader at 0x0C000000 with the data at 0x10000000 / 0x11004000, Cemu's
+  0x01800100): 28 checks: the hooks, the part's room (in area 1, clear of the hub and the other parts), the floors
+  (spikes / lava / frostbite / hurt, vanilla kinds, kinds past the tool's, a second lvd file), the setup (ladder, two
+  springs, water; their objects, data, places, power, areas read back with the game's own getters `0x0313709C` /
+  `0x03137064`; nothing for vanilla kinds, other tags, points / circles so tagged, a stage without lvd files). The
+  machine is stage_motion_test's plus a stand-in battle object world (`0x02BF1E6C`, `0x0312E850`, `0x02BF21FC`,
+  `0x02BF223C`, `0x02BFDD4C`, `0x02BFEA2C`).
+- The Aroma plugin is unchanged but for its version (`v2.6.0`), the patch file format still 3.
+
+Not done (traced as far as said in docs/sm4sheasystageeditor.md): conveyors (Mario Maker's are its own class's,
+`0x0247D374`), Kongo Jungle 64's barrel (the capture is an event area, the launch its own code), breaking / falling
+platforms and damage shapes that take hits (need per-frame state: planned, the calls known from Minecraft World v18),
+damage shapes that hurt (the calls known, `0x031343CC` / `0x03134328`, not yet run in unicorn), wind, enemies.

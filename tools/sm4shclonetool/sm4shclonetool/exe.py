@@ -79,7 +79,11 @@ def layout(base, reg=None):
     at += isize + asize
     msize = SM.size_for(reg)
     out['stage_motion'] = (at, at + msize)
-    out['kinds'] = (at + msize, base + MAX_SPACE)
+    # (2.6) stage gimmicks (stage_gimmicks.py): likewise empty without stage clones
+    from . import stage_gimmicks as SG
+    gsize = SG.size_for(reg)
+    out['stage_gimmicks'] = (at + msize, at + msize + gsize)
+    out['kinds'] = (at + msize + gsize, base + MAX_SPACE)
     return out
 
 
@@ -221,10 +225,12 @@ def check_sites(path):
         except AssertionError as e:
             out.append(str(e))
         from . import stage_motion as SM
-        try:
-            SM.check(img.w)
-        except AssertionError as e:
-            out.append(str(e))
+        from . import stage_gimmicks as SG
+        for part in (SM, SG):
+            try:
+                part.check(img.w)
+            except AssertionError as e:
+                out.append(str(e))
     finally:
         K.Image.text_end = te
         os.unlink(spec)
@@ -423,6 +429,9 @@ def generate(view, base, reg):
             from . import stage_motion as SM
             rv = Rpx(view)
             add('stage motion', SM.build(rv.r32, reg['stages'], *lay['stage_motion'])[0])
+            # (2.6) the stage file's ladders, springs, water and damage floors in game on the stage clones
+            from . import stage_gimmicks as SG
+            add('stage gimmicks', SG.build(rv.r32, reg['stages'], *lay['stage_gimmicks'])[0])
     finally:
         ppcasm.GAME_REFS = None
         K.Image.text_end = te

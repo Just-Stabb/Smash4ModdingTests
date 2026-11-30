@@ -585,6 +585,8 @@ def project_checks(work, vstages, vparam, vui, exe):
     ed.move_point('spawn', 0, -42, 24.23)
     ed.copy_parts(ST.StageDoc.load(os.path.join(vstages, 'melee', '64Jungle')), ['dyr_MovePlate_01']) \
         if os.path.isdir(os.path.join(vstages, 'melee', '64Jungle')) else None
+    import hazard_checks as HC                           # (1.7) the clone gets hazards: P checks them in game below
+    HC.add_hazards(ed)
     want_files = doc.to_files(rename=('BattleField_f', 'EditedField'))
     spec = proj.save_as_clone(doc, 'EditedField', 'Edited Field', 2, None, bool(exe))
     folder = proj.clone_folder('EditedField')
@@ -610,6 +612,7 @@ def project_checks(work, vstages, vparam, vui, exe):
         if 'dyr_MovePlate_01' in doc.parts:            # (1.4) M. motion: the bound platform moves in game
             import motion_checks as MC
             MC.motion_checks(check, doc, rpx, folder, work)
+        HC.hazard_game_checks(check, doc, rpx, folder)   # (1.7) P. the hazards in game
     # reopen
     proj = PJ.Project(out, log=logs.append)
     doc2 = proj.open_clone('EditedField')
@@ -860,6 +863,8 @@ def main():
     import gimmick_checks as GC                          # (1.6) O. gimmicks
     GC.gimmick_checks(check, work, vstages, bf, exe)
     GC.gimmick_gui(check, work, vstages, bf)
+    import hazard_checks as HC                           # (1.7) P. hazards in game (the editor's side)
+    HC.hazard_checks(check, work, bf)
     if shots:
         gui_shots(work, data, exe, shots)
     RES.append('%d checks, %d failed' % (len(RES), len(FAILS)))

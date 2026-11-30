@@ -520,6 +520,9 @@ an area, middle / corner / radius drags, typed width, Add gimmick, Del, undo / r
 
 ### Not done (1.7 plan)
 
+(1.7 did items 1-3 (water as Delfino Plaza's water area, whose data was found: `0x0312893C`): see "Gimmicks in game
+(1.7)" below; item 4 and the other stages' hazards are traced there as far as they were.)
+
 No executable change in 1.6 (Sm4shCloneTool stays 2.5.0). What a stage-code gimmick would need on a new stage slot,
 as a Sm4shCloneTool part on the generic stage's post-setup / update (the way 2.5's stage motion hooks its update,
 kind-checked to the tool's clones):
@@ -536,3 +539,125 @@ kind-checked to the tool's clones):
    unicorn), then a GconArea per water rectangle the editor tags.
 4. **Damage shapes**: a Damager shape needs an attack each frame (`as_set_attack_data` `0x031343CC` on a gimmick
    controller), a Damagee one a life and what happens at 0 (docs/minecraft-world.md v18's blocks are the model).
+
+## Gimmicks in game (1.7, on Sm4shCloneTool 2.6)
+
+1.7 makes the stage file's **ladders, springs and water** and the **spikes / lava / frostbite floors' attack** work on
+the stage clones, through Sm4shCloneTool 2.6's stage gimmicks (`tools/sm4shclonetool/sm4shclonetool/stage_gimmicks.py`,
+docs/sm4shclonetool.md "2.6: stage gimmicks"): the game's own objects and calls, made the way the vanilla stages make
+them, from elements the editor tags. All of it read in the game's code (v288) and run on it in unicorn.
+
+### What the game does (the trace)
+
+- **The lvd files stay loaded** with the stage: stage `+0x1D4` / `+0x1D8` a vector of 0x9C-byte records,
+  `0x0314C5B8(stage)` their count, `0x0314C5F0(stage, i)` the i-th record's holder (via `0x03156660`), holder `+8` the
+  parsed document. A document's general shapes: count `+0x6C`, array `+0x70`; general points: count `+0x74`, array
+  `+0x78` (`0x0315E060` / `0x0315E088` index them, the Final Smash lookup `0x03160DBC` walks `+0x74`); 0x10C bytes an
+  element: its name at `+0x08` (0x38), its subname (the tag, `_tag_LDR0001...`) at `+0x40` (what the game's lookups
+  compare: `0x03160DBC`, Peach's Castle 64's `0x023F0E90`), start `+0x80`, joint `+0xA0`, bone `+0xA4`, a point's /
+  shape's type `+0xEC`, its values `+0xF0` (a rectangle's left, right, bottom, top; a point's x, y, z): the file's
+  head (0xE8 bytes in memory: a spawn is 0xF0, its x / y at `+0xE8`, read so at `0x0314B190`) then the section's own
+  fields (a general point: id `+0xE8`, type, x, y, z, 16 bytes = 0x10C).
+- **Damage floors** (1.6's trace, finished): `0x03142764(stage, type, &attack)` from the fighter's ground code
+  (`0x02C3895C`) dispatches types 1-3 to the class's vtable `+0x35C` (`0x0314279C lwz r0, 0x35C(r12)`), type 4 to
+  `+0x364`. StageBase's `+0x35C` (`0x0314C218`) fills the generic attack (damage 25.0 `+0x1C`, angle 361 `+0x24`, growth
+  100 `+0x28`, set 0 `+0x2C`, base 50 `+0x30`, effect 0 `+0x47`, the rest the attack data's defaults) and answers 0;
+  `+0x364` (`0x0314C330`) fills the same with effect 0x10 and answers 1. The fighter copies 0x68 bytes from `+4` into
+  its attack data (`0x02C38968` - `0x02C38988`), so the fields are the hitbox's: damage `+0x18`, angle `+0x20`, growth
+  `+0x24`, set `+0x28`, base `+0x2C`, effect `+0x43` (docs/native-notes.md). The stages whose floors hurt override
+  `+0x35C` with that fill and their own values (My Stage `0x0264AF88` from `stage +0x1148`, Mario Maker `0x024886B8`
+  from its params `stage +0x1238..`). **Hurt (type 4) on a new stage slot: answer 1, damage 25.0, angle 361, growth
+  100, base 50** (run in unicorn: 1.6's note confirmed).
+- **Gimmick objects**: a GimmickControllerBase (`0x03133A8C(w, kind, flags, groups)`: links itself into the global
+  gimmick list `0x10492E54` / `0x10497820`, makes its battle object with `0x02BF1E6C([0x102F6C30], 3, kind, -1)` (the
+  battle object manager, category 3 = gimmick, `0x02BF4488`) and its modules with `0x0312E850`); the game owns it from
+  then on (no stage deletes its ladder / spring; they go with the stage, `0x03141020` -> `0x03134BCC`). Its gimmick
+  module (accessor `+0xE4`, its vtable `+0x16C`) holds areas: 32 bytes each from `+0x2C` (a header byte 0, the group,
+  0x12; x, y, width, height: the centre and the full size, relative to the gimmick's place `+0x38`), and per kind its
+  parameters: water `+0x1A0` (`0x03136BEC`, group 0x1B; read by `0x03137064`, which the fighter's swim code `0x027F7388`
+  / `0x02BFC5DC` / `0x02D3C3C4` reads), event `+0x1B0` (`0x03136CFC`, group 0x15; read by `0x0313709C`: the ladder
+  `0x02A87BF4`, the spring `0x0312BA94`, the fighter's event code `0x02E6E4F8` via `0x02BEFDF0`, its kind short at
+  `+0x1B4`: 0x10 ladder, 0xE spring), and a third kind `+0x180` (`0x03136F24`, group 0x1A; `0x03137008`, the fighter's
+  `0x02C66254` -> `0x020014A4`).
+- **GconArea** (`0x031280C0(0, model name or 0, flag)`, 0xA0 bytes, kind 0xA, flags 0x80, vtable `0x10167AEC`): a
+  gimmick with an area; no name = no model (`0x0312837C`). Its data: vtable `+0x94` = `0x03128998` (event area:
+  `0x03136CFC`), `0x0312893C` (water: `0x03136BEC`); `+0x8C` = `0x03128808` applies its place to the module.
+- **Ladders**: GconEventLadder `0x02A878D4(0, model name or 0, 0)` (0xD8 bytes, vtable `0x100CEEE4`); its data
+  (vtable `+0x94` = `0x02A87E0C`) takes the area {x 0, y 0, width, height, 0, 0 (short), 0, 0, 0x50000000, -1, 0, 0,
+  0x50000000} (Angeland `0x02C917A0`, 75m `0x0256FD68`) and makes it event 0x10, centred `height / 2` above the place,
+  then `0x03128AAC(ladder, 0x16, 0)`; place `0x02A87C2C(ladder, &pos, 0, 0)`: with no model its bottom (`+0xAC`) is
+  the place, its top (`+0xA0`) the place + height (with a model, its joints `under_O_OBJ_O_HIR` / `upper_O_OBJ_O_HIR`,
+  `0x02A87A18`); then `0x03133DAC` (activate) and `0x03133E4C(ladder, 0)` (start: activates and tells the manager,
+  `0x02BF223C`).
+- **Springs**: GconEventSpring `0x0312B814(0, 0, 0, 0, 0)` (0xF8 bytes, vtable `0x101680A4`; Windy Hill `0x02CE86E4`
+  and Flat Zone X `0x0244E0B8` make theirs so, no model); data (`0x0312BB48`, r5 1: the size given; 13 x 7 when both
+  are 0) the same area, event 0xE; place `0x0312BACC(spring, &pos, f1, 0)` (pos at `+0x38`; f1 at `+0xB4`, a model
+  frame threshold: Flat Zone X's 0.0); **power** `+0xAC` (2.0 from its constructor; Flat Zone X 3.5, Windy Hill its
+  param `stage +0x1280`), sent with `+0xB0` to whoever is in it (`0x0312BC98`, battle object message 0x1B, `0x03134F60`);
+  `0x03133E4C(spring, 0)` (both those stages then switch theirs off with `0x03133DFC` until it shows).
+- **Water**: Delfino Plaza's (`0x02D06E54`): GconArea, `0x0312893C(area, {x 0, y -25, width 500, height 50, short 1,
+  0.0, 0.0, byte 1}, 0)` (the centre and size, then "water on" 1, two speeds, a flag 1), vtable `+0x8C`,
+  `0x03133E4C(area, 0)` (then `0x03133DFC` until its platform reaches the water; its update `0x02D0A58C` sends new data
+  with the platform's speed). 0x02560xxx sends short 0 (off) the same way.
+- **When**: the generic setup (`0x02D1C65C`, vtable `+0x1C`, which every stage class calls first: Angeland
+  `0x02C92238`, then its gimmicks `0x02C922C4` - `0x02C92310`) ends at `0x02D1CF64` (`lmw r26, 0x240(r1)`, every
+  path's; r30 the stage all along).
+
+### What Sm4shCloneTool 2.6 does with it
+
+Two branch hooks, for the tool's stage kinds only (vanilla stages run the game's words as before):
+
+- `0x0314279C` -> the floor answer: on a stage clone with a general point `_tag_DMG000k` (k = 1 spikes, 2 lava, 3
+  frostbite; x damage, y angle, z growth) and optionally `_tag_DMK000k` (x base, y set knockback, z effect), the attack
+  is StageBase's own fill (`0x0314C218`) with those values and the answer 1 (back to `0x031427C0`); without the point,
+  the class's answer as before (the displaced word, back to `0x031427A0`).
+- `0x02D1CF64` -> the setup's end: every general rectangle of the stage's lvd files tagged `_tag_LDR` (a ladder: its
+  bottom centre the place, its width / height), `_tag_SPR` (a spring: its centre, its size; the general point with the
+  same 12-character tag sets the power, x) or `_tag_WTR` (water: the rectangle) is made with the calls above, then the
+  displaced word.
+
+The editor (1.7): Stage > Add gimmick > Ladder / Spring / Water (tagged rectangles, next free number; drawn with rungs
+/ a coil / waves; status **live (works in game)** on the stage clones), a spring's **Power** in Properties (its
+point; the game's own 2.0 without one), Stage > **Damage floors** (a type's attack: damage, angle, growth, base, set
+knockback, effect; off = no attack), deleting a spring deletes its power point, the settings points aren't drawn or
+picked; the checks (a spikes / lava / frostbite line without an attack: warning; with one: info; an attack no line
+uses; a power point no spring has; hazards sharing a tag). `gimmicks.py`: `HAZARDS`, `hazard`, `settings_point`,
+`new_hazard`, `spring_power` / `set_spring_power`, `floor_settings` / `set_floor_settings`, `FLOOR_*`, `EFFECTS`;
+`Editor.damage_floor` / `set_damage_floor`.
+
+**Tests**: Sm4shCloneTool's `tests/stage_gimmicks_test.py` (27 checks, on the patched executable and on every
+relocated image `patchset_test.py` makes: the plugin through FunctionPatcher, a console's loader, Cemu): the floor
+answers through `0x03142764` (the settings' values, every other byte StageBase's fill; lava with only a damage; no
+settings / vanilla kinds / kinds past the tool's as the unpatched game; the hurt floor's 25 / 361 / 100 / 50; settings
+in a second lvd file), the setup from its hook with the epilogue's frame (the ladder, two springs and the water made
+by the game's classes with the data the vanilla stages give, placed, started, their areas read back with the game's
+own getters as the fighter reads them; nothing for other tags, points / circles so tagged, vanilla kinds; the result
+and r26-r31 kept). Only the battle object world under the gimmicks is stood in for (the battle object maker
+`0x02BF1E6C`, its module set-up `0x0312E850`, the manager's registrations `0x02BF21FC`, `0x02BF223C`, `0x02BFDD4C`,
+`0x02BFEA2C`; a gimmick module of 0x400 bytes whose virtuals return 0). The editor's P checks (`tests/hazard_checks.py`,
+`gimmicks_gui_test.py`): the editor's side, and the project's build (EditedField with a ladder, a spring of power 3.5,
+water, spikes and lava attacks, a spikes line) in that machine: the floors answer with the editor's values and the
+setup makes the three where the editor draws them.
+
+### Not done, and why
+
+| hazard | what the game does (traced) | why not in 2.6 |
+|---|---|---|
+| **conveyors** (Mario Maker's treadmills) | Mario Maker reads its lvd rectangles named `Conveyor` / `ConveyorGrip` (strings `0x100643C0` / `0x100643CC`, `0x0247F6F8` - `0x0247F7F0`, a list by `0x02492958`) and makes an object of its own class for each (`0x0247D374`, 0x34 bytes, at `0x0247FBE8`) | how that object moves a fighter wasn't traced, and no generic conveyor was found: no ground attribute, gimmick area kind or common function for it (the gimmick module's third area kind, `0x03136F24`, is used by Peach's Castle 64's rotating triangles `0x023F106C` (kind 4) and a Mario Maker part `0x0248A630`; the fighter reacts to its kinds 2 / 3, `0x02C66348`, not traced further). Peach's Castle 64's `_tag____0000_conveyer_l / _r` points are its **triangle** platforms (`dyr_triangle_l_set` / `_r_set`, `0x023F1264`), not a belt |
+| **barrel cannons** (Kongo Jungle 64's) | the capture is a GconArea event area like the ladder's (`0x023EE9C4`: `0x03128998` with event kind `barrel +0xB4`, from its params, `0x03128808`) | the launch (when, the angle, letting the fighter go) is Kongo Jungle 64's own per-frame code (its class around `0x023E9000` - `0x023EFD3A`), not traced: a barrel made from the area alone would hold a fighter and never fire |
+| **breaking / falling platforms** | a link's grounds off / on `0x0315EDD8(0x03142954(stage, name), 1 / 0)` (Minecraft World v18c; its off value run in unicorn), moving a link `0x0315EF88` / `0x0315F0A0` | needs state per platform each frame (a timer, a life): a per-frame part of its own with data; planned (the calls are known) |
+| **damage shapes that take hits** | a gimmick `0x03133A8C(0, 0, 2, 1)`, its shapes `0x03134014(w, 0, 0x03142A48(stage, subname))`, each frame the damage taken `0x0313408C`, at 0 `0x03133DFC` and the link off (Minecraft World v18: the blocks took hits and lost their lives in game) | per-frame state (the life); with breaking platforms |
+| **damage shapes that hurt** | a gimmick with flags 4 (the game's attacking gimmicks: `0x02406054`, `0x0241D580`...), `as_set_attack_data 0x031343CC(w, 0, &attack)` (AttackModule `+0xEC`, `set_attack`), its shapes `0x03134328(w, list, 0, 0)` (StageBase's own `0x0314C454`), `0x03133E4C` | not run in unicorn yet (the attack module is the battle object's, which the test machine stands in for), so not shipped |
+| **wind** (the Great Cave Offensive's `_tag_AIR` rectangles) | the Great Cave Offensive's class makes no GconArea (survey: no `area` call): its wind is its own per-frame code; Hyrule Castle 64's tornado is a gimmick with an area | not traced |
+| **enemies** | the only lvd enemy generators are the Master Core battle's (`End_f_enemy_03 / 04.lvd`), read by that stage's own code; the stages' own enemies (PAC-LAND's ghosts, Wrecking Crew's...) are each stage's code | not feasible in 2.6: making the Master Core battle's enemies elsewhere needs that stage's generator code and the enemies' own set-up, which weren't looked into |
+
+### Not confirmed in game
+
+Run on the game's code in unicorn (the hooks, the lvd walk, the floor fills, the ladder / spring / area classes, the
+gimmick module's area code and getters), not in a match. Not confirmed: that a fighter climbs the ladder, bounces off
+the spring (and how high power 3.5 is), swims in the water and is hurt by the floors as set (the fighter's side of each
+is the game's generic code, which the vanilla stages use); the effect field's meaning (`+0x43`, the hitbox's effect by
+docs/native-notes.md; the generic hurt floor's 0x10 there is the community sheet's "Death", so effect values are
+unconfirmed); the in-memory element offsets between `+0x40` and `+0xEC` other than those the game's own code reads
+(only `+0x40`, `+0xEC`, `+0xF0` are used); the battle object world the test stood in for (`0x02BF1E6C`, `0x0312E850`,
+the registrations); Omega forms; several lvd files.

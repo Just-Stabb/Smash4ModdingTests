@@ -317,6 +317,24 @@ def run(w, a):
             w.tree.tree.scrollToItem(it, QAbstractItemView.PositionAtCenter)
         w.run_checks()
         shot('27_gimmicks')
+        # (1.7) hazards of the stage clones: a ladder, a spring (its page: the power), water; then Damage floors
+        hz = [ed.add_gimmick(what, x, y) for what, x, y in (('ladder', -70, 0), ('spring', 70, 4), ('water', 0, -45))]
+        ed.set_gimmick('shape', hz[1][1], power=3.5)
+        ed.set_damage_floor(1, {'damage': 12.0, 'angle': 45})
+        ed.select(hz[1])
+        w.refresh_selection()
+        w.view.frame_all()
+        it = w.tree.items.get('%s:%d' % hz[1])
+        if it is not None:
+            from PySide6.QtWidgets import QAbstractItemView
+            w.tree.tree.scrollToItem(it, QAbstractItemView.PositionAtCenter)
+        w.run_checks()
+        shot('28_hazards')
+        from . import dialogs as D
+        dlg = D.DamageFloorsDialog(w, ed)
+        dlg.show()
+        shot('29_damage_floors', dlg)
+        dlg.close()
         w.toggle_view()
     w.default_docks()
     # the layout at the usual screen sizes
@@ -391,6 +409,7 @@ def layout_pass(w, out, log, model=None, keyed=None, gim=None):
                   ('copy_parts', lambda: D.CopyPartsDialog(w, w.project, doc)),
                   ('new_clone', lambda: D.NewCloneDialog(w, doc.name, True)),
                   ('shortcuts', lambda: D.ShortcutsDialog(w)),
+                  ('damage_floors', lambda: D.DamageFloorsDialog(w, ed)),       # (1.7)
                   ('reset_question', lambda: w.settings_page.confirm_box())]
             if model:
                 dl.insert(2, ('import', lambda: D.ImportDialog(w, doc, model)))

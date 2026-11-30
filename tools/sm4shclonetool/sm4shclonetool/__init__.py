@@ -7,5 +7,6 @@ cross_f.rpx is in use (2.3.1); it recognises its own patched cross_f.rpx in use 
 are put back at its end (2.3.3); a report of every start on the SD card (2.3.4); it waits for the game's code when it isn't mapped yet at the start (2.3.5); it looks for the game's code in the console's code area and reports where it is (2.3.6); the patch moves with the
 game's code and data to where a console's loader puts them, and the patched cross_f.rpx carries relocations for its own
 words (2.4); on its stage clones, collision bound to a part follows the part's animated bone in game, carrying who
-stands on it (2.5)."""
-VERSION = "2.5.0"
+stands on it (2.5); on its stage clones, the stage file's ladders, springs and water are made in game with the game's own
+gimmick objects, and spikes / lava / frostbite floors hurt with the attack the file sets (2.6)."""
+VERSION = "2.6.0"

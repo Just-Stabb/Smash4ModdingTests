@@ -610,7 +610,9 @@ class Props(QScrollArea):
         for fld, tip in (('x', 'its middle, x'), ('y', 'its middle, y'), ('z', 'depth (z)'),
                          ('width', 'the rectangle\'s width'), ('height', 'the rectangle\'s height'),
                          ('radius', 'radius'), ('dx', 'the capsule\'s length along x'),
-                         ('dy', 'the capsule\'s length along y')):
+                         ('dy', 'the capsule\'s length along y'),
+                         ('power', '(1.7) the spring\'s power: how high it throws (the game\'s own 2.0; Flat Zone X\'s '
+                                   '3.5)')):
             s = spin(tip=tip)
             s.valueChanged.connect(lambda _v, fl=fld: self._gim_field(fl))
             f.addRow(fld if len(fld) < 3 else fld.capitalize(), s)
@@ -756,7 +758,7 @@ class Props(QScrollArea):
             self.gim_info.setText('%s: %s\nDrag it (or its corners / ends / radius handles) in the viewport, or type '
                                   'its values.' % (SC.STATUS_TEXT[code].capitalize(), why))
             self.gim_name.setText(e.subname)
-            vals = dict(GM.fields(k, e))
+            vals = dict(GM.fields(k, e, ed.doc.lvd))
             for fld, s in self.gim_spins.items():
                 on = fld in vals
                 s.setVisible(on)

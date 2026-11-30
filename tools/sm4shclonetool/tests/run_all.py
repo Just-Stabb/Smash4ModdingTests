@@ -19,6 +19,7 @@ vanilla executable.
 (2.2) masterscan_test.py (the master scan on every output route) and merge_test.py (patch packs merged = built in
 sequence), in WORK/masterscan and WORK/merge.
 (2.5) stage_motion_test.py on build 3 (its stage clone): bound collision following its bone, in unicorn.
+(2.6) stage_gimmicks_test.py on build 3: the stage file's damage floors, ladders, springs and water, in unicorn.
 """
 import copy
 import json
@@ -423,6 +424,15 @@ def extras_checks(work, out, pkg, data, reg, e3, standin, fx):
     check('stage_motion_test (a bound line follows its bone, carries a fighter; vanilla stages and stages without '
           'bound collision untouched: emulated): %d ok, 0 failed (exit %d)'
           % (text.count('\nok ') + text.startswith('ok '), rc),
+          ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
+    # (2.6) stage gimmicks: the stage file's damage floors, ladders, springs and water on the stage clones (the game's
+    # floor answer and gimmick objects in unicorn)
+    o = os.path.join(work, 'stage_gimmicks_test.txt')
+    rc = run([sys.executable, os.path.join(HERE, 'stage_gimmicks_test.py'), e3], o)
+    text = open(o).read()
+    check('stage_gimmicks_test (spikes / lava / frostbite floors hurt with the file\'s attack, the hurt floor\'s '
+          'default confirmed; ladders, springs and water made with the game\'s own objects; vanilla stages untouched: '
+          'emulated): %d ok, 0 failed (exit %d)' % (text.count('\nok ') + text.startswith('ok '), rc),
           ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
     fs = {f['name']: f for f in reg['fighters']}
     # the announcer call

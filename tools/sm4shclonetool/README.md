@@ -6,6 +6,19 @@ stage select, and build a package to install. A fighter clone is a real new figh
 own character id, folder, parameters, names and portraits; a stage clone is a new stage kind with its own stage-select
 slot, folder, icons and names. Nothing of the game is replaced.
 
+**2.6.0: stage clones get the game's ladders, springs, water and damage floors.** A stage clone runs the game's
+generic stage, which makes no gimmicks: every ladder, spring and water area of the game is made by its own stage's
+code, and the generic stage gives spikes, lava and frostbite floors no attack (they don't hurt). 2.6's executable patch
+reads the stage's collision file at the end of its setup, **on the tool's stage clones only**: each rectangle tagged as a
+**ladder**, **spring** or **water** (Sm4shEasyStageEditor 1.7 makes them) becomes the game's own ladder (as on Angeland
+and 75m), spring (as on Flat Zone X and Windy Hill: its power from the file) or water area (Delfino Plaza's water data),
+made with the game's own functions and data the way those stages make theirs; and spikes / lava / frostbite floors hurt
+with the attack the file sets (damage, angle, knockback growth, base and set knockback, effect). The Hurt floor (0x1F)
+already hurt on a new stage (confirmed in the emulator: damage 25, angle 361). Tested in unicorn on the game's own code
+(the floor call, the setup, the game's ladder / spring / area objects and their areas read back as the fighter reads
+them), on every output: see "Stage gimmicks (2.6)". **Rebuild your project** to get it (patch file format 3, as before);
+the plugin's only change is its version.
+
 **2.5.0: stage clones' moving platforms move in game.** A stage clone runs the game's generic stage, whose update moves
 no collision: a moving platform copied from another stage (Kongo Jungle 64's, made by Sm4shEasyStageEditor), or any
 collision bound to an animated part, stayed at its start while the part's model moved. 2.5's executable patch makes
@@ -448,6 +461,39 @@ itself (a 40-frame circle, a rotation and a scale, a second bone), a fighter's o
 platform and the platform carries it, a vanilla stage's update moves nothing, a stage clone without bound collision is
 unaffected. Not seen in a game yet (see "What is not confirmed in game").
 
+## Stage gimmicks (2.6)
+
+The game's stages make their hazards in their own code; a stage clone (the generic stage) had none of them. 2.6 makes
+the ones whose workings are the game's generic objects, from the stage's collision file (`param/*.lvd`), on the tool's
+stage clones:
+
+- **Ladders**: a general rectangle tagged `_tag_LDRnnnn...`: the game's GconEventLadder, its bottom at the rectangle's
+  bottom centre, its top at its top, the climbable area the rectangle (as Angeland and 75m set theirs up: its data,
+  place, activation).
+- **Springs**: a general rectangle tagged `_tag_SPRnnnn...`: the game's GconEventSpring at its centre, the rectangle its
+  area (Flat Zone X's is 24 x 8); its **power** is the x of a general point with the same tag (`_tag_SPRnnnn`), the
+  game's own 2.0 without one (Flat Zone X sets 3.5).
+- **Water**: a general rectangle tagged `_tag_WTRnnnn...`: a GconArea with the game's water data (Delfino Plaza's:
+  "water on", static), the rectangle the water.
+- **Spikes / lava / frostbite floors** (surface kinds 0x12 / 0x13 / 0x14): the game asks the stage for their attack when
+  a fighter touches one; the generic stage has none (they don't hurt). On a stage clone whose file has a general point
+  `_tag_DMG000k` (k = 1 spikes, 2 lava, 3 frostbite; x = damage, y = angle, z = knockback growth) and optionally
+  `_tag_DMK000k` (x = base knockback, y = set knockback, z = effect), that type hurts with the generic stage's own
+  attack (its default floor attack) carrying those values. Without them, as before.
+- **How**: two hooks, checked to be the game's words: the floor call's dispatch (`0x0314279C`) and the end of the
+  generic stage's setup (`0x02D1CF64`, every stage class calls that setup first, then makes its own gimmicks: the same
+  moment). Both act only on the tool's stage kinds; the code lives in the code space's "stage gimmicks" part (2 KB,
+  only with stage clones; the parts after it start 2 KB later than 2.5's), keeps no state (the game owns and deletes
+  the objects), and is in every output.
+
+Sm4shEasyStageEditor 1.7 writes all of these (Stage > Add gimmick > Ladder / Spring / Water, a spring's Power, Stage >
+Damage floors). Tested (`tests/stage_gimmicks_test.py`, in unicorn on the game's v288 code, and relocated as the plugin,
+a console and Cemu place it, `tests/patchset_test.py`): the floor answers through the fighter's call, the setup making
+the game's own objects with the vanilla stages' data, their areas read back with the game's own getters as a fighter
+reads them; vanilla stages untouched. Only the battle object system under the objects was stood in for. Not seen in a
+game yet (see "What is not confirmed in game"). Not done: other stages' own hazards (conveyors, barrel cannons,
+breaking platforms, wind, enemies): each is its own stage's code (Sm4shEasyStageEditor's README, "Hazards in game").
+
 ## What a clone owns, and what it shares
 
 A fully independent clone owns: its fighter kind and character id; every database row (fighter / AI / amiibo /
@@ -813,6 +859,10 @@ which.
   the stand-in carried pre-patched).
 - 1.3's new parts not seen in a game: the announcer's results call, the bank aliases (the base's ids played from the
   clone's banks), Kirby copying a clone (hat / motions / voices), the own fanfare BGM, region-folder names.
+- 2.6's not seen in a game: the stage gimmicks (a fighter climbing the ladders, bouncing off the springs and how high,
+  swimming in the water, hurt by the floors with the attack set; the effect value's meaning). Emulated on the game's
+  own code (with the battle object system under the gimmicks stood in for), at the link addresses, relocated as the
+  Aroma plugin and Cemu place it and with the console's addresses.
 - 2.5's not seen in a game: stage motion (a stage clone's bound collision following its bone, its riders carried; see
   "Stage motion (2.5)" and "Stages" below). Emulated on the game's own code at the link addresses, relocated as the
   Aroma plugin and Cemu place it and with the console's addresses.

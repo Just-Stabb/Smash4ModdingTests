@@ -328,9 +328,10 @@ def unicorn_checks(check, doc, name, cols, rpx, omo_bytes):
     x = Rpx(rpx)
     base, rec = X.find_marker(x)
     reg = rec['registry']
-    check('N the build\'s executable carries Sm4shCloneTool 2.5\'s stage motion, unchanged for keyed parts (a keyed '
+    from sm4shclonetool import VERSION as CT_VERSION
+    check('N the build\'s executable carries Sm4shCloneTool\'s stage motion (2.5 on), unchanged for keyed parts (a keyed '
           'part plays through the game\'s own animation of its dyr_ folder): its hook calls the motion code',
-          (x.r32(SM.HOOK) != SM.one(SM.HOOK, SM.ORIGINAL[1]), rec.get('tool')), (True, '2.5.0'))
+          (x.r32(SM.HOOK) != SM.one(SM.HOOK, SM.ORIGINAL[1]), rec.get('tool')), (True, CT_VERSION))
     m = MT.M(rpx)
     m.manager()
     p = doc.parts[name]

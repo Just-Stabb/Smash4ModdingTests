@@ -22,6 +22,9 @@ What the game does (v288, read in its code; the user guide's "Gimmicks (1.6)" ha
   0x0312B814: Windy Hill, PAC-LAND, Flat Zone X, Gaur Plain, Palutena's Temple, Boxing Ring) and area gimmicks
   (GconArea 0x031280C0, kind 0xA: Delfino Plaza 0x02D06E80, Wuhu Island 0x02CEB1C0, ...) are made by stage classes'
   own code, with positions in that code (none of them reads an lvd section): not in the files at all.
+- (1.7) Sm4shCloneTool 2.6's stage gimmicks make them on its stage clones from tagged elements of the file (HAZARDS:
+  general rectangles `_tag_LDR` / `_tag_SPR` / `_tag_WTR`, a spring's power a general point with its tag) and answer
+  spikes / lava / frostbite floors with the attack in `_tag_DMG000k` / `_tag_DMK000k` points (FLOOR_FIELDS).
 """
 import copy
 import math
@@ -48,6 +51,26 @@ KIRIFUDA_TAG = '_tag____0000_Kirifuda'
 # damage floors: CollisionAttribute_cafe's damage type of a surface kind, and whether a new stage slot hurts with it
 DAMAGE_FLOORS = {0x12: (1, 'spikes'), 0x13: (2, 'lava'), 0x14: (3, 'frostbite'), 0x1F: (4, 'hurt')}
 LIVE_DAMAGE_FLOORS = (0x1F,)
+
+# (1.7) the hazards Sm4shCloneTool 2.6 makes on its stage clones from the file's tagged elements (its
+# stage_gimmicks.py: the game's own GconEventLadder / GconEventSpring / GconArea water, made at the end of the generic
+# stage's setup, 0x02D1CF64; the damage floors' answer at 0x0314279C). A general rectangle tagged `_tag_<CODE>nnnn`:
+HAZARDS = {'LDR': 'ladder', 'SPR': 'spring', 'WTR': 'water'}
+HAZARD_SIZES = {'ladder': (10.0, 60.0), 'spring': (24.0, 8.0), 'water': (160.0, 40.0)}   # spring: Flat Zone X's area
+SPRING_POWER = 2.0                     # GconEventSpring's own (+0xAC; Flat Zone X sets 3.5)
+# the damage floors' settings: general points `_tag_DMG000k` (x damage, y angle, z knockback growth) and `_tag_DMK000k`
+# (x base knockback, y set knockback, z effect), k = 1 spikes, 2 lava, 3 frostbite; read when a fighter touches one
+FLOOR_TYPES = {1: 'spikes', 2: 'lava', 3: 'frostbite'}
+FLOOR_KINDS = {1: 0x12, 2: 0x13, 3: 0x14}
+FLOOR_FIELDS = [('damage', 'DMG', 0), ('angle', 'DMG', 1), ('growth', 'DMG', 2), ('base', 'DMK', 0), ('set', 'DMK', 1),
+                ('effect', 'DMK', 2)]
+# the generic stage's own attack for these floors (0x0314C218: damage 25.0, angle 361, growth 100, set 0, base 50,
+# effect 0), the effect per type a suggestion (the community sheet's element ids: 0 normal, 5 flame, 4 freezing)
+FLOOR_DEFAULTS = {t: {'damage': 25.0, 'angle': 361, 'growth': 100, 'base': 50, 'set': 0, 'effect': e}
+                  for t, e in ((1, 0), (2, 5), (3, 4))}
+EFFECTS = [(0, 'normal'), (2, 'slash'), (3, 'electric'), (4, 'freezing'), (5, 'flame'), (8, 'slip'), (9, 'sleep'),
+           (0xB, 'bury'), (0xC, 'stun'), (0xE, 'flower'), (0x11, 'grass'), (0x12, 'water'), (0x13, 'darkness'),
+           (0x14, 'paralyze'), (0x15, 'aura'), (0x1A, 'magic')]
 
 
 def section(lv, k):
@@ -116,6 +139,102 @@ def final_smash_point(which, x, y):
     return new_point(KIRIFUDA_TAG + which, x, y)
 
 
+# ---------------------------------------------------------------- (1.7) hazards on stage clones
+def tag_code(e):
+    """('LDR', '0001') of a `_tag_LDR0001...` element, else None"""
+    sub = e.subname or ''
+    if sub.startswith('_tag_') and len(sub) >= 12 and sub[8:12].isdigit():
+        return sub[5:8], sub[8:12]
+    return None
+
+
+def hazard(k, e):
+    """what Sm4shCloneTool 2.6 makes of it on a stage clone: 'ladder' / 'spring' / 'water' (a tagged rectangle),
+    'spring power' / 'floor settings' (a tagged point), else None"""
+    t = tag_code(e)
+    if not t:
+        return None
+    if k == 'shape' and e.shape.type == 3 and t[0] in HAZARDS:
+        return HAZARDS[t[0]]
+    if k == 'gpt':
+        if t[0] == 'SPR':
+            return 'spring power'
+        if t[0] in ('DMG', 'DMK') and int(t[1]) in FLOOR_TYPES:
+            return 'floor settings'
+    return None
+
+
+def settings_point(k, e):
+    """a point that holds values, not a place (the damage floors', a spring's power): not drawn in the viewport"""
+    return hazard(k, e) in ('spring power', 'floor settings')
+
+
+def new_hazard(what, x, y, n, size=None):
+    """a ladder / spring / water rectangle around (x, y) (a ladder: from y up), tag `_tag_<CODE>nnnn_<What>`"""
+    code = {v: c for c, v in HAZARDS.items()}[what]
+    w, h = size or HAZARD_SIZES[what]
+    b = y if what == 'ladder' else y - h / 2.0
+    return new_rect('_tag_%s%04d_%s' % (code, n, what.capitalize()), x - w / 2.0, x + w / 2.0, b, b + h, code, n)
+
+
+def _twin(lv, e, code):
+    """the general point with the element's tag (its first 12 characters), code in place of its own"""
+    want = '_tag_%s%s' % (code, tag_code(e)[1])
+    for p in lv.points:
+        if p.subname[:12] == want:
+            return p
+    return None
+
+
+def spring_power(lv, e):
+    """the spring's power: its point's x, or the game's own 2.0"""
+    p = _twin(lv, e, 'SPR')
+    return float(p.x) if p is not None else SPRING_POWER
+
+
+def set_spring_power(lv, e, power):
+    p = _twin(lv, e, 'SPR')
+    if p is None:
+        p = new_point('_tag_SPR%s_Power' % tag_code(e)[1], power, 0.0, 0.0, 'SPR', int(tag_code(e)[1]))
+        lv.points.append(p)
+    p.x = float(power)
+    p.start = [p.x, p.y, p.z]
+
+
+def floor_settings(lv, typ):
+    """{field: value} of a damage floor type (1-3) as the stage clone uses it, or None (no settings: it doesn't hurt)"""
+    pts = {}
+    for p in lv.points:
+        t = tag_code(p)
+        if t and t[0] in ('DMG', 'DMK') and int(t[1]) == typ and t[0] not in pts:
+            pts[t[0]] = p
+    if 'DMG' not in pts:
+        return None
+    out = dict(FLOOR_DEFAULTS[typ], effect=0)        # without DMK: the generic attack's own (effect 0)
+    for f, code, i in FLOOR_FIELDS:
+        if code in pts:
+            v = (pts[code].x, pts[code].y, pts[code].z)[i]
+            out[f] = float(v) if f == 'damage' else int(v)
+    return out
+
+
+def set_floor_settings(lv, typ, values):
+    """values {field: value} (missing: the defaults), or None: the type's settings removed (it doesn't hurt)"""
+    keep = []
+    for p in lv.points:
+        t = tag_code(p)
+        if not (t and t[0] in ('DMG', 'DMK') and int(t[1]) == typ):
+            keep.append(p)
+    lv.points[:] = keep
+    if values is None:
+        return
+    v = dict(FLOOR_DEFAULTS[typ], **values)
+    name = FLOOR_TYPES[typ].capitalize()
+    for code in ('DMG', 'DMK'):
+        xyz = [float(v[f]) for f, c, _i in FLOOR_FIELDS if c == code]
+        lv.points.append(new_point('_tag_%s%04d_%s' % (code, typ, name), *xyz, code=code, n=typ))
+
+
 def new_damage(role, shape, subname, x, y, radius, dx=0.0, dy=20.0):
     """role 'damager' (hurts fighters) / 'damagee' (takes hits); shape 'sphere' / 'capsule' (from (x, y) along
     (dx, dy)), as the game's: Cave's trucks (DamagerSphere), Luigi's Mansion's pillars (DamageeCapsule)"""
@@ -162,6 +281,14 @@ def label(k, e):
     w = kirifuda(e) if k == 'gpt' else None
     if w:
         return 'Final Smash point (%s)' % w
+    hz = hazard(k, e)                                    # (1.7)
+    if hz in HAZARDS.values():
+        return '%s %d' % (hz.capitalize(), int(tag_code(e)[1]))
+    if hz == 'spring power':
+        return 'Spring %d power' % int(tag_code(e)[1])
+    if hz == 'floor settings':
+        t = tag_code(e)
+        return '%s floor %s' % (FLOOR_TYPES[int(t[1])].capitalize(), 'damage' if t[0] == 'DMG' else 'knockback')
     if k == 'dmg':
         r = role(k, e)
         return '%s %s' % (r.capitalize() if r != 'damage' else 'Damage', e.name.split('_', 1)[-1] or e.subname)
@@ -171,12 +298,26 @@ def label(k, e):
 
 
 def live(k, e):
-    """read by the generic stage (a new stage slot)"""
-    return k == 'gpt' and kirifuda(e) is not None
+    """read in game on a new stage slot: by the generic stage (the Final Smash points) or, (1.7), on the stage clones
+    by Sm4shCloneTool 2.6 (the hazards and their settings)"""
+    return (k == 'gpt' and kirifuda(e) is not None) or hazard(k, e) is not None
 
 
 def status(k, e):
     """('live' | 'code', explanation)"""
+    hz = hazard(k, e)
+    if hz is not None:                                   # (1.7)
+        what = {'ladder': 'a ladder: the game\'s GconEventLadder (as on Angeland and 75m) from the rectangle\'s bottom '
+                          'to its top, as wide as it; fighters climb it',
+                'spring': 'a spring: the game\'s GconEventSpring (as on Flat Zone X and Windy Hill), its area the '
+                          'rectangle; fighters bounce off it with its power (Power)',
+                'water': 'water: a GconArea with the game\'s water data (as Delfino Plaza\'s); fighters swim in the '
+                         'rectangle',
+                'spring power': 'the power of the spring with the same tag (x; the game\'s own is 2.0)',
+                'floor settings': 'the attack of the stage\'s %s lines (Stage > Damage floors)'
+                                  % FLOOR_TYPES.get(int(tag_code(e)[1]), '?')}[hz]
+        return 'live', ('Made in game on the stage clones by Sm4shCloneTool 2.6 (its stage gimmicks: the game\'s own '
+                        'objects, made at the end of the stage\'s setup): %s.' % what)
     if live(k, e):
         w = kirifuda(e)
         what = dict(KIRIFUDA)[w]
@@ -346,8 +487,8 @@ def transform(k, e, m):
     move(k, e, nx - cx, ny - cy)
 
 
-def fields(k, e):
-    """[(field, value)] Properties edits: x / y (its middle), and its sizes"""
+def fields(k, e, lv=None):
+    """[(field, value)] Properties edits: x / y (its middle), and its sizes (and, lv given, a spring's power)"""
     out = [('x', center(k, e)[0]), ('y', center(k, e)[1])]
     if k == 'gpt':
         out.append(('z', e.z))
@@ -358,14 +499,20 @@ def fields(k, e):
             out.append(('radius', e.v[3]))
     elif e.shape.type == 3:
         out += [('width', e.shape.v[1] - e.shape.v[0]), ('height', e.shape.v[3] - e.shape.v[2])]
+        if hazard(k, e) == 'spring' and lv is not None:      # (1.7) its power (a point with its tag)
+            out.append(('power', spring_power(lv, e)))
     elif e.shape.type == 2:
         out.append(('radius', e.shape.v[2]))
     return out
 
 
-def set_field(k, e, f, val):
+def set_field(k, e, f, val, lv=None):
     val = float(val)
-    if f in ('x', 'y'):
+    if f == 'power':
+        if hazard(k, e) != 'spring' or lv is None:
+            raise ValueError('only a spring has a power')
+        set_spring_power(lv, e, val)
+    elif f in ('x', 'y'):
         cx, cy = center(k, e)
         move(k, e, val - cx if f == 'x' else 0.0, val - cy if f == 'y' else 0.0)
     elif f == 'z' and k == 'gpt':
@@ -441,16 +588,39 @@ def check(lv, Issue):
             if kd in DAMAGE_FLOORS:
                 floors.setdefault(kd, []).append((ci, li))
     for kd, where in sorted(floors.items()):
-        name = DAMAGE_FLOORS[kd][1]
+        typ, name = DAMAGE_FLOORS[kd]
         if kd in LIVE_DAMAGE_FLOORS:
             out.append(Issue('info', '%d %s line(s): a new stage slot hurts with the generic stage\'s own attack '
-                                     '(a stage\'s own damage, e.g. the Great Cave Offensive\'s danger zones, is its '
-                                     'code\'s)' % (len(where), name), ('line',) + where[0]))
+                                     '(damage 25, angle 361, growth 100, base 50: StageBase\'s 0x0314C330)'
+                             % (len(where), name), ('line',) + where[0]))
+        elif floor_settings(lv, typ) is not None:            # (1.7) Sm4shCloneTool 2.6 answers with the settings
+            v = floor_settings(lv, typ)
+            out.append(Issue('info', '%d %s line(s): on the stage clones they hurt with Stage > Damage floors\' attack '
+                                     '(damage %g, angle %d, growth %d, base %d, set %d, effect %d)'
+                             % (len(where), name, v['damage'], v['angle'], v['growth'], v['base'], v['set'],
+                                v['effect']), ('line',) + where[0]))
         else:
-            out.append(Issue('warning', '%d %s line(s): in a new stage slot they don\'t hurt (the generic stage has no '
-                                        'attack for %s floors; only some stages\' own code gives one): use the Hurt '
-                                        'surface (0x1F) for a damage floor' % (len(where), name, name),
+            out.append(Issue('warning', '%d %s line(s) without an attack: they don\'t hurt (the generic stage has '
+                                        'none for %s floors): give them one in Stage > Damage floors (stage clones, '
+                                        'Sm4shCloneTool 2.6), or use the Hurt surface (0x1F)' % (len(where), name, name),
                              ('line',) + where[0]))
+    for typ, name in sorted(FLOOR_TYPES.items()):
+        if floor_settings(lv, typ) is not None and FLOOR_KINDS[typ] not in floors:
+            out.append(Issue('info', 'Damage floors: %s has an attack but no line uses the %s surface (0x%X)'
+                             % (name, name, FLOOR_KINDS[typ])))
+    tags = {}
+    for i, e in enumerate(lv.shapes):
+        hz = hazard('shape', e)
+        if hz:
+            tags.setdefault(e.subname[:12], []).append(i)
+    for t, idx in sorted(tags.items()):
+        if len(idx) > 1:
+            out.append(Issue('warning', '%d hazards share the tag %s: each is made, but a spring\'s power point is '
+                                        'shared' % (len(idx), t), ('shape', idx[1])))
+    for i, p in enumerate(lv.points):
+        if hazard('gpt', p) == 'spring power' and not any(e.subname[:12] == '_tag_SPR' + tag_code(p)[1] and
+                                                          hazard('shape', e) == 'spring' for e in lv.shapes):
+            out.append(Issue('warning', '%s: no spring has its tag (nothing uses it)' % label('gpt', p), ('gpt', i)))
     return out
 
 

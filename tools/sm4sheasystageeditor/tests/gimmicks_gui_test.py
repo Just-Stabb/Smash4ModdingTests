@@ -163,6 +163,72 @@ def main():
         ed.redo()
     check('O redo: the edits back (the area 64 wide)', round(doc.lvd.shapes[i].shape.v[1] -
                                                              doc.lvd.shapes[i].shape.v[0], 3), 64.0)
+
+    # ---- (1.7) P. hazards of the stage clones: Stage > Add gimmick > Ladder / Spring / Water, a spring's power,
+    # Stage > Damage floors
+    raw2 = doc.lvd.write()
+    made = {}
+    for what in ('ladder', 'spring', 'water'):
+        act = next(a for a in w.gimmick_acts if a.text().lower().startswith(what))
+        act.trigger()
+        SH.pump(100)
+        made[what] = ed.sel
+    lab = {wh: (GM.label(*made[wh][:1], doc.lvd.shapes[made[wh][1]]), panel.items['shape:%d' % made[wh][1]].text(1))
+           for wh in made}
+    check('P Stage > Add gimmick > Ladder / Spring / Water: tagged rectangles (_tag_LDR / SPR / WTR), live on the '
+          'stage clones in the Scene panel', ([doc.lvd.shapes[made[wh][1]].subname[:8] for wh in made],
+                                               [v[1] for v in lab.values()]),
+          (['_tag_LDR', '_tag_SPR', '_tag_WTR'], [SC.STATUS_TEXT['live']] * 3))
+    si = made['spring'][1]
+    ed.sel = made['spring']
+    ed.changed('selection')
+    SH.pump(100)
+    pw = w.props.gim_spins['power']
+    check('P a spring\'s page shows its power (the game\'s own 2.0) and its status', (pw.isVisible(), pw.value(),
+                                                                                       'GconEventSpring' in
+                                                                                       w.props.gim_info.text()),
+          (True, 2.0, True))
+    pw.setValue(3.5)
+    SH.pump(50)
+    pts = [p for p in doc.lvd.points if GM.hazard('gpt', p) == 'spring power']
+    check('P its power typed (3.5): a point with its tag, x 3.5; not drawn in the viewport, not picked',
+          ([(p.subname[:12], p.x) for p in pts], GM.spring_power(doc.lvd, doc.lvd.shapes[si]),
+           all(GM.settings_point('gpt', p) for p in pts)), ([('_tag_SPR0001', 3.5)], 3.5, True))
+    view.cam.target[:] = [pts[0].x, pts[0].y, 0]
+    view.update()
+    SH.pump(100)
+    (qp,), _f = view.P([(pts[0].x, pts[0].y)])
+    hit = view.hit(qp.x(), qp.y())
+    check('P a click where the power point\'s values would put it doesn\'t pick it',
+          hit is None or hit[0] != 'gpt' or doc.lvd.points[hit[1]] not in pts, True)
+    # Damage floors
+    from sm4sheasystageeditor.gui import dialogs as D
+    real_exec = D.DamageFloorsDialog.exec
+
+    def fill(dlg):
+        dlg.boxes[1].setChecked(True)
+        dlg.widgets[1]['damage'].setValue(12.0)
+        dlg.widgets[1]['angle'].setValue(45)
+        dlg.boxes[2].setChecked(True)
+        dlg.boxes[3].setChecked(False)
+        return D.QDialog.Accepted
+    D.DamageFloorsDialog.exec = fill
+    try:
+        w.act_damage_floors.trigger()
+        SH.pump(100)
+    finally:
+        D.DamageFloorsDialog.exec = real_exec
+    check('P Stage > Damage floors: spikes damage 12 / angle 45, lava the defaults (flame), frostbite none',
+          (ed.damage_floor(1), ed.damage_floor(2), ed.damage_floor(3)),
+          (dict(GM.FLOOR_DEFAULTS[1], damage=12.0, angle=45), GM.FLOOR_DEFAULTS[2], None))
+    check('P the dialog lists the three types with their surfaces', [g.title() for g in w.last_dialog.boxes.values()],
+          ['Spikes (surface 0x12)', 'Lava (surface 0x13)', 'Frostbite (surface 0x14)'])
+    n_undo = 0
+    while doc.lvd.write() != raw2 and ed.undo_stack:
+        ed.undo()
+        n_undo += 1
+    check('P undo of the hazards, the power and the floors (%d steps): the collision file byte for byte' % n_undo,
+          (doc.lvd.write() == raw2, n_undo), (True, 6))
     print('%d checks, %d failed' % (N[0], len(FAILS)))
     w.ed.dirty = False
     w.close()

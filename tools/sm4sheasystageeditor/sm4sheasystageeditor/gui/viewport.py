@@ -465,7 +465,7 @@ class Viewport(QOpenGLWidget):
         for k in SC.GIMMICK_KINDS:
             for i, e in enumerate(SC._items(self.ed.doc, k)):
                 nid = '%s:%d' % (k, i)
-                if not self._shown(nid):
+                if not self._shown(nid) or GM.settings_point(k, e):     # (1.7) values, not a place: not drawn
                     continue
                 pts, closed = GM.outline(k, e)
                 qs, front = self.P(pts)
@@ -489,6 +489,27 @@ class Viewport(QOpenGLWidget):
                 else:
                     p.setBrush(Qt.NoBrush)
                     p.drawPolyline(QPolygonF(qs))
+                hz = GM.hazard(k, e)                             # (1.7) what it is in game, drawn inside it
+                if hz in ('ladder', 'spring', 'water'):
+                    l, r, b, t = e.shape.v
+                    if hz == 'ladder':
+                        lines = [((l + (r - l) * 0.2, b), (l + (r - l) * 0.2, t)), ((r - (r - l) * 0.2, b),
+                                                                                     (r - (r - l) * 0.2, t))]
+                        y = b + 6.0
+                        while y < t:
+                            lines.append(((l + (r - l) * 0.2, y), (r - (r - l) * 0.2, y)))
+                            y += 8.0
+                    elif hz == 'spring':
+                        n = 6
+                        zz = [(l + (r - l) * (0.5 + (0.3 if j % 2 else -0.3)), b + (t - b) * j / n) for j in range(n + 1)]
+                        lines = list(zip(zz[:-1], zz[1:]))
+                    else:
+                        lines = [((l, b + (t - b) * f), (r, b + (t - b) * f)) for f in (0.9, 0.6, 0.3)]
+                    p.setPen(self._pen('select' if on else key, 1.2, Qt.SolidLine))
+                    for a0, a1 in lines:
+                        q2, f2 = self.P([a0, a1])
+                        if f2.all():
+                            p.drawLine(q2[0], q2[1])
                 if on:
                     p.setBrush(self.theme.color('select'))
                     hq, hf = self.P([xy for _h, xy in GM.handles(k, e)])
@@ -550,7 +571,7 @@ class Viewport(QOpenGLWidget):
             inside = None
             for k in SC.GIMMICK_KINDS:
                 for i, e in enumerate(SC._items(self.ed.doc, k)):
-                    if not self._shown('%s:%d' % (k, i), True):
+                    if not self._shown('%s:%d' % (k, i), True) or GM.settings_point(k, e):
                         continue
                     hq, hf = self.P([xy for _h, xy in GM.handles(k, e)])
                     for (h, _xy), q, f in zip(GM.handles(k, e), hq, hf):

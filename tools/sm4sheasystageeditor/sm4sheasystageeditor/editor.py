@@ -364,7 +364,8 @@ class Editor:
     # ------------------------------------------------------------ (1.6) gimmicks: damage shapes, general shapes / points
     def add_gimmick(self, what, x, y, size=20.0):
         """what: 'final:<Pikmin|Ike1|Ike2|Ness|Pit>', 'damager-sphere', 'damagee-sphere', 'damager-capsule',
-        'damagee-capsule', 'rect', 'circle', 'path', 'point'; at (x, y). Selects it."""
+        'damagee-capsule', 'rect', 'circle', 'path', 'point'; (1.7) 'ladder' (from (x, y) up), 'spring', 'water'
+        (around it); at (x, y). Selects it."""
         lv = self.doc.lvd
         x, y = float(x), float(y)
 
@@ -399,6 +400,13 @@ class Editor:
                 else:
                     g = GM.new_path(sub, [(x - size, y), (x + size, y)])
                 lv.shapes.append(g)
+                return 'shape', len(lv.shapes) - 1
+            if what in GM.HAZARDS.values():                  # (1.7) a hazard of the stage clones
+                code = {v: c for c, v in GM.HAZARDS.items()}[what]
+                n = 1
+                while any(e.subname[:12] == '_tag_%s%04d' % (code, n) for e in lv.shapes + lv.points):
+                    n += 1
+                lv.shapes.append(GM.new_hazard(what, x, y, n))
                 return 'shape', len(lv.shapes) - 1
             if what == 'point':
                 sub, n = fresh('_tag_EDP%04d_Point')
@@ -442,16 +450,53 @@ class Editor:
                     pre = e.name.split('_tag_')[0] if '_tag_' in e.name else e.name.split('_')[0] + '_'
                     GM._fresh(e, GM._name(pre, val), val)
                 else:
-                    GM.set_field(k, e, f, val)
+                    try:
+                        GM.set_field(k, e, f, val, self.doc.lvd)
+                    except ValueError as x:
+                        raise EditError(str(x))
         self.edit('%s %s' % (GM.TITLES[k], ', '.join(fields)), go)
+
+    def damage_floor(self, typ):
+        """(1.7) the attack of a damage floor type (1 spikes, 2 lava, 3 frostbite) on the stage clones, or None"""
+        return GM.floor_settings(self.doc.lvd, typ)
+
+    def set_damage_floor(self, typ, values):
+        """(1.7) values {damage, angle, growth, base, set, effect} (missing: the defaults), or None: no attack (the
+        floor doesn't hurt, as on any new stage slot)"""
+        if typ not in GM.FLOOR_TYPES:
+            raise EditError('no damage floor type %r (1 spikes, 2 lava, 3 frostbite)' % (typ,))
+        if values is not None:
+            bad = set(values) - {f for f, _c, _i in GM.FLOOR_FIELDS}
+            if bad:
+                raise EditError('unknown damage floor value(s): %s' % ', '.join(sorted(bad)))
+
+        def go():
+            lv = self.doc.lvd
+            gone = [j for j, p in enumerate(lv.points) if GM.hazard('gpt', p) == 'floor settings' and
+                    int(GM.tag_code(p)[1]) == typ]
+            for j in reversed(gone):                         # the scene's later point ids move down
+                lv.points.pop(j)
+                self.doc.scene.shifted('gpt', j)
+            if self.sel and self.sel[0] == 'gpt' and gone:
+                self.sel = None
+            if values is not None:
+                GM.set_floor_settings(lv, typ, values)
+        self.edit('%s floor attack' % GM.FLOOR_TYPES[typ], go)
+        self.changed('selection')
 
     def move_gimmick(self, k, i, dx, dy):
         self.edit('move %s' % GM.TITLES[k], lambda: GM.move(k, self.items(k)[i], float(dx), float(dy)))
 
     def delete_gimmick(self, k, i):
         def go():
+            e = self.items(k)[i]
+            twin = GM._twin(self.doc.lvd, e, 'SPR') if GM.hazard(k, e) == 'spring' else None
             self.items(k).pop(i)
             self.doc.scene.shifted(k, i)
+            if twin is not None and not any(o is not e and o.subname[:12] == e.subname[:12] for o in self.items(k)):
+                j = self.doc.lvd.points.index(twin)          # (1.7) its power point goes with it
+                self.doc.lvd.points.pop(j)
+                self.doc.scene.shifted('gpt', j)
         self.edit('delete %s' % GM.TITLES[k], go)
         self.sel = None
         self.changed('selection')

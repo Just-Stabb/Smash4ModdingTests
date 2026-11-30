@@ -31,6 +31,7 @@ def motion_checks(check, doc, rpx, folder, work):
     from sm4shclonetool import patchset as PS
     from sm4shclonetool import stage_motion as SM
     from sm4shclonetool.rpx import Rpx
+    from sm4shclonetool import VERSION as CT_VERSION
     import lvd as L
     x = Rpx(rpx)
     base, rec = X.find_marker(x)
@@ -40,9 +41,9 @@ def motion_checks(check, doc, rpx, folder, work):
     words, info = SM.build(view.r32, reg['stages'], *lay['stage_motion'])
     hook = x.r32(SM.HOOK)
     check('M the build carries stage motion: 0x02D1CFDC (the generic stage\'s call of its base update) calls it, and '
-          'its %d words are Sm4shCloneTool 2.5\'s for the project (%d stage clone kinds)' % (len(words), 2 * len(
+          'its %d words are Sm4shCloneTool\'s (2.5 on) for the project (%d stage clone kinds)' % (len(words), 2 * len(
               reg['stages'])), (hook, all(x.r32(a) == w for a, w in words.items()), rec.get('tool')),
-          (words[SM.HOOK], True, '2.5.0'))
+          (words[SM.HOOK], True, CT_VERSION))
     ps = PS.export(rpx, reg, log=lambda _s: None, work=work)
     site = [s for s in ps.sites if s['addr'] == SM.HOOK]
     cave = info['labels']['motion'] - PS.LINK

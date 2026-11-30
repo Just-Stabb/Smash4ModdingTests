@@ -222,6 +222,8 @@ class MainWindow(QMainWindow):
         A('respawn', 'Add &respawn', lambda: self.add_point('respawn'), 'Shift+P', 'spawn')
         A('itemline', 'Add &item spawner line', self.add_item_line, None, None,
           'A line along which items appear, across the view\'s middle')
+        A('damage_floors', '&Damage floors...', self.damage_floors, None, None,
+          '(1.7) The attack of the stage\'s spikes, lava and frostbite lines on the stage clones (Sm4shCloneTool 2.6)')
         A('final_points', 'Add &Final Smash points', self.add_final_smash_points, None, None,
           'The Final Smash points every stage reads (Olimar\'s, Ike\'s, Ness\'s) that the stage hasn\'t got, at its '
           'middle: they work in a new stage slot')
@@ -236,7 +238,14 @@ class MainWindow(QMainWindow):
                 ('circle', 'Area (circle)', 'A general circle: read only by a stage\'s own code'),
                 ('path', 'Path', 'A general path (as Wrecking Crew\'s floors): read only by a stage\'s own code'),
                 ('point', 'Point', 'A general point (as the barrel cannons\' places): read only by a stage\'s own '
-                                   'code')):
+                                   'code'),
+                ('ladder', 'Ladder (stage clones)', '(1.7) A ladder fighters climb, from the rectangle\'s bottom to its '
+                                                    'top: the game\'s own, made on the stage clones by '
+                                                    'Sm4shCloneTool 2.6'),
+                ('spring', 'Spring (stage clones)', '(1.7) A spring fighters bounce off (its power in Properties): the '
+                                                    'game\'s own, made on the stage clones by Sm4shCloneTool 2.6'),
+                ('water', 'Water (stage clones)', '(1.7) Water fighters swim in (the rectangle): the game\'s own water '
+                                                  'area, made on the stage clones by Sm4shCloneTool 2.6')):
             a = QAction(text, self)
             a.setToolTip(tip)
             a.setStatusTip(tip)
@@ -317,6 +326,7 @@ class MainWindow(QMainWindow):
                 gm.addSeparator()
                 for g in self.gimmick_acts:
                     gm.addAction(g)
+                m.addAction(self.act_damage_floors)
         m = mb.addMenu('&Help')
         m.addAction(self.act_shortcuts)
         m.addAction(self.act_about)
@@ -1141,6 +1151,18 @@ class MainWindow(QMainWindow):
             return
         t = self.view.cam.target
         self.run(lambda: self.ed.add_gimmick(what, round(float(t[0])), round(float(t[1]))))
+
+    def damage_floors(self):
+        """(1.7) Stage > Damage floors: each type's attack (one undo step a type changed)"""
+        if self.ed is None:
+            return
+        dlg = D.DamageFloorsDialog(self, self.ed)
+        self.last_dialog = dlg
+        if dlg.exec() != QDialog.Accepted:
+            return
+        for typ, vals in sorted(dlg.values().items()):
+            if vals != self.ed.damage_floor(typ):
+                self.run(lambda t=typ, v=vals: self.ed.set_damage_floor(t, v))
 
     def add_final_smash_points(self):
         if self.ed is None:

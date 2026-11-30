@@ -512,6 +512,76 @@ class LogDialog(Dialog):
         v.addWidget(bb)
 
 
+class DamageFloorsDialog(Dialog):
+    """(1.7) the attack of the stage's spikes / lava / frostbite lines on the stage clones (Sm4shCloneTool 2.6): a
+    group per type, its check box on = the type hurts with these values (the stage file's `_tag_DMG000k` /
+    `_tag_DMK000k` points); off = no attack (it doesn't hurt, as on any new stage slot)"""
+
+    def __init__(self, parent, ed):
+        from .. import gimmicks as GM
+        super().__init__(parent)
+        self.setWindowTitle('Damage floors')
+        self.setMinimumSize(600, 300)
+        v = QVBoxLayout(self)
+        info = QLabel('Spikes, lava and frostbite lines hurt in a new stage slot only with an attack: give each type one '
+                      'here (the stage clones, Sm4shCloneTool 2.6: the game\'s own floor attack with these values). The '
+                      'Hurt surface always hurts (damage 25, angle 361).')
+        info.setWordWrap(True)
+        v.addWidget(info)
+        self.boxes, self.widgets = {}, {}
+        row = QHBoxLayout()                              # the three types side by side (a short screen fits them)
+        v.addLayout(row)
+        tips = {'damage': 'damage (%)', 'angle': 'launch angle (degrees; 361: the Sakurai angle)',
+                'growth': 'knockback growth', 'base': 'base knockback', 'set': 'set knockback (0: none)',
+                'effect': 'the hit\'s effect (the attack data\'s +0x43)'}
+        for typ, name in sorted(GM.FLOOR_TYPES.items()):
+            cur = ed.damage_floor(typ)
+            vals = cur or GM.FLOOR_DEFAULTS[typ]
+            g = QGroupBox('%s (surface 0x%X)' % (name.capitalize(), GM.FLOOR_KINDS[typ]))
+            g.setCheckable(True)
+            g.setChecked(cur is not None)
+            g.setToolTip('On: %s lines hurt on the stage clones with this attack; off: they don\'t' % name)
+            f = QFormLayout(g)
+            w = {}
+            for fld, _code, _i in GM.FLOOR_FIELDS:
+                if fld == 'effect':
+                    c = QComboBox()
+                    for eid, en in GM.EFFECTS:
+                        c.addItem('%s (%d)' % (en, eid), eid)
+                    i = c.findData(int(vals[fld]))
+                    if i < 0:
+                        c.addItem('id %d' % int(vals[fld]), int(vals[fld]))
+                        i = c.count() - 1
+                    c.setCurrentIndex(i)
+                elif fld == 'damage':
+                    c = spin(0.0, 999.0, 1, 1.0, tips[fld])
+                    c.setValue(float(vals[fld]))
+                else:
+                    c = spin_int(0, 999 if fld != 'angle' else 361, int(vals[fld]))
+                c.setToolTip(tips[fld])
+                c.setAccessibleName('%s %s' % (name, tips[fld]))
+                f.addRow(fld.capitalize(), c)
+                w[fld] = c
+            row.addWidget(g)
+            self.boxes[typ], self.widgets[typ] = g, w
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+    def values(self):
+        """{type: {field: value} or None}"""
+        out = {}
+        for typ, g in self.boxes.items():
+            if not g.isChecked():
+                out[typ] = None
+                continue
+            w = self.widgets[typ]
+            out[typ] = {f: (w[f].currentData() if f == 'effect' else
+                            float(w[f].value()) if f == 'damage' else int(w[f].value())) for f in w}
+        return out
+
+
 def spin_int(lo, hi, v):
     s = QSpinBox()
     s.setRange(lo, hi)
@@ -520,4 +590,4 @@ def spin_int(lo, hi, v):
 
 
 __all__ = ['ProjectDialog', 'StagePicker', 'ImportDialog', 'CopyPartsDialog', 'NewCloneDialog', 'ShortcutsDialog',
-           'LogDialog', 'QDoubleSpinBox']
+           'LogDialog', 'DamageFloorsDialog', 'QDoubleSpinBox']
