@@ -221,6 +221,7 @@ class V2Game:
         if sid == 0x15 and a == [0]:
             return f2i(self.lr)
         if sid == 0x14:
+            self.postures.append(list(a))                          # v3.3.3: every PostureModule op (the model's turn: 2)
             if a[:1] == [3] and len(a) == 4:                       # PostureModule(3, x, y, z): set the position
                 self.setpos = getattr(self, 'setpos', []) + [(round(i2f(a[1]), 3), round(i2f(a[2]), 3))]
             if a == [0x2710]:
@@ -230,7 +231,7 @@ class V2Game:
         if sid == 0x12:
             if a[0] == 0x1:
                 self.motion = a[1]
-                self.mlog.append(('change', a[1], i2f(a[2])))
+                self.mlog.append(('change', a[1], i2f(a[2])) + ((i2f(a[3]),) if len(a) > 3 else ()))
             elif a[0] == 0x7:
                 return self.motion
             elif a[0] == 0x2713:
@@ -2639,6 +2640,10 @@ def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=Fa
     vm.g[19] = vm.g[18]
     g.lr = lr
     g.held = True
+    if stick and 0 in stick:
+        g.vars[0x0F000111] = stick[0]                   # v3.3.3: held from the start (frame 0: before its main)
+    if stickx and 0 in stickx:
+        g.vars[0x0F000260] = stickx[0]
     vm.call(vm.func(fns['cem_u_main']), [])
     trace = []
     for f in range(1, frames + 1):
@@ -2831,12 +2836,28 @@ def v33_tests(path, check):
           % vm.game.energy[1])
 
 
-def v31_tests(path, check, arts_dir=None):
-    fns, gls = names_of(SRC)
-    # the start: the stairs (cemslab, code 6) at his feet his way, MHUR's special action (0x221 ground / 0x225 air)
-    vm, g, tr = run_u(path, 1)
-    check(g.spawns[:1] == [(8, 6.0, 0.0, 0.0, 1.0)] and [m[1] for m in g.mlog if m[0] == 'change'][:1] == [0x221],
-          'up special start: stairs spawned (cemslab, code 6, at his feet, rising right), motion 0x221: %s' % g.spawns)
+def u333_tests(path, check):
+    """his up special (status 0x154) as of v3.3.3 (the user's three stairs messages): the stance (the first step on
+    frame SP, the start's motion slowed to fit, the ride from RIDE); before the first step the stick back turns him (his
+    facing AND his model: PostureModule(2)) and up / down picks rising / descending; from it on the way is locked: in
+    the ride forward = up, back = down, a diagonal by its horizontal part, never a turn; down makes new stairs in two
+    steps (the old ones told to stop, the new ones spawned the next frame at his feet)"""
+    SP, RIDE = 13, 37           # loop calls (its main runs the loop once: call f is the move's frame f + 1): the first
+                                # step on the move's frame 14, the ride from its frame 38
+    D = {'neutral': (0.0, 0.0), 'up': (0.0, 1.0), 'down': (0.0, -1.0), 'forward': (1.0, 0.0), 'back': (-1.0, 0.0),
+         'forward-up': (0.71, 0.71), 'forward-down': (0.71, -0.71), 'back-up': (-0.71, 0.71),
+         'back-down': (-0.71, -0.71)}
+    WANT = {'neutral': None, 'up': 'up', 'down': 'down', 'forward': 'up', 'back': 'down', 'forward-up': 'up',
+            'forward-down': 'up', 'back-up': 'down', 'back-down': 'down'}
+    # the start: no stairs until frame SP, then the stairs (cemslab, code 6) at his feet his way; MHUR's special action
+    # (0x221 ground / 0x225 air) at the start's rate (24 / 38)
+    vm, g, tr = run_u(path, SP - 1)
+    ch = [m for m in g.mlog if m[0] == 'change'][:1]
+    check(not g.spawns and ch and ch[0][1] == 0x221 and abs(ch[0][3] - 24.0 / 38.0) < 1e-4,
+          'v3.3.3 up special stance: no stairs through frame %d, motion 0x221 at rate 24 / 38 %s' % (SP, ch))
+    vm, g, tr = run_u(path, SP)
+    check(g.spawns[:1] == [(8, 6.0, 0.0, 0.0, 1.0)], 'v3.3.3 up special: the stairs spawned on frame %d (cemslab, code 6, '
+          'at his feet, rising right): %s' % (SP + 1, g.spawns))
     check(len(g.sounds) == 1 and 0x5E004E <= g.sounds[0] <= 0x5E0052,
           'v3.3 up special start: one of his five low-level lines (labels 0x4E - 0x52) once: %s' % [hex(x) for x in g.sounds])
     vm_, g_ = v2_vm(path)
@@ -2847,100 +2868,101 @@ def v31_tests(path, check, arts_dir=None):
         ok &= 0x4E <= picks[-1] <= 0x52 and (len(picks) < 2 or picks[-1] != picks[-2])
     check(ok and len(set(picks)) == 5, 'v3.3 up special lines: all five in 40 picks, never the same twice in a row %s'
           % [hex(p_) for p_ in picks[:10]])
-    # v3.3: held down at the start: descending stairs (spawned 1 + 4), he walks down them (VAR_27 105 in the ride)
-    vm0, g0 = v2_vm(path)
-    import types
-    orig_v2 = v2_vm
-    def run_u_down(lr=1.0):
-        vm_, g_ = orig_v2(path)
-        fns_, _gl = names_of(SRC)
-        vm_.g[4], vm_.g[18], vm_.g[19] = 0x154, 0, 0
-        g_.lr, g_.held = lr, True
-        g_.vars[0x0F000111] = -1.0
-        vm_.call(vm_.func(fns_['cem_u_main']), [])
-        out = []
-        for f in range(1, 40):
-            vm_.call(vm_.func(fns_['cem_u_loop']), [])
-            out.append(g_.vars.get(0x0F00031B))
-        return vm_, g_, out
-    vm_d, g_d, tr_d = run_u_down()
-    check(g_d.spawns[:1] and g_d.spawns[0][1] == 6.0 and g_d.spawns[0][4] == 5.0 and tr_d[30] == 105.0,
-          'v3.3 up special held down: descending stairs (spawn 5: right + down), ridden down (VAR_27 105): %s %s'
-          % (g_d.spawns[:1], tr_d[28:31]))
-    # v3.3: the stick back in the start turns him round once and the stairs with him (VAR_27 + 16)
-    vm_t, g_t = orig_v2(path)
-    fns_t, _gl = names_of(SRC)
-    vm_t.g[4], vm_t.g[18], vm_t.g[19] = 0x154, 0, 0
-    g_t.lr, g_t.held = 1.0, True
-    vm_t.call(vm_t.func(fns_t['cem_u_main']), [])
-    vm_t.call(vm_t.func(fns_t['cem_u_loop']), [])
-    g_t.vars[0x0F000260] = -1.0
-    turns0 = getattr(g_t, 'turns', 0)
-    vm_t.call(vm_t.func(fns_t['cem_u_loop']), [])
-    vm_t.call(vm_t.func(fns_t['cem_u_loop']), [])
-    v27 = g_t.vars.get(0x0F00031B)
-    check(v27 is not None and int(v27) // 16 % 2 == 1, 'v3.3 up special: the stick back in the start turns him and the '
-          'stairs (VAR_27 %s: + 16)' % v27)
-    vm, g, tr = run_u(path, 1, air=True, lr=-1.0)
+    # up / down in the stance picks rising / descending (held from the start, or only late in the stance); after the
+    # first step the stick no longer changes the stairs made
+    for what, stick, param, v27 in (('held down from the start', {0: -1.0}, 5.0, 105.0),
+                                    ('down at frame 10 of the stance', {10: -1.0}, 5.0, 105.0),
+                                    ('down then up again in the stance', {4: -1.0, 12: 1.0}, 1.0, 103.0),
+                                    ('down only after the first step', {SP + 2: -1.0, SP + 3: 0.0}, 1.0, 103.0)):
+        vm, g, tr = run_u(path, RIDE + 2, stick=stick)
+        d = {f: v for f, v, _m, _e, _l in tr}
+        check(g.spawns[:1] and g.spawns[0][4] == param and d.get(RIDE + 1) == v27,
+              'v3.3.3 up special, %s: the stairs (parameter %s), ridden (VAR_27 %s): %s %s'
+              % (what, param, v27, g.spawns[:1], d.get(RIDE + 1)))
+    # the stick back before the first step: he turns round (facing and model) and the stairs go his new way; held back
+    # from the start (a B-reverse) or at frame 8; ground and air, both facings. After the first step: no turn
+    for air in (False, True):
+        for lr in (1.0, -1.0):
+            for what, sx in (('held back from the start', {0: -lr}), ('back at frame 8', {8: -lr, 9: 0.0}),
+                             ('back after the first step', {SP + 3: -lr, SP + 4: 0.0})):
+                vm, g, tr = run_u(path, SP + 6, stickx=sx, air=air, lr=lr)
+                late = 'after' in what
+                nlr = lr if late else -lr
+                sp = g.spawns[0] if g.spawns else None
+                want_x = 0.0 if not air else -4.0 * 0.766044 * nlr
+                ok = sp is not None and sp[4] == (1.0 if nlr > 0 else 2.0) and abs(sp[2] - want_x) < 1e-3
+                ok &= g.lr == nlr and g.turns == (0 if late else 1)
+                ok &= late or ([0x2] in g.postures and g.postures.index([0x2]) > g.postures.index([0x2710]))
+                check(ok, 'v3.3.3 up special %s, facing %+d, %s: %s (facing %+d, model turned %s), the stairs his way '
+                      'from his feet: %s' % ('in the air' if air else 'on the ground', lr, what,
+                                             'no turn' if late else 'turned round', g.lr, [0x2] in g.postures, sp))
+    vm, g, tr = run_u(path, SP, air=True, lr=-1.0)
     sp = g.spawns[0] if g.spawns else None
     check(sp is not None and sp[0] == 8 and sp[1] == 6 and sp[4] == 2.0 and abs(sp[2] - 4 * 0.766044) < 1e-3 and
           abs(sp[3] + 0.5 + 4 * 0.642788) < 1e-3 and [m[1] for m in g.mlog if m[0] == 'change'][:1] == [0x225],
           'up special in the air, facing left: the stairs rising left, passing 0.5 under his feet from 4 behind, motion '
           '0x225: %s' % (sp,))
-    # held through the start: the ride at frame 24 (WalkFast 0xC), building + up (VAR_27 103)
-    vm, g, tr = run_u(path, 40)
+    # held through the start: the ride at frame RIDE (WalkFast 0xC), building + up (VAR_27 103)
+    vm, g, tr = run_u(path, RIDE + 4)
     d = {f: v for f, v, _m, _e, _l in tr}
-    m24 = [t for t in tr if t[0] == 24][0]
-    check(d[10] == 101.0 and m24[2] == 0xC and d[25] == 103.0,
-          'held: the start builds (VAR_27 101: building, no belt), the ride from frame 24 (WalkFast) building + up (103): '
-          '%s / %s / %s' % (d[10], hex(m24[2]), d[25]))
-    # his own walk onto the stairs only at their foot; none once on them (the belt carries him)
-    check(tr[24][3] > 0.8 and tr[24][3] < 0.85, 'ride at the stairs\' foot: his own walk 1.1 x cos 40 = %.3f' % tr[24][3])
-    vm, g, tr = run_u(path, 30, stick={26: -1.0})
-    t27 = [t for t in tr if t[0] == 27][0]
+    mr = [t for t in tr if t[0] == RIDE][0]
+    check(d[SP + 5] == 101.0 and mr[2] == 0xC and d[RIDE + 1] == 103.0,
+          'held: the start builds from frame %d (VAR_27 101: building, no belt), the ride from frame %d (WalkFast) '
+          'building + up (103): %s / %s / %s' % (SP, RIDE, d[SP + 5], hex(mr[2]), d[RIDE + 1]))
+    check(tr[RIDE][3] > 0.8 and tr[RIDE][3] < 0.85, 'ride at the stairs\' foot: his own walk 1.1 x cos 40 = %.3f'
+          % tr[RIDE][3])
+    # down in the ride: the hand-over in two steps
+    P = RIDE + 2
+    vm, g, tr = run_u(path, P, stick={P: -1.0})
+    d = {t[0]: t for t in tr}
+    first = list(g.spawns)
+    vm, g, tr = run_u(path, P + 3, stick={P: -1.0})
+    d.update({t[0]: t for t in tr if t[0] > P})
     new = [sp for sp in g.spawns if sp[0] == 8 and int(sp[1]) == 6 + 256]
-    check(t27[1] == 137.0 and t27[4] == 1.0 and g.turns == 0 and t27[3] == 0.0 and len(new) == 1 and new[0][4] == 13.0,
-          'v3.3.1 stick down in the ride on rising stairs: NEW descending stairs from his feet his way (cemslab code 6 + '
-          '256 x 1, parameter 1 + 4 + 8), building again, down (VAR_27 100 + 1 + 4 + 32 x 1 = 137: the old stairs '
-          'stop), no turn, no own walk: %s, spawns %s' % (t27, new))
-    vm, g, tr = run_u(path, 30, stick={26: -1.0, 28: 1.0})
-    t29 = [t for t in tr if t[0] == 29][0]
-    check(t29[1] == 135.0 and g.turns == 1, 'stick up again (on the new descending stairs): up them (135), turned round: '
-          '%s, turns %d' % (t29, g.turns))
-    vm, g, tr = run_u(path, 34, stick={26: -1.0, 28: 1.0, 30: -1.0})
-    t31 = [t for t in tr if t[0] == 31][0]
-    check(t31[1] == 137.0 and g.turns == 2 and len([sp for sp in g.spawns if sp[0] == 8]) == 2,
-          'down again on the descending stairs: down them (137), turned back, no third stairs: %s, turns %d' %
-          (t31, g.turns))
-    # v3.3.2 (the user: "make facing / opposite of facing direction count as up / down"; "holding forward makes
-    # Cementoss walk faster than the stairs are created"): in the ride the stick toward the way his stairs rise = up,
-    # away = down, both facings; and his control energy (3, the stick's walk) off in the ride once on the stairs
-    import types as _types
+    check(d[P][1] == 137.0 and len(first) == 1 and len(new) == 1 and new[0][4] == 13.0 and g.turns == 0 and
+          d[P + 1][3] == 0.0,
+          'v3.3.3 stick down in the ride on rising stairs: that frame VAR_27 100 + 1 + 4 + 32 x 1 = 137 (the old stairs '
+          'stop), no stairs yet; the next frame the NEW descending stairs at his feet his way (cemslab 6 + 256, '
+          'parameter 1 + 4 + 8); no turn, no own walk: %s, spawns %s' % (d[P], new))
+    vm, g, tr = run_u(path, P + 6, stick={P: -1.0, P + 3: 1.0})
+    t = [x for x in tr if x[0] == P + 4][0]
+    check(t[1] == 135.0 and g.turns == 0, 'v3.3.3 stick up again (on the new descending stairs): up them (135), no '
+          'turn: %s, turns %d' % (t, g.turns))
+    vm, g, tr = run_u(path, P + 8, stick={P: -1.0, P + 3: 1.0, P + 5: -1.0})
+    t = [x for x in tr if x[0] == P + 6][0]
+    check(t[1] == 137.0 and g.turns == 0 and len([sp for sp in g.spawns if sp[0] == 8]) == 2,
+          'v3.3.3 down again on the descending stairs: down them (137), no turn, no third stairs: %s, turns %d'
+          % (t, g.turns))
+    # every stick direction at several points of the ride, both facings: forward = up, back = down, a diagonal by its
+    # horizontal part, never a turn, never a walk
     for lr in (1.0, -1.0):
-        vm, g, tr = run_u(path, 30, stickx={26: -lr}, lr=lr)
-        t27 = [t for t in tr if t[0] == 27][0]
-        new = [sp for sp in g.spawns if sp[0] == 8 and int(sp[1]) == 6 + 256]
-        t30 = [t for t in tr if t[0] == 30][0]
-        check(t27[1] == 137.0 and t30[1] == 137.0 and g.turns == 0 and len(new) == 1 and
-              new[0][4] == (13.0 if lr > 0 else 14.0),
-              'v3.3.2 ride, facing %+d: the stick back = down: new descending stairs from his feet his way (%s), down '
-              '(137), held: still down, no turn: %s' % (lr, new, t30))
-        vm, g, tr = run_u(path, 30, stickx={26: lr}, lr=lr)
-        t27 = [t for t in tr if t[0] == 27][0]
-        check(t27[1] == 103.0 and g.turns == 0 and not [sp for sp in g.spawns if int(sp[1]) == 6 + 256],
-              'v3.3.2 ride, facing %+d: the stick forward = up (as stick up: 103, no turn, no new stairs): %s' % (lr, t27))
-        vm, g, tr = run_u(path, 34, stickx={26: -lr, 28: lr}, lr=lr)
-        t29 = [t for t in tr if t[0] == 29][0]
-        check(t29[1] == 135.0 and g.turns == 1, 'v3.3.2 ride, facing %+d: on the new descending stairs the stick forward '
-              '(his way as the ride began) = up them (135), turned: %s, turns %d' % (lr, t29, g.turns))
+        for at in (RIDE + 2, RIDE + 30, RIDE + 70):
+            for name, (hx, vy) in D.items():
+                vm, g, tr = run_u(path, at + 4, stick={at: vy}, stickx={at: hx * lr}, lr=lr)
+                t = [x for x in tr if x[0] == at + 2][0]
+                new = [sp for sp in g.spawns if int(sp[1]) == 6 + 256]
+                want = WANT[name]
+                if want == 'down':
+                    ok = t[1] == 137.0 and len(new) == 1 and new[0][4] == (13.0 if lr > 0 else 14.0)
+                else:
+                    ok = t[1] == 103.0 and not new
+                ok &= g.turns == 0 and g.lr == lr
+                check(ok, 'v3.3.3 ride, facing %+d, frame %d, stick %s: %s (VAR_27 %s, new stairs %s, turns %d)'
+                      % (lr, at, name, {'down': 'new descending stairs, down them', 'up': 'up (as it was)',
+                                        None: 'nothing'}[want], t[1], new, g.turns))
+        # on the new descending stairs: forward = up them, back = down: never a turn
+        vm, g, tr = run_u(path, P + 6, stickx={P: -lr, P + 3: lr}, lr=lr)
+        t = [x for x in tr if x[0] == P + 4][0]
+        check(t[1] == 135.0 and g.turns == 0, 'v3.3.3 ride, facing %+d: on the new descending stairs the stick forward '
+              '= up them (135), no turn: %s, turns %d' % (lr, t, g.turns))
         # the energy: once off the foot, forward held: energy 3 off every frame, its speed 0 (only the belt carries him)
+        import types as _types
         ops = []
         vm, g = v2_vm(path)
         fns, _gl = names_of(SRC)
         vm.g[4], vm.g[18], vm.g[19] = 0x154, 0, 0
         g.lr, g.held = lr, True
         base_sys = g.sys
-
         far = []
 
         def sys_(self, sid, a, _b=base_sys, _o=ops, _far=far, _lr=lr):
@@ -2951,8 +2973,8 @@ def v31_tests(path, check, arts_dir=None):
             return _b(sid, a)
         g.sys = _types.MethodType(sys_, g)
         vm.call(vm.func(fns['cem_u_main']), [])
-        for f in range(1, 41):
-            if f == 26:
+        for f in range(1, RIDE + 17):
+            if f == RIDE + 2:
                 far.append(1)
             g.vars[0x0F000260] = lr
             del ops[:]
@@ -2960,30 +2982,35 @@ def v31_tests(path, check, arts_dir=None):
         check(ops == [0xc] and abs(g.energy[3][0]) < 1e-6,
               'v3.3.2 ride, facing %+d, forward held on the stairs: his control energy off (%s), its speed 0: the belt '
               'alone carries him (the building\'s speed)' % (lr, ops))
-    # 2 s of building at most: the building bit off from frame 120
-    vm, g, tr = run_u(path, 130)
-    d = {f: v for f, v, _m, _e, _l in tr}
-    # (the loop's first run is in the main's frame: loop call f is the move's frame f + 1)
-    check(d[118] == 103.0 and d[119] == 102.0, 'building stops after 120 frames (2 s): VAR_27 %s at 118, %s at 119'
-          % (d[118], d[119]))
+    # 2 s of building at most from the first step
+    vm, g, tr = run_u(path, SP + 130)
+    built = [f for f, v, _m, _e, _l in tr if v is not None and int(v) % 2 == 1]
+    check(len(built) == 119 and built[0] == SP, 'v3.3.3 building: 2 s from the first step (frames %d - %d)'
+          % (built[0], built[-1]))
     # released in the ride (ground): the stairs stopped (100), 5 frames of end lag, then Wait
-    vm, g, tr = run_u(path, 60, held_until=35)
-    check(vm.changes[-1:] == [[0, 0]] and tr[-1][0] == 35 + 5 and g.vars.get(0x0F00031B) == 100.0,
+    vm, g, tr = run_u(path, RIDE + 40, held_until=RIDE + 11)
+    check(vm.changes[-1:] == [[0, 0]] and tr[-1][0] == RIDE + 11 + 5 and g.vars.get(0x0F00031B) == 100.0,
           'released in the ride on the ground: stopped (100), Wait after 5 frames (frame %d): %s' % (tr[-1][0], vm.changes))
-    vm, g, tr = run_u(path, 60, air=True)
-    check(vm.changes[-1:] == [[0xE, 0]] and tr[-1][0] == 24, 'in the air, the ride\'s start puts him on the stairs '
+    vm, g, tr = run_u(path, RIDE + 20, air=True)
+    check(vm.changes[-1:] == [[0xE, 0]] and tr[-1][0] == RIDE + 1, 'in the air, the ride\'s start puts him on the stairs '
           '(StatusModule 2, 0); if the game finds no ground (still in the air): Fall (not special fall): %s at %d, situ %s'
           % (vm.changes, tr[-1][0], getattr(g, 'situ', None)))
-    vm, g, tr = run_u(path, 60, held_until=35, air=True, land=True)
-    check(vm.changes[-1:] == [[0, 0]] and tr[-1][0] == 40, 'in the air, landed on the stairs: rides; released: the ground '
-          'end (Wait after 5): %s at %d' % (vm.changes, tr[-1][0]))
-    # released in the start: 15 more frames of building, then it ends at the start's cancel or when they're built
-    for rel, last, end in ((5, 18, 23), (20, 33, 34)):
-        vm, g, tr = run_u(path, 60, held_until=rel)
-        built = [f for f, v, _m, _e, _l in tr if v == 101.0]
-        check(tr[-1][0] == end + 5 and max(built) == last,
-              'released at call %d of the start: building through %d (15 frames from the release), the end at %d '
-              '(+5 lag): %d, %d' % (rel, max(built), end, max(built), tr[-1][0]))
+    vm, g, tr = run_u(path, RIDE + 40, held_until=RIDE + 11, air=True, land=True)
+    check(vm.changes[-1:] == [[0, 0]] and tr[-1][0] == RIDE + 16, 'in the air, landed on the stairs: rides; released: '
+          'the ground end (Wait after 5): %s at %d' % (vm.changes, tr[-1][0]))
+    # released in the stance / the start: the stairs still made at SP, 15 frames of building, the end at the ride's
+    # frame (+5 lag)
+    for rel in (5, SP + 6):
+        vm, g, tr = run_u(path, RIDE + 30, held_until=rel)
+        built = [f for f, v, _m, _e, _l in tr if v is not None and int(v) % 2 == 1 and f >= rel]
+        check(g.spawns[:1] == [(8, 6.0, 0.0, 0.0, 1.0)] and 13 <= len(built) <= 15 and tr[-1][0] == RIDE + 5,
+              'v3.3.3 released at frame %d: the stairs still made at %d, %d frames of building after the release / '
+              'the first step, the end at %d (+5 lag)' % (rel + 1, SP + 1, len(built), tr[-1][0] + 1))
+
+
+def v31_tests(path, check, arts_dir=None):
+    fns, gls = names_of(SRC)
+    u333_tests(path, check)
     # the cooldown: 840 frames from the move's end, the up special refused meanwhile, its HUD word
     vm, g = v2_vm(path)
     vm.g[4] = 0x154
@@ -3096,13 +3123,16 @@ def stairs_tests(arts_dir, check):
     r = frame(vm, g, 100)
     r = frame(vm, g, 100)
     check(r[4] == 0.0 and vm.GI('cm_phase') == 1, 'stopped (100): no belt, it stands: %s' % (r,))
-    for _ in range(179):
+    for _ in range(328):
         frame(vm, g)
+    st0 = vm.GI('cm_phase')
+    frame(vm, g)
     st = vm.GI('cm_phase')
     for _ in range(25):
         frame(vm, g)
-    check(st == 2 and g.removed and g.vars.get(0x0F0003DF) == 0.0,
-          'stands 180 frames, then crumbles (collision off) and goes: phase %d, removed %s' % (st, g.removed))
+    check(st0 == 1 and st == 2 and g.removed and g.vars.get(0x0F0003DF) == 0.0,
+          'v3.3.3 stands 330 frames (5.5 s: the user), then crumbles (collision off) and goes: phase %d -> %d, removed %s'
+          % (st0, st, g.removed))
     vm, g = svm(surf=2)
     r = frame(vm, g, 103)
     check([0, f2i(-1.0)] in g.posture and r[2] < 10.0 and r[3] > 2.0, 'rising left (code 2): facing left, the ramp to '

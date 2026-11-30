@@ -8,7 +8,7 @@
   (scale > 1) only in a motion EXPRESSIONS names, and the Wait after an attack (Smash plays it next) holds every plate
   hidden at its bind scale 1 from its first frame;
 - the tracks in vbn order (the joint table's 26 first, as vanilla's: gameplay joints follow the order);
-- up air's head: HeadN's scale peaks at 1 + (Ness's peak - 1) x UAIR_HEAD_GAIN = 1.5; the face, its plates and the
+- up air's upper body (v3.3.3): BustN 1.35 and HeadN 1.35 on top at Ness's peak frame; the face, its plates and the
   helmet (HatN / FaceN) are HeadN's children, so they grow with it (no track of their own scales them back).
 """
 import os
@@ -75,8 +75,17 @@ def main():
           'first frame (no plate)' % (a_jab, a_wait[0]))
     ua = pick('C05AttackAirHi')
     peak = max(max(ua.sample(hashes['HeadN'], f)[2]) for f in range(ua.frames))
-    check(abs(peak - 1.5) < 0.01, 'up air: HeadN scale peak %.3f (Ness\'s 1.16 x gain %.3f about 1)'
-          % (peak, V.UAIR_HEAD_GAIN))
+    bust = [ua.sample(hashes['BustN'], f)[2][0] for f in range(ua.frames)]
+    head = [ua.sample(hashes['HeadN'], f)[2][0] for f in range(ua.frames)]
+    tot = max(b_ * h_ for b_, h_ in zip(bust, head))
+    at = bust.index(max(bust))
+    check(abs(peak - V.UAIR_HEAD_PEAK) < 0.01 and abs(max(bust) - V.UAIR_BUST_PEAK) < 0.01 and abs(tot - 1.8225) < 0.01
+          and at == 7 and head.index(max(head)) == 7 and abs(bust[14] - 1) < 1e-3 and abs(bust[6] - 1) < 1e-3,
+          'v3.3.3 up air: BustN (his chest, arms and head) scale peak %.3f and HeadN\'s own %.3f at frame %d (Ness\'s '
+          'curve: 7 - 13), the head %.3f in all; 1 before and after' % (max(bust), peak, at, tot))
+    under_bust = [n for n, p_, _h in bones if 0 <= p_ < len(names) and names[p_] == 'BustN']
+    check(set(under_bust) >= {'LShoulderN', 'RShoulderN', 'NeckN'}, 'v3.3.3 up air: the shoulders and the neck (and '
+          'so the arms and the head) are BustN\'s children: %s' % under_bust)
     par = {n: names[p] if 0 <= p < len(names) else None for n, p, _h in bones}
 
     def under(b, a):

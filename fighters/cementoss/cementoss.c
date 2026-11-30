@@ -41221,7 +41221,18 @@ int cem_u;              // v3.1: frames of building + 256 x (1 released) + 512 x
                         // + 4096 x (1 turned in the start, v3.3) + 8192 x (1 the stairs he rides descend, v3.3.1)
                         // + 16384 x (his stairs' generation 0 - 7: down in the ride makes new ones, v3.3.1)
                         // + 131072 x (frames the new stairs' code has waited, 0 - 7)
+                        // + 1048576 x (1: v3.3.3, new stairs asked for: the old ones told to stop this frame, the
+                        // new ones spawned the next)
 int cem_u_start() { return 24; }        // AN_ReturnToNormal 0.778 s clip -> real 0.406 s (x2 from 0.033 s) -> 24
+// v3.3.3 (the user: "make the stairs spawn slightly slower and make up special slower so that there's more time to
+// pick the initial direction"; then: "I mean the frame that the stairs begin spawning initially, not the travel or
+// spawn rate"): the stance. The first step spawns on frame cem_u_spawn_at() (was 0), the start's motion played slower to
+// fit (its 24 frames to AN_ReturnToNormal over 24 + 14), the ride from cem_u_ride_at(). The build and ride speeds are
+// v3.3.2's. Before the first step the stick picks: back turns him (and the stairs he will make), up / down rising /
+// descending; from the first step on the way is locked (cem_u_ride_stick)
+int cem_u_spawn_at() { return 14; }
+int cem_u_ride_at() { return cem_u_start() + cem_u_spawn_at(); }
+float cem_u_start_rate() { return (float)cem_u_start() / (float)cem_u_ride_at(); }
 int cem_u_len() { return 49; }          // the montage's whole: 0.817 s real
 int cem_u_build_max() { return 120; }   // 2 s (the user's default)
 int cem_u_more() { return 15; }         // released in the start: three steps' building
@@ -41296,12 +41307,30 @@ void cem_u_tell(int building, int dir)
 // stairs alive) within cem_u_new_wait() frames: the code withdrawn, he walks down the old ones as before
 int cem_u_new_wait() { return 6; }
 
-void cem_u_new_stairs()
+// v3.3.3 (the user: "Up special's stairs going down only works properly with down diagonal input. If done in almost
+// any other way Cementoss gets stuck"; his clip: the new stairs built from where he pressed, he left on the old ones
+// walking in place). v3.3.1 spawned the new stairs at once, and the old ones learn of them only when his VAR_27 carries
+// the new generation, which waits for the spawn's code to be taken (VAR_27 is the spawn's parameter meanwhile): the old
+// stairs' belt carried him on up for those frames, so when the new stairs' floor appeared at the point he pressed, his
+// feet were already above / past its top, out of the executable's hand-over window (feet 1.5 over the new line at
+// most): never put on them, and the old stairs stopped under him (no belt, his walk energy off: walking in place). Now
+// the hand-over is in two steps: the frame he asks, the new generation goes out at once (cem_u_new_ask: VAR_27, the old
+// stairs stop that frame, no belt), and the next frame the new stairs are spawned at his feet as they are then (he no
+// longer moves), their top at his feet: on them from their first frame
+void cem_u_new_ask()
 {
     int gen;
     gen = (cem_u_get(16384, 8) + 1) % 8;
     cem_u_set(16384, 8, gen);
     cem_u_set(8192, 2, 1);
+    cem_u_set(1048576, 2, 1);
+}
+
+void cem_u_new_stairs()
+{
+    int gen;
+    gen = cem_u_get(16384, 8);
+    cem_u_set(1048576, 2, 0);
     cem_u_set(131072, 8, 1);
     if (PostureModuleF(0) > 0)
     {
@@ -41353,63 +41382,64 @@ int cem_u_down()                        // 1: descending stairs (held down at th
     return 0;
 }
 
+// v3.3.3 (the user: "Doing up special while holding the opposite direction should make Cementoss face that direction,
+// as well as the stairs"): the turn is his facing AND his model (PostureModule(0x2710) is reverse_lr alone, vt +0x84:
+// the hits and moves face the new way, the model doesn't turn until update_rot_y_lr, PostureModule(2): v3.1 - v3.3.2
+// turned the stairs and his facing, never his model). Any time before the first step (the stick held back at the start
+// too: from cem_u_main, as a B-reverse), each time the stick is back past cem_u_turn_x() of his way; and up / down there
+// pick rising / descending. From the first step on: nothing (the way locked)
+void cem_u_turn_round()
+{
+    cem_u_set(2048, 2, 1 - cem_u_get(2048, 2));
+    PostureModule(0x2710);              // his facing
+    PostureModule(0x2);                 // his model with it
+}
+
 void cem_u_turn_check()
 {
-    if (cem_ph != 0 || cem_t >= cem_u_start() || cem_u_get(4096, 2))
+    float sy;
+    if (cem_ph != 0 || cem_t >= cem_u_spawn_at())
     {
         return;
     }
     if (WorkModuleF(0, 0x0f000260) * PostureModuleF(0) < cem_u_turn_x())
     {
-        cem_u_set(4096, 2, 1);
-        cem_u_set(2048, 2, 1 - cem_u_get(2048, 2));
-        PostureModule(0x2710);          // he turns round
+        cem_u_turn_round();
+    }
+    sy = WorkModuleF(0, 0x0f000111);
+    if (sy < cem_u_down_y())
+    {
+        cem_u_set(512, 4, 2);
+    }
+    else if (sy > -cem_u_down_y())
+    {
+        cem_u_set(512, 4, 1);
     }
 }
 
-void cem_u_main()
+// v3.3.3: the stairs made (frame cem_u_spawn_at()): under his feet (in the air cem_u_air_drop() under them, starting 4
+// behind him), his way, rising / descending as picked
+void cem_u_spawn_first()
 {
     float lr;
     float x;
     float y;
-    cem_ph = 0;
-    cem_t = 0;
-    cem_u = 512;                        // up the stairs
-    if (WorkModuleF(0, 0x0f000111) < cem_u_down_y())
-    {
-        cem_u = 1024;                   // v3.3: down (descending stairs)
-    }
-    if (PostureModuleF(0) < 0)
-    {
-        cem_u_set(2048, 2, 1);
-    }
     if (cem_u_get(512, 4) == 2)
     {
         cem_u_set(8192, 2, 1);          // v3.3.1: the stairs he rides descend
     }
-    cem_situation();
     lr = PostureModuleF(0);
     x = PostureModuleF(0x1);
     y = PostureModuleF(0x2);
-    if (global18 == 0)
+    if (global18 != 0)
     {
-        MotionModule(0x1, 0x221, 0, 1.0f);
-    }
-    else
-    {
-        MotionModule(0x1, 0x225, 0, 1.0f);
-        // in the air: the stairs pass cem_u_air_drop() under his feet, starting 4 behind him (he lands on them)
         x -= 4.0f * cem_u_cos() * lr;
         y -= cem_u_air_drop() + 4.0f * cem_u_sin();
         if (cem_u_down())
         {
             y += 8.0f * cem_u_sin();    // descending: its top 4 behind and above, the line still under his feet
         }
-        KineticModule(0x11, 0x3, 0, 0);
-        cem_set_speed(0, 0);
     }
-    cem_u_tell(1, cem_u_get(512, 4));
-    cem_sound(cem_vc_u());              // v3.2: his voice as the stairs start
     if (lr > 0)
     {
         cem_spawn(8, 6, x, y, (float)(1 + 4 * cem_u_down()));
@@ -41418,6 +41448,30 @@ void cem_u_main()
     {
         cem_spawn(8, 6, x, y, (float)(2 + 4 * cem_u_down()));
     }
+}
+
+void cem_u_main()
+{
+    cem_ph = 0;
+    cem_t = 0;
+    cem_u = 512;                        // up the stairs
+    if (PostureModuleF(0) < 0)
+    {
+        cem_u_set(2048, 2, 1);
+    }
+    cem_u_turn_check();                 // v3.3.3: held back / down from the start (a B-reverse): at once
+    cem_situation();
+    if (global18 == 0)
+    {
+        MotionModule(0x1, 0x221, 0, cem_u_start_rate());
+    }
+    else
+    {
+        MotionModule(0x1, 0x225, 0, cem_u_start_rate());
+        KineticModule(0x11, 0x3, 0, 0);
+        cem_set_speed(0, 0);
+    }
+    cem_sound(cem_vc_u());              // v3.2: his voice as the stairs start
     func_78(cem_u_loop);
 }
 
@@ -41463,17 +41517,26 @@ float cem_u_rise_lr()                   // (the way his first stairs rise, his w
     return cem_u_slr();
 }
 
+// v3.3.3 (the user: "make the stairs ignore horizontal input after being made", then "Forward input should do the same
+// thing as up input and vice versa", back = down, and "Diagonals should prefer the facing direction input"): in the
+// ride forward (his way, fixed for the ride) is up and back is down; any stick with a horizontal part past
+// cem_u_hdead() goes by that part (forward-down = up, back-up = down), else by its vertical part; the stick never turns
+// him nor walks him (his speed is the ride's alone). Returns -1 / 1 by the horizontal part, else the stick's Y
+float cem_u_hdead() { return 0.3f; }
+
 float cem_u_ride_stick()
 {
-    float sy;
     float a;
-    sy = WorkModuleF(0, 0x0f000111);
     a = WorkModuleF(0, 0x0f000260) * cem_u_rise_lr();
-    if (cem_abs(a) > cem_abs(sy))
+    if (a > cem_u_hdead())
     {
-        return a;
+        return 1.0f;
     }
-    return sy;
+    if (a < -cem_u_hdead())
+    {
+        return -1.0f;
+    }
+    return WorkModuleF(0, 0x0f000111);
 }
 
 int cem_u_loop()
@@ -41487,6 +41550,10 @@ int cem_u_loop()
     }
     cem_t += 1;
     cem_u_turn_check();
+    if (cem_ph == 0 && cem_t == cem_u_spawn_at())
+    {
+        cem_u_spawn_first();            // v3.3.3: the first step, the way locked from here
+    }
     b = cem_u_get(1, 256);
     dir = cem_u_get(512, 4);
     if (ControlModule(0x2712, 0x1) == 0 && cem_u_get(256, 2) == 0)
@@ -41500,13 +41567,17 @@ int cem_u_loop()
     }
     if (cem_ph == 0)
     {
+        if (cem_t < cem_u_spawn_at())
+        {
+            return 0;                   // v3.3.3: the stance (no stairs yet)
+        }
         if (b < cem_u_build_max())
         {
             b += 1;
             cem_u_set(1, 256, b);
         }
         cem_u_tell(b < cem_u_build_max(), 0);
-        if (cem_t >= cem_u_start())
+        if (cem_t >= cem_u_ride_at())
         {
             if (cem_u_get(256, 2))
             {
@@ -41536,19 +41607,22 @@ int cem_u_loop()
         }
         sy = cem_u_ride_stick();
         cem_u_new_check();
-        if (sy < -0.5f && dir != 2 && cem_u_get(8192, 2) == 0 && cem_pend == 0 && cem_var(24) < 0.5f)
+        if (cem_u_get(1048576, 2))
+        {
+            cem_u_new_stairs();         // v3.3.3: the old stairs stopped last frame: the new ones at his feet now
+        }
+        else if (sy < -0.5f && dir != 2 && cem_u_get(8192, 2) == 0 && cem_pend == 0 && cem_var(24) < 0.5f)
         {
             dir = 2;                    // v3.3.1: new descending stairs ahead (he keeps his way)
             cem_u_set(512, 4, dir);
-            cem_u_new_stairs();
+            cem_u_new_ask();
             b = 0;                      // built for cem_u_build_max() frames more
             cem_u_set(1, 256, b);
         }
         else if (sy > 0.5f && dir != 1 || sy < -0.5f && dir != 2)
         {
-            dir = 3 - dir;
-            cem_u_set(512, 4, dir);
-            PostureModule(0x2710);      // he turns to face the way he walks (0x2711 / 0x2712 would set left / right)
+            dir = 3 - dir;              // up / down the stairs he is on: the belt's way (v3.3.3: never a turn, the
+            cem_u_set(512, 4, dir);     // user: the stick neither turns him nor walks him in the ride)
         }
         if (b < cem_u_build_max())
         {

@@ -1522,7 +1522,7 @@ int st_steps() { return 24; }
 float st_ds() { return 5.5f; }          // a step along the line: 24 x 5.5 = 132 = 120 frames of building at 1.1
 float st_max() { return 132.0f; }
 float cs_belt() { return 1.1f; }        // = cementoss.c cem_stairs_push(): his walk speed a frame, along the stairs
-int st_stay() { return 180; }           // 3 s (the user's default)
+int st_stay() { return 330; }           // v3.3.3: 5.5 s (the user: "adjust the stair despawn time to 5.5s"; was 3 s)
 float st_cos() { return 0.76604444f; }  // 40 degrees
 float st_sin() { return 0.64278761f; }
 int st_state;           // 1 building + 2 x direction (his VAR_27 - 100, the last one read; v3.3: + 16 turned round)

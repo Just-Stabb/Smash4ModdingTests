@@ -24,7 +24,8 @@ scripts (every number one constant below):
 motions:
 - his attack / damage / KO faces: MHUR's alternate eye plates by motion (EXPRESSIONS below);
 - neutral air / up air: centred on his own middle (CENTRED below);
-- up air: Ness's head scale (his HeadN scale track, frame for frame) on his HeadN, v3.3.2 x UAIR_HEAD_GAIN about 1;
+- up air: Ness's head scale curve (his HeadN scale track, frame for frame) on his BustN (peak UAIR_BUST_PEAK) and HeadN
+  (peak UAIR_HEAD_PEAK, on top: v3.3.3);
 - v3.3.2: every face / type bone keyed in every motion (body and result): at its bind where the motion doesn't key it.
 """
 import os
@@ -41,8 +42,25 @@ JAB3_KBG = 160
 UAIR_DELAY = 6                   # cem_uair_startup_add: frames added to the up air's wind-up (the user: "more than 3")
 UAIR_WINDUP = 8                  # the up air's hit frame (the wind-up's end)
 UAIR_KB = 0.8
-UAIR_HEAD_GAIN = 3.125           # v3.3.2 (the user: "the head barely grows"): Ness's HeadN scale s -> 1 + (s - 1) x this
-                                 # (his peak 1.16 -> 1.5)
+# v3.3.3 (the user: "make Cementoss's upper body larger during up air, like ness during up air. His head may still be
+# too small"): Ness's up air scales his HeadN alone (frames 7 - 13: NESS_UAIR_HEAD, peak 1.16 at 7, back to 1 at 14;
+# his other bones 1). Cementoss now scales his upper body with that curve's shape and timing: BustN (the chest: the
+# shoulders, arms, neck and head are its children) peaking at UAIR_BUST_PEAK, and his HeadN on top of it peaking at
+# UAIR_HEAD_PEAK more (its own scale: the head x 1.35 x 1.35 = 1.82 at the peak; v3.3.2's HeadN alone 1.5). The face,
+# its plates, HatN and FaceN are HeadN's children (they follow). s -> 1 + (s - 1) x (peak - 1) / (1.16 - 1)
+NESS_UAIR_HEAD = {7: 1.16, 8: 1.158, 9: 1.15, 10: 1.126, 11: 1.088, 12: 1.046, 13: 1.013}   # vanilla Ness, rounded
+UAIR_BUST_PEAK = 1.35
+UAIR_HEAD_PEAK = 1.35
+
+
+def uair_scale(ness_s, peak):
+    return 1.0 + (ness_s - 1.0) * (peak - 1.0) / (max(NESS_UAIR_HEAD.values()) - 1.0)
+
+
+def uair_head_total(frame):
+    """the head's whole scale at a motion frame (BustN's x HeadN's own)"""
+    s = NESS_UAIR_HEAD.get(int(frame), 1.0)
+    return uair_scale(s, UAIR_BUST_PEAK) * uair_scale(s, UAIR_HEAD_PEAK)
 DTHROW_ANGLE = 30
 DTHROW_KBG = 120
 # v3.3.2 (the user: "reduce the knockback some on down throw but make it do more damage. Currently it KO's around 70% when
@@ -58,9 +76,23 @@ JAB3_FIN_KBG = 190
 DAIR_LINK_ANGLE = 365
 DAIR_SWEET_SIZE = 1.4
 DAIR_SELF_STOP = 14
+# v3.3.3 (the user: the sweetspot on the LEGS, thighs to knees, sending up and bouncing him; the sourspot from the feet /
+# ankles up to the knee, a weak spike, no bounce). v3.0 - v3.3.2's chop (cementoss_borrow.DAIR): the sweetspot on the
+# thighs AND the shins (joints 4 / 8 LLegJ / RLegJ r 3.6, 5 / 9 LKneeJ / RKneeJ r 2.6, x 1.4: down to the ankle), the
+# sourspot only on the feet (6 / 10 LFootJ / RFootJ). Hitbox bones are joint ids (model.jtb: 4 LLegJ, 5 LKneeJ,
+# 6 LFootJ, 7 LToeN, 8 RLegJ, 9 RKneeJ, 10 RFootJ), offsets along the bone's X (toward its child). Now (joint, offset,
+# base radius): the sweetspot IDs 0 - 3 on the thighs only (3.6 long: by the hip and by the knee), each x
+# DAIR_SWEET_SIZE as before; the sourspot IDs 4 - 5 (the move's six IDs kept: no ID past 5 is known to work) on the
+# shins (4.36 long) 3.4 down with radius 3.0: from 0.4 under the knee to past the ankle (the foot, 1.85 under it).
+# The spheres overlap round the knee, where the lower ID wins (the sweetspot reaches 1.6 under the knee; the rest of
+# the shin, the ankle and the foot are sourspot)
+DAIR_SWEET = [(4, 1.0, 2.6), (8, 1.0, 2.6), (4, 2.4, 2.0), (8, 2.4, 2.0)]
+DAIR_SOUR = [(5, 3.4, 3.0), (9, 3.4, 3.0)]
+DAIR_CHOP = 14
 PUMMEL_SPEED = 1.6
 PUMMEL_SIZE = 6.0
 THROW_N = 0x1A                   # ThrowN's joint (his Throw_Applier's bone)
+HEAD_J = 0x13                    # HeadN's joint (model.jtb)
 
 EXTRA_DEFAULTS = {'HitBits': 0x3F, 'Unk41': 0, 'CollisionPart': 0xF, 'NoScale': 0, 'Shieldable': 1, 'Reflectable': 0,
                   'Absorbable': 0, 'Rehit': 0, 'IgnoreInvuln': 0, 'HitAllStates': 0, 'FacingRestrict': 3,
@@ -126,6 +158,21 @@ def scripts(gin, gout):
             sc.append(C('Set_Frame_Duration', Speed=1.0))
             continue
         sc.append(c)
+    # v3.3.3: its hitbox (on HeadN) grows with his head: its size x the head's whole scale on its first frame, then
+    # each frame after Change_Hitbox_Size to that frame's (the hitbox's motion frames 8 - 11, WAIT 4 at rate 1)
+    sc2, hid = [], None
+    for c in sc:
+        if is_hit(c) and int(BR.get_p(c, 'Bone')) == HEAD_J:
+            base = float(BR.get_p(c, 'Size'))
+            BR.set_p(c, 'Size', round(base * uair_head_total(UAIR_WINDUP), 3))
+            hid = int(BR.get_p(c, 'ID'))
+        elif c.name == 'WAIT' and hid is not None:
+            for k in range(1, int(float(c.params[0]))):
+                sc2.append(C('WAIT', Frames=1.0))
+                sc2.append(C('Change_Hitbox_Size', ID=hid, Size=round(base * uair_head_total(UAIR_WINDUP + k), 3)))
+            c, hid = C('WAIT', Frames=1.0), None
+        sc2.append(c)
+    sc = sc2
     put('attackairhi', [C('Set_Frame_Duration', Speed=(UAIR_WINDUP + UAIR_DELAY) / float(UAIR_WINDUP))] + sc)
     # down throw
     for c in S('throwlw'):
@@ -145,13 +192,26 @@ def scripts(gin, gout):
         put(n, [C('Set_Frame_Duration', Speed=round(1.0 / JAB_SPEED, 4))] + list(sc))
     # down air
     fr, sc = 0.0, []
+    chop = [c for c in S('attackairlw') if is_hit(c)]
+    tmpl = {'sweet': [c for c in chop if int(BR.get_p(c, 'ID')) == 0][-1],
+            'sour': [c for c in chop if int(BR.get_p(c, 'ID')) == 4][-1]}
     for c in S('attackairlw'):
         if c.name == 'FRAME':
             fr = float(c.params[0])
-        if is_hit(c) and fr < 14:
+        if is_hit(c) and fr < DAIR_CHOP:
             BR.set_p(c, 'Angle', DAIR_LINK_ANGLE)
-        if is_hit(c) and fr >= 14 and int(BR.get_p(c, 'ID')) <= 3:
-            c = extra(c, Size=round(float(BR.get_p(c, 'Size')) * DAIR_SWEET_SIZE, 3), SelfHitstopFrames=DAIR_SELF_STOP)
+        if is_hit(c) and fr >= DAIR_CHOP:
+            if int(BR.get_p(c, 'ID')) != 0:
+                continue                            # v3.3.3: the chop's hitboxes made again from its ID 0 / 4
+            for i, (j, x, r) in enumerate(DAIR_SWEET + DAIR_SOUR):
+                sweet = i < len(DAIR_SWEET)
+                over = dict(ID=i, Bone=j, X=x, Y=0.0, Z=0.0)
+                if sweet:
+                    sc.append(extra(tmpl['sweet'], Size=round(r * DAIR_SWEET_SIZE, 3), SelfHitstopFrames=DAIR_SELF_STOP,
+                                    **over))
+                else:
+                    sc.append(extra(tmpl['sour'], Size=r, **over))
+            continue
         sc.append(c)
     put('attackairlw', sc)
     # pummels
@@ -339,14 +399,21 @@ def motions(bin_, bout, ness_pac, ness_vbn, his_vbn):
         if name.endswith('C05AttackAirHi.omo'):
             o = omo.Omo(data)
             assert o.frames == no.frames, (o.frames, no.frames)
-            smp = [o.sample(hh, f) for f in range(o.frames)]
-            scl = [tuple(1.0 + (c - 1.0) * UAIR_HEAD_GAIN for c in no.sample(nh, f)[2]) for f in range(o.frames)]
-            UF._node(o, hh, np.array([s[0] for s in smp]), np.array([s[1] for s in smp]), np.array(scl))
-            new = o.nodes.pop()
-            o.nodes[[k for k, nd in enumerate(o.nodes) if nd[1] == hh][0]] = new
+            ns = [no.sample(nh, f)[2][0] for f in range(o.frames)]
+            assert all(abs(ns[f] - NESS_UAIR_HEAD.get(f, 1.0)) < 2e-3 for f in range(o.frames)), ns[:16]
+            for bone, peak in (('HeadN', UAIR_HEAD_PEAK), ('BustN', UAIR_BUST_PEAK)):
+                bh = hashes[bone]
+                smp = [o.sample(bh, f) for f in range(o.frames)]
+                scl = [tuple(uair_scale(c, peak) for c in no.sample(nh, f)[2]) for f in range(o.frames)]
+                UF._node(o, bh, np.array([s[0] for s in smp]), np.array([s[1] for s in smp]), np.array(scl))
+                new = o.nodes.pop()
+                at = [k for k, nd in enumerate(o.nodes) if nd[1] == bh]
+                if at:
+                    o.nodes[at[0]] = new
+                else:
+                    o.nodes.append(new)
+                print('C05AttackAirHi: %s scale with Ness\'s HeadN curve, peak %.3f' % (bone, max(max(s) for s in scl)))
             data = o.encode()
-            print('C05AttackAirHi: HeadN scale from Ness\'s x %.3f (peak %.3f)' % (UAIR_HEAD_GAIN,
-                                                                                  max(max(s) for s in scl)))
         key = name.split('Main', 1)[-1][:-4] if 'Main' in name else ''
         ex = expression_of(key)
         if ex:
