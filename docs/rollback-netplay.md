@@ -846,9 +846,91 @@ first battle logic step after a battle seed until the battle world idles for a m
 
   The RNG and the step pattern agree over the whole match, so none of this changed the play. It looks like
   pre-battle history: things that have been running since the stage loaded, or effects, the camera, the UI.
-- **Being identified** (agent, 2026-11-30): the owner of each range, from heap headers and vtables. This also says
-  whether any of it could matter on stages whose gimmicks move collision. Then a gameplay checksum (fighters,
-  articles / items, timer, RNG, moving collision) for desync detection, as patch 0004.
+- **Identified:** see the next section. None of it is battle state, and the battle state isn't in the checksum's
+  regions at all.
+
+### Phase 1, run 2: what differs, and what the checksum missed (2026-11-30)
+
+Read from C4's and C5's dumps (frames 0 and 1800) with the heaps' own block lists, the vtables and the code that
+references each address (vanilla v288). Scripts: `$S/p1g/` (`heapwalk.py`, `blkdiff.py`, `datadiff.py`, `exe.py`).
+
+**The battle objects are not in the region set.** No vtable of any battle-object module (fighter PostureModule
+`0x10129264`, StatusModule `0x1012D42C`, KineticModule `0x1012C5C0`, ControlModule `0x1012B30C`, HitModule `0x10107774`,
+the one MotionModule class `0x1010A3EC`, the DamageModule classes) occurs anywhere in the dumped regions. The managers are
+outside them, at the same addresses in both runs (boot allocations):
+
+| global | value | what |
+|---|---|---|
+| `[0x1035184C]` | `0x12B15040` | the object holder: fighter, weapon, category 2 / 3 and item managers |
+| `[0x102F7024]` | `0x19A72540` | FighterManager (in the 2 MiB heap `0x19A00000`, which phase 0 took for NU graphics) |
+| `[0x102F7DB4]` | `0x12B14340` | the ground manager (stage collision) |
+| `[0x102F7020]` | `0x12B153C0` | the stage manager |
+| `[0x10352470]` / `[0x10353CA4]` | `0x12B14580` / `0x1169A000` | the camera manager / the effect manager |
+
+So 0003's memory checksum never saw a fighter. The only battle state it held was the RNG (and the game speed in
+`.data`), which is why the RNG, not the checksum, proved that the runs repeated. Phase 2's snapshot set has to add the
+root heap's object memory (to measure: where the managers' entries live).
+
+**What each differing range is.**
+
+| region | what differs | what it is | evidence |
+|---|---|---|---|
+| `sub1` `0x11A78500` (8 MiB) | 925,688 words, all of it | **free memory**: the heap has no used block during the battle (EXPH header, one free block of 0x7FFF98); the bytes are from before the battle | MEMExpHeap block list (header `+0x40` free list, `+0x48` used list; blocks `{attr, size, prev, next, 'UD' / 'FR'}`, data at `+0x14`) |
+| `sub2` `0x12D2FF80` (0x1C2000) | 387 words | **free memory**: every differing word is in the heap's free block; all 209 (frame 0) / 213 (1800) used blocks are equal, at the same addresses | same |
+| `heap` `0x47E00000` (60 MiB) | 77,916 / 63,520 words in 26 of 5,172 used blocks | **the effect heap (eft particles)**, not a battle heap: 60 MiB is the modpack's effect heap size (`tools/effect_heap_patch.py`, getter `0x02010B08`), it's created by the effect manager's `0x032EF7D4` (call at `0x032EF824`), and its allocator object (`0x486FD380`) points at the effect manager `+0x20` | the 5,172 used blocks have the same addresses and sizes in both runs; only these differ: |
+| | `0x47E45A80`, `0x47F71580` (0x280 each) | eft's two views (TV and GamePad, it seems): a view and projection matrix, a buffer index, three buffers | the matrices are equal at frame 1800; at frame 0 one differs (the camera before the battle: rotation 3.5 degrees, x -6.72 vs -6.87) |
+| | `0x47E45F00` / `0x47EA9C00` / `0x47F0D900` (0x63C00 each) and `0x47F71A00` / `0x48055300` / `0x48138C00` (0xE3800 each) | eft's per-frame draw buffers, three of each: little-endian floats (GPU uniform blocks) and big-endian (the CPU side) | the current buffer is index 1 in C4 and 2 in C5 (`+0x224` of the view object): it counts frames drawn since the heap was made, before the battle. The parent's matrix at `0x47F8D854` is a stale copy in one of these |
+| | `0x48511880` (500 x 0x158), `0x485C9380` (500 x 0x80), `0x485B9880` / `0x485C1600` (500 x 0x10) | eft's emitter records, each pointing into the current draw buffer | the pointers differ by the buffer index; the values by the particles' history |
+| | `0x485E7300` (0x115580) | eft's particle array (positions, ages) | particles and emitters from before frame 0 (likely the stage's ambient effects and the entry), and eft's own random state |
+| | `0x48F5A300`, `0x486FD380` and 4 more 0x40-byte objects | eft's GPU command buffers and their allocator | pointers into the eft heap's other blocks, shifted by 0xC000 / 0x2C000: its allocations before the battle |
+| `data` | 62 ranges, 207 words (frame 0; 57 / 200 at 1800) | 0x1033BDAC, 0x1054DCC0, 0x1054E740, 0x1054F190 UI layout (`0x0288xxxx`-`0x0292xxxx`: portraits, stock icons, BGM info); 0x10423114, 0x1056E2DC flx UI runtime (`0x032CBxxx`); 0x10341094 the menu scene sequence (`TitleSequenceScene` / `MenuSequenceScene`, `0x02ABAxxx`); 0x10446610-0x10446B24, 0x1057B624-0x1057B9A8 sound (NUSound2, `0x0367xxxx`-`0x0369xxxx`: counters at 3 a frame since boot) and 0x10491AE4 (after `nus::DeviceUpdateThread`'s thread object); 0x1042E718 lens flare, 0x10578660-0x1057898C, 0x1042F188 the post-process / refraction renderer (`0x0345xxxx`); 0x105014B0-0x1050197C statics of other stages' classes (Halberd, Corneria, Galaxy, Jungle code, `0x023Cxxxx` / `0x0257Dxxx`); 0x1041D21C the stage loader's allocations (`0x03165xxx`); 0x1057691C-0x10577120 heap pointers set at boot (`0x033FA318`); 0x105A4E64, 0x105A58B4 Pia (network library); 0x1048C258 the UI script runtime (`0x03221628`, the Key object's code) | 45 of the 65 ranges don't change during the battle in either run (pre-battle residue); the ones that do are sound, UI, render and the singleton below |
+| `data` | 0x10470D0C, 0x10470D20 | the **battle singleton** `0x10470D00` (returned by `0x02FFFB4C`; .bss from 0x10470D00 on): `+0x14` counts battle frames (4 at session frame 0 in both), `+0x1C` the game speed (1.0), `+0x20` counts frames too but started one frame earlier in C5 (9 vs 10 at frame 0), `+0xC` a constant that differs | the stage's update rate comes from `+0x1C` (`0x02FFA104`). What `+0x20` and `+0xC` feed isn't known |
+| `cave` | 7 words in `0x04BE0C38`-`0x04BE5D24` | the modpack's frame ticks of the camera-effect, screen-colour, outline, mesh-visibility and outline-shell caves (`tools/camera_effect_cave.py` and the others' spaces): +1800 in 1800 frames in both runs, 627 apart | counted from before the battle, ticked from the effect manager's update (`0x032EFB78`); presentation |
+
+**So: no gameplay state differs in the dumps**, and none could have, since none is in them. Every differing word is free
+memory, presentation (eft, UI, sound, render, the modpack's visual caves) or a counter that started before the battle.
+The one open item is the battle singleton's `+0x20` / `+0xC`: they are battle-module globals whose users weren't traced.
+
+**Pre-battle history, and what it means for netplay.**
+- *The effect heap* (eft) keeps particles, emitters and a buffer index from before the battle, so it differs from frame
+  0 and stays different. It's presentation: nothing in the battle reads particle state (hitboxes, positions and the
+  RNG agree). For phase 2: **leave it out of snapshots**, and suppress (or re-issue only once) effect requests during
+  re-simulated frames, as rollback games do with particles. The effect manager's instance pool and handle serial
+  (`+0x1540`, `+0xB4`) are a separate question: fighters keep effect handles in their variables, so they may need to be
+  in the snapshot or normalised at the battle start (to check in phase 2).
+- *The camera* before the battle differs (frame 0); at frame 1800 it's equal. Presentation either way.
+- *The stage.* A stage part's animation frame is `[[player + 0xC] + 0x24]` of each model's motion player (`model + 0xF4`),
+  set to 0.0 when the stage loads (`0x0315A970` from the stage's init, `docs/sm4sheasystageeditor.md` "Keyframes") and
+  advanced only by the stage's update: stage vt `+0x2C` (`0x03164E24`, vtable at stage `+0x111C`), called once per
+  battle step from `0x02FF4EDC` (`0x03164B80`) with the rate `[0x10470D00 + 0x1C] x [singleton 0x104D162C + 0x1910] x
+  [+0x1914] x [stage manager + 0xFC]`, stored at `[stage manager + 0xF8]`. No clock is involved. Rigged collision
+  follows the parts' joints, and the ground manager carries it. So moving platforms are deterministic **if** the
+  number of stage updates between the stage's load and the session's first frame is the same on both PCs. The battle
+  singleton's `+0x20` (one frame apart in C4 / C5) shows that something before the session can be off by a frame, so
+  this needs the test: run 3 plays Kongo Jungle 64 (moving platforms, the barrel) and the G line's `ground` field
+  compares every collision vertex from frame 0. If it differs, the fix is to normalise at the battle start (both sides
+  run the countdown in lock step, or the stage's frames are set from the session frame), not to snapshot it.
+- *Free heap memory* (`sub1`, `sub2`'s tail) needs nothing: a snapshot can leave it out, or include it and restore it,
+  since nothing reads it.
+
+**The gameplay checksum (patch 0004).** `cemu/README.md`, "Gameplay checksum (0004)": a G line per checksum with the
+RNG, the game speed, each fighter (kind, status, motion kind and frame, position, facing, kinetic energies, damage,
+shield), the weapons, items and category 2 / 3 objects, and the stage's collision (grounds on, vertices, handles), read
+through `[0x1035184C]` and `[0x102F7DB4]`; no addresses in it. V lines decode it. `compare_checksums.py` compares G
+lines and treats F differences as expected when both logs have them. **Not shown yet: that the G lines are equal in
+C4 / C5**: those runs had no 0004, and their dumps don't hold the fighters. Run 3 shows it.
+- Not in it yet: **stocks / score and the match timer.** They're not in `.data` (searched: no word changes by 1800 or
+  30.0 over frames 0-1800), so they're in the FighterManager / FighterEntry (`[0x102F7024]`, `+0x24 + 4 x entry`) or
+  another root-heap object; run 3's dumps (`g_fightermgr`, `g_fighterentry<i>`, at frames 0, 1800 and 3600) give the
+  bytes to find them. A desync in either would show in the fighters' fields first.
+
+**Run 3** (`docs/rollback-phase1.md`): C6 / C7 replay the Battlefield tape with 0004 (C7 against C6), C8 records a match
+on Kongo Jungle 64 and C9 replays it against C8. Gameplay-only dumps at frames 0, 1800 and 3600.
+
+**Unproven:** that every field 0004 reads is the right one in a running game (read from code, not yet seen in memory:
+the dumps had no fighter); that the categories 2 / 3 are what they seem; that nothing outside the G fields (stocks, the
+timer, a fighter's WorkModule variables, hit records, the effect handles) diverges without moving a G field; that the
+stage's frame restarts the same way on two PCs.
 
 ## Risks (known now)
 

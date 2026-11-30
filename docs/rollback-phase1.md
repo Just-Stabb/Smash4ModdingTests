@@ -142,3 +142,40 @@ before the battle (the stage's background, effects, the camera, the UI); they di
 is being named from the game's code, and a checksum of just the gameplay (fighters, items, timer, random numbers) is
 being added for comparing two PCs.
 
+
+What the snapshots showed: everything that differs is either memory nothing uses (left over from before the match),
+or things you see and hear but that don't change the fight: the particle effects, sound, menus and the HUD, and the
+camera before the match starts. The fighters themselves weren't in the snapshots at all, so the new build adds a
+second checksum made only of the fight: each fighter's position, speed, damage, shield, action and animation frame,
+the projectiles and items, the random numbers and the stage's floors and platforms.
+
+## Run 3: C6 to C9 (the fight's own checksum, and a stage with moving platforms)
+
+Get the newest build the same way as before (Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`).
+`patches-applied.txt` must list `0004-smash4-rollback-gameplay-checksum.patch` too. The .bat files `C6_replay.bat`,
+`C7_replay.bat`, `C8_record.bat` and `C9_replay.bat` come with it (or from this repository's `cemu/phase1/` folder). Same settings as before; keep
+`tape_C1.bin` and the C1 to C5 files where they are.
+
+1. **C6: replay the Battlefield tape.** Double-click `C6_replay.bat`. Set up the same match as in C1 (Battlefield, DK
+   vs a level 9 CPU Mario, 1 minute, items off) and don't touch the controller once it starts. Back at the main menu,
+   wait about a minute, close Cemu.
+2. **C7: replay it again.** `C7_replay.bat`, exactly as C6.
+3. **C8: record a new match on Kongo Jungle 64.** `C8_record.bat`. Same rules and characters, but on **Kongo Jungle
+   64**, and play it yourself. Stand on the moving platforms now and then, and go into the barrel under the stage once
+   if you can. Back at the main menu, wait about a minute, close Cemu.
+4. **C9: replay the Kongo Jungle 64 tape.** `C9_replay.bat`: set up the same match as in C8 and don't touch the
+   controller.
+
+Each session saves three small snapshots of the fighters, items and the stage (a few MB each, at the start, at 30
+seconds and at the end).
+
+**Send back:** every `C6_` to `C9_` file (probe log, checksum log, `log.txt` and the `smash4_dump_` files), zipped.
+Also say whether DK did what you did in C9, and anything odd. The tape `tape_C8.bin` isn't needed.
+
+**What it decides:**
+- C6 = C7 and C8 = C9 in the fight's checksum: the matches repeat exactly, including the moving platforms and the
+  barrel, so a recorded match and its replay are the same game. That closes phase 1 on one PC (two PCs come with
+  the netplay phases).
+- A difference on Kongo Jungle 64 only in the stage's part: the platforms' timing depends on what happened before the
+  match (loading), and has to be lined up at the start of each netplay match.
+- A difference in a fighter: the first frame and the values that differ name the next thing to fix.

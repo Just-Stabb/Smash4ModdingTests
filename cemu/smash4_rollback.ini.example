@@ -1,4 +1,4 @@
-# Smash 4 rollback settings for the patched Cemu (cemu/README.md, "Determinism (0003)").
+# Smash 4 rollback settings for the patched Cemu (cemu/README.md, "Determinism (0003)" and "Gameplay checksum (0004)").
 # Copy this file next to Cemu.exe as smash4_rollback.ini and remove the # in front of the lines you want.
 # One NAME=value per line; the same names as the environment variables (a variable set in the command prompt wins).
 # Delete or rename the file to go back to normal play.
@@ -18,3 +18,10 @@
 # checksums every N frames (1 with a tape unless set); compare with an earlier run's log as the game runs
 #CEMU_SMASH4_CHECKSUM=1
 #CEMU_SMASH4_CHECKSUM_REF=C1_smash4_checksums.log
+
+# the gameplay checksum (0004): a G line with each checksum (on unless 0), V lines (decoded values) every N frames;
+# dumps (CEMU_SMASH4_DUMP_AT) of the gameplay objects only, a few MB instead of 85
+#CEMU_SMASH4_GAMEPLAY=1
+#CEMU_SMASH4_GAMEPLAY_VALUES=60
+#CEMU_SMASH4_DUMP_AT=0,1800,3600
+#CEMU_SMASH4_DUMP_GAMEPLAY=1

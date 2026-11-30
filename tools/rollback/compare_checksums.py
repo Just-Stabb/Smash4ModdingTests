@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""Compare two Smash 4 determinism runs (Cemu patch 0003, docs/rollback-phase1.md).
+"""Compare two Smash 4 determinism runs (Cemu patches 0003 / 0004, docs/rollback-phase1.md).
 
 Two checksum logs (smash4_checksums.log):
     compare_checksums.py A_smash4_checksums.log B_smash4_checksums.log
-  reports, per session, the first frame whose checksum differs, which regions differ there, and (from the logs'
-  B lines) which 64 KiB blocks differ, as address ranges with the region they're in. Exit 0: every frame both logs
-  have is equal; 1: a difference; 2: bad input.
+  reports, per session, the first frame whose memory checksum (F lines) differs, which regions differ there, and (from
+  the logs' B lines) which 64 KiB blocks differ, as address ranges with the region they're in. With 0004's gameplay
+  checksum (G lines) in both logs it then compares those: the first frame whose G line differs, the fields that differ
+  (f<i> a fighter, wp / it / c2 / c3 the other objects, ground the stage's collision, rng, speed) and the decoded values
+  (V lines) both logs have at or before that frame.
+  Exit 0: the runs played the same battle (with G lines in both: every G line both logs have is equal, whatever the
+  memory does; without: every F line is equal); 1: a difference; 2: bad input. --memory makes F differences count
+  with G lines too.
 
 Two dumps (smash4_dump_s<session>_f<frame>.bin):
     compare_checksums.py A.bin B.bin
   reports the byte ranges that differ, mapped to the region names and offsets, and whether they fall in a range the
   checksum leaves out (X lines: host-timed fields, thread objects and stacks).
 
-Options: --ranges N (ranges listed per region, default 40), --gap G (dump diffs closer than G bytes merge, default 16).
+Options: --ranges N (ranges listed per region, default 40), --gap G (dump diffs closer than G bytes merge, default 16),
+--memory (logs: F differences count even when both logs have G lines).
 """
 import argparse
 import sys
@@ -34,6 +40,8 @@ class Session:
         self.order = []            # frames in file order
         self.blocks = []           # (frame, [(region, block, hash)]) in file order
         self.end = None            # (frame, last_world_frame, why)
+        self.g = {}                # frame -> (total, {field: hash}): 0004's gameplay checksum
+        self.v = {}                # frame -> [decoded object lines] (V lines)
 
 
 def parse_log(path):
@@ -82,6 +90,16 @@ def parse_log(path):
                         name, idx, h = item.rsplit(":", 2)
                         items.append((name, int(idx), h))
                     s.blocks.append((frame, items))
+                elif kind == "G":
+                    s = sess(int(parts[1]))
+                    fields = {}
+                    for item in parts[4:]:
+                        name, _, h = item.partition("=")
+                        fields[name] = h
+                    s.g[int(parts[2])] = (parts[3], fields)
+                elif kind == "V":
+                    s = sess(int(parts[1]))
+                    s.v.setdefault(int(parts[2]), []).append(" ".join(parts[3:]))
                 elif kind == "E":
                     s = sess(int(parts[1]))
                     last = int(parts[4]) if len(parts) > 4 and parts[3] == "last_world_frame" else None
@@ -123,7 +141,54 @@ def overlaps(start, end, excluded):
     return whys
 
 
-def compare_logs(path_a, path_b, max_ranges=40, out=sys.stdout):
+def values_by_object(lines):
+    """V lines of one frame -> {object name (first token): the rest}"""
+    out = {}
+    for line in lines:
+        name, _, rest = line.partition(" ")
+        out[name] = rest
+    return out
+
+
+def compare_gameplay(sa, sb, out):
+    """0004's G lines of one session in both logs; True when they differ."""
+    common = sorted(set(sa.g) & set(sb.g))
+    if not common:
+        print("  gameplay (G lines): no frame in both logs", file=out)
+        return True
+    diff = [f for f in common if sa.g[f][0] != sb.g[f][0]]
+    if not diff:
+        print("  gameplay (G lines): IDENTICAL on all %d frames both logs have (%d-%d)" % (len(common), common[0], common[-1]), file=out)
+        return False
+    first = diff[0]
+    last_world = None
+    for s in (sa, sb):
+        if s.end and s.end[1] is not None:
+            last_world = s.end[1] if last_world is None else min(last_world, s.end[1])
+    note = " (after the battle world's last step: the match had ended)" if last_world is not None and first > last_world else ""
+    fa, fb = sa.g[first][1], sb.g[first][1]
+    names = [n for n in list(fa) + [n for n in fb if n not in fa] if fa.get(n) != fb.get(n)]
+    healed = [f for f in common if f > first and f not in diff]
+    print("  gameplay (G lines): FIRST DIFFERENCE at frame %d%s; %d of %d frames from there differ%s" % (
+        first, note, len(diff), len([f for f in common if f >= first]),
+        "; equal again at %d frames after it (first %d)" % (len(healed), healed[0]) if healed else ""), file=out)
+    print("    fields that differ there: %s" % (", ".join(names) or "none (the totals differ: different field lists?)"), file=out)
+    vf = [f for f in sorted(set(sa.v) & set(sb.v)) if f <= first]
+    if vf:
+        f = vf[-1]
+        va, vb = values_by_object(sa.v[f]), values_by_object(sb.v[f])
+        rows = [n for n in list(va) + [n for n in vb if n not in va] if va.get(n) != vb.get(n)]
+        print("    decoded values (V lines) at frame %d%s: %s" % (f, "" if f == first else " (the last frame both have before it)",
+              "%d objects differ" % len(rows) if rows else "all equal"), file=out)
+        for n in rows[:16]:
+            print("      %s A: %s" % (n, va.get(n, "(none)")), file=out)
+            print("      %s B: %s" % (" " * len(n), vb.get(n, "(none)")), file=out)
+    else:
+        print("    (no V lines in both logs at or before frame %d)" % first, file=out)
+    return True
+
+
+def compare_logs(path_a, path_b, max_ranges=40, out=sys.stdout, memory=False):
     a, b = parse_log(path_a), parse_log(path_b)
     differ = False
     if not a or not b:
@@ -139,10 +204,16 @@ def compare_logs(path_a, path_b, max_ranges=40, out=sys.stdout):
             print("  battle seeds differ: 0x%08X vs 0x%08X (not the same match)" % (sa.battle_seed or 0, sb.battle_seed or 0), file=out)
         if sa.regions != sb.regions:
             print("  regions differ:\n    A %s\n    B %s" % (sa.regions, sb.regions), file=out)
+        gameplay = bool(sa.g) and bool(sb.g)
+        if gameplay:
+            differ = compare_gameplay(sa, sb, out) or differ
+        elif sa.g or sb.g:
+            print("  gameplay (G lines): only in %s; the memory checksum decides" % ("A" if sa.g else "B"), file=out)
+        mem_counts = memory or not gameplay
         common = sorted(set(sa.frames) & set(sb.frames))
         if not common:
             print("  no frame in both logs", file=out)
-            differ = True
+            differ = differ or mem_counts
             continue
         diff_frames = [f for f in common if sa.frames[f][1] != sb.frames[f][1]]
         world = [f for f in common if sa.frames[f][0] and sb.frames[f][0]]
@@ -156,7 +227,10 @@ def compare_logs(path_a, path_b, max_ranges=40, out=sys.stdout):
         if not diff_frames:
             print("  IDENTICAL: every frame both logs have matches", file=out)
             continue
-        differ = True
+        differ = differ or mem_counts
+        if not mem_counts:
+            print("  memory (F lines) differs, as expected with G lines (presentation and pre-battle memory, docs/rollback-netplay.md run 2); "
+                  "--memory counts it", file=out)
         first = diff_frames[0]
         wa, ta, fa = sa.frames[first]
         wb, tb, fb = sb.frames[first]
@@ -319,6 +393,7 @@ def main(argv=None):
     ap.add_argument("b")
     ap.add_argument("--ranges", type=int, default=40, help="ranges listed per region (default 40)")
     ap.add_argument("--gap", type=int, default=16, help="dumps: differences closer than this many bytes merge (default 16)")
+    ap.add_argument("--memory", action="store_true", help="logs: F differences count even when both logs have G lines")
     args = ap.parse_args(argv)
     try:
         da, db = is_dump(args.a), is_dump(args.b)
@@ -327,7 +402,7 @@ def main(argv=None):
             return 2
         if da:
             return compare_dumps(args.a, args.b, args.ranges, args.gap)
-        return compare_logs(args.a, args.b, args.ranges)
+        return compare_logs(args.a, args.b, args.ranges, memory=args.memory)
     except (OSError, ValueError) as e:
         print("error: %s" % e, file=sys.stderr)
         return 2

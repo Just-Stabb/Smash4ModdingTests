@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Check the code the gameplay checksum (Cemu patch 0004) relies on, in one or more cross_f.rpx files.
+
+    check_gameplay_sites.py cross_f.rpx [more.rpx ...]
+
+0004 adds no hook: it reads the game's objects through pointers and offsets read in the vanilla v288 executable
+(cemu/README.md "Gameplay checksum (0004)"). Each site below is one instruction whose immediate is such an offset, a
+stride or a global; the check disassembles it in each file and compares the text. Exit 0 when every site matches in
+every file. Needs capstone.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import rpx_patch  # noqa: E402
+
+# (address, expected disassembly, what it shows)
+SITES = [
+    (0x02BF20AC, "lwz r10, 0x184c(r12)", "object holder [0x1035184C] (with lis r12, 0x1035 at 0x02BF2070)"),
+    (0x02BF20B0, "lwz r5, 0(r10)", "holder +0: the fighter manager"),
+    (0x02BF20C0, "lwz r5, 4(r11)", "holder +4: the weapon manager"),
+    (0x02BF20F0, "lwz r5, 0x10(r12)", "holder +0x10: the item manager"),
+    (0x02BF4A88, "lwz r0, 8(r5)", "manager +8: capacity"),
+    (0x02BF4A98, "mulli r11, r10, 0x76b0", "fighter entry stride"),
+    (0x02BF4A9C, "lwz r12, 0(r5)", "manager +0: entries"),
+    (0x02BF4B34, "mulli r11, r10, 0x1e20", "weapon entry stride"),
+    (0x02BF4BD0, "mulli r11, r10, 0x34d8", "category 2 entry stride"),
+    (0x02BF4C6C, "mulli r11, r10, 0x170", "category 3 entry stride"),
+    (0x02BF4D08, "mulli r11, r10, 0x3b88", "item entry stride"),
+    (0x02BEF620, "lbz r12, 0x1e(r12)", "entry +0x1E: live (>= 4)"),
+    (0x02BEF638, "lwz r3, 0xc(r12)", "entry +0xC: the module accessor"),
+    (0x030B2AC8, "lwz r3, 0x18(r12)", "accessor +0x18: PostureModule (MSC wrapper 0x14)"),
+    (0x030B2BA8, "lwz r3, 0x20(r12)", "accessor +0x20: StatusModule (MSC wrapper 0x18)"),
+    (0x030B2B38, "lwz r3, 0x28(r12)", "accessor +0x28: WorkModule (MSC wrapper 0x16)"),
+    (0x030B29E8, "lwz r3, 0x34(r12)", "accessor +0x34: KineticModule (MSC wrapper 0x10)"),
+    (0x030B2A58, "lwz r3, 0x44(r12)", "accessor +0x44: MotionModule (MSC wrapper 0x12)"),
+    (0x030B2FD4, "lwz r3, 0x54(r12)", "accessor +0x54: DamageModule (MSC wrapper 0x25)"),
+    (0x02E56354, "addi r3, r3, 0x10", "fighter PostureModule: position +0x10"),
+    (0x02E56364, "lfs f1, 0x60(r3)", "fighter PostureModule: facing +0x60"),
+    (0x0200B02C, "addi r3, r3, 0x10", "base PostureModule: position +0x10"),
+    (0x0200B03C, "lfs f1, 0x60(r3)", "base PostureModule: facing +0x60"),
+    (0x02E885AC, "lwz r3, 0x48(r3)", "fighter StatusModule: status kind +0x48"),
+    (0x0200DCA4, "lwz r3, 0x48(r3)", "base StatusModule: status kind +0x48"),
+    (0x02C64C08, "lwz r3, 0x38(r3)", "MotionModule: motion kind +0x38"),
+    (0x02C64C28, "lfs f1, 0x3c(r3)", "MotionModule: frame +0x3C"),
+    (0x02C4FEA8, "addi r10, r3, 0x18", "KineticModule: energies at +0x18"),
+    (0x02C4FEAC, "slwi r0, r4, 4", "KineticModule: 0x10 an energy"),
+    (0x02C5090C, "lwz r12, 0xc(r3)", "KineticModule: energy count +0xC"),
+    (0x02C50934, "lbz r0, 0x18(r12)", "energy: enabled +0x18"),
+    (0x02C50940, "lfs f11, 0(r12)", "energy: speed x +0"),
+    (0x02C50944, "lfs f12, 4(r12)", "energy: speed y +4"),
+    (0x02C23D44, "lwz r0, 0x7c(r10)", "DamageModuleF(0) -> vt +0x7C"),
+    (0x02C22ECC, "mulli r12, r4, 0xe4", "DamageModule: 0xE4 a damage record"),
+    (0x02C22ED0, "lwz r0, 0xc(r3)", "DamageModule: the records at [+0xC]"),
+    (0x02F1DBE8, "lwz r0, 8(r3)", "fighter WorkModule get_float: tables at [+8]"),
+    (0x02F1DBF4, "lwz r0, 4(r12)", "WorkModule table: values at [+4]"),
+    (0x02D54444, "lwz r7, 0x10(r31)", "ground pool cursor +0x10"),
+    (0x02D54448, "lwz r0, 0xc(r31)", "ground pool capacity +0xC"),
+    (0x02D54464, "lwz r11, 0x14(r31)", "ground pool +0x14"),
+    (0x02D54474, "mulli r9, r12, 0x88", "0x88 a ground"),
+    (0x02D5447C, "lhz r9, 0x70(r8)", "ground free when +0x70 == 0xFFFF"),
+    (0x02D545D0, "lwz r0, 0x40(r31)", "vertex pool capacity +0x40"),
+    (0x02D545EC, "lwz r11, 0x48(r31)", "vertex pool +0x48"),
+    (0x02D545FC, "mulli r9, r12, 0x38", "0x38 a vertex"),
+    (0x02D54604, "lhz r9, 0x30(r8)", "vertex free when +0x30 == 0xFFFF"),
+    (0x02D49E80, "lwz r0, 0x78(r31)", "handle pool capacity +0x78"),
+    (0x02D49E9C, "lwz r11, 0x80(r31)", "handle pool +0x80"),
+    (0x02D49EAC, "mulli r9, r12, 0x170", "0x170 a handle"),
+    (0x02D49EB4, "lhz r9, 0x160(r8)", "handle free when +0x160 == 0xFFFF"),
+    (0x02FFFB64, "lis r31, 0x1047", "the battle singleton 0x10470D00 (0x02FFFB4C returns it)"),
+    (0x02FFFB6C, "addi r31, r31, 0xd00", "the battle singleton 0x10470D00"),
+    (0x02FFFF34, "mr r3, r31", "0x02FFFB4C returns it"),
+    (0x02FFA104, "lfs f1, 0x1c(r3)", "the game speed: singleton +0x1C (the stage update's rate)"),
+    (0x02FF4EDC, "bl 0x3164b80", "the battle step updates the stage (0x03164B80)"),
+    (0x03164E24, "lwz r6, 0x2c(r11)", "the stage update: stage vt +0x2C (vtable at stage +0x111C)"),
+]
+
+
+def disasm(d, secs, addr, cache):
+    from capstone import Cs, CS_ARCH_PPC, CS_MODE_32, CS_MODE_BIG_ENDIAN
+    word = rpx_patch.read_u32(d, secs, addr, cache)
+    md = Cs(CS_ARCH_PPC, CS_MODE_32 | CS_MODE_BIG_ENDIAN)
+    ins = list(md.disasm(word.to_bytes(4, "big"), addr))
+    if not ins:
+        return word, "?"
+    return word, ("%s %s" % (ins[0].mnemonic, ins[0].op_str)).strip()
+
+
+def check(path, out=sys.stdout):
+    d, _shoff, _shentsize, secs = rpx_patch.load(path)
+    cache = {}
+    bad = 0
+    for addr, want, what in SITES:
+        word, got = disasm(d, secs, addr, cache)
+        ok = " ".join(got.split()) == want
+        bad += not ok
+        print("  %s 0x%08X %08X %-26s %s" % ("ok " if ok else "BAD", addr, word, got, what if ok else "(expected %s: %s)" % (want, what)), file=out)
+    return bad
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        print(__doc__)
+        return 2
+    total = 0
+    for p in argv:
+        print(p)
+        bad = check(p)
+        print("  %d of %d sites differ" % (bad, len(SITES)))
+        total += bad
+    return 1 if total else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

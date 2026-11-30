@@ -37,6 +37,15 @@ def make_log(frames, blocks, end=None):
     return text
 
 
+def with_gameplay(text, g, v=()):
+    """Append 0004's lines: g = [(frame, total, 'f0=.. rng=..')], v = [(frame, 'f0 st=..')]."""
+    for fr, total, fields in g:
+        text += "G 1 %d %s %s\n" % (fr, total, fields)
+    for fr, line in v:
+        text += "V 1 %d %s\n" % (fr, line)
+    return text
+
+
 class Tmp:
     def __init__(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -230,6 +239,21 @@ class DumpTests(unittest.TestCase):
         self.assertEqual(cc.diff_bytes(x, bytes(y), 16), [(10, 11), (40, 41)])
         self.assertEqual(cc.diff_bytes(x, bytes(y), 64), [(10, 41)])
 
+    def test_gameplay_regions_placed_differently(self):
+        """0004's dumps: the g_ regions (objects, pools) sit where each run allocated them; compared by offset."""
+        f0 = bytearray(0x100)
+        f1 = bytearray(f0)
+        f1[0x14:0x18] = b"\x42\x00\x00\x00"                   # a fighter's x
+        a = self.t.write("a.bin", make_dump([("g_f", 0x12000000, bytes(f0)), ("g_vertices", 0x13000000, bytes(16))], []))
+        b = self.t.write("b.bin", make_dump([("g_f", 0x12010000, bytes(f1)), ("g_vertices", 0x13000000, bytes(16))], []))
+        out = io.StringIO()
+        rc = cc.compare_dumps(a, b, out=out)
+        text = out.getvalue()
+        self.assertEqual(rc, 1, text)
+        self.assertIn("g_f: placed differently (A 0x12000000+0x100, B 0x12010000+0x100); compared by offset", text)
+        self.assertIn("0x12000014-0x12000015 (g_f+0x14, 1 bytes)", text)
+        self.assertIn("g_vertices (0x13000000+0x10): identical", text)
+
     def test_mixed_inputs(self):
         a = self.t.write("a.bin", make_dump([("data", 0x102F6C00, self.data)], []))
         b = self.t.write("b.log", HEADER)
@@ -238,6 +262,106 @@ class DumpTests(unittest.TestCase):
     def test_truncated_dump(self):
         d = make_dump([("data", 0x102F6C00, self.data)], [])
         a = self.t.write("a.bin", d[:-100])
+        self.assertEqual(cc.main([a, a]), 2)
+
+
+class GameplayTests(unittest.TestCase):
+    """0004's G / V lines."""
+
+    def setUp(self):
+        self.t = Tmp()
+        self.frames = [(0, 1, "aa", "d0", "h0"), (1, 1, "ab", "d1", "h0"), (2, 1, "ac", "d2", "h1"), (3, 1, "ad", "d3", "h1")]
+        self.blocks = [(0, "data:0:0000 heap:0:2222")]
+        self.g = [(0, "g0", "rng=r0 f0=a0 f1=b0 ground=c0"), (1, "g1", "rng=r1 f0=a1 f1=b1 ground=c0"),
+                  (2, "g2", "rng=r2 f0=a2 f1=b2 ground=c0"), (3, "g3", "rng=r3 f0=a3 f1=b3 ground=c0")]
+        self.v = [(0, "world speed=1.0000 battle_frames=4"), (0, "f0 id=0x00000000 st=0 pos=1,2,3"), (0, "f1 id=0x00010000 st=0 pos=4,5,6")]
+
+    def tearDown(self):
+        self.t.dir.cleanup()
+
+    def logs(self, frames_b=None, g_b=None, v_b=None, g_a=None):
+        a = self.t.write("a.log", with_gameplay(make_log(self.frames, self.blocks), g_a if g_a is not None else self.g, self.v))
+        b = self.t.write("b.log", with_gameplay(make_log(frames_b or self.frames, self.blocks), g_b if g_b is not None else self.g,
+                                                v_b if v_b is not None else self.v))
+        return a, b
+
+    def test_memory_differs_gameplay_identical(self):
+        fb = [(f, w, t + "x", d + "x", h) for f, w, t, d, h in self.frames]   # every F line differs (run 2's case)
+        a, b = self.logs(frames_b=fb)
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("gameplay (G lines): IDENTICAL on all 4 frames both logs have (0-3)", out)
+        self.assertIn("memory (F lines) differs, as expected with G lines", out)
+        self.assertIn("FIRST DIFFERENCE at frame 0", out)        # the F report is still there
+
+    def test_memory_option_counts_f(self):
+        fb = [(f, w, t + "x", d, h) for f, w, t, d, h in self.frames]
+        a, b = self.logs(frames_b=fb)
+        out = io.StringIO()
+        self.assertEqual(cc.compare_logs(a, b, out=out, memory=True), 1, out.getvalue())
+        self.assertEqual(cc.main([a, b]), 0)
+        self.assertEqual(cc.main([a, b, "--memory"]), 1)
+
+    def test_gameplay_difference_fields_and_values(self):
+        gb = list(self.g)
+        gb[2] = (2, "gX", "rng=r2 f0=aX f1=b2 ground=c0")
+        gb[3] = (3, "gY", "rng=r3 f0=aY f1=b3 ground=cY")
+        vb = list(self.v) + [(2, "world speed=1.0000 battle_frames=6"), (2, "f0 id=0x00000000 st=0 pos=1,2.5,3"),
+                             (2, "f1 id=0x00010000 st=0 pos=4,5,6")]
+        va = list(self.v) + [(2, "world speed=1.0000 battle_frames=6"), (2, "f0 id=0x00000000 st=0 pos=1,2,3"),
+                             (2, "f1 id=0x00010000 st=0 pos=4,5,6")]
+        a = self.t.write("a.log", with_gameplay(make_log(self.frames, self.blocks), self.g, va))
+        b = self.t.write("b.log", with_gameplay(make_log(self.frames, self.blocks), gb, vb))
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("gameplay (G lines): FIRST DIFFERENCE at frame 2; 2 of 2 frames from there differ", out)
+        self.assertIn("fields that differ there: f0", out)
+        self.assertIn("decoded values (V lines) at frame 2: 1 objects differ", out)
+        self.assertIn("f0 A: id=0x00000000 st=0 pos=1,2,3", out)
+        self.assertIn("B: id=0x00000000 st=0 pos=1,2.5,3", out)
+        self.assertNotIn("f1 A:", out)
+        self.assertIn("IDENTICAL: every frame both logs have matches", out)   # the memory side agrees here
+
+    def test_values_from_an_earlier_frame(self):
+        gb = list(self.g)
+        gb[3] = (3, "gZ", "rng=rZ f0=a3 f1=b3 ground=c0")
+        a, b = self.logs(g_b=gb)
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("fields that differ there: rng", out)
+        self.assertIn("decoded values (V lines) at frame 0 (the last frame both have before it): all equal", out)
+
+    def test_healed_and_after_the_match(self):
+        gb = list(self.g)
+        gb[2] = (2, "gX", "rng=r2 f0=aX f1=b2 ground=c0")
+        a = self.t.write("a.log", with_gameplay(make_log(self.frames, self.blocks, end=(3, 1)), self.g))
+        b = self.t.write("b.log", with_gameplay(make_log(self.frames, self.blocks, end=(3, 1)), gb))
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FIRST DIFFERENCE at frame 2 (after the battle world's last step: the match had ended)", out)
+        self.assertIn("equal again at 1 frames after it (first 3)", out)
+        self.assertIn("(no V lines in both logs at or before frame 2)", out)
+
+    def test_gameplay_in_one_log_only(self):
+        a = self.t.write("a.log", with_gameplay(make_log(self.frames, self.blocks), self.g))
+        b = self.t.write("b.log", make_log(self.frames, self.blocks))
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("gameplay (G lines): only in A; the memory checksum decides", out)
+        fb = [(f, w, t + "x", d, h) for f, w, t, d, h in self.frames]
+        b = self.t.write("b2.log", make_log(fb, self.blocks))
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 1, out)
+
+    def test_parse_g_and_v(self):
+        a, _ = self.logs()
+        s = cc.parse_log(a)[1]
+        self.assertEqual(s.g[1], ("g1", {"rng": "r1", "f0": "a1", "f1": "b1", "ground": "c0"}))
+        self.assertEqual(s.v[0][1], "f0 id=0x00000000 st=0 pos=1,2,3")
+        self.assertEqual(cc.values_by_object(s.v[0])["world"], "speed=1.0000 battle_frames=4")
+
+    def test_bad_g_line(self):
+        a = self.t.write("a.log", HEADER + "G 1 notaframe abc\n")
         self.assertEqual(cc.main([a, a]), 2)
 
 

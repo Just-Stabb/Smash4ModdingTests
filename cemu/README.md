@@ -11,6 +11,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0001-smash4-rollback-probe.patch` | Probe: logs battle seeds, clock seeds, threads, time reads, heap creation, frame times and which memory a battle writes; can force the seeds |
 | `patches/0002-smash4-rollback-probe2.patch` | Probe 2 (phase 0, on top of 0001): CPU time per battle logic step for every guest thread, logic steps per input read / per presented frame, which thread reads the pads, Latte's writes into guest memory, snapshot save / restore timings |
 | `patches/0003-smash4-rollback-determinism.patch` | Determinism (phase 1, on top of 0001 + 0002): seeds from settings, a virtual clock on the battle's logic thread, one logic step per main-loop pass, an input tape (record / replay) of the three pad reads, per-frame checksums of the battle memory with dumps on a mismatch |
+| `patches/0004-smash4-rollback-gameplay-checksum.patch` | Gameplay checksum (phase 1, on top of 0001 - 0003): with each checksum a G line hashing the battle itself (fighters, weapons, items, the RNG, the game speed, the stage's collision) through the game's pointers, with no addresses; V lines with the decoded values; dumps of those objects |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`.
@@ -37,6 +38,7 @@ git submodule update --init --recursive
 git apply path\to\Smash4ModdingTests\cemu\patches\0001-smash4-rollback-probe.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0002-smash4-rollback-probe2.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0003-smash4-rollback-determinism.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0004-smash4-rollback-gameplay-checksum.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -241,6 +243,68 @@ ended; with two dumps it lists the differing byte ranges by region. Tests: `tool
 `[det]` lines); `CEMU_SMASH4_CHECKSUM=2` or more halves it. A tape grows about 2.3 KB per frame (17 MB for two
 minutes); the checksum log a few KB per frame (its `B` lines list every 64 KiB block the frame changed), so tens of
 MB for a match: zip it before sending.
+
+## Gameplay checksum (0004)
+
+Phase 1, run 2 (`docs/rollback-netplay.md`, "Phase 1 results: run 2") showed why 0003's memory checksum can't tell two
+runs' battles apart: what differs in its regions is the effect heap (the "battle heap" `0x47E00000` is eft's), sound,
+UI and free heap memory, all from before the battle or presentation, and the fighters, weapons, items and the stage's
+collision live in the root heap, outside its regions. 0004 adds a **gameplay checksum**, read through the game's own
+pointers each time a checksum is taken. It adds no hook and changes nothing the game sees.
+
+**G lines** (in `smash4_checksums.log`, after each F line): `G session frame total field=hash ...`. No address goes into a
+hash (two PCs place objects differently), and of an object id only its category and index (the low half is a serial).
+
+| field | what is hashed |
+|---|---|
+| `rng` | the 4 RNG instances (`0x105759C0`, 64 bytes) |
+| `speed` | the game speed: the battle singleton `0x10470D00` (`0x02FFFB4C`) `+0x1C`, the stage update's rate (`0x02FFA104`) |
+| `f<i>` | each live fighter, by its index in the fighter table: kind, status kind, motion kind and frame, position x / y / z, facing, every kinetic energy (speed x / y, enabled), damage, shield |
+| `fighters` | how many fighters are live |
+| `wp`, `c2`, `c3`, `it` | every live weapon, object of categories 2 and 3, item: index, status, motion and frame, position, facing, kinetic energies |
+| `ground` | the ground manager `[0x102F7DB4]`: every ground in use (on, masks), vertex (position) and handle (position, rotation, scale, on): moving and appearing collision |
+
+Where each value is (read in the vanilla v288 executable; the modpack's has the same words, checked by
+`tools/rollback/check_gameplay_sites.py`): objects `[0x1035184C] + 4 x category` = the managers (`+0` entries, `+8`
+capacity), entry = entries + index x stride (fighters `0x76B0`, weapons `0x1E20`, category 2 `0x34D8`, category 3
+`0x170`, items `0x3B88`; `0x02BF4A88`-`0x02BF4D08`), live when byte `+0x1E` >= 4, `+0xC` the module accessor;
+accessor `+0x18` PostureModule (position `+0x10`, facing `+0x60`), `+0x20` StatusModule (kind `+0x48`), `+0x28`
+WorkModule (the shield: float 3, `[[[+8] + 0] + 4] + 0xC`), `+0x34` KineticModule (`[+0xC]` energies of 0x10 at
+`+0x18`; an energy: speed `+0` / `+4`, enabled `+0x18`), `+0x44` MotionModule (kind `+0x38`, frame `+0x3C`), `+0x54`
+DamageModule (the damage `[[+0xC] + 0]`, `DamageModuleF(0)`); the ground manager's pools as `docs/runtime-collision.md`
+(free elements: `+0x70` / `+0x30` / `+0x160` = 0xFFFF, `0x02D54430` / `0x02D545B8` / `0x02D49E68`). Every pointer is
+range-checked; a missing module hashes as absent.
+
+**V lines**: `V session frame object values`: the same values decoded (`world speed=.. battle_frames=.. counter20=..
+grounds=.. vertices=.. handles=..`, then `f0 id=.. kind=.. st=.. mo=.. fr=.. pos=x,y,z lr=.. dmg=.. shield=.. speed=..`,
+and the first 64 other objects), every `CEMU_SMASH4_GAMEPLAY_VALUES` frames (default 60; 0 = only at a mismatch) and
+at the first G mismatch with the reference.
+
+**Against a reference** (`CEMU_SMASH4_CHECKSUM_REF`) whose log has G lines, the G lines decide: the first G mismatch is
+logged (`[det] gameplay checksum: FIRST MISMATCH ...`), writes the V lines and triggers the dump; an F mismatch is only
+logged. With an older reference (no G lines) the dump follows the F lines as in 0003.
+
+**Dumps** carry, after 0003's regions, the objects the G lines read, as named regions: `g_f` / `g_wp` / `g_c2` / `g_c3`
+/ `g_it` (each category's whole entry array), `g_groundmgr`, `g_grounds`, `g_vertices`, `g_handles`, `g_fightermgr` and
+`g_fighterentry<i>` (`[0x102F7024]`, `+0x24 + 4 x i`), `g_stagemgr` (`[0x102F7020]`), `g_objholder`. With
+`CEMU_SMASH4_DUMP_GAMEPLAY=1` a dump holds only these (a few MB, not 85).
+
+| setting | what |
+|---|---|
+| `CEMU_SMASH4_GAMEPLAY` | `0` turns the G and V lines off (on by default whenever checksums are) |
+| `CEMU_SMASH4_GAMEPLAY_VALUES` | V lines every N frames (default 60; 0: only at the first G mismatch) |
+| `CEMU_SMASH4_DUMP_GAMEPLAY` | `1`: dumps hold only the gameplay objects |
+
+**Comparing runs.** `compare_checksums.py` compares the G lines when both logs have them: the first frame whose G line
+differs, the fields that differ, and the V lines of both runs at or before it; exit 0 when every G line both logs have is
+equal, whatever the F lines say (`--memory` makes those count too). Without G lines it behaves as before. Tests:
+`tools/rollback/compare_checksums_test.py` (25).
+
+Checked here: 0001 - 0004 apply at `29f2f1f` with the workflow's apply loop (the result is the tree the patch was made
+from); `Smash4Probe.cpp` compiles (g++ 13 `-fsyntax-only -std=c++20 -Wall -Wextra`, Cemu's precompiled header, fmt 12.1,
+Boost 1.83: clean), and so do 0003's other two files; `check_gameplay_sites.py` finds all 57 sites in the vanilla
+executable and two of the modpack's. Not checked here: the values in a running game (the fighters aren't in any dump
+yet; run 3 is the test).
 
 ## Updating the base
 

@@ -1,0 +1,571 @@
+Smash 4 rollback phase 1: the gameplay checksum (G lines), applied after 0001, 0002 and 0003 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 2 (C4 / C5 dumps) showed the memory checksum's regions hold presentation
+(the effect heap, sound, UI) and free heap memory that differ between runs, while the fighters, weapons, items and the
+stage's collision are outside them. With each checksum, a G line hashes the battle itself, read through the game's own
+pointers (fighters: status, motion kind and frame, position, facing, kinetic energies, damage, shield; weapons, items and
+object categories 2 / 3; the 4 RNG instances; the game speed; the ground manager's grounds, vertices and handles), with no
+address in the hash. V lines decode it (every CEMU_SMASH4_GAMEPLAY_VALUES frames, default 60, and at the first G mismatch
+with the reference). Against a reference with G lines, the dump on the first mismatch follows the G lines; dumps also
+carry the objects and pools the G lines read (only those with CEMU_SMASH4_DUMP_GAMEPLAY=1). CEMU_SMASH4_GAMEPLAY=0 turns
+it off. See cemu/README.md "Gameplay checksum (0004)" and docs/rollback-netplay.md in the Smash4ModdingTests repository.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index b0e5755..b74639a 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -1943,6 +1943,379 @@ namespace Smash4Probe
+ 		return HashBytes(s_csTmp.data(), len, addr);
+ 	}
+ 
++	// ---- gameplay checksum (0004) ----
++	// Run 2 (C4 / C5 dumps, docs/rollback-netplay.md "Phase 1 results: run 2") showed that the memory checksum above can't
++	// say whether two runs played the same battle: what differs in its regions is the effect heap (eft particles and their
++	// draw buffers), sound, UI and free heap memory left from before the battle, and the fighters, weapons, items and the
++	// stage's collision aren't in its regions at all (they're in the root heap). The G lines hash the battle itself, read
++	// through the game's own pointers each frame, with no address in the hash (two PCs place things differently).
++	// Read in the vanilla v288 executable (the modpack's has the same words at every site named here):
++	// - objects: [0x1035184C] + 4 x category = the object managers {+0 entries, +8 capacity}; entry = entries + index x
++	//   stride (0x02BF205C -> 0x02BF4A88 / 4B24 / 4BC0 / 4C5C / 4CF8); entry +0 object id, byte +0x1E >= 4 live
++	//   (0x02BEF61C), +0xC the module accessor (0x02BEF634), +4 a fighter's kind (docs/native-notes.md "Damage panel")
++	// - the accessor (the MSC syscall wrappers, table 0x104187A0): +0x18 PostureModule, +0x20 StatusModule, +0x28
++	//   WorkModule, +0x34 KineticModule, +0x44 MotionModule, +0x54 DamageModule
++	// - PostureModule (every class, getters vt +0x44 / +0x74): position +0x10 / +0x14 / +0x18, facing (lr) +0x60
++	// - StatusModule (every class, MSC op 0 -> vt +0x8C): the status kind +0x48
++	// - MotionModule (its one class 0x1010A3EC: vt +0x94, +0xB4): the motion kind +0x38, its frame +0x3C
++	// - KineticModule (0x02C4FE9C / 0x02C508EC, every class): energies {energy*, id, mask, -} x [+0xC] at +0x18; an
++	//   energy's speed x / y at +0 / +4, enabled byte +0x18
++	// - DamageModule (fighters: DamageModuleF(0), 0x02C23C38 -> vt +0x7C 0x02C22ECC): the damage [[+0xC] + 0]
++	// - WorkModule (fighters: float 3, the shield, 0x02F1DBE4): [[[+8] + 0] + 4] + 3 x 4
++	// - the ground manager [0x102F7DB4] (docs/runtime-collision.md; pool searches 0x02D54430 / 0x02D545B8 / 0x02D49E68):
++	//   grounds {cap +0xC, at +0x14, 0x88 each, free when u16 +0x70 == 0xFFFF; +0x72 on, +0x68 / +0x6C masks}, vertices
++	//   {cap +0x40, at +0x48, 0x38 each, free when u16 +0x30 == 0xFFFF; +8 / +0xC the position}, handles {cap +0x78, at
++	//   +0x80, 0x170 each, free when u16 +0x160 == 0xFFFF; +4 / +8 position, +0x1C rotation, +0x28 / +0x2C scale, +0x163 on}
++	// - the game speed: the battle singleton 0x10470D00 (returned by 0x02FFFB4C) +0x1C (0x02FFA104: the stage update's rate)
++	constexpr uint32 G_OBJ_HOLDER = 0x1035184C;
++	constexpr uint32 G_GROUND_MGR = 0x102F7DB4;
++	constexpr uint32 G_FIGHTER_MGR = 0x102F7024;   // FighterManager: +0x18 entries, +0x24 + 4 x entry the FighterEntry (dumps only)
++	constexpr uint32 G_STAGE_MGR = 0x102F7020;     // the stage manager: +0xF8 the stage's rate this frame (0x03164B80) (dumps only)
++	constexpr uint32 G_BATTLE = 0x10470D00;        // the battle singleton (0x02FFFB4C)
++	struct GCat
++	{
++		const char* name;
++		const char* field;
++		uint32 stride;
++	};
++	static const GCat G_CAT[5] = { { "fighter", "f", 0x76B0 }, { "weapon", "wp", 0x1E20 }, { "category 2", "c2", 0x34D8 }, { "category 3", "c3", 0x170 },
++		{ "item", "it", 0x3B88 } };
++	constexpr uint32 G_MAX_ENTRIES = 4096;
++	constexpr uint32 G_MAX_ENERGIES = 16;
++	constexpr uint32 G_NONE = 0xFFFFFFFF;
++	static bool s_gOn = true;
++	static bool s_dumpGameplayOnly = false;        // CEMU_SMASH4_DUMP_GAMEPLAY=1: dumps hold only the gameplay objects (a few MB, not 85)
++	static uint32 s_gValuesEvery = 60;             // V lines every N frames (0: only at the first G mismatch)
++	static std::map<uint64, std::string> s_csRefG; // (session << 32 | frame) -> G total, from CEMU_SMASH4_CHECKSUM_REF
++	static uint64 s_gMismatches = 0;
++	static uint64 s_gFrames = 0;
++	static sint64 s_gNs = 0;
++
++	struct GObj
++	{
++		uint32 cat = 0, index = 0, id = 0, kind = 0;
++		uint32 status = G_NONE, motion = G_NONE, frame = 0;
++		uint32 pos[3] = {}, lr = 0;
++		bool posture = false;
++		uint32 damage = 0, shield = 0;
++		uint32 nEnergy = 0;
++		uint32 energy[G_MAX_ENERGIES][3] = {};    // speed x, y (float bits), enabled
++	};
++
++	static bool GOk(uint32 a, uint32 n = 4)
++	{
++		return a >= 0x10000000 && (a & 3) == 0 && a + n > a && memory_isAddressRangeAccessible(a, n);
++	}
++	static uint32 GU32(uint32 a)
++	{
++		return GOk(a) ? memory_readU32(a) : 0;
++	}
++	static float GBitsF(uint32 u)
++	{
++		float f;
++		memcpy(&f, &u, 4);
++		return f;
++	}
++
++	// the manager of a category and its entries (0 when it isn't there)
++	static bool GManager(uint32 cat, uint32& entries, uint32& count)
++	{
++		entries = count = 0;
++		const uint32 holder = GU32(G_OBJ_HOLDER);
++		const uint32 mgr = GOk(holder, 0x14) ? GU32(holder + 4 * cat) : 0;
++		if (!GOk(mgr, 0xC))
++			return false;
++		entries = GU32(mgr);
++		count = std::min<uint32>(GU32(mgr + 8), G_MAX_ENTRIES);
++		if (!count || !GOk(entries, count * G_CAT[cat].stride))
++		{
++			count = 0;
++			return false;
++		}
++		return true;
++	}
++
++	static void GReadObj(uint32 cat, uint32 index, uint32 e, GObj& o)
++	{
++		o = GObj();
++		o.cat = cat;
++		o.index = index;
++		o.id = GU32(e);
++		o.kind = GU32(e + 4);
++		const uint32 acc = GU32(e + 0xC);
++		if (!GOk(acc, 0x58))
++			return;
++		const uint32 po = GU32(acc + 0x18), st = GU32(acc + 0x20), wm = GU32(acc + 0x28), km = GU32(acc + 0x34), mo = GU32(acc + 0x44), dm = GU32(acc + 0x54);
++		if (GOk(po, 0x64))
++		{
++			o.posture = true;
++			o.pos[0] = GU32(po + 0x10);
++			o.pos[1] = GU32(po + 0x14);
++			o.pos[2] = GU32(po + 0x18);
++			o.lr = GU32(po + 0x60);
++		}
++		if (GOk(st, 0x4C))
++			o.status = GU32(st + 0x48);
++		if (GOk(mo, 0x40))
++		{
++			o.motion = GU32(mo + 0x38);
++			o.frame = GU32(mo + 0x3C);
++		}
++		if (GOk(km, 0x18))
++		{
++			o.nEnergy = std::min<uint32>(GU32(km + 0xC), G_MAX_ENERGIES);
++			if (!GOk(km + 0x18, o.nEnergy * 0x10))
++				o.nEnergy = 0;
++			for (uint32 i = 0; i < o.nEnergy; i++)
++			{
++				const uint32 en = GU32(km + 0x18 + 0x10 * i);
++				if (!GOk(en, 0x1C))
++					continue;
++				o.energy[i][0] = GU32(en);
++				o.energy[i][1] = GU32(en + 4);
++				o.energy[i][2] = memory_readU8(en + 0x18);
++			}
++		}
++		if (cat == 0)
++		{
++			if (GOk(dm, 0x10))
++				o.damage = GU32(GU32(dm + 0xC));
++			if (GOk(wm, 0xC))
++				o.shield = GU32(GU32(GU32(GU32(wm + 8)) + 4) + 3 * 4);
++		}
++	}
++
++	// what goes into the hash: no addresses, and of the object id only its category and index (the low half is a serial)
++	static uint64 GHashObj(const GObj& o)
++	{
++		uint32 w[16 + G_MAX_ENERGIES * 3];
++		uint32 n = 0;
++		w[n++] = o.cat;
++		w[n++] = o.index;
++		w[n++] = o.id >> 16;
++		w[n++] = o.cat == 0 ? o.kind : 0;
++		w[n++] = o.status;
++		w[n++] = o.motion;
++		w[n++] = o.frame;
++		w[n++] = o.pos[0];
++		w[n++] = o.pos[1];
++		w[n++] = o.pos[2];
++		w[n++] = o.lr;
++		w[n++] = o.posture ? 1 : 0;
++		w[n++] = o.damage;
++		w[n++] = o.shield;
++		w[n++] = o.nEnergy;
++		for (uint32 i = 0; i < o.nEnergy; i++)
++		{
++			w[n++] = o.energy[i][0];
++			w[n++] = o.energy[i][1];
++			w[n++] = o.energy[i][2];
++		}
++		return HashBytes((const uint8*)w, n * 4, 0x47414D45ull); // "GAME"
++	}
++
++	static std::string GValues(const GObj& o)
++	{
++		std::string s = fmt::format("{}{} id=0x{:08x}", G_CAT[o.cat].field, o.index, o.id);
++		if (o.cat == 0)
++			s += fmt::format(" kind={}", o.kind);
++		s += fmt::format(" st={} mo=0x{:x} fr={:.3f}", (sint32)o.status, o.motion, GBitsF(o.frame));
++		if (o.posture)
++			s += fmt::format(" pos={:.4f},{:.4f},{:.4f} lr={:.0f}", GBitsF(o.pos[0]), GBitsF(o.pos[1]), GBitsF(o.pos[2]), GBitsF(o.lr));
++		if (o.cat == 0)
++			s += fmt::format(" dmg={:.3f} shield={:.3f}", GBitsF(o.damage), GBitsF(o.shield));
++		float vx = 0, vy = 0;
++		for (uint32 i = 0; i < o.nEnergy; i++)
++			if (o.energy[i][2])
++			{
++				vx += GBitsF(o.energy[i][0]);
++				vy += GBitsF(o.energy[i][1]);
++			}
++		s += fmt::format(" speed={:.4f},{:.4f} energies={}", vx, vy, o.nEnergy);
++		return s;
++	}
++
++	// a pool of the ground manager: every element in use (u16 at freeOff != 0xFFFF), its index and the given words
++	template<size_t N>
++	static uint64 GPool(uint32 gm, uint32 capOff, uint32 atOff, uint32 size, uint32 freeOff, const uint32 (&words)[N], const uint32 byteOff, uint32& used)
++	{
++		used = 0;
++		uint64 h = Mix64(((uint64)capOff << 32) | size);
++		const uint32 cap = std::min<uint32>(GU32(gm + capOff), 0x10000);
++		const uint32 at = GU32(gm + atOff);
++		if (!cap || !GOk(at, cap * size))
++			return h;
++		std::vector<uint32> w;
++		w.reserve(cap * (N + 2) / 4);
++		for (uint32 i = 0; i < cap; i++)
++		{
++			const uint32 el = at + i * size;
++			if (memory_readU16(el + freeOff) == 0xFFFF)
++				continue;
++			used++;
++			w.push_back(i);
++			for (uint32 k : words)
++				w.push_back(memory_readU32(el + k));
++			if (byteOff)
++				w.push_back(memory_readU8(el + byteOff));
++		}
++		return HashBytes((const uint8*)w.data(), w.size() * 4, h);
++	}
++
++	static uint64 GGround(uint32& grounds, uint32& vertices, uint32& handles)
++	{
++		grounds = vertices = handles = 0;
++		const uint32 gm = GU32(G_GROUND_MGR);
++		uint64 h = Mix64(0x47524F554E44ull); // "GROUND"
++		if (!GOk(gm, 0x208))
++			return h;
++		static const uint32 gWords[] = { 0x68, 0x6C };
++		static const uint32 vWords[] = { 0x8, 0xC };
++		static const uint32 hWords[] = { 0x4, 0x8, 0x1C, 0x28, 0x2C };
++		h = Mix64(h ^ GPool(gm, 0xC, 0x14, 0x88, 0x70, gWords, 0x72, grounds));
++		h = Mix64(h ^ GPool(gm, 0x40, 0x48, 0x38, 0x30, vWords, 0, vertices));
++		h = Mix64(h ^ GPool(gm, 0x78, 0x80, 0x170, 0x160, hWords, 0x163, handles));
++		return h;
++	}
++
++	// at session start: where the paths lead (the log line the next run's dumps are checked against)
++	static void GLogLayout()
++	{
++		const uint32 holder = GU32(G_OBJ_HOLDER);
++		std::string s = fmt::format("[det] gameplay checksum: object holder [0x{:08x}] = 0x{:08x}", G_OBJ_HOLDER, holder);
++		for (uint32 cat = 0; cat < 5; cat++)
++		{
++			uint32 entries, count;
++			if (!GManager(cat, entries, count))
++			{
++				s += fmt::format("; {}: no manager", G_CAT[cat].name);
++				continue;
++			}
++			uint32 live = 0;
++			std::string first;
++			for (uint32 i = 0; i < count; i++)
++			{
++				const uint32 e = entries + i * G_CAT[cat].stride;
++				if (memory_readU8(e + 0x1E) < 4)
++					continue;
++				if (live++ == 0)
++				{
++					const uint32 acc = GU32(e + 0xC);
++					first = fmt::format(", the first live #{} at 0x{:08x} accessor 0x{:08x}", i, e, acc);
++					if (GOk(acc, 0x58))
++					{
++						static const uint32 offs[6] = { 0x18, 0x20, 0x28, 0x34, 0x44, 0x54 };
++						static const char* names[6] = { "posture", "status", "work", "kinetic", "motion", "damage" };
++						for (int k = 0; k < 6; k++)
++						{
++							const uint32 m = GU32(acc + offs[k]);
++							first += fmt::format(" {} 0x{:08x} (vt 0x{:08x})", names[k], m, GU32(m));
++						}
++					}
++				}
++			}
++			s += fmt::format("; {}: entries 0x{:08x} capacity {} live {}{}", G_CAT[cat].name, entries, count, live, first);
++		}
++		uint32 g, v, hd;
++		GGround(g, v, hd);
++		s += fmt::format("; ground manager 0x{:08x}: grounds {} vertices {} handles {} in use", GU32(G_GROUND_MGR), g, v, hd);
++		Log("{}", s);
++	}
++
++	// the G line (and V lines) for the state after frame s_frame; returns the total
++	static std::string GFrame(std::vector<std::string>& vlines)
++	{
++		const sint64 t0 = NowNs();
++		uint64 total = 0x47414D4553ull; // "GAMES"
++		std::string fields;
++		auto add = [&](const std::string& name, uint64 h) {
++			fields += fmt::format(" {}={:016x}", name, h);
++			total = Mix64(total ^ h ^ HashBytes((const uint8*)name.data(), name.size(), 0));
++		};
++		add("rng", HashBytes(memory_base + RNG_BASE, 0x40, 0));
++		add("speed", Mix64(GU32(G_BATTLE + 0x1C)));
++		vlines.clear();
++		GObj o;
++		for (uint32 cat = 0; cat < 5; cat++)
++		{
++			uint32 entries, count;
++			const bool have = GManager(cat, entries, count);
++			uint64 catHash = Mix64(0x4F424A00ull | cat);
++			uint32 live = 0;
++			for (uint32 i = 0; have && i < count; i++)
++			{
++				const uint32 e = entries + i * G_CAT[cat].stride;
++				if (memory_readU8(e + 0x1E) < 4)
++					continue;
++				live++;
++				GReadObj(cat, i, e, o);
++				const uint64 h = GHashObj(o);
++				if (cat == 0)
++					add(fmt::format("f{}", i), h);   // one field per fighter
++				else
++					catHash = Mix64(catHash ^ h) + i;
++				if (cat == 0 || vlines.size() < 64)
++					vlines.push_back(GValues(o));
++			}
++			if (cat != 0)
++				add(G_CAT[cat].field, Mix64(catHash ^ live));
++			else
++				add("fighters", Mix64(live));
++		}
++		uint32 grounds, vertices, handles;
++		add("ground", GGround(grounds, vertices, handles));
++		const std::string totalStr = fmt::format("{:016x}", total);
++		s_csLog << fmt::format("G {} {} {}{}\n", s_sessionIndex, s_frame, totalStr, fields);
++		vlines.insert(vlines.begin(), fmt::format("world speed={:.4f} battle_frames={} counter20={} grounds={} vertices={} handles={}",
++			GBitsF(GU32(G_BATTLE + 0x1C)), GU32(G_BATTLE + 0x14), GU32(G_BATTLE + 0x20), grounds, vertices, handles));
++		s_gFrames++;
++		s_gNs += NowNs() - t0;
++		return totalStr;
++	}
++
++	// the dump's extra regions: the objects and pools the G lines read (by name, so two runs' dumps compare by offset)
++	struct GDumpRegion
++	{
++		std::string name;
++		uint32 start, size;
++	};
++	static void GDumpRegions(std::vector<GDumpRegion>& out)
++	{
++		auto add = [&](std::string name, uint32 start, uint32 size) {
++			size = std::min<uint32>(size, 0x01000000);
++			if (start && size && GOk(start, size))
++				out.push_back({ std::move(name), start, size });
++		};
++		for (uint32 cat = 0; cat < 5; cat++)
++		{
++			uint32 entries, count;
++			if (GManager(cat, entries, count))
++				add(fmt::format("g_{}", G_CAT[cat].field), entries, count * G_CAT[cat].stride);
++		}
++		const uint32 gm = GU32(G_GROUND_MGR);
++		if (GOk(gm, 0x208))
++		{
++			add("g_groundmgr", gm, 0x208);
++			add("g_grounds", GU32(gm + 0x14), std::min<uint32>(GU32(gm + 0xC), 0x10000) * 0x88);
++			add("g_vertices", GU32(gm + 0x48), std::min<uint32>(GU32(gm + 0x40), 0x10000) * 0x38);
++			add("g_handles", GU32(gm + 0x80), std::min<uint32>(GU32(gm + 0x78), 0x10000) * 0x170);
++		}
++		const uint32 fm = GU32(G_FIGHTER_MGR);
++		if (GOk(fm, 0x200))
++		{
++			add("g_fightermgr", fm, 0x200);
++			const uint32 n = std::min<uint32>(GU32(fm + 0x18), 8);
++			for (uint32 i = 0; i < n; i++)
++				add(fmt::format("g_fighterentry{}", i), GU32(fm + 0x24 + 4 * i), 0x1600);
++		}
++		const uint32 sm = GU32(G_STAGE_MGR);
++		if (GOk(sm, 0x200))
++			add("g_stagemgr", sm, 0x200);
++		const uint32 holder = GU32(G_OBJ_HOLDER);
++		if (GOk(holder, 0x14))
++			add("g_objholder", holder, 0x14);
++	}
++
+ 	static void CsDump(const char* why)
+ 	{
+ 		fs::path p = ActiveSettings::GetUserDataPath(fmt::format("smash4_dump_s{}_f{}.bin", s_sessionIndex, s_frame));
+@@ -1954,22 +2327,34 @@ namespace Smash4Probe
+ 		}
+ 		std::vector<Range> ex;
+ 		CsCollectExclusions(ex);
++		std::vector<GDumpRegion> extra;                // 0004: the objects and pools the G lines read
++		if (s_gOn)
++			GDumpRegions(extra);
+ 		std::string head = "S4DUMP01\n";
+ 		head += fmt::format("session {} frame {} why {}\n", s_sessionIndex, s_frame, why);
++		const bool regions = !(s_dumpGameplayOnly && !extra.empty());
+ 		for (auto& r : s_csRegions)
++			if (regions)
++				head += fmt::format("R {} 0x{:08x} 0x{:x}\n", r.name, r.start, r.size);
++		for (auto& r : extra)
+ 			head += fmt::format("R {} 0x{:08x} 0x{:x}\n", r.name, r.start, r.size);
+ 		for (auto& r : ex)
+ 			head += fmt::format("X 0x{:08x} 0x{:08x} {}\n", r.start, r.end, r.why);
+ 		head += "END\n";
+ 		f.write(head.data(), head.size());
+ 		for (auto& r : s_csRegions)
++			if (regions)
++				f.write((const char*)(memory_base + r.start), r.size);
++		for (auto& r : extra)
+ 			f.write((const char*)(memory_base + r.start), r.size);
+-		Log("[det] dump ({}): {} ({} regions after the header)", why, p.string(), s_csRegions.size());
++		Log("[det] dump ({}): {} ({} regions after the header, {} of them the gameplay objects)", why, p.string(), (regions ? s_csRegions.size() : 0) + extra.size(),
++			extra.size());
+ 	}
+ 
+ 	static void CsLoadRef()
+ 	{
+ 		s_csRef.clear();
++		s_csRefG.clear();
+ 		s_csRefLoaded = false;
+ 		const char* v = Setting("CEMU_SMASH4_CHECKSUM_REF");
+ 		if (!v)
+@@ -1984,15 +2369,18 @@ namespace Smash4Probe
+ 		std::string line;
+ 		while (std::getline(f, line))
+ 		{
+-			if (line.size() < 2 || line[0] != 'F' || line[1] != ' ')
++			if (line.size() < 2 || line[1] != ' ')
+ 				continue;
+ 			unsigned long long sess = 0, frame = 0, w = 0;
+ 			char total[32] = {};
+-			if (sscanf(line.c_str(), "F %llu %llu %llu %31s", &sess, &frame, &w, total) == 4)
++			if (line[0] == 'F' && sscanf(line.c_str(), "F %llu %llu %llu %31s", &sess, &frame, &w, total) == 4)
+ 				s_csRef[(sess << 32) | frame] = total;
++			else if (line[0] == 'G' && sscanf(line.c_str(), "G %llu %llu %31s", &sess, &frame, total) == 3)
++				s_csRefG[(sess << 32) | frame] = total;
+ 		}
+ 		s_csRefLoaded = true;
+-		Log("[det] checksum: reference {}: {} frames", p.string(), s_csRef.size());
++		Log("[det] checksum: reference {}: {} frames, {} with a gameplay checksum (G){}", p.string(), s_csRef.size(), s_csRefG.size(),
++			s_gOn && s_csRefG.empty() ? " (none: the dump on a mismatch follows the memory checksum, as in 0003)" : "");
+ 	}
+ 
+ 	static void CsOpen()
+@@ -2010,6 +2398,12 @@ namespace Smash4Probe
+ 			s_tapeMode == 1 ? "record" : s_tapeMode == 2 ? "replay" : "off");
+ 		s_csLog << "# F session frame world_stepped total region=hash ...: the state after that frame's scene step\n";
+ 		s_csLog << "# B session frame region:block:hash ...: the 64 KiB blocks whose hash changed since the last F line of the session\n";
++		if (s_gOn)
++		{
++			s_csLog << "# G session frame total field=hash ...: the gameplay checksum (patch 0004): rng, speed, f<i> per live fighter (table index), fighters (count),\n";
++			s_csLog << "#   wp / c2 / c3 / it (weapons, object categories 2 and 3, items), ground (the stage's collision: grounds on, vertices, handles); no addresses\n";
++			s_csLog << fmt::format("# V session frame ...: what the G line hashed, decoded (every {} frames and at the first G mismatch with the reference)\n", s_gValuesEvery);
++		}
+ 		s_csLog.flush();
+ 		Log("[det] checksum: every {} frames into {}", s_csEvery, p.string());
+ 	}
+@@ -2030,6 +2424,8 @@ namespace Smash4Probe
+ 		if (s_volatileOn)
+ 			s_csLog << fmt::format("X {} threads - OS thread objects and stacks (looked up at each checksum)\n", s_sessionIndex);
+ 		s_csLog.flush();
++		if (s_gOn)
++			GLogLayout();
+ 	}
+ 
+ 	// the state after frame s_frame (called before the next scene step)
+@@ -2068,6 +2464,39 @@ namespace Smash4Probe
+ 			s_csLog << fmt::format("B {} {}{}\n", s_sessionIndex, s_frame, blocks);
+ 		if (s_frame % 60 == 0)
+ 			s_csLog.flush();
++		// the gameplay checksum (0004)
++		std::string gTotal;
++		std::vector<std::string> vlines;
++		const bool gRef = s_gOn && s_csRefLoaded && !s_csRefG.empty(); // the reference has G lines: they decide (memory differs anyway)
++		if (s_gOn)
++		{
++			const bool values = s_gValuesEvery && s_frame % s_gValuesEvery == 0;
++			gTotal = GFrame(vlines);
++			bool mismatch = false;
++			if (gRef)
++			{
++				auto it = s_csRefG.find(((uint64)s_sessionIndex << 32) | s_frame);
++				if (it != s_csRefG.end() && it->second != gTotal && s_gMismatches++ == 0)
++				{
++					mismatch = true;
++					Log("[det] gameplay checksum: FIRST MISMATCH with the reference at session {} frame {}: {} here, {} there (the V lines in the checksum log say what)",
++						s_sessionIndex, s_frame, gTotal, it->second);
++					s_csLog << fmt::format("# first gameplay (G) mismatch with the reference at session {} frame {} (reference {})\n", s_sessionIndex, s_frame, it->second);
++				}
++			}
++			if (values || mismatch)
++				for (auto& v : vlines)
++					s_csLog << fmt::format("V {} {} {}\n", s_sessionIndex, s_frame, v);
++			if (mismatch)
++			{
++				s_csLog.flush();
++				if (!s_csMismatchDumped)
++				{
++					s_csMismatchDumped = true;
++					CsDump("first gameplay mismatch with the reference");
++				}
++			}
++		}
+ 		const sint64 dt = NowNs() - t0;
+ 		s_stCsCount++;
+ 		s_stCsNs += dt;
+@@ -2080,10 +2509,11 @@ namespace Smash4Probe
+ 			{
+ 				if (s_csMismatches++ == 0)
+ 				{
+-					Log("[det] checksum: FIRST MISMATCH with the reference at session {} frame {}: {} here, {} there", s_sessionIndex, s_frame, totalStr, it->second);
++					Log("[det] checksum: FIRST MISMATCH with the reference at session {} frame {}: {} here, {} there{}", s_sessionIndex, s_frame, totalStr, it->second,
++						gRef ? " (memory: expected, the G lines decide; docs/rollback-netplay.md, run 2)" : "");
+ 					s_csLog << fmt::format("# first mismatch with the reference at session {} frame {} (reference {})\n", s_sessionIndex, s_frame, it->second);
+ 					s_csLog.flush();
+-					if (!s_csMismatchDumped)
++					if (!s_csMismatchDumped && !gRef)
+ 					{
+ 						s_csMismatchDumped = true;
+ 						CsDump("first mismatch with the reference");
+@@ -2105,6 +2535,10 @@ namespace Smash4Probe
+ 			s_tapeMode == 1 ? fmt::format("recorded {} reads", s_tapeRecordsWritten)
+ 				: s_tapeMode == 2 ? fmt::format("replayed {} reads{}", s_tapeRecordsReplayed, s_replayOn ? "" : " (stopped)") : std::string("off"),
+ 			s_stCsCount, s_stCsCount ? s_stCsNs / 1e6 / s_stCsCount : 0.0, s_stCsMaxNs / 1e6);
++		if (s_gOn && s_gFrames)
++			Log("[det] gameplay checksum: {} G lines, {:.3f} ms avg (inside the checksum time); {} mismatches with the reference", s_gFrames, s_gNs / 1e6 / s_gFrames, s_gMismatches);
++		s_gFrames = 0;
++		s_gNs = 0;
+ 		std::fill(std::begin(s_stPass), std::end(s_stPass), 0);
+ 		std::fill(std::begin(s_stVReads), std::end(s_stVReads), 0);
+ 		std::fill(std::begin(s_stPadReads), std::end(s_stPadReads), 0);
+@@ -2326,6 +2760,11 @@ namespace Smash4Probe
+ 		s_oneStepOn = !Setting("CEMU_SMASH4_ONE_STEP") || SettingOn("CEMU_SMASH4_ONE_STEP");
+ 		s_volatileOn = !Setting("CEMU_SMASH4_VOLATILE") || SettingOn("CEMU_SMASH4_VOLATILE");
+ 		s_csBlocks = !Setting("CEMU_SMASH4_CHECKSUM_BLOCKS") || SettingOn("CEMU_SMASH4_CHECKSUM_BLOCKS");
++		s_gOn = !Setting("CEMU_SMASH4_GAMEPLAY") || SettingOn("CEMU_SMASH4_GAMEPLAY");
++		s_dumpGameplayOnly = s_gOn && SettingOn("CEMU_SMASH4_DUMP_GAMEPLAY");
++		s_gValuesEvery = 60;
++		s_gMismatches = s_gFrames = 0;
++		s_gNs = 0;
+ 		s_tapeMode = TapeModeSetting();
+ 		uint32 v = 0;
+ 		s_csEvery = s_tapeMode ? 1 : 0;               // checksums every frame with a tape, unless set
+@@ -2334,6 +2773,8 @@ namespace Smash4Probe
+ 		s_idleFrames = 3600;
+ 		if (ParseEnv("CEMU_SMASH4_IDLE_FRAMES", v) && v)
+ 			s_idleFrames = v;
++		if (ParseEnv("CEMU_SMASH4_GAMEPLAY_VALUES", v))
++			s_gValuesEvery = v;
+ 		s_dumpAt.clear();
+ 		if (const char* d = Setting("CEMU_SMASH4_DUMP_AT"))
+ 		{
+@@ -2389,6 +2830,9 @@ namespace Smash4Probe
+ 			ActiveSettings::GetCPUMode() == CPUMode::SinglecoreRecompiler ? "single-core recompiler" : "NOT single-core recompiler (set it: the determinism features assume one host thread)");
+ 		if (s_tapeMode && (!padOk[0] || !padOk[1] || !padOk[2]))
+ 			Log("[det] tape: WARNING: not every pad read is hooked; those reads stay live");
++		Log("[det] gameplay checksum (0004): {}{}{}", s_gOn && s_csEvery ? "on, a G line with each checksum" : "off",
++			s_gOn && s_csEvery ? (s_gValuesEvery ? fmt::format(", V lines every {} frames", s_gValuesEvery) : std::string(", V lines only at a mismatch")) : std::string(""),
++			s_dumpGameplayOnly ? "; dumps: the gameplay objects only" : "");
+ 	}
+ 
+ 	static bool Matches(uint32 addr, const uint32 (&words)[2])
