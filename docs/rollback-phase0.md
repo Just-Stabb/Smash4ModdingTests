@@ -180,3 +180,18 @@ full analysis is in `docs/rollback-netplay.md`, "Phase 0 results: run 2".
 
 Next: part B (B1, B2) with the new build started normally.
 
+## Results: run 3 (B1 / B2), 2026-11-30
+
+**The gate passes.** Re-running one battle frame costs about **2.9 ms** of CPU in a match and **3.4 ms** in
+Training, well under the 5 ms line. Restoring a frame's memory costs about 0.15 ms. That leaves room for 3-4 frames of
+rollback in each 16.7 ms frame, more once sound is held during re-runs. The game held 60 fps with the probe on.
+
+Also found:
+- All three controller reads happen on the game's logic thread, so netplay can feed inputs there.
+- The GPU doesn't write battle state.
+- The game measures button hold times with the real clock. The netplay clock has to cover that.
+- After a long frame the game runs two logic steps to catch up. Netplay will force one step per frame.
+
+Full analysis: `docs/rollback-netplay.md`, "Phase 0 results: run 3". Phase 0 is finished; next is phase 1
+(determinism).
+

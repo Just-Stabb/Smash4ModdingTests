@@ -242,7 +242,7 @@ against (B).**
 
 | phase | what | size |
 |---|---|---|
-| 0 | **Measure and decide.** (1) Run probe 0001 on the user's PC (written, compile-checked). Add to it: CPU time per battle frame for each guest thread; which thread calls each pad read; whether the main loop ever runs two logic steps in one pass; Latte's writes into guest memory during a battle; snapshot save / restore timing (probe 2, patch 0002: written, compile-checked). (2) Smash4PC spike: **done, (B) ruled out for now** (it runs only the unmodified executable; "Phase 0 decision" below). (3) Measure whether (A) fits: the user's checklist `docs/rollback-phase0.md`. **Status: waiting on the user's Cemu runs** (below). | 1-2 wk |
+| 0 | **Measure and decide.** (1) Run probe 0001 on the user's PC (written, compile-checked). Add to it: CPU time per battle frame for each guest thread; which thread calls each pad read; whether the main loop ever runs two logic steps in one pass; Latte's writes into guest memory during a battle; snapshot save / restore timing (probe 2, patch 0002: written, compile-checked). (2) Smash4PC spike: **done, (B) ruled out for now** (it runs only the unmodified executable; "Phase 0 decision" below). (3) Measure whether (A) fits: the user's checklist `docs/rollback-phase0.md`. **Status: done** (2026-11-30): the gate passed (R about 3 ms, k = 3-4); "Phase 0 results: run 3". | 1-2 wk |
 | 1 | **Determinism.** Forced battle seed and clock seed; the clock-based caves (biome, monsters) take the netplay seed; a battle-only virtual guest clock (`PPCInterpreter_getMainCoreCycleCounter` and alarms advance by frame count); one logic step per loop pass. Frame-anchored input at the three pad reads; the match starts at the first simulation frame behind a barrier. Test: the same input tape on two PCs, compared by a per-frame gameplay checksum, not just the RNG. | 2-4 wk |
 | 2 | **Snapshot / restore and the harness.** Region set as data: heaps by name from `MEMCreateExpHeapEx`; RPX .data/.bss; cave data areas from the patch tools' claimed regions; the update thread's stack above the loop; the main thread's registers at the loop top. Exclusions only by proof: GX2 command-buffer rings, OS objects, stdio, sound. Dirty tracking through write watch / page protection on MEM2 (MEM1 compared in full). A headless harness mode the user can run: a sync test (restore N back every frame), a misprediction test, and a no-rollback ground truth, each logging checksums, pass logs and the first differing bytes. | 4-8 wk |
 | 3 | **Re-run path.** Re-run frames run all guest code; Latte completes sync and timestamp work deterministically but skips draws for non-presented frames, if proven safe; Cemu's AX frame tick is held during re-runs; nus3 sound de-dup or stop hooks. Measure k frames per 16.7 ms. | 3-5 wk |
@@ -310,6 +310,8 @@ Replaced by the revised phase plan above.
 - **Probe 0001** (`cemu/patches/0001-smash4-rollback-probe.patch`): **run 1 done** (2026-11-30, two matches;
   "Phase 0 results: run 1" below). **The fixed-seed pair A2 / A3 is done** (2026-11-30, with 0002 switched off;
   "Phase 0 results: run 2" below): the match repeated.
+- **Probe 2: run 3 done** (B1 / B2, 2026-11-30; "Phase 0 results: run 3" below). R = 2.9 ms in a match, 3.4 ms in
+  Training: **the gate passes, (A) as planned, phase 1 starts.**
 - **Probe 2** (`cemu/patches/0002-smash4-rollback-probe2.patch`, on top of 0001; `cemu/README.md` "Probe 2"):
   - What it adds: per battle logic step (HLE at `0x02BF2544`), the host CPU time and emulated cycles of every guest
     thread, from Cemu's scheduler; logic steps per `VPADRead(0)` and per `GX2SwapScanBuffers`; the threads calling the
@@ -544,6 +546,92 @@ their draw counts were merged by battle frame and checked for order.
 
 **For the plan.** Phase 1's determinism work starts from a good place: forcing the battle seed and the clock seed at
 the battle start is enough for a repeated CPU match. Part B (probe 2) still decides R and the rest.
+
+### Phase 0 results: run 3, B1 / B2 (2026-11-30): the gate passes
+
+**The runs.**
+- The same PC and settings as the earlier runs.
+- The new build with 0001 + 0002 both on: all hooks `on`, census 3 of 3, 92 inline RNG1 steps hooked.
+- B1: a 2-minute timed match, DK (the user) vs a CPU Mario, about 7,440 logic steps. It ran on Battlefield because
+  the Minecraft World picks a random layout.
+- B2: about a minute of Training as DK on Battlefield (3,840 steps).
+- Neither run needed `CEMU_SMASH4_SNAP=0` or `ATTRIB=0`.
+
+**R, the re-run cost of one battle frame** (`guest threads`, all 60-step blocks after the first 600 steps):
+
+| run | R average | median | 60-step averages (min - max) | worst single step |
+|---|---|---|---|---|
+| B1 match | **2.89 ms** | 2.88 | 2.16 - 3.71 | 4-6 ms in play; 25-50 ms only at the match end and in the probe's own pauses |
+| B2 Training | **3.41 ms** | 3.38 | 3.05 - 3.86 | 6.2 ms |
+
+The game holds 60 in single-core mode (wall time 16.5-16.7 ms per step).
+
+**Per thread** (host CPU ms per step, averages of the 600-step reports, B1 / B2):
+- `Default Core 1` (runs the logic step and all three pad reads): 1.39 / 1.91;
+- `nus::DeviceUpdateThread` (sound): 0.85 / 0.82. Phase 3 holds sound during re-runs, so this probably drops out of
+  R;
+- `NU::CommandManager` (does the `GX2SwapScanBuffers`): 0.36 / 0.38;
+- `core0_scene_render`: 0.28 / 0.29;
+- everything else: under 0.03.
+
+The logic step's own thread is about half of R. Without the sound thread R is about 2.0-2.6 ms.
+
+**Memory.**
+- **The battle-written region:**
+  - 21-30 MiB in 120-160 ranges (the results screen writes 95 MiB, outside the battle);
+  - once warm, saving it takes 1.1-1.4 ms and restoring it 0.9-1.6 ms (2-4.5 ms on the first pass), at 21-30
+    GB/s.
+- **One frame's writes:**
+  - 880-980 4 KiB pages (3.5-3.9 MB in about 320 runs);
+  - copying them takes 0.13-0.16 ms to save and 0.14-0.18 ms to restore.
+- So **S is about 0.15 ms per frame rolled back.** Plain copies would already fit; dirty tracking only makes it
+  cheaper.
+
+**Frames of rollback per 16.7 ms frame**, k = floor((16.7 - R - S) / R), with S = 0.5 ms as a margin:
+- R = 2.9 ms (the match): **k = 4**;
+- R = 3.4 ms (Training): **k = 3**;
+- R about 2.3 ms with sound held: k = 6.
+
+**The rule says: (A) as planned. Phase 1 starts.**
+
+**The other lines.**
+- **Pads.** `VPADRead`, `KPADReadEx` and `HPADRead` are all called on the logic step's thread, each from one caller
+  (`0x03372138`, `0x03371210`, `0x03458454`). That's about 1, 7 and 8 calls per step. Inputs can be fed at the
+  reads, and Brawl Online's input race doesn't apply.
+- **Steps per pass.** Almost always 1. Passes of 2 (rarely 3) logic steps come only right after a stall: the
+  probe's own pauses and loading. The game catches up after a long frame. Phase 1's "one step per pass" is needed
+  so a slow frame can't change the frame count.
+- **What the GPU writes into guest memory.**
+  - Timestamps (`EOP` / `BOP`), `MEM_WRITE` fences / semaphores in GX2 / OS memory (`0x0E46xxxx`, `0x0E4Exxxx`) and
+    `FLIP_COUNT` (`0x0ED2xxxx`).
+  - Register shadows at `0x36600000`-`0x3660FFFF`.
+  - Stream-out: `STRMOUT_SIG`, about 400 KB per step, into `0x36E30000`-`0x38EBFFFF`, plus `STRMOUT_OFFSET`.
+  - No `TEX_READBACK`. One `SURFACE_RAMCOPY` in each run: at the results screen in B1 (72 KB at `0x41CE0000` /
+    `0x41D30000`), once in B2 (16 KB at `0x42510000`).
+  - So the GPU doesn't feed battle state every frame. Its writes land in the `0x366xxxxx`-`0x42xxxxxx` area that
+    run 1 couldn't name. The write attribution agrees: there, the writers are `core0_scene_render` and
+    `NU::CommandManager`. That area is rendering output, to keep out of the snapshot (phase 2 proves it by sync
+    test). The fences / timestamps stay out too (phase 3).
+- **Who writes what** (one step every 1800):
+  - `Default Core 1`: about 3 MB per step: `.data` / `.bss`, the root heap, the battle heaps;
+  - `core0_scene_render`: 1.2 MB, and `NU::CommandManager`: 0.85 MB, mostly in the rendering area above, plus
+    `0x113B0000`-`0x113E1FFF` (CommandManager's, in the root heap);
+  - Cemu's host threads: 32 KB.
+- **RNG instance 1.** None of the 92 inline steps ran in a battle, and the census helper `0x024F6BE8` logged no
+  calls. Yet the state changed in 1-8 of every 60 steps. Something else steps it: code through a pointer to the
+  instance, or a generic `rand(instance)`. Forcing its seed at the battle start (as in A2 / A3) is still enough for
+  determinism. Phase 1's checksum catches it if not.
+- **Time reads.** About 45 per step, all on the logic step's thread, through `0x033FB734`, which turns `OSGetTime`
+  ticks into microseconds (`* 32000 / 31250`):
+  - `0x0336FD3C`-`0x033700C0` (12 + 12 + 12 + about 2.3 x 4 per step) and `0x0337023C`: the pad layer. It compares
+    each pad's button masks with the last ones and stores the time a change happened, then divides the elapsed time
+    by 1000 into ms (`0x04AE0C1C` is a 64-bit divide). **Button hold times are measured in real time.**
+  - `0x033FA71C` / `0x033FA774`: the main loop timing its own frame. It times the step (the virtual call before it)
+    in ms and stores it at `-0x4570(r28)`. That is very likely what makes the loop run 2 steps after a stall.
+  - The NU timer (`0x04AE185C`): 4 per step, from `core0_scene_render` / `NU::CommandManager` (render).
+  - Phase 1's virtual clock must cover the logic thread's `OSGetTime` during a battle: hold times and the loop's
+    frame timing then come from the frame count. A2 / A3 (no inputs) couldn't exercise the hold times. Phase 1's
+    input-tape test does.
 
 ## Risks (known now)
 
