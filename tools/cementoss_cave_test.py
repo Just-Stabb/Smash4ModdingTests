@@ -744,6 +744,27 @@ def grounded_checks(e, syms, var, mgr, ent_of):
     check('grounded: stairs built from his feet: once his feet are 0.2 under them he is on their line (rising with it: '
           'his feet on the slope)', trace[2:], [(True, 0.0)] * 8)
     check('grounded: (he got off the floor: y %.2f after 10 frames, x %.2f)' % at(gco)[::-1], at(gco)[1] > 5.0, True)
+    # v3.3.1: down in the ride: new descending stairs from his feet on the old ones (the old ones kept, stopped)
+    tx, ty = e.fl(gco + 0x1D0), e.fl(gco + 0x1D4)      # his position, as his MSC spawns the stairs at it
+    d2 = e.alloc(0x40, b'\0')
+    walls.append(d2)
+    trace = []
+    for k in range(8):
+        var('CEM_OP', 4, stairs)                         # the old stairs (as they were) every frame too
+        for n, v in (('CEM_X0', tx + 30 * c40), ('CEM_Y0', ty - 30 * s40), ('CEM_X1', tx), ('CEM_Y1', ty),
+                     ('CEM_BELT', 0.0)):
+            var(n, v, d2)
+        var('CEM_OP', 4, d2)
+        var('CEM_OP', 4, stairs)                         # (either order)
+        step(pm, gco, 1.1 * c40, 0.0)
+        x, y = at(gco)
+        trace.append((e.w(gco + 0x30) == top_line(d2, 0), round(y - (ty - (x - tx) * s40 / c40), 1)))
+    # (its first frame the game's step puts him back on the old ones: they rise through his body just ahead, a floor
+    # 1.4 above his feet, and the game steps up onto it; from the next frame they are past its reach)
+    check('grounded: new descending stairs built from his feet on the stairs he rides: on the new ones (their top at '
+          'his feet: the newer stairs take him), down their slope, never taken back by the old ones',
+          (trace[0][0] or trace[0][1] < 1.5, trace[1:]), (True, [(True, 0.0)] * 7))
+    var('CEM_OP', 0, d2)
     var('CEM_OP', 0, stairs)
     # descending stairs off a ledge: a floor ending at 1100, he stands at its edge; the ramp from his feet down
     ledge, _st = wall(1080, -20, 1100, 30)

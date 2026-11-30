@@ -1471,6 +1471,7 @@ float st_lr;            // its model's facing (the way it rises)
 // its foot st_full below / ahead of his feet, its steps shown from the top (his feet) down as they are built, its floor
 // line from the built part's lower end up to his feet
 int st_down;            // 1 descending
+int st_on_stairs;       // v3.3.1: 1 made on his stairs (down in the ride: new descending stairs from his feet)
 int st_turned;          // 1 once turned round
 float st_top_x;         // descending: the top (his feet when it was made)
 float st_top_y;
@@ -1528,7 +1529,9 @@ void st_face()                          // its model turned the way it rises; de
     }
     if (st_down)
     {
-        st_full = cm_free(st_top_x, st_top_y + 0.5f, -st_lr * st_cos(), -st_sin(), st_max());
+        // v3.3.1: made on his stairs (down in the ride: + 8) the probe starts under his feet (above them it would
+        // meet the stairs he stands on, rising ahead)
+        st_full = cm_free(st_top_x, st_top_y + 0.5f - 1.0f * (float)st_on_stairs, -st_lr * st_cos(), -st_sin(), st_max());
         cm_full = st_full;
     }
 }
@@ -1598,7 +1601,12 @@ void st_start()
         st_lr = -1.0f;
     }
     st_down = (cm_surf / 4) % 2;
+    st_on_stairs = (cm_surf / 8) % 2;
     st_turned = 0;
+    if (cm_seq % 8 != 0)
+    {
+        st_turned = 1;                  // v3.3.1: stairs made in the ride never take his start's turn
+    }
     st_top_x = cm_x;
     st_top_y = cm_y;
     cm_full = st_max();
@@ -1660,6 +1668,10 @@ void st_run()
     if (v >= 100 && cm_phase == 0)
     {
         st_state = v - 100;             // under 100: another article's parameter (a spawn of his): kept as it was
+        if ((st_state / 32) % 8 != cm_seq % 8)
+        {
+            st_state = 0;               // v3.3.1: newer stairs of his (down in the ride): these stop
+        }
     }
     if (cm_slot_status(cm_slot) != 0x154 && cm_t > 2)
     {
@@ -1682,7 +1694,8 @@ void st_run()
             {
                 f = cm_free(cm_x, cm_y + 0.5f, st_lr * st_cos(), st_sin(), cm_len + cs_belt());
             }
-            cm_len += cs_belt();
+            cm_len += cs_belt() * (1.0f + (float)st_on_stairs);  // v3.3.1: made on his stairs (no start to build in):
+                                                             // twice as fast, ahead of him as he rides them down
             if (cm_len > f)
             {
                 cm_len = f;

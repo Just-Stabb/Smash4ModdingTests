@@ -89,8 +89,9 @@ typedef struct {
     u32 seen;          // cem_frame at its last op
     u32 status;
     float belt;        // v3.1 (cem9): a ramp's belt speed (CEM_BELT: units a frame along it, + toward (X1, Y1))
-    u32 pad;
+    u32 born;          // v3.3.1 (cem11): its collision's creation count (cem_born: newer is larger)
 } cem_ent;
+u32 cem_born = 0;
 
 cem_ent cem_tab[CEM_N];
 float cem_hud_var(u32 wm, u32 idx, u32 write, float val);
@@ -127,6 +128,7 @@ static cem_ent *cem_find(u32 wm, int make)
     fr->box[0] = fr->box[1] = fr->box[2] = fr->box[3] = 0.0f;
     fr->seen = cem_frame;
     fr->belt = 0.0f;
+    fr->born = 0;
     return fr;
 }
 
@@ -347,7 +349,7 @@ static u32 cem_gco(u32 ent)
     return W32(gm + 0x18);
 }
 
-// the line's height at x (its current vertices), 0 if x is outside it (or it is vertical)
+// the line's height at x (its current vertices; x past an end: that end's), 0 if it is vertical
 static int cem_line_y(u32 line, float x, float *y)
 {
     u32 a = W32(line + 0x40), b = W32(line + 0x44);
@@ -359,17 +361,32 @@ static int cem_line_y(u32 line, float x, float *y)
         float t = x0; x0 = x1; x1 = t;
         t = y0; y0 = y1; y1 = t;
     }
-    if (x1 - x0 < 0.1f || x < x0 || x > x1)
+    if (x1 - x0 < 0.1f)
         return 0;
+    x = x < x0 ? x0 : x > x1 ? x1 : x;
     *y = y0 + (y1 - y0) * (x - x0) / (x1 - x0);
     return 1;
 }
 
+// the table entry whose ground has this line (0: not cement)
+static cem_ent *cem_of_line(u32 line)
+{
+    u32 g = W32(line + 8);
+    int i;
+    for (i = 0; i < CEM_N; i++)
+        if (cem_tab[i].wm && cem_tab[i].handle && cem_tab[i].ground == g)
+            return &cem_tab[i];
+    return 0;
+}
+
 // every grounded fighter whose feet are on / in the new surface (x in [x0, x1], his feet from lo to hi relative to the
-// line's height at his x, and not already at that height) is put on its line
+// line's height at his x, and not already at that height) is put on its line. Between two ramps (his stairs: new
+// descending stairs built from his feet on the old ones) only the newer one takes a fighter from the older, at its
+// foot as well (the same height there), and never the other way
 static int cem_ground(cem_ent *e, float x0, float x1, float lo, float hi)
 {
     u32 tab, ents, cnt, i, ent, pm, g, line, cur, st;
+    cem_ent *ce;
     int n = 0;
     float px, gx, gy, ly, cy;
     if (!e->ground || !(line = W32(e->ground + 0x40)))
@@ -397,8 +414,13 @@ static int cem_ground(cem_ent *e, float x0, float x1, float lo, float hi)
             continue;
         if (gy - ly < lo || gy - ly > hi)
             continue;
-        if (cem_line_y(cur, gx, &cy) && cy - ly < 0.2f && ly - cy < 0.2f)
+        ce = e->kind == K_RAMP ? cem_of_line(cur) : 0;
+        if (ce && ce->kind == K_RAMP) {
+            if (ce->born > e->born)
+                continue;                               // he is on newer stairs: left there
+        } else if (cem_line_y(cur, gx, &cy) && cy - ly < 0.2f && ly - cy < 0.2f) {
             continue;                                   // his own floor at that height (a joined / level surface)
+        }
         W32(g + 0x30) = line;
         WF(g + 0x34) = gx;
         WF(g + 0x38) = ly;
@@ -522,6 +544,7 @@ static u32 cem_apply(cem_ent *e, u32 kind)
         }
         e->ground = W32(e->handle);
         e->kind = kind;
+        e->born = ++cem_born;
         cem_live++;
         cem_count[0]++;
         made = 1;
@@ -535,10 +558,10 @@ static u32 cem_apply(cem_ent *e, u32 kind)
     // v3.3.1 (cem11): grounded fighters onto the new surface. A solid box (pillar, wall section): every frame, his feet
     // from its bottom - RIDE up to its top (the safety pass's riders); a slab / platform: as it is made (v2.4, bug 25:
     // one who dropped into it later isn't put back); a ramp (the stairs): every frame, his feet from 1.5 above its line
-    // (descending stairs from his feet) to 3 below it (rising stairs from his feet)
-    // (the answer stays as before: a fighter put on it isn't "held")
+    // (descending stairs from his feet) to 3 below it (rising stairs from his feet), up to 0.5 past either end (made at
+    // his feet: he may be a hair behind their foot). The answer stays as before: a fighter put on it isn't "held"
     if (kind == K_RAMP)
-        cem_ground(e, b[0] < b[2] ? b[0] : b[2], b[0] < b[2] ? b[2] : b[0], -3.0f, 1.5f);
+        cem_ground(e, (b[0] < b[2] ? b[0] : b[2]) - 0.5f, (b[0] < b[2] ? b[2] : b[0]) + 0.5f, -3.0f, 1.5f);
     else if (kind == K_SOLID || made)
         cem_ground(e, b[0], b[2], b[1] - b[3] - RIDE, 0.3f);
     if (held)

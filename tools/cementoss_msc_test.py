@@ -2736,11 +2736,20 @@ def v31_tests(path, check, arts_dir=None):
     check(tr[24][3] > 0.8 and tr[24][3] < 0.85, 'ride at the stairs\' foot: his own walk 1.1 x cos 40 = %.3f' % tr[24][3])
     vm, g, tr = run_u(path, 30, stick={26: -1.0})
     t27 = [t for t in tr if t[0] == 27][0]
-    check(t27[1] == 105.0 and t27[4] == -1.0 and g.turns == 1 and t27[3] == 0.0,
-          'stick down in the ride: down the stairs (VAR_27 105), he turns to face down, no own walk: %s' % (t27,))
+    new = [sp for sp in g.spawns if sp[0] == 8 and int(sp[1]) == 6 + 256]
+    check(t27[1] == 137.0 and t27[4] == 1.0 and g.turns == 0 and t27[3] == 0.0 and len(new) == 1 and new[0][4] == 13.0,
+          'v3.3.1 stick down in the ride on rising stairs: NEW descending stairs from his feet his way (cemslab code 6 + '
+          '256 x 1, parameter 1 + 4 + 8), building again, down (VAR_27 100 + 1 + 4 + 32 x 1 = 137: the old stairs '
+          'stop), no turn, no own walk: %s, spawns %s' % (t27, new))
     vm, g, tr = run_u(path, 30, stick={26: -1.0, 28: 1.0})
     t29 = [t for t in tr if t[0] == 29][0]
-    check(t29[1] == 103.0 and g.turns == 2, 'stick up again: up (103), turned back: %s, turns %d' % (t29, g.turns))
+    check(t29[1] == 135.0 and g.turns == 1, 'stick up again (on the new descending stairs): up them (135), turned round: '
+          '%s, turns %d' % (t29, g.turns))
+    vm, g, tr = run_u(path, 34, stick={26: -1.0, 28: 1.0, 30: -1.0})
+    t31 = [t for t in tr if t[0] == 31][0]
+    check(t31[1] == 137.0 and g.turns == 2 and len([sp for sp in g.spawns if sp[0] == 8]) == 2,
+          'down again on the descending stairs: down them (137), turned back, no third stairs: %s, turns %d' %
+          (t31, g.turns))
     # 2 s of building at most: the building bit off from frame 120
     vm, g, tr = run_u(path, 130)
     d = {f: v for f, v, _m, _e, _l in tr}
@@ -2821,7 +2830,7 @@ def stairs_tests(arts_dir, check):
     src = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons', 'cemslab.c')
     fns, gls = names_of(src)
 
-    def svm(surf=1):
+    def svm(surf=1, seq=0):
         vm = TVM(os.path.join(arts_dir, 'cemslab', 'cemslab.mscsb'))
         vm.game = g = StairsGame()
         vm.changes = []
@@ -2830,6 +2839,7 @@ def stairs_tests(arts_dir, check):
         vm.GI = lambda n: s32(vm.g.get(gls[n], 0))
         vm.SET('cm_type', 6)
         vm.SET('cm_surf', surf)
+        vm.SET('cm_seq', seq)
         vm.SET('cm_x', 10.0)
         vm.SET('cm_y', 2.0)
         vm.SET('cm_slot', 0)
@@ -2910,6 +2920,29 @@ def stairs_tests(arts_dir, check):
           'v3.3 descending stairs (code 5, held down): the model rises back toward him, its line from 11 down / ahead %s '
           'up to his feet %s, belt -1.1 (carried down), the top 2 steps shown (%d): %s'
           % (lo, (10.0, 2.0), shown(g), (r,)))
+    # v3.3.1: new descending stairs made on his stairs (down in the ride: code 6 + 256, parameter 13): the free length
+    # probed from under his feet, built twice as fast down / ahead, its steps from his feet down
+    vm, g = svm(surf=13, seq=1)
+    probe = (round(g.vars.get(0x0F0003D0, 0), 3), round(g.vars.get(0x0F0003D1, 0), 3))
+    for _ in range(10):
+        r = frame(vm, g, 137)
+    lo = (round(10 + 22 * c, 3), round(2 - 22 * s_, 3))
+    check(probe == (round(10 + c, 3), round(1.5 - s_, 3)) and vm.GI('st_on_stairs') == 1 and (r[0], r[1]) == lo and (r[2], r[3]) == (10.0, 2.0)
+          and r[4] == -1.1 and shown(g) == 4 and vm.GI('cm_phase') == 0,
+          'v3.3.1 new descending stairs (down in the ride): probed from 0.5 under his feet (its first point 1 along: %s), 2.2 a frame: its line from '
+          '22 down / ahead %s up to his feet, belt -1.1, the top 4 steps (%d): %s' % (probe, lo, shown(g), (r,)))
+    vm, g = svm(surf=13, seq=1)
+    frame(vm, g, 137 + 16)
+    r = frame(vm, g, 137 + 16)
+    check((r[2], r[3]) == (10.0, 2.0) and r[0] > 10.0, 'v3.3.1 ... the start\'s turn (VAR_27 + 16) not taken by them: %s'
+          % (r,))
+    vm, g = svm()
+    frame(vm, g, 103)
+    frame(vm, g, 103)
+    r = frame(vm, g, 137)
+    r2 = frame(vm, g, 137)
+    check(vm.GI('cm_phase') == 1 and r2[4] == 0.0 and r2[2:4] == r[2:4], 'v3.3.1 the old stairs read the newer '
+          'generation (VAR_27 137): they stop growing and stand: %s' % (r2,))
     vm, g = svm()
     frame(vm, g, 103)
     frame(vm, g, 103)

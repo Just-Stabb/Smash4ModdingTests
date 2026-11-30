@@ -41019,6 +41019,9 @@ void cem_v30_frame()
 // stopped (values under 100 are a spawn's parameter: ignored)
 int cem_u;              // v3.1: frames of building + 256 x (1 released) + 512 x direction (1 up, 2 down) + 2048 x
                         // (1 the stairs rise to the left)
+                        // + 4096 x (1 turned in the start, v3.3) + 8192 x (1 the stairs he rides descend, v3.3.1)
+                        // + 16384 x (his stairs' generation 0 - 7: down in the ride makes new ones, v3.3.1)
+                        // + 131072 x (frames the new stairs' code has waited, 0 - 7)
 int cem_u_start() { return 24; }        // AN_ReturnToNormal 0.778 s clip -> real 0.406 s (x2 from 0.033 s) -> 24
 int cem_u_len() { return 49; }          // the montage's whole: 0.817 s real
 int cem_u_build_max() { return 120; }   // 2 s (the user's default)
@@ -41083,7 +41086,57 @@ void cem_u_tell(int building, int dir)
     {
         return;                         // the stairs' code not taken yet: VAR_27 is still its spawn parameter
     }
-    cem_set_var(27, (float)(100 + building + 2 * dir + 16 * cem_u_get(4096, 2)));
+    cem_set_var(27, (float)(100 + building + 2 * dir + 16 * cem_u_get(4096, 2) + 32 * cem_u_get(16384, 8)));
+}
+
+// v3.3.1 (the user: "doesn't create stairs diagonally down while ... walking down the stairs"): stick down in the ride on
+// rising stairs: NEW descending stairs from his feet, his way, built ahead of him as he rides them down (a cemslab code
+// 6 + 256 x generation, parameter 1 / 2 + 4 descending + 8 made on stairs: its free length probed from under his feet,
+// below the stairs he stands on); the old ones read the new generation in VAR_27 and stop (stand, then crumble). The
+// executable (cem11) puts him from the old stairs onto the newer ones. Not made (the article cap: 3 slabs and these
+// stairs alive) within cem_u_new_wait() frames: the code withdrawn, he walks down the old ones as before
+int cem_u_new_wait() { return 6; }
+
+void cem_u_new_stairs()
+{
+    int gen;
+    gen = (cem_u_get(16384, 8) + 1) % 8;
+    cem_u_set(16384, 8, gen);
+    cem_u_set(8192, 2, 1);
+    cem_u_set(131072, 8, 1);
+    if (PostureModuleF(0) > 0)
+    {
+        cem_spawn(8, 6 + 256 * gen, PostureModuleF(0x1), PostureModuleF(0x2), (float)(1 + 4 + 8));
+    }
+    else
+    {
+        cem_spawn(8, 6 + 256 * gen, PostureModuleF(0x1), PostureModuleF(0x2), (float)(2 + 4 + 8));
+    }
+}
+
+void cem_u_new_check()                  // the new stairs' code taken, or withdrawn after cem_u_new_wait() frames
+{
+    int w;
+    w = cem_u_get(131072, 8);
+    if (w == 0)
+    {
+        return;
+    }
+    if (cem_pend == 0 && cem_var(24) < 0.5f)
+    {
+        cem_u_set(131072, 8, 0);        // taken
+        return;
+    }
+    if (w >= cem_u_new_wait())
+    {
+        cem_pend = 0;
+        cem_set_var(24, 0);
+        cem_u_set(131072, 8, 0);
+        cem_u_set(8192, 2, 0);
+        cem_u_set(16384, 8, (cem_u_get(16384, 8) + 7) % 8);
+        return;
+    }
+    cem_u_set(131072, 8, w + 1);
 }
 
 // v3.3 (the user's playtest): "should be able to be turned on startup": the stick held back during the start (before
@@ -41130,6 +41183,10 @@ void cem_u_main()
     if (PostureModuleF(0) < 0)
     {
         cem_u_set(2048, 2, 1);
+    }
+    if (cem_u_get(512, 4) == 2)
+    {
+        cem_u_set(8192, 2, 1);          // v3.3.1: the stairs he rides descend
     }
     cem_situation();
     lr = PostureModuleF(0);
@@ -41251,7 +41308,16 @@ int cem_u_loop()
             return 0x1;
         }
         sy = WorkModuleF(0, 0x0f000111);
-        if (sy > 0.5f && dir != 1 || sy < -0.5f && dir != 2)
+        cem_u_new_check();
+        if (sy < -0.5f && dir != 2 && cem_u_get(8192, 2) == 0 && cem_pend == 0 && cem_var(24) < 0.5f)
+        {
+            dir = 2;                    // v3.3.1: new descending stairs ahead (he keeps his way)
+            cem_u_set(512, 4, dir);
+            cem_u_new_stairs();
+            b = 0;                      // built for cem_u_build_max() frames more
+            cem_u_set(1, 256, b);
+        }
+        else if (sy > 0.5f && dir != 1 || sy < -0.5f && dir != 2)
         {
             dir = 3 - dir;
             cem_u_set(512, 4, dir);
