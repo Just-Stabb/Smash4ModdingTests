@@ -2070,7 +2070,8 @@ as Ultimate's does, and takes the colour gain from the second texture's rgb (x 2
 word 2 is 0x02000000 + the record count (every nsh); records are self-relative (id, program count,
 descriptor offsets, size; a descriptor: GX2 file offset, 1, size) and the game finds a trail shader
 by its name `0x4f%06x` (`0x032F5640`), so shader 3 is a new record (after 2, ids sorted).
-(`texas_cross.nsh`, the model shaders, lays its records out differently: not read by `nsh_dump.py` yet.)
+(`texas_cross.nsh`, the model shaders, lays its records out differently: read by `tools/texas_shader_sym.py`, which
+prints each shader as maths; docs/sm4sheasystageeditor.md "The game view".)
 
 ## SoundModule (MSC)
 

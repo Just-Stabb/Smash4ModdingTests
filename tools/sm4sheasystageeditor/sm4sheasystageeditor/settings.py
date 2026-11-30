@@ -113,6 +113,10 @@ SPEC = [
     S('stage_lighting', 'playback', 'Stage lighting', True, 'bool',
       'The models are lit by the stage\'s own lights and its day / night lighting (light.bin). Off: one plain light '
       'for everything, handy to see dark parts.'),
+    S('game_view', 'playback', 'Game view', True, 'bool',
+      '(1.7) The stage drawn as the game draws it: its shaders\' lighting and fog, the material layers and colour '
+      'gains, the light sets\' fog colours over the day, the always-on effects, the glare (View > Game view, V). '
+      'Off: the simple view.'),
     S('recent', 'recent', 'Recent projects', [], 'list',
       'The last 10 projects you opened (File > Recent projects, and the Open project window). Clearing the list '
       'doesn\'t touch the projects.'),

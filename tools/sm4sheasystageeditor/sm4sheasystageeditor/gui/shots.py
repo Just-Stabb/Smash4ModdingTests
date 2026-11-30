@@ -184,6 +184,8 @@ def run(w, a):
     shot('19_lighting_and_timeline')
     w.bottom.setCurrentIndex(0)
     w.view.seek(0)
+    from . import gameview                      # (1.7) the game view
+    gameview.shots(w, shot, pump)
     # an animated stage
     if '64Jungle' in w.project.vanilla_stages():
         w.load_stage('vanilla', '64Jungle')

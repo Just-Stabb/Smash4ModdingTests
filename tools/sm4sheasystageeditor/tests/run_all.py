@@ -46,6 +46,10 @@ What it checks (results in WORK/results.txt):
      editor's damage shapes / areas / paths / points as the game's own, editing (drag, typed, renamed, under a part,
      deleted, undo / redo to the byte, saved and read back), the checks (Final Smash points, damage floors), the code
      the statements rest on (the executable), and the window (Scene panel status, drawn, picked, dragged, Add gimmick).
+  P. (1.7) the game view (render_checks.py, render_gl_test.py): material flags decoded as the game's shaders read them,
+     the light-angle convention and fog colours as the game's code, the fog maths, the effects' files (locator, .ptcl,
+     particles), the GPU programs against the reference maths, pictures of the stages (day / night, fog, effects; more
+     stage folders from SM4SHEASYSTAGEEDITOR_RENDER_STAGES).
 """
 import copy
 import hashlib
@@ -860,6 +864,8 @@ def main():
     import gimmick_checks as GC                          # (1.6) O. gimmicks
     GC.gimmick_checks(check, work, vstages, bf, exe)
     GC.gimmick_gui(check, work, vstages, bf)
+    import render_checks as RC                           # (1.7) P. the game view
+    RC.render_checks(check, work, stages, shots)
     if shots:
         gui_shots(work, data, exe, shots)
     RES.append('%d checks, %d failed' % (len(RES), len(FAILS)))

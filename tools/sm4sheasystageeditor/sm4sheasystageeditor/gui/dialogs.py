@@ -459,6 +459,7 @@ SHORTCUTS = [
     ('N', 'Flip the selected line\'s normal'), ('L / R', 'Ledge at the selected line\'s left / right end'),
     ('Ctrl+arrows', 'Nudge the selected point by one grid step'), ('Double-click a line', 'Add a point there'),
     ('Tab', '3D / side view'), ('F', 'Frame the stage'), ('G', 'Grid on / off'),
+    ('V', '(1.7) Game view on / off (the stage as the game draws it, or the simple view)'),
     ('Ctrl+click', 'Select one more (or one less), in the viewport and the scene tree'),
     ('Scene tree: drag onto / between', 'Make a child of it / put it there (keeps its place)'),
     ('Scene tree: F2 / H / L', 'Rename / hide or show / lock or unlock'),

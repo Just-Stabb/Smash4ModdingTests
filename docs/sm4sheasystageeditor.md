@@ -37,6 +37,8 @@ tools/sm4sheasystageeditor/
     project.py                 Sm4shCloneTool projects: open a clone / a vanilla stage, save, save as a new clone,
                                build; removed parts kept hidden; sm4sheasystageeditor.json
     render.py, gl.py           what to draw (batches, bones, material curves) and the moderngl renderer / camera
+    shading.py, glgame.py,     the game view: the stage shaders' maths (from shader/texas_cross.nsh), its GPU programs,
+    stagefx.py                 HDR picture and glare; the stage's always-on particle effects (locator, .ptcl, particles)
     gui/                       the window: app, mainwindow, viewport (+ overlay), panels, scenetree (1.3), keys (1.5:
                                the key editor in the Timeline tab), dialogs, theme, icons, shots
   tests/                       run_all.py, model_writers.py, sm4shcommand_check.cs, package_clean_test.py (repository)
@@ -135,13 +137,97 @@ view: Qt composes it, the GL state is left alone, and `grab()` gets both.
   bright at frame 945); `render/light_set_param.bin` (every stage) holds the same 17 x 4 lights as a typed param file
   (a group of 68 entries: enabled, ?, hue, saturation, value, three angles): the fixed lighting of stages without a
   light.bin (Kongo Jungle 64, Yoshi's Island). Its angles are read as (0, 0, -1) turned by X then Y (the lights come
-  from above that way; unconfirmed). `param/light2.bin` (64 bytes, one light) isn't used.
+  from above that way; settled in the game view's work: the game's own code, "The game view", with the Z angle too). `param/light2.bin` (64 bytes, one light) isn't used.
 - **MTA**: colour gain, effect gain (with opacity), `NU_colorSamplerUV` (scale / move, a uniform on the UVs), texture
   patterns (keys = (texture id, start frame); the default id before the first), visibility tracks by mesh name.
 - **Timeline** (`timing.elements`): lighting, each omo (its frame count), each mta (what it animates, its markers:
   texture swaps, visibility keys), `sound/sequence.bin` (little-endian 'SQB': 16-byte entries from 0x1C, sound id,
   1, a 16-bit frame; -2 = the loop frame: Battlefield's ambience at 0 / 3120 / 5040 / 5760, loop 7200), and the
   elements timed by code (when animations start, `dyr_` parts without an omo, effects, the stage's `_stdat` gimmicks).
+
+## The game view (shading.py, glgame.py, stagefx.py, gui/gameview.py)
+
+View > Game view (V, the `game_view` setting, on by default) draws the stage as the game does; off, the simple view
+(gl.Renderer, unchanged). `glgame.GameRenderer` sits on the simple renderer's uploaded models and textures (its own
+vertex buffers: every UV set; `render.Batch` now keeps its NUD material and UV sets), draws into an RGBA16F picture
+(opaque, blended far to near, then the particles), adds the glare and clamps into the window's framebuffer; the
+overlay is drawn over it as before. Tests: P in `tests/run_all.py` (`render_checks.py`, `render_gl_test.py`).
+
+### The stage shaders (shader/texas_cross.nsh)
+
+The game's model shaders: 620 records (from 0x20: u32 id, u32 program count, offsets, the record's size as its last
+word), each a GX2 vertex + pixel program; **a NUD material's flags are its shader's id** (every flag of the four test
+stages is a record). `tools/texas_shader_sym.py NSH ID` prints a shader as maths: decaf-emu's latte-dis output run
+symbolically (sympy) clause by clause, the uniforms named from the GX2 headers (pixel blocks / variables at +0xB0,
+vertex at +0xDC), vertex inputs from SQ_VTX_SEMANTIC, the pixel inputs matched to the vertex exports by semantic,
+the control flow followed with the effect lights off (buffer 139's light count = 0). All 620 were run; the stage
+ones (0xA..., 0xB0..., 0xE..., 430) come down to (CB2 PerDraw, CB4 MC = the material's NU_ properties, CB6 FB0 scene,
+CB7 FB1 the model instance, CB9 FB3 hdrRange):
+
+- Vertex: N = normalize(bgRotInv x (LocalToWorld3x3 n)); PARAM light 1 = lightDirColor1 x sat(dot(N, -lightDir1)),
+  PARAM rest = ambientColor + lightDirColor2 x sat(N . -lightDir2) + lightDirColor3 x sat(N . -lightDir3) (lit
+  shaders); fog f = min(fogParams.w, max(fogParams.z, s)), s = t^2 (3 - 2t), t = sat((|eye - world pos| - fogParams.x)
+  / (fogParams.y - fogParams.x)); colour = a_Color x g_constantVolume x 2 hdrRange x (1 - f) (alpha 2 a_Color.w x
+  g_constantVolume.w; without a_Color: g_constantVolume x hdrRange x (1 - f)); fog term = fogColor x g_constantVolume
+  x hdrRange x f + g_constantOffset x hdrRange; UV = a_TexCoord0 x colorSamplerUV.xy, (+ zw) x xy, or (+ zw x
+  uvScrollCounter) x xy.
+- Pixel (0xA4011001): rgb = max(g_constantMin, diffuseColor x t0 x colour x (light 1 + rest) + fog term), a = t0.a x
+  colour a. Unlit: no light factor. 0xA3C... / 0xA3E...: NU_finalColorGain x the vertex colour (rgb and a). 0xB0...:
+  NU_effColorGain x the vertex colour, no diffuseColor. Layers (0xADA19101 / 0xABA15101 / 0xABA09601): t0 g1 + g2.w t1.a
+  (g2 t1 - t0 g1) + g3 t2 g3.w t2.a, a = t0.a. Grass (0xE4605109): t1 + t0 g g.w t1.a, a = t1.a (UV set 2 x
+  normalSamplerBUV). Reflection (0xA6101045): max(c, r + sat(c) sat(1 - r)), r = t0.a x cube(R) x reflectionGain x
+  reflectionParams.x, R = reflect(-V, N) (the shadow term 1 without characters). Fighter-family 0x9...: sat(2 a_Color).
+- The flags (checked over all 430 stage shaders by what each program reads): **lit** = nibble 0x0F000000 in 4-8 or
+  0xD, or 0xA / 0xB with 0x4000 and neither 0x8000 nor 0x800 (429 / 430; 0xA6111067 not); **fog** = 0x10000 except
+  0xB0... (429; 0xE2A01109 not); **vertex colour** = 0x1000 (429; 0xB0A01001 not); **UV** scroll 0x800, offset 0x100
+  or a second colour layer (294 of the 318 with a colour sampler); 0x40 the characters' shadow (VSM sampler 15).
+- hdrRange: every program writes colour x hdrRange (FB3) and the game divides the picture by it (docs/native-notes.md
+  "Outline shell v7"): it cancels; the glare takes what is over 1.
+
+Values the programs read that the editor sets without reading them from the game: g_constantVolume 1, g_constantOffset
+and g_constantMin 0 (the instance's +0x2D0 / +0x2E0 / +0x2F0, written into FB1 at 0x03422EE4; the game changes them
+for its effects), reflectionGain 1 (FB0), bgRotInv identity, the reflection cube's average colour (its faces aren't
+decoded), uvScrollCounter = frames / 60 (the instance's +0x724 += frames x rate +0x728 x +0x74C / 60, `fmodf` by
++0x720: 0x03422F18).
+
+### Light sets and fog colours (cross_f.rpx v288)
+
+- A model's FB1 (0x2A0 bytes, written once a frame by 0x034237E8) takes its light set (0xC0 bytes at
+  [manager + 8] + 0xC0 x (set + 1); the manager `[r3 + 0x1F30]`, 0x034139EC / 0x034139F4; MI + 0x794 set by
+  0x03305EC0 / 0x03305F04): +0x00 ambientColor (FB1 +0x150), +0x10 / +0x20 / +0x30 lightDirColor1-3 (+0x160 ...),
+  +0x40 / +0x50 / +0x60 lightDir1-3 (+0x190 ...), +0x70 fogColor (+0x1C0).
+- light_set_param.bin's builder 0x03413008 (four lights a set, 0x20 bytes each: enabled, type, h, s, v, three angles):
+  enabled 0 skipped, type 0 the ambient (the colour only), type 1 a directional light, others skipped; HSV through the
+  colour class 0x0334A63C; the angles degrees -> radians (0x03339ACC: x 0.017453292), sinf 0x04ADEB48 / cosf
+  0x04ADF434 (their polynomials' -1/6 and -1/2), then **(0, 0, -1) turned: (-sx sz - sy cx cz, sx cz - sy sz cx,
+  -cx cy)** (paired-single words 0x03413A8C-0x03413C28 run symbolically: `lighting.angle_direction`); an extra
+  rotation by [r30 + 0x38C] when it isn't 0. For z = 0 this is 1.x's "(0, 0, -1) by X then Y" (settled).
+- light.bin: each 116-byte block's last 4 bytes are the set's fog colour (0x62, R, G, B): Battlefield's set 1 (110,
+  182, 255) all day, the colour its materials' NU_fogColor were made with; its ring's set 4 none (its materials
+  aren't fogged). light_set_param.bin's group of 17 (h, s, v) is the same per set (Smash Forge's LightSetParam reads
+  it so). The materials' own NU_fogColor is read by no stage program.
+
+### Effects (stagefx.py)
+
+effect_locator.xmb (its names pool at header word 9, values at 10; model.xmb has 8 = 9): entries effect_name, pos,
+rot, scale, joint, model, type, id. **type 1 plays by itself** (Battlefield's `PtcBattlefield_f_00_always_leaf`), type
+0 is a place for the stage's code (Kongo Jungle 64's `Chara_Smoke`, Gaur Plain's `loc_L` / `loc_R`); `_always_` sets
+without an entry (Gaur Plain's fireflies, Battlefield's `unique_hotaru`) are the code's too. The .ptcl is read with the
+offsets of tools/ptcl.py (emission 0x444-0x458, volume 0x340-0x35C, velocities 0x45C-0x474, air 0x484, gravity
+0x4A4, life 0x4B0, particle type 0x4BC, flipbook cells 0x4D7 / 0x4D8, colour 0 0x648-0x778, alpha 0x784-0x794,
+scale 0x7C4-0x7EC, rotation 0x7F8-0x81C, texture slot 0 TexRes 0x40) and its textures decoded with the vendored nut
+(GX2, comp_sel). Particles in closed form at any frame (emission k at start + k (interval + 1), floor((k + 1) rate) -
+floor(k rate) particles, a seeded random per emission; p = p0 + v0 (1 - a^n) / (1 - a) + g / (1 - a) (n - (1 - a^n) /
+(1 - a))), drawn as textured quads (types 0 / 7 / 8 facing the camera, 3 along the motion, others in the emitter's
+frame; the particle's rotation Rx Rz Ry), blend 0 alpha / 1 add / 2 subtract, depth tested, not written.
+
+### Not done / approximate
+
+The glare's settings (render_param.bin's values aren't mapped: the over-bright part blurred at a quarter size, x 1);
+normal / sphere / light / AO maps; the characters' shadow; blending factors (Smash Forge's table, sources 3 / 4 as
+one); the colour-correction matrix (copy_color.nsh, identity unless an effect sets it); effects' key animations,
+fields, children, colour 1, fluctuation, flipbook playback, their own pixel programs; event animations (Gaur Plain's
+revival flash) loop as every MTA; `light.bin`'s five colour tracks.
 
 ## Tests (`tests/run_all.py WORK VSTAGES VPARAM VUI [VANILLA.rpx] [SM4SHCOMMAND_RUN] [--shots DIR]`)
 

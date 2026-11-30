@@ -68,7 +68,8 @@ def standalone_check(zpath, stage):
         print(r.stdout.strip()[:600], r.stderr.strip()[-800:])
         r2 = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, %r); '
                              'from sm4sheasystageeditor import _paths, stage, editor, project, meshio, modelbuild, '
-                             'copyparts, slicer, collision, render, scene, grid, keyframes, timing; '
+                             'copyparts, slicer, collision, render, scene, grid, keyframes, timing, shading, glgame, '
+                             'stagefx; '
                              'import lvd, nud, nut, omo, xmb, mta, fbx_bin; '
                              'from sm4shclonetool import session, anim_import; '
                              'print(lvd.__file__); print(nud.__file__); print(session.__file__)' % top], cwd=tmp,

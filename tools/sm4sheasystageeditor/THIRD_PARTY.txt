@@ -5,7 +5,12 @@ Sm4shEasyStageEditor builds on this work. Thank you to everyone below.
   vendor: .lvd, .nud, .nut, .omo, model.xmb, .mta, binary FBX) and its FBX / COLLADA scene readers.
 - Smash Forge (MIT): the layouts of the stage formats as it reads them (LVD.cs: collisions, ledges, spawns, boxes, item
   spawners; NUD.cs: meshes, polygons, materials; VBN; NUT.cs / GTX.cs: textures, the GX2 swizzle, itself after
-  AboodXD's GTX Extractor; NudEnums: the blend factors; MTA.cs: material animations).
+  AboodXD's GTX Extractor; NudEnums: the blend factors; MTA.cs: material animations); (1.7) its Smash 4 NUD shader
+  and stage-lighting code (Shader/Nud, LightSetParam.cs: the light_set_param groups, the fog colours' group) as the
+  reference the game view's maths were checked against before reading the game's own shaders; no code of it is
+  copied.
+- (1.7) decaf-emu's Latte disassembler (GPL-3.0; used to read the game's shaders while writing the game view, not
+  included) and NintendoWare eft's emitter layout as the repository's ptcl research documents it (the effects).
 - The community parameter spreadsheets (Sm4sh_params.xlsx, CollisionAttribute_cafe sheet): the names of the collision
   surface kinds.
 - Sm4shCommand (its Hitbox Viewer's model loaders were used to check the files the editor writes; nothing of it is

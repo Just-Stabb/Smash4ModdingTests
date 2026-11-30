@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleS
 
 from .. import collision as C
 from .. import settings as SET
+from . import gameview as GV
 from .panels import Flow, keep_words, narrow
 
 
@@ -247,6 +248,9 @@ class SettingsPage(QScrollArea):
         b = QCheckBox(SET.BY_KEY['stage_lighting'].label)
         b.toggled.connect(lambda on: self._busy or self.win.set_stage_lighting(on))
         self._add(f, 'stage_lighting', b)
+        b = QCheckBox(SET.BY_KEY['game_view'].label)              # (1.7)
+        b.toggled.connect(lambda on: self._busy or GV.set_game_view(self.win, on))
+        self._add(f, 'game_view', b)
 
     def _group_recent(self, f):
         lst = QListWidget()
@@ -329,6 +333,7 @@ class SettingsPage(QScrollArea):
             c = self.controls['speed']
             c.setCurrentIndex(max(0, c.findData(SET.get(s, 'speed'))))
             self.controls['stage_lighting'].setChecked(SET.get(s, 'stage_lighting'))
+            self.controls['game_view'].setChecked(SET.get(s, 'game_view'))
             lst = self.controls['recent']
             lst.clear()
             for r in SET.get(s, 'recent'):

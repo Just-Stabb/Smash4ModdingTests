@@ -68,6 +68,7 @@ class Viewport(QOpenGLWidget):
         self.length = 60                  # the timeline's length (the longest element)
         self.lights = None                # lighting.Lights of the stage
         self.stage_lighting = True        # off: one plain light for every part (the settings)
+        self.game_view = False            # (1.7) drawn as the game draws it (glgame.py; the window sets it)
         self.frame_changed = None         # callback(frame)
         from PySide6.QtCore import QElapsedTimer
         self.clock = QElapsedTimer()
@@ -145,12 +146,20 @@ class Viewport(QOpenGLWidget):
             self.cam.far_layers = self.show['backgrounds']
             visible = self.visible_parts() if self.show['models'] else set()
             sel = [SC.key(n) for n in self.ed.selected_nodes() if SC.kind(n) == 'part']
-            self.renderer.draw(self.ed.doc, self.cam, int(w * dpr), int(h * dpr), int(self.frame), visible,
-                               self.show['backgrounds'], sel, self.preview, clear=self.theme.c['viewport'], fbo=fbo,
-                               lights=self.lights if self.stage_lighting else None, loop=self.loop)
+            draw = self.game_renderer().draw if self.game_view else self.renderer.draw     # (1.7) glgame.py
+            draw(self.ed.doc, self.cam, int(w * dpr), int(h * dpr), int(self.frame), visible,
+                 self.show['backgrounds'], sel, self.preview, clear=self.theme.c['viewport'], fbo=fbo,
+                 lights=self.lights if self.stage_lighting else None, loop=self.loop)
             self.gl_error = None
         except Exception as e:      # noqa: BLE001
             self.gl_error = str(e)
+
+    def game_renderer(self):
+        """(1.7) the game view's renderer (glgame.GameRenderer on the simple renderer's models and textures)"""
+        if getattr(self, '_game', None) is None or self._game.base is not self.renderer:
+            from .. import glgame
+            self._game = glgame.GameRenderer(self.renderer)
+        return self._game
 
     # ------------------------------------------------------------ rigged collision (moving platforms)
     def col_offset(self, c):

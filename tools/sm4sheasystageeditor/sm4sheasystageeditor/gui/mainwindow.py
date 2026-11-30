@@ -103,6 +103,8 @@ class MainWindow(QMainWindow):
         self.tabifyDockWidget(self.props_dock, self.settings_dock)
         self.props_dock.raise_()
         self._menus()
+        from . import gameview                  # (1.7) View > Game view
+        gameview.install(self)
         self._toolbar()
         self.default_docks()
         self._default_state = self.saveState()
@@ -683,6 +685,9 @@ class MainWindow(QMainWindow):
             self.set_scale(s['scale'])
         self.view.cam.fov = float(s['fov'])
         self.view.stage_lighting = s['stage_lighting']
+        if hasattr(self, 'act_game_view'):
+            from . import gameview
+            gameview.set_game_view(self, s['game_view'])
         for key, a in self.show_acts.items():
             a.setChecked(SET.get(s, 'show.' + key))
         self._snap_index(s['snap'])
@@ -953,6 +958,8 @@ class MainWindow(QMainWindow):
         self._timing_key = None
         self.refresh_timing()
         self.log('lighting: %s' % self.view.lights.describe())
+        from . import gameview
+        self.log(gameview.effects_line(doc))
         self.view.frame_all()
         self.refresh_selection()
         self.run_checks()
