@@ -34,6 +34,8 @@
 //    v3.3.5 (cem15): a block carried by the line it stands on (CEM_PLAT / CEM_PDX / CEM_PDY 0x3F0 - 0x3F2: a moving
 //    platform's, a wall's, another block's move each frame; 2 when that line's ground goes); its code and tables in the
 //    cave's second region (CAVE2 / BSS2, 0x04C00000 - 0x04C10000: docs/runtime-collision.md sections 7 and 9).
+//    v3.3.6 (cem16): sloped cement (CEM_TILT / CEM_PIVX / CEM_PIVY 0x3F3 - 0x3F5): a block turned about its pivot, its
+//    box still written upright; collision, line kinds and every test in its own frame (docs/runtime-collision.md 10).
 // 2. THE SKILL HUD (cem_panel): see the second half.
 
 typedef unsigned int u32;
@@ -114,6 +116,149 @@ typedef struct {
 cem_x cem_xt[CEM_N];
 float cem_hit_pt[2];   // the latest hit's point (any block's: its MSC puts it into its own box)
 void cem_pl_clear(int i);
+// v3.3.5 (cem15): the cave's second region (CAVE2 / BSS2: tools/cementoss_cave.py, docs/runtime-collision.md section 7)
+#define CAVE2 __attribute__((section(".text.cave2"), noinline))
+#define BSS2 __attribute__((section(".bss.cave2")))
+
+// ==================================================================================== v3.3.6 (cem16): sloped cement
+// The user: "Pillars, walls, and slabs should all follow the slope of whatever it is made on". A block's angle in the
+// stage plane (CEM_TILT 0x3F3, degrees, + counter-clockwise) about its pivot (CEM_PIVX / CEM_PIVY 0x3F4 / 0x3F5, world:
+// its base point on the surface). Its box (CEM_X0 - CEM_Y1, its full size, CEM_PLACE's box) is still written upright
+// ("local": the box it would be with no tilt, about the same pivot); the cave turns it about the pivot: its collision's
+// vertices and normals (each line keeping its floor / wall / ceiling role up to 45 degrees), and every test on it
+// (the safety pass, the carry, putting fighters on its top, the hit pass, the balls' sweep, the full-size placement,
+// the platform's line) is run in the box's own frame (the point turned back about the pivot). A translation (CEM_PLACE's
+// move, a platform's carry) moves the local box and the pivot alike. Tilt 0 (never written): every path as cem15's
+#define TL_PI 3.14159265f
+typedef struct {
+    float c, s;         // cos / sin of the tilt
+    float px, py;       // the pivot (world)
+    float deg;          // the tilt as written
+    u32 on;             // 1: tilted (a non-zero tilt written)
+} cem_tl;
+BSS2 cem_tl cem_tlt[CEM_N];
+
+// sin / cos (no libm): the angle brought into [-pi/2, pi/2] (sin(pi - a) = sin a, cos(pi - a) = -cos a), then Taylor
+// to x^11 / x^10 (error under 1e-6 there)
+CAVE2 static void tl_sincos(float deg, float *sn, float *cs)
+{
+    float a, a2, sgn = 1.0f;
+    if (!(deg > -720.0f && deg < 720.0f))
+        deg = 0.0f;                                     // (the write's guard: never a long loop)
+    while (deg > 180.0f)
+        deg -= 360.0f;
+    while (deg < -180.0f)
+        deg += 360.0f;
+    if (deg > 90.0f) {
+        deg = 180.0f - deg;
+        sgn = -1.0f;
+    } else if (deg < -90.0f) {
+        deg = -180.0f - deg;
+        sgn = -1.0f;
+    }
+    a = deg * (TL_PI / 180.0f);
+    a2 = a * a;
+    *sn = a * (1.0f - a2 / 6.0f * (1.0f - a2 / 20.0f * (1.0f - a2 / 42.0f * (1.0f - a2 / 72.0f * (1.0f - a2 / 110.0f)))));
+    *cs = sgn * (1.0f - a2 / 2.0f * (1.0f - a2 / 12.0f * (1.0f - a2 / 30.0f * (1.0f - a2 / 56.0f * (1.0f - a2 / 90.0f)))));
+}
+
+CAVE2 static cem_tl *tl_get(const cem_ent *e)
+{
+    cem_tl *t = &cem_tlt[e - cem_tab];
+    return t->on ? t : 0;
+}
+
+// a world point into the box's own frame (turned back about the pivot), and back
+CAVE2 static void tl_loc(const cem_tl *t, float *x, float *y)
+{
+    float dx = *x - t->px, dy = *y - t->py;
+    *x = t->px + t->c * dx + t->s * dy;
+    *y = t->py - t->s * dx + t->c * dy;
+}
+
+CAVE2 static void tl_wld(const cem_tl *t, float *x, float *y)
+{
+    float dx = *x - t->px, dy = *y - t->py;
+    *x = t->px + t->c * dx - t->s * dy;
+    *y = t->py + t->s * dx + t->c * dy;
+}
+
+CAVE2 static void tl_dir(const cem_tl *t, float *x, float *y)  // a direction turned with the box
+{
+    float dx = *x, dy = *y;
+    *x = t->c * dx - t->s * dy;
+    *y = t->s * dx + t->c * dy;
+}
+
+// a line's attribute from its (turned) normal: floor (up within 45 degrees), ceiling, else a wall (0x200 facing left,
+// 0x100 right). Up to 45 degrees of tilt every line keeps its role (the top a floor, the sides walls, the bottom a
+// ceiling: the YI pipe's 45-degree slope makes a tie); past it, by its turned normal
+CAVE2 static u32 tl_attr(float nx, float ny)
+{
+    float ax = nx < 0.0f ? -nx : nx;
+    if (ny >= ax)
+        return 0x800;
+    if (-ny >= ax)
+        return 0x400;
+    return nx < 0.0f ? 0x200 : 0x100;
+}
+
+// the box's vertices (cem_verts's) turned about the pivot
+CAVE2 static void tl_verts(const cem_ent *e, float *v, int n)
+{
+    cem_tl *t = tl_get(e);
+    int i;
+    if (!t)
+        return;
+    for (i = 0; i < n; i++)
+        tl_wld(t, &v[2 * i], &v[2 * i + 1]);
+}
+
+// at creation: the vertices, the normals and the attributes turned (a slab's top keeps its drop-through bit, a passable
+// platform its own attribute)
+CAVE2 static void tl_make(const cem_ent *e, u32 kind, float *v, int nv, float *normals, u32 *attrs)
+{
+    cem_tl *t = tl_get(e);
+    int i, nl = nv - 1;
+    if (!t || kind == K_RAMP)
+        return;
+    tl_verts(e, v, nv);
+    for (i = 0; i < nl; i++) {
+        tl_dir(t, &normals[2 * i], &normals[2 * i + 1]);
+        if (kind != K_PASS && (t->deg > 45.5f || t->deg < -45.5f))     // up to 45 degrees each line keeps its role
+            attrs[i] = tl_attr(normals[2 * i], normals[2 * i + 1]) | (kind == K_SLAB && i == 1 ? 0x2000 : 0);
+    }
+}
+
+// the world X range of a turned box's top line (cem_ground's) and its depth under it
+CAVE2 static void tl_range(const cem_ent *e, const float *b, float *x0, float *x1, float *lo)
+{
+    cem_tl *t = tl_get(e);
+    float ax = b[0], ay = b[3], bx = b[2], by = b[3];
+    if (!t)
+        return;
+    tl_wld(t, &ax, &ay);
+    tl_wld(t, &bx, &by);
+    *x0 = ax < bx ? ax : bx;
+    *x1 = ax < bx ? bx : ax;
+    *lo -= (t->s < 0.0f ? -t->s : t->s) * (b[2] - b[0]);
+}
+
+// a fighter's posture moved to (lx, ly) in the box's frame: world (both words) when tilted, else the word(s) asked
+// (1 X, 2 Y: an upright box writes only those, as before)
+CAVE2 static void tl_put(u32 pm, const cem_tl *t, float lx, float ly, int which)
+{
+    if (t) {
+        tl_wld(t, &lx, &ly);
+        WF(pm + 0x10) = lx;
+        WF(pm + 0x14) = ly;
+        return;
+    }
+    if (which & 1)
+        WF(pm + 0x10) = lx;
+    if (which & 2)
+        WF(pm + 0x14) = ly;
+}
 __attribute__((minsize, noinline)) static void cem_x_clear(int i)
 {
     cem_x *x = &cem_xt[i];
@@ -282,7 +427,7 @@ static u32 cem_posture(u32 ent)
 
 // v2.3 (the user's bug 20): a passable platform (gamma's slab) made / grown with a fighter's feet in its thickness:
 // his feet put on its top (he rides it, as on a pillar fired at his feet). Returns 1 when it carried someone.
-static int cem_carry(float *n)
+CAVE2 static int cem_carry(float *n, const cem_tl *t)     // v3.3.6: t the box's tilt (0 upright)
 {
     u32 tab, ents, cnt, i, ent, pm;
     int carried = 0;
@@ -299,8 +444,10 @@ static int cem_carry(float *n)
             continue;
         fx = WF(pm + 0x10);
         fy = WF(pm + 0x14);
+        if (t)
+            tl_loc(t, &fx, &fy);                        // v3.3.6: in the box's own frame
         if (fx >= n[0] && fx <= n[2] && fy >= n[1] - RIDE && fy < n[3]) {
-            WF(pm + 0x14) = n[3] + 0.05f;
+            tl_put(pm, t, fx, n[3] + 0.05f, 2);
             cem_count[4]++;
             carried = 1;
         }
@@ -312,7 +459,7 @@ static int cem_carry(float *n)
 // or 0. A fighter on its top rides it (the game carries him on the moving top); one the box grows into (a side, the
 // bottom, or a new box starting in him) is pushed out: onto the top when his feet are within PUSH_TOP of it, else out of
 // the nearer side (or under a box growing down onto him). Returns 1 when it pushed someone.
-static int cem_safety(float *n, const float *o)
+CAVE2 static int cem_safety(float *n, const float *o, const cem_tl *t)    // v3.3.6: t the box's tilt (0 upright)
 {
     u32 tab, ents, cnt, i, ent, pm;
     int pushed = 0;
@@ -329,6 +476,8 @@ static int cem_safety(float *n, const float *o)
             continue;
         fx = WF(pm + 0x10);
         fy = WF(pm + 0x14);
+        if (t)
+            tl_loc(t, &fx, &fy);                        // v3.3.6: in the box's own frame
         if (!(fx > n[0] - MX && fx < n[2] + MX && fy > n[1] - HEAD && fy < n[3] + 0.05f))
             continue;                                   // not where the new box is
         if (fx >= (o ? o[0] : n[0]) && fx <= (o ? o[2] : n[2]) && fy >= n[1] - RIDE) {
@@ -341,7 +490,7 @@ static int cem_safety(float *n, const float *o)
             // feet 0.01 above a floor) was lifted 0.04 off it every frame of the block's life, so an airborne one
             // never landed (a fall pose on the top until he jumped)
             if (fy < n[3] - 0.02f) {
-                WF(pm + 0x14) = n[3] + 0.05f;
+                tl_put(pm, t, fx, n[3] + 0.05f, 2);
                 cem_count[4]++;
                 pushed = 1;
             }
@@ -356,13 +505,13 @@ static int cem_safety(float *n, const float *o)
         if (o && ((fx > o[2] && n[2] <= o[2]) || (fx < o[0] && n[0] >= o[0])))
             continue;
         if (o && n[1] < o[1] && fy <= o[1] && !(fx > o[0] && fx < o[2] && fy > o[1])) {
-            WF(pm + 0x14) = n[1] - HEAD - 0.1f;         // the bottom grows down onto him: under it
+            tl_put(pm, t, fx, n[1] - HEAD - 0.1f, 2);   // the bottom grows down onto him: under it
         } else if (fx >= n[0] && fx <= n[2] && n[3] - fy <= PUSH_TOP) {
-            WF(pm + 0x14) = n[3] + 0.1f;                // inside, near the top: onto it (then carried)
+            tl_put(pm, t, fx, n[3] + 0.1f, 2);          // inside, near the top: onto it (then carried)
         } else if (fx - n[0] < n[2] - fx) {
-            WF(pm + 0x10) = n[0] - MX;                  // beside it / inside lower down: out of the nearer side
+            tl_put(pm, t, n[0] - MX, fy, 1);            // beside it / inside lower down: out of the nearer side
         } else {
-            WF(pm + 0x10) = n[2] + MX;
+            tl_put(pm, t, n[2] + MX, fy, 1);
         }
         cem_count[5]++;
         pushed = 1;
@@ -488,6 +637,8 @@ static void cem_move(cem_ent *e, const float *b)
 {
     float v[10];
     int n = cem_verts(e->kind, b, v), i;
+    if (e->kind != K_RAMP)
+        tl_verts(e, v, n);                              // v3.3.6: a tilted box turned about its pivot
     for (i = 0; i < n; i++)
         G_VMOVE(e->ground, i, &v[2 * i]);
     G_RECALC(e->ground);
@@ -545,9 +696,9 @@ __attribute__((minsize)) static u32 cem_apply(cem_ent *e, u32 kind)
     else
         cem_norm(b);
     if (kind == K_SOLID)
-        held = cem_safety(b, e->handle ? e->box : 0);   // pushes (v2.2): the box is made / grown as asked
+        held = cem_safety(b, e->handle ? e->box : 0, tl_get(e));  // pushes (v2.2): the box is made / grown as asked
     else if (!e->handle)
-        held = cem_carry(b);                            // a platform / slab made at his feet carries him up: only as it
+        held = cem_carry(b, tl_get(e));                            // a platform / slab made at his feet carries him up: only as it
                                                         // is made (v2.4, bug 25: one who dropped into it isn't put back)
     if (kind != K_RAMP && (b[2] - b[0] < MIN_SIZE || b[3] - b[1] < MIN_SIZE)) {
         if (!e->handle)
@@ -576,6 +727,7 @@ __attribute__((minsize)) static u32 cem_apply(cem_ent *e, u32 kind)
             normals[6] = 0.0f; normals[7] = -1.0f; attrs[3] = 0x400;   // the bottom
         }
         mats[0] = mats[1] = mats[2] = mats[3] = MAT_ROCK;
+        tl_make(e, kind, v, nv, normals, attrs);        // v3.3.6: a tilted box turned about its pivot
         e->handle = G_CREATE(mgr, cem_layer(mgr, e->wm), v, nv, normals, pos2, attrs, mats, 0);
         if (!e->handle) {
             cem_count[1]++;
@@ -601,8 +753,11 @@ __attribute__((minsize)) static u32 cem_apply(cem_ent *e, u32 kind)
     // his feet: he may be a hair behind their foot). The answer stays as before: a fighter put on it isn't "held"
     if (kind == K_RAMP)
         cem_ground(e, (b[0] < b[2] ? b[0] : b[2]) - 0.5f, (b[0] < b[2] ? b[2] : b[0]) + 0.5f, -3.0f, 1.5f);
-    else if (kind == K_SOLID || made)
-        cem_ground(e, b[0], b[2], b[1] - b[3] - RIDE, 0.3f);
+    else if (kind == K_SOLID || made) {
+        float x0 = b[0], x1 = b[2], lo = b[1] - b[3] - RIDE;
+        tl_range(e, b, &x0, &x1, &lo);                  // v3.3.6: a tilted box's top line
+        cem_ground(e, x0, x1, lo, 0.3f);
+    }
     if (held)
         cem_count[4]++;
     return e->status = held ? ST_HELD : ST_LIVE;
@@ -841,11 +996,26 @@ __attribute__((minsize, noinline)) static float cem_clamp(float v, float lo, flo
 }
 
 // the hitbox's box nb (x0 y0 x1 y1) against block e: 1 (and the hit point) if they meet
-__attribute__((minsize, noinline)) static int cem_hit_box(cem_ent *e, const float *nb, float *hx, float *hy)
+// v3.3.6: a tilted block in its own frame (the hitbox's centre turned back, its box the turned box's bounds there)
+CAVE2 static int cem_hit_box(cem_ent *e, const float *nb_, float *hx, float *hy)
 {
     const float *b = e->box;
-    float cx = 0.5f * (nb[0] + nb[2]), cy = 0.5f * (nb[1] + nb[3]), rx = 0.5f * (nb[2] - nb[0]);
-    float ry = 0.5f * (nb[3] - nb[1]), x0, x1, y0, y1, px, py, dx, dy, r, ly;
+    cem_tl *t = e->kind == K_RAMP ? 0 : tl_get(e);
+    float cx = 0.5f * (nb_[0] + nb_[2]), cy = 0.5f * (nb_[1] + nb_[3]), rx = 0.5f * (nb_[2] - nb_[0]);
+    float ry = 0.5f * (nb_[3] - nb_[1]), x0, x1, y0, y1, px, py, dx, dy, r, ly, nbl[4];
+    const float *nb = nb_;
+    if (t) {
+        float ac = t->c < 0.0f ? -t->c : t->c, as = t->s < 0.0f ? -t->s : t->s, qx = ac * rx + as * ry;
+        float qy = as * rx + ac * ry;
+        r = 0.5f * (rx + ry);
+        if (rx - ry < 0.05f * r && ry - rx < 0.05f * r)
+            qx = qy = r;                                // a round one stays round
+        tl_loc(t, &cx, &cy);
+        rx = qx;
+        ry = qy;
+        nbl[0] = cx - rx; nbl[1] = cy - ry; nbl[2] = cx + rx; nbl[3] = cy + ry;
+        nb = nbl;
+    }
     if (e->kind == K_RAMP) {
         int sw = b[2] < b[0];
         x0 = sw ? b[2] : b[0]; y0 = sw ? b[3] : b[1];
@@ -873,6 +1043,8 @@ __attribute__((minsize, noinline)) static int cem_hit_box(cem_ent *e, const floa
     }
     *hx = px;
     *hy = py;
+    if (t)
+        tl_wld(t, hx, hy);
     return 1;
 }
 
@@ -1011,20 +1183,32 @@ __attribute__((minsize, noinline)) void cem_hitpass(u32 mgr)
 // in, or, from inside one, the face it came in through (back along its step); a slab's drop-through top only when
 // asked (3: falling). Read: 0 none, 10 + the kind (LINE_KIND's: 1 floor, 2 wall, 3 ceiling); then X0 / Y0 read the
 // point, X1 the face's normal X, Y1 the fraction of the step. The ball's entry is freed after (its CEM_OP 0).
-__attribute__((minsize, noinline)) static u32 cem_sweep(cem_ent *self, u32 mode)
+// v3.3.6: a tilted box in its own frame (the step turned back about its pivot; the point, its normal and its kind
+// turned out again: the kind as Line_Test gives it, from the normal's Y: 1 floor 0.6 up, 3 ceiling -0.6 down)
+CAVE2 static u32 cem_sweep(cem_ent *self, u32 mode)
 {
-    float p0x = self->req[0], p0y = self->req[1], dx = self->req[2] - p0x, dy = self->req[3] - p0y;
+    float q0x = self->req[0], q0y = self->req[1], qdx = self->req[2] - q0x, qdy = self->req[3] - q0y;
+    float p0x, p0y, dx, dy;
     float best = 2.0f, bx = 0.0f, by = 0.0f, bn = 0.0f, t, to, t1, t2, tx0, tx1, ty0, ty1;
     u32 bk = 0;
     int i, fx;
     const float BIG = 1.0e9f;
-    if (dx == 0.0f && dy == 0.0f)
+    if (qdx == 0.0f && qdy == 0.0f)
         return 0;
     for (i = 0; i < CEM_N; i++) {
         cem_ent *e = &cem_tab[i];
         const float *b = e->box;
+        cem_tl *tl;
         if (e == self || !e->wm || !e->handle || (e->kind != K_SOLID && e->kind != K_SLAB))
             continue;
+        p0x = q0x; p0y = q0y; dx = qdx; dy = qdy;
+        if ((tl = tl_get(e)) != 0) {
+            float ex = q0x + qdx, ey = q0y + qdy;
+            tl_loc(tl, &p0x, &p0y);
+            tl_loc(tl, &ex, &ey);
+            dx = ex - p0x;
+            dy = ey - p0y;
+        }
         // the step's line through the box (its slabs): in at t (its last face crossed in), out at to; a start inside
         // the box has t < 0: the face it came in through, back along the step
         tx0 = -BIG; tx1 = BIG; ty0 = -BIG; ty1 = BIG;
@@ -1053,6 +1237,13 @@ __attribute__((minsize, noinline)) static u32 cem_sweep(cem_ent *self, u32 mode)
             by = cem_clamp(p0y + t * dy, b[1], b[3]);
             bn = fx == 0 ? -1.0f : fx == 1 ? 1.0f : 0.0f;
             bk = fx == 3 ? 1 : fx == 2 ? 3 : 2;
+            if (tl) {                                   // v3.3.6: out of its frame
+                float nx = bn, ny = fx == 3 ? 1.0f : fx == 2 ? -1.0f : 0.0f;
+                tl_wld(tl, &bx, &by);
+                tl_dir(tl, &nx, &ny);
+                bn = nx;
+                bk = ny >= 0.6f ? 1 : ny <= -0.6f ? 3 : 2;
+            }
         }
     }
     if (best > 1.0f)
@@ -1092,6 +1283,58 @@ static void cem_fin(int i, float *f)
         f[k] = (float)cem_xt[i].fin[k] * 0.125f;
 }
 
+// v3.3.6: a box's 4 world corners (its tilt about its pivot) and its 2 axes
+CAVE2 static void tl_corners(const cem_tl *t, const float *b, float *q, float *ax)
+{
+    int k;
+    q[0] = b[0]; q[1] = b[1]; q[2] = b[2]; q[3] = b[1]; q[4] = b[2]; q[5] = b[3]; q[6] = b[0]; q[7] = b[3];
+    ax[0] = 1.0f; ax[1] = 0.0f; ax[2] = 0.0f; ax[3] = 1.0f;
+    if (!t)
+        return;
+    for (k = 0; k < 4; k++)
+        tl_wld(t, &q[2 * k], &q[2 * k + 1]);
+    ax[0] = t->c; ax[1] = t->s; ax[2] = -t->s; ax[3] = t->c;
+}
+
+CAVE2 static void tl_span(const float *q, float ax, float ay, float *lo, float *hi)
+{
+    int k;
+    float d;
+    *lo = *hi = q[0] * ax + q[1] * ay;
+    for (k = 1; k < 4; k++) {
+        d = q[2 * k] * ax + q[2 * k + 1] * ay;
+        if (d < *lo)
+            *lo = d;
+        if (d > *hi)
+            *hi = d;
+    }
+}
+
+// two boxes (corners qa / qb, axes aa / ab) overlap by more than PLACE_TOL along each of the 4 axes (the separating
+// axis test: an upright pair's is cem14's own test); with u: the move along u that brings a's far side onto b's face
+// on the first axis to part them (BIG: none)
+CAVE2 static float tl_sat(const float *qa, const float *aa, const float *qb, const float *ab, float ux, float uy, int *ov)
+{
+    int k;
+    float x, y, a0, a1, b0, b1, du, tk, best = 1.0e9f;
+    *ov = 1;
+    for (k = 0; k < 4; k++) {
+        x = k < 2 ? aa[2 * k] : ab[2 * k - 4];
+        y = k < 2 ? aa[2 * k + 1] : ab[2 * k - 3];
+        tl_span(qa, x, y, &a0, &a1);
+        tl_span(qb, x, y, &b0, &b1);
+        if (!(a0 < b1 - PLACE_TOL && a1 > b0 + PLACE_TOL))
+            *ov = 0;
+        du = ux * x + uy * y;
+        if (du > 1.0e-4f || du < -1.0e-4f) {
+            tk = du > 0.0f ? (b1 - a0) / du : (b0 - a1) / du;
+            if (tk < best)
+                best = tk;
+        }
+    }
+    return best;
+}
+
 __attribute__((minsize, noinline)) static int cem_overlap_fin(int self, const float *n)
 {
     int i;
@@ -1101,10 +1344,51 @@ __attribute__((minsize, noinline)) static int cem_overlap_fin(int self, const fl
         if (i == self || !cem_tab[i].wm || !cem_xt[i].has_fin || (fam && cem_xt[i].fam == fam))
             continue;
         cem_fin(i, f);
+        if (cem_tlt[self].on || cem_tlt[i].on) {        // v3.3.6: a tilted one: the separating axis test
+            float qa[8], aa[4], qb[8], ab[4];
+            int ov;
+            tl_corners(cem_tlt[self].on ? &cem_tlt[self] : 0, n, qa, aa);
+            tl_corners(&cem_tlt[i], f, qb, ab);
+            tl_sat(qa, aa, qb, ab, 0.0f, 0.0f, &ov);
+            if (ov)
+                return i;
+            continue;
+        }
         if (n[0] < f[2] - PLACE_TOL && n[2] > f[0] + PLACE_TOL && n[1] < f[3] - PLACE_TOL && n[3] > f[1] + PLACE_TOL)
             return i;
     }
     return -1;
+}
+
+// v3.3.6: either block tilted: moved along u (back along its ball's way; with none, along its turned growth) until its
+// far side is on the other's face (the first axis that parts them); the local box and the pivot move alike
+CAVE2 static int tl_place_move(int k, int o, float *n, u32 g, u32 w)
+{
+    cem_tl *ts = cem_tlt[k].on ? &cem_tlt[k] : 0;
+    float qa[8], aa[4], qb[8], ab[4], f[4], ux, uy, tm;
+    int ov;
+    if (w >= 1 && w <= 16) {
+        ux = -DIR16[w - 1][0];
+        uy = -DIR16[w - 1][1];
+    } else {
+        ux = g == 1 ? 1.0f : g == 2 ? -1.0f : 0.0f;
+        uy = g == 4 ? -1.0f : g == 1 || g == 2 ? 0.0f : 1.0f;
+        if (ts)
+            tl_dir(ts, &ux, &uy);
+    }
+    cem_fin(o, f);
+    tl_corners(ts, n, qa, aa);
+    tl_corners(&cem_tlt[o], f, qb, ab);
+    tm = tl_sat(qa, aa, qb, ab, ux, uy, &ov);
+    if (tm > 1.0e8f || tm < 0.0f)
+        return 0;
+    n[0] += tm * ux; n[2] += tm * ux;
+    n[1] += tm * uy; n[3] += tm * uy;
+    if (ts) {
+        ts->px += tm * ux;
+        ts->py += tm * uy;
+    }
+    return 1;
 }
 
 __attribute__((minsize, noinline)) static u32 cem_place(cem_ent *self, u32 code)
@@ -1125,6 +1409,12 @@ __attribute__((minsize, noinline)) static u32 cem_place(cem_ent *self, u32 code)
         float f[4];
         if ((o = cem_overlap_fin(k, n)) < 0)
             break;
+        if (cem_tlt[k].on || cem_tlt[o].on) {          // v3.3.6
+            if (!tl_place_move(k, o, n, g, w))
+                break;
+            moved = 1;
+            continue;
+        }
         cem_fin(o, f);
         if (dx != 0.0f || dy != 0.0f) {
             px = g == 1 ? n[0] : g == 2 ? n[2] : 0.5f * (n[0] + n[2]);
@@ -1224,14 +1514,15 @@ __attribute__((minsize, noinline)) static float cem_var_x(u32 wm, u32 idx, u32 w
 // block's full size (CEM_FINAL) moves with it. Positions are its own (the line's current vertices against the last
 // read), not the vertices' "previous" words, so a platform that stops leaves nothing behind.
 // The code and these tables are in the cave's second region (CAVE2, BSS2: tools/cementoss_cave.py).
-#define CAVE2 __attribute__((section(".text.cave2"), noinline))
-#define BSS2 __attribute__((section(".bss.cave2")))
 typedef u32 (*ray_t)(u32 mgr, float *out, u32 mask, const float *from, const float *to);
 #define G_RAY ((ray_t)0x02D4CD68u)          // (mgr, out, area mask, from, to) -> the first line met (front faces)
 #define PL_TRIES 60
 static const float PL_REACH = 4.0f;
 static const float PL_IN = 1.5f;
 static const float PL_SNAP = 0.1f;
+static const float PL_SINK = 0.005f;    // v3.3.6: sunk past the line by more than this: snapped too (the support probes
+                                        // start 0.01 over its base: a block made a frame late on a line moving across
+                                        // itself by less than PL_SNAP sat that far in it, and broke at its first check)
 static const float PL_JUMP = 40.0f;
 typedef struct {
     u32 line, ground;   // the line it stands on, its ground (0: none found)
@@ -1244,11 +1535,20 @@ typedef struct {
 } cem_pl;
 BSS2 cem_pl cem_plt[CEM_N];
 
-CAVE2 void cem_pl_clear(int i)
+CAVE2 static void pl_reset(int i)                     // its platform record (a CEM_PLAT write)
 {
     u32 *w = (u32 *)&cem_plt[i];
     u32 k;
     for (k = 0; k < sizeof(cem_pl) / 4; k++)
+        w[k] = 0;
+}
+
+CAVE2 void cem_pl_clear(int i)                          // the entry freed / new: its platform and (v3.3.6) its tilt
+{
+    u32 *w = (u32 *)&cem_tlt[i];
+    u32 k;
+    pl_reset(i);
+    for (k = 0; k < sizeof(cem_tl) / 4; k++)
         w[k] = 0;
 }
 
@@ -1270,14 +1570,15 @@ CAVE2 static int pl_ok(const cem_pl *p)
     return l && g && W32(l + 8) == g && W8(g + 0x72) && !W8(g + 0x7A) && W16(g + 0x70) != 0xFFFF && !W8(l + 0x7A);
 }
 
-// the line under (over / beside) the face its way names, from (fx, fy) 0.3 inside it: 1 found
-CAVE2 static int pl_cast(cem_ent *e, cem_pl *p, float fx, float fy)
+// the line under (over / beside) the face its way names, from (fx, fy) PL_IN inside it along (dx, dy) (v3.3.6: a tilted
+// block's turned way): 1 found
+CAVE2 static int pl_cast(cem_ent *e, cem_pl *p, float fx, float fy, float dx, float dy)
 {
     u32 mgr = W32(MGR_PTR), line, a, b;
     float from[2], to[2], out[2], d[2], ux, uy, l2, t;
     int k;
-    d[0] = p->way == 2 ? -1.0f : p->way == 3 ? 1.0f : 0.0f;
-    d[1] = p->way == 1 ? -1.0f : p->way == 4 ? 1.0f : 0.0f;
+    d[0] = dx;
+    d[1] = dy;
     from[0] = fx - d[0] * PL_IN;
     from[1] = fy - d[1] * PL_IN;
     for (k = 0; k < 3; k++) {
@@ -1306,7 +1607,8 @@ CAVE2 static int pl_cast(cem_ent *e, cem_pl *p, float fx, float fy)
 CAVE2 static int pl_find(cem_ent *e, cem_pl *p)
 {
     int i = e - cem_tab, k;
-    float b[4];
+    float b[4], dx, dy, fx, fy;
+    cem_tl *t = 0;
     if (!W32(MGR_PTR))
         return 0;
     if (e->handle) {
@@ -1317,26 +1619,40 @@ CAVE2 static int pl_find(cem_ent *e, cem_pl *p)
     } else {
         return 0;
     }
+    dx = p->way == 2 ? -1.0f : p->way == 3 ? 1.0f : 0.0f;
+    dy = p->way == 1 ? -1.0f : p->way == 4 ? 1.0f : 0.0f;
+    fx = p->way == 2 ? b[0] : p->way == 3 ? b[2] : 0.5f * (b[0] + b[2]);
+    fy = p->way == 1 ? b[1] : p->way == 4 ? b[3] : 0.5f * (b[1] + b[3]);
     if (e->handle && e->kind == K_RAMP) {               // the stairs: their higher end first, then the lower one
         k = b[3] > b[1] ? 2 : 0;
-        if (!pl_cast(e, p, b[k], b[k + 1]) && !pl_cast(e, p, b[2 - k], b[3 - k]))
+        if (!pl_cast(e, p, b[k], b[k + 1], dx, dy) && !pl_cast(e, p, b[2 - k], b[3 - k], dx, dy))
             return 0;
-    } else if (!pl_cast(e, p, p->way == 2 ? b[0] : p->way == 3 ? b[2] : 0.5f * (b[0] + b[2]),
-                        p->way == 1 ? b[1] : p->way == 4 ? b[3] : 0.5f * (b[1] + b[3]))) {
+    } else if ((t = tl_get(e)) != 0) {                 // v3.3.6: a tilted block: its face's middle and way turned
+        tl_wld(t, &fx, &fy);
+        tl_dir(t, &dx, &dy);
+        if (!pl_cast(e, p, fx, fy, dx, dy))
+            return 0;
+    } else if (!pl_cast(e, p, fx, fy, dx, dy)) {
         return 0;
     }
     p->fin = cem_xt[i].has_fin;
     if (p->fin)
         cem_fin(i, p->fin0);
-    if (!(e->handle && e->kind == K_RAMP)) {           // its face back on the line
+    if (t) {                                            // v3.3.6: its face back on the line, along its turned way
+        float in = e->handle ? 0.02f : 0.0f, g = (p->px - fx) * dx + (p->py - fy) * dy - in;
+        if (g > PL_SNAP || g < -PL_SINK) {              // (g along its way into the surface: sunk < 0)
+            p->dx = dx * g;
+            p->dy = dy * g;
+        }
+    } else if (!(e->handle && e->kind == K_RAMP)) {    // its face back on the line
         float in = e->handle ? 0.02f : 0.0f, g;
-        if (p->way == 1 || p->way == 4) {
+        if (p->way == 1 || p->way == 4) {               // (g: its move, + up; sunk in a floor under it: g > 0)
             g = p->way == 1 ? p->py + in - b[1] : p->py - in - b[3];
-            if (g > PL_SNAP || g < -PL_SNAP)
+            if (p->way == 1 ? g > PL_SINK || g < -PL_SNAP : g > PL_SNAP || g < -PL_SINK)
                 p->dy = g;
         } else {
             g = p->way == 2 ? p->px + in - b[0] : p->px - in - b[2];
-            if (g > PL_SNAP || g < -PL_SNAP)
+            if (p->way == 2 ? g > PL_SINK || g < -PL_SNAP : g > PL_SNAP || g < -PL_SINK)
                 p->dx = g;
         }
     }
@@ -1385,21 +1701,43 @@ CAVE2 static float pl_read(cem_ent *e, cem_pl *p)
     return 1.0f;
 }
 
-// 0x3F0 - 0x3F7 (v3.3.5): CEM_PLAT, CEM_PDX, CEM_PDY; the rest read 0
+// 0x3F0 - 0x3F7 (v3.3.5): CEM_PLAT, CEM_PDX, CEM_PDY; v3.3.6: CEM_TILT, CEM_PIVX, CEM_PIVY; the rest read 0
 CAVE2 float cem_var2(u32 wm, u32 idx, u32 write, float val)
 {
-    cem_ent *e = idx <= 0x3F2 ? cem_find(wm, write != 0) : 0;
+    cem_ent *e = idx <= 0x3F5 ? cem_find(wm, write != 0) : 0;
     cem_pl *p;
+    cem_tl *t;
     u32 w;
     if (!e)
         return 0.0f;
     p = &cem_plt[e - cem_tab];
+    t = &cem_tlt[e - cem_tab];
+    if (idx >= 0x3F3) {                                 // v3.3.6: the tilt (degrees, + counter-clockwise), its pivot
+        if (!write)
+            return idx == 0x3F3 ? t->deg : idx == 0x3F4 ? t->px : t->py;
+        e->seen = cem_frame;
+        if (!(val > -1.0e6f && val < 1.0e6f))
+            val = 0.0f;                                 // a NaN / huge value: none (never a NaN vertex, never a
+                                                        // long range reduction)
+        if (idx == 0x3F3) {
+            if (!(val > -720.0f && val < 720.0f))
+                val = 0.0f;
+            t->deg = val;
+            t->on = val != 0.0f;
+            tl_sincos(val, &t->s, &t->c);
+        } else if (idx == 0x3F4) {
+            t->px = val;
+        } else {
+            t->py = val;
+        }
+        return val;
+    }
     if (idx == 0x3F0) {
         if (!write)
             return pl_read(e, p);
         e->seen = cem_frame;
         w = val > 0.5f ? (u32)(val + 0.5f) : 0;
-        cem_pl_clear(e - cem_tab);
+        pl_reset(e - cem_tab);
         p->way = w <= 4 ? (u8)w : 0;
         return val;
     }

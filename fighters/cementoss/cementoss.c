@@ -1762,6 +1762,53 @@ void func_81()
     }
 }
 
+// v3.3.6 (the user's list: "back throw's mid-throw hits from Incineroar's Ultimate ThrowB, on the held opponent only, with
+// the release re-fitted to Ultimate's launch"): Ultimate's game_throwb hits at frame 28 with a catch-only ATTACK (14 %,
+// AttackModule::set_catch_only_all: the held fighter alone; disable_hitlag: no hitstop), then throws at 30 (ATK_HIT_ABS:
+// 0 %, 47, KBG 340 / BKB 57). Smash 4 has no catch-only hitbox (a NoGrabRelease one hits bystanders too), so v3.0 -
+// v3.3.5 folded the 14 % into the throw (KBG 43 / BKB 110 for the same launch). Now, every frame (his per-frame hook):
+// in Throw (0x3E) with the back throw (motion 0x79), on its frame 28, the fighter in Thrown (0x44) nearest him (within
+// 40: the one he holds, at his ThrowN) takes the 14 % (its DAMAGE variable, the position variables' slot block: the
+// counter updates); the throw at 30 is Ultimate's own again (game.bin, tools/cementoss_borrow.py GAO_HIT), on a percent
+// that holds the 14: Ultimate's launch. Its look and sound at 28 as before (sys_crown, the slam, rumble, quake).
+// Stateless (his 128 globals): the frame read each frame, the motion stepping 1 a frame (its throw_weight bit unset)
+float cem_throwb_at() { return 28.0f; }
+float cem_throwb_dmg() { return 14.0f; }
+
+void cem_throwb_hit(float f)
+{
+    int s;
+    int best;
+    float bd;
+    float dx;
+    float dy;
+    if (global4 != 0x3e || MotionModule(0x7) != 0x79 || f < cem_throwb_at() || f >= cem_throwb_at() + 1.0f)
+    {
+        return;
+    }
+    best = -1;
+    bd = 1600.0f;
+    s = 0;
+    while (s < 8)
+    {
+        if ((int)(WorkModuleF(0, 0x0f0000ba + 8 * s) + 0.5f) == 0x44 && WorkModuleF(0, 0x0f000023 + 4 * s) != 0)
+        {
+            dx = WorkModuleF(0, 0x0f000020 + 4 * s) - WorkModuleF(0, 0x0f000000);
+            dy = WorkModuleF(0, 0x0f000021 + 4 * s) - WorkModuleF(0, 0x0f000001);
+            if (dx * dx + dy * dy < bd)
+            {
+                bd = dx * dx + dy * dy;
+                best = s;
+            }
+        }
+        s += 1;
+    }
+    if (best >= 0)
+    {
+        WorkModule(0, WorkModuleF(0, 0x0f000177 + 0x20 * best) + cem_throwb_dmg(), 0x0f000177 + 0x20 * best);
+    }
+}
+
 void func_82()
 {
     if (!global3)
@@ -1791,6 +1838,7 @@ void func_82()
     cem_jsq_frame();       // Cementoss v2.5: forward air kept from the jumpsquat (bug 39)
     cem_wr_frame();        // Cementoss v2.6: into the wall run; a wall jump's momentum
     cem_v30_frame();       // Cementoss v3.0: the pummels' turn, the down air bounce's state
+    cem_throwb_hit(MotionModuleF(0x1));    // Cementoss v3.3.6: the back throw's mid-throw hit (the held fighter)
     cem_u_frame();         // Cementoss v3.1: the stairs' cooldown and its HUD word
 }
 
@@ -38165,6 +38213,63 @@ void cem_jab_next(int n)                // jab n + 1 now
     func_269();
 }
 
+// v3.3.6 (the user's list: "the jab holds airborne opponents like Supamario's sf_hold"; fighters/supamario/README.md
+// "Soaring Fist: the weak punches always reach the last"): every frame of the jab (not from jab 3's launcher on), the
+// fighter his attack last hit (position variables' target 2: the newest hit of this attack, else the fighter whose
+// last attacker he is), in hitstun in the air (Damage 0x46, DamageFly 0x47 / 0x48, DamageFall 0x4C) in front of him,
+// is kept in the jab's hit sphere (MHUR's ANS_Attack on TransN: radius 11.74, 13.05 up, 10.44 ahead: build JAB_ROOT):
+// its feet cem_jab_lane_lo() - cem_jab_lane_hi() over his feet (a body ~16 tall then crosses the sphere's middle),
+// cem_jab_near() - cem_jab_far() ahead (the hits' own push kept inside that). sf_hold's SF_PULL 1: put there every
+// frame it is out of the band (a frame's fall at most), never moved inside it. Grounded hitstun (0x45) is the ground
+// hold's (Hitbox_Hold mode 1, v2.9); one behind him (a cross-up) is left alone. Stateless (his 128 globals)
+float cem_jab_lane_lo() { return 4.0f; }
+float cem_jab_lane_hi() { return 12.0f; }
+float cem_jab_near() { return 6.0f; }
+float cem_jab_far() { return 18.0f; }
+float cem_jab_release() { return 22.0f; }      // jab 3's launcher (its frame 23): let go just before it
+
+void cem_jab_hold(int n, float f)
+{
+    int st;
+    float oy;
+    float ox;
+    if (n >= 3 && f >= cem_jab_release())
+    {
+        return;
+    }
+    if (WorkModuleF(0, 0x0f000050) <= 0)
+    {
+        return;                         // the last fighter hit: no hitstun left (or nobody)
+    }
+    st = (int)(WorkModuleF(0, 0x0f0000b2) + 0.5f);
+    if (st != 0x46 && st != 0x47 && st != 0x48 && st != 0x4c)
+    {
+        return;
+    }
+    ox = WorkModuleF(0, 0x0f000055);
+    oy = WorkModuleF(0, 0x0f000056);
+    if (ox < -2.0f || ox > cem_jab_far() + 30.0f || oy < -40.0f || oy > cem_jab_lane_hi() + 30.0f)
+    {
+        return;                         // behind him, or far out of the jab's reach: not his jab's
+    }
+    if (oy < cem_jab_lane_lo())
+    {
+        WorkModule(0, cem_jab_lane_lo(), 0x0f000056);
+    }
+    else if (oy > cem_jab_lane_hi())
+    {
+        WorkModule(0, cem_jab_lane_hi(), 0x0f000056);
+    }
+    if (ox < cem_jab_near())
+    {
+        WorkModule(0, cem_jab_near(), 0x0f000055);
+    }
+    else if (ox > cem_jab_far())
+    {
+        WorkModule(0, cem_jab_far(), 0x0f000055);
+    }
+}
+
 void cem_jab_frame()
 {
     int n;
@@ -38209,6 +38314,7 @@ void cem_jab_frame()
         cem_jab_m = MotionModule(0x7);
         cem_jab_set(2, 1);
     }
+    cem_jab_hold(cem_jab_n(), MotionModuleF(0x1));     // v3.3.6
 }
 
 // ---- v2.5 (the user's bug 33: alpha / gamma at his feet on the ground left him where he stood): a grounded fighter

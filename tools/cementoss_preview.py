@@ -21,6 +21,9 @@
       v3.3.5: a pillar, a slab and a wall section carried by Battlefield's left platform (moving 0.5 right / 0.2 up a
       frame), at frames 1, 71 and 149, side on (the stage's lines grey, the moving platform blue, the block's
       collision box as its MSC wrote it): DUMP from `CEM_DUMP=DUMP.json CEM_ONLY=v335 tools/cementoss_msc_test.py ...`
+  python3 tools/cementoss_preview.py slopes FIGHTER_DIR OUT.png [DxYorster_00.lvd]
+      v3.3.6: sloped cement: a pillar on Yoshi's Island (Melee)'s pipe as v3.3.5 drew it (upright) and as v3.3.6 does
+      (along the normal), pillars on 20 / 40-degree slopes, wall sections square to a slope, a slab along one
 FIGHTER_DIR: a built fighter/cementoss (tools/cementoss_build.py motions / articles).
 """
 import math
@@ -451,6 +454,98 @@ def walls(fdir, out):
     im.save(out)
 
 
+def line_ground(lines, img, near=-30.0, far=30.0):
+    """v3.3.6: stage lines (x0, y0, x1, y1, nx, ny) as strips from near to far deep, in the scene's frame (x = -world Z,
+    z = world X)"""
+    pos, nrm, tri = [], [], []
+    for x0, y0, x1, y1, nx, ny in lines:
+        a = len(pos)
+        pos += [(near, y0, x0), (far, y0, x0), (near, y1, x1), (far, y1, x1)]
+        nrm += [(0.0, ny, nx)] * 4
+        tri += [(a, a + 2, a + 1), (a + 1, a + 2, a + 3), (a, a + 1, a + 2), (a + 1, a + 3, a + 2)]
+    pos = np.array(pos)
+    return dict(name='ground', pos=pos, nrm=np.array(nrm), tri=np.array(tri), uv=np.zeros((len(pos), 2)), img=img,
+                wrap=(1, 1), cull=0)
+
+
+def tilted(posed, deg, x, y, zs=1.0):
+    """v3.3.6: a block posed at its base (the model's origin, facing right: model +Z = world X), stretched zs along
+    model Z, turned deg counter-clockwise in the stage plane (PostureModule(4, -deg)) and put at world (x, y)"""
+    c, s_ = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    out = []
+    for it in posed:
+        p_ = it['pos'] * [1.0, 1.0, zs]
+        n_ = it['nrm'] / [1.0, 1.0, zs]
+        n_ = n_ / np.maximum(np.linalg.norm(n_, axis=1, keepdims=True), 1e-9)
+        q = np.stack([p_[:, 0], p_[:, 2] * s_ + p_[:, 1] * c, p_[:, 2] * c - p_[:, 1] * s_], 1)
+        m = np.stack([n_[:, 0], n_[:, 2] * s_ + n_[:, 1] * c, n_[:, 2] * c - n_[:, 1] * s_], 1)
+        out.append(dict(it, pos=q + [0.0, y, x], nrm=m))
+    return out
+
+
+def slopes(fdir, out, lvd=None):
+    """v3.3.6 (the user: "Pillars, walls, and slabs should all follow the slope of whatever it is made on"; his
+    screenshot: Yoshi's Island (Melee), a pillar upright on the diagonal pipe, one corner floating): the blocks' own
+    models as the articles place them, from the game's camera: the YI pipe (DxYorster's lvd, its 45-degree line) as
+    v3.3.5 drew the pillar (upright, at the ball's contact) and as v3.3.6 does (along the normal, its base flush); a
+    pillar on 20 / 40-degree slopes; two wall sections 14.43 apart on a 20-degree slope (square to it, stretched
+    1 / cos 20 along it); a slab along a 20-degree slope"""
+    from PIL import Image
+    sys.path.insert(0, HERE)
+    gimg = np.full((2, 2, 4), (96, 150, 80, 255), np.uint8)
+    size = 300
+    pil = P.load(os.path.join(fdir, 'model', 'cempillar', 'c00'))
+    wal = P.load(os.path.join(fdir, 'model', 'cemwall', 'c00'))
+    sla = P.load(os.path.join(fdir, 'model', 'cemslab', 'c00'))
+
+    def block(m, k, tip, base, axis):
+        items, bones, bind = m
+        names = [b[0] for b in bones]
+        posed = P.pose(items, bones, bind, grown(names, k, tip, base, axis=axis), 0)
+        return [it for it in posed if np.abs(it['pos']).max() > 1e-3]
+
+    pillar = block(pil, 0, FULL['cempillar'], 0.0, 1)
+    wall = block(wal, 0, 32.6, 0.0, 1)
+    slab = [it for it in block(sla, 0, 65.3 / 2, 65.3 / 2, 2) if it['pos'][:, 1].max() < 1.0]   # (not the stairs' steps)
+    cam = view_rot(90.0, 5.0)
+    tiles = []
+
+    def shot(scene, view, text):
+        tiles.append(P.label(P.draw(rot(scene, cam), size, view, 0.0), text))
+
+    if lvd:
+        sys.path.insert(0, HERE)
+        from cementoss_wallrun_test import World
+        w = World()
+        w.add_lvd(lvd)
+        ls = [ln[:6] for ln in w.lines if -140.0 < min(ln[0], ln[2]) and max(ln[0], ln[2]) < 40.0 and ln[5] > 0.3]
+        k = [ln for ln in w.lines if 0.3 < ln[5] < 0.98 and abs(ln[0] - ln[2]) > 30.0 and ln[4] > 0][0]
+        mx, my = (k[0] + k[2]) / 2, (k[1] + k[3]) / 2
+        deg = -math.degrees(math.atan2(k[4], k[5]))
+        g = line_ground(ls, gimg)
+        shot([g] + tilted(pillar, 0.0, mx, my), (mx, my + 20.0, 110.0), 'v3.3.5: YI pipe, upright (a corner off it)')
+        shot([g] + tilted(pillar, deg, mx, my), (mx, my + 20.0, 110.0), 'v3.3.6: YI pipe, along its normal (%.0f)' % deg)
+    for a in (20.0, 40.0):
+        t = math.tan(math.radians(a))
+        g = line_ground([(-80.0, -80.0 * t, 80.0, 80.0 * t, -math.sin(math.radians(a)), math.cos(math.radians(a)))], gimg)
+        shot([g] + tilted(pillar, a, 0.0, 0.0), (0.0, 18.0, 100.0), 'v3.3.6: pillar on a %.0f-degree slope' % a)
+    a = 20.0
+    t = math.tan(math.radians(a))
+    g = line_ground([(-80.0, -80.0 * t, 80.0, 80.0 * t, -math.sin(math.radians(a)), math.cos(math.radians(a)))], gimg)
+    zs = 1.0 / math.cos(math.radians(a))
+    scene = [g]
+    for x in (-14.434, 0.0, 14.434):
+        scene += tilted(wall, a, x, x * t, zs)
+    shot(scene, (0.0, 14.0, 90.0), 'v3.3.6: wall sections square to 20 deg')
+    th = 6.5
+    c, s_ = math.cos(math.radians(a)), math.sin(math.radians(a))
+    shot([g] + tilted(slab, a, -s_ * th, c * th), (0.0, 5.0, 100.0), 'v3.3.6: slab along 20 deg')
+    im = Image.new('RGB', (3 * size, ((len(tiles) + 2) // 3) * size))
+    for i, tl in enumerate(tiles):
+        im.paste(Image.fromarray(tl), ((i % 3) * size, (i // 3) * size))
+    im.save(out)
+
+
 if __name__ == '__main__':
     {'blocks': blocks, 'aims': aims, 'faces': faces, 'jumps': jumps, 'wallrun': wallrun, 'stairs': stairs, 'walls': walls,
-     'platforms': platforms}[sys.argv[1]](*sys.argv[2:])
+     'platforms': platforms, 'slopes': slopes}[sys.argv[1]](*sys.argv[2:])

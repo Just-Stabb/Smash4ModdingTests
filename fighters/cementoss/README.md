@@ -7,6 +7,133 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## v3.3.6 (`scratchpad/cementoss_v3_3_6.zip`, sha1 1f2a4ece, over v3.3.5): sloped cement, the jab hold, back throw's hit
+
+Executable: **cem16** (`exe_v46z_gkb21_cem16`, sha1 0fe76825, over cem15 with `tools/cementoss_cave.py --rpx cem15 --over
+cave15_args.txt`; scratch `v336/exe/`, word diff `v336/exe/cem16_vs_cem15.txt`: 7 479 words, the cave's two regions and
+the six hook words re-pointed as every rebuild does, nothing else). MSC: the four articles and his cementoss.mscsb (the
+jab hold, the back throw's hit); game.bin (the back throw's Throw_Specifier: Ultimate's own).
+
+**Sloped cement** (the user: "Pillars, walls, and slabs should all follow the slope of whatever it is made on"; his
+screenshot: Yoshi's Island (Melee), a pillar upright on the diagonal pipe, one corner floating). docs/runtime-collision.md
+section 10.
+- **A block's tilt** (articles, `cm_tilt_of`): a line test at its base, from 2 out of its surface to 4 into it, gives
+  the surface's normal; the tilt is its angle from the surface's way out (under 1.5 degrees: level, cem15's paths word
+  for word; 45 at most: the YI pipe is exactly 45). Pillars (any surface: floor, ceiling, wall, a block's face) grow
+  along the normal, their base flush; wall sections stand square to the slope under their base; slabs lie along a
+  floor / ceiling (a shelf out of a sloped wall square to it). The stairs are already sloped (unchanged).
+- **The executable** turns the box (CEM_TILT / CEM_PIVX / CEM_PIVY 0x3F3 - 0x3F5, cem16): the articles still work out
+  their boxes upright about the base ("local"), the cave turns the collision's vertices and normals about the base
+  (each line keeps its role up to 45 degrees: top a floor, sides walls, bottom a ceiling, a slab's top drop-through),
+  and runs every test in the box's own frame: the safety pass and the carry (riders lifted along the normal, pushes
+  out of the turned sides), putting grounded fighters on the new top, the hit pass, the balls' sweep (a turned top a
+  floor, a side a wall, its normal), the full-size placement (separating axes; moved back along the ball's way, the box
+  and its base alike) and the platform's line (found down the turned way, carried, snapped along it).
+- **The model**: placed at the turned point and turned by the posture's rotation, `PostureModule(4, -tilt x facing, 0,
+  0)` (his wall run's call, proven in game on articles: Squirtle's water, Greninja's clones). The support probes go
+  along the turned faces; a pillar's free length along its turned way.
+- **Wall sections' joins**: a section in a run along the stage is stretched 1 / cos(tilt) along the slope (its
+  collision and its model: ModelModule 0 on its bones' Z, the run's way): the sections are 14.43 apart across X, so
+  14.43 / cos apart along the slope, and their 1.71 overlap is kept (x 1 / cos). Sections in a run into the screen are
+  turned, not stretched. Its model reaches 1 into the slope (flush; v3.1.1's sink to the lower end's ground is for level
+  sections on uneven ground).
+- **The v3.3.4 quirk** (a sideways pillar out of another block's side sat partly in the floor and broke when its growth
+  ended): an upright sideways pillar is lifted out of the floor under it (line tests down through its lower half near
+  its base, mid-length and near its tip: its bottom 0.05 over the highest floor met), and the face on the surface it
+  grew from counts as support whatever is there (`cm_base`: a block too; it is older, so no cycle). A pillar with nothing
+  under it or at its base still breaks.
+- **Sunk snap** (every block, the cave's CEM_PLAT): the read that finds its line now also moves a block sunk in it by
+  more than 0.005 (cem15: only past 0.1). Found by the tests: a block made a frame late on a line moving across itself
+  slowly (a sloped platform, or a flat one rising under 0.1 a frame) sat in it, its support probes (0.01 over its
+  base) started under the line and it broke at its first check.
+
+**The jab holds airborne opponents** (the user's list: "like Supamario's sf_hold"; fighters/supamario/README.md "Soaring
+Fist: the weak punches always reach the last"): `cem_jab_hold` (cementoss.c, from the jab's per-frame hook), every frame
+of the jab up to jab 3's launcher (its frame 22): the fighter his attack last hit (the position variables' target 2),
+in hitstun in the air (Damage 0x46, DamageFly 0x47 / 0x48, DamageFall 0x4C) in front of him, is kept in the jab's hit
+sphere (MHUR's ANS_Attack on TransN: radius 11.74, 13.05 up, 10.44 ahead): its feet 4 - 12 over his, 6 - 18 ahead,
+put there each frame it is out of that band (sf_hold's pull 1: a frame's fall at most), never moved inside it. Grounded
+hitstun (0x45) stays the ground hold's (Hitbox_Hold mode 1, v2.9); one behind him (a cross-up) or far off is left
+alone. No globals (his are 128 / 128).
+
+**Back throw's mid-throw hit** (the user's list: "Incineroar's Ultimate ThrowB, on the held opponent only, with the
+release re-fitted to Ultimate's launch"; `$S/ssbudump/smashline/gaogaen/gaogaen/ThrowB.txt`): Ultimate hits at frame 28
+with a catch-only ATTACK (14 %, `set_catch_only_all`, no hitstop) and throws at 30 (ATK_HIT_ABS: 0 %, 47, KBG 340 / BKB
+57). Smash 4 has no catch-only hitbox, so v3.0 - v3.3.5 folded the 14 % into the throw (KBG 43 / BKB 110). Now
+`cem_throwb_hit` (his per-frame hook): in Throw (0x3E) with the back throw (0x79), on its frame 28, the fighter in
+Thrown (0x44) nearest him (within 40: the one at his ThrowN) takes the 14 % (its slot's DAMAGE variable: the counter
+updates); bystanders never. The throw is Ultimate's own again (game.bin's Throw_Specifier 0 %, 47, KBG 340 / BKB 57;
+`cementoss_borrow.py` GAO_HIT replaces GAO_FOLD), so the release launches on a percent that holds the 14: Ultimate's
+launch exactly. The hit's look and sound at 28 as before (sys_crown, the slam, rumble, quake); its own knockback (32
+deg, KBG 80 / BKB 60) is left out, as the held fighter's (Ultimate's thrown fighter isn't launched by it either: the
+throw takes it at 30).
+
+Tests:
+- `cementoss_cave_test.py cem15 cem16 --over cave15_args.txt`: **206 / 0** (189 + 17 `tilt_checks`, on the game's own
+  ground code: a pillar tilted +20 on a 20-degree ramp: its 5 vertices the upright box turned, its lines' attributes /
+  normals, read back; the game's ray meets its turned top and side; grown by vertex moves; -40: the roles kept; the
+  safety pass (a rider lifted along the normal, a fighter beside a new tilted box put 4 out along its turned normal);
+  the hit test (a hitbox over the turned top hits, one in the upright box's corner misses); the sweep (falling onto the
+  turned top: 11 at the line, normal X -sin 20; into the turned side: 12, cos 20); the placement (an upright pillar from
+  above moved up until clear and flush; a tilted one from the right moved right, its pivot with it; clear: as is); a
+  tilted pillar on a moving 20-degree ramp found, carried +2 +1, one 0.6 off snapped along the normal; the sunk snap
+  (0.05 under: +0.05; 0.05 over: left; a tilted one along its normal); tilt 0 as before; a tilt of 1e30 / NaN
+  written: 0, upright (never a long range reduction or a NaN vertex); entries freed).
+- `cementoss_msc_test.py` `v336_tests` (the articles' MSC on sloped lines, cem16 modelled: its collision the turned
+  box, the platform found down its turned way): pillars on +-20 / +-40 (tilted, base corners 0.02 off the slope: the
+  inset, the top's middle along the normal, `PostureModule(4, -tilt)`, standing 150 frames), 50 degrees (45), level (no
+  tilt written); a slab along 20 degrees (its underside 0.02 off, drop-through top, its model turned); two wall sections
+  14.43 apart on 20 degrees (square to it, 17.14 long along it, overlap 1.78: closed; model Z x 1.0642); **DxYorster's
+  pipe** (its lvd's 45-degree line: the pillar tilted -45, both base corners on it; v3.3.5: a corner 15.5 off); a tilted
+  pillar on a 20-degree platform moving (0.5, 0.2) a frame: carried exactly, standing; the platform taken away at 110:
+  broken at 110; the quirk: a sideways pillar out of a block's side 5 over the floor lifted (its bottom 0.15) and
+  standing 160 frames, one 30 up held by its block, a floating one still breaks. `jab_hold_tests`: jab 1 / 2 / 3's
+  first hits keep the last fighter hit in airborne hitstun (0x46 / 0x47 / 0x4C) in the band (falling under it / pushed
+  past it / above it), untouched inside it, let go from jab 3's launcher, with no hitstun, in grounded hitstun, behind
+  him or far off; run by the jab's per-frame hook. `throwb_hit_tests`: frame 28 of the back throw gives the fighter in
+  Thrown 9 behind him 14 % once (30 -> 44), a bystander and one in hitstun nothing, a Thrown fighter 120 away nothing,
+  the forward throw / frames 27, 29, 30 / another status nothing, of two in Thrown only the nearest. The v3.1.1
+  wall-on-a-slope test now expects the tilt (square to the slope, 1 into it, x 1 / cos wide). Full run: **769 ok, 0 failures** (739 + 30; log
+  `v336/log/msc_d.log`). msc_stack_check 0 problems (globals cemball 68, cempillar 58, cemwall 59, cemslab 69 of 128;
+  his 128 of 128: nothing added, 2591 scripts). game.bin: 171 scripts, only throwb differs from v3.3.5's (its
+  Throw_Specifier 14 / 43 / 110 -> 0 / 340 / 57). `cementoss_borrow_test.py`: not run (its sources' motion pacs are gone,
+  as since v3.3.2); its back throw check rewritten for Ultimate's own throw. `cementoss_wallrun_test.py` 0 failed.
+  `cementoss_motion_test.py`: not run (no motion file changed).
+- Preview `v336/previews/slopes.png` (`cementoss_preview.py slopes`: the blocks' own models posed as the articles place
+  them, game camera): the YI pipe as v3.3.5 drew the pillar and as v3.3.6 does, pillars on 20 / 40 degrees, wall
+  sections square to 20 degrees, a slab along it.
+- Sm4shCommand: CEM_TILT / CEM_PIVX / CEM_PIVY in its variable aliases and in SET_FLOAT / Float_Var_Compare's help (what
+  they do, the local box, the frames of every test, gotchas) with two examples (a pillar on a 40-degree slope; the
+  placement's pivot read back), CEM_PLAT's change (the sunk snap) described; Events.cfg regenerated; every example
+  compiles and round-trips (`new_var_test.cs` / NvX: 307 ok, its one known failure the effect.bin else-if count).
+  Data files only.
+
+In game, check first: a pillar fired onto Yoshi's Island (Melee)'s pipe (it grows along the pipe's normal, base flush,
+drawn turned), onto a hill (Battlefield's sides, Smashville's ramps); a wall (side special) up a slope (sections square
+to it, joined); a slab on a slope; that the hitboxes follow the turned model (the posture rotation turns the article's
+joints: not confirmed for hitboxes); a sideways pillar out of a pillar's side near the floor (it sits on the floor and
+stands).
+
+Not confirmed in game: the posture rotation on these articles (proven on others), the wall's model stretch (ModelModule
+0 non-uniform on its bones: hiding by scale 0 is proven), the hitboxes' turn; the jab hold on a real airborne victim;
+the back throw's 14 % through the DAMAGE variable mid-throw (the variable is proven on fighters; not on one in Thrown).
+Approximations: a block's tilt is fixed when it is made (from the line at its base's middle: a base across a kink in the
+floor takes the middle's slope); a tilted block's hitbox test uses the hitbox's box bounds in the block's frame
+(conservative for long capsules); the back throw's frame-28 hit gives its damage only (its 32 deg / KBG 80 / BKB 60
+knockback and Ultimate's hit effect left out: the throw takes the fighter 2 frames later).
+
+**Not in v3.3.6** (next):
+- **Animation blending** (aerials 4 - 6 frames, every animation added since v1): the lead (the motion table's high flag
+  byte: Wait 0x06, dashes 0x03, aerials 0) is still not confirmed in code. Checked: no `srwi` (rlwinm 8, 24, 31) of a
+  word loaded from +4 in 0x02C40000 - 0x02C80000 (MotionModuleImpl's range); the byte may be read with `lbz` (+4 of an
+  entry) or elsewhere. Next: trace a change_motion with a breakpoint on the table entry's flag word.
+- **Pummel tests on a small and a big victim**: no model of a held victim's hurtboxes here (the vl hurtbox shapes of
+  other fighters and where a captured fighter's body sits on ThrowN); the v3.3 hitbox (size 6 on ThrowN) is unchanged.
+- **A hit effect and sound on a block when it's hit**: not tried. Lead: Greninja's clone article calls `EffectModule(
+  0x2710, id, ...)` from its MSC (fighters/gekkouga/weapons/clone.c); whether that draws on a fireball-based article (and
+  is safe there) is not confirmed in game; the cave could instead remember the hit point (CEM_HIT_X / _Y exist) for the
+  owner's MSC to draw it.
+
 ## v3.3.5 (`scratchpad/cementoss_v3_3_5.zip`, sha1 acde9041, over v3.3.4): cement on platforms, carried by them
 
 Executable: **cem15** (`exe_v46z_gkb21_cem15`, sha1 af20d042, over cem14 with `tools/cementoss_cave.py --rpx cem14 --over

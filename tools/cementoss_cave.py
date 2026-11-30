@@ -14,6 +14,8 @@ What it writes:
   cem13: at BSS 0x04BFE800, the grown text's last 6 KB, past the weapon kinds' data); v3.3.5 (cem15): its second region
   CAVE2 0x04C00000 - LIMIT2 (the text grown to 0x04C10000): `.text.cave2` code, all its read-only data and .data, its
   `.bss.cave2` tables from BSS2; 0x3F0 - 0x3F2 (CEM_PLAT, CEM_PDX, CEM_PDY: a block carried by the line it stands on);
+  v3.3.6 (cem16): 0x3F3 - 0x3F5 (CEM_TILT, CEM_PIVX, CEM_PIVY: a block turned about its pivot, sloped cement), and the
+  safety pass, the carry, the hit test, the sweep and the placement moved to region 2 (region 1: 2.9 KB free);
 - hv_var's hvv_zero (user_entry IDs nothing earlier answers; Line_Test's lt_var holds it now): b cem_var_hook, which
   takes 0x3DB - 0x3EF (CEM_X0 ... CEM_HUD_U, CEM_BELT: v3.1's up special word and ramp belt; CEM_HITID: v3.3.1) and sends the rest to Line_Test as before;
 - v3.1 (cem9): CEM_OP 4, a ramp (one sloped floor line: his stairs); --over PREV_ARGS builds over cem8 (its cave
@@ -146,6 +148,13 @@ VARS = [
                         '(switched off or freed: sticky)'),
     (0x3F1, 'CEM_PDX', 'v3.3.5 (cem15): read: X move of its surface at the last CEM_PLAT read (move the block by it)'),
     (0x3F2, 'CEM_PDY', 'v3.3.5 (cem15): read: Y move of its surface at the last CEM_PLAT read'),
+    (0x3F3, 'CEM_TILT', 'v3.3.6 (cem16): write this block\'s angle in the stage plane (degrees, + counter-clockwise) about '
+                        'its pivot (CEM_PIVX / CEM_PIVY): its box (CEM_X0 - CEM_Y1, its full size, CEM_PLACE\'s box) is '
+                        'still written upright and the cave turns it (collision, line kinds, every test); 0 upright; '
+                        'read: the tilt'),
+    (0x3F4, 'CEM_PIVX', 'v3.3.6 (cem16): write the tilted block\'s pivot X (world: its base point on its surface); read: '
+                        'the pivot (after CEM_PLACE moved it: moved with its box)'),
+    (0x3F5, 'CEM_PIVY', 'v3.3.6 (cem16): write the tilted block\'s pivot Y; read: the pivot Y'),
 ]
 
 

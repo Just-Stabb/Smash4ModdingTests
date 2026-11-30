@@ -2359,14 +2359,24 @@ def support_tests(arts, check, stage_root=None):
             r, box = block('cemwall', 5, 0.0, 0.0, 1 + 8 + 512 * 200, w, two_, frames=30)
             g_ = last[0]
             py = [i2f(p_[2]) for p_ in g_.posture if p_[0] == 0x3]
+            px = [i2f(p_[1]) for p_ in g_.posture if p_[0] == 0x3]
+            p4 = [i2f(p_[1]) for p_ in g_.posture if p_[0] == 0x4]
             tips = [i2f(m_[3]) for m_ in g_.model if m_[0] == 0x7 and m_[1] == 0x7D1]
-            sink = 1.0 + 0.2 * WW / 2
-            ok = r is None and py and abs(py[-1] + sink) < 0.15 and tips and abs(tips[-1] + py[-1] - WH) < 0.05   # (the world's ray
-            # stops 0.08 short along the normal)
-            ok &= abs(box[1] - 0.02) < 1e-3 and abs(box[3] - (WH - 0.02)) < 0.05
-            out.append((ok, 'v3.1.1 a wall section on a slope: its model from %.2f below its base (the lower end\'s ground '
-                        '+ 1: want %.2f), drawn %.2f tall (its height + that), its collision still base 0 -> top %.2f: '
-                        'box %s' % (-py[-1] if py else 0, sink, tips[-1] if tips else 0, WH, box)))
+            # v3.3.6 (the user: "walls ... should all follow the slope"): square to the slope (tilt atan 0.2 = 11.31,
+            # PostureModule(4, -11.31)), its base flush: its model from 1 below its base along its turned way (v3.1.1:
+            # upright, sunk 1 + the lower end's 1.61), drawn its height + 1, its collision (upright about its base,
+            # the executable turns it) 1 / cos 11.31 as wide (the joins along the slope)
+            tl = math.degrees(math.atan2(0.196, 0.981))
+            st = 1.0 / math.cos(math.radians(tl))
+            ok = (r is None and py and abs(py[-1] + math.cos(math.radians(tl))) < 0.02 and
+                  abs(px[-1] - math.sin(math.radians(tl))) < 0.02 and p4 and abs(p4[-1] + tl) < 0.05 and tips and
+                  abs(tips[-1] - (WH + 1.0)) < 0.05)
+            ok &= abs(box[1] - 0.02) < 1e-3 and abs(box[3] - (WH - 0.02)) < 0.05 and abs(box[2] - (WW / 2 * st - 0.02)) < 0.02
+            out.append((ok, 'v3.3.6 a wall section on a slope (rising 0.2 a unit): square to it (PostureModule(4, %.2f); '
+                        'want %.2f), its model from 1 below its base along its normal (at (%.2f, %.2f)), drawn %.2f tall '
+                        '(its height + 1), its collision upright about its base, %.2f wide (x 1 / cos: %.2f): box %s' % (
+                            p4[-1] if p4 else 0, -tl, px[-1] if px else 0, py[-1] if py else 0,
+                            tips[-1] if tips else 0, box[2] - box[0], WW * st - 0.04, box)))
         # on flat ground: 1 into it
         w = World()
         floor(w)
@@ -3831,7 +3841,8 @@ def v335_tests(path, check, stage_root=None):
                     inset = 0.02 if self.box else 0.0       # the snap: its face back on the line (more than 0.1 off)
                     gap = {1: p[4] + inset - b[1], 4: p[4] - inset - b[3], 2: p[3] + inset - b[0],
                            3: p[3] - inset - b[2]}[way]
-                    if abs(gap) > 0.1:
+                    sunk = gap if way in (1, 2) else -gap       # v3.3.6 (cem16): sunk in its line at all: snapped
+                    if sunk > 0.005 or sunk < -0.1:
                         self.vars[0x0F0003F1 if way in (2, 3) else 0x0F0003F2] = gap
                     return 1.0
                 ln = lines[p[1]]
@@ -4000,6 +4011,392 @@ def v335_tests(path, check, stage_root=None):
           'a platform at 28: 31: %s' % res)
 
 
+def jab_hold_tests(path, check):
+    """v3.3.6 (the user's list: "the jab holds airborne opponents like Supamario's sf_hold"): cem_jab_hold, every frame of
+    the jab: the last fighter hit (target 2) in airborne hitstun in front of him is kept in the jab's hit sphere (its
+    feet 4 - 12 over his, 6 - 18 ahead: put there when out of the band, never moved inside it); left alone: no hitstun,
+    grounded hitstun (0x45, the ground hold's), behind him, far away, from jab 3's launcher on"""
+    def run(n, f, hs, st, ox, oy, via_frame=False):
+        vm, g = v2_vm(path)
+        g.vars.update({0x0F000050: hs, 0x0F0000B2: float(st), 0x0F000055: ox, 0x0F000056: oy})
+        if via_frame:
+            vm.g[4] = 0x25
+            g.motion = {1: 0x50, 2: 0x51, 3: 0x52}[n]
+            vm.F('cem_jab_frame')
+        else:
+            vm.F('cem_jab_hold', n, f2i(f))
+        return round(g.vars[0x0F000055], 2), round(g.vars[0x0F000056], 2)
+    cases = [
+        ((1, 15.0, 10.0, 0x46, 30.0, -3.0), (18.0, 4.0), 'jab 1, falling under the band and pushed past its reach: '
+         'back into the sphere'),
+        ((2, 12.0, 10.0, 0x46, 10.0, 7.5), (10.0, 7.5), 'jab 2, inside the band: untouched'),
+        ((2, 12.0, 10.0, 0x47, 2.0, 20.0), (6.0, 12.0), 'jab 2, tumbling (0x47) above the band, too close: held at its '
+         'top, 6 ahead'),
+        ((3, 15.0, 10.0, 0x4C, 25.0, 1.0), (18.0, 4.0), 'jab 3\'s second hit (frame 15), DamageFall: held'),
+        ((3, 22.0, 10.0, 0x46, 30.0, -3.0), (30.0, -3.0), 'jab 3 from its launcher (frame 22 on): let go'),
+        ((1, 15.0, 0.0, 0x46, 30.0, -3.0), (30.0, -3.0), 'no hitstun left: let go'),
+        ((1, 15.0, 10.0, 0x45, 30.0, -3.0), (30.0, -3.0), 'grounded hitstun (0x45): the ground hold\'s, untouched'),
+        ((1, 15.0, 10.0, 0x46, -6.0, 5.0), (-6.0, 5.0), 'behind him (a cross-up): untouched'),
+        ((1, 15.0, 10.0, 0x46, 80.0, 5.0), (80.0, 5.0), 'far out of the jab\'s reach: not his jab\'s'),
+    ]
+    for args, want, what in cases:
+        got = run(*args)
+        check(got == want, 'v3.3.6 jab hold: %s: offsets (ahead, up) %s -> %s (want %s)' % (what, args[4:], got, want))
+    got = run(1, 0.0, 10.0, 0x46, 30.0, -3.0, via_frame=True)
+    check(got == (18.0, 4.0), 'v3.3.6 jab hold: run by the jab\'s per-frame hook (cem_jab_frame in Attack 0x25): %s' % (got,))
+
+
+def throwb_hit_tests(path, check):
+    """v3.3.6 (the user's list: "back throw's mid-throw hits from Incineroar's Ultimate ThrowB, on the held opponent only,
+    with the release re-fitted to Ultimate's launch"): cem_throwb_hit, his per-frame hook in Throw (0x3E) with the back
+    throw (motion 0x79): at Ultimate's frame 28 (its catch-only ATTACK: 14 %) the fighter in Thrown (0x44) nearest him
+    (within 40) takes 14 % (its DAMAGE variable), once; a bystander (any other status, or Thrown far away) none; no other
+    frame, throw or status. The throw itself is Ultimate's (0 %, KBG 340 / BKB 57: the borrow test)"""
+    def run(status, motion, frames, slots):
+        """slots: {s: (status, x, damage)}; frames: the motion frames run -> the damages after"""
+        vm, g = v2_vm(path)
+        vm.g[4] = status
+        g.motion = motion
+        g.vars[0x0F000000] = 0.0
+        for s_, (st, x, dmg) in slots.items():
+            g.vars[0x0F0000BA + 8 * s_] = float(st)
+            g.vars[0x0F000020 + 4 * s_] = x
+            g.vars[0x0F000021 + 4 * s_] = 0.0
+            g.vars[0x0F000023 + 4 * s_] = 1.0
+            g.vars[0x0F000177 + 0x20 * s_] = dmg
+        for f in frames:
+            vm.F('cem_throwb_hit', f2i(f))
+        return {s_: round(g.vars[0x0F000177 + 0x20 * s_], 2) for s_ in slots}
+    fr = [k * 1.0 for k in range(0, 52)]
+    got = run(0x3E, 0x79, fr, {1: (0x44, -9.0, 30.0), 2: (0x0, -12.0, 50.0), 3: (0x46, 8.0, 10.0)})
+    check(got == {1: 44.0, 2: 50.0, 3: 10.0}, 'v3.3.6 back throw: frame 28 gives the held fighter (Thrown, 9 behind him) '
+          '14 %% once (30 -> 44); a bystander standing by and one in hitstun none: %s' % got)
+    got = run(0x3E, 0x79, fr, {1: (0x44, 120.0, 30.0)})
+    check(got == {1: 30.0}, 'v3.3.6 back throw: a fighter in Thrown 120 away (another\'s throw): none: %s' % got)
+    got = run(0x3E, 0x78, fr, {1: (0x44, 9.0, 30.0)})
+    check(got == {1: 30.0}, 'v3.3.6 back throw: the forward throw (0x78): no hit: %s' % got)
+    got = run(0x3E, 0x79, [27.0, 29.0, 30.0], {1: (0x44, -9.0, 30.0)})
+    check(got == {1: 30.0}, 'v3.3.6 back throw: frames 27 / 29 / 30 only: no hit (frame 28 alone): %s' % got)
+    got = run(0x0, 0x79, fr, {1: (0x44, -9.0, 30.0)})
+    check(got == {1: 30.0}, 'v3.3.6 back throw: not in Throw (0x3E): no hit: %s' % got)
+    got = run(0x3E, 0x79, fr, {1: (0x44, -9.0, 30.0), 4: (0x44, -30.0, 0.0)})
+    check(got == {1: 44.0, 4: 0.0}, 'v3.3.6 back throw: two in Thrown: only the nearest (his): %s' % got)
+
+
+def v336_tests(path, check, stage_root=None):
+    """v3.3.6 (the user: "Pillars, walls, and slabs should all follow the slope of whatever it is made on"): the
+    articles' MSC on sloped lines, with cem16's CEM_TILT / CEM_PIVX / CEM_PIVY modelled as tools/cementoss_cave.c does
+    them (its collision the upright box turned about its base: the line tests meet the turned lines; its platform found
+    down its turned way, the snap along it). A pillar on 20- / 40-degree slopes (both ways) and a 50-degree one (45 at
+    most) grows along the normal, its base flush, its model turned (PostureModule 4) and stands; a slab lies along a
+    20-degree slope; two wall sections 14.43 apart on it stand square to it, stretched along it (their joins closed);
+    a pillar on DxYorster's pipe (its lvd: the 45-degree line under the screenshot's pillar); a tilted pillar on a moving
+    sloped line rides it and breaks at once when it goes; the v3.3.4 quirk: a sideways pillar out of a block's side low
+    down is lifted out of the floor and stands, and one high up is held by the block it grew from"""
+    from cementoss_wallrun_test import World
+    arts = os.path.dirname(path)
+    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+
+    def rot(deg, px, py, x, y):
+        c, s_ = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+        return px + c * (x - px) - s_ * (y - py), py + s_ * (x - px) + c * (y - py)
+
+    def box_lines(b, tl, slab=False):
+        """the cave's 4 lines of box b (left side up, top, right side down, bottom) turned by tl = (deg, px, py)"""
+        x0, y0, x1, y1 = b
+        pts = [(x0, y0), (x0, y1), (x1, y1), (x1, y0), (x0, y0)]
+        nrm = [(-1.0, 0.0), (0.0, 1.0), (1.0, 0.0), (0.0, -1.0)]
+        deg = tl[0] if tl else 0.0
+        out = []
+        for k in range(4):
+            a = rot(deg, tl[1], tl[2], *pts[k]) if tl else pts[k]
+            b_ = rot(deg, tl[1], tl[2], *pts[k + 1]) if tl else pts[k + 1]
+            n = rot(deg, 0.0, 0.0, *nrm[k]) if tl else nrm[k]
+            out.append((a[0], a[1], b_[0], b_[1], n[0], n[1], slab and k == 1))
+        return out
+
+    def ray(lines, ax, ay, bx, by):         # the nearest line met from its front (drop-through in): (index, x, y)
+        best = None
+        for i, ln in enumerate(lines):
+            if ln is None:
+                continue
+            x0, y0, x1, y1, nx, ny, _p = ln
+            dx, dy = bx - ax, by - ay
+            if dx * nx + dy * ny >= 0:
+                continue
+            ex, ey = x1 - x0, y1 - y0
+            den = dx * ey - dy * ex
+            if abs(den) < 1e-9:
+                continue
+            t = ((x0 - ax) * ey - (y0 - ay) * ex) / den
+            u = ((x0 - ax) * dy - (y0 - ay) * dx) / den
+            if 0 <= t <= 1 and 0 <= u <= 1 and (best is None or t < best[0]):
+                best = (t, i, ax + dx * t, ay + dy * t)
+        return best and best[1:]
+
+    class TiltGame(MoveGame):
+        def __init__(self, world):
+            MoveGame.__init__(self)
+            self.world = world
+            self.own, self.box, self.fin, self.pl = [], None, None, None
+            self.tl = [0.0, 0.0, 0.0]
+            self.kind = 0
+
+        def tilt(self):
+            return tuple(self.tl) if self.tl[0] else None
+
+        def cave_write(self, vid, v):
+            if 0x0F0003F3 <= vid <= 0x0F0003F5:
+                self.tl[vid - 0x0F0003F3] = v
+            elif vid == 0x0F0003F0:
+                self.pl = [int(v + 0.5), None, 0.0, 0.0, 0.0] if v > 0.5 else None
+            elif vid == 0x0F0003ED:
+                self.fin = tuple(self.vars.get(0x0F0003DB + k, 0.0) for k in range(4))
+
+        def cave_read(self, vid):
+            if vid == 0x0F0003F0:
+                self.vars[0x0F0003F1] = self.vars[0x0F0003F2] = 0.0
+                p = self.pl
+                if not p:
+                    return 0.0
+                if p[1] == 'gone':
+                    return 2.0
+                lines = self.world.lines
+                if p[1] is None:
+                    b = self.box or self.fin
+                    if not b:
+                        return 0.0
+                    way = p[0]
+                    fx = b[0] if way == 2 else b[2] if way == 3 else (b[0] + b[2]) / 2
+                    fy = b[1] if way == 1 else b[3] if way == 4 else (b[1] + b[3]) / 2
+                    d = {1: (0, -1), 2: (-1, 0), 3: (1, 0), 4: (0, 1)}[way]
+                    tl = self.tilt()
+                    if tl:
+                        fx, fy = rot(tl[0], tl[1], tl[2], fx, fy)
+                        d = rot(tl[0], 0.0, 0.0, *d)
+                    hit = ray(lines, fx - d[0] * 1.5, fy - d[1] * 1.5, fx + d[0] * 4, fy + d[1] * 4)
+                    if not hit:
+                        return 0.0
+                    i, hx, hy = hit
+                    x0, y0, x1, y1 = lines[i][:4]
+                    l2 = (x1 - x0) ** 2 + (y1 - y0) ** 2
+                    t = min(1.0, max(0.0, ((hx - x0) * (x1 - x0) + (hy - y0) * (y1 - y0)) / l2)) if l2 else 0.0
+                    p[1:] = [i, t, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t]
+                    g = (p[3] - fx) * d[0] + (p[4] - fy) * d[1] - (0.02 if self.box else 0.0)
+                    if g > 0.1 or g < -0.005:       # cem16: floating 0.1 over, or sunk at all
+                        self.vars[0x0F0003F1], self.vars[0x0F0003F2] = d[0] * g, d[1] * g
+                    return 1.0
+                ln = lines[p[1]]
+                if ln is None:
+                    p[1] = 'gone'
+                    return 2.0
+                qx, qy = ln[0] + (ln[2] - ln[0]) * p[2], ln[1] + (ln[3] - ln[1]) * p[2]
+                self.vars[0x0F0003F1], self.vars[0x0F0003F2] = qx - p[3], qy - p[4]
+                p[3], p[4] = qx, qy
+                return 1.0
+            if vid in (0x0F0003F1, 0x0F0003F2):
+                return self.vars.get(vid, 0.0)
+            if 0x0F0003F3 <= vid <= 0x0F0003F5:
+                return self.tl[vid - 0x0F0003F3]
+            return _v2_cave_read(self, vid)
+
+        def sys(self, sid, a):
+            if sid == 0x16 and a[0] == 0 and len(a) == 3 and a[2] == 0x0F0003DF:
+                v = i2f(a[1])
+                self.vars[0x0F0003DF] = v
+                if v > 0.5:
+                    self.kind = int(v + 0.5)
+                    self.box = tuple(self.vars.get(0x0F0003DB + k, 0.0) for k in range(4))
+                    self.own = box_lines(self.box, self.tilt(), self.kind == 3)
+                else:
+                    self.own, self.box = [], None
+                return 0
+            if sid == 0x16 and a[0] == 0 and len(a) == 3 and a[2] == 0x0F0003D4:
+                v = self.vars
+                w = World()
+                w.lines = [l_ for l_ in self.world.lines if l_ is not None] + self.own
+                hit = w.ray(v.get(0x0F0003D0, 0.0), v.get(0x0F0003D1, 0.0), v.get(0x0F0003D2, 0.0),
+                            v.get(0x0F0003D3, 0.0), i2f(a[1]) > 2.5)
+                if hit:
+                    t, x, y, nx, ny = hit
+                    ln = math.hypot(v.get(0x0F0003D2, 0.0) - v.get(0x0F0003D0, 0.0),
+                                    v.get(0x0F0003D3, 0.0) - v.get(0x0F0003D1, 0.0))
+                    v.update({0x0F0003D4: 1.0, 0x0F0003D5: t * ln, 0x0F0003D6: x, 0x0F0003D7: y, 0x0F0003D9: nx,
+                              0x0F0003DA: ny, 0x0F0003D8: 1.0 if ny >= 0.6 else (3.0 if ny <= -0.6 else 2.0)})
+                else:
+                    v[0x0F0003D4] = 0.0
+                return 0
+            return MoveGame.sys(self, sid, a)
+
+    def block(art, typ, x, y, surf, world, frames, move=None, gone_at=None):
+        """-> dict: the frame broken, the game (its box / tilt / model and posture ops), the boxes per frame"""
+        vm = TVM(os.path.join(arts, art, art + '.mscsb'))
+        vm.game = g = TiltGame(world)
+        vm.changes = []
+        fns, gls = names_of(os.path.join(src_dir, art + '.c'))
+        F = lambda n, *a_: vm.call(vm.func(fns[n]), list(a_))  # noqa: E731
+        vm.g[gls['cm_type']] = typ
+        vm.g[gls['cm_surf']] = surf
+        vm.g[gls['cm_x']] = f2i(x)
+        vm.g[gls['cm_y']] = f2i(y)
+        vm.g[gls['cm_live']] = 0
+        F('cm_start')
+        out = dict(broke=None, boxes=[], g=g, vm=vm, gls=gls, start_box=g.box, start_fin=g.fin)
+        for f in range(1, frames):
+            if move and (gone_at is None or f < gone_at):
+                for i in move[0]:
+                    x0, y0, x1, y1, nx, ny, pas = world.lines[i]
+                    world.lines[i] = (x0 + move[1], y0 + move[2], x1 + move[1], y1 + move[2], nx, ny, pas)
+            if gone_at and f == gone_at:
+                for i in move[0]:
+                    world.lines[i] = None
+            vm.g[gls['cm_t']] = vm.g.get(gls['cm_t'], 0) + 1
+            vm.g[gls['cm_pt']] = vm.g.get(gls['cm_pt'], 0) + 1
+            F('cm_run')
+            if vm.g.get(gls['cm_broken'], 0) and out['broke'] is None:
+                out['broke'] = f
+            out['boxes'].append(g.box)
+        out['tilt'] = i2f(vm.g.get(gls['cm_tilt'], 0))
+        return out
+
+    def slope(deg, x0=-100.0, x1=100.0, passable=False):
+        """a straight line through (0, 0) at deg (+ rising to the right), its normal up"""
+        t = math.tan(math.radians(deg))
+        nx, ny = -math.sin(math.radians(deg)), math.cos(math.radians(deg))
+        w = World()
+        w.lines.append((x0, x0 * t, x1, x1 * t, nx, ny, passable))
+        return w
+
+    def dist(ln, x, y):                     # signed distance of (x, y) from line ln along its normal
+        return (x - ln[0]) * ln[4] + (y - ln[1]) * ln[5]
+
+    def posture4(g):
+        return [round(i2f(a[1]), 2) for a in g.posture if a[:1] == [4]]
+
+    # ---- pillars on slopes: tilt, base flush, top along the normal, the model turned, standing
+    for deg in (20.0, -20.0, 40.0, -40.0, 50.0):
+        w = slope(deg)
+        r = block('cempillar', 3, 0.0, 0.0, 1, w, 150)
+        g = r['g']
+        want = max(-45.0, min(45.0, deg))
+        tl = g.tilt() or (0.0, 0.0, 0.0)
+        b = r['boxes'][-1]
+        ln = w.lines[0]
+        c0 = rot(tl[0], tl[1], tl[2], b[0], b[1])
+        c1 = rot(tl[0], tl[1], tl[2], b[2], b[1])
+        tm = rot(tl[0], tl[1], tl[2], (b[0] + b[2]) / 2, b[3])
+        up = (-math.sin(math.radians(want)), math.cos(math.radians(want)))
+        flush = (round(dist(ln, *c0), 3), round(dist(ln, *c1), 3))
+        p4 = posture4(g)
+        ok = (abs(r['tilt'] - want) < 0.05 and abs(tl[0] - want) < 0.05 and r['broke'] is None and
+              (abs(deg) > 45 or all(abs(d_ - 0.02) < 0.01 for d_ in flush)) and
+              abs(tm[0] - up[0] * (b[3] - tl[2])) < 0.05 and abs(tm[1] - up[1] * (b[3] - tl[2])) < 0.05 and
+              p4 and all(abs(v_ + want) < 0.05 for v_ in p4))
+        check(ok, 'v3.3.6: a pillar on a %+g-degree slope: tilted %.2f (cave %.2f; want %+g), its base corners on the '
+                  'slope (%s off: the inset 0.02), its top\'s middle along the normal %s, the model turned '
+                  'PostureModule(4, %s) (%d frames), standing (broken %s)' % (
+                      deg, r['tilt'], tl[0], want, flush, (round(tm[0], 2), round(tm[1], 2)),
+                      sorted(set(p4)) if p4 else None, len(p4), r['broke']))
+    # its hitbox and collision on a level floor: as before (no tilt written, no posture rotation)
+    w = slope(0.0)
+    r = block('cempillar', 3, 0.0, 0.0, 1, w, 90)
+    check(r['g'].tilt() is None and not posture4(r['g']) and r['broke'] is None,
+          'v3.3.6: a pillar on a level floor: no tilt written (cem15\'s paths), no posture rotation, standing')
+    # ---- a slab along a 20-degree slope
+    w = slope(20.0)
+    r = block('cemslab', 4, 0.0, 0.0, 1, w, 150)
+    g = r['g']
+    tl = g.tilt() or (0.0, 0.0, 0.0)
+    b = r['boxes'][-1]
+    ln = w.lines[0]
+    flush = [round(dist(ln, *rot(tl[0], tl[1], tl[2], x_, b[1])), 3) for x_ in (b[0], b[2])]
+    check(abs(tl[0] - 20.0) < 0.05 and b and abs(b[2] - b[0] - 65.3 + 0.04) < 0.05 and
+          all(abs(d_ - 0.02) < 0.01 for d_ in flush) and g.kind == 3 and posture4(g) and
+          abs(posture4(g)[-1] + 20.0) < 0.05,
+          'v3.3.6: a slab on a 20-degree slope lies along it: tilted %.2f, its underside on the slope (%s off), '
+          'its length 65.3 along it, drop-through top (op %d), its model turned %s' % (
+              tl[0], flush, g.kind, posture4(g)[-1:] if posture4(g) else None))
+    # ---- two wall sections 14.43 apart (cem_b_w) on a 20-degree slope: square to it, stretched, joined
+    WALLC = 1 + 8 + 512 * 200
+    w = slope(20.0)
+    t20 = math.tan(math.radians(20.0))
+    secs = [block('cemwall', 5, x_, x_ * t20, WALLC, w, 60) for x_ in (0.0, 14.434)]
+    tls = [s_['g'].tilt() for s_ in secs]
+    bs = [s_['boxes'][-1] for s_ in secs]
+    along = []
+    for (deg_, px_, py_), b in zip(tls, bs):
+        c_, s2 = math.cos(math.radians(deg_)), math.sin(math.radians(deg_))
+        s0 = px_ * c_ + py_ * s2                    # its base's place along the slope
+        along.append((s0 + (b[0] - px_), s0 + (b[2] - px_)))
+    overlap = along[0][1] - along[1][0]
+    scl = [a for a in secs[0]['g'].model if a[:1] == [0] and a[1] in (0x7d1, 0x7d2) and abs(i2f(a[4]) - 1.0) > 0.01]
+    check(all(abs(t_[0] - 20.0) < 0.05 for t_ in tls) and overlap > 1.7 and scl and
+          abs(i2f(scl[-1][4]) - 1 / math.cos(math.radians(20))) < 0.001 and
+          all(s_['broke'] is None for s_ in secs),
+          'v3.3.6: two wall sections 14.43 apart on a 20-degree slope: square to it (%s), each %.2f long along it '
+          '(16.15 / cos 20, its model\'s Z x %.4f), their join closed (overlap %.2f along the slope; level: 1.71), '
+          'standing' % ([round(t_[0], 2) for t_ in tls], along[0][1] - along[0][0],
+                        i2f(scl[-1][4]) if scl else 0.0, overlap))
+    # ---- DxYorster's pipe (the screenshot): a pillar on its 45-degree line
+    yi = os.path.join(stage_root or '', 'stage', 'melee', 'DxYorster', 'param', 'DxYorster_00.lvd')
+    if stage_root and os.path.exists(yi):
+        w = World()
+        w.add_lvd(yi)
+        k = [i for i, l_ in enumerate(w.lines) if 0.3 < l_[5] < 0.98 and abs(l_[0] - l_[2]) > 30.0 and l_[4] > 0][0]
+        ln = w.lines[k]
+        mx, my = (ln[0] + ln[2]) / 2, (ln[1] + ln[3]) / 2
+        r = block('cempillar', 3, mx, my, 1, w, 150)
+        tl = r['g'].tilt() or (0.0, 0.0, 0.0)
+        b = r['boxes'][-1]
+        flush = [round(dist(ln, *rot(tl[0], tl[1], tl[2], x_, b[1])), 3) for x_ in (b[0], b[2])]
+        want = -math.degrees(math.atan2(ln[4], ln[5]))
+        check(abs(tl[0] - want) < 0.1 and all(abs(d_ - 0.02) < 0.01 for d_ in flush) and r['broke'] is None,
+              'v3.3.6: DxYorster\'s pipe (line %d, normal (%.2f, %.2f)): a pillar at its middle tilted %.2f (the '
+              'normal\'s %.2f), both base corners on it (%s off; v3.3.5: upright, a corner %.1f off), standing' % (
+                  k, ln[4], ln[5], tl[0], want, flush, 15.5 * abs(ln[4] / ln[5])))
+    else:
+        check(False, 'v3.3.6: DxYorster\'s lvd not found under %s' % stage_root)
+    # ---- a tilted pillar on a moving 20-degree line (a moving sloped platform): carried, gone -> broken at once
+    w = slope(20.0, -60.0, 60.0, passable=True)
+    r = block('cempillar', 3, 0.0, 0.0, 1, w, 150, ([0], 0.5, 0.2))
+    bs = [b_ for b_ in r['boxes'] if b_]
+    if len(bs) < 72:
+        print('   (the moving-slope pillar: %d boxes, broken %s, tilt %s, first boxes %s)' % (
+            len(bs), r['broke'], r['g'].tilt(), r['boxes'][:3]))
+        bs = bs + [(0.0, 0.0, 0.0, 0.0)] * (72 - len(bs))
+    d = (round(bs[-1][0] - bs[70][0], 2), round(bs[-1][1] - bs[70][1], 2))
+    n = len(bs) - 1 - 70
+    tl = r['g'].tilt()
+    check(r['broke'] is None and abs(d[0] - 0.5 * n) < 0.05 and abs(d[1] - 0.2 * n) < 0.05 and
+          abs(tl[1] - bs[-1][0] - 15.47 - 0.02 + 0.0) < 0.1,
+          'v3.3.6: a tilted pillar (%.1f) on a 20-degree platform moving 0.5 / 0.2 a frame: its box and base carried '
+          '%s over %d frames (the platform %s), standing' % (tl[0], d, n, (0.5 * n, round(0.2 * n, 2))))
+    w = slope(20.0, -60.0, 60.0, passable=True)
+    r = block('cempillar', 3, 0.0, 0.0, 1, w, 170, ([0], 0.5, 0.2), gone_at=110)
+    check(r['broke'] is not None and 110 <= r['broke'] <= 111,
+          'v3.3.6: ... the sloped platform taken away at 110: the tilted pillar breaks at once (%s)' % r['broke'])
+    # ---- the v3.3.4 quirk: a sideways pillar out of a block's side
+    def blockworld():
+        w = World()
+        w.lines.append((-200.0, 0.0, 200.0, 0.0, 0.0, 1.0, False))     # the floor
+        w.add_box(-31.0, 0.0, 0.0, 47.0)                                # a pillar standing on it (its right side x 0)
+        return w
+    r = block('cempillar', 3, 0.0, 5.0, 2, blockworld(), 160)          # out of its right side, 5 over the floor
+    b0 = r['start_box']
+    check(r['broke'] is None and b0 and b0[1] >= 0.0 and b0[1] < 0.2,
+          'v3.3.6: a sideways pillar out of a block\'s side 5 over the floor (its half width 15.5: v3.3.5 sank it 10.5 '
+          'into the floor and it broke when its growth ended): lifted, its bottom at %.2f, standing 160 frames (broken '
+          '%s)' % (b0[1] if b0 else float('nan'), r['broke']))
+    r = block('cempillar', 3, 0.0, 30.0, 2, blockworld(), 160)         # out of its right side 30 up (no floor near)
+    check(r['broke'] is None and r['start_box'] and abs(r['start_box'][1] - (30.0 - 15.495 + 0.02)) < 0.05,
+          'v3.3.6: a sideways pillar out of a block\'s side 30 up (nothing under it): held by the block it grew from '
+          '(its base face), not lifted, standing (broken %s)' % r['broke'])
+    w = World()
+    w.lines.append((-200.0, -40.0, 200.0, -40.0, 0.0, 1.0, False))
+    r = block('cempillar', 3, 0.0, 30.0, 1, w, 160)                    # floating (made on nothing): still breaks
+    check(r['broke'] is not None, 'v3.3.6: a pillar with nothing under it or on its base still breaks (%s)' % r['broke'])
+
+
 def main():
     path = sys.argv[1]
     if len(sys.argv) > 2:                   # the built fighter_param.bin: his 0x51 / 0x52
@@ -4016,6 +4413,12 @@ def main():
 
     if os.environ.get('CEM_ONLY') == 'v335':    # v3.3.5's tests alone (the full run takes ~15 min)
         v335_tests(path, check, sys.argv[4] if len(sys.argv) > 4 else None)
+        print('%d failures' % len(fails))
+        sys.exit(1 if fails else 0)
+    if os.environ.get('CEM_ONLY') == 'v336':    # v3.3.6's alone
+        v336_tests(path, check, sys.argv[4] if len(sys.argv) > 4 else None)
+        jab_hold_tests(path, check)
+        throwb_hit_tests(path, check)
         print('%d failures' % len(fails))
         sys.exit(1 if fails else 0)
     fair_tests(path, check)
@@ -4055,6 +4458,9 @@ def main():
     v334_tests(os.path.dirname(path), check)
     fair_aim_tests(path, check)
     v335_tests(path, check, sys.argv[4] if len(sys.argv) > 4 else None)
+    v336_tests(path, check, sys.argv[4] if len(sys.argv) > 4 else None)
+    jab_hold_tests(path, check)
+    throwb_hit_tests(path, check)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
 

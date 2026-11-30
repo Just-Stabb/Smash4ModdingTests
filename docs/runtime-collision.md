@@ -386,12 +386,12 @@ The grown text region (`textregion` / `grow:0x04C00000`) holds, in order:
 
 | range | what | owner |
 |---|---|---|
-| `0x04BF8000` - `0x04BFD000` | the cave's code, read-only data and `.data` (`CAVE` - `LIMIT`; cem13 uses 15 064 bytes, cem14 20 292: 188 free) | `tools/cementoss_cave.py` |
+| `0x04BF8000` - `0x04BFD000` | the cave's code, read-only data and `.data` (`CAVE` - `LIMIT`; cem13 uses 15 064 bytes, cem14 20 292: 188 free; cem15 code only, 19 848; cem16 17 588: 2 892 free, the safety pass / carry / hit test / sweep moved to region 2) | `tools/cementoss_cave.py` |
 | `0x04BFD000` - `0x04BFE258` | the appended weapon kinds' data (0x1A5 - 0x1A8 and his article list, its zero terminator entry `0x04BFE248` - `0x04BFE257`) | `tools/weapon_expand_append.py --append-at 0x04BFD000` |
 | `0x04BFE258` - `0x04BFE800` | free: room for a later weapon append (`--append-limit 0x04BFE800`) | |
 | `0x04BFE800` - `0x04C00000` | **reserved: the cave's `.bss`** (its tables, zero in the RPX; cem13 0x04BFE800 - 0x04BFFA84, cem14 - 0x04BFFF0C) | `tools/cementoss_cave.py` `BSS` |
-| `0x04C00000` - `0x04C0C000` | **the cave's second region** (cem15 on): code put in `.text.cave2` (`CAVE2` in cementoss_cave.c), then all the cave's read-only data and `.data` (cem15: 3 660 bytes) | `tools/cementoss_cave.py` `CAVE2` / `LIMIT2` |
-| `0x04C0C000` - `0x04C10000` | its tables (`.bss.cave2`, zero in the RPX; cem15 to 0x04C0CA80) | `tools/cementoss_cave.py` `BSS2` |
+| `0x04C00000` - `0x04C0C000` | **the cave's second region** (cem15 on): code put in `.text.cave2` (`CAVE2` in cementoss_cave.c), then all the cave's read-only data and `.data` (cem15: 3 660 bytes; cem16: 12 492) | `tools/cementoss_cave.py` `CAVE2` / `LIMIT2` |
+| `0x04C0C000` - `0x04C10000` | its tables (`.bss.cave2`, zero in the RPX; cem15 to 0x04C0CA80, cem16 to 0x04C0CF00) | `tools/cementoss_cave.py` `BSS2` |
 
 Before cem13 the `.bss` sat inside the cave right after its code (cem12: to `0x04BFCD6C`). The builder asserts every
 word from `0x04BFE258` to `0x04C00000` is zero (or its own, over an older cave). Over an older cave (`--over`) it writes
@@ -464,4 +464,43 @@ block should break as if it wasn't on the ground", "The gamma slabs should still
   crumble, a slab stays where it is (still ground).
 - Not covered: a wall section off the stage plane (no collision, no entry) isn't carried; a block on a rotating platform
   keeps its own angle.
+
+## 10. Sloped blocks (cem16)
+
+The user (v3.3.6): "Pillars, walls, and slabs should all follow the slope of whatever it is made on" (his screenshot:
+Yoshi's Island (Melee), a pillar upright on the diagonal pipe, one corner floating).
+
+- **Variables.** `CEM_TILT` (0x3F3, degrees, + counter-clockwise) and the pivot `CEM_PIVX` / `CEM_PIVY` (0x3F4 / 0x3F5,
+  world: the block's base point on its surface), per entry in region 2's `cem_tlt` (cleared with the entry; a CEM_PLAT
+  write no longer clears it: `pl_reset`). The box (CEM_X0 - CEM_Y1, CEM_FINAL's full size, CEM_PLACE's box) is still
+  written upright ("local": the box it would be with no tilt, about the same pivot). Tilt 0 or never written: every
+  path is cem15's, word for word in behaviour (`tl_get` returns 0).
+- **Collision.** At creation (`tl_make`) and each vertex move (`cem_move` -> `tl_verts`) the box's vertices are turned
+  about the pivot (sin / cos by a Taylor series: no libm); the normals turned; up to 45 degrees each line keeps its
+  role (top floor 0x800, sides walls 0x200 / 0x100, bottom ceiling 0x400, a slab's top + 0x2000): the YI pipe is
+  45 degrees, a tie between the top and a side; past 45, from the turned normal (`tl_attr`). The game's own ground
+  code takes any line slope (the ramp's, cem9): the turned box is four ordinary lines **[run: unicorn on the game's
+  ground maker and line query]**.
+- **Tests in its frame.** The safety pass and the carry (`cem_safety`, `cem_carry`, moved to region 2) turn each
+  fighter's feet back about the pivot (`tl_loc`), decide as before, and write a push back out turned (`tl_put`: both
+  words; an upright box writes only the word it wrote before). `cem_ground` (putting grounded fighters on the new top)
+  gets the turned top line's X range (`tl_range`; its height test was already per line). The hit pass (`cem_hit_box`):
+  the hitbox's centre turned back, its box the turned box's bounds there (a round one stays a circle). The balls'
+  sweep (`cem_sweep`): the step turned back, the point and normal turned out, the kind by Line_Test's rule from the
+  normal (0.6). The placement (`cem_overlap_fin` / `cem_place`): with either block tilted, the separating axis test
+  on the four axes (overlap > 0.25 on each), and the move along the ball's way back (or the turned growth) to the
+  first axis that parts them, flush (`tl_sat`, `tl_place_move`): the local box and the pivot move alike. The platform
+  (`pl_find`): the line cast from the turned face's middle along the turned way, the snap along it.
+- **Sunk snap (cem16, every block).** The read that finds the line now also moves a block sunk in it by more than
+  0.005 (cem15: only past 0.1 either way; floating is still left up to 0.1): a block made a frame late on a line moving
+  across itself slowly sat in it, and the support probes (0.01 over its base) started under the line **[found by the
+  MSC test: a tilted pillar on a sloped platform moving (0.5, 0.2) broke at its first check]**.
+- **The articles** (`tools/cementoss_articles_msc.py`, "v3.3.6"): the tilt from a line test at the base (from 2 out of
+  the surface to 4 into it: the normal's angle from the surface's way out, under 1.5 degrees level, 45 at most); the
+  model placed at the turned point and turned by `PostureModule(4, -tilt x facing, 0, 0)` (his wall run's call); the
+  growth's free length along the turned way; the support probes in the box's frame; wall sections in a run along the
+  stage stretched 1 / cos(tilt) along the slope (collision and model: ModelModule 0 on its bones' Z) so their joins
+  stay closed.
+- Not covered: the stairs (already a sloped line); a block's tilt is fixed when it is made (a rotating platform still
+  carries its base point only).
 

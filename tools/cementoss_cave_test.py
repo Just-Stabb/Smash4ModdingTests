@@ -63,10 +63,22 @@ MGR_PTR = 0x102F7DB4
 VAR = {n: 0x0F000000 + i for i, n, _d in C.VARS}
 
 
+def flat(v):
+    """nested tuples / lists of numbers as one flat list (v3.3.6: tolerances over points)"""
+    if isinstance(v, (list, tuple)):
+        return [x for i in v for x in flat(i)]
+    return [v]
+
+
 def check(what, got, want, tol=None):
     global fails, checks
     checks += 1
-    ok = got == want if tol is None else all(abs(a - b) <= tol for a, b in zip(got, want)) and len(got) == len(want)
+    if tol is not None:
+        got_, want_ = flat(got), flat(want)
+        ok = len(got_) == len(want_) and all(a == b if isinstance(a, str) or isinstance(b, str) else abs(a - b) <= tol
+                                             for a, b in zip(got_, want_))
+    else:
+        ok = got == want
     if not ok:
         fails += 1
     print('%s %s: %r%s' % ('ok  ' if ok else 'FAIL', what, got, '' if ok else ' (want %r)' % (want,)))
@@ -611,6 +623,7 @@ def main():
     hitpass_checks(e, var, syms, ent_of)
     sweep_place_checks(e, var, syms, ent_of)
     platform_checks(e, var, syms, ent_of, mgr, ray)
+    tilt_checks(e, var, syms, ent_of, mgr, ray, verts, lines)
     # ---- the reset per stage
     old_ent = ent_of(WM)
     check('reset: before, the first box\'s entry is there', old_ent != 0, True)
@@ -1464,6 +1477,254 @@ def platform_checks(e, var, syms, ent_of, mgr, ray):
         var('CEM_OP', 0, wm)
     check('platform: the entries freed (and their platforms with them)', [ent_of(wm) for wm in (blk, side, st)],
           [0, 0, 0])
+
+
+def tilt_checks(e, var, syms, ent_of, mgr, ray, verts, lines):
+    """v3.3.6 (cem16; the user: "Pillars, walls, and slabs should all follow the slope of whatever it is made on"):
+    CEM_TILT / CEM_PIVX / CEM_PIVY on the game's own ground code: a box turned about its pivot (its vertices, its lines'
+    normals and floor / wall / ceiling attributes), grown by vertex moves; the ray meets its turned faces; the safety
+    pass in its frame (a rider lifted along its normal, one inside pushed out of its turned side); the hit test (the
+    game's hitbox box against the turned box); the balls' sweep (the turned top a floor, a side a wall, its normal);
+    the full-size placement (the separating axis test, moved back along the ball's way); a tilted pillar on a sloped
+    moving line (found along its turned way, carried, snapped along its normal); tilt 0 as before"""
+    import math
+
+    def rot(px, py, a, x, y):
+        c, s_ = math.cos(math.radians(a)), math.sin(math.radians(a))
+        return (round(px + c * (x - px) - s_ * (y - py), 2), round(py + s_ * (x - px) + c * (y - py), 2))
+
+    def mk(kind, b, wm=None, tilt=None, piv=None):
+        wm = wm or e.alloc(0x40, b'\0')
+        if tilt is not None:
+            var('CEM_TILT', tilt, wm)
+            var('CEM_PIVX', piv[0], wm)
+            var('CEM_PIVY', piv[1], wm)
+        for n, v in zip(('CEM_X0', 'CEM_Y0', 'CEM_X1', 'CEM_Y1'), b):
+            var(n, v, wm)
+        var('CEM_OP', kind, wm)
+        return wm
+
+    def gnd(wm):
+        return e.w(e.w(ent_of(wm) + 4))
+
+    # a 20-degree slope (a ramp line from (2000, 0) up to the right) and a pillar on it at x 2050, tilted +20 (its
+    # normal (-sin 20, cos 20): counter-clockwise), its pivot its base point on the slope
+    t20 = math.tan(math.radians(20))
+    slope = mk(4, (2000.0, 0.0, 2100.0, 100.0 * t20))
+    px, py = 2050.0, 50.0 * t20
+    loc = (px - 15.47, py + 0.02, px + 15.47, py + 47.0)
+    pil = mk(1, loc, tilt=20.0, piv=(px, py))
+    g = gnd(pil)
+    want = [rot(px, py, 20, x, y) for x, y in ((loc[0], loc[1]), (loc[0], loc[3]), (loc[2], loc[3]), (loc[2], loc[1]),
+                                               (loc[0], loc[1]))]
+    got = [(round(v[0], 2), round(v[1], 2)) for v in verts(g)]
+    check('tilt v3.3.6: a pillar tilted +20 about its base on a 20-degree slope: its 5 vertices the upright box turned '
+          'about the pivot: %s' % got, got, want, tol=0.02)
+    ln = lines(g)
+    a20 = math.radians(20)
+    check('tilt: its lines\' attributes and normals turned (left side a wall 0x200, the top a floor 0x800, right side '
+          '0x100, the bottom a ceiling 0x400): %s' % ln, [(l_[0], l_[2], l_[3]) for l_ in ln],
+          [('200', round(-math.cos(a20), 3), round(-math.sin(a20), 3)), ('800', round(-math.sin(a20), 3),
+           round(math.cos(a20), 3)), ('100', round(math.cos(a20), 3), round(math.sin(a20), 3)),
+           ('400', round(math.sin(a20), 3), round(-math.cos(a20), 3))], tol=0.002)
+    check('tilt: read back: CEM_TILT 20, the pivot, the box as written (upright, local)',
+          [var('CEM_TILT', None, pil), var('CEM_PIVX', None, pil), var('CEM_PIVY', None, pil),
+           var('CEM_Y1', None, pil)], [20.0, px, round(py, 4), py + 47.0], tol=0.001)
+    # the ray (the game's line query) meets its top along its normal, its right side from the right
+    tc = rot(px, py, 20, px, py + 47.0)
+    nx, ny = -math.sin(a20), math.cos(a20)
+    r1 = ray(tc[0] + 10 * nx, tc[1] + 10 * ny, tc[0] - 5 * nx, tc[1] - 5 * ny)
+    sc = rot(px, py, 20, px + 15.47, py + 20.0)
+    r2 = ray(sc[0] + 10 * math.cos(a20), sc[1] + 10 * math.sin(a20), sc[0] - 5 * math.cos(a20),
+             sc[1] - 5 * math.sin(a20))
+    check('tilt: the ray meets its turned top at its middle %s and its turned right side %s: %s %s' % (tc, sc, r1, r2),
+          [r1, r2], [(round(tc[0], 1), round(tc[1], 1)), (round(sc[0], 1), round(sc[1], 1))], tol=0.15)
+    # grown (a vertex move each frame): the top moved along its normal
+    loc2 = loc[:3] + (py + 60.0,)
+    mk(1, loc2, pil, tilt=20.0, piv=(px, py))
+    v = verts(g)
+    check('tilt: grown to 60: the top corners moved along its normal (previous = the old ones: riders carried)',
+          [(round(v[1][0], 2), round(v[1][1], 2)), (round(v[1][2], 2), round(v[1][3], 2))],
+          [rot(px, py, 20, loc[0], py + 60.0), rot(px, py, 20, loc[0], py + 47.0)], tol=0.02)
+    # 40 degrees: the top still a floor, the sides walls (the dominant axis), the bottom a ceiling
+    p40 = mk(1, (3000 - 15.0, 0.02, 3000 + 15.0, 47.0), tilt=-40.0, piv=(3000.0, 0.0))
+    check('tilt: -40 (clockwise): the top a floor, the sides walls, the bottom a ceiling: %s' % [l_[0] for l_ in
+          lines(gnd(p40))], [l_[0] for l_ in lines(gnd(p40))], ['200', '800', '100', '400'])
+    # the safety pass in its frame: a fighter standing on its top as it grows is lifted along its normal; one inside
+    # it near its base is pushed out of its nearer turned side
+    top_l = (px + 5.0, py + 60.0 + 0.01)
+    on = rot(px, py, 20, *top_l)
+    pm = e.fighter(5, on[0], on[1])
+    mk(1, loc[:3] + (py + 70.0,), pil, tilt=20.0, piv=(px, py))
+    qv = (2500.0, 0.0)                              # another tilted pillar made with a fighter 2 beside its right side
+    ins = rot(qv[0], qv[1], 20, qv[0] + 15.47 + 2.0, qv[1] + 5.0)
+    pm2 = e.fighter(6, ins[0], ins[1])
+    side = mk(1, (qv[0] - 15.47, qv[1] + 0.02, qv[0] + 15.47, qv[1] + 30.0), tilt=20.0, piv=qv)
+    got = [(round(e.fl(pm + 0x10), 2), round(e.fl(pm + 0x14), 2)), (round(e.fl(pm2 + 0x10), 2),
+                                                                      round(e.fl(pm2 + 0x14), 2))]
+    check('tilt: the safety pass in its frame: a rider on the top (grown 60 -> 70) lifted along its normal to its new '
+          'top %s; a new tilted pillar made with a fighter 2 beside its turned right side: he is put 4 out of it along '
+          'its turned normal %s: %s' % (rot(px, py, 20, px + 5.0, py + 70.05),
+                                       rot(qv[0], qv[1], 20, qv[0] + 15.47 + 4.0, qv[1] + 5.0), got),
+          got, [rot(px, py, 20, px + 5.0, py + 70.05), rot(qv[0], qv[1], 20, qv[0] + 15.47 + 4.0, qv[1] + 5.0)],
+          tol=0.03)
+    var('CEM_OP', 0, side)
+    e.mu.mem_write(e.ents + 0x76B0 * 5 + 0x1E, bytes([0]))
+    e.mu.mem_write(e.ents + 0x76B0 * 6 + 0x1E, bytes([0]))
+    # the hit test (the hit pass's box against the block): a hitbox over its turned top hits it (the point on it);
+    # the same hitbox where the upright box's corner would be (outside the turned one) misses
+    ent = ent_of(pil)
+    nb = e.alloc(0x20, b'\0')
+    hp = e.alloc(0x10, b'\0')
+
+    def hit(cx, cy, r):
+        for k, v_ in enumerate((cx - r, cy - r, cx + r, cy + r)):
+            e.setf(nb + 4 * k, v_)
+        ok = e.call(syms['cem_hit_box'], ent, nb, hp, hp + 4)
+        return ok, (round(e.fl(hp), 2), round(e.fl(hp + 4), 2))
+    tp = rot(px, py, 20, px, py + 72.0)
+    h1 = hit(tp[0], tp[1], 3.0)
+    corner = (px + 15.47 - 1.0, py + 69.0)          # inside the upright box's top right, outside the turned one
+    h2 = hit(corner[0], corner[1], 1.0)
+    check('tilt: the hit test: a round hitbox 2 over the turned top hits at the top %s; one inside the upright box\'s '
+          'corner but outside the turned box misses: %s %s' % (rot(px, py, 20, px, py + 70.0), h1, h2),
+          [h1[0], h1[1], h2[0]], [1, rot(px, py, 20, px, py + 70.0), 0], tol=0.05)
+    # the sweep: a ball falling straight down onto the turned top: a floor (11) at the top's line, its normal X; a ball
+    # flying left into its turned right side: a wall (12), normal X cos 20
+    def sweep(x0, y0, x1, y1, mode=1):
+        b = e.alloc(0x40, b'\0')
+        for n, v_ in zip(('CEM_X0', 'CEM_Y0', 'CEM_X1', 'CEM_Y1'), (x0, y0, x1, y1)):
+            var(n, v_, b)
+        var('CEM_SWEEP', mode, b)
+        r = (var('CEM_SWEEP', None, b),) + tuple(var(n, None, b) for n in ('CEM_X0', 'CEM_Y0', 'CEM_X1'))
+        var('CEM_OP', 0, b)
+        return r
+    xs = px - 25.0                                  # the top over x: the turned top line's height there
+    tl0, tl1 = rot(px, py, 20, loc[0], py + 70.0), rot(px, py, 20, loc[2], py + 70.0)
+    yt = tl0[1] + (tl1[1] - tl0[1]) * (xs - tl0[0]) / (tl1[0] - tl0[0])
+    s1 = sweep(xs, yt + 10.0, xs, yt - 10.0)
+    sm = rot(px, py, 20, px + 15.47, py + 30.0)
+    s2 = sweep(sm[0] + 20.0, sm[1], sm[0] - 5.0, sm[1])
+    check('tilt: the sweep: falling onto the turned top: a floor (11) at (%.2f, %.2f), normal X -sin 20; flying left '
+          'into the turned right side: a wall (12) at %s, normal X cos 20: %s %s' % (xs, yt, sm, s1, s2),
+          [s1, s2], [(11.0, round(xs, 2), round(yt, 2), round(-math.sin(a20), 4)),
+                     (12.0, sm[0], sm[1], round(math.cos(a20), 4))], tol=0.03)
+    # the full-size placement: a tilted pillar's full size; a new upright pillar asked overlapping it, its ball from
+    # above (way 5: straight down): moved back up (along the way) until clear of the turned box (separating axes);
+    # then one tilted the same, its ball from the right (way 9 back: -X): moved right out of it, its pivot with it
+    var('CEM_FINAL', 0, pil)                           # its full size: its box now (local: py + 70)
+    def place(b, base, way, tilt=None, piv=None):
+        wm = e.alloc(0x40, b'\0')
+        if tilt is not None:
+            var('CEM_TILT', tilt, wm)
+            var('CEM_PIVX', piv[0], wm)
+            var('CEM_PIVY', piv[1], wm)
+        for n, v_ in zip(('CEM_X0', 'CEM_Y0', 'CEM_X1', 'CEM_Y1'), b):
+            var(n, v_, wm)
+        var('CEM_PLACE', base + 8 * way, wm)
+        return (var('CEM_PLACE', None, wm),) + tuple(var(n, None, wm) for n in ('CEM_X0', 'CEM_Y0', 'CEM_X1',
+                                                                                 'CEM_Y1', 'CEM_PIVX', 'CEM_PIVY')), wm
+
+    def corners(b, a, pv):
+        return [rot(pv[0], pv[1], a, x, y) for x, y in ((b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]))]
+
+    def sep(qa, qb):                                 # the overlap along the 4 axes (the least: <= 0.25 is apart)
+        axes = []
+        for q in (qa, qb):
+            for i in range(2):
+                dx, dy = q[i + 1][0] - q[i][0], q[i + 1][1] - q[i][1]
+                n_ = math.hypot(dx, dy)
+                axes.append((-dy / n_, dx / n_))
+        best = 1e9
+        for ax, ay in axes:
+            pa = [x * ax + y * ay for x, y in qa]
+            pb = [x * ax + y * ay for x, y in qb]
+            best = min(best, min(max(pa) - min(pb), max(pb) - min(pa)))
+        return best
+    fin_q = corners([round(v_ * 8) / 8 for v_ in (loc[0], loc[1], loc[2], py + 70.0)], 20, (px, py))  # (eighths)
+    nbx = (px - 10.0, py + 40.0, px + 21.0, py + 87.0)
+    r1, w1 = place(nbx, 3, 5)
+    q1 = corners(r1[1:5], 0, (0, 0))
+    check('tilt: an upright pillar asked in the tilted one\'s full size, its ball from above: moved straight up (2) '
+          'until clear (overlap %.3f, flush) and no further than that: %s' % (sep(q1, fin_q), r1[:5]),
+          (r1[0], r1[1], r1[3], abs(sep(q1, fin_q)) < 0.02), (2.0, nbx[0], nbx[2], True), tol=0.01)
+    var('CEM_OP', 0, w1)
+    pv2 = (px + 20.0, py + 20.0 * t20)
+    b2 = (pv2[0] - 15.47, pv2[1], pv2[0] + 15.47, pv2[1] + 47.0)
+    r2, w2 = place(b2, 3, 1, tilt=20.0, piv=pv2)    # its ball flying left (way 1: 180 degrees): moved back right
+    q2 = corners(r2[1:5], 20, r2[5:7])
+    mv = (r2[5] - pv2[0], r2[6] - pv2[1])
+    check('tilt: a tilted pillar asked overlapping it, its ball flying left: moved back right (2), its box and pivot '
+          'alike (%s), flush with it (%.3f): %s' % (mv, sep(q2, fin_q), r2),
+          (r2[0], round(mv[1], 3), mv[0] > 0, abs(sep(q2, fin_q)) < 0.02, round(r2[1] - b2[0] - mv[0], 3)),
+          (2.0, 0.0, True, True, 0.0), tol=0.01)
+    var('CEM_OP', 0, w2)
+    r3, w3 = place((px + 60.0, py, px + 90.0, py + 47.0), 3, 5, tilt=20.0, piv=(px + 75.0, py))
+    check('tilt: one asked clear of it: placed as it is (1)', r3[0], 1.0)
+    var('CEM_OP', 0, w3)
+    # a tilted pillar on a sloped line that moves (a ramp moved by vertex moves): found along its turned way (down its
+    # normal, from its base's middle), carried by the line's moves; one made 0.6 off the slope (along its normal):
+    # snapped back along its normal
+    var('CEM_OP', 0, pil)
+    var('CEM_OP', 0, p40)
+    ms = mk(4, (4000.0, 0.0, 4100.0, 100.0 * t20))
+    qx, qy = 4050.0, 50.0 * t20
+    pt = mk(1, (qx - 15.45, qy + 0.02, qx + 15.45, qy + 47.0), tilt=20.0, piv=(qx, qy))
+    var('CEM_PLAT', 1, pt)
+
+    def rd(wm):
+        return tuple(round(v_, 3) + 0.0 for v_ in (var('CEM_PLAT', None, wm), var('CEM_PDX', None, wm),
+                                                    var('CEM_PDY', None, wm)))
+    a = rd(pt)
+    mk(4, (4002.0, 1.0, 4102.0, 1.0 + 100.0 * t20), ms)
+    b_ = rd(pt)
+    off = 0.6                                       # 0.6 off the moved line along its normal (the MSC's inset 0.02 on)
+    ox_, oy_ = qx + 32.0 + off * (-math.sin(a20)), qy + 30.0 * t20 + 1.0 + off * math.cos(a20)
+    p6 = mk(1, (ox_ - 15.45, oy_ + 0.02, ox_ + 15.45, oy_ + 47.0), tilt=20.0, piv=(ox_, oy_))
+    var('CEM_PLAT', 1, p6)
+    c_ = rd(p6)
+    check('tilt: a tilted pillar on a moving 20-degree line: found (1) down its turned way, carried +2 +1 by the line\'s '
+          'move; one made 0.6 off the slope along its normal: snapped back along it (%s): %s %s %s' % (
+              (round(0.6 * math.sin(a20), 3), round(-0.6 * math.cos(a20), 3)), a, b_, c_),
+          [a, b_, c_], [(1.0, 0.0, 0.0), (1.0, 2.0, 1.0), (1.0, round(0.6 * math.sin(a20), 3),
+                                                            round(-0.6 * math.cos(a20), 3))], tol=0.02)
+    # v3.3.6: a block sunk in its line by less than the 0.1 snap (made a frame late on a line moving across itself) is
+    # snapped too (cem15 left it: its support probes, 0.01 over its base, started under the line and it broke); one
+    # floating as much is left (a ball's contact sits ~0.08 off its line)
+    fl_ = mk(4, (6000.0, 0.0, 6100.0, 0.0))
+    sk = [mk(1, (6020.02, 0.02 - 0.05, 6030.0, 30.0)), mk(1, (6040.02, 0.02 + 0.05, 6050.0, 30.0))]
+    got = []
+    for wm in sk:
+        var('CEM_PLAT', 1, wm)
+        got.append(rd(wm))
+    tk = mk(1, (6070.0 - 15.45, 0.02 - 0.05, 6070.0 + 15.45, 30.0), tilt=10.0, piv=(6070.0, -0.05))
+    var('CEM_PLAT', 1, tk)
+    got.append(rd(tk))
+    a10 = math.radians(10.0)
+    g10 = 0.05 * math.cos(a10)                       # its face's depth under the line along its normal
+    check('tilt: sunk 0.05 in its line: snapped back up (+0.05; cem15 left it); 0.05 over it: left; a tilted one sunk: '
+          'snapped along its normal: %s' % got, got,
+          [(1.0, 0.0, 0.05), (1.0, 0.0, 0.0), (1.0, round(-g10 * math.sin(a10), 3), round(g10 * math.cos(a10), 3))],
+          tol=0.004)
+    for wm in sk + [tk, fl_]:
+        var('CEM_OP', 0, wm)
+    # tilt 0 written: upright as before (the same vertices as an untilted box)
+    z0 = mk(1, (5000.0, 0.0, 5010.0, 20.0), tilt=0.0, piv=(5005.0, 0.0))
+    check('tilt: a tilt of 0 written: the upright box\'s vertices', [(round(v_[0], 2), round(v_[1], 2)) for v_ in
+                                                                      verts(gnd(z0))],
+          [(5000.0, 0.0), (5000.0, 20.0), (5010.0, 20.0), (5010.0, 0.0), (5000.0, 0.0)])
+    # a huge / NaN tilt written (a bad script value): none (0, upright; never a long range reduction or a NaN vertex)
+    hg = mk(1, (5100.0, 0.0, 5110.0, 20.0), tilt=1e30, piv=(5105.0, 0.0))
+    nn = mk(1, (5200.0, 0.0, 5210.0, 20.0), tilt=float('nan'), piv=(5205.0, 0.0))
+    check('tilt: a tilt of 1e30 or NaN written: read 0, the box upright: %s' % [var('CEM_TILT', None, hg),
+                                                                              var('CEM_TILT', None, nn)],
+          [var('CEM_TILT', None, hg), var('CEM_TILT', None, nn)] + [(round(v_[0], 2), round(v_[1], 2))
+                                                                     for v_ in verts(gnd(hg))[:2]],
+          [0.0, 0.0, (5100.0, 0.0), (5100.0, 20.0)])
+    for wm in (slope, ms, pt, p6, z0, hg, nn):
+        var('CEM_OP', 0, wm)
+    check('tilt: the entries freed (their tilt with them: a new entry there reads 0)', [ent_of(wm) for wm in (pt, z0)] +
+          [var('CEM_TILT', None, pt)], [0, 0, 0.0])
 
 
 def hud_checks(e, syms, ue, var):

@@ -3799,6 +3799,33 @@ _CEM_VARS = [
     '- Gotcha (cem15): read CEM_PLAT before writing the box each frame, then write the moved box: the box\'s vertex '
     'moves carry whoever stands on it. Before cem15 the three read 0 (nothing found: the object stays put).',
     '',
+    '## New in exe_v46z_gkb21_cem16 (Cementoss v3.3.6): sloped blocks',
+    '- CEM_TILT (0x0F0003F3, new). Write the angle this object\'s box is turned in the stage plane, in degrees, + '
+    'counter-clockwise (+20: its top leaning left; -20: leaning right; 0 or never written: upright, exactly as '
+    'before cem16), about its PIVOT (CEM_PIVX / CEM_PIVY). The box itself (CEM_X0 - CEM_Y1, the full size written '
+    'with CEM_FINAL, the box given to CEM_PLACE) is still written UPRIGHT: the box it would be with no tilt, around the '
+    'same pivot (a pillar on a slope: its base\'s middle on the slope as the pivot, the box from there up as on level '
+    'ground); the executable turns it. Everything then works in the box\'s own frame: its collision lines are the '
+    'turned box (up to 45 degrees each keeps its role: the top a floor, the sides walls, the underside a ceiling, a '
+    'slab\'s top drop-through; past 45, each line\'s kind from its turned normal), the pushes out of a growing box and '
+    'the riders lifted on its top go along its turned faces, CEM_DMG\'s hit test, CEM_SWEEP (its point, its normal X '
+    'and kind: 11 floor when the turned normal\'s Y is 0.6 or more, 13 ceiling at -0.6 or less, else 12), CEM_PLACE '
+    '(a tilted block, or a block placed against one, is moved along its ball\'s way back, or along its turned growth '
+    'with no way, until its far side is on the other\'s face: the box and its pivot move alike) and CEM_PLAT (the '
+    'line found from its turned side\'s middle along its turned way). Write it before the box each frame, or at least '
+    'before the first CEM_OP / CEM_FINAL / CEM_PLACE. Read: the tilt written.',
+    '- CEM_PIVX / CEM_PIVY (0x0F0003F4 / 3F5, new). Write the pivot, world X / Y (where the box turns about; write it '
+    'whenever the object moves, before its box: a block carried by CEM_PLAT moves its pivot with it). Read: the pivot '
+    '(after a CEM_PLACE that moved a tilted block: moved with it).',
+    '- CEM_PLAT (changed in cem16): the read that finds the line also puts the side back on it when it is sunk in the '
+    'line by more than 0.005 (cem15: only past 0.1 either way). A box made a frame late on a line that moves across '
+    'itself slowly (a platform rising under 0.1 a frame, a sloped one sliding) sat sunk in it, and probes started just '
+    'over its base (Cementoss\'s support check) met nothing. Floating over it is still left alone up to 0.1. A tilted '
+    'box\'s side is put back along its turned way.',
+    '- Gotcha (cem16): the model is not turned by these (they are the collision\'s): turn it yourself the same way '
+    '(MSC PostureModule(4, -TILT x facing, 0, 0), Rotation_Set), placed at the turned point. Before cem16 all three '
+    'read 0 and the box stays upright.',
+    '',
     '## Gotchas',
     '- One box per object: a second CEM_OP write reshapes the first. Cementoss\'s wall is many articles, one box '
     'each.',
@@ -3900,6 +3927,38 @@ VANILLA_EXAMPLES.update({
         'True(Offset=0){',
         '    SET_FLOAT(Value=1, Variable=VAR_12)',
         '}',
+        '',
+        '// (cem16) a pillar on a slope, tilted 20 degrees (counter-clockwise) about its base (10, 3.64), asked as if',
+        '// upright: is the executable turning it (CEM_TILT reads back non-zero: cem16 or later)? -> VAR_15 = 1;',
+        '// one asked overlapping another block that was moved out (2): its pivot moved with it -> VAR_16 = the new X',
+        'SET_FLOAT(Value=20, Variable=CEM_TILT)',
+        'SET_FLOAT(Value=10, Variable=CEM_PIVX)',
+        'SET_FLOAT(Value=3.64, Variable=CEM_PIVY)',
+        'SET_FLOAT(Value=-5.5, Variable=CEM_X0)',
+        'SET_FLOAT(Value=3.64, Variable=CEM_Y0)',
+        'SET_FLOAT(Value=25.5, Variable=CEM_X1)',
+        'SET_FLOAT(Value=50.64, Variable=CEM_Y1)',
+        'SET_FLOAT(Value=3, Variable=CEM_PLACE)',
+        'Float_Var_Compare(Variable=CEM_TILT, Method=1, Value=0)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=1, Variable=VAR_15)',
+        '}',
+        'Float_Var_Compare(Variable=CEM_PLACE, Method=0, Value=2)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=0, Variable=VAR_16)',
+        '    SUB_FLOAT_2(Variable=VAR_16, SourceVariable=CEM_PIVX)',
+        '}',
+        '',
+        '// (changed in cem16) a block made a frame late on a platform rising 0.05 a frame: the CEM_PLAT read that finds',
+        '// the line now also puts it back out of the line it sank in (CEM_PDY reads 0.05 on that read; cem15 left it',
+        '// sunk, read 0): its place VAR_14 moved up by it, as on every later read',
+        'SET_FLOAT(Value=1, Variable=CEM_PLAT)',
+        'Float_Var_Compare(Variable=CEM_PLAT, Method=0, Value=1)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=0, Variable=VAR_11)',
+        '    SUB_FLOAT_2(Variable=VAR_11, SourceVariable=CEM_PDY)',
+        '    SUB_FLOAT_2(Variable=VAR_14, SourceVariable=VAR_11)',
+        '}',
     ],
     'SET_FLOAT': [
         '// a passable cement slab 32 wide at height 30 (world X -16 to 16), then removed at frame 120',
@@ -3945,6 +4004,21 @@ VANILLA_EXAMPLES.update({
         'FRAME(Frames=60)',
         'SET_FLOAT(Value=0, Variable=CEM_BELT)',
         'SET_FLOAT(Value=4, Variable=CEM_OP)',
+        '',
+        '// (cem16) a pillar 31 wide and 47 tall standing on a 40-degree slope rising to the right (its normal leans',
+        '// left: tilt +40) at (0, 0): its tilt and base (the pivot) first, then its box written upright about the base;',
+        '// the executable turns its collision (its top a floor along the normal, its sides walls). Then each frame of',
+        '// its growth only the box changes (the tilt and pivot stay)',
+        'SET_FLOAT(Value=40, Variable=CEM_TILT)',
+        'SET_FLOAT(Value=0, Variable=CEM_PIVX)',
+        'SET_FLOAT(Value=0, Variable=CEM_PIVY)',
+        'SET_FLOAT(Value=-15.5, Variable=CEM_X0)',
+        'SET_FLOAT(Value=0.02, Variable=CEM_Y0)',
+        'SET_FLOAT(Value=15.5, Variable=CEM_X1)',
+        'SET_FLOAT(Value=47, Variable=CEM_Y1)',
+        'SET_FLOAT(Value=1, Variable=CEM_OP)',
+        'FRAME(Frames=60)',
+        'SET_FLOAT(Value=0, Variable=CEM_OP)',
     ],
 })
 

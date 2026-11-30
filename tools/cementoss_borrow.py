@@ -584,7 +584,7 @@ def squeeze_map(at, share):
 # Incineroar's back throw: Ultimate's game script (the smashline dump, WuBoytH/SSBU-Dumped-Scripts
 # smashline/gaogaen/gaogaen/ThrowB.txt) through the port pipeline's translator (tools/ultimate_acmd.py: ATTACK_ABS ->
 # Throw_Specifier, ATTACK + set_catch_only_all -> a hitbox on the held fighter with NoGrabRelease, ATK_HIT_ABS ->
-# Throw_Applier on ThrowN, REVERSE_LR -> Reverse_Direction), its frame-28 hit folded into the throw (GAO_FOLD below); its effect / sound / expression scripts by hand from the dump's (Ultimate's names have no Smash 4 ids
+# Throw_Applier on ThrowN, REVERSE_LR -> Reverse_Direction), its frame-28 hit given by his MSC (GAO_HIT below; v3.0 - v3.3.5 folded it into the throw); its effect / sound / expression scripts by hand from the dump's (Ultimate's names have no Smash 4 ids
 # of their own): sys_atk_smoke 22 and sys_crown 28 (reference/ultimate_sys_effects.json), the grab swing / heavy
 # throw / slam common sounds at 1 / 18 / 28 and his voice at 15 (vc_gaogaen_attack06's frame), rbkind_attackm + quake
 # L at 28 (reference/ultimate_sound_map.json: RUMBLE 13, QUAKE 5)
@@ -608,13 +608,13 @@ GAO_OTHERS = {
 
 # Ultimate's frame-28 hit (14 %, 32 deg, KBG 80 / BKB 60, set_catch_only_all: only the held fighter, and its
 # disable_hitlag argument true: no hitstop) touches nobody but the thrown fighter there; Smash 4 has no catch-only hitbox
-# (a NoGrabRelease one still hits bystanders: the coordinator / user: it mustn't), so its 14 % is folded into the throw:
-# the throw's ABS damage (applied at the release, frame 30, 2 frames after Ultimate's hit). The launch kept: Ultimate's
-# throw is 0 % with KBG 340 / BKB 57 on a percent that already holds the 14; with the 14 in the throw's own damage the
-# knockback formula ((p/10 + p d/20) 200/(w+100) 1.4 + 18) kbg/100 + bkb gives the same launch with KBG 340 x 0.1/0.8 =
-# 42.5 and BKB 57 + 18 x (3.4 - 0.425) = 110.55: KBG 43 / BKB 110 (within 0.42 % of Ultimate's launch for weights 60 -
-# 140 at 0 - 200 %: tools/cementoss_borrow_test.py)
-GAO_FOLD = dict(frame=28.0, damage=14.0, kbg=43, bkb=110)
+# (a NoGrabRelease one still hits bystanders: the coordinator / user: it mustn't). v3.0 - v3.3.5 folded its 14 % into the
+# throw (KBG 43 / BKB 110 for the same launch). v3.3.6 (the user's list: "back throw's mid-throw hits ... on the held
+# opponent only, with the release re-fitted to Ultimate's launch"): his MSC gives the fighter he is throwing (the one in
+# Thrown by him) the 14 % at frame 28 itself (cementoss.c cem_throwb_hit: GAO_HIT), so the throw is Ultimate's own again,
+# 0 % with KBG 340 / BKB 57 at the release (frame 30) on a percent that holds the 14: Ultimate's launch exactly
+GAO_HIT = dict(frame=28.0, damage=14.0)
+GAO_FOLD = None                         # (v3.0 - v3.3.5: dict(frame=28.0, damage=14.0, kbg=43, bkb=110))
 
 
 def throw_kb(p, d, w, kbg, bkb):
@@ -622,8 +622,9 @@ def throw_kb(p, d, w, kbg, bkb):
 
 
 def gaogaen_throwb(dump_txt, ours_dir, ratio):
-    """the translated script with the catch-only hit folded into the throw (GAO_FOLD); returns (commands, skipped,
-    the hit as Ultimate has it: {damage, angle, kbg, bkb, no_hitlag ...} for the README / tests)"""
+    """the translated script without the catch-only hit (v3.3.6: his MSC gives the held fighter its damage at its frame,
+    GAO_HIT; the throw Ultimate's own); returns (commands, skipped, the hit as Ultimate has it: {damage, angle, kbg, bkb,
+    no_hitlag ...} for the README / tests)"""
     import acmd
     import ultimate_acmd as UA
     body = UA.functions(open(dump_txt).read())['game_throwb']
@@ -645,12 +646,9 @@ def gaogaen_throwb(dump_txt, ours_dir, ratio):
             continue
         if c.name == 'Throw_Specifier' and int(get_p(c, 'Kind')) == 0:
             assert float(get_p(c, 'Damage')) == 0.0 and int(get_p(c, 'KBG')) == 340 and int(get_p(c, 'BKB')) == 57
-            set_p(c, 'Damage', GAO_FOLD['damage'])
-            set_p(c, 'KBG', GAO_FOLD['kbg'])
-            set_p(c, 'BKB', GAO_FOLD['bkb'])
         out.append(c)
         i += 1
-    assert hit and float(hit['Damage']) == GAO_FOLD['damage'], hit
+    assert hit and float(hit['Damage']) == GAO_HIT['damage'], hit
     # the frames the hit's lines left without anything after them (28 / 29) go: the release's FRAME(30) stays
     cleaned = []
     for j, c in enumerate(out):

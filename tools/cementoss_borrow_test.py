@@ -173,15 +173,13 @@ def throw_tests(sk, sources, fighter):
         if name == 'throwb':
             check(tn[rel][2] < 0 and int(sp['FacingRestriction']) == 4,
                   'throwb: held behind him at the release, launched backward (facing restriction 4)')
-    # the back throw: Ultimate's launch kept with the 14 % folded in
+    # the back throw (v3.3.6): Ultimate's own throw (0 %, KBG 340 / BKB 57); its frame-28 14 % is his MSC's, on the held
+    # fighter only (cementoss.c cem_throwb_hit: tools/cementoss_msc_test.py throwb_hit_tests)
     sp = throw_spec(g.scripts[acmd.crc('throwb')])
-    worst = max(abs(B.throw_kb(p + 14, 14, w, sp['KBG'], sp['BKB']) - B.throw_kb(p + 14, 0, w, 340, 57)) /
-                B.throw_kb(p + 14, 0, w, 340, 57) for w in range(60, 141, 5) for p in range(0, 201, 5))
-    check(float(sp['Damage']) == 14.0 and worst < 0.005,
-          'throwb: 14 %% in the throw, its launch within %.2f %% of Ultimate\'s (0 %%, KBG 340 / BKB 57 after the 14 %%)'
-          % (worst * 100))
+    check(float(sp['Damage']) == 0.0 and int(sp['KBG']) == 340 and int(sp['BKB']) == 57 and int(sp['Angle']) == 47,
+          'throwb: Ultimate\'s own throw (0 %%, 47, KBG 340 / BKB 57): %s' % sp)
     check(not any(c.name.lower() in B.HIT_CMDS_L for c in g.scripts[acmd.crc('throwb')]),
-          'throwb: no hitbox (Ultimate\'s catch-only hit touches nobody else)')
+          'throwb: no hitbox (Ultimate\'s catch-only hit is his MSC\'s, on the held fighter only)')
 
 
 def script_tests(fighter, model_dir, sources):

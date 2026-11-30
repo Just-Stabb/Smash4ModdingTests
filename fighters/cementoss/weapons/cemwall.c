@@ -834,6 +834,75 @@ void cm_hits()
     }
 }
 
+// ---- v3.3.6 (the user: "Pillars, walls, and slabs should all follow the slope of whatever it is made on"): a block
+// turned in the stage plane about its base (cm_x, cm_y) by the slope of the surface under its base: a pillar grows
+// along the surface's normal (its base flush), a wall section stands square to the slope, a slab lies along it. Its
+// boxes are still worked out upright ("local": as if the surface were level, about the same base); the executable turns
+// them (cem16: CEM_TILT 0x0F0003F3 degrees + counter-clockwise, CEM_PIVX / CEM_PIVY 0x0F0003F4 / 5 the base): its
+// collision, the line kinds, the safety pass, the hits, the balls' sweep, the placement, the platform's line. The model is
+// placed at its turned point and turned by the posture's rotation (PostureModule(4, -tilt x facing, 0, 0): + tilts it
+// forward, as his wall run's); its support probes and its growth's free length go along its turned faces / way
+float cm_tilt;          // its angle (degrees, + counter-clockwise; 0 upright: every path as before)
+float cm_tc;            // its cos / sin
+float cm_ts;
+int cm_base;            // the way to the surface it grew from (cm_pl_read's: 1 under, 2 / 3 left / right, 4 over; 0 none)
+float cm_max_tilt() { return 45.0f; }   // its lines keep their roles (cem16: the top a floor up to 45 degrees; the YI pipe)
+
+void cm_tilt_set(float deg)
+{
+    cm_tilt = deg;
+    cm_tc = MathF(0x4, deg * 0.0174533f);
+    cm_ts = MathF(0x5, deg * 0.0174533f);
+}
+
+// a local point (upright about its base) in the world, and a local direction
+float cm_wx(float x, float y)
+{
+    if (cm_tilt == 0)
+    {
+        return x;
+    }
+    return cm_x + cm_tc * (x - cm_x) - cm_ts * (y - cm_y);
+}
+
+float cm_wy(float x, float y)
+{
+    if (cm_tilt == 0)
+    {
+        return y;
+    }
+    return cm_y + cm_ts * (x - cm_x) + cm_tc * (y - cm_y);
+}
+
+float cm_dx(float x, float y)
+{
+    if (cm_tilt == 0)
+    {
+        return x;
+    }
+    return cm_tc * x - cm_ts * y;
+}
+
+float cm_dy(float x, float y)
+{
+    if (cm_tilt == 0)
+    {
+        return y;
+    }
+    return cm_ts * x + cm_tc * y;
+}
+
+void cm_tl_write()                      // its tilt and base to the executable (before its box / full size / placement)
+{
+    if (cm_tilt == 0)
+    {
+        return;
+    }
+    WorkModule(0, cm_tilt, 0x0f0003f3);
+    WorkModule(0, cm_x, 0x0f0003f4);
+    WorkModule(0, cm_y, 0x0f0003f5);
+}
+
 // v3.3.4 (cem14; the user: "throwing a pillar projectile into a pillar while another one is forming results in a 2nd
 // pillar being made inside of the first one"): a block's full size (its box grown, cm_b*) never overlaps another
 // block's: the executable (CEM_PLACE 0x0F0003EE) moves it out of theirs through the face its ball came from (cm_way),
@@ -854,6 +923,7 @@ void cm_box_write(float x0, float y0, float x1, float y1)
 int cm_place_full(int base, int fam)
 {
     int r;
+    cm_tl_write();                      // v3.3.6: its tilt and base first
     cm_box_write(cm_bx0, cm_by0, cm_bx1, cm_by1);
     WorkModule(0, (float)fam, 0x0f0003ed);         // its family (beta: its use; the others none)
     WorkModule(0, (float)(base + 8 * cm_way), 0x0f0003ee);
@@ -874,6 +944,7 @@ int cm_place_full(int base, int fam)
 
 void cm_final(int fam)                  // cm_b* is its full size (kept while it lives)
 {
+    cm_tl_write();
     cm_box_write(cm_bx0, cm_by0, cm_bx1, cm_by1);
     WorkModule(0, (float)fam, 0x0f0003ed);
 }
@@ -940,6 +1011,45 @@ int cm_probe(float x0, float y0, float x1, float y1, int pass)
     return 1;
 }
 
+// the slope at its base: a line test from 2 out of its surface (the way out of it: cx, cy) to 4 into it; the angle
+// from that way to the line's normal (under 1.5 degrees: level; at most cm_max_tilt(); a normal not facing that way, a
+// corner or nothing met: level)
+float cm_tilt_of(float cx, float cy)
+{
+    float nx;
+    float ny;
+    float a;
+    if (cm_probe(cm_x + cx * 2.0f, cm_y + cy * 2.0f, cm_x - cx * 4.0f, cm_y - cy * 4.0f, 1) == 0)
+    {
+        return 0;
+    }
+    nx = WorkModuleF(0, 0x0f0003d9);
+    ny = WorkModuleF(0, 0x0f0003da);
+    if (nx * cx + ny * cy < 0.5f)
+    {
+        return 0;
+    }
+    a = MathF(0x1, cx * ny - cy * nx, cx * nx + cy * ny) * 57.29578f;
+    if (cm_abs(a) < 1.5f)
+    {
+        return 0;
+    }
+    if (a > cm_max_tilt())
+    {
+        return cm_max_tilt();
+    }
+    if (a < -cm_max_tilt())
+    {
+        return -cm_max_tilt();
+    }
+    return a;
+}
+
+int cm_probe_l(float x0, float y0, float x1, float y1, int pass)    // a probe given upright about its base
+{
+    return cm_probe(cm_wx(x0, y0), cm_wy(x0, y0), cm_wx(x1, y1), cm_wy(x1, y1), pass);
+}
+
 // a drop-through line within 21 above / below (x, y): a slab's top or a stage platform
 int cm_passable_near(float x, float y)
 {
@@ -957,10 +1067,14 @@ int cm_passable_near(float x, float y)
 }
 
 // what a probe out of a side / the top (direction dx, dy) met at the contact: 1 support (stage or a slab), 0 a block
-int cm_side_support(float dx, float dy)
+int cm_side_support(float dx_, float dy_)
 {
     float px;
     float py;
+    float dx;
+    float dy;
+    dx = cm_dx(dx_, dy_);               // v3.3.6: its turned way
+    dy = cm_dy(dx_, dy_);
     px = cm_hx;
     py = cm_hy;
     if (cm_passable_near(px + dx * 0.5f, py + dy * 0.5f))
@@ -988,19 +1102,21 @@ int cm_supported(float x0, float y0, float x1, float y1)
         u = 0.15f + 0.35f * (float)k;   // 0.15, 0.5, 0.85 along each face
         px = x0 + (x1 - x0) * u;
         py = y0 + (y1 - y0) * u;
-        if (cm_probe(px, y0 + e, px, y0 - 1.5f, 1))
+        if (cm_probe_l(px, y0 + e, px, y0 - 1.5f, 1))
         {
             return 1;                   // under it: anything
         }
-        if (cm_probe(px, y1 - e, px, y1 + 1.5f, 1) && cm_side_support(0, 1.0f))
+        // v3.3.6: the face on the surface it grew from (cm_base: a sideways pillar out of a block's side, one under a
+        // block's underside) is held by anything there, a block too (the older one: no cycle)
+        if (cm_probe_l(px, y1 - e, px, y1 + 1.5f, 1) && (cm_base == 4 || cm_side_support(0, 1.0f)))
         {
             return 1;
         }
-        if (cm_probe(x0 + e, py, x0 - 1.5f, py, 1) && cm_side_support(-1.0f, 0))
+        if (cm_probe_l(x0 + e, py, x0 - 1.5f, py, 1) && (cm_base == 2 || cm_side_support(-1.0f, 0)))
         {
             return 1;
         }
-        if (cm_probe(x1 - e, py, x1 + 1.5f, py, 1) && cm_side_support(1.0f, 0))
+        if (cm_probe_l(x1 - e, py, x1 + 1.5f, py, 1) && (cm_base == 3 || cm_side_support(1.0f, 0)))
         {
             return 1;
         }
@@ -1008,9 +1124,12 @@ int cm_supported(float x0, float y0, float x1, float y1)
     }
     // a slab / platform touching a face between the probes (a slab is only 6.5 thick): a sweep along each side and the
     // top, 0.3 outside it; what it meets counts only if a drop-through line is there (a slab / a platform)
-    if (cm_probe(x0 - e - 0.3f, y0 + e, x0 - e - 0.3f, y1 - e, 1) && cm_passable_near(cm_hx - 0.5f, cm_hy) ||
-        cm_probe(x1 + e + 0.3f, y0 + e, x1 + e + 0.3f, y1 - e, 1) && cm_passable_near(cm_hx + 0.5f, cm_hy) ||
-        cm_probe(x0 + e, y1 + e + 0.3f, x1 - e, y1 + e + 0.3f, 1) && cm_passable_near(cm_hx, cm_hy + 0.5f))
+    if (cm_probe_l(x0 - e - 0.3f, y0 + e, x0 - e - 0.3f, y1 - e, 1) &&
+        cm_passable_near(cm_hx + cm_dx(-0.5f, 0), cm_hy + cm_dy(-0.5f, 0)) ||
+        cm_probe_l(x1 + e + 0.3f, y0 + e, x1 + e + 0.3f, y1 - e, 1) &&
+        cm_passable_near(cm_hx + cm_dx(0.5f, 0), cm_hy + cm_dy(0.5f, 0)) ||
+        cm_probe_l(x0 + e, y1 + e + 0.3f, x1 - e, y1 + e + 0.3f, 1) &&
+        cm_passable_near(cm_hx + cm_dx(0, 0.5f), cm_hy + cm_dy(0, 0.5f)))
     {
         return 1;
     }
@@ -1107,6 +1226,7 @@ int cm_box(float x0, float y0, float x1, float y1, int op)
     {
         return 0;                       // broken: no collision while it crumbles
     }
+    cm_tl_write();                      // v3.3.6: its tilt and base (carried: its base moved)
     WorkModule(0, x0 + cm_inset(), 0x0f0003db);     // v2.7: the collision inset a little (cm_supported's probes)
     WorkModule(0, y0 + cm_inset(), 0x0f0003dc);
     WorkModule(0, x1 - cm_inset(), 0x0f0003dd);
@@ -1264,6 +1384,12 @@ void cm_turn(int d)
 
 void cm_place(float x, float y, float z)
 {
+    if (cm_tilt != 0)                   // v3.3.6: its point turned about its base, the model turned with it
+    {
+        PostureModule(0x3, cm_wx(x, y) + cm_shake_x(), cm_wy(x, y), z);
+        PostureModule(0x4, -cm_tilt * PostureModuleF(0), 0, 0);
+        return;
+    }
     PostureModule(0x3, x + cm_shake_x(), y, z);
 }
 
@@ -1390,13 +1516,24 @@ float cw_width() { return 330.0f * 0.13048f * cw_scale() * cw_seg(); }
 // hitbox / detectors are its depth wide then
 float cw_depth() { return 184.5f * 0.13048f * cw_scale(); }
 int cw_vb;              // its model variant: 0 along the stage, 1 turned (in / out of the screen)
+// v3.3.6: a section on a slope stands square to it (cm_tilt); one in a run along the stage is stretched along the slope
+// by 1 / cos(tilt) (its model's width too: ModelModule 0 on its bones' Z, the run's way): sections 14.43 apart across X
+// are 14.43 / cos apart along the slope, so the joins stay closed (their 1.71 overlap kept, x 1 / cos)
+float cw_stretch()
+{
+    if (cw_vb == 0 && cm_tilt != 0)
+    {
+        return 1.0f / cm_tc;
+    }
+    return 1.0f;
+}
 float cw_half()         // half its extent along the stage (X)
 {
     if (cw_vb == 1)
     {
         return cw_depth() * cm_size() * 0.5f;
     }
-    return cw_width() * cm_size() * 0.5f;
+    return cw_width() * cm_size() * 0.5f * cw_stretch();
 }
 // v3.1.1 ("sometimes X"): a section on a slope or by a step in the floor stood on the ground under its centre, its
 // downhill end floating. Its model now reaches cw_sink below its base: down to the lower ground under its two ends
@@ -1408,6 +1545,10 @@ float cw_ground_sink()
     float lo;
     float x;
     int k;
+    if (cm_tilt != 0)
+    {
+        return 1.0f;                    // v3.3.6: square to the slope, its base flush: 1 into it
+    }
     lo = cm_y;
     k = 0;
     while (k < 2)
@@ -1436,6 +1577,11 @@ void cw_model(float len)                // cm_model_up on its own variant (cw_vb
         cm_scale(cw_vb + 3, 0);
     }
     cm_scale(v, 1.0f);
+    if (cw_stretch() != 1.0f)           // v3.3.6: stretched along the slope (its bones' Z: the run along the stage)
+    {
+        ModelModule(0, 0x7d1 + 2 * v, 1.0f, 1.0f, cw_stretch());
+        ModelModule(0, 0x7d2 + 2 * v, 1.0f, 1.0f, cw_stretch());
+    }
     ModelModule(0x7, 0x7d1 + 2 * v, 0, len, 0);
     ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, 0);
 }
@@ -1477,10 +1623,12 @@ int cw_on_plane()                       // where it crosses the stage plane (its
 void cm_start()
 {
     cm_z = (float)((cm_surf / 512) % 1024 - 200) * 0.5f;
+    cm_base = 1;                        // v3.3.6: on the floor under it
+    cm_tilt_set(cm_tilt_of(0, 1.0f));   // v3.3.6: square to the slope under its base
     cm_full = cw_height() * cm_size();
     if (cm_abs(cm_z) < 0.5f)
     {
-        cm_full = cm_free(cm_x, cm_y, 0, 1.0f, cm_full);     // clamped by a ceiling (MHUR's probe)
+        cm_full = cm_free(cm_x, cm_y, cm_dx(0, 1.0f), cm_dy(0, 1.0f), cm_full);     // clamped by a ceiling (MHUR's probe)
     }
     cm_hp = cw_hp();
     cm_crack_hp = cw_crack();
@@ -1509,10 +1657,14 @@ void cm_start()
             VisibilityModule(0x2710, 0);
             return;
         }
-        if (cm_by0 > cm_y + 0.01f)
+        if (cm_by0 > cm_y + 0.01f || cm_abs((cm_bx0 + cm_bx1) * 0.5f - cm_x) > 0.01f)
         {
+            if (cm_tilt != 0)
+            {
+                cm_x = (cm_bx0 + cm_bx1) * 0.5f;    // v3.3.6: a tilted one is moved along its turned growth
+            }
             cm_y = cm_by0;
-            cm_full = cm_free(cm_x, cm_y, 0, 1.0f, cw_height() * cm_size());
+            cm_full = cm_free(cm_x, cm_y, cm_dx(0, 1.0f), cm_dy(0, 1.0f), cw_height() * cm_size());
             cm_by1 = cm_y + cm_full;
         }
         cm_final(cw_group());
