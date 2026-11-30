@@ -67,9 +67,10 @@ VC_MAP = {
     'MissFoot01': VO % 'DamageHard_2', 'MissFoot02': VO % 'DamageDead', 'Ottotto': VO % 'DamageSurprise_1',
     'Passive': VO % 'Recover', 'SwimUp': VO % 'Jump_0',
     'Win01': VO % 'Win', 'Win02': OUT % 'ResultS', 'Win03': OUT % 'ResultA',
-    # the specials' lines (MSC plays them: cementoss.c CEM_VC_*; labels 0x2E - 0x31, unused by his ACMD)
-    '046': VO % 'AttackUnique1M_0', '047': VO % 'AttackUnique2M_0', '048': VO % 'AttackUnique3M_0',
-    '049': VO % 'AttackUniqueAir2M_0',
+    # the specials' lines (MSC plays them: cementoss.c cem_vc_*; labels 0x2E - 0x31, unused by his ACMD). v3.2 (the
+    # user): MHUR's MAX-level lines, the L set (v2.2 - v3.1: S, v2.4 - v3.1 M_0 here)
+    '046': VO % 'AttackUnique1L_0', '047': VO % 'AttackUnique2L_0', '048': VO % 'AttackUnique3L_0',
+    '049': VO % 'AttackUniqueAir2L_0',
 }
 for k, n in enumerate(EFFORT):
     VC_MAP['%03d' % (k + 1)] = VO % n
@@ -86,15 +87,19 @@ EXTRA = [  # (tone name, wav): appended in this order from tone 51 (label 0x36)
     ('DamageBlowOff_1', VO % 'DamageBlowOff_1'), ('DamageBlowOff_2', VO % 'DamageBlowOff_2'),
     ('DamageHard_1', VO % 'DamageHard_1'), ('DamageHard_3', VO % 'DamageHard_3'), ('DamageHard_4', VO % 'DamageHard_4'),
     ('DamageSurprise_2', VO % 'DamageSurprise_2'),
-    ('Unique1S_0', VO % 'AttackUnique1S_0'), ('Unique1S_1', VO % 'AttackUnique1S_1'), ('Unique1S_2', VO % 'AttackUnique1S_2'),
-    ('Unique2S_0', VO % 'AttackUnique2S_0'), ('Unique2S_1', VO % 'AttackUnique2S_1'), ('Unique2S_2', VO % 'AttackUnique2S_2'),
-    ('Unique3S_0', VO % 'AttackUnique3S_0'), ('Unique3S_1', VO % 'AttackUnique3S_1'), ('Unique3S_2', VO % 'AttackUnique3S_2'),
-    ('UniqueAir2S_0', VO % 'AttackUniqueAir2S_0'), ('UniqueAir2S_1', VO % 'AttackUniqueAir2S_1'),
-    ('UniqueAir2S_2', VO % 'AttackUniqueAir2S_2'),
-    # v2.4 (the user's bug 29): each skill's M lines too (046 - 048 hold the M_0s), so each special rolls among six
-    ('Unique1M_1', VO % 'AttackUnique1M_1'), ('Unique1M_2', VO % 'AttackUnique1M_2'),
-    ('Unique2M_1', VO % 'AttackUnique2M_1'), ('Unique2M_2', VO % 'AttackUnique2M_2'),
-    ('Unique3M_1', VO % 'AttackUnique3M_1'), ('Unique3M_2', VO % 'AttackUnique3M_2'),
+    # v3.2 (the user: MAX-level lines): each skill's L set (its L_0 on 046 - 049), the air sets of alpha (Air1) and
+    # gamma (Air3), and the up special's support callout (labels 0x40 - 0x4E; v2.2 - v3.1 held the S and M sets here)
+    ('Unique1L_1', VO % 'AttackUnique1L_1'), ('Unique1L_2', VO % 'AttackUnique1L_2'),
+    ('Unique2L_1', VO % 'AttackUnique2L_1'), ('Unique2L_2', VO % 'AttackUnique2L_2'),
+    ('Unique3L_1', VO % 'AttackUnique3L_1'), ('Unique3L_2', VO % 'AttackUnique3L_2'),
+    ('UniqueAir2L_1', VO % 'AttackUniqueAir2L_1'), ('UniqueAir2L_2', VO % 'AttackUniqueAir2L_2'),
+    ('UniqueAir1L_0', VO % 'AttackUniqueAir1L_0'), ('UniqueAir1L_1', VO % 'AttackUniqueAir1L_1'),
+    ('UniqueAir1L_2', VO % 'AttackUniqueAir1L_2'),
+    ('UniqueAir3L_0', VO % 'AttackUniqueAir3L_0'), ('UniqueAir3L_1', VO % 'AttackUniqueAir3L_1'),
+    ('UniqueAir3L_2', VO % 'AttackUniqueAir3L_2'),
+    # the up special (the stairs' start): MHUR's support callout. SpAction1toH / V (the user's pick) are silent in
+    # MHUR's own bank (cues 34 / 35: 141 / 104 ms of zeros), so SpAction2toH, the same callout's other set
+    ('SpAction2toH', VO % 'SpAction2toH'),
 ]
 FIRST_EXTRA_LABEL = 0x36
 TAUNT_SEQ = 11                   # sequences 11 - 13: AppealHi / S / Lw (0x8000000B - D)
@@ -122,9 +127,12 @@ POOLS = {
     10: (['DamageFly01', 'DamageBlowOff_1', 'DamageBlowOff_2', 'DamageFly02', 'DamageHard_1', 'MissFoot01',
           'DamageHard_3', 'DamageHard_4'], 100),                                       # BlowOff_0-2 + Hard_0-4
 }
-# the skills' lines from MSC (cementoss.c cem_vc_*: one of the three at random, MSC randi): MHUR's AttackUnique<N>S
-SKILL_POOLS = {'a': ['Unique1S_0', 'Unique1S_1', 'Unique1S_2'], 'b': ['Unique2S_0', 'Unique2S_1', 'Unique2S_2'],
-               'g': ['Unique3S_0', 'Unique3S_1', 'Unique3S_2'], 'b_air': ['UniqueAir2S_0', 'UniqueAir2S_1', 'UniqueAir2S_2']}
+# the skills' lines from MSC (cementoss.c cem_vc_*: one of the three at random, never the last one again, MSC randi):
+# v3.2 MHUR's AttackUnique<N>L on the ground, AttackUniqueAir<N>L in the air; the up special's one line (cem_vc_u)
+SKILL_POOLS = {'a': ['046', 'Unique1L_1', 'Unique1L_2'], 'b': ['047', 'Unique2L_1', 'Unique2L_2'],
+               'g': ['048', 'Unique3L_1', 'Unique3L_2'], 'a_air': ['UniqueAir1L_0', 'UniqueAir1L_1', 'UniqueAir1L_2'],
+               'b_air': ['049', 'UniqueAir2L_1', 'UniqueAir2L_2'],
+               'g_air': ['UniqueAir3L_0', 'UniqueAir3L_1', 'UniqueAir3L_2'], 'u': ['SpAction2toH']}
 
 
 def pcm_of(path, keep=None):
@@ -246,6 +254,8 @@ def main():
     sequences(os.path.join(src, 'soundseq_Cementoss.sqb'), os.path.join(out, 'soundseq_Cementoss.sqb'))
     if '--list' in sys.argv:
         print('\n'.join(log))
+        for k, pool in SKILL_POOLS.items():
+            print('cem_vc_%s: %s' % (k, ' '.join('0x%X' % (vlabel(n) & 0xFFFF) for n in pool)))
 
 
 if __name__ == '__main__':

@@ -809,7 +809,7 @@ def v2_tests(path, check):
     check(len(g.spawns) == 1 and g.spawns[0][0] == 5 and g.spawns[0][1] == 1 and abs(g.spawns[0][4] - 30) < 0.01,
           'alpha: the ball (article 5, code 1 (v2.8: no level), aim 30 on screen) at the throw (MHUR: 1 frame in): %s' % (g.spawns,))
     check(vm.G('cem_sh_a') == 4, 'alpha: one shot spent')
-    check(g.sounds == [0x20036, 0x5E0040], 'alpha: the shot SE (Special_N01) and a line of MHUR\'s AttackUnique1S pool (labels 0x40 - 0x42: randi) at the throw: %s'
+    check(g.sounds == [0x20036, 0x5E002E], 'alpha: the shot SE (Special_N01) and a line of MHUR\'s AttackUnique1L pool (v3.2: labels 0x2E / 0x40 / 0x41: randi) at the throw: %s'
           % [hex(x) for x in g.sounds])
     for _ in range(50):
         vm.F('cem_a_loop')
@@ -823,17 +823,36 @@ def v2_tests(path, check):
         vm.F('cem_a_loop')
         n += 1
     check(n == 180, 'alpha: a hold ends by itself after 180 frames (%d)' % n)
-    # ---- v2.4 (MHUR's ACB): each skill cue RandomNoRepeat, its S / M set by the level (Unique1 HIGH from 8, Unique3
-    # MIDDLE from 3)
+    # ---- v2.4 (MHUR's ACB): each skill cue RandomNoRepeat. v3.2 (the user): the MAX-level L lines, the air ones in
+    # the air (alpha AttackUniqueAir1L, gamma Air3L: they used their ground lines before); each cue its own last line
     vm, g = v2_vm(path)
     res = {}
-    for fn, lv in (('cem_vc_a', 1), ('cem_vc_g', 1)):    # v2.8: level 1 for good: the S lines
+    for fn, air in (('cem_vc_a', 0), ('cem_vc_g', 0), ('cem_vc_b', 0), ('cem_vc_a', 2), ('cem_vc_g', 2),
+                    ('cem_vc_b_air', 2)):
+        vm.g[18] = air
         g.rolls = [0, 0, 0, 0, 1]
-        res[(fn, lv)] = [vm.F(fn) - 0x5E0000 for _ in range(3)]
-    want = {('cem_vc_a', 1): [0x40, 0x41, 0x40], ('cem_vc_g', 1): [0x46, 0x47, 0x46]}
-    check(res == want, 'v2.4 skill lines: level 1\'s S lines (alpha / gamma), never the same '
-          'line twice in a row (rolls 0, 0, 0: the repeat re-rolled): %s' % {
-              '%s lv%d' % k: [hex(x) for x in v] for k, v in res.items()})
+        res[(fn, air)] = [vm.F(fn) - 0x5E0000 for _ in range(3)]
+    want = {('cem_vc_a', 0): [0x2E, 0x40, 0x2E], ('cem_vc_g', 0): [0x30, 0x44, 0x30], ('cem_vc_b', 0): [0x2F, 0x42, 0x2F],
+            ('cem_vc_a', 2): [0x48, 0x49, 0x48], ('cem_vc_g', 2): [0x4B, 0x4C, 0x4B],
+            ('cem_vc_b_air', 2): [0x31, 0x46, 0x31]}
+    check(res == want, 'v3.2 skill lines: the L sets (ground: Unique1 / 3 / 2 L; air: UniqueAir1 / 3 / 2 L), never the '
+          'same line twice in a row (rolls 0, 0, 0: the repeat re-rolled): %s' % {
+              '%s %s' % (k[0], 'air' if k[1] else 'ground'): [hex(x) for x in v] for k, v in res.items()})
+    # each cue remembers its own last line: alpha's last (0x2E) doesn't stop gamma's first pick; every pick in range
+    vm, g = v2_vm(path)
+    vm.g[18] = 0
+    g.rolls = [0, 0]
+    a1, g1 = vm.F('cem_vc_a') - 0x5E0000, vm.F('cem_vc_g') - 0x5E0000
+    pools = {'cem_vc_a': {0x2E, 0x40, 0x41}, 'cem_vc_b': {0x2F, 0x42, 0x43}, 'cem_vc_g': {0x30, 0x44, 0x45}}
+    ok, last = True, {}
+    for k in range(60):
+        fn = ('cem_vc_a', 'cem_vc_b', 'cem_vc_g')[k % 3]
+        g.rolls = [(k * 7) % 3, (k * 5) % 2]
+        v = vm.F(fn) - 0x5E0000
+        ok = ok and v in pools[fn] and v != last.get(fn)
+        last[fn] = v
+    check(a1 == 0x2E and g1 == 0x30 and ok, 'v3.2 skill lines: each cue its own memory (alpha 0x2E then gamma 0x30: %s %s); '
+          '60 picks round the three cues: always in the cue\'s pool, never its last line again (%s)' % (hex(a1), hex(g1), ok))
     # ---- gamma (v2.5, the user): holdable up to 1 s. A tap (let go in the start) goes straight through: the ball at
     # MHUR's notify (frame 24) aimed as the stick was when let go; held: the stick aims, the fling (its ball on its 1st
     # frame) on the release or at 60; the air stall until the throw; the push away from the aim, momentum x 1.1
@@ -875,8 +894,8 @@ def v2_tests(path, check):
               'as when let go (the stick moved after): %s, fired %s' % (sx, sy, want,
                                                                       [round(s_[4], 1) for s_ in g.spawns], fired))
     vm, g, fired, stall, end = gamma({0: (True, 1.0, 0.0), 2: (False, 1.0, 0.0)})
-    check(g.sounds[:3] == [0x20031, 0x20032, 0x5E0046], 'gamma: the start SE (Special_L01), the fling SE (L02) and a '
-          'line of the AttackUnique3S pool (0x46 - 0x48): %s' % [hex(x) for x in g.sounds])
+    check(g.sounds[:3] == [0x20031, 0x20032, 0x5E004B], 'gamma in the air: the start SE (Special_L01), the fling SE '
+          '(L02) and a line of the AttackUniqueAir3L pool (v3.2: 0x4B - 0x4D): %s' % [hex(x) for x in g.sounds])
     vx = 1.0 * 1.1 - 1.2
     vy = -0.5 * 1.1
     check(abs(g.energy[3][0] - vx) < 2e-3 and abs(g.energy[1][1] - vy) < 2e-3,
@@ -2549,6 +2568,8 @@ def v31_tests(path, check, arts_dir=None):
     vm, g, tr = run_u(path, 1)
     check(g.spawns[:1] == [(8, 6.0, 0.0, 0.0, 1.0)] and [m[1] for m in g.mlog if m[0] == 'change'][:1] == [0x221],
           'up special start: stairs spawned (cemslab, code 6, at his feet, rising right), motion 0x221: %s' % g.spawns)
+    check(g.sounds == [0x5E004E], 'v3.2 up special start: his support callout (SpAction2toH, label 0x4E) once: %s'
+          % [hex(x) for x in g.sounds])
     vm, g, tr = run_u(path, 1, air=True, lr=-1.0)
     sp = g.spawns[0] if g.spawns else None
     check(sp is not None and sp[0] == 8 and sp[1] == 6 and sp[4] == 2.0 and abs(sp[2] - 4 * 0.766044) < 1e-3 and

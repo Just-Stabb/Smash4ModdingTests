@@ -39360,71 +39360,72 @@ int cem_pick(int k, int a, int b, int c, int d, int e, int f)
 }
 
 // v2.4 (MHUR's executable / ACB, VoCh101: the skill cues are SwitchSelectors on Selector_VisualLevel picking the S / M
-// / L line set by the skill's visual level, each set a RandomNoRepeat): alpha (Unique1) S below level 8, HIGH from 8
-// (its L lines aren't in his bank: M stands in); gamma (Unique3) S at levels 1 - 2, MIDDLE from 3; beta (Unique2) has
-// no level data in the uploads: S and M both. Never the same line twice in a row (RandomNoRepeat), each cue its own
-int cem_vc_prev;        // each cue's last line, a byte each (alpha, beta, gamma, beta air: the 128-global limit)
+// / L line set by the skill's visual level, each set a RandomNoRepeat). v3.2 (the user): the MAX-level set, L, always
+// (gameplay stays level 1): AttackUnique1 / 2 / 3 L on the ground, AttackUniqueAir1 / 2 / 3 L in the air (alpha and
+// gamma used their ground lines in the air before). Never the same line twice in a row (RandomNoRepeat), each cue its
+// own. Labels: tools/cementoss_sound.py SKILL_POOLS.
+int cem_vc_prev;        // each cue's last line (1 - 3, 0 none), a base-4 digit each: alpha, beta, gamma, their air ones
+                        // (the 128-global limit)
 
-int cem_vc_last(int k)
+int cem_pow4(int k)
 {
-    return (cem_vc_prev / cem_pow256(k)) % 256;
+    int p;
+    p = 1;
+    while (k > 0)
+    {
+        p = p * 4;
+        k = k - 1;
+    }
+    return p;
 }
 
-void cem_vc_keep(int k, int v)
+int cem_vc_line(int k, int a, int b, int c)     // one of a / b / c at random, never cue k's last one
 {
-    cem_vc_prev = cem_vc_prev - cem_vc_last(k) * cem_pow256(k) + v * cem_pow256(k);
-}
-
-int cem_pow256(int k)
-{
-    if (k == 0)
+    int u;
+    int last;
+    int i;
+    u = cem_pow4(k);
+    last = (cem_vc_prev / u) % 4;
+    i = randi(0, 3);
+    if (i + 1 == last)
     {
-        return 1;
+        i = (i + 1 + randi(0, 2)) % 3;
     }
-    if (k == 1)
-    {
-        return 256;
-    }
-    if (k == 2)
-    {
-        return 65536;
-    }
-    return 16777216;
-}
-
-int cem_vc_roll(int n, int prev, int off, int a, int b, int c, int d, int e, int f)    // a line of the n from off on,
-{                                                                                       // never prev
-    int k;
-    k = randi(0, n);
-    if (cem_pick(off + k, a, b, c, d, e, f) == prev && n > 1)
-    {
-        k = (k + 1 + randi(0, n - 1)) % n;
-    }
-    return cem_pick(off + k, a, b, c, d, e, f);
+    cem_vc_prev = cem_vc_prev + (i + 1 - last) * u;
+    return 0x5e0000 + cem_pick(i, a, b, c, a, a, a);
 }
 
 int cem_vc_a()
 {
-    cem_vc_keep(0, cem_vc_roll(3, cem_vc_last(0), 0, 0x40, 0x41, 0x42, 0x2e, 0x4c, 0x4d));     // level 1: its S lines
-    return 0x5e0000 + cem_vc_last(0);
+    if (global18 == 0x2)
+    {
+        return cem_vc_line(3, 0x48, 0x49, 0x4a);    // AttackUniqueAir1L_0 - 2
+    }
+    return cem_vc_line(0, 0x2e, 0x40, 0x41);        // AttackUnique1L_0 - 2
 }
 
 int cem_vc_b()
 {
-    cem_vc_keep(1, cem_vc_roll(6, cem_vc_last(1), 0, 0x43, 0x44, 0x45, 0x2f, 0x4e, 0x4f));
-    return 0x5e0000 + cem_vc_last(1);
+    return cem_vc_line(1, 0x2f, 0x42, 0x43);        // AttackUnique2L_0 - 2
 }
 
 int cem_vc_g()
 {
-    cem_vc_keep(2, cem_vc_roll(3, cem_vc_last(2), 0, 0x46, 0x47, 0x48, 0x30, 0x50, 0x51));     // level 1: its S lines
-    return 0x5e0000 + cem_vc_last(2);
+    if (global18 == 0x2)
+    {
+        return cem_vc_line(5, 0x4b, 0x4c, 0x4d);    // AttackUniqueAir3L_0 - 2
+    }
+    return cem_vc_line(2, 0x30, 0x44, 0x45);        // AttackUnique3L_0 - 2
 }
 
 int cem_vc_b_air()
 {
-    cem_vc_keep(3, cem_vc_roll(4, cem_vc_last(3), 0, 0x49, 0x4a, 0x4b, 0x31, 0x31, 0x31));
-    return 0x5e0000 + cem_vc_last(3);
+    return cem_vc_line(4, 0x31, 0x46, 0x47);        // AttackUniqueAir2L_0 - 2
+}
+
+int cem_vc_u()                                      // the stairs' start: MHUR's support callout (SpAction2toH: 1toH /
+{                                                   // V are silent in MHUR's bank)
+    return 0x5e004e;
 }
 
 void cem_sound(int id)
@@ -40962,6 +40963,7 @@ void cem_u_main()
         cem_set_speed(0, 0);
     }
     cem_u_tell(1, 1);
+    cem_sound(cem_vc_u());              // v3.2: his voice as the stairs start
     if (lr > 0)
     {
         cem_spawn(8, 6, x, y, 1.0f);
