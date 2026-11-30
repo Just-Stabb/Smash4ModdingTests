@@ -825,6 +825,31 @@ first battle logic step after a battle seed until the battle world idles for a m
 - If they're game values, the first differing frame and field name the next thing to control.
 - Not yet tested: two different PCs, other stages and fighters, items.
 
+### Phase 1 results: run 2, C4 / C5 dumps (2026-11-30)
+
+**The runs.** Two more replays of C1's tape, each with region dumps at battle frames 0 and 1800.
+- **RNG:** equal in both on every battle frame. The only differences are on the results screen (4,476-4,500).
+- **Steps:** the battle stepped on the same frames in both, and this time the match-end freeze had the same length
+  too.
+
+**What the differing memory is** (word by word, `$S/p1cls.py` / `p1flt.py` over the dumps):
+- **Mostly addresses.**
+  - Pointers differ by constant amounts: in the battle heap mostly 0xC000 or 0x2C000, in the 8 MB sub-heap
+    `0x11A78500` 0x24000. Those are the same objects at shifted addresses.
+  - The sub-heap's contents are laid out differently as a whole: it's filled before the battle, in a different
+    order each time.
+- **Some real values.** About 3,200 float words in the battle heap at frame 1800 hold values found nowhere in the
+  other run's heap. Two examples:
+  - 3x4 matrices at `0x47F8D854` and in pages `0x48167000`-`0x48169000`, `0x4807B000`, `0x48635000`: a rotation of
+    about 3.5 degrees, translation -6.72 vs -6.87. These pages differ at frame 0 too.
+  - Sequences in sub-heap 2 (`0x12E28000`-`0x12E54000`): 371 vs 247, 0.64 vs 0.40, stepping by 0.02.
+
+  The RNG and the step pattern agree over the whole match, so none of this changed the play. It looks like
+  pre-battle history: things that have been running since the stage loaded, or effects, the camera, the UI.
+- **Being identified** (agent, 2026-11-30): the owner of each range, from heap headers and vtables. This also says
+  whether any of it could matter on stages whose gimmicks move collision. Then a gameplay checksum (fighters,
+  articles / items, timer, RNG, moving collision) for desync detection, as patch 0004.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

@@ -131,3 +131,14 @@ controller once it starts. Each snapshot is about 85 MB.
 Send back: the `C4_` and `C5_` files (probe log, checksum log, `log.txt` and the two `smash4_dump_` files each),
 zipped.
 
+## Results: run 2 (C4 / C5), 2026-11-30
+
+The match repeated again: the same random numbers on every battle frame, the same steps, and this time the same
+end-of-match freeze too.
+
+The memory snapshots explain most of the differing checksums: the same things at different addresses. A few
+thousand values do really differ, though, from the first frame on. They look like things that were already running
+before the battle (the stage's background, effects, the camera, the UI); they didn't change the play. Next, each
+is being named from the game's code, and a checksum of just the gameplay (fighters, items, timer, random numbers) is
+being added for comparing two PCs.
+
