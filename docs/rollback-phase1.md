@@ -105,3 +105,29 @@ If something fails part-way, send what you have and say where it stopped. A fail
 - **A difference:** `tools/rollback/compare_checksums.py` gives the first frame that differs and the 64 KiB
   memory blocks there; a dump pins it to bytes. That names the next thing to control (or to leave out of the
   checksum, if it's a timer that doesn't affect play), and the test runs again.
+
+## Results: run 1 (C1 / C2 / C3), 2026-11-30
+
+**The match repeated.** The random numbers were identical in all three sessions on every frame of the match, and
+the battle stepped on the same frames. Every pass ran one step, the tape played to its end, and checksums cost 2.8
+ms a frame. With a level 9 CPU, any change in play would have shown in its random numbers within frames.
+
+**But the memory checksums differ, from the first frame.** The likely reason is that the same things sit at
+different memory addresses in each session, because the menus and loading before the match differ. That would
+change every pointer without changing play. To prove it, two snapshots of the same frame are needed. C3's
+snapshot replaced C2's, because they had the same file name; the .bat files now name them per session.
+
+Also: the freeze at the end of the match ("Time!") lasted one frame longer in C3. That's after the battle, and
+netplay ends with the battle, so it doesn't matter for rollback.
+
+Full analysis: `docs/rollback-netplay.md`, "Phase 1 results: run 1".
+
+## Run 2: C4 and C5 (memory snapshots)
+
+Two more replays of the same tape (`tape_C1.bin`, from C1), each saving memory snapshots at frames 0 and 1800.
+Double-click `C4_dump.bat`, then `C5_dump.bat`, the same way as C2. Set up the same match, and don't touch the
+controller once it starts. Each snapshot is about 85 MB.
+
+Send back: the `C4_` and `C5_` files (probe log, checksum log, `log.txt` and the two `smash4_dump_` files each),
+zipped.
+

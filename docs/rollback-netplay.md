@@ -770,6 +770,61 @@ first battle logic step after a battle seed until the battle world idles for a m
   - `mftb` in code Cemu interprets is not covered.
 - Not in 0003 (later phases): the barrier at the battle start between two PCs, the snapshot, the audio hold.
 
+### Phase 1 results: run 1, C1 / C2 / C3 (2026-11-30)
+
+**The runs.**
+- C1 recorded DK (the user) vs a level 9 CPU Mario on Battlefield, 1 minute timed, with the seeds fixed. C2 and C3
+  replayed its tape, each with a checksum every frame. Same PC as phase 0.
+- The tape played to its end in both replays (96,768 pad reads), with no input mismatch.
+- Every pass ran exactly one scene step: 0 catch-up steps suppressed, 0 extra steps.
+- Checksums cost 2.8 ms a frame (2.95 max).
+- Each session ran 8,065 frames: 4,465 of battle (the world stepped on 4,438 of them), then the results and menus.
+
+**The battle repeated.**
+- **RNG instances (0x105759C0, all four):** equal in all three sessions on every frame from 0 to 3,949, which is the
+  whole match up to its end. With a level 9 CPU, any change in position or timing would have changed its draws
+  within frames. So the recording and both replays played the same match.
+- **Battle steps:** the frames where the world doesn't step are the same in all three: 3826-3831 and the
+  match-end freeze 3935-3955. The one exception is C3, where the freeze lasted one frame longer (to 3956). C3's RNG
+  then shows the same change one frame later (frame 3950). That's the match-end freeze's length, after the last
+  battle frame: see below.
+- **After the battle (from frame 4,465):** RNG differs in short stretches on the results screen. That's menus, not
+  battle.
+
+**The memory checksum doesn't match, from frame 0.**
+- In every pair of sessions, every region except the RNG differs from frame 0: `.data`, the battle heap, the two
+  sub-heaps, and the caves' data.
+- The 64 KiB blocks (`compare_checksums.py`, B lines) are of two kinds:
+  - Blocks that differ at frame 0 and never change in the battle. All 75 blocks of the 8 MB sub-heap
+    `0x11A78500` are like this, and so are some of `.data`. This is what was loaded or built before the battle.
+  - Blocks that change every frame and differ every frame. In the battle heap this is about 50 blocks
+    (`0x47E00000`-`0x49470000`, most around `0x48500000`-`0x48650000`). In `.data` it's 10 blocks
+    (`0x10416C00`-`0x10586C00`). Also one cave block (`0x04BD8000`).
+- Since the RNG and the step pattern agree over the whole match, the most likely reading is addresses, not
+  play: the same objects at different addresses. That gives different pointers, list links and handles, so the
+  memory differs everywhere while the game plays the same. The menus and loading before the battle differ between
+  sessions; the user navigates them by hand, and loading threads run on the real clock. That would change where
+  things are allocated, including what the battle-start heaps get.
+- **Not yet shown.** Only one dump came back: C3's frame 0 overwrote C2's, since they share a file name. With no
+  two dumps of the same frame, the bytes can't be compared yet.
+
+**The match-end freeze.**
+- 21 frames in C1 / C2, 22 in C3. It starts on the same frame and comes after the last battle frame.
+- Something outside the battle sets its length. Likely candidates: the announcer's "Time!" voice or loading the
+  results on threads that keep the real clock.
+- For rollback it doesn't matter: netplay ends with the battle. For a synced results screen, the end should be
+  agreed by message, not by the game's timing.
+
+**Next (run 2).**
+- C4 and C5 replay the same tape with dumps at frames 0 and 1800, named per session (the .bat files now do this).
+  `compare_checksums.py` then lists the bytes that differ.
+- If they're pointers (both values heap addresses at a steady offset), there are two parts to the fix:
+  - a **gameplay checksum** for desync detection, made of the values that are play: fighter position, speed,
+    damage, status, motion and frame, shields, items, the RNG, the timer;
+  - for rollback itself, nothing to fix. Each PC restores its own snapshots, so its own addresses stay its own.
+- If they're game values, the first differing frame and field name the next thing to control.
+- Not yet tested: two different PCs, other stages and fighters, items.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

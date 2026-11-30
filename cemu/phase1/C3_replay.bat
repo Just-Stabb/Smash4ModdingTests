@@ -35,6 +35,8 @@ echo Set up the same match the same way. Once it starts, don't touch the control
 echo When you're back at the main menu, wait about a minute, then close Cemu.
 echo This window renames the logs when Cemu closes: leave it open.
 echo.
+rem a dump left from an earlier session would be taken for this one's: set it aside
+for %%D in ("%LOGDIR%\smash4_dump_*.bin") do move /Y "%%~fD" "%LOGDIR%\earlier_%%~nxD" >nul
 start "" /wait "%~dp0Cemu.exe"
 echo Cemu closed. Renaming the logs in %LOGDIR% ...
 for %%F in (smash4_probe.log smash4_checksums.log log.txt) do (
@@ -44,6 +46,10 @@ for %%F in (smash4_probe.log smash4_checksums.log log.txt) do (
   ) else (
     echo   %%F not found
   )
+)
+for %%D in ("%LOGDIR%\smash4_dump_*.bin") do (
+  move /Y "%%~fD" "%LOGDIR%\C3_%%~nxD" >nul
+  echo   C3_%%~nxD
 )
 echo.
 echo Done. That's all three. Zip the C1_, C2_ and C3_ files (and any smash4_dump_ files) and send them.
