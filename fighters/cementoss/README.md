@@ -7,7 +7,173 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
-## Status: v2.9 (`scratchpad/cementoss_v2_9.zip`, over v2.8.1): faster forward air, capped and tracking jabs, held jab hits, lobbed balls
+## Status: v3.0 (`scratchpad/cementoss_v3_0.zip`, over v2.9): nine normals from other fighters
+
+The user's list: Ness's up air (angle 350, more hitstop), Sonic's up air as his down air (turned head up / legs down, a
+legs sweetspot that bounces him and launches up, a feet sourspot that spikes weakly), Villager's neutral air, Peach's
+jab 1 / 2 as his pummel, Ganondorf's down tilt with less startup, Incineroar's back throw, Roy's forward throw,
+Bowser's down throw (more knockback), Donkey Kong's up throw. Tool: `tools/cementoss_borrow.py` (motions / scripts /
+params / sheet), tests `tools/cementoss_borrow_test.py` and `cementoss_msc_test.py` (v30_tests).
+
+### Sources
+
+| move (his slot) | source | where from |
+|---|---|---|
+| up air (AttackAirHi, LandingAirHi) | Ness C05AttackAirHi / LandingAirHi | vanilla `fighter/ness` (main.pac, game / effect / sound / expression.bin, model.vbn / jtb, vl) |
+| down air (AttackAirLw, LandingAirLw) | Sonic C05AttackAirHi / LandingAirHi | vanilla `fighter/sonic` |
+| neutral air (AttackAirN, LandingAirN) | Villager C05AttackAirN / LandingAirN | vanilla `fighter/murabito` |
+| pummel (CatchAttack 0x76 / CatchAttack2 on 0x5B) | Peach C00Attack11 / C00Attack12 | vanilla `fighter/peach` |
+| down tilt (AttackLw3) | Ganondorf C02AttackLw3 | vanilla `fighter/ganon` |
+| forward throw (ThrowF) | Roy E01ThrowF | vanilla `fighter/roy` |
+| down throw (ThrowLw) | Bowser E01ThrowLw | vanilla `fighter/koopa` |
+| up throw (ThrowHi) | Donkey Kong E01ThrowHi (the normal throw, not cargo) | vanilla `fighter/donkey` |
+| back throw (ThrowB) | Incineroar `throw_b` | **Ultimate's own files**, not the port's output: the user's `gaogaen.zip` (`motion/body/c00/e01throwb.nuanmb`, `model/body/c00/model.nusktb`, `motion_list.bin`; byte for byte the same as `$S/lowmodels/src/ult/gaogaen`'s), the smashline dump (WuBoytH/SSBU-Dumped-Scripts `smashline/gaogaen/gaogaen/ThrowB.txt`) |
+
+Vanilla files came out of the user's Smash 4 dump by range reads (no whole download), Ultimate's out of `gaogaen.zip`
+the same way; none are committed.
+
+### Motions (`cementoss_borrow.py motions`)
+
+His Mario-derived motions are Mario's world rotations on his bones (his bone frames are Mario's turned onto his
+limbs). A source's bind isn't Mario's, so each standard bone's world rotation is first made "Mario's at that moment":
+`W_mario(t) = W_src(t) . inv(R_src_bind) . B . R_mario_bind`, B the smallest turn taking Mario's bind direction of the
+bone onto the source's. A limb then points where the source's does and twists as the source's twists. Positions come
+from his own bone lengths; TransN / RotN / HipN / ThrowN go about TransN x (his hip height / the source's): Ness 2.53,
+Sonic 1.37, Villager 2.97, Peach 1.21, Ganondorf 0.84, Roy 0.98, Bowser 0.93, Donkey Kong 0.84, Incineroar 1.06. The
+source's world rotations are taken by polar decomposition: Sonic's landing squashes his bust (x0.27) and Incineroar
+stretches his limbs (to x1.45, Ultimate's way). He turns as they do but isn't scaled.
+- **Down air**: Sonic's up air flips him forward (torso pitch 43 -> 196 degrees by frame 4), kicks upside down, then
+  flips on round to upright (frames 34 - 48). Both half-turns are taken back out about the side axis through his hip,
+  following the torso's own pitch, so his torso stays head-up (-5 to 42 degrees the whole move). The scissor's legs are
+  spread front / back at 4 - 11 and chop straight down together at 14 - 16. His frames 0 and 54 are Sonic's own pose,
+  upright, so the move still meets the jump before it and the fall after it. Preview `previews/down_air.png`.
+- **Down tilt**: Ganondorf's frames 0 - 10 (the wind-up to the first hit) are played in 7 frames (70 %, slerped), the
+  rest as Ganondorf's: 43 frames for 46.
+- **Pummels**: Peach's jabs, 38 frames each (the animations' length: the status ends at the motion's end), ThrowN kept
+  from his own CatchWait every frame, so the held fighter stays where his grab holds them.
+- Fingers keep their bind pose (the sources' hand poses aren't carried).
+- TransN keeps the source's own offsets, which net to zero by the end: the down tilt reaches 7.3 forward, the back throw
+  -6.0 to 8.2. Whether the game moves him by them depends on Mario's motion-table flags for those kinds; either way he
+  ends where he started.
+
+### Scripts (`cementoss_borrow.py scripts`)
+
+Each script is the source's own, with:
+- its joints moved to his (model.jtb table 0, by bone name);
+- bone-attached sizes / offsets x the limb's ratio (legs, arms, else the hip ratio), sizes clamped to x0.8 - x1.5
+  (Ness's 7.2 head hitbox x 2.53 would be 18 wide; Ganondorf's leg x 0.7 too thin);
+- sounds only where common (bank 0), voices replaced by his attack voice pick `0x80000007` (his MHUR pool), a dropped
+  fighter sound replaced by a common swing (`0x35` light, `0x36` 8 % and up) or his landing sound `0x2001C`;
+- effects only the common ones (`0x100xxxx`); the down air's are mirrored about his hip (head up), the others are
+  Sonic's / Ness's own and left out;
+- expressions (rumble, slope, quake) as the source's.
+Every hitbox's cement mark (VAR_23) is added (v2.3's `cement_marks`).
+
+| move | game script (his) | from |
+|---|---|---|
+| up air | frame 8 - 12, HeadN (X 8.6 up the head), 13 %, **350 deg**, KBG 109, BKB 13, size 10.8, **hitlag 1.5** (x1.5); landing flag 8 - 27 | Ness; angle / hitlag the user's |
+| down air | 10 - 12: link hits on the thighs / shins (3 %, 280 deg, FKB 90) and feet (3 %, 298, FKB 120) = Sonic's first hit (100 / 118 turned 180 with him); `Hit_Reset` at 14; 14 - 15 the chop: **sweetspot** thighs (LLegJ / RLegJ, X 1.8, r 3.6) + shins (LKneeJ / RKneeJ, X 1.4, r 2.6) 6 %, **85 deg, KBG 65, BKB 66**, hitlag 1.3, IDs 0 - 3; **sourspot** feet / lower ankles (LFootJ / RFootJ, X 0.6, r 3.0) 4 %, **280 deg (a spike), KBG 40, BKB 20**, hitlag 0.8, IDs 4 - 5 (the lower ID wins where both reach); landing flag 5 - 16 | Sonic's frames, damage (3 / 6) and BKB 66; positions on his legs, the sourspot's values and both hitlags mine |
+| neutral air | 3 - 10: HipN (size 7.5) + both hands (5.4) 9 %, 361, KBG 100, BKB 20; 11 - 23: 5 % (6 / 4.5); flag 3 - 26 | Villager |
+| pummel 1 / 2 | frame 2 - 3: a pummel hitbox (Special_Hitbox at TransN +10 up / +10 ahead, size 5, 361, FKB 30, clank off, NoGrabRelease) of **2 % / 3 %** | Peach's jab 1 / 2 damage and hit frame; the hitbox is Mario's pummel's |
+| down tilt | **frame 7** (Ganondorf's 10 x 0.7) - 9: RKneeJ / RLegJ, 13 %, 80 / 70 / 60 deg, KBG 100, BKB 30, trip 0.35, sizes 3.8 / 3.8 / 2.4 | Ganondorf |
+| forward throw | 5 %, 45, KBG 45, BKB 70; release frame 15 | Roy |
+| down throw | 2 %, 50, **KBG 100** (Bowser's 80 x1.25), BKB 90; the slam's bystander hitboxes 45 - 46 (10 %, WaistN / HeadN, 8.9); release 56 | Bowser |
+| up throw | 9 %, 90, KBG 50, BKB 70; release 14 | Donkey Kong |
+| back throw | **14 %**, 47, **KBG 43, BKB 110**, facing back (4); release 30, Reverse_Direction 50 | Ultimate (below) |
+
+**The back throw, value by value against the dump** (tools/ultimate_acmd.py's Translator, then checked by hand):
+- `ATTACK_ABS(THROW, 0, 0.0, 47, 340, 0, 57, ..., ATTACK_LR_CHECK_B)`: 0 %, 47 deg, KBG 340, BKB 57, launched backward
+  (Throw_Specifier FacingRestriction 4).
+- `ATTACK_ABS(CATCH, 0, 3.0, 361, 100, 0, 60)`: the catch's 3 %, 361, 100 / 60 (Kind 1).
+- Frame 28 `ATTACK(1, 0, top, 14.0, 32, 80, 0, 60, 7.0, (0, 2.7, 2.6)-(0, 2.7, -3.0), 1.3, ...)` with
+  `set_catch_only_all`. Its disable_hitlag argument is true, so it gives no hitstop. It touches only the held fighter.
+  Smash 4 has no catch-only hitbox (a NoGrabRelease one would hit bystanders too), so **its 14 % is folded into the
+  throw**: the throw's damage, applied at the release (frame 30, 2 frames after Ultimate's 28). To keep Ultimate's
+  launch (0 % with KBG 340 / BKB 57, on a percent that already includes the 14): `((p/10 + p d/20) 200/(w+100) 1.4 + 18)
+  kbg/100 + bkb` with d = 14 needs KBG 340 x 0.1/0.8 = 42.5 and BKB 57 + 18 x (3.4 - 0.425) = 110.55, so **KBG 43 /
+  BKB 110**, within 0.42 % of Ultimate's launch for weights 60 - 140 at 0 - 200 % (tested).
+- `ATK_HIT_ABS` at 30 (the release, Throw_Applier on ThrowN); `REVERSE_LR` at 50 (Reverse_Direction).
+- Cancel 52: motion_list `throw_b`'s extra byte 2.
+- Ultimate's throw_b has no status code of its own (the common throw status, which is his as well: Mario's Throw
+  status functions are the same as Bowser's, Donkey Kong's and Roy's, compared in their decompiled MSC).
+- Sound / expression from the dump's, by hand (Ultimate's names have no Smash 4 ids): the grab swing `0x120` at 1,
+  his voice at 15 (vc_gaogaen_attack06's frame), `0x121` at 18, the slam `0x127` at 28 (se_gaogaen_throw_mat); effects
+  sys_atk_smoke (`0x1000020`) at 22, sys_crown (`0x1000008`) at 28 (reference/ultimate_sys_effects.json); rumble 0xD
+  and quake 5 at 28 (rbkind_attackm / CAMERA_QUAKE_KIND_L: reference/ultimate_sound_map.json).
+- Left out: CHECK_FINISH_CAMERA (no Smash 4 command), Incineroar's own sounds (se_gaogaen_*), the react sound.
+
+### Params (`cementoss_borrow.py params`)
+
+| | value | from |
+|---|---|---|
+| cancel (vl group 1 byte 2) | up air 42, down air 40, neutral air 36, down tilt 33 (36 - 3), forward throw 32, back throw 52, up throw 44, down throw 85, second pummel (0x5B) 0 | the sources' vanilla vl files (Ness / Sonic up air / Villager / Ganondorf / Roy / DK / Bowser), Ultimate's motion_list (back throw) |
+| landing lag (fighter_param) | neutral 14, up 14, down 11 | Villager, Ness, Sonic's up air |
+| throw_weight_flags (0x74) | 8 (the down throw slows with heavy fighters) | Bowser's row (12: his up + down throws); Roy's / DK's 0; the back throw's Ultimate flag isn't in the files here: not set |
+
+`fighter_param.bin` is v2.5's (the newest of his) with his row's 0x1C / 0x1F / 0x20 / 0x74 changed (4 bytes). **If a
+newer shared fighter_param.bin is installed, apply those four instead of copying the file:**
+`python3 tools/fighter_param.py set FILE OUT 0x48 landing_attack_air_frame_n=14 landing_attack_air_frame_hi=14
+landing_attack_air_frame_lw=11 throw_weight_flags=8`.
+
+### MSC (cementoss.c, "v3.0" at the end)
+
+- **Pummel**: CatchAttack's main (func_1067) plays `cem_pummel_motion()`: 0x76 (Peach's jab 1) and 0x5B (jab 2: Mario's
+  angled-down forward tilt slot, unused by him, its motion.mtable entry renamed `CatchAttack2`) in turn, jab 1 again at
+  every new grab (CatchPull 0x36). The grab timer / mashing are the common status's, unchanged.
+- **Down air bounce**: Smash 4 can't tell which hitbox of a move hit, so his own hitstop tells them apart. The chop's
+  sweetspot gives floor((6 x 0.3846 + 5) x 1.3) = 9 frames, the sourspot floor((4 x 0.3846 + 5) x 0.8) = 5 (Smash 4's
+  hitlag). The AttackAir loop (func_319: it runs in hitstop; Greninja's bounce counts there too) starts counting once
+  the chop has hit a hurtbox (AttackModule 0x2727 kinds 2, after the chop's Hit_Reset, frame 14 on). When the hitstop
+  ends, 7 or more frames = the sweetspot: Greninja's bounce (ControlModule 0x271F, JumpAerial with the back aerial
+  jump's motion 0x1E, aerials / specials / footstool off for that jump), **his double jump not used up**. **A shield
+  hit doesn't bounce** (the hurtbox kind only); the sourspot never does.
+- Tilts out of run / dash, reverse tilts and the edge behaviour are the statuses' (universal mechanics), so the new
+  down tilt gets them as the old one did.
+- Globals: 126 of 128 (`cem_v30`: the pummel turn, the bounce owed / in it, the chop's hitstop count).
+
+### Tests
+
+- `cementoss_borrow_test.py` (165 checks, 0 failures):
+  - every motion's length;
+  - every limb along the source's, frame by frame (worst 0.6 degrees, except Bowser's / Incineroar's forearms at 3.7 /
+    3.9: their hand sits a little off the forearm's line, not chased down);
+  - the down air head-up every frame, its feet below the hip at the chop, its first / last frames Sonic's;
+  - the down tilt's frame 7 = Ganondorf's 10;
+  - the pummels' ThrowN = his CatchWait's;
+  - each throw's held fighter (ThrowN) following the source's path x the ratio up to the release, never under the
+    floor, at the source's place at the release, launched the source's way facing either side (light / middle / heavy
+    knockback printed);
+  - the back throw's folded launch;
+  - every script's joints, common effects / sounds and his voice only;
+  - the up air's 350 / x1.5, the down throw's KBG, the down tilt's frames, the pummels, slot 0x5B, the down air's
+    sweet / sour layout;
+  - the cancel frames, landing lags and weight flag.
+- `cementoss_msc_test.py` (507 checks with v2.9's, 0 failures) v30_tests:
+  - the pummels alternate and a new grab restarts on jab 1 (CatchAttack's main too);
+  - the chop's hitstop from the built game.bin (sweet 9 >= 7 > sour 5; the link hits before the Hit_Reset);
+  - the bounce at the hitstop's end for 9 / 7 frames, none for 5 / 6, on a shield, before frame 14, or in another
+    aerial;
+  - the bounce's JumpAerial (motion 0x1E, the terms off, back on once out of it), a plain double jump unchanged.
+- `cementoss_wallrun_test.py`: 0 failed. `port_check.py cementoss` over v1 ... v2.9 + v3.0: the same 4 errors as
+  over v1 ... v2.9 alone (E12 Mario's custom-move effects, P1 / R1 the Ultimate-only stats / win cameras, S33 on
+  v2.6.1's `cem_ride_land`), nothing new.
+- Sm4shCommand round trip: all 911 scripts of his four files decompile and compile back byte for byte (SALT /
+  Sm4shCommand v1.7.20's build with the repository's Events.cfg). The `CatchAttack2` name and its animation line are in
+  ModAnimNames.txt, a data file the exe reads, so the exe needs no rebuild (`OPTIONAL_Sm4shCommand/`).
+
+### Not confirmed (not run in game)
+
+- The down air's sweet / sour split by hitstop rests on Smash 4's hitlag formula. Hitting a crouching or
+  electric-hitlag fighter changes neither his side nor the 9 / 5 frames, but if both spots hit two fighters in one frame
+  his hitstop is the longer, so the sweetspot's.
+- Whether JumpAerial's transition terms 0x1F00000A / E / F are status work (Greninja turns them back on itself, and so do
+  we, on leaving the bounce).
+- How big the sizes look in game: Ness's up air hitbox (r 10.8, x1.5 of Ness's) and Villager's neutral air (7.5 / 5.4)
+  come from the x1.5 clamp.
+- TransN offsets (down tilt, pummels, back throw) may or may not move him in game (Mario's motion-table flags).
+- The CPU AI's attack data (ATKD) is still Mario's moves' (ranges / frames): the CPU may misjudge the new ones.
+
+## v2.9 (`scratchpad/cementoss_v2_9.zip`, over v2.8.1): faster forward air, capped and tracking jabs, held jab hits, lobbed balls
 
 - **Forward air** (the user: "snap to the opponent faster"; "reach them sooner"): through frames 2 - 15, with a target
   in range, his speed toward it is at least `cem_fair_min_speed()` 3.0 a frame (MHUR's momentum when bigger: an air jump
