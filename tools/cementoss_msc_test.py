@@ -2167,7 +2167,9 @@ def fair_tests(path, check):
         tr, g = fair((lr * 300.0, 20.0), lr, jump='air', t0=3)       # v3.3: out of the 51 box: his own way
         check(all(abs(t[1] - lr * 3.48) < 2e-3 for t in tr[2:16]),
               'v2.7 fair after an air jump, facing %+d: 3.48 toward it (AirJumpForward 1600 cm/s)' % lr)
-        # v2.9: ahead / above / below at several distances: at least 3.0 toward it, never past its front (12 apart)
+        # v3.3.1 (the user: "forward air doesn't clamp its speed after reaching an opponent"): ahead / above / below
+        # at several distances: 3.0 a frame toward it, no cut at it (v2.9 stopped him at its front, 12 apart); passed,
+        # the tracking ends and he carries 3.0 on his way (never back toward it)
         for dy, what in ((0.0, 'level'), (45.0, 'above'), (-30.0, 'below')):     # v3.3: within the 51 box
             for d in (8.0, 16.0, 25.0, 40.0, 50.0):
                 tr, g = fair((lr * d, 20.0 + dy), lr, jump='ground', t0=10, frames=30)
@@ -2175,12 +2177,12 @@ def fair_tests(path, check):
                 ok = True
                 for t in tr:
                     if 2 <= t[0] <= 15:
-                        want = lr * max(0.0, min(3.0, d - 12.0 - lr * x))
-                        ok &= abs(t[1] - want) < 2e-3
+                        ok &= abs(t[1] - lr * 3.0) < 2e-3
                     x += t[1]
-                ok &= lr * x <= max(d - 12.0, 1.4) + 1e-3          # never past its front, to frame 30
-                check(ok, 'v2.9 fair, a target %d ahead %s, facing %+d: 3.0 a frame toward it, stopped '
-                      'at its front (12 apart): frames 2 - 15 %s' % (d, what, lr, [t[1] for t in tr[2:8]]))
+                ok &= lr * x > d or d >= 40.0                   # passed it (the nearer ones) by frame 30
+                check(ok, 'v3.3.1 fair, a target %d ahead %s, facing %+d: 3.0 a frame toward it, no cut at it, '
+                      'passed with the speed kept: frames 2 - 15 %s, %.1f along at 30' % (d, what, lr,
+                                                                                    [t[1] for t in tr[2:8]], lr * x))
         # behind (out of the 180) / none in range: no chase; his momentum his own way, at MHUR's if bigger
         for opp, what in (((-lr * 30.0, 20.0), 'behind him'), ((lr * 700.0, 20.0), '700 ahead (out of range)'),
                           ((lr * 53.0, 20.0), 'v3.3: 53 ahead (out of the 51 box)'),

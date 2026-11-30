@@ -39056,8 +39056,7 @@ void cem_fair_update()
             global64 = 1;
             rolloff_dir = 0;
         }
-        cem_fair_hold_front();              // v2.9: still never past the target's front while the forward air lasts
-        return;
+        return;                             // v3.3.1 (the user): no clamp at the target (v2.9's hold at its front gone)
     }
     KineticModule(0x11, 0x2, 0, KineticModuleF(0xb, 0x2));     // no air control in the window
     lr = PostureModuleF(0);
@@ -39082,30 +39081,25 @@ void cem_fair_update()
     }
     if (cem_fair_slot)
     {
+        // v3.3.1 (the user: "forward air doesn't clamp its speed after reaching an opponent"): straight at it across
+        // (_turnRate 1, 2D) at his full speed while it is in front of him; once he has passed it (it isn't in front)
+        // the tracking ends and he carries his speed (v2.9 slowed him to stop at its front, 12 apart; never turns back)
         dx = WorkModuleF(0, 0x0f000020 + 0x4 * s) - WorkModuleF(0, 0x0f000000);
-        if (dx > cem_fair_stop())           // v2.9: never past their front (his front meets it: 12 apart)
+        if (dx * lr <= 0)
         {
-            dx = dx - cem_fair_stop();
+            cem_fair_slot = 0;
+            cem_fair_vx = v;                // his speed as it is (the chase's), kept on
         }
-        else if (dx < -cem_fair_stop())
-        {
-            dx = dx + cem_fair_stop();
-        }
-        else
-        {
-            dx = 0;
-        }
-        if (dx > v)                         // straight at it across (_turnRate 1, 2D), never past it
+    }
+    if (cem_fair_slot)
+    {
+        if (dx > 0)
         {
             vx = v;
         }
-        else if (dx < -v)
-        {
-            vx = -v;
-        }
         else
         {
-            vx = dx;
+            vx = -v;
         }
     }
     else if (vx > 0.01f)
