@@ -3727,6 +3727,22 @@ _CEM_VARS = [
     'older ramps onto newer ones. Before cem11 the game kept him on his old floor inside the box. Airborne fighters '
     'are left to land on it themselves; a slab (3) / platform (2) only takes them as it is made.',
     '',
+    '## New in exe_v46z_gkb21_cem12 (Cementoss v3.3.2), changed in cem13 (v3.3.3.1): hit groups',
+    '- CEM_HITGROUP (0x0F0003E8, new, write): puts THIS object in hit group KEY (any whole number 1 or more), shared '
+    'with every other object that writes the same key: a fighter whose BODY one member has hit (a hurtbox record in '
+    'its hit logs) is never hit by another member\'s hitbox. Write the key every frame the object\'s hitboxes should '
+    'take part (after the Hitbox command that frame); a member that hasn\'t written it for 2 frames is out. Write 0 to '
+    'leave at once: its hits so far stay the group\'s. A group keeps its victims while any member writes it, and 10 s '
+    '(600 frames) after the last write. Use a new key for each use (Cementoss\'s wall: 1 + his slot + 8 x the use\'s '
+    'number). Only members\' hitboxes are ever skipped: other objects\' hits, and grabs, are untouched. Read: the '
+    'value written.',
+    '- CEM_HITGROUP (changed in cem13): only a hit on the BODY counts. In cem12 a member meeting a fighter\'s SHIELD '
+    'also made him a victim: one shielded section kept every other section of the wall off him for good (the user\'s '
+    '"the wall doesn\'t hit anymore"). Now a shield is each object\'s own business (the game\'s rule: the hitbox that '
+    'met it doesn\'t hit his body that time), and the next member can still hit him once.',
+    '- Gotcha: a member whose first contact was an INVINCIBLE body (just respawned, a ledge get-up) still uses up the '
+    'group\'s hit on him (the game logs the contact).',
+    '',
     '## Gotchas',
     '- One box per object: a second CEM_OP write reshapes the first. Cementoss\'s wall is many articles, one box '
     'each.',
@@ -3788,6 +3804,18 @@ VANILLA_EXAMPLES.update({
         'SET_FLOAT(Value=2, Variable=CEM_OP)',
         'FRAME(Frames=120)',
         'SET_FLOAT(Value=0, Variable=CEM_OP)',
+        '',
+        '// (cem12 / cem13) a rising wall section\'s hitbox in hit group 17 (slot 0, use 2): every section of that use',
+        '// writes 17 each frame its hitbox is out, so a fighter is hit by only one of them; 0 when it stands (it leaves)',
+        'Extended_Special_Hitbox(ID=0, Part=0, Bone=0, Damage=16.67, Angle=40, KBG=76, FKB=0, BKB=34, Size=8.07, X=0, '
+        'Y=1, Z=0, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=0, Rebound=0, ShieldDamage=0, SFXLevel=1, SFXType=1, '
+        'Ground/Air=3, Direct/Indirect=2, Type=1, HitBits=0x3F, Unk41=0, CollisionPart=0xF, NoScale=0, Shieldable=1, '
+        'Reflectable=0, Absorbable=0, Rehit=0, IgnoreInvuln=0, HitAllStates=0, FacingRestrict=3, NoGrabRelease=0, '
+        'TeamDamage=0, DisableHitlag=0, NoGFX=0, Flinchless=0, X2=0, Y2=33.6, Z2=0)',
+        'SET_FLOAT(Value=17, Variable=CEM_HITGROUP)',
+        'FRAME(Frames=9)',
+        'Remove_All_Hitboxes()',
+        'SET_FLOAT(Value=0, Variable=CEM_HITGROUP)',
         '',
         '// (cem9) a 40-degree ramp 30 long rising to the right from (0, 0), its belt carrying riders up it at 1.1 a',
         '// frame (Cementoss\'s stairs: his slab article sets these every frame); CEM_OP 4 again moves / grows it',
