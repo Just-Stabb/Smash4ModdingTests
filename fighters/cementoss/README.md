@@ -7,7 +7,7 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
-## v3.3.3 (`scratchpad/cementoss_v3_3_3.zip`, over v3.3.2): the wall run's axis, the gamma slab, the stairs, down air, up air
+## v3.3.3 (`scratchpad/cementoss_v3_3_3.zip`, sha1 e9745fd3, over v3.3.2): the wall run's axis, the gamma slab, the stairs, down air, up air
 
 Executable: none (cem12 kept). `tools/cementoss_cave.py --over` now builds over cem12 (its hit-log hook word accounted
 for: cem12 rebuilt over itself gives cave12_args.txt word for word).
@@ -65,7 +65,7 @@ for: cem12 rebuilt over itself gives cave12_args.txt word for word).
   1.5). Its hitbox (on HeadN) grows with the head: 10.8 x 1.81 = 19.56 on its first frame, then `Change_Hitbox_Size`
   each frame (19.05, 17.57, 15.36). Preview `previews/uair_v333.png` (v3.3.2 / v3.3.3 at frames 0, 7, 10, 13).
 
-Tests: `cementoss_msc_test.py` (see the hand-back), `cementoss_wallrun_test.py` 0 failed, `cementoss_motion_test.py`
+Tests: `cementoss_msc_test.py` 0 failures (708 ok: log `v333/log/msc_b.log`), `cementoss_wallrun_test.py` 0 failed, `cementoss_motion_test.py`
 0 failed (the up air's peaks / frames, BustN's children), msc_stack_check 0 problems (globals 128 / 128 his, cemslab
 60). game.bin: only attackairlw / attackairhi differ from v3.3.2's; main.pac: only C05AttackAirHi.
 
