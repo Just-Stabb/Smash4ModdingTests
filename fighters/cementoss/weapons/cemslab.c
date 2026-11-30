@@ -1402,8 +1402,213 @@ float cs_side()
     return 0;
 }
 
+
+// ---- v3.1 (the user): the cement stairs, his up special's (cementoss.c "v3.1"): code 6, its base (VAR_25 / 26) under
+// his feet, VAR_27 1 rising to the right / 2 to the left (its facing). Motion 1 (the slab's L2 slot, unused since the
+// level cut) shows its steps (cementoss_build.py STAIRS: st_steps() blocks of MHUR's slab mesh along a 40-degree line,
+// each on its own bone, Step<k>N = joint 0x7D0 + 13 + k), the slab's variants hidden. Its collision: the executable's
+// ramp (CEM_OP 4, cem9), one floor line from the base along the stairs, as long as they are built; its belt (CEM_BELT)
+// carries everyone standing on it. Each frame it reads his VAR_27: 100 + 1 (building) + 2 x direction (1 up, 2 down);
+// 100 = stopped (his move over or let go). Building: cs_belt() a frame along the line (his walk speed), up to st_max()
+// and never into a wall / ceiling (the free length along it). Once stopped: no belt, it stands st_stay() frames, then
+// crumbles (its steps gone top down, its collision off at once). Breakable (its detector, his and others' attacks) as
+// the slab; no support rule (it stands in the air where he built it).
+int st_steps() { return 24; }
+float st_ds() { return 5.5f; }          // a step along the line: 24 x 5.5 = 132 = 120 frames of building at 1.1
+float st_max() { return 132.0f; }
+float cs_belt() { return 1.1f; }        // = cementoss.c cem_stairs_push(): his walk speed a frame, along the stairs
+int st_stay() { return 180; }           // 3 s (the user's default)
+float st_cos() { return 0.76604444f; }  // 40 degrees
+float st_sin() { return 0.64278761f; }
+int st_state;           // 1 building + 2 x direction (his VAR_27 - 100, the last one read)
+int st_shown;           // steps shown now
+float st_lr;
+
+void st_steps_show(int n)               // steps 0 .. n - 1 shown, the rest scaled to nothing
+{
+    int k;
+    if (n == st_shown)
+    {
+        return;
+    }
+    k = 0;
+    while (k < st_steps())
+    {
+        if (k < n)
+        {
+            ModelModule(0, 0x7d0 + 13 + k, 1.0f, 1.0f, 1.0f);
+        }
+        else
+        {
+            ModelModule(0, 0x7d0 + 13 + k, 0, 0, 0);
+        }
+        k += 1;
+    }
+    st_shown = n;
+}
+
+int st_steps_for(float len)             // a step shows once 30 % of it is built
+{
+    int n;
+    n = (int)(len / st_ds() + 0.7f);
+    if (n > st_steps())
+    {
+        return st_steps();
+    }
+    return n;
+}
+
+void st_start()
+{
+    st_lr = 1.0f;
+    if (cm_surf == 2)
+    {
+        st_lr = -1.0f;
+        cm_turn(2);
+    }
+    else
+    {
+        cm_turn(1);
+    }
+    MotionModule(0x1, 0x1, 0, 0.0f);    // the stairs' motion: its steps shown, the slab's variants hidden
+    cm_hp = cs_hp();
+    cm_crack_hp = 0;
+    cm_len = 0;
+    cm_full = st_max();
+    st_state = 1;
+    st_shown = -1;
+    st_steps_show(0);
+    cm_place(cm_x, cm_y, 0);
+}
+
+// the ramp line from the base along the stairs (len), its belt by the state
+void st_ramp(float belt)
+{
+    if (cm_broken || cm_len < 0.5f)
+    {
+        cm_box_off();
+        return;
+    }
+    WorkModule(0, cm_x, 0x0f0003db);
+    WorkModule(0, cm_y, 0x0f0003dc);
+    WorkModule(0, cm_x + st_lr * cm_len * st_cos(), 0x0f0003dd);
+    WorkModule(0, cm_y + cm_len * st_sin(), 0x0f0003de);
+    WorkModule(0, belt, 0x0f0003e6);
+    WorkModule(0, 4.0f, 0x0f0003df);
+    if ((int)(WorkModuleF(0, 0x0f0003df) + 0.5f) == 1)
+    {
+        cm_live = 1;
+    }
+}
+
+float st_belt()
+{
+    if (st_state / 2 == 1)
+    {
+        return cs_belt();
+    }
+    if (st_state / 2 == 2)
+    {
+        return -cs_belt();
+    }
+    return 0;
+}
+
+void st_run()
+{
+    int v;
+    float f;
+    float x1;
+    float y1;
+    v = (int)(cm_shared(3) + 0.5f);
+    if (v >= 100 && cm_phase == 0)
+    {
+        st_state = v - 100;             // under 100: another article's parameter (a spawn of his): kept as it was
+    }
+    if (cm_slot_status(cm_slot) != 0x154 && cm_t > 2)
+    {
+        st_state = 0;                   // his up special over (by any route: hit, KO, a ledge): stopped
+    }
+    x1 = cm_x + st_lr * cm_len * st_cos();
+    y1 = cm_y + cm_len * st_sin();
+    if (cm_phase == 0)
+    {
+        if (st_state % 2 && cm_len < cm_full)
+        {
+            f = cm_free(cm_x, cm_y + 0.5f, st_lr * st_cos(), st_sin(), cm_len + cs_belt());
+            cm_len += cs_belt();
+            if (cm_len > f)
+            {
+                cm_len = f;
+                cm_full = f;            // a wall / ceiling in the way: it stops there
+            }
+            if (cm_len > cm_full)
+            {
+                cm_len = cm_full;
+            }
+        }
+        st_steps_show(st_steps_for(cm_len));
+        st_ramp(st_belt());
+        cm_place(cm_x, cm_y, 0);
+        cm_detector(0, 0, cm_len * st_sin(), cm_len * st_cos(), 4.0f);
+        if (st_state == 0 && cm_t > 1)
+        {
+            cm_phase = 1;               // stopped: it stands
+            cm_pt = 0;
+        }
+    }
+    else if (cm_phase == 1)
+    {
+        st_ramp(0);
+        cm_place(cm_x, cm_y, 0);
+        cm_detector(0, 0, cm_len * st_sin(), cm_len * st_cos(), 4.0f);
+        if (cm_pt >= st_stay())
+        {
+            cm_phase = 2;
+            cm_pt = 0;
+            cm_crumble_from = cm_len;
+            cm_hit_off();
+            cm_box_off();
+        }
+    }
+    else
+    {
+        cm_box_off();
+        cm_len = cm_crumble_from * (1.0f - (float)cm_pt / (float)cm_crumble_frames());
+        st_steps_show(st_steps_for(cm_len));
+        cm_place(cm_x, cm_y, 0);
+        if (cm_pt >= cm_crumble_frames() || cm_len < 0.5f)
+        {
+            cm_remove();
+        }
+        return;
+    }
+    if (cm_x < x1)
+    {
+        cm_owner_attack(cm_x, cm_y, x1, y1);
+        cm_opp_attacks(cm_x, cm_y, x1, y1);
+    }
+    else
+    {
+        cm_owner_attack(x1, cm_y, cm_x, y1);
+        cm_opp_attacks(x1, cm_y, cm_x, y1);
+    }
+    if (cm_damaged())
+    {
+        cm_hit_off();
+        cm_phase = 2;
+        cm_pt = 0;
+        cm_crumble_from = cm_len;
+    }
+}
+
 void cm_start()
 {
+    if (cm_type == 6)
+    {
+        st_start();                     // v3.1: his up special's stairs
+        return;
+    }
     cm_full = cs_length() * cm_size();
     cm_hp = cs_hp();
     cm_crack_hp = cs_crack();
@@ -1445,6 +1650,11 @@ void cs_apply()
 
 void cm_run()
 {
+    if (cm_type == 6)
+    {
+        st_run();
+        return;
+    }
     if (cm_phase == 0)                  // the warning: it spreads (its thickness below its place), nothing solid
     {
         cm_len = cm_full * cm_ease((float)cm_pt / (float)cs_spread());

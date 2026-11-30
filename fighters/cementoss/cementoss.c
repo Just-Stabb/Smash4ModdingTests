@@ -1791,6 +1791,7 @@ void func_82()
     cem_jsq_frame();       // Cementoss v2.5: forward air kept from the jumpsquat (bug 39)
     cem_wr_frame();        // Cementoss v2.6: into the wall run; a wall jump's momentum
     cem_v30_frame();       // Cementoss v3.0: the pummels' turn, the down air bounce's state
+    cem_u_frame();         // Cementoss v3.1: the stairs' cooldown and its HUD word
 }
 
 float func_83()
@@ -10029,7 +10030,7 @@ void func_488()
     {
         if (global24 & 0x4000)
         {
-            if (global18 == 0)
+            if (global18 == 0 && cem_can_u())   // Cementoss v3.1: off its cooldown only
             {
                 func_16(0x154, 0x1);
                 return;
@@ -36356,7 +36357,7 @@ void func_2241()
     global28 = cem_can_a;   // Cementoss v2: a special only with a magazine shot
     global25 = cem_can_b;
     global27 = cem_can_g;
-    global26 = 0;
+    global26 = cem_can_u;   // Cementoss v3.1: the up special only off its cooldown
     global37 = 0;
     global11 = func_79;
     global12 = func_80;
@@ -36397,7 +36398,7 @@ void func_2244()
     sv_set_mem(0x1, 0x1, 0x152, cem_a_main);    // Cementoss v2: alpha (was Mario's fireball, func_2256)
     sv_set_mem(0x1, 0x1, 0x153, cem_b_main);    // beta (was the cape, func_2259)
     sv_set_mem(0x1, 0x1, 0x155, cem_g_main);    // gamma (was F.L.U.D.D.'s start, func_2265)
-    sv_set_mem(0x1, 0x1, 0x154, func_2287);
+    sv_set_mem(0x1, 0x1, 0x154, cem_u_main);    // Cementoss v3.1: the cement stairs (was Super Jump Punch, func_2287)
     sv_set_mem(0x1, 0x1, 0x156, func_2276);
     sv_set_mem(0x1, 0x1, 0x157, cem_tech_main); // Cementoss v2: the air tech (was F.L.U.D.D.'s charge, unused since v2)
     sv_set_mem(0x1, 0x1, 0x158, cem_wr_main);  // Cementoss v2.6: the wall run (func_2272)
@@ -36408,7 +36409,7 @@ void func_2245()
     sv_set_mem(0x1, 0x2, 0x152, cem_end);       // Cementoss v2 (Mario's: func_2279, func_2280, func_2282 the pump)
     sv_set_mem(0x1, 0x2, 0x153, cem_end);
     sv_set_mem(0x1, 0x2, 0x155, cem_end);
-    sv_set_mem(0x1, 0x2, 0x154, func_2289);
+    sv_set_mem(0x1, 0x2, 0x154, cem_u_end);     // Cementoss v3.1 (func_2289)
     sv_set_mem(0x1, 0x2, 0x156, func_2285);
     sv_set_mem(0x1, 0x2, 0x157, cem_tech_end);
     sv_set_mem(0x1, 0x2, 0x158, cem_wr_end);   // Cementoss v2.6 (func_2284)
@@ -40725,7 +40726,7 @@ void cem_tech_main()
 //   his double jump not used up. A shield hit doesn't bounce.
 int cem_v30;            // v3.0 (the 128-global limit): 1 the next pummel is jab 2's, 2 a bounce owed to the JumpAerial it
                         // goes into, 4 in the bounce's JumpAerial, 8 x n: the chop's hitstop count (0 idle, 1 + the
-                        // frames counted, 63 done)
+                        // frames counted, 63 done); v3.1: 512 x the up special's cooldown frames left
 int cem_v30_get(int b)
 {
     return (cem_v30 / b) % 2;
@@ -40738,12 +40739,12 @@ void cem_v30_set(int b, int v)
 
 int cem_v30_n()
 {
-    return cem_v30 / 8;
+    return (cem_v30 / 8) % 64;
 }
 
 void cem_v30_setn(int n)
 {
-    cem_v30 = cem_v30 % 8 + 8 * n;
+    cem_v30 = cem_v30 % 8 + 8 * n + 512 * (cem_v30 / 512);
 }
 
 float cem_dair_chop() { return 14.0f; }     // the chop's first frame (Sonic's second hit; its Hit_Reset)
@@ -40824,4 +40825,261 @@ void cem_v30_frame()
         WorkModule(0x19, 0x1f00000e);
         WorkModule(0x19, 0x1f00000f);
     }
+}
+
+// ===================================================================
+// ---- v3.1 (the user): up special = cement stairs (fighters/cementoss/design.md; README "v3.1"). Status 0x154.
+// - Start: MHUR's special action (sp000_SpecialAction0, its montage x2 speed: motion 0x221 ground / 0x225 air, 49
+//   frames) from frame 0, the stairs made at once (its projectile notify is at 0): a cemslab article with code 6 (the
+//   stairs' own mode in cemslab.c), its base under his feet, rising cem_u_angle() degrees his way.
+// - Held through the start (to MHUR's AN_ReturnToNormal, frame cem_u_start()): the ride. His walk (WalkFast, rate 1)
+//   while the stairs' belt carries him (and everyone else standing on them: the executable's ramp belt, cem9) at
+//   cem_stairs_push() a frame along them; off the stairs (still at their foot) his own ground speed takes him on. Stick
+//   up / down: up / down the stairs (he turns to face the way; the belt reverses). The stairs build while held, at the
+//   belt's speed, cem_u_build_max() frames at most.
+// - Released in the start: cem_u_more() more frames of building (a few steps), then it ends at the start's cancel.
+// - The end: on the ground cem_u_lag() frames, then Wait; in the air Fall (not special fall: the user's "act out of it
+//   quickly"). The stairs stop (no belt), stay cem_stairs_stay() frames, then crumble (cemslab.c).
+// - Cooldown cem_u_cool() frames (14 s) from the move's end (status end); up special does nothing while it runs. On his
+//   HUD's 4th entry (CEM_HUD_U, 0x0F0003E5: 64 x the part left).
+// State: cem_ph (0 start, 1 ride, 2 end), cem_t (frames in the move), cem_u (packed below), cem_v30 / 512 (cooldown).
+// The stairs article reads his VAR_27 every frame: 100 + 1 (building) + 2 x direction (1 up, 2 down); 100 alone =
+// stopped (values under 100 are a spawn's parameter: ignored)
+int cem_u;              // v3.1: frames of building + 256 x (1 released) + 512 x direction (1 up, 2 down) + 2048 x
+                        // (1 the stairs rise to the left)
+int cem_u_start() { return 24; }        // AN_ReturnToNormal 0.778 s clip -> real 0.406 s (x2 from 0.033 s) -> 24
+int cem_u_len() { return 49; }          // the montage's whole: 0.817 s real
+int cem_u_build_max() { return 120; }   // 2 s (the user's default)
+int cem_u_more() { return 15; }         // released in the start: three steps' building
+int cem_u_lag() { return 5; }           // the ground end lag (the user's default)
+int cem_u_cool() { return 840; }        // 14 s
+float cem_u_angle() { return 40.0f; }
+float cem_stairs_push() { return 1.1f; }  // the belt (and his ride, and the building): his walk speed a frame, along
+                                          // the stairs (cemslab.c cs_belt() is the same number)
+float cem_u_air_drop() { return 0.5f; }   // in the air the stairs pass this far under his feet
+
+int cem_u_get(int unit, int mod)
+{
+    return (cem_u / unit) % mod;
+}
+
+void cem_u_set(int unit, int mod, int v)
+{
+    cem_u = cem_u - cem_u_get(unit, mod) * unit + v * unit;
+}
+
+int cem_u_cooldown()
+{
+    return cem_v30 / 512;
+}
+
+void cem_u_set_cooldown(int n)
+{
+    cem_v30 = cem_v30 % 512 + 512 * n;
+}
+
+int cem_can_u()
+{
+    return cem_u_cooldown() <= 0;
+}
+
+// the per-frame hook: the cooldown counts down outside the move; the HUD word
+void cem_u_frame()
+{
+    int c;
+    c = cem_u_cooldown();
+    if (c > 0 && global4 != 0x154)
+    {
+        c -= 1;
+        cem_u_set_cooldown(c);
+    }
+    if (global4 == 0xb1 || global4 == 0xb2)
+    {
+        cem_u_set_cooldown(0);          // a KO / respawn: ready again
+        c = 0;
+    }
+    WorkModule(0, (float)(64 * ((c * 100 + cem_u_cool() - 1) / cem_u_cool())), 0x0f0003e5);
+}
+
+float cem_u_cos() { return 0.76604444f; }
+float cem_u_sin() { return 0.64278761f; }
+
+// the stairs' state for the article (VAR_27)
+void cem_u_tell(int building, int dir)
+{
+    if (cem_pend != 0 || cem_var(24) > 0.5f)
+    {
+        return;                         // the stairs' code not taken yet: VAR_27 is still its spawn parameter
+    }
+    cem_set_var(27, (float)(100 + building + 2 * dir));
+}
+
+void cem_u_main()
+{
+    float lr;
+    float x;
+    float y;
+    cem_ph = 0;
+    cem_t = 0;
+    cem_u = 512;                        // up the stairs
+    if (PostureModuleF(0) < 0)
+    {
+        cem_u_set(2048, 2, 1);
+    }
+    cem_situation();
+    lr = PostureModuleF(0);
+    x = PostureModuleF(0x1);
+    y = PostureModuleF(0x2);
+    if (global18 == 0)
+    {
+        MotionModule(0x1, 0x221, 0, 1.0f);
+    }
+    else
+    {
+        MotionModule(0x1, 0x225, 0, 1.0f);
+        // in the air: the stairs pass cem_u_air_drop() under his feet, starting 4 behind him (he lands on them)
+        x -= 4.0f * cem_u_cos() * lr;
+        y -= cem_u_air_drop() + 4.0f * cem_u_sin();
+        KineticModule(0x11, 0x3, 0, 0);
+        cem_set_speed(0, 0);
+    }
+    cem_u_tell(1, 1);
+    if (lr > 0)
+    {
+        cem_spawn(8, 6, x, y, 1.0f);
+    }
+    else
+    {
+        cem_spawn(8, 6, x, y, 2.0f);
+    }
+    func_78(cem_u_loop);
+}
+
+// his own walk is needed only to step onto the stairs from their foot (the belt carries only who stands on them): going
+// up while his feet are less than 1 along the stairs from their base (cem_pend_x: the spawn's point, his last article)
+float cem_u_slr()
+{
+    if (cem_u_get(2048, 2))
+    {
+        return -1.0f;
+    }
+    return 1.0f;
+}
+
+int cem_u_own_walk()
+{
+    return cem_u_get(512, 4) == 1 && (PostureModuleF(0x1) - cem_pend_x) * cem_u_slr() < 1.0f;
+}
+
+void cem_u_ride_speed()
+{
+    float v;
+    v = 0;
+    if (cem_u_own_walk())
+    {
+        v = cem_stairs_push() * cem_u_cos() * PostureModuleF(0);
+    }
+    KineticModule(0x11, 0x3, v, 0);
+}
+
+int cem_u_loop()
+{
+    int b;
+    int dir;
+    float sy;
+    if (StopModule(0x1))
+    {
+        return 0;
+    }
+    cem_t += 1;
+    b = cem_u_get(1, 256);
+    dir = cem_u_get(512, 4);
+    if (ControlModule(0x2712, 0x1) == 0 && cem_u_get(256, 2) == 0)
+    {
+        cem_u_set(256, 2, 1);           // released
+        if (cem_ph == 0)
+        {
+            cem_u_set(1, 256, cem_u_build_max() - cem_u_more() < b ? b : cem_u_build_max() - cem_u_more());
+            b = cem_u_get(1, 256);
+        }
+    }
+    if (cem_ph == 0)
+    {
+        if (b < cem_u_build_max())
+        {
+            b += 1;
+            cem_u_set(1, 256, b);
+        }
+        cem_u_tell(b < cem_u_build_max(), 0);
+        if (cem_t >= cem_u_start())
+        {
+            if (cem_u_get(256, 2))
+            {
+                if (b >= cem_u_build_max())
+                {
+                    cem_u_finish();
+                    return 0x1;
+                }
+                return 0;               // (released: the last steps build, then the end)
+            }
+            cem_ph = 1;                 // the ride
+            MotionModule(0x1, 0xc, 0, 1.0f);
+            if (global18 != 0)
+            {
+                StatusModule(0x2, 0);   // onto the stairs under him (the game puts him back in the air if they aren't)
+                cem_situation();
+            }
+        }
+        return 0;
+    }
+    if (cem_ph == 1)
+    {
+        if (cem_u_get(256, 2) || global18 != 0)
+        {
+            cem_u_finish();             // released, or off the stairs into the air
+            return 0x1;
+        }
+        sy = WorkModuleF(0, 0x0f000111);
+        if (sy > 0.5f && dir != 1 || sy < -0.5f && dir != 2)
+        {
+            dir = 3 - dir;
+            cem_u_set(512, 4, dir);
+            PostureModule(0x2710);      // he turns to face the way he walks (0x2711 / 0x2712 would set left / right)
+        }
+        if (b < cem_u_build_max())
+        {
+            b += 1;
+            cem_u_set(1, 256, b);
+        }
+        cem_u_tell(b < cem_u_build_max(), dir);
+        cem_u_ride_speed();
+        return 0;
+    }
+    if (cem_t >= cem_u_lag())
+    {
+        func_16(0, 0);                  // Wait
+        return 0x1;
+    }
+    return 0;
+}
+
+// the move ends: the stairs stop; in the air Fall, on the ground cem_u_lag() frames of his wait first
+void cem_u_finish()
+{
+    cem_u_tell(0, 0);
+    KineticModule(0x11, 0x3, 0, 0);
+    if (global18 != 0)
+    {
+        func_16(0xe, 0);
+        return;
+    }
+    cem_ph = 2;
+    cem_t = 0;
+    MotionModule(0x1, 0, 0, 1.0f);      // Wait1's motion for the lag
+}
+
+void cem_u_end()
+{
+    cem_u_tell(0, 0);
+    cem_u_set_cooldown(cem_u_cool());
 }
