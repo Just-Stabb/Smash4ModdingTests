@@ -1,13 +1,17 @@
 # Rollback phase 0: the checklist
 
-Phase 0 of the rollback plan (`docs/rollback-netplay.md`) measures Cemu, tries Smash4PC, and then
-picks the host: (A) a patched Cemu or (B) the Smash4PC recompiled build. Everything runs on your PC.
-Do the parts in order. Part A uses the Cemu build you already have; B needs the new build; C is
-Smash4PC.
+Phase 0 of the rollback plan (`docs/rollback-netplay.md`) measures Cemu on your PC before the rollback
+work starts. The host is decided: **a patched Cemu** (approach A, Brawl Online's design). Smash4PC
+(approach B) is ruled out for now: its builds only run the unmodified executable, so it can't host the
+modpack's executable changes (`docs/rollback-netplay.md`, "Phase 0 decision"). There's nothing to do
+with Smash4PC.
+
+Do the parts in order. Part A uses the Cemu build you already have (patch 0001); part B needs the new
+build (patches 0001 + 0002). Part B doesn't repeat anything part A covers.
 
 Before you start, write down your PC: CPU model, RAM, GPU, Windows version.
 
-## Settings (parts A and B)
+## Settings (both parts)
 
 - **CPU mode: Single-core recompiler.** In Cemu's game list, right-click Smash 4 > Edit game profile >
   CPU > Mode. Cemu's own profile for the USA / EUR game already sets it.
@@ -92,113 +96,13 @@ Quick check: `B1_smash4_probe.log` should have a `probe 2 installed` line that s
 `single-core recompiler` and has every hook `on`, then many `[step N]` lines. If it has none, say so.
 
 What these give (0002's new lines, see `cemu/README.md` "Probe 2"):
-- the host CPU time all of Cemu's guest threads take per battle frame (the number the gate uses);
+- the host CPU time all of Cemu's guest threads take per battle frame (the main number: it sets how
+  many frames of rollback fit);
 - the same time for each thread;
 - whether a main-loop pass ever runs two logic steps;
 - which thread reads the pads;
 - what Cemu's GPU thread writes into the game's memory during a battle;
 - how long saving and restoring the battle's memory takes on your PC.
-
-## Part C: the Smash4PC spike
-
-Smash4PC (github.com/josiahg2502-glitch/Smash4PC) is a native Windows build of Smash 4, made by
-translating the game's code into C++ ahead of time. Its ready-made download is built from the
-**unmodified** executable. It refuses any other `cross_f.rpx` ("this RPX is not the executable the
-port was generated from"). So the modpack needs a build of its own, made on your PC from your
-modpack's `cross_f.rpx`.
-
-It needs Windows 10/11 (64-bit), a GPU with Vulkan 1.3 and, to build it, about 16 GB of RAM. It
-reads your Wii U dump in Cemu's layout (`code\`, `content\`, `meta\`): the game `0005000010144F00`,
-the update `0005000E10144F00` (v304) and the DLC `0005000C10144F00`. In Cemu these are under your
-MLC folder: `mlc01\usr\title\00050000\10144f00`, `...\0005000e\10144f00`, `...\0005000c\10144f00`.
-
-Keep a text file of what happens at each step. A crash's last screen or message and the step it
-happened at matter as much as the logs.
-
-**C1, get the release.** From the Releases page, download `Smash4PC-v0.1.2-Windows.zip`. Unzip it
-somewhere outside Program Files, e.g. `C:\S4PC\release`.
-
-**C2, vanilla first.** This needs a **clean** update folder whose `code\cross_f.rpx` is the
-unmodified one, with no modpack files in `content\`. Check the executable in PowerShell:
-`Get-FileHash -Algorithm SHA1 "<update folder>\code\cross_f.rpx"`. The unmodified one is
-`A4CC56D89726C480637C20BEA992A9AFE8EE9AD9`.
-- Use a backup of the update from before you modded it, or dump it again with Dumpling.
-- If you have no clean update, skip C2 and say so.
-
-Then:
-1. Run `Smash 4 PC.exe`, choose PLAY, and give it the game, clean update and DLC folders.
-2. Play one match: any two vanilla fighters on Battlefield.
-3. Press Esc for the in-game menu and turn on its frame counter. Note what it shows during the match.
-4. Quit. Copy `smash.log` (next to the program) to `C2_smash.log`.
-
-**C3, build it with the modpack's executable.** About an hour or more, mostly unattended.
-1. Install Git for Windows and Python 3 (python.org, tick "Add python.exe to PATH").
-2. Make `C:\S4PC\toolchain` and unzip three tools into it, so these exist:
-   - `C:\S4PC\toolchain\llvm-mingw\bin\clang.exe`: from github.com/mstorsjo/llvm-mingw Releases, the
-     `llvm-mingw-...-ucrt-x86_64.zip`. Rename its folder to `llvm-mingw`.
-   - `C:\S4PC\toolchain\Ninja\ninja.exe`: from github.com/ninja-build/ninja Releases, `ninja-win.zip`.
-   - `C:\S4PC\toolchain\CMake\bin\cmake.exe`: from cmake.org/download, the "Windows x64 ZIP". Rename
-     its folder to `CMake`.
-3. In PowerShell:
-   ```
-   cd C:\S4PC
-   git clone https://github.com/josiahg2502-glitch/Smash4PC upstream
-   cd upstream
-   git checkout f145e7fc14d0be2caf712cc4080f9deb3e7ab6aa
-   mkdir third_party\stb
-   $stb = "https://raw.githubusercontent.com/nothings/stb/f58f558c120e9b32c217290b80bad1a0729fbb2c"
-   Invoke-WebRequest "$stb/stb_image.h" -OutFile third_party\stb\stb_image.h
-   Invoke-WebRequest "$stb/stb_truetype.h" -OutFile third_party\stb\stb_truetype.h
-   cd C:\S4PC
-   ```
-   The `stb` lines work around a missing folder that breaks fresh builds (their issue #11).
-4. Copy the modpack's executable (the `code\cross_f.rpx` Cemu loads, in your update folder) to
-   `C:\S4PC\modpack_cross_f.rpx`. Note its SHA1 (`Get-FileHash` as above).
-5. Build (`-BaseRpx none` skips the optional v1.0 build):
-   ```
-   powershell -ExecutionPolicy Bypass -File .\upstream\tools\windows\build-smash.ps1 -Rpx C:\S4PC\modpack_cross_f.rpx -BaseRpx none *>&1 | Tee-Object C:\S4PC\C3_build.log
-   ```
-   It fetches and builds its libraries, builds the translator, translates the executable, and
-   compiles it. The result is in `C:\S4PC\Play`: `smash.exe`, `smash-compat.exe` and the launcher
-   `Smash 4 PC.exe`. If it stops with an error, the end of `C3_build.log` says where. The translator's
-   step (lines with `entries:` and `rpx sha256`) matters most: that's where the modpack's extra code
-   is read.
-   - Never share or upload `C:\S4PC\generated` or the built programs: they contain the game's code.
-
-**C4, run the modpack.** Run it from a command prompt, so the folders are exactly the ones Cemu uses:
-
-```
-cd /d C:\S4PC\Play
-set SMASH_LOG=C:\S4PC\C4_smash.log
-smash.exe --dlc "<DLC folder>" "<your modded update folder>" "<game folder>"
-```
-
-- The update folder must be the one holding the modpack's `cross_f.rpx` (step 4).
-- If your modpack's data isn't inside that update folder, add `--mod "<that folder>"` before the
-  other folders. That's the case for a Cemu graphic pack or an SDCafiine-style folder: give the folder
-  that holds `content\`.
-
-**C5, one match.**
-1. Smash mode, 2 minutes, you against one CPU, the same added fighter as A1 on the Minecraft World
-   stage. Turn on the frame counter (Esc).
-2. Note how far it gets:
-   - Does the title screen come up?
-   - Are the added fighters and the stage on the select screens?
-   - Does the match load, and play to the end?
-   - Results screen?
-3. Compare it with Cemu: the fighter's model and effects, the stage, menus, sounds. Take a screenshot
-   or a short clip of anything that looks wrong or different.
-
-**Optional: frame times for both programs.** Download PresentMon (the console `PresentMon-...-x64.exe`)
-from github.com/GameTechDev/PresentMon Releases. During a match, in a command prompt run as
-administrator:
-
-```
-PresentMon-...-x64.exe --process_name smash.exe --output_file C:\S4PC\C5_presentmon.csv --timed 60 --terminate_after_timed
-```
-
-(`--process_name Cemu.exe` and `B1_presentmon.csv` for Cemu.) It records 60 seconds of frame times.
-Also note smash.exe's CPU % in Task Manager > Details during the match.
 
 ## What to send back
 
@@ -206,16 +110,19 @@ Also note smash.exe's CPU % in Task Manager > Details during the match.
 |---|---|
 | your PC | CPU model, RAM, GPU, Windows version; Cemu's CPU mode; the graphic packs that were on |
 | A | `A1_smash4_probe.log`, `A1_log.txt`, `A2_...`, `A3_...` (6 files); the fighter and stage you used |
-| B | `B1_smash4_probe.log`, `B1_log.txt`, `B2_...` (4 files); whether you needed `CEMU_SMASH4_SNAP=0`; `B1_presentmon.csv` if made |
-| C2 | `C2_smash.log`; what the frame counter showed; or "skipped: no clean update" |
-| C3 | the SHA1 of the modpack's `cross_f.rpx`; whether the build finished; if not, `C3_build.log` (or its last 100 lines) |
-| C4 / C5 | `C4_smash.log`; how far it got (the list in C5); the frame counter; screenshots / clips; `C5_presentmon.csv` and the CPU % if made |
+| B | `B1_smash4_probe.log`, `B1_log.txt`, `B2_...` (4 files); whether you needed `CEMU_SMASH4_SNAP=0` |
 
+You can send part A's files as soon as you have them; part B can follow when the new build is ready.
 If something fails part-way, send what you have and say where it stopped. A failure is a result too.
 
-## How the results decide
+## What the results decide
 
-The full rule is in `docs/rollback-netplay.md`, "Phase 0: how the results decide". In short:
-- Cemu stays the host (A) unless its CPU time per battle frame (B1's `guest threads` average) is over
-  about 8 ms **and** Smash4PC builds, runs the modpack, and plays C5's match correctly.
-- If Cemu is too slow and Smash4PC can't run the modpack, we stop and rethink.
+The full rule is in `docs/rollback-netplay.md`, "Phase 0: what the results decide". In short:
+- The main number is B1's CPU time per battle frame (the `guest threads` average in the `[step N]`
+  lines). Under about 5 ms, rollback in Cemu has room for 2 or more frames, and phase 1 starts.
+- 5-8 ms: it works with fewer rollback frames (more input delay online), and we look for savings
+  first.
+- Over about 8 ms (one frame of rollback or less), or if the game can't hold 60 in single-core mode,
+  we stop and rethink with you before building anything.
+- The other lines (threads, input reads, GPU writes, memory) shape phases 1-3. A2 vs A3 is the first
+  look at determinism.

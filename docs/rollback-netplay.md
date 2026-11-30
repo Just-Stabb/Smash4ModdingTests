@@ -229,6 +229,9 @@ against (B).**
 - **Borrow from Ember:** its loop rules and two-level desync checks.
 - **Borrow from OpenSmash:** dirty pages through write watch, the input tape keyed by battle frame, and its input-delay
   rule.
+- **Update (2026-11-30, phase 0): (B) is ruled out for now and (A) goes ahead.** Smash4PC only runs the
+  executable it was built from (the user's test; "Phase 0 decision" below), so it can't host the modpack. The gate
+  below is kept for the record.
 - **The gate.** A cheap spike in phase 0 decides whether (B) should replace (A) as the host:
   - Measure Cemu's re-run cost per battle frame on the user's PC.
   - Try Smash4PC with the modpack's executable.
@@ -239,7 +242,7 @@ against (B).**
 
 | phase | what | size |
 |---|---|---|
-| 0 | **Measure and decide.** (1) Run probe 0001 on the user's PC (written, compile-checked). Add to it: CPU time per battle frame for each guest thread; which thread calls each pad read; whether the main loop ever runs two logic steps in one pass; Latte's writes into guest memory during a battle; snapshot save / restore timing (probe 2, patch 0002: written, compile-checked). (2) Smash4PC spike: its v304 is our v288 (same `cross_f.rpx`); build it with the modpack's RPX; boot; one match with an added fighter and the Minecraft stage; frame CPU time. (3) Gate (A) / (B). The user's checklist: `docs/rollback-phase0.md`. **Status: waiting on the user's runs** (below). | 1-2 wk |
+| 0 | **Measure and decide.** (1) Run probe 0001 on the user's PC (written, compile-checked). Add to it: CPU time per battle frame for each guest thread; which thread calls each pad read; whether the main loop ever runs two logic steps in one pass; Latte's writes into guest memory during a battle; snapshot save / restore timing (probe 2, patch 0002: written, compile-checked). (2) Smash4PC spike: **done, (B) ruled out for now** (it runs only the unmodified executable; "Phase 0 decision" below). (3) Measure whether (A) fits: the user's checklist `docs/rollback-phase0.md`. **Status: waiting on the user's Cemu runs** (below). | 1-2 wk |
 | 1 | **Determinism.** Forced battle seed and clock seed; the clock-based caves (biome, monsters) take the netplay seed; a battle-only virtual guest clock (`PPCInterpreter_getMainCoreCycleCounter` and alarms advance by frame count); one logic step per loop pass. Frame-anchored input at the three pad reads; the match starts at the first simulation frame behind a barrier. Test: the same input tape on two PCs, compared by a per-frame gameplay checksum, not just the RNG. | 2-4 wk |
 | 2 | **Snapshot / restore and the harness.** Region set as data: heaps by name from `MEMCreateExpHeapEx`; RPX .data/.bss; cave data areas from the patch tools' claimed regions; the update thread's stack above the loop; the main thread's registers at the loop top. Exclusions only by proof: GX2 command-buffer rings, OS objects, stdio, sound. Dirty tracking through write watch / page protection on MEM2 (MEM1 compared in full). A headless harness mode the user can run: a sync test (restore N back every frame), a misprediction test, and a no-rollback ground truth, each logging checksums, pass logs and the first differing bytes. | 4-8 wk |
 | 3 | **Re-run path.** Re-run frames run all guest code; Latte completes sync and timestamp work deterministically but skips draws for non-presented frames, if proven safe; Cemu's AX frame tick is held during re-runs; nus3 sound de-dup or stop hooks. Measure k frames per 16.7 ms. | 3-5 wk |
@@ -317,28 +320,60 @@ Replaced by the revised phase plan above.
     executables (all `mflr r0`); the probe also accepts `stwu r1` and a cave's `b` there.
   - Not done: a full build (no room here) or a run (no Windows, no game). The Actions workflow builds it. Part B of
     the checklist runs it.
-- **Smash4PC** (read 2026-11-30, `main` at f145e7f, release v0.1.2):
-  - Releases: prebuilt Windows zips exist, but they are built from the unmodified v304 `cross_f.rpx`. The runtime
-    refuses any RPX whose SHA-256 differs from the one it was translated from (`runtime/src/loader.cpp`: "this RPX is
-    not the executable the port was generated from").
-  - The modpack therefore needs a local build, `tools/windows/build-smash.ps1 -Rpx <modpack cross_f.rpx>`. It needs
-    Python, Git, ~16 GB RAM and a `toolchain\` folder with llvm-mingw, Ninja and CMake. The script runs the
-    translator with `--any-rpx`, which skips its built-in hash check. That check names a Tekken Tag 2 executable, and
-    the mid-function hooks keyed to it are off for any other RPX.
-  - A fresh clone needs `third_party/stb` added by hand (their issue #11).
-  - The `smash` target links no game-code overrides: only `smash_main` / `smash_logo` / `smash_overlay`. The Tekken
-    port's title code (`runtime/src/title/*`, overrides at fixed addresses) belongs to the separate `ttt2` target. So
-    the modpack's changed functions aren't overridden behind its back. Not checked: the shared `cafe_runtime` library.
-  - Game files: the Cemu layout. `smash.exe [--mod DIR]... [--dlc DIR] UPDATE BASE`: `--mod` layers a folder's
-    `content\` (and `code\`) over the game; `SMASH_LOG` names the log file (otherwise `smash.log`).
-  - Readouts: a frame counter in the in-game menu (Esc), and nothing for CPU time per frame. PresentMon and Task
-    Manager stand in.
-  - Open issues include crashes / hangs entering a match (#8, #9, #13).
-  - Not known until the user builds it: whether the translator accepts the modpack's grown `.text` (data among the
-    caves), and whether the caves run correctly when translated. A cave that rewrote code at run time would not.
-  - Spike steps: checklist part C.
+- **Smash4PC:** ruled out for now (below).
 
-### Phase 0: how the results decide
+### Phase 0 decision (2026-11-30): (A), the Cemu patch
+
+**(B) via Smash4PC is ruled out for now.** It can't host the modpack's executable changes. Re-opening it would mean
+recompiling our own RPX with its toolchain: in effect a fork, and a project of its own.
+
+- **The user's test.** The Smash4PC release refuses the modpack's `cross_f.rpx` and only runs the unmodified v304
+  one.
+- **Why (source read 2026-11-30, `main` at f145e7f, v0.1.2).** Smash4PC is ahead-of-time: the release's `smash.exe`
+  *is* the vanilla executable's code, translated to C++ and compiled. At start-up `runtime/src/loader.cpp` hashes
+  the RPX it finds (SHA-256). It stops with "this RPX is not the executable the port was generated from" unless the
+  hash equals the one the translator stamped into the build (`cafe_program_info.rpx_sha256`). Bypassing the check
+  would run the vanilla code over our data: our patched words and caves would never run. It is not a version or
+  title check, and not a size check.
+- **Its mods are data only.** `content\` mods (Sm4shExplorer packs, SDCafiine folders, Cemu graphic packs' content)
+  are layered over the game's files (`--mod`). A mod's `code\cross_f.rpx` would only meet the same hash check. Its
+  README says nothing about executable patches, and Cemu graphic packs' `patches.txt` code patches have no
+  equivalent there.
+- **The modpack's executable changes are all in its RPX.** The installed `cross_f.rpx` (`INSTALL_TO_code`) carries
+  them:
+  - the patched words;
+  - `.text` grown to the code region's end, with the caves and their run-time data in it;
+  - the raised `textSize`;
+  - the moved relocations.
+
+  Sm4shCloneTool's Aroma plugin and Cemu graphic pack are alternative deliveries of the same patch, not extra layers
+  (`docs/sm4shclonetool.md` 1.5). No cave writes code at run time (no `icbi` / `ICInvalidateRange` in the tools).
+- **What re-opening (B) would take.** A local recompile is mechanically possible: `tools/windows/build-smash.ps1
+  -Rpx <our cross_f.rpx>` runs the translator with `--any-rpx`. That flag skips its own hash check, which names
+  Tekken Tag 2's executable, and turns off the hooks keyed to it. The build needs a Windows toolchain (llvm-mingw,
+  Ninja, CMake, Python) and ~16 GB RAM, and has to run again on every player's PC for every executable release. It
+  is untried on a modified executable and has concrete risks:
+  - **Stripped symbols.** Smash 4's RPX has 832 function symbols, only one of them sized. Every body is found from
+    gaps, `bl` targets and relocations.
+  - **Unreachable caves.** A cave reached only through a pointer we wrote into data (a vtable entry, e.g.
+    `tools/trait_badge_test.py`'s panel hook) carries no relocation. The translator doesn't make it an entry, and an
+    indirect call into it fails at run time.
+  - **Data in the grown `.text`.** The marker block, `ACC_CACHE`, `THREADS` and the caves' tables sit among the
+    code.
+  - **Visuals.** A new renderer that has never drawn the modpack's custom effects.
+  - **Rollback on top.** Rollback would still have to be added to a young runtime with truly parallel guest
+    threads.
+
+  The earlier gate (R over ~8 ms *and* Smash4PC running the modpack) can't open (B) as it stands.
+
+**Phase 0 goes ahead with (A).** Brawl Online's design, as planned above. The checklist keeps only the Cemu probe
+sessions:
+- part A, with the 0001 build the user already has;
+- part B, with the new 0001 + 0002 build.
+
+### Phase 0: what the results decide
+
+With (B) off the table, the measurements decide whether (A) proceeds as planned, needs changes, or needs a rethink.
 
 **R**, the re-run cost of one battle frame in Cemu, is B1's `[step N] 60 steps: ... guest threads C / D ms` line:
 - Average C over the match, leaving out the first 600 steps (Cemu's recompiler is still translating new code then).
@@ -357,40 +392,34 @@ Replaced by the revised phase plan above.
 | 5 ms | 2 |
 | 8 ms | 1 |
 
-**The gate (as planned).**
-- **Pick (B)** only if R is over about 8 ms (k <= 1) **and** Smash4PC runs the modpack correctly.
-- **Otherwise stay on (A).**
-- Smash4PC runs it correctly when, in checklist part C:
-  - it builds from the modpack's `cross_f.rpx`;
-  - it boots to the title screen;
-  - the added fighters and the Minecraft World stage are on the select screens;
-  - C5's match plays to the end without a crash or hang;
-  - the fighter's model and effects and the stage look like they do in Cemu;
-  - it holds 60.
-- Between 5 and 8 ms is a judgement call. It means 1-2 frames of rollback, so more input delay online. Stay on (A)
-  unless Smash4PC passes cleanly and the players' connections need more rollback than (A) gives.
-- If B1's average wall time per step is over 16.7 ms in single-core mode (the game slows down), (A) fails outright,
-  whatever C is.
+**What R decides.**
+- **R up to ~5 ms (k >= 2):** (A) as planned; phase 1 starts.
+- **5-8 ms:** (A) works with 1-2 frames of rollback and more input delay online. Before phase 1, look for savings:
+  - which threads the re-run really needs (the per-thread lines);
+  - restoring only the dirty pages;
+  - skipping host GPU work in re-runs.
+- **Over ~8 ms (k <= 1), or B1's average wall time per step over 16.7 ms in single-core mode (the game slows
+  down):** stop and rethink with the user (below).
 
 **What each line tells us.**
 
 | line | what it shows | how it changes the plan |
 |---|---|---|
-| `[step N] 60 steps: ... guest threads C / D` | R (above) | the gate |
+| `[step N] 60 steps: ... guest threads C / D` | R (above) | how much rollback fits |
 | `per thread over the last 600 steps` | which threads cost time each frame | if threads other than the logic step's (`core0_scene_render`, the ACMD threads, sound) take a large share, all of them must be in the re-run and the snapshot; with one dominant thread, Brawl Online's one-thread model fits |
 | `steps per VPADRead(0) / per swap` histograms and `K logic steps since the last ...` | whether a main-loop pass ever runs 0 or 2+ logic steps | all in the `1:` column: phase 1's "one step per pass" is already true. 2+ under load: phase 1 must force one step per pass (Brawl Online did) |
 | `pad VPADRead / KPADReadEx / HPADRead ... the logic step's thread / NOT` | whether input is read on the loop's thread | on it: inputs can be fed at the read. NOT on it: the read races the loop (Brawl Online's rare desync), and inputs must be anchored to the battle frame (phase 1) |
-| `gpu writes KIND` | what Latte writes into guest memory during a battle, and where | timestamps, fences, semaphores, register shadows and the flip counter in GX2 / OS memory: kept out of the snapshot or made deterministic (phase 3). STRMOUT_DATA, TEX_READBACK or SURFACE_* inside the battle's written blocks: the GPU feeds game state, and re-runs must complete that GPU work deterministically. Much harder in Cemu, and a point for (B) |
+| `gpu writes KIND` | what Latte writes into guest memory during a battle, and where | timestamps, fences, semaphores, register shadows and the flip counter in GX2 / OS memory: kept out of the snapshot or made deterministic (phase 3). STRMOUT_DATA, TEX_READBACK or SURFACE_* inside the battle's written blocks: the GPU feeds game state, and re-runs must complete that GPU work deterministically (a larger phase 3) |
 | `snapshot timing` | save / restore time of the whole written region on this PC | a few ms or less: plain copies are fine for phase 2's first cut. Tens of ms: dirty tracking is required from the start |
 | `1-frame dirty` | how much memory one frame writes, and its copy time | this sets S. Over ~2 ms per frame: S eats the budget, so a finer region set or tracking is needed |
-| 0001's `rng0 / rng1` in A2 vs A3 | whether a fixed-seed CPU match repeats | equal: a good start for phase 1. Different: note the first differing read and the `time reads` near it. This sizes phase 1 (virtual clock), and is not a reason to switch |
+| 0001's `rng0 / rng1` in A2 vs A3 | whether a fixed-seed CPU match repeats | equal: a good start for phase 1. Different: note the first differing read and the `time reads` near it. This sizes phase 1 (virtual clock) |
 
-**Stop and rethink** (no switch to (B) by default) when:
-- R is over 8 ms and Smash4PC fails part C: neither host clears the gate. The options then (we choose with the
-  user):
+**Stop and rethink** (with the user, before phase 1) when:
+- R is over ~8 ms, or the game can't hold 60 in single-core mode. Options:
   - delay-based lockstep in Cemu instead of rollback;
   - rollback with a 1-frame window and more input delay;
-  - fixing Smash4PC for the modpack ourselves (weeks, on a project we don't control).
+  - making the re-run cheaper (fewer threads re-run, host GPU work skipped);
+  - (B) re-opened as our own recompile of the modpack's RPX (above), knowing its cost.
 - The GPU writes game state every frame (above) **and** R is borderline. (A)'s cost grows by a deterministic-GPU
   project.
 - The battle-written region is most of MEM2 (over ~600 MiB), or one frame dirties more than ~32 MiB. The region-set
@@ -401,7 +430,7 @@ Replaced by the revised phase plan above.
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
-  Smash 4 in Cemu's single-core mode is unmeasured. Phase 0 measures it, and the gate moves to (B) if it is too slow.
+  Smash 4 in Cemu's single-core mode is unmeasured. Phase 0 measures it. With (B) ruled out, too slow means a rethink (phase 0 decision).
 - **Missing state.** It only shows up as a desync (Brawl Online: 21 versions of its region set). Mitigations: start
   generous, use the ground-truth and misprediction tests, keep pass logs, and require caves to declare their state.
 - **Partial OS / GPU restores hang the game** (Brawl Online: OS, pad and audio state; a GX FIFO tail). GX2 rings and OS
