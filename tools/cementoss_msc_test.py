@@ -2595,6 +2595,80 @@ def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=Fa
     return vm, g, trace
 
 
+def v33_tests(path, check):
+    """v3.3: the forward air buffered out of a ground attack (its last 8 frames before the cancel / end) and hovering"""
+    class G(V2Game):
+        def __init__(self):
+            V2Game.__init__(self)
+            self.frame, self.press, self.aerial, self.jump, self.cancel, self.ended, self.mkind = 0.0, 0, 0, 0, 0, 0, 0
+            self.poses = []
+
+        def sys(self, sid, a):
+            if sid == 0xE:
+                if a[:2] == [0x2710, 0]:
+                    return self.press
+                if a[:1] == [0x10]:
+                    return self.aerial
+                if a[:2] == [0x2712, 2]:
+                    return self.jump
+                return 0
+            if sid == 0x23 and a[:1] == [0x2713]:
+                return self.cancel
+            if sid == 0x13 and a == [0x1]:
+                return f2i(self.frame)
+            if sid == 0x12 and a == [0x2712]:
+                return self.ended
+            if sid == 0x16 and a[:2] == [0x6, 0x11000002]:
+                return self.mkind
+            if sid == 0x14 and a[:1] == [0x3]:
+                self.poses.append(tuple(round(i2f(v), 3) for v in a[1:3]))
+            return V2Game.sys(self, sid, a)
+
+    def attack(press_at, cancel_at=30, length=40, jump=True, aerial=2):
+        vm, _g = v2_vm(path)
+        vm.game = g = G()
+        vm.g[4], vm.g[18] = 0x28, 0
+        g.vars[0x0F000000], g.vars[0x0F000001] = 5.0, 0.0
+        for f in range(length + 1):
+            g.frame = float(f)
+            g.press = int(f == press_at)
+            g.aerial, g.jump = aerial, int(jump)
+            g.cancel = int(f >= cancel_at)
+            g.ended = int(f >= length)
+            vm.F('cem_jsq_frame')
+            if vm.changes:
+                return vm, g, f
+        return vm, g, None
+    for press, want in ((29, 30), (22, 30), (21, None), (10, None), (30, 30)):
+        vm, g, fired = attack(press)
+        ok = fired == want and (want is None or (vm.changes[-1][0] == 0x34 and vm.G('cem_fair_hov') == 1 and
+                                                  vm.G('cem_fair_jsq') == 2 and g.poses[-1:] == [(5.0, 2.0)]))
+        check(ok, 'v3.3 forward air pressed on frame %d of a ground attack (cancel at 30): %s (AttackAir %s, lifted 2: %s)'
+              % (press, 'out at the cancel' if want else 'forgotten (more than 8 frames before it)', fired, g.poses[-1:]))
+    vm, g, fired = attack(36, cancel_at=99, length=40)
+    check(fired == 40, 'v3.3 a ground attack with no cancel window: out when its motion ends (%s)' % fired)
+    vm, g, fired = attack(29, jump=False)
+    check(fired is None, 'v3.3 the attack button forward without a jump: no forward air (the jab / tilt as usual)')
+    vm, g, fired = attack(29, aerial=1)
+    check(fired is None, 'v3.3 the aerial choice not forward: not kept')
+    # hovering: a forward air started near the ground (the line test finds a floor within 6 under him)
+    for floor, want in ((True, 1), (False, 0)):
+        vm, g = v2_vm(path)
+        vm.game = g2 = G()
+        g2.floor = floor
+        g2.mkind, g2.frame = 0x69, 0.0
+        vm.g[4], vm.g[18] = 0x34, 2
+        vm.F('cem_jsq_frame')
+        check(vm.G('cem_fair_hov') == want, 'v3.3 forward air started %s the ground: hovering %d'
+              % ('within 6 of' if floor else 'high above', vm.G('cem_fair_hov')))
+    vm.SET('cem_fair_hov', 1)
+    vm.game.energy[1] = [0.0, -1.2]
+    vm.game.mkind = 0x69
+    vm.F('cem_fair_stay')
+    check(abs(vm.game.energy[1][1]) < 1e-6, 'v3.3 hovering forward air in the air: its fall held at 0 (%s)'
+          % vm.game.energy[1])
+
+
 def v31_tests(path, check, arts_dir=None):
     fns, gls = names_of(SRC)
     # the start: the stairs (cemslab, code 6) at his feet his way, MHUR's special action (0x221 ground / 0x225 air)
@@ -2842,6 +2916,7 @@ def main():
     support_tests(os.path.dirname(path), check, sys.argv[4] if len(sys.argv) > 4 else None)
     v30_tests(path, check, os.path.join(os.path.dirname(os.path.dirname(path)), 'animcmd', 'body', 'game.bin'))
     v31_tests(path, check, os.path.dirname(path))
+    v33_tests(path, check)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
 

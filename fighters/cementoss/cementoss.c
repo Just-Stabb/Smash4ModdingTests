@@ -38342,9 +38342,13 @@ int cem_fair_stay()
             KineticModule(0, 0);
             GroundModule(0x2710, 0x5);
         }
+        if (cem_fair_hov)
+        {
+            KineticModule(0x11, 0x1, 0);        // v3.3: hovering: no fall
+        }
         return 0;
     }
-    if (MotionModuleF(0x1) >= cem_fair_land())
+    if (MotionModuleF(0x1) >= cem_fair_land() && cem_fair_hov == 0)
     {
         return 0;                       // landing as usual
     }
@@ -38369,10 +38373,95 @@ int cem_fair_stay()
 // button gives air melee 1 as soon as he is off the ground): an attack press during JumpSquat (0xA) the game reads as
 // forward air (v2.6.1; was: any with the stick not up) is kept; on his first frame of Jump (0xB) in the
 // air, AttackAir (0x34) with the forward air (func_311 gives 0x69 once). Any other status in between drops it
-int cem_fair_jsq;       // 1 kept in the jumpsquat, 2 the next AttackAir's motion forced to the forward air
+int cem_fair_jsq;       // 1 kept in the jumpsquat, 2 the next AttackAir's motion forced to the forward air; v3.3: 3 + 4
+                        // x the attack's frame it was pressed on: kept from a ground attack
+// ---- v3.3 (the user): forward air "bufferable out of any grounded attack ... remembered, but only a few frames before
+// the end": a forward-air input (the attack button / C-stick with the game's aerial choice forward, ControlModule 0x10
+// = 2, and a jump: the jump button held or the stick up, tap jump) during a ground attack (statuses 0x25 - 0x33) is kept
+// while it is no more than cem_fair_buf() frames old; when the attack reaches its cancel window (CancelModule 0x2713) or
+// its motion ends, a kept one comes out: the forward air at once, cem_fair_lift() off the ground, hovering. And a
+// forward air started within cem_fair_low() of the ground hovers too: no fall (its vertical speed held at 0) and no
+// landing lag (on the ground it goes on to its end, then Wait); after it he falls / stands as usual
+int cem_fair_buf() { return 8; }
+float cem_fair_low() { return 6.0f; }
+float cem_fair_lift() { return 2.0f; }
+int cem_fair_hov;       // 1 while the forward air hovers
+
+int cem_wr_lt(float x0, float y0, float x1, float y1)      // the stage's solid lines between two points (world)
+{
+    WorkModule(0, x0, 0x0f0003d0);
+    WorkModule(0, y0, 0x0f0003d1);
+    WorkModule(0, x1, 0x0f0003d2);
+    WorkModule(0, y1, 0x0f0003d3);
+    WorkModule(0, 1.0f, 0x0f0003d4);
+    return WorkModuleF(0, 0x0f0003d4) > 0.5f;
+}
+
+int cem_fair_input()
+{
+    if (ControlModule(0x2710, 0) == 0 || ControlModule(0x10) != 0x2)
+    {
+        return 0;
+    }
+    return ControlModule(0x2712, 0x2) || WorkModuleF(0, 0x0f000111) > 0.7f;
+}
+
+int cem_fair_near_ground()
+{
+    float x;
+    float y;
+    x = WorkModuleF(0, 0x0f000000);
+    y = WorkModuleF(0, 0x0f000001);
+    return cem_wr_lt(x, y + 0.5f, x, y - cem_fair_low());
+}
+
+void cem_fair_buffer()
+{
+    float x;
+    float y;
+    int f;
+    f = (int)MotionModuleF(0x1);
+    if (cem_fair_input())
+    {
+        cem_fair_jsq = 3 + 4 * f;
+    }
+    if (cem_fair_jsq % 4 == 3 && f - cem_fair_jsq / 4 > cem_fair_buf())
+    {
+        cem_fair_jsq = 0;               // too old: forgotten
+    }
+    if (cem_fair_jsq % 4 == 3 && (CancelModule(0x2713) == 0x1 || MotionModule(0x2712) == 0x1))
+    {
+        cem_fair_jsq = 2;
+        cem_fair_hov = 1;
+        x = WorkModuleF(0, 0x0f000000);
+        y = WorkModuleF(0, 0x0f000001);
+        func_20(0x2);
+        GroundModule(0x2710, 0x5);
+        PostureModule(0x3, x, y + cem_fair_lift(), 0);
+        func_16(0x34, 0);
+    }
+}
 
 void cem_jsq_frame()
 {
+    if (global4 != 0x34)
+    {
+        cem_fair_hov = 0;
+    }
+    else if (cem_fair_hov == 0 && MotionModuleF(0x1) < 1.0f && WorkModule(0x6, 0x11000002) == 0x69 && global18 == 0x2 &&
+             cem_fair_near_ground())
+    {
+        cem_fair_hov = 1;               // a forward air started low: it hovers
+    }
+    if (global18 == 0 && global4 >= 0x25 && global4 <= 0x33)
+    {
+        cem_fair_buffer();
+        return;
+    }
+    if (cem_fair_jsq % 4 == 3)
+    {
+        cem_fair_jsq = 0;
+    }
     if (global4 == 0xa)
     {
         if (ControlModule(0x2710, 0) && ControlModule(0x10) == 0x2)
@@ -38392,7 +38481,7 @@ void cem_jsq_frame()
         }
         return;
     }
-    if (global4 != 0x34 && global4 != 0xb)
+    if (global4 != 0x34 && global4 != 0xb && cem_fair_jsq != 2)
     {
         cem_fair_jsq = 0;
     }
@@ -38431,15 +38520,6 @@ float cem_wr_sign() { return 1.0f; }    // the pitch's sign (ModelModule's rotat
 float cem_wr_floor() { return 0.4995f; } // a floor: a normal's Y from cos 60 (Ch000 ActionParam.json MovableFloorDegrees
                                         // 60; a wall: MovableWallDegrees_Max / Min +-30 from upright)
 
-int cem_wr_lt(float x0, float y0, float x1, float y1)      // the stage's solid lines between two points (world)
-{
-    WorkModule(0, x0, 0x0f0003d0);
-    WorkModule(0, y0, 0x0f0003d1);
-    WorkModule(0, x1, 0x0f0003d2);
-    WorkModule(0, y1, 0x0f0003d3);
-    WorkModule(0, 1.0f, 0x0f0003d4);
-    return WorkModuleF(0, 0x0f0003d4) > 0.5f;
-}
 
 void cem_wr_take()                      // P and N from the last line test
 {
