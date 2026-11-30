@@ -598,6 +598,11 @@ cemslab0 -> cemslab/FitCementossCemslabL1.omo
 cemslab1 -> cemslab/FitCementossCemslabL2.omo
 cemslab2 -> cemslab/FitCementossCemslabL3.omo
 cemslab3 -> cemslab/FitCementossCemslabL1.omo
+// v3.0: nine normals from other fighters (tools/cementoss_borrow.py) on Mario's slots and names, and one new script: the
+// second pummel (Peach's jab 2) on motion kind 0x5B, Mario's angled-down forward tilt (he has no forward tilt, so
+// nothing else plays it): its motion.mtable entry named CatchAttack2, its animation the slot's own file
+CatchAttack2
+CatchAttack2 -> body/FitMarioBodyMainC01AttackS3Lw.omo
 
 // ---- Greninja (gekkouga)
 // Clones v1 (fighters/gekkouga/README.md): the clone article (weapon kind 0x1A1, folder "clone": script/animcmd/weapon/clone)

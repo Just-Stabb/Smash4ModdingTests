@@ -784,6 +784,26 @@ def _line(img, a, b, col):
             img[y, x] = col
 
 
+def live_hitboxes(sc, f):
+    """the hitboxes out at frame f of a game script (FRAME / WAIT / Remove_All_Hitboxes, by ID): [(command, launches up
+    (angle < 180: drawn blue; the rest orange))]"""
+    t, out = 0.0, {}
+    for c in sc:
+        n = c.name
+        if n == 'FRAME':
+            t = float(c.params[0])
+        elif n == 'WAIT':
+            t += float(c.params[0])
+        if t > f:
+            break
+        if n == 'Remove_All_Hitboxes':
+            out = {}
+        elif n.lower() in HIT_CMDS_L:
+            syn = c.info['syntax']
+            out[int(c.params[syn.index('ID')])] = (c, int(c.params[syn.index('Angle')]) < 180)
+    return list(out.values())
+
+
 def sheet(a):
     """KEY@f1,f2,... rows: his model posed by the built pac (the game's side camera, facing right), the source's
     skeleton (scaled by the hip ratio, pivot / turn as built) drawn over it in red, his ThrowN as a yellow cross"""
@@ -794,8 +814,16 @@ def sheet(a):
     pk = dict(omo.pac_read(a.pac))
     size = a.size
     rows = []
+    game = None
+    if a.game:
+        import acmd
+        game = acmd.ACMDFile.load(a.game)
+        jn, _b = joints(a.model)
     for row in a.rows:
         key, frs = row.split('@')
+        script = None
+        if ':' in frs:
+            frs, script = frs.split(':')
         spec = MOVES[key]
         o = omo.Omo(pk[PREFIX + key + '.omo'])
         src = source(a.sources, spec)
@@ -822,6 +850,18 @@ def sheet(a):
                         _line(img, scr(t0 * k + (Ws[u][:3, 3] - t0) * k), scr(t0 * k + (Ws[v][:3, 3] - t0) * k),
                               (230, 60, 60))
             w = omo.world(o, bones, min(f, o.frames - 1))
+            if game is not None and script:
+                for c, (sweet) in live_hitboxes(game.scripts[acmd.crc(script)], f):
+                    syn = c.info['syntax']
+                    m = np.array(w[jn[int(c.params[syn.index('Bone')])]])
+                    loc = np.array([float(c.params[syn.index(k)]) for k in ('X', 'Y', 'Z')] + [1.0])
+                    cx, cy = scr((m @ loc)[:3])
+                    rr = float(c.params[syn.index('Size')]) / view[2] * size
+                    col = (60, 220, 255) if sweet else (255, 140, 40)
+                    for t in np.linspace(0, 2 * math.pi, 90):
+                        xx, yy = int(cx + rr * math.cos(t)), int(cy + rr * math.sin(t))
+                        if 0 <= xx < size and 0 <= yy < size:
+                            img[yy, xx] = col
             if 'ThrowN' in w:
                 x, y = scr(np.array(w['ThrowN'])[:3, 3])
                 for d in range(-4, 5):
@@ -860,6 +900,7 @@ def main():
     p.add_argument('--size', type=int, default=150)
     p.add_argument('--cy', type=float, default=13.0)
     p.add_argument('--span', type=float, default=40.0)
+    p.add_argument('--game', help='his game.bin: KEY@frames:script draws the hitboxes out at each frame')
     a = ap.parse_args()
     {'motions': motions, 'sheet': sheet, 'scripts': scripts, 'params': params}[a.cmd](a)
 
