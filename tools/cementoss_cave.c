@@ -320,6 +320,12 @@ static int cem_safety(float *n, const float *o)
         }
         if (fy >= n[3] - 0.5f)
             continue;                                   // beside it, above its top: untouched
+        // v3.3.2 (cem12; the user's clip: his wall run up a standing pillar): beside a live box whose side by him
+        // didn't move this frame, untouched. cem11 put anyone within MX of a side MX out of it every frame of the
+        // box's life, growing or not: the wall run (his feet on the side, set every frame by his MSC) was put 4
+        // off the face every frame, and anyone standing against a pillar was shoved 4 away
+        if (o && ((fx > o[2] && n[2] <= o[2]) || (fx < o[0] && n[0] >= o[0])))
+            continue;
         if (o && n[1] < o[1] && fy <= o[1] && !(fx > o[0] && fx < o[2] && fy > o[1])) {
             WF(pm + 0x14) = n[1] - HEAD - 0.1f;         // the bottom grows down onto him: under it
         } else if (fx >= n[0] && fx <= n[2] && n[3] - fy <= PUSH_TOP) {

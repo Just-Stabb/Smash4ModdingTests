@@ -206,16 +206,33 @@ def main():
     vx, vy = i2f(vm.g.get(names('cem_wz'), 0)), i2f(vm.g.get(names('cem_wfy'), 0))
     check(ch and ch[-1][0] == 0xB and vy > 3.5 and abs(vx + 1.305) < 0.01,
           'a jump just under the top edge (frame 24): (%.3f, %.3f): up the wall + the push off it' % (vx, vy))
-    # v2.6.1 A (the user's screenshot: the model slid into the wall, his run's TransN travel turned into it): every
-    # frame the pitch is set his joint 0's translation is held at 0; leaving the run removes both overrides (op 2 x 2)
+    # v2.6.1 A / v3.3.2 (the user's clip: his body drawn "running in the wrong axis in the center of the stage" while
+    # he ran up a pillar): ModelModule op 7 on joint 0 places the whole model at a WORLD point (the game's Star KO,
+    # func_223); v2.6.1 gave it (0, 0, 0): his body was drawn at the stage's origin. Every frame he is turned, op 7
+    # gets his feet (the point just set); leaving the run removes both overrides (op 2 x 2)
     for lr, x, end in ((1.0, 12.0, None), (-1.0, 56.0, None), (1.0, 12.0, 10)):
         trail, ch, g, vm = run(path, w, x, 0.11, lr, jump_at=end)
         rots = [i for i, m in enumerate(g.mops) if m[0] == 'rot']
-        held = all(i + 1 < len(g.mops) and g.mops[i + 1] == ('trans', (0.0, 0.0, 0.0)) for i in rots)
+        held = all(i + 1 < len(g.mops) and g.mops[i + 1][0] == 'trans' for i in rots)
         tail = g.mops[-2:]
         check(rots and held and tail == [('remove',), ('remove',)] and ch,
-              'v2.6.1 facing %+d%s: each frame turned (%d) with TransN\'s translation held at 0, both removed at the '
-              'end (%s -> 0x%X)' % (lr, ', a jump at 10' if end else '', len(rots), tail, ch[-1][0] if ch else -1))
+              'v2.6.1 facing %+d%s: each frame turned (%d) and placed (op 7), both removed at the end (%s -> 0x%X)'
+              % (lr, ', a jump at 10' if end else '', len(rots), tail, ch[-1][0] if ch else -1))
+    # v3.3.2: where his body is drawn, each frame of the run: the model's root at op 7's point (else his position),
+    # turned by the pitch about it; his body's middle (HipN, 11.03 above TransN in his skeleton) along the turned up
+    # axis. Within 0.1 of his feet / 12 of them, on cement (a pillar, both sides) and on a stage wall (an lvd-style
+    # line from a floor), the whole way up and onto the top
+    wall = World()
+    wall.lines += [(-100.0, 0.0, 30.0, 0.0, 0.0, 1.0, False), (30.0, 0.0, 30.0, 80.0, -1.0, 0.0, False),
+                   (30.0, 80.0, 100.0, 80.0, 0.0, 1.0, False)]
+    for wname, world, x, lr in (('a pillar\'s left side', w, 12.0, 1.0), ('a pillar\'s right side', w, 56.0, -1.0),
+                                ('a stage wall', wall, 22.0, 1.0)):
+        drawn = body_path(path, world, x, 0.11, lr)
+        worst_root = max(d[0] for d in drawn) if drawn else 99.0
+        worst_mid = max(d[1] for d in drawn) if drawn else 99.0
+        check(drawn and worst_root < 0.1 and worst_mid < 12.0,
+              'v3.3.2 %s: his model drawn at his feet every frame (%d, root off by %.3f at most, his middle %.2f from '
+              'his feet)' % (wname, len(drawn), worst_root, worst_mid))
     # v2.6.1 B (the user: a dash started next to a wall went to StopWall): Dash / Run's own wall check (func_641)
     # starts the wall run first; 0, 1, 4 from the pillar's face, both facings, dash and run, and from the hook
     for st, sname in ((0x3, 'dash'), (0x4, 'run'), (0x7, 'turn'), (0x8, 'run turn')):
@@ -240,6 +257,52 @@ def main():
     check(not trail, 'v2.6.1 Battlefield alone, a dash at its right end: no wall to run up (its sides go down)')
     print('%d failed' % len(FAILS))
     sys.exit(1 if FAILS else 0)
+
+
+def body_path(path, world, x, y, lr, frames=500):
+    """each frame of a wall run: (how far the drawn model root is from his position, how far his drawn middle is).
+    The game's rules (v3.3.2): a joint 0 op 7 places the model's root at that world point until removed (op 2), else
+    it is at his position; joint 0 op 1 turns it (pitch about the side axis, degrees, his facing's sense)"""
+    vm, _g = v2_vm(path)
+    vm.game = g = WallGame(world)
+    g.lr = lr
+    g.vars[0x0F000000], g.vars[0x0F000001] = x, y
+    g.vars[0x0F000260], g.vars[0x0F000111] = lr, 0.0
+    vm.g[4], vm.g[18] = 0x4, 0
+    vm.changes = []
+    vm.F('cem_wr_frame')
+    if not vm.changes or vm.changes[-1][0] != 0x158:
+        return []
+    vm.changes = []
+    vm.g[4], vm.g[18] = 0x158, 2
+    out = []
+
+    def frame(fn):
+        n = len(g.mops)
+        vm.F(fn)
+        root, pitch = None, 0.0
+        for m in g.mops[:]:
+            if m[0] == 'trans':
+                root = m[1]
+            elif m[0] == 'rot':
+                pitch = m[1]
+            elif m[0] == 'remove':
+                root, pitch = None, 0.0
+        px, py = g.vars[0x0F000000], g.vars[0x0F000001]
+        rx, ry = (root[0], root[1]) if root else (px, py)
+        a = math.radians(pitch) * lr
+        mx, my = rx - math.sin(a) * 11.03 * 1.0, ry + math.cos(a) * 11.03
+        hip = math.hypot(mx - px, my - py)
+        return n, math.hypot(rx - px, ry - py), hip
+
+    frame('cem_wr_main')
+    for f in range(1, frames):
+        if vm.changes:
+            break
+        _n, droot, dmid = frame('cem_wr_loop')
+        if not vm.changes:
+            out.append((droot, dmid))
+    return out
 
 
 _NAMES = {}

@@ -3,6 +3,7 @@
 
   python3 -I tools/cementoss_v33.py scripts GAME_IN GAME_OUT
   python3 -I tools/cementoss_v33.py motions BODY_IN BODY_OUT NESS_BODY_PAC NESS_VBN HIS_VBN
+  python3 -I tools/cementoss_v33.py result RESULT_IN RESULT_OUT HIS_VBN      (v3.3.2: the face rest on bodyresult)
 GAME_IN: v3.2's game.bin; BODY_IN: v3.2's motion/body/main.pac; NESS_*: vanilla Ness's motion/body/main.pac and
 model/body/c00/model.vbn.
 
@@ -22,7 +23,8 @@ scripts (every number one constant below):
 motions:
 - his attack / damage / KO faces: MHUR's alternate eye plates by motion (EXPRESSIONS below);
 - neutral air / up air: centred on his own middle (CENTRED below);
-- up air: Ness's head scale (his HeadN scale track, frame for frame) on his HeadN.
+- up air: Ness's head scale (his HeadN scale track, frame for frame) on his HeadN, v3.3.2 x UAIR_HEAD_GAIN about 1;
+- v3.3.2: every face / type bone keyed in every motion (body and result): at its bind where the motion doesn't key it.
 """
 import os
 import sys
@@ -38,6 +40,8 @@ JAB3_KBG = 160
 UAIR_DELAY = 6                   # cem_uair_startup_add: frames added to the up air's wind-up (the user: "more than 3")
 UAIR_WINDUP = 8                  # the up air's hit frame (the wind-up's end)
 UAIR_KB = 0.8
+UAIR_HEAD_GAIN = 3.125           # v3.3.2 (the user: "the head barely grows"): Ness's HeadN scale s -> 1 + (s - 1) x this
+                                 # (his peak 1.16 -> 1.5)
 DTHROW_ANGLE = 30
 DTHROW_KBG = 120
 DAIR_LINK_ANGLE = 365
@@ -215,6 +219,63 @@ def with_expression(data, bone, bones, hashes):
 HIS_VBN = [None]
 
 
+# v3.3.2 (the user: "Cementoss' facial animation never gets reset (usually angry after doing an attack)"): Smash 4
+# leaves a bone the motion doesn't key at its last pose, so an attack's angry plate (eyetype_A x 100) stayed out in the
+# Wait after it. Every motion now keys every face bone (eyelids, cheeks, lips, the eyes, the jaw: everything under his
+# `face`) and every type bone (the alternate plates: their bind scale 1 is hidden, the plate in the mesh at 0.01): a
+# constant bind track wherever the motion doesn't key it already. Applied last in the motion build (body and result),
+# so every later motion gets it; the tracks in vbn order (the joint table's first, as vanilla's)
+def face_rest_bones(bones):
+    """the face subtree under `face` (eyes, jaw, eyelids, cheeks, lips, the type bones), in vbn order"""
+    names = [n for n, _p, _h in bones]
+    root = names.index('face')
+    out = []
+    for i, (n, p, _h) in enumerate(bones):
+        k = p
+        while 0 <= k < len(bones) and k != root:
+            k = bones[k][1]
+        if k == root:
+            out.append(n)
+    return out
+
+
+def with_face_rest(data, bones, hashes, bind):
+    """the motion with every face / type bone it doesn't key held at its bind (constant tracks), nodes in vbn order"""
+    import omo
+    import ultimate_fighter as UF
+    o = omo.Omo(data)
+    have = {nd[1] for nd in o.nodes}
+    n = o.frames
+    added = 0
+    for b in face_rest_bones(bones):
+        if hashes[b] in have:
+            continue
+        q, t = bind[b]
+        UF._node(o, hashes[b], np.tile(t, (n, 1)), np.tile(q, (n, 1)), np.ones((n, 3)))
+        added += 1
+    order = {h: i for i, (_n, _p, h) in enumerate(bones)}
+    o.nodes.sort(key=lambda nd: order.get(nd[1], len(order)))
+    return o.encode(), added
+
+
+def face_rest_pac(pin, pout, his_vbn):
+    """a whole pac (bodyresult) through with_face_rest"""
+    import nud_preview as NP
+    import omo
+    import cementoss_face as F
+    hb, _ = NP.vbn_bind(his_vbn)
+    hashes = {n: h for n, _p, h in hb}
+    bind, _h, _o = F.bind_locals(his_vbn)
+    out, total = [], 0
+    for name, data in omo.pac_read(pin):
+        if name.endswith('.omo'):
+            data, k = with_face_rest(data, hb, hashes, bind)
+            total += k
+        out.append((name, data))
+    omo.pac_write(pout, out)
+    print('face rest: %d tracks added over %d motions' % (total, sum(1 for nm, _d in out if nm.endswith('.omo'))))
+
+
 def motions(bin_, bout, ness_pac, ness_vbn, his_vbn):
     import nud_preview as NP
     import omo
@@ -229,6 +290,9 @@ def motions(bin_, bout, ness_pac, ness_vbn, his_vbn):
     HIS_VBN[0] = his_vbn
     n_ex = {}
     hashes = {n: h for n, _p, h in hb}
+    import cementoss_face as F
+    bind, _h, _o = F.bind_locals(his_vbn)
+    n_rest = 0
     src = dict(omo.pac_read(bin_))
     fall = omo.Omo(src[[k for k in src if k.endswith('MainA04Fall.omo')][0]])
     c_fall = body_centre(omo.world(fall, hb, 0))
@@ -241,20 +305,25 @@ def motions(bin_, bout, ness_pac, ness_vbn, his_vbn):
             o = omo.Omo(data)
             assert o.frames == no.frames, (o.frames, no.frames)
             smp = [o.sample(hh, f) for f in range(o.frames)]
-            scl = [no.sample(nh, f)[2] for f in range(o.frames)]
+            scl = [tuple(1.0 + (c - 1.0) * UAIR_HEAD_GAIN for c in no.sample(nh, f)[2]) for f in range(o.frames)]
             UF._node(o, hh, np.array([s[0] for s in smp]), np.array([s[1] for s in smp]), np.array(scl))
             new = o.nodes.pop()
             o.nodes[[k for k, nd in enumerate(o.nodes) if nd[1] == hh][0]] = new
             data = o.encode()
-            print('C05AttackAirHi: HeadN scale from Ness\'s (peak %.3f)' % max(max(s) for s in scl))
+            print('C05AttackAirHi: HeadN scale from Ness\'s x %.3f (peak %.3f)' % (UAIR_HEAD_GAIN,
+                                                                                  max(max(s) for s in scl)))
         key = name.split('Main', 1)[-1][:-4] if 'Main' in name else ''
         ex = expression_of(key)
         if ex:
             data = with_expression(data, ex, hb, hashes)
             n_ex[ex] = n_ex.get(ex, 0) + 1
+        if name.endswith('.omo'):
+            data, k = with_face_rest(data, hb, hashes, bind)
+            n_rest += k
         out.append((name, data))
     omo.pac_write(bout, out)
     print('expressions: %s motions' % n_ex)
+    print('face rest: %d tracks added' % n_rest)
 
 
 def main():
@@ -263,6 +332,8 @@ def main():
         scripts(*a[1:])
     elif a[:1] == ['motions'] and len(a) == 6:
         motions(*a[1:])
+    elif a[:1] == ['result'] and len(a) == 4:
+        face_rest_pac(*a[1:])
     else:
         sys.exit(__doc__)
 

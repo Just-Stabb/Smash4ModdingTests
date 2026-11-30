@@ -487,6 +487,27 @@ def main():
     var('CEM_OP', 1, WM3)
     check('safety v2.3: one beside it on the ground (its side grows into him) is pushed out sideways, not lifted',
           (round(e.fl(pm + 0x10), 2), round(e.fl(pm + 0x14), 2)), (61.0, 0.0))
+    # v3.3.2 (cem12; the user's clip: the wall run up a standing pillar): beside a side that doesn't move, never
+    # pushed: his wall run's feet on the right side (57.05, 10 up) and a fighter standing against the left side,
+    # the box re-sent unchanged and growing upward only; then its right side grows into him: pushed as before
+    for fx, fy, what in ((57.05, 10.0, 'his feet on its right side, 10 up (the wall run)'),
+                         (43.5, 0.0, 'one standing against its left side')):
+        e.setf(pm + 0x10, fx)
+        e.setf(pm + 0x14, fy)
+        r = [var('CEM_OP', 1, WM3)]
+        var('CEM_Y1', 22, WM3)
+        r.append(var('CEM_OP', 1, WM3))
+        var('CEM_Y1', 20, WM3)
+        var('CEM_OP', 1, WM3)
+        check('safety v3.3.2 (cem12): %s, the box unchanged / growing up: left where he is' % what,
+              (r, round(e.fl(pm + 0x10), 2), round(e.fl(pm + 0x14), 2)), ([1.0, 1.0], fx, fy))
+    e.setf(pm + 0x10, 57.05)
+    e.setf(pm + 0x14, 10.0)
+    var('CEM_X1', 58, WM3)
+    check('safety v3.3.2 (cem12): ... its right side grows into him: pushed out (58 + 4)',
+          (var('CEM_OP', 1, WM3), round(e.fl(pm + 0x10), 2)), (2.0, 62.0))
+    var('CEM_X1', 57, WM3)
+    var('CEM_OP', 1, WM3)
     WM5 = e.alloc(0x40, b'\0')
     e.setf(pm + 0x10, 310.0)
     e.setf(pm + 0x14, 0.0)

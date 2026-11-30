@@ -38535,10 +38535,17 @@ void cem_wr_take()                      // P and N from the last line test
 // motion kinetics here, slid the model 0 - 29 forward of his position: into the wall. So TransN's translation is held at
 // 0 too (op 7: vt +0x144 0x02E60828), and both overrides come off at the end (op 2: vt +0x14C 0x02E608B0 ->
 // 0x02C643F4, which removes the joint's override entry: one a call)
-void cem_wr_pitch(float deg)
+// v3.3.2 (the user's clip: "running in the wrong axis in the center of the stage"): joint 0 is not a bone override.
+// MotionModuleImpl's override pass (0x02C5FF98) skips node 0 (0x02C6006C: lhz node, beq), and the game's own use of
+// op 7 on joint 0 is the Star KO (func_223 here, every fighter's: ModelModule(7, 0, StageData(4 / 5 / 6) of the
+// background point)): it places the whole model at that WORLD point. v2.6.1's ModelModule(7, 0, 0, 0, 0) drew his
+// body at the stage's origin (Smashville's floor centre) every frame of the run, turned, while he went up the pillar.
+// Now op 7 is given his feet P (the point just set), so the model is drawn where he is, turned about his feet, and
+// his run's own TransN travel is still left out
+void cem_wr_pitch(float deg, float x, float y)
 {
     ModelModule(0x1, 0, deg * cem_wr_sign(), 0, 0, 0x1);
-    ModelModule(0x7, 0, 0, 0, 0);
+    ModelModule(0x7, 0, x, y, PostureModuleF(0x3));
 }
 
 void cem_wr_upright()
@@ -38628,9 +38635,13 @@ void cem_wr_main()
 
 void cem_wr_place()                     // his feet at P, his body turned to N
 {
-    WorkModule(0, cem_wx + cem_tdx * 0.05f, 0x0f000000);
-    WorkModule(0, cem_wy + cem_tdy * 0.05f, 0x0f000001);
-    cem_wr_pitch(MathF(0x1, cem_tdx * PostureModuleF(0), cem_tdy) * 57.29578f);
+    float x;
+    float y;
+    x = cem_wx + cem_tdx * 0.05f;
+    y = cem_wy + cem_tdy * 0.05f;
+    WorkModule(0, x, 0x0f000000);
+    WorkModule(0, y, 0x0f000001);
+    cem_wr_pitch(MathF(0x1, cem_tdx * PostureModuleF(0), cem_tdy) * 57.29578f, x, y);
 }
 
 void cem_wr_end()
