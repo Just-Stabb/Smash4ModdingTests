@@ -14,7 +14,8 @@ scripts (every number one constant below):
 - jab 3's last hit: KBG JAB3_KBG (105 -> 160);
 - up air: the wind-up (frames 0 - 8) slowed so the hit comes UAIR_DELAY (6: the user, "more than 3") frames later
   (Set_Frame_Duration 14 / 8 over 0 - 8, then 1: the motion, the hitbox and the cancel window all move with it); KBG / BKB x UAIR_KB (0.8);
-- down throw: angle DTHROW_ANGLE (30), KBG DTHROW_KBG (100 -> 120);
+- down throw: angle DTHROW_ANGLE (30), KBG DTHROW_KBG (100 -> 120); v3.3.2 its hit DTHROW_HIT (12), BKB dthrow_fit();
+- v3.3.2: the jabs x JAB_SPEED (Set_Frame_Duration); jab 3's finisher BKB + JAB3_FIN_BKB_ADD, KBG JAB3_FIN_KBG;
 - down air: the link hits (frames 10 - 12) angle 365 (Smash 4's autolink: the attacker's momentum x 0.5); the
   sweetspot (the chop's legs, IDs 0 - 3) x DAIR_SWEET_SIZE (1.4), and an Extra hitbox whose own hitstop is
   DAIR_SELF_STOP frames (14): his MSC tells the sweetspot by it (cementoss.c cem_dair_sweet: the sourspot gives 5);
@@ -35,7 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 CEMENT_ALL = 2.0
-FAIR_HITSTOP = 3.0
+FAIR_HITSTOP = 2.0               # v3.3.2 (the user: "reduce the opponent hitstop on forward air to 2x"; v3.3: 3)
 JAB3_KBG = 160
 UAIR_DELAY = 6                   # cem_uair_startup_add: frames added to the up air's wind-up (the user: "more than 3")
 UAIR_WINDUP = 8                  # the up air's hit frame (the wind-up's end)
@@ -44,6 +45,16 @@ UAIR_HEAD_GAIN = 3.125           # v3.3.2 (the user: "the head barely grows"): N
                                  # (his peak 1.16 -> 1.5)
 DTHROW_ANGLE = 30
 DTHROW_KBG = 120
+# v3.3.2 (the user: "reduce the knockback some on down throw but make it do more damage. Currently it KO's around 70% when
+# it should KO around 120 at midstage"): its hit on the held fighter 10 -> DTHROW_HIT (12: 14 % with the throw's 2), and
+# BKB refit so the launch that KO'd at 70 % comes at 120 %: the knockback at 120 % (+ 14) equals v3.3's at 70 % (+ 12)
+# for Mario (weight 98). KBG kept (the same growth: the same shift at every weight within 1 %); see dthrow_fit()
+DTHROW_HIT = 12.0
+DTHROW_SEEN_KO, DTHROW_WANT_KO = 70.0, 120.0
+JAB_SPEED = 1.15                 # v3.3.2 (the user: "speed up all jabs slightly"): Set_Frame_Duration 1 / 1.15 on all
+                                 # three: the motion, hit frames, the MSC's chain / input span (motion frames) with it
+JAB3_FIN_BKB_ADD = 15            # v3.3.2 (the user: "more kb" on jab 3's finisher): BKB + 15, KBG 160 -> JAB3_FIN_KBG
+JAB3_FIN_KBG = 190
 DAIR_LINK_ANGLE = 365
 DAIR_SWEET_SIZE = 1.4
 DAIR_SELF_STOP = 14
@@ -73,6 +84,19 @@ def extra(c, **over):
 
 def is_hit(c):
     return c.name in ('Hitbox', 'Special_Hitbox', 'Extra_Special_Hitbox')
+
+
+def dthrow_fit(weight=98.0, bkb_old=90, hit_old=10.0, throw_d=2.0):
+    """(BKB, today's KO %% by supamario_sf_build's mid-Battlefield test, the new one) for the down throw: the new BKB
+    gives at DTHROW_WANT_KO the knockback v3.3's gave at DTHROW_SEEN_KO (what KO'd in game, the user's 70 %%)"""
+    import cementoss_borrow as BR
+    import supamario_sf_build as SFB
+    old = BR.throw_kb(DTHROW_SEEN_KO + hit_old + throw_d, throw_d, weight, DTHROW_KBG, bkb_old)
+    new0 = BR.throw_kb(DTHROW_WANT_KO + DTHROW_HIT + throw_d, throw_d, weight, DTHROW_KBG, 0)
+    bkb = int(round(old - new0))
+    ko = lambda b, h: SFB.ko_percent(dict(Damage=throw_d, Angle=DTHROW_ANGLE, KBG=DTHROW_KBG, BKB=b, FKB=0), h,  # noqa
+                                     'Mario')
+    return bkb, ko(bkb_old, hit_old), ko(bkb, DTHROW_HIT)
 
 
 def scripts(gin, gout):
@@ -108,6 +132,17 @@ def scripts(gin, gout):
         if c.name == 'Throw_Specifier' and int(BR.get_p(c, 'Kind')) == 0:
             BR.set_p(c, 'Angle', DTHROW_ANGLE)
             BR.set_p(c, 'KBG', DTHROW_KBG)
+            BR.set_p(c, 'BKB', dthrow_fit()[0])
+        if is_hit(c):
+            BR.set_p(c, 'Damage', DTHROW_HIT)
+    # v3.3.2: the jabs x JAB_SPEED; jab 3's finisher
+    for n in ('attack11', 'attack12', 'attack13'):
+        sc = S(n)
+        if n == 'attack13':
+            last = [c for c in sc if is_hit(c)][-1]
+            BR.set_p(last, 'BKB', int(BR.get_p(last, 'BKB')) + JAB3_FIN_BKB_ADD)
+            BR.set_p(last, 'KBG', JAB3_FIN_KBG)
+        put(n, [C('Set_Frame_Duration', Speed=round(1.0 / JAB_SPEED, 4))] + list(sc))
     # down air
     fr, sc = 0.0, []
     for c in S('attackairlw'):
