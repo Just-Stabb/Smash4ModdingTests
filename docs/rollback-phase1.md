@@ -20,9 +20,8 @@ The same as phase 0:
 
 **The logs.** The build writes `smash4_probe.log` and `smash4_checksums.log` next to Cemu's `log.txt`, in
 `%APPDATA%\Cemu` (paste that into Explorer's address bar), or in the `portable` folder next to `Cemu.exe` if
-you have one. All three are **overwritten** each time Cemu starts the game. So after each session, close
-Cemu and rename them with the session's name: `C1_smash4_probe.log`, `C1_smash4_checksums.log`,
-`C1_log.txt`, and so on. The tape (`tape_C1.bin`) lands in the same folder; don't rename it.
+you have one. All three are **overwritten** each time Cemu starts the game. The .bat files below rename them
+for you after each session: `C1_smash4_probe.log`, `C1_smash4_checksums.log`, `C1_log.txt`, and so on. The tape (`tape_C1.bin`) lands in the same folder; don't rename it.
 
 ## Get the build
 
@@ -44,54 +43,33 @@ All three sessions use the same match:
 - You as **DK**, against a **CPU Mario** (level 9), default costumes.
 - Take the same menu path each time.
 
-## C1: record
+## The three sessions: double-click a .bat file
 
-Open a command prompt (Start, type `cmd`), then:
+The build's folder has three files: `C1_record.bat`, `C2_replay.bat` and `C3_replay.bat` (if your download
+doesn't have them, they're in this repository's `cemu/phase1/` folder; put them in the folder with the new
+`Cemu.exe`). Each one starts Cemu with that session's test settings and waits. When you close Cemu, it renames the
+session's logs to `C1_...`, `C2_...` or `C3_...` for you, then says what to run next. Leave its black window open
+while you play.
 
-```
-cd /d C:\path\to\the\new\cemu\folder
-set CEMU_SMASH4_SEED=0x12345678
-set CEMU_SMASH4_CLOCKSEED=0x9ABCDEF0
-set CEMU_SMASH4_PROBE2_OFF=1
-set CEMU_SMASH4_HASH_EVERY=0
-set CEMU_SMASH4_TAPE=record
-set CEMU_SMASH4_TAPE_FILE=tape_C1.bin
-Cemu.exe
-```
+1. **C1: record.** Double-click `C1_record.bat`. Set up the match and play it out normally. Then go through the
+   results screen back to the main menu, wait about a minute there, and close Cemu.
+2. **C2: replay.** Double-click `C2_replay.bat`. Set up the same match the same way. **Once the match starts,
+   don't touch the controller.** The tape plays your C1 inputs: DK should do what you did. The tape also presses
+   what you pressed on the results screen; when it runs out, the controller works again. Once you're back at the
+   main menu, wait about a minute, then close Cemu.
+3. **C3: replay again.** Double-click `C3_replay.bat` and do exactly as in C2.
 
-Play the match out normally. Then go through the results screen back to the main menu and wait about a minute
-there, then close Cemu. Rename the logs `C1_...`.
+C2 and C3 check that the earlier sessions' files are there first, and say so if one is missing.
 
-## C2: replay
+What the .bat files set (for reference; you don't need to type anything):
 
-A new command prompt. The same lines, but `replay` instead of `record`, plus one more line:
-
-```
-cd /d C:\path\to\the\new\cemu\folder
-set CEMU_SMASH4_SEED=0x12345678
-set CEMU_SMASH4_CLOCKSEED=0x9ABCDEF0
-set CEMU_SMASH4_PROBE2_OFF=1
-set CEMU_SMASH4_HASH_EVERY=0
-set CEMU_SMASH4_TAPE=replay
-set CEMU_SMASH4_TAPE_FILE=tape_C1.bin
-set CEMU_SMASH4_CHECKSUM_REF=C1_smash4_checksums.log
-Cemu.exe
-```
-
-Set up the same match the same way. **Once the match starts, don't touch the controller.** The tape plays
-your C1 inputs: DK should do what you did. The tape also presses what you pressed on the results screen. When
-it runs out, the controller works again. Once you're back at the main menu, wait about a minute, then close
-Cemu. Rename the logs `C2_...`.
-
-## C3: replay again
-
-Exactly as C2, except the last `set` line compares with C2:
-
-```
-set CEMU_SMASH4_CHECKSUM_REF=C2_smash4_checksums.log
-```
-
-Rename the logs `C3_...`.
+| setting | C1 | C2 | C3 |
+|---|---|---|---|
+| `CEMU_SMASH4_SEED` / `CEMU_SMASH4_CLOCKSEED` | `0x12345678` / `0x9ABCDEF0` | same | same |
+| `CEMU_SMASH4_PROBE2_OFF` / `CEMU_SMASH4_HASH_EVERY` | `1` / `0` | same | same |
+| `CEMU_SMASH4_TAPE` | `record` | `replay` | `replay` |
+| `CEMU_SMASH4_TAPE_FILE` | `tape_C1.bin` | same | same |
+| `CEMU_SMASH4_CHECKSUM_REF` | none | `C1_smash4_checksums.log` | `C2_smash4_checksums.log` |
 
 **Quick check** (in `C2_smash4_probe.log`):
 - a `determinism (0003) on:` line that says `single-core recompiler`, with every hook `on`;
