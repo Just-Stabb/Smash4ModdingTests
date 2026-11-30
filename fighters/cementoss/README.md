@@ -7,6 +7,18 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## v3.3.1 (in progress): the items v3.3 didn't finish
+
+- Done: the attack brows' plate (eyetype_A) left out of the armour costume's model (c03 / l03; `cementoss_build.py
+  HIDE_BONES`, `ue4_fighter.py` cfg `hide_bones`: triangles mostly on those bones dropped); its other plates as before;
+  every other costume byte for byte as v3.2's. The user: one beta wall at a time is fine (the 16 cap kept).
+- To do (in this order): the grounded-state bug (cement under / around a grounded fighter must carry it: the pillar
+  ride, the slab lift, the stairs taking him off his first floor; the executable's ground-line code, unicorn-tested;
+  cem11 on cem10 if the executable changes); switching to down mid-ride building new descending stairs; animation
+  blending (aerials and every animation since v1; vanilla's interpolation frames); the jab holding airborne opponents
+  (Supamario's sf_hold; globals 128 / 128: pack first); back throw's mid-throw hits; the pummels tested on a small
+  and a big victim.
+
 ## Status: v3.3 (`scratchpad/cementoss_v3_3.zip`, over v3.2): the user's playtest list (before the rest of the MHUR effects, now v3.4)
 
 No executable change (cem10 stays). Every number below is one constant (named in brackets).

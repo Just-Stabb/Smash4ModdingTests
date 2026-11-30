@@ -500,6 +500,16 @@ def build_model(psk_path, base, out, cfg, tex_id, log=print):
     polys = []
     for mi, mname in enumerate(psk.mats):
         fsel = np.nonzero(psk.fmat == mi)[0]
+        if cfg.get('hide_bones'):
+            # cfg 'hide_bones' (Cementoss v3.3.1: the attack brows' plate off on the goggles costume): triangles with a
+            # vertex mostly on one of these bones left out
+            hid = {psk.names.index(n) for n in cfg['hide_bones'] if n in psk.names}
+            dom = {}
+            for w_, p_, b_ in psk.weights:
+                if w_ > 0.5:
+                    dom[p_] = b_
+            fsel = np.array([f for f in fsel if not any(dom.get(psk.wpoint[v]) in hid for v in psk.faces[f])],
+                            np.int64)
         if not len(fsel):
             continue
         wedges = np.unique(psk.faces[fsel].ravel())

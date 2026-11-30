@@ -47,6 +47,8 @@ TEX_BASE = 0x40C80000
 
 # costume -> his MHUR model (Model/<group>/<name>/Mesh/SK_Ch101_<id>_00.psk). MHUR has six; the last two slots repeat
 # the default and the first Original outfit (no recolours: the user's art rule)
+# v3.3.1 (the user): the attack brows' plate (eyetype_A) not on the armour costume: it pokes through its goggles
+HIDE_BONES = {'Or/K1_00': ['eyetype_A']}
 COSTUMES = ['Default', 'Or/F1_00', 'Or/H1_00', 'Or/K1_00', 'Eq/F1_00', 'Fm/A1_00', 'Default', 'Or/F1_00']
 
 
@@ -71,8 +73,8 @@ def models(a):
         print('c%02d <- %s' % (n, m))
         # the base costume's own files (its eyelid / face pacs, model.ik ...) from the same costume of Mario's
         bdir = os.path.join(a.mario, 'model', 'body', 'c%02d' % n)
-        U.build_model(psk_of(a.src, m), bdir if os.path.exists(bdir) else base, out, cfg, TEX_BASE + 0x400 * n,
-                      log=lambda s: print('  ' + s))
+        U.build_model(psk_of(a.src, m), bdir if os.path.exists(bdir) else base, out,
+                      dict(cfg, hide_bones=HIDE_BONES.get(m, [])), TEX_BASE + 0x400 * n, log=lambda s: print('  ' + s))
         low = os.path.join(a.out, 'model', 'body', 'l%02d' % n)
         if os.path.exists(low):
             shutil.rmtree(low)
