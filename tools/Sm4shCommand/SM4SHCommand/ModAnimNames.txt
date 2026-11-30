@@ -595,6 +595,7 @@ cemwall1 -> cemwall/FitCementossCemwallL2.omo
 cemwall2 -> cemwall/FitCementossCemwallL3.omo
 cemwall3 -> cemwall/FitCementossCemwallL1.omo
 cemslab0 -> cemslab/FitCementossCemslabL1.omo
+// v3.1: cemslab's slot 1 (the L2 look, freed by the level cut) is the up special's stairs (its steps, the slab hidden)
 cemslab1 -> cemslab/FitCementossCemslabL2.omo
 cemslab2 -> cemslab/FitCementossCemslabL3.omo
 cemslab3 -> cemslab/FitCementossCemslabL1.omo

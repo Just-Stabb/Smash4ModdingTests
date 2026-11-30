@@ -7,7 +7,120 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
-## Status: v3.0 (`scratchpad/cementoss_v3_0.zip`, over v2.9): nine normals from other fighters
+## Status: v3.1 (`scratchpad/cementoss_v3_1.zip`, over v3.0): up special = cement stairs
+
+The user's design (design.md "Up special"): while special is held, stairs build diagonally his way and he (and
+everyone standing on them) rides them; stick up / down = up / down; ~walk speed, 2 s of building, they stay 3 s
+after, breakable, 14 s cooldown on a 4th HUD entry, quick end (Fall in the air). Corrections: MHUR's special action
+plays only for the START, then his walk while riding; the stairs start at the montage's effect notify.
+
+### In game: check these first
+
+1. **Riders carried along the stairs (standing / walking / attacking).** An opponent standing on the stairs while he
+   holds should drift along them with him at about walk speed (up the stairs, or down after a stick-down), with their
+   own walking / attacks on top; one who walks off their end isn't carried any more. This is the executable's belt
+   (below): the game's own moving-ground carry, proven for the Parabeetle and his rising pillars, but never tried on a
+   line that doesn't move. If riders aren't carried, say whether standing, walking or attacking ones differ.
+2. He rides them himself (the same belt), walking in place on the steps; stick down turns him and carries him down.
+3. In the air: the stairs pass just under his feet and he lands on them for the ride; off them he falls (Fall).
+
+### MHUR data used
+
+- `sp000_SpecialAction0`'s montage (`fighters/cementoss/mhur_timing.json`, read with tools/cementoss_mhur_timing.py):
+  AN_ProjectileNotify (generator WrappedSpecial) at 0 s, ANS_AttackAnimSpeed x2 from 0.033 to 1.333 s,
+  AN_ReturnToNormal 0.778 s, AN_AttackEnd 0.889 s. Smash frames: the stairs start at once (frame 0), the ride / cancel
+  at 24 (`cem_u_start()`), the motion is 49 frames (`D02SpecialHi` / `D02SpecialAirHi` in motions.json, "mhur": MHUR's
+  real speed).
+- MHUR's own special-action bullet (DB `Projectile/Bullet/Ch101/Special.json`, `BPB_Special`) is ONE cement block
+  (SM_ef_Ch101_wall_03, grows 1 s, lasts 20 s, HP 1000): not stairs. The stairs are the user's design; their
+  numbers are the design's defaults (40 degrees, walk speed, 2 s, 3 s); the steps are MHUR's slab mesh
+  (SM_ef_Ch101_wall_02) and his L1 cement material (no new art).
+- The HUD entry's picture: `T_ui_SpecialSkill_Ch101` (the special-action icon).
+
+### Executable: exe_v46z_gkb21_cem9 (cem8 + the cave rebuilt; sha1 95eac247...)
+
+`tools/cementoss_cave.c` (`cementoss_cave.py --over cem8's cave_args.txt`: built over cem8 seen as it was before its
+cave, the new cave replacing it word for word). The diff against cem8: the cave region 0x04BF800C - 0x04BFA50C (2360
+words) and the same four hook sites re-pointed (0x02D47B28, 0x02FF4F18, 0x04B97920, data 0x10087214); nothing else.
+- **CEM_OP 4, a ramp**: one floor line (attribute 0x800, not drop-through: his stick-down walks down it) from
+  (CEM_X0, CEM_Y0) to (CEM_X1, CEM_Y1) as written, made left to right so its normal is up; grown by moving its points.
+- **CEM_BELT (0x0F0003E6)**: the ramp's belt, units a frame along it. Each frame (with CEM_OP 4) every vertex is
+  first teleported (0x02D5D5F0: previous = current, nobody carried) to its place less the belt, then vertex-moved
+  (0x02D5D668: previous = current, current = place) back to it: the line stays put, but its vertices' previous
+  positions lie the belt behind, which is how a moving ground looks to the fighters' ground correction (riders follow
+  current - previous). A conveyor out of the game's own moving-ground carry: everyone standing on it, whatever their
+  status, their own movement on top.
+- **CEM_HUD_U (0x0F0003E5)**: the 4th HUD word (64 x the cooldown left, 0 - 100); `cem_panel` sends `cem_sk3_mc`'s
+  picture (dimmed while the cooldown runs) and its bar (`cem_sw_mc`, the cooldown left).
+- user_entry 0x3E5 / 0x3E6 checked unused by every hook / tool / doc / alias in the repository; the hook now takes
+  0x3DB - 0x3E6 (Line_Test's 0x3D0 - 0x3DA unaffected).
+- `cementoss_cave_test.py cem8 cem9 --over cave_args.txt`: 103 checks, 0 failures (the ramp's line, normal, attribute,
+  rays from above / the solid-ground ray / nothing from below, growth, a left-built one; the belt: the line kept, every
+  previous position the belt behind, + / - / 0, during growth the belt only; removal; the 4th HUD entry; every earlier
+  check). Not unicorn-tested: a fighter object following it (the game's fighter ground correction).
+
+### The stairs (cemslab's mode 6: tools/cementoss_articles_msc.py `st_*`; model tools/cementoss_build.py STAIRS)
+
+- Made by his up special (code 6, base under his feet, rising his way); cemslab's motion 1 (the L2 look's slot,
+  unused since the level cut) shows them: 24 steps (Step0N - Step23N, joints 0x7D0 + 13 + k), each MHUR's slab mesh
+  scaled to a tread 5.5 along a 40-degree line (run 4.21, rise 3.54), 18 across, 6 deep, its top through the line at
+  the tread's middle; a step shows once 30 % of it is built. Preview `previews/stairs.png`.
+- Each frame it reads his VAR_27: 100 + 1 (building) + 2 x direction (1 up, 2 down); 100 = stopped; values under 100
+  (another article's spawn parameter) are ignored; his status leaving 0x154 stops it too.
+- Building: 1.1 a frame along the line (`cs_belt()`, = his `cem_stairs_push()`: his walk speed), at most 132 (24
+  steps, 2 s), cut short at a wall / ceiling (the free length along it, Line_Test). Its collision: the ramp (CEM_OP 4)
+  from the base to the built end; its belt +1.1 up / -1.1 down while he rides, 0 otherwise.
+- Stopped: no belt, it stands 180 frames (3 s), then crumbles (its collision off at once, the steps gone top down
+  over 20 frames). Breakable as the slab (its detector along the line, his and others' attacks; 26.7 health). Not
+  counted with the slabs (their cap of 3), no support rule (it stands where he built it).
+
+### His up special (cementoss.c "v3.1"; status 0x154, was Super Jump Punch)
+
+- Start: motion 0x221 (ground) / 0x225 (air): MHUR's special action at MHUR's speed. The stairs at once: on the
+  ground from his feet; in the air passing 0.5 under his feet, starting 4 behind him.
+- Held through the start (24 frames): the ride. WalkFast at rate 1 (his walk speed = the belt's); stick up / down
+  switches up / down at any time (he turns to face the way; the belt reverses). His own walk only at the stairs' foot
+  (to step onto them going up); on them the belt carries him. In the air the ride starts by putting him on the ground
+  situation over the stairs (StatusModule 2, 0); if the game finds no ground there, he is in the air: Fall.
+- The stairs build while held, 120 frames at most from the start.
+- Released in the start: 15 more frames of building (about three steps), then it ends at the start's cancel (24)
+  or when they are built.
+- The end: on the ground 5 frames (`cem_u_lag()`) then Wait; in the air Fall (**not special fall**: the user's "act
+  out of it quickly"). **Exploit note** (flagged for the user): he keeps his jumps and can make a platform off-stage
+  to land on; the 14 s cooldown limits it.
+- Cooldown 840 frames (14 s) from the move's end (its status end, by any route), counting outside the move; up special
+  does nothing while it runs (`global26 = cem_can_u`, and the jumpsquat's own up special check); a KO resets it.
+- His scripts for `SpecialHi` / `SpecialAirHi`: emptied (Super Jump Punch's hitboxes, flags, effects and sounds gone;
+  the stairs' effects / voice come with v3.2).
+- Globals: 127 of 128 (`cem_u`: the building frames, released, direction, which way the stairs rise); the cooldown in
+  `cem_v30`'s bits above 512 (its v3.0 fields unchanged).
+
+### HUD (tools/cementoss_hud_flx.py `UP_ENTRY`)
+
+A 4th entry, `cem_sk3_mc`, on top of the column (above alpha), so the column's bottom-left corner by the portrait
+stays put: MHUR's slot base, the special-action picture (one frame), the cooldown bar (MHUR's dark red, as the
+reload bars). `UP_ENTRY = False` rebuilds v2.8.1's file byte for byte. Changed: dmg.flx, texlist.lst, img-00137.nut
+(the picture's cell). Preview `previews/hud_p1.png`.
+
+### Sm4shCommand
+
+CEM_OP's new value 4, CEM_BELT and CEM_HUD_U in the help (New Commands overview, Float_Var_Compare / SET_FLOAT) with
+an example each (a 40-degree ramp with a belt; the up special still cooling down), aliases (Aliases/variables.txt),
+Events.cfg regenerated; the examples compile and round-trip (SALT / Sm4shCommand v1.7.20's build). ModAnimNames:
+cemslab1's comment (the stairs). Data files only: no exe rebuild (`OPTIONAL_Sm4shCommand/`).
+
+### Tests
+
+- `cementoss_msc_test.py` (534 checks, 0 failures) v31_tests: the start (spawn, motions, the air's base), the ride at
+  24, building / direction states, his own walk only at the foot, stick down / up (turns), 120 frames of building, the
+  ground end (5 frames, Wait), the air (Fall when no ground; landed: the ground end), releases in the start (15 more
+  frames), the cooldown (840, refused, HUD word, not counting in the move, a KO resets), cem_v30's packing; the
+  stairs article: motion 1, the ramp per frame, growth 1.1 / frame, belt +-1.1 / 0, the cap 132 (24 steps), stopped ->
+  stands 180 -> crumbles and goes, rising left, his status over -> stops, another spawn's parameter ignored, a wall in
+  the way.
+- `cementoss_wallrun_test.py`: 0 failed. `cementoss_cave_test.py`: 103 / 0. msc_stack_check: 0 problems.
+
+## v3.0 (`scratchpad/cementoss_v3_0.zip`, over v2.9): nine normals from other fighters
 
 The user's list: Ness's up air (angle 350, more hitstop), Sonic's up air as his down air (turned head up / legs down, a
 legs sweetspot that bounces him and launches up, a feet sourspot that spikes weakly), Villager's neutral air, Peach's
