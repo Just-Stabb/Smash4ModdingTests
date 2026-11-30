@@ -7,17 +7,55 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
-## v3.3.1 (in progress): the items v3.3 didn't finish
+## v3.3.1 (in progress): the items v3.3 didn't finish, the user's newer playtest lists
 
-- Done: the attack brows' plate (eyetype_A) left out of the armour costume's model (c03 / l03; `cementoss_build.py
-  HIDE_BONES`, `ue4_fighter.py` cfg `hide_bones`: triangles mostly on those bones dropped); its other plates as before;
-  every other costume byte for byte as v3.2's. The user: one beta wall at a time is fine (the 16 cap kept).
-- To do (in this order): the grounded-state bug (cement under / around a grounded fighter must carry it: the pillar
-  ride, the slab lift, the stairs taking him off his first floor; the executable's ground-line code, unicorn-tested;
-  cem11 on cem10 if the executable changes); switching to down mid-ride building new descending stairs; animation
-  blending (aerials and every animation since v1; vanilla's interpolation frames); the jab holding airborne opponents
-  (Supamario's sf_hold; globals 128 / 128: pack first); back throw's mid-throw hits; the pummels tested on a small
-  and a big victim.
+Executable: **cem11** (`exe_v46z_gkb21_cem11`, built over cem10 with `tools/cementoss_cave.py --rpx cem10 --over
+cave10_args.txt`; scratch `v331/exe/`, word diff `v331/exe/cem11_vs_cem10.txt`: the cave 0x04BF8000 - 0x04BFC0F4 and
+its four hook words re-pointed, as cem10's). Tests: `cementoss_cave_test.py cem10.rpx cem11.rpx --over cave10_args.txt`
+140 / 0 (117 + the grounded, fade and hit-id checks below).
+
+Done (each one constant, named):
+- c03 / l03: no attack-brow plate on the armour costume (`HIDE_BONES`). One beta wall at a time stays (the user).
+- **Grounded fighters onto new cement** (cem11 `cem_ground`; the user's clips: the slab around him and DK, both left
+  standing on the stage floor inside it; the pillar leaving him in a fall pose on its top). A grounded fighter's
+  GroundCollisionObject keeps its floor contact line (slot 3, `+0x30`) and the game's step keeps it on that line
+  (docs/runtime-collision.md "A grounded fighter keeps its floor line": read, then run on the game's own step in
+  unicorn: cem10 left him at y 0.01 under a pillar rising 1 a frame). Every grounded fighter whose feet are on / in a
+  new or growing surface is now given its line (and the point on it): solid boxes every frame (feet from the bottom
+  - 2.5 to the top + 0.3), slabs / platforms as made (bug 25 kept), ramps every frame (feet 3 under to 1.5 over, 0.5
+  past either end), newer ramps take a fighter from older ones, never back. And the safety pass lifts only feet UNDER
+  a top (cem10 lifted anyone standing on it 0.04 every frame: an airborne rider never landed, the fall pose).
+  Tested on the game's step: a pillar from his feet carries him (top + 0.01 every frame), grounded (Wait-able) on it
+  for its life; one beside it stays on the floor; an airborne one lands on it; the slab made at his feet: on its top;
+  falling onto the slab: lands on its top; stairs from his feet take him off the floor; descending stairs off a ledge;
+  new descending stairs on the stairs he rides.
+- **Down in the stairs ride** (the user's item 9 too): stick down on rising stairs spawns NEW descending stairs from his
+  feet his way (cemslab code 6 + 256 x generation, parameter 1 / 2 + 4 + 8 `st_on_stairs`: its free length probed
+  from under his feet; built at 2 x the belt, `cs_belt`, ahead of him; building restarts, `cem_u_build_max`); the old
+  stairs read the newer generation (VAR_27 + 32 x gen) and stop; no turn. Not taken within `cem_u_new_wait()` 6
+  frames (the cemslab cap 4: 3 slabs + stairs): withdrawn, he walks down the old ones. Up on them: as before (turn).
+- **The stairs follow his turn** any time in the start (v3.3: only under 12 built), the base mirrored about his x (in
+  the air it was 4 ahead of him after the turn: no stairs under him).
+- **Down air bounce** by which hitbox hit: cem11's `CEM_HITID` (0x0F0003E7, read: the sum of 2^id of the hitbox ids
+  whose hit log holds a hurtbox hit; AttackModule +0x14 entries 0x174, log [+0x130], node +0x23 1 = a hurtbox); the
+  sweetspot ids 0 - 3 (`cem_dair_sweet_ids` 16: CEM_HITID mod 16) bounce, whatever the hitstop. Sm4shCommand help /
+  examples / variables.txt / Events.cfg updated (no mono here: Sm4shCommand not rebuilt).
+- **HUD fade** (cem11 `cem_fade_step`): the panel's own fade (slot +0x250) is part of the target, the column eases at the
+  game's 0.08 a frame both ways (cem10 took it as a min() at once: "fades almost instantly"); faded floor
+  `HUD_FADE_FLOOR` 40 alpha (was 0.2 x 75 = 15: "disappears entirely").
+- **Forward air** keeps its speed at the target: the v2.9 stop at its front (`cem_fair_stop`, 12) is gone; straight at
+  it at full speed while it is in front, passed: tracking ends, the speed carried (`cem_fair_vx`). The jab's stop kept.
+
+Not done yet (in the coordinator's order): the wall-run regression (model drawn off his origin: v2.6.1's Run motion,
+TransN / RotN / HipN tracks, motion slot 0x12, bone 0 and the wall-run MSC are all unchanged since v2.6.1, read here:
+the cause is elsewhere, not found), the face reset (key every face / type bone in every motion), up air head x 1.5,
+beta sections inside each other, beta hitting once a use, jabs x 1.15 / jab 3 finisher BKB + 15 KBG 190, fair hitstop
+x 2 / drift with no target / buffered from standing, crouching, dashing, block cracks at 2/3, down air sourspot to the
+knee, animation blending, the jab hold (sf_hold), back throw's mid-throw hits, the pummel tests, the package.
+
+Build state (scratch): MSC `v31/kf/fighter/cementoss/script/msc` (cementoss + the four articles, rebuilt from HEAD);
+game.bin / main.pac still v3.3's (`v33/out`). MSC test runs of the changed parts (`v31_tests`, `stairs_tests`,
+`v30_tests`, `fair_tests`, `v33_tests`): 0 failures; the full `cementoss_msc_test.py` not re-run since.
 
 ## Status: v3.3 (`scratchpad/cementoss_v3_3.zip`, over v3.2): the user's playtest list (before the rest of the MHUR effects, now v3.4)
 
