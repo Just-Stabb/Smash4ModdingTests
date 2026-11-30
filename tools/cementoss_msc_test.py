@@ -2850,6 +2850,8 @@ def stairs_tests(arts_dir, check):
         vm.SET('cm_x', 10.0)
         vm.SET('cm_y', 2.0)
         vm.SET('cm_slot', 0)
+        g.vars[0x0F000020] = 10.0                               # his x (slot 0's position: the base at his feet)
+        g.vars[0x0F000021] = 2.0
         g.vars[0x0F0000A0 + 8 * 3 + 2] = float(0x154)          # his status
         g.vars[0x0F0000A0 + 8 * 3 + 5] = float(0x48)           # a Cementoss
         vm.call(vm.func(fns['cm_start']), [])
@@ -2916,6 +2918,25 @@ def stairs_tests(arts_dir, check):
     r = frame(vm, g, 101 + 16)
     check([0, f2i(-1.0)] in g.posture and r[2] < 10.0 and abs(r[2] - (10 - 1.1 * c)) < 0.01,
           'v3.3 stairs turned in the start (117): facing left, built afresh to the left: %s' % (r,))
+    # v3.3.1 (the user: turned with the stick back, no stairs his new way): the turn taken any time in his start (v3.3:
+    # only under 12 built), its base mirrored about his x (in the air it starts 4 behind him: 4 ahead once turned)
+    for surf, lr in ((1, 1.0), (2, -1.0)):
+        for at in (1, 12, 23):
+            for air in (False, True):
+                vm, g = svm(surf=surf)
+                hx = 10.0 + (4.0 * c * lr if air else 0.0)          # in the air the base is 4 behind him
+                g.vars[0x0F000020] = hx
+                for _ in range(at):
+                    frame(vm, g, 101)
+                r = frame(vm, g, 101 + 16)
+                for _ in range(3):
+                    r = frame(vm, g, 117)
+                base = 2 * hx - 10.0
+                ok = abs(r[0] - base) < 0.01 and (r[2] - r[0]) * lr < 0 and abs(abs(r[2] - r[0]) - 4 * 1.1 * c) < 0.02
+                ok &= abs(abs(base - hx) - (4.0 * c if air else 0.0)) < 0.01 and (base - hx) * lr >= -0.01
+                check(ok, 'v3.3.1 stairs turned at frame %d of the start (%s, facing %+d): rebuilt from %.2f (%s) the new '
+                      'way: %s' % (at, 'air' if air else 'ground', lr, base, 'his x' if not air else '4 behind him now',
+                                   (r,)))
     # v3.3: descending (spawned 5: right, down): its top at his feet, built down / ahead, steps shown from the top
     vm, g = svm(surf=5)
     g.vars[0x0F0003D5] = 0.0

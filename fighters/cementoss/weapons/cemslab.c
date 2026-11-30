@@ -1645,9 +1645,15 @@ void st_run()
     {
         st_state = 0;                   // his up special over (by any route: hit, KO, a ledge): stopped
     }
-    if (cm_phase == 0 && st_state / 16 % 2 == 1 && st_turned == 0 && cm_len < 12.0f)
+    // v3.3.1 (the user: "up special while holding the opposite direction doesn't make the stairs appear in that
+    // direction"): v3.3 turned only while under 12 built (his start lets him turn for 24 frames: 26 built), and kept its
+    // base where it was: in the air 4 behind his first facing, so 4 AHEAD of him once turned, nothing under him. Now
+    // any time in his start, and its base mirrored about his x (on the ground it is at his feet: unchanged)
+    if (cm_phase == 0 && st_state / 16 % 2 == 1 && st_turned == 0)
     {
         st_turned = 1;                  // v3.3: turned round in his start: the other way
+        cm_x = 2.0f * cm_slot_pos(cm_slot, 0) - cm_x;
+        st_top_x = cm_x;
         st_lr = -st_lr;
         cm_len = 0;
         cm_full = st_max();
