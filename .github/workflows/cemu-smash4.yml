@@ -32,15 +32,19 @@ jobs:
           submodules: recursive
           path: Cemu
 
-      - name: Apply patches
+      - name: "Apply patches (every cemu/patches/*.patch, in file-name order: 0001, 0002, ...)"
         shell: bash
         run: |
+          set -euo pipefail
           cd Cemu
-          for p in ../mod/cemu/patches/*.patch; do
+          mapfile -t patches < <(ls ../mod/cemu/patches/*.patch | LC_ALL=C sort)
+          if [ "${#patches[@]}" -eq 0 ]; then echo "no patches found"; exit 1; fi
+          for p in "${patches[@]}"; do
             echo "applying $p"
             git apply --whitespace=nowarn "$p"
           done
           git status --short
+          printf '%s\n' "${patches[@]##*/}" > ../patches-applied.txt
 
       - name: Setup cmake
         uses: jwlawson/actions-setup-cmake@v2
@@ -75,6 +79,8 @@ jobs:
           Copy-Item -Recurse Cemu/bin/gameProfiles out/gameProfiles
           Copy-Item -Recurse Cemu/bin/resources out/resources
           Copy-Item mod/cemu/README.md out/README-smash4.md
+          Copy-Item mod/docs/rollback-phase0.md out/rollback-phase0.md
+          Copy-Item patches-applied.txt out/patches-applied.txt
 
       - name: Upload
         uses: actions/upload-artifact@v4

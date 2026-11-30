@@ -1,0 +1,1025 @@
+Smash 4 rollback probe 2 (phase 0 measurements), applied after 0001 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+Adds to smash4_probe.log: host CPU time and emulated cycles per battle logic step for every guest thread, logic steps
+per VPADRead / per GX2SwapScanBuffers, the threads calling the game's VPAD / KPAD / HPAD read wrappers, Latte's writes
+into guest memory, MEM2 snapshot save / restore timings (restored into a scratch copy only) and one-frame dirty pages.
+Off unless 0001's Smash 4 check passes; CEMU_SMASH4_PROBE2_OFF=1 turns only this part off. See cemu/README.md and
+docs/rollback-phase0.md in the Smash4ModdingTests repository.
+
+diff --git a/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp b/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp
+index de67772..95022ae 100644
+--- a/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/HW/Latte/ISA/RegDefines.h"
+ #include "Cafe/OS/libs/gx2/GX2.h" // for write gatherer and special state. Get rid of dependency
+ #include "Cafe/OS/libs/gx2/GX2_Event.h" // for notification callbacks
+@@ -298,6 +299,7 @@ LatteCMDPtr LatteCP_itStreamoutBufferUpdate(LatteCMDPtr cmd, uint32 nWords)
+ 		MPTR virtualAddress = memory_physicalToVirtual(physicalAddressWrite);
+ 		uint32 bufferOffset = LatteGPUState.contextRegister[mmVGT_STRMOUT_BUFFER_OFFSET_0 + 4 * soIndex];
+ 		memory_writeU32(virtualAddress + 0x00, bufferOffset);
++		Smash4Probe::OnGpuWrite(Smash4Probe::GPU_STRMOUT_OFFSET, virtualAddress, 4);
+ 	}
+ 	else
+ 	{
+@@ -338,15 +340,24 @@ LatteCMDPtr LatteCP_itSetRegistersGeneric(LatteCMDPtr cmd, uint32 nWords)
+ 		// state shadowing enabled
+ 		uint32* __restrict shadowAddrs = LatteGPUState.contextRegisterShadowAddr + registerIndex;
+ 		sint32 indexCounter = 0;
++		MPTR s4ShadowFirst = 0, s4ShadowLast = 0; // Smash 4 probe: the shadow words this packet wrote
++		uint32 s4ShadowCount = 0;
+ 		while (nWords--)
+ 		{
+ 			uint32 dataWord = LatteReadCMD();
+ 			MPTR regShadowAddr = shadowAddrs[indexCounter];
+ 			if (regShadowAddr)
++			{
+ 				*(uint32*)(memory_base + regShadowAddr) = _swapEndianU32(dataWord);
++				if (!s4ShadowCount++)
++					s4ShadowFirst = regShadowAddr;
++				s4ShadowLast = regShadowAddr;
++			}
+ 			outputReg[indexCounter] = dataWord;
+ 			indexCounter++;
+ 		}
++		if (s4ShadowCount && Smash4Probe::GpuProbeActive())
++			Smash4Probe::OnGpuWrite(Smash4Probe::GPU_REG_SHADOW, std::min(s4ShadowFirst, s4ShadowLast), std::max(s4ShadowFirst, s4ShadowLast) - std::min(s4ShadowFirst, s4ShadowLast) + 4);
+ 	}
+ 	else
+ 	{
+@@ -389,16 +400,25 @@ bool LatteCP_itSetRegistersGeneric2(LatteCMDPtr cmd, uint32 nWords, TRegRangeCal
+ 		// state shadowing enabled
+ 		uint32* shadowAddrs = LatteGPUState.contextRegisterShadowAddr + registerIndex;
+ 		sint32 indexCounter = 0;
++		MPTR s4ShadowFirst = 0, s4ShadowLast = 0; // Smash 4 probe: the shadow words this packet wrote
++		uint32 s4ShadowCount = 0;
+ 		while (nWords--)
+ 		{
+ 			uint32 dataWord = LatteReadCMD();
+ 			MPTR regShadowAddr = shadowAddrs[indexCounter];
+ 			if (regShadowAddr)
++			{
+ 				*(uint32*)(memory_base + regShadowAddr) = _swapEndianU32(dataWord);
++				if (!s4ShadowCount++)
++					s4ShadowFirst = regShadowAddr;
++				s4ShadowLast = regShadowAddr;
++			}
+ 			hasRegChange |= (outputReg[indexCounter] != dataWord);
+ 			outputReg[indexCounter] = dataWord;
+ 			indexCounter++;
+ 		}
++		if (s4ShadowCount && Smash4Probe::GpuProbeActive())
++			Smash4Probe::OnGpuWrite(Smash4Probe::GPU_REG_SHADOW, std::min(s4ShadowFirst, s4ShadowLast), std::max(s4ShadowFirst, s4ShadowLast) - std::min(s4ShadowFirst, s4ShadowLast) + 4);
+ 	}
+ 	else
+ 	{
+@@ -560,6 +580,7 @@ LatteCMDPtr LatteCP_itMemWrite(LatteCMDPtr cmd, uint32 nWords)
+ 		return cmd;
+ 	}
+ 	uint32be* memPtr = (uint32be*)memory_getPointerFromPhysicalOffset(valuePhysAddr);
++	Smash4Probe::OnGpuWrite(Smash4Probe::GPU_MEM_WRITE, memory_physicalToVirtual(valuePhysAddr), word1 == 0x40000 ? 4 : 8);
+ 
+ 	if (word1 == 0x40000)
+ 	{
+@@ -601,6 +622,7 @@ LatteCMDPtr LatteCP_itEventWriteEOP(LatteCMDPtr cmd, uint32 nWords)
+ 		stdx::atomic_ref<uint64be> atomicRef(*(uint64be*)memory_getPointerFromPhysicalOffset(word1));
+ 		uint64 val = ((uint64)word4 << 32) | word3;
+ 		atomicRef.store(val);
++		Smash4Probe::OnGpuWrite(Smash4Probe::GPU_EOP_TIMESTAMP, memory_physicalToVirtual(word1), 8);
+ 	}
+ 	else
+ 	{	cemu_assert_unimplemented();
+@@ -623,6 +645,7 @@ LatteCMDPtr LatteCP_itMemSemaphore(LatteCMDPtr cmd, uint32 nWords)
+ 
+ 	std::atomic<uint64le>* semaphoreData = _rawPtrToAtomic((uint64le*)memory_getPointerFromPhysicalOffset(semaphorePhysicalAddress));
+ 	static_assert(sizeof(std::atomic<uint64le>) == sizeof(uint64le));
++	Smash4Probe::OnGpuWrite(Smash4Probe::GPU_SEMAPHORE, memory_physicalToVirtual(semaphorePhysicalAddress), 8);
+ 
+ 	if (SEM_SIGNAL == 6)
+ 	{
+@@ -810,6 +833,7 @@ LatteCMDPtr LatteCP_itHLESampleTimer(LatteCMDPtr cmd, uint32 nWords)
+ 	cemu_assert_debug(nWords == 1);
+ 	MPTR timerMPTR = (MPTR)LatteReadCMD();
+ 	memory_writeU64(timerMPTR, coreinit::OSGetSystemTime());
++	Smash4Probe::OnGpuWrite(Smash4Probe::GPU_SAMPLE_TIMER, timerMPTR, 8);
+ 	return cmd;
+ }
+ 
+@@ -855,6 +879,7 @@ LatteCMDPtr LatteCP_itHLEBottomOfPipeCB(LatteCMDPtr cmd, uint32 nWords)
+ 	// write timestamp
+ 	*(uint32*)memory_getPointerFromPhysicalOffset(timestampMPTR) = _swapEndianU32((uint32)(timestamp >> 32));
+ 	*(uint32*)memory_getPointerFromPhysicalOffset(timestampMPTR + 4) = _swapEndianU32((uint32)timestamp);
++	Smash4Probe::OnGpuWrite(Smash4Probe::GPU_BOP_TIMESTAMP, memory_physicalToVirtual(timestampMPTR), 8);
+ 	// send event
+ 	GX2::__GX2NotifyEvent(GX2::GX2CallbackEventType::TIMESTAMP_BOTTOM);
+ 	return cmd;
+diff --git a/src/Cafe/HW/Latte/Core/LatteQuery.cpp b/src/Cafe/HW/Latte/Core/LatteQuery.cpp
+index a8329e6..d4c2c3a 100644
+--- a/src/Cafe/HW/Latte/Core/LatteQuery.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteQuery.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/HW/Latte/ISA/RegDefines.h"
+ #include "Cafe/HW/Latte/Core/Latte.h"
+ #include "Cafe/HW/Latte/Core/LatteDraw.h"
+@@ -60,6 +61,7 @@ void LatteQuery_finishGX2Query(LatteGX2QueryInformation* gx2Query)
+ 	*(uint64*)(queryObjectData + 4) = 0;
+ 	*(uint64*)(queryObjectData + 6) = 0;
+ 
++	Smash4Probe::OnGpuWrite(Smash4Probe::GPU_QUERY_RESULT, gx2Query->queryMPTR, 40);
+ 	*(uint64*)(queryObjectData + 8) = 0; // overwrites the 'OCPU' magic constant letting GX2QueryGetOcclusionResult know that the query is finished (for CPU queries)
+ }
+ 
+diff --git a/src/Cafe/HW/Latte/Core/LatteStreamoutGPU.cpp b/src/Cafe/HW/Latte/Core/LatteStreamoutGPU.cpp
+index ccea31b..962cc14 100644
+--- a/src/Cafe/HW/Latte/Core/LatteStreamoutGPU.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteStreamoutGPU.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/HW/Latte/Core/LatteConst.h"
+ #include "Cafe/HW/Latte/ISA/RegDefines.h"
+ #include "Cafe/HW/Latte/Core/Latte.h"
+@@ -154,6 +155,8 @@ void LatteStreamout_FinishDrawcall(bool useDirectMemoryMode)
+ 				continue;
+ 			if (activeStreamoutOperation.streamoutBufferWrite[i].rangeSize > 0)
+ 			{
++				Smash4Probe::OnGpuWrite(useDirectMemoryMode ? Smash4Probe::GPU_STRMOUT_DATA : Smash4Probe::GPU_STRMOUT_SIG,
++					activeStreamoutOperation.streamoutBufferWrite[i].rangeAddr, activeStreamoutOperation.streamoutBufferWrite[i].rangeSize);
+ 				if(useDirectMemoryMode)
+ 					g_renderer->bufferCache_copyStreamoutToMainBuffer(activeStreamoutOperation.streamoutBufferWrite[i].ringBufferOffset, activeStreamoutOperation.streamoutBufferWrite[i].rangeAddr, activeStreamoutOperation.streamoutBufferWrite[i].rangeSize);
+ 				else
+diff --git a/src/Cafe/HW/Latte/Core/LatteSurfaceCopy.cpp b/src/Cafe/HW/Latte/Core/LatteSurfaceCopy.cpp
+index ea20495..6e660f2 100644
+--- a/src/Cafe/HW/Latte/Core/LatteSurfaceCopy.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteSurfaceCopy.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/HW/Latte/Core/Latte.h"
+ #include "Cafe/HW/Latte/Core/LatteDraw.h"
+ #include "Cafe/HW/Latte/Core/LatteShader.h"
+@@ -34,6 +35,8 @@ void LatteSurfaceCopy_CopyInRAM(const LatteSurfaceCopyParam& src, const LatteSur
+ 	gx2SurfaceCopySoftware((uint8*)MEMPTR<void>(src.physDataAddr).GetPtr(), src.heightInTexels, src.pitch, 1, src.sliceIndex, src.swizzle, (uint32)src.tilemode,
+ 		(uint8*)MEMPTR<void>(dst.physDataAddr).GetPtr(), dst.heightInTexels, dst.pitch, 1, dst.sliceIndex, dst.swizzle, (uint32)dst.tilemode,
+ 		copyWidth, copyHeight, dstBpp);
++	if (Smash4Probe::GpuProbeActive())
++		Smash4Probe::OnGpuWrite(Smash4Probe::GPU_SURFACE_RAMCOPY, dst.physDataAddr, dst.pitch * copyHeight * dstBpp / 8);
+ }
+ 
+ void LatteSurfaceCopy_copySurfaceNew(const LatteSurfaceCopyParam& src, const LatteSurfaceCopyParam& dst, const LatteSurfaceCopyRect& rect)
+@@ -73,6 +76,8 @@ void LatteSurfaceCopy_copySurfaceNew(const LatteSurfaceCopyParam& src, const Lat
+ 	{
+ 		cemu_assert_debug(rect.x == 0 && rect.y == 0);
+ 		LatteTextureReadback_ReadbackToLinearBlocking(sourceView, MEMPTR<uint8>(dst.physDataAddr).GetPtr(), rect.width, rect.height, dst.pitch);
++		if (Smash4Probe::GpuProbeActive())
++			Smash4Probe::OnGpuWrite(Smash4Probe::GPU_SURFACE_READBACK, dst.physDataAddr, dst.pitch * rect.height * Latte::GetFormatBits(dst.surfaceFormat) / 8);
+ 		return;
+ 	}
+ 	// look up destination texture
+diff --git a/src/Cafe/HW/Latte/Core/LatteTextureReadback.cpp b/src/Cafe/HW/Latte/Core/LatteTextureReadback.cpp
+index 078915c..1ebff65 100644
+--- a/src/Cafe/HW/Latte/Core/LatteTextureReadback.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteTextureReadback.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/HW/Latte/Core/Latte.h"
+ #include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
+ #include "Cafe/HW/Latte/Renderer/Renderer.h"
+@@ -145,6 +146,9 @@ void LatteTextureReadback_UpdateFinishedTransfers(bool forceFinish)
+ 		}
+ #endif
+ 		uint8* pixelData = readbackInfo->GetData();
++		if (Smash4Probe::GpuProbeActive())
++			Smash4Probe::OnGpuWrite(Smash4Probe::GPU_TEX_READBACK, readbackInfo->hostTextureCopy.physAddress,
++				readbackInfo->hostTextureCopy.pitch * readbackInfo->hostTextureCopy.height * Latte::GetFormatBits(readbackInfo->hostTextureCopy.format) / 8);
+ 		LatteTextureLoader_writeReadbackTextureToMemory(&readbackInfo->hostTextureCopy, readbackInfo->m_firstSlice, readbackInfo->m_firstMip, pixelData, readbackInfo->m_rowPitch);
+ 		readbackInfo->ReleaseData();
+ 		// get the original texture if it still exists and invalidate the current data hash
+diff --git a/src/Cafe/HW/Latte/Core/LatteTiming.cpp b/src/Cafe/HW/Latte/Core/LatteTiming.cpp
+index 60f4c52..fc678e5 100644
+--- a/src/Cafe/HW/Latte/Core/LatteTiming.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteTiming.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/HW/Latte/Core/Latte.h"
+ #include "Cafe/OS/libs/gx2/GX2_Event.h"
+ #ifdef ENABLE_VULKAN
+@@ -101,6 +102,7 @@ void LatteTiming_signalVsync()
+ 				if ((currentFlipRequestCount >= currentFlipExecuteCount) || (currentFlipExecuteCount - currentFlipRequestCount < 4))
+ 				{
+ 					LatteGPUState.sharedArea->flipExecuteCountBE = _swapEndianU32(_swapEndianU32(LatteGPUState.sharedArea->flipExecuteCountBE) + 1);
++					Smash4Probe::OnGpuWrite(Smash4Probe::GPU_FLIP_COUNT, LatteGPUState.sharedAreaAddr, 4);
+ 				}
+ 
+ 				LatteGPUState.flipCounter++;
+@@ -113,6 +115,7 @@ void LatteTiming_signalVsync()
+ 				{
+ 					LatteGPUState.flipRequestCount.fetch_sub(1);
+ 					LatteGPUState.sharedArea->flipExecuteCountBE = _swapEndianU32(_swapEndianU32(LatteGPUState.sharedArea->flipExecuteCountBE) + 1);
++					Smash4Probe::OnGpuWrite(Smash4Probe::GPU_FLIP_COUNT, LatteGPUState.sharedAreaAddr, 4);
+ 				}
+ 
+ 			}
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_Thread.cpp b/src/Cafe/OS/libs/coreinit/coreinit_Thread.cpp
+index 9fe4bea..d1c0b47 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_Thread.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_Thread.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/OS/common/OSCommon.h"
+ #include "Cafe/HW/Espresso/PPCCallback.h"
+ #include "Cafe/OS/RPL/rpl.h"
+@@ -1152,6 +1153,7 @@ namespace coreinit
+ 		else
+ 			executedCycles -= hCPU->skippedCycles;
+ 		thread->totalCycles += (uint64)executedCycles;
++		Smash4Probe::OnThreadStore(memory_getVirtualOffsetFromPointer(thread));
+ 		// store context and set current thread to null
+ 		__OSThreadStoreContext(hCPU, thread);
+ 		OSSetCurrentThread(OSGetCoreId(), nullptr);
+@@ -1174,6 +1176,7 @@ namespace coreinit
+ 		// statistics
+ 		thread->wakeUpTime = PPCInterpreter_getMainCoreCycleCounter();
+ 		thread->wakeUpCount = thread->wakeUpCount + 1;
++		Smash4Probe::OnThreadLoad(memory_getVirtualOffsetFromPointer(thread));
+ 	}
+ 
+ 	uint32 s_lehmer_lcg[PPC_CORE_COUNT] = { 0 };
+diff --git a/src/Cafe/OS/libs/gx2/GX2.cpp b/src/Cafe/OS/libs/gx2/GX2.cpp
+index cc07dc5..fc72bef 100644
+--- a/src/Cafe/OS/libs/gx2/GX2.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/OS/common/OSCommon.h"
+ #include "Cafe/HW/Latte/ISA/RegDefines.h"
+ #include "Cafe/HW/Espresso/PPCCallback.h"
+@@ -50,6 +51,7 @@ uint64 lastSwapTime = 0;
+ void gx2Export_GX2SwapScanBuffers(PPCInterpreter_t* hCPU)
+ {
+ 	cemuLog_log(LogType::GX2, "GX2SwapScanBuffers()");
++	Smash4Probe::OnSwap();
+ 
+ 	bool isPokken = false;
+ 
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 871a90c..fa42cb4 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -9,8 +9,10 @@
+ #include <chrono>
+ #include <cstdlib>
+ #include <fstream>
++#include <algorithm>
+ #include <map>
+ #include <mutex>
++#include <set>
+ #include <vector>
+ 
+ // What it logs (smash4_probe.log in Cemu's user folder):
+@@ -24,6 +26,19 @@
+ // - heap creations (start, size, caller).
+ // Environment overrides for determinism tests: CEMU_SMASH4_SEED replaces every battle seed,
+ // CEMU_SMASH4_CLOCKSEED the clock seed (numbers: decimal or 0x hex).
++//
++// Probe 2 (patch 0002, phase 0 of the rollback plan; docs/rollback-phase0.md) adds, in the same log:
++// - "[step N]" lines, per battle logic step (HLE at 0x02BF2544, the battle object world's first phase, run once per
++//   logic step): wall time per step, host CPU time of every guest thread per step (the time between the scheduler
++//   loading and storing it, the probe's own sampling left out), emulated cycles per step (OSThread totalCycles);
++// - logic steps per VPADRead(0) and per GX2SwapScanBuffers (does one main-loop pass ever run two steps);
++// - which thread calls the game's VPADRead / KPADReadEx / HPADRead wrappers (HLE at their entries), and whether
++//   it is the logic step's thread;
++// - Latte's writes into guest memory (and the vsync timer's flip counter) by kind: count, bytes, 64 KiB blocks;
++// - at each MEM2 sample: the time to copy the battle's written MEM2 blocks into a buffer and from it into a
++//   scratch copy (never into the game), and the 4 KiB pages one frame writes inside those blocks.
++// CEMU_SMASH4_PROBE2_OFF=1 turns probe 2 off (0001's logging stays); CEMU_SMASH4_SNAP=0 skips the snapshot
++// timing (it allocates two buffers the size of the written blocks); CEMU_SMASH4_SNAP_MAX_MB caps each (512).
+ 
+ namespace Smash4Probe
+ {
+@@ -49,6 +64,13 @@ namespace Smash4Probe
+ 
+ 	bool IsActive() { return s_active; }
+ 
++	// probe 2 (patch 0002): defined below
++	static void P2_BattleStart();
++	static sint64 NowNs();
++	static void P2_AfterSample(const std::vector<uint64>& h, bool compared, sint64 sampleStartNs);
++	static void P2_OnPadRead();
++	static void InstallProbe2();
++
+ 	template<typename... T>
+ 	static void Log(fmt::format_string<T...> f, T&&... args)
+ 	{
+@@ -99,6 +121,7 @@ namespace Smash4Probe
+ 			s_battleSeedRead = s_padReads ? s_padReads : 1;
+ 			s_blockHash.clear();
+ 			LogThreads();
++			P2_BattleStart();
+ 		}
+ 		hCPU->gpr[3] = 0x10570000;
+ 		hCPU->instructionPointer += 4;
+@@ -123,6 +146,7 @@ namespace Smash4Probe
+ 
+ 	static void SampleMemory()
+ 	{
++		const sint64 sampleStartNs = NowNs();
+ 		const uint32 base = mmuRange_MEM2.getBase();
+ 		const uint32 size = mmuRange_MEM2.getSize();
+ 		const uint32 n = size / BLOCK;
+@@ -154,6 +178,7 @@ namespace Smash4Probe
+ 			}
+ 			Log("[read {}] MEM2 changed: {} KiB in{}", s_padReads, changed * (BLOCK / 1024), ranges);
+ 		}
++		P2_AfterSample(h, s_blockHash.size() == n, sampleStartNs);
+ 		s_blockHash = std::move(h);
+ 	}
+ 
+@@ -187,6 +212,7 @@ namespace Smash4Probe
+ 		}
+ 		if (s_battleSeedRead && s_hashEvery && (s_padReads - s_battleSeedRead) % s_hashEvery == 0)
+ 			SampleMemory();
++		P2_OnPadRead();
+ 	}
+ 
+ 	void OnTimeRead(uint32 kind)
+@@ -209,6 +235,631 @@ namespace Smash4Probe
+ 		Log("[read {}] heap create kind {} 0x{:08x} size 0x{:x} (caller 0x{:08x})", s_padReads, kind, start, size, hCPU ? hCPU->spr.LR : 0);
+ 	}
+ 
++	// ---------------------------------------------------------------------------------------------------------------
++	// Probe 2 (patch 0002): phase 0 measurements. Everything here only reads guest state or copies it into the
++	// probe's own buffers; the hooks run the instruction they replace, so the game behaves as without them.
++
++	constexpr uint32 STEP_SITE = 0x02BF2544;       // battle object world, phase 1 ([0x102F6C30]): once per logic step
++	constexpr uint32 PAD_SITES[3] = { 0x03370848, 0x03371CF4, 0x03458640 }; // the game's VPADRead / KPADReadEx / HPADRead wrappers
++	static const char* const PAD_NAMES[3] = { "VPADRead", "KPADReadEx", "HPADRead" };
++	static const char* const PAD_HLE[3] = { "padVPAD", "padKPAD", "padHPAD" };
++	static const char* const GPU_NAMES[GPU_KIND_COUNT] = { "MEM_WRITE", "EOP_TIMESTAMP", "SEMAPHORE", "REG_SHADOW",
++		"STRMOUT_OFFSET", "STRMOUT_DATA", "STRMOUT_SIG", "SAMPLE_TIMER", "BOP_TIMESTAMP", "QUERY_RESULT", "TEX_READBACK",
++		"SURFACE_READBACK", "SURFACE_RAMCOPY", "FLIP_COUNT" };
++	constexpr uint32 PAGE = 0x1000;
++	constexpr uint32 STEP_LINE = 60;               // a "[step N]" line every 60 logic steps
++	constexpr uint32 STEP_DETAIL = 600;            // threads, pad callers and GPU writes every 600
++
++	static bool s_p2 = false;
++	static uint32 s_stepWord = 0;                  // the instructions the HLE opcodes replaced
++	static uint32 s_padWord[3] = {};
++	static bool s_stepHooked = false;
++
++	static sint64 NowNs()
++	{
++		return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++	}
++
++	static uint32 CurThread()
++	{
++		OSThread_t* t = coreinit::OSGetCurrentThread();
++		return t ? memory_getVirtualOffsetFromPointer(t) : 0;
++	}
++
++	static std::map<uint32, std::string> ActiveThreadNames()
++	{
++		std::map<uint32, std::string> names;
++		srwlock_activeThreadList.LockRead();
++		for (sint32 i = 0; i < activeThreadCount; i++)
++		{
++			auto* t = (OSThread_t*)memory_getPointerFromVirtualOffset(activeThread[i]);
++			names[activeThread[i]] = t->threadName.GetPtr() ? t->threadName.GetPtr() : "";
++		}
++		srwlock_activeThreadList.UnlockRead();
++		return names;
++	}
++
++	static std::string ThreadLabel(const std::map<uint32, std::string>& names, uint32 t)
++	{
++		auto it = names.find(t);
++		return fmt::format("0x{:08x} '{}'", t, it == names.end() ? "(gone)" : it->second);
++	}
++
++	// --- hooks: an HLE opcode replaces the first instruction; the handler runs that instruction afterwards ---
++	static bool CanDisplace(uint32 w)
++	{
++		return w == 0x7C0802A6                    // mflr r0
++			|| (w & 0xFFFF0000) == 0x94210000     // stwu r1, d(r1)
++			|| (w & 0xFC000003) == 0x48000000;    // b target (a cave's hook)
++	}
++
++	static void RunDisplaced(PPCInterpreter_t* hCPU, uint32 site, uint32 w)
++	{
++		if (w == 0x7C0802A6)
++		{
++			hCPU->gpr[0] = hCPU->spr.LR;
++			hCPU->instructionPointer = site + 4;
++		}
++		else if ((w & 0xFFFF0000) == 0x94210000)
++		{
++			uint32 ea = hCPU->gpr[1] + (uint32)(sint32)(sint16)(w & 0xFFFF);
++			memory_writeU32(ea, hCPU->gpr[1]);
++			hCPU->gpr[1] = ea;
++			hCPU->instructionPointer = site + 4;
++		}
++		else
++		{
++			sint32 off = (sint32)((w & 0x03FFFFFC) << 6) >> 6;
++			hCPU->instructionPointer = site + (uint32)off;
++		}
++	}
++
++	static bool HookEntry(uint32 site, uint32& saved, const char* hleName)
++	{
++		uint32 w = memory_readU32(site);
++		if (!CanDisplace(w))
++		{
++			Log("probe 2: no hook at 0x{:08x} ({}): its first word 0x{:08x} isn't mflr r0 / stwu r1 / b", site, hleName, w);
++			return false;
++		}
++		saved = w;
++		memory_writeU32(site, (1 << 26) | (uint32)osLib_getFunctionIndex("smash4probe", hleName));
++		return true;
++	}
++
++	// --- per-thread host CPU time (scheduler load / store) ---
++	struct ThreadStat
++	{
++		uint32 thread = 0;
++		sint64 stepNs = 0, sumNs = 0, maxNs = 0;   // this step; this detail window
++		uint64 lastCycles = 0, cyclesSum = 0;
++	};
++	static std::mutex s_tmutex;
++	static std::vector<ThreadStat> s_tstats;
++	static thread_local uint32 t_loaded = 0;      // the guest thread this host thread is running (0: none)
++	static thread_local sint64 t_loadNs = 0;
++
++	static ThreadStat& TStat(uint32 thread)
++	{
++		for (auto& s : s_tstats)
++			if (s.thread == thread)
++				return s;
++		s_tstats.emplace_back();
++		s_tstats.back().thread = thread;
++		return s_tstats.back();
++	}
++
++	void OnThreadLoad(uint32 thread)
++	{
++		if (!s_p2)
++			return;
++		t_loaded = thread;
++		t_loadNs = NowNs();
++	}
++
++	void OnThreadStore(uint32 thread)
++	{
++		if (!s_p2)
++			return;
++		if (!thread || thread != t_loaded)
++		{
++			t_loaded = 0;
++			return;
++		}
++		sint64 d = NowNs() - t_loadNs;
++		t_loaded = 0;
++		std::unique_lock _l(s_tmutex);
++		TStat(thread).stepNs += d;
++	}
++
++	// leaves the probe's own work out of the running thread's time and the step's wall time
++	static sint64 s_probeNsInStep = 0;
++	static void ExcludeProbeTime(sint64 startNs)
++	{
++		sint64 spent = NowNs() - startNs;
++		if (t_loaded)
++			t_loadNs += spent;
++		s_probeNsInStep += spent;
++	}
++
++	// --- logic steps, passes, pad callers (under s_mutex) ---
++	static uint64 s_steps = 0;
++	static sint64 s_lastStepNs = 0;
++	static uint32 s_stepThread = 0, s_stepCaller = 0;
++	static sint64 s_wWallSum = 0, s_wWallMax = 0, s_wGuestSum = 0, s_wGuestMax = 0;
++	static uint32 s_wSteps = 0, s_dSteps = 0;
++	static uint32 s_stepsSinceRead = 0, s_stepsSinceSwap = 0;
++	static uint64 s_perRead[4] = {}, s_perSwap[4] = {}; // passes with 0 / 1 / 2 / 3+ logic steps (this line's window)
++	static uint64 s_multiLogged = 0;
++	static uint64 s_swaps = 0;
++	static uint32 s_swapThread = 0;
++	static std::map<uint64, uint64> s_padCalls;   // (wrapper << 32 | thread) -> calls
++	static std::map<uint64, uint32> s_padCaller;  // the same key -> last caller
++
++	// --- Latte writes (under s_gmutex) ---
++	struct GpuKind
++	{
++		uint64 count = 0, bytes = 0;
++		std::set<uint32> blocks;                     // 64 KiB blocks touched (capped)
++	};
++	static std::mutex s_gmutex;
++	static GpuKind s_gpu[GPU_KIND_COUNT];
++
++	bool GpuProbeActive() { return s_p2; }
++
++	void OnGpuWrite(uint32 kind, uint32 addr, uint32 size)
++	{
++		if (!s_p2 || kind >= GPU_KIND_COUNT)
++			return;
++		std::unique_lock _l(s_gmutex);
++		GpuKind& k = s_gpu[kind];
++		k.count++;
++		k.bytes += size;
++		uint32 last = addr + std::max<uint32>(size, 1) - 1;
++		if (last < addr)
++			last = 0xFFFFFFFF;
++		for (uint32 b = addr / BLOCK; b <= last / BLOCK && k.blocks.size() < 4096; b++)
++			k.blocks.insert(b);
++	}
++
++	static std::string BlockRanges(const std::set<uint32>& blocks, size_t maxRanges)
++	{
++		std::string out;
++		size_t ranges = 0;
++		for (auto it = blocks.begin(); it != blocks.end();)
++		{
++			uint32 b = *it, e = b + 1;
++			++it;
++			while (it != blocks.end() && *it == e) { e++; ++it; }
++			if (ranges++ < maxRanges)
++				out += fmt::format(" {:08x}-{:08x}", b * BLOCK, (uint32)((uint64)e * BLOCK - 1));
++		}
++		if (ranges > maxRanges)
++			out += fmt::format(" (+{} more ranges)", ranges - maxRanges);
++		return out;
++	}
++
++	// --- snapshot timing and one-frame dirty pages (under s_mutex, from OnPadRead) ---
++	static bool s_snapOn = true;
++	static size_t s_snapMax = (size_t)512 << 20;
++	static std::vector<uint8> s_union;             // MEM2 blocks changed between any two samples this battle
++	static uint8* s_snapBuf = nullptr;
++	static uint8* s_scratchBuf = nullptr;
++	static size_t s_snapCap = 0;
++	static std::vector<uint32> s_pageAddr;         // the pages of the written blocks ...
++	static std::vector<uint64> s_pageHash;         // ... and their contents one frame earlier
++	static uint64 s_dirtyAt = 0, s_dirtyStepsAt = 0;
++
++	static uint64 HashPage(const uint64* p)
++	{
++		uint64 a0 = 0x9E3779B97F4A7C15ull, a1 = 0xC2B2AE3D27D4EB4Full;
++		for (uint32 i = 0; i < PAGE / 8; i += 2)
++		{
++			a0 = std::rotl(a0 ^ p[i], 23) * 0x9E3779B97F4A7C15ull;
++			a1 = std::rotl(a1 ^ p[i + 1], 29) * 0xC2B2AE3D27D4EB4Full;
++		}
++		return a0 ^ (a1 + 0x165667B19E3779F9ull);
++	}
++
++	static bool EnsureSnapBuffers(size_t bytes)
++	{
++		if (s_snapCap >= bytes)
++			return true;
++		delete[] s_snapBuf;
++		delete[] s_scratchBuf;
++		s_snapBuf = new (std::nothrow) uint8[bytes];
++		s_scratchBuf = new (std::nothrow) uint8[bytes];
++		if (!s_snapBuf || !s_scratchBuf)
++		{
++			delete[] s_snapBuf;
++			delete[] s_scratchBuf;
++			s_snapBuf = s_scratchBuf = nullptr;
++			s_snapCap = 0;
++			return false;
++		}
++		s_snapCap = bytes;
++		return true;
++	}
++
++	static void P2_BattleStart()
++	{
++		if (!s_p2)
++			return;
++		s_union.clear();
++		s_pageAddr.clear();
++		s_pageHash.clear();
++		s_dirtyAt = 0;
++		std::unique_lock _g(s_gmutex);
++		for (auto& k : s_gpu)
++			k = GpuKind();
++	}
++
++	static void P2_AfterSample(const std::vector<uint64>& h, bool compared, sint64 sampleStartNs)
++	{
++		if (!s_p2)
++			return;
++		const uint32 base = mmuRange_MEM2.getBase();
++		const uint32 n = (uint32)h.size();
++		if (!compared)
++		{
++			ExcludeProbeTime(sampleStartNs);
++			return;
++		}
++		if (s_union.size() != n)
++			s_union.assign(n, 0);
++		for (uint32 b = 0; b < n; b++)
++			if (h[b] != s_blockHash[b])
++				s_union[b] = 1;
++		std::vector<uint32> blocks;
++		uint32 ranges = 0;
++		for (uint32 b = 0; b < n; b++)
++			if (s_union[b])
++			{
++				if (blocks.empty() || blocks.back() != base + (b - 1) * BLOCK)
++					ranges++;
++				blocks.push_back(base + b * BLOCK);
++			}
++		if (blocks.empty())
++		{
++			ExcludeProbeTime(sampleStartNs);
++			return;
++		}
++		const size_t total = blocks.size() * (size_t)BLOCK;
++		if (s_snapOn)
++		{
++			const size_t use = std::min(total, s_snapMax / BLOCK * BLOCK);
++			const size_t nUse = use / BLOCK;
++			if (!EnsureSnapBuffers(use))
++				Log("[read {}] snapshot timing (probe 2): couldn't allocate 2 x {} MiB; skipped", s_padReads, use >> 20);
++			else
++			{
++				double saveMs[2], restoreMs[2];
++				for (int pass = 0; pass < 2; pass++)
++				{
++					sint64 t0 = NowNs();
++					for (size_t i = 0; i < nUse; i++)
++						memcpy(s_snapBuf + i * BLOCK, memory_base + blocks[i], BLOCK);
++					sint64 t1 = NowNs();
++					for (size_t i = 0; i < nUse; i++)
++						memcpy(s_scratchBuf + i * BLOCK, s_snapBuf + i * BLOCK, BLOCK); // into the scratch copy, never the game
++					sint64 t2 = NowNs();
++					saveMs[pass] = (t1 - t0) / 1e6;
++					restoreMs[pass] = (t2 - t1) / 1e6;
++				}
++				double bestSave = std::min(saveMs[0], saveMs[1]);
++				double gbs = bestSave > 0 ? (use / 1e9) / (bestSave / 1e3) : 0;
++				Log("[read {}] snapshot timing (probe 2): battle-written MEM2 {} MiB in {} ranges{}; save (game -> buffer) {:.2f} / {:.2f} ms, "
++					"restore (buffer -> scratch copy, not the game) {:.2f} / {:.2f} ms (first / second pass); {:.1f} GB/s; a full 1 GiB MEM2 copy ~{:.0f} ms",
++					s_padReads, total >> 20, ranges, use < total ? fmt::format(" (timed on the first {} MiB)", use >> 20) : "",
++					saveMs[0], saveMs[1], restoreMs[0], restoreMs[1], gbs, gbs > 0 ? 1073.741824 / gbs : 0.0);
++			}
++		}
++		// the written blocks' pages now; the next VPADRead compares them (one frame later)
++		sint64 h0 = NowNs();
++		s_pageAddr.clear();
++		s_pageHash.clear();
++		s_pageAddr.reserve(blocks.size() * (BLOCK / PAGE));
++		s_pageHash.reserve(blocks.size() * (BLOCK / PAGE));
++		for (uint32 a : blocks)
++			for (uint32 p = 0; p < BLOCK; p += PAGE)
++			{
++				s_pageAddr.push_back(a + p);
++				s_pageHash.push_back(HashPage((const uint64*)(memory_base + a + p)));
++			}
++		Log("[read {}] page hashes (probe 2): {} pages of the written blocks in {:.1f} ms", s_padReads, s_pageAddr.size(), (NowNs() - h0) / 1e6);
++		s_dirtyAt = s_padReads + 1;
++		s_dirtyStepsAt = s_steps;
++		ExcludeProbeTime(sampleStartNs);
++	}
++
++	static void MeasureDirty()
++	{
++		sint64 start = NowNs();
++		std::vector<uint32> dirty;
++		uint32 runs = 0;
++		std::set<uint32> blocks;
++		for (size_t i = 0; i < s_pageAddr.size(); i++)
++		{
++			if (HashPage((const uint64*)(memory_base + s_pageAddr[i])) == s_pageHash[i])
++				continue;
++			if (dirty.empty() || s_pageAddr[dirty.back()] + PAGE != s_pageAddr[i])
++				runs++;
++			dirty.push_back((uint32)i);
++			blocks.insert(s_pageAddr[i] / BLOCK);
++		}
++		std::string timing;
++		if (s_snapOn && s_snapBuf && !dirty.empty())
++		{
++			sint64 t0 = NowNs();
++			size_t copied = 0;
++			for (uint32 i : dirty)
++				if ((size_t)(i + 1) * PAGE <= s_snapCap)
++				{
++					memcpy(s_snapBuf + (size_t)i * PAGE, memory_base + s_pageAddr[i], PAGE);
++					copied++;
++				}
++			sint64 t1 = NowNs();
++			for (uint32 i : dirty)
++				if ((size_t)(i + 1) * PAGE <= s_snapCap)
++					memcpy(s_scratchBuf + (size_t)i * PAGE, s_snapBuf + (size_t)i * PAGE, PAGE);
++			sint64 t2 = NowNs();
++			timing = fmt::format("; copying them: save {:.3f} ms, restore to scratch {:.3f} ms ({} pages)", (t1 - t0) / 1e6, (t2 - t1) / 1e6, copied);
++		}
++		Log("[read {}] 1-frame dirty (probe 2): {} of {} pages ({} KiB) in {} runs, {} logic steps since the hashes{}; in blocks:{}",
++			s_padReads, dirty.size(), s_pageAddr.size(), dirty.size() * (PAGE / 1024), runs, s_steps - s_dirtyStepsAt, timing, BlockRanges(blocks, 48));
++		s_dirtyAt = 0;
++		ExcludeProbeTime(start);
++	}
++
++	static void CountPass(uint64 (&hist)[4], uint32& since, const char* what)
++	{
++		hist[std::min<uint32>(since, 3)]++;
++		if (since >= 2 && s_multiLogged < 20)
++		{
++			s_multiLogged++;
++			Log("[step {}] {} logic steps since the last {} (thread {})", s_steps, since, what, CurThread() == s_stepThread ? "the logic step's" : "another");
++		}
++		since = 0;
++	}
++
++	static void P2_OnPadRead()
++	{
++		if (!s_p2)
++			return;
++		if (s_steps)
++			CountPass(s_perRead, s_stepsSinceRead, "VPADRead(0)");
++		if (s_dirtyAt && s_padReads == s_dirtyAt)
++			MeasureDirty();
++	}
++
++	void OnSwap()
++	{
++		if (!s_p2)
++			return;
++		std::unique_lock _l(s_mutex);
++		s_swaps++;
++		s_swapThread = CurThread();
++		if (s_steps)
++			CountPass(s_perSwap, s_stepsSinceSwap, "GX2SwapScanBuffers");
++	}
++
++	static void LogDetail(sint64 detailNs)
++	{
++		// threads
++		std::vector<ThreadStat> stats;
++		{
++			std::unique_lock _t(s_tmutex);
++			stats = s_tstats;
++			for (auto& s : s_tstats)
++			{
++				s.sumNs = s.maxNs = 0;
++				s.cyclesSum = 0;
++			}
++		}
++		std::sort(stats.begin(), stats.end(), [](const ThreadStat& a, const ThreadStat& b) { return a.sumNs > b.sumNs; });
++		auto names = ActiveThreadNames();
++		Log("[step {}] per thread over the last {} steps (host CPU ms per step avg / max in one step, emulated Mcycles per step):", s_steps, s_dSteps);
++		for (auto& s : stats)
++		{
++			if (s.sumNs == 0 && s.cyclesSum == 0)
++				continue;
++			Log("  {} {:.3f} / {:.3f} ms, {:.3f} Mcyc{}", ThreadLabel(names, s.thread), s.sumNs / 1e6 / s_dSteps, s.maxNs / 1e6,
++				s.cyclesSum / 1e6 / s_dSteps, s.thread == s_stepThread ? "  <- runs the logic step" : "");
++		}
++		// pad wrappers
++		for (auto& [key, calls] : s_padCalls)
++		{
++			uint32 w = (uint32)(key >> 32), t = (uint32)key;
++			Log("  pad {} (0x{:08x}): {} calls from thread {} (caller 0x{:08x}){}", PAD_NAMES[w], PAD_SITES[w], calls, ThreadLabel(names, t),
++				s_padCaller[key], t == s_stepThread ? ", the logic step's thread" : ", NOT the logic step's thread");
++		}
++		if (s_padCalls.empty())
++			Log("  pad: no call to the VPADRead / KPADReadEx / HPADRead wrappers in these steps");
++		s_padCalls.clear();
++		s_padCaller.clear();
++		Log("  logic step thread {} (called from 0x{:08x}); GX2SwapScanBuffers thread {}; swaps so far {}", ThreadLabel(names, s_stepThread),
++			s_stepCaller, ThreadLabel(names, s_swapThread), s_swaps);
++		// Latte writes
++		GpuKind gpu[GPU_KIND_COUNT];
++		{
++			std::unique_lock _g(s_gmutex);
++			for (uint32 k = 0; k < GPU_KIND_COUNT; k++)
++			{
++				gpu[k] = std::move(s_gpu[k]);
++				s_gpu[k] = GpuKind();
++			}
++		}
++		bool any = false;
++		for (uint32 k = 0; k < GPU_KIND_COUNT; k++)
++		{
++			if (!gpu[k].count)
++				continue;
++			any = true;
++			Log("  gpu writes {}: {} ({:.1f} per step), {} bytes, blocks:{}", GPU_NAMES[k], gpu[k].count, (double)gpu[k].count / s_dSteps,
++				gpu[k].bytes, BlockRanges(gpu[k].blocks, 24));
++		}
++		if (!any)
++			Log("  gpu writes: none into guest memory in these steps");
++		s_dSteps = 0;
++		(void)detailNs;
++	}
++
++	static void HLE_LogicStep(PPCInterpreter_t* hCPU)
++	{
++		const sint64 now = NowNs();
++		const uint32 self = CurThread();
++		const uint32 caller = hCPU->spr.LR;
++		// emulated cycles of every active thread (read outside the probe's locks)
++		std::vector<std::pair<uint32, uint64>> cycles;
++		srwlock_activeThreadList.LockRead();
++		for (sint32 i = 0; i < activeThreadCount; i++)
++		{
++			auto* t = (OSThread_t*)memory_getPointerFromVirtualOffset(activeThread[i]);
++			cycles.emplace_back(activeThread[i], (uint64)t->totalCycles);
++		}
++		srwlock_activeThreadList.UnlockRead();
++		sint64 guestNs = 0;
++		{
++			std::unique_lock _t(s_tmutex);
++			if (t_loaded)
++			{
++				TStat(t_loaded).stepNs += now - t_loadNs;
++				t_loadNs = now;
++			}
++			for (auto& [t, c] : cycles)
++			{
++				ThreadStat& s = TStat(t);
++				if (s.lastCycles && c >= s.lastCycles)
++					s.cyclesSum += c - s.lastCycles;
++				s.lastCycles = c;
++			}
++			for (auto& s : s_tstats)
++			{
++				guestNs += s.stepNs;
++				s.sumNs += s.stepNs;
++				s.maxNs = std::max(s.maxNs, s.stepNs);
++				s.stepNs = 0;
++			}
++		}
++		std::unique_lock _l(s_mutex);
++		const bool fresh = s_lastStepNs == 0;
++		const sint64 wallNs = fresh ? 0 : now - s_lastStepNs - s_probeNsInStep;
++		s_lastStepNs = now;
++		s_probeNsInStep = 0;
++		s_steps++;
++		s_stepsSinceRead++;
++		s_stepsSinceSwap++;
++		if (s_stepThread != self || s_stepCaller != caller)
++		{
++			auto names = ActiveThreadNames();
++			Log("[step {}] logic step (0x{:08x}) runs on thread {}, called from 0x{:08x}", s_steps, STEP_SITE, ThreadLabel(names, self), caller);
++			s_stepThread = self;
++			s_stepCaller = caller;
++		}
++		if (fresh || wallNs > 500'000'000)
++		{
++			// the first step, or a pause, the menus or loading since the last one: start the averages again
++			if (!fresh)
++				Log("[step {}] logic steps resume after {:.0f} ms", s_steps, wallNs / 1e6);
++			s_wWallSum = s_wWallMax = s_wGuestSum = s_wGuestMax = 0;
++			s_wSteps = s_dSteps = 0;
++			std::fill(std::begin(s_perRead), std::end(s_perRead), 0);
++			std::fill(std::begin(s_perSwap), std::end(s_perSwap), 0);
++			s_padCalls.clear();
++			s_padCaller.clear();
++			{
++				std::unique_lock _t(s_tmutex);
++				for (auto& s : s_tstats)
++				{
++					s.sumNs = s.maxNs = 0;
++					s.cyclesSum = 0;
++				}
++			}
++			{
++				std::unique_lock _g(s_gmutex);
++				for (auto& k : s_gpu)
++					k = GpuKind();
++			}
++			return;
++		}
++		s_wWallSum += wallNs;
++		s_wWallMax = std::max(s_wWallMax, wallNs);
++		s_wGuestSum += guestNs;
++		s_wGuestMax = std::max(s_wGuestMax, guestNs);
++		s_wSteps++;
++		s_dSteps++;
++		if (s_wSteps >= STEP_LINE)
++		{
++			Log("[step {}] {} steps: wall {:.2f} / {:.2f} ms per step, guest threads {:.2f} / {:.2f} ms (avg / max); steps per VPADRead(0) 0:{} 1:{} 2:{} 3+:{}; per swap 0:{} 1:{} 2:{} 3+:{}",
++				s_steps, s_wSteps, s_wWallSum / 1e6 / s_wSteps, s_wWallMax / 1e6, s_wGuestSum / 1e6 / s_wSteps, s_wGuestMax / 1e6,
++				s_perRead[0], s_perRead[1], s_perRead[2], s_perRead[3], s_perSwap[0], s_perSwap[1], s_perSwap[2], s_perSwap[3]);
++			s_wWallSum = s_wWallMax = s_wGuestSum = s_wGuestMax = 0;
++			s_wSteps = 0;
++			std::fill(std::begin(s_perRead), std::end(s_perRead), 0);
++			std::fill(std::begin(s_perSwap), std::end(s_perSwap), 0);
++		}
++		if (s_dSteps >= STEP_DETAIL)
++			LogDetail(0);
++	}
++
++	static void HLE_StepEntry(PPCInterpreter_t* hCPU)
++	{
++		if (s_p2)
++			HLE_LogicStep(hCPU);
++		RunDisplaced(hCPU, STEP_SITE, s_stepWord);
++	}
++
++	template<int K>
++	static void HLE_PadEntry(PPCInterpreter_t* hCPU)
++	{
++		if (s_p2)
++		{
++			std::unique_lock _l(s_mutex);
++			uint64 key = ((uint64)K << 32) | CurThread();
++			s_padCalls[key]++;
++			s_padCaller[key] = hCPU->spr.LR;
++		}
++		RunDisplaced(hCPU, PAD_SITES[K], s_padWord[K]);
++	}
++
++	static void RegisterProbe2HLE()
++	{
++		osLib_addFunction("smash4probe", "logicStep", HLE_StepEntry);
++		osLib_addFunction("smash4probe", PAD_HLE[0], HLE_PadEntry<0>);
++		osLib_addFunction("smash4probe", PAD_HLE[1], HLE_PadEntry<1>);
++		osLib_addFunction("smash4probe", PAD_HLE[2], HLE_PadEntry<2>);
++	}
++
++	static void InstallProbe2()
++	{
++		s_p2 = false;
++		if (std::getenv("CEMU_SMASH4_PROBE2_OFF"))
++		{
++			Log("probe 2 off (CEMU_SMASH4_PROBE2_OFF)");
++			return;
++		}
++		uint32 v;
++		if (ParseEnv("CEMU_SMASH4_SNAP", v))
++			s_snapOn = v != 0;
++		if (ParseEnv("CEMU_SMASH4_SNAP_MAX_MB", v) && v)
++			s_snapMax = (size_t)v << 20;
++		s_steps = 0;
++		s_lastStepNs = 0;
++		s_stepThread = s_stepCaller = 0;
++		s_wSteps = s_dSteps = 0;
++		s_tstats.clear();
++		s_stepHooked = HookEntry(STEP_SITE, s_stepWord, "logicStep");
++		bool padHooked[3];
++		for (int k = 0; k < 3; k++)
++			padHooked[k] = HookEntry(PAD_SITES[k], s_padWord[k], PAD_HLE[k]);
++		s_p2 = true;
++		Log("probe 2 installed: logic step hook 0x{:08x} {}, pad wrapper hooks VPAD 0x{:08x} {} KPAD 0x{:08x} {} HPAD 0x{:08x} {}; snapshot timing {} (max {} MiB per buffer); CPU mode {}",
++			STEP_SITE, s_stepHooked ? "on" : "OFF", PAD_SITES[0], padHooked[0] ? "on" : "OFF", PAD_SITES[1], padHooked[1] ? "on" : "OFF",
++			PAD_SITES[2], padHooked[2] ? "on" : "OFF", s_snapOn ? "on" : "off", s_snapMax >> 20,
++			ActiveSettings::GetCPUMode() == CPUMode::SinglecoreRecompiler ? "single-core recompiler" :
++			ActiveSettings::GetCPUMode() == CPUMode::MulticoreRecompiler ? "MULTI-CORE recompiler (set single-core: the per-thread times assume it)" : "single-core interpreter (slow: set the recompiler)");
++	}
++
+ 	static bool Matches(uint32 addr, const uint32 (&words)[2])
+ 	{
+ 		return memory_readU32(addr) == words[0] && memory_readU32(addr + 4) == words[1];
+@@ -234,6 +885,7 @@ namespace Smash4Probe
+ 		s_active = true;
+ 		Log("Smash 4 probe installed: battle seed hook 0x{:08x}, clock seed hook 0x{:08x}, MEM2 0x{:08x}+0x{:x}, hash every {} reads",
+ 			SEED_SITE, CLOCKSEED_SITE, mmuRange_MEM2.getBase(), mmuRange_MEM2.getSize(), s_hashEvery);
++		InstallProbe2();
+ 	}
+ }
+ 
+@@ -241,4 +893,5 @@ RunAtCemuBoot _loadSmash4Probe([]()
+ 	{
+ 		osLib_addFunction("smash4probe", "battleSeed", Smash4Probe::HLE_BattleSeed);
+ 		osLib_addFunction("smash4probe", "clockSeed", Smash4Probe::HLE_ClockSeed);
++		Smash4Probe::RegisterProbe2HLE();
+ 	});
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index eb8c1b2..2345ba1 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -10,4 +10,30 @@ namespace Smash4Probe
+ 	void OnPadRead(uint32 channel);   // VPADRead entry: the game's per-frame input read
+ 	void OnTimeRead(uint32 kind);     // OSGetTime / OSGetSystemTime / OSGetTick / OSGetSystemTick
+ 	void OnHeapCreate(uint32 kind, uint32 start, uint32 size);
++
++	// probe 2 (patch 0002, phase 0 measurements; CEMU_SMASH4_PROBE2_OFF=1 turns only these off)
++	void OnThreadLoad(uint32 thread);  // the scheduler gives a guest thread (OSThread_t MPTR) the host CPU
++	void OnThreadStore(uint32 thread); // ... and takes it back
++	void OnSwap();                     // GX2SwapScanBuffers: the end of a main-loop pass
++
++	enum GpuWriteKind : uint32
++	{
++		GPU_MEM_WRITE,          // PM4 MEM_WRITE (GX2 fences, user writes)
++		GPU_EOP_TIMESTAMP,      // PM4 EVENT_WRITE_EOP (TCL retire timestamps)
++		GPU_SEMAPHORE,          // PM4 MEM_SEMAPHORE signal / wait (the GPU changes the counter)
++		GPU_REG_SHADOW,         // register shadowing (GX2 context states): SET_*_REG copies into guest memory
++		GPU_STRMOUT_OFFSET,     // STRMOUT_BUFFER_UPDATE: stores a stream-out offset
++		GPU_STRMOUT_DATA,       // stream-out (memory export) data written into guest memory by the host GPU
++		GPU_STRMOUT_SIG,        // stream-out into Cemu's buffer cache: signature words written into guest memory
++		GPU_SAMPLE_TIMER,       // HLE_SAMPLE_TIMER (GX2SampleTopGPUCycle-style)
++		GPU_BOP_TIMESTAMP,      // HLE_BOTTOM_OF_PIPE_CB (GX2SampleBottomGPUCycle)
++		GPU_QUERY_RESULT,       // occlusion query results
++		GPU_TEX_READBACK,       // render target read back into guest memory
++		GPU_SURFACE_READBACK,   // GX2CopySurface to a linear-special surface (blocking readback)
++		GPU_SURFACE_RAMCOPY,    // GX2CopySurface from a linear-special surface (copied in guest memory by the GPU thread)
++		GPU_FLIP_COUNT,         // the vsync timer's flip-execute counter (GX2 shared area)
++		GPU_KIND_COUNT
++	};
++	bool GpuProbeActive();
++	void OnGpuWrite(uint32 kind, uint32 addr, uint32 size); // Latte (or the vsync timer) wrote guest memory
+ }

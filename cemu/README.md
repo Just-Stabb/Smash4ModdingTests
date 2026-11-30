@@ -8,7 +8,11 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 
 | patch | what |
 |---|---|
-| `patches/0001-smash4-rollback-probe.patch` | Phase 1 probe: logs battle seeds, clock seeds, threads, time reads, heap creation, frame times and which memory a battle writes; can force the seeds |
+| `patches/0001-smash4-rollback-probe.patch` | Probe: logs battle seeds, clock seeds, threads, time reads, heap creation, frame times and which memory a battle writes; can force the seeds |
+| `patches/0002-smash4-rollback-probe2.patch` | Probe 2 (phase 0, on top of 0001): CPU time per battle logic step for every guest thread, logic steps per input read / per presented frame, which thread reads the pads, Latte's writes into guest memory, snapshot save / restore timings |
+
+The phase 0 checklist the user follows (which build, which sessions, what to send back) is
+`docs/rollback-phase0.md`.
 
 ## Ready-made build (GitHub Actions)
 
@@ -30,6 +34,7 @@ cd Cemu-smash4
 git checkout 29f2f1fae4631e2317977debd9eacd55cc28dd7d
 git submodule update --init --recursive
 git apply path\to\Smash4ModdingTests\cemu\patches\0001-smash4-rollback-probe.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0002-smash4-rollback-probe2.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -38,10 +43,16 @@ and Build All. The exe lands in `bin\`. It uses the same settings folder as your
 (`%APPDATA%\Cemu`: game paths, keys, controllers, graphic packs) unless a folder named `portable`
 sits next to the exe, in which case it keeps its own settings there.
 
-Checked here: the patch applies to that commit, and the five files it changes compile (syntax check
-against Cemu's headers with g++). A full build wasn't possible here (no room for the dependencies).
+Checked here: the patches apply to that commit in order (also with the workflow's own apply step), and
+every file they change compiles (g++ 13 `-fsyntax-only -std=c++20` against Cemu's headers with
+Cemu's precompiled header forced in, and fmt 12.1, Boost 1.83, glm, pugixml and the EGL headers;
+0002's probe file also with `-Wall -Wextra`, clean). A full build wasn't possible here (no room for
+the dependencies), and nothing could be run: no Windows build, no game.
 
 ## Probe (0001): how to run it and what to send back
+
+For phase 0, follow `docs/rollback-phase0.md` instead: its part A is this section's sessions with
+fixed names, and part B the extra session for probe 2.
 
 The probe turns itself on only when the game's code matches Smash 4's executable at its two hook
 addresses (vanilla or the modpack's). It writes `smash4_probe.log` in Cemu's user folder (next to
@@ -77,6 +88,50 @@ What the log shows:
   the 1 GiB MEM2 changed since the last sample. That's the memory a rollback snapshot has to cover.
   Each sample reads all of MEM2, so expect a short hitch every 10 s.
 - `heap create`: the game's expanded heaps (start, size, caller).
+
+## Probe 2 (0002): what it adds
+
+Same log file (`smash4_probe.log`), same switches as 0001 (`CEMU_SMASH4_PROBE_OFF`, the seed
+overrides, `CEMU_SMASH4_HASH_EVERY`). It hooks three more game addresses the same way (an HLE opcode
+in place of a function's first instruction, which the handler then runs: `mflr r0`, `stwu r1` or a
+cave's `b`): `0x02BF2544` (the battle object world's first phase: once per battle logic step) and the
+game's pad-read wrappers `0x03370848` (VPADRead), `0x03371CF4` (KPADReadEx), `0x03458640` (HPADRead).
+It also counts in Cemu's scheduler (thread load / store), `GX2SwapScanBuffers`, and every place
+Latte (Cemu's GPU thread) or the vsync timer writes guest memory. It changes nothing the game sees.
+
+Extra switches: `CEMU_SMASH4_PROBE2_OFF=1` turns only probe 2 off (0001's lines stay);
+`CEMU_SMASH4_SNAP=0` skips the snapshot timing; `CEMU_SMASH4_SNAP_MAX_MB` caps its two buffers
+(default 512 MiB each: the timing needs up to 1 GiB of free RAM).
+
+New log lines (0001 builds never write these):
+- `probe 2 installed: ...`: which hooks are on, and Cemu's CPU mode (it must say `single-core
+  recompiler`; the per-thread times assume it).
+- `[step N] logic step (0x02bf2544) runs on thread ...`: the thread running the battle's logic
+  step and its caller (logged again whenever either changes).
+- `[step N] 60 steps: wall A / B ms per step, guest threads C / D ms (avg / max); steps per
+  VPADRead(0) 0:.. 1:.. 2:.. 3+:..; per swap ...`: every 60 logic steps. **C is the measure for the
+  rollback gate**: the host CPU time all guest threads took per battle frame, which a re-run frame
+  costs at least (the probe's own sampling is left out). The histograms count main-loop passes by the
+  logic steps they ran: anything outside the `1:` column means a pass ran 0 or 2+ steps.
+- `[step N] K logic steps since the last VPADRead(0) / GX2SwapScanBuffers`: the first 20 passes that
+  ran two or more steps.
+- every 600 steps, `[step N] per thread over the last 600 steps`: each guest thread's host CPU ms per
+  step (average and the largest single step) and emulated Mcycles per step, the logic step's thread
+  marked; then `pad VPADRead / KPADReadEx / HPADRead (...): N calls from thread ... (caller ...), the
+  logic step's thread / NOT the logic step's thread`; the swap thread; and `gpu writes KIND: count
+  (per step), bytes, blocks: ranges` for each kind of Latte write (MEM_WRITE, EOP_TIMESTAMP,
+  SEMAPHORE, REG_SHADOW, STRMOUT_*, SAMPLE_TIMER, BOP_TIMESTAMP, QUERY_RESULT, TEX_READBACK,
+  SURFACE_*, FLIP_COUNT).
+- at each MEM2 sample (every 600 reads, as 0001): `snapshot timing (probe 2): battle-written MEM2 X
+  MiB in R ranges; save (game -> buffer) .. ms, restore (buffer -> scratch copy, not the game) ..
+  ms`: copying every 64 KiB block the battle has written so far into a buffer and from that buffer
+  into a second scratch buffer, twice; plus the copy rate and what a full 1 GiB copy would take.
+- `page hashes (probe 2)` and, one frame later, `1-frame dirty (probe 2): P of Q pages (KiB) in R
+  runs`: how much of that memory one frame writes, at 4 KiB pages (Windows' write-watch grain), and
+  how long copying just those pages takes.
+- `logic steps resume after N ms`: the averages restart after a pause, the menus or loading.
+
+How to run it and what to send back: `docs/rollback-phase0.md`, part B.
 
 ## Updating the base
 
