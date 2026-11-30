@@ -22,7 +22,8 @@ modules' lookup tables), as an emitter set of his own bank, and puts it where hi
 
   python3 -I tools/cementoss_fx.py build ASSETS COMMON_PTCL HIS_EFFECT_DIR OUT_EFFECT_DIR
   python3 -I tools/cementoss_fx.py scripts EFFECT_BIN OUT_EFFECT_BIN MAIN_PAC MODEL_DIR SRC GAME_BIN COMMON_PTCL ASSETS
-      [--id ID]       (EFFECT_BIN: his effect.bin before v3.2's trail rewrite, the KF's; CEM_MARIO_C00 set)
+      [--id ID] [--fx IDS.json]   (EFFECT_BIN: his effect.bin before v3.2's trail rewrite, the KF's; CEM_MARIO_C00
+      set; IDS.json: tools/cementoss_cascade.py build's, v3.4.1's MHUR_FX calls)
   python3 -I tools/cementoss_fx.py preview EFFECT_BIN MAIN_PAC MODEL_DIR GAME_BIN ASSETS OUT.png [--id ID]
   python3 -I tools/cementoss_fx.py table EFFECT_BIN       the trails table (move, frames, bone) for the README
 v3.4 (README "v3.4"): the band slides along the arc as MHUR's material scrolls it, the mesh stored turned by G (the
@@ -440,38 +441,59 @@ def rz_ry_rx(a, b, c):
     return rz(c) @ ry(b) @ rx(a)
 
 
+UE_SMASH = {'root': 'TransN', 'jointroot': 'RotN', 'R_hand': 'RHandN', 'L_hand': 'LHandN', 'head': 'HeadN'}
+SOCKETS = {'effectroot': ('root', (90.0, 90.0, 0.0)), 'effectjointroot': ('jointroot', (90.0, 90.0, 0.0))}
+
+
+class Placer:
+    """MHUR effect notifies placed on his built motions: socket (a bone, or SK_Ch000's effectroot / effectjointroot
+    sockets: root / jointroot turned (90, 90, 0)), offset (cm) and rotator, composed in UE (FRotationMatrix; umodel's
+    Y-mirrored space for the skeleton) on the Smash bone's pose at that frame, then put relative to a Smash bone"""
+
+    def __init__(self, pac, model_dir, src):
+        import cementoss_build as B
+        import nud_preview as NP
+        import omo
+        import ue4_fighter as U
+        self.cfg = B.config()
+        self.sk = _skeleton(U.Psk(B.psk_of(src, 'Default')), model_dir, self.cfg)
+        self.bones, _bind = NP.vbn_bind(os.path.join(model_dir, 'model.vbn'))
+        self.names = [b if isinstance(b, str) else b[0] for b in self.bones]
+        self.motions = dict(omo.pac_read(pac))
+        self._omo = {}
+
+    def motion(self, mot):
+        import omo
+        if mot not in self._omo:
+            self._omo[mot] = omo.Omo(self.motions[[n for n in self.motions if n.endswith('Main%s.omo' % mot)][0]])
+        return self._omo[mot]
+
+    def place(self, mot, fr, socket, off, rot, rel='TransN'):
+        """(X, Y, Z, XRot, YRot, ZRot) of the effect's frame (UE X Y Z -> X Z Y) relative to Smash bone `rel`"""
+        import omo
+        ue, srot = SOCKETS.get(socket, (socket, (0.0, 0.0, 0.0)))
+        w = omo.world(self.motion(mot), self.bones, int(fr))
+        b = np.array(w[UE_SMASH[ue]])
+        i = self.sk.by_name[UE_SMASH[ue]]
+        mi = np.diag([1.0, -1.0, 1.0])
+        swap = np.array([[1.0, 0, 0], [0, 0, 1.0], [0, 1.0, 0]])
+        wj_r = (b[:3, :3] / np.linalg.norm(b[:3, :3], axis=0)) @ self.sk.R[i].T @ self.sk.ue_bind[ue][0]
+        rs, rn = rotator(*srot), rotator(*rot)
+        Q = wj_r @ mi @ rs @ rn @ swap
+        P = b[:3, 3] + self.cfg['scale'] * (wj_r @ mi @ rs @ np.asarray(off, float))
+        t = np.array(w[rel])
+        tr_r = t[:3, :3] / np.linalg.norm(t[:3, :3], axis=0)
+        return tuple(round(float(v), 3) for v in tr_r.T @ (P - t[:3, 3])) + euler_zyx(tr_r.T @ Q)
+
+
 def melee_calls(pac, model_dir, src):
     """{script: (Smash frame, X, Y, Z, XRot, YRot, ZRot)}: MHUR's slash at his own melee notifies, on TransN (bone 0)"""
-    import cementoss_build as B
     import cementoss_mhur_timing as T
-    import nud_preview as NP
-    import omo
-    import ue4_fighter as U
-    cfg = B.config()
-    psk = U.Psk(B.psk_of(src, 'Default'))
-    sk = _skeleton(psk, model_dir, cfg)
-    bones, _bind = NP.vbn_bind(os.path.join(model_dir, 'model.vbn'))
-    motions = dict(omo.pac_read(pac))
-    mi = np.diag([1.0, -1.0, 1.0])
-    swap = np.array([[1.0, 0, 0], [0, 0, 1.0], [0, 1.0, 0]])
+    pl = Placer(pac, model_dir, src)
     out = {}
     for mot, clip, t, off, rot, script in MELEE:
-        o = omo.Omo(motions[[n for n in motions if n.endswith('Main%s.omo' % mot)][0]])
-        f = T.real(clip, t) * 60.0 - T.real(clip, 0.0) * 60.0
-        fr = int(round(f))
-        w = omo.world(o, bones, fr)
-        rot_n = np.array(w['RotN'])
-        tr = np.array(w['TransN'])
-        i = sk.by_name['RotN']
-        wj_r = (rot_n[:3, :3] / np.linalg.norm(rot_n[:3, :3], axis=0)) @ sk.R[i].T @ sk.ue_bind['jointroot'][0]
-        wj_p = rot_n[:3, 3]
-        rs, rn = rotator(*SOCKET_ROT), rotator(*rot)
-        Q = wj_r @ mi @ rs @ rn @ swap
-        P = wj_p + cfg['scale'] * (wj_r @ mi @ rs @ np.asarray(off, float))
-        tr_r = tr[:3, :3] / np.linalg.norm(tr[:3, :3], axis=0)
-        rel_r = tr_r.T @ Q
-        rel_p = tr_r.T @ (P - tr[:3, 3])
-        out[script] = (fr,) + tuple(round(float(v), 3) for v in rel_p) + euler_zyx(rel_r)
+        fr = int(round(T.real(clip, t) * 60.0 - T.real(clip, 0.0) * 60.0))
+        out[script] = (fr,) + pl.place(mot, fr, 'effectjointroot', off, rot)
     return out
 
 
@@ -591,38 +613,147 @@ def swing(o, bones, m0, lo=-2, hi=8, limbs=LIMBS):
             best = (v.sum(), bone, P, v)
     _s, bone, P, v = best
     k = int(np.argmax(v))
-    i0 = i1 = k
-    while i0 > 0 and v[i0 - 1] >= v[k] / 3:
-        i0 -= 1
-    while i1 < len(v) - 1 and v[i1 + 1] >= v[k] / 3:
-        i1 += 1
-    sel = list(range(i0, i1 + 2))
-    if len(sel) < 3:
-        sel = list(range(max(0, i0 - 1), min(len(frs), i1 + 3)))
+
+    def sel_of(frac):
+        i0 = i1 = k
+        while i0 > 0 and v[i0 - 1] >= v[k] / frac:
+            i0 -= 1
+        while i1 < len(v) - 1 and v[i1 + 1] >= v[k] / frac:
+            i1 += 1
+        sel = list(range(i0, i1 + 2))
+        if len(sel) < 3:
+            sel = list(range(max(0, i0 - 1), min(len(frs), i1 + 3)))
+        return sel, i0, i1
+    sel, i0, i1 = sel_of(3)
     return bone, [frs[i] for i in sel], P[sel], v[i0:i1 + 1]
 
 
-def limb_fit(P, frames, speeds, models, tm, rb):
-    """a call laying MHUR's arc along a swing (P: the limb's points over `frames`, TransN's frame): the circle through
-    them, the band turning about its axis the swing's way (right-handed), its mean place on the swing's middle (the
-    speed-weighted frame), its radius the circle's; returns (X, Y, Z, XRot, YRot, ZRot, size, middle frame)"""
+def band_lead(models, q=0.10):
+    """how far (degrees) the band's front runs ahead of its mean place: the angle (the arc's own frame) with a fraction
+    q of the band's light over its life still ahead of it (the band travels toward lower atan2(z, x))"""
+    bins = np.zeros(360)
+    for T in range(0, 48):
+        for m in models:
+            st = model_state(m, T)
+            if st is not None:
+                a = (np.floor(np.degrees(np.arctan2(st[0][:, 2], st[0][:, 0]))).astype(int) + 360) % 360
+                np.add.at(bins, a, st[1])
+    run = np.convolve(np.r_[bins, bins, bins], np.ones(30), 'same')[360:720]
+    gap = int(np.argmin(run))
+    order = [(gap + k) % 360 for k in range(360)]                  # from the least lit angle on, upward
+    cum = np.cumsum(bins[order]) / bins.sum()
+    front = order[int(np.searchsorted(cum, q))]
+    _tm, am, _c = sweep_stats(models)
+    # its mean angular speed (degrees a frame, light-weighted)
+    ang, wts = [], []
+    for T in range(0, 48):
+        c, w = blob(models, T)
+        if c is not None:
+            ang.append(math.degrees(math.atan2(c[2], c[0])))
+            wts.append(w)
+    da = np.abs((np.diff(ang) + 180.0) % 360.0 - 180.0)
+    omega = float(np.average(da, weights=np.minimum(wts[:-1], wts[1:])))
+    return ((am - front) + 180.0) % 360.0 - 180.0, omega
+
+
+def axis_rot(n, deg):
+    n = np.asarray(n, float) / np.linalg.norm(n)
+    t = math.radians(deg)
+    K = np.array([[0, -n[2], n[1]], [n[2], 0, -n[0]], [-n[1], n[0], 0]])
+    return np.eye(3) + math.sin(t) * K + (1 - math.cos(t)) * K @ K
+
+
+EDGE_ON = 0.6        # v3.4.1: a swing plane whose normal is within ~53 degrees of edge-on (|n . X| < this) is turned
+                     # into the camera plane (the side camera looks along TransN's X)
+BAR_DEG = 35.0       # a straight swing (in the camera plane) within this of horizontal and longer than BAR_LEN draws as
+BAR_LEN = 15.0       # a bar across the screen: dropped
+TURN_DEG = 100.0     # a camera-plane stroke ends where the limb turns back more than this from its fastest step
+NO_TRAIL = ('downattacku', 'downattackd')   # the get-up attacks: the limbs spin flat about him (a ring on the floor
+                                            # plane); no arc reads from the side camera
+FLAT = 0.25          # the path's minor / major spread (camera plane) below this: a straight swing
+
+
+def circle_fit(P, n):
+    """the least-squares circle through P in the plane with normal n: (centre, radius)"""
+    n = np.asarray(n, float) / np.linalg.norm(n)
+    a = np.cross(n, [1.0, 0, 0] if abs(n[0]) < 0.9 else [0, 1.0, 0])
+    a /= np.linalg.norm(a)
+    bb = np.cross(n, a)
     q = P - P.mean(0)
-    vt = np.linalg.svd(q)[2]
-    n, a, bb = vt[2], vt[0], np.cross(vt[2], vt[0])
     xy = np.stack([q @ a, q @ bb], 1)
     A = np.c_[2 * xy, np.ones(len(xy))]
     sol = np.linalg.lstsq(A, (xy ** 2).sum(1), rcond=None)[0]
-    centre = P.mean(0) + sol[0] * a + sol[1] * bb
-    r = math.sqrt(max(sol[2] + sol[0] ** 2 + sol[1] ** 2, 1e-6))
-    if r > 4 * np.linalg.norm(P[-1] - P[0]) + 1e-6 or not np.isfinite(r):     # a straight thrust: a circle its length
-        r = float(np.clip(np.linalg.norm(P[-1] - P[0]) / 2, 4.0, 10.0))   # the band stays near the thrust
-        tdir = (P[-1] - P[0]) / max(np.linalg.norm(P[-1] - P[0]), 1e-6)
-        up = np.array([0, 1.0, 0]) if abs(tdir[1]) < 0.9 else np.array([0, 0, 1.0])
-        out = up - tdir * (up @ tdir)
-        out /= np.linalg.norm(out)
-        centre = P.mean(0) - out * r
-        n = np.cross(out, tdir)
-    if np.cross(P[0] - centre, P[-1] - centre) @ n < 0:
+    return P.mean(0) + sol[0] * a + sol[1] * bb, math.sqrt(max(sol[2] + sol[0] ** 2 + sol[1] ** 2, 1e-6))
+
+
+def limb_fit(P, frames, speeds, models, tm, rb, lead=None):
+    """a call laying MHUR's arc along a swing (P: the limb's points over `frames`, TransN's frame): the circle through
+    them, the band turning about its axis the swing's way (right-handed), its mean place on the swing's middle (the
+    speed-weighted frame), its radius the circle's; returns (X, Y, Z, XRot, YRot, ZRot, size, middle frame), or None
+    when the swing would only draw as a horizontal bar from the side camera.
+    v3.4.1: a plane seen near edge-on (|n . X| < EDGE_ON) is turned into the camera plane (the path flattened onto
+    TransN's YZ, cut where it turns back more than TURN_DEG from its fastest step); a long straight swing near
+    horizontal on screen is dropped (BAR_DEG, BAR_LEN), a straight camera-plane one gets a circle tangent to it at its
+    end; the band's front
+    (`lead` = (degrees ahead of its mean, its speed)) never runs past the limb's last point in the camera plane (it
+    trails the limb, as MHUR's does), the call that much later"""
+    q = P - P.mean(0)
+    vt = np.linalg.svd(q)[2]
+    n = vt[2]
+    ends = None
+    camera = lead is not None and abs(n[0]) < EDGE_ON
+    flat = level = False
+    if lead is not None:
+        # what the side camera sees: the path flattened onto TransN's YZ
+        Pc = P.copy()
+        Pc[:, 0] = Pc[:, 0].mean()
+        if camera:                           # the stroke only: cut where it turns back (a slap's return)
+            st = np.diff(Pc, axis=0)
+            k = int(np.argmax(np.linalg.norm(st, axis=1)))
+            u = st[k] / max(np.linalg.norm(st[k]), 1e-9)
+            ok = [float(st[i] @ u) >= math.cos(math.radians(TURN_DEG)) * np.linalg.norm(st[i]) for i in range(len(st))]
+            i0, i1 = k, k
+            while i0 > 0 and ok[i0 - 1]:
+                i0 -= 1
+            while i1 < len(st) - 1 and ok[i1 + 1]:
+                i1 += 1
+            Pc, frames = Pc[i0:i1 + 2], list(frames)[i0:i1 + 2]
+        Q = Pc[:, 1:] - Pc[:, 1:].mean(0)
+        _u, sv, vt2 = np.linalg.svd(Q, full_matrices=False)
+        d1 = np.r_[0.0, vt2[0]]
+        if d1 @ (Pc[-1] - Pc[0]) < 0:
+            d1 = -d1
+        L = float(np.ptp(Q @ vt2[0]))
+        flat = len(Pc) < 3 or sv[1] < FLAT * sv[0]
+        level = flat and math.degrees(math.asin(min(1.0, abs(d1[1])))) < BAR_DEG    # a level line on screen
+        if L < 1e-3 or (camera and level and L > BAR_LEN):
+            return None                                               # a long horizontal line: a bar on screen
+    if camera:
+        P = Pc
+        if flat:                                                      # a straight swing in the camera plane:
+            r = float(np.clip(L / 2.6, 4.0, 10.0))                    # a circle tangent to it at its end
+            up = np.array([0, 1.0, 0])
+            out = up - d1 * (up @ d1)
+            out /= np.linalg.norm(out)
+            centre = P[-1] - out * r
+            ends = (P[-1] - d1 * L, P[-1])
+        else:
+            centre, r = circle_fit(P, [1.0, 0, 0])
+        n = np.array([1.0, 0, 0])
+    else:
+        centre, r = circle_fit(P, n)
+        # a straight thrust (in 3D, or v3.4.1: a level one on screen fitted wider than the band, which would draw
+        # as a bar): a circle its length
+        if r > 4 * np.linalg.norm(P[-1] - P[0]) + 1e-6 or not np.isfinite(r) or (level and r > rb):
+            r = float(np.clip(np.linalg.norm(P[-1] - P[0]) / 2, 4.0, 10.0))  # the band stays near the thrust
+            tdir = (P[-1] - P[0]) / max(np.linalg.norm(P[-1] - P[0]), 1e-6)
+            up = np.array([0, 1.0, 0]) if abs(tdir[1]) < 0.9 else np.array([0, 0, 1.0])
+            out = up - tdir * (up @ tdir)
+            out /= np.linalg.norm(out)
+            centre = P.mean(0) - out * r
+            n = np.cross(out, tdir)
+    a0, a1 = ends or (P[0], P[-1])
+    if np.cross(a0 - centre, a1 - centre) @ n < 0:
         n = -n
     sp = np.linalg.norm(np.diff(P, axis=0), axis=1)
     fmid = float(np.average((np.asarray(frames[:-1], float) + np.asarray(frames[1:], float)) / 2,
@@ -633,14 +764,22 @@ def limb_fit(P, frames, speeds, models, tm, rb):
     rad = mid - centre - n * ((mid - centre) @ n)
     dst = basis(rad, n)
     R = dst @ src.T
+    late = 0.0
+    if camera:                               # (a limb's own arc, fitted in 3D, keeps v3.4's place: the band runs on
+                                             # along the limb's circle)
+        e = P[-1] - centre - n * ((P[-1] - centre) @ n)
+        beta = math.degrees(math.atan2(np.cross(rad, e) @ n, rad @ e))   # the limb's end, ahead of the middle
+        if lead[0] > beta:                   # turned back so its front stops at the limb's end, and called that
+            R = axis_rot(n, -(lead[0] - beta)) @ R                       # much later (at the band's speed)
+            late = (lead[0] - beta) / lead[1]
     size = float(np.clip(np.linalg.norm(rad) / rb, 0.5, 1.6))
-    return tuple(round(float(v), 3) for v in centre) + euler_zyx(R) + (round(size, 3), fmid)
+    return tuple(round(float(v), 3) for v in centre) + euler_zyx(R) + (round(size, 3), fmid, late)
 
 
 DAIR_LEGS = [('LToeN', range(11, 14)), ('RToeN', range(11, 14))]   # the scissor chop (both legs: frames 11 - 13)
 
 
-def scripts(effect_bin, out_bin, pac, model_dir, src, game_bin, common_ptcl, assets, eid):
+def scripts(effect_bin, out_bin, pac, model_dir, src, game_bin, common_ptcl, assets, eid, fx_ids=None):
     """v3.4: every sys_attack_arc / arc_b / line / line_b call of his effect scripts (KF's: before v3.2's rewrite)
     becomes MHUR's slash laid along the swing it marked: the limb (hands, toes, head) moving most from 2 frames before
     the call to 8 after, over the frames it moves fastest; the circle through its path; the band turning the swing's
@@ -665,16 +804,18 @@ def scripts(effect_bin, out_bin, pac, model_dir, src, game_bin, common_ptcl, ass
     names = {}
     for script, mot in MOTION_OF.items():
         by_hash[acmd.crc(script)] = [n for n in motions if n.endswith('Main%s.omo' % mot)][0]
-    for script in LIMB_PICK:
+    for script in tuple(LIMB_PICK) + NO_TRAIL:
         names[acmd.crc(script)] = script
     mh = arc_models(assets)
     tm, am, _cm = sweep_stats(mh)
     rb = band_radius(mh)
+    lead = band_lead(mh)
     for gid, si in ARC_SETS.items():
         tv, av, _ = sweep_stats(vanilla_models(common_ptcl, si))
         print('vanilla %s: band mean frame %.2f, place %.1f deg (as drawn: %.1f)' % (ARC_IDS[gid], tv, av,
                                                                                   (av + 360.0) % 360.0 - 180.0))
-    print('MHUR band: mean frame %.2f, place %.1f deg, radius %.2f' % (tm, am, rb))
+    print('MHUR band: mean frame %.2f, place %.1f deg, radius %.2f, front %.1f deg ahead, %.1f deg a frame' % (
+        tm, am, rb, lead[0], lead[1]))
     rows = []
 
     def placed(h, script_frames, m0, kind, cmd_name='EFFECT_FOLLOW_FLIP', bone=None, frames=None):
@@ -686,16 +827,20 @@ def scripts(effect_bin, out_bin, pac, model_dir, src, game_bin, common_ptcl, ass
             frs = list(frames)
             P = limb_path(o, bones, bone, frs)
             v = np.linalg.norm(np.diff(P, axis=0), axis=1)
-        x, y, z, rx, ry, rz, size, fmid = limb_fit(P, frs, v, mh, tm, rb)
-        G = g(fmid) - tm
+        fit = None if names.get(h) in NO_TRAIL else limb_fit(P, frs, v, mh, tm, rb, lead)
+        if fit is None:                      # v3.4.1: a horizontal bar from the side camera: no trail
+            rows.append((h, kind + ' DROPPED', m0, -1, bone, frs[0], frs[-1], 0.0, 0.0, 0.0, 0.0))
+            return None
+        x, y, z, rx, ry, rz, size, fmid, late = fit
+        G = g(fmid) + late - tm
         new = [C(cmd_name, GFXRight=eid, GFXLeft=eid, Bone=0, X=x, Y=y, Z=z, XRot=rx, YRot=ry, ZRot=rz, Size=size,
                  Terminate=1, FlipType=1)]
         if G >= 0:
             at = float(round(m_of(G)))
         else:
             at = 0.0
-            new.append(C('LAST_EFFECT_SET_RATE', Rate=round(float(np.clip(tm / max(g(fmid), 1e-3), 1.0, 3.0)), 3)))
-        rows.append((h, kind, m0, at, bone, frs[0], frs[-1], fmid, size, new[-1].params[0] if len(new) > 1 else 1.0))
+            new.append(C('LAST_EFFECT_SET_RATE', Rate=round(float(np.clip(tm / max(g(fmid) + late, 1e-3), 1.0, 3.0)), 3)))
+        rows.append((h, kind, m0, at, bone, frs[0], frs[-1], fmid, size, new[-1].params[0] if len(new) > 1 else 1.0, late))
         return at, new
 
     rate_block = ('Float_Compare', 'True', 'LAST_EFFECT_SET_RATE', 'Else', 'LAST_EFFECT_SET_RATE')
@@ -717,7 +862,9 @@ def scripts(effect_bin, out_bin, pac, model_dir, src, game_bin, common_ptcl, ass
             if key is None or gid not in ARC_IDS or gid == 0x100008F or 'XRot' not in syn or h not in by_hash:
                 keep.append(c0)
                 continue
-            moved.append(placed(h, None, t, ARC_IDS[gid]))
+            pl = placed(h, None, t, ARC_IDS[gid])
+            if pl is not None:
+                moved.append(pl)
             # the moved trail's own rate (Ganondorf's down tilt: LAST_EFFECT_SET_RATE 1.2 under a test) goes with it:
             # left behind it would retime whatever effect came last
             nxt = tuple(c1.name for c1 in sc[i + 1:i + 6])
@@ -742,14 +889,144 @@ def scripts(effect_bin, out_bin, pac, model_dir, src, game_bin, common_ptcl, ass
         if abs(r - 1.0) > 1e-3:
             new.append(C('LAST_EFFECT_SET_RATE', Rate=round(1.0 / r, 3)))
         f.scripts[h] = put(sc, float(fr), new) + [acmd.Command(acmd.END)]
-        rows.append((h, 'MHUR notify', fr, fr, 'socket', 0, 0, fr, 1.0, round(1.0 / r, 3)))
+        rows.append((h, 'MHUR notify', fr, fr, 'socket', 0, 0, fr, 1.0, round(1.0 / r, 3), 0.0))
         print('%s: frame %d at (%.2f, %.2f, %.2f) turned (%.1f, %.1f, %.1f), rate %.3f' % (script, fr, x, y, z, rx, ry,
                                                                                            rz, 1.0 / r))
+    if fx_ids:                               # v3.4.1: the rest of his MHUR effects
+        pl = Placer(pac, model_dir, src)
+        for script, fr, sysname, how in mhur_fx_calls(f, gf, pl, json.load(open(fx_ids))):
+            print('  %-16s frame %3d  %-34s %s' % (script, fr, sysname, how))
     f.save(out_bin)
-    for h, what, t0, at, bone, f0, f1, fmid, size, r in rows:
+    for h, what, t0, at, bone, f0, f1, fmid, size, r, late in rows:
         name = by_hash.get(h, '?').split('Main')[-1][:-4] + ('' if h != acmd.crc('catchattack2') else '(pummel 2)')
-        print('  %-18s %-16s frame %5.1f -> %5.1f  %-7s swing %2d-%2d (mid %5.2f) size %.3f rate %.3f' % (
-            name, what, t0, at, bone, f0, f1, fmid, size, r))
+        print('  %-18s %-16s frame %5.1f -> %5.1f  %-7s swing %2d-%2d (mid %5.2f, +%.1f) size %.3f rate %.3f' % (
+            name, what, t0, at, bone, f0, f1, fmid, late, size, r))
+    return rows
+
+
+# v3.4.1: the rest of his MHUR effects (tools/cementoss_cascade.py builds the sets; IDS.json names their ids). Each
+# MHUR AN_ / ANS_PlayEffect notify (v3.2 effect_inventory): (script, motion, clip, the motion's first MHUR frame, notify
+# time s, system, socket, offset cm, rotator, how): how = 'follow' (EFFECT_FOLLOW_FLIP on the socket's bone: the hands,
+# or TransN for the root sockets), 'detached' (EFFECT_FLIP at the place, MHUR's _attached False / _detachTimer), a
+# frame '0' prefix (the strip motions: his MSC sets their frames, so only frame 0 is sure to run: the call at 0),
+# 'off' (Terminate_Graphic_Effect of that system: the next motion ends a held one). Gamma's hold effect is detached
+# (MHUR's follows): it lives 92 frames and Smash 4 never ends a following effect at a status change (port_check E12:
+# a hit during the hold would carry it along); he barely moves while holding
+MHUR_FX = [
+    ('attack11', 'C00Attack11', 'at001_Attack1', 0, 0.303, 'PS_Ch101_attack01_01', 'R_hand', None, None, 'follow'),
+    ('attack11', 'C00Attack11', 'at001_Attack1', 0, 0.333, 'PS_Ch101_attack01_Light', 'effectroot', (150, 0, 5), None,
+     'detached'),
+    ('attack12', 'C00Attack12', 'at002_Attack2', 0, 0.272, 'PS_Ch101_attack01_01', 'L_hand', None, None, 'follow'),
+    ('attack12', 'C00Attack12', 'at002_Attack2', 0, 0.337, 'PS_Ch101_attack01_Light', 'effectroot', (150, 0, 5), None,
+     'detached'),
+    ('attackairf', 'C05AttackAirF', 'at011_AttackAir1', 0, 0.283, 'PS_Ch101_attack01_01', 'R_hand', None, None,
+     'follow'),
+    ('attackairf', 'C05AttackAirF', 'at011_AttackAir1', 0, 0.329, 'PS_Ch101_attack01_Light', 'effectroot', (150, 0, 5),
+     None, 'detached'),
+    ('attack13', 'C00Attack13', 'at003_Attack3', 0, 0.350, 'PS_Ch101_attack03_00', 'effectjointroot', (90, 10, 60),
+     None, 'follow'),
+    ('attack13', 'C00Attack13', 'at003_Attack3', 0, 0.418, 'PS_Ch101_attack03_Light', 'effectroot', (100, 0, 0), None,
+     'detached'),
+    ('attack13', 'C00Attack13', 'at003_Attack3', 0, 0.528, 'PS_Ch101_attack03_00', 'effectjointroot', (90, 0, 60),
+     None, 'follow'),
+    ('attack13', 'C00Attack13', 'at003_Attack3', 0, 0.656, 'PS_Ch101_attack03_01', 'effectjointroot', (90, 10, 60),
+     None, 'follow'),
+    ('specials', 'D01SpecialS', 'sa000_AttackUnique1_0', 0, 0.536, 'PS_Ch101_skill01Activate_00', 'R_hand', None, None,
+     'follow'),
+    ('specials', 'D01SpecialS', 'sa000_AttackUnique1_0', 0, 0.537, 'PS_Ch101_skill01Activate_00', 'L_hand', None, None,
+     'follow'),
+    ('specials', 'D01SpecialS', 'sa000_AttackUnique1_0', 0, 0.647, 'PS_Ch101_skill01_Light', 'effectroot', (25, 0, 0),
+     None, 'follow'),
+    ('specials', 'D01SpecialS', 'sa000_AttackUnique1_0', 0, 0.673, 'PS_Ch101_skill01Activate_L3_01', 'effectroot',
+     (60, 0, 0), None, 'detached'),
+    ('specialairsdive', 'D01SpecialAirSDive', 'sa011_AttackUniqueAir1_1', 0, 0.0, 'PS_Ch101_skill01ActivateLoop_00',
+     'L_hand', None, None, 'follow'),
+    ('specialairsdive', 'D01SpecialAirSDive', 'sa011_AttackUniqueAir1_1', 0, 0.0, 'PS_Ch101_skill01ActivateLoop_00',
+     'R_hand', None, None, 'follow'),
+    ('specialairsland', 'D01SpecialAirSLand', 'sa012_AttackUniqueAir1_2', 0, 0.0, 'PS_Ch101_skill01ActivateLoop_00',
+     'L_hand', None, None, 'follow'),
+    ('specialairsland', 'D01SpecialAirSLand', 'sa012_AttackUniqueAir1_2', 0, 0.0, 'PS_Ch101_skill01ActivateLoop_00',
+     'R_hand', None, None, 'follow'),
+    ('specialairsland', 'D01SpecialAirSLand', 'sa012_AttackUniqueAir1_2', 0, 0.267, 'PS_Ch101_skill01ActivateLoop_00',
+     'L_hand', None, None, 'follow'),
+    ('specialairsland', 'D01SpecialAirSLand', 'sa012_AttackUniqueAir1_2', 0, 0.267, 'PS_Ch101_skill01ActivateLoop_00',
+     'R_hand', None, None, 'follow'),
+    ('specialairsland', 'D01SpecialAirSLand', 'sa012_AttackUniqueAir1_2', 0, 0.459, 'PS_Ch101_skill01Activate_00',
+     'L_hand', None, None, 'follow'),
+    ('specialairsland', 'D01SpecialAirSLand', 'sa012_AttackUniqueAir1_2', 0, 0.459, 'PS_Ch101_skill01Activate_00',
+     'R_hand', None, None, 'follow'),
+    ('specialairsland', 'D01SpecialAirSLand', 'sa012_AttackUniqueAir1_2', 0, 0.566, 'PS_Ch101_skill01_Light',
+     'effectroot', (25, 0, 0), None, 'follow'),
+    ('specialairsland', 'D01SpecialAirSLand', 'sa012_AttackUniqueAir1_2', 0, 0.567, 'PS_Ch101_skill01Activate_L3_01',
+     'effectroot', (60, 0, 0), None, 'detached'),
+]
+for _g, _a in (('speciallw', 'sa040_AttackUnique3_0'), ('specialairlw', 'sa050_AttackUniqueAir3_0')):
+    _s = 'Air' if 'air' in _g else ''
+    MHUR_FX.append((_g + 'hold', 'D03Special%sLwHold' % _s, _a, 5, 0.249, 'PS_Ch101_skill03Fire_L4_02',
+                    'effectjointroot', (50, 0, 85), (30, 0, 0), '0detached'))
+    for _e in ('light', 'heavy'):
+        _m = 'D03Special%sLw%s' % (_s, _e.capitalize())
+        MHUR_FX.append((_g + _e, _m, _a, 22, 0.249, 'PS_Ch101_skill03Fire_L4_02', None, None, None, '0off'))
+        MHUR_FX.append((_g + _e, _m, _a, 22, 0.793, 'PS_Ch101_skill03Fire_L4_00', 'effectjointroot', (70, 0, 120),
+                        (30, 0, 0), '0detached'))
+        if not _s:
+            MHUR_FX.append((_g + _e, _m, _a, 22, 0.793, 'PS_ef_Set_Jump02', 'effectroot', (0, 0, 0), None,
+                            '0detached'))
+for _scr, _m in (('jumpsquat', 'A03JumpSquat'), ('landinglight', 'A05LandingLight'),
+                 ('landingheavy', 'A05LandingHeavy')):
+    # MHUR's DT_Set_Jump00_Land00 (co020 0.134 s, co030 0.101 s) -> PS_ef_Set_Dmg00_Dowm_concrete; these motions keep
+    # Smash's frame counts (motions.json "frames": "base"): frame 1
+    MHUR_FX.append((_scr, _m, None, 0, 1, 'PS_ef_Set_Dmg00_Dowm_concrete', 'effectroot', (0, 0, 0), None, 'detached'))
+
+
+def mhur_fx_calls(f, gf, pl, ids):
+    """MHUR_FX into the effect scripts of f (acmd file); rows for the README"""
+    import acmd
+    import cementoss_mhur_timing as T
+    from cementoss_build import C
+    rows = []
+    by_script = {}
+    for e in MHUR_FX:
+        by_script.setdefault(e[0], []).append(e)
+    for script, es in by_script.items():
+        h = acmd.crc(script)
+        g, m_of, rate = game_clock(gf, h)
+        adds = []
+        for _s, mot, clip, start, t, sysname, socket, off, rot, how in es:
+            eid = int(ids[sysname]['id'], 16)
+            at0 = how.startswith('0')
+            how = how.lstrip('0')
+            if clip is None:
+                fr = int(t)
+            elif at0:
+                fr = 0
+            else:
+                fr = int(round(T.smash_frame(clip, t, start / 30.0)))
+            if how == 'off':
+                adds.append((fr, [C('Terminate_Graphic_Effect', Graphic=eid, KillParticles=0, KillImmediately=0)]))
+                rows.append((script, fr, sysname, 'off'))
+                continue
+            fr = min(fr, pl.motion(mot).frames - 1)
+            bone = 'TransN' if socket in SOCKETS else UE_SMASH[socket]
+            x, y, z, rx, ry, rz = pl.place(mot, fr, socket, off or (0, 0, 0), rot or (0, 0, 0), bone)
+            if how == 'follow':
+                cmd = C('EFFECT_FOLLOW_FLIP', GFXRight=eid, GFXLeft=eid, Bone=pl.names.index(bone), X=x, Y=y, Z=z,
+                        XRot=rx, YRot=ry, ZRot=rz, Size=1.0, Terminate=1, FlipType=1)
+            else:
+                cmd = C('EFFECT_FLIP', GFXRight=eid, GFXLeft=eid, Bone=0, X=x, Y=y, Z=z, XRot=rx, YRot=ry, ZRot=rz,
+                        Size=1.0, RandomX=0, RandomY=0, RandomZ=0, RandomXRot=0, RandomYRot=0, RandomZRot=0,
+                        Terminate=0, FlipType=1)
+            new = [cmd]
+            r = rate(fr)
+            if abs(r - 1.0) > 1e-3:
+                new.append(C('LAST_EFFECT_SET_RATE', Rate=round(1.0 / r, 3)))
+            adds.append((fr, new))
+            rows.append((script, fr, sysname, '%s %s (%.2f, %.2f, %.2f) (%.0f, %.0f, %.0f)' % (
+                how, bone, x, y, z, rx, ry, rz)))
+        sc = [c0 for c0 in f.scripts.get(h, []) if c0.ident != acmd.END]
+        for fr, new in sorted(adds, key=lambda a: a[0], reverse=True):
+            sc = put(sc, float(fr), new)
+        f.scripts[h] = sc + [acmd.Command(acmd.END)]
     return rows
 
 
@@ -802,7 +1079,10 @@ PREVIEW = [('attack11', 'C00Attack11', 'RHandN'), ('attack12', 'C00Attack12', 'L
            ('attackairlw', 'C05AttackAirLw', 'LToeN'), ('attacklw3', 'C02AttackLw3', 'RToeN'),
            ('attackhi3', 'C02AttackHi3', 'RHandN'), ('attacks4', 'C03AttackS4S', 'LHandN'),
            ('attackairb', 'C05AttackAirB', 'LToeN'), ('catchattack', 'E00CatchAttack', 'LHandN'),
-           ('downattacku', 'F03DownAttackU', 'RToeN')]
+           ('downattacku', 'F03DownAttackU', 'RToeN'), ('downattackd', 'F04DownAttackD', 'RHandN'),
+           ('slipattack', 'G03SlipAttack', 'RToeN'), (0xFC753CE8, 'G02CliffAttackQuick', 'RToeN'),
+           ('attacks4hi', 'C03AttackS4Hi', 'LHandN'), ('attacks4lw', 'C03AttackS4Lw', 'LHandN'),
+           ('catchattack2', 'C01AttackS3Lw', 'LHandN')]
 
 
 def _calls(f, h, eid):
@@ -866,7 +1146,8 @@ def preview(effect_bin, pac, model_dir, game_bin, assets, out_png, eid=0x0348001
     mh = arc_models(assets)
     rows = []
     for script, mot, limb in (moves or PREVIEW):
-        h = acmd.crc(script)
+        h = script if isinstance(script, int) else acmd.crc(script)
+        script = 'cliffattack' if isinstance(script, int) else script
         cs = _calls(f, h, eid)
         names = [n for n in motions if n.endswith('Main%s.omo' % mot)]
         if not cs or not names:
@@ -937,7 +1218,8 @@ def main():
     if a[:1] == ['build'] and len(a) == 5:
         build(*a[1:])
     elif a[:1] == ['scripts'] and len(a) >= 9:
-        scripts(*a[1:9], eid)
+        fx = sys.argv[sys.argv.index('--fx') + 1] if '--fx' in sys.argv else None
+        scripts(*[x for x in a[1:] if x != fx][:8], eid, fx)
     elif a[:1] == ['preview'] and len(a) == 7:
         preview(*a[1:7], eid=eid or 0x03480016)
     else:

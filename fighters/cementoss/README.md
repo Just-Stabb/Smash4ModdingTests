@@ -7,6 +7,155 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## v3.4.1 (`scratchpad/cementoss_v3_4_1.zip`, over v3.4): trail touch-ups, the first part of his MHUR effects
+
+No executable, MSC, motion or game-script change (cem16 and v3.3.6 / v3.4's other files stay). The package holds his
+ptcl / efc (the v3.4 slash set + 13 new sets) and his effect.bin.
+
+### Trails (`tools/cementoss_fx.py` `limb_fit`, `band_lead`; the v3.4 preview's bars)
+
+- **Edge-on swings turned into the camera plane.** A borrowed trail whose swing plane is seen within ~53 degrees of
+  edge-on from the side camera (`EDGE_ON`: |normal . TransN X| < 0.6) is fitted in TransN's YZ plane instead: the
+  limb's path flattened onto it, cut where it turns back more than 100 degrees from its fastest step (a slap's return:
+  `TURN_DEG`). A straight one (minor / major spread under 0.25, `FLAT`) gets a circle tangent to it at its end, radius
+  its length / 2.6 (4 - 10). In camera-plane fits the band's front (111.7 degrees ahead of its light-weighted mean,
+  10 % of its light still ahead: `band_lead`) never runs past the limb's last point: the arc is turned back about its
+  axis until it stops there, and called that much later (at the band's mean speed, 20.2 degrees a frame).
+- **Bars dropped.** A camera-plane swing that is a straight, near-level line (within 35 degrees of horizontal) longer
+  than 15 units would draw as a bar across the screen: no trail (`BAR_DEG`, `BAR_LEN`). A level straight swing outside
+  the camera-plane case whose fitted circle is wider than the band gets the thrust circle (4 - 10 units) instead.
+- **The get-up attacks (downattacku / d) have no trail now** (`NO_TRAIL`): the toes / hands spin flat about him (rings
+  in the floor plane, 39 - 49 units across); from the side camera every fit read as a long bar at floor level or an
+  arc dipping under the floor.
+- 3D fits of a limb's own arc (up tilt, up air, back air, down tilt, down air, the ledge attack) keep v3.4's calls
+  byte for byte (checked against v3.4's effect.bin).
+
+| move | v3.4 | v3.4.1 |
+|---|---|---|
+| forward smash s / hi / lw | 3D fit, size 1.30 / 0.84 / 1.12 (the band ran ~20 units past the hand) | camera plane (normal . X 0.34 / -0.26 / -0.13), the thrust's end circle, size 0.59 / 0.53 / 0.57, called at 7 (was 3) |
+| pummel 1 / 2 | horizontal ellipse, size 0.54 / 0.5 | camera plane, the slap's stroke only, size 0.61 / 0.5 |
+| get-up attacks u / d | 4 arcs, two of them long floor-level bars | none |
+| slip attack 1 / 2 | size 0.85 / 1.6 (2: a 25-unit level arc) | 0.62 (camera plane, called 11) / 0.68 (thrust circle) |
+| Mario's unused forward tilts | 0.5 - 0.56 | 0.5 - 0.53 (camera plane) |
+
+Preview: `previews/arcs.png` (as v3.4's, with the slip attack, ledge attack, forward smash hi / lw and pummel 2 added).
+
+### His MHUR effects (`tools/cementoss_cascade.py`; calls: `tools/cementoss_fx.py` `MHUR_FX`)
+
+Each MHUR ParticleSystem (Cascade; the asset library's props, every module's baked lookup table) becomes one emitter
+set of his bank, each Cascade emitter (LOD 0, every detail mode: all 7) one eft emitter cloned from a Smash template:
+
+- sprites (and GPU sprites) -> a billboard (Mario's PtcMarioPumpMax `flare1` additive, PtcMarioFireball's smoke
+  normal); velocity-aligned additive sprites -> a type-3 streak (PtcMarioSupermant2 `line1`); meshes -> a type-2 plate
+  mesh (common PtcCommonBombE `ring5` additive / `impact3` normal), MHUR's mesh stored so the plate's (x, y, z) ->
+  (x, z, -y) draws it in place, its start size and mean start rotation baked in, MeshRotationRate as the particle's spin.
+- the texture: the material instance chain's texture (`texture` / `tex`), alpha (`alpha` / `aplha` / `opacity`) and
+  mask (`mask_texture` / `maskTex`) textures multiplied, each through its texR / G / B / A (alphaR..., mask_Tex...)
+  channel weights (default R), to the power PT_Alpha_Power; a SubUV sheet's brightest cell its index curve shows in the
+  first half of the life; 128 x 128 BC4, R R R R.
+- colour / alpha over life (ColorOverLife x Color x ColorScaleOverLife), HDR as the slash (v3.2): a colour over 1 is
+  drawn additively as its hue with alpha x its brightest channel (at most 1); translucent colours <= 1 stay normal blend.
+- life (+ random), spawn (rate per second / bursts at Time x the duration, the duration x loops, delay), size over
+  life (3-key fit), start velocity (directional with its spread as the cone, or all directions), radial velocity,
+  start location (box / sphere / cylinder volumes), sprite rotation and rate, acceleration (gravity), drag, camera
+  offset. Units 0.13048 per cm; UE X Y Z -> the effect's X Z Y (UE's forward = the call's X, up = Y).
+- emitters MHUR plays through an ANS_PlayEffect notify state (looping emitters ended by the notify's end) stop
+  emitting that long after the call: the hand glow 14 frames, the dive's loop 16, gamma's hold 32; beta's slam glow
+  (skill01Activate_00: an AN_PlayEffect, its glow emitter loops with no end in MHUR's data) 14, as the jab's same
+  emitter. Smash 4 never ends a following effect at a motion or status change (port_check E12).
+
+| id | set | MHUR system | emitters (skipped) | called from (frame: MHUR notify time -> his motion's frame, `cementoss_mhur_timing`) |
+|---|---|---|---|---|
+| 0x03480017 | PtcCementossHandGlow | PS_Ch101_attack01_01 (hand glow, MI_ef_glow_002) | 1 | jab 1 (11, RHandN), jab 2 (10, LHandN), forward air (12, RHandN); following the hand |
+| 0x03480018 | PtcCementossAtkLight | PS_Ch101_attack01_Light | 1 flash | jab 1 (12), jab 2 (13), forward air (15): effectroot (150, 0, 5), not following |
+| 0x03480019 | PtcCementossJab3 | PS_Ch101_attack03_00 | 5 (dist_LOD refraction, 1_windline_white colour 0.01) | jab 3 at 13 and 18, effectjointroot (90, 10 / 0, 60), following TransN |
+| 0x0348001A | PtcCementossJab3End | PS_Ch101_attack03_01 | 6 (the same two) | jab 3 at 23 |
+| 0x0348001B | PtcCementossJab3Light | PS_Ch101_attack03_Light | 1 flash | jab 3 at 15, effectroot (100, 0, 0) |
+| 0x0348001C | PtcCementossBetaHand | PS_Ch101_skill01Activate_00 | 1 (ribbon_P_red: ribbon) | beta's slam (specials 17, both hands), the dive's landing (specialairsland 19) |
+| 0x0348001D | PtcCementossBetaHandLoop | PS_Ch101_skill01ActivateLoop_00 | 1 (the ribbon) | the dive (specialairsdive 0, both hands), its landing (0 and 11) |
+| 0x0348001E | PtcCementossBetaLight | PS_Ch101_skill01_Light | 1 flash | specials 20, specialairsland 23: effectroot (25, 0, 0) |
+| 0x0348001F | PtcCementossBetaSlam | PS_Ch101_skill01Activate_L3_01 (MAX level) | 8 | specials 21, specialairsland 23: effectroot (60, 0, 0), not following |
+| 0x03480020 | PtcCementossGammaHold | PS_Ch101_skill03Fire_L4_02 (MAX level) | 7 | gamma's hold (speciallwhold / specialairlwhold at 0): effectjointroot (50, 0, 85) (30, 0, 0), not following (MHUR's follows; its particles last 92 frames, which a hit would carry along: E12); its emission off at the shot |
+| 0x03480021 | PtcCementossGammaFire | PS_Ch101_skill03Fire_L4_00 (MAX level) | 14 (dist refraction, wind_ring_loop a scrolling band) | gamma's shot (speciallw / specialairlw light / heavy at 0): effectjointroot (70, 0, 120) (30, 0, 0), not following |
+| 0x03480022 | PtcCementossGammaJump | PS_ef_Set_Jump02 (DT_Set_jump02) | 6 (dust_FL colour 0) | ground gamma's shot (speciallwlight / heavy 0), at his feet |
+| 0x03480023 | PtcCementossJumpLand | PS_ef_Set_Dmg00_Dowm_concrete (DT_Set_Jump00_Land00's concrete row) | 8 (smoke_LOD a scrolling band) | jumpsquat, landinglight, landingheavy at 1, at his feet; Smash's own landing smoke stays |
+
+- MAX-level looks: gamma's L4 (HIGH), beta's L3_01 (HIGH; MHUR's air landing plays L1 + L2 + L3 together: L3 holds L1's
+  dust and rocks). Placement: `Placer` (melee_calls' math, now general): the socket (a bone, or SK_Ch000's effectroot /
+  effectjointroot sockets, root / jointroot turned (90, 90, 0)), offset and rotator composed in UE on the built
+  motion's pose at that frame, relative to the bone the call follows (RHandN / LHandN for the hands, else TransN).
+  The jabs' calls get LAST_EFFECT_SET_RATE 1.15 as their slash (the game script's x1.15).
+- Gamma's motions are aim strips (his MSC sets their frames), so its calls are at frame 0 (MHUR: the hold effect 0.08 s
+  into the hold, the shot 0.06 s into the shot: 5 and 4 frames early). Jump / landing motions keep Smash's frame
+  counts: frame 1.
+- Previews: `previews/moves.png` (each move with its calls on his posed model, the side camera, eft's fields simulated:
+  `cementoss_cascade.py moves`), `previews/sets.png` (each set alone, effect frame X right / Y up). No MHUR footage
+  is among the inputs, so there is no MHUR reference frame beside them. The simulation draws particles as plain
+  quads (streaks unturned, normal-blend meshes summed: the rocks show white there; in game they are cement grey).
+
+Approximations (each listed in the build log, `cascade.log`):
+- No custom shaders: MHUR's flow / scroll / dissolve / fresnel / waterDust materials become their textures' still mask
+  (no UV scroll, flowmap, noise wipe or erosion); refraction emitters (stealth / distortion) are skipped; a mask solid
+  to its border (a band MHUR scrolls) is skipped.
+- Lights (Light_High: dynamic lights of radius 525 - 550 cm) are a soft additive flash sprite in the light's colour,
+  0.3 of its radius wide (at most 20 units), alpha at most 0.25.
+- Ribbons (beta's red hand ribbons) not built; vector fields, collision, PivotOffset, SizeScale not converted; an
+  axis-locked sprite is a billboard (from the side camera a locked plate would be edge-on).
+- Lit cement debris (rock meshes) is unlit, in a fixed cement grey (0.56, 0.54, 0.5): MHUR's packed _RGBA textures hold
+  masks, not colour.
+- Mesh size over life scales the plate in X / Y only; a mesh's random start rotation is its mean; GPU emitters capped
+  at 200 particles alive (`xv2_to_ptcl.sanitize`).
+- The jump / landing dust is MHUR's concrete row (MHUR picks by the floor's material).
+
+### Rebuild (inputs under `scratchpad/v341`: regenerate them as below if they go missing)
+
+```
+S=scratchpad; KF=$S/v31/kf/fighter/cementoss; COM=$S/vfxdl/x/effect/common/common.010d0000.ptcl; A=$S/cem2/assets
+python3 -I tools/cementoss_fx.py build $A $COM $S/v34/v1fx $S/v341/base/fx           # v3.4's ptcl / efc (byte for byte)
+python3 -I tools/cementoss_cascade.py build $A $COM $S/v341/base/fx $S/v341/fx $S/v341/fx_ids.json > cascade.log
+CEM_MARIO_C00=$S/cem/mario_src/mario/model/body/c00 python3 -I tools/cementoss_fx.py scripts \
+    $KF/script/animcmd/body/effect.bin $S/v341/effect.bin $S/v333/out/body_main.pac $S/v32/mdl/c00 \
+    $S/cementoss/src/Ch101 $KF/script/animcmd/body/game.bin $COM $A --id 0x03480016 --fx $S/v341/fx_ids.json
+python3 -I tools/cementoss_fx.py preview $S/v341/effect.bin $S/v333/out/body_main.pac $S/v32/mdl/c00 \
+    $KF/script/animcmd/body/game.bin $A arcs.png
+python3 -I tools/cementoss_cascade.py moves $S/v341/effect.bin $S/v341/fx $S/v341/fx_ids.json \
+    $S/v333/out/body_main.pac $S/v32/mdl/c00 $KF/script/animcmd/body/game.bin moves.png
+python3 -I tools/cementoss_cascade.py preview $S/v341/fx $S/v341/fx_ids.json sets.png
+```
+`$S/v34/v1fx` is Mario's vanilla bank (his v1 effect folder); `$KF` the v3.3.6 working fighter folder (its effect.bin
+the pre-v3.2 one the scripts subcommand rewrites).
+
+### Tests
+
+- effect.bin round-trips through `tools/acmd.py` (saved = loaded bytes); the ptcl validates and rebuilds byte for byte;
+  the efc round-trips (36 entries).
+- v3.4's slash: `melee_calls` now runs through `Placer`: the same effect.bin as before for the MHUR melee (checked
+  byte for byte before the new calls were added).
+- `port_check.py cementoss` over v3.3.2 ... v3.4 + v3.4.1: the errors as before (R1, R2, S33) and E12 for Mario's own
+  0x03480001 / 0x03480012 (known since v1; it shows now because this is the first package with his efc); WARN E1 (12
+  scripts turn his own effects on a bone, was 6), the rest as before.
+- `cementoss_msc_test.py`, wall-run, motion: not run (no MSC, motion or game-script change).
+
+### Not confirmed in game
+
+- The bank is 3.4 MB (v3.4: 1.8 MB; Sephiroth's working bank 4.1 MB).
+- Type-2 plate meshes from MHUR's meshes (their axes: the build's (x, y, z) -> (x, z, -y) reading of the vertex
+  program), the type-3 streaks' look, the BC4 R R R R masks on the cloned templates' combiners.
+- Effect scripts in looping motions (the dive) running again each loop: the loop glow ends after 16 frames if not.
+- Gamma's frame-0 calls in its strip motions; Terminate_Graphic_Effect ending the hold effect at the shot.
+- The new `jumpsquat` effect script (Mario's file had none) being run for the jump squat.
+
+### Not in v3.4.1 (next)
+
+- The taunts' effects (P_ef_EmotionAct002 / 003 / 007_01, PS_Ch101_EmotionAct008): MHUR draws them with its
+  procedural manga-image shaders (M_ef_image_00 / 01: gradient ramps, dot screens, polar patterns; M_ef_shockWave_tr
+  without a texture of its own), so there is no texture to take: they need hand-made textures.
+- The balls' trails (skill02Bullet / skill03Bullet) and the blocks' appear / break / environment-hit effects
+  (skill02ConcreteAppear, spWallBreak_00, skill03EnvHit_00): article / MSC calls.
+- Beta's hand ribbons (ribbon emitters).
+- Leftovers: a hit spark and sound on a block when it is hit, animation blending into his aerials and the animations
+  added since v1, the pummel tests on a small and a big held victim.
+
 ## v3.4 (`scratchpad/cementoss_v3_4.zip`, sha1 f0c98478, over v3.3.6): the trail fix
 
 The user: "The trails for every attack are timed incorrectly and placed on the wrong axis". In their clip, his

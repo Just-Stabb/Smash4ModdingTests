@@ -609,6 +609,12 @@ CatchAttack2 -> body/FitMarioBodyMainC01AttackS3Lw.omo
 // MHUR's melee slash arc, tools/cementoss_fx.py) is called from his jab 1 / 2, forward air and every script that called
 // sys_attack_arc / arc_b / line / line_b / impact (effect.bin); his face bones are keyed in A00Wait2 / 3, the side / down
 // taunts and the third win (tools/cementoss_face.py)
+// v3.4.1: no new slots; one new effect script on a standard name (jumpsquat: Mario's effect.bin had none). His bank's
+// entries 0x17 - 0x23 (effect ids 0x03480017 - 0x03480023, sets PtcCementossHandGlow, AtkLight, Jab3, Jab3End,
+// Jab3Light, BetaHand, BetaHandLoop, BetaLight, BetaSlam, GammaHold, GammaFire, GammaJump, JumpLand: MHUR's own
+// effects, tools/cementoss_cascade.py) are called from attack11 / 12 / 13, attackairf, specials, specialairsdive,
+// specialairsland, speciallw / specialairlw hold / light / heavy, jumpsquat and landinglight / heavy (effect.bin;
+// tools/cementoss_fx.py MHUR_FX)
 
 // ---- Greninja (gekkouga)
 // Clones v1 (fighters/gekkouga/README.md): the clone article (weapon kind 0x1A1, folder "clone": script/animcmd/weapon/clone)
