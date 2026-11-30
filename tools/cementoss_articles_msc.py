@@ -1461,32 +1461,20 @@ float cs_belt() { return 1.1f; }        // = cementoss.c cem_stairs_push(): his 
 int st_stay() { return 180; }           // 3 s (the user's default)
 float st_cos() { return 0.76604444f; }  // 40 degrees
 float st_sin() { return 0.64278761f; }
-int st_state;           // 1 building + 2 x direction (his VAR_27 - 100, the last one read)
-int st_shown;           // steps shown now
-float st_lr;
-
-void st_steps_show(int n)               // steps 0 .. n - 1 shown, the rest scaled to nothing
-{
-    int k;
-    if (n == st_shown)
-    {
-        return;
-    }
-    k = 0;
-    while (k < st_steps())
-    {
-        if (k < n)
-        {
-            ModelModule(0, 0x7d0 + 13 + k, 1.0f, 1.0f, 1.0f);
-        }
-        else
-        {
-            ModelModule(0, 0x7d0 + 13 + k, 0, 0, 0);
-        }
-        k += 1;
-    }
-    st_shown = n;
-}
+int st_state;           // 1 building + 2 x direction (his VAR_27 - 100, the last one read; v3.3: + 16 turned round)
+int st_shown;           // steps shown now (v3.3: unused, they are set every frame)
+float st_lr;            // its model's facing (the way it rises)
+// v3.3 (the user's playtest): (1) "the stairs spawn all at once": its steps' scales were set only when the count
+// changed, and the motion puts every bone's own scale back each frame: now set every frame; (2) "turned on startup":
+// his VAR_27 + 16 turns it round (once, while it is still being started); (3) "can't be angled down": spawned with
+// VAR_27 + 4 (held down at the start) it DESCENDS from his feet: its model (rising, as ever) faces back toward him with
+// its foot st_full below / ahead of his feet, its steps shown from the top (his feet) down as they are built, its floor
+// line from the built part's lower end up to his feet
+int st_down;            // 1 descending
+int st_turned;          // 1 once turned round
+float st_top_x;         // descending: the top (his feet when it was made)
+float st_top_y;
+float st_full;          // descending: its whole length (to the floor / st_max), the model's foot that far down
 
 int st_steps_for(float len)             // a step shows once 30 % of it is built
 {
@@ -1499,30 +1487,137 @@ int st_steps_for(float len)             // a step shows once 30 % of it is built
     return n;
 }
 
-void st_start()
+void st_steps_show(int n)               // steps 0 .. n - 1 shown (descending: the top n), the rest scaled to nothing
 {
-    st_lr = 1.0f;
-    if (cm_surf == 2)
+    int k;
+    int lo;
+    int hi;
+    lo = 0;
+    hi = n;
+    if (st_down)
     {
-        st_lr = -1.0f;
+        hi = st_steps_for(st_full);
+        lo = hi - n;
+    }
+    k = 0;
+    while (k < st_steps())
+    {
+        if (k >= lo && k < hi)
+        {
+            ModelModule(0, 0x7d0 + 13 + k, 1.0f, 1.0f, 1.0f);
+        }
+        else
+        {
+            ModelModule(0, 0x7d0 + 13 + k, 0, 0, 0);
+        }
+        k += 1;
+    }
+    st_shown = n;
+}
+
+
+void st_face()                          // its model turned the way it rises; descending: its full length found
+{
+    if (st_lr < 0)
+    {
         cm_turn(2);
     }
     else
     {
         cm_turn(1);
     }
+    if (st_down)
+    {
+        st_full = cm_free(st_top_x, st_top_y + 0.5f, -st_lr * st_cos(), -st_sin(), st_max());
+        cm_full = st_full;
+    }
+}
+
+float st_lo_x()                         // the built part's lower end
+{
+    if (st_down)
+    {
+        return st_top_x - st_lr * cm_len * st_cos();
+    }
+    return cm_x;
+}
+
+float st_lo_y()
+{
+    if (st_down)
+    {
+        return st_top_y - cm_len * st_sin();
+    }
+    return cm_y;
+}
+
+float st_hi_x()                         // and its upper end
+{
+    if (st_down)
+    {
+        return st_top_x;
+    }
+    return cm_x + st_lr * cm_len * st_cos();
+}
+
+float st_hi_y()
+{
+    if (st_down)
+    {
+        return st_top_y;
+    }
+    return cm_y + cm_len * st_sin();
+}
+
+void st_place()                         // the model: at its foot (descending: st_full below his feet)
+{
+    if (st_down)
+    {
+        cm_place(st_top_x - st_lr * st_full * st_cos(), st_top_y - st_full * st_sin(), 0);
+        return;
+    }
+    cm_place(cm_x, cm_y, 0);
+}
+
+void st_detect()                        // its detector along the built part (the model's frame, from its foot)
+{
+    float a;
+    a = 0;
+    if (st_down)
+    {
+        a = st_full - cm_len;
+    }
+    cm_detector(a * st_sin(), a * st_cos(), (a + cm_len) * st_sin(), (a + cm_len) * st_cos(), 4.0f);
+}
+
+void st_start()
+{
+    st_lr = 1.0f;
+    if (cm_surf % 4 == 2)
+    {
+        st_lr = -1.0f;
+    }
+    st_down = (cm_surf / 4) % 2;
+    st_turned = 0;
+    st_top_x = cm_x;
+    st_top_y = cm_y;
+    cm_full = st_max();
+    if (st_down)
+    {
+        st_lr = -st_lr;                 // descending his way: the model rises back toward him
+    }
+    st_face();
     MotionModule(0x1, 0x1, 0, 0.0f);    // the stairs' motion: its steps shown, the slab's variants hidden
     cm_hp = cs_hp();
     cm_crack_hp = 0;
     cm_len = 0;
-    cm_full = st_max();
     st_state = 1;
     st_shown = -1;
     st_steps_show(0);
-    cm_place(cm_x, cm_y, 0);
+    st_place();
 }
 
-// the ramp line from the base along the stairs (len), its belt by the state
+// the ramp line from the built part's lower end up to its upper end, its belt by the state (+ up, - down)
 void st_ramp(float belt)
 {
     if (cm_broken || cm_len < 0.5f)
@@ -1530,10 +1625,10 @@ void st_ramp(float belt)
         cm_box_off();
         return;
     }
-    WorkModule(0, cm_x, 0x0f0003db);
-    WorkModule(0, cm_y, 0x0f0003dc);
-    WorkModule(0, cm_x + st_lr * cm_len * st_cos(), 0x0f0003dd);
-    WorkModule(0, cm_y + cm_len * st_sin(), 0x0f0003de);
+    WorkModule(0, st_lo_x(), 0x0f0003db);
+    WorkModule(0, st_lo_y(), 0x0f0003dc);
+    WorkModule(0, st_hi_x(), 0x0f0003dd);
+    WorkModule(0, st_hi_y(), 0x0f0003de);
     WorkModule(0, belt, 0x0f0003e6);
     WorkModule(0, 4.0f, 0x0f0003df);
     if ((int)(WorkModuleF(0, 0x0f0003df) + 0.5f) == 1)
@@ -1544,11 +1639,11 @@ void st_ramp(float belt)
 
 float st_belt()
 {
-    if (st_state / 2 == 1)
+    if ((st_state % 16) / 2 == 1)
     {
         return cs_belt();
     }
-    if (st_state / 2 == 2)
+    if ((st_state % 16) / 2 == 2)
     {
         return -cs_belt();
     }
@@ -1570,13 +1665,23 @@ void st_run()
     {
         st_state = 0;                   // his up special over (by any route: hit, KO, a ledge): stopped
     }
-    x1 = cm_x + st_lr * cm_len * st_cos();
-    y1 = cm_y + cm_len * st_sin();
+    if (cm_phase == 0 && st_state / 16 % 2 == 1 && st_turned == 0 && cm_len < 12.0f)
+    {
+        st_turned = 1;                  // v3.3: turned round in his start: the other way
+        st_lr = -st_lr;
+        cm_len = 0;
+        cm_full = st_max();
+        st_face();
+    }
     if (cm_phase == 0)
     {
         if (st_state % 2 && cm_len < cm_full)
         {
-            f = cm_free(cm_x, cm_y + 0.5f, st_lr * st_cos(), st_sin(), cm_len + cs_belt());
+            f = cm_full;
+            if (st_down == 0)
+            {
+                f = cm_free(cm_x, cm_y + 0.5f, st_lr * st_cos(), st_sin(), cm_len + cs_belt());
+            }
             cm_len += cs_belt();
             if (cm_len > f)
             {
@@ -1590,9 +1695,9 @@ void st_run()
         }
         st_steps_show(st_steps_for(cm_len));
         st_ramp(st_belt());
-        cm_place(cm_x, cm_y, 0);
-        cm_detector(0, 0, cm_len * st_sin(), cm_len * st_cos(), 4.0f);
-        if (st_state == 0 && cm_t > 1)
+        st_place();
+        st_detect();
+        if (st_state % 16 == 0 && cm_t > 1)
         {
             cm_phase = 1;               // stopped: it stands
             cm_pt = 0;
@@ -1600,9 +1705,10 @@ void st_run()
     }
     else if (cm_phase == 1)
     {
+        st_steps_show(st_steps_for(cm_len));
         st_ramp(0);
-        cm_place(cm_x, cm_y, 0);
-        cm_detector(0, 0, cm_len * st_sin(), cm_len * st_cos(), 4.0f);
+        st_place();
+        st_detect();
         if (cm_pt >= st_stay())
         {
             cm_phase = 2;
@@ -1617,22 +1723,24 @@ void st_run()
         cm_box_off();
         cm_len = cm_crumble_from * (1.0f - (float)cm_pt / (float)cm_crumble_frames());
         st_steps_show(st_steps_for(cm_len));
-        cm_place(cm_x, cm_y, 0);
+        st_place();
         if (cm_pt >= cm_crumble_frames() || cm_len < 0.5f)
         {
             cm_remove();
         }
         return;
     }
-    if (cm_x < x1)
+    x1 = st_hi_x();
+    y1 = st_hi_y();
+    if (st_lo_x() < x1)
     {
-        cm_owner_attack(cm_x, cm_y, x1, y1);
-        cm_opp_attacks(cm_x, cm_y, x1, y1);
+        cm_owner_attack(st_lo_x(), st_lo_y(), x1, y1);
+        cm_opp_attacks(st_lo_x(), st_lo_y(), x1, y1);
     }
     else
     {
-        cm_owner_attack(x1, cm_y, cm_x, y1);
-        cm_opp_attacks(x1, cm_y, cm_x, y1);
+        cm_owner_attack(x1, st_lo_y(), st_lo_x(), y1);
+        cm_opp_attacks(x1, st_lo_y(), st_lo_x(), y1);
     }
     if (cm_damaged())
     {

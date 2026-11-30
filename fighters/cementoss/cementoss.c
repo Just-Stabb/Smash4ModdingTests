@@ -41083,7 +41083,36 @@ void cem_u_tell(int building, int dir)
     {
         return;                         // the stairs' code not taken yet: VAR_27 is still its spawn parameter
     }
-    cem_set_var(27, (float)(100 + building + 2 * dir));
+    cem_set_var(27, (float)(100 + building + 2 * dir + 16 * cem_u_get(4096, 2)));
+}
+
+// v3.3 (the user's playtest): "should be able to be turned on startup": the stick held back during the start (before
+// the ride) turns him round once and the stairs with him (VAR_27 + 16); "can't be angled down": held down at the start,
+// the stairs descend from his feet (spawned with + 4) and he walks down them; cem_u 4096: turned
+float cem_u_turn_x() { return -0.5f; }   // the stick back past this (his way) turns him
+float cem_u_down_y() { return -0.5f; }   // the stick down past this at the start: descending stairs
+
+int cem_u_down()                        // 1: descending stairs (held down at the start)
+{
+    if (cem_u_get(512, 4) == 2 && cem_ph == 0)
+    {
+        return 1;
+    }
+    return 0;
+}
+
+void cem_u_turn_check()
+{
+    if (cem_ph != 0 || cem_t >= cem_u_start() || cem_u_get(4096, 2))
+    {
+        return;
+    }
+    if (WorkModuleF(0, 0x0f000260) * PostureModuleF(0) < cem_u_turn_x())
+    {
+        cem_u_set(4096, 2, 1);
+        cem_u_set(2048, 2, 1 - cem_u_get(2048, 2));
+        PostureModule(0x2710);          // he turns round
+    }
 }
 
 void cem_u_main()
@@ -41094,6 +41123,10 @@ void cem_u_main()
     cem_ph = 0;
     cem_t = 0;
     cem_u = 512;                        // up the stairs
+    if (WorkModuleF(0, 0x0f000111) < cem_u_down_y())
+    {
+        cem_u = 1024;                   // v3.3: down (descending stairs)
+    }
     if (PostureModuleF(0) < 0)
     {
         cem_u_set(2048, 2, 1);
@@ -41112,18 +41145,22 @@ void cem_u_main()
         // in the air: the stairs pass cem_u_air_drop() under his feet, starting 4 behind him (he lands on them)
         x -= 4.0f * cem_u_cos() * lr;
         y -= cem_u_air_drop() + 4.0f * cem_u_sin();
+        if (cem_u_down())
+        {
+            y += 8.0f * cem_u_sin();    // descending: its top 4 behind and above, the line still under his feet
+        }
         KineticModule(0x11, 0x3, 0, 0);
         cem_set_speed(0, 0);
     }
-    cem_u_tell(1, 1);
+    cem_u_tell(1, cem_u_get(512, 4));
     cem_sound(cem_vc_u());              // v3.2: his voice as the stairs start
     if (lr > 0)
     {
-        cem_spawn(8, 6, x, y, 1.0f);
+        cem_spawn(8, 6, x, y, (float)(1 + 4 * cem_u_down()));
     }
     else
     {
-        cem_spawn(8, 6, x, y, 2.0f);
+        cem_spawn(8, 6, x, y, (float)(2 + 4 * cem_u_down()));
     }
     func_78(cem_u_loop);
 }
@@ -41165,6 +41202,7 @@ int cem_u_loop()
         return 0;
     }
     cem_t += 1;
+    cem_u_turn_check();
     b = cem_u_get(1, 256);
     dir = cem_u_get(512, 4);
     if (ControlModule(0x2712, 0x1) == 0 && cem_u_get(256, 2) == 0)

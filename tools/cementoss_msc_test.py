@@ -2685,6 +2685,40 @@ def v31_tests(path, check, arts_dir=None):
         ok &= 0x4E <= picks[-1] <= 0x52 and (len(picks) < 2 or picks[-1] != picks[-2])
     check(ok and len(set(picks)) == 5, 'v3.3 up special lines: all five in 40 picks, never the same twice in a row %s'
           % [hex(p_) for p_ in picks[:10]])
+    # v3.3: held down at the start: descending stairs (spawned 1 + 4), he walks down them (VAR_27 105 in the ride)
+    vm0, g0 = v2_vm(path)
+    import types
+    orig_v2 = v2_vm
+    def run_u_down(lr=1.0):
+        vm_, g_ = orig_v2(path)
+        fns_, _gl = names_of(SRC)
+        vm_.g[4], vm_.g[18], vm_.g[19] = 0x154, 0, 0
+        g_.lr, g_.held = lr, True
+        g_.vars[0x0F000111] = -1.0
+        vm_.call(vm_.func(fns_['cem_u_main']), [])
+        out = []
+        for f in range(1, 40):
+            vm_.call(vm_.func(fns_['cem_u_loop']), [])
+            out.append(g_.vars.get(0x0F00031B))
+        return vm_, g_, out
+    vm_d, g_d, tr_d = run_u_down()
+    check(g_d.spawns[:1] and g_d.spawns[0][1] == 6.0 and g_d.spawns[0][4] == 5.0 and tr_d[30] == 105.0,
+          'v3.3 up special held down: descending stairs (spawn 5: right + down), ridden down (VAR_27 105): %s %s'
+          % (g_d.spawns[:1], tr_d[28:31]))
+    # v3.3: the stick back in the start turns him round once and the stairs with him (VAR_27 + 16)
+    vm_t, g_t = orig_v2(path)
+    fns_t, _gl = names_of(SRC)
+    vm_t.g[4], vm_t.g[18], vm_t.g[19] = 0x154, 0, 0
+    g_t.lr, g_t.held = 1.0, True
+    vm_t.call(vm_t.func(fns_t['cem_u_main']), [])
+    vm_t.call(vm_t.func(fns_t['cem_u_loop']), [])
+    g_t.vars[0x0F000260] = -1.0
+    turns0 = getattr(g_t, 'turns', 0)
+    vm_t.call(vm_t.func(fns_t['cem_u_loop']), [])
+    vm_t.call(vm_t.func(fns_t['cem_u_loop']), [])
+    v27 = g_t.vars.get(0x0F00031B)
+    check(v27 is not None and int(v27) // 16 % 2 == 1, 'v3.3 up special: the stick back in the start turns him and the '
+          'stairs (VAR_27 %s: + 16)' % v27)
     vm, g, tr = run_u(path, 1, air=True, lr=-1.0)
     sp = g.spawns[0] if g.spawns else None
     check(sp is not None and sp[0] == 8 and sp[1] == 6 and sp[4] == 2.0 and abs(sp[2] - 4 * 0.766044) < 1e-3 and
@@ -2851,6 +2885,31 @@ def stairs_tests(arts_dir, check):
     r = frame(vm, g, 103)
     check([0, f2i(-1.0)] in g.posture and r[2] < 10.0 and r[3] > 2.0, 'rising left (code 2): facing left, the ramp to '
           'the left: %s' % (r,))
+    # v3.3: its steps' scales set every frame (the motion puts every bone's own back each frame)
+    vm, g = svm()
+    frame(vm, g, 103)
+    n0 = len([m for m in g.model if m[0] == 0])
+    frame(vm, g, 103)
+    n1 = len([m for m in g.model if m[0] == 0]) - n0
+    check(n1 == 24, 'v3.3 stairs: every step\'s scale set every frame (%d a frame): built step by step, not all at once' % n1)
+    # v3.3: turned round in his start (VAR_27 + 16): the other way, from 0
+    vm, g = svm()
+    for _ in range(3):
+        frame(vm, g, 101)
+    r = frame(vm, g, 101 + 16)
+    check([0, f2i(-1.0)] in g.posture and r[2] < 10.0 and abs(r[2] - (10 - 1.1 * c)) < 0.01,
+          'v3.3 stairs turned in the start (117): facing left, built afresh to the left: %s' % (r,))
+    # v3.3: descending (spawned 5: right, down): its top at his feet, built down / ahead, steps shown from the top
+    vm, g = svm(surf=5)
+    g.vars[0x0F0003D5] = 0.0
+    for _ in range(10):
+        r = frame(vm, g, 105)
+    lo = (round(10 + 11 * c, 3), round(2 - 11 * s_, 3))
+    check(vm.GI('st_down') == 1 and [0, f2i(-1.0)] in g.posture and (r[0], r[1]) == lo and (r[2], r[3]) == (10.0, 2.0)
+          and r[4] == -1.1 and shown(g) == 2,
+          'v3.3 descending stairs (code 5, held down): the model rises back toward him, its line from 11 down / ahead %s '
+          'up to his feet %s, belt -1.1 (carried down), the top 2 steps shown (%d): %s'
+          % (lo, (10.0, 2.0), shown(g), (r,)))
     vm, g = svm()
     frame(vm, g, 103)
     frame(vm, g, 103)
