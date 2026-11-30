@@ -3697,11 +3697,29 @@ _CEM_VARS = [
     'special): shots + 8 x max + 64 x reload left (0-100) + 6464 x penalty (1 while an emptied magazine reloads) + '
     '12928 x level (1-9). His MSC writes them every frame; the damage panel shows them for a Cementoss only.',
     '',
+    '## New in exe_v46z_gkb21_cem9 (Cementoss v3.1): ramps, belts, the up special\'s HUD word',
+    '- CEM_OP 4 (changed: a new value): a RAMP: one floor line (not drop-through) from (CEM_X0, CEM_Y0) to (CEM_X1, '
+    'CEM_Y1) exactly as written, at any slope (the four are points here, not a box: they aren\'t sorted). It is made '
+    'left to right, so its normal points up whichever way it was written. Writing 4 again with new points moves it '
+    '(grow it by moving (X1, Y1)). Fighters stand and walk on it as on a slope of the stage; nobody falls through it '
+    'from above, and it can\'t be dropped through (stick down walks down it). Read back: CEM_X1 / CEM_Y1 are the points.',
+    '- CEM_BELT (0x0F0003E6, new): the belt speed of this object\'s ramp, in units a frame along it, + toward (X1, Y1), '
+    '- back toward (X0, Y0), 0 none. Write it before CEM_OP 4, every frame it should run: everyone standing on the '
+    'ramp (standing, walking, attacking) is carried that far along it each frame, their own movement on top: a '
+    'conveyor. It is the game\'s own moving-ground carry (the line stays put; its vertices\' previous positions are '
+    'set the belt behind, as a moving platform\'s are), so the carried fighters stop at its ends like at a moving '
+    'platform\'s. Read: the speed set.',
+    '- CEM_HUD_U (0x0F0003E5, new): Cementoss\'s fourth HUD word, the up special\'s cooldown: 64 x the part left '
+    '(0-100; 0 = ready). The damage panel dims its picture and fills its bar while it runs.',
+    '',
     '## Gotchas',
     '- One box per object: a second CEM_OP write reshapes the first. Cementoss\'s wall is many articles, one box '
     'each.',
     '- A size under 0.25 is not made. The game\'s own stage collision is never changed.',
     '- An executable without the cave reads 0 for every one of them and does nothing on a write.',
+    '- (cem9) A ramp is one line: it has no sides or underside. CEM_BELT only acts on a ramp (CEM_OP 4); a belt left '
+    'on keeps carrying until set to 0 or the ramp is removed. Before exe_v46z_gkb21_cem9, CEM_OP 4 does nothing and '
+    'CEM_BELT / CEM_HUD_U read 0.',
 ]
 VANILLA_HELP.update({
     'Float_Var_Compare': _CEM_VARS,
@@ -3726,6 +3744,12 @@ VANILLA_EXAMPLES.update({
         'True(Offset=0){',
         '    SET_FLOAT(Value=0, Variable=VAR_3)',
         '}',
+        '',
+        '// (cem9) the up special still cooling down (CEM_HUD_U above 0): VAR_4 = 1',
+        'Float_Var_Compare(Variable=CEM_HUD_U, Method=5, Value=0)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=1, Variable=VAR_4)',
+        '}',
     ],
     'SET_FLOAT': [
         '// a passable cement slab 32 wide at height 30 (world X -16 to 16), then removed at frame 120',
@@ -3736,6 +3760,18 @@ VANILLA_EXAMPLES.update({
         'SET_FLOAT(Value=2, Variable=CEM_OP)',
         'FRAME(Frames=120)',
         'SET_FLOAT(Value=0, Variable=CEM_OP)',
+        '',
+        '// (cem9) a 40-degree ramp 30 long rising to the right from (0, 0), its belt carrying riders up it at 1.1 a',
+        '// frame (Cementoss\'s stairs: his slab article sets these every frame); CEM_OP 4 again moves / grows it',
+        'SET_FLOAT(Value=0, Variable=CEM_X0)',
+        'SET_FLOAT(Value=0, Variable=CEM_Y0)',
+        'SET_FLOAT(Value=22.98, Variable=CEM_X1)',
+        'SET_FLOAT(Value=19.28, Variable=CEM_Y1)',
+        'SET_FLOAT(Value=1.1, Variable=CEM_BELT)',
+        'SET_FLOAT(Value=4, Variable=CEM_OP)',
+        'FRAME(Frames=60)',
+        'SET_FLOAT(Value=0, Variable=CEM_BELT)',
+        'SET_FLOAT(Value=4, Variable=CEM_OP)',
     ],
 })
 

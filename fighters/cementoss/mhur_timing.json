@@ -1290,5 +1290,58 @@
   "rate": 1.0,
   "montage_rate": 1.0,
   "montage_len": 1.6
+ },
+ "sp000_SpecialAction0": {
+  "montage": true,
+  "sections": [
+   [
+    "Default",
+    "None",
+    0.0
+   ]
+  ],
+  "segments": [
+   [
+    "sp000_SpecialAction0",
+    0.0,
+    1.466667,
+    1.0,
+    0.0
+   ]
+  ],
+  "speed": [
+   [
+    0.0333,
+    1.3333,
+    2.0
+   ]
+  ],
+  "notes": [
+   [
+    "AN_ProjectileNotify_C",
+    0.0,
+    0.0,
+    {
+     "_generatorDataName": "WrappedSpecial"
+    }
+   ],
+   [
+    "AN_ReturnToNormal",
+    0.7778,
+    0.0,
+    {}
+   ],
+   [
+    "AN_AttackEnd",
+    0.8889,
+    0.0,
+    {}
+   ]
+  ],
+  "len": 1.466667,
+  "frames": 45,
+  "rate": 1.0,
+  "montage_rate": 1.0,
+  "montage_len": 1.466667
  }
 }

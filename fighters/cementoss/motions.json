@@ -63,6 +63,8 @@
   "D01SpecialAirSDive": {"new": "FitMarioBodyMainD01SpecialAirSDive", "pieces": [["sa011_AttackUniqueAir1_1", 0, 8]], "pelvis": 73, "mhur": true},
   "D01SpecialAirSLand": {"new": "FitMarioBodyMainD01SpecialAirSLand", "pieces": [["sa012_AttackUniqueAir1_2", 0, 28]], "mhur": true},
   "D01SpecialAirSEnd": {"new": "FitMarioBodyMainD01SpecialAirSEnd", "pieces": [["sa013_AttackUniqueAir1_3", 0, 16]], "pelvis": 73, "mhur": true},
+  "D02SpecialHi": {"pieces": [["sp000_SpecialAction0", 0, 45]], "mhur": true},
+  "D02SpecialAirHi": {"pieces": [["sp000_SpecialAction0", 0, 45]], "mhur": true},
   "A05Squat": {"pieces": [["Ch000:co151_CrouchBegin", 0, 15]], "frames": "base"},
   "A05SquatWait": {"pieces": [["Ch000:co150_CrouchIdle", 0, 31]], "frames": "base"},
   "A05SquatWaitItem": {"pieces": [["Ch000:co150_CrouchIdle", 0, 31]], "frames": "base"},

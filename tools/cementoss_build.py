@@ -21,6 +21,7 @@ OUT_FIGHTER the kind folder (tools/add_fighter.py --folder MARIO: fighter/cement
 - msc: fighters/cementoss/cementoss.c compiled.
 """
 import argparse
+import math
 import json
 import os
 import shutil
@@ -603,6 +604,66 @@ def cement_textures(tex, fx, keyed=True, crack=None, levels_cut=True):
     return out
 
 
+# v3.1: the up special's stairs (cemslab motion 1; tools/cementoss_articles_msc.py st_*): STAIRS_N steps along a line
+# rising STAIRS_DEG from the article's origin along its +Z (its facing), STAIRS_DS apart along the line; each step a
+# block of MHUR's slab mesh (SM_ef_Ch101_wall_02, the cement look: no new art) scaled to its tread (run along Z,
+# STAIRS_W across), its top through the line at the tread's middle (feet on the line stand on the treads), STAIRS_DROP
+# deep so the blocks overlap into one flight
+STAIRS_N = 24
+STAIRS_DEG = 40.0
+STAIRS_DS = 5.5
+STAIRS_W = 18.0
+STAIRS_DROP = 6.0
+
+
+def stairs_polys(mesh, tmpl, tex_ids, first_bone):
+    import nud
+    import ultimate_fighter as UF
+    run = STAIRS_DS * math.cos(math.radians(STAIRS_DEG))
+    rise = STAIRS_DS * math.sin(math.radians(STAIRS_DEG))
+    wedges = mesh['wp']
+    P = mesh['pts'][wedges]
+    N = mesh['nrm'][wedges] if mesh['nrm'] is not None else np.tile([0, 0, 1.0], (len(wedges), 1))
+    lo, hi = P.min(0), P.max(0)
+    u = (P - lo) / np.maximum(hi - lo, 1e-9)      # 0 - 1 in the mesh's box (UE x, y across, z its 50 cm thickness)
+    tri0 = mesh['faces'][:, [0, 2, 1]]
+    _col, _ch, (un, vn), _n = CEMENT[0]
+    out = []
+    for k in range(STAIRS_N):
+        x = (u[:, 0] - 0.5) * STAIRS_W
+        z = k * run + u[:, 1] * run
+        top = (k + 0.5) * rise
+        y = top - (1.0 - u[:, 2]) * STAIRS_DROP
+        pos = np.stack([x, y, z], 1)
+        sc = np.array([STAIRS_W, run, STAIRS_DROP])
+        nrm = np.stack([N[:, 0] / sc[0], N[:, 2] / sc[2], N[:, 1] / sc[1]], 1)
+        nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)
+        # every triangle counter-clockwise seen from its normals' side (NUD front faces), as wind_out does
+        tri = wind_out(pos, nrm, np.zeros(len(pos)), tri0, ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)), length=0.0)
+        p = nud.Polygon()
+        p.pos, p.nrm = pos, nrm
+        tn = np.cross(nrm, [0.0, 1.0, 0.0])
+        bad = np.linalg.norm(tn, axis=1) < 1e-4
+        tn[bad] = np.cross(nrm[bad], [1.0, 0.0, 0.0])
+        tn /= np.linalg.norm(tn, axis=1, keepdims=True)
+        p.tan, p.bit = tn, np.cross(nrm, tn)
+        bi = np.zeros((len(pos), 4), np.int64)
+        bw = np.zeros((len(pos), 4), np.int64)
+        bi[:, 0] = first_bone + k
+        bw[:, 0] = 255
+        p.bones, p.weights = bi, bw
+        p.uvs = [mesh['uv'] * [un, vn] * 0.25]
+        p.col = np.full((len(pos), 4), UF.WHITE)
+        p.idx = tri.ravel()
+        m = tmpl['opaque'].copy()
+        m.textures[0]['hash'], m.textures[1]['hash'] = tex_ids[0]
+        for tt in m.textures[:2]:
+            tt['wrap_s'], tt['wrap_t'] = 1, 1
+        p.materials = [m]
+        out.append(p)
+    return out
+
+
 def art_motion(head, names, k, frames=2):
     """motion k: variant k (an int, or a set of them) shown, the others' Tip / Base scaled to nothing"""
     import ultimate_fighter as UF
@@ -612,6 +673,8 @@ def art_motion(head, names, k, frames=2):
         hide = n[-2:] == 'NN' and False
         mt = re.match(r'^(?:Tip|Base)(\d+)N$', n)
         v = int(mt.group(1)) if mt else None
+        if n.startswith('Step'):
+            v = 'stairs'                    # v3.1: the stairs' steps, shown only in their motion ('stairs' in k)
         s = 1.0 if v is None or v in (k if isinstance(k, (set, tuple)) else (k,)) else 0.0
         UF._node(o, h, np.zeros((frames, 3)), np.tile([0, 0, 0, 1.0], (frames, 1)), np.full((frames, 3), s))
     return o.encode()
@@ -685,6 +748,13 @@ def articles(a):
                 polys = [block_polys(mesh, spec, c * 3 + k, tmpl, ids, tex=k + 3 * c, xs=fx_[k], ys=fy_[k])
                          for c in (0, 1) for k in range(1)]     # v2.8 (no levels): L1's variant only
                 motions = [art_motion(head, names, {k, k + 3}) for k in (0, 1, 2, 0)]
+                if art == 'cemslab':
+                    # v3.1: the up special's stairs on the slab's freed L2 slot (motion 1): STAIRS_N steps of MHUR's
+                    # slab mesh, each on its own bone (Step<k>N: joint 0x7D0 + 13 + k), the slab's variants hidden
+                    names = names + ['Step%dN' % k for k in range(STAIRS_N)]
+                    polys += stairs_polys(mesh, tmpl, ids, len(art_bones(6)))
+                    motions = [art_motion(head, names, {k, k + 3}) for k in (0, 1, 2, 0)]
+                    motions[1] = art_motion(head, names, {'stairs'})
         meshes = [nud.Mesh('cement', polys, bone=-1, bind=4)]
         for c in range(8):
             out = os.path.join(a.out, 'model', art, 'c%02d' % c)
@@ -843,6 +913,23 @@ def v2scripts(a):
     print('v2 scripts: %d emptied, %d slots named (%s)' % (len(V2_EMPTIED), len(V2_SLOTS), ', '.join(V2_SLOTS.values())))
 
 
+# v3.1: the up special is the cement stairs (cementoss.c "v3.1": status 0x154 plays motion 0x221 / 0x225, MHUR's
+# special action): Mario's Super Jump Punch scripts emptied (its hitboxes, its jump flags, its coin effects / sounds);
+# the stairs' own effects come with v3.2
+V31_EMPTIED = ['specialhi', 'specialairhi']
+
+
+def v31scripts(a):
+    body = os.path.join(a.out, 'script', 'animcmd', 'body')
+    for f in ('game', 'effect', 'sound', 'expression'):
+        path = os.path.join(body, f + '.bin')
+        g = acmd.ACMDFile.load(path)
+        for n in V31_EMPTIED:
+            g.scripts[acmd.crc(n)] = [acmd.Command(acmd.END)]
+        g.save(path)
+    print('v3.1 scripts: %s emptied' % ', '.join(V31_EMPTIED))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -874,13 +961,15 @@ def main():
     p.add_argument('out')
     p = sub.add_parser('v2scripts')
     p.add_argument('out')
+    p = sub.add_parser('v31scripts')
+    p.add_argument('out')
     p = sub.add_parser('articles')
     p.add_argument('src')
     p.add_argument('mario')
     p.add_argument('out')
     a = ap.parse_args()
     {'models': models, 'motions': motions, 'scripts': scripts, 'vl': vl, 'vl_cancel': vl_cancel, 'msc': msc, 'articles': articles,
-     'v2scripts': v2scripts}[a.cmd](a)
+     'v2scripts': v2scripts, 'v31scripts': v31scripts}[a.cmd](a)
 
 
 if __name__ == '__main__':
