@@ -12,8 +12,9 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
 - **Damage scale:** Smash % = MHUR damage / 7.5.
 - **Orientation:** MHUR animations are made from behind (third person). In Smash he faces mostly to the side, turned
   slightly toward the camera, like most Smash attacks.
-- **Effects:** do NOT build the missing MHUR effects; the user sends them later. (The game's own item-vanish smoke for
-  cards is fine: it's the game's.)
+- **Effects (the user, after v3.1 is planned):** add his effects and trails, from MHUR's own effect data (Ch101's
+  Cascade systems, textures and meshes), with MHUR's colours. Until then none were built.
+- **Voice lines:** his skill voice lines are MHUR's MAX-level lines (the user), not level 1's.
 - **v2.2 (the user's Cemu bugs, `bugs_v2.md`)**: MHUR's own data wherever it exists (timing, cancel windows, damage /
   hit kinds, block meshes and sizes, magazines, move ratios); taunts actionable from frame 1 with their line kept;
   MHUR's random voice pools; beta built as attached sections; growth pushes fighters; blocks breakable; the aim never
