@@ -104,7 +104,8 @@ def elements(doc, lights=None, models=None):
                            note='a stage clone plays them from the match\'s start and loops them; the original stage\'s '
                                 'own code may start some itself'))
     if any(r.startswith('effect/') for r in doc.files):
-        out.append(Element('Effects', 0, 'effect/', 'game', note='placed and timed by the stage\'s code'))
+        out.append(Element('Effects', 0, 'effect/', 'game', note='the always-on ones play from frame 0 (drawn in the '
+                                                                   'game view); the rest started by the stage\'s code'))
     if any(r.endswith('_stdat.bin') for r in doc.files):
         out.append(Element('Stage gimmicks', 0, 'param/*_stdat.bin', 'game',
                            note='hazards and events of the original stage: its own code (a clone has none)'))

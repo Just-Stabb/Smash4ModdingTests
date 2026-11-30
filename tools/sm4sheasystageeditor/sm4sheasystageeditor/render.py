@@ -216,6 +216,8 @@ class PartModel:
                 mat = p.materials[0] if p.materials else None
                 tex = mat.textures[0]['hash'] if mat and mat.textures else None
                 b = Batch(mi, bone, v, idx.astype(np.uint32), tex, MatState(mat), m.name)
+                b.mat = mat                                         # (1.7) for the game view (shading.py)
+                b.uvs = [np.asarray(u, np.float32) for u in p.uvs]
                 h = material_hash(mat)
                 if h is not None and h in curves:
                     b.anim = curves[h]

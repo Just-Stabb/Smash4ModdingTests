@@ -28,6 +28,12 @@ wind, enemies) are their stages' code: what was traced and why they aren't in th
 
 ![Hazards: a ladder, a spring (its power on its page) and water on a Battlefield clone](screenshots/28_hazards.png)
 
+Also in 1.7: **the game view** (View > Game view, V; on by default). The stage is drawn the way the game's own
+shaders draw it: per-vertex lighting from the stage's light sets (their angles now read from the game's code), the
+light sets' fog colours changing over the day, each material's fog, layers, colour gains, reflection and UV scrolling
+as its shader uses them, the stage's always-on effects (Battlefield's leaves), and glare. The simple view is the
+toggle. Not yet set side by side with the game's own picture; what it approximates is in "The game view".
+
 **1.6.0**: **gimmicks: the collision file's gimmick sections, and what the game does with each.** Water,
 lava, ladders, trampolines and enemies were looked for in the game's code and in every one of its collision files
 (all 207): what a new stage slot (the game's generic stage) does on its own and what only a stage's own code does is
@@ -535,9 +541,46 @@ start some itself, e.g. Kongo Jungle 64's barrel), animated (`dyr_`) parts witho
 code moves them), the stage's effects (`effect/`: placed and timed by code), the original stage's hazards and events
 (`param/*_stdat.bin` holds their settings; their code is the stage's own).
 
-Not played yet: `light.bin`'s five colour tracks (their use isn't known), the fog, bloom and colour settings of
-`render/render_param.bin`, the second / third texture layers' scrolling of multi-texture materials, `param/light2.bin`
-(one light: read, not used), sounds and effects.
+Not played yet: `light.bin`'s five colour tracks (their use isn't known), the glare and colour settings of
+`render/render_param.bin`, `param/light2.bin` (one light: read, not used), sounds, and the effects the stage's code
+starts. (The fog, the material layers' own UV scrolling and the always-on effects: the game view, below.)
+
+## The game view
+
+**View > Game view** (V; on by default, also in the Settings tab) draws the stage as Smash 4 draws it; off, the
+simple view of earlier releases (one lambert light per part, no fog). Everything it does was read from the game: its
+model shaders (`shader/texas_cross.nsh`, the 620 programs a NUD material's flags pick; every stage shader's maths
+worked out from its compiled code) and its executable (how a light set becomes a model's lights):
+
+- **Lighting per vertex**, as the game's programs do: the part's light set (`model.xmb`) gives three directional lights
+  and an ambient (`light.bin` over the day, or `light_set_param.bin`, its angles turned as the game's own code turns
+  them); light 1 + ambient + lights 2-3, each `sat(N . -direction)`. Which materials are lit, fogged and use their
+  vertex colour comes from their flags, as their shaders do (checked on all 430 stage shaders: one exception each).
+- **Fog per vertex**: each material's `NU_fogParams` (start, end, the least and the most fog), a smoothstep between
+  start and end clamped to those two; its colour is the light set's (light.bin's per-set fog colour, changing over the
+  day, or light_set_param's fog colours), not the material's `NU_fogColor`.
+- **Materials**: `NU_diffuseColor`, vertex colours at 2x, colour gains (`NU_finalColorGain` on the unlit and glowing
+  materials, `NU_effColorGain` on effect models), texture layers (sky domes and ruins: up to three textures over each
+  other by their alphas and `NU_finalColorGain2` / `3`), the grass's two textures, the ring's reflection (a screen blend
+  of its cube map's colour by `NU_reflectionParams`), UVs as each shader reads them (`NU_colorSamplerUV`'s offset only
+  where the shader adds it; a scrolling material's offset x seconds), blending, alpha test and culling.
+- **The stage's effects**: the particle effects its `effect/effect_locator.xmb` plays by themselves (type 1:
+  Battlefield's leaves and grass blowing over the stage) at their places, with their own textures, colours, alpha and
+  size over their life, emission and motion from the `.ptcl`; the ones the stage's code starts (Kongo Jungle 64's
+  barrel smoke, Gaur Plain's fireflies) are listed in the log, not drawn.
+- **Glare**: the over-bright parts (brighter than white, which the game's picture keeps) glow.
+
+Selection, collision, points and boxes are drawn over it as before, so editing reads the same. Pictures:
+`screenshots/40_game_view_day.png`, `41_game_view_night.png`, `42_simple_view_day.png` (the simple view, the same
+frame), `43_game_view_side_collision.png`.
+
+**Approximated** (not read from the game, or not the whole of it): the glare's strength and threshold (the game's
+values in `render_param.bin` aren't mapped); the reflection cube taken as its average colour; normal, sphere, light
+and ambient-occlusion maps not used (their materials are drawn with their colour texture); blending factors
+(Smash Forge's table; sources 3 and 4 as "one"); the characters' shadows on the stage (no characters); effects:
+emission and motion in closed form, no key animations, fields, child emitters or flipbook playback (each particle shows
+its texture's first cell), and the colour as colour x texture; event animations of a stage (Gaur Plain's revival
+flash) loop like every other animation.
 
 ## Collision
 
@@ -668,6 +711,7 @@ the folder). Tick other collisions of that stage to copy them too.
 | Del / Insert / N / L / R | delete / split the line / flip its normal / left / right ledge |
 | Ctrl+arrows | nudge the selected point one grid step |
 | Tab / F / G | side view / frame the stage / the grid on or off |
+| V | the game view on or off |
 | Ctrl+click | one more selected (or one less), in the viewport and the scene tree |
 | scene tree: drag onto / between / below the rows | make a child of it / put it there / back to the top level |
 | scene tree: F2 / H / L / Ctrl+G | rename / hide or show / lock or unlock / group the selected |
@@ -768,6 +812,8 @@ Not confirmed:
   leave empty: the game files the joint index in the link (+0xA0) and 1.4's patch follows that joint (the bone name
   isn't read by it). Baked links and groups change nothing the game reads but the places they write.
 - **The grid** is the editor's only (nothing of it is written).
+- **The game view** follows the game's shaders and code as read (and the tests hold its programs to that maths), but
+  it hasn't been set beside the game's own picture yet; what it approximates is listed under "The game view".
 - **Background layers**: what the draw ranges and light sets mean is read from the game's stages, not documented;
   light set numbers are the stage's own (another stage's part may be lit differently).
 - **Removed parts kept hidden**: hidden models (no triangles) were seen loading in an earlier stage conversion, not
@@ -805,6 +851,7 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
 - **Gimmicks, part 3**: breaking / falling platforms and damage shapes that take hits (a per-frame part with a life /
   timer each; the game's calls known), damage shapes that hurt, then other stages' hazards once their own code is
   traced (Kongo Jungle 64's barrel launch, Mario Maker's conveyor push, wind).
+- **The game view (done in 1.7)**: stages lit, fogged and shaded as the game's shaders do; the always-on effects.
 - **Ready-made hazards** taken from other stages (with what makes them work).
 - **Codable hazards**: your own stage logic.
 
@@ -813,7 +860,7 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
 - The viewer needs OpenGL 3.3. Remote desktops without it can still use the command line.
 - Rigged meshes (skinned to several bones) are drawn in their rest pose (so keys on the bones of such a mesh don't show
   in the viewport; meshes bound whole to a bone, as every imported or keyed model's, do).
-- The viewer's lighting uses the stage's light sets but not the game's shaders; `light_set_param.bin`'s light
-  directions are read with an angle convention that isn't confirmed.
+- The simple view's lighting uses the stage's light sets but not the game's shaders (the game view does: "The game
+  view").
 - An FBX file older than FBX 7 is refused: export as FBX 7.4 or 7.5.
 - The collision from a model joins the shapes it cuts as they are: overlapping objects give overlapping outlines.
