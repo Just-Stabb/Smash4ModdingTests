@@ -813,6 +813,8 @@ void cm_hit_off()
 float cm_hp;
 float cm_clank() { return 8.0f; }
 float cm_hp_scale() { return 0.5f; }   // v3.3 (the user: "less health"): every block's health and crack health x this
+float cm_crack_frac() { return 0.6667f; }  // v3.3.1 (the user: "show cracking earlier"): cracked at 2/3 of its health
+                                           // left, every block (MHUR's: 1/3 pillar / wall, 1/2 slab)
 
 void cm_detector(float y0, float z0, float y1, float z1, float size)
 {

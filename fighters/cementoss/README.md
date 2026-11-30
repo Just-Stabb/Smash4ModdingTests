@@ -43,19 +43,24 @@ Done (each one constant, named):
 - **HUD fade** (cem11 `cem_fade_step`): the panel's own fade (slot +0x250) is part of the target, the column eases at the
   game's 0.08 a frame both ways (cem10 took it as a min() at once: "fades almost instantly"); faded floor
   `HUD_FADE_FLOOR` 40 alpha (was 0.2 x 75 = 15: "disappears entirely").
+- **Block cracks** at 2/3 of health left, every block (`cm_crack_frac` 0.6667; MHUR's: 1/3 pillar / wall, 1/2 slab).
 - **Forward air** keeps its speed at the target: the v2.9 stop at its front (`cem_fair_stop`, 12) is gone; straight at
   it at full speed while it is in front, passed: tracking ends, the speed carried (`cem_fair_vx`). The jab's stop kept.
 
 Not done yet (in the coordinator's order): the wall-run regression (model drawn off his origin: v2.6.1's Run motion,
 TransN / RotN / HipN tracks, motion slot 0x12, bone 0 and the wall-run MSC are all unchanged since v2.6.1, read here:
-the cause is elsewhere, not found), the face reset (key every face / type bone in every motion), up air head x 1.5,
+the cause is elsewhere, not found; a lead: the clip's runs are on a cement PILLAR, where the cave's safety pass moves
+any fighter within 4 of a growing / live box's side (`MX`) out of it every frame, writing his posture while the wall
+run writes it too; v2.6.1 was tested on stage walls only. The pass could skip a fighter in status 0x158 (accessor
++0x20 StatusModule +0x48) or one not grounded), the face reset (key every face / type bone in every motion), up air head x 1.5,
 beta sections inside each other, beta hitting once a use, jabs x 1.15 / jab 3 finisher BKB + 15 KBG 190, fair hitstop
 x 2 / drift with no target / buffered from standing, crouching, dashing, block cracks at 2/3, down air sourspot to the
 knee, animation blending, the jab hold (sf_hold), back throw's mid-throw hits, the pummel tests, the package.
 
 Build state (scratch): MSC `v31/kf/fighter/cementoss/script/msc` (cementoss + the four articles, rebuilt from HEAD);
 game.bin / main.pac still v3.3's (`v33/out`). MSC test runs of the changed parts (`v31_tests`, `stairs_tests`,
-`v30_tests`, `fair_tests`, `v33_tests`): 0 failures; the full `cementoss_msc_test.py` not re-run since.
+`v30_tests`, `fair_tests`, `v33_tests`, `v2_tests`): 0 failures; the full `cementoss_msc_test.py` (before the crack
+change): 0 failures (614 ok); `cementoss_wallrun_test.py`: 0 failed.
 
 ## Status: v3.3 (`scratchpad/cementoss_v3_3.zip`, over v3.2): the user's playtest list (before the rest of the MHUR effects, now v3.4)
 

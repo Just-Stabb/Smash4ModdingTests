@@ -804,6 +804,8 @@ void cm_hit_off()
 float cm_hp;
 float cm_clank() { return 8.0f; }
 float cm_hp_scale() { return 0.5f; }   // v3.3 (the user: "less health"): every block's health and crack health x this
+float cm_crack_frac() { return 0.6667f; }  // v3.3.1 (the user: "show cracking earlier"): cracked at 2/3 of its health
+                                           // left, every block (MHUR's: 1/3 pillar / wall, 1/2 slab)
 
 void cm_detector(float y0, float z0, float y1, float z1, float size)
 {
@@ -1444,7 +1446,7 @@ void cw_model(float len)                // cm_model_up on its own variant (cw_vb
     ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, 0);
 }
 float cw_hp() { return cm_hp_scale() * 400.0f / 7.5f; } // 体力 400 (L1) -> / 7.5
-float cw_crack() { return cm_hp_scale() * 133.0f / 7.5f; }  // ひび割れ体力 133 (L1) -> / 7.5
+float cw_crack() { return cw_hp() * cm_crack_frac(); }  // v3.3.1 (MHUR: ひび割れ体力 133 of 400)
 
 float cw_damage() { return 125.0f / 7.5f; }  // MHUR ParamDB DamageParamTable 個性2_Level1: 125
 // v3.3 (the user: KO "around 118%", "always hits in the direction Cementoss is facing"): KBG / BKB for a KO on Mario

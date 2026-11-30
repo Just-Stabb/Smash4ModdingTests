@@ -804,6 +804,8 @@ void cm_hit_off()
 float cm_hp;
 float cm_clank() { return 8.0f; }
 float cm_hp_scale() { return 0.5f; }   // v3.3 (the user: "less health"): every block's health and crack health x this
+float cm_crack_frac() { return 0.6667f; }  // v3.3.1 (the user: "show cracking earlier"): cracked at 2/3 of its health
+                                           // left, every block (MHUR's: 1/3 pillar / wall, 1/2 slab)
 
 void cm_detector(float y0, float z0, float y1, float z1, float size)
 {
@@ -1378,7 +1380,7 @@ int cs_alone() { return 60; }           // 設置先が存在しない時に消�
 float cs_length() { return 65.3f; }     // the user's L1 size (SM_ef_Ch101_wall_02's 500 cm at his scale)
 float cs_thick() { return 6.5f; }       // its 50 cm (L1)
 float cs_hp() { return cm_hp_scale() * 200.0f / 7.5f; } // 体力 200 (L1) -> / 7.5
-float cs_crack() { return cm_hp_scale() * 100.0f / 7.5f; }  // ひび割れ体力 100 (L1) -> / 7.5
+float cs_crack() { return cs_hp() * cm_crack_frac(); }  // v3.3.1 (MHUR: ひび割れ体力 100 of 200)
 float cs_rise;          // the push-up's offset below its place (its thickness -> 0)
 int cs_solid;           // its collision on (from the push-up)
 

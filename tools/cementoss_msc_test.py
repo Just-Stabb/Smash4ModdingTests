@@ -1013,6 +1013,14 @@ def v2_tests(path, check):
           for n in ('cempillar', 'cemwall', 'cemslab')}
     check(all(hp.values()), 'v3.3: every block\'s health and crack health x 0.5 (pillar 20, wall 26.7, slab / stairs '
           '13.3): %s' % hp)
+    import re as _re
+    cr = {}
+    for n, f in (('cempillar', 'cp'), ('cemwall', 'cw'), ('cemslab', 'cs')):
+        t = open(os.path.join(os.path.dirname(SRC), 'weapons', n + '.c')).read()
+        cr[n] = ('float %s_crack() { return %s_hp() * cm_crack_frac(); }' % (f, f) in t and
+                 'float cm_crack_frac() { return 0.6667f; }' in t)
+    check(all(cr.values()), 'v3.3.1 (the user: "show cracking earlier"): every block cracked at 2/3 of its health left '
+          '(cm_crack_frac): %s' % cr)
     check(all(s_[0] == 7 for s_ in g.spawns), 'v2.3 beta: every section is a wall section (article 7, cemwall), never a '
           'pillar (6): %s' % [s_[0] for s_ in g.spawns])
     vm, g, d = beta([(0.0, 0.0, 3)], floor=False)

@@ -221,6 +221,8 @@ void cm_hit_off()
 float cm_hp;
 float cm_clank() { return 8.0f; }
 float cm_hp_scale() { return 0.5f; }   // v3.3 (the user: "less health"): every block's health and crack health x this
+float cm_crack_frac() { return 0.6667f; }  // v3.3.1 (the user: "show cracking earlier"): cracked at 2/3 of its health
+                                           // left, every block (MHUR's: 1/3 pillar / wall, 1/2 slab)
 
 void cm_detector(float y0, float z0, float y1, float z1, float size)
 {
@@ -1104,7 +1106,7 @@ float cp_width() { return 30.99f; }     // SM_ef_Ch101_wall_01's 190 cm x スケ
 float cp_xy() { return 1.0f; }          // (the lying variant at L1's size)
 float cp_top_safe() { return 50.0f; }   // its top stays this far under the top blast line (a rider is not KO'd riding)
 float cp_hp() { return cm_hp_scale() * 300.0f / 7.5f; } // Any 体力 300 (L1) -> / 7.5
-float cp_crack() { return cm_hp_scale() * 100.0f / 7.5f; }  // Any ひび割れ体力 100 (L1) -> / 7.5
+float cp_crack() { return cp_hp() * cm_crack_frac(); }  // v3.3.1 (MHUR: Any ひび割れ体力 100 of 300)
 
 float cp_damage() { return 60.0f / 7.5f; }  // MHUR ParamDB DamageParamTable 個性1(柱)_Level1: 60
 
@@ -1410,7 +1412,7 @@ int cs_alone() { return 60; }           // 設置先が存在しない時に消�
 float cs_length() { return 65.3f; }     // the user's L1 size (SM_ef_Ch101_wall_02's 500 cm at his scale)
 float cs_thick() { return 6.5f; }       // its 50 cm (L1)
 float cs_hp() { return cm_hp_scale() * 200.0f / 7.5f; } // 体力 200 (L1) -> / 7.5
-float cs_crack() { return cm_hp_scale() * 100.0f / 7.5f; }  // ひび割れ体力 100 (L1) -> / 7.5
+float cs_crack() { return cs_hp() * cm_crack_frac(); }  // v3.3.1 (MHUR: ひび割れ体力 100 of 200)
 float cs_rise;          // the push-up's offset below its place (its thickness -> 0)
 int cs_solid;           // its collision on (from the push-up)
 
@@ -1977,7 +1979,7 @@ void cw_model(float len)                // cm_model_up on its own variant (cw_vb
     ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, 0);
 }
 float cw_hp() { return cm_hp_scale() * 400.0f / 7.5f; } // 体力 400 (L1) -> / 7.5
-float cw_crack() { return cm_hp_scale() * 133.0f / 7.5f; }  // ひび割れ体力 133 (L1) -> / 7.5
+float cw_crack() { return cw_hp() * cm_crack_frac(); }  // v3.3.1 (MHUR: ひび割れ体力 133 of 400)
 
 float cw_damage() { return 125.0f / 7.5f; }  // MHUR ParamDB DamageParamTable 個性2_Level1: 125
 // v3.3 (the user: KO "around 118%", "always hits in the direction Cementoss is facing"): KBG / BKB for a KO on Mario

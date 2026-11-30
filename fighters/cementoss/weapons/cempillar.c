@@ -804,6 +804,8 @@ void cm_hit_off()
 float cm_hp;
 float cm_clank() { return 8.0f; }
 float cm_hp_scale() { return 0.5f; }   // v3.3 (the user: "less health"): every block's health and crack health x this
+float cm_crack_frac() { return 0.6667f; }  // v3.3.1 (the user: "show cracking earlier"): cracked at 2/3 of its health
+                                           // left, every block (MHUR's: 1/3 pillar / wall, 1/2 slab)
 
 void cm_detector(float y0, float z0, float y1, float z1, float size)
 {
@@ -1378,7 +1380,7 @@ float cp_width() { return 30.99f; }     // SM_ef_Ch101_wall_01's 190 cm x スケ
 float cp_xy() { return 1.0f; }          // (the lying variant at L1's size)
 float cp_top_safe() { return 50.0f; }   // its top stays this far under the top blast line (a rider is not KO'd riding)
 float cp_hp() { return cm_hp_scale() * 300.0f / 7.5f; } // Any 体力 300 (L1) -> / 7.5
-float cp_crack() { return cm_hp_scale() * 100.0f / 7.5f; }  // Any ひび割れ体力 100 (L1) -> / 7.5
+float cp_crack() { return cp_hp() * cm_crack_frac(); }  // v3.3.1 (MHUR: Any ひび割れ体力 100 of 300)
 
 float cp_damage() { return 60.0f / 7.5f; }  // MHUR ParamDB DamageParamTable 個性1(柱)_Level1: 60
 
