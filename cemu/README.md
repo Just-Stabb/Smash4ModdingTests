@@ -303,8 +303,9 @@ equal, whatever the F lines say (`--memory` makes those count too). Without G li
 Checked here: 0001 - 0004 apply at `29f2f1f` with the workflow's apply loop (the result is the tree the patch was made
 from); `Smash4Probe.cpp` compiles (g++ 13 `-fsyntax-only -std=c++20 -Wall -Wextra`, Cemu's precompiled header, fmt 12.1,
 Boost 1.83: clean), and so do 0003's other two files; `check_gameplay_sites.py` finds all 57 sites in the vanilla
-executable and two of the modpack's. Not checked here: the values in a running game (the fighters aren't in any dump
-yet; run 3 is the test).
+executable and two of the modpack's. **Built** with MSVC on Actions: run 46530566456 (commit 2772c7c; apply, configure,
+build, package and upload passed; `Smash4Probe.cpp` compiled without a warning). Not checked here: the values in a
+running game (the fighters aren't in any dump yet; run 3 is the test).
 
 ## Updating the base
 

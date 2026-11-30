@@ -924,6 +924,11 @@ C4 / C5**: those runs had no 0004, and their dumps don't hold the fighters. Run 
   another root-heap object; run 3's dumps (`g_fightermgr`, `g_fighterentry<i>`, at frames 0, 1800 and 3600) give the
   bytes to find them. A desync in either would show in the fighters' fields first.
 
+**Built:** MSVC on Actions, run 46530566456 (commit 2772c7c), artifact `cemu-smash4-windows-x64`; every step passed and
+`Smash4Probe.cpp` compiled without a warning. Checked here: 0001-0004 apply at `29f2f1f` as the workflow applies them;
+g++ 13 syntax check clean with `-Wall -Wextra`; `tools/rollback/check_gameplay_sites.py` finds its 57 sites in the
+vanilla executable and two of the modpack's.
+
 **Run 3** (`docs/rollback-phase1.md`): C6 / C7 replay the Battlefield tape with 0004 (C7 against C6), C8 records a match
 on Kongo Jungle 64 and C9 replays it against C8. Gameplay-only dumps at frames 0, 1800 and 3600.
 
