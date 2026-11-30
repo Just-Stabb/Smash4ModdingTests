@@ -179,3 +179,15 @@ Also say whether DK did what you did in C9, and anything odd. The tape `tape_C8.
 - A difference on Kongo Jungle 64 only in the stage's part: the platforms' timing depends on what happened before the
   match (loading), and has to be lined up at the start of each netplay match.
 - A difference in a fighter: the first frame and the values that differ name the next thing to fix.
+
+## Results: run 3 (C6-C9), 2026-11-30
+
+**The gameplay is identical, frame for frame, on both stages.** That covers the fighters, projectiles, items, the
+stage's collision (including Kongo Jungle 64's moving platform) and the random numbers. It holds for every battle
+frame of the Battlefield replays and of the Kongo Jungle 64 recording and its replay.
+
+The one thing that still differs is how long the freeze at the end of the match lasts ("Time!"): 21 frames in one
+run, 22 in another. It comes after the result, so the match itself is decided the same way. It's the next thing
+to pin down, along with adding stocks and the match timer to the checksum. After that comes phase 2: saving and
+restoring the battle.
+

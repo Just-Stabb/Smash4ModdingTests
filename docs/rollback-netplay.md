@@ -937,6 +937,42 @@ the dumps had no fighter); that the categories 2 / 3 are what they seem; that no
 timer, a fighter's WorkModule variables, hit records, the effect handles) diverges without moving a G field; that the
 stage's frame restarts the same way on two PCs.
 
+### Phase 1 results: run 3, C6-C9 with the gameplay checksum (2026-11-30)
+
+**The runs.** All four used the 0004 build (Actions run 46530566456):
+- C6: replay of the Battlefield tape;
+- C7: replay again, checked against C6 as it ran;
+- C8: a new recording on Kongo Jungle 64 (the moving platform, the barrels);
+- C9: replay of C8, checked against it.
+
+Each session took gameplay dumps at frames 0, 1800 and 3600. The replays also took one at their first G mismatch:
+C7 at frame 4358, C9 at 3950.
+
+**Result: the battles are identical on every gameplay field** up to the match-end freeze. The fields are the
+fighters, weapons / projectiles, the category 2 / 3 objects, items, the stage's grounds (moving collision included),
+the RNG and the game speed.
+- **Battlefield (C6 vs C7).** G is equal on every frame of the battle. The only difference is in the RNG, at 4358
+  and later. That's after the battle's last world step, on the results.
+- **Kongo Jungle 64 (C8 vs C9).**
+  - G is equal through frame 3949. That covers the whole match, including the moving platform's collision every
+    frame (`ground`).
+  - The first difference is at 3950. It's the match-end freeze again: frames 3935-3955 in C8 and 3935-3956 in C9.
+    C3 showed the same one-frame difference.
+  - Every later difference (`f0`, `f1`, `speed`, `rng`) follows from that one-frame shift: the end-of-match zoom
+    and the fighters' victory moves run a frame apart.
+
+**What's left for phase 1.**
+1. **The match-end freeze's length.** It starts on the same frame but lasts 21 or 22 frames. Something outside
+   the battle sets it: a real-time wait, sound or loading. For netplay that is after the result, but it should
+   still be found and made deterministic (or the session ended at its start), so the end and the results agree on
+   both PCs.
+2. **Stocks and the match timer**, missing from the G fields. They can be located from run 3's dumps (FighterManager
+   / FighterEntry at frames 0, 1800 and 3600).
+
+**Then phase 2** (snapshot / restore and the sync test). The snapshot set:
+- the root-heap object memory (fighters, managers, grounds), the RNG and `.data`'s battle state;
+- but not the effect heap (re-made, with effect requests held during re-runs), free heap memory, sound or UI.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
