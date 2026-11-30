@@ -307,7 +307,11 @@ static int cem_safety(float *n, const float *o)
             // was: one its side grows into is pushed instead), his feet
             // anywhere from its base up to its top: carried on the top as it grows, every frame (a grounded fighter is
             // put back on the stage floor by the game each frame: v2.3 then saw him inside and pushed him aside)
-            if (fy < n[3] + 0.05f) {
+            // v3.3.1 (cem11; the user: "the pillar still leaves him airborne until doing an action"): only feet under
+            // the top are lifted. cem10 lifted feet up to 0.05 above it too: anyone standing on it (the game keeps
+            // feet 0.01 above a floor) was lifted 0.04 off it every frame of the block's life, so an airborne one
+            // never landed (a fall pose on the top until he jumped)
+            if (fy < n[3] - 0.02f) {
                 WF(pm + 0x14) = n[3] + 0.05f;
                 cem_count[4]++;
                 pushed = 1;
@@ -752,16 +756,26 @@ static int col_hit(u32 panel, const float *r)
     return 0;
 }
 
-// the column's alpha this frame (0 - 75), its fade stepped
+// the column's alpha this frame (HUD_FADE_FLOOR - 75), its fade stepped
+// v3.3.1 (cem11; the user: "the hud fades almost instantly sometimes and if a character is overlapping it it
+// disappears entirely"): (1) cem10 took the panel's own fade (slot +0x250) as a min() on the alpha each frame, so when
+// the panel's value dropped (a jump, a frame it isn't set yet) the column dropped with it at once; now the panel's fade
+// is only part of the TARGET, and the column eases toward the target at the game's rate ((1 - 0.2) / 10 = 0.08 a
+// frame, damage_info_param) both ways, never faster; (2) its faded floor is HUD_FADE_FLOOR (40 alpha), not the
+// game's 0.2 x 75 = 15, which looked like nothing at all
+#define HUD_FADE_FLOOR 40
 u32 cem_fade_step(u32 panel, u32 i, u32 hud, u32 wm)
 {
-    float mn = WF(DIP_FADE_MIN), fr = WF(DIP_FADE_FRAMES), rate, f, pf, *r = cem_fade_rect[i];
+    float mn = WF(DIP_FADE_MIN), fr = WF(DIP_FADE_FRAMES), rate, f, t, pf, *r = cem_fade_rect[i];
     float a = WF(hud + 0x5C), d = WF(hud + 0x68), tx = WF(hud + 0x6C), ty = WF(hud + 0x70);
+    float lmax = 1.0f - (float)HUD_FADE_FLOOR / (float)HUD_ALPHA;
     if (!(mn >= 0.0f && mn <= 1.0f))
         mn = 1.0f;                    // no param: no fade
     if (!(fr >= 1.0f))
         fr = 1.0f;
     rate = (1.0f - mn) / fr;
+    if (mn >= 1.0f)
+        lmax = 0.0f;
     if (cem_fade_wm[i] != wm) {
         cem_fade_wm[i] = wm;
         cem_fade_loss[i] = 0.0f;
@@ -771,17 +785,21 @@ u32 cem_fade_step(u32 panel, u32 i, u32 hud, u32 wm)
     r[2] = ty + d * COL_BOX[2];
     r[3] = ty + d * COL_BOX[3];
     cem_fade_in[i] = col_hit(panel, r);
-    f = cem_fade_loss[i] + (cem_fade_in[i] ? rate : -rate);
-    if (f > 1.0f - mn)
-        f = 1.0f - mn;
+    t = cem_fade_in[i] ? lmax : 0.0f;                       // the target loss
+    pf = WF(panel + 0xC0 + PANEL_SLOT * i + SLOT_FADE);
+    if (pf >= 0.0f && pf < 1.0f && 1.0f - pf > t)
+        t = 1.0f - pf < lmax ? 1.0f - pf : lmax;            // the panel faded: the column with it, to its floor
+    f = cem_fade_loss[i];
+    if (f < t)
+        f = f + rate < t ? f + rate : t;
+    else if (f > t)
+        f = f - rate > t ? f - rate : t;
+    if (f > lmax)
+        f = lmax;
     if (f < 0.0f)
         f = 0.0f;
     cem_fade_loss[i] = f;
-    f = 1.0f - f;
-    pf = WF(panel + 0xC0 + PANEL_SLOT * i + SLOT_FADE);
-    if (pf >= 0.0f && pf < f)
-        f = pf;
-    return (u32)((float)HUD_ALPHA * f + 0.5f);
+    return (u32)((float)HUD_ALPHA * (1.0f - f) + 0.5f);
 }
 
 static cem_hud_ent *hud_find(u32 wm, int make)

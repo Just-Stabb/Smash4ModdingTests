@@ -643,6 +643,8 @@ def grounded_checks(e, syms, var, mgr, ent_of):
         e.setw(gco + 0x144, 1)
         e.setw(gco + 0x244, 0xFFFFFFFF)              # every layer (a fighter's area mask)
         e.setw(gco + 0x238, 2)                       # airborne
+        e.setw(gco + 0x248, e.w(gco + 0x248) & ~1)    # platforms land him (bit 0: through drop-through lines, as the maker
+                                                      # leaves it; set_passable clears it for a standing fighter)
         e.setf(gco + 0x1D0, x)
         e.setf(gco + 0x1D4, y)
         acc = e.w(e.ents + 0x76B0 * slot + 0xC)
@@ -685,6 +687,25 @@ def grounded_checks(e, syms, var, mgr, ent_of):
     check('grounded: a pillar rising from his feet: on its top line every frame, carried up with it (top + 0.01 once '
           'on it: the game\'s own carry)', path, [(True, 0.3)] + [(True, round(k + 0.26, 2)) for k in range(1, 8)])
     check('grounded: put on it once (cem_count[8])', e.w(syms['cem_count'] + 32) - n0, 1)
+    path = []
+    for k in range(30):                                 # the pillar grown: its op every frame (its whole life)
+        var('CEM_OP', 1, pil)
+        step(pm, gco, 0.0, -0.1)
+        path.append((e.w(gco + 0x30) == top_line(pil), e.w(gco + 0x238), at(gco)[1]))
+    check('grounded: the pillar grown (its op still every frame): he stays grounded on its top (Wait-able: contact '
+          'line its top, +0x238 1, y top + 0.01), never lifted off it', set(path), {(True, 1, 7.26)})
+    # one airborne on the grown pillar's top (feet at top + 0.05: where the cave puts riders): lands, though its op runs
+    e.setw(gco + 0x238, 2)
+    e.setw(gco + 0x30, 0)
+    e.setf(gco + 0x1D4, 7.30)
+    e.setf(pm + 0x14, 7.30)
+    path = []
+    for k in range(6):
+        var('CEM_OP', 1, pil)
+        step(pm, gco, 0.0, -0.3)
+        path.append(e.w(gco + 0x30) == top_line(pil))
+    check('grounded: airborne on its top (0.04 over it) with its op every frame: he lands on it (cem10 lifted him 0.04 '
+          'every frame: a fall pose until he jumped)', (path[-1], e.w(gco + 0x238), at(gco)[1]), (True, 1, 7.26))
     # a second fighter on the floor beside the pillar: left on the floor
     pm2, gco2 = fighter(6, 1020.0, 5.0)
     for _ in range(5):
@@ -724,6 +745,15 @@ def grounded_checks(e, syms, var, mgr, ent_of):
     var('CEM_OP', 3, slab)
     step(pm, gco)
     check('grounded: ... and stays there', (e.w(gco + 0x30) == top_line(slab), at(gco)), (True, (1000.0, 6.55)))
+    # a fighter falling onto the slab from above lands on its top
+    pm3, gco3 = fighter(7, 1005.0, 25.0)
+    for _ in range(15):
+        var('CEM_OP', 3, slab)
+        step(pm3, gco3, 0.0, -2.0)
+    check('grounded: a fighter falling onto the slab from above lands on its top (its op every frame)',
+          (e.w(gco3 + 0x30) == top_line(slab), e.w(gco3 + 0x238), at(gco3)), (True, 1, (1005.0, 6.51)))
+    e.setf(pm3 + 0x10, -3000.0)
+    e.setf(gco3 + 0x1D0, -3000.0)
     var('CEM_OP', 0, slab)
     for _ in range(8):
         step(pm, gco, 0.0, -2.0)
@@ -792,7 +822,7 @@ def grounded_checks(e, syms, var, mgr, ent_of):
           (on_ledge,), (on_ledge[0], trace[1:]), (True, [(True, 0.0)] * 9))
     for w in walls:
         var('CEM_OP', 0, w)
-    for slot in (5, 6):
+    for slot in (5, 6, 7):
         e.mu.mem_write(e.ents + 0x76B0 * slot + 0x1E, b'\0')
 
 
@@ -917,13 +947,14 @@ def fade_checks(e, syms, panel, named, calls, screen):
     check('fade: nobody in the rect -> 75 (full)', frame(), 75)
     screen[1] = (300, 700)                                  # inside
     got = [frame() for _ in range(12)]
-    want = [int(75 * (1 - 0.08 * k) + 0.5) for k in range(1, 11)] + [15, 15]
-    check('fade: a fighter inside -> 0.08 a frame down to 0.2 (75 -> 15 over 10 frames, then held)', got, want)
+    want = [int(75 * (1 - 0.08 * k) + 0.5) for k in range(1, 6)] + [40] * 7
+    check('fade: a fighter inside -> 0.08 a frame down to v3.3.1\'s floor (cem11: 40 alpha, not the game\'s 0.2 x 75 = '
+          '15: it never disappears), then held', got, want)
     check('fade: cem_fade_in set', e.w(syms['cem_fade_in']), 1)
     screen[1] = (386, 700)                                  # just right of the rect: outside
     got = [frame() for _ in range(11)]
-    check('fade: out of it -> back up 0.08 a frame to 75', got, [int(75 * (0.2 + 0.08 * k) + 0.5) for k in range(1, 11)]
-          + [75])
+    check('fade: out of it -> back up 0.08 a frame to 75', got, [int(75 * (40 / 75 + 0.08 * k) + 0.5) for k in range(1, 6)]
+          + [75] * 6)
     screen[1] = (385, 877)                                  # on the rect's corner: inside (inclusive, as 0x03094F28)
     check('fade: on the rect\'s edge counts (inclusive)', frame(), 69)
     screen[1] = (100, 300)
@@ -932,13 +963,21 @@ def fade_checks(e, syms, panel, named, calls, screen):
           (screen.__setitem__(0, (230, 870)), frame())[1], 69)
     screen[0] = (1500, 900)
     frame()
-    # the panel's own fade followed: slot +0x250 = 0.5 -> 37.5 (38), the lower one, not the product
+    # the panel's own fade followed as a target (v3.3.1, cem11: eased at 0.08 a frame, never a jump; cem10 took it at
+    # once, the user's "fades almost instantly"): slot +0x250 = 0.5 -> down to 0.533 (the floor, 40) in 0.08 steps
     e.mu.mem_write(slot0 + 0x250, struct.pack('>f', 0.5))
-    check('fade: the panel faded (0.5) -> the column with it, 75 x 0.5', frame(), 38)
+    got = [frame() for _ in range(7)]
+    check('fade: the panel faded (0.5, a jump) -> the column eases after it, 0.08 a frame, to its floor (40)', got,
+          [69, 63, 57, 51, 45, 40, 40])
     screen[1] = (300, 700)
-    got = [frame() for _ in range(10)]
-    check('fade: both: the lower of the two (no double fade: never under 75 x 0.2)', got,
-          [38] * 6 + [33, 27, 21, 15])
+    got = [frame() for _ in range(4)]
+    check('fade: both: never under the floor (40)', got, [40] * 4)
+    e.mu.mem_write(slot0 + 0x250, struct.pack('>f', 0.0))
+    screen[1] = (100, 300)
+    check('fade: the panel at 0 (gone / not set yet): still the floor, never less', [frame() for _ in range(3)], [40] * 3)
+    e.mu.mem_write(slot0 + 0x250, struct.pack('>f', 1.0))
+    got = [frame() for _ in range(7)]
+    check('fade: back: up 0.08 a frame to 75', got, [46, 52, 58, 64, 70, 75, 75])
     e.mu.mem_write(slot0 + 0x250, struct.pack('>f', 1.0))
     screen[1] = (100, 300)
     for _ in range(12):
