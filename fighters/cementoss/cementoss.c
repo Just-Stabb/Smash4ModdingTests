@@ -1790,6 +1790,7 @@ void func_82()
     cem_lift();            // Cementoss v2.5: onto a block growing up under him (bug 33)
     cem_jsq_frame();       // Cementoss v2.5: forward air kept from the jumpsquat (bug 39)
     cem_wr_frame();        // Cementoss v2.6: into the wall run; a wall jump's momentum
+    cem_v30_frame();       // Cementoss v3.0: the pummels' turn, the down air bounce's state
 }
 
 float func_83()
@@ -7525,6 +7526,10 @@ int func_318()
 
 void func_319()
 {
+    if (cem_dair_frame())  // Cementoss v3.0: the down air's sweetspot bounce
+    {
+        return;
+    }
     if (func_318())
     {
         return;
@@ -10172,7 +10177,19 @@ void func_494()
 void func_495()
 {
     func_494();
-    func_496(0, 0);
+    if (cem_v30_get(2))     // Cementoss v3.0: the down air's bounce (Greninja's: his JumpAerial back motion, no
+    {                       // aerial / special / footstool in it), his double jump kept
+        cem_v30_set(2, 0);
+        cem_v30_set(4, 1);
+        func_496(0x1e, 0x1);
+        WorkModule(0x1a, 0x1f00000a);
+        WorkModule(0x1a, 0x1f00000e);
+        WorkModule(0x1a, 0x1f00000f);
+    }
+    else
+    {
+        func_496(0, 0);
+    }
     func_78(func_497);
 }
 
@@ -21127,7 +21144,7 @@ void func_1067()
     WorkModule(0x16, 0x1e00006a);
     WorkModule(0x16, 0x1e00006b);
     WorkModule(0x16, 0x1e00006c);
-    func_22(0x76, 0, 1.0f);
+    func_22(cem_pummel_motion(), 0, 1.0f);   // Cementoss v3.0: Peach's jab 1 / jab 2 in turn (was 0x76)
     if (!StopModule(0x1))
     {
         func_1068();
@@ -40690,4 +40707,121 @@ void cem_tech_main()
     HitModule(0x2, cem_tech_xlu());
     MotionModule(0x1, 0x22a, 0, 1.0f);
     func_78(cem_tech_loop);
+}
+
+// ===================================================================
+// ---- v3.0 (the user): nine normals from other fighters (fighters/cementoss/README.md "v3.0"; their motions and scripts
+// tools/cementoss_borrow.py). Two need MSC:
+// - the pummel alternates Peach's jab 1 and jab 2: CatchAttack (0x3B) plays motion 0x76 (CatchAttack: jab 1) or 0x5B
+//   (Mario's angled-down forward tilt slot, which nothing of his plays: he has no forward tilt) in turn, from jab 1 at
+//   every new grab (CatchPull 0x36); each ends with its motion (38 frames, Peach's jab animation), back to CatchWait
+// - the down air (Sonic's up air turned head up) bounces him on its sweetspot only. The chop (Smash frame 14, after its
+//   Hit_Reset) has the legs as the sweetspot (6 %, hitlag x1.3) and the feet the sourspot (4 %, x0.8); Smash 4's
+//   hitlag floor((damage x 0.3846 + 5) x multiplier) gives him 9 frames of hitstop on the sweetspot and 5 on the
+//   sourspot, so his own hitstop tells them apart (Smash 4 has no per-hitbox "did it hit"): once the chop has hit a
+//   fighter (AttackModule 0x2727 kinds 2: a hurtbox, not a shield) the AttackAir loop (it runs in hitstop: Greninja's
+//   counts in it too) counts his hitstop frames, and when it ends, 7 or more = the sweetspot: Greninja's bounce
+//   (ControlModule 0x271F, JumpAerial with his back aerial jump's motion, aerials / specials / footstool off in it),
+//   his double jump not used up. A shield hit doesn't bounce.
+int cem_v30;            // v3.0 (the 128-global limit): 1 the next pummel is jab 2's, 2 a bounce owed to the JumpAerial it
+                        // goes into, 4 in the bounce's JumpAerial, 8 x n: the chop's hitstop count (0 idle, 1 + the
+                        // frames counted, 63 done)
+int cem_v30_get(int b)
+{
+    return (cem_v30 / b) % 2;
+}
+
+void cem_v30_set(int b, int v)
+{
+    cem_v30 = cem_v30 - cem_v30_get(b) * b + v * b;
+}
+
+int cem_v30_n()
+{
+    return cem_v30 / 8;
+}
+
+void cem_v30_setn(int n)
+{
+    cem_v30 = cem_v30 % 8 + 8 * n;
+}
+
+float cem_dair_chop() { return 14.0f; }     // the chop's first frame (Sonic's second hit; its Hit_Reset)
+int cem_dair_sweet() { return 7; }          // hitstop frames: the sweetspot 9, the sourspot 5
+
+int cem_pummel_motion()
+{
+    int m;
+    m = 0x76;
+    if (cem_v30_get(1))
+    {
+        m = 0x5b;
+    }
+    cem_v30_set(1, 1 - cem_v30_get(1));
+    return m;
+}
+
+// the AttackAir loop (func_319), every frame, hitstop too: 1 when it bounced him
+int cem_dair_frame()
+{
+    int n;
+    if (MotionModule(0x7) != 0x6c)
+    {
+        return 0;
+    }
+    n = cem_v30_n();
+    if (n == 63)
+    {
+        return 0;
+    }
+    if (n == 0)
+    {
+        if (MotionModuleF(0x1) < cem_dair_chop() - 0.5f)
+        {
+            return 0;
+        }
+        if (!AttackModule(0x2727, 0x2))
+        {
+            return 0;
+        }
+        n = 1;
+    }
+    if (StopModule(0x1))
+    {
+        if (n < 62)
+        {
+            n += 1;
+        }
+        cem_v30_setn(n);
+        return 0;
+    }
+    cem_v30_setn(63);                       // the hitstop is over: once a down air
+    if (n - 1 >= cem_dair_sweet())
+    {
+        cem_v30_set(2, 1);
+        ControlModule(0x271f);
+        func_16(0xc, 0);
+        return 1;
+    }
+    return 0;
+}
+
+// the per-frame hook (func_82)
+void cem_v30_frame()
+{
+    if (global4 == 0x36)
+    {
+        cem_v30_set(1, 0);                  // a new grab: its first pummel is jab 1's
+    }
+    if (global4 != 0x34)
+    {
+        cem_v30_setn(0);                    // the next down air counts afresh
+    }
+    if (cem_v30_get(4) && global4 != 0xc)
+    {
+        cem_v30_set(4, 0);                  // out of the bounce: its transition terms back (status work: already)
+        WorkModule(0x19, 0x1f00000a);
+        WorkModule(0x19, 0x1f00000e);
+        WorkModule(0x19, 0x1f00000f);
+    }
 }

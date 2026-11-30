@@ -2308,6 +2308,126 @@ def support_tests(arts, check, stage_root=None):
     check('cm_support_check()' not in src.split('void cm_run()')[1], 'v2.7 the slab: never checked (the user\'s '
           'exception: it never breaks for want of ground)')
 
+# ===================================================================================================== v3.0
+class V30Game(V2Game):
+    """the down air's chop: AttackModule(0x2727, 2) (a hurtbox hit since the Hit_Reset), StopModule(1) (his hitstop),
+    MotionModuleF(1) (the frame); the transition terms the bounce turns off / on"""
+    def __init__(self):
+        super().__init__()
+        self.motion = 0x6C
+        self.frame = 0.0
+        self.hit_on = False
+        self.shield_on = False
+        self.stop = False
+        self.terms = []
+
+    def sys(self, sid, a):
+        if sid == 0x2E and a[:1] == [0x2727]:
+            kinds = a[1] if len(a) > 1 else 0x7F
+            return int((self.hit_on and kinds & 2 != 0) or (self.shield_on and kinds & 4 != 0))
+        if sid == 0x30 and a == [1]:
+            return int(self.stop)
+        if sid == 0x13 and a == [1]:
+            return f2i(self.frame)
+        if sid == 0x16 and a[:1] in ([0x1a], [0x19]) and len(a) == 2:
+            self.terms.append((a[0], a[1]))
+            return 0
+        return super().sys(sid, a)
+
+
+def run_dair(path, hit_at=None, hitstop=0, shield=False, frames=40):
+    """frames 0 .. frames-1 of the down air (AttackAir 0x34, motion 0x6C): the chop hits at hit_at (its records from
+    the next frame), his hitstop the hitstop frames after it; the AttackAir loop's check (cem_dair_frame) and the
+    per-frame hook's (cem_v30_frame) each frame. Returns (the frame it bounced or None, vm, game)"""
+    vm, g = v2_vm(path)
+    vm.game = g = V30Game()
+    fns, _gls = names_of(SRC)
+    vm.g[4] = 0x34
+    for f in range(frames):
+        g.frame = float(f)
+        if hit_at is not None and f > hit_at:
+            g.hit_on, g.shield_on = not shield, shield
+            g.stop = f <= hit_at + hitstop
+        r = vm.call(vm.func(fns['cem_dair_frame']), [])
+        vm.call(vm.func(fns['cem_v30_frame']), [])
+        if r:
+            return f, vm, g
+    return None, vm, g
+
+
+def v30_tests(path, check, game_bin=None):
+    import acmd
+    fns, gls = names_of(SRC)
+    # the pummels: jab 1 / jab 2 in turn, jab 1 again at every new grab
+    vm, g = v2_vm(path)
+    seq = [vm.F('cem_pummel_motion') for _ in range(4)]
+    check(seq == [0x76, 0x5B, 0x76, 0x5B], 'pummels alternate: motions %s' % [hex(m) for m in seq])
+    vm.F('cem_pummel_motion')
+    vm.g[4] = 0x36
+    vm.F('cem_v30_frame')
+    first = vm.F('cem_pummel_motion')
+    check(first == 0x76, 'a new grab (CatchPull 0x36) starts on jab 1: %s' % hex(first))
+    vm, g = v2_vm(path)
+    vm.g[4] = 0x3B
+    ms = []
+    for _ in range(3):
+        g.mlog = []
+        vm.call(vm.func(fns['func_1067']), [])
+        ms.append([m[1] for m in g.mlog if m[0] == 'change'])
+    check(ms == [[0x76], [0x5B], [0x76]], 'CatchAttack main (func_1067) plays %s' % ms)
+    # the down air's bounce
+    sweet = sour = link = None
+    if game_bin:
+        sc = acmd.ACMDFile.load(game_bin).scripts[acmd.crc('attackairlw')]
+        after_reset, hl = False, {'link': set(), 'chop': set()}
+        for c in sc:
+            if c.name == 'Hit_Reset':
+                after_reset = True
+            if c.name == 'Special_Hitbox':
+                p = dict(zip(c.info['syntax'], c.params))
+                hl['chop' if after_reset else 'link'].add(
+                    (int(math.floor((float(p['Damage']) * 0.3846154 + 5.0) * float(p['Hitlag']))), int(p['Angle'])))
+        sweet = max(h for h, a in hl['chop'] if a < 180)
+        sour = max(h for h, a in hl['chop'] if a >= 180)
+        link = max(h for h, _a in hl['link'])
+        check(sweet >= 7 > sour, "the chop's hitstop: sweetspot %d, sourspot %d frames (7 or more bounces)" % (sweet, sour))
+        check(after_reset and link < 7, 'a Hit_Reset before the chop (the link hits, %d frames, never count)' % link)
+    for hs, want, what in ((sweet or 9, True, 'sweetspot'), (sour or 5, False, 'sourspot'), (6, False, '6 frames'),
+                           (7, True, '7 frames')):
+        b, vm, g = run_dair(path, hit_at=14, hitstop=hs)
+        check((b is not None) == want and (b is None or (b == 14 + hs + 1 and vm.changes[-1] == [0xC, 0])),
+              'down air chop, %s (%d frames of hitstop): bounce %s at %s, status %s' % (what, hs, want, b, vm.changes))
+    b, vm, g = run_dair(path, hit_at=14, hitstop=9, shield=True)
+    check(b is None, 'down air chop on a shield (9 frames): no bounce')
+    b, vm, g = run_dair(path, hit_at=11, hitstop=9, frames=13)
+    check(b is None, 'a hit before the chop (frame 11): nothing counted before frame 14')
+    b, vm, g = run_dair(path, hit_at=14, hitstop=9, frames=60)
+    st = vm.g.get(gls['cem_v30'], 0)
+    check(b is not None and (st & 2) and st // 8 == 63, 'once a bounce: owed to the JumpAerial (bit 2), the count done (%d)' % st)
+    # the bounce's JumpAerial (func_495): the back aerial jump's motion, his jump count kept, the terms off
+    g.mlog, g.terms = [], []
+    vm.g[4] = 0xC
+    vm.call(vm.func(fns['func_495']), [])
+    st2 = vm.g.get(gls['cem_v30'], 0)
+    check([m[1] for m in g.mlog if m[0] == 'change'][:1] == [0x1E] and not (st2 & 2) and (st2 & 4) and
+          sorted(t for k, t in g.terms if k == 0x1A) == [0x1F00000A, 0x1F00000E, 0x1F00000F],
+          'the bounce: JumpAerial with motion 0x1E, aerials / specials / footstool off (%s)' % g.terms)
+    g.terms = []
+    vm.g[4] = 0xE
+    vm.F('cem_v30_frame')
+    check(sorted(t for k, t in g.terms if k == 0x19) == [0x1F00000A, 0x1F00000E, 0x1F00000F] and
+          not (vm.g.get(gls['cem_v30'], 0) & 4), 'out of the bounce (Fall): the terms back on')
+    vm, g = v2_vm(path)
+    g.mlog = []
+    vm.g[4] = 0xC
+    vm.call(vm.func(fns['func_495']), [])
+    check([m[1] for m in g.mlog if m[0] == 'change'][:1] in ([0x1D], [0x1E]) and
+          not (vm.g.get(gls['cem_v30'], 0) & 4), 'a plain double jump: unchanged (%s)' % g.mlog[:1])
+    b, vm, g = run_dair(path, hit_at=14, hitstop=9, frames=12)
+    vm.game.motion = 0x69
+    check(not vm.call(vm.func(fns['cem_dair_frame']), []), 'another aerial (forward air): never')
+
+
 def main():
     path = sys.argv[1]
     if len(sys.argv) > 2:                   # the built fighter_param.bin: his 0x51 / 0x52
@@ -2351,6 +2471,7 @@ def main():
     article_tests(os.path.join(os.path.dirname(path)), check)
     ball_tests(os.path.dirname(path), check, path, sys.argv[3] if len(sys.argv) > 3 else None)
     support_tests(os.path.dirname(path), check, sys.argv[4] if len(sys.argv) > 4 else None)
+    v30_tests(path, check, os.path.join(os.path.dirname(os.path.dirname(path)), 'animcmd', 'body', 'game.bin'))
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
 
