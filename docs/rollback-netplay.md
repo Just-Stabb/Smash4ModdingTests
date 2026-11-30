@@ -1,26 +1,269 @@
-# Rollback netplay (Cemu only)
+# Rollback netplay
 
-Goal: two-player rollback netplay for the modpack, in a patched Cemu (the user's choice; console
-players can't join). Research behind it: `reports/Smash 4 modpack netcode upgrade.md`. Cemu patches
-and build steps: `cemu/README.md`.
+Goal: two-player rollback netplay for the modpack on PC. Research behind it: `reports/Smash 4 modpack netcode
+upgrade.md` and `research_notes/Smash 4 modpack netcode upgrade/` (the 2026-11-30 comparison, with sources for every
+claim below: `approaches_2026-11-30.md`). Cemu patches and build steps: `cemu/README.md`.
 
-## Design (Slippi's, moved to Cemu)
+## Approaches compared (2026-11-30)
 
-Slippi does rollback for Melee by snapshotting **the game's own memory** (its static data and heap,
-about 8 MB; no CPU, GPU or audio state) at a frame boundary the game signals, and re-running frames
-from it with corrected inputs. Here:
+**Assumptions.**
+- Rollback does **not** need to run on a Wii U (the user, 2026-11-30). PC-only paths are fine, and no work goes into
+  console compatibility.
+- Two players first. Both run the same modpack build.
+- The work is done by a modder with AI help. Only the user's PC runs the game, so every test round goes through them.
 
-1. **Same start.** Both sides load the match themselves (menus and loading aren't synced, so their
-   timing can differ); the netplay layer forces the same battle seed, the same clock seed and the
-   same match settings, then starts exchanging inputs at the battle's first frame.
-2. **Inputs.** Each side sends its pad state per frame with a few frames of input delay; Cemu feeds
-   the game the agreed inputs at its controller reads (`VPADRead`, `KPADReadEx`, `HPADRead`: each is
-   called from one place in the game).
-3. **Rollback.** At each frame boundary Cemu snapshots the battle's memory; when a remote input
-   arrives that differs from the prediction, it restores the snapshot of that frame and re-runs the
-   frames since then with rendering and sound skipped, then continues.
-4. **Desync check.** Both sides hash the battle state every N frames and compare.
-5. **Same files.** A hash of the modpack's gameplay files is exchanged before connecting.
+Four entries: our current plan (A); a static recompilation (B, the ssbu-recomp / OpenSmash route); Ember-style injection
+(C); and Brawl Online, a working Smash-under-emulation rollback that turns out to be the best template for (A).
+
+### (A) Patch Cemu (the current plan)
+
+- **How it works.** Cemu runs the game unchanged (with the modpack's executable). HLE hooks at fixed addresses mark the
+  battle's frame boundary and feed agreed inputs at the pad reads. Cemu saves battle memory each frame, and on a wrong
+  prediction restores it and re-runs the frames. The netcode lives in Cemu.
+- **Builds on.**
+  - [Cemu](https://github.com/cemu-project/Cemu) at 29f2f1f; our probe patch 0001; the GitHub Actions build.
+  - [GekkoNet](https://github.com/HeatXD/GekkoNet) (BSD-2) or GGPO (MIT).
+  - Brawl Online's design and tools (D).
+  - Nothing Cemu-side: mainline has no savestates. Draft PR [#953](https://github.com/cemu-project/Cemu/pull/953) has
+    sat unmerged since 2023, and no Cemu netplay exists.
+- **Work.** About 15-29 person-weeks, i.e. 4-7 months of focused work (phase plan below). The large items are all
+  Cemu-side things Dolphin already had for Brawl Online:
+  - a battle snapshot with dirty tracking;
+  - a deterministic guest clock;
+  - deterministic GPU completion while re-running;
+  - holding the audio tick;
+  - a test harness.
+- **Risks.**
+  - **Speed:** Cemu's single-core recompiler runs all three guest cores on one host thread. A re-run frame has to fit
+    several times into 16.7 ms. This is not measured yet.
+  - Hidden state: Latte's writes back into guest memory, Cemu's host-side OS tables, and threads other than the main
+    loop touching battle state.
+  - Missing state in the snapshot only shows up as a desync, and finding it needs good tools.
+- **Performance.**
+  - Snapshot cost should be small. Brawl Online saves a 45 MB region in 0.15 ms and loads it in 0.22 ms with
+    dirty-granule tracking.
+  - Re-run cost is the unknown. Brawl in Dolphin costs ~2.8 ms per re-run frame. Smash 4 does more per frame, so
+    estimate 3-10 ms in Cemu.
+- **Executable patches and mods.**
+  - Unchanged: Cemu recompiles caves like any other code. Players keep today's install.
+  - New fighters need no rollback code.
+  - A cave that keeps writable state in a new place has to declare it, so it lands in the snapshot (see the phase plan).
+- **Legal / distribution.**
+  - As today: players supply their own game and keys.
+  - The patched Cemu is MPL-2.0, and we publish our patches (`cemu/patches/`).
+- **Realistic?** Yes, if Cemu is fast enough. Everything runs in one codebase we already patch and build. Brawl Online
+  shows the method works for a Smash game under emulation.
+
+### (B) Static recompilation of `cross_f.rpx` (the ssbu-recomp / OpenSmash route)
+
+- **How it works.** The executable's PowerPC code is translated ahead of time into C++, one function per guest function.
+  It is compiled and linked with a runtime that re-implements Cafe OS:
+  - coreinit;
+  - GX2 → Vulkan, with Latte shaders translated;
+  - AX audio;
+  - the file system;
+  - the nn libraries.
+  Rollback then runs inside a native program we fully control.
+- **What OpenSmash shows** ([OpenSmash-Ultimate](https://github.com/OpenSmash-Ultimate/OpenSmash-Ultimate),
+  successor of [Denkishi/ssbu-recomp](https://github.com/Denkishi/ssbu-recomp); GPL-3.0; built mostly by AI agents):
+  - A recompiled Smash Ultimate plays whole matches, with rollback on by default for online fights since 2026-11-11.
+  - Its own netcode. The whole guest state is saved at one safe point in the main loop, with every other guest thread
+    parked at a wait:
+    - dirty pages of all writable guest memory (a fight touches ~20-50 MB);
+    - every parked thread's registers and host stack;
+    - the runtime's kernel tables.
+  - Re-runs use a fixed clock and skip presentation; audio drops what was queued since the save.
+  - Measured catch-up cost: ~3 ms plus 1.8 ms per re-run frame.
+  - Caveat: it was tested mostly as two games on one PC.
+- **Builds on: this already exists for Smash 4.**
+  - [Smash4PC](https://github.com/josiahg2502-glitch/Smash4PC) (MIT) is a static recompilation of Smash for Wii U to
+    native Windows.
+  - It is built on Petexy's cafe-recomp and Wii U runtime
+    ([Tekken Tag 2 port](https://github.com/Petexy/Tekken-Tag-2-Ultimate-Edition), MIT).
+  - It claims Smash, 8-Player Smash, Pretendo online, `content\` mods and 4K.
+  - Its netplay is streaming (Remote Play style), not rollback.
+  - Its recompiler lifts code in symbol gaps and emits alternate entries for branches into a function's middle, so the
+    modpack's caves and hooks should translate. This is not tested on our executable.
+  - Other Wii U recompilers: [nWiiURecomp](https://github.com/BlackLineInteractive/nWiiURecomp) (archived, block-level,
+    inside Cemu) and [Wind Waker HD Recomp](https://github.com/ZeldaWWHDRecomp/ZeldaWWHDRecomp).
+    [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) is the Xbox 360 equivalent.
+  - So no recompiler has to be written.
+- **Work, via Smash4PC.** About 15-30 person-weeks, plus keeping a fork of a young project:
+  - 1-2 weeks: build it with the modpack's executable.
+  - 3-8 weeks: make the whole modpack run correctly. This includes custom effects and shaders on a new renderer, the
+    v288 / v304 question, memory layout, and data kept in grown `.text`.
+  - 6-10 weeks: a rollback runtime ported from OpenSmash's design (thread parking, dirty pages, virtual clock,
+    presentation skip).
+  - 3-6 weeks: netplay.
+  - 2-4 weeks: hardening.
+  - Writing the recompiler and runtime ourselves instead would add months.
+- **Risks.**
+  - Smash4PC is v0.1.2 by one author, with open crash and hang reports on entering a match.
+  - The modpack's visuals are verified on Cemu only.
+  - Smash4PC runs guest threads truly in parallel, which rollback has to stop and park.
+  - Smash4PC targets an update it calls v304, while our docs say v288. Same update or not is unresolved.
+  - Every executable release must be rebuilt on each player's PC.
+- **Performance.** The best of the four. Native code should re-run a Smash 4 frame in about 1-2 ms (estimate from
+  OpenSmash's Ultimate numbers).
+- **Executable patches and mods.**
+  - The patched RPX is recompiled per release. The loader refuses an RPX other than the one it was built from.
+  - Caves could later be rewritten as C++ function overrides.
+  - Players move from Cemu to a new program, and its renderer has to draw everything the modpack adds.
+- **Legal / distribution.**
+  - The translated code is the game's code, so it is built locally from the player's own dump and never distributed
+    (both projects say so).
+  - Players need a toolchain and ~16 GB RAM to build.
+  - Smash4PC is MIT. Borrowing OpenSmash code makes the fork GPL-3.0.
+- **Realistic?** Yes, only because Smash4PC exists. But it rests on a project we don't control, and it moves every
+  player to a new platform. It is the right move if (A) turns out too slow, or if a native PC port is wanted for its own
+  sake.
+
+### (C) Ember-style injection ([SF4 Ember Netplay](https://github.com/Confetti3/SF4-Ember-Netplay), port of [sf4e](https://codeberg.org/adanducci/sf4e); MIT)
+
+- **How it works for SF4.**
+  - A launcher starts the Steam USF4 executable suspended and injects a DLL with Microsoft Detours.
+  - The DLL detours `Battle::System::BattleUpdate`: a live frame adds local input to GGPO (a pinned fork) and runs the
+    original update. Re-simulation calls the undetoured update from GGPO's advance callback, all on the game's main
+    thread.
+  - State is **the engine's own memento objects**: USF4's Dimps engine can record and restore every "mementoable" battle
+    object (System, Chara, Effect, VFX, Command, HUD, Camera). About 90 keys are saved, plus a `GameManager` copy,
+    battle-flow globals, sound records and the replay recorder.
+  - Rendering needs nothing special, because SF4's battle update never renders.
+  - Sound goes through a shadow sound manager.
+  - Desyncs are caught by a 60-frame snapshot exchange plus semantic per-character hashes.
+  - Snapshot size and speed are not published.
+- **Why it worked:**
+  - a native PC executable;
+  - a battle update separate from rendering;
+  - an engine that already serialises its battle objects.
+  Smash 4 has none of these. It exists on PC only inside Cemu or Smash4PC. Its battle spans several threads (scene
+  render, ACMD threads). And no record / restore facility is known in `cross_f.rpx`.
+- **How it maps here.** "Inject into the game" means either a Cemu patch, which is (A), or overrides in a Smash4PC
+  build, which is (B). Ember's *state* method would mean hand-written serialisers for every battle object, ACMD / MSC
+  state, stage and item: 6-12+ months, extended for every new fighter. Not worth it.
+  - What does transfer is its **loop design**:
+    - detour the battle update and re-run by calling the undetoured one;
+    - all session work on one thread;
+    - never close the session inside a callback (an abort latch instead);
+    - a pacing controller rather than sleeps;
+    - two-level desync checks (cheap hashes always, a detailed snapshot for diagnosis).
+
+### (D) Brawl Online's design ([sarahkittyy/brawlonline.net](https://github.com/sarahkittyy/brawlonline.net)), the template for (A)
+
+- **What it is.** Rollback for Brawl / Project+ in a Dolphin fork, live with players. It forked from Brawlback and uses
+  GekkoNet.
+- **Licences:** Dolphin part GPL-2.0+, game code MIT, launcher GPL-3.0, Rust server GPL-2.0+.
+- **How a P+ match works:**
+  - Each player uses the menus alone. The match is synced from the **first simulation frame**, not the first scene
+    frame, because loading takes a different time on each PC. RNGs, frame counters and the task order are copied at a
+    barrier.
+  - Only a **region set** is saved and restored:
+    - heaps by name from the live heap table;
+    - every module's .data/.bss;
+    - listed static ranges and exclusions;
+    - the main thread's registers at the loop top.
+    It is saved in 64-byte dirty granules: 45 MB of address space, ~0.15 ms per save, 0.22 ms per load.
+  - Emulated time, devices and OS state are **never** rewound.
+  - HLE hooks sit at the loop top, frame end and loop end. While a session runs, each loop pass runs exactly one logic
+    step.
+  - **Input is frame-anchored.** Brawl's pad thread raced the main loop, and that caused a rare desync.
+  - The game's own render code runs in re-runs. Skipping it changed the effect heap and broke determinism.
+  - The **audio clock is held** during re-runs, so sounds pause instead of being cut. Sound starts are de-duplicated by
+    id, with the game's handles re-attached.
+  - Desync checks: a GekkoNet checksum every frame (frame counter, RNGs, per-fighter state).
+  - Tests: a sync test, a misprediction test, and a no-rollback ground truth. Pass logs replay a peer's session exactly,
+    and an instruction-trace diff finds missing state.
+  - A re-run frame costs ~2.8 ms.
+- **Other mods.** Every other Brawl build uses **whole-machine** rollback from boot (Dolphin savestates), keyed by a
+  build hash. The P+ path can't follow mods it doesn't know.
+- **The lesson for us.** The region set took 21 versions, each found by a desync. Missing pieces included:
+  - list heads in .bss whose nodes were rolled back (a node relinked to itself);
+  - the task scheduler;
+  - a camera-quake controller;
+  - the stdio `FILE` table, which had to be *excluded*;
+  - a GX FIFO tail sharing a granule with a heap (restoring it replayed stale GPU commands: hangs and a crash).
+- **What maps to Cemu directly:** HLE hooks (Cemu has them); the session model; the region approach (it needs no OS or
+  device serialisers, which Cemu lacks); frame-anchored input; one logic step per pass; holding the audio tick;
+  GekkoNet; the test method.
+- **What Cemu lacks that Dolphin had:**
+  - dirty tracking, which Dolphin's JIT provides;
+  - a deterministic GPU mode, where Cemu's Latte runs asynchronously on its own thread;
+  - a deterministic timebase, where Cemu reads time from the host's `rdtsc`.
+  Whole-machine rollback, Brawl Online's answer for unknown mods, would need Cemu savestates, which don't exist. We
+  don't need it: the modpack is one known build.
+
+### Summary
+
+| | (A) Cemu patch, built on (D) | (B) Smash4PC + rollback | (C) Ember-style objects |
+|---|---|---|---|
+| exists to build on | Cemu, GekkoNet, Brawl Online's method | Smash4PC, cafe-recomp, OpenSmash's rollback | nothing for Smash 4 |
+| work (person-weeks) | 15-29 | 15-30, plus fork upkeep | 26-52+, plus per-fighter upkeep |
+| main risk | Cemu re-run speed | young runtime, modpack visuals, players move platform | state coverage |
+| re-run speed | ~3-10 ms a frame (estimate, to measure) | ~1-2 ms a frame (estimate) | n/a |
+| exe patches / mods | unchanged | recompiled per release, built on each PC | n/a |
+| players install | patched Cemu | a local build of a new program | n/a |
+
+### Recommendation
+
+**(A), redesigned on Brawl Online's model, with the rollback core kept host-agnostic, and an early measured gate
+against (B).**
+
+- **Why (A).**
+  - Players stay on Cemu, where every modpack feature is verified.
+  - The executable patches run unchanged.
+  - Cemu's single-core mode gives one host thread and a natural frame boundary.
+  - Brawl Online proves the method on a Smash game under emulation, with documented pitfalls and tools.
+- **What changes from the current plan.**
+  - Brawl Online's design replaces Slippi's as the template.
+  - The snapshot is a **generous region set**: all game heaps by name, .data/.bss, cave data areas, and the update
+    thread's stack. The old plan's minimal probe-found ranges are dropped, and OS / timing / device state is not
+    rewound.
+  - Input is frame-anchored.
+  - Each loop pass runs one logic step.
+  - The audio tick is held during re-runs. Rendering is not skipped in the game; host GPU work is skipped only where
+    that is proven safe.
+  - GekkoNet is the netcode.
+  - The harness and the sync / misprediction / ground-truth tests come before netplay.
+- **Borrow from Ember:** its loop rules and two-level desync checks.
+- **Borrow from OpenSmash:** dirty pages through write watch, the input tape keyed by battle frame, and its input-delay
+  rule.
+- **The gate.** A cheap spike in phase 0 decides whether (B) should replace (A) as the host:
+  - Measure Cemu's re-run cost per battle frame on the user's PC.
+  - Try Smash4PC with the modpack's executable.
+  - If Cemu's re-run frame costs more than ~8 ms (estimate: then fewer than 2 frames of rollback fit) and Smash4PC
+    plays the modpack correctly, move the host-agnostic core to (B).
+
+### Revised phase plan
+
+| phase | what | size |
+|---|---|---|
+| 0 | **Measure and decide.** (1) Run probe 0001 on the user's PC (written, compile-checked). Add to it: CPU time per battle frame for each guest thread; which thread calls each pad read; whether the main loop ever runs two logic steps in one pass; Latte's writes into guest memory during a battle. (2) Smash4PC spike: does its v304 match our v288; build it with the modpack's RPX; boot; one match with an added fighter and the Minecraft stage; frame CPU time. (3) Gate (A) / (B). | 1-2 wk |
+| 1 | **Determinism.** Forced battle seed and clock seed; the clock-based caves (biome, monsters) take the netplay seed; a battle-only virtual guest clock (`PPCInterpreter_getMainCoreCycleCounter` and alarms advance by frame count); one logic step per loop pass. Frame-anchored input at the three pad reads; the match starts at the first simulation frame behind a barrier. Test: the same input tape on two PCs, compared by a per-frame gameplay checksum, not just the RNG. | 2-4 wk |
+| 2 | **Snapshot / restore and the harness.** Region set as data: heaps by name from `MEMCreateExpHeapEx`; RPX .data/.bss; cave data areas from the patch tools' claimed regions; the update thread's stack above the loop; the main thread's registers at the loop top. Exclusions only by proof: GX2 command-buffer rings, OS objects, stdio, sound. Dirty tracking through write watch / page protection on MEM2 (MEM1 compared in full). A headless harness mode the user can run: a sync test (restore N back every frame), a misprediction test, and a no-rollback ground truth, each logging checksums, pass logs and the first differing bytes. | 4-8 wk |
+| 3 | **Re-run path.** Re-run frames run all guest code; Latte completes sync and timestamp work deterministically but skips draws for non-presented frames, if proven safe; Cemu's AX frame tick is held during re-runs; nus3 sound de-dup or stop hooks. Measure k frames per 16.7 ms. | 3-5 wk |
+| 4 | **Netplay.** GekkoNet session; input tape keyed by battle frame; input delay from measured RTT (OpenSmash's rule as a start); per-frame checksum, desync report with a dump; executable and gameplay-file hash check before connecting; direct IP with hole punching, relay later; a small UI. | 3-6 wk |
+| 5 | **Hardening.** Final Smash and item loads mid-match (Brawl Online ran the countdown without rollback for the same reason: the loader streams into the heaps); every stage, the Minecraft world; a sync test in the release checklist for every new fighter or cave (a `port_check`-style rule: a cave's writable state must be declared). | 2-4 wk |
+
+If the gate picks (B), phases 1, 2 and 4 keep their tests and the core. The snapshot moves to OpenSmash's thread-parking
+design, and phase 3 becomes skipping presentation callees by symbol.
+
+## Design (Cemu, after the 2026-11-30 comparison)
+
+The battle state is saved at the frame boundary as a region set of guest memory, with emulated time, devices and OS
+state never rewound. This is Brawl Online's region mode, which descends from Slippi's partial-RAM snapshots. Frames are
+re-run from it with corrected inputs:
+
+1. **Same start.** Both sides load the match themselves; menus and loading aren't synced, so their timing can differ.
+   The netplay layer forces the same battle seed, clock seed and match settings, and starts exchanging inputs at the
+   battle's first *simulation* frame (Brawl Online: loading took 36-50 fields depending on the PC).
+2. **Inputs.** Each side sends its pad state per frame with a few frames of input delay. Cemu writes the agreed inputs
+   at the game's controller reads (`VPADRead`, `KPADReadEx`, `HPADRead`: each is called from one place in the game),
+   anchored to the battle frame rather than to whenever the reading thread runs.
+3. **Rollback.** At each frame boundary Cemu saves the region set's dirty pages. When a remote input differs from the
+   prediction, Cemu restores that frame and re-runs the frames since, with the audio tick held and presentation skipped,
+   then continues.
+4. **Desync check.** Both sides hash the gameplay state every frame (GekkoNet checksum) and compare.
+5. **Same files.** A hash of the executable and the gameplay files is exchanged before connecting.
 
 ## What the game gives us (cross_f.rpx: vanilla and the modpack's)
 
@@ -29,42 +272,47 @@ from it with corrected inputs. Here:
 | RNG | `0x105759C0`: 4 x xorshift128 (16 bytes each) | instance 0 = the battle's, instance 1 = the clock-seeded one (menus, our biome / monster picks); `0x024F6BE8(n)` = instance 1 `% n`; the battle code steps instance 0 inline in hundreds of places |
 | battle seed | `0x02D87E00(r4 = seed)`: `lis r3, 0x1057; addi r3, r3, 0x59C0; b 0x0337413C` | seeds instance 0 (`0x0337413C`: sead-style init with `0x6C078965`) and re-seeds instance 1 from the clock; called from 4 places (`0x0285BD8C`, `0x02FB82E4`, `0x02FDA3B8`, `0x02FF6A0C`: the match setups of the different modes) with the seed from the match settings |
 | clock seed | `0x033740D8()` | `OSGetTime` -> calendar -> a seed; used by `0x0337413C` and by the instance 1 re-seed `0x0337436C` (called from 6 places) |
-| controller reads | `VPADRead` at `0x03370884` (in `0x03370848`), `KPADReadEx` at `0x03371D84` (in `0x03371CF4`), `HPADRead` at `0x0345867C` (in `0x03458640`) | each function is a virtual method (vtables `0x10199C1C`, `0x10199C94`, `0x101A5B24`); in Cemu all three are host functions |
-| threads | 13 `OSCreateThread` sites | named: `core0_scene_render`, `Audio output`, `MP4 TV Play`, `MP4 Manager`, `nus::AXInitThread`, `nus::DeviceUpdateThread`; 6 more named at run time |
+| controller reads | `VPADRead` at `0x03370884` (in `0x03370848`), `KPADReadEx` at `0x03371D84` (in `0x03371CF4`), `HPADRead` at `0x0345867C` (in `0x03458640`) | each function is a virtual method (vtables `0x10199C1C`, `0x10199C94`, `0x101A5B24`); in Cemu all three are host functions. Which thread calls them: to be logged (phase 0) |
+| threads | 13 `OSCreateThread` sites | named: `core0_scene_render`, `Audio output`, `MP4 TV Play`, `MP4 Manager`, `nus::AXInitThread`, `nus::DeviceUpdateThread`; 6 more named at run time. The update thread's stack is outside `0x10000000`-`0x8FFFFFFF` in Cemu (docs/native-notes.md, ACMD threads) |
 | time | `OSGetTime` 36 call sites, `OSGetSystemTime` 17, `OSGetTick` 1; 821 inline `mftb` | in Cemu every one of these (and alarms, sleeps) reads `PPCInterpreter_getMainCoreCycleCounter()` = the host's clock |
-| heaps | `MEMCreateExpHeapEx` 8 sites, `MEMAllocFromExpHeapEx` 62 | the battle's heap(s) to be found by the probe |
+| heaps | `MEMCreateExpHeapEx` 8 sites, `MEMAllocFromExpHeapEx` 62; MEM_ARENA_2 (`0x03374F38`) and its getters (docs/native-notes.md) | the region set takes the battle's heaps by name; the probe's map of memory written during battle sizes it |
+| cave state | grown `.text` holds writable data (e.g. `ACC_CACHE` `0x04B97000`, `THREADS` `0x04B98000`), and caves use other claimed regions | has to be in the region set; new caves must declare theirs |
 | other network | `nn_uds` (local wireless), `nsysnet`, `nlibcurl` imports | the game's own online (Pia) isn't used by this |
 
 ## What Cemu gives us (commit 29f2f1f)
 
-- **Game hooks**: `GamePatch.cpp` already writes HLE opcodes (`(1 << 26) | index`) into some games'
-  code at load; the recompiler ends a block at an HLE opcode and continues at whatever instruction
-  pointer the host function leaves (next instruction, or LR). The probe hooks the battle seed and the
-  clock seed this way; the frame-boundary and snapshot hooks will too.
-- **Time**: one function, `PPCInterpreter_getMainCoreCycleCounter()`, is the source of all guest time
-  (`mftb` in recompiled code calls `OSGetSystemTime`). A deterministic clock goes there.
-- **Threads**: in single-core mode (Smash 4's default profile) all guest threads run on one host
-  thread, switched by cycle counts, which makes a frame-boundary snapshot simpler.
-- **Memory**: MEM2 is one committed 1 GiB block at guest `0x10000000` (`memory_base + addr`), so a
-  snapshot is plain copies of guest ranges.
-- **No savestates**, and nothing that skips GPU work; both are ours to add.
+- **Game hooks.** `GamePatch.cpp` already writes HLE opcodes (`(1 << 26) | index`) into some games' code at load. The
+  recompiler ends a block at an HLE opcode and continues at whatever instruction pointer the host function leaves (the
+  next instruction, or LR). The probe hooks the battle seed and the clock seed this way; the frame-boundary and
+  snapshot hooks will too. This is Brawl Online's hook model in Dolphin.
+- **Time.** One function, `PPCInterpreter_getMainCoreCycleCounter()`, is the source of all guest time (`mftb` in
+  recompiled code calls `OSGetSystemTime`). A deterministic clock goes there.
+- **Threads.** In single-core mode (Smash 4's default profile), all guest threads run on one host thread, switched by
+  cycle counts. That makes a frame-boundary snapshot simpler, as Dolphin's single core did for Brawl Online.
+- **Memory.** MEM2 is one committed 1 GiB block at guest `0x10000000` (`memory_base + addr`), so a snapshot is plain
+  copies of guest ranges. There is no dirty tracking: we add it with OS write watch or page protection, as OpenSmash
+  does on Windows. Not yet checked in Cemu's source: whether the recompiler's fast-memory path permits it.
+- **Missing.** No savestates: draft PR #953, unmerged since 2023, is the only attempt. Nothing skips GPU work. Latte
+  runs asynchronously on its own thread and writes back into guest memory. AX frames run on host timing. All of these
+  are ours to add or tame.
 
 ## Phases
 
-| phase | what | status |
-|---|---|---|
-| 1 | Probe (`cemu/patches/0001`): seeds, threads, time reads, heaps, frame times, memory written during battle; seed overrides for a determinism test | written, compile-checked; needs a run on the user's PC |
-| 2 | Determinism: forced seeds and settings at battle start; a battle-only deterministic clock if the probe shows battle code reading time; our clock-based caves (biome, monsters) take the netplay seed; same input recording, same result on two PCs | after the probe log |
-| 3 | Snapshot / restore at the frame boundary: the ranges the probe finds, plus a sync test (run, restore, re-run, compare hashes); re-simulation with GPU and sound skipped; speed measured (how many frames re-run inside 16.7 ms) | |
-| 4 | Netplay: 2 players, input exchange with delay + prediction + rollback (GekkoNet or a GGPO-style loop), direct IP / relay, desync hashes, file-hash check, a small UI | |
+Replaced by the revised phase plan above. Status: probe 0001 is written and compile-checked and still needs a run on
+the user's PC (phase 0 there).
 
 ## Risks (known now)
 
-- **Speed**: a rollback of k frames re-runs k game frames inside one; the probe's frame times show
-  how much room Cemu leaves on the user's PC.
-- **Threads touching battle state** (animation or effect workers) mid-frame would make a frame
-  boundary snapshot inconsistent; the probe's thread list and memory map are the first check.
-- **Streaming loads during a battle** (Final Smash models, stage parts) finish at host-dependent
-  times; they have to be made to happen at the same frame on both sides, or excluded.
-- **Floating point**: both sides run the same recompiler on x86-64, so results should match between
-  PCs; to be confirmed by the phase 2 test.
+- **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
+  Smash 4 in Cemu's single-core mode is unmeasured. Phase 0 measures it, and the gate moves to (B) if it is too slow.
+- **Missing state.** It only shows up as a desync (Brawl Online: 21 versions of its region set). Mitigations: start
+  generous, use the ground-truth and misprediction tests, keep pass logs, and require caves to declare their state.
+- **Partial OS / GPU restores hang the game** (Brawl Online: OS, pad and audio state; a GX FIFO tail). GX2 rings and OS
+  objects stay out of the set, and Latte's guest-memory writes need a deterministic completion mode during sessions.
+- **Threads touching battle state** mid-frame (`core0_scene_render`, ACMD threads, the loader). The probe's thread list
+  and memory map are the first check; Brawl Online ran the countdown without rollback for its loader.
+- **Streaming loads during a battle** (Final Smash models, stage parts) finish at host-dependent times. They have to
+  land on the same frame on both sides, or be preloaded.
+- **Floating point.** Both sides run the same recompiler on x86-64, so results should match between PCs. To be
+  confirmed by the phase 1 test. Orca (Dolphin, Brawl) found JIT floating-point edge cases between Macs and PCs; with
+  Windows x86-64 players only, that case doesn't arise.
