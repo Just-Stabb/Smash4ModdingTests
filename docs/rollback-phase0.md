@@ -6,10 +6,9 @@ work starts. The host is decided: **a patched Cemu** (approach A, Brawl Online's
 modpack's executable changes (`docs/rollback-netplay.md`, "Phase 0 decision"). There's nothing to do
 with Smash4PC.
 
-Do the parts in order. Part A uses the Cemu build you already have (patch 0001); part B needs the new
-build (patches 0001 + 0002). Part B doesn't repeat anything part A covers.
-
-Before you start, write down your PC: CPU model, RAM, GPU, Windows version.
+Part A uses the Cemu build you already have (patch 0001); part B needs the new build (patches
+0001 + 0002). Part B doesn't repeat anything part A covers. What's left of A and all of B can be done
+in either order. Your PC's details are already known from run 1's `log.txt`.
 
 ## Settings (both parts)
 
@@ -116,9 +115,9 @@ What these give (0002's new lines, see `cemu/README.md` "Probe 2"):
 
 | from | files and notes |
 |---|---|
-| your PC | CPU model, RAM, GPU, Windows version; Cemu's CPU mode; the graphic packs that were on |
+| your PC | only if something changed since run 1 (settings, graphic packs, hardware) |
 | A | `A2_smash4_probe.log`, `A2_log.txt`, `A3_...` (4 files); A1 is in (run 1) |
-| B | `B1_smash4_probe.log`, `B1_log.txt`, `B2_...` (4 files); whether you needed `CEMU_SMASH4_SNAP=0` |
+| B | `B1_smash4_probe.log`, `B1_log.txt`, `B2_...` (4 files); whether you needed `CEMU_SMASH4_SNAP=0` / `CEMU_SMASH4_ATTRIB=0` |
 
 You can send A2 / A3 as soon as you have them; part B can follow when the new build is ready.
 If something fails part-way, send what you have and say where it stopped. A failure is a result too.
