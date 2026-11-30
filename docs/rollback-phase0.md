@@ -40,12 +40,9 @@ The `set` lines only apply to a Cemu started from that window.
 
 ## Part A: with the build you already have (patch 0001)
 
-About 15 minutes.
-
-- **A1, a normal match.** Start Cemu normally. Smash mode, 2 minutes, you against one CPU. Play as one
-  of the modpack's added fighters (Hero or Steve, for example) on the Minecraft World stage (the
-  modpack's NewStage01 slot). Play the match out, go back to the main menu, close Cemu. Rename the two
-  logs `A1_...`.
+- **A1: done** (run 1, 2026-11-30: DK vs Mario, 1 stock, on Battlefield and then the Minecraft World;
+  results below).
+- **Still to do: A2 and A3**, the fixed-seed pair. About 10 minutes.
 - **A2, the fixed-seed match.** Start Cemu from the command prompt with the two `set` lines above.
   Set up a match with no human player: Smash mode, 1 minute, items off, Battlefield, CPU level 9
   Mario against CPU level 9 Link, the default costumes. Don't touch the controller once it starts.
@@ -53,11 +50,10 @@ About 15 minutes.
 - **A3, the same match again.** Exactly as A2: same command prompt lines, same menu path, same
   settings. Rename the logs `A3_...`.
 
-What these give (0001's lines): battle and clock seeds, the threads at each battle start, the game's
-time reads, heap creations, frame times every 60 input reads, and which MEM2 blocks a battle writes
-(every 10 s). A2 and A3 are the first determinism check. With both seeds fixed, the `rng0` / `rng1`
-values should match line for line between the two runs. Where they part, something other than the
-seeds leaks into the battle.
+What A2 / A3 give: the first determinism check. With both seeds fixed, the `rng0` / `rng1` values
+should match line for line between the two runs. That includes RNG instance 1, which run 1 showed the
+battle uses too; `CEMU_SMASH4_CLOCKSEED` fixes its seed at the battle start. Where the runs part,
+something other than the seeds leaks into the battle.
 
 ## Part B: with the new build (patches 0001 + 0002)
 
@@ -65,8 +61,9 @@ seeds leaks into the battle.
 
 1. On the repository's GitHub page, open the **Actions** tab, then **Cemu (Smash 4 patches)** in the
    list on the left.
-2. The push that added patch 0002 started a build by itself. Open the newest run on branch
-   `claude/msc-c-moveset-code-rbda9p`.
+2. Each push that changes a patch starts a build by itself. Open the **newest** run on branch
+   `claude/msc-c-moveset-code-rbda9p` (an earlier 0002 build, from before run 1's additions, is out
+   of date).
    - If there's no run, or it failed: click **Run workflow** (top right of the run list), keep the
      branch `claude/msc-c-moveset-code-rbda9p`, and click the green **Run workflow** button.
    - A build takes 1-2 hours when it has to build Cemu's libraries. It's faster when the cache from
@@ -80,20 +77,27 @@ seeds leaks into the battle.
 Or build it yourself in Visual Studio: `cemu/README.md`, "Build on Windows yourself", with both
 `git apply` lines.
 
-**The sessions.** About 10 minutes. Same settings as part A. Don't repeat A2 / A3: part A covered
-them.
+**The sessions.** About 10 minutes. Same settings as part A. Part B only measures what's new; A2 /
+A3 stay with the old build.
 
-- **B1, the same match as A1.** Start the new `Cemu.exe` normally (no `set` lines). Same fighter, the
-  Minecraft World stage, 2 minutes against one CPU. Play the match out, back to the main menu, close
-  Cemu. Rename the logs `B1_...`.
-  - A short hitch every 10 seconds is the probe measuring memory. That's expected.
-  - The snapshot timing needs up to 1 GB of free RAM. If Cemu runs out of memory or crashes, run B1
-    again with `set CEMU_SMASH4_SNAP=0` and say so.
+- **B1, a timed match on the Minecraft World.** Start the new `Cemu.exe` normally (no `set` lines).
+  Smash mode, **2 minutes, timed** (not stock: the probe needs at least a minute of battle), you as DK
+  against a CPU Mario, as in run 1. Play the match out, back to the main menu, close Cemu. Rename the
+  logs `B1_...`.
+  - Expect a short hitch every 10 seconds (the probe measuring memory) and a longer one, up to about
+    2 seconds, every 30 seconds (it finds which thread writes which memory). That's expected.
+  - The snapshot timing needs up to 1 GB of free RAM and the write check up to 64 MB. If Cemu runs out
+    of memory or crashes, run B1 again with `set CEMU_SMASH4_SNAP=0` and `set CEMU_SMASH4_ATTRIB=0`,
+    and say so.
 - **B2, Training.** Start Cemu, Training mode, the same fighter on the same stage, about 1 minute:
   move, attack, use a special or two. Back to the main menu, close Cemu. Rename the logs `B2_...`.
 
-Quick check: `B1_smash4_probe.log` should have a `probe 2 installed` line that says
-`single-core recompiler` and has every hook `on`, then many `[step N]` lines. If it has none, say so.
+Quick check: `B1_smash4_probe.log` should have:
+- a `probe 2 installed` line that says `single-core recompiler` and has every hook `on`;
+- a `probe 2 census` line with `3 of 3` function hooks;
+- many `[step N]` lines.
+
+If any of these is missing, say so.
 
 What these give (0002's new lines, see `cemu/README.md` "Probe 2"):
 - the host CPU time all of Cemu's guest threads take per battle frame (the main number: it sets how
@@ -102,17 +106,21 @@ What these give (0002's new lines, see `cemu/README.md` "Probe 2"):
 - whether a main-loop pass ever runs two logic steps;
 - which thread reads the pads;
 - what Cemu's GPU thread writes into the game's memory during a battle;
-- how long saving and restoring the battle's memory takes on your PC.
+- how long saving and restoring the battle's memory takes on your PC;
+- added after run 1:
+  - which code steps RNG instance 1 during a battle, and who calls the two time helpers;
+  - which thread writes which memory;
+  - the heaps run 1 couldn't see (frame / unit / user heaps, large blocks).
 
 ## What to send back
 
 | from | files and notes |
 |---|---|
 | your PC | CPU model, RAM, GPU, Windows version; Cemu's CPU mode; the graphic packs that were on |
-| A | `A1_smash4_probe.log`, `A1_log.txt`, `A2_...`, `A3_...` (6 files); the fighter and stage you used |
+| A | `A2_smash4_probe.log`, `A2_log.txt`, `A3_...` (4 files); A1 is in (run 1) |
 | B | `B1_smash4_probe.log`, `B1_log.txt`, `B2_...` (4 files); whether you needed `CEMU_SMASH4_SNAP=0` |
 
-You can send part A's files as soon as you have them; part B can follow when the new build is ready.
+You can send A2 / A3 as soon as you have them; part B can follow when the new build is ready.
 If something fails part-way, send what you have and say where it stopped. A failure is a result too.
 
 ## What the results decide
@@ -126,3 +134,35 @@ The full rule is in `docs/rollback-netplay.md`, "Phase 0: what the results decid
   we stop and rethink with you before building anything.
 - The other lines (threads, input reads, GPU writes, memory) shape phases 1-3. A2 vs A3 is the first
   look at determinism.
+
+## Results: run 1 (0001), 2026-11-30
+
+The user's PC: Ryzen 7 9700X, RTX 3080, Windows 11; Smash 4 USA, update v304; single-core recompiler; graphic packs
+"Mods/Edit" and "Graphics" at 4K. Two matches, DK vs Mario, 1 stock:
+- Battlefield, battle seed `0x3238434a`, about 80 s;
+- the Minecraft World, battle seed `0xacd014ad`, about 48 s.
+
+Both were seeded from `0x02FF6A10` (the call at `0x02FF6A0C`, one of the four match set-ups). The full analysis
+is in `docs/rollback-netplay.md`, "Phase 0 results: run 1".
+
+- **Frame time:** 16.6-16.7 ms on average in battle, with spikes from loading and from the probe's own 1 GiB hash
+  every 10 s. This is the 60 fps cap, so it says nothing about headroom. Probe 2's per-thread CPU time is the
+  measure.
+- **RNG instance 1 is used by the battle.** It's re-seeded from the clock at each battle start (`clock seed taken`,
+  caller `0x033741B0`, in the battle-seed function). It then changed in 75 of 79 one-second samples in the first
+  battle and 42 of 48 in the second, against 19 of 83 in menus. Netplay must force its seed as well as the battle
+  seed, as `CEMU_SMASH4_CLOCKSEED` does. The code has 93 inline steps of instance 1 and 13 calls to its helper
+  `0x024F6BE8`; probe 2 now finds which of them run in battle.
+- **Time reads:** the same every frame in menus and battles.
+  - About 45 `OSGetTime` calls per frame through `0x033FB734`, a helper that turns ticks into a time value.
+  - 4 per frame through the NU library's timer (`0x04AE185C`).
+  - `OSGetSystemTime` from the sound code (`0x03699xxx`, nus::DeviceUpdateThread) and `0x036F4F8C` / `FD4`.
+  - Whether battle logic depends on any of them is open: probe 2 lists their callers.
+- **Memory a battle writes:**
+  - 22-30 MB per 10 s sample: 27 MB in all over the Battlefield match, 31 MB over the Minecraft World, 39 MB for
+    both.
+  - Mostly the game's `.data` / `.bss` (0.6 MB), the root heap at `0x11039068` (9 MB, including a solid 4.3 MB at
+    `0x111B0000`-`0x115F0000`), and the 60 MB battle heap at `0x47E00000` (2-3 MB).
+  - Also 11-16 MB at `0x36600000`-`0x42220000`, in no heap the probe saw; sound memory around `0x4E800000` (1.1-1.4
+    MB); and `0x4BA00000`-`0x4BD60000` (1.6-1.8 MB) just after the battle heap.
+  - Loading writes up to 495 MB; the results screen about 100 MB.

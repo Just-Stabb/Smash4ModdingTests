@@ -131,6 +131,27 @@ New log lines (0001 builds never write these):
   how long copying just those pages takes.
 - `logic steps resume after N ms`: the averages restart after a pause, the menus or loading.
 
+Added after run 1 (0001's first results, `docs/rollback-netplay.md` "Phase 0 results: run 1"):
+- The `[step N] 60 steps` line ends with `rng0 changed in A steps, rng1 in B`: in how many logic steps
+  each RNG instance changed.
+- `probe 2 census: ...`: the census hooks installed.
+  - Function entries: `0x033FB734` (the OSGetTime helper behind ~45 reads a frame), `0x04AE185C` (NU's
+    timer), `0x024F6BE8` (RNG instance 1 % n).
+  - Every inline step of RNG instance 1 in the vanilla code: the first store into `0x105759D0`-`DF`
+    after a `lis 0x1057`. It finds 93 in the modpack's executable.
+  - The hooks also accept `lis` and `stw` as the replaced instruction.
+- Every 600 steps, `census NAME 0x...: X per step from caller 0x... on thread ...` for the function
+  entries, and `census RNG1 inline step at 0x...: X per step` for each inline step that ran.
+- `[step N] write attribution over 1 logic step (probe 2)` then `writes by THREAD: K KiB in R runs:
+  ranges`, once every 1800 steps (single-core only).
+  - Pages: the 4 KiB pages of the MEM2 blocks the battle has written.
+  - Each page goes to the guest thread during whose slice it changed, or to "between threads" (Cemu's
+    host side: the GPU thread, audio, alarms).
+  - Latte runs at the same time, so cross-check with `gpu writes`.
+  - Costs up to ~2 s once (a budget; `ABORTED` if it runs over). `CEMU_SMASH4_ATTRIB=0` turns it off.
+- `heap create kind 1 / 2 / 3 / 4`: frame heaps, unit heaps, user heaps, and default-heap blocks of 512
+  KiB or more (0001 logs only kind 0, the expanded heaps).
+
 How to run it and what to send back: `docs/rollback-phase0.md`, part B.
 
 ## Updating the base

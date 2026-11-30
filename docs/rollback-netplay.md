@@ -274,7 +274,7 @@ re-run from it with corrected inputs:
 
 | thing | where | notes |
 |---|---|---|
-| RNG | `0x105759C0`: 4 x xorshift128 (16 bytes each) | instance 0 = the battle's, instance 1 = the clock-seeded one (menus, our biome / monster picks); `0x024F6BE8(n)` = instance 1 `% n`; the battle code steps instance 0 inline in hundreds of places |
+| RNG | `0x105759C0`: 4 x xorshift128 (16 bytes each) | instance 0 = the battle's, instance 1 = the clock-seeded one (menus, our biome / monster picks, and the battle too: run 1, re-seeded from the clock at each battle start); `0x024F6BE8(n)` = instance 1 `% n`; the battle code steps instance 0 inline in hundreds of places |
 | battle seed | `0x02D87E00(r4 = seed)`: `lis r3, 0x1057; addi r3, r3, 0x59C0; b 0x0337413C` | seeds instance 0 (`0x0337413C`: sead-style init with `0x6C078965`) and re-seeds instance 1 from the clock; called from 4 places (`0x0285BD8C`, `0x02FB82E4`, `0x02FDA3B8`, `0x02FF6A0C`: the match setups of the different modes) with the seed from the match settings |
 | clock seed | `0x033740D8()` | `OSGetTime` -> calendar -> a seed; used by `0x0337413C` and by the instance 1 re-seed `0x0337436C` (called from 6 places) |
 | controller reads | `VPADRead` at `0x03370884` (in `0x03370848`), `KPADReadEx` at `0x03371D84` (in `0x03371CF4`), `HPADRead` at `0x0345867C` (in `0x03458640`) | each function is a virtual method (vtables `0x10199C1C`, `0x10199C94`, `0x101A5B24`); in Cemu all three are host functions (HPADRead has no Cemu implementation). Which thread calls them: probe 2 logs it (phase 0, `pad ...` lines) |
@@ -307,8 +307,8 @@ Replaced by the revised phase plan above.
 
 ### Phase 0 status (2026-11-30)
 
-- **Probe 0001** (`cemu/patches/0001-smash4-rollback-probe.patch`): written and compile-checked. The user already has
-  its Actions build, so part A of `docs/rollback-phase0.md` can run now. Not run yet.
+- **Probe 0001** (`cemu/patches/0001-smash4-rollback-probe.patch`): **run 1 done** (2026-11-30, two matches;
+  "Phase 0 results: run 1" below). The fixed-seed pair (checklist A2 / A3) is still to run.
 - **Probe 2** (`cemu/patches/0002-smash4-rollback-probe2.patch`, on top of 0001; `cemu/README.md` "Probe 2"):
   - What it adds: per battle logic step (HLE at `0x02BF2544`), the host CPU time and emulated cycles of every guest
     thread, from Cemu's scheduler; logic steps per `VPADRead(0)` and per `GX2SwapScanBuffers`; the threads calling the
@@ -318,8 +318,15 @@ Replaced by the revised phase plan above.
   - Checked here: it applies after 0001 at 29f2f1f, also through the workflow's own apply step; all 13 changed files
     compile (g++ syntax check against Cemu's headers). The hook sites' first words were read in four of the modpack's
     executables (all `mflr r0`); the probe also accepts `stwu r1` and a cave's `b` there.
-  - Not done: a full build (no room here) or a run (no Windows, no game). The Actions workflow builds it. Part B of
-    the checklist runs it.
+  - Its first version built on GitHub's Windows runner with MSVC (Actions run 46406230906: apply, configure, build,
+    package and upload all passed). Not run yet.
+  - Revised after run 1 (before anyone ran it):
+    - RNG instance 0 / 1 change counts per step;
+    - a census of who steps RNG instance 1 and who calls the two `OSGetTime` helpers;
+    - write attribution by thread over one logic step every 1800;
+    - frame / unit / user heap and large default-heap block logging.
+
+    The revision is syntax-checked here, and the next push builds it on Windows. Part B of the checklist runs it.
 - **Smash4PC:** ruled out for now (below).
 
 ### Phase 0 decision (2026-11-30): (A), the Cemu patch
@@ -426,6 +433,80 @@ With (B) off the table, the measurements decide whether (A) proceeds as planned,
   design needs rethinking before phase 2.
 - The probe's logic-step hook never fires in a battle (no `[step N]` lines), or the probe crashes the game. The
   probe gets fixed and re-run before anything is decided.
+
+### Phase 0 results: run 1 (0001, 2026-11-30)
+
+**The run.** Ryzen 7 9700X, RTX 3080, Windows 11; Smash 4 USA v304; single-core recompiler; graphic packs at 4K. Two
+matches, DK vs Mario, 1 stock:
+- Battlefield: seed `0x3238434a`, reads 3636-8436, about 80 s;
+- the Minecraft World: seed `0xacd014ad`, reads 9106-12106, about 48 s.
+
+Both seeds came through `0x02FF6A0C` (one of the four match set-ups). The log is the user's; nothing from it is
+checked in.
+
+**Frame time.** 16.6-16.7 ms average in battle. That's the 60 fps cap, so there's no reading of headroom. The maxima
+(up to 100 ms) are loading and 0001's own 1 GiB hash every 10 s. R needs probe 2.
+
+**Determinism sources found.**
+- **RNG instance 1 is battle state.** At each battle start the battle seeding re-seeds it from the clock (`clock seed
+  taken`, caller `0x033741B0`, inside `0x0337413C`). It then changed in 75 of 79 one-second samples (Battlefield) and
+  42 of 48 (Minecraft World), against 19 of 83 in menus.
+  - Phase 1 must force instance 1's seed at the battle start, with the battle seed. `CEMU_SMASH4_CLOCKSEED`
+    already does it for tests.
+  - The snapshot must include all four instances (`0x105759C0`-`0x105759FF`).
+  - A static scan of the code found 93 inline steps of instance 1 (stores into `0x105759D0`-`DF` after `lis
+    0x1057`; 40 of them in `0x0230xxxx`-`0x0239xxxx`) and 13 calls to its helper `0x024F6BE8` (instance 1 % n).
+    Probe 2's census now hooks them all to find which run in battle and on which thread.
+- **Time.** The same reads every frame, menus and battle alike:
+  - about 45 `OSGetTime` per frame through `0x033FB734`, a helper that scales ticks by 32000 / 31250 (to
+    microseconds or similar);
+  - 4 per frame through the NU library's timer object (`0x04AE185C`; the read is the virtual call at `0x04AE1880`);
+  - `OSGetSystemTime` from the sound device code (`0x03699D80`, `DC4`, `0x0369AB20`, `AB68`, `0x0369D404`:
+    nus::DeviceUpdateThread's), and from `0x036F4F8C` / `FD4` once a frame.
+
+  A constant ~45 per frame looks like timing / profiling, but whether battle logic reads any of it is open. Probe 2's
+  census lists the callers of both helpers. A caller in the battle step means the deterministic clock of phase 1 is
+  required, not just nice to have.
+- **Threads at the battle start** (31):
+  - Cafe OS's own;
+  - ResourceSystem (2 reading, 2 dividing, check-modified, compaction);
+  - NU::CommandManager and NU::CPUSkinningManager (`0x04AE1E20`);
+  - `core0_scene_render` (`0x0330218C`);
+  - 3 MultitaskEngine;
+  - GsbResourceManager;
+  - nus::DeviceUpdateThread and nuscFileAsyncRequest;
+  - SaveStorage, NetConnect, nfp_thread, 2 lib::net::SubUpdater, GX2 event callback.
+
+  MultitaskEngine and CPUSkinningManager may run battle-related work off the main thread; probe 2's per-thread times
+  and write attribution will show it.
+
+**Region-set candidates** (64 KiB blocks changed between the 10 s samples during the battles):
+- 27 MB in all for the Battlefield match, 31 MB for the Minecraft World, 39 MB for both.
+- 20 / 27 MB of it changed in every sample.
+- Layout from the executable's sections and the heaps the probe logged.
+
+| range | written in battle | what it is (best reading) | in the snapshot? |
+|---|---|---|---|
+| `.data` / `.bss` `0x102F6C00`-`0x10CFAAD4` | 0.6 MB: `0x10420000`-`0x104A0000`, `0x10550000`-`0x10580000` (the RNGs), `0x10CD0000`-`0x10D00000` | game globals, the RNGs, OS thread objects (`core0_scene_render` at `0x10490C78`) | yes (Brawl Online: every module's .data/.bss) |
+| root heap `0x11039068`-`0x19A00000` (`0x03374518`, at boot) | 8.8-9.4 MB, including a solid 4.3 MB `0x111B0000`-`0x115F0000` (the ResourceSystem thread objects at `0x111B62C0`, NU::CommandManager at `0x115C6E20`, probably with their stacks) and `0x12D10000`-`0x12DC0000` (the battle sub-heap `0x12D2FF80`, `0x1C2000`) | the game's main heap: thread stacks, system objects, battle sub-heaps (8 MB `0x11A78500` and `0x12D2FF80`, made by the NU heap code `0x04A49AC4` at each battle start) | yes, by heap; the thread stacks above the loop are needed anyway |
+| NU heaps `0x19A00000` (2 MB), `0x19C00000` (14 MB) | 0.6 MB | NU middleware (graphics) | probably rendering; decide after attribution |
+| `0x36600000`-`0x42220000` | 11 MB (Battlefield) / 16 MB (Minecraft), much of it only in some samples | no logged heap; the NU::CPUSkinningManager thread object is at `0x3D2B2080`, so at least part is NU's | likely rendering (skinned vertices, effect buffers) that the game rewrites each frame from battle state. Re-runs regenerate it, if so. Probe 2 logs the frame / unit / user heaps and large blocks that would name it |
+| battle heap `0x47E00000`-`0x4BA00000` (60 MB, `0x04A49AC4`, at each battle start and at the results) | 2.2-3.1 MB | battle objects (fighters, items, effects: to confirm) | yes |
+| `0x4BA00000`-`0x4BD60000` | 1.6-1.8 MB | right after the battle heap; unknown | to identify |
+| `0x4E800000`-`0x4E970000` (`nuscFileAsyncRequest` at `0x4E822550`; heap `0x4EB00000` from boot after it) | 1.1-1.4 MB | nus sound | **no**: sound is held and de-duplicated, not rewound (Brawl Online) |
+
+Even the generous set (everything written) is ~40 MB, the size Brawl Online saves in 0.15 ms with dirty granules.
+Plain copies of it should take a few ms on this PC (probe 2's `snapshot timing` measures it). The per-frame dirty set
+decides S.
+
+**What the 0002 build must now confirm** (checklist part B):
+1. R: the `guest threads` time per step, and which threads it's in.
+2. Which of the 93 + 13 instance-1 steps run in battle, and on which thread (`census RNG1`).
+3. Who calls `0x033FB734` and `0x04AE185C` during a battle (`census time helper` / `NU timer`), and whether any
+   caller is battle logic.
+4. Who writes the 4.3 MB block, `0x36600000`-`0x42220000` and `0x4BA00000`+ (`write attribution`), and what
+   allocated them (`heap create kind 1-4`).
+5. Pad threads, steps per pass, Latte's writes, snapshot and 1-frame dirty timings (as before).
 
 ## Risks (known now)
 

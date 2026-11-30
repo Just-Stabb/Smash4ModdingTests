@@ -2,8 +2,10 @@ Smash 4 rollback probe 2 (phase 0 measurements), applied after 0001 at Cemu 29f2
 Adds to smash4_probe.log: host CPU time and emulated cycles per battle logic step for every guest thread, logic steps
 per VPADRead / per GX2SwapScanBuffers, the threads calling the game's VPAD / KPAD / HPAD read wrappers, Latte's writes
 into guest memory, MEM2 snapshot save / restore timings (restored into a scratch copy only) and one-frame dirty pages.
-Off unless 0001's Smash 4 check passes; CEMU_SMASH4_PROBE2_OFF=1 turns only this part off. See cemu/README.md and
-docs/rollback-phase0.md in the Smash4ModdingTests repository.
+After run 1 (0001): RNG instance 0 / 1 changes per step, a census of who steps RNG instance 1 and who calls the two
+OSGetTime helpers, per-thread write attribution over one step, and frame / unit / user heaps and large default-heap
+blocks. Off unless 0001's Smash 4 check passes; CEMU_SMASH4_PROBE2_OFF=1 turns only this part off. See cemu/README.md
+and docs/rollback-phase0.md in the Smash4ModdingTests repository.
 
 diff --git a/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp b/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp
 index de67772..95022ae 100644
@@ -219,6 +221,66 @@ index 60f4c52..fc678e5 100644
  				}
  
  			}
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_MEM.cpp b/src/Cafe/OS/libs/coreinit/coreinit_MEM.cpp
+index 83658f3..4751b24 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_MEM.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_MEM.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/OS/common/OSCommon.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_FG.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_MEM.h"
+@@ -306,6 +307,7 @@ namespace coreinit
+ 	void* MEMCreateUserHeapHandle(void* heapAddress, uint32 heapSize)
+ 	{
+ 		MEMInitHeapBase((MEMHeapBase*)heapAddress, MEMHeapMagic::USER_HEAP, (uint8*)heapAddress + 0x40, (uint8*)heapAddress + heapSize, 0);
++		Smash4Probe::OnHeapCreate(3, memory_getVirtualOffsetFromPointer(heapAddress), heapSize);
+ 		return heapAddress;
+ 	}
+ 
+@@ -478,6 +480,8 @@ namespace coreinit
+ 	void* default_MEMAllocFromDefaultHeapEx(uint32 size, sint32 alignment)
+ 	{
+ 		void* mem = MEMAllocFromExpHeapEx(gDefaultHeap, size, alignment);
++		if (size >= 0x80000 && mem)
++			Smash4Probe::OnHeapCreate(4, memory_getVirtualOffsetFromPointer(mem), size); // a large block from the default heap
+ 		cemuLog_logDebug(LogType::CoreinitMem, "MEMAllocFromDefaultHeap(0x{:08x},{}) Result: 0x{:08x}", size, alignment, memory_getVirtualOffsetFromPointer(mem));
+ 		return mem;
+ 	}
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_MEM_FrmHeap.cpp b/src/Cafe/OS/libs/coreinit/coreinit_MEM_FrmHeap.cpp
+index b33feb4..c636d30 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_MEM_FrmHeap.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_MEM_FrmHeap.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/OS/common/OSCommon.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_MEM.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_MEM_FrmHeap.h"
+@@ -42,6 +43,7 @@ namespace coreinit
+ 		frmHeap->recordedStates = nullptr;
+ 
+ 		MEMHeapTable_Add(frmHeap);
++		Smash4Probe::OnHeapCreate(1, memory_getVirtualOffsetFromPointer(memStart), size);
+ 		return frmHeap;
+ 	}
+ 
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_MEM_UnitHeap.cpp b/src/Cafe/OS/libs/coreinit/coreinit_MEM_UnitHeap.cpp
+index e202df4..7bcd6db 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_MEM_UnitHeap.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_MEM_UnitHeap.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/OS/common/OSCommon.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_MEM.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_MEM_UnitHeap.h"
+@@ -58,6 +59,7 @@ namespace coreinit
+ 		{
+ 			MEMHeapTable_Add((MEMHeapHandle)startAddr);
+ 		}
++		Smash4Probe::OnHeapCreate(2, memory_getVirtualOffsetFromPointer(memStart), heapSize);
+ 
+ 		return (MEMHeapBase*)startAddr;
+ 	}
 diff --git a/src/Cafe/OS/libs/coreinit/coreinit_Thread.cpp b/src/Cafe/OS/libs/coreinit/coreinit_Thread.cpp
 index 9fe4bea..d1c0b47 100644
 --- a/src/Cafe/OS/libs/coreinit/coreinit_Thread.cpp
@@ -262,10 +324,18 @@ index cc07dc5..fc72bef 100644
  	bool isPokken = false;
  
 diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
-index 871a90c..fa42cb4 100644
+index 871a90c..1ce2658 100644
 --- a/src/Cafe/Smash4/Smash4Probe.cpp
 +++ b/src/Cafe/Smash4/Smash4Probe.cpp
-@@ -9,8 +9,10 @@
+@@ -2,6 +2,7 @@
+ #include "Cafe/HW/Espresso/PPCState.h"
+ #include "Cafe/HW/MMU/MMU.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_Thread.h"
++#include "Cafe/OS/RPL/rpl.h"
+ #include "config/ActiveSettings.h"
+ #include "Cafe/Smash4/Smash4Probe.h"
+ 
+@@ -9,8 +10,10 @@
  #include <chrono>
  #include <cstdlib>
  #include <fstream>
@@ -276,7 +346,7 @@ index 871a90c..fa42cb4 100644
  #include <vector>
  
  // What it logs (smash4_probe.log in Cemu's user folder):
-@@ -24,6 +26,19 @@
+@@ -24,6 +27,19 @@
  // - heap creations (start, size, caller).
  // Environment overrides for determinism tests: CEMU_SMASH4_SEED replaces every battle seed,
  // CEMU_SMASH4_CLOCKSEED the clock seed (numbers: decimal or 0x hex).
@@ -296,7 +366,7 @@ index 871a90c..fa42cb4 100644
  
  namespace Smash4Probe
  {
-@@ -49,6 +64,13 @@ namespace Smash4Probe
+@@ -49,6 +65,13 @@ namespace Smash4Probe
  
  	bool IsActive() { return s_active; }
  
@@ -310,7 +380,7 @@ index 871a90c..fa42cb4 100644
  	template<typename... T>
  	static void Log(fmt::format_string<T...> f, T&&... args)
  	{
-@@ -99,6 +121,7 @@ namespace Smash4Probe
+@@ -99,6 +122,7 @@ namespace Smash4Probe
  			s_battleSeedRead = s_padReads ? s_padReads : 1;
  			s_blockHash.clear();
  			LogThreads();
@@ -318,7 +388,7 @@ index 871a90c..fa42cb4 100644
  		}
  		hCPU->gpr[3] = 0x10570000;
  		hCPU->instructionPointer += 4;
-@@ -123,6 +146,7 @@ namespace Smash4Probe
+@@ -123,6 +147,7 @@ namespace Smash4Probe
  
  	static void SampleMemory()
  	{
@@ -326,7 +396,7 @@ index 871a90c..fa42cb4 100644
  		const uint32 base = mmuRange_MEM2.getBase();
  		const uint32 size = mmuRange_MEM2.getSize();
  		const uint32 n = size / BLOCK;
-@@ -154,6 +178,7 @@ namespace Smash4Probe
+@@ -154,6 +179,7 @@ namespace Smash4Probe
  			}
  			Log("[read {}] MEM2 changed: {} KiB in{}", s_padReads, changed * (BLOCK / 1024), ranges);
  		}
@@ -334,7 +404,7 @@ index 871a90c..fa42cb4 100644
  		s_blockHash = std::move(h);
  	}
  
-@@ -187,6 +212,7 @@ namespace Smash4Probe
+@@ -187,6 +213,7 @@ namespace Smash4Probe
  		}
  		if (s_battleSeedRead && s_hashEvery && (s_padReads - s_battleSeedRead) % s_hashEvery == 0)
  			SampleMemory();
@@ -342,7 +412,7 @@ index 871a90c..fa42cb4 100644
  	}
  
  	void OnTimeRead(uint32 kind)
-@@ -209,6 +235,631 @@ namespace Smash4Probe
+@@ -209,6 +236,940 @@ namespace Smash4Probe
  		Log("[read {}] heap create kind {} 0x{:08x} size 0x{:x} (caller 0x{:08x})", s_padReads, kind, start, size, hCPU ? hCPU->spr.LR : 0);
  	}
  
@@ -365,6 +435,15 @@ index 871a90c..fa42cb4 100644
 +	static uint32 s_stepWord = 0;                  // the instructions the HLE opcodes replaced
 +	static uint32 s_padWord[3] = {};
 +	static bool s_stepHooked = false;
++
++	// run-1 additions (defined further down): RNG / time caller census, write attribution, RNG change counts
++	static void Census_Log();
++	static void Census_Reset();
++	static bool Attrib_OnStep(uint32 self);
++	static void Attrib_OnSwitch(uint32 owner);
++	static bool s_attribActive = false;
++	static uint32 s_rngSteps[2] = {};             // logic steps in this line's window in which RNG instance 0 / 1 changed
++	static uint32 s_rngLast[2][4] = {};
 +
 +	static sint64 NowNs()
 +	{
@@ -401,7 +480,9 @@ index 871a90c..fa42cb4 100644
 +	{
 +		return w == 0x7C0802A6                    // mflr r0
 +			|| (w & 0xFFFF0000) == 0x94210000     // stwu r1, d(r1)
-+			|| (w & 0xFC000003) == 0x48000000;    // b target (a cave's hook)
++			|| (w & 0xFC000003) == 0x48000000     // b target (a cave's hook)
++			|| (w & 0xFC1F0000) == 0x3C000000     // lis rD, imm (addis rD, 0, imm)
++			|| ((w >> 26) == 36 && ((w >> 16) & 31) != 0); // stw rS, d(rA)
 +	}
 +
 +	static void RunDisplaced(PPCInterpreter_t* hCPU, uint32 site, uint32 w)
@@ -418,6 +499,16 @@ index 871a90c..fa42cb4 100644
 +			hCPU->gpr[1] = ea;
 +			hCPU->instructionPointer = site + 4;
 +		}
++		else if ((w & 0xFC1F0000) == 0x3C000000)
++		{
++			hCPU->gpr[(w >> 21) & 31] = (w & 0xFFFF) << 16;
++			hCPU->instructionPointer = site + 4;
++		}
++		else if ((w >> 26) == 36)
++		{
++			memory_writeU32(hCPU->gpr[(w >> 16) & 31] + (uint32)(sint32)(sint16)(w & 0xFFFF), hCPU->gpr[(w >> 21) & 31]);
++			hCPU->instructionPointer = site + 4;
++		}
 +		else
 +		{
 +			sint32 off = (sint32)((w & 0x03FFFFFC) << 6) >> 6;
@@ -430,7 +521,7 @@ index 871a90c..fa42cb4 100644
 +		uint32 w = memory_readU32(site);
 +		if (!CanDisplace(w))
 +		{
-+			Log("probe 2: no hook at 0x{:08x} ({}): its first word 0x{:08x} isn't mflr r0 / stwu r1 / b", site, hleName, w);
++			Log("probe 2: no hook at 0x{:08x} ({}): its first word 0x{:08x} isn't mflr r0 / stwu r1 / b / lis", site, hleName, w);
 +			return false;
 +		}
 +		saved = w;
@@ -464,6 +555,8 @@ index 871a90c..fa42cb4 100644
 +	{
 +		if (!s_p2)
 +			return;
++		if (s_attribActive)
++			Attrib_OnSwitch(0);                    // anything written since the last check: between guest threads (host)
 +		t_loaded = thread;
 +		t_loadNs = NowNs();
 +	}
@@ -472,6 +565,13 @@ index 871a90c..fa42cb4 100644
 +	{
 +		if (!s_p2)
 +			return;
++		if (s_attribActive && thread)
++		{
++			sint64 a0 = NowNs();
++			Attrib_OnSwitch(thread);               // written during this thread's slice
++			if (thread == t_loaded)
++				t_loadNs += NowNs() - a0;          // not the thread's own time
++		}
 +		if (!thread || thread != t_loaded)
 +		{
 +			t_loaded = 0;
@@ -811,6 +911,7 @@ index 871a90c..fa42cb4 100644
 +		}
 +		if (!any)
 +			Log("  gpu writes: none into guest memory in these steps");
++		Census_Log();
 +		s_dSteps = 0;
 +		(void)detailNs;
 +	}
@@ -860,6 +961,18 @@ index 871a90c..fa42cb4 100644
 +		s_steps++;
 +		s_stepsSinceRead++;
 +		s_stepsSinceSwap++;
++		for (int k = 0; k < 2; k++)
++		{
++			bool changed = false;
++			for (int w = 0; w < 4; w++)
++			{
++				uint32 v = memory_readU32(RNG_BASE + 16 * k + 4 * w);
++				changed |= v != s_rngLast[k][w];
++				s_rngLast[k][w] = v;
++			}
++			s_rngSteps[k] += changed;
++		}
++		const bool attribStep = Attrib_OnStep(self);
 +		if (s_stepThread != self || s_stepCaller != caller)
 +		{
 +			auto names = ActiveThreadNames();
@@ -874,6 +987,8 @@ index 871a90c..fa42cb4 100644
 +				Log("[step {}] logic steps resume after {:.0f} ms", s_steps, wallNs / 1e6);
 +			s_wWallSum = s_wWallMax = s_wGuestSum = s_wGuestMax = 0;
 +			s_wSteps = s_dSteps = 0;
++			s_rngSteps[0] = s_rngSteps[1] = 0;
++			Census_Reset();
 +			std::fill(std::begin(s_perRead), std::end(s_perRead), 0);
 +			std::fill(std::begin(s_perSwap), std::end(s_perSwap), 0);
 +			s_padCalls.clear();
@@ -893,6 +1008,8 @@ index 871a90c..fa42cb4 100644
 +			}
 +			return;
 +		}
++		if (attribStep)
++			return;                                // a step slowed by the write attribution: not in the averages
 +		s_wWallSum += wallNs;
 +		s_wWallMax = std::max(s_wWallMax, wallNs);
 +		s_wGuestSum += guestNs;
@@ -901,9 +1018,11 @@ index 871a90c..fa42cb4 100644
 +		s_dSteps++;
 +		if (s_wSteps >= STEP_LINE)
 +		{
-+			Log("[step {}] {} steps: wall {:.2f} / {:.2f} ms per step, guest threads {:.2f} / {:.2f} ms (avg / max); steps per VPADRead(0) 0:{} 1:{} 2:{} 3+:{}; per swap 0:{} 1:{} 2:{} 3+:{}",
++			Log("[step {}] {} steps: wall {:.2f} / {:.2f} ms per step, guest threads {:.2f} / {:.2f} ms (avg / max); steps per VPADRead(0) 0:{} 1:{} 2:{} 3+:{}; per swap 0:{} 1:{} 2:{} 3+:{}; rng0 changed in {} steps, rng1 in {}",
 +				s_steps, s_wSteps, s_wWallSum / 1e6 / s_wSteps, s_wWallMax / 1e6, s_wGuestSum / 1e6 / s_wSteps, s_wGuestMax / 1e6,
-+				s_perRead[0], s_perRead[1], s_perRead[2], s_perRead[3], s_perSwap[0], s_perSwap[1], s_perSwap[2], s_perSwap[3]);
++				s_perRead[0], s_perRead[1], s_perRead[2], s_perRead[3], s_perSwap[0], s_perSwap[1], s_perSwap[2], s_perSwap[3],
++				s_rngSteps[0], s_rngSteps[1]);
++			s_rngSteps[0] = s_rngSteps[1] = 0;
 +			s_wWallSum = s_wWallMax = s_wGuestSum = s_wGuestMax = 0;
 +			s_wSteps = 0;
 +			std::fill(std::begin(s_perRead), std::end(s_perRead), 0);
@@ -933,8 +1052,261 @@ index 871a90c..fa42cb4 100644
 +		RunDisplaced(hCPU, PAD_SITES[K], s_padWord[K]);
 +	}
 +
++	// --- run-1 additions: who uses RNG instance 1 and the time helpers during a battle ---
++	// Run 1 (0001) showed RNG instance 1 (0x105759D0, seeded from the clock at every battle start) changing all through
++	// the battle, and ~45 OSGetTime reads per frame from 0x033FB74C. Census sites (an HLE opcode in place of one
++	// instruction, which the handler then runs) count each site's hits per caller (LR) and thread:
++	// - function entries: 0x033FB734 (OSGetTime -> microseconds helper), 0x04AE185C (NU timer read, the 0x04AE1884
++	//   OSGetTime reads), 0x024F6BE8 (RNG instance 1 % n);
++	// - the first store of every inline step of RNG instance 1 found in the code at install (lis 0x1057, then a store
++	//   into 0x105759D0-0x105759DF within 40 instructions).
++	enum CensusKind : uint8 { CENSUS_ENTRY, CENSUS_RNG1 };
++	struct CensusSite
++	{
++		uint32 addr = 0, word = 0;
++		CensusKind kind = CENSUS_ENTRY;
++		const char* name = "";
++	};
++	static std::map<uint32, CensusSite> s_census;          // by address
++	static std::mutex s_cmutex;
++	static std::map<std::pair<uint32, uint64>, uint64> s_censusHits; // (site, caller << 32 | thread) -> hits
++	static const std::pair<uint32, const char*> CENSUS_ENTRIES[] = {
++		{ 0x033FB734, "time helper (OSGetTime, 0x033FB74C)" },
++		{ 0x04AE185C, "NU timer (OSGetTime, 0x04AE1884)" },
++		{ 0x024F6BE8, "RNG1 % n" },
++	};
++
++	static void HLE_Site(PPCInterpreter_t* hCPU)
++	{
++		const uint32 ip = hCPU->instructionPointer;
++		auto it = s_census.find(ip);
++		if (it == s_census.end())
++		{
++			// can't happen: every site written is in the map; stop rather than run on
++			cemuLog_log(LogType::Force, "Smash 4 probe: unknown HLE site 0x{:08x}", ip);
++			cemu_assert(false);
++			return;
++		}
++		if (s_p2 && s_steps)
++		{
++			std::unique_lock _c(s_cmutex);
++			s_censusHits[{ ip, ((uint64)hCPU->spr.LR << 32) | CurThread() }]++;
++		}
++		RunDisplaced(hCPU, ip, it->second.word);
++	}
++
++	static void Census_Reset()
++	{
++		std::unique_lock _c(s_cmutex);
++		s_censusHits.clear();
++	}
++
++	static void Census_Log()
++	{
++		std::map<std::pair<uint32, uint64>, uint64> hits;
++		{
++			std::unique_lock _c(s_cmutex);
++			hits.swap(s_censusHits);
++		}
++		auto names = ActiveThreadNames();
++		// entries: callers; RNG1 inline sites: the sites that ran
++		std::map<uint32, uint64> rngSites;
++		std::map<uint32, std::string> rngThreads;
++		for (auto& [key, n] : hits)
++		{
++			const CensusSite& site = s_census[key.first];
++			const uint32 caller = (uint32)(key.second >> 32), thread = (uint32)key.second;
++			if (site.kind == CENSUS_ENTRY)
++				Log("  census {} 0x{:08x}: {:.2f} per step from caller 0x{:08x} on {}", site.name, site.addr, (double)n / std::max<uint32>(s_dSteps, 1),
++					caller, ThreadLabel(names, thread));
++			else
++			{
++				rngSites[site.addr] += n;
++				rngThreads[site.addr] = ThreadLabel(names, thread);
++			}
++		}
++		if (rngSites.empty())
++			Log("  census RNG1 inline steps: none ran in these steps");
++		for (auto& [addr, n] : rngSites)
++			Log("  census RNG1 inline step at 0x{:08x}: {:.2f} per step (last on {})", addr, (double)n / std::max<uint32>(s_dSteps, 1), rngThreads[addr]);
++	}
++
++	static void InstallCensus()
++	{
++		s_census.clear();
++		const uint32 hle = (1 << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "site");
++		auto add = [&](uint32 addr, CensusKind kind, const char* name) {
++			uint32 w = memory_readU32(addr);
++			if (!CanDisplace(w) || s_census.count(addr))
++				return false;
++			s_census[addr] = CensusSite{ addr, w, kind, name };
++			memory_writeU32(addr, hle);
++			return true;
++		};
++		uint32 entries = 0;
++		for (auto& [addr, name] : CENSUS_ENTRIES)
++			entries += add(addr, CENSUS_ENTRY, name);
++		// inline steps of RNG instance 1
++		// the vanilla code only (it ends at 0x04B77E1C): the grown region also holds data, and the caves use 0x024F6BE8
++		const uint32 begin = 0x02000000, end = std::min<uint32>(RPLLoader_GetMaxCodeOffset(), 0x04B78000);
++		uint32 found = 0, hooked = 0, lastSite = 0;
++		for (uint32 a = begin; a + 4 <= end; a += 4)
++		{
++			uint32 w = memory_readU32(a);
++			if ((w & 0xFC1FFFFF) != 0x3C001057)
++				continue;
++			sint64 regs[32];
++			std::fill(std::begin(regs), std::end(regs), -1);
++			regs[(w >> 21) & 31] = 0x10570000;
++			for (uint32 b = a + 4; b < a + 4 + 40 * 4 && b + 4 <= end; b += 4)
++			{
++				uint32 v = memory_readU32(b);
++				uint32 op = v >> 26, rd = (v >> 21) & 31, ra = (v >> 16) & 31;
++				sint32 simm = (sint16)(v & 0xFFFF);
++				bool store = op == 36 || op == 37 || op == 38 || op == 39 || op == 44 || op == 45;
++				if (op == 14 && ra != 0 && regs[ra] >= 0)
++				{
++					regs[rd] = regs[ra] + simm;
++					continue;
++				}
++				if (store && ra != 0 && regs[ra] >= 0)
++				{
++					uint32 ea = (uint32)(regs[ra] + simm);
++					if (ea >= RNG_BASE + 16 && ea < RNG_BASE + 32 && b > lastSite + 0x40)
++					{
++						found++;
++						lastSite = b;
++						hooked += add(b, CENSUS_RNG1, "RNG1 inline step");
++						break;
++					}
++					continue;
++				}
++				if ((op == 18 && (v & 1)) || v == 0x4E800020)
++					break;
++				if (!store)
++					regs[rd] = -1;
++			}
++		}
++		Log("probe 2 census: {} of {} function hooks; RNG instance 1 inline steps found {}, hooked {} (code 0x{:08x}-0x{:08x})",
++			entries, (uint32)std::size(CENSUS_ENTRIES), found, hooked, begin, end);
++	}
++
++	// --- write attribution: which thread writes which pages, over one logic step every ATTRIB_EVERY steps ---
++	// Pages: the 4 KiB pages of the MEM2 blocks the battle has written (0001's samples). A copy is compared with the
++	// game's memory whenever the scheduler stores a guest thread (pages that changed during its slice) and loads one
++	// (pages that changed in between: Cemu's GPU thread, audio, alarms). Latte runs on its own host thread at the
++	// same time, so a thread's pages can include Latte's writes; the "gpu writes" lines tell them apart.
++	constexpr uint32 ATTRIB_EVERY = 1800;
++	constexpr sint64 ATTRIB_BUDGET_NS = 2'000'000'000;
++	static bool s_attribOn = true;
++	static std::mutex s_amutex;
++	static std::vector<uint8> s_attribCopy;
++	static std::vector<uint32> s_attribPages;
++	static std::map<uint32, std::vector<uint32>> s_attribOwner; // owner (thread, 0 = between threads) -> page indices
++	static uint64 s_attribStep = 0, s_attribNextStep = 0;
++	static sint64 s_attribNs = 0;
++	static uint32 s_attribChecks = 0;
++	static bool s_attribAborted = false;
++
++	static void Attrib_Compare(uint32 owner)
++	{
++		sint64 t0 = NowNs();
++		for (size_t i = 0; i < s_attribPages.size(); i++)
++		{
++			uint8* live = memory_base + s_attribPages[i];
++			uint8* copy = s_attribCopy.data() + i * PAGE;
++			if (memcmp(live, copy, PAGE) != 0)
++			{
++				memcpy(copy, live, PAGE);
++				s_attribOwner[owner].push_back((uint32)i);
++			}
++		}
++		s_attribChecks++;
++		s_attribNs += NowNs() - t0;
++		if (s_attribNs > ATTRIB_BUDGET_NS)
++		{
++			s_attribAborted = true;
++			s_attribActive = false;
++		}
++	}
++
++	static void Attrib_OnSwitch(uint32 owner)
++	{
++		std::unique_lock _a(s_amutex);
++		if (s_attribActive)
++			Attrib_Compare(owner);
++	}
++
++	static void Attrib_Report(uint32 self)
++	{
++		auto names = ActiveThreadNames();
++		Log("[step {}] write attribution over 1 logic step (probe 2): {} pages watched, {} checks, {:.0f} ms{}", s_steps, s_attribPages.size(),
++			s_attribChecks, s_attribNs / 1e6, s_attribAborted ? " (ABORTED: over the time budget, partial)" : "");
++		for (auto& [owner, pages] : s_attribOwner)
++		{
++			std::sort(pages.begin(), pages.end());
++			pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
++			std::string ranges;
++			uint32 runs = 0;
++			for (size_t i = 0; i < pages.size();)
++			{
++				size_t j = i + 1;
++				while (j < pages.size() && s_attribPages[pages[j]] == s_attribPages[pages[j - 1]] + PAGE)
++					j++;
++				if (runs++ < 40)
++					ranges += fmt::format(" {:08x}-{:08x}", s_attribPages[pages[i]], s_attribPages[pages[j - 1]] + PAGE - 1);
++				i = j;
++			}
++			if (runs > 40)
++				ranges += fmt::format(" (+{} more)", runs - 40);
++			Log("  writes by {}: {} KiB in {} runs:{}", owner ? ThreadLabel(names, owner) : std::string("between threads (Cemu host: GPU thread, audio, alarms)"),
++				pages.size() * (PAGE / 1024), runs, ranges);
++		}
++		(void)self;
++	}
++
++	// from the logic step (under s_mutex): start one attribution step, or finish it (returns true then: the step
++	// that just ended was slowed by it)
++	static bool Attrib_OnStep(uint32 self)
++	{
++		std::unique_lock _a(s_amutex);
++		if (s_attribActive || s_attribAborted)
++		{
++			if (s_attribActive)
++				Attrib_Compare(self);              // the rest of the running thread's slice
++			s_attribActive = false;
++			Attrib_Report(self);
++			s_attribAborted = false;
++			s_attribOwner.clear();
++			s_attribCopy.clear();
++			s_attribCopy.shrink_to_fit();
++			return true;
++		}
++		if (!s_attribOn || ActiveSettings::GetCPUMode() != CPUMode::SinglecoreRecompiler || s_pageAddr.empty())
++			return false;
++		if (!s_attribNextStep)
++			s_attribNextStep = s_steps + ATTRIB_EVERY / 2;
++		if (s_steps < s_attribNextStep)
++			return false;
++		s_attribNextStep = s_steps + ATTRIB_EVERY;
++		s_attribPages = s_pageAddr;
++		const size_t cap = ((size_t)64 << 20) / PAGE;
++		if (s_attribPages.size() > cap)
++			s_attribPages.resize(cap);
++		s_attribCopy.resize(s_attribPages.size() * PAGE);
++		for (size_t i = 0; i < s_attribPages.size(); i++)
++			memcpy(s_attribCopy.data() + i * PAGE, memory_base + s_attribPages[i], PAGE);
++		s_attribOwner.clear();
++		s_attribNs = 0;
++		s_attribChecks = 0;
++		s_attribStep = s_steps;
++		s_attribActive = true;
++		return false;
++	}
++
 +	static void RegisterProbe2HLE()
 +	{
++		osLib_addFunction("smash4probe", "site", HLE_Site);
 +		osLib_addFunction("smash4probe", "logicStep", HLE_StepEntry);
 +		osLib_addFunction("smash4probe", PAD_HLE[0], HLE_PadEntry<0>);
 +		osLib_addFunction("smash4probe", PAD_HLE[1], HLE_PadEntry<1>);
@@ -959,6 +1331,10 @@ index 871a90c..fa42cb4 100644
 +		s_stepThread = s_stepCaller = 0;
 +		s_wSteps = s_dSteps = 0;
 +		s_tstats.clear();
++		if (ParseEnv("CEMU_SMASH4_ATTRIB", v))
++			s_attribOn = v != 0;
++		s_attribActive = s_attribAborted = false;
++		s_attribNextStep = 0;
 +		s_stepHooked = HookEntry(STEP_SITE, s_stepWord, "logicStep");
 +		bool padHooked[3];
 +		for (int k = 0; k < 3; k++)
@@ -969,12 +1345,15 @@ index 871a90c..fa42cb4 100644
 +			PAD_SITES[2], padHooked[2] ? "on" : "OFF", s_snapOn ? "on" : "off", s_snapMax >> 20,
 +			ActiveSettings::GetCPUMode() == CPUMode::SinglecoreRecompiler ? "single-core recompiler" :
 +			ActiveSettings::GetCPUMode() == CPUMode::MulticoreRecompiler ? "MULTI-CORE recompiler (set single-core: the per-thread times assume it)" : "single-core interpreter (slow: set the recompiler)");
++		InstallCensus();
++		Log("probe 2 write attribution: {} (one logic step every {} steps, single-core only; CEMU_SMASH4_ATTRIB=0 turns it off)",
++			s_attribOn ? "on" : "off", ATTRIB_EVERY);
 +	}
 +
  	static bool Matches(uint32 addr, const uint32 (&words)[2])
  	{
  		return memory_readU32(addr) == words[0] && memory_readU32(addr + 4) == words[1];
-@@ -234,6 +885,7 @@ namespace Smash4Probe
+@@ -234,6 +1195,7 @@ namespace Smash4Probe
  		s_active = true;
  		Log("Smash 4 probe installed: battle seed hook 0x{:08x}, clock seed hook 0x{:08x}, MEM2 0x{:08x}+0x{:x}, hash every {} reads",
  			SEED_SITE, CLOCKSEED_SITE, mmuRange_MEM2.getBase(), mmuRange_MEM2.getSize(), s_hashEvery);
@@ -982,20 +1361,22 @@ index 871a90c..fa42cb4 100644
  	}
  }
  
-@@ -241,4 +893,5 @@ RunAtCemuBoot _loadSmash4Probe([]()
+@@ -241,4 +1203,5 @@ RunAtCemuBoot _loadSmash4Probe([]()
  	{
  		osLib_addFunction("smash4probe", "battleSeed", Smash4Probe::HLE_BattleSeed);
  		osLib_addFunction("smash4probe", "clockSeed", Smash4Probe::HLE_ClockSeed);
 +		Smash4Probe::RegisterProbe2HLE();
  	});
 diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
-index eb8c1b2..2345ba1 100644
+index eb8c1b2..c87c7f6 100644
 --- a/src/Cafe/Smash4/Smash4Probe.h
 +++ b/src/Cafe/Smash4/Smash4Probe.h
-@@ -10,4 +10,30 @@ namespace Smash4Probe
+@@ -9,5 +9,31 @@ namespace Smash4Probe
+ 	bool IsActive();
  	void OnPadRead(uint32 channel);   // VPADRead entry: the game's per-frame input read
  	void OnTimeRead(uint32 kind);     // OSGetTime / OSGetSystemTime / OSGetTick / OSGetSystemTick
- 	void OnHeapCreate(uint32 kind, uint32 start, uint32 size);
+-	void OnHeapCreate(uint32 kind, uint32 start, uint32 size);
++	void OnHeapCreate(uint32 kind, uint32 start, uint32 size); // kind 0 expanded heap (0001); 0002: 1 frame, 2 unit, 3 user heap, 4 default-heap block >= 512 KiB
 +
 +	// probe 2 (patch 0002, phase 0 measurements; CEMU_SMASH4_PROBE2_OFF=1 turns only these off)
 +	void OnThreadLoad(uint32 thread);  // the scheduler gives a guest thread (OSThread_t MPTR) the host CPU
