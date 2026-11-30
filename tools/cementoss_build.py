@@ -523,6 +523,9 @@ def block_polys(mesh, spec, k, tmpl, tex_ids, tex=None, turn=None, xs=1.0, ys=1.
     elif turn == 'y':
         pos[0] = pos[0] * [-1.0, 1.0, -1.0]
         nrm[0] = nrm[0] * [-1.0, 1.0, -1.0]
+    elif turn == 'q':                    # v3.1.1: a quarter turn about Y (its length from model Z onto model X)
+        pos[0] = pos[0][:, [2, 1, 0]] * [1.0, 1.0, -1.0]
+        nrm[0] = nrm[0][:, [2, 1, 0]] * [1.0, 1.0, -1.0]
     nrm[0] = nrm[0] / np.maximum(np.linalg.norm(nrm[0], axis=1, keepdims=True), 1e-9)
     tri = wind_out(pos[0], nrm[0], g, tri, grow_dirs(grow, turn))
     uv = [mesh['uv'] * [un, vn]]
@@ -608,12 +611,49 @@ def cement_textures(tex, fx, keyed=True, crack=None, levels_cut=True):
 # rising STAIRS_DEG from the article's origin along its +Z (its facing), STAIRS_DS apart along the line; each step a
 # block of MHUR's slab mesh (SM_ef_Ch101_wall_02, the cement look: no new art) scaled to its tread (run along Z,
 # STAIRS_W across), its top through the line at the tread's middle (feet on the line stand on the treads), STAIRS_DROP
-# deep so the blocks overlap into one flight
+# deep so the blocks overlap into one flight.
+# v3.1.1 (the user: "the stairs look really 2 dimensional"): v3.1 squashed the 500 x 500 x 50 cm slab to 18 x 4.2 x 6
+# with its smooth corner normals (every vertex (0.88, 0.34, 0.34)-like) divided by the target sizes instead of the
+# scale factors: a side face's normals pointed mostly along the run and its corners swung 45 degrees, so each block
+# shaded as one smooth blob and the flight's camera-facing sides as one flat sawtooth; its UVs were the slab's own,
+# squeezed (a side face showed a 0.5 x 0.025 strip of the texture over 4.2 x 6 units: streaks) and the same on every
+# step. Now each step is the slab mesh re-cut to the step (its 2.5 cm chamfer kept at his scale, MHUR_K: not squashed
+# with the block), flat-shaded (each face its own normal: the tread, the riser, the sides and the chamfers lit apart),
+# the cement texture box-mapped per face at the slab block's own density (MHUR's tiling (2, 1) over 500 cm), each step
+# its own offset into it; STAIRS_W the slab block's depth (500 cm at his scale: v3.1 18).
 STAIRS_N = 24
 STAIRS_DEG = 40.0
 STAIRS_DS = 5.5
-STAIRS_W = 18.0
+STAIRS_W = 500.0 * MHUR_K               # 65.2 (v3.1: 18)
 STAIRS_DROP = 6.0
+
+
+
+def step_mesh(mesh, lo, hi):
+    """MHUR's slab mesh re-cut to the box lo - hi (model x, y, z): each point at its side's face, its chamfer kept at
+    his scale (the mesh's model axes: x = UE x, y = UE z (its thickness), z = UE y); flat triangles (3 vertices
+    each), wound counter-clockwise from outside, with their face normals"""
+    P = mesh['pts']
+    ue = np.stack([P[:, 0], P[:, 2], P[:, 1]], 1)                  # model x, y, z
+    half_ue = np.abs(ue).max(0)
+    c, half = (lo + hi) / 2.0, (hi - lo) / 2.0
+    pts = c + np.sign(ue) * (half - (half_ue - np.abs(ue)) * MHUR_K)    # the chamfer (2.5 cm) at his scale
+    tri = mesh['wp'][mesh['faces']]                                  # faces -> point indices
+    v = pts[tri]                                                     # (n, 3, 3)
+    fn = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+    out = ((v.mean(1) - c) * fn).sum(1) < 0
+    v[out] = v[out][:, [0, 2, 1]]
+    fn[out] = -fn[out]
+    fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-9)
+    return v.reshape(-1, 3), np.repeat(fn, 3, 0)
+
+
+def box_uv(pos, nrm, du, dv, off):
+    """the texture projected along each face's main axis at du / dv repeats a unit (u along the step's x or z, v down)"""
+    ax = np.abs(nrm).argmax(1)
+    u = np.where(ax == 0, pos[:, 2], pos[:, 0])
+    v = np.where(ax == 1, pos[:, 2], -pos[:, 1])
+    return np.stack([u * du + off[0], v * dv + off[1]], 1)
 
 
 def stairs_polys(mesh, tmpl, tex_ids, first_bone):
@@ -621,25 +661,15 @@ def stairs_polys(mesh, tmpl, tex_ids, first_bone):
     import ultimate_fighter as UF
     run = STAIRS_DS * math.cos(math.radians(STAIRS_DEG))
     rise = STAIRS_DS * math.sin(math.radians(STAIRS_DEG))
-    wedges = mesh['wp']
-    P = mesh['pts'][wedges]
-    N = mesh['nrm'][wedges] if mesh['nrm'] is not None else np.tile([0, 0, 1.0], (len(wedges), 1))
-    lo, hi = P.min(0), P.max(0)
-    u = (P - lo) / np.maximum(hi - lo, 1e-9)      # 0 - 1 in the mesh's box (UE x, y across, z its 50 cm thickness)
-    tri0 = mesh['faces'][:, [0, 2, 1]]
     _col, _ch, (un, vn), _n = CEMENT[0]
+    du, dv = un / (500.0 * MHUR_K), vn / (500.0 * MHUR_K)          # the slab block's own texel density
     out = []
     for k in range(STAIRS_N):
-        x = (u[:, 0] - 0.5) * STAIRS_W
-        z = k * run + u[:, 1] * run
         top = (k + 0.5) * rise
-        y = top - (1.0 - u[:, 2]) * STAIRS_DROP
-        pos = np.stack([x, y, z], 1)
-        sc = np.array([STAIRS_W, run, STAIRS_DROP])
-        nrm = np.stack([N[:, 0] / sc[0], N[:, 2] / sc[2], N[:, 1] / sc[1]], 1)
-        nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)
-        # every triangle counter-clockwise seen from its normals' side (NUD front faces), as wind_out does
-        tri = wind_out(pos, nrm, np.zeros(len(pos)), tri0, ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)), length=0.0)
+        lo = np.array([-STAIRS_W / 2, top - STAIRS_DROP, k * run])
+        hi = np.array([STAIRS_W / 2, top, (k + 1) * run])
+        pos, nrm = step_mesh(mesh, lo, hi)
+        off = ((k * 0.381966) % 1.0, (k * 0.618034) % 1.0)            # each step its own part of the texture
         p = nud.Polygon()
         p.pos, p.nrm = pos, nrm
         tn = np.cross(nrm, [0.0, 1.0, 0.0])
@@ -652,9 +682,9 @@ def stairs_polys(mesh, tmpl, tex_ids, first_bone):
         bi[:, 0] = first_bone + k
         bw[:, 0] = 255
         p.bones, p.weights = bi, bw
-        p.uvs = [mesh['uv'] * [un, vn] * 0.25]
+        p.uvs = [box_uv(pos, nrm, du, dv, off)]
         p.col = np.full((len(pos), 4), UF.WHITE)
-        p.idx = tri.ravel()
+        p.idx = np.arange(len(pos))
         m = tmpl['opaque'].copy()
         m.textures[0]['hash'], m.textures[1]['hash'] = tex_ids[0]
         for tt in m.textures[:2]:
@@ -747,6 +777,14 @@ def articles(a):
                 fx_, fy_ = (SLAB_XY, SLAB_Z) if art == 'cemslab' else ((1.0,) * 3, (1.0,) * 3)
                 polys = [block_polys(mesh, spec, c * 3 + k, tmpl, ids, tex=k + 3 * c, xs=fx_[k], ys=fy_[k])
                          for c in (0, 1) for k in range(1)]     # v2.8 (no levels): L1's variant only
+                if art == 'cemwall':
+                    # v3.1.1 (the user: "beta's wall into the Z axis ... look like they do not connect"): a section
+                    # in a run in / out of the screen is turned along it: the L2 slot (variant 1, its cracked copy 4,
+                    # motion 1), freed by the level cut, holds L1's section turned a quarter about Y (its 26.9 length
+                    # across the stage plane, its 15.1 depth along it). An article can't be turned after it is made
+                    # (0x2717 did nothing in game: v2.4), so the turn is in the model
+                    polys += [block_polys(mesh, spec, c * 3 + 1, tmpl, ids, tex=3 * c, turn='q')
+                              for c in (0, 1)]
                 motions = [art_motion(head, names, {k, k + 3}) for k in (0, 1, 2, 0)]
                 if art == 'cemslab':
                     # v3.1: the up special's stairs on the slab's freed L2 slot (motion 1): STAIRS_N steps of MHUR's

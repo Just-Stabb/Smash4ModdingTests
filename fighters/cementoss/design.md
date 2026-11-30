@@ -105,7 +105,7 @@ website; the user may give others later).
   14 s, starting when the move ends. He can act out of it quickly. Body animation: his special action
   (`sp000_SpecialAction0`) to START the stairs (the user); while he rides them, his walk (default). Defaults until the user says otherwise: stairs at 40 degrees; built and ridden at about
   his walk speed; at most 2 s of building; they stay 3 s after; usable in the air too (the stairs start under his
-  feet); the cooldown shown on his skill HUD with MHUR's special-action icon (`T_ui_SpecialSkill_Ch101`); the steps'
+  feet); the cooldown shown on his skill HUD with MHUR's special-action icon (`T_ui_SpecialSkill_Ch101`); the steps 65 deep into the screen (the slab's depth, v3.1.1); the steps'
   look reuses his MHUR cement meshes (no new art).
 - **Special action** (`sp000_SpecialAction0`, icon `T_ui_SpecialSkill_Ch101`): unused for now.
 

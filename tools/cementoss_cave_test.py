@@ -617,6 +617,20 @@ def hud_checks(e, syms, ue, var):
     e.stub(0x032CCC44, lambda e_: calls.append(('goto', e_.r(3), e_.r(4))))
     e.stub(0x032CDF80, lambda e_: calls.append(('colour', e_.r(3), tuple(e_.mu.mem_read(e_.r(4), 4)))))
     e.setw(0x102FCAA4, e.alloc(0x40, b'\0'))
+    # v3.1.1: the fade's game calls: the fighter's position (0x02E4FB54(&pos, FM, entry, -1): pos.x = the entry) and the
+    # projection (0x03024C84(&x, &y, &pos, ...): the screen point the test gives that entry; default far off)
+    screen = {}
+
+    def pos_of(e_):
+        e_.mu.mem_write(e_.r(3), struct.pack('>3f', float(e_.r(5)), 0.0, 0.0))
+
+    def project(e_):
+        ent = int(struct.unpack('>f', bytes(e_.mu.mem_read(e_.r(5), 4)))[0])
+        x, y = screen.get(ent, (5000, 5000))
+        e_.mu.mem_write(e_.r(3), struct.pack('>i', x))
+        e_.mu.mem_write(e_.r(4), struct.pack('>i', y))
+    e.stub(0x02E4FB54, pos_of)
+    e.stub(0x03024C84, project)
     clip = lambda: e.alloc(0x100, b'\0')                  # noqa: E731
     panel = e.alloc(0xC0 + 0x30C0 * 8, b'\0')
     fm = e.alloc(0x100, b'\0')
@@ -628,6 +642,7 @@ def hud_checks(e, syms, ue, var):
         e.mu.mem_write(slot, struct.pack('>h', i))
         e.mu.mem_write(slot + 8, struct.pack('>h', 0))
         e.mu.mem_write(slot + 0xA, bytes([kind]))
+        e.mu.mem_write(slot + 0x250, struct.pack('>f', 1.0))      # the panel's fade: shown (the game's start)
         root = clip()
         e.setw(slot + 0x5C, root)
         fe = e.alloc(0x2000, b'\0')
@@ -675,6 +690,85 @@ def hud_checks(e, syms, ue, var):
     e.call(syms['cem_panel'], panel, count=2000000)
     check('hud panel: the next frame sends the same frames again (14 gotos: the clips may have been rebuilt)',
           sorted((c[1], c[2]) for c in calls[n:] if c[0] == 'goto'), sorted(want.items()))
+    fade_checks(e, syms, panel, named, calls, screen)
+
+
+def fade_checks(e, syms, panel, named, calls, screen):
+    """v3.1.1 (cem10): the column fades as the game fades a damage panel (cem_fade_step): a fighter projected inside the
+    column's screen rect (cemhud_mc's world matrix x COL_BOX) eases its alpha from 75 to 75 x 0.2 at (1 - 0.2) / 10 a
+    frame (damage_info_param's min / frames, here written where the game's struct has them), back when it leaves; the
+    off-screen bubbles' rects too; the panel's own fade (slot +0x250) followed, the lower of the two (no double fade)"""
+    hud = named[(0, 'hud')]
+    e.mu.mem_write(0x10576970 + 0x2E8, struct.pack('>ff', 0.2, 10.0))
+    # cemhud_mc's world matrix: scale 0.5, at (300, 800): the rect x 225 - 385, y 666.75 - 877.25
+    e.mu.mem_write(hud + 0x5C, struct.pack('>6f', 0.5, 0.0, 0.0, 0.5, 300.0, 800.0))
+    slot0 = panel + 0xC0
+
+    def frame():
+        n = len(calls)
+        e.call(syms['cem_panel'], panel, count=2000000)
+        got = [c[2][0] for c in calls[n:] if c[0] == 'colour' and c[1] == hud]
+        return got[-1] if got else None
+    frame()
+    rect = list(struct.unpack('>4f', bytes(e.mu.mem_read(syms['cem_fade_rect'], 16))))
+    check('fade: the column\'s screen rect from cemhud_mc\'s world matrix (x0, x1, y0, y1)', rect,
+          [225.0, 385.0, 666.75, 877.25], 1e-3)
+    screen[1] = (100, 300)                                  # the Mario slot's fighter: far from it
+    screen[0] = (1500, 900)
+    check('fade: nobody in the rect -> 75 (full)', frame(), 75)
+    screen[1] = (300, 700)                                  # inside
+    got = [frame() for _ in range(12)]
+    want = [int(75 * (1 - 0.08 * k) + 0.5) for k in range(1, 11)] + [15, 15]
+    check('fade: a fighter inside -> 0.08 a frame down to 0.2 (75 -> 15 over 10 frames, then held)', got, want)
+    check('fade: cem_fade_in set', e.w(syms['cem_fade_in']), 1)
+    screen[1] = (386, 700)                                  # just right of the rect: outside
+    got = [frame() for _ in range(11)]
+    check('fade: out of it -> back up 0.08 a frame to 75', got, [int(75 * (0.2 + 0.08 * k) + 0.5) for k in range(1, 11)]
+          + [75])
+    screen[1] = (385, 877)                                  # on the rect's corner: inside (inclusive, as 0x03094F28)
+    check('fade: on the rect\'s edge counts (inclusive)', frame(), 69)
+    screen[1] = (100, 300)
+    frame()
+    check('fade: his own fighter counts too (the game tests every player, his own panel included)',
+          (screen.__setitem__(0, (230, 870)), frame())[1], 69)
+    screen[0] = (1500, 900)
+    frame()
+    # the panel's own fade followed: slot +0x250 = 0.5 -> 37.5 (38), the lower one, not the product
+    e.mu.mem_write(slot0 + 0x250, struct.pack('>f', 0.5))
+    check('fade: the panel faded (0.5) -> the column with it, 75 x 0.5', frame(), 38)
+    screen[1] = (300, 700)
+    got = [frame() for _ in range(10)]
+    check('fade: both: the lower of the two (no double fade: never under 75 x 0.2)', got,
+          [38] * 6 + [33, 27, 21, 15])
+    e.mu.mem_write(slot0 + 0x250, struct.pack('>f', 1.0))
+    screen[1] = (100, 300)
+    for _ in range(12):
+        frame()
+    # an off-screen bubble (the game's second test): gadget [[panel] + 0x75C], player 3's at +0xC0 + 0x740 x 3
+    owner = e.alloc(0x800, b'\0')
+    g = e.alloc(0xC0 + 0x740 * 8, b'\0')
+    e.setw(panel, owner)
+    e.setw(owner + 0x75C, g)
+    b = g + 0xC0 + 0x740 * 3
+    e.mu.mem_write(b, b'\1')
+    e.mu.mem_write(b + 0x6F0, struct.pack('>4f', 370.0, 470.0, 600.0, 700.0))   # overlaps the rect's top right
+    check('fade: an off-screen bubble over the column fades it too', frame(), 69)
+    e.mu.mem_write(b + 0x710, b'\1')
+    check('fade: a bubble flagged off (+0x710) does not', frame(), 75)
+    e.mu.mem_write(b + 0x710, b'\0')
+    e.mu.mem_write(b + 0x6F0, struct.pack('>4f', 385.0, 470.0, 600.0, 700.0))   # touching only: no overlap (strict)
+    check('fade: a bubble only touching the rect does not (strict overlap, as 0x03094ED8)', frame(), 75)
+    e.mu.mem_write(b, b'\0')
+    # a new fighter in the slot (a new WorkModule): shown again at once
+    screen[1] = (300, 700)
+    for _ in range(10):
+        frame()
+    screen[1] = (100, 300)
+    acc = e.w(e.w(e.w(e.w(0x102F7024) + 0x24) + 0xDC0) + 0xC)
+    e.setw(acc + 0x28, e.alloc(0x40, b'\0'))
+    check('fade: a new fighter in his slot starts shown (75, then the steps)', frame(), 75)
+    check('fade: the Mario slot\'s clips still untouched', [c for c in calls if c[1] in [v for k, v in named.items()
+                                                                                     if k[0] == 1]], [])
 
 
 if __name__ == '__main__':

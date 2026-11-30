@@ -923,8 +923,44 @@ def v2_tests(path, check):
     check(d == [1, 1, 1] and len(g.spawns) == 4, 'beta: holding forward builds forward on the stage (no Z first)')
     vm, g, d = beta([(0.0, 1.0, 1), (-1.0, 0.0, 1), (-1.0, 0.0, 1)])
     zs = [round(((int(s_[4]) // 512) % 1024 - 200) * 0.5, 1) for s_ in g.spawns]
-    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -24.0, -24.0, -24.0],
-          'beta: up -> a section into the screen, then left after the Z turn (behind the start allowed): z %s' % zs)
+    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -19.5, -24.0, -24.0],
+          'beta: up -> a section into the screen, then left after the Z turn (behind the start allowed): z %s (v3.1.1: '
+          'the Z run drawn 4.5 back toward its corner, -24.06 + 4.5)' % zs)
+    # v3.1.1 (the user: "Beta's wall into the Z axis and sometimes X look like they do not connect"): every pair of
+    # consecutive sections meets, each steering case: a section along the stage (direction 1 / 2) is 26.91 along X by
+    # 15.05 deep (SM_ef_Ch101_wall_00 330 x 184.5 cm at 0.13048 x 0.625), one in a run in / out of the screen (3 / 4)
+    # the same turned (cemwall's variant 1); their footprints (X, Z) overlap by at least 1 on the axis they join along and
+    # cover each other across it
+    sec_l, sec_d = 330 * 0.13048 * 0.625, 184.5 * 0.13048 * 0.625
+
+    def foot(sp):
+        dr = int(sp[4]) % 8
+        z = ((int(sp[4]) // 512) % 1024 - 200) * 0.5
+        hx, hz = (sec_d / 2, sec_l / 2) if dr in (3, 4) else (sec_l / 2, sec_d / 2)
+        return (sp[2] - hx, sp[2] + hx, z - hz, z + hz)
+
+    def joins(spawns):
+        out = []
+        for a, b in zip(spawns, spawns[1:]):
+            fa, fb = foot(a), foot(b)
+            ox = min(fa[1], fb[1]) - max(fa[0], fb[0])
+            oz = min(fa[3], fb[3]) - max(fa[2], fb[2])
+            out.append((round(ox, 2), round(oz, 2)))
+        return out
+    for sticks, lr, what in (([(0.0, 0.0, 3)], 1.0, 'straight along the stage (right)'),
+                             ([(0.0, 0.0, 3)], -1.0, 'straight along the stage (left)'),
+                             ([(0.0, 1.0, 1), (0.0, 0.0, 2)], 1.0, 'into the screen and on (X -> Z, a Z run)'),
+                             ([(0.0, -1.0, 1), (0.0, 0.0, 2)], -1.0, 'out of the screen, facing left'),
+                             ([(0.0, 1.0, 1), (1.0, 0.0, 2)], 1.0, 'X -> Z -> X (on, behind the stage plane)'),
+                             ([(0.0, 1.0, 1), (-1.0, 0.0, 1), (0.0, -1.0, 1)], 1.0,
+                              'in, back along behind the start'),
+                             ([(0.0, 1.0, 1), (1.0, 0.0, 1), (0.0, -1.0, 1)], 1.0, 'in, on, back out (a U)')):
+        vm, g, d = beta(sticks, lr=lr)
+        j = joins(g.spawns)
+        check(len(g.spawns) >= 2 and all(min(o) >= 1.0 for o in j),
+              'v3.1.1 beta, %s: every two consecutive sections meet (overlap X, Z: %s; directions %s)'
+              % (what, j, [int(s_[4]) % 8 for s_ in g.spawns]))
+
     vm, g, d = beta([(0.0, 1.0, 3)])
     check(len(g.spawns) == 2 and s32(vm.G('cem_wiz')) == -1, 'beta: never deeper than one row (it waits): %d sections'
           % len(g.spawns))
@@ -951,6 +987,13 @@ def v2_tests(path, check):
     vm, g = beta_body(x0 + w)
     check(s32(vm.G('cem_wiz')) == -1 and vm.G('cem_wix') == 0, 'beta: the next cell on the stage would be through him: into '
           'the screen instead (around him)')
+    vm, g = beta_body(x0 + w)
+    g.vars[0x0F000260], g.vars[0x0F000111] = -1.0, 0.0
+    vm.F('cem_b_grow')
+    vm.F('cem_v2_frame')
+    j = joins(g.spawns)
+    check(len(g.spawns) >= 2 and all(min(o) >= 1.0 for o in j), 'v3.1.1 beta round him (blocked on the stage line: into '
+          'the screen): the sections meet %s' % j)
     # ---- air tech: Jump in tumble after hitstun, once a stint, the timed intangibility, the held direction
     def tech(stick=(0.0, 0.0), lr=1.0, hitstun=0.0, speed=(10.0, 5.0)):
         vm, g = v2_vm(path)
@@ -2165,9 +2208,12 @@ def support_tests(arts, check, stage_root=None):
                 return f2i({0: -240.0, 1: 240.0, 2: 200.0, 3: -150.0}[a[0]])
             return MoveGame.sys(self, sid, a)
 
+    last = []
+
     def block(art, typ, x, y, surf, world, two, frames=120, change=None):
         vm = TVM(os.path.join(arts, art, art + '.mscsb'))
         vm.game = g = SupGame(world, two)
+        last[:] = [g]
         vm.changes = []
         fns, gls = names_of(os.path.join(src_dir, art + '.c'))
         F = lambda n, *a_: vm.call(vm.func(fns[n]), list(a_))  # noqa: E731
@@ -2216,6 +2262,48 @@ def support_tests(arts, check, stage_root=None):
         floor(w)
         r, box = block('cempillar', 3, 0.0, 0.0, 1, w, two)
         out.append((r is None, 'a pillar on the floor: stands'))
+        # v3.1.1: beta's sections. Along the stage: motion 0, its collision 26.91 wide; in a run in / out of the screen
+        # (direction 3 / 4): motion 1 (the turned variant 1), its collision 15.05 wide (its depth) and only while it
+        # crosses the stage plane (|Z| under half its length 13.45); its model from cw_sink below its base (the lower
+        # ground under its two ends, + 1), its top kept at its base + its height
+        WD = 184.5 * 0.13048 * 0.625
+        for surf, what, want_box, want_motion in (
+                (1 + 8 + 512 * 200, 'along the stage, on the plane', WW, 0),
+                (1 + 8 + 512 * 152, 'along the stage, a row behind (Z -24)', None, 0),
+                (3 + 16 + 512 * 191, 'turned (into the screen), crossing the plane (Z -4.5)', WD, 1),
+                (4 + 16 + 512 * 191, 'turned (out of the screen), crossing the plane (Z -4.5)', WD, 1),
+                (3 + 16 + 512 * 161, 'turned, behind the plane (Z -19.5)', None, 1)):
+            w = World()
+            floor(w)
+            r, box = block('cemwall', 5, 0.0, 0.0, surf, w, two, frames=30)
+            g_ = last[0]
+            width = round(box[2] - box[0] + 0.04, 2) if any(box) else None
+            ok = r is None and (width is None) == (want_box is None) and (want_box is None or abs(width - want_box) < 0.05)
+            ok &= [m for m in g_.motions if m] == ([want_motion] if want_motion else [])
+            out.append((ok, 'v3.1.1 a wall section %s: collision %s wide (want %s), motions %s' % (
+                what, width, None if want_box is None else round(want_box, 2), g_.motions)))
+        # on a slope (rising 0.2 a unit to the right): its left end's ground 2.69 below its base
+        for two_ in (two,):
+            w = World()
+            w.lines.append((-60.0, -12.0, 60.0, 12.0, -0.196, 0.981, False))
+            r, box = block('cemwall', 5, 0.0, 0.0, 1 + 8 + 512 * 200, w, two_, frames=30)
+            g_ = last[0]
+            py = [i2f(p_[2]) for p_ in g_.posture if p_[0] == 0x3]
+            tips = [i2f(m_[3]) for m_ in g_.model if m_[0] == 0x7 and m_[1] == 0x7D1]
+            sink = 1.0 + 0.2 * WW / 2
+            ok = r is None and py and abs(py[-1] + sink) < 0.15 and tips and abs(tips[-1] + py[-1] - WH) < 0.05   # (the world's ray
+            # stops 0.08 short along the normal)
+            ok &= abs(box[1] - 0.02) < 1e-3 and abs(box[3] - (WH - 0.02)) < 0.05
+            out.append((ok, 'v3.1.1 a wall section on a slope: its model from %.2f below its base (the lower end\'s ground '
+                        '+ 1: want %.2f), drawn %.2f tall (its height + that), its collision still base 0 -> top %.2f: '
+                        'box %s' % (-py[-1] if py else 0, sink, tips[-1] if tips else 0, WH, box)))
+        # on flat ground: 1 into it
+        w = World()
+        floor(w)
+        r, box = block('cemwall', 5, 0.0, 0.0, 1 + 8 + 512 * 200, w, two, frames=30)
+        py = [i2f(p_[2]) for p_ in last[0].posture if p_[0] == 0x3]
+        out.append((py and abs(py[-1] + 1.0) < 1e-3, 'v3.1.1 a wall section on flat ground: its model 1 into it (%s)'
+                    % (py[-1] if py else None)))
         # 3. touching only a stage wall (its side against it)
         w = World()
         w.lines.append((25.0, 100.0, 25.0, -50.0, -1.0, 0.0, False))

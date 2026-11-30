@@ -11,6 +11,12 @@
       v2.4 (bug 31): the pillar out of a floor / ceiling / both walls, the wall and the slab, turned 30 degrees off the
       game's camera (front, then from behind) with back faces culled as the material says, so a face drawn inside out
       shows; OLD_FIGHTER_DIR (v2.3's) the same way for comparison
+  python3 tools/cementoss_preview.py stairs FIGHTER_DIR OUT.png [OLD_FIGHTER_DIR]
+      v3.1.1: the up special's stairs (cemslab, every step shown) from the game's camera, a 3/4 view from above and a
+      close 3/4 view of the lower steps; OLD_FIGHTER_DIR (v3.1's) as a second row for comparison
+  python3 tools/cementoss_preview.py walls FIGHTER_DIR OUT.png
+      v3.1.1: beta's wall (cemwall sections) as v3.1 drew them and as v3.1.1 does: a straight wall, one turning into the
+      screen, a ring round a point, and one over a slope and a step in the floor, from a 3/4 camera
 FIGHTER_DIR: a built fighter/cementoss (tools/cementoss_build.py motions / articles).
 """
 import math
@@ -283,5 +289,129 @@ def wallrun(fdir, out, model):
     im.save(out)
 
 
+def view_rot(yaw, pitch):
+    """the scene turned yaw about Y (draw()'s own turn), then pitched toward the camera (a camera above, looking down)"""
+    t, q = math.radians(yaw), math.radians(pitch)
+    ry = np.array([[math.cos(t), 0, math.sin(t)], [0, 1, 0], [-math.sin(t), 0, math.cos(t)]])
+    rx = np.array([[1, 0, 0], [0, math.cos(q), -math.sin(q)], [0, math.sin(q), math.cos(q)]])
+    return rx @ ry
+
+
+def stairs(fdir, out, old=None):
+    """v3.1.1 (the user: "the stairs look really 2 dimensional"): the stairs as cemslab's motion 1 shows them (the slab
+    hidden, every step), facing right (model +Z to screen right), from the game's camera (8 degrees above), a 3/4 view
+    (35 degrees round toward its near end, 25 above) and a close 3/4 view of the lower steps; OLD's stairs (v3.1) in a second row"""
+    from PIL import Image
+    size = 300
+    tiles = []
+    for d, tag in ((fdir, 'v3.1.1'), (old, 'v3.1')):
+        if not d:
+            continue
+        items, bones, bind = P.load(os.path.join(d, 'model', 'cemslab', 'c00'))
+        names = [b[0] for b in bones]
+        posed0 = P.pose(items, bones, bind, grown(names, 99, 0.0, 0.0), 0)
+        posed0 = [it for it in posed0 if np.abs(it['pos']).max() > 1e-3]
+        row = []
+        for what, yaw, pitch, view in (('game camera', 90.0, 8.0, (50.0, 40.0, 120.0)),
+                                       ('3/4 above', 125.0, 25.0, (45.0, 40.0, 150.0)),
+                                       ('3/4 close, lower steps', 125.0, 20.0, (12.0, 8.0, 60.0))):
+            posed = rot(posed0, view_rot(yaw, pitch))
+            row.append(P.label(P.draw(posed, size, view, 0.0), '%s: %s' % (tag, what)))
+        tiles.append(row)
+    im = Image.new('RGB', (len(tiles[0]) * size, len(tiles) * size))
+    for j, r in enumerate(tiles):
+        for i, t in enumerate(r):
+            im.paste(Image.fromarray(t), (i * size, j * size))
+    im.save(out)
+
+
+# v3.1.1: beta's layouts (cementoss.c cem_b_section: cells 24.06 apart, the first run unshifted, every later run drawn
+# cem_b_corner() 4.5 back toward its corner; tools/cementoss_msc_test.py checks the same from the built MSC)
+WALL_W = 295 * 0.13048 * 0.625
+WALL_H = 533 * 0.75 * 0.13048 * 0.625
+WALL_HALF = 330 * 0.13048 * 0.625 / 2
+WALL_CASES = (('straight', [(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0)]),
+              ('turning into the screen', [(1, 0, 0), (3, 0, -1), (1, 1, -1), (1, 2, -1)]),
+              ('a ring (in, along, out)', [(1, 0, 0), (3, 0, -1), (1, 1, -1), (4, 1, 0)]),
+              ('over a slope and a step', [(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0)]))
+
+
+def wall_ground(x, case):
+    if case != 'over a slope and a step':
+        return 0.0
+    if x < 50.0:
+        return 0.2 * max(x, 0.0)        # rising 0.2 a unit
+    return 5.0                          # then a step 5 down (the slope's top is 10)
+
+
+def wall_layout(cells, case, new):
+    """[(variant, x, ground y, z, sink)] in the world (x along the stage, z out of the screen)"""
+    out, turned = [], False
+    for d, ix, iz in cells:
+        if d in (3, 4):
+            turned = True
+        sh = 4.5 if (new and turned) else 0.0
+        dx = {1: 1.0, 2: -1.0}.get(d, 0.0)
+        dz = {3: -1.0, 4: 1.0}.get(d, 0.0)
+        x, z = 12.0 + ix * WALL_W - dx * sh, iz * WALL_W - dz * sh
+        y = wall_ground(x, case)
+        v = 1 if (new and d in (3, 4)) else 0
+        sink = 0.0
+        if new:
+            half = 184.5 * 0.13048 * 0.625 / 2 if v else WALL_HALF
+            sink = 1.0 + y - min(y, wall_ground(x - half, case), wall_ground(x + half, case))
+        out.append((v, x, y, z, sink))
+    return out
+
+
+def ground_item(case, img, near=-35.0):
+    """the floor as a strip from near to 35 deep (for the 3/4 view), in the scene's frame (x = -world Z, z = world X)"""
+    xs = np.linspace(-10.0, 110.0, 121)
+    pos, tri = [], []
+    for k, x in enumerate(xs):
+        y = wall_ground(x, case)
+        pos += [(near, y, x), (35.0, y, x)]
+        if k:
+            a = 2 * (k - 1)
+            tri += [(a, a + 2, a + 1), (a + 1, a + 2, a + 3)]
+    pos = np.array(pos)
+    return dict(name='ground', pos=pos, nrm=np.tile([0.0, 1.0, 0.0], (len(pos), 1)), tri=np.array(tri),
+                uv=np.zeros((len(pos), 2)), img=img, wrap=(1, 1), cull=0)
+
+
+def walls(fdir, out):
+    """v3.1.1 (the user: "Beta's wall into the Z axis and sometimes X look like they do not connect"): each case as v3.1
+    drew it (every section along the stage, on the grid, standing on the ground under its centre) and as v3.1.1 does
+    (sections in a Z run turned along it, every run after a corner 4.5 back toward it, the model reaching 1 below the
+    lower ground under its ends), from a 3/4 camera above"""
+    from PIL import Image
+    items, bones, bind = P.load(os.path.join(fdir, 'model', 'cemwall', 'c00'))
+    names = [b[0] for b in bones]
+    gimg = np.full((2, 2, 4), (70, 95, 70, 255), np.uint8)
+    size = 260
+    rows = []
+    for new in (False, True):
+        row = []
+        for case, cells in WALL_CASES:
+            scene = [ground_item(case, gimg)]
+            for v, x, y, z, sink in wall_layout(cells, case, new):
+                posed = P.pose(items, bones, bind, grown(names, v, WALL_H + sink, 0.0, axis=1), 0)
+                posed = [it for it in posed if np.abs(it['pos']).max() > 1e-3]
+                scene += [dict(it, pos=it['pos'] + [-z, y - sink, x]) for it in posed]
+            posed = rot(scene, view_rot(125.0, 25.0))
+            row.append(P.label(P.draw(posed, size, (8.0, 20.0, 120.0), 0.0), '%s: %s' % ('v3.1.1' if new else 'v3.1',
+                                                                                         case)))
+            if case == 'over a slope and a step':       # and from the game's camera, closer: the ends on the ground
+                posed = rot([ground_item(case, gimg, near=8.0)] + scene[1:], view_rot(90.0, 5.0))
+                row.append(P.label(P.draw(posed, size, (45.0, 18.0, 110.0), 0.0), '%s: slope + step, game camera'
+                                   % ('v3.1.1' if new else 'v3.1')))
+        rows.append(row)
+    im = Image.new('RGB', (len(rows[0]) * size, len(rows) * size))
+    for j, r in enumerate(rows):
+        for i, t in enumerate(r):
+            im.paste(Image.fromarray(t), (i * size, j * size))
+    im.save(out)
+
+
 if __name__ == '__main__':
-    {'blocks': blocks, 'aims': aims, 'faces': faces, 'jumps': jumps, 'wallrun': wallrun}[sys.argv[1]](*sys.argv[2:])
+    {'blocks': blocks, 'aims': aims, 'faces': faces, 'jumps': jumps, 'wallrun': wallrun, 'stairs': stairs, 'walls': walls}[sys.argv[1]](*sys.argv[2:])

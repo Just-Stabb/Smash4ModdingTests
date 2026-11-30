@@ -1781,6 +1781,63 @@ float cw_height()
     return 533.0f * 0.75f * 0.13048f * cw_scale();     // 最大スケール 0.75 (L1): 32.60
 }
 float cw_width() { return 330.0f * 0.13048f * cw_scale(); }
+// v3.1.1 (the user: "Beta's wall into the Z axis and sometimes X look like they do not connect"): a section in a run
+// in / out of the screen (its direction 3 / 4) is turned along its run (the model's variant 1 / 4, motion 1: L1's
+// section turned a quarter about Y, cementoss_build.py turn 'q'), so its 26.9 length lies along the run and its 15.1
+// depth (SM_ef_Ch101_wall_00's 184.5 cm) across the stage; v3.1 drew every section along the stage, so a run in Z
+// was 15.1-deep sections 24.06 apart (9-unit gaps). Its collision (only where it crosses the stage plane) and its
+// hitbox / detectors are its depth wide then
+float cw_depth() { return 184.5f * 0.13048f * cw_scale(); }
+int cw_vb;              // its model variant: 0 along the stage, 1 turned (in / out of the screen)
+float cw_half()         // half its extent along the stage (X)
+{
+    if (cw_vb == 1)
+    {
+        return cw_depth() * cm_size() * 0.5f;
+    }
+    return cw_width() * cm_size() * 0.5f;
+}
+// v3.1.1 ("sometimes X"): a section on a slope or by a step in the floor stood on the ground under its centre, its
+// downhill end floating. Its model now reaches cw_sink below its base: down to the lower ground under its two ends
+// (a probe each, from 6 above its base to 10 below; an end over nothing, a ledge, doesn't count) and 1 more into it.
+// Only the model: its collision keeps its base (the support probes start there) and its top stays where it was
+float cw_sink;
+float cw_ground_sink()
+{
+    float lo;
+    float x;
+    int k;
+    lo = cm_y;
+    k = 0;
+    while (k < 2)
+    {
+        x = cm_x - cw_half() + 2.0f * cw_half() * (float)k;
+        if (cm_probe(x, cm_y + 6.0f, x, cm_y - 10.0f, 1) && cm_hy < lo)
+        {
+            lo = cm_hy;
+        }
+        k += 1;
+    }
+    return 1.0f + cm_y - lo;
+}
+
+void cw_model(float len)                // cm_model_up on its own variant (cw_vb, or the cracked copy cw_vb + 3)
+{
+    int v;
+    v = cw_vb;
+    if (cm_cracked())
+    {
+        cm_scale(cw_vb, 0);
+        v = cw_vb + 3;
+    }
+    else
+    {
+        cm_scale(cw_vb + 3, 0);
+    }
+    cm_scale(v, 1.0f);
+    ModelModule(0x7, 0x7d1 + 2 * v, 0, len, 0);
+    ModelModule(0x7, 0x7d2 + 2 * v, 0, 0, 0);
+}
 float cw_hp() { return 400.0f / 7.5f; } // 体力 400 (L1) -> / 7.5
 float cw_crack() { return 133.0f / 7.5f; }  // ひび割れ体力 133 (L1) -> / 7.5
 
@@ -1807,6 +1864,13 @@ void cm_start()
     cm_crack_hp = cw_crack();
     PostureModule(0, cw_lr());
     PostureModule(0x2717, 0, 0, 0);
+    cw_vb = 0;
+    if (cm_surf % 8 == 3 || cm_surf % 8 == 4)
+    {
+        cw_vb = 1;                      // v3.1.1: a run in / out of the screen: turned along it (motion 1)
+        MotionModule(0x1, 0x1, 0, 0.0f);
+    }
+    cw_sink = cw_ground_sink();
     cm_len = 0.3f;
     cw_apply();
 }
@@ -1814,13 +1878,13 @@ void cm_start()
 void cw_apply()
 {
     float w;
-    w = cw_width() * cm_size() * 0.5f;
-    if (cm_abs(cm_z) < 0.5f)
+    w = cw_half();
+    if (cw_vb == 0 && cm_abs(cm_z) < 0.5f || cw_vb == 1 && cm_abs(cm_z) < cw_width() * cm_size() * 0.5f)
     {
-        cm_box(cm_x - w, cm_y, cm_x + w, cm_y + cm_len, 1);
+        cm_box(cm_x - w, cm_y, cm_x + w, cm_y + cm_len, 1);     // where it crosses the stage plane
     }
-    cm_place(cm_x, cm_y, cm_z);
-    cm_model_up(cm_len);
+    cm_place(cm_x, cm_y - cw_sink, cm_z);   // v3.1.1: the model from cw_sink below its base, its top kept
+    cw_model(cm_len + cw_sink);
 }
 
 void cm_run()
@@ -1833,7 +1897,7 @@ void cm_run()
             cm_len = 0.3f;
         }
         cw_apply();
-        cm_hitbox(cw_damage(), 40, cm_kbg(1.2f), 40, cw_width() * cm_size() * 0.5f, 0, 0, cm_len, 0, 0);
+        cm_hitbox(cw_damage(), 40, cm_kbg(1.2f), 40, cw_half(), cw_sink, 0, cw_sink + cm_len, 0, 0);
         if (cm_pt >= cw_rise())
         {
             cm_phase = 1;
@@ -1845,11 +1909,9 @@ void cm_run()
     if (cm_phase == 1)
     {
         cw_apply();
-        cm_detector(0, 0, cm_len, 0, cw_width() * cm_size() * 0.5f);
-        cm_owner_attack(cm_x - cw_width() * cm_size() * 0.5f, cm_y, cm_x + cw_width() * cm_size() * 0.5f,
-                        cm_y + cm_len);
-        cm_opp_attacks(cm_x - cw_width() * cm_size() * 0.5f, cm_y, cm_x + cw_width() * cm_size() * 0.5f,
-                       cm_y + cm_len);
+        cm_detector(cw_sink, 0, cw_sink + cm_len, 0, cw_half());     // (its object cw_sink below its base)
+        cm_owner_attack(cm_x - cw_half(), cm_y, cm_x + cw_half(), cm_y + cm_len);
+        cm_opp_attacks(cm_x - cw_half(), cm_y, cm_x + cw_half(), cm_y + cm_len);
         if (cm_pt >= cw_life() || cm_too_old(5, cw_cap(), 64) || cm_damaged() || cm_support_check())
         {
             cm_hit_off();

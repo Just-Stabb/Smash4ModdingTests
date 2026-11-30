@@ -40230,9 +40230,22 @@ void cem_b_take(int ix, int iz)
     }
 }
 
+// v3.1.1 (the user: "Beta's wall into the Z axis and sometimes X look like they do not connect"): a section in a run
+// in / out of the screen is drawn turned along it (cemwall's variant 1), so a run in Z meets as a run along the stage
+// does (26.9 long, 24.06 apart: 2.85 of overlap). At a corner the turned section (15.1 deep: SM_ef_Ch101_wall_00's
+// 184.5 cm) left 3.08 open between its end and the other run's side (the grid is 24.06 a cell, a section reaches
+// 26.91 / 2 along its run and 15.05 / 2 across it). MHUR's generator moves the corner (RIGHT / LEFT offset the point by
+// half the block's thickness and half a step: mhur_exe_values.md 5); here every run after the first is drawn
+// cem_b_corner() back toward the corner it began at (the whole run, so its own sections keep their overlap): each
+// corner then overlaps by 1.4. Only the drawing (and so its collision, where it crosses the stage plane) moves: the
+// cells, the floor tests and the steering stay on the grid. MHUR's joining section (two points over 230 cm apart) is
+// not used: the corners close without it and the article cap (16 cemwall, in the executable) has no room for one
+float cem_b_corner() { return 4.5f; }
+
 // a section at cell (ix, iz)
 void cem_b_section(int dir, int ix, int iz)
 {
+    float sh;
     cem_wseg += 1;
     cem_wdir = dir;
     cem_wix = ix;
@@ -40244,8 +40257,13 @@ void cem_b_section(int dir, int ix, int iz)
         cem_wy = cem_wfy;               // v2.5: on the ground its floor test found (MHUR's ground search)
     }
     cem_b_take(ix, iz);
-    cem_spawn(7, 5 + 256 * (cem_seq_w % 64), cem_wx, cem_wy,
-              (float)(dir + 8 * cem_wseg + 512 * (int)(2.0f * cem_wz + 200.5f)));
+    sh = 0;
+    if (cem_wturn)
+    {
+        sh = cem_b_corner();            // v3.1.1: a run after a corner (the first run, along the stage, has none)
+    }
+    cem_spawn(7, 5 + 256 * (cem_seq_w % 64), cem_wx - cem_b_dx(dir) * sh, cem_wy,
+              (float)(dir + 8 * cem_wseg + 512 * (int)(2.0f * (cem_wz - (float)cem_b_dz(dir) * sh) + 200.5f)));
 }
 
 // the wall begins at the slam: its first section in front of him

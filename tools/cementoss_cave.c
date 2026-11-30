@@ -576,8 +576,99 @@ static const u8 HUD_LEN[] = {9, 10, 10, 10, 9, 9, 8, 9, 10};
 // colour transforms {mul A R G B (0 - 100), add A R G B (s16)}
 static const u8 CTF_ON[12] = {100, 100, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0};
 // v2.4 (the user's bug 26: slightly more transparent): the whole skill HUD at 75 % (alpha first)
-static const u8 CTF_HUD[12] = {75, 100, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0};
+#define HUD_ALPHA 75                  // CTF_HUD {75, 100, 100, 100, 0 ...}; v3.1.1: faded (cem_fade_step)
 static const u8 CTF_DIM[12] = {100, 45, 45, 50, 0, 0, 0, 0, 0, 0, 0, 0};
+
+// v3.1.1 (cem10; the user: "fade similarly to fighter icons / emblems do when characters are near the same space"):
+// the column fades as the game fades a damage panel. The game's fade (InfoGadgetDmg's update 0x02661808, the fade
+// itself 0x02661674): each frame, for each panel slot, every player's fighter position (0x02E4FB54(&pos, FM, entry,
+// -1)) is projected to the screen (0x03024C84(&x, &y, &pos, 0, 0, 0): ints) and tested inside the slot's area
+// (slot +0x23C: {x0, x1, y0, y1}, inclusive, 0x03094F28), and every off-screen bubble's rect (InfoGadget [[P]+0x75C],
+// +0xC0 + 0x740 x player: on byte +0, +0x710 == 0, its rect +0x6F0) for an overlap (0x03094ED8): any -> fade out
+// (slot +0x24C = 1), none -> fade in (2). The area is the panel's own `area_mc` box (dmg.flx: the image com_area_N
+// in it, 32 x 32 scaled; set once by the flx callback 0x02666D04, its world matrix's scale x half the size around
+// its translation): no padding past it. The fade (slot +0x250, 1.0 at the start) steps (1 - min) / frames a frame
+// toward min (out) or 1 (in); min and frames are damage_info_param.bin's (param/ui; the struct at 0x10576970, +0x2E8
+// = 0.2, +0x2EC = 10 frames), alpha = fade x 100 on +0x60, face_mc, mark_mc, ko_mc (cemhud_mc is none of them nor
+// their child: it doesn't inherit it). Here: the same test on the column's own screen rect (cemhud_mc's world matrix,
+// clip +0x5C a, +0x68 d, +0x6C / +0x70 translation, around COL_BOX), the same steps from the game's param, and the
+// column also follows the panel's fade: its alpha = 75 x the lower of the two (not their product: no double fade).
+#define DIP 0x10576970u               // damage_info_param.bin's struct (0x030944D8, loaded by 0x030941DC)
+#define DIP_FADE_MIN (DIP + 0x2E8)     // 0.2
+#define DIP_FADE_FRAMES (DIP + 0x2EC)  // 10.0
+#define POS_OF 0x02E4FB54u
+#define PROJECT 0x03024C84u
+#define SLOT_FADE 0x250u               // slot (panel + 0xC0 + 0x30C0 x i) + 0x250: the panel's fade (0.2 - 1)
+#define BUBBLES 0x75Cu                 // [[panel] + 0x75C]: the off-screen bubbles' gadget
+typedef void (*pos_of_t)(float *out, u32 fm, s32 entry, s32 any);
+typedef void (*project_t)(s32 *x, s32 *y, const float *pos, u32 a, u32 b, u32 c);
+// the column's box in cemhud_mc's units (tools/cementoss_hud_flx.py COL_BOX: the 4 slots' bases, pictures and marks)
+static const float COL_BOX[4] = {-150.0f, 170.0f, -266.5f, 154.5f};
+float cem_fade_loss[8];               // per panel slot: 1 - the column's own fade (0 = shown)
+u32 cem_fade_wm[8];                   // the WorkModule it was for (a new fighter: shown again)
+u32 cem_fade_in[8];                   // tests: 1 when something was in the rect this frame
+float cem_fade_rect[8][4];            // tests: the column's screen rect
+
+static int col_hit(u32 panel, const float *r)
+{
+    u32 fm = W32(FM_PTR), g, j;
+    for (j = 0; j < 8; j++) {
+        s32 entry = (s16)W16(panel + 0xC0 + PANEL_SLOT * j), x, y;
+        float pos[4], fx, fy;
+        if (!fm || entry < 0 || (u32)entry >= W32(fm + 0x18) || !W32(fm + 0x24 + 4 * entry))
+            continue;
+        ((pos_of_t)POS_OF)(pos, fm, entry, -1);
+        ((project_t)PROJECT)(&x, &y, pos, 0, 0, 0);
+        fx = (float)x;
+        fy = (float)y;
+        if (r[0] <= fx && fx <= r[1] && r[2] <= fy && fy <= r[3])
+            return 1;
+    }
+    g = W32(panel);
+    if (!g || !(g = W32(g + BUBBLES)))
+        return 0;
+    for (j = 0; j < 8; j++) {
+        u32 b = g + 0xC0 + 0x740 * j;
+        const volatile float *q = (const volatile float *)(b + 0x6F0);
+        if (!W8(b) || W8(b + 0x710))
+            continue;
+        if (q[0] < r[1] && r[0] < q[1] && q[2] < r[3] && r[2] < q[3])
+            return 1;
+    }
+    return 0;
+}
+
+// the column's alpha this frame (0 - 75), its fade stepped
+u32 cem_fade_step(u32 panel, u32 i, u32 hud, u32 wm)
+{
+    float mn = WF(DIP_FADE_MIN), fr = WF(DIP_FADE_FRAMES), rate, f, pf, *r = cem_fade_rect[i];
+    float a = WF(hud + 0x5C), d = WF(hud + 0x68), tx = WF(hud + 0x6C), ty = WF(hud + 0x70);
+    if (!(mn >= 0.0f && mn <= 1.0f))
+        mn = 1.0f;                    // no param: no fade
+    if (!(fr >= 1.0f))
+        fr = 1.0f;
+    rate = (1.0f - mn) / fr;
+    if (cem_fade_wm[i] != wm) {
+        cem_fade_wm[i] = wm;
+        cem_fade_loss[i] = 0.0f;
+    }
+    r[0] = tx + a * COL_BOX[0];
+    r[1] = tx + a * COL_BOX[1];
+    r[2] = ty + d * COL_BOX[2];
+    r[3] = ty + d * COL_BOX[3];
+    cem_fade_in[i] = col_hit(panel, r);
+    f = cem_fade_loss[i] + (cem_fade_in[i] ? rate : -rate);
+    if (f > 1.0f - mn)
+        f = 1.0f - mn;
+    if (f < 0.0f)
+        f = 0.0f;
+    cem_fade_loss[i] = f;
+    f = 1.0f - f;
+    pf = WF(panel + 0xC0 + PANEL_SLOT * i + SLOT_FADE);
+    if (pf >= 0.0f && pf < f)
+        f = pf;
+    return (u32)((float)HUD_ALPHA * f + 0.5f);
+}
 
 static cem_hud_ent *hud_find(u32 wm, int make)
 {
@@ -691,7 +782,11 @@ void cem_panel(u32 panel)
         if (!(hud = hud_child(root, 0)))
             continue;
         ((visible_t)FLX_VISIBLE)(hud, 1);
-        ((colour_t)FLX_COLOUR)(hud, CTF_HUD);
+        {
+            u8 ctf[12] = {HUD_ALPHA, 100, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0};   // its alpha faded (v3.1.1)
+            ctf[0] = (u8)cem_fade_step(panel, i, hud, wm);
+            ((colour_t)FLX_COLOUR)(hud, ctf);
+        }
         h = hud_find(wm, 0);
         for (k = 0; k < 3; k++) {
             u32 sk = hud_child(hud, 1 + k), w = h ? h->word[k] : 0, ic, sw, n, lv;

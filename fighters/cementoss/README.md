@@ -7,6 +7,116 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## Status: v3.1.1 (`scratchpad/cementoss_v3_1_1.zip`, over v3.1): the skill HUD fades, 3D stairs, beta's wall joined
+
+The user, after v3.1: the skill HUD should "fade similarly to fighter icons / emblems do when characters are near the
+same space"; "the stairs look really 2 dimensional"; "Beta's wall into the Z axis and sometimes X look like they do not
+connect to each other".
+
+### In game: check these first
+
+1. **The skill column fades** when any fighter (his own included) stands behind it: down to 20 % of its 75 % over 10
+   frames, back up over 10 when they leave, as the damage panels do; and with his damage panel when the game fades
+   that. Two things only the game can confirm:
+   - the column's screen rect is read from its clip's world matrix (cemhud_mc +0x5C ...) and compared with the game's
+     own projected fighter point, assuming both are in the same (1920 x 1080 flx stage) space, as the game's own panel
+     test assumes for its `area_mc` rect. If the column fades with nobody near it, or never, this is the cause;
+   - the world matrices are the flx draw's: possibly one frame old when read (the panel doesn't move, so harmless).
+2. **The stairs** read as 3D steps (tread, riser, sides lit apart; the cement texture on every face) and are 65 deep
+   into the screen (the slab's depth): say if they should be narrower.
+3. **Beta's wall**: a run into / out of the screen is solid (sections turned along it), corners closed, and on a slope
+   or by a step the sections reach into the ground instead of floating at one end.
+
+### The skill HUD fade (executable exe_v46z_gkb21_cem10, cem9 + the cave rebuilt; sha1 281cae6c...)
+
+The game's own fade, read in the executable (vanilla v288 addresses):
+- InfoGadgetDmg's update `0x02661808`, each frame, for each panel slot: every player's fighter position
+  (`0x02E4FB54(&pos, [0x102F7024], entry, -1)`, the object's vt+0x224) projected to the screen
+  (`0x03024C84(&x, &y, &pos, 0, 0, 0)`, ints) and tested inside the slot's rect (slot +0x23C {x0, x1, y0, y1},
+  inclusive: `0x03094F28`); and every off-screen bubble (InfoGadget `[[P]+0x75C]`, +0xC0 + 0x740 x player: on at +0,
+  +0x710 clear, its rect +0x6F0) for an overlap (strict: `0x03094ED8`). Any: fade out (slot +0x24C = 1), none: fade in
+  (2), then `0x02661674`.
+- The rect: the panel's own `area_mc` box in dmg.flx (an image `com_area_N`, 32 x 32, scaled 9.4 x 6.4 / 8.3 x 5.1 /
+  14.4 x 6.9 / 13.3 x 6.9 in the four layouts), set once by the flx callback `0x02666D04` (registered under
+  "com_area_%d" at `0x0265E71C`): its world matrix's scale x half the size around its translation. No padding past
+  it: the area is the panel's authored box (about its body; the panel's graphics overhang it a little).
+- The fade `0x02661674`: slot +0x250 (1.0 at the start) steps (1 - min) / frames a frame toward min (out) or 1 (in);
+  min and frames are `param/ui/damage_info_param.bin`'s (its struct at `0x10576970`, built by `0x030944D8` / read by
+  `0x030941DC`: +0x2E8 = 0.2, +0x2EC = 10 frames: 0.08 a frame). Alpha = fade x 100 (`0x032CDF6C`) on +0x60, face_mc,
+  mark_mc and ko_mc. cemhud_mc is their sibling in the panel sprite, not their child, so it doesn't inherit it (colour
+  transforms compose multiplicatively down the tree: `0x034039D8` / `0x032CA648`).
+
+`cem_panel` (tools/cementoss_cave.c `cem_fade_step`): the column's screen rect = cemhud_mc's world matrix (clip +0x5C a,
++0x68 d, +0x6C / +0x70: the matrix the game's area rect is made from) around COL_BOX (its 4 slots' bases, pictures and
+marks in cemhud_mc's units: x -150 .. 170, y -266.5 .. 154.5); the same two tests with the game's own calls; its own
+fade stepped at the param's rate; alpha = 75 x the lower of its fade and the panel's (slot +0x250): the panel's fade
+followed without a double fade. All 4 entries together (the colour is cemhud_mc's). A new fighter in the slot starts
+shown. The diff against cem9: the cave region 0x04BF803C - 0x04BFAA54 and the same four hook sites re-pointed
+(0x02D47B28, 0x02FF4F18, 0x04B97920, data 0x10087214); nothing else.
+
+### The stairs (tools/cementoss_build.py `stairs_polys`, `step_mesh`)
+
+Why they looked flat: v3.1 squashed the 500 x 500 x 50 cm slab mesh to 18 x 4.2 x 6 with its smooth corner normals
+(every vertex (0.88, 0.34, 0.34)-like) divided by the target sizes instead of the scale factors: a side face's normals
+pointed mostly along the run and swung 45 degrees corner to corner, so each step shaded as one smooth blob and the
+camera-facing sides as one flat sawtooth (`previews/stairs_3d.png`, bottom row); its UVs were the slab's own, squeezed
+(a side face showed a 0.5 x 0.025 strip of the texture over 4.2 x 6 units) and the same on every step. Now each step is
+the slab mesh re-cut to its box (its 2.5 cm chamfer kept at his scale, not squashed), flat-shaded (each face its own
+normal: tread, riser, sides and chamfers lit apart), the cement texture box-mapped per face at the slab block's own
+density (MHUR's tiling (2, 1) over 500 cm), each step its own offset into it, backface culling as before (every
+triangle counter-clockwise from outside). Depth: the slab block's (500 cm x 0.13048 = 65.2; v3.1 18). The other
+blocks don't share it: the pillar, wall and slab keep MHUR's authored normals at an even scale across them. Collision
+unchanged (the ramp line). Previews: `previews/stairs_3d.png` (the game camera, a 3/4 view, a close 3/4 view; v3.1 below).
+
+### Beta's wall joined (cementoss.c `cem_b_section`, cemwall: tools/cementoss_articles_msc.py `cw_*`, model variant 1)
+
+Why it came apart: every section was drawn along the stage (26.9 long, 15.1 deep: SM_ef_Ch101_wall_00's 330 x 184.5
+cm at 0.13048 x 0.625), also in a run in / out of the screen, where the cells are 24.06 apart: 15.1-deep sections 24.06
+apart, 9 open between each (an article can't be turned after it is made: 0x2717 did nothing in game, v2.4). And at a
+corner, even turned, the grid leaves 3.08 open (a section reaches 13.45 along its run, 7.53 across it). On a slope /
+by a step a section stood on the ground under its centre, its downhill end floating.
+- A section in a Z run (direction 3 / 4) uses cemwall's variant 1 (motion 1, the L2 slot freed by the level cut): L1's
+  section turned a quarter about Y in the model (`block_polys` turn 'q'); its cracked copy is variant 4. Its collision,
+  hitbox and detectors are its depth wide (15.05), and it has collision while it crosses the stage plane (|Z| under
+  13.45).
+- Every run after a corner is drawn 4.5 (`cem_b_corner()`) back toward the corner it began at (the whole run, so its
+  own sections keep their 2.85 overlap): corners overlap by 1.4. MHUR's generator moves its corners too (RIGHT / LEFT
+  offset the point by half the block's thickness and half a step: mhur_exe_values.md 5). The cells, floor tests and
+  steering stay on the grid. MHUR's joining section (two points over 230 cm apart) isn't used: the corners close
+  without it, and the article cap (16 cemwall, in the executable) has no room for joiners of 3 walls.
+- The model reaches `cw_sink` below its base: down to the lower ground under its two ends (a probe each, from 6 above
+  its base to 10 below; an end over nothing doesn't count) plus 1 into it; its top stays at base + height. Only the
+  model (and its hitbox / detector, offset to match): its collision keeps its base, where the support probes start.
+- The straight run along the stage was already joined (2.85 of overlap); unchanged.
+Previews: `previews/walls.png` (straight, turning into the screen, in-along-out, over a slope and a step, from a 3/4
+camera; the slope from the game's camera too; v3.1 above).
+
+### Tests
+
+- `cementoss_cave_test.py cem9 cem10 --over cave9_args.txt`: 117 / 0 (103 earlier + 14: the column's rect from its
+  matrix; 75 with nobody in it; a fighter inside: 69, 63 ... 15 over 10 frames, held; out: back up the same; on the
+  rect's edge counts; his own fighter counts; the panel at 0.5: 38, and with both the lower, never under 15; an
+  off-screen bubble over it fades it, one flagged off or only touching doesn't; a new fighter starts shown; Mario's slot
+  untouched).
+- `cementoss_msc_test.py`: 556 / 0 (534 + 22): beta's consecutive sections meet (footprint overlap >= 1 both ways)
+  straight right / left, into and out of the screen, X -> Z -> X, behind the start, a U, round him; the wall article:
+  motion 1 and a 15.05-wide collision for a turned section crossing the plane, none behind it, 26.91 along the stage;
+  the slope sink (the model from 3.7 below, its top kept, its collision from its base); 1 into flat ground.
+- `cementoss_wallrun_test.py`: 0 failed. msc_stack_check: 0 problems (globals 127 / 128 his, 50 / 128 cemwall).
+- `cementoss_borrow_test.py`: not re-run (none of its inputs changed: motions, scripts, params).
+- `port_check.py cementoss` over v1 ... v3.1 + v3.1.1: the same 4 errors as over v1 ... v3.1 (E12, P1, R1, S33).
+
+Rebuild (over v3.1's KF):
+```
+python3 tools/cementoss_cave.py --rpx CEM9.rpx --over CAVE9_ARGS.txt --out CAVE10_ARGS.txt
+python3 tools/rpx_patch.py CEM9.rpx CEM10.rpx $(cat CAVE10_ARGS.txt)
+python3 tools/cementoss_cave_test.py CEM9.rpx CEM10.rpx --over CAVE9_ARGS.txt
+python3 -I tools/cementoss_build.py articles SRC MARIO OUT      # cemslab / cemwall model.nud
+python3 tools/cementoss_build.py msc KF/fighter/cementoss
+python3 tools/cementoss_articles_msc.py --compile KF/fighter/cementoss
+python3 tools/cementoss_preview.py stairs OUT/ OUT.png V31_ART/; python3 tools/cementoss_preview.py walls OUT/ OUT.png
+```
+
 ## Status: v3.1 (`scratchpad/cementoss_v3_1.zip`, over v3.0): up special = cement stairs
 
 The user's design (design.md "Up special"): while special is held, stairs build diagonally his way and he (and
