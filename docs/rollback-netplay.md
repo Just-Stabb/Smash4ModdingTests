@@ -308,7 +308,8 @@ Replaced by the revised phase plan above.
 ### Phase 0 status (2026-11-30)
 
 - **Probe 0001** (`cemu/patches/0001-smash4-rollback-probe.patch`): **run 1 done** (2026-11-30, two matches;
-  "Phase 0 results: run 1" below). The fixed-seed pair (checklist A2 / A3) is still to run.
+  "Phase 0 results: run 1" below). **The fixed-seed pair A2 / A3 is done** (2026-11-30, with 0002 switched off;
+  "Phase 0 results: run 2" below): the match repeated.
 - **Probe 2** (`cemu/patches/0002-smash4-rollback-probe2.patch`, on top of 0001; `cemu/README.md` "Probe 2"):
   - What it adds: per battle logic step (HLE at `0x02BF2544`), the host CPU time and emulated cycles of every guest
     thread, from Cemu's scheduler; logic steps per `VPADRead(0)` and per `GX2SwapScanBuffers`; the threads calling the
@@ -508,6 +509,41 @@ decides S.
 4. Who writes the 4.3 MB block, `0x36600000`-`0x42220000` and `0x4BA00000`+ (`write attribution`), and what
    allocated them (`heap create kind 1-4`).
 5. Pad threads, steps per pass, Latte's writes, snapshot and 1-frame dirty timings (as before).
+
+### Phase 0 results: run 2, A2 / A3 (2026-11-30)
+
+**The runs.** The same PC and settings as run 1. The new build with `CEMU_SMASH4_PROBE2_OFF=1` (so 0001 alone),
+`CEMU_SMASH4_SEED=0x12345678`, `CEMU_SMASH4_CLOCKSEED=0x9ABCDEF0`. Smash, 1 minute, items off, Battlefield, CPU 9
+Mario vs CPU 9 Link, no inputs, the modpack installed. Both runs logged the same game seed (`0xf4cd4f26`, from
+`0x02FF6A10`) before the probe forced it, and both clock-seed reads were forced. The user watched both: the CPUs did
+the same things.
+
+**How they were compared.** The probe prints RNG instances 0 and 1 every 60 pad reads. The values are the raw
+xorshift128 state (four words; standard Marsaglia step `t = x ^ x<<11; w' = w ^ w>>19 ^ t ^ t>>8`, checked on the
+logs), not a hash. Each sample was turned into its draw count since the battle start by stepping the generator. The
+two runs' samples fall on different battle frames (the battle started 11 reads apart in the 60-read cycle), so
+their draw counts were merged by battle frame and checked for order.
+
+**Result: the battle repeated.**
+- RNG instance 0 (the battle RNG): every sample of both runs lies on the same stream, in a consistent order (204
+  samples, no conflict). Both runs drew **25,524** numbers by the match end, which is at the same battle frame
+  (about 4,010 frames after the seed) in both.
+- RNG instance 1 (re-seeded from the forced clock seed at the battle start): also consistent, and **2,942** draws by
+  the match end in both.
+- Different counts would have meant different decisions. The same count over a whole CPU match, with every
+  intermediate sample consistent, means the CPU match took the same path. So with both seeds forced, the ~45
+  `OSGetTime` reads per frame and the other time reads don't change a CPU battle's course, at least here.
+
+**What this doesn't show yet.**
+- It's draw counts, not a full memory compare. 0001 samples on absolute read counts, so its `MEM2 changed` figures
+  land on different battle frames in the two runs and can't be compared. Phase 1's checker should snapshot
+  relative to the battle start and compare the battle region byte for byte.
+- No human inputs: input timing (the pad-read race) is phase 1's.
+- Times between frames vary (one run had a longer menu), so the time reads' callers still need probe 2's census
+  before phase 1 decides how much of the virtual clock it needs.
+
+**For the plan.** Phase 1's determinism work starts from a good place: forcing the battle seed and the clock seed at
+the battle start is enough for a repeated CPU match. Part B (probe 2) still decides R and the rest.
 
 ## Risks (known now)
 

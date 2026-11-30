@@ -169,3 +169,13 @@ is in `docs/rollback-netplay.md`, "Phase 0 results: run 1".
   - Also 11-16 MB at `0x36600000`-`0x42220000`, in no heap the probe saw; sound memory around `0x4E800000` (1.1-1.4
     MB); and `0x4BA00000`-`0x4BD60000` (1.6-1.8 MB) just after the battle heap.
   - Loading writes up to 495 MB; the results screen about 100 MB.
+
+## Results: run 2 (A2 / A3), 2026-11-30
+
+The new build with probe 2 off, both seeds fixed, CPU 9 Mario vs CPU 9 Link on Battlefield, 1 minute. **The match
+repeated.** Both runs drew exactly 25,524 numbers from the battle RNG and 2,942 from RNG instance 1 by the end of
+the match, which came on the same battle frame, and every sample in between agrees. This matches what you saw. The
+full analysis is in `docs/rollback-netplay.md`, "Phase 0 results: run 2".
+
+Next: part B (B1, B2) with the new build started normally.
+
