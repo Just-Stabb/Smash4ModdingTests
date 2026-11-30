@@ -7,7 +7,156 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
-## Status: v3.1.1 (`scratchpad/cementoss_v3_1_1.zip`, over v3.1): the skill HUD fades, 3D stairs, beta's wall joined
+## Status: v3.2 (`scratchpad/cementoss_v3_2.zip`, over v3.1.1): MAX-level voice, MHUR's slash arc as his trail, the face rig
+
+The user's v3.2 decisions (after the v3.2 inventory): MAX-level effects and voice (gameplay stays level 1); his MHUR
+melee keeps its own slash arcs, borrowed moves whose source had a swing trail get MHUR's arc in its place, moves whose
+source had none get none; the face rig restored. Built here: the voice, the trail (MHUR's attack01_00 arc) and the face.
+**His full MHUR effects (beta, gamma, the balls / blocks, jab 3, taunts, jump / land, the hand glow and light flashes:
+the other 61 systems) are v3.3.** No executable change (cem10 stays).
+
+### In game: check these first
+
+1. **The face** deforms only in the motions that key it (below); every other motion leaves the new face bones unkeyed,
+   and the game holds an unkeyed bone at its bind (vanilla Mario's motions key none of his fingers, HatN or FaceN). If
+   his face looks crumpled anywhere, that assumption is wrong. 133 bones (Or F1 134); vanilla's most is 138.
+2. **The arc** (effect 0x03480016): MHUR's mesh, colours and timing on Smash's own arc shader (below). Its spin over
+   life shows only if that shader takes a particle rotation (unknown). Brightness / length / which way it faces on
+   either side.
+3. Straight speed lines (forward smash, the down tilt's start, ...) became the arc stood up in the thrust's plane;
+   impact streaks (down air's end, down tilt's hit) an arc flat at that spot.
+4. The voice labels 0x40 - 0x4E (his bank's tones 61 - 75).
+
+### Voice (tools/cementoss_sound.py `EXTRA` / `SKILL_POOLS`, cementoss.c `cem_vc_*`)
+
+| cue | MHUR lines | labels (0x5E00LL) |
+|---|---|---|
+| alpha, ground / air | AttackUnique1L_0-2 / AttackUniqueAir1L_0-2 | 2E 40 41 / 48 49 4A |
+| beta, ground / air (the dive) | AttackUnique2L_0-2 / AttackUniqueAir2L_0-2 | 2F 42 43 / 31 46 47 |
+| gamma, ground / air | AttackUnique3L_0-2 / AttackUniqueAir3L_0-2 | 30 44 45 / 4B 4C 4D |
+| up special (the stairs start, `cem_u_main`) | SpAction2toH | 4E |
+
+- The L set always (MHUR's SwitchSelector on the visual level: HIGH = L); the S and M tones are gone from the bank (it
+  shrank: 2 441 724 -> 2 379 556 bytes). Alpha / gamma in the air now say their own Air lines (they used the ground
+  ones).
+- **SpAction1toH / V (the user's pick) are silent in MHUR's own bank**: cues 34 / 35 are 141 / 104 ms of zeros (peak
+  1-2 of 32767; VoCh101 cues.json). SpAction2toH (1.34 s, the same "to a teammate" callout's other set) stands in: the
+  user's call (H / V: the hero / villain teammate variants; H for a pro hero's solo call).
+- RandomNoRepeat per cue: `cem_vc_line(k, a, b, c)`; the cues' last picks share the one global `cem_vc_prev` as
+  base-4 digits (globals still 127 / 128).
+
+### Trail: MHUR's slash arc (tools/cementoss_fx.py; effect 0x03480016, his bank's entry 0x16, set `PtcCementossSlash`)
+
+MHUR's PS_Ch101_attack01_00, read from its Cascade modules (the library's props: each distribution's lookup table):
+
+| MHUR emitter | mesh | life (delay) | colour over life | alpha over life | turn (turns, turns/s) |
+|---|---|---|---|---|---|
+| slash01 | SM_ef_locus_001, Size (1, 1, 1.5) | 0.5 s (0.05 s) | (2, 2, 2) | 0.15 to 20 %, -> 0 | -0.15, -0.5 |
+| trail_sub_orange | SM_ef_locus_003 | 0.4 s | (4, 10, 4) -> (3, 10, 2.6) | 0.2 to 80 %, -> 0 | -0.2 |
+| slash_glow_green | SM_ef_locus_003, Size (1, 1, 2.01) | 0.4 s | (1.5, 3, 1.6) | 0.75 -> 0 at 80 % | -0.15, -0.2 |
+
+Each is a primitive (type 4) emitter cloned from Smash's own arc (common `PtcCommonAttackArc` line1_b / line1_b_Copy1 /
+line1_b_Copy2: shader, texture, the same near-zero velocity the vanilla arc has), MHUR's mesh its primitive (x 0.13048,
+its Size baked in). Both are the same kind of mesh: an arc about the origin, V along it from the -30 degree end to the
+210 degree end, MHUR's in UE's XY plane opening -Y, Smash's in XZ opening -Z, so UE X Y Z -> X Z Y and the two lie
+alike; MHUR's mesh turn (about its Z) -> the particle's rotation about Y. Not converted: `wind_loop` (colour 0.01:
+nothing shows) and `dist` (refraction).
+
+Where it plays (`cementoss_fx.py scripts`; frames are his scripts' own; each lives 24 frames, slash01 3 + 30, so it is
+gone by frame + 33; a Terminate stops nothing already drawn; bone 0 = TransN; size after x 0.937, Smash's arc radius
+15.41 over MHUR's 16.45):
+
+| move | source | frame(s) | command | size |
+|---|---|---|---|---|
+| jab 1 (attack11) | MHUR at001 notify 0.300 s | 11 | EFFECT_FOLLOW_FLIP | 1.0 |
+| jab 2 (attack12) | MHUR at002 notify 0.275 s | 11 | EFFECT_FOLLOW_FLIP | 1.0 |
+| forward air | MHUR at011 notify 0.286 s | 12 | EFFECT_FOLLOW_FLIP | 1.0 |
+| up air | Ness's sys_attack_arc | 9 (Ness: 9 - 14) | Graphic_Effect6 | 1.265 |
+| down tilt | Ganondorf's sys_attack_line / impact | 7 / 8 (Ganondorf's 10 / 11, squeezed) | Graphic_Effect2 | 1.02 / 1.178 |
+| pummels 1 / 2 | Peach's sys_attack_arc_b | 2 | Graphic_Effect7 | 0.904 |
+| down air | Sonic's own 0x3220013 x 2 (dropped in v3.0) + sys_attack_impact | 12, 12 / 14 | EFFECT_FOLLOW_NO_STOP_FLIP / Graphic_Effect2 | 0.937 / 1.926 |
+| neutral air, the four throws | (none in the source) | - | - | - |
+| up tilt (Mario) | arc | 5 (terminate 11) | EFFECT_FOLLOW_FLIP | 0.843 |
+| forward tilts (Mario's attacks3 / hi / lw: unused, his forward tilt is the jab) | arc | 3 / 4 / 4 | EFFECT_FOLLOW_FLIP | 0.89 |
+| forward smash (s4 / hi / lw) | line | 14 | EFFECT_FLIP | 0.75 |
+| back air (Mario) | line + impact | 6 / 7 | EFFECT_FOLLOW_FLIP / Graphic_Effect2 | 1.031 / 0.937 |
+| get-up attacks (downattacku / d) | arc; line + impact | 20, 26; 15 / 16, 21 / 22 | EFFECT_FOLLOW_FLIP / Graphic_Effect2 | 1.078; 0.703 / 0.843 |
+| trip attack (slipattack) | line + impact | 18 / 19, 30 / 31 | EFFECT_FOLLOW_FLIP / Graphic_Effect2 | 0.843 |
+| script 0xFC753CE8 (Mario's; a ledge attack?) | line + impact | 23 / 24 | EFFECT_FOLLOW_FLIP / Graphic_Effect2 | 1.031 / 0.937 |
+
+- Borrowed / Mario's calls: the same frame, bone, offset and turn; a straight speed line (sys_attack_line / _b: a
+  thrust) turned x Rz(90), the arc standing in the call's YZ (forward / up) plane round its point; an impact streak
+  (sys_attack_impact) kept as called (flat). The down air's Sonic arcs: turned with the move (v3.0's 180 degrees about X
+  at the hip: Y = 2 x hip - Y, Z = -Z, the turn Rx(180) x Sonic's).
+- His MHUR melee: the notify's socket (effectjointroot = jointroot, socket rotator (90, 90, 0)), its offset and rotator,
+  composed in UE (FRotationMatrix; umodel's Y-mirrored space for the skeleton) on the built motion's own RotN at the
+  Smash frame of the notify (`cementoss_mhur_timing.real`), then put relative to TransN (offset; turn as Rz Ry Rx).
+- Previews: `previews/arcs.png` (each move's arcs drawn solid on his pose: placement only).
+
+### The face (ue4_config.json `keep_late`, ue4_fighter.py, tools/cementoss_face.py)
+
+- **Bones**: v1 folded MHUR's 70 face bones into `face` (bar the eyes and jaw). Now kept, after v1's 81 bones (their
+  indices, the joint table and every earlier file unchanged): the 20 eyelids, 8 cheeks, 16 lips and the 8 alternate-
+  geometry bones (eyetype_A-D, facetype_X, mouthtype_A/B, wrinkle), with their psk weights: 133 bones (Or F1 134), every
+  costume (all six MHUR models share one face rig, checked: bind locals equal). Not kept: the 10 eyebrow bones, nose_A,
+  U_teeth, tongue_A/B (no vertex on them) and T_teeth (284 vertices, never moved by any face animation). No compromise
+  was forced by the budget.
+- **What MHUR's face animations hold** (Animation/fa, against the bind): fa000_FaceIdle (3 s: eyes and eyelids, one
+  blink at 1.17 s), fa006_FaceAct001 (eyelids closed, cheeks and lips: the emote smile), the lip poses fa100 - fa105.
+  **fa001 - fa005, fa007, fa008 (FaceAttackPre, FaceAttack, FaceDmgWeak / Strong, FaceDeath, FaceAct002 / 003) move no
+  bone**: MHUR makes those faces by geometry swaps: the type bones' alternate plates (in the mesh at 0.01 scale, so
+  folded to a point: x 100 gives angry eyes A, narrowed B, one eye shut C, closed D, the shouting face X, an open mouth
+  A / closed B) and the material hide flags (ANS_MaterialVisiblity HideA / HideB on fa001 - fa004: face_A_HideA,
+  face_B_HideB). Which plate each expression shows is set at run time (no scale track in the animations; no type-bone
+  name in the face AnimBPs' name tables, ABP_Ch101 / ABP_Ch000): not found in the uploads. So they are not keyed. **The user's decision**: show those faces by scaling the
+  type plates by look (e.g. FaceAttackPre / FaceAttack -> eyetype_A + mouthtype_A, damage -> eyetype_C, death ->
+  eyetype_D, all keyed from the bones now in place), or leave them.
+- **Keyed** (`cementoss_face.py motions`): the blink, MHUR's FaceIdle (eyelids, eyes) in A00Wait2 / A00Wait3 (Smash
+  blinks in its waits: Mario's eyelid pac blinks in Wait2 / 3 only), a stretch of it with the blink in the middle;
+  FaceAct001 at MHUR's ANS_FacialAnimation windows (blends 0 in MHUR: a cut): the side taunt (em007 0.134 s + 0.454),
+  the down taunt (em003 0.886 + 0.747), the third win (em008 0.630 + 1.691). The up taunt's window is FaceAttackPre (no
+  bones). A face bone's local in his skeleton is MHUR's UE local (x 0.13), so the psa keys go in as they are.
+- Checked: his posed face against MHUR's own (the psk skinned in UE by the same pose) vertex for vertex: eye / eyelid /
+  lower-face materials within 0.06 units at the blink, 0.02 at FaceAct001 (`cementoss_face.py preview`,
+  `previews/face_preview.png`); every costume (`previews/costumes.png`).
+
+### Approximations (v3.2)
+
+- The arc's look: Smash's arc shader and its sweep texture, not MHUR's uvscroll material (MHUR's texV_sp sweep of a
+  mist mask, its distortion normal); MHUR's HDR colours as the hue (each over its brightest channel) and the light added
+  (alpha x that channel, at most 1), drawn additively; its turn needs the shader's particle rotation.
+- The arc in place of a speed line / an impact streak: shapes Smash drew differently (above).
+- The voice: SpAction2toH for the silent SpAction1to lines.
+- The face: FaceAttackPre / Attack / Dmg / Death not shown (above).
+
+### Tests
+
+- `cementoss_msc_test.py`: 558 / 0 (556 + 2: the L pools and air pools with RandomNoRepeat, each cue's own memory over
+  60 picks; the up special's callout once at the start; alpha / gamma updated to the L / Air labels).
+- `cementoss_wallrun_test.py`: 0 failed. msc_stack_check: 0 problems (globals 127 / 128).
+- `cementoss_cave_test.py`: not re-run (no executable change).
+- `cementoss_borrow_test.py`: not run: its sources' motion pacs (`v30dl/src/*/motion`) are gone.
+- Every package file rebuilds byte for byte from the committed tools (mscsb, ptcl / efc, effect.bin, both main.pac,
+  the voice bank; the models from `cementoss_build.py models`).
+- `port_check.py cementoss` over v1 ... v3.1.1 + v3.2: the same 4 errors as before (E12, P1, R1, S33); one new WARN,
+  E4 (type-4 meshes that move only with their bone): the vanilla PtcCommonAttackArc's emitters have the same fields
+  and shaders (it would flag them too).
+
+Rebuild (over v3.1.1's KF; MARIO_C00 = Mario's model/body/c00; COMMON = effect/common/common.010d0000.ptcl; V1_FX =
+v1's effect/cementoss; V1_SOUND = v1's sound; SONIC = Sonic's effect.bin; V1_RESULT = v1's bodyresult/main.pac):
+```
+python3 tools/cementoss_sound.py V1_SOUND ASSETS OUT/sound
+python3 tools/cementoss_build.py msc KF/fighter/cementoss
+python3 -I tools/cementoss_build.py models SRC MARIO OUT --empty EMPTY          # 133-bone skeletons (c00 - c07, l = c)
+python3 -I tools/cementoss_face.py motions SRC OUT/model/body/c00/model.vbn KF/.../motion/body/main.pac OUT/body.pac \
+    V1_RESULT OUT/result.pac
+python3 -I tools/cementoss_face.py preview SRC OUT/model/body/c00 OUT/body.pac OUT/result.pac face.png
+python3 -I tools/cementoss_fx.py build ASSETS COMMON V1_FX OUT/effect/cementoss          # entry 0x16 = 0x03480016
+CEM_MARIO_C00=MARIO_C00 python3 -I tools/cementoss_fx.py scripts KF/.../effect.bin OUT/effect.bin \
+    KF/.../motion/body/main.pac OUT/model/body/c00 SRC SONIC --id 0x03480016
+```
+
+## v3.1.1 (`scratchpad/cementoss_v3_1_1.zip`, over v3.1): the skill HUD fades, 3D stairs, beta's wall joined
 
 The user, after v3.1: the skill HUD should "fade similarly to fighter icons / emblems do when characters are near the
 same space"; "the stairs look really 2 dimensional"; "Beta's wall into the Z axis and sometimes X look like they do not

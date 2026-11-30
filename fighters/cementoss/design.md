@@ -15,6 +15,11 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
 - **Effects (the user, after v3.1 is planned):** add his effects and trails, from MHUR's own effect data (Ch101's
   Cascade systems, textures and meshes), with MHUR's colours. Until then none were built.
 - **Voice lines:** his skill voice lines are MHUR's MAX-level lines (the user), not level 1's.
+- **v3.2 (the user's decisions):** effects at MHUR's MAX-level looks (L3 / gamma's L4), gameplay at level 1; no
+  skill-name popups, no Plus Ultra effects yet. Trails: his MHUR melee keeps its slash arcs; a borrowed (or Mario's)
+  move whose source had a swing trail gets MHUR's arc in its place (its timing and bone), one whose source had none gets
+  none; hit sparks and landing dust kept. Face rig restored (MHUR's face bones, keyed from his fa poses, a blink).
+  Voice: the L lines (ground / air sets), the up special says MHUR's support callout (SpAction1to*) as the stairs start.
 - **v2.2 (the user's Cemu bugs, `bugs_v2.md`)**: MHUR's own data wherever it exists (timing, cancel windows, damage /
   hit kinds, block meshes and sizes, magazines, move ratios); taunts actionable from frame 1 with their line kept;
   MHUR's random voice pools; beta built as attached sections; growth pushes fighters; blocks breakable; the aim never
