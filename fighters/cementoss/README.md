@@ -118,7 +118,8 @@ cemslab1's comment (the stairs). Data files only: no exe rebuild (`OPTIONAL_Sm4s
   stairs article: motion 1, the ramp per frame, growth 1.1 / frame, belt +-1.1 / 0, the cap 132 (24 steps), stopped ->
   stands 180 -> crumbles and goes, rising left, his status over -> stops, another spawn's parameter ignored, a wall in
   the way.
-- `cementoss_wallrun_test.py`: 0 failed. `cementoss_cave_test.py`: 103 / 0. msc_stack_check: 0 problems.
+- `cementoss_wallrun_test.py`: 0 failed. `cementoss_cave_test.py`: 103 / 0. msc_stack_check: 0 problems. `port_check.py
+  cementoss` over v1 ... v3.1: the same 4 errors as before v3.0 (E12, P1, R1, S33), nothing new.
 
 ## v3.0 (`scratchpad/cementoss_v3_0.zip`, over v2.9): nine normals from other fighters
 
