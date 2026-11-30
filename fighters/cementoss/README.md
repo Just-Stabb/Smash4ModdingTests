@@ -7,7 +7,55 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
-## Status: v3.2 (`scratchpad/cementoss_v3_2.zip`, over v3.1.1): MAX-level voice, MHUR's slash arc as his trail, the face rig
+## Status: v3.3 (`scratchpad/cementoss_v3_3.zip`, over v3.2): the user's playtest list (before the rest of the MHUR effects, now v3.4)
+
+No executable change (cem10 stays). Every number below is one constant (named in brackets).
+
+| # | the user | v3.3 | where |
+|---|---|---|---|
+| 1 | blocks: less health, his moves x2 on them | every block's health and crack health x 0.5 (`cm_hp_scale`): pillar 20, wall 26.7, slab / stairs 13.3; every hitbox of his marks his cement with x 2 its damage (`CEMENT_ALL`; the jabs were x 2 already) | cementoss_articles_msc.py; cementoss_v33.py + cementoss_build.cement_marks |
+| 2 | jab 1 much more forward | its travel x 2.5 (`cem_jab1_travel`: 14.7 -> 33.8 units), its speed cap 3.0 (`cem_jab1_max_speed`); jabs 2 / 3 unchanged; still stops at the opponent's front | cementoss.c |
+| 3 | forward air: tracking range | an opponent within 51 units ahead AND within 51 above / below, in front only (`cem_fair_reach`; was MHUR's 652.4 circle). From the user's screenshot (Smashville, DK beside him ~260 px apart at 1265 px wide; his 23.5 units ~119 px tall). The jabs' stop at the opponent uses the same search | cementoss.c |
+| 3 | forward air: buffered out of ground attacks | a forward-air input (attack / C-stick with the game's aerial choice forward, plus the jump button held or the stick up) during a ground attack (statuses 0x25 - 0x33) is kept while no older than 8 frames (`cem_fair_buf`); at the attack's cancel window or its end the forward air comes out at once, 2 off the ground (`cem_fair_lift`), hovering | cementoss.c `cem_fair_buffer` |
+| 3 | forward air: hovering, no landing lag | a buffered forward air, or one started within 6 of the ground (`cem_fair_low`, a line test), holds its vertical speed at 0 (no fall) the whole move; on the ground it goes on to its end, then Wait (no landing lag) | `cem_fair_stay` |
+| 3 | forward air: triple hitstop | Extra hitboxes, the opponent's hitstop x 3 (`FAIR_HITSTOP`), his own unchanged | cementoss_v33.py |
+| 4 | beta: KO ~118 %, always his way | KBG 90 / BKB 40 -> 76 / 34 (`cw_kbg`, `cw_bkb`): KOs Mario (weight 98, gravity 0.087) at 118 % from mid-Battlefield (blast zones 224 / 200), no DI (Smash 4's knockback, launch decay: supamario_sf_build.ko_percent; the old values gave 90 % by the same test). Facing Restriction 3: launched along his facing when it was made (carried in VAR_27 bit 2^19: v2.2 - v3.2 took the run's way, so a run into the screen always faced right), whichever side of a section the opponent is on | cemwall (articles_msc `cw_*`), cementoss.c `cem_left` |
+| 4 | beta: 60 % sections, level 9's count | each section x 0.6 along the wall (`cem_b_seg` / `cw_seg` / `WALL_SEG`: 26.9 -> 16.1, its model, collision, hitbox; spacing 24.06 -> 14.4, corner shift 4.5 -> 2.7: overlap 1.7 kept), 8 a wall (MHUR's 数 at level 9), hold 48 frames. **One wall at a time** (`cw_cap` 3 -> 1): the executable's 16-cemwall cap holds one standing wall (8) plus the last one's 8 crumbling; two standing walls of 8 would need a bigger cap (an executable change: the user's call) | |
+| 5 | up special | the steps' scales set every frame (the motion put each bone's own scale back: they showed all at once); the stick back in the start (before the ride) turns him round once and the stairs with him (VAR_27 + 16); held down at the start: descending stairs from his feet (spawned + 4: the model rising back toward him, its foot as far down as it can go, max 132; steps shown from his feet down as built; its floor line from the built part's lower end up to his feet), ridden down | cementoss.c `cem_u_*`, cemslab `st_*` |
+| 8 | up air | +6 frames of wind-up (`UAIR_DELAY` = cem_uair_startup_add, the user: "more than 3"): Set_Frame_Duration 14 / 8 over frames 0 - 8 (the hit 8 -> 14, the motion and cancel window with it); Ness's head scale (his HeadN scale track, peak 1.16) on his HeadN; KBG / BKB x 0.8 (109 / 13 -> 87 / 10) | cementoss_v33.py |
+| 9 | down throw | angle 30, KBG 100 -> 120 | |
+| 10 | down air | the link hits (10 - 12) angle 365 (Smash 4's autolink); the sweetspot (the legs, IDs 0 - 3) x 1.4; the bounce: the sweetspot is an Extra hitbox with its own hitstop 14 frames (`DAIR_SELF_STOP`), the MSC bounces on 11 or more (`cem_dair_sweet`; the sourspot gives 5, the old rule told 9 from 5) | cementoss_v33.py, cementoss.c |
+| 12 | pummels | x 1.6 as fast (Set_Frame_Duration 0.625), the hitbox on the catch bone (ThrowN, joint 0x1A: where the held fighter is) size 6, not 10 ahead of his feet | |
+| 13 | gamma stall | in the air at the fling his speed is saved (status floats 0x1000006 / 7) and zeroed, held at 0 for 4 frames (`cem_g_stall_frames`), then given back x 1.1 (its upward part only: a fall isn't), with the push away from the aim | `cem_g_loop` |
+| - | neutral air / up air snap back (the user) | the retarget had copied the source's hip about TransN x the hip ratio (2 - 3): his middle rose ~10 and swung ~10 off his origin. Each frame's body now moved so its middle (half way hip - head) stays where his Fall pose has it (`CENTRED`, `DRIFT_KEEP` 0); their landings the same across (not in height); no root travel | cementoss_v33.py `centred` |
+| - | voice (the user: "a pool of low level voicelines") | the stairs' start says one of five LOW-level lines at random, never twice in a row: AttackUnique1S_0, 2S_0, 3S_0, UniqueAir1S_0, UniqueAir3S_0 (labels 0x4E - 0x52, the last of Mario's voice row; SpAction2toH gone). All 18 S lines would need his own label row (fighter_own_bank.py: a soundlabeltable row + the executable's alias): the user's call. Bank 2 496 620 bytes (v2.4's shipped 2 441 724) | cementoss_sound.py, `cem_vc_u` |
+| - | faces (the user: "pick by look") | MHUR's alternate eye plates, the whole motion: eyetype_A (angry brows) in every attack (his, the borrowed and Mario's: jabs, tilts, smashes, aerials, specials, pummels, throws, get-up / ledge / trip attacks, item swings: 58 motions), eyetype_C (one eye shut) hurt (40), eyetype_D (eyes shut) asleep / lying out / drowning (7); each plate 0.6 cm forward of its place to clear the base eye plate (MHUR hides that by a material flag). The mouth plates aren't used (their opening shows the closed mouth MHUR would hide) | cementoss_v33.py `EXPRESSIONS` |
+
+**Not in v3.3** (next, v3.3.1): 5's "he doesn't leave the ground" / the grounded-state bug (cement appearing under a grounded fighter: finding what keeps him on his old ground line needs the executable's ground code), 5's switch to down in the ride building new descending stairs (down in the ride still walks down the stairs being built), 6 (animation blending), 7 (the jab holding airborne opponents: Supamario's sf_hold; jab 3's finisher KBG 160 IS in), 11 (back throw's mid-throw hits).
+
+### In game: check these first
+1. Beta's hit at ~118 % on Mario and its way (his facing, from either side); the narrower sections joined; one wall at a time.
+2. The stairs building step by step; turned in the start; held down: descending, ridden down.
+3. Forward air out of a ground attack (its last 8 frames) and the hover (no fall, no landing lag); the 51 box.
+4. The down air bounce on every sweetspot hit (its 14 frames of hitstop: also a longer freeze on hit).
+5. The face plates in front of the eyes (no flicker); the armour costume (c03): the brows' edge pokes above the goggles.
+
+### Tests
+- `cementoss_msc_test.py`: 596 / 0 (558 + 38: the fair box / buffer / hover, jab 1's travel / cap, gamma's stall, beta's 8 sections / x 0.6 / his facing / KO 118 %, the block health, the S pool, the stairs' per-frame steps / turn / descending, the bounce at 11).
+- `cementoss_wallrun_test.py`: 0 failed. msc_stack_check: 0 problems (globals 128 / 128 his: `cem_fair_hov` the last; cemslab 58, cemwall 50).
+- Previews: `previews/` centring (nair / uair, origin cross, hip ring, v3.2 / v3.3), uair_head, dair_sweet (hitboxes at the chop), expressions.
+
+Rebuild (over v3.2; IN = v3.2's game.bin / body main.pac):
+```
+python3 tools/cementoss_sound.py V1_SOUND ASSETS OUT/sound
+python3 tools/cementoss_build.py msc KF; python3 tools/cementoss_articles_msc.py --compile KF
+python3 -I tools/cementoss_build.py articles SRC MARIO OUT                       # cemwall x 0.6
+python3 -I tools/cementoss_v33.py scripts IN/game.bin OUT/game.bin
+python3 -I tools/cementoss_v33.py motions IN/main.pac OUT/main.pac NESS/motion/body/main.pac NESS/model/body/c00/model.vbn \
+    OUT/model/body/c00/model.vbn
+```
+
+## v3.2 (`scratchpad/cementoss_v3_2.zip`, over v3.1.1): MAX-level voice, MHUR's slash arc as his trail, the face rig
 
 The user's v3.2 decisions (after the v3.2 inventory): MAX-level effects and voice (gameplay stays level 1); his MHUR
 melee keeps its own slash arcs, borrowed moves whose source had a swing trail get MHUR's arc in its place, moves whose

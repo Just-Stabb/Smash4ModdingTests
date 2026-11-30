@@ -15,6 +15,12 @@ Not an Ultimate port: the Ultimate-port rules apply only where they make sense (
 - **Effects (the user, after v3.1 is planned):** add his effects and trails, from MHUR's own effect data (Ch101's
   Cascade systems, textures and meshes), with MHUR's colours. Until then none were built.
 - **Voice lines:** his skill voice lines are MHUR's MAX-level lines (the user), not level 1's.
+- **v3.3 (the user's playtest list, README "v3.3"):** blocks half health, x2 from his moves; jab 1 further; forward air:
+  a 51-unit box, buffered out of ground attacks (last 8 frames), hovering / no landing lag, x3 hitstop; beta KOs ~118 %
+  always his way, sections 60 % wide, 8 a wall; stairs step by step, turnable in the start, descending held down; up
+  air slower (+6), Ness's head scale, KB x0.8; down throw 30 / KBG 120; down air autolink + bigger sweetspot + a reliable
+  bounce; pummels faster and on the held fighter; gamma's stall; jab 3 KBG 160; faces by look; the up special's voice
+  a pool of low-level lines.
 - **v3.2 (the user's decisions):** effects at MHUR's MAX-level looks (L3 / gamma's L4), gameplay at level 1; no
   skill-name popups, no Plus Ultra effects yet. Trails: his MHUR melee keeps its slash arcs; a borrowed (or Mario's)
   move whose source had a swing trail gets MHUR's arc in its place (its timing and bone), one whose source had none gets
