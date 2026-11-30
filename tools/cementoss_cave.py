@@ -17,6 +17,7 @@ What it writes:
   replaced word for word);
 - 0x02FF4F18 (bl 0x02D48510, the ground manager's per-frame update): bl cem_frame_hook (the stale-entry sweep first);
 - 0x02D47B28 (the ground manager's init, its first word): b cem_init_hook (the table cleared per stage);
+- v3.3.2 (cem12): 0x02C0F2E4 (b 0x02C1118C, the hit log search before every hit): b cem_log_hook (hit groups);
 - the damage panel's update (InfoGadgetDmg vtable +0x3C, a data word): cem_panel_hook, which calls what it pointed at
   (Greninja's gk_panel -> the trait badge -> the game's) then his HUD;
 - the pools' slack (the stage's computed path 0x02D48068 and Stage Builder's 0x0264B228): + RESERVE_G grounds and
@@ -43,6 +44,8 @@ GROW = 0x04C00000                 # the text region grown to here (32 KB)
 FRAME_SITE = 0x02FF4F18           # bl 0x02D48510 (the ground manager's update), r3 = [0x102F7DB4]
 MGR_UPDATE = 0x02D48510
 INIT_SITE = 0x02D47B28            # the ground manager's init: stwu r1, -0x40(r1)
+LOG_SITE = 0x02C0F2E4             # v3.3.2 (cem12): the hit log question's tail call b 0x02C1118C (the search)
+LOG_SEARCH = 0x02C1118C
 PANEL_VT = 0x100871D8 + 0x3C      # InfoGadgetDmg's update
 RESERVE_G, RESERVE_L, RESERVE_V = 48, 240, 240
 SLACK = [  # (address, the game's word, the field, how much more)
@@ -97,6 +100,9 @@ VARS = [
                         'by the game\'s moving-ground carry'),
     (0x3E7, 'CEM_HITID', 'v3.3.1 (cem11): read: which of this object\'s hitbox ids hit a hurtbox (its AttackModule\'s '
                          'hit logs): the sum of 2^id, ids 0 - 15'),
+    (0x3E8, 'CEM_HITGROUP', 'v3.3.2 (cem12): write a key (1 or more) every frame: this object joins hit group key; a '
+                            'fighter any member has hit (a hurtbox or shield record in its hit logs) is never hit by '
+                            'another member (the group keeps its victims while it lives); write 0: leave'),
 ]
 
 
@@ -163,12 +169,13 @@ def build(img):
     var_prev = LT.bdecode(s['hvv_zero'], hz)
     assert orig(FRAME_SITE) == bl(FRAME_SITE, MGR_UPDATE), 'the manager update call: 0x%08X' % orig(FRAME_SITE)
     assert orig(INIT_SITE) == 0x9421FFC0, 'the manager init: 0x%08X' % orig(INIT_SITE)
+    assert orig(LOG_SITE) == bl(LOG_SITE, LOG_SEARCH, link=False), 'the hit log search: 0x%08X' % orig(LOG_SITE)
     panel_prev = orig(PANEL_VT)
     assert 0x02000000 <= panel_prev < 0x05000000, 'the panel update 0x%08X' % panel_prev
     for a, w, what, _n in SLACK:
         assert orig(a) == w, '%s 0x%08X: 0x%08X' % (what, a, orig(a))
     syms_in = dict(UE_OUT=s['ue_out'], VAR_PREV=var_prev, MGR_UPDATE=MGR_UPDATE, INIT_BACK=INIT_SITE + 4,
-                   PANEL_PREV=panel_prev)
+                   PANEL_PREV=panel_prev, LOG_SEARCH=LOG_SEARCH)
     with tempfile.TemporaryDirectory() as td:
         blob, syms = compile_link(syms_in, td)
     assert CAVE + len(blob) <= LIMIT, 'cave too big: 0x%X bytes' % len(blob)
@@ -180,12 +187,13 @@ def build(img):
         if w:
             words[CAVE + i] = w
     relocs = img.relocs()
-    for a in (s['hvv_zero'], FRAME_SITE, INIT_SITE, PANEL_VT) + tuple(a for a, _w, _t, _n in SLACK):
+    for a in (s['hvv_zero'], FRAME_SITE, INIT_SITE, PANEL_VT, LOG_SITE) + tuple(a for a, _w, _t, _n in SLACK):
         assert a not in relocs or a == PANEL_VT, '0x%08X has a relocation' % a
     words[s['hvv_zero']] = bl(s['hvv_zero'], syms['cem_var_hook'], link=False)
     words[FRAME_SITE] = bl(FRAME_SITE, syms['cem_frame_hook'])
     words[INIT_SITE] = bl(INIT_SITE, syms['cem_init_hook'], link=False)
     words[PANEL_VT] = syms['cem_panel_hook']
+    words[LOG_SITE] = bl(LOG_SITE, syms['cem_log_hook'], link=False)
     for a, w, _what, n in SLACK:
         words[a] = (w & 0xFFFF0000) | ((w & 0xFFFF) + n)
     mtable = motion_table(img)

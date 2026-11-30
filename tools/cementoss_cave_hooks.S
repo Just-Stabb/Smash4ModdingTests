@@ -8,13 +8,15 @@
         .globl cem_frame_hook
         .globl cem_init_hook
         .globl cem_panel_hook
+        .globl cem_log_hook
 
 # --- from hv_var's hvv_zero (inside user_entry's frame: r31 WorkModule, r30 index, r29 write, the written float at
-#     0x18(r1)); ours 0x3DB - 0x3E7 (v3.1: 0x3E5 the up special HUD word, 0x3E6 a ramp belt; v3.3.1: 0x3E7 the hitbox ids that hit), the rest to the previous chain
+#     0x18(r1)); ours 0x3DB - 0x3E8 (v3.1: 0x3E5 the up special HUD word, 0x3E6 a ramp belt; v3.3.1: 0x3E7 the hitbox ids that hit;
+#     v3.3.2: 0x3E8 the hit group), the rest to the previous chain
 cem_var_hook:
         cmplwi 30, 0x3DB
         blt 1f
-        cmplwi 30, 0x3E7
+        cmplwi 30, 0x3E8
         bgt 1f
         mr 3, 31
         mr 4, 30
@@ -83,4 +85,32 @@ cem_panel_hook:
         lwz 0, 0x24(1)
         mtlr 0
         addi 1, 1, 0x20
+        blr
+
+# --- v3.3.2 (cem12): the hit log's question (0x02C0F2E4: b 0x02C1118C, r3 the attack entry, r4 the other container,
+#     r5 its object id, r6 its type): 1 (already hit: skip) when the entry's object is in a hit group that has hit that
+#     object (cem_hg_blocked), else the game's own search with r3 - r6 as they came
+cem_log_hook:
+        stwu 1, -0x30(1)
+        mflr 0
+        stw 0, 0x34(1)
+        stw 3, 0x10(1)
+        stw 4, 0x14(1)
+        stw 5, 0x18(1)
+        stw 6, 0x1C(1)
+        mr 4, 5
+        mr 5, 6
+        bl cem_hg_blocked
+        cmpwi 3, 0
+        lwz 0, 0x34(1)
+        mtlr 0
+        bne 2f
+        lwz 3, 0x10(1)
+        lwz 4, 0x14(1)
+        lwz 5, 0x18(1)
+        lwz 6, 0x1C(1)
+        addi 1, 1, 0x30
+        b LOG_SEARCH
+2:      li 3, 1
+        addi 1, 1, 0x30
         blr

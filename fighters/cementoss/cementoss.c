@@ -40348,7 +40348,7 @@ int cem_b_taken(int ix, int iz)
         {
             w = cem_wcells2;
         }
-        if ((w / cem_pow512(k % 3)) % 512 == c)
+        if ((w / cem_pow512(k % 3)) % 128 == c)
         {
             return 1;
         }
@@ -40357,6 +40357,8 @@ int cem_b_taken(int ix, int iz)
     return 0;
 }
 
+// v3.3.2: 10 bits a section (was 9): its cell (7 bits) + 128 x (its direction - 1) + 512 x 1 when drawn shifted back
+// toward its corner (cem_wturn when placed): what its footprint needs (cem_b_inside)
 int cem_pow512(int k)
 {
     if (k == 0)
@@ -40365,28 +40367,31 @@ int cem_pow512(int k)
     }
     if (k == 1)
     {
-        return 512;
+        return 1024;
     }
-    return 262144;
+    return 1048576;
 }
 
 void cem_b_take(int ix, int iz)
 {
     int k;
-    k = cem_wseg - 1;                   // the section's index (0 - 5)
+    int c;
+    k = cem_wseg - 1;                   // the section's index (0 - 8)
+    c = cem_b_cell(ix, iz) + 128 * (cem_wdir - 1) + 512 * cem_wturn;
     if (k < 3)
     {
-        cem_wcells += cem_b_cell(ix, iz) * cem_pow512(k);
+        cem_wcells += c * cem_pow512(k);
     }
     else if (k < 6)
     {
-        cem_wcells2 += cem_b_cell(ix, iz) * cem_pow512(k - 3);
+        cem_wcells2 += c * cem_pow512(k - 3);
     }
     else if (k < 9)
     {
-        cem_wcells3 += cem_b_cell(ix, iz) * cem_pow512(k - 6);
+        cem_wcells3 += c * cem_pow512(k - 6);
     }
 }
+
 
 // v3.1.1 (the user: "Beta's wall into the Z axis and sometimes X look like they do not connect"): a section in a run
 // in / out of the screen is drawn turned along it (cemwall's variant 1), so a run in Z meets as a run along the stage
@@ -40398,7 +40403,94 @@ void cem_b_take(int ix, int iz)
 // corner then overlaps by 1.4. Only the drawing (and so its collision, where it crosses the stage plane) moves: the
 // cells, the floor tests and the steering stay on the grid. MHUR's joining section (two points over 230 cm apart) is
 // not used: the corners close without it and the article cap (16 cemwall, in the executable) has no room for one
-float cem_b_corner() { return 4.5f * cem_b_seg(); }
+// v3.3.2: with v3.3's x 0.6 sections (16.15 long on a 14.44 grid, still 15.05 deep) a corner is closed without the
+// shift (the turned run's end reaches 1.16 into the corner section's side) and v3.3's 2.7 pushed every run after a
+// corner 3.8 into it: the shift is now what makes a corner overlap as much as a run's join (1.71), 0.55, and none
+// when the corner already overlaps that much (v3.1.1's full-size sections: 4.5 then)
+float cem_b_corner()
+{
+    float c0;
+    c0 = 0.5f * cem_b_depth_w() + 0.5f * cem_b_len() - cem_b_w();
+    if (c0 >= cem_b_join())
+    {
+        return 0;
+    }
+    return cem_b_join() - c0;
+}
+
+// v3.3.2 (the user: "Side special's walls can spawn inside of each other now"): a section's footprint on the stage
+// (X, Z), as cemwall draws it: cem_b_len() along its run, cem_b_depth_w() across it, its centre on its cell, shifted
+// cem_b_corner() back along its own way in a run after a corner. A new section may overlap another by at most a join
+// (cem_b_join(): its predecessor along the run, a corner's, two rows side by side touch by less): one overlapping any
+// placed section by more than that on both axes would be inside it, and its cell counts as taken (the next choice:
+// the same way, into the screen, or it waits)
+float cem_b_len() { return cem_b_cm(330.0f) * cem_b_size() * cem_b_seg(); }  // 16.15 (SM_ef_Ch101_wall_00 330 cm)
+float cem_b_depth_w() { return cem_b_cm(184.5f) * cem_b_size(); }            // 15.05 (its 184.5 cm: not x 0.6)
+float cem_b_join() { return cem_b_len() - cem_b_w(); }                        // 1.71: two sections of a run
+float cem_b_fx(int dir, int ix, int sh)         // a section's footprint centre (X)
+{
+    return cem_wx0 + (float)ix * cem_b_w() - cem_b_dx(dir) * cem_b_corner() * (float)sh;
+}
+float cem_b_fz(int dir, int iz, int sh)         // ... (Z)
+{
+    return (float)iz * cem_b_w() - (float)cem_b_dz(dir) * cem_b_corner() * (float)sh;
+}
+float cem_b_hx(int dir)                         // its half extent along X
+{
+    if (dir == 3 || dir == 4)
+    {
+        return 0.5f * cem_b_depth_w();
+    }
+    return 0.5f * cem_b_len();
+}
+float cem_b_hz(int dir)
+{
+    if (dir == 3 || dir == 4)
+    {
+        return 0.5f * cem_b_len();
+    }
+    return 0.5f * cem_b_depth_w();
+}
+int cem_b_inside(int dir, int ix, int iz, int sh)
+{
+    int k;
+    int w;
+    int c;
+    int odir;
+    int osh;
+    int oix;
+    int oiz;
+    float ox;
+    float oz;
+    float lim;
+    lim = cem_b_join() + 0.1f;
+    k = 0;
+    while (k < cem_wseg && k < 9)
+    {
+        w = cem_wcells;
+        if (k >= 6)
+        {
+            w = cem_wcells3;
+        }
+        else if (k >= 3)
+        {
+            w = cem_wcells2;
+        }
+        c = (w / cem_pow512(k % 3)) % 1024;
+        oix = (c % 128 - 1) % 32 - 16;
+        oiz = (c % 128 - 1) / 32 - 1;
+        odir = (c / 128) % 4 + 1;
+        osh = c / 512;
+        ox = cem_b_hx(dir) + cem_b_hx(odir) - cem_abs(cem_b_fx(dir, ix, sh) - cem_b_fx(odir, oix, osh));
+        oz = cem_b_hz(dir) + cem_b_hz(odir) - cem_abs(cem_b_fz(dir, iz, sh) - cem_b_fz(odir, oiz, osh));
+        if (ox > lim && oz > lim)
+        {
+            return 1;
+        }
+        k += 1;
+    }
+    return 0;
+}
 
 // a section at cell (ix, iz)
 void cem_b_section(int dir, int ix, int iz)
@@ -40506,6 +40598,7 @@ int cem_b_can(int dir)
 {
     int ix;
     int iz;
+    int sh;
     float x;
     if (dir == 0 || cem_b_opposite(dir, cem_wdir))
     {
@@ -40520,6 +40613,15 @@ int cem_b_can(int dir)
     if (iz < -1 || iz > 1 || cem_b_taken(ix, iz))
     {
         return 0;
+    }
+    sh = cem_wturn;
+    if (dir == 3 || dir == 4)
+    {
+        sh = 1;                         // a turn into Z: drawn shifted as a run after a corner
+    }
+    if (cem_b_inside(dir, ix, iz, sh))
+    {
+        return 0;                       // v3.3.2: it would be drawn inside a section already there
     }
     x = cem_wx0 + (float)ix * cem_b_w();
     if (iz == 0 && cem_abs(x - WorkModuleF(0, 0x0f000000)) < 0.5f * cem_b_w() + cem_b_body())

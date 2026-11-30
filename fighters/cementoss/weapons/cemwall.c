@@ -1457,6 +1457,15 @@ float cw_damage() { return 125.0f / 7.5f; }  // MHUR ParamDB DamageParamTable å€
 int cw_kbg() { return 76; }
 int cw_bkb() { return 34; }
 
+// v3.3.2 (the user: "make it so side special's walls can't hit the same opponent multiple times in the same use"): every
+// section of one use (its owner's slot, the use's number cm_seq) is in one hit group of the executable's (cem12
+// CEM_HITGROUP, 0x0F0003E8): a fighter one section has hit (or whose shield it hit) is never hit by another section of
+// that use; the next use is another group
+int cw_group()
+{
+    return 1 + cm_slot + 8 * (cm_seq % 64);
+}
+
 float cw_lr()                           // its facing: its owner's when it was made (v3.3: his VAR_27 bit 2^19; v2.2 -
 {                                       // v3.2 took the run's way, so a run into the screen faced right)
     if ((cm_surf / 524288) % 2 == 1)
@@ -1512,11 +1521,13 @@ void cm_run()
         }
         cw_apply();
         cm_hitbox_full(0, cw_damage(), 40, cw_kbg(), cw_bkb(), cw_half(), cw_sink, 0, cw_sink + cm_len, 0, 0, 3);
+        WorkModule(0, (float)cw_group(), 0x0f0003e8);  // v3.3.2: one hit a fighter for the whole use (CEM_HITGROUP)
         if (cm_pt >= cw_rise())
         {
             cm_phase = 1;
             cm_pt = 0;
             cm_hit_off();
+            WorkModule(0, 0, 0x0f0003e8);   // out of the group (its hits stay the group's)
         }
         return;
     }

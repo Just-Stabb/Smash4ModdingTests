@@ -950,9 +950,9 @@ def v2_tests(path, check):
           'v3.3 beta: 8 sections a wall at most (level 9\'s 数), its hold 8 x 6 = 48 frames: %d sections' % len(g.spawns))
     vm, g, d = beta([(0.0, 1.0, 1), (-1.0, 0.0, 1), (-1.0, 0.0, 1)])
     zs = [round(((int(s_[4]) // 512) % 1024 - 200) * 0.5, 1) for s_ in g.spawns]
-    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -11.5, -14.5, -14.5],
-          'beta: up -> a section into the screen, then left after the Z turn (behind the start allowed): z %s (v3.1.1: '
-          'the Z run drawn 2.7 back toward its corner, -14.44 + 2.7; v3.3 x 0.6)' % zs)
+    check(d == [3, 2, 2] and vm.G('cem_wturn') == 1 and zs == [0.0, -14.0, -14.5, -14.5],
+          'beta: up -> a section into the screen, then left after the Z turn (behind the start allowed): z %s (v3.3.2: '
+          'the Z run drawn 0.55 back toward its corner, -14.44 + 0.55, in half units; v3.3 x 0.6)' % zs)
     # v3.1.1 (the user: "Beta's wall into the Z axis and sometimes X look like they do not connect"): every pair of
     # consecutive sections meets, each steering case: a section along the stage (direction 1 / 2) is 26.91 along X by
     # 15.05 deep (SM_ef_Ch101_wall_00 330 x 184.5 cm at 0.13048 x 0.625), one in a run in / out of the screen (3 / 4)
@@ -2610,6 +2610,66 @@ def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=Fa
     return vm, g, trace
 
 
+def beta_tests(path, check, every=False):
+    """v3.3.2 (the user: "Side special's walls can spawn inside of each other now"): every steering case (the stick
+    each step neutral / forward / back / up / down, every sequence of the wall's 7 steps after its first section, both
+    facings, with and without him in the way of the stage line): no section drawn inside another (two footprints
+    overlapping by more than a join, 1.71 + 0.1, on both axes), and every two consecutive sections still meet (at least
+    1.0 on both axes: the joins kept)"""
+    import itertools
+    sec_l, sec_d = 330 * 0.13048 * 0.625 * 0.6, 184.5 * 0.13048 * 0.625
+    w = 295 * 0.13048 * 0.625 * 0.6
+    x0 = 300 * 0.13048 * 0.625
+    lim = sec_l - w + 0.1
+
+    def foot(sp):
+        dr = int(sp[4]) % 8
+        z = ((int(sp[4]) // 512) % 1024 - 200) * 0.5
+        hx, hz = (sec_d / 2, sec_l / 2) if dr in (3, 4) else (sec_l / 2, sec_d / 2)
+        return (sp[2] - hx, sp[2] + hx, z - hz, z + hz)
+
+    def over(a, b):
+        fa, fb = foot(a), foot(b)
+        return min(fa[1], fb[1]) - max(fa[0], fb[0]), min(fa[3], fb[3]) - max(fa[2], fb[2])
+    vm, g = v2_vm(path)
+    vm.F('cem_v2_frame')
+    base = dict(vm.g)
+    sticks = {'N': (0.0, 0.0), 'F': (1.0, 0.0), 'B': (-1.0, 0.0), 'U': (0.0, 1.0), 'D': (0.0, -1.0)}
+    worst, broken, n, most = 0.0, [], 0, 0
+    seqs = itertools.product('NFBUD', repeat=7 if every else 5)    # the full run (every=True) takes ~80 min
+    for seq in seqs:
+        for lr in (1.0, -1.0):
+            for him in (False, True):
+                vm.g.clear()
+                vm.g.update(base)
+                vm.steps = 0
+                g.spawns = []
+                g.lr = lr
+                g.floor = True
+                g.vars[0x0F000000] = 0.0
+                vm.g[4] = 0x153
+                vm.F('cem_b_begin')
+                if him:
+                    g.vars[0x0F000000] = lr * (x0 + w)     # him on the stage line, the next cell's
+                for c in seq:
+                    sx, sy = sticks[c]
+                    g.vars[0x0F000260], g.vars[0x0F000111] = sx * lr, sy
+                    vm.F('cem_b_grow')
+                sp = g.spawns
+                n += 1
+                most = max(most, len(sp))
+                for i, j in itertools.combinations(range(len(sp)), 2):
+                    ox, oz = over(sp[i], sp[j])
+                    if j == i + 1 and min(ox, oz) < 1.0:
+                        broken.append((''.join(seq), lr, him, 'apart', i, round(ox, 2), round(oz, 2)))
+                    if ox > lim and oz > lim:
+                        worst = max(worst, min(ox, oz))
+                        broken.append((''.join(seq), lr, him, 'inside', i, j, round(ox, 2), round(oz, 2)))
+    check(not broken, 'v3.3.2 beta, every steering case (%d walls, up to %d sections): no section inside another (more '
+          'than a join %.2f on both axes), consecutive ones meet: %d bad %s' % (n, most, lim - 0.1, len(broken),
+                                                                              broken[:4]))
+
+
 def v33_tests(path, check):
     """v3.3: the forward air buffered out of a ground attack (its last 8 frames before the cancel / end) and hovering"""
     class G(V2Game):
@@ -3045,6 +3105,7 @@ def main():
     v30_tests(path, check, os.path.join(os.path.dirname(os.path.dirname(path)), 'animcmd', 'body', 'game.bin'))
     v31_tests(path, check, os.path.dirname(path))
     v33_tests(path, check)
+    beta_tests(path, check)
     print('%d failures' % len(fails))
     sys.exit(1 if fails else 0)
 

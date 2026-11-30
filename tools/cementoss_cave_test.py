@@ -213,6 +213,9 @@ def main():
           bimg.w(hv['hvv_zero'])) == info['var_prev'], True)
     check('hook: 0x02FF4F18 was the game\'s bl 0x02D48510', bimg.w(C.FRAME_SITE), C.bl(C.FRAME_SITE, C.MGR_UPDATE))
     check('hook: 0x02D47B28 was the game\'s stwu r1, -0x40(r1)', bimg.w(C.INIT_SITE), 0x9421FFC0)
+    check('hook: 0x02C0F2E4 was the game\'s b 0x02C1118C (the hit log search), now b cem_log_hook (v3.3.2)',
+          (bimg.w(C.LOG_SITE), pimg.w(C.LOG_SITE)), (C.bl(C.LOG_SITE, C.LOG_SEARCH, link=False),
+                                                     C.bl(C.LOG_SITE, syms['cem_log_hook'], link=False)))
     for a, w, what, n in C.SLACK:
         check('slack: %s + %d' % (what, n), (bimg.w(a), pimg.w(a) & 0xFFFF), (w, (w & 0xFFFF) + n))
     mt = info['mtable']
@@ -502,7 +505,7 @@ def main():
         check('safety v3.3.2 (cem12): %s, the box unchanged / growing up: left where he is' % what,
               (r, round(e.fl(pm + 0x10), 2), round(e.fl(pm + 0x14), 2)), ([1.0, 1.0], fx, fy))
     e.setf(pm + 0x10, 57.05)
-    e.setf(pm + 0x14, 10.0)
+    e.setf(pm + 0x14, 5.0)                      # (15 under the top: not put on it)
     var('CEM_X1', 58, WM3)
     check('safety v3.3.2 (cem12): ... its right side grows into him: pushed out (58 + 4)',
           (var('CEM_OP', 1, WM3), round(e.fl(pm + 0x10), 2)), (2.0, 62.0))
@@ -600,6 +603,7 @@ def main():
     var('CEM_OP', 0, w)
     grounded_checks(e, syms, var, mgr, ent_of)
     hitid_checks(e, var, hv['acc_of'])
+    hitgroup_checks(e, var, hv['acc_of'], syms)
     # ---- the reset per stage
     old_ent = ent_of(WM)
     check('reset: before, the first box\'s entry is there', old_ent != 0, True)
@@ -856,7 +860,8 @@ def hitid_checks(e, var, acc_of):
     acc = e.alloc(0x100, b'\0')
     am = e.alloc(0x40, b'\0')
     ents = e.alloc(0x174 * 6, b'\0')
-    e.stub(acc_of, lambda e_: acc if e_.r(3) == wm else 0)
+    e.acc_map = {wm: acc}                       # (v3.3.2: one stub; hitgroup_checks adds its objects)
+    e.stub(acc_of, lambda e_: e_.acc_map.get(e_.r(3), 0))
     e.setw(acc + 0x50, am)
     e.setw(am + 0x14, ents)
     e.setw(am + 0x18, 6)
@@ -879,6 +884,73 @@ def hitid_checks(e, var, acc_of):
     ring(5, [1, 1])
     check('hitid: ids 0, 2 and 5 -> 1 + 4 + 32 = 37', var('CEM_HITID', None, wm), 37.0)
     check('hitid: another object (no accessor) -> 0', var('CEM_HITID', None, e.alloc(0x40, b'\0')), 0.0)
+
+
+def hitgroup_checks(e, var, acc_of, syms):
+    """v3.3.2 (cem12): CEM_HITGROUP (0x3E8): beta's sections share their hits. Four sections (objects with an
+    AttackModule, one entry each) in one group, a fighter (object id 0x10010000) passing through all four: the game asks
+    each section's entry (0x02C0F2D0's tail call, now cem_log_hook) before its hit; only the first is let through (the
+    game's own search: no record yet), its record is put in that section's log as the game would, and the other three
+    are answered 1 (already hit). Another fighter is still hit; another group (the next use) is not affected; a section
+    that left (its detector phase) keeps the group's victim; the fighter's object as a shield (type 2) is skipped too"""
+    secs = []
+    for k in range(5):
+        wm = e.alloc(0x40, b'\0')
+        acc = e.alloc(0x100, b'\0')
+        am = e.alloc(0x40, b'\0')
+        ents = e.alloc(0x174 * 2, b'\0')
+        e.setw(acc + 0x50, am)
+        e.setw(am + 0x14, ents)
+        e.setw(am + 0x18, 2)
+        for j in range(2):
+            head = e.alloc(0x10, b'\0')
+            e.setw(head + 4, head)
+            e.setw(head, head)
+            e.setw(ents + 0x174 * j + 0x130, head)
+            e.setw(ents + 0x174 * j + 0x134, head)
+        secs.append((wm, acc, ents))
+    e.acc_map.update({wm: acc for wm, acc, _e in secs})
+    hook = syms['cem_log_hook']
+    hits = []
+
+    def ask(k, obj, typ=1, container=0x7777):
+        """the game's question for section k's entry 0: 1 skip; 0 hit (then its record appended, as the game does)"""
+        ents = secs[k][2]
+        r = e.call(hook, ents, container, obj, typ) & 0xFFFFFFFF
+        if r == 0:
+            head = e.w(ents + 0x130)
+            node = e.alloc(0x30, b'\0')
+            last = e.w(head)
+            e.setw(node + 4, head)
+            e.setw(node, last)
+            e.setw(last + 4, node)
+            e.setw(head, node)
+            e.setw(node + 0x14, container)
+            e.setw(node + 0x18, obj)
+            e.mu.mem_write(node + 0x23, bytes([typ]))
+            e.setw(head + 8, e.w(head + 8) + 1)
+            hits.append((k, obj))
+        return r
+    key = 1 + 2 + 8 * 5                         # his slot 2, use 5
+    for k in range(4):
+        var('CEM_HITGROUP', key, secs[k][0])
+    r = [ask(k, 0x10010000) for k in range(4)]
+    check('hitgroup v3.3.2: a fighter through 4 sections of one use: hit once (the first), the other 3 skip it: %s'
+          % r, (r, hits), ([0, 1, 1, 1], [(0, 0x10010000)]))
+    check('hitgroup: ... each section asked again (the next frames): still once', [ask(k, 0x10010000) for k in range(4)],
+          [1, 1, 1, 1])
+    check('hitgroup: ... his shield too (type 2): skipped', ask(2, 0x10010000, 2), 1)
+    check('hitgroup: another fighter: hit by the first section that meets him, then skipped',
+          [ask(3, 0x10020000), ask(1, 0x10020000)], [0, 1])
+    var('CEM_HITGROUP', 0, secs[0][0])          # section 0 stands (its detector): out of the group, its hit kept
+    for k in range(1, 4):
+        var('CEM_HITGROUP', key, secs[k][0])
+    check('hitgroup: the section that hit him left the group (standing): the group still skips him',
+          [ask(k, 0x10010000) for k in range(1, 4)], [1, 1, 1])
+    var('CEM_HITGROUP', key + 8, secs[4][0])     # the next use: its own group
+    check('hitgroup: the next use (another key) hits him again', ask(4, 0x10010000), 0)
+    check('hitgroup: a fighter the group hasn\'t hit: the game\'s own search (no record: 0)',
+          e.call(hook, secs[4][2] + 0x174, 0x7777, 0x10030000, 1) & 0xFFFFFFFF, 0)
 
 
 def hud_checks(e, syms, ue, var):

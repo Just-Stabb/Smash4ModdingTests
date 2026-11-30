@@ -622,6 +622,146 @@ static u32 cem_hit_ids(u32 wm)
     return bits;
 }
 
+// v3.3.2 (cem12; the user: "make it so side special's walls can't hit the same opponent multiple times in the same use"):
+// hit groups. Every object of a group (CEM_HITGROUP 0x3E8 written each frame with the group's key: beta's sections, his
+// player slot and the use's number) shares its hits: once one member's hit log holds a fighter (a hurtbox or shield
+// record: node +0x18 its object id, +0x23 1 / 2), no other member's hitbox hits him. The game asks the attack entry's
+// log before every hit (0x02C0F2D0 -> b 0x02C1118C (entry, the other container, object id, type): 1 = already hit,
+// skip); cem_log_hook answers 1 for a group member's entry whose group holds that object. A group's victims are kept
+// past its members' attack frames (each write of the key merges the member's log; a write of 0 merges, then leaves):
+// a section standing (its 0-damage detector) or crumbled still counts its hit. Groups are freed when no member has
+// written for HG_STALE frames
+#define HG_M 24
+#define HG_G 8
+#define HG_V 8
+#define HG_STALE 600
+typedef struct { u32 am, key, seen; } hg_mem;
+typedef struct { u32 key, seen, n, vic[HG_V]; } hg_grp;
+static hg_mem hg_mems[HG_M];
+static hg_grp hg_grps[HG_G];
+static u32 hg_live;                                     // members written within the last 2 frames (a fast way out)
+
+static hg_grp *hg_group(u32 key, int make)
+{
+    int i, free_ = -1;
+    for (i = 0; i < HG_G; i++) {
+        if (hg_grps[i].key == key)
+            return &hg_grps[i];
+        if (free_ < 0 && (!hg_grps[i].key || cem_frame - hg_grps[i].seen > HG_STALE))
+            free_ = i;
+    }
+    if (!make || free_ < 0)
+        return 0;
+    hg_grps[free_].key = key;
+    hg_grps[free_].n = 0;
+    hg_grps[free_].seen = cem_frame;
+    return &hg_grps[free_];
+}
+
+static int hg_has(hg_grp *g, u32 obj)
+{
+    u32 i;
+    for (i = 0; i < g->n && i < HG_V; i++)
+        if (g->vic[i] == obj)
+            return 1;
+    return 0;
+}
+
+// a member's hit logs into its group's victims; with obj != 0: 1 if that object is among them
+static int hg_scan(u32 am, hg_grp *g, u32 obj)
+{
+    u32 ents, n, i, log, node, o, t;
+    int k, found = 0;
+    if (!cem_inram(am) || !cem_inram(ents = W32(am + AM_ENTS)))
+        return 0;
+    n = W32(am + AM_COUNT);
+    if (n > 16)
+        n = 16;
+    for (i = 0; i < n; i++) {
+        log = W32(ents + AE_SIZE * i + AE_LOG);
+        if (!cem_inram(log))
+            continue;
+        node = W32(log + 4);
+        for (k = 0; k < 64 && cem_inram(node) && node != log; k++, node = W32(node + 4)) {
+            t = W8(node + LOG_TYPE);
+            if (t != 1 && t != 2)
+                continue;
+            o = W32(node + 0x18);
+            if (obj && o == obj)
+                found = 1;
+            if (g && !hg_has(g, o) && g->n < HG_V)
+                g->vic[g->n++] = o;
+        }
+    }
+    return found;
+}
+
+static void hg_write(u32 wm, u32 key)
+{
+    u32 acc, am;
+    hg_grp *g;
+    int i, free_ = -1;
+    if (!cem_acc_of || !(acc = ((acc_of_t)cem_acc_of)(wm)) || !cem_inram(am = W32(acc + AM_OF)))
+        return;
+    for (i = 0; i < HG_M; i++) {
+        if (hg_mems[i].am == am)
+            break;
+        if (free_ < 0 && (!hg_mems[i].am || cem_frame - hg_mems[i].seen > 2))
+            free_ = i;
+    }
+    if (i == HG_M) {
+        if (!key || free_ < 0)
+            return;
+        i = free_;
+        hg_mems[i].am = am;
+        hg_mems[i].key = 0;
+    }
+    if (hg_mems[i].key && (g = hg_group(hg_mems[i].key, 0)) != 0)
+        hg_scan(am, g, 0);                              // its hits so far into its group (also as it leaves / moves)
+    if (!key) {
+        hg_mems[i].am = hg_mems[i].key = 0;
+        return;
+    }
+    g = hg_group(key, 1);
+    if (!g)
+        return;
+    g->seen = cem_frame;
+    hg_mems[i].key = key;
+    hg_mems[i].seen = cem_frame;
+    hg_scan(am, g, 0);
+    hg_live = cem_frame + 1;
+}
+
+// from cem_log_hook: 1 when this attack entry belongs to a group member and its group has hit the object
+int cem_hg_blocked(u32 entry, u32 obj, u32 type)
+{
+    u32 am, ents, n;
+    hg_grp *g;
+    int i, j;
+    if (!hg_live || cem_frame + 1 - hg_live > 2 || (type != 1 && type != 2))
+        return 0;
+    for (i = 0; i < HG_M; i++) {
+        am = hg_mems[i].am;
+        if (!am || !hg_mems[i].key || cem_frame - hg_mems[i].seen > 2)
+            continue;
+        ents = W32(am + AM_ENTS);
+        n = W32(am + AM_COUNT);
+        if (entry < ents || n > 64 || entry >= ents + AE_SIZE * n)
+            continue;
+        g = hg_group(hg_mems[i].key, 0);
+        if (!g)
+            return 0;
+        if (hg_has(g, obj))
+            return 1;
+        for (j = 0; j < HG_M; j++)                      // a hit this frame by another member (the same collision pass)
+            if (j != i && hg_mems[j].am && hg_mems[j].key == g->key && cem_frame - hg_mems[j].seen <= 2 &&
+                hg_scan(hg_mems[j].am, g, obj))
+                return 1;
+        return 0;
+    }
+    return 0;
+}
+
 // the user_entry variables (from the acmd_ext cave's hv_var chain): r3 WorkModule, r4 index, r5 write, f1 value
 float cem_var(u32 wm, u32 idx, u32 write, float val)
 {
@@ -631,6 +771,11 @@ float cem_var(u32 wm, u32 idx, u32 write, float val)
         return cem_hud_var(wm, idx, write, val);
     if (idx == 0x3E7)                                   // v3.3.1: CEM_HITID (read only)
         return (float)cem_hit_ids(wm);
+    if (idx == 0x3E8) {                                 // v3.3.2: CEM_HITGROUP (write: join / stay; 0 leave)
+        if (write)
+            hg_write(wm, val > 0.5f ? (u32)(val + 0.5f) : 0);
+        return val;
+    }
     if (idx == 0x3E6) {                                 // v3.1: CEM_BELT, a ramp's belt speed
         e = cem_find(wm, write != 0);
         if (!e)
@@ -691,6 +836,11 @@ void cem_tick(void)
 void cem_reset(void)
 {
     int i;
+    for (i = 0; i < HG_M; i++)
+        hg_mems[i].am = hg_mems[i].key = 0;
+    for (i = 0; i < HG_G; i++)
+        hg_grps[i].key = hg_grps[i].n = 0;
+    hg_live = 0;
     for (i = 0; i < CEM_N; i++) {
         cem_tab[i].wm = cem_tab[i].handle = cem_tab[i].ground = cem_tab[i].kind = 0;
         cem_tab[i].status = ST_NONE;
