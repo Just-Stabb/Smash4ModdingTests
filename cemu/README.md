@@ -838,7 +838,8 @@ Checked here: 0001 - 0016 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it) and `GX2_Command.cpp` (no new warning);
 `check_gameplay_sites.py`: 161 of 161 sites (0016's: the step's store to the clock object's `+0x314`) in the vanilla executable and
 `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0016: a begun list left out only once ended, for its used size; a
-battle's start keeping only the pool) passes, also with AddressSanitizer and UBSan. Not run yet: run 10
+battle's start keeping only the pool) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run
+46611314869 (commit cbeef49; every step passed; no warning in `Smash4Probe.cpp` or `GX2_Command.cpp`). Not run yet: run 10
 (`docs/rollback-phase2.md`, P14).
 
 ## Updating the base

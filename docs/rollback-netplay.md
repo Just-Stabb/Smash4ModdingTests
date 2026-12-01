@@ -1799,6 +1799,8 @@ Details: `cemu/README.md`, "GPU command memory per battle (0016)".
 - Checked here: 0001-0016 apply at `29f2f1f`; syntax checks (`GX2_Command.cpp` too); `check_gameplay_sites.py` 161/161 in both
   executables; `rollback_store_test.cpp` (a display list counted only when ended, with its used size; a battle's start keeping
   only the pool) also under ASan / UBSan; `rollback_report_test.py` 20 tests.
+- **Built** with MSVC on Actions: run 46611314869 (commit cbeef49; every step passed; no warning in `Smash4Probe.cpp` or
+  `GX2_Command.cpp`).
 - **Run 10** (`docs/rollback-phase2.md`): P14, the same session on this build, the traced batches still on.
 
 ## Risks (known now)
