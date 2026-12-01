@@ -946,6 +946,91 @@ def v111_gui(work, data, vstages):
     shutil.rmtree(sw)
 
 
+def v112(work, data, bf, exe, shots):
+    """P2 / T2. (1.12) paired gimmicks and the Miiverse template, on the user's own vanilla stage folders
+    ($SM4SHEASYSTAGEEDITOR_VANILLA_STAGES: a folder with melee/<Name>/), python -I (their files), skipped cleanly
+    without them; the window's part (v112_gui_test.py) on a project whose data folder links Battlefield, 75m and
+    Miiverse"""
+    import render_checks as RC
+    van = os.environ.get('SM4SHEASYSTAGEEDITOR_VANILLA_STAGES', '')
+    if not (van and os.path.isdir(os.path.join(van, 'melee'))):
+        check('P2 / T2 (skipped: no vanilla stage folders: $SM4SHEASYSTAGEEDITOR_VANILLA_STAGES)', True)
+        return
+    wd = os.path.join(work, 'v112')
+    if os.path.exists(wd):
+        shutil.rmtree(wd)
+    os.makedirs(wd)
+    ed_dir = os.path.dirname(HERE)
+    r = subprocess.run(RC.isolated(os.path.join(HERE, 'v112_checks.py'), [van, bf, wd, exe or '', ed_dir,
+                                                                          os.path.dirname(ed_dir)]),
+                       capture_output=True, text=True, timeout=2400, cwd=os.path.dirname(HERE))
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': got')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('P2 / T2 the 1.12 checks ran to their end under python -I (exit %d)%s'
+          % (r.returncode, '' if r.returncode == 0 else ': ' + r.stderr[-800:]), (r.returncode, len(lines) >= 10),
+          (0, True))
+    need = [n for n in ('XDonkey', 'Miiverse') if os.path.isdir(os.path.join(van, 'melee', n))]
+    if len(need) < 2:
+        check('G3 (skipped: the window test needs 75m and Miiverse in $SM4SHEASYSTAGEEDITOR_VANILLA_STAGES)', True)
+        return
+    from sm4sheasystageeditor import project as PJ
+    d2 = os.path.join(wd, 'data')
+    os.makedirs(os.path.join(d2, 'stage', 'melee'))
+    for n in ('param', 'ui'):
+        if os.path.exists(os.path.join(data, n)):
+            os.symlink(os.path.abspath(os.path.join(data, n)), os.path.join(d2, n))
+    os.symlink(os.path.abspath(bf), os.path.join(d2, 'stage', 'melee', 'BattleField_f'))
+    for n in ('XDonkey', 'Miiverse', 'Kalos'):
+        if os.path.isdir(os.path.join(van, 'melee', n)):
+            os.symlink(os.path.join(van, 'melee', n), os.path.join(d2, 'stage', 'melee', n))
+    project = os.path.join(wd, 'project')
+    PJ.new_project(project, d2, None)
+    out = shots or os.path.join(wd, 'shots')
+    cmd = RC.isolated(os.path.join(HERE, 'v112_gui_test.py'), [project, os.path.join(wd, 'gui'), out])
+    if shutil.which('xvfb-run'):
+        cmd = ['xvfb-run', '-a', '-s', '-screen 0 1920x1080x24'] + cmd
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=1500, env=dict(os.environ, HOME=wd))
+    except subprocess.TimeoutExpired as e:
+        r = subprocess.CompletedProcess(cmd, -1, (e.stdout or b'').decode('utf-8', 'replace') if isinstance(
+            e.stdout, bytes) else e.stdout or '', 'timed out')
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': ')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('G3 the window\'s 1.12 test (Take parts\' paired gimmick, New from template) ran to its end (exit %d)%s'
+          % (r.returncode, '' if r.returncode == 0 else ': ' + r.stderr[-800:]), (r.returncode, len(lines) >= 5),
+          (0, True))
+    shutil.rmtree(wd, ignore_errors=True)
+
+
+def v112b_gui(work, data, shots):
+    """G4. (1.12) v112b_gui_test.py under xvfb: imports of very different sizes always seen, W / A / S / D, Q / E, the
+    spawns and points hidden by default"""
+    from sm4sheasystageeditor import project as PJ
+    sw = os.path.join(work, 'v112b_gui_work')
+    if os.path.exists(sw):
+        shutil.rmtree(sw)
+    os.makedirs(sw)
+    project = os.path.join(sw, 'project')
+    PJ.new_project(project, data, None)
+    cmd = [sys.executable, os.path.join(HERE, 'v112b_gui_test.py'), project, sw, shots or os.path.join(sw, 'shots')]
+    if shutil.which('xvfb-run'):
+        cmd = ['xvfb-run', '-a', '-s', '-screen 0 1920x1080x24'] + cmd
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200, env=dict(os.environ, HOME=sw))
+    except subprocess.TimeoutExpired as e:
+        r = subprocess.CompletedProcess(cmd, -1, (e.stdout or b'').decode('utf-8', 'replace') if isinstance(
+            e.stdout, bytes) else e.stdout or '', 'timed out')
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': ')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('G4 the window\'s 1.12 editing test ran to its end (exit %d)%s' % (r.returncode, '' if r.returncode == 0 else
+                                                                            ': ' + r.stderr[-800:]),
+          (r.returncode, len(lines) >= 8), (0, True))
+    shutil.rmtree(sw, ignore_errors=True)
+
+
 def smashville_checks():
     """X. (1.10) Smashville's guests where its code puts them: on the user's own Smashville folder
     ($SM4SHEASYSTAGEEDITOR_SMASHVILLE, or a folder named XVillage in $SM4SHEASYSTAGEEDITOR_RENDER_STAGES), run with
@@ -1018,6 +1103,8 @@ def main():
     V111.hazard_view_checks(check, work, bf, jungle)
     hyrule_checks(work, bf, exe)                         # (1.11) H. Hyrule Castle 64's own files (the user's folder)
     v111_gui(work, data, vstages)                        # (1.11) G2. the Logic tab, layouts, labels, models, placing
+    v112(work, data, bf, exe, shots)                     # (1.12) P2 / T2. paired gimmicks, the Miiverse template
+    v112b_gui(work, data, shots)                         # (1.12) G4. imports seen, WASD, Q / E, points hidden
     import render_checks as RC                           # (1.7) Q. the game view
     RC.render_checks(check, work, stages, shots)
     if shots:

@@ -54,6 +54,7 @@ def main():
     from sm4sheasystageeditor.gui import shots as SH
     from sm4sheasystageeditor.gui.mainwindow import MainWindow
     w = MainWindow()
+    w.settings['hide_points'] = False            # (1.12) the 1.10 test starts with every group shown, as 1.10 did
     w.resize(1500, 950)
     w.show()
     SH.pump(300)

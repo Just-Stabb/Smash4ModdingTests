@@ -28,6 +28,7 @@ with the collisions already rigged to a part under that part.
 """
 import copy
 import math
+import re
 
 import numpy as np
 
@@ -71,7 +72,7 @@ def key(nid):
 
 def empty():
     return {'version': VERSION, 'parent': {}, 'bone': {}, 'groups': {}, 'labels': {}, 'hidden': [], 'locked': [],
-            'order': [], 'hidden_groups': [],           # (1.10) View > Hide by group (groups.py)
+            'order': [], 'hidden_groups': None,         # (1.10) View > Hide by group (groups.py; (1.12) None: the defaults)
             'view': {}}                                 # (1.11) the editor's view of the stage: Smashville's guest set,
                                                         # the course layout shown (layouts.py); never written to it
 
@@ -194,12 +195,27 @@ def bound_part(doc, c):
     if not C.rigged(c):
         return None
     part = doc.parts.get(c.subname or '')
-    return part if bindable(part) else None
+    if bindable(part):
+        return part
+    from . import stage as ST                        # (1.12) the stages' own links: NAME__TAG__, NAME__BoneNN__, dyr_
+    ln = ST.link_name(c.subname)
+    for n in (ln, 'dyr_' + ln, ln[4:] if ln.startswith('dyr_') else None, 'dyr_' + ln + '_set'):
+        p = doc.parts.get(n) if n else None
+        if bindable(p) or (p is not None and p.files.get('model.vbn') and p.bones() and p.animation() is not None):
+            return p
+    return None
+
+
+BONE_TAG = re.compile(r'__Bone(\d+)__', re.I)
 
 
 def game_joint(c):
-    """the joint the game follows: the collision's joint index (lvd unk3, the link's +0xA0), the first when -1"""
-    return int(c.unk3) if int(c.unk3) >= 0 else 0
+    """the joint the game follows: the collision's joint index (lvd unk3, the link's +0xA0), (1.12) else the bone its
+    link names (NAME__BoneNN__), the first otherwise"""
+    if int(c.unk3) >= 0:
+        return int(c.unk3)
+    m = BONE_TAG.search(c.subname or '')
+    return int(m.group(1)) if m else 0
 
 
 def game_transform(world):

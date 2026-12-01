@@ -534,6 +534,37 @@ def nud_hidden(data):
     return repack(bytes(buf), packed)
 
 
+def nud_keep_triangles(data, keep):
+    """(1.12) the .nud's bytes with the triangles keep(three positions as stored, a 3 x 3 array) says no to made
+    degenerate (their three indices the first one's: nothing drawn), everything else as it was (vertices, materials,
+    bones: a split part keeps the folder's material animation and skeleton). Triangle lists only (strip byte 0x40, the
+    stages' usual); a triangle strip raises ValueError. Returns (bytes, triangles kept, triangles dropped)"""
+    d, packed = unpack(data)
+    buf = bytearray(d)
+    meshes = read_nud(data)
+    kept = dropped = 0
+    for (_o, name, _b, _bo, polys), m in zip(nud_layout(d), meshes):
+        for p, q in zip(polys, m.polygons):
+            pos = q.pos if q.pos is not None else getattr(q, 'rpos', None)
+            if pos is None or not p.nidx:
+                continue
+            if p.strip != 0x40:
+                raise ValueError('%s: a triangle strip (0x%02X): only triangle lists can be split' % (name, p.strip))
+            idx = struct.unpack('>%dH' % p.nidx, d[p.idx:p.idx + 2 * p.nidx])
+            out = list(idx)
+            for t in range(0, p.nidx - 2, 3):
+                tri = idx[t:t + 3]
+                if tri[0] == tri[1] == tri[2]:
+                    continue
+                if keep(np.asarray([pos[i] for i in tri], dtype=np.float64)):
+                    kept += 1
+                else:
+                    out[t:t + 3] = [tri[0]] * 3
+                    dropped += 1
+            struct.pack_into('>%dH' % p.nidx, buf, p.idx, *out)
+    return repack(bytes(buf), packed), kept, dropped
+
+
 def nud_is_hidden(data):
     d, _ = unpack(data)
     for _o, _n, _b, _bo, polys in nud_layout(d):

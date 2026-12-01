@@ -17,9 +17,60 @@ bound moving platform following its bone (1.4), the keys of an animated part in 
 (1.6), the hazards and the Damage floors dialog (1.7), (1.9) a part waiting for a trigger area, material keys, the Master &
 packs tab and a skinned rigged part (1.9: `35_skinned_rigged_part.png`, frame 0 and a later one side by side), (1.10)
 the Take parts preview, the tornado's path and labels off with groups hidden (`36`-`38`), (1.11) the Logic tab,
-the models' gizmo, Kongo Jungle 64's hazards' shapes and paths, Mario Maker's one course (`44`-`47`).
+the models' gizmo, Kongo Jungle 64's hazards' shapes and paths, Mario Maker's one course (`44`-`47`), (1.12) Take parts' paired gimmick, the ladder copied, the template dialog and the Miiverse template with its platform up and down (`48`-`52`).
 
-**1.11.0** (this release, on **Sm4shCloneTool 2.10**): **codable hazards: your own stage logic, one layout at a time,
+**1.12.0** (this release, on **Sm4shCloneTool 2.10**: no executable change): **paired gimmicks, a stage template, and
+the fixes of a check of every vanilla stage.**
+
+- **Take parts: "Also add its gimmick"**. Click a part its stage's own code pairs with a gimmick and a check box shows
+  what comes with it and where that was read: 75m's ladders (`stc_HASIGO_01_set` .. `_10_set`), Palutena's Temple's
+  ladder and spring, Wrecking Crew's ladder tiles, Delfino Plaza's sea (water), Kongo Jungle 64's barrel cannon, Hyrule
+  Castle 64's tornado, the Great Cave Offensive's trucks (damage shapes that hurt), Castle Siege's statues (damage shapes
+  that take hits), Mario Maker's conveyor pieces. Ticked, the part comes with the clone-side gimmick (a `_tag_LDR`
+  ladder rectangle at the ladder's place and size ...), placed with the part (to the spot clicked too). Parts with no
+  pair show no check box. Every place and size is the game's code's (constants, the stage's own stdat file, its
+  collision file): the internals notes' "Paired gimmicks (1.12)" has the table with its addresses.
+- **File > New from template** (Ctrl+Alt+N): **"Miiverse, neutral lighting, rising top platform"**, built from your own
+  Miiverse folder: its main stage and platforms (its posts, which only its own code places, left out), a plain even
+  light (white from the front and above, mid ambient, no tint), and its top platform rising up and coming back down
+  now and then the way Kalos Pokemon League's hall platforms do, with Kalos's own timing and motion read in its code:
+  10 s down, up 200 in 2.6 s (accelerating), away for 30 s (the rides there and back and a room's 25 s), back down in
+  1.8 s (slowing), no warning first, and again every 44.5 s. It uses the editor's own systems (the platform's keys with
+  its collision bound, played once, started by a Logic rule with a timer), so it works on the stage clone in game;
+  save it as a new stage clone.
+- **A check of every vanilla stage folder (138) found display problems; 1.12 fixes them**: Town and City drew nothing
+  (a guest skinned to a bone scaled to 0: one part can no longer blank the view); draw ranges follow the game's render
+  layers (read in its code): only draw ranges 2 / 5 that are far by their geometry are the far layer, so Battlefield's
+  ring neon and grass, glows and effects on the stage are drawn with the stage again; parts that are **states** of one
+  thing (Gamer's doors and poses, Flat Zone X's screens, Final Destination's forms, Wily's A / B ...) show one at a
+  time (**View > Layout > States** picks which; the checks warn that a stage clone draws every state); render helpers
+  (draw range 6, blend buffers) are never drawn; event overlays (fades, white-outs) and animated joints at the origin
+  are hidden by default; bound collision is drawn where its bone puts it at frame 0 too, and the stages' own link names
+  (`NAME__TAG__`, `__BoneNN__`) resolve; F frames the play area (the camera range); the .omo named after its folder is
+  played; a missing texture is grey; an empty folder says so.
+
+- **Editing**: an **imported model is always seen**: its middle goes to the spot clicked (a model whose own origin is
+  far from its geometry used to land out of view: the cause of "it only shows when it is Battlefield's size"), the view
+  frames it and selects it, and a model far from the stage's size (centimetres, 100 x) gets a question with **Fit to
+  stage** (80 % of its width). **W / A / S / D** in the view move the selection (a model, a collision, a point, a
+  spawn, a gimmick) by the nudge distance (Settings; the snapping grid's step by default; Shift 10 x, Alt 0.1 x) and,
+  with nothing selected, the camera (Settings > Camera step); **Q / E** (and Stage > Rotate the selection) turn a
+  model, a collision or a gimmick shape about its middle by the rotate step (15 degrees; Shift 90), what is under it in
+  the scene tree with it; each an undo step. The mode keys moved to make room: **1** select, **2** draw collision,
+  **3** draw a drop-through platform. **Spawns, respawns, item spawners and Final Smash points are hidden by default**
+  on a stage opened without a saved view (View > Hide by group; one selected in the scene tree is still drawn;
+  Settings > View restores the old default).
+- Not in 1.12 (asked during it; 1.13): imported models' own skeletons and animation clips as the part's .omo (the clone
+  tool's 2.0 converter, for stage parts); rotation fields in Properties for collisions and gimmick shapes (models have
+  theirs; Q / E turn all three).
+
+Not confirmed in game: the template's platform and rule on a stage clone (the editor's preview runs them; the
+interpreter is 2.10's, run in an emulator), the paired gimmicks' fighter side (as 1.7 - 1.10). Not seen beside the
+game's own picture: Battlefield's night neon, the Omega skies, Boxing Ring's darkness, the stages' starting states.
+
+![Take parts: a paired part and its gimmick](screenshots/48_take_parts_paired_gimmick.png)
+
+**1.11.0** (on **Sm4shCloneTool 2.10**): **codable hazards: your own stage logic, one layout at a time,
 the hazards' shapes and paths, a models gizmo, click to place.** The **Logic tab** (Stage > Logic, Ctrl+Shift+L, or the
 bottom panel's tab) holds the stage's own **rules**: *when* (the match time or every n seconds, a timer reaching 0, a
 fighter / item in a trigger area, a landing on a trigger platform, a hazard set off, an animation ended or playing, a
@@ -245,7 +296,7 @@ Sm4shCloneTool. See "Roadmap" for what comes next.
 
 ## Install
 
-1. Unzip `Sm4shEasyStageEditor_v1_5.zip` anywhere.
+1. Unzip `Sm4shEasyStageEditor_v1_12.zip` anywhere.
 2. Double-click **setup.bat** once (installs PySide6, moderngl, numpy and Pillow with pip).
 3. Double-click **run.bat** (the window) or use **run_cli.bat** (the command line).
 
@@ -853,7 +904,7 @@ faces: up for a floor), a **surface** (what it is made of) and flags. A solid sh
 point repeated at its end); a drop-through platform is usually a single line facing up.
 
 - **Draw** (D): click points; **Enter** (or a double-click) finishes an open chain, **C** (or clicking the first
-  point again) closes an outline, **Backspace** removes the last point, **Esc** cancels. **Shift+D** draws a
+  point again) closes an outline, **Backspace** removes the last point, **Esc** cancels. **3** ((1.12); Shift+D before) draws a
   **drop-through platform** instead. New lines get the surface chosen in the toolbar.
 - **Points**: drag them; type their position (Properties); **Ctrl+arrows** nudge the selected one by a grid step;
   double-click a line (or Insert) to add a point there; Del removes the selected point (its two lines become one).
@@ -941,6 +992,11 @@ the folder). Tick other collisions of that stage to copy them too.
   moves with its part in game, carrying whoever stands on it (see "Moving platforms in game (1.4)").
 - (1.5) A copied part can be animated with your own keys too: its first key replaces the animation it came with (undo
   brings it back).
+- (1.12) **Also add its gimmick**: a part its stage's code pairs with a gimmick (a ladder, a spring, water, a barrel
+  cannon, the tornado, damage shapes, a conveyor: the table in the internals notes, "Paired gimmicks (1.12)") shows a
+  check box under the list saying what comes and where its place and size were read; ticked, the gimmick Sm4shCloneTool
+  makes on a stage clone comes with the part, placed with it (a model the stage's code draws at the gimmick's place,
+  as 75m's ladders, is moved there first; then both go to the spot clicked). One undo step.
 
 ## Saving and building
 
@@ -970,7 +1026,10 @@ the folder). Tick other collisions of that stage to copy them too.
 | Ctrl+O / Ctrl+Shift+O | open a project / a stage |
 | Ctrl+S / Ctrl+Shift+S / Ctrl+B | save / save as a new stage clone / build |
 | Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | undo / redo |
-| S / D / Shift+D / M | select / draw collision / draw a drop-through platform / move a part or a collision |
+| 1 / 2 / 3 / M | (1.12) select / draw collision / draw a drop-through platform; move a part or a collision |
+| W / A / S / D | (1.12) move the selection by the nudge distance (Shift 10 x, Alt 0.1 x); nothing selected: the camera |
+| Q / E | (1.12) turn the selection by the rotate step (Shift: 90 degrees) |
+| Ctrl+Alt+N | (1.12) File > New from template |
 | Enter / C / Backspace / Esc | finish the chain / close the outline / remove the last point / cancel |
 | Del / Insert / N / L / R | delete / split the line / flip its normal / left / right ledge |
 | Ctrl+arrows | nudge the selected point one grid step |

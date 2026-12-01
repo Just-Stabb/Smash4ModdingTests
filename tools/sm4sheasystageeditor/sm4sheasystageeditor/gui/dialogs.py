@@ -356,7 +356,22 @@ class CopyPartsDialog(Dialog):
         self.parts.setSelectionMode(QAbstractItemView.SingleSelection)
         self.parts.setToolTip('Tick the parts to copy; click a name to see it in the preview')
         self.parts.currentItemChanged.connect(self._preview)
+        self.parts.currentItemChanged.connect(self._show_pair)
         gv.addWidget(self.parts)
+        # (1.12) a part the stage's own code pairs with a gimmick: "Also add its gimmick" (pairs.py)
+        self.pair_box = QCheckBox('Also add its gimmick')
+        self.pair_box.setToolTip('The gimmick its stage pairs with this part (a ladder, a spring, water, a barrel '
+                                 'cannon, the tornado, damage shapes, a conveyor), as Sm4shCloneTool makes it on a '
+                                 'stage clone, placed with the part')
+        self.pair_box.toggled.connect(self._pair_toggled)
+        self.pair_info = QLabel('')
+        self.pair_info.setObjectName('hint')
+        self.pair_info.setWordWrap(True)
+        gv.addWidget(self.pair_box)
+        gv.addWidget(self.pair_info)
+        self.pair_box.hide()
+        self.pair_info.hide()
+        self.pairs, self.pair_on = {}, {}
         v.addWidget(g, 2)
         self.with_cols = QCheckBox('Copy the collision that belongs to them (moving platforms rigged to a part)')
         self.with_cols.setChecked(True)
@@ -401,6 +416,28 @@ class CopyPartsDialog(Dialog):
         kind_name = self.stage.currentData()
         self.preview.show_part(self.src, kind_name, name if isinstance(name, str) else None)
 
+    def _show_pair(self, it, _prev=None):
+        """(1.12) the clicked part's paired gimmick: the check box and what comes with it, or nothing"""
+        name = it.data(Qt.UserRole) if it is not None else None
+        p = self.pairs.get(name) if isinstance(name, str) else None
+        self.pair_box.blockSignals(True)
+        self.pair_box.setChecked(bool(p) and self.pair_on.get(name, False))
+        self.pair_box.blockSignals(False)
+        self.pair_box.setVisible(p is not None)
+        self.pair_info.setVisible(p is not None)
+        if p is not None:
+            from .. import pairs as PR
+            self.pair_box.setText('Also add its gimmick: %s' % p.label)
+            self.pair_info.setText(PR.describe(p))
+
+    def _pair_toggled(self, on):
+        it = self.parts.currentItem()
+        name = it.data(Qt.UserRole) if it is not None else None
+        if isinstance(name, str) and name in self.pairs:
+            self.pair_on[name] = bool(on)
+            if on and it.checkState() != Qt.Checked:
+                it.setCheckState(Qt.Checked)             # its gimmick comes with the part
+
     def done(self, r):
         self.preview.close_worker()
         super().done(r)
@@ -419,10 +456,20 @@ class CopyPartsDialog(Dialog):
             return
         self.parts.clear()
         self.preview.show_part(None, None, None)
+        from .. import pairs as PR
+        self.pairs, self.pair_on = {}, {}
+        for n in self.src.parts:
+            try:
+                pr = PR.find(self.src, n)
+            except Exception:       # noqa: BLE001
+                pr = None
+            if pr is not None:
+                self.pairs[n] = pr
         for n, p in self.src.parts.items():
             cols = [c.name for c in self.src.part_collisions(p)]
-            it = QListWidgetItem('%s   [%s%s%s]' % (n, p.layer, ', animated' if p.anims else '',
-                                                    ', collision: ' + ', '.join(cols) if cols else ''))
+            it = QListWidgetItem('%s   [%s%s%s%s]' % (n, p.layer, ', animated' if p.anims else '',
+                                                      ', collision: ' + ', '.join(cols) if cols else '',
+                                                      ', gimmick: ' + self.pairs[n].what if n in self.pairs else ''))
             it.setData(Qt.UserRole, n)
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Unchecked)
@@ -442,6 +489,59 @@ class CopyPartsDialog(Dialog):
         cols = [self.cols.item(i).data(Qt.UserRole) for i in range(self.cols.count())
                 if self.cols.item(i).checkState() == Qt.Checked]
         return self.src, names, self.with_cols.isChecked(), cols
+
+    def gimmicks(self):
+        """(1.12) the ticked parts whose gimmick comes with them"""
+        names = [self.parts.item(i).data(Qt.UserRole) for i in range(self.parts.count())
+                 if self.parts.item(i).checkState() == Qt.Checked]
+        return [n for n in names if self.pair_on.get(n) and n in self.pairs]
+
+
+class TemplateDialog(Dialog):
+    """(1.12) File > New from template: the recipes (templates.TEMPLATES), each on a stage of the data folder"""
+
+    def __init__(self, parent, project):
+        super().__init__(parent)
+        from .. import templates as TP
+        self.setWindowTitle('New from template')
+        self.setMinimumSize(520, 320)
+        self.resize(640, 380)
+        v = QVBoxLayout(self)
+        v.addWidget(QLabel('A ready-made stage: a recipe applied to a stage of your own data folder'))
+        self.list = QListWidget()
+        have = set(project.vanilla_stages('melee')) if project is not None else set()
+        for t in TP.TEMPLATES:
+            it = QListWidgetItem('%s   [on %s%s]' % (t['title'], t['base'], '' if t['base'] in have else
+                                                      ': not in your data folder'))
+            it.setData(Qt.UserRole, t['key'])
+            if t['base'] not in have:
+                it.setFlags(it.flags() & ~Qt.ItemIsEnabled)
+            self.list.addItem(it)
+        self.list.currentItemChanged.connect(self._show)
+        v.addWidget(self.list, 1)
+        self.info = QLabel('')
+        self.info.setObjectName('hint')
+        self.info.setWordWrap(True)
+        v.addWidget(self.info)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText('Make it')
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        if self.list.count():
+            self.list.setCurrentRow(0)
+
+    def _show(self, it, _prev=None):
+        from .. import templates as TP
+        key = it.data(Qt.UserRole) if it is not None else None
+        t = next((x for x in TP.TEMPLATES if x['key'] == key), None)
+        self.info.setText(t['description'] if t else '')
+
+    def choice(self):
+        it = self.list.currentItem()
+        if it is None or not (it.flags() & Qt.ItemIsEnabled):
+            return None
+        return it.data(Qt.UserRole)
 
 
 class NewCloneDialog(Dialog):
@@ -490,8 +590,11 @@ SHORTCUTS = [
     ('Ctrl+O', 'Open a project'), ('Ctrl+Shift+O', 'Open a stage of the project'), ('Ctrl+S', 'Save'),
     ('Ctrl+Shift+S', 'Save as a new stage clone'), ('Ctrl+B', 'Build (save, then Sm4shCloneTool\'s build)'),
     ('Ctrl+Z / Ctrl+Y', 'Undo / redo (Ctrl+Shift+Z too)'), ('Del', 'Delete what is selected'),
-    ('Esc', 'Select nothing / stop drawing'), ('S', 'Select mode'), ('D', 'Draw solid collision'),
-    ('Shift+D', 'Draw a drop-through platform'),
+    ('Esc', 'Select nothing / stop drawing'), ('1', 'Select mode'), ('2', 'Draw solid collision'),
+    ('3', 'Draw a drop-through platform'),
+    ('W / A / S / D', '(1.12) Move the selection up / left / down / right by the nudge distance (Shift 10 x, Alt '
+     '0.1 x); nothing selected: move the camera'),
+    ('Q / E', '(1.12) Turn the selection left / right by the rotate step (Shift: 90 degrees)'),
     ('M', 'Move mode: drag a part, or a collision by one of its lines (what is under it in the scene tree moves too)'),
     ('Enter', 'Finish the line being drawn'), ('C', 'Close the outline being drawn'),
     ('Backspace', 'Remove the last point drawn'), ('Insert', 'Split the selected line'),

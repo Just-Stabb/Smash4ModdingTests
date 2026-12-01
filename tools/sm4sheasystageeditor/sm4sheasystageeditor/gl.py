@@ -104,6 +104,24 @@ def look_at(eye, target, up=(0, 1, 0)):
 
 
 
+def far_layer(doc):
+    """(1.12) the parts drawn as the far layer (before the stage, the depth cleared after them): variants.far_parts"""
+    from . import variants as VR
+    try:
+        return VR.far_parts(doc)
+    except Exception:               # noqa: BLE001
+        return {n for n, p in doc.parts.items() if p.is_background}
+
+
+def _part_error(renderer, name, e):
+    """(1.12) a part that fails to draw is left out (logged once), the others drawn"""
+    seen = renderer.__dict__.setdefault('part_errors', {})
+    if name not in seen:
+        seen[name] = '%s: %s' % (type(e).__name__, e)
+        import sys
+        print('Sm4shEasyStageEditor: %s not drawn (%s)' % (name, seen[name]), file=sys.stderr)
+
+
 def clear_depth(fbo):
     """(1.11) the depth buffer cleared, the colours kept: the stage's layer drawn over the background layers (draw
     range 2 and up), however near their models are, as the game draws its far layers behind the stage"""
@@ -225,7 +243,9 @@ class Renderer:
         self.texsets = {}       # part name -> (key, {tex id: moderngl texture})
         white = np.full((4, 4, 4), 255, np.uint8)
         self.white = ctx.texture((4, 4), 4, white.tobytes())
-        self.missing = self.white
+        grey = np.full((4, 4, 4), 128, np.uint8)               # (1.12) a texture id no part has: neutral grey
+        grey[..., 3] = 255
+        self.missing = ctx.texture((4, 4), 4, grey.tobytes())
         self.pick_fbo = None
         self.pick_size = None
 
@@ -331,37 +351,41 @@ class Renderer:
         eye = cam.eye() if not cam.side else np.array([cam.target[0], cam.target[1], 5000.0])
         from . import events as EV
         sched = EV.schedule(doc)                     # (1.9) each keyed part's own clock (once, events)
+        far = far_layer(doc)                         # (1.12) the far layer: draw range 2 / 5 and far by geometry
         for name, part in doc.parts.items():
             if visible is not None and name not in visible:
                 continue
             if not show_far and part.is_background:
                 continue
-            ent = self.models.get(name)
-            if ent is None:
-                continue
-            _k, pm, objs = ent
-            pf, pl = EV.part_frame(doc, name, frame, loop, sched)
-            mats = pm.bone_matrices(pf, pl)
-            extra = (preview or {}).get(name)
-            ls = lights.light_set(part.lightset or 0, frame, loop) if lights is not None else None
-            ls = ls or self.DEFAULT_LIGHT
-            for vao, vbo, ibo, b in objs:
-                m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
-                if b.skin is not None and mats:                      # (1.9) a rigged mesh: skinned at the frame
-                    key = (pf, pl, pm.anim_key)
-                    if getattr(b, 'gl_skin', None) != key:
-                        vbo.write(pm.skinned_verts(b, mats, key).astype('f4').tobytes())
-                        b.gl_skin = key
-                if extra is not None:
-                    m = extra @ m
-                item = (name, vao, b, m, ls, b.at(pf, pl))
-                bg = part.is_background
-                if b.state.blend:
-                    c = b.verts[:, :3].mean(0)
-                    wc = m[:3, :3] @ c + m[:3, 3]
-                    blended.append((bg, float(np.linalg.norm(wc - eye)), item))
-                else:
-                    opaque.append((bg, item))
+            try:
+                ent = self.models.get(name)
+                if ent is None:
+                    continue
+                _k, pm, objs = ent
+                pf, pl = EV.part_frame(doc, name, frame, loop, sched)
+                mats = pm.bone_matrices(pf, pl)
+                extra = (preview or {}).get(name)
+                ls = lights.light_set(part.lightset or 0, frame, loop) if lights is not None else None
+                ls = ls or self.DEFAULT_LIGHT
+                for vao, vbo, ibo, b in objs:
+                    m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
+                    if b.skin is not None and mats:                      # (1.9) a rigged mesh: skinned at the frame
+                        key = (pf, pl, pm.anim_key)
+                        if getattr(b, 'gl_skin', None) != key:
+                            vbo.write(pm.skinned_verts(b, mats, key).astype('f4').tobytes())
+                            b.gl_skin = key
+                    if extra is not None:
+                        m = extra @ m
+                    item = (name, vao, b, m, ls, b.at(pf, pl))
+                    bg = name in far
+                    if b.state.blend:
+                        c = b.verts[:, :3].mean(0)
+                        wc = m[:3, :3] @ c + m[:3, 3]
+                        blended.append((bg, float(np.linalg.norm(wc - eye)), item))
+                    else:
+                        opaque.append((bg, item))
+            except Exception as e:      # noqa: BLE001  (1.12) one part can never blank the view
+                _part_error(self, name, e)
         sel = set(selected)
         for layer in (True, False):                  # (1.11) the background layers first, the stage over them
             ctx.disable(mgl.BLEND)

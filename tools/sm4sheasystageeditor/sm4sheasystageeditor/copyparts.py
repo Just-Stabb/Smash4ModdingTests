@@ -95,12 +95,13 @@ def _copy_collision(doc, c, old_part, new_part):
 def place_copied(doc, src, rep, at):
     """(1.11) the parts copied (rep: copy_parts' report) moved so their middle is at (x, y), their collision with
     them; parts with collision rigged to them (it follows their animation in game) keep their place. Returns (the parts
-    moved, the parts kept)"""
+    moved, the parts kept); (1.12) rep['offset'] is the move (dx, dy) (their paired gimmicks follow it)"""
     import numpy as np
     from . import render as RD
     from . import scene as SC
     moved, kept = [], []
     lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+    rep['offset'] = (0.0, 0.0)
     for old, new in rep['parts']:
         rig = [c for c in ST.collisions_of(src.lvd, src.parts[old]) if c.flags[L.FLAG_RIG]]
         if rig and src.parts[old].animation() is not None:
@@ -125,6 +126,7 @@ def place_copied(doc, src, rep, at):
         lo, hi = np.r_[pts.min(0), 0.0], np.r_[pts.max(0), 0.0]
     m = np.eye(4)
     m[0, 3], m[1, 3] = float(at[0]) - (lo[0] + hi[0]) / 2, float(at[1]) - (lo[1] + hi[1]) / 2
+    rep['offset'] = (float(m[0, 3]), float(m[1, 3]))
     for n in moved:
         p = doc.parts[n]
         if p.files.get('model.nud'):
@@ -132,3 +134,13 @@ def place_copied(doc, src, rep, at):
     for c in cols:
         SC.transform_collision(c, m)
     return moved, kept
+
+
+def move_part(doc, name, dx, dy):
+    """(1.12) a copied part's model moved by (dx, dy) (to where its stage's code draws it: a paired gimmick's place)"""
+    import numpy as np
+    p = doc.parts[name]
+    if p.files.get('model.nud') and (dx or dy):
+        m = np.eye(4)
+        m[0, 3], m[1, 3] = float(dx), float(dy)
+        p.files['model.nud'] = FM.nud_transform(p.files['model.nud'], m)

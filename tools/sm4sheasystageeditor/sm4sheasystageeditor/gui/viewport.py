@@ -118,6 +118,11 @@ class Viewport(QOpenGLWidget):
         gh = GRP.hidden(doc)                                   # (1.10) hidden groups (models by layer / prefix)
         out = {n for n in doc.parts if n not in self.hidden_parts and not doc.scene.hidden('part:' + n) and
                not (gh and GRP.part_hidden(doc, n, gh))}
+        from .. import variants as VR                       # (1.12) render helpers never; one state of each group
+        try:
+            out -= set(VR.helpers(doc)) | VR.hidden(doc)
+        except Exception:           # noqa: BLE001
+            pass
         from .. import logic as LGX                         # (1.11) parts the Logic tab's rules hide at this frame
         sm = LGX.sim(doc) if (self.playing or self.frame) else None
         if sm is not None:
@@ -195,7 +200,7 @@ class Viewport(QOpenGLWidget):
         if not (C.rigged(c) and c.use_start):
             return extra
         off = (float(c.start[0]) + extra[0], float(c.start[1]) + extra[1])
-        if self.playing or self.frame:
+        if True:                                     # (1.12) at every frame, frame 0 too (the bone's pose there)
             part = self._link_part(c)
             if part is not None and self.renderer is not None:
                 pm = self.renderer.model(part.name)
@@ -218,7 +223,7 @@ class Viewport(QOpenGLWidget):
         """(1.4) while the animations play (or at a frame), a collision bound to a part is drawn where the game puts it
         (Sm4shCloneTool 2.5's stage motion: its bone's place, rotation and scale; scene.game_transform): the transform,
         or None (drawn at its start, as saved)"""
-        if not (self.playing or self.frame) or self.renderer is None:
+        if self.renderer is None:                    # (1.12) at every frame, frame 0 too
             return None
         if self.col_move and self.col_move[0] is c:
             return None
@@ -365,10 +370,11 @@ class Viewport(QOpenGLWidget):
                     self._paint_collision(p, ci, c, sel)
         if self.show['points']:
             for kind, items, key in (('spawn', lv.spawns, 'spawn'), ('respawn', lv.respawns, 'respawn')):
-                if self.group_off(kind + 's'):
-                    continue
+                off = self.group_off(kind + 's')
                 for k, pt in enumerate(items):
                     if not self._shown('%s:%d' % (kind, k)):
+                        continue
+                    if off and self.ed.sel != (kind, k):     # (1.12) a hidden group's selected one still shows
                         continue
                     (q,), front = self.P([(pt.x, pt.y)])
                     if not front.all():
@@ -763,7 +769,7 @@ class Viewport(QOpenGLWidget):
                 nid = '%s:%d' % (k, i)
                 if not self._shown(nid) or GM.settings_point(k, e):     # (1.7) values, not a place: not drawn
                     continue
-                if self.group_off(GRP.gimmick_group(k, e)):            # (1.10) its group hidden
+                if self.group_off(GRP.gimmick_group(k, e)) and self.ed.sel != (k, i):   # (1.10) its group hidden
                     continue
                 pts, closed = GM.outline(k, e)
                 qs, front = self.P(pts)
@@ -1241,6 +1247,14 @@ class Viewport(QOpenGLWidget):
             self.update()
         elif self.mode == 'draw' and k == Qt.Key_C and len(self.draw_pts) >= 3:
             self.finish_draw(closed=True)
+        elif k in (Qt.Key_W, Qt.Key_A, Qt.Key_S, Qt.Key_D) and self.mode != 'draw' and \
+                not mod & Qt.ControlModifier:            # (1.12) WASD: nudge the selection, or move the camera
+            dx = {Qt.Key_A: -1, Qt.Key_D: 1}.get(k, 0)
+            dy = {Qt.Key_W: 1, Qt.Key_S: -1}.get(k, 0)
+            mult = 10.0 if mod & Qt.ShiftModifier else 0.1 if mod & Qt.AltModifier else 1.0
+            self.win.nudge_selection(dx, dy, mult)
+        elif k in (Qt.Key_Q, Qt.Key_E) and self.mode != 'draw' and not mod & Qt.ControlModifier:   # (1.12) turn
+            self.win.rotate_selection(1 if k == Qt.Key_Q else -1, bool(mod & Qt.ShiftModifier))
         elif k in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
             dx = {Qt.Key_Left: -1, Qt.Key_Right: 1}.get(k, 0)
             dy = {Qt.Key_Up: -1, Qt.Key_Down: 1}.get(k, 0)
@@ -1310,7 +1324,28 @@ class Viewport(QOpenGLWidget):
         if self.ed is None or self.ed.doc is None:
             return
         lv = self.ed.doc.lvd
-        pts = [v for c in lv.collisions for v in c.verts] + [(p.x, p.y) for p in lv.spawns]
+        # (1.12) the shown collisions where they are drawn, the spawns, inside the camera range (the lvd's camera box:
+        # what the game's camera keeps to), so a stage whose collision reaches far (end/ forms, rising stages) frames
+        # its play area
+        pts = []
+        for c in lv.collisions:
+            try:
+                if self._shown('col:' + c.name):
+                    t = self.game_xform(c)
+                    vs = [(float(v[0]), float(v[1])) for v in c.verts]
+                    if t is not None:
+                        vs = SC.apply_2d(t, vs)
+                    else:
+                        dx, dy = self.col_offset(c)
+                        vs = [(x + dx, y + dy) for x, y in vs]
+                    pts += vs
+            except Exception:       # noqa: BLE001
+                pts += [(float(v[0]), float(v[1])) for v in c.verts]
+        pts += [(p.x, p.y) for p in lv.spawns]
+        if pts and lv.camera:
+            b = lv.camera[0]
+            inside = [(x, y) for x, y in pts if b.left - 20 <= x <= b.right + 20 and b.bottom - 20 <= y <= b.top + 20]
+            pts = inside or pts
         if pts:
             a = np.array(pts, dtype=np.float64)
             lo, hi = a.min(0), a.max(0)

@@ -1377,3 +1377,132 @@ The rules in a match (above); a course of Mario Maker as the game assembles it (
 sections is a view); the balloons' hurt sphere's place on the balloon (their gimmick's place isn't traced: drawn at
 the balloon's root bone + 10 up); the background order against the game's own picture (the game's far layers may use
 their own projection; the editor's order is the stage over them).
+
+
+## Paired gimmicks (1.12, `pairs.py`)
+
+Take parts' **Also add its gimmick**: a model part that its stage's own code pairs with a gimmick brings the clone-side
+equivalent (Sm4shCloneTool 2.6 - 2.10's tagged elements), placed with the part. Every row read in the v288 code;
+`tests/v112_checks.py` (P2) reads the words back from the executable and runs 75m's records in unicorn.
+
+| stage | model folder(s) | gimmick | place and size from | read at |
+|---|---|---|---|---|
+| 75m (XDonkey) | `stc_HASIGO_01_set` .. `_10_set` | ladder (`_tag_LDR`) | constants: its 10 ladder records (x, y, z, width, height, folder) built by the switch at `0x0256A630` (cases `0x0256A65C` - `0x0256ADB4`), copied by `0x0256FCA4` to its object `+0x54..+0x7B`; GconEventLadder `0x02A878D4(0, +0x68 the folder, 0)` at `0x0256FD58`, data `{0, 0, +0x60, +0x64}` (`0x0256FDE0`), place `+0x54` (`0x0256FDF4`). Values (bottom centre, width x height): 01 (-126.5, 16) 10 x 40, 02 (-116.5, 56) 10 x 48, 03 (-56.5, 40) 10 x 64, 04 (-36.5, 40) 10 x 64, 05 (33.5, 80) 10 x 32, 06 (123.5, 40) 10 x 15.8, 07 (93, 64) 10 x 32, 08 (123.5, 96) 10 x 40, 09 (63.5, 120) 10 x 32, 10 (23.5, 152) 10 x 24 | the code (run in unicorn) |
+| Palutena's Temple (Angeland) | `stc_Ladder_set` | ladder | its stdat: params block at stage `+0x1234` (`0x02C90520`), deserializer `0x02C94A34`: `+0xC0` 3 words (format `0x1010F992`) the place, `+0xCC` 2 words (`0x1010F994`) width / height, the 21 values after its seventh list: **(279.5, 233), 9 x 86**; `0x02C91788`, data `0x02C917A0` - `0x02C91810` | `Angeland_stdat.bin` |
+| Palutena's Temple | `dys_Spring_set` | spring (`_tag_SPR` + power) | its stdat: the first list (spring places (x, y, z)), `+0x14` its size, the list at `+0x28` (threshold, power): the first spring **(-211.5, 141.3), 10 x 10, power 6.2**; GconEventSpring `0x0312B814` at `0x02C90AC8`, power `-> +0xAC` at `0x02C90B84`; its data function `0x0312BB48` (the area centred on the place) | `Angeland_stdat.bin` |
+| Wrecking Crew | `stc_hashigo_set`, `dys_hashigo_break_set` | ladder, one tile's | a pool of `[params +0x19C]` (50) ladders (`0x02559434` -> `0x02558B90`: GconEventLadder with no model at `0x02558CD4`, width `[params +0x40]` = **2.0**, Wrecking_stdat.bin value 16, its first run 17 words `0x1006D4C0`); each frame (`0x025590DC`) a ladder spans its column of ladder tiles: the lowest tile's (x, y) to the highest's y + **35.0** (`0x1006D184`), at most **175.0** (`0x1006D178`, the building's top), set with `0x02A87ED8`. The tiles are its stdat's layouts (one at random a match): one tile = a ladder 2 x 35 from its foot | the code + stdat |
+| Delfino Plaza (XDolpic) | `stc_XDolpic_Suimen_set` (its sea) | water (`_tag_WTR`) | constants: GconArea `0x02D06E80`, water data `0x0312893C` at `0x02D06EDC`: x 0 (`0x10119E70`), y -25 (`0x10119EA4`), **500 x 50** (`0x10119EA8` / `AC`), at the area's own place (0, 0) | the code |
+| Kongo Jungle 64 | `dyr_Barrel_in_set` / `_set` / `_move_set` | barrel cannon (1.8's flow: its three parts, `_tag_BRL`) | its class's data (1.8) | `0x023ED76C`, `0x023EE9C4` |
+| Hyrule Castle 64 | `dyr_twister_set` / `stc_twister_p_set` / `stc_twister_stone_set` | the tornado (1.10's flow) | its stdat (1.10) | `0x023E9170`, `0x023E7DA4` |
+| the Great Cave Offensive | `dyr_truck01_set`, `dyr_truck02_set` | hurting damage shapes (`_tag_HRT`) | its collision file: the DamagerSphere linked to the part (`DamagerSphere_00_Truck0nFront`) | its gimmick `0x023F97DC` |
+| Castle Siege (XEmblem) | `dyr_S01_Zou1_set`, `dyr_S01_Zou2_set` | damage shapes taking hits (`_tag_HIT`) | its collision files: the DamageeCapsule linked to the part (`XEmblem01`) | `0x02D0E610` / `0x02D0E6B0` -> `0x03142A48` |
+| Mario Maker | `stc_Land_<Island|Ground>_nn_<A|B|C>_<M1|M3|MU|MW>_Conveyor_set` | conveyor (`_tag_CNV`) | its collision file: that course piece's `Conveyor` rectangle (place, size); the speed is the editor's default 0.5 (Mario Maker's own param not mapped) | `0x0247F6F8` - `0x0247F7F0` -> `0x0248A630` (kind 4 `0x03136F24`) |
+
+Not paired, and why: Windy Hill's, PAC-LAND's and Flat Zone X's springs (GconEventSpring made with no model, `0x02CE86F4`,
+`0x02CBBEE0`, `0x0244E0B8`: no part carries them); Wuhu Island's area (`0x02CEB1C0`: an event area of kind 0, not the
+water data); Peach's Castle 64's triangles (a 2 x 2 kind-4 area on each rotating triangle, `0x023F1100` - `0x023F11C4`,
+2.0 at `0x10058CB8`, speed 0.5; placed by its code); Mario Maker's donut blocks (their ground made at run time by its
+course code `0x0247E618` -> `0x02D49F2C`, drawn from its common models); Luigi's Mansion's pillars (their damage shapes
+link to collision links, not model folders).
+
+**Placed with the part**: a model its stage's code draws at the gimmick's place (75m's ladders, Palutena's Temple's
+ladder and spring: their model.nud at its origin) is moved there first (`copyparts.move_part`); then click to place
+moves the part's middle to the spot and the gimmick by the same offset (`place_copied`'s `offset`). One undo step
+(`Editor.copy_parts(..., gimmicks=)`). The dialog shows the check box only for a paired part, with what comes and
+where it was read (`pairs.describe`); the list marks paired parts "gimmick: ...".
+
+## The Miiverse template (1.12, `templates.py`, File > New from template)
+
+A recipe on the user's own `stage/melee/Miiverse` (nothing of the game ships): the posts its code places left out
+(`stc_frame_set`, `stc_messageboard_set` and the `dyr_*Motion_set` joints they follow: a stage clone would draw them at
+the origin); the top platform's triangles split out of `stc_platform_set` into `stc_platform_top_set`
+(`formats.nud_keep_triangles`: the other triangles made degenerate in each copy; triangle lists only), animated with
+keys (`dyr_platform_top_set`, one bone at its middle) with `COL_00_PlatformC_through` bound to it; the keys Kalos's own
+motion baked every 4 frames (linear between: the curve within a few hundredths), played **once** (2068 frames) and
+**started by the logic**: timer 1 runs from the start for 10 s, and when it reaches 0 the animation restarts and timer
+1 starts for 44.4667 s (2668 frames); the neutral light set written into its `render/light_set_param.bin` (the sets its
+models use: set 0: light 1 white (h 0, s 0, v 1) at angles (-45, 0, 0), travelling (0, -0.707, -0.707): from the front
+and above; lights 2, 3 off; light 4 the ambient, v 0.5; the set's fog colour black; values written in place with their
+own types). The undo history starts after it; it is saved as a new stage clone.
+
+**Kalos (traced, v288)**: its params block at stage `+0x1140` (`0x0245BAC8`), read by its deserializer `0x0245AD80`
+(the hall platforms' values a 16-word run, format `0x10062240`). The update `0x0245DA00` is a phase machine (`+0x1978`,
+the phase's time `+0x1968`): **phase 1** stays in the room for its time (the params list `+0x1140`, read at
+`0x0245DA90`: the hall **600 frames**, each room **1500**), then picks the next room (a random room after the hall, the
+hall after a room: `0x0245DAC0` - `0x0245DC18`); **phase 2** ends the room (the hall: at once, `0x0245C3B0` returns 1 at
+`0x0245C514`: **no warning**); **phase 3** leaves it (`0x0245C78C`): the hall's two side platforms
+(`stc_B00_YAKUMONO_bighall_surinuke_set`, its link at `+0x29D4`) **rise**: `0x0245C794`, speed **0.1** (`+0x1168`) the
+first frame, then **+0.015** a frame (`+0x116C`), at most **5.0** (`+0x1170`), until **200** up (`+0x1158`): 158 frames,
+accelerating (it never reaches 5.0); the model's matrix and the link moved together (`0x0245C5A8`: `0x03159248` and the
+link mover `0x0315EF88`); **phase 4** rides to the next room (**150 frames**, `0x10062790`); **phase 5** arrives: back
+in the hall the platforms **come down**, `0x0245D4D8`: from 200 at **4.0** a frame (`+0x115C`), **-0.041** a frame
+(`+0x1160`), at least **0.2** (`+0x1164`), until 0: 110 frames, slowing (ease out); phase 6 settles. Kalos_stdat.bin's
+values 1 - 13 hold them (the template reads the user's file when the data folder has Kalos; the traced values
+otherwise). **Approximated**: the time the platforms stay up is the two rides and a room's time (150 + 1500 + 150 = 1800
+frames); a room's own arrival, ending and leaving frames (each room's code: the fire room's platforms sink and rise, the
+dragon's rise, the steel swords fall) are not added; the 200 rise takes the top platform out of Miiverse's view, as
+Kalos's platforms leave theirs.
+
+**Tests** (T2, `tests/v112_checks.py`): Kalos's code words and stdat values, the cycle (600 / 158 / 1800 / 110 / 2668),
+the template on Miiverse's own folder (the parts, the split's triangles above / below the cut, the keys against the
+curve frame by frame, the bound collision, the rule, the logic's preview restarting it at frame 600 and 600 + 2668, the
+light set as the game builds it, no check errors, saved and read back); the window (`tests/v112_gui_test.py`: the
+dialog, the template applied, screenshots 50 - 52).
+
+## The 1.11 audit's fixes (1.12, `variants.py`)
+
+The read-only audit opened every vanilla stage folder (138) in 1.11; 1.12 fixes, in its order:
+
+1. **Town and City drew nothing**: its guests are skinned to a rest bone scaled to 0, whose inverse raised in
+   `PartModel.skinned` and blanked `paintGL`. A singular / non-finite rest bone now takes its pseudo-inverse or the
+   identity (`render.safe_inv`), bounds leave non-finite vertices out, and each part is drawn inside its own try (a
+   failing part is left out and logged once: `gl._part_error`), in both renderers.
+2. **Draw ranges** (traced): model.xmb's `draw_range` is read by `0x0315840C` (the string at `0x1016C130`), its digit
+   mapped by the table `0x1016C11C` to the render layer the model is made in (`0x03305068` at `0x0315863C`, the layer at
+   model `+0xEC`): ranges 0 - 6 -> layers **1, 2, 7, 12, 13, 14, 15**. The layers' pass settings (projection, depth,
+   blending) are the renderer's, not traced further: the editor's far layer (drawn first, the depth cleared after it)
+   is now **draw ranges 2 and 5 that are far by their geometry** (larger than 600 or wholly behind z -60:
+   `variants.far_parts`); ranges 3 / 4 (layers 12 / 13: Battlefield's ring neon and grass, glows, effects) and near
+   range-2 parts are drawn in the stage's pass, depth-tested, blended as their materials say. Test H keeps (Hyrule's
+   `stc_BG_set` is far by its size), and a Battlefield neon / grass check is added.
+3. **States drawn at once**: `variants.groups` finds parts drawn on top of each other (the same drawn bounds, or the
+   same name but for a state word or a number, with overlapping bounds); one of each is shown, **View > Layout >
+   States** picks which (`Editor.set_state`, the editor's view), and the checks warn that a stage clone draws every
+   state at once. Each stage class's own first state was not read from its code (the first by name is shown).
+4. **Bound collision**: drawn with its bone's transform at every frame, frame 0 too (`Viewport.game_xform` /
+   `col_offset`); `scene.bound_part` resolves the stages' own links (`NAME__TAG__`, `NAME__BoneNN__`, with or without
+   `dyr_`, `stage.link_name`), the joint from `__BoneNN__` when the lvd gives none (`scene.game_joint`).
+5. **Render helpers** (draw range 6 = layer 15, BlendBufferMerge / BB_MERGE / shadow models): never drawn or picked,
+   "stage code only" in the scene tree with the reason.
+6. **Event overlays** (FX_fadein, colorplane, Whiteout, REVIVAL_WHITE, Look, Hikou): hidden by default (stage code
+   only).
+7. **Framing**: F frames the shown collisions where they are drawn and the spawns, inside the stage's camera range.
+8. **Parts at the origin**: animated dys_ / dyr_ parts at the origin with nothing bound to them are hidden by default
+   (`variants.at_origin`, through `placement.code_placed`).
+9. A folder's .omo named after it is preferred; a texture id no part has is drawn neutral grey; a folder with no
+   models says so when it opens.
+
+Not done in 1.12 (1.13): the "texture id names 2 pictures" warnings on vanilla Omega folders, the simple view's
+darkness against the game view (not confirmed), general-shape labels under their own toggle, other/StageEdit's
+s01 - s05 subfolders, each stage class's first state from its code. Needs the game's own picture: Battlefield's night
+neon, Omega skies, how dark Boxing Ring is, the stages' starting states.
+
+## Editing (1.12): imports always seen, W / A / S / D, Q / E, points hidden by default
+
+- **The import bug** ("a model doesn't appear unless it's Battlefield's size"): the import put the model's **own origin**
+  at the spot (its translate), so a model whose geometry sits far from its origin (or one 100 x the stage, around the
+  camera) landed out of view; the camera's planes (near dist / 200, far 40 x dist) and 1.12's far / state / helper
+  rules were not the cause (imported, copied and split parts are never classed by them: `variants._own`). Now
+  `Editor.import_model(..., at=)` puts the model's middle at the spot, the window frames and selects it
+  (`MainWindow.after_import`, `frame_part`), and a model whose width is under 5 % or over 20 x the stage's gets a
+  question with **Fit to stage** (`Editor.fit_to_stage`: 80 % of the stage's width, about its middle).
+- **W / A / S / D** (`Editor.nudge_selection`; the viewport's keys, only while it has the focus): a part, a collision, a
+  vertex, a spawn, a gimmick moved by Settings > Nudge distance (0: the snapping grid's step); nothing selected: the
+  camera by Settings > Camera step. **Q / E** (`Editor.rotate_selection`, Stage > Rotate the selection): a part (what is
+  under it in the scene tree with it), a collision, a gimmick turned about z through its middle by Settings > Rotate
+  step (Shift: 90). The mode keys S / D / Shift+D became 1 / 2 / 3.
+- **Hide by group's defaults**: a stage opened without a saved view (`hidden_groups` None) hides spawns, respawns, item
+  spawners and Final Smash points (`groups.DEFAULT_HIDDEN`); Settings > View > Hide spawns and points
+  (off: shown); a selected one is still drawn. Tests: `tests/v112b_gui_test.py` (G4).
+- **Not in 1.12**: imported skeletons and animation clips as the part's .omo (Sm4shCloneTool 2.0's converter for stage
+  parts): asked during 1.12, left for 1.13.

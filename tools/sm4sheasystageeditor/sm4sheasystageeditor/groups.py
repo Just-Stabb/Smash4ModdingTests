@@ -18,8 +18,16 @@ PREFIXES = [('stc_', 'Models: stc_ (still)'), ('dyr_', 'Models: dyr_ (animated)'
             ('dys_', 'Models: dys_ (skinned / placed by the stage\'s code)')]
 
 
+# (1.12) hidden on a stage opened without a saved view (Settings > View: Hide spawns and points)
+DEFAULT_HIDDEN = ['spawns', 'respawns', 'items', 'fs_points']
+DEFAULTS_ON = True
+
+
 def hidden(doc):
-    return set(doc.scene.data.get('hidden_groups') or [])
+    v = doc.scene.data.get('hidden_groups')
+    if v is None:
+        return set(DEFAULT_HIDDEN) if DEFAULTS_ON else set()
+    return set(v)
 
 
 def set_hidden(doc, key, on):

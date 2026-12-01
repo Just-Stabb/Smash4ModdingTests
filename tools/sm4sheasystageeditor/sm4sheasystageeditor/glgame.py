@@ -331,6 +331,7 @@ class GameRenderer:
     # ------------------------------------------------------------ drawing
     def draw(self, doc, cam, w, h, frame=0, visible=None, show_far=True, selected=(), preview=None,
              clear=(0.16, 0.17, 0.19), fbo=None, lights=None, loop=True, effects=True):
+        from .gl import far_layer, _part_error
         ctx, mgl, base = self.ctx, self.mgl, self.base
         base.sync(doc)
         for name in list(self.vaos):
@@ -356,45 +357,49 @@ class GameRenderer:
         n_batches = 0
         from . import events as EV
         sched = EV.schedule(doc)                     # (1.9) each keyed part's own clock (once, events)
+        far = far_layer(doc)                         # (1.12) the far layer: draw range 2 / 5 and far by geometry
         for name, part in doc.parts.items():
             if visible is not None and name not in visible:
                 continue
             if not show_far and part.is_background:
                 continue
-            ent = base.models.get(name)
-            if ent is None:
-                continue
-            _k, pm, objs = ent
-            mine = self._vaos(name, pm)
-            pf, pl = EV.part_frame(doc, name, frame, loop, sched)
-            mats = pm.bone_matrices(pf, pl)
-            extra = (preview or {}).get(name)
-            ls = lights.game_set(part.lightset or 0, frame, loop) if lights is not None else None
-            ls = ls or DEFAULT_SET
-            curves = self._curves(part)
-            for (vao, _vbo), (_v0, _b0, _i0, b) in zip(mine, objs):
-                g, _uv, tex, vis = b.at(pf, pl)
-                if not vis:
+            try:
+                ent = base.models.get(name)
+                if ent is None:
                     continue
-                m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
-                if b.skin is not None and mats and getattr(b, 'game_arr', None) is not None:     # (1.9) skinned
-                    key = (pf, pl, pm.anim_key)
-                    if b.game_skin != key:
-                        pos, nrm = pm.skinned(b, mats, key)
-                        b.game_arr[:, 0:3], b.game_arr[:, 3:6] = pos, nrm
-                        _vbo.write(b.game_arr.tobytes())
-                        b.game_skin = key
-                if extra is not None:
-                    m = extra @ m
-                item = (name, vao, b, m, ls, tex, curves.get(SH_hash(b), {}), name in sel, pf, pl)
-                n_batches += 1
-                bg = part.is_background
-                if b.state.blend:
-                    c = b.verts[:, :3].mean(0)
-                    wc = m[:3, :3] @ c + m[:3, 3]
-                    blended.append((bg, float(np.linalg.norm(wc - eye)), item))
-                else:
-                    opaque.append((bg, item))
+                _k, pm, objs = ent
+                mine = self._vaos(name, pm)
+                pf, pl = EV.part_frame(doc, name, frame, loop, sched)
+                mats = pm.bone_matrices(pf, pl)
+                extra = (preview or {}).get(name)
+                ls = lights.game_set(part.lightset or 0, frame, loop) if lights is not None else None
+                ls = ls or DEFAULT_SET
+                curves = self._curves(part)
+                for (vao, _vbo), (_v0, _b0, _i0, b) in zip(mine, objs):
+                    g, _uv, tex, vis = b.at(pf, pl)
+                    if not vis:
+                        continue
+                    m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
+                    if b.skin is not None and mats and getattr(b, 'game_arr', None) is not None:     # (1.9) skinned
+                        key = (pf, pl, pm.anim_key)
+                        if b.game_skin != key:
+                            pos, nrm = pm.skinned(b, mats, key)
+                            b.game_arr[:, 0:3], b.game_arr[:, 3:6] = pos, nrm
+                            _vbo.write(b.game_arr.tobytes())
+                            b.game_skin = key
+                    if extra is not None:
+                        m = extra @ m
+                    item = (name, vao, b, m, ls, tex, curves.get(SH_hash(b), {}), name in sel, pf, pl)
+                    n_batches += 1
+                    bg = name in far
+                    if b.state.blend:
+                        c = b.verts[:, :3].mean(0)
+                        wc = m[:3, :3] @ c + m[:3, 3]
+                        blended.append((bg, float(np.linalg.norm(wc - eye)), item))
+                    else:
+                        opaque.append((bg, item))
+            except Exception as e:      # noqa: BLE001  (1.12) one part can never blank the view
+                _part_error(self, name, e)
         from .gl import clear_depth
         for layer in (True, False):                  # (1.11) the background layers first, the stage over them
             ctx.disable(mgl.BLEND)

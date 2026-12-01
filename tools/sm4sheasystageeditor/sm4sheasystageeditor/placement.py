@@ -174,6 +174,13 @@ def code_placed(doc):
         if shared:
             why += ' (with the stage\'s shared animation%s %s)' % ('s' if len(shared) > 1 else '', ', '.join(shared))
         out[n] = why
+    from . import variants as VR                     # (1.12) helpers, event overlays, animated parts at the origin
+    for f in (VR.helpers, VR.overlays, VR.at_origin):
+        try:
+            for n, why in f(doc).items():
+                out.setdefault(n, why)
+        except Exception:           # noqa: BLE001
+            pass
     return out
 
 

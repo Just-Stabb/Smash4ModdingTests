@@ -551,28 +551,31 @@ class Editor:
         miss = [n for n in names if n not in src.parts]
         if miss:
             raise EditError('%s has no %s: copy the barrel from Kongo Jungle 64 (64Jungle)' % (src.name, ', '.join(miss)))
-        lv = self.doc.lvd
-        base, k = 'dyr_Barrel', 2
-        while any(p in self.doc.parts for p in GM.barrel_parts(base)):
-            base = 'dyr_Barrel%d' % k
-            k += 1
-        w, h = GM.HAZARD_SIZES['barrel cannon']
-
-        def go():
-            rep = CP.copy_parts(self.doc, src, names, False, (), self.log)
-            for (old, new), want in zip(rep['parts'], GM.barrel_parts(base)):
-                if new != want:
-                    self._rename(new, want)
-            n = GM.next_number(lv, 'BRL')
-            lv.shapes.append(GM.new_hazard_18('barrel cannon', n, x - w / 2, x + w / 2, y - h / 2, y + h / 2, base))
-            return 'shape', len(lv.shapes) - 1
-        sel = self.edit('add a barrel cannon', go)
+        sel = self.edit('add a barrel cannon', lambda: self._barrel_go(src, x, y))
         vals = {f: v for f, v in (('angle', angle), ('power', power), ('auto', auto)) if v is not None}
         if vals:
             self.set_gimmick(*sel, **vals)
         self.sel = sel
         self.changed('selection')
         return sel
+
+    def _barrel_go(self, src, x, y):
+        """(1.12) add_barrel's step inside an edit: the three parts (NAME dyr_Barrel, dyr_Barrel2, ...) and the
+        rectangle; returns its selection"""
+        lv = self.doc.lvd
+        names = GM.barrel_parts('dyr_Barrel')
+        base, k = 'dyr_Barrel', 2
+        while any(p in self.doc.parts for p in GM.barrel_parts(base)):
+            base = 'dyr_Barrel%d' % k
+            k += 1
+        w, h = GM.HAZARD_SIZES['barrel cannon']
+        rep = CP.copy_parts(self.doc, src, names, False, (), self.log)
+        for (old, new), want in zip(rep['parts'], GM.barrel_parts(base)):
+            if new != want:
+                self._rename(new, want)
+        n = GM.next_number(lv, 'BRL')
+        lv.shapes.append(GM.new_hazard_18('barrel cannon', n, x - w / 2, x + w / 2, y - h / 2, y + h / 2, base))
+        return 'shape', len(lv.shapes) - 1
 
     def add_tornado(self, src, x, y, half=60.0):
         """(1.10) Hyrule Castle 64's tornado: its three parts copied from src (Hyrule Castle 64's StageDoc) by their
@@ -588,28 +591,34 @@ class Editor:
         if have or GM.tornado_values(lv) is not None:
             raise EditError('the stage has a tornado already (%s): Hyrule Castle 64\'s manager is one a stage'
                             % (', '.join(have) or 'its values'))
+        hy = self._hyrule(src)
+        sel = self.edit('add Hyrule Castle 64\'s tornado', lambda: self._tornado_go(src, hy, x, y, half))
+        self.sel = sel
+        self.changed('selection')
+        return sel
+
+    @staticmethod
+    def _hyrule(src):
         rel = 'param/%s_stdat.bin' % src.name
         raw = src.files.get(rel)
         if raw is None:
             raise EditError('%s has no %s: the tornado\'s values come from it' % (src.name, rel))
         try:
-            hy = GM.hyrule_tornado(raw)
+            return GM.hyrule_tornado(raw)
         except (ValueError, IndexError) as e:
             raise EditError('%s: %s' % (rel, e))
 
-        def go():
-            rep = CP.copy_parts(self.doc, src, list(GM.TORNADO_PARTS), False, (), self.log)
-            for old, new in rep['parts']:
-                if new != old:
-                    raise EditError('the part %s came in as %s: the tornado needs its own name' % (old, new))
-            GM.set_tornado_values(lv, dict(hy['values'], **dict(zip([f for f, _t in GM.TORNADO_AREA], hy['area']))))
-            a, b = (hy['segments'][0][4], hy['segments'][0][5]) if hy['segments'] else (0.0, 0.0)
-            k = GM.new_tornado_segment(lv, x - half, y, x + half, y, a, b)
-            return 'gpt', next(j for j, p in enumerate(lv.points) if p.subname[:12] == '_tag_TWA%04d' % k)
-        sel = self.edit('add Hyrule Castle 64\'s tornado', go)
-        self.sel = sel
-        self.changed('selection')
-        return sel
+    def _tornado_go(self, src, hy, x, y, half=60.0):
+        """(1.12) add_tornado's step inside an edit; returns its selection"""
+        lv = self.doc.lvd
+        rep = CP.copy_parts(self.doc, src, list(GM.TORNADO_PARTS), False, (), self.log)
+        for old, new in rep['parts']:
+            if new != old:
+                raise EditError('the part %s came in as %s: the tornado needs its own name' % (old, new))
+        GM.set_tornado_values(lv, dict(hy['values'], **dict(zip([f for f, _t in GM.TORNADO_AREA], hy['area']))))
+        a, b = (hy['segments'][0][4], hy['segments'][0][5]) if hy['segments'] else (0.0, 0.0)
+        k = GM.new_tornado_segment(lv, x - half, y, x + half, y, a, b)
+        return 'gpt', next(j for j, p in enumerate(lv.points) if p.subname[:12] == '_tag_TWA%04d' % k)
 
     def add_tornado_segment(self, x, y, half=60.0):
         """(1.10) another segment of the tornado's path across (x, y) (up to 4; it picks one at random each time)"""
@@ -707,6 +716,67 @@ class Editor:
                 GM.set_floor_settings(lv, typ, values)
         self.edit('%s floor attack' % GM.FLOOR_TYPES[typ], go)
         self.changed('selection')
+
+    # ------------------------------------------------------------ (1.12) WASD / Q E on the selection
+    def nudge_selection(self, dx, dy):
+        """the selection moved by (dx, dy) in the fighters' plane: a part (what is under it with it), a collision
+        (whole, from one of its lines too), a point, a spawn, a gimmick; one undo step"""
+        sel = self.sel
+        if not sel:
+            raise EditError('nothing selected')
+        k = sel[0]
+        if k == 'part':
+            m = np.eye(4)
+            m[0, 3], m[1, 3] = dx, dy
+            return self.transform_part(sel[1], m)
+        if k in ('collision', 'line'):
+            return self.move_collision(sel[1], dx, dy)
+        if k == 'vertex':
+            v = self.doc.lvd.collisions[sel[1]].verts[sel[2]]
+            return self.move_vertex(sel[1], sel[2], float(v[0]) + dx, float(v[1]) + dy)
+        if k in ('spawn', 'respawn'):
+            pt = self.items(k)[sel[1]]
+            return self.move_point(k, sel[1], pt.x + dx, pt.y + dy)
+        if k in SC.GIMMICK_KINDS:
+            return self.move_gimmick(k, sel[1], dx, dy)
+        raise EditError('%s can\'t be moved with the keys' % k)
+
+    def rotate_selection(self, deg):
+        """the selection turned about z through its middle by deg degrees: a part (its bound collision and what is
+        under it with it), a collision (what is under it too), a gimmick (a path, a capsule, a point about its middle);
+        one undo step"""
+        sel = self.sel
+        if not sel:
+            raise EditError('nothing selected')
+        k = sel[0]
+        a = math.radians(float(deg))
+        r = np.eye(4)
+        r[0, 0], r[0, 1], r[1, 0], r[1, 1] = math.cos(a), -math.sin(a), math.sin(a), math.cos(a)
+
+        def about(cx, cy):
+            t, b = np.eye(4), np.eye(4)
+            t[0, 3], t[1, 3] = cx, cy
+            b[0, 3], b[1, 3] = -cx, -cy
+            return t @ r @ b
+        if k == 'part':
+            from . import render as RD
+            lo, hi = RD.PartModel(self.part(sel[1])).bounds(0)
+            return self.transform_part(sel[1], about((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0))
+        if k in ('collision', 'line', 'vertex'):
+            c = self.doc.lvd.collisions[sel[1]]
+            pts = SC.col_world(c)
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            m = about((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0)
+
+            def go():
+                SC.transform_collision(c, m)
+                self._carry('col:' + c.name, m)
+            return self.edit('rotate %s' % c.name, go)
+        if k in SC.GIMMICK_KINDS:
+            e = self.items(k)[sel[1]]
+            cx, cy = GM.center(k, e)
+            return self.edit('rotate %s' % GM.TITLES[k], lambda: GM.transform(k, e, about(cx, cy)))
+        raise EditError('%s can\'t be rotated' % k)
 
     def move_gimmick(self, k, i, dx, dy):
         self.edit('move %s' % GM.TITLES[k], lambda: GM.move(k, self.items(k)[i], float(dx), float(dy)))
@@ -836,8 +906,18 @@ class Editor:
                 parts[k] = p
         self.doc.parts = parts
 
-    def import_model(self, scene, opts):
+    def import_model(self, scene, opts, at=None):
+        """(1.12) at (x, y): the model's middle put there (its own origin can be anywhere: an offset origin used to put
+        it far from the spot clicked, out of view)"""
         part = MB.build_part(self.doc, scene, opts, self.log)
+        if at is not None:
+            from . import render as RD
+            lo, hi = RD.PartModel(part).bounds(0)
+            if np.isfinite(lo).all() and np.isfinite(hi).all():
+                m = np.eye(4)
+                m[0, 3] = float(at[0]) - (lo[0] + hi[0]) / 2.0
+                m[1, 3] = float(at[1]) - (lo[1] + hi[1]) / 2.0
+                part.files['model.nud'] = FM.nud_transform(part.files['model.nud'], m)
 
         def go():
             self.doc.parts[part.name] = part
@@ -846,19 +926,94 @@ class Editor:
         self.changed('selection')
         return part.name
 
-    def copy_parts(self, src, names, with_collisions=True, extra=(), at=None):
+    def stage_size(self):
+        """(1.12) the stage's play area's size: its collision's (else its camera box's) width and height"""
+        pts = [(float(v[0]), float(v[1])) for c in self.doc.lvd.collisions for v in c.verts]
+        if pts:
+            a = np.array(pts)
+            return float(np.ptp(a[:, 0])), float(np.ptp(a[:, 1]))
+        if self.doc.lvd.camera:
+            b = self.doc.lvd.camera[0]
+            return float(b.right - b.left), float(b.top - b.bottom)
+        return 200.0, 100.0
+
+    def size_ratio(self, name):
+        """(1.12) the part's width over the stage's (1: as wide), None without a size"""
+        from . import render as RD
+        lo, hi = RD.PartModel(self.part(name)).bounds(0)
+        if not (np.isfinite(lo).all() and np.isfinite(hi).all()):
+            return None
+        w = float(max(hi[0] - lo[0], hi[1] - lo[1]))
+        sw = max(self.stage_size()) or 1.0
+        return w / sw if w > 0 else None
+
+    def fit_to_stage(self, name, fraction=0.8):
+        """(1.12) the part scaled about its middle to `fraction` of the stage's width (its collision with it)"""
+        from . import render as RD
+        lo, hi = RD.PartModel(self.part(name)).bounds(0)
+        w = float(max(hi[0] - lo[0], hi[1] - lo[1]))
+        if not w > 0:
+            raise EditError('%s has no size to fit' % name)
+        k = fraction * max(self.stage_size()) / w
+        c = (lo + hi) / 2.0
+        m = np.eye(4)
+        m[:3, :3] *= k
+        m[:3, 3] = c[:3] - k * c[:3]
+        self.transform_part(name, m)
+        return k
+
+    def copy_parts(self, src, names, with_collisions=True, extra=(), at=None, gimmicks=()):
         """(1.11) at (x, y): the parts put there (their middle; their collision with them), not where they sat on
         their stage, but those whose collision follows their animation (moving platforms: their place is their
-        animation's), which keep theirs"""
+        animation's), which keep theirs. (1.12) gimmicks: the parts (of names) whose paired gimmick comes too
+        (pairs.find: a ladder, a spring, water, a conveyor, damage shapes as the clone tool makes them; the barrel
+        cannon's and the tornado's own flows), placed with the part: a part its stage's code draws at the gimmick's
+        place is moved there first, then both by the click's offset. One undo step"""
+        from . import pairs as PR
+        want = {n: PR.find(src, n) for n in gimmicks if n in names}
+        missing = [n for n, p in want.items() if p is None]
+        if missing:
+            raise EditError('no gimmick is paired with %s on %s' % (', '.join(missing), src.name))
+        special = {p.special for p in want.values() if p.special}
+        plain = [n for n in names if not (want.get(n) and want[n].special) and
+                 not ('barrel' in special and PR.row(src.name, n) and PR.row(src.name, n)[2] == 'barrel cannon') and
+                 not ('tornado' in special and n in GM.TORNADO_PARTS)]
+        hy = self._hyrule(src) if 'tornado' in special else None
+
         def go():
-            rep = CP.copy_parts(self.doc, src, names, with_collisions, extra, self.log)
+            rep = CP.copy_parts(self.doc, src, plain, with_collisions, extra, self.log)
+            new_of = dict(rep['parts'])
+            for n, p in want.items():
+                if p.code_place and n in new_of:          # where its stage's code draws it (with its gimmick)
+                    CP.move_part(self.doc, new_of[n], *p.code_place)
+            rep['offset'] = (0.0, 0.0)
             if at is not None:
                 rep['placed'], rep['kept'] = CP.place_copied(self.doc, src, rep, at)
                 if rep['kept']:
                     self.log('kept where they were (their collision follows their animation): %s'
                              % ', '.join(rep['kept']))
+            dx, dy = rep['offset']
+            rep['gimmicks'] = []
+            lv = self.doc.lvd
+            for n, p in want.items():
+                if p.special == 'barrel':
+                    bx, by = (at if at is not None else (0.0, 0.0))
+                    rep['gimmicks'].append((n, [self._barrel_go(src, float(bx), float(by))]))
+                elif p.special == 'tornado':
+                    if at is not None:
+                        tx, ty = float(at[0]), float(at[1])
+                    else:
+                        sg = hy['segments'][0] if hy['segments'] else (-60.0, 0.0, 60.0, 0.0)
+                        tx, ty = (sg[0] + sg[2]) / 2.0, (sg[1] + sg[3]) / 2.0
+                    rep['gimmicks'].append((n, [self._tornado_go(src, hy, tx, ty)]))
+                elif p.damage:
+                    rep['gimmicks'].append((n, PR.add_damage(lv, src, p, new_of.get(n, n), dx, dy)))
+                else:
+                    rep['gimmicks'].append((n, PR.add_rect_hazards(lv, p, dx, dy)))
+                self.log('  its gimmick: %s (%s)' % (p.label, p.how))
             return rep
-        return self.edit('copy %d part(s) from %s' % (len(names), src.name), go)
+        return self.edit('copy %d part(s) from %s%s' % (len(names), src.name,
+                                                        ' with %d gimmick(s)' % len(want) if want else ''), go)
 
     def background_copy(self, name, layer):
         part = MB.background_copy(self.doc, self.part(name), layer, self.log)
@@ -979,6 +1134,11 @@ class Editor:
         """a change of the editor's view of the stage (kept with the project, never written to the stage): one undo
         step"""
         return self.edit(label, fn)
+
+    def set_state(self, title, part):
+        """(1.12) which part of a group of states is shown (variants.groups; the editor's view)"""
+        from . import variants as VR
+        self.set_view('show the state %s' % part, lambda: VR.set_state(self.doc, title, part))
 
     def set_course(self, name):
         """(1.11) the course shown on a stage made of course pieces (Mario Maker: layouts.courses)"""
@@ -1487,6 +1647,17 @@ class Editor:
                                'editor hides it by default; on a stage clone the game draws it in its rest pose at its '
                                'skeleton\'s rest place (the origin): delete it, or animate it with keys' % (n, why),
                                ('part', n)))
+        try:                                         # (1.12) states / variants the stage's code shows one at a time
+            from . import variants as VR
+            skip = set(VR.helpers(self.doc)) | set(VR.overlays(self.doc)) | set(VR.at_origin(self.doc))
+            for title, g in VR.groups(self.doc, skip):
+                out.append(C.Issue('warning', '%d parts are states of one thing (%s: %s): its stage\'s code shows one '
+                                   'at a time; a stage clone draws every one at once (View > Layout > States shows one '
+                                   'here): keep one, or start the others with the Logic tab' % (
+                                       len(g), title, ', '.join(g[:4]) + (' ...' if len(g) > 4 else '')),
+                                   ('part', g[0])))
+        except Exception:           # noqa: BLE001
+            pass
         for p in self.doc.parts.values():          # (1.5) keyed parts
             if not p.keyed:
                 continue

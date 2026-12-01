@@ -128,7 +128,9 @@ class Part:
                 return omo.Omo(self.stage_pose['omo'])
             except Exception:
                 return None
-        for n in sorted(self.anims):
+        omos = sorted(n for n in self.anims if n.lower().endswith('.omo'))
+        own = [n for n in omos if n.rsplit('.', 1)[0] == self.name]    # (1.12) the one named after the folder first
+        for n in own + [n for n in omos if n not in own]:
             if n.lower().endswith('.omo'):
                 try:
                     return omo.Omo(self.anims[n])
@@ -340,7 +342,9 @@ def link_name(subname):
     """the link a rigged collision's subname names (NAME__TAG__ -> NAME, as the game shortens them)"""
     s = subname or ''
     m = re.match(r'^(.*?)__.*__$', s)
-    return m.group(1) if m else s
+    if m:
+        return m.group(1)
+    return re.sub(r'__(TAG|Bone\d+)__?$', '', s, flags=re.I)
 
 
 def collisions_of(lv, part):

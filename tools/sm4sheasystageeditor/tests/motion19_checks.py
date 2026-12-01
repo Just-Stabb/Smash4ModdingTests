@@ -371,7 +371,12 @@ def placement_checks(check, work, bf, others):
     """V. (1.9) parts whose place only the stage's code knows (Smashville's guests: skinned models posed by a shared
     animation folder): flagged, hidden by default, said in the scene tree and the checks; none in the other stages"""
     from sm4sheasystageeditor import placement as PL
-    got = {os.path.basename(f.rstrip(os.sep)): PL.code_placed(ST.StageDoc.load(f)) for f in [bf] + list(others)}
+    from sm4sheasystageeditor import variants as VR          # (1.12) helpers / event overlays / joints: their own rows
+
+    def placed(d):
+        skip = set(VR.helpers(d)) | set(VR.overlays(d)) | set(VR.at_origin(d))
+        return {n: why for n, why in PL.code_placed(d).items() if n not in skip}
+    got = {os.path.basename(f.rstrip(os.sep)): placed(ST.StageDoc.load(f)) for f in [bf] + list(others)}
     check('V (1.9) the stages at hand (%s): no part whose place only the stage\'s code knows (every part drawn where its '
           'files put it)' % ', '.join(sorted(got)), {k: v for k, v in got.items() if v}, {})
     src = next((f for f in others if os.path.isdir(os.path.join(f, 'model', 'dys_spring_skin_set'))), None)

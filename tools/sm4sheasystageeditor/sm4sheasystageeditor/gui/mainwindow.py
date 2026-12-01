@@ -3,6 +3,8 @@ checks and the log below, a toolbar with icons and words, every action in a menu
 import os
 import traceback
 
+import numpy as np
+
 from PySide6.QtCore import QByteArray, QObject, QThread, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QInputDialog, QLabel, QMainWindow,
@@ -168,6 +170,8 @@ class MainWindow(QMainWindow):
         A('project', '&Open project...', self.open_project, 'Ctrl+O', 'open', 'Open (or start) a Sm4shCloneTool project')
         A('stage', 'Open &stage...', self.open_stage, 'Ctrl+Shift+O', 'open',
           'Open one of the project\'s stage clones, or a vanilla stage as the base of a new clone')
+        A('template', 'New from &template...', self.new_from_template, 'Ctrl+Alt+N', 'open',   # (1.12) templates.py
+          'A new stage from a ready-made recipe applied to a stage of your data folder (then save it as a clone)')
         A('save', '&Save', self.save, 'Ctrl+S', 'save', 'Save the stage into the project (all or nothing)')
         A('save_clone', 'Save as new stage &clone...', self.save_as_clone, 'Ctrl+Shift+S', 'save',
           'Make a new stage clone with this stage as its folder')
@@ -212,11 +216,14 @@ class MainWindow(QMainWindow):
                                                                   self.settings['base_theme']),
           'Ctrl+H', None, 'Black and white with bright, thick lines', checkable=True)
         A('light', '&Light theme', lambda on: self.set_theme('light' if on else 'dark'), None, None, checkable=True)
-        A('mode_select', '&Select', lambda: self.set_mode('select'), 'S', 'select', 'Select and drag')
-        A('mode_draw', '&Draw collision', lambda: self.set_mode('draw', 'solid'), 'D', 'draw',
+        A('mode_select', '&Select', lambda: self.set_mode('select'), '1', 'select', 'Select and drag (1.12: key 1; S is WASD\'s)')
+        A('mode_draw', '&Draw collision', lambda: self.set_mode('draw', 'solid'), '2', 'draw',
           'Draw solid collision: click points, Enter finishes, C closes the outline')
-        A('mode_drop', 'Draw &platform', lambda: self.set_mode('draw', 'drop'), 'Shift+D', 'platform',
+        A('mode_drop', 'Draw &platform', lambda: self.set_mode('draw', 'drop'), '3', 'platform',
           'Draw a drop-through (soft) platform')
+        A('rotate', '&Rotate the selection', lambda: self.rotate_selection(1), None, 'move',     # (1.12) Q / E
+          'Turn the selected model, collision or gimmick shape about its middle by the rotate step (Settings; Q / E '
+          'in the view, Shift: 90 degrees); what is under it in the scene tree turns with it')
         A('mode_move', '&Move part', lambda: self.set_mode('move'), 'M', 'move',
           'Drag the selected model part (Shift: in depth)')
         A('mode_models', 'Select and move m&odels', lambda: self.set_mode('models'), 'T', 'move',
@@ -347,7 +354,7 @@ class MainWindow(QMainWindow):
     def _menus(self):
         mb = self.menuBar()
         m = mb.addMenu('&File')
-        for a in (self.act_project, self.act_stage):
+        for a in (self.act_project, self.act_stage, self.act_template):
             m.addAction(a)
         self.recent_menu = m.addMenu('Recent projects')
         self._fill_recent()
@@ -388,7 +395,7 @@ class MainWindow(QMainWindow):
             m.addAction(a)
         m = mb.addMenu('&Stage')
         for a in (self.act_mode_select, self.act_mode_draw, self.act_mode_drop, self.act_mode_move,
-                  self.act_mode_models, None,
+                  self.act_mode_models, self.act_rotate, None,
                   self.act_import, self.act_copy, self.act_background, self.act_slice, None, self.act_spawn,
                   self.act_respawn, self.act_itemline, None, self.act_animate, self.act_key, self.act_key_prev,
                   self.act_key_next, self.act_edit_keys, None, self.act_logic, self.act_check):
@@ -967,7 +974,24 @@ class MainWindow(QMainWindow):
                 a.setCheckable(True)
                 a.setChecked(k == PL.village_set(doc))
                 a.triggered.connect(lambda _c=False, k=k: self.run(lambda: self.ed.set_village_set(k)))
-        if sec is None and not cs and v is None:
+        from .. import variants as VR                         # (1.12) states / variants: one of each shown
+        try:
+            skip = set(VR.helpers(doc)) | set(VR.overlays(doc)) | set(VR.at_origin(doc))
+            gs = VR.groups(doc, skip)
+        except Exception:           # noqa: BLE001
+            gs = []
+        if gs:
+            sm = m.addMenu('States (%d groups: one of each shown)' % len(gs))
+            ch = VR.chosen(doc)
+            for title, g in gs:
+                gm = sm.addMenu(title[:60])
+                cur = ch.get(title, g[0]) if ch.get(title) in g else g[0]
+                for n in g:
+                    a = gm.addAction(n)
+                    a.setCheckable(True)
+                    a.setChecked(n == cur)
+                    a.triggered.connect(lambda _c=False, t=title, n=n: self.run(lambda: self.ed.set_state(t, n)))
+        if sec is None and not cs and v is None and not gs:
             m.addAction('(one layout: %s)' % (doc.lvd_rel or '').split('/')[-1]).setEnabled(False)
 
     def hide_group(self, key, on):
@@ -1106,6 +1130,43 @@ class MainWindow(QMainWindow):
         kind, name = dlg.choice()
         self.load_stage(kind, name, dlg.form())
 
+    def new_from_template(self, key=None):
+        """(1.12) File > New from template: a recipe (templates.TEMPLATES) applied to its base stage, opened from the
+        project's data folder (the user's own files); then Save as new stage clone"""
+        from .. import templates as TP
+        if self.project is None:
+            self.open_project()
+            return
+        if not self.confirm_discard():
+            return
+        if not isinstance(key, str):
+            dlg = D.TemplateDialog(self, self.project)
+            if dlg.exec() != QDialog.Accepted or dlg.choice() is None:
+                return
+            key = dlg.choice()
+        t = next(x for x in TP.TEMPLATES if x['key'] == key)
+        try:
+            doc = self.project.open_vanilla(t['base'], t['form'])
+        except Exception as e:      # noqa: BLE001
+            QMessageBox.warning(self, APP, 'The template is built on %s, which isn\'t in the project\'s data folder: %s'
+                                % (t['base'], e))
+            return
+        kalos = None
+        if self.project.data:
+            kp = os.path.join(self.project.data, 'stage', 'melee', 'Kalos', 'param', 'Kalos_stdat.bin')
+            if os.path.exists(kp):
+                kalos = open(kp, 'rb').read()
+        self.set_doc(doc)
+        self.run(lambda: TP.apply(self.ed, key, kalos, self.log))
+        self.tree.fill(self.ed, self.view.hidden_parts)
+        from .. import lighting
+        self.view.lights = lighting.Lights(self.ed.doc.files)
+        self.refresh_timing()
+        self.run_checks()
+        self.logic_tab.refresh()
+        self.update_title()
+        self.log('the template %s is applied to %s: save it as a new stage clone (Ctrl+Shift+S)' % (t['title'], t['base']))
+
     def load_stage(self, kind, name, form='melee'):
         try:
             doc = self.project.open_clone(name, form) if kind == 'clone' else self.project.open_vanilla(name, form)
@@ -1113,11 +1174,17 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP, str(e))
             return
         self.set_doc(doc)
+        if not doc.parts:                                   # (1.12) a folder with no models (param only, or empty)
+            self.log('%s holds no models%s: the game reads its stage from elsewhere (an unused or a parameters-only '
+                     'folder)' % (name, ' (only %s)' % ', '.join(sorted({r.split('/')[0] for r in doc.files}))
+                                  if doc.files else ''))
         self.log('opened %s %s (%s): %d parts, %d collisions%s' % (
             'clone' if kind == 'clone' else 'vanilla stage', name, form, len(doc.parts), len(doc.lvd.collisions),
             '' if kind == 'clone' else ' (save it as a new stage clone: Ctrl+Shift+S)'))
 
     def set_doc(self, doc):
+        from .. import groups as GRP
+        GRP.DEFAULTS_ON = bool(self.settings['hide_points'])      # (1.12) spawns and points hidden on a new stage
         self.ed = E.Editor(doc, log=self.log)
         self.ed.snap = self.snap_box.currentData() or 0
         self.ed.snap_vertices = self.settings['snap_vertices']
@@ -1438,14 +1505,72 @@ class MainWindow(QMainWindow):
             return
         dlg = D.ImportDialog(self, self.ed.doc, path if isinstance(path, str) else None)
         if at is not None:
-            dlg.tx.setValue(at[0])
-            dlg.ty.setValue(at[1])
+            dlg.tx.setValue(0.0)                # (1.12) the model's middle goes to the spot (import_model's at)
+            dlg.ty.setValue(0.0)
         if dlg.exec() != QDialog.Accepted or dlg.scene is None:
             return
         opts = dlg.options()
-        name = self.run(lambda: self.ed.import_model(dlg.scene, opts))
+        spot = (at[0] + opts.translate[0], at[1] + opts.translate[1]) if at is not None else None
+        if spot is not None:
+            opts.translate = (0.0, 0.0, opts.translate[2])
+        name = self.run(lambda: self.ed.import_model(dlg.scene, opts, at=spot))
         if name and dlg.make_col.isChecked():
             self.run(lambda: self.ed.collision_from_part(name))
+        if name:
+            self.after_import(name)
+
+    def after_import(self, name, ask=True):
+        """(1.12) the new part framed (it is always seen, whatever its size), and a warning with "Fit to stage" when
+        its size is far from the stage's (a model in centimetres, or scaled 100 x)"""
+        self.frame_part(name)
+        r = self.ed.size_ratio(name)
+        self.last_size_ratio = r
+        if r is None or 0.05 <= r <= 20.0:
+            return
+        msg = ('%s is %s the stage (%.3g x its size): its units may be another scale (centimetres, inches). Fit it to '
+               'the stage (80 %% of its width)?' % (name, 'much smaller than' if r < 1 else 'much larger than', r))
+        self.log(msg)
+        if not ask:
+            return
+        b = QMessageBox.question(self, APP, msg, QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if b == QMessageBox.Yes:
+            self.run(lambda: self.ed.fit_to_stage(name))
+            self.frame_part(name)
+
+    def rotate_selection(self, sign=1, big=False):
+        """(1.12) the selection turned about z through its middle by the rotate step (90 with big)"""
+        if self.ed is None or not self.ed.sel:
+            self.log('select a model, a collision or a gimmick shape to rotate it')
+            return
+        deg = (90.0 if big else float(self.settings['rotate_step'])) * sign
+        self.run(lambda: self.ed.rotate_selection(deg))
+
+    def nudge_selection(self, dx, dy, mult=1.0):
+        """(1.12) W / A / S / D: the selection moved in the view's plane (x, y), or the camera with nothing selected"""
+        if self.ed is None:
+            return
+        if not self.ed.sel:
+            step = float(self.settings['camera_step']) * mult
+            self.view.cam.target = self.view.cam.target + np.array([dx * step, dy * step, 0.0])
+            self.view.update()
+            return
+        step = (float(self.settings['nudge']) or (self.ed.snap or 1.0)) * mult
+        self.run(lambda: self.ed.nudge_selection(dx * step, dy * step))
+
+    def frame_part(self, name):
+        """(1.12) the camera on a part (its drawn bounds), selected"""
+        from .. import render as RD
+        import numpy as np
+        try:
+            lo, hi = RD.PartModel(self.ed.part(name)).bounds(0)
+        except Exception:           # noqa: BLE001
+            return
+        if not (np.isfinite(lo).all() and np.isfinite(hi).all()):
+            return
+        pad = 0.15 * float(max(hi - lo)) + 1.0
+        self.view.cam.frame(lo - pad, hi + pad)
+        self.ed.select(('part', name))
+        self.view.update()
 
     def copy_parts(self, at=None):
         """(1.11) a click in the view first (where the parts go), then the parts picker"""
@@ -1461,7 +1586,8 @@ class MainWindow(QMainWindow):
         if src is None or not (names or cols):
             return
         spot = None if dlg.keep.isChecked() else at
-        self.run(lambda: self.ed.copy_parts(src, names, with_cols, cols, at=spot))
+        gim = dlg.gimmicks()                                     # (1.12) paired gimmicks
+        self.run(lambda: self.ed.copy_parts(src, names, with_cols, cols, at=spot, gimmicks=gim))
 
     def background_copy(self):
         if not (self.ed and self.ed.sel and self.ed.sel[0] == 'part'):

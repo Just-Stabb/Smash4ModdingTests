@@ -87,6 +87,17 @@ SPEC = [
       lo=15.0, hi=75.0),
     S('start_side', 'view', 'Open stages in the side view', False, 'bool',
       'A stage you open starts in the side view (the z = 0 plane the fighters play on) instead of 3D. Tab switches.'),
+    S('hide_points', 'view', 'Hide spawns and points', True, 'bool',
+      '(1.12) A stage opened without a saved view starts with spawns, respawns, item spawners and Final Smash points '
+      'hidden (View > Hide by group; one selected in the scene tree still shows). Off: shown, as before 1.12.'),
+    S('nudge', 'editing', 'Nudge distance', 0.0, 'float',
+      '(1.12) How far W / A / S / D move the selection in the view (Shift: 10 x, Alt: 0.1 x); 0: the snapping grid\'s '
+      'size (1 without snapping).', lo=0.0, hi=1000.0),
+    S('camera_step', 'view', 'Camera step', 20.0, 'float',
+      '(1.12) How far W / A / S / D move the camera when nothing is selected (Shift: 10 x, Alt: 0.1 x).',
+      lo=0.1, hi=5000.0),
+    S('rotate_step', 'editing', 'Rotate step', 15.0, 'float',
+      '(1.12) The angle Q / E turn the selection by, in degrees (Shift: 90).', lo=0.1, hi=180.0),
 ] + [S('show.' + k, 'view', 'Show ' + t.lower(), True, 'bool',
        'View > Show > %s: drawn in the viewport (it is only hidden in the view, never removed from the stage).' % t)
      for k, t in SHOW] + [

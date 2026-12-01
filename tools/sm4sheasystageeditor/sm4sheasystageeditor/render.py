@@ -268,7 +268,7 @@ class PartModel:
         if key is not None and hit is not None and hit[0] == key:
             return hit[1]
         if self._inv_rest is None:
-            self._inv_rest = np.array([np.linalg.inv(w) for w in FM.bone_worlds(self.bones)])
+            self._inv_rest = np.array([safe_inv(w) for w in FM.bone_worlds(self.bones)])
         k = np.array([mats[i] if i < len(mats) else np.eye(4) for i in range(len(self.bones))]) @ self._inv_rest
         ids, w = b.skin
         m = np.einsum('nk,nkij->nij', w, k[ids])
@@ -300,8 +300,23 @@ class PartModel:
                 p = self.skinned(b, mats)[0].astype(np.float64)
             elif b.bone >= 0 and b.bone < len(mats):
                 p = p @ mats[b.bone][:3, :3].T + mats[b.bone][:3, 3]
-            lo, hi = np.minimum(lo, p.min(0)), np.maximum(hi, p.max(0))
+            p = p[np.isfinite(p).all(1)]                 # (1.12) a degenerate bone's vertices left out
+            if len(p):
+                lo, hi = np.minimum(lo, p.min(0)), np.maximum(hi, p.max(0))
         return lo, hi
+
+
+def safe_inv(m):
+    """(1.12) a bone's inverse; a singular one (a rest bone scaled to 0: Town and City's guests) its pseudo-inverse"""
+    m = np.asarray(m, dtype=np.float64)
+    if not np.isfinite(m).all():
+        return np.eye(4)
+    try:
+        if abs(np.linalg.det(m)) > 1e-12:
+            return np.linalg.inv(m)
+        return np.linalg.pinv(m)
+    except np.linalg.LinAlgError:
+        return np.eye(4)
 
 
 def part_key(part):
