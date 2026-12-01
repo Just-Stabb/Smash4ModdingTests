@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0023 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0024 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -1148,16 +1148,31 @@ static void TestHeapCheckAndRender()
 	s_rbHeapCheckBuilt = false;
 	CHECK(RbHeapsCheck("test") && s_rbHeapCheckList.size() == 1 && !s_rbStopped);
 	memory_writeU32(H + 0x20, 0x20100000);               // its spinlock held
-	CHECK(!RbHeapsCheck("test") && s_rbStopped && s_rbSt.heapDamage == 1);
+	CHECK(!RbHeapsCheck("test") && s_rbHeapBad && s_rbHeapBad->start == H && s_rbSt.heapDamage == 1 && !s_rbStopped); // 0024: no stop here
 	memory_writeU32(H + 0x20, 0);
-	s_rbStopped = false;
 	memory_writeU32(b2 + 8, b2);                         // a broken back link
-	CHECK(!RbHeapsCheck("test") && s_rbStopped && s_rbSt.heapDamage == 2);
-	s_rbStopped = false;
+	CHECK(!RbHeapsCheck("test") && s_rbSt.heapDamage == 2);
 	memory_writeU32(b2 + 8, b1);
 	memory_writeU32(b2 + 0xC, b1);                       // a cycle
 	CHECK(!RbHeapsCheck("test") && s_rbSt.heapDamage == 3);
+	memory_writeU32(b2 + 0xC, 0);
+	CHECK(RbHeapsCheck("test") && !s_rbHeapBad);
+	// 0024: a stop found during a batch waits for its end; a stop settles the sound (the held releases go through)
+	s_rbRerun = true;
+	s_rbFromFrame = 10;
+	s_rbToFrame = 11;
+	RbStopAfterBatch("test");
+	CHECK(!s_rbStopped && s_rbStopAfter == "test");
+	s_rbRerun = false;
+	const uint32 sobj = 0x22000000;
+	memory_writeU32(sobj + 0x18, 2);
+	s_rbSndHeld.push_back({ 5, sobj });
+	s_rbHeapEverBad = true;
+	s_rbTdHeld.push_back({ 5, 0x22005000, 3 });
+	RbStopNow(s_rbStopAfter);
+	CHECK(s_rbStopped && s_rbStopAfter.empty() && memory_readU32(sobj + 0x18) == 1 && s_rbSndHeld.empty() && s_rbTdHeld.empty());
 	s_rbStopped = false;
+	s_rbHeapEverBad = false;
 	s_heapsAll.clear();
 	s_rbHeapCheckList.clear();
 	s_rbHeapCheckBuilt = false;
@@ -1169,7 +1184,36 @@ static void TestHeapCheckAndRender()
 	s_rbRerun = false;
 	HLE_RbSceneRender(&cpu);
 	CHECK(cpu.instructionPointer == RB_RENDER_FN && cpu.spr.LR == RB_RENDER_CALL_SITE + 4);
+	// 0024: the draw side's wait for the scene render, skipped in re-runs only
+	s_rbRerun = true;
+	HLE_RbDrawWait(&cpu);
+	CHECK(cpu.instructionPointer == RB_DRAWWAIT_SITE + 4 && s_rbSt.drawWaitsSkipped == 1);
+	s_rbRerun = false;
+	HLE_RbDrawWait(&cpu);
+	CHECK(cpu.instructionPointer == RB_DRAWWAIT_FN && cpu.spr.LR == RB_DRAWWAIT_SITE + 4);
 	s_rbMode = RB_OFF;
+	// 0024: a GPU-written range in a heap region stays in the snapshot
+	s_rbEx.clear();
+	s_rbExSeen.clear();
+	s_rbGpuNew.push_back({ A + 0x4000, A + 0x4100 });
+	RbTakeGpuWrites();
+	CHECK(s_rbEx.empty() && s_rbSt.gpuWritesKept == 1);
+	// 0024: a heap left damaged by a restore (a block header in a left-out range) put back whole by the repair
+	Setup(false);
+	s_frame = 1;
+	RbSave(1, true);
+	memory_writeU32(A + 0x6100, 0x11111111);             // the save point's header word
+	RbSave(2, true);
+	s_frame = 2;
+	memory_writeU32(A + 0x6100, 0x22222222);             // a later frame rewrites it
+	RbAddEx(A + 0x6100, A + 0x6150, RBX_GPU);            // ... inside a range left out (as run 17's)
+	RbExMerge();
+	RbSave(3, true);
+	uint64 pages = 0;
+	RbRestore(2, 3, pages);
+	CHECK(memory_readU32(A + 0x6100) == 0x22222222);     // the restore kept it live
+	RbRepairHeap(2, 3, A + 0x6000, A + 0x7000);
+	CHECK(memory_readU32(A + 0x6100) == 0x11111111);     // the repair put the save point's back
 }
 
 static void TestPads()

@@ -31,6 +31,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0021-smash4-rollback-destructor-releases-dl-blocks.patch` | Destructor releases held, display-list blocks, rollback time (phase 2, on top of 0001 - 0020): every release a model destructor makes through a vtable is held while a rollback can reach it (run 14 crashed at the next one after 0020's); a display list's whole heap block (64 KiB - 2 MiB) is left out of the snapshot; each rollback's real time split by guest thread (KT lines) |
 | `patches/0022-smash4-rollback-deferred-frees-sound-sites-waits.patch` | Deferred frees, all sound starts, waits (phase 2, on top of 0001 - 0021): the effect library's deferred frees held while a rollback can reach them and its lists in the snapshot (run 15 froze in a free from that flush); the sound de-dup on all nine start paths, in the step and after it; the logic thread's waits during rollbacks logged |
 | `patches/0023-smash4-rollback-skip-scene-render-heap-check.patch` | Scene renders skipped, heaps checked (phase 2, on top of 0001 - 0022): the scene render thread doesn't draw re-run passes (run 16: 14.4 ms of each rollback waited on it); the snapshot's heaps are walked around every restore and held operation, the first damage logged and rollbacks stopped |
+| `patches/0024-smash4-rollback-gpu-writes-heap-repair-clean-stop.patch` | GPU writes in heaps, heap repair, clean stops (phase 2, on top of 0001 - 0023): GPU-written ranges in heap regions stay in the snapshot (run 17's effect heap damage); a heap damaged by a restore is restored again whole; rollbacks stop only at a batch's end, with the sound settled; the draw side's wait for the scene render skipped in re-run passes |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -77,6 +78,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0020-smash4-rollback-teardown-
 git apply path\to\Smash4ModdingTests\cemu\patches\0021-smash4-rollback-destructor-releases-dl-blocks.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0022-smash4-rollback-deferred-frees-sound-sites-waits.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0023-smash4-rollback-skip-scene-render-heap-check.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0024-smash4-rollback-gpu-writes-heap-repair-clean-stop.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -1110,6 +1112,40 @@ render's draw and events, the draw side's wait, run 16's freeze site) in the van
 `cemu/tests/rollback_store_test.cpp` (0023: a whole heap passes; a held spinlock, a broken back link and a cycle are damage; the scene
 render skipped only in re-runs) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run
 46712819705 (commit fea778a; every step passed).
+
+## GPU writes in heaps, heap repair, clean stops (0024)
+
+Phase 2, run 17 (`docs/rollback-netplay.md`, "Phase 2 results: run 17"): 0023's check found the effect heap's free chain broken
+right after a restore at frame 2239: block `0x49489D00`'s back link `0x49488780`, not `0x49488D00`. `0x49489D00`-`0x49489D50` was one of
+86 ranges left out since the GPU had written them (0x100-byte eft blocks, the GPU's particle data); the heap had since reused the
+address for a free block, whose header the restore kept live. Rollbacks then stopped in the middle of the batch 2238 .. 2239: the
+game went on from the restored state with the tape past it (a desync), the audio died at DK's fall, and the game crashed at frame
+3233 in the deferred free on the broken heap.
+
+- **GPU-written ranges in heap regions stay in the snapshot.** A range the GPU wrote is left out only in .data and the caves
+  (GX2's fences and timestamps); in every heap region (root, fm, nu, eft, anim, the deferred-free lists) it goes back with the rest
+  (the GPU writes it again; the restored pages are reported to the buffer cache as in 0018). Counted; the first 8 logged.
+- **A heap damaged by a restore is restored again whole.** When the check right after a restore fails, that heap's pages are
+  restored again from the same pre-images with every byte but OS objects, thread objects and stacks, the main loop's words and the
+  page edges (display lists, GPU writes and other threads' bytes included), then checked again: whole, the rollback goes on
+  (counted, logged); still damaged, rollbacks stop at the batch's end.
+- **Clean stops.** Damage found before a restore stops rollbacks at once (no restore runs); found during a batch (after a restore
+  and its repair, after held operations made at a re-run save, after the batch) it stops them when the batch ends (`RbFinish`), so
+  the re-run frames are replayed with their recorded input. A stop (also the tape's and a mispredict window's) settles what the
+  rollbacks hold: the held sound releases go through and the references waiting for the batch's end are dropped (0017 / 0018's
+  flush), the held teardowns / frees are made (or dropped if a heap was ever found damaged), every waiting condition is woken once,
+  and the sound state (the counts, the sound system's flags, the sound threads' waits) is logged before and after.
+- **The draw side's wait for the scene render is skipped in re-run passes** (`bl 0x033026D8` at `0x033026EC`: `OSWaitEvent(+0x2618)`).
+  Run 17: with the draws skipped, the logic thread still waited 13.3 ms once a rollback there, for the live frame's render still
+  on the GPU when the batch began. The re-run passes still signal the render thread, which skips its draw and signals done, so
+  the first live pass after the batch waits as before. `CEMU_SMASH4_RB_SKIP_RENDER=0`: neither is skipped.
+
+Checked here: 0001 - 0024 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 235 of 235 sites in the vanilla
+executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0024: a damaged heap found without stopping, a stop held
+to the batch's end, a stop settling a held sound release and dropping held teardowns, the draw wait skipped only in re-runs, a
+GPU-written range kept in a heap region, a header in a left-out range put back by the repair) passes, also with AddressSanitizer
+and UBSan. Not built yet.
 
 ## Updating the base
 

@@ -637,3 +637,38 @@ go away as in a normal match, whether sounds play once.
 - Whether skipping the replayed frames' drawing brings the frame rate back (P24 above all).
 - If the memory lists get damaged again, when and where (the log line "HEAP DAMAGE").
 - Whether the whole match runs in both sessions.
+
+## Results: run 17 (P23), 2026-12-01
+
+The memory check found the cause of the freezes: some memory the graphics card writes for effects was being left alone when the
+game went back, but the effects system later reused that memory for its own bookkeeping, which then got damaged. The build then
+stopped going back in the middle of a replay, which put the game out of step with the recording (DK fell off the stage) and cut
+the sound; the damaged memory crashed the game ten seconds later.
+
+The new build (patch 0024) puts that memory back too, repairs a damaged memory list on the spot if a step back ever leaves one,
+only stops going back between replays (and then sets the sound straight), and no longer waits for the graphics card at the start
+of each step back.
+
+## Run 18: P25 and P26 (the same test at full speed, then every frame)
+
+The same as run 17, two sessions of about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0024-smash4-rollback-gpu-writes-heap-repair-clean-stop.patch`
+too. The files `P25_sync_every4.bat` and `P26_sync.bat` come with it (or unzip `Phase2_run18_bat_files.zip` into the folder with
+the new `Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P25_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. From about 4 seconds in, the game goes back every 4th frame;
+   **watch the effects** (landing and dash dust, wind, shield hits) and the frame rate, **listen to the sound**.
+2. Let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+3. Double-click `P26_sync.bat` and do the same match again. This one goes back every frame; just let it play.
+4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump. **If it freezes for more than a
+   minute:** close Cemu (Task Manager if needed). Then go on with the next step.
+
+**Send back:** every `P25_` and `P26_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in both: the frame rate, which effects stay on screen,
+whether sounds play once, whether the match plays out as the recording (DK shouldn't fall).
+
+**What it decides:**
+- Whether the whole match now runs in step with the recording in both sessions.
+- Whether the effects that stayed (dust, wind, shield hits) are gone.
+- How much faster each step back is (the frame rate in P26).

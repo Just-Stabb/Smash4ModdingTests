@@ -2059,6 +2059,33 @@ Details: `cemu/README.md`, "Scene renders skipped, heaps checked (0023)".
 - **Built** with MSVC on Actions: run 46712819705 (commit fea778a; every step passed).
 - **Run 17** (`docs/rollback-phase2.md`): P23 (every 4th frame) and P24 (every frame).
 
+### Phase 2 results: run 17, P23 (2026-12-01)
+
+The 0023 build (Actions run 46712819705). P23: a rollback every 4th frame; P24 wasn't run.
+- The user: sound much better, far fewer effects staying; landing dust, dash dust and some wind effects always stay, a shield-hit
+  effect stayed past a point; a desync about 40 s in (DK fell, and the audio and music stopped), a crash about 50 s in.
+- **The heap check found the damage**: right after the restore at frame 2239, the effect heap's free chain was broken (block
+  `0x49489D00`'s back link `0x49488780`, not `0x49488D00`). `0x49489D00`-`0x49489D50` was among 86 ranges in the effect heap left out as
+  GPU-written (0x100-byte blocks); the heap had reused the address for a free block, whose header the restore kept live.
+- Rollbacks stopped right there, in the middle of the batch 2238 .. 2239: the tape stopped at frame 2240 ("live pads from here")
+  and G mismatched from 2240: the desync. The crash at frame 3233: an access violation in the deferred free (lr `0x04A58D08`) on
+  the broken heap.
+- **Time**: 19.4 ms a rollback, 12.5 with no guest thread; the wait on the scene render's done event was still 13.3 ms a rollback,
+  once each, though 0023 skipped all 298 re-run draws per 600 frames.
+
+### Phase 2, after run 17: GPU writes in heaps, heap repair, clean stops (patch 0024, 2026-12-01)
+
+Details: `cemu/README.md`, "GPU writes in heaps, heap repair, clean stops (0024)".
+- **GPU-written ranges inside heap regions stay in the snapshot** (only .data's and the caves' are left out): the cause of run 17's
+  damage. These were the effect heap's GPU particle blocks: going back with the rest may also be why some effects stayed.
+- **A heap a restore leaves damaged is restored again whole** and checked again; the rollback goes on if it's whole.
+- **Rollbacks stop only at a batch's end**, and a stop settles the held sound releases and references, the held teardowns, and
+  wakes waiting conditions, with the sound state logged (run 17's audio died at the stop).
+- **The draw side's wait for the scene render is skipped in re-run passes** (it waited for the live frame's GPU render).
+- Still open: the effects that stay if 0024 doesn't change them; the left-out display-list blocks and other threads' ranges in the
+  root heap could hold a reused block's header the same way (the repair now catches that after a restore).
+- **Run 18** (`docs/rollback-phase2.md`): P25 (every 4th frame) and P26 (every frame).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
