@@ -960,7 +960,8 @@ Checked here: 0001 - 0019 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 187 of 187 sites (0019's: the
 handshake wait, its two callers) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0019: a
 parked thread's cond woken, not an event nor an unparked thread, the switch; the rendering area's bounds; a bad display list call
-counted) passes, also with AddressSanitizer and UBSan. Not built yet.
+counted) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46629162905 (commit 21ab105; every
+step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 13 (`docs/rollback-phase2.md`, P17).
 
 ## Updating the base
 

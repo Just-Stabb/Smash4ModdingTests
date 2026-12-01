@@ -1934,6 +1934,7 @@ Details: `cemu/README.md`, "Render threads' bytes, condition wake-ups (0019)".
 - Checked here: 0001-0019 apply at `29f2f1f`; syntax checks; `check_gameplay_sites.py` 187/187 in both executables (0019's: the
   handshake wait and its two callers); `rollback_store_test.cpp` (a parked thread's cond woken, not an event or an unparked thread;
   the area's bounds; a bad list call counted) also under ASan / UBSan; `rollback_report_test.py`, `compare_checksums_test.py`.
+- **Built** with MSVC on Actions: run 46629162905 (commit 21ab105; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 13** (`docs/rollback-phase2.md`): P17, the same session on this build.
 
 ## Risks (known now)
