@@ -90,3 +90,43 @@ The checksum logs are large: zip them.
   from the other side: something restored that belongs to another part of the game.
 - The timings in the logs (how long saving, going back and playing a frame again take) say how many frames of rollback fit in
   a frame on your PC.
+
+## Results: run 1 (P1, P2), 2026-12-01
+
+- **P1 worked.** Saving the battle every frame changed nothing: the fight came out exactly as in phase 1's C15, frame for frame.
+  Saving costs about half a millisecond a frame, and the build's own check found no memory it missed.
+- **P2 froze at its first go-back**, right after "GO!". Two things went wrong:
+  - going back also put back some of the picture's drawing commands while the graphics card was still using them, and Cemu stopped
+    on a broken command;
+  - and the frames played again didn't come out the same. The game works out a few things between two frames (where the stage's
+    moving platform is, the fighters' joints, the camera) while it draws, and the build only replayed the frames' logic, without that.
+- So the new build (patch 0008) never puts back drawing commands, and plays whole frames again, drawing included, the way the game
+  plays them the first time.
+
+## Run 2: P6 (the sync test with whole frames)
+
+One session, about 5 minutes. You don't play: it replays the Kongo Jungle 64 tape.
+
+Get the newest build the same way as before (Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`).
+`patches-applied.txt` must list `0008-smash4-rollback-whole-passes.patch` too. The file `P6_sync.bat` comes with it (or unzip the
+`Phase2_run2_bat_files.zip` I sent you into the folder with the new `Cemu.exe`). Keep `P1_smash4_checksums.log` from run 1 in Cemu's
+log folder: P6 compares itself with it, and checks it's there.
+
+1. Double-click `P6_sync.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK vs a
+   level 9 CPU Mario. Once it starts, don't touch the controller.
+2. What you'll see: from about 4 seconds in, the game plays every frame three times (twice again after the first time), and shows
+   all of them. So the match runs at about a third of its speed and the picture keeps jumping back a little. Sounds may repeat. That's
+   expected for now (phase 3 makes the replays invisible). The short pauses every 10 seconds are back too.
+3. Let it play through the victory screen and the results (press A if it stays on a results screen) back to the main menu, wait about
+   a minute there, then close Cemu.
+
+If it freezes or crashes, close Cemu (Task Manager if needed); the .bat window still renames the logs. Say when it happened.
+
+**Send back:** every `P6_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_` / `smash4_rbdiff_` files),
+zipped. Say what you saw and heard.
+
+**What it decides:**
+- No freeze, and P6 the same as P1 up to the match's end with no "differs" in its log: going back and playing frames again works.
+  The other tests (the deeper sync test, the wrong-guess test, Battlefield) come next, then making the replays fast and invisible.
+- A difference: the log now names exactly which part of the fight came out differently on which frame, and what the game wrote in
+  between. That's the next fix.

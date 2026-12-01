@@ -1,0 +1,1222 @@
+Smash 4 rollback phase 2, after run 1: re-runs are whole main-loop passes, and GPU command memory stays out of the snapshot;
+applied after 0001-0007 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 1's sync test (P2) froze at its first rollback:
+Latte hit a bad command in a display list (0x136D19AC) that the restore had changed, and re-running only the scene step gave
+other gameplay checksums from the first re-run frame (the stage's moving collision, the fighters' joints and the camera are
+computed between steps, by the draw side and the render threads it kicks). Now:
+- the snapshot is taken where the main loop's step call returns (0x033FA7E8: the state after step k); a rollback restores the
+  state after step f-1 there and lets the main loop run passes f .. K again, draw side and render threads included, with each
+  frame's recorded input; re-run frames are presented (phase 3 skips that); the AX hold is off by default;
+- Cemu's GX2 reports its command pool (GX2Init), every display list built (GX2BeginDisplayList) or called
+  (GX2CallDisplayList / GX2DirectCallDisplayList): never restored, never compared; GX2 command-space reservations and display
+  lists begun are counted by who makes them (the logic thread in its step, outside it, other threads);
+- a sync re-run's gameplay checksum mismatch names the G fields that differ (Q lines) and logs the values (W lines); write
+  attribution splits the logic thread's writes into its step and outside it (the draw side) and writes every range as an A
+  line (CEMU_SMASH4_RB_DRAWSIDE=exclude leaves the draw side's bytes out).
+cemu/README.md "Rollback harness (0007)" / "Whole passes (0008)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Command.cpp b/src/Cafe/OS/libs/gx2/GX2_Command.cpp
+index 3edefac..d1784be 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Command.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Command.cpp
+@@ -10,6 +10,7 @@
+ #include "GX2_Command.h"
+ #include "GX2_Shader.h"
+ #include "GX2_Misc.h"
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "OS/libs/coreinit/coreinit_MEM.h"
+ 
+ namespace GX2
+@@ -87,6 +88,7 @@ namespace GX2
+ 			cemuLog_log(LogType::Force, "GX2: Failed to allocate command buffer pool");
+ 		}
+ 		s_commandState->commandPoolSizeInU32s = poolSize / sizeof(uint32be);
++		Smash4Probe::OnGpuCommandMemory(memory_getVirtualOffsetFromPointer(s_commandState->commandPoolBase.GetPtr()), poolSize, 0); // patch 0008
+ 		s_commandState->gpuCommandReadPtr = s_commandState->commandPoolBase;
+ 		// init per-core command buffer state
+ 		for (uint32 i = 0; i < Espresso::CORE_COUNT; i++)
+@@ -328,6 +330,7 @@ namespace GX2
+ 	 */
+ 	void GX2ReserveCmdSpace(uint32 reservedFreeSpaceInU32)
+ 	{
++		Smash4Probe::OnGx2Command(); // patch 0008
+ 		uint32 coreIndex = coreinit::OSGetCoreId();
+ 		auto& coreCBState = s_perCoreCBState[coreIndex];
+ 		if (coreCBState.currentWritePtr == nullptr)
+@@ -404,11 +407,13 @@ namespace GX2
+ 
+ 	void GX2BeginDisplayList(MEMPTR<void> displayListAddr, uint32 size)
+ 	{
++		Smash4Probe::OnGpuCommandMemory(displayListAddr.GetMPTR(), size, 1); // patch 0008
+ 		GX2WriteGather_beginDisplayList(PPCInterpreter_getCurrentInstance(), displayListAddr.GetMPTR(), size);
+ 	}
+ 
+ 	void GX2BeginDisplayListEx(MEMPTR<void> displayListAddr, uint32 size, bool profiling)
+ 	{
++		Smash4Probe::OnGpuCommandMemory(displayListAddr.GetMPTR(), size, 1); // patch 0008
+ 		GX2WriteGather_beginDisplayList(PPCInterpreter_getCurrentInstance(), displayListAddr.GetMPTR(), size);
+ 	}
+ 
+@@ -422,6 +427,7 @@ namespace GX2
+ 	void GX2CallDisplayList(MPTR addr, uint32 size)
+ 	{
+ 		cemu_assert_debug((size&3) == 0);
++		Smash4Probe::OnGpuCommandMemory(addr, size, 2); // patch 0008
+ 		// write PM4 command
+ 		GX2ReserveCmdSpace(4);
+ 		gx2WriteGather_submit(pm4HeaderType3(IT_INDIRECT_BUFFER_PRIV, 3),
+@@ -434,6 +440,7 @@ namespace GX2
+ 	{
+ 		// this API submits to TCL directly and bypasses write-gatherer
+ 		// its basically a way to manually submit a command buffer to the GPU
++		Smash4Probe::OnGpuCommandMemory(memory_getVirtualOffsetFromPointer(addr), size, 2); // patch 0008
+ 		uint32 coreIndex = coreinit::OSGetCoreId();
+ 		if (coreIndex != sGX2MainCoreIndex)
+ 		{
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 9f2ee3a..f5f6e78 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -2338,7 +2338,7 @@ namespace Smash4Probe
+ 		return s;
+ 	}
+ 
+-	static std::string s_lastG;                    // 0007: the latest G total CsFrame wrote, and its frame
++	static std::string s_lastG, s_lastGFields;     // 0007: the latest G total (and fields) CsFrame wrote, and its frame
+ 	static sint64 s_lastGFrame = -1;
+ 
+ 	static std::string GFrame(std::vector<std::string>& vlines, std::string* fieldsOut = nullptr, bool write = true)
+@@ -2651,6 +2651,7 @@ namespace Smash4Probe
+ 			std::string gFields;
+ 			gTotal = GFrame(vlines, &gFields);
+ 			s_lastG = gTotal;
++			s_lastGFields = gFields;
+ 			s_lastGFrame = (sint64)s_frame;
+ 			bool mismatch = false;
+ 			if (gRef)
+@@ -3005,12 +3006,10 @@ namespace Smash4Probe
+ 	// ---- rollback (patch 0007, phase 2): snapshot / restore at the frame boundary, re-runs, the single-PC harness ----
+ 	// cemu/README.md "Rollback harness (0007)" lists the settings and log lines; docs/rollback-netplay.md "Phase 2" the reasons.
+ 	//
+-	// The battle state is a region set of guest memory (below), saved at the frame boundary: the scene-step hook 0x033FA7D4,
+-	// before each scene step, i.e. the state at the start of frame F. A rollback restores the state at the start of an earlier
+-	// frame f and re-runs the scene steps f .. F-1 right there, inside the hook, by calling the scene step exactly as the main
+-	// loop's bctrl at 0x033FA7E4 does (r3 = the framework, the framework's vt +0x14, the same stack pointer, returning to
+-	// 0x033FA7E8, where a hook ends the re-run). Then the hook returns and the live step F runs as usual. So re-runs never draw
+-	// or present: the main loop's draw side (vt +0x2C), its frame timing and the GX2 swap run once per pass, for the live frame.
++	// The battle state is a region set of guest memory (below), saved where the main loop's scene-step call returns
++	// (0x033FA7E8: the state after step k). 0007 re-ran only the scene steps, inside the scene-step hook; phase 2 run 1 showed
++	// the step reads what the draw side and the render threads compute between steps, so 0008 re-runs whole main-loop passes
++	// (below, "the re-run (0008)").
+ 	//
+ 	// The region set (docs/rollback-netplay.md "Phase 2: the region set"), each one a guest range, rounded out to 4 KiB pages:
+ 	//   data   the executable's .data / .bss 0x102F6C00-0x10CFAAD4 (the RNGs, the match clock, the battle singleton, the object
+@@ -3076,10 +3075,11 @@ namespace Smash4Probe
+ 		uint32 firstPage = 0;                        // the index of its first page (the mirror's layout)
+ 	};
+ 	static std::vector<RbRegion> s_rbRegions;
+-	enum RbExKind : uint8 { RBX_EDGE, RBX_LOOP, RBX_THREAD, RBX_OSOBJ, RBX_EFFECT, RBX_OTHER, RBX_SHARED, RBX_GPU, RBX_USER, RBX_KINDS };
++	enum RbExKind : uint8 { RBX_EDGE, RBX_LOOP, RBX_THREAD, RBX_OSOBJ, RBX_EFFECT, RBX_OTHER, RBX_SHARED, RBX_GPU, RBX_USER, RBX_GPUCMD, RBX_DRAW,
++		RBX_KINDS };
+ 	static const char* const RBX_NAMES[RBX_KINDS] = { "page edges outside the regions", "the main loop's words", "OS thread objects and stacks",
+ 		"OS sync objects", "the effect manager", "written by another thread", "written by the logic thread and another", "written by the GPU",
+-		"CEMU_SMASH4_RB_EXCLUDE" };
++		"CEMU_SMASH4_RB_EXCLUDE", "GPU command memory (GX2's command pool, display lists)", "written by the logic thread outside the step only" };
+ 	struct RbEx
+ 	{
+ 		uint32 start, end;
+@@ -3112,19 +3112,12 @@ namespace Smash4Probe
+ 		uint32 handle = 0;
+ 		bool matched = false;
+ 	};
+-	struct RbRegs
+-	{
+-		uint32 ip, gpr[32], fpscr, lr, ctr, xer;
+-		FPR_t fpr[32];
+-		uint8 cr[32], ca, so, ov;
+-	};
+-
++	enum RbFrameKind : uint8 { RBK_LIVE = 0, RBK_PREDICTED = 1, RBK_RERUN = 2, RBK_CORRECTED = 3 };
+ 	struct RbFrame
+ 	{
+ 		sint64 frame = -1;
+-		RbRegs regs;                                 // the registers at its hook: a re-run of it starts from them, as the live step did
+-		bool haveStart = false;                      // the state at the start of the frame can be restored (saved at its hook)
+-		uint8 loop[RB_LOOP_BYTES] = {};              // the main loop's words at its hook (its first run)
++		uint8 kind = 0;                              // RBK_*: how the frame's latest run went (live, predicted, re-run)
++		bool haveStart = false;                      // the state at the start of the frame can be restored (saved after step frame - 1)
+ 		uint64 lastWorldFrame = 0, worldSteps = 0;   // the probe's own counters at its start
+ 		uint64 foreignAtStart = 0;                   // the foreign heap op count at its start
+ 		bool deltaValid = false;                     // pages / pre: what the frame wrote, as pre-images (taken at the next save)
+@@ -3133,7 +3126,7 @@ namespace Smash4Probe
+ 		std::vector<uint8> full;                     // full store: every region at the start of the frame
+ 		std::vector<RbPad> used, truth;              // the pad reads the frame's latest run got; mispredict: the tape's
+ 		std::vector<RbFx> fx;                        // the effect requests of its latest run
+-		std::string g;                               // G total of the state after its first run
++		std::string g, gFields;                      // G total and fields of the state after its first run
+ 		bool gOk = false;
+ 	};
+ 	static std::vector<RbFrame> s_rbRingBuf;
+@@ -3142,13 +3135,21 @@ namespace Smash4Probe
+ 
+ 	static std::atomic<bool> s_rbSession{ false }; // the store is set up for this battle session (Latte's thread reads it too)
+ 	static bool s_rbStopped = false;               // rollbacks stopped for the rest of the session (logged why)
+-	static bool s_rbEndPending = false;            // the session ended inside a re-run: the store ends after the batch
+-	static void Rb_SessionEnd();
+-	static bool s_rbRerun = false;                 // re-running frames (the batch: restore to the last re-run step)
+-	static bool s_rbInStep = false;                // inside a re-run scene step (the return hook ends it)
+-	static bool s_rbInLiveStep = false;            // inside the live scene step (from the scene-step hook to its return)
++	static bool s_rbRerun = false;                 // re-running frames (from the restore to the last re-run frame's step return)
++	static bool s_rbCorrecting = false;            // ... to correct a misprediction (else the sync test)
++	static uint64 s_rbFromFrame = 0, s_rbToFrame = 0; // the frames being re-run
++	static bool s_rbSkipClose = false;             // the next scene-step hook closes the frame before a restore: taken already
++	static bool s_rbInStepNow = false;             // the logic thread is in the scene step (from the scene-step hook to its return)
+ 	static bool s_rbPadOutsideLogged = false;
+-	static uint32 s_rbStepSP = 0, s_rbStepFn = 0;
++	static uint32 s_rbStepFn = 0;
++	static bool s_rbDrawEx = false;                // leave out what only the draw side writes (CEMU_SMASH4_RB_DRAWSIDE=exclude)
++	static sint64 s_rbStepT0 = 0, s_rbPrevHookNs = 0;
++	static bool s_rbPrevWasRerun = false;
++	static sint64 s_rbRbStartNs = 0, s_rbRbRestoreNs = 0, s_rbRbCheckNs = 0, s_rbRbStepNs = 0, s_rbRbSaveNs0 = 0;
++	static uint64 s_rbRbPages = 0, s_rbRbGMis = 0;
++	static std::string s_rbStepFnName;
++	static std::mutex s_rbGpuCmdMutex;
++	static std::vector<std::pair<uint32, uint32>> s_rbGpuCmd, s_rbGpuCmdNew; // GX2 command memory seen since boot / not yet left out
+ 	static uint64 s_rbFirstFrame = 0;              // the session's first saved frame
+ 	static std::atomic<uint64> s_rbForeign{ 0 };   // heap operations by other threads in the restored heaps
+ 	static uint32 s_rbForeignLogged = 0, s_rbOutsideLogged = 0;
+@@ -3195,6 +3196,9 @@ namespace Smash4Probe
+ 		uint64 restoredPages = 0, gMismatch = 0, byteDiffs = 0, padMiss = 0;
+ 		uint64 fxLive = 0, fxReattached = 0, fxMade = 0, fxKilled = 0;
+ 		uint64 windows = 0, windowsDiffer = 0;
++		sint64 rerunPassNs = 0, liveStepNs = 0, rollbackWallNs = 0;
++		uint64 rerunPasses = 0, liveSteps = 0;
++		uint64 gx2Step = 0, gx2Outside = 0, gx2Other = 0, dlStep = 0, dlOutside = 0;
+ 	};
+ 	static RbStats s_rbSt, s_rbStAll;
+ 
+@@ -3492,6 +3496,48 @@ namespace Smash4Probe
+ 			}
+ 	}
+ 
++	// GPU command memory (0008): Cemu's GX2 reports its command pool (GX2Init), every display list the game builds
++	// (GX2BeginDisplayList) and every one it calls (GX2CallDisplayList / GX2DirectCallDisplayList). The GPU reads them, so they are
++	// never restored and never compared. kind: 0 the command pool, 1 a display list being built, 2 a display list called
++	static const char* const RB_GPUCMD_NAMES[3] = { "GX2's command pool", "a display list (built)", "a display list (called)" };
++	void OnGpuCommandMemory(uint32 addr, uint32 size, uint32 kind)
++	{
++		if (!addr || !size)
++			return;
++		if (kind == 1 && s_rbSession && CurThreadDet() == s_logicThread)
++			(s_rbInStepNow ? s_rbSt.dlStep : s_rbSt.dlOutside)++;
++		std::pair<uint32, uint32> r{ addr & ~3u, (uint32)std::min<uint64>(((uint64)addr + size + 3) & ~3ull, 0xFFFFFFFCull) };
++		std::unique_lock _l(s_rbGpuCmdMutex);
++		for (auto& e : s_rbGpuCmd)
++			if (r.first >= e.first && r.second <= e.second)
++				return;
++		if (s_rbGpuCmd.size() >= 4096)
++			return;
++		s_rbGpuCmd.push_back(r);
++		s_rbGpuCmdNew.push_back(r);
++		static uint32 logged = 0;
++		if (logged++ < 24)
++			Log("[rb] GPU command memory: {} 0x{:08x}-0x{:08x}{}", RB_GPUCMD_NAMES[std::min<uint32>(kind, 2)], r.first, r.second,
++				s_rbSession ? std::string(" (left out of the snapshot from now on)") : std::string(""));
++	}
++
++	// all: at a session's start (every range seen since boot); else the ones new since the last call
++	static void RbTakeGpuCmd(bool all = false)
++	{
++		std::vector<std::pair<uint32, uint32>> v;
++		{
++			std::unique_lock _l(s_rbGpuCmdMutex);
++			if (all)
++				v = s_rbGpuCmd;
++			else
++				v.swap(s_rbGpuCmdNew);
++			if (all)
++				s_rbGpuCmdNew.clear();
++		}
++		for (auto& r : v)
++			RbAddEx(r.first, r.second, RBX_GPUCMD);
++	}
++
+ 	// heap operations (Cemu's MEMAllocFromExpHeapEx / MEMFreeToExpHeap): another thread allocating or freeing in a heap the
+ 	// snapshot restores makes a rollback across it unsafe (the heap's lists would go back, its block wouldn't)
+ 	void OnHeapOp(uint32 heap, uint32 mem, uint32 size, bool alloc)
+@@ -3649,6 +3695,7 @@ namespace Smash4Probe
+ 				RbAddEx(r.start, r.end, RBX_USER);
+ 		}
+ 		RbThreadsRefresh();
++		RbTakeGpuCmd(true);                           // 0008: GX2's command pool and the display lists seen so far
+ 		for (auto& r : s_rbRegions)
+ 			RbScanOsObjects(r.start, r.end, true);
+ 		RbExMerge();
+@@ -3677,7 +3724,7 @@ namespace Smash4Probe
+ 				ex += fmt::format("; {}: {} ranges, {} bytes", RBX_NAMES[k], nKind[k], byKind[k]);
+ 		Log("[rb] the snapshot covers {:.1f} MiB in {} regions ({} pages); left out inside it{}", total / 1048576.0, s_rbRegions.size(), s_rbPages, ex);
+ 		Log("[rb] not in the snapshot: the effect heap (eft: presentation; requests are de-duplicated in re-runs), sound (held during re-runs), the rendering "
+-			"area and the GPU's writes, MEM1 and the foreground bucket, the resource heap, other modules' data, Cemu's own area");
++			"area and the GPU's writes, GPU command memory, MEM1 and the foreground bucket, the resource heap, other modules' data, Cemu's own area");
+ 		if (s_csLog.is_open())
+ 			s_csLog.flush();
+ 	}
+@@ -3813,9 +3860,11 @@ namespace Smash4Probe
+ 				r.gOk = false;
+ 			}
+ 			r.haveStart = true;
+-			memcpy(r.loop, memory_base + RB_LOOP_A, RB_LOOP_A_END - RB_LOOP_A);
+-			memcpy(r.loop + (RB_LOOP_A_END - RB_LOOP_A), memory_base + RB_LOOP_B, RB_LOOP_B_END - RB_LOOP_B);
+-			r.lastWorldFrame = s_lastWorldFrame;
++			r.kind = RBK_LIVE;
++		}
++		if (r.frame == (sint64)k)
++		{
++			r.lastWorldFrame = s_lastWorldFrame;          // a re-run renews them: they're the re-run timeline's now
+ 			r.worldSteps = s_worldSteps;
+ 			r.foreignAtStart = s_rbForeign.load();
+ 		}
+@@ -4077,7 +4126,7 @@ namespace Smash4Probe
+ 	{
+ 		if (!RbActive() || !RbHave(s_frame))
+ 			return;
+-		if (!s_rbInLiveStep && !s_rbPadOutsideLogged)
++		if (!s_rbInStepNow && !s_rbPadOutsideLogged)
+ 		{
+ 			s_rbPadOutsideLogged = true;
+ 			Log("[rb] frame {}: a pad read ({}) outside the scene step: re-runs don't make it (they run the scene step only)", s_frame, DET_PAD[std::min<uint32>(kind, 2)].name);
+@@ -4165,7 +4214,7 @@ namespace Smash4Probe
+ 
+ 	static void HLE_RbFxRequest(PPCInterpreter_t* hCPU)
+ 	{
+-		if (RbActive() && s_rbDedupe && (s_rbInStep || s_rbInLiveStep) && CurThreadDet() == s_logicThread)
++		if (RbActive() && s_rbDedupe && s_rbInStepNow && CurThreadDet() == s_logicThread)
+ 		{
+ 			const uint64 h = RbFxHash(hCPU);
+ 			const uint32 k = s_rbFxIndex++;
+@@ -4219,88 +4268,33 @@ namespace Smash4Probe
+ 		s_rbFxNew.clear();
+ 	}
+ 
+-	// ---- the re-run: the scene step, called like the main loop calls it ----
+-	static void HLE_RbStepReturn(PPCInterpreter_t* hCPU)
++	// ---- the re-run (0008): whole main-loop passes ----
++	// Phase 2 run 1 (P2) showed that re-running only the scene step can't give the first run's state: frame 238 re-run from its
++	// own snapshot already differed, and the snapshot then differed in the stage's moving collision, the fighters' joint matrices
++	// and the camera, all computed outside the scene step (the draw side, vt +0x2C, and NU::CommandManager's jobs it kicks) and
++	// read by the next step. So a rollback now re-runs whole passes: the snapshot is taken where the step returns (0x033FA7E8,
++	// the state after step k), a rollback restores the state after step f-1 there, and the main loop carries on as usual: the
++	// rest of the pass, then for each re-run frame the frame timing, the frame pacer, the draw side (and the render threads'
++	// work it kicks), the scene-step hook and the step, exactly as the first run did. Re-run frames are presented like any
++	// frame (phase 3 skips that); their pad reads get the frame's recorded input; the AX tick is held until the last one.
++	// GPU command memory (GX2's command pool and every display list, reported by Cemu's GX2) is never restored: the GPU may be
++	// reading it (P2's freeze: "Detected error in GPU command buffer" at 0x136D19AC, a display list the restore had changed).
++	static void RbSaveGpr(PPCInterpreter_t* h, uint32 (&gpr)[32], uint8 (&cr)[32], uint32& lr, uint32& ctr, uint32& xer)
+ 	{
+-		if (s_rbInStep && hCPU->gpr[1] == s_rbStepSP && CurThreadDet() == s_logicThread)
+-		{
+-			PPCInterpreter_relinquishTimeslice();
+-			hCPU->instructionPointer = 0;         // ends RbRunStep's loop
+-			return;
+-		}
+-		if (CurThreadDet() == s_logicThread)
+-			s_rbInLiveStep = false;
+-		RunDisplacedDet(hCPU, RB_STEP_RET_SITE, RB_STEP_RET_WORD);
++		memcpy(gpr, h->gpr, sizeof(gpr));
++		memcpy(cr, h->cr, sizeof(cr));
++		lr = h->spr.LR;
++		ctr = h->spr.CTR;
++		xer = h->spr.XER;
+ 	}
+ 
+-	static void RbRunStep(PPCInterpreter_t* hCPU, uint32 framework, uint32 fn)
++	static void RbLoadGpr(PPCInterpreter_t* h, const uint32 (&gpr)[32], const uint8 (&cr)[32], uint32 lr, uint32 ctr, uint32 xer)
+ 	{
+-		// the main loop's call: r11 the vtable, r12 / CTR the step, r3 the framework, LR 0x033FA7E8, the loop's own r1
+-		hCPU->gpr[11] = memory_readU32(framework + RB_FRAMEWORK_VT);
+-		hCPU->gpr[12] = fn;
+-		hCPU->spr.CTR = fn;
+-		hCPU->gpr[3] = framework;
+-		hCPU->spr.LR = RB_STEP_RET_SITE;
+-		hCPU->instructionPointer = fn;
+-		s_rbStepSP = hCPU->gpr[1];
+-		s_rbInStep = true;
+-		// PPCCore_executeCallbackInternal's loop, but returning to the main loop's own return address (hooked) with the stack
+-		// pointer the live call has, so the step sees exactly what it sees live (stack addresses included)
+-		while (true)
+-		{
+-			hCPU->remainingCycles = ppcThreadQuantum;
+-			hCPU->skippedCycles = 0;
+-			if (hCPU->remainingCycles > 0)
+-			{
+-				PPCRecompiler_attemptEnter(hCPU, hCPU->instructionPointer);
+-				while ((--hCPU->remainingCycles) >= 0)
+-					PPCInterpreterSlim_executeInstruction(hCPU);
+-			}
+-			if (hCPU->instructionPointer == 0)
+-			{
+-				hCPU->remainingCycles += hCPU->skippedCycles;
+-				hCPU->skippedCycles = 0;
+-				break;
+-			}
+-			coreinit::OSYieldThread();
+-		}
+-		s_rbInStep = false;
+-	}
+-
+-	static void RbSaveRegs(PPCInterpreter_t* h, RbRegs& r)
+-	{
+-		r.ip = h->instructionPointer;
+-		memcpy(r.gpr, h->gpr, sizeof(r.gpr));
+-		memcpy(r.fpr, h->fpr, sizeof(r.fpr));
+-		memcpy(r.cr, h->cr, sizeof(r.cr));
+-		r.fpscr = h->fpscr;
+-		r.lr = h->spr.LR;
+-		r.ctr = h->spr.CTR;
+-		r.xer = h->spr.XER;
+-		r.ca = h->xer_ca;
+-		r.so = h->xer_so;
+-		r.ov = h->xer_ov;
+-	}
+-
+-	static void RbLoadRegs(PPCInterpreter_t* h, const RbRegs& r)
+-	{
+-		h->instructionPointer = r.ip;
+-		memcpy(h->gpr, r.gpr, sizeof(r.gpr));
+-		memcpy(h->fpr, r.fpr, sizeof(r.fpr));
+-		memcpy(h->cr, r.cr, sizeof(r.cr));
+-		h->fpscr = r.fpscr;
+-		h->spr.LR = r.lr;
+-		h->spr.CTR = r.ctr;
+-		h->spr.XER = r.xer;
+-		h->xer_ca = r.ca;
+-		h->xer_so = r.so;
+-		h->xer_ov = r.ov;
+-	}
+-
+-	static void RbWriteLoop(const uint8* loop)
+-	{
+-		memcpy(memory_base + RB_LOOP_A, loop, RB_LOOP_A_END - RB_LOOP_A);
+-		memcpy(memory_base + RB_LOOP_B, loop + (RB_LOOP_A_END - RB_LOOP_A), RB_LOOP_B_END - RB_LOOP_B);
++		memcpy(h->gpr, gpr, sizeof(gpr));
++		memcpy(h->cr, cr, sizeof(cr));
++		h->spr.LR = lr;
++		h->spr.CTR = ctr;
++		h->spr.XER = xer;
+ 	}
+ 
+ 	static void RbSkip(const char* why, uint64& counter)
+@@ -4311,145 +4305,278 @@ namespace Smash4Probe
+ 			Log("[rb] rollback at frame {} skipped: {}", s_frame, why);
+ 	}
+ 
+-	// at the hook of frame F (state at its start): back to frame f, re-run f .. F-1, carry on with F.
+-	// corrected: mispredict's correction (re-runs on the tape's input; they emit the confirmed checksums); else sync.
+-	static bool RbRollback(PPCInterpreter_t* hCPU, uint64 f, uint64 F, bool corrected)
++	// at the step return of frame K (its first run): back to the state after step p0 - 1; the main loop then re-runs p0 .. K
++	static bool RbBegin(uint64 p0, uint64 K, bool corrected)
+ 	{
+-		if (f >= F || f < s_rbFirstFrame || F - f >= s_rbRingSize)
++		const uint64 P = K + 1;
++		if (p0 > K || p0 < s_rbFirstFrame || P - p0 >= s_rbRingSize)
+ 		{
+ 			RbSkip("not enough saved frames", s_rbSt.skipRecords);
+ 			return false;
+ 		}
+-		for (uint64 k = f; k <= F; k++)
+-			if (!RbHave(k) || (k < F && !s_rbFull && !RbRec(k).deltaValid) || (s_rbFull && RbRec(k).full.empty()) || !RbRec(k).haveStart)
++		for (uint64 k = p0; k <= P; k++)
++			if (!RbHave(k) || (k < P && !s_rbFull && !RbRec(k).deltaValid) || (s_rbFull && RbRec(k).full.empty()) || !RbRec(k).haveStart)
+ 			{
+-				RbSkip(fmt::format("frame {} isn't saved", k).c_str(), s_rbSt.skipRecords);
++				RbSkip(fmt::format("save point {} isn't there", k).c_str(), s_rbSt.skipRecords);
+ 				return false;
+ 			}
+-		if (s_rbSkipForeign && RbRec(f).foreignAtStart != s_rbForeign.load())
++		if (s_rbSkipForeign && RbRec(p0).foreignAtStart != s_rbForeign.load())
+ 		{
+ 			RbSkip("another thread allocated or freed in a restored heap since the target frame", s_rbSt.skipForeign);
+ 			return false;
+ 		}
+-		const uint32 framework = hCPU->gpr[31];
+-		const uint32 vt = memory_readU32(framework + RB_FRAMEWORK_VT);
+-		const uint32 fn = memory_readU32(vt + RB_STEP_VT);
+-		if (s_rbStepFn != fn)
+-		{
+-			Log("[rb] the scene step: framework 0x{:08x}, vtable 0x{:08x}, step 0x{:08x}", framework, vt, fn);
+-			s_rbStepFn = fn;
+-		}
+-		RbRegs regs;
+-		RbSaveRegs(hCPU, regs);
+-		uint8 liveLoop[RB_LOOP_BYTES];
+-		memcpy(liveLoop, memory_base + RB_LOOP_A, RB_LOOP_A_END - RB_LOOP_A);
+-		memcpy(liveLoop + (RB_LOOP_A_END - RB_LOOP_A), memory_base + RB_LOOP_B, RB_LOOP_B_END - RB_LOOP_B);
+ 		RbThreadsRefresh();
+ 		RbTakeGpuWrites();
++		RbTakeGpuCmd();
+ 		RbExMerge();
+-		s_rbRerun = true;
+ 		const sint64 t0 = NowNs();
+ 		if (!corrected)
+-			RbCheckPrepare(f, F);
++			RbCheckPrepare(p0, P);
+ 		const sint64 t1 = NowNs();
+ 		uint64 pages = 0;
+-		RbRestore(f, F, pages);
++		RbRestore(p0, P, pages);
+ 		const sint64 t2 = NowNs();
+-		s_lastWorldFrame = RbRec(f).lastWorldFrame;
+-		s_worldSteps = RbRec(f).worldSteps;
+-		for (uint64 k = f; k < F; k++)
++		s_lastWorldFrame = RbRec(p0).lastWorldFrame;
++		s_worldSteps = RbRec(p0).worldSteps;
++		for (uint64 k = p0; k <= K; k++)
+ 			for (auto& e : RbRec(k).fx)
+ 				e.matched = false;
+ 		s_rbFxKillList.clear();
+ 		s_rbFxNew.clear();
+-		uint64 gMis = 0;
+-		sint64 maxFrame = 0, saveNs0 = s_rbSt.rerunSaveNs;
+-		std::vector<std::string> vlines;
+-		for (uint64 i = f; i < F; i++)
+-		{
+-			const sint64 s0 = NowNs();
+-			s_frame = i;
+-			s_padIndex = 0;
+-			s_vreadsInFrame = 0;
+-			s_worldThisFrame = false;
+-			s_rbFxIndex = 0;
+-			s_rbFxPending = false;
+-			RbWriteLoop(RbRec(i).loop);
+-			if (RbRec(i).regs.gpr[1] == regs.gpr[1])
+-				RbLoadRegs(hCPU, RbRec(i).regs);      // the registers the live step started from (its volatile ones included)
+-			RbRunStep(hCPU, framework, fn);
+-			RbFxEndRerunFrame(i);
+-			maxFrame = std::max(maxFrame, NowNs() - s0);
+-			if (corrected)
+-			{
+-				CsFrame();                            // the frame is confirmed now: its F / G lines
+-				MatchEndCheck();
+-				RbRec(i).used = RbRec(i).truth;
+-			}
+-			else if (s_gOn && RbRec(i).gOk)
+-			{
+-				std::string fields;
+-				const std::string g = GFrame(vlines, &fields, false);
+-				if (g != RbRec(i).g)
+-				{
+-					gMis++;
+-					s_rbSt.gMismatch++;
+-					if (s_csLog.is_open())
+-						s_csLog << fmt::format("Q {} {} {} {} {}{}\n", s_sessionIndex, i, f, g, RbRec(i).g, fields);
+-					if (s_rbSt.gMismatch + s_rbStAll.gMismatch <= 4)
+-					{
+-						Log("[rb] sync test: re-running frame {} (from {}, at frame {}) gave G {}, the first run {}: the values now:", i, f, F, g, RbRec(i).g);
+-						for (auto& v : vlines)
+-							Log("[rb]   {}", v);
+-					}
+-				}
+-			}
+-			RbSave(i + 1, false);
+-		}
+-		const sint64 t3 = NowNs();
++		s_frame = p0 - 1;                             // the main loop goes on as after step p0 - 1
++		s_rbSkipClose = true;                         // ... whose checksum the first run already took
++		s_rbRerun = true;
++		s_rbFromFrame = p0;
++		s_rbToFrame = K;
++		s_rbCorrecting = corrected;
++		s_rbRbStartNs = t0;
++		s_rbRbRestoreNs = t2 - t1;
++		s_rbRbCheckNs = t1 - t0;
++		s_rbRbPages = pages;
++		s_rbRbStepNs = 0;
++		s_rbRbSaveNs0 = s_rbSt.rerunSaveNs;
++		s_rbRbGMis = 0;
++		if (s_vclock)
++			s_fixStopwatch = true;                    // the frame time that ends next spans the jump back
++		return true;
++	}
++
++	// at the step return of the last re-run frame, after its save
++	static void RbFinish(PPCInterpreter_t* hCPU)
++	{
++		const uint64 p0 = s_rbFromFrame, K = s_rbToFrame;
+ 		s_rbRerun = false;
+ 		// effects the previous run made that no re-run request matched (a misprediction's): killed
+ 		uint64 killed = 0;
+-		if (s_rbKill && s_rbKillOk)
++		if (s_rbKill && s_rbKillOk && !s_rbFxKillList.empty())
++		{
++			uint32 gpr[32], lr, ctr, xer;
++			uint8 cr[32];
++			RbSaveGpr(hCPU, gpr, cr, lr, ctr, xer);
+ 			for (uint32 h : s_rbFxKillList)
+ 			{
+ 				PPCCoreCallback(RB_FX_KILL, h, 0u);
+ 				killed++;
+ 			}
++			RbLoadGpr(hCPU, gpr, cr, lr, ctr, xer);
++		}
+ 		s_rbSt.fxKilled += killed;
+ 		s_rbFxKillList.clear();
+ 		s_rbFxPending = false;
+-		// back to the live frame
+-		RbWriteLoop(liveLoop);
+-		RbLoadRegs(hCPU, regs);
+-		s_frame = F;
+-		s_padIndex = 0;
+-		s_vreadsInFrame = 0;
+-		s_worldThisFrame = false;
+-		s_rbFxIndex = 0;
+ 		const sint64 t4 = NowNs();
+-		const uint64 diff = corrected ? 0 : RbCheckCompare(f, F);
++		const uint64 diff = s_rbCorrecting ? 0 : RbCheckCompare(p0, K + 1);
+ 		const sint64 t5 = NowNs();
+ 		s_rbChkData.clear();
++		const uint64 n = K + 1 - p0;
++		const sint64 saves = s_rbSt.rerunSaveNs - s_rbRbSaveNs0;
+ 		s_rbSt.rollbacks++;
+-		s_rbSt.rerunFrames += F - f;
+-		s_rbSt.restoreNs += t2 - t1;
+-		s_rbSt.restoreMaxNs = std::max(s_rbSt.restoreMaxNs, t2 - t1);
+-		s_rbSt.restoredPages += pages;
+-		const sint64 rerunNs = (t3 - t2) - (s_rbSt.rerunSaveNs - saveNs0);
+-		s_rbSt.rerunNs += rerunNs;
+-		s_rbSt.rerunMaxFrameNs = std::max(s_rbSt.rerunMaxFrameNs, maxFrame);
+-		s_rbSt.checkNs += (t1 - t0) + (t5 - t4);
++		s_rbSt.rerunFrames += n;
++		s_rbSt.restoreNs += s_rbRbRestoreNs;
++		s_rbSt.restoreMaxNs = std::max(s_rbSt.restoreMaxNs, s_rbRbRestoreNs);
++		s_rbSt.restoredPages += s_rbRbPages;
++		s_rbSt.rerunNs += s_rbRbStepNs;
++		s_rbSt.checkNs += s_rbRbCheckNs + (t5 - t4);
++		s_rbSt.rollbackWallNs += t5 - s_rbRbStartNs;
+ 		if (s_csLog.is_open())
+-			s_csLog << fmt::format("K {} {} {} {} {:.3f} {:.3f} {:.3f} {:.3f} {} {} {}\n", s_sessionIndex, F, f, F - f, (t2 - t1) / 1e6, rerunNs / 1e6,
+-				(s_rbSt.rerunSaveNs - saveNs0) / 1e6, ((t1 - t0) + (t5 - t4)) / 1e6, pages, corrected ? "corrected" : (gMis || diff) ? "DIFFERS" : "same",
+-				killed);
+-		if (s_rbEndPending)
+ 		{
+-			Log("[rb] the battle session ended during a re-run (at frame {}): the snapshot store ends now", F);
+-			Rb_SessionEnd();
++			s_csLog << fmt::format("K {} {} {} {} {:.3f} {:.3f} {:.3f} {:.3f} {} {} {} {:.3f}\n", s_sessionIndex, K + 1, p0, n, s_rbRbRestoreNs / 1e6,
++				s_rbRbStepNs / 1e6, saves / 1e6, (s_rbRbCheckNs + (t5 - t4)) / 1e6, s_rbRbPages,
++				s_rbCorrecting ? "corrected" : (s_rbRbGMis || diff) ? "DIFFERS" : "same", killed, (t5 - s_rbRbStartNs) / 1e6);
++			if (s_rbRbGMis || diff)
++				s_csLog.flush();
+ 		}
+-		return true;
++	}
++
++	// the frame that just ended (s_frame, at the scene-step hook, before the counter moves on): what to do with its checksum.
++	// 0 take it (write the F / G lines, the match's end), 1 skip it (run on predicted input; or the frame before a restore,
++	// taken already), 2 compare it with the first run's (a sync re-run of a frame whose first run was checked)
++	static int Rb_CloseKind()
++	{
++		if (s_rbSkipClose)
++		{
++			s_rbSkipClose = false;
++			return 1;
++		}
++		if (!RbActive() || !RbHave(s_frame))
++			return 0;
++		const RbFrame& r = RbRec(s_frame);
++		if (r.kind == RBK_PREDICTED)
++			return 1;
++		if (r.kind == RBK_RERUN && r.gOk)
++			return 2;
++		return 0;
++	}
++
++	static bool Rb_FramePredicted()
++	{
++		return RbActive() && RbHave(s_frame) && RbRec(s_frame).kind == RBK_PREDICTED;
++	}
++
++	// sync: the re-run frame's G against its first run's (a Q line with the fields that differ, W lines with the values)
++	static void Rb_CompareG()
++	{
++		RbFrame& r = RbRec(s_frame);
++		std::vector<std::string> vlines;
++		std::string fields;
++		const std::string g = GFrame(vlines, &fields, false);
++		if (g == r.g)
++			return;
++		s_rbRbGMis++;
++		s_rbSt.gMismatch++;
++		std::string which;
++		const auto a = GParseFields(fields), b = GParseFields(r.gFields);
++		for (auto& [name, h] : a)
++		{
++			auto it = b.find(name);
++			if (it == b.end() || it->second != h)
++				which += (which.empty() ? "" : ",") + name;
++		}
++		for (auto& [name, h] : b)
++			if (!a.count(name))
++				which += (which.empty() ? "" : ",") + name;
++		if (s_csLog.is_open())
++		{
++			s_csLog << fmt::format("Q {} {} {} {} {} {}{}\n", s_sessionIndex, s_frame, s_rbFromFrame, g, r.g, which.empty() ? "-" : which, fields);
++			if (s_rbSt.gMismatch + s_rbStAll.gMismatch <= 8)
++				for (auto& v : vlines)
++					s_csLog << fmt::format("W {} {} {}\n", s_sessionIndex, s_frame, v);
++			s_csLog.flush();
++		}
++		if (s_rbSt.gMismatch + s_rbStAll.gMismatch <= 4)
++		{
++			Log("[rb] sync test: re-running frame {} (from {}) gave G {}, the first run {}; fields that differ: {}; the values now:", s_frame, s_rbFromFrame, g,
++				r.g, which.empty() ? "?" : which);
++			for (auto& v : vlines)
++				Log("[rb]   {}", v);
++		}
++	}
++
++	// the first run's G of the frame that just closed (sync)
++	static void Rb_StoreG()
++	{
++		if (!RbActive() || s_rbMode != RB_SYNC || !s_gOn || !RbHave(s_frame))
++			return;
++		RbFrame& r = RbRec(s_frame);
++		if (r.gOk)
++			return;
++		if (s_lastGFrame != (sint64)s_frame)
++		{
++			std::vector<std::string> vlines;
++			s_lastG = GFrame(vlines, &s_lastGFields, false);
++			s_lastGFrame = (sint64)s_frame;
++		}
++		r.g = s_lastG;
++		r.gFields = s_lastGFields;
++		r.gOk = true;
++	}
++
++	// the main loop's step call returned (0x033FA7E8): the frame's end
++	static void Rb_OnStepEnd(PPCInterpreter_t* hCPU)
++	{
++		if (s_rbAttrib)
++			Rb_AttribSwitch(s_logicThread);           // the step's writes
++		s_rbInStepNow = false;
++		if (!RbActive())
++			return;
++		const sint64 stepNs = NowNs() - s_rbStepT0;
++		const uint64 k = s_frame;
++		if (s_rbRerun)
++		{
++			s_rbRbStepNs += stepNs;
++			s_rbSt.rerunMaxFrameNs = std::max(s_rbSt.rerunMaxFrameNs, stepNs);
++			RbFxEndRerunFrame(k);
++			if (s_rbCorrecting && RbHave(k))
++				RbRec(k).used = RbRec(k).truth;
++			RbSave(k + 1, false);
++			if (k >= s_rbToFrame)
++				RbFinish(hCPU);
++			return;
++		}
++		s_rbSt.liveStepNs += stepNs;
++		s_rbSt.liveSteps++;
++		RbTakeGpuWrites();
++		RbTakeGpuCmd();
++		RbSave(k + 1, true);
++		if (s_rbAttrib)
++			s_rbShadow.clear();                       // the mirror is current again
++		if (s_matchOver)
++			return;
++		if (s_rbMode == RB_SYNC)
++		{
++			if (k + 1 < s_rbFrom || k + 1 < s_rbFirstFrame + s_rbDepth + 1 || (s_rbEvery > 1 && (k + 1) % s_rbEvery != 0))
++				return;
++			if (s_rbAttrib)
++			{
++				RbSkip("the attribution is sampling", s_rbSt.skipAttrib);
++				return;
++			}
++			RbBegin(k + 1 - s_rbDepth, k, false);
++		}
++		else if (s_rbMode == RB_MISPREDICT && s_rbWin && k + 1 >= s_rbWinStart + s_rbDelay)
++		{
++			// the "remote" input for the window arrived: back to its start, re-run it on the tape's input
++			s_rbWin = false;
++			s_rbWinEndPrev = k + 1;
++			bool differs = false;
++			for (uint64 j = s_rbWinStart; j <= k && !differs; j++)
++			{
++				const auto& u = RbRec(j).used;
++				const auto& t = RbRec(j).truth;
++				differs = u.size() != t.size();
++				for (size_t i = 0; i < u.size() && i < t.size() && !differs; i++)
++					differs = !RbPadSame(u[i], t[i]);
++			}
++			if (differs)
++				s_rbSt.windowsDiffer++;
++			if (!RbBegin(s_rbWinStart, k, true))
++			{
++				// the window's frames ran on predicted input for good: say so, and stop
++				Log("[rb] mispredict: the window {} .. {} couldn't be corrected: the session isn't the tape's any more; rollbacks stop", s_rbWinStart, k);
++				for (uint64 j = s_rbWinStart; j <= k; j++)
++					if (RbHave(j))
++						RbRec(j).kind = RBK_LIVE;
++				s_rbStopped = true;
++			}
++		}
++	}
++
++	static void HLE_RbStepReturn(PPCInterpreter_t* hCPU)
++	{
++		if (s_session && CurThreadDet() == s_logicThread)
++			Rb_OnStepEnd(hCPU);
++		RunDisplacedDet(hCPU, RB_STEP_RET_SITE, RB_STEP_RET_WORD);
++	}
++
++	// GX2: every reservation of command space (GX2ReserveCmdSpace), by who and where
++	void OnGx2Command()
++	{
++		if (!s_rbSession)
++			return;
++		const uint32 t = CurThreadDet();
++		if (t && t == s_logicThread)
++			(s_rbInStepNow ? s_rbSt.gx2Step : s_rbSt.gx2Outside)++;
++		else
++			s_rbSt.gx2Other++;
+ 	}
+ 
+ 	// ---- attribution: which thread writes which bytes of the snapshot (a few sampled frames) ----
+@@ -4492,7 +4619,7 @@ namespace Smash4Probe
+ 					}
+ 					for (uint32 b = o; b < o + 64; b++)
+ 						if (prev[b] != live[b])
+-							m->bits[b] |= (owner && owner == s_logicThread) ? 1 : 2;
++							m->bits[b] |= (owner && owner == s_logicThread) ? (s_rbInStepNow ? 1 : 4) : 2;
+ 				}
+ 				if (m && owner != s_logicThread && m->others.size() < 8)
+ 					m->others.insert(owner);
+@@ -4555,25 +4682,42 @@ namespace Smash4Probe
+ 		return s;
+ 	}
+ 
++	// a range's bits: 1 the logic thread in the step, 4 the logic thread outside it (the draw side, the loop), 2 another thread
+ 	static void RbAttribFinish()
+ 	{
+ 		s_rbAttrib = false;
+ 		s_rbGNames.clear();
+ 		GDumpRegions(s_rbGNames);
+ 		const auto names = ActiveThreadNames();
+-		uint64 otherBytes = 0, sharedBytes = 0, added = 0, logicBytes = 0;
++		uint64 otherBytes = 0, sharedBytes = 0, drawBytes = 0, added = 0, logicBytes = 0, lines = 0;
+ 		std::map<uint32, uint64> perThread;
+-		std::vector<std::string> lines;
+ 		std::vector<uint32> pagesSorted;
+ 		for (auto& kv : s_rbMarks)
+ 			pagesSorted.push_back(kv.first);
+ 		std::sort(pagesSorted.begin(), pagesSorted.end());
++		auto emit = [&](char kind, uint32 a, uint32 z, const RbMark& m) {
++			std::string who;
++			for (uint32 t : m.others)
++				who += fmt::format("{}0x{:08x}", who.empty() ? "" : ",", t);
++			if (who.empty())
++				who = "-";
++			if (s_csLog.is_open())
++				s_csLog << fmt::format("A {} {} {} 0x{:08x} 0x{:08x} {} {}\n", s_sessionIndex, s_frame, kind, a, z, who, RbName(a));
++			if (lines++ < 40)
++			{
++				std::string wn;
++				for (uint32 t : m.others)
++					wn += " " + ThreadLabel(names, t);
++				Log("[rb]   {} 0x{:08x}-0x{:08x}{}: {}", kind == 'o' ? "other" : kind == 's' ? "shared" : "draw side", a, z, wn, RbName(a));
++			}
++		};
+ 		for (uint32 p : pagesSorted)
+ 		{
+ 			RbMark& m = s_rbMarks[p];
+ 			for (uint32 b = 0; b < RB_PAGE; b++)
+ 				if (m.bits[b] & 1)
+ 					logicBytes++;
++			// ranges another thread changed (bit 2), merged across gaps of up to 8 bytes
+ 			uint32 o = 0;
+ 			while (o < RB_PAGE)
+ 			{
+@@ -4583,13 +4727,13 @@ namespace Smash4Probe
+ 					continue;
+ 				}
+ 				uint32 e = o + 1, last = o;
+-				bool shared = (m.bits[o] & 1) != 0;
++				bool shared = (m.bits[o] & 5) != 0;
+ 				while (e < RB_PAGE && e - last <= 8)
+ 				{
+ 					if (m.bits[e] & 2)
+ 					{
+ 						last = e;
+-						shared = shared || (m.bits[e] & 1) != 0;
++						shared = shared || (m.bits[e] & 5) != 0;
+ 					}
+ 					e++;
+ 				}
+@@ -4598,31 +4742,48 @@ namespace Smash4Probe
+ 				(shared ? sharedBytes : otherBytes) += n;
+ 				for (uint32 t : m.others)
+ 					perThread[t] += n;
+-				if (!shared || s_rbSharedEx)
++				if ((!shared || s_rbSharedEx) && s_rbExSeen.insert({ a, z }).second)
+ 				{
+-					if (s_rbExSeen.insert({ a, z }).second)
+-					{
+-						RbAddEx(a, z, shared ? RBX_SHARED : RBX_OTHER);
+-						added++;
+-					}
++					RbAddEx(a, z, shared ? RBX_SHARED : RBX_OTHER);
++					added++;
+ 				}
+-				if (lines.size() < 48)
++				emit(shared ? 's' : 'o', a, z, m);
++				o = last + 1;
++			}
++			// ranges only the logic thread outside the step changed (bit 4 alone): the draw side's
++			o = 0;
++			while (o < RB_PAGE)
++			{
++				if (m.bits[o] != 4)
+ 				{
+-					std::string who;
+-					for (uint32 t : m.others)
+-						who += " " + ThreadLabel(names, t);
+-					lines.push_back(fmt::format("0x{:08x}-0x{:08x} {}by{}: {}", a, z, shared ? "(the logic thread too) " : "", who, RbName(a)));
++					o++;
++					continue;
+ 				}
++				uint32 e = o + 1, last = o;
++				while (e < RB_PAGE && e - last <= 8 && !(m.bits[e] & 3))
++				{
++					if (m.bits[e] == 4)
++						last = e;
++					e++;
++				}
++				const uint32 a = (p + o) & ~3u, z = (p + last + 1 + 3) & ~3u;
++				drawBytes += z - a;
++				if (s_rbDrawEx && s_rbExSeen.insert({ a, z }).second)
++				{
++					RbAddEx(a, z, RBX_DRAW);
++					added++;
++				}
++				emit('d', a, z, m);
+ 				o = last + 1;
+ 			}
+ 		}
+-		Log("[rb] attribution done ({} thread switches, {:.0f} ms): in the snapshot the logic thread changed {} bytes; other threads {} bytes only they "
+-			"changed and {} bytes the logic thread changed too ({}); {} new ranges left out",
+-			s_rbAttribSwitches, s_rbAttribNs / 1e6, logicBytes, otherBytes, sharedBytes, s_rbSharedEx ? "left out" : "kept in the snapshot", added);
++		Log("[rb] attribution done ({} thread switches, {:.0f} ms): in the snapshot the logic thread changed {} bytes in its step; other threads {} bytes only "
++			"they changed and {} bytes the logic thread changed too ({}); the logic thread outside the step only (the draw side) {} bytes ({}); {} new ranges "
++			"left out; every range is an A line in the checksum log",
++			s_rbAttribSwitches, s_rbAttribNs / 1e6, logicBytes, otherBytes, sharedBytes, s_rbSharedEx ? "left out" : "kept in the snapshot", drawBytes,
++			s_rbDrawEx ? "left out" : "kept in the snapshot: the next pass's draw side writes them again", added);
+ 		for (auto& kv : perThread)
+ 			Log("[rb]   {}: {} bytes", kv.first ? ThreadLabel(names, kv.first) : std::string("between threads (host)"), kv.second);
+-		for (auto& l : lines)
+-			Log("[rb]   {}", l);
+ 		// outside the snapshot
+ 		for (auto& kv : s_rbOutside)
+ 		{
+@@ -4638,6 +4799,8 @@ namespace Smash4Probe
+ 			Log("[rb] outside the snapshot, {} wrote {} KiB in {} ranges:{}", kv.first ? ThreadLabel(names, kv.first) : std::string("between threads (host)"),
+ 				kv.second.size() * 4, ranges.size(), RbRangesText(ranges, logic ? 40 : 12, logic));
+ 		}
++		if (s_csLog.is_open())
++			s_csLog.flush();
+ 		s_rbMarks.clear();
+ 		s_rbShadow.clear();
+ 		s_rbOutside.clear();
+@@ -4652,12 +4815,16 @@ namespace Smash4Probe
+ 		Log("[rb] {} session {} frame {}: saves {} ({:.3f} ms avg, {:.3f} max; {:.0f} pages avg, {} max; write watch {:.3f} ms avg{}); rollbacks {} of {} frames "
+ 			"(restore {:.3f} ms avg, {:.3f} max, {:.0f} pages avg; re-run {:.3f} ms a frame avg, {:.3f} max; their saves {:.3f} ms a frame; checks {:.3f} ms avg); "
+ 			"skipped {} (records {}, foreign heap ops {}, attribution {}); G mismatches {}, byte-check differences {}; effects: live {}, re-attached {}, made in "
+-			"re-runs {}, killed {}; windows {} ({} with a real difference); pad reads not in the record {}",
++			"re-runs {}, killed {}; windows {} ({} with a real difference); pad reads not in the record {}; live steps {:.3f} ms avg; re-run passes {:.3f} ms "
++			"avg; rollbacks {:.1f} ms avg from restore to check; GX2 command reservations by the logic thread in its step {}, outside it {}, by other "
++			"threads {}; display lists begun by the logic thread in its step {}, outside it {}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+ 			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
+ 			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
+ 			ms(s.rerunNs, s.rerunFrames), s.rerunMaxFrameNs / 1e6, ms(s.rerunSaveNs, s.rerunFrames), ms(s.checkNs, s.rollbacks), s.skipped, s.skipRecords,
+-			s.skipForeign, s.skipAttrib, s.gMismatch, s.byteDiffs, s.fxLive, s.fxReattached, s.fxMade, s.fxKilled, s.windows, s.windowsDiffer, s.padMiss);
++			s.skipForeign, s.skipAttrib, s.gMismatch, s.byteDiffs, s.fxLive, s.fxReattached, s.fxMade, s.fxKilled, s.windows, s.windowsDiffer, s.padMiss,
++			ms(s.liveStepNs, s.liveSteps), ms(s.rerunPassNs, s.rerunPasses), ms(s.rollbackWallNs, s.rollbacks), s.gx2Step, s.gx2Outside, s.gx2Other,
++			s.dlStep, s.dlOutside);
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+ 		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
+@@ -4666,18 +4833,13 @@ namespace Smash4Probe
+ 		a.rerunMaxFrameNs = std::max(a.rerunMaxFrameNs, s.rerunMaxFrameNs); a.checkNs += s.checkNs; a.rerunSaveNs += s.rerunSaveNs;
+ 		a.restoredPages += s.restoredPages; a.gMismatch += s.gMismatch; a.byteDiffs += s.byteDiffs; a.padMiss += s.padMiss;
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
++		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;
++		a.gx2Step += s.gx2Step; a.gx2Outside += s.gx2Outside; a.gx2Other += s.gx2Other; a.dlStep += s.dlStep; a.dlOutside += s.dlOutside;
+ 		s = RbStats();
+ 	}
+ 
+ 	static void Rb_SessionEnd()
+ 	{
+-		if (s_rbRerun)
+-		{
+-			// a re-run ended the session (a battle seed inside a step?): the store is still in use; end it after the batch
+-			s_rbEndPending = true;
+-			return;
+-		}
+-		s_rbEndPending = false;
+ 		s_rbStopped = false;                          // the next session starts afresh
+ 		s_rbWin = false;
+ 		if (!s_rbSession)
+@@ -4698,7 +4860,7 @@ namespace Smash4Probe
+ 		}
+ 		s_rbSession = false;
+ 		s_rbAttrib = false;
+-		s_rbRerun = s_rbInStep = false;
++		s_rbRerun = s_rbInStepNow = s_rbSkipClose = false;
+ 		s_rbWin = false;
+ 		// give the memory back for the menus
+ 		std::vector<uint8>().swap(s_rbMirror);
+@@ -4722,6 +4884,9 @@ namespace Smash4Probe
+ 		s_rbAttribWindows = 0;
+ 		s_rbPadOutsideLogged = false;
+ 		s_rbStepFn = 0;
++		s_rbRerun = s_rbSkipClose = false;
++		s_rbPrevHookNs = 0;
++		s_rbPrevWasRerun = false;
+ 		{
+ 			std::unique_lock _l(s_rbGpuMutex);
+ 			s_rbGpuNew.clear();
+@@ -4768,7 +4933,8 @@ namespace Smash4Probe
+ 		s_rbSession = true;
+ 		RbLogRegionSet();
+ 		Log("[rb] session {} at frame {}: mode {} ({}), store {} ({} frames kept), dirty pages from {}{}; set up in {:.0f} ms", s_sessionIndex, F, RB_MODE_NAMES[s_rbMode],
+-			s_rbMode == RB_SYNC ? fmt::format("every {} frames back {} frames, from frame {}{}", s_rbEvery, s_rbDepth, s_rbFrom, s_rbCheck ? ", byte check on" : "")
++			s_rbMode == RB_SYNC ? fmt::format("every {} frames back {} frames, from frame {}, whole passes re-run{}", s_rbEvery, s_rbDepth, s_rbFrom,
++				s_rbCheck ? ", byte check on" : "")
+ 				: s_rbMode == RB_MISPREDICT ? fmt::format("windows of {} predicted frames, {} frames apart at least, from frame {}", s_rbDelay, s_rbGap, s_rbFrom)
+ 				: std::string("snapshots only"),
+ 			s_rbFull ? "full copies" : "mirror + deltas", s_rbRingSize, s_rbWatch ? "the write watch" : "comparing with the mirror",
+@@ -4776,15 +4942,11 @@ namespace Smash4Probe
+ 		return true;
+ 	}
+ 
+-	// the frame that just ended (s_frame, before it moves on) ran on predicted input: its checksum waits for the correction
+-	static bool Rb_FramePredicted()
+-	{
+-		return RbActive() && s_rbMode == RB_MISPREDICT && s_rbWin && s_frame >= s_rbWinStart;
+-	}
+ 
+-	// at the scene-step hook, after the frame counter moved on to F: save; then maybe roll back and re-run
++	// at the scene-step hook, after the frame counter moved on to F (live, predicted or re-run): the frame's start
+ 	static void Rb_OnFrameStart(PPCInterpreter_t* hCPU)
+ 	{
++		(void)hCPU;
+ 		if (s_rbMode == RB_OFF)
+ 			return;
+ 		const uint64 F = s_frame;
+@@ -4798,30 +4960,23 @@ namespace Smash4Probe
+ 		}
+ 		if (s_rbStopped)
+ 			return;
+-		s_rbFxIndex = 0;
+-		s_rbFxPending = false;
+-		s_rbInLiveStep = false;
+-		if (s_rbAttrib)
+-			Rb_AttribSwitch(s_logicThread);           // the logic thread's writes up to this hook
+-		RbTakeGpuWrites();
+-		RbSave(F, true);
+-		RbSaveRegs(hCPU, RbRec(F).regs);
+-		if (s_rbAttrib)
+-			s_rbShadow.clear();                       // the mirror is current again
+-		if (F > 0 && RbHave(F - 1) && !RbRec(F - 1).gOk && s_gOn && s_rbMode == RB_SYNC)
++		const sint64 now = NowNs();
++		if (s_rbPrevHookNs && s_rbPrevWasRerun)
+ 		{
+-			// the G checksum of the state after frame F-1 (the checksum just took it, or take it now): what re-runs must give
+-			if (s_lastGFrame != (sint64)(F - 1))
+-			{
+-				std::vector<std::string> vlines;
+-				s_frame = F - 1;
+-				s_lastG = GFrame(vlines, nullptr, false);
+-				s_lastGFrame = (sint64)(F - 1);
+-				s_frame = F;
+-			}
+-			RbRec(F - 1).g = s_lastG;
+-			RbRec(F - 1).gOk = true;
++			s_rbSt.rerunPassNs += now - s_rbPrevHookNs;
++			s_rbSt.rerunPasses++;
+ 		}
++		s_rbPrevHookNs = now;
++		s_rbPrevWasRerun = s_rbRerun;
++		s_rbFxIndex = 0;
++		s_rbFxPending = false;
++		if (s_rbAttrib)
++			Rb_AttribSwitch(s_logicThread);           // the logic thread's writes outside the step (the draw side, the loop)
++		if (RbHave(F))
++			RbRec(F).kind = s_rbRerun ? (s_rbCorrecting ? RBK_CORRECTED : RBK_RERUN) : (s_rbWin && F >= s_rbWinStart ? RBK_PREDICTED : RBK_LIVE);
++		s_rbStepT0 = NowNs();
++		if (s_rbRerun)
++			return;
+ 		if (s_rbAttrib && F >= s_rbAttribEnd)
+ 			RbAttribFinish();
+ 		if (!s_rbAttrib && !s_rbWin && s_rbWatch && !s_matchOver && s_rbAttribFrames && (F == s_rbAttribFirst ||
+@@ -4835,53 +4990,16 @@ namespace Smash4Probe
+ 			s_rbStopped = true;
+ 			return;
+ 		}
+-		if (s_rbMode == RB_SYNC)
++		if (s_rbMode == RB_MISPREDICT && !s_rbWin && !s_matchOver && F >= s_rbFrom && F >= s_rbWinEndPrev + s_rbGap && F >= s_rbFirstFrame + 2 &&
++			RbHave(F - 1) && RbHave(F) && !s_rbAttrib && RbTapeFrameDiffers(F, RbRec(F - 1).used))
+ 		{
+-			if (s_matchOver || F < s_rbFrom || F < s_rbFirstFrame + s_rbDepth || (s_rbEvery > 1 && F % s_rbEvery != 0))
+-				return;
+-			if (s_rbAttrib)
+-			{
+-				RbSkip("the attribution is sampling", s_rbSt.skipAttrib);
+-				return;
+-			}
+-			RbRollback(hCPU, F - s_rbDepth, F, false);
+-		}
+-		else if (s_rbMode == RB_MISPREDICT)
+-		{
+-			if (s_rbWin && F >= s_rbWinStart + s_rbDelay)
+-			{
+-				// the "remote" input for the window arrived: back to its start, re-run it on the tape's input
+-				s_rbWin = false;
+-				s_rbWinEndPrev = F;
+-				bool differs = false;
+-				for (uint64 k = s_rbWinStart; k < F && !differs; k++)
+-				{
+-					const auto& u = RbRec(k).used;
+-					const auto& t = RbRec(k).truth;
+-					differs = u.size() != t.size();
+-					for (size_t i = 0; i < u.size() && i < t.size() && !differs; i++)
+-						differs = !RbPadSame(u[i], t[i]);
+-				}
+-				if (differs)
+-					s_rbSt.windowsDiffer++;
+-				if (!RbRollback(hCPU, s_rbWinStart, F, true))
+-				{
+-					// it couldn't roll back: the window's frames ran on predicted input for good; say so, and stop
+-					Log("[rb] mispredict: the window {} .. {} couldn't be corrected: the session isn't the tape's any more; rollbacks stop", s_rbWinStart, F - 1);
+-					s_rbStopped = true;
+-				}
+-				return;
+-			}
+-			if (!s_rbWin && !s_matchOver && F >= s_rbFrom && F >= s_rbWinEndPrev + s_rbGap && F >= s_rbFirstFrame + 2 && RbHave(F - 1) && !s_rbAttrib &&
+-				RbTapeFrameDiffers(F, RbRec(F - 1).used))
+-			{
+-				s_rbWin = true;
+-				s_rbWinStart = F;
+-				s_rbSt.windows++;
+-				if (s_rbSt.windows + s_rbStAll.windows <= 4)
+-					Log("[rb] mispredict: frame {}'s input differs from frame {}'s: frames {} .. {} run on frame {}'s (the prediction), then are corrected", F, F - 1, F,
+-						F + s_rbDelay - 1, F - 1);
+-			}
++			s_rbWin = true;
++			s_rbWinStart = F;
++			RbRec(F).kind = RBK_PREDICTED;
++			s_rbSt.windows++;
++			if (s_rbSt.windows + s_rbStAll.windows <= 4)
++				Log("[rb] mispredict: frame {}'s input differs from frame {}'s: frames {} .. {} run on frame {}'s (the prediction), then are corrected", F, F - 1, F,
++					F + s_rbDelay - 1, F - 1);
+ 		}
+ 	}
+ 
+@@ -4920,7 +5038,7 @@ namespace Smash4Probe
+ 		s_rbCheck = !Setting("CEMU_SMASH4_RB_CHECK") || SettingOn("CEMU_SMASH4_RB_CHECK");
+ 		s_rbDedupe = !Setting("CEMU_SMASH4_RB_EFFECTS") || !IEq(Setting("CEMU_SMASH4_RB_EFFECTS"), "duplicate");
+ 		s_rbKill = !Setting("CEMU_SMASH4_RB_KILL") || SettingOn("CEMU_SMASH4_RB_KILL");
+-		s_rbHoldAudio = !Setting("CEMU_SMASH4_RB_HOLD_AUDIO") || SettingOn("CEMU_SMASH4_RB_HOLD_AUDIO");
++		s_rbHoldAudio = SettingOn("CEMU_SMASH4_RB_HOLD_AUDIO");  // 0008: off by default (re-runs are whole passes, in real time)
+ 		s_rbSharedEx = !Setting("CEMU_SMASH4_RB_SHARED") || !IEq(Setting("CEMU_SMASH4_RB_SHARED"), "keep");
+ 		s_rbSkipForeign = !Setting("CEMU_SMASH4_RB_SKIP_FOREIGN") || SettingOn("CEMU_SMASH4_RB_SKIP_FOREIGN");
+ 		s_rbAttribFrames = 3;
+@@ -4935,12 +5053,13 @@ namespace Smash4Probe
+ 		s_rbScanEvery = 60;
+ 		if (ParseEnv("CEMU_SMASH4_RB_SCAN_EVERY", v))
+ 			s_rbScanEvery = v;
++		s_rbDrawEx = Setting("CEMU_SMASH4_RB_DRAWSIDE") && IEq(Setting("CEMU_SMASH4_RB_DRAWSIDE"), "exclude");
+ 	}
+ 
+ 	static void Rb_Install()
+ 	{
+ 		Rb_ReadSettings();
+-		s_rbSession = s_rbStopped = s_rbRerun = s_rbInStep = false;
++		s_rbSession = s_rbStopped = s_rbRerun = s_rbInStepNow = s_rbSkipClose = false;
+ 		s_rbFxHooked = s_rbKillOk = false;
+ 		if (s_rbMode == RB_OFF)
+ 		{
+@@ -4964,18 +5083,22 @@ namespace Smash4Probe
+ 		s_rbKillOk = true;
+ 		for (int i = 0; i < 6; i++)
+ 			s_rbKillOk = s_rbKillOk && memory_readU32(RB_FX_KILL + 4 * i) == RB_FX_KILL_WORDS[i];
+-		if (s_rbMode >= RB_SYNC && !retOk)
++		if (!retOk)
+ 		{
+-			Log("[rb] rollback: the main loop's step call isn't the expected code (0x{:08x}): snapshots only (save)", DET_SCENE_STEP_SITE);
+-			s_rbMode = RB_SAVE;
++			// 0008: the snapshot is taken at the step's return: without that hook there's nothing to do
++			Log("[rb] rollback: the main loop's step call isn't the expected code (0x{:08x}): rollback off", DET_SCENE_STEP_SITE);
++			s_rbMode = RB_OFF;
++			return;
+ 		}
+-		Log("[rb] rollback (0007) on: mode {}; depth {}, delay {}, gap {}, every {}, from frame {}; store {}; dirty pages {} (write watch {}){}; byte check {}; "
+-			"effects {} (hooks {}, kill {}); audio held in re-runs {}; attribution {} frames at {} and every {}; hooks: step return 0x{:08x} {}",
++		Log("[rb] rollback (0007 / 0008) on: mode {}; depth {}, delay {}, gap {}, every {}, from frame {}; store {}; dirty pages {} (write watch {}){}; byte check {}; "
++			"effects {} (hooks {}, kill {}); audio held in re-runs {}; attribution {} frames at {} and every {}; hooks: step return 0x{:08x} {}; snapshots at the "
++			"step's return, whole passes re-run; the draw side's bytes {}",
+ 			RB_MODE_NAMES[s_rbMode], s_rbDepth, s_rbDelay, s_rbGap, s_rbEvery, s_rbFrom, s_rbFull ? "full copies" : "mirror + deltas",
+ 			Setting("CEMU_SMASH4_RB_DIRTY") ? Setting("CEMU_SMASH4_RB_DIRTY") : "watch", MemMapper::WriteWatchAvailable() ? "available" : "NOT available: set at Cemu's start, CEMU_SMASH4_WRITEWATCH",
+ 			s_rbVerifyEvery ? fmt::format(", verified every {} frames", s_rbVerifyEvery) : std::string(""), s_rbCheck ? "on" : "off",
+ 			s_rbDedupe ? "de-duplicated in re-runs" : "made again in re-runs", fxOk ? "on" : "MISSING", s_rbKillOk && s_rbKill ? "on" : "off",
+-			s_rbHoldAudio ? "on" : "off", s_rbAttribFrames, s_rbAttribFirst, s_rbAttribEvery, RB_STEP_RET_SITE, retOk ? "on" : "MISSING");
++			s_rbHoldAudio ? "on" : "off", s_rbAttribFrames, s_rbAttribFirst, s_rbAttribEvery, RB_STEP_RET_SITE, retOk ? "on" : "MISSING",
++			s_rbDrawEx ? "left out" : "restored");
+ 	}
+ 
+ 	static bool Rb_GpuWanted() { return s_rbSession; }
+@@ -5122,11 +5245,17 @@ namespace Smash4Probe
+ 		// close the frame that just ended
+ 		if (s_tapeMode == 2)
+ 			ReplayCheckFrameEnd();
+-		if (!Rb_FramePredicted())                     // 0007: a frame run on predicted input is checked when it's corrected
++		// 0007 / 0008: a frame run on predicted input is checked when it's corrected; a sync re-run of a frame is compared with
++		// its first run; the frame before a restore was checked already
++		const int close = Rb_CloseKind();
++		if (close == 0)
+ 		{
+ 			CsFrame();
+ 			MatchEndCheck();                          // 0006
++			Rb_StoreG();
+ 		}
++		else if (close == 2)
++			Rb_CompareG();
+ 		if (s_frame - s_lastWorldFrame >= s_idleFrames)
+ 		{
+ 			Det_EndSession(fmt::format("the battle world hasn't stepped for {} frames", s_idleFrames).c_str());
+@@ -5138,10 +5267,10 @@ namespace Smash4Probe
+ 		s_worldThisFrame = false;
+ 		if (s_tapeMode == 1 && s_frame % 60 == 0)
+ 			TapeFlush();
+-		if (s_frame % 600 == 0)
++		if (s_frame % 600 == 0 && !Rb_InRerun())
+ 			Det_LogStats("every 600 frames:");
+-		Rb_OnFrameStart(hCPU);                        // 0007: save the state at the start of this frame; maybe roll back and re-run
+-		s_rbInLiveStep = true;                        // 0007: the live scene step runs next (until its return, 0x033FA7E8)
++		Rb_OnFrameStart(hCPU);                        // 0007 / 0008: the frame's start (its kind, attribution, mispredict windows)
++		s_rbInStepNow = true;                         // 0008: the scene step runs next (until its return, 0x033FA7E8)
+ 	}
+ 
+ 	// ---- the HLE handlers ----
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 910a93e..b436c85 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -45,4 +45,8 @@ namespace Smash4Probe
+ 	// rollback (patch 0007, phase 2; cemu/README.md "Rollback harness (0007)")
+ 	void OnHeapOp(uint32 heap, uint32 mem, uint32 size, bool alloc); // MEMAllocFromExpHeapEx / MEMFreeToExpHeap (any thread)
+ 	bool HoldAudio();                  // true while a rollback re-runs frames: AXOut_update queues no AX frame
++	// patch 0008: GPU command memory (kind 0 GX2's command pool, 1 a display list being built, 2 a display list called) is left
++	// out of rollback snapshots; GX2 command-space reservations are counted by who makes them
++	void OnGpuCommandMemory(uint32 addr, uint32 size, uint32 kind);
++	void OnGx2Command();
+ }

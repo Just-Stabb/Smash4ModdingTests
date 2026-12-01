@@ -12,7 +12,7 @@ game-set byte (the E line) and the re-make gate's and the victory trace's hook s
 "Match end and the re-make hold (0006)"). 0007 (rollback) adds the main loop's scene-step call and return (the re-run calls
 the step the same way and hooks its return), the main loop's words a re-run frame gets from its first run, the effect manager's
 request (hooked: de-duplicated in re-runs), its kill facade and the root heap's creator (cemu/README.md "Rollback harness
-(0007)"). Exit 0 when every site matches in every file. Needs capstone.
+(0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes). Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -147,6 +147,16 @@ SITES = [
     (0x0334C6BC, "b 0x32f0268", "... the manager's kill"),
     # 0007: the root heap's creator (the snapshot's main region, found by its caller)
     (0x03374514, "bl 0x4b7fd88", "MEM_ARENA_2's set-up creates the root heap (MEMCreateExpHeapEx; returns to 0x03374518)"),
+    # 0008: what runs between two steps, which a re-run now runs too (whole passes): the main loop's draw side and what it does
+    (0x033FA794, "lwz r9, 0x160(r31)", "main loop: the framework's vtable, before the step"),
+    (0x033FA798, "lwz r10, 0x2c(r9)", "... vt +0x2C: the draw side (0x023A8150)"),
+    (0x033FA7A4, "bctrl", "... the call, once a pass"),
+    (0x023A816C, "bl 0x2a68694", "the draw side: the managers' draws, then the scene's"),
+    (0x02A686F8, "bl 0x33b9c98", "... the scene's draw (scene vt +0x84; the battle scene's 0x02FF53FC)"),
+    (0x02FF5460, "bl 0x2bf3c68", "the battle scene's draw: the object world's draw phase (object vt +0x214)"),
+    (0x02FF54A0, "bl 0x2d88b28", "... the effects' per-frame update (0x02D88xxx -> the effect manager's 0x032EFAE4)"),
+    (0x02FF54A4, "bl 0x2d88c18", "..."),
+    (0x023A7DDC, "bl 0x33f3bc4", "the scene step reads the frame pacer's catching-up flag (another path when set)"),
 ]
 
 

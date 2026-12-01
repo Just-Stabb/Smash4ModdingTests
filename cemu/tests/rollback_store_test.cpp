@@ -1,7 +1,8 @@
 // Stand-alone test of patch 0007's snapshot store (Smash4Probe.cpp itself, compiled with stubs for the Cemu functions it calls):
 // save / restore with deltas and with full copies, left-out bytes kept live, the byte check, the dirty-page collection by
-// comparison, a rollback over re-run frames, OS objects found by their tags. Linux / g++ (it maps a 4 GiB guest space lazily).
-// Build and run against a Cemu tree with patches 0001-0007 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// comparison, a rollback over re-run frames, OS objects found by their tags; 0008: a rollback over whole passes (RbBegin /
+// RbFinish), GPU command memory left out, how a frame's checksum is closed. Linux / g++ (it maps a 4 GiB guest space lazily).
+// Build and run against a Cemu tree with patches 0001-0008 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -243,6 +244,93 @@ static void TestTags()
 	CHECK(!Excluded(bogus));
 }
 
+// 0008: a rollback over whole passes. Save points at the steps' returns (RbSave(k + 1) after step k); RbBegin at the step return of
+// K restores the state after step p0 - 1; the main loop then runs p0 .. K again (here: the same writes), each re-run step saving;
+// RbFinish after the last one checks the state against the first run's after step K
+static void TestPassRollback()
+{
+	Setup(false);
+	s_rbSt = RbStats();
+	s_rbMode = RB_SYNC;
+	s_rbStopped = false;
+	s_rbFirstFrame = 1;
+	std::vector<std::vector<uint8>> after(40);   // the state after step k
+	s_frame = 1;
+	for (uint64 k = 1; k < 20; k++)
+	{
+		s_frame = k;
+		Frame(2, k);
+		RbSave(k + 1, true);
+		after[k] = Snap();
+	}
+	// GPU command memory reported now (a display list in page 10): never restored, never compared
+	const uint32 dl = A + 10 * RB_PAGE + 0x100;
+	OnGpuCommandMemory(dl, 0x200, 1);
+	memory_base[dl + 4] = 0xAB;                  // the GPU's list changes after the save
+	const uint8 live = memory_base[dl + 4];
+	PPCInterpreter_t cpu{};
+	CHECK(RbBegin(15, 19, false));
+	CHECK(s_frame == 14 && s_rbRerun && s_rbSkipClose && s_rbFromFrame == 15 && s_rbToFrame == 19);
+	CHECK(memory_base[dl + 4] == live);         // left out of the restore
+	{
+		std::vector<uint8> now = Snap();
+		uint64 bad = 0;
+		for (auto& r : s_rbRegions)
+			for (uint32 a = r.pstart; a < r.pend; a++)
+			{
+				const size_t i = (size_t)(r.firstPage + (a - r.pstart) / RB_PAGE) * RB_PAGE + (a & (RB_PAGE - 1));
+				if (!Excluded(a))
+					bad += now[i] != after[14][i];
+			}
+		CHECK(bad == 0);
+	}
+	CHECK(Rb_CloseKind() == 1);                  // the frame before the restore: taken already
+	CHECK(!s_rbSkipClose);
+	for (uint64 k = 15; k <= 19; k++)
+	{
+		s_frame = k;
+		RbRec(k).kind = RBK_RERUN;
+		Frame(2, k);
+		RbSave(k + 1, false);
+		if (k == 19)
+			RbFinish(&cpu);
+	}
+	CHECK(!s_rbRerun);
+	CHECK(s_rbSt.byteDiffs == 0);
+	CHECK(s_rbSt.rollbacks == 1 && s_rbSt.rerunFrames == 5);
+	// a frame closes: compared when its first run's G is there, taken when not, skipped when predicted
+	RbRec(17).gOk = true;
+	s_frame = 17;
+	CHECK(Rb_CloseKind() == 2);
+	RbRec(17).gOk = false;
+	CHECK(Rb_CloseKind() == 0);
+	RbRec(17).kind = RBK_PREDICTED;
+	CHECK(Rb_CloseKind() == 1);
+	RbRec(17).kind = RBK_CORRECTED;
+	CHECK(Rb_CloseKind() == 0);
+	// once more with frame 17 different: the byte check finds it
+	for (uint64 k = 20; k < 22; k++)
+	{
+		s_frame = k;
+		Frame(2, k);
+		RbSave(k + 1, true);
+	}
+	CHECK(RbBegin(18, 21, false));
+	for (uint64 k = 18; k <= 21; k++)
+	{
+		s_frame = k;
+		Frame(2, k, k == 19 ? 1 : 0);
+		RbSave(k + 1, false);
+		if (k == 21)
+			RbFinish(&cpu);
+	}
+	CHECK(s_rbSt.byteDiffs == 1);
+	// a rollback deeper than the ring is refused
+	CHECK(!RbBegin(5, 21, false));
+	s_rbMode = RB_OFF;
+	printf("pass rollback: %llu rollbacks, %llu byte-check differences\n", (unsigned long long)s_rbSt.rollbacks, (unsigned long long)s_rbSt.byteDiffs);
+}
+
 static void TestPads()
 {
 	RbPad a{}, b{};
@@ -263,6 +351,7 @@ int main()
 	TestStore(false);
 	TestStore(true);
 	TestTags();
+	TestPassRollback();
 	TestPads();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

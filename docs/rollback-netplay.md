@@ -244,7 +244,7 @@ against (B).**
 |---|---|---|
 | 0 | **Measure and decide.** (1) Run probe 0001 on the user's PC (written, compile-checked). Add to it: CPU time per battle frame for each guest thread; which thread calls each pad read; whether the main loop ever runs two logic steps in one pass; Latte's writes into guest memory during a battle; snapshot save / restore timing (probe 2, patch 0002: written, compile-checked). (2) Smash4PC spike: **done, (B) ruled out for now** (it runs only the unmodified executable; "Phase 0 decision" below). (3) Measure whether (A) fits: the user's checklist `docs/rollback-phase0.md`. **Status: done** (2026-11-30): the gate passed (R about 3 ms, k = 3-4); "Phase 0 results: run 3". | 1-2 wk |
 | 1 | **Determinism.** **Status: built** (patch 0003, 2026-11-30; "Phase 1" below); the user's test is `docs/rollback-phase1.md`. Forced battle seed and clock seed; the clock-based caves (biome, monsters) take the netplay seed; a battle-only virtual guest clock (`PPCInterpreter_getMainCoreCycleCounter` and alarms advance by frame count); one logic step per loop pass. Frame-anchored input at the three pad reads; the match starts at the first simulation frame behind a barrier. Test: the same input tape on two PCs, compared by a per-frame gameplay checksum, not just the RNG. | 2-4 wk |
-| 2 | **Snapshot / restore and the harness.** **Status: built** (patch 0007, 2026-12-01; "Phase 2" below); the user's test is `docs/rollback-phase2.md`. Region set as data: heaps by name from `MEMCreateExpHeapEx`; RPX .data/.bss; cave data areas from the patch tools' claimed regions; the update thread's stack above the loop; the main thread's registers at the loop top. Exclusions only by proof: GX2 command-buffer rings, OS objects, stdio, sound. Dirty tracking through write watch / page protection on MEM2 (MEM1 compared in full). A headless harness mode the user can run: a sync test (restore N back every frame), a misprediction test, and a no-rollback ground truth, each logging checksums, pass logs and the first differing bytes. | 4-8 wk |
+| 2 | **Snapshot / restore and the harness.** **Status: built** (patch 0007, 2026-12-01; "Phase 2" below; run 1: the step-only re-run diverged and froze the GPU, so 0008 re-runs whole passes); the user's test is `docs/rollback-phase2.md`. Region set as data: heaps by name from `MEMCreateExpHeapEx`; RPX .data/.bss; cave data areas from the patch tools' claimed regions; the update thread's stack above the loop; the main thread's registers at the loop top. Exclusions only by proof: GX2 command-buffer rings, OS objects, stdio, sound. Dirty tracking through write watch / page protection on MEM2 (MEM1 compared in full). A headless harness mode the user can run: a sync test (restore N back every frame), a misprediction test, and a no-rollback ground truth, each logging checksums, pass logs and the first differing bytes. | 4-8 wk |
 | 3 | **Re-run path.** Re-run frames run all guest code; Latte completes sync and timestamp work deterministically but skips draws for non-presented frames, if proven safe; Cemu's AX frame tick is held during re-runs; nus3 sound de-dup or stop hooks. Measure k frames per 16.7 ms. | 3-5 wk |
 | 4 | **Netplay.** GekkoNet session; input tape keyed by battle frame; input delay from measured RTT (OpenSmash's rule as a start); per-frame checksum, desync report with a dump; executable and gameplay-file hash check before connecting; direct IP with hole punching, relay later; a small UI. | 3-6 wk |
 | 5 | **Hardening.** Final Smash and item loads mid-match (Brawl Online ran the countdown without rollback for the same reason: the loader streams into the heaps); every stage, the Minecraft world; a sync test in the release checklist for every new fighter or cave (a `port_check`-style rule: a cave's writable state must be declared). | 2-4 wk |
@@ -1367,6 +1367,60 @@ again.
   misprediction's kills look right.
 - Cemu's VPAD host state moving on in re-runs (harmless with the tape).
 - A second PC.
+
+### Phase 2 results: run 1, P1 / P2 (2026-12-01)
+
+The 0007 build (Actions run 46567681859), the Kongo Jungle 64 tape `tape_C8.bin`. The user ran P1 and P2 and stopped there.
+
+- **P1 (snapshots every frame, no rollback) ran normally**, apart from the attribution's pauses. Its G lines equal phase 1's C15 on
+  every frame it was compared (`0 mismatches with the reference` in every 600-frame line; the match's end at 3820 again). So the
+  hooks, the write watch and saving every frame change nothing in the game.
+  - Saves: 0.53 ms a frame on average (6.6-8.8 ms worst, the first frames after the attribution), 380-440 pages a frame (930-1,780 on
+    the results screen), the write watch's query 0.19 ms of that. Verified against comparisons every 30 frames: **0 pages missed**
+    in 270 checks.
+  - Attribution: 0.75-0.89 s per sample of 3 frames (1,260-1,480 thread switches). In the snapshot the logic thread changed 20-33 KB
+    per sample; other threads 300-350 KB (almost all `NU::CommandManager`), the sound thread's globals in `.data`, 68 bytes both.
+    Outside the snapshot the logic thread writes 3.6-4.3 MiB per sample in the rendering area (`0x366xxxxx`-`0x3Axxxxxx`), and
+    allocates in the effect heap (`0x032F2014`, eft).
+  - Other threads' heap operations in the restored heaps: one free at frame 2, then only after the match's end (3854-3855, a
+    loader-like thread allocating in the root heap): none in the fight.
+- **P2 (sync test, depth 2) froze at its first rollback** (frame 240, re-running 238-239), right after "GO!", the music still
+  playing. `log.txt`: "Detected error in GPU command buffer", errors at `0x136D19AC` / `0x136D19B0` (a display list: `c0016f00 ...`,
+  PM4 type-3 packets). The checksum log's last lines (frames 234-240) were lost with the freeze (not flushed).
+  - **The re-run frames differed**: frame 238's G (`7370f568...`) wasn't its first run's (`99ca228e...`), nor was 239's. Which fields
+    wasn't logged (0007 kept the first run's G total only).
+  - **The byte check after re-running 238-239: 145,330 bytes in 552 ranges.** 132,000 of them in one 4 MiB root-heap block,
+    `0x111C6E00`: PM4 packets, i.e. GX2's command pool (Cemu's default pool is 4 MiB; 0007's attribution had only caught the parts
+    `NU::CommandManager` wrote in the sampled frames). About 4,500 more in display lists at `0x135D1xxx` / `0x136D1xxx`. The rest is
+    plain data written by the logic thread: joint and model matrices (`0x1384C000`, `0x13927000`, copies in the FighterManager's heap
+    `0x19A8E000`), and positions such as (12.19, 44.23) vs (12.18, 44.83) at `0x12CDE0F0` / `0x137EE5F4`: the stage's moving platform
+    and the camera, one step apart.
+- **Reading.** The restore changed GPU command memory the GPU was executing (the crash), and re-running only the scene step can't
+  reproduce a frame: the step reads what's computed between two steps, by the main loop's draw side (vt `+0x2C`: the managers'
+  draws, the scene's draw with the object world's draw phase and the effects' update) and the render threads it kicks. 0007's
+  design (Ember's) doesn't fit this engine; Brawl Online's lesson ("the game's own render code runs in re-runs") does.
+
+### Phase 2, after run 1: whole passes (patch 0008, 2026-12-01)
+
+Details: `cemu/README.md`, "Whole passes (0008)".
+- **Re-runs are whole main-loop passes.** The snapshot moves to the step's return (`0x033FA7E8`): save point k + 1 is the state
+  after step k. A rollback restores the state after step f - 1 there and lets the main loop run on: each re-run frame gets its own
+  frame timing, frame pacer update, draw side (and the render threads' work), and step, as the first run had. Nothing is called from
+  the probe any more; the frame counter just goes back. The cost: re-run frames are presented and take a pass each (vsync-paced), so
+  a depth-2 sync test plays at a third of the speed; phase 3's job is to make re-run passes skip presentation and run unpaced.
+- **GPU command memory is never restored or compared**, from Cemu's own GX2: the command pool given to (or made by) `GX2Init`, and
+  every display list built or called. GX2 work is counted by phase, so run 2 says whether the step itself builds GPU commands.
+- **Diagnosis for the next difference:** Q lines name the G fields that differ and are flushed at once, W lines hold the re-run's
+  values, the first run's are V lines every frame (`CEMU_SMASH4_GAMEPLAY_VALUES=1` in run 2); attribution splits the logic thread's
+  writes into its step and the draw side, every range an A line with its heap block.
+- The AX hold is off by default now (a re-run spans real passes).
+- Checked here: 0001-0008 apply at `29f2f1f`; syntax checks; `check_gameplay_sites.py` 127/127 in both executables;
+  `rollback_store_test.cpp` (whole-pass rollbacks: the byte check passes on the same frames and fails on a changed one; GPU command
+  memory left out of the restore); `rollback_report_test.py` 12 tests.
+- **Run 2** (`docs/rollback-phase2.md`): one session, P6, the sync test at depth 2 on the Kongo Jungle 64 tape against P1.
+- **Unproven:** that whole passes give the first run's state (run 2); that excluding GPU command memory is enough for the GPU (other
+  GPU-read data in the snapshot, vertex and uniform buffers, is still restored: a wrong picture at worst); that restoring the
+  snapshot while the render threads are mid-frame is safe; presentation of re-run frames; the costs of re-run passes.
 
 ## Risks (known now)
 

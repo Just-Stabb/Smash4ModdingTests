@@ -15,6 +15,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0005-smash4-rollback-match-end-freeze.patch` | Match-end freeze and match records (phase 1, on top of 0001 - 0004): the load hold puts the victory screen's portrait loads, which set the match-end freeze's length, on a fixed frame; the G lines gain the match clock, the FighterManager's battle words and each FighterEntry's match record (stocks, KOs, falls); L lines log the held loads |
 | `patches/0006-smash4-rollback-match-end-remake.patch` | Match end and the re-make hold (phase 1, on top of 0001 - 0005): the match's end from the game's own state (the FighterManager's game-set byte) as an `E ... match_end` line, where netplay's session ends; the victory screen's fighters re-made on a fixed frame (the re-make gate); the victory controller traced per player; 0005's load hold off by default (it never ran) |
 | `patches/0007-smash4-rollback-snapshot-harness.patch` | Rollback harness (phase 2, on top of 0001 - 0006): the battle's region set saved at every frame boundary (write-watched dirty pages, a ring of per-frame deltas), restored, and the frames since re-run inside the scene-step hook without drawing; the sync test, the misprediction test and the save-only ground truth (`CEMU_SMASH4_RB`); effect requests de-duplicated in re-runs; the AX tick held during re-runs; write attribution by thread; K / Q / Y lines |
+| `patches/0008-smash4-rollback-whole-passes.patch` | Whole passes (phase 2, on top of 0001 - 0007): the snapshot at the step's return, and a rollback re-runs whole main-loop passes (draw side and render threads included) instead of only the scene step; GPU command memory (GX2's command pool, display lists) never restored or compared; GX2 work counted by phase; Q lines name the differing G fields, W lines the values; attribution by the logic thread's phase, A lines |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -45,6 +46,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0004-smash4-rollback-gameplay-
 git apply path\to\Smash4ModdingTests\cemu\patches\0005-smash4-rollback-match-end-freeze.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0006-smash4-rollback-match-end-remake.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0007-smash4-rollback-snapshot-harness.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0008-smash4-rollback-whole-passes.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -526,6 +528,49 @@ kept byte and no left-out one, a re-run of the same frames passes the byte check
 bytes, a later rollback over re-run frames, OS objects by tag; `rollback_report_test.py`: 10 tests. **Built** with MSVC on Actions: run 46567681859 (commit b0aac3a; apply, configure, build,
 package and upload passed on its second attempt, the first stopped at the vcpkg.exe download; `Smash4Probe.cpp` and
 `MemMapperWin.cpp` compiled without a warning). Not run yet: run 1 (`docs/rollback-phase2.md`) is the test.
+
+## Whole passes (0008)
+
+Phase 2, run 1 (`docs/rollback-netplay.md`, "Phase 2 results: run 1"): with 0007, P1 (save only) ran normally, but P2's first
+rollback froze the game: Latte found a bad command in a display list (`0x136D19AC`) that the restore had changed, and the frames
+re-run by calling only the scene step already gave other gameplay checksums. What differed after re-running 238-239 (145,330
+bytes) was GX2 command data (PM4 packets in GX2's 4 MiB command pool, a root-heap block at `0x111C6E00`, and in display lists at
+`0x135D1xxx` / `0x136D1xxx`), the stage's moving collision, the fighters' joint matrices and the camera: things computed between
+two steps, by the main loop's draw side (vt `+0x2C`, `0x023A8150`: the managers' draws, the scene's draw `0x02FF53FC` with the
+object world's draw phase `0x02BF3C68` and the effects' update) and the render threads it kicks. 0008:
+
+- **The snapshot is taken where the step returns** (`0x033FA7E8`, already hooked by 0007): save point k + 1 is the state after
+  step k. **A rollback restores the state after step f - 1 there and lets the main loop carry on**: the rest of that pass, then
+  for each re-run frame the frame timing, the frame pacer, the draw side and the render threads' work, the scene-step hook and the
+  step, exactly as the first run did. The frame counter goes back with the restore; each re-run frame gets its recorded pad input;
+  the virtual clock's frame stopwatch is re-based at the jump; effect requests are still de-duplicated per frame. The rollback ends
+  at the last re-run frame's step return (the byte check, the K line). Re-run frames are presented like any frame and take a pass
+  each (16.7 ms): the sync test at depth 2 runs the match at a third of its speed, and the picture jumps back each frame. Phase 3
+  makes re-runs skip presentation. The in-hook step re-run of 0007 is gone.
+- **The AX hold is off by default** (`CEMU_SMASH4_RB_HOLD_AUDIO=1` turns it on): a re-run now spans whole passes in real time,
+  and holding sound that long could starve the sound thread. Sounds of re-run frames play again.
+- **GPU command memory** is never restored or compared: Cemu's GX2 reports its command pool (`GX2Init`), every display list the game
+  builds (`GX2BeginDisplayList(Ex)`) and every one it calls (`GX2CallDisplayList`, `GX2DirectCallDisplayList`); logged as `[rb] GPU
+  command memory: ...`. GX2 command-space reservations (`GX2ReserveCmdSpace`) and display lists begun are counted by who makes them:
+  the logic thread in its step, the logic thread outside it, other threads (the `[rb] every 600 frames` line): whether the step
+  itself builds GPU commands.
+- **Checksums.** A frame closes (its F / G lines, the match's end) when it's confirmed: a frame on predicted input when it's
+  corrected; a sync re-run of a frame whose first run was checked is compared with it (a Q line: `Q s frame from G_rerun G_first
+  fields_that_differ field=hash ...`, flushed at once, and W lines with the re-run's values; the first run's are V lines, every frame
+  with `CEMU_SMASH4_GAMEPLAY_VALUES=1`); the last re-run frame, whose first run never closed, is taken then.
+- **Write attribution by phase.** The logic thread's writes are split into its step and outside it (between the step's return and
+  the next scene-step hook: the draw side and the loop). Every range goes to the checksum log as an A line (`A s frame kind start end
+  threads name`: `o` only other threads, `s` the logic thread too, `d` only the logic thread outside its step). The draw side's
+  bytes stay in the snapshot (the next pass's draw side writes them again); `CEMU_SMASH4_RB_DRAWSIDE=exclude` leaves them out.
+- K lines gain the rollback's wall time (restore to check); `rollback_report.py` reads the new columns, the Q lines' fields and the
+  A lines (tests: 12).
+
+Checked here: 0001 - 0008 apply at `29f2f1f` with the workflow's apply loop (the result is the tree the patches were made from); g++
+13 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it) and `GX2_Command.cpp`; `check_gameplay_sites.py`: 127 of 127
+sites (0008's: the draw call, the draw side's calls into the scene's and the object world's draws and the effects' update, the step's
+read of the catching-up flag) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0008: a
+rollback over whole passes, `RbBegin` / `RbFinish` with the byte check passing and then failing on a changed frame, GPU command
+memory left out of the restore, how a frame's checksum is closed) passes.
 
 ## Updating the base
 

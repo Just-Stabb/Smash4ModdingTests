@@ -5,11 +5,15 @@
 
 The checksum log of a session with CEMU_SMASH4_RB set has, besides 0003-0006's lines:
   RB s region NAME 0xSTART 0xEND      the snapshot's regions
-  K s F f N restore_ms rerun_ms saves_ms check_ms pages result killed
+  K s F f N restore_ms rerun_ms saves_ms check_ms pages result killed [wall_ms]
                                       a rollback at frame F back to f, re-running N frames; result: same, DIFFERS (sync test)
-                                      or corrected (misprediction test)
-  Q s frame from G_rerun G_first fields...
-                                      sync test: re-running `frame` (from `from`) gave another gameplay checksum than its first run
+                                      or corrected (misprediction test); 0008 adds the wall time from the restore to the check
+  Q s frame from G_rerun G_first [which] fields...
+                                      sync test: re-running `frame` (from `from`) gave another gameplay checksum than its first run;
+                                      0008 adds `which`, the G fields that differ (comma-separated)
+  A s frame kind 0xSTART 0xEND threads name...
+                                      0008's write attribution: a range another thread changed (kind o), that the logic thread
+                                      changed too (s), or that only the logic thread changed outside its step (d, the draw side)
   Y s F f bytes ranges first          sync test: the snapshot after re-running f .. F-1 differs from the first run's in `bytes`
   RB s totals ...                     the session's totals
 It reports, per session: the regions, the rollbacks (how many, their results, the restore time, the re-run time per frame, the
@@ -37,6 +41,7 @@ class RbSession:
         self.q = []                # (frame, from, g_rerun, g_first, fields)
         self.y = []                # (frame, from, bytes, ranges, first)
         self.totals = None         # {key: value}
+        self.attrib = {}           # kind -> (ranges, bytes) from A lines
         self.match_end = None
 
 
@@ -65,9 +70,18 @@ def parse(path):
                     s.rollbacks.append({
                         "frame": int(p[2]), "from": int(p[3]), "frames": int(p[4]), "restore_ms": float(p[5]),
                         "rerun_ms": float(p[6]), "saves_ms": float(p[7]), "check_ms": float(p[8]), "pages": int(p[9]),
-                        "result": p[10], "killed": int(p[11]) if len(p) > 11 else 0})
+                        "result": p[10], "killed": int(p[11]) if len(p) > 11 else 0,
+                        "wall_ms": float(p[12]) if len(p) > 12 else None})
                 elif p[0] == "Q":
-                    sess(int(p[1])).q.append((int(p[2]), int(p[3]), p[4], p[5], " ".join(p[6:])))
+                    which = ""
+                    rest = p[6:]
+                    if rest and "=" not in rest[0]:
+                        which, rest = rest[0], rest[1:]
+                    sess(int(p[1])).q.append((int(p[2]), int(p[3]), p[4], p[5], " ".join(rest), "" if which == "-" else which))
+                elif p[0] == "A":
+                    s = sess(int(p[1]))
+                    n, b = s.attrib.get(p[3], (0, 0))
+                    s.attrib[p[3]] = (n + 1, b + int(p[5], 16) - int(p[4], 16))
                 elif p[0] == "Y":
                     sess(int(p[1])).y.append((int(p[2]), int(p[3]), int(p[4]), int(p[5]), p[6] if len(p) > 6 else ""))
                 elif p[0] == "E" and len(p) > 3 and p[3] == "match_end":
@@ -106,6 +120,7 @@ def report(path, truth=None, first=5, out=sys.stdout):
             per = [r["rerun_ms"] / r["frames"] for r in s.rollbacks if r["frames"]]
             pa, pm = stats(per)
             sa, _ = stats([r["saves_ms"] / r["frames"] for r in s.rollbacks if r["frames"]])
+            walls = [r["wall_ms"] for r in s.rollbacks if r["wall_ms"] is not None]
             ca, _ = stats([r["check_ms"] for r in s.rollbacks])
             ga, gm = stats([r["pages"] for r in s.rollbacks])
             print("  rollbacks: %d, re-running %d frames (frames %d-%d); results: %s" % (
@@ -114,6 +129,9 @@ def report(path, truth=None, first=5, out=sys.stdout):
             print("  restore: %.3f ms avg, %.3f max (%.0f pages avg, %d max)" % (ra, rm, ga, gm), file=out)
             print("  re-run: %.3f ms a frame avg, %.3f max; the re-run frames' saves %.3f ms a frame; checks %.3f ms a rollback" % (
                 pa, pm, sa, ca), file=out)
+            if walls:
+                wa, wm = stats(walls)
+                print("  a rollback from its restore to its check (the re-run passes, in real time): %.1f ms avg, %.1f max" % (wa, wm), file=out)
             killed = sum(r["killed"] for r in s.rollbacks)
             if killed:
                 print("  effects killed after re-runs (a misprediction's): %d" % killed, file=out)
@@ -127,13 +145,24 @@ def report(path, truth=None, first=5, out=sys.stdout):
             bad += 1
             print("  re-run gameplay checksum mismatches (Q): %d, the first at frame %d (re-run from %d)" % (len(s.q), s.q[0][0], s.q[0][1]), file=out)
             for q in s.q[:first]:
-                print("    frame %d from %d: re-run %s, first run %s" % (q[0], q[1], q[2], q[3]), file=out)
+                print("    frame %d from %d: re-run %s, first run %s%s" % (q[0], q[1], q[2], q[3], (", fields " + q[5]) if q[5] else ""), file=out)
+            fields = {}
+            for q in s.q:
+                for f in q[5].split(","):
+                    if f:
+                        fields[f] = fields.get(f, 0) + 1
+            if fields:
+                print("  fields that differ, by how many mismatches: %s" % ", ".join("%s %d" % kv for kv in sorted(fields.items(), key=lambda kv: -kv[1])), file=out)
         if s.y:
             bad += 1
             print("  byte-check differences (Y): %d, the first at frame %d (re-run from %d): %d bytes in %d ranges, from %s" % (
                 len(s.y), s.y[0][0], s.y[0][1], s.y[0][2], s.y[0][3], s.y[0][4]), file=out)
             for y in s.y[1:first]:
                 print("    frame %d from %d: %d bytes in %d ranges, from %s" % y, file=out)
+        if s.attrib:
+            names = {"o": "only other threads", "s": "the logic thread and another", "d": "only the logic thread outside its step (the draw side)"}
+            for k in sorted(s.attrib):
+                print("  attribution (A lines), %s: %d ranges, %d bytes" % (names.get(k, k), s.attrib[k][0], s.attrib[k][1]), file=out)
         if s.totals:
             print("  totals: %s" % " ".join("%s=%s" % kv for kv in s.totals.items()), file=out)
         if s.match_end is not None:

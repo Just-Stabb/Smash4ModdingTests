@@ -65,8 +65,19 @@ class ParseTest(unittest.TestCase):
     def test_q_and_y_lines(self):
         text = HEADER + "Q 1 239 238 00000000000000aa 00000000000000bb rng=1 f0=2\nY 1 240 238 12 3 0x11a00010\n"
         s = rr.parse(self.tmp.write("a.log", text))[1]
-        self.assertEqual(s.q, [(239, 238, "00000000000000aa", "00000000000000bb", "rng=1 f0=2")])
+        self.assertEqual(s.q, [(239, 238, "00000000000000aa", "00000000000000bb", "rng=1 f0=2", "")])
         self.assertEqual(s.y, [(240, 238, 12, 3, "0x11a00010")])
+
+    def test_0008_lines(self):
+        text = HEADER + "Q 1 239 238 aa bb ground,f0 rng=1 f0=2 ground=3\nQ 1 240 238 cc dd - rng=1\n"
+        text += "K 1 240 238 2 0.200 5.000 0.400 0.100 1800 same 0 51.250\n"
+        text += "A 1 233 o 0x111c6e00 0x111c6f00 0x115c6e20 root+0x18dd98\nA 1 233 o 0x10446620 0x1044662c 0x104913c0 data+0x14fa20\n"
+        text += "A 1 233 d 0x12cde0f0 0x12cde100 - root+0x1ca5088\nW 1 239 f0 id=0x0 kind=4\n"
+        s = rr.parse(self.tmp.write("a.log", text))[1]
+        self.assertEqual(s.q[0], (239, 238, "aa", "bb", "rng=1 f0=2 ground=3", "ground,f0"))
+        self.assertEqual(s.q[1][5], "")
+        self.assertAlmostEqual(s.rollbacks[0]["wall_ms"], 51.25)
+        self.assertEqual(s.attrib, {"o": (2, 0x100 + 0xC), "d": (1, 0x10)})
 
     def test_match_end_first_only(self):
         text = HEADER + "E 1 3820 match_end game_set timer=3600\nE 1 3900 match_end game_set timer=3600\nE 1 8000 last_world_frame 4491 idle\n"
@@ -126,6 +137,16 @@ class ReportTest(unittest.TestCase):
         rc, text = self.run_report(HEADER + g_lines(10, differ_from=3, end=6) + k_line(5, 2), truth=HEADER + g_lines(10, end=6))
         self.assertEqual(rc, 1, text)
         self.assertIn("DIFFERENT", text)
+
+    def test_report_0008(self):
+        text = HEADER + k_line(240, 2).rstrip("\n") + " 50.000\n" + k_line(241, 2).rstrip("\n") + " 70.000\n"
+        text += "Q 1 239 238 aa bb ground,f0 rng=1\nQ 1 240 239 cc dd ground rng=1\nA 1 233 d 0x12cde0f0 0x12cde100 - x\n"
+        rc, out = self.run_report(text)
+        self.assertEqual(rc, 1)
+        self.assertIn("a rollback from its restore to its check (the re-run passes, in real time): 60.0 ms avg, 70.0 max", out)
+        self.assertIn("fields that differ, by how many mismatches: ground 2, f0 1", out)
+        self.assertIn("frame 239 from 238: re-run aa, first run bb, fields ground,f0", out)
+        self.assertIn("only the logic thread outside its step (the draw side): 1 ranges, 16 bytes", out)
 
     def test_no_rollback_lines(self):
         rc, text = self.run_report(g_lines(3))
