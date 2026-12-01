@@ -1289,7 +1289,8 @@ draw side of the first re-run pass: the walk of the list at `0x10573F08` (`0x033
 Checked here: 0001 - 0029 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 247 of 247 sites (0029's: the draw
 side's list walk) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0029: writes after a
-save put back, a left-out byte's kept) passes, also with AddressSanitizer and UBSan. Not built yet.
+save put back, a left-out byte's kept) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46749490462
+(commit 7ea097e; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 23 (`docs/rollback-phase2.md`, P35 - P38).
 
 ## Updating the base
 

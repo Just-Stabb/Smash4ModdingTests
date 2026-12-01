@@ -2201,6 +2201,7 @@ Details: `cemu/README.md`, "Kills undone in the snapshot (0029)".
 - 0028's effect kills ran after the save at the step's return, so the pages they wrote were in no delta and the restore left them
   half done (the crash). Now every region page written since that save is put back to the save's state before the restore; only
   what the snapshot doesn't cover keeps the kills.
+- **Built** with MSVC on Actions: run 46749490462 (commit 7ea097e; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 23** (`docs/rollback-phase2.md`): P35 (every 4th frame), P36 (every frame), and two bisect sessions, P37 (no effect kills) and
   P38 (no display wait), for if P35 or P36 fails.
 
