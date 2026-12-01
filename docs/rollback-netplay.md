@@ -2140,6 +2140,31 @@ Details: `cemu/README.md`, "Bad display lists, display waiters, all waits (0026)
 - **Built** with MSVC on Actions: run 46732423405 (commit 69d4fb2; every step passed; no warning in the changed files).
 - **Run 20** (`docs/rollback-phase2.md`): P29 (every 4th frame) and P30 (every frame).
 
+### Phase 2 results: run 20, P29 and P30 (2026-12-01)
+
+The 0026 build (Actions run 46732423405).
+- **The display-waiter release worked**: a rollback 7.3 ms (P29) / 6.8 ms (P30) from restore to check, down from 19.4; no guest
+  thread running 1.5 / 1.0 ms, down from 12.5. P30 ran visibly faster than P28.
+- **P29 (every 4th frame)**: 891 rollbacks, no G mismatch, to the end; dust and wind effects still stay.
+- **P30 (every frame)**: the audio stopped early and never came back, and the game hung going back to the menus after the results
+  (watchdog at frame 4491, the last restore at 3821): nus::DeviceUpdateThread running at `0x036759E4` (lr `0x036759A0`, from
+  `0x0368C51C 0x03694024 0x03699DC0`) in its voice-list walk, the logic thread in `OSSleepTicks` (lr `0x033FCC04`, from
+  `0x03210BE4`). The render, command manager and MultitaskEngine threads were only waiting as usual ("(parked)" in the dump names
+  the park list, not a state). Sound counts per 600 frames: releases held 9,132 (applied 3,085, dropped by a restore 6,047),
+  references taken 9,196 (undone 4,924).
+
+### Phase 2, after run 20: untracked sound handles (patch 0027, 2026-12-01)
+
+Details: `cemu/README.md`, "Untracked sound handles (0027)".
+- **A sound handle the snapshot leaves out isn't tracked**: 0017's held releases and undone attaches assume the restore puts the
+  handle back; for the sound system's own handles (left out) it doesn't, and with a restore every frame the reference counts
+  drifted until the sound thread freed a voice still in a list (the endless walk). Their release and attach now run as without
+  rollbacks.
+- **No refcount below 0** from a held or undone decrement.
+- The menu hang should go with it (the spinning audio thread starved the logic thread).
+- Not done: the effects that stay.
+- **Run 21** (`docs/rollback-phase2.md`): P31 (every 4th frame) and P32 (every frame).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

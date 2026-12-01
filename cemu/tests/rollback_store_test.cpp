@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0026 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0027 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -725,7 +725,7 @@ static void TestSoundHandles()
 	s_rbStopped = false;
 	s_rbSndOn = s_rbSndHooked = true;
 	s_rbSt = RbStats();
-	const uint32 obj = 0x22000000, obj2 = 0x22000100, vt = 0x10100000, hd = 0x22001000;
+	const uint32 obj = 0x22000000, obj2 = 0x22000100, vt = 0x10100000, hd = A + 0x7000; // 0027: the handle in the snapshot
 	memory_writeU32(vt + 0x24, 0x02001000);
 	memory_writeU32(vt + 0x6C, 0x02002000);
 	for (uint32 o : { obj, obj2 })
@@ -781,6 +781,27 @@ static void TestSoundHandles()
 	HLE_RbSndRelease(&cpu);
 	RbSndFlush();
 	CHECK(memory_readU32(obj2 + 0x18) == 0);
+	// 0027: a refcount already 0 isn't decremented again
+	RbSndDec(obj2);
+	CHECK(memory_readU32(obj2 + 0x18) == 0 && s_rbSt.sndDecRefused == 1);
+	// 0027: a handle the snapshot leaves out (outside the regions, or in a left-out range): its release runs as without rollbacks
+	const uint32 hdOut = 0x22001000;
+	memory_writeU32(obj + 0x18, 1);
+	memory_writeU32(obj + 0x2C, vt);
+	memory_writeU32(hdOut, obj);
+	memory_writeU32(hdOut + 4, 5);
+	memory_writeU32(hdOut + 8, RB_SND_MAGIC);
+	CHECK(!RbSndHandleRestored(hdOut) && RbSndHandleRestored(hd));
+	CHECK(!RbSndHandleRestored(A + 0x1010));             // the left-out "OS object" in page 1
+	cpu.gpr[3] = hdOut;
+	cpu.spr.LR = 0x02003000;
+	const size_t held = s_rbSndHeld.size();
+	HLE_RbSndRelease(&cpu);
+	CHECK(cpu.instructionPointer == RB_SND_RELEASE + 4 && s_rbSndHeld.size() == held && s_rbSt.sndUntracked == 1); // the game's own release
+	cpu.gpr[4] = obj2;
+	const size_t taken = s_rbSndTaken.size();
+	HLE_RbSndAttach(&cpu);
+	CHECK(s_rbSndTaken.size() == taken);                 // not tracked
 	s_rbMode = RB_OFF;
 	s_rbSndHooked = false;
 }
@@ -800,7 +821,7 @@ static void TestSoundStarts()
 	s_rbSndUndo.clear();
 	s_rbSndTaken.clear();
 	s_rbSndHeld.clear();
-	const uint32 obj = 0x22000000, obj2 = 0x22000100, vt = 0x10100000, hd = 0x22001000, player = 0x22002000, desc = 0x22003000, out = 0x22004008;
+	const uint32 obj = 0x22000000, obj2 = 0x22000100, vt = 0x10100000, hd = A + 0x7000, player = 0x22002000, desc = 0x22003000, out = 0x22004008;
 	memory_writeU32(vt + 0x24, 0x02001000);
 	memory_writeU32(vt + 0x6C, 0x02002000);
 	for (uint32 o : { obj, obj2 })

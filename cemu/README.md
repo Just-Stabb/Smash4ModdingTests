@@ -34,6 +34,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0024-smash4-rollback-gpu-writes-heap-repair-clean-stop.patch` | GPU writes in heaps, heap repair, clean stops (phase 2, on top of 0001 - 0023): GPU-written ranges in heap regions stay in the snapshot (run 17's effect heap damage); a heap damaged by a restore is restored again whole; rollbacks stop only at a batch's end, with the sound settled; the draw side's wait for the scene render skipped in re-run passes |
 | `patches/0025-smash4-rollback-heap-ranges-by-block.patch` | Left-out heap ranges tied to their block (phase 2, on top of 0001 - 0024): GPU-written ranges in heaps left out again (0024's kept effects on screen), every left-out range inside a heap put back once its heap block isn't the same allocation; the draw side's wait for the scene render made again in re-run passes (run 18's every-frame hang) |
 | `patches/0026-smash4-rollback-bad-dl-display-waiters-waits.patch` | Bad display lists, display waiters, all waits (phase 2, on top of 0001 - 0025): a display list call that doesn't start with a packet isn't sent to the GPU (run 19's 1080p death); threads already waiting for a vsync / flip are released at a rollback's start (the 12.8 ms wait); every thread's waits during rollbacks logged; a KH breadcrumb at each re-run step |
+| `patches/0027-smash4-rollback-untracked-sound-handles.patch` | Untracked sound handles (phase 2, on top of 0001 - 0026): a sound handle the snapshot leaves out is released and attached as without rollbacks (run 20's every-frame test broke the sound thread's voice lists); no sound refcount decremented below 0 |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -83,6 +84,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0023-smash4-rollback-skip-scen
 git apply path\to\Smash4ModdingTests\cemu\patches\0024-smash4-rollback-gpu-writes-heap-repair-clean-stop.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0025-smash4-rollback-heap-ranges-by-block.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0026-smash4-rollback-bad-dl-display-waiters-waits.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0027-smash4-rollback-untracked-sound-handles.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -1205,6 +1207,30 @@ syntax check of `Smash4Probe.cpp`, `GX2_Command.cpp` and `GX2_Event.cpp` (`-Wall
 thread's wait from the rollback's start; the display waiters released by the rollbacks) passes, also with AddressSanitizer and
 UBSan; `rollback_report_test.py` (KH lines). **Built** with MSVC on Actions: run 46732423405 (commit 69d4fb2; every step passed;
 no warning in `Smash4Probe.cpp`, `GX2_Command.cpp` or `GX2_Event.cpp`). Not run yet: run 20 (`docs/rollback-phase2.md`, P29 / P30).
+
+## Untracked sound handles (0027)
+
+Phase 2, run 20 (`docs/rollback-netplay.md`, "Phase 2 results: run 20"): with 0026 a rollback took 7.3 ms (P29) / 6.8 ms (P30);
+P29 played the whole match; in P30 (every frame) the audio stopped early for good and the game hung after the results.
+
+- **The hang is the sound thread.** The watchdog found nus::DeviceUpdateThread running, not waiting, in its voice-list walk
+  (`0x0367591C` - `0x036759EC`: 17 lists from `[0x10573784 + 4i]`, each voice updated, a finished one unlinked (`0x03674538`) and given
+  back to its pool (`0x036741A4`); lr `0x036759A0`): a list that never ends. The audio thread outranks the logic thread, which was
+  sleeping (`OSSleepTicks`, lr `0x033FCC04`) and never got the CPU back.
+- **Why** (the likeliest): 0017 holds every release and records every attach the logic thread makes on a sound handle, and a restore
+  drops the held releases and undoes the attaches after its save point, since the restored handles hold, or don't hold, those
+  references again. That is only true for a handle the restore puts back. The sound system's own handles, in its .data that the
+  sound thread writes too, are left out of the snapshot: for them a reference was counted twice or not at all, and with a restore
+  every frame the sound thread was soon freeing a voice still in a list.
+- **Now** a release or attach on a handle outside the regions or overlapping a left-out range runs the game's own code and isn't
+  recorded (counted on the session line), and a held or undone decrement never takes a refcount below 0 or touches a word that
+  isn't one (`0` or `>= 0x10000`: refused, counted).
+
+Checked here: 0001 - 0027 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 239 of 239 sites (0027's: the sound
+thread's voice-list walk) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0027: a handle
+outside the regions or in a left-out range untracked, its release the game's own; a refcount at 0 not decremented) passes, also
+with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

@@ -1,0 +1,107 @@
+Smash 4 rollback phase 2, after run 20: sound handles the snapshot leaves out untracked, no sound refcount decremented below 0;
+applied after 0001-0026 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 20: 0026's display-waiter release took a rollback
+from 19.4 to 7.3 / 6.8 ms; P29 (every 4th frame) played the whole match; in P30 (every frame) the audio stopped early for good and
+the game hung after the results: nus::DeviceUpdateThread was running in its voice-list walk (0x0367591C - 0x036759EC, lr
+0x036759A0) on a broken list, and the logic thread, waiting in OSSleepTicks (lr 0x033FCC04), got no CPU from it. 0017's sound
+handling held a release or undid an attach on every handle the logic thread touched, also those the snapshot leaves out (the sound
+system's own, in .data the sound thread writes too): their restore didn't put them back, so a reference was counted twice or not
+at all and a voice still in a list was freed. Now:
+- a release (0x036733C0) or attach (0x03673424) on a handle that isn't in a region or overlaps a left-out range runs as without
+  rollbacks and isn't recorded (counted);
+- a held / undone decrement never takes a refcount below 0 (or touches a word that isn't a refcount) (counted).
+cemu/README.md "Untracked sound handles (0027)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index fc49186..fe9d003 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3257,6 +3257,7 @@ namespace Smash4Probe
+ 		uint64 gpuWritesKept = 0, heapRepaired = 0, drawWaitsSkipped = 0; // 0024
+ 		uint64 exBlockDropped = 0;                    // 0025: left-out heap ranges whose block changed, put back
+ 		uint64 dlBadSkipped = 0, vsyncWoken = 0;      // 0026
++		uint64 sndDecRefused = 0, sndUntracked = 0;   // 0027
+ 		sint64 ktLogicNs = 0, ktRenderNs = 0, ktOtherNs = 0; // 0021: host time in a rollback (restore to check) by guest thread kind
+ 		uint64 condWakes = 0, dlBadCalls = 0;         // 0019: parked threads' conds woken after a restore; display lists called that don't start with a packet
+ 		uint64 sndHeld = 0, sndApplied = 0, sndDropped = 0, sndTaken = 0, sndUndone = 0, sndStale = 0; // 0017: sound handles
+@@ -5876,8 +5877,29 @@ namespace Smash4Probe
+ 
+ 	static void RbSndDec(uint32 obj)
+ 	{
+-		if (obj && memory_isAddressRangeAccessible(obj + 0x18, 4))
+-			memory_writeU32(obj + 0x18, memory_readU32(obj + 0x18) - 1);
++		if (!obj || !memory_isAddressRangeAccessible(obj + 0x18, 4))
++			return;
++		const uint32 rc = memory_readU32(obj + 0x18);
++		if (rc == 0 || rc >= 0x10000)
++		{
++			s_rbSt.sndDecRefused++;                   // 0027: never below 0 (a freed voice's word, or its pool's)
++			return;
++		}
++		memory_writeU32(obj + 0x18, rc - 1);
++	}
++
++	// 0027: a handle the restore puts back: in a region and not in a range left out. Run 20's P30 (every frame) lost its audio for
++	// good: nus::DeviceUpdateThread spun in its voice-list walk (0x0367591C - 0x036759EC) on a broken list. A handle the snapshot
++	// leaves out (the sound system's own, in its .data globals that both threads write) isn't put back, so dropping its held release
++	// or undoing its attach at a restore counted a reference twice or not at all, and the sound thread could free a voice still in
++	// use. Now such a handle's release and attach run as without rollbacks, untracked.
++	static bool RbSndHandleRestored(uint32 hd)
++	{
++		if (!RbInRegions(hd))
++			return false;
++		RbExMerge();
++		auto it = std::upper_bound(s_rbExM.begin(), s_rbExM.end(), hd, [](uint32 a, const std::pair<uint32, uint32>& r) { return a < r.second; });
++		return it == s_rbExM.end() || it->first >= hd + 0x10;
+ 	}
+ 
+ 	// at a save point k: decrements nothing can roll back past any more are applied
+@@ -5959,7 +5981,10 @@ namespace Smash4Probe
+ 
+ 	static void HLE_RbSndRelease(PPCInterpreter_t* h)
+ 	{
+-		if (RbSndActive() && CurThreadDet() == s_logicThread)
++		const bool tracked = RbSndActive() && CurThreadDet() == s_logicThread;
++		if (tracked && !RbSndHandleRestored(h->gpr[3]))
++			s_rbSt.sndUntracked++;                    // 0027: a handle the snapshot leaves out
++		if (tracked && RbSndHandleRestored(h->gpr[3]))
+ 		{
+ 			const uint32 hd = h->gpr[3];
+ 			const uint32 obj = memory_readU32(hd);
+@@ -5980,7 +6005,8 @@ namespace Smash4Probe
+ 	static bool RbSndIsStartAttach(uint32 lr);
+ 	static void HLE_RbSndAttach(PPCInterpreter_t* h)
+ 	{
+-		if (RbSndActive() && CurThreadDet() == s_logicThread && memory_readU32(h->gpr[3] + 8) == RB_SND_MAGIC && h->gpr[4])
++		if (RbSndActive() && CurThreadDet() == s_logicThread && memory_readU32(h->gpr[3] + 8) == RB_SND_MAGIC && h->gpr[4]
++			&& RbSndHandleRestored(h->gpr[3]))   // 0027
+ 		{
+ 			s_rbSndTaken.push_back({ s_rbSndTag, h->gpr[4] });
+ 			s_rbSt.sndTaken++;
+@@ -7739,7 +7765,8 @@ namespace Smash4Probe
+ 			"out {}; a rollback's host time (restore to check) by thread: the logic thread {:.3f} ms avg (its re-run steps {:.3f}), the parked "
+ 			"render threads {:.3f}, others {:.3f}; heap checks {}, damage found {} (repaired by a second restore {}); re-run passes' scene renders "
+ 			"skipped {} and the draw side's waits for them {}; GPU-written ranges kept in heap regions {}; left-out heap ranges put back as their "
+-			"block changed {}; bad display-list calls not made {}; rollbacks that released the display waiters {}",
++			"block changed {}; bad display-list calls not made {}; rollbacks that released the display waiters {}; sound: releases on handles left "
++			"out (untracked) {}, refcount decrements refused (already 0) {}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+ 			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
+ 			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
+@@ -7751,7 +7778,7 @@ namespace Smash4Probe
+ 			s.gpuDrains, ms(s.gpuDrainNs, s.rollbacks), s.gpuDrainMaxNs / 1e6, s.gpuDrainTimeouts, s.gpuFlushRanges, s.presentsSkipped, s.vsyncSkipped, s.parksAttrib, s.condWakes, s.dlBadCalls,
+ 			s.tdHeld, s.tdReleases, s.tdDeferredFrees, s.tdApplied, s.tdUndone, s.tdDropped, s.tdGuarded, s.dlBlocks, ms(s.ktLogicNs, s.rollbacks),
+ 			ms(s.rerunNs, s.rollbacks), ms(s.ktRenderNs, s.rollbacks), ms(s.ktOtherNs, s.rollbacks), s_rbHeapChecks, s.heapDamage, s.heapRepaired, s.rendersSkipped,
+-			s.drawWaitsSkipped, s.gpuWritesKept, s.exBlockDropped, s.dlBadSkipped, s.vsyncWoken);
++			s.drawWaitsSkipped, s.gpuWritesKept, s.exBlockDropped, s.dlBadSkipped, s.vsyncWoken, s.sndUntracked, s.sndDecRefused);
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+ 		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
+@@ -7765,7 +7792,7 @@ namespace Smash4Probe
+ 		a.gpuDrains += s.gpuDrains; a.gpuDrainTimeouts += s.gpuDrainTimeouts; a.gpuFlushRanges += s.gpuFlushRanges; a.gpuDrainNs += s.gpuDrainNs;
+ 		a.gpuDrainMaxNs = std::max(a.gpuDrainMaxNs, s.gpuDrainMaxNs); a.presentsSkipped += s.presentsSkipped; a.vsyncSkipped += s.vsyncSkipped; a.parksAttrib += s.parksAttrib; a.condWakes += s.condWakes; a.dlBadCalls += s.dlBadCalls;
+ 		a.tdHeld += s.tdHeld; a.tdApplied += s.tdApplied; a.tdUndone += s.tdUndone; a.tdDropped += s.tdDropped; a.tdGuarded += s.tdGuarded; a.tdReleases += s.tdReleases; a.tdDeferredFrees += s.tdDeferredFrees; a.heapDamage += s.heapDamage; a.rendersSkipped += s.rendersSkipped;
+-		a.gpuWritesKept += s.gpuWritesKept; a.heapRepaired += s.heapRepaired; a.drawWaitsSkipped += s.drawWaitsSkipped; a.exBlockDropped += s.exBlockDropped; a.dlBadSkipped += s.dlBadSkipped; a.vsyncWoken += s.vsyncWoken;
++		a.gpuWritesKept += s.gpuWritesKept; a.heapRepaired += s.heapRepaired; a.drawWaitsSkipped += s.drawWaitsSkipped; a.exBlockDropped += s.exBlockDropped; a.dlBadSkipped += s.dlBadSkipped; a.vsyncWoken += s.vsyncWoken; a.sndUntracked += s.sndUntracked; a.sndDecRefused += s.sndDecRefused;
+ 		a.dlBlocks += s.dlBlocks; a.ktLogicNs += s.ktLogicNs; a.ktRenderNs += s.ktRenderNs; a.ktOtherNs += s.ktOtherNs;
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
+ 		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;

@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it. Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -288,6 +288,11 @@ SITES = [
     (0x033026D8, "addi r3, r3, 0x2618", "... 0x033026D8: OSWaitEvent(+0x2618)"),
     (0x032F2010, "bctrl", "run 16's freeze: the effect allocator 0x032F1FE0 calls its heap's slot +0x1C (lr 0x032F2014)"),
     (0x04A58AF0, "lwz r9, 0x14(r10)", "the effect library's allocation 0x04A58AE0: [0x1045581C]'s slot +0x14"),
+    # 0027: run 20's dead audio: nus::DeviceUpdateThread's voice-list walk (17 lists, [0x10573784 + 4i]), spinning on a broken list
+    (0x03675910, "bl 0x367459c", "the sound thread's voice-list walk: a list's first voice ..."),
+    (0x03675920, "bl 0x3674594", "... the next one ..."),
+    (0x036759D4, "bl 0x3674538", "... a finished voice unlinked ..."),
+    (0x036759E0, "bl 0x36741a4", "... and given back to its pool"),
 ]
 
 
