@@ -15,7 +15,8 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes); 0009 the render thread's loop
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
-wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free. Exit 0 when every site matches in every file. Needs capstone.
+wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site.
+Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -279,6 +280,13 @@ SITES = [
     (0x04A58CFC, "lwz r7, 0x1c(r5)", "0x04A58C8C frees the list of three frames back: the allocator [0x1045581C]'s slot +0x1C ..."),
     (0x04A58D04, "bctrl", "... called here: HOOK SITE (0022)"),
     (0x04A58B2C, "stwx r3, r8, r0", "the deferred free's append: list [0x10CD00E8 + 4i] at count [0x10CD00F4 + 4i] (no bound check)"),
+    # 0023: the scene render thread's draw (HOOK SITE: skipped in re-run passes) and the draw side's wait for it; run 16's freeze
+    (0x033021CC, "bl 0x3333a48", "core0_scene_render's loop draws the scene: HOOK SITE (0023) ..."),
+    (0x033021D4, "bl 0x4b80950", "... signals its done event (+0x2618) ..."),
+    (0x033021DC, "bl 0x4b80a90", "... and waits for the next (+0x263C)"),
+    (0x033026EC, "bl 0x33026d8", "the draw side waits for the scene render's done event (run 16: 14.4 ms a rollback, lr 0x033026F0)"),
+    (0x032F2010, "bctrl", "run 16's freeze: the effect allocator 0x032F1FE0 calls its heap's slot +0x1C (lr 0x032F2014)"),
+    (0x04A58AF0, "lwz r9, 0x14(r10)", "the effect library's allocation 0x04A58AE0: [0x1045581C]'s slot +0x14"),
 ]
 
 

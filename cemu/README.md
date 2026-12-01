@@ -30,6 +30,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0020-smash4-rollback-teardown-hold-render-out.patch` | Teardowns held, rendering area out (phase 2, on top of 0001 - 0019): the rendering area is left out of the snapshot again (runs 12 and 13 broke NU's command manager); the model render data's teardown (run 11's crash) is held while a rollback can reach it, dropped by a restore before it and made once out of reach; its release loops skip dead entries |
 | `patches/0021-smash4-rollback-destructor-releases-dl-blocks.patch` | Destructor releases held, display-list blocks, rollback time (phase 2, on top of 0001 - 0020): every release a model destructor makes through a vtable is held while a rollback can reach it (run 14 crashed at the next one after 0020's); a display list's whole heap block (64 KiB - 2 MiB) is left out of the snapshot; each rollback's real time split by guest thread (KT lines) |
 | `patches/0022-smash4-rollback-deferred-frees-sound-sites-waits.patch` | Deferred frees, all sound starts, waits (phase 2, on top of 0001 - 0021): the effect library's deferred frees held while a rollback can reach them and its lists in the snapshot (run 15 froze in a free from that flush); the sound de-dup on all nine start paths, in the step and after it; the logic thread's waits during rollbacks logged |
+| `patches/0023-smash4-rollback-skip-scene-render-heap-check.patch` | Scene renders skipped, heaps checked (phase 2, on top of 0001 - 0022): the scene render thread doesn't draw re-run passes (run 16: 14.4 ms of each rollback waited on it); the snapshot's heaps are walked around every restore and held operation, the first damage logged and rollbacks stopped |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -75,6 +76,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0019-smash4-rollback-render-th
 git apply path\to\Smash4ModdingTests\cemu\patches\0020-smash4-rollback-teardown-hold-render-out.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0021-smash4-rollback-destructor-releases-dl-blocks.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0022-smash4-rollback-deferred-frees-sound-sites-waits.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0023-smash4-rollback-skip-scene-render-heap-check.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -1082,6 +1084,31 @@ start paths' maker calls and attaches, the deferred free) in the vanilla executa
 `cemu/tests/rollback_store_test.cpp` (0022: starts keyed by the step and after it, a start whose voice comes back in r3, the deferred
 free held, a wait summed) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46707876212 (commit
 9953b57; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 16 (`docs/rollback-phase2.md`, P21 / P22).
+
+## Scene renders skipped, heaps checked (0023)
+
+Phase 2, run 16 (`docs/rollback-netplay.md`, "Phase 2 results: run 16"): P21 ran 553 rollbacks with no G mismatch, then froze at
+frame 2463, the logic thread running inside an allocation from the effect library (`0x04A58AE0` -> `[0x1045581C]`'s slot `+0x14` ->
+`0x032F1FE0`, which calls its heap's slot `+0x1C`; lr `0x032F2014`). Run 15 had frozen inside a free from the same library. A heap's
+lists or lock were broken before then; the logs can't say where.
+
+- **The scene render thread doesn't draw re-run passes.** core0_scene_render's loop (`0x0330218C`) waits for its start event
+  (`+0x263C`), draws the scene (`bl 0x03333A48` at `0x033021CC`) and signals its done event (`+0x2618`); the draw side waits for that
+  (`0x033026EC`). 0022's wait log: 14.4 ms of each rollback went there (queue `0x10491328`, lr `0x033026F0`), with no guest thread
+  running: the GPU drawing frames nobody sees, at the user's 4K. In re-run passes the call is skipped (the thread still signals);
+  live passes draw as before. Counted on the session line. `CEMU_SMASH4_RB_SKIP_RENDER=0`: re-run passes are drawn.
+- **The snapshot's heaps are checked.** At the session's first check, every expanded heap whose header is in the snapshot and whose
+  chains are whole is listed (the log names them); from then on each is walked before and after every restore, after the held
+  operations made at a save (0020 - 0022) and after a batch's last re-run step: the free and used chains (`+0x40` / `+0x48`: each
+  block inside the heap's bounds, its back link, the tails, no cycle) and the spinlock (`+0x20`) not held. The first damage is
+  logged ("HEAP DAMAGE (0023)": the heap, where it was found, the frame, what is wrong; also in the checksum log) and rollbacks
+  stop for the session, so the match goes on without them if the heap still works. `CEMU_SMASH4_RB_HEAP_CHECK=0`: no checks.
+
+Checked here: 0001 - 0023 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 234 of 234 sites (0023's: the scene
+render's draw and events, the draw side's wait, run 16's freeze site) in the vanilla executable and `exe_v46z_gkb21_cem16`;
+`cemu/tests/rollback_store_test.cpp` (0023: a whole heap passes; a held spinlock, a broken back link and a cycle are damage; the scene
+render skipped only in re-runs) passes, also with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

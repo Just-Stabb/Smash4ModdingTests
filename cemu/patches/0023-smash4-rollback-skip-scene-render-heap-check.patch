@@ -1,0 +1,265 @@
+Smash 4 rollback phase 2, after run 16: the re-run passes' scene renders skipped, the snapshot's heaps checked around restores;
+applied after 0001-0022 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 16 (P21, a rollback every 4th frame) ran 553
+rollbacks with no G mismatch, then froze at frame 2463 with the logic thread running inside an allocation from the effect library
+(0x04A58AE0 -> 0x032F1FE0, the heap's slot +0x1C, lr 0x032F2014): a heap broken earlier. 0022's wait log showed the logic thread
+waiting 14.4 ms a rollback on core0_scene_render's done event ([0x10491328], lr 0x033026F0). Now:
+- in re-run passes the scene render thread doesn't draw: its call of the scene render 0x03333A48 at 0x033021CC is skipped and it
+  signals its done event as usual (CEMU_SMASH4_RB_SKIP_RENDER=0: drawn);
+- every expanded heap in the snapshot that is whole at the session's first check is walked before and after each restore, after
+  the held operations made at a save and after a batch's last re-run step (free and used chains: bounds, back links, tails, no
+  cycle; the spinlock not held); the first damage is logged with where it was found and rollbacks stop for the session
+  (CEMU_SMASH4_RB_HEAP_CHECK=0: no checks).
+cemu/README.md "Scene renders skipped, heaps checked (0023)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index f2b5bfd..dec7bcf 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3251,6 +3251,7 @@ namespace Smash4Probe
+ 		uint64 tdReleases = 0;                        // 0021: of those held, model destructors' releases through a vtable
+ 		uint64 dlBlocks = 0;                          // 0021: heap blocks left out for the display lists in them
+ 		uint64 tdDeferredFrees = 0;                   // 0022: of those held, the effect library's deferred frees
++		uint64 heapDamage = 0, rendersSkipped = 0;    // 0023
+ 		sint64 ktLogicNs = 0, ktRenderNs = 0, ktOtherNs = 0; // 0021: host time in a rollback (restore to check) by guest thread kind
+ 		uint64 condWakes = 0, dlBadCalls = 0;         // 0019: parked threads' conds woken after a restore; display lists called that don't start with a packet
+ 		uint64 sndHeld = 0, sndApplied = 0, sndDropped = 0, sndTaken = 0, sndUndone = 0, sndStale = 0; // 0017: sound handles
+@@ -4043,6 +4044,7 @@ namespace Smash4Probe
+ 	// the state at the start of frame k (at its hook, or after re-running k-1); the writes since the last save are frame k-1's
+ 	static void RbSndOnSave(uint64 k);
+ 	static void RbTdOnSave(uint64 k);                 // 0020
++	static bool RbHeapsCheck(const char* where);      // 0023
+ 	static void RbSave(uint64 k, bool live)
+ 	{
+ 		const sint64 t0 = NowNs();
+@@ -6317,6 +6319,7 @@ namespace Smash4Probe
+ 		}
+ 		for (auto& t : run)
+ 			RbTdRun(t);
++		RbHeapsCheck("after held teardowns / frees were made");   // 0023
+ 	}
+ 
+ 	// a restore to p0: the teardowns from p0 on are dropped (the re-run makes them again)
+@@ -6494,6 +6497,136 @@ namespace Smash4Probe
+ 		s_rbSt.ktOtherNs += s_rbKt[2];
+ 	}
+ 
++	// ---- 0023: the snapshot's heaps checked around restores and held operations ----
++	// Run 16 froze at frame 2463 with the logic thread running inside an allocation from the effect library (0x04A58AE0 ->
++	// [0x1045581C]'s slot +0x14 -> 0x032F1FE0 -> the heap's slot +0x1C, lr 0x032F2014), run 15 inside a free from its deferred-free
++	// flush: a heap's lists (or its lock) were broken earlier. Each expanded heap whose header is in the snapshot is walked (its free
++	// and used chains: block bounds, back links, the tails, no cycle; its spinlock not held) before and after each restore, after the
++	// held operations made at a save, and after the batch's last re-run step. The first damage found is logged with where it was
++	// found, the frame and the heap's chains around it, and rollbacks stop for the session (CEMU_SMASH4_RB_HEAP_CHECK=0: no checks).
++	static bool s_rbHeapCheckOn = true;
++	static uint64 s_rbHeapChecks = 0;
++	static std::vector<RbHeap> s_rbHeapCheckList;   // the heaps checked: in the snapshot and whole at the session's first check
++	static bool s_rbHeapCheckBuilt = false;
++	static bool RbHeapChainOk(uint32 heap, uint32 off, uint32 lo, uint32 hi, std::string& why)
++	{
++		uint32 b = memory_readU32(heap + off), prev = 0;
++		for (uint32 n = 0; b; n++)
++		{
++			if (n > 2000000)
++			{
++				why = fmt::format("{} chain: over 2000000 blocks (a cycle?)", off == 0x40 ? "free" : "used");
++				return false;
++			}
++			if (b < lo || b + 0x14 > hi || (b & 3))
++			{
++				why = fmt::format("{} chain: block 0x{:08x} (after 0x{:08x}) outside the heap 0x{:08x}-0x{:08x}", off == 0x40 ? "free" : "used", b, prev, lo, hi);
++				return false;
++			}
++			const uint32 back = memory_readU32(b + 8), sz = memory_readU32(b + 4);
++			if (back != prev)
++			{
++				why = fmt::format("{} chain: block 0x{:08x}'s back link 0x{:08x}, not 0x{:08x}", off == 0x40 ? "free" : "used", b, back, prev);
++				return false;
++			}
++			if (sz > hi - lo)
++			{
++				why = fmt::format("{} chain: block 0x{:08x}'s size 0x{:x}", off == 0x40 ? "free" : "used", b, sz);
++				return false;
++			}
++			prev = b;
++			b = memory_readU32(b + 0xC);
++		}
++		if (memory_readU32(heap + off + 4) != prev)
++		{
++			why = fmt::format("{} chain: tail 0x{:08x}, the last block 0x{:08x}", off == 0x40 ? "free" : "used", memory_readU32(heap + off + 4), prev);
++			return false;
++		}
++		return true;
++	}
++
++	static bool RbHeapsCheck(const char* where)
++	{
++		if (!s_rbHeapCheckOn || s_rbStopped)
++			return true;
++		s_rbHeapChecks++;
++		if (!s_rbHeapCheckBuilt)
++		{
++			// heaps made and destroyed earlier can leave a header behind: only those whole now are checked from here on
++			s_rbHeapCheckBuilt = true;
++			s_rbHeapCheckList.clear();
++			std::string list;
++			for (size_t i = 0; i < s_heapsAll.size(); i++)
++			{
++				const RbHeap& h = s_heapsAll[i];
++				bool later = false;
++				for (size_t j = i + 1; j < s_heapsAll.size(); j++)
++					later = later || s_heapsAll[j].start == h.start;
++				if (later || !RbInRegions(h.start) || !memory_isAddressRangeAccessible(h.start, 0x54) || memory_readU32(h.start) != RB_EXPH)
++					continue;
++				const uint32 lo = memory_readU32(h.start + 0x18), hi = memory_readU32(h.start + 0x1C);
++				std::string why;
++				if (lo && hi > lo && RbHeapChainOk(h.start, 0x40, lo, hi, why) && RbHeapChainOk(h.start, 0x48, lo, hi, why))
++				{
++					s_rbHeapCheckList.push_back(h);
++					list += fmt::format(" 0x{:08x}+0x{:x}", h.start, h.size);
++				}
++				else
++					Log("[rb] 0023: the heap 0x{:08x} isn't whole at the first check ({}): not checked", h.start, why);
++			}
++			Log("[rb] 0023: heaps checked around restores:{}", list);
++		}
++		for (auto& h : s_rbHeapCheckList)
++		{
++			if (memory_readU32(h.start) != RB_EXPH)
++				continue;
++			const uint32 lo = memory_readU32(h.start + 0x18), hi = memory_readU32(h.start + 0x1C);
++			std::string why;
++			bool ok = lo && hi > lo;
++			if (!ok)
++				why = fmt::format("its bounds 0x{:08x}-0x{:08x}", lo, hi);
++			if (ok && memory_readU32(h.start + 0x20))
++			{
++				ok = false;
++				why = fmt::format("its spinlock held by 0x{:08x} (count {})", memory_readU32(h.start + 0x20), memory_readU32(h.start + 0x28));
++			}
++			ok = ok && RbHeapChainOk(h.start, 0x40, lo, hi, why) && RbHeapChainOk(h.start, 0x48, lo, hi, why);
++			if (!ok)
++			{
++				s_rbSt.heapDamage++;
++				Log("[rb] HEAP DAMAGE (0023) in the heap 0x{:08x}+0x{:x} ({}, made by 0x{:08x}) {} at frame {} ({}): {}; rollbacks stop for this session",
++					h.start, h.size, RbName(h.start), h.caller, where, s_frame, s_rbRerun ? fmt::format("re-running {} .. {}", s_rbFromFrame, s_rbToFrame)
++					: std::string("live"), why);
++				if (s_csLog.is_open())
++				{
++					s_csLog << fmt::format("# [rb] HEAP DAMAGE heap 0x{:08x} {} frame {}: {}\n", h.start, where, s_frame, why);
++					s_csLog.flush();
++				}
++				s_rbStopped = true;
++				return false;
++			}
++		}
++		return true;
++	}
++
++	// 0023: during a rollback's re-run passes the scene render thread doesn't draw (its call of the scene render 0x03333A48 at
++	// 0x033021CC is skipped; it signals the draw side as usual). Run 16: the logic thread spent 14.4 ms of each rollback waiting on
++	// core0_scene_render's done event ([0x10491328], lr 0x033026F0) while it drew the re-run frames nobody sees.
++	// CEMU_SMASH4_RB_SKIP_RENDER=0: the re-run passes are drawn.
++	constexpr uint32 RB_RENDER_CALL_SITE = 0x033021CC, RB_RENDER_CALL_WORD = 0x4803187D, RB_RENDER_FN = 0x03333A48;
++	static bool s_rbSkipRenderOn = true, s_rbSkipRenderHooked = false;
++	static void HLE_RbSceneRender(PPCInterpreter_t* h)
++	{
++		if (s_rbSkipRenderOn && s_rbRerun && RbActive())
++		{
++			s_rbSt.rendersSkipped++;
++			h->instructionPointer = RB_RENDER_CALL_SITE + 4;
++			return;
++		}
++		h->spr.LR = RB_RENDER_CALL_SITE + 4;
++		h->instructionPointer = RB_RENDER_FN;
++	}
++
+ 	// 0019: after a restore, every condition variable a parked thread waits on is woken (a spurious wake-up: a condition's waiter
+ 	// checks its predicate again and waits again if it doesn't hold). A restore can change a predicate without the signal that
+ 	// goes with it (run 12: NU::CommandManager and the logic thread both waited on the cond at 0x39E40960, each for a value of
+@@ -6572,11 +6705,14 @@ namespace Smash4Probe
+ 			RbCheckPrepare(p0, P);
+ 		const sint64 t1 = NowNs();
+ 		uint64 pages = 0;
++		if (!RbHeapsCheck("before a restore"))        // 0023
++			return false;
+ 		RbKtBegin();                                  // 0021
+ 		RbGpuDrain();                                 // 0018
+ 		RbRestore(p0, P, pages);
+ 		RbGpuFlushRestored();                         // 0018
+ 		RbWakeParkedConds();                          // 0019
++		RbHeapsCheck("after a restore");              // 0023
+ 		const sint64 t2 = NowNs();
+ 		RbWatchNote("restored");
+ 		RbSndOnRestore(p0);                           // 0017: the sound references taken / dropped after the save point
+@@ -6637,6 +6773,7 @@ namespace Smash4Probe
+ 	static void RbFinish(PPCInterpreter_t* hCPU)
+ 	{
+ 		const uint64 p0 = s_rbFromFrame, K = s_rbToFrame;
++		RbHeapsCheck("after the batch's re-run passes"); // 0023
+ 		s_rbRerun = false;
+ 		RbSndEndBatch(K);                             // 0018
+ 		// effects the previous run made that no re-run request matched (a misprediction's): killed
+@@ -7230,7 +7367,7 @@ namespace Smash4Probe
+ 			"(of them releases {}, the effect library's deferred frees {}; made {}, dropped by a restore {}, leaked {}), releases skipped on dead "
+ 			"entries {}; display-list heap blocks left "
+ 			"out {}; a rollback's host time (restore to check) by thread: the logic thread {:.3f} ms avg (its re-run steps {:.3f}), the parked "
+-			"render threads {:.3f}, others {:.3f}",
++			"render threads {:.3f}, others {:.3f}; heap checks {}, damage found {}; re-run passes' scene renders skipped {}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+ 			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
+ 			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
+@@ -7241,7 +7378,7 @@ namespace Smash4Probe
+ 			s.sndStale, s.sndStarts, s.sndReused, s.sndReusedFree, s.sndStartedAgain,
+ 			s.gpuDrains, ms(s.gpuDrainNs, s.rollbacks), s.gpuDrainMaxNs / 1e6, s.gpuDrainTimeouts, s.gpuFlushRanges, s.presentsSkipped, s.vsyncSkipped, s.parksAttrib, s.condWakes, s.dlBadCalls,
+ 			s.tdHeld, s.tdReleases, s.tdDeferredFrees, s.tdApplied, s.tdUndone, s.tdDropped, s.tdGuarded, s.dlBlocks, ms(s.ktLogicNs, s.rollbacks),
+-			ms(s.rerunNs, s.rollbacks), ms(s.ktRenderNs, s.rollbacks), ms(s.ktOtherNs, s.rollbacks));
++			ms(s.rerunNs, s.rollbacks), ms(s.ktRenderNs, s.rollbacks), ms(s.ktOtherNs, s.rollbacks), s_rbHeapChecks, s.heapDamage, s.rendersSkipped);
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+ 		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
+@@ -7254,7 +7391,7 @@ namespace Smash4Probe
+ 		a.sndStale += s.sndStale; a.sndStarts += s.sndStarts; a.sndReused += s.sndReused; a.sndReusedFree += s.sndReusedFree; a.sndStartedAgain += s.sndStartedAgain;
+ 		a.gpuDrains += s.gpuDrains; a.gpuDrainTimeouts += s.gpuDrainTimeouts; a.gpuFlushRanges += s.gpuFlushRanges; a.gpuDrainNs += s.gpuDrainNs;
+ 		a.gpuDrainMaxNs = std::max(a.gpuDrainMaxNs, s.gpuDrainMaxNs); a.presentsSkipped += s.presentsSkipped; a.vsyncSkipped += s.vsyncSkipped; a.parksAttrib += s.parksAttrib; a.condWakes += s.condWakes; a.dlBadCalls += s.dlBadCalls;
+-		a.tdHeld += s.tdHeld; a.tdApplied += s.tdApplied; a.tdUndone += s.tdUndone; a.tdDropped += s.tdDropped; a.tdGuarded += s.tdGuarded; a.tdReleases += s.tdReleases; a.tdDeferredFrees += s.tdDeferredFrees;
++		a.tdHeld += s.tdHeld; a.tdApplied += s.tdApplied; a.tdUndone += s.tdUndone; a.tdDropped += s.tdDropped; a.tdGuarded += s.tdGuarded; a.tdReleases += s.tdReleases; a.tdDeferredFrees += s.tdDeferredFrees; a.heapDamage += s.heapDamage; a.rendersSkipped += s.rendersSkipped;
+ 		a.dlBlocks += s.dlBlocks; a.ktLogicNs += s.ktLogicNs; a.ktRenderNs += s.ktRenderNs; a.ktOtherNs += s.ktOtherNs;
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
+ 		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;
+@@ -7316,6 +7453,8 @@ namespace Smash4Probe
+ 		s_rbSndBadLogged = 0;
+ 		s_rbTdHeld.clear();                           // 0020
+ 		s_rbTdTag = 0;
++		s_rbHeapCheckBuilt = false;                   // 0023
++		s_rbHeapCheckList.clear();
+ 		s_rbSndUndo.clear();                          // 0018
+ 		s_rbSndFrames.clear();
+ 		s_rbSndNew.clear();
+@@ -7557,6 +7696,8 @@ namespace Smash4Probe
+ 		s_rbSkipPresentOn = !Setting("CEMU_SMASH4_RB_SKIP_PRESENT") || SettingOn("CEMU_SMASH4_RB_SKIP_PRESENT");
+ 		s_rbCondWakeOn = !Setting("CEMU_SMASH4_RB_COND_WAKE") || SettingOn("CEMU_SMASH4_RB_COND_WAKE"); // 0019
+ 		s_rbDlBlocksOn = !Setting("CEMU_SMASH4_RB_DL_BLOCKS") || SettingOn("CEMU_SMASH4_RB_DL_BLOCKS"); // 0021
++		s_rbHeapCheckOn = !Setting("CEMU_SMASH4_RB_HEAP_CHECK") || SettingOn("CEMU_SMASH4_RB_HEAP_CHECK"); // 0023
++		s_rbSkipRenderOn = !Setting("CEMU_SMASH4_RB_SKIP_RENDER") || SettingOn("CEMU_SMASH4_RB_SKIP_RENDER");
+ 		s_rbTraceAt = 0;                              // 0014: the live step only on request
+ 		if (ParseEnv("CEMU_SMASH4_RB_TRACE_AT", v))
+ 			s_rbTraceAt = v;
+@@ -7634,6 +7775,10 @@ namespace Smash4Probe
+ 			s_rbSndStartHooked = sndSites == RB_SND_NSITES;
+ 		}
+ 		Log("[rb] sound starts (0022): {} of {} start paths hooked", sndSites, RB_SND_NSITES);
++		// 0023: the scene render thread's draw, skipped in re-run passes
++		s_rbSkipRenderHooked = s_rbSkipRenderOn && HookExact(RB_RENDER_CALL_SITE, RB_RENDER_CALL_WORD, "rbSceneRender", "rollback: the scene render thread's draw");
++		Log("[rb] 0023: re-run passes' scene renders {}; heaps {}", s_rbSkipRenderHooked ? "skipped" : s_rbSkipRenderOn ? "drawn (the call isn't the expected code)"
++			: "drawn (CEMU_SMASH4_RB_SKIP_RENDER=0)", s_rbHeapCheckOn ? "checked around restores" : "not checked (CEMU_SMASH4_RB_HEAP_CHECK=0)");
+ 		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}; traced re-run passes {}",
+ 			RB_RENDER_START, RB_RENDER_END, s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out",
+ 			s_rbGpuDrainOn ? "drained" : "not waited for (CEMU_SMASH4_RB_GPU_DRAIN=0)",
+@@ -7950,6 +8095,7 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbSndAttach", HLE_RbSndAttach);
+ 		osLib_addFunction("smash4probe", "rbSndValid", HLE_RbSndValid);
+ 		RbSndRegister(std::make_index_sequence<RB_SND_NSITES>{}); // 0018 / 0022
++		osLib_addFunction("smash4probe", "rbSceneRender", HLE_RbSceneRender); // 0023
+ 		osLib_addFunction("smash4probe", "rbTeardown", HLE_RbTeardown); // 0020
+ 		RbTdRegister(std::make_index_sequence<RB_TDV_N>{});       // 0021
+ 		osLib_addFunction("smash4probe", "rbTdGuard0", HLE_RbTeardownGuard<0>);

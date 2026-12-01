@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0022 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0023 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -1124,6 +1124,54 @@ static void TestTeardown()
 	s_logicThread = 0;
 }
 
+// 0023: an expanded heap in the snapshot walked (whole: passes; a broken back link: damage, rollbacks stop); the scene render
+// skipped only in re-run passes
+static void TestHeapCheckAndRender()
+{
+	Setup(false);
+	s_rbMode = RB_SYNC;
+	s_rbStopped = false;
+	s_rbSt = RbStats();
+	const uint32 H = A + 0x2000, b1 = A + 0x2100, b2 = A + 0x2200;
+	memset(memory_base + H, 0, 0x400);
+	memory_writeU32(H, RB_EXPH);
+	memory_writeU32(H + 0x18, A + 0x2054);
+	memory_writeU32(H + 0x1C, A + 0x3000);
+	memory_writeU32(H + 0x48, b1);                       // used chain b1 -> b2
+	memory_writeU32(H + 0x4C, b2);
+	memory_writeU32(b1 + 4, 0x80);
+	memory_writeU32(b1 + 0xC, b2);
+	memory_writeU32(b2 + 4, 0x80);
+	memory_writeU32(b2 + 8, b1);
+	s_heapsAll.clear();
+	s_heapsAll.push_back({ H, 0x1000, 0x04A49AC4 });
+	s_rbHeapCheckBuilt = false;
+	CHECK(RbHeapsCheck("test") && s_rbHeapCheckList.size() == 1 && !s_rbStopped);
+	memory_writeU32(H + 0x20, 0x20100000);               // its spinlock held
+	CHECK(!RbHeapsCheck("test") && s_rbStopped && s_rbSt.heapDamage == 1);
+	memory_writeU32(H + 0x20, 0);
+	s_rbStopped = false;
+	memory_writeU32(b2 + 8, b2);                         // a broken back link
+	CHECK(!RbHeapsCheck("test") && s_rbStopped && s_rbSt.heapDamage == 2);
+	s_rbStopped = false;
+	memory_writeU32(b2 + 8, b1);
+	memory_writeU32(b2 + 0xC, b1);                       // a cycle
+	CHECK(!RbHeapsCheck("test") && s_rbSt.heapDamage == 3);
+	s_rbStopped = false;
+	s_heapsAll.clear();
+	s_rbHeapCheckList.clear();
+	s_rbHeapCheckBuilt = false;
+	// the scene render
+	PPCInterpreter_t cpu{};
+	s_rbRerun = true;
+	HLE_RbSceneRender(&cpu);
+	CHECK(cpu.instructionPointer == RB_RENDER_CALL_SITE + 4 && s_rbSt.rendersSkipped == 1);
+	s_rbRerun = false;
+	HLE_RbSceneRender(&cpu);
+	CHECK(cpu.instructionPointer == RB_RENDER_FN && cpu.spr.LR == RB_RENDER_CALL_SITE + 4);
+	s_rbMode = RB_OFF;
+}
+
 static void TestPads()
 {
 	RbPad a{}, b{};
@@ -1157,6 +1205,7 @@ int main()
 	TestGpuAndPresent();
 	TestCondWakeAndDl();
 	TestTeardown();
+	TestHeapCheckAndRender();
 	TestPads();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

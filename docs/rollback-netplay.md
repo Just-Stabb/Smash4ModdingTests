@@ -2031,6 +2031,33 @@ Details: `cemu/README.md`, "Deferred frees, all sound starts, waits (0022)".
 - **Built** with MSVC on Actions: run 46707876212 (commit 9953b57; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 16** (`docs/rollback-phase2.md`): P21 (every 4th frame) and P22 (every frame).
 
+### Phase 2 results: run 16, P21 (2026-12-01)
+
+The 0022 build (Actions run 46707876212). P21: a rollback every 4th frame; P22 wasn't run.
+- **553 rollbacks** with no G mismatch; all 16 held sites and all 9 sound start paths hooked; the three deferred-free lists are in the
+  eft region (`0x47E00080`, `0x47E00D00`, `0x47E01980`, 0xC00 bytes each). Fewer effects stayed near the start; the sound was about
+  the same.
+- **A freeze at frame 2463**, after the batch 2458 .. 2459 (restore at 2460, 585 pages): the logic thread running at a Cemu export
+  stub (pc `0x00E0934C`), lr `0x032F2014`, callers `0x04A5BF80 0x04A55BA4 0x04A55F78 0x0334DC34 0x032F0234 ...`: an effect being made
+  (`0x032F0234` -> `0x0334D8D8` -> `0x04A55BF0` ...) allocates through the effect library (`0x04A58AE0`: `[0x1045581C]`'s slot `+0x14`
+  -> `0x032F1FE0`, which calls its heap's slot `+0x1C`) and never comes back: the heap's lists (or lock) were already broken.
+- **Where a rollback's time goes**: 0022's wait log puts the logic thread on queue `0x10491328` (core0_scene_render's done event)
+  from lr `0x033026F0` for about 2,150 ms in 149 waits per 600 frames: 14.4 ms a rollback, waiting for the scene to be drawn.
+- **Sound**: 600 starts per 600 frames, 298 re-run starts given the first run's voice, none made again; quick repeats are still heard,
+  so they don't come from new starts.
+- One "Detected error in GPU command buffer" at `0x13651A00` (block `0x13650F00`), 10 s before the freeze.
+
+### Phase 2, after run 16: scene renders skipped, heaps checked (patch 0023, 2026-12-01)
+
+Details: `cemu/README.md`, "Scene renders skipped, heaps checked (0023)".
+- **Re-run passes aren't drawn**: the scene render thread skips its draw in them (they were never shown since 0018), which should
+  take the 14 ms wait out of each rollback.
+- **The snapshot's heaps are walked** around every restore and held operation, so the next freeze of this kind names the heap, the
+  frame and the step where its lists first went wrong (and rollbacks stop there instead of the game freezing later).
+- Not done: the freeze's cause itself (what breaks the heap), the sounds' quick repeats (not new starts: something else the re-run
+  passes send to the sound system), the effects that stay, the display-list errors.
+- **Run 17** (`docs/rollback-phase2.md`): P23 (every 4th frame) and P24 (every frame).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
