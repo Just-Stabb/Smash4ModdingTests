@@ -2242,6 +2242,7 @@ Details: `cemu/README.md`, "Handles by their words, waits by the state (0031)".
   byte, so every re-run sound start made a new voice until the pool ran out).
 - **The vsync / flip waits follow the current state again**; only the present follows the pass that kicked the render (0030), so
   the live frame is drawn and presented without the batch waiting for its display slot.
+- **Built** with MSVC on Actions: run 46759929608 (commit 6856939; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 25** (`docs/rollback-phase2.md`): P42 (every 4th frame) and P43 (every frame).
 
 ## Risks (known now)

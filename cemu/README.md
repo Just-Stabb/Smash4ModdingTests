@@ -1340,7 +1340,8 @@ Checked here: 0001 - 0031 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 249 of 249 sites;
 `cemu/tests/rollback_store_test.cpp` (0031: a handle with its flag byte left out tracked, with its object word left out not; a
 re-run start given its first run's voice and none made again; a live kick's render presented but its vsync wait skipped during a
-batch; a re-run kick's render skipped) passes, also with AddressSanitizer and UBSan. Not built yet.
+batch; a re-run kick's render skipped) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46759929608
+(commit 6856939; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 25 (`docs/rollback-phase2.md`, P42 / P43).
 
 ## Updating the base
 
