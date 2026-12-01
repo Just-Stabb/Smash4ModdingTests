@@ -1030,7 +1030,8 @@ Checked here: 0001 - 0021 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 211 of 211 sites (0021's: the 15
 releases, the base destructor's call of the teardown, NU's display list call) in the vanilla executable and `exe_v46z_gkb21_cem16`;
 `cemu/tests/rollback_store_test.cpp` (0021: a release held with its slot, dropped by a restore, made outside rollbacks; the time
-split by thread kind) passes, also with AddressSanitizer and UBSan; `rollback_report_test.py` (21 tests: KT lines). Not built yet.
+split by thread kind) passes, also with AddressSanitizer and UBSan; `rollback_report_test.py` (21 tests: KT lines). **Built** with MSVC on Actions: run 46638084785 (commit 7ce8532; every
+step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 15 (`docs/rollback-phase2.md`, P19 / P20).
 
 ## Updating the base
 

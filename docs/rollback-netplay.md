@@ -1998,6 +1998,7 @@ Details: `cemu/README.md`, "Destructor releases held, display-list blocks, rollb
   command manager.
 - **KT lines** split each rollback's 15 ms by guest thread, for the next step on speed (real netplay needs 2 - 7 frame rollbacks in
   16.7 ms).
+- **Built** with MSVC on Actions: run 46638084785 (commit 7ce8532; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 15** (`docs/rollback-phase2.md`): P19 with a rollback every 4th frame (`CEMU_SMASH4_RB_EVERY=4`, full speed: to judge effects
   and the picture), then P20 with one every frame.
 
