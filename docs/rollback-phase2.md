@@ -859,3 +859,34 @@ and `P41_bisect_present_all.bat` come with it (or unzip `Phase2_run24_bat_files.
 **What it decides:**
 - Whether going back every frame shows the match smoothly at normal speed.
 - What the effect library still holds while effects stay (the logs).
+
+## Results: run 24 (P39), 2026-12-01
+
+The replays stayed exact, but the sound died at about 40 seconds, the game froze after the time-out, and going back got slow
+again. Two older mistakes showed up together: the build had stopped recognising most of the fighters' sounds when replaying, so
+every replay started its sounds anew until there were none left; and the previous build made each step back wait for the screen
+while it drew the newest frame.
+
+The new build (patch 0031) recognises the replayed sounds again, and draws the newest frame without making the step back wait for it.
+
+## Run 25: P42 and P43 (the same test at full speed, then every frame)
+
+The same as before, two sessions of about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0031-smash4-rollback-handle-words-wait-state.patch` too. The files
+`P42_sync_every4.bat` and `P43_sync.bat` come with it (or unzip `Phase2_run25_bat_files.zip` into the folder with the new `Cemu.exe`).
+Keep `P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P42_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Listen**: does the sound last the whole match, sounds once
+   each? Let it play through the results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P43_sync.bat` and do the same match again (every frame): **say whether you see the match, how smooth it looks, the
+   speed, and the sound**.
+3. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump. **If it freezes for more than a
+   minute:** close Cemu (Task Manager if needed). Then go on with the next step.
+
+**Send back:** every `P42_` and `P43_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in both.
+
+**What it decides:**
+- Whether the sound lasts and the game gets back to the menus, at every 4th frame and every frame.
+- Whether going back every frame shows the match smoothly at normal speed.

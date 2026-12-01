@@ -2226,6 +2226,24 @@ Details: `cemu/README.md`, "Presents follow the kicking pass (0030)".
 - **Run 24** (`docs/rollback-phase2.md`): P39 (every 4th frame), P40 (every frame), and P41 (every frame with every pass drawn and
   presented) if P40 still shows almost nothing.
 
+### Phase 2 results: run 24, P39 (2026-12-01)
+
+The 0030 build (Actions run 46755588354). P39 (every 4th frame): 891 rollbacks, no G mismatch; the audio stopped at about 40 s;
+the game froze after the time-out (watchdog at frame 3948: the logic thread in `OSSleepTicks`, lr `0x033FCC04`); effects not fixed,
+the ones that went away looked choppier. Each rollback took 33.6 ms wall, 24.2 with no guest thread: the logic thread waited on NU's
+command manager handshake (cond `0x39E40960`, about 14 ms a rollback) and on the scene render's done event (about 12.5 ms). The
+sound lines: no re-run start given its first run's voice, 298 made again per 600 frames (as in run 23's P35, under 0029). P40
+wasn't run.
+
+### Phase 2, after run 24: handles by their words, waits by the state (patch 0031, 2026-12-01)
+
+Details: `cemu/README.md`, "Handles by their words, waits by the state (0031)".
+- **Sound handles are tracked when their object and generation words go back** (0027 untracked most of them over a left-out flag
+  byte, so every re-run sound start made a new voice until the pool ran out).
+- **The vsync / flip waits follow the current state again**; only the present follows the pass that kicked the render (0030), so
+  the live frame is drawn and presented without the batch waiting for its display slot.
+- **Run 25** (`docs/rollback-phase2.md`): P42 (every 4th frame) and P43 (every frame).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

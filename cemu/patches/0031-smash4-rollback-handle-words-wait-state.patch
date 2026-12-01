@@ -1,0 +1,42 @@
+Smash 4 rollback phase 2, after run 24: sound handles tracked by their object and generation words, vsync / flip waits by the
+current state again; applied after 0001-0030 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 24's P39 (every 4th frame): the
+audio died at 40 s and the game froze after the time-out; each rollback took 33.6 ms. The session lines (P35's under 0029 too) said
+"sound starts 600 (in re-runs: given the first run's voice 0, made again 298)": 0027 untracked every handle whose 0x10 bytes
+overlap a left-out range, and the flag byte at +0xC, which the sound thread writes too, is left out on most fighters' handles, so
+no re-run start found its first run's voice; in P39 the voices ran out. And 0030 made the vsync / flip waits off the logic thread
+follow the kicking pass too: the live frame's render, now drawn during the batch, waited for the display there (12.5 ms on the
+scene render's done event, 14 ms on NU's command manager handshake) before the batch's first re-run pass could go on. Now:
+- a sound handle is tracked when its object and generation words (+0, +4) are restored, whatever the flag byte;
+- only the present follows the pass that kicked the render (0030); the vsync / flip waits follow the current state on every thread,
+  so the live frame's render presents but doesn't wait for the display during a batch (0028's wait at the batch's end paces it).
+cemu/README.md "Handles by their words, waits by the state (0031)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index c96f7ca..e5631fe 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -5902,7 +5902,11 @@ namespace Smash4Probe
+ 			return false;
+ 		RbExMerge();
+ 		auto it = std::upper_bound(s_rbExM.begin(), s_rbExM.end(), hd, [](uint32 a, const std::pair<uint32, uint32>& r) { return a < r.second; });
+-		return it == s_rbExM.end() || it->first >= hd + 0x10;
++		// 0031: only the object and generation words (+0, +4) count. 0027 asked for all 0x10 bytes, and the flag byte at +0xC, which
++		// the sound thread writes too, is left out on most fighters' handles: from run 21 on most handles went untracked, so no
++		// re-run start found its first run's voice (P35 / P39: "given the first run's voice 0, made again 298") and run 24's voices
++		// ran out at 40 s
++		return it == s_rbExM.end() || it->first >= hd + 8;
+ 	}
+ 
+ 	// at a save point k: decrements nothing can roll back past any more are applied
+@@ -6321,7 +6325,10 @@ namespace Smash4Probe
+ 
+ 	bool SkipPresent(uint32 kind)
+ 	{
+-		const bool rerun = RbRerunForThisThread();
++		// 0031: only the present (kind 0) follows the kicking pass; the vsync / flip waits (1, 2) follow the current state on every
++		// thread again, as before 0030. Run 24: with the live frame's render no longer skipped, its vsync wait (and NU's command
++		// manager's) ran inside each batch, and every rollback waited 26 ms for them before its first re-run pass could go on
++		const bool rerun = kind == 0 ? RbRerunForThisThread() : s_rbRerun;
+ 		if (kind == 0 && s_rbSession && (!rerun || !s_rbSkipPresentOn))
+ 			s_rbFpsPresents++;                        // 0028: a present that reaches the screen
+ 		if (!s_rbSkipPresentOn || !rerun || !RbActive())

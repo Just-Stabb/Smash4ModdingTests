@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0030 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0031 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -789,6 +789,16 @@ static void TestSoundHandles()
 	// 0027: a refcount already 0 isn't decremented again
 	RbSndDec(obj2);
 	CHECK(memory_readU32(obj2 + 0x18) == 0 && s_rbSt.sndDecRefused == 1);
+	// 0031: a handle whose flag byte (+0xC) is left out (the sound thread writes it) is still tracked: only +0 / +4 count
+	RbAddEx(hd + 0xC, hd + 0x10, RBX_SHARED);
+	RbExMerge();
+	CHECK(RbSndHandleRestored(hd));
+	RbAddEx(hd, hd + 4, RBX_SHARED);                     // its object word left out: not
+	RbExMerge();
+	CHECK(!RbSndHandleRestored(hd));
+	s_rbEx.erase(s_rbEx.end() - 2, s_rbEx.end());
+	s_rbExDirty = true;
+	RbExMerge();
 	// 0027: a handle the snapshot leaves out (outside the regions, or in a left-out range): its release runs as without rollbacks
 	const uint32 hdOut = 0x22001000;
 	memory_writeU32(obj + 0x18, 1);
@@ -881,6 +891,7 @@ static void TestSoundStarts()
 	RbSndSetKey(40);                                     // frame 20's scene-step hook
 	start(hd, desc);
 	CHECK(cpu.instructionPointer == RB_SND_CREATE_SITE[0] + 4 && cpu.gpr[3] == 0 && memory_readU32(out) == obj && s_rbSt.sndReused == 1);
+	CHECK(s_rbSt.sndStartedAgain == 0);                 // 0031: a re-run start the first run made isn't made again
 	CHECK(s_rbSndUndo.empty() && memory_readU32(obj + 0x18) == 1);
 	attach(obj);
 	CHECK(memory_readU32(obj + 0x18) == 2 && memory_readU32(hd) == obj);
@@ -1376,8 +1387,15 @@ int main()
 		s_rbRerun = true;                                // a batch runs while the live frame renders
 		s_rbFpsPresents = 0;
 		CHECK(!SkipPresent(0) && s_rbFpsPresents == 1);  // the live frame's present goes through
+		CHECK(SkipPresent(1));                           // 0031: but its vsync wait is skipped while the batch runs
 		HLE_RbRenderKick(&kc);                           // a re-run pass kicks
 		CHECK(s_rbKickRerun && SkipPresent(0));
+		{
+			PPCInterpreter_t rc{};                       // 0031: a re-run kick's render is skipped
+			const uint64 before = s_rbSt.rendersSkipped;
+			HLE_RbSceneRender(&rc);
+			CHECK(rc.instructionPointer == RB_RENDER_CALL_SITE + 4 && s_rbSt.rendersSkipped == before + 1);
+		}
 		s_logicThread = 0;
 		s_rbRerun = false;
 		s_rbKickRerun = false;
