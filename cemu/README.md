@@ -1080,7 +1080,8 @@ Checked here: 0001 - 0022 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 228 of 228 sites (0022's: the seven
 start paths' maker calls and attaches, the deferred free) in the vanilla executable and `exe_v46z_gkb21_cem16`;
 `cemu/tests/rollback_store_test.cpp` (0022: starts keyed by the step and after it, a start whose voice comes back in r3, the deferred
-free held, a wait summed) passes, also with AddressSanitizer and UBSan. Not built yet.
+free held, a wait summed) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46707876212 (commit
+9953b57; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 16 (`docs/rollback-phase2.md`, P21 / P22).
 
 ## Updating the base
 

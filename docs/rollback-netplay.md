@@ -2028,6 +2028,7 @@ Details: `cemu/README.md`, "Deferred frees, all sound starts, waits (0022)".
 - Not done: the effects that stay (the requests match, so it's the drawing side: the next step is to find what draws them); the
   display-list errors (a list address in NU's live queue whose memory the re-run's draw side reuses: the arena's offset goes back
   with the snapshot, the queue doesn't).
+- **Built** with MSVC on Actions: run 46707876212 (commit 9953b57; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 16** (`docs/rollback-phase2.md`): P21 (every 4th frame) and P22 (every frame).
 
 ## Risks (known now)
