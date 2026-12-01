@@ -83,7 +83,12 @@ def layout(base, reg=None):
     from . import stage_gimmicks as SG
     gsize = SG.size_for(reg)
     out['stage_gimmicks'] = (at + msize, at + msize + gsize)
-    out['kinds'] = (at + msize + gsize, base + MAX_SPACE)
+    # (2.11) the stage clones' enemies (stage_enemies.py): empty without enemy spawns, so a project without them lays
+    # out as 2.10 did
+    from . import stage_enemies as SE
+    esize2 = SE.size_for(reg)
+    out['stage_enemies'] = (at + msize + gsize, at + msize + gsize + esize2)
+    out['kinds'] = (at + msize + gsize + esize2, base + MAX_SPACE)
     return out
 
 
@@ -226,7 +231,8 @@ def check_sites(path):
             out.append(str(e))
         from . import stage_motion as SM
         from . import stage_gimmicks as SG
-        for part in (SM, SG):
+        from . import stage_enemies as SE
+        for part in (SM, SG, SE):
             try:
                 part.check(img.w)
             except AssertionError as e:
@@ -432,6 +438,10 @@ def generate(view, base, reg):
             # (2.6) the stage file's ladders, springs, water and damage floors in game on the stage clones
             from . import stage_gimmicks as SG
             add('stage gimmicks', SG.build(rv.r32, reg['stages'], *lay['stage_gimmicks'])[0])
+            # (2.11) the stage files' enemy spawns (their table made from the project's stage files: attach)
+            from . import stage_enemies as SE
+            if SE.size_for(reg):
+                add('stage enemies', SE.build(rv.r32, reg['stages'], *lay['stage_enemies'])[0])
     finally:
         ppcasm.GAME_REFS = None
         K.Image.text_end = te

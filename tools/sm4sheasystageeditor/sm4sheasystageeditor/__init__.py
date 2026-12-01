@@ -13,5 +13,8 @@ the hazards' shapes and paths, background layers behind the stage, readable labe
 fixes: draw ranges as the game's render layers, states one at a time, helpers and event overlays, bound collision at
 frame 0; 1.13: imported models' skeletons and animation clips as their .omo, the selection's outline, box selection,
 attaching objects to a model, a rotation sphere, depth picking across layers, 75m's ladders, Donkey Kong and lifts where
-its code puts them)."""
-VERSION = "1.13.0"
+its code puts them; 1.14: on Sm4shCloneTool 2.11, a game stage's parts moved, shown and copied as its own code does it
+(its code run in an emulator on the user's own executable: a preview track the timeline plays, cached), enemy spawns
+that the game's own enemy manager makes on the stage clones, gimmick looks: a stage's ladder, spring, water or conveyor
+model fitted to the gimmick)."""
+VERSION = "1.14.0"

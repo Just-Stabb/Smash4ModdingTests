@@ -798,3 +798,127 @@ def spin_int(lo, hi, v):
 
 __all__ = ['ProjectDialog', 'StagePicker', 'ImportDialog', 'CopyPartsDialog', 'NewCloneDialog', 'ShortcutsDialog',
            'LogDialog', 'DamageFloorsDialog', 'QDoubleSpinBox']
+
+
+class GimmickPresetDialog(Dialog):
+    """(1.14) Stage > Add gimmick > Ladder / Spring / Water / Conveyor: the look. "No model (gimmick only)" first and
+    chosen; then the stages that have one (presets.py), each previewed fitted to the gimmick's rectangle (the box
+    drawn over it), greyed when its stage isn't in the game data folder"""
+
+    def __init__(self, parent, what, rect, data):
+        super().__init__(parent)
+        from .. import presets as PS
+        from .preview import PartPreview
+        self.setWindowTitle('Add a %s: its look' % what)
+        self.what, self.rect, self.data = what, tuple(float(v) for v in rect), data
+        self.srcs = {}
+        outer = QVBoxLayout(self)
+        hint = QLabel('The %s works the same with any look. A look copies that stage\'s model (its textures and '
+                      'animation) from your game data folder, fits it to the %s and attaches the %s to it (moved, '
+                      'turned and deleted with it).' % (what, what, what))
+        hint.setWordWrap(True)
+        hint.setObjectName('hint')
+        outer.addWidget(hint)
+        self.split = QSplitter(Qt.Horizontal)
+        self.list = QListWidget()
+        self.list.setAccessibleName('Looks')
+        it = QListWidgetItem(PS.NONE_TITLE)
+        it.setData(Qt.UserRole, PS.NONE)
+        it.setToolTip('The %s alone, with no model: as Stage > Add gimmick made it before 1.14' % what)
+        self.list.addItem(it)
+        for p in PS.of(what):
+            it = QListWidgetItem(p.title)
+            it.setData(Qt.UserRole, p.key)
+            ok = PS.available(data, p)
+            it.setToolTip(PS.describe(p) if ok else 'needs stage/%s/%s/model/%s in the game data folder' % (
+                p.form, p.stage, p.folder))
+            if not ok:
+                it.setFlags(it.flags() & ~Qt.ItemIsEnabled)
+            self.list.addItem(it)
+        self.list.setCurrentRow(0)
+        self.split.addWidget(self.list)
+        pg = QGroupBox('Preview (fitted to the %s: %.0f x %.0f)' % (what, self.rect[1] - self.rect[0],
+                                                                   self.rect[3] - self.rect[2]))
+        pv = QVBoxLayout(pg)
+        view = getattr(parent, 'view', None)
+        self.preview = PartPreview(self, game_view=lambda: bool(getattr(view, 'game_view', False)))
+        self.preview.cols.setText('Box')
+        self.preview.cols.setToolTip('Draw the %s\'s rectangle over the model' % what)
+        self.preview._collision = self._box
+        pv.addWidget(self.preview)
+        self.split.addWidget(pg)
+        self.split.setStretchFactor(0, 2)
+        self.split.setStretchFactor(1, 3)
+        outer.addWidget(self.split, 1)
+        self.info = QLabel('')
+        self.info.setWordWrap(True)
+        self.info.setObjectName('hint')
+        outer.addWidget(self.info)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText('Add the %s' % what)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        outer.addWidget(bb)
+        self.list.currentItemChanged.connect(self._show)
+        self._show(self.list.currentItem())
+
+    def choice(self):
+        it = self.list.currentItem()
+        return it.data(Qt.UserRole) if it is not None else None
+
+    def _show(self, it, _prev=None):
+        from .. import presets as PS
+        from .. import stage as ST2
+        key = it.data(Qt.UserRole) if it is not None else None
+        p = PS.BY_KEY.get(key)
+        if p is None:
+            self.preview.show_part(None, None, None)
+            self.preview.pic.setText('%s: the %s alone (drawn in the viewport as its rectangle)' % (PS.NONE_TITLE,
+                                                                                                  self.what))
+            self.info.setText('')
+            return
+        try:
+            src = self.srcs.get(p.key)
+            if src is None:
+                full = PS.load_source(self.data, p)
+                part, _m = PS.fitted_copy(full.parts[p.folder], self.rect, p.fit)
+                src = ST2.StageDoc()
+                src.folder, src.name, src.form, src.files, src.lvd = full.folder, full.name, full.form, \
+                    full.files, full.lvd
+                src.parts = {p.folder: part}
+                from .preview import TEX_ONLY
+                for n, q in full.parts.items():         # textures kept in another part's .nut (mini_doc's rule)
+                    if n != p.folder and q.files.get('model.nut'):
+                        src.parts[TEX_ONLY + n] = ST2.Part(TEX_ONLY + n, {'model.nut': q.files['model.nut']})
+                self.srcs[p.key] = src
+                self.info.setText(PS.describe(p, self.rect, full.parts[p.folder]))
+            else:
+                self.info.setText(PS.describe(p))
+            self.preview.show_part(src, 'preset:' + p.key, p.folder)
+        except Exception as e:      # noqa: BLE001
+            self.info.setText('%s: %s' % (p.title, e))
+
+    def _box(self, q, mvp, _frame):
+        """the gimmick's rectangle over the picture"""
+        import numpy as np
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QColor, QPainter, QPen
+        l, r, b, t = self.rect
+        p = QPainter(q)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(QColor(255, 143, 208), 2))
+        w, h = q.width(), q.height()
+        qs = []
+        for x, y in ((l, b), (r, b), (r, t), (l, t), (l, b)):
+            v = mvp @ np.array([x, y, 0.0, 1.0])
+            if v[3] <= 0:
+                p.end()
+                return
+            qs.append(QPointF((v[0] / v[3] + 1) * w / 2, (1 - v[1] / v[3]) * h / 2))
+        for a, c in zip(qs, qs[1:]):
+            p.drawLine(a, c)
+        p.end()
+
+    def done(self, r):
+        self.preview.close_worker()
+        super().done(r)

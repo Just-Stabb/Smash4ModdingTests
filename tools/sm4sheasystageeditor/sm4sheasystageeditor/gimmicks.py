@@ -425,6 +425,10 @@ def hazard(k, e):
             return 'hazard settings'
         if t[0] == 'LGC':                                                    # (1.11) the logic's program
             return LOGIC
+        if t[0] == 'ENM' and e.type == 4:                                    # (1.14) an enemy spawn
+            return ENEMY
+        if t[0] == 'ENS' and e.type == 4:
+            return ENEMY_SETTINGS
         if t[0] == 'TWV' and e.type == 4:                                    # (1.10)
             return TORNADO
         if t[0] in ('TWA', 'TWB') and e.type == 4:
@@ -441,7 +445,92 @@ def hazard_name(e):
 def settings_point(k, e):
     """a point that holds values, not a place (the damage floors', a spring's power): not drawn in the viewport"""
     return hazard(k, e) in ('spring power', 'floor settings', 'hazard settings', 'hurting damage shapes',
-                            'damage shapes taking hits', TRIGGER_PLATFORM, ANIM_SETTINGS, TORNADO, LOGIC)
+                            'damage shapes taking hits', TRIGGER_PLATFORM, ANIM_SETTINGS, TORNADO, LOGIC,
+                            ENEMY_SETTINGS)
+
+
+# ---------------------------------------------------------------- (1.14) enemies (Sm4shCloneTool 2.11)
+ENEMY, ENEMY_SETTINGS = 'enemy spawn', 'enemy settings'
+ENEMY_FIELDS = [('interval', 'frames between two of its enemies (when fewer than "at most" live)'),
+                ('most', 'at most this many of its kind alive at once (1 - 8)'),
+                ('first', 'frames from the match\'s start to its first enemy'),
+                ('facing', 'which way it faces when it appears: 1 right, -1 left')]
+
+
+def enemy_kinds():
+    """{name: (kind, category, placement, title)} (Sm4shCloneTool's stage_enemies.ENEMIES)"""
+    from sm4shclonetool import stage_enemies as SE
+    return SE.ENEMIES
+
+
+def enemy_settings(lv, e):
+    """its settings point (`_tag_ENSnnnn`), or None"""
+    t = tag_code(e)
+    want = '_tag_ENS' + t[1]
+    return next((p for p in lv.points if (p.subname or '')[:12] == want), None)
+
+
+def enemy_values(lv, e):
+    from sm4shclonetool import stage_enemies as SE
+    s = enemy_settings(lv, e)
+    d = SE.DEFAULTS
+    return {'interval': float(s.x) if s else float(d['interval']), 'most': float(s.y) if s else float(d['max']),
+            'first': float(s.z) if s else float(d['first']), 'facing': -1.0 if e.z < 0 else 1.0}
+
+
+def set_enemy_value(lv, e, f, val):
+    from sm4shclonetool import stage_enemies as SE
+    if f == 'facing':
+        e.z = -1.0 if float(val) < 0 else 0.0
+        _restart('gpt', e)
+        return
+    s = enemy_settings(lv, e)
+    if s is None:
+        n = int(tag_code(e)[1])
+        s = SE.points(n, hazard_name(e) or 'Stalfos', 0.0, 0.0)[1]
+        lv.points.append(s)
+    lim = {'interval': (1, 216000), 'most': (1, 8), 'first': (0, 216000)}[f]
+    v = float(max(lim[0], min(lim[1], int(round(float(val))))))
+    if f == 'interval':
+        s.x = v
+    elif f == 'most':
+        s.y = v
+    else:
+        s.z = v
+    _restart('gpt', s)
+
+
+def new_enemy(lv, name, x, y, n=None):
+    """(the two points of) a new enemy spawn of kind `name` at (x, y): [place, settings]"""
+    from sm4shclonetool import stage_enemies as SE
+    if name not in SE.ENEMIES:
+        raise ValueError('no enemy named %s (one of %s)' % (name, ', '.join(SE.ENEMIES)))
+    if n is None:
+        n = next_number(lv, 'ENM')
+    return SE.points(n, name, x, y)
+
+
+def enemy_problems(doc):
+    """(severity, text) of the stage's enemy spawns as Sm4shCloneTool 2.11 builds them"""
+    from sm4shclonetool import stage_enemies as SE
+    out = []
+    spawns = [e for e in doc.lvd.points if hazard('gpt', e) == ENEMY]
+    if not spawns:
+        return out
+    names = [hazard_name(e) for e in spawns]
+    bad = [n for n in names if n not in SE.ENEMIES]
+    for n in bad:
+        out.append(('error', 'enemy spawn %r: no such enemy (one of %s): rename it' % (n, ', '.join(SE.ENEMIES))))
+    cats = {SE.ENEMIES[n][1] for n in names if n in SE.ENEMIES}
+    if len(cats) > 1:
+        out.append(('error', 'the enemy spawns mix the Master Fortress minions and the stage bosses: a battle\'s enemy '
+                             'manager has one category (sm or ml); keep one kind of them'))
+    if len(spawns) > SE.MAX_SPAWNS:
+        out.append(('error', '%d enemy spawns: at most %d' % (len(spawns), SE.MAX_SPAWNS)))
+    if not getattr(doc, 'clone', None):
+        out.append(('info', 'enemy spawns work on a stage clone (Sm4shCloneTool 2.11 builds them into the executable); '
+                            'save this stage as a new clone'))
+    return out
 
 
 def new_hazard(what, x, y, n, size=None):
@@ -669,6 +758,12 @@ def label(k, e):
                             ' (%s)' % nm if nm and hz != TRIGGER_AREA else '')
     if hz == TORNADO:                                                       # (1.10)
         return 'Tornado values %d' % int(tag_code(e)[1])
+    if hz == ENEMY:                                                         # (1.14)
+        nm = hazard_name(e)
+        t = enemy_kinds().get(nm)
+        return 'Enemy %d: %s' % (int(tag_code(e)[1]), t[3] if t else nm)
+    if hz == ENEMY_SETTINGS:
+        return 'Enemy %d settings' % int(tag_code(e)[1])
     if hz == TORNADO_PATH:
         t = tag_code(e)
         return 'Tornado path %d %s' % (int(t[1]), 'start' if t[0] == 'TWA' else 'end')
@@ -738,6 +833,14 @@ def status(k, e):
                                'Its values (the Properties of a path point).' if hz == TORNADO else
                                'A segment of its path: it picks one of them at random each time it comes, and goes '
                                'back and forth along it.'))
+        if hz in (ENEMY, ENEMY_SETTINGS):                               # (1.14)
+            t = enemy_kinds().get(hazard_name(e)) if hz == ENEMY else None
+            return 'live', ('Made in game on the stage clones by Sm4shCloneTool 2.11 (the game\'s own enemy manager '
+                            'makes them: %s): %s.' % (
+                                ('category %s, %s' % ('sm (the Master Fortress minions)' if t[1] == 2 else
+                                                      'ml (the stage bosses)', 'dropped to the ground below' if t[2] == 1
+                                                      else 'where it is placed')) if t else 'its values',
+                                'an enemy spawn' if hz == ENEMY else 'its values'))
         if hz in what19:
             return 'live', ('Made in game on the stage clones by Sm4shCloneTool 2.8 (its stage animations\' events, '
                             'the game\'s own model calls): %s.' % what19[hz])
@@ -936,12 +1039,17 @@ def fields(k, e, lv=None):
     if lv is not None and hazard(k, e) == TORNADO_PATH:          # (1.10) the tornado's values
         out.append(('value', e.z))
         out += list((tornado_values(lv) or {}).items())
+    if lv is not None and hazard(k, e) == ENEMY:                 # (1.14) the enemy spawn's values
+        out = [x for x in out if x[0] != 'z'] + list(enemy_values(lv, e).items())
     return out
 
 
 def set_field(k, e, f, val, lv=None):
     val = float(val)
     hz = hazard(k, e)
+    if hz == ENEMY and lv is not None and f in dict(ENEMY_FIELDS):   # (1.14)
+        set_enemy_value(lv, e, f, val)
+        return
     if hz == TORNADO_PATH and lv is not None:                       # (1.10)
         if f == 'value':
             e.z = val

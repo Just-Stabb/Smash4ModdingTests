@@ -90,9 +90,20 @@ def elements(doc, lights=None, models=None):
             if kinds:
                 out.append(Element('%s: material (%s)' % (name, ', '.join(sorted(kinds))), length,
                                    'model/%s/model.mta' % name, 'data', sorted(set(markers))[:200]))
+        sp = getattr(p, 'stage_pose', None) or {}
+        if sp.get('track'):                      # (1.14) its stage's code, emulated: the preview track
+            continue
         if an is None and p.dynamic:
             out.append(Element('%s: moves' % name, 0, 'stage code', 'game',
                                note='a dyr_ part with no animation in the files: its stage\'s code moves it'))
+    tr = getattr(doc, 'preview_track', None)
+    if tr is not None and tr.frames and not getattr(doc, 'clone', None):
+        n = sum(1 for p in doc.parts.values() if (getattr(p, 'stage_pose', None) or {}).get('track'))
+        if n or tr.grounds:
+            out.append(Element('Stage code (emulated): %d part(s)%s' % (
+                n, ', %d collision(s)' % len(tr.grounds) if tr.grounds else ''), tr.frames, 'the stage\'s code (v288)',
+                'data', note='its own code run in an emulator: fixed random seed, no fighters, no items; %s' % (
+                    'loops at the end' if tr.status == 'ok' else tr.status)))
     seq = doc.files.get('sound/sequence.bin')
     if seq:
         ev, loop = sequence(seq)

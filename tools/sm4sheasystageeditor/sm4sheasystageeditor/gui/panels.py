@@ -699,6 +699,7 @@ class Props(QScrollArea):
                                      'breaking platform, 3 damage shapes taking hits); 0: it breaks'),
                          ('value', '(1.10) the tornado path segment\'s own value (Hyrule Castle 64\'s segments: the '
                                    'start\'s an angle, the end\'s a value)')) + tuple(
+                             (f, '(1.14) the enemy spawn: ' + t) for f, t in GM.ENEMY_FIELDS) + tuple(
                              (f, '(1.10) the tornado (Hyrule Castle 64\'s, its stdat\'s value): ' + t)
                              for f, t in GM.TORNADO_FIELDS + GM.TORNADO_AREA):
             if fld in self.gim_spins:                    # (1.10) a name the tornado shares (height, radius, speed):
@@ -708,7 +709,8 @@ class Props(QScrollArea):
                 continue
             s = spin(tip=tip, dec=4 if fld in dict(GM.TORNADO_FIELDS) else 2)
             s.valueChanged.connect(lambda _v, fl=fld: self._gim_field(fl))
-            f.addRow({'topspeed': 'Top speed'}.get(fld, fld if len(fld) < 3 else fld.capitalize().replace('_', ' ')), s)
+            f.addRow({'topspeed': 'Top speed', 'most': 'At most', 'first': 'First after'}.get(
+                fld, fld if len(fld) < 3 else fld.capitalize().replace('_', ' ')), s)
             self.gim_spins[fld] = s
         self.gim_form = f
         self.gim_turn = spin(-360, 360, 1, 15, 'turn about its middle by (degrees; counter-clockwise)')

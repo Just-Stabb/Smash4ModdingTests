@@ -26,9 +26,10 @@ from . import formats as FM
 from . import gimmicks as GM
 from . import render as RD
 
-SHAPES, PATHS = 'hz:shapes', 'hz:paths'
+SHAPES, PATHS, GROUNDS = 'hz:shapes', 'hz:paths', 'hz:grounds'
 GROUPS = [(SHAPES, 'Hazards: hit / hurt shapes (from the stage\'s code)'),
-          (PATHS, 'Hazards: paths and directions (from the stage\'s code)')]
+          (PATHS, 'Hazards: paths and directions (from the stage\'s code)'),
+          (GROUNDS, 'Collision the stage\'s code makes (emulated)')]
 BARREL_CAPTURE = (15.0, 15.0)           # Kongo Jungle 64's barrel data +0xB8 / +0xBC
 BALLOONS = ('dyr_BalloonA_set', 'dyr_BalloonB_set', 'dyr_BalloonC_set')
 PATH_SAMPLES = 64
@@ -214,4 +215,11 @@ def items(doc, frame=0, bound=None):
             cy = (b_ + t_) / 2
             out.append({'group': PATHS, 'kind': 'both', 'pts': [(l + (r - l) * 0.2, cy), (r - (r - l) * 0.2, cy)],
                         'closed': False, 'label': '', 'owner': e.subname})
+    # (1.14) the collision the stage's own code makes (75m's lifts ...), where its emulated code has it at the frame
+    tr = getattr(doc, 'preview_track', None)
+    if tr is not None and not getattr(doc, 'clone', None):
+        for i, pts in enumerate(tr.ground_at(frame)):
+            if len(pts) >= 2:
+                out.append({'group': GROUNDS, 'kind': 'ground', 'pts': pts, 'closed': False,
+                            'label': '', 'owner': ''})
     return out

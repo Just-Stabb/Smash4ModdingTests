@@ -54,6 +54,24 @@ class Worker(QObject):
             self.done.emit(None, '%s\n\n%s' % (e, traceback.format_exc()))
 
 
+class TrackWorker(QObject):
+    """(1.14) a stage's preview track made on a worker thread (stagesim.make): progress and the result by signals"""
+    progress = Signal(int, int)
+    done = Signal(object, object)
+
+    def __init__(self, doc, exe):
+        super().__init__()
+        self.doc, self.exe, self.stop = doc, exe, False
+
+    def go(self):
+        from .. import stagesim as SS
+        try:
+            tr = SS.make(self.doc, self.exe, progress=lambda d, n: (self.progress.emit(d, n), not self.stop)[1])
+            self.done.emit(tr, None)
+        except Exception as e:      # noqa: BLE001
+            self.done.emit(None, '%s\n\n%s' % (e, traceback.format_exc()))
+
+
 class MainWindow(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
@@ -319,6 +337,18 @@ class MainWindow(QMainWindow):
             a.setStatusTip(tip)
             a.triggered.connect(lambda _c=False, w=what: self.add_hazard(w))
             self.hazard_acts.append(a)
+        self.enemy_acts = []                                 # (1.14) Sm4shCloneTool 2.11's enemies
+        from sm4shclonetool import stage_enemies as SEN
+        for name, (_k, cat, place, title) in SEN.ENEMIES.items():
+            a = QAction(title, self)
+            tip = ('An enemy spawn at the view\'s middle: the game\'s own %s, made by its enemy manager on the stage '
+                   'clone (%s; every interval while fewer than "at most" live; Properties sets them). %s' % (
+                       title, 'the Master Fortress minions: category sm' if cat == 2 else 'a stage boss: category ml',
+                       'It drops to the ground below.' if place == 1 else 'It appears where it is placed.'))
+            a.setToolTip(tip)
+            a.setStatusTip(tip)
+            a.triggered.connect(lambda _c=False, n=name: self.add_enemy(n))
+            self.enemy_acts.append(a)
         self.trigger_acts = []                               # (1.9) Sm4shCloneTool 2.8's animation events
         for what, text, tip in (
                 ('area', 'Trigger area', 'An area (at the view\'s middle): an animation set to start when a fighter '
@@ -427,6 +457,9 @@ class MainWindow(QMainWindow):
                 tm = gm.addMenu('Animation triggers (stage clones, 1.9)')
                 for g in self.trigger_acts:
                     tm.addAction(g)
+                em = gm.addMenu('Enemies (stage clones, 1.14)')
+                for g in self.enemy_acts:
+                    em.addAction(g)
                 m.addAction(self.act_damage_floors)
         m = mb.addMenu('&Help')
         m.addAction(self.act_shortcuts)
@@ -786,6 +819,98 @@ class MainWindow(QMainWindow):
 
     def set_surface(self, k):
         self.kind_box.setCurrentIndex(max(0, self.kind_box.findData(k)))
+
+    # ------------------------------------------------------------ (1.14) the stages' own code, emulated (stagesim.py)
+    def track_exe(self):
+        """the executable the preview tracks run: the project's cross_f.rpx, else the one under Settings > Paths"""
+        p = getattr(self.project, 'exe', None) if getattr(self, 'project', None) is not None else None
+        for e in (p, self.settings.get('last.exe')):
+            if e and os.path.isfile(e):
+                return e
+        return None
+
+    def set_emulate(self, on):
+        self.set_setting('emulate', bool(on))
+        if self.ed is None:
+            return
+        if on:
+            self.start_track()
+        else:
+            self.ed.attach_track(None)
+            self._timing_key = None
+            self.refresh_timing()
+            self.view.update()
+
+    def start_track(self):
+        """the open game stage's preview track: from the cache at once, or made on a worker thread with its progress
+        shown (cancel keeps the parts hidden); nothing for a stage clone (the game runs its generic stage)"""
+        from .. import stagesim as SS
+        if self.ed is None or getattr(self.ed.doc, 'clone', None) or not self.settings.get('emulate', True):
+            return
+        doc = self.ed.doc
+        if not doc.parts:
+            return
+        if not SS.available():
+            self.log('the stage\'s own code isn\'t previewed: the unicorn module is missing (setup.bat installs it)')
+            return
+        exe = self.track_exe()
+        if exe is None:
+            self.log('the stage\'s own code isn\'t previewed: no cross_f.rpx (the project\'s, or Settings > Paths)')
+            return
+        tr = SS.cached(doc, exe)
+        if tr is not None:
+            self._apply_track(tr)
+            return
+        if os.environ.get('SM4SHEASYSTAGEEDITOR_SYNC') == '1':      # (the tests: only when asked, on their thread)
+            if os.environ.get('SM4SHEASYSTAGEEDITOR_EMULATE') == '1':
+                self._apply_track(SS.make(doc, exe, frames=int(os.environ.get('SM4SHEASYSTAGEEDITOR_FRAMES',
+                                                                               SS.FRAMES))))
+            return
+        self.cancel_track()
+        dlg = QProgressDialog('Running %s\'s own code for its preview (once: kept in a cache)...' % doc.name, 'Cancel',
+                              0, SS.FRAMES, self)
+        dlg.setWindowTitle(APP)
+        dlg.setWindowModality(Qt.NonModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        th = QThread(self)
+        wk = TrackWorker(doc, exe)
+        wk.moveToThread(th)
+        th.started.connect(wk.go)
+        wk.progress.connect(lambda d, n: dlg.setValue(d))
+        dlg.canceled.connect(lambda: setattr(wk, 'stop', True))
+
+        def done(tr, err):
+            th.quit()
+            th.wait()
+            dlg.close()
+            self._track_task = None
+            if err:
+                self.log('the stage\'s code couldn\'t be previewed: %s' % err.split('\n\n')[0])
+                return
+            if self.ed is None or self.ed.doc is not doc:
+                return
+            self._apply_track(tr)
+        wk.done.connect(done)
+        self._track_task = (th, wk, dlg)
+        th.start()
+
+    def cancel_track(self):
+        t = getattr(self, '_track_task', None)
+        if t:
+            t[1].stop = True
+
+    def _apply_track(self, tr):
+        freed = self.ed.attach_track(tr)
+        moved = sum(1 for p in self.ed.doc.parts.values() if (getattr(p, 'stage_pose', None) or {}).get('track'))
+        self.log('the stage\'s own code (emulated, %d frames%s): %d part(s) moved, hidden or copied by it, %d made '
+                 'collision(s)%s' % (tr.frames, '' if tr.status == 'ok' else '; ' + tr.status, moved,
+                                     len(tr.grounds), '; shown again: ' + ', '.join(freed) if freed else ''))
+        self._timing_key = None
+        self.refresh_timing()
+        self.tree.fill(self.ed, self.view.hidden_parts)
+        self.view.update()
 
     def set_stage_lighting(self, on):
         self.view.stage_lighting = bool(on)
@@ -1243,6 +1368,7 @@ class MainWindow(QMainWindow):
         self.run_checks()
         self.logic_tab.refresh()
         self.update_title()
+        self.start_track()                                  # (1.14) the stage's own code, emulated
 
     def confirm_discard(self):
         if self.ed is None or not self.ed.dirty:
@@ -1427,11 +1553,49 @@ class MainWindow(QMainWindow):
                                                                                          float(t[1]) + 40)]))
 
     def add_gimmick(self, what):
-        """(1.6) a gimmick element at the view's middle"""
+        """(1.6) a gimmick element at the view's middle. (1.14) a ladder, spring or water: its look first (presets.py:
+        "No model (gimmick only)" or a stage's model fitted to it)"""
         if self.ed is None:
             return
         t = self.view.cam.target
-        self.run(lambda: self.ed.add_gimmick(what, round(float(t[0])), round(float(t[1]))))
+        x, y = round(float(t[0])), round(float(t[1]))
+        if what in ('ladder', 'spring', 'water'):
+            w, h = GM.HAZARD_SIZES[what]
+            b = y if what == 'ladder' else y - h / 2.0
+            key = self.choose_look(what, (x - w / 2.0, x + w / 2.0, b, b + h))
+            if key is None:
+                return
+            data = getattr(self.project, 'data', None)
+            self.run(lambda: self.ed.add_gimmick_preset(what, x, y, key, data))
+            return
+        self.run(lambda: self.ed.add_gimmick(what, x, y))
+
+    def add_enemy(self, name):
+        """(1.14) Stage > Add gimmick > Enemies: a spawn at the view's middle"""
+        if self.ed is None:
+            return
+        t = self.view.cam.target
+        self.run(lambda: self.ed.add_enemy(name, round(float(t[0])), round(float(t[1]))))
+
+    def choose_look(self, what, rect):
+        """(1.14) the gimmick's look (GimmickPresetDialog): a preset key, 'none', or None (cancelled)"""
+        from .. import presets as PS
+        data = getattr(self.project, 'data', None)
+        if not any(PS.available(data, p) for p in PS.of(what)):
+            return PS.NONE
+        dlg = D.GimmickPresetDialog(self, what, rect, data)
+        self._look_dialog = dlg
+        if os.environ.get('SM4SHEASYSTAGEEDITOR_LOOK'):          # (the GUI test) its choice, the dialog left open
+            want = os.environ['SM4SHEASYSTAGEEDITOR_LOOK']
+            for i in range(dlg.list.count()):
+                if dlg.list.item(i).data(Qt.UserRole) == want:
+                    dlg.list.setCurrentRow(i)
+            dlg.show()
+            QApplication.processEvents()
+            return dlg.choice()
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        return dlg.choice()
 
     def add_hazard(self, what):
         """(1.8) Stage > Add gimmick > Hazards: on the selection (a line, a collision, a part, a damage shape) or at the
@@ -1447,7 +1611,14 @@ class MainWindow(QMainWindow):
             if not (sel and sel[0] == 'line'):
                 QMessageBox.information(self, APP, 'Select a floor line first.')
                 return
-            self.run(lambda: self.ed.make_conveyor(sel[1], sel[2]))
+            pts = SC.col_world(self.ed.col(sel[1]))                 # (1.14) its look first
+            a, b = pts[sel[2]], pts[(sel[2] + 1) % len(pts)]
+            key = self.choose_look('conveyor', (min(a[0], b[0]), max(a[0], b[0]), min(a[1], b[1]) - 2.0,
+                                                max(a[1], b[1]) + 12.0))
+            if key is None:
+                return
+            data = getattr(self.project, 'data', None)
+            self.run(lambda: self.ed.add_gimmick_preset('conveyor', preset=key, data=data, line=(sel[1], sel[2])))
         elif what in ('breaking', 'falling'):
             if sel and sel[0] in ('line', 'collision', 'vertex'):
                 target = ('col', sel[1])

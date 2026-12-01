@@ -240,6 +240,28 @@ def xdonkey(doc):
     return out
 
 
+TRACK_WHY = ('moved by the stage\'s own code, as the game moves it: its code (v288) run in an emulator for %d frames '
+             '(%.0f s), the timeline plays and loops it; fixed random seed, no fighters, no items%s')
+
+
+def track_poses(doc):
+    """(1.14) {part: stage_pose} of the parts the stage's preview track moves, hides or copies (doc.preview_track:
+    stagesim.Track; only on the vanilla stage itself: a stage clone runs the game's generic stage)"""
+    tr = getattr(doc, 'preview_track', None)
+    if tr is None or getattr(doc, 'clone', None) or not tr.frames:
+        return {}
+    out = {}
+    for n, copies in tr.parts().items():
+        if n not in doc.parts:
+            continue
+        if not tr.moved(n) and len(copies) < 2:
+            continue
+        note = '' if tr.status == 'ok' else ' (the emulation %s)' % tr.status
+        out[n] = {'instances': (lambda f, n=n, tr=tr: tr.at(n, f)), 'omo': None, 'track': True,
+                  'copies': len(copies), 'why': TRACK_WHY % (tr.frames, tr.frames / 60.0, note)}
+    return out
+
+
 def _tr(x, y, z):
     return [[1.0, 0.0, 0.0, float(x)], [0.0, 1.0, 0.0, float(y)], [0.0, 0.0, 1.0, float(z)], [0.0, 0.0, 0.0, 1.0]]
 
@@ -253,8 +275,12 @@ def apply(doc):
         xd = xdonkey(doc)
     except Exception:               # noqa: BLE001
         xd = {}
+    tp = track_poses(doc)
     for n, p in doc.parts.items():
         p.stage_pose = None
+        if n in tp and not p.keyed and n not in shown:     # (1.14) the stage's own code, emulated (stagesim.py);
+            p.stage_pose = tp[n]                           # Smashville's guests keep 1.10's poses (their animation)
+            continue
         if n in xd and not p.keyed:
             p.stage_pose = xd[n]
             continue
@@ -285,11 +311,13 @@ def code_placed(doc):
     out = {}
     shared = shared_animations(doc)
     shown, others = guest_poses(doc)
+    tracked = track_poses(doc)                     # (1.14) drawn where the emulated code puts them
+    tracked = {n: v for n, v in tracked.items() if n not in shown}
     for n in others:
         out[n] = ('a guest of Smashville not in the set the editor shows (its code shows one of its 25 sets of 8 guests '
                   'a match: XVillage_stdat.bin)')
     for n, p in sorted(doc.parts.items()):
-        if n in shown or n in out:
+        if n in shown or n in out or n in tracked:
             continue
         if p.keyed or not p.files.get('model.nud') or not p.files.get('model.vbn'):
             continue
@@ -308,12 +336,14 @@ def code_placed(doc):
         out[n] = why
     if getattr(doc, 'name', '') == 'XDonkey':         # (1.13) 75m's parts its code moves that aren't traced yet
         for n in ('dyr_StgDonkey_Fireball_set', 'stc_StgDonkey_Suuji_set', 'stc_StgDonkey_Score_800_set'):
-            if n in doc.parts:
+            if n in doc.parts and n not in tracked:
                 out.setdefault(n, XDONKEY_CODE[n])
     from . import variants as VR                     # (1.12) helpers, event overlays, animated parts at the origin
     for f in (VR.helpers, VR.overlays, VR.at_origin):
         try:
             for n, why in f(doc).items():
+                if f is VR.at_origin and n in tracked:
+                    continue
                 out.setdefault(n, why)
         except Exception:           # noqa: BLE001
             pass

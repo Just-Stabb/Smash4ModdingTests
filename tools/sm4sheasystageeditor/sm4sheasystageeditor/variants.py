@@ -98,6 +98,8 @@ def at_origin(doc):
             continue
         if not n.startswith(('dys_', 'dyr_')) or n in bound or p.keyed or n not in b:
             continue
+        if (getattr(p, 'stage_pose', None) or {}).get('track'):        # (1.14) its stage's code places it (emulated)
+            continue
         if p.animation() is None and not n.startswith('dys_'):
             continue
         lo, hi = b[n]

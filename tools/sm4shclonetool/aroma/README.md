@@ -11,6 +11,15 @@ Wii U and refused to patch, "the plugin's memory (0x8...) is out of the game's b
 through FunctionPatcher". 2.3.x's loaded and found none of the game's words where Cemu has them: see "2.4: where the
 console puts the game".)
 
+## 2.11: the same plugin
+
+2.11 adds a 4 KB `stage_enemies` part after the stage gimmicks part when a stage clone has enemy spawns (the `kinds`
+part then moves 4 KB more: the patch file says where; without enemy spawns nothing moves) and six branch hooks in the
+enemy manager's code (`0x02D9E2DC`, `0x02D99FF8`, `0x02D9A4D4`, `0x02D9A568`, `0x02D9B6C4`, `0x02D9B6F8`), each a plain
+`b` / `bl` into the part as the earlier ones. The file format is still 3 and the plugin's code is unchanged; the `.wps`
+was rebuilt only for its version (`v2.11.0` in its meta: the same length, recompressed in its place at the same size,
+the CRC table's entry updated).
+
 ## 2.10: the same plugin
 
 2.10 grows the stage gimmicks part to 16 KB (the stage logic interpreter at its `+0x2800`; the `kinds` part moves 4 KB

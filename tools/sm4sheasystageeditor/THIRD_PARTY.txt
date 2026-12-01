@@ -19,6 +19,7 @@ Sm4shEasyStageEditor builds on this work. Thank you to everyone below.
   model files are read by the editor's own code; no SDK or library code is included.
 
 Libraries the editor runs on (installed by setup.bat, not included): PySide6 / Qt (LGPL-3.0), moderngl (MIT),
-NumPy (BSD-3-Clause), Pillow (MIT-CMU / HPND).
+NumPy (BSD-3-Clause), Pillow (MIT-CMU / HPND), (1.14) Unicorn (GPL-2.0; the CPU emulator the stages' own code is run
+in for their previews, on the user's own executable: an optional library the editor imports when installed).
 
 Super Smash Bros. for Wii U and its files belong to Nintendo; this tool ships none of them.

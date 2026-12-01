@@ -39,6 +39,9 @@ tools/sm4sheasystageeditor/
     project.py                 Sm4shCloneTool projects: open a clone / a vanilla stage, save, save as a new clone,
                                build; removed parts kept hidden; sm4sheasystageeditor.json
     render.py, gl.py           what to draw (batches, bones, material curves) and the moderngl renderer / camera
+    ppcemu.py, stagesim.py     (1.14) the game's executable in unicorn (paired singles, null objects, the heap) and a
+                               stage's own class run there against a stand-in engine: its preview track, cached
+    presets.py                 (1.14) gimmick looks: a stage's ladder / spring / water / conveyor model fitted to one
     shading.py, glgame.py,     the game view: the stage shaders' maths (from shader/texas_cross.nsh), its GPU programs,
     stagefx.py                 HDR picture and glare; the stage's always-on particle effects (locator, .ptcl, particles)
     gui/                       the window: app, mainwindow, viewport (+ overlay), panels, scenetree (1.3), keys (1.5:
@@ -1633,3 +1636,301 @@ online training room): each folder's models take theirs from their own model.nut
 or imported part's. The general shapes' and points' labels have their own toggle (View > Show > Labels: general shapes
 and points). other/StageEdit (the stage builder): its sets `s01`-`s05` (each `sNN/model/`, with the shared `common/`)
 are parts one set at a time (View > Layout), every file of every set written back.
+
+
+## 1.14: parts moved by a stage's code (emulated), enemies, gimmick looks (on Sm4shCloneTool 2.11)
+
+Tests: `tests/v114_checks.py` (EM / KA / XD / AN / TR / PR / EN, python -I on the user's executable and stage folders)
+and `tests/v114_gui_test.py` (G6, the window); Sm4shCloneTool's `tests/stage_enemies_test.py` (run_all's build 4).
+
+### The stage's own code in an emulator (`ppcemu.py`, `stagesim.py`)
+
+The user's question: "Can you make it so parts moved by code act the same in the viewport?" 1.13 did 75m by hand and hid
+the other stages' code-moved parts. 1.14 runs each stage's own class (v288 `cross_f.rpx`, the user's file, read when a
+stage opens) in unicorn for 3600 frames (60 s) against a small fake of the engine, records what its code does to its
+models and grounds a frame at a time, and keeps that as the stage's **preview track** (the timeline plays and loops it).
+
+**The machine** (`ppcemu.Machine`): the executable's sections mapped where the loader puts them (its `.bss` too), a
+PowerPC 750CL (no AltiVec: the Espresso's paired singles, opcode 4 and 56 - 61, trap instead of running as AltiVec
+instructions); unicorn reports a program exception at the instruction after the one that trapped, so the trap's
+instruction is `pc - 4`; each paired single is done in Python on the floating-point registers (ps0) and a shadow of
+their second halves (ps1): psq_l / psq_st (float pairs: GQR 0) and their indexed / update forms, ps_add / sub / mul /
+div / madd / msub / nmadd / nmsub / sum0 / sum1 / muls0 / muls1 / madds0 / madds1 / sel / res / rsqrte / neg / mr /
+abs / nabs / merge00-11 / cmpu / cmpo, dcbz_l (a register an instruction unicorn ran wrote since, lfs / fmuls / fadds
+..., has ps1 = ps0, as the Espresso's single-precision instructions leave it); the prologues' self-merges (ps_merge10 fX, fX, fX) are nopped as the clone
+tool's tests do. The heap allocators (`0x03374578`, `0x03374530`, `0x03376098`, `0x036C9350`) allocate from the
+emulator's heap, the frees (`0x0337460C`, `0x03376198`, `0x033760C4`: the sized free, (heap, pointer, size)) do nothing;
+the imports (found from the code's `R_PPC_REL24` relocations to import symbols) return 0 but memcpy / memset /
+OSBlockMove / OSBlockSet; `std::terminate` and `abort` (`0x04AD396C`, `0x04AD3904`, `0x04ADC364`) stop the run with
+the calls that led there. An engine object the fake doesn't make: low memory (0 - 0xFFFF) and the page below 0 are
+mapped read-only, so a null object's fields read 0 and a write to one is skipped (the instruction after it runs; an
+update form's base register still moves); a call through a null pointer returns 0; another unmapped read or write maps
+a page of zeros (at most 4000 a call).
+
+**The lifecycle** (traced): the stage manager makes the stage by its kind (`0x03163B3C`: the switch `0x03163BFC`, each
+kind's class allocated with `0x03374578` and constructed; the battle's random numbers seeded there, `0x105759C0`
++0x20..+0x2C), then calls its vtable (at stage `+0x111C`, 8-byte entries) `+0x14` (load: the stage descriptor, its kind
+at +0, its folder path at +0x38, and the resource slot; `0x031649F0`) and `+0x1C` (set-up, again until it answers 0;
+`0x03164A58`); its first frame (`0x03165510`) `0x031420F0`, `+0x74`, `+0x7C`, the frame's slots, `+0x94`; every frame
+`+0x2C` (update, f1 the frame rate), `+0x4C`, `+0x34`, `+0x54`, `+0x3C` (`0x03165574` - `0x031655D8`). `stagesim.Sim`
+does exactly that, with the seed fixed (`SEED`).
+
+**The fake engine**: the game's identity matrix (`0x10575910`, a `.bss` global its start-up fills; the models' and the
+stages' code copy it) written in; the models list (`0x03140FC8` returns `0x10492EE8`; its guard `0x10492F18` set, so its own
+constructor doesn't run): one model object per model folder, laid out as the game's model code reads it (its folder's
+name at +0x90, which `0x03159238` returns and the stages' lookups `0x03141D2C` / `0x0315A380` compare; "model/<folder>"
+at +8; the flags at +0x118, bits 12 / 13 shown; the matrix holder at +0xDC, its +8 the drawn instance, the world
+matrix 3 x 4 at its +0x350 (`0x03159248` -> `0x032FF744`); no animation player at +0xF4: the editor plays the part's own
+.omo). Copies a stage's code makes of a folder (`0x03142B48` -> `0x0315A380` -> `0x03158C0C`: a new model and drawn
+instance, 0x860 bytes from `0x03305174`) are the game's own objects in the same list: 75m's six lifts, its twelve score
+digits. Recorded each frame: every model of the list (its folder, its place among that folder's models), the drawn
+instance's matrix (`0x032FF744(holder, matrix)` stood in: the 3 x 4 copied to +0x350) and whether it is shown
+(`0x032FF68C(holder, on)` / `0x032FF668(holder)` stood in, per instance). The stage's files: the resource lookups
+(`0x032D6F6C` the root, `0x032D7140(dir, out, path, flag)` and `0x032D7220(out, path, flag)` by path, `0x032D7880`
+copy, `0x032D8B9C` data, `0x032D9060` size, `0x032D9A30` / `0x032D8E08` lock / unlock, `0x032D4200` / `0x032D4600`
+release) answer with the stage folder's own files (its stdat, lvd, render params, model.xmb ...); the resource
+registry (`0x102F70C0`) has a stage resource whose folder handle (+0x114) is the root. The lvd documents as the generic
+set-up keeps them (`0x03147410`: stage `+0x1D0` a vector of 0x9C-byte records, `0x03151184` a record's constructor, its
++0 the holder (0x134 bytes, `0x03161670`) whose +8 is the document, parsed by the game's own `0x03161614(holder,
+&resource)` from the file): `*NN.lvd` in order. The generic set-up's model loading (`0x03159BD0`, the shared
+resource) and its per-frame light / colour setter (`0x02D1FFAC`, a thousand words a frame into render objects) return
+at once; the base update `0x031415C8` (the models' animations and effects) returns 0. The ground manager is made as the
+battle's load makes it (`0x02D47328`, its sizes, `0x02D48068`; its job object `0x033264FC` stood in), its handle pass
+`0x02D4A758` runs after each frame, and every ground a stage's code makes (the maker `0x02D49F2C`'s return at
+`0x02D4A068`) is recorded: its points each frame. Everything else runs as the game's code.
+
+**The track** (`stagesim.Track`): the models the code moved, hid or copied (keys (folder, copy)), float32 world
+matrices and shown flags a frame, the code's grounds' points a frame (NaN: off), the status (ok, or where and why the
+run stopped: the frames before stay), the missing files the code asked for. **Cached** per stage in
+`.sm4sheasystageeditor_tracks/` beside the settings file, keyed by the fake engine's version, the seed, the frames, the
+executable's SHA-1 and every stage file's (a changed file or another executable makes a new one); never shipped.
+**In the editor**: a game stage opened (not a stage clone: its game runs the generic stage) with Settings > Playback >
+**Run the stages' own code** on (default), the unicorn module and a cross_f.rpx (the project's, else Settings > Paths):
+from the cache at once, or made on a worker thread with its progress (Cancel keeps nothing). `placement.track_poses`
+gives each moved / hidden / copied part `stage_pose['instances']` (a frame -> its copies' matrices, None hidden): both
+views draw it so, every copy; the parts 1.13 hid as code-placed or at the origin that the track now moves are shown
+(`Editor.attach_track`), the rest stay hidden. The timeline gets "Stage code (emulated): N part(s), M collision(s)" as
+long as the track; the hazards' view gets the group "Collision the stage's code makes (emulated)" (solid lines, labelled).
+Properties (the scene tree's reason) says: moved by the stage's own code, run in an emulator for N frames, fixed random
+seed, no fighters, no items.
+
+**Fixed and left out**: the battle's random numbers start from a fixed seed (a stage that rolls dice picks as it would
+with that seed); there are no fighters, items or enemies (a stage whose code follows fighters, waits for one to stand
+somewhere or reacts to hits does what it does with nobody there); the stage's lvd collisions aren't made into grounds
+and links (a link its code moves, Kalos's platforms' collision, isn't moved in the preview: the model is); model
+animation players, effects, sounds and the camera aren't made (the editor plays the part's own .omo; a stage whose
+code picks which animation plays, or a material frame (75m's digits), shows its files' first).
+
+### Checked against the hand-traced numbers (v114_checks KA / XD / AN)
+
+- **Kalos** (1.12's trace of `0x0245C794` / `0x0245D4D8`): the hall platforms start up at track frame 603 (the hall's
+  600 frames from the set-up's first frame), rise exactly as `templates.kalos_rise()` (158 frames, worst 0.00011), come
+  down exactly as `kalos_return()` (110 frames, worst 0.00029), and stay up **2257 frames** with the fixed seed: 1.12
+  approximated 1800 (two rides and a room's 1500); the difference is the room's own arrival / ending / leaving frames.
+- **75m** (1.13's simulation of `0x0256FFFC`): the six lifts are where `placement.XDonkeyLifts` puts them on every frame
+  8 - 3592 (frame offset 0, total difference 0.0000); their six floors (the grounds its code makes) move with them, 4.0
+  above each lift's model; the ten ladders at their records (1.12), Donkey Kong at x -91.5, y 152 (1.13) but z **-36**
+  (1.13 read -9 from the stage table: its code adds its own depth).
+- **Palutena's Temple** (1.12's stdat reading): its spring at (-211.5, 141.3) and its ladder at (279.5, 233), z -3.
+
+### Coverage (every vanilla stage folder: 138)
+
+Each folder's track made from v288 and the user's own files (3600 frames, the fixed seed), then the read-only audit of
+1.11 - 1.13 run again on all 138 (the window's own load, the track applied). **86** folders' own code runs to the end
+(their parts drawn as it moves them), **50** have no code of their own to run (the generic stage, or a folder that is no
+stage kind: drawn as their files say), **2** not yet (each with its blocker). "Left" is what the audit still finds at
+the origin (hidden by default, 1.13's rule: a model whose every recorded matrix is flat, placed from something the
+stand-in engine doesn't make, a joint or a fighter, is left to that rule too). "Checked" are the three stages compared
+with the hand-traced numbers frame by frame; the others ran to the end but weren't compared with the game.
+
+| stage | preview | what its code moves / makes | left hidden or at the origin (1.13 rule) |
+|---|---|---|---|
+| end/64Jungle | as its code moves it | 2 part(s), 1 collision(s) | - |
+| end/Angeland | files only | the generic stage: nothing its code moves | - |
+| end/Assault | as its code moves it | 8 part(s), 1 collision(s) | dyr_arwin_jet01_const_set, dyr_arwin_jet02_const_set, dyr_arwin_jet03_const_set |
+| end/BattleField_f | as its code moves it | 0 part(s), 1 collision(s) | stc_a_surinuke_set |
+| end/Cave | files only | the generic stage: nothing its code moves | - |
+| end/Colloseum_f | files only | the generic stage: nothing its code moves | - |
+| end/DKReturns | files only | the generic stage: nothing its code moves | dyr_Bird_L_set |
+| end/DuckHunt | files only | the generic stage: nothing its code moves | - |
+| end/DxOnett | files only | the generic stage: nothing its code moves | - |
+| end/DxShrine | files only | the generic stage: nothing its code moves | - |
+| end/DxYorster | as its code moves it | 0 part(s), 1 collision(s) | - |
+| end/Galaxy | as its code moves it | 3 part(s), 1 collision(s) | - |
+| end/Gamer | files only | the generic stage: nothing its code moves | - |
+| end/Gw3 | files only | the generic stage: nothing its code moves | - |
+| end/Hyrule64_f | files only | the generic stage: nothing its code moves | - |
+| end/Kalos | files only | the generic stage: nothing its code moves | - |
+| end/MarioKart | files only | the generic stage: nothing its code moves | - |
+| end/MarioMaker_f | as its code moves it | 32 part(s), 1 collision(s) | - |
+| end/MarioU | as its code moves it | 3 part(s), 1 collision(s) | - |
+| end/Metroid | files only | the generic stage: nothing its code moves | - |
+| end/Midgar_f | as its code moves it | 0 part(s), 1 collision(s) | - |
+| end/Miiverse | as its code moves it | 5 part(s), 1 collision(s) | - |
+| end/Pacland | files only | the generic stage: nothing its code moves | - |
+| end/PeachCastle64_f | files only | the generic stage: nothing its code moves | - |
+| end/PikminU | as its code moves it | 0 part(s), 1 collision(s) | - |
+| end/Pilotwings | as its code moves it | 15 part(s), 1 collision(s) | - |
+| end/PunchOut | as its code moves it | 6 part(s), 1 collision(s) | - |
+| end/PunchOut2 | as its code moves it | 6 part(s), 1 collision(s) | - |
+| end/Pupupuland64_f | files only | the generic stage: nothing its code moves | stc_surinuke_set |
+| end/Skyward | files only | the generic stage: nothing its code moves | - |
+| end/StreetFighter_f | as its code moves it | 1 part(s), 1 collision(s) | - |
+| end/Umbra_f | files only | the generic stage: nothing its code moves | dyr_fix_hari_set |
+| end/Village2 | as its code moves it | 9 part(s), 1 collision(s) | - |
+| end/WiiFit | as its code moves it | 4 part(s), 1 collision(s) | - |
+| end/Wily | files only | the generic stage: nothing its code moves | - |
+| end/Windyhill | files only | the generic stage: nothing its code moves | - |
+| end/Wrecking | files only | the generic stage: nothing its code moves | - |
+| end/Wufu | as its code moves it | 21 part(s), 1 collision(s) | - |
+| end/XDolpic | files only | the generic stage: nothing its code moves | - |
+| end/XDonkey | files only | the generic stage: nothing its code moves | - |
+| end/XEmblem | as its code moves it | 0 part(s), 1 collision(s) | - |
+| end/XFzero | as its code moves it | 0 part(s), 1 collision(s) | - |
+| end/XHalberd | as its code moves it | 0 part(s), 1 collision(s) | - |
+| end/XKart | as its code moves it | 8 part(s), 1 collision(s) | - |
+| end/XMansion | files only | the generic stage: nothing its code moves | - |
+| end/XMarioPast | files only | not a stage kind (an unused / parameters folder) | - |
+| end/XNorfair | files only | the generic stage: nothing its code moves | - |
+| end/XOldin | files only | the generic stage: nothing its code moves | - |
+| end/XPalutena | files only | the generic stage: nothing its code moves | - |
+| end/XPirates_f | as its code moves it | 2 part(s), 1 collision(s) | dyr_eff_ShipShibuki_set |
+| end/XStadium | as its code moves it | 0 part(s), 1 collision(s) | - |
+| end/XStarfox | as its code moves it | 0 part(s), 1 collision(s) | - |
+| end/XVillage | as its code moves it | 4 part(s), 1 collision(s) | - |
+| end/XenoBlade | as its code moves it | 0 part(s), 1 collision(s) | - |
+| end/YoshiU | as its code moves it | 0 part(s), 1 collision(s) | - |
+| final/bayonetta | files only | not a stage kind (an unused / parameters folder) | - |
+| final/captain | files only | not a stage kind (an unused / parameters folder) | - |
+| final/duckhunt | files only | not a stage kind (an unused / parameters folder) | - |
+| final/gekkouga | files only | not a stage kind (an unused / parameters folder) | - |
+| final/kamui | files only | not a stage kind (an unused / parameters folder) | - |
+| final/rockman | files only | not a stage kind (an unused / parameters folder) | - |
+| final/shulk | files only | not a stage kind (an unused / parameters folder) | - |
+| melee/3DLand | files only | not a stage kind (an unused / parameters folder) | - |
+| melee/64Jungle | as its code moves it | 5 part(s), 2 collision(s) | - |
+| melee/Angeland | as its code moves it (checked: 1.12 stdat) | 8 part(s), 22 collision(s) | - |
+| melee/Assault | as its code moves it | 40 part(s), 18 collision(s) | - |
+| melee/BattleFieldL_f | as its code moves it | 0 part(s), 0 collision(s) | - |
+| melee/BattleField_f | as its code moves it | 0 part(s), 0 collision(s) | - |
+| melee/Cave | as its code moves it | 7 part(s), 6 collision(s) | - |
+| melee/Colloseum_f | as its code moves it | 15 part(s), 5 collision(s) | - |
+| melee/DKReturns | as its code moves it | 24 part(s), 12 collision(s) | - |
+| melee/Default | files only | not a stage kind (an unused / parameters folder) | - |
+| melee/DuckHunt | as its code moves it | 13 part(s), 1 collision(s) | - |
+| melee/DxOnett | as its code moves it | 5 part(s), 4 collision(s) | - |
+| melee/DxShrine | as its code moves it | 0 part(s), 0 collision(s) | - |
+| melee/DxYorster | as its code moves it | 1 part(s), 9 collision(s) | - |
+| melee/End_f | as its code moves it | 60 part(s), 30 collision(s) | dyr_hajimari_core_set |
+| melee/Galaxy | as its code moves it | 3 part(s), 0 collision(s) | - |
+| melee/Gamer | as its code moves it | 109 part(s), 8 collision(s) | - |
+| melee/Gw3 | as its code moves it | 60 part(s), 19 collision(s) | - |
+| melee/Hyrule64_f | as its code moves it | 3 part(s), 0 collision(s) | - |
+| melee/Kalos | as its code moves it (checked: 1.12 trace) | 69 part(s), 20 collision(s) | - |
+| melee/MarioKart | as its code moves it | 32 part(s), 40 collision(s) | - |
+| melee/MarioMaker_f | as its code moves it | 0 part(s), 11 collision(s) | - |
+| melee/MarioU | as its code moves it | 41 part(s), 59 collision(s) | dyr_S01_plants_set |
+| melee/Metroid | as its code moves it | 4 part(s), 4 collision(s) | - |
+| melee/Midgar_f | as its code moves it | 39 part(s), 10 collision(s) | - |
+| melee/Miiverse | as its code moves it | 5 part(s), 0 collision(s) | - |
+| melee/Pacland | as its code moves it | 27 part(s), 70 collision(s) | dyr_Y_S03_fairy_set |
+| melee/PeachCastle64_f | as its code moves it | 1 part(s), 4 collision(s) | - |
+| melee/PikminU | as its code moves it | 10 part(s), 13 collision(s) | - |
+| melee/Pilotwings | as its code moves it | 30 part(s), 10 collision(s) | - |
+| melee/PunchOut | as its code moves it | 11 part(s), 1 collision(s) | - |
+| melee/PunchOut2 | as its code moves it | 11 part(s), 1 collision(s) | - |
+| melee/Pupupuland64_f | files only | the generic stage: nothing its code moves | - |
+| melee/Skyward | as its code moves it | 27 part(s), 55 collision(s) | - |
+| melee/StreetFighter_f | as its code moves it | 1 part(s), 0 collision(s) | - |
+| melee/Umbra_f | files only | the generic stage: nothing its code moves | dyr_fix_cam_RZ_dammy_set, dyr_fix_hari_set |
+| melee/Village2 | as its code moves it | 70 part(s), 5 collision(s) | - |
+| melee/WiiFit | as its code moves it | 5 part(s), 3 collision(s) | - |
+| melee/Wily | as its code moves it | 22 part(s), 10 collision(s) | - |
+| melee/Windyhill | as its code moves it | 3 part(s), 8 collision(s) | - |
+| melee/Wrecking | as its code moves it | 11 part(s), 40 collision(s) | - |
+| melee/Wufu | as its code moves it | 34 part(s), 35 collision(s) | - |
+| melee/XDolpic | as its code moves it | 16 part(s), 31 collision(s) | - |
+| melee/XDonkey | as its code moves it (checked: 1.13 simulation) | 19 part(s), 6 collision(s) | - |
+| melee/XEmblem | as its code moves it | 17 part(s), 14 collision(s) | - |
+| melee/XFzero | as its code moves it | 38 part(s), 26 collision(s) | - |
+| melee/XHalberd | as its code moves it | 7 part(s), 6 collision(s) | - |
+| melee/XKart | as its code moves it | 9 part(s), 0 collision(s) | - |
+| melee/XMansion | as its code moves it | 7 part(s), 10 collision(s) | - |
+| melee/XMarioPast | files only | not a stage kind (an unused / parameters folder) | - |
+| melee/XNorfair | as its code moves it | 8 part(s), 8 collision(s) | - |
+| melee/XOldin | as its code moves it | 6 part(s), 3 collision(s) | - |
+| melee/XPalutena | as its code moves it | 38 part(s), 21 collision(s) | - |
+| melee/XPirates_f | as its code moves it | 16 part(s), 13 collision(s) | dyr_StgPirates00K_shadowOnly_set, dyr_StgPirates00S_set, dyr_StgPirates00_set |
+| melee/XStadium | as its code moves it | 25 part(s), 20 collision(s) | - |
+| melee/XStarfox | as its code moves it | 9 part(s), 4 collision(s) | - |
+| melee/XVillage | as its code moves it | 51 part(s), 1 collision(s) | - |
+| melee/XenoBlade | as its code moves it | 9 part(s), 8 collision(s) | - |
+| melee/YoshiU | as its code moves it | 36 part(s), 13 collision(s) | dys_m2_obj |
+| other/Allstar_f | as its code moves it | 7 part(s), 0 collision(s) | - |
+| other/Allstar_f_append | files only | not a stage kind (an unused / parameters folder) | - |
+| other/Battlefieldk_f | as its code moves it | 1 part(s), 2 collision(s) | - |
+| other/Bomb_f | not yet | a call ran longer than 30 s (a loop on what the fake engine left out; calls 03118C20 < 03118BF4 < 02A89EC8 < 02A8B71C < 02A8C5A8 < 01000000) | - |
+| other/Homerun_f | as its code moves it | 4 part(s), 2 collision(s) | dyr_NUMBER_O_OBJ_set |
+| other/OnlineTraining_f | files only | the generic stage: nothing its code moves | - |
+| other/Playable_roll_f | as its code moves it | 1 part(s), 0 collision(s) | - |
+| other/PrePlay_f | files only | the generic stage: nothing its code moves | - |
+| other/RushL_f | files only | the generic stage: nothing its code moves | - |
+| other/Rush_f | as its code moves it | 28 part(s), 1 collision(s) | - |
+| other/StageEdit | not yet | the game's code gave up (terminate: an exception nobody catches; calls 04AD396C < 024946E4 < 0314AFBC < 0264AD18 < 01000000) | - |
+| other/fig_disp_f | files only | the generic stage: nothing its code moves | - |
+| other/fig_get | files only | the generic stage: nothing its code moves | - |
+| other/fig_photo1 | files only | the generic stage: nothing its code moves | - |
+| other/fig_photo2 | files only | the generic stage: nothing its code moves | - |
+| other/fig_photo3 | files only | the generic stage: nothing its code moves | - |
+| other/fig_photo4 | files only | the generic stage: nothing its code moves | - |
+
+The audit, 1.13 -> 1.14: stages with parts at the origin **33 -> 13** (parts **122 -> 18**); stages with state / variant
+parts drawn at once (stacked) **30 -> 19** (parts 256 -> 153: a stage's code shows one state at a time); no new part at
+the origin, no folder failing to load. The blockers: Bomb_f (Target Blast) loops on its own state machine's wait for
+what the stand-in leaves out (30 s a call, `0x03118C20` < `0x02A89EC8`); StageEdit (the stage builder) reads its
+stage's lvd records, which a stage made of sets (`s01` - `s05`) has under its sets, not under `param/`.
+
+### Enemies (Stage > Add gimmick > Enemies; Sm4shCloneTool 2.11)
+
+The user's request: "please add the enemies option". What spawning enemies on a stage clone takes (traced; the clone
+tool's notes, "2.11: stage enemies", have the words):
+
+| kind of enemy | what makes them in the game | on a stage clone (1.14 / 2.11) |
+|---|---|---|
+| the Master Fortress minions: Plasma Wisp 0x57, Darios 0x58, Stalfos 0x59, Zima 0x5A | the EnemyManager in category sm / ml (Classic's Master Fortress), their behaviours `0x026CF4DC`, `0x026CBA64`, `0x026D1DFC`, `0x026D6834` | **yes**: the manager made for the clone (category sm: the sm accessor has their params), their resources requested, spawned by the stage file's spawns |
+| the stage bosses: Yellow Devil 0x5B, Ridley 0x5E, Metal Face 0x5F, Nabbit 0x60 | the manager in category ml on their stages (0x1C, 8, 0x13, 3), each stage's code spawning its boss (Pyrosphere `0x024B4248`) | **yes**: category ml, the boss's resources requested, spawned as Pyrosphere spawns Ridley; their behaviours away from their own stages are unconfirmed |
+| Master Hand, Crazy Hand, the Master Core forms (0x50 - 0x56) | Classic's boss round and the Master Core battle (End_f's enemy generators, its arena), their own sequences | no: they need their battles' own set-up and end (life bars, the battle's end on their defeat), not the enemy manager alone |
+| Smash Run's enemies (3DS kinds below 0x50) | none on Wii U (the behaviour factory `0x02DB94CC` has 17 cases, kinds 0x50 - 0x60) | no: their 3DS behaviours would have to be ported (an executable part per enemy) |
+| a stage's own enemies (PAC-LAND's ghosts, Wrecking Crew's Eggplant Men, Find Mii's) | their stage classes' code | no: a stage clone runs the generic stage, not those classes |
+
+The editor's side: an enemy spawn is two general points (`_tag_ENMnnnn_<Kind>` the place, z below 0 facing left;
+`_tag_ENSnnnn` its values: x the interval in frames, y at most this many of the kind alive (1 - 8), z the first delay),
+made by `Editor.add_enemy`, edited in Properties (Interval, At most, First after, Facing; the kind by its name),
+attachable like the other gimmicks, read back by Sm4shCloneTool 2.11 (`stage_enemies.spawns_of_lvd`). The checks: a
+spawn naming no such enemy, the minions mixed with a boss (a battle's manager has one category), more than 32 spawns
+(errors), and on a game stage a note that only stage clones make them.
+
+### Gimmick looks (`presets.py`, Stage > Add gimmick > Ladder / Spring / Water, Hazards > Conveyor)
+
+The user's request: "make 'add gimmick' have several options from stages that use it to display a model / textures /
+animations with a preview from that gimmick ... and make the option to not have a model / texture / animation attached
+readily and easily accessible". A dialog lists **No model (gimmick only)** first (chosen: the gimmick alone, as before),
+then the looks of the stages that have one (greyed when the stage isn't in the game data folder), each previewed (the
+Take parts preview's renderer) fitted to the gimmick's rectangle, the rectangle drawn over it (Box):
+
+| gimmick | look | the stage's model | fitted |
+|---|---|---|---|
+| ladder | 75m | `stc_HASIGO_03_set` (1.12's pair: its records) | stretched to the rectangle |
+| ladder | Palutena's Temple | `stc_Ladder_set` (1.12's pair: its stdat) | stretched |
+| ladder | Wrecking Crew | `stc_hashigo_set` (one ladder tile) | stretched |
+| spring | Palutena's Temple | `dys_Spring_set` (1.12's pair) | its foot on the bottom, scaled evenly to the width |
+| spring | Windy Hill | `dys_spring_skin_set` (its code makes the spring with no model) | as above |
+| spring | PAC-LAND | `dyr_Y_S02_jumpBoard_set` (its jump board; its code makes the spring with no model) | as above |
+| water | Delfino Plaza | `stc_XDolpic_Suimen_set` (1.12's pair: its water area) | its width to the water's, its top on the water's top |
+| conveyor | Mario Maker | `stc_Land_Ground_07_A_M1_Conveyor_set` (1.12's pair) | its width to the belt's, its top on the floor line |
+
+Adding one (`Editor.add_gimmick_preset`, one undo step): the gimmick as before, the look's model copied from the game
+data folder (Take parts' copy: its textures, materials and animation, texture ids made unique), its vertices fitted
+(`presets.fit_matrix`, baked as every editor move: a skinned model is fitted in its model space, its bones aren't
+scaled), the gimmick attached to it (1.13: moved, turned, deleted with it). Pirate Ship's waves were left out (an
+animated model on its bones: a fit of its drawn bounds doesn't carry to its bone-space vertices).

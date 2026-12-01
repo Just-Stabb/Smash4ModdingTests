@@ -6,6 +6,14 @@ stage select, and build a package to install. A fighter clone is a real new figh
 own character id, folder, parameters, names and portraits; a stage clone is a new stage kind with its own stage-select
 slot, folder, icons and names. Nothing of the game is replaced.
 
+**2.11.0: enemies on the stage clones.** A stage clone's stage file can name **enemy spawns** (Sm4shEasyStageEditor
+1.14's Stage > Add gimmick > Enemies: a point with its enemy's kind, where it appears, which way it faces, how often,
+how many at once and when the first comes). The executable patch has the game's own enemy manager make them on that
+stage, as Classic's Master Fortress and the stages with a boss do: the Master Fortress minions (Plasma Wisp, Darios,
+Stalfos, Zima) or a stage boss (Yellow Devil, Ridley, Metal Face, Nabbit), one kind of the two a stage. See "Stage
+enemies (2.11)". **Rebuild your project** to get it (patch file format 3, the Aroma plugin `v2.11.0`); a project without
+enemy spawns builds exactly as with 2.10.
+
 **2.10.0: the stage's own rules (codable hazards).** A stage clone can carry **rules** ("when ... do ..."), made in
 Sm4shEasyStageEditor 1.11's Logic tab and written as data in its stage file: one interpreter in the executable patch
 checks them when the stage is set up and runs them every frame. Conditions: the match time (or every n seconds), a
@@ -687,6 +695,50 @@ the internals notes, "2.10"):
   references, a bounded frame (a 128-point program: about 19,400 instructions in the part), vanilla kinds untouched.
   `tests/stage_extras_test.py` also runs the tornado with Hyrule Castle 64's own values when `$S4CT_HYRULE64` names its
   folder (the user's file).
+
+## Stage enemies (2.11)
+
+The stage file's enemy spawns (general points `_tag_ENMnnnn_<Kind>` at the place, z below 0: facing left; and
+`_tag_ENSnnnn`: x the interval in frames, y at most this many of the kind alive, z the first delay; written by
+Sm4shEasyStageEditor 1.14) are read **when the executable is built** (`stage_enemies.attach`: the package's
+`stage/melee/<name>/param/*.lvd`) into a table in the code space, so the battle's load already knows them. Traced in v288
+(the internals notes, "2.11"):
+
+- **The manager**: the EnemyManager (`*(0x102F98A0)`) is made for a battle only when `0x02D9E1F4` says so (Classic's
+  boss rounds, the Crazy Hand event, the boss stages 0x1C / 8 / 0x13 / 3: its last test `0x02D9E2DC` `cmpwi r0, 3`).
+  Hook A answers yes for the clones' kinds with enemies too.
+- **Its category** (`0x02D99FF8` `stw r31, 0x5EC(r3)`, then used to open `param/enemy/<it>`): hook B makes it the
+  stage's: **ml** (1) for the bosses, **sm** (2) for the minions (the sm accessor only has the Fortress kinds 0x50-0x5A,
+  the ml one 0x50-0x60).
+- **Their resources** at the battle's load (`0x02D9A454`): category 1 requests the boss of the stage kind (`0x02DAE314(mgr
+  + 0x28, kind)`: model, motion, animcmd, sound, effect, weapons); hook C1 (`0x02D9A4D4`, the `bne` past the four boss
+  stages, now a `b` that keeps its `eq` path) requests the clone's kinds; category 2 only sets up the sm accessor:
+  hook C2 (`0x02D9A568`, that call) makes it, then requests the clone's kinds. Both set the spawns' timers to their
+  first delay.
+- **Spawning**: each frame the manager's update calls its step `0x02D9B1A8` (category 1 at `0x02D9B6C4`, 2 at
+  `0x02D9B6F8`); hooks D1 / D2 run the spawner first: a spawn whose timer has run out makes its enemy while fewer than
+  its "at most" of that kind live (the manager's own counts, `+0x52A + 2 x kind`), then waits its interval:
+  `0x02D9BCFC(mgr, &EnemyCreateParam)`, the param as Pyrosphere makes Ridley (`0x024B4248`): kind, variation 0, 1.0,
+  the place, the facing (+0x18: 1.0 right, -1.0 left), the placement (+0x20: 1 dropped to the ground for Stalfos, Zima,
+  Nabbit; 2 where given for the others).
+- **The kinds**: Plasma Wisp 0x57, Darios 0x58, Stalfos 0x59, Zima 0x5A (sm); Yellow Devil 0x5B, Ridley 0x5E, Metal
+  Face 0x5F, Nabbit 0x60 (ml). A stage mixing the two is refused (a battle's manager has one category). At most 32 spawns
+  a stage.
+- **Not offered**: Master Hand, Crazy Hand and the Master Core forms (0x50-0x56: their battles' own sequences make and
+  end them); the Smash Run kinds (below 0x50: the behaviour factory `0x02DB94CC` has no case for them); the stages' own
+  enemies (PAC-LAND's ghosts, Wrecking Crew's ...: their stage classes' code, which a clone, running the generic stage,
+  doesn't have).
+- **How**: a new part `stage_enemies` (4 KB) after `stage_gimmicks`, only when a stage has enemy spawns (the `kinds`
+  part then starts 0x1000 later: its words move, the word diff); six new branch hooks (A, B, C1, C2, D1, D2), each a
+  plain branch the patch set classifies as before (`rel24_to_cave`).
+- **Tests**: `tests/stage_enemies_test.py` (run_all's build 4: CloneField with a Stalfos and a Plasma Wisp spawn): the
+  game's own test answering for the clone's kinds (and still for the boss stages, and not for others), the category,
+  the battle's load (the game's `0x02D9A454`) setting up the accessor and requesting the kinds, the manager's update
+  (the game's `0x02D9B554`) making the enemies at their first delay and interval, never more than "at most", with
+  their create param; a boss stage (Ridley, category ml) through the same functions.
+- **Not confirmed in game**: the enemies were made and run in the emulator only (the game's manager functions around
+  the hooks; the enemies' own behaviours not run). Whether a stage boss behaves away from its own stage (its AI's
+  idea of the stage's size, Yellow Devil's and Metal Face's entrances) is unknown.
 
 ## What a clone owns, and what it shares
 

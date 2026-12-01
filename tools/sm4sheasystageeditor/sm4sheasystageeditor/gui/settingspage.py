@@ -314,6 +314,9 @@ class SettingsPage(QScrollArea):
         b = QCheckBox(SET.BY_KEY['game_view'].label)              # (1.7)
         b.toggled.connect(lambda on: self._busy or GV.set_game_view(self.win, on))
         self._add(f, 'game_view', b)
+        b = QCheckBox(SET.BY_KEY['emulate'].label)                # (1.14)
+        b.toggled.connect(lambda on: self._busy or self.win.set_emulate(on))
+        self._add(f, 'emulate', b)
 
     def _group_recent(self, f):
         lst = QListWidget()

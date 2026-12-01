@@ -879,13 +879,21 @@ class Viewport(QOpenGLWidget):
             return
         self.hazard_drawn = 0
         for it in its:
-            if self.group_off(it['group']) or self.ed.doc.scene.hidden('part:' + it['owner']):
+            if self.group_off(it['group']) or (it['owner'] and self.ed.doc.scene.hidden('part:' + it['owner'])):
                 continue
             qs, front = self.P(it['pts'])
             if not front.all() or len(qs) < 2:
                 continue
             k = it['kind']
-            key = {'hurt': 'blast', 'catch': 'live'}.get(k, 'gimmick')
+            key = {'hurt': 'blast', 'catch': 'live', 'ground': 'live'}.get(k, 'gimmick')
+            if k == 'ground':                         # (1.14) collision the stage's code makes: a solid line
+                p.setPen(self._pen(key, 2.5, Qt.SolidLine))
+                p.setBrush(Qt.NoBrush)
+                p.drawPolyline(QPolygonF(qs))
+                self.hazard_drawn += 1
+                if it['label'] and self.theme.scale > 0:
+                    self._label(p, qs[0], it['label'], key, 'gimmicks')
+                continue
             if it['closed']:
                 c = QColor(self.theme.color(key))
                 c.setAlpha(55)

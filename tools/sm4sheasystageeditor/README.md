@@ -19,9 +19,47 @@ packs tab and a skinned rigged part (1.9: `35_skinned_rigged_part.png`, frame 0 
 the Take parts preview, the tornado's path and labels off with groups hidden (`36`-`38`), (1.11) the Logic tab,
 the models' gizmo, Kongo Jungle 64's hazards' shapes and paths, Mario Maker's one course (`44`-`47`), (1.12) Take parts' paired gimmick, the ladder copied, the template dialog and the Miiverse template with its platform up and down (`48`-`52`), (1.13) an animated import (`54`, `55`), a box
 selection being drawn with the selection outlined (`56`), a collision attached to a model moving with it (`57`), the
-rotation sphere (`58`), 75m before / after (`59`, `60`).
+rotation sphere (`58`), 75m before / after (`59`, `60`), (1.14) 75m moved by its own code with its lifts' collisions
+(`61`), Kalos's hall platforms rising (`62`), the gimmick look dialog (`63`), gimmicks with looks (`64`), an enemy spawn's
+Properties (`65`) and the enemy checks (`66`).
 
-**1.13.0** (this release, on **Sm4shCloneTool 2.10**: no executable change): **animated imports, the selection
+**1.14.0** (this release, on **Sm4shCloneTool 2.11**): **parts moved by a stage's code move as in game, enemies, gimmick
+looks.**
+
+- **A game stage's code-moved parts act as in game in the viewport.** When you open one of the game's stages, the editor
+  runs that stage's own code (its class in your cross_f.rpx: its set-up and every frame) in a CPU emulator for 60
+  seconds of game time, against a small stand-in for the rest of the game, and records what the code does to each model
+  (where it puts it, whether it shows it, the copies it makes) and the collision it makes. That **preview track** is
+  what the view draws: the timeline plays and scrubs it (it loops after 60 s). 75m's six lifts, its fire, its score digits
+  and Donkey Kong, Kalos's hall platforms rising after 10 s and coming back, Palutena's Temple's spring and ladder, Duck
+  Hunt's dog and ducks, Flat Zone X's actors and platforms, Pyrosphere's UFOs ... (86 of the game's stage folders: the
+  internals notes list every one, with what each still lacks).
+  The collision a stage's code makes (75m's lift floors) is drawn moving with them (View > Hide by group: "Collision the
+  stage's code makes"). It runs **once a stage**, on your machine, from your own files, with its progress shown
+  (Cancel: 1.13's view); the track is kept in a cache beside the settings file, made again when the stage's files or the
+  executable change. Settings > Playback > **Run the stages' own code** (on by default) switches it; it needs the
+  `unicorn` module (setup.bat installs it) and a cross_f.rpx (the project's, or Settings > Paths). The battle's random
+  numbers start from a **fixed seed**, and there are **no fighters, items or enemies** on the stage: a stage whose code
+  rolls dice or reacts to fighters does what it would with that seed and nobody there (Properties says so). Parts the
+  emulation doesn't move stay hidden as in 1.13 (never stacked at the origin). A stage clone runs the game's generic
+  stage: its parts stay where their files put them, as before.
+- **Checked against the hand-traced numbers**: Kalos's platforms rise and come down exactly as 1.12 traced them (they
+  stay up 2257 frames with the seed, not 1800 as 1.12 approximated); 75m's lifts are where 1.13's simulation put them
+  on every frame; Palutena's Temple's spring and ladder where 1.12 read them; Donkey Kong at z -36 (1.13: -9).
+- **Enemies** (Stage > Add gimmick > **Enemies**, stage clones): an enemy spawn (a point: where it appears) with its
+  kind, its facing, its interval, how many at most at once and its first delay (Properties). Sm4shCloneTool 2.11 has the
+  game's own enemy manager make them on the stage clone: the **Master Fortress minions** (Plasma Wisp, Darios, Stalfos,
+  Zima) or a **stage boss** (Yellow Devil, Ridley, Metal Face, Nabbit), one kind of the two a stage (the checks say
+  why). Master Hand / Crazy Hand / Master Core, Smash Run's enemies and the stages' own enemies (PAC-LAND's ghosts ...)
+  can't be made this way: the internals notes say what each would need.
+- **Gimmick looks**: Stage > Add gimmick > **Ladder / Spring / Water** (and Hazards > Conveyor on a floor line) asks for
+  its look first: **No model (gimmick only)** at the top and chosen (as before), or a stage's own model of that gimmick
+  (75m's, Palutena's Temple's or Wrecking Crew's ladder; Palutena's Temple's, Windy Hill's or PAC-LAND's spring; Delfino
+  Plaza's sea; Mario Maker's conveyor), previewed fitted to the gimmick with its box drawn over it. The model comes with
+  its textures and animation, fitted to the gimmick, the gimmick attached to it (moved, turned and deleted with it), one
+  undo step.
+
+**1.13.0** (on **Sm4shCloneTool 2.10**: no executable change): **animated imports, the selection
 outlined, box selection, attaching to a model, a rotation sphere, depth picking, 75m as its code places it.**
 
 - **Imported models keep their skeleton and animation clips** (FBX, COLLADA, glTF): the part becomes a `dyr_` folder on
@@ -1163,6 +1201,15 @@ every file reads back as written, that unchanged files stay byte for byte, that 
 game's own (and Sm4shCommand's model loaders open them), and that Sm4shCloneTool's build and rollback work with them.
 Not confirmed:
 
+- (1.14) The preview tracks are the stages' own code run in an emulator with a stand-in for the rest of the game: where
+  the stand-in differs from the game (no fighters, a fixed seed, no animation players, effects, sounds or links), a stage
+  can do something else in game. Checked against the hand-traced numbers on three stages (Kalos, 75m, Palutena's
+  Temple), not against the game's own picture.
+- (1.14) Enemy spawns on a stage clone (Sm4shCloneTool 2.11) were made and counted in the emulator on the game's own
+  enemy manager code, not in a match: the bosses' behaviour away from their own stages is unknown.
+- (1.14) A gimmick look's model is fitted to the gimmick in the editor; a skinned look (Windy Hill's, Palutena's Temple's
+  springs) is scaled in its model space, so its own animation moves it at its own size.
+
 - **Imported models in game**: the material setups (shader flags, blending, alpha test), the vertex layout, the
   single-mip textures and new model folders are those of the game's own stage models and were seen loading in an
   earlier stage conversion by the same authors, but an imported model from this editor has not been loaded. The glow
@@ -1284,8 +1331,10 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
 - **Gimmicks, part 3 (done in 1.8)**: breaking / falling platforms and damage shapes that take hits (Sm4shCloneTool
   2.7's per-frame part), damage shapes that hurt, conveyors and wind (the game's own area push, traced), Kongo Jungle
   64's barrel cannon (its own class).
-- **Gimmicks, part 4**: a barrel's path drawn in the editor (now: its part's keys), enemies ((1.10) Hyrule Castle 64's
-  tornado is done, with its own classes; the Great Cave Offensive has no wind).
+- **Gimmicks, part 4**: a barrel's path drawn in the editor (now: its part's keys), ((1.10) Hyrule Castle 64's
+  tornado is done, with its own classes; the Great Cave Offensive has no wind). **Enemies (done in 1.14)**: the Master
+  Fortress minions and the stage bosses on stage clones (Sm4shCloneTool 2.11, the game's own enemy manager); gimmick
+  looks (a stage's model fitted to a ladder, spring, water or conveyor).
 - **The game view (done in 1.7)**: stages lit, fogged and shaded as the game's shaders do; the always-on effects.
 - **Ready-made hazards, part 1 (done in 1.10)**: Hyrule Castle 64's tornado (its own classes), the Great Cave
   Offensive's wind (none: proven); next: Wrecking Crew's bombs (not in 1.11: the internals say why), Norfair's lava
@@ -1296,8 +1345,10 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
 - **The view (done in 1.11)**: one layout / course / guest set at a time, background layers behind the stage, readable
   labels, the hazards' shapes and paths, a models gizmo, click to place.
 - **Animated imports and editing (done in 1.13)**: imported skeletons and clips, the selection outlined, box selection,
-  attaching to a model, a rotation sphere, depth picking. Next (1.14): every stage's code-moved parts moving in the
-  preview as in game, from the stage's own update run in an emulator (75m is done by hand in 1.13).
+  attaching to a model, a rotation sphere, depth picking.
+- **Code-moved parts as in game (done in 1.14)**: each game stage's own code run in an emulator (a preview track, cached).
+  Next: the stages it can't run yet (the internals notes' table: each with its blocker), links (the stage's own collision
+  its code moves), the animation players (which animation its code plays, material frames as 75m's digits).
 
 ## Limits and known issues
 

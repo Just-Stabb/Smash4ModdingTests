@@ -72,6 +72,24 @@ class Editor:
         self.changed()
         return out
 
+    def compound(self, label, fn):
+        """(1.14) fn() making several edits, kept as one undo step (nothing is kept if it raises)"""
+        n = len(self.undo_stack)
+        before = self.doc.snapshot()
+        sel = self.sel
+        try:
+            out = fn()
+        except Exception:
+            self.doc.restore(before)
+            del self.undo_stack[n:]
+            self.sel = sel
+            self.changed()
+            raise
+        del self.undo_stack[n:]
+        self._push(label, before)
+        self.changed()
+        return out
+
     def begin(self):
         """a drag in the viewport: changes go straight into the stage until commit() makes them one undo step (or
         cancel() puts the stage back)"""
@@ -435,6 +453,24 @@ class Editor:
         self.changed('selection')
         return sel
 
+    def add_enemy(self, name, x, y, **vals):
+        """(1.14) an enemy spawn of kind `name` (Sm4shCloneTool 2.11's stage_enemies.ENEMIES) at (x, y): its place
+        point and its settings point (vals: interval, most, first, facing). Selects it; one undo step"""
+        lv = self.doc.lvd
+
+        def go():
+            place, sets = GM.new_enemy(lv, name, x, y)
+            lv.points += [place, sets]
+            i = len(lv.points) - 2
+            for f, v in vals.items():
+                GM.set_enemy_value(lv, place, f, v)
+            self.sel = ('gpt', i)
+            return ('gpt', i)
+        try:
+            return self.edit('add an enemy spawn (%s)' % name, go)
+        except ValueError as e:
+            raise EditError(str(e))
+
     def add_wind(self, x, y, strength=None, angle=None):
         """a wind rectangle around (x, y) (Sm4shCloneTool 2.7: pushes fighters in it its way)"""
         w, h = GM.HAZARD_SIZES['wind']
@@ -448,6 +484,50 @@ class Editor:
         if vals:
             self.set_gimmick(*sel, **vals)
         return sel
+
+    def add_gimmick_preset(self, what, x=0.0, y=0.0, preset=None, data=None, line=None):
+        """(1.14) Stage > Add gimmick with a look (presets.py): the gimmick (a ladder, spring or water at (x, y); a
+        conveyor on line (collision, line)) and, unless preset is None / 'none', the preset stage's model copied from
+        the game data folder `data`, fitted to the gimmick's rectangle, the gimmick attached to it. One undo step;
+        returns the model part's name (None: the gimmick alone)"""
+        from . import presets as PS
+        p = PS.BY_KEY.get(preset) if preset and preset != PS.NONE else None
+        if p is not None and p.what != what:
+            raise EditError('%s is a %s look, not a %s one' % (p.title, p.what, what))
+
+        def make():
+            if what == 'conveyor':
+                if line is None:
+                    raise EditError('a conveyor goes on a floor line: select one')
+                return self.make_conveyor(*line)
+            return self.add_gimmick(what, x, y)
+        if p is None:
+            make()
+            return None
+        if not PS.available(data, p):
+            raise EditError('%s: stage/%s/%s/model/%s isn\'t in the game data folder' % (p.title, p.form, p.stage,
+                                                                                         p.folder))
+        src = PS.load_source(data, p)
+        lv = self.doc.lvd
+
+        def go():
+            n0 = len(lv.shapes)
+            make()
+            if len(lv.shapes) <= n0:
+                raise EditError('no gimmick rectangle was made')
+            gi = len(lv.shapes) - 1
+            rect = tuple(float(v) for v in lv.shapes[gi].shape.v[:4])
+            rep = CP.copy_parts(self.doc, src, [p.folder], False, (), self.log)
+            new = rep['parts'][0][1]
+            part = self.doc.parts[new]
+            lo, hi = PS.model_bounds(part)
+            m = PS.fit_matrix(lo, hi, rect, p.fit)
+            part.files['model.nud'] = FM.nud_transform(part.files['model.nud'], m)
+            self.doc.scene.sync(self.doc)
+            self.set_parent(['shape:%d' % gi], 'part:' + new)
+            self.sel = ('shape', gi)
+            return new
+        return self.compound('add a %s with %s' % (what, p.title), go)
 
     def make_conveyor(self, ci, li, speed=None):
         """the collision's line li made a conveyor: a rectangle over it (from 2 below to 12 above it) whose fighters
@@ -1465,6 +1545,23 @@ class Editor:
         self.set_view('%s the code-placed parts' % ('show' if on else 'hide'), go)
         return sorted(ids)
 
+    def attach_track(self, tr):
+        """(1.14) the stage's preview track (stagesim.Track, or None to drop it): the parts its code moves, hides or
+        copies are drawn as the track says (placement.track_poses); those 1.13 hid by default (code-placed, at the
+        origin) are shown again, the others stay as they were. Not an edit (the view only)"""
+        from . import placement as PL
+        before = set(PL.code_placed(self.doc))
+        self.doc.preview_track = tr
+        PL.apply(self.doc)
+        after = set(PL.code_placed(self.doc))
+        sc = self.doc.scene.data
+        hid = set(sc['hidden'])
+        freed = {'part:' + n for n in before - after}
+        back = {'part:' + n for n in after - before}
+        sc['hidden'] = sorted((hid - freed) | back)
+        self.changed()
+        return sorted(n[5:] for n in freed)
+
     def set_state(self, title, part):
         """(1.12) which part of a group of states is shown (variants.groups; the editor's view)"""
         from . import variants as VR
@@ -2007,6 +2104,8 @@ class Editor:
     def checks(self):
         out = C.check(self.doc.lvd)
         out += GM.check(self.doc.lvd, C.Issue, set(self.doc.parts))   # (1.6) gimmicks and damage floors
+        for sev, txt in GM.enemy_problems(self.doc):                  # (1.14) enemy spawns
+            out.append(C.Issue(sev, txt, None))
         for p in self.doc.parts.values():
             if p.files.get('model.nud') is None:
                 out.append(C.Issue('warning', 'part %s has no model.nud' % p.name, ('part', p.name)))

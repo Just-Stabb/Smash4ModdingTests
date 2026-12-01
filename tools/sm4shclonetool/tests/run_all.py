@@ -469,6 +469,51 @@ def extras_checks(work, out, pkg, data, reg, e3, standin, fx):
           'emulated): %d ok, 0 failed (exit %d)' % (text.count('\nok ') + text.startswith('ok '), rc),
           ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
     # (2.10) the stage logic interpreter: example rule sets, the battle's random numbers, programs refused
+    # ---------------------------------------------------------------- (2.11) build 4: CloneField with enemy spawns
+    from sm4shclonetool import stage_enemies as SEN
+    import lvd as LVDM
+    sdir = os.path.join(out, 'INSTALL_TO_data', 'stage', 'melee', 'CloneField')
+    lvds = sorted(os.path.join(r, f) for r, _d, fs in os.walk(sdir) for f in fs if f.lower().endswith('.lvd'))
+    lv = LVDM.LVD()
+    lpath, keep = None, None
+    for p_ in lvds:                      # the stage's collision file, or (the test data's stand-in isn't one) a new one
+        try:
+            lv.read(open(p_, 'rb').read())
+            lpath, keep = p_, open(p_, 'rb').read()
+            break
+        except Exception:               # noqa: BLE001
+            lv = LVDM.LVD()
+    if lpath is None:
+        os.makedirs(os.path.join(sdir, 'param'), exist_ok=True)
+        lpath = os.path.join(sdir, 'param', 'CloneField_00.lvd')
+    lv.points += SEN.points(1, 'Stalfos', -30.0, 10.0, 1.0, 120, 2, 30)
+    lv.points += SEN.points(2, 'PlasmaWisp', 40.0, 60.0, -1.0, 200, 1, 45)
+    open(lpath, 'wb').write(lv.write())
+    reg4 = SEN.attach(json.loads(json.dumps(X.inspect(e3)['registry'])), os.path.join(out, 'INSTALL_TO_data'),
+                      log=lambda _s: None)
+    e4 = os.path.join(work, 'e4.rpx')
+    X.build(e3, e4, reg4, log=lambda _s: None)
+    if keep is not None:
+        open(lpath, 'wb').write(keep)
+    else:
+        os.unlink(lpath)
+    check('build 4 (2.11): CloneField\'s enemy spawns read from its stage file into the registry (Stalfos, Plasma Wisp: '
+          'kinds, places, facing, interval, at most, first delay)', [(x['name'], x['kind'], x['x'], x['y'], x['facing'],
+                                                                     x['interval'], x['max'], x['first'])
+                                                                    for x in reg4['stages'][0].get('enemies', [])],
+          [('Stalfos', 0x59, -30.0, 10.0, 1.0, 120, 2, 30), ('PlasmaWisp', 0x57, 40.0, 60.0, -1.0, 200, 1, 45)])
+    check('build 4: a valid RPX; the enemies part after stage gimmicks, the kinds part after it',
+          (rpx_valid(e4), X.layout(X.find_marker(Rpx(e4))[0], reg4)['kinds'][0] ==
+           X.layout(X.find_marker(Rpx(e4))[0], reg4)['stage_enemies'][1]), ('valid', True))
+    o = os.path.join(work, 'stage_enemies_test.txt')
+    rc = run([sys.executable, os.path.join(HERE, 'stage_enemies_test.py'), e4], o)
+    text = open(o).read()
+    check('stage_enemies_test (the enemy manager made, its category, the kinds\' resources at the battle\'s load and '
+          'the spawns made each frame by the game\'s own manager code on the stage clone, at most so many alive; other '
+          'stages untouched: emulated): %d ok, 0 failed (exit %d)' % (text.count('\nok ') + text.startswith('ok '), rc),
+          ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
+    os.unlink(e4)
+
     o = os.path.join(work, 'stage_logic_test.txt')
     rc = run([sys.executable, os.path.join(HERE, 'stage_logic_test.py'), e3], o)
     text = open(o).read()

@@ -185,13 +185,7 @@ class PartModel:
         except Exception as e:      # noqa: BLE001
             self.error = 'model.vbn: %s' % e
         self.anim = part.animation()
-        self.place = None                       # (1.10) where its stage's code puts it (placement.apply)
-        self.instances = None                   # (1.13) frame -> [4x4 or None (hidden)]: copies its stage's code moves
-        sp = getattr(part, 'stage_pose', None)
-        if sp and callable(sp.get('instances')):
-            self.instances = sp['instances']
-        if sp and sp.get('matrix'):
-            self.place = np.array(sp['matrix'], dtype=np.float64)
+        self.set_pose(part)
         if not part.files.get('model.nud'):
             return
         try:
@@ -292,6 +286,17 @@ class PartModel:
         v = b.verts.copy()
         v[:, 0:3], v[:, 3:6] = pos, nrm
         return v
+
+    def set_pose(self, part):
+        """where its stage's code puts it (placement.apply): (1.10) one place, (1.13) copies a frame at a time, (1.14)
+        the stage's preview track"""
+        self.place = None
+        self.instances = None
+        sp = getattr(part, 'stage_pose', None)
+        if sp and callable(sp.get('instances')):
+            self.instances = sp['instances']
+        if sp and sp.get('matrix'):
+            self.place = np.array(sp['matrix'], dtype=np.float64)
 
     def bounds(self, frame=0):
         """(min, max) of its vertices as drawn at the frame ((1.13) every copy its stage's code draws)"""

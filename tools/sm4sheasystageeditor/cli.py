@@ -14,6 +14,8 @@ stage clone of the project (--new-clone NAME [--title T] [--page 1|2]).
   python cli.py background --stage FOLDER --part NAME --layer 2 --out OUT_FOLDER
   python cli.py build   --project OUT --clone NAME              Sm4shCloneTool's build (executable outputs)
   python cli.py render  --stage FOLDER --png OUT.png [--side] [--size 1280x720]   (needs OpenGL 3.3)
+  python cli.py track   --stage FOLDER --exe cross_f.rpx [--frames N]   (1.14) the stage's own code run for its
+                        preview (made once and cached, as the window does): what it moves, hides, copies and makes
 """
 import argparse
 import os
@@ -69,7 +71,8 @@ def finish(a, proj, doc, ed):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('command', choices=['info', 'check', 'import', 'copy', 'slice', 'background', 'build', 'render'])
+    ap.add_argument('command', choices=['info', 'check', 'import', 'copy', 'slice', 'background', 'build', 'render',
+                                        'track'])
     ap.add_argument('--stage')
     ap.add_argument('--name-in-files', help='the stage\'s name in its file names (default: the folder\'s name)')
     ap.add_argument('--project')
@@ -102,9 +105,23 @@ def main(argv=None):
     ap.add_argument('--png')
     ap.add_argument('--side', action='store_true')
     ap.add_argument('--size', default='1280x720')
+    ap.add_argument('--frames', type=int, default=0)
     a = ap.parse_args(argv)
     proj, doc = load(a)
     ed = E.Editor(doc)
+    if a.command == 'track':                         # (1.14)
+        from sm4sheasystageeditor import stagesim as SS
+        exe = a.exe or (proj.exe if proj is not None else None)
+        if not exe:
+            raise SystemExit('track needs --exe cross_f.rpx')
+        tr = SS.make(doc, exe, frames=a.frames or SS.FRAMES,
+                     progress=lambda d, n: print('  frame %d of %d' % (d, n), flush=True) if d % 600 == 0 else None)
+        moved = sorted({f for f, _c in tr.keys if tr.moved(f)})
+        print('stage %s: %d frames (%s), %.1f s' % (doc.name, tr.frames, tr.status, tr.seconds))
+        for n, cps in sorted(tr.parts().items()):
+            print('  %s: %d model(s)%s' % (n, len(cps), ', moved / hidden by its code' if n in moved else ''))
+        print('  %d collision(s) its code makes' % len(tr.grounds))
+        return 0 if tr.status == 'ok' else 1
     if a.command == 'info':
         print('stage %s (%s), %s' % (doc.name, doc.form, doc.folder))
         for n, p in doc.parts.items():

@@ -140,6 +140,11 @@ SPEC = [
       '(1.7) The stage drawn as the game draws it: its shaders\' lighting and fog, the material layers and colour '
       'gains, the light sets\' fog colours over the day, the always-on effects, the glare (View > Game view, V). '
       'Off: the simple view.'),
+    S('emulate', 'playback', 'Run the stages\' own code', True, 'bool',
+      '(1.14) A game stage you open has the parts its own code moves (lifts, platforms, actors) previewed as the game '
+      'moves them: its code (from the project\'s cross_f.rpx, or the one under Paths) is run in an emulator once, on '
+      'your machine, and kept in a cache beside this settings file. Needs the unicorn module (setup.bat installs it). '
+      'Off: those parts are hidden as in 1.13.'),
     S('recent', 'recent', 'Recent projects', [], 'list',
       'The last 10 projects you opened (File > Recent projects, and the Open project window). Clearing the list '
       'doesn\'t touch the projects.'),

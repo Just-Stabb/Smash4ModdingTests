@@ -1680,3 +1680,53 @@ the design and the editor's side).
   getter stood in for. (2.10) `tests/stage_extras_test.py` also runs the tornado with Hyrule Castle 64's own stdat
   when `$S4CT_HYRULE64` names its folder (the user's file: 4 segments, 3 points, 22 values in the params block).
 - The Aroma plugin is unchanged but for its version (`v2.10.0`), the patch file format still 3.
+
+## 2.11: stage enemies
+
+The stage file's enemy spawns become the game's own enemies on the tool's stage clones, made by the game's EnemyManager
+as Classic's Master Fortress and the four boss stages (Wily Castle 0x1C, Pyrosphere 8, Gaur Plain 0x13, Mushroom
+Kingdom U 3) have it. `sm4shclonetool/stage_enemies.py`; the README's "Stage enemies (2.11)" has the user's side.
+
+What the game does (v288, read in its code):
+
+- `0x02D9E1F4` decides whether a battle gets the manager: Classic's boss rounds, the Crazy Hand event, then the stage
+  kind `[+0x1810]` compared with 0x1C, 8, 0x13, 3 (`0x02D9E2C4` - `0x02D9E2E0`), yes at `0x02D9E2E4` (r3 1), no at
+  `0x02D9E2FC`.
+- `0x02D99FD4(mgr, category)` stores the category at `+0x5EC` (`0x02D99FF8`) and opens `param/enemy/<ml|sm|fs>` with it.
+- `0x02D9A454` (the battle's load), category 1: the ml accessor (`0x02DC66D0(*(0x102F6C00), 0)`), then by the stage kind
+  `0x02DAE314(mgr + 0x28, 0x5B / 0x5E / 0x60 / 0x5F)`; another kind leaves at `0x02D9A4D4` (`bne 0x02D9A56C`). Category
+  2: the sm accessor (`0x02DC66D0(..., 2)` at `0x02D9A568`), no request.
+- `0x02D9B554` (the manager's update): category 1 calls `0x02D9AEC8`, `0x02D9B1A8` (at `0x02D9B6C4`), `0x02D9B278`;
+  category 2 `0x02D9AEC8`, `0x02D9B1A8` (at `0x02D9B6F8`).
+- `0x02D9BCFC(mgr, &param)` makes an enemy (-1: not made); the param 0x3C bytes, as Pyrosphere fills it for Ridley at
+  `0x024B41F4` - `0x024B425C`: +0 kind, +4 variation, +8 1.0, +0xC / +0x10 / +0x14 the place, +0x18 the facing, +0x20
+  the placement (2: where given), the rest 0. Live counts by kind at `+0x52A + 2 x kind` (halfwords).
+- The params: `param/enemy/ml/` has every kind 0x50-0x60 (the bosses, the Fortress, the minions), `param/enemy/sm/` only
+  0x50-0x5A; the sm accessor reads the minions' (the ml accessor's switch `0x026AED18` has no case for them: their slots
+  would stay empty), so the minions need category 2 and the bosses category 1.
+
+The part (4 KB, after `stage_gimmicks`, only in a registry with enemy spawns: `size_for`; the stage records carry
+`enemies`, read from the package's lvd files by `attach` before the patch set and the executable are made, so the
+marker's registry has them too):
+
+| hook | word (game's) | now | what it does |
+|---|---|---|---|
+| A `0x02D9E2DC` | `cmpwi r0, 3` | `b cave_a` | 3 or a clone kind with enemies (both forms) -> `0x02D9E2E4`, else `0x02D9E2FC` |
+| B `0x02D99FF8` | `stw r31, 0x5EC(r3)` | `b cave_b` | on such a stage r31 = its category (1 / 2), the store, back at `0x02D99FFC` (r3 - r5 kept) |
+| C1 `0x02D9A4D4` | `bne 0x02D9A56C` | `b cave_c1` | `eq` -> `0x02D9A4D8` (Wily's request) as before; a clone's ml kinds requested, its timers set, -> `0x02D9A56C` |
+| C2 `0x02D9A568` | `bl 0x02DC66D0` | `bl cave_c2` | the accessor's set-up as before, then a clone's sm kinds requested, its timers set |
+| D1 `0x02D9B6C4` / D2 `0x02D9B6F8` | `bl 0x02D9B1A8` | `bl cave_d` | the spawner, then `b 0x02D9B1A8` with r3 the manager |
+
+The table: rows (stage kind, spawns, first spawn's index; -1 ends), spawn records (0x24 bytes: kind, placement, x, y, z,
+facing, interval, at most, first delay), a timer word per spawn (the part's own words: set at the battle's load,
+counted down each frame).
+
+The word diff: a project without enemy spawns lays out and patches exactly as 2.10 (the part is 0 bytes); with them,
+the `kinds` part starts 0x1000 later (its words move) and the six hook words above change. The patch set classifies the
+six as `rel24_to_cave` sites like the earlier hooks; the Aroma plugin is unchanged but for its meta's version.
+
+Tests: `tests/stage_enemies_test.py` on run_all's build 4 (24 checks, the boss path by the part made again for a
+registry with a Ridley stage), in unicorn on the game's code around the hooks (`0x02D9E2C0` - `0x02D9E2F8`, `0x02D9A454`,
+`0x02D9B554`); the enemies' own behaviours, the accessor set-up and the resource request are stood in for.
+
+Not confirmed in game: everything above (emulator only); whether the bosses behave away from their stages.

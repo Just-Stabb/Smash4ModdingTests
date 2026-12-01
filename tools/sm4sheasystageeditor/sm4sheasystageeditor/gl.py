@@ -314,6 +314,8 @@ class Renderer:
                                             ibo)
                 objs.append((vao, vbo, ibo, b))
             self.models[name] = (key, pm, objs)
+        else:
+            have[1].set_pose(part)                  # (1.14) a preview track attached after the stage opened
         tkey = RD.texture_key(part)
         th = self.texsets.get(name)
         if th is None or th[0] != tkey:

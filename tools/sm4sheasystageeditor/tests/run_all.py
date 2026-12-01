@@ -1090,6 +1090,71 @@ def v113_gui(work, data, shots):
     shutil.rmtree(sw, ignore_errors=True)
 
 
+def v114(work, exe):
+    """(1.14) v114_checks.py under python -I (the user's stage folders and executable): the stages' own code in the
+    emulator against the hand-traced numbers (Kalos, 75m, Palutena's Temple), the preview track in the editor, the
+    cache, the gimmick looks, the enemy spawns"""
+    import render_checks as RC
+    van = os.environ.get('SM4SHEASYSTAGEEDITOR_VANILLA_STAGES', '')
+    if not (exe and van and os.path.isdir(os.path.join(van, 'melee', 'XDonkey'))):
+        check('EM-EN the 1.14 checks (skipped: they need the game\'s cross_f.rpx and its stage folders '
+              '($SM4SHEASYSTAGEEDITOR_VANILLA_STAGES))', True)
+        return
+    wd = os.path.join(work, 'v114')
+    if os.path.exists(wd):
+        shutil.rmtree(wd)
+    os.makedirs(wd)
+    r = subprocess.run(RC.isolated(os.path.join(HERE, 'v114_checks.py'), [wd, van, exe]),
+                       capture_output=True, text=True, timeout=3600, cwd=os.path.dirname(HERE))
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': got')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('EM-EN the 1.14 checks ran to their end under python -I (exit %d)%s' % (
+        r.returncode, '' if r.returncode == 0 else ': ' + r.stderr[-800:]), (r.returncode, len(lines) >= 25), (0, True))
+    shutil.rmtree(wd, ignore_errors=True)
+
+
+def v114_gui(work, data, shots, exe):
+    """G6. (1.14) v114_gui_test.py under xvfb (python -I): a game stage's code run when it opens (75m, Kalos), the
+    gimmick looks' dialog, the enemy spawns, screenshots 61 - 66"""
+    import render_checks as RC
+    from sm4sheasystageeditor import project as PJ
+    van = os.environ.get('SM4SHEASYSTAGEEDITOR_VANILLA_STAGES', '')
+    if not (exe and van and os.path.isdir(os.path.join(van, 'melee'))):
+        check('G6 the window\'s 1.14 test (skipped: it needs the game\'s cross_f.rpx and its stage folders)', True)
+        return
+    sw = os.path.join(work, 'v114_gui_work')
+    if os.path.exists(sw):
+        shutil.rmtree(sw)
+    os.makedirs(sw)
+    d2 = os.path.join(sw, 'data')
+    os.makedirs(os.path.join(d2, 'stage', 'melee'))
+    for n in ('param', 'ui'):
+        if os.path.exists(os.path.join(data, n)):
+            os.symlink(os.path.abspath(os.path.join(data, n)), os.path.join(d2, n))
+    for n in ('XDonkey', 'Kalos', 'BattleField_f', 'XDolpic', 'Angeland', 'Wrecking', 'Windyhill', 'Pacland',
+              'MarioMaker_f'):
+        if os.path.isdir(os.path.join(van, 'melee', n)):
+            os.symlink(os.path.join(van, 'melee', n), os.path.join(d2, 'stage', 'melee', n))
+    project = os.path.join(sw, 'project')
+    PJ.new_project(project, d2, None)
+    cmd = RC.isolated(os.path.join(HERE, 'v114_gui_test.py'), [project, sw, exe, shots or os.path.join(sw, 'shots')])
+    if shutil.which('xvfb-run'):
+        cmd = ['xvfb-run', '-a', '-s', '-screen 0 1920x1080x24'] + cmd
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=2400, env=dict(os.environ, HOME=sw))
+    except subprocess.TimeoutExpired as e:
+        r = subprocess.CompletedProcess(cmd, -1, (e.stdout or b'').decode('utf-8', 'replace') if isinstance(
+            e.stdout, bytes) else e.stdout or '', 'timed out')
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': ')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('G6 the window\'s 1.14 test ran to its end (exit %d)%s' % (r.returncode, '' if r.returncode == 0 else
+                                                                   ': ' + r.stderr[-800:]),
+          (r.returncode, len(lines) >= 12), (0, True))
+    shutil.rmtree(sw, ignore_errors=True)
+
+
 def smashville_checks():
     """X. (1.10) Smashville's guests where its code puts them: on the user's own Smashville folder
     ($SM4SHEASYSTAGEEDITOR_SMASHVILLE, or a folder named XVillage in $SM4SHEASYSTAGEEDITOR_RENDER_STAGES), run with
@@ -1166,6 +1231,8 @@ def main():
     v112b_gui(work, data, shots)                         # (1.12) G4. imports seen, WASD, Q / E, points hidden
     v113(work, data, bf, exe, s4c)                       # (1.13) AN / LY / XD / MG / MS / RT / SE
     v113_gui(work, data, shots)                          # (1.13) G5. the window's 1.13
+    v114(work, exe)                                      # (1.14) EM / KA / XD / AN / TR / PR / EN
+    v114_gui(work, data, shots, exe)                     # (1.14) G6. the window's 1.14
     import render_checks as RC                           # (1.7) Q. the game view
     RC.render_checks(check, work, stages, shots)
     if shots:
