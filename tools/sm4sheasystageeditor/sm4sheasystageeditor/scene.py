@@ -73,8 +73,9 @@ def key(nid):
 def empty():
     return {'version': VERSION, 'parent': {}, 'bone': {}, 'groups': {}, 'labels': {}, 'hidden': [], 'locked': [],
             'order': [], 'hidden_groups': None,         # (1.10) View > Hide by group (groups.py; (1.12) None: the defaults)
-            'view': {}}                                 # (1.11) the editor's view of the stage: Smashville's guest set,
+            'view': {},                                 # (1.11) the editor's view of the stage: Smashville's guest set,
                                                         # the course layout shown (layouts.py); never written to it
+            'builder': {}}                              # (1.15) the Stage Builder's items (builder.py)
 
 
 # ---------------------------------------------------------------- ids <-> the editor's selections

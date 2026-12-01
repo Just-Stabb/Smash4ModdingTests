@@ -4,12 +4,14 @@ method (the window calls these; the tests and the command line too).
 Every edit is one undo step: the stage's state is snapshotted before and after it (the collision file as a deep copy,
 the parts' files as shared bytes)."""
 import math
+import os
 import re
 
 import numpy as np
 
 from . import _paths  # noqa: F401
 from . import animimport as AN
+from . import builder as BU
 from . import collision as C
 from . import copyparts as CP
 from . import formats as FM
@@ -48,6 +50,8 @@ class Editor:
 
     # ------------------------------------------------------------ undo
     def changed(self, what='all'):
+        if getattr(self, '_quiet', 0) and what != 'drag':    # (1.15) inside a compound: once at its end
+            return
         for f in self.listeners:
             f(what)
 
@@ -77,14 +81,17 @@ class Editor:
         n = len(self.undo_stack)
         before = self.doc.snapshot()
         sel = self.sel
+        self._quiet = getattr(self, '_quiet', 0) + 1
         try:
             out = fn()
         except Exception:
+            self._quiet -= 1
             self.doc.restore(before)
             del self.undo_stack[n:]
             self.sel = sel
             self.changed()
             raise
+        self._quiet -= 1
         del self.undo_stack[n:]
         self._push(label, before)
         self.changed()
@@ -157,6 +164,8 @@ class Editor:
                 return sel[1] < len(self.items(k))
             if k == 'group':
                 return sel[1] in self.doc.scene.data['groups']
+            if k == 'builder':                       # (1.15) a Stage Builder item: ('builder', id)
+                return BU.item(self.doc, sel[1]) is not None
         except (IndexError, TypeError):
             return False
         return False
@@ -1440,6 +1449,238 @@ class Editor:
         chains = SL.outlines(np.concatenate(pos), np.concatenate(idx))
         return self.edit('collision from model', lambda: SL.to_collisions(self.doc.lvd, chains, ledges, kind, drop))
 
+    # ------------------------------------------------------------ (1.15) the Stage Builder's parts (builder.py)
+    builder_data = ''                        # the game data folder (the StageEdit folder's models and textures)
+
+    def builder(self):
+        return BU.data(self.doc, create=True)
+
+    def _builder_edit(self, label, fn):
+        """fn(data) changes the builder's items; what they make is made again: one undo step"""
+        from . import buildmake as BM
+        out = {}
+        keep = self.sel
+
+        def go():
+            d = BU.data(self.doc, create=True)
+
+            def change():
+                out['r'] = fn(d)
+            self.edit(label, change)
+            BM.remove_made(self)
+            out['notes'] = BM.make(self, self.builder_data)
+            self.sel = keep if self._valid(keep) and (keep[0] == 'builder' or keep[0] == 'part' and not
+                                                      BU.is_made_part(keep[1])) else None   # (not what was made last)
+        self.compound(label, go)
+        for n in out.get('notes', []):
+            self.log('NOTE: ' + n)
+        self.changed('builder')
+        return out.get('r')
+
+    def builder_settings(self, **kw):
+        """the set (0-4), the size (0-2), the music id"""
+        bad = set(kw) - {'set', 'size', 'music'}
+        if bad:
+            raise EditError('no Stage Builder setting %s' % ', '.join(sorted(bad)))
+
+        def fn(d):
+            if 'set' in kw and not 0 <= int(kw['set']) < len(BU.SETS):
+                raise EditError('no set %r (1 - %d)' % (kw['set'], len(BU.SETS)))
+            if 'size' in kw and not 0 <= int(kw['size']) < len(BU.SIZES):
+                raise EditError('no size %r' % (kw['size'],))
+            for k, v in kw.items():
+                d[k] = int(v)
+        return self._builder_edit('Stage Builder: %s' % ', '.join(sorted(kw)), fn)
+
+    def builder_stroke(self, kind, pts, radius=None, look=0, erase=False, into=None, cap='round'):
+        """a pen stroke: kind 'ground' (look 0-4) / 'lava'; it joins the item of that kind (and look) it touches
+        (into: that item's id), else makes a new one; erase: it cuts every ground and lava it touches. Returns the
+        item's id (erase: the ids cut)"""
+        pts = [[round(float(x), 3), round(float(y), 3)] for x, y in pts]
+        if not pts:
+            raise EditError('a stroke needs a point')
+        r = float(radius if radius is not None else BU.PENS[1][1])
+        if r <= 0:
+            raise EditError('a pen needs a size')
+        stroke = {'r': r, 'pts': pts}
+        if cap == 'square':
+            stroke['cap'] = 'square'
+        if erase:
+            stroke['erase'] = True
+
+        def touches(it):
+            b = BU.bounds(it)
+            if b is None:
+                return False
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            if min(xs) - r > b[2] or max(xs) + r < b[0] or min(ys) - r > b[3] or max(ys) + r < b[1]:
+                return False
+            dense = [pts[0]]                         # the stroke every half pen width
+            for a, c in zip(pts[:-1], pts[1:]):
+                k = max(1, int(math.dist(a, c) / max(0.5, r * 0.5)))
+                dense += [(a[0] + (c[0] - a[0]) * t / k, a[1] + (c[1] - a[1]) * t / k) for t in range(1, k + 1)]
+            for poly in BU.outlines(it):
+                for x, y in dense:
+                    if BU.point_in(poly, x, y):
+                        return True
+                    for q0, q1 in zip(poly, poly[1:] + poly[:1]):
+                        if C.nearest_on_segment((x, y), q0, q1)[1] <= r + 0.5:
+                            return True
+            return False
+
+        def fn(d):
+            if erase:
+                hit = [it for it in d['items'] if it['kind'] in ('ground', 'lava') and touches(it)]
+                for it in hit:
+                    it['strokes'].append(dict(stroke))
+                return [it['id'] for it in hit]
+            if kind not in ('ground', 'lava'):
+                raise EditError('a pen draws ground or lava, not %r' % (kind,))
+            if into is not None:
+                it = next((x for x in d['items'] if x['id'] == into), None)
+                if it is None:
+                    raise EditError('no Stage Builder item %r' % (into,))
+            else:
+                it = next((x for x in d['items'] if x['kind'] == kind and (kind != 'ground' or
+                           int(x.get('look', 0)) == int(look)) and touches(x)), None)
+            if it is None:
+                if len(d['items']) >= BU.MAX_OBJECTS:
+                    raise EditError('the game\'s builder holds %d objects' % BU.MAX_OBJECTS)
+                it = BU.new_item(d, kind, **({'look': int(look)} if kind == 'ground' else {}))
+            it['strokes'].append(stroke)
+            return it['id']
+        return self._builder_edit('Stage Builder: %s' % ('erase' if erase else 'draw %s' % kind), fn)
+
+    def builder_add(self, kind, x, y, size=0, **kw):
+        """a moving floor (x2, y2 its end: default 60 to the right), a spring or a cannon (angle, degrees) at (x, y)"""
+        if kind not in ('floor', 'spring', 'cannon'):
+            raise EditError('the builder places moving floors, springs and cannons, not %r' % (kind,))
+
+        def fn(d):
+            if len(d['items']) >= BU.MAX_OBJECTS:
+                raise EditError('the game\'s builder holds %d objects' % BU.MAX_OBJECTS)
+            extra = {}
+            if kind == 'floor':
+                extra = {'x2': float(kw.get('x2', float(x) + 60.0)), 'y2': float(kw.get('y2', float(y)))}
+            if kind == 'cannon':
+                extra = {'angle': float(kw.get('angle', 0.0))}
+            it = BU.new_item(d, kind, size=1 if int(size) else 0, x=float(x), y=float(y), **extra)
+            return it['id']
+        iid = self._builder_edit('Stage Builder: add %s' % BU.KIND_TITLES[kind].lower(), fn)
+        self.sel = ('builder', iid)
+        self.changed('selection')
+        return iid
+
+    def builder_set(self, iid, **kw):
+        """an item's values: x, y, x2, y2, angle, size, look, ledges"""
+        ok = {'x', 'y', 'x2', 'y2', 'angle', 'size', 'look', 'ledges'}
+        bad = set(kw) - ok
+        if bad:
+            raise EditError('no Stage Builder value %s' % ', '.join(sorted(bad)))
+
+        def fn(d):
+            it = next((x for x in d['items'] if x['id'] == iid), None)
+            if it is None:
+                raise EditError('no Stage Builder item %r' % (iid,))
+            for k, v in kw.items():
+                if k in ('look',) and it['kind'] != 'ground' or k == 'ledges' and it['kind'] != 'ground':
+                    raise EditError('%s has no %s' % (BU.title(it), k))
+                if k in ('x2', 'y2') and it['kind'] != 'floor' or k == 'angle' and it['kind'] != 'cannon':
+                    raise EditError('%s has no %s' % (BU.title(it), k))
+                if k in ('x', 'y') and it['kind'] in ('ground', 'lava'):
+                    raise EditError('move a drawn shape with builder_move')
+                if k == 'look' and not 0 <= int(v) < len(BU.LOOKS):
+                    raise EditError('no look %r (1 - %d)' % (v, len(BU.LOOKS)))
+                it[k] = bool(v) if k == 'ledges' else int(v) if k in ('size', 'look') else float(v)
+        return self._builder_edit('Stage Builder: %s' % ', '.join(sorted(kw)), fn)
+
+    def builder_move(self, iid, dx, dy, handle=None):
+        """an item moved by (dx, dy): a drawn shape its strokes, a part its place (handle 'end': a moving floor's end
+        alone)"""
+        def fn(d):
+            it = next((x for x in d['items'] if x['id'] == iid), None)
+            if it is None:
+                raise EditError('no Stage Builder item %r' % (iid,))
+            if it['kind'] in ('ground', 'lava'):
+                for s in it['strokes']:
+                    s['pts'] = [[p[0] + dx, p[1] + dy] for p in s['pts']]
+                it['poly'] = [[[p[0] + dx, p[1] + dy] for p in poly] for poly in it.get('poly', [])]
+                return
+            if handle != 'end':
+                it['x'] += dx
+                it['y'] += dy
+            if it['kind'] == 'floor':
+                it['x2'] += dx
+                it['y2'] += dy
+        return self._builder_edit('Stage Builder: move', fn)
+
+    def builder_delete(self, iid):
+        def fn(d):
+            n = len(d['items'])
+            d['items'] = [x for x in d['items'] if x['id'] != iid]
+            if len(d['items']) == n:
+                raise EditError('no Stage Builder item %r' % (iid,))
+        self._builder_edit('Stage Builder: delete', fn)
+        if self.sel and self.sel[0] == 'builder':
+            self.sel = None
+            self.changed('selection')
+
+    def builder_import(self, raw, replace=True):
+        """(1.15) a Stage Builder block (the game's format; or its holder as the game keeps it in memory) read into the
+        builder: its grounds and lava as outlines (draw / erase on them), its parts as items"""
+        sset, size, music, blk = BU.read_holder(raw)
+        try:
+            got = BU.from_block(blk)
+        except (BU.BuilderError, Exception) as e:      # noqa: BLE001
+            raise EditError('not a Stage Builder block: %s' % e)
+
+        def fn(d):
+            if replace:
+                d['items'] = []
+            base = d['next']
+            for it in got['items']:
+                it['id'] = base + it['id']
+                d['items'].append(it)
+            d['next'] = max([x['id'] for x in d['items']] + [0]) + 1
+            if sset is not None and sset < len(BU.SETS):
+                d['set'] = int(sset)
+            if size is not None and size < len(BU.SIZES):
+                d['size'] = int(size)
+            if music is not None:
+                d['music'] = int(music)
+            return len(got['items'])
+        return self._builder_edit('Stage Builder: open a block', fn)
+
+    def builder_export(self):
+        """the builder's items as the game's block (bytes)"""
+        try:
+            return BU.to_block(self.builder())
+        except BU.BuilderError as e:
+            raise EditError(str(e))
+
+    def builder_remake(self):
+        from . import buildmake as BM
+        BM.generate(self, self.builder_data, 'Stage Builder: make again')
+
+    def builder_apply_size(self):
+        """the size's camera box, blast zone and respawns (StageEdit0N.lvd from the data folder) on the stage"""
+        from . import buildmake as BM
+        size = int(self.builder().get('size', 1))
+        p = os.path.join(BM.stageedit_folder(self.builder_data), 'common', 'param', BU.SIZES[size][1])
+        if not os.path.exists(p):
+            raise EditError('%s isn\'t in the game data folder (stage/other/StageEdit/common/param)' % BU.SIZES[size][1])
+        src = GM.LVD()
+        src.read(open(p, 'rb').read())
+
+        def go():
+            lv = self.doc.lvd
+            for k in ('camera', 'blast'):
+                for mine, theirs in zip(getattr(lv, k), getattr(src, k)):
+                    mine.left, mine.right, mine.top, mine.bottom = theirs.left, theirs.right, theirs.top, theirs.bottom
+            for mine, theirs in zip(lv.respawns, src.respawns):
+                mine.x, mine.y = theirs.x, theirs.y
+        self.edit('Stage Builder: the %s size\'s camera, blast zone and respawns' % BU.SIZES[size][0].lower(), go)
+
     # ------------------------------------------------------------ (1.5) keyframes
     def keyed_part(self, name):
         p = self.part(name)
@@ -2106,6 +2347,8 @@ class Editor:
         out += GM.check(self.doc.lvd, C.Issue, set(self.doc.parts))   # (1.6) gimmicks and damage floors
         for sev, txt in GM.enemy_problems(self.doc):                  # (1.14) enemy spawns
             out.append(C.Issue(sev, txt, None))
+        for sev, txt, iid in BU.problems(self.doc, self.builder_data):   # (1.15) the Stage Builder's items
+            out.append(C.Issue(sev, txt, ('builder', iid) if iid is not None else None))
         for p in self.doc.parts.values():
             if p.files.get('model.nud') is None:
                 out.append(C.Issue('warning', 'part %s has no model.nud' % p.name, ('part', p.name)))

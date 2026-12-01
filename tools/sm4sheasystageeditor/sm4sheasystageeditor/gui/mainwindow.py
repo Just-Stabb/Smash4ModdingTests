@@ -133,6 +133,15 @@ class MainWindow(QMainWindow):
         self.logic_scroll.setWidgetResizable(True)
         self.logic_scroll.setWidget(self.logic_tab)
         self.bottom.addTab(self.logic_scroll, 'Logic')
+        from .builderpanel import BuilderPanel             # (1.15) the Stage Builder's palette
+        self.builder_panel = BuilderPanel(self)
+        from PySide6.QtWidgets import QScrollArea as _SA
+        self.builder_scroll = _SA()
+        self.builder_scroll.setWidgetResizable(True)
+        self.builder_scroll.setWidget(self.builder_panel)
+        self.builder_scroll.setMinimumHeight(30)
+        self.builder_dock = self._dock(self.builder_scroll, 'Stage Builder', Qt.RightDockWidgetArea, 'builder_dock')
+        self.builder_dock.hide()                 # (its own panel, right under Properties: Stage > Stage Builder parts, B)
         self.props_dock.raise_()
         self._menus()
         from . import gameview                  # (1.7) View > Game view
@@ -282,6 +291,9 @@ class MainWindow(QMainWindow):
           'A line along which items appear, across the view\'s middle')
         A('damage_floors', '&Damage floors...', self.damage_floors, None, None,
           '(1.7) The attack of the stage\'s spikes, lava and frostbite lines on the stage clones (Sm4shCloneTool 2.6)')
+        A('builder', 'Stage &Builder parts...', self.show_builder, 'B', None,
+          '(1.15) The game\'s Stage Builder\'s parts: draw ground and lava with its pens, place moving floors, springs '
+          'and cannons (its looks from stage/other/StageEdit)')
         A('final_points', 'Add &Final Smash points', self.add_final_smash_points, None, None,
           'The Final Smash points every stage reads (Olimar\'s, Ike\'s, Ness\'s) that the stage hasn\'t got, at its '
           'middle: they work in a new stage slot')
@@ -431,7 +443,7 @@ class MainWindow(QMainWindow):
                                     'view: kept with the project, never written to the stage)')
         self.layout_menu.aboutToShow.connect(self.fill_layouts)
         pm = m.addMenu('Panels')
-        for d in (self.stage_dock, self.props_dock, self.settings_dock, self.bottom_dock):
+        for d in (self.stage_dock, self.props_dock, self.settings_dock, self.bottom_dock, self.builder_dock):
             pm.addAction(d.toggleViewAction())
         pm.addSeparator()
         pm.addAction(self.act_reset_layout)
@@ -461,6 +473,7 @@ class MainWindow(QMainWindow):
                 for g in self.enemy_acts:
                     em.addAction(g)
                 m.addAction(self.act_damage_floors)
+                m.addAction(self.act_builder)                # (1.15)
         m = mb.addMenu('&Help')
         m.addAction(self.act_shortcuts)
         m.addAction(self.act_about)
@@ -985,6 +998,8 @@ class MainWindow(QMainWindow):
         if what != 'selection':
             self.tree.fill(self.ed, self.view.hidden_parts)
             self.refresh_timing()
+            if getattr(self, 'builder_panel', None) is not None:  # (1.15)
+                self.builder_panel.refresh()
             if getattr(self, 'logic_tab', None) is not None:     # (1.11)
                 self.logic_tab.refresh()
             self.check_timer.start(400)
@@ -1198,9 +1213,18 @@ class MainWindow(QMainWindow):
         if kind:
             self.view.draw_kind = kind
         self.view.draw_pts = []
-        {'select': self.act_mode_select, 'move': self.act_mode_move, 'models': self.act_mode_models,
-         'place': self.act_mode_select}.get(
-            mode, self.act_mode_drop if kind == 'drop' else self.act_mode_draw).setChecked(True)
+        if mode != 'builder' and getattr(self, 'builder_panel', None) is not None and \
+                self.builder_panel.tool != 'select':                # (1.15) another mode: the builder's tool down
+            self.builder_panel.tool = 'select'
+            self.builder_panel.tool_btn['select'].setChecked(True)
+        if mode == 'builder':
+            for a in (self.act_mode_select, self.act_mode_draw, self.act_mode_drop, self.act_mode_move,
+                      self.act_mode_models):
+                a.setChecked(False)
+        else:
+            {'select': self.act_mode_select, 'move': self.act_mode_move, 'models': self.act_mode_models,
+             'place': self.act_mode_select}.get(
+                mode, self.act_mode_drop if kind == 'drop' else self.act_mode_draw).setChecked(True)
         self.view.setFocus()
         self.view.update()
 
@@ -1342,6 +1366,7 @@ class MainWindow(QMainWindow):
         from .. import groups as GRP
         GRP.DEFAULTS_ON = bool(self.settings['hide_points'])      # (1.12) spawns and points hidden on a new stage
         self.ed = E.Editor(doc, log=self.log)
+        self.ed.builder_data = self.project.data if getattr(self, 'project', None) is not None else ''   # (1.15)
         self.ed.snap = self.snap_box.currentData() or 0
         self.ed.snap_vertices = self.settings['snap_vertices']
         if self.settings['start_side']:
@@ -1355,6 +1380,8 @@ class MainWindow(QMainWindow):
             self.view.renderer.release()
             self.view.doneCurrent()
         self.tree.fill(self.ed, self.view.hidden_parts)
+        if getattr(self, 'builder_panel', None) is not None:      # (1.15)
+            self.builder_panel.refresh()
         from .. import lighting
         self.view.lights = lighting.Lights(doc.files)
         self.view.frame = 0.0
@@ -1517,6 +1544,9 @@ class MainWindow(QMainWindow):
             return
         s = self.ed.sel
         k = s[0]
+        if k == 'builder':                                   # (1.15) a Stage Builder item and what it made
+            self.run(lambda: self.ed.builder_delete(s[1]))
+            return
         if k == 'part':
             if QMessageBox.question(self, APP, 'Delete the part %s?' % s[1]) != QMessageBox.Yes:
                 return
@@ -1675,6 +1705,16 @@ class MainWindow(QMainWindow):
             return
         self.run(lambda: self.ed.make_platform('trigger', target))
 
+    def show_builder(self):
+        """(1.15) the Stage Builder palette"""
+        self.builder_dock.show()
+        self.builder_dock.raise_()
+        self.builder_panel.refresh()
+        need = self.builder_panel.minimumSizeHint().width() + self.builder_scroll.verticalScrollBar().sizeHint().width() + 8
+        if self.builder_dock.width() < need:                 # the palette's room (Properties above it gets it too)
+            self.resizeDocks([self.builder_dock], [need], Qt.Horizontal)
+        self.resizeDocks([self.builder_dock], [int(self.height() * 0.5)], Qt.Vertical)
+
     def damage_floors(self):
         """(1.7) Stage > Damage floors: each type's attack (one undo step a type changed)"""
         if self.ed is None:
@@ -1800,6 +1840,20 @@ class MainWindow(QMainWindow):
             self.ed.select(sel)
             self.refresh_selection()
         m = QMenu(self)
+        bh = __import__('sm4sheasystageeditor.gui.builderpanel', fromlist=['hit']).hit(self.view, x, y)
+        if bh is not None or (self.ed.sel and self.ed.sel[0] == 'builder'):      # (1.15) a Stage Builder item
+            from .. import builder as BU
+            iid = bh[1] if bh is not None else self.ed.sel[1]
+            self.ed.select(('builder', iid))
+            self.refresh_selection()
+            bi = BU.item(self.ed.doc, iid)
+            a = m.addAction('Delete %s (and what it made)' % (BU.title(bi) if bi else 'it'))
+            a.triggered.connect(lambda: self.run(lambda: self.ed.builder_delete(iid)))
+            a = m.addAction('Make the Stage Builder\'s parts again')
+            a.triggered.connect(lambda: self.run(lambda: self.ed.builder_remake()))
+            a = m.addAction('Stage Builder palette...')
+            a.triggered.connect(self.show_builder)
+            m.addSeparator()
         nodes = self.ed.selected_nodes()
         flat = [n for n in nodes if SC.kind(n) not in ('part', 'group')]
         name = self.view.pick_part(x, y)

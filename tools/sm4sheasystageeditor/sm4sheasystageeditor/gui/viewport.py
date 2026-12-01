@@ -11,6 +11,7 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
 from .. import collision as C
+from . import builderpanel as BP
 from .. import formats as FM
 from .. import gimmicks as GM
 from .. import gl as G
@@ -414,6 +415,8 @@ class Viewport(QOpenGLWidget):
                     p.drawText(QRectF(q.x() - 2 * r, q.y() - r, 4 * r, 2 * r), Qt.AlignCenter, txt)
                     f.setBold(False)
                     p.setFont(f)
+        if self.ed.doc.scene.data.get('builder') or self.mode == 'builder':    # (1.15) the Stage Builder's items
+            BP.paint(self, p)
         # the chain being drawn
         if self.mode == 'draw' and (self.draw_pts or self.cursor):
             pts = list(self.draw_pts) + ([self.cursor] if self.cursor else [])
@@ -572,7 +575,10 @@ class Viewport(QOpenGLWidget):
                             'X / Y / Z), the outer ring (about the view), inside it (free), the box (scale)',
                   'place': 'Place: click where %s go%s (Esc: cancel)' % (getattr(self, 'place_what', 'they'),
                                                                         ' (snapped)' if self.ed and self.ed.snap
-                                                                        else '')}[self.mode]]
+                                                                        else ''),
+                  'builder': 'Stage Builder: %s (the palette, right; Esc: select)' % dict(
+                      (k, t) for k, t, _x in BP.TOOLS).get(getattr(getattr(self.win, 'builder_panel', None), 'tool',
+                                                                   'select'), '')}[self.mode]]
         gd = getattr(self, '_grid_drawn', None)
         if gd is not None:
             lines.append(GR.describe(gd))
@@ -1319,6 +1325,17 @@ class Viewport(QOpenGLWidget):
             if fn is not None:
                 fn((float(sp[0]), float(sp[1])))
             return
+        if self.mode == 'builder':                   # (1.15) the Stage Builder's pen / its parts' places
+            BP.press(self, wp)
+            return
+        if self.mode == 'select' and getattr(self.win, 'builder_panel', None) is not None and wp is not None:
+            bh = BP.hit(self, x, y)                  # (1.15) a builder item: its handle, or inside its outline
+            if bh is not None and (bh[2] == 'end' or self.hit(x, y) is None or
+                                   self.hit(x, y)[0] not in ('vertex', 'line', 'spawn', 'respawn')):
+                self.ed.select(('builder', bh[1]))
+                self.picked.emit()
+                self.drag = ('builder_drag', bh[1], bh[2], BP.snap(self, wp), None)
+                return
         if self.mode == 'models':                    # (1.11) select a model, drag its gizmo
             g = self.gizmo_hit(x, y)
             if g is not None and wp is not None:
@@ -1434,6 +1451,13 @@ class Viewport(QOpenGLWidget):
         if wp:
             self.status.emit('x %.2f  y %.2f' % wp)
         d = self.drag
+        self.cursor_world = wp if self.mode == 'builder' else None     # (1.15) the pen's circle
+        if d is not None and isinstance(d[0], str) and d[0].startswith('builder'):
+            BP.move(self, wp)
+            return
+        if d is None and self.mode == 'builder':
+            self.overlay.update()
+            return
         if d is None and self.mode == 'models' and self.ed is not None and self.ed.doc is not None:
             g = self.gizmo_hit(x, y)                  # (1.13) the ring under the mouse is highlighted
             if g != getattr(self, 'gizmo_hover', None):
@@ -1571,6 +1595,9 @@ class Viewport(QOpenGLWidget):
         self.drag = None
         if d is None:
             return
+        if isinstance(d[0], str) and d[0].startswith('builder'):      # (1.15)
+            BP.release(self, d)
+            return
         if d[0] == 'box':                            # (1.13)
             b, self.box = self.box, None
             if b is None:
@@ -1666,6 +1693,11 @@ class Viewport(QOpenGLWidget):
     def keyPressEvent(self, e):
         k = e.key()
         mod = e.modifiers()
+        if self.mode == 'builder' and k == Qt.Key_Escape:      # (1.15) the builder's tool put down
+            bp = getattr(self.win, 'builder_panel', None)
+            if bp is not None:
+                bp.set_tool('select')
+            return
         if self.mode == 'place' and k == Qt.Key_Escape:        # (1.11) placing cancelled
             self.place_then = None
             self.win.set_mode('select')

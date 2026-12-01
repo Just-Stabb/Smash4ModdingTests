@@ -70,6 +70,9 @@ What it checks (results in WORK/results.txt):
      view; $SM4SHEASYSTAGEEDITOR_HYRULE64).
   U. (1.9) rigged meshes skinned (motion19_checks.py on the CPU, render_gl_test.py on the GPU).
   V. (1.9) parts whose place only the stage's code knows (Smashville's guests): flagged, hidden, warned (placement.py).
+  GR-SV, G7. (1.15) the Stage Builder's parts against the game's own builder code (StageEdit run in the emulator:
+     v115_checks.py, python -I) and the window's Stage Builder (v115_gui_test.py, screenshots 67 - 76);
+     $SM4SHEASYSTAGEEDITOR_VANILLA_STAGES with other/StageEdit.
 """
 import copy
 import hashlib
@@ -1155,6 +1158,79 @@ def v114_gui(work, data, shots, exe):
     shutil.rmtree(sw, ignore_errors=True)
 
 
+def _v115_data(sw, data):
+    """a data folder for the 1.15 checks: the user's param / ui, BattleField_f, 64Jungle and other/StageEdit"""
+    van = os.environ.get('SM4SHEASYSTAGEEDITOR_VANILLA_STAGES', '')
+    d2 = os.path.join(sw, 'data')
+    os.makedirs(os.path.join(d2, 'stage', 'melee'))
+    os.makedirs(os.path.join(d2, 'stage', 'other'))
+    for n in ('param', 'ui'):
+        if os.path.exists(os.path.join(data, n)):
+            os.symlink(os.path.abspath(os.path.join(data, n)), os.path.join(d2, n))
+    for n in ('BattleField_f', '64Jungle'):
+        if os.path.isdir(os.path.join(van, 'melee', n)):
+            os.symlink(os.path.join(van, 'melee', n), os.path.join(d2, 'stage', 'melee', n))
+    os.symlink(os.path.join(van, 'other', 'StageEdit'), os.path.join(d2, 'stage', 'other', 'StageEdit'))
+    return d2
+
+
+def v115(work, data, exe):
+    """(1.15) v115_checks.py under python -I: the Stage Builder's parts against the game's own builder code (StageEdit
+    run in the emulator), the editor's builder edits, what they make, a stage clone saved with them"""
+    import render_checks as RC
+    van = os.environ.get('SM4SHEASYSTAGEEDITOR_VANILLA_STAGES', '')
+    if not (exe and van and os.path.isdir(os.path.join(van, 'other', 'StageEdit'))):
+        check('GR-SV the 1.15 checks (skipped: they need the game\'s cross_f.rpx and its stage folders with '
+              'other/StageEdit ($SM4SHEASYSTAGEEDITOR_VANILLA_STAGES))', True)
+        return
+    wd = os.path.join(work, 'v115')
+    if os.path.exists(wd):
+        shutil.rmtree(wd)
+    os.makedirs(wd)
+    d2 = _v115_data(wd, data)
+    r = subprocess.run(RC.isolated(os.path.join(HERE, 'v115_checks.py'), [os.path.join(wd, 'w'), d2, exe]),
+                       capture_output=True, text=True, timeout=3600, cwd=os.path.dirname(HERE))
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': got')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('GR-SV the 1.15 checks ran to their end under python -I (exit %d)%s' % (
+        r.returncode, '' if r.returncode == 0 else ': ' + r.stderr[-800:]), (r.returncode, len(lines) >= 28), (0, True))
+    shutil.rmtree(wd, ignore_errors=True)
+
+
+def v115_gui(work, data, shots):
+    """G7. (1.15) v115_gui_test.py under xvfb (python -I): the Stage Builder palette, drawing, placing, Properties, the
+    Scene tree, the menus, undo, the checks, saved and opened again, a block; screenshots 67 - 76"""
+    import render_checks as RC
+    from sm4sheasystageeditor import project as PJ
+    van = os.environ.get('SM4SHEASYSTAGEEDITOR_VANILLA_STAGES', '')
+    if not (van and os.path.isdir(os.path.join(van, 'other', 'StageEdit'))):
+        check('G7 the window\'s 1.15 test (skipped: it needs the game\'s stage folders with other/StageEdit)', True)
+        return
+    sw = os.path.join(work, 'v115_gui_work')
+    if os.path.exists(sw):
+        shutil.rmtree(sw)
+    os.makedirs(sw)
+    d2 = _v115_data(sw, data)
+    project = os.path.join(sw, 'project')
+    PJ.new_project(project, d2, None)
+    cmd = RC.isolated(os.path.join(HERE, 'v115_gui_test.py'), [project, sw, shots or os.path.join(sw, 'shots')])
+    if shutil.which('xvfb-run'):
+        cmd = ['xvfb-run', '-a', '-s', '-screen 0 1920x1080x24'] + cmd
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=2400, env=dict(os.environ, HOME=sw))
+    except subprocess.TimeoutExpired as e:
+        r = subprocess.CompletedProcess(cmd, -1, (e.stdout or b'').decode('utf-8', 'replace') if isinstance(
+            e.stdout, bytes) else e.stdout or '', 'timed out')
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': ')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('G7 the window\'s 1.15 test ran to its end (exit %d)%s' % (r.returncode, '' if r.returncode == 0 else
+                                                                   ': ' + r.stderr[-800:]),
+          (r.returncode, len(lines) >= 20), (0, True))
+    shutil.rmtree(sw, ignore_errors=True)
+
+
 def smashville_checks():
     """X. (1.10) Smashville's guests where its code puts them: on the user's own Smashville folder
     ($SM4SHEASYSTAGEEDITOR_SMASHVILLE, or a folder named XVillage in $SM4SHEASYSTAGEEDITOR_RENDER_STAGES), run with
@@ -1233,6 +1309,8 @@ def main():
     v113_gui(work, data, shots)                          # (1.13) G5. the window's 1.13
     v114(work, exe)                                      # (1.14) EM / KA / XD / AN / TR / PR / EN
     v114_gui(work, data, shots, exe)                     # (1.14) G6. the window's 1.14
+    v115(work, data, exe)                                # (1.15) GR / BL / SE / ED / MK / SV
+    v115_gui(work, data, shots)                          # (1.15) G7. the window's 1.15
     import render_checks as RC                           # (1.7) Q. the game view
     RC.render_checks(check, work, stages, shots)
     if shots:

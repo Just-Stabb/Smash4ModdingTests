@@ -199,6 +199,25 @@ class SceneTree(QWidget):
             it.setExpanded(open_.get(nid, k in ('group',) or (k == 'part' and bool(sc.children(doc, nid)))))
         for r in sc.roots(doc):
             add(t, r)
+        from .. import builder as BU                         # (1.15) the Stage Builder's items
+        bits = BU.items(doc)
+        if bits:
+            root = QTreeWidgetItem(t, ['Stage Builder', 'editor items', '%d item(s): what they make is in the tree '
+                                                                       '(SB_ / _sb_)' % len(bits)])
+            root.setFont(0, bold)
+            root.setFlags(root.flags() & ~Qt.ItemIsDragEnabled & ~Qt.ItemIsDropEnabled & ~Qt.ItemIsEditable &
+                          ~Qt.ItemIsUserCheckable)
+            root.setToolTip(0, 'The Stage Builder\'s items (the palette: View > Panels > Stage Builder): each makes '
+                               'collision, a model and gimmicks in the stage, made again when it changes')
+            for bi in bits:
+                row = QTreeWidgetItem(root, [BU.title(bi), 'makes its parts', BU.KIND_TITLES[bi['kind']]])
+                row.setData(0, ROLE, ('builder', bi['id']))
+                row.setFlags(row.flags() & ~Qt.ItemIsDragEnabled & ~Qt.ItemIsDropEnabled & ~Qt.ItemIsEditable &
+                             ~Qt.ItemIsUserCheckable)
+                row.setToolTip(0, 'A Stage Builder item: select it to edit it (Properties), drag it in the viewport')
+                self.items[('builder', bi['id'])] = row
+            root.setExpanded(open_.get('builder_root', True))
+            self.items['builder_root'] = root
         self._filling = False
         self._apply_filter()
         self.show_selection(ed.sel)
@@ -267,6 +286,8 @@ class SceneTree(QWidget):
                             it.setExpanded(True)
                             it = it.child(i)
                             break
+            elif sel[0] == 'builder':                       # (1.15)
+                it = self.items.get(('builder', sel[1]))
             else:
                 it = self.items.get(SC.node_of(self.ed.doc, sel))
             for n in self.ed.multi:
@@ -460,6 +481,19 @@ class SceneTree(QWidget):
         it = self.tree.itemAt(pos)
         nid = self.nid(it)
         m = QMenu(self)
+        d = it.data(0, ROLE) if it is not None else None
+        if isinstance(d, tuple) and d[0] == 'builder':       # (1.15) a Stage Builder item
+            from .. import builder as BU
+            bi = BU.item(doc, d[1])
+            a = m.addAction('Edit %s in the Stage Builder palette' % (BU.title(bi) if bi else 'it'))
+            a.triggered.connect(lambda: (self.ed.select(d), self.win.show_builder(), self.win.refresh_selection()))
+            a = m.addAction('Delete it (and what it made)')
+            a.triggered.connect(lambda: self.win.run(lambda: self.ed.builder_delete(d[1])))
+            a = m.addAction('Make the Stage Builder\'s parts again')
+            a.triggered.connect(lambda: self.win.run(lambda: self.ed.builder_remake()))
+            self.menu_shown = m
+            m.popup(self.tree.viewport().mapToGlobal(pos))
+            return
 
         def act(text, fn, key=None, enabled=True):
             a = QAction(text, m)

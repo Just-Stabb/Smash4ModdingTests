@@ -354,6 +354,8 @@ class Props(QScrollArea):
         self.forms = {}
         self._updating = False
         self._make()
+        from .builderpanel import make_props                   # (1.15) a Stage Builder item's form
+        make_props(self)
         keep_words(self)
 
     @property
@@ -760,6 +762,10 @@ class Props(QScrollArea):
             self.stack.setCurrentWidget(self.forms['none'][0])
             return
         k = sel[0]
+        if k == 'builder':                                   # (1.15) a Stage Builder item
+            from .builderpanel import show_props
+            show_props(self, sel)
+            return
         nodes = ed.selected_nodes()
         if len(nodes) > 1:                                   # (1.13) a summary of the selection
             from collections import Counter

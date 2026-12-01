@@ -572,6 +572,12 @@ def layout_pass(w, out, log, model=None, keyed=None, gim=None):
             pump(150)
             probs += LC.check(w, 'window %s, Settings tab' % tag, (rw, rh))
             w.grab().save(os.path.join(out, 'layout', 'settings_%s.png' % tag))
+            w.show_builder()                                 # (1.15) the Stage Builder palette
+            pump(150)
+            probs += LC.check(w, 'window %s, Stage Builder palette' % tag, (rw, rh))
+            if size == LC.SIZES[0]:
+                w.grab().save(os.path.join(out, 'layout', 'builder_%s.png' % tag))
+            w.builder_dock.hide()
             w.props_dock.raise_()
             dl = [('project', lambda: D.ProjectDialog(w, [w.project.out, os.path.join(os.path.dirname(w.project.out),
                                                                                   'another', 'project', 'folder')],

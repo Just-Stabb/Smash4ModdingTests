@@ -69,6 +69,12 @@ G_CTOR, G_SIZING, G_PASS, G_JOB, G_MGR = 0x02D47328, 0x02D48068, 0x02D4A758, 0x0
 G_MAKER_RETURNS = (0x02D4A068,)      # the ground maker 0x02D49F2C's blr: r3 its handle
 M_NAME, M_PATH, M_FLAGS, M_HOLDER, M_PLAYER = 0x90, 8, 0x118, 0xDC, 0xF4
 I_MATRIX = 0x350
+# (1.15) the Stage Builder (StageEdit: stage kind 0x64)
+SE_KIND = 0x64
+SE_HOLDER = 0x102F7A74               # -> the holder of the built stage (0x0264FA78 fills it)
+SE_LOAD, SE_BUILD, SE_LEDGES, SE_GROUNDS_DONE = 0x0260F20C, 0x0260EB78, 0x0260EE38, 0x02D4AB9C
+SE_MODULE = (0x025F0000, 0x02652000)  # the builder's code (its static constructors run: SE_MODULE's)
+CTORS = (0x102F37E4, 0x102F66F4)      # the executable's static constructor table
 IDENT = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
 
 
@@ -79,9 +85,10 @@ def _sx(v, bits):
 class Sim:
     """one stage's class in the emulator"""
 
-    def __init__(self, machine, doc, kind=None, log=None):
+    def __init__(self, machine, doc, kind=None, log=None, block=None):
         self.m = m = machine
         self.doc = doc
+        self.block = block               # (1.15) the Stage Builder's block (builder.to_block) on StageEdit
         self.log = log or (lambda s: None)
         self.models = []                 # (folder, model address, instance address)
         self.writes = {}                 # model address -> number of matrix writes
@@ -94,6 +101,9 @@ class Sim:
             raise PE.EmuError('no stage kind is named %s' % doc.name)
         self.ctor = ctor_of(m, self.kind)
         self._engine()
+        self.block_size = self.block_set = 0
+        if self.kind == SE_KIND:          # (1.15) the Stage Builder's module's tables
+            self.static_inits(*SE_MODULE)
 
     # ------------------------------------------------------------------ the fake engine
     def _engine(self):
@@ -291,6 +301,9 @@ class Sim:
         document, loaded by 0x03161614(holder, &resource)); the files `*NN.lvd` in their order (one: `*.lvd`)"""
         m = self.m
         lvds = sorted(r for r in self.doc.files if r.startswith('param/') and r.lower().endswith('.lvd'))
+        if not lvds:                     # (1.15) a stage made of sets (StageEdit): its common/param/StageEdit0N.lvd
+            lvds = sorted(r for r in self.doc.files if r.count('/') == 2 and r.split('/')[1] == 'param' and
+                          r.lower().endswith('.lvd'))
         num = [r for r in lvds if r[-6:-4].isdigit()]
         lvds = num or lvds
         recs = []
@@ -334,13 +347,60 @@ class Sim:
         for _ in range(8):
             if self.slot(0x1C, desc, 0) == 0:
                 break
+        if self.kind == SE_KIND and self.block is not None:
+            self.builder_load()
         # the first frame (0x03165510): 0x031420F0, +0x74, +0x7C, the frame's slots, +0x94
         m.call(FIRST_FRAME, st)
         self.slot(0x74)
         self.slot(0x7C)
+        if self.kind == SE_KIND and self.block is not None:
+            self.builder_start()
         self.frame()
         self.slot(0x94)
         return st
+
+    # ------------------------------------------------------------------ (1.15) the Stage Builder (StageEdit)
+    def builder_load(self):
+        """the block in the builder's holder ([0x102F7A74]: state 1, 'SEDB', size / set, the block at +0x440, loaded
+        +0x2C40), then as the stage manager does after the set-up (0x03164908): the builder (stage vtable +0x154), its
+        load (0x0260F20C) and the first build (0x0260EB78(b, 1): the grounds' and the lava's collision). Its readiness
+        check (0x0260EB14 -> 0x02636FF8: start spots inside the camera range, which the stand-in engine leaves empty) is
+        passed as the game sets it (+0x47B)"""
+        m = self.m
+        blk = bytes(self.block)
+        hold = m.alloc(0x2C80 + 0x200)
+        m.setw(hold, 1)
+        m.write(hold + 0x40, b'SEDB')
+        m.write(hold + 0x26A, bytes([self.block_size & 0xFF, self.block_set & 0xFF]))
+        m.setw(hold + 0x80 + 0x1F0, len(blk))
+        m.write(hold + 0x440, blk)
+        m.write(hold + 0x2C40, b'\1')
+        p = m.alloc(8)
+        m.setw(p, hold)
+        m.setw(SE_HOLDER, p)
+        self.holder = hold
+        self.builder = b = self.slot(0x154)
+        self.block_loaded = m.call(SE_LOAD, b, hold + 0x440) if b else 0
+        if b:
+            m.write(b + 0x47B, b'\1')
+            self.built = m.call(SE_BUILD, b, 1)
+            m.call(SE_GROUNDS_DONE, self.mgr)
+
+    def builder_start(self):
+        """the match's start (0x0264AF60): the gimmicks (0x0260EB78(b, 2)) and the ledges (0x0260EE38)"""
+        b = getattr(self, 'builder', 0)
+        if b:
+            self.m.call(SE_BUILD, b, 2)
+            self.m.call(SE_LEDGES, b)
+
+    def static_inits(self, lo, hi):
+        """the executable's static constructors (its table at 0x102F37E4 .. 0x102F66F4) of the code between lo and hi
+        (tables the game fills at start-up: StageEdit's moving floors' offsets 0x104FABD0 ...)"""
+        m = self.m
+        for a in range(CTORS[0], CTORS[1] + 4, 4):
+            f = m.w(a)
+            if lo <= f < hi:
+                m.call(f)
 
     def slot(self, off, *args, f=()):
         m = self.m
@@ -627,6 +687,8 @@ def files_key(doc, rpx_path, frames=FRAMES):
     """the cache key: the fake engine's version, the frames, the executable's and the stage files' hashes"""
     h = hashlib.sha1()
     h.update(('v%d seed %r frames %d' % (VERSION, SEED, frames)).encode())
+    if doc.name == 'StageEdit':              # (1.15) its lvd under common/param, its module's tables
+        h.update(b'stage builder 1')
     with open(rpx_path, 'rb') as fh:
         h.update(hashlib.sha1(fh.read()).digest())
     for rel in sorted(doc.files):
@@ -678,3 +740,63 @@ def make(doc, rpx_path, folder=None, progress=None, frames=FRAMES):
 
 def available():
     return PE.HAVE
+
+
+# ---------------------------------------------------------------------- (1.15) the Stage Builder's own code
+def builder_run(doc, rpx_path=None, block=b'', frames=1, size=0, sset=0, machine=None):
+    """StageEdit (doc: the user's other/StageEdit folder) run with a built stage's block (builder.to_block): its set-up,
+    the block loaded and built, the match's start, `frames` frames. The Sim (sim.builder_grounds(), sim.snapshot())"""
+    m = machine or PE.Machine(rpx_path)
+    sim = Sim(m, doc, kind=SE_KIND, block=block)
+    sim.block_size, sim.block_set = size, sset
+    sim.start()
+    for _ in range(max(0, frames - 1)):
+        sim.frame()
+    return sim
+
+
+def _builder_grounds(self):
+    """[(points, line attributes)] of every ground the ground manager has now (the builder's static ones too)"""
+    m = self.m
+    mgr = self.mgr
+    out = []
+    base, n = m.w(mgr + 0x14), m.w(mgr + 0xC)
+    for i in range(n):
+        g = base + 0x88 * i
+        nv, nl = m.w(g + 0x34), m.w(g + 0x38)
+        if not nv or nv > 4096:
+            continue
+        v, pts = m.w(g + 0x3C), []
+        for _ in range(nv):
+            if not v:
+                break
+            pts.append((round(m.fl(v + 8), 3), round(m.fl(v + 0xC), 3)))
+            v = m.w(v + 4)
+        ln, attrs = m.w(g + 0x40), []
+        for _ in range(nl):
+            if not ln:
+                break
+            attrs.append(m.w(ln + 0x5C))
+            ln = m.w(ln + 4)
+        out.append((pts, attrs))
+    return out
+
+
+def _builder_ledges(self):
+    """the builder's ledge places (its document +0x510: 0x18 bytes, ground id, x, y, side, line, made)"""
+    m = self.m
+    b = getattr(self, 'builder', 0)
+    if not b:
+        return []
+    d = m.w(b + 0x63C)
+    a, e = m.w(d + 0x510), m.w(d + 0x514)
+    out = []
+    if a and a < e and e - a < 0x18 * 4096:
+        for q in range(a, e, 0x18):
+            out.append((m.w(q), round(m.fl(q + 4), 3), round(m.fl(q + 8), 3), round(m.fl(q + 0xC), 3), m.w(q + 0x10),
+                        m.w(q + 0x14)))
+    return out
+
+
+Sim.builder_grounds = _builder_grounds
+Sim.builder_ledges = _builder_ledges

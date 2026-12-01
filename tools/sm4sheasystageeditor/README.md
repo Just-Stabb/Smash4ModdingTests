@@ -21,10 +21,38 @@ the models' gizmo, Kongo Jungle 64's hazards' shapes and paths, Mario Maker's on
 selection being drawn with the selection outlined (`56`), a collision attached to a model moving with it (`57`), the
 rotation sphere (`58`), 75m before / after (`59`, `60`), (1.14) 75m moved by its own code with its lifts' collisions
 (`61`), Kalos's hall platforms rising (`62`), the gimmick look dialog (`63`), gimmicks with looks (`64`), an enemy spawn's
-Properties (`65`) and the enemy checks (`66`).
+Properties (`65`) and the enemy checks (`66`), (1.15) the Stage Builder palette (`67`), drawn ground and lava (`68`), the
+builder's parts in 3D (`69`), an item's Properties (`70`), the Scene tree's Stage Builder rows (`71`), the viewport's
+menu on an item (`72`), the checks (`73`), the Space set's looks (`74`), the stage opened again (`75`) and the pen
+drawing (`76`).
 
-**1.14.0** (this release, on **Sm4shCloneTool 2.11**): **parts moved by a stage's code move as in game, enemies, gimmick
+**1.15.0** (this release, on **Sm4shCloneTool 2.11**, unchanged): **Stage Builder parts, as the game's own Stage Builder
+makes them.**
+
+- **Stage > Stage Builder parts (B)** opens a palette with the parts of Smash 4's own Stage Builder (the StageEdit stage):
+  **ground** drawn with a pen in its 5 looks (their textures from your `stage/other/StageEdit` folder, per background
+  set), **lava**, the **eraser**, **moving floors** (small 30 wide, big 100 wide: drag from where it starts to where it
+  goes), **springs** (power 5.0 / 6.5) and **cannons** (drag the way they shoot), the background **set** and the stage
+  **size** (its camera box, blast zone and respawns), snapped to the builder's grid.
+- **They work as the game's builder makes them**, read in the game's code and checked against it run in the emulator
+  on your executable: a ground's collision is what the builder's own outline code makes of it (its corners' pieces, its
+  1-unit steps, its short lines gone; compared on 17 shapes), a moving floor steps 0.2 / 0.15 a frame and turns back as
+  the game's does (compared frame by frame), a spring sends the same spring event with the builder's power, the ledges
+  go where the builder lists them.
+- **On a stage clone** they become the clone tool's own pieces: closed collisions with ledges, lava floors with the
+  builder's lava attack (damage 10), a moving platform keyed back and forth with its floor bound to it, GconEventSpring
+  with the builder's power, Kongo Jungle 64's barrel cannon with the builder's cannon model, and a model of each look:
+  Build, Save as clone and the checks treat them like any part. The strokes stay editable: every change makes them
+  again (one undo step), saved with the project, listed in the Scene tree, edited in Properties, right-click menus,
+  Delete.
+- **Stage Builder blocks**: the game's format for a built stage is read and written (Save block... / Open block...;
+  the game's own reader loads the editor's blocks). Your console's Stage Builder save files: their container wasn't
+  traced, so a save file can't be opened directly yet (README "What is not confirmed in game").
+- StageEdit itself now opens with its own code run for its preview (1.14 couldn't).
+
+**1.14.0** (on **Sm4shCloneTool 2.11**): **parts moved by a stage's code move as in game, enemies, gimmick
 looks.**
+
 
 - **A game stage's code-moved parts act as in game in the viewport.** When you open one of the game's stages, the editor
   runs that stage's own code (its class in your cross_f.rpx: its set-up and every frame) in a CPU emulator for 60
@@ -1161,6 +1189,7 @@ the folder). Tick other collisions of that stage to copy them too.
 | Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+H / F1 | text size / high contrast / the shortcuts |
 | Ctrl+, | the Settings tab |
 | Ctrl+L | (1.10) the viewport's labels on or off (View > Show has each kind; View > Hide by group the groups) |
+| B / Esc | (1.15) the Stage Builder palette / put the builder's tool down |
 
 ## Command line
 
@@ -1195,6 +1224,13 @@ python cli.py render --stage FOLDER --png view.png --side
   light set (directional lights and ambient; no specular, fog, shadows or bloom: not the game's shaders).
 
 ## What is not confirmed in game
+
+- (1.15) The Stage Builder parts were checked against the game's own builder code run in the emulator, not in a match.
+  Not confirmed: the ledges at a ground's corners (the game lists them, the flag that makes them wasn't seen set), the
+  moving floor's line read as drop-through, where the game applies the lava attack, the looks' meshes (the game draws its
+  own: depth, texture scale and the rim strip are approximations), a cannon (Kongo Jungle 64's barrel launches: its
+  damage 4 and growth 100 stay, the builder's big cannon has 8 and 80), the pens' widths (the game's weren't found).
+  Opening a console's Stage Builder save: its file's container wasn't traced and no save was at hand.
 
 Nothing this release writes has been run in the game yet. What the tests check (on the game's own stage files) is that
 every file reads back as written, that unchanged files stay byte for byte, that the new files are laid out as the
@@ -1349,6 +1385,10 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
 - **Code-moved parts as in game (done in 1.14)**: each game stage's own code run in an emulator (a preview track, cached).
   Next: the stages it can't run yet (the internals notes' table: each with its blocker), links (the stage's own collision
   its code moves), the animation players (which animation its code plays, material frames as 75m's digits).
+
+- **Stage Builder parts (done in 1.15)**: the game's builder's ground, lava, moving floors, springs and cannons, their
+  collision and motion as its code makes them. Next (1.16): each look given textures of your own, to "draw" your own
+  stage parts; the save file's container (your own builder stages from a console save).
 
 ## Limits and known issues
 

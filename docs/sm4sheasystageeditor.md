@@ -1876,7 +1876,7 @@ with the hand-traced numbers frame by frame; the others ran to the end but weren
 | other/PrePlay_f | files only | the generic stage: nothing its code moves | - |
 | other/RushL_f | files only | the generic stage: nothing its code moves | - |
 | other/Rush_f | as its code moves it | 28 part(s), 1 collision(s) | - |
-| other/StageEdit | not yet | the game's code gave up (terminate: an exception nobody catches; calls 04AD396C < 024946E4 < 0314AFBC < 0264AD18 < 01000000) | - |
+| other/StageEdit | as its code moves it (1.15: its lvd under common/param, its module's tables; an empty built stage) | 0 part(s), 0 collision(s) | - |
 | other/fig_disp_f | files only | the generic stage: nothing its code moves | - |
 | other/fig_get | files only | the generic stage: nothing its code moves | - |
 | other/fig_photo1 | files only | the generic stage: nothing its code moves | - |
@@ -1934,3 +1934,146 @@ data folder (Take parts' copy: its textures, materials and animation, texture id
 (`presets.fit_matrix`, baked as every editor move: a skinned model is fitted in its model space, its bones aren't
 scaled), the gimmick attached to it (1.13: moved, turned, deleted with it). Pirate Ship's waves were left out (an
 animated model on its bones: a fit of its drawn bounds doesn't carry to its bone-space vertices).
+
+## 1.15: Stage Builder parts, as the game's own Stage Builder makes them (on Sm4shCloneTool 2.11, unchanged)
+
+The user's request: "please add stage builder parts to work with as they work in the game's stage builder". Tests:
+`tests/v115_checks.py` (GR / BL / SE / ED / MK / SV, python -I on the user's executable and stage folders) and
+`tests/v115_gui_test.py` (G7, the window, screenshots 67 - 76). Code: `builder.py` (the game's facts, the items, strokes
+-> outlines -> the game's collision, the block format, the looks' meshes), `buildmake.py` (what the items make in the
+stage), `editor.py` (`builder_*`), `stagesim.py` (`builder_run`: StageEdit's own code with a built stage),
+`gui/builderpanel.py` (the palette, the viewport's side, Properties).
+
+### What the game's Stage Builder is (v288, read in its code)
+
+- **The stage**: StageEdit, stage kind 0x64 (class ctor `0x0264A8BC`, 0x1148 bytes). Its set-up `0x0264ACA4` loads
+  `stage/other/StageEdit/common/param/StageEdit_stdat.bin` (`0x0264A438`, its deserializer `0x0264A270`), the size's
+  collision file (`common/param/StageEdit00/01/02.lvd`: small / medium / large; their camera, blast zone, respawns and
+  Final Smash points; no collision: it is made from the drawing), and makes the **builder object** at stage `+0x1140`
+  (`0x0260C75C(0, stdat, stage)`, 0x670 bytes): the 26 shader models the stdat names (`shader/model/stc_shader_*`), the
+  set's textures (`s%02d/textures/s%02d_top%02d_type%d%d.nut`, `_side..`, `_sideBar..`, `damageFloor.nut`: the
+  format strings at `0x1008283C` ..), the part models of `common/model` (`0x0260D72C`: `dyr_Cannon_set`,
+  `dyr_Cannon_s_set`, `dys_SpringSmall_set`, `dys_SpringBig_set`, `stc_MovingFloorSmall_set`, `stc_MovingFloorBig_set`,
+  `stc_CannonWheel_set`, `stc_CameraSpace_set`, `stc_DeadSpace_set`, `stc_sampleRing_set`: the pointer table
+  `0x102FC810`) and its sub-objects (`+0x62C` .. `+0x644`; `+0x63C` the document, `0x02635878`).
+- **Sets** s01 - s05 (Sky islands, Mountains, Sky and city, Space, Walls: each its background models, lights and the
+  looks' textures), **sizes** small / medium / large (camera -150..150 / -180..180 / -230..230; the canvas the stdat's
+  values 71 - 83 give: x -230..230, y -130..80 / -260..260, -150..110 / -310..310, -180..160), the **music** (below).
+- **The built stage** comes from the holder at `[0x102F7A74]` (`0x0264FA78` fills it: a 0x240-byte header whose
+  `+0x1F0` is the block's size, copied to `+0x80`; `'SEDB'` at `+0x40`; `+0x26A` the size, `+0x26B` the set (`0x0264F9B0`
+  / `0x0264F9E0`), `+0x26C` the music (`0x0264F9E8`; 0x5D1 without one), **the block** (at most 0x2800 bytes,
+  `0x0264FAC4`) at `+0x440`, `+0x2C40` loaded). After the stage's set-up the stage manager (`0x03164908`, for kind 0x64)
+  asks the stage for its builder (vtable `+0x154`), loads the block into it (`0x0260F20C` -> `0x026386E8`) and builds
+  (`0x0260EB78(b, 1)`: the grounds' and the lava's collision, `0x026378E0`; the collision pools are fixed: 60 grounds,
+  510 lines, 570 vertices, 120 ledges, `0x0264B228`). At the match's start (`0x0264AF60`) `0x0260EB78(b, 2)` makes the
+  gimmicks (`0x026379C0`: moving floors, cannons, springs) and `0x0260EE38` the ledges (`0x02637CAC`).
+- **The block** (`0x026386E8`): u32 version (0: a ground has no last word), u32 n and n x (u32 id, f32 x, f32 y) (kept
+  at the document's `+0x51C`; what reads it was not found), u32 m, m u32 offsets (from the block's start) to the
+  objects; each object a 12-byte head (u32 category, u32 id, u32 type: `0x026133FC`) and its own words (the classes'
+  vtable `+0x2C` reads, `+0x24` writes). The factory `0x02638360` (13 types, at most 300 objects):
+
+| type | what | class (vtable) | its words | made in game |
+|---|---|---|---|---|
+| 0 - 4 | ground, looks 1 - 5 | `0x02616D14` (`0x100835CC`) | u32 count, the outline's points (at most 500, closed), u32 count of attachments (each u32 a lava's id, u32 k, k x 6 words), version 1: one more word | its collision (`0x02619C48`, below); the 5 types draw with the look's textures, their collision is the same (run in the emulator for all 5) |
+| 5 / 6 | moving floor small / big | `0x0263D4B8` (`0x10083C8C`) | u32 its size (0 / 1), start x, y, end x, y | `0x0263DEB4`: a 2-point floor line from the table `0x104FABD0` (filled by the static constructor `0x0263EFCC`): -15 .. 15 (30 wide) / -50 .. 50 (100 wide), attribute 0x2000 (with the floor's 0x800: 0x2800), normal up; `0x0263E0C8` makes it a ground (`0x02D49F2C`) and its mover (`0x025F9CB8`, its speed from the builder's table `+0x158`: **0.2 / 0.15 a frame**, the stdat's list); a copy of `stc_MovingFloorSmall_set` / `Big` (`0x0260FB54` -> `0x03142B48`) |
+| 7 / 8 | lava | `0x02632C98` (`0x1008397C`) | u32 count, its outline (closed) | a ground carries the lava covering it in its attachment list (the editor writes none: alone, a lava object changes nothing in the emulated build); its texture `damageFloor.nut`. 8: the same class and words, what differs wasn't found |
+| 9 / 10 | cannon small / big | `0x02611AF0` (`0x1008309C`) | x, y, its angle (radians) | `dyr_Cannon_s_set` / `dyr_Cannon_set` copied, turned about z by its angle (emulated); its runtime (`0x025F8ED0` ..) sends the fighter gimmick events 5 / 0xD |
+| 11 / 12 | spring small / big | `0x0263F494` (`0x10083E5C`) | x, y | `0x0263FCF0`: its runtime `0x025FA254` (0xD0 bytes; an area 12 x 12, its middle 6 above the point), on contact `0x025FA474` sends event **0x1B** (GconEventSpring's) with the power `+0xC` of its stdat block: **5.0 / 6.5** |
+
+- **The stdat** (`StageEdit_stdat.bin`, 431 values): the 26 shader models, 3 size blocks, the canvases, 9 colours, 5 x 4
+  and 5 x 3 integer lists, the sizes' camera / blast boxes, the **lava attack** (damage 10, angle 361, growth 70, set 0,
+  base 70: values 291 - 295; where the game applies it was not traced), **two cannon attacks** (damage 4 / 8, angle 363,
+  growth 80, set 0, base 70: values 307 - 336), **two spring blocks** (12, 12, 120, 5.0 / 6.5, 0.075, 0.025, 0.025, 0, 6,
+  100, 124, 121, 60), the moving floors' speeds (0.2, 0.15), and blocks not identified.
+- **The grounds' collision** (`0x02619C48`, run in the emulator; v115_checks GR compares on 19 outlines of 17 shapes): the outline
+  closed; a line is a floor less than 50 degrees from up (48.4 is, 50 isn't), a ceiling within 20 degrees of down (16.6 is,
+  22.2 isn't), else a wall; a floor run's end where the outline turns by 40 degrees or more is a **corner**: the run's 5
+  units there and the wall's 4 units under it split off and marked (+0x1000), a ceiling meeting it given a 1-unit wall;
+  then lines shorter than 1 go (the game walks its list clockwise from its start and drops a short line's end; at the
+  list's start it drops the other end); attributes 0x800 floor, 0x400 ceiling, 0x100 / 0x200 right / left wall.
+  **Ledge places**: a corner over a wall going down to something not a floor (the document's `+0x510`, 0x18 bytes: the
+  ground, the place, the side, the line, a flag); `0x02637CAC` makes a ledge (`0x02D4A42C`) only where the flag `+0x14`
+  is 1, which nothing set in the emulated build: whether the game's builder stages have these ledges in a match is
+  **unconfirmed** (the editor writes them; Properties: Ledges). A round pen's ends are no corners (the game's lists
+  have none there either).
+- **The pens** (their widths and shape in the game's edit scene, StageMakeEditScene) were not found: the editor's pens
+  are its own (2 / 5 / 10 radius, round or square ends). Overlapping objects: the game's reader refuses a block whose
+  grounds overlap (load 0 in the emulator).
+- **The user's own saves**: the block's format is read and written (`from_block` / `to_block`; the holder as the game
+  keeps it in memory, `read_holder`), and the game's own reader loads the editor's blocks (BL). The save file's
+  container on the Wii U (where the stage blocks sit in the save folder, its header) wasn't traced and no save was at
+  hand: **Stage Builder > Open block...** reads a bare block or a holder dump; a save file itself would need that
+  container read first.
+
+### The emulated StageEdit (`stagesim.builder_run`, and its coverage)
+
+1.14 stopped on StageEdit (its lvd under `common/param`, not `param/`). 1.15: `Sim.lvd_records` also takes a set
+stage's `*/param/*.lvd`; for kind 0x64 the static constructors of the builder's code (`0x025F0000` .. `0x02652000`, the
+executable's table `0x102F37E4` .. `0x102F66F4`) are run first (its tables: the moving floors' offsets are zeros without
+them, and the outline code's results differ); with a block, the holder is filled, the builder loaded and built as the
+stage manager does (its readiness check `0x02636FF8`, start spots in the camera range the stand-in engine leaves empty,
+passed by its own flag `+0x47B`), and the match's start run before the first frame. StageEdit's preview (an empty built
+stage) now runs ("as its code moves it": nothing moves).
+
+### In the editor
+
+- **The palette** (Stage > Stage Builder parts, B; View > Panels > Stage Builder; a panel on the right under
+  Properties, hidden until asked for): the set, the size (and "Use its boxes": the size's StageEdit0N.lvd camera box,
+  blast zone and respawns), the tools (Select, Ground, Lava, Erase, Floor /
+  Big floor (moving floors: press at the start, drag to the end), Spring / Big spring, Cannon / Big cannon (drag the way
+  it shoots)), the 5 looks (their textures' swatches), the pen (width, round / square ends), the builder's grid snap (5),
+  the items, Delete, Make again, Open block..., Save block..., the counts against the game's limits.
+- **The viewport**: drawing with the pen (a press, a drag, a release: a stroke; it joins the ground of its look it
+  touches, else a new ground; the eraser cuts every ground and lava it touches), the items' outlines and places, a
+  moving floor's path (its start, its end square: drag it), a spring's area and power, a cannon's way; in Select, an
+  item is dragged (one undo step). Esc puts the tool down.
+- **The items** (`scene.data['builder']`: in undo and the project's notes): ground (its strokes, its look, Ledges), lava
+  (its strokes), moving floor (size, start, end), spring (size, place), cannon (size, place, angle); an item read from a
+  block keeps its outline (`poly`), drawn on / erased like strokes. Strokes become outlines as the game's are: joined on
+  a 0.5-unit raster in order (an erase after a draw, a draw after an erase), the outer loops (marching squares), holes
+  filled (a ground is one outline: an info check), simplified to at most 500 points.
+- **What they make** (every edit makes them again, one undo step; named `COL_SB_*`, `*_sb_*`):
+  - a ground: a closed collision per outline as the game's code makes it (`game_outline`), its ledges, its look's model
+    (`stc_sb_lookN_set`: the front with the side texture, the floor lines' top band with the top texture through a depth
+    of 30, the other sides' sides, the set's rim strip under the floors where the set has one; the textures from the
+    user's `stage/other/StageEdit/sNN/textures`, a repeat every 40 units: **approximated**, the game draws its own mesh
+    with its shader models);
+  - lava: the ground lines it covers lava floors (kind 0x13) and the stage clones' lava attack set to the builder's
+    (Stage > Damage floors: 1.7's), its model (`stc_sb_lava_set`, `damageFloor.nut`);
+  - a moving floor: `stc_MovingFloorSmall/Big_set` copied (`dyr_sb_floorNNN_set` once keyed), its 30 / 100 drop-through
+    floor line bound to it, keys back and forth (ping-pong) to where the game turns back: it steps its speed a frame and
+    turns on the first step at or past the end (K = ceil(distance / speed) frames, a step past the end at most: BL
+    compares 600 frames, worst 0.0000); on a stage clone the clone tool's stage motion moves it (1.4 / 1.5);
+  - a spring: GconEventSpring (1.7) 12 x 12 over its place with the power 5.0 / 6.5 (the same event 0x1B as the
+    builder's spring), under `dys_SpringSmall/Big_set`;
+  - a cannon: Kongo Jungle 64's barrel cannon (1.8, the clone tool's: its three parts from `stage/melee/64Jungle`, its
+    path made still at the cannon's place), launching the way the cannon points (angle 90 + its turn), base knockback 70,
+    fired by the player (auto 0), the barrel's models swapped for `dyr_Cannon_s_set` / `dyr_Cannon_set` turned by its
+    angle. **Approximated**: the barrel's damage stays Kongo Jungle 64's 4 (the builder's big cannon: 8) and growth 100
+    (the builder's 80); the builder's cannon's own runtime (events 5 / 0xD) isn't the barrel's.
+- **Route**: every part is the "b" route (the clone tool's gimmicks, models and collision): the builder's own classes
+  need the StageEdit stage itself, its holder and its fixed paths (`stage/other/StageEdit/...`), not a stage clone's
+  generic stage. Sm4shCloneTool is unchanged (2.11): a project without builder items saves and builds exactly as before
+  (nothing new is written: the scene's `builder` is empty and not in the stage's files).
+- **Properties**: an item's size, look, Ledges, place, end, angle; **the Scene tree**: a "Stage Builder" group (its rows
+  select the items; right-click: edit in the palette, delete, make again); **the viewport's right-click menu** on an
+  item: delete, make again, the palette; **Delete** on an item deletes it and what it made.
+- **The checks**: more than 300 objects (an error: the game's builder holds 300), more grounds / lines / vertices /
+  ledges than StageEdit's pools (a warning: fine on a clone), no StageEdit folder (a warning: plain colours, no part
+  models), a cannon without Kongo Jungle 64 (an error), a shape over 500 points (an error), holes filled, a shape outside
+  the size's canvas, a moving floor that doesn't move (info).
+
+### Not confirmed in game (1.15)
+
+- The ledges at a ground's corners (the game lists them; its flag wasn't seen set). The moving floor's line attribute
+  0x2000 read as drop-through (the editor writes a drop-through line). The lava attack's use and type 8. The looks'
+  meshes (depth, texture scale, the rim strip). The cannon's own launch (the barrel's is used). The canvas values. The
+  pens. Everything was run in the emulator (the game's own code for the collision, the floors, the parts' places), not
+  in a match.
+
+### For 1.16 (each look's own textures)
+
+The looks' textures come from one place, `builder.textures_of(look, set, folder)` (top / side / bar), and every look is
+its own model (`stc_sb_lookN_set`) with its own materials (`top_N`, `side_N`, `bar_N`): 1.16 can give each look a
+texture of the user's (the builder's data already has `textures`: {look: {'top' / 'side' / 'bar': path}}, empty in
+1.15) and make the look's model again; the strokes are kept, so the ground is redrawn with it.
