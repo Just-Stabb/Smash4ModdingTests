@@ -1417,6 +1417,8 @@ Details: `cemu/README.md`, "Whole passes (0008)".
 - Checked here: 0001-0008 apply at `29f2f1f`; syntax checks; `check_gameplay_sites.py` 127/127 in both executables;
   `rollback_store_test.cpp` (whole-pass rollbacks: the byte check passes on the same frames and fails on a changed one; GPU command
   memory left out of the restore); `rollback_report_test.py` 12 tests.
+- **Built** with MSVC on Actions: run 46576713463 (commit 19a4925; apply, configure, build, package and upload passed; no warning in
+  `Smash4Probe.cpp` or `GX2_Command.cpp`).
 - **Run 2** (`docs/rollback-phase2.md`): one session, P6, the sync test at depth 2 on the Kongo Jungle 64 tape against P1.
 - **Unproven:** that whole passes give the first run's state (run 2); that excluding GPU command memory is enough for the GPU (other
   GPU-read data in the snapshot, vertex and uniform buffers, is still restored: a wrong picture at worst); that restoring the

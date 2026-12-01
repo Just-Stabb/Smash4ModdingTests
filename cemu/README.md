@@ -570,7 +570,8 @@ Checked here: 0001 - 0008 apply at `29f2f1f` with the workflow's apply loop (the
 sites (0008's: the draw call, the draw side's calls into the scene's and the object world's draws and the effects' update, the step's
 read of the catching-up flag) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0008: a
 rollback over whole passes, `RbBegin` / `RbFinish` with the byte check passing and then failing on a changed frame, GPU command
-memory left out of the restore, how a frame's checksum is closed) passes.
+memory left out of the restore, how a frame's checksum is closed) passes. **Built** with MSVC on Actions: run 46576713463 (commit
+19a4925; every step passed; no warning in `Smash4Probe.cpp` or `GX2_Command.cpp`). Not run yet: run 2 (`docs/rollback-phase2.md`, P6).
 
 ## Updating the base
 
