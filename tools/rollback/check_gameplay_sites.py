@@ -14,7 +14,7 @@ the step the same way and hooks its return), the main loop's words a re-run fram
 request (hooked: de-duplicated in re-runs), its kill facade and the root heap's creator (cemu/README.md "Rollback harness
 (0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes); 0009 the render thread's loop
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
-effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up. Exit 0 when every site matches in every file. Needs capstone.
+effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -186,6 +186,11 @@ SITES = [
     (0x03326318, "stw r3, 0x428c(r31)", "... its start at 0x1042428C"),
     (0x03326328, "bl 0x36c94c4", "... the heap made over it (its allocator at [0x1057DBD8])"),
     (0x03326394, "li r4, 0x340", "a model instance's motion object (0x0332637C): 0x340 bytes from that heap"),
+    # 0014: run 7's second-rollback crash on the draw side: a list walk over children at +0x94 (next at +0x24, vtable at +0x18)
+    (0x032CD62C, "lwz r29, 0x94(r31)", "0x032CCFFC's walk over its children (+0x94, next +0x24) ..."),
+    (0x032CD63C, "lwz r0, 0x8c(r8)", "... calling each one's vtable +0x8C (vtable at +0x18) with (child, owner + 0x44)"),
+    (0x03092828, "lwz r12, 0x5bc(r27)", "... the child's +0x8C for vtable 0x1015547C (0x03092728): its +0x5BC, null in run 7 ..."),
+    (0x0309282C, "lwz r8, 0x1c(r12)", "... read at +0x1C: the access violation at guest 0x0000001C"),
 ]
 
 

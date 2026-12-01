@@ -28,7 +28,7 @@ The checksum log of a session with CEMU_SMASH4_RB set has, besides 0003-0006's l
   DR s F n 0xADDR step|outside 0xTHREAD 0xLR 0xBEFORE 0xVALUE guest|host
                                       0012: a hardware watchpoint hit (DR0 writes to the match clock, DR1-3 accesses to
                                       candidate counters): the guest LR and the word before it (usually the bl to the code)
-  T s F clock 0xPC 0xLR before after / T s F load 0xPC o|x count 0xFIRST 0xLAST 0xVALUE
+  T s F clock 0xPC 0xLR before after [draw|step] / T s F load 0xPC o|x count 0xFIRST 0xLAST 0xVALUE [draw|step]
                                       0013: one step traced in the interpreter: the instructions that changed the match clock,
                                       and those that loaded from outside the snapshot (o) or from bytes left out of it (x)
   # [rb] CRASH REPORT: ...            0011: Cemu died (or a C++ exception was thrown) while rollbacks ran
@@ -118,9 +118,10 @@ def parse(path):
                     sess(int(p[1])).dr.append((int(p[2]), int(p[3]), int(p[4], 16), p[5], int(p[6], 16), int(p[7], 16), int(p[8], 16),
                                                int(p[9], 16), p[10]))
                 elif p[0] == "T" and p[3] == "clock":
-                    sess(int(p[1])).trace_clock.append((int(p[2]), int(p[4], 16), int(p[5], 16), int(p[6]), int(p[7])))
+                    sess(int(p[1])).trace_clock.append((int(p[2]), int(p[4], 16), int(p[5], 16), int(p[6]), int(p[7]), p[8] if len(p) > 8 else ""))
                 elif p[0] == "T" and p[3] == "load":
-                    sess(int(p[1])).trace_loads.append((int(p[2]), int(p[4], 16), p[5], int(p[6]), int(p[7], 16), int(p[8], 16), int(p[9], 16)))
+                    sess(int(p[1])).trace_loads.append((int(p[2]), int(p[4], 16), p[5], int(p[6]), int(p[7], 16), int(p[8], 16), int(p[9], 16),
+                                                        p[10] if len(p) > 10 else ""))
                 elif p[0] == "WW":
                     sess(int(p[1])).watch.append((int(p[2]), int(p[3]), line.split(" ", 4)[4] if len(p) > 4 else ""))
                 elif p[0] == "KB":
@@ -253,9 +254,9 @@ def report(path, truth=None, first=5, out=sys.stdout):
             print("  traced step (T): the match clock changed %d times; %d instructions loaded from outside the snapshot, %d from bytes left out" % (
                 len(s.trace_clock), sum(1 for t in s.trace_loads if t[2] == "o"), sum(1 for t in s.trace_loads if t[2] == "x")), file=out)
             for t in s.trace_clock[:first]:
-                print("    the clock %d -> %d at 0x%08X (lr 0x%08X)" % (t[3], t[4], t[1], t[2]), file=out)
+                print("    frame %d: the clock %d -> %d at 0x%08X (lr 0x%08X)%s" % (t[0], t[3], t[4], t[1], t[2], (", " + t[5]) if t[5] else ""), file=out)
             for t in [t for t in s.trace_loads if t[2] == "o"][:first * 4]:
-                print("    0x%08X loads 0x%08X x%d (first value 0x%08X)" % (t[1], t[4], t[3], t[6]), file=out)
+                print("    frame %d: 0x%08X loads 0x%08X x%d (first value 0x%08X)%s" % (t[0], t[1], t[4], t[3], t[6], (", " + t[7]) if t[7] else ""), file=out)
         for w in s.watch[:first]:
             print("  watched words (WW), the rollback at frame %d back to %d: %s" % (w[0], w[1], w[2]), file=out)
     for c in sessions.crashes:

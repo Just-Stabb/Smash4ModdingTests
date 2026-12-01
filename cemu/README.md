@@ -21,6 +21,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0011-smash4-rollback-crash-reports-clock-hunt.patch` | Crash reports and the clock hunt (phase 2, on top of 0001 - 0010): unhandled exceptions, abort(), C++ throws and invalid CRT parameters reported in the probe log with the rollback state; GX2RSetAttributeBuffer with an offset past its buffer uses offset 0 and is reported; one lock for the probe log; a one-pass hunt for the match clock's source (H lines) and watched words around rollbacks (WW lines) |
 | `patches/0012-smash4-rollback-after-eft-watchpoints-dumps.patch` | The area after the effect heap, watchpoints and crash dumps (phase 2, on top of 0001 - 0011): region `aft` (the battle state the logic thread writes in its step right after the effect heap); hardware watchpoints on the match clock and its candidate sources for two frames; first-chance access violations reported with a minidump |
 | `patches/0013-smash4-rollback-anim-heap-traced-step.patch` | The animation heap and the traced step (phase 2, on top of 0001 - 0012): 0012's hardware watchpoints removed (they broke the recompiler's dispatch); region `anim`, the whole model animation heap, replaces `aft`; one live step run in Cemu's interpreter, logging every instruction that changes the match clock and every load from outside the snapshot (T lines) |
+| `patches/0014-smash4-rollback-traced-passes.patch` | Traced passes (phase 2, on top of 0001 - 0013): the recompiler kept out of a traced pass (0013's trace never ran: Cemu's interpreter enters recompiled code at every call), and the pass after each of the first two restores traced: the match clock's writes and the step's and draw side's loads from outside the snapshot, the exact guest state in a crash report |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -57,6 +58,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0010-smash4-rollback-effects-r
 git apply path\to\Smash4ModdingTests\cemu\patches\0011-smash4-rollback-crash-reports-clock-hunt.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0012-smash4-rollback-after-eft-watchpoints-dumps.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0013-smash4-rollback-anim-heap-traced-step.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0014-smash4-rollback-traced-passes.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -757,6 +759,31 @@ animation heap's set-up and the motion object's size) in the vanilla executable 
 fake step traced through a stub interpreter, its T lines checked) passes, also with AddressSanitizer and UBSan. **Built** with
 MSVC on Actions: run 46598772175 (commit 62dcb76; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 7
 (`docs/rollback-phase2.md`, P11).
+
+## Traced passes (0014)
+
+Phase 2, run 7 (`docs/rollback-netplay.md`, "Phase 2 results: run 7"): 0013's traced step never traced: Cemu's interpreter calls
+`PPCRecompiler_attemptEnter` at every `bl` / `blr` / `bctr`, so the step ran recompiled and the probe's loop never saw its return.
+
+- **`Smash4Probe::InterpretOnly(hCPU)`**: true while that thread's pass is traced; `PPCRecompiler_attemptEnter` and
+  `PPCRecompiler_attemptEnterWithoutRecompile` (`PPCRecompiler.cpp`) then return at once, so the traced pass runs wholly in
+  `PPCInterpreterSlim_executeInstruction`. Between quanta the loop yields (`OSYieldThread`) with the flag off; the other threads
+  have their own `PPCInterpreter_t` and keep the recompiler throughout.
+- **Traced by default** (`CEMU_SMASH4_RB_TRACE=0` turns it off): after each of the first two restores, the pass that follows, from
+  the step-return hook (after the restore, `HLE_RbStepReturn`) to the next step's return: the draw side of re-run frame p0, then
+  its step. `CEMU_SMASH4_RB_TRACE_AT=N` also traces live frame N's step (0013's, off by default now).
+- T lines: `T s F clock 0xPC 0xLR before after draw|step`, `T s F load 0xPC o|x count 0xFIRST 0xLAST 0xVALUE draw|step`; the probe
+  log lists the clock writes and the first 80 loads from outside the snapshot or, in the step, from bytes left out.
+- A crash report during a traced pass ends with the last 64 guest pcs and the interpreter's pc / lr / ctr / GPRs (exact, unlike
+  the recompiler's last stored values).
+- `rollback_report.py` shows each T line's frame and phase (tests: 19).
+
+Checked here: 0001 - 0014 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it) and `PPCRecompiler.cpp` (no new warning);
+`check_gameplay_sites.py`: 153 of 153 sites (0014's: the draw-side list walk and the child's `+0x5BC` read run 7 crashed on) in the
+vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0014: the stub interpreter sees InterpretOnly
+during the traced pass and not after) passes, also with AddressSanitizer and UBSan. Not run yet: run 8 (`docs/rollback-phase2.md`,
+P12).
 
 ## Updating the base
 

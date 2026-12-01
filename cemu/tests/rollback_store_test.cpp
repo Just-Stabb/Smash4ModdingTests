@@ -6,9 +6,9 @@
 // big-endian, the effect heap found from the effect manager, re-run effect requests checked against the first run's (rewind) and
 // de-duplicated (dedupe); 0011: a second rollback whose save point a re-run took (P8's crash came there), 11 in a row, the
 // mirror equal to memory after each; the hunt's word compare; the GX2R offset report; 0013: the animation heap's range, the
-// traced step's load decoder and address kinds. Linux / g++ (it maps a 4 GiB guest space
+// traced step's load decoder and address kinds; 0014: the recompiler kept out of a traced pass. Linux / g++ (it maps a 4 GiB guest space
 // lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer and UBSan.
-// Build and run against a Cemu tree with patches 0001-0013 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0014 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -624,6 +624,7 @@ static void TestAnimAndTrace()
 	memory_writeU32(0x21000040, 0x1234);
 	memory_writeU32(RB_MATCH_CLOCK, 17);
 	g_exec = [](PPCInterpreter_t* c) {
+		CHECK(InterpretOnly(c));                    // 0014: the recompiler stays out while traced
 		const uint32 pc = c->instructionPointer;
 		if (pc == 0x02100008)
 			memory_writeU32(RB_MATCH_CLOCK, 20);
@@ -640,12 +641,13 @@ static void TestAnimAndTrace()
 	RbTraceStep(&t, 236);
 	s_csLog.close();
 	CHECK(t.instructionPointer == RB_STEP_RET_SITE && s_rbTraceDone);
+	CHECK(!InterpretOnly(&t) && !InterpretOnly(nullptr));
 	CHECK(memory_readU32(RB_MATCH_CLOCK) == 20);
 	{
 		std::ifstream in(path);
 		std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-		CHECK(all.find("T 0 236 clock 0x02100008 0x00000000 17 20") != std::string::npos);
-		CHECK(all.find("T 0 236 load 0x02100000 o 1 0x21000040 0x21000040 0x00001234") != std::string::npos);
+		CHECK(all.find("T 0 236 clock 0x02100008 0x00000000 17 20 draw") != std::string::npos);
+		CHECK(all.find("T 0 236 load 0x02100000 o 1 0x21000040 0x21000040 0x00001234 draw") != std::string::npos);
 		CHECK(all.find("load 0x02100004") == std::string::npos); // inside the snapshot: not an outside input
 	}
 	if (fd >= 0)

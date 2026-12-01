@@ -1,0 +1,365 @@
+Smash 4 rollback phase 2, after run 7: traced passes that really run in the interpreter, the pass after each of the first two
+restores traced; applied after 0001-0013 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 7 (P11): the animation heap fixed
+ground (the first rollback's re-run G differs only in timer now); the clock still jumps +3 in the re-run step; 0013's traced step
+logged nothing: Cemu's interpreter enters recompiled code at every bl / blr / bctr (PPCRecompiler_attemptEnter), so the probe's
+loop never reached the step's return and the logic thread ran on inside it, mostly recompiled. The second rollback then crashed
+on its draw side (a null + 0x1c read in a UI child's draw, 0x03092728 called from the list walk at 0x032CD638). Now:
+- PPCRecompiler_attemptEnter / attemptEnterWithoutRecompile return at once for the traced thread's PPCInterpreter_t
+  (Smash4Probe::InterpretOnly), so a traced pass runs wholly in the interpreter; the other threads keep the recompiler;
+- traced by default: the first re-run pass after each of the first two restores (its draw side, then the re-run step), from the
+  step-return hook to the next step's return (CEMU_SMASH4_RB_TRACE=0 turns them off); the live step only with
+  CEMU_SMASH4_RB_TRACE_AT=N;
+- T lines say whether each clock write and load was on the draw side or in the step; a crash report during a traced pass adds
+  the last 64 guest pcs and the interpreter's exact pc / lr / ctr / GPRs.
+cemu/README.md "Traced passes (0014)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/HW/Espresso/Recompiler/PPCRecompiler.cpp b/src/Cafe/HW/Espresso/Recompiler/PPCRecompiler.cpp
+index 6be50ec..b550e8b 100644
+--- a/src/Cafe/HW/Espresso/Recompiler/PPCRecompiler.cpp
++++ b/src/Cafe/HW/Espresso/Recompiler/PPCRecompiler.cpp
+@@ -19,6 +19,7 @@
+ #include "BackendAArch64/BackendAArch64.h"
+ #endif
+ #include "util/highresolutiontimer/HighResolutionTimer.h"
++#include "Cafe/Smash4/Smash4Probe.h"                // patch 0014
+ 
+ #define PPCREC_FORCE_SYNCHRONOUS_COMPILATION	0 // if 1, then function recompilation will block and execute on the thread that called PPCRecompiler_visitAddressNoBlock
+ #define PPCREC_LOG_RECOMPILATION_RESULTS		0
+@@ -145,6 +146,8 @@ void PPCRecompiler_enter(PPCInterpreter_t* hCPU, PPCREC_JUMP_ENTRY funcPtr)
+ void PPCRecompiler_attemptEnterWithoutRecompile(PPCInterpreter_t* hCPU, uint32 enterAddress)
+ {
+ 	cemu_assert_debug(hCPU->instructionPointer == enterAddress);
++	if (Smash4Probe::InterpretOnly(hCPU))
++		return;                                         // Smash 4 rollback (patch 0014): a pass traced in the interpreter
+ 	if (s_ppcRecompilerState.recompilerEnableCount <= 0)
+ 		return;
+ 	auto funcPtr = ppcRecompilerInstanceData->ppcRecompilerDirectJumpTable[enterAddress / 4];
+@@ -158,6 +161,8 @@ void PPCRecompiler_attemptEnterWithoutRecompile(PPCInterpreter_t* hCPU, uint32 e
+ void PPCRecompiler_attemptEnter(PPCInterpreter_t* hCPU, uint32 enterAddress)
+ {
+ 	cemu_assert_debug(hCPU->instructionPointer == enterAddress);
++	if (Smash4Probe::InterpretOnly(hCPU))
++		return;                                         // Smash 4 rollback (patch 0014): a pass traced in the interpreter
+ 	if (s_ppcRecompilerState.recompilerEnableCount <= 0)
+ 		return;
+ 	if (hCPU->remainingCycles <= 0)
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 82eb6ae..cd45243 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -4876,6 +4876,8 @@ namespace Smash4Probe
+ 	static std::atomic<DWORD> s_rbCpuThreadId{ 0 }, s_rbGpuThreadId{ 0 };
+ #endif
+ 
++	static std::string RbTraceRingText();
++
+ 	static std::string RbStateText()
+ 	{
+ 		std::string s = fmt::format("session {} frame {}; {}; {}; the last restore: frame {}, {} pages, {:.1f} ms ago", s_sessionIndex, s_frame,
+@@ -4884,7 +4886,7 @@ namespace Smash4Probe
+ 			s_rbLastRestoreNs ? (NowNs() - s_rbLastRestoreNs) / 1e6 : 0.0);
+ 		if (PPCInterpreter_t* c = s_rbLogicCpu.load())
+ 			s += fmt::format("; the logic thread's pc 0x{:08x} lr 0x{:08x}", c->instructionPointer, c->spr.LR);
+-		return s;
++		return s + RbTraceRingText();
+ 	}
+ 
+ 	static void RbCrashWrite(const std::string& what)
+@@ -5133,23 +5135,40 @@ namespace Smash4Probe
+ 			s_rbRerun ? "re-running" : "live", s_rbInStepNow ? "in the step" : "outside the step");
+ 	}
+ 
+-	// ---- 0013: one step traced in the interpreter (who writes the match clock, and what the step reads from outside the snapshot) ----
+-	// Run 6 (P10): 0012's hardware watchpoints broke Cemu's recompiler dispatch (an access violation in PPCRecompiler_getJumpTableBase
+-	// at frame 236, the frame they were armed), so they are gone. Instead, once (CEMU_SMASH4_RB_TRACE_AT, default the frame after the
+-	// hunt: 236; 0 turns it off), the scene step of a live frame runs in Cemu's own interpreter, from the scene-step hook to the step's
+-	// return, as PPCCore_executeCallbackInternal runs a callback (a quantum at a time, yielding to the other threads in between). Before
+-	// each instruction its load address is worked out (D- and X-form integer and float loads, lmw); after it, the match clock is read
+-	// again (mftb gets the virtual clock, as in the recompiler). So: every instruction that changed the clock (its pc, the guest lr, old -> new), and every instruction that loaded from
+-	// outside the snapshot or from bytes left out of it (the logic thread's own stack aside), with its count and addresses: the step's
+-	// inputs that a rollback doesn't put back. T lines in the checksum log, the first ones in the probe log.
++	// ---- 0013 / 0014: passes traced in the interpreter (who writes the match clock, what the step reads from outside the snapshot) ----
++	// 0013 ran one live step "in the interpreter", but Cemu's interpreter enters recompiled code at every bl / blr / bctr
++	// (PPCRecompiler_attemptEnter), so nothing was traced and the logic thread stayed in the probe's loop from then on (run 7, P11).
++	// 0014: while a pass is traced, PPCRecompiler_attemptEnter / attemptEnterWithoutRecompile return at once for the traced thread's
++	// PPCInterpreter_t (InterpretOnly), so the whole pass runs in the interpreter, a quantum at a time, yielding to the other threads
++	// (which keep the recompiler) in between, as PPCCore_executeCallbackInternal runs a callback. Traced: the first re-run pass of the
++	// first two rollbacks (the draw side after the restore and the re-run step: where run 7's clock jumped and where its second
++	// rollback crashed; CEMU_SMASH4_RB_TRACE=0 turns them off), and, with CEMU_SMASH4_RB_TRACE_AT=N, the step of live frame N. Before
++	// each instruction its load address is worked out (D- and X-form integer and float loads, lmw); after it, the match clock is
++	// read again; mftb gets the virtual clock, as in the recompiler. Logged: every instruction that changed the clock (pc, lr,
++	// old -> new, draw side or step), every instruction that loaded from outside the snapshot or from bytes left out of it (the
++	// logic thread's stack aside: count, addresses, first value, phase), T lines; the last 64 guest pcs go into a crash report.
+ 	static uint64 s_rbTraceAt = 0;
++	static bool s_rbTraceRb = true;                // the first re-run pass of the first two rollbacks
++	static uint32 s_rbTracedRollbacks = 0;
+ 	static bool s_rbTraceDue = false, s_rbTraceDone = false;
++	static uint32 s_rbTraceStop = 0;               // the traced pass ends when the instruction pointer gets here
++	static uint64 s_rbTraceFrame = 0;
++	static const char* s_rbTraceWhat = "";
++	static std::atomic<PPCInterpreter_t*> s_rbTraceCpu{ nullptr };
++	static uint32 s_rbTraceRing[64];
++	static std::atomic<uint32> s_rbTraceRingPos{ 0 };
+ 	struct RbTraceLoad
+ 	{
+ 		uint32 count = 0, first = 0, last = 0, value = 0;
+ 		char kind = 'o';
++		bool step = false;
+ 	};
+ 
++	bool InterpretOnly(const PPCInterpreter_t* h)
++	{
++		return h && h == s_rbTraceCpu.load();
++	}
++
+ 	// the address a load instruction reads, if it is one (integer / float loads, D- and X-form, lmw); false otherwise
+ 	static bool RbLoadEA(uint32 w, const PPCInterpreter_t* h, uint32& ea)
+ 	{
+@@ -5186,9 +5205,25 @@ namespace Smash4Probe
+ 		return 'i';
+ 	}
+ 
+-	static void RbTraceStep(PPCInterpreter_t* h, uint64 F)
++	static std::string RbTraceRingText()
++	{
++		if (!s_rbTraceCpu.load())
++			return "";
++		std::string t = "; the traced pass's last guest pcs:";
++		const uint32 n = s_rbTraceRingPos.load();
++		for (uint32 i = n > 64 ? n - 64 : 0; i < n; i++)
++			t += fmt::format(" {:08x}", s_rbTraceRing[i % 64]);
++		if (PPCInterpreter_t* h = s_rbTraceCpu.load())
++		{
++			t += fmt::format("; interpreter state: pc 0x{:08x} lr 0x{:08x} ctr 0x{:08x} gpr", h->instructionPointer, h->spr.LR, h->spr.CTR);
++			for (int i = 0; i < 32; i++)
++				t += fmt::format(" {:x}", h->gpr[i]);
++		}
++		return t;
++	}
++
++	static void RbTraceRun(PPCInterpreter_t* h, uint64 F, const char* what, uint32 stop)
+ 	{
+-		s_rbTraceDone = true;
+ 		uint32 stLo = 0, stHi = 0;
+ 		if (s_logicThread && memory_isAddressRangeAccessible(s_logicThread, sizeof(OSThread_t)))
+ 		{
+@@ -5200,24 +5235,36 @@ namespace Smash4Probe
+ 		struct ClockWrite
+ 		{
+ 			uint32 pc, lr, before, after;
++			bool step;
+ 		};
+ 		std::vector<ClockWrite> clockWrites;
+ 		std::map<uint32, RbTraceLoad> loads;          // by instruction
+ 		std::map<uint32, uint32> pages;               // loads outside / left out, by page
+ 		uint32 clock = memory_readU32(RB_MATCH_CLOCK);
+-		uint64 n = 0;
+-		bool cut = false;
++		uint64 n = 0, stepAt = 0;
++		bool cut = false, step = stop == RB_STEP_RET_SITE && h->instructionPointer == DET_SCENE_STEP_SITE + 4;
++		if (step)
++			stepAt = 1;
+ 		const sint64 t0 = NowNs();
+-		Log("[rb] tracing the step of frame {} in the interpreter (from 0x{:08x} to the step's return 0x{:08x})", F, h->instructionPointer, RB_STEP_RET_SITE);
+-		while (h->instructionPointer != RB_STEP_RET_SITE && !cut)
++		Log("[rb] tracing {} of frame {} in the interpreter (from 0x{:08x} to 0x{:08x})", what, F, h->instructionPointer, stop);
++		s_rbTraceRingPos = 0;
++		s_rbTraceCpu = h;
++		while (h->instructionPointer != stop && !cut)
+ 		{
+ 			h->remainingCycles = ppcThreadQuantum;
+ 			h->skippedCycles = 0;
+-			while ((--h->remainingCycles) >= 0 && h->instructionPointer != RB_STEP_RET_SITE)
++			while ((--h->remainingCycles) >= 0 && h->instructionPointer != stop)
+ 			{
+ 				const uint32 pc = h->instructionPointer;
++				if (pc == DET_SCENE_STEP_SITE && !step)
++				{
++					step = true;                          // the draw side is over: the scene-step hook, then the step
++					stepAt = n + 1;
++				}
++				s_rbTraceRing[s_rbTraceRingPos.fetch_add(1) % 64] = pc;
++				const uint32 iw = memory_readU32(pc);
+ 				uint32 ea;
+-				if (RbLoadEA(memory_readU32(pc), h, ea) && !(ea >= stLo && ea < stHi))
++				if (RbLoadEA(iw, h, ea) && !(ea >= stLo && ea < stHi))
+ 				{
+ 					const char k = RbAddrKind(ea);
+ 					if (k != 'i')
+@@ -5229,6 +5276,7 @@ namespace Smash4Probe
+ 							l.first = ea;
+ 							l.value = memory_isAddressRangeAccessible(ea & ~3u, 4) ? memory_readU32(ea & ~3u) : 0;
+ 							l.kind = k;
++							l.step = step;
+ 							it = loads.emplace(pc, l).first;
+ 						}
+ 						if (it != loads.end())
+@@ -5241,7 +5289,6 @@ namespace Smash4Probe
+ 					}
+ 				}
+ 				// mftb: the recompiler gives the virtual clock (0003), Cemu's interpreter the real one; give the virtual one here too
+-				const uint32 iw = memory_readU32(pc);
+ 				uint64 vt;
+ 				if ((iw >> 26) == 31 && ((iw >> 1) & 0x3FF) == 371 && VirtualTime(4, vt))
+ 				{
+@@ -5255,7 +5302,7 @@ namespace Smash4Probe
+ 				if (c != clock)
+ 				{
+ 					if (clockWrites.size() < 64)
+-						clockWrites.push_back({ pc, h->spr.LR, clock, c });
++						clockWrites.push_back({ pc, h->spr.LR, clock, c, step });
+ 					clock = c;
+ 				}
+ 				if (++n >= 400000000ull)
+@@ -5264,18 +5311,24 @@ namespace Smash4Probe
+ 					break;
+ 				}
+ 			}
+-			if (h->instructionPointer != RB_STEP_RET_SITE && !cut)
++			if (h->instructionPointer != stop && !cut)
++			{
++				s_rbTraceCpu = nullptr;                   // the other threads run with the recompiler
+ 				coreinit::OSYieldThread();
++				s_rbTraceCpu = h;
++			}
+ 		}
++		s_rbTraceCpu = nullptr;
+ 		const sint64 ms = (NowNs() - t0) / 1000000;
+-		Log("[rb] traced: {} instructions in {} ms{}; the match clock changed {} times; {} instructions loaded from outside the snapshot or from bytes left "
+-			"out of it ({} pages; T lines in the checksum log):", n, ms, cut ? " (cut short at 400M: the rest ran in the recompiler)" : "", clockWrites.size(),
+-			loads.size(), pages.size());
++		Log("[rb] traced {} of frame {}: {} instructions ({} on the draw side) in {} ms{}; the match clock changed {} times; {} instructions loaded from outside "
++			"the snapshot or from bytes left out of it ({} pages; T lines in the checksum log):", what, F, n, stepAt ? stepAt - 1 : n, ms,
++			cut ? " (cut short at 400M: the rest ran normally)" : "", clockWrites.size(), loads.size(), pages.size());
+ 		for (auto& w : clockWrites)
+ 		{
+-			Log("[rb]   the match clock {} -> {} by the instruction at 0x{:08x} (0x{:08x}), guest lr 0x{:08x}", w.before, w.after, w.pc, memory_readU32(w.pc), w.lr);
++			Log("[rb]   the match clock {} -> {} by the instruction at 0x{:08x} (0x{:08x}), guest lr 0x{:08x}, {}", w.before, w.after, w.pc, memory_readU32(w.pc), w.lr,
++				w.step ? "in the step" : "on the draw side");
+ 			if (s_csLog.is_open())
+-				s_csLog << fmt::format("T {} {} clock 0x{:08x} 0x{:08x} {} {}\n", s_sessionIndex, F, w.pc, w.lr, w.before, w.after);
++				s_csLog << fmt::format("T {} {} clock 0x{:08x} 0x{:08x} {} {} {}\n", s_sessionIndex, F, w.pc, w.lr, w.before, w.after, w.step ? "step" : "draw");
+ 		}
+ 		std::vector<std::pair<uint32, RbTraceLoad>> byCount(loads.begin(), loads.end());
+ 		std::sort(byCount.begin(), byCount.end(), [](auto& a, auto& b) { return a.second.count != b.second.count ? a.second.count > b.second.count : a.first < b.first; });
+@@ -5284,12 +5337,13 @@ namespace Smash4Probe
+ 		{
+ 			const RbTraceLoad& l = kv.second;
+ 			if (s_csLog.is_open())
+-				s_csLog << fmt::format("T {} {} load 0x{:08x} {} {} 0x{:08x} 0x{:08x} 0x{:08x}\n", s_sessionIndex, F, kv.first, l.kind, l.count, l.first, l.last, l.value);
+-			if (logged < 80 && l.kind == 'o')
++				s_csLog << fmt::format("T {} {} load 0x{:08x} {} {} 0x{:08x} 0x{:08x} 0x{:08x} {}\n", s_sessionIndex, F, kv.first, l.kind, l.count, l.first, l.last, l.value,
++					l.step ? "step" : "draw");
++			if (logged < 80 && (l.kind == 'o' || l.step))
+ 			{
+ 				logged++;
+-				Log("[rb]   0x{:08x} loads 0x{:08x}{} x{} (outside: {}), first value 0x{:08x}", kv.first, l.first, l.last != l.first ? fmt::format(" .. 0x{:08x}", l.last) : std::string(""),
+-					l.count, RbAddrText(l.first), l.value);
++				Log("[rb]   0x{:08x} loads 0x{:08x}{} x{} ({}: {}), first value 0x{:08x}, {}", kv.first, l.first, l.last != l.first ? fmt::format(" .. 0x{:08x}", l.last) : std::string(""),
++					l.count, l.kind == 'o' ? "outside" : "left out", l.kind == 'o' ? RbAddrText(l.first) : RbName(l.first), l.value, l.step ? "in the step" : "on the draw side");
+ 			}
+ 		}
+ 		std::string pg;
+@@ -5302,13 +5356,20 @@ namespace Smash4Probe
+ 			s_csLog.flush();
+ 	}
+ 
+-	// after the scene-step hook's own work (HLE_DetSceneStep), when the trace is due
++	static void RbTraceStep(PPCInterpreter_t* h, uint64 F)
++	{
++		s_rbTraceDone = true;
++		RbTraceRun(h, F, "the step", RB_STEP_RET_SITE);
++	}
++
++	// after the scene-step hook's own work (HLE_DetSceneStep: a live step) or the step-return hook's (HLE_RbStepReturn: the pass
++	// after a restore), when a trace is due
+ 	static void Rb_TraceIfDue(PPCInterpreter_t* h)
+ 	{
+ 		if (!s_rbTraceDue)
+ 			return;
+ 		s_rbTraceDue = false;
+-		RbTraceStep(h, s_frame);
++		RbTraceRun(h, s_rbTraceFrame, s_rbTraceWhat, s_rbTraceStop);
+ 	}
+ 
+ 	// 0013: the animation heap (region anim): every model instance's motion objects (0x0332637C: 0x340 each) and per-bone arrays.
+@@ -5397,6 +5458,16 @@ namespace Smash4Probe
+ 		RbRestore(p0, P, pages);
+ 		const sint64 t2 = NowNs();
+ 		RbWatchNote("restored");
++		if (s_rbTraceRb && s_rbTracedRollbacks < 2)
++		{
++			// 0014: the pass after this restore (its draw side, then the re-run step of p0) runs in the interpreter (HLE_RbStepReturn)
++			s_rbTracedRollbacks++;
++			s_rbTraceDue = true;
++			s_rbTraceFrame = p0;
++			s_rbTraceWhat = s_rbTracedRollbacks == 1 ? "the first rollback's first re-run pass (draw side, then the step)"
++				: "the second rollback's first re-run pass (draw side, then the step)";
++			s_rbTraceStop = RB_STEP_RET_SITE;
++		}
+ 		{
+ 			std::unique_lock _l(s_rbRestoredMutex);
+ 			s_rbLastRestored = s_rbRestoredTmp;
+@@ -5664,6 +5735,8 @@ namespace Smash4Probe
+ 		if (s_session && CurThreadDet() == s_logicThread)
+ 			Rb_OnStepEnd(hCPU);
+ 		RunDisplacedDet(hCPU, RB_STEP_RET_SITE, RB_STEP_RET_WORD);
++		if (CurThreadDet() == s_logicThread)
++			Rb_TraceIfDue(hCPU);                      // 0014: the pass after a restore, in the interpreter
+ 	}
+ 
+ 	// GX2: every reservation of command space (GX2ReserveCmdSpace), by who and where
+@@ -6004,6 +6077,7 @@ namespace Smash4Probe
+ 		s_rbFxExpectOn = false;
+ 		s_rbHuntDone = s_rbHuntArmed = false;        // 0011
+ 		s_rbTraceDone = s_rbTraceDue = false;        // 0013
++		s_rbTracedRollbacks = 0;                      // 0014
+ 		s_rbHuntPages.clear();
+ 		s_rbWatchRollbacks = 0;
+ 		s_rbWatchText.clear();
+@@ -6115,7 +6189,12 @@ namespace Smash4Probe
+ 			return;
+ 		}
+ 		if (s_rbTraceAt && F == s_rbTraceAt && !s_rbTraceDone)
+-			s_rbTraceDue = true;                      // 0013: this frame's step runs in the interpreter (HLE_DetSceneStep)
++		{
++			s_rbTraceDue = s_rbTraceDone = true;      // 0013: this frame's step runs in the interpreter (HLE_DetSceneStep)
++			s_rbTraceFrame = F;
++			s_rbTraceWhat = "the live step";
++			s_rbTraceStop = RB_STEP_RET_SITE;
++		}
+ 		if (s_rbAttrib && F >= s_rbAttribEnd)
+ 			RbAttribFinish();
+ 		if (!s_rbAttrib && !s_rbWin && s_rbWatch && !s_matchOver && s_rbAttribFrames && (F == s_rbAttribFirst ||
+@@ -6226,9 +6305,10 @@ namespace Smash4Probe
+ 			s_rbHuntAt = v;
+ 		// 0013: the animation heap in the snapshot (CEMU_SMASH4_RB_ANIM=0 leaves it out); the traced step (0 turns it off)
+ 		s_rbAnimOn = !Setting("CEMU_SMASH4_RB_ANIM") || SettingOn("CEMU_SMASH4_RB_ANIM");
+-		s_rbTraceAt = s_rbHuntAt ? s_rbHuntAt + 1 : 0;
++		s_rbTraceAt = 0;                              // 0014: the live step only on request
+ 		if (ParseEnv("CEMU_SMASH4_RB_TRACE_AT", v))
+ 			s_rbTraceAt = v;
++		s_rbTraceRb = !Setting("CEMU_SMASH4_RB_TRACE") || SettingOn("CEMU_SMASH4_RB_TRACE");
+ 		s_rbWatchWords.clear();
+ 		{
+ 			const char* wv = Setting("CEMU_SMASH4_RB_WATCH");
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index db567b3..fdb66d9 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -3,6 +3,8 @@
+ // Smash 4 (Wii U) rollback groundwork: a probe that logs what a rollback implementation has to
+ // control (docs/rollback-netplay.md in the Smash4ModdingTests repository). Active only when the
+ // running game's code matches Smash 4's executable (vanilla or modded) at the hooked addresses.
++struct PPCInterpreter_t;
++
+ namespace Smash4Probe
+ {
+ 	void Install();                   // from GamePatch_scan(), after the game's code is loaded
+@@ -51,4 +53,6 @@ namespace Smash4Probe
+ 	void OnGx2Command();
+ 	// patch 0011: GX2RSetAttributeBuffer was given an offset past its buffer's end (logged; Cemu then uses offset 0)
+ 	void OnGx2rBadOffset(uint32 buffer, uint32 index, uint32 stride, uint32 offset, uint32 size);
++	// patch 0014: true while this thread's pass is traced in the interpreter (PPCRecompiler_attemptEnter* then don't enter)
++	bool InterpretOnly(const PPCInterpreter_t* h);
+ }

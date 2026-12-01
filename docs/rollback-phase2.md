@@ -305,3 +305,36 @@ The file `P11_sync.bat` comes with it (or unzip `Phase2_run7_bat_files.zip` into
 **What it decides:**
 - Whether going back now works for more than one go-back (the crash of run 5) with the animation memory saved.
 - Whether the timer and the moving platforms come back right; if not, the "traced" lines name what the game reads instead.
+
+## Results: run 7 (P11), 2026-12-01
+
+Good progress: the moving platforms now come back exactly right after going back (saving the animation memory fixed them).
+The timer still comes back 2 frames ahead. The slow frame meant to find out why didn't actually run slowly (a detail of how
+Cemu runs code), so it found nothing. And Cemu crashed at the second go-back, this time with a crash file that shows where:
+something on the drawing side found an empty pointer.
+
+So the new build (patch 0014) makes the slow frames really slow (and really traced): the frame played again right after each
+of the first two go-backs, including the one that crashed. If it crashes again, the log will say exactly which game instruction
+did it.
+
+## Run 8: P12 (the same test on the new build)
+
+The same as runs 2 to 7, one session, about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0014-smash4-rollback-traced-passes.patch` too.
+The file `P12_sync.bat` comes with it (or unzip `Phase2_run8_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P12_sync.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK vs a
+   level 9 CPU Mario. Once it starts, don't touch the controller.
+2. About 4 seconds in, the game will stop for a few seconds, twice (the traced frames), then run slowly with the picture jumping
+   back a little, as before.
+3. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump.
+4. **If it freezes for more than a minute:** close Cemu (Task Manager if needed).
+5. If it keeps going: let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+
+**Send back:** every `P12_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`, `smash4_rbdiff_` or
+`smash4_crash_` files), zipped, and what you saw.
+
+**What it decides:**
+- The traced lines name the instruction that sets the timer and what it reads that isn't saved: the next fix.
+- If it crashes at the second go-back again, the exact game instruction and its registers.
