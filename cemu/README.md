@@ -523,7 +523,9 @@ syntax check (`-Wall -Wextra`, no warning in `Smash4Probe.cpp`) of `Smash4Probe.
 118 of 118 sites in the vanilla executable and in `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (the snapshot store:
 `Smash4Probe.cpp` itself, compiled with stubs for Cemu) passes: spans around left-out bytes, deltas and full copies restore every
 kept byte and no left-out one, a re-run of the same frames passes the byte check, a changed frame fails it by exactly the changed
-bytes, a later rollback over re-run frames, OS objects by tag; `rollback_report_test.py`: 10 tests.
+bytes, a later rollback over re-run frames, OS objects by tag; `rollback_report_test.py`: 10 tests. **Built** with MSVC on Actions: run 46567681859 (commit b0aac3a; apply, configure, build,
+package and upload passed on its second attempt, the first stopped at the vcpkg.exe download; `Smash4Probe.cpp` and
+`MemMapperWin.cpp` compiled without a warning). Not run yet: run 1 (`docs/rollback-phase2.md`) is the test.
 
 ## Updating the base
 

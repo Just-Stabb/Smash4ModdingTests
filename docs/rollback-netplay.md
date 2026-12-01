@@ -1195,7 +1195,10 @@ Three replays of `tape_C8.bin` (Kongo Jungle 64) on the 0006 build (Actions run 
 
 ## Phase 2: snapshot / restore and the harness (patch 0007, 2026-12-01)
 
-**Status:** written, checked here, built with MSVC on Actions (below). Not run yet: the user's test is `docs/rollback-phase2.md`
+**Status:** written, checked here, built with MSVC on Actions: **run 46567681859** (commit b0aac3a), artifact
+`cemu-smash4-windows-x64`: 0001-0007 applied, configure, build, package (with `cemu/phase2/*.bat` and this checklist) and upload
+passed; `Smash4Probe.cpp` and `MemMapperWin.cpp` compiled without a warning. Its first attempt stopped before compiling (vcpkg.exe
+download); the re-run passed. Not run yet: the user's test is `docs/rollback-phase2.md`
 (run 1, P1-P5). Settings and log lines: `cemu/README.md`, "Rollback harness (0007)".
 
 ### How a rollback runs (read in the vanilla v288 executable; the same words in `exe_v46z_gkb21_cem16`)
