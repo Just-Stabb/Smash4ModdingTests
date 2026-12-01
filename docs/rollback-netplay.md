@@ -1967,6 +1967,7 @@ Details: `cemu/README.md`, "Teardowns held, rendering area out (0020)".
 - Checked here: 0001-0020 apply at `29f2f1f`; syntax checks; `check_gameplay_sites.py` 194/194 in both executables;
   `rollback_store_test.cpp` (a teardown held, dropped by a restore, let go out of reach, made outside rollbacks; the guard) also
   under ASan / UBSan; `rollback_report_test.py`, `compare_checksums_test.py`.
+- **Built** with MSVC on Actions: run 46633394354 (commit aab33b2; every step passed).
 - **Run 14** (`docs/rollback-phase2.md`): P18, the same session on this build.
 
 ## Risks (known now)

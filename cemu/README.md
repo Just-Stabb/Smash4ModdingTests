@@ -995,7 +995,8 @@ Checked here: 0001 - 0020 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 194 of 194 sites (0020's: the release
 loops and their clears, the delete) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0020:
 a teardown held, dropped by a restore, let go out of reach, made outside rollbacks; the guard on a live and a dead entry and outside
-a session; the area off by default) passes, also with AddressSanitizer and UBSan. Not built yet.
+a session; the area off by default) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run
+46633394354 (commit aab33b2; every step passed).
 
 ## Updating the base
 
