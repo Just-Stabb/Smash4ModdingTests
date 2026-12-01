@@ -1681,6 +1681,7 @@ Details: `cemu/README.md`, "The animation heap and the traced step (0013)".
 - Checked here: 0001-0013 apply at `29f2f1f`; syntax checks; `check_gameplay_sites.py` 149/149 in both executables (0013's: the
   animation heap's set-up); `rollback_store_test.cpp` (the heap's size from vanilla's getter and the modpack's cave with and without
   its flag, the load-address decoder, a traced fake step writing T lines) also under ASan / UBSan; `rollback_report_test.py` 19 tests.
+- **Built** with MSVC on Actions: run 46598772175 (commit 62dcb76; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 7** (`docs/rollback-phase2.md`): P11, the same session on this build.
 - **Unproven:** that the interpreter computes the step bit for bit as the recompiler does (if the G lines leave P1's from frame 236
   on with nothing else wrong, it doesn't; `CEMU_SMASH4_RB_TRACE_AT=0` then); that the animation heap was the clock's source (the

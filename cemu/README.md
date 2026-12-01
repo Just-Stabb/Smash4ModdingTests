@@ -754,7 +754,8 @@ Checked here: 0001 - 0013 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 149 of 149 sites (0013's: the
 animation heap's set-up and the motion object's size) in the vanilla executable and `exe_v46z_gkb21_cem16`;
 `cemu/tests/rollback_store_test.cpp` (0013: the size from both kinds of call target, the flag, the range; the load decoder; a
-fake step traced through a stub interpreter, its T lines checked) passes, also with AddressSanitizer and UBSan. Not run yet: run 7
+fake step traced through a stub interpreter, its T lines checked) passes, also with AddressSanitizer and UBSan. **Built** with
+MSVC on Actions: run 46598772175 (commit 62dcb76; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 7
 (`docs/rollback-phase2.md`, P11).
 
 ## Updating the base
