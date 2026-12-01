@@ -235,3 +235,14 @@ the same every time).
 - The new timer values show whether the match timer was found right (it should read 1580 at 30 seconds into the session,
   3380 at 60).
 
+## Results: run 4 (C10-C12), 2026-12-01
+
+The user saw nothing odd.
+- **The battle matched again.** The whole match was identical frame for frame in all three replays. The new match
+  timer is confirmed: 0, 1580 and 3380 at 0, 30 and 60 seconds.
+- **The freeze still differed.** C10's freeze lasted one frame longer than C11's and C12's. The logs show why: the
+  fix's hooks were installed but never called. The game's end-of-match portrait swap must run through a different
+  piece of code than the one hooked; the modpack changes the damage panels, which is the first suspect.
+- **Next:** find the real path and fix it. Also, end each netplay session where the freeze begins, from the game's
+  own match-end state, so the freeze can never desync a match whatever its length.
+
