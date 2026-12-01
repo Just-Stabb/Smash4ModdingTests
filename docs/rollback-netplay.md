@@ -1726,6 +1726,8 @@ Details: `cemu/README.md`, "Traced passes (0014)".
 - Checked here: 0001-0014 apply at `29f2f1f`; syntax checks (`PPCRecompiler.cpp` too); `check_gameplay_sites.py` 153/153 in both
   executables (0014's: the draw-side code run 7 crashed in); `rollback_store_test.cpp` (the stub interpreter sees `InterpretOnly`
   while traced, not after) also under ASan / UBSan; `rollback_report_test.py` 19 tests.
+- **Built** with MSVC on Actions: run 46602354364 (commit 98e8d00; every step passed; no warning in `Smash4Probe.cpp` or
+  `PPCRecompiler.cpp`).
 - **Run 8** (`docs/rollback-phase2.md`): P12, the same session on this build.
 
 ## Risks (known now)

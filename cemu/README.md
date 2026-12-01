@@ -782,8 +782,9 @@ Checked here: 0001 - 0014 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it) and `PPCRecompiler.cpp` (no new warning);
 `check_gameplay_sites.py`: 153 of 153 sites (0014's: the draw-side list walk and the child's `+0x5BC` read run 7 crashed on) in the
 vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0014: the stub interpreter sees InterpretOnly
-during the traced pass and not after) passes, also with AddressSanitizer and UBSan. Not run yet: run 8 (`docs/rollback-phase2.md`,
-P12).
+during the traced pass and not after) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46602354364
+(commit 98e8d00; every step passed; no warning in `Smash4Probe.cpp` or `PPCRecompiler.cpp`). Not run yet: run 8
+(`docs/rollback-phase2.md`, P12).
 
 ## Updating the base
 
