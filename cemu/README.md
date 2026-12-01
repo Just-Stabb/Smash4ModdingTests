@@ -1263,7 +1263,8 @@ Checked here: 0001 - 0028 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` and `GX2_Event.cpp` (`-Wall -Wextra`, no new warning); `check_gameplay_sites.py`: 245 of 245 sites
 (0028's: the manager's kill and the immediate kill) in the vanilla executable and `exe_v46z_gkb21_cem16`;
 `cemu/tests/rollback_store_test.cpp` (0028: a batch waiting for the next vsync only when owed; presents counted; the per-second
-text) passes, also with AddressSanitizer and UBSan. Not built yet.
+text) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46745575377 (commit 910ab33; every step
+passed; no warning in `Smash4Probe.cpp` or `GX2_Event.cpp`). Not run yet: run 22 (`docs/rollback-phase2.md`, P33 / P34).
 
 ## Updating the base
 

@@ -2184,6 +2184,7 @@ Details: `cemu/README.md`, "Live pacing, effects killed before a restore (0028)"
   and presents per wall second.
 - **The effects a restore takes back are killed first, through the game** (the effect library's immediate emitter-set kill), so
   the effect library and the draw side, which the snapshot doesn't cover, let go of them; the re-run makes them again.
+- **Built** with MSVC on Actions: run 46745575377 (commit 910ab33; every step passed; no warning in the changed files).
 - **Run 22** (`docs/rollback-phase2.md`): P33 (every 4th frame) and P34 (every frame).
 
 ## Risks (known now)
