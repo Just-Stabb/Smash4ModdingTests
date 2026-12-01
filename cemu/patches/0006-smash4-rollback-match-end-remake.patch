@@ -1,0 +1,362 @@
+Smash 4 rollback phase 1: the match's end as an E line, and the victory screen's re-make held to a fixed frame; applied after
+0001-0005 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 4 showed 0005's load hold never ran (no panel texture poll came
+in the match-end freeze) and the freeze still lasting 21 or 22 frames: the fighters came back for the victory screen at 3950
+or 3951, and from that frame on one run was the other one frame later through the whole victory screen. The match's end is
+now detected from the game (the FighterManager's game-set byte +0xA8; run 4: frame 3820, when the match clock reached 60 s),
+logged and written as an E line (E session frame match_end ...): netplay ends its rollback session there. The re-make gate
+(0x02FCE284 in the victory controller's per-frame step 0x02FCE1B4) keeps a player in state 4 from being re-made before the
+first frame without a live fighter after the match's end + CEMU_SMASH4_REMAKE_HOLD frames (default 30); H lines log each
+release. The controller's steps are traced per player (frame, thread; hook 0x02FCED68 in its sync task 0x02FCECB8), the
+dumps gain the controller and the sync manager, and 0005's load hold is off unless CEMU_SMASH4_LOAD_HOLD is set (its polls
+are logged). See cemu/README.md "Match end and the re-make hold (0006)" and docs/rollback-netplay.md in the Smash4ModdingTests
+repository.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 12e317c..cd1fb1a 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -1988,6 +1988,10 @@ namespace Smash4Probe
+ 	constexpr uint32 G_FM_WORDS = 0x70, G_FM_WORDS_END = 0xC0;
+ 	constexpr uint32 G_FE_RECORD = 0x80, G_FE_RECORD_END = 0x9EC;
+ 	constexpr uint32 G_FE_SIZE = 0x1600;
++	// 0006: the victory controller (0x02FCE1B4's r26, seen by the re-make gate) and the sync manager [[0x102FDCFC]], dumped for
++	// the match-end freeze's diagnosis (their states decide when the fighters come back for the victory screen)
++	constexpr uint32 G_SYNC_MGR = 0x102FDCFC;
++	static uint32 s_victoryCtl = 0;
+ 	struct GCat
+ 	{
+ 		const char* name;
+@@ -2404,6 +2408,11 @@ namespace Smash4Probe
+ 		const uint32 holder = GU32(G_OBJ_HOLDER);
+ 		if (GOk(holder, 0x14))
+ 			add("g_objholder", holder, 0x14);
++		if (GOk(s_victoryCtl, 0x300))
++			add("g_victory", s_victoryCtl, 0x300);   // 0006: states +0xA0, sub-states +0xC0, sync ids +0xE8
++		const uint32 sync = GU32(G_SYNC_MGR);
++		if (GOk(sync, 4) && GOk(GU32(sync), 0x900))
++			add("g_syncmgr", GU32(sync), 0x900);      // 0006: the request ring +0x420..+0x430, the tasks +0x8D8
+ 	}
+ 
+ 	static void CsDump(const char* why)
+@@ -2523,6 +2532,8 @@ namespace Smash4Probe
+ 			s_csLog << "#   wp / c2 / c3 / it (weapons, object categories 2 and 3, items), ground (the stage's collision: grounds on, vertices, handles); no addresses\n";
+ 			s_csLog << "#   (0005) timer the match clock, fm the FighterManager's battle words, e<i> FighterEntry i's match record (stocks, KOs, falls, results tallies)\n";
+ 			s_csLog << "# L session frame panel slot first_poll real_ready released waited_ms: a portrait load held to a fixed frame (patch 0005)\n";
++			s_csLog << "# E session frame match_end game_set timer=.. fighters=..: the match is over (FighterManager +0xA8, patch 0006); netplay's session ends here\n";
++			s_csLog << "# H session frame player state4_at anchor release: a fighter re-made for the victory screen on its fixed frame (patch 0006)\n";
+ 			s_csLog << fmt::format("# V session frame ...: what the G line hashed, decoded (every {} frames and at the first G mismatch with the reference)\n", s_gValuesEvery);
+ 		}
+ 		s_csLog.flush();
+@@ -2688,7 +2699,7 @@ namespace Smash4Probe
+ 		bool late = false;                             // not loaded after the real-time wait: the real answers pass from then on
+ 	};
+ 	static HoldSlot s_hold[2][8];
+-	static uint32 s_holdFrames = 20, s_holdWaitMs = 10000;
++	static uint32 s_holdFrames = 0, s_holdWaitMs = 10000;   // 0006: off by default (0005: 20)
+ 	static bool s_holdOtherThreadLogged = false;
+ 	static uint64 s_stHolds = 0, s_stHoldWaits = 0, s_stHoldLate = 0;
+ 
+@@ -2703,7 +2714,7 @@ namespace Smash4Probe
+ 	static uint32 HoldAnswer(PPCInterpreter_t* hCPU, int k, uint32 real)
+ 	{
+ 		const uint32 panel = hCPU->gpr[30], slot = hCPU->gpr[31];
+-		if (!s_session || !s_holdFrames || slot >= 8)
++		if (!s_session || slot >= 8)
+ 			return real;
+ 		HoldSlot& h = s_hold[k][slot];
+ 		const sint64 f = (sint64)s_frame;
+@@ -2716,6 +2727,18 @@ namespace Smash4Probe
+ 		h.last = f;
+ 		if (real && h.realReady < 0)
+ 			h.realReady = f;
++		if (!s_holdFrames)
++		{
++			// 0006: the hold is off by default (run 4: these polls never ran in the match-end freeze); a poll is only logged
++			if (h.first == f && !real)
++				Log("[det] panel poll: panel {} slot {} polled at frame {} (thread 0x{:08x}; not held)", HOLD_NAME[k], slot, f, CurThreadDet());
++			if (real)
++			{
++				Log("[det] panel poll: panel {} slot {}: polled from frame {}, loaded at frame {} (not held)", HOLD_NAME[k], slot, h.first, f);
++				h = HoldSlot();
++			}
++			return real;
++		}
+ 		if (f - h.first < (sint64)s_holdFrames)
+ 			return 0;
+ 		sint64 waitedNs = 0;
+@@ -2764,6 +2787,173 @@ namespace Smash4Probe
+ 		RunDisplacedDet(hCPU, HOLD_SITE[K], HOLD_WORD);
+ 	}
+ 
++	// ---- 0006: the match's end, and the victory screen's re-make on a fixed frame ----
++	// Run 4 (docs/rollback-netplay.md, "Phase 1 results: run 4"): 0005's load hold never ran (its hooks were on, but no panel
++	// texture poll came in any session: the victory controller's portrait requests didn't need a load), and the freeze still
++	// lasted 21 or 22 frames: the fighters came back at 3950 (C11, C12) or 3951 (C10). From that frame on C10 was C11 one frame
++	// later, field for field, through the whole victory screen (3951-4490): the re-make's frame is the one host-timed decision.
++	// The re-make: the victory controller's per-frame step 0x02FCE1B4 (called by 0x02FCE644) takes each player in state 3 /
++	// sub-state 4 through the sync manager's wait (0x02A4B6B4: the player's sync id still in its request ring, under a mutex)
++	// to state 4, and a player in state 4 is re-made (0x02E45C04 and the rest, state back to 0) on its next step. What comes
++	// before that runs in the controller's sync task 0x02FCECB8 (registered with the sync manager [0x102FDCFC] at 0x02FCC610,
++	// run by its update 0x02A4A6A8): state 2 waits for the FighterEntry (+0x14F5 clear), state 3 / sub-states 1-3 register the
++	// sync id (0x02A4AF64), request the portraits (0x028FA678) and wait for the panels (0x028FA85C), then commit (0x02A4B100).
++	// Which of those waits varies isn't known yet (the trace below says, per player, on which frame and thread each step ran);
++	// the gate doesn't depend on it:
++	// - the match is over on the first frame whose end finds the FighterManager's game-set byte (+0xA8, set with the entries'
++	//   +0xDAC / +0xDAD cleared by 0x02E4FC4C; read by the fighters' code, e.g. 0x02DDC06C, 0x02E23B80) set. Run 4: frame 3820,
++	//   the frame the match clock reached 60 s. It's logged and written as an E line (E session frame match_end ...): netplay
++	//   ends its rollback session there (docs/rollback-netplay.md, "The end of a netplay session").
++	// - the anchor: the first frame after that whose end finds no live fighter (the freeze takes them down: 3938 in every run);
++	// - the gate, at 0x02FCE284 (cmpwi r11, 3; r11 the player's state, r19 the player, r26 the controller): a player in state 4
++	//   isn't re-made before frame anchor + CEMU_SMASH4_REMAKE_HOLD (default 30: run 4's re-makes came 12 or 13 frames after
++	//   the anchor). The hook makes r11 0 for that player (neither 3 nor 4: the loop goes on to the next player; r11 isn't read
++	//   again), so the state stays 4 and the re-make runs on the release frame. A player who reaches state 4 after it is let
++	//   through when it does (late: host-timed again; logged and counted). No anchor (no frame without fighters after the
++	//   match's end): nothing is held.
++	// Nothing in the battle reads the re-make's frame before it happens, so the match's result can't change; the freeze gets
++	// longer by the hold minus the natural wait (about 17 frames, 0.3 s).
++	// H lines (H session frame player state4_at anchor release) log each release; [det] victory: lines trace the controller.
++	constexpr uint32 FM_GAME_SET = 0xA8;
++	constexpr uint32 VIC_GATE_SITE = 0x02FCE284, VIC_GATE_WORD = 0x2C0B0003;   // cmpwi r11, 3 in 0x02FCE1B4
++	constexpr uint32 VIC_GATE_LOAD = 0x02FCE280, VIC_GATE_LOAD_WORD = 0x7D79E82E; // lwzx r11, r25, r29 (the state) before it
++	constexpr uint32 VIC_TRACE_SITE = 0x02FCED68, VIC_TRACE_WORD = 0x2C040002; // cmpwi r4, 2 in 0x02FCECB8 (r4 the state, r18 the player, r20 the controller)
++	constexpr uint32 VIC_TRACE_LOAD = 0x02FCED64, VIC_TRACE_LOAD_WORD = 0x7C9FB02E; // lwzx r4, r31, r22 before it
++	constexpr uint32 VIC_PLAYERS = 8;
++	constexpr uint32 VIC_TRACE_MAX = 400;          // trace lines per session at most
++	struct VicPlayer
++	{
++		sint32 state[2] = { -1, -1 }, sub[2] = { -1, -1 }; // the last (state, sub-state) the sync task [0] / the re-make step [1] saw
++		sint64 state4 = -1;                          // the first frame the re-make step saw state 4
++	};
++	static VicPlayer s_vic[VIC_PLAYERS];
++	static bool s_matchOver = false;
++	static sint64 s_matchOverFrame = -1, s_remakeAnchor = -1;
++	static uint32 s_remakeHold = 30;
++	static uint32 s_vicTraceLines = 0;
++	static bool s_remakeNoAnchorLogged = false;
++	static uint64 s_stRemakes = 0, s_stRemakeLate = 0;
++
++	static void VicReset()
++	{
++		for (auto& v : s_vic)
++			v = VicPlayer();
++		s_matchOver = false;
++		s_matchOverFrame = s_remakeAnchor = -1;
++		s_vicTraceLines = 0;
++		s_remakeNoAnchorLogged = false;
++		s_victoryCtl = 0;
++	}
++
++	static uint32 GLiveFighters()
++	{
++		uint32 entries, count, live = 0;
++		if (!GManager(0, entries, count))
++			return 0;
++		for (uint32 i = 0; i < count; i++)
++			if (memory_readU8(entries + i * G_CAT[0].stride + 0x1E) >= 4)
++				live++;
++		return live;
++	}
++
++	// at the end of every session frame (before the frame counter moves on): the match's end and the re-make's anchor
++	static void MatchEndCheck()
++	{
++		if (!s_matchOver)
++		{
++			const uint32 fm = GU32(G_FIGHTER_MGR);
++			if (!GOk(fm, 0x200) || !memory_readU8(fm + FM_GAME_SET))
++				return;
++			s_matchOver = true;
++			s_matchOverFrame = (sint64)s_frame;
++			const uint32 live = GLiveFighters();
++			Log("[det] match over at session {} frame {}: the FighterManager's game-set byte (+0xA8) is set; match clock {} frames, {} live fighters, "
++				"battle world last stepped at frame {}. Netplay's rollback session ends here (E line)", s_sessionIndex, s_frame, GU32(G_MATCH_CLOCK), live,
++				s_lastWorldFrame);
++			if (s_csLog.is_open())
++			{
++				s_csLog << fmt::format("E {} {} match_end game_set timer={} fighters={} last_world_frame={}\n", s_sessionIndex, s_frame, GU32(G_MATCH_CLOCK),
++					live, s_lastWorldFrame);
++				s_csLog.flush();
++			}
++		}
++		if (s_remakeAnchor < 0 && GLiveFighters() == 0)
++		{
++			s_remakeAnchor = (sint64)s_frame;
++			Log("[det] re-make hold: anchor at frame {} (the first frame without a live fighter since the match ended at {}); {}", s_frame, s_matchOverFrame,
++				s_remakeHold ? fmt::format("the fighters come back for the victory screen at frame {}", s_frame + s_remakeHold)
++					: std::string("not held (CEMU_SMASH4_REMAKE_HOLD=0)"));
++		}
++	}
++
++	// a (state, sub-state) the controller's code saw for a player; logged when it changes (k: 0 the sync task, 1 the re-make step)
++	static void VicSee(int k, uint32 ctl, uint32 player, uint32 state, uint32 sub)
++	{
++		VicPlayer& v = s_vic[player];
++		if (v.state[k] == (sint32)state && v.sub[k] == (sint32)sub)
++			return;
++		v.state[k] = (sint32)state;
++		v.sub[k] = (sint32)sub;
++		if (s_vicTraceLines++ < VIC_TRACE_MAX)
++		{
++			const uint32 t = CurThreadDet();
++			Log("[det] victory: frame {} player {} state {} / {} ({}, controller 0x{:08x}, thread 0x{:08x}{})", s_frame, player, state, sub,
++				k ? "re-make step 0x02FCE1B4" : "sync task 0x02FCECB8", ctl, t, t == s_logicThread ? ": the logic thread" : ": NOT the logic thread");
++		}
++	}
++
++	static void HLE_DetVictoryTrace(PPCInterpreter_t* hCPU)
++	{
++		const uint32 ctl = hCPU->gpr[20], player = hCPU->gpr[18];
++		if (s_session && player < VIC_PLAYERS && GOk(ctl, 0x100))
++			VicSee(0, ctl, player, hCPU->gpr[4], memory_readU8(ctl + 0xC0 + player));
++		RunDisplacedDet(hCPU, VIC_TRACE_SITE, VIC_TRACE_WORD);
++	}
++
++	static void HLE_DetRemakeGate(PPCInterpreter_t* hCPU)
++	{
++		const uint32 ctl = hCPU->gpr[26], player = hCPU->gpr[19], state = hCPU->gpr[11];
++		if (s_session && player < VIC_PLAYERS && GOk(ctl, 0x100))
++		{
++			s_victoryCtl = ctl;
++			VicSee(1, ctl, player, state, memory_readU8(ctl + 0xC0 + player));
++			if (state == 4 && s_matchOver && s_remakeHold)
++			{
++				VicPlayer& v = s_vic[player];
++				const sint64 f = (sint64)s_frame;
++				if (v.state4 < 0)
++					v.state4 = f;
++				if (s_remakeAnchor < 0)
++				{
++					if (!s_remakeNoAnchorLogged)
++					{
++						s_remakeNoAnchorLogged = true;
++						Log("[det] re-make hold: player {} ready at frame {} but no anchor (a live fighter since the match ended): not held", player, f);
++					}
++				}
++				else
++				{
++					const sint64 release = s_remakeAnchor + s_remakeHold;
++					if (f < release)
++						hCPU->gpr[11] = 0;                 // not yet: neither 3 nor 4, the loop goes on to the next player
++					else
++					{
++						const bool late = v.state4 > release;
++						s_stRemakes++;
++						if (late)
++							s_stRemakeLate++;
++						Log("[det] re-make hold: player {} re-made at frame {}: state 4 from frame {}, anchor {}, release frame {}{}", player, f, v.state4,
++							s_remakeAnchor, release, late ? " (LATE: it reached state 4 after the release frame; this frame is host-timed)" : "");
++						if (s_csLog.is_open())
++							s_csLog << fmt::format("H {} {} {} {} {} {}\n", s_sessionIndex, f, player, v.state4, s_remakeAnchor, release);
++						v.state4 = -1;
++					}
++				}
++			}
++		}
++		RunDisplacedDet(hCPU, VIC_GATE_SITE, VIC_GATE_WORD);
++	}
++
+ 	// ---- sessions ----
+ 	static void Det_LogStats(const char* when)
+ 	{
+@@ -2779,6 +2969,9 @@ namespace Smash4Probe
+ 		if (s_stHolds || s_stHoldWaits || s_stHoldLate)
+ 			Log("[det] load hold: {} loads released on their fixed frame ({} waited for in real time, {} still late)", s_stHolds, s_stHoldWaits, s_stHoldLate);
+ 		s_stHolds = s_stHoldWaits = s_stHoldLate = 0;
++		if (s_stRemakes || s_stRemakeLate)
++			Log("[det] re-make hold: {} fighters re-made on their fixed frame, {} of them late", s_stRemakes, s_stRemakeLate);
++		s_stRemakes = s_stRemakeLate = 0;
+ 		s_gFrames = 0;
+ 		s_gNs = 0;
+ 		std::fill(std::begin(s_stPass), std::end(s_stPass), 0);
+@@ -2808,6 +3001,7 @@ namespace Smash4Probe
+ 		s_session = false;
+ 		s_heapsSeen.clear();
+ 		HoldReset();
++		VicReset();
+ 	}
+ 
+ 	static void Det_StartSession(uint32 self)
+@@ -2826,6 +3020,8 @@ namespace Smash4Probe
+ 		HoldReset();
+ 		s_holdOtherThreadLogged = false;
+ 		s_stHolds = s_stHoldWaits = s_stHoldLate = 0;
++		VicReset();
++		s_stRemakes = s_stRemakeLate = 0;
+ 		std::fill(std::begin(s_stPass), std::end(s_stPass), 0);
+ 		std::fill(std::begin(s_stVReads), std::end(s_stVReads), 0);
+ 		std::fill(std::begin(s_stPadReads), std::end(s_stPadReads), 0);
+@@ -2899,6 +3095,7 @@ namespace Smash4Probe
+ 		if (s_tapeMode == 2)
+ 			ReplayCheckFrameEnd();
+ 		CsFrame();
++		MatchEndCheck();                              // 0006
+ 		if (s_frame - s_lastWorldFrame >= s_idleFrames)
+ 		{
+ 			Det_EndSession(fmt::format("the battle world hasn't stepped for {} frames", s_idleFrames).c_str());
+@@ -2981,6 +3178,8 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", DET_PAD[2].hle, HLE_DetPad<2>);
+ 		osLib_addFunction("smash4probe", HOLD_HLE[0], HLE_DetLoadHold<0>);
+ 		osLib_addFunction("smash4probe", HOLD_HLE[1], HLE_DetLoadHold<1>);
++		osLib_addFunction("smash4probe", "detRemakeGate", HLE_DetRemakeGate);
++		osLib_addFunction("smash4probe", "detVictoryTrace", HLE_DetVictoryTrace);
+ 	}
+ 
+ 	static void InstallDeterminism()
+@@ -3023,13 +3222,17 @@ namespace Smash4Probe
+ 			s_idleFrames = v;
+ 		if (ParseEnv("CEMU_SMASH4_GAMEPLAY_VALUES", v))
+ 			s_gValuesEvery = v;
+-		s_holdFrames = 20;
++		s_holdFrames = 0;                             // 0006: off unless set (0005's default was 20)
+ 		if (ParseEnv("CEMU_SMASH4_LOAD_HOLD", v))
+ 			s_holdFrames = std::min<uint32>(v, 600);
+ 		s_holdWaitMs = 10000;
+ 		if (ParseEnv("CEMU_SMASH4_LOAD_WAIT_MS", v))
+ 			s_holdWaitMs = v;
+ 		HoldReset();
++		s_remakeHold = 30;
++		if (ParseEnv("CEMU_SMASH4_REMAKE_HOLD", v))
++			s_remakeHold = std::min<uint32>(v, 600);
++		VicReset();
+ 		s_dumpAt.clear();
+ 		if (const char* d = Setting("CEMU_SMASH4_DUMP_AT"))
+ 		{
+@@ -3065,6 +3268,19 @@ namespace Smash4Probe
+ 				else
+ 					holdOk[k] = HookExact(HOLD_SITE[k], HOLD_WORD, HOLD_HLE[k], k ? "load hold B: panel +0x7B8's texture poll" : "load hold A: panel +0x754's texture poll");
+ 			}
++		// 0006: the re-make gate and the victory trace (the load before each site must be the state's, or the registers aren't
++		// what the hooks read)
++		bool gateOk = false, traceOk = false;
++		if (memory_readU32(VIC_GATE_LOAD) == VIC_GATE_LOAD_WORD)
++			gateOk = HookExact(VIC_GATE_SITE, VIC_GATE_WORD, "detRemakeGate", "re-make gate: the victory controller's per-frame step");
++		else
++			Log("[det] no hook at 0x{:08x} (re-make gate): the load before it is 0x{:08x}, expected 0x{:08x}", VIC_GATE_SITE, memory_readU32(VIC_GATE_LOAD),
++				VIC_GATE_LOAD_WORD);
++		if (memory_readU32(VIC_TRACE_LOAD) == VIC_TRACE_LOAD_WORD)
++			traceOk = HookExact(VIC_TRACE_SITE, VIC_TRACE_WORD, "detVictoryTrace", "victory trace: the victory controller's sync task");
++		else
++			Log("[det] no hook at 0x{:08x} (victory trace): the load before it is 0x{:08x}, expected 0x{:08x}", VIC_TRACE_SITE, memory_readU32(VIC_TRACE_LOAD),
++				VIC_TRACE_LOAD_WORD);
+ 		if (!stepOk || !sceneOk)
+ 		{
+ 			Log("determinism (0003): OFF: the logic step or the main loop's scene step hook is missing (an executable this patch doesn't know)");
+@@ -3096,10 +3312,17 @@ namespace Smash4Probe
+ 		if (s_tapeMode && (!padOk[0] || !padOk[1] || !padOk[2]))
+ 			Log("[det] tape: WARNING: not every pad read is hooked; those reads stay live");
+ 		Log("[det] load hold (0005): {}; hooks panel A 0x{:08x} {}, panel B 0x{:08x} {}; real-time wait up to {} ms", s_holdFrames ?
+-			fmt::format("the battle's portrait loads answer \"loaded\" {} frames after their first poll", s_holdFrames) : std::string("OFF (CEMU_SMASH4_LOAD_HOLD=0)"),
++			fmt::format("the battle's portrait loads answer \"loaded\" {} frames after their first poll", s_holdFrames)
++				: std::string("off (0006's default; CEMU_SMASH4_LOAD_HOLD=N turns it on): the panels' texture polls are only logged"),
+ 			HOLD_SITE[0], holdOk[0] ? "on" : "MISSING", HOLD_SITE[1], holdOk[1] ? "on" : "MISSING", s_holdWaitMs);
+ 		if (!holdOk[0] || !holdOk[1])
+ 			s_holdFrames = 0;
++		if (!gateOk)
++			s_remakeHold = 0;
++		Log("[det] match end and re-make hold (0006): the match's end (FighterManager +0xA8) logged as an E line; {}; hooks re-make gate 0x{:08x} {}, "
++			"victory trace 0x{:08x} {}", s_remakeHold ? fmt::format("the fighters come back for the victory screen {} frames after the first frame without "
++			"a live fighter", s_remakeHold) : std::string("re-make hold OFF"), VIC_GATE_SITE, gateOk ? "on" : "MISSING", VIC_TRACE_SITE,
++			traceOk ? "on" : "MISSING");
+ 		Log("[det] gameplay checksum (0004): {}{}{}", s_gOn && s_csEvery ? "on, a G line with each checksum" : "off",
+ 			s_gOn && s_csEvery ? (s_gValuesEvery ? fmt::format(", V lines every {} frames", s_gValuesEvery) : std::string(", V lines only at a mismatch")) : std::string(""),
+ 			s_dumpGameplayOnly ? "; dumps: the gameplay objects only" : "");

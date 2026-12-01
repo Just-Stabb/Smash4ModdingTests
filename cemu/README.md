@@ -13,6 +13,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0003-smash4-rollback-determinism.patch` | Determinism (phase 1, on top of 0001 + 0002): seeds from settings, a virtual clock on the battle's logic thread, one logic step per main-loop pass, an input tape (record / replay) of the three pad reads, per-frame checksums of the battle memory with dumps on a mismatch |
 | `patches/0004-smash4-rollback-gameplay-checksum.patch` | Gameplay checksum (phase 1, on top of 0001 - 0003): with each checksum a G line hashing the battle itself (fighters, weapons, items, the RNG, the game speed, the stage's collision) through the game's pointers, with no addresses; V lines with the decoded values; dumps of those objects |
 | `patches/0005-smash4-rollback-match-end-freeze.patch` | Match-end freeze and match records (phase 1, on top of 0001 - 0004): the load hold puts the victory screen's portrait loads, which set the match-end freeze's length, on a fixed frame; the G lines gain the match clock, the FighterManager's battle words and each FighterEntry's match record (stocks, KOs, falls); L lines log the held loads |
+| `patches/0006-smash4-rollback-match-end-remake.patch` | Match end and the re-make hold (phase 1, on top of 0001 - 0005): the match's end from the game's own state (the FighterManager's game-set byte) as an `E ... match_end` line, where netplay's session ends; the victory screen's fighters re-made on a fixed frame (the re-make gate); the victory controller traced per player; 0005's load hold off by default (it never ran) |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`.
@@ -40,6 +41,8 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0001-smash4-rollback-probe.pat
 git apply path\to\Smash4ModdingTests\cemu\patches\0002-smash4-rollback-probe2.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0003-smash4-rollback-determinism.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0004-smash4-rollback-gameplay-checksum.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0005-smash4-rollback-match-end-freeze.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0006-smash4-rollback-match-end-remake.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -363,7 +366,65 @@ Checked here: 0001 - 0005 apply at `29f2f1f` with the workflow's apply loop (the
 `Smash4Probe.cpp` compiles (g++ 13 `-fsyntax-only -std=c++20 -Wall -Wextra`, Cemu's precompiled header, fmt 12.1, Boost 1.83:
 no warning in it); `check_gameplay_sites.py` finds its 77 sites (0005's hook sites and the code around them among them) in the
 vanilla executable and two of the modpack's. **Built** with MSVC on Actions: run 46543827746 (commit 49068ec; apply,
-configure, build, package and upload passed; `Smash4Probe.cpp` compiled without a warning). Not run yet: run 4
+configure, build, package and upload passed; `Smash4Probe.cpp` compiled without a warning). **Run 4: the load hold never
+ran** (no panel texture poll came in the freeze, which still lasted 21 or 22 frames); the timer field is the match clock
+(0 / 1580 / 3380 at frames 0 / 1800 / 3600). 0006 replaces the hold with the re-make hold and turns it off by default.
+
+## Match end and the re-make hold (0006)
+
+Phase 1, run 4 (`docs/rollback-netplay.md`, "Phase 1 results: run 4" and "Phase 1, after run 4"): 0005's load hold never
+ran. Its two hooks were installed in every session, but no panel texture poll came during the match-end freeze (the
+portrait requests didn't need a load), so the freeze still lasted 21 or 22 frames: the fighters came back for the victory
+screen at 3950 in C11 / C12 and 3951 in C10. From that frame on, C10 was C11 one frame later on every G field, through the
+whole victory screen (3951-4490): the re-make's frame is the one host-timed decision. 0006 fixes that frame and gives the
+match a defined end.
+
+**The match's end (E line).** At the end of every session frame, the FighterManager's game-set byte (`[0x102F7024]
++0xA8`) is read. `0x02E4FC4C` sets it (and clears each entry's `+0xDAC` / `+0xDAD`) when the match is over; the
+fighters' code reads it (e.g. `0x02DDC06C`, `0x02E23B80`); the match's start clears it (`0x02E4FBE0`). The first frame
+that finds it set is the match's end: logged (`[det] match over at session 1 frame ..: ..; match clock .. frames`) and
+written to the checksum log as `E session frame match_end game_set timer=.. fighters=.. last_world_frame=..`. In run 4 the
+byte was set at frame 3820, the frame the match clock reached 3600 (60 s), on the same frame in all three runs. Netplay
+ends its rollback session there (`docs/rollback-netplay.md`, "The end of a netplay session"); `compare_checksums.py
+--to-end` compares two logs only up to it. The session's own end line (`E session frame last_world_frame ..`, 0003) is
+unchanged.
+
+**The re-make hold.** The victory controller's per-frame step (`0x02FCE1B4`, run by `0x02FCE644`) takes a player in
+state 3 / sub-state 4 through the sync manager's wait (`0x02A4B6B4`) to state 4, and re-makes a player in state 4
+(`0x02E45C04` and the rest, then state 0) on its next step. The gate is a hook on that step's state test (`0x02FCE284`,
+`cmpwi r11, 3`; r11 the state, r19 the player, r26 the controller): after the match's end, a player in state 4 isn't
+re-made before frame anchor + `CEMU_SMASH4_REMAKE_HOLD` (default 30), where the anchor is the first frame after the match's
+end with no live fighter (the freeze takes them down: 3938 in every run so far). Until then the hook makes r11 0 (neither
+3 nor 4: the loop goes on to the next player, and r11 isn't read again), so the player stays in state 4 and is re-made on
+the release frame. A player who reaches state 4 only after the release frame is re-made when it does (late: host-timed
+again; logged as `LATE` and counted). Run 4's re-makes came 12 or 13 frames after the anchor, so the freeze gets about 17
+frames (0.3 s) longer. Nothing in the battle reads the re-make's frame before it happens, so the match's result can't
+change. Log: `[det] re-make hold: anchor at frame ..`, `[det] re-make hold: player 0 re-made at frame ..: state 4 from frame
+.., anchor .., release frame ..` and an H line in the checksum log (`H session frame player state4_at anchor release`).
+
+**The trace.** Which of the controller's earlier waits takes a host-timed number of frames isn't known (the panel polls
+weren't it). The steps before the re-make run in its sync task `0x02FCECB8` (registered with the sync manager
+`[0x102FDCFC]` at `0x02FCC610`, run by its update `0x02A4A6A8`): state 2 waits for the FighterEntry (`+0x14F5` clear),
+state 3 sub-states 1-3 register the player's sync id (`0x02A4AF64`), request the portraits (`0x028FA678`), wait for the
+panels (`0x028FA85C`) and commit (`0x02A4B100`). A second hook (`0x02FCED68`, `cmpwi r4, 2`, log only) and the gate log each
+player's state / sub-state when it changes, with the frame and the thread (`[det] victory: frame .. player .. state .. / ..
+(sync task 0x02FCECB8 | re-make step 0x02FCE1B4, controller .., thread ..)`). Dumps add the controller (`g_victory`, 0x300
+bytes: states `+0xA0`, sub-states `+0xC0`, sync ids `+0xE8`) and the sync manager (`g_syncmgr`, 0x900 bytes: the request
+ring `+0x420`-`+0x430`, the tasks `+0x8D8`).
+
+**0005's load hold** is off unless `CEMU_SMASH4_LOAD_HOLD` is set; its hooks stay, and each panel poll is logged (`[det]
+panel poll: panel A slot 0 polled at frame ..`), so a run that does load a portrait shows it.
+
+| setting | what |
+|---|---|
+| `CEMU_SMASH4_REMAKE_HOLD` | frames from the anchor (the first frame without a live fighter after the match's end) to the victory screen's re-make (default 30; 0 = off) |
+| `CEMU_SMASH4_LOAD_HOLD` | 0005's portrait-load hold, now off by default (0) |
+
+Checked here: 0001 - 0006 apply at `29f2f1f` with the workflow's apply loop (the result is the tree the patch was made from);
+`Smash4Probe.cpp` compiles (g++ 13 `-fsyntax-only -std=c++20 -Wall -Wextra`, Cemu's precompiled header, fmt 12.1, Boost
+1.83: no warning in it); `check_gameplay_sites.py` finds its 93 sites (0006's hook sites, the game-set byte's writers and
+a reader, and the code around them among them) in the vanilla executable and in the modpack's (`exe_v46z_gkb21_cem16`, the
+one run 4 ran: RPX hash `f86510a2` in its log); `compare_checksums_test.py`: 41 tests. Not run yet: run 5
 (`docs/rollback-phase1.md`) is the test.
 
 ## Updating the base

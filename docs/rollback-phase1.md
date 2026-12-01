@@ -246,3 +246,50 @@ The user saw nothing odd.
 - **Next:** find the real path and fix it. Also, end each netplay session where the freeze begins, from the game's
   own match-end state, so the freeze can never desync a match whatever its length.
 
+
+### Run 4, read closer (2026-12-01)
+
+It isn't the modpack's damage panels after all: the game code involved is the same as in the unmodded game, and the
+damage panels simply didn't wait for any portrait to load at the end of the match, so the fix was in a place the game
+never reached. What does vary is the single frame on which the two fighters come back for the victory screen; everything
+after it simply follows a frame later.
+
+So the new build (patch 0006) holds that moment itself to a fixed frame, about a third of a second later than before. It
+also marks the frame where the match is decided (time up, or the last stock lost): from there, netplay will stop exchanging
+inputs, so nothing after it can make two players' games disagree about the match.
+
+## Run 5: C13 to C15 (the fighters' return, fixed)
+
+Again you don't play: three replays of the Kongo Jungle 64 tape from run 3 (`tape_C8.bin`), about 3 minutes each.
+
+Get the newest build the same way as before (Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`).
+`patches-applied.txt` must list `0006-smash4-rollback-match-end-remake.patch` too. The .bat files `C13_replay.bat`,
+`C14_replay.bat` and `C15_replay.bat` come with it (or from this repository's `cemu/phase1/` folder). Same settings as before.
+`tape_C8.bin` has to be in Cemu's log folder (where it was for run 4). If `C12_smash4_checksums.log` is still there too, C13
+compares itself with it; if not, that's fine.
+
+1. **C13.** Double-click `C13_replay.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle
+   64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. Let it run through the victory screen
+   and the results back to the main menu, wait about a minute there, close Cemu. (If the game stays on a results screen,
+   press A to go on: what matters ends with the victory screen.)
+2. **C14.** `C14_replay.bat`, exactly the same.
+3. **C15.** `C15_replay.bat`, exactly the same.
+
+What's new on screen: the pause between "Time!" and the victory screen is about a third of a second longer than in run 4,
+and should be the same length every time.
+
+**Quick check** (in `C14_smash4_probe.log`):
+- a `[det] match end and re-make hold (0006): ...` line with both hooks `on`;
+- `[det] match over at session 1 frame 3820 ...`;
+- `[det] re-make hold: anchor at frame 3938 ...`, then two `[det] re-make hold: player .. re-made at frame 3968 ...` lines,
+  without `LATE`;
+- `[det] victory: ...` lines (they show what the game waits for at the end of the match).
+
+**Send back:** every `C13_` to `C15_` file (probe log, checksum log, `log.txt` and the `smash4_dump_` files), zipped. Say
+whether anything looked odd at the end of the match.
+
+**What it decides:**
+- C13, C14 and C15 the same, frame for frame, through the victory screen, with the fighters back at 3968 in all three: the
+  match's end is deterministic, and phase 1 is done on one PC. Phase 2 (saving and restoring the battle) is next.
+- A difference anyway: the `[det] victory:` lines and the dumps say which step moved; netplay's session ends at the match's
+  end (frame 3820 here) either way, so this would only affect the victory screen, not the match.

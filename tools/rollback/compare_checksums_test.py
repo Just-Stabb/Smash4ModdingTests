@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for compare_checksums.py (run: python3 tools/rollback/compare_checksums_test.py)."""
+import contextlib
 import io
 import os
 import sys
@@ -450,6 +451,116 @@ class Phase1After0005Tests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("panel A slot 0: polled from 3940, really loaded at 3944, released at 3970", out)
         self.assertIn("panel B slot 1: polled from 3941, really loaded at -, released at 3971 after waiting 12.5 ms", out)
+
+
+class MatchEndTests(unittest.TestCase):
+    """0006: the E ... match_end line, H lines and --to-end."""
+
+    def setUp(self):
+        self.t = Tmp()
+        self.frames = [(f, 1 if f < 6 else 0, "t%d" % f, "d%d" % f, "h") for f in range(10)]
+
+    def tearDown(self):
+        self.t.dir.cleanup()
+
+    def log(self, g, end=None, extra=""):
+        text = with_gameplay(make_log(self.frames, [], end=(9, 5)), g)
+        if end is not None:
+            text += "E 1 %d match_end game_set timer=3600 fighters=2 last_world_frame=%d\n" % (end, end)
+        return self.t.write("l%d.log" % len(os.listdir(self.t.dir.name)), text + extra)
+
+    def run_to_end(self, a, b):
+        out = io.StringIO()
+        rc = cc.compare_logs(a, b, out=out, to_end=True)
+        return rc, out.getvalue()
+
+    def g(self, differ_from=None, fields="rng=r f0=a"):
+        return [(f, "x%d" % f if differ_from is not None and f >= differ_from else "t%d" % f, fields) for f in range(10)]
+
+    def test_parse_match_end_and_remakes(self):
+        a = self.log(self.g(), end=4, extra="H 1 8 0 6 5 8\nH 1 8 1 9 5 8\n")
+        s = cc.parse_log(a)[1]
+        self.assertEqual(s.match_end, (4, "game_set timer=3600 fighters=2 last_world_frame=4"))
+        self.assertEqual(s.end, (9, 5, "the battle world hasn't stepped for 3600 frames"))   # the session's end still read
+        self.assertEqual(s.remakes, [(8, 0, 6, 5, 8), (8, 1, 9, 5, 8)])
+        rc, out = run_logs(a, a)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("match end (A): frame 4 (game_set timer=3600", out)
+        self.assertIn("player 0 at 8 (state 4 from 6, anchor 5, release 8)", out)
+        self.assertIn("player 1 at 8 (state 4 from 9, anchor 5, release 8, LATE)", out)
+        self.assertIn("re-make frames: same in both", out)
+
+    def test_remake_frames_different(self):
+        a = self.log(self.g(), end=4, extra="H 1 8 0 6 5 8\n")
+        b = self.log(self.g(), end=4, extra="H 1 9 0 9 5 8\n")
+        _rc, out = run_logs(a, b)
+        self.assertIn("re-make frames: DIFFERENT", out)
+
+    def test_to_end_leaves_out_the_frames_after_it(self):
+        a = self.log(self.g(), end=4)
+        b = self.log(self.g(differ_from=6), end=4)
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 1, out)                       # without --to-end the difference at 6 counts
+        self.assertIn("FIRST DIFFERENCE at frame 6", out)
+        rc, out = self.run_to_end(a, b)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("match end: frame 4; frames after it left out (--to-end)", out)
+        self.assertIn("IDENTICAL on all 5 frames both logs have (0-4)", out)
+
+    def test_to_end_still_finds_a_difference_before_it(self):
+        a = self.log(self.g(), end=4)
+        b = self.log(self.g(differ_from=3), end=4)
+        rc, out = self.run_to_end(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FIRST DIFFERENCE at frame 3", out)
+        self.assertIn("2 of 2 frames from there differ", out)
+
+    def test_to_end_different_match_ends(self):
+        a = self.log(self.g(), end=4)
+        b = self.log(self.g(), end=5)
+        rc, out = self.run_to_end(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("match end: DIFFERENT, A at frame 4, B at 5; compared up to 4", out)
+
+    def test_to_end_with_the_line_in_one_log(self):
+        a = self.log(self.g(), end=None)                   # a build before 0006
+        b = self.log(self.g(differ_from=6), end=4)
+        rc, out = self.run_to_end(a, b)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("match end: frame 4 (only B has the line)", out)
+
+    def test_to_end_without_the_line(self):
+        a = self.log(self.g(), end=None)
+        b = self.log(self.g(differ_from=6), end=None)
+        rc, out = self.run_to_end(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("no E ... match_end line in either log (builds before 0006): every frame compared", out)
+
+    def test_to_end_cuts_pauses_and_memory(self):
+        # the world stops at 6 in both, and the memory (F) differs after the end only
+        a = self.log(self.g(), end=4)
+        frames_b = [(f, w, "u%d" % f if f > 4 else t, d, h) for f, w, t, d, h in self.frames]
+        text = with_gameplay(make_log(frames_b, [], end=(9, 5)), self.g())
+        text += "E 1 4 match_end game_set timer=3600 fighters=2 last_world_frame=4\n"
+        b = self.t.write("b.log", text)
+        out = io.StringIO()
+        rc = cc.compare_logs(a, b, out=out, memory=True, to_end=True)
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn("IDENTICAL: every frame both logs have matches", out.getvalue())
+        rc = cc.compare_logs(a, b, out=io.StringIO(), memory=True)
+        self.assertEqual(rc, 1)
+
+    def test_main_to_end_option(self):
+        a = self.log(self.g(), end=4)
+        b = self.log(self.g(differ_from=6), end=4)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cc.main([a, b]), 1)
+            self.assertEqual(cc.main([a, b, "--to-end"]), 0)
+
+    def test_bad_h_line(self):
+        a = self.log(self.g(), end=4, extra="H 1 8 0 6\n")
+        with self.assertRaises(ValueError):
+            cc.parse_log(a)
 
 
 if __name__ == "__main__":

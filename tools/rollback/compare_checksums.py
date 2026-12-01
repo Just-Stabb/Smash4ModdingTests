@@ -11,10 +11,15 @@ Two checksum logs (smash4_checksums.log):
   logs have at or before that frame. When the two logs' G lines have different fields (builds before and after 0005),
   each frame is compared on the fields both have.
   It also lists, per log, the stretches where the battle world paused (F lines' world_stepped 0 between battle steps:
-  the time-up stop, the match-end freeze) and says whether they match, and the loads 0005's load hold released (L lines).
+  the time-up stop, the match-end freeze) and says whether they match, the loads 0005's load hold released (L lines),
+  the frame the match ended (0006's E ... match_end line: the FighterManager's game-set byte) and the fighters 0006's
+  re-make hold brought back for the victory screen (H lines).
   Exit 0: the runs played the same battle (with G lines in both: every G line both logs have is equal, whatever the
   memory does; without: every F line is equal); 1: a difference; 2: bad input. --memory makes F differences count
-  with G lines too.
+  with G lines too. --to-end compares only the frames up to the match's end (the E ... match_end line; netplay's
+  session ends there, docs/rollback-netplay.md): frames after it are left out of every comparison, and the two logs'
+  match ends must be the same frame. A log without that line (a build before 0006) is compared to the other's end; with
+  neither, every frame is compared (and the report says so).
 
 Two dumps (smash4_dump_s<session>_f<frame>.bin):
     compare_checksums.py A.bin B.bin
@@ -22,7 +27,7 @@ Two dumps (smash4_dump_s<session>_f<frame>.bin):
   checksum leaves out (X lines: host-timed fields, thread objects and stacks).
 
 Options: --ranges N (ranges listed per region, default 40), --gap G (dump diffs closer than G bytes merge, default 16),
---memory (logs: F differences count even when both logs have G lines).
+--memory (logs: F differences count even when both logs have G lines), --to-end (logs: only up to the match's end).
 """
 import argparse
 import re
@@ -48,6 +53,8 @@ class Session:
         self.g = {}                # frame -> (total, {field: hash}): 0004's gameplay checksum
         self.v = {}                # frame -> [decoded object lines] (V lines)
         self.holds = []            # 0005's L lines: (frame, panel, slot, first_poll, real_ready, released, waited_ms)
+        self.match_end = None      # 0006's E ... match_end line: (frame, the rest of the line)
+        self.remakes = []          # 0006's H lines: (frame, player, state4_at, anchor, release)
 
 
 def parse_log(path):
@@ -109,6 +116,15 @@ def parse_log(path):
                 elif kind == "L":
                     s = sess(int(parts[1]))
                     s.holds.append((int(parts[2]), parts[3], int(parts[4]), int(parts[5]), int(parts[6]), int(parts[7]), float(parts[8])))
+                elif kind == "H":
+                    s = sess(int(parts[1]))
+                    s.remakes.append(tuple(int(x) for x in parts[2:7]))
+                    if len(s.remakes[-1]) != 5:
+                        raise IndexError("an H line has 7 fields")
+                elif kind == "E" and len(parts) > 3 and parts[3] == "match_end":
+                    s = sess(int(parts[1]))
+                    if s.match_end is None:
+                        s.match_end = (int(parts[2]), " ".join(parts[4:]))
                 elif kind == "E":
                     s = sess(int(parts[1]))
                     last = int(parts[4]) if len(parts) > 4 and parts[3] == "last_world_frame" else None
@@ -216,6 +232,44 @@ def report_holds(sa, sb, out):
                 for _f, p, slot, first, real, rel, ms in s.holds)), file=out)
 
 
+def report_remakes(sa, sb, out):
+    for name, s in (("A", sa), ("B", sb)):
+        if s.remakes:
+            print("  fighters re-made by 0006's hold (%s): %s" % (name, "; ".join(
+                "player %d at %d (state 4 from %d, anchor %d, release %d%s)" % (
+                    player, f, ready, anchor, release, ", LATE" if ready > release else "")
+                for f, player, ready, anchor, release in s.remakes)), file=out)
+    ra = [(f, p) for f, p, _r, _a, _rel in sa.remakes]
+    rb = [(f, p) for f, p, _r, _a, _rel in sb.remakes]
+    if ra and rb:
+        print("  re-make frames: %s" % ("same in both" if ra == rb else "DIFFERENT"), file=out)
+
+
+def match_end_frame(sa, sb, out):
+    """The frame --to-end compares up to, and whether the two logs' match ends differ."""
+    ea = sa.match_end[0] if sa.match_end else None
+    eb = sb.match_end[0] if sb.match_end else None
+    if ea is None and eb is None:
+        print("  match end: no E ... match_end line in either log (builds before 0006): every frame compared", file=out)
+        return None, False
+    if ea is not None and eb is not None and ea != eb:
+        print("  match end: DIFFERENT, A at frame %d, B at %d; compared up to %d" % (ea, eb, min(ea, eb)), file=out)
+        return min(ea, eb), True
+    end = ea if ea is not None else eb
+    print("  match end: frame %d%s; frames after it left out (--to-end)" % (
+        end, "" if ea is not None and eb is not None else " (only %s has the line)" % ("A" if ea is not None else "B")), file=out)
+    return end, False
+
+
+def cut_at(s, end):
+    """Leave out everything after frame `end` (in place)."""
+    s.frames = {f: v for f, v in s.frames.items() if f <= end}
+    s.order = [f for f in s.order if f <= end]
+    s.blocks = [(f, items) for f, items in s.blocks if f <= end]
+    s.g = {f: v for f, v in s.g.items() if f <= end}
+    s.v = {f: v for f, v in s.v.items() if f <= end}
+
+
 def compare_gameplay(sa, sb, out):
     """0004's G lines of one session in both logs; True when they differ."""
     common = sorted(set(sa.g) & set(sb.g))
@@ -259,7 +313,7 @@ def compare_gameplay(sa, sb, out):
     return True
 
 
-def compare_logs(path_a, path_b, max_ranges=40, out=sys.stdout, memory=False):
+def compare_logs(path_a, path_b, max_ranges=40, out=sys.stdout, memory=False, to_end=False):
     a, b = parse_log(path_a), parse_log(path_b)
     differ = False
     if not a or not b:
@@ -275,9 +329,20 @@ def compare_logs(path_a, path_b, max_ranges=40, out=sys.stdout, memory=False):
             print("  battle seeds differ: 0x%08X vs 0x%08X (not the same match)" % (sa.battle_seed or 0, sb.battle_seed or 0), file=out)
         if sa.regions != sb.regions:
             print("  regions differ:\n    A %s\n    B %s" % (sa.regions, sb.regions), file=out)
+        if to_end:
+            end, ends_differ = match_end_frame(sa, sb, out)
+            differ = differ or ends_differ
+            if end is not None:
+                cut_at(sa, end)
+                cut_at(sb, end)
+        else:
+            for name, s in (("A", sa), ("B", sb)):
+                if s.match_end:
+                    print("  match end (%s): frame %d (%s)" % (name, s.match_end[0], s.match_end[1]), file=out)
         gameplay = bool(sa.g) and bool(sb.g)
         compare_pauses(sa, sb, out)
         report_holds(sa, sb, out)
+        report_remakes(sa, sb, out)
         if gameplay:
             differ = compare_gameplay(sa, sb, out) or differ
         elif sa.g or sb.g:
@@ -467,6 +532,7 @@ def main(argv=None):
     ap.add_argument("--ranges", type=int, default=40, help="ranges listed per region (default 40)")
     ap.add_argument("--gap", type=int, default=16, help="dumps: differences closer than this many bytes merge (default 16)")
     ap.add_argument("--memory", action="store_true", help="logs: F differences count even when both logs have G lines")
+    ap.add_argument("--to-end", action="store_true", help="logs: compare only up to the match's end (0006's E ... match_end line)")
     args = ap.parse_args(argv)
     try:
         da, db = is_dump(args.a), is_dump(args.b)
@@ -475,7 +541,7 @@ def main(argv=None):
             return 2
         if da:
             return compare_dumps(args.a, args.b, args.ranges, args.gap)
-        return compare_logs(args.a, args.b, args.ranges, memory=args.memory)
+        return compare_logs(args.a, args.b, args.ranges, memory=args.memory, to_end=args.to_end)
     except (OSError, ValueError) as e:
         print("error: %s" % e, file=sys.stderr)
         return 2

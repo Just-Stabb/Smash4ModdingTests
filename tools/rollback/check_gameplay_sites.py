@@ -7,8 +7,9 @@
 (cemu/README.md "Gameplay checksum (0004)"). Each site below is one instruction whose immediate is such an offset, a
 stride or a global; the check disassembles it in each file and compares the text. 0005 adds the FighterManager's
 entries and the load hold's two hook sites with the code around them (cemu/README.md "Match-end freeze and match records
-(0005)"); the match clock (.bss 0x104881F0) has no instruction that addresses it, so it isn't checked here. Exit 0
-when every site matches in every file. Needs capstone.
+(0005)"); the match clock (.bss 0x104881F0) has no instruction that addresses it, so it isn't checked here. 0006 adds the
+game-set byte (the E line) and the re-make gate's and the victory trace's hook sites with the code around them (cemu/README.md
+"Match end and the re-make hold (0006)"). Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -97,6 +98,23 @@ SITES = [
     (0x0266DC60, "li r0, 5", "panel B: textures swapped in, ready 5 updates later"),
     (0x0266104C, "bl 0x2900d84", "panel A's poll asks the UI texture manager (0x02900D84)"),
     (0x0266DB48, "bl 0x2900d84", "panel B's poll asks the UI texture manager (0x02900D84)"),
+    # 0006: the match's end (the E line) and the re-make gate / victory trace
+    (0x02E4FC60, "stb r0, 0xa8(r3)", "0x02E4FC4C (game set): FighterManager +0xA8 = 1"),
+    (0x02E4FC70, "stb r11, 0xdac(r12)", "... and each entry's +0xDAC / +0xDAD cleared"),
+    (0x02E4FBF8, "stb r10, 0xa8(r3)", "0x02E4FBE0 (the match's start) clears +0xA8"),
+    (0x02DDC06C, "lbz r9, 0xa8(r9)", "a fighter's code reads the game-set byte"),
+    (0x02FCE280, "lwzx r11, r25, r29", "re-make step 0x02FCE1B4: r11 = the player's state (+0xA0 + 4 x player)"),
+    (0x02FCE284, "cmpwi r11, 3", "re-make step: HOOK SITE (0006 re-make gate)"),
+    (0x02FCE2AC, "bl 0x2a4b6b4", "state 3 / sub-state 4: the sync manager's wait for the player's id"),
+    (0x02FCE2BC, "stwx r24, r25, r29", "... then state 4"),
+    (0x02FCE2C8, "cmpwi r11, 4", "state 4: re-make (r11 not read after this compare)"),
+    (0x02FCE2D4, "bl 0x2e45c04", "state 4: the fighter is re-made (0x02E45C04)"),
+    (0x02FCE458, "stwx r20, r25, r29", "after the re-make: state 0"),
+    (0x02FCE644, "bl 0x2fce1b4", "the victory controller's update runs the re-make step"),
+    (0x02FCED64, "lwzx r4, r31, r22", "sync task 0x02FCECB8: r4 = the player's state"),
+    (0x02FCED68, "cmpwi r4, 2", "sync task: HOOK SITE (0006 victory trace)"),
+    (0x02FCED74, "bl 0x2e46594", "state 2: wait for the FighterEntry (+0x14F5)"),
+    (0x02FCEE1C, "lbzx r0, r16, r18", "state 3: the sub-state (+0xC0 + player)"),
 ]
 
 

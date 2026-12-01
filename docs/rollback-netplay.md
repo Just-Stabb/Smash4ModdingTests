@@ -1062,6 +1062,121 @@ clock (run 4's V lines); which entry word is the stock count (needs a stock matc
 (the loads run on their own threads; the 10 s limit bounds it); that the panels' slot updates run on the logic thread (the
 log says if one doesn't); a second PC.
 
+### Phase 1 results: run 4, C10-C12 (2026-12-01)
+
+**The runs.** Three replays of run 3's Kongo Jungle 64 tape (`tape_C8.bin`) on the 0005 build (Actions run 46543827746), the
+modpack's executable `exe_v46z_gkb21_cem16` (the RPX hash in `log.txt`, `f86510a2`, is that file's): C10 (against C8's log,
+on the fields both builds have), C11 against C10, C12 against C11. Dumps at frames 0, 1800, 3600 and 3990, V lines every 10
+frames. The user saw nothing odd.
+
+**Results.**
+- **The battle is identical**: G lines equal on every frame of the battle in all three, and C12 equal to C11 on every frame
+  up to the results screens (4508; the tape's menu presses then land differently).
+- **The match clock is confirmed**: `timer` 0 / 1580 / 3380 at frames 0 / 1800 / 3600 and 3600 from 3820 on.
+- **The freeze is still host-timed**: C10 paused 3935-3956 (22 frames), C11 and C12 3935-3955 (21). The fighters came back
+  at 3951 in C10, 3950 in the others.
+- **0005's load hold never ran.** Every probe log has its install line with both hooks on, but no `load hold: panel ...`
+  line, and no checksum log has an L line.
+- The battle singleton's `counter20` starts at a different value in each run (16, 10, 11 frames ahead of the session's
+  frame) and keeps that offset: it counts from before the session and isn't in G.
+
+### Phase 1, after run 4: what decides the re-make, and the re-make hold (patch 0006, 2026-12-01)
+
+Read in the vanilla v288 executable and in the one run 4 ran (`exe_v46z_gkb21_cem16`), with run 4's checksum logs and dumps.
+
+**Why the hold never ran.**
+- Not the site: the hooked polls and everything around them (the victory controller `0x02FCECB8`, `0x028FA678`,
+  `0x028FA800`, `0x028FA85C`, the panels' slot updates `0x026610B8` / `0x0266DBB4`, the polls `0x0266100C` / `0x0266DB08`,
+  the ready bytes, the request `0x02663DD8`) are byte-identical in both executables, and the hook words are the ones 0005
+  checks for (`check_gameplay_sites.py`).
+- Not the modpack's HUD path: its cave hooks panel A's per-frame update (vtable word `0x10087214`, vt `+0x3C`: `0x04BFC3F4`,
+  the Greninja gauge, then the trait badge cave, then the original `0x02661808`), but the victory controller calls the
+  slot update directly (`0x02FCEF5C` -> `0x028FA800` -> `0x02664428` -> `0x026610B8`), not through the vtable.
+- Not the gate: a poll on any thread would have been logged (the first part of the hold doesn't look at the thread), and
+  the session was on.
+- So the polls were never made. A slot update polls only while its ready byte is 0 (`0x026610EC`), and the portrait
+  request clears it (`0x026643A8`) only after the panel's `vt +0x34` says yes (`0x02663E00`). In the freeze the requests
+  evidently returned before that (the panel inactive at the match's end, for example), or there was no panel to ask
+  (`0x028FA85C` answers "ready" for a missing one), so the controller's sub-state 3 found "ready" at once. Run 3's reading
+  took the load for granted; it was never seen.
+
+**What decides 3950 vs 3951.**
+- G fields per frame (C10 vs C11): identical through 3949, including the freeze's fixed events (the world stops at 3935, an
+  RNG draw at 3936, the fighters taken down and the stage's collision swapped at 3938, the collision again at 3948). At
+  3950 C11 re-makes the fighters (`f0`, `f1`, `fighters`, `rng`), C10 one frame later.
+- **C10 at frame f equals C11 at f - 1 on every G line from 3951 to 4490** (the whole victory screen; the battle world's
+  last step is at 4491). The re-make's frame is the only host-timed decision in the freeze and the victory screen; the
+  world's resume (6 frames after the re-make in every run) and the victory moves follow it.
+- The dumps at 3950: FighterManager identical; each FighterEntry differs only where the re-make writes (`+0xD04`, `+0xD08`,
+  `+0xE04`, `+0x14EB` the slot's mode 1 / 3 -> 6, `+0x14EF` 0 -> 6). In C10 (one frame before its re-make) the entries'
+  busy byte `+0x14F5` was already clear.
+- The 64 KiB blocks changing per frame (B lines): between the anchor (3938) and the re-make, besides the blocks that
+  change every frame and the stage swap's at 3948, only `.data` block 18 (`0x10416C00`-`0x10426C00`) changes: at 3944, 3948
+  and 3949 in every run, on the re-make's frame, and in C10 once more (3950) before it. So C10 took one more step of
+  something there before the re-make.
+- The re-make: the controller's per-frame step `0x02FCE1B4` (called by `0x02FCE644`) takes a player in state 3 / sub-state 4
+  through the sync manager's wait for the player's sync id (`0x02A4B6B4`: the id still in its request ring, read under a
+  mutex) to state 4, and re-makes a player in state 4 (`0x02E45C04`, `0x02E45B98`, `0x02E48A60`, then state 0) on its next
+  step. Before that, the controller's sync task `0x02FCECB8` (a task of the sync manager `[0x102FDCFC]`, registered at
+  `0x02FCC610` with the member pointer to `0x02FCECB8`, run by its update `0x02A4A6A8` from `0x02910EB0`, `0x02913DB4` and
+  `0x030BA044`) takes the player through state 2 (wait for the FighterEntry, `0x02E46594`: `+0x14F5` clear) and state 3's
+  sub-states 1-3 (register the sync id `0x02A4AF64`, request the portraits, wait for the panels, commit `0x02A4B100`).
+- Which of these waits took the extra frame in C10 isn't decided by the data: the controller and the sync manager aren't in
+  the dumps, and the panel polls never ran. The candidates are the sync manager's request ring (its mutex suggests another
+  thread works on it) and the sync task's own schedule. 0006 traces each player's steps (frame and thread) and dumps both
+  objects, so run 5 names it. The fix below doesn't depend on it.
+
+**The fix (0006): hold the re-make itself** (`cemu/README.md`, "Match end and the re-make hold (0006)"):
+- the match's end: the first frame that ends with the FighterManager's game-set byte (`+0xA8`) set (run 4: 3820), logged
+  and written as an E line;
+- the anchor: the first frame after it that ends with no live fighter (3938 in every run so far);
+- the gate (`0x02FCE284`): after the match's end, a player in state 4 isn't re-made before anchor + 30 frames
+  (`CEMU_SMASH4_REMAKE_HOLD`); the player stays in state 4 and is re-made on the release frame (run 4's tape: 3968, so the
+  world resumes at 3974 and the freeze lasts 3935-3973, 39 frames). A player reaching state 4 after the release frame is
+  let through when it does and logged as late.
+- Since everything after the re-make followed it frame for frame in run 4, the victory screen is then the same in every
+  run, whatever the earlier waits take, as long as they take less than the hold (run 4: 12-13 frames of 30).
+- 0005's load hold is now off by default (its polls are only logged).
+
+**Checked here:** 0001-0006 apply at `29f2f1f` with the workflow's apply loop (the result is the tree the patch was made
+from); `Smash4Probe.cpp` compiles (g++ 13 `-fsyntax-only -std=c++20 -Wall -Wextra`, no warning in it);
+`check_gameplay_sites.py`: 93 of 93 sites in the vanilla executable and in `exe_v46z_gkb21_cem16`;
+`compare_checksums_test.py`: 41 tests (10 new: the E and H lines, `--to-end`).
+
+**Unproven:** that the re-make is the freeze's only host-timed step on other stages and modes (run 4 shows it for this
+tape); that every player always reaches state 4 within 30 frames of the anchor (a slow PC may not: it's logged as late);
+that the game-set byte is set at the end of a stock match too (`0x02E4FC4C` is the match's one "game set"; every run so far
+was timed); that the anchor (no live fighter) happens in every mode; which wait varies (run 5's trace).
+
+### The end of a netplay session (0006)
+
+The netplay session ends at the **match's end**: the first battle frame that ends with the FighterManager's game-set byte
+(`[0x102F7024] +0xA8`) set. That is the frame the game decides the match is over (time up: the match clock reaching the
+limit, 3820 in run 4's 60 s match; the last stock lost: the same function, `0x02E4FC4C`). It's read from the game's state,
+not from a frame number, and both sides reach it on the same frame because everything before it is deterministic (runs 3
+and 4). From there:
+- rollback stops: no more snapshots, restores or re-runs; a pending misprediction can't be corrected after it, so the frame
+  is confirmed only when both sides' inputs up to it are confirmed (the session waits for them, as at any confirmation);
+- input exchange stops: the frames after it (the time-up or game-set slow motion, the freeze, the victory screen, the
+  results) run on each PC with its own local input;
+- the result (the FighterEntries' match records, `e<i>` in the G lines) is already final at that frame, so it can't differ
+  between the PCs, and the checksum comparison ends there too (`compare_checksums.py --to-end`).
+
+The match-end freeze can therefore never desync a match, with or without 0006's re-make hold; the hold makes the victory
+screen the same on both PCs as well, as long as the local inputs after the end don't change it (whether a held button picks
+the victory pose in Smash 4 isn't checked). The checksum log marks the frame with `E session frame match_end game_set
+timer=.. fighters=.. last_world_frame=..`.
+
+### Phase 1 results: run 5, C13-C15 (to be filled in)
+
+Steps: `docs/rollback-phase1.md`, "Run 5". To read the results:
+- `compare_checksums.py C13_smash4_checksums.log C14_smash4_checksums.log` (and C14 / C15): G equal on every frame through
+  the victory screen, the same pauses (the match-end freeze 3935-3973), the same H lines (re-make at 3968, none late);
+- `--to-end`: equal up to the E line, which is at 3820 in all three;
+- the `[det] victory:` lines in each probe log: the frame and thread of each controller step, and which one moved between
+  the runs (the wait that varies);
+- C13 against C12 (if its log was there): equal until the re-make (3950 in C12, 3968 in C13).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
