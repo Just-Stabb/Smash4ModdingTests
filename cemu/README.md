@@ -640,7 +640,8 @@ Checked here: 0001 - 0010 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 141 of 141 sites (0010's: the
 effect heap's set-up, the release, the list sort and the node allocator) in the vanilla executable and `exe_v46z_gkb21_cem16`;
 `cemu/tests/rollback_store_test.cpp` (0010: the effect heap found from the manager, the saved context read big-endian, re-run
-requests checked in rewind mode, de-duplicated and killed in dedupe mode) passes. Not run yet: run 4 (`docs/rollback-phase2.md`, P8).
+requests checked in rewind mode, de-duplicated and killed in dedupe mode) passes. **Built** with MSVC on Actions: run 46583925905
+(commit c287277; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 4 (`docs/rollback-phase2.md`, P8).
 
 ## Updating the base
 

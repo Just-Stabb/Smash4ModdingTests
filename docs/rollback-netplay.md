@@ -1537,6 +1537,7 @@ Details: `cemu/README.md`, "Effects rewound (0010)".
   effect heap's set-up and the list code above); `rollback_store_test.cpp` (the effect heap found from the manager, the saved
   context read big-endian, re-run requests checked in rewind mode and de-duplicated / killed in dedupe mode);
   `rollback_report_test.py` 15 tests.
+- **Built** with MSVC on Actions: run 46583925905 (commit c287277; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 4** (`docs/rollback-phase2.md`): P8, the same session on this build.
 - **Unproven:** that eft is deterministic from its own state (its random state is in its heap; run 4's byte check covers the heap);
   that restoring eft's GPU-read buffers only costs a frame's picture; that nothing else outside the snapshot holds a pointer to an
