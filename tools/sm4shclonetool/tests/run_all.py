@@ -21,6 +21,8 @@ sequence), in WORK/masterscan and WORK/merge.
 (2.5) stage_motion_test.py on build 3 (its stage clone): bound collision following its bone, in unicorn.
 (2.6) stage_gimmicks_test.py on build 3: the stage file's damage floors, ladders, springs and water, in unicorn.
 (2.7) stage_hazards_test.py on build 3: conveyors, wind, barrel cannons, damage shapes, breaking / falling platforms.
+(2.8) stage_anim_test.py on build 3: stage animations that play once or start on an event (a time, an area, a platform,
+a hazard, another animation's end).
 """
 import copy
 import json
@@ -438,11 +440,21 @@ def extras_checks(work, out, pkg, data, reg, e3, standin, fx):
     # (2.7) stage hazards: conveyors, wind, barrel cannons, damage shapes, breaking / falling platforms on the stage
     # clones (the game's area reader, Kongo Jungle 64's barrel class, gimmicks, grounds and stage update in unicorn)
     o = os.path.join(work, 'stage_hazards_test.txt')
-    rc = run([sys.executable, os.path.join(HERE, 'stage_hazards_test.py'), e3], o)
+    rc = run([sys.executable, os.path.join(HERE, 'stage_hazards_test.py'), e3, sys.argv[3]], o)  # (2.8) the param
+    # folder: the donut's values against MarioMaker_f_stdat.bin
     text = open(o).read()
     check('stage_hazards_test (conveyors and wind pushing through the game\'s area reader, Kongo Jungle 64\'s barrel '
           'cannon with the file\'s launch, damage shapes that hurt / take hits, breaking and falling platforms each '
           'frame; vanilla stages untouched: emulated): %d ok, 0 failed (exit %d)'
+          % (text.count('\nok ') + text.startswith('ok '), rc),
+          ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
+    # (2.8) stage animations: once, and started on an event (the game's own model calls in unicorn)
+    o = os.path.join(work, 'stage_anim_test.txt')
+    rc = run([sys.executable, os.path.join(HERE, 'stage_anim_test.py'), e3], o)
+    text = open(o).read()
+    check('stage_anim_test (parts\' animations played once and stopped by the game\'s own update, held until their '
+          'event: a time, a fighter touching an area or landing on a platform, a 1.8 hazard, another animation\'s end; '
+          'vanilla stages untouched: emulated): %d ok, 0 failed (exit %d)'
           % (text.count('\nok ') + text.startswith('ok '), rc),
           ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
     fs = {f['name']: f for f in reg['fighters']}

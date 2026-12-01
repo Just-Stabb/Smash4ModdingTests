@@ -101,6 +101,9 @@ class MainWindow(QMainWindow):
         self.settings_page = SettingsPage(self)
         self.settings_dock = self._dock(self.settings_page, 'Settings', Qt.RightDockWidgetArea, 'settings_dock')
         self.tabifyDockWidget(self.props_dock, self.settings_dock)
+        from .masterpacks import MasterPacks                # (1.9) Sm4shCloneTool 2.2's master scan, packs, merge:
+        self.master_page = MasterPacks(self)                 # a tab of the bottom panel, beside the Timeline
+        self.bottom.addTab(self.master_page, 'Master && packs')
         self.props_dock.raise_()
         self._menus()
         from . import gameview                  # (1.7) View > Game view
@@ -171,6 +174,8 @@ class MainWindow(QMainWindow):
         A('settings', 'Se&ttings...', self.show_settings, 'Ctrl+,', None,
           'Every setting the editor remembers (paths, look, view, snapping, playback, recent projects, window), and '
           'resetting them')
+        A('master', '&Master && packs...', self.show_master, None, None,
+          'Sm4shCloneTool\'s master executable scan, patch pack export and merge, on the open project')
         A('reset_layout', 'Reset the panels', self.reset_layout, None, None,
           'The window\'s default size and panel layout')
         A('clear_recent', 'Clear recent list', self.clear_recent, None, None,
@@ -276,6 +281,18 @@ class MainWindow(QMainWindow):
             a.setStatusTip(tip)
             a.triggered.connect(lambda _c=False, w=what: self.add_hazard(w))
             self.hazard_acts.append(a)
+        self.trigger_acts = []                               # (1.9) Sm4shCloneTool 2.8's animation events
+        for what, text, tip in (
+                ('area', 'Trigger area', 'An area (at the view\'s middle): an animation set to start when a fighter '
+                                         'touches area n (the Timeline tab\'s Starts) starts when one does'),
+                ('platform', 'Trigger platform (selected collision or part)',
+                 'The selected collision (or a model part with its bound collision): an animation set to start when a '
+                 'fighter lands on platform n starts when one does')):
+            a = QAction(text, self)
+            a.setToolTip(tip)
+            a.setStatusTip(tip)
+            a.triggered.connect(lambda _c=False, w=what: self.add_trigger(w))
+            self.trigger_acts.append(a)
         A('animate', 'Animate part with &keys', self.animate_part, None, 'key',
           'Make the selected part ready for keys (a dyr_ folder with a skeleton; the collision under it bound to it), '
           'then show its keys in the Timeline tab')
@@ -314,7 +331,7 @@ class MainWindow(QMainWindow):
         self._fill_recent()
         m.addAction(self.act_settings)
         m.addSeparator()
-        for a in (self.act_save, self.act_save_clone, self.act_build):
+        for a in (self.act_save, self.act_save_clone, self.act_build, self.act_master):
             m.addAction(a)
         m.addSeparator()
         m.addAction(self.act_quit)
@@ -354,6 +371,9 @@ class MainWindow(QMainWindow):
                 hm = gm.addMenu('Hazards (stage clones, 1.8)')
                 for g in self.hazard_acts:
                     hm.addAction(g)
+                tm = gm.addMenu('Animation triggers (stage clones, 1.9)')
+                for g in self.trigger_acts:
+                    tm.addAction(g)
                 m.addAction(self.act_damage_floors)
         m = mb.addMenu('&Help')
         m.addAction(self.act_shortcuts)
@@ -553,6 +573,13 @@ class MainWindow(QMainWindow):
         self.settings['window_state'] = ''
         if store:
             self.store()
+
+    def show_master(self):
+        """(1.9) the Master & packs tab (the bottom panel's)"""
+        self.bottom_dock.show()
+        self.bottom_dock.raise_()
+        self.bottom.setCurrentWidget(self.master_page)
+        self.master_page.setFocus()
 
     def show_settings(self):
         self.settings_dock.show()
@@ -1201,7 +1228,7 @@ class MainWindow(QMainWindow):
                 return
             self.run(lambda: self.ed.make_conveyor(sel[1], sel[2]))
         elif what in ('breaking', 'falling'):
-            if sel and sel[0] in ('line', 'col'):
+            if sel and sel[0] in ('line', 'collision', 'vertex'):
                 target = ('col', sel[1])
             elif sel and sel[0] == 'part':
                 target = ('part', sel[1])
@@ -1224,6 +1251,25 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, APP, 'Select a damage shape first.')
                 return
             self.run(lambda: self.ed.make_damage_hazard(sel[1]))
+
+    def add_trigger(self, what):
+        """(1.9) Stage > Add gimmick > Animation triggers: an area at the view's middle, or the selection a platform"""
+        if self.ed is None:
+            return
+        sel = self.ed.sel
+        t = self.view.cam.target
+        if what == 'area':
+            self.run(lambda: self.ed.add_trigger_area(round(float(t[0])), round(float(t[1]))))
+            return
+        if sel and sel[0] in ('line', 'collision', 'vertex'):
+            target = ('col', sel[1])
+        elif sel and sel[0] == 'part':
+            target = ('part', sel[1])
+        else:
+            QMessageBox.information(self, APP, 'Select a collision (or one of its lines) or a model part with its bound '
+                                               'collision first.')
+            return
+        self.run(lambda: self.ed.make_platform('trigger', target))
 
     def damage_floors(self):
         """(1.7) Stage > Damage floors: each type's attack (one undo step a type changed)"""

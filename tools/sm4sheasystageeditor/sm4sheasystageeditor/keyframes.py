@@ -19,12 +19,24 @@ What the game does (v288, read in its code):
   0x07087201): position interpolated (16-bit over a range), rotation interpolated (type 5: x, y, z of the quaternion,
   w worked out) or constant (7), scale interpolated (0x081) or constant (0x201).
 
+(1.9) Once and events: Sm4shCloneTool 2.8 (stage_anim_asm.py) plays a stage clone's part once or from an event with
+the game's own model calls (Kongo Jungle 64's barrel's one-shot model: its bones' and materials' loop off and stop at
+their end, 0x0315949C / 0x03159458 / 0x031593D8 / 0x03159364; held stopped until it starts, then frame 0 and played,
+0x031593FC / 0x0315871C / 0x031592B4). A part's play settings are a general point of the collision file,
+`_tag_ANMnnnn_<folder>` (x the event, y its value, z 1 once), which the editor writes from the keys' `start` and mode.
+Once: the game stops at the last frame (frame count - 1), so a once animation of length L is written as L + 1 frames
+whose last is the keys' value at L (held). Material keys (colour gain NU_finalColorGain, effect gain NU_effColorGain,
+rgba) and visibility keys (a mesh shown / hidden) are written as the part's model.mta, the material animation the game
+plays with the model (same frames as the .omo).
+
 A key is [frame, [x, y, z], ease]: frame a whole number from 0 to the length; the value an offset from the bone's rest
 (position: added, in its parent's units; rotation: degrees about x, y, z, turned in that order (Rz Ry Rx, the
 skeleton's own order) after the rest's; scale: times the rest's); ease the segment from that key to the next: linear,
 in, out, inout, step. The animation (a part's `keys`, plain JSON kept in the undo snapshots and the project notes):
 {'version': 1, 'length': L, 'mode': 'loop' | 'pingpong', 'pivot': [x, y, z], 'bones': {bone: {'pos' | 'rot' | 'scl':
-[key, ...]}}}.
+[key, ...]}}}; (1.9) 'materials': {material hash (8 hex digits): {'final' | 'eff': [[frame, [r, g, b, a], ease]]}},
+'visibility': {mesh name: [[frame, [1 shown / 0 hidden], 'step']]}, 'start': {'event', 'value', 'preview'} (when it
+starts; the preview frame of an event the editor can't see), 'number' (its `_tag_ANM` number).
 """
 import bisect
 import copy
@@ -43,14 +55,28 @@ MAX_FRAMES = 65535                        # the .omo's frame count is 16 bits
 EASES = ('linear', 'in', 'out', 'inout', 'step')
 EASE_TITLES = {'linear': 'Linear', 'in': 'Ease in', 'out': 'Ease out', 'inout': 'Ease in-out', 'step': 'Step (hold)'}
 MODES = ('loop', 'pingpong', 'once')
-GAME_MODES = ('loop', 'pingpong')         # what the game can play: it loops every stage animation
-MODE_TITLES = {'loop': 'Loop', 'pingpong': 'Ping-pong (baked)', 'once': 'Once (not in game: it loops)'}
-ONCE_WHY = ('the game loops every stage part\'s animation (its stage code turns the loop on for every model and the '
-            'generic stage of a new slot never turns it off), so a part can\'t play once in game: use Loop, or Ping-pong')
+GAME_MODES = MODES                        # (1.9) once too: Sm4shCloneTool 2.8 turns the loop off (the game's own calls)
+MODE_TITLES = {'loop': 'Loop', 'pingpong': 'Ping-pong (baked)', 'once': 'Once (holds its last frame)'}
+ONCE_WHY = ('the game loops every stage part\'s animation unless a stage\'s own code turns the loop off: Sm4shCloneTool '
+            '2.8 does that on a stage clone (rebuild with it)')
 CHANNELS = ('pos', 'rot', 'scl')
-CHANNEL_TITLES = {'pos': 'Position', 'rot': 'Rotation', 'scl': 'Scale'}
-UNITS = {'pos': 'units', 'rot': 'degrees', 'scl': 'times'}
-DEFAULT = {'pos': (0.0, 0.0, 0.0), 'rot': (0.0, 0.0, 0.0), 'scl': (1.0, 1.0, 1.0)}
+CHANNEL_TITLES = {'pos': 'Position', 'rot': 'Rotation', 'scl': 'Scale', 'final': 'Colour gain', 'eff': 'Effect gain'}
+UNITS = {'pos': 'units', 'rot': 'degrees', 'scl': 'times', 'final': 'r, g, b, a', 'eff': 'r, g, b, a',
+         'vis': '1 shown, 0 hidden'}
+DEFAULT = {'pos': (0.0, 0.0, 0.0), 'rot': (0.0, 0.0, 0.0), 'scl': (1.0, 1.0, 1.0), 'final': (1.0, 1.0, 1.0, 1.0),
+           'eff': (1.0, 1.0, 1.0, 1.0), 'vis': (1.0,)}
+# (1.9) material and visibility keys: a target 'mat:XXXXXXXX' (a material hash) with channels 'final' / 'eff', the target
+# 'vis' with a channel per mesh name
+MAT_CHANNELS = ('final', 'eff')
+MAT_PROPS = {'final': 'NU_finalColorGain', 'eff': 'NU_effColorGain'}
+VIS = 'vis'
+# (1.9) when the animation starts (Sm4shCloneTool 2.8's events: the `_tag_ANM` point's x)
+EVENTS = ('start', 'time', 'area', 'platform', 'hazard', 'anim')
+EVENT_CODES = {e: i for i, e in enumerate(EVENTS)}
+EVENT_TITLES = {'start': 'At the match\'s start', 'time': 'After a time (seconds)',
+                'area': 'When a fighter touches area n', 'platform': 'When a fighter lands on platform n',
+                'hazard': 'When a 1.8 hazard is set off (its code)', 'anim': 'When animation n ends'}
+PREVIEW = 60                              # the preview frame of an event the editor can't see (a fighter, a hazard)
 # the .omo header after 'OMO ': version 1 / 3 (the reader checks it), a date (Nov 30, 12:00: the game's own files have
 # their own dates there; nothing reads it), 2 (as every game file)
 HEAD = struct.pack('>HHBBBBH', 1, 3, 11, 30, 12, 0, 2)
@@ -68,6 +94,47 @@ def new(length=DEFAULT_LENGTH, mode='loop', pivot=(0.0, 0.0, 0.0)):
     return {'version': VERSION, 'length': int(length), 'mode': mode, 'pivot': [float(v) for v in pivot], 'bones': {}}
 
 
+def width(ch):
+    """how many numbers a key of the channel holds"""
+    return len(DEFAULT['vis' if ch not in DEFAULT else ch])
+
+
+def store(anim, target, create=False):
+    """(1.9) the {channel: keys} of a target: a bone's name, 'mat:XXXXXXXX' (a material), 'vis' (the meshes)"""
+    if target == VIS:
+        if create:
+            return anim.setdefault('visibility', {})
+        return anim.get('visibility') or {}
+    if isinstance(target, str) and target.startswith('mat:'):
+        if create:
+            return anim.setdefault('materials', {}).setdefault(target[4:].upper(), {})
+        return (anim.get('materials') or {}).get(target[4:].upper()) or {}
+    if create:
+        return anim.setdefault('bones', {}).setdefault(target, {})
+    return anim.get('bones', {}).get(target) or {}
+
+
+def channel_default(ch):
+    return DEFAULT.get(ch, DEFAULT['vis'])
+
+
+def start(anim):
+    """(1.9) {'event', 'value', 'preview'} of the animation (the match's start when it has none)"""
+    st = dict(anim.get('start') or {})
+    ev = st.get('event') if st.get('event') in EVENTS else 'start'
+    return {'event': ev, 'value': float(st.get('value', 0.0) or 0.0), 'preview': int(st.get('preview', PREVIEW) or 0)}
+
+
+def needs_point(anim):
+    """(1.9) whether the game needs the part's `_tag_ANM` point: once, or a start other than the match's"""
+    return anim.get('mode') == 'once' or start(anim)['event'] != 'start'
+
+
+def mat_keyed(anim):
+    return any(any(ch.values()) for ch in (anim.get('materials') or {}).values()) or \
+        any((anim.get('visibility') or {}).values())
+
+
 def clean(anim):
     """a valid animation from what a project file holds (missing / wrong fields get their defaults), or None"""
     if not isinstance(anim, dict):
@@ -75,22 +142,40 @@ def clean(anim):
     out = new(anim.get('length', DEFAULT_LENGTH) if isinstance(anim.get('length'), int) else DEFAULT_LENGTH,
               anim.get('mode') if anim.get('mode') in MODES else 'loop', anim.get('pivot') or (0, 0, 0))
     out['length'] = max(1, min(max_length(out['mode']), out['length']))
+    def good_keys(keys, n):
+        good = []
+        for k in keys if isinstance(keys, list) else ():
+            try:
+                f, v, e = int(k[0]), [float(x) for x in k[1]][:n], k[2] if k[2] in EASES else 'linear'
+            except (TypeError, ValueError, IndexError):
+                continue
+            if len(v) == n and 0 <= f <= out['length']:
+                good.append([f, v, e])
+        return sorted(good, key=lambda k: k[0])
     for bone, chans in (anim.get('bones') or {}).items():
         if not isinstance(chans, dict):
             continue
         for ch, keys in chans.items():
-            if ch not in CHANNELS or not isinstance(keys, list):
+            if ch not in CHANNELS:
                 continue
-            good = []
-            for k in keys:
-                try:
-                    f, v, e = int(k[0]), [float(x) for x in k[1]][:3], k[2] if k[2] in EASES else 'linear'
-                except (TypeError, ValueError, IndexError):
-                    continue
-                if len(v) == 3 and 0 <= f <= out['length']:
-                    good.append([f, v, e])
+            good = good_keys(keys, 3)
             if good:
-                out['bones'].setdefault(str(bone), {})[ch] = sorted(good, key=lambda k: k[0])
+                out['bones'].setdefault(str(bone), {})[ch] = good
+    for h, chans in (anim.get('materials') or {}).items():          # (1.9)
+        if not isinstance(chans, dict):
+            continue
+        for ch, keys in chans.items():
+            good = good_keys(keys, 4) if ch in MAT_CHANNELS else []
+            if good:
+                out.setdefault('materials', {}).setdefault(str(h).upper(), {})[ch] = good
+    for mesh, keys in (anim.get('visibility') or {}).items():
+        good = good_keys(keys, 1)
+        if good:
+            out.setdefault('visibility', {})[str(mesh)] = good
+    if isinstance(anim.get('start'), dict):
+        out['start'] = start(anim)
+    if isinstance(anim.get('number'), int) and anim['number'] > 0:
+        out['number'] = anim['number']
     return out
 
 
@@ -100,11 +185,20 @@ def max_length(mode):
 
 
 def keys(anim, bone, ch):
-    return (anim.get('bones', {}).get(bone) or {}).get(ch) or []
+    return store(anim, bone).get(ch) or []
+
+
+def _all_stores(anim):
+    """[(target, {channel: keys})] of every keyed target: bones, materials, the visibility"""
+    out = list(anim.get('bones', {}).items())
+    out += [('mat:' + h, chans) for h, chans in (anim.get('materials') or {}).items()]
+    if anim.get('visibility'):
+        out.append((VIS, anim['visibility']))
+    return out
 
 
 def count(anim):
-    return sum(len(v) for chans in anim.get('bones', {}).values() for v in chans.values())
+    return sum(len(v) for _t, chans in _all_stores(anim) for v in chans.values())
 
 
 def keyed_bones(anim):
@@ -114,7 +208,7 @@ def keyed_bones(anim):
 def all_frames(anim, bone=None):
     """the frames that have a key (of a bone, or of any)"""
     out = set()
-    for b, chans in anim.get('bones', {}).items():
+    for b, chans in _all_stores(anim):
         if bone is None or b == bone:
             for ks in chans.values():
                 out.update(k[0] for k in ks)
@@ -123,17 +217,22 @@ def all_frames(anim, bone=None):
 
 def put(anim, bone, ch, frame, value, ease='linear'):
     """a key (a key on that frame replaced)"""
-    if ch not in CHANNELS:
+    if bone == VIS:
+        ease = 'step'                     # shown / hidden: held to the next key
+    elif ch not in (MAT_CHANNELS if str(bone).startswith('mat:') else CHANNELS):
         raise KeyError_('no channel %r' % ch)
     if ease not in EASES:
         raise KeyError_('no easing %r (%s)' % (ease, ', '.join(EASES)))
     f = int(round(frame))
     if not 0 <= f <= anim['length']:
         raise KeyError_('frame %d is outside the animation (0 to its length, %d)' % (f, anim['length']))
-    v = [float(x) for x in value]
-    if len(v) != 3 or not all(math.isfinite(x) for x in v):
-        raise KeyError_('a key needs three numbers')
-    ks = anim['bones'].setdefault(bone, {}).setdefault(ch, [])
+    n = 1 if bone == VIS else width(ch)
+    v = [float(x) for x in (value if hasattr(value, '__len__') else [value])][:n]
+    if len(v) != n or not all(math.isfinite(x) for x in v):
+        raise KeyError_('a key needs %s' % ('one number' if n == 1 else '%d numbers' % n))
+    if bone == VIS:
+        v = [1.0 if v[0] >= 0.5 else 0.0]
+    ks = store(anim, bone, create=True).setdefault(ch, [])
     ks[:] = [k for k in ks if k[0] != f]
     ks.append([f, v, ease])
     ks.sort(key=lambda k: k[0])
@@ -152,6 +251,23 @@ def _prune(anim):
                 del anim['bones'][b][ch]
         if not anim['bones'][b]:
             del anim['bones'][b]
+    mats = anim.get('materials')
+    if mats is not None:
+        for h in list(mats):
+            for ch in list(mats[h]):
+                if not mats[h][ch]:
+                    del mats[h][ch]
+            if not mats[h]:
+                del mats[h]
+        if not mats:
+            del anim['materials']
+    vis = anim.get('visibility')
+    if vis is not None:
+        for m in list(vis):
+            if not vis[m]:
+                del vis[m]
+        if not vis:
+            del anim['visibility']
 
 
 # ---------------------------------------------------------------- easing and values
@@ -177,7 +293,7 @@ def value(anim, bone, ch, frame):
     the channel's default (no offset)"""
     ks = keys(anim, bone, ch)
     if not ks:
-        return np.array(DEFAULT[ch], dtype=np.float64)
+        return np.array(channel_default(ch) if bone != VIS else DEFAULT['vis'], dtype=np.float64)
     f = float(frame)
     L = anim['length']
     loop = anim.get('mode', 'loop') == 'loop' and len(ks) > 1
@@ -201,7 +317,7 @@ def value(anim, bone, ch, frame):
 
 def written_frames(anim):
     """the .omo's frame count: L + 1 (its last frame = its first, as the game's looping parts: the game never shows
-    it), ping-pong 2L + 1 (forward, then back)"""
+    it; (1.9) once: the keys' value at L, where the game stops), ping-pong 2L + 1 (forward, then back)"""
     L = anim['length']
     return 2 * L + 1 if anim.get('mode') == 'pingpong' else L + 1
 
@@ -397,3 +513,89 @@ def give_skeleton(part, pivot):
 
 def as_json(anim):
     return copy.deepcopy(anim)
+
+
+# ---------------------------------------------------------------- (1.9) material and visibility keys: the model.mta
+MTA_UNK = 9                               # the MTA4 header's second word as the vendored writer gives it
+
+
+def material_targets(part):
+    """[(target 'mat:XXXXXXXX', label, shared)] of the part's materials by their NU_materialHash (the MTA's key):
+    shared when other materials have the same hash (an import's are all 0: Animate with keys gives each its own)"""
+    if not part.files.get('model.nud'):
+        return []
+    rows = FM.nud_material_hashes(part.files['model.nud'])
+    count_ = {}
+    for r in rows:
+        count_[r[5]] = count_.get(r[5], 0) + 1
+    out, seen = [], set()
+    for mi, name, pi, k, _off, bits in rows:
+        t = 'mat:%08X' % bits
+        if t in seen:
+            continue
+        seen.add(t)
+        out.append((t, '%s, polygon %d%s' % (name, pi, '' if k == 0 else ' (pass %d)' % k), count_[bits] > 1))
+    return out
+
+
+def mesh_names(part):
+    if not part.files.get('model.nud'):
+        return []
+    d, _ = FM.unpack(part.files['model.nud'])
+    names = []
+    for _o, n, _b, _bo, _p in FM.nud_layout(d):
+        if n not in names:
+            names.append(n)
+    return names
+
+
+def unique_material_hashes(part):
+    """the part's model.nud with every NU_materialHash of 0 or shared given its own (a CRC of the folder and the
+    material's place, as a float's bits in 0x3F800000..0x407FFFFF: a plain number), so a material key moves one
+    material; returns how many changed"""
+    import zlib
+    rows = FM.nud_material_hashes(part.files['model.nud'])
+    seen, change = set(), {}
+    for mi, _n, pi, k, off, bits in rows:
+        if bits == 0 or bits in seen:
+            c = zlib.crc32(('%s/%d/%d/%d' % (part.name, mi, pi, k)).encode())
+            nb = 0x3F800000 + (c % 0x01000000)
+            while nb in seen:
+                nb += 1
+            change[off] = nb
+            bits = nb
+        seen.add(bits)
+    if change:
+        part.files['model.nud'] = FM.nud_set_material_hashes(part.files['model.nud'], change)
+    return len(change)
+
+
+def bake_mta(anim, part):
+    """the model.mta bytes of the material / visibility keys (None without any): every frame of the .omo's count
+    (written_frames: the same clock as the bones'), colour / effect gains per material hash, visibility as the frames
+    where a mesh's state changes"""
+    import mta
+    if not mat_keyed(anim):
+        return None
+    n = written_frames(anim)
+    mats = []
+    for h, chans in sorted((anim.get('materials') or {}).items()):
+        props = []
+        for ch in MAT_CHANNELS:
+            if chans.get(ch):
+                vals = [[float(x) for x in value(anim, 'mat:' + h, ch, key_frame(anim, k))] for k in range(n)]
+                props.append(dict(name=MAT_PROPS[ch], values=vals))
+        if props:
+            mats.append(dict(name='%s_%s' % (part.name, h), hash=int(h, 16), props=props))
+    vis = []
+    for mesh, ks in sorted((anim.get('visibility') or {}).items()):
+        if not ks:
+            continue
+        prev, out = None, []
+        for k in range(n):
+            v = 1 if value(anim, VIS, mesh, key_frame(anim, k))[0] >= 0.5 else 0
+            if v != prev:
+                out.append((k, v))
+                prev = v
+        vis.append((mesh, out))
+    return mta.write(n, mats, rate=60, unk=MTA_UNK, vis=vis)

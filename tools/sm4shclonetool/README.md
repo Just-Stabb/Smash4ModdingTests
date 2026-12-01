@@ -6,6 +6,20 @@ stage select, and build a package to install. A fighter clone is a real new figh
 own character id, folder, parameters, names and portraits; a stage clone is a new stage kind with its own stage-select
 slot, folder, icons and names. Nothing of the game is replaced.
 
+**2.8.0: stage clones' animations play once or start on an event, and falling platforms fall as Mario Maker's donut
+blocks.** A part's animation (a `dyr_` folder's `.omo`, its `model.mta`) can now **play once** (it holds its last
+frame) or **wait for an event**: a time, a fighter touching an area, a fighter landing on a platform, a 2.7 hazard set
+off (a falling platform landed on, a breaking platform or damage shape broken, or a damage shape's trigger
+4 x 10000 + n), or another animation's end. The executable does it with the game's own model calls, the ones Kongo
+Jungle 64's barrel uses for its one-shot model (its loop off, held stopped, started from frame 0 when it fires), **on
+the tool's stage clones only**; the areas are the game's water area with its water off (Port Town Aero Dive's machines
+tell who touches them so), the platforms the falling platform's landing callback. **Falling platforms** now do what
+Mario Maker's donut block does, with its own values (read from `param/stage/MarioMaker_f_stdat.bin` as the game reads
+it: a 60-frame delay while stood on, shaking 20 frames with a 4-frame period, a 10-frame pause, then a fall of 0.05 t^2
+/ 2 up to 1.0 a frame); 2.7 approximated them. Sm4shEasyStageEditor 1.9 writes the tags. Tested in unicorn on the
+game's own code on every output: see "Stage animations (2.8)". **Rebuild your project** to get it (patch file format 3,
+as before); the plugin's only change is its version. The new code fits in the stage gimmicks part's 8 KB: no part moved.
+
 **2.7.0: stage clones get conveyors, wind, barrel cannons, damage shapes and breaking / falling platforms.** Each is
 made with the game's own objects and code, the way the stage that has it does, **on the tool's stage clones only**: a
 **conveyor** or **wind** rectangle becomes the area Mario Maker's and Peach's Castle 64's treadmills use (every fighter's
@@ -539,6 +553,41 @@ every address: Sm4shEasyStageEditor's internals doc, "Gimmicks, part 3 (1.8)"):
 
 Not done: the radial wind (kind 3: Hyrule Castle 64's tornado), the Great Cave Offensive's own wind code, enemies.
 
+(2.8) The falling platform row now reads: Mario Maker's donut block's own steps (`0x0248B000`) and values: stood on
+for its delay (60) while it shakes, a pause of 10, then `0.05 t^2 / 2` up to its top speed (1.0), then that speed a
+frame; delay, frames to come back (300), top speed. "Stage animations (2.8)" below has where the values come from.
+
+## Stage animations (2.8)
+
+A stage part's animation (what the game plays for a model folder: its `.omo`, and its `model.mta`) once, or from an
+event, on the tool's stage clones (the trace: Sm4shEasyStageEditor's internals doc, "Motion, part 3 (1.9)"):
+
+| tag | in game | its values |
+|---|---|---|
+| `_tag_ANMnnnn_<folder>` point | the part's animation: once (its bones' and materials' loop off, stopped at their end by the game's own update: `0x0315949C`, `0x03159458`, `0x031593D8`, `0x03159364`), and / or held at frame 0 until its event (`0x03159060`, model `+0x118` bit 31), then started (`0x0315871C`, `0x031593FC`, `0x031592B4`): Kongo Jungle 64's barrel's own sequence | x the event (0 the match's start, 1 after y seconds, 2 a fighter touches area y, 3 a fighter lands on platform y, 4 the 1.8 hazard of code y is set off, 5 animation y ends); y its value; z 1 once |
+| `_tag_AREnnnn` rectangle | an area that tells who touches it: a GconArea with water data that is off (Port Town Aero Dive's machines); who is in it read with `0x03128B08` / `0x03128C0C` (a fighter's entry, not an item) | |
+| `_tag_STPnnnn_LINK` point | the link's grounds call back when a fighter lands on them (the falling platform's callback: Mario Maker's donut block's) | |
+
+- **How**: in the stage gimmicks part after 2.7's code; 2.7's code reaches it through four words (the setup's
+  rectangle / point dispatch, the tick's and the trigger's last branches) and its falling platform was rewritten (it
+  is the part's last function). Each animation's state is in its point's unused bytes, as 2.7's hazards'. A damage
+  shape's trigger `4 x 10000 + n` starts animation n.
+- **The donut's values**: the donut reads Mario Maker's own param block (stage `+0x1140`, handed to every course object
+  as `0x0247F1A8`'s r5), which the stage fills from `param/stage/MarioMaker_f_stdat.bin` (`0x030BCF84`, name at
+  `0x10158FDC`) with its deserializer `0x02477314`: its first format string (`0x10063D3C`) reads the file's first 52
+  values as words to `+0x00..+0xCC`, so the block's `+4i` is the file's value i. The donut's `+0x6C` .. `+0x84` are
+  values 27-33: delay 60, acceleration 0.05, top speed 1.0, an effect's distance 20, shake 20 frames (its pause before
+  the fall half that), the shake's period 4 and amplitude 0.5 (x 0.5). The stage folder's `MarioMaker_f_stprm.bin`,
+  `_Uki_stprm.bin` (the generic stage parameters, `stage +0x2F4`) and `MarioMaker_vadat.bin` (`stage +0x1368`) are not
+  where they come from. They are the executable's defaults; a falling platform's own x / y / z still override the
+  delay, the return and the top speed.
+- **Tests**: `tests/stage_anim_test.py` (run_all on build 3, and patchset_test on every relocated image): once (stopped
+  by the game's own model update at its end), a wait of 2 seconds, another animation's end, an area (no fighter, an
+  item, a fighter), a platform (the landing callback), a 1.8 hazard (a falling platform landed on, a damage shape's
+  trigger), a model without bones (its materials once), vanilla kinds untouched; `tests/stage_hazards_test.py`'s
+  falling platform: its delay counted only while stood on, its shake, pause and the donut's fall curve frame by frame,
+  and (with the data's param folder) the values against `MarioMaker_f_stdat.bin`.
+
 ## What a clone owns, and what it shares
 
 A fully independent clone owns: its fighter kind and character id; every database row (fighter / AI / amiibo /
@@ -904,6 +953,12 @@ which.
   the stand-in carried pre-patched).
 - 1.3's new parts not seen in a game: the announcer's results call, the bank aliases (the base's ids played from the
   clone's banks), Kirby copying a clone (hat / motions / voices), the own fanfare BGM, region-folder names.
+- 2.8's not seen in a game: a part's animation held, started and stopped by the model calls (the frame and pose set
+  by `0x031593FC` and the draw model's material calls ran as stand-ins: their paired-single maths isn't in unicorn), the
+  material animation (model.mta) following the bones' clock and its loop length, a fighter touching an area (the
+  gimmick module's contact pass that fills the list was stood in for: its pairing of a water area with a fighter's
+  areas is Port Town Aero Dive's, read not run), a fighter landing on a platform, the donut's shake drawn, the fall felt
+  in a match.
 - 2.7's not seen in a game: the stage hazards (a fighter carried by a conveyor or blown by wind and how fast a speed
   is, caught, held and launched by a barrel and the barrel's path from its parts, the player's own fire, hit by / hitting
   a damage shape, a platform breaking or falling under a fighter). Emulated on the game's own code (the battle object

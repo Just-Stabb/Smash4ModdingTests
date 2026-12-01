@@ -153,8 +153,9 @@ def hazard_game_checks(check, doc, rpx, folder):
         if k == 'shape':
             return m.elem(e.subname, e.shape.type, e.shape.v)
         return m.elem(e.subname, e.type, (e.x, e.y, e.z))
-    old = [e for e in lv.shapes if GM.hazard('shape', e) not in GM.SETTINGS]       # (1.8's: R below, its machine)
-    oldp = [e for e in lv.points if GM.hazard('gpt', e) not in GM.SETTINGS and GM.hazard('gpt', e) != 'hazard settings']
+    new = tuple(GM.SETTINGS) + ('hazard settings', GM.TRIGGER_AREA, GM.TRIGGER_PLATFORM, GM.ANIM_SETTINGS)
+    old = [e for e in lv.shapes if GM.hazard('shape', e) not in new]     # (1.8's: R, 1.9's: S below, their machines)
+    oldp = [e for e in lv.points if GM.hazard('gpt', e) not in new]
     st = m.stage(kinds[0], [m.doc([elem(e, 'shape') for e in old], [elem(e, 'gpt') for e in oldp])])
     van = m.stage(0x15, [])
     got = {}
@@ -226,7 +227,7 @@ def hazard18_checks(check, work, bf, jungle):
     check('R their values without a point: the executable\'s own defaults (conveyor 0.5: Peach\'s Castle 64\'s)',
           [ed.hazard_settings(*sel[w]) for w in ('wind', 'conveyor', 'breaking', 'falling')],
           [{'strength': 0.5, 'angle': 0.0}, {'speed': 0.5}, {'life': 0.0, 'hits': 1.0, 'return': 0.0},
-           {'delay': 30.0, 'return': 300.0, 'topspeed': 3.0}])
+           {'delay': 60.0, 'return': 300.0, 'topspeed': 1.0}])
     ed.set_gimmick(*sel['conveyor'], speed=-1.25)
     ed.set_gimmick(*sel['falling'], delay=20, topspeed=4)
     pts = {p.subname: (p.x, p.y, p.z) for p in lv.points if GM.hazard('gpt', p) == 'hazard settings'}

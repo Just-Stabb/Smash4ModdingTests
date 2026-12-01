@@ -18,7 +18,8 @@ Checks:
   helper, stage refill), (2.5) stage_motion_test.py (bound collision following its bone on the stage clones, carrying
   a fighter; vanilla stages untouched), (2.6) stage_gimmicks_test.py (the damage floors' answer, the ladders, springs
   and water the setup makes; vanilla stages untouched), (2.7) stage_hazards_test.py (conveyors, wind, the barrel cannon,
-  damage shapes, breaking / falling platforms), and the custom-move map 0x02A4D40C, all as on PATCHED; every hook made through
+  damage shapes, breaking / falling platforms), (2.8) stage_anim_test.py (animations once / on an event), and the
+  custom-move map 0x02A4D40C, all as on PATCHED; every hook made through
   FunctionPatcher, every veneer reaching its target; the hooks' liveness proof (meta far_hooks);
 - the plugin's own C code (aroma/src/patch_core.c, compiled for this PC with plugin_host.c and its mock
   FunctionPatcher): the same game words, hooks, jump stubs and cave bytes (stubs included) as patchset.apply_far with
@@ -306,8 +307,9 @@ def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
     import stage_motion_test as MT
     import stage_gimmicks_test as GT
     import stage_hazards_test as HT
+    import stage_anim_test as AT
     real_find = X.find_marker
-    real_rpx = (ET.Rpx, RT.Rpx, MT.Rpx, GT.Rpx, HT.Rpx)
+    real_rpx = (ET.Rpx, RT.Rpx, MT.Rpx, GT.Rpx, HT.Rpx, AT.Rpx)
     real_m = (ET.M, RT.M, MT.M, GT.M, HT.M)
     ran = set()
     real_uc = (ET.Uc, RT.Uc, MT.Uc, GT.Uc, HT.Uc)
@@ -347,7 +349,7 @@ def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
         return {k: a - PS.LINK + overlay.base for k, a in info['labels'].items()}
     out = []
     X.find_marker = find
-    ET.Rpx = RT.Rpx = MT.Rpx = GT.Rpx = HT.Rpx = rpx
+    ET.Rpx = RT.Rpx = MT.Rpx = GT.Rpx = HT.Rpx = AT.Rpx = rpx
     ml = ET.m_labels
     ET.m_labels = labels
     try:
@@ -356,6 +358,7 @@ def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
             mods.append((MT, ['stage_motion_test.py', 'OVERLAY']))
             mods.append((GT, ['stage_gimmicks_test.py', 'OVERLAY']))   # (2.6) the stage file's gimmicks
             mods.append((HT, ['stage_hazards_test.py', 'OVERLAY']))    # (2.7) its hazards
+            mods.append((AT, ['stage_anim_test.py', 'OVERLAY']))       # (2.8) its animations' events
         for mod, argv in mods:
             del mod.FAILS[:]
             buf = io.StringIO()
@@ -382,7 +385,7 @@ def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
         check('%s: the custom-move map 0x02A4D40C, ids 0-63 = the patched rpx\'s' % name, ids(mo), ids(mp))
     finally:
         X.find_marker = real_find
-        ET.Rpx, RT.Rpx, MT.Rpx, GT.Rpx, HT.Rpx = real_rpx
+        ET.Rpx, RT.Rpx, MT.Rpx, GT.Rpx, HT.Rpx, AT.Rpx = real_rpx
         ET.M, RT.M, MT.M, GT.M, HT.M = real_m
         ET.Uc, RT.Uc, MT.Uc, GT.Uc, HT.Uc = real_uc
         ET.m_labels = ml

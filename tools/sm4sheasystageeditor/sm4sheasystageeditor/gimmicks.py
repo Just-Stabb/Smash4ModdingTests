@@ -100,20 +100,66 @@ SETTINGS = {
     'breaking platform': [('life', 0, 0.0, 'damage it takes before it breaks (0: count hits)'),
                           ('hits', 1, 1.0, 'hits it takes before it breaks (when life is 0)'),
                           ('return', 2, 0.0, 'frames until it comes back (0: never)')],
-    'falling platform': [('delay', 0, 30.0, 'frames it shakes after a fighter lands on it'),
+    'falling platform': [('delay', 0, 60.0, 'frames it must be stood on before it falls (Mario Maker\'s donut block: '
+                                            '60; it shakes when landed on)'),
                          ('return', 1, 300.0, 'frames until it comes back once fallen (0: never)'),
-                         ('topspeed', 2, 3.0, 'its top falling speed, a frame')],
+                         ('topspeed', 2, 1.0, 'its top falling speed, a frame (the donut\'s 1.0; it speeds up 0.05 a '
+                                              'frame to it)')],
     'hurting damage shapes': [('damage', 0, 10.0, 'the attack\'s damage'), ('angle', 1, 361.0, 'its angle'),
                               ('growth', 2, 100.0, 'its knockback growth')],
     'damage shapes taking hits': [('life', 0, 30.0, 'damage they take before they break'),
                                   ('return', 1, 0.0, 'frames until they come back (0: never)'),
                                   ('trigger', 2, 0.0, 'at 0, what they set off instead of breaking: kind x 10000 + '
                                                       'number (1 falling platform, 2 breaking platform, 3 damage '
-                                                      'shapes taking hits), 0 none')]}
+                                                      'shapes taking hits, (1.9) 4 an animation), 0 none')]}
 HURT_K = [('base', 0, 50.0, 'the attack\'s base knockback (the generic stage\'s own 50 without a point)'),
           ('set', 1, 0.0, 'its set knockback'),
           ('effect', 2, 0.0, 'its effect (0 normal, 5 flame...)')]
-TRIGGER_KINDS = {1: 'FAL', 2: 'BRK', 3: 'HIT'}
+TRIGGER_KINDS = {1: 'FAL', 2: 'BRK', 3: 'HIT', 4: 'ANM'}
+# (1.9) Mario Maker's donut block's own values (Sm4shCloneTool 2.8's falling platform: stage_gimmicks.DONUT, from
+# param/stage/MarioMaker_f_stdat.bin as the game reads it): stood on for its delay (shaking from the landing), a pause
+# of half its shake, then a fall of DONUT_ACCEL t^2 / 2 up to its top speed, then the top speed a frame
+DONUT_SHAKE, DONUT_ACCEL = 20.0, 0.05
+
+
+def falling_drop(t, top=1.0):
+    """(1.9) how far a falling platform has fallen t frames into its fall (the donut's curve, 0x0248B1D4)"""
+    a = DONUT_ACCEL
+    if top <= 0:
+        return 0.0
+    T = top / a
+    return a * t * t / 2.0 if t <= T else a * T * T / 2.0 + (t - T) * top
+
+
+def falling_timeline(delay=60.0, top=1.0, frames=400, y0=0.0):
+    """(1.9) [(frame, state, y)] of a falling platform stood on from frame 1 on, as Sm4shCloneTool 2.8 runs it:
+    'wait' while its delay counts, 'pause' (half the shake), 'fall' (falling_drop), 'gone' below y -200"""
+    out, t = [], 0
+    stood, pause, fall = 0.0, None, None
+    for f in range(1, frames + 1):
+        if fall is not None:
+            fall += 1
+            y = y0 - falling_drop(fall, top)
+            out.append((f, 'fall' if y > -200 else 'gone', y))
+            if y <= -200:
+                break
+            continue
+        if pause is not None:
+            pause -= 1
+            if pause <= 0:
+                fall = 0
+            out.append((f, 'pause', y0))
+            continue
+        stood += 1
+        if stood >= delay:
+            pause = DONUT_SHAKE * 0.5
+        out.append((f, 'wait', y0))
+    return out
+# (1.9) Sm4shCloneTool 2.8's animation events: rectangles `_tag_AREnnnn_<name>` (an area that tells who touches it),
+# points `_tag_STPnnnn_<link>` (a link's grounds tell who lands on them) and `_tag_ANMnnnn_<folder>` (a part's play
+# settings: x the event, y its value, z 1 once; written by the editor from the part's keys, events.py)
+TRIGGER_AREA, TRIGGER_PLATFORM, ANIM_SETTINGS = 'trigger area', 'trigger platform', 'animation settings'
+HAZARD_SIZES[TRIGGER_AREA] = (60.0, 40.0)
 
 
 def section(lv, k):
@@ -199,6 +245,8 @@ def hazard(k, e):
         return None
     if k == 'shape' and e.shape.type == 3 and t[0] in HAZARDS:
         return HAZARDS[t[0]]
+    if k == 'shape' and e.shape.type == 3 and t[0] == 'ARE':                # (1.9)
+        return TRIGGER_AREA
     if k == 'shape' and e.shape.type == 3 and t[0] in HAZARDS_18:          # (1.8)
         if t[0] in NAMED and not hazard_name(e):
             return None
@@ -210,6 +258,10 @@ def hazard(k, e):
             return 'floor settings'
         if t[0] in POINT_HAZARDS and hazard_name(e) and e.type == 4:        # (1.8)
             return POINT_HAZARDS[t[0]]
+        if t[0] == 'STP' and hazard_name(e):                                # (1.9)
+            return TRIGGER_PLATFORM
+        if t[0] == 'ANM' and hazard_name(e):
+            return ANIM_SETTINGS
         if t[0] in HAZARDS_18 or t[0] == 'HRK':
             return 'hazard settings'
     return None
@@ -224,7 +276,7 @@ def hazard_name(e):
 def settings_point(k, e):
     """a point that holds values, not a place (the damage floors', a spring's power): not drawn in the viewport"""
     return hazard(k, e) in ('spring power', 'floor settings', 'hazard settings', 'hurting damage shapes',
-                            'damage shapes taking hits')
+                            'damage shapes taking hits', TRIGGER_PLATFORM, ANIM_SETTINGS)
 
 
 def new_hazard(what, x, y, n, size=None):
@@ -445,6 +497,11 @@ def label(k, e):
         nm = hazard_name(e)
         short = {'hurting damage shapes': 'Hurting shapes', 'damage shapes taking hits': 'Hit shapes'}.get(hz, hz.capitalize())
         return '%s %d%s' % (short, int(tag_code(e)[1]), ' (%s)' % nm if nm else '')
+    if hz in (TRIGGER_AREA, TRIGGER_PLATFORM, ANIM_SETTINGS):              # (1.9)
+        nm = hazard_name(e)
+        return '%s %d%s' % ({TRIGGER_AREA: 'Trigger area', TRIGGER_PLATFORM: 'Trigger platform',
+                             ANIM_SETTINGS: 'Animation'}[hz], int(tag_code(e)[1]),
+                            ' (%s)' % nm if nm and hz != TRIGGER_AREA else '')
     if hz == 'hazard settings':
         t = tag_code(e)
         return '%s %d values' % ({'HRK': 'Hurting shapes'}.get(t[0], HAZARDS_18.get(t[0], t[0]).capitalize()),
@@ -487,14 +544,25 @@ def status(k, e):
                   'breaking platform': 'a breaking platform: the collision link and model %s take hits (spheres along '
                                        'the rectangle) and go when its life or hits run out, back after its frames'
                                        % (hazard_name(e) or '?'),
-                  'falling platform': 'a falling platform: when a fighter lands on the collision link %s it shakes, '
-                                      'then falls (carrying who stands on it) and comes back after its frames, as '
-                                      'Mario Maker\'s donut blocks' % (hazard_name(e) or '?'),
+                  'falling platform': 'a falling platform: stood on for its delay the collision link %s shakes, '
+                                      'then falls (carrying who stands on it) and comes back after its frames, with '
+                                      'Mario Maker\'s donut blocks\' own values (2.8)' % (hazard_name(e) or '?'),
                   'hurting damage shapes': 'the damage shapes of %s hurt fighters with its attack (StageBase\'s own '
                                            'attacking gimmick)' % (hazard_name(e) or '?'),
                   'damage shapes taking hits': 'the damage shapes of %s take hits; at 0 their part goes (or they set '
                                                'off another hazard)' % (hazard_name(e) or '?'),
                   'hazard settings': 'the values of the hazard with the same tag'}
+        what19 = {TRIGGER_AREA: 'an area that tells who touches it (the game\'s water area with its water off, as '
+                                'Port Town Aero Dive\'s machines\'): an animation waiting for area %d starts when a '
+                                'fighter touches it' % int(tag_code(e)[1]),
+                  TRIGGER_PLATFORM: 'the grounds of the collision link %s tell who lands on them (as a falling '
+                                    'platform\'s): an animation waiting for platform %d starts when a fighter lands'
+                                    % (hazard_name(e) or '?', int(tag_code(e)[1])),
+                  ANIM_SETTINGS: 'how the part %s\'s animation plays (once, or from an event): the editor writes it '
+                                 'from the part\'s keys' % (hazard_name(e) or '?')}
+        if hz in what19:
+            return 'live', ('Made in game on the stage clones by Sm4shCloneTool 2.8 (its stage animations\' events, '
+                            'the game\'s own model calls): %s.' % what19[hz])
         if what is None:
             return 'live', ('Made in game on the stage clones by Sm4shCloneTool 2.7 (its stage hazards, the game\'s '
                             'own objects and calls): %s.' % what18.get(hz, hz))
@@ -851,6 +919,37 @@ def check_18(lv, Issue, parts=None):
                                for x in section(lv, kk)):
                         out.append(Issue('warning', '%s: its trigger %d names no hazard (%s)' % (label(k, e), code,
                                                                                                  want), ref))
+    out += check_19(lv, Issue, parts)
+    return out
+
+
+def check_19(lv, Issue, parts=None):
+    """(1.9) the animations' events: what they name is there"""
+    out = []
+    rig = {c.subname for c in lv.collisions if c.flags[L.FLAG_RIG] and c.subname}
+    tags = {x.subname[:12] for kk in ('shape', 'gpt') for x in section(lv, kk) if hazard(kk, x)}
+    anims = {x.subname[:12]: x for x in lv.points if hazard('gpt', x) == ANIM_SETTINGS}
+    for i, e in enumerate(lv.points):
+        hz, nm = hazard('gpt', e), hazard_name(e)
+        ref = ('gpt', i)
+        if hz == TRIGGER_PLATFORM and nm not in rig:
+            out.append(Issue('warning', '%s: no collision is rigged as %s: nothing tells it who lands' % (label('gpt', e),
+                                                                                                         nm), ref))
+        if hz != ANIM_SETTINGS:
+            continue
+        if parts is not None and nm not in parts:
+            out.append(Issue('warning', '%s: the stage has no part %s: it does nothing' % (label('gpt', e), nm), ref))
+        ev, v = int(round(e.x)), int(round(e.y))
+        want = {2: '_tag_ARE%04d' % v, 3: '_tag_STP%04d' % v, 5: '_tag_ANM%04d' % v}.get(ev)
+        if ev == 4:
+            kind, n = divmod(v, 10000)
+            want = '_tag_%s%04d' % (TRIGGER_KINDS.get(kind, '???'), n) if kind in (1, 2, 3) else '_tag_???'
+        if want and want not in tags:
+            out.append(Issue('warning', '%s: it waits for %s, which the stage doesn\'t have: it never starts'
+                             % (label('gpt', e), want[5:]), ref))
+        if ev == 5 and want in anims and int(round(anims[want].z)) & 1 == 0:
+            out.append(Issue('warning', '%s: it waits for animation %d to end, which loops (never ends): it never starts'
+                             % (label('gpt', e), v), ref))
     return out
 
 

@@ -389,6 +389,14 @@ class Scene:
                     self.label(doc, self.parent(nid)))
             return code, text
         p = self.parent(nid)
+        if k == 'part':                                  # (1.9) placed and posed by the stage's own code
+            from . import placement as PL
+            why = PL.code_placed(doc).get(key(nid))
+            if why:
+                return 'code', ('Placed by the stage\'s own code: %s. Its files don\'t say where it is, so the editor '
+                                'hides it by default (Show it to see it in its rest pose, at its skeleton\'s rest '
+                                'place). On a stage clone the game\'s generic stage draws it there: delete it, or '
+                                'animate it with keys.' % why)
         if p is None or sel_of(doc, p) is None:
             return 'root', 'Written as it is.'
         pk = kind(p)

@@ -619,9 +619,11 @@ class Props(QScrollArea):
                          ('auto', '(1.8) frames until the barrel fires by itself (0: only the player fires it)'),
                          ('life', '(1.8) damage it takes before it breaks (0: count hits)'),
                          ('hits', '(1.8) hits it takes before it breaks (when life is 0)'),
-                         ('delay', '(1.8) frames a falling platform shakes after a fighter lands on it'),
+                         ('delay', '(1.8) frames a falling platform must be stood on before it falls ((1.9) Mario '
+                                   'Maker\'s donut block: 60)'),
                          ('return', '(1.8) frames until it comes back (0: never)'),
-                         ('topspeed', '(1.8) a falling platform\'s top falling speed, a frame'),
+                         ('topspeed', '(1.8) a falling platform\'s top falling speed, a frame ((1.9) the donut\'s 1.0; it '
+                                      'speeds up 0.05 a frame to it)'),
                          ('damage', '(1.8) the attack\'s damage'), ('growth', '(1.8) the attack\'s knockback growth'),
                          ('base', '(1.8) the attack\'s base knockback'), ('set', '(1.8) the attack\'s set knockback'),
                          ('effect', '(1.8) the attack\'s effect (0 normal, 5 flame ...)'),

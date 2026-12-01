@@ -309,6 +309,71 @@ def nud_retexture(data, mapping):
     return repack(bytes(buf), packed)
 
 
+def nud_material_hashes(data):
+    """(1.9) [(mesh index, mesh name, polygon index, material slot, offset of its NU_materialHash float in the unpacked
+    bytes, the float's bits)] of every material (a material shared by polygons: once)"""
+    d, _ = unpack(data)
+    str_base = None
+    pstart, psize, vsize, vasize = struct.unpack('>iiii', d[0x10:0x20])
+    str_base = 0x30 + pstart + psize + vsize + vasize
+    out, seen = [], set()
+    for mi, (_o, name, _b, _bo, polys) in enumerate(nud_layout(d)):
+        for pi, p in enumerate(polys):
+            for k, mo in enumerate(p.mats):
+                if mo in seen:
+                    continue
+                seen.add(mo)
+                ntex, = struct.unpack('>H', d[mo + 10:mo + 12])
+                o = mo + 0x20 + 0x18 * ntex
+                while True:
+                    nxt, name_off, _, cnt, _ = struct.unpack('>iiHHi', d[o:o + 16])
+                    if name_off and d[str_base + name_off:d.index(b'\0', str_base + name_off)] == b'NU_materialHash' \
+                            and cnt & 0xFF:
+                        out.append((mi, name, pi, k, o + 16, struct.unpack('>I', d[o + 16:o + 20])[0]))
+                    if nxt == 0:
+                        break
+                    o += nxt
+    return out
+
+
+def nud_set_material_hashes(data, mapping):
+    """(1.9) the .nud's bytes with the NU_materialHash floats at those offsets {offset: bits} set (nothing else)"""
+    d, packed = unpack(data)
+    buf = bytearray(d)
+    for off, bits in mapping.items():
+        struct.pack_into('>I', buf, off, bits & 0xFFFFFFFF)
+    return repack(bytes(buf), packed)
+
+
+def nud_skin(data):
+    """(1.9) {(mesh index, polygon index): (bone indices [n, 4], weights [n, 4])} of the rigged polygons (vertex type
+    6 / 7 with bone data: the high nibble of the vertex size, 1 u32 + f32, 2 u16 + f16, 4 u8 + u8 / 255), the
+    vertices in the model's space at the skeleton's rest"""
+    import numpy as np
+    d, _ = unpack(data)
+    out = {}
+    for mi, (_o, _n, _b, _bo, polys) in enumerate(nud_layout(d)):
+        for pi, p in enumerate(polys):
+            vt, bt = p.vs & 15, p.vs >> 4
+            if bt not in (1, 2, 4) or vt not in (6, 7) or not p.nv:
+                continue
+            st = 12 + {6: 8, 7: 24}[vt] + {1: 32, 2: 16, 4: 8}[bt]
+            at = 12 + {6: 8, 7: 24}[vt]
+            a = np.frombuffer(d, np.uint8, p.nv * st, p.vadd).reshape(p.nv, st)
+            raw = a[:, at:].copy()
+            if bt == 1:
+                ids = raw[:, :16].view('>u4').reshape(p.nv, 4).astype(np.int64)
+                w = raw[:, 16:32].view('>f4').reshape(p.nv, 4).astype(np.float64)
+            elif bt == 2:
+                ids = raw[:, :8].view('>u2').reshape(p.nv, 4).astype(np.int64)
+                w = raw[:, 8:16].view('>f2').reshape(p.nv, 4).astype(np.float64)
+            else:
+                ids = raw[:, :4].astype(np.int64)
+                w = raw[:, 4:8].astype(np.float64) / 255.0
+            out[(mi, pi)] = (ids, w)
+    return out
+
+
 def nud_bounds(data):
     """(min xyz, max xyz) of the model's vertices as stored (unrigged: their own space; the viewer places them)"""
     lo, hi = np.full(3, np.inf), np.full(3, -np.inf)

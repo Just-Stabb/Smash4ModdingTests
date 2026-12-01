@@ -14,9 +14,32 @@ game is replaced, and the game's files are never changed.
 More pictures in `screenshots/`: the side view with collision, a model imported and its collision, parts taken from
 another stage, the checks, high contrast and large text, the dialogs, the Settings tab, the scene tree, the grid, a
 bound moving platform following its bone (1.4), the keys of an animated part in the Timeline tab (1.5), the gimmicks
-(1.6), the hazards and the Damage floors dialog (1.7).
+(1.6), the hazards and the Damage floors dialog (1.7), (1.9) a part waiting for a trigger area, material keys, the Master &
+packs tab and a skinned rigged part (1.9: `35_skinned_rigged_part.png`, frame 0 and a later one side by side).
 
-**1.8.0** (this release, on **Sm4shCloneTool 2.7**): **conveyors, wind, barrel cannons, damage shapes and breaking /
+**1.9.0** (this release, on **Sm4shCloneTool 2.8**): **animations that play once or start on an event, material
+colour / visibility keys, the Master & packs tab, rigged meshes skinned.** In the Timeline tab a keyed part now
+**Plays: Once** (it holds its last frame) and **Starts**: at the match's start, after a time, when a fighter touches a
+**trigger area** or lands on a **trigger platform** (Stage > Add gimmick > Animation triggers), when a 1.8 hazard is
+set off (its code: kind x 10000 + number; a damage shape's trigger 4 x 10000 + n starts animation n), or when another
+animation ends; an event the editor can't see plays in the preview at the frame you give it. **Keys of** picks a bone,
+a **material** (its colour gain and effect gain: red, green, blue, alpha) or the meshes' **visibility**; they are
+written as the part's `model.mta`, the material animation the game plays. In game, Sm4shCloneTool 2.8 plays them with
+the game's own model calls (Kongo Jungle 64's barrel's one-shot model): see "Animations on events (1.9)". **File >
+Master & packs** brings Sm4shCloneTool's master executable scan, patch pack export and merge into this window. Meshes
+skinned to several bones (Gaur Plain's rings) now move with their bones in both views. And the **falling platform**
+falls as Mario Maker's donut block does, with its own values (60 frames stood on, a shake, then 0.05 a frame faster up
+to 1.0: read from the game's `MarioMaker_f_stdat.bin`); in 1.8 they were approximated. Run on the game's code in an
+emulator, not seen in a match yet. Build your project again (with the new `.wps` on Aroma). **Fixed**: parts that only
+the stage's own code places and poses (Smashville's guests: skinned characters with no animation of their own, posed
+from the stage's shared `dys_common_set` animations) were drawn in their rest pose at the stage's origin, all stacked;
+they are now hidden by default, marked "stage code only" in the scene tree with the reason, and the checks warn that a
+stage clone would draw them there in game (delete them, or animate them with keys). Stage > Add gimmick > Hazards from a
+selected collision works from the window again.
+
+![A part waiting for a trigger area, playing once: its Starts row in the Timeline tab](screenshots/32_anim_events.png)
+
+**1.8.0** (on **Sm4shCloneTool 2.7**): **conveyors, wind, barrel cannons, damage shapes and breaking /
 falling platforms that work in game.** Stage > Add gimmick > **Hazards**: wind (a strength and an angle), a selected floor
 line made a conveyor (a speed), a selected collision or part made a breaking platform (its life or hits, coming back
 after a time) or a falling platform (Mario Maker's donut blocks: a delay, a top speed, coming back), Kongo Jungle 64's
@@ -332,7 +355,7 @@ model has one; any bone of a skeleton can be keyed), its **length** in frames (6
 | easing | of the segment from a key to the next: **linear**, **ease in** (slow start), **ease out** (slow end), **ease in-out**, **step** (the value held, then a jump); the key's shape says which (diamond linear, circle with a tick on the eased side, square step: not colour only) |
 | delete, copy, paste | Del; Ctrl+C; Ctrl+V at the frame shown (each key at its distance from the first) |
 | go to | click / drag the ruler or a lane; Left / Right (Alt+, / Alt+. anywhere): the previous / next key |
-| length, play mode | **Loop**: from frame 0 to the length, again and again (the last key eases on to the first key one length later, so it joins up); **Ping-pong**: there and back; **Once**: not possible in game (below) |
+| length, play mode | **Loop**: from frame 0 to the length, again and again (the last key eases on to the first key one length later, so it joins up); **Ping-pong**: there and back; **Once**: (1.9) to the length, then it holds its last frame |
 
 Every change is one undo step (Ctrl+Z / Ctrl+Y); the viewport shows it at once, playing (Space) or at the frame shown,
 the bound collision where the game puts it. Stop animating (Properties) removes the keys and the animation (the part
@@ -346,7 +369,8 @@ bone (`model.nud`) and the collision's binding as above. A key's frame is a whol
 written as L + 1 frames, its last one a copy of its first, as the game's looping parts are (the game never shows that
 frame: below). The checks (F7) say when a keyed part has no key yet, or keys on bones its skeleton doesn't have.
 
-**Loop, ping-pong, once in game**: the game turns looping on for every stage model's animation when it loads it, and
+**Loop, ping-pong, once in game** (1.5; (1.9) Once now works on the stage clones: "Animations on events (1.9)"): the
+game turns looping on for every stage model's animation when it loads it, and
 only a stage's own code ever turns it off; the generic stage a new stage slot runs never does (its code, read through:
 "How the editor reads the files"). Nothing in the stage's files picks it. So every animation loops: **Ping-pong** is
 written into the frames (forward, then back: 2L + 1 frames) and plays the same in game; **Once** can't be written (it
@@ -436,7 +460,7 @@ the ones that change over time each frame. Stage > Add gimmick > **Hazards (stag
 | **Wind** | Wind (a 120 x 80 rectangle at the view's middle) | Strength (a frame), Angle (degrees: 0 right, 90 up) | the game's own directional push (the area kind every fighter's and item's area pass reads): who is in the rectangle is pushed its way |
 | **Conveyor** | select a floor line, then Conveyor on the selected line (a rectangle over it, 2 below to 12 above) | Speed (a frame; negative: to the left; Peach's Castle 64's 0.5 by default) | the area Mario Maker's treadmills and Peach's Castle 64's use: fighters (and items) on the line are carried |
 | **Breaking platform** | select a collision (or one of its lines), or a model part with its bound collision, then Breaking platform | Life (damage before it breaks; 0: count hits), Hits, Return (frames until it comes back; 0 never) | it takes hits (hurt spheres along the rectangle, as Minecraft World's blocks / Luigi's Mansion's pillars) and, out of life, its collision goes and its model is hidden; back after Return |
-| **Falling platform** | as a breaking platform, Falling platform | Delay (frames it shakes), Return, Top speed | Mario Maker's donut block: when a fighter lands on it, it shakes for Delay frames, then falls faster and faster (carrying who stands on it) and is gone below y -200; back after Return |
+| **Falling platform** | as a breaking platform, Falling platform | Delay (frames it must be stood on; (1.9) the donut's 60), Return, Top speed ((1.9) the donut's 1.0) | Mario Maker's donut block: stood on for its delay it shakes, then (a pause) falls 0.05 a frame faster up to its top speed (carrying who stands on it) and is gone below y -200; back after Return. (1.9) Its steps and values are the donut's own (Sm4shCloneTool 2.8) |
 | **Barrel cannon** | Barrel cannon (from Kongo Jungle 64): its three parts are copied (`dyr_Barrel_in_set`, `_set`, `_move_set`; a second barrel `dyr_Barrel2_*`) and its capture rectangle added | Angle (the launch, Kongo Jungle 64's 80), Power (the launch's base knockback, 100), Auto (frames until it fires by itself, 240; 0: only the player fires it) | Kongo Jungle 64's own barrel (its class): it takes a fighter that touches it, holds them, and launches them with your angle and power; it goes where its `_move_set` part's animation takes it (Kongo Jungle 64's own path, or your keys: Animate part with keys) |
 | **Damage shapes that hurt** | select a Damager damage shape, then Selected damage shape works in game | Damage, Angle, Growth, Base, Set (knockback), Effect | the generic stage's own attacking gimmick for its shapes (StageBase's), with your attack |
 | **Damage shapes that take hits** | select a Damagee, then the same | Life, Return, Trigger | they take hits; out of life their part goes (the collision and model named as the shape), or, with a Trigger, they set off another hazard instead: kind x 10000 + number (10002: falling platform 2, 20001: breaking platform 1, 30001: damage shapes 1) |
@@ -452,6 +476,51 @@ the ones that change over time each frame. Stage > Add gimmick > **Hazards (stag
   damage shape hazard naming no Damager / Damagee, a Trigger naming no hazard.
 
 ![A barrel cannon from Kongo Jungle 64](screenshots/31_barrel_cannon.png)
+
+## Animations on events (1.9)
+
+![Material keys: the colour gain and effect gain lanes of a material](screenshots/33_material_keys.png)
+
+A keyed part's animation (Animate with keys) gets, in the **Timeline tab**:
+
+| what | how | in game (Sm4shCloneTool 2.8, on the stage clones) |
+|---|---|---|
+| **Plays: Once** | the play mode | its bones' and materials' loop off; the game stops it at its last frame (the animation is written L + 1 frames, its last the keys' value at L) |
+| **Starts** | at the match's start; after a time (seconds); when a fighter touches area n; when a fighter lands on platform n; when a 1.8 hazard is set off (its code); when animation n ends | held at its first frame until then, then played from frame 0 (each starts once a match) |
+| **Preview at frame** | for an area, a platform or a hazard (the editor can't see a fighter or a hazard) | (the editor's playback only) |
+| **Keys of: a material** | lanes **Colour gain** and **Effect gain** (r, g, b, a: four value fields); K keys both | its `model.mta` (NU_finalColorGain, NU_effColorGain), on the bones' clock |
+| **Keys of: Visibility** | a lane per mesh; a double-click there hides / shows the mesh from that frame (a step key) | its `model.mta`'s visibility tracks |
+
+- **Trigger areas and platforms**: Stage > Add gimmick > **Animation triggers (stage clones, 1.9)** > **Trigger area**
+  (a rectangle `_tag_AREnnnn_Area` at the view's middle: drag / resize it) or **Trigger platform** (the selected
+  collision, or a part's bound collision: made a link of its own and given a point `_tag_STPnnnn_<link>`). Live in the
+  scene tree.
+- **Animation numbers**: each keyed part has one (shown in the Starts line); "when animation n ends" needs n to play once.
+- **What is written**: the part's play settings, a general point `_tag_ANMnnnn_<folder>` (x the event, y its value, z 1
+  once), whenever it plays once or doesn't start with the match; the material keys as its `model.mta` (the first
+  material key replaces a copied part's own, as the first bone key replaces its `.omo`). Animate with keys gives each
+  material of an import its own hash, so a material key changes that material only. Colour gain shows on the materials
+  the game's shaders apply it to (unlit and glowing; effect gain on effect models), as the game view draws them.
+- **The preview** plays each part on its own clock: its first frame until it starts, then its frames; once held at its
+  end. The checks (F7) warn about an event naming an area / platform / hazard / animation the stage hasn't, or
+  waiting for a looping animation's end.
+- Undo / redo, saving in the project (`sm4sheasystageeditor.json`'s keys) as every key.
+
+## Master & packs (1.9)
+
+![File > Master & packs: a scan of the project's executable](screenshots/34_master_packs.png)
+
+**File > Master & packs** (a tab of the bottom panel, beside Checks, Log and Timeline) is Sm4shCloneTool's own master
+executable and patch pack panel (its README, "Master executable and patch packs (2.2)"), on the open project:
+
+- **Master scan**: any `cross_f.rpx` (vanilla, Sm4shCloneTool's, another tool's), with an Aroma `.patch`, an SD folder
+  or a Cemu pack folder applied over it (and the vanilla v288 rpx for another tool's): what it already uses (changed
+  words, code areas, the clone tool's sites, the expansions decoded, the registries). "Use the project's executable"
+  takes its build when it has one.
+- **Export pack**: the project as a `.s4pack` (its stage clones, your edits included, with its fighters and imports).
+- **Merge**: packs in priority order (Up / Down), **Check merge** (the ids each pack gets, what would refuse it),
+  **Merge** (the package and the executable outputs made again with every clone; all or nothing), "Higher pack wins on
+  an edit clash". The project is opened again after it.
 
 ## The grid
 
@@ -824,6 +893,15 @@ Not confirmed:
   animated part of the game is, so it doesn't matter for them); that the loop's length (frame count - 1, read in the
   game's code and seen in its files) shows as such in a match.
 - Hazards and gimmicks of a copied stage part (anything its stage's code does) don't come with it.
+- **Animations on events (1.9)**: Sm4shCloneTool 2.8's once / waiting / started parts were run on the game's own code in
+  an emulator (its model calls, the model's own update stopping a once animation at its end, the area's contact readers,
+  the platform's landing callback, the hazards' states, the build's stage clone as the editor wrote it), with the
+  model's paired-single maths (its frame setter, its pose) and the draw model's material calls stood in for. Not seen
+  in a match: a part held and then playing, its material animation in step with its bones (and the MTA's loop length),
+  a fighter touching the area or landing on the platform, a material key matching its material in game (by its hash,
+  Smash Forge's rule). The falling platform's donut values were read in the game's code and its file.
+- **Rigged meshes (1.9)**: the skinning is the usual one (each vertex at its bones' world x inverse rest, weighted);
+  not set beside the game's own picture.
 - **Hazards in game, part 2 (1.8)**: Sm4shCloneTool 2.7's conveyors, wind, barrel cannons, damage shapes and platforms
   were run on the game's own code in an emulator: the conveyor and the wind through the game's own area reader (the
   push it gives a fighter's area), Kongo Jungle 64's barrel class taking a fighter and sending the launch with your
@@ -879,8 +957,10 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
   the Timeline tab, loop or ping-pong (once isn't possible in game: it loops every stage animation), linear / ease in /
   out / in-out / step, written as the part's `.omo` (the `dyr_` folder animation the game already plays), the bound
   collision following it in the preview and in game (1.4's patch, unchanged), with undo / redo and saving.
-- **Motion, part 3**: animations that start on an event or play once (a stage-code part like 1.4's: the game's model
-  calls to set a frame and to switch the loop off are known), and keys for material colours / visibility.
+- **Motion, part 3 (done in 1.9)**: animations that play once or start on an event (a time, a fighter touching an
+  area or landing on a platform, a 1.8 hazard, another animation's end: Sm4shCloneTool 2.8 with the game's own model
+  calls), material colour / visibility keys (the part's model.mta).
+- **Master executable and patch packs in the editor (done in 1.9)**: Sm4shCloneTool 2.2's scan, export and merge.
 - **Water, lava, ladders, trampolines, enemies, part 1 (done in 1.6)**: the research (what the collision files hold,
   what the game's generic stage reads, which gimmicks are stage code: "Gimmicks (1.6)"), the gimmick sections edited
   (damage shapes, general shapes and points, the Final Smash points, which work in game), the damage floors said and
@@ -900,9 +980,11 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
 ## Limits and known issues
 
 - The viewer needs OpenGL 3.3. Remote desktops without it can still use the command line.
-- Rigged meshes (skinned to several bones) are drawn in their rest pose (so keys on the bones of such a mesh don't show
-  in the viewport; meshes bound whole to a bone, as every imported or keyed model's, do).
+- (1.9) Rigged meshes (skinned to several bones, as Gaur Plain's rings) are skinned in both views on the CPU: a very
+  large rigged part playing costs a moment a frame.
 - The simple view's lighting uses the stage's light sets but not the game's shaders (the game view does: "The game
   view").
+- (1.9) A part placed only by its stage's own code (Smashville's guests) is hidden, not drawn where the game shows it:
+  where and when the stage shows it isn't in its files (its code, not traced to the spots).
 - An FBX file older than FBX 7 is refused: export as FBX 7.4 or 7.5.
 - The collision from a model joins the shapes it cuts as they are: overlapping objects give overlapping outlines.

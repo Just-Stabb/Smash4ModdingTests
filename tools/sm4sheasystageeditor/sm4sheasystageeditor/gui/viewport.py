@@ -175,7 +175,8 @@ class Viewport(QOpenGLWidget):
             if part is not None and self.renderer is not None:
                 pm = self.renderer.model(part.name)
                 if pm is not None and pm.bones and pm.anim is not None:
-                    w = pm.bone_matrices(int(self.frame), self.loop)
+                    from .. import events as EV
+                    w = pm.bone_matrices(*EV.part_frame(self.ed.doc, part.name, int(self.frame), self.loop))
                     bi = next((k for k, b in enumerate(pm.bones) if c.bone and b.name == c.bone), 0)
                     if w and bi < len(w):
                         rest = FM.bone_worlds(pm.bones)[bi]
@@ -203,7 +204,8 @@ class Viewport(QOpenGLWidget):
         j = SC.game_joint(c)
         if pm is None or not pm.bones or pm.anim is None or j >= len(pm.bones):
             return None
-        w = pm.bone_matrices(int(self.frame), self.loop)
+        from .. import events as EV
+        w = pm.bone_matrices(*EV.part_frame(self.ed.doc, part.name, int(self.frame), self.loop))
         return SC.game_transform(w[j]) if j < len(w) else None
 
     def CP(self, c, pts=None):

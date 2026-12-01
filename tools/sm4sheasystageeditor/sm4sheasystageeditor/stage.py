@@ -190,6 +190,10 @@ class StageDoc:
             doc.lvd = GM.LVD()
             doc.lvd_rel = 'param/%s00.lvd' % doc.name
         doc.scene.derive(doc)
+        from . import placement as PL                # (1.9) parts the stage's own code places: hidden by default
+        hid = PL.default_hidden(doc)
+        if hid:
+            doc.scene.data['hidden'] = sorted(set(doc.scene.data['hidden']) | set(hid))
         return doc
 
     # ------------------------------------------------------------ write

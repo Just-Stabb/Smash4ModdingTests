@@ -90,6 +90,28 @@ A hook more: the generic update's epilogue (0x02D1D0E8 `mr r3, r31`, every path'
 -> TICK, which runs the per-frame part for the stage clones. The per-frame state of a hazard lives in its own lvd
 element (+0x28..+0x3F, which the element's constructor 0x0316EE04 zeroes and nothing reads for a general shape; a
 falling platform's rectangle values hold its rest once read): still no data in the code space.
+
+(2.8) Stage animations' events (stage_anim_asm.py), still the game's own calls, in the same part after 2.7's code:
+
+- A part's animation once / on an event: a general point `_tag_ANMnnnn_<folder>` (x the event: 0 the match's start, 1
+  after y seconds, 2 a fighter touches area y, 3 a fighter lands on platform y, 4 the 1.8 hazard of code y set off, 5
+  animation y ended; z 1 once). The model calls are Kongo Jungle 64's barrel's one-shot model's: at its set-up
+  (0x023EEA78 - 0x023EEABC) 0x031593D8(m, 0) + 0x0315949C (its materials / bones stop at their end), 0x03159364 +
+  0x03159458 (their loops off), and while it waits 0x03159060 (materials stopped) and model +0x118 |= 0x80000000 (the
+  model's update 0x03158E24 skips it); when it fires (0x023EE8B0 - 0x023EE950) 0x0315871C(m, 1, 0.0) and
+  0x031593FC(m, 1, 0.0) (materials' / bones' frame 0, posed), 0x031592B4 (materials played), +0x118 bit 31 cleared.
+  A once animation has ended when the game's update stopped it at its end (0x03158E24: with 0x04000000 and the loop
+  off, 0x03158D94 frame >= count - 1 -> +0x118 |= 0x80000000; a model without bones: 0x03159094 -> 0x03158FB0 ->
+  0x03159060, +0x118 0x40000000).
+- Areas: `_tag_AREnnnn` rectangles -> a GconArea with water data whose "on" short is 0 (Port Town Aero Dive's machines,
+  0x02560BE4 - 0x02560C24), who touches it read as that stage does (0x03128B08: the gimmick module's contacts, +0x1FC /
+  +0x208, filled by its contact pass 0x031369A0; 0x03128C0C: the i-th one's fighter entry or -1).
+- Platforms: `_tag_STPnnnn_<link>` points -> the falling platform's landing callback on the link's grounds.
+- Hazards: the hazard's state (non-0: landed on / broken) or its trigger flag; g_trig's kind 4 sets an animation's.
+- The tick (2.7's hook 0x02D1D0E8) runs the waiting / once animations each frame; their state lives in their points'
+  +0x28..+0x3F as 2.7's (the model +0x2C, the time waited +0x30, the trigger flag +0x3C).
+- Falling platforms (t_fal) now do what Mario Maker's donut block's update 0x0248B000 does, with its own values
+  (DONUT below: read from param/stage/MarioMaker_f_stdat.bin as the game reads it) where 2.7 approximated.
 """
 from . import _paths  # noqa: F401
 from ppcasm import Asm  # noqa: E402
@@ -144,6 +166,32 @@ LINKS, L_GROUNDS, L_DMGEE, L_DMGER = 0x1C8, 0xEC, 0x178, 0x17C
 ST, ST_OBJ, ST_T, ST_V, ST_SET, ST_FLAG = 0x28, 0x2C, 0x30, 0x34, 0x38, 0x3C   # an element's state (its +0x28..+0x3F)
 MAGIC = 0x53344800               # 'S4H' and the state
 STAGE_SOUND = 0xFF0
+# (2.8) Mario Maker's donut block's values: the stage's own param block (stage +0x1140, 0x0247F1A8's r5 -> the course
+# manager +0 -> the donut +0x2C / its +0x4C member's +0), filled from param/stage/MarioMaker_f_stdat.bin (the resource
+# 0x030BCF84 names, 0x10158FDC) by the reader at stage +0x1344 (0x02478318) with the deserializer 0x02477314, whose
+# first format string (0x10063D3C: 13 nibbles 0xE = 4 words each, then 0xF the end) reads the file's first 52 values
+# as words to +0x00..+0xCC: param +4i = value i. The donut reads +0x6C (27) its delay, +0x70 (28) its fall's
+# acceleration, +0x74 (29) its top speed, +0x78 (30) a distance fallen (an effect), +0x7C (31) its shake (frames; the
+# pause before the fall: x 0.5), +0x80 (32) the shake's period, +0x84 (33) its amplitude (x 0.5) (0x0248B000)
+DONUT = {'delay': 60.0, 'accel': 0.05, 'topspeed': 1.0, 'fall_effect': 20.0, 'shake': 20.0, 'period': 4.0,
+         'amplitude': 0.5}
+DONUT_INDEX = {'delay': 27, 'accel': 28, 'topspeed': 29, 'fall_effect': 30, 'shake': 31, 'period': 32, 'amplitude': 33}
+
+
+def donut_from_stdat(data):
+    """(2.8) {name: value} of the donut's values in a MarioMaker_f_stdat.bin (its typed values: a type byte, then 4
+    bytes for an int / float, as the game's reader takes them; value i at the param block's +4i for i < 52)"""
+    import struct
+    o, vals = 8, []
+    while len(vals) < 52 and o + 5 <= len(data):
+        t = data[o]
+        if t not in (5, 6, 7):
+            raise ValueError('value %d: type %d (not a word)' % (len(vals), t))
+        vals.append(struct.unpack('>f' if t == 7 else '>i', data[o + 1:o + 5])[0])
+        o += 5
+    return {k: round(float(vals[i]), 6) for k, i in DONUT_INDEX.items()}
+
+
 SIZE = 0x2000                    # the part's room in the code space (2.6's code about 0x610 bytes, 2.7's about 0x1400)
 
 
@@ -154,7 +202,7 @@ def word(s):
 TAG = word('_tag')
 CODES = {'ladder': '_LDR', 'spring': '_SPR', 'water': '_WTR', 'floor': '_DMG', 'floor2': '_DMK',
          'cnv': '_CNV', 'wnd': '_WND', 'brl': '_BRL', 'brk': '_BRK', 'fal': '_FAL', 'hrt': '_HRT', 'hrk': '_HRK',
-         'hit': '_HIT'}
+         'hit': '_HIT', 'anm': '_ANM', 'are': '_ARE', 'stp': '_STP'}
 
 
 def one(addr, text):
@@ -198,6 +246,8 @@ def source(n_kinds):
              st_flag1=ST_FLAG + 1, st_state=ST + 3, magic_hi=hi(MAGIC), magic_lo=lo(MAGIC), magic8_hi=hi(MAGIC >> 8),
              magic8_lo=lo(MAGIC >> 8), uback=UPDATE_BACK)
     HZ.params(d)
+    from . import stage_anim_asm as AN
+    AN.params(d)
     return '''
 floor:                                  # b from 0x0314279C: r3 the stage, r4 the type (1-3), r5 the attack, r12 its vtable
         lwz r11, 0(r3)                  # the stage's kind
@@ -618,7 +668,7 @@ w_out:  lmw r30, 0x48(r1)
         mtlr r0
         addi r1, r1, 0x50
         blr
-''' % d + HZ.SOURCE % d
+''' % d + HZ.SOURCE % d + AN.SOURCE % d
 
 
 def check(read):

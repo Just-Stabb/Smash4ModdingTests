@@ -301,6 +301,9 @@ class GameRenderer:
                 u = uvs[k] if k < len(uvs) and len(uvs[k]) == n else uvs[0] if len(uvs[0]) == n else v[:, 6:8]
                 arr[:, 6 + 2 * k:8 + 2 * k] = u
             arr[:, 12:16] = v[:, 8:12] * (127.0 / 127.5)        # byte / 127 -> 2 x byte / 255, as the programs
+            if b.skin is not None:
+                b.game_arr = arr                     # (1.9) a rigged mesh: its positions / normals written each frame
+                b.game_skin = None
             vbo = self.ctx.buffer(arr.tobytes())
             vao = self.ctx.vertex_array(self.prog, [(vbo, '3f 3f 2f 2f 2f 4f', 'in_pos', 'in_nrm', 'in_uv0', 'in_uv1',
                                                      'in_uv2', 'in_col')], ibo)
@@ -351,6 +354,8 @@ class GameRenderer:
         opaque, blended = [], []
         sel = set(selected)
         n_batches = 0
+        from . import events as EV
+        sched = EV.schedule(doc)                     # (1.9) each keyed part's own clock (once, events)
         for name, part in doc.parts.items():
             if visible is not None and name not in visible:
                 continue
@@ -361,19 +366,27 @@ class GameRenderer:
                 continue
             _k, pm, objs = ent
             mine = self._vaos(name, pm)
-            mats = pm.bone_matrices(frame, loop)
+            pf, pl = EV.part_frame(doc, name, frame, loop, sched)
+            mats = pm.bone_matrices(pf, pl)
             extra = (preview or {}).get(name)
             ls = lights.game_set(part.lightset or 0, frame, loop) if lights is not None else None
             ls = ls or DEFAULT_SET
             curves = self._curves(part)
             for (vao, _vbo), (_v0, _b0, _i0, b) in zip(mine, objs):
-                g, _uv, tex, vis = b.at(frame, loop)
+                g, _uv, tex, vis = b.at(pf, pl)
                 if not vis:
                     continue
                 m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
+                if b.skin is not None and mats and getattr(b, 'game_arr', None) is not None:     # (1.9) skinned
+                    key = (pf, pl, pm.anim_key)
+                    if b.game_skin != key:
+                        pos, nrm = pm.skinned(b, mats, key)
+                        b.game_arr[:, 0:3], b.game_arr[:, 3:6] = pos, nrm
+                        _vbo.write(b.game_arr.tobytes())
+                        b.game_skin = key
                 if extra is not None:
                     m = extra @ m
-                item = (name, vao, b, m, ls, tex, curves.get(SH_hash(b), {}), name in sel)
+                item = (name, vao, b, m, ls, tex, curves.get(SH_hash(b), {}), name in sel, pf, pl)
                 n_batches += 1
                 if b.state.blend:
                     c = b.verts[:, :3].mean(0)
@@ -383,10 +396,10 @@ class GameRenderer:
                     opaque.append(item)
         ctx.disable(mgl.BLEND)
         for it in opaque:
-            self._draw_item(it, frame, loop)
+            self._draw_item(it, it[8], it[9])
         ctx.enable(mgl.BLEND)
         for _d, it in sorted(blended, key=lambda x: -x[0]):
-            self._draw_item(it, frame, loop)
+            self._draw_item(it, it[8], it[9])
         ctx.depth_mask = True
         n_particles = 0
         if effects:
@@ -398,7 +411,7 @@ class GameRenderer:
         self.stats = {'batches': n_batches, 'particles': n_particles}
 
     def _draw_item(self, it, frame, loop):
-        name, vao, b, m, ls, tex, curves, selected = it
+        name, vao, b, m, ls, tex, curves, selected = it[:8]
         mat = self._material(b)
         mgl, ctx, p = self.mgl, self.ctx, self.prog
         vc, gl3 = SH.gains(mat, curves, frame, loop)

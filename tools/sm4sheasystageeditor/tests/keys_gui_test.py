@@ -2,8 +2,8 @@
 """(1.5) The keys in the window: a model imported into Battlefield with its collision under it, Properties > Animate
 with keys (the folder dyr_, the Timeline tab with its keys; the Scene tree's key icon and "keys", the collision
 "bound (moves in game)"), K keying the bone, the lanes (a double-click adds a key, a click selects, a drag moves it by
-whole frames on the snap, Del / Ctrl+C / Ctrl+V), the value fields and the easing, the length and the play mode (Once
-not offered: the game loops), undo / redo from the window, the viewport's preview (the part's bone = the keys; its bound
+whole frames on the snap, Del / Ctrl+C / Ctrl+V), the value fields and the easing, the length and the play mode ((1.9)
+Once offered: Sm4shCloneTool 2.8), undo / redo from the window, the viewport's preview (the part's bone = the keys; its bound
 collision drawn where the game puts it). Needs PySide6 and a display (run_all runs it under xvfb-run).
 
   python3 keys_gui_test.py PROJECT MODELS WORK
@@ -166,8 +166,8 @@ def main():
     k.mode.activated.emit(i)
     SH.pump(50)
     once = k.mode.model().item(KF.MODES.index('once'))
-    check('N the length (90) and Ping-pong from the Timeline tab; Once listed but not selectable (the game loops)',
-          (p.keys['length'], p.keys['mode'], p.animation().frames, once.isEnabled()), (90, 'pingpong', 181, False))
+    check('N the length (90) and Ping-pong from the Timeline tab; (1.9) Once listed and selectable (Sm4shCloneTool 2.8)',
+          (p.keys['length'], p.keys['mode'], p.animation().frames, once.isEnabled()), (90, 'pingpong', 181, True))
     # undo / redo from the window
     before = dict(p.keys, bones={b: {c_: [list(x) for x in v] for c_, v in ch.items()} for b, ch in
                                  p.keys['bones'].items()})

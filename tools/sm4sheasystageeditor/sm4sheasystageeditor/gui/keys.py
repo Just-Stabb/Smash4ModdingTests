@@ -7,11 +7,16 @@ Keys are drawn by their easing's shape, not by colour only: linear a diamond, ea
 mark on the eased side, step a square; selected keys are filled and outlined thicker. Mouse: click a key to select it
 (Ctrl: one more), drag to move (whole frames, the snap's step), click elsewhere to go to that frame, double-click a
 lane to key that channel there; right-click for the menu. Keys (on the lanes): Del deletes, Ctrl+C / Ctrl+V copy and
-paste at the frame shown, K keys the bone here, Left / Right go to the previous / next key."""
+paste at the frame shown, K keys the bone here, Left / Right go to the previous / next key.
+
+(1.9) "Keys of" picks a bone, a material (its colour gain and effect gain: r, g, b, a) or the meshes' visibility (a
+lane per mesh, 1 shown / 0 hidden); Plays has Once (held at its last frame); Starts sets when it starts in game (the
+match's start, after a time, a fighter touching an area / landing on a platform, a 1.8 hazard set off, another
+animation's end) and the frame the preview starts it on for an event the editor can't see."""
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QMenu, QPushButton, QSpinBox, QToolTip, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QMenu, QPushButton, QSpinBox,
+                               QToolTip, QVBoxLayout, QWidget)
 
 from .. import keyframes as KF
 from .panels import Flow, Spins, Wrap, spin
@@ -50,6 +55,9 @@ class KeyLanes(QWidget):
         self.row = max(22, fm.height() + 10)
         self.label = fm.horizontalAdvance('Position  ') + 24
         self.setMinimumHeight(self.row * 4 + 8)
+
+    def channels(self):
+        return self.box.channels()
         self.setMinimumWidth(self.label + 160)
 
     def changeEvent(self, e):
@@ -73,7 +81,8 @@ class KeyLanes(QWidget):
 
     def _lane(self, y):
         k = int((y - self.row) // self.row)
-        return KF.CHANNELS[k] if 0 <= k < 3 else None
+        chans = self.channels()
+        return chans[k] if 0 <= k < len(chans) else None
 
     def _key_at(self, pos):
         a = self.anim
@@ -119,13 +128,16 @@ class KeyLanes(QWidget):
             p.drawText(QRectF(x - 40, 0, 80, r - 5), Qt.AlignCenter, '%d' % f)
             f += step
         # the lanes
-        for i, ch in enumerate(KF.CHANNELS):
+        chans = self.channels()
+        self.setMinimumHeight(self.row * (max(3, len(chans)) + 1) + 8)
+        for i, ch in enumerate(chans):
             y = r * (i + 1)
             p.setPen(Qt.NoPen)
             p.setBrush(th.color('alt') if i % 2 == 0 else th.color('base'))
             p.drawRect(QRectF(0, y, self.width(), r))
             p.setPen(th.color('text'))
-            p.drawText(QRectF(6, y, self.label - 10, r), Qt.AlignLeft | Qt.AlignVCenter, KF.CHANNEL_TITLES[ch])
+            p.drawText(QRectF(6, y, self.label - 10, r), Qt.AlignLeft | Qt.AlignVCenter,
+                       fm.elidedText(KF.CHANNEL_TITLES.get(ch, ch), Qt.ElideRight, int(self.label - 10)))
             ks = KF.keys(a, self.box.bone, ch)
             pts = [(self._x(k[0] + self._drag_off(self.box.bone, ch, k[0])), k) for k in ks]
             p.setPen(QPen(th.color('dim'), 1))
@@ -138,11 +150,12 @@ class KeyLanes(QWidget):
             for x, k in pts:
                 self._draw_key(p, th, x, y + r / 2, k[2], (self.box.bone, ch, k[0]) in self.sel)
         # the end of the animation, the frame shown
+        bottom = r * (len(chans) + 1)
         p.setPen(QPen(th.color('text'), 1, Qt.DashLine))
-        p.drawLine(int(self._x(L)), r, int(self._x(L)), r * 4)
+        p.drawLine(int(self._x(L)), r, int(self._x(L)), bottom)
         x = self._x(self.box.cursor())
         p.setPen(QPen(th.color('select'), 2))
-        p.drawLine(int(x), 0, int(x), r * 4)
+        p.drawLine(int(x), 0, int(x), bottom)
         p.end()
 
     def _draw_key(self, p, th, x, y, ease, on):
@@ -239,7 +252,7 @@ class KeyLanes(QWidget):
             self.box.jump(1)
         elif k == Qt.Key_A and m & Qt.ControlModifier:
             a = self.anim
-            self.sel = {(self.box.bone, ch, kk[0]) for ch in KF.CHANNELS for kk in KF.keys(a, self.box.bone, ch)} \
+            self.sel = {(self.box.bone, ch, kk[0]) for ch in self.channels() for kk in KF.keys(a, self.box.bone, ch)} \
                 if a else set()
             self.box.selection_changed()
             self.update()
@@ -254,13 +267,13 @@ class KeyLanes(QWidget):
                 b, ch, f = hit
                 k = next(kk for kk in KF.keys(a, b, ch) if kk[0] == f)
                 QToolTip.showText(e.globalPos(), '%s key of %s at frame %d: %s (%s); %s to the next key' % (
-                    KF.CHANNEL_TITLES[ch], b, f, ', '.join('%.3g' % v for v in k[1]), KF.UNITS[ch],
-                    KF.EASE_TITLES[k[2]]), self)
+                    KF.CHANNEL_TITLES.get(ch, ch), b, f, ', '.join('%.3g' % v for v in k[1]),
+                    KF.UNITS.get(ch, KF.UNITS['vis']), KF.EASE_TITLES[k[2]]), self)
             else:
                 ch = self._lane(e.pos().y())
                 QToolTip.showText(e.globalPos(), ('%s keys: click a key to select it (Ctrl: several), drag to move '
                                                   'it, double-click to add one; Del, Ctrl+C / Ctrl+V' %
-                                                  KF.CHANNEL_TITLES[ch]) if ch else
+                                                  KF.CHANNEL_TITLES.get(ch, ch)) if ch else
                                   'Click or drag to go to a frame', self)
             return True
         return super().event(e)
@@ -270,9 +283,11 @@ class KeyLanes(QWidget):
         ch = self._lane(pos.y())
         f = int(round(max(0, self._f(pos.x())) / self.box.snap())) * self.box.snap()
         if ch:
-            m.addAction('Add a %s key at frame %d' % (KF.CHANNEL_TITLES[ch].lower(), f),
+            m.addAction('Add a %s key at frame %d' % (KF.CHANNEL_TITLES.get(ch, ch).lower(), f),
                         lambda: self.box.add_key(ch, f))
-        m.addAction('Key position, rotation and scale here (K)', lambda: self.box.add_key('all'))
+        if self.box.bone != KF.VIS:
+            m.addAction('Key %s here (K)' % ', '.join(KF.CHANNEL_TITLES[c].lower() for c in self.channels()),
+                        lambda: self.box.add_key('all'))
         m.addSeparator()
         on = bool(self.sel)
         a = m.addAction('Delete the selected keys (Del)', self.box.delete_keys)
@@ -312,10 +327,12 @@ class KeyEditor(QWidget):
         f = Flow(self.head)
         self.bone_box = QComboBox()
         self.bone_box.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.bone_box.setToolTip('The bone whose keys the lanes show (an imported model has one)')
-        self.bone_box.setAccessibleName('Bone')
+        self.bone_box.setToolTip('What the lanes key: a bone (position, rotation, scale; an imported model has one), '
+                                 'a material (its colour gain and effect gain: red, green, blue, alpha) or the meshes\' '
+                                 'visibility (a lane per mesh)')
+        self.bone_box.setAccessibleName('Keys of')
         self.bone_box.currentIndexChanged.connect(self._bone)
-        f.addWidget(self._labelled('Bone', self.bone_box))
+        f.addWidget(self._labelled('Keys of', self.bone_box))
         self.length = QSpinBox()
         self.length.setRange(1, KF.MAX_FRAMES - 1)
         self.length.setKeyboardTracking(False)
@@ -328,12 +345,9 @@ class KeyEditor(QWidget):
         self.mode.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         for m in KF.MODES:
             self.mode.addItem(KF.MODE_TITLES[m], m)
-        it = self.mode.model().item(KF.MODES.index('once'))
-        it.setEnabled(False)
-        it.setToolTip('Not possible in game: ' + KF.ONCE_WHY)
         self.mode.setToolTip('Loop: from frame 0 to the length, again and again. Ping-pong: there and back (written '
-                             'into the frames: the game only loops). Once: not possible in game (it loops every '
-                             'stage animation)')
+                             'into the frames). Once: to the length, then it holds its last frame (in game: '
+                             'Sm4shCloneTool 2.8 turns the part\'s loop off, the game\'s own one-shot calls)')
         self.mode.setAccessibleName('Play mode')
         self.mode.activated.connect(self._mode)
         f.addWidget(self._labelled('Plays', self.mode))
@@ -345,6 +359,39 @@ class KeyEditor(QWidget):
         self.snap_box.setAccessibleName('Snap keys to')
         f.addWidget(self._labelled('Snap', self.snap_box))
         v.addWidget(self.head)
+        # (1.9) when it starts
+        self.start_row = QWidget()
+        f = Flow(self.start_row)
+        self.event = QComboBox()
+        self.event.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        for ev in KF.EVENTS:
+            self.event.addItem(KF.EVENT_TITLES[ev], ev)
+        self.event.setToolTip('When the animation starts in game (Sm4shCloneTool 2.8 on the stage clones): until then '
+                              'the part holds its first frame')
+        self.event.setAccessibleName('Starts')
+        self.event.activated.connect(self._event)
+        f.addWidget(self._labelled('Starts', self.event))
+        self.event_value = QDoubleSpinBox()
+        self.event_value.setDecimals(2)
+        self.event_value.setRange(0, 999999)
+        self.event_value.setKeyboardTracking(False)
+        self.event_value.setAccessibleName('Event value')
+        self.event_value.valueChanged.connect(self._event_value)
+        self.event_value_box = self._labelled('n', self.event_value)
+        f.addWidget(self.event_value_box)
+        self.preview = QSpinBox()
+        self.preview.setRange(0, KF.MAX_FRAMES)
+        self.preview.setKeyboardTracking(False)
+        self.preview.setToolTip('The frame the editor\'s playback starts it on (a fighter or a hazard the editor can\'t '
+                                'see); the game starts it when the event comes')
+        self.preview.setAccessibleName('Preview at frame')
+        self.preview.valueChanged.connect(self._preview)
+        self.preview_box = self._labelled('Preview at frame', self.preview)
+        f.addWidget(self.preview_box)
+        self.when = Wrap('')
+        self.when.setObjectName('hint')
+        f.addWidget(self.when)
+        v.addWidget(self.start_row)
         # the key buttons
         self.tools = QWidget()
         f = Flow(self.tools)
@@ -378,10 +425,11 @@ class KeyEditor(QWidget):
         h.setContentsMargins(0, 0, 0, 0)
         self.value_label = QLabel('Value')
         h.addWidget(self.value_label)
-        self.vx, self.vy, self.vz = (spin(-100000, 100000, 3, 1.0, 'the selected keys\' value, %s' % a) for a in 'xyz')
-        for k, s in enumerate((self.vx, self.vy, self.vz)):
+        self.vx, self.vy, self.vz, self.vw = (spin(-100000, 100000, 3, 1.0, 'the selected keys\' value, %s' % a)
+                                              for a in 'xyzw')
+        for k, s in enumerate((self.vx, self.vy, self.vz, self.vw)):
             s.valueChanged.connect(lambda val, k=k: self._value(k, val))
-        self.spins = Spins(self.vx, self.vy, self.vz)
+        self.spins = Spins(self.vx, self.vy, self.vz, self.vw)
         h.addWidget(self.spins, 1)
         v.addWidget(self.values)
         self.lanes = KeyLanes(self)
@@ -428,11 +476,32 @@ class KeyEditor(QWidget):
         return an.frames if an is not None else (KF.written_frames(self.anim()) if self.anim() else 1)
 
     def cursor(self):
-        """the key frame the viewport shows"""
+        """the key frame the viewport shows (the part's own clock: (1.9) its start, once)"""
         a = self.anim()
         if a is None:
             return 0
-        return key_frame_at(a, KF.written_frames(a), self.win.view.frame, self.win.view.loop)
+        from .. import events as EV
+        f, loop = EV.part_frame(self.win.ed.doc, self.part, self.win.view.frame, self.win.view.loop)
+        return key_frame_at(a, KF.written_frames(a), f, loop)
+
+    def channels(self):
+        """(1.9) the lanes of what is keyed: a bone's position / rotation / scale, a material's gains, the meshes"""
+        p = self.p()
+        if p is None or self.bone is None:
+            return list(KF.CHANNELS)
+        if self.bone == KF.VIS:
+            return KF.mesh_names(p)
+        if str(self.bone).startswith('mat:'):
+            return list(KF.MAT_CHANNELS)
+        return list(KF.CHANNELS)
+
+    def targets(self, p):
+        """[(target, title)]: the bones, the materials, the visibility"""
+        out = [(b.name, b.name) for b in p.bones()]
+        out += [(t, 'Material: %s' % lab) for t, lab, _sh in KF.material_targets(p)]
+        if KF.mesh_names(p):
+            out.append((KF.VIS, 'Visibility (meshes)'))
+        return out
 
     def refs(self):
         a = self.anim()
@@ -468,22 +537,46 @@ class KeyEditor(QWidget):
             else:
                 self.title.setText('Keys: %s' % p.name)
                 self.hint.setText('%d key(s), %d frames (%.2f s), %s. Plays in game as the part\'s animation '
-                                  '(animation/%s/%s, %d frames written). The collision under it moves with it.' % (
+                                  '(animation/%s/%s, %d frames written%s). The collision under it moves with it.' % (
                                       KF.count(a), a['length'], a['length'] / 60.0, KF.MODE_TITLES[a['mode']].lower(),
-                                      p.name, KF.omo_name(p), KF.written_frames(a)))
-                names = [b.name for b in p.bones()]
-                if self.bone_box.count() != len(names) or [self.bone_box.itemText(i) for i in
-                                                           range(self.bone_box.count())] != names:
+                                      p.name, KF.omo_name(p), KF.written_frames(a),
+                                      '; material keys: its model.mta' if KF.mat_keyed(a) else ''))
+                tg = self.targets(p)
+                names = [t for t, _ in tg]
+                if self.bone_box.count() != len(tg) or [self.bone_box.itemData(i) for i in
+                                                        range(self.bone_box.count())] != names:
                     self.bone_box.clear()
-                    for n in names:
-                        self.bone_box.addItem(n)
+                    for t, title in tg:
+                        self.bone_box.addItem(title, t)
                 if self.bone not in names:
                     keyed = KF.keyed_bones(a)
                     self.bone = next((n for n in names if n in keyed), names[0] if names else None)
                 self.bone_box.setCurrentIndex(max(0, names.index(self.bone)) if self.bone in names else 0)
                 self.length.setValue(a['length'])
                 self.mode.setCurrentIndex(KF.MODES.index(a['mode']))
-            for w in (self.head, self.tools, self.values, self.lanes):
+                st = KF.start(a)
+                self.event.setCurrentIndex(KF.EVENTS.index(st['event']))
+                self.event_value.setValue(st['value'])
+                ev = st['event']
+                self.event_value_box.setVisible(ev != 'start')
+                lab = self.event_value_box.findChild(QLabel)
+                if lab is not None:
+                    lab.setText({'time': 'Seconds', 'area': 'Area', 'platform': 'Platform', 'hazard': 'Code',
+                                 'anim': 'Animation'}.get(ev, 'Value'))
+                self.event_value.setDecimals(2 if ev == 'time' else 0)
+                self.event_value.setToolTip({
+                    'time': 'Seconds after the match\'s start (60 frames a second)',
+                    'area': 'The trigger area\'s number (Stage > Add gimmick > Trigger area: _tag_AREnnnn)',
+                    'platform': 'The trigger platform\'s number (a collision made a trigger platform: _tag_STPnnnn)',
+                    'hazard': 'The 1.8 hazard\'s code: kind x 10000 + number (1 falling platform landed on, 2 breaking '
+                              'platform broken, 3 damage shapes broken; a damage shape\'s trigger 4 x 10000 + n starts '
+                              'animation n)',
+                    'anim': 'The number of the animation whose end starts this one (it must play once)'}.get(ev, ''))
+                self.preview.setValue(st['preview'])
+                self.preview_box.setVisible(ev in ('area', 'platform', 'hazard'))
+                from .. import events as EV
+                self.when.setText('Animation %d. %s' % (a.get('number') or 0, EV.describe(self.win.ed.doc, p.name)))
+            for w in (self.head, self.tools, self.values, self.lanes, self.start_row):
                 w.setVisible(a is not None)
             self.animate_row.setVisible(p is not None and a is None)
             self.animate.setEnabled(p is not None and bool(p.files.get('model.nud')))
@@ -522,19 +615,29 @@ class KeyEditor(QWidget):
             self.buttons['paste'].setEnabled(bool(self.win.ed and self.win.ed.key_clip))
             self.ease.setEnabled(on)
             one = len(chans) == 1 and a is not None
-            for s in (self.vx, self.vy, self.vz):
-                s.setEnabled(one)
+            n = 3
+            if one:
+                ch0 = next(iter(chans))
+                n = 1 if self.bone == KF.VIS else KF.width(ch0)
+            elif str(self.bone).startswith('mat:'):
+                n = 4
+            elif self.bone == KF.VIS:
+                n = 1
+            for i, s in enumerate((self.vx, self.vy, self.vz, self.vw)):
+                s.setEnabled(one and i < n)
+                s.setVisible(i < n)
             if one:
                 ch = chans.pop()
                 b, _c, f = next(r for r in refs if r[1] == ch)
                 k = next(kk for kk in KF.keys(a, b, ch) if kk[0] == f)
-                self.value_label.setText('%s (%s)' % (KF.CHANNEL_TITLES[ch], KF.UNITS[ch]))
-                for s, val in zip((self.vx, self.vy, self.vz), k[1]):
+                self.value_label.setText('%s (%s)' % (KF.CHANNEL_TITLES.get(ch, ch), KF.UNITS.get(
+                    ch if b != KF.VIS else 'vis')))
+                for s, val in zip((self.vx, self.vy, self.vz, self.vw), k[1]):
                     s.setValue(val)
                 self.ease.setCurrentIndex(KF.EASES.index(k[2]))
             else:
                 self.value_label.setText('Value' if not refs else 'Value (keys of one channel)')
-                for s in (self.vx, self.vy, self.vz):
+                for s in (self.vx, self.vy, self.vz, self.vw):
                     s.setValue(0)
             self.values.setToolTip('Select keys of one channel (position, rotation or scale) to type their value'
                                    if not one else 'The selected keys\' value (each field changes that axis of every '
@@ -569,9 +672,17 @@ class KeyEditor(QWidget):
             self.win.log('animate %s with keys first (the Animate with keys button)' % p.name)
             return
         f = self.cursor() if frame is None else frame
-        self._run(lambda: self.win.ed.add_key(p.name, self.bone, ch, f))
-        chans = KF.CHANNELS if ch == 'all' else (ch,)
-        self.lanes.sel = {(self.bone, c, int(round(f))) for c in chans}
+        if ch == 'all' and self.bone == KF.VIS:
+            self.win.log('a visibility key is of one mesh: double-click its lane')
+            return
+        f = int(round(f))
+        if self.bone == KF.VIS:                          # a mesh's key: the other state than it has there
+            cur = KF.value(a, KF.VIS, ch, f)[0]
+            self._run(lambda: self.win.ed.add_key(p.name, self.bone, ch, f, 0.0 if cur >= 0.5 else 1.0))
+        else:
+            self._run(lambda: self.win.ed.add_key(p.name, self.bone, ch, f))
+        chans = self.channels() if ch == 'all' else (ch,)
+        self.lanes.sel = {(self.bone, c, f) for c in chans}
         self.refresh()
 
     def delete_keys(self):
@@ -625,18 +736,36 @@ class KeyEditor(QWidget):
         a = self.anim()
         if self._busy or a is None:
             return
-        if m == 'once':
-            self.win.log('Once: ' + KF.ONCE_WHY)
-            self.refresh()
-            return
         if m != a['mode']:
             self._run(lambda: self.win.ed.set_animation(self.part, mode=m))
+        self.refresh()
+
+    def _event(self, _i):
+        ev = self.event.currentData()
+        a = self.anim()
+        if self._busy or a is None or ev == KF.start(a)['event']:
+            return
+        self._run(lambda: self.win.ed.set_start(self.part, event=ev))
+        self.refresh()
+
+    def _event_value(self, val):
+        a = self.anim()
+        if self._busy or a is None or val == KF.start(a)['value']:
+            return
+        self._run(lambda: self.win.ed.set_start(self.part, value=val))
+        self.refresh()
+
+    def _preview(self, val):
+        a = self.anim()
+        if self._busy or a is None or val == KF.start(a)['preview']:
+            return
+        self._run(lambda: self.win.ed.set_start(self.part, preview=val))
         self.refresh()
 
     def _bone(self, _i):
         if self._busy:
             return
-        self.bone = self.bone_box.currentText() or None
+        self.bone = self.bone_box.currentData() or None
         self.lanes.sel = set()
         self.refresh()
 

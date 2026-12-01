@@ -361,6 +361,45 @@ def run(w, a):
                 shot('31_barrel_cannon')
         except Exception as e:                               # a project without Kongo Jungle 64: no barrel shot
             log.append('1.8 hazards shot: %s' % e)
+        try:                                                 # (1.9) animations on events, material keys, master
+            from .. import keyframes as KF
+            part = next((n for n in ('stc_Ring_neon_new_set', 'stc_o_BG_clouds_set') if n in ed.doc.parts), None)
+            if part:
+                nm = ed.animate_part(part, length=90)
+                ed.add_key(nm, None, 'pos', 0, (0, 0, 0))
+                ed.add_key(nm, None, 'pos', 90, (0, 30, 0), 'inout')
+                ed.set_animation(nm, mode='once')
+                ed.add_trigger_area(0, 60)
+                ed.set_start(nm, 'area', 1, preview=60)
+                ed.select(('part', nm))
+                w.refresh_selection()
+                w.bottom.setCurrentIndex(2)                  # the Timeline tab
+                w.view.seek(100)
+                pump(300)
+                shot('32_anim_events')
+                t = KF.material_targets(ed.doc.parts[nm])
+                if t:
+                    ed.add_key(nm, t[0][0], 'final', 0, (1, 1, 1, 1))
+                    ed.add_key(nm, t[0][0], 'final', 45, (1, 0.3, 0.2, 1), 'inout')
+                    ed.add_key(nm, t[0][0], 'eff', 70, (1, 1, 1, 0.4), 'step')
+                    w.keys.bone = t[0][0]
+                    w.keys.refresh()
+                    w.keys.lanes.sel = {(t[0][0], 'final', 45)}
+                    w.keys.selection_changed()
+                    pump(200)
+                    shot('33_material_keys')
+            if w.project is not None and w.project.exe:
+                w.show_master()
+                w.master_page.exe.setText(w.project.exe)
+                w.master_page.scan()
+                w.master_page.wait()
+                w.resizeDocks([w.bottom_dock], [560], Qt.Vertical)     # the bottom panel taller for the picture
+                pump(400)
+                shot('34_master_packs')
+                w.bottom.setCurrentIndex(0)
+                w.default_docks()
+        except Exception as e:                               # noqa: BLE001
+            log.append('1.9 shots: %s' % e)
         w.toggle_view()
     w.default_docks()
     # the layout at the usual screen sizes

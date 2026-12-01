@@ -48,7 +48,7 @@ hr_brl: lis r12, 0x%(brl_hi)04X
         ori r12, r12, 0x%(fal_lo)04X
         cmplw r0, r12
         beq faller
-        blr
+        b an_rect                       # (2.8) area sensors
 
 hz_point:                               # (general point, stage): damage shapes that hurt / take hits
         lwz r0, 0x%(etag4)X(r3)
@@ -60,7 +60,7 @@ hz_point:                               # (general point, stage): damage shapes 
         ori r12, r12, 0x%(hit_lo)04X
         cmplw r0, r12
         beq hitter
-        blr
+        b an_point                      # (2.8) animations, platform sensors
 
 g_set:                                  # (element, stage) -> the general point with its 12-character tag, or 0
         stwu r1, -0x30(r1)
@@ -766,7 +766,7 @@ tg_d:   divwu r4, r29, r6               # its number's four digits: '0001'
         cmpwi r30, 2
         beq tg_f
         cmpwi r30, 3
-        bne tg_out
+        bne tg_an                       # (2.8) 4: an animation
         li r0, 0x%(points)X
         stw r0, 0x14(r1)
         lis r4, 0x%(hit_hi)04X
@@ -776,7 +776,7 @@ tg_f:   mr r5, r28
         bl g_next
         cmpwi r3, 0
         beq tg_out
-        li r0, 1
+        li r0, 2                        # (2.8) 2: set off (a falling platform drops at once; the others test non-0)
         stb r0, 0x%(st_flag)X(r3)
 tg_out: lmw r27, 0x2C(r1)
         lwz r0, 0x44(r1)
@@ -830,7 +830,7 @@ tk_b:   lis r12, 0x%(brk_hi)04X           # (only the kinds that set the magic)
         lis r12, 0x%(hit_hi)04X
         ori r12, r12, 0x%(hit_lo)04X
         cmplw r0, r12
-        bne tk_l
+        bne an_tk                       # (2.8) animations
 tk_bk:  bl t_brk
         b tk_l
 tk_nl:  cmpwi r29, 0x%(points)X
@@ -962,16 +962,16 @@ tb_out: lmw r26, 0x28(r1)
         addi r1, r1, 0x40
         blr
 
-t_fal:                                  # (element, stage, f1 frame rate): a falling platform, as Mario Maker's donut
-        stwu r1, -0x60(r1)              # block (0x0248B000): landed on -> its delay (shaking) -> falls faster and
-        mflr r0                         # faster, carrying who stands on it -> at y -200 (0x1006451C) its grounds off
-        stw r0, 0x64(r1)                # and its model hidden -> back after its frames. The rectangle's values,
-        stmw r27, 0x4C(r1)              # read at the setup, then hold its rest: the first ground's y (+0xF0), the
-        mr r31, r3                      # model's place (+0xF4..)
-        mr r30, r4
-        stfs f1, 0x10(r1)
-        lwz r29, 0x%(st_obj)X(r31)
-        lwz r28, 0x%(st_set)X(r31)
+t_fal:                                  # (element, stage, f1 frame rate): (2.8) a falling platform as Mario Maker's
+        stwu r1, -0x70(r1)              # donut block's update 0x0248B000 does it, with the donut's own values
+        mflr r0                         # (MarioMaker_f_stdat.bin, stage +0x1140: stage_gimmicks.DONUT): stood on,
+        stw r0, 0x74(r1)                # it counts its delay (x, 60) and shakes; then a pause (shake x 0.5) and it
+        stmw r27, 0x5C(r1)              # falls: a t^2 / 2 to its top speed (z, 1.0), then the top speed a frame;
+        mr r31, r3                      # gone at y -200 (0x1006451C), back after y frames. The rectangle's values,
+        mr r30, r4                      # read at the setup, then hold its rest: the first ground's y (+0xF0), the
+        stfs f1, 0x10(r1)               # model's place (+0xF4..). +0x30: time stood / pause / fall time / return,
+        lwz r29, 0x%(st_obj)X(r31)      # +0x34 shake left, +0x3C stood since the last frame (2: set off), +0x3D
+        lwz r28, 0x%(st_set)X(r31)      # stood the frame before, +0x3E its rest read
         bl g_name
         mr r4, r3
         mr r3, r30
@@ -979,122 +979,125 @@ t_fal:                                  # (element, stage, f1 frame rate): a fal
         mr r27, r3                      # its model, or 0
         li r0, 0
         stw r0, 0x14(r1)                # 0.0 at 0x14
-        lbz r0, 0x%(st_state)X(r31)
+        stw r0, 0x24(r1)                # how far it fell (0x24)
+        lbz r0, 0x3E(r31)
         cmpwi r0, 0
-        beq tf_idle
-        cmpwi r0, 1
-        beq tf_shake
-        cmpwi r0, 2
-        beq tf_fall
-        cmpwi r0, 3
-        beq tf_gone
-        b tf_out
-tf_idle: lbz r0, 0x%(st_flag)X(r31)
-        cmpwi r0, 0
-        beq tf_out
-        %(f30)s
-        mr r3, r28
-        li r4, 0
-        bl g_val                        # x: its delay (frames)
-        stfs f1, 0x%(st_t)X(r31)
-        cmpwi r27, 0
-        beq tf_i1
-        lwz r0, 0xD0(r27)               # the model's place (0x031592A4's +0xD0..+0xD8)
+        bne tf_go
+        li r0, 1
+        stb r0, 0x3E(r31)
+        li r0, 0
+        stw r0, 0x%(st_v)X(r31)
+        lwz r3, 4(r29)                  # its rest: its first ground's y, its model's place (0x031592A4's +0xD0..)
+        lwz r4, 8(r29)
+        cmplw r3, r4
+        bge tf_r1
+        lwz r3, 0(r3)
+        lwz r0, 8(r3)
+        stw r0, 0x%(ev)X(r31)
+tf_r1:  cmpwi r27, 0
+        beq tf_go
+        lwz r0, 0xD0(r27)
         stw r0, 0x%(ev4)X(r31)
         lwz r0, 0xD4(r27)
         stw r0, 0x%(ev8)X(r31)
         lwz r0, 0xD8(r27)
         stw r0, 0x%(ev12)X(r31)
-tf_i1:  li r0, 1
-        stb r0, 0x%(st_state)X(r31)
+tf_go:  lbz r0, 0x%(st_state)X(r31)
+        cmpwi r0, 0
+        beq tf_wait
+        cmpwi r0, 1
+        beq tf_pause
+        cmpwi r0, 2
+        beq tf_fall
+        cmpwi r0, 3
+        beq tf_gone
         b tf_out
-tf_shake: lfs f12, 0x%(st_t)X(r31)
+tf_wait: lbz r5, 0x%(st_flag)X(r31)     # stood on since the last frame (its grounds' callback; 2: set off)
+        lbz r6, 0x%(st_flag1)X(r31)
+        li r0, 0
+        stb r0, 0x%(st_flag)X(r31)      # cleared each frame, as the donut's +0x38 (0x0248B5A4)
+        stb r5, 0x%(st_flag1)X(r31)
+        cmpwi r5, 0
+        beq tf_shk
+        cmpwi r5, 2
+        beq tf_drop
+        cmpwi r6, 0                     # a fresh landing: it shakes (0x0248B118)
+        bne tf_w1
+        %(dshake_f0)s
+        stfs f0, 0x%(st_v)X(r31)
+tf_w1:  lfs f0, 0x%(st_t)X(r31)         # its delay, counted while it is stood on (0x0248B0B8)
+        lfs f12, 0x10(r1)
+        fadds f0, f0, f12
+        stfs f0, 0x%(st_t)X(r31)
+        stfs f0, 0x18(r1)
+        %(ddelay_f1)s
+        mr r3, r28
+        li r4, 0
+        bl g_val                        # x: the delay (the donut's 60)
+        lfs f0, 0x18(r1)
+        fcmpu cr0, f0, f1
+        blt tf_shk
+tf_drop: li r0, 1                       # its end: shaking again, a pause of the shake x 0.5 (0x0248B0CC)
+        stb r0, 0x%(st_state)X(r31)
+        %(dshake_f0)s
+        stfs f0, 0x%(st_v)X(r31)
+        %(dpause_f0)s
+        stfs f0, 0x%(st_t)X(r31)
+        b tf_shk
+tf_pause: lfs f12, 0x%(st_t)X(r31)      # the pause (0x0248B14C)
         lfs f0, 0x10(r1)
         fsubs f12, f12, f0
         stfs f12, 0x%(st_t)X(r31)
-        lbz r5, 0x%(st_flag1)X(r31)     # a shake: +-0.5 in x every other frame
-        xori r5, r5, 1
-        stb r5, 0x%(st_flag1)X(r31)
-        %(half_f0b)s
-        cmpwi r5, 0
-        bne tf_s1
-        fneg f0, f0
-tf_s1:  lfs f12, 0x%(st_t)X(r31)
-        lfs f13, 0x14(r1)
-        fcmpu cr0, f12, f13
-        bgt tf_s2
-        lfs f0, 0x14(r1)                # the delay's end: at rest, then falling
+        lfs f0, 0x14(r1)
+        fcmpu cr0, f12, f0
+        bgt tf_shk
         li r0, 2
         stb r0, 0x%(st_state)X(r31)
         li r0, 0
-        stw r0, 0x%(st_t)X(r31)         # its speed
-        stw r0, 0x%(st_v)X(r31)         # how far it fell
-        lwz r3, 4(r29)                  # its first ground's y
-        lwz r4, 8(r29)
-        cmplw r3, r4
-        bge tf_s2
-        lwz r3, 0(r3)
-        lwz r0, 8(r3)
-        stw r0, 0x%(ev)X(r31)
-tf_s2:  cmpwi r27, 0
-        beq tf_out
-        lfs f1, 0x%(ev4)X(r31)
-        fadds f1, f1, f0
-        lfs f2, 0x%(ev8)X(r31)
-        lfs f3, 0x%(ev12)X(r31)
-        mr r3, r27
-        bl 0x%(model_pos)08X
-        b tf_out
-tf_fall: lfs f0, 0x10(r1)
-        %(accel_f12)s
-        fmuls f12, f12, f0
-        lfs f1, 0x%(st_t)X(r31)
-        fadds f1, f1, f12               # speed + 0.1 a frame
-        stfs f1, 0x18(r1)
-        %(f3)s
+        stw r0, 0x%(st_t)X(r31)
+        b tf_shk
+tf_fall: lfs f12, 0x%(st_t)X(r31)       # falling (0x0248B1D4): t += rate; a t^2 / 2 while t < top / a, then
+        lfs f0, 0x10(r1)                # a T^2 / 2 + (t - T) top
+        fadds f12, f12, f0
+        stfs f12, 0x%(st_t)X(r31)
+        %(dtop_f1)s
         mr r3, r28
         li r4, 2
-        bl g_val                        # z: its top speed
-        lfs f0, 0x18(r1)
-        fcmpu cr0, f0, f1
-        ble tf_f1
-        fmr f0, f1
-tf_f1:  stfs f0, 0x%(st_t)X(r31)
-        lfs f12, 0x10(r1)
-        fmuls f0, f0, f12
-        lfs f12, 0x%(st_v)X(r31)
-        fadds f12, f12, f0
-        stfs f12, 0x%(st_v)X(r31)
+        bl g_val                        # z: its top speed (the donut's 1.0)
+        %(daccel_f13)s
+        fdivs f2, f1, f13
+        lfs f12, 0x%(st_t)X(r31)
+        fcmpu cr0, f12, f2
+        bgt tf_f2
+        fmuls f3, f13, f12
+        fmuls f3, f3, f12
+        b tf_f3
+tf_f2:  fmuls f3, f13, f2
+        fmuls f3, f3, f2
+        fsubs f4, f12, f2
+        fmuls f4, f4, f1
+        fadds f3, f3, f4
+        fadds f3, f3, f4
+tf_f3:  %(half_f4)s
+        fmuls f3, f3, f4
+        stfs f3, 0x24(r1)               # how far it fell
         lfs f13, 0x%(ev)X(r31)
-        fsubs f13, f13, f12             # where its first ground goes
+        fsubs f13, f13, f3              # where its first ground goes
         stfs f13, 0x1C(r1)
         lwz r3, 4(r29)
         lwz r4, 8(r29)
         cmplw r3, r4
-        bge tf_f2
+        bge tf_f4
         lwz r3, 0(r3)
         lfs f0, 8(r3)
         fsubs f1, f13, f0
         mr r3, r29
         bl g_move
-tf_f2:  cmpwi r27, 0
-        beq tf_f3
-        lfs f1, 0x%(ev4)X(r31)
-        lfs f2, 0x%(ev8)X(r31)
-        lfs f0, 0x%(st_v)X(r31)
-        fsubs f2, f2, f0
-        lfs f3, 0x%(ev12)X(r31)
-        mr r3, r27
-        bl 0x%(model_pos)08X
-tf_f3:  lfs f13, 0x1C(r1)
+tf_f4:  lfs f13, 0x1C(r1)
         %(fm200)s
         fcmpu cr0, f13, f0
-        ble tf_off
-        lfs f12, 0x%(st_v)X(r31)
-        %(f400)s
-        fcmpu cr0, f12, f0
-        blt tf_out
-tf_off: mr r3, r29                      # gone: grounds off, model hidden and back at its place
+        bgt tf_shk
+        mr r3, r29                      # gone: grounds off, model hidden and back at its place
         li r4, 1
         bl 0x%(onoff)08X
         mr r3, r27
@@ -1145,10 +1148,49 @@ tf_g1:  mr r3, r29
         li r0, 0
         stb r0, 0x%(st_state)X(r31)
         stb r0, 0x%(st_flag)X(r31)
-tf_out: lmw r27, 0x4C(r1)
-        lwz r0, 0x64(r1)
+        stb r0, 0x%(st_flag1)X(r31)
+        stw r0, 0x%(st_t)X(r31)
+        stw r0, 0x%(st_v)X(r31)
+        b tf_out
+tf_shk: cmpwi r27, 0                    # the model: at its place less the fall, shaken in x (0x0248B404: while
+        beq tf_out                      # the shake lasts, sin(2 pi fmod(shake - left, period) / period) x
+        lfs f1, 0x%(ev4)X(r31)          # amplitude / 2)
+        stfs f1, 0x18(r1)
+        lfs f12, 0x%(st_v)X(r31)
+        lfs f0, 0x14(r1)
+        fcmpu cr0, f12, f0
+        ble tf_s9
+        lfs f0, 0x10(r1)
+        fsubs f12, f12, f0
+        lfs f0, 0x14(r1)
+        fcmpu cr0, f12, f0
+        bgt tf_s1
+        fmr f12, f0
+tf_s1:  stfs f12, 0x%(st_v)X(r31)
+        ble tf_s9
+        %(dshake_f1)s
+        fsubs f1, f1, f12               # its time shaking
+        %(dperiod_f2)s
+        bl 0x%(fmod)08X
+        %(dphase_f0)s
+        fmuls f1, f1, f0
+        bl 0x%(sin)08X
+        %(damp_f0)s
+        fmuls f1, f1, f0
+        lfs f0, 0x18(r1)
+        fadds f1, f0, f1
+        stfs f1, 0x18(r1)
+tf_s9:  lfs f1, 0x18(r1)
+        lfs f2, 0x%(ev8)X(r31)
+        lfs f0, 0x24(r1)
+        fsubs f2, f2, f0
+        lfs f3, 0x%(ev12)X(r31)
+        mr r3, r27
+        bl 0x%(model_pos)08X
+tf_out: lmw r27, 0x5C(r1)
+        lwz r0, 0x74(r1)
         mtlr r0
-        addi r1, r1, 0x60
+        addi r1, r1, 0x70
         blr
 '''
 
@@ -1160,6 +1202,15 @@ def params(d):
              f240=fimm('f1', 240.0, 0x160), fmanual=fimm('f1', 36000.0, 0x164),
              f30=fimm('f1', 30.0, 0x18), accel_f12=fimm('f12', 0.1, 0x18), f3=fimm('f1', 3.0, 0x1C),
              fm200=fimm('f0', -200.0, 0x20), f400=fimm('f0', 400.0, 0x20), f300=fimm('f1', 300.0, 0x18))
+    # (2.8) Mario Maker's donut block's own values (stage_gimmicks.DONUT: MarioMaker_f_stdat.bin, read in the game's code)
+    import math
+    from .stage_gimmicks import DONUT as DN
+    d.update(ddelay_f1=fimm('f1', DN['delay'], 0x20), dshake_f0=fimm('f0', DN['shake'], 0x20),
+             dshake_f1=fimm('f1', DN['shake'], 0x20), dpause_f0=fimm('f0', DN['shake'] * 0.5, 0x20),
+             dtop_f1=fimm('f1', DN['topspeed'], 0x20), daccel_f13=fimm('f13', DN['accel'], 0x20),
+             half_f4=fimm('f4', 0.5, 0x20), dperiod_f2=fimm('f2', DN['period'], 0x20),
+             dphase_f0=fimm('f0', 2.0 * math.pi / DN['period'], 0x20), damp_f0=fimm('f0', DN['amplitude'] * 0.5, 0x20),
+             fmod=0x04ADE768, sin=0x033724E0)
     # the barrel's suffixes and Kongo Jungle 64's data (0x5C bytes at r1 + 0x10 -> barrel +0xA0..+0xFB)
     sfx = []
     for off, ws in ((0x80, (0x5F696E5F, 0x73657400)), (0x88, (0x5F736574, 0)), (0x90, (0x5F6D6F76, 0x655F7365,

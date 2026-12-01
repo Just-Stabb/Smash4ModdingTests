@@ -4,7 +4,9 @@ follows, and the bones' world matrices at an animation frame. gl.py uploads and 
 
 How the files are read for display (Smash Forge's conventions for NUD / VBN, checked on the game's stages):
 - a mesh bound to a bone (bind 8) is drawn in that bone's space (its world matrix from model.vbn's rest pose, or the
-  folder's .omo at the current frame); an unbound mesh (bind 0) is in the stage's space;
+  folder's .omo at the current frame); an unbound mesh (bind 0) is in the stage's space; (1.9) a rigged mesh (bind 4,
+  its vertices weighted to up to four bones, in the model's space at the skeleton's rest) is skinned: each vertex
+  moved by the sum of its bones' (world at the frame x inverse world at rest), weighted (skinned());
 - vertex colours: 127 = 1.0; a material's texture: its first texture's id in the folder's model.nut;
 - blending: source 1 / 5 = source alpha, destination 1 = one minus source alpha, 2 = one (additive); the alpha test
   (516 / 518) against the material's reference; culling 1029 = back faces;
@@ -47,6 +49,7 @@ class Batch:
         self.mesh_index, self.bone, self.verts, self.idx, self.tex, self.state = mesh_index, bone, verts, idx, tex, \
             state
         self.name = name
+        self.skin = None            # (1.9) (bone indices [n, 4], weights [n, 4]) of a rigged polygon, or None
         self.anim = None            # the material's MTA entry (see mta_entries), or None
         self.vis = None             # the mesh's MTA visibility track (frames, [(frame, state)]), or None
 
@@ -190,12 +193,18 @@ class PartModel:
             self.error = 'model.nud: %s' % e
             return
         tids = part.texture_ids()
+        try:
+            skins = FM.nud_skin(part.files['model.nud']) if self.bones else {}
+        except Exception:           # noqa: BLE001
+            skins = {}
+        self.skin_cache = {}
+        self._inv_rest = None
         curves, vis = mta_entries(part.files['model.mta'], tids) if part.files.get('model.mta') else ({}, {})
         self.mta_frames = max([e['frames'] for e in curves.values()] + [v[0] for v in vis.values()] + [0])
         self.lightset = part.lightset or 0
         for mi, m in enumerate(meshes):
             bone = m.bone if m.bind in (8, 4) and 0 <= m.bone < max(1, len(self.bones)) and self.bones else -1
-            for p in m.polygons:
+            for pi, p in enumerate(m.polygons):
                 pos = p.pos if p.pos is not None else getattr(p, 'rpos', None)
                 if pos is None or not len(pos):
                     continue
@@ -216,6 +225,11 @@ class PartModel:
                 mat = p.materials[0] if p.materials else None
                 tex = mat.textures[0]['hash'] if mat and mat.textures else None
                 b = Batch(mi, bone, v, idx.astype(np.uint32), tex, MatState(mat), m.name)
+                sk = skins.get((mi, pi))
+                if sk is not None and len(sk[0]) == n and bone < 0:
+                    ids, w = sk
+                    w = np.where(ids < len(self.bones), w, 0.0)
+                    b.skin = (np.minimum(ids, len(self.bones) - 1), w)
                 b.mat = mat                                         # (1.7) for the game view (shading.py)
                 b.uvs = [np.asarray(u, np.float32) for u in p.uvs]
                 h = material_hash(mat)
@@ -233,6 +247,35 @@ class PartModel:
             return []
         f = motion_frame(frame, self.anim.frames, loop) if self.anim is not None else 0
         return FM.bone_worlds(self.bones, self.anim, f)
+
+    def skinned(self, b, mats, key=None):
+        """(1.9) a rigged batch's (positions, normals) [n, 3] float32 with its bones' world matrices mats (the
+        frame's): each vertex moved by sum_k w_k (W_k x inverse rest W_k); key: a cache key for that frame"""
+        hit = self.skin_cache.get(id(b))
+        if key is not None and hit is not None and hit[0] == key:
+            return hit[1]
+        if self._inv_rest is None:
+            self._inv_rest = np.array([np.linalg.inv(w) for w in FM.bone_worlds(self.bones)])
+        k = np.array([mats[i] if i < len(mats) else np.eye(4) for i in range(len(self.bones))]) @ self._inv_rest
+        ids, w = b.skin
+        m = np.einsum('nk,nkij->nij', w, k[ids])
+        p = b.verts[:, 0:3].astype(np.float64)
+        n = b.verts[:, 3:6].astype(np.float64)
+        pos = np.einsum('nij,nj->ni', m[:, :3, :3], p) + m[:, :3, 3]
+        nrm = np.einsum('nij,nj->ni', m[:, :3, :3], n)
+        ln = np.linalg.norm(nrm, axis=1, keepdims=True)
+        nrm = np.where(ln > 1e-9, nrm / np.maximum(ln, 1e-9), n)
+        out = (pos.astype(np.float32), nrm.astype(np.float32))
+        if key is not None:
+            self.skin_cache[id(b)] = (key, out)
+        return out
+
+    def skinned_verts(self, b, mats, key=None):
+        """(1.9) the batch's vertex array (STRIDE floats a vertex) skinned"""
+        pos, nrm = self.skinned(b, mats, key)
+        v = b.verts.copy()
+        v[:, 0:3], v[:, 3:6] = pos, nrm
+        return v
 
     def bounds(self, frame=0):
         """(min, max) of its vertices as drawn at the frame"""

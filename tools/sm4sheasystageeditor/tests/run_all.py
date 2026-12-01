@@ -50,6 +50,13 @@ What it checks (results in WORK/results.txt):
      the light-angle convention and fog colours as the game's code, the fog maths, the effects' files (locator, .ptcl,
      particles), the GPU programs against the reference maths, pictures of the stages (day / night, fog, effects; more
      stage folders from SM4SHEASYSTAGEEDITOR_RENDER_STAGES).
+  R. (1.8) Sm4shCloneTool 2.7's hazards (hazard_checks.py).
+  S. (1.9) motion, part 3 (motion19_checks.py, motion19_gui_test.py): once, events, material / visibility keys, trigger
+     areas and platforms, the per-part clock; in game with Sm4shCloneTool 2.8 (its stage_anim_test.py machine on the
+     build); the falling platform's donut values (VPARAM's MarioMaker_f_stdat.bin).
+  T. (1.9) the Master & packs tab (motion19_gui_test.py, master_gui_test.py: scan, export, merge).
+  U. (1.9) rigged meshes skinned (motion19_checks.py on the CPU, render_gl_test.py on the GPU).
+  V. (1.9) parts whose place only the stage's code knows (Smashville's guests): flagged, hidden, warned (placement.py).
 """
 import copy
 import hashlib
@@ -591,6 +598,8 @@ def project_checks(work, vstages, vparam, vui, exe):
         if os.path.isdir(os.path.join(vstages, 'melee', '64Jungle')) else None
     import hazard_checks as HC                           # (1.7) the clone gets hazards: P checks them in game below
     HC.add_hazards(ed)
+    import motion19_checks as MC19                       # (1.9) the clone gets animations on events: S in game below
+    names19 = MC19.add_motion19(ed)
     want_files = doc.to_files(rename=('BattleField_f', 'EditedField'))
     spec = proj.save_as_clone(doc, 'EditedField', 'Edited Field', 2, None, bool(exe))
     folder = proj.clone_folder('EditedField')
@@ -618,6 +627,7 @@ def project_checks(work, vstages, vparam, vui, exe):
             MC.motion_checks(check, doc, rpx, folder, work)
         HC.hazard_game_checks(check, doc, rpx, folder)   # (1.7) P. the hazards in game
         HC.hazard18_game_checks(check, rpx, folder)      # (1.8) R. Sm4shCloneTool 2.7's hazards in game
+        MC19.motion19_game_checks(check, rpx, folder, names19)   # (1.9) S. Sm4shCloneTool 2.8's animations in game
     # reopen
     proj = PJ.Project(out, log=logs.append)
     doc2 = proj.open_clone('EditedField')
@@ -667,6 +677,8 @@ def project_checks(work, vstages, vparam, vui, exe):
           spec2['cosmetic'], ([s['name'] for s in reg['stages']], ST.StageDoc.load(proj.clone_folder('EditedField2'))
                               .lvd.write() == doc4.lvd.write()), (['EditedField', 'EditedField2'], True))
     open(os.path.join(work, 'project_log.txt'), 'w').write('\n'.join(map(str, logs)))
+    if exe:                                # (1.9) T. the Master & packs tab with the project's build
+        MC19.master_gui(check, work, out, data, exe)
     shutil.rmtree(out)                     # disk space: the project's two clones and executable
     return out, data
 
@@ -871,6 +883,12 @@ def main():
     import hazard_checks as HC                           # (1.7) P. hazards in game (the editor's side)
     HC.hazard_checks(check, work, bf)
     HC.hazard18_checks(check, work, bf, jungle)         # (1.8) R. Sm4shCloneTool 2.7's hazards (the editor's side)
+    import motion19_checks as MC19                       # (1.9) S. motion part 3, U. skinning (the editor's side)
+    MC19.motion19_checks(check, work, bf, vparam)
+    MC19.placement_checks(check, work, bf, [stages[n] for n in ('64Jungle', 'DxYorster') if n in stages] +
+                          [x for x in os.environ.get('SM4SHEASYSTAGEEDITOR_RENDER_STAGES', '').split(os.pathsep)
+                           if x and os.path.isdir(x)])
+    MC19.motion19_gui(check, work, data, exe)
     import render_checks as RC                           # (1.7) Q. the game view
     RC.render_checks(check, work, stages, shots)
     if shots:

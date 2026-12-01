@@ -319,6 +319,8 @@ class Renderer:
         self.prog['tex'].value = 0
         opaque, blended = [], []
         eye = cam.eye() if not cam.side else np.array([cam.target[0], cam.target[1], 5000.0])
+        from . import events as EV
+        sched = EV.schedule(doc)                     # (1.9) each keyed part's own clock (once, events)
         for name, part in doc.parts.items():
             if visible is not None and name not in visible:
                 continue
@@ -328,15 +330,21 @@ class Renderer:
             if ent is None:
                 continue
             _k, pm, objs = ent
-            mats = pm.bone_matrices(frame, loop)
+            pf, pl = EV.part_frame(doc, name, frame, loop, sched)
+            mats = pm.bone_matrices(pf, pl)
             extra = (preview or {}).get(name)
             ls = lights.light_set(part.lightset or 0, frame, loop) if lights is not None else None
             ls = ls or self.DEFAULT_LIGHT
             for vao, vbo, ibo, b in objs:
                 m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
+                if b.skin is not None and mats:                      # (1.9) a rigged mesh: skinned at the frame
+                    key = (pf, pl, pm.anim_key)
+                    if getattr(b, 'gl_skin', None) != key:
+                        vbo.write(pm.skinned_verts(b, mats, key).astype('f4').tobytes())
+                        b.gl_skin = key
                 if extra is not None:
                     m = extra @ m
-                item = (name, vao, b, m, ls, b.at(frame, loop))
+                item = (name, vao, b, m, ls, b.at(pf, pl))
                 if b.state.blend:
                     c = b.verts[:, :3].mean(0)
                     wc = m[:3, :3] @ c + m[:3, 3]
@@ -400,6 +408,8 @@ class Renderer:
         p = self.pick_prog
         p['mvp'].write(cam.matrix(w, h).T.astype('f4').tobytes())
         names = list(doc.parts)
+        from . import events as EV
+        sched = EV.schedule(doc)
         for k, name in enumerate(names):
             part = doc.parts[name]
             if visible is not None and name not in visible:
@@ -410,7 +420,7 @@ class Renderer:
             if not ent:
                 continue
             _k, pm, objs = ent
-            mats = pm.bone_matrices(frame)
+            mats = pm.bone_matrices(*EV.part_frame(doc, name, frame, True, sched))
             idv = k + 1
             p['pick'].value = ((idv & 255) / 255.0, ((idv >> 8) & 255) / 255.0, 0.0, 1.0)
             if 'uvx' in p:

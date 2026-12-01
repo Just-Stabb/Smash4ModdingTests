@@ -9,5 +9,7 @@ game's code and data to where a console's loader puts them, and the patched cros
 words (2.4); on its stage clones, collision bound to a part follows the part's animated bone in game, carrying who
 stands on it (2.5); on its stage clones, the stage file's ladders, springs and water are made in game with the game's own
 gimmick objects, and spikes / lava / frostbite floors hurt with the attack the file sets (2.6); its conveyors, wind,
-barrel cannons, damage shapes and breaking / falling platforms work in game (2.7)."""
-VERSION = "2.7.0"
+barrel cannons, damage shapes and breaking / falling platforms work in game (2.7); its parts' animations play once or start on an
+event (a time, a fighter touching an area or landing on a platform, a hazard, another animation's end), and its falling
+platforms fall as Mario Maker's donut blocks do (2.8)."""
+VERSION = "2.8.0"

@@ -178,6 +178,46 @@ def pictures(out, folders):
                 doc.name, f, Ld.kind, st['batches'], lum(img)), (st['batches'] > 0, lum(img) > 5), (True, True))
 
 
+def skin_pictures(out, folders):
+    """U. (1.9) a rigged part (meshes weighted to several bones) skinned in both views: drawn moving with its bones
+    (its picture at frame 0 and at a later frame differ), where 1.8 drew it in its rest pose"""
+    from PIL import Image
+    from sm4sheasystageeditor import formats as FM
+    from sm4sheasystageeditor import gl as G
+    from sm4sheasystageeditor import glgame as GG
+    from sm4sheasystageeditor import lighting
+    from sm4sheasystageeditor import render as RD
+    from sm4sheasystageeditor import stage as ST
+    W, H = 480, 360
+    for folder in folders:
+        doc = ST.StageDoc.load(folder)
+        rig = [n for n, p in doc.parts.items() if p.files.get('model.nud') and p.animation() is not None
+               and p.bones() and FM.nud_skin(p.files['model.nud'])]
+        if not rig:
+            continue
+        name = sorted(rig, key=lambda n: doc.parts[n].animation().frames)[0]
+        pm = RD.PartModel(doc.parts[name])
+        lo, hi = pm.bounds(0)
+        c = G.Camera()
+        c.target = (lo + hi) / 2
+        c.yaw, c.pitch, c.dist = 0.0, 8.0, float(np.linalg.norm(hi - lo)) * 1.6 + 10.0
+        L = lighting.Lights(doc.files)
+        f2 = max(1, pm.anim.frames // 4)
+        got = {}
+        for view, fn in (('game view', lambda f: GG.offscreen(doc, c, W, H, frame=f, lights=L, visible={name})[0]),
+                         ('simple view', lambda f: G.offscreen(doc, c, W, H, frame=f, lights=L, visible={name}))):
+            a, b = fn(0), fn(f2)
+            Image.fromarray(np.concatenate([a, b], 1)[:, :, :3]).save(
+                os.path.join(out, 'skinned_%s_%s.png' % (name, view.split()[0])))
+            d = np.abs(a[:, :, :3].astype(int) - b[:, :, :3].astype(int)).max(2)
+            got[view] = int((d > 24).sum())
+        check('U (1.9) %s: a rigged part (%d skinned polygons) drawn moving with its bones in the game view and the '
+              'simple view (pixels changed between frame 0 and %d: %s)' % (
+                  name, sum(1 for b in pm.batches if b.skin is not None), f2,
+                  ', '.join('%s %d' % kv for kv in got.items())), all(v > 150 for v in got.values()), True)
+        return
+
+
 def main():
     out = sys.argv[1]
     folders = sys.argv[2:]
@@ -190,6 +230,7 @@ def main():
     finally:
         ctx.release()
     pictures(out, folders)
+    skin_pictures(out, folders)
     print('%d checks, %d failed' % (len(RES), RES.count(False)))
     return 0 if all(RES) else 1
 

@@ -466,8 +466,8 @@ class Editor:
         collision (made a rigged collision link of its own when it isn't one: Sm4shCloneTool 2.7 turns a link's grounds
         off and on). A rectangle `_tag_BRK / FALnnnn_<LINK>` over it."""
         lv = self.doc.lvd
-        what = {'breaking': 'breaking platform', 'falling': 'falling platform'}[kind]
-        code = {'breaking': 'BRK', 'falling': 'FAL'}[kind]
+        what = {'breaking': 'breaking platform', 'falling': 'falling platform', 'trigger': GM.TRIGGER_PLATFORM}[kind]
+        code = {'breaking': 'BRK', 'falling': 'FAL', 'trigger': 'STP'}[kind]
         if target[0] == 'part':
             name = target[1]
             cols = [c for c in lv.collisions if C.rigged(c) and c.subname == name]
@@ -501,6 +501,10 @@ class Editor:
                 c.bone, c.unk3 = '', -1
                 SC.set_col_world(c, w)
             n = GM.next_number(lv, code)
+            if kind == 'trigger':                        # (1.9) a point: the link's grounds tell who lands
+                lv.points.append(GM.new_point('_tag_STP%04d_%s' % (n, name), (min(xs) + max(xs)) / 2.0, max(ys),
+                                              0.0, code='STP', n=n))
+                return 'gpt', len(lv.points) - 1
             lv.shapes.append(GM.new_hazard_18(what, n, min(xs), max(xs), min(ys) - 1.0, max(ys) + 1.0, name))
             return 'shape', len(lv.shapes) - 1
         sel = self.edit('make a %s' % what, go)
@@ -725,6 +729,11 @@ class Editor:
                     SC.unbind(c)             # its link would name a folder the stage no longer has
             p = self.doc.parts.pop(name)
             self.doc.scene.removed(self.doc, 'part:' + name)
+            lv = self.doc.lvd                    # (1.9) its play settings point goes with it
+            for i in reversed(range(len(lv.points))):
+                if GM.hazard('gpt', lv.points[i]) == GM.ANIM_SETTINGS and GM.hazard_name(lv.points[i]) == name:
+                    lv.points.pop(i)
+                    self.doc.scene.shifted('gpt', i)
             return p
         self.edit('delete part %s' % name, go)
         self.sel = None
@@ -825,11 +834,89 @@ class Editor:
 
     def _rebake(self, p):
         """the part's .omo written again from its keys (named after its folder; a part's other .omo replaced). No key:
-        no .omo (the part stays at rest)"""
+        no .omo (the part stays at rest). (1.9) Its material / visibility keys as its model.mta (none: the model.mta
+        goes once it was the keys'), and its play settings point `_tag_ANMnnnn_<folder>` (once, or a start other than
+        the match's) written / removed"""
         data = KF.bake(p.keys, p.bones())
         p.anims = {n: b for n, b in p.anims.items() if not n.lower().endswith('.omo')}
         if data is not None:
             p.anims[KF.omo_name(p)] = data
+        mta = KF.bake_mta(p.keys, p)
+        if mta is not None:
+            p.files['model.mta'] = mta
+            p.keys['mta'] = True
+        elif p.keys.get('mta'):
+            p.files.pop('model.mta', None)
+            p.keys.pop('mta', None)
+        self._anim_point(p)
+
+    def _anim_number(self, p):
+        a = p.keys
+        if not a.get('number'):
+            used = {q.keys.get('number') for q in self.doc.parts.values() if q.keyed and q is not p}
+            used |= {int(x.subname[8:12]) for x in self.doc.lvd.points if GM.tag_code(x) and
+                     GM.tag_code(x)[0] == 'ANM'}
+            n = 1
+            while n in used:
+                n += 1
+            a['number'] = n
+        return a['number']
+
+    def _anim_point(self, p):
+        """(1.9) the part's `_tag_ANMnnnn_<folder>` point as its keys say (x the event, y its value, z 1 once), or none
+        when it plays from the match's start and loops (as every part does in game)"""
+        lv = self.doc.lvd
+        n = self._anim_number(p)
+        mine = '_tag_ANM%04d' % n
+        keep = None
+        for i in reversed(range(len(lv.points))):
+            e = lv.points[i]
+            if e.subname[:12] == mine or (GM.hazard('gpt', e) == GM.ANIM_SETTINGS and GM.hazard_name(e) == p.name):
+                if keep is None and KF.needs_point(p.keys) and e.subname[:12] == mine:
+                    keep = e
+                    continue
+                lv.points.pop(i)
+                self.doc.scene.shifted('gpt', i)
+        if not KF.needs_point(p.keys):
+            return
+        st = KF.start(p.keys)
+        xyz = (float(KF.EVENT_CODES[st['event']]), float(st['value']), 1.0 if p.keys.get('mode') == 'once' else 0.0)
+        if keep is None:
+            keep = GM.new_point('%s_%s' % (mine, p.name), 0.0, 0.0, 0.0, code='ANM', n=n)
+            lv.points.append(keep)
+        keep.subname = '%s_%s' % (mine, p.name)
+        GM._with_xyz(keep, xyz)
+
+    def set_start(self, name, event=None, value=None, preview=None):
+        """(1.9) when the part's animation starts: event (keyframes.EVENTS: the match's start, after a time in seconds,
+        a fighter touching area n / landing on platform n, the 1.8 hazard of code n set off, animation n ended), its
+        value, and the frame the editor's preview starts it on for an event it can't see"""
+        if event is not None and event not in KF.EVENTS:
+            raise EditError('no event %r (%s)' % (event, ', '.join(KF.EVENTS)))
+
+        def fn(p, a):
+            st = KF.start(a)
+            if event is not None:
+                st['event'] = event
+            if value is not None:
+                v = float(value)
+                if not math.isfinite(v) or v < 0:
+                    raise EditError('the event\'s value: a number from 0')
+                st['value'] = v
+            if preview is not None:
+                st['preview'] = max(0, int(preview))
+            a['start'] = st
+        return self._key_edit('start of %s: %s' % (name, KF.EVENT_TITLES.get(event, 'value')), name, fn)
+
+    def add_trigger_area(self, x, y):
+        """(1.9) an area `_tag_AREnnnn_Area` around (x, y) whose touch starts the animations waiting for it"""
+        w, h = GM.HAZARD_SIZES[GM.TRIGGER_AREA]
+        lv = self.doc.lvd
+
+        def make():
+            n = GM.next_number(lv, 'ARE')
+            return GM.new_rect('_tag_ARE%04d_Area' % n, x - w / 2, x + w / 2, y - h / 2, y + h / 2, 'ARE', n)
+        return self._add_shape('add a trigger area', make)
 
     def animate_part(self, name, pivot=None, length=KF.DEFAULT_LENGTH, mode='loop'):
         """(1.5) a part made ready for keys, as the game's animated parts are: a dyr_ folder (renamed: stc_X -> dyr_X),
@@ -841,7 +928,7 @@ class Editor:
         if p.keyed:
             return name
         if mode not in KF.GAME_MODES:
-            raise EditError(KF.ONCE_WHY)
+            raise EditError('no play mode %r' % mode)
         if not p.files.get('model.nud'):
             raise EditError('%s has no model.nud' % name)
         if any(KF.needs_skeleton(p)):
@@ -861,6 +948,9 @@ class Editor:
                 self._rename(name, new)
                 done.append('its folder renamed %s (the game\'s animated parts are dyr_ folders)' % new)
             part.keys = KF.new(length, mode, piv)
+            if KF.unique_material_hashes(part):         # (1.9) each material its own (material keys)
+                done.append('its materials given their own hashes (for material keys)')
+            self._anim_number(part)
             sc = self.doc.scene
             bound = []
             for d in sc.descendants(self.doc, 'part:' + new):
@@ -888,8 +978,12 @@ class Editor:
         """(1.5) the part's keys and its .omo removed (it stays a dyr_ part with its skeleton, at rest)"""
         def go():
             p = self.keyed_part(name)
-            p.keys = None
             p.anims = {n: b for n, b in p.anims.items() if not n.lower().endswith('.omo')}
+            if p.keys.get('mta'):                            # (1.9) the keys' model.mta and play settings go too
+                p.files.pop('model.mta', None)
+            p.keys['mode'], p.keys['start'] = 'loop', {}
+            self._anim_point(p)
+            p.keys = None
         self.edit('stop animating %s' % name, go)
 
     def _key_edit(self, label, name, fn):
@@ -905,6 +999,12 @@ class Editor:
             raise EditError(str(e))
 
     def _bone(self, p, bone):
+        if bone == KF.VIS:                                   # (1.9) the meshes' visibility
+            return bone
+        if isinstance(bone, str) and bone.startswith('mat:'):    # (1.9) a material
+            if bone.upper().replace('MAT:', 'mat:') not in [t for t, _l, _s in KF.material_targets(p)]:
+                raise EditError('%s has no material %s' % (p.name, bone[4:]))
+            return 'mat:' + bone[4:].upper()
         bones = p.bones()
         if not bones:
             raise EditError('%s has no skeleton' % p.name)
@@ -914,16 +1014,30 @@ class Editor:
             raise EditError('%s has no bone %s' % (p.name, bone))
         return bone
 
+    def key_channels(self, name, target):
+        """(1.9) the channels (lanes) of a key target: a bone's position / rotation / scale, a material's colour /
+        effect gain, the meshes' visibility (a lane per mesh)"""
+        if target == KF.VIS:
+            return KF.mesh_names(self.part(name))
+        if isinstance(target, str) and target.startswith('mat:'):
+            return list(KF.MAT_CHANNELS)
+        return list(KF.CHANNELS)
+
     def add_key(self, name, bone=None, ch='all', frame=0, value=None, ease=None):
         """a key at a frame (one there replaced): ch a channel (pos / rot / scl) or 'all' (the three); value None: the
         animation's value there now (a key that keeps the motion as it is); ease None: the replaced key's, else
         linear"""
-        chans = KF.CHANNELS if ch == 'all' else (ch,)
         if value is not None and ch == 'all':
             raise EditError('one value for one channel')
 
         def fn(p, a):
             b = self._bone(p, bone)
+            chans = (self.key_channels(name, b) if ch == 'all' else (ch,))
+            if b == KF.VIS:
+                if ch == 'all':
+                    raise EditError('a visibility key is of one mesh')
+                if ch not in KF.mesh_names(p):
+                    raise EditError('%s has no mesh %s' % (p.name, ch))
             for c in chans:
                 old = next((k for k in KF.keys(a, b, c) if k[0] == int(round(frame))), None)
                 v = value if value is not None else KF.value(a, b, c, frame)
@@ -1004,7 +1118,8 @@ class Editor:
             names = [b.name for b in p.bones()]
             n = 0
             for b, c, off, v, e in clip:
-                tb = bone if bone is not None else (b if b in names else names[0])
+                tb = bone if bone is not None else (b if b in names or b == KF.VIS or str(b).startswith('mat:')
+                                                    else names[0])
                 f = int(round(frame)) + off
                 if 0 <= f <= a['length']:
                     KF.put(a, tb, c, f, v, e)
@@ -1013,10 +1128,10 @@ class Editor:
         return self._key_edit('paste %d key(s) at frame %d' % (len(clip), int(round(frame))), name, fn)
 
     def set_animation(self, name, length=None, mode=None):
-        """the animation's length (frames) and / or play mode (loop, ping-pong; 'once' isn't possible in game: refused
-        with the reason). Keys past a shorter length are dropped (undo brings them back)"""
+        """the animation's length (frames) and / or play mode (loop, ping-pong, (1.9) once: Sm4shCloneTool 2.8). Keys
+        past a shorter length are dropped (undo brings them back)"""
         if mode is not None and mode not in KF.GAME_MODES:
-            raise EditError(KF.ONCE_WHY if mode == 'once' else 'no play mode %r' % mode)
+            raise EditError('no play mode %r' % mode)
 
         def fn(p, a):
             m = mode or a['mode']
@@ -1025,7 +1140,7 @@ class Editor:
                 raise EditError('the length: 1 to %d frames (%s; the .omo holds %d frames)' % (
                     KF.max_length(m), KF.MODE_TITLES[m], KF.MAX_FRAMES))
             gone = 0
-            for chans in a['bones'].values():
+            for _t, chans in KF._all_stores(a):
                 for ks in chans.values():
                     gone += sum(1 for k in ks if k[0] > n)
                     ks[:] = [k for k in ks if k[0] <= n]
@@ -1172,6 +1287,12 @@ class Editor:
             if p.files.get('model.xmb') is None:
                 out.append(C.Issue('warning', 'part %s has no model.xmb (the game may not draw it)' % p.name,
                                    ('part', p.name)))
+        from . import placement as PL                # (1.9) parts whose place only the stage's code knows
+        for n, why in PL.code_placed(self.doc).items():
+            out.append(C.Issue('warning', 'part %s: its place in game can\'t be resolved from the files (%s); the '
+                               'editor hides it by default; on a stage clone the game draws it in its rest pose at its '
+                               'skeleton\'s rest place (the origin): delete it, or animate it with keys' % (n, why),
+                               ('part', n)))
         for p in self.doc.parts.values():          # (1.5) keyed parts
             if not p.keyed:
                 continue

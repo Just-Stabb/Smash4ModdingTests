@@ -6,8 +6,8 @@
   the pivot, its meshes on that bone (bind 8, as the game's animated parts: Kongo Jungle 64's platforms), drawn where
   it was, its collision under it bound (moves in game); Sm4shCommand's loaders open the part;
 - key editing: add (a channel / all three, the value there now), set a value / an axis / the easing, move (whole frames,
-  kept inside the length), delete, copy / paste, the length (keys past it dropped), the play mode (once refused: the
-  game loops), every edit one undo step, all undone = the stage's files byte for byte as before, all redone = after;
+  kept inside the length), delete, copy / paste, the length (keys past it dropped), the play mode ((1.9) once
+  accepted), every edit one undo step, all undone = the stage's files byte for byte as before, all redone = after;
 - the .omo written: what the game's reader takes (header 1.3, node layout, track types), frame count L + 1 (last =
   first: the game's loop is frame count - 1), ping-pong 2L + 1 (there and back); read back frame by frame with the
   editor's reader (omo.py + the skeleton) against the keys themselves, and with Sm4shCommand's own reader (its Hitbox
@@ -144,8 +144,9 @@ def edit_checks(check, doc, ed, name):
         once = 'accepted'
     except E.EditError as e:
         once = str(e)
-    check('N the play mode "once" refused: the game loops every stage animation (%s)' % once[:60],
-          'loops every stage part' in once, True)
+    check('N (1.9) the play mode "once" accepted (Sm4shCloneTool 2.8 plays it once on the stage clones)', once,
+          'accepted')
+    ed.set_animation(name, mode='loop')
     had = KF.all_frames(p.keys)
     ed.set_animation(name, length=80)
     check('N a shorter length (80): the keys past it dropped (%s), the others kept' % [f for f in had if f > 80],

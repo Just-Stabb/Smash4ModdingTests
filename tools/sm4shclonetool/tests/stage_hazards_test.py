@@ -406,22 +406,45 @@ def main():
     check('the game\'s contact pass (0x02D5953C) with an object whose byte +0x14C is 1: its callback told event 1: '
           'nothing (Mario Maker\'s 0x0248AC34 tests 0)', landed(1), 0)
     check('the contact pass with an object whose byte +0x14C is 0 (landed): the platform\'s flag', landed(0), 1)
+    def stood():
+        """(2.8) a frame stood on: the ground's callback as its contact pass calls it (+0x48(event 0, +0x4C)), the
+        contact pass itself having been run above"""
+        ev = m.alloc(0x20)
+        m.call(m.w(hnd + 0x48), ev, m.w(hnd + 0x4C))
     y0 = m.fl(hnd + 8)
     m.rec['model_pos'][:] = []
-    m.update(st, 11)
-    check('the delay (the frame it is landed on, then x 10 frames): still at rest, shaking its model +-0.5 in x '
-          '(0x031592A4), back at its place and falling (state 2) at its end',
-          (round(m.fl(hnd + 8), 3), sorted({x[1][0] for x in m.rec['model_pos'][:-1]}), m.rec['model_pos'][-1][1],
-           m.w(e_fal + G.ST) & 0xFF), (round(y0, 3), [0.5, 1.5], [1.0, 2.0, 3.0], 2))
-    ys = []
-    for _ in range(40):
+    m.update(st)                        # (2.8) the donut block's own steps (0x0248B000, stage_gimmicks.DONUT)
+    t1 = (round(m.fl(e_fal + G.ST_T), 3), m.w(e_fal + G.ST) & 0xFF)
+    m.update(st, 5)
+    t2 = (round(m.fl(e_fal + G.ST_T), 3), m.w(e_fal + G.ST) & 0xFF)
+    xs = [x[1][0] for x in m.rec['model_pos']]
+    check('(2.8) stood on: its delay counted while it is stood on only (1 frame, then 5 frames without: still 1), '
+          'shaking from the landing as the donut does (x 1 + sin(2 pi t / 4) x 0.25: 1.25, 1, 0.75, 1 ...)',
+          (t1, t2, [round(x, 3) for x in xs[:4]]), ((1.0, 0), (1.0, 0), [1.25, 1.0, 0.75, 1.0]))
+    for _ in range(9):
+        stood()
         m.update(st)
-        ys.append(round(m.fl(hnd + 8), 3))
-    sp = [round(ys[i] - ys[i + 1], 3) for i in range(len(ys) - 1)]
-    check('falling: faster and faster (0.1 a frame) up to its top speed (z 3), its ground carried down (the handle\'s '
-          'y), its line still on', (sp[0], sp[10], max(sp), on(g_hf)), (0.2, 1.2, 3.0, 1))
+    s1 = (m.w(e_fal + G.ST) & 0xFF, round(m.fl(e_fal + G.ST_T), 3), round(m.fl(e_fal + G.ST_V), 3))
+    m.update(st, 10)
+    check('(2.8) its delay (x 10) stood out: a pause of the shake x 0.5 (10 frames, shaking again: 19 left), then it '
+          'falls (state 2), its ground still at rest', (s1, m.w(e_fal + G.ST) & 0xFF, round(m.fl(hnd + 8), 3)),
+          ((1, 10.0, 19.0), 2, round(y0, 3)))
+    ys = []
+    for _ in range(70):
+        m.update(st)
+        ys.append(m.fl(hnd + 8))
+    a, top = G.DONUT['accel'], 3.0
+    T = top / a
+
+    def fell(t):
+        return a * t * t / 2 if t <= T else a * T * T / 2 + (t - T) * top
+    worst = max(abs((y0 - ys[t - 1]) - fell(t)) for t in range(1, 71))
+    check('(2.8) falling as the donut (0x0248B1D4): a t^2 / 2 (a %g, its own) up to its top speed (z 3: t = 60), then 3 '
+          'a frame; its ground carried down (the handle\'s y), its line still on; the model with it'
+          % a, (worst < 2e-3, round(y0 - ys[9], 3), on(g_hf), round(m.rec['model_pos'][-1][1][1], 2)),
+          (True, round(fell(10), 3), 1, round(2.0 - fell(70), 2)))
     k = 0
-    while m.w(e_fal + G.ST) & 0xFF == 2 and k < 200:
+    while m.w(e_fal + G.ST) & 0xFF == 2 and k < 300:
         m.update(st)
         k += 1
     check('gone below y -200 (Mario Maker\'s 0x1006451C): grounds off, model hidden and back at its place, back in 60 '
@@ -431,6 +454,15 @@ def main():
     check('after 60 frames: back at rest (y as before), grounds on, model shown, waiting again',
           (round(m.fl(hnd + 8), 3), on(g_hf), (m.w(mf + 0x118) >> 19) & 1, m.w(e_fal + G.ST) & 0xFF,
            m.mu.mem_read(e_fal + G.ST_FLAG, 1)[0]), (round(y0, 3), 1, 1, 0, 0))
+    vparam = sys.argv[2] if len(sys.argv) > 2 else os.environ.get('S4CT_VPARAM', '')
+    stdat = os.path.join(vparam, 'stage', 'MarioMaker_f_stdat.bin') if vparam else ''
+    if stdat and os.path.exists(stdat):
+        got = G.donut_from_stdat(open(stdat, 'rb').read())
+        check('(2.8) the donut\'s values are Mario Maker\'s own: param/stage/MarioMaker_f_stdat.bin\'s values %s (the '
+              'stage\'s param block +4 x index, read by the game\'s deserializer 0x02477314)'
+              % ', '.join('%d' % i for i in sorted(G.DONUT_INDEX.values())), got, G.DONUT)
+    else:
+        print('skip (2.8) the donut\'s values against MarioMaker_f_stdat.bin: no param folder given (argument 2)')
 
     # ---- vanilla kinds and kinds past the tool's: nothing made, nothing ticked
     for kind in (0x15, 0x7F, first + 2 * n):

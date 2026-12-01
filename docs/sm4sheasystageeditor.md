@@ -30,7 +30,9 @@ tools/sm4sheasystageeditor/
                                editor only), binding a collision to a part the game's way and back
     grid.py                    (1.3) the grid's lines for a camera (level of detail, 3D fading and clipping)
     keyframes.py               (1.5) keys on a part's bones: the data, easing, values, the .omo written (bake), making
-                               a part animatable (dyr_ folder, one-bone skeleton, meshes on it), the game's loop
+                               a part animatable (dyr_ folder, one-bone skeleton, meshes on it), the game's loop;
+                               (1.9) once, material / visibility keys (the model.mta: bake_mta), the start event
+    events.py                  (1.9) each keyed part's clock: when it starts (an event, its preview), once
     gimmicks.py                (1.6) the lvd's gimmick sections (damage shapes, general shapes / points, enemy
                                generators read): what the game does with each, geometry and handles, the game's
                                naming, the checks, the damage floors
@@ -40,7 +42,8 @@ tools/sm4sheasystageeditor/
     shading.py, glgame.py,     the game view: the stage shaders' maths (from shader/texas_cross.nsh), its GPU programs,
     stagefx.py                 HDR picture and glare; the stage's always-on particle effects (locator, .ptcl, particles)
     gui/                       the window: app, mainwindow, viewport (+ overlay), panels, scenetree (1.3), keys (1.5:
-                               the key editor in the Timeline tab), dialogs, theme, icons, shots
+                               the key editor in the Timeline tab), dialogs, theme, icons, shots, (1.9) masterpacks
+                               (the Master & packs tab: Sm4shCloneTool 2.2's master scan, pack export and merge)
   tests/                       run_all.py, model_writers.py, sm4shcommand_check.cs, package_clean_test.py (repository)
   make_package.py              the standalone zip (the editor + clonetool/: Sm4shCloneTool's package, vendor, Aroma plugin)
 ```
@@ -279,7 +282,8 @@ pack's `sm4shclonetool_pack.json` carry the registry; the executable's marker no
 `renumber` (the patch's words are unchanged); a project can be exported as a patch pack (`pack.export`) and merged
 (`merge.merge`), its stage clones' folders (the editor's edits included) being the pack's own files: made again at the
 new cosmetic id / stage kinds with the edited bytes put back (`docs/sm4shclonetool.md`, "2.2: master executable and
-patch packs"). The master / packs panel is in Sm4shCloneTool's window only (Phase 4: the editor shows it too).
+patch packs"). The master / packs panel is in Sm4shCloneTool's window only (Phase 4: the editor shows it too; done in
+1.9: "Master & packs (1.9)").
 
 ## The scene tree and the grid (1.3)
 
@@ -908,3 +912,134 @@ barrel's event 0xA (the fighter's event code), held (message 9) and launched (me
 joints: not run, the models' drawing stood in for), the hurt / hit gimmicks' hit detection (the gimmick module's
 virtuals and the battle object system stood in for), the landing event byte 0 being a fighter's (`+0x14C`), a
 platform's model place `+0xD0` (`0x031592A4`) moving a copied part as expected.
+
+
+## Motion, part 3 (1.9, on Sm4shCloneTool 2.8)
+
+Animations that play once or start on an event, and material colour / visibility keys (`keyframes.py`, `events.py`,
+`Editor.set_start / add_trigger_area / make_platform('trigger')`, `gui/keys.py`), played in game by Sm4shCloneTool 2.8
+(`stage_anim_asm.py`, docs/sm4shclonetool.md "2.8"). All of it read in the game's code (v288) and run on it in unicorn.
+
+### The game's model calls (one-shot, held, started)
+
+- The model's loop: `0x03158A2C` turns it on for every stage model (1.5's trace); `0x03159458(model)` off (player
+  `+0x36` 0 via `0x033091C4`, model `+0xFC` 0). The materials' (the draw model at `+0xDC`): `0x03159364` (`+0xFD` 0,
+  `0x032FFD90` / `0x032FFD80` / `0x032FFD60` on every material animation).
+- The stop at the end: `0x0315949C` sets `+0x118` 0x04000000; the model's update `0x03158E24` (from `0x031591DC`, the
+  stage's per-model update) advances the bones (`0x03308ED0`: without the loop the frame isn't wrapped), poses them
+  (`0x03158D40`) and, with 0x04000000 and the loop off, sets `+0x118` 0x80000000 when `0x03158D94` says it ended (the
+  frame `0x0330A84C` >= the count - 1 `0x0330A858`); 0x80000000 set, the update skips the model (its first test). The
+  materials: `0x031593D8(model, index)` sets 0x08000000 and `+0x110`; their update `0x03159094` stops them
+  (`0x03159060`: 0x40000000, speed 0) when `0x03158FB0` says the animation index ended (`0x032FFD50` / `0x032FFD68`).
+- Frame and play: `0x031593FC(model, pose, f1)` sets the bones' frame (`0x0330A5F8`) and poses them (r4 1:
+  `0x033091B0`, `0x03309C64`); `0x0315871C(model, 1, f1)` sets every material animation's frame (`0x032FFDD4`,
+  `0x032FFD58`); `0x031592B4` clears 0x40000000 (the materials play).
+- Kongo Jungle 64's barrel does exactly this with its one-shot model (`+0x1FC`): set-up `0x023EEA78` - `0x023EEABC`
+  (`0x031593D8(m, 0)`, `0x0315949C`, `0x03159364`, `0x03159458`, `0x03159060`, `+0x118 |= 0x80000000`), firing
+  `0x023EE8B0` - `0x023EE950` (`0x0315871C(m, 1, 0.0)`, `0x031593FC(m, 1, 0.0)`, `0x031592B4`, bit 31 cleared).
+  Sm4shCloneTool 2.8 makes the same calls (the barrel's 0x031595F8 / 0x03159628 pair, its material "frozen" flag, isn't
+  needed).
+
+### Events
+
+| event | in game (2.8) | the editor's preview |
+|---|---|---|
+| the match's start | the part as every part plays (no point; once: the point with z 1) | frame 0 at the timeline's 0 |
+| after a time | counted with the frame rate in the point's state (+0x30) | seconds x 60 |
+| a fighter touches area n | `_tag_AREnnnn` rectangle: a GconArea with water data whose "on" short is 0, as Port Town Aero Dive's machines (`0x02560BE4` - `0x02560C24`; they then read who touches them, `0x02560914`); its gimmick module's contact list (`+0x1FC` count, `+0x208` 0x18-byte entries, filled by `0x031369A0`) through `0x03128B08` and `0x03128C0C` (a fighter's entry through the fighter manager `0x02E4F668`, -1 for an item) | the preview frame typed |
+| a fighter lands on platform n | `_tag_STPnnnn_<link>` point: the donut block's landing callback on the link's grounds (1.8's `fl_cb`), its flag | the preview frame |
+| a 1.8 hazard is set off (code kind x 10000 + n) | that hazard's state non-0 (a falling platform landed on: shaking; a breaking platform / damage shape broken) or its trigger flag; a damage shape's trigger 4 x 10000 + n starts animation n directly | the preview frame |
+| another animation ends | its state 3 (ended: a once animation stopped by the game) | its start + its length (a looping one never ends) |
+
+Each animation starts once a match. Its point (`_tag_ANMnnnn_<folder>`, written by the editor from the keys: `start`
+`{event, value, preview}`, `mode`, `number`) holds its state as 2.7's hazards': `+0x28` the magic and state (1 waiting,
+2 playing, 3 ended), `+0x2C` the model, `+0x30` the time waited, `+0x3C` its trigger flag.
+
+### Material and visibility keys
+
+Written as the part's `model.mta` (`KF.bake_mta`, the vendored MTA4 writer): the frames of its `.omo` (L + 1; ping-pong
+2L + 1), the second header word 9 (Battlefield's colour animations: `stc_moon__set`, `dyr_n1_sunset_set`, 7201 frames
+as its `.omo`s), a material entry per keyed material (its NU_materialHash; the props NU_finalColorGain /
+NU_effColorGain, every frame's value), a visibility entry per keyed mesh (its state's changes). The game plays a model's
+MTA with its draw model (`0x03159094`: its speed set each frame, `0x032FF670`), on its own clock from the model's load,
+as the bones'; 2.8 sets both clocks together. Materials are matched by NU_materialHash: Animate with keys gives every
+material whose hash is 0 or shared its own (an import's are all 0; `KF.unique_material_hashes`, a CRC of the folder
+and the material's place, as a float's bits). As with bone keys, the first material key replaces the part's own
+model.mta (and removing the last removes the keys' model.mta). Which shaders read NU_finalColorGain is the game view's
+rule (unlit and glowing materials; effect models NU_effColorGain): a colour key on a lit material changes nothing in
+game, as it shows in the game view.
+
+### Once in the .omo
+
+The game stops a once animation at frame count - 1: an animation of length L is written as L + 1 frames whose last is
+the keys' value at L (a looping one's last is a copy of its first). The preview holds it there.
+
+### The editor's preview (events.py)
+
+`schedule(doc)` gives every keyed part's start on the timeline; `part_frame(doc, name, frame, loop)` its clock (0 before
+its start, the timeline's frame less the start after, not looped when once). gl.py, glgame.py, the viewport's bound
+collision and the key editor's cursor take each part's clock; the lighting, the effects and unkeyed parts keep the
+timeline's.
+
+### Falling platforms: the donut block's own values (2.8)
+
+`gimmicks.SETTINGS['falling platform']`'s defaults (delay 60, top speed 1.0), `DONUT_ACCEL` (0.05) and `DONUT_SHAKE`
+(20) are Mario Maker's donut block's, as Sm4shCloneTool 2.8's falling platform now uses them (read from
+`param/stage/MarioMaker_f_stdat.bin`, values 27-33, by the stage's deserializer: docs/sm4shclonetool.md "2.8").
+`falling_drop` / `falling_timeline` are its curve (stood on from frame 1: the delay, a pause of half the shake, then
+`a t^2 / 2` to the top speed and the top speed a frame, gone at y -200); the tests hold the executable to it frame by
+frame.
+
+### Tests
+
+`tests/motion19_checks.py` (S, U), `tests/motion19_gui_test.py` (S, T in the window), `tests/master_gui_test.py` (T
+with the project's build): see their docstrings. In game: the project's stage clone (a part once after 2 s with a
+colour key, one waiting for area 1, one for the first's end, a trigger platform, a falling platform) in Sm4shCloneTool's
+`stage_anim_test.py` / `stage_hazards_test.py` machines on the build's cross_f.rpx.
+
+### Not confirmed in game
+
+Run on the game's code in unicorn, not in a match: the model held and started (the bones' frame setter and pose and
+the draw model's material calls were stood in for: paired-single maths), the MTA's clock beside the bones' (its loop
+length: count or count - 1 frames), a fighter touching the area (the contact pass filling the gimmick module's list was
+stood in for; the pairing of a water area with a fighter's areas is Port Town Aero Dive's, read, not run), a fighter
+landing on the platform, the material hash matching an MTA entry (Smash Forge's rule; the game's own reader of model.mta
+wasn't traced to the material), the donut's shake as drawn.
+
+## Master & packs (1.9)
+
+`gui/masterpacks.py`: a tab of the bottom panel, beside Checks, Log and Timeline (File > Master & packs; a scroll area,
+so the window keeps its size on a small screen). It calls Sm4shCloneTool's own core
+(the package's `clonetool/`): `masterscan.scan / text / summary` (any executable with an Aroma `.patch`, an SD folder
+or a Cemu pack over it; the vanilla rpx for another tool's), `pack.export / read / text` (the open project), `merge.plan
+/ merge` (packs in priority order, "higher pack wins" on an edit clash), as Sm4shCloneTool 2.2's "Master & packs" tab;
+the runs on a worker thread, their reports through a signal; after a merge the project is opened again. "Use the
+project's executable" takes its build (`INSTALL_TO_code/cross_f.rpx`) when there is one. Tested by
+`tests/motion19_gui_test.py` (a scan, a check with no pack) and `tests/master_gui_test.py` (run_all's project: its
+build scanned, exported, refused into itself, merged into a new project).
+
+## Rigged meshes (1.9)
+
+A NUD polygon with bone data (vertex size's high nibble: 1 u32 ids + f32 weights, 2 u16 + f16, 4 u8 + u8 / 255; its
+positions and normals in the "add" buffer, model space at the skeleton's rest; the mesh bind 4, bone -1) is skinned
+(`formats.nud_skin`, `render.PartModel.skinned`): each vertex at sum_k w_k (W_k(frame) x inverse W_k(rest)) p, normals
+by the same 3 x 3, on the CPU, the vertex buffer written when the part's frame changes (gl.py and glgame.py, so both
+views). Gaur Plain's `dys_*` parts (the stage's rings and spring: 1-3 polygons, up to 12187 vertices, u8 weights) are
+the vanilla stages' rigged meshes the tests use.
+
+## Parts the stage's own code places (1.9)
+
+The user's report: on Smashville (stage/melee/XVillage) "all of the guests stack on the fighter layer at the origin".
+`placement.py`: a part is drawn where its files put it (its vertices, its model.vbn's rest and its own animation folder,
+its model.xmb's layer); a **skinned** part (meshes weighted to several bones) with **no animation of its own** has none
+of that: its stage's code shows, places and poses it. Smashville's guests (`dys_GUEST_..._set`) are posed from an
+animation folder no model has, `stage/melee/XVillage/animation/dys_common_set` (v288: the stage's table at
+`0x102FC65C`: that path, `dys_common_set`, the motions `_wait`, `_hear`, `_clap`, `_komari`, `_musu`, `_niko`, `_walk`,
+`_run`, `_sleep`, `_sit`, `_pose_wait`, `_Monban_wait`; the name joined with the guest's folder by `%s%s` at
+`0x025CFE68`, function `0x025CFDF4`; the balloons `dyr_BalloonA..C_set` and the joint name `ItemPoint_O_OBJ_O_HIR`
+are in its table at `0x102FC624`, not traced further). Where it puts each guest wasn't traced (the guest code's places come from its code and tables, not
+its files). The editor: such parts are hidden by default when a stage opens without a saved tree (both views draw the
+scene tree's visible parts), "stage code only" in the scene tree with the reason, a warning in the checks (a stage clone
+runs the generic stage, which draws every model folder: they would stand there in game; delete or key them). The
+stages at hand (Battlefield, Kongo Jungle 64, Yoshi's Island, Gaur Plain) have no such part; the test (V) builds one as
+Smashville's are. Not checked on Smashville's own files (not in the test data).

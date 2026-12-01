@@ -1524,3 +1524,58 @@ the tool's stage clones, each with the game's own objects and code (the trace: d
 - The Aroma plugin is unchanged but for its version (`v2.7.0`), the patch file format still 3.
 
 Not done: the radial wind (kind 3), the Great Cave Offensive's own wind code, enemies.
+
+
+## 2.8: stage animations' events, the donut block's values
+
+`sm4shclonetool/stage_anim_asm.py` (new, its code appended to stage_gimmicks' part after 2.7's) and 2.7's
+`stage_hazards_asm.py` (four words and its falling platform changed); `stage_gimmicks.py`'s docstring has the research,
+docs/sm4sheasystageeditor.md "Motion, part 3 (1.9)" the whole trace.
+
+- **Animations once / on an event** (`_tag_ANMnnnn_<folder>` points: x the event, y its value, z 1 once): at the setup
+  the part's model (`0x03141D2C`) gets Kongo Jungle 64's barrel's one-shot calls (`0x031593D8(m, 0)`, `0x0315949C`,
+  `0x03159364`, `0x03159458`) when it plays once, and is held when it waits (`0x03159060`, `+0x118 |= 0x80000000`: the
+  model's update `0x03158E24` skips it); each frame (2.7's tick, `0x02D1D0E8`) a waiting one is started when its event
+  comes (`0x0315871C(m, 1, 0.0)`, `0x031593FC(m, 1, 0.0)`, `0x031592B4`, bit 31 cleared), and a playing once one is
+  marked ended when the game's update stopped it (bit 31; a model without bones: its materials' bit 30). Events: a
+  time (its frames counted with the frame rate), an area (`_tag_ARE`: a GconArea with water data off, Port Town Aero
+  Dive's `0x02560BE4`; `0x03128B08` / `0x03128C0C`), a platform (`_tag_STP`: the falling platform's landing callback on
+  the link's grounds), a 1.8 hazard (its state non-0, or its trigger flag), another animation's end (its state 3).
+  g_trig's kind 4 (a damage shape's trigger `4 x 10000 + n`) sets an animation's flag; its flag value for a set-off
+  hazard is now 2 (a falling platform drops without its delay; the others test non-0).
+- **The part's room**: 2.8's code fits the 8 KB 2.7 gave the part (0x1FB0 bytes used): **no part moved**. 2.7's words
+  changed: `hz_rect`'s and `hz_point`'s last `blr` (-> `b an_rect` / `b an_point`), the tick's last `bne tk_l` (-> `bne
+  an_tk`), g_trig's `bne tg_out` (-> `bne tg_an`) and its flag (`li r0, 2`), and `t_fal` (the part's last function,
+  0xF0 bytes longer); every word before `t_fal` is 2.7's.
+- **The donut's values** (the falling platform's): Mario Maker's donut (`0x0247D214` -> `0x0248AF08` ->
+  `0x0248AC4C`) keeps a pointer to its param block at `+0x2C` (and as its `+0x4C` member's first word), the first word
+  of the struct 0x0248AF08 is called with: built at `0x0247EF48` from the course manager's `+0` (`0x0247F1A8`'s r5),
+  which Mario Maker's setup `0x02482310` sets to **stage `+0x1140`** (`0x02482500`). That block is filled at
+  `0x0248233C`: `0x030BCF84` names the resource `param/stage/MarioMaker_f_stdat.bin` (`0x10158FDC`), `0x02494CCC` reads
+  it with the reader at `+0x1344` (`0x033B4770`) whose deserializer (set at `0x02478318`) is `0x02477314`: its first
+  call `0x033B5500(stream, +0, 0x10063D3C)` takes a nibble format (low 2 bits the size: 0 byte, 1 half, 2 word, 3 skip;
+  high 2 bits the count - 1; 0xF the end): `EE EE EE EE EE EE FE` = 52 words, so the block's `+4i` is the file's value
+  i for i < 52. The donut's update `0x0248B000` reads `+0x6C` (value 27: the delay, 60, counted with the frame rate
+  only while stood on: the landing callback sets `+0x38`, cleared at the update's end, `0x0248B5A4`), `+0x70` (28: the
+  acceleration, 0.05), `+0x74` (29: the top speed, 1.0), `+0x78` (30: a distance after which an effect plays, 20),
+  `+0x7C` (31: the shake, 20 frames, started on a fresh landing and at the delay's end; the pause before the fall is
+  half of it), `+0x80` (32: the shake's period, 4) and `+0x84` (33: its amplitude, 0.5, halved: `0x0248B484`, x offset
+  `sin(2 pi fmod(20 - left, 4) / 4) x 0.25` with the game's `fmodf` `0x04ADE768` / `sinf` `0x033724E0`); the fall
+  (`0x0248B1D4`): `t` += the frame rate, `d = a t^2 / 2` for `t <= top / a`, else `a T^2 / 2 + (t - T) top`; gone at y
+  -200 (`0x1006451C`). The stage folder's `MarioMaker_f_stprm.bin` / `_Uki_stprm.bin` (78 values: the generic stage
+  parameters StageBase parses to `stage +0x2F4`, `0x03144018` -> `0x03155D60`; their values 27-31 are 5.01, 300, 2660,
+  2660, 15) and `MarioMaker_vadat.bin` (`stage +0x1368`, `0x023D4A60`) are not the source. 2.8's `t_fal` does the
+  donut's steps with these values as its defaults (`stage_gimmicks.DONUT`, `DONUT_INDEX`); the element's x (delay), y
+  (frames to come back: the donut's own return comes from another object, not traced) and z (top speed) override.
+- **Tests**: `tests/stage_anim_test.py` (17 checks; run_all on build 3, patchset_test on every relocated image): the
+  machine is stage_hazards_test's with the models' paired-single / draw-side primitives stood in for (the player's frame
+  setter `0x0330A5F8`, its pose, its advance `0x03308ED0` with the game's loop rule, the draw model's material
+  animation, the fighter manager's lookup `0x02E4F668`); the model calls, the model updates `0x031591DC` (and their
+  stop at the end `0x03158D94` / `0x03158FB0`), GconArea's contact readers, the ground contact pass and the stage update
+  run as the game's code. `tests/stage_hazards_test.py`'s falling platform now checks the donut's steps frame by frame
+  and, with run_all's param folder (its argument 2), `stage_gimmicks.donut_from_stdat` of `MarioMaker_f_stdat.bin`
+  against `DONUT` (skipped without it).
+- The Aroma plugin is unchanged but for its version (`v2.8.0`), the patch file format still 3.
+
+Not done: an animation started again by its event (each starts once a match), the area event for items, a donut's
+own return (Mario Maker's course object; 2.8 keeps the element's frames).
