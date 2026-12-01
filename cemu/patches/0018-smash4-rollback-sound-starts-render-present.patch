@@ -66,7 +66,7 @@ index 338b7d7..c029f65 100644
  			return; // dont wait if no flip is requested
  		__OSLockScheduler();
 diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
-index c53229a..8e75370 100644
+index c53229a..65660b4 100644
 --- a/src/Cafe/Smash4/Smash4Probe.cpp
 +++ b/src/Cafe/Smash4/Smash4Probe.cpp
 @@ -8,6 +8,8 @@
@@ -231,7 +231,7 @@ index c53229a..8e75370 100644
  	}
  
  	static void HLE_RbSndRelease(PPCInterpreter_t* h)
-@@ -5781,12 +5840,14 @@ namespace Smash4Probe
+@@ -5781,12 +5840,15 @@ namespace Smash4Probe
  		RunDisplaced(h, RB_SND_RELEASE, RB_SND_MFLR);
  	}
  
@@ -242,11 +242,12 @@ index c53229a..8e75370 100644
  		{
  			s_rbSndTaken.push_back({ s_rbSndTag, h->gpr[4] });
  			s_rbSt.sndTaken++;
-+			RbSndStartAttached(h->gpr[4]);           // 0018
++			if (h->spr.LR == RB_SND_CREATE_SITE[0] + 0x20 || h->spr.LR == RB_SND_CREATE_SITE[1] + 0x20)
++				RbSndStartAttached(h->gpr[4]);       // 0018: a start's own attach (bl at 0x03673950 / 0x03673A70)
  		}
  		RunDisplaced(h, RB_SND_ATTACH, RB_SND_MFLR);
  	}
-@@ -5825,6 +5886,204 @@ namespace Smash4Probe
+@@ -5825,6 +5887,204 @@ namespace Smash4Probe
  		RunDisplaced(h, RB_SND_VALID, RB_SND_MFLR);
  	}
  
@@ -451,7 +452,7 @@ index c53229a..8e75370 100644
  	static bool RbBegin(uint64 p0, uint64 K, bool corrected)
  	{
  		const uint64 P = K + 1;
-@@ -5869,7 +6128,9 @@ namespace Smash4Probe
+@@ -5869,7 +6129,9 @@ namespace Smash4Probe
  			RbCheckPrepare(p0, P);
  		const sint64 t1 = NowNs();
  		uint64 pages = 0;
@@ -461,7 +462,7 @@ index c53229a..8e75370 100644
  		const sint64 t2 = NowNs();
  		RbWatchNote("restored");
  		RbSndOnRestore(p0);                           // 0017: the sound references taken / dropped after the save point
-@@ -5928,6 +6189,7 @@ namespace Smash4Probe
+@@ -5928,6 +6190,7 @@ namespace Smash4Probe
  	{
  		const uint64 p0 = s_rbFromFrame, K = s_rbToFrame;
  		s_rbRerun = false;
@@ -469,7 +470,7 @@ index c53229a..8e75370 100644
  		// effects the previous run made that no re-run request matched (a misprediction's): killed
  		uint64 killed = 0;
  		if (s_rbKill && s_rbKillOk && !s_rbFxKillList.empty())
-@@ -6082,6 +6344,8 @@ namespace Smash4Probe
+@@ -6082,6 +6345,8 @@ namespace Smash4Probe
  			s_rbSt.rerunMaxFrameNs = std::max(s_rbSt.rerunMaxFrameNs, stepNs);
  			RbWatchNote(fmt::format("s{}", k));      // 0011: after the re-run step
  			RbFxEndRerunFrame(k);
@@ -478,7 +479,7 @@ index c53229a..8e75370 100644
  			if (s_rbCorrecting && RbHave(k))
  				RbRec(k).used = RbRec(k).truth;
  			RbSave(k + 1, false);
-@@ -6475,7 +6739,7 @@ namespace Smash4Probe
+@@ -6475,7 +6740,7 @@ namespace Smash4Probe
  			"re-runs {}, killed {}, re-run requests the same as the first run's (handle too) {}, different {}; windows {} ({} with a real difference); pad reads not in the record {}; live steps {:.3f} ms avg; re-run passes {:.3f} ms "
  			"avg; rollbacks {:.1f} ms avg from restore to check; GX2 command reservations by the logic thread in its step {}, outside it {}, by other "
  			"threads {}; display lists begun by the logic thread in its step {}, outside it {}; parks {} ({:.3f} ms avg, {:.3f} max), {} not idle in time, "
@@ -487,7 +488,7 @@ index c53229a..8e75370 100644
  			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
  			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
  			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
-@@ -6483,7 +6747,8 @@ namespace Smash4Probe
+@@ -6483,7 +6748,8 @@ namespace Smash4Probe
  			s.skipForeign, s.skipAttrib, s.gMismatch, s.byteDiffs, s.fxLive, s.fxReattached, s.fxMade, s.fxKilled, s.fxSame, s.fxDiff, s.windows, s.windowsDiffer, s.padMiss,
  			ms(s.liveStepNs, s.liveSteps), ms(s.rerunPassNs, s.rerunPasses), ms(s.rollbackWallNs, s.rollbacks), s.gx2Step, s.gx2Outside, s.gx2Other,
  			s.dlStep, s.dlOutside, s.parks, ms(s.parkNs, s.parks), s.parkMaxNs / 1e6, s.parkTimeouts, s.skipParked, s.parkedHeapOps, s.gx2rBad, s.sndHeld, s.sndApplied, s.sndDropped, s.sndTaken, s.sndUndone,
@@ -497,7 +498,7 @@ index c53229a..8e75370 100644
  		RbStats& a = s_rbStAll;
  		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
  		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
-@@ -6493,7 +6758,9 @@ namespace Smash4Probe
+@@ -6493,7 +6759,9 @@ namespace Smash4Probe
  		a.restoredPages += s.restoredPages; a.gMismatch += s.gMismatch; a.byteDiffs += s.byteDiffs; a.padMiss += s.padMiss;
  		a.fxSame += s.fxSame; a.fxDiff += s.fxDiff; a.parkedHeapOps += s.parkedHeapOps; a.gx2rBad += s.gx2rBad;
  		a.sndHeld += s.sndHeld; a.sndApplied += s.sndApplied; a.sndDropped += s.sndDropped; a.sndTaken += s.sndTaken; a.sndUndone += s.sndUndone;
@@ -508,7 +509,7 @@ index c53229a..8e75370 100644
  		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
  		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;
  		a.gx2Step += s.gx2Step; a.gx2Outside += s.gx2Outside; a.gx2Other += s.gx2Other; a.dlStep += s.dlStep; a.dlOutside += s.dlOutside;
-@@ -6551,6 +6818,10 @@ namespace Smash4Probe
+@@ -6551,6 +6819,10 @@ namespace Smash4Probe
  		s_rbSndTaken.clear();
  		s_rbSndTag = 0;
  		s_rbSndBadLogged = 0;
@@ -519,7 +520,7 @@ index c53229a..8e75370 100644
  		s_rbHuntPages.clear();
  		s_rbWatchRollbacks = 0;
  		s_rbWatchText.clear();
-@@ -6651,6 +6922,8 @@ namespace Smash4Probe
+@@ -6651,6 +6923,8 @@ namespace Smash4Probe
  		RbProgress();
  		s_rbFxIndex = 0;
  		s_rbFxPending = false;
@@ -528,7 +529,7 @@ index c53229a..8e75370 100644
  		if (s_rbAttrib)
  			Rb_AttribSwitch(s_logicThread);           // the logic thread's writes outside the step (the draw side, the loop)
  		if (RbHave(F))
-@@ -6779,11 +7052,16 @@ namespace Smash4Probe
+@@ -6779,11 +7053,16 @@ namespace Smash4Probe
  			s_rbHuntAt = v;
  		// 0013: the animation heap in the snapshot (CEMU_SMASH4_RB_ANIM=0 leaves it out); the traced step (0 turns it off)
  		s_rbAnimOn = !Setting("CEMU_SMASH4_RB_ANIM") || SettingOn("CEMU_SMASH4_RB_ANIM");
@@ -546,7 +547,7 @@ index c53229a..8e75370 100644
  		s_rbWatchWords.clear();
  		{
  			const char* wv = Setting("CEMU_SMASH4_RB_WATCH");
-@@ -6841,6 +7119,22 @@ namespace Smash4Probe
+@@ -6841,6 +7120,22 @@ namespace Smash4Probe
  			s_rbSndHooked = s_rbSndHooked && HookExact(RB_SND_ATTACH, RB_SND_MFLR, "rbSndAttach", "rollback: a sound handle's attach");
  			s_rbSndHooked = s_rbSndHooked && HookExact(RB_SND_VALID, RB_SND_MFLR, "rbSndValid", "rollback: a sound handle's check");
  		}
@@ -569,7 +570,7 @@ index c53229a..8e75370 100644
  		Log("[rb] sound handles (0017): {}", !s_rbSndOn ? "off (CEMU_SMASH4_RB_SOUND=0)" : s_rbSndHooked ? "releases held back, attaches undone by a restore, stale handles reported finished"
  			: "the sound handle code isn't the expected code: not handled");
  		if (!fxOk)
-@@ -7115,6 +7409,8 @@ namespace Smash4Probe
+@@ -7115,6 +7410,8 @@ namespace Smash4Probe
  		osLib_addFunction("smash4probe", "rbSndRelease", HLE_RbSndRelease); // 0017
  		osLib_addFunction("smash4probe", "rbSndAttach", HLE_RbSndAttach);
  		osLib_addFunction("smash4probe", "rbSndValid", HLE_RbSndValid);

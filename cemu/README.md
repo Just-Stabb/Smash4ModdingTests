@@ -887,7 +887,7 @@ landing, dash and shield-hit effects stayed on screen; the picture looked rolled
   returns 0. Those two calls are hooked (installed when their words are those `bl`s), on the logic thread in the step while
   rollbacks run:
   - first run: each start is recorded in its frame's list (path, `r3`, `r4`, the description's first 0x20 bytes, handle or not);
-    the attach that follows (0017's hook) records the voice;
+    the start's own attach that follows (0017's hook, called from `0x03673950` / `0x03673A70`) records the voice;
   - a restore to p0 no longer drops at once the references attached at p0 or later: they wait for the batch's end;
   - re-run: the k-th start of a frame that matches the k-th of the previous run's list keeps that voice: the maker isn't called
     (`r3` = 0, the voice written where it goes), and, with a handle, the voice's waiting reference is dropped right before the

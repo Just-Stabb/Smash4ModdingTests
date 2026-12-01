@@ -810,9 +810,10 @@ static void TestSoundStarts()
 		cpu.spr.LR = 0;
 		HLE_RbSndCreate<0>(&cpu);
 	};
-	auto attach = [&](uint32 o) {                       // the game's attach after the maker made voice o
+	auto attach = [&](uint32 o, uint32 lr = RB_SND_CREATE_SITE[0] + 0x20) { // the game's attach (by default the start's own, after the maker made voice o)
 		cpu.gpr[3] = hd;
 		cpu.gpr[4] = o;
+		cpu.spr.LR = lr;
 		HLE_RbSndAttach(&cpu);
 		memory_writeU32(o + 0x18, memory_readU32(o + 0x18) + 1);
 		memory_writeU32(hd, o);
@@ -824,6 +825,10 @@ static void TestSoundStarts()
 	s_rbSndIndex = 0;
 	start(hd, desc);
 	CHECK(cpu.instructionPointer == RB_SND_CREATOR[0] && cpu.spr.LR == RB_SND_CREATE_SITE[0] + 4);
+	attach(obj2, 0x02005000);                            // another caller's attach: not this start's voice
+	CHECK(s_rbSndFrames[20][0].obj == 0 && s_rbSndTaken.size() == 1);
+	s_rbSndTaken.clear();                                // (its reference isn't what this test follows)
+	memory_writeU32(obj2 + 0x18, 1);
 	attach(obj);
 	start(0, desc);
 	CHECK(cpu.instructionPointer == RB_SND_CREATOR[0]);
