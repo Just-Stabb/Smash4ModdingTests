@@ -973,6 +973,94 @@ the RNG and the game speed.
 - the root-heap object memory (fighters, managers, grounds), the RNG and `.data`'s battle state;
 - but not the effect heap (re-made, with effect requests held during re-runs), free heap memory, sound or UI.
 
+### Phase 1, after run 3: the match-end freeze and the match records (patch 0005, 2026-12-01)
+
+Read in the vanilla v288 executable, with run 3's checksum logs and gameplay dumps (C6-C9); every site below has the same
+word in the modpack's installed `cross_f.rpx` (`tools/rollback/check_gameplay_sites.py`, 77 sites).
+
+**What the freeze is, frame by frame** (C8 vs C9, G fields per frame; C6 / C7 the same):
+- 3822: the world goes to quarter speed (`speed`); 3826-3831: the world stops; 3832-3854: full speed; 3855-3934: quarter
+  speed. That's the time-up sequence: the match clock (below) reaches 3600 frames at 3820. Identical in all nine sessions.
+- 3935: the world stops (the match-end freeze). Things still change in it: an RNG draw at 3936; at 3938 the fighters are
+  taken down (`fighters` 0) and the stage's collision is swapped for the victory screen's (`ground`), again at 3948; all
+  of that on the same frames in every run.
+- 3950 (C6, C7, C8) or 3951 (C9, and C3 in run 1): both fighters come back (state 255, the victory poses, at z = 10000)
+  with an RNG draw. The world resumes 6 frames later (3956 / 3957). **That one frame is the whole difference**: everything
+  after it (the victory moves, `speed`, the RNG) follows from it.
+
+**What sets that frame.**
+- The world doesn't step in the freeze because the scene's update skips the battle (`0x02FF4B18`: the battle part runs only
+  when `vt +0x40C` says ready, `0x02FF8510`). That gate isn't what varies: in a local match its sync manager
+  (`[0x102FDCFC]`, `0x02A4A6A8`; requests registered with `0x02A4AF64`, committed with `0x02A4B100`) only blocks when byte
+  `+1` is set, which happens online (`0x02FC2654`).
+- The victory controller (`0x02FCECB8`, per player: state `+0xA0`, sub-state `+0xC0`) takes each player through: wait for
+  the entry (`0x02E46594`), register a sync id, **request the player's new portraits from the two damage-panel UIs**
+  (`0x028FA678` on `[0x1033BCB4]`: panel A `+0x754`, panel B `+0x7B8`), then **poll them every frame** (`0x02FCEF68` ->
+  `0x028FA85C` = panel A's ready byte (slot x 0x30C0 + 0x2FF4, `0x0266348C`) and panel B's (slot x 0x3240 + 0x3240,
+  `0x0266FCB8`)); when both are ready it commits the id (`0x02A4B100`), and `0x02FCE1B8` re-makes the fighter
+  (`0x02E45C04`, the object goes 3 -> 4 through `0x02BF21FC`).
+- A panel's slot update (A `0x026610B8`, B `0x0266DBB4`; called by the controller through `0x028FA800` and by the panel's
+  own per-frame update) polls "are the slot's 3 textures loaded" (A `0x0266100C`, B `0x0266DB08` -> `0x02900D84` on the UI
+  texture manager `[0x102FC7C0]` -> `0x032D9A30` -> the ResourceSystem's file state under its lock), swaps the new
+  textures in when they are, and sets the ready byte 5 updates later (countdown `+0x2F30` / `+0x317C`).
+- The textures are read by the ResourceSystem threads (`ResourceSystem:Reading` / `Dividing`, prio 65 / 93), which run in
+  real time. So **the first "loaded" lands on a host-dependent frame**, and with it the fighters' return and the freeze's
+  end. In run 3 the whole chain (request, load, swap, the 5-update countdown, the commit) took 12 or 13 frames from the
+  fighters' removal; the loads themselves a few frames.
+- Ruled out: sound (nus3 has its own thread but nothing in the freeze waits on it), vsync (one step per pass in every
+  frame), the results scene's loading (that's after the victory screen, at 4465).
+
+**The fix: the load hold (0005).** The choice was between holding the battle's portrait loads to a fixed frame and ending
+the netplay session at the freeze's start. Holding is safe:
+- The hooks are on the two polls' answers (A `0x02661114`, B `0x0266DC10`, `cmpwi r3, 0`); nothing else reads them, and
+  the panels' readiness has one reader (`0x028FA85C`, the victory controller). So the battle's outcome can't change, and
+  what players see changes only in the freeze's length (up to about 20 frames longer) and when the portraits swap.
+- A slot's wait starts at its first poll (a frame the battle decides); the answer is "not loaded" for 20 frames
+  (`CEMU_SMASH4_LOAD_HOLD`), then the real one; if the load is still running, the logic thread sleeps in 1 ms steps and
+  asks again (the loaders keep running), so a slow PC freezes longer in real time but on the same frames. Past 10 s
+  (`CEMU_SMASH4_LOAD_WAIT_MS`) it gives up and logs it.
+- Ending the session at the freeze's start would also do for rollback (the result is decided by then), but the victory
+  screen and the results would then run unsynchronised on the two PCs, and the freeze's length would stay host-timed. It
+  remains the fallback if run 4 shows another host-timed step in the freeze (the stage swap at 3948 is the candidate: it
+  matched in all runs so far).
+
+**Stocks, score and the match timer** (new G fields; `cemu/README.md`, "Match-end freeze and match records (0005)"):
+- `timer`: the match clock, `.bss` `0x104881F0`, frames of match time since "GO". Found in run 2's `.data` dumps (C4 and
+  C5: 0 at frame 0, 1580 at frame 1800, i.e. counting from frame 220); 220 + 3600 = 3820 is the time-up seen at 3822. No
+  instruction addresses it or the 32 KB of `.bss` around it, in either executable: it's reached through a pointer, so its
+  code wasn't found. Run 4's V lines (`timer=`, every 10 frames) confirm or refute it.
+- `fm`: the FighterManager's `+0x70`-`+0xC0` (no pointers): `+0x7C` 0 / 6 / 5 at frames 0 / 1800 / 3600 in C8, the match-end
+  flags `+0xA0`-`+0xBB` change in the freeze.
+- `e<i>`: each FighterEntry's `+0x80`-`+0x9EC`, the fighter's match record. In every run 3 dump it has no pointer and is
+  byte-identical between the paired runs. In C8, between frames 1800 and 3600 DK KO'd Mario: Mario's `+0xC0` and DK's
+  `+0xCC` and `+0x130` went 0 -> 1 (the KO and fall tallies), `+0xB4` is the damage, `+0x830`-`+0x9E8` the results screen's
+  statistics (damage dealt and taken, hits, counts). The stock count is a byte or word in the entry too (the stock icons and
+  the results read it), but every match so far was timed, so which one isn't confirmed; the V lines print every non-zero word
+  of `+0x80`-`+0x150` so a stock match shows it.
+- The whole FighterManager and both entries (0x200 + 2 x 0x1600 bytes) were byte-identical between C6 / C7 and C8 / C9 at
+  frames 0, 1800 and 3600, pointers included (the same allocations in both runs).
+
+**Checked here:** 0001-0005 apply at `29f2f1f` with the workflow's apply loop (the result is the tree the patch was made
+from); `Smash4Probe.cpp` compiles (g++ 13 `-fsyntax-only -std=c++20 -Wall -Wextra`, no warning in it); the field
+comparison's helpers in a stand-alone test; `check_gameplay_sites.py`: 77 of 77 sites in the vanilla executable and two of
+the modpack's; `compare_checksums_test.py`: 31 tests. On run 3's logs the tool now prints `battle world paused: DIFFERENT, A
+3826-3831 (6), 3935-3955 (21); B 3826-3831 (6), 3935-3956 (22)` for C8 / C9 and `same in both` for C6 / C7.
+
+**Built:** MSVC on Actions: pending.
+
+**Run 4** (`docs/rollback-phase1.md`, "Run 4"): three replays of run 3's Kongo Jungle 64 tape (`tape_C8.bin`) with 0005:
+C10 (compared with C8 if its log is still there: another build, so on the fields both have), C11 against C10, C12 against
+C11. Gameplay dumps at frames 0, 1800, 3600 and 3990, V lines every 10 frames.
+- Proof wanted: C10, C11 and C12 have the same pauses (the match-end freeze now about 3935-3970) and equal G lines on every
+  frame to the end of the victory screen; the L lines show different "really loaded" frames but the same "released" frames.
+- C10 against C8: equal until the freeze (expected to differ from there: C8's freeze was the short one).
+- The `timer` V values: 1580 at 1800, 3380 at 3600, 3600 from the time-up on (if it's the clock).
+
+**Unproven:** that the hold covers every host-timed step in the freeze (run 4 shows it); that `0x104881F0` is the match
+clock (run 4's V lines); which entry word is the stock count (needs a stock match); that the real-time wait never deadlocks
+(the loads run on their own threads; the 10 s limit bounds it); that the panels' slot updates run on the logic thread (the
+log says if one doesn't); a second PC.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

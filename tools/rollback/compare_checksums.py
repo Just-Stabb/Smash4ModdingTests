@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Compare two Smash 4 determinism runs (Cemu patches 0003 / 0004, docs/rollback-phase1.md).
+"""Compare two Smash 4 determinism runs (Cemu patches 0003 / 0004 / 0005, docs/rollback-phase1.md).
 
 Two checksum logs (smash4_checksums.log):
     compare_checksums.py A_smash4_checksums.log B_smash4_checksums.log
   reports, per session, the first frame whose memory checksum (F lines) differs, which regions differ there, and (from
   the logs' B lines) which 64 KiB blocks differ, as address ranges with the region they're in. With 0004's gameplay
   checksum (G lines) in both logs it then compares those: the first frame whose G line differs, the fields that differ
-  (f<i> a fighter, wp / it / c2 / c3 the other objects, ground the stage's collision, rng, speed) and the decoded values
-  (V lines) both logs have at or before that frame.
+  (f<i> a fighter, wp / it / c2 / c3 the other objects, ground the stage's collision, rng, speed; 0005: timer the match
+  clock, fm the FighterManager's battle words, e<i> a FighterEntry's match record) and the decoded values (V lines) both
+  logs have at or before that frame. When the two logs' G lines have different fields (builds before and after 0005),
+  each frame is compared on the fields both have.
+  It also lists, per log, the stretches where the battle world paused (F lines' world_stepped 0 between battle steps:
+  the time-up stop, the match-end freeze) and says whether they match, and the loads 0005's load hold released (L lines).
   Exit 0: the runs played the same battle (with G lines in both: every G line both logs have is equal, whatever the
   memory does; without: every F line is equal); 1: a difference; 2: bad input. --memory makes F differences count
   with G lines too.
@@ -21,6 +25,7 @@ Options: --ranges N (ranges listed per region, default 40), --gap G (dump diffs 
 --memory (logs: F differences count even when both logs have G lines).
 """
 import argparse
+import re
 import sys
 
 BLOCK = 0x10000
@@ -42,6 +47,7 @@ class Session:
         self.end = None            # (frame, last_world_frame, why)
         self.g = {}                # frame -> (total, {field: hash}): 0004's gameplay checksum
         self.v = {}                # frame -> [decoded object lines] (V lines)
+        self.holds = []            # 0005's L lines: (frame, panel, slot, first_poll, real_ready, released, waited_ms)
 
 
 def parse_log(path):
@@ -100,6 +106,9 @@ def parse_log(path):
                 elif kind == "V":
                     s = sess(int(parts[1]))
                     s.v.setdefault(int(parts[2]), []).append(" ".join(parts[3:]))
+                elif kind == "L":
+                    s = sess(int(parts[1]))
+                    s.holds.append((int(parts[2]), parts[3], int(parts[4]), int(parts[5]), int(parts[6]), int(parts[7]), float(parts[8])))
                 elif kind == "E":
                     s = sess(int(parts[1]))
                     last = int(parts[4]) if len(parts) > 4 and parts[3] == "last_world_frame" else None
@@ -150,13 +159,75 @@ def values_by_object(lines):
     return out
 
 
+def field_kind(name):
+    """f0 -> f, e1 -> e, rng -> rng"""
+    return re.sub(r"\d+$", "", name)
+
+
+def g_kinds(session):
+    return {field_kind(n) for _t, fields in session.g.values() for n in fields}
+
+
+def g_equal(ga, gb, ignore=frozenset()):
+    """Two G lines (total, {field: hash}): equal? Without `ignore` the totals decide. `ignore`: field kinds only one log
+    ever has (a build before 0005 on one side): every other field must be in both lines with the same hash."""
+    if not ignore:
+        return ga[0] == gb[0]
+    fa = {n: h for n, h in ga[1].items() if field_kind(n) not in ignore}
+    fb = {n: h for n, h in gb[1].items() if field_kind(n) not in ignore}
+    return fa == fb
+
+
+def pauses(session):
+    """[(first, last)] stretches of frames without a battle step that lie between two frames with one"""
+    out, start, seen_step = [], None, False
+    for f in sorted(session.frames):
+        stepped = session.frames[f][0]
+        if stepped:
+            if start is not None and seen_step:
+                out.append((start, prev))
+            start, seen_step = None, True
+        elif start is None:
+            start = f
+        prev = f
+    return out
+
+
+def fmt_pauses(p):
+    return ", ".join("%d-%d (%d)" % (a, b, b - a + 1) for a, b in p) or "none"
+
+
+def compare_pauses(sa, sb, out):
+    """The battle world's pauses in both logs; True when they differ."""
+    pa, pb = pauses(sa), pauses(sb)
+    if pa == pb:
+        print("  battle world paused (same in both): %s" % fmt_pauses(pa), file=out)
+        return False
+    print("  battle world paused: DIFFERENT\n    A %s\n    B %s" % (fmt_pauses(pa), fmt_pauses(pb)), file=out)
+    return True
+
+
+def report_holds(sa, sb, out):
+    for name, s in (("A", sa), ("B", sb)):
+        if s.holds:
+            print("  loads held by 0005 (%s): %s" % (name, "; ".join(
+                "panel %s slot %d: polled from %d, really loaded at %s, released at %d%s" % (
+                    p, slot, first, real if real >= 0 else "-", rel, " after waiting %.1f ms" % ms if ms else "")
+                for _f, p, slot, first, real, rel, ms in s.holds)), file=out)
+
+
 def compare_gameplay(sa, sb, out):
     """0004's G lines of one session in both logs; True when they differ."""
     common = sorted(set(sa.g) & set(sb.g))
     if not common:
         print("  gameplay (G lines): no frame in both logs", file=out)
         return True
-    diff = [f for f in common if sa.g[f][0] != sb.g[f][0]]
+    ka, kb = g_kinds(sa), g_kinds(sb)
+    ignore = frozenset(ka ^ kb)
+    if ignore:
+        print("  gameplay (G lines): fields only in A: %s; only in B: %s (another build); compared on the others" % (
+            ", ".join(sorted(ka - kb)) or "none", ", ".join(sorted(kb - ka)) or "none"), file=out)
+    diff = [f for f in common if not g_equal(sa.g[f], sb.g[f], ignore)]
     if not diff:
         print("  gameplay (G lines): IDENTICAL on all %d frames both logs have (%d-%d)" % (len(common), common[0], common[-1]), file=out)
         return False
@@ -167,7 +238,7 @@ def compare_gameplay(sa, sb, out):
             last_world = s.end[1] if last_world is None else min(last_world, s.end[1])
     note = " (after the battle world's last step: the match had ended)" if last_world is not None and first > last_world else ""
     fa, fb = sa.g[first][1], sb.g[first][1]
-    names = [n for n in list(fa) + [n for n in fb if n not in fa] if fa.get(n) != fb.get(n)]
+    names = [n for n in list(fa) + [n for n in fb if n not in fa] if fa.get(n) != fb.get(n) and field_kind(n) not in ignore]
     healed = [f for f in common if f > first and f not in diff]
     print("  gameplay (G lines): FIRST DIFFERENCE at frame %d%s; %d of %d frames from there differ%s" % (
         first, note, len(diff), len([f for f in common if f >= first]),
@@ -205,6 +276,8 @@ def compare_logs(path_a, path_b, max_ranges=40, out=sys.stdout, memory=False):
         if sa.regions != sb.regions:
             print("  regions differ:\n    A %s\n    B %s" % (sa.regions, sb.regions), file=out)
         gameplay = bool(sa.g) and bool(sb.g)
+        compare_pauses(sa, sb, out)
+        report_holds(sa, sb, out)
         if gameplay:
             differ = compare_gameplay(sa, sb, out) or differ
         elif sa.g or sb.g:

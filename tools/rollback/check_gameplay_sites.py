@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Check the code the gameplay checksum (Cemu patch 0004) relies on, in one or more cross_f.rpx files.
+"""Check the code the gameplay checksum (Cemu patches 0004 / 0005) and 0005's load hold rely on, in cross_f.rpx files.
 
     check_gameplay_sites.py cross_f.rpx [more.rpx ...]
 
 0004 adds no hook: it reads the game's objects through pointers and offsets read in the vanilla v288 executable
 (cemu/README.md "Gameplay checksum (0004)"). Each site below is one instruction whose immediate is such an offset, a
-stride or a global; the check disassembles it in each file and compares the text. Exit 0 when every site matches in
-every file. Needs capstone.
+stride or a global; the check disassembles it in each file and compares the text. 0005 adds the FighterManager's
+entries and the load hold's two hook sites with the code around them (cemu/README.md "Match-end freeze and match records
+(0005)"); the match clock (.bss 0x104881F0) has no instruction that addresses it, so it isn't checked here. Exit 0
+when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -73,6 +75,28 @@ SITES = [
     (0x02FFA104, "lfs f1, 0x1c(r3)", "the game speed: singleton +0x1C (the stage update's rate)"),
     (0x02FF4EDC, "bl 0x3164b80", "the battle step updates the stage (0x03164B80)"),
     (0x03164E24, "lwz r6, 0x2c(r11)", "the stage update: stage vt +0x2C (vtable at stage +0x111C)"),
+    # 0005: the match records (G fields fm / e<i>)
+    (0x02FCED34, "lwz r8, 0x18(r11)", "FighterManager +0x18: the entry count (the victory controller's loop)"),
+    (0x02FCED48, "lwz r0, 0x24(r10)", "FighterManager +0x24 + 4 x i: FighterEntry i"),
+    # 0005: the load hold (the match-end freeze); the two hook sites and what they rely on
+    (0x02FCEF68, "bl 0x28fa85c", "victory controller sub-state 3: are the player's new portraits ready?"),
+    (0x02FCEF94, "li r11, 4", "... then sub-state 4 (0x02FCE1B8 then re-makes the fighter)"),
+    (0x028FA890, "bl 0x266348c", "ready = panel A's ready byte ..."),
+    (0x028FA8A8, "bl 0x266fcb8", "... and panel B's"),
+    (0x026634AC, "lbz r3, 0x2ff4(r12)", "panel A: ready byte slot x 0x30C0 + 0x2FF4"),
+    (0x0266FCD8, "lbz r3, 0x3240(r12)", "panel B: ready byte slot x 0x3240 + 0x3240"),
+    (0x026610C8, "or. r31, r4, r4", "panel A slot update: r31 = the slot"),
+    (0x026610CC, "mr r30, r3", "panel A slot update: r30 = the panel"),
+    (0x02661110, "bl 0x266100c", "panel A: are the slot's 3 textures loaded? (the poll)"),
+    (0x02661114, "cmpwi r3, 0", "panel A: HOOK SITE (0005 load hold A)"),
+    (0x02661168, "li r12, 5", "panel A: textures swapped in, ready 5 updates later"),
+    (0x0266DBC4, "or. r31, r4, r4", "panel B slot update: r31 = the slot"),
+    (0x0266DBC8, "mr r30, r3", "panel B slot update: r30 = the panel"),
+    (0x0266DC0C, "bl 0x266db08", "panel B: are the slot's 3 textures loaded? (the poll)"),
+    (0x0266DC10, "cmpwi r3, 0", "panel B: HOOK SITE (0005 load hold B)"),
+    (0x0266DC60, "li r0, 5", "panel B: textures swapped in, ready 5 updates later"),
+    (0x0266104C, "bl 0x2900d84", "panel A's poll asks the UI texture manager (0x02900D84)"),
+    (0x0266DB48, "bl 0x2900d84", "panel B's poll asks the UI texture manager (0x02900D84)"),
 ]
 
 

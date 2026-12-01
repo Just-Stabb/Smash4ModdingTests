@@ -365,5 +365,92 @@ class GameplayTests(unittest.TestCase):
         self.assertEqual(cc.main([a, a]), 2)
 
 
+class Phase1After0005Tests(unittest.TestCase):
+    """0005: G lines with other fields (timer, fm, e<i>), the battle world's pauses, L lines."""
+
+    def setUp(self):
+        self.t = Tmp()
+        # frames 0-1 step, 2-3 paused (a freeze), 4 steps, 5-6 paused (after the battle: not a pause between steps)
+        self.frames = [(0, 1, "a0", "d", "h"), (1, 1, "a1", "d", "h"), (2, 0, "a2", "d", "h"), (3, 0, "a3", "d", "h"),
+                       (4, 1, "a4", "d", "h"), (5, 0, "a5", "d", "h"), (6, 0, "a6", "d", "h")]
+
+    def tearDown(self):
+        self.t.dir.cleanup()
+
+    def g(self, extra=""):
+        return [(f, "t%d%s" % (f, extra), "rng=r%d speed=s %s" % (f, extra)) for f in range(7)]
+
+    def test_pauses(self):
+        s = cc.parse_log(self.t.write("a.log", make_log(self.frames, [])))[1]
+        self.assertEqual(cc.pauses(s), [(2, 3)])
+        self.assertEqual(cc.fmt_pauses([(2, 3), (10, 30)]), "2-3 (2), 10-30 (21)")
+        self.assertEqual(cc.fmt_pauses([]), "none")
+
+    def test_pauses_same_and_different(self):
+        a = self.t.write("a.log", make_log(self.frames, []))
+        rc, out = run_logs(a, a)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("battle world paused (same in both): 2-3 (2)", out)
+        fb = [(f, w, "a%d" % f, "d", "h") for f, w in ((0, 1), (1, 1), (2, 0), (3, 0), (4, 0), (5, 1), (6, 0))]  # one frame longer (run 3's C9)
+        b = self.t.write("b.log", make_log(fb, []))
+        rc, out = run_logs(a, b)
+        self.assertIn("battle world paused: DIFFERENT", out)
+        self.assertIn("A 2-3 (2)", out)
+        self.assertIn("B 2-4 (3)", out)
+
+    def test_other_field_lists_compared_on_common_fields(self):
+        old = [(f, "t%d" % f, "rng=r%d speed=s" % f) for f in range(7)]
+        new = [(f, "n%d" % f, "rng=r%d speed=s timer=c%d fm=m e0=x e1=y" % (f, f)) for f in range(7)]
+        a = self.t.write("a.log", with_gameplay(make_log(self.frames, []), old))
+        b = self.t.write("b.log", with_gameplay(make_log(self.frames, []), new))
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("fields only in A: none; only in B: e, fm, timer (another build); compared on the others", out)
+        self.assertIn("IDENTICAL on all 7 frames", out)
+        new[3] = (3, "n3", "rng=rX speed=s timer=c3 fm=m e0=x e1=y")
+        b = self.t.write("b2.log", with_gameplay(make_log(self.frames, []), new))
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FIRST DIFFERENCE at frame 3", out)
+        self.assertIn("fields that differ there: rng", out)
+
+    def test_same_field_lists_compare_totals(self):
+        g = [(f, "t%d" % f, "rng=r%d timer=c%d e0=x" % (f, f)) for f in range(7)]
+        gb = list(g)
+        gb[5] = (5, "tX", "rng=r5 timer=c5 e0=z")
+        a = self.t.write("a.log", with_gameplay(make_log(self.frames, []), g))
+        b = self.t.write("b.log", with_gameplay(make_log(self.frames, []), gb))
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FIRST DIFFERENCE at frame 5", out)
+        self.assertIn("fields that differ there: e0", out)
+        self.assertNotIn("another build", out)
+        self.assertTrue(cc.g_equal(("t", {"a": "1"}), ("t", {"a": "2"})))          # no ignored kinds: the totals decide
+        self.assertTrue(cc.g_equal(("t", {"a": "1"}), ("u", {"a": "1", "b2": "2"}), frozenset({"b"})))
+        self.assertFalse(cc.g_equal(("t", {"a": "1", "f1": "x"}), ("u", {"a": "1", "b2": "2"}), frozenset({"b"})))  # f1 missing
+
+    def test_a_fighter_missing_in_one_log_is_a_difference(self):
+        g = [(f, "t%d" % f, "rng=r f0=a f1=b fighters=2") for f in range(7)]
+        gb = list(g)
+        gb[3] = (3, "tX", "rng=r f0=a fighters=1")              # same build, f1 gone in B
+        a = self.t.write("a.log", with_gameplay(make_log(self.frames, []), g))
+        b = self.t.write("b.log", with_gameplay(make_log(self.frames, []), gb))
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FIRST DIFFERENCE at frame 3", out)
+        self.assertIn("fields that differ there: f1, fighters", out)
+        self.assertNotIn("another build", out)
+
+    def test_hold_lines(self):
+        text = make_log(self.frames, []) + "L 1 3970 A 0 3940 3944 3970 0.0\nL 1 3971 B 1 3941 -1 3971 12.5\n"
+        a = self.t.write("a.log", text)
+        s = cc.parse_log(a)[1]
+        self.assertEqual(s.holds[0], (3970, "A", 0, 3940, 3944, 3970, 0.0))
+        rc, out = run_logs(a, a)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("panel A slot 0: polled from 3940, really loaded at 3944, released at 3970", out)
+        self.assertIn("panel B slot 1: polled from 3941, really loaded at -, released at 3971 after waiting 12.5 ms", out)
+
+
 if __name__ == "__main__":
     unittest.main()

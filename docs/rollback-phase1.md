@@ -191,3 +191,45 @@ run, 22 in another. It comes after the result, so the match itself is decided th
 to pin down, along with adding stocks and the match timer to the checksum. After that comes phase 2: saving and
 restoring the battle.
 
+## Run 4: C10 to C12 (the end-of-match freeze, fixed)
+
+What run 3 found: the freeze at the end of the match ("Time!", then the victory screen) waits for the new portraits in the
+damage panels to load, and they load in the background at whatever speed your PC manages, so the freeze lasted a frame
+more in some runs. The new build (patch 0005) holds those loads to a fixed number of frames, so the freeze is the same
+length every time (about a third of a second longer than before). It also adds the match timer and each fighter's score
+(KOs, falls, the results screen's numbers) to the fight's checksum.
+
+This time you don't play: three replays of the Kongo Jungle 64 tape you recorded in run 3 (`tape_C8.bin`), about 3
+minutes each.
+
+Get the newest build the same way as before (Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`).
+`patches-applied.txt` must list `0005-smash4-rollback-match-end-freeze.patch` too. The .bat files `C10_replay.bat`,
+`C11_replay.bat` and `C12_replay.bat` come with it (or from this repository's `cemu/phase1/` folder). Same settings as
+before. `tape_C8.bin` has to be in Cemu's log folder (where it was after run 3); keep `C8_smash4_checksums.log` there too if
+you still have it (C10 compares itself with it).
+
+1. **C10.** Double-click `C10_replay.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle
+   64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. Let it run through the victory screen
+   and the results back to the main menu, wait about a minute there, close Cemu.
+2. **C11.** `C11_replay.bat`, exactly the same.
+3. **C12.** `C12_replay.bat`, exactly the same.
+
+Each session saves four small snapshots of the fighters and the stage (at the start, at 30 seconds, at the end of the match
+and on the victory screen).
+
+**Quick check** (in `C11_smash4_probe.log`): a `[det] load hold (0005): ...` line with both hooks `on`, and, near the end
+of the match, `[det] load hold: panel A slot 0: polled from frame ..., really loaded at frame ..., released at frame ...`
+lines (one per panel and player).
+
+**Send back:** every `C10_` to `C12_` file (probe log, checksum log, `log.txt` and the `smash4_dump_` files), zipped. Say
+whether anything looked odd at the end of the match (the freeze before the victory screen should be a little longer, and
+the same every time).
+
+**What it decides:**
+- C10, C11 and C12 the same, frame for frame, through the victory screen (the fight's checksum and the freeze's frames):
+  the match's end is deterministic, and phase 1 is done on one PC. Phase 2 (saving and restoring the battle) is next.
+- A difference inside the freeze anyway: its first frame says which other background step varies (the stage swap is the
+  candidate); then netplay ends its session at the freeze's start instead.
+- The new timer values show whether the match timer was found right (it should read 1580 at 30 seconds into the session,
+  3380 at 60).
+

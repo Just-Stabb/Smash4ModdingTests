@@ -12,6 +12,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0002-smash4-rollback-probe2.patch` | Probe 2 (phase 0, on top of 0001): CPU time per battle logic step for every guest thread, logic steps per input read / per presented frame, which thread reads the pads, Latte's writes into guest memory, snapshot save / restore timings |
 | `patches/0003-smash4-rollback-determinism.patch` | Determinism (phase 1, on top of 0001 + 0002): seeds from settings, a virtual clock on the battle's logic thread, one logic step per main-loop pass, an input tape (record / replay) of the three pad reads, per-frame checksums of the battle memory with dumps on a mismatch |
 | `patches/0004-smash4-rollback-gameplay-checksum.patch` | Gameplay checksum (phase 1, on top of 0001 - 0003): with each checksum a G line hashing the battle itself (fighters, weapons, items, the RNG, the game speed, the stage's collision) through the game's pointers, with no addresses; V lines with the decoded values; dumps of those objects |
+| `patches/0005-smash4-rollback-match-end-freeze.patch` | Match-end freeze and match records (phase 1, on top of 0001 - 0004): the load hold puts the victory screen's portrait loads, which set the match-end freeze's length, on a fixed frame; the G lines gain the match clock, the FighterManager's battle words and each FighterEntry's match record (stocks, KOs, falls); L lines log the held loads |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`.
@@ -306,6 +307,62 @@ Boost 1.83: clean), and so do 0003's other two files; `check_gameplay_sites.py` 
 executable and two of the modpack's. **Built** with MSVC on Actions: run 46530566456 (commit 2772c7c; apply, configure,
 build, package and upload passed; `Smash4Probe.cpp` compiled without a warning). Not checked here: the values in a
 running game (the fighters aren't in any dump yet; run 3 is the test).
+
+## Match-end freeze and match records (0005)
+
+Phase 1, after run 3 (`docs/rollback-netplay.md`, "Phase 1, after run 3"): every G field matched on every battle frame, and
+the one difference left was the freeze at the match's end: 21 frames in some runs, 22 in others, so everything after it ran a
+frame apart. 0005 fixes that and adds the match's score to the G lines.
+
+**What set the freeze's length.** In the freeze the fighters are taken down (frame 3938 in every run) and re-made for the
+victory screen; that happened at 3950 or 3951. The victory controller (`0x02FCECB8`, a state per player) asks the two
+damage-panel UIs for the player's new portraits and re-makes the fighter only once both say "ready" (`0x02FCEF68` ->
+`0x028FA85C`). A panel's slot update (A `0x026610B8`, panel `+0x754`; B `0x0266DBB4`, panel `+0x7B8`) polls "are the slot's
+three textures loaded" (A `0x0266100C`, B `0x0266DB08`, through the UI texture manager `0x02900D84` to the ResourceSystem's
+file state), swaps them in when they are, and is ready 5 updates later. The textures load on the ResourceSystem threads in
+real time, so that poll's first "yes" came a frame earlier or later from run to run. Not the cause: the scene's ready gate
+(`0x02FF8510`; its sync manager `[0x102FDCFC]` only blocks online), sound, vsync.
+
+**The load hold.** During a battle session, hooks right after the two polls (A `0x02661114`, B `0x0266DC10`, both
+`cmpwi r3, 0`) answer "not loaded" until the slot has been polled for `CEMU_SMASH4_LOAD_HOLD` frames (default 20; run 3's
+loads took about 5), then pass the real answer. If the load still isn't done then, the logic thread sleeps in 1 ms steps
+(other guest threads, the loaders among them, keep running) and asks again until it is, up to `CEMU_SMASH4_LOAD_WAIT_MS`
+(default 10000; past that it gives up, logs it, and that load lands on a host-timed frame). The waiting happens inside one
+frame, so frame numbers, the tape and the checksums don't move. Result: the swap, the panels' ready bytes and the fighters'
+re-making land on the same frame in every run and on every PC; the freeze gets up to about 20 frames (a third of a second)
+longer. The panels' readiness has one reader (`0x028FA85C`), so nothing in the battle can change. Log: `[det] load hold:
+panel A slot 0: polled from frame .., really loaded at frame .., released at frame ..` and an `L` line in the checksum log
+(`L session frame panel slot first_poll real_ready released waited_ms`); `CEMU_SMASH4_LOAD_HOLD=0` turns it off.
+
+The other pause, frames 3826-3831, is the time-up: the match clock reaches 60 seconds at frame 3820 (it started at 220, at
+"GO"), the world goes to quarter speed at 3822 (the battle singleton's divisor, `0x02FFA168`), stops for 6 frames, runs at
+full speed 23 frames, then at quarter speed from 3855 until the victory screen. It is counted in frames and was identical in
+all nine sessions so far.
+
+**New G fields** (V lines decode them):
+
+| field | what |
+|---|---|
+| `timer` | the match clock: frames of match time since "GO", `.bss` `0x104881F0` (run 2's `.data` dumps: 0 at frame 0, 1580 at frame 1800 in both C4 and C5). Nothing addresses it directly (its object is reached through a pointer), so `check_gameplay_sites.py` can't check it; V lines print it (`world ... timer=..`) |
+| `fm` | FighterManager `[0x102F7024]` `+0x70`-`+0xC0`: its battle words (no pointers; `+0x7C` changes during the battle, `+0xA0`-`+0xBB` the match-end flags) |
+| `e<i>` | FighterEntry i (`[FM + 0x24 + 4 x i]`, i < `[FM + 0x18]`) `+0x80`-`+0x9EC`: the fighter's match record, pointer-free in every run 3 dump: the damage copy `+0xB4`, the KO and fall tallies from `+0xC0` (in C8 DK's `+0xCC` and `+0x130` and Mario's `+0xC0` went 0 -> 1 when DK KO'd Mario), the results screen's statistics `+0x830`-`+0x9E8`, and the stock count (which word isn't confirmed: every run so far was timed). V lines: `e0 dmg=.. 84=.. c0=..`, every non-zero word in `+0x80`-`+0x150` |
+
+Dumps also carry `g_clock` (`0x104881C0`, 0x40 bytes).
+
+**Against a reference from another build** (a run 3 log without these fields), the G lines are compared on the field kinds
+both have (the log says which were left out), in the game and in `compare_checksums.py`. `compare_checksums.py` also lists
+the stretches where the battle world paused in each log (for example `battle world paused (same in both): 3826-3831 (6), 3935-...`)
+and the loads the hold released (L lines). Tests: `tools/rollback/compare_checksums_test.py` (31).
+
+| setting | what |
+|---|---|
+| `CEMU_SMASH4_LOAD_HOLD` | frames a battle's portrait load is held after its first poll (default 20; 0 = off) |
+| `CEMU_SMASH4_LOAD_WAIT_MS` | the longest real-time wait at the release frame (default 10000) |
+
+Checked here: 0001 - 0005 apply at `29f2f1f` with the workflow's apply loop (the result is the tree the patch was made from);
+`Smash4Probe.cpp` compiles (g++ 13 `-fsyntax-only -std=c++20 -Wall -Wextra`, Cemu's precompiled header, fmt 12.1, Boost 1.83:
+no warning in it); `check_gameplay_sites.py` finds its 77 sites (0005's hook sites and the code around them among them) in the
+vanilla executable and two of the modpack's. Not run yet: run 4 (`docs/rollback-phase1.md`) is the test.
 
 ## Updating the base
 

@@ -1,0 +1,441 @@
+Smash 4 rollback phase 1: the match-end freeze held to a fixed frame, and the match clock and the fighters' match records in
+the gameplay checksum; applied after 0001-0004 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 3 showed the freeze at the
+match's end lasting 21 or 22 frames: the victory screen re-makes the fighters only once the two damage-panel UIs have loaded
+the players' new portraits (the victory controller 0x02FCECB8 polls 0x028FA85C), and those textures load on the
+ResourceSystem threads in real time. The load hold answers the panels' texture polls (0x0266100C / 0x0266DB08, hooks at
+0x02661114 / 0x0266DC10) "not loaded" until CEMU_SMASH4_LOAD_HOLD frames (default 20) after a slot's first poll, then passes
+the real answer, waiting in real time (CEMU_SMASH4_LOAD_WAIT_MS, default 10000) if the load isn't done yet, so the fighters
+come back on the same frame in every run. The G lines gain timer (the match clock, .bss 0x104881F0), fm (the FighterManager's
+battle words) and e<i> (each FighterEntry's match record: stocks, KOs, falls, the results' tallies); V lines decode them;
+against a reference from an older build the G lines are compared on the fields both have. L lines log each held load. See
+cemu/README.md "Match-end freeze and match records (0005)" and docs/rollback-netplay.md in the Smash4ModdingTests repository.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index b74639a..12e317c 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -2,6 +2,7 @@
+ #include "Cafe/HW/Espresso/PPCState.h"
+ #include "Cafe/HW/MMU/MMU.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_Thread.h"
++#include "Cafe/HW/Espresso/PPCCallback.h"
+ #include "Cafe/OS/RPL/rpl.h"
+ #include "config/ActiveSettings.h"
+ #include "Cafe/Smash4/Smash4Probe.h"
+@@ -1972,6 +1973,21 @@ namespace Smash4Probe
+ 	constexpr uint32 G_FIGHTER_MGR = 0x102F7024;   // FighterManager: +0x18 entries, +0x24 + 4 x entry the FighterEntry (dumps only)
+ 	constexpr uint32 G_STAGE_MGR = 0x102F7020;     // the stage manager: +0xF8 the stage's rate this frame (0x03164B80) (dumps only)
+ 	constexpr uint32 G_BATTLE = 0x10470D00;        // the battle singleton (0x02FFFB4C)
++	// 0005: the match clock and the fighters' match records (docs/rollback-netplay.md, "Phase 1, after run 3"):
++	// - the match clock: frames of match time since GO, a .bss word. Found by value in run 2's .data dumps (C4 and C5: 0 at
++	//   frame 0, 1580 at frame 1800, so it started at frame 220; 220 + 3600 = 3820, and the time-up slow motion starts at
++	//   3822 in every run). No instruction addresses it directly (the object it's in is reached through a pointer), so V
++	//   lines print it to confirm it in the next run.
++	// - FighterManager [0x102F7024] +0x70..+0xC0: its battle words (no pointers; +0x7C changes in the battle, +0xA0..+0xBB
++	//   the match-end flags); +0x18 the entry count, +0x24 + 4 x i FighterEntry i (0x02FCED34 / 0x02FCED48)
++	// - FighterEntry +0x80..+0x9EC: the fighter's match record, pointer-free in every run 3 dump: the damage copy +0xB4, the
++	//   KO / fall tallies from +0xC0 (DK's +0xCC and +0x130 and Mario's +0xC0 went 0 -> 1 when DK KO'd Mario in C8), the
++	//   results screen's statistics +0x830..+0x9E8; the stock count is in the entry too (which word isn't confirmed: every
++	//   run so far was timed)
++	constexpr uint32 G_MATCH_CLOCK = 0x104881F0;
++	constexpr uint32 G_FM_WORDS = 0x70, G_FM_WORDS_END = 0xC0;
++	constexpr uint32 G_FE_RECORD = 0x80, G_FE_RECORD_END = 0x9EC;
++	constexpr uint32 G_FE_SIZE = 0x1600;
+ 	struct GCat
+ 	{
+ 		const char* name;
+@@ -1987,6 +2003,47 @@ namespace Smash4Probe
+ 	static bool s_dumpGameplayOnly = false;        // CEMU_SMASH4_DUMP_GAMEPLAY=1: dumps hold only the gameplay objects (a few MB, not 85)
+ 	static uint32 s_gValuesEvery = 60;             // V lines every N frames (0: only at the first G mismatch)
+ 	static std::map<uint64, std::string> s_csRefG; // (session << 32 | frame) -> G total, from CEMU_SMASH4_CHECKSUM_REF
++	static std::map<uint64, std::string> s_csRefGFields; // the same frames' " field=hash ..." (0005: compared field by field)
++	static std::set<std::string> s_gIgnoreKinds;  // field kinds (f0 -> f) only this build or only the reference has (another build)
++
++	// 0005: a G line's fields (" name=hash ...") -> {name: hash}; a name's kind is the name without its trailing digits
++	static std::map<std::string, std::string> GParseFields(const std::string& s)
++	{
++		std::map<std::string, std::string> m;
++		size_t i = 0;
++		while (i < s.size())
++		{
++			while (i < s.size() && s[i] == ' ')
++				i++;
++			size_t j = s.find(' ', i);
++			if (j == std::string::npos)
++				j = s.size();
++			const std::string item = s.substr(i, j - i);
++			const size_t eq = item.find('=');
++			if (eq != std::string::npos)
++				m[item.substr(0, eq)] = item.substr(eq + 1);
++			i = j;
++		}
++		return m;
++	}
++
++	static std::string GKind(const std::string& name)
++	{
++		size_t n = name.size();
++		while (n && name[n - 1] >= '0' && name[n - 1] <= '9')
++			n--;
++		return name.substr(0, n);
++	}
++
++	// equal on every field whose kind both builds have (s_gIgnoreKinds left out)
++	static bool GFieldsEqual(const std::string& a, const std::string& b)
++	{
++		auto ma = GParseFields(a), mb = GParseFields(b);
++		for (auto* m : { &ma, &mb })
++			for (auto it = m->begin(); it != m->end();)
++				it = s_gIgnoreKinds.count(GKind(it->first)) ? m->erase(it) : std::next(it);
++		return ma == mb;
++	}
+ 	static uint64 s_gMismatches = 0;
+ 	static uint64 s_gFrames = 0;
+ 	static sint64 s_gNs = 0;
+@@ -2223,7 +2280,20 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// the G line (and V lines) for the state after frame s_frame; returns the total
+-	static std::string GFrame(std::vector<std::string>& vlines)
++	// " +off=value" for every non-zero word in [a + from, a + to) (V lines of the records)
++	static std::string GNonZero(uint32 a, uint32 from, uint32 to, uint32 skip = G_NONE)
++	{
++		std::string s;
++		for (uint32 o = from; o < to; o += 4)
++		{
++			const uint32 w = memory_readU32(a + o);
++			if (w && o != skip)
++				s += fmt::format(" {:x}={:x}", o, w);
++		}
++		return s;
++	}
++
++	static std::string GFrame(std::vector<std::string>& vlines, std::string* fieldsOut = nullptr)
+ 	{
+ 		const sint64 t0 = NowNs();
+ 		uint64 total = 0x47414D4553ull; // "GAMES"
+@@ -2234,6 +2304,7 @@ namespace Smash4Probe
+ 		};
+ 		add("rng", HashBytes(memory_base + RNG_BASE, 0x40, 0));
+ 		add("speed", Mix64(GU32(G_BATTLE + 0x1C)));
++		add("timer", Mix64(0x54494D4552ull ^ GU32(G_MATCH_CLOCK))); // 0005: the match clock
+ 		vlines.clear();
+ 		GObj o;
+ 		for (uint32 cat = 0; cat < 5; cat++)
+@@ -2264,10 +2335,28 @@ namespace Smash4Probe
+ 		}
+ 		uint32 grounds, vertices, handles;
+ 		add("ground", GGround(grounds, vertices, handles));
++		// 0005: the FighterManager's battle words and each FighterEntry's match record (stocks, KOs, falls, the results' tallies)
++		const uint32 fm = GU32(G_FIGHTER_MGR);
++		if (GOk(fm, 0x200))
++		{
++			add("fm", HashBytes(memory_base + fm + G_FM_WORDS, G_FM_WORDS_END - G_FM_WORDS, 0x464D));
++			vlines.push_back(fmt::format("fm entries={}{}", GU32(fm + 0x18), GNonZero(fm, G_FM_WORDS, G_FM_WORDS_END)));
++			const uint32 n = std::min<uint32>(GU32(fm + 0x18), 8);
++			for (uint32 i = 0; i < n; i++)
++			{
++				const uint32 e = GU32(fm + 0x24 + 4 * i);
++				if (!GOk(e, G_FE_SIZE))
++					continue;
++				add(fmt::format("e{}", i), HashBytes(memory_base + e + G_FE_RECORD, G_FE_RECORD_END - G_FE_RECORD, 0x454E5452ull + i)); // "ENTR"
++				vlines.push_back(fmt::format("e{} dmg={:.3f}{}", i, GBitsF(GU32(e + 0xB4)), GNonZero(e, G_FE_RECORD, 0x150, 0xB4)));
++			}
++		}
+ 		const std::string totalStr = fmt::format("{:016x}", total);
+ 		s_csLog << fmt::format("G {} {} {}{}\n", s_sessionIndex, s_frame, totalStr, fields);
+-		vlines.insert(vlines.begin(), fmt::format("world speed={:.4f} battle_frames={} counter20={} grounds={} vertices={} handles={}",
+-			GBitsF(GU32(G_BATTLE + 0x1C)), GU32(G_BATTLE + 0x14), GU32(G_BATTLE + 0x20), grounds, vertices, handles));
++		if (fieldsOut)
++			*fieldsOut = fields;
++		vlines.insert(vlines.begin(), fmt::format("world speed={:.4f} battle_frames={} counter20={} timer={} grounds={} vertices={} handles={}",
++			GBitsF(GU32(G_BATTLE + 0x1C)), GU32(G_BATTLE + 0x14), GU32(G_BATTLE + 0x20), GU32(G_MATCH_CLOCK), grounds, vertices, handles));
+ 		s_gFrames++;
+ 		s_gNs += NowNs() - t0;
+ 		return totalStr;
+@@ -2311,6 +2400,7 @@ namespace Smash4Probe
+ 		const uint32 sm = GU32(G_STAGE_MGR);
+ 		if (GOk(sm, 0x200))
+ 			add("g_stagemgr", sm, 0x200);
++		add("g_clock", G_MATCH_CLOCK - 0x30, 0x40);  // 0005: the match clock and the words around it
+ 		const uint32 holder = GU32(G_OBJ_HOLDER);
+ 		if (GOk(holder, 0x14))
+ 			add("g_objholder", holder, 0x14);
+@@ -2355,6 +2445,8 @@ namespace Smash4Probe
+ 	{
+ 		s_csRef.clear();
+ 		s_csRefG.clear();
++		s_csRefGFields.clear();
++		s_gIgnoreKinds.clear();
+ 		s_csRefLoaded = false;
+ 		const char* v = Setting("CEMU_SMASH4_CHECKSUM_REF");
+ 		if (!v)
+@@ -2376,11 +2468,38 @@ namespace Smash4Probe
+ 			if (line[0] == 'F' && sscanf(line.c_str(), "F %llu %llu %llu %31s", &sess, &frame, &w, total) == 4)
+ 				s_csRef[(sess << 32) | frame] = total;
+ 			else if (line[0] == 'G' && sscanf(line.c_str(), "G %llu %llu %31s", &sess, &frame, total) == 3)
++			{
+ 				s_csRefG[(sess << 32) | frame] = total;
++				const size_t at = line.find(total);  // the fields follow the total
++				s_csRefGFields[(sess << 32) | frame] = at == std::string::npos ? std::string() : line.substr(at + strlen(total));
++			}
+ 		}
+ 		s_csRefLoaded = true;
+ 		Log("[det] checksum: reference {}: {} frames, {} with a gameplay checksum (G){}", p.string(), s_csRef.size(), s_csRefG.size(),
+ 			s_gOn && s_csRefG.empty() ? " (none: the dump on a mismatch follows the memory checksum, as in 0003)" : "");
++		// 0005: field kinds only one side has (a reference from another build): G lines are then compared on the others
++		if (!s_csRefGFields.empty())
++		{
++			std::set<std::string> ref;
++			for (auto& [k, f] : s_csRefGFields)
++				for (auto& [name, h] : GParseFields(f))
++					ref.insert(GKind(name));
++			static const char* MINE[] = { "rng", "speed", "timer", "f", "fighters", "wp", "c", "it", "ground", "fm", "e" }; // kinds: c2 / c3 -> c
++			std::set<std::string> mine(std::begin(MINE), std::end(MINE));
++			for (auto& k : mine)
++				if (!ref.count(k))
++					s_gIgnoreKinds.insert(k);
++			for (auto& k : ref)
++				if (!mine.count(k))
++					s_gIgnoreKinds.insert(k);
++			if (!s_gIgnoreKinds.empty())
++			{
++				std::string list;
++				for (auto& k : s_gIgnoreKinds)
++					list += " " + k;
++				Log("[det] checksum: the reference's G lines come from another build: compared without the fields{}", list);
++			}
++		}
+ 	}
+ 
+ 	static void CsOpen()
+@@ -2402,6 +2521,8 @@ namespace Smash4Probe
+ 		{
+ 			s_csLog << "# G session frame total field=hash ...: the gameplay checksum (patch 0004): rng, speed, f<i> per live fighter (table index), fighters (count),\n";
+ 			s_csLog << "#   wp / c2 / c3 / it (weapons, object categories 2 and 3, items), ground (the stage's collision: grounds on, vertices, handles); no addresses\n";
++			s_csLog << "#   (0005) timer the match clock, fm the FighterManager's battle words, e<i> FighterEntry i's match record (stocks, KOs, falls, results tallies)\n";
++			s_csLog << "# L session frame panel slot first_poll real_ready released waited_ms: a portrait load held to a fixed frame (patch 0005)\n";
+ 			s_csLog << fmt::format("# V session frame ...: what the G line hashed, decoded (every {} frames and at the first G mismatch with the reference)\n", s_gValuesEvery);
+ 		}
+ 		s_csLog.flush();
+@@ -2471,12 +2592,21 @@ namespace Smash4Probe
+ 		if (s_gOn)
+ 		{
+ 			const bool values = s_gValuesEvery && s_frame % s_gValuesEvery == 0;
+-			gTotal = GFrame(vlines);
++			std::string gFields;
++			gTotal = GFrame(vlines, &gFields);
+ 			bool mismatch = false;
+ 			if (gRef)
+ 			{
+-				auto it = s_csRefG.find(((uint64)s_sessionIndex << 32) | s_frame);
+-				if (it != s_csRefG.end() && it->second != gTotal && s_gMismatches++ == 0)
++				const uint64 key = ((uint64)s_sessionIndex << 32) | s_frame;
++				auto it = s_csRefG.find(key);
++				bool differs = it != s_csRefG.end() && it->second != gTotal;
++				if (differs && !s_gIgnoreKinds.empty())
++				{
++					// 0005: a reference from another build: compare the fields whose kinds both builds have
++					auto fit = s_csRefGFields.find(key);
++					differs = fit == s_csRefGFields.end() || !GFieldsEqual(gFields, fit->second);
++				}
++				if (differs && s_gMismatches++ == 0)
+ 				{
+ 					mismatch = true;
+ 					Log("[det] gameplay checksum: FIRST MISMATCH with the reference at session {} frame {}: {} here, {} there (the V lines in the checksum log say what)",
+@@ -2525,6 +2655,115 @@ namespace Smash4Probe
+ 			CsDump("CEMU_SMASH4_DUMP_AT");
+ 	}
+ 
++	// ---- the load hold (0005): the match-end freeze ----
++	// Run 3 (docs/rollback-netplay.md, "Phase 1, after run 3"): the freeze at the match's end lasted 21 or 22 frames. In it, the
++	// fighters are taken down (frame 3938 in every run) and re-made for the victory screen, and that happened at 3950 in C6 / C7
++	// / C8 and 3951 in C9 (C3 too); everything after shifted by that frame. The victory controller (state per player at
++	// +0xA0 / +0xC0, 0x02FCECB8) asks the two damage-panel UIs for the player's new portraits (sub-state 2, 0x028FA678) and,
++	// in sub-state 3, polls them every frame (0x02FCEF68 -> 0x028FA85C: panel A +0x754, ready byte slot x 0x30C0 + 0x2FF4;
++	// panel B +0x7B8, ready byte slot x 0x3240 + 0x3240) before it commits the player and re-makes the fighter (0x02FCE1B8).
++	// Each panel's slot update (A 0x026610B8, B 0x0266DBB4; run by the controller and by the panel's own update) polls "are
++	// the slot's 3 textures loaded" (A 0x0266100C, B 0x0266DB08 -> 0x02900D84 -> the ResourceSystem's file state), swaps them
++	// in when they are, and sets the ready byte 5 updates later. The textures load on the ResourceSystem threads in real time,
++	// so the poll's first "yes" lands on a host-dependent frame. Nothing else in the freeze differed between the runs.
++	// The hold makes that answer a function of frames: during a session, at the instruction after each poll (A 0x02661114, B
++	// 0x0266DC10, both cmpwi r3, 0), a slot's wait starts at its first poll; the hook answers "not loaded" until the wait is
++	// CEMU_SMASH4_LOAD_HOLD frames old (default 20; run 3's loads took about 5), then passes the real answer, and if that's
++	// still "not loaded" it sleeps the thread (1 ms steps, other guest threads run) and asks again until it is (up to
++	// CEMU_SMASH4_LOAD_WAIT_MS, default 10000; past that it gives up and logs it: that frame is then host-timed again). So
++	// the swap, the ready byte and the fighters' re-making land on the same frames in every run, and only the freeze's
++	// length changes (by about K - 5 frames). The panels' readiness is read by nothing else (0x0266348C / 0x0266FCB8 have one
++	// caller each, 0x028FA85C), so the battle's outcome can't change.
++	constexpr uint32 HOLD_SITE[2] = { 0x02661114, 0x0266DC10 };   // cmpwi r3, 0 after the poll
++	constexpr uint32 HOLD_WORD = 0x2C030000;
++	constexpr uint32 HOLD_CALL_SITE[2] = { 0x02661110, 0x0266DC0C }; // bl to the poll
++	constexpr uint32 HOLD_CALL_WORD[2] = { 0x4BFFFEFD, 0x4BFFFEFD };
++	constexpr uint32 HOLD_POLL[2] = { 0x0266100C, 0x0266DB08 };    // (panel, slot) -> 1 when the slot's textures are loaded
++	static const char* HOLD_HLE[2] = { "detLoadHoldA", "detLoadHoldB" };
++	static const char* HOLD_NAME[2] = { "A", "B" };
++	struct HoldSlot
++	{
++		sint64 first = -1, last = -1, realReady = -1;  // session frames: the wait's first poll, the latest poll, the first real "yes"
++		uint32 panel = 0;
++		bool late = false;                             // not loaded after the real-time wait: the real answers pass from then on
++	};
++	static HoldSlot s_hold[2][8];
++	static uint32 s_holdFrames = 20, s_holdWaitMs = 10000;
++	static bool s_holdOtherThreadLogged = false;
++	static uint64 s_stHolds = 0, s_stHoldWaits = 0, s_stHoldLate = 0;
++
++	static void HoldReset()
++	{
++		for (auto& p : s_hold)
++			for (auto& h : p)
++				h = HoldSlot();
++	}
++
++	// the poll's answer (r3) at HOLD_SITE[k], with r30 the panel and r31 the slot
++	static uint32 HoldAnswer(PPCInterpreter_t* hCPU, int k, uint32 real)
++	{
++		const uint32 panel = hCPU->gpr[30], slot = hCPU->gpr[31];
++		if (!s_session || !s_holdFrames || slot >= 8)
++			return real;
++		HoldSlot& h = s_hold[k][slot];
++		const sint64 f = (sint64)s_frame;
++		if (h.first < 0 || h.panel != panel || f - h.last > 2)
++		{
++			h = HoldSlot();                            // a new wait (the polls come every frame while one lasts)
++			h.first = f;
++			h.panel = panel;
++		}
++		h.last = f;
++		if (real && h.realReady < 0)
++			h.realReady = f;
++		if (f - h.first < (sint64)s_holdFrames)
++			return 0;
++		sint64 waitedNs = 0;
++		if (!real && !h.late)
++		{
++			if (CurThreadDet() == s_logicThread)
++			{
++				const sint64 t0 = NowNs();
++				while (!real && NowNs() - t0 < (sint64)s_holdWaitMs * 1000000)
++				{
++					coreinit::OSSleepTicks(TIMER_HZ / 1000);
++					real = PPCCoreCallback(HOLD_POLL[k], panel, slot) & 0xFF;
++				}
++				waitedNs = NowNs() - t0;
++				s_stHoldWaits++;
++				if (!real)
++				{
++					h.late = true;
++					s_stHoldLate++;
++					Log("[det] load hold: panel {} slot {}: still not loaded after {} ms at frame {}; this load lands on a host-timed frame", HOLD_NAME[k], slot,
++						s_holdWaitMs, f);
++				}
++			}
++			else if (!s_holdOtherThreadLogged)
++			{
++				s_holdOtherThreadLogged = true;
++				Log("[det] load hold: a poll on thread 0x{:08x}, not the logic thread 0x{:08x}: it isn't waited for there", CurThreadDet(), s_logicThread);
++			}
++		}
++		if (!real)
++			return 0;                                  // late: the game polls again next frame
++		s_stHolds++;
++		Log("[det] load hold: panel {} slot {}: polled from frame {}, really loaded at frame {}, released at frame {}{}", HOLD_NAME[k], slot, h.first,
++			h.realReady >= 0 ? fmt::format("{}", h.realReady) : std::string("(not by then)"), f,
++			waitedNs ? fmt::format(" after waiting {:.1f} ms", waitedNs / 1e6) : std::string(""));
++		if (s_csLog.is_open())
++			s_csLog << fmt::format("L {} {} {} {} {} {} {} {:.1f}\n", s_sessionIndex, f, HOLD_NAME[k], slot, h.first, h.realReady, f, waitedNs / 1e6);
++		h = HoldSlot();
++		return 1;
++	}
++
++	template<int K>
++	static void HLE_DetLoadHold(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[3] = HoldAnswer(hCPU, K, hCPU->gpr[3]);
++		RunDisplacedDet(hCPU, HOLD_SITE[K], HOLD_WORD);
++	}
++
+ 	// ---- sessions ----
+ 	static void Det_LogStats(const char* when)
+ 	{
+@@ -2537,6 +2776,9 @@ namespace Smash4Probe
+ 			s_stCsCount, s_stCsCount ? s_stCsNs / 1e6 / s_stCsCount : 0.0, s_stCsMaxNs / 1e6);
+ 		if (s_gOn && s_gFrames)
+ 			Log("[det] gameplay checksum: {} G lines, {:.3f} ms avg (inside the checksum time); {} mismatches with the reference", s_gFrames, s_gNs / 1e6 / s_gFrames, s_gMismatches);
++		if (s_stHolds || s_stHoldWaits || s_stHoldLate)
++			Log("[det] load hold: {} loads released on their fixed frame ({} waited for in real time, {} still late)", s_stHolds, s_stHoldWaits, s_stHoldLate);
++		s_stHolds = s_stHoldWaits = s_stHoldLate = 0;
+ 		s_gFrames = 0;
+ 		s_gNs = 0;
+ 		std::fill(std::begin(s_stPass), std::end(s_stPass), 0);
+@@ -2565,6 +2807,7 @@ namespace Smash4Probe
+ 		s_vclock = false;
+ 		s_session = false;
+ 		s_heapsSeen.clear();
++		HoldReset();
+ 	}
+ 
+ 	static void Det_StartSession(uint32 self)
+@@ -2580,6 +2823,9 @@ namespace Smash4Probe
+ 		s_vreadsInFrame = 0;
+ 		s_stepsSincePass = 1;                         // the scene step this session starts in
+ 		s_spinLogged = s_otherThreadLogged = false;
++		HoldReset();
++		s_holdOtherThreadLogged = false;
++		s_stHolds = s_stHoldWaits = s_stHoldLate = 0;
+ 		std::fill(std::begin(s_stPass), std::end(s_stPass), 0);
+ 		std::fill(std::begin(s_stVReads), std::end(s_stVReads), 0);
+ 		std::fill(std::begin(s_stPadReads), std::end(s_stPadReads), 0);
+@@ -2733,6 +2979,8 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", DET_PAD[0].hle, HLE_DetPad<0>);
+ 		osLib_addFunction("smash4probe", DET_PAD[1].hle, HLE_DetPad<1>);
+ 		osLib_addFunction("smash4probe", DET_PAD[2].hle, HLE_DetPad<2>);
++		osLib_addFunction("smash4probe", HOLD_HLE[0], HLE_DetLoadHold<0>);
++		osLib_addFunction("smash4probe", HOLD_HLE[1], HLE_DetLoadHold<1>);
+ 	}
+ 
+ 	static void InstallDeterminism()
+@@ -2775,6 +3023,13 @@ namespace Smash4Probe
+ 			s_idleFrames = v;
+ 		if (ParseEnv("CEMU_SMASH4_GAMEPLAY_VALUES", v))
+ 			s_gValuesEvery = v;
++		s_holdFrames = 20;
++		if (ParseEnv("CEMU_SMASH4_LOAD_HOLD", v))
++			s_holdFrames = std::min<uint32>(v, 600);
++		s_holdWaitMs = 10000;
++		if (ParseEnv("CEMU_SMASH4_LOAD_WAIT_MS", v))
++			s_holdWaitMs = v;
++		HoldReset();
+ 		s_dumpAt.clear();
+ 		if (const char* d = Setting("CEMU_SMASH4_DUMP_AT"))
+ 		{
+@@ -2800,6 +3055,16 @@ namespace Smash4Probe
+ 		bool padOk[3];
+ 		for (int k = 0; k < 3; k++)
+ 			padOk[k] = HookExact(DET_PAD[k].site, DET_PAD[k].word, DET_PAD[k].hle, DET_PAD[k].name);
++		bool holdOk[2] = { false, false };
++		for (int k = 0; k < 2; k++)
++			{
++				// the call before the site must be the poll too, or the registers aren't what the hook reads
++				if (memory_readU32(HOLD_CALL_SITE[k]) != HOLD_CALL_WORD[k])
++					Log("[det] no hook at 0x{:08x} (load hold {}): the call before it is 0x{:08x}, expected 0x{:08x}", HOLD_SITE[k], HOLD_NAME[k],
++						memory_readU32(HOLD_CALL_SITE[k]), HOLD_CALL_WORD[k]);
++				else
++					holdOk[k] = HookExact(HOLD_SITE[k], HOLD_WORD, HOLD_HLE[k], k ? "load hold B: panel +0x7B8's texture poll" : "load hold A: panel +0x754's texture poll");
++			}
+ 		if (!stepOk || !sceneOk)
+ 		{
+ 			Log("determinism (0003): OFF: the logic step or the main loop's scene step hook is missing (an executable this patch doesn't know)");
+@@ -2830,6 +3095,11 @@ namespace Smash4Probe
+ 			ActiveSettings::GetCPUMode() == CPUMode::SinglecoreRecompiler ? "single-core recompiler" : "NOT single-core recompiler (set it: the determinism features assume one host thread)");
+ 		if (s_tapeMode && (!padOk[0] || !padOk[1] || !padOk[2]))
+ 			Log("[det] tape: WARNING: not every pad read is hooked; those reads stay live");
++		Log("[det] load hold (0005): {}; hooks panel A 0x{:08x} {}, panel B 0x{:08x} {}; real-time wait up to {} ms", s_holdFrames ?
++			fmt::format("the battle's portrait loads answer \"loaded\" {} frames after their first poll", s_holdFrames) : std::string("OFF (CEMU_SMASH4_LOAD_HOLD=0)"),
++			HOLD_SITE[0], holdOk[0] ? "on" : "MISSING", HOLD_SITE[1], holdOk[1] ? "on" : "MISSING", s_holdWaitMs);
++		if (!holdOk[0] || !holdOk[1])
++			s_holdFrames = 0;
+ 		Log("[det] gameplay checksum (0004): {}{}{}", s_gOn && s_csEvery ? "on, a G line with each checksum" : "off",
+ 			s_gOn && s_csEvery ? (s_gValuesEvery ? fmt::format(", V lines every {} frames", s_gValuesEvery) : std::string(", V lines only at a mismatch")) : std::string(""),
+ 			s_dumpGameplayOnly ? "; dumps: the gameplay objects only" : "");
