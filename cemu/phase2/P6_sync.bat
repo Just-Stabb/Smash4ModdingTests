@@ -1,5 +1,5 @@
 @echo off
-rem Rollback phase 2, run 1, session P6: the sync test again, with whole frames played again: every frame, go back 2 frames and play them again, Kongo Jungle 64 tape
+rem Rollback phase 2, run 2, session P6: the sync test again, with whole frames played again: every frame, go back 2 frames and play them again, Kongo Jungle 64 tape
 rem Put this file in the same folder as the new Cemu.exe (the build with patches 0001 to 0008)
 rem and double-click it. It starts Cemu with the test settings, waits for you to close Cemu, then renames
 rem the logs to P6_... for you. Full steps: rollback-phase2.md, "Run 2".

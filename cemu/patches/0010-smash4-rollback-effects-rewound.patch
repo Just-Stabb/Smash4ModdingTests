@@ -1,0 +1,439 @@
+Smash 4 rollback phase 2, after run 3: effects are rewound with the snapshot; applied after 0001-0009 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 3 (P7): the first rollback restored (480 pages, KB / KR lines), then the logic
+thread spun in the effect manager's per-frame release (0x032EE2E0 -> 0x032F3090 -> std::list::sort 0x032F4190, at
+0x032F42A8 / 0x032F42F8): the sort runs while the list at manager +0x44 +0x28 counts non-zero, and found it empty. 0007-0009 left
+the effect manager's heap block out of the snapshot but restored the game's small-object allocator (0x10575A54, .data) that its
+lists' 12-byte nodes come from, so a restore put the nodes back and kept the counts. The manager's +0x44 lists also allocate in
+eft's heap (0x032F2014). Now (CEMU_SMASH4_RB_EFFECTS=rewind, the default):
+- the effect heap ([effect manager + 0] / [+ 4], 0x47E00000 + 60 MiB) is a region of the snapshot and the effect manager is no
+  longer left out: the manager, eft and the allocators they share go back together (eft's GPU command memory stays out: 0008);
+- re-runs make their effects again; the request hooks only check them: a re-run frame's k-th request in the step should be the
+  first run's k-th and get the same handle (the K line's new last field, the session line; the first 8 differences logged);
+  nothing is killed;
+- CEMU_SMASH4_RB_EFFECTS=dedupe keeps 0007-0009's way (left out, de-duplicated), duplicate makes them again unchecked;
+- heap operations by parked threads (the park list) in the snapshot's heaps no longer skip rollbacks: they go back with them;
+- the watchdog reads a waiting thread's saved lr and r1 big-endian (0009 printed them byte-swapped, so no callers).
+cemu/README.md "Effects rewound (0010)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 275bd2e..df6dca2 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3023,15 +3023,18 @@ namespace Smash4Probe
+ 	//   fm     the expanded heap holding the FighterManager [0x102F7024] (0x19A00000, 2 MiB; NU's heap code 0x04A49AC4 at boot);
+ 	//   nu     the expanded heap right after it from the same caller (0x19C00000, 14 MiB; the logic thread writes it in a battle);
+ 	//   cave   the modpack's grown .text from 0x04B77E20 to the executable's text end (the caves' data: ACC_CACHE, THREADS, ...).
+-	// Left out, each for a reason: the effect heap (eft particles, emitters and GPU buffers, 0x47E00000: presentation, made
+-	// again; effect requests are de-duplicated instead, below), the sound heaps and nus3 (0x4E8xxxxx, 0x4EB00000: sound is
++	//   eft    (0010) the effect heap, [effect manager + 0] / [+ 4] (0x47E00000, 60 MiB in the modpack): eft's emitters, particles
++	//          and draw buffers, rewound with the effect manager (below) so the two stay one system; its GPU command memory is
++	//          left out (0008) and Latte's writes too.
++	// Left out, each for a reason: (CEMU_SMASH4_RB_EFFECTS=dedupe only, 0007-0009's way: the effect heap; requests are
++	// de-duplicated instead, below), the sound heaps and nus3 (0x4E8xxxxx, 0x4EB00000: sound is
+ 	// held, not rewound), the rendering area 0x36600000-0x42220000 (GPU output, register shadows, stream-out), MEM1 and the
+ 	// foreground bucket (render targets), the resource heap (loaded files), other modules' data, Cemu's own area.
+ 	// Left out inside the set (exclusions, byte ranges): every OS thread object and stack (the logic thread's included: the
+ 	// main loop's frame is the loop's own state); every OS sync object (mutex, event, cond, semaphore, fast mutex / cond,
+ 	// message queue and its array, alarm; found by their tags); the main loop's words (the frame pacer 0x1042B994-0x1042B9CC,
+ 	// the frame time and pass count 0x1042BA90-0x1042BA98: host-timed, and each re-run frame gets its first run's values);
+-	// the effect manager object [0x10353CA4] (its instance pool and handle serial follow eft, which isn't rewound); bytes the
++	// (CEMU_SMASH4_RB_EFFECTS=dedupe only: the effect manager object [0x10353CA4]); bytes the
+ 	// sampled frames show another thread (render, sound, loaders, the host) writing; bytes Latte writes.
+ 	enum RbModeKind : uint32 { RB_OFF = 0, RB_SAVE = 1, RB_SYNC = 2, RB_MISPREDICT = 3 };
+ 	static const char* const RB_MODE_NAMES[4] = { "off", "save", "sync", "mispredict" };
+@@ -3046,6 +3049,7 @@ namespace Smash4Probe
+ 	static bool s_rbWatch = false;                 // dirty pages from the OS's write watch (else by comparing with the mirror)
+ 	static uint32 s_rbVerifyEvery = 0;             // every N frames, compare with the mirror as well (pages the write watch missed)
+ 	static bool s_rbCheck = true;                  // sync: compare the re-run state with the first run's, byte for byte
++	static bool s_rbFxRewind = true;               // 0010: the effect manager and eft's heap are in the snapshot (CEMU_SMASH4_RB_EFFECTS=rewind, the default)
+ 	static bool s_rbDedupe = true, s_rbKill = true, s_rbHoldAudio = true, s_rbSharedEx = true, s_rbSkipForeign = true;
+ 	static uint32 s_rbAttribFrames = 3, s_rbAttribEvery = 600, s_rbAttribFirst = 230;
+ 	static uint32 s_rbScanEvery = 60;              // scan the saved pages for new OS objects every N frames
+@@ -3149,6 +3153,7 @@ namespace Smash4Probe
+ 	static bool s_rbDrawEx = false;                // leave out what only the draw side writes (CEMU_SMASH4_RB_DRAWSIDE=exclude)
+ 	static sint64 s_rbStepT0 = 0, s_rbPrevHookNs = 0;
+ 	static bool s_rbPrevWasRerun = false;
++	static uint64 s_rbRbFxDiff0 = 0;               // 0010: fxDiff at the rollback's start (the K line's effect differences)
+ 	static sint64 s_rbRbStartNs = 0, s_rbRbRestoreNs = 0, s_rbRbCheckNs = 0, s_rbRbStepNs = 0, s_rbRbSaveNs0 = 0;
+ 	static uint64 s_rbRbPages = 0, s_rbRbGMis = 0;
+ 	static std::string s_rbStepFnName;
+@@ -3199,6 +3204,7 @@ namespace Smash4Probe
+ 		sint64 restoreNs = 0, restoreMaxNs = 0, rerunNs = 0, rerunMaxFrameNs = 0, checkNs = 0, rerunSaveNs = 0;
+ 		uint64 restoredPages = 0, gMismatch = 0, byteDiffs = 0, padMiss = 0;
+ 		uint64 fxLive = 0, fxReattached = 0, fxMade = 0, fxKilled = 0;
++		uint64 fxSame = 0, fxDiff = 0, parkedHeapOps = 0;                // 0010 (rewind): re-run requests the same as the first run's (handle too) / not
+ 		uint64 windows = 0, windowsDiffer = 0;
+ 		sint64 rerunPassNs = 0, liveStepNs = 0, rollbackWallNs = 0;
+ 		uint64 rerunPasses = 0, liveSteps = 0;
+@@ -3546,6 +3552,7 @@ namespace Smash4Probe
+ 
+ 	// heap operations (Cemu's MEMAllocFromExpHeapEx / MEMFreeToExpHeap): another thread allocating or freeing in a heap the
+ 	// snapshot restores makes a rollback across it unsafe (the heap's lists would go back, its block wouldn't)
++	static bool RbIsParkThread(uint32 t);
+ 	void OnHeapOp(uint32 heap, uint32 mem, uint32 size, bool alloc)
+ 	{
+ 		if (!s_rbSession || !mem || s_rbMode == RB_OFF)
+@@ -3575,6 +3582,13 @@ namespace Smash4Probe
+ 		}
+ 		if (!inSet)
+ 			return;
++		if (t && RbIsParkThread(t))
++		{
++			// 0010: a parked thread (park list) is idle at both ends of a rollback, so its heap operations go back with the rest:
++			// the next pass's draw side kicks the same work again (as its bytes, kept in the snapshot since 0009)
++			s_rbSt.parkedHeapOps++;
++			return;
++		}
+ 		s_rbForeign++;
+ 		std::unique_lock _l(s_rbGpuMutex);
+ 		if (s_rbForeignLogged < 16 && s_rbSession)
+@@ -3618,6 +3632,20 @@ namespace Smash4Probe
+ 		s_rbRegions.push_back(r);
+ 	}
+ 
++	// 0010: the effect heap from the effect manager: 0x032EF7D4 makes it (NU's heap code, 0x04A49AA0 called at 0x032EF824) from
++	// the manager's +0 (start) and +4 (size) at each battle's start; 0x47E00000 + 0x3C00000 in the modpack
++	static bool RbEftRange(uint32 mgr, uint32& start, uint32& end)
++	{
++		if (!mgr || !memory_isAddressRangeAccessible(mgr, 8))
++			return false;
++		const uint32 a = memory_readU32(mgr), n = memory_readU32(mgr + 4);
++		if (a < 0x10000000 || n < 0x10000 || n > 0x10000000 || (uint64)a + n > 0x50000000ull || (a & 0xFFF) || !memory_isAddressRangeAccessible(a, n))
++			return false;
++		start = a;
++		end = a + n;
++		return true;
++	}
++
+ 	static void RbBuildRegions()
+ 	{
+ 		std::unique_lock _l(s_rbGpuMutex);
+@@ -3681,13 +3709,29 @@ namespace Smash4Probe
+ 				RbAddRegion(name.c_str(), a, a + n, "CEMU_SMASH4_RB_REGIONS");
+ 			}
+ 		}
++		// 0010: the effect heap, with the effect manager (in the root heap) rewound along with it
++		const uint32 mgr = memory_readU32(RB_FX_MGR);
++		if (s_rbFxRewind)
++		{
++			uint32 es = 0, ee = 0;
++			if (RbEftRange(mgr, es, ee))
++			{
++				const RbHeap* eh = RbHeapOf(es);
++				RbAddRegion("eft", es, ee, eh && eh->start == es ? "the effect heap (eft), [effect manager + 0] / [+ 4]: rewound with the manager"
++					: "the effect heap (eft), [effect manager + 0] / [+ 4] (not a heap seen made: check): rewound with the manager");
++			}
++			else
++				Log("[rb] the effect heap wasn't found (effect manager 0x{:08x}: [+0] 0x{:08x}, [+4] 0x{:x}): effects aren't consistent across a rollback", mgr,
++					mgr ? memory_readU32(mgr) : 0, mgr ? memory_readU32(mgr + 4) : 0);
++		}
+ 		// exclusions
+ 		RbAddEx(RB_LOOP_A, RB_LOOP_A_END, RBX_LOOP);
+ 		RbAddEx(RB_LOOP_B, RB_LOOP_B_END, RBX_LOOP);
+-		const uint32 mgr = memory_readU32(RB_FX_MGR);
+ 		uint32 ms = 0, mz = 0;
+ 		const RbHeap* mh = mgr ? RbHeapOf(mgr) : nullptr;
+-		if (mh && RbHeapBlock(mh->start, mgr, ms, mz) && ms <= mgr)
++		if (s_rbFxRewind)
++			;                                         // 0010: the manager is in the snapshot
++		else if (mh && RbHeapBlock(mh->start, mgr, ms, mz) && ms <= mgr)
+ 			RbAddEx(ms, ms + mz, RBX_EFFECT);
+ 		else if (mgr)
+ 		{
+@@ -3729,8 +3773,9 @@ namespace Smash4Probe
+ 			if (nKind[k])
+ 				ex += fmt::format("; {}: {} ranges, {} bytes", RBX_NAMES[k], nKind[k], byKind[k]);
+ 		Log("[rb] the snapshot covers {:.1f} MiB in {} regions ({} pages); left out inside it{}", total / 1048576.0, s_rbRegions.size(), s_rbPages, ex);
+-		Log("[rb] not in the snapshot: the effect heap (eft: presentation; requests are de-duplicated in re-runs), sound (held during re-runs), the rendering "
+-			"area and the GPU's writes, GPU command memory, MEM1 and the foreground bucket, the resource heap, other modules' data, Cemu's own area");
++		Log("[rb] not in the snapshot: {}sound (held during re-runs), the rendering "
++			"area and the GPU's writes, GPU command memory, MEM1 and the foreground bucket, the resource heap, other modules' data, Cemu's own area",
++			s_rbFxRewind ? "" : "the effect heap (eft) and the effect manager (requests are de-duplicated in re-runs), ");
+ 		if (s_csLog.is_open())
+ 			s_csLog.flush();
+ 	}
+@@ -4200,13 +4245,22 @@ namespace Smash4Probe
+ 		return n != last.size();
+ 	}
+ 
+-	// ---- effects: requests are de-duplicated in re-runs (docs/rollback-netplay.md "Phase 2: effects") ----
+-	// The effect manager (and eft's heap) isn't rewound. A re-run frame's k-th request is compared with the k-th request of
+-	// that frame's previous run (registers r4-r10 and what they point at, the two stack arguments): the same request gets the
+-	// previous run's handle back and no new effect (the instance from the first run keeps playing); a different one is made
+-	// as usual. The previous run's requests no re-run request matched (a misprediction's effects) are killed after the batch.
+-	// So in the sync test the manager's handle serial (+0xB4) and its pool (+0x1540) move exactly as in the ground truth, and
+-	// the handles the fighters keep are the ground truth's.
++	// ---- effects (docs/rollback-netplay.md "Phase 2: effects") ----
++	// 0010 (CEMU_SMASH4_RB_EFFECTS=rewind, the default): the effect manager and eft's heap are in the snapshot, so a re-run makes
++	// its effects again, as the first run did, from the same state; the hooks only check that: a re-run frame's k-th request
++	// (inside the step) should be the first run's k-th, and get the same handle. Phase 2 run 3 (P7) hung in the effect manager's
++	// per-frame release (0x032EE2E0 -> 0x032F3090 -> std::list::sort 0x032F4190, spinning while the list at manager +0x44 +0x28
++	// counts non-zero): the manager (left out) kept its lists' counts while their 12-byte nodes, from the game's small-object
++	// allocator 0x10575A54 (.data, its pools in the root heap), went back with the snapshot; the sort found the list empty with a
++	// count left and never ended. The manager's +0x44 resource lists also allocate in eft's heap (0x032F2014), so the manager,
++	// eft's heap and the allocators they share go back together or not at all.
++	// dedupe (0007-0009's way): the manager and eft's heap are left out; a re-run frame's k-th request is compared with the k-th
++	// request of that frame's previous run (registers r4-r10 and what they point at, the two stack arguments): the same request
++	// gets the previous run's handle back and no new effect; a different one is made as usual. The previous run's requests no
++	// re-run request matched (a misprediction's effects) are killed after the batch.
++	static uint32 s_rbFxExpect = 0;                // rewind: the handle the pending request should return
++	static bool s_rbFxExpectOn = false;
++	static uint32 s_rbFxDiffLogged = 0;
+ 	static uint64 RbFxHash(PPCInterpreter_t* hCPU)
+ 	{
+ 		uint64 h = 0x4546464543545321ull;
+@@ -4222,29 +4276,91 @@ namespace Smash4Probe
+ 		return h;
+ 	}
+ 
+-	static void HLE_RbFxRequest(PPCInterpreter_t* hCPU)
++	static bool RbFxTracking() { return RbActive() && (s_rbDedupe || s_rbFxRewind) && s_rbInStepNow; }
++
++	// a request (hash h) in the step: true when it's answered here (dedupe: the previous run's handle, in handle)
++	static bool RbFxOnRequest(uint64 h, uint32& handle)
+ 	{
+-		if (RbActive() && s_rbDedupe && s_rbInStepNow && CurThreadDet() == s_logicThread)
++		const uint32 k = s_rbFxIndex++;
++		s_rbFxExpectOn = false;
++		if (s_rbRerun && RbHave(s_frame))
+ 		{
+-			const uint64 h = RbFxHash(hCPU);
+-			const uint32 k = s_rbFxIndex++;
+-			if (s_rbRerun && RbHave(s_frame))
++			auto& old = RbRec(s_frame).fx;
++			const bool same = k < old.size() && old[k].hash == h && !old[k].matched;
++			if (s_rbDedupe && same)
+ 			{
+-				auto& old = RbRec(s_frame).fx;
+-				if (k < old.size() && old[k].hash == h && !old[k].matched)
++				old[k].matched = true;
++				s_rbFxNew.push_back({ h, old[k].handle, false });
++				s_rbSt.fxReattached++;
++				handle = old[k].handle;
++				return true;
++			}
++			if (s_rbFxRewind)
++			{
++				if (same)
+ 				{
+ 					old[k].matched = true;
+-					s_rbFxNew.push_back({ h, old[k].handle, false });
+-					s_rbSt.fxReattached++;
+-					osLib_returnFromFunction(hCPU, old[k].handle);
+-					return;
++					s_rbFxExpect = old[k].handle;
++					s_rbFxExpectOn = true;
+ 				}
++				else
++				{
++					s_rbSt.fxDiff++;
++					if (s_rbFxDiffLogged < 8 && !s_rbCorrecting)
++					{
++						s_rbFxDiffLogged++;
++						Log("[rb] effects: frame {}'s request {} in the re-run isn't its first run's ({} requests then)", s_frame, k, old.size());
++					}
++				}
++			}
++			else
+ 				s_rbSt.fxMade++;
+-			}
++		}
++		else
++			s_rbSt.fxLive++;
++		s_rbFxPending = true;
++		s_rbFxPendingHash = h;
++		return false;
++	}
++
++	// its return (r3 = the handle, or 0)
++	static void RbFxOnReturn(uint32 handle)
++	{
++		if (!s_rbFxPending)
++			return;
++		s_rbFxPending = false;
++		const RbFx e{ s_rbFxPendingHash, handle, false };
++		if (s_rbFxExpectOn)
++		{
++			s_rbFxExpectOn = false;
++			if (handle == s_rbFxExpect)
++				s_rbSt.fxSame++;
+ 			else
+-				s_rbSt.fxLive++;
+-			s_rbFxPending = true;
+-			s_rbFxPendingHash = h;
++			{
++				s_rbSt.fxDiff++;
++				if (s_rbFxDiffLogged < 8 && !s_rbCorrecting)
++				{
++					s_rbFxDiffLogged++;
++					Log("[rb] effects: frame {}'s request {} in the re-run got handle 0x{:08x}, the first run 0x{:08x}", s_frame, s_rbFxIndex - 1, handle, s_rbFxExpect);
++				}
++			}
++		}
++		if (s_rbRerun)
++			s_rbFxNew.push_back(e);
++		else if (RbHave(s_frame))
++			RbRec(s_frame).fx.push_back(e);
++	}
++
++	static void HLE_RbFxRequest(PPCInterpreter_t* hCPU)
++	{
++		if (RbFxTracking() && CurThreadDet() == s_logicThread)
++		{
++			uint32 handle = 0;
++			if (RbFxOnRequest(RbFxHash(hCPU), handle))
++			{
++				osLib_returnFromFunction(hCPU, handle);
++				return;
++			}
+ 		}
+ 		RunDisplaced(hCPU, RB_FX_REQ_SITE, RB_FX_REQ_WORD);
+ 	}
+@@ -4255,23 +4371,24 @@ namespace Smash4Probe
+ 		RunDisplacedDet(hCPU, K ? RB_FX_FAIL_SITE : RB_FX_OK_SITE, K ? RB_FX_FAIL_WORD : RB_FX_OK_WORD); // r3 = the handle (or 0)
+ 		if (!s_rbFxPending || CurThreadDet() != s_logicThread)
+ 			return;
+-		s_rbFxPending = false;
+-		const RbFx e{ s_rbFxPendingHash, hCPU->gpr[3], false };
+-		if (s_rbRerun)
+-			s_rbFxNew.push_back(e);
+-		else if (RbHave(s_frame))
+-			RbRec(s_frame).fx.push_back(e);
++		RbFxOnReturn(hCPU->gpr[3]);
+ 	}
+ 
+-	// end of a re-run frame: its requests replace the previous run's; the previous run's unmatched ones are killed later
++	// end of a re-run frame: its requests replace the previous run's; dedupe: the previous run's unmatched ones are killed later
+ 	static void RbFxEndRerunFrame(uint64 i)
+ 	{
+-		if (!s_rbDedupe || !RbHave(i))
++		if ((!s_rbDedupe && !s_rbFxRewind) || !RbHave(i))
+ 			return;
+ 		auto& old = RbRec(i).fx;
+-		for (auto& e : old)
+-			if (!e.matched && e.handle)
+-				s_rbFxKillList.push_back(e.handle);
++		if (s_rbFxRewind)
++		{
++			if (old.size() > s_rbFxNew.size())
++				s_rbSt.fxDiff += old.size() - s_rbFxNew.size(); // the first run's requests the re-run didn't make
++		}
++		else
++			for (auto& e : old)
++				if (!e.matched && e.handle)
++					s_rbFxKillList.push_back(e.handle);
+ 		old.swap(s_rbFxNew);
+ 		for (auto& e : old)
+ 			e.matched = false;
+@@ -4442,6 +4559,15 @@ namespace Smash4Probe
+ 
+ 	// the watchdog: a host thread. When the logic thread makes no progress (no scene-step hook, no step return) for 3 s after a
+ 	// session's first rollback, every guest thread's state goes to the probe log (again at 12 s)
++	// a waiting thread's saved context (Cemu's __OSThreadStoreContext): srr0 a host word (for a thread in an OS call, Cemu's
++	// export stub), lr and the GPRs big-endian (0009 read them as host words: byte-swapped lr / sp, and no callers)
++	static void RbSavedContext(uint32 t, uint32& pc, uint32& lr, uint32& sp)
++	{
++		memcpy(&pc, memory_base + t + 0x98, 4);
++		lr = memory_readU32(t + 0x8C);
++		sp = memory_readU32(t + 0x8 + 4);
++	}
++
+ 	static void RbDogDump(sint64 idleNs)
+ 	{
+ 		Log("[rb] WATCHDOG: no progress for {:.1f} s (last at frame {}); rollback {}, frames {} .. {}; the last restore at frame {} wrote {} pages, {:.1f} s ago",
+@@ -4461,9 +4587,7 @@ namespace Smash4Probe
+ 		{
+ 			auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(t);
+ 			uint32 pc, lr, sp;
+-			memcpy(&pc, memory_base + t + 0x98, 4);    // the saved context (host words): srr0, lr, r1
+-			memcpy(&lr, memory_base + t + 0x8C, 4);
+-			memcpy(&sp, memory_base + t + 0x8 + 4, 4);
++			RbSavedContext(t, pc, lr, sp);
+ 			std::string where = "saved context";
+ 			PPCInterpreter_t* cpu = s_rbLogicCpu.load();
+ 			if (t == s_logicThread && (OSThread_t::THREAD_STATE)o->state == OSThread_t::THREAD_STATE::STATE_RUNNING && cpu)
+@@ -4630,6 +4754,7 @@ namespace Smash4Probe
+ 		s_rbToFrame = K;
+ 		s_rbCorrecting = corrected;
+ 		s_rbRbStartNs = t0;
++		s_rbRbFxDiff0 = s_rbSt.fxDiff;
+ 		s_rbRbRestoreNs = t2 - t1;
+ 		s_rbRbCheckNs = t1 - t0;
+ 		s_rbRbPages = pages;
+@@ -4679,9 +4804,10 @@ namespace Smash4Probe
+ 		s_rbSt.rollbackWallNs += t5 - s_rbRbStartNs;
+ 		if (s_csLog.is_open())
+ 		{
+-			s_csLog << fmt::format("K {} {} {} {} {:.3f} {:.3f} {:.3f} {:.3f} {} {} {} {:.3f}\n", s_sessionIndex, K + 1, p0, n, s_rbRbRestoreNs / 1e6,
++			s_csLog << fmt::format("K {} {} {} {} {:.3f} {:.3f} {:.3f} {:.3f} {} {} {} {:.3f} {}\n", s_sessionIndex, K + 1, p0, n, s_rbRbRestoreNs / 1e6,
+ 				s_rbRbStepNs / 1e6, saves / 1e6, (s_rbRbCheckNs + (t5 - t4)) / 1e6, s_rbRbPages,
+-				s_rbCorrecting ? "corrected" : (s_rbRbGMis || diff) ? "DIFFERS" : "same", killed, (t5 - s_rbRbStartNs) / 1e6);
++				s_rbCorrecting ? "corrected" : (s_rbRbGMis || diff) ? "DIFFERS" : "same", killed, (t5 - s_rbRbStartNs) / 1e6,
++				s_rbFxRewind ? fmt::format("{}", s_rbSt.fxDiff - s_rbRbFxDiff0) : std::string("-"));
+ 			if (s_rbRbGMis || diff)
+ 				s_csLog.flush();
+ 		}
+@@ -5116,17 +5242,17 @@ namespace Smash4Probe
+ 		Log("[rb] {} session {} frame {}: saves {} ({:.3f} ms avg, {:.3f} max; {:.0f} pages avg, {} max; write watch {:.3f} ms avg{}); rollbacks {} of {} frames "
+ 			"(restore {:.3f} ms avg, {:.3f} max, {:.0f} pages avg; re-run {:.3f} ms a frame avg, {:.3f} max; their saves {:.3f} ms a frame; checks {:.3f} ms avg); "
+ 			"skipped {} (records {}, foreign heap ops {}, attribution {}); G mismatches {}, byte-check differences {}; effects: live {}, re-attached {}, made in "
+-			"re-runs {}, killed {}; windows {} ({} with a real difference); pad reads not in the record {}; live steps {:.3f} ms avg; re-run passes {:.3f} ms "
++			"re-runs {}, killed {}, re-run requests the same as the first run's (handle too) {}, different {}; windows {} ({} with a real difference); pad reads not in the record {}; live steps {:.3f} ms avg; re-run passes {:.3f} ms "
+ 			"avg; rollbacks {:.1f} ms avg from restore to check; GX2 command reservations by the logic thread in its step {}, outside it {}, by other "
+ 			"threads {}; display lists begun by the logic thread in its step {}, outside it {}; parks {} ({:.3f} ms avg, {:.3f} max), {} not idle in time, "
+-			"rollbacks skipped for an unparked save point {}",
++			"rollbacks skipped for an unparked save point {}; heap operations by parked threads in the snapshot (rewound with them) {}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+ 			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
+ 			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
+ 			ms(s.rerunNs, s.rerunFrames), s.rerunMaxFrameNs / 1e6, ms(s.rerunSaveNs, s.rerunFrames), ms(s.checkNs, s.rollbacks), s.skipped, s.skipRecords,
+-			s.skipForeign, s.skipAttrib, s.gMismatch, s.byteDiffs, s.fxLive, s.fxReattached, s.fxMade, s.fxKilled, s.windows, s.windowsDiffer, s.padMiss,
++			s.skipForeign, s.skipAttrib, s.gMismatch, s.byteDiffs, s.fxLive, s.fxReattached, s.fxMade, s.fxKilled, s.fxSame, s.fxDiff, s.windows, s.windowsDiffer, s.padMiss,
+ 			ms(s.liveStepNs, s.liveSteps), ms(s.rerunPassNs, s.rerunPasses), ms(s.rollbackWallNs, s.rollbacks), s.gx2Step, s.gx2Outside, s.gx2Other,
+-			s.dlStep, s.dlOutside, s.parks, ms(s.parkNs, s.parks), s.parkMaxNs / 1e6, s.parkTimeouts, s.skipParked);
++			s.dlStep, s.dlOutside, s.parks, ms(s.parkNs, s.parks), s.parkMaxNs / 1e6, s.parkTimeouts, s.skipParked, s.parkedHeapOps);
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+ 		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
+@@ -5134,6 +5260,7 @@ namespace Smash4Probe
+ 		a.skipAttrib += s.skipAttrib; a.restoreNs += s.restoreNs; a.restoreMaxNs = std::max(a.restoreMaxNs, s.restoreMaxNs); a.rerunNs += s.rerunNs;
+ 		a.rerunMaxFrameNs = std::max(a.rerunMaxFrameNs, s.rerunMaxFrameNs); a.checkNs += s.checkNs; a.rerunSaveNs += s.rerunSaveNs;
+ 		a.restoredPages += s.restoredPages; a.gMismatch += s.gMismatch; a.byteDiffs += s.byteDiffs; a.padMiss += s.padMiss;
++		a.fxSame += s.fxSame; a.fxDiff += s.fxDiff; a.parkedHeapOps += s.parkedHeapOps;
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
+ 		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;
+ 		a.gx2Step += s.gx2Step; a.gx2Outside += s.gx2Outside; a.gx2Other += s.gx2Other; a.dlStep += s.dlStep; a.dlOutside += s.dlOutside;
+@@ -5181,6 +5308,8 @@ namespace Smash4Probe
+ 		s_rbStopped = false;
+ 		s_rbForeignLogged = s_rbOutsideLogged = 0;
+ 		s_rbOutsideOps = 0;
++		s_rbFxDiffLogged = 0;
++		s_rbFxExpectOn = false;
+ 		s_rbDiffDumps = 0;
+ 		s_rbWin = false;
+ 		s_rbWinEndPrev = 0;
+@@ -5343,7 +5472,13 @@ namespace Smash4Probe
+ 		if (ParseEnv("CEMU_SMASH4_RB_VERIFY", v))
+ 			s_rbVerifyEvery = v;
+ 		s_rbCheck = !Setting("CEMU_SMASH4_RB_CHECK") || SettingOn("CEMU_SMASH4_RB_CHECK");
+-		s_rbDedupe = !Setting("CEMU_SMASH4_RB_EFFECTS") || !IEq(Setting("CEMU_SMASH4_RB_EFFECTS"), "duplicate");
++		// 0010: rewind (default): effects are in the snapshot, re-runs make them again and are checked against the first run;
++		// dedupe: 0007-0009's way (the manager and eft's heap left out, re-run requests de-duplicated); duplicate: left out, made again
++		{
++			const char* fv = Setting("CEMU_SMASH4_RB_EFFECTS");
++			s_rbFxRewind = !fv || IEq(fv, "rewind");
++			s_rbDedupe = fv && IEq(fv, "dedupe");
++		}
+ 		s_rbKill = !Setting("CEMU_SMASH4_RB_KILL") || SettingOn("CEMU_SMASH4_RB_KILL");
+ 		s_rbHoldAudio = SettingOn("CEMU_SMASH4_RB_HOLD_AUDIO");  // 0008: off by default (re-runs are whole passes, in real time)
+ 		s_rbSharedEx = !Setting("CEMU_SMASH4_RB_SHARED") || !IEq(Setting("CEMU_SMASH4_RB_SHARED"), "keep");
+@@ -5431,7 +5566,8 @@ namespace Smash4Probe
+ 			RB_MODE_NAMES[s_rbMode], s_rbDepth, s_rbDelay, s_rbGap, s_rbEvery, s_rbFrom, s_rbFull ? "full copies" : "mirror + deltas",
+ 			Setting("CEMU_SMASH4_RB_DIRTY") ? Setting("CEMU_SMASH4_RB_DIRTY") : "watch", MemMapper::WriteWatchAvailable() ? "available" : "NOT available: set at Cemu's start, CEMU_SMASH4_WRITEWATCH",
+ 			s_rbVerifyEvery ? fmt::format(", verified every {} frames", s_rbVerifyEvery) : std::string(""), s_rbCheck ? "on" : "off",
+-			s_rbDedupe ? "de-duplicated in re-runs" : "made again in re-runs", fxOk ? "on" : "MISSING", s_rbKillOk && s_rbKill ? "on" : "off",
++			s_rbFxRewind ? "rewound with the snapshot (the effect manager and eft's heap; re-run requests checked)" : s_rbDedupe ? "de-duplicated in re-runs" : "made again in re-runs",
++			fxOk ? "on" : "MISSING", s_rbKillOk && s_rbKill && s_rbDedupe ? "on" : "off",
+ 			s_rbHoldAudio ? "on" : "off", s_rbAttribFrames, s_rbAttribFirst, s_rbAttribEvery, RB_STEP_RET_SITE, retOk ? "on" : "MISSING",
+ 			s_rbDrawEx ? "left out" : "restored", [] { std::string p; for (auto& n : s_rbParkNames) p += (p.empty() ? "" : ", ") + n; return p.empty() ? std::string("none") : p; }(),
+ 			s_rbParkMs, s_rbParkAnyWait ? "" : ", only waits on the game's own objects count");

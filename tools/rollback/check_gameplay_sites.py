@@ -13,7 +13,8 @@ game-set byte (the E line) and the re-make gate's and the victory trace's hook s
 the step the same way and hooks its return), the main loop's words a re-run frame gets from its first run, the effect manager's
 request (hooked: de-duplicated in re-runs), its kill facade and the root heap's creator (cemu/README.md "Rollback harness
 (0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes); 0009 the render thread's loop
-(its handover is two OS events, which the snapshot leaves out). Exit 0 when every site matches in every file. Needs capstone.
+(its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
+effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone). Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -165,6 +166,15 @@ SITES = [
     (0x033021B4, "addi r3, r31, 0x263c", "... the event it signals when it takes one (object +0x263C)"),
     (0x033021B8, "bl 0x4b80a90", "... signals"),
     (0x033021CC, "bl 0x3333a48", "... renders the frame (on [0x10423DCC])"),
+    # 0010: the effect heap is in the snapshot, found from the effect manager's +0 / +4; why the manager can't be left out alone
+    (0x032EF810, "lwz r4, 0(r29)", "the effect manager's set-up 0x032EF7D4: the effect heap's start, manager +0"),
+    (0x032EF818, "lwz r5, 4(r29)", "... its size, manager +4"),
+    (0x032EF824, "bl 0x4a49aa0", "... NU's heap code makes the heap (the logged creator 0x04A49AC4)"),
+    (0x032EE30C, "addi r3, r31, 0x44", "the manager's per-frame release 0x032EE2E0: its resource lists at +0x44"),
+    (0x032EE310, "bl 0x32f3090", "... moves entries between them"),
+    (0x032F337C, "bl 0x32f4190", "... and sorts the list at +0x44 +0x28 (std::list::sort: loops while its count is non-zero; run 3's spin)"),
+    (0x032F3F04, "bl 0x3376098", "the lists' 12-byte nodes come from the game's small-object allocator ..."),
+    (0x033760AC, "addi r3, r3, 0x5a54", "... at 0x10575A54 (.data, in the snapshot)"),
 ]
 
 

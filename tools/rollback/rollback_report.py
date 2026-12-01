@@ -5,9 +5,11 @@
 
 The checksum log of a session with CEMU_SMASH4_RB set has, besides 0003-0006's lines:
   RB s region NAME 0xSTART 0xEND      the snapshot's regions
-  K s F f N restore_ms rerun_ms saves_ms check_ms pages result killed [wall_ms]
+  K s F f N restore_ms rerun_ms saves_ms check_ms pages result killed [wall_ms [fx_differ]]
                                       a rollback at frame F back to f, re-running N frames; result: same, DIFFERS (sync test)
-                                      or corrected (misprediction test); 0008 adds the wall time from the restore to the check
+                                      or corrected (misprediction test); 0008 adds the wall time from the restore to the check;
+                                      0010 the effect requests the re-run made differently from the first run (effects rewound;
+                                      - when they aren't)
   Q s frame from G_rerun G_first [which] fields...
                                       sync test: re-running `frame` (from `from`) gave another gameplay checksum than its first run;
                                       0008 adds `which`, the G fields that differ (comma-separated)
@@ -76,7 +78,8 @@ def parse(path):
                         "frame": int(p[2]), "from": int(p[3]), "frames": int(p[4]), "restore_ms": float(p[5]),
                         "rerun_ms": float(p[6]), "saves_ms": float(p[7]), "check_ms": float(p[8]), "pages": int(p[9]),
                         "result": p[10], "killed": int(p[11]) if len(p) > 11 else 0,
-                        "wall_ms": float(p[12]) if len(p) > 12 else None})
+                        "wall_ms": float(p[12]) if len(p) > 12 else None,
+                        "fx_differ": int(p[13]) if len(p) > 13 and p[13] != "-" else None})
                 elif p[0] == "Q":
                     which = ""
                     rest = p[6:]
@@ -144,6 +147,14 @@ def report(path, truth=None, first=5, out=sys.stdout):
             killed = sum(r["killed"] for r in s.rollbacks)
             if killed:
                 print("  effects killed after re-runs (a misprediction's): %d" % killed, file=out)
+            fx = [r for r in s.rollbacks if r.get("fx_differ") is not None]
+            if fx:
+                fxd = [r for r in fx if r["fx_differ"] and r["result"] != "corrected"]
+                print("  effects rewound: re-run effect requests not the first run's (sync rollbacks): %d, in %d rollbacks%s" % (
+                    sum(r["fx_differ"] for r in fxd), len(fxd),
+                    (", the first at frame %d" % fxd[0]["frame"]) if fxd else ""), file=out)
+                if fxd:
+                    bad += 1
             differs = [r for r in s.rollbacks if r["result"] == "DIFFERS"]
             if differs:
                 bad += 1

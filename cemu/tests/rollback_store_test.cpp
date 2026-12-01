@@ -2,8 +2,10 @@
 // save / restore with deltas and with full copies, left-out bytes kept live, the byte check, the dirty-page collection by
 // comparison, a rollback over re-run frames, OS objects found by their tags; 0008: a rollback over whole passes (RbBegin /
 // RbFinish), GPU command memory left out, how a frame's checksum is closed; 0009: parking (a fake render thread ready /
-// waiting / waiting for a mutex), rollbacks only between parked save points, the watchdog's dump. Linux / g++ (it maps a 4 GiB guest space lazily).
-// Build and run against a Cemu tree with patches 0001-0009 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// waiting / waiting for a mutex), rollbacks only between parked save points, the watchdog's dump; 0010: the saved context read
+// big-endian, the effect heap found from the effect manager, re-run effect requests checked against the first run's (rewind) and
+// de-duplicated (dedupe). Linux / g++ (it maps a 4 GiB guest space lazily).
+// Build and run against a Cemu tree with patches 0001-0010 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -364,10 +366,15 @@ static void TestParked()
 		CHECK(!RbPark());
 		o->stackEnd = (void*)(memory_base + 0x20400000);
 		o->stackBase = (void*)(memory_base + 0x20410000);
-		uint32 sp = 0x20408000;
-		memcpy(memory_base + t + 0xC, &sp, 4);  // the saved r1 (a host word)
+		const uint32 sp = 0x20408000, pcHost = 0x00E09ABC;
+		memory_writeU32(t + 0xC, sp);            // the saved r1 and lr: big-endian, as __OSThreadStoreContext stores them
+		memory_writeU32(t + 0x8C, 0x033FA770);
+		memcpy(memory_base + t + 0x98, &pcHost, 4); // srr0: a host word
 		memory_writeU32(sp, 0x20408100);         // a back chain with a caller's LR
 		memory_writeU32(0x20408104, 0x02BF2548);
+		uint32 pc = 0, lr = 0, sp2 = 0;
+		RbSavedContext(t, pc, lr, sp2);
+		CHECK(pc == pcHost && lr == 0x033FA770 && sp2 == sp);
 		RbDogDump(5000000000ll);                 // the watchdog's dump reads all that without crashing
 		activeThreadCount = 0;
 		s_rbParkTimeoutsInRow = 0;
@@ -394,6 +401,91 @@ static void TestParked()
 	s_rbMode = RB_OFF;
 }
 
+// 0010: the effect heap from the effect manager's +0 / +4
+static void TestEftRange()
+{
+	const uint32 mgr = 0x20500000;
+	uint32 a = 0, e = 0;
+	memory_writeU32(mgr, 0x47E00000);
+	memory_writeU32(mgr + 4, 0x03C00000);
+	CHECK(RbEftRange(mgr, a, e) && a == 0x47E00000 && e == 0x4BA00000);
+	memory_writeU32(mgr, 0x47E00010);            // not page-aligned: not the heap
+	CHECK(!RbEftRange(mgr, a, e));
+	memory_writeU32(mgr, 0x47E00000);
+	memory_writeU32(mgr + 4, 0);                 // no size
+	CHECK(!RbEftRange(mgr, a, e));
+	CHECK(!RbEftRange(0, a, e));
+}
+
+// 0010: effect requests in the step. rewind: a re-run makes them again and each is checked against the first run's (hash and
+// handle); dedupe: a matching one gets the first run's handle back, the first run's unmatched ones are killed after the batch
+static void TestFx()
+{
+	Setup(false);
+	s_rbMode = RB_SYNC;
+	s_rbStopped = false;
+	s_rbInStepNow = true;
+	s_rbSt = RbStats();
+	auto run = [](uint64 f, std::vector<std::pair<uint64, uint32>> reqs) {
+		s_frame = f;
+		s_rbFxIndex = 0;
+		uint32 got = 0;
+		int answered = 0;
+		for (auto& r : reqs)
+		{
+			uint32 h = 0;
+			if (RbFxOnRequest(r.first, h))
+			{
+				answered++;
+				got = h;
+			}
+			else
+				RbFxOnReturn(r.second);
+		}
+		return std::make_pair(answered, got);
+	};
+	for (int mode = 0; mode < 2; mode++)
+	{
+		s_rbFxRewind = mode == 0;
+		s_rbDedupe = mode == 1;
+		s_rbSt = RbStats();
+		s_rbFxKillList.clear();
+		s_rbFxNew.clear();
+		s_rbRerun = false;
+		RbRec(5).frame = 5;
+		RbRec(5).fx.clear();
+		CHECK(RbFxTracking());
+		run(5, { { 11, 0x01000001 }, { 22, 0x02000002 } });   // the first run: two effects
+		CHECK(s_rbSt.fxLive == 2 && RbRec(5).fx.size() == 2);
+		s_rbRerun = true;
+		if (mode == 0)
+		{
+			auto r = run(5, { { 11, 0x01000001 }, { 22, 0x02000002 } }); // the same requests, the same handles
+			CHECK(r.first == 0 && s_rbSt.fxSame == 2 && s_rbSt.fxDiff == 0);
+			RbFxEndRerunFrame(5);
+			run(5, { { 11, 0x01000001 }, { 33, 0x03000003 } });  // the second differs
+			CHECK(s_rbSt.fxSame == 3 && s_rbSt.fxDiff == 1);
+			RbFxEndRerunFrame(5);
+			run(5, { { 11, 0x01000009 } });                       // another handle; and one request fewer
+			RbFxEndRerunFrame(5);
+			CHECK(s_rbSt.fxSame == 3 && s_rbSt.fxDiff == 3 && s_rbFxKillList.empty());
+		}
+		else
+		{
+			auto r = run(5, { { 11, 0 }, { 33, 0x03000003 } });   // the first is answered with the first run's handle
+			CHECK(r.first == 1 && r.second == 0x01000001 && s_rbSt.fxReattached == 1 && s_rbSt.fxMade == 1);
+			RbFxEndRerunFrame(5);
+			CHECK(s_rbFxKillList.size() == 1 && s_rbFxKillList[0] == 0x02000002); // the first run's second: killed after the batch
+		}
+	}
+	s_rbRerun = false;
+	s_rbInStepNow = false;
+	s_rbFxRewind = true;
+	s_rbDedupe = false;
+	s_rbFxKillList.clear();
+	s_rbMode = RB_OFF;
+}
+
 static void TestPads()
 {
 	RbPad a{}, b{};
@@ -416,6 +508,8 @@ int main()
 	TestTags();
 	TestPassRollback();
 	TestParked();
+	TestEftRange();
+	TestFx();
 	TestPads();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

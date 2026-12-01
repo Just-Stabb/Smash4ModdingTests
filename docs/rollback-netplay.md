@@ -244,7 +244,7 @@ against (B).**
 |---|---|---|
 | 0 | **Measure and decide.** (1) Run probe 0001 on the user's PC (written, compile-checked). Add to it: CPU time per battle frame for each guest thread; which thread calls each pad read; whether the main loop ever runs two logic steps in one pass; Latte's writes into guest memory during a battle; snapshot save / restore timing (probe 2, patch 0002: written, compile-checked). (2) Smash4PC spike: **done, (B) ruled out for now** (it runs only the unmodified executable; "Phase 0 decision" below). (3) Measure whether (A) fits: the user's checklist `docs/rollback-phase0.md`. **Status: done** (2026-11-30): the gate passed (R about 3 ms, k = 3-4); "Phase 0 results: run 3". | 1-2 wk |
 | 1 | **Determinism.** **Status: built** (patch 0003, 2026-11-30; "Phase 1" below); the user's test is `docs/rollback-phase1.md`. Forced battle seed and clock seed; the clock-based caves (biome, monsters) take the netplay seed; a battle-only virtual guest clock (`PPCInterpreter_getMainCoreCycleCounter` and alarms advance by frame count); one logic step per loop pass. Frame-anchored input at the three pad reads; the match starts at the first simulation frame behind a barrier. Test: the same input tape on two PCs, compared by a per-frame gameplay checksum, not just the RNG. | 2-4 wk |
-| 2 | **Snapshot / restore and the harness.** **Status: built** (patch 0007, 2026-12-01; "Phase 2" below; run 1: the step-only re-run diverged and froze the GPU, so 0008 re-runs whole passes); the user's test is `docs/rollback-phase2.md`. Region set as data: heaps by name from `MEMCreateExpHeapEx`; RPX .data/.bss; cave data areas from the patch tools' claimed regions; the update thread's stack above the loop; the main thread's registers at the loop top. Exclusions only by proof: GX2 command-buffer rings, OS objects, stdio, sound. Dirty tracking through write watch / page protection on MEM2 (MEM1 compared in full). A headless harness mode the user can run: a sync test (restore N back every frame), a misprediction test, and a no-rollback ground truth, each logging checksums, pass logs and the first differing bytes. | 4-8 wk |
+| 2 | **Snapshot / restore and the harness.** **Status: built** (patch 0007, 2026-12-01; "Phase 2" below; run 1: the step-only re-run diverged and froze the GPU, so 0008 re-runs whole passes; run 2 hung at the first rollback, so 0009 parks the render threads; run 3 hung in the effect manager, so 0010 rewinds effects with the battle); the user's test is `docs/rollback-phase2.md`. Region set as data: heaps by name from `MEMCreateExpHeapEx`; RPX .data/.bss; cave data areas from the patch tools' claimed regions; the update thread's stack above the loop; the main thread's registers at the loop top. Exclusions only by proof: GX2 command-buffer rings, OS objects, stdio, sound. Dirty tracking through write watch / page protection on MEM2 (MEM1 compared in full). A headless harness mode the user can run: a sync test (restore N back every frame), a misprediction test, and a no-rollback ground truth, each logging checksums, pass logs and the first differing bytes. | 4-8 wk |
 | 3 | **Re-run path.** Re-run frames run all guest code; Latte completes sync and timestamp work deterministically but skips draws for non-presented frames, if proven safe; Cemu's AX frame tick is held during re-runs; nus3 sound de-dup or stop hooks. Measure k frames per 16.7 ms. | 3-5 wk |
 | 4 | **Netplay.** GekkoNet session; input tape keyed by battle frame; input delay from measured RTT (OpenSmash's rule as a start); per-frame checksum, desync report with a dump; executable and gameplay-file hash check before connecting; direct IP with hole punching, relay later; a small UI. | 3-6 wk |
 | 5 | **Hardening.** Final Smash and item loads mid-match (Brawl Online ran the countdown without rollback for the same reason: the loader streams into the heaps); every stage, the Minecraft world; a sync test in the release checklist for every new fighter or cave (a `port_check`-style rule: a cave's writable state must be declared). | 2-4 wk |
@@ -1285,6 +1285,9 @@ would be freed under it. Such a rollback is skipped and logged (the thread, the 
 
 ### Effects: what the code shows, and the choice
 
+*Superseded by 0010 ("Phase 2, after run 3" below): effects are now rewound with the snapshot. The de-duplication described here is
+kept behind `CEMU_SMASH4_RB_EFFECTS=dedupe`, and it hangs as run 3 did.*
+
 The effect manager (`[0x10353CA4]`, 0xC490 bytes, `docs/native-notes.md` "Effect manager: bank slots"):
 - **The request** `0x032F00A0(mgr, r4 bank << 16 | id, r5-r10, two stack words)` (from the facades `0x0334C5C0` / `0x0334C634`, its
   only callers, called from EffectModule and the rest of the game): locks the manager's mutex (`+0xC444`), refuses while `+0xB1` (not
@@ -1460,6 +1463,84 @@ Details: `cemu/README.md`, "Parking and the watchdog (0009)".
 - **Unproven:** that parked means idle (a thread waiting on the GPU or on Cemu's own object counts as parked by default); that
   NU::CommandManager's handover is in its memory, or in OS objects; that a render thread's stack locals don't carry frame state; the
   cost of parking every frame (the logic thread now waits for the render threads to finish each frame before going on).
+
+### Phase 2 results: run 3, P7 (2026-12-01)
+
+The 0009 build (Actions run 46580093412), the same session as P6.
+- **The first rollback restored** (KB / KR lines: frame 240's step return back to save point 238, 480 pages in 0.256 ms) and the
+  main loop went on with frame 238. Then nothing more: the watchdog fired at 3.2 s and 12.2 s.
+- **The logic thread was running, not waiting**: pc `0x032F42F8` / `0x032F42A8`, callers `0x032F3380 0x032EE314 0x0371F3F8
+  0x033FA770`. Every other thread waited normally; the parked ones at their usual objects.
+- The parks at the attribution frames (230-232) timed out (core0_scene_render ready: the attribution reads the write watch at every
+  thread switch, which slows those frames); every other park took microseconds. Those save points are only refused for rollbacks.
+
+What the code says (the same addresses in vanilla v288 and `exe_v46z_gkb21_cem16`; `check_gameplay_sites.py` checks them):
+- `0x033FA770` is the main loop's pass, before the step; `0x0371F334` calls through `[r30 + 0x1C0]` the effect manager's per-frame
+  release `0x032EE2E0` (r3 = the manager), which calls `0x032F3090` on the manager's `+0x44` object (`addi r3, r31, 0x44` at
+  `0x032EE30C`).
+- `+0x44` is a resource manager made by `0x032F2DD8` in the manager's set-up (`0x032EF8F0`, with eft's system `[+0x38]`, 200
+  entries, 512 KiB): three `std::list`s at `+0x1C`, `+0x28`, `+0x34` (each `{?, sentinel, count}`; 12-byte nodes `{next, prev,
+  value}`), with a 3-frame counter at `+0x40`. `0x032F3090` walks `+0x34`, moves each ready entry to `+0x28` or `+0x1C` (a new node
+  from `0x032F3EDC`, the old one freed with `0x03376198`), then sorts `+0x28` (`0x032F4190`).
+- `0x032F4190` is `std::list::sort`: a carry list and a 26-entry bucket array on the stack, and a loop that runs **while the list's
+  count (`[+0x30]`) is non-zero**, splicing its first node into the carry (`0x032F416C`). When the ring is empty (`sentinel->next ==
+  sentinel`) nothing is spliced and the count never drops: the spin at `0x032F42A8` / `0x032F42F8`.
+- The nodes come from `0x03376098` -> `0x03375FB8` on the game's small-object allocator at `0x10575A54` (in `.data`; size classes
+  of 8 bytes up to 0x40, pools of 0x38-byte headers at `+0x30`; larger requests go to the allocator `[+0]`). The `+0x44` object's
+  other allocations go to the effect heap (`0x032F2014`: run 3's "the logic thread allocated ... in heap 0x47e00000").
+- So 0007-0009's split (the manager's heap block left out, `.data` and the root heap restored) rewound the list nodes and the
+  allocator's free lists and kept the lists' counts and heads: a restore after frames that moved an entry leaves a count without
+  nodes (this spin), or a node the allocator thinks is free (later handed out again: a corrupted ring).
+
+**Can the de-duplication or kill hooks loop?** Not by themselves:
+- a de-duplicated request returns the previous run's handle at the request's entry, before the manager's mutex, the pool scan or any
+  list; nothing is allocated or freed;
+- the kill (`0x0334C6A8(handle, 0)` -> `0x032F0268`) locks the mutex, and acts only if the pool record at `handle >> 24` (100 fixed
+  records at `+0x4040` in the modpack, `+0x1540` in vanilla; no free list) still holds exactly that handle, so a handle from the
+  wrong timeline is a no-op; otherwise it calls `0x0334F308`, which kills the record's eft emitter set (in the effect heap, left out
+  with the manager, so consistent with it);
+- but both run effect code that allocates from rewound allocators (a made request sets up resources; eft's kill path reaches
+  `operator new` `0x03374578` in `0x03308174` / `0x03352BD4`), so under the old split they could add to the same inconsistency;
+- run 3's spin wasn't theirs: the kills run only after a rollback's last re-run frame, and the hang came in the first re-run pass,
+  before the step, from the restore itself.
+
+**The treatment, decided** (options were: snapshot the manager and eft's state together; quiesce / reset effects at the restore;
+keep them consistent some other way):
+- **The effect manager and the effect heap are rewound with the battle** (0010). The manager, eft and the allocators they share then
+  go back together, as one system; a re-run makes its effects again from the same state, as the first run did, and the hooks check
+  that it does (the same k-th request, the same handle).
+- Size isn't a cost: the store copies only the pages a frame writes, and the snapshot's mirror grows by 60 MiB (to about 225 MiB).
+  eft's per-frame writes (its draw buffers, particle array, emitters: phase 1's dump) add a few hundred pages a frame.
+- What made this unsafe in 0007 is gone: eft's GPU command memory (display lists in the effect heap, run 2's log) is left out by
+  0008, Latte's writes by 0002, and the render threads are parked at both ends by 0009 (eft's draw buffers are written on the draw
+  side and by core0_scene_render). What's left is GPU-read data (eft's uniform blocks and vertex data) restored while the GPU may
+  still be reading the previous frame's: a wrong picture for a frame at worst, not a hang.
+- Quiescing (killing every effect made after the save point, then letting de-duplication re-match) was rejected: the kill and the
+  re-made requests still allocate from rewound allocators under a live manager, the same hazard, and eft would advance its live
+  effects once per re-run pass anyway (the manager's update is on the draw side, which re-runs).
+- Brawl Online is the reference for keeping GPU command memory out of a snapshot (it hung restoring a GX FIFO tail); how it treats
+  Brawl's own effect system wasn't checked here.
+
+### Phase 2, after run 3: effects rewound (patch 0010, 2026-12-01)
+
+Details: `cemu/README.md`, "Effects rewound (0010)".
+- **Region `eft`**: the effect heap, `[effect manager + 0]` / `[+ 4]` (the arguments `0x032EF7D4` gives NU's heap code at
+  `0x032EF824` at each battle's start; `0x47E00000` + 60 MiB). The effect manager's heap block is no longer left out.
+- **Re-runs make their effects again**; the request hooks only check them (the K line's new last field: the re-run's requests
+  that differ from the first run's, by arguments or handle; the session line's totals; the first 8 logged). Nothing is killed.
+  `CEMU_SMASH4_RB_EFFECTS=dedupe` keeps the old way (it hangs as run 3 did), `duplicate` makes them again unchecked.
+- **Parked threads' heap operations** in the snapshot's heaps no longer skip rollbacks (they go back with those threads, as their
+  bytes have since 0009): eft's heap is now in the snapshot and core0_scene_render may allocate there.
+- **The watchdog** reads a waiting thread's saved lr and r1 big-endian (Cemu stores them so); run 3's lines had them byte-swapped,
+  hence no callers for the waiting threads.
+- Checked here: 0001-0010 apply at `29f2f1f`; syntax check; `check_gameplay_sites.py` 141/141 in both executables (0010 adds the
+  effect heap's set-up and the list code above); `rollback_store_test.cpp` (the effect heap found from the manager, the saved
+  context read big-endian, re-run requests checked in rewind mode and de-duplicated / killed in dedupe mode);
+  `rollback_report_test.py` 15 tests.
+- **Run 4** (`docs/rollback-phase2.md`): P8, the same session on this build.
+- **Unproven:** that eft is deterministic from its own state (its random state is in its heap; run 4's byte check covers the heap);
+  that restoring eft's GPU-read buffers only costs a frame's picture; that nothing else outside the snapshot holds a pointer to an
+  effect (the screen-effect and camera blocks the manager's update touches are in the root heap); the extra save cost.
 
 ## Risks (known now)
 

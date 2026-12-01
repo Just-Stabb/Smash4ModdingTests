@@ -163,3 +163,41 @@ zipped, and what you saw.
 - No freeze and no "differs": going back and playing frames again works, and the remaining tests come next.
 - A freeze: the watchdog's lines name the part of the game that's stuck and what it waits for. That's the next fix.
 - A difference: the log names the part of the fight that came out differently, as in run 2's plan.
+
+## Results: run 3 (P7), 2026-12-01
+
+The watchdog worked: the game froze again at the first go-back, and this time the logs say where. The going back itself went
+through (480 pages put back in a quarter of a millisecond); then, replaying the first frame, the game got stuck in the part that
+manages the battle's visual effects (sparks, dust, trails), looping forever on a list it believed still had entries.
+
+The reason: the build left the effect manager out of the save (effects are only visuals), but the memory its lists' entries come
+from was in the save. Going back put the entries back as they were and kept the manager's count of them, so the two disagreed.
+
+So the new build (patch 0010) saves and rewinds the effects together with the battle: the effect manager and the effects' own
+memory now go back with everything else, as one system. Replayed frames then make their effects again exactly as the first time,
+and the build checks that they do. The watchdog's other lines (what the waiting threads were doing) were also read wrongly; fixed.
+
+## Run 4: P8 (the sync test with effects rewound)
+
+The same as runs 2 and 3, one session, about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0010-smash4-rollback-effects-rewound.patch` too. The file
+`P8_sync.bat` comes with it (or unzip `Phase2_run4_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P8_sync.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK vs a
+   level 9 CPU Mario. Once it starts, don't touch the controller.
+2. As before: from about 4 seconds in, every frame is played three times and shown each time, so the match runs slowly and the
+   picture jumps back a little. Effects may flicker or jump for a moment when the picture jumps back: that's expected.
+3. **If it freezes:** wait about 20 seconds (the watchdog writes what it sees at 3 and at 12 seconds), then close Cemu (Task Manager
+   if needed). The .bat window still renames the logs.
+4. If it doesn't freeze: let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+
+**Send back:** every `P8_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_` / `smash4_rbdiff_` files),
+zipped, and what you saw (in particular anything odd with the effects, or the graphics in general).
+
+**What it decides:**
+- No freeze and no "differs": going back and playing frames again works, with the effects; the remaining tests (P2 to P5) come next.
+- A freeze: the watchdog's lines name the part of the game that's stuck and what it waits for.
+- A difference: the log names the part of the fight (or the effects) that came out differently.
+- A graphics error or crash in `log.txt`: the effects' memory the graphics chip reads was put back under it (the build keeps the
+  graphics chip's command lists out of the save, but not the effects' vertex data).

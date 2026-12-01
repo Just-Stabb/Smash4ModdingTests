@@ -17,6 +17,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0007-smash4-rollback-snapshot-harness.patch` | Rollback harness (phase 2, on top of 0001 - 0006): the battle's region set saved at every frame boundary (write-watched dirty pages, a ring of per-frame deltas), restored, and the frames since re-run inside the scene-step hook without drawing; the sync test, the misprediction test and the save-only ground truth (`CEMU_SMASH4_RB`); effect requests de-duplicated in re-runs; the AX tick held during re-runs; write attribution by thread; K / Q / Y lines |
 | `patches/0009-smash4-rollback-park-watchdog.patch` | Parking and the watchdog (phase 2, on top of 0001 - 0008): saves and restores only with the render threads idle (they're parked at the step's return), their own bytes kept in the snapshot; a watchdog logging every guest thread when the game stops progressing after a rollback; KB / KR lines and the checksum log flushed every frame from the first rollback |
 | `patches/0008-smash4-rollback-whole-passes.patch` | Whole passes (phase 2, on top of 0001 - 0007): the snapshot at the step's return, and a rollback re-runs whole main-loop passes (draw side and render threads included) instead of only the scene step; GPU command memory (GX2's command pool, display lists) never restored or compared; GX2 work counted by phase; Q lines name the differing G fields, W lines the values; attribution by the logic thread's phase, A lines |
+| `patches/0010-smash4-rollback-effects-rewound.patch` | Effects rewound (phase 2, on top of 0001 - 0009): the effect heap is a region of the snapshot and the effect manager is no longer left out, so effects go back with the battle as one system (run 3 hung in the manager's lists, whose nodes the restore put back under it); re-runs make their effects again and the request hooks check them against the first run; parked threads' heap operations no longer skip rollbacks; the watchdog reads saved contexts big-endian |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -49,6 +50,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0006-smash4-rollback-match-end
 git apply path\to\Smash4ModdingTests\cemu\patches\0007-smash4-rollback-snapshot-harness.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0008-smash4-rollback-whole-passes.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0009-smash4-rollback-park-watchdog.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0010-smash4-rollback-effects-rewound.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -609,6 +611,36 @@ thread's loop) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests
 thread ready, waiting on an event, waiting for a mutex; rollbacks refused from an unparked save point and allowed between parked
 ones; the watchdog's dump over it) passes. **Built** with MSVC on Actions: run 46580093412 (commit 28c7d2d; every step passed; no
 warning in `Smash4Probe.cpp`). Not run yet: run 3 (`docs/rollback-phase2.md`, P7).
+
+## Effects rewound (0010)
+
+Phase 2, run 3 (`docs/rollback-netplay.md`, "Phase 2 results: run 3"): the first rollback restored, then the logic thread spun in
+the effect manager's per-frame release (`0x032EE2E0` -> `0x032F3090` -> `std::list::sort` `0x032F4190`, which loops while the list
+at manager `+0x44` `+0x28` counts non-zero, and found it empty). 0007-0009 left the manager's heap block out of the snapshot but
+restored the game's small-object allocator (`0x10575A54`, `.data`) its lists' nodes come from, and the manager's `+0x44` object
+also allocates in the effect heap. A restore put the nodes back and kept the counts.
+
+- **`CEMU_SMASH4_RB_EFFECTS=rewind`** (the default): region `eft` is the effect heap, `[effect manager + 0]` / `[+ 4]` (what the
+  manager's set-up `0x032EF7D4` gives NU's heap code at each battle's start; `0x47E00000` + 60 MiB in the modpack), and the
+  manager's heap block is no longer left out. The manager, eft and the allocators they share go back together; eft's GPU command
+  memory stays out (0008), and so do Latte's writes (0002). If the heap isn't found, a line says effects aren't consistent.
+- **Re-runs make their effects again.** The request hooks (`0x032F00A0`, returns `0x032F0250` / `0x032F0174`) only check: a re-run
+  frame's k-th request in the step should have the first run's arguments and get its handle. The K line gets a last field, the
+  requests that differed in that rollback (`-` when effects aren't rewound); the session line counts both; the first 8 differences
+  are logged. Nothing is killed. `rollback_report.py` reports the count for sync rollbacks (tests: 15).
+- `CEMU_SMASH4_RB_EFFECTS=dedupe` keeps 0007-0009's way (manager and effect heap left out, re-run requests de-duplicated,
+  a misprediction's leftovers killed): it hangs as run 3 did, kept for comparison. `duplicate` leaves them out and makes them again.
+- **Heap operations by parked threads** (the park list) in the snapshot's heaps no longer count as foreign (which skipped rollbacks
+  across them): those threads are idle at both ends of a rollback, so their operations go back with them, as their bytes have
+  since 0009. They're counted in the session line.
+- **The watchdog** reads a waiting thread's saved `lr` and `r1` big-endian, as Cemu's `__OSThreadStoreContext` stores them (`srr0`
+  stays a host word: for a thread in an OS call, Cemu's export stub). 0009 printed them byte-swapped, so it walked no callers.
+
+Checked here: 0001 - 0010 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 141 of 141 sites (0010's: the
+effect heap's set-up, the release, the list sort and the node allocator) in the vanilla executable and `exe_v46z_gkb21_cem16`;
+`cemu/tests/rollback_store_test.cpp` (0010: the effect heap found from the manager, the saved context read big-endian, re-run
+requests checked in rewind mode, de-duplicated and killed in dedupe mode) passes. Not run yet: run 4 (`docs/rollback-phase2.md`, P8).
 
 ## Updating the base
 

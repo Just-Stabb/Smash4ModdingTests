@@ -79,6 +79,12 @@ class ParseTest(unittest.TestCase):
         self.assertAlmostEqual(s.rollbacks[0]["wall_ms"], 51.25)
         self.assertEqual(s.attrib, {"o": (2, 0x100 + 0xC), "d": (1, 0x10)})
 
+    def test_0010_effect_field(self):
+        text = HEADER + "K 1 240 238 2 0.200 5.000 0.400 0.100 1800 same 0 51.250 0\nK 1 241 239 2 0.200 5.000 0.400 0.100 1800 same 0 51.250 -\n"
+        s = rr.parse(self.tmp.write("a.log", text))[1]
+        self.assertEqual(s.rollbacks[0]["fx_differ"], 0)
+        self.assertIsNone(s.rollbacks[1]["fx_differ"])
+
     def test_match_end_first_only(self):
         text = HEADER + "E 1 3820 match_end game_set timer=3600\nE 1 3900 match_end game_set timer=3600\nE 1 8000 last_world_frame 4491 idle\n"
         self.assertEqual(rr.parse(self.tmp.write("a.log", text))[1].match_end, 3820)
@@ -118,6 +124,15 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("byte-check differences (Y): 2, the first at frame 240 (re-run from 238): 12 bytes in 3 ranges, from 0x11a00010", text)
         self.assertIn("frame 241 from 239: 4 bytes in 1 ranges, from 0x11a00020", text)
+
+    def test_report_0010_effects(self):
+        k = "K 1 %d 238 2 0.200 5.000 0.400 0.100 1800 %s 0 51.250 %d\n"
+        rc, text = self.run_report(HEADER + k % (240, "same", 0) + k % (241, "same", 0))
+        self.assertEqual(rc, 0, text)
+        self.assertIn("re-run effect requests not the first run's (sync rollbacks): 0, in 0 rollbacks", text)
+        rc, text = self.run_report(HEADER + k % (240, "same", 0) + k % (241, "same", 3) + k % (250, "corrected", 5))
+        self.assertEqual(rc, 1)
+        self.assertIn("re-run effect requests not the first run's (sync rollbacks): 3, in 1 rollbacks, the first at frame 241", text)
 
     def test_mispredict_corrected_and_killed(self):
         rc, text = self.run_report(HEADER + k_line(250, 4, result="corrected", killed=3) + k_line(270, 4, result="corrected"))
