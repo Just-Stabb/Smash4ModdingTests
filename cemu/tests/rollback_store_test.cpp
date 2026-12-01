@@ -8,9 +8,11 @@
 // mirror equal to memory after each; the hunt's word compare; the GX2R offset report; 0013: the animation heap's range, the
 // traced step's load decoder and address kinds; 0014: the recompiler kept out of a traced pass; 0015: the clock write's value
 // followed back through the loads and stores of the pass (taint), the store decoder; 0016: display lists scoped to the battle and
-// to their used size; 0017: sound handle references across restores. Linux / g++ (it maps a 4 GiB guest space
-// lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer and UBSan.
-// Build and run against a Cemu tree with patches 0001-0017 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// to their used size; 0017: sound handle references across restores; 0018: sound starts kept / made again / dropped across a
+// batch, the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
+// while the attribution samples. Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
+// and UBSan.
+// Build and run against a Cemu tree with patches 0001-0018 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -61,6 +63,14 @@ void memory_writeU64(uint32 a, uint64 v) { memory_writeU32(a, (uint32)(v >> 32))
 void osLib_addFunctionInternal(const char*, const char*, void (*)(PPCInterpreter_t*)) {}
 sint32 osLib_getFunctionIndex(const char*, const char*) { return 0; }
 void osLib_returnFromFunction(PPCInterpreter_t* h, uint32 v) { h->gpr[3] = v; h->instructionPointer = h->spr.LR; }
+static uint64 g_tsSubmitted = 0, g_tsRetired = 0;       // 0018: the GPU's timestamps (each read of the retired one moves it on)
+static std::vector<std::pair<uint32, uint32>> g_dcFlush;
+namespace GX2
+{
+	uint64 GX2GetLastSubmittedTimeStamp() { return g_tsSubmitted; }
+	uint64 GX2GetRetiredTimeStamp() { return g_tsRetired < g_tsSubmitted ? g_tsRetired++ : g_tsRetired; }
+}
+void LatteBufferCache_notifyDCFlush(MPTR a, uint32 n) { g_dcFlush.push_back({ a, n }); }
 
 // ---- the test ----
 using namespace Smash4Probe;
@@ -766,6 +776,145 @@ static void TestSoundHandles()
 	s_rbSndHooked = false;
 }
 
+// 0018: a sound start the re-run asks for again keeps the first run's voice (with a handle: its pending reference given back to
+// the attach; without one: it just plays on); one the re-run doesn't ask for loses its reference at the batch's end; one that
+// differs is made again
+static void TestSoundStarts()
+{
+	Setup(false);
+	s_rbMode = RB_SYNC;
+	s_rbStopped = false;
+	s_rbSndOn = s_rbSndHooked = s_rbSndStartHooked = s_rbSndDedupe = true;
+	s_rbInStepNow = true;
+	s_rbSt = RbStats();
+	s_rbSndFrames.clear();
+	s_rbSndUndo.clear();
+	s_rbSndTaken.clear();
+	s_rbSndHeld.clear();
+	const uint32 obj = 0x22000000, obj2 = 0x22000100, vt = 0x10100000, hd = 0x22001000, player = 0x22002000, desc = 0x22003000, out = 0x22004008;
+	memory_writeU32(vt + 0x24, 0x02001000);
+	memory_writeU32(vt + 0x6C, 0x02002000);
+	for (uint32 o : { obj, obj2 })
+	{
+		memory_writeU32(o + 0x18, 1);                   // the voice's own reference
+		memory_writeU32(o + 0x2C, vt);
+	}
+	memory_writeU32(hd + 8, RB_SND_MAGIC);
+	memory_writeU32(desc, 0x12345678);
+	PPCInterpreter_t cpu{};
+	auto start = [&](uint32 handle, uint32 d) {
+		cpu.gpr[3] = player;
+		cpu.gpr[4] = d;
+		cpu.gpr[5] = out;
+		cpu.gpr[28] = handle;
+		cpu.spr.LR = 0;
+		HLE_RbSndCreate<0>(&cpu);
+	};
+	auto attach = [&](uint32 o) {                       // the game's attach after the maker made voice o
+		cpu.gpr[3] = hd;
+		cpu.gpr[4] = o;
+		HLE_RbSndAttach(&cpu);
+		memory_writeU32(o + 0x18, memory_readU32(o + 0x18) + 1);
+		memory_writeU32(hd, o);
+	};
+	// first run, frame 20: a start with a handle (voice obj), one without
+	RbSndOnSave(20);
+	s_frame = 20;
+	s_rbRerun = false;
+	s_rbSndIndex = 0;
+	start(hd, desc);
+	CHECK(cpu.instructionPointer == RB_SND_CREATOR[0] && cpu.spr.LR == RB_SND_CREATE_SITE[0] + 4);
+	attach(obj);
+	start(0, desc);
+	CHECK(cpu.instructionPointer == RB_SND_CREATOR[0]);
+	CHECK(s_rbSndFrames[20].size() == 2 && s_rbSndFrames[20][0].obj == obj && s_rbSndFrames[20][1].obj == 0 && s_rbSt.sndStarts == 2);
+	CHECK(memory_readU32(obj + 0x18) == 2);
+	// back to 20: the attach's reference waits
+	RbSndOnRestore(20);
+	memory_writeU32(hd, 0);                              // the restored handle
+	CHECK(s_rbSndUndo.size() == 1 && memory_readU32(obj + 0x18) == 2 && s_rbSt.sndUndone == 0);
+	// the re-run asks for both again: the maker isn't called, the voice comes back
+	s_rbRerun = true;
+	s_rbSndIndex = 0;
+	start(hd, desc);
+	CHECK(cpu.instructionPointer == RB_SND_CREATE_SITE[0] + 4 && cpu.gpr[3] == 0 && memory_readU32(out) == obj && s_rbSt.sndReused == 1);
+	CHECK(s_rbSndUndo.empty() && memory_readU32(obj + 0x18) == 1);
+	attach(obj);
+	CHECK(memory_readU32(obj + 0x18) == 2 && memory_readU32(hd) == obj);
+	start(0, desc);
+	CHECK(cpu.instructionPointer == RB_SND_CREATE_SITE[0] + 4 && s_rbSt.sndReusedFree == 1);
+	RbSndEndRerunFrame(20);
+	RbSndEndBatch(20);
+	CHECK(memory_readU32(obj + 0x18) == 2 && s_rbSt.sndUndone == 0);
+	CHECK(s_rbSndFrames[20].size() == 2 && s_rbSndFrames[20][0].obj == obj && !s_rbSndFrames[20][0].matched);
+	// frame 21: a start with voice obj2; the re-run asks for another sound: obj2's reference goes at the batch's end
+	RbSndOnSave(21);
+	s_frame = 21;
+	s_rbRerun = false;
+	s_rbSndIndex = 0;
+	start(hd, desc);
+	attach(obj2);
+	CHECK(memory_readU32(obj2 + 0x18) == 2);
+	RbSndOnRestore(21);
+	s_rbRerun = true;
+	s_rbSndIndex = 0;
+	memory_writeU32(desc + 4, 1);                        // a different sound
+	start(hd, desc);
+	CHECK(cpu.instructionPointer == RB_SND_CREATOR[0] && s_rbSt.sndStartedAgain == 1);
+	attach(obj);                                         // its new voice (obj stands in)
+	RbSndEndRerunFrame(21);
+	RbSndEndBatch(21);
+	CHECK(memory_readU32(obj2 + 0x18) == 1 && s_rbSt.sndUndone == 1 && s_rbSndFrames[21][0].obj == obj);
+	// outside the step nothing is recorded
+	s_rbInStepNow = false;
+	const uint64 n = s_rbSt.sndStarts + s_rbSt.sndStartedAgain;
+	start(hd, desc);
+	CHECK(cpu.instructionPointer == RB_SND_CREATOR[0] && s_rbSt.sndStarts + s_rbSt.sndStartedAgain == n);
+	RbSndFlush();
+	CHECK(s_rbSndFrames.empty() && s_rbSndUndo.empty());
+	s_rbRerun = false;
+	s_rbMode = RB_OFF;
+	s_rbSndHooked = s_rbSndStartHooked = false;
+}
+
+// 0018: the GPU drained before a restore; the restored pages reported to the buffer cache in runs; a re-run pass presents nothing
+static void TestGpuAndPresent()
+{
+	Setup(false);
+	s_rbMode = RB_SYNC;
+	s_rbStopped = false;
+	s_rbSt = RbStats();
+	g_tsSubmitted = 10;
+	g_tsRetired = 7;
+	RbGpuDrain();
+	CHECK(g_tsRetired == 10 && s_rbSt.gpuDrains == 1 && s_rbSt.gpuDrainTimeouts == 0);
+	RbGpuDrain();                                        // nothing outstanding: no wait
+	CHECK(s_rbSt.gpuDrains == 1);
+	g_dcFlush.clear();
+	s_rbRestoredTmp = { A + 2 * RB_PAGE, A + RB_PAGE, A + 5 * RB_PAGE, A + 3 * RB_PAGE };
+	RbGpuFlushRestored();
+	CHECK(g_dcFlush.size() == 2 && g_dcFlush[0] == std::make_pair(A + RB_PAGE, 3 * RB_PAGE) && g_dcFlush[1] == std::make_pair(A + 5 * RB_PAGE, RB_PAGE));
+	s_rbRestoredTmp.clear();
+	s_rbRerun = false;
+	CHECK(!SkipPresent(0) && !SkipPresent(1));
+	s_rbRerun = true;
+	CHECK(SkipPresent(0) && SkipPresent(1) && SkipPresent(2) && s_rbSt.presentsSkipped == 1 && s_rbSt.vsyncSkipped == 2);
+	s_rbSkipPresentOn = false;
+	CHECK(!SkipPresent(0));
+	s_rbSkipPresentOn = true;
+	s_rbRerun = false;
+	s_rbMode = RB_OFF;
+	CHECK(!SkipPresent(0));
+	g_tsSubmitted = g_tsRetired = 0;
+	// a park while the attribution samples isn't tried (run 11: 100 ms each)
+	s_rbParkNames = { "core0_scene_render" };
+	s_rbAttrib = true;
+	const sint64 t0 = NowNs();
+	CHECK(!RbPark() && s_rbSt.parksAttrib == 1 && NowNs() - t0 < 50'000'000);
+	s_rbAttrib = false;
+	s_rbParkNames.clear();
+}
+
 static void TestPads()
 {
 	RbPad a{}, b{};
@@ -795,6 +944,8 @@ int main()
 	TestAnimAndTrace();
 	TestGpuCmdBattle();
 	TestSoundHandles();
+	TestSoundStarts();
+	TestGpuAndPresent();
 	TestPads();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

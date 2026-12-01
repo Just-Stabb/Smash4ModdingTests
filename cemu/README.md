@@ -25,6 +25,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0015-smash4-rollback-clock-source-batch-trace.patch` | The clock's source and the whole batch traced (phase 2, on top of 0001 - 0014): a traced pass follows each write of the match clock back through its loads and stores (taint), a rollback's trace covers its whole re-run batch, crash reports add the last loads and where the GPRs point |
 | `patches/0016-smash4-rollback-gpu-cmd-per-battle.patch` | GPU command memory per battle (phase 2, on top of 0001 - 0015): display lists left out only for the bytes they used (from GX2EndDisplayList) and only from the battle they belong to (stale menu lists had left the match clock's object and run 8's crash chain out of the snapshot); in-step writes inside left-out bytes listed |
 | `patches/0017-smash4-rollback-sound-handles.patch` | Sound handles (phase 2, on top of 0001 - 0016): a sound handle's release holds its refcount decrement until no rollback can reach before it, a restore undoes the references taken and drops the releases held after its save point, a handle on a dead object reads as finished; V lines print the weapons' energies and the ground pools' hashes |
+| `patches/0018-smash4-rollback-sound-starts-render-present.patch` | Sound starts, the rendering area, presents (phase 2, on top of 0001 - 0017): a re-run's sound start that matches the first run's keeps the first run's voice, and the voices nothing asks for again lose their reference at the batch's end; the rendering area `0x36600000`-`0x42220000` is in the snapshot (run 11 crashed on a render object the draw side had torn down); the GPU is drained before a restore and the restored pages reported to its buffer cache; re-run passes present nothing and don't wait for vsyncs; traced passes off by default; V lines print positions' and speeds' bits |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -65,6 +66,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0014-smash4-rollback-traced-pa
 git apply path\to\Smash4ModdingTests\cemu\patches\0015-smash4-rollback-clock-source-batch-trace.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0016-smash4-rollback-gpu-cmd-per-battle.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0017-smash4-rollback-sound-handles.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0018-smash4-rollback-sound-starts-render-present.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -872,6 +874,58 @@ handle code) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/r
 dropped by a restore, held then applied out of reach, an attach undone, a dead object reported finished, the flush) passes, also
 with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46616311167 (commit 827851b; every step passed; no warning in
 `Smash4Probe.cpp`). Not run yet: run 11 (`docs/rollback-phase2.md`, P15).
+
+## Sound starts, rendering area, presents (0018)
+
+Phase 2, run 11 (`docs/rollback-netplay.md`, "Phase 2 results: run 11"): no sound effect was heard with a rollback every frame;
+landing, dash and shield-hit effects stayed on screen; the picture looked rolled back all the time; Cemu crashed at session 1 frame
+966 in the draw side of a re-run pass.
+
+- **Sound starts.** The SoundModule's two starts (`0x03673854`, called at `0x033F191C`; `0x03673974`, at `0x033F1948`) release the
+  handle (`r5`, kept in `r28`), make a voice with a NUS command (`bl 0x036768F0` at `0x03673934` / `bl 0x03676FA0` at
+  `0x03673A54`; `r3` player, `r4` the sound's description, `r5` where the voice goes) and attach the handle to it when that
+  returns 0. Those two calls are hooked (installed when their words are those `bl`s), on the logic thread in the step while
+  rollbacks run:
+  - first run: each start is recorded in its frame's list (path, `r3`, `r4`, the description's first 0x20 bytes, handle or not);
+    the attach that follows (0017's hook) records the voice;
+  - a restore to p0 no longer drops at once the references attached at p0 or later: they wait for the batch's end;
+  - re-run: the k-th start of a frame that matches the k-th of the previous run's list keeps that voice: the maker isn't called
+    (`r3` = 0, the voice written where it goes), and, with a handle, the voice's waiting reference is dropped right before the
+    game's attach takes it again; without a handle the voice just plays on. A start that doesn't match makes its own voice. The
+    frame's list becomes the re-run's;
+  - at the batch's end the references nothing took back are dropped: the voices the corrected timeline doesn't ask for stop.
+  - `CEMU_SMASH4_RB_SOUND_DEDUPE=0`: re-runs make every voice again, as with 0017. The session line counts first-run starts,
+    re-run starts given the first run's voice (with / without a handle) and starts made again.
+- **The rendering area** `0x36600000`-`0x42220000` (no heap the probe saw: NU's render objects, GX2 register shadows, skinned
+  vertices, stream-out) is a snapshot region, `render`. Run 11's crash: the model teardown `0x0341EE14` runs `0x034786D4` on
+  `[model + 0x6E4]` (at `0x0341F154`), which calls each entry's vtable slot `+0x14` (lr `0x03478718`); the entry `0x417DD040`, in
+  this area, had been torn down by the first run's draw side, and the restore brought the model back but not it (pc 0). As in
+  the other regions, the attribution leaves out bytes only non-parked threads or the GPU write (run 11: `0x36EBE000`-`0x36EC6000`
+  among them, written by Latte) and keeps the parked render threads' own (0009: NU's command manager and skinning threads and
+  `core0_scene_render` are parked at every save point). `CEMU_SMASH4_RB_RENDER=0` leaves the area out.
+- **The GPU before a restore.** The restore waits until the GPU has retired every command buffer submitted (host-side, on the
+  retire timestamp; nothing is added to the command stream; at most 0.5 s). Run 11 logged "Detected error in GPU command buffer"
+  at `0x136D1A20` (an effect draw list in the root heap) as restores rewrote memory the GPU was still reading.
+  `CEMU_SMASH4_RB_GPU_DRAIN=0` turns it off. After the restore, the restored pages go to Latte's buffer cache as a DCFlush would
+  (`LatteBufferCache_notifyDCFlush`, in runs of pages), so vertex, uniform and effect buffers it caches are read again
+  (`CEMU_SMASH4_RB_GPU_FLUSH=0`: not).
+- **Re-run passes present nothing.** While a batch re-runs, `GX2SwapScanBuffers` (NU's present `0x036F4E88`) returns at once
+  (no flip asked, nothing on screen) and `GX2WaitForVsync` (NU's frame wait `0x036F5008`) and `GX2WaitForFlip` don't wait; the
+  pass after the batch presents as usual. `CEMU_SMASH4_RB_SKIP_PRESENT=0`: re-run passes present and wait as live ones.
+- **No park while the attribution samples.** Run 11's only failed parks (three 100 ms waits each time, at frames 230-232 and
+  830-832) came while the attribution was sampling, when no rollback runs anyway; the park now returns at once then (the save
+  point is marked unparked, as before), counted on the session line.
+- **Traced passes** (0014 / 0015) are off unless `CEMU_SMASH4_RB_TRACE=1`: run 11's wp / ground differences came only in the two
+  traced batches (run in the interpreter). V lines add `posx=` (the position's three float bits) and `speedx=` (the summed speed's).
+- The session line adds the GPU drains (count, ms avg / max, timeouts), the ranges reported to the buffer cache and the presents /
+  vsync waits skipped; the install log a `[rb] 0018:` line with the settings.
+
+Checked here: 0001 - 0018 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp`, `GX2.cpp` and `GX2_Event.cpp` (`-Wall -Wextra`, no new warning); `check_gameplay_sites.py`:
+183 of 183 sites (0018's: the voice makers' calls, the present and vsync calls, run 11's crash site) in the vanilla executable and
+`exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0018: a start kept with and without a handle, one dropped at the
+batch's end, one made again, none recorded outside the step; the GPU drain; restored pages reported in runs; presents skipped only
+in re-runs; no park tried while the attribution samples) passes, also with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

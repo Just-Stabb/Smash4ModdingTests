@@ -430,3 +430,44 @@ The file `P15_sync.bat` comes with it (or unzip `Phase2_run11_bat_files.zip` int
 **What it decides:**
 - Whether going back keeps working for the whole match now.
 - Which value of the projectile still comes out different, for the next fix.
+
+## Results: run 11 (P15), 2026-12-01
+
+Going back now works for a long time: about 720 times in a row the replayed frames came out exactly like the first time, and the
+fight ran to frame 966 before Cemu crashed. Four things were wrong, and the new build (patch 0018) works on each:
+- **No sound effects.** Each time the game went back, the sounds it had started in the replayed frames were let go, and started
+  again only to be let go again one frame later. Now a replayed frame that starts the same sound as the first time keeps the sound
+  that is already playing, and only sounds the replay no longer asks for are stopped.
+- **The crash.** While replaying, the game tore down a piece of a character's graphics that it had already torn down the first
+  time (going back brought the character back, but not that graphics memory). That graphics memory now goes back too.
+- **The picture jumping back, and the effects that stayed on screen.** The replayed frames were being shown, and the graphics card
+  could still be reading memory while it was put back. Now replayed frames aren't shown or waited for, the graphics card finishes
+  its work before anything is put back, and it re-reads what was put back.
+- **The short lock-ups** every ten seconds or so came from a measurement the build takes then; it no longer waits on the drawing
+  threads while measuring.
+
+The two stops near the start (the slow, detailed recording) are off by default now.
+
+## Run 12: P16 (the same test on the new build)
+
+The same as runs 2 to 11, one session, about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0018-smash4-rollback-sound-starts-render-present.patch` too.
+The file `P16_sync.bat` comes with it (or unzip `Phase2_run12_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P16_sync.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK vs a
+   level 9 CPU Mario. Once it starts, don't touch the controller.
+2. About 4 seconds in, the game starts going back every frame. It should no longer stop for a few seconds at the start, and the
+   sound effects should play (once each).
+3. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump.
+4. **If it freezes for more than a minute:** close Cemu (Task Manager if needed).
+5. If it keeps going: let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+
+**Send back:** every `P16_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`, `smash4_rbdiff_` or
+`smash4_crash_` files), zipped, and what you saw and heard: whether sound effects play, play twice or cut off; whether landing,
+dash and shield effects still stay on screen; whether the picture still jumps back or stutters.
+
+**What it decides:**
+- Whether going back keeps working for the whole match with the graphics memory going back too.
+- Whether sounds behave as in a normal match while going back every frame.
+- Whether anything still left on screen comes from the graphics card's own memory (the next fix if so).

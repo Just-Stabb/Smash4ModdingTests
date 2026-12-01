@@ -14,7 +14,8 @@ the step the same way and hooks its return), the main loop's words a re-run fram
 request (hooked: de-duplicated in re-runs), its kill facade and the root heap's creator (cemu/README.md "Rollback harness
 (0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes); 0009 the render thread's loop
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
-effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code. Exit 0 when every site matches in every file. Needs capstone.
+effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
+wait re-run passes skip, and run 11's crash site. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -214,6 +215,18 @@ SITES = [
     (0x03678DC0, "lwz r0, 0x6c(r12)", "run 10's crash: 0x03678D80 calls the handle's object's slot +0x6C"),
     (0x03674664, "b 0x369945c", "the refcount: an atomic increment ..."),
     (0x0367466C, "b 0x3699478", "... and decrement"),
+    # 0018: the SoundModule's two start paths: release the handle, make a voice (a NUS command), attach the handle to it
+    (0x033F191C, "bl 0x3673854", "the SoundModule's start 0x03673854 ..."),
+    (0x033F1948, "bl 0x3673974", "... and its other start"),
+    (0x03673934, "bl 0x36768f0", "start 0x03673854's voice maker: HOOK SITE (0018; r3 player, r4 the sound, r5 out, r28 the handle) ..."),
+    (0x03673950, "bl 0x3673424", "... then the handle's attach"),
+    (0x03673A54, "bl 0x3676fa0", "start 0x03673974's voice maker: HOOK SITE (0018) ..."),
+    (0x03673A70, "bl 0x3673424", "... then the handle's attach"),
+    # 0018: the present and the vsync wait a re-run pass skips (Cemu's GX2SwapScanBuffers / GX2WaitForVsync), and run 11's crash
+    (0x036F4E9C, "bl 0x4b7bd70", "NU's present 0x036F4E88 calls GX2SwapScanBuffers"),
+    (0x036F5044, "bl 0x4b7bdd0", "NU's frame wait 0x036F5008 calls GX2WaitForVsync"),
+    (0x0341F154, "bl 0x34786d4", "run 11's crash: the model teardown 0x0341EE14 runs 0x034786D4 on [model + 0x6E4] ..."),
+    (0x0347870C, "lwz r0, 0x14(r5)", "... which calls each render object's vtable slot +0x14 (lr 0x03478718)"),
 ]
 
 

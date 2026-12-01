@@ -1,0 +1,592 @@
+Smash 4 rollback phase 2, after run 11: sound starts kept across re-runs, the rendering area in the snapshot, the GPU drained before
+a restore, re-run passes not presented; applied after 0001-0017 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 11 (P15):
+no sound effect was heard with a rollback every frame; landing / dash / shield-hit effects stayed on screen; the picture looked
+"constantly rolled back"; Cemu crashed at session 1 frame 966 in the draw side of a re-run pass: the model teardown 0x0341EE14
+(at 0x0341F154, on [model + 0x6E4]) runs 0x034786D4, which called [render object]->vt[0x14] (lr 0x03478718) of 0x417DD040, a
+render object outside the snapshot that the first run's draw side had already torn down (pc 0). Now:
+- the two sound starts' voice-maker calls (0x03673934, 0x03673A54) are hooked: a re-run start that matches the first run's (by
+  frame and order, player, sound and its first 0x20 bytes, handle or not) keeps the first run's voice instead of making another;
+  a restore's dropped references wait for the batch's end and go only for the voices nothing asked for again
+  (CEMU_SMASH4_RB_SOUND_DEDUPE=0: made again as in 0017);
+- the rendering area 0x36600000-0x42220000 is a snapshot region (CEMU_SMASH4_RB_RENDER=0 leaves it out); as elsewhere, bytes only
+  non-parked threads or the GPU write are left out, the parked render threads' own are restored with the logic thread's;
+- before a restore the GPU finishes what was submitted (no command is added; CEMU_SMASH4_RB_GPU_DRAIN=0), and the restored pages
+  are reported to Latte's buffer cache as a DCFlush would (CEMU_SMASH4_RB_GPU_FLUSH=0);
+- during a re-run batch GX2SwapScanBuffers presents nothing and GX2WaitForVsync / GX2WaitForFlip don't wait
+  (CEMU_SMASH4_RB_SKIP_PRESENT=0);
+- a park isn't tried while the attribution samples (run 11: 100 ms waits that never parked, felt as lock-ups);
+- the traced (interpreter) re-run passes are off unless CEMU_SMASH4_RB_TRACE=1 (run 11's wp / ground differences came only there);
+  V lines also print positions' and speeds' bits (posx=, speedx=).
+cemu/README.md "Sound starts, rendering area, presents (0018)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/OS/libs/gx2/GX2.cpp b/src/Cafe/OS/libs/gx2/GX2.cpp
+index fc72bef..b5b6d22 100644
+--- a/src/Cafe/OS/libs/gx2/GX2.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2.cpp
+@@ -52,6 +52,11 @@ void gx2Export_GX2SwapScanBuffers(PPCInterpreter_t* hCPU)
+ {
+ 	cemuLog_log(LogType::GX2, "GX2SwapScanBuffers()");
+ 	Smash4Probe::OnSwap();
++	if (Smash4Probe::SkipPresent(0)) // patch 0018: a rollback's re-run pass isn't shown
++	{
++		osLib_returnFromFunction(hCPU, 0);
++		return;
++	}
+ 
+ 	bool isPokken = false;
+ 
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Event.cpp b/src/Cafe/OS/libs/gx2/GX2_Event.cpp
+index 338b7d7..c029f65 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Event.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Event.cpp
+@@ -9,6 +9,7 @@
+ #include "Cafe/HW/Latte/Renderer/Renderer.h"
+ #include "config/ActiveSettings.h"
+ #include "util/helpers/ConcurrentQueue.h"
++#include "Cafe/Smash4/Smash4Probe.h"
+ 
+ namespace GX2
+ {
+@@ -200,6 +201,8 @@ namespace GX2
+ 
+ 	void GX2WaitForVsync()
+ 	{
++		if (Smash4Probe::SkipPresent(1)) // patch 0018: a rollback's re-run pass doesn't wait for the display
++			return;
+ 		__OSLockScheduler();
+ 		g_vsyncThreadQueue.GetPtr()->queueAndWait(coreinit::OSGetCurrentThread());
+ 		__OSUnlockScheduler();
+@@ -207,6 +210,8 @@ namespace GX2
+ 
+ 	void GX2WaitForFlip()
+ 	{
++		if (Smash4Probe::SkipPresent(2)) // patch 0018
++			return;
+ 		if ((sint32)(_swapEndianU32(LatteGPUState.sharedArea->flipRequestCountBE) == _swapEndianU32(LatteGPUState.sharedArea->flipExecuteCountBE)))
+ 			return; // dont wait if no flip is requested
+ 		__OSLockScheduler();
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index c53229a..8e75370 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -8,6 +8,8 @@
+ #include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/OS/RPL/rpl_structs.h"                // patch 0007
+ #include "Cafe/HW/Espresso/Recompiler/PPCRecompiler.h"
++#include "Cafe/OS/libs/gx2/GX2_Command.h"            // patch 0018: the GPU drained before a restore
++#include "Cafe/HW/Latte/Core/LatteBufferCache.h"     // patch 0018: restored pages re-read by the GPU's buffer cache
+ #include "util/MemMapper/MemMapper.h"
+ 
+ #include <bit>
+@@ -2239,7 +2241,8 @@ namespace Smash4Probe
+ 			s += fmt::format(" kind={}", o.kind);
+ 		s += fmt::format(" st={} mo=0x{:x} fr={:.3f}", (sint32)o.status, o.motion, GBitsF(o.frame));
+ 		if (o.posture)
+-			s += fmt::format(" pos={:.4f},{:.4f},{:.4f} lr={:.0f}", GBitsF(o.pos[0]), GBitsF(o.pos[1]), GBitsF(o.pos[2]), GBitsF(o.lr));
++			s += fmt::format(" pos={:.4f},{:.4f},{:.4f} lr={:.0f} posx={:08x},{:08x},{:08x}", GBitsF(o.pos[0]), GBitsF(o.pos[1]), GBitsF(o.pos[2]), GBitsF(o.lr),
++				o.pos[0], o.pos[1], o.pos[2]); // 0018: the bits (run 11's wp / ground differences didn't show at 4 decimals)
+ 		if (o.cat == 0)
+ 			s += fmt::format(" dmg={:.3f} shield={:.3f}", GBitsF(o.damage), GBitsF(o.shield));
+ 		float vx = 0, vy = 0;
+@@ -2249,7 +2252,7 @@ namespace Smash4Probe
+ 				vx += GBitsF(o.energy[i][0]);
+ 				vy += GBitsF(o.energy[i][1]);
+ 			}
+-		s += fmt::format(" speed={:.4f},{:.4f} energies={}", vx, vy, o.nEnergy);
++		s += fmt::format(" speed={:.4f},{:.4f} speedx={:08x},{:08x} energies={}", vx, vy, std::bit_cast<uint32>(vx), std::bit_cast<uint32>(vy), o.nEnergy);
+ 		// 0017: every energy the hash covers (run 10: wp differed in a field the line didn't show)
+ 		if (o.cat != 0)
+ 		{
+@@ -3235,7 +3238,12 @@ namespace Smash4Probe
+ 		uint64 fxLive = 0, fxReattached = 0, fxMade = 0, fxKilled = 0;
+ 		uint64 fxSame = 0, fxDiff = 0, parkedHeapOps = 0;
+ 		uint64 gx2rBad = 0;                           // 0011: GX2RSetAttributeBuffer offsets past the buffer
+-		uint64 sndHeld = 0, sndApplied = 0, sndDropped = 0, sndTaken = 0, sndUndone = 0, sndStale = 0; // 0017: sound handles                // 0010 (rewind): re-run requests the same as the first run's (handle too) / not
++		uint64 gpuDrains = 0, gpuDrainTimeouts = 0, gpuFlushRanges = 0; // 0018
++		sint64 gpuDrainNs = 0, gpuDrainMaxNs = 0;
++		uint64 presentsSkipped = 0, vsyncSkipped = 0;  // 0018: re-run passes don't present or wait for a vsync
++		uint64 parksAttrib = 0;                       // 0018: parks not tried while the attribution samples
++		uint64 sndHeld = 0, sndApplied = 0, sndDropped = 0, sndTaken = 0, sndUndone = 0, sndStale = 0; // 0017: sound handles
++		uint64 sndStarts = 0, sndReused = 0, sndReusedFree = 0, sndStartedAgain = 0; // 0018: sound starts (first run / re-run starts given the first run's voice, with a handle / without / made again)
+ 		uint64 windows = 0, windowsDiffer = 0;
+ 		sint64 rerunPassNs = 0, liveStepNs = 0, rollbackWallNs = 0;
+ 		uint64 rerunPasses = 0, liveSteps = 0;
+@@ -3712,6 +3720,17 @@ namespace Smash4Probe
+ 	}
+ 
+ 	static bool s_rbAnimOn = true;                 // 0013: the animation heap in the snapshot (CEMU_SMASH4_RB_ANIM=0 leaves it out)
++	// 0018: the rendering area (no heap the probe saw: NU's render objects, the GX2 register shadows, skinned vertices, stream-out).
++	// Run 11 crashed in the draw side of a re-run pass: the model teardown 0x0341EE14 (at 0x0341F154, on [model + 0x6E4]) runs
++	// 0x034786D4 over 3 entries and calls [entry]->vt[0x14] (lr 0x03478718); the entry 0x417DD040 is a render object in this area,
++	// which the first run's draw side had already torn down (its vtable gone: pc 0). The model came back with the restore, the
++	// object didn't. As in the other regions, the attribution leaves out bytes only non-parked threads or the GPU (host) write ('o')
++	// and keeps the parked render threads' own ('r': NU's command manager, skinning and core0_scene_render are parked at every save).
++	constexpr uint32 RB_RENDER_START = 0x36600000, RB_RENDER_END = 0x42220000;
++	static bool s_rbRenderOn = true;               // CEMU_SMASH4_RB_RENDER=0 leaves it out
++	static bool s_rbGpuDrainOn = true;             // CEMU_SMASH4_RB_GPU_DRAIN=0: no wait for the GPU before a restore
++	static bool s_rbGpuFlushOn = true;             // CEMU_SMASH4_RB_GPU_FLUSH=0: restored pages not reported to the GPU's buffer cache
++	static bool s_rbSkipPresentOn = true;          // CEMU_SMASH4_RB_SKIP_PRESENT=0: re-run passes present and wait for vsyncs as live ones
+ 	static bool RbAnimRange(uint32& start, uint32& end);
+ 
+ 	static void RbBuildRegions()
+@@ -3801,6 +3820,9 @@ namespace Smash4Probe
+ 			else
+ 				Log("[rb] the animation heap wasn't found ([0x1042428C] 0x{:08x}): models' motion state isn't rewound", memory_readU32(0x1042428C));
+ 		}
++		// 0018: the rendering area
++		if (s_rbRenderOn)
++			RbAddRegion("render", RB_RENDER_START, RB_RENDER_END, "the rendering area (render objects the draw side makes and tears down; no heap seen made)");
+ 		// exclusions
+ 		RbAddEx(RB_LOOP_A, RB_LOOP_A_END, RBX_LOOP);
+ 		RbAddEx(RB_LOOP_B, RB_LOOP_B_END, RBX_LOOP);
+@@ -4036,6 +4058,7 @@ namespace Smash4Probe
+ 						continue;
+ 					RbRestorePage(p, s);
+ 					pagesOut++;
++					s_rbRestoredTmp.push_back(p);
+ 				}
+ 			return true;
+ 		}
+@@ -4584,6 +4607,13 @@ namespace Smash4Probe
+ 	{
+ 		if (s_rbParkNames.empty())
+ 			return true;
++		if (s_rbAttrib)
++		{
++			// 0018: while the attribution samples, the render threads don't go idle in time (run 11: 3 parks of 100 ms each time,
++			// frames 230-232 and 830-832, felt as lock-ups), and no rollback runs then: the save point is just marked unparked
++			s_rbSt.parksAttrib++;
++			return false;
++		}
+ 		const sint64 t0 = NowNs();
+ 		const uint32 limitMs = s_rbParkTimeoutsInRow >= 5 ? 5 : s_rbParkMs;   // a list that never parks mustn't stall every frame
+ 		std::vector<uint32> park;
+@@ -5201,7 +5231,8 @@ namespace Smash4Probe
+ 	// old -> new, draw side or step), every instruction that loaded from outside the snapshot or from bytes left out of it (the
+ 	// logic thread's stack aside: count, addresses, first value, phase), T lines; the last 64 guest pcs go into a crash report.
+ 	static uint64 s_rbTraceAt = 0;
+-	static bool s_rbTraceRb = true;                // the first re-run pass of the first two rollbacks
++	static bool s_rbTraceRb = false;               // the first re-run pass of the first two rollbacks (0018: off unless CEMU_SMASH4_RB_TRACE=1:
++	                                               // run 11's wp / ground differences came only in the two traced batches, in the interpreter)
+ 	static uint32 s_rbTracedRollbacks = 0;
+ 	static bool s_rbTraceDue = false, s_rbTraceDone = false;
+ 	static uint32 s_rbTraceStop = 0;               // the traced pass ends when the instruction pointer gets here
+@@ -5684,6 +5715,23 @@ namespace Smash4Probe
+ 	};
+ 	static std::vector<RbSndOp> s_rbSndHeld;       // releases whose decrement is held back
+ 	static std::vector<RbSndOp> s_rbSndTaken;      // references taken (attach) since the oldest reachable save point
++	constexpr uint32 RB_SND_CREATE_SITE[2] = { 0x03673934, 0x03673A54 }; // in the starts 0x03673854 / 0x03673974
++	constexpr uint32 RB_SND_CREATE_WORD[2] = { 0x48002FBD, 0x4800354D };   // bl 0x036768F0 / bl 0x03676FA0
++	constexpr uint32 RB_SND_CREATOR[2] = { 0x036768F0, 0x03676FA0 };
++	struct RbSndStart
++	{
++		uint64 hash = 0;
++		uint32 obj = 0;
++		bool matched = false;
++	};
++	static uint32 s_rbSndIndex = 0;                // starts in this frame (this run)
++	static sint32 s_rbSndPendingStart = -1;        // the start whose attach is awaited: its index in the frame's list
++	static bool s_rbSndPendingRerun = false;
++	static std::vector<RbSndStart> s_rbSndNew;     // a re-run frame's starts
++	static std::vector<uint32> s_rbSndUndo;        // references a restore will drop at the batch's end unless a re-run takes them back
++	static bool s_rbSndDedupe = true, s_rbSndStartHooked = false;
++	static std::map<uint64, std::vector<RbSndStart>> s_rbSndFrames; // first-run (latest-run) starts by frame
++	static bool s_rbSndDedupeOn() { return s_rbSndDedupe && s_rbSndStartHooked; }
+ 	static uint64 s_rbSndTag = 0;
+ 	static bool s_rbSndOn = true, s_rbSndHooked = false;
+ 	static uint32 s_rbSndBadLogged = 0;
+@@ -5700,6 +5748,8 @@ namespace Smash4Probe
+ 	static void RbSndOnSave(uint64 k)
+ 	{
+ 		s_rbSndTag = k;
++		while (!s_rbSndFrames.empty() && s_rbSndFrames.begin()->first + s_rbRingSize + 2 < k) // 0018: starts no rollback reaches
++			s_rbSndFrames.erase(s_rbSndFrames.begin());
+ 		const uint64 keep = s_rbRingSize + 1;
+ 		if (k <= keep)
+ 			return;
+@@ -5740,8 +5790,13 @@ namespace Smash4Probe
+ 		{
+ 			if (op.tag >= p0)
+ 			{
+-				RbSndDec(op.obj);                    // the restored handle doesn't hold it
+-				s_rbSt.sndUndone++;
++				if (s_rbSndDedupeOn())
++					s_rbSndUndo.push_back(op.obj);   // 0018: dropped at the batch's end unless a re-run start takes it back
++				else
++				{
++					RbSndDec(op.obj);                // the restored handle doesn't hold it
++					s_rbSt.sndUndone++;
++				}
+ 			}
+ 			else
+ 				s_rbSndTaken[j++] = op;
+@@ -5760,6 +5815,10 @@ namespace Smash4Probe
+ 		}
+ 		s_rbSndHeld.clear();
+ 		s_rbSndTaken.clear();
++		for (uint32 obj : s_rbSndUndo)               // 0018
++			RbSndDec(obj);
++		s_rbSndUndo.clear();
++		s_rbSndFrames.clear();
+ 	}
+ 
+ 	static void HLE_RbSndRelease(PPCInterpreter_t* h)
+@@ -5781,12 +5840,14 @@ namespace Smash4Probe
+ 		RunDisplaced(h, RB_SND_RELEASE, RB_SND_MFLR);
+ 	}
+ 
++	static void RbSndStartAttached(uint32 obj);
+ 	static void HLE_RbSndAttach(PPCInterpreter_t* h)
+ 	{
+ 		if (RbSndActive() && CurThreadDet() == s_logicThread && memory_readU32(h->gpr[3] + 8) == RB_SND_MAGIC && h->gpr[4])
+ 		{
+ 			s_rbSndTaken.push_back({ s_rbSndTag, h->gpr[4] });
+ 			s_rbSt.sndTaken++;
++			RbSndStartAttached(h->gpr[4]);           // 0018
+ 		}
+ 		RunDisplaced(h, RB_SND_ATTACH, RB_SND_MFLR);
+ 	}
+@@ -5825,6 +5886,204 @@ namespace Smash4Probe
+ 		RunDisplaced(h, RB_SND_VALID, RB_SND_MFLR);
+ 	}
+ 
++	// ---- 0018: sound starts de-duplicated in re-runs (Brawl Online's way with sound) ----
++	// Run 11 (P15): with a rollback every frame no sound effect was heard: 0017 dropped at each restore the references the rewound
++	// frames' sound starts had taken, the sound thread let those voices go, and the re-run started them again only to lose them
++	// at the next rollback. The two start paths the game's SoundModule uses (0x03673854 from 0x033F191C, 0x03673974 from
++	// 0x033F1948) release the handle's old object, make a voice (bl 0x036768F0 / bl 0x03676FA0: a NUS command) and attach the
++	// handle to it; the voice-maker calls are hooked:
++	// - first run: each start (by path, player r3, sound description r4 and 0x20 bytes there, whether it has a handle r28) is
++	//   recorded in its frame's list; the attach that follows records the voice;
++	// - a restore doesn't drop the references taken after its save point at once: they wait (pending) for the batch's end;
++	// - re-run: the k-th start of a frame that matches the first run's k-th keeps the first run's voice: the maker isn't called,
++	//   the voice's pending reference is given back to the attach that follows (a start without a handle: its voice just plays
++	//   on); a start that doesn't match makes its own voice;
++	// - the batch's end drops the pending references nothing took back (the voices the corrected timeline doesn't ask for).
++	static uint64 RbSndHash(uint32 which, const PPCInterpreter_t* h)
++	{
++		uint64 x = Mix64(0x534E4453ull + which);  // "SNDS"
++		x = Mix64(x ^ h->gpr[3]);
++		x = Mix64(x ^ h->gpr[4]);
++		if (h->gpr[4] >= 0x10000000 && h->gpr[4] < 0x50000000 - 0x20 && memory_isAddressRangeAccessible(h->gpr[4], 0x20))
++			x = Mix64(x ^ HashBytes(memory_base + h->gpr[4], 0x20, 4));
++		return Mix64(x ^ (h->gpr[28] ? 1 : 0));   // r28: the handle (0: a start nothing keeps a handle to)
++	}
++
++	// at the start's call of the voice maker (bl 0x036768F0 / bl 0x03676FA0): r3 player, r4 the sound's description, r5 where the
++	// voice goes, r28 the handle (already released by the start), the attach follows when the maker returns 0
++	template<int W>
++	static void HLE_RbSndCreate(PPCInterpreter_t* h)
++	{
++		const uint32 site = RB_SND_CREATE_SITE[W];
++		if (RbSndActive() && s_rbSndStartHooked && s_rbInStepNow && CurThreadDet() == s_logicThread)
++		{
++			const uint64 x = RbSndHash(W, h);
++			const uint32 k = s_rbSndIndex++;
++			const uint32 hd = h->gpr[28];
++			if (s_rbRerun)
++			{
++				auto it = s_rbSndFrames.find(s_frame);
++				RbSndStart* rec = (it != s_rbSndFrames.end() && k < it->second.size()) ? &it->second[k] : nullptr;
++				if (rec && rec->hash == x && !rec->matched)
++				{
++					bool reuse = false;
++					if (!hd)
++					{
++						reuse = true;                     // the first run's voice plays on; nothing holds it
++						s_rbSt.sndReusedFree++;
++					}
++					else if (rec->obj)
++					{
++						auto u = std::find(s_rbSndUndo.begin(), s_rbSndUndo.end(), rec->obj);
++						if (u != s_rbSndUndo.end() && RbSndObjAlive(rec->obj))
++						{
++							s_rbSndUndo.erase(u);
++							RbSndDec(rec->obj);           // the restore's dropped reference: the attach that follows takes it again
++							reuse = true;
++							s_rbSt.sndReused++;
++						}
++					}
++					if (reuse)
++					{
++						rec->matched = true;
++						s_rbSndNew.push_back({ x, hd ? rec->obj : 0, false });
++						memory_writeU32(h->gpr[5], hd ? rec->obj : 0);
++						h->gpr[3] = 0;
++						h->instructionPointer = site + 4; // the maker isn't called
++						return;
++					}
++				}
++				s_rbSt.sndStartedAgain++;
++				s_rbSndNew.push_back({ x, 0, false });
++				s_rbSndPendingStart = hd ? (sint32)s_rbSndNew.size() - 1 : -1;
++				s_rbSndPendingRerun = true;
++			}
++			else
++			{
++				auto& v = s_rbSndFrames[s_frame];
++				if (k == 0)
++					v.clear();                            // a frame number seen before (an earlier battle)
++				v.push_back({ x, 0, false });
++				s_rbSndPendingStart = hd ? (sint32)v.size() - 1 : -1;
++				s_rbSndPendingRerun = false;
++				s_rbSt.sndStarts++;
++			}
++		}
++		h->spr.LR = site + 4;                         // the displaced bl
++		h->instructionPointer = RB_SND_CREATOR[W];
++	}
++
++	// the attach after a recorded start: the voice it made
++	static void RbSndStartAttached(uint32 obj)
++	{
++		if (s_rbSndPendingStart < 0)
++			return;
++		const size_t i = (size_t)s_rbSndPendingStart;
++		s_rbSndPendingStart = -1;
++		if (s_rbSndPendingRerun)
++		{
++			if (i < s_rbSndNew.size())
++				s_rbSndNew[i].obj = obj;
++		}
++		else
++		{
++			auto& v = s_rbSndFrames[s_frame];
++			if (i < v.size())
++				v[i].obj = obj;
++		}
++	}
++
++	// the end of a re-run frame: its starts replace the previous run's
++	static void RbSndEndRerunFrame(uint64 f)
++	{
++		auto& v = s_rbSndFrames[f];
++		v.swap(s_rbSndNew);
++		for (auto& e : v)
++			e.matched = false;
++		s_rbSndNew.clear();
++		s_rbSndPendingStart = -1;
++	}
++
++	// the batch's end: references the re-runs didn't take back are dropped; old frames forgotten
++	static void RbSndEndBatch(uint64 K)
++	{
++		for (uint32 obj : s_rbSndUndo)
++		{
++			RbSndDec(obj);
++			s_rbSt.sndUndone++;
++		}
++		s_rbSndUndo.clear();
++		while (!s_rbSndFrames.empty() && s_rbSndFrames.begin()->first + s_rbRingSize + 2 < K)
++			s_rbSndFrames.erase(s_rbSndFrames.begin());
++	}
++
++	// 0018: before a restore, the GPU finishes what was submitted (nothing is added to the command stream: GX2DrawDone would
++	// write into a core's command buffer); run 11 logged "Detected error in GPU command buffer" at 0x136D1A20 (an effect draw list
++	// in the root heap) as the restores rewrote memory the GPU was still reading
++	static void RbGpuDrain()
++	{
++		if (!s_rbGpuDrainOn)
++			return;
++		const sint64 t0 = NowNs();
++		const uint64 ts = GX2::GX2GetLastSubmittedTimeStamp();
++		bool waited = false;
++		while (GX2::GX2GetRetiredTimeStamp() < ts)
++		{
++			waited = true;
++			if (NowNs() - t0 > 500'000'000)
++			{
++				s_rbSt.gpuDrainTimeouts++;
++				break;
++			}
++			std::this_thread::yield();
++		}
++		const sint64 dt = NowNs() - t0;
++		if (waited)
++			s_rbSt.gpuDrains++;
++		s_rbSt.gpuDrainNs += dt;
++		s_rbSt.gpuDrainMaxNs = std::max(s_rbSt.gpuDrainMaxNs, dt);
++	}
++
++	// 0018: the restored pages are reported to Latte's buffer cache as a DCFlush would (vertex, uniform and effect buffers the GPU
++	// caches on the host are read again); run 11's landing / dash / shield-hit effects stayed on screen after rollbacks
++	static void RbGpuFlushRestored()
++	{
++		if (!s_rbGpuFlushOn || s_rbRestoredTmp.empty())
++			return;
++		std::vector<uint32> v(s_rbRestoredTmp);
++		std::sort(v.begin(), v.end());
++		uint32 a = v[0], e = v[0] + RB_PAGE;
++		for (size_t i = 1; i <= v.size(); i++)
++		{
++			if (i < v.size() && v[i] == e)
++			{
++				e += RB_PAGE;
++				continue;
++			}
++			LatteBufferCache_notifyDCFlush(a, e - a);
++			s_rbSt.gpuFlushRanges++;
++			if (i < v.size())
++			{
++				a = v[i];
++				e = a + RB_PAGE;
++			}
++		}
++	}
++
++	// 0018: a re-run pass's draw side doesn't present (GX2SwapScanBuffers: nothing reaches the screen, no flip is asked for) and
++	// doesn't wait for a vsync or a flip: run 11 showed the rewound frames on screen ("constantly rolled back slightly") and paced
++	// each re-run pass at the display's rate. kind 0 GX2SwapScanBuffers, 1 GX2WaitForVsync, 2 GX2WaitForFlip
++	bool SkipPresent(uint32 kind)
++	{
++		if (!s_rbSkipPresentOn || !s_rbRerun || !RbActive())
++			return false;
++		if (kind == 0)
++			s_rbSt.presentsSkipped++;
++		else
++			s_rbSt.vsyncSkipped++;
++		return true;
++	}
++
+ 	static bool RbBegin(uint64 p0, uint64 K, bool corrected)
+ 	{
+ 		const uint64 P = K + 1;
+@@ -5869,7 +6128,9 @@ namespace Smash4Probe
+ 			RbCheckPrepare(p0, P);
+ 		const sint64 t1 = NowNs();
+ 		uint64 pages = 0;
++		RbGpuDrain();                                 // 0018
+ 		RbRestore(p0, P, pages);
++		RbGpuFlushRestored();                         // 0018
+ 		const sint64 t2 = NowNs();
+ 		RbWatchNote("restored");
+ 		RbSndOnRestore(p0);                           // 0017: the sound references taken / dropped after the save point
+@@ -5928,6 +6189,7 @@ namespace Smash4Probe
+ 	{
+ 		const uint64 p0 = s_rbFromFrame, K = s_rbToFrame;
+ 		s_rbRerun = false;
++		RbSndEndBatch(K);                             // 0018
+ 		// effects the previous run made that no re-run request matched (a misprediction's): killed
+ 		uint64 killed = 0;
+ 		if (s_rbKill && s_rbKillOk && !s_rbFxKillList.empty())
+@@ -6082,6 +6344,8 @@ namespace Smash4Probe
+ 			s_rbSt.rerunMaxFrameNs = std::max(s_rbSt.rerunMaxFrameNs, stepNs);
+ 			RbWatchNote(fmt::format("s{}", k));      // 0011: after the re-run step
+ 			RbFxEndRerunFrame(k);
++			if (s_rbSndDedupeOn())
++				RbSndEndRerunFrame(k);                // 0018
+ 			if (s_rbCorrecting && RbHave(k))
+ 				RbRec(k).used = RbRec(k).truth;
+ 			RbSave(k + 1, false);
+@@ -6475,7 +6739,7 @@ namespace Smash4Probe
+ 			"re-runs {}, killed {}, re-run requests the same as the first run's (handle too) {}, different {}; windows {} ({} with a real difference); pad reads not in the record {}; live steps {:.3f} ms avg; re-run passes {:.3f} ms "
+ 			"avg; rollbacks {:.1f} ms avg from restore to check; GX2 command reservations by the logic thread in its step {}, outside it {}, by other "
+ 			"threads {}; display lists begun by the logic thread in its step {}, outside it {}; parks {} ({:.3f} ms avg, {:.3f} max), {} not idle in time, "
+-			"rollbacks skipped for an unparked save point {}; heap operations by parked threads in the snapshot (rewound with them) {}; GX2RSetAttributeBuffer offsets past the buffer {}; sound handles: releases held {} (applied {}, dropped by a restore {}), references taken {} (undone by a restore {}), stale handles reported finished {}",
++			"rollbacks skipped for an unparked save point {}; heap operations by parked threads in the snapshot (rewound with them) {}; GX2RSetAttributeBuffer offsets past the buffer {}; sound handles: releases held {} (applied {}, dropped by a restore {}), references taken {} (undone by a restore {}), stale handles reported finished {}; sound starts {} (in re-runs: given the first run's voice {} + {} without a handle, made again {}); GPU drained before a restore {} times ({:.3f} ms avg, {:.3f} max, {} timed out), restored ranges reported to the buffer cache {}; re-run passes' presents skipped {}, vsync / flip waits skipped {}; parks not tried while the attribution sampled {}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+ 			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
+ 			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
+@@ -6483,7 +6747,8 @@ namespace Smash4Probe
+ 			s.skipForeign, s.skipAttrib, s.gMismatch, s.byteDiffs, s.fxLive, s.fxReattached, s.fxMade, s.fxKilled, s.fxSame, s.fxDiff, s.windows, s.windowsDiffer, s.padMiss,
+ 			ms(s.liveStepNs, s.liveSteps), ms(s.rerunPassNs, s.rerunPasses), ms(s.rollbackWallNs, s.rollbacks), s.gx2Step, s.gx2Outside, s.gx2Other,
+ 			s.dlStep, s.dlOutside, s.parks, ms(s.parkNs, s.parks), s.parkMaxNs / 1e6, s.parkTimeouts, s.skipParked, s.parkedHeapOps, s.gx2rBad, s.sndHeld, s.sndApplied, s.sndDropped, s.sndTaken, s.sndUndone,
+-			s.sndStale);
++			s.sndStale, s.sndStarts, s.sndReused, s.sndReusedFree, s.sndStartedAgain,
++			s.gpuDrains, ms(s.gpuDrainNs, s.rollbacks), s.gpuDrainMaxNs / 1e6, s.gpuDrainTimeouts, s.gpuFlushRanges, s.presentsSkipped, s.vsyncSkipped, s.parksAttrib);
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+ 		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
+@@ -6493,7 +6758,9 @@ namespace Smash4Probe
+ 		a.restoredPages += s.restoredPages; a.gMismatch += s.gMismatch; a.byteDiffs += s.byteDiffs; a.padMiss += s.padMiss;
+ 		a.fxSame += s.fxSame; a.fxDiff += s.fxDiff; a.parkedHeapOps += s.parkedHeapOps; a.gx2rBad += s.gx2rBad;
+ 		a.sndHeld += s.sndHeld; a.sndApplied += s.sndApplied; a.sndDropped += s.sndDropped; a.sndTaken += s.sndTaken; a.sndUndone += s.sndUndone;
+-		a.sndStale += s.sndStale;
++		a.sndStale += s.sndStale; a.sndStarts += s.sndStarts; a.sndReused += s.sndReused; a.sndReusedFree += s.sndReusedFree; a.sndStartedAgain += s.sndStartedAgain;
++		a.gpuDrains += s.gpuDrains; a.gpuDrainTimeouts += s.gpuDrainTimeouts; a.gpuFlushRanges += s.gpuFlushRanges; a.gpuDrainNs += s.gpuDrainNs;
++		a.gpuDrainMaxNs = std::max(a.gpuDrainMaxNs, s.gpuDrainMaxNs); a.presentsSkipped += s.presentsSkipped; a.vsyncSkipped += s.vsyncSkipped; a.parksAttrib += s.parksAttrib;
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
+ 		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;
+ 		a.gx2Step += s.gx2Step; a.gx2Outside += s.gx2Outside; a.gx2Other += s.gx2Other; a.dlStep += s.dlStep; a.dlOutside += s.dlOutside;
+@@ -6551,6 +6818,10 @@ namespace Smash4Probe
+ 		s_rbSndTaken.clear();
+ 		s_rbSndTag = 0;
+ 		s_rbSndBadLogged = 0;
++		s_rbSndUndo.clear();                          // 0018
++		s_rbSndFrames.clear();
++		s_rbSndNew.clear();
++		s_rbSndPendingStart = -1;
+ 		s_rbHuntPages.clear();
+ 		s_rbWatchRollbacks = 0;
+ 		s_rbWatchText.clear();
+@@ -6651,6 +6922,8 @@ namespace Smash4Probe
+ 		RbProgress();
+ 		s_rbFxIndex = 0;
+ 		s_rbFxPending = false;
++		s_rbSndIndex = 0;                             // 0018
++		s_rbSndPendingStart = -1;
+ 		if (s_rbAttrib)
+ 			Rb_AttribSwitch(s_logicThread);           // the logic thread's writes outside the step (the draw side, the loop)
+ 		if (RbHave(F))
+@@ -6779,11 +7052,16 @@ namespace Smash4Probe
+ 			s_rbHuntAt = v;
+ 		// 0013: the animation heap in the snapshot (CEMU_SMASH4_RB_ANIM=0 leaves it out); the traced step (0 turns it off)
+ 		s_rbAnimOn = !Setting("CEMU_SMASH4_RB_ANIM") || SettingOn("CEMU_SMASH4_RB_ANIM");
++		s_rbRenderOn = !Setting("CEMU_SMASH4_RB_RENDER") || SettingOn("CEMU_SMASH4_RB_RENDER"); // 0018
++		s_rbGpuDrainOn = !Setting("CEMU_SMASH4_RB_GPU_DRAIN") || SettingOn("CEMU_SMASH4_RB_GPU_DRAIN");
++		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");
++		s_rbSkipPresentOn = !Setting("CEMU_SMASH4_RB_SKIP_PRESENT") || SettingOn("CEMU_SMASH4_RB_SKIP_PRESENT");
+ 		s_rbTraceAt = 0;                              // 0014: the live step only on request
+ 		if (ParseEnv("CEMU_SMASH4_RB_TRACE_AT", v))
+ 			s_rbTraceAt = v;
+-		s_rbTraceRb = !Setting("CEMU_SMASH4_RB_TRACE") || SettingOn("CEMU_SMASH4_RB_TRACE");
++		s_rbTraceRb = SettingOn("CEMU_SMASH4_RB_TRACE"); // 0018: off by default
+ 		s_rbSndOn = !Setting("CEMU_SMASH4_RB_SOUND") || SettingOn("CEMU_SMASH4_RB_SOUND"); // 0017
++		s_rbSndDedupe = !Setting("CEMU_SMASH4_RB_SOUND_DEDUPE") || SettingOn("CEMU_SMASH4_RB_SOUND_DEDUPE"); // 0018
+ 		s_rbWatchWords.clear();
+ 		{
+ 			const char* wv = Setting("CEMU_SMASH4_RB_WATCH");
+@@ -6841,6 +7119,22 @@ namespace Smash4Probe
+ 			s_rbSndHooked = s_rbSndHooked && HookExact(RB_SND_ATTACH, RB_SND_MFLR, "rbSndAttach", "rollback: a sound handle's attach");
+ 			s_rbSndHooked = s_rbSndHooked && HookExact(RB_SND_VALID, RB_SND_MFLR, "rbSndValid", "rollback: a sound handle's check");
+ 		}
++		// 0018: the two sound start paths' calls of the voice makers
++		s_rbSndStartHooked = false;
++		if (s_rbSndHooked && s_rbSndOn && s_rbSndDedupe && memory_readU32(RB_SND_CREATE_SITE[0]) == RB_SND_CREATE_WORD[0] &&
++			memory_readU32(RB_SND_CREATE_SITE[1]) == RB_SND_CREATE_WORD[1])
++		{
++			s_rbSndStartHooked = HookExact(RB_SND_CREATE_SITE[0], RB_SND_CREATE_WORD[0], "rbSndCreate0", "rollback: a sound start's voice (0x03673934)");
++			s_rbSndStartHooked = s_rbSndStartHooked && HookExact(RB_SND_CREATE_SITE[1], RB_SND_CREATE_WORD[1], "rbSndCreate1", "rollback: a sound start's voice (0x03673A54)");
++		}
++		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}; traced re-run passes {}",
++			RB_RENDER_START, RB_RENDER_END, s_rbRenderOn ? "in the snapshot" : "left out (CEMU_SMASH4_RB_RENDER=0)",
++			s_rbGpuDrainOn ? "drained" : "not waited for (CEMU_SMASH4_RB_GPU_DRAIN=0)",
++			s_rbGpuFlushOn ? "reported to the buffer cache" : "not reported (CEMU_SMASH4_RB_GPU_FLUSH=0)",
++			s_rbSkipPresentOn ? "present nothing and don't wait for vsyncs" : "present and wait as live ones (CEMU_SMASH4_RB_SKIP_PRESENT=0)",
++			s_rbTraceRb ? "on (CEMU_SMASH4_RB_TRACE=1)" : "off");
++		Log("[rb] sound starts (0018): {}", s_rbSndStartHooked ? "de-duplicated in re-runs" : !s_rbSndDedupe ? "made again in re-runs (CEMU_SMASH4_RB_SOUND_DEDUPE=0)"
++			: "the start code isn't the expected code: made again in re-runs");
+ 		Log("[rb] sound handles (0017): {}", !s_rbSndOn ? "off (CEMU_SMASH4_RB_SOUND=0)" : s_rbSndHooked ? "releases held back, attaches undone by a restore, stale handles reported finished"
+ 			: "the sound handle code isn't the expected code: not handled");
+ 		if (!fxOk)
+@@ -7115,6 +7409,8 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbSndRelease", HLE_RbSndRelease); // 0017
+ 		osLib_addFunction("smash4probe", "rbSndAttach", HLE_RbSndAttach);
+ 		osLib_addFunction("smash4probe", "rbSndValid", HLE_RbSndValid);
++		osLib_addFunction("smash4probe", "rbSndCreate0", HLE_RbSndCreate<0>); // 0018
++		osLib_addFunction("smash4probe", "rbSndCreate1", HLE_RbSndCreate<1>);
+ 		osLib_addFunction("smash4probe", "rbFxReturnOk", HLE_RbFxReturn<0>);
+ 		osLib_addFunction("smash4probe", "rbFxReturnFail", HLE_RbFxReturn<1>);
+ 	}
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 82afab5..7b596ef 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -55,4 +55,7 @@ namespace Smash4Probe
+ 	void OnGx2rBadOffset(uint32 buffer, uint32 index, uint32 stride, uint32 offset, uint32 size);
+ 	// patch 0014: true while this thread's pass is traced in the interpreter (PPCRecompiler_attemptEnter* then don't enter)
+ 	bool InterpretOnly(const PPCInterpreter_t* h);
++	// patch 0018: true while a rollback re-runs frames: kind 0 GX2SwapScanBuffers presents nothing, 1 GX2WaitForVsync and
++	// 2 GX2WaitForFlip don't wait
++	bool SkipPresent(uint32 kind);
+ }

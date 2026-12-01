@@ -1843,6 +1843,59 @@ Details: `cemu/README.md`, "Sound handles (0017)".
 - **Built** with MSVC on Actions: run 46616311167 (commit 827851b; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 11** (`docs/rollback-phase2.md`): P15, the same session on this build.
 
+### Phase 2 results: run 11, P15 (2026-12-01)
+
+The 0017 build (Actions run 46616311167), the same session.
+- **Rollbacks hold up**: 361 rollbacks in the first 600 frames (one every frame, 2 frames deep), the re-run G equal to the first
+  run's in all but the first two; Cemu ran to session 1 frame 966. Restores 0.34 ms avg (556 pages), re-run passes 16.9 ms avg.
+  Sound handles: 5,994 releases held (2,692 applied, 3,275 dropped by a restore), 6,181 references taken (3,402 undone), no stale
+  handle. The byte check still differs at every rollback (re-run sound starts make new voices, so handle words differ).
+- **The wp / ground differences** (frames 238 and 240) came only in the first two rollbacks, the traced ones (their passes run in
+  Cemu's interpreter); every untraced rollback after them matched. The V line's 4 decimals showed nothing: the bits differ.
+- **The crash** (frame 966, re-running 966 .. 967, in the draw side): the model teardown `0x0341EE14` runs `0x034786D4` on
+  `[model + 0x6E4]` (at `0x0341F154`); it calls each of 3 entries' vtable slot `+0x14` (stride 0x14; lr `0x03478718`). The entry
+  `0x417DD040` is in the rendering area `0x36600000`-`0x42220000`, outside the snapshot: the first run's draw side had torn it
+  down, the restore brought the model back but not it, and its slot read 0 (pc 0). The host faults that followed (`+0x27C89F` on
+  the CPU thread, `+0x223BFC`, `+0x501726` reading `0x48`) are Cemu following that null.
+- **"Detected error in GPU command buffer"** at `0x136D1A20` (the root heap): an effect draw list (packets reference eft memory
+  `0x47F753xx` and `0x48EDC1C0`), 0x600 bytes, its first word not a packet header: the GPU read it while a restore was rewriting it.
+- `0x36EBE000`-`0x36EC6000`: written only by Latte (host) in the rendering area: GPU output, left out by the attribution.
+  The GX2RSetAttributeBuffer lines (caller `0x036F3DAC`, offsets past the buffer) start at frame 0, live, before any rollback:
+  the game's own, as in a vanilla run.
+- **No sound effects**: each restore dropped the references the rewound frames' starts had taken, the sound thread let those
+  voices go, and the re-run started them again only to lose them a frame later.
+- **Effects staying on screen** (landing, dash, shield hit) with no effect request differing (96 the same, 0 different): the effect
+  manager and its heap went back, so what stayed was drawn from memory the GPU had cached on the host or written itself.
+- **"Constantly rolled back" and lock-ups**: re-run passes were presented and waited for vsyncs; the only failed parks (100 ms each,
+  frames 230-232 and 830-832) came while the attribution was sampling, and two rollbacks were skipped after them for an unparked
+  save point.
+
+### Phase 2, after run 11: sound starts, the rendering area, presents (patch 0018, 2026-12-01)
+
+Details: `cemu/README.md`, "Sound starts, rendering area, presents (0018)".
+- **Sound starts de-duplicated** (Brawl Online's way): the SoundModule's two starts (`0x03673854`, `0x03673974`) make a voice with
+  a NUS command (`bl 0x036768F0` at `0x03673934`, `bl 0x03676FA0` at `0x03673A54`) and attach the handle to it. Those calls are
+  hooked: each first-run start is recorded by frame and order (player, sound and its first 0x20 bytes, handle or not) with the
+  voice its attach got; a restore keeps the references after its save point waiting; a re-run start that matches keeps the first
+  run's voice (the maker isn't called; the waiting reference goes to the game's attach), one that doesn't makes its own, and at the
+  batch's end the references no re-run took back are dropped, so only the sounds the corrected timeline doesn't ask for stop.
+- **The rendering area** `0x36600000`-`0x42220000` is a snapshot region (the crash's render objects); the attribution leaves out
+  what only other threads or the GPU write and keeps the parked render threads' own.
+- **The GPU drained before a restore** (host-side wait on the retire timestamp, nothing added to the command stream) and the
+  restored pages reported to Latte's buffer cache as a DCFlush would (the effects that stayed, if they came from cached buffers).
+- **Re-run passes present nothing** and don't wait for vsyncs or flips; the pass after the batch presents.
+- **No park while the attribution samples** (no rollback runs then; it had cost 3 x 100 ms each time).
+- Traced passes off unless `CEMU_SMASH4_RB_TRACE=1`; V lines print `posx=` / `speedx=` (the float bits).
+- Each has a switch: `CEMU_SMASH4_RB_SOUND_DEDUPE`, `_RENDER`, `_GPU_DRAIN`, `_GPU_FLUSH`, `_SKIP_PRESENT` (`=0` turns it off).
+- Not done: effects drawn from GPU-written memory (particles the GPU simulates, stream-out) aren't rewound; if P16 still shows
+  effects staying, that's next. Start sounds without a handle that a re-run no longer asks for play on (nothing holds them).
+- Checked here: 0001-0018 apply at `29f2f1f`; syntax checks (`Smash4Probe.cpp`, `GX2.cpp`, `GX2_Event.cpp`); `check_gameplay_sites.py`
+  183/183 in both executables (0018's: the voice makers' calls, the present and vsync calls, the crash site);
+  `rollback_store_test.cpp` (starts kept with and without a handle, dropped at the batch's end, made again; the drain; restored
+  pages in runs; presents skipped only in re-runs; no park while sampling) also under ASan / UBSan; `rollback_report_test.py` and
+  `compare_checksums_test.py`.
+- **Run 12** (`docs/rollback-phase2.md`): P16, the same session on this build.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
