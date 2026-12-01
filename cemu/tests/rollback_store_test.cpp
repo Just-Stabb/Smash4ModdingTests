@@ -1,8 +1,9 @@
 // Stand-alone test of patch 0007's snapshot store (Smash4Probe.cpp itself, compiled with stubs for the Cemu functions it calls):
 // save / restore with deltas and with full copies, left-out bytes kept live, the byte check, the dirty-page collection by
 // comparison, a rollback over re-run frames, OS objects found by their tags; 0008: a rollback over whole passes (RbBegin /
-// RbFinish), GPU command memory left out, how a frame's checksum is closed. Linux / g++ (it maps a 4 GiB guest space lazily).
-// Build and run against a Cemu tree with patches 0001-0008 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// RbFinish), GPU command memory left out, how a frame's checksum is closed; 0009: parking (a fake render thread ready /
+// waiting / waiting for a mutex), rollbacks only between parked save points, the watchdog's dump. Linux / g++ (it maps a 4 GiB guest space lazily).
+// Build and run against a Cemu tree with patches 0001-0009 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -331,6 +332,68 @@ static void TestPassRollback()
 	printf("pass rollback: %llu rollbacks, %llu byte-check differences\n", (unsigned long long)s_rbSt.rollbacks, (unsigned long long)s_rbSt.byteDiffs);
 }
 
+// 0009: a rollback needs both save points parked when a park list is set; the park itself with no thread on the list
+static void TestParked()
+{
+	Setup(false);
+	s_rbSt = RbStats();
+	s_rbMode = RB_SYNC;
+	s_rbStopped = false;
+	s_rbFirstFrame = 1;
+	s_rbParkNames = { "core0_scene_render" };
+	CHECK(RbPark());                             // no such thread running: idle at once
+	{
+		// a fake thread on the list: ready -> not idle (the park times out); waiting on an event -> idle; waiting for a mutex -> not
+		const uint32 t = 0x20100000, name = 0x20200000, ev = 0x20300000;
+		memset(memory_base + t, 0, sizeof(OSThread_t));
+		strcpy((char*)memory_base + name, "core0_scene_render");
+		auto* o = (OSThread_t*)(memory_base + t);
+		o->threadName = (const char*)(memory_base + name);
+		o->state = OSThread_t::THREAD_STATE::STATE_READY;
+		memory_writeU32(ev, 0x65566E54);         // 'eVnT'
+		activeThread[0] = t;
+		activeThreadCount = 1;
+		s_rbParkMs = 1;
+		CHECK(RbIsParkThread(t));
+		CHECK(!RbPark());
+		o->state = OSThread_t::THREAD_STATE::STATE_WAITING;
+		o->currentWaitQueue = (coreinit::OSThreadQueueInternal*)(memory_base + ev + 0xC);
+		CHECK(RbPark());
+		CHECK(RbWaitText(t).find("event at 0x20300000") != std::string::npos);
+		o->waitingForMutex = (coreinit::OSMutex*)(memory_base + ev);
+		CHECK(!RbPark());
+		o->stackEnd = (void*)(memory_base + 0x20400000);
+		o->stackBase = (void*)(memory_base + 0x20410000);
+		uint32 sp = 0x20408000;
+		memcpy(memory_base + t + 0xC, &sp, 4);  // the saved r1 (a host word)
+		memory_writeU32(sp, 0x20408100);         // a back chain with a caller's LR
+		memory_writeU32(0x20408104, 0x02BF2548);
+		RbDogDump(5000000000ll);                 // the watchdog's dump reads all that without crashing
+		activeThreadCount = 0;
+		s_rbParkTimeoutsInRow = 0;
+		s_rbSt = RbStats();
+	}
+	for (uint64 k = 1; k < 10; k++)
+	{
+		s_frame = k;
+		Frame(3, k);
+		RbSave(k + 1, true);
+		RbRec(k + 1).parked = k != 7;            // save point 8 was taken with a render thread busy
+	}
+	CHECK(!RbBegin(8, 9, false));                // save point 8 (after step 7) was taken unparked: refused
+	CHECK(s_rbSt.skipParked == 1 && !s_rbRerun);
+	CHECK(RbBegin(9, 9, false));                 // save points 9 and 10 parked
+	CHECK(s_rbLastRestoreFrame == 10 && s_rbEverRolled);
+	s_frame = 9;
+	Frame(3, 9);
+	RbSave(10, false);
+	PPCInterpreter_t cpu{};
+	RbFinish(&cpu);
+	CHECK(s_rbSt.byteDiffs == 0);
+	s_rbParkNames.clear();
+	s_rbMode = RB_OFF;
+}
+
 static void TestPads()
 {
 	RbPad a{}, b{};
@@ -352,6 +415,7 @@ int main()
 	TestStore(true);
 	TestTags();
 	TestPassRollback();
+	TestParked();
 	TestPads();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

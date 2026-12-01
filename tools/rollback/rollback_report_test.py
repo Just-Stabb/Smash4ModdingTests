@@ -148,6 +148,17 @@ class ReportTest(unittest.TestCase):
         self.assertIn("frame 239 from 238: re-run aa, first run bb, fields ground,f0", out)
         self.assertIn("only the logic thread outside its step (the draw side): 1 ranges, 16 bytes", out)
 
+    def test_unfinished_rollback(self):
+        text = HEADER + "KB 1 240 238 begin\nKR 1 240 238 restored 1200 0.250\n" + k_line(240, 2) + "KB 1 241 239 begin\nKR 1 241 239 restored 900 0.200\n"
+        s = rr.parse(self.tmp.write("a.log", text))[1]
+        self.assertEqual(s.begun, [(240, 238), (241, 239)])
+        self.assertEqual(s.restored[1], (241, 239, 900, 0.2))
+        rc, out = self.run_report(text)
+        self.assertEqual(rc, 1)
+        self.assertIn("UNFINISHED: 2 rollbacks begun, 1 finished; the last began at frame 241 (back to 239), its restore done", out)
+        rc, out = self.run_report(HEADER + "KB 1 240 238 begin\n")
+        self.assertIn("its restore not done", out)
+
     def test_no_rollback_lines(self):
         rc, text = self.run_report(g_lines(3))
         self.assertEqual(rc, 2)

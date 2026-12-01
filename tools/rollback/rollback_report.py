@@ -13,7 +13,10 @@ The checksum log of a session with CEMU_SMASH4_RB set has, besides 0003-0006's l
                                       0008 adds `which`, the G fields that differ (comma-separated)
   A s frame kind 0xSTART 0xEND threads name...
                                       0008's write attribution: a range another thread changed (kind o), that the logic thread
-                                      changed too (s), or that only the logic thread changed outside its step (d, the draw side)
+                                      changed too (s), or that only the logic thread changed outside its step (d, the draw side);
+                                      0009: only parked render threads (and the logic thread) changed it (r, kept in the snapshot)
+  KB s F f begin / KR s F f restored pages ms
+                                      0009: a rollback begun / its restore done (flushed at once: a hang shows how far it got)
   Y s F f bytes ranges first          sync test: the snapshot after re-running f .. F-1 differs from the first run's in `bytes`
   RB s totals ...                     the session's totals
 It reports, per session: the regions, the rollbacks (how many, their results, the restore time, the re-run time per frame, the
@@ -42,6 +45,8 @@ class RbSession:
         self.y = []                # (frame, from, bytes, ranges, first)
         self.totals = None         # {key: value}
         self.attrib = {}           # kind -> (ranges, bytes) from A lines
+        self.begun = []            # 0009: KB lines (frame, from)
+        self.restored = []         # 0009: KR lines (frame, from, pages, ms)
         self.match_end = None
 
 
@@ -78,6 +83,10 @@ def parse(path):
                     if rest and "=" not in rest[0]:
                         which, rest = rest[0], rest[1:]
                     sess(int(p[1])).q.append((int(p[2]), int(p[3]), p[4], p[5], " ".join(rest), "" if which == "-" else which))
+                elif p[0] == "KB":
+                    sess(int(p[1])).begun.append((int(p[2]), int(p[3])))
+                elif p[0] == "KR":
+                    sess(int(p[1])).restored.append((int(p[2]), int(p[3]), int(p[5]), float(p[6])))
                 elif p[0] == "A":
                     s = sess(int(p[1]))
                     n, b = s.attrib.get(p[3], (0, 0))
@@ -102,7 +111,7 @@ def stats(values):
 def report(path, truth=None, first=5, out=sys.stdout):
     sessions = parse(path)
     if not sessions:
-        print("%s: no rollback lines (RB / K / Q / Y): a session without CEMU_SMASH4_RB?" % path, file=out)
+        print("%s: no rollback lines (RB / K / KB / Q / Y): a session without CEMU_SMASH4_RB?" % path, file=out)
         return 2
     bad = 0
     for idx in sorted(sessions):
@@ -159,8 +168,15 @@ def report(path, truth=None, first=5, out=sys.stdout):
                 len(s.y), s.y[0][0], s.y[0][1], s.y[0][2], s.y[0][3], s.y[0][4]), file=out)
             for y in s.y[1:first]:
                 print("    frame %d from %d: %d bytes in %d ranges, from %s" % y, file=out)
+        if len(s.begun) > len(s.rollbacks):
+            bad += 1
+            last = s.begun[-1]
+            print("  UNFINISHED: %d rollbacks begun, %d finished; the last began at frame %d (back to %d), %s" % (
+                len(s.begun), len(s.rollbacks), last[0], last[1],
+                "its restore done" if s.restored and s.restored[-1][:2] == last else "its restore not done"), file=out)
         if s.attrib:
-            names = {"o": "only other threads", "s": "the logic thread and another", "d": "only the logic thread outside its step (the draw side)"}
+            names = {"o": "only other threads", "s": "the logic thread and another", "d": "only the logic thread outside its step (the draw side)",
+                     "r": "only parked render threads (kept in the snapshot)"}
             for k in sorted(s.attrib):
                 print("  attribution (A lines), %s: %d ranges, %d bytes" % (names.get(k, k), s.attrib[k][0], s.attrib[k][1]), file=out)
         if s.totals:

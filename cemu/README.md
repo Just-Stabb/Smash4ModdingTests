@@ -15,6 +15,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0005-smash4-rollback-match-end-freeze.patch` | Match-end freeze and match records (phase 1, on top of 0001 - 0004): the load hold puts the victory screen's portrait loads, which set the match-end freeze's length, on a fixed frame; the G lines gain the match clock, the FighterManager's battle words and each FighterEntry's match record (stocks, KOs, falls); L lines log the held loads |
 | `patches/0006-smash4-rollback-match-end-remake.patch` | Match end and the re-make hold (phase 1, on top of 0001 - 0005): the match's end from the game's own state (the FighterManager's game-set byte) as an `E ... match_end` line, where netplay's session ends; the victory screen's fighters re-made on a fixed frame (the re-make gate); the victory controller traced per player; 0005's load hold off by default (it never ran) |
 | `patches/0007-smash4-rollback-snapshot-harness.patch` | Rollback harness (phase 2, on top of 0001 - 0006): the battle's region set saved at every frame boundary (write-watched dirty pages, a ring of per-frame deltas), restored, and the frames since re-run inside the scene-step hook without drawing; the sync test, the misprediction test and the save-only ground truth (`CEMU_SMASH4_RB`); effect requests de-duplicated in re-runs; the AX tick held during re-runs; write attribution by thread; K / Q / Y lines |
+| `patches/0009-smash4-rollback-park-watchdog.patch` | Parking and the watchdog (phase 2, on top of 0001 - 0008): saves and restores only with the render threads idle (they're parked at the step's return), their own bytes kept in the snapshot; a watchdog logging every guest thread when the game stops progressing after a rollback; KB / KR lines and the checksum log flushed every frame from the first rollback |
 | `patches/0008-smash4-rollback-whole-passes.patch` | Whole passes (phase 2, on top of 0001 - 0007): the snapshot at the step's return, and a rollback re-runs whole main-loop passes (draw side and render threads included) instead of only the scene step; GPU command memory (GX2's command pool, display lists) never restored or compared; GX2 work counted by phase; Q lines name the differing G fields, W lines the values; attribution by the logic thread's phase, A lines |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
@@ -47,6 +48,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0005-smash4-rollback-match-end
 git apply path\to\Smash4ModdingTests\cemu\patches\0006-smash4-rollback-match-end-remake.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0007-smash4-rollback-snapshot-harness.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0008-smash4-rollback-whole-passes.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0009-smash4-rollback-park-watchdog.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -572,6 +574,40 @@ read of the catching-up flag) in the vanilla executable and `exe_v46z_gkb21_cem1
 rollback over whole passes, `RbBegin` / `RbFinish` with the byte check passing and then failing on a changed frame, GPU command
 memory left out of the restore, how a frame's checksum is closed) passes. **Built** with MSVC on Actions: run 46576713463 (commit
 19a4925; every step passed; no warning in `Smash4Probe.cpp` or `GX2_Command.cpp`). Not run yet: run 2 (`docs/rollback-phase2.md`, P6).
+
+## Parking and the watchdog (0009)
+
+Phase 2, run 2 (`docs/rollback-netplay.md`, "Phase 2 results: run 2"): with 0008 the GPU error was gone, but the first whole-pass
+rollback (frame 240) hung the game, and nothing after frame 235 reached the logs. 0008 saved and restored at the step's return
+whenever, with the render threads (core0_scene_render, NU::CommandManager, ...) still working on the frame the draw side had kicked,
+and it restored the logic thread's side of their handover while keeping theirs (the attribution had seen only them write it).
+
+- **Parking.** At the step's return, before a save (and so before any restore, which follows a save at the same point), the logic
+  thread sleeps 0.25 ms at a time until every thread on the park list is idle: waiting, and not for a mutex
+  (`CEMU_SMASH4_RB_PARK_WAIT=game`: and only on an object in MEM2, not Cemu's own). The list: `CEMU_SMASH4_RB_PARK`, name prefixes,
+  default `core0_scene_render,NU::CommandManager,NU::CPUSkinningManager,MultitaskEngine` (`none` parks nothing). Past
+  `CEMU_SMASH4_RB_PARK_MS` (100; 5 after five misses in a row) the save is taken anyway and marked unparked; a rollback goes only
+  from a parked save point to a parked one (else it's skipped and counted). The first three parks log each thread's wait (the
+  object, whether it's in the snapshot); every miss logs who was busy. Read in the code: core0_scene_render (entry `0x0330218C`)
+  waits for a frame on its object's event `+0x2618` and signals `+0x263C` when it takes one, then renders: an OS-event handover the
+  snapshot leaves out, so a parked render thread can be rewound with the logic thread.
+- **The render threads' bytes are kept in the snapshot.** An attribution range only park-list threads (and the logic thread)
+  wrote is no longer left out (A line kind `r`): with both sides parked, their part of a handover goes back with the logic
+  thread's. Other threads' bytes (sound, the host, GX2's event thread) stay out, and so do every thread's object and stack.
+- **The watchdog**, a host thread: from a session's first rollback on, when the logic thread makes no progress (no scene-step hook,
+  no step return) for 3 s it logs, flushed, every guest thread: its state, pc, lr and stack pointer (from its saved context, or the
+  live registers for the running logic thread), up to 8 callers from its back chain, the queue it waits on with the object holding
+  it (event, mutex, message queue, ...), whether that object is in the snapshot, and whether its page was written by the last
+  restore; again at 12 s. `[rb] WATCHDOG: ...` lines.
+- **Nothing lost on a hang.** Before a restore a `KB s F f begin` line, after it `KR s F f restored pages ms`, both flushed; from the
+  first rollback on the checksum log is flushed at every hook and step return; the probe log was flushed each line (now also locked,
+  the watchdog writes it too). `rollback_report.py` reports a rollback begun and not finished, and the `r` ranges (tests: 13).
+
+Checked here: 0001 - 0009 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13 syntax
+check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 133 of 133 sites (0009's: the render
+thread's loop) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0009: a fake render
+thread ready, waiting on an event, waiting for a mutex; rollbacks refused from an unparked save point and allowed between parked
+ones; the watchdog's dump over it) passes.
 
 ## Updating the base
 

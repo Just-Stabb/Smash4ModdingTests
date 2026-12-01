@@ -1424,6 +1424,42 @@ Details: `cemu/README.md`, "Whole passes (0008)".
   GPU-read data in the snapshot, vertex and uniform buffers, is still restored: a wrong picture at worst); that restoring the
   snapshot while the render threads are mid-frame is safe; presentation of re-run frames; the costs of re-run passes.
 
+### Phase 2 results: run 2, P6 (2026-12-01)
+
+The 0008 build (Actions run 46576713463), the sync test at depth 2 on the Kongo Jungle 64 tape.
+- **The GPU error is gone** (`log.txt` has nothing unusual): leaving GPU command memory out of the snapshot fixed it. The build saw
+  GX2's command pool at `0x111C6E00`-`0x115C6E00` (the 4 MiB block of run 1) and display lists in the root heap (three of 512 KiB at
+  `0x12B0B5A0`-`0x12C8B5E0`), in the effect heap, the rendering area and Cemu's area: 821 ranges, 6.2 MB.
+- **The game hung at the first rollback** (frame 240), right after "GO!". The probe log stops at frame 235 (the attribution, two eft
+  allocations), the checksum log mid-line at frame 236: the tail wasn't flushed, so nothing says whether the restore ran.
+- The attribution (A lines, frames 230-232): other threads changed 337 KB in the snapshot, 334 KB of it `NU::CommandManager` in GX2's
+  pool, the rest thread objects, stacks and sound globals; the logic thread outside its step (the draw side) 12 KB (joint matrices,
+  display-list buffers, FighterManager-heap copies, the effect manager's `+0x74`).
+- **Reading.** A handover between the logic thread and a render thread was rewound on one side only. 0008 saved at the step's
+  return whatever the render threads were doing (they work on the frame the draw side kicked while the step runs), restored the logic
+  thread's side, and kept theirs (the attribution had seen only them write it).
+
+### Phase 2, after run 2: parking and the watchdog (patch 0009, 2026-12-01)
+
+Details: `cemu/README.md`, "Parking and the watchdog (0009)".
+- **Saves and restores happen with the render threads parked**: at the step's return the logic thread sleeps until
+  core0_scene_render, NU::CommandManager, NU::CPUSkinningManager and the MultitaskEngine threads all wait (not for a mutex), up to 100
+  ms; rollbacks only go between parked save points. Brawl Online parks its threads the same way. core0_scene_render's handover,
+  read in the code, is two OS events (wait on `+0x2618`, signal `+0x263C`), which the snapshot leaves out; with the thread parked
+  at both ends, its memory can go back with the logic thread's, so the bytes only render threads write are now kept in the snapshot.
+  NU::CommandManager's handover wasn't found in the code (its thread is created through NU's own tables); the watchdog names it if
+  it's the one that waits.
+- **A watchdog** logs every guest thread (state, pc, callers, the object it waits on and whether that's in the snapshot or was just
+  restored) when the game stops progressing for 3 s after a rollback; **KB / KR lines** bracket each restore; the checksum log is
+  flushed every frame once rollbacks start.
+- Checked here: 0001-0009 apply; syntax checks; `check_gameplay_sites.py` 133/133 in both executables; `rollback_store_test.cpp`
+  with a fake render thread for the park and the watchdog; `rollback_report_test.py` 13 tests.
+- **Run 3** (`docs/rollback-phase2.md`): P7, the same session as P6 on this build. If it hangs again, the watchdog's lines are the
+  data for the next fix.
+- **Unproven:** that parked means idle (a thread waiting on the GPU or on Cemu's own object counts as parked by default); that
+  NU::CommandManager's handover is in its memory, or in OS objects; that a render thread's stack locals don't carry frame state; the
+  cost of parking every frame (the logic thread now waits for the render threads to finish each frame before going on).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

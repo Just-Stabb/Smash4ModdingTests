@@ -12,7 +12,8 @@ game-set byte (the E line) and the re-make gate's and the victory trace's hook s
 "Match end and the re-make hold (0006)"). 0007 (rollback) adds the main loop's scene-step call and return (the re-run calls
 the step the same way and hooks its return), the main loop's words a re-run frame gets from its first run, the effect manager's
 request (hooked: de-duplicated in re-runs), its kill facade and the root heap's creator (cemu/README.md "Rollback harness
-(0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes). Exit 0 when every site matches in every file. Needs capstone.
+(0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes); 0009 the render thread's loop
+(its handover is two OS events, which the snapshot leaves out). Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -157,6 +158,13 @@ SITES = [
     (0x02FF54A0, "bl 0x2d88b28", "... the effects' per-frame update (0x02D88xxx -> the effect manager's 0x032EFAE4)"),
     (0x02FF54A4, "bl 0x2d88c18", "..."),
     (0x023A7DDC, "bl 0x33f3bc4", "the scene step reads the frame pacer's catching-up flag (another path when set)"),
+    # 0009: core0_scene_render's loop (entry 0x0330218C, its object's events): wait for a frame, say it's taken, render it
+    (0x03302244, "addi r4, r4, 0x218c", "the render thread's entry 0x0330218C (OSCreateThread in 0x03302208)"),
+    (0x033021A8, "addi r3, r31, 0x2618", "... the event it waits on for a frame (object +0x2618)"),
+    (0x033021B0, "bl 0x4b80950", "... waits"),
+    (0x033021B4, "addi r3, r31, 0x263c", "... the event it signals when it takes one (object +0x263C)"),
+    (0x033021B8, "bl 0x4b80a90", "... signals"),
+    (0x033021CC, "bl 0x3333a48", "... renders the frame (on [0x10423DCC])"),
 ]
 
 

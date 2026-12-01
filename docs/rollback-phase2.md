@@ -130,3 +130,36 @@ zipped. Say what you saw and heard.
   The other tests (the deeper sync test, the wrong-guess test, Battlefield) come next, then making the replays fast and invisible.
 - A difference: the log now names exactly which part of the fight came out differently on which frame, and what the game wrote in
   between. That's the next fix.
+
+## Results: run 2 (P6), 2026-12-01
+
+The graphics error is gone, but the game still froze at the first go-back, right after "GO!". The logs stopped a few frames
+before it, so they don't say exactly where. The likely cause: the game hands each frame from the part that runs the fight to the
+parts that draw it, and going back rewound one side of that handover but not the other.
+
+So the new build (patch 0009) waits, before saving and before going back, until the drawing side has finished its frame and is
+idle, and then rewinds both sides together. It also has a watchdog: if the game stops for 3 seconds after going back, it writes down
+what every part of the game is waiting for. And the logs are now written out every frame, so a freeze can't lose their end.
+
+## Run 3: P7 (the same test on the new build)
+
+The same as run 2, one session, about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0009-smash4-rollback-park-watchdog.patch` too. The file
+`P7_sync.bat` comes with it (or unzip `Phase2_run3_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P7_sync.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK vs a
+   level 9 CPU Mario. Once it starts, don't touch the controller.
+2. As in run 2: from about 4 seconds in, every frame is played three times and shown each time, so the match runs slowly and the
+   picture jumps back a little. It may run a bit slower than that again: the build now waits for the drawing to finish each frame.
+3. **If it freezes:** wait about 20 seconds (the watchdog writes what it sees at 3 and at 12 seconds), then close Cemu (Task Manager
+   if needed). The .bat window still renames the logs.
+4. If it doesn't freeze: let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+
+**Send back:** every `P7_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_` / `smash4_rbdiff_` files),
+zipped, and what you saw.
+
+**What it decides:**
+- No freeze and no "differs": going back and playing frames again works, and the remaining tests come next.
+- A freeze: the watchdog's lines name the part of the game that's stuck and what it waits for. That's the next fix.
+- A difference: the log names the part of the fight that came out differently, as in run 2's plan.

@@ -1,0 +1,555 @@
+Smash 4 rollback phase 2, after run 2: the render threads are parked at every save and restore, and a watchdog; applied after
+0001-0008 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 2 (P6): no GPU error any more, but the game hung at its first
+whole-pass rollback (frame 240), with nothing logged after frame 235. 0008 took its snapshots at the step's return whenever, while
+the render threads (core0_scene_render, NU::CommandManager, ...) were still working on the frame the draw side had kicked, and
+restored the logic thread's side of their handover while keeping theirs (the attribution had seen only them write it). Now:
+- at the step's return, before a save (and so before a restore), the logic thread sleeps 0.25 ms at a time until every thread on the
+  park list (CEMU_SMASH4_RB_PARK, default core0_scene_render, NU::CommandManager, NU::CPUSkinningManager, MultitaskEngine) is
+  waiting and not for a mutex (up to CEMU_SMASH4_RB_PARK_MS, 100); a rollback goes only between parked save points;
+- bytes only the parked threads (and the logic thread) write are now kept in the snapshot (A lines kind r), so their side of a
+  handover goes back with the logic thread's; other threads' (sound, the host) stay out;
+- a watchdog (a host thread): no scene-step hook or step return for 3 s after a session's first rollback logs every guest thread
+  (state, pc, lr, sp, callers, the object it waits on, whether that is in the snapshot and was restored), again at 12 s;
+- KB / KR lines (a rollback begun, restored) are written and flushed before and after the restore; from the first rollback on, the
+  checksum log is flushed at every hook; the probe log was already flushed each line (now also locked: the watchdog writes it too).
+cemu/README.md "Parking and the watchdog (0009)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index f5f6e78..275bd2e 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -17,6 +17,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <unordered_map>
++#include <thread>
+ #include <map>
+ #include <mutex>
+ #include <set>
+@@ -102,6 +103,8 @@ namespace Smash4Probe
+ 	template<typename... T>
+ 	static void Log(fmt::format_string<T...> f, T&&... args)
+ 	{
++		static std::recursive_mutex logMutex;          // patch 0009: the watchdog logs from its own host thread
++		std::unique_lock _l(logMutex);
+ 		if (s_log.is_open())
+ 		{
+ 			s_log << fmt::format(f, std::forward<T>(args)...) << '\n';
+@@ -3118,6 +3121,7 @@ namespace Smash4Probe
+ 		sint64 frame = -1;
+ 		uint8 kind = 0;                              // RBK_*: how the frame's latest run went (live, predicted, re-run)
+ 		bool haveStart = false;                      // the state at the start of the frame can be restored (saved after step frame - 1)
++		bool parked = false;                         // 0009: saved with the render threads idle (a rollback may go back to it)
+ 		uint64 lastWorldFrame = 0, worldSteps = 0;   // the probe's own counters at its start
+ 		uint64 foreignAtStart = 0;                   // the foreign heap op count at its start
+ 		bool deltaValid = false;                     // pages / pre: what the frame wrote, as pre-images (taken at the next save)
+@@ -3199,6 +3203,8 @@ namespace Smash4Probe
+ 		sint64 rerunPassNs = 0, liveStepNs = 0, rollbackWallNs = 0;
+ 		uint64 rerunPasses = 0, liveSteps = 0;
+ 		uint64 gx2Step = 0, gx2Outside = 0, gx2Other = 0, dlStep = 0, dlOutside = 0;
++		uint64 parks = 0, parkTimeouts = 0, skipParked = 0;
++		sint64 parkNs = 0, parkMaxNs = 0;
+ 	};
+ 	static RbStats s_rbSt, s_rbStAll;
+ 
+@@ -3888,10 +3894,13 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// back to the start of frame f, from the start of frame F (after RbSave(F)); the deltas f .. F-1 are spent
++	static std::vector<uint32> s_rbRestoredTmp;
++
+ 	static bool RbRestore(uint64 f, uint64 F, uint64& pagesOut)
+ 	{
+ 		RbExMerge();
+ 		pagesOut = 0;
++		s_rbRestoredTmp.clear();
+ 		if (s_rbFull)
+ 		{
+ 			const uint8* src = RbRec(f).full.data();
+@@ -3921,6 +3930,7 @@ namespace Smash4Probe
+ 				RbRestorePage(p, d.pre.data() + i * RB_PAGE);
+ 				memcpy(RbMirror(idx), memory_base + p, RB_PAGE);
+ 				pagesOut++;
++				s_rbRestoredTmp.push_back(p);
+ 			}
+ 			d.deltaValid = false;
+ 		}
+@@ -4268,6 +4278,249 @@ namespace Smash4Probe
+ 		s_rbFxNew.clear();
+ 	}
+ 
++	// ---- parking the render threads, and the watchdog (0009) ----
++	// Phase 2 run 2 (P6): the first whole-pass rollback hung the game. The render threads (core0_scene_render, NU::CommandManager,
++	// ...) work on a frame while the logic thread runs the next step, and hand frames over through words in the root heap; 0008
++	// took its snapshots (at the step's return) whenever, restored the logic side of those words and left the render side's
++	// (attribution saw only those threads write them). So now, as Brawl Online parks its threads, a save and a restore happen
++	// only when the render threads are idle: at the step's return the logic thread sleeps (other threads run) until every thread
++	// of the park list is waiting, and not for a mutex. A snapshot is then a point where the render side has finished the frame
++	// the last draw side kicked and waits for the next, so restoring the render threads' bytes with the logic thread's is
++	// consistent: the next draw side kicks the frame after the restored one, as in the first run. Bytes only park-list threads
++	// (and the logic thread) write are therefore kept in the snapshot now; bytes other threads write (sound, the host) stay out.
++	static std::vector<std::string> s_rbParkNames;
++	static uint32 s_rbParkMs = 100;
++	static bool s_rbParkAnyWait = true;            // CEMU_SMASH4_RB_PARK_WAIT=game: only waits on the game's own objects (MEM2) count
++	static uint32 s_rbParkTimeoutsInRow = 0, s_rbParkLogged = 0, s_rbParkTimeoutLogged = 0;
++	static bool s_rbFlushAll = false;              // from a session's first rollback on: the checksum log is flushed every hook
++	static std::atomic<sint64> s_rbProgressNs{ 0 };
++	static std::atomic<uint64> s_rbProgressFrame{ 0 };
++	static std::atomic<PPCInterpreter_t*> s_rbLogicCpu{ nullptr };
++	static std::mutex s_rbRestoredMutex;
++	static std::vector<uint32> s_rbLastRestored;   // the pages the last restore wrote
++	static uint64 s_rbLastRestoreFrame = 0;
++	static sint64 s_rbLastRestoreNs = 0;
++	static bool s_rbEverRolled = false;
++
++	static std::string RbThreadNameOf(uint32 t)
++	{
++		if (!t || !memory_isAddressRangeAccessible(t, sizeof(OSThread_t)))
++			return "";
++		auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(t);
++		const uint32 n = o->threadName.GetMPTR();
++		if (!n || !memory_isAddressRangeAccessible(n, 1))
++			return "";
++		const char* s = (const char*)memory_getPointerFromVirtualOffset(n);
++		return std::string(s, strnlen(s, 64));
++	}
++
++	static bool RbIsParkThread(uint32 t)
++	{
++		if (!t || t == s_logicThread)
++			return false;
++		const std::string name = RbThreadNameOf(t);
++		for (auto& p : s_rbParkNames)
++			if (!p.empty() && name.rfind(p, 0) == 0)
++				return true;
++		return false;
++	}
++
++	// idle: not running, and if waiting then not for a mutex (and, with CEMU_SMASH4_RB_PARK_WAIT=game, on the game's own object)
++	static bool RbThreadIdle(uint32 t, std::string* why)
++	{
++		auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(t);
++		const auto st = (OSThread_t::THREAD_STATE)o->state;
++		if (st == OSThread_t::THREAD_STATE::STATE_NONE || st == OSThread_t::THREAD_STATE::STATE_MORIBUND || (sint32)o->suspendCounter > 0)
++			return true;
++		if (st != OSThread_t::THREAD_STATE::STATE_WAITING)
++		{
++			if (why)
++				*why = st == OSThread_t::THREAD_STATE::STATE_RUNNING ? "running" : "ready";
++			return false;
++		}
++		if (o->waitingForMutex.GetMPTR() || o->waitingForFastMutex.GetMPTR())
++		{
++			if (why)
++				*why = fmt::format("waits for mutex 0x{:08x}", o->waitingForMutex.GetMPTR() ? o->waitingForMutex.GetMPTR() : o->waitingForFastMutex.GetMPTR());
++			return false;
++		}
++		const uint32 q = o->currentWaitQueue.GetMPTR();
++		if (!s_rbParkAnyWait && q && q < 0x10000000)
++		{
++			if (why)
++				*why = fmt::format("waits on Cemu's 0x{:08x}", q);
++			return false;
++		}
++		return true;
++	}
++
++	static std::string RbWaitText(uint32 t)
++	{
++		auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(t);
++		const uint32 q = o->currentWaitQueue.GetMPTR();
++		std::string s = fmt::format("state {} wait queue 0x{:08x}", (uint32)(OSThread_t::THREAD_STATE)o->state, q);
++		// the object holding the queue: most keep it at +0xC (event, mutex, cond, semaphore, a message queue's senders), a message
++		// queue's receivers at +0x1C
++		for (uint32 off : { 0xCu, 0x1Cu })
++		{
++			if (!q || q < off || !memory_isAddressRangeAccessible(q - off, 4))
++				continue;
++			const uint8* p = memory_base + q - off;
++			const uint32 be = ((uint32)p[0] << 24) | ((uint32)p[1] << 16) | ((uint32)p[2] << 8) | p[3];
++			const uint32 le = ((uint32)p[3] << 24) | ((uint32)p[2] << 16) | ((uint32)p[1] << 8) | p[0];
++			for (auto& tg : RB_TAGS)
++				if (be == tg.tag || le == tg.tag)
++				{
++					bool excl = false;
++					for (auto& e : s_rbExM)
++						if (q - off >= e.first && q - off < e.second)
++							excl = true;
++					s += fmt::format(" ({} at 0x{:08x}, {}, {})", tg.name, q - off, RbRegionName(q - off), excl ? "left out of the snapshot" : "in the snapshot");
++				}
++		}
++		if (o->waitingForMutex.GetMPTR())
++			s += fmt::format(" mutex 0x{:08x}", o->waitingForMutex.GetMPTR());
++		return s;
++	}
++
++	// at the step's return: sleep until the park list's threads are idle; false after CEMU_SMASH4_RB_PARK_MS without
++	static bool RbPark()
++	{
++		if (s_rbParkNames.empty())
++			return true;
++		const sint64 t0 = NowNs();
++		const uint32 limitMs = s_rbParkTimeoutsInRow >= 5 ? 5 : s_rbParkMs;   // a list that never parks mustn't stall every frame
++		std::vector<uint32> park;
++		while (true)
++		{
++			park.clear();
++			srwlock_activeThreadList.LockRead();
++			for (sint32 i = 0; i < activeThreadCount; i++)
++				park.push_back(activeThread[i]);
++			srwlock_activeThreadList.UnlockRead();
++			park.erase(std::remove_if(park.begin(), park.end(), [](uint32 t) { return !RbIsParkThread(t); }), park.end());
++			std::string busy;
++			bool all = true;
++			for (uint32 t : park)
++			{
++				std::string why;
++				if (!RbThreadIdle(t, &why))
++				{
++					all = false;
++					busy += fmt::format(" {} ({})", RbThreadNameOf(t), why);
++				}
++			}
++			const sint64 dt = NowNs() - t0;
++			if (all)
++			{
++				s_rbSt.parks++;
++				s_rbSt.parkNs += dt;
++				s_rbSt.parkMaxNs = std::max(s_rbSt.parkMaxNs, dt);
++				s_rbParkTimeoutsInRow = 0;
++				if (s_rbParkLogged < 3)
++				{
++					s_rbParkLogged++;
++					std::string w;
++					for (uint32 t : park)
++						w += fmt::format("; {} 0x{:08x}: {}", RbThreadNameOf(t), t, RbWaitText(t));
++					Log("[rb] parked at frame {} after {:.3f} ms: {} threads{}", s_frame, dt / 1e6, park.size(), w);
++				}
++				return true;
++			}
++			if (dt > (sint64)limitMs * 1000000)
++			{
++				s_rbSt.parkTimeouts++;
++				s_rbParkTimeoutsInRow++;
++				if (s_rbParkTimeoutLogged++ < 12)
++					Log("[rb] park at frame {}: not idle after {} ms:{}{}", s_frame, limitMs, busy,
++						s_rbParkTimeoutsInRow == 5 ? "; 5 in a row: waiting 5 ms at most from now on" : "");
++				return false;
++			}
++			coreinit::OSSleepTicks(TIMER_HZ / 4000);   // 0.25 ms: the other threads run
++		}
++	}
++
++	// the watchdog: a host thread. When the logic thread makes no progress (no scene-step hook, no step return) for 3 s after a
++	// session's first rollback, every guest thread's state goes to the probe log (again at 12 s)
++	static void RbDogDump(sint64 idleNs)
++	{
++		Log("[rb] WATCHDOG: no progress for {:.1f} s (last at frame {}); rollback {}, frames {} .. {}; the last restore at frame {} wrote {} pages, {:.1f} s ago",
++			idleNs / 1e9, s_rbProgressFrame.load(), s_rbRerun ? "re-running" : "not running", s_rbFromFrame, s_rbToFrame, s_rbLastRestoreFrame,
++			s_rbLastRestored.size(), s_rbLastRestoreNs ? (NowNs() - s_rbLastRestoreNs) / 1e9 : 0.0);
++		std::vector<uint32> threads;
++		srwlock_activeThreadList.LockRead();
++		for (sint32 i = 0; i < activeThreadCount; i++)
++			threads.push_back(activeThread[i]);
++		srwlock_activeThreadList.UnlockRead();
++		std::set<uint32> restored;
++		{
++			std::unique_lock _l(s_rbRestoredMutex);
++			restored.insert(s_rbLastRestored.begin(), s_rbLastRestored.end());
++		}
++		for (uint32 t : threads)
++		{
++			auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(t);
++			uint32 pc, lr, sp;
++			memcpy(&pc, memory_base + t + 0x98, 4);    // the saved context (host words): srr0, lr, r1
++			memcpy(&lr, memory_base + t + 0x8C, 4);
++			memcpy(&sp, memory_base + t + 0x8 + 4, 4);
++			std::string where = "saved context";
++			PPCInterpreter_t* cpu = s_rbLogicCpu.load();
++			if (t == s_logicThread && (OSThread_t::THREAD_STATE)o->state == OSThread_t::THREAD_STATE::STATE_RUNNING && cpu)
++			{
++				pc = cpu->instructionPointer;
++				lr = cpu->spr.LR;
++				sp = cpu->gpr[1];
++				where = "live registers";
++			}
++			std::string bt;
++			const uint32 lo = o->stackEnd.GetMPTR(), hi = o->stackBase.GetMPTR();
++			uint32 f = sp;
++			for (int n = 0; n < 8 && f >= lo && f + 8 <= hi && (f & 3) == 0; n++)
++			{
++				const uint32 next = memory_readU32(f);
++				if (next <= f || next + 8 > hi)
++					break;
++				bt += fmt::format(" 0x{:08x}", memory_readU32(next + 4));
++				f = next;
++			}
++			const uint32 q = o->currentWaitQueue.GetMPTR();
++			Log("[rb]   thread 0x{:08x} '{}'{}: pc 0x{:08x} lr 0x{:08x} sp 0x{:08x} ({}); callers{}; {}{}", t, RbThreadNameOf(t),
++				t == s_logicThread ? " (the logic thread)" : RbIsParkThread(t) ? " (parked)" : "", pc, lr, sp, where, bt.empty() ? " -" : bt, RbWaitText(t),
++				q && restored.count(q & ~(RB_PAGE - 1)) ? "; its wait object's page was restored by the last restore" : "");
++		}
++	}
++
++	static void RbDogLoop()
++	{
++		int dumps = 0;
++		while (true)
++		{
++			std::this_thread::sleep_for(std::chrono::milliseconds(250));
++			if (!s_rbSession || !s_rbEverRolled)
++			{
++				dumps = 0;
++				continue;
++			}
++			const sint64 idle = NowNs() - s_rbProgressNs.load();
++			if (idle < 1000000000ll)
++				dumps = 0;
++			else if ((dumps == 0 && idle > 3000000000ll) || (dumps == 1 && idle > 12000000000ll))
++			{
++				dumps++;
++				RbDogDump(idle);
++			}
++		}
++	}
++
++	static void RbProgress()
++	{
++		s_rbProgressNs = NowNs();
++		s_rbProgressFrame = s_frame;
++		if (s_rbFlushAll && s_csLog.is_open())
++			s_csLog.flush();
++	}
++
+ 	// ---- the re-run (0008): whole main-loop passes ----
+ 	// Phase 2 run 1 (P2) showed that re-running only the scene step can't give the first run's state: frame 238 re-run from its
+ 	// own snapshot already differed, and the snapshot then differed in the stage's moving collision, the fighters' joint matrices
+@@ -4325,6 +4578,20 @@ namespace Smash4Probe
+ 			RbSkip("another thread allocated or freed in a restored heap since the target frame", s_rbSt.skipForeign);
+ 			return false;
+ 		}
++		if (!s_rbParkNames.empty() && (!RbRec(p0).parked || !RbRec(P).parked))
++		{
++			RbSkip(fmt::format("save point {} or {} was taken with a render thread busy", p0, P).c_str(), s_rbSt.skipParked);
++			return false;
++		}
++		s_rbEverRolled = true;
++		s_rbFlushAll = true;
++		if (s_csLog.is_open())
++		{
++			s_csLog << fmt::format("KB {} {} {} begin\n", s_sessionIndex, P, p0);
++			s_csLog.flush();
++		}
++		if (s_rbSt.rollbacks + s_rbStAll.rollbacks < 3)
++			Log("[rb] rollback at the step return of frame {}: back to save point {} (after step {}), then frames {} .. {} again", K, p0, p0 - 1, p0, K);
+ 		RbThreadsRefresh();
+ 		RbTakeGpuWrites();
+ 		RbTakeGpuCmd();
+@@ -4336,6 +4603,19 @@ namespace Smash4Probe
+ 		uint64 pages = 0;
+ 		RbRestore(p0, P, pages);
+ 		const sint64 t2 = NowNs();
++		{
++			std::unique_lock _l(s_rbRestoredMutex);
++			s_rbLastRestored = s_rbRestoredTmp;
++			s_rbLastRestoreFrame = P;
++			s_rbLastRestoreNs = t2;
++		}
++		if (s_csLog.is_open())
++		{
++			s_csLog << fmt::format("KR {} {} {} restored {} {:.3f}\n", s_sessionIndex, P, p0, pages, (t2 - t1) / 1e6);
++			s_csLog.flush();
++		}
++		if (s_rbSt.rollbacks + s_rbStAll.rollbacks < 3)
++			Log("[rb] restored {} pages in {:.3f} ms; the main loop goes on with frame {}", pages, (t2 - t1) / 1e6, p0);
+ 		s_lastWorldFrame = RbRec(p0).lastWorldFrame;
+ 		s_worldSteps = RbRec(p0).worldSteps;
+ 		for (uint64 k = p0; k <= K; k++)
+@@ -4493,11 +4773,15 @@ namespace Smash4Probe
+ 	// the main loop's step call returned (0x033FA7E8): the frame's end
+ 	static void Rb_OnStepEnd(PPCInterpreter_t* hCPU)
+ 	{
++		s_rbLogicCpu = hCPU;
+ 		if (s_rbAttrib)
+ 			Rb_AttribSwitch(s_logicThread);           // the step's writes
+ 		s_rbInStepNow = false;
+ 		if (!RbActive())
+ 			return;
++		RbProgress();
++		const bool parked = RbPark();                 // 0009: the render threads idle before the save (and a restore)
++		RbProgress();
+ 		const sint64 stepNs = NowNs() - s_rbStepT0;
+ 		const uint64 k = s_frame;
+ 		if (s_rbRerun)
+@@ -4508,8 +4792,11 @@ namespace Smash4Probe
+ 			if (s_rbCorrecting && RbHave(k))
+ 				RbRec(k).used = RbRec(k).truth;
+ 			RbSave(k + 1, false);
++			if (RbHave(k + 1))
++				RbRec(k + 1).parked = parked;
+ 			if (k >= s_rbToFrame)
+ 				RbFinish(hCPU);
++			RbProgress();
+ 			return;
+ 		}
+ 		s_rbSt.liveStepNs += stepNs;
+@@ -4517,6 +4804,8 @@ namespace Smash4Probe
+ 		RbTakeGpuWrites();
+ 		RbTakeGpuCmd();
+ 		RbSave(k + 1, true);
++		if (RbHave(k + 1))
++			RbRec(k + 1).parked = parked;
+ 		if (s_rbAttrib)
+ 			s_rbShadow.clear();                       // the mirror is current again
+ 		if (s_matchOver)
+@@ -4689,7 +4978,7 @@ namespace Smash4Probe
+ 		s_rbGNames.clear();
+ 		GDumpRegions(s_rbGNames);
+ 		const auto names = ActiveThreadNames();
+-		uint64 otherBytes = 0, sharedBytes = 0, drawBytes = 0, added = 0, logicBytes = 0, lines = 0;
++		uint64 otherBytes = 0, sharedBytes = 0, drawBytes = 0, added = 0, logicBytes = 0, lines = 0, renderBytes = 0;
+ 		std::map<uint32, uint64> perThread;
+ 		std::vector<uint32> pagesSorted;
+ 		for (auto& kv : s_rbMarks)
+@@ -4708,7 +4997,8 @@ namespace Smash4Probe
+ 				std::string wn;
+ 				for (uint32 t : m.others)
+ 					wn += " " + ThreadLabel(names, t);
+-				Log("[rb]   {} 0x{:08x}-0x{:08x}{}: {}", kind == 'o' ? "other" : kind == 's' ? "shared" : "draw side", a, z, wn, RbName(a));
++				Log("[rb]   {} 0x{:08x}-0x{:08x}{}: {}", kind == 'o' ? "other" : kind == 's' ? "shared" : kind == 'r' ? "render (restored)" : "draw side", a, z, wn,
++					RbName(a));
+ 			}
+ 		};
+ 		for (uint32 p : pagesSorted)
+@@ -4742,6 +5032,16 @@ namespace Smash4Probe
+ 				(shared ? sharedBytes : otherBytes) += n;
+ 				for (uint32 t : m.others)
+ 					perThread[t] += n;
++				bool render = !s_rbParkNames.empty() && !m.others.empty();
++				for (uint32 t : m.others)
++					render = render && RbIsParkThread(t);
++				if (render)
++				{
++					renderBytes += n;
++					emit('r', a, z, m);               // 0009: the render threads' own: restored with the logic thread's (both parked)
++					o = last + 1;
++					continue;
++				}
+ 				if ((!shared || s_rbSharedEx) && s_rbExSeen.insert({ a, z }).second)
+ 				{
+ 					RbAddEx(a, z, shared ? RBX_SHARED : RBX_OTHER);
+@@ -4779,9 +5079,10 @@ namespace Smash4Probe
+ 		}
+ 		Log("[rb] attribution done ({} thread switches, {:.0f} ms): in the snapshot the logic thread changed {} bytes in its step; other threads {} bytes only "
+ 			"they changed and {} bytes the logic thread changed too ({}); the logic thread outside the step only (the draw side) {} bytes ({}); {} new ranges "
+-			"left out; every range is an A line in the checksum log",
++			"left out; every range is an A line in the checksum log; of those other threads' bytes, {} are the parked render threads' only (kept in the "
++			"snapshot)",
+ 			s_rbAttribSwitches, s_rbAttribNs / 1e6, logicBytes, otherBytes, sharedBytes, s_rbSharedEx ? "left out" : "kept in the snapshot", drawBytes,
+-			s_rbDrawEx ? "left out" : "kept in the snapshot: the next pass's draw side writes them again", added);
++			s_rbDrawEx ? "left out" : "kept in the snapshot: the next pass's draw side writes them again", added, renderBytes);
+ 		for (auto& kv : perThread)
+ 			Log("[rb]   {}: {} bytes", kv.first ? ThreadLabel(names, kv.first) : std::string("between threads (host)"), kv.second);
+ 		// outside the snapshot
+@@ -4817,14 +5118,15 @@ namespace Smash4Probe
+ 			"skipped {} (records {}, foreign heap ops {}, attribution {}); G mismatches {}, byte-check differences {}; effects: live {}, re-attached {}, made in "
+ 			"re-runs {}, killed {}; windows {} ({} with a real difference); pad reads not in the record {}; live steps {:.3f} ms avg; re-run passes {:.3f} ms "
+ 			"avg; rollbacks {:.1f} ms avg from restore to check; GX2 command reservations by the logic thread in its step {}, outside it {}, by other "
+-			"threads {}; display lists begun by the logic thread in its step {}, outside it {}",
++			"threads {}; display lists begun by the logic thread in its step {}, outside it {}; parks {} ({:.3f} ms avg, {:.3f} max), {} not idle in time, "
++			"rollbacks skipped for an unparked save point {}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+ 			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
+ 			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
+ 			ms(s.rerunNs, s.rerunFrames), s.rerunMaxFrameNs / 1e6, ms(s.rerunSaveNs, s.rerunFrames), ms(s.checkNs, s.rollbacks), s.skipped, s.skipRecords,
+ 			s.skipForeign, s.skipAttrib, s.gMismatch, s.byteDiffs, s.fxLive, s.fxReattached, s.fxMade, s.fxKilled, s.windows, s.windowsDiffer, s.padMiss,
+ 			ms(s.liveStepNs, s.liveSteps), ms(s.rerunPassNs, s.rerunPasses), ms(s.rollbackWallNs, s.rollbacks), s.gx2Step, s.gx2Outside, s.gx2Other,
+-			s.dlStep, s.dlOutside);
++			s.dlStep, s.dlOutside, s.parks, ms(s.parkNs, s.parks), s.parkMaxNs / 1e6, s.parkTimeouts, s.skipParked);
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+ 		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
+@@ -4835,6 +5137,7 @@ namespace Smash4Probe
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
+ 		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;
+ 		a.gx2Step += s.gx2Step; a.gx2Outside += s.gx2Outside; a.gx2Other += s.gx2Other; a.dlStep += s.dlStep; a.dlOutside += s.dlOutside;
++		a.parks += s.parks; a.parkTimeouts += s.parkTimeouts; a.skipParked += s.skipParked; a.parkNs += s.parkNs; a.parkMaxNs = std::max(a.parkMaxNs, s.parkMaxNs);
+ 		s = RbStats();
+ 	}
+ 
+@@ -4887,6 +5190,8 @@ namespace Smash4Probe
+ 		s_rbRerun = s_rbSkipClose = false;
+ 		s_rbPrevHookNs = 0;
+ 		s_rbPrevWasRerun = false;
++		s_rbEverRolled = s_rbFlushAll = false;
++		s_rbParkTimeoutsInRow = s_rbParkLogged = s_rbParkTimeoutLogged = 0;
+ 		{
+ 			std::unique_lock _l(s_rbGpuMutex);
+ 			s_rbGpuNew.clear();
+@@ -4968,6 +5273,8 @@ namespace Smash4Probe
+ 		}
+ 		s_rbPrevHookNs = now;
+ 		s_rbPrevWasRerun = s_rbRerun;
++		s_rbLogicCpu = hCPU;
++		RbProgress();
+ 		s_rbFxIndex = 0;
+ 		s_rbFxPending = false;
+ 		if (s_rbAttrib)
+@@ -5054,12 +5361,40 @@ namespace Smash4Probe
+ 		if (ParseEnv("CEMU_SMASH4_RB_SCAN_EVERY", v))
+ 			s_rbScanEvery = v;
+ 		s_rbDrawEx = Setting("CEMU_SMASH4_RB_DRAWSIDE") && IEq(Setting("CEMU_SMASH4_RB_DRAWSIDE"), "exclude");
++		// 0009: the threads parked at each save and restore (name prefixes; "none" parks nothing)
++		s_rbParkNames.clear();
++		{
++			const char* pv = Setting("CEMU_SMASH4_RB_PARK");
++			std::string pl = pv ? pv : "core0_scene_render,NU::CommandManager,NU::CPUSkinningManager,MultitaskEngine";
++			if (IEq(pl.c_str(), "none"))
++				pl.clear();
++			size_t pos = 0;
++			while (pos < pl.size())
++			{
++				size_t comma = pl.find(',', pos);
++				std::string item = Trim(pl.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos));
++				pos = comma == std::string::npos ? pl.size() : comma + 1;
++				if (!item.empty())
++					s_rbParkNames.push_back(item);
++			}
++		}
++		s_rbParkMs = 100;
++		if (ParseEnv("CEMU_SMASH4_RB_PARK_MS", v) && v)
++			s_rbParkMs = std::min<uint32>(v, 10000);
++		s_rbParkAnyWait = !(Setting("CEMU_SMASH4_RB_PARK_WAIT") && IEq(Setting("CEMU_SMASH4_RB_PARK_WAIT"), "game"));
+ 	}
+ 
+ 	static void Rb_Install()
+ 	{
+ 		Rb_ReadSettings();
+ 		s_rbSession = s_rbStopped = s_rbRerun = s_rbInStepNow = s_rbSkipClose = false;
++		s_rbEverRolled = s_rbFlushAll = false;
++		static bool dogStarted = false;
++		if (s_rbMode != RB_OFF && !dogStarted)
++		{
++			dogStarted = true;
++			std::thread(RbDogLoop).detach();          // 0009: the watchdog
++		}
+ 		s_rbFxHooked = s_rbKillOk = false;
+ 		if (s_rbMode == RB_OFF)
+ 		{
+@@ -5092,13 +5427,14 @@ namespace Smash4Probe
+ 		}
+ 		Log("[rb] rollback (0007 / 0008) on: mode {}; depth {}, delay {}, gap {}, every {}, from frame {}; store {}; dirty pages {} (write watch {}){}; byte check {}; "
+ 			"effects {} (hooks {}, kill {}); audio held in re-runs {}; attribution {} frames at {} and every {}; hooks: step return 0x{:08x} {}; snapshots at the "
+-			"step's return, whole passes re-run; the draw side's bytes {}",
++			"step's return, whole passes re-run; the draw side's bytes {}; parked at saves and restores: {} ({} ms at most{}); watchdog on",
+ 			RB_MODE_NAMES[s_rbMode], s_rbDepth, s_rbDelay, s_rbGap, s_rbEvery, s_rbFrom, s_rbFull ? "full copies" : "mirror + deltas",
+ 			Setting("CEMU_SMASH4_RB_DIRTY") ? Setting("CEMU_SMASH4_RB_DIRTY") : "watch", MemMapper::WriteWatchAvailable() ? "available" : "NOT available: set at Cemu's start, CEMU_SMASH4_WRITEWATCH",
+ 			s_rbVerifyEvery ? fmt::format(", verified every {} frames", s_rbVerifyEvery) : std::string(""), s_rbCheck ? "on" : "off",
+ 			s_rbDedupe ? "de-duplicated in re-runs" : "made again in re-runs", fxOk ? "on" : "MISSING", s_rbKillOk && s_rbKill ? "on" : "off",
+ 			s_rbHoldAudio ? "on" : "off", s_rbAttribFrames, s_rbAttribFirst, s_rbAttribEvery, RB_STEP_RET_SITE, retOk ? "on" : "MISSING",
+-			s_rbDrawEx ? "left out" : "restored");
++			s_rbDrawEx ? "left out" : "restored", [] { std::string p; for (auto& n : s_rbParkNames) p += (p.empty() ? "" : ", ") + n; return p.empty() ? std::string("none") : p; }(),
++			s_rbParkMs, s_rbParkAnyWait ? "" : ", only waits on the game's own objects count");
+ 	}
+ 
+ 	static bool Rb_GpuWanted() { return s_rbSession; }
