@@ -1,0 +1,118 @@
+Smash 4 rollback phase 2, after run 23: the scene render's draw and present skips follow the pass that kicked it, the effect
+library's system logged; applied after 0001-0029 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 23: P35 (every 4th frame) and
+P36 (every frame) played the whole match with no G mismatch, but P36 presented 0.46 frames a wall second with 55 live frames: the
+main loop kicks the scene render thread (0x03302E88: OSSignalEvent(+0x263C), at 0x033FA7BC) before each step, so the live frame's
+render ran while the next step's rollback re-ran frames, and 0018's present skip and 0023's draw skip, deciding by the current
+"re-running" state, threw it away. Effects still stayed on screen with 0028's kills firing. Now:
+- the kick is hooked and notes whether the pass that made it is a re-run; the render thread's draw skip, and every present and
+  vsync / flip wait off the logic thread, follow that, so each live frame's render is drawn and presented once;
+- an ES line in the checksum log with each session line: the effect library's system object (0xC28 bytes at [0x10429074]) and the
+  effect manager's live slots, to compare what the library still holds when effects stay.
+cemu/README.md "Presents follow the kicking pass (0030)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 2f9fc7c..c96f7ca 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -6301,11 +6301,30 @@ namespace Smash4Probe
+ 		s_rbSt.paceWaitNs += NowNs() - t0;
+ 	}
+ 
++	// 0030: which pass the scene render thread is working for. Run 23's P36 (every frame) presented 0.46 frames a wall second with 55
++	// live frames: the main loop kicks the render thread (0x03302E88, OSSignalEvent(+0x263C), at 0x033FA7BC) before each step, so
++	// the live frame's render runs while the next step returns and its rollback's re-run passes run, and 0018 / 0023 skipped its
++	// draw and present by the current "re-running" state. Now the kick notes whether the pass that made it is a re-run, and the
++	// render thread's draw skip, and any present or vsync / flip wait off the logic thread, follow that.
++	static bool s_rbKickRerun = false;
++	constexpr uint32 RB_KICK_SITE = 0x03302E88, RB_KICK_WORD = 0x3863263C;   // addi r3, r3, 0x263C (then b OSSignalEvent)
++	static void HLE_RbRenderKick(PPCInterpreter_t* h)
++	{
++		s_rbKickRerun = s_rbRerun && RbActive();
++		h->gpr[3] += 0x263C;                          // the displaced addi
++		h->instructionPointer = RB_KICK_SITE + 4;
++	}
++	static bool RbRerunForThisThread()
++	{
++		return CurThreadDet() == s_logicThread ? s_rbRerun : s_rbKickRerun;
++	}
++
+ 	bool SkipPresent(uint32 kind)
+ 	{
+-		if (kind == 0 && s_rbSession && (!s_rbRerun || !s_rbSkipPresentOn))
++		const bool rerun = RbRerunForThisThread();
++		if (kind == 0 && s_rbSession && (!rerun || !s_rbSkipPresentOn))
+ 			s_rbFpsPresents++;                        // 0028: a present that reaches the screen
+-		if (!s_rbSkipPresentOn || !s_rbRerun || !RbActive())
++		if (!s_rbSkipPresentOn || !rerun || !RbActive())
+ 			return false;
+ 		if (kind == 0)
+ 			s_rbSt.presentsSkipped++;
+@@ -7070,7 +7089,7 @@ namespace Smash4Probe
+ 
+ 	static void HLE_RbSceneRender(PPCInterpreter_t* h)
+ 	{
+-		if (s_rbSkipRenderOn && s_rbRerun && RbActive())
++		if (s_rbSkipRenderOn && s_rbKickRerun && RbActive()) // 0030: the pass that kicked this render, not the current one
+ 		{
+ 			s_rbSt.rendersSkipped++;
+ 			h->instructionPointer = RB_RENDER_CALL_SITE + 4;
+@@ -7876,9 +7895,34 @@ namespace Smash4Probe
+ 		return t;
+ 	}
+ 
++	// 0030: the effect library's system object (0xC28 bytes at [0x10429074]) and the effect manager's live slots, each session line,
++	// as an ES line in the checksum log: run 23's effects still stayed on screen with the kills firing; comparing a battle's lines
++	// with the menus' shows what the library still counts
++	static void RbLogEffectSystem()
++	{
++		if (!s_csLog.is_open())
++			return;
++		const uint32 sys = memory_readU32(RB_FX_SYSTEM);
++		if (!sys || !memory_isAddressRangeAccessible(sys, 0xC28))
++			return;
++		std::string hex;
++		hex.reserve(0xC28 * 2);
++		for (uint32 i = 0; i < 0xC28; i += 4)
++			hex += fmt::format("{:08x}", memory_readU32(sys + i));
++		uint32 live = 0;
++		const uint32 mgr = memory_readU32(RB_FX_MGR);
++		const uint32 wCount = memory_readU32(0x032F02AC), wStride = memory_readU32(0x032F02B4), wSlot = memory_readU32(0x032F02BC);
++		if (mgr && (wCount & 0xFFFF0000) == 0x28000000 && (wStride & 0xFFFF0000) == 0x1C000000 && (wSlot & 0xFFFF0000) == 0x84030000
++			&& memory_isAddressRangeAccessible(mgr, (wSlot & 0xFFFF) + (wCount & 0xFFFF) * (wStride & 0xFFFF)))
++			for (uint32 i = 0; i < (wCount & 0xFFFF); i++)
++				live += memory_readU32(mgr + (wSlot & 0xFFFF) + i * (wStride & 0xFFFF)) != 0;
++		s_csLog << fmt::format("ES {} {} 0x{:08x} manager_live={} {}\n", s_sessionIndex, s_frame, sys, live, hex);
++	}
++
+ 	static void RbLogStats(const char* when)
+ 	{
+ 		RbLogWaits();                                 // 0022
++		RbLogEffectSystem();                          // 0030
+ 		RbStats& s = s_rbSt;
+ 		auto ms = [](sint64 ns, uint64 n) { return n ? ns / 1e6 / n : 0.0; };
+ 		Log("[rb] {} session {} frame {}: saves {} ({:.3f} ms avg, {:.3f} max; {:.0f} pages avg, {} max; write watch {:.3f} ms avg{}); rollbacks {} of {} frames "
+@@ -7991,6 +8035,7 @@ namespace Smash4Probe
+ 		s_rbStopAfter.clear();                        // 0024
+ 		s_rbExBlock.clear();                          // 0025
+ 		s_rbPaceOwed = false;                         // 0028
++		s_rbKickRerun = false;                        // 0030
+ 		s_rbFxSystemLogged = false;
+ 		s_rbFpsT0 = 0;
+ 		s_rbHeapEverBad = false;
+@@ -8329,6 +8374,8 @@ namespace Smash4Probe
+ 		Log("[rb] sound starts (0022): {} of {} start paths hooked", sndSites, RB_SND_NSITES);
+ 		// 0023: the scene render thread's draw, skipped in re-run passes
+ 		s_rbSkipRenderHooked = s_rbSkipRenderOn && HookExact(RB_RENDER_CALL_SITE, RB_RENDER_CALL_WORD, "rbSceneRender", "rollback: the scene render thread's draw");
++		const bool kickHooked = HookExact(RB_KICK_SITE, RB_KICK_WORD, "rbRenderKick", "rollback: the main loop kicks the scene render"); // 0030
++		Log("[rb] 0030: the scene render's kick {}", kickHooked ? "noted (draw / present skips follow the pass that kicked it)" : "not hooked (the code isn't the expected code)");
+ 		s_rbDrawWaitHooked = s_rbDrawWaitOn && HookExact(RB_DRAWWAIT_SITE, RB_DRAWWAIT_WORD, "rbDrawWait", "rollback: the draw side's wait for the scene render"); // 0024
+ 		Log("[rb] 0023: re-run passes' scene renders {}; heaps {}", s_rbSkipRenderHooked ? "skipped" : s_rbSkipRenderOn ? "drawn (the call isn't the expected code)"
+ 			: "drawn (CEMU_SMASH4_RB_SKIP_RENDER=0)", s_rbHeapCheckOn ? "checked around restores" : "not checked (CEMU_SMASH4_RB_HEAP_CHECK=0)");
+@@ -8650,6 +8697,7 @@ namespace Smash4Probe
+ 		RbSndRegister(std::make_index_sequence<RB_SND_NSITES>{}); // 0018 / 0022
+ 		osLib_addFunction("smash4probe", "rbSceneRender", HLE_RbSceneRender); // 0023
+ 		osLib_addFunction("smash4probe", "rbDrawWait", HLE_RbDrawWait);       // 0024
++		osLib_addFunction("smash4probe", "rbRenderKick", HLE_RbRenderKick);   // 0030
+ 		osLib_addFunction("smash4probe", "rbTeardown", HLE_RbTeardown); // 0020
+ 		RbTdRegister(std::make_index_sequence<RB_TDV_N>{});       // 0021
+ 		osLib_addFunction("smash4probe", "rbTdGuard0", HLE_RbTeardownGuard<0>);

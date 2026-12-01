@@ -2205,6 +2205,26 @@ Details: `cemu/README.md`, "Kills undone in the snapshot (0029)".
 - **Run 23** (`docs/rollback-phase2.md`): P35 (every 4th frame), P36 (every frame), and two bisect sessions, P37 (no effect kills) and
   P38 (no display wait), for if P35 or P36 fails.
 
+### Phase 2 results: run 23, P35 and P36 (2026-12-01)
+
+The 0029 build (Actions run 46749490462).
+- **P35 (every 4th frame)**: 891 rollbacks, no G mismatch, to the end; 55.85 live game frames and 41.98 presents a wall second;
+  41 effects killed before restores per 600 frames (440 pages put back).
+- **P36 (every frame)**: 3557 rollbacks, no G mismatch, no crash; 55.23 live frames but **0.46 presents** a wall second: the user
+  could rarely see anything. The logic thread's rollback time 11.5 ms (mostly 0028's display wait), wall 14.6 ms.
+- Effects still stayed in both: dash dust, shield hit, up-special wind and other wind-gust effects.
+
+### Phase 2, after run 23: presents follow the kicking pass (patch 0030, 2026-12-01)
+
+Details: `cemu/README.md`, "Presents follow the kicking pass (0030)".
+- **The live frame is presented again**: the render thread's draw and present skips now follow whether the pass that kicked the
+  render was a re-run, not whether a batch happens to be running when the render thread gets to it.
+- **ES lines** log the effect library's system and the manager's live slots, for the effects that stay.
+- Not done: the effects. The effect library's system is in the snapshot, the kills fire, and the effects stay: what keeps drawing
+  them is outside the snapshot (the rendering area, NU's draw lists) and isn't found yet.
+- **Run 24** (`docs/rollback-phase2.md`): P39 (every 4th frame), P40 (every frame), and P41 (every frame with every pass drawn and
+  presented) if P40 still shows almost nothing.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

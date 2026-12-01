@@ -827,3 +827,35 @@ The same match as before. Get the newest build (Actions, newest green run on `cl
 **What it decides:**
 - Whether the match runs at normal speed with the effects behaving, at every 4th frame and every frame.
 - If not, which of the previous build's two changes is at fault (P37 / P38).
+
+## Results: run 23 (P35 and P36), 2026-12-01
+
+Both played the whole match without a crash. But going back every frame (P36), the screen almost never updated: the game was
+drawing each new frame at the very moment it went back, and the build threw the drawing away as if it were a replay. The effects
+still stay on screen.
+
+The new build (patch 0030) remembers which frame each drawing belongs to, so only replays are thrown away, and logs more about
+the effects.
+
+## Run 24: P39, P40, and if needed P41
+
+The same match as before. Get the newest build (Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`);
+`patches-applied.txt` must list `0030-smash4-rollback-presents-follow-kick.patch` too. The files `P39_sync_every4.bat`, `P40_sync.bat`
+and `P41_bisect_present_all.bat` come with it (or unzip `Phase2_run24_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P39_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. Let it play through the results back to the main menu, wait
+   about a minute, close Cemu.
+2. Double-click `P40_sync.bat` and do the same match again (every frame): **say whether you see the match now, how smooth it looks,
+   and whether the speed is normal**.
+3. **Only if P40 still shows almost nothing:** do the same match with `P41_bisect_present_all.bat`.
+4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump. **If it freezes for more than a
+   minute:** close Cemu (Task Manager if needed). Then go on with the next step.
+
+**Send back:** every `P39_` to `P41_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in each, including which effects stay.
+
+**What it decides:**
+- Whether going back every frame shows the match smoothly at normal speed.
+- What the effect library still holds while effects stay (the logs).

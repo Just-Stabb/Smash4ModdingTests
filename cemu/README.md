@@ -37,6 +37,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0027-smash4-rollback-untracked-sound-handles.patch` | Untracked sound handles (phase 2, on top of 0001 - 0026): a sound handle the snapshot leaves out is released and attached as without rollbacks (run 20's every-frame test broke the sound thread's voice lists); no sound refcount decremented below 0 |
 | `patches/0028-smash4-rollback-live-pacing-effect-kill.patch` | Live pacing, effects killed before a restore (phase 2, on top of 0001 - 0027): a batch waits at its end for the emulated vsync its restore released, so live frames stay at 60 on any display; the effects a restore takes back are killed first through the game, so nothing outside the snapshot keeps drawing them |
 | `patches/0029-smash4-rollback-undo-kill-writes.patch` | Kills undone in the snapshot (phase 2, on top of 0001 - 0028): the pages 0028's effect kills write are put back to the last save before the restore (run 22's crash right after a restore) |
+| `patches/0030-smash4-rollback-presents-follow-kick.patch` | Presents follow the kicking pass (phase 2, on top of 0001 - 0029): the scene render's draw / present skips follow the pass that kicked the render, not the current state (run 23's every-frame test showed almost nothing); the effect library's system logged (ES lines) |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -89,6 +90,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0026-smash4-rollback-bad-dl-di
 git apply path\to\Smash4ModdingTests\cemu\patches\0027-smash4-rollback-untracked-sound-handles.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0028-smash4-rollback-live-pacing-effect-kill.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0029-smash4-rollback-undo-kill-writes.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0030-smash4-rollback-presents-follow-kick.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -1291,6 +1293,27 @@ syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_ga
 side's list walk) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0029: writes after a
 save put back, a left-out byte's kept) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46749490462
 (commit 7ea097e; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 23 (`docs/rollback-phase2.md`, P35 - P38).
+
+## Presents follow the kicking pass (0030)
+
+Phase 2, run 23 (`docs/rollback-netplay.md`, "Phase 2 results: run 23"): P35 (every 4th frame) and P36 (every frame) played the whole
+match with no G mismatch, but P36 presented 0.46 frames a wall second with 55 live frames: the user could rarely see anything.
+
+- **Why**: the main loop kicks the scene render thread (`0x03302E88`: `OSSignalEvent(+0x263C)`, called at `0x033FA7BC`) before each
+  scene step, and the render thread draws and presents that frame while the logic thread goes on. With a rollback every frame, the
+  live frame's render ran while the step after it returned and its batch re-ran frames, and 0018's present skip and 0023's draw
+  skip, deciding by the current "re-running" state, threw the live frame away too.
+- **Now** the kick is hooked (`addi r3, r3, 0x263C` displaced) and notes whether the pass that made it is a re-run. The render
+  thread's draw skip (0023), and every present and vsync / flip wait made off the logic thread (0018), follow that note; on the logic
+  thread they follow the current state as before. Each live frame's render is drawn and presented once, whatever the rollback rate.
+- **ES lines** (the effect library): with each session line, the checksum log gets the library's system object (`[0x10429074]`, 0xC28
+  bytes, in hex) and the number of live slots in the effect manager, to see what the library still holds while effects stay on
+  screen (run 23: dash dust, shield hit, up-special wind, with 0028's kills firing).
+
+Checked here: 0001 - 0030 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 249 of 249 sites (0030's: the kick and
+its call) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0030: a live kick's render drawn
+and presented while a batch runs, a re-run kick's skipped) passes, also with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 
