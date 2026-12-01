@@ -1643,6 +1643,7 @@ Details: `cemu/README.md`, "The area after the effect heap, watchpoints and cras
 - Checked here: 0001-0012 apply at `29f2f1f`; syntax checks (the Windows-only code also with clang against mingw-w64's headers);
   `check_gameplay_sites.py` 144/144 in both executables; `rollback_store_test.cpp` (also under ASan / UBSan); `rollback_report_test.py`
   18 tests.
+- **Built** with MSVC on Actions: run 46593865781 (commit 838eac3; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 6** (`docs/rollback-phase2.md`): P10, the same session on this build.
 
 ## Risks (known now)

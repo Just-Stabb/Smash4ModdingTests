@@ -717,8 +717,9 @@ Checked here: 0001 - 0012 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); the Windows-only parts (crash reports, watchpoints,
 minidump) with clang against the mingw-w64 headers (stub types for the rest); `check_gameplay_sites.py`: 144 of 144 sites in the
 vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0012: the area's range, the watchpoint window
-closing where the registers can't be set) passes, also with AddressSanitizer and UBSan. Not run yet: run 6
-(`docs/rollback-phase2.md`, P10).
+closing where the registers can't be set) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run
+46593865781 (commit 838eac3; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 6 (`docs/rollback-phase2.md`,
+P10).
 
 ## Updating the base
 
