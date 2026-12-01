@@ -1897,6 +1897,45 @@ Details: `cemu/README.md`, "Sound starts, rendering area, presents (0018)".
 - **Built** with MSVC on Actions: run 46624083956 (commit 31e8383; every step passed; no warning in the changed files).
 - **Run 12** (`docs/rollback-phase2.md`): P16, the same session on this build.
 
+### Phase 2 results: run 12, P16 (2026-12-01)
+
+The 0018 build (Actions run 46624083956), the same session.
+- **A freeze at session 1 frame 269**, after 29 rollbacks (240 .. 268), re-running 267 .. 268 after the restore at 269 (1,619
+  pages). The watchdog: the logic thread (pc `0x00E09AB8`, lr `0x036D512C`, callers `0x0371F364` `0x033FA770`: the draw side) and
+  NU::CommandManager (parked, caller `0x036ED4D8`) both waited on the cond at `0x39E40960`, in the rendering area.
+- **Why** (read in the code): the manager and the draw side hand work over through `{ +0 cond, +0x1C mutex, +0x48 a 64-bit state }`
+  at manager `+ 0x120`; `0x036D50D8` waits on the cond until the state equals a wanted value: 0 (idle) for the draw side
+  (`0x036ECDF4`), 1 (work) for the manager (`0x036ED4D4`). The state's word `0x39E409AC` is written only by `core0_scene_render` and
+  the manager (attribution `r`), both parked, so 0018 kept it in the snapshot under the 0009 rule; the restore wrote it back with
+  both threads waiting and nobody signalled. The watched counters agree: `0x39E400A4` (also `r`) went back from 1714 to 1712 with
+  the restore, while `0x366222C0` (written by other threads too: left out) did not.
+- **164 "Detected error in GPU command buffer" dumps**, first at 0x136D1C40 (then 0x136D2800), each walking +4: eft data
+  (`000000bf 00060000 ...`, not a packet) run as a display list. The bytes are the draw side's (attribution `d`, root heap block
+  `0x136D0F20` of 512 KiB). The GPU drain didn't stop them, so a call to that address comes after the restore: a list address
+  brought back by the restore (in 0018, NU's queue in the rendering area among them), or a call queued in a command buffer.
+- The good: a restore 1.07 ms, a re-run 1.5 ms a frame, a rollback 22 ms from restore to check (33 in run 11); no G mismatch in
+  29 rollbacks; byte-check differences now 56-84 KB a rollback (1,500-2,300 ranges), most in the rendering area. Too short to tell
+  about sound, effects and jitter.
+
+### Phase 2, after run 12: render threads' bytes, condition wake-ups (patch 0019, 2026-12-01)
+
+Details: `cemu/README.md`, "Render threads' bytes, condition wake-ups (0019)".
+- **In the rendering area the render threads' own bytes stay out**: the attribution leaves them out there like any other
+  thread's, so the area goes back only where the logic thread wrote it (the draw side's render objects, run 11's crash). Chosen over
+  taking the area back out and deferring the draw side's teardowns (as 0017 defers sound releases): run 11's crash showed one
+  teardown path (`0x034786D4`), but the draw side writes thousands of ranges there from many paths, and holding each of their frees would
+  need every path found; restoring what the logic thread wrote covers them all, and leaves the render threads' state (which stayed
+  live through 966 frames in run 11) as it was.
+- **Conditions woken after each restore**: each cond a parked thread waits on gets one wake-up with no reschedule, so a predicate
+  a restore changed under a waiting thread is seen (a cond's waiter re-checks its predicate anyway; events and the rest are left
+  alone). `CEMU_SMASH4_RB_COND_WAKE=0` turns it off.
+- **Display list calls checked**: a call whose first word isn't a PM4 packet header is counted and the first 16 logged with the
+  calling thread and its lr, to find who still holds the stale list address if the errors remain.
+- Checked here: 0001-0019 apply at `29f2f1f`; syntax checks; `check_gameplay_sites.py` 187/187 in both executables (0019's: the
+  handshake wait and its two callers); `rollback_store_test.cpp` (a parked thread's cond woken, not an event or an unparked thread;
+  the area's bounds; a bad list call counted) also under ASan / UBSan; `rollback_report_test.py`, `compare_checksums_test.py`.
+- **Run 13** (`docs/rollback-phase2.md`): P17, the same session on this build.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

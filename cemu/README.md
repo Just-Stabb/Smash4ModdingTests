@@ -26,6 +26,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0016-smash4-rollback-gpu-cmd-per-battle.patch` | GPU command memory per battle (phase 2, on top of 0001 - 0015): display lists left out only for the bytes they used (from GX2EndDisplayList) and only from the battle they belong to (stale menu lists had left the match clock's object and run 8's crash chain out of the snapshot); in-step writes inside left-out bytes listed |
 | `patches/0017-smash4-rollback-sound-handles.patch` | Sound handles (phase 2, on top of 0001 - 0016): a sound handle's release holds its refcount decrement until no rollback can reach before it, a restore undoes the references taken and drops the releases held after its save point, a handle on a dead object reads as finished; V lines print the weapons' energies and the ground pools' hashes |
 | `patches/0018-smash4-rollback-sound-starts-render-present.patch` | Sound starts, the rendering area, presents (phase 2, on top of 0001 - 0017): a re-run's sound start that matches the first run's keeps the first run's voice, and the voices nothing asks for again lose their reference at the batch's end; the rendering area `0x36600000`-`0x42220000` is in the snapshot (run 11 crashed on a render object the draw side had torn down); the GPU is drained before a restore and the restored pages reported to its buffer cache; re-run passes present nothing and don't wait for vsyncs; traced passes off by default; V lines print positions' and speeds' bits |
+| `patches/0019-smash4-rollback-render-threads-cond-wake.patch` | Render threads' bytes, condition wake-ups (phase 2, on top of 0001 - 0018): in the rendering area only the logic thread's bytes go back (run 12 deadlocked on NU's command manager handshake that 0018 restored); after a restore the conditions parked threads wait on are woken; display list calls that don't start with a packet are counted and logged |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -67,6 +68,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0015-smash4-rollback-clock-sou
 git apply path\to\Smash4ModdingTests\cemu\patches\0016-smash4-rollback-gpu-cmd-per-battle.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0017-smash4-rollback-sound-handles.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0018-smash4-rollback-sound-starts-render-present.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0019-smash4-rollback-render-threads-cond-wake.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -928,6 +930,37 @@ batch's end, one made again, none recorded outside the step; the GPU drain; rest
 in re-runs; no park tried while the attribution samples) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on
 Actions: run 46624083956 (commit 31e8383; every step passed; no warning in `Smash4Probe.cpp`, `GX2.cpp` or `GX2_Event.cpp`). Not
 run yet: run 12 (`docs/rollback-phase2.md`, P16).
+
+## Render threads' bytes, condition wake-ups (0019)
+
+Phase 2, run 12 (`docs/rollback-netplay.md`, "Phase 2 results: run 12"): Cemu froze at session 1 frame 269, after 29 rollbacks,
+re-running 267 .. 268.
+
+- **The deadlock.** NU's command manager and the draw side hand work over through `{ +0 cond, +0x1C mutex, +0x48 a 64-bit state }`
+  at manager `+ 0x120` (`0x39E40960` in run 12); `0x036D50D8` locks the mutex and waits on the cond until the state equals the
+  value it wants. The draw side waits for 0 (idle, `0x036ECDF4`), the manager for 1 (work, `0x036ED4D4`). The state word
+  `0x39E409AC` is written only by `core0_scene_render` and the manager, both parked, so 0018 kept it in the snapshot (the 0009 rule
+  for parked threads' own bytes) and the restore wrote it back under the two waiting threads, with no signal: each waited for the
+  other.
+- **In the rendering area, no other thread's bytes go back.** The attribution now leaves out the parked render threads' own
+  bytes inside `0x36600000`-`0x42220000` too (elsewhere the 0009 rule stays), so what goes back there is what the logic thread
+  wrote (and bytes no thread was seen writing while it sampled). The draw side's render objects (run 11's
+  crash) are the logic thread's and still go back. The attribution's log line counts the bytes left out this way.
+- **Conditions woken after a restore.** Every condition variable a parked thread waits on (its queue's owner tagged `cNdV`) is
+  woken once after each restore, without a reschedule: a spurious wake-up, after which the waiter checks its predicate and waits
+  again if it doesn't hold. Any predicate a restore changes under a waiting thread is then seen. `CEMU_SMASH4_RB_COND_WAKE=0`
+  turns it off. Counted on the session line.
+- **Display list calls checked.** Run 12 had 164 "Detected error in GPU command buffer" dumps on eft data in the root heap
+  (`0x136D1C40`, `0x136D2800`, block `0x136D0F20` of 512 KiB, written by the draw side) run as display lists. Each
+  `GX2CallDisplayList` / `GX2DirectCallDisplayList` during a session now checks the list's first word (a PM4 type-3 or filler
+  header); one that isn't is counted and the first 16 logged with the calling thread, its lr, the frame and live / re-running, to
+  tell a stale list address the game got back from a restore from a stale call queued in a command buffer.
+
+Checked here: 0001 - 0019 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 187 of 187 sites (0019's: the
+handshake wait, its two callers) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0019: a
+parked thread's cond woken, not an event nor an unparked thread, the switch; the rendering area's bounds; a bad display list call
+counted) passes, also with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

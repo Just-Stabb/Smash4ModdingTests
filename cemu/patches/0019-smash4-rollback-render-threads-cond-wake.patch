@@ -1,0 +1,208 @@
+Smash 4 rollback phase 2, after run 12: in the rendering area only the logic thread's bytes go back, parked threads' conditions
+woken after a restore, display list calls checked; applied after 0001-0018 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+Run 12 (P16) froze at session 1 frame 269 (29 rollbacks): re-running 267 .. 268, the logic thread's draw side (0x036ECDF4) waited
+for NU::CommandManager to be idle (its handshake { +0 cond 0x39E40960, +0x1C mutex, +0x48 a 64-bit state } at manager + 0x120,
+read by 0x036D50D8) while the manager waited for work (0x036ED4D4): 0018 had put the rendering area in the snapshot and kept the
+parked render threads' own bytes, so the restore rewrote the state word (0x39E409AC, written only by core0_scene_render and the
+manager) under the waiting threads, with no signal. Latte also logged 164 "Detected error in GPU command buffer" dumps on eft data
+in the root heap (0x136D1C40, 0x136D2800) called as display lists. Now:
+- in the rendering area the attribution leaves out the parked render threads' own bytes too: only what the logic thread wrote
+  there (the draw side's render objects, run 11's crash) goes back;
+- after a restore, each condition variable a parked thread waits on is woken (a spurious wake-up: the waiter checks its predicate
+  again), without a reschedule (CEMU_SMASH4_RB_COND_WAKE=0: not);
+- a display list called whose first word isn't a PM4 type-3 / filler header is counted and the first 16 logged with the calling
+  thread, its lr, the frame and whether a re-run was running.
+cemu/README.md "Render threads' bytes, condition wake-ups (0019)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 65660b4..f07f003 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3242,6 +3242,7 @@ namespace Smash4Probe
+ 		sint64 gpuDrainNs = 0, gpuDrainMaxNs = 0;
+ 		uint64 presentsSkipped = 0, vsyncSkipped = 0;  // 0018: re-run passes don't present or wait for a vsync
+ 		uint64 parksAttrib = 0;                       // 0018: parks not tried while the attribution samples
++		uint64 condWakes = 0, dlBadCalls = 0;         // 0019: parked threads' conds woken after a restore; display lists called that don't start with a packet
+ 		uint64 sndHeld = 0, sndApplied = 0, sndDropped = 0, sndTaken = 0, sndUndone = 0, sndStale = 0; // 0017: sound handles
+ 		uint64 sndStarts = 0, sndReused = 0, sndReusedFree = 0, sndStartedAgain = 0; // 0018: sound starts (first run / re-run starts given the first run's voice, with a handle / without / made again)
+ 		uint64 windows = 0, windowsDiffer = 0;
+@@ -3556,10 +3557,34 @@ namespace Smash4Probe
+ 	// menus at 0x12B0B5A0-0x12C8B5E0 stayed left out after their heap blocks were freed and reused by battle objects (the match
+ 	// clock's object at 0x12B60780, run 8's crash chain at 0x12B639C0 / 0x12C89A80), so half of those structures never went back.
+ 	// Now a battle's start forgets the lists seen before it (the pool stays), and a built list counts only the bytes it used.
++	// 0019: a display list called whose first word isn't a PM4 type-3 or filler header (Latte reports "Detected error in GPU
++	// command buffer" on it, then skips word by word: run 12 had 164 such dumps at 0x136D1C40 and 0x136D2800, eft data). Logged
++	// with who called it (the first 16; all counted), to tell a stale list address in the game's memory (a restore brought it
++	// back) from a stale call in a command buffer
++	static void RbCheckDlCall(uint32 addr, uint32 size)
++	{
++		if (!memory_isAddressRangeAccessible(addr, 4))
++			return;
++		const uint32 w = memory_readU32(addr);
++		if ((w >> 30) == 3 || (w >> 30) == 2)
++			return;
++		s_rbSt.dlBadCalls++;
++		static uint32 logged = 0;
++		if (logged >= 16)
++			return;
++		logged++;
++		PPCInterpreter_t* h = PPCInterpreter_getCurrentInstance();
++		const uint32 t = CurThreadDet();
++		Log("[rb] a display list called at 0x{:08x} (0x{:x} bytes, {}) starts with 0x{:08x}, not a packet: thread 0x{:08x} {}, lr 0x{:08x}; "
++			"frame {}, {}", addr, size, RbName(addr), w, t, RbThreadName(t), h ? h->spr.LR : 0, s_frame, s_rbRerun ? "re-running" : "live");
++	}
++
+ 	void OnGpuCommandMemory(uint32 addr, uint32 size, uint32 kind)
+ 	{
+ 		if (!addr || !size)
+ 			return;
++		if (kind == 2 && s_rbSession)
++			RbCheckDlCall(addr, size);                // 0019
+ 		if (kind == 1 && s_rbSession && CurThreadDet() == s_logicThread)
+ 			(s_rbInStepNow ? s_rbSt.dlStep : s_rbSt.dlOutside)++;
+ 		std::unique_lock _l(s_rbGpuCmdMutex);
+@@ -3724,13 +3749,16 @@ namespace Smash4Probe
+ 	// Run 11 crashed in the draw side of a re-run pass: the model teardown 0x0341EE14 (at 0x0341F154, on [model + 0x6E4]) runs
+ 	// 0x034786D4 over 3 entries and calls [entry]->vt[0x14] (lr 0x03478718); the entry 0x417DD040 is a render object in this area,
+ 	// which the first run's draw side had already torn down (its vtable gone: pc 0). The model came back with the restore, the
+-	// object didn't. As in the other regions, the attribution leaves out bytes only non-parked threads or the GPU (host) write ('o')
+-	// and keeps the parked render threads' own ('r': NU's command manager, skinning and core0_scene_render are parked at every save).
++	// object didn't. As in the other regions, the attribution leaves out bytes only non-parked threads or the GPU (host) write ('o');
++	// 0019: here the parked render threads' own bytes are left out too (run 12 deadlocked on NU::CommandManager's handshake word,
++	// 0x39E409AC, restored under its waiting thread): the area goes back only where the logic thread wrote it.
+ 	constexpr uint32 RB_RENDER_START = 0x36600000, RB_RENDER_END = 0x42220000;
+ 	static bool s_rbRenderOn = true;               // CEMU_SMASH4_RB_RENDER=0 leaves it out
+ 	static bool s_rbGpuDrainOn = true;             // CEMU_SMASH4_RB_GPU_DRAIN=0: no wait for the GPU before a restore
+ 	static bool s_rbGpuFlushOn = true;             // CEMU_SMASH4_RB_GPU_FLUSH=0: restored pages not reported to the GPU's buffer cache
+ 	static bool s_rbSkipPresentOn = true;          // CEMU_SMASH4_RB_SKIP_PRESENT=0: re-run passes present and wait for vsyncs as live ones
++	static bool s_rbCondWakeOn = true;             // 0019: CEMU_SMASH4_RB_COND_WAKE=0: no wake-up of the parked threads' conditions after a restore
++	static bool RbInRenderArea(uint32 a) { return s_rbRenderOn && a >= RB_RENDER_START && a < RB_RENDER_END; }
+ 	static bool RbAnimRange(uint32& start, uint32& end);
+ 
+ 	static void RbBuildRegions()
+@@ -6085,6 +6113,40 @@ namespace Smash4Probe
+ 		return true;
+ 	}
+ 
++	// 0019: after a restore, every condition variable a parked thread waits on is woken (a spurious wake-up: a condition's waiter
++	// checks its predicate again and waits again if it doesn't hold). A restore can change a predicate without the signal that
++	// goes with it (run 12: NU::CommandManager and the logic thread both waited on the cond at 0x39E40960, each for a value of
++	// the word at 0x39E409AC the other was to set). No reschedule here: the woken threads run when the logic thread next yields.
++	static void RbWakeParkedConds()
++	{
++		if (!s_rbCondWakeOn || s_rbParkNames.empty())
++			return;
++		std::vector<uint32> threads;
++		srwlock_activeThreadList.LockRead();
++		for (sint32 i = 0; i < activeThreadCount; i++)
++			threads.push_back(activeThread[i]);
++		srwlock_activeThreadList.UnlockRead();
++		for (uint32 t : threads)
++		{
++			if (!RbIsParkThread(t) || !memory_isAddressRangeAccessible(t, sizeof(OSThread_t)))
++				continue;
++			auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(t);
++			if (o->state != OSThread_t::THREAD_STATE::STATE_WAITING)
++				continue;
++			const uint32 q = o->currentWaitQueue.GetMPTR();
++			if (q < 0xC || !memory_isAddressRangeAccessible(q - 0xC, 0x1C))
++				continue;
++			const uint32 c = q - 0xC;
++			const uint32 tag = memory_readU32(c);
++			if (tag != 0x634E6456 && tag != 0x56644E63) // 'cNdV': OSCond (its queue at +0xC)
++				continue;
++			__OSLockScheduler();
++			((coreinit::OSCond*)memory_getPointerFromVirtualOffset(c))->threadQueue.wakeupEntireWaitQueue(false);
++			__OSUnlockScheduler();
++			s_rbSt.condWakes++;
++		}
++	}
++
+ 	static bool RbBegin(uint64 p0, uint64 K, bool corrected)
+ 	{
+ 		const uint64 P = K + 1;
+@@ -6132,6 +6194,7 @@ namespace Smash4Probe
+ 		RbGpuDrain();                                 // 0018
+ 		RbRestore(p0, P, pages);
+ 		RbGpuFlushRestored();                         // 0018
++		RbWakeParkedConds();                          // 0019
+ 		const sint64 t2 = NowNs();
+ 		RbWatchNote("restored");
+ 		RbSndOnRestore(p0);                           // 0017: the sound references taken / dropped after the save point
+@@ -6543,7 +6606,7 @@ namespace Smash4Probe
+ 		s_rbGNames.clear();
+ 		GDumpRegions(s_rbGNames);
+ 		const auto names = ActiveThreadNames();
+-		uint64 otherBytes = 0, sharedBytes = 0, drawBytes = 0, added = 0, logicBytes = 0, lines = 0, renderBytes = 0;
++		uint64 otherBytes = 0, sharedBytes = 0, drawBytes = 0, added = 0, logicBytes = 0, lines = 0, renderBytes = 0, renderAreaOwnBytes = 0;
+ 		std::map<uint32, uint64> perThread;
+ 		std::vector<uint32> pagesSorted;
+ 		for (auto& kv : s_rbMarks)
+@@ -6600,6 +6663,13 @@ namespace Smash4Probe
+ 				bool render = !s_rbParkNames.empty() && !m.others.empty();
+ 				for (uint32 t : m.others)
+ 					render = render && RbIsParkThread(t);
++				if (render && RbInRenderArea(a))
++				{
++					// 0019: in the rendering area the render threads' own bytes are left out (run 12: restoring NU::CommandManager's
++					// handshake word at 0x39E409AC under its waiting thread deadlocked it with the logic thread)
++					render = false;
++					renderAreaOwnBytes += n;
++				}
+ 				if (render)
+ 				{
+ 					renderBytes += n;
+@@ -6648,6 +6718,8 @@ namespace Smash4Probe
+ 			"snapshot)",
+ 			s_rbAttribSwitches, s_rbAttribNs / 1e6, logicBytes, otherBytes, sharedBytes, s_rbSharedEx ? "left out" : "kept in the snapshot", drawBytes,
+ 			s_rbDrawEx ? "left out" : "kept in the snapshot: the next pass's draw side writes them again", added, renderBytes);
++		if (renderAreaOwnBytes)
++			Log("[rb] attribution (0019): {} bytes only the parked render threads changed in the rendering area left out (their handshakes with the logic thread)", renderAreaOwnBytes);
+ 		for (auto& kv : perThread)
+ 			Log("[rb]   {}: {} bytes", kv.first ? ThreadLabel(names, kv.first) : std::string("between threads (host)"), kv.second);
+ 		// 0016: bytes the logic thread changed in its step that the snapshot leaves out: battle state by definition, unless they are
+@@ -6740,7 +6812,8 @@ namespace Smash4Probe
+ 			"re-runs {}, killed {}, re-run requests the same as the first run's (handle too) {}, different {}; windows {} ({} with a real difference); pad reads not in the record {}; live steps {:.3f} ms avg; re-run passes {:.3f} ms "
+ 			"avg; rollbacks {:.1f} ms avg from restore to check; GX2 command reservations by the logic thread in its step {}, outside it {}, by other "
+ 			"threads {}; display lists begun by the logic thread in its step {}, outside it {}; parks {} ({:.3f} ms avg, {:.3f} max), {} not idle in time, "
+-			"rollbacks skipped for an unparked save point {}; heap operations by parked threads in the snapshot (rewound with them) {}; GX2RSetAttributeBuffer offsets past the buffer {}; sound handles: releases held {} (applied {}, dropped by a restore {}), references taken {} (undone by a restore {}), stale handles reported finished {}; sound starts {} (in re-runs: given the first run's voice {} + {} without a handle, made again {}); GPU drained before a restore {} times ({:.3f} ms avg, {:.3f} max, {} timed out), restored ranges reported to the buffer cache {}; re-run passes' presents skipped {}, vsync / flip waits skipped {}; parks not tried while the attribution sampled {}",
++			"rollbacks skipped for an unparked save point {}; heap operations by parked threads in the snapshot (rewound with them) {}; GX2RSetAttributeBuffer offsets past the buffer {}; sound handles: releases held {} (applied {}, dropped by a restore {}), references taken {} (undone by a restore {}), stale handles reported finished {}; sound starts {} (in re-runs: given the first run's voice {} + {} without a handle, made again {}); GPU drained before a restore {} times ({:.3f} ms avg, {:.3f} max, {} timed out), restored ranges reported to the buffer cache {}; re-run passes' presents skipped {}, vsync / flip waits skipped {}; parks not tried while the attribution sampled {}; parked threads woken on their conditions after a restore {}; "
++			"display lists called that don't start with a packet {}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+ 			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
+ 			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
+@@ -6749,7 +6822,7 @@ namespace Smash4Probe
+ 			ms(s.liveStepNs, s.liveSteps), ms(s.rerunPassNs, s.rerunPasses), ms(s.rollbackWallNs, s.rollbacks), s.gx2Step, s.gx2Outside, s.gx2Other,
+ 			s.dlStep, s.dlOutside, s.parks, ms(s.parkNs, s.parks), s.parkMaxNs / 1e6, s.parkTimeouts, s.skipParked, s.parkedHeapOps, s.gx2rBad, s.sndHeld, s.sndApplied, s.sndDropped, s.sndTaken, s.sndUndone,
+ 			s.sndStale, s.sndStarts, s.sndReused, s.sndReusedFree, s.sndStartedAgain,
+-			s.gpuDrains, ms(s.gpuDrainNs, s.rollbacks), s.gpuDrainMaxNs / 1e6, s.gpuDrainTimeouts, s.gpuFlushRanges, s.presentsSkipped, s.vsyncSkipped, s.parksAttrib);
++			s.gpuDrains, ms(s.gpuDrainNs, s.rollbacks), s.gpuDrainMaxNs / 1e6, s.gpuDrainTimeouts, s.gpuFlushRanges, s.presentsSkipped, s.vsyncSkipped, s.parksAttrib, s.condWakes, s.dlBadCalls);
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+ 		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
+@@ -6761,7 +6834,7 @@ namespace Smash4Probe
+ 		a.sndHeld += s.sndHeld; a.sndApplied += s.sndApplied; a.sndDropped += s.sndDropped; a.sndTaken += s.sndTaken; a.sndUndone += s.sndUndone;
+ 		a.sndStale += s.sndStale; a.sndStarts += s.sndStarts; a.sndReused += s.sndReused; a.sndReusedFree += s.sndReusedFree; a.sndStartedAgain += s.sndStartedAgain;
+ 		a.gpuDrains += s.gpuDrains; a.gpuDrainTimeouts += s.gpuDrainTimeouts; a.gpuFlushRanges += s.gpuFlushRanges; a.gpuDrainNs += s.gpuDrainNs;
+-		a.gpuDrainMaxNs = std::max(a.gpuDrainMaxNs, s.gpuDrainMaxNs); a.presentsSkipped += s.presentsSkipped; a.vsyncSkipped += s.vsyncSkipped; a.parksAttrib += s.parksAttrib;
++		a.gpuDrainMaxNs = std::max(a.gpuDrainMaxNs, s.gpuDrainMaxNs); a.presentsSkipped += s.presentsSkipped; a.vsyncSkipped += s.vsyncSkipped; a.parksAttrib += s.parksAttrib; a.condWakes += s.condWakes; a.dlBadCalls += s.dlBadCalls;
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
+ 		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;
+ 		a.gx2Step += s.gx2Step; a.gx2Outside += s.gx2Outside; a.gx2Other += s.gx2Other; a.dlStep += s.dlStep; a.dlOutside += s.dlOutside;
+@@ -7057,6 +7130,7 @@ namespace Smash4Probe
+ 		s_rbGpuDrainOn = !Setting("CEMU_SMASH4_RB_GPU_DRAIN") || SettingOn("CEMU_SMASH4_RB_GPU_DRAIN");
+ 		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");
+ 		s_rbSkipPresentOn = !Setting("CEMU_SMASH4_RB_SKIP_PRESENT") || SettingOn("CEMU_SMASH4_RB_SKIP_PRESENT");
++		s_rbCondWakeOn = !Setting("CEMU_SMASH4_RB_COND_WAKE") || SettingOn("CEMU_SMASH4_RB_COND_WAKE"); // 0019
+ 		s_rbTraceAt = 0;                              // 0014: the live step only on request
+ 		if (ParseEnv("CEMU_SMASH4_RB_TRACE_AT", v))
+ 			s_rbTraceAt = v;
+@@ -7134,6 +7208,8 @@ namespace Smash4Probe
+ 			s_rbGpuFlushOn ? "reported to the buffer cache" : "not reported (CEMU_SMASH4_RB_GPU_FLUSH=0)",
+ 			s_rbSkipPresentOn ? "present nothing and don't wait for vsyncs" : "present and wait as live ones (CEMU_SMASH4_RB_SKIP_PRESENT=0)",
+ 			s_rbTraceRb ? "on (CEMU_SMASH4_RB_TRACE=1)" : "off");
++		Log("[rb] 0019: in the rendering area only the logic thread's bytes go back; parked threads' conditions {} after a restore; display "
++			"lists called are checked for a packet header", s_rbCondWakeOn ? "woken" : "not woken (CEMU_SMASH4_RB_COND_WAKE=0)");
+ 		Log("[rb] sound starts (0018): {}", s_rbSndStartHooked ? "de-duplicated in re-runs" : !s_rbSndDedupe ? "made again in re-runs (CEMU_SMASH4_RB_SOUND_DEDUPE=0)"
+ 			: "the start code isn't the expected code: made again in re-runs");
+ 		Log("[rb] sound handles (0017): {}", !s_rbSndOn ? "off (CEMU_SMASH4_RB_SOUND=0)" : s_rbSndHooked ? "releases held back, attaches undone by a restore, stale handles reported finished"

@@ -10,9 +10,10 @@
 // followed back through the loads and stores of the pass (taint), the store decoder; 0016: display lists scoped to the battle and
 // to their used size; 0017: sound handle references across restores; 0018: sound starts kept / made again / dropped across a
 // batch, the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
-// while the attribution samples. Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
+// while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
+// list calls checked for a packet header. Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0018 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0019 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -71,6 +72,10 @@ namespace GX2
 	uint64 GX2GetRetiredTimeStamp() { return g_tsRetired < g_tsSubmitted ? g_tsRetired++ : g_tsRetired; }
 }
 void LatteBufferCache_notifyDCFlush(MPTR a, uint32 n) { g_dcFlush.push_back({ a, n }); }
+static std::vector<void*> g_woken;                       // 0019: the thread queues woken
+void __OSLockScheduler(void*) {}
+void __OSUnlockScheduler(void*) {}
+void coreinit::OSThreadQueueInternal::wakeupEntireWaitQueue(bool, bool) { g_woken.push_back(this); }
 
 // ---- the test ----
 using namespace Smash4Probe;
@@ -920,6 +925,59 @@ static void TestGpuAndPresent()
 	s_rbParkNames.clear();
 }
 
+// 0019: after a restore a parked thread waiting on a condition is woken (a spurious wake-up), not one waiting on an event nor a
+// thread off the park list; the rendering area's bounds; a display list call whose first word isn't a packet is counted
+static void TestCondWakeAndDl()
+{
+	Setup(false);
+	s_rbSt = RbStats();
+	s_rbParkNames = { "core0_scene_render" };
+	const uint32 t = 0x20100000, t2 = 0x20110000, name = 0x20200000, name2 = 0x20200100, cond = 0x20300000, ev = 0x20300100;
+	for (uint32 x : { t, t2 })
+		memset(memory_base + x, 0, sizeof(OSThread_t));
+	strcpy((char*)memory_base + name, "core0_scene_render");
+	strcpy((char*)memory_base + name2, "SaveStorage");
+	auto* o = (OSThread_t*)(memory_base + t);
+	auto* o2 = (OSThread_t*)(memory_base + t2);
+	o->threadName = (const char*)(memory_base + name);
+	o2->threadName = (const char*)(memory_base + name2);
+	memory_writeU32(cond, 0x634E6456);                   // 'cNdV'
+	memory_writeU32(ev, 0x65566E54);                     // 'eVnT'
+	o->state = o2->state = OSThread_t::THREAD_STATE::STATE_WAITING;
+	o->currentWaitQueue = (coreinit::OSThreadQueueInternal*)(memory_base + cond + 0xC);
+	o2->currentWaitQueue = (coreinit::OSThreadQueueInternal*)(memory_base + cond + 0xC);
+	activeThread[0] = t;
+	activeThread[1] = t2;
+	activeThreadCount = 2;
+	g_woken.clear();
+	RbWakeParkedConds();
+	CHECK(g_woken.size() == 1 && g_woken[0] == memory_base + cond + 0xC && s_rbSt.condWakes == 1); // the parked one only
+	o->currentWaitQueue = (coreinit::OSThreadQueueInternal*)(memory_base + ev + 0xC);
+	RbWakeParkedConds();
+	CHECK(g_woken.size() == 1);                          // an event isn't woken
+	o->currentWaitQueue = (coreinit::OSThreadQueueInternal*)(memory_base + cond + 0xC);
+	s_rbCondWakeOn = false;
+	RbWakeParkedConds();
+	CHECK(g_woken.size() == 1);
+	s_rbCondWakeOn = true;
+	activeThreadCount = 0;
+	s_rbParkNames.clear();
+	CHECK(RbInRenderArea(0x39E409AC) && !RbInRenderArea(0x42220000) && !RbInRenderArea(0x136D1C40));
+	s_rbRenderOn = false;
+	CHECK(!RbInRenderArea(0x39E409AC));
+	s_rbRenderOn = true;
+	// display list calls: a type-3 header is fine, eft data (run 12) isn't
+	s_rbSession = true;
+	memory_writeU32(A + 0x100, 0xC0016900);
+	memory_writeU32(A + 0x200, 0x000000BF);
+	OnGpuCommandMemory(A + 0x100, 0x40, 2);
+	CHECK(s_rbSt.dlBadCalls == 0);
+	OnGpuCommandMemory(A + 0x200, 0x380, 2);
+	CHECK(s_rbSt.dlBadCalls == 1);
+	s_rbEx.clear();
+	RbGpuCmdBattleStart();
+}
+
 static void TestPads()
 {
 	RbPad a{}, b{};
@@ -951,6 +1009,7 @@ int main()
 	TestSoundHandles();
 	TestSoundStarts();
 	TestGpuAndPresent();
+	TestCondWakeAndDl();
 	TestPads();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

@@ -471,3 +471,36 @@ dash and shield effects still stay on screen; whether the picture still jumps ba
 - Whether going back keeps working for the whole match with the graphics memory going back too.
 - Whether sounds behave as in a normal match while going back every frame.
 - Whether anything still left on screen comes from the graphics card's own memory (the next fix if so).
+
+## Results: run 12 (P16), 2026-12-01
+
+This time the game froze instead of crashing, and sooner. The new build had started putting back the memory the drawing
+threads use as well, and in it sits a little "ready / done" flag that the game and one of its drawing threads pass between them.
+Going back put an old value of that flag back while both sides were waiting on it, so each waited for the other forever.
+
+The new build (patch 0019) puts back only the parts of that memory the game itself wrote, never the drawing threads' own flags
+and counters, and gives the waiting threads a nudge after each step back so they look at their flags again. It also logs who asks
+the graphics card to draw from memory that doesn't hold drawing commands (the long error dumps in `log.txt`).
+
+## Run 13: P17 (the same test on the new build)
+
+The same as runs 2 to 12, one session, about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0019-smash4-rollback-render-threads-cond-wake.patch` too.
+The file `P17_sync.bat` comes with it (or unzip `Phase2_run13_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P17_sync.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK vs a
+   level 9 CPU Mario. Once it starts, don't touch the controller.
+2. About 4 seconds in, the game starts going back every frame.
+3. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump.
+4. **If it freezes for more than a minute:** close Cemu (Task Manager if needed).
+5. If it keeps going: let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+
+**Send back:** every `P17_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`, `smash4_rbdiff_` or
+`smash4_crash_` files), zipped, and what you saw and heard: whether sound effects play, play twice or cut off; whether landing,
+dash and shield effects stay on screen; whether the picture jumps back or stutters.
+
+**What it decides:**
+- Whether going back keeps working for the whole match now.
+- Whether sounds and effects behave as in a normal match while going back every frame.
+- Who still asks the graphics card to draw from the wrong memory, if the error dumps remain.

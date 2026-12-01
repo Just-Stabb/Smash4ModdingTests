@@ -15,7 +15,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes); 0009 the render thread's loop
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
-wait re-run passes skip, and run 11's crash site. Exit 0 when every site matches in every file. Needs capstone.
+wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -227,6 +227,11 @@ SITES = [
     (0x036F5044, "bl 0x4b7bdd0", "NU's frame wait 0x036F5008 calls GX2WaitForVsync"),
     (0x0341F154, "bl 0x34786d4", "run 11's crash: the model teardown 0x0341EE14 runs 0x034786D4 on [model + 0x6E4] ..."),
     (0x0347870C, "lwz r0, 0x14(r5)", "... which calls each render object's vtable slot +0x14 (lr 0x03478718)"),
+    # 0019: run 12's deadlock: NU's command manager handshake { +0 cond, +0x1C mutex, +0x48 a 64-bit state } at manager + 0x120
+    (0x036D5130, "bl 0x4b802f8", "the handshake wait 0x036D50D8 reads the state (+0x48) ..."),
+    (0x036D5128, "bl 0x4b80a88", "... and waits on the cond (+0) until it equals the wanted value"),
+    (0x036ECDF4, "bl 0x36d50d8", "the logic thread's draw side waits for the manager to be idle (state 0) ..."),
+    (0x036ED4D4, "bl 0x36d50d8", "... NU::CommandManager waits for work (state 1)"),
 ]
 
 
