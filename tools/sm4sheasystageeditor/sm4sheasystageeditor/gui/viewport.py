@@ -519,6 +519,42 @@ class Viewport(QOpenGLWidget):
                         q2, f2 = self.P([a0, a1])
                         if f2.all():
                             p.drawLine(q2[0], q2[1])
+                    lines = []
+                elif hz in GM.HAZARDS_18.values():               # (1.8) the 2.7 hazards: their way / what they do
+                    l, r, b, t = e.shape.v
+                    cx, cy, w, h = (l + r) / 2, (b + t) / 2, r - l, t - b
+                    vals = GM.settings_of(self.ed.doc.lvd, k, e) or {}
+
+                    def arrow(x0, y0, ang, ln):
+                        x1, y1 = x0 + ln * math.cos(ang), y0 + ln * math.sin(ang)
+                        hd = ln * 0.3
+                        return [((x0, y0), (x1, y1)), ((x1, y1), (x1 - hd * math.cos(ang - 0.5), y1 - hd *
+                                                                   math.sin(ang - 0.5))),
+                                ((x1, y1), (x1 - hd * math.cos(ang + 0.5), y1 - hd * math.sin(ang + 0.5)))]
+                    lines = []
+                    if hz == 'conveyor':
+                        ang = 0.0 if vals.get('speed', 0.5) >= 0 else math.pi
+                        n = max(1, int(w // 30))
+                        for j in range(n):
+                            x0 = l + w * (j + 0.5) / n - 6 * math.cos(ang)
+                            lines += arrow(x0, cy, ang, 12.0)
+                    elif hz == 'wind':
+                        ang = math.radians(vals.get('angle', 0.0)) + (math.pi if vals.get('strength', 1.0) < 0 else 0)
+                        ln = min(w, h) * 0.4
+                        lines += arrow(cx - ln / 2 * math.cos(ang), cy - ln / 2 * math.sin(ang), ang, ln)
+                    elif hz == 'barrel cannon':
+                        ang = math.radians(vals.get('angle', 80.0))
+                        lines += arrow(cx, cy, ang, max(w, h) * 0.9)
+                    elif hz == 'breaking platform':
+                        zz = [(l + w * j / 6, cy + (h * 0.3 if j % 2 else -h * 0.3)) for j in range(7)]
+                        lines += list(zip(zz[:-1], zz[1:]))
+                    else:
+                        lines += arrow(cx, t + 2, -math.pi / 2, max(8.0, h + 4))
+                    p.setPen(self._pen('select' if on else key, 1.2, Qt.SolidLine))
+                    for a0, a1 in lines:
+                        q2, f2 = self.P([a0, a1])
+                        if f2.all():
+                            p.drawLine(q2[0], q2[1])
                 if on:
                     p.setBrush(self.theme.color('select'))
                     hq, hf = self.P([xy for _h, xy in GM.handles(k, e)])

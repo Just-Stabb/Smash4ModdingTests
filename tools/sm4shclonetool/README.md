@@ -6,6 +6,21 @@ stage select, and build a package to install. A fighter clone is a real new figh
 own character id, folder, parameters, names and portraits; a stage clone is a new stage kind with its own stage-select
 slot, folder, icons and names. Nothing of the game is replaced.
 
+**2.7.0: stage clones get conveyors, wind, barrel cannons, damage shapes and breaking / falling platforms.** Each is
+made with the game's own objects and code, the way the stage that has it does, **on the tool's stage clones only**: a
+**conveyor** or **wind** rectangle becomes the area Mario Maker's and Peach's Castle 64's treadmills use (every fighter's
+and item's area pass reads it and pushes them: its speed and direction, or strength and angle, from the file); a
+**barrel cannon** rectangle becomes Kongo Jungle 64's own barrel (its class: it takes a fighter, holds them and launches
+them with the file's angle and power, by itself after its frames or when the player fires; its models and path the
+three Kongo Jungle 64 parts the stage carries); a **damage shape** hurts with the file's attack (StageBase's own
+attacking gimmick) or takes hits (a life; at 0 its part goes, or it sets off another hazard); **breaking platforms**
+(hits or a damage total) and **falling platforms** (Mario Maker's donut blocks: the game's landing callback, a delay, a
+fall that carries who stands on it) go and come back. A third hook runs the per-frame part at the end of the generic
+stage's update; each hazard's state lives in its own collision-file element (no data in the code space). Tested in
+unicorn on the game's own code on every output: see "Stage hazards (2.7)". **Rebuild your project** to get it (patch
+file format 3, as before); the plugin's only change is its version. The code space's "stage gimmicks" part is 8 KB now
+(2.6: 2 KB): the parts after it start 6 KB later than 2.6's.
+
 **2.6.0: stage clones get the game's ladders, springs, water and damage floors.** A stage clone runs the game's
 generic stage, which makes no gimmicks: every ladder, spring and water area of the game is made by its own stage's
 code, and the generic stage gives spikes, lava and frostbite floors no attack (they don't hurt). 2.6's executable patch
@@ -494,6 +509,36 @@ reads them; vanilla stages untouched. Only the battle object system under the ob
 game yet (see "What is not confirmed in game"). Not done: other stages' own hazards (conveyors, barrel cannons,
 breaking platforms, wind, enemies): each is its own stage's code (Sm4shEasyStageEditor's README, "Hazards in game").
 
+## Stage hazards (2.7)
+
+The rest of the hazards a stage clone can have, from its collision file, each the game's own code (the trace with
+every address: Sm4shEasyStageEditor's internals doc, "Gimmicks, part 3 (1.8)"):
+
+| tag (general rectangle / point) | in game | its values (a general point with the same 12-character tag: x / y / z) |
+|---|---|---|
+| `_tag_CNVnnnn` rectangle | a conveyor: a GconArea with the gimmick module's third area kind, kind 4 (Mario Maker's, Peach's Castle 64's) | speed (a frame; negative: to the left; 0.5) |
+| `_tag_WNDnnnn` rectangle | wind: the same with kind 2 (a directional push the fighter also takes as wind), any angle | strength; angle (degrees) |
+| `_tag_BRLnnnn_NAME` rectangle | Kongo Jungle 64's barrel cannon class (`0x023ED76C`, its data `0x023EE9C4`), its models `NAME_in_set` / `NAME_set` / `NAME_move_set` (made only when the three are on the stage); its capture area the rectangle's size | launch angle (80); power = the launch's base knockback (100); frames to auto-fire (240; 0: the player's own) |
+| `_tag_HRTnnnn_LINK` point | the link's attacking damage shapes hurt: StageBase's own attacking gimmick (`0x03129A90`) with the attack | damage; angle; growth (and `_tag_HRKnnnn`: base, set knockback, effect) |
+| `_tag_HITnnnn_LINK` point | the link's damage shapes take hits (`0x03133A8C(0, 0, 2, 1)`, `0x03134014`): out of life, the link's collision off and its model hidden, or a trigger | life; frames to come back (0 never); trigger: kind x 10000 + number (1 falling, 2 breaking platform, 3 these) |
+| `_tag_BRKnnnn_LINK` rectangle | a breaking platform: hurt spheres along the rectangle; out of life or hits, the link's collision off and its model hidden | life (damage; 0: hits); hits; frames to come back |
+| `_tag_FALnnnn_LINK` rectangle | a falling platform: Mario Maker's donut block's landing callback on the link's grounds; it shakes, falls (0.1 faster a frame, carrying its riders), is gone at y -200, comes back | delay; frames to come back (300); top speed (3) |
+
+- **How**: the setup hook (2.6's, `0x02D1CF64`) makes them; a third hook, the generic stage's update's epilogue
+  (`0x02D1D0E8`, `mr r3, r31`, checked to be the game's word), runs the platforms and damage shapes each frame. On the
+  tool's stage kinds only. Each one's state is kept in its own lvd element (bytes the game leaves unused); the part
+  is still free of data, so it works where a console's loader keeps the code read-only.
+- **Tests**: `tests/stage_hazards_test.py` (run_all on build 3, and patchset_test on every relocated image): the
+  conveyor and the wind made with the file's values and pushing a fighter's area through the game's own reader
+  (`0x02BFC1C8` -> `0x020014A4` -> `0x03137008`: its KineticModule told energy 2 and the vector); the barrel made by
+  Kongo Jungle 64's class with the models, data and event 0xA, taking a fighter (its message 2) and launching with the
+  file's angle and power (message 4's attack); the hurting gimmick's attack (every byte but the file's values
+  StageBase's own); damage shapes and platforms breaking at their life / hits, a trigger, coming back after their
+  frames through the stage's update; the falling platform's callback told through the game's own contact pass, its
+  delay, fall, end at y -200 and return; vanilla kinds and kinds past the tool's untouched.
+
+Not done: the radial wind (kind 3: Hyrule Castle 64's tornado), the Great Cave Offensive's own wind code, enemies.
+
 ## What a clone owns, and what it shares
 
 A fully independent clone owns: its fighter kind and character id; every database row (fighter / AI / amiibo /
@@ -859,6 +904,11 @@ which.
   the stand-in carried pre-patched).
 - 1.3's new parts not seen in a game: the announcer's results call, the bank aliases (the base's ids played from the
   clone's banks), Kirby copying a clone (hat / motions / voices), the own fanfare BGM, region-folder names.
+- 2.7's not seen in a game: the stage hazards (a fighter carried by a conveyor or blown by wind and how fast a speed
+  is, caught, held and launched by a barrel and the barrel's path from its parts, the player's own fire, hit by / hitting
+  a damage shape, a platform breaking or falling under a fighter). Emulated on the game's own code (the battle object
+  system, the gimmick module's hit detection and the models' drawing stood in for), at the link addresses, relocated as
+  the Aroma plugin and Cemu place it and with the console's addresses.
 - 2.6's not seen in a game: the stage gimmicks (a fighter climbing the ladders, bouncing off the springs and how high,
   swimming in the water, hurt by the floors with the attack set; the effect value's meaning). Emulated on the game's
   own code (with the battle object system under the gimmicks stood in for), at the link addresses, relocated as the

@@ -337,6 +337,30 @@ def run(w, a):
         dlg.show()
         shot('29_damage_floors', dlg)
         dlg.close()
+        # (1.8) Sm4shCloneTool 2.7's hazards: wind, a conveyor, breaking / falling platforms (the falling one's page),
+        # then a barrel cannon from Kongo Jungle 64
+        try:
+            ed.add_wind(-60, 110, strength=1.5, angle=30)
+            ed.make_conveyor(0, 0, speed=-1.0)
+            n = len(ed.doc.lvd.collisions)
+            if n > 2:
+                ed.make_platform('breaking', ('col', n - 2))
+                fp = ed.make_platform('falling', ('col', n - 1))
+                ed.set_gimmick(*fp, delay=20)
+                ed.select(fp)
+            w.refresh_selection()
+            w.view.frame_all()
+            w.run_checks()
+            shot('30_hazards_platforms')
+            if w.project is not None:
+                src = w.project.open_vanilla('64Jungle')
+                br = ed.add_barrel(src, 30, -30, angle=60, power=130)
+                ed.select(br)
+                w.refresh_selection()
+                w.view.frame_all()
+                shot('31_barrel_cannon')
+        except Exception as e:                               # a project without Kongo Jungle 64: no barrel shot
+            log.append('1.8 hazards shot: %s' % e)
         w.toggle_view()
     w.default_docks()
     # the layout at the usual screen sizes

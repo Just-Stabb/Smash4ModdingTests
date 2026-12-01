@@ -52,6 +52,44 @@ The patch, for the tool's stage kinds (0x80 .. 0x80 + 2n - 1) only; vanilla stag
 Calls below 0x03000000 (the ladder's) are out of a `bl`'s reach from the code space in the file: they go through ctr
 (lis / addi / mtctr / bctrl, declared game addresses). No data, no state: the game owns the objects (they are deleted
 with the stage, 0x03141020 -> 0x03134BCC).
+
+(2.7) The stage file's other hazards (the code: stage_hazards_asm.py; the research summed up below and in the
+README's "Stage hazards (2.7)"), again the game's own objects and calls:
+
+- Conveyors and wind: the third area kind of the gimmick module (0x03136F24, group 0x1A, module +0x180: kind, speed,
+  angle (0 / 180 from a byte), read by 0x03137008). Every battle object's area pass (0x02BFC1C8, the fighter's at
+  fighter +0x6AC4) reads it through 0x020014A4 for a contact of its kind-0x19 area (a fighter's areas 9 / 10) and, for
+  kinds other than 3, pushes it: its KineticModule (+0x34) vtable +0x104 (energy 2, speed x (cos a, sin a)). Mario
+  Maker's conveyors (0x0248A630, kind 4, its speed param, a random direction), Peach's Castle 64's (0x023F1100, 0.5) and
+  0x0246C4C4's (through GconArea's 0x03128A50) are kind 4; kind 2 is wind (the fighter also gives it to its wind
+  effects, 0x02C66254), 3 a radial pull (not used here). `_tag_CNV` rectangle: GconArea + 0x03128A50 (kind 4, the
+  settings point's x the speed: negative = to the left, 0.5 by default); `_tag_WND`: kind 2, x the strength, y the angle
+  (written over the setter's 0 / 180 at module +0x188).
+- Barrel cannons: Kongo Jungle 64's own class (GconArea subclass 0x023ED76C, vtable 0x100586DC: its event area 0xA
+  takes the fighter (message 0xE asks, 2 holds: state +0x100 1), each frame it sends the fighter its place (message 9),
+  it follows its models' joints (NAME_move_set the path, NAME_in_set, NAME_set drawn: 0x023EE39C), fires on the
+  fighter's own message 3 or after its time (+0xCC) with message 4 carrying an attack (+0xDC damage, +0xE0 angle, +0xE4
+  growth, +0xE8 set, +0xEC base: 0x023EDB68)). `_tag_BRL0001_NAME` rectangle: the class made as Kongo Jungle 64's setup
+  makes it (0x023F01BC: its data 0x023EE9C4 with Kongo Jungle 64's values, the rectangle's capture area, x the angle,
+  y the power = base knockback, z the auto-fire frames (0: the player's own)) when the three models are there.
+- Damage shapes that hurt: `_tag_HRT0001_LINK` point: StageBase's own attacking gimmick for a link (0x03129A90, kind 0xD
+  flags 4, as 0x03141D60 makes it for other stages) with the attack StageBase's +0x37C (0x0314C454) gives it, but the
+  point's values (x damage, y angle, z growth; `_tag_HRK` x base, y set, z effect) in StageBase's own fill (0x0314C218).
+- Damage shapes that take hits (`_tag_HIT0001_LINK` point: x life, y frames to come back, z a trigger: kind x 10000 +
+  number), breaking platforms (`_tag_BRK0001_LINK` rectangle, hurt spheres along it: x damage life, y hits, z frames to
+  come back): a gimmick taking hits (0x03133A8C(0, 0, 2, 1); the link's shapes 0x03134014 or spheres 0x03133FF0), its
+  damage each frame (0x0313408C); at 0: 0x03133DFC, the link's grounds off (0x0315EDD8(list, 1)) and its model hidden
+  (as setAllVisible 0x03159750), or the trigger; back: 0x03133DAC, 0x03133E4C, grounds on, model shown.
+- Falling platforms (`_tag_FAL0001_LINK` rectangle: x delay, y frames to come back, z top speed): Mario Maker's donut
+  block (0x0247D214 -> 0x0248AC4C, update 0x0248B000): the link's grounds get the donut's landing callback (handle
+  +0x48 / +0x4C / +0x44, called by the ground's contact pass 0x02D5953C with event byte 0 for a landing), the delay
+  shaking the model, the fall (0.1 a frame up to the top speed, the grounds moved with 0x02D59E40: the moving-ground
+  carry), off at y -200 (0x1006451C), back after its frames.
+
+A hook more: the generic update's epilogue (0x02D1D0E8 `mr r3, r31`, every path's; r30 the stage, f31 the frame rate)
+-> TICK, which runs the per-frame part for the stage clones. The per-frame state of a hazard lives in its own lvd
+element (+0x28..+0x3F, which the element's constructor 0x0316EE04 zeroes and nothing reads for a general shape; a
+falling platform's rectangle values hold its rest once read): still no data in the code space.
 """
 from . import _paths  # noqa: F401
 from ppcasm import Asm  # noqa: E402
@@ -62,7 +100,9 @@ FLOOR_BACK = 0x031427A0          # mtctr r0 (the class's answer)
 FLOOR_DONE = 0x031427C0          # after the call: r3 the answer
 SETUP_HOOK = 0x02D1CF64          # StageBaseCafe's setup 0x02D1C65C: lmw r26, 0x240(r1) (its epilogue)
 SETUP_BACK = 0x02D1CF68
-ORIGINAL = ((FLOOR_HOOK, 'lwz r0, 0x35C(r12)'), (SETUP_HOOK, 'lmw r26, 0x240(r1)'))
+UPDATE_HOOK = 0x02D1D0E8         # (2.7) StageBaseCafe's update 0x02D1CF9C: mr r3, r31 (its epilogue, every path's)
+UPDATE_BACK = 0x02D1D0EC
+ORIGINAL = ((FLOOR_HOOK, 'lwz r0, 0x35C(r12)'), (SETUP_HOOK, 'lmw r26, 0x240(r1)'), (UPDATE_HOOK, 'mr r3, r31'))
 FLOOR_ENTRY = 0x03142764         # (stage, type, &attack) -> 1: hurt with it
 BASE_FILL = 0x0314C218           # StageBase's +0x35C: the generic attack for these floors (answers 0)
 HURT_FILL = 0x0314C330           # StageBase's +0x364: the hurt floor's attack, answers 1
@@ -80,7 +120,31 @@ WATER = 0x0312893C               # (area, &water data, 0)
 ACTIVATE = 0x03133DAC
 START = 0x03133E4C               # (gimmick, 0)
 V_DATA, V_APPLY = 0x94, 0x8C     # a gimmick class's vtable (+0x30): its data, the area's position
-SIZE = 0x800                     # the part's room in the code space (about 0x420 bytes)
+# (2.7) conveyors, wind, barrel cannons, damage shapes, breaking / falling platforms
+AREA_THIRD = 0x03128A50          # GconArea's third area kind (area, &data, 0) -> 0x03136F24 (group 0x1A, module +0x180)
+THIRD_GET = 0x03137008           # (module, &out): kind, speed, angle, ... (0x020014A4, read by 0x02BFC1C8)
+GIM_NEW = 0x03133A8C             # GimmickControllerBase (w, kind, flags, groups)
+GIM_SHAPE = 0x03133FF0           # (w, group, &shape (0x28 bytes), 0): a hurt shape
+GIM_SHAPES = 0x03134014          # (w, group, damage shape list): a link's shapes that take hits
+GIM_DAMAGE = 0x0313408C          # (w, group) -> f1 the damage it took this frame
+GIM_OFF = 0x03133DFC             # its battle object removed (no hits); 0x03133DAC + START bring it back
+LINK_FIND = 0x0315CFE0           # (link manager, name) -> link
+LINK_ONOFF = 0x0315EDD8          # (ground list, off)
+GROUND_PLACE = 0x02D59E40        # (handle, &pos, f1 rotation, f2 / f3 scale)
+MODEL = 0x03141D2C               # (stage, folder name) -> its model or 0
+MODEL_POS = 0x031592A4           # (model, f1 / f2 / f3): its place (+0xD0..+0xD8)
+SCENE_ADD, SCENE_REMOVE = 0x03158994, 0x031589E0
+IS_VISIBLE, SET_VISIBLE = 0x032FF668, 0x032FF68C
+LINK_GIMMICK = 0x03129A90        # (0, link name): StageBase's attacking gimmick for a link (kind 0xD, flags 4)
+SET_ATTACK = 0x031343CC          # as_set_attack_data (w, 0, &attack)
+ATTACK_SHAPES = 0x03134328       # (w, attacking shape list, 0, 0)
+BARREL = 0x023ED76C              # Kongo Jungle 64's barrel cannon (0, &{in, set, move model names}, sound object)
+BARREL_DATA = 0x023EE9C4         # (barrel, &data: 0x5C bytes -> +0xA0)
+LINKS, L_GROUNDS, L_DMGEE, L_DMGER = 0x1C8, 0xEC, 0x178, 0x17C
+ST, ST_OBJ, ST_T, ST_V, ST_SET, ST_FLAG = 0x28, 0x2C, 0x30, 0x34, 0x38, 0x3C   # an element's state (its +0x28..+0x3F)
+MAGIC = 0x53344800               # 'S4H' and the state
+STAGE_SOUND = 0xFF0
+SIZE = 0x2000                    # the part's room in the code space (2.6's code about 0x610 bytes, 2.7's about 0x1400)
 
 
 def word(s):
@@ -88,7 +152,9 @@ def word(s):
 
 
 TAG = word('_tag')
-CODES = {'ladder': '_LDR', 'spring': '_SPR', 'water': '_WTR', 'floor': '_DMG', 'floor2': '_DMK'}
+CODES = {'ladder': '_LDR', 'spring': '_SPR', 'water': '_WTR', 'floor': '_DMG', 'floor2': '_DMK',
+         'cnv': '_CNV', 'wnd': '_WND', 'brl': '_BRL', 'brk': '_BRK', 'fal': '_FAL', 'hrt': '_HRT', 'hrk': '_HRK',
+         'hit': '_HIT'}
 
 
 def one(addr, text):
@@ -121,6 +187,17 @@ def source(n_kinds):
              ev4=E_V + 4, ev8=E_V + 8, ev12=E_V + 12, etag4=E_TAG + 4, etag8=E_TAG + 8)
     for k, c in CODES.items():
         d[k + '_hi'], d[k + '_lo'] = hi(word(c)), lo(word(c))
+    from . import stage_hazards_asm as HZ
+    d.update(etag12=E_TAG + 12, etag13=E_TAG + 13, links=LINKS, link_find=LINK_FIND, l_grounds=L_GROUNDS,
+             l_dmgee=L_DMGEE, l_dmger=L_DMGER, isvis=IS_VISIBLE, setvis=SET_VISIBLE, scene_add=SCENE_ADD,
+             scene_remove=SCENE_REMOVE, onoff=LINK_ONOFF, model=MODEL, model_pos=MODEL_POS,
+             ground_place=call(GROUND_PLACE), area_third=AREA_THIRD, gim_new=GIM_NEW, gim_shape=GIM_SHAPE,
+             gim_shapes=GIM_SHAPES, gim_damage=GIM_DAMAGE, gim_off=GIM_OFF, link_gimmick=LINK_GIMMICK,
+             set_attack=SET_ATTACK, attack_shapes=ATTACK_SHAPES, barrel_new=call(BARREL), barrel_data=call(BARREL_DATA),
+             sound=STAGE_SOUND, st=ST, st_obj=ST_OBJ, st_t=ST_T, st_v=ST_V, st_set=ST_SET, st_flag=ST_FLAG,
+             st_flag1=ST_FLAG + 1, st_state=ST + 3, magic_hi=hi(MAGIC), magic_lo=lo(MAGIC), magic8_hi=hi(MAGIC >> 8),
+             magic8_lo=lo(MAGIC >> 8), uback=UPDATE_BACK)
+    HZ.params(d)
     return '''
 floor:                                  # b from 0x0314279C: r3 the stage, r4 the type (1-3), r5 the attack, r12 its vtable
         lwz r11, 0(r3)                  # the stage's kind
@@ -315,11 +392,33 @@ s_spr:  lis r12, 0x%(spring_hi)04X
 s_wtr:  lis r12, 0x%(water_hi)04X
         ori r12, r12, 0x%(water_lo)04X
         cmplw r29, r12
-        bne s_loop
+        bne s_more
         mr r3, r30
         bl water
         b s_loop
-s_done: lwz r3, 0x20(r1)
+s_more: mr r3, r30                      # (2.7) conveyors, wind, barrel cannons, breaking / falling platforms
+        mr r4, r31
+        bl hz_rect
+        b s_loop
+s_done: stw r31, 0x10(r1)               # (2.7) then the general points: damage shapes that hurt / take hits
+        li r0, 0x%(points)X
+        stw r0, 0x14(r1)
+        li r0, 0
+        stw r0, 0x18(r1)
+        stw r0, 0x1C(r1)
+s_pts:  addi r3, r1, 0x10
+        li r4, 0
+        li r5, 0
+        bl g_next
+        cmpwi r3, 0
+        beq s_end
+        lwz r0, 0x%(etype)X(r3)
+        cmpwi r0, 4
+        bne s_pts
+        mr r4, r31
+        bl hz_point
+        b s_pts
+s_end:  lwz r3, 0x20(r1)
         mr r30, r31
         lmw r29, 0x34(r1)
         lwz r0, 0x44(r1)
@@ -519,7 +618,7 @@ w_out:  lmw r30, 0x48(r1)
         mtlr r0
         addi r1, r1, 0x50
         blr
-''' % d
+''' % d + HZ.SOURCE % d
 
 
 def check(read):
@@ -541,6 +640,7 @@ def build(read, stages, cave, limit):
     words = {cave + 4 * i: w for i, w in enumerate(cw)}
     words[FLOOR_HOOK] = one(FLOOR_HOOK, 'b 0x%08X' % a.labels['floor'])
     words[SETUP_HOOK] = one(SETUP_HOOK, 'b 0x%08X' % a.labels['setup'])
+    words[UPDATE_HOOK] = one(UPDATE_HOOK, 'b 0x%08X' % a.labels['tick'])            # (2.7) the hazards each frame
     return words, {'labels': dict(a.labels), 'kinds': (FIRST_KIND, FIRST_KIND + 2 * len(stages))}
 
 

@@ -617,6 +617,7 @@ def project_checks(work, vstages, vparam, vui, exe):
             import motion_checks as MC
             MC.motion_checks(check, doc, rpx, folder, work)
         HC.hazard_game_checks(check, doc, rpx, folder)   # (1.7) P. the hazards in game
+        HC.hazard18_game_checks(check, rpx, folder)      # (1.8) R. Sm4shCloneTool 2.7's hazards in game
     # reopen
     proj = PJ.Project(out, log=logs.append)
     doc2 = proj.open_clone('EditedField')
@@ -869,6 +870,7 @@ def main():
     GC.gimmick_gui(check, work, vstages, bf)
     import hazard_checks as HC                           # (1.7) P. hazards in game (the editor's side)
     HC.hazard_checks(check, work, bf)
+    HC.hazard18_checks(check, work, bf, jungle)         # (1.8) R. Sm4shCloneTool 2.7's hazards (the editor's side)
     import render_checks as RC                           # (1.7) Q. the game view
     RC.render_checks(check, work, stages, shots)
     if shots:

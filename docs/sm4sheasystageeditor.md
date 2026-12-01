@@ -727,6 +727,9 @@ setup makes the three where the editor draws them.
 
 ### Not done, and why
 
+(1.8 / Sm4shCloneTool 2.7 did conveyors, barrel cannons, breaking / falling platforms, damage shapes and wind: see
+"Gimmicks, part 3 (1.8)" below; the rows are kept as 1.7 left them.)
+
 | hazard | what the game does (traced) | why not in 2.6 |
 |---|---|---|
 | **conveyors** (Mario Maker's treadmills) | Mario Maker reads its lvd rectangles named `Conveyor` / `ConveyorGrip` (strings `0x100643C0` / `0x100643CC`, `0x0247F6F8` - `0x0247F7F0`, a list by `0x02492958`) and makes an object of its own class for each (`0x0247D374`, 0x34 bytes, at `0x0247FBE8`) | how that object moves a fighter wasn't traced, and no generic conveyor was found: no ground attribute, gimmick area kind or common function for it (the gimmick module's third area kind, `0x03136F24`, is used by Peach's Castle 64's rotating triangles `0x023F106C` (kind 4) and a Mario Maker part `0x0248A630`; the fighter reacts to its kinds 2 / 3, `0x02C66348`, not traced further). Peach's Castle 64's `_tag____0000_conveyer_l / _r` points are its **triangle** platforms (`dyr_triangle_l_set` / `_r_set`, `0x023F1264`), not a belt |
@@ -747,3 +750,161 @@ docs/native-notes.md; the generic hurt floor's 0x10 there is the community sheet
 unconfirmed); the in-memory element offsets between `+0x40` and `+0xEC` other than those the game's own code reads
 (only `+0x40`, `+0xEC`, `+0xF0` are used); the battle object world the test stood in for (`0x02BF1E6C`, `0x0312E850`,
 the registrations); Omega forms; several lvd files.
+
+## Gimmicks, part 3 (1.8, on Sm4shCloneTool 2.7)
+
+1.8 makes **conveyors, wind, barrel cannons, damage shapes that hurt / take hits and breaking / falling platforms** work
+on the stage clones, through Sm4shCloneTool 2.7 (`tools/sm4shclonetool/sm4shclonetool/stage_gimmicks.py`, its code
+`stage_hazards_asm.py`; docs/sm4shclonetool.md "2.7: stage hazards"). Every mechanic is the game's own code (v288),
+traced below and run on it in unicorn (`tests/stage_hazards_test.py`).
+
+### Conveyors and wind: the gimmick module's third area kind
+
+- The setter `0x03136F24(module, &data, idx)` (GconArea's `0x03128A50(area, &data, idx)` reaches it through vtable
+  `+0x16C` of the module accessor) writes an area of **group 0x1A** at module `+0x2C + 32 idx` (centre = data `+0 / +4`
+  plus `+0x14 / +0x18`, size `+8 / +0xC`) and its parameters at module `+0x180`: kind (short, data `+0x10`), speed
+  (`+0x184` = data `+0x20`), angle (`+0x188`: **180.0 when the byte data `+0x24` is 0, else 0.0**, floats `0x10169124` /
+  `0x1016911C`), `+0x18C` / `+0x190` 0.0. The getter `0x03137008` copies them out (kind, speed, angle, ...).
+- **Who reads it**: `0x020014A4(area manager [0x10341658], contact, &out)`: for a contact whose battle object id has
+  category 3 (a gimmick: top nibble of the id), the object's module accessor (`0x02BF3D8C` / `0x02BF2108`,
+  `0x02BEF61C`, `0x02BEF5DC` -> `+0x98`, vtable `+0x16C`) -> `0x03137008`. Its callers: the area-contact processor
+  `0x02BFC1C8` (vtable slot of `0x10102268`, made by `0x02BFC158`; **the fighter's** at fighter `+0x6AC4`,
+  `0x02E52E80`; items' and weapons' at `0x031A4828`...), an item class `0x02ACAEF8` (group 0x1A, kinetic energies
+  0xE / 0xF), and the fighter's `0x02C66254` (kinds 2-3 only: its wind effects, `0x02C66EE0` -> `0x02C663E4`, and
+  `0x02D3C314`).
+- **The push** (`0x02BFC1C8`): for each contact of the object's own area kinds 0x19 / 0x1A / 0x1C (a fighter has two
+  areas of kind 0x19: its area template `0x10353984`, areas 9 / 10) with a third-kind area of speed > 0 and kind != 3:
+  vector = speed x (cos a, sin a) (a in degrees x `0x1010225C`, wrapped to (-pi, pi]; `0x04ADF434` / `0x04ADEB48`),
+  then the object's **KineticModule (accessor `+0x34`) vtable `+0x104`(energy 2, &vector)** for kinds 0x19 / 0x1C,
+  (energy 0, &vector) and a flag for 0x1A.
+- **The game's conveyors are kind 4**: Mario Maker's (`Conveyor` rectangles `0x0247F6F8` -> object `0x0247D374` ->
+  `0x0248AA1C` -> `0x0248A630`: a GimmickControllerBase of 0x64 bytes, kind 0xA flags 0x80, its data at `+0x34`
+  {0, 0, width, height, short 4, centre x / y, 0, speed = its param `[stage +0x12C]`, byte direction (50 % random,
+  `0x0248A7F8`)}, `0x03136F24`, start `0x03133E4C`; its object only animates the belt model, `0x0248C2C0` -
+  `0x0248C318`: the push is the generic reader's); Peach's Castle 64's (`0x023F1100` - `0x023F11C4`: kind 4, speed
+  `0x10058CB4` = **0.5**), a Mario Maker course part (`0x0246C4C4`: GconArea + `0x03128A50`, kind 4, speed
+  `[stage +0x1280]`) and `0x025BF9BC` -> `0x025C5CB0` (kind 4). **Kind 2** is a directional push the fighter also takes
+  as wind (`0x02C66254`: kinds 2 / 3), kind 3 a radial one (`0x02C663E4`: distance to the area's centre); no stage sets
+  them through the setter (weapons' and items' wind boxes come through the area manager's own list, `0x0200153C`).
+- **2.7**: `_tag_CNV` rectangle -> GconArea `0x031280C0(0, 0, 0)`, `0x03128A50` {0, 0, its width / height, kind 4, its
+  centre, 0, |speed|, byte speed >= 0}, its place (vtable `+0x8C`), `0x03133E4C`; `_tag_WND` the same with kind 2, then
+  the angle written at module `+0x188` (the setter only gives 0 / 180; the reader takes any). Settings point x (conveyor:
+  the speed, negative = left; default 0.5), y (wind: the angle).
+
+### Barrel cannons: Kongo Jungle 64's own class
+
+- Kongo Jungle 64 (stage class `0x023EEF1C`, 0x12B0 bytes; setup `0x023F01BC`): `0x023ED76C(0, &{"dyr_Barrel_in_set",
+  "dyr_Barrel_set", "dyr_Barrel_move_set"} (0x102FB040), [stage +0xFF0] (its sound object))` -> stage `+0x1288`;
+  `0x023EE9C4(barrel, &data)`; `0x03133E4C(barrel, 0)`.
+- The class: a **GconArea** (`0x031280C0` with the model `dyr_Barrel_set` -> `+0x68`), 0x228 bytes, class vtable
+  `0x100586DC` (overrides `+0x14` update `0x023EE6AC`, `+0x9C` messages `0x023EE720`), models `+0x1FC` (`_in_set`),
+  `+0x1F8` (`_move_set`) by name (`0x03141D2C` on `[[0x102F7020]]`, the current stage), the sound object `+0x200`.
+- **Its data** (`0x023EE9C4` copies 0x5C bytes to `+0xA0`, then the event area: `0x03128998` {x, y, width `+0xB8`,
+  height `+0xBC`, event kind `+0xB4`...}, `0x03128808`): `+0xA0..+0xAC` 5.0, 0.075, 0.025, 0.25 (the stdat's last four),
+  `+0xB0` frames after a launch (0), `+0xB4` **event 0xA** (the fighter's barrel event, as the ladder's 0x10 and the
+  spring's 0xE), `+0xB8 / +0xBC` its capture area (15 x 15), `+0xCC` **auto-fire frames** (Kongo Jungle 64: random
+  between its params `+0x1188` / `+0x118C` = 239 / 240: `0x023F0394` - `0x023F03E4`), `+0xDC` **damage** 4.0, `+0xE0`
+  **angle** 80, `+0xE4` **growth** 100, `+0xE8` **set knockback** 0, `+0xEC` **base knockback** 100, `+0xF0..+0xF8` 0,
+  1.5, 1.0 (its stdat `64Jungle_stdat.bin` values 41-48 at stage `+0x1140 + 4 i`; the barrel's own defaults in its
+  constructor `0x023ED7F4..`).
+- **Holding** (messages, `0x023EE720`; message `+8` the barrel's battle object id, `+0xC` the type): 0xE (the fighter
+  asks) -> `+0x8C` 1 when empty (`+0x100` 0) and its model shown; **2** (the fighter entered) -> `+0x110` the fighter's
+  id, `+0x10C` its slot (`[0x102F7024]`), `+0x100` = 1, `+0x108` = `+0xCC` (the auto-fire countdown), the model's
+  animation (`0x0315871C`, `0x031593FC`, `0x031592B4`), a sound; **3** (the fighter's own fire) -> `+0x100` 2. Each
+  frame in state 1 (`0x023EDED0`): **message 9** to the fighter with the barrel's place (`0x023ED9B4`: `+0x38..+0x40`,
+  sent through `0x0313500C` / `0x03134F60`): the fighter is held there; `+0x108` -= the frame rate, at 0 -> state 2;
+  `0x023EDAA0` (the fighter gone: 0x02BF2108 / status 0xC8...) -> state 0.
+- **The launch** (state 2, `+0x104` past `+0xB0`: `0x023EDB68`, `0x023EDDBC`): **message 4** to the fighter carrying
+  an **attack** (at message `+0x9C`: 0x68 bytes, damage `+0xDC`, angle `+0xE0`, growth `+0xE4`, set `+0xE8`, base
+  `+0xEC`, the rest fixed (`+0x40` 7, `+0x42` 0xF, `+0x3E` 0x3F, `+0x5C` 30)): the fighter is launched by being hit
+  with it; then the model's animation and sound, state 0. Its trail effects per fighter `0x023EE1A4`.
+- **Its path** (`0x023EE39C`, each frame): the world matrix of joint 0 of `_move_set` (`+0x1F8`) times joint 0 of
+  `_in_set` (`+0x1FC`) and its rotation (`+0x50..+0x58` x deg->rad) set on `_set` (`0x03159248`), its place (`+0x38..`)
+  and its area's (module `+0x2D0`): **the barrel goes where `_move_set`'s animation takes it**.
+- **2.7**: `_tag_BRL0001_NAME` rectangle -> when the three models `NAME_in_set`, `NAME_set`, `NAME_move_set` are on the
+  stage (it reads them every frame), `0x023ED76C(0, &names, [stage +0xFF0])` and `0x023EE9C4` with Kongo Jungle 64's
+  data but the rectangle's capture size, x the angle (80), y the power = base knockback (100), z the auto-fire frames
+  (240; 0 -> 36000: the player's own fire), then `0x03133E4C`. The editor copies Kongo Jungle 64's three parts (their
+  animations: its path; re-keyed: yours).
+
+### Damage shapes that hurt: StageBase's own attacking gimmick
+
+- StageBase's `0x03141D60(stage)` (called by 12 stage classes, not by the generic stage) makes, for every link with
+  attacking shapes (`link +0x17C`; `+0x178` the ones that take hits, `0x03142A48`): a model's gimmick (vtable `+0x6C`)
+  or `0x03129A90(0, link name)` (GimmickControllerBase kind 0xD, flags 4, vtable `0x10167C54`, its shapes
+  `0x03134328(w, [link +0x17C], 0, 0)`), then vtable **`+0x37C`** = `0x0314C454(stage, w, link)`: an attack (the same
+  layout as the floors' fill `0x0314C218` from `+4`: damage 1.0 at `+0x18`, angle 361, growth / set / base 0),
+  **as_set_attack_data `0x031343CC(w, 0, &attack)`**, `0x03134328(w, [link +0x17C], 0, 0)`, `0x03133E4C(w, 0)`.
+- **2.7**: `_tag_HRT0001_LINK` point -> the link (`0x0315CFE0([stage +0x1C8], name)`: the link manager's lookup,
+  comparing a name hash at `link +0x48` (`0x020FF398`) and the name at `+0x50`), `0x03129A90(0, name)`, the attack =
+  `0x0314C218`'s fill with the point's damage / angle / growth (x / y / z) and `_tag_HRK0001`'s base / set / effect,
+  `0x031343CC`, `0x03134328`, `0x03133E4C`: StageBase's own, with your values.
+
+### Damage shapes that take hits and breaking platforms
+
+- Luigi's Mansion's pillars / Minecraft World v18's blocks: `0x03133A8C(0, 0, 2, 1)` (flags 2: damage shapes), shapes
+  from a link (`0x03134014(w, 0, [link +0x178])`) or spheres (`0x03133FF0(w, 0, &shape, 0)`: 0x28 bytes, `+0` centre,
+  `+0x18` radius, kind 0 at `+0x20`), `0x03133E4C`; each frame **`0x0313408C(w, 0)`** = the damage taken this frame;
+  at 0 `0x03133DFC` (no more hits), the link's grounds off `0x0315EDD8([link +0xEC], 1)` (each handle's ground:
+  `0x02D5D870`, its `+0x72` 0), the model hidden (setAllVisible's way for one model: flags `+0x118` bit 0x80000, the
+  render scene `0x03158994` / `0x031589E0`, `0x032FF668` / `0x032FF68C`); back: `0x03133DAC`, `0x03133E4C` (which
+  activates it again itself), grounds on (`0x0315EDD8(list, 0)`), model shown. Mario Maker's bricks (`0x0247D150`,
+  vtable `0x1006498C`) are its own class.
+- **2.7**: `_tag_BRK0001_LINK` rectangle: hurt spheres along it (radius half its height, at least 2; up to 8);
+  settings x the life (damage), y hits (when x is 0), z frames to come back (0 never). `_tag_HIT0001_LINK` point: the
+  link's damage shapes; x life, y frames to come back, z a trigger (kind x 10000 + number: 1 falling platform, 2
+  breaking platform, 3 damage shapes taking hits) set off instead of breaking.
+
+### Falling platforms: Mario Maker's donut blocks
+
+- `Donut` points (`0x0247F684`) -> `0x0247D214` (vtable `0x100649BC`) -> `0x0248AF08` -> `0x0248AC4C`: its ground made at
+  run time (`0x0247E618` -> `0x02D49F2C`) with **a landing callback**: the handle's `+0x48` = `0x0248AC34`, `+0x4C` =
+  the donut, `+0x44` = 1 (`0x0248ADB4` - `0x0248ADD4`). The ground's contact pass **`0x02D5953C`** (from the manager,
+  `0x02D487D0` / `0x02D4A868`) builds an event at handle `+0xD0` for each contact (`+0x104..+0x108`, 0x14 bytes:
+  the object, `+0x2B0 / +0x2B1` its flags, its byte `+0x14C` -> event `+0xD0`; 6 without an object) and calls `+0x48`
+  (event, user) when set, else the handle's delegate `+0x30` (`0x02D58C04`). `0x0248AC34`: event byte 0 -> the donut's
+  `+0x38` = 1.
+- Its update `0x0248B000` (state `+0x30`): 1 waiting: someone on it -> its delay `+0x34` counts down (its param
+  `+0x6C`) -> 2 shaking (`+0x3C` / `+0x40` its param `+0x7C` x 0.5) -> 3 **falling**: `+0x48` += frame; y = y0 - (its
+  params `+0x70` / `+0x74` / `+0x78`: accelerating to a top speed), the ground moved; **below y -200** (`0x1006451C`)
+  its ground off (`0x02D5D870`) -> 4 waiting to come back. A link's grounds are the same handles (`0x0315EDD8`'s loop is
+  the donut's off code): position `+4 / +8`, rotation `+0x1C`, scale `+0x28 / +0x2C`, moved with `0x02D59E40` (the
+  moving-ground carry takes who stands on it along).
+- **2.7**: `_tag_FAL0001_LINK` rectangle: the donut's callback on each handle of the link (`fl_cb`, position
+  independent: its address taken with `bl` / `mflr`); per frame: landed -> x frames shaking the model +-0.5 in x
+  (`0x031592A4`, its place `+0xD0..+0xD8`), then falling 0.1 faster a frame up to z (3), the link's handles moved
+  (`0x02D59E40`, rotation and scale kept) and the model with them, gone at y -200 (grounds off, model hidden), back
+  after y frames (300; 0 never). Approximated: the donut's own fall curve and shake (its params are Mario Maker's).
+
+### Each frame, and the state
+
+- The hook: StageBaseCafe's update `0x02D1CF9C`, its epilogue `0x02D1D0E8` (`mr r3, r31`, every path's; r30 the stage,
+  r31 the result, f31 the frame rate; r11 written at `0x02D1D0EC` before it is read, ctr not read: FunctionPatcher's
+  stubs are safe there, proven by the meta's liveness check) -> TICK: for the stage clones, every element of the
+  stage's lvd files with 2.7's state, by its tag (`_tag_FAL`, `_tag_BRK`, `_tag_HIT`).
+- **The state** of each hazard lives in its own lvd element: `+0x28..+0x3F` (the element constructor `0x0316EE04`
+  makes `+0x08` a 0x20-byte name and zeroes the 0x18 bytes after it (`0x04AE0B14(+0x28, 6)`); nothing reads them for a
+  general shape): `+0x28` 'S4H' + its state, `+0x2C` its gimmick / ground list, `+0x30` a timer / speed, `+0x34` its
+  life / how far it fell, `+0x38` its settings point, `+0x3C` its landed / triggered flag. A falling platform's
+  rectangle values (`+0xF0..+0xFC`, read at the setup) then hold its rest (the first ground's y, the model's place). No
+  data in the code space (a console's patched rpx has it in read-only code).
+
+### Not done, and why
+
+| | why |
+|---|---|
+| **radial wind** (Hyrule Castle 64's tornado, kind 3) | the reader skips kind 3 in the push (`0x02BFC338`); the fighter's own pull for it (`0x02C663E4`) wasn't followed to the fighter's motion |
+| **the Great Cave Offensive's wind** | its class makes no GconArea (its `_tag_AIR` rectangles are its own per-frame code, not traced); 2.7's wind is the game's generic push instead |
+| **a barrel's path drawn in the editor** | the path is the `_move_set` part's animation (Kongo Jungle 64's, or keys) |
+| **enemies** | as 1.7 |
+
+### Not confirmed in game
+
+Run on the game's code in unicorn, not in a match: a fighter carried by a belt / blown by wind (the KineticModule's
+energy 2 taking the vector each frame: how fast a speed is), the contact pairing of the conveyor's group 0x1A area with
+a fighter's kind-0x19 areas (Mario Maker's conveyors rely on it; the pairing table wasn't read), a fighter caught by the
+barrel's event 0xA (the fighter's event code), held (message 9) and launched (message 4's attack), the player's fire
+(message 3: the fighter's barrel status, not read), the barrel's path from its part (`0x023EE39C` with the models'
+joints: not run, the models' drawing stood in for), the hurt / hit gimmicks' hit detection (the gimmick module's
+virtuals and the battle object system stood in for), the landing event byte 0 being a fighter's (`+0x14C`), a
+platform's model place `+0xD0` (`0x031592A4`) moving a copied part as expected.

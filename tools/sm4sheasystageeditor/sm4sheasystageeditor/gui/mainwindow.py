@@ -253,6 +253,29 @@ class MainWindow(QMainWindow):
             a.setStatusTip(tip)
             a.triggered.connect(lambda _c=False, w=what: self.add_gimmick(w))
             self.gimmick_acts.append(a)
+        self.hazard_acts = []                                # (1.8) Sm4shCloneTool 2.7's hazards
+        for what, text, tip in (
+                ('wind', 'Wind', 'A wind rectangle: fighters in it are pushed its way (strength, angle in '
+                                 'Properties): the game\'s own area push, made on the stage clones by Sm4shCloneTool 2.7'),
+                ('conveyor', 'Conveyor on the selected line', 'The selected floor line made a conveyor (speed in '
+                                                              'Properties; negative: to the left), as Mario Maker\'s '
+                                                              'treadmills'),
+                ('breaking', 'Breaking platform (selected collision or part)',
+                 'The selected collision (or model part with its bound collision) breaks after its hits or damage, '
+                 'and comes back after its frames'),
+                ('falling', 'Falling platform (selected collision or part)',
+                 'The selected collision (or model part with its bound collision) falls a while after a fighter lands '
+                 'on it, as Mario Maker\'s donut blocks, and comes back'),
+                ('barrel', 'Barrel cannon (from Kongo Jungle 64)', 'Kongo Jungle 64\'s barrel cannon: its three parts '
+                                                                    'copied and its capture rectangle (launch angle, '
+                                                                    'power, auto-fire in Properties)'),
+                ('damage', 'Selected damage shape works in game', 'A Damager hurts with an attack, a Damagee takes '
+                                                                  'hits (its values in Properties)')):
+            a = QAction(text, self)
+            a.setToolTip(tip)
+            a.setStatusTip(tip)
+            a.triggered.connect(lambda _c=False, w=what: self.add_hazard(w))
+            self.hazard_acts.append(a)
         A('animate', 'Animate part with &keys', self.animate_part, None, 'key',
           'Make the selected part ready for keys (a dyr_ folder with a skeleton; the collision under it bound to it), '
           'then show its keys in the Timeline tab')
@@ -328,6 +351,9 @@ class MainWindow(QMainWindow):
                 gm.addSeparator()
                 for g in self.gimmick_acts:
                     gm.addAction(g)
+                hm = gm.addMenu('Hazards (stage clones, 1.8)')
+                for g in self.hazard_acts:
+                    hm.addAction(g)
                 m.addAction(self.act_damage_floors)
         m = mb.addMenu('&Help')
         m.addAction(self.act_shortcuts)
@@ -1158,6 +1184,46 @@ class MainWindow(QMainWindow):
             return
         t = self.view.cam.target
         self.run(lambda: self.ed.add_gimmick(what, round(float(t[0])), round(float(t[1]))))
+
+    def add_hazard(self, what):
+        """(1.8) Stage > Add gimmick > Hazards: on the selection (a line, a collision, a part, a damage shape) or at the
+        view's middle"""
+        if self.ed is None:
+            return
+        sel = self.ed.sel
+        t = self.view.cam.target
+        x, y = round(float(t[0])), round(float(t[1]))
+        if what == 'wind':
+            self.run(lambda: self.ed.add_wind(x, y))
+        elif what == 'conveyor':
+            if not (sel and sel[0] == 'line'):
+                QMessageBox.information(self, APP, 'Select a floor line first.')
+                return
+            self.run(lambda: self.ed.make_conveyor(sel[1], sel[2]))
+        elif what in ('breaking', 'falling'):
+            if sel and sel[0] in ('line', 'col'):
+                target = ('col', sel[1])
+            elif sel and sel[0] == 'part':
+                target = ('part', sel[1])
+            else:
+                QMessageBox.information(self, APP, 'Select a collision (or one of its lines) or a model part with its '
+                                                   'bound collision first.')
+                return
+            self.run(lambda: self.ed.make_platform(what, target))
+        elif what == 'barrel':
+            if self.project is None:
+                return
+            try:
+                src = self.project.open_vanilla('64Jungle')
+            except Exception as e:
+                QMessageBox.warning(self, APP, 'Kongo Jungle 64 (64Jungle) is not in the project\'s data: %s' % e)
+                return
+            self.run(lambda: self.ed.add_barrel(src, x, y))
+        elif what == 'damage':
+            if not (sel and sel[0] == 'dmg'):
+                QMessageBox.information(self, APP, 'Select a damage shape first.')
+                return
+            self.run(lambda: self.ed.make_damage_hazard(sel[1]))
 
     def damage_floors(self):
         """(1.7) Stage > Damage floors: each type's attack (one undo step a type changed)"""

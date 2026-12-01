@@ -83,7 +83,10 @@ registry)` sets each generator's `CAVE` / `LIMIT`):
 | random | 0x8000-0x8100 | `random_select.py` (the allow mask, the store stub) |
 | extras (1.3) | after the weapons, `0x800 + 0x1C0` per fighter (rounded to 0x1000) | `clone_extras.py` |
 | weapons | 0xA000- (past the file's import-call targets, which end at 0x04B811D0), 0x10000 + 0x1800 per own article | `weapon_expand` |
-| kinds | after the extras, up to `MAX_SPACE` (2 MB from 2.2: the tool's reserved area; 3 MB before) | `kind_expand` (about 5-6 KB a fighter: descriptor, motion table, vl cases) |
+| imports, article hooks (2.0) | after the extras (empty without imports / cross-fighter articles) | `motion_exe`, `articles` |
+| stage motion (2.5) | after them, 0x400 (empty without stage clones) | `stage_motion` |
+| stage gimmicks (2.6, 2.7) | after it, 0x2000 (2.6: 0x800; empty without stage clones) | `stage_gimmicks` (+ `stage_hazards_asm`) |
+| kinds | after the stage gimmicks, up to `MAX_SPACE` (2 MB from 2.2: the tool's reserved area; 3 MB before) | `kind_expand` (about 5-6 KB a fighter: descriptor, motion table, vl cases) |
 
 The code section is grown to the last word written, at least to `0x04BB8000` (`SIZE`); past the text region's end
 the region is raised (`textregion`). The marker records the end. `MAX_SPACE` keeps the copied vl load / unload cases'
@@ -1479,3 +1482,45 @@ Not done (traced as far as said in docs/sm4sheasystageeditor.md): conveyors (Mar
 `0x0247D374`), Kongo Jungle 64's barrel (the capture is an event area, the launch its own code), breaking / falling
 platforms and damage shapes that take hits (need per-frame state: planned, the calls known from Minecraft World v18),
 damage shapes that hurt (the calls known, `0x031343CC` / `0x03134328`, not yet run in unicorn), wind, enemies.
+
+
+## 2.7: stage hazards
+
+`sm4shclonetool/stage_gimmicks.py` (2.6's module, its docstring extended) and `stage_hazards_asm.py` (the new
+assembly): **conveyors, wind, barrel cannons, damage shapes that hurt / take hits, breaking and falling platforms** on
+the tool's stage clones, each with the game's own objects and code (the trace: docs/sm4sheasystageeditor.md
+"Gimmicks, part 3 (1.8)").
+
+- **Setup** (2.6's hook `0x02D1CF64`): the shapes loop dispatches the new rectangles (`_tag_CNV`, `_tag_WND`,
+  `_tag_BRL`, `_tag_BRK`, `_tag_FAL`: `hz_rect`), then a points loop the new points (`_tag_HRT`, `_tag_HIT`:
+  `hz_point`). Conveyor / wind: GconArea + `0x03128A50` (kind 4 / 2; wind's angle written at module `+0x188`), its
+  place, start. Barrel: Kongo Jungle 64's class `0x023ED76C(0, &names, [stage +0xFF0])` + `0x023EE9C4` (its data with the
+  file's capture size, angle, power, auto-fire) + start, when the three models are there. Hurting shapes:
+  `0x03129A90(0, link)` + `0x0314C218`'s attack with the file's values + `0x031343CC` + `0x03134328` + start. Damage
+  shapes taking hits / breaking platforms: `0x03133A8C(0, 0, 2, 1)` + `0x03134014` (the link's shapes) / `0x03133FF0`
+  (spheres along the rectangle) + start, their state. Falling platforms: the donut block's landing callback on each
+  handle of the link (`+0x48` the part's `fl_cb`, `+0x4C` the element, `+0x44` 1), their state.
+- **Per frame**: a third branch hook, `0x02D1D0E8` (`mr r3, r31` in StageBaseCafe's update `0x02D1CF9C`, its epilogue,
+  every path's; r30 the stage, f31 the frame rate; r11 written right after it, ctr not read: the meta's liveness proof
+  covers it) -> `tick`: for the stage clones, every lvd element with 2.7's state (`_tag_FAL` -> `t_fal`, `_tag_BRK` /
+  `_tag_HIT` -> `t_brk`), then the displaced word.
+- **State** in the elements themselves: `+0x28..+0x3F` of each (the element constructor `0x0316EE04` zeroes those 0x18
+  bytes after the name; nothing reads them for a general shape), and a falling platform's rectangle values once read.
+  No data in the code space: the part works where a console's loader keeps the code read-only, and nothing has to be
+  reset between matches (the lvd files are loaded with each stage).
+- **The part**: `stage_gimmicks` in `exe.layout` is **0x2000 bytes** (2.6: 0x800; the code is about 0x1940 bytes), still
+  empty without stage clones (a registry without them lays out as 2.5's); with them the `kinds` part starts 0x1800
+  later than 2.6's. Why it moved: no room is free elsewhere in the tool's area without another part's or the hub's (the
+  random part's spare room and the space before the weapons are the file's import-call targets and the hook
+  dispatchers' hub, `areas.HUB`), and the per-frame code needs 4.5 KB. Calls below 0x03000000 (the barrel's two, the
+  ground mover `0x02D59E40`) go through ctr as declared game addresses; the callback's address is taken
+  position-independently (`bl` / `mflr`), so it moves with the cave on every route.
+- **Tests**: `tests/stage_hazards_test.py PATCHED.rpx` (34 checks; run_all on build 3; patchset_test on the plugin
+  through FunctionPatcher, a console's loader at 0x0C000000 with the data at 0x10000000 / 0x11004000, Cemu's
+  0x01800100): stage_gimmicks_test's machine plus the battle object lookups of the area reader, a recorder for the
+  gimmick module's virtuals (shapes, damage, attack, off / on), the models' draw-side primitives and Kongo Jungle 64's
+  barrel's model / sound calls; the stage update, link lookup, grounds, GconArea, GimmickControllerBase, StageBase's
+  attacking gimmick and fill, and the barrel class run as the game's code.
+- The Aroma plugin is unchanged but for its version (`v2.7.0`), the patch file format still 3.
+
+Not done: the radial wind (kind 3), the Great Cave Offensive's own wind code, enemies.

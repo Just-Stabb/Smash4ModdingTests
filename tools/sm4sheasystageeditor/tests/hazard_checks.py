@@ -1,4 +1,5 @@
-"""P. (1.7) Hazards in game: ladders, springs, water and the damage floors' attack on the stage clones (Sm4shCloneTool
+"""P. (1.7) Hazards in game (1.8: and R, Sm4shCloneTool 2.7's conveyors, wind, barrel cannons, damage shapes, breaking /
+falling platforms: hazard18_checks, and in game in hazard_game_checks): ladders, springs, water and the damage floors' attack on the stage clones (Sm4shCloneTool
 2.6's stage gimmicks; repository tests: run_all.py calls them).
 
 - the editor's side (Battlefield's folder): Stage > Add gimmick > Ladder / Spring / Water make rectangles tagged
@@ -38,6 +39,14 @@ def add_hazards(ed):
     ed.set_damage_floor(2, {'damage': 8.5})
     c = ed.doc.lvd.collisions[0]
     c.mats[0][L.MAT_KIND] = 0x12
+    # (1.8) Sm4shCloneTool 2.7's: wind, a conveyor on the first collision's first line, a breaking platform (the
+    # second collision, made a link of its own), a Damager that hurts
+    out['wind'] = ed.add_wind(0, 120, strength=1.5, angle=30)[1]
+    out['conveyor'] = ed.make_conveyor(0, 0, speed=-1.0)[1]
+    out['breaking platform'] = ed.make_platform('breaking', ('col', 1))[1]
+    dm = ed.add_gimmick('damager-sphere', 20, 20)[1]
+    out['hurt'] = ed.make_damage_hazard(dm, damage=12, angle=50, growth=70, base=40)[1]
+    ed.set_gimmick('shape', out['breaking platform'], hits=3)
     return out
 
 
@@ -144,7 +153,9 @@ def hazard_game_checks(check, doc, rpx, folder):
         if k == 'shape':
             return m.elem(e.subname, e.shape.type, e.shape.v)
         return m.elem(e.subname, e.type, (e.x, e.y, e.z))
-    st = m.stage(kinds[0], [m.doc([elem(e, 'shape') for e in lv.shapes], [elem(e, 'gpt') for e in lv.points])])
+    old = [e for e in lv.shapes if GM.hazard('shape', e) not in GM.SETTINGS]       # (1.8's: R below, its machine)
+    oldp = [e for e in lv.points if GM.hazard('gpt', e) not in GM.SETTINGS and GM.hazard('gpt', e) != 'hazard settings']
+    st = m.stage(kinds[0], [m.doc([elem(e, 'shape') for e in old], [elem(e, 'gpt') for e in oldp])])
     van = m.stage(0x15, [])
     got = {}
     for t in (1, 2, 3):
@@ -173,3 +184,154 @@ def hazard_game_checks(check, doc, rpx, folder):
            len(wat)),
           (3, [(l + r) / 2, b], [(l + r) / 2, t], [(sl + sr) / 2, (sb + stp) / 2], 3.5,
            [(wl + wr) / 2, (wb + wt) / 2, wr - wl, wt - wb], 1))
+
+
+def hazard18_checks(check, work, bf, jungle):
+    """R. (1.8) Sm4shCloneTool 2.7's hazards, the editor's side (Battlefield's folder; Kongo Jungle 64's for the barrel)"""
+    wd = os.path.join(work, 'hazards18')
+    if os.path.exists(wd):
+        shutil.rmtree(wd)
+    folder = os.path.join(wd, 'BattleField_f')
+    shutil.copytree(bf, folder)
+    doc = ST.StageDoc.load(folder)
+    ed = E.Editor(doc, log=lambda *a: None)
+    lv = doc.lvd
+    raw = lv.write()
+    sel = {'wind': ed.add_wind(10, 120)}
+    sel['conveyor'] = ed.make_conveyor(0, 0)
+    c1 = lv.collisions[1]
+    pts1 = [list(p) for p in c1.verts]
+    sel['breaking'] = ed.make_platform('breaking', ('col', 1))
+    sel['falling'] = ed.make_platform('falling', ('col', 2))
+    subs = {w: lv.shapes[i].subname for w, (_k, i) in sel.items()}
+    check('R Add gimmick > Hazards: wind, a conveyor on a line, breaking / falling platforms on collisions: rectangles '
+          'tagged _tag_WND0001 / CNV0001 / BRK0001_<link> / FAL0001_<link>, the collisions made links of their own '
+          '(rig flag, subname the link, their points kept in place)',
+          (subs, [(lv.collisions[i].flags[L.FLAG_RIG], lv.collisions[i].subname) for i in (1, 2)]),
+          ({'wind': '_tag_WND0001_Wind', 'conveyor': '_tag_CNV0001_Belt',
+            'breaking': '_tag_BRK0001_00_Platform01_through', 'falling': '_tag_FAL0001_00_Platform02_through'},
+           [(1, '00_Platform01_through'), (1, '00_Platform02_through')]))
+    from sm4sheasystageeditor import scene as SC
+    check('R the platform\'s collision where it was (its points in the world: its start + its relative points)',
+          [[round(a, 3) for a in p] for p in SC.col_world(lv.collisions[1])], [[round(a, 3) for a in p] for p in pts1])
+    a = SC.col_world(lv.collisions[0])
+    l0, r0 = min(a[0][0], a[1][0]), max(a[0][0], a[1][0])
+    check('R the conveyor over its line: as wide, from 2 below to 12 above it',
+          lv.shapes[sel['conveyor'][1]].shape.v[:2], [l0, r0])
+    st = {w: doc.scene.status(doc, 'shape:%d' % i)[0] for w, (_k, i) in sel.items()}
+    check('R their labels and In game status: live (made on the stage clones by Sm4shCloneTool 2.7)',
+          ([GM.label('shape', lv.shapes[i]) for _w, (_k, i) in sel.items()], set(st.values())),
+          (['Wind 1 (Wind)', 'Conveyor 1 (Belt)', 'Breaking platform 1 (00_Platform01_through)',
+            'Falling platform 1 (00_Platform02_through)'], {'live'}))
+    check('R their values without a point: the executable\'s own defaults (conveyor 0.5: Peach\'s Castle 64\'s)',
+          [ed.hazard_settings(*sel[w]) for w in ('wind', 'conveyor', 'breaking', 'falling')],
+          [{'strength': 0.5, 'angle': 0.0}, {'speed': 0.5}, {'life': 0.0, 'hits': 1.0, 'return': 0.0},
+           {'delay': 30.0, 'return': 300.0, 'topspeed': 3.0}])
+    ed.set_gimmick(*sel['conveyor'], speed=-1.25)
+    ed.set_gimmick(*sel['falling'], delay=20, topspeed=4)
+    pts = {p.subname: (p.x, p.y, p.z) for p in lv.points if GM.hazard('gpt', p) == 'hazard settings'}
+    check('R values typed in Properties: points with their tags (x / y / z what the executable reads); not places',
+          (pts, all(GM.settings_point('gpt', p) for p in lv.points if p.subname in pts)),
+          ({'_tag_CNV0001_Settings': (-1.25, 0.0, 0.0), '_tag_FAL0001_Settings': (20.0, 300.0, 4.0)}, True))
+    try:
+        ed.set_gimmick(*sel['wind'], speed=2.0)
+        refused = False
+    except E.EditError:
+        refused = True
+    check('R a speed for wind refused (its values are strength and angle)', refused, True)
+    lv = doc.lvd
+    # damage shapes
+    dm = ed.add_gimmick('damager-sphere', 20, 20)[1]
+    de = ed.add_gimmick('damagee-capsule', -20, 20)[1]
+    hu = ed.make_damage_hazard(dm, damage=12, angle=50, growth=70, base=40, effect=5)
+    hi = ed.make_damage_hazard(de, life=25, trigger=20001)
+    check('R a Damager made to work in game: _tag_HRT0001_<its name> (damage, angle, growth) and _tag_HRK0001 (base, '
+          'set, effect); a Damagee: _tag_HIT0001_<its name> (life, return, trigger)',
+          [(p.subname, p.x, p.y, p.z) for p in lv.points if GM.tag_code(p) and GM.tag_code(p)[0] in ('HRT', 'HRK',
+                                                                                                    'HIT')],
+          [('_tag_HRT0001_' + lv.damage[dm].subname, 12.0, 50.0, 70.0), ('_tag_HRK0001_Knockback', 40.0, 0.0, 5.0),
+           ('_tag_HIT0001_' + lv.damage[de].subname, 25.0, 0.0, 20001.0)])
+    check('R their Properties fields', ([f for f, _v in GM.fields('gpt', lv.points[hu[1]], lv)],
+                                        [f for f, _v in GM.fields('gpt', lv.points[hi[1]], lv)]),
+          (['x', 'y', 'z', 'damage', 'angle', 'growth', 'base', 'set', 'effect'], ['x', 'y', 'z', 'life', 'return',
+                                                                                     'trigger']))
+    # the barrel cannon
+    if jungle:
+        src = ST.StageDoc.load(jungle)
+        sel['barrel'] = ed.add_barrel(src, 0, -30, angle=60, power=130, auto=0)
+        sel['barrel2'] = ed.add_barrel(src, 40, -30)
+        check('R Barrel cannon: Kongo Jungle 64\'s three parts copied as dyr_Barrel_in_set / _set / _move_set (a second '
+              'as dyr_Barrel2_*), their rectangles _tag_BRL0001_dyr_Barrel / BRL0002_dyr_Barrel2 (Kongo Jungle 64\'s 15 '
+              'x 15), the first\'s angle 60, power 130, no auto-fire',
+              (sorted(p for p in doc.parts if 'Barrel' in p), [lv.shapes[sel[w][1]].subname for w in ('barrel',
+                                                                                                   'barrel2')],
+               ed.hazard_settings(*sel['barrel'])),
+              (sorted(GM.barrel_parts('dyr_Barrel') + GM.barrel_parts('dyr_Barrel2')),
+               ['_tag_BRL0001_dyr_Barrel', '_tag_BRL0002_dyr_Barrel2'], {'angle': 60.0, 'power': 130.0, 'auto': 0.0}))
+    # the checks
+
+    def warn(sub):
+        return sorted(i.text.split(':')[0] for i in ed.checks() if i.severity == 'warning' and sub in i.text)
+    check('R checks: nothing missing (every link, damage shape, trigger target and barrel part there)',
+          [i.text for i in ed.checks() if i.severity == 'warning' and ('isn\'t made' in i.text or 'does nothing'
+                                                                      in i.text or 'names no' in i.text)], [])
+    lv.points.append(GM.new_point_hazard('damage shapes taking hits', 7, 'nothing', 0, 0, {'trigger': 10009}))
+    lv.shapes.append(GM.new_hazard_18('falling platform', 7, -5, 5, 0, 2, 'nolink'))
+    check('R checks: a falling platform naming no link, a Damagee hazard naming no damage shape and a trigger naming no '
+          'hazard: warnings', (warn('isn\'t made'), warn('does nothing'), warn('names no')),
+          (['Falling platform 7 (nolink)'], ['Hit shapes 7 (nothing)'], ['Hit shapes 7 (nothing)']))
+    lv.points.pop()
+    lv.shapes.pop()
+    back = GM.LVD()
+    back.read(lv.write())
+    check('R the collision file written and read back: the same hazards and values',
+          [(GM.label(k, e), GM.settings_of(back, k, e)) for k in ('shape', 'gpt') for e in GM.section(back, k)
+           if GM.hazard(k, e) in GM.SETTINGS],
+          [(GM.label(k, e), GM.settings_of(lv, k, e)) for k in ('shape', 'gpt') for e in GM.section(lv, k)
+           if GM.hazard(k, e) in GM.SETTINGS])
+    n = len(lv.points)
+    ed.delete_gimmick(*sel['conveyor'])
+    ed.delete_gimmick('gpt', [i for i, p in enumerate(lv.points) if GM.tag_code(p) and GM.tag_code(p)[0] == 'HRT'][0])
+    check('R deleting a conveyor deletes its values point, a hurting point its knockback point',
+          (n - len(lv.points), [p.subname for p in lv.points if GM.tag_code(p) and GM.tag_code(p)[0] in ('CNV', 'HRK')]),
+          (3, []))
+    while ed.undo_stack:
+        ed.undo()
+    check('R undo of every step: the collision file byte for byte', doc.lvd.write() == raw, True)
+
+
+def hazard18_game_checks(check, rpx, folder):
+    """R. (1.8) the build's stage clone's 2.7 hazards as the editor wrote them, in the game's code (Sm4shCloneTool's
+    tests/stage_hazards_test.py machine on the built cross_f.rpx): the conveyor and the wind made with the values typed
+    and pushing a fighter's area through the game's area reader, the breaking platform's hurt spheres"""
+    sys.path.insert(0, CT_TESTS)
+    import stage_hazards_test as HT
+    from sm4shclonetool.rpx import Rpx
+    from sm4shclonetool import exe as X
+    lvdname = [f for f in os.listdir(os.path.join(folder, 'param')) if f.endswith('.lvd')][0]
+    lv = GM.LVD()
+    lv.read(open(os.path.join(folder, 'param', lvdname), 'rb').read())
+    base, rec = X.find_marker(Rpx(rpx))
+    kinds = [s['kind'] for s in rec['registry']['stages'] if s['name'] == 'EditedField']
+    m = HT.M(rpx)
+    m.manager()
+    shapes = [m.elem(e.subname, e.shape.type, e.shape.v) for e in lv.shapes]
+    points = [m.elem(e.subname, e.type, (e.x, e.y, e.z)) for e in lv.points]
+    st = m.lvd_stage(kinds[0], shapes, points)
+    m.setup(st)
+    hz = {GM.hazard('shape', e): e for e in lv.shapes if GM.hazard('shape', e)}
+    areas = m.made(HT.AREA_VT)
+    got = sorted([m.third(a)[1:4] for a in areas if m.third(a)[0]])
+    cv, wd = GM.settings_of(lv, 'shape', hz['conveyor']), GM.settings_of(lv, 'shape', hz['wind'])
+    check('R in game (the build\'s cross_f.rpx, EditedField kind 0x%X): the conveyor (kind 4, speed %g) and the wind '
+          '(kind 2, strength %g, angle %g) made as the editor set them' % (kinds[0], cv['speed'], wd['strength'],
+                                                                           wd['angle']),
+          got, sorted([(4, abs(cv['speed']), 180.0 if cv['speed'] < 0 else 0.0), (2, wd['strength'], wd['angle'])]))
+    pushes = sorted(e for a in areas for e, _v in m.push(a))
+    check('R in game: a fighter\'s area on each of them is pushed by the game\'s own area reader (energy 2)', pushes,
+          [2, 2])
+    l, r, b, t = hz['breaking platform'].shape.v
+    sh = m.rec['shape']
+    check('R in game: the breaking platform\'s hurt spheres along its rectangle (%d of them, at its middle height)'
+          % len(sh), (len(sh) >= 1, all(abs(x[2][1] - (b + t) / 2) < 1e-3 and l <= x[2][0] <= r for x in sh)),
+          (True, True))

@@ -25,6 +25,13 @@ What the game does (v288, read in its code; the user guide's "Gimmicks (1.6)" ha
 - (1.7) Sm4shCloneTool 2.6's stage gimmicks make them on its stage clones from tagged elements of the file (HAZARDS:
   general rectangles `_tag_LDR` / `_tag_SPR` / `_tag_WTR`, a spring's power a general point with its tag) and answer
   spikes / lava / frostbite floors with the attack in `_tag_DMG000k` / `_tag_DMK000k` points (FLOOR_FIELDS).
+- (1.8) Sm4shCloneTool 2.7 makes the rest (HAZARDS_18; the README's "Hazards in game, part 2 (1.8)"):
+  rectangles `_tag_CNV` conveyors and `_tag_WND` wind (the gimmick module's third area kind, which every battle object's
+  area pass reads and pushes it by: Mario Maker's / Peach's Castle 64's conveyors), `_tag_BRL0001_NAME` barrel cannons
+  (Kongo Jungle 64's own class, its models the parts NAME_in_set / NAME_set / NAME_move_set), `_tag_BRK0001_LINK` /
+  `_tag_FAL0001_LINK` breaking / falling platforms (a collision link: a bound part's or a rigged collision's); points
+  `_tag_HRT0001_LINK` / `_tag_HIT0001_LINK` that make the link's damage shapes hurt / take hits. Each one's values are
+  a general point with its 12-character tag (x, y, z: SETTINGS), a damage shape's in its own point.
 """
 import copy
 import math
@@ -71,6 +78,42 @@ FLOOR_DEFAULTS = {t: {'damage': 25.0, 'angle': 361, 'growth': 100, 'base': 50, '
 EFFECTS = [(0, 'normal'), (2, 'slash'), (3, 'electric'), (4, 'freezing'), (5, 'flame'), (8, 'slip'), (9, 'sleep'),
            (0xB, 'bury'), (0xC, 'stun'), (0xE, 'flower'), (0x11, 'grass'), (0x12, 'water'), (0x13, 'darkness'),
            (0x14, 'paralyze'), (0x15, 'aura'), (0x1A, 'magic')]
+
+
+# (1.8) Sm4shCloneTool 2.7's hazards. Rectangles `_tag_<CODE>nnnn[_NAME]` (NAME: the part / link it acts on):
+HAZARDS_18 = {'CNV': 'conveyor', 'WND': 'wind', 'BRL': 'barrel cannon', 'BRK': 'breaking platform',
+              'FAL': 'falling platform'}
+# points `_tag_<CODE>nnnn_LINK` naming a link's damage shapes (its own values: x, y, z)
+POINT_HAZARDS = {'HRT': 'hurting damage shapes', 'HIT': 'damage shapes taking hits'}
+NAMED = ('BRL', 'BRK', 'FAL', 'HRT', 'HIT')
+HAZARD_SIZES.update({'conveyor': (100.0, 12.0), 'wind': (120.0, 80.0), 'barrel cannon': (15.0, 15.0)})
+# their values: (field, the point's axis 0 x / 1 y / 2 z, default (the executable's own when there is no point), tip)
+SETTINGS = {
+    'conveyor': [('speed', 0, 0.5, 'how fast it carries fighters, a frame; negative: to the left (Peach\'s Castle 64\'s '
+                                   '0.5)')],
+    'wind': [('strength', 0, 0.5, 'how hard it pushes, a frame (the executable\'s own 0.5, as a conveyor\'s)'),
+             ('angle', 1, 0.0, 'which way it blows, degrees (0 right, 90 up)')],
+    'barrel cannon': [('angle', 0, 80.0, 'the launch angle (Kongo Jungle 64\'s 80)'),
+                      ('power', 1, 100.0, 'the launch\'s base knockback (Kongo Jungle 64\'s 100)'),
+                      ('auto', 2, 240.0, 'frames until it fires by itself (Kongo Jungle 64\'s 240); 0: only the '
+                                         'player fires it')],
+    'breaking platform': [('life', 0, 0.0, 'damage it takes before it breaks (0: count hits)'),
+                          ('hits', 1, 1.0, 'hits it takes before it breaks (when life is 0)'),
+                          ('return', 2, 0.0, 'frames until it comes back (0: never)')],
+    'falling platform': [('delay', 0, 30.0, 'frames it shakes after a fighter lands on it'),
+                         ('return', 1, 300.0, 'frames until it comes back once fallen (0: never)'),
+                         ('topspeed', 2, 3.0, 'its top falling speed, a frame')],
+    'hurting damage shapes': [('damage', 0, 10.0, 'the attack\'s damage'), ('angle', 1, 361.0, 'its angle'),
+                              ('growth', 2, 100.0, 'its knockback growth')],
+    'damage shapes taking hits': [('life', 0, 30.0, 'damage they take before they break'),
+                                  ('return', 1, 0.0, 'frames until they come back (0: never)'),
+                                  ('trigger', 2, 0.0, 'at 0, what they set off instead of breaking: kind x 10000 + '
+                                                      'number (1 falling platform, 2 breaking platform, 3 damage '
+                                                      'shapes taking hits), 0 none')]}
+HURT_K = [('base', 0, 50.0, 'the attack\'s base knockback (the generic stage\'s own 50 without a point)'),
+          ('set', 1, 0.0, 'its set knockback'),
+          ('effect', 2, 0.0, 'its effect (0 normal, 5 flame...)')]
+TRIGGER_KINDS = {1: 'FAL', 2: 'BRK', 3: 'HIT'}
 
 
 def section(lv, k):
@@ -156,17 +199,32 @@ def hazard(k, e):
         return None
     if k == 'shape' and e.shape.type == 3 and t[0] in HAZARDS:
         return HAZARDS[t[0]]
+    if k == 'shape' and e.shape.type == 3 and t[0] in HAZARDS_18:          # (1.8)
+        if t[0] in NAMED and not hazard_name(e):
+            return None
+        return HAZARDS_18[t[0]]
     if k == 'gpt':
         if t[0] == 'SPR':
             return 'spring power'
         if t[0] in ('DMG', 'DMK') and int(t[1]) in FLOOR_TYPES:
             return 'floor settings'
+        if t[0] in POINT_HAZARDS and hazard_name(e) and e.type == 4:        # (1.8)
+            return POINT_HAZARDS[t[0]]
+        if t[0] in HAZARDS_18 or t[0] == 'HRK':
+            return 'hazard settings'
     return None
+
+
+def hazard_name(e):
+    """(1.8) the NAME of a `_tag_XXX0001_NAME` element (the part / link it acts on), or ''"""
+    sub = e.subname or ''
+    return sub[13:] if len(sub) > 13 and sub[12] == '_' else ''
 
 
 def settings_point(k, e):
     """a point that holds values, not a place (the damage floors', a spring's power): not drawn in the viewport"""
-    return hazard(k, e) in ('spring power', 'floor settings')
+    return hazard(k, e) in ('spring power', 'floor settings', 'hazard settings', 'hurting damage shapes',
+                            'damage shapes taking hits')
 
 
 def new_hazard(what, x, y, n, size=None):
@@ -235,6 +293,100 @@ def set_floor_settings(lv, typ, values):
         lv.points.append(new_point('_tag_%s%04d_%s' % (code, typ, name), *xyz, code=code, n=typ))
 
 
+# ---------------------------------------------------------------- (1.8) the stage clones' other hazards
+def new_hazard_18(what, n, left, right, bottom, top, name=''):
+    """a conveyor / wind / barrel cannon / breaking / falling platform rectangle, tag `_tag_<CODE>nnnn_<NAME>`"""
+    code = {v: c for c, v in HAZARDS_18.items()}[what]
+    sub = '_tag_%s%04d_%s' % (code, n, name or what.split()[0].capitalize())
+    return new_rect(sub, left, right, bottom, top, code, n)
+
+
+def new_point_hazard(what, n, link, x, y, values=None):
+    """a point `_tag_HRT / HITnnnn_<LINK>` making the link's damage shapes hurt / take hits (its values x, y, z)"""
+    code = {v: c for c, v in POINT_HAZARDS.items()}[what]
+    v = [float((values or {}).get(f, d)) for f, _a, d, _t in SETTINGS[what]]
+    p = new_point('_tag_%s%04d_%s' % (code, n, link), x, y, 0.0, code=code, n=n)
+    return _with_xyz(p, v)
+
+
+def _with_xyz(p, v):
+    p.x, p.y, p.z = v
+    p.start = [p.x, p.y, p.z]
+    return p
+
+
+def settings_of(lv, k, e):
+    """(1.8) {field: value} of a 2.7 hazard as the executable reads it (no point: its defaults)"""
+    hz = hazard(k, e)
+    if hz not in SETTINGS:
+        return None
+    if k == 'gpt':
+        out = {f: float((e.x, e.y, e.z)[a]) for f, a, _d, _t in SETTINGS[hz]}
+        if hz == 'hurting damage shapes':
+            kp = _twin(lv, e, 'HRK')
+            out.update({f: float((kp.x, kp.y, kp.z)[a]) if kp is not None else d for f, a, d, _t in HURT_K})
+        return out
+    p = _twin(lv, e, tag_code(e)[0])
+    return {f: float((p.x, p.y, p.z)[a]) if p is not None else d for f, a, d, _t in SETTINGS[hz]}
+
+
+def set_settings(lv, k, e, values):
+    """(1.8) the hazard's values (some of them) written where the executable reads them"""
+    hz = hazard(k, e)
+    if hz not in SETTINGS:
+        raise ValueError('%s has no such values' % label(k, e))
+    fields_ = {f: a for f, a, _d, _t in SETTINGS[hz]}
+    kf = {f: a for f, a, _d, _t in HURT_K} if hz == 'hurting damage shapes' else {}
+    bad = set(values) - set(fields_) - set(kf)
+    if bad:
+        raise ValueError('%s has no %s' % (label(k, e), ', '.join(sorted(bad))))
+    cur = settings_of(lv, k, e)
+    cur.update({f: float(v) for f, v in values.items()})
+    code, n = tag_code(e)
+    if k == 'gpt':
+        p = e
+    else:
+        p = _twin(lv, e, code)
+        if p is None:
+            p = new_point('_tag_%s%s_Settings' % (code, n), 0.0, 0.0, 0.0, code=code, n=int(n))
+            lv.points.append(p)
+    xyz = [0.0, 0.0, 0.0]
+    for f, a in fields_.items():
+        xyz[a] = cur[f]
+    if k == 'gpt':
+        p.x, p.y, p.z = xyz
+        p.start = [p.x, p.y, p.z]
+    else:
+        _with_xyz(p, xyz)
+    if kf:
+        kp = _twin(lv, e, 'HRK')
+        if kp is None:
+            kp = new_point('_tag_HRK%s_Knockback' % n, 0.0, 0.0, 0.0, code='HRK', n=int(n))
+            lv.points.append(kp)
+        kxyz = [0.0, 0.0, 0.0]
+        for f, a in kf.items():
+            kxyz[a] = cur[f]
+        _with_xyz(kp, kxyz)
+
+
+def next_number(lv, code):
+    n = 1
+    while any(x.subname[:12] == '_tag_%s%04d' % (code, n) for x in lv.shapes + lv.points):
+        n += 1
+    return n
+
+
+def barrel_parts(name):
+    """the three model folders a barrel cannon NAME uses (Kongo Jungle 64's dyr_Barrel_in_set / _set / _move_set)"""
+    return [name + '_in_set', name + '_set', name + '_move_set']
+
+
+def link_names(lv):
+    """the stage's links: rigged collisions' subnames and damage shapes' subnames"""
+    out = {c.subname for c in lv.collisions if c.flags[L.FLAG_RIG] and c.subname}
+    return out | {d.subname for d in lv.damage if d.subname}
+
+
 def new_damage(role, shape, subname, x, y, radius, dx=0.0, dy=20.0):
     """role 'damager' (hurts fighters) / 'damagee' (takes hits); shape 'sphere' / 'capsule' (from (x, y) along
     (dx, dy)), as the game's: Cave's trucks (DamagerSphere), Luigi's Mansion's pillars (DamageeCapsule)"""
@@ -289,6 +441,14 @@ def label(k, e):
     if hz == 'floor settings':
         t = tag_code(e)
         return '%s floor %s' % (FLOOR_TYPES[int(t[1])].capitalize(), 'damage' if t[0] == 'DMG' else 'knockback')
+    if hz in HAZARDS_18.values() or hz in POINT_HAZARDS.values():          # (1.8)
+        nm = hazard_name(e)
+        short = {'hurting damage shapes': 'Hurting shapes', 'damage shapes taking hits': 'Hit shapes'}.get(hz, hz.capitalize())
+        return '%s %d%s' % (short, int(tag_code(e)[1]), ' (%s)' % nm if nm else '')
+    if hz == 'hazard settings':
+        t = tag_code(e)
+        return '%s %d values' % ({'HRK': 'Hurting shapes'}.get(t[0], HAZARDS_18.get(t[0], t[0]).capitalize()),
+                                 int(t[1]))
     if k == 'dmg':
         r = role(k, e)
         return '%s %s' % (r.capitalize() if r != 'damage' else 'Damage', e.name.split('_', 1)[-1] or e.subname)
@@ -315,7 +475,29 @@ def status(k, e):
                          'rectangle',
                 'spring power': 'the power of the spring with the same tag (x; the game\'s own is 2.0)',
                 'floor settings': 'the attack of the stage\'s %s lines (Stage > Damage floors)'
-                                  % FLOOR_TYPES.get(int(tag_code(e)[1]), '?')}[hz]
+                                  % FLOOR_TYPES.get(int(tag_code(e)[1]), '?')}.get(hz)
+        what18 = {'conveyor': 'a conveyor: the area kind Mario Maker\'s and Peach\'s Castle 64\'s conveyors use; '
+                              'fighters (and items) in the rectangle are carried at its speed',
+                  'wind': 'wind: the same area kind as a directional push; fighters in the rectangle are pushed its '
+                          'way at its strength',
+                  'barrel cannon': 'a barrel cannon: Kongo Jungle 64\'s own (its class and data), the models the parts '
+                                   '%s; it takes a fighter that touches it and launches them at its angle and power, by '
+                                   'itself after its frames or when the player fires; it goes where the NAME_move_set '
+                                   'part\'s animation takes it' % ', '.join(barrel_parts(hazard_name(e) or 'NAME')),
+                  'breaking platform': 'a breaking platform: the collision link and model %s take hits (spheres along '
+                                       'the rectangle) and go when its life or hits run out, back after its frames'
+                                       % (hazard_name(e) or '?'),
+                  'falling platform': 'a falling platform: when a fighter lands on the collision link %s it shakes, '
+                                      'then falls (carrying who stands on it) and comes back after its frames, as '
+                                      'Mario Maker\'s donut blocks' % (hazard_name(e) or '?'),
+                  'hurting damage shapes': 'the damage shapes of %s hurt fighters with its attack (StageBase\'s own '
+                                           'attacking gimmick)' % (hazard_name(e) or '?'),
+                  'damage shapes taking hits': 'the damage shapes of %s take hits; at 0 their part goes (or they set '
+                                               'off another hazard)' % (hazard_name(e) or '?'),
+                  'hazard settings': 'the values of the hazard with the same tag'}
+        if what is None:
+            return 'live', ('Made in game on the stage clones by Sm4shCloneTool 2.7 (its stage hazards, the game\'s '
+                            'own objects and calls): %s.' % what18.get(hz, hz))
         return 'live', ('Made in game on the stage clones by Sm4shCloneTool 2.6 (its stage gimmicks: the game\'s own '
                         'objects, made at the end of the stage\'s setup): %s.' % what)
     if live(k, e):
@@ -503,11 +685,20 @@ def fields(k, e, lv=None):
             out.append(('power', spring_power(lv, e)))
     elif e.shape.type == 2:
         out.append(('radius', e.shape.v[2]))
+    if lv is not None and hazard(k, e) in SETTINGS:              # (1.8) its values
+        out += list(settings_of(lv, k, e).items())
     return out
 
 
 def set_field(k, e, f, val, lv=None):
     val = float(val)
+    hz = hazard(k, e)
+    if lv is not None and hz in SETTINGS and f in [x[0] for x in SETTINGS[hz]] + (
+            [x[0] for x in HURT_K] if hz == 'hurting damage shapes' else []):
+        set_settings(lv, k, e, {f: val})                         # (1.8)
+        return
+    if f in {x[0] for v in SETTINGS.values() for x in v} | {x[0] for x in HURT_K} and f != 'power':
+        raise ValueError('%s has no %s' % (label(k, e), f))
     if f == 'power':
         if hazard(k, e) != 'spring' or lv is None:
             raise ValueError('only a spring has a power')
@@ -548,16 +739,16 @@ def in_box(pt, box):
 
 
 # ---------------------------------------------------------------- the checks
-def check(lv, Issue):
-    """the gimmick checks (Issue: collision.Issue)"""
-    out = []
+def check(lv, Issue, parts=None):
+    """the gimmick checks (Issue: collision.Issue; parts: the stage's model folders, for the barrel cannons)"""
+    out = check_18(lv, Issue, parts)
     have = {kirifuda(p) for p in lv.points} - {None}
     for k in ('dmg', 'shape', 'gpt'):
         for i, e in enumerate(section(lv, k)):
             ref = (k, i)
             c = center(k, e)
             for b in lv.blast:
-                if not in_box(c, b) and not (k == 'dmg' and e.use_start):
+                if not in_box(c, b) and not (k == 'dmg' and e.use_start) and not settings_point(k, e):
                     out.append(Issue('warning', '%s is outside the blast zone' % label(k, e), ref))
             if k == 'dmg' and abs(e.v[6 if e.type == 3 else 3]) <= 0:
                 out.append(Issue('error', '%s has no radius' % label(k, e), ref))
@@ -621,6 +812,45 @@ def check(lv, Issue):
         if hazard('gpt', p) == 'spring power' and not any(e.subname[:12] == '_tag_SPR' + tag_code(p)[1] and
                                                           hazard('shape', e) == 'spring' for e in lv.shapes):
             out.append(Issue('warning', '%s: no spring has its tag (nothing uses it)' % label('gpt', p), ('gpt', i)))
+    return out
+
+
+def check_18(lv, Issue, parts=None):
+    """(1.8) the 2.7 hazards' checks: what they name is there"""
+    out = []
+    rig = {c.subname for c in lv.collisions if c.flags[L.FLAG_RIG] and c.subname}
+    roles = {}
+    for d in lv.damage:
+        roles.setdefault(d.subname, set()).add('damager' if d.name.startswith('Damager') else
+                                               'damagee' if d.name.startswith('Damagee') else '')
+    for k in ('shape', 'gpt'):
+        for i, e in enumerate(section(lv, k)):
+            hz, nm = hazard(k, e), hazard_name(e)
+            ref = (k, i)
+            if hz in ('breaking platform', 'falling platform') and nm not in rig:
+                out.append(Issue('warning', '%s: no collision is bound to / rigged as %s: it isn\'t made (bind the '
+                                            'platform\'s collision to its part, or make it from Stage > Add gimmick)'
+                                 % (label(k, e), nm), ref))
+            if hz == 'barrel cannon' and parts is not None:
+                miss = [x for x in barrel_parts(nm) if x not in parts]
+                if miss:
+                    out.append(Issue('warning', '%s: the stage has no %s (Kongo Jungle 64\'s barrel parts): it isn\'t '
+                                                'made' % (label(k, e), ', '.join(miss)), ref))
+            if hz == 'hurting damage shapes' and 'damager' not in roles.get(nm, ()):
+                out.append(Issue('warning', '%s: no damage shape named %s hurts (a Damager): it does nothing'
+                                 % (label(k, e), nm), ref))
+            if hz == 'damage shapes taking hits':
+                if 'damagee' not in roles.get(nm, ()):
+                    out.append(Issue('warning', '%s: no damage shape named %s takes hits (a Damagee): it does nothing'
+                                     % (label(k, e), nm), ref))
+                code = int(round(e.z))
+                if code > 0:
+                    kind, n = divmod(code, 10000)
+                    want = '_tag_%s%04d' % (TRIGGER_KINDS.get(kind, '???'), n)
+                    if not any(x.subname[:12] == want and hazard(kk, x) for kk in ('shape', 'gpt')
+                               for x in section(lv, kk)):
+                        out.append(Issue('warning', '%s: its trigger %d names no hazard (%s)' % (label(k, e), code,
+                                                                                                 want), ref))
     return out
 
 

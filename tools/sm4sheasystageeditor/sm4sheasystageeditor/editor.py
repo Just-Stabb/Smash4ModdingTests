@@ -4,6 +4,7 @@ method (the window calls these; the tests and the command line too).
 Every edit is one undo step: the stage's state is snapshotted before and after it (the collision file as a deep copy,
 the parts' files as shared bytes)."""
 import math
+import re
 
 import numpy as np
 
@@ -418,6 +419,156 @@ class Editor:
         self.changed('selection')
         return sel
 
+    # ------------------------------------------------------------ (1.8) the stage clones' other hazards (2.7)
+    def _add_shape(self, label, make):
+        def go():
+            self.doc.lvd.shapes.append(make())
+            return 'shape', len(self.doc.lvd.shapes) - 1
+        sel = self.edit(label, go)
+        self.sel = sel
+        self.changed('selection')
+        return sel
+
+    def add_wind(self, x, y, strength=None, angle=None):
+        """a wind rectangle around (x, y) (Sm4shCloneTool 2.7: pushes fighters in it its way)"""
+        w, h = GM.HAZARD_SIZES['wind']
+        lv = self.doc.lvd
+
+        def make():
+            n = GM.next_number(lv, 'WND')
+            return GM.new_hazard_18('wind', n, x - w / 2, x + w / 2, y - h / 2, y + h / 2, 'Wind')
+        sel = self._add_shape('add wind', make)
+        vals = {f: v for f, v in (('strength', strength), ('angle', angle)) if v is not None}
+        if vals:
+            self.set_gimmick(*sel, **vals)
+        return sel
+
+    def make_conveyor(self, ci, li, speed=None):
+        """the collision's line li made a conveyor: a rectangle over it (from 2 below to 12 above it) whose fighters
+        are carried at speed (negative: to the left)"""
+        c = self.col(ci)
+        pts = SC.col_world(c)
+        n = len(pts)
+        a, b = pts[li], pts[(li + 1) % n]
+        lv = self.doc.lvd
+
+        def make():
+            k = GM.next_number(lv, 'CNV')
+            return GM.new_hazard_18('conveyor', k, min(a[0], b[0]), max(a[0], b[0]), min(a[1], b[1]) - 2.0,
+                                    max(a[1], b[1]) + 12.0, 'Belt')
+        sel = self._add_shape('make a conveyor', make)
+        if speed is not None:
+            self.set_gimmick(*sel, speed=speed)
+        return sel
+
+    def make_platform(self, kind, target):
+        """kind 'breaking' / 'falling'; target ('part', name): a model part with its bound collision, or ('col', ci): a
+        collision (made a rigged collision link of its own when it isn't one: Sm4shCloneTool 2.7 turns a link's grounds
+        off and on). A rectangle `_tag_BRK / FALnnnn_<LINK>` over it."""
+        lv = self.doc.lvd
+        what = {'breaking': 'breaking platform', 'falling': 'falling platform'}[kind]
+        code = {'breaking': 'BRK', 'falling': 'FAL'}[kind]
+        if target[0] == 'part':
+            name = target[1]
+            cols = [c for c in lv.collisions if C.rigged(c) and c.subname == name]
+            if not cols:
+                raise EditError('%s has no collision bound to it (bind one in the scene tree first)' % name)
+        else:
+            c = self.col(target[1])
+            cols = [c]
+            name = c.subname if C.rigged(c) else None
+        pts = [p for c in cols for p in SC.col_world(c)]
+        if not pts:
+            raise EditError('the collision has no points')
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+
+        def go():
+            nonlocal name
+            if name is None:                             # a plain collision: a link of its own
+                c = cols[0]
+                base = re.sub(r'[^A-Za-z0-9_]', '_', c.name[4:] if c.name.startswith('COL_') else c.name) or 'plat'
+                name = base
+                k = 2
+                have = GM.link_names(lv) | set(self.doc.parts)
+                while name in have:
+                    name = '%s_%d' % (base, k)
+                    k += 1
+                w = SC.col_world(c)
+                c.flags[L.FLAG_RIG] = 1
+                c.subname = name
+                c.use_start = 1
+                c.start = [(min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0, 0.0]
+                c.bone, c.unk3 = '', -1
+                SC.set_col_world(c, w)
+            n = GM.next_number(lv, code)
+            lv.shapes.append(GM.new_hazard_18(what, n, min(xs), max(xs), min(ys) - 1.0, max(ys) + 1.0, name))
+            return 'shape', len(lv.shapes) - 1
+        sel = self.edit('make a %s' % what, go)
+        self.sel = sel
+        self.changed('selection')
+        return sel
+
+    def make_damage_hazard(self, i, **values):
+        """the damage shape i made to work in game: a Damager hurts with an attack (damage, angle, growth, base, set,
+        effect), a Damagee takes hits (life, return, trigger): a point `_tag_HRT / HITnnnn_<its name>`"""
+        lv = self.doc.lvd
+        d = lv.damage[i]
+        role = GM.role('dmg', d)
+        if role not in ('damager', 'damagee'):
+            raise EditError('%s is neither a Damager nor a Damagee' % GM.label('dmg', d))
+        what = 'hurting damage shapes' if role == 'damager' else 'damage shapes taking hits'
+        code = 'HRT' if role == 'damager' else 'HIT'
+        if any(GM.hazard('gpt', p) == what and GM.hazard_name(p) == d.subname for p in lv.points):
+            raise EditError('%s works in game already (its point is in the scene)' % GM.label('dmg', d))
+        x, y = GM.center('dmg', d)
+
+        def go():
+            n = GM.next_number(lv, code)
+            lv.points.append(GM.new_point_hazard(what, n, d.subname, x, y))
+            return 'gpt', len(lv.points) - 1
+        sel = self.edit('make %s work in game' % GM.label('dmg', d), go)
+        if values:
+            self.set_gimmick(*sel, **values)
+        self.sel = sel
+        self.changed('selection')
+        return sel
+
+    def add_barrel(self, src, x, y, angle=None, power=None, auto=None):
+        """a barrel cannon: Kongo Jungle 64's three barrel parts copied from src (its StageDoc) as NAME_in_set /
+        NAME_set / NAME_move_set (NAME dyr_Barrel, dyr_Barrel2, ...), and its rectangle (the capture area, Kongo
+        Jungle 64's 15 x 15) at (x, y). Where it goes is the NAME_move_set part's animation (Kongo Jungle 64's path, or
+        your keys)."""
+        names = GM.barrel_parts('dyr_Barrel')
+        miss = [n for n in names if n not in src.parts]
+        if miss:
+            raise EditError('%s has no %s: copy the barrel from Kongo Jungle 64 (64Jungle)' % (src.name, ', '.join(miss)))
+        lv = self.doc.lvd
+        base, k = 'dyr_Barrel', 2
+        while any(p in self.doc.parts for p in GM.barrel_parts(base)):
+            base = 'dyr_Barrel%d' % k
+            k += 1
+        w, h = GM.HAZARD_SIZES['barrel cannon']
+
+        def go():
+            rep = CP.copy_parts(self.doc, src, names, False, (), self.log)
+            for (old, new), want in zip(rep['parts'], GM.barrel_parts(base)):
+                if new != want:
+                    self._rename(new, want)
+            n = GM.next_number(lv, 'BRL')
+            lv.shapes.append(GM.new_hazard_18('barrel cannon', n, x - w / 2, x + w / 2, y - h / 2, y + h / 2, base))
+            return 'shape', len(lv.shapes) - 1
+        sel = self.edit('add a barrel cannon', go)
+        vals = {f: v for f, v in (('angle', angle), ('power', power), ('auto', auto)) if v is not None}
+        if vals:
+            self.set_gimmick(*sel, **vals)
+        self.sel = sel
+        self.changed('selection')
+        return sel
+
+    def hazard_settings(self, k, i):
+        """(1.8) the values of a 2.7 hazard as the executable reads them, or None"""
+        return GM.settings_of(self.doc.lvd, k, self.items(k)[i])
+
     def add_final_smash_points(self):
         """the Final Smash points the stage hasn't got (Pikmin, Ike1, Ness: what the game's stages all have) at the
         middle of its camera box, raised a little"""
@@ -490,13 +641,22 @@ class Editor:
     def delete_gimmick(self, k, i):
         def go():
             e = self.items(k)[i]
-            twin = GM._twin(self.doc.lvd, e, 'SPR') if GM.hazard(k, e) == 'spring' else None
+            hz = GM.hazard(k, e)
+            twins = []
+            if hz == 'spring':
+                twins = [GM._twin(self.doc.lvd, e, 'SPR')]
+            elif hz in GM.HAZARDS_18.values():               # (1.8) its values point
+                twins = [GM._twin(self.doc.lvd, e, GM.tag_code(e)[0])]
+            elif hz == 'hurting damage shapes':
+                twins = [GM._twin(self.doc.lvd, e, 'HRK')]
             self.items(k).pop(i)
             self.doc.scene.shifted(k, i)
-            if twin is not None and not any(o is not e and o.subname[:12] == e.subname[:12] for o in self.items(k)):
-                j = self.doc.lvd.points.index(twin)          # (1.7) its power point goes with it
-                self.doc.lvd.points.pop(j)
-                self.doc.scene.shifted('gpt', j)
+            for twin in twins:
+                if twin is not None and twin in self.doc.lvd.points and not any(
+                        o is not e and o.subname[:12] == e.subname[:12] and GM.hazard(k, o) for o in self.items(k)):
+                    j = self.doc.lvd.points.index(twin)      # (1.7) its power point goes with it
+                    self.doc.lvd.points.pop(j)
+                    self.doc.scene.shifted('gpt', j)
         self.edit('delete %s' % GM.TITLES[k], go)
         self.sel = None
         self.changed('selection')
@@ -1005,7 +1165,7 @@ class Editor:
     # ------------------------------------------------------------ checks
     def checks(self):
         out = C.check(self.doc.lvd)
-        out += GM.check(self.doc.lvd, C.Issue)       # (1.6) gimmicks and damage floors
+        out += GM.check(self.doc.lvd, C.Issue, set(self.doc.parts))   # (1.6) gimmicks and damage floors
         for p in self.doc.parts.values():
             if p.files.get('model.nud') is None:
                 out.append(C.Issue('warning', 'part %s has no model.nud' % p.name, ('part', p.name)))

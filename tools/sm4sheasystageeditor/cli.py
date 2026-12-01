@@ -123,12 +123,15 @@ def main(argv=None):
             for e in GM.section(doc.lvd, k):
                 code, _why = GM.status(k, e)
                 if GM.settings_point(k, e):                      # (1.7) values, not a place
-                    print('  %-13s %-40s values (%g, %g, %g): live (stage clones, Sm4shCloneTool 2.6)' % (
-                        GM.TITLES[k], GM.label(k, e), e.x, e.y, e.z))
+                    print('  %-13s %-40s values (%g, %g, %g): live (stage clones, Sm4shCloneTool %s)' % (
+                        GM.TITLES[k], GM.label(k, e), e.x, e.y, e.z,
+                        '2.7' if GM.tag_code(e)[0] in tuple(GM.HAZARDS_18) + tuple(GM.POINT_HAZARDS) + ('HRK',)
+                        else '2.6'))
                     continue
                 print('  %-13s %-40s %-9s at (%.1f, %.1f): %s' % (
                     GM.TITLES[k], GM.label(k, e), GM.shape_kind(k, e), *GM.center(k, e),
-                    ('live (stage clones, Sm4shCloneTool 2.6)' if GM.hazard(k, e) else 'live (works in a new stage)')
+                    ('live (stage clones, Sm4shCloneTool %s)' % ('2.7' if GM.hazard(k, e) in GM.SETTINGS else '2.6')
+                     if GM.hazard(k, e) else 'live (works in a new stage)')
                     if code == 'live' else 'stage code only'))
         for i in ed.checks():
             print('check: %r' % i)

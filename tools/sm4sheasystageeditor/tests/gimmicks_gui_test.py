@@ -229,6 +229,27 @@ def main():
         n_undo += 1
     check('P undo of the hazards, the power and the floors (%d steps): the collision file byte for byte' % n_undo,
           (doc.lvd.write() == raw2, n_undo), (True, 6))
+    # (1.8) Stage > Add gimmick > Hazards (Sm4shCloneTool 2.7)
+    act = {a.text().split()[0].lower(): a for a in w.hazard_acts}
+    act['wind'].trigger()
+    SH.pump(100)
+    wsel = ed.sel
+    check('R Stage > Add gimmick > Hazards > Wind: a _tag_WND0001 rectangle, selected, live in the Scene panel; its '
+          'page shows its strength and angle',
+          (doc.lvd.shapes[wsel[1]].subname[:12], panel.items['shape:%d' % wsel[1]].text(1),
+           w.props.gim_spins['strength'].isVisible(), w.props.gim_spins['angle'].isVisible(),
+           w.props.gim_spins['speed'].isVisible()), ('_tag_WND0001', SC.STATUS_TEXT['live'], True, True, False))
+    w.props.gim_spins['strength'].setValue(2.5)
+    SH.pump(50)
+    check('R its strength typed (2.5): its values point', ed.hazard_settings(*wsel)['strength'], 2.5)
+    ed.sel = ('line', 0, 0)
+    ed.changed('selection')
+    SH.pump(50)
+    act['conveyor'].trigger()
+    SH.pump(100)
+    check('R ... > Conveyor on the selected line: a _tag_CNV0001 rectangle over it, its page shows its speed',
+          (doc.lvd.shapes[ed.sel[1]].subname[:12], w.props.gim_spins['speed'].isVisible(),
+           w.props.gim_spins['speed'].value()), ('_tag_CNV0001', True, 0.5))
     print('%d checks, %d failed' % (N[0], len(FAILS)))
     w.ed.dirty = False
     w.close()

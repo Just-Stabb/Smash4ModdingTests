@@ -11,6 +11,13 @@ Wii U and refused to patch, "the plugin's memory (0x8...) is out of the game's b
 through FunctionPatcher". 2.3.x's loaded and found none of the game's words where Cemu has them: see "2.4: where the
 console puts the game".)
 
+## 2.7: the same plugin
+
+2.7 adds a hook to the stage gimmicks part (`0x02D1D0E8`, the generic stage's update's epilogue: the per-frame
+hazards) and grows the part to 8 KB, its calls below `0x03000000` (Kongo Jungle 64's barrel class, the ground mover)
+declared game addresses moved on a console like 2.4's; r11 / ctr proven dead at the new hook; the file format is still 3
+and the plugin's code is unchanged. The `.wps` was rebuilt only for its version (`v2.7.0` in its meta).
+
 ## 2.6: the same plugin
 
 2.6 adds a part to the patch (stage gimmicks: branch hooks at `0x0314279C` and `0x02D1CF64` and their code in the cave,

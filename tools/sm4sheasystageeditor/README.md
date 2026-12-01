@@ -16,7 +16,17 @@ another stage, the checks, high contrast and large text, the dialogs, the Settin
 bound moving platform following its bone (1.4), the keys of an animated part in the Timeline tab (1.5), the gimmicks
 (1.6), the hazards and the Damage floors dialog (1.7).
 
-**1.7.0** (this release, on **Sm4shCloneTool 2.6**): **ladders, springs, water and damage floors that work in game.**
+**1.8.0** (this release, on **Sm4shCloneTool 2.7**): **conveyors, wind, barrel cannons, damage shapes and breaking /
+falling platforms that work in game.** Stage > Add gimmick > **Hazards**: wind (a strength and an angle), a selected floor
+line made a conveyor (a speed), a selected collision or part made a breaking platform (its life or hits, coming back
+after a time) or a falling platform (Mario Maker's donut blocks: a delay, a top speed, coming back), Kongo Jungle 64's
+barrel cannon copied with its own class doing the work (a launch angle and power, auto-fire or the player's own), and a
+selected damage shape made to hurt (an attack) or to take hits (a life; breaking its part or setting off another
+hazard). Sm4shCloneTool 2.7's executable patch makes each with the game's own objects and code, the way the stage that
+has it does, and runs the platforms and the damage shapes each frame: see "Hazards in game, part 2 (1.8)". All of it run
+on the game's own code in an emulator; not seen in a match yet. Build your project again (with the new `.wps` on Aroma).
+
+**1.7.0** (on **Sm4shCloneTool 2.6**): **ladders, springs, water and damage floors that work in game.**
 Stage > Add gimmick > **Ladder**, **Spring**, **Water** put the game's own hazards on your stage clone: Sm4shCloneTool
 2.6's executable patch makes them in game with the game's own objects (the ladder of Angeland and 75m, the spring of
 Flat Zone X and Windy Hill, Delfino Plaza's water) from the rectangles the editor writes, the way those stages make
@@ -59,7 +69,8 @@ now said in the editor, and everything the files hold for it can be edited:
   needs an executable part like 1.4's stage motion: that is **1.7** (above: ladders, springs and water). Enemy generators are read (and
   kept byte for byte) so that every collision file of the game now reads whole.
 
-1.6's projects, saving and building were unchanged (Sm4shCloneTool's core 2.5.0); 1.7 includes Sm4shCloneTool 2.6.0.
+1.6's projects, saving and building were unchanged (Sm4shCloneTool's core 2.5.0); 1.7 includes Sm4shCloneTool 2.6.0, 1.8
+Sm4shCloneTool 2.7.0.
 
 **1.5.0**: **animate your own parts with keys.** Select a model you imported (or a part taken from
 another stage, or one of the stage's own) and **Animate with keys** (its Properties, or Stage > Animate part with keys):
@@ -360,6 +371,7 @@ a new stage slot runs the game's generic stage, so what each does there was read
 | **other general points** | barrel cannons, treasure chests, pillar places | kept, not used | as the Final Smash points |
 | **enemy generators** | the Master Core battle's own files | (not a stage's main file) | read and kept byte for byte (not shown) |
 | **water, ladders, springs / trampolines** | Delfino Plaza, Wuhu Island; 75m, Wrecking Crew; Windy Hill, PAC-LAND, Flat Zone X | not in the files: each stage's own code makes them; **1.7: made on the stage clones** (Sm4shCloneTool 2.6) from tagged rectangles | Stage > Add gimmick > Ladder / Spring / Water ("Hazards in game (1.7)") |
+| **conveyors, wind, barrel cannons, breaking / falling platforms, damage shapes** | Mario Maker, Peach's Castle 64; the Great Cave Offensive; Kongo Jungle 64; Pyrosphere, Wrecking Crew; Luigi's Mansion | each stage's own code; **1.8: made on the stage clones** (Sm4shCloneTool 2.7) | Stage > Add gimmick > Hazards ("Hazards in game, part 2 (1.8)") |
 | **stage enemies** | PAC-LAND, Wrecking Crew, the Master Core battle | each stage's own code | not done ("Hazards in game (1.7)") |
 
 - **Add one**: Stage > Add gimmick (at the view's middle): Add Final Smash points; Damage shape: hurts (sphere) /
@@ -407,19 +419,39 @@ only):
 - Built for your stage clones only: a vanilla stage, or a stage opened in another tool, keeps the tags but the game
   ignores them there.
 
-**Other stages' hazards** (what was traced in the game's code):
+**Other stages' hazards**: 1.8 makes conveyors, wind, barrel cannons, damage shapes and breaking / falling platforms
+work too ("Hazards in game, part 2 (1.8)" below). **Enemies**: only the Master Core battle has enemy generators, read
+by its own code; not feasible yet.
 
-- **Mario Maker's conveyors** are objects of Mario Maker's own code (made from its `Conveyor` rectangles); how they move
-  fighters wasn't traced and the game has no generic conveyor. **Peach's Castle 64's "conveyer" points** are its
-  rotating triangle platforms, not a belt.
-- **Kongo Jungle 64's barrel cannon**: catching a fighter is the game's generic event area (like the ladder's), but
-  firing it (when, at what angle, letting go) is Kongo Jungle 64's own code, not traced: a barrel made from the area
-  alone would hold a fighter and never fire.
-- **Breaking / falling platforms** and **damage shapes that take hits** need a life or a timer per platform each frame
-  (the game's calls for them are known: a link's collision off, a gimmick's damage taken); **damage shapes that hurt** use calls that
-  are known but not yet run in the emulator. Planned.
-- **Wind** (the Great Cave Offensive's): its own code, not traced. **Enemies**: only the Master Core battle has enemy
-  generators, read by its own code; not feasible yet.
+## Hazards in game, part 2 (1.8)
+
+![Wind, a conveyor, breaking and falling platforms](screenshots/30_hazards_platforms.png)
+
+On a **stage clone** built with **Sm4shCloneTool 2.7**, these work in game too: its executable patch makes each one
+with the game's own objects and code, the way the stage that has it does (on the tool's stage clones only), and runs
+the ones that change over time each frame. Stage > Add gimmick > **Hazards (stage clones, 1.8)**:
+
+| what | how to add it | its values (Properties) | what the game gets |
+|---|---|---|---|
+| **Wind** | Wind (a 120 x 80 rectangle at the view's middle) | Strength (a frame), Angle (degrees: 0 right, 90 up) | the game's own directional push (the area kind every fighter's and item's area pass reads): who is in the rectangle is pushed its way |
+| **Conveyor** | select a floor line, then Conveyor on the selected line (a rectangle over it, 2 below to 12 above) | Speed (a frame; negative: to the left; Peach's Castle 64's 0.5 by default) | the area Mario Maker's treadmills and Peach's Castle 64's use: fighters (and items) on the line are carried |
+| **Breaking platform** | select a collision (or one of its lines), or a model part with its bound collision, then Breaking platform | Life (damage before it breaks; 0: count hits), Hits, Return (frames until it comes back; 0 never) | it takes hits (hurt spheres along the rectangle, as Minecraft World's blocks / Luigi's Mansion's pillars) and, out of life, its collision goes and its model is hidden; back after Return |
+| **Falling platform** | as a breaking platform, Falling platform | Delay (frames it shakes), Return, Top speed | Mario Maker's donut block: when a fighter lands on it, it shakes for Delay frames, then falls faster and faster (carrying who stands on it) and is gone below y -200; back after Return |
+| **Barrel cannon** | Barrel cannon (from Kongo Jungle 64): its three parts are copied (`dyr_Barrel_in_set`, `_set`, `_move_set`; a second barrel `dyr_Barrel2_*`) and its capture rectangle added | Angle (the launch, Kongo Jungle 64's 80), Power (the launch's base knockback, 100), Auto (frames until it fires by itself, 240; 0: only the player fires it) | Kongo Jungle 64's own barrel (its class): it takes a fighter that touches it, holds them, and launches them with your angle and power; it goes where its `_move_set` part's animation takes it (Kongo Jungle 64's own path, or your keys: Animate part with keys) |
+| **Damage shapes that hurt** | select a Damager damage shape, then Selected damage shape works in game | Damage, Angle, Growth, Base, Set (knockback), Effect | the generic stage's own attacking gimmick for its shapes (StageBase's), with your attack |
+| **Damage shapes that take hits** | select a Damagee, then the same | Life, Return, Trigger | they take hits; out of life their part goes (the collision and model named as the shape), or, with a Trigger, they set off another hazard instead: kind x 10000 + number (10002: falling platform 2, 20001: breaking platform 1, 30001: damage shapes 1) |
+
+- In the collision file: rectangles `_tag_WND0001_Wind`, `_tag_CNV0001_Belt`, `_tag_BRK0001_<link>`,
+  `_tag_FAL0001_<link>`, `_tag_BRL0001_dyr_Barrel`; points `_tag_HRT0001_<shape>`, `_tag_HIT0001_<shape>`; the values in
+  general points with the same tag (`_tag_CNV0001_Settings`, `_tag_HRK0001_Knockback`), not drawn. A platform's
+  collision becomes a **link** of its own (the game turns a link's collision off and on): a plain collision gets the rig
+  flag and its own name, its points kept where they are; a bound part's collision already is one.
+- Drawn with what they do (arrows for the wind / belt / launch, a crack, a falling arrow), **live (works in game)** in
+  the scene tree. Deleting one deletes its values point.
+- **The checks** (F7) warn about a platform whose link has no collision, a barrel whose parts aren't in the stage, a
+  damage shape hazard naming no Damager / Damagee, a Trigger naming no hazard.
+
+![A barrel cannon from Kongo Jungle 64](screenshots/31_barrel_cannon.png)
 
 ## The grid
 
@@ -792,6 +824,14 @@ Not confirmed:
   animated part of the game is, so it doesn't matter for them); that the loop's length (frame count - 1, read in the
   game's code and seen in its files) shows as such in a match.
 - Hazards and gimmicks of a copied stage part (anything its stage's code does) don't come with it.
+- **Hazards in game, part 2 (1.8)**: Sm4shCloneTool 2.7's conveyors, wind, barrel cannons, damage shapes and platforms
+  were run on the game's own code in an emulator: the conveyor and the wind through the game's own area reader (the
+  push it gives a fighter's area), Kongo Jungle 64's barrel class taking a fighter and sending the launch with your
+  angle and power, StageBase's attacking gimmick with your attack, the platforms breaking / falling / coming back frame
+  by frame through the generic stage's update with the game's grounds, the landing told through the game's own contact
+  pass; the battle object system, the gimmick module's hit detection and the models' drawing were stood in for. Not
+  seen in a match: a fighter carried by a belt or blown by the wind (and how fast a speed is), held and launched by a
+  barrel (and its path from its part), hit by or hitting a damage shape, a platform breaking or falling under a fighter.
 - **Hazards in game (1.7)**: Sm4shCloneTool 2.6's ladders, springs, water and damage floor attacks were run on the
   game's own code in an emulator (the floor call, the setup making the game's own objects with the data the vanilla
   stages give, their areas read back with the game's own functions as a fighter reads them), with the battle object
@@ -848,9 +888,11 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
 - **Gimmicks, part 2 (done in 1.7)**: **ladders**, **springs** and **water** (the game's own objects, made by
   Sm4shCloneTool 2.6 on the stage clones from rectangles the editor tags) and **spikes / lava / frostbite floors** with
   an attack you set, run on the game's code in an emulator.
-- **Gimmicks, part 3**: breaking / falling platforms and damage shapes that take hits (a per-frame part with a life /
-  timer each; the game's calls known), damage shapes that hurt, then other stages' hazards once their own code is
-  traced (Kongo Jungle 64's barrel launch, Mario Maker's conveyor push, wind).
+- **Gimmicks, part 3 (done in 1.8)**: breaking / falling platforms and damage shapes that take hits (Sm4shCloneTool
+  2.7's per-frame part), damage shapes that hurt, conveyors and wind (the game's own area push, traced), Kongo Jungle
+  64's barrel cannon (its own class).
+- **Gimmicks, part 4**: a barrel's path drawn in the editor (now: its part's keys), the Great Cave Offensive's radial
+  wind and Hyrule Castle 64's tornado (the third area kind 3, the game's radial pull), enemies.
 - **The game view (done in 1.7)**: stages lit, fogged and shaded as the game's shaders do; the always-on effects.
 - **Ready-made hazards** taken from other stages (with what makes them work).
 - **Codable hazards**: your own stage logic.

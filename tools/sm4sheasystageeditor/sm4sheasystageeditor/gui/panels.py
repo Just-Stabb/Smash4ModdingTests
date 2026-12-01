@@ -612,10 +612,24 @@ class Props(QScrollArea):
                          ('radius', 'radius'), ('dx', 'the capsule\'s length along x'),
                          ('dy', 'the capsule\'s length along y'),
                          ('power', '(1.7) the spring\'s power: how high it throws (the game\'s own 2.0; Flat Zone X\'s '
-                                   '3.5)')):
+                                   '3.5); (1.8) a barrel cannon\'s: the launch\'s base knockback'),
+                         ('speed', '(1.8) a conveyor\'s speed, a frame (negative: to the left)'),
+                         ('strength', '(1.8) the wind\'s strength, a frame'),
+                         ('angle', '(1.8) the wind\'s / launch\'s / attack\'s angle, degrees'),
+                         ('auto', '(1.8) frames until the barrel fires by itself (0: only the player fires it)'),
+                         ('life', '(1.8) damage it takes before it breaks (0: count hits)'),
+                         ('hits', '(1.8) hits it takes before it breaks (when life is 0)'),
+                         ('delay', '(1.8) frames a falling platform shakes after a fighter lands on it'),
+                         ('return', '(1.8) frames until it comes back (0: never)'),
+                         ('topspeed', '(1.8) a falling platform\'s top falling speed, a frame'),
+                         ('damage', '(1.8) the attack\'s damage'), ('growth', '(1.8) the attack\'s knockback growth'),
+                         ('base', '(1.8) the attack\'s base knockback'), ('set', '(1.8) the attack\'s set knockback'),
+                         ('effect', '(1.8) the attack\'s effect (0 normal, 5 flame ...)'),
+                         ('trigger', '(1.8) at 0, the hazard it sets off: kind x 10000 + number (1 falling platform, 2 '
+                                     'breaking platform, 3 damage shapes taking hits); 0: it breaks')):
             s = spin(tip=tip)
             s.valueChanged.connect(lambda _v, fl=fld: self._gim_field(fl))
-            f.addRow(fld if len(fld) < 3 else fld.capitalize(), s)
+            f.addRow({'topspeed': 'Top speed'}.get(fld, fld if len(fld) < 3 else fld.capitalize()), s)
             self.gim_spins[fld] = s
         self.gim_form = f
         v.addLayout(f)

@@ -20,6 +20,7 @@ vanilla executable.
 sequence), in WORK/masterscan and WORK/merge.
 (2.5) stage_motion_test.py on build 3 (its stage clone): bound collision following its bone, in unicorn.
 (2.6) stage_gimmicks_test.py on build 3: the stage file's damage floors, ladders, springs and water, in unicorn.
+(2.7) stage_hazards_test.py on build 3: conveyors, wind, barrel cannons, damage shapes, breaking / falling platforms.
 """
 import copy
 import json
@@ -433,6 +434,16 @@ def extras_checks(work, out, pkg, data, reg, e3, standin, fx):
     check('stage_gimmicks_test (spikes / lava / frostbite floors hurt with the file\'s attack, the hurt floor\'s '
           'default confirmed; ladders, springs and water made with the game\'s own objects; vanilla stages untouched: '
           'emulated): %d ok, 0 failed (exit %d)' % (text.count('\nok ') + text.startswith('ok '), rc),
+          ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
+    # (2.7) stage hazards: conveyors, wind, barrel cannons, damage shapes, breaking / falling platforms on the stage
+    # clones (the game's area reader, Kongo Jungle 64's barrel class, gimmicks, grounds and stage update in unicorn)
+    o = os.path.join(work, 'stage_hazards_test.txt')
+    rc = run([sys.executable, os.path.join(HERE, 'stage_hazards_test.py'), e3], o)
+    text = open(o).read()
+    check('stage_hazards_test (conveyors and wind pushing through the game\'s area reader, Kongo Jungle 64\'s barrel '
+          'cannon with the file\'s launch, damage shapes that hurt / take hits, breaking and falling platforms each '
+          'frame; vanilla stages untouched: emulated): %d ok, 0 failed (exit %d)'
+          % (text.count('\nok ') + text.startswith('ok '), rc),
           ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
     fs = {f['name']: f for f in reg['fighters']}
     # the announcer call
