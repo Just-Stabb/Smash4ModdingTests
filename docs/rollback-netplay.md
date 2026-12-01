@@ -2084,6 +2084,7 @@ Details: `cemu/README.md`, "GPU writes in heaps, heap repair, clean stops (0024)
 - **The draw side's wait for the scene render is skipped in re-run passes** (it waited for the live frame's GPU render).
 - Still open: the effects that stay if 0024 doesn't change them; the left-out display-list blocks and other threads' ranges in the
   root heap could hold a reused block's header the same way (the repair now catches that after a restore).
+- **Built** with MSVC on Actions: run 46719655071 (commit 08d4157; every step passed).
 - **Run 18** (`docs/rollback-phase2.md`): P25 (every 4th frame) and P26 (every frame).
 
 ## Risks (known now)

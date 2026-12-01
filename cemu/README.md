@@ -1145,7 +1145,7 @@ syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_ga
 executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0024: a damaged heap found without stopping, a stop held
 to the batch's end, a stop settling a held sound release and dropping held teardowns, the draw wait skipped only in re-runs, a
 GPU-written range kept in a heap region, a header in a left-out range put back by the repair) passes, also with AddressSanitizer
-and UBSan. Not built yet.
+and UBSan. **Built** with MSVC on Actions: run 46719655071 (commit 08d4157; every step passed).
 
 ## Updating the base
 
