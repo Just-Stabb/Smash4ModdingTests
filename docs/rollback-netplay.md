@@ -1894,6 +1894,7 @@ Details: `cemu/README.md`, "Sound starts, rendering area, presents (0018)".
   `rollback_store_test.cpp` (starts kept with and without a handle, dropped at the batch's end, made again; the drain; restored
   pages in runs; presents skipped only in re-runs; no park while sampling) also under ASan / UBSan; `rollback_report_test.py` and
   `compare_checksums_test.py`.
+- **Built** with MSVC on Actions: run 46624083956 (commit 31e8383; every step passed; no warning in the changed files).
 - **Run 12** (`docs/rollback-phase2.md`): P16, the same session on this build.
 
 ## Risks (known now)

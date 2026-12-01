@@ -925,7 +925,9 @@ syntax check of `Smash4Probe.cpp`, `GX2.cpp` and `GX2_Event.cpp` (`-Wall -Wextra
 183 of 183 sites (0018's: the voice makers' calls, the present and vsync calls, run 11's crash site) in the vanilla executable and
 `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0018: a start kept with and without a handle, one dropped at the
 batch's end, one made again, none recorded outside the step; the GPU drain; restored pages reported in runs; presents skipped only
-in re-runs; no park tried while the attribution samples) passes, also with AddressSanitizer and UBSan. Not built yet.
+in re-runs; no park tried while the attribution samples) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on
+Actions: run 46624083956 (commit 31e8383; every step passed; no warning in `Smash4Probe.cpp`, `GX2.cpp` or `GX2_Event.cpp`). Not
+run yet: run 12 (`docs/rollback-phase2.md`, P16).
 
 ## Updating the base
 
