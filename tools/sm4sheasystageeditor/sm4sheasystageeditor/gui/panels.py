@@ -2,6 +2,7 @@
 (bottom)."""
 import re
 
+import numpy as np
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
                                QLayout, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
@@ -340,6 +341,13 @@ class Props(QScrollArea):
         self.scene_info.setContentsMargins(9, 6, 9, 0)
         self.scene_info.setAccessibleName('Scene tree link')
         bv.addWidget(self.scene_info)
+        self.attach_row, (self.attach_btn, self.detach_btn) = buttons((        # (1.13) the magnet
+            ('Attach to model...', lambda: self.win.attach_selection(),
+             'Attach it to a model: moving, nudging or turning the model moves it too (an animated part with a '
+             'skeleton: a collision follows its bone in game)'),
+            ('Detach', lambda: self.win.detach_selection(), 'It no longer moves with the model (stays where it is)')))
+        self.attach_row.setContentsMargins(9, 0, 9, 0)
+        bv.addWidget(self.attach_row)
         self.stack = QStackedWidget()
         bv.addWidget(self.stack, 1)
         self.setWidget(body)
@@ -380,11 +388,16 @@ class Props(QScrollArea):
         v.addWidget(self.part_info)
         g = QGroupBox('Drawing (model.xmb)')
         f = form(g)
+        # (1.13) each field applies at once (one undo step each); the Layer shows the part's own (1.12 showed "(keep
+        # its own)" whatever it was, and the fields below waited for a button)
         self.layer = narrow(QComboBox())
-        self.layer.addItem('(keep its own)', None)
         for k, (label, _ls, dr, _o) in enumerate(ST.LAYERS):
-            self.layer.addItem('%s (draw range %d)' % (label, dr), k)
-        self.layer.setToolTip('Which layer the part is drawn on: the stage itself, or a background farther away')
+            self.layer.addItem('%s (%d)' % (label.split(' (')[0], dr), k)
+            self.layer.setItemData(k, '%s: draw range %d' % (label, dr), Qt.ToolTipRole)
+        self.layer.addItem('Its own', None)
+        self.layer.setItemData(len(ST.LAYERS), 'Its own draw range and light set (below)', Qt.ToolTipRole)
+        self.layer.setToolTip('Which layer the part is drawn on: the stage itself, or a background farther away (its '
+                              'draw range, light set and drawing order set as that layer\'s; applied at once)')
         self.layer.activated.connect(self._layer)
         f.addRow('Layer', self.layer)
         self.lightset = QSpinBox()
@@ -400,11 +413,15 @@ class Props(QScrollArea):
         self.order.setRange(0, 99)
         self.order.setToolTip('Drawing order: far to near (sky 0, backgrounds 2-9, near objects 12-18)')
         f.addRow('Drawing order', self.order)
+        for s_, key in ((self.lightset, 'lightset'), (self.drange, 'draw_range'), (self.order, 'order')):
+            s_.setKeyboardTracking(False)
+            s_.valueChanged.connect(lambda val, key=key: self._xmb_field(key, val))
         self.caster = QCheckBox('Casts shadows')
+        self.caster.clicked.connect(lambda on: self._xmb_field('shadow', bool(on)))
         f.addRow('', self.caster)
-        b = QPushButton('Apply drawing settings')
-        b.clicked.connect(self._xmb)
-        f.addRow('', b)
+        self.xmb_note = Wrap()
+        self.xmb_note.setObjectName('hint')
+        f.addRow(self.xmb_note)
         v.addWidget(g)
         g = QGroupBox('Move / rotate / scale the model')
         f = form(g)
@@ -447,6 +464,25 @@ class Props(QScrollArea):
              'Remove its keys and its animation (it stays a dyr_ part with its skeleton, at rest)')))
         gv.addWidget(row)
         v.addWidget(g)
+        # (1.13) its clips: an animated import's, or the several .omo of its folder
+        g = QGroupBox('Animation clips')
+        self.clip_box = g
+        f = form(g)
+        self.clip_info = Wrap()
+        self.clip_info.setAccessibleName('Animation clips')
+        f.addRow(self.clip_info)
+        self.clip_pick = narrow(QComboBox(), 18)
+        self.clip_pick.setAccessibleName('Clip that plays')
+        self.clip_pick.setToolTip('The clip it plays (written as its one .omo, <folder>.omo: the game\'s generic stage '
+                                  'plays one; the others are kept with the project)')
+        self.clip_pick.activated.connect(lambda _i: self._run(lambda: self.ed.set_clip(
+            self.ed.sel[1], self.clip_pick.currentData())))
+        f.addRow('Clip', self.clip_pick)
+        self.clip_loop = QCheckBox('Loop (off: once, holding its last frame)')
+        self.clip_loop.setToolTip('Once: Sm4shCloneTool 2.8 stops it at its end in game (rebuild with it)')
+        self.clip_loop.clicked.connect(lambda on: self._run(lambda: self.ed.set_clip(self.ed.sel[1], None, on)))
+        f.addRow('', self.clip_loop)
+        v.addWidget(g)
         row, _b = buttons((('Collision from it', lambda: self.win.act_slice.trigger(),
                             'Cut the model at z = 0 into collision lines'),
                            ('Copy as background', lambda: self.win.background_copy(),
@@ -484,6 +520,14 @@ class Props(QScrollArea):
                                                                            self.mdy.value())))
         mrow.layout().addWidget(b)
         f.addRow('Move by x, y', mrow)
+        self.col_turn = spin(-360, 360, 1, 15, 'turn about its middle by (degrees; counter-clockwise)')
+        trow = Spins(self.col_turn)
+        b = QPushButton('Turn')
+        b.setToolTip('(1.13) Turn the whole collision about its middle (what is under it in the Scene tree too; Q / E '
+                     'in the view turn by the rotate step)')
+        b.clicked.connect(lambda: self._run(lambda: self.ed.rotate_selection(self.col_turn.value())))
+        trow.layout().addWidget(b)
+        f.addRow('Turn by (degrees)', trow)
         v.addLayout(f)
         row, _b = buttons([(text, lambda _c=False, fn=fn: self._run(fn), tip) for text, fn, tip in (
             ('Auto normals', lambda: self.ed.auto_normals(self._ci()),
@@ -575,6 +619,30 @@ class Props(QScrollArea):
             f.addRow(t, s)
         v.addLayout(f)
         v.addStretch(1)
+        # ---- (1.13) several selected
+        v = self._page('multi', 'Several selected', 'The box selection or Ctrl / Shift + clicks: they move, turn and are '
+                                                    'deleted together (one undo step each)')
+        self.multi_info = Wrap()
+        self.multi_info.setAccessibleName('The selection')
+        v.addWidget(self.multi_info)
+        f = form()
+        self.mmx, self.mmy = spin(tip='move x by'), spin(tip='move y by')
+        mrow = Spins(self.mmx, self.mmy)
+        b = QPushButton('Move')
+        b.setToolTip('Move them all by x, y (what is under each in the Scene tree too)')
+        b.clicked.connect(lambda: self._run(lambda: self.ed.nudge_selection(self.mmx.value(), self.mmy.value())))
+        mrow.layout().addWidget(b)
+        f.addRow('Move by x, y', mrow)
+        self.mturn = spin(-360, 360, 1, 15, 'turn about their shared middle (degrees)')
+        trow = Spins(self.mturn)
+        b = QPushButton('Turn')
+        b.clicked.connect(lambda: self._run(lambda: self.ed.rotate_selection(self.mturn.value())))
+        trow.layout().addWidget(b)
+        f.addRow('Turn by (degrees)', trow)
+        v.addLayout(f)
+        row, _b = buttons((('Delete them', lambda: self.win.delete_selection(), 'Delete every selected object (Del)'),))
+        v.addWidget(row)
+        v.addStretch(1)
         # ---- (1.3) group
         v = self._page('group', 'Group', 'A group of the Scene tree: the editor\'s own (the game has none). Drag '
                                          'objects into it; hide or lock them together. Its objects are written where '
@@ -643,7 +711,18 @@ class Props(QScrollArea):
             f.addRow({'topspeed': 'Top speed'}.get(fld, fld if len(fld) < 3 else fld.capitalize().replace('_', ' ')), s)
             self.gim_spins[fld] = s
         self.gim_form = f
+        self.gim_turn = spin(-360, 360, 1, 15, 'turn about its middle by (degrees; counter-clockwise)')
+        trow = Spins(self.gim_turn)
+        b = QPushButton('Turn')
+        b.setToolTip('(1.13) Turn the shape about its middle: a path\'s or a capsule\'s points turn; a rectangle stays '
+                     'upright (the collision file holds no angle for it) and turns about the middle of the selection')
+        b.clicked.connect(lambda: self._run(lambda: self.ed.rotate_selection(self.gim_turn.value())))
+        trow.layout().addWidget(b)
+        self.gim_turn_row = trow
         v.addLayout(f)
+        f2 = form()                                          # (1.13) its own form (one row a field above)
+        f2.addRow('Turn by (degrees)', trow)
+        v.addLayout(f2)
         b = QPushButton('Delete')
         b.setToolTip('Delete it from the collision file (Del)')
         b.clicked.connect(lambda: self._run(lambda: self.ed.delete_gimmick(self.ed.sel[0], self.ed.sel[1])))
@@ -674,10 +753,24 @@ class Props(QScrollArea):
     def _show(self, sel):
         ed = self.ed
         self._scene_line(sel)
+        self._attach_line(sel)
         if sel is None or ed is None or ed.doc is None:
             self.stack.setCurrentWidget(self.forms['none'][0])
             return
         k = sel[0]
+        nodes = ed.selected_nodes()
+        if len(nodes) > 1:                                   # (1.13) a summary of the selection
+            from collections import Counter
+            kinds = Counter(SC.KIND_TITLES.get(SC.kind(n), SC.kind(n)) for n in nodes)
+            c = ed.selection_centre(nodes)
+            self.forms['multi'][2].setText('%d objects selected' % len(nodes))
+            self.multi_info.setText('%s. Their middle: (%.1f, %.1f). %s' % (
+                ', '.join('%d %s%s' % (n, t, 's' if n > 1 else '') for t, n in sorted(kinds.items())), c[0], c[1],
+                'Drag one of them, or W / A / S / D, Q / E, to move / turn them all.'))
+            for s_ in (self.mmx, self.mmy):
+                s_.setValue(0)
+            self.stack.setCurrentWidget(self.forms['multi'][0])
+            return
         if k == 'group':
             w, v, t = self.forms['group']
             name = ed.doc.scene.data['groups'].get(sel[1], sel[1])
@@ -698,7 +791,12 @@ class Props(QScrollArea):
                 ', origin: %s' % p.origin if p.origin != 'stage' else '', files,
                 '; animation: ' + ', '.join(p.anims) if p.anims else '', len(p.texture_ids()), nb,
                 '\nIts collision: ' + ', '.join(cols) if cols else '', '\nNote: ' + p.note if p.note else ''))
-            self.layer.setCurrentIndex(0)
+            k_ = next((k for k, (_l, ls, dr, _o) in enumerate(ST.LAYERS) if dr == p.draw_range and ls == p.lightset),
+                      next((k for k, (_l, _ls, dr, _o) in enumerate(ST.LAYERS) if dr == p.draw_range), None))
+            self.layer.setCurrentIndex(self.layer.findData(k_) if k_ is not None else self.layer.count() - 1)
+            self.xmb_note.setText('Applied at once (undo: Ctrl+Z); written into its model.xmb when the stage is '
+                                  'saved.%s' % (' Drawn on the layer set (draw range %d).' % p.draw_range
+                                                if p.layer_set else ''))
             self.lightset.setValue(p.lightset or 0)
             self.drange.setValue(p.draw_range or 0)
             self.order.setValue(p.drawing_order or 0)
@@ -707,6 +805,7 @@ class Props(QScrollArea):
                 s.setValue(0)
             self.sc.setValue(1.0)
             self._show_anim(p)
+            self._show_clips(p)
             self.stack.setCurrentWidget(w)
         elif k == 'collision':
             c = lv.collisions[sel[1]]
@@ -843,6 +942,48 @@ class Props(QScrollArea):
         self.keys_btn.setVisible(p.keyed)
         self.stop_btn.setVisible(p.keyed)
 
+    def _show_clips(self, p):
+        """(1.13) its clips and which plays"""
+        clips, cur, loop = self.ed.clips(p.name)
+        self.clip_box.setVisible(bool(clips))
+        if not clips:
+            return
+        self.clip_pick.clear()
+        for n, fr, closed in clips:
+            self.clip_pick.addItem('%s (%d frames%s)' % (n, fr, '' if closed else ', not closed'), n)
+        self.clip_pick.setCurrentIndex(max(0, self.clip_pick.findData(cur)))
+        self.clip_loop.setChecked(bool(loop))
+        cs = p.clipset
+        src = cs.get('source', '') if cs else 'its animation folder'
+        self.clip_info.setText('%d clip(s) from %s; %s plays (as %s%s)%s %s' % (
+            len(clips), src, cur, '%s.omo' % p.name, ', looping' if loop else ', once',
+            ' Its keys play instead while it has them.' if p.keyed else '',
+            'A clip whose last frame isn\'t its first gets its first frame again at its end to loop.' if
+            cs and cs.get('kind') == 'import' else 'In game the generic stage plays one .omo of a folder: picking a '
+            'clip keeps that one (the others stay with the project).'))
+
+    def _attach_line(self, sel):
+        """(1.13) Attach / Detach shown for what can be attached to a model"""
+        ed = self.ed
+        nodes = ed.selected_nodes() if ed is not None and ed.doc is not None and sel else []
+        flat = [n for n in nodes if SC.kind(n) not in ('part', 'group') and SC.kind(n) in SC.CHILDREN]
+        self.attach_row.setVisible(bool(flat))
+        self.detach_btn.setEnabled(any(ed.doc.scene.parent(n) is not None for n in flat) if flat else False)
+
+    def live_rotation(self, m):
+        """(1.13) the part page's Rotate x, y, z show a gizmo turn while it is dragged (degrees, X then Y then Z)"""
+        from .. import animimport as AN
+        import math
+        lin = np.asarray(m, dtype=np.float64)[:3, :3]
+        sc_ = abs(np.linalg.det(lin)) ** (1.0 / 3.0) or 1.0
+        e = [math.degrees(v) for v in AN.euler_of(lin / sc_)]
+        self._updating = True
+        try:
+            for s_, val in zip((self.rx, self.ry, self.rz), e):
+                s_.setValue(round(val, 1))
+        finally:
+            self._updating = False
+
     def pivot(self):
         """(1.5) the pivot typed for Animate with keys (None: the part has a skeleton already)"""
         if not self.pivot_row.isVisibleTo(self):
@@ -890,6 +1031,20 @@ class Props(QScrollArea):
             self._run(lambda: self.ed.set_layer(self.ed.sel[1], lightset=self.lightset.value(),
                                                 draw_range=self.drange.value(), order=self.order.value(),
                                                 shadow=self.caster.isChecked()))
+
+    def _xmb_field(self, key, val):
+        """(1.13) one drawing field applied as it changes (one undo step)"""
+        if self._updating or not (self.ed and self.ed.sel and self.ed.sel[0] == 'part'):
+            return
+        p = self.ed.doc.parts.get(self.ed.sel[1])
+        if p is None:
+            return
+        now = {'lightset': p.lightset, 'draw_range': p.draw_range, 'order': p.drawing_order,
+               'shadow': bool(p.shadow_caster)}[key]
+        if now == val:
+            return
+        name = self.ed.sel[1]
+        self._run(lambda: self.ed.set_layer(name, **{key: val}))
 
     def _transform(self):
         from .. import formats as FM

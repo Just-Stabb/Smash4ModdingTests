@@ -176,17 +176,51 @@ def bindable(part):
     return part is not None and part.dynamic and bool(part.files.get('model.vbn')) and bool(part.bones())
 
 
-def bind(c, part, bone=None):
+def bind(c, part, bone=None, pts=None):
     """the collision written as bound to the part (Kongo Jungle 64's moving platforms): rig flag, link = the folder,
-    points relative to the bone's rest position (use_start), the bone and its index when it isn't the first"""
-    pts = col_world(c)
+    points relative to the bone's rest position (use_start), the bone and its index when it isn't the first. (1.13)
+    pts: its points (world; default: where they are). A bone whose rest is turned or scaled (rest_turned: the game
+    turns / scales the points by it) gets its points stored un-turned by that rest, so the game draws them where they
+    are"""
+    pts = col_world(c) if pts is None else pts
     i, name, w = bone_rest(part, bone)
     c.flags[L.FLAG_RIG] = 1
     c.subname = part.name
     c.use_start = 1
     c.start = [float(w[0, 3]), float(w[1, 3]), 0.0]
     c.bone, c.unk3 = (name, i) if i > 0 else ('', -1)
+    a, b, c_, d, tx, ty = game_transform(w)
+    if abs(a - 1) > 1e-6 or abs(d - 1) > 1e-6 or abs(b) > 1e-6 or abs(c_) > 1e-6:
+        inv = np.linalg.inv(np.array([[a, b], [c_, d]]))
+        rel = (np.asarray(pts, dtype=np.float64).reshape(-1, 2) - [tx, ty]) @ inv.T
+        c.verts = [[float(x), float(y)] for x, y in rel]
+        C.refresh_ledges(c)
+        return
     set_col_world(c, pts)
+
+
+def out_of_plane(m, eps=1e-9):
+    """(1.13) whether the 4x4 turns things out of the fighters' plane (about x or y)"""
+    m = np.asarray(m, dtype=np.float64)
+    return max(abs(m[2, 0]), abs(m[2, 1]), abs(m[0, 2]), abs(m[1, 2])) > eps * max(1.0, abs(m[:3, :3]).max())
+
+
+def planar(m, centre=(0.0, 0.0, 0.0)):
+    """(1.13) the part of a 4x4 that a 2D thing (collision, a point, a shape) takes: its even scale, its turn about the
+    view axis (z) and where it puts `centre`; a 4x4 that keeps to the plane is itself"""
+    m = np.asarray(m, dtype=np.float64)
+    if not out_of_plane(m):
+        return m
+    lin = m[:3, :3]
+    s = abs(np.linalg.det(lin)) ** (1.0 / 3.0)
+    phi = math.atan2(lin[1, 0] - lin[0, 1], lin[0, 0] + lin[1, 1])
+    out = np.eye(4)
+    out[0, 0], out[0, 1], out[1, 0], out[1, 1] = s * math.cos(phi), -s * math.sin(phi), s * math.sin(phi), \
+        s * math.cos(phi)
+    c = np.r_[np.asarray(centre, dtype=np.float64)[:3], 1.0]
+    to = m @ c
+    out[:2, 3] = to[:2] - out[:2, :2] @ c[:2]
+    return out
 
 
 def bound_part(doc, c):
@@ -403,8 +437,14 @@ class Scene:
         if k in GIMMICK_KINDS:
             code, text = GM.status(k, _items(doc, k)[int(key(nid))])
             if self.parent(nid) is not None:
-                text += ' Under %s in the editor: it moves with it there, and is written where it is.' % (
-                    self.label(doc, self.parent(nid)))
+                text += ' Under %s in the editor (attached): it moves, turns and is deleted with it there, and is written ' \
+                        'where it is.' % self.label(doc, self.parent(nid))
+                up = next((a for a in self.ancestors(nid) if kind(a) == 'part'), None)
+                pp = doc.parts.get(key(up)) if up else None
+                if pp is not None and (pp.dynamic or getattr(pp, 'stage_pose', None)):
+                    text += (' %s moves in game, but a gimmick doesn\'t follow a bone: Sm4shCloneTool 2.10 makes its '
+                             'ladders, springs, water and hazards once, where they are written (the model\'s rest '
+                             'place).' % key(up))
             return code, text
         p = self.parent(nid)
         if k == 'part':                                  # (1.9) placed and posed by the stage's own code

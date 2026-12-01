@@ -95,18 +95,30 @@ class Theme:
         self.name = name if name in THEMES else 'dark'
         self.scale = scale
         self.c = THEMES[self.name]
+        self.outline = None                  # (1.13) the selection's colour (Settings > Look), over the theme's
 
     @property
     def contrast(self):
         return self.name == 'contrast'
 
     def color(self, key):
+        if key == 'select' and self.outline:
+            return QColor(self.outline)
         v = self.c[key]
         if len(v) == 9:                      # #rrggbbaa
             q = QColor(v[:7])
             q.setAlpha(int(v[7:], 16))
             return q
         return QColor(v)
+
+    def outline_rgba(self, alpha=1.0):
+        """(1.13) the selection colour as (r, g, b, a) floats"""
+        q = self.color('select')
+        return (q.redF(), q.greenF(), q.blueF(), alpha)
+
+    def outline_px(self):
+        """(1.13) the model outline's width, pixels (high contrast: wider)"""
+        return (4.5 if self.contrast else 3.0) * max(1.0, self.scale)
 
     def line_width(self, base=2.0):
         return base * (1.6 if self.contrast else 1.0) * max(1.0, self.scale)

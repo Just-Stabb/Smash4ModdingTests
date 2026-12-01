@@ -44,9 +44,12 @@ class Mesh:
         self.uv = None if uv is None else np.asarray(uv, dtype=np.float64).reshape(-1, 2)
         self.col = None if col is None else np.asarray(col, dtype=np.float64).reshape(-1, 4)
         self.material = material
+        self.node = None            # (1.13) the file's node the mesh is on (its id, as animimport's rig names it)
+        self.skin = None            # (1.13) (joint node ids, joints [n, 4] (into the ids), weights [n, 4]) or None
 
     def transformed(self, m):
         out = Mesh(self.name, self.pos @ m[:3, :3].T + m[:3, 3], self.idx, None, self.uv, self.col, self.material)
+        out.node, out.skin = self.node, self.skin
         if self.nrm is not None:
             n = self.nrm @ np.linalg.inv(m[:3, :3])
             out.nrm = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
@@ -63,6 +66,8 @@ class Scene:
         self.up = '+Y'
         self.unit = None            # metres per unit when the file says
         self.notes = []
+        self.path = None            # (1.13) the file read (animimport reads its skeleton and clips from it)
+        self.binds = {}             # (1.13) {node id: its world (file axes) at the skin's bind}, from the skins
 
     def bounds(self):
         if not self.meshes:
@@ -97,6 +102,7 @@ def load(path):
         sc = read_gltf(path)
     else:
         raise MeshError('%s: not an OBJ, FBX, COLLADA or glTF file' % os.path.basename(path))
+    sc.path = os.path.abspath(path)
     sc.meshes = [m for m in sc.meshes if len(m.idx) >= 3]
     if not sc.meshes:
         raise MeshError('%s: no triangles found' % os.path.basename(path))
@@ -109,8 +115,13 @@ def load(path):
 # ---------------------------------------------------------------- helpers
 def _dedupe(pos, idx_corner, nrm=None, uv=None, col=None):
     """per-corner attributes -> unique vertices: (pos, idx, nrm, uv, col)"""
+    return _dedupe_x(pos, nrm, uv, col)[:5]
+
+
+def _dedupe_x(pos, nrm=None, uv=None, col=None, extra=None):
+    """(1.13) _dedupe with extra per-corner columns (a skin's joints and weights) kept apart: (..., extra)"""
     cols = [pos]
-    for a in (nrm, uv, col):
+    for a in (nrm, uv, col, extra):
         if a is not None:
             cols.append(a)
     key = np.concatenate(cols, axis=1)
@@ -119,14 +130,37 @@ def _dedupe(pos, idx_corner, nrm=None, uv=None, col=None):
     inv = inv.reshape(-1)
     k = 3
     out = [uniq[:, :3]]
-    for a in (nrm, uv, col):
+    for a in (nrm, uv, col, extra):
         if a is not None:
             out.append(uniq[:, k:k + a.shape[1]])
             k += a.shape[1]
         else:
             out.append(None)
-    del idx_corner
-    return out[0], inv, out[1], out[2], out[3]
+    return out[0], inv, out[1], out[2], out[3], out[4]
+
+
+def top4(ids, ws):
+    """(1.13) [n, k] joint ids and weights -> the 4 heaviest ([n, 4] ids, [n, 4] weights summing to 1)"""
+    ids = np.asarray(ids, dtype=np.int64).reshape(len(ids), -1)
+    ws = np.asarray(ws, dtype=np.float64).reshape(len(ws), -1)
+    if ids.shape[1] < 4:
+        pad = 4 - ids.shape[1]
+        ids = np.c_[ids, np.zeros((len(ids), pad), np.int64)]
+        ws = np.c_[ws, np.zeros((len(ws), pad))]
+    o = np.argsort(-ws, axis=1, kind='stable')[:, :4]
+    ids = np.take_along_axis(ids, o, 1)
+    ws = np.clip(np.take_along_axis(ws, o, 1), 0, None)
+    tot = ws.sum(1, keepdims=True)
+    ws = np.where(tot > 1e-12, ws / np.where(tot > 1e-12, tot, 1), np.r_[1.0, 0, 0, 0][None])
+    ids = np.where(ws > 0, ids, 0)
+    return ids, ws
+
+
+def _skin_mesh(mesh, joints, extra):
+    """(1.13) a mesh's skin from its deduped extra columns (4 joint indices, 4 weights)"""
+    if extra is not None and joints:
+        mesh.skin = (list(joints), np.rint(extra[:, :4]).astype(np.int64), extra[:, 4:8].astype(np.float64))
+    return mesh
 
 
 def _fan(counts):
@@ -386,9 +420,16 @@ def read_fbx(path):
     conns = [c[1] for c in (top.get('Connections') or ('', [], []))[2] if c[0] == 'C' and len(c[1]) >= 3]
     models = {i: n for i, n in byid.items() if n[0] == 'Model'}
     parent, geo_of, mats_of, tex_of, vid_of = {}, {}, {}, {}, {}
+    skin_of, clusters_of, bone_of = {}, {}, {}             # (1.13) skins: geometry <- skin <- clusters <- bones
     for c in conns:
         how, a, b = AI._s(c[0]), c[1], c[2]
         ka, kb = byid.get(a, ('',))[0], byid.get(b, ('',))[0]
+        if how == 'OO' and ka == 'Deformer' and kb == 'Geometry':
+            skin_of[b] = a
+        elif how == 'OO' and ka == 'Deformer' and kb == 'Deformer':
+            clusters_of.setdefault(b, []).append(a)
+        elif how == 'OO' and ka == 'Model' and kb == 'Deformer':
+            bone_of[b] = a
         if how == 'OO' and ka == 'Model' and kb == 'Model':
             parent[a] = b
         elif how == 'OO' and ka == 'Geometry' and kb == 'Model':
@@ -475,6 +516,34 @@ def read_fbx(path):
                 AI.scaling(AI._vec(p, 'GeometricScaling', (1, 1, 1)))
             m = axes @ w(mid) @ geo
             name = AI._obj_name(models[mid][1][1])
+            # (1.13) its skin: each control point's bones and weights (the clusters), the mesh at its bind place
+            joints, cj, cw = [], None, None
+            for cl in clusters_of.get(skin_of.get(gid), []):
+                bone, cn = bone_of.get(cl), byid.get(cl)
+                ix, wt = _arr(cn, 'Indexes'), _arr(cn, 'Weights')
+                if bone is None or ix is None or wt is None:
+                    continue
+                if cj is None:
+                    cj, cw = [[] for _ in range(len(verts))], [[] for _ in range(len(verts))]
+                    tm = _arr(cn, 'Transform')
+                    if tm is not None and len(tm) == 16:
+                        m = axes @ tm.reshape(4, 4).T @ geo
+                tl = _arr(cn, 'TransformLink')
+                if tl is not None and len(tl) == 16:
+                    sc.binds[bone] = tl.reshape(4, 4).T
+                if bone not in joints:
+                    joints.append(bone)
+                for i, wv in zip(ix.astype(np.int64), wt):
+                    if 0 <= i < len(verts) and wv > 0:
+                        cj[i].append(joints.index(bone))
+                        cw[i].append(float(wv))
+            skin_x = None
+            if cj is not None:
+                k = max(1, max(len(x) for x in cj))
+                J = np.array([x + [0] * (k - len(x)) for x in cj], dtype=np.int64)
+                W = np.array([x + [0.0] * (k - len(x)) for x in cw], dtype=np.float64)
+                J, W = top4(J, W)
+                skin_x = np.c_[J, W]
             starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
             for k in sorted(set(poly_mat.tolist())):
                 sel = np.nonzero(poly_mat == k)[0]
@@ -483,11 +552,14 @@ def read_fbx(path):
                 pos = verts[cp[corner_idx]]
                 mid_ = mats[k] if 0 <= k < len(mats) else None
                 mname = sc.materials[mid_].name if mid_ in sc.materials else ''
-                pp, inv, nn, uu, cc = _dedupe(pos, None, None if nrm is None else nrm[corner_idx],
-                                              None if uv is None else uv[corner_idx],
-                                              None if col is None else col[corner_idx])
+                pp, inv, nn, uu, cc, xx = _dedupe_x(pos, None if nrm is None else nrm[corner_idx],
+                                                    None if uv is None else uv[corner_idx],
+                                                    None if col is None else col[corner_idx],
+                                                    None if skin_x is None else skin_x[cp[corner_idx]])
                 mesh = Mesh(name if len(set(poly_mat.tolist())) == 1 else '%s_%d' % (name, k), pp, inv[tri], nn, uu,
                             cc, mname)
+                mesh.node = mid
+                _skin_mesh(mesh, joints, xx)
                 sc.meshes.append(mesh.transformed(m))
     sc.materials = {m.name: m for m in sc.materials.values()}
     return sc
@@ -591,29 +663,97 @@ def read_dae(path):
         vs = vs if vs is not None else vs_lib.find('visual_scene')
     axes = up_matrix(sc.up)
     placed = []
+    order, alias = [], {}                     # (1.13) node ids as the clone tool's reader names them (animimport)
+    names_src = {}
+    for s_ in root.iter('source'):
+        na = s_.find('Name_array')
+        if na is None:
+            na = s_.find('IDREF_array')
+        if na is not None:
+            names_src[s_.get('id')] = (na.text or '').split()
 
     def walk(el, mat_parent, depth):
         if depth > 256:
             return
         for n in el.findall('node'):
+            nid = n.get('id') or '%s#%d' % (n.get('name') or n.get('sid') or 'node', len(order))
+            order.append(nid)
+            for nm in (n.get('name'), n.get('sid'), n.get('id')):
+                if nm:
+                    alias.setdefault(nm, nid)
             m = mat_parent.copy()
             for c in n:
                 if c.tag in ('matrix', 'translate', 'rotate', 'scale', 'lookat'):
                     m = m @ AI._dae_element(c.tag, AI._floats(c.text)[None])[0]
             for ig in list(n.findall('instance_geometry')) + list(n.findall('instance_controller')):
                 url = (ig.get('url') or '').lstrip('#')
+                sk = None
                 if ig.tag == 'instance_controller':
                     ctl = next((c for c in root.iter('controller') if c.get('id') == url), None)
                     sk = ctl.find('skin') if ctl is not None else None
                     url = (sk.get('source') or '').lstrip('#') if sk is not None else ''
                 binds = {im.get('symbol'): (im.get('target') or '').lstrip('#') for im in ig.iter('instance_material')}
-                placed.append((url, m, binds, n.get('name') or n.get('id') or url))
+                placed.append((url, m, binds, n.get('name') or n.get('id') or url, nid, sk))
             walk(n, m, depth + 1)
     if vs is not None:
         walk(vs, np.eye(4), 0)
     else:
-        placed = [(gid, np.eye(4), {}, gid) for gid in geoms]
-    for gid, m, binds, nname in placed:
+        placed = [(gid, np.eye(4), {}, gid, None, None) for gid in geoms]
+
+    def skin_of(sk, nverts):
+        """(1.13) a <skin>: (joint node ids, [nverts, 8] 4 joint indexes + 4 weights, the bind shape matrix)"""
+        bsm = AI._floats(sk.findtext('bind_shape_matrix') or '1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1').reshape(4, 4)
+        jn, ib = None, None
+        for i in sk.findall('joints/input'):
+            src = (i.get('source') or '').lstrip('#')
+            if i.get('semantic') == 'JOINT':
+                jn = names_src.get(src)
+            elif i.get('semantic') == 'INV_BIND_MATRIX' and src in sources:
+                ib = sources[src].reshape(-1)
+        vw = sk.find('vertex_weights')
+        if not jn or vw is None:
+            return None
+        joints = [alias.get(nm) for nm in jn]
+        if ib is not None and len(ib) >= 16 * len(jn):
+            for j, nid in enumerate(joints):
+                if nid is not None:
+                    try:
+                        sc.binds.setdefault(nid, np.linalg.inv(ib[16 * j:16 * j + 16].reshape(4, 4)))
+                    except np.linalg.LinAlgError:
+                        pass
+        joff = woff = None
+        wsrc = None
+        ins = vw.findall('input')
+        for i in ins:
+            if i.get('semantic') == 'JOINT':
+                joff = int(i.get('offset', '0'))
+            elif i.get('semantic') == 'WEIGHT':
+                woff = int(i.get('offset', '0'))
+                wsrc = sources.get((i.get('source') or '').lstrip('#'))
+        if joff is None or woff is None or wsrc is None:
+            return None
+        wsrc = wsrc.reshape(-1)
+        stride = max(int(i.get('offset', '0')) for i in ins) + 1
+        vc = AI._floats(vw.findtext('vcount') or '').astype(np.int64)
+        v = AI._floats(vw.findtext('v') or '').astype(np.int64)
+        k = max(1, int(vc.max()) if len(vc) else 1)
+        J = np.zeros((nverts, k), np.int64)
+        W = np.zeros((nverts, k))
+        o = 0
+        for vi, c in enumerate(vc[:nverts]):
+            for q in range(c):
+                ji, wi = v[(o + q) * stride + joff], v[(o + q) * stride + woff]
+                if 0 <= ji < len(joints) and joints[ji] is not None:
+                    J[vi, q], W[vi, q] = ji, wsrc[wi]
+            o += c
+        J, W = top4(J, W)
+        keep = sorted({j for j in range(len(joints)) if joints[j] is not None})
+        if len(keep) != len(joints):           # joints the scene hasn't: dropped (their weight goes to the others)
+            remap = {j: k_ for k_, j in enumerate(keep)}
+            J = np.vectorize(lambda j: remap.get(int(j), 0))(J)
+            joints = [joints[j] for j in keep]
+        return joints, np.c_[J, W], bsm
+    for gid, m, binds, nname, nid, sk in placed:
         g = geoms.get(gid)
         if g is None or g.find('mesh') is None:
             continue
@@ -643,12 +783,18 @@ def read_dae(path):
             corners = pidx.reshape(-1, stride)
             pos = nrm = uv = col = None
             uv_set = None
+            skin_x, joints, mm = None, None, m
             for sem, src, off, st in inputs:
                 ix = corners[:, off]
                 if sem == 'VERTEX':
                     vi = vert_inputs.get(src, {'POSITION': src})
                     if vi.get('POSITION') in sources:
                         pos = sources[vi['POSITION']][ix][:, :3]
+                        if sk is not None:            # (1.13) skinned: at the bind shape, the joints' weights
+                            got = skin_of(sk, len(sources[vi['POSITION']]))
+                            if got is not None:
+                                joints, sx, mm = got
+                                skin_x = sx[ix]
                     if vi.get('NORMAL') in sources and nrm is None:
                         nrm = sources[vi['NORMAL']][ix][:, :3]
                     if vi.get('TEXCOORD') in sources and uv is None:
@@ -669,8 +815,11 @@ def read_dae(path):
             sym = prim.get('material') or ''
             mid = binds.get(sym, sym)
             mname = mats[mid].name if mid in mats else sym
-            pp, inv, nn, uu, cc = _dedupe(pos, None, nrm, uv, col)
-            sc.meshes.append(Mesh(nname, pp, inv[tri], nn, uu, cc, mname).transformed(axes @ m))
+            pp, inv, nn, uu, cc, xx = _dedupe_x(pos, nrm, uv, col, skin_x)
+            mesh = Mesh(nname, pp, inv[tri], nn, uu, cc, mname)
+            mesh.node = nid
+            _skin_mesh(mesh, joints, xx)
+            sc.meshes.append(mesh.transformed(axes @ mm))
     sc.materials = {m.name: m for m in mats.values()}
     return sc
 
@@ -776,6 +925,18 @@ def read_gltf(path):
     scene_i = doc.get('scene', 0)
     roots = doc['scenes'][scene_i]['nodes'] if doc.get('scenes') else list(range(len(nodes)))
 
+    skins = []                                  # (1.13) (joint node ids, their bind worlds) of each skin
+    for sk in doc.get('skins', []):
+        js = ['n%d' % j for j in sk.get('joints', [])]
+        ibm = accessor(sk['inverseBindMatrices']).reshape(-1, 4, 4).transpose(0, 2, 1) if \
+            'inverseBindMatrices' in sk else np.tile(np.eye(4), (len(js), 1, 1))
+        for j, mtx in zip(js, ibm):
+            try:
+                sc.binds.setdefault(j, np.linalg.inv(mtx))
+            except np.linalg.LinAlgError:
+                pass
+        skins.append(js)
+
     def walk(i, mp, depth):
         if depth > 256:
             return
@@ -783,6 +944,7 @@ def read_gltf(path):
         m = mp @ local(n)
         if 'mesh' in n:
             me = doc['meshes'][n['mesh']]
+            sk = skins[n['skin']] if isinstance(n.get('skin'), int) and n['skin'] < len(skins) else None
             for k, prim in enumerate(me.get('primitives', [])):
                 if prim.get('mode', 4) != 4:
                     continue
@@ -800,8 +962,14 @@ def read_gltf(path):
                 idx = accessor(prim['indices']).reshape(-1).astype(np.int64) if 'indices' in prim else \
                     np.arange(len(pos))
                 mname = mats[prim['material']].name if 'material' in prim and prim['material'] < len(mats) else ''
-                sc.meshes.append(Mesh('%s_%d' % (me.get('name') or n.get('name') or 'mesh', k), pos, idx, nrm, uv, col,
-                                      mname).transformed(m))
+                mesh = Mesh('%s_%d' % (me.get('name') or n.get('name') or 'mesh', k), pos, idx, nrm, uv, col, mname)
+                mesh.node = 'n%d' % i
+                if sk is not None and 'JOINTS_0' in at and 'WEIGHTS_0' in at:    # (1.13) skinned: no node transform
+                    J, W = top4(accessor(at['JOINTS_0']).astype(np.int64), accessor(at['WEIGHTS_0']))
+                    mesh.skin = (list(sk), J, W)
+                    sc.meshes.append(mesh)
+                    continue
+                sc.meshes.append(mesh.transformed(m))
         for c in n.get('children', []):
             walk(c, m, depth + 1)
     for r in roots:

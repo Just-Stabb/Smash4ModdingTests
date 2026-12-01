@@ -186,7 +186,10 @@ class PartModel:
             self.error = 'model.vbn: %s' % e
         self.anim = part.animation()
         self.place = None                       # (1.10) where its stage's code puts it (placement.apply)
+        self.instances = None                   # (1.13) frame -> [4x4 or None (hidden)]: copies its stage's code moves
         sp = getattr(part, 'stage_pose', None)
+        if sp and callable(sp.get('instances')):
+            self.instances = sp['instances']
         if sp and sp.get('matrix'):
             self.place = np.array(sp['matrix'], dtype=np.float64)
         if not part.files.get('model.nud'):
@@ -291,7 +294,25 @@ class PartModel:
         return v
 
     def bounds(self, frame=0):
-        """(min, max) of its vertices as drawn at the frame"""
+        """(min, max) of its vertices as drawn at the frame ((1.13) every copy its stage's code draws)"""
+        if getattr(self, 'instances', None) is not None:
+            lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+            ins, self.instances = self.instances, None
+            try:
+                l0, h0 = self.bounds(frame)
+                try:
+                    mats = [m for m in ins(int(frame)) if m is not None]
+                except Exception:   # noqa: BLE001
+                    mats = []
+                for m in mats:
+                    if not np.isfinite(l0).all():
+                        continue
+                    c = np.array([[x, y, z] for x in (l0[0], h0[0]) for y in (l0[1], h0[1]) for z in (l0[2], h0[2])])
+                    q = c @ np.asarray(m)[:3, :3].T + np.asarray(m)[:3, 3]
+                    lo, hi = np.minimum(lo, q.min(0)), np.maximum(hi, q.max(0))
+            finally:
+                self.instances = ins
+            return lo, hi
         mats = self.bone_matrices(frame)
         lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
         for b in self.batches:
@@ -304,6 +325,17 @@ class PartModel:
             if len(p):
                 lo, hi = np.minimum(lo, p.min(0)), np.maximum(hi, p.max(0))
         return lo, hi
+
+
+def instance_mats(pm, frame):
+    """(1.13) the matrices a part is drawn with at a frame: [None] (once, where it is), or one per copy its stage's code
+    moves (placement.py: 75m's lifts), [] when every copy is hidden"""
+    if pm is None or getattr(pm, 'instances', None) is None:
+        return [None]
+    try:
+        return [m for m in pm.instances(int(frame)) if m is not None]
+    except Exception:               # noqa: BLE001
+        return [None]
 
 
 def safe_inv(m):

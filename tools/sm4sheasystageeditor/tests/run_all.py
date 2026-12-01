@@ -1031,6 +1031,65 @@ def v112b_gui(work, data, shots):
     shutil.rmtree(sw, ignore_errors=True)
 
 
+def v113(work, data, bf, exe, s4c):
+    """(1.13) v113_checks.py under python -I (the user's stage folders): animated imports, the drawing settings, 75m,
+    attaching, several selected, turns saved, StageEdit's sets, the Omega texture ids"""
+    import render_checks as RC
+    wd = os.path.join(work, 'v113')
+    if os.path.exists(wd):
+        shutil.rmtree(wd)
+    os.makedirs(wd)
+    r = subprocess.run(RC.isolated(os.path.join(HERE, 'v113_checks.py'), [
+        wd, bf, data, exe or '', s4c or '', os.environ.get('SM4SHEASYSTAGEEDITOR_VANILLA_STAGES', '')]),
+        capture_output=True, text=True, timeout=3600, cwd=os.path.dirname(HERE))
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': got')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('AN-SE the 1.13 checks ran to their end under python -I (exit %d)%s' % (
+        r.returncode, '' if r.returncode == 0 else ': ' + r.stderr[-800:]), (r.returncode, len(lines) >= 20), (0, True))
+    shutil.rmtree(wd, ignore_errors=True)
+
+
+def v113_gui(work, data, shots):
+    """G5. (1.13) v113_gui_test.py under xvfb (python -I: the user's stage folders): an animated import through the
+    dialog, the clips in Properties, the outline, box selection, several selected dragged, attaching, the rotation
+    sphere, depth picking and Alt+click, the camera's reset, the drawing settings applied at once, 75m in the view"""
+    import render_checks as RC
+    from sm4sheasystageeditor import project as PJ
+    sw = os.path.join(work, 'v113_gui_work')
+    if os.path.exists(sw):
+        shutil.rmtree(sw)
+    os.makedirs(sw)
+    d2 = os.path.join(sw, 'data')
+    os.makedirs(os.path.join(d2, 'stage', 'melee'))
+    for n in ('param', 'ui'):
+        if os.path.exists(os.path.join(data, n)):
+            os.symlink(os.path.abspath(os.path.join(data, n)), os.path.join(d2, n))
+    for n in os.listdir(os.path.join(data, 'stage', 'melee')):
+        os.symlink(os.path.abspath(os.path.join(data, 'stage', 'melee', n)), os.path.join(d2, 'stage', 'melee', n))
+    van = os.environ.get('SM4SHEASYSTAGEEDITOR_VANILLA_STAGES', '')
+    if van and os.path.isdir(os.path.join(van, 'melee', 'XDonkey')) and \
+            not os.path.exists(os.path.join(d2, 'stage', 'melee', 'XDonkey')):
+        os.symlink(os.path.join(van, 'melee', 'XDonkey'), os.path.join(d2, 'stage', 'melee', 'XDonkey'))
+    project = os.path.join(sw, 'project')
+    PJ.new_project(project, d2, None)
+    cmd = RC.isolated(os.path.join(HERE, 'v113_gui_test.py'), [project, sw, shots or os.path.join(sw, 'shots')])
+    if shutil.which('xvfb-run'):
+        cmd = ['xvfb-run', '-a', '-s', '-screen 0 1920x1080x24'] + cmd
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=2400, env=dict(os.environ, HOME=sw))
+    except subprocess.TimeoutExpired as e:
+        r = subprocess.CompletedProcess(cmd, -1, (e.stdout or b'').decode('utf-8', 'replace') if isinstance(
+            e.stdout, bytes) else e.stdout or '', 'timed out')
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': ')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('G5 the window\'s 1.13 test ran to its end (exit %d)%s' % (r.returncode, '' if r.returncode == 0 else
+                                                                   ': ' + r.stderr[-800:]),
+          (r.returncode, len(lines) >= 15), (0, True))
+    shutil.rmtree(sw, ignore_errors=True)
+
+
 def smashville_checks():
     """X. (1.10) Smashville's guests where its code puts them: on the user's own Smashville folder
     ($SM4SHEASYSTAGEEDITOR_SMASHVILLE, or a folder named XVillage in $SM4SHEASYSTAGEEDITOR_RENDER_STAGES), run with
@@ -1105,6 +1164,8 @@ def main():
     v111_gui(work, data, vstages)                        # (1.11) G2. the Logic tab, layouts, labels, models, placing
     v112(work, data, bf, exe, shots)                     # (1.12) P2 / T2. paired gimmicks, the Miiverse template
     v112b_gui(work, data, shots)                         # (1.12) G4. imports seen, WASD, Q / E, points hidden
+    v113(work, data, bf, exe, s4c)                       # (1.13) AN / LY / XD / MG / MS / RT / SE
+    v113_gui(work, data, shots)                          # (1.13) G5. the window's 1.13
     import render_checks as RC                           # (1.7) Q. the game view
     RC.render_checks(check, work, stages, shots)
     if shots:

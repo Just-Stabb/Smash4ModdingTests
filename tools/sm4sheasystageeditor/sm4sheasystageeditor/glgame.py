@@ -10,6 +10,7 @@ import math
 
 import numpy as np
 
+from . import render as RD
 from . import shading as SH
 from . import stagefx as FX
 
@@ -375,11 +376,14 @@ class GameRenderer:
                 ls = lights.game_set(part.lightset or 0, frame, loop) if lights is not None else None
                 ls = ls or DEFAULT_SET
                 curves = self._curves(part)
-                for (vao, _vbo), (_v0, _b0, _i0, b) in zip(mine, objs):
+                for (vao, _vbo), (_v0, _b0, _i0, b), inst in [(a, o, i) for i in RD.instance_mats(pm, frame)
+                                                               for a, o in zip(mine, objs)]:
                     g, _uv, tex, vis = b.at(pf, pl)
                     if not vis:
                         continue
                     m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
+                    if inst is not None:                                 # (1.13) a copy its stage's code moves
+                        m = inst @ m
                     if b.skin is not None and mats and getattr(b, 'game_arr', None) is not None:     # (1.9) skinned
                         key = (pf, pl, pm.anim_key)
                         if b.game_skin != key:
@@ -465,7 +469,8 @@ class GameRenderer:
         put('g2', tuple(float(x) for x in gl3[1]))
         put('g3', tuple(float(x) for x in gl3[2]))
         put('alpha_ref', b.state.alpha_ref)
-        put('tint', (1.0, 0.85, 0.2, 0.35) if selected else (0.0, 0.0, 0.0, 0.0))
+        put('tint', tuple(getattr(self.base, 'select_tint', (0.5, 0.83, 1.0, 0.12))) if selected else
+            (0.0, 0.0, 0.0, 0.0))
         texs = [tex] + mat.textures[1:3] if mat.textures else [tex]
         refl = 0
         if mat.reflection:

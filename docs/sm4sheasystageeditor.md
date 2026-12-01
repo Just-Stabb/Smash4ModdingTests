@@ -1506,3 +1506,130 @@ neon, Omega skies, how dark Boxing Ring is, the stages' starting states.
   (off: shown); a selected one is still drawn. Tests: `tests/v112b_gui_test.py` (G4).
 - **Not in 1.12**: imported skeletons and animation clips as the part's .omo (Sm4shCloneTool 2.0's converter for stage
   parts): asked during 1.12, left for 1.13.
+
+
+## 1.13: animated imports, the selection, attaching, the rotation sphere, picking, 75m (on Sm4shCloneTool 2.10)
+
+No executable change (Sm4shCloneTool stays 2.10). Tests: `tests/v113_checks.py` (AN / LY / XD / MG / MS / RT / SE, python
+-I) and `tests/v113_gui_test.py` (G5, the window).
+
+### Which .omo the game plays (the generic stage)
+
+`0x0315A678` turns a model's path into `animation/<folder>` and gives it to `0x0315A46C`, which builds the folder's
+animation set (`0x031671C0` -> `0x031670CC`; the files: `0x03326EF4` walks the folder and hands every `.omo` (the string
+at `0x1019347C`) and `.pac` (`0x10193484`) file to `0x03326740`). Each file is keyed by the CRC-32 of its name up to the
+first `.` (`0x03326C90` cuts at the string `0x10193470`; the loop at `0x03326CD4`: start 0, the table `0x101992C0`, the
+result inverted, i.e. `zlib.crc32(stem, 0xFFFFFFFF)`) in an ordered tree (`0x03329720`: `cmplw`, unsigned). The model's
+player (`0x03158A70`) then plays motion **0** (`li r4, 0` at `0x03158AC4`, `bl 0x0330A590`), the tree's first entry
+(`0x033277E4`: begin(), then n successors). So a stage clone plays the .omo with the smallest key: of the 148 vanilla
+folders with several .omo, 101 play another one than 1.12 showed (Halberd's background: `dyr_Background_Loop`, not
+`dyr_Background_set`). `stage.Part.animation` and `animimport.game_choice` follow the game; the editor writes one .omo a
+part it animates (keys or clips), named after the folder.
+
+### Animated imports (`animimport.py`)
+
+- Reading: FBX and COLLADA through Sm4shCloneTool's converter's readers (`anim_import.load`: takes / clips, curves,
+  pivots, pre / post rotations, spans), glTF by `animimport.GltfScene` (TRS nodes, LINEAR / STEP / CUBICSPLINE samplers,
+  slerp) with the same node interface; `meshio` adds each mesh's node and its skin (FBX clusters: Indexes / Weights /
+  Transform / TransformLink; COLLADA `<skin>`: bind shape matrix, joints, inverse bind matrices, vertex weights; glTF
+  JOINTS_0 / WEIGHTS_0 and the skins' inverse bind matrices), the 4 heaviest weights a vertex.
+- The skeleton: bone 0 the part's root (rest: the import's turn and move with the file's up axis), then every node that
+  moves (animated in a clip, a skin's joint, a mesh on an animated node) and their parents, in the file's order; rest
+  locals from the file (a joint's bind pose where the file has one), positions times the import's scale (the bones' own
+  scale stays the file's: G = Imp x W x S(1 / s)).
+- A clip: sampled at 60 frames a second from its start to its end (the converter's convention), each bone's local from the
+  file, positions times the scale; the bones that leave their rest are written (the converter's "moved" rule) with the
+  converter's `.omo` writer (`anim_import._omo`, the editor's head: version 1 / 3, the game's node kinds:
+  `keyframes.game_readable` passes). The converter's matching step (a file onto a fighter's skeleton: 3 bones at least,
+  a fitted convention) has nothing to match: the skeleton is the file's. The test runs `anim_import.convert` on the same
+  file and skeleton: the same frames (worst 0.00013).
+- Loop / Once: the game loops every count - 1 frames; a clip whose last frame differs from its first gets its first frame
+  again (Loop); Once writes the clip as it is and the `_tag_ANM` point (z 1: Sm4shCloneTool 2.8 stops it at its end).
+- Meshes: skinned -> bind 4 (u8 ids and weights summing to 255, tangents for the rigged vertex layout), at the bind pose
+  in the model's space; on a moving node -> bind 8 on its bone (vertices in its space); others bind 0. The NUD header's
+  bone range is the whole skeleton.
+- Moving the part (`transform_rig`): a turn / move into the root bone's rest; an even scale k: every bone's position and
+  the clips' position constants times k (`scale_omo`: the 16-bit keys untouched, nothing re-quantized), the vertices on
+  bones times k, the still and skinned ones by the transform; an uneven scale refused. Its bound collisions are bound
+  again where the move puts them.
+- Collision from it (`Editor._rig_collision`): cut at rest bone by bone (a skinned triangle with its first corner's
+  heaviest bone), each outline bound to its bone and put under the part. `scene.bind` (1.13) stores the points un-turned by
+  a bone's rest turn / scale (the game applies it: `game_transform`), so they stay where they are drawn.
+- Kept with the project: `parts`' `clips` in sm4sheasystageeditor.json (each clip's Loop / Once .omo, base64).
+
+### The drawing settings (the user's report: "the layer doesn't move and isn't saved")
+
+The cause: Properties' Layer combo always showed "(keep its own)" after a change (the panel reset it), the light set /
+draw range / order / shadows fields waited for "Apply drawing settings", and 1.12's far-layer rule (`variants.far_parts`:
+draw range 2 / 5 and far by geometry) kept a stage's own near part on the stage's pass after it was moved to a background
+layer, so nothing changed on screen. The model.xmb was written and saved all along. 1.13: every field applies as it
+changes (one undo step each), the Layer shows the part's own, a part whose layer was set (`Part.layer_set`, kept with the
+project's notes as `layered`) is drawn on it.
+
+### The selection's outline, box selection, several selected, attaching
+
+- Outline (`gl.Renderer.outline`): the selected parts drawn into a mask (their whole silhouette), then a ring of the
+  outline colour within 3 pixels of it (4.5 in high contrast) and a dark rim 1.5 pixels beyond, over the picture, in both
+  views; selected collision lines, points, shapes and boxes in the same colour (`Theme.outline`).
+- Box selection (`Viewport.box_nodes`): screen-space; left to right wholly inside (every point of a collision / shape,
+  a model's 8 bounds corners), right to left touching (a point inside, an edge crossing; a model: any of its pixels in the
+  box, from the ID picture); collisions, spawns / respawns, item spawners, shapes and points shown, models not on a
+  background layer (draw range 0, 1, 3, 4) and not locked; Hide by group and the layout respected.
+- Several selected (`Editor.transform_nodes`): the top ones (what is under a selected one moves with it) moved by one
+  matrix; a drag of one of them previews the models and moves the 2D ones live, then is one undo step.
+- Attaching (`Editor.attach / detach`): the scene tree's parenting (1.3) under a model: "baked" on a still model,
+  "bound" on a part with a skeleton (a collision follows its bone in game, 1.4). Gimmick sections (damage shapes,
+  general shapes and points: ladders, springs, water, hazards' rectangles) attach the same way: moved / turned with the
+  model (`_carry`), deleted with it on request (`Editor.delete_part(with_attached=True)`: a spring's power point too),
+  written where they are (the build takes the collision file as it is). Take parts' paired gimmicks are put under their
+  copied model (`copy_parts`). Sm4shCloneTool 2.10's gimmicks are made once at the stage's start from their rectangles
+  (stage_gimmicks.py: ladders, springs, water read once; no joint link): a gimmick on an animated model stays at the
+  place it is written (the model's rest place in the editor), as the scene status says.
+
+### The rotation sphere
+
+Rings about the world axes at 1.25 x the gizmo's length (outside the arrows' tips, as 1.11's ring), sampled in 64 points; a point faces the camera when (p - c) .
+(eye - c) >= 0 (front half: drawn bright, pickable). A ring's drag: the screen angle about the centre, signed by whether
+the axis points at the camera (seen side on: the drag along the screen); the outer ring: about the axis toward the camera;
+inside: free (axis = camera up x dx + camera right x dy, 0.5 degree a pixel). The turn is about the selection's middle,
+`Rodrigues` (right-handed: +X tips the top toward the viewer, +Y turns +x away, +Z counter-clockwise), baked into the
+vertices as every editor turn (the stage's files hold no part transform: model.xmb has none). Attached 2D things take the
+turn's planar part (`scene.planar`: its even scale, its twist about z, where the middle goes): a tip about x / y leaves
+their shape (collision is 2D in game).
+
+### Picking (the user's report: "a model on a farther layer can't be clicked")
+
+The cause: `Renderer.pick` drew every part in one depth pass while the view draws the far layer first and clears the
+depth before the stage, and alpha-tested see-through materials at 0.02: where a far layer's geometry is nearer the camera
+than the stage's (Battlefield's sky dome under its platform) or a nearly transparent glow covers a model, the click took
+it. 1.13's pick draws an ID picture the way the view draws (`Renderer.id_image`: the far layer, depth cleared, the stage;
+blended materials only where alpha >= 0.1, additive glows and hidden / faded meshes never). Alt+click: the pick again
+with what was found left out.
+
+### Parts a stage's code places or moves (75m first)
+
+75m (`placement.xdonkey`, read in v288): the ladders at their records (1.12's `pairs.XDONKEY_LADDERS`, now applied to the
+stage's own models); Donkey Kong at the stage table's `+0x12A8` (-91.5, 152, -9) (filled at `0x02569104`, the object
+`0x0256EDB8` for model id 7 of the table `0x102FBDF8`, placed with vtable `+0xCC` at `0x02569A30`); the six lifts
+`StageXDonkeyAshibaA`-`F` (`0x02569668` -> `0x0256FF9C`, class `0x0256FE60`, vtable `0x1006F8CC`): rails `+0x12C0` /
+`+0x12D8` (x -91.507 / -11.507, y 147.5 to -4), phases 1, 1/3, 2/3, -1/3, -2/3, -1 (`0x1006E7B8`-`7CC`), speed the params'
+`+0x1180` (the stdat's 17th value, 0.3; the code's default 0.2 at `0x1006E6D8`); each frame (`0x0256FFFC`): placed on the
+first, then climbing (phase > 0) or going down at speed x the frame rate, past its rail's end hidden and put back at the
+other end for a timer of 1.0 (`0x1006F8C0`) before it shows again: a period of 506 frames, simulated in float32
+(`placement.XDonkeyLifts`) and drawn as six copies of the elevator model (`render.instance_mats`). Not traced: the fire
+(its waypoints at `+0x13F8`), the score digits (`+0x12F0`), the 800: hidden. A model at a stage's origin (its middle on x = 0, its
+foot or its middle on y = 0, smaller than 80, no collision point inside it, no collision bound to it; an animated one
+whose own animation doesn't carry its middle more than 40 away: 1.12 took any change of its bounds for a flight, so 75m's
+flickering fire stayed) is placed by its stage's code: hidden by default with a note (`variants.at_origin`; still models
+only on the melee forms: the Omega forms and the other modes keep their geometry there), View > Show > Show code-placed parts at their origin shows them. Only on the vanilla stage (a stage
+clone runs the generic stage, which draws them where their files put them). Not done (1.14): the other stages' code-moved
+parts (the plan: run each stage's update in unicorn on the v288 code with a small engine fake, recording the parts'
+joints a frame).
+
+### The audit's leftovers
+
+The game's own folders share texture ids between different pictures (Omega forms, Halberd, Pirate Ship, Galaxy, the
+online training room): each folder's models take theirs from their own model.nut, so the check now only flags a copied
+or imported part's. The general shapes' and points' labels have their own toggle (View > Show > Labels: general shapes
+and points). other/StageEdit (the stage builder): its sets `s01`-`s05` (each `sNN/model/`, with the shared `common/`)
+are parts one set at a time (View > Layout), every file of every set written back.

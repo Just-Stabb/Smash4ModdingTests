@@ -21,6 +21,13 @@ from .. import scene as SC
 PICK_PX = 9
 
 
+def _cross(a, b, c, d):
+    """(1.13) whether segment ab crosses segment cd"""
+    def o(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    return o(a, b, c) * o(a, b, d) <= 0 and o(c, d, a) * o(c, d, b) <= 0
+
+
 class Overlay(QWidget):
     """the 2D layer over the GL view (a child widget: Qt composes it over the GL picture, and the GL state is left
     alone)"""
@@ -83,8 +90,12 @@ class Viewport(QOpenGLWidget):
         self.grid = None                  # (1.3) the grid: {'show', 'step', 'major'} (the window sets it)
         self.show = dict(models=True, backgrounds=True, collision=True, points=True, boxes=True, items=True,
                          normals=True, labels=True, gimmicks=True, labels_boxes=True, labels_items=True,
-                         labels_collision=True, labels_gimmicks=True)
+                         labels_collision=True, labels_gimmicks=True, labels_shapes=True)
         self.hover = None                 # (1.10) the object under the mouse (its label shown with labels off)
+        self.box = None                   # (1.13) the box selection being drawn (x0, y0, x1, y1)
+        self.gizmo_hover = None           # (1.13) the gizmo handle under the mouse
+        self.gizmo_angle = None           # (1.13) the turn shown while a ring is dragged
+        self.outlined = []                # (1.13) the models outlined in the last picture
         self.hidden_parts = set()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -176,10 +187,17 @@ class Viewport(QOpenGLWidget):
             self.cam.far_layers = self.show['backgrounds']
             visible = self.visible_parts() if self.show['models'] else set()
             sel = [SC.key(n) for n in self.ed.selected_nodes() if SC.kind(n) == 'part']
+            self.renderer.select_tint = self.theme.outline_rgba(0.12)
             draw = self.game_renderer().draw if self.game_view else self.renderer.draw     # (1.7) glgame.py
             draw(self.ed.doc, self.cam, int(w * dpr), int(h * dpr), int(self.frame), visible,
                  self.show['backgrounds'], sel, self.preview, clear=self.theme.c['viewport'], fbo=fbo,
                  lights=self.lights if self.stage_lighting else None, loop=self.loop)
+            out = [n for n in sel if n in visible]
+            if out:                                  # (1.13) the selected models' outline
+                self.renderer.outline(self.ed.doc, self.cam, int(w * dpr), int(h * dpr), out, int(self.frame),
+                                      self.theme.outline_rgba(), self.theme.outline_px() * dpr, fbo, self.loop,
+                                      self.preview)
+            self.outlined = out
             self.gl_error = None
         except Exception as e:      # noqa: BLE001
             self.gl_error = str(e)
@@ -412,6 +430,14 @@ class Viewport(QOpenGLWidget):
         self._flush_labels(p, w, h)
         if self.mode == 'models':
             self._paint_gizmo(p)
+        b = getattr(self, 'box', None)
+        if b is not None:                            # (1.13) the box: solid = wholly inside, dashed = touching
+            x0, y0, x1, y1 = b
+            c = QColor(self.theme.color('select'))
+            p.setPen(QPen(c, self.theme.line_width(1.5), Qt.SolidLine if x1 >= x0 else Qt.DashLine))
+            c.setAlpha(40)
+            p.setBrush(c)
+            p.drawRect(QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)))
         self._paint_hud(p, w, h)
 
     def grid_lines(self):
@@ -542,8 +568,8 @@ class Viewport(QOpenGLWidget):
                   'draw': 'Draw %s: click to add points, Enter to finish, Esc to cancel'
                           % ('drop-through platform' if self.draw_kind == 'drop' else 'solid collision'),
                   'move': 'Move: drag a part (Shift: in depth) or a collision line',
-                  'models': 'Models: click a model, drag its gizmo (arrows: X / Y / Z, square: XY, ring: turn, '
-                            'box: scale)',
+                  'models': 'Models: drag the arrows (X / Y / Z), the square (XY), a ring of the sphere (turn about '
+                            'X / Y / Z), the outer ring (about the view), inside it (free), the box (scale)',
                   'place': 'Place: click where %s go%s (Esc: cancel)' % (getattr(self, 'place_what', 'they'),
                                                                         ' (snapped)' if self.ed and self.ed.snap
                                                                         else '')}[self.mode]]
@@ -584,10 +610,18 @@ class Viewport(QOpenGLWidget):
     GIZMO_PX = 70.0
 
     def gizmo_center(self):
-        """the selected part's middle as drawn now (world x, y, z), or None"""
+        """the selected part's middle as drawn now (world x, y, z), or None; (1.13) several selected with a model
+        among them: their shared middle"""
         sel = self.ed.sel if self.ed else None
         if not sel or sel[0] != 'part' or self.renderer is None:
             return None
+        nodes = self.ed.selected_nodes()
+        if len(self.ed.top_nodes(nodes)) > 1:
+            key = ('multi', tuple(nodes), int(self.frame), len(self.ed.undo_stack), len(self.ed.redo_stack))
+            if getattr(self, '_gz_key', None) != key:
+                c = self.ed.selection_centre(nodes)
+                self._gz_key, self._gz_c = key, (float(c[0]), float(c[1]), float(c[2]))
+            return self._gz_c
         pm = self.renderer.model(sel[1])
         if pm is None:
             return None
@@ -603,9 +637,20 @@ class Viewport(QOpenGLWidget):
         q, front = self.cam.project(a, self.width(), self.height())
         return [QPointF(float(x), float(y)) for x, y in q], front
 
+    RING_AXES = {'rx': (1.0, 0.0, 0.0), 'ry': (0.0, 1.0, 0.0), 'rz': (0.0, 0.0, 1.0)}
+
+    def _toward(self, c):
+        """the unit vector from the gizmo's middle toward the camera"""
+        if self.cam.side:
+            return np.array([0.0, 0.0, 1.0])
+        v = self.cam.eye() - np.asarray(c, dtype=np.float64)
+        return v / (np.linalg.norm(v) or 1.0)
+
     def gizmo_handles(self):
-        """{handle: screen points}: 'x' / 'y' / 'z' an arrow (centre, tip), 'xy' a square, 'rot' a ring, 'scale' a box;
-        their world length (GIZMO_PX on the screen)"""
+        """{handle: screen points}: 'x' / 'y' / 'z' an arrow (centre, tip), 'xy' a square, 'scale' a box; (1.13) the
+        rotation sphere: 'rx' / 'ry' / 'rz' a ring about each axis ([points], [front]), 'ball' its outline
+        (centre, radius: drag inside it to turn freely), 'view' the outer ring (a turn about the view axis); their
+        world length (GIZMO_PX on the screen)"""
         c = self.gizmo_center()
         if c is None:
             return {}, 0.0
@@ -623,9 +668,33 @@ class Viewport(QOpenGLWidget):
         s = L * 0.3
         (sq,), _f = self._proj3([(c[0] + s, c[1] + s, c[2])])
         out['xy'] = (q0, sq)
-        out['rot'] = (q0, self.GIZMO_PX * 1.25)
         (bx,), _f = self._proj3([(c[0] - L * 0.7, c[1] - L * 0.7, c[2])])
         out['scale'] = (q0, bx)
+        R = L * 1.25                                  # (1.13) the rotation sphere (outside the arrows' tips, as 1.11's ring)
+        cc = np.asarray(c, dtype=np.float64)
+        tw = self._toward(cc)
+        t = np.linspace(0.0, 2 * math.pi, 65)
+        for k, ax in self.RING_AXES.items():
+            if self.cam.side and k != 'rz':           # the side view: turns about the view axis only
+                continue
+            a = np.asarray(ax)
+            u = np.cross(a, [0.0, 1.0, 0.0] if abs(a[1]) < 0.9 else [1.0, 0.0, 0.0])
+            u /= np.linalg.norm(u)
+            v = np.cross(a, u)
+            ring = cc + R * (np.cos(t)[:, None] * u + np.sin(t)[:, None] * v)
+            qs, fr = self._proj3(ring)
+            facing = ((ring - cc) @ tw) >= -1e-9
+            out[k] = (qs, fr & facing)
+        if self.cam.side:
+            rpx = R * per
+        else:
+            right = self.cam.view()[0, :3]
+            (qr,), _f = self._proj3([cc + R * right])
+            rpx = math.hypot(qr.x() - q0.x(), qr.y() - q0.y())
+        out['ball'] = (q0, rpx)
+        out['rot'] = (q0, rpx)                        # (1.11's name: the turn in the view's plane, the Z ring's circle)
+        if not self.cam.side:
+            out['view'] = (q0, rpx * 1.25)                # outside the sphere
         return out, L
 
     def gizmo_hit(self, x, y):
@@ -643,16 +712,45 @@ class Viewport(QOpenGLWidget):
                 best = (d, k)
         if best is not None:
             return best[1]
-        c, r = hs.get('rot', (None, 0))
-        if c is not None and abs(math.hypot(x - c.x(), y - c.y()) - r) < 6:
-            return 'rot'
+        for k in ('rx', 'ry', 'rz'):                   # (1.13) a ring's front half
+            if k not in hs:
+                continue
+            qs, fr = hs[k]
+            for i in range(len(qs) - 1):
+                if not (fr[i] and fr[i + 1]):
+                    continue
+                _q, d, _t = C.nearest_on_segment((x, y), (qs[i].x(), qs[i].y()), (qs[i + 1].x(), qs[i + 1].y()))
+                if d < 7 and (best is None or d < best[0]):
+                    best = (d, k)
+        if best is not None:
+            return best[1]
+        if 'view' in hs:
+            c, r = hs['view']
+            if abs(math.hypot(x - c.x(), y - c.y()) - r) < 6:
+                return 'view'
+        c, r = hs.get('ball', (None, 0))
+        if c is not None and math.hypot(x - c.x(), y - c.y()) < r:
+            return 'ball'
         return None
 
-    def gizmo_matrix(self, d, wp, x, y):
-        """the transform the drag d gives: a move along an axis / the XY plane (snapped), a turn about z, a scale"""
+    @staticmethod
+    def _axis_turn(axis, deg):
+        a = np.asarray(axis, dtype=np.float64)
+        a = a / (np.linalg.norm(a) or 1.0)
+        t = math.radians(deg)
+        k = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+        m = np.eye(4)
+        m[:3, :3] = np.eye(3) + math.sin(t) * k + (1 - math.cos(t)) * (k @ k)
+        return m
+
+    def gizmo_matrix(self, d, wp, x, y, shift=False):
+        """the transform the drag d gives: a move along an axis / the XY plane (snapped), (1.13) a turn about the ring's
+        axis, about the view axis (the outer ring) or free (inside the sphere), Shift: 15 degree steps (else 5 with
+        snapping on), a scale"""
         g, start, (sx, sy), c = d[1], d[3], d[4], d[5] or (0.0, 0.0, 0.0)
         ed = self.ed
         m = np.eye(4)
+        self.gizmo_angle = None
         if g in ('x', 'y', 'xy'):
             tx, ty = wp[0] - start[0], wp[1] - start[1]
             if ed.snap:
@@ -670,15 +768,37 @@ class Viewport(QOpenGLWidget):
             m[2, 3] = tz
         else:
             (q0,), _f = self._proj3([c])
-            if g == 'rot':
+            cc = np.asarray(c, dtype=np.float64)
+            step = 15.0 if shift else 5.0 if ed.snap else 0.0
+            if g in ('rx', 'ry', 'rz', 'view', 'rot'):
                 a0 = math.atan2(-(sy - q0.y()), sx - q0.x())
                 a1 = math.atan2(-(y - q0.y()), x - q0.x())
-                ang = math.degrees(a1 - a0)
-                if ed.snap:
-                    ang = round(ang / 5.0) * 5.0
-                r = math.radians(ang)
-                k = np.eye(4)
-                k[0, 0], k[0, 1], k[1, 0], k[1, 1] = math.cos(r), -math.sin(r), math.sin(r), math.cos(r)
+                ang = math.degrees(math.atan2(math.sin(a1 - a0), math.cos(a1 - a0)))
+                tw = self._toward(cc)
+                axis = tw if g == 'view' else np.asarray(self.RING_AXES.get(g, (0.0, 0.0, 1.0)))
+                dt = float(axis @ tw)
+                if g != 'view' and abs(dt) < 0.2:      # a ring seen side on: the drag along the screen
+                    ang = ((x - sx) - (y - sy)) * 0.5
+                elif dt < 0:
+                    ang = -ang
+                if step:
+                    ang = round(ang / step) * step
+                k = self._axis_turn(axis, ang)
+                self.gizmo_angle = ('%s %+.0f°' % ({'rx': 'X', 'ry': 'Y', 'rz': 'Z', 'view': 'view',
+                                                          'rot': 'Z'}[g], ang))
+            elif g == 'ball':
+                dx, dy = x - sx, y - sy
+                n = math.hypot(dx, dy)
+                vm = self.cam.view()
+                right, up = vm[0, :3], vm[1, :3]
+                axis = up * dx + right * dy
+                ang = n * 0.5
+                if step:
+                    ang = round(ang / step) * step
+                k = self._axis_turn(axis if n > 1e-9 else (0.0, 0.0, 1.0), ang)
+                from .. import animimport as AN
+                e = [math.degrees(v) for v in AN.euler_of(k[:3, :3])]
+                self.gizmo_angle = 'free: X %+.0f° Y %+.0f° Z %+.0f°' % tuple(e)
             else:
                 d0 = math.hypot(sx - q0.x(), sy - q0.y()) or 1.0
                 f = max(0.05, math.hypot(x - q0.x(), y - q0.y()) / d0)
@@ -695,29 +815,59 @@ class Viewport(QOpenGLWidget):
         hs, _L = self.gizmo_handles()
         if not hs:
             return
+        th = self.theme
         cols = {'x': QColor(230, 70, 70), 'y': QColor(80, 200, 90), 'z': QColor(80, 140, 240)}
+        hov = getattr(self, 'gizmo_hover', None)
+        d = self.drag if self.drag and self.drag[0] == 'gizmo' else None
+        active = d[1] if d else hov
+        # (1.13) the sphere: its outline, then each ring, its back half dimmed and thin, the one under the mouse bright
+        q0, rpx = hs['ball']
+        c = QColor(th.color('text'))
+        c.setAlpha(110 if active == 'ball' else 50)
+        p.setPen(QPen(c, 1.2 * th.scale))
+        p.setBrush(QColor(255, 255, 255, 18 if active == 'ball' else 0))
+        p.drawEllipse(q0, rpx, rpx)
+        if 'view' in hs:
+            c0, r = hs['view']
+            p.setPen(QPen(QColor(235, 235, 235, 230 if active == 'view' else 140),
+                          (3.0 if active == 'view' else 1.6) * th.scale))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(c0, r, r)
+        for k, ck in (('rx', 'x'), ('ry', 'y'), ('rz', 'z')):
+            if k not in hs:
+                continue
+            qs, fr = hs[k]
+            on = active == k
+            for i in range(len(qs) - 1):
+                col = QColor(cols[ck])
+                if on:
+                    col = col.lighter(140)
+                fa = fr[i] and fr[i + 1]
+                col.setAlpha(255 if fa else 60)
+                p.setPen(QPen(col, ((4.0 if on else 2.6) if fa else 1.2) * th.scale, Qt.SolidLine, Qt.RoundCap))
+                p.drawLine(qs[i], qs[i + 1])
         for k in ('x', 'y', 'z'):
             if k not in hs:
                 continue
             a, b = hs[k]
-            p.setPen(QPen(cols[k], 3 * self.theme.scale))
+            p.setPen(QPen(cols[k], 3 * th.scale))
             p.drawLine(a, b)
             p.setBrush(cols[k])
-            p.drawEllipse(b, 6 * self.theme.scale, 6 * self.theme.scale)
+            p.drawEllipse(b, 6 * th.scale, 6 * th.scale)
         a, sq = hs['xy']
         p.setPen(QPen(QColor(240, 200, 60), 2))
         c = QColor(240, 200, 60)
         c.setAlpha(80)
         p.setBrush(c)
         p.drawRect(QRectF(min(a.x(), sq.x()), min(a.y(), sq.y()), abs(sq.x() - a.x()), abs(sq.y() - a.y())))
-        q0, r = hs['rot']
-        p.setPen(QPen(QColor(200, 200, 200), 2, Qt.DashLine))
-        p.setBrush(Qt.NoBrush)
-        p.drawEllipse(q0, r, r)
         _a, bx = hs['scale']
         p.setPen(QPen(QColor(220, 220, 220), 2))
         p.setBrush(QColor(220, 220, 220))
         p.drawRect(QRectF(bx.x() - 5, bx.y() - 5, 10, 10))
+        txt = getattr(self, 'gizmo_angle', None) if d else None
+        if txt:                                       # (1.13) the angle while turning
+            cur = getattr(self, '_last', (q0.x(), q0.y()))
+            self._draw_label(p, self._label_box(p, QPointF(cur[0], cur[1]), txt, 14, -10), txt, 'text')
 
     def _paint_hazard_view(self, p):
         """(1.11) the hazards' hit / hurt shapes and paths from the stage's code (hazardview.py), each kind its group"""
@@ -872,7 +1022,9 @@ class Viewport(QOpenGLWidget):
                     for q, f in zip(hq, hf):
                         if f:
                             p.drawRect(QRectF(q.x() - 3.5, q.y() - 3.5, 7, 7))
-                self._label(p, qs[0], GM.label(k, e), key, 'gimmicks', on or self._hovered((k, i)))
+                # (1.13) a general shape / point's label (a stage's own code's areas, paths, points) has its own toggle
+                cat = 'shapes' if k in ('shape', 'gpt') and not GM.hazard(k, e) and key != 'live' else 'gimmicks'
+                self._label(p, qs[0], GM.label(k, e), key, cat, on or self._hovered((k, i)))
 
     # ------------------------------------------------------------ hit testing
     def hit(self, x, y):
@@ -971,6 +1123,167 @@ class Viewport(QOpenGLWidget):
             self.doneCurrent()
         return name
 
+    # ------------------------------------------------------------ (1.13) the camera's first view
+    def reset_camera(self):
+        """the camera as the stage opened: the default angle and distance, framed on the play area (frame_all, the
+        selection ignored); the side view's pan and zoom too"""
+        d = G.Camera()
+        self.cam.yaw, self.cam.pitch, self.cam.dist, self.cam.half_h = d.yaw, d.pitch, d.dist, d.half_h
+        self.cam.target = d.target.copy()
+        self.frame_all()
+
+    # ------------------------------------------------------------ (1.13) box selection
+    def box_nodes(self, x0, y0, x1, y1):
+        """the scene ids a box selects (drawn left to right: wholly inside it; right to left: touching it): the
+        collisions, spawns, item spawners, shapes and points shown, and the models on the stage's own layers (draw
+        range 0 / 1 and the near ranges: not the background layers); never what is hidden (Scene tree, Hide by group,
+        the layout shown) or locked"""
+        doc = self.ed.doc
+        inside = x1 >= x0
+        r = QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
+        gh = GRP.hidden(doc)
+        out = []
+
+        def take(nid, qs, segs=True):
+            if not qs:
+                return
+            pts = [(q.x(), q.y()) for q in qs]
+            if inside:
+                if all(r.contains(QPointF(*p)) for p in pts):
+                    out.append(nid)
+                return
+            if any(r.contains(QPointF(*p)) for p in pts):
+                out.append(nid)
+                return
+            if segs and len(pts) > 1:
+                edges = [(QPointF(r.left(), r.top()), QPointF(r.right(), r.top())),
+                         (QPointF(r.right(), r.top()), QPointF(r.right(), r.bottom())),
+                         (QPointF(r.right(), r.bottom()), QPointF(r.left(), r.bottom())),
+                         (QPointF(r.left(), r.bottom()), QPointF(r.left(), r.top()))]
+                for a, b in zip(pts, pts[1:]):
+                    for e0, e1 in edges:
+                        if _cross(a, b, (e0.x(), e0.y()), (e1.x(), e1.y())):
+                            out.append(nid)
+                            return
+        lv = doc.lvd
+        if self.show['collision']:
+            for c in lv.collisions:
+                if self._col_shown(c, True):
+                    qs, fr = self.CP(c)
+                    if fr.all():
+                        take('col:' + c.name, qs)
+        if self.show['points']:
+            for kind, items in (('spawn', lv.spawns), ('respawn', lv.respawns)):
+                if self.group_off(kind + 's'):
+                    continue
+                for k, pt in enumerate(items):
+                    if self._shown('%s:%d' % (kind, k), True):
+                        qs, fr = self.P([(pt.x, pt.y)])
+                        if fr.all():
+                            take('%s:%d' % (kind, k), qs)
+        if self.show['items'] and 'items' not in gh:
+            for k, it in enumerate(lv.items):
+                if self._shown('item:%d' % k, True):
+                    qs, fr = self.P([p for sec in it.sections for p in sec.points])
+                    if len(qs) and fr.all():
+                        take('item:%d' % k, qs)
+        if self.show.get('gimmicks', True):
+            for k in SC.GIMMICK_KINDS:
+                for i, e in enumerate(SC._items(doc, k)):
+                    if not self._shown('%s:%d' % (k, i), True) or GM.settings_point(k, e) or \
+                            GRP.gimmick_group(k, e) in gh:
+                        continue
+                    pts, _c = GM.outline(k, e)
+                    qs, fr = self.P(pts)
+                    if fr.all():
+                        take('%s:%d' % (k, i), qs)
+        if self.show['models'] and self.renderer is not None:
+            vis = {n for n in self.visible_parts() if not doc.parts[n].is_background and
+                   not self.ed.node_locked('part:' + n)}
+            touched = set()
+            if not inside and r.width() >= 1 and r.height() >= 1:
+                dpr = self.devicePixelRatioF()
+                W, H = int(self.width() * dpr), int(self.height() * dpr)
+                vx, vy = int(r.left() * dpr), int((self.height() - r.bottom()) * dpr)
+                vw, vh = max(1, int(r.width() * dpr)), max(1, int(r.height() * dpr))
+                vx, vy = max(0, min(W - 1, vx)), max(0, min(H - 1, vy))
+                vw, vh = max(1, min(W - vx, vw)), max(1, min(H - vy, vh))
+                self.makeCurrent()
+                try:
+                    ids = self.renderer.id_image(doc, self.cam, W, H, int(self.frame), vis, self.show['backgrounds'],
+                                                 (), self.loop, (vx, vy, vw, vh))
+                finally:
+                    self.doneCurrent()
+                names = list(doc.parts)
+                touched = {names[i - 1] for i in np.unique(ids) if 0 < i <= len(names)}
+            for n in doc.parts:
+                if n not in vis:
+                    continue
+                if not inside:
+                    if n in touched:
+                        out.append('part:' + n)
+                    continue
+                pm = self.renderer.model(n)
+                if pm is None:
+                    continue
+                lo, hi = pm.bounds(int(self.frame))
+                if not np.isfinite(lo).all():
+                    continue
+                qs, fr = self._proj3([(a, b, c) for a in (lo[0], hi[0]) for b in (lo[1], hi[1]) for c in (lo[2], hi[2])])
+                if fr.all():
+                    take('part:' + n, qs, False)
+        return out
+
+    def apply_box(self, nodes, how):
+        """the box's nodes selected (how: 'set', Shift 'add', Ctrl 'remove')"""
+        have = self.ed.selected_nodes()
+        if how == 'set':
+            new = list(nodes)
+        elif how == 'add':
+            new = have + [n for n in nodes if n not in have]
+        else:
+            new = [n for n in have if n not in set(nodes)]
+        first = SC.sel_of(self.ed.doc, new[0]) if new else None
+        self.ed.select(first, new[1:])
+        self.picked.emit()
+        self.win.log('box selection: %d object(s) %s (%d selected)' % (
+            len(nodes), {'set': 'selected', 'add': 'added', 'remove': 'taken out'}[how], len(new)))
+
+    # ------------------------------------------------------------ (1.13) what is behind (Alt+click)
+    def parts_under(self, x, y, limit=12):
+        """the models under pixel (x, y), front to back, as drawn (each one's pick with those in front left out)"""
+        out = []
+        if self.renderer is None or not self.show['models']:
+            return out
+        self.makeCurrent()
+        dpr = self.devicePixelRatioF()
+        try:
+            visible = {n for n in self.visible_parts() if not self.ed.node_locked('part:' + n)}
+            while len(out) < limit:
+                n = self.renderer.pick(self.ed.doc, self.cam, int(self.width() * dpr), int(self.height() * dpr),
+                                       x * dpr, y * dpr, int(self.frame), visible, self.show['backgrounds'],
+                                       exclude=set(out), loop=self.loop)
+                if n is None:
+                    break
+                out.append(n)
+        finally:
+            self.doneCurrent()
+        return out
+
+    def cycle_pick(self, x, y):
+        """Alt+click: the next model behind the selected one at that pixel (the front one after the last)"""
+        under = self.parts_under(x, y)
+        if not under:
+            self.ed.select(None)
+            self.picked.emit()
+            return None
+        cur = self.ed.sel[1] if self.ed.sel and self.ed.sel[0] == 'part' else None
+        nxt = under[(under.index(cur) + 1) % len(under)] if cur in under else under[0]
+        self.ed.select(('part', nxt))
+        self.picked.emit()
+        self.win.log('under the cursor, front to back: %s; selected %s' % (', '.join(under), nxt))
+        return nxt
+
     # ------------------------------------------------------------ mouse
     def plane(self, x, y):
         return self.cam.plane_point(x, y, self.width(), self.height())
@@ -981,7 +1294,10 @@ class Viewport(QOpenGLWidget):
         self._last = (x, y)
         if e.button() in (Qt.RightButton, Qt.MiddleButton) or (e.button() == Qt.LeftButton and
                                                                  e.modifiers() & Qt.AltModifier):
-            self.drag = ('camera', e.button(), bool(e.modifiers() & Qt.ShiftModifier))
+            # (1.13) Alt+click (no drag): the next model behind; a right click (no drag): the menu
+            self.drag = ('camera', e.button(), bool(e.modifiers() & Qt.ShiftModifier), (x, y),
+                         bool(e.modifiers() & Qt.AltModifier))
+            self._cam_moved = 0.0
             return
         if e.button() != Qt.LeftButton or self.ed is None or self.ed.doc is None:
             return
@@ -999,6 +1315,7 @@ class Viewport(QOpenGLWidget):
             g = self.gizmo_hit(x, y)
             if g is not None and wp is not None:
                 self.drag = ('gizmo', g, self.ed.sel[1], wp, (x, y), self.gizmo_center())
+                self.gizmo_angle = None
                 return
             name = self.pick_part(x, y)
             self.ed.select(('part', name) if name else None)
@@ -1039,12 +1356,40 @@ class Viewport(QOpenGLWidget):
                 self.drag = ('part', name, wp, (x, y), bool(e.modifiers() & Qt.ShiftModifier))
             return
         h = self.hit(x, y)
+        mods = e.modifiers()
+        name0 = self.pick_part(x, y) if h is None else None
+        if h is None and (name0 is None or self.ed.doc.parts[name0].is_background):
+            # (1.13) empty space (or only a background layer under it): a drag draws a box; a click alone picks what is
+            # there (a background model) or nothing
+            self.drag = ('box', (x, y), 'add' if mods & Qt.ShiftModifier else 'remove' if mods & Qt.ControlModifier
+                         else 'set', name0)
+            self.box = None
+            return
+        got0 = h if h is not None else ('part', name0)
+        if got0[0] in ('camera', 'blast', 'item') or got0[0] in SC.GIMMICK_KINDS:
+            got0 = got0[:2]
+        nid0 = SC.node_of(self.ed.doc, got0)
+        have0 = self.ed.selected_nodes()
+        if not mods & (Qt.ControlModifier | Qt.ShiftModifier) and nid0 in have0 and \
+                len(self.ed.top_nodes(have0)) > 1 and wp is not None:
+            # (1.13) a drag on one of several selected: the whole selection moves (one undo step)
+            self.ed.begin()
+            self.drag = ('multi', wp, (0.0, 0.0), list(have0))
+            return
+        if mods & Qt.ShiftModifier and nid0 is not None:     # (1.13) Shift+click: one more selected
+            if nid0 not in have0:
+                have0.append(nid0)
+            self.ed.select(SC.sel_of(self.ed.doc, have0[0]), have0[1:])
+            self.picked.emit()
+            return
         if e.modifiers() & Qt.ControlModifier:
             # (1.3) Ctrl+click: one more selected (or one less), as in the scene tree
             got = h
             if got is None:
                 name = self.pick_part(x, y)
                 got = ('part', name) if name else None
+            if got is None and name0 is not None:
+                got = ('part', name0)
             if got is not None:
                 if got[0] in ('camera', 'blast', 'item') or got[0] in SC.GIMMICK_KINDS:
                     got = got[:2]
@@ -1059,8 +1404,7 @@ class Viewport(QOpenGLWidget):
                 self.picked.emit()
             return
         if h is None:
-            name = self.pick_part(x, y)
-            self.ed.select(('part', name) if name else None)
+            self.ed.select(('part', name0) if name0 else None)
             self.picked.emit()
             return
         sel = h if h[0] not in ('camera', 'blast') else h[:2]
@@ -1082,6 +1426,11 @@ class Viewport(QOpenGLWidget):
         if wp:
             self.status.emit('x %.2f  y %.2f' % wp)
         d = self.drag
+        if d is None and self.mode == 'models' and self.ed is not None and self.ed.doc is not None:
+            g = self.gizmo_hit(x, y)                  # (1.13) the ring under the mouse is highlighted
+            if g != getattr(self, 'gizmo_hover', None):
+                self.gizmo_hover = g
+                self.overlay.update()
         if d is None:
             if self.mode == 'draw':
                 self.update()
@@ -1093,7 +1442,14 @@ class Viewport(QOpenGLWidget):
             return
         lx, ly = self._last
         self._last = (x, y)
+        if d[0] == 'box':                            # (1.13) the box being drawn
+            x0, y0 = d[1]
+            if abs(x - x0) > 4 or abs(y - y0) > 4 or self.box is not None:
+                self.box = (x0, y0, x, y)
+                self.overlay.update()
+            return
         if d[0] == 'camera':
+            self._cam_moved = getattr(self, '_cam_moved', 0.0) + abs(x - lx) + abs(y - ly)
             dx, dy = x - lx, y - ly
             pan = d[1] == Qt.MiddleButton or self.cam.side or d[2]
             if pan:
@@ -1110,6 +1466,31 @@ class Viewport(QOpenGLWidget):
             self.drag = ('edit', h, start, wp)
             self.ed.changed('drag')
             return
+        if d[0] == 'multi':                          # (1.13) the whole selection dragged
+            tx, ty = wp[0] - d[1][0], wp[1] - d[1][1]
+            if self.ed.snap:
+                tx, ty = round(tx / self.ed.snap) * self.ed.snap, round(ty / self.ed.snap) * self.ed.snap
+            ddx, ddy = tx - d[2][0], ty - d[2][1]
+            if abs(ddx) > 1e-12 or abs(ddy) > 1e-12:
+                step = np.eye(4)
+                step[0, 3], step[1, 3] = ddx, ddy
+                doc = self.ed.doc
+                for nid in self.ed.top_nodes(d[3]):
+                    if SC.kind(nid) == 'part':
+                        for dn in doc.scene.descendants(doc, nid):
+                            if SC.kind(dn) not in ('part', 'group'):
+                                self.ed._carry_one(dn, step, step)
+                    elif SC.kind(nid) != 'group':
+                        self.ed._carry_one(nid, step, step)
+                        for dn in doc.scene.descendants(doc, nid):
+                            if SC.kind(dn) not in ('part', 'group'):
+                                self.ed._carry_one(dn, step, step)
+                m = np.eye(4)
+                m[0, 3], m[1, 3] = tx, ty
+                self.preview = {SC.key(n): m for n in d[3] if SC.kind(n) == 'part'}
+                self.drag = ('multi', d[1], (tx, ty), d[3])
+                self.ed.changed('drag')
+            return
         if d[0] == 'colmove':
             dx, dy = wp[0] - d[2][0], wp[1] - d[2][1]
             if self.ed.snap:
@@ -1118,7 +1499,14 @@ class Viewport(QOpenGLWidget):
             self.update()
             return
         if d[0] == 'gizmo':
-            self.preview = {d[2]: self.gizmo_matrix(d, wp, x, y)}
+            m = self.gizmo_matrix(d, wp, x, y, bool(e.modifiers() & Qt.ShiftModifier))
+            nodes = self.ed.selected_nodes()
+            if len(self.ed.top_nodes(nodes)) > 1:            # (1.13) several selected: their models with it
+                self.preview = {SC.key(n): m for n in nodes if SC.kind(n) == 'part'}
+            else:
+                self.preview = {d[2]: m}
+            if d[1] in ('rx', 'ry', 'rz', 'view', 'ball') and hasattr(self.win, 'props'):
+                self.win.props.live_rotation(m)              # (1.13) Properties' rotate fields follow
             self.update()
             return
         if d[0] == 'part':
@@ -1175,6 +1563,33 @@ class Viewport(QOpenGLWidget):
         self.drag = None
         if d is None:
             return
+        if d[0] == 'box':                            # (1.13)
+            b, self.box = self.box, None
+            if b is None:
+                if d[2] == 'set':
+                    self.ed.select(('part', d[3]) if len(d) > 3 and d[3] else None)
+                    self.picked.emit()
+            else:
+                self.apply_box(self.box_nodes(*b), d[2])
+            self.update()
+            return
+        if d[0] == 'camera' and getattr(self, '_cam_moved', 0.0) < 3:
+            x, y = e.position().x(), e.position().y()
+            if d[1] == Qt.LeftButton and d[4] and self.ed is not None and self.ed.doc is not None:
+                self.cycle_pick(x, y)                # (1.13) Alt+click: the next one behind
+            elif d[1] == Qt.RightButton and self.ed is not None and self.ed.doc is not None:
+                self.win.view_menu(x, y)             # (1.13) right click: attach / detach / select ...
+            return
+        if d[0] == 'multi':                          # (1.13) the whole selection moved: one undo step
+            tx, ty = d[2]
+            self.preview = {}
+            self.ed.cancel()
+            if abs(tx) > 1e-9 or abs(ty) > 1e-9:
+                m = np.eye(4)
+                m[0, 3], m[1, 3] = tx, ty
+                self.win.run(lambda: self.ed.transform_nodes(d[3], m, 'move the selection'))
+            self.update()
+            return
         if d[0] == 'edit':
             moved = math.dist(d[2], d[3]) > 1e-9
             if moved:
@@ -1189,9 +1604,18 @@ class Viewport(QOpenGLWidget):
             self.col_move = None
             if abs(dx) > 1e-9 or abs(dy) > 1e-9:
                 self.win.run(lambda: self.ed.move_collision(d[1], dx, dy, self.win.move_collision_too()))
+        elif d[0] == 'gizmo' and self.preview and len(self.ed.top_nodes()) > 1:     # (1.13) the whole selection
+            m = next(iter(self.preview.values()))
+            self.preview = {}
+            self.gizmo_angle = None
+            if np.abs(m - np.eye(4)).max() > 1e-9:
+                c = d[5]
+                self.win.run(lambda: self.ed.transform_nodes(self.ed.selected_nodes(), m, 'turn / move the selection',
+                                                             c))
         elif d[0] in ('part', 'gizmo') and self.preview:
             name, m = next(iter(self.preview.items()))
             self.preview = {}
+            self.gizmo_angle = None
             if np.abs(m - np.eye(4)).max() > 1e-9:
                 self.win.run(lambda: self.ed.transform_part(name, m, with_collision=self.win.move_collision_too()))
         self.update()

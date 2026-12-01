@@ -59,6 +59,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.settings = SET.complete(settings) if settings is not None else SET.load()
         self.theme = Theme(self.settings['theme'], self.settings['scale'])
+        self.theme.outline = self.settings['outline_color']
         self.theme.apply()
         self.project = None
         self.ed = None
@@ -196,6 +197,18 @@ class MainWindow(QMainWindow):
                                                                       '(the z = 0 plane the fighters play on)',
           checkable=True)
         A('frame', '&Frame the stage', self.view.frame_all, 'F', 'frame')
+        A('code_parts', 'Show code-placed parts at their origin', lambda on: self.show_code_parts(on), None, None,
+          '(1.13) The parts the stage\'s own code places or moves that the editor hasn\'t traced, drawn where their '
+          'files put them (mostly the stage\'s origin, stacked). Off (default): hidden, with a note in the scene tree',
+          checkable=True)
+        A('reset_camera', 'Reset the &camera', self.view.reset_camera, 'Ctrl+Home', 'frame',      # (1.13)
+          'The camera as the stage opened: its default angle and zoom, framed on the play area (the side view: its '
+          'pan and zoom); the selection is ignored')
+        A('attach', '&Attach to model...', lambda: self.attach_selection(), None, None,              # (1.13)
+          'Attach the selected collisions, points and shapes to a model: moving, nudging or turning the model moves '
+          'them with it (an animated part with a skeleton: a collision follows its bone in game)')
+        A('detach', 'D&etach from model', lambda: self.detach_selection(), None, None,
+          'The selected objects no longer move with the model they are attached to (they stay where they are)')
         A('grid', 'Show the &grid', lambda on: self.set_setting_and_grid('grid.show', bool(on)), 'G', 'grid',
           'The grid over the stage on the fighters\' plane (z = 0): its size is the toolbar\'s Grid (the Settings '
           'tab\'s Grid group)', checkable=True)
@@ -227,8 +240,9 @@ class MainWindow(QMainWindow):
         A('mode_move', '&Move part', lambda: self.set_mode('move'), 'M', 'move',
           'Drag the selected model part (Shift: in depth)')
         A('mode_models', 'Select and move m&odels', lambda: self.set_mode('models'), 'T', 'move',
-          '(1.11) Click a model to select it, then drag its gizmo: the X / Y / Z arrows, the XY square, the ring '
-          '(turn), the corner box (scale); snapping as set; its bound collision follows (Move collision too)')
+          '(1.11) Click a model to select it, then drag its gizmo: the X / Y / Z arrows, the XY square, (1.13) the '
+          'rotation sphere (a ring turns about X red, Y green or Z blue; the outer ring about the view axis; inside it '
+          'turns freely; Shift: 15 degree steps), the corner box (scale); its bound collision follows')
         g = QActionGroup(self)
         for a in (self.act_mode_select, self.act_mode_draw, self.act_mode_drop, self.act_mode_move,
                   self.act_mode_models):
@@ -369,11 +383,12 @@ class MainWindow(QMainWindow):
                   self.act_flip, self.act_ledge_l, self.act_ledge_r, None, self.act_snap, self.act_settings):
             m.addAction(a) if a else m.addSeparator()
         m = mb.addMenu('&View')
-        for a in (self.act_view3d, self.act_frame, None, self.act_play, self.act_step_back, self.act_step_fwd,
-                  self.act_rewind, None):
+        for a in (self.act_view3d, self.act_frame, self.act_reset_camera, None, self.act_play, self.act_step_back,
+                  self.act_step_fwd, self.act_rewind, None):
             m.addAction(a) if a else m.addSeparator()
         sm = m.addMenu('Show')
         sm.addAction(self.act_grid)
+        sm.addAction(self.act_code_parts)
         sm.addSeparator()
         for a in self.show_acts.values():
             sm.addAction(a)
@@ -395,7 +410,7 @@ class MainWindow(QMainWindow):
             m.addAction(a)
         m = mb.addMenu('&Stage')
         for a in (self.act_mode_select, self.act_mode_draw, self.act_mode_drop, self.act_mode_move,
-                  self.act_mode_models, self.act_rotate, None,
+                  self.act_mode_models, self.act_rotate, self.act_attach, self.act_detach, None,
                   self.act_import, self.act_copy, self.act_background, self.act_slice, None, self.act_spawn,
                   self.act_respawn, self.act_itemline, None, self.act_animate, self.act_key, self.act_key_prev,
                   self.act_key_next, self.act_edit_keys, None, self.act_logic, self.act_check):
@@ -653,6 +668,12 @@ class MainWindow(QMainWindow):
         else:
             self.set_theme(name)
 
+    def set_outline_color(self, col):
+        """(1.13) the selection's colour (Settings > Look)"""
+        self.set_setting('outline_color', col)
+        self.theme.outline = self.settings['outline_color']
+        self.view.update()
+
     def set_fov(self, deg):
         self.view.cam.fov = float(deg)
         self.set_setting('fov', float(deg))
@@ -782,6 +803,7 @@ class MainWindow(QMainWindow):
         s = self.settings
         if self.theme.name != s['theme']:
             self.set_theme(s['theme'])
+        self.theme.outline = s['outline_color']
         if abs(self.theme.scale - s['scale']) > 1e-9:
             self.set_scale(s['scale'])
         self.view.cam.fov = float(s['fov'])
@@ -955,6 +977,14 @@ class MainWindow(QMainWindow):
                 a.setCheckable(True)
                 a.setChecked(rel == doc.lvd_rel)
                 a.triggered.connect(lambda _c=False, r=rel: self.run(lambda: self.ed.set_layout_file(r)))
+        if getattr(doc, 'sets', None):                       # (1.13) a stage made of sets (other/StageEdit)
+            m.addSection('Set (its models; common is shared)')
+            for st in doc.sets:
+                a = m.addAction(st)
+                a.setCheckable(True)
+                a.setChecked(st == getattr(doc, 'set_shown', None))
+                a.triggered.connect(lambda _c=False, st=st: (self.run(lambda: self.ed.set_stage_set(st)),
+                                                              self.tree.fill(self.ed), self.view.update()))
         cs = LY.courses(doc)
         if cs:
             m.addSection('Course (its pieces; the game picks one a match)')
@@ -1065,6 +1095,7 @@ class MainWindow(QMainWindow):
 
     def set_theme(self, name):
         self.theme = Theme(name, self.theme.scale)
+        self.theme.outline = self.settings['outline_color']
         self.theme.apply()
         if name != 'contrast':
             self.settings['base_theme'] = name
@@ -1363,7 +1394,12 @@ class MainWindow(QMainWindow):
         if k == 'part':
             if QMessageBox.question(self, APP, 'Delete the part %s?' % s[1]) != QMessageBox.Yes:
                 return
-            self.run(lambda: self.ed.delete_part(s[1]))
+            att = self.ed.attached_nodes(s[1])                  # (1.13) what is attached to it: asked
+            both = bool(att) and QMessageBox.question(
+                self, APP, '%d object(s) are attached to %s (%s). Delete them too? (No: they stay where they are)' % (
+                    len(att), s[1], ', '.join(self.ed.doc.scene.label(self.ed.doc, n) for n in att[:4]) +
+                    (' ...' if len(att) > 4 else ''))) == QMessageBox.Yes
+            self.run(lambda: self.ed.delete_part(s[1], with_attached=both))
         elif k == 'vertex':
             self.run(lambda: self.ed.delete_vertex(s[1], s[2]))
         elif k == 'line':
@@ -1513,7 +1549,7 @@ class MainWindow(QMainWindow):
         spot = (at[0] + opts.translate[0], at[1] + opts.translate[1]) if at is not None else None
         if spot is not None:
             opts.translate = (0.0, 0.0, opts.translate[2])
-        name = self.run(lambda: self.ed.import_model(dlg.scene, opts, at=spot))
+        name = self.run(lambda: self.ed.import_model(dlg.scene, opts, at=spot, rig=dlg.rig if opts.animate else None))
         if name and dlg.make_col.isChecked():
             self.run(lambda: self.ed.collision_from_part(name))
         if name:
@@ -1536,6 +1572,82 @@ class MainWindow(QMainWindow):
         if b == QMessageBox.Yes:
             self.run(lambda: self.ed.fit_to_stage(name))
             self.frame_part(name)
+
+    # ------------------------------------------------------------ (1.13) attach to a model, the view's menu
+    def attach_selection(self, part=None):
+        """the selected collisions / points / shapes attached to a model (a picker when part is None)"""
+        if self.ed is None or self.ed.doc is None:
+            return
+        nodes = [n for n in self.ed.selected_nodes() if SC.kind(n) not in ('part', 'group')]
+        if not nodes:
+            self.log('select a collision, a point or a shape, then Attach to model')
+            return
+        doc = self.ed.doc
+        if part is None:
+            from PySide6.QtWidgets import QInputDialog
+            names = [n for n in doc.parts if not doc.scene.hidden('part:' + n)]
+            sel_parts = [SC.key(n) for n in self.ed.selected_nodes() if SC.kind(n) == 'part']
+            cur = names.index(sel_parts[0]) if sel_parts and sel_parts[0] in names else 0
+            part, ok = QInputDialog.getItem(self, 'Attach to model', 'The model %d object(s) move with:'
+                                            % len(nodes), names, cur, False)
+            if not ok or not part:
+                return
+        got = self.run(lambda: self.ed.attach(nodes, part))
+        if got is None:
+            return
+        self.log('attached %d object(s) to %s: %s' % (
+            len(nodes), part, 'bound to its bone (a collision follows it in game: Sm4shCloneTool 2.5\'s stage motion)'
+            if got else 'they move with it in the editor and are written where they are (an editor-time link; '
+            'animate the model with keys to make a collision follow it in game)'))
+
+    def detach_selection(self):
+        if self.ed is None or self.ed.doc is None:
+            return
+        nodes = [n for n in self.ed.selected_nodes() if self.ed.doc.scene.parent(n) is not None]
+        if not nodes:
+            self.log('nothing selected is attached to a model')
+            return
+        self.run(lambda: self.ed.detach(nodes))
+
+    def show_code_parts(self, on):
+        if self.ed is None or self.ed.doc is None:
+            return
+        ids = self.run(lambda: self.ed.show_code_placed(bool(on)))
+        if ids is not None:
+            self.log('%s %d part(s) the stage\'s code places: %s' % ('shown' if on else 'hidden', len(ids),
+                                                                     ', '.join(i[5:] for i in ids[:8]) or 'none'))
+        self.view.update()
+
+    def view_menu(self, x, y):
+        """(1.13) the viewport's right-click menu"""
+        from PySide6.QtWidgets import QMenu
+        if self.ed is None or self.ed.doc is None:
+            return
+        h = self.view.hit(x, y)
+        if h is not None and not self.ed.selected_nodes():
+            sel = h if h[0] not in ('camera', 'blast', 'item') and h[0] not in SC.GIMMICK_KINDS else h[:2]
+            self.ed.select(sel)
+            self.refresh_selection()
+        m = QMenu(self)
+        nodes = self.ed.selected_nodes()
+        flat = [n for n in nodes if SC.kind(n) not in ('part', 'group')]
+        name = self.view.pick_part(x, y)
+        if flat and name:
+            a = m.addAction('Attach to %s' % name)
+            a.triggered.connect(lambda: self.attach_selection(name))
+        m.addAction(self.act_attach)
+        self.act_attach.setEnabled(bool(flat))
+        m.addAction(self.act_detach)
+        self.act_detach.setEnabled(any(self.ed.doc.scene.parent(n) is not None for n in nodes))
+        m.addSeparator()
+        m.addAction(self.act_rotate)
+        m.addAction(self.act_delete)
+        m.addSeparator()
+        m.addAction(self.act_frame)
+        m.addAction(self.act_reset_camera)
+        self.view_menu_shown = m
+        from PySide6.QtCore import QPoint
+        m.popup(self.view.mapToGlobal(QPoint(int(x), int(y))))
 
     def rotate_selection(self, sign=1, big=False):
         """(1.12) the selection turned about z through its middle by the rotate step (90 with big)"""

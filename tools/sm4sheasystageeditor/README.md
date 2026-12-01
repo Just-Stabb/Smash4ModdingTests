@@ -17,9 +17,69 @@ bound moving platform following its bone (1.4), the keys of an animated part in 
 (1.6), the hazards and the Damage floors dialog (1.7), (1.9) a part waiting for a trigger area, material keys, the Master &
 packs tab and a skinned rigged part (1.9: `35_skinned_rigged_part.png`, frame 0 and a later one side by side), (1.10)
 the Take parts preview, the tornado's path and labels off with groups hidden (`36`-`38`), (1.11) the Logic tab,
-the models' gizmo, Kongo Jungle 64's hazards' shapes and paths, Mario Maker's one course (`44`-`47`), (1.12) Take parts' paired gimmick, the ladder copied, the template dialog and the Miiverse template with its platform up and down (`48`-`52`).
+the models' gizmo, Kongo Jungle 64's hazards' shapes and paths, Mario Maker's one course (`44`-`47`), (1.12) Take parts' paired gimmick, the ladder copied, the template dialog and the Miiverse template with its platform up and down (`48`-`52`), (1.13) an animated import (`54`, `55`), a box
+selection being drawn with the selection outlined (`56`), a collision attached to a model moving with it (`57`), the
+rotation sphere (`58`), 75m before / after (`59`, `60`).
 
-**1.12.0** (this release, on **Sm4shCloneTool 2.10**: no executable change): **paired gimmicks, a stage template, and
+**1.13.0** (this release, on **Sm4shCloneTool 2.10**: no executable change): **animated imports, the selection
+outlined, box selection, attaching to a model, a rotation sphere, depth picking, 75m as its code places it.**
+
+- **Imported models keep their skeleton and animation clips** (FBX, COLLADA, glTF): the part becomes a `dyr_` folder on
+  its own bones (the file's moving nodes, its skin's joints, with a root bone that carries where you put it), its
+  skinned meshes weighted to them (up to 4 bones a vertex), a mesh on an animated node on that node's bone, and the clip
+  you pick written as its **.omo** with Sm4shCloneTool's converter's readers and writer: it plays in the view and in game,
+  as the game's own animated parts do. The import dialog lists the clips (**Clip that plays**, **Loop**; off: once,
+  holding its last frame); **Properties > Animation clips** switches later (the others stay with the project). A clip
+  whose last frame isn't its first gets its first frame again at its end, so the game's loop shows every frame.
+  **Collision from it** cuts it at rest bone by bone and binds each outline to its bone: it follows it in game (1.4).
+  Moving, turning or scaling it moves its skeleton (an uneven scale is refused). A folder with several .omo (a copied
+  part) can pick its clip too: the game's generic stage plays only **one** .omo of a folder, the one whose name has the
+  smallest CRC-32 (traced: 1.12 showed the one named after the folder).
+- **The selection is outlined** in light blue (Settings > Look > Selection outline colour): a ring around a selected
+  model's silhouette with a dark rim (it reads on light and dark pictures), selected collision lines, points, shapes and
+  boxes in it; every selected object; wider in high contrast.
+- **Box selection**: drag on empty space (or over a background layer): left to right takes what is wholly inside the box,
+  right to left what it touches; Shift adds, Ctrl takes out. Collisions, spawns, item spawners, shapes and points, and the
+  models on the stage's own layers (draw range 0, 1, 3, 4: never the background layers); hidden and locked ones never.
+  **Several selected** move together: drag one of them, W / A / S / D, Q / E (about their shared middle), Properties'
+  summary (Move by, Turn by, Delete), one undo step each.
+- **Attach to a model** (the magnet): Properties' **Attach to model...** / **Detach**, the view's right-click menu, the
+  scene tree's menu (or drag onto the model there): a collision, a point or a shape moves, nudges and turns with the model
+  (a magnet in the scene tree). On a still model it is an editor-time link (written where it is: "baked"); on an animated
+  part with a skeleton a collision is bound to its bone instead, and follows it in game. **Gimmicks attach the same way**
+  (a spring, a ladder, water, a conveyor, damage shapes, wind ...: a custom spring model with its spring): they move,
+  turn and are deleted with the model (Delete asks), are built where the model put them, and Take parts' paired gimmicks
+  (1.12: 75m's ladders ...) come attached to their copied model. A gimmick doesn't follow an animated model in game
+  (Sm4shCloneTool 2.10 makes its gimmicks once, where they are written): Properties says so.
+- **The rotation sphere** (Models mode, T): three rings, X red, Y green, Z blue, their back halves dimmed, the one under
+  the mouse bright, the angle shown while dragging, Properties' Rotate fields following; the outer ring turns about the
+  view axis, inside the sphere turns freely; Shift: 15 degree steps; several selected turn about their middle. Collision
+  is 2D in game: what is attached to a model tipped forward / back keeps its shape (it follows the model's place and its
+  turn about the view axis; the log says so). The side view turns about the view axis only.
+- **Clicking picks what is seen**, whatever its layer: the pick draws the layers as the view does (the far layer first,
+  then the stage over it; see-through parts only where they are seen). **Alt+click** picks the one behind. The cause
+  (1.12): the pick drew every layer in one depth pass, so a far layer's geometry in front of the stage (Battlefield's sky
+  dome) took clicks meant for what was drawn over it.
+- **Ctrl+Home** resets the camera (View > Reset the camera). **Properties' drawing settings apply at once** (each its own
+  undo step; the Layer shows the part's own): the fix of "the layer doesn't change and isn't saved": 1.12 showed
+  "(keep its own)" whatever the layer was, waited for a button for the other fields, and drew a stage part moved to a
+  background layer in the stage's pass; a part whose layer you set is drawn on it (and kept with the project).
+- **75m**: its ten ladders, Donkey Kong and its six lifts where its code puts them, the lifts moving as its code moves
+  them (traced: 0.3 a frame, the stdat's; up the left rail, down the right; a period of 506 frames); what its code places
+  that isn't traced yet (the fire, the score digits) is hidden instead of stacked at the origin, as is any still model a
+  stage's code places at the origin (Duck Hunt's ducks, Game & Watch's actors...): **View > Show > Show code-placed parts
+  at their origin** shows them. **Rotation fields** for collisions and shapes (Turn by, in Properties). The 1.12 audit's
+  leftovers: no false "texture id names 2 pictures" error on the game's own folders (Omega forms ...), a toggle for the
+  general shapes' labels (View > Show), other/StageEdit's sets (s01 - s05, View > Layout).
+
+Not confirmed in game: an imported model's skeleton, skin and .omo in a match (the files are what the game's readers take,
+read back by the clone tool's and Sm4shCommand's readers; not loaded in the game yet), the selection's behaviour on
+stages not tried. Not traced yet: 75m's fire, most stages' code-moved parts (1.14: the stages' own code run in an
+emulator for the preview).
+
+![An imported rigged model, its clips in the import dialog](screenshots/54_import_animation.png)
+
+**1.12.0** (on **Sm4shCloneTool 2.10**: no executable change): **paired gimmicks, a stage template, and
 the fixes of a check of every vanilla stage.**
 
 - **Take parts: "Also add its gimmick"**. Click a part its stage's own code pairs with a gimmick and a check box shows
@@ -959,6 +1019,14 @@ drawing order). Untextured materials get a small texture of their colour. Meshes
 (65535 vertices) are split. (1.5) To make it move, **Animate with keys** (see "Animating your own parts (1.5)"): its
 meshes are put on that bone, at the pivot you choose, and it becomes a `dyr_` folder.
 
+**(1.13) A model with a skeleton and animations** (FBX, COLLADA or glTF with joints, a skin or animated nodes): the
+dialog's **Animation** box lists its bones and clips. **Keep its skeleton and animations** (on) makes the part a `dyr_`
+folder on the file's own bones (its first bone carries the import's place and turn), its skinned meshes weighted to
+them, and the **clip that plays** its `animation/<folder>/<folder>.omo`, the animation the game plays for a stage part
+(only one: the game's generic stage plays one .omo a folder); **Loop** off plays it once and holds its last frame
+(Sm4shCloneTool 2.8's play settings point). Properties > **Animation clips** picks another clip later. Its collision
+(Ctrl+K) is cut at rest and bound to its bones: it follows them in game. Off: imported still, in its rest pose.
+
 **Placing it afterwards**: select the part, then **Move mode** (M) and drag it (Shift+drag: towards / away from you),
 or type a move, rotation (degrees) and scale in Properties and **Apply transform** (its collision, if rigged to it,
 moves too). It is one undo step each time.
@@ -1034,6 +1102,12 @@ the folder). Tick other collisions of that stage to copy them too.
 | Del / Insert / N / L / R | delete / split the line / flip its normal / left / right ledge |
 | Ctrl+arrows | nudge the selected point one grid step |
 | Tab / F / G | side view / frame the stage / the grid on or off |
+| Ctrl+Home | (1.13) reset the camera: the angle, zoom and framing the stage opened with (side view: its pan and zoom) |
+| drag on empty space (Shift / Ctrl) | (1.13) box selection: left to right wholly inside, right to left touching (add / take out) |
+| drag one of several selected | (1.13) move the whole selection (W / A / S / D and Q / E work on it too) |
+| Alt+click | (1.13) the model behind the one under the cursor (again: the next one behind) |
+| right-click (no drag) | (1.13) the view's menu: attach to a model, detach, turn, delete, frame, reset the camera |
+| T, then the rotation sphere | (1.13) a ring turns about X (red) / Y (green) / Z (blue), the outer ring about the view, inside it freely; Shift: 15 degree steps |
 | V | the game view on or off |
 | Ctrl+click | one more selected (or one less), in the viewport and the scene tree |
 | scene tree: drag onto / between / below the rows | make a child of it / put it there / back to the top level |
@@ -1221,6 +1295,9 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
   call for a stage clone, traced first).
 - **The view (done in 1.11)**: one layout / course / guest set at a time, background layers behind the stage, readable
   labels, the hazards' shapes and paths, a models gizmo, click to place.
+- **Animated imports and editing (done in 1.13)**: imported skeletons and clips, the selection outlined, box selection,
+  attaching to a model, a rotation sphere, depth picking. Next (1.14): every stage's code-moved parts moving in the
+  preview as in game, from the stage's own update run in an emulator (75m is done by hand in 1.13).
 
 ## Limits and known issues
 

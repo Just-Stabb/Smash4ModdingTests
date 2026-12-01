@@ -9,6 +9,7 @@ import re
 import numpy as np
 
 from . import _paths  # noqa: F401
+from . import animimport as AN
 from . import collision as C
 from . import copyparts as CP
 from . import formats as FM
@@ -717,13 +718,123 @@ class Editor:
         self.edit('%s floor attack' % GM.FLOOR_TYPES[typ], go)
         self.changed('selection')
 
+    # ------------------------------------------------------------ (1.13) the whole selection
+    MOVABLE = ('part', 'col', 'spawn', 'respawn', 'item', 'group', 'dmg', 'shape', 'gpt')
+
+    def top_nodes(self, nodes=None):
+        """the selected nodes that move themselves (what is under another selected node moves with it)"""
+        nodes = self.selected_nodes() if nodes is None else list(nodes)
+        sc = self.doc.scene
+        have = set(nodes)
+        return [n for n in nodes if SC.kind(n) in self.MOVABLE and not any(a in have for a in sc.ancestors(n))]
+
+    def node_points(self, nid, frame=0):
+        """(x, y, z) points that outline a node where it is (its middle and size): a model's bounds' corners, a
+        collision's points, a point, a shape's outline"""
+        from . import render as RD
+        doc = self.doc
+        k, v = SC.kind(nid), SC.key(nid)
+        if k == 'part' and v in doc.parts:
+            lo, hi = RD.PartModel(doc.parts[v]).bounds(frame)
+            if not np.isfinite(lo).all():
+                return []
+            return [(x, y, z) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+        if k == 'col':
+            ci = SC.col_index(doc, v)
+            return [(p[0], p[1], 0.0) for p in SC.col_world(doc.lvd.collisions[ci])] if ci is not None else []
+        if k in ('spawn', 'respawn'):
+            pt = self.items(k)[int(v)]
+            return [(pt.x, pt.y, 0.0)]
+        if k == 'item':
+            return [(p[0], p[1], 0.0) for sec in doc.lvd.items[int(v)].sections for p in sec.points]
+        if k in SC.GIMMICK_KINDS:
+            pts, _c = GM.outline(k, self.items(k)[int(v)])
+            return [(p[0], p[1], 0.0) for p in pts]
+        if k == 'group':
+            return [q for ch in doc.scene.children(doc, nid) for q in self.node_points(ch, frame)]
+        return []
+
+    def selection_centre(self, nodes=None):
+        """the middle (x, y, z) of the selected nodes' bounds"""
+        pts = [q for n in (self.selected_nodes() if nodes is None else nodes) for q in self.node_points(n)]
+        if not pts:
+            return np.zeros(3)
+        a = np.asarray(pts, dtype=np.float64)
+        return (a.min(0) + a.max(0)) / 2.0
+
+    def transform_nodes(self, nodes, m, label='move the selection', centre=None):
+        """(1.13) several nodes moved / turned together by m (world): models (their vertices, or their imported
+        skeleton), collisions, points, shapes, groups, each with what is under it in the scene tree; 2D ones take m's
+        planar part (scene.planar about centre: the selection's middle) when m turns out of the fighters' plane. One
+        undo step"""
+        m = np.asarray(m, dtype=np.float64)
+        top = self.top_nodes(nodes)
+        if not top:
+            raise EditError('nothing that moves is selected')
+        c = self.selection_centre(top) if centre is None else np.asarray(centre, dtype=np.float64)
+        m2 = SC.planar(m, c)
+        self.selection_centre_cached = c
+
+        def go():
+            for nid in top:
+                self._transform_node(nid, m, m2)
+        return self.edit(label, go)
+
+    def _transform_node(self, nid, m, m2):
+        doc = self.doc
+        k, v = SC.kind(nid), SC.key(nid)
+        if k == 'part':
+            p = self.part(v)
+            if AN.is_rig(p) and p.clipset.get('kind') == 'import':
+                self._move_rig(p, m, True)
+            else:
+                p.files['model.nud'] = FM.nud_transform(p.files['model.nud'], m)
+                self._carry(nid, m, self.selection_centre_cached)
+        elif k == 'group':
+            for ch in doc.scene.children(doc, nid):
+                self._transform_node(ch, m, m2)
+        else:
+            self._carry_one(nid, m2, m2)
+            self._carry(nid, m2)
+
+    # ------------------------------------------------------------ (1.13) attach to a model (the magnet)
+    def attach(self, nodes, part_name):
+        """collisions, points and shapes attached to a model: put under it in the scene tree (set_parent), so moving,
+        nudging or turning the model moves them with it. A still model: an editor-time link, written where they are
+        ("baked"); an animated part with a skeleton (dyr_): a collision is bound to its bone (it follows it in
+        game, 1.4). Returns whether it is a bone binding"""
+        if part_name not in self.doc.parts:
+            raise EditError('no model %s' % part_name)
+        nodes = [n for n in nodes if SC.kind(n) not in ('part', 'group')]
+        if not nodes:
+            raise EditError('select a collision, a point or a shape to attach')
+        self.set_parent(nodes, 'part:' + part_name)
+        return SC.bindable(self.doc.parts[part_name])
+
+    def detach(self, nodes):
+        """attached / bound objects back to the top level (written where they are)"""
+        sc = self.doc.scene
+        nodes = [n for n in nodes if sc.parent(n) is not None]
+        if not nodes:
+            raise EditError('nothing selected is attached to a model')
+        self.set_parent(nodes, None)
+
+    def attached_to(self, nid):
+        """the model a node is attached to (its nearest model above it in the scene tree), or None"""
+        return next((SC.key(a) for a in self.doc.scene.ancestors(nid) if SC.kind(a) == 'part'), None)
+
     # ------------------------------------------------------------ (1.12) WASD / Q E on the selection
     def nudge_selection(self, dx, dy):
         """the selection moved by (dx, dy) in the fighters' plane: a part (what is under it with it), a collision
-        (whole, from one of its lines too), a point, a spawn, a gimmick; one undo step"""
+        (whole, from one of its lines too), a point, a spawn, a gimmick; one undo step. (1.13) Several selected: all
+        of them together"""
         sel = self.sel
         if not sel:
             raise EditError('nothing selected')
+        if len(self.top_nodes()) > 1:
+            m = np.eye(4)
+            m[0, 3], m[1, 3] = dx, dy
+            return self.transform_nodes(self.selected_nodes(), m, 'nudge the selection')
         k = sel[0]
         if k == 'part':
             m = np.eye(4)
@@ -758,6 +869,9 @@ class Editor:
             t[0, 3], t[1, 3] = cx, cy
             b[0, 3], b[1, 3] = -cx, -cy
             return t @ r @ b
+        if len(self.top_nodes()) > 1:                       # (1.13) several: about their shared middle
+            c = self.selection_centre()
+            return self.transform_nodes(self.selected_nodes(), about(c[0], c[1]), 'turn the selection', c)
         if k == 'part':
             from . import render as RD
             lo, hi = RD.PartModel(self.part(sel[1])).bounds(0)
@@ -783,7 +897,15 @@ class Editor:
 
     def delete_gimmick(self, k, i):
         def go():
-            e = self.items(k)[i]
+            self._drop_gimmick(k, self.items(k)[i])
+        self.edit('delete %s' % GM.TITLES[k], go)
+        self.sel = None
+        self.changed('selection')
+
+    def _drop_gimmick(self, k, e):
+        """a gimmick element out of the collision file (its values / power point with it)"""
+        if True:
+            i = next(j for j, o in enumerate(self.items(k)) if o is e)
             hz = GM.hazard(k, e)
             twins = []
             if hz == 'spring':
@@ -800,9 +922,6 @@ class Editor:
                     j = self.doc.lvd.points.index(twin)      # (1.7) its power point goes with it
                     self.doc.lvd.points.pop(j)
                     self.doc.scene.shifted('gpt', j)
-        self.edit('delete %s' % GM.TITLES[k], go)
-        self.sel = None
-        self.changed('selection')
 
     # ------------------------------------------------------------ parts
     def part(self, name):
@@ -816,32 +935,104 @@ class Editor:
 
         def go():
             p = self.part(name)
+            if AN.is_rig(p) and p.clipset.get('kind') == 'import':     # (1.13) on its imported skeleton
+                self._move_rig(p, m, with_collision)
+                return
+            c0 = self._part_centre(p) if SC.out_of_plane(m) else None
             p.files['model.nud'] = FM.nud_transform(p.files['model.nud'], m)
             if with_collision:
-                self._carry('part:' + name, m)
+                self._carry('part:' + name, m, c0)
         self.edit('move part %s' % name, go)
 
-    def _carry(self, nid, m):
-        """everything under nid moved by m (world space)"""
+    def _bound_to(self, p):
+        """(1.13) [(collision, its scene id, its bone name, its points where the game draws them at rest)] of the
+        collisions bound to the part"""
+        out = []
+        bones = p.bones()
+        ws = FM.bone_worlds(bones) if bones else []
+        for c in self.doc.lvd.collisions:
+            if SC.bound_part(self.doc, c) is p:
+                j = SC.game_joint(c)
+                if j < len(ws):
+                    pts = SC.apply_2d(SC.game_transform(ws[j]), [(float(v[0]), float(v[1])) for v in c.verts])
+                    out.append((c, 'col:' + c.name, bones[j].name, pts))
+        return out
+
+    def _move_rig(self, p, m, with_collision=True):
+        """(1.13) a part on its imported skeleton moved / turned / scaled evenly (animimport.transform_rig); its bound
+        collisions placed again on their bones where m puts them, the rest under it carried"""
+        try:
+            bound = self._bound_to(p)
+            c0 = self._part_centre(p)
+            AN.transform_rig(p, m)
+        except AN.AnimImportError as e:
+            raise EditError('%s: %s' % (p.name, e))
+        if not with_collision:
+            return
+        mine = {nid for _c, nid, _b, _p in bound}
+        m2 = SC.planar(m, c0)
+        for d in self.doc.scene.descendants(self.doc, 'part:' + p.name):
+            if d not in mine:
+                self._carry_one(d, m, m2)
+        for c, _nid, bone, pts in bound:
+            SC.bind(c, p, bone, pts=SC.transform_points(SC.planar(m, c0), pts))
+            C.refresh_normals(c)
+            C.refresh_ledges(c)
+
+    def _part_centre(self, p, m=None):
+        """the part's middle (its bounds at frame 0; with m: before m moved it)"""
+        from . import render as RD
+        lo, hi = RD.PartModel(p).bounds(0)
+        c = (lo + hi) / 2.0 if np.isfinite(lo).all() else np.zeros(3)
+        if m is not None:
+            c = np.linalg.solve(m, np.r_[c, 1.0])[:3]
+        return c
+
+    def _carry(self, nid, m, centre=None):
+        """everything under nid moved by m (world space). (1.13) A turn out of the fighters' plane (about x / y) moves
+        what is 2D (collision, points, shapes) by its planar part only (scene.planar): where the parent's middle goes,
+        its turn about the view axis and its even scale; their shape is kept"""
         doc = self.doc
+        m2 = m
+        if SC.out_of_plane(m):
+            k0, v0 = SC.kind(nid), SC.key(nid)
+            c0 = centre if centre is not None else (self._part_centre(doc.parts[v0], m) if k0 == 'part' and
+                                                    v0 in doc.parts else np.zeros(3))
+            m2 = SC.planar(m, c0)
+            flat = [d for d in doc.scene.descendants(doc, nid) if SC.kind(d) != 'part']
+            if flat:
+                self.log('turned out of the fighters\' plane: %d attached 2D object(s) (collision, points, shapes) '
+                         'moved with it and turned about the view axis only, their shape kept (collision is 2D in '
+                         'game)' % len(flat))
         for d in doc.scene.descendants(doc, nid):
+            self._carry_one(d, m, m2)
+
+    def _carry_one(self, d, m, m2=None):
+        """(1.13) one node under a moved parent moved by m (a model) or m2 (what is 2D: m's planar part)"""
+        doc = self.doc
+        m2 = m if m2 is None else m2
+        if True:
             k, v = SC.kind(d), SC.key(d)
             if k == 'part' and v in doc.parts and doc.parts[v].files.get('model.nud'):
-                doc.parts[v].files['model.nud'] = FM.nud_transform(doc.parts[v].files['model.nud'], m)
+                q = doc.parts[v]
+                if AN.is_rig(q) and q.clipset.get('kind') == 'import':
+                    self._move_rig(q, m, False)
+                else:
+                    q.files['model.nud'] = FM.nud_transform(q.files['model.nud'], m)
             elif k == 'col':
                 ci = SC.col_index(doc, v)
                 if ci is not None:
-                    SC.transform_collision(doc.lvd.collisions[ci], m)
+                    SC.transform_collision(doc.lvd.collisions[ci], m2)
             elif k in ('spawn', 'respawn'):
                 pt = self.items(k)[int(v)]
-                (x, y), = SC.transform_points(m, [(pt.x, pt.y)])
+                (x, y), = SC.transform_points(m2, [(pt.x, pt.y)])
                 pt.x, pt.y = x, y
                 pt.start = [x, y, pt.start[2] if len(pt.start) > 2 else 0.0]
             elif k == 'item':
                 for sec in doc.lvd.items[int(v)].sections:
-                    sec.points = SC.transform_points(m, sec.points)
+                    sec.points = SC.transform_points(m2, sec.points)
             elif k in SC.GIMMICK_KINDS:
-                GM.transform(k, self.items(k)[int(v)], m)
+                GM.transform(k, self.items(k)[int(v)], m2)
 
     def set_layer(self, name, layer=None, lightset=None, draw_range=None, order=None, shadow=None):
         def go():
@@ -858,11 +1049,44 @@ class Editor:
                 ch['drawing_order'] = {'number': order}
             if shadow is not None:
                 ch['shadow'] = {'caster': 1 if shadow else 0}
+            dr0 = p.draw_range
             p.set_xmb(ch)
+            if p.draw_range != dr0 or layer is not None:
+                p.layer_set = True              # (1.13) drawn on the layer set (variants.far_parts), kept with the project
         self.edit('part settings', go)
 
-    def delete_part(self, name):
+    def attached_nodes(self, name):
+        """(1.13) what is attached to a model (under it in the scene tree; groups' contents too), models excepted"""
+        sc = self.doc.scene
+        return [d for d in sc.descendants(self.doc, 'part:' + name) if SC.kind(d) not in ('part', 'group')]
+
+    def delete_part(self, name, with_attached=False):
+        """the part; (1.13) with_attached: what is attached to it too (its collisions, gimmicks, points), else they stay
+        (at the top level)"""
         def go():
+            if with_attached:
+                doc = self.doc
+                objs = []
+                for d in self.attached_nodes(name):
+                    k, v = SC.kind(d), SC.key(d)
+                    if k == 'col':
+                        ci = SC.col_index(doc, v)
+                        if ci is not None:
+                            objs.append(('col', doc.lvd.collisions[ci], d))
+                    elif k in SC.GIMMICK_KINDS or k in ('spawn', 'respawn', 'item'):
+                        objs.append((k, self.items(k)[int(v)], d))
+                for k, e, d in objs:
+                    if k == 'col':
+                        ci = next(j for j, c in enumerate(doc.lvd.collisions) if c is e)
+                        doc.lvd.collisions.pop(ci)
+                        doc.scene.removed(doc, d)
+                    elif k in SC.GIMMICK_KINDS:
+                        if any(o is e for o in self.items(k)):
+                            self._drop_gimmick(k, e)
+                    else:
+                        j = next(j for j, o in enumerate(self.items(k)) if o is e)
+                        self.items(k).pop(j)
+                        doc.scene.shifted(k, j)
             for c in self.doc.part_collisions(name):
                 if C.rigged(c) and c.subname == name:
                     SC.unbind(c)             # its link would name a folder the stage no longer has
@@ -902,14 +1126,26 @@ class Editor:
                 self.doc.scene.rename('part:' + name, 'part:' + new)
                 if p.keyed:
                     self._rebake(p)          # (1.5) its .omo is named after its folder
+                elif AN.is_rig(p):
+                    AN.write(p)              # (1.13) its clip, named after its folder
             else:
                 parts[k] = p
         self.doc.parts = parts
 
-    def import_model(self, scene, opts, at=None):
+    def import_model(self, scene, opts, at=None, rig=None):
         """(1.12) at (x, y): the model's middle put there (its own origin can be anywhere: an offset origin used to put
-        it far from the spot clicked, out of view)"""
-        part = MB.build_part(self.doc, scene, opts, self.log)
+        it far from the spot clicked, out of view). (1.13) rig: the file's skeleton and clips (animimport.read; None:
+        read here when opts.animate), kept as its bones and .omo"""
+        if rig is None and getattr(opts, 'animate', False) and getattr(scene, 'path', None):
+            try:
+                rig = AN.read(scene)
+            except AN.AnimImportError as e:
+                self.log('NOTE: its animation could not be read (%s): imported still' % e)
+                rig = None
+        try:
+            part = MB.build_part(self.doc, scene, opts, self.log, rig=rig)
+        except AN.AnimImportError as e:
+            raise EditError(str(e))
         if at is not None:
             from . import render as RD
             lo, hi = RD.PartModel(part).bounds(0)
@@ -917,10 +1153,15 @@ class Editor:
                 m = np.eye(4)
                 m[0, 3] = float(at[0]) - (lo[0] + hi[0]) / 2.0
                 m[1, 3] = float(at[1]) - (lo[1] + hi[1]) / 2.0
-                part.files['model.nud'] = FM.nud_transform(part.files['model.nud'], m)
+                if AN.is_rig(part):
+                    AN.transform_rig(part, m)
+                else:
+                    part.files['model.nud'] = FM.nud_transform(part.files['model.nud'], m)
 
         def go():
             self.doc.parts[part.name] = part
+            if AN.is_rig(part):                     # (1.13) once: its play settings point
+                self._anim_point(part)
         self.edit('import %s' % part.name, go)
         self.sel = ('part', part.name)
         self.changed('selection')
@@ -1010,6 +1251,11 @@ class Editor:
                     rep['gimmicks'].append((n, PR.add_damage(lv, src, p, new_of.get(n, n), dx, dy)))
                 else:
                     rep['gimmicks'].append((n, PR.add_rect_hazards(lv, p, dx, dy)))
+                    # (1.13) attached to the copied model (the magnet): it moves / turns / is deleted with it
+                    for g in rep['gimmicks'][-1][1]:
+                        if isinstance(g, tuple) and len(g) == 2 and g[0] in SC.GIMMICK_KINDS and \
+                                new_of.get(n) in self.doc.parts:
+                            self.doc.scene.data['parent']['%s:%d' % g] = 'part:' + new_of[n]
                 self.log('  its gimmick: %s (%s)' % (p.label, p.how))
             return rep
         return self.edit('copy %d part(s) from %s%s' % (len(names), src.name,
@@ -1025,6 +1271,8 @@ class Editor:
         """the part's model cut at z = 0, as new collisions (a starting point)"""
         from . import render as RD
         pm = RD.PartModel(self.part(name))
+        if AN.is_rig(self.part(name)) and self.part(name).clipset.get('kind') == 'import' and pm.bones:
+            return self._rig_collision(name, pm, ledges, kind, drop)
         mats = pm.bone_matrices(frame)
         pos_all, idx_all, off = [], [], 0
         for b in pm.batches:
@@ -1046,6 +1294,60 @@ class Editor:
         new = self.edit('collision from %s' % name, go)
         self.log('collision from %s: %d chain(s), %d line(s) (check the ledges, surfaces and drop-through platforms)'
                  % (name, len(new), sum(C.line_count(c) for c in new)))
+        return new
+
+    def _rig_collision(self, name, pm, ledges=True, kind=0, drop=False):
+        """(1.13) an animated import's collision: its meshes cut at z = 0 in their rest pose, bone by bone (a skinned
+        triangle goes with its first corner's heaviest bone), each outline bound to its bone (it follows it in game,
+        Sm4shCloneTool 2.5's stage motion) and put under the part in the scene tree"""
+        p = self.part(name)
+        ws = FM.bone_worlds(pm.bones)
+        groups = {}
+        for b in pm.batches:
+            v = b.verts[:, :3].astype(np.float64)
+            tri = b.idx.astype(np.int64).reshape(-1, 3)
+            if b.skin is not None:
+                ids, w = b.skin
+                top = ids[np.arange(len(ids)), np.argmax(w, axis=1)]
+                for bi in np.unique(top[tri[:, 0]]):
+                    sel = tri[top[tri[:, 0]] == bi]
+                    groups.setdefault(int(bi), []).append((v, sel))
+            elif 0 <= b.bone < len(ws):
+                m = ws[b.bone]
+                groups.setdefault(b.bone, []).append((v @ m[:3, :3].T + m[:3, 3], tri))
+            else:
+                groups.setdefault(-1, []).append((v, tri))
+        cut = []
+        for bi, items in sorted(groups.items()):
+            pos = np.concatenate([v for v, _t in items])
+            off, idx = 0, []
+            for v, t in items:
+                idx.append(t.reshape(-1) + off)
+                off += len(v)
+            ch = SL.outlines(pos, np.concatenate(idx))
+            if ch:
+                cut.append((bi, ch))
+        if not cut:
+            raise EditError('%s does not cross the z = 0 plane (the fighters\' plane) at rest: move it there first'
+                            % name)
+
+        def go():
+            sc = self.doc.scene
+            out = []
+            for bi, ch in cut:
+                new = SL.to_collisions(self.doc.lvd, ch, ledges=ledges, kind=kind, drop=drop)
+                for c in new:
+                    nid = 'col:' + c.name
+                    sc.data['parent'][nid] = 'part:' + name
+                    if bi >= 0:
+                        bone = pm.bones[bi].name
+                        SC.bind(c, p, bone)
+                        sc.data['bone'][nid] = bone
+                    out.append(c)
+            return out
+        new = self.edit('collision from %s' % name, go)
+        self.log('collision from %s: %d chain(s) on %d bone(s), bound to them (they follow them in game; check the '
+                 'ledges, surfaces and drop-through platforms)' % (name, len(new), len(cut)))
         return new
 
     def collision_from_scene(self, scene, m, ledges=True, kind=0, drop=False):
@@ -1084,9 +1386,11 @@ class Editor:
         self._anim_point(p)
 
     def _anim_number(self, p):
-        a = p.keys
+        a = p.keys if p.keyed else p.clipset              # (1.13) a part's clips have their number too
         if not a.get('number'):
             used = {q.keys.get('number') for q in self.doc.parts.values() if q.keyed and q is not p}
+            used |= {q.clipset.get('number') for q in self.doc.parts.values() if not q.keyed and AN.is_rig(q) and
+                     q is not p}
             used |= {int(x.subname[8:12]) for x in self.doc.lvd.points if GM.tag_code(x) and
                      GM.tag_code(x)[0] == 'ANM'}
             n = 1
@@ -1100,21 +1404,22 @@ class Editor:
         when it plays from the match's start and loops (as every part does in game)"""
         lv = self.doc.lvd
         n = self._anim_number(p)
+        pl = AN.play(p) or {'mode': 'loop'}              # (1.13) keys, or a part's clips (Loop / Once)
         mine = '_tag_ANM%04d' % n
         keep = None
         for i in reversed(range(len(lv.points))):
             e = lv.points[i]
             if e.subname[:12] == mine or (GM.hazard('gpt', e) == GM.ANIM_SETTINGS and GM.hazard_name(e) == p.name):
-                if keep is None and KF.needs_point(p.keys) and e.subname[:12] == mine:
+                if keep is None and KF.needs_point(pl) and e.subname[:12] == mine:
                     keep = e
                     continue
                 lv.points.pop(i)
                 self.doc.scene.shifted('gpt', i)
-        if not KF.needs_point(p.keys) and not self._logic_names(p.name):
+        if not KF.needs_point(pl) and not self._logic_names(p.name):
             return
-        st = KF.start(p.keys)
+        st = KF.start(pl)
         xyz = (float(KF.EVENT_CODES[st['event']]), float(st['value']),
-               (1.0 if p.keys.get('mode') == 'once' else 0.0) + (2.0 if KF.restarts(p.keys) else 0.0))   # (1.10) bit 1
+               (1.0 if pl.get('mode') == 'once' else 0.0) + (2.0 if KF.restarts(pl) else 0.0))   # (1.10) bit 1
         if keep is None:
             keep = GM.new_point('%s_%s' % (mine, p.name), 0.0, 0.0, 0.0, code='ANM', n=n)
             lv.points.append(keep)
@@ -1134,6 +1439,31 @@ class Editor:
         """a change of the editor's view of the stage (kept with the project, never written to the stage): one undo
         step"""
         return self.edit(label, fn)
+
+    def set_stage_set(self, name):
+        """(1.13) which set of a stage made of sets is shown and edited (other/StageEdit's s01 - s05; the editor's
+        view: every set is written as it is)"""
+        if name not in getattr(self.doc, 'sets', []):
+            raise EditError('the stage has no set %s' % name)
+        self.doc.load_set(name)
+        self.doc.scene.sync(self.doc)
+        self.sel, self.multi = None, []
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self.changed()
+
+    def show_code_placed(self, on):
+        """(1.13) the parts the stage's own code places (and the editor hasn't traced) shown at their files' place (the
+        origin, mostly) or hidden, as they are by default (placement.code_placed); the editor's view, one undo step"""
+        from . import placement as PL
+        ids = {'part:' + n for n in PL.code_placed(self.doc)}
+
+        def go():
+            sc = self.doc.scene.data
+            hid = set(sc['hidden'])
+            sc['hidden'] = sorted((hid - ids) if on else (hid | ids))
+        self.set_view('%s the code-placed parts' % ('show' if on else 'hide'), go)
+        return sorted(ids)
 
     def set_state(self, title, part):
         """(1.12) which part of a group of states is shown (variants.groups; the editor's view)"""
@@ -1338,7 +1668,49 @@ class Editor:
             p.keys['mode'], p.keys['start'] = 'loop', {}
             self._anim_point(p)
             p.keys = None
+            if AN.is_rig(p):                                 # (1.13) its clip plays again
+                AN.write(p)
+                self._anim_point(p)
         self.edit('stop animating %s' % name, go)
+
+    # ------------------------------------------------------------ (1.13) a part's clips
+    def set_clip(self, name, clip=None, loop=None):
+        """(1.13) which of a part's clips plays (an animated import's, or the several .omo of a copied part's folder:
+        the one kept, written as `<folder>.omo`) and whether it loops (Once: Sm4shCloneTool 2.8's `_tag_ANM` point,
+        z 1; the game holds its last frame). One undo step"""
+        p = self.part(name)
+        if not AN.is_rig(p):
+            om = [n for n in p.anims if n.lower().endswith('.omo')]
+            if len(om) < 2 and clip is not None:
+                raise EditError('%s has no clips to choose from' % name)
+        if clip is not None and AN.is_rig(p) and clip not in p.clipset['clips']:
+            raise EditError('%s has no clip %r (%s)' % (name, clip, ', '.join(p.clipset['clips'])))
+
+        def go():
+            q = self.part(name)
+            if not AN.is_rig(q):
+                q.clipset = AN.folder_clips(q)
+            if clip is not None:
+                if clip not in q.clipset['clips']:
+                    raise EditError('%s has no clip %r' % (name, clip))
+                q.clipset['clip'] = clip
+            if loop is not None:
+                q.clipset['loop'] = bool(loop)
+            if not q.keyed:
+                AN.write(q)
+                self._anim_point(q)
+        what = ', '.join(x for x in (clip or '', ('loops' if loop else 'once') if loop is not None else '') if x)
+        self.edit('animation of %s: %s' % (name, what), go)
+
+    def clips(self, name):
+        """(1.13) [(clip, frames, closed)] of a part (its imported clips, or its folder's .omo), the one playing, loops"""
+        p = self.part(name)
+        cs = p.clipset if AN.is_rig(p) else (AN.folder_clips(p) if sum(
+            1 for n in p.anims if n.lower().endswith('.omo')) > 1 else None)
+        if cs is None:
+            return [], None, True
+        return ([(n, c.get('frames', 0), c.get('closed', True)) for n, c in cs['clips'].items()], cs.get('clip'),
+                cs.get('loop', True))
 
     def _key_edit(self, label, name, fn):
         def go():
@@ -1683,6 +2055,10 @@ class Editor:
         for t, hs in self.doc.texture_hashes().items():
             if len(hs) > 1:
                 ps = sorted({n for names in hs.values() for n in names})
+                if all(getattr(self.doc.parts.get(n), 'origin', 'stage') == 'stage' for n in ps):
+                    # (1.13) the game's own files have it (Omega forms, Halberd, Pirate Ship ...): each folder's models
+                    # take their textures from their own model.nut, so only a copied / imported picture is a problem
+                    continue
                 out.append(C.Issue('error', 'texture id 0x%08X names %d different pictures (in %s): a stage\'s texture '
                                    'ids must be unique' % (t, len(hs), ', '.join(ps)), ('part', ps[-1])))
         return out

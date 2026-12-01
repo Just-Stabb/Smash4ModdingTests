@@ -11,5 +11,7 @@ group; 1.11: on Sm4shCloneTool 2.10, codable hazards (the Logic tab's rules), on
 the hazards' shapes and paths, background layers behind the stage, readable labels, a models gizmo, click to place;
 1.12: paired gimmicks in Take parts, File > New from template (Miiverse with Kalos's rising platform), the 1.11 audit's
 fixes: draw ranges as the game's render layers, states one at a time, helpers and event overlays, bound collision at
-frame 0)."""
-VERSION = "1.12.0"
+frame 0; 1.13: imported models' skeletons and animation clips as their .omo, the selection's outline, box selection,
+attaching objects to a model, a rotation sphere, depth picking across layers, 75m's ladders, Donkey Kong and lifts where
+its code puts them)."""
+VERSION = "1.13.0"

@@ -84,6 +84,18 @@ def at_origin(doc):
             bound.add(ln)
     out = {}
     for n, p in _own(doc).items():
+        if n.startswith('stc_') and n not in bound and not p.keyed and n in b and getattr(doc, 'form', 'melee') == \
+                'melee' and \
+                not (getattr(p, 'stage_pose', None) or {}):
+            # (1.13) a still model at the origin (its middle on x = 0, its foot or middle on y = 0, small): only a stage's
+            # code puts a still model anywhere else (75m's Donkey Kong, Duck Hunt's dog, Game & Watch's actors ...)
+            lo, hi = b[n]
+            cx, ext = (lo[0] + hi[0]) / 2, max(hi[k] - lo[k] for k in range(3))
+            if abs(cx) < 3.0 and (abs((lo[1] + hi[1]) / 2) < 3.0 or abs(lo[1]) < 1.0) and ext < 80.0 and \
+                    p.draw_range in (0, 1, 3, 4) and not _on_collision(doc, lo, hi):
+                out[n] = ('a still model at the stage\'s origin: the stage\'s own code places it (not traced: not '
+                          'shown; View > Show code-placed parts)')
+            continue
         if not n.startswith(('dys_', 'dyr_')) or n in bound or p.keyed or n not in b:
             continue
         if p.animation() is None and not n.startswith('dys_'):
@@ -91,10 +103,25 @@ def at_origin(doc):
         lo, hi = b[n]
         c = [(lo[k] + hi[k]) / 2 for k in range(3)]
         ext = max(hi[k] - lo[k] for k in range(3))
-        if max(abs(c[0]), abs(c[1])) < 3.0 and ext < 40.0 and not _moves(p):
+        # (1.13) its middle on x = 0 and its middle or its foot on y = 0 (1.12: its middle only), up to 80 (1.12: 40)
+        if abs(c[0]) < 3.0 and (abs(c[1]) < 3.0 or abs(lo[1]) < 1.0) and ext < 80.0 and not _moves(p) and \
+                not _on_collision(doc, lo, hi):
             out[n] = ('an animated part at the origin with nothing bound to it: the stage\'s own code places it (or '
                       'follows it)')
     return out
+
+
+MOVES = 40.0
+
+
+def _on_collision(doc, lo, hi):
+    """(1.13) whether a point of the stage's collision lies in the part's place (x, y): then it is the stage's own ground
+    there (an Omega form's platform, a room's floor), not an actor waiting for its code"""
+    for c in doc.lvd.collisions:
+        for v in c.verts:
+            if lo[0] - 2.0 <= float(v[0]) <= hi[0] + 2.0 and lo[1] - 2.0 <= float(v[1]) <= hi[1] + 2.0:
+                return True
+    return False
 
 
 def _moves(part):
@@ -106,9 +133,11 @@ def _moves(part):
         if n < 2:
             return False
         lo0, hi0 = pm.bounds(0)
-        for f in (n // 4, n // 2, 3 * n // 4):
-            lo, hi = pm.bounds(f)
-            if max(abs(float(lo[k] - lo0[k])) + abs(float(hi[k] - hi0[k])) for k in (0, 1)) > 2.0:
+        c0 = [(lo0[k] + hi0[k]) / 2 for k in (0, 1)]
+        for j in range(1, 8):
+            lo, hi = pm.bounds(n * j // 8)
+            # (1.13) its middle travels away (a flight): a part flickering or turning in place (75m's fire) is not that
+            if max(abs((lo[k] + hi[k]) / 2 - c0[k]) for k in (0, 1)) > MOVES:
                 return True
     except Exception:               # noqa: BLE001
         return False
@@ -206,7 +235,8 @@ def far_parts(doc):
             dr = int(p.draw_range)
         except (TypeError, ValueError):
             continue
-        if getattr(p, 'origin', 'stage') != 'stage':     # an imported / copied part on a background layer: as set
+        if getattr(p, 'origin', 'stage') != 'stage' or getattr(p, 'layer_set', False):
+            # an imported / copied part on a background layer, (1.13) or one whose layer was set in the editor: as set
             if dr >= 2:
                 out.add(n)
             continue

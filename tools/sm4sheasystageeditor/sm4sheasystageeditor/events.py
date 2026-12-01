@@ -68,9 +68,12 @@ def part_frame(doc, name, frame, loop=True, sched=None):
         st_ = sm.at(frame)['clock'].get(name)
         if st_ is not None:
             p = doc.parts.get(name)
-            once = p is not None and p.keyed and p.keys.get('mode') == 'once'
+            once = p is not None and (p.keyed and p.keys.get('mode') == 'once' or
+                                      not p.keyed and getattr(p, 'clipset', None) and not p.clipset.get('loop', True))
             return int(st_[1]), (False if once else loop)
     p = doc.parts.get(name)
+    if p is not None and not p.keyed and getattr(p, 'clipset', None) is not None:     # (1.13) a part's clip
+        return frame, (loop if p.clipset.get('loop', True) else False)
     if p is None or not p.keyed:
         return frame, loop
     s = (sched if sched is not None else schedule(doc)).get(name, 0)

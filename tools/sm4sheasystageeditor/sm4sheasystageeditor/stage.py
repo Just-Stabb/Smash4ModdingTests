@@ -47,16 +47,23 @@ class Part:
         self.note = note
         self.keys = None                # (1.5) its keyframe animation (keyframes.py, plain JSON), or None
         self.stage_pose = None          # (1.10) where its stage's code puts it (placement.apply): matrix, .omo
+        self.clipset = None             # (1.13) its clips (an animated import, a folder's several .omo): animimport.py
+        self.layer_set = False          # (1.13) its layer set in the editor (Properties > Drawing): drawn as set
+        self.root = ''                  # (1.13) a set's part (other/StageEdit): its folder, 's01/', 'common/'
 
     def state(self):
         import copy as _copy
-        return (self.name, dict(self.files), dict(self.anims), self.origin, self.note, _copy.deepcopy(self.keys))
+        return (self.name, dict(self.files), dict(self.anims), self.origin, self.note, _copy.deepcopy(self.keys),
+                _clip_copy(self.clipset), self.layer_set, self.root)
 
     @classmethod
     def from_state(cls, st):
         import copy as _copy
         p = cls(st[0], st[1], st[2], st[3], st[4])
         p.keys = _copy.deepcopy(st[5]) if len(st) > 5 else None
+        p.clipset = _clip_copy(st[6]) if len(st) > 6 else None
+        p.layer_set = bool(st[7]) if len(st) > 7 else False
+        p.root = st[8] if len(st) > 8 else ''
         return p
 
     @property
@@ -128,19 +135,29 @@ class Part:
                 return omo.Omo(self.stage_pose['omo'])
             except Exception:
                 return None
-        omos = sorted(n for n in self.anims if n.lower().endswith('.omo'))
-        own = [n for n in omos if n.rsplit('.', 1)[0] == self.name]    # (1.12) the one named after the folder first
-        for n in own + [n for n in omos if n not in own]:
-            if n.lower().endswith('.omo'):
-                try:
-                    return omo.Omo(self.anims[n])
-                except Exception:
-                    return None
-        return None
+        # (1.13) the one the game's generic stage plays: motion 0 of the folder's set, the smallest key (its name's
+        # CRC-32: animimport.game_choice). 1.12 preferred the one named after the folder
+        from .animimport import game_choice
+        n = game_choice([n for n in self.anims if n.lower().endswith('.omo')])
+        if n is None:
+            return None
+        try:
+            return omo.Omo(self.anims[n])
+        except Exception:
+            return None
 
     def texture_ids(self):
         d = self.files.get('model.nut')
         return FM.nut_ids(d) if d else []
+
+
+def _clip_copy(cs):
+    """(1.13) a copy of a part's clips (their .omo bytes shared: never changed in place)"""
+    if cs is None:
+        return None
+    out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in cs.items() if k != 'clips'}
+    out['clips'] = {n: dict(c) for n, c in cs['clips'].items()}
+    return out
 
 
 class StageDoc:
@@ -154,6 +171,8 @@ class StageDoc:
         self.lvd_rel = None
         self.lvd_raw = None
         self.hidden_parts = []           # parts removed from a saved clone: written as hidden models (see save)
+        self.sets = []                   # (1.13) a stage made of sets (other/StageEdit): their folders
+        self.set_shown = None
         from .scene import Scene
         self.scene = Scene()             # (1.3) the scene tree: parents, groups, hidden / locked (scene.py)
 
@@ -185,6 +204,14 @@ class StageDoc:
             for f, b in fs.items():
                 raw['animation/%s/%s' % (n, f)] = b
         doc.files = raw
+        doc.sets = []
+        if not doc.parts:                            # (1.13) a stage made of sets (other/StageEdit: s01 - s05, common)
+            doc.sets = sorted({rel.split('/')[0] for rel in raw if rel.count('/') == 3 and rel.split('/')[1] == 'model'}
+                              - {'common'})
+            numbered = [x for x in doc.sets if re.match(r'^s\d+$', x)]
+            doc.sets = numbered or doc.sets
+            if doc.sets:
+                doc.load_set(doc.sets[0])
         lvds = sorted(r for r in raw if r.lower().endswith('.lvd'))
         if lvds:
             from . import layouts as LY              # (1.11) the one the stage's name gives (View > Layout: another)
@@ -206,6 +233,36 @@ class StageDoc:
             doc.scene.data['hidden'] = sorted(set(doc.scene.data['hidden']) | set(hid))
         return doc
 
+    # ------------------------------------------------------------ (1.13) a stage made of sets (other/StageEdit)
+    def load_set(self, name):
+        """the set's models (<set>/model/<part>/, with its animation folders) and the shared ones (common/model/) as
+        the parts, the set shown before going back to files"""
+        for n, p in list(self.parts.items()):
+            root = getattr(p, 'root', '')
+            if not root:
+                continue
+            for f, b in p.files.items():
+                self.files['%smodel/%s/%s' % (root, n, f)] = b
+            for f, b in p.anims.items():
+                self.files['%sanimation/%s/%s' % (root, n, f)] = b
+            del self.parts[n]
+        for root in ('common/', name + '/'):
+            parts, anims = {}, {}
+            for rel in sorted(self.files):
+                bits = rel.split('/')
+                if len(bits) == 4 and bits[0] + '/' == root and bits[1] in ('model', 'animation'):
+                    (parts if bits[1] == 'model' else anims).setdefault(bits[2], {})[bits[3]] = self.files[rel]
+            for n, fs in parts.items():
+                for f in fs:
+                    self.files.pop('%smodel/%s/%s' % (root, n, f), None)
+                an = anims.get(n, {})
+                for f in an:
+                    self.files.pop('%sanimation/%s/%s' % (root, n, f), None)
+                p = Part(n, fs, an)
+                p.root = root
+                self.parts[n] = p
+        self.set_shown = name
+
     # ------------------------------------------------------------ write
     def to_files(self, rename=None):
         """{relative path: bytes} of the whole folder. rename (old, new): the stage's name in file names replaced (as
@@ -214,10 +271,11 @@ class StageDoc:
         lv = self.lvd.write()
         out[self.lvd_rel] = lv
         for p in self.parts.values():
+            root = getattr(p, 'root', '')              # (1.13) a set's part: in its set's folder
             for f, b in p.files.items():
-                out['model/%s/%s' % (p.name, f)] = b
+                out['%smodel/%s/%s' % (root, p.name, f)] = b
             for f, b in p.anims.items():
-                out['animation/%s/%s' % (p.name, f)] = b
+                out['%sanimation/%s/%s' % (root, p.name, f)] = b
         for name, files in self.hidden_parts:
             for f, b in files.items():
                 out['model/%s/%s' % (name, f)] = b

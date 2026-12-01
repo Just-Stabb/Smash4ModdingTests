@@ -116,6 +116,13 @@ class Project:
         for n, anim in (rec.get('keys') or {}).items():      # (1.5) the parts' keys; a project before 1.5 has none
             if n in doc.parts:
                 doc.parts[n].keys = KF.clean(anim)
+        from . import animimport as AN
+        for n, cs in (rec.get('clips') or {}).items():       # (1.13) the parts' clips
+            if n in doc.parts:
+                doc.parts[n].clipset = AN.from_json(cs)
+        for n in rec.get('layered') or []:                   # (1.13) parts whose layer was set in the editor
+            if n in doc.parts:
+                doc.parts[n].layer_set = True
         doc.scene.sync(doc)
 
     def _write_side(self, doc, name, removed):
@@ -126,6 +133,9 @@ class Project:
         rec['parts'] = {n: p.origin for n, p in doc.parts.items() if p.origin != 'stage'}
         rec['tree'] = doc.scene.to_json()
         rec['keys'] = {n: KF.as_json(p.keys) for n, p in doc.parts.items() if p.keyed}
+        from . import animimport as AN
+        rec['clips'] = {n: AN.to_json(p.clipset) for n, p in doc.parts.items() if AN.is_rig(p)}   # (1.13)
+        rec['layered'] = sorted(n for n, p in doc.parts.items() if p.layer_set)
         with open(os.path.join(self.out, SIDE), 'w') as f:
             json.dump(s, f, indent=1, sort_keys=True)
 

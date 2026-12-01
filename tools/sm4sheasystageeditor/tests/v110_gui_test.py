@@ -129,7 +129,8 @@ def main():
           'collision and ledges, gimmicks) in View > Show too',
           (on0, v.show['labels'], lab.shortcut().toString(), st.get('show', {}).get('labels', st.get('show.labels')),
            sorted(k for k in w.show_acts if k.startswith('labels_'))),
-          (True, False, 'Ctrl+L', False, ['labels_boxes', 'labels_collision', 'labels_gimmicks', 'labels_items']))
+          (True, False, 'Ctrl+L', False, ['labels_boxes', 'labels_collision', 'labels_gimmicks', 'labels_items',
+                                          'labels_shapes']))     # (1.13) the general shapes' and points' own
     drawn_labels = []
     real = v._label
 

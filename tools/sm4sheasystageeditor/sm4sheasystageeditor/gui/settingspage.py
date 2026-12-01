@@ -162,6 +162,42 @@ class SettingsPage(QScrollArea):
         s.setKeyboardTracking(False)
         s.valueChanged.connect(lambda val: self._busy or self.win.set_scale(val / 100.0))
         self._add(f, 'scale', s)
+        w = QWidget()                                                         # (1.13) the selection's colour
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        e = QLineEdit()
+        e.setMaxLength(7)
+        e.setPlaceholderText('#7FD4FF')
+        e.editingFinished.connect(lambda: self._busy or self._set_color(e.text()))
+        b = QPushButton('Choose...')
+        b.setToolTip('Pick the selection outline colour')
+        b.clicked.connect(self._pick_color)
+        h.addWidget(e, 1)
+        h.addWidget(b)
+        self.outline_edit = e
+        st = SET.BY_KEY['outline_color']
+        e.setToolTip(st.help)
+        e.setAccessibleName(st.label)
+        self.controls['outline_color'] = e
+        f.addRow(st.label, w)
+        f.addRow(_hint(st.help))
+
+    def _set_color(self, text):
+        import re
+        t = text.strip()
+        if not t.startswith('#'):
+            t = '#' + t
+        if re.match(r'^#[0-9A-Fa-f]{6}$', t):
+            self.win.set_outline_color(t.upper())
+        self.refresh()
+
+    def _pick_color(self):
+        from PySide6.QtGui import QColor
+        from PySide6.QtWidgets import QColorDialog
+        c = QColorDialog.getColor(QColor(SET.get(self.win.settings, 'outline_color')), self, 'Selection outline colour')
+        if c.isValid():
+            self.win.set_outline_color(c.name().upper())
+            self.refresh()
 
     def _group_view(self, f):
         s = QDoubleSpinBox()
@@ -340,6 +376,8 @@ class SettingsPage(QScrollArea):
             c.setCurrentIndex(max(0, c.findData(SET.get(s, 'base_theme'))))
             self.controls['theme'].setChecked(SET.get(s, 'theme') == 'contrast')
             self.controls['scale'].setValue(int(round(SET.get(s, 'scale') * 100)))
+            if not self.controls['outline_color'].hasFocus():
+                self.controls['outline_color'].setText(SET.get(s, 'outline_color'))
             self.controls['fov'].setValue(SET.get(s, 'fov'))
             self.controls['start_side'].setChecked(SET.get(s, 'start_side'))
             for key, _t in SET.SHOW:

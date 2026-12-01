@@ -104,10 +104,13 @@ def solid_image(color):
 # ---------------------------------------------------------------- the part
 class ImportOptions:
     def __init__(self, name='imported', preset='auto', layer=0, scale=1.0, rotate=(0, 0, 0), translate=(0, 0, 0),
-                 flip_v=True, two_sided=False, max_texture=2048, shadow=None):
+                 flip_v=True, two_sided=False, max_texture=2048, shadow=None, animate=True, clip=None, loop=True):
         self.name, self.preset, self.layer, self.scale = name, preset, layer, scale
         self.rotate, self.translate, self.flip_v, self.two_sided = rotate, translate, flip_v, two_sided
         self.max_texture, self.shadow = max_texture, shadow
+        # (1.13) its skeleton and animation clips (a file that has them): kept (animate), the clip that plays
+        # (None: the first that moves), looping or once
+        self.animate, self.clip, self.loop = animate, clip, loop
 
 
 def part_folder_name(name, doc=None):
@@ -168,9 +171,34 @@ def layer_settings(doc, layer):
     return lightset, dr, order, 0, tp
 
 
-def build_part(doc, scene, opts, log=print):
-    """a Part (not yet added to the doc) from an imported scene"""
+def _tangents(nrm):
+    """(1.13) a tangent and bitangent per normal (rigged vertices carry them; the stage materials don't use them)"""
+    a = np.where(np.abs(nrm[:, :1]) < 0.9, [[1.0, 0.0, 0.0]], [[0.0, 1.0, 0.0]])
+    t = np.cross(nrm, a)
+    t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-12)
+    return t, np.cross(nrm, t)
+
+
+def _weights_u8(w):
+    """[n, 4] weights -> u8 summing to 255 (the remainder on the heaviest)"""
+    q = np.floor(np.clip(w, 0, 1) * 255.0 + 0.5).astype(np.int64)
+    d = 255 - q.sum(1)
+    top = np.argmax(w, axis=1)
+    q[np.arange(len(q)), top] += d
+    return np.clip(q, 0, 255)
+
+
+def build_part(doc, scene, opts, log=print, rig=None):
+    """a Part (not yet added to the doc) from an imported scene. (1.13) rig (animimport.Rig): its skeleton and clips
+    kept (opts.animate): a dyr_ part on its own bones with the chosen clip as its .omo"""
     m_all = FM.compose(opts.translate, opts.rotate, opts.scale)
+    built = None
+    if rig is not None and opts.animate:
+        from . import animimport as AN
+        from . import meshio
+        imp = m_all @ meshio.up_matrix(scene.up)
+        stem = part_folder_name(opts.name)[4:-4] or 'model'
+        built = AN.Built(rig, imp, stem)
     meshes = [mm.transformed(m_all) for mm in scene.meshes]
     names = list(dict.fromkeys(mm.material for mm in meshes))
     tex_ids = doc.new_texture_ids(len(names))
@@ -206,10 +234,25 @@ def build_part(doc, scene, opts, log=print):
             preset = preset + {'cutout': '_cutout', 'blend': '_blend'}[kind]
         mats[name] = (preset, tid, kind)
     nud_meshes = []
+    binds = []
     for k, mm in enumerate(meshes):
         preset, tid, kind = mats[mm.material]
         pos, idx = mm.pos, mm.idx
         nrm = mm.nrm if mm.nrm is not None else vertex_normals(pos, idx)
+        bind, bone, skin = 0, -1, None
+        if built is not None:                          # (1.13) on its bones
+            if mm.skin is not None and all(j in built.index for j in mm.skin[0]):
+                jmap = np.array([built.index[j] for j in mm.skin[0]], dtype=np.int64)
+                skin = (jmap[mm.skin[1]], _weights_u8(mm.skin[2]))
+                bind = 4
+            elif mm.node in built.index:
+                bone = built.index[mm.node]
+                inv = np.linalg.inv(built.game_world_rest(mm.node))
+                pos = pos @ inv[:3, :3].T + inv[:3, 3]
+                nn_ = nrm @ np.linalg.inv(inv[:3, :3])
+                nrm = nn_ / np.maximum(np.linalg.norm(nn_, axis=1, keepdims=True), 1e-12)
+                bind = 8
+        binds.append((bind, bone))
         uv = mm.uv if mm.uv is not None else np.zeros((len(pos), 2))
         if opts.flip_v:
             uv = np.c_[uv[:, 0], 1.0 - uv[:, 1]]
@@ -225,11 +268,16 @@ def build_part(doc, scene, opts, log=print):
             p.col = np.clip(col[used] * 127.0, 0, 255)
             p.idx = sub
             p.materials = [material(preset, tid, opts.two_sided)]
+            if skin is not None:
+                p.bones, p.weights = skin[0][used], skin[1][used]
+                p.tan, p.bit = _tangents(p.nrm)
             polys.append(p)
-        nud_meshes.append(nud.Mesh(_mesh_name(mm.name, k), polys))
+        nud_meshes.append(nud.Mesh(_mesh_name(mm.name, k), polys, bone=bone, bind=bind))
     if not nud_meshes:
         raise BuildError('nothing to import')
     folder = part_folder_name(opts.name, doc)
+    if built is not None:
+        folder = doc.unique_part_name('dyr_' + folder[4:])
     lightset, dr, order, caster, tp = layer_settings(doc, opts.layer)
     if tp is None:
         raise BuildError('the stage has no model.xmb to start a new part\'s from')
@@ -238,6 +286,37 @@ def build_part(doc, scene, opts, log=print):
     part.files['model.nut'] = nut.write_ntwu(textures)
     bone = folder[4:] if folder.startswith('stc_') else folder
     part.files['model.vbn'] = FM.vbn_write([FM.Bone(bone, -1, FM.bone_hash(bone))])
+    if built is not None:
+        import struct
+        from . import animimport as AN
+        part.files['model.vbn'] = built.vbn
+        d = bytearray(part.files['model.nud'])               # the bones the model uses: all of its skeleton
+        struct.pack_into('>hh', d, 0x0C, 0, len(built.bones) - 1)
+        part.files['model.nud'] = bytes(d)
+        clips, static = {}, []
+        for c in rig.clips:
+            got = built.clip(c)
+            if got is None:
+                static.append(c)
+                continue
+            got.pop('locals', None)
+            clips[c] = got
+        if not clips:
+            raise BuildError('none of %s\'s clips moves it (%s)' % (os.path.basename(rig.path), ', '.join(rig.clips)))
+        want = opts.clip if opts.clip in clips else next(iter(clips))
+        part.clipset = {'kind': 'import', 'clips': clips, 'clip': want, 'loop': bool(opts.loop),
+                        'source': os.path.basename(rig.path), 'root': built.bones[0].name, 'scale': 1.0, 'start': {}}
+        AN.write(part)
+        nsk = sum(1 for b, _bo in binds if b == 4)
+        nrg = sum(1 for b, _bo in binds if b == 8)
+        log('%s: its skeleton (%d bones: %s) and %d clip(s) kept (%s); %s plays (%d frames, %s)%s; %d mesh(es) '
+            'skinned, %d on a bone, %d still' % (
+                folder, len(built.bones), ', '.join(b.name for b in built.bones[:8]) +
+                (' ...' if len(built.bones) > 8 else ''), len(clips),
+                ', '.join('%s %d frames%s' % (n, c['frames'], '' if c['closed'] else ' (not closed)')
+                          for n, c in clips.items()), want, clips[want]['frames'],
+                'looping' if opts.loop else 'once', '; still clips left out: %s' % ', '.join(static) if static else '',
+                nsk, nrg, len(binds) - nsk - nrg))
     part.files['model.xmb'] = tp.files['model.xmb']
     part.set_xmb({'lightset': {'number': lightset}, 'draw_range': {'number': dr}, 'drawing_order': {'number': order},
                   'shadow': {'caster': caster if opts.shadow is None else int(bool(opts.shadow))}})

@@ -167,6 +167,12 @@ class SceneTree(QWidget):
                         'animation/%s/%s); a collision under it is bound to it and moves with it.' % (
                             KF.count(a), a['length'], KF.MODE_TITLES[a['mode']].lower(), part.name,
                             KF.omo_name(part)))
+            if code in ('baked', 'bound') and k not in ('part', 'group') and \
+                    any(SC.kind(a) == 'part' for a in sc.ancestors(nid)):          # (1.13) attached: a magnet
+                it.setIcon(0, I.icon('magnet', self.win.theme.c['text']))
+                up = next(SC.key(a) for a in sc.ancestors(nid) if SC.kind(a) == 'part')
+                tip += ('\nAttached to %s: it moves with it in the editor%s.' % (
+                    up, ' and follows its bone in game' if code == 'bound' else ' (written where it is)'))
             for col in range(3):
                 it.setToolTip(col, tip)
             if k == 'group':
@@ -490,6 +496,10 @@ class SceneTree(QWidget):
                 for b in bones:
                     a = bm.addAction(b.name)
                     a.triggered.connect(lambda _c=False, b=b.name: self.win.run(lambda: self.ed.bind_bone(nid, b)))
+        flat = [n for n in nodes if SC.kind(n) not in ('part', 'group')]          # (1.13) the magnet
+        act('Attach to model...', lambda: self.win.attach_selection(), None, bool(flat))
+        act('Detach from model', lambda: self.win.detach_selection(), None,
+            any(doc.scene.parent(n) is not None for n in flat))
         m.addSeparator()
         act('Frame it in the viewport', self.frame, 'F', bool(nid))
         act('Delete', self.delete, 'Del', bool(nodes))

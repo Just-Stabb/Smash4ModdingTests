@@ -60,12 +60,44 @@ PICK_FS = '''
 uniform vec4 pick;
 uniform sampler2D tex;
 uniform float alpha_ref;
+uniform float galpha;
 in vec2 v_uv;
 in vec4 v_col;
 out vec4 color;
 void main() {
-    if (texture(tex, v_uv).a * v_col.a < alpha_ref) discard;
+    if (texture(tex, v_uv).a * v_col.a * galpha < alpha_ref) discard;
     color = pick;
+}
+'''
+
+# (1.13) the selection's outline: a mask of the selected parts, then a ring around it (the outline colour inside, a dark
+# rim outside it, so it reads on light and dark pictures)
+OUT_VS = '''
+#version 330
+in vec2 in_pos;
+void main() { gl_Position = vec4(in_pos, 0.0, 1.0); }
+'''
+OUT_FS = '''
+#version 330
+uniform sampler2D mask;
+uniform vec2 px;
+uniform vec4 col;
+uniform float r;
+out vec4 color;
+void main() {
+    vec2 uv = gl_FragCoord.xy * px;
+    if (texture(mask, uv).r > 0.5) discard;
+    float best = 1e9;
+    for (int i = 0; i < 24; i++) {
+        float a = 6.2831853 * float(i) / 24.0;
+        vec2 dir = vec2(cos(a), sin(a));
+        for (int k = 1; k <= 5; k++) {
+            float d = (r + 1.5) * float(k) / 5.0;
+            if (texture(mask, uv + dir * d * px).r > 0.5) { best = min(best, d); break; }
+        }
+    }
+    if (best > r + 1.5) discard;
+    color = best <= r ? col : vec4(0.0, 0.0, 0.0, 0.7);
 }
 '''
 
@@ -367,13 +399,15 @@ class Renderer:
                 extra = (preview or {}).get(name)
                 ls = lights.light_set(part.lightset or 0, frame, loop) if lights is not None else None
                 ls = ls or self.DEFAULT_LIGHT
-                for vao, vbo, ibo, b in objs:
+                for vao, vbo, ibo, b, inst in [o + (i,) for i in RD.instance_mats(pm, frame) for o in objs]:
                     m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
                     if b.skin is not None and mats:                      # (1.9) a rigged mesh: skinned at the frame
                         key = (pf, pl, pm.anim_key)
                         if getattr(b, 'gl_skin', None) != key:
                             vbo.write(pm.skinned_verts(b, mats, key).astype('f4').tobytes())
                             b.gl_skin = key
+                    if inst is not None:                                 # (1.13) a copy its stage's code moves
+                        m = inst @ m
                     if extra is not None:
                         m = extra @ m
                     item = (name, vao, b, m, ls, b.at(pf, pl))
@@ -419,7 +453,8 @@ class Renderer:
         p['model'].write(m.T.astype('f4').tobytes())
         p['lit'].value = 1 if b.state.lit else 0
         p['alpha_ref'].value = b.state.alpha_ref
-        p['tint'].value = (1.0, 0.85, 0.2, 0.35) if name in sel else (0.0, 0.0, 0.0, 0.0)
+        p['tint'].value = tuple(getattr(self, 'select_tint', (0.5, 0.83, 1.0, 0.12))) if name in sel else \
+            (0.0, 0.0, 0.0, 0.0)
         p['gain'].value = g
         p['uvx'].value = uv
         amb, dirs = ls
@@ -431,8 +466,93 @@ class Renderer:
         self._tex(name, tex).use(0)
         vao.render()
 
-    def pick(self, doc, cam, w, h, x, y, frame=0, visible=None, show_far=True):
-        """the part drawn at pixel (x, y), or None"""
+    def pick(self, doc, cam, w, h, x, y, frame=0, visible=None, show_far=True, exclude=(), loop=True):
+        """the part drawn at pixel (x, y), or None. (1.13) An ID picture drawn the way draw() draws: the far layer
+        first and the depth cleared after it, then the stage's layer; see-through materials only where they are seen
+        (their alpha, their material animation's), additive glows and hidden / faded meshes never: so what is picked
+        is what is seen in front at that pixel, whatever its layer. exclude: parts left out (Alt+click: the next one
+        behind)"""
+        ids = self.id_image(doc, cam, w, h, frame, visible, show_far, exclude, loop, (int(x), int(h - 1 - y), 1, 1))
+        names = list(doc.parts)
+        idv = int(ids[0, 0])
+        return names[idv - 1] if 0 < idv <= len(names) else None
+
+    def outline(self, doc, cam, w, h, names, frame=0, color=(0.5, 0.83, 1.0, 1.0), width=3.0, fbo=None, loop=True,
+                preview=None):
+        """(1.13) a ring of the outline colour around the selected parts (their whole silhouette, in front of
+        everything), drawn over the picture in fbo"""
+        names = [n for n in names if n in self.models]
+        if not names:
+            return
+        ctx, mgl = self.ctx, self.mgl
+        if getattr(self, 'out_size', None) != (w, h):
+            for o in ('out_fbo', 'out_tex', 'out_depth'):
+                if getattr(self, o, None) is not None:
+                    getattr(self, o).release()
+            self.out_tex = ctx.texture((w, h), 4)
+            self.out_tex.filter = (mgl.NEAREST, mgl.NEAREST)
+            self.out_tex.repeat_x = self.out_tex.repeat_y = False
+            self.out_depth = ctx.depth_renderbuffer((w, h))
+            self.out_fbo = ctx.framebuffer([self.out_tex], self.out_depth)
+            self.out_size = (w, h)
+        if getattr(self, 'out_prog', None) is None:
+            self.out_prog = ctx.program(vertex_shader=OUT_VS, fragment_shader=OUT_FS)
+            self.out_vbo = ctx.buffer(np.array([-1, -1, 3, -1, -1, 3], 'f4').tobytes())
+            self.out_vao = ctx.vertex_array(self.out_prog, [(self.out_vbo, '2f', 'in_pos')])
+        self.out_fbo.use()
+        ctx.viewport = (0, 0, w, h)
+        ctx.clear(0, 0, 0, 0, depth=1.0)
+        ctx.enable(mgl.DEPTH_TEST)
+        ctx.disable(mgl.BLEND)
+        ctx.disable(mgl.CULL_FACE)
+        p = self.pick_prog
+        p['mvp'].write(cam.matrix(w, h).T.astype('f4').tobytes())
+        p['pick'].value = (1.0, 1.0, 1.0, 1.0)
+        if 'galpha' in p:
+            p['galpha'].value = 1.0
+        from . import events as EV
+        sched = EV.schedule(doc)
+        for name in names:
+            _k, pm, objs = self.models[name]
+            pf, pl = EV.part_frame(doc, name, frame, loop, sched)
+            mats = pm.bone_matrices(pf, pl)
+            extra = (preview or {}).get(name)
+            for _vao, vbo, ibo, b, inst in [o + (i,) for i in RD.instance_mats(pm, frame) for o in objs]:
+                if not b.at(pf, pl)[3]:
+                    continue
+                m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
+                if inst is not None:
+                    m = inst @ m
+                if extra is not None:
+                    m = extra @ m
+                p['model'].write(m.T.astype('f4').tobytes())
+                p['alpha_ref'].value = max(b.state.alpha_ref, 0.1 if b.state.blend else 0.0)
+                if 'uvx' in p:
+                    p['uvx'].value = (1.0, 1.0, 0.0, 0.0)
+                self._tex(name, b.tex).use(0)
+                vao2 = ctx.vertex_array(p, [(vbo, '3f 3f 2f 4f', 'in_pos', 'in_nrm', 'in_uv', 'in_col')], ibo)
+                vao2.render()
+                vao2.release()
+        if fbo is not None:
+            fbo.use()
+        else:
+            ctx.screen.use()
+        ctx.viewport = (0, 0, w, h)
+        ctx.disable(mgl.DEPTH_TEST)
+        ctx.enable(mgl.BLEND)
+        ctx.blend_func = (mgl.SRC_ALPHA, mgl.ONE_MINUS_SRC_ALPHA)
+        self.out_tex.use(0)
+        op = self.out_prog
+        op['mask'].value = 0
+        op['px'].value = (1.0 / w, 1.0 / h)
+        op['col'].value = tuple(float(c) for c in color)
+        op['r'].value = float(width)
+        self.out_vao.render()
+        ctx.disable(mgl.BLEND)
+        ctx.enable(mgl.DEPTH_TEST)
+
+    def id_image(self, doc, cam, w, h, frame=0, visible=None, show_far=True, exclude=(), loop=True, viewport=None):
+        """(1.13) [h, w] (or the viewport's) part numbers (1 + index in doc.parts; 0 none) as drawn"""
         ctx, mgl = self.ctx, self.mgl
         self.sync(doc)
         if self.pick_size != (w, h):
@@ -451,32 +571,58 @@ class Renderer:
         names = list(doc.parts)
         from . import events as EV
         sched = EV.schedule(doc)
+        far = far_layer(doc)
+        items = []
         for k, name in enumerate(names):
             part = doc.parts[name]
-            if visible is not None and name not in visible:
+            if visible is not None and name not in visible or name in exclude:
                 continue
             if not show_far and part.is_background:
                 continue
             ent = self.models.get(name)
             if not ent:
                 continue
-            _k, pm, objs = ent
-            mats = pm.bone_matrices(*EV.part_frame(doc, name, frame, True, sched))
-            idv = k + 1
-            p['pick'].value = ((idv & 255) / 255.0, ((idv >> 8) & 255) / 255.0, 0.0, 1.0)
-            if 'uvx' in p:
-                p['uvx'].value = (1.0, 1.0, 0.0, 0.0)
-            for _vao, vbo, ibo, b in objs:
-                m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
-                p['model'].write(m.T.astype('f4').tobytes())
-                p['alpha_ref'].value = max(b.state.alpha_ref, 0.02)
-                self._tex(name, b.tex).use(0)
-                vao2 = ctx.vertex_array(p, [(vbo, '3f 3f 2f 4f', 'in_pos', 'in_nrm', 'in_uv', 'in_col')], ibo)
-                vao2.render()
-                vao2.release()
-        px = self.pick_fbo.read(viewport=(int(x), int(h - 1 - y), 1, 1), components=4)
-        idv = px[0] | (px[1] << 8)
-        return names[idv - 1] if 0 < idv <= len(names) else None
+            try:
+                _k, pm, objs = ent
+                pf, pl = EV.part_frame(doc, name, frame, loop, sched)
+                mats = pm.bone_matrices(pf, pl)
+                for _vao, vbo, ibo, b, inst in [o + (i,) for i in RD.instance_mats(pm, frame) for o in objs]:
+                    g, uv, tex, vis = b.at(pf, pl)
+                    if not vis or g[3] <= 0.001 or b.state.blend == 'add':
+                        continue
+                    m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
+                    if inst is not None:
+                        m = inst @ m
+                    if b.skin is not None and mats:
+                        key = (pf, pl, pm.anim_key)
+                        if getattr(b, 'gl_skin', None) != key:
+                            vbo.write(pm.skinned_verts(b, mats, key).astype('f4').tobytes())
+                            b.gl_skin = key
+                    ref = max(b.state.alpha_ref, 0.1) if b.state.blend else b.state.alpha_ref
+                    items.append((name in far, bool(b.state.blend), k + 1, vbo, ibo, b, m, g[3], uv, tex, name))
+            except Exception as e:      # noqa: BLE001
+                _part_error(self, name, e)
+        for layer in (True, False):
+            for blend in (False, True):
+                for bg, bl, idv, vbo, ibo, b, m, ga, uv, tex, name in items:
+                    if bg != layer or bl != blend:
+                        continue
+                    p['pick'].value = ((idv & 255) / 255.0, ((idv >> 8) & 255) / 255.0, 0.0, 1.0)
+                    if 'uvx' in p:
+                        p['uvx'].value = tuple(float(v) for v in uv)
+                    p['model'].write(m.T.astype('f4').tobytes())
+                    p['alpha_ref'].value = max(b.state.alpha_ref, 0.1) if bl else b.state.alpha_ref
+                    if 'galpha' in p:
+                        p['galpha'].value = float(ga)
+                    self._tex(name, tex).use(0)
+                    vao2 = ctx.vertex_array(p, [(vbo, '3f 3f 2f 4f', 'in_pos', 'in_nrm', 'in_uv', 'in_col')], ibo)
+                    vao2.render()
+                    vao2.release()
+            if layer and any(it[0] for it in items):
+                clear_depth(self.pick_fbo)
+        vp = viewport or (0, 0, w, h)
+        px = np.frombuffer(self.pick_fbo.read(viewport=vp, components=4), np.uint8).reshape(vp[3], vp[2], 4)
+        return px[..., 0].astype(np.int64) | (px[..., 1].astype(np.int64) << 8)
 
 
 def offscreen(doc, cam, w, h, **kw):

@@ -275,6 +275,28 @@ class ImportDialog(Dialog):
         f.addRow('', self.two)
         self.make_col = QCheckBox('Also make collision from it (its cut at z = 0, as a starting point)')
         f.addRow('', self.make_col)
+        # (1.13) its skeleton and animation clips
+        self.rig = None
+        self.anim_box = QGroupBox('Animation (its skeleton and clips)')
+        af = QFormLayout(self.anim_box)
+        self.anim_info = QLabel('')
+        self.anim_info.setWordWrap(True)
+        af.addRow(self.anim_info)
+        self.animate = QCheckBox('Keep its skeleton and animations (a dyr_ part; the clip plays in game as its .omo)')
+        self.animate.setChecked(True)
+        self.animate.setToolTip('Off: imported still, in its rest pose')
+        af.addRow(self.animate)
+        self.clip = QComboBox()
+        self.clip.setToolTip('The clip the part plays (one .omo a part: the game\'s generic stage plays one; the '
+                             'others are kept with the project, Properties > Animation clips switches)')
+        self.clip.setAccessibleName('Clip')
+        af.addRow('Clip that plays', self.clip)
+        self.loop = QCheckBox('Loop (off: once, holding its last frame)')
+        self.loop.setChecked(True)
+        af.addRow('', self.loop)
+        self.animate.toggled.connect(lambda on: (self.clip.setEnabled(on), self.loop.setEnabled(on)))
+        self.anim_box.setVisible(False)
+        f.addRow(self.anim_box)
         v.addLayout(f)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText('Import')
@@ -299,12 +321,43 @@ class ImportDialog(Dialog):
             self.info.setText('Can\'t read it: %s' % e)
             return
         sc = self.scene
+        self._load_rig()
         self.name.setText(os.path.splitext(os.path.basename(self.path.text()))[0][:24])
         tex = sum(1 for m in sc.materials.values() if m.texture)
         missing = [m.name for m in sc.materials.values() if not m.texture]
         self.info.setText('%s\nTextures found: %d of %d material(s)%s.' % (
             sc.summary(), tex, len(sc.materials),
             ' (plain colours: %s)' % ', '.join(missing[:6]) if missing else ''))
+
+    def _load_rig(self):
+        """(1.13) the file's skeleton and clips (animimport.read), shown in the Animation box"""
+        from .. import animimport as AN
+        self.rig = None
+        self.clip.clear()
+        try:
+            self.rig = AN.read(self.scene)
+        except Exception as e:      # noqa: BLE001
+            self.anim_info.setText('Its animation can\'t be read (%s): it is imported still.' % e)
+            self.anim_box.setVisible(True)
+            self.animate.setChecked(False)
+            self.animate.setEnabled(False)
+            return
+        if self.rig is None:
+            self.anim_box.setVisible(False)
+            return
+        r = self.rig
+        self.animate.setEnabled(True)
+        self.animate.setChecked(True)
+        for c in r.clips:
+            sc_ = r.scene(c)
+            fr = int(round((sc_.span[1] - sc_.span[0]) * 60)) + 1
+            self.clip.addItem('%s (%d frames)' % (c, fr), c)
+        skinned = sum(1 for m in self.scene.meshes if m.skin is not None)
+        self.anim_info.setText('%s: %d bone(s) move (%s%s), %d clip(s), %d skinned mesh(es). Bound collision made '
+                               'from it follows its bones in game.' % (
+                                   r.fmt, len(r.order), ', '.join(r.name(n) for n in r.order[:6]),
+                                   ' ...' if len(r.order) > 6 else '', len(r.clips), skinned))
+        self.anim_box.setVisible(True)
 
     def _fit(self):
         if self.scene is None:
@@ -318,7 +371,8 @@ class ImportDialog(Dialog):
                                 self.layer.currentData(), self.scale.value(),
                                 (self.rx.value(), self.ry.value(), self.rz.value()),
                                 (self.tx.value(), self.ty.value(), self.tz.value()), self.flip_v.isChecked(),
-                                self.two.isChecked())
+                                self.two.isChecked(), animate=self.rig is not None and self.animate.isChecked(),
+                                clip=self.clip.currentData(), loop=self.loop.isChecked())
 
 
 class CopyPartsDialog(Dialog):
@@ -601,6 +655,15 @@ SHORTCUTS = [
     ('N', 'Flip the selected line\'s normal'), ('L / R', 'Ledge at the selected line\'s left / right end'),
     ('Ctrl+arrows', 'Nudge the selected point by one grid step'), ('Double-click a line', 'Add a point there'),
     ('Tab', '3D / side view'), ('F', 'Frame the stage'), ('G', 'Grid on / off'),
+    ('Ctrl+Home', '(1.13) Reset the camera: the view the stage opened with (its angle, zoom and framing; side view: '
+     'its pan and zoom); the selection is ignored (Home is the timeline\'s frame 0)'),
+    ('Drag on empty space', '(1.13) Box selection: left to right, what is wholly inside; right to left, what it '
+     'touches (Shift adds, Ctrl takes out); background layers, hidden and locked objects are never boxed'),
+    ('Drag one of several selected', '(1.13) Move the whole selection (W / A / S / D and Q / E too: about its middle)'),
+    ('Alt+click', '(1.13) The next model behind the one under the cursor (again: the one behind that)'),
+    ('Right-click (no drag)', '(1.13) The view\'s menu: attach to a model, detach, select, frame, reset the camera'),
+    ('T, then the sphere', '(1.13) Models mode: drag a ring to turn about X (red), Y (green) or Z (blue), the outer '
+     'ring about the view axis, inside the sphere to turn freely; Shift: 15 degree steps'),
     ('V', '(1.7) Game view on / off (the stage as the game draws it, or the simple view)'),
     ('Ctrl+click', 'Select one more (or one less), in the viewport and the scene tree'),
     ('Scene tree: drag onto / between', 'Make a child of it / put it there (keeps its place)'),

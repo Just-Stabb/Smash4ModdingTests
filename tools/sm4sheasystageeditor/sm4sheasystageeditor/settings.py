@@ -36,7 +36,9 @@ SHOW = (('models', 'Models'), ('backgrounds', 'Background layers'), ('collision'
         ('items', 'Item spawners'), ('gimmicks', 'Gimmicks'), ('labels', 'Labels'),
         # (1.10) labels by kind (with Labels on; the selected and the hovered object keep theirs)
         ('labels_boxes', 'Labels: camera and blast zone'), ('labels_items', 'Labels: item spawners'),
-        ('labels_collision', 'Labels: collision and ledges'), ('labels_gimmicks', 'Labels: gimmicks and hazards'))
+        ('labels_collision', 'Labels: collision and ledges'), ('labels_gimmicks', 'Labels: gimmicks and hazards'),
+        # (1.13) the general shapes and points (a stage's own code's areas, paths and points) on their own
+        ('labels_shapes', 'Labels: general shapes and points'))
 
 
 class Setting:
@@ -62,6 +64,9 @@ class Setting:
             return isinstance(v, list) and all(isinstance(x, str) for x in v)
         if k == 'blob':
             return isinstance(v, str)
+        if k == 'color':
+            import re
+            return isinstance(v, str) and bool(re.match(r'^#[0-9A-Fa-f]{6}$', v))
         return True
 
 
@@ -79,6 +84,10 @@ SPEC = [
     S('base_theme', 'look', 'Theme', 'dark', 'choice', 'Dark or light window colours.', choices=THEMES),
     S('theme', 'look', 'High contrast', 'dark', 'choice',
       'Black and white with bright, thicker lines (Ctrl+H). Off: the theme above.', choices=THEMES + ('contrast',)),
+    S('outline_color', 'look', 'Selection outline colour', '#7FD4FF', 'color',
+      '(1.13) The colour of what is selected: a ring around a selected model\'s outline (with a dark rim, so it reads on '
+      'light and dark pictures), selected collision lines drawn thicker, selected points, shapes and boxes; the box '
+      'of a box selection. Light blue by default; high contrast draws it wider.'),
     S('scale', 'look', 'Text size', 1.0, 'float',
       'The size of all text, toolbar icons and the viewport\'s lines and labels (Ctrl+= / Ctrl+- / Ctrl+0).',
       lo=0.75, hi=2.5),

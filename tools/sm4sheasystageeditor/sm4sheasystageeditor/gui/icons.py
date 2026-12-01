@@ -180,6 +180,17 @@ def draw(name, p, c):
         p.setBrush(c)
         p.drawPath(path)
         p.setBrush(Qt.NoBrush)
+    elif name == 'magnet':                  # (1.13) attached to a model: a horseshoe magnet
+        _pen(p, c, 9)
+        path = QPainterPath()
+        path.moveTo(14, 12)
+        path.lineTo(14, 34)
+        path.arcTo(QRectF(14, 16, 36, 36), 180, 180)
+        path.lineTo(50, 12)
+        p.drawPath(path)
+        _pen(p, c, 3)
+        p.drawLine(QPointF(8, 14), QPointF(20, 14))
+        p.drawLine(QPointF(44, 14), QPointF(56, 14))
     elif name == 'text':
         f = p.font()
         f.setPixelSize(40)
