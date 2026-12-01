@@ -1,0 +1,228 @@
+Smash 4 rollback phase 2, after run 18: ranges left out inside a heap tied to their heap block, the draw side's wait for the
+scene render no longer skipped; applied after 0001-0024 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 18: P25 (every 4th
+frame) played the whole match, 891 rollbacks, no G mismatch, no heap damage, the audio right; but dust, wind and shield-hit
+effects stayed on screen for good from a few seconds in, into the menus. P26 (every frame) hung at frame 346: the logic thread
+waiting on NU::CommandManager's handshake while the manager ran on with its stack past its end (sp 0x115C6D58 under its thread
+object, whose name was overwritten), in its command-list walk 0x037313C0 (lr 0x03731420). Now:
+- GPU-written ranges inside heaps are left out again (0024 kept them: the effects drawn from them stayed), and every range left
+  out inside an expanded heap in the snapshot (GPU-written, GPU command memory, other threads' or shared bytes) is tied before a
+  restore to the used heap block holding it; one whose block is gone or a different allocation, or that doesn't lie inside one
+  used block, goes back in the snapshot (run 17's damage) (CEMU_SMASH4_RB_EX_BLOCKS=0: not checked);
+- the draw side's wait for the scene render in re-run passes is made again (0024 skipped it: with it skipped the draw side built
+  into what the command manager was still walking) unless CEMU_SMASH4_RB_SKIP_DRAW_WAIT=1; the scene render's draws stay skipped.
+cemu/README.md "Left-out heap ranges tied to their block (0025)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 7b57552..a3883e1 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -26,6 +26,7 @@
+ #include <thread>
+ #include <map>
+ #include <utility>                                   // patch 0021: std::index_sequence
++#include <tuple>                                     // patch 0025
+ #include <mutex>
+ #include <set>
+ #include <vector>
+@@ -3253,6 +3254,7 @@ namespace Smash4Probe
+ 		uint64 tdDeferredFrees = 0;                   // 0022: of those held, the effect library's deferred frees
+ 		uint64 heapDamage = 0, rendersSkipped = 0;    // 0023
+ 		uint64 gpuWritesKept = 0, heapRepaired = 0, drawWaitsSkipped = 0; // 0024
++		uint64 exBlockDropped = 0;                    // 0025: left-out heap ranges whose block changed, put back
+ 		sint64 ktLogicNs = 0, ktRenderNs = 0, ktOtherNs = 0; // 0021: host time in a rollback (restore to check) by guest thread kind
+ 		uint64 condWakes = 0, dlBadCalls = 0;         // 0019: parked threads' conds woken after a restore; display lists called that don't start with a packet
+ 		uint64 sndHeld = 0, sndApplied = 0, sndDropped = 0, sndTaken = 0, sndUndone = 0, sndStale = 0; // 0017: sound handles
+@@ -3555,22 +3557,13 @@ namespace Smash4Probe
+ 		for (auto& r : v)
+ 			if (s_rbExSeen.insert(r).second)
+ 			{
+-				// 0024: inside a heap region (anything but .data and the caves) a GPU-written range stays in the snapshot: the
+-				// heap reuses the address for other blocks, and run 17's left-out 0x49489D00-0x49489D50 (eft, a 0x100 block the
+-				// GPU had written) later held a free block's header, which the restore kept live: the effect heap's free chain broke
+-				const RbRegion* rg = nullptr;
+-				for (auto& x : s_rbRegions)
+-					if (r.first >= x.start && r.first < x.end)
+-						rg = &x;
+-				if (rg && rg->name != "data" && rg->name != "cave")
+-				{
+-					s_rbSt.gpuWritesKept++;
+-					if (s_rbSt.gpuWritesKept + s_rbStAll.gpuWritesKept <= 8)
+-						Log("[rb] the GPU wrote 0x{:08x}-0x{:08x} ({}): kept in the snapshot (a heap region, 0024)", r.first, r.second, RbName(r.first));
+-					continue;
+-				}
++				// 0024 kept a GPU-written range in a heap region in the snapshot; 0025 leaves it out again (run 18: the effects the GPU
++				// draws from those eft blocks stayed on screen for good), with 0025's check that its heap block is still the same
++				// allocation before each restore (RbValidateHeapEx), which run 17's damage needed
+ 				RbAddEx(r.first, r.second, RBX_GPU);
+-				Log("[rb] the GPU wrote 0x{:08x}-0x{:08x} ({}): left out", r.first, r.second, RbName(r.first));
++				static uint32 logged = 0;
++				if (logged++ < 100)                   // 0025: a range put back is left out again when the GPU writes it again
++					Log("[rb] the GPU wrote 0x{:08x}-0x{:08x} ({}): left out", r.first, r.second, RbName(r.first));
+ 			}
+ 	}
+ 
+@@ -6514,6 +6507,80 @@ namespace Smash4Probe
+ 		s_rbSt.ktOtherNs += s_rbKt[2];
+ 	}
+ 
++	// ---- 0025: ranges left out inside a heap only while their heap block is the same allocation ----
++	// Run 17's heap damage came from a range left out as GPU-written whose heap block was freed and its address reused for a free
++	// block's header; 0024 then kept GPU-written heap ranges in the snapshot, and run 18 (P25) showed the effects drawn from them
++	// staying on screen for good. Now every range left out inside an expanded heap in the snapshot (GPU-written, GPU command memory,
++	// other threads' or shared bytes) is tied, when first seen before a restore, to the used block holding it; before each restore
++	// those whose block is gone, or now a different allocation, or that don't lie inside one used block at all (a range across a
++	// block header) are put back in the snapshot. CEMU_SMASH4_RB_EX_BLOCKS=0: not checked (needs 0023's heap check).
++	static bool s_rbExBlockOn = true;
++	static std::map<std::tuple<uint32, uint32, uint8>, std::pair<uint32, uint32>> s_rbExBlock;
++	static std::vector<RbHeap> s_rbHeapCheckList;   // the heaps checked: in the snapshot and whole at the session's first check (0023)
++	static void RbValidateHeapEx()
++	{
++		if (!s_rbExBlockOn || s_rbHeapCheckList.empty())
++			return;
++		std::set<std::tuple<uint32, uint32, uint8>> drop;
++		for (auto& h : s_rbHeapCheckList)
++		{
++			if (memory_readU32(h.start) != RB_EXPH)
++				continue;
++			const uint32 lo = memory_readU32(h.start + 0x18), hi = memory_readU32(h.start + 0x1C);
++			std::vector<const RbEx*> cand;
++			for (auto& e : s_rbEx)
++				if ((e.kind == RBX_GPU || e.kind == RBX_GPUCMD || e.kind == RBX_OTHER || e.kind == RBX_SHARED) && e.start >= lo && e.start < hi)
++					cand.push_back(&e);
++			if (cand.empty())
++				continue;
++			std::vector<std::pair<uint32, uint32>> blocks;  // used blocks' data: start, size
++			uint32 b = memory_readU32(h.start + 0x48);
++			for (uint32 n = 0; b && n < 2000000 && b >= lo && b < hi; n++)
++			{
++				blocks.push_back({ b + 0x14, memory_readU32(b + 4) });
++				b = memory_readU32(b + 0xC);
++			}
++			std::sort(blocks.begin(), blocks.end());
++			for (const RbEx* e : cand)
++			{
++				std::pair<uint32, uint32> cur{ 0, 0 };
++				auto it = std::upper_bound(blocks.begin(), blocks.end(), std::make_pair(e->start, 0xFFFFFFFFu));
++				if (it != blocks.begin())
++				{
++					--it;
++					if (e->start >= it->first && e->end <= it->first + it->second)
++						cur = *it;
++				}
++				const auto key = std::make_tuple(e->start, e->end, e->kind);
++				auto r = s_rbExBlock.find(key);
++				if (!cur.first || (r != s_rbExBlock.end() && r->second != cur))
++					drop.insert(key);
++				else if (r == s_rbExBlock.end())
++					s_rbExBlock[key] = cur;
++			}
++		}
++		if (drop.empty())
++			return;
++		size_t j = 0;
++		for (auto& e : s_rbEx)
++		{
++			const auto key = std::make_tuple(e.start, e.end, e.kind);
++			if (drop.count(key))
++			{
++				s_rbExBlock.erase(key);
++				s_rbExSeen.erase({ e.start, e.end });
++				s_rbSt.exBlockDropped++;
++				if (s_rbSt.exBlockDropped + s_rbStAll.exBlockDropped <= 12)
++					Log("[rb] 0025: the range 0x{:08x}-0x{:08x} ({}) left out as {} isn't in the same heap block any more: back in the snapshot",
++						e.start, e.end, RbName(e.start), RBX_NAMES[e.kind]);
++				continue;
++			}
++			s_rbEx[j++] = e;
++		}
++		s_rbEx.resize(j);
++		s_rbExDirty = true;
++	}
++
+ 	// ---- 0024: stopping rollbacks cleanly ----
+ 	// Run 17: the heap check stopped rollbacks right after a restore, with the batch 2238 .. 2239 not re-run: the game went on from
+ 	// the restored state with the frame count and the tape past it (live pads from frame 2240: a desync), and the audio and music
+@@ -6672,7 +6739,6 @@ namespace Smash4Probe
+ 	// found, the frame and the heap's chains around it, and rollbacks stop for the session (CEMU_SMASH4_RB_HEAP_CHECK=0: no checks).
+ 	static bool s_rbHeapCheckOn = true;
+ 	static uint64 s_rbHeapChecks = 0;
+-	static std::vector<RbHeap> s_rbHeapCheckList;   // the heaps checked: in the snapshot and whole at the session's first check
+ 	static bool s_rbHeapCheckBuilt = false;
+ 	static bool RbHeapChainOk(uint32 heap, uint32 off, uint32 lo, uint32 hi, std::string& why)
+ 	{
+@@ -6790,9 +6856,11 @@ namespace Smash4Probe
+ 	// waits as usual.
+ 	constexpr uint32 RB_DRAWWAIT_SITE = 0x033026EC, RB_DRAWWAIT_WORD = 0x4BFFFFED, RB_DRAWWAIT_FN = 0x033026D8;
+ 	static bool s_rbDrawWaitHooked = false;
++	static bool s_rbDrawWaitOn = false;            // 0025: off unless CEMU_SMASH4_RB_SKIP_DRAW_WAIT=1 (run 18's P26 hung with it: the draw side
++	                                               // went on building into what NU's command manager was still walking)
+ 	static void HLE_RbDrawWait(PPCInterpreter_t* h)
+ 	{
+-		if (s_rbSkipRenderOn && s_rbRerun && RbActive())
++		if (s_rbDrawWaitOn && s_rbRerun && RbActive())
+ 		{
+ 			s_rbSt.drawWaitsSkipped++;
+ 			h->instructionPointer = RB_DRAWWAIT_SITE + 4;
+@@ -6897,6 +6965,8 @@ namespace Smash4Probe
+ 			RbStopNow("a heap was damaged before a restore (0023's check)"); // 0024: the live state is damaged: no restore fixes it
+ 			return false;
+ 		}
++		RbValidateHeapEx();                           // 0025
++		RbExMerge();
+ 		RbKtBegin();                                  // 0021
+ 		RbGpuDrain();                                 // 0018
+ 		RbRestore(p0, P, pages);
+@@ -7573,7 +7643,8 @@ namespace Smash4Probe
+ 			"entries {}; display-list heap blocks left "
+ 			"out {}; a rollback's host time (restore to check) by thread: the logic thread {:.3f} ms avg (its re-run steps {:.3f}), the parked "
+ 			"render threads {:.3f}, others {:.3f}; heap checks {}, damage found {} (repaired by a second restore {}); re-run passes' scene renders "
+-			"skipped {} and the draw side's waits for them {}; GPU-written ranges kept in heap regions {}",
++			"skipped {} and the draw side's waits for them {}; GPU-written ranges kept in heap regions {}; left-out heap ranges put back as their "
++			"block changed {}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+ 			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
+ 			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
+@@ -7585,7 +7656,7 @@ namespace Smash4Probe
+ 			s.gpuDrains, ms(s.gpuDrainNs, s.rollbacks), s.gpuDrainMaxNs / 1e6, s.gpuDrainTimeouts, s.gpuFlushRanges, s.presentsSkipped, s.vsyncSkipped, s.parksAttrib, s.condWakes, s.dlBadCalls,
+ 			s.tdHeld, s.tdReleases, s.tdDeferredFrees, s.tdApplied, s.tdUndone, s.tdDropped, s.tdGuarded, s.dlBlocks, ms(s.ktLogicNs, s.rollbacks),
+ 			ms(s.rerunNs, s.rollbacks), ms(s.ktRenderNs, s.rollbacks), ms(s.ktOtherNs, s.rollbacks), s_rbHeapChecks, s.heapDamage, s.heapRepaired, s.rendersSkipped,
+-			s.drawWaitsSkipped, s.gpuWritesKept);
++			s.drawWaitsSkipped, s.gpuWritesKept, s.exBlockDropped);
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+ 		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
+@@ -7599,7 +7670,7 @@ namespace Smash4Probe
+ 		a.gpuDrains += s.gpuDrains; a.gpuDrainTimeouts += s.gpuDrainTimeouts; a.gpuFlushRanges += s.gpuFlushRanges; a.gpuDrainNs += s.gpuDrainNs;
+ 		a.gpuDrainMaxNs = std::max(a.gpuDrainMaxNs, s.gpuDrainMaxNs); a.presentsSkipped += s.presentsSkipped; a.vsyncSkipped += s.vsyncSkipped; a.parksAttrib += s.parksAttrib; a.condWakes += s.condWakes; a.dlBadCalls += s.dlBadCalls;
+ 		a.tdHeld += s.tdHeld; a.tdApplied += s.tdApplied; a.tdUndone += s.tdUndone; a.tdDropped += s.tdDropped; a.tdGuarded += s.tdGuarded; a.tdReleases += s.tdReleases; a.tdDeferredFrees += s.tdDeferredFrees; a.heapDamage += s.heapDamage; a.rendersSkipped += s.rendersSkipped;
+-		a.gpuWritesKept += s.gpuWritesKept; a.heapRepaired += s.heapRepaired; a.drawWaitsSkipped += s.drawWaitsSkipped;
++		a.gpuWritesKept += s.gpuWritesKept; a.heapRepaired += s.heapRepaired; a.drawWaitsSkipped += s.drawWaitsSkipped; a.exBlockDropped += s.exBlockDropped;
+ 		a.dlBlocks += s.dlBlocks; a.ktLogicNs += s.ktLogicNs; a.ktRenderNs += s.ktRenderNs; a.ktOtherNs += s.ktOtherNs;
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
+ 		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;
+@@ -7664,6 +7735,7 @@ namespace Smash4Probe
+ 		s_rbHeapCheckBuilt = false;                   // 0023
+ 		s_rbHeapCheckList.clear();
+ 		s_rbStopAfter.clear();                        // 0024
++		s_rbExBlock.clear();                          // 0025
+ 		s_rbHeapEverBad = false;
+ 		s_rbHeapBad = nullptr;
+ 		s_rbSndUndo.clear();                          // 0018
+@@ -7909,6 +7981,8 @@ namespace Smash4Probe
+ 		s_rbDlBlocksOn = !Setting("CEMU_SMASH4_RB_DL_BLOCKS") || SettingOn("CEMU_SMASH4_RB_DL_BLOCKS"); // 0021
+ 		s_rbHeapCheckOn = !Setting("CEMU_SMASH4_RB_HEAP_CHECK") || SettingOn("CEMU_SMASH4_RB_HEAP_CHECK"); // 0023
+ 		s_rbSkipRenderOn = !Setting("CEMU_SMASH4_RB_SKIP_RENDER") || SettingOn("CEMU_SMASH4_RB_SKIP_RENDER");
++		s_rbDrawWaitOn = SettingOn("CEMU_SMASH4_RB_SKIP_DRAW_WAIT"); // 0025: off by default
++		s_rbExBlockOn = !Setting("CEMU_SMASH4_RB_EX_BLOCKS") || SettingOn("CEMU_SMASH4_RB_EX_BLOCKS");
+ 		s_rbTraceAt = 0;                              // 0014: the live step only on request
+ 		if (ParseEnv("CEMU_SMASH4_RB_TRACE_AT", v))
+ 			s_rbTraceAt = v;
+@@ -7988,7 +8062,7 @@ namespace Smash4Probe
+ 		Log("[rb] sound starts (0022): {} of {} start paths hooked", sndSites, RB_SND_NSITES);
+ 		// 0023: the scene render thread's draw, skipped in re-run passes
+ 		s_rbSkipRenderHooked = s_rbSkipRenderOn && HookExact(RB_RENDER_CALL_SITE, RB_RENDER_CALL_WORD, "rbSceneRender", "rollback: the scene render thread's draw");
+-		s_rbDrawWaitHooked = s_rbSkipRenderHooked && HookExact(RB_DRAWWAIT_SITE, RB_DRAWWAIT_WORD, "rbDrawWait", "rollback: the draw side's wait for the scene render"); // 0024
++		s_rbDrawWaitHooked = s_rbDrawWaitOn && HookExact(RB_DRAWWAIT_SITE, RB_DRAWWAIT_WORD, "rbDrawWait", "rollback: the draw side's wait for the scene render"); // 0024
+ 		Log("[rb] 0023: re-run passes' scene renders {}; heaps {}", s_rbSkipRenderHooked ? "skipped" : s_rbSkipRenderOn ? "drawn (the call isn't the expected code)"
+ 			: "drawn (CEMU_SMASH4_RB_SKIP_RENDER=0)", s_rbHeapCheckOn ? "checked around restores" : "not checked (CEMU_SMASH4_RB_HEAP_CHECK=0)");
+ 		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}; traced re-run passes {}",

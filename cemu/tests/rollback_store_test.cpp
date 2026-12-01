@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0024 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0025 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -1186,18 +1186,51 @@ static void TestHeapCheckAndRender()
 	CHECK(cpu.instructionPointer == RB_RENDER_FN && cpu.spr.LR == RB_RENDER_CALL_SITE + 4);
 	// 0024: the draw side's wait for the scene render, skipped in re-runs only
 	s_rbRerun = true;
+	HLE_RbDrawWait(&cpu);                                // 0025: off by default
+	CHECK(cpu.instructionPointer == RB_DRAWWAIT_FN && s_rbSt.drawWaitsSkipped == 0);
+	s_rbDrawWaitOn = true;
 	HLE_RbDrawWait(&cpu);
 	CHECK(cpu.instructionPointer == RB_DRAWWAIT_SITE + 4 && s_rbSt.drawWaitsSkipped == 1);
 	s_rbRerun = false;
 	HLE_RbDrawWait(&cpu);
 	CHECK(cpu.instructionPointer == RB_DRAWWAIT_FN && cpu.spr.LR == RB_DRAWWAIT_SITE + 4);
+	s_rbDrawWaitOn = false;
 	s_rbMode = RB_OFF;
-	// 0024: a GPU-written range in a heap region stays in the snapshot
-	s_rbEx.clear();
-	s_rbExSeen.clear();
-	s_rbGpuNew.push_back({ A + 0x4000, A + 0x4100 });
-	RbTakeGpuWrites();
-	CHECK(s_rbEx.empty() && s_rbSt.gpuWritesKept == 1);
+	// 0025: a GPU-written range in a heap is left out while its block is the same allocation; put back once it isn't
+	{
+		const uint32 H2 = A + 0x8000, c1 = A + 0x8100;
+		memset(memory_base + H2, 0, 0x400);
+		memory_writeU32(H2, RB_EXPH);
+		memory_writeU32(H2 + 0x18, A + 0x8054);
+		memory_writeU32(H2 + 0x1C, A + 0x9000);
+		memory_writeU32(H2 + 0x48, c1);
+		memory_writeU32(H2 + 0x4C, c1);
+		memory_writeU32(c1 + 4, 0x100);
+		s_heapsAll.clear();
+		s_heapsAll.push_back({ H2, 0x1000, 0x04A49AC4 });
+		s_rbHeapCheckBuilt = false;
+		CHECK(RbHeapsCheck("test") && s_rbHeapCheckList.size() == 1);
+		s_rbEx.clear();
+		s_rbExSeen.clear();
+		s_rbExBlock.clear();
+		s_rbGpuNew.push_back({ c1 + 0x14, c1 + 0x64 });
+		RbTakeGpuWrites();
+		CHECK(s_rbEx.size() == 1);
+		RbValidateHeapEx();
+		CHECK(s_rbEx.size() == 1 && s_rbExBlock.size() == 1); // tied to its block
+		RbValidateHeapEx();
+		CHECK(s_rbEx.size() == 1);
+		memory_writeU32(c1 + 4, 0x40);                   // the block freed and the address reused: another allocation
+		RbValidateHeapEx();
+		CHECK(s_rbEx.empty() && s_rbExBlock.empty() && s_rbSt.exBlockDropped == 1 && s_rbExSeen.empty());
+		s_rbGpuNew.push_back({ c1 + 0x14, c1 + 0x64 });  // written by the GPU again: left out again, tied to the new block?
+		RbTakeGpuWrites();
+		RbValidateHeapEx();                              // ... it overruns the new 0x40 block: back in the snapshot
+		CHECK(s_rbEx.empty() && s_rbSt.exBlockDropped == 2);
+		s_heapsAll.clear();
+		s_rbHeapCheckList.clear();
+		s_rbHeapCheckBuilt = false;
+	}
 	// 0024: a heap left damaged by a restore (a block header in a left-out range) put back whole by the repair
 	Setup(false);
 	s_frame = 1;

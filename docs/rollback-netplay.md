@@ -2087,6 +2087,32 @@ Details: `cemu/README.md`, "GPU writes in heaps, heap repair, clean stops (0024)
 - **Built** with MSVC on Actions: run 46719655071 (commit 08d4157; every step passed).
 - **Run 18** (`docs/rollback-phase2.md`): P25 (every 4th frame) and P26 (every frame).
 
+### Phase 2 results: run 18, P25 and P26 (2026-12-01)
+
+The 0024 build (Actions run 46719655071).
+- **P25 (every 4th frame) played the whole match**: 891 rollbacks (240 .. 3820), no G mismatch, no heap damage, no repair needed;
+  back to the menus normally. The audio ran right all match (0024's sound handling stays). But every dust effect, many wind effects
+  and the shield-hit effect stayed on screen for good from a few seconds in, even on the results screen and in the menus: 0024 had
+  put the GPU-written effect blocks back with the rest.
+- P25's wait log: the logic thread now waits on NU::CommandManager's handshake (cond `0x39E40960`, lr `0x036D512C`), 12.6 ms a
+  rollback (1,876.6 ms in 149 waits): the command manager finishing the live frame before the batch's passes can hand it theirs.
+  A rollback still takes 19.6 ms, 12.6 of them with no guest thread: the live frame's GPU work, at the user's 4K.
+- **P26 (every frame) hung at frame 346**, after the batch 345 .. 346 (restore at 347, 520 pages): the logic thread waiting on that
+  handshake (from `0x0371F364`), NU::CommandManager ready, not waiting, in its command-list walk `0x037313C0` (lr `0x03731420`), its
+  saved sp `0x115C6D58` under its own thread object at `0x115C6E20` (its stack apparently run past its end; the thread's name read
+  as garbage).
+
+### Phase 2, after run 18: left-out heap ranges tied to their block (patch 0025, 2026-12-01)
+
+Details: `cemu/README.md`, "Left-out heap ranges tied to their block (0025)".
+- **GPU-written ranges in heaps are left out again** (as before 0024), and every range left out inside a heap is tied to its heap
+  block: once the block is freed or reused, the range goes back in the snapshot, so a block header can't be kept live (run 17).
+- **The draw side's wait for the scene render is made again** in re-run passes: skipping it (0024) let the draw side build into
+  what NU's command manager was still walking (P26's hang). The scene render's draws stay skipped.
+- Not done: the 12.6 ms a rollback spent waiting for the live frame's GPU work (handing re-run passes' work around NU's command
+  manager is what P26 broke on; at a lower resolution than 4K it would be shorter); the effects the GPU blocks drew, if they stay.
+- **Run 19** (`docs/rollback-phase2.md`): P27 (every 4th frame) and P28 (every frame).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
