@@ -536,3 +536,37 @@ dash and shield effects stay on screen; whether the picture jumps back or stutte
 - Whether going back keeps working for the whole match now.
 - Whether sounds and effects behave as in a normal match while going back every frame.
 - Who still asks the graphics card to draw from the wrong memory, if the error dumps come back.
+
+## Results: run 14 (P18), 2026-12-01
+
+Much better: the game went back 724 times (every frame from about 4 seconds in) and every replay came out exactly like the first
+time, and the sound played right. It slowed down, which is expected when it goes back every single frame. Then Cemu crashed at
+the same moment as in run 11 (about 16 seconds in, when DK hits Mario's shield): when a model is thrown away, the game lets go of
+several drawing pieces one after the other; run 14's build kept the first of them for replays, and the game crashed on the next.
+
+The new build (patch 0021) keeps all of them for a few frames, keeps the graphics card's drawing lists out of the replays, and
+logs where the time of each step back goes.
+
+## Run 15: P19 and P20 (the same test at full speed, then every frame)
+
+The same match as runs 2 to 14, in two sessions of about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0021-smash4-rollback-destructor-releases-dl-blocks.patch` too.
+The files `P19_sync_every4.bat` and `P20_sync.bat` come with it (or unzip `Phase2_run15_bat_files.zip` into the folder with the
+new `Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P19_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. From about 4 seconds in, the game goes back every 4th frame;
+   it should keep its full speed, so **watch the effects** (landing, dash, shield hits) and **listen to the sound**.
+2. Let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+3. Double-click `P20_sync.bat` and do the same match again. This one goes back every frame: it will run slower; just let it play.
+4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump. **If it freezes for more than a
+   minute:** close Cemu (Task Manager if needed). Then go on with the next step.
+
+**Send back:** every `P19_` and `P20_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in P19: whether effects appear and go away as in a
+normal match, whether sounds play once, and whether the picture jumps or stutters.
+
+**What it decides:**
+- Whether the whole match runs now, past the shield hit at 16 seconds.
+- Whether effects and sounds look and sound right at full speed while going back.
+- Where the time of each step back goes (the next speed work).

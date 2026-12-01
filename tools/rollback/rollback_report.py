@@ -17,6 +17,10 @@ The checksum log of a session with CEMU_SMASH4_RB set has, besides 0003-0006's l
                                       0008's write attribution: a range another thread changed (kind o), that the logic thread
                                       changed too (s), or that only the logic thread changed outside its step (d, the draw side);
                                       0009: only parked render threads (and the logic thread) changed it (r, kept in the snapshot)
+  KT s F f wall_ms logic_ms steps_ms render_ms other_ms rest_ms
+                                      0021: where a rollback's real time went, from the restore to the check: the logic thread's
+                                      slices (its re-run steps among them), the parked render threads', the other threads', and the
+                                      rest (no guest thread running)
   KB s F f begin / KR s F f restored pages ms
                                       0009: a rollback begun / its restore done (flushed at once: a hang shows how far it got)
   Y s F f bytes ranges first          sync test: the snapshot after re-running f .. F-1 differs from the first run's in `bytes`
@@ -72,6 +76,7 @@ class RbSession:
         self.trace_loads = []      # 0013: T load lines (frame, pc, kind, count, first, last, value)
         self.trace_chains = []     # 0015: TC lines (frame, pc, text)
         self.left_out_step = []    # 0016: LX lines (start, end, why)
+        self.kt = []               # 0021: KT lines (frame, from, wall, logic, steps, render, other, rest)
 
 
 class Sessions(dict):
@@ -133,6 +138,8 @@ def parse(path):
                     sess(int(p[1])).trace_chains.append((int(p[2]), int(p[3], 16), line.split(" ", 4)[4] if len(p) > 4 else ""))
                 elif p[0] == "WW":
                     sess(int(p[1])).watch.append((int(p[2]), int(p[3]), line.split(" ", 4)[4] if len(p) > 4 else ""))
+                elif p[0] == "KT":
+                    sess(int(p[1])).kt.append((int(p[2]), int(p[3])) + tuple(float(x) for x in p[4:10]))
                 elif p[0] == "KB":
                     sess(int(p[1])).begun.append((int(p[2]), int(p[3])))
                 elif p[0] == "KR":
@@ -192,6 +199,12 @@ def report(path, truth=None, first=5, out=sys.stdout):
             if walls:
                 wa, wm = stats(walls)
                 print("  a rollback from its restore to its check (the re-run passes, in real time): %.1f ms avg, %.1f max" % (wa, wm), file=out)
+            if s.kt:
+                n = float(len(s.kt))
+                avg = [sum(k[i] for k in s.kt) / n for i in range(2, 8)]
+                print("  where it went (KT, avg ms): wall %.2f = the logic thread %.2f (its re-run steps %.2f, the rest its draw side and "
+                      "loop) + the render threads %.2f + other threads %.2f + no guest thread %.2f" % (
+                          avg[0], avg[1], avg[2], avg[3], avg[4], avg[5]), file=out)
             killed = sum(r["killed"] for r in s.rollbacks)
             if killed:
                 print("  effects killed after re-runs (a misprediction's): %d" % killed, file=out)

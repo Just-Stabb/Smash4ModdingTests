@@ -15,7 +15,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes); 0009 the render thread's loop
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
-wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops. Exit 0 when every site matches in every file. Needs capstone.
+wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -240,6 +240,25 @@ SITES = [
     (0x034787C4, "lwz r11, 0(r3)", "the third loop (+0x10): HOOK SITE (0020) ..."),
     (0x034787D4, "stw r31, 0x10(r26)", "... cleared"),
     (0x034787FC, "bl 0x337460c", "the render data deletes itself (flags & 1)"),
+    # 0021: the model destructors' releases through a vtable (HOOK SITES: held while a rollback can reach them); run 14 crashed at
+    # 0x0341F174 ([model + 0x790]) once 0020 held the call at 0x0341F154
+    (0x0341EF94, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x0341F018, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x0341F090, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x0341F128, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x0341F174, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x0341F194, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x0341F1B4, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x0341F3CC, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x0341DEF8, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x03429870, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x03429890, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x034298B0, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x034298D0, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x03429D9C, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x0342E380, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
+    (0x0341F318, "bl 0x341ee14", "the model base destructor 0x0341F2EC calls the teardown 0x0341EE14"),
+    (0x032F2334, "bl 0x4b7b380", "NU::CommandManager calls a display list (run 14's bad calls, lr 0x032F2338)"),
 ]
 
 

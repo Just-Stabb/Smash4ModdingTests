@@ -1970,6 +1970,37 @@ Details: `cemu/README.md`, "Teardowns held, rendering area out (0020)".
 - **Built** with MSVC on Actions: run 46633394354 (commit aab33b2; every step passed).
 - **Run 14** (`docs/rollback-phase2.md`): P18, the same session on this build.
 
+### Phase 2 results: run 14, P18 (2026-12-01)
+
+The 0020 build (Actions run 46633394354), the same session.
+- **724 sync rollbacks** (240 .. 968) with no G mismatch: the first two rollbacks' wp / ground differences went with the traced
+  passes. Restore 0.36 ms, a re-run step 1.15 ms, a rollback 15.0 ms from restore to check (22.6 max; 33.5 in run 11). Effect
+  requests in re-runs: 96 the same, 0 different. The user heard the sound and it matched the play.
+- **Byte-check differences** about 1 KB in about 35 ranges a rollback. By where (the probe log's first ranges): the effect heap
+  (eft, 194 of 288 ranges: particles' floats; effects aren't in the G checksum), one byte in the root heap's 1.2 MiB block
+  `0x1107F080` (68), 7 bytes of .bss at `0x1057B725` (22; next to the sound system's globals the LX lines showed), the
+  FighterManager's heap (3, 2 bytes) and NU's heap (1, 3 bytes). None is gameplay state the G checksum covers; not fixed yet.
+- **The crash at frame 966 again** (as in run 11: the same tape, so the same frame), re-running 967 .. 968 in the draw side:
+  guest pc `0x0341F158` (entered after 0020's held call), lr `0x0341F178`, ctr 2. The model teardown went on to release
+  `[model + 0x790]` through its vtable (`0x0341F174`), another render object the first run had destroyed. What is torn down then:
+  at frame 967 Mario (f1), shielding (status 22) since before 962, is hit by DK (status 37: damage 0 -> 4.2, status 70); the model
+  is most likely his shield's, ending with the hit.
+- **3 "Detected error in GPU command buffer"**, all matched by 0019's check: NU::CommandManager (lr `0x032F2338`) calling a list at
+  `0x13651A00` (block `0x13650F00` of 512 KiB in the root heap) whose first word was `0x05040504`, at frames 577 - 578, re-running.
+- **The frame rate**: with a rollback every frame each frame costs about 15 ms more, so the game can't keep 60.
+
+### Phase 2, after run 14: destructor releases held, display-list blocks, rollback time (patch 0021, 2026-12-01)
+
+Details: `cemu/README.md`, "Destructor releases held, display-list blocks, rollback time (0021)".
+- **All the model destructors' releases through a vtable are held** like 0020's teardown (15 sites in `0x0341EE14`, the base
+  destructor `0x0341F2EC` and its four derived destructors): the next one after 0020's was run 14's crash.
+- **A display list's whole heap block (64 KiB - 2 MiB) is left out**, so NU's display-list arenas aren't put back under the
+  command manager.
+- **KT lines** split each rollback's 15 ms by guest thread, for the next step on speed (real netplay needs 2 - 7 frame rollbacks in
+  16.7 ms).
+- **Run 15** (`docs/rollback-phase2.md`): P19 with a rollback every 4th frame (`CEMU_SMASH4_RB_EVERY=4`, full speed: to judge effects
+  and the picture), then P20 with one every frame.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

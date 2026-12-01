@@ -28,6 +28,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0018-smash4-rollback-sound-starts-render-present.patch` | Sound starts, the rendering area, presents (phase 2, on top of 0001 - 0017): a re-run's sound start that matches the first run's keeps the first run's voice, and the voices nothing asks for again lose their reference at the batch's end; the rendering area `0x36600000`-`0x42220000` is in the snapshot (run 11 crashed on a render object the draw side had torn down); the GPU is drained before a restore and the restored pages reported to its buffer cache; re-run passes present nothing and don't wait for vsyncs; traced passes off by default; V lines print positions' and speeds' bits |
 | `patches/0019-smash4-rollback-render-threads-cond-wake.patch` | Render threads' bytes, condition wake-ups (phase 2, on top of 0001 - 0018): in the rendering area only the logic thread's bytes go back (run 12 deadlocked on NU's command manager handshake that 0018 restored); after a restore the conditions parked threads wait on are woken; display list calls that don't start with a packet are counted and logged |
 | `patches/0020-smash4-rollback-teardown-hold-render-out.patch` | Teardowns held, rendering area out (phase 2, on top of 0001 - 0019): the rendering area is left out of the snapshot again (runs 12 and 13 broke NU's command manager); the model render data's teardown (run 11's crash) is held while a rollback can reach it, dropped by a restore before it and made once out of reach; its release loops skip dead entries |
+| `patches/0021-smash4-rollback-destructor-releases-dl-blocks.patch` | Destructor releases held, display-list blocks, rollback time (phase 2, on top of 0001 - 0020): every release a model destructor makes through a vtable is held while a rollback can reach it (run 14 crashed at the next one after 0020's); a display list's whole heap block (64 KiB - 2 MiB) is left out of the snapshot; each rollback's real time split by guest thread (KT lines) |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -71,6 +72,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0017-smash4-rollback-sound-han
 git apply path\to\Smash4ModdingTests\cemu\patches\0018-smash4-rollback-sound-starts-render-present.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0019-smash4-rollback-render-threads-cond-wake.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0020-smash4-rollback-teardown-hold-render-out.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0021-smash4-rollback-destructor-releases-dl-blocks.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -997,6 +999,38 @@ loops and their clears, the delete) in the vanilla executable and `exe_v46z_gkb2
 a teardown held, dropped by a restore, let go out of reach, made outside rollbacks; the guard on a live and a dead entry and outside
 a session; the area off by default) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run
 46633394354 (commit aab33b2; every step passed).
+
+## Destructor releases held, display-list blocks, rollback time (0021)
+
+Phase 2, run 14 (`docs/rollback-netplay.md`, "Phase 2 results: run 14"): 724 sync rollbacks with no G mismatch, then a crash at
+session 1 frame 966 again, re-running 967 .. 968 in the draw side: guest pc `0x0341F158` (the code after 0020's held call, entered on
+its own), lr `0x0341F178`, ctr 2. The model teardown `0x0341EE14` had gone on to release `[model + 0x790]` through its vtable slot
+`+0x14` at `0x0341F174`: another render object the first run had destroyed.
+
+- **Every release a model destructor makes through a vtable is held** like 0020's teardown: 15 sites, each a `bctrl` after
+  `lwz rX, 0x14(rY)` (`0x1C` at `0x0341F128`) and `mtctr rX`, checked at install:
+  - `0x0341EE14`: the arrays at `+0x750` / `+0x760` / `+0x770` (`0x0341EF94`, `0x0341F018`, `0x0341F090`), `+0x7A8` (`0x0341F128`),
+    `+0x790`, `+0x2A0`, `+0x748` (`0x0341F174`, `0x0341F194`, `0x0341F1B4`);
+  - the base destructor `0x0341F2EC` (`+0x2A0`, `0x0341F3CC`) and its four derived destructors (`0x0341DEF8`; `0x03429870`,
+    `0x03429890`, `0x034298B0`, `0x034298D0`; `0x03429D9C`; `0x0342E380`).
+  On the logic thread while rollbacks run, with an object in r3, the call isn't made: the object, r4 and the slot read (ctr) are
+  recorded with the latest save point. A restore before it drops it; once out of reach it is made (`PPCCoreCallback(slot, object,
+  r4)`) at the top of `RbSave`; the session's end makes the rest. `CEMU_SMASH4_RB_TEARDOWN_HOLD=0` turns 0020's and these off.
+- **Display lists' heap blocks.** When a display list (0016's, at its end) lies in a heap block of 64 KiB to 2 MiB in the snapshot,
+  the whole block is left out (as GPU command memory, for the battle). Run 14's three "Detected error in GPU command buffer" were
+  NU::CommandManager (lr `0x032F2338`, `GX2CallDisplayList` at `0x032F2334`) calling a list at `0x13651A00` in the 512 KiB block
+  `0x13650F00`, whose first word a restore had put back from an older frame's layout. `CEMU_SMASH4_RB_DL_BLOCKS=0`: only the lists'
+  bytes, as in 0016. The first 8 blocks are logged.
+- **Where a rollback's time goes.** Between the restore and the check, each guest thread's slices are timed by kind: the logic
+  thread (its re-run steps reported apart), the parked render threads, the others; the rest is time with no guest thread running.
+  A `KT s F f wall logic steps render other rest` line per rollback in the checksum log (`rollback_report.py` prints the averages);
+  averages on the session line.
+
+Checked here: 0001 - 0021 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 211 of 211 sites (0021's: the 15
+releases, the base destructor's call of the teardown, NU's display list call) in the vanilla executable and `exe_v46z_gkb21_cem16`;
+`cemu/tests/rollback_store_test.cpp` (0021: a release held with its slot, dropped by a restore, made outside rollbacks; the time
+split by thread kind) passes, also with AddressSanitizer and UBSan; `rollback_report_test.py` (21 tests: KT lines). Not built yet.
 
 ## Updating the base
 

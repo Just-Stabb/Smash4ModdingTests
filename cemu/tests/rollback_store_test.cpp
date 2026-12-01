@@ -12,9 +12,10 @@
 // batch, the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard. Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
+// its release loops' guard; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0020 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0021 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -1027,7 +1028,37 @@ static void TestTeardown()
 	HLE_RbTeardownGuard<2>(&cpu);
 	CHECK(cpu.gpr[11] == 0 && cpu.instructionPointer == RB_TDG_SITE[2] + 4);
 	s_rbSession = true;
+	// 0021: a model destructor's release through a vtable (run 14: [model + 0x790] at 0x0341F174): held with the slot it read
+	s_rbMode = RB_SYNC;
+	s_rbTdHeld.clear();
+	RbTdOnSave(20);
+	cpu.gpr[3] = obj;
+	cpu.spr.CTR = 0x02005550;
+	cpu.spr.LR = 0;
+	HLE_RbTdRelease<4>(&cpu);
+	CHECK(RB_TDV_SITE[4] == 0x0341F174 && cpu.instructionPointer == RB_TDV_SITE[4] + 4 && s_rbTdHeld.size() == 1);
+	CHECK(s_rbTdHeld[0].fn == 0x02005550 && s_rbTdHeld[0].site == 0x0341F174 && s_rbTdHeld[0].tag == 20 && s_rbSt.tdReleases == 1);
+	RbTdOnRestore(20);
+	CHECK(s_rbTdHeld.empty());
+	cpu.gpr[3] = 0;                                      // no object: the game's code (its own null check comes before the call anyway)
+	HLE_RbTdRelease<4>(&cpu);
+	CHECK(cpu.instructionPointer == 0x02005550 && cpu.spr.LR == RB_TDV_SITE[4] + 4);
+	s_rbMode = RB_OFF;
+	cpu.gpr[3] = obj;
+	HLE_RbTdRelease<0>(&cpu);                            // no rollbacks: the call is made
+	CHECK(cpu.instructionPointer == 0x02005550 && cpu.spr.LR == RB_TDV_SITE[0] + 4 && s_rbTdHeld.empty());
 	s_rbTdHooked = false;
+	// 0021: a rollback's time by thread kind
+	s_logicThread = 0x20100000;
+	s_rbParkNames.clear();
+	RbKtBegin();
+	RbKtStore(0x20100000);                               // the logic thread's slice (the restore) ends
+	RbKtLoad(0x20110000);                                // another thread runs
+	RbKtStore(0x20110000);
+	RbKtLoad(0x20100000);
+	RbKtEnd();
+	CHECK(s_rbSt.ktLogicNs >= 0 && s_rbSt.ktOtherNs >= 0 && !s_rbKtOn && s_rbKtKind.count(0x20110000) == 1 && s_rbKtKind[0x20110000] == 2);
+	s_logicThread = 0;
 }
 
 static void TestPads()

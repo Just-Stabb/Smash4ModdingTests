@@ -96,6 +96,14 @@ class ParseTest(unittest.TestCase):
         self.assertIn("s238: 20 242", s.watch[0][2])
         self.assertEqual(ss.crashes, ["CRASH REPORT: abort() on the GPU thread; session 1 frame 239"])
 
+    def test_0021_kt_lines(self):
+        text = HEADER + k_line(240, 238) + "KT 1 240 238 15.000 7.000 2.300 5.000 1.000 2.000\n"
+        s = rr.parse(self.tmp.write("a.log", text))[1]
+        self.assertEqual(s.kt[0], (240, 238, 15.0, 7.0, 2.3, 5.0, 1.0, 2.0))
+        out = io.StringIO()
+        rr.report(self.tmp.write("b.log", text), out=out)
+        self.assertIn("where it went (KT, avg ms): wall 15.00 = the logic thread 7.00 (its re-run steps 2.30", out.getvalue())
+
     def test_match_end_first_only(self):
         text = HEADER + "E 1 3820 match_end game_set timer=3600\nE 1 3900 match_end game_set timer=3600\nE 1 8000 last_world_frame 4491 idle\n"
         self.assertEqual(rr.parse(self.tmp.write("a.log", text))[1].match_end, 3820)

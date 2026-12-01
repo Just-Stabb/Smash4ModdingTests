@@ -1,0 +1,323 @@
+Smash 4 rollback phase 2, after run 14: every release a model destructor makes through a vtable held while a rollback can reach
+it, display lists' heap blocks left out, a rollback's time by thread; applied after 0001-0020 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 14 (P18) ran 724 sync rollbacks with no G mismatch and sound matching the play, then
+crashed at session 1 frame 966 again (re-running 967 .. 968, the draw side): with 0020 holding the render data's teardown at
+0x0341F154, the model teardown 0x0341EE14 went on to release [model + 0x790] through its vtable slot +0x14 (0x0341F174; ctr 2): a
+render object the first run had already destroyed. Now:
+- the model destructors' 15 releases through a vtable (bctrl after lwz rX, 0x14 / 0x1C(rY); mtctr rX) in 0x0341EE14, the base
+  destructor 0x0341F2EC and its four derived destructors are held like 0020's teardown: recorded with the object, r4 and the slot
+  read (ctr), not made; dropped by a restore before them; made once out of reach (PPCCoreCallback(slot, object, r4)) before the save;
+- a display list built in a heap block of 64 KiB - 2 MiB leaves the whole block out of the snapshot (run 14's three "Detected error
+  in GPU command buffer": NU::CommandManager calling a list at 0x13651A00 in the 512 KiB block 0x13650F00 whose first word a restore
+  had put back; CEMU_SMASH4_RB_DL_BLOCKS=0: the lists' bytes only, as in 0016);
+- each rollback's real time from the restore to the check is split by guest thread (the logic thread, its re-run steps, the parked
+  render threads, the others, no guest thread): a KT line in the checksum log, averages on the session line.
+cemu/README.md "Destructor releases held, display-list blocks, rollback time (0021)", docs/rollback-netplay.md, docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 5a66c84..6c61656 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -25,6 +25,7 @@
+ #include <unordered_map>
+ #include <thread>
+ #include <map>
++#include <utility>                                   // patch 0021: std::index_sequence
+ #include <mutex>
+ #include <set>
+ #include <vector>
+@@ -417,8 +418,11 @@ namespace Smash4Probe
+ 		return s_tstats.back();
+ 	}
+ 
++	static void RbKtLoad(uint32 thread);              // 0021: a rollback's host time by thread
++	static void RbKtStore(uint32 thread);
+ 	void OnThreadLoad(uint32 thread)
+ 	{
++		RbKtLoad(thread);
+ 		Rb_AttribSwitch(0);                         // 0007: written since the last switch: between guest threads (host)
+ 		if (!s_p2)
+ 			return;
+@@ -430,6 +434,7 @@ namespace Smash4Probe
+ 
+ 	void OnThreadStore(uint32 thread)
+ 	{
++		RbKtStore(thread);
+ 		if (thread)
+ 			Rb_AttribSwitch(thread);                // 0007: written during this thread's slice
+ 		if (!s_p2)
+@@ -3243,6 +3248,9 @@ namespace Smash4Probe
+ 		uint64 presentsSkipped = 0, vsyncSkipped = 0;  // 0018: re-run passes don't present or wait for a vsync
+ 		uint64 parksAttrib = 0;                       // 0018: parks not tried while the attribution samples
+ 		uint64 tdHeld = 0, tdApplied = 0, tdUndone = 0, tdDropped = 0, tdGuarded = 0; // 0020: model render data teardowns
++		uint64 tdReleases = 0;                        // 0021: of those held, model destructors' releases through a vtable
++		uint64 dlBlocks = 0;                          // 0021: heap blocks left out for the display lists in them
++		sint64 ktLogicNs = 0, ktRenderNs = 0, ktOtherNs = 0; // 0021: host time in a rollback (restore to check) by guest thread kind
+ 		uint64 condWakes = 0, dlBadCalls = 0;         // 0019: parked threads' conds woken after a restore; display lists called that don't start with a packet
+ 		uint64 sndHeld = 0, sndApplied = 0, sndDropped = 0, sndTaken = 0, sndUndone = 0, sndStale = 0; // 0017: sound handles
+ 		uint64 sndStarts = 0, sndReused = 0, sndReusedFree = 0, sndStartedAgain = 0; // 0018: sound starts (first run / re-run starts given the first run's voice, with a handle / without / made again)
+@@ -3616,6 +3624,8 @@ namespace Smash4Probe
+ 				s_rbSession ? std::string(" (left out of the snapshot from now on)") : std::string(""));
+ 	}
+ 
++	static bool s_rbDlBlocksOn = true;              // 0021: display lists' whole heap blocks left out (below)
++	static std::vector<std::pair<uint32, uint32>> s_rbDlBlocks;
+ 	// 0016: a battle's start: the display lists seen before it are forgotten (their memory may be anything by now)
+ 	static void RbGpuCmdBattleStart()
+ 	{
+@@ -3630,6 +3640,29 @@ namespace Smash4Probe
+ 			s_rbGpuCmdNew.push_back(s_rbGpuCmdPool);
+ 			s_rbGpuCmdStale--;
+ 		}
++		s_rbDlBlocks.clear();                         // 0021
++	}
++
++	// 0021: a display list built in a heap block of 64 KiB - 2 MiB leaves the whole block out (NU's display-list arenas in the
++	// root heap: run 14's three "Detected error in GPU command buffer" were NU::CommandManager (lr 0x032F2338) calling a list at
++	// 0x13651A00, block 0x13650F00 of 512 KiB, whose first word a restore had put back from an older frame's layout; P16's 164
++	// were in the same kind of block). CEMU_SMASH4_RB_DL_BLOCKS=0: only the lists' own bytes, as in 0016.
++	static void RbDlBlock(uint32 a)
++	{
++		if (!s_rbDlBlocksOn || !s_rbSession || a == s_rbGpuCmdPool.first)
++			return;
++		for (auto& b : s_rbDlBlocks)
++			if (a >= b.first && a < b.second)
++				return;
++		const RbHeap* hp = RbHeapOf(a);
++		uint32 bs = 0, bz = 0;
++		if (!hp || !RbHeapBlock(hp->start, a, bs, bz) || bz < 0x10000 || bz > 0x200000 || !RbInRegions(bs))
++			return;
++		s_rbDlBlocks.push_back({ bs, bs + bz });
++		RbAddEx(bs, bs + bz, RBX_GPUCMD);
++		s_rbSt.dlBlocks++;
++		if (s_rbDlBlocks.size() <= 8)
++			Log("[rb] GPU command memory (0021): the heap block 0x{:08x}+0x{:x} holding the display list at 0x{:08x} left out of the snapshot", bs, bz, a);
+ 	}
+ 
+ 	// all: at a session's start (every range seen since boot); else the ones new since the last call
+@@ -3646,7 +3679,10 @@ namespace Smash4Probe
+ 				s_rbGpuCmdNew.clear();
+ 		}
+ 		for (auto& r : v)
++		{
+ 			RbAddEx(r.first, r.second, RBX_GPUCMD);
++			RbDlBlock(r.first);                       // 0021
++		}
+ 	}
+ 
+ 	// heap operations (Cemu's MEMAllocFromExpHeapEx / MEMFreeToExpHeap): another thread allocating or freeing in a heap the
+@@ -6137,10 +6173,20 @@ namespace Smash4Probe
+ 	constexpr uint32 RB_TDG_WORD[3] = { 0x80A30000, 0x81230000, 0x81630000 };     // lwz r5 / r9 / r11, 0(r3)
+ 	constexpr uint32 RB_TDG_REG[3] = { 5, 9, 11 };
+ 	constexpr uint32 RB_TDG_SKIP[3] = { 0x03478718, 0x03478798, 0x034787D4 };     // the store that clears the entry
++	// 0021: run 14 crashed at the same frame (966) one call later: the model teardown goes on to release [model + 0x790] through
++	// its vtable slot +0x14 (0x0341F174; ctr 2: a render object the first run had destroyed). Every release a model destructor makes
++	// through a vtable (slot +0x14, at 0x0341F128 slot +0x1C) is held the same way: 0x0341EE14 (arrays at +0x750 / +0x760 / +0x770,
++	// +0x7A8, +0x790, +0x2A0, +0x748), the base destructor 0x0341F2EC (+0x2A0) and its four derived destructors.
++	constexpr uint32 RB_TDV_SITE[] = { 0x0341EF94, 0x0341F018, 0x0341F090, 0x0341F128, 0x0341F174, 0x0341F194, 0x0341F1B4, 0x0341F3CC,
++		0x0341DEF8, 0x03429870, 0x03429890, 0x034298B0, 0x034298D0, 0x03429D9C, 0x0342E380 };
++	constexpr size_t RB_TDV_N = sizeof(RB_TDV_SITE) / sizeof(RB_TDV_SITE[0]);
++	constexpr uint32 RB_BCTRL = 0x4E800421;
+ 	struct RbTdHeld
+ 	{
+ 		uint64 tag;
+ 		uint32 obj, flags;
++		uint32 fn = RB_TD_FN;                         // 0021: what to call (0x034786D4, or the vtable slot read at the site)
++		uint32 site = RB_TD_SITE;
+ 	};
+ 	static std::vector<RbTdHeld> s_rbTdHeld;
+ 	static uint64 s_rbTdTag = 0;
+@@ -6158,7 +6204,7 @@ namespace Smash4Probe
+ 
+ 	static void RbTdRun(const RbTdHeld& t)
+ 	{
+-		PPCCoreCallback(RB_TD_FN, t.obj, t.flags);
++		PPCCoreCallback(t.fn, t.obj, t.flags);
+ 		s_rbSt.tdApplied++;
+ 	}
+ 
+@@ -6214,11 +6260,34 @@ namespace Smash4Probe
+ 		s_rbTdHeld.clear();
+ 	}
+ 
++	// 0021: a model destructor's release through a vtable (bctrl; r3 the object, ctr the slot read just before)
++	template<int W>
++	static void HLE_RbTdRelease(PPCInterpreter_t* h)
++	{
++		const uint32 site = RB_TDV_SITE[W];
++		if (RbTdActive() && h->gpr[3])
++		{
++			s_rbTdHeld.push_back({ s_rbTdTag, h->gpr[3], h->gpr[4], h->spr.CTR, site });
++			s_rbSt.tdHeld++;
++			s_rbSt.tdReleases++;
++			h->instructionPointer = site + 4;         // the call isn't made
++			return;
++		}
++		h->spr.LR = site + 4;                         // the displaced bctrl
++		h->instructionPointer = h->spr.CTR;
++	}
++
++	template<size_t... I>
++	static void RbTdRegister(std::index_sequence<I...>)
++	{
++		(osLib_addFunction("smash4probe", fmt::format("rbTdRel{}", I).c_str(), HLE_RbTdRelease<(int)I>), ...);
++	}
++
+ 	static void HLE_RbTeardown(PPCInterpreter_t* h)
+ 	{
+ 		if (RbTdActive() && h->gpr[3])
+ 		{
+-			s_rbTdHeld.push_back({ s_rbTdTag, h->gpr[3], h->gpr[4] });
++			s_rbTdHeld.push_back({ s_rbTdTag, h->gpr[3], h->gpr[4], RB_TD_FN, RB_TD_SITE });
+ 			s_rbSt.tdHeld++;
+ 			h->instructionPointer = RB_TD_SITE + 4;  // the call isn't made
+ 			return;
+@@ -6256,6 +6325,56 @@ namespace Smash4Probe
+ 		h->instructionPointer = RB_TDG_SITE[W] + 4;
+ 	}
+ 
++	// 0021: where a rollback's time goes (run 14: 15 ms from restore to check, 2.6 ms of it restore and re-run steps): each guest
++	// thread's slices between the restore and the check, by kind (the logic thread, the parked render threads, the rest); a KT
++	// line per rollback in the checksum log
++	static uint32 s_rbKtLoaded = 0;
++	static sint64 s_rbKtT = 0;
++	static bool s_rbKtOn = false;
++	static sint64 s_rbKt[3] = {};
++	static std::unordered_map<uint32, int> s_rbKtKind; // thread -> 1 parked render thread / 2 other (per rollback)
++	static void RbKtLoad(uint32 thread)
++	{
++		if (!s_rbKtOn)
++			return;
++		s_rbKtLoaded = thread;
++		s_rbKtT = NowNs();
++	}
++	static void RbKtStore(uint32 thread)
++	{
++		if (!s_rbKtOn || !thread || thread != s_rbKtLoaded)
++			return;
++		const sint64 d = NowNs() - s_rbKtT;
++		int kind = 0;
++		if (thread != s_logicThread)
++		{
++			auto it = s_rbKtKind.find(thread);
++			if (it == s_rbKtKind.end())
++				it = s_rbKtKind.emplace(thread, RbIsParkThread(thread) ? 1 : 2).first;
++			kind = it->second;
++		}
++		s_rbKt[kind] += d;
++		s_rbKtLoaded = 0;
++	}
++	static void RbKtBegin()
++	{
++		s_rbKt[0] = s_rbKt[1] = s_rbKt[2] = 0;
++		s_rbKtKind.clear();
++		s_rbKtOn = true;
++		s_rbKtLoaded = s_logicThread;                 // the restore runs in the logic thread's slice
++		s_rbKtT = NowNs();
++	}
++	static void RbKtEnd()
++	{
++		if (s_rbKtOn && s_rbKtLoaded == s_logicThread)
++			s_rbKt[0] += NowNs() - s_rbKtT;
++		s_rbKtOn = false;
++		s_rbKtLoaded = 0;
++		s_rbSt.ktLogicNs += s_rbKt[0];
++		s_rbSt.ktRenderNs += s_rbKt[1];
++		s_rbSt.ktOtherNs += s_rbKt[2];
++	}
++
+ 	// 0019: after a restore, every condition variable a parked thread waits on is woken (a spurious wake-up: a condition's waiter
+ 	// checks its predicate again and waits again if it doesn't hold). A restore can change a predicate without the signal that
+ 	// goes with it (run 12: NU::CommandManager and the logic thread both waited on the cond at 0x39E40960, each for a value of
+@@ -6334,6 +6453,7 @@ namespace Smash4Probe
+ 			RbCheckPrepare(p0, P);
+ 		const sint64 t1 = NowNs();
+ 		uint64 pages = 0;
++		RbKtBegin();                                  // 0021
+ 		RbGpuDrain();                                 // 0018
+ 		RbRestore(p0, P, pages);
+ 		RbGpuFlushRestored();                         // 0018
+@@ -6429,8 +6549,13 @@ namespace Smash4Probe
+ 		s_rbSt.rerunNs += s_rbRbStepNs;
+ 		s_rbSt.checkNs += s_rbRbCheckNs + (t5 - t4);
+ 		s_rbSt.rollbackWallNs += t5 - s_rbRbStartNs;
++		RbKtEnd();                                    // 0021
+ 		if (s_csLog.is_open())
+ 		{
++			// 0021: KT session frame p0 wall-ms logic-ms re-run-steps-ms render-threads-ms other-threads-ms rest-ms (no guest thread)
++			const sint64 wall = t5 - s_rbRbStartNs;
++			s_csLog << fmt::format("KT {} {} {} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f} {:.3f}\n", s_sessionIndex, K + 1, p0, wall / 1e6, s_rbKt[0] / 1e6,
++				s_rbRbStepNs / 1e6, s_rbKt[1] / 1e6, s_rbKt[2] / 1e6, (wall - s_rbKt[0] - s_rbKt[1] - s_rbKt[2]) / 1e6);
+ 			s_csLog << fmt::format("K {} {} {} {} {:.3f} {:.3f} {:.3f} {:.3f} {} {} {} {:.3f} {}\n", s_sessionIndex, K + 1, p0, n, s_rbRbRestoreNs / 1e6,
+ 				s_rbRbStepNs / 1e6, saves / 1e6, (s_rbRbCheckNs + (t5 - t4)) / 1e6, s_rbRbPages,
+ 				s_rbCorrecting ? "corrected" : (s_rbRbGMis || diff) ? "DIFFERS" : "same", killed, (t5 - s_rbRbStartNs) / 1e6,
+@@ -6957,8 +7082,10 @@ namespace Smash4Probe
+ 			"avg; rollbacks {:.1f} ms avg from restore to check; GX2 command reservations by the logic thread in its step {}, outside it {}, by other "
+ 			"threads {}; display lists begun by the logic thread in its step {}, outside it {}; parks {} ({:.3f} ms avg, {:.3f} max), {} not idle in time, "
+ 			"rollbacks skipped for an unparked save point {}; heap operations by parked threads in the snapshot (rewound with them) {}; GX2RSetAttributeBuffer offsets past the buffer {}; sound handles: releases held {} (applied {}, dropped by a restore {}), references taken {} (undone by a restore {}), stale handles reported finished {}; sound starts {} (in re-runs: given the first run's voice {} + {} without a handle, made again {}); GPU drained before a restore {} times ({:.3f} ms avg, {:.3f} max, {} timed out), restored ranges reported to the buffer cache {}; re-run passes' presents skipped {}, vsync / flip waits skipped {}; parks not tried while the attribution sampled {}; parked threads woken on their conditions after a restore {}; "
+-			"display lists called that don't start with a packet {}; model render data teardowns held {} (made {}, dropped by a restore {}, "
+-			"leaked {}), releases skipped on dead entries {}",
++			"display lists called that don't start with a packet {}; model render data teardowns and destructor releases held {} "
++			"(of them releases {}; made {}, dropped by a restore {}, leaked {}), releases skipped on dead entries {}; display-list heap blocks left "
++			"out {}; a rollback's host time (restore to check) by thread: the logic thread {:.3f} ms avg (its re-run steps {:.3f}), the parked "
++			"render threads {:.3f}, others {:.3f}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+ 			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
+ 			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
+@@ -6968,7 +7095,8 @@ namespace Smash4Probe
+ 			s.dlStep, s.dlOutside, s.parks, ms(s.parkNs, s.parks), s.parkMaxNs / 1e6, s.parkTimeouts, s.skipParked, s.parkedHeapOps, s.gx2rBad, s.sndHeld, s.sndApplied, s.sndDropped, s.sndTaken, s.sndUndone,
+ 			s.sndStale, s.sndStarts, s.sndReused, s.sndReusedFree, s.sndStartedAgain,
+ 			s.gpuDrains, ms(s.gpuDrainNs, s.rollbacks), s.gpuDrainMaxNs / 1e6, s.gpuDrainTimeouts, s.gpuFlushRanges, s.presentsSkipped, s.vsyncSkipped, s.parksAttrib, s.condWakes, s.dlBadCalls,
+-			s.tdHeld, s.tdApplied, s.tdUndone, s.tdDropped, s.tdGuarded);
++			s.tdHeld, s.tdReleases, s.tdApplied, s.tdUndone, s.tdDropped, s.tdGuarded, s.dlBlocks, ms(s.ktLogicNs, s.rollbacks),
++			ms(s.rerunNs, s.rollbacks), ms(s.ktRenderNs, s.rollbacks), ms(s.ktOtherNs, s.rollbacks));
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+ 		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
+@@ -6981,7 +7109,8 @@ namespace Smash4Probe
+ 		a.sndStale += s.sndStale; a.sndStarts += s.sndStarts; a.sndReused += s.sndReused; a.sndReusedFree += s.sndReusedFree; a.sndStartedAgain += s.sndStartedAgain;
+ 		a.gpuDrains += s.gpuDrains; a.gpuDrainTimeouts += s.gpuDrainTimeouts; a.gpuFlushRanges += s.gpuFlushRanges; a.gpuDrainNs += s.gpuDrainNs;
+ 		a.gpuDrainMaxNs = std::max(a.gpuDrainMaxNs, s.gpuDrainMaxNs); a.presentsSkipped += s.presentsSkipped; a.vsyncSkipped += s.vsyncSkipped; a.parksAttrib += s.parksAttrib; a.condWakes += s.condWakes; a.dlBadCalls += s.dlBadCalls;
+-		a.tdHeld += s.tdHeld; a.tdApplied += s.tdApplied; a.tdUndone += s.tdUndone; a.tdDropped += s.tdDropped; a.tdGuarded += s.tdGuarded;
++		a.tdHeld += s.tdHeld; a.tdApplied += s.tdApplied; a.tdUndone += s.tdUndone; a.tdDropped += s.tdDropped; a.tdGuarded += s.tdGuarded; a.tdReleases += s.tdReleases;
++		a.dlBlocks += s.dlBlocks; a.ktLogicNs += s.ktLogicNs; a.ktRenderNs += s.ktRenderNs; a.ktOtherNs += s.ktOtherNs;
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
+ 		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;
+ 		a.gx2Step += s.gx2Step; a.gx2Outside += s.gx2Outside; a.gx2Other += s.gx2Other; a.dlStep += s.dlStep; a.dlOutside += s.dlOutside;
+@@ -7282,6 +7411,7 @@ namespace Smash4Probe
+ 		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");
+ 		s_rbSkipPresentOn = !Setting("CEMU_SMASH4_RB_SKIP_PRESENT") || SettingOn("CEMU_SMASH4_RB_SKIP_PRESENT");
+ 		s_rbCondWakeOn = !Setting("CEMU_SMASH4_RB_COND_WAKE") || SettingOn("CEMU_SMASH4_RB_COND_WAKE"); // 0019
++		s_rbDlBlocksOn = !Setting("CEMU_SMASH4_RB_DL_BLOCKS") || SettingOn("CEMU_SMASH4_RB_DL_BLOCKS"); // 0021
+ 		s_rbTraceAt = 0;                              // 0014: the live step only on request
+ 		if (ParseEnv("CEMU_SMASH4_RB_TRACE_AT", v))
+ 			s_rbTraceAt = v;
+@@ -7374,6 +7504,20 @@ namespace Smash4Probe
+ 		}
+ 		if (s_rbTdOn)
+ 			s_rbTdHooked = HookExact(RB_TD_SITE, RB_TD_WORD, "rbTeardown", "rollback: the model render data's teardown (0x0341F154)");
++		// 0021: the model destructors' releases through a vtable (each a bctrl after lwz rX, 0x14 / 0x1C(rY); mtctr rX)
++		uint32 tdv = 0;
++		if (s_rbTdHooked)
++			for (size_t i = 0; i < RB_TDV_N; i++)
++			{
++				const uint32 a = RB_TDV_SITE[i], ld = memory_readU32(a - 8), mt = memory_readU32(a - 4);
++				const bool ok = memory_readU32(a) == RB_BCTRL && (ld >> 26) == 32 && ((ld & 0xFFFF) == 0x14 || (ld & 0xFFFF) == 0x1C)
++					&& (mt & 0xFC1FFFFF) == 0x7C0903A6 && ((mt >> 21) & 31) == ((ld >> 21) & 31);
++				if (ok && HookExact(a, RB_BCTRL, fmt::format("rbTdRel{}", i).c_str(), "rollback: a model destructor's release"))
++					tdv++;
++				else if (!ok)
++					Log("[rb] 0021: the model destructor's release at 0x{:08x} isn't the expected code: not held", a);
++			}
++		Log("[rb] 0021: model destructors' releases held: {} of {} sites", tdv, RB_TDV_N);
+ 		Log("[rb] 0020: the rendering area {}; the model render data's teardown {}; its release loops {}",
+ 			s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out", s_rbTdHooked ? "held while a rollback can reach it"
+ 			: !s_rbTdOn ? "not held (CEMU_SMASH4_RB_TEARDOWN_HOLD=0)" : "not held: its call isn't the expected code",
+@@ -7657,6 +7801,7 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbSndCreate0", HLE_RbSndCreate<0>); // 0018
+ 		osLib_addFunction("smash4probe", "rbSndCreate1", HLE_RbSndCreate<1>);
+ 		osLib_addFunction("smash4probe", "rbTeardown", HLE_RbTeardown); // 0020
++		RbTdRegister(std::make_index_sequence<RB_TDV_N>{});       // 0021
+ 		osLib_addFunction("smash4probe", "rbTdGuard0", HLE_RbTeardownGuard<0>);
+ 		osLib_addFunction("smash4probe", "rbTdGuard1", HLE_RbTeardownGuard<1>);
+ 		osLib_addFunction("smash4probe", "rbTdGuard2", HLE_RbTeardownGuard<2>);
