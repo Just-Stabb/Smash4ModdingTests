@@ -1170,15 +1170,28 @@ screen the same on both PCs as well, as long as the local inputs after the end d
 the victory pose in Smash 4 isn't checked). The checksum log marks the frame with `E session frame match_end game_set
 timer=.. fighters=.. last_world_frame=..`.
 
-### Phase 1 results: run 5, C13-C15 (to be filled in)
+### Phase 1 results: run 5, C13-C15 (2026-12-01)
 
-Steps: `docs/rollback-phase1.md`, "Run 5". To read the results:
-- `compare_checksums.py C13_smash4_checksums.log C14_smash4_checksums.log` (and C14 / C15): G equal on every frame through
-  the victory screen, the same pauses (the match-end freeze 3935-3973), the same H lines (re-make at 3968, none late);
-- `--to-end`: equal up to the E line, which is at 3820 in all three;
-- the `[det] victory:` lines in each probe log: the frame and thread of each controller step, and which one moved between
-  the runs (the wait that varies);
-- C13 against C12 (if its log was there): equal until the re-make (3950 in C12, 3968 in C13).
+Three replays of `tape_C8.bin` (Kongo Jungle 64) on the 0006 build (Actions run 46553686319).
+
+- **The match end is deterministic.** The E line is at frame 3820 in all three (game set, timer 3600, 2 fighters).
+  `compare_checksums.py --to-end` finds **every G field identical on all 3,821 frames (0-3820)** in each pair (C13/C14,
+  C14/C15, C13/C15).
+- **The victory screen still isn't.** The match-end freeze ran 3935-3955 in C13 / C14 and 3935-3956 in C15. The
+  fighters were re-made at 3950 vs 3951, as in runs 3 and 4.
+- **0006's re-make gate and its victory trace never fired.**
+  - The anchor line is there in every run: frame 3938, release 3968.
+  - But there is no `re-made` line, no `[det] victory:` line and no `H` line, and the freeze didn't lengthen to 3973.
+  - So the re-make doesn't go through `0x02FCE284` / `0x02FCED68` on this setup either. This is the second hook
+    pair on that path read from the code that never ran (0005's polls were the first). The real path has to be found
+    from execution, for example by logging every function entry the victory sequence reaches on the logic thread in a
+    probe run, not from reading code.
+- **Decision.** Netplay stops rollback and input exchange at the E line (frame 3820 here), where the result is final
+  ("The end of a netplay session (0006)"). Up to there the battle is deterministic on every field the G lines cover,
+  on Battlefield and Kongo Jungle 64. The victory screen's one-frame difference is after that. It's presentation (the
+  pose sequence a frame later), and each PC shows its own. **Phase 1 is done for netplay's purposes.**
+  - Finding the real re-make path stays open as a low-priority item, for a fully synced victory screen.
+- **Still unproven:** a stock match's end (every run was timed; `+0xA8` at a final KO), other modes, a second PC.
 
 ## Risks (known now)
 

@@ -293,3 +293,14 @@ whether anything looked odd at the end of the match.
   match's end is deterministic, and phase 1 is done on one PC. Phase 2 (saving and restoring the battle) is next.
 - A difference anyway: the `[det] victory:` lines and the dumps say which step moved; netplay's session ends at the match's
   end (frame 3820 here) either way, so this would only affect the victory screen, not the match.
+
+## Results: run 5 (C13-C15), 2026-12-01
+
+**The match end is now marked on the same frame in every run, and everything up to it is identical**, frame for frame,
+in all three replays. That's what netplay needs: it stops rollback at that frame, where the result is final.
+
+The victory-screen freeze still varied by a frame. The new fix's hooks never ran, so the game takes yet another
+route to bring the fighters back. That's after the result and only changes when the victory poses start, so it's
+left as a low-priority item. **Phase 1 is done.** Next is phase 2: saving and restoring the battle, and rollback tests
+on one PC.
+
