@@ -2111,6 +2111,7 @@ Details: `cemu/README.md`, "Left-out heap ranges tied to their block (0025)".
   what NU's command manager was still walking (P26's hang). The scene render's draws stay skipped.
 - Not done: the 12.6 ms a rollback spent waiting for the live frame's GPU work (handing re-run passes' work around NU's command
   manager is what P26 broke on; at a lower resolution than 4K it would be shorter); the effects the GPU blocks drew, if they stay.
+- **Built** with MSVC on Actions: run 46725509372 (commit f3d24ef; every step passed).
 - **Run 19** (`docs/rollback-phase2.md`): P27 (every 4th frame) and P28 (every frame).
 
 ## Risks (known now)

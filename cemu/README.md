@@ -1173,7 +1173,7 @@ Checked here: 0001 - 0025 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 235 of 235 sites in the vanilla
 executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0025: a GPU-written range tied to its block, kept out
 while the block stays, put back when the block changes or the range overruns it; the draw wait off by default) passes, also with
-AddressSanitizer and UBSan. Not built yet.
+AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46725509372 (commit f3d24ef; every step passed).
 
 ## Updating the base
 
