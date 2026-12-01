@@ -68,6 +68,9 @@ def present(doc):
             if hz and not GM.settings_point(k, e) and hz not in kinds:
                 kinds.append(hz)
     out += [('hazard:' + hz, 'Hazard: %s' % hz) for hz in kinds]
+    from . import hazardview as HV                   # (1.11) the hazards' shapes and paths from the stage's code
+    have = {it['group'] for it in HV.items(doc)}
+    out += [(k, t) for k, t in HV.GROUPS if k in have]
     ranges = sorted({p.draw_range for p in doc.parts.values()})
     out += [('layer:%d' % r, 'Models: %s' % ST.DRAW_RANGES.get(r, 'draw range %d' % r)) for r in ranges]
     out += [('prefix:' + p, t) for p, t in PREFIXES if any(n.startswith(p) for n in doc.parts)]

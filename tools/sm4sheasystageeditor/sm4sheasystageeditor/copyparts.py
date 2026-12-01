@@ -10,6 +10,7 @@ import copy
 from . import _paths  # noqa: F401
 from . import formats as FM
 from . import stage as ST
+import lvd as L  # noqa: E402
 
 
 def copy_parts(doc, src, names, with_collisions=True, extra_collisions=(), log=print):
@@ -89,3 +90,45 @@ def _copy_collision(doc, c, old_part, new_part):
     nc.name = doc.unique_collision_name(nc.name)
     doc.lvd.collisions.append(nc)
     return nc
+
+
+def place_copied(doc, src, rep, at):
+    """(1.11) the parts copied (rep: copy_parts' report) moved so their middle is at (x, y), their collision with
+    them; parts with collision rigged to them (it follows their animation in game) keep their place. Returns (the parts
+    moved, the parts kept)"""
+    import numpy as np
+    from . import render as RD
+    from . import scene as SC
+    moved, kept = [], []
+    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+    for old, new in rep['parts']:
+        rig = [c for c in ST.collisions_of(src.lvd, src.parts[old]) if c.flags[L.FLAG_RIG]]
+        if rig and src.parts[old].animation() is not None:
+            kept.append(new)
+            continue
+        moved.append(new)
+        try:
+            a, b = RD.PartModel(doc.parts[new]).bounds(0)
+        except Exception:           # noqa: BLE001
+            continue
+        if np.isfinite(a).all():
+            lo, hi = np.minimum(lo, a), np.maximum(hi, b)
+    cols = [c for c in doc.lvd.collisions if c.name in rep['collisions']]
+    keep_cols = set()
+    for n in kept:
+        keep_cols |= {c.name for c in ST.collisions_of(doc.lvd, doc.parts[n])}
+    cols = [c for c in cols if c.name not in keep_cols]
+    if not np.isfinite(lo).all():
+        if not cols:
+            return moved, kept
+        pts = np.array([p for c in cols for p in SC.col_world(c)], dtype=np.float64)
+        lo, hi = np.r_[pts.min(0), 0.0], np.r_[pts.max(0), 0.0]
+    m = np.eye(4)
+    m[0, 3], m[1, 3] = float(at[0]) - (lo[0] + hi[0]) / 2, float(at[1]) - (lo[1] + hi[1]) / 2
+    for n in moved:
+        p = doc.parts[n]
+        if p.files.get('model.nud'):
+            p.files['model.nud'] = FM.nud_transform(p.files['model.nud'], m)
+    for c in cols:
+        SC.transform_collision(c, m)
+    return moved, kept

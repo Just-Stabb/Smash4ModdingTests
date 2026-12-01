@@ -414,6 +414,10 @@ def run(w, a):
     probs = layout_pass(w, out, log, model, keyed, gim)
     open(os.path.join(out, 'layout_check.txt'), 'w').write(''.join(p + '\n' for p in probs))
     log.append('layout check: %d problem(s)' % len(probs))
+    try:                                                     # (1.11) after the layout pass: it opens other stages
+        shots_111(w, shot, log)
+    except Exception as e:                                   # noqa: BLE001
+        log.append('1.11 shots: %s' % e)
     open(os.path.join(out, 'shots_log.txt'), 'w').write('\n'.join(log) + '\n\nwindow log:\n' +
                                                         w.bottom.log.toPlainText())
     w.ed.dirty = False
@@ -470,6 +474,49 @@ def shots_110(w, ed, shot, dialog, log):
     w.hide_group(None, False)
     w.show_acts['labels'].setChecked(True)
     log.append('1.10 shots: preview, tornado, labels / groups')
+
+
+def shots_111(w, shot, log):
+    """(1.11) the Logic tab with its presets, the models' gizmo, Kongo Jungle 64's hazards' shapes and paths"""
+    from .. import logic as LGX
+    ed = w.ed
+    w.default_docks()
+    if not [c for c in LGX.hazards(ed.doc.lvd) if c // 10000 == 1]:
+        ed.make_platform('falling', ('col', 2))
+    if not LGX.areas(ed.doc.lvd):
+        ed.add_trigger_area(0, 40)
+    ed.add_logic_preset('falling')
+    lg = ed.logic()
+    lg['rules'].append({'name': 'Sudden death: no platform', 'mode': 'while',
+                        'conditions': [{'kind': 'match', 'variant': 0, 'not': False, 'a': 0.0, 'b': 0.0}],
+                        'actions': [{'kind': 'part', 'variant': 4, 'a': 0.0, 'b': 0.0,
+                                     'part': LGX.part_names(ed.doc)[0]}]})
+    ed.set_logic(lg)
+    w.show_logic()
+    w.resizeDocks([w.bottom_dock], [380], Qt.Vertical)
+    w.logic_tab.rules.setCurrentRow(0)
+    pump(300)
+    shot('44_logic_tab')
+    w.default_docks()
+    w.set_mode('models')
+    name = max((n for n in ed.doc.parts if n.startswith('stc_') and not ed.doc.parts[n].is_background),
+               key=lambda n: len(ed.doc.parts[n].files.get('model.nud', b'')))
+    ed.select(('part', name))
+    w.view.frame_all()
+    pump(300)
+    shot('45_models_gizmo')
+    w.set_mode('select')
+    if '64Jungle' in w.project.vanilla_stages():
+        w.bottom.setCurrentIndex(0)
+        w.default_docks()
+        w.load_stage('vanilla', '64Jungle')
+        if not w.view.cam.side:
+            w.toggle_view()
+        w.view.seek(200)
+        w.view.frame_all()
+        pump(400)
+        shot('46_hazard_shapes_paths')
+    log.append('1.11 shots: logic tab, gizmo, hazards\' shapes and paths')
 
 
 def layout_pass(w, out, log, model=None, keyed=None, gim=None):

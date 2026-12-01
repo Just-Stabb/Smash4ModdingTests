@@ -39,6 +39,11 @@ class Editor:
         self.snap_vertices = True
         self.multi = []              # (1.3) more selected nodes (the scene tree's multi-selection): scene ids
         self.key_clip = None         # (1.5) copied keys: [(bone, channel, frame offset, value, ease)]
+        if doc is not None:          # (1.11) the collision file the project's view had (View > Layout)
+            from . import layouts as LY
+            want = doc.scene.data.get('view', {}).get('lvd')
+            if want and want != doc.lvd_rel and want in doc.files:
+                LY.switch_lvd(doc, want)
 
     # ------------------------------------------------------------ undo
     def changed(self, what='all'):
@@ -841,10 +846,19 @@ class Editor:
         self.changed('selection')
         return part.name
 
-    def copy_parts(self, src, names, with_collisions=True, extra=()):
-        rep = self.edit('copy %d part(s) from %s' % (len(names), src.name), CP.copy_parts, self.doc, src, names,
-                        with_collisions, extra, self.log)
-        return rep
+    def copy_parts(self, src, names, with_collisions=True, extra=(), at=None):
+        """(1.11) at (x, y): the parts put there (their middle; their collision with them), not where they sat on
+        their stage, but those whose collision follows their animation (moving platforms: their place is their
+        animation's), which keep theirs"""
+        def go():
+            rep = CP.copy_parts(self.doc, src, names, with_collisions, extra, self.log)
+            if at is not None:
+                rep['placed'], rep['kept'] = CP.place_copied(self.doc, src, rep, at)
+                if rep['kept']:
+                    self.log('kept where they were (their collision follows their animation): %s'
+                             % ', '.join(rep['kept']))
+            return rep
+        return self.edit('copy %d part(s) from %s' % (len(names), src.name), go)
 
     def background_copy(self, name, layer):
         part = MB.background_copy(self.doc, self.part(name), layer, self.log)
@@ -941,7 +955,7 @@ class Editor:
                     continue
                 lv.points.pop(i)
                 self.doc.scene.shifted('gpt', i)
-        if not KF.needs_point(p.keys):
+        if not KF.needs_point(p.keys) and not self._logic_names(p.name):
             return
         st = KF.start(p.keys)
         xyz = (float(KF.EVENT_CODES[st['event']]), float(st['value']),
@@ -951,6 +965,117 @@ class Editor:
             lv.points.append(keep)
         keep.subname = '%s_%s' % (mine, p.name)
         GM._with_xyz(keep, xyz)
+
+    def _logic_names(self, name):
+        """(1.11) whether the Logic tab's rules name the part's animation (it keeps its `_tag_ANM` point)"""
+        from . import logic as LGX
+        try:
+            return name in LGX.referenced_anims(LGX.read(self.doc))
+        except LGX.LogicError:
+            return False
+
+    # ------------------------------------------------------------ (1.11) the view: layouts, Smashville's guests
+    def set_view(self, label, fn):
+        """a change of the editor's view of the stage (kept with the project, never written to the stage): one undo
+        step"""
+        return self.edit(label, fn)
+
+    def set_course(self, name):
+        """(1.11) the course shown on a stage made of course pieces (Mario Maker: layouts.courses)"""
+        from . import layouts as LY
+        if name not in LY.courses(self.doc):
+            raise EditError('no course %r (%s)' % (name, ', '.join(LY.courses(self.doc)) or 'this stage has none'))
+        return self.set_view('show the course %s' % name,
+                             lambda: self.doc.scene.data['view'].__setitem__('course', name))
+
+    def set_layout_file(self, rel):
+        """(1.11) the collision file edited and drawn (View > Layout): the undo history starts again (it held the
+        other file)"""
+        from . import layouts as LY
+        try:
+            done = LY.switch_lvd(self.doc, rel)
+        except ValueError as e:
+            raise EditError(str(e))
+        if done:
+            self.undo_stack.clear()
+            self.redo_stack.clear()
+            self.sel = None
+            self.dirty = True
+            self.log('now editing %s (the undo history starts again)' % rel)
+            self.changed()
+        return done
+
+    def set_village_set(self, k):
+        """(1.11) which of Smashville's 25 guest sets the editor shows (placement.village); the guests of the others
+        hidden, the set's shown"""
+        from . import placement as PL
+        v = PL.village(self.doc)
+        if v is None:
+            raise EditError('this stage has no guests (Smashville\'s)')
+        if not 0 <= int(k) < len(v['sets']):
+            raise EditError('Smashville has guest sets 1 to %d' % len(v['sets']))
+
+        def go():
+            sc = self.doc.scene.data
+            old, _o = PL.guest_poses(self.doc)
+            sc['view']['village_set'] = int(k)
+            shown, others = PL.guest_poses(self.doc)
+            hid = set(sc['hidden']) - {'part:' + n for n in list(old) + list(shown) + others}
+            sc['hidden'] = sorted(hid | {'part:' + n for n in others})
+            PL.apply(self.doc)
+        return self.edit('show Smashville\'s guest set %d' % (int(k) + 1), go)
+
+    # ------------------------------------------------------------ (1.11) the stage's logic (logic.py)
+    def logic(self):
+        """the rules the stage's collision file holds (logic.read)"""
+        from . import logic as LGX
+        try:
+            return LGX.read(self.doc)
+        except LGX.LogicError as e:
+            raise EditError(str(e))
+
+    def set_logic(self, logic, label='edit the logic'):
+        """the rules written into the stage's collision file (its `_tag_LGC` points, one undo step); the keyed parts
+        the rules name keep their `_tag_ANM` point"""
+        from . import logic as LGX
+        import copy as _copy
+        lg = _copy.deepcopy(logic)
+
+        def go():
+            try:
+                n = LGX.write(self.doc, lg)
+            except (LGX.LogicError, KeyError, ValueError, TypeError) as e:
+                raise EditError(str(e))
+            for p in self.doc.parts.values():
+                if p.keyed:
+                    self._anim_point(p)
+            return n
+        return self.edit(label, go)
+
+    def add_logic_preset(self, key, x=0.0, y=0.0):
+        """(1.11) a ready-made rule set added to the logic (logic.PRESETS), on the stage's own hazards; a trigger area
+        it needs is made at (x, y). Raises EditError naming what else the stage needs first"""
+        from . import logic as LGX
+        rules, variables, timers, need = LGX.preset(key, self.doc)
+        hard = [n for n in need if 'made for you' not in n]
+        if hard:
+            raise EditError('this preset needs %s first' % '; '.join(hard))
+        lg = self.logic()
+
+        def go():
+            if any('trigger area' in n for n in need):
+                w, h = GM.HAZARD_SIZES[GM.TRIGGER_AREA]
+                k = GM.next_number(self.doc.lvd, 'ARE')
+                self.doc.lvd.shapes.append(GM.new_rect('_tag_ARE%04d_Area' % k, x - w / 2, x + w / 2, y - h / 2,
+                                                       y + h / 2, 'ARE', k))
+            r2, v2, t2, _n = LGX.preset(key, self.doc)
+            merged = LGX.merge(lg, r2, v2, t2)
+            LGX.write(self.doc, merged)
+            for p in self.doc.parts.values():
+                if p.keyed:
+                    self._anim_point(p)
+            return merged
+        return self.edit('add the preset: %s' % dict((k, t) for k, t, _d in LGX.PRESETS)[key], go)
 
     def set_start(self, name, event=None, value=None, preview=None, restart=None):
         """(1.9) when the part's animation starts: event (keyframes.EVENTS: the match's start, after a time in seconds,
@@ -1379,6 +1504,11 @@ class Editor:
             if not ok:
                 out.append(C.Issue('error', 'part %s: its animation file isn\'t what the game reads (%s)' % (p.name, why),
                                    ('part', p.name)))
+        from . import logic as LGX                 # (1.11) the Logic tab's rules
+        try:
+            out += LGX.check(self.doc, LGX.read(self.doc), C.Issue)
+        except LGX.LogicError as e:
+            out.append(C.Issue('error', 'The stage\'s logic can\'t be read: %s' % e, ('logic', 0)))
         for t, hs in self.doc.texture_hashes().items():
             if len(hs) > 1:
                 ps = sorted({n for names in hs.values() for n in names})

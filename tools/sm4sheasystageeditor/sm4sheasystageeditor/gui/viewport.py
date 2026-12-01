@@ -116,17 +116,33 @@ class Viewport(QOpenGLWidget):
     def visible_parts(self):
         doc = self.ed.doc
         gh = GRP.hidden(doc)                                   # (1.10) hidden groups (models by layer / prefix)
-        return {n for n in doc.parts if n not in self.hidden_parts and not doc.scene.hidden('part:' + n) and
-                not (gh and GRP.part_hidden(doc, n, gh))}
+        out = {n for n in doc.parts if n not in self.hidden_parts and not doc.scene.hidden('part:' + n) and
+               not (gh and GRP.part_hidden(doc, n, gh))}
+        from .. import logic as LGX                         # (1.11) parts the Logic tab's rules hide at this frame
+        sm = LGX.sim(doc) if (self.playing or self.frame) else None
+        if sm is not None:
+            out -= sm.at(int(self.frame))['hidden']
+        return out
 
     def group_off(self, key):
         """(1.10) the group is hidden (View > Hide by group)"""
         return key in GRP.hidden(self.ed.doc)
 
     def _shown(self, nid, pick=False):
-        """drawn (not hidden in the scene tree), and for picking not locked either"""
+        """drawn (not hidden in the scene tree), and for picking not locked either; (1.11) not hidden by the layout
+        shown (layouts.py: another course's pieces)"""
         sc = self.ed.doc.scene
-        return not sc.hidden(nid) and not (pick and sc.locked(nid))
+        return not sc.hidden(nid) and not (pick and sc.locked(nid)) and nid not in self.layout_off()
+
+    def layout_off(self):
+        """(1.11) the scene ids the layout shown hides (cached while the course and collision file are the same)"""
+        from .. import layouts as LY
+        doc = self.ed.doc
+        key = (id(doc.lvd), len(doc.lvd.collisions), len(doc.lvd.shapes), len(doc.lvd.points),
+               doc.scene.data.get('view', {}).get('course'))
+        if getattr(self, '_lay_key', None) != key:
+            self._lay_key, self._lay_off = key, LY.hidden(doc)
+        return self._lay_off
 
     def _col_shown(self, c, pick=False):
         return self._shown('col:' + c.name, pick)
@@ -236,25 +252,79 @@ class Viewport(QOpenGLWidget):
         pen = QPen(self.theme.color(key), self.theme.line_width(width), style, Qt.RoundCap, Qt.RoundJoin)
         return pen
 
+    LABEL_CAP = 40                  # (1.11) labels drawn at most (the selected / hovered one always)
+    LABEL_SAME = 3                  # (1.11) the same text drawn at most so many times (ledge L, ledge R...)
+
     def _label(self, p, pt, text, key='text', cat=None, force=False):
         """(1.10) cat: the label's kind (boxes, items, collision, gimmicks: its own View > Show toggle); force: the
-        selected / hovered object's, drawn with labels off"""
+        selected / hovered object's, drawn with labels off. (1.11) Queued: _flush_labels lays them out without
+        overlaps"""
         if not force and not (self.show['labels'] and (cat is None or self.show.get('labels_' + cat, True))):
             return
-        fm = p.fontMetrics()
-        r = fm.boundingRect(text)
-        box = QRectF(pt.x() + 8, pt.y() - r.height() - 4, r.width() + 8, r.height() + 4)
+        q = getattr(self, '_label_q', None)
+        if q is None:
+            self._draw_label(p, self._label_box(p, pt, text), text, key)
+            return
+        q.append((0 if force else 1 + len(q), QPointF(pt), text, key, force))
+
+    def _label_box(self, p, pt, text, dx=8.0, dy=0.0):
+        r = p.fontMetrics().boundingRect(text)
+        return QRectF(pt.x() + dx, pt.y() - r.height() - 4 + dy, r.width() + 8, r.height() + 4)
+
+    def _draw_label(self, p, box, text, key):
         p.setPen(Qt.NoPen)
         p.setBrush(self.theme.color('label_bg'))
         p.drawRoundedRect(box, 3, 3)
         p.setPen(self.theme.color(key))
         p.drawText(box, Qt.AlignCenter, text)
 
+    def _flush_labels(self, p, w, h):
+        """(1.11) the queued labels laid out so the view stays readable: the selected / hovered object's first, then
+        in drawing order; a label that would overlap one already placed tries below / left of its point, else isn't
+        drawn; off-screen ones aren't; the same text at most LABEL_SAME times; at most LABEL_CAP in all. The numbers
+        are kept for the tests (label_stats)"""
+        q, self._label_q = self._label_q or [], None
+        placed, same = [], {}
+        stats = {'queued': len(q), 'drawn': 0, 'skipped_overlap': 0, 'skipped_same': 0, 'skipped_cap': 0,
+                 'offscreen': 0}
+        screen = QRectF(0, 0, w, h)
+        for _pri, pt, text, key, force in sorted(q, key=lambda x: x[0]):
+            if not force and stats['drawn'] >= self.LABEL_CAP:
+                stats['skipped_cap'] += 1
+                continue
+            if not force and same.get(text, 0) >= self.LABEL_SAME:
+                stats['skipped_same'] += 1
+                continue
+            box = None
+            for dx, dy in ((8.0, 0.0), (8.0, 22.0), (-8.0, 0.0), (8.0, -18.0)):
+                b = self._label_box(p, pt, text, dx, dy)
+                if dx < 0:
+                    b.moveRight(pt.x() - 8)
+                if not screen.intersects(b):
+                    box = 'off'
+                    break
+                if force or not any(b.intersects(o) for o in placed):
+                    box = b
+                    break
+            if box == 'off':
+                stats['offscreen'] += 1
+                continue
+            if box is None:
+                stats['skipped_overlap'] += 1
+                continue
+            placed.append(box)
+            same[text] = same.get(text, 0) + 1
+            self._draw_label(p, box, text, key)
+            stats['drawn'] += 1
+        stats['boxes'] = [(b.x(), b.y(), b.width(), b.height()) for b in placed]
+        self.label_stats = stats
+
     def paint_overlay(self, p, w, h):
         lv = self.ed.doc.lvd
         sel = self.ed.sel
         th = self.theme
         self.multi = set(self.ed.multi)
+        self._label_q = []                         # (1.11) labels laid out at the end (_flush_labels)
         self._paint_grid(p, w, h)
         if self.show['boxes']:
             for kind, items, key, style, label in (('blast', lv.blast, 'blast', Qt.DashDotLine, 'Blast zone'),
@@ -288,6 +358,7 @@ class Viewport(QOpenGLWidget):
                         self._label(p, pts[0], 'Items', 'item', 'items', on or self._hovered(('item', k)))
         if self.show.get('gimmicks', True):
             self._paint_gimmicks(p, lv, sel)
+            self._paint_hazard_view(p)
         if self.show['collision']:
             for ci, c in enumerate(lv.collisions):
                 if self._col_shown(c):
@@ -332,6 +403,9 @@ class Viewport(QOpenGLWidget):
                 p.drawEllipse(q, 4, 4)
             if self.draw_pts:
                 self._label(p, qs[0], 'start (click it to close the outline)', key)
+        self._flush_labels(p, w, h)
+        if self.mode == 'models':
+            self._paint_gizmo(p)
         self._paint_hud(p, w, h)
 
     def grid_lines(self):
@@ -461,7 +535,12 @@ class Viewport(QOpenGLWidget):
                  {'select': 'Select: click to pick, drag to move',
                   'draw': 'Draw %s: click to add points, Enter to finish, Esc to cancel'
                           % ('drop-through platform' if self.draw_kind == 'drop' else 'solid collision'),
-                  'move': 'Move: drag a part (Shift: in depth) or a collision line'}[self.mode]]
+                  'move': 'Move: drag a part (Shift: in depth) or a collision line',
+                  'models': 'Models: click a model, drag its gizmo (arrows: X / Y / Z, square: XY, ring: turn, '
+                            'box: scale)',
+                  'place': 'Place: click where %s go%s (Esc: cancel)' % (getattr(self, 'place_what', 'they'),
+                                                                        ' (snapped)' if self.ed and self.ed.snap
+                                                                        else '')}[self.mode]]
         gd = getattr(self, '_grid_drawn', None)
         if gd is not None:
             lines.append(GR.describe(gd))
@@ -494,6 +573,185 @@ class Viewport(QOpenGLWidget):
                 p.drawLine(QPointF(x, y - 5), QPointF(x + 34 * th.scale, y - 5))
                 p.setPen(th.color('text'))
                 p.drawText(QPointF(x + 42 * th.scale, y), text)
+
+    # ------------------------------------------------------------ (1.11) the models' gizmo
+    GIZMO_PX = 70.0
+
+    def gizmo_center(self):
+        """the selected part's middle as drawn now (world x, y, z), or None"""
+        sel = self.ed.sel if self.ed else None
+        if not sel or sel[0] != 'part' or self.renderer is None:
+            return None
+        pm = self.renderer.model(sel[1])
+        if pm is None:
+            return None
+        key = (sel[1], int(self.frame), id(pm))
+        if getattr(self, '_gz_key', None) != key:
+            lo, hi = pm.bounds(int(self.frame))
+            c = (lo + hi) / 2 if np.isfinite(lo).all() else np.zeros(3)
+            self._gz_key, self._gz_c = key, (float(c[0]), float(c[1]), float(c[2]))
+        return self._gz_c
+
+    def _proj3(self, pts):
+        a = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
+        q, front = self.cam.project(a, self.width(), self.height())
+        return [QPointF(float(x), float(y)) for x, y in q], front
+
+    def gizmo_handles(self):
+        """{handle: screen points}: 'x' / 'y' / 'z' an arrow (centre, tip), 'xy' a square, 'rot' a ring, 'scale' a box;
+        their world length (GIZMO_PX on the screen)"""
+        c = self.gizmo_center()
+        if c is None:
+            return {}, 0.0
+        (q0, q1), front = self._proj3([c, (c[0] + 1.0, c[1], c[2])])
+        if not front.all():
+            return {}, 0.0
+        per = max(1e-6, math.hypot(q1.x() - q0.x(), q1.y() - q0.y()))
+        L = self.GIZMO_PX / per
+        pts = {'x': (c[0] + L, c[1], c[2]), 'y': (c[0], c[1] + L, c[2]), 'z': (c[0], c[1], c[2] + L)}
+        out = {}
+        for k, t in pts.items():
+            (a, b), fr = self._proj3([c, t])
+            if fr.all() and math.hypot(b.x() - a.x(), b.y() - a.y()) > 12:
+                out[k] = (a, b)
+        s = L * 0.3
+        (sq,), _f = self._proj3([(c[0] + s, c[1] + s, c[2])])
+        out['xy'] = (q0, sq)
+        out['rot'] = (q0, self.GIZMO_PX * 1.25)
+        (bx,), _f = self._proj3([(c[0] - L * 0.7, c[1] - L * 0.7, c[2])])
+        out['scale'] = (q0, bx)
+        return out, L
+
+    def gizmo_hit(self, x, y):
+        sel = self.ed.sel if self.ed else None
+        if not sel or sel[0] != 'part':
+            return None
+        hs, _L = self.gizmo_handles()
+        best = None
+        for k in ('x', 'y', 'z', 'scale', 'xy'):
+            if k not in hs:
+                continue
+            t = hs[k][1]
+            d = math.hypot(t.x() - x, t.y() - y)
+            if d < 11 and (best is None or d < best[0]):
+                best = (d, k)
+        if best is not None:
+            return best[1]
+        c, r = hs.get('rot', (None, 0))
+        if c is not None and abs(math.hypot(x - c.x(), y - c.y()) - r) < 6:
+            return 'rot'
+        return None
+
+    def gizmo_matrix(self, d, wp, x, y):
+        """the transform the drag d gives: a move along an axis / the XY plane (snapped), a turn about z, a scale"""
+        g, start, (sx, sy), c = d[1], d[3], d[4], d[5] or (0.0, 0.0, 0.0)
+        ed = self.ed
+        m = np.eye(4)
+        if g in ('x', 'y', 'xy'):
+            tx, ty = wp[0] - start[0], wp[1] - start[1]
+            if ed.snap:
+                tx, ty = round(tx / ed.snap) * ed.snap, round(ty / ed.snap) * ed.snap
+            m[0, 3] = tx if g in ('x', 'xy') else 0.0
+            m[1, 3] = ty if g in ('y', 'xy') else 0.0
+        elif g == 'z':
+            hs, L = self.gizmo_handles()
+            a, b = hs['z'] if 'z' in hs else (QPointF(0, 0), QPointF(0, -1))
+            ax, ay = b.x() - a.x(), b.y() - a.y()
+            n = math.hypot(ax, ay) or 1.0
+            tz = ((x - sx) * ax + (y - sy) * ay) / n * (L / self.GIZMO_PX)
+            if ed.snap:
+                tz = round(tz / ed.snap) * ed.snap
+            m[2, 3] = tz
+        else:
+            (q0,), _f = self._proj3([c])
+            if g == 'rot':
+                a0 = math.atan2(-(sy - q0.y()), sx - q0.x())
+                a1 = math.atan2(-(y - q0.y()), x - q0.x())
+                ang = math.degrees(a1 - a0)
+                if ed.snap:
+                    ang = round(ang / 5.0) * 5.0
+                r = math.radians(ang)
+                k = np.eye(4)
+                k[0, 0], k[0, 1], k[1, 0], k[1, 1] = math.cos(r), -math.sin(r), math.sin(r), math.cos(r)
+            else:
+                d0 = math.hypot(sx - q0.x(), sy - q0.y()) or 1.0
+                f = max(0.05, math.hypot(x - q0.x(), y - q0.y()) / d0)
+                if ed.snap:
+                    f = max(0.05, round(f / 0.05) * 0.05)
+                k = np.diag([f, f, f, 1.0])
+            t, ti = np.eye(4), np.eye(4)
+            t[:3, 3] = c
+            ti[:3, 3] = [-v for v in c]
+            m = t @ k @ ti
+        return m
+
+    def _paint_gizmo(self, p):
+        hs, _L = self.gizmo_handles()
+        if not hs:
+            return
+        cols = {'x': QColor(230, 70, 70), 'y': QColor(80, 200, 90), 'z': QColor(80, 140, 240)}
+        for k in ('x', 'y', 'z'):
+            if k not in hs:
+                continue
+            a, b = hs[k]
+            p.setPen(QPen(cols[k], 3 * self.theme.scale))
+            p.drawLine(a, b)
+            p.setBrush(cols[k])
+            p.drawEllipse(b, 6 * self.theme.scale, 6 * self.theme.scale)
+        a, sq = hs['xy']
+        p.setPen(QPen(QColor(240, 200, 60), 2))
+        c = QColor(240, 200, 60)
+        c.setAlpha(80)
+        p.setBrush(c)
+        p.drawRect(QRectF(min(a.x(), sq.x()), min(a.y(), sq.y()), abs(sq.x() - a.x()), abs(sq.y() - a.y())))
+        q0, r = hs['rot']
+        p.setPen(QPen(QColor(200, 200, 200), 2, Qt.DashLine))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(q0, r, r)
+        _a, bx = hs['scale']
+        p.setPen(QPen(QColor(220, 220, 220), 2))
+        p.setBrush(QColor(220, 220, 220))
+        p.drawRect(QRectF(bx.x() - 5, bx.y() - 5, 10, 10))
+
+    def _paint_hazard_view(self, p):
+        """(1.11) the hazards' hit / hurt shapes and paths from the stage's code (hazardview.py), each kind its group"""
+        from .. import hazardview as HV
+        try:
+            its = HV.items(self.ed.doc, int(self.frame))
+        except Exception as e:      # noqa: BLE001
+            self.hazard_error = str(e)
+            return
+        self.hazard_drawn = 0
+        for it in its:
+            if self.group_off(it['group']) or self.ed.doc.scene.hidden('part:' + it['owner']):
+                continue
+            qs, front = self.P(it['pts'])
+            if not front.all() or len(qs) < 2:
+                continue
+            k = it['kind']
+            key = {'hurt': 'blast', 'catch': 'live'}.get(k, 'gimmick')
+            if it['closed']:
+                c = QColor(self.theme.color(key))
+                c.setAlpha(55)
+                p.setPen(self._pen(key, 1.5, Qt.SolidLine))
+                p.setBrush(c)
+                p.drawPolygon(QPolygonF(qs))
+            else:
+                p.setPen(self._pen(key, 1.5, Qt.DotLine if k == 'path' else Qt.SolidLine))
+                p.setBrush(Qt.NoBrush)
+                p.drawPolyline(QPolygonF(qs))
+                heads = [(qs[-2], qs[-1])] + ([(qs[1], qs[0])] if k == 'both' else [])
+                if k == 'path' and len(qs) > 8:
+                    m = len(qs) // 2
+                    heads = [(qs[m - 1], qs[m])]
+                for a, b in heads:
+                    ang = math.atan2(b.y() - a.y(), b.x() - a.x())
+                    hd = 9 * self.theme.scale
+                    p.drawLine(b, QPointF(b.x() - hd * math.cos(ang - 0.5), b.y() - hd * math.sin(ang - 0.5)))
+                    p.drawLine(b, QPointF(b.x() - hd * math.cos(ang + 0.5), b.y() - hd * math.sin(ang + 0.5)))
+            self.hazard_drawn += 1
+            if it['label']:
+                self._label(p, qs[0], it['label'], key, 'gimmicks')
 
     def _paint_gimmicks(self, p, lv, sel):
         """(1.6) damage shapes (spheres / capsules), general shapes (rectangles, circles, paths, points), general points
@@ -722,6 +980,26 @@ class Viewport(QOpenGLWidget):
         if e.button() != Qt.LeftButton or self.ed is None or self.ed.doc is None:
             return
         wp = self.plane(x, y)
+        if self.mode == 'place':                     # (1.11) click to place: then the picker opens (place_then)
+            if wp is None:
+                return
+            sp = self.ed.snapped(*wp) if self.ed.snap else wp
+            fn, self.place_then = getattr(self, 'place_then', None), None
+            self.win.set_mode('select')
+            if fn is not None:
+                fn((float(sp[0]), float(sp[1])))
+            return
+        if self.mode == 'models':                    # (1.11) select a model, drag its gizmo
+            g = self.gizmo_hit(x, y)
+            if g is not None and wp is not None:
+                self.drag = ('gizmo', g, self.ed.sel[1], wp, (x, y), self.gizmo_center())
+                return
+            name = self.pick_part(x, y)
+            self.ed.select(('part', name) if name else None)
+            self.picked.emit()
+            if name is not None and wp is not None:   # a drag on the model itself moves it in x / y
+                self.drag = ('gizmo', 'xy', name, wp, (x, y), self.gizmo_center())
+            return
         if self.mode == 'draw':
             if wp is None:
                 return
@@ -833,6 +1111,10 @@ class Viewport(QOpenGLWidget):
             self.col_move = (self.col_move[0], dx, dy)
             self.update()
             return
+        if d[0] == 'gizmo':
+            self.preview = {d[2]: self.gizmo_matrix(d, wp, x, y)}
+            self.update()
+            return
         if d[0] == 'part':
             name, start, (sx, sy), depth = d[1], d[2], d[3], d[4]
             m = np.eye(4)
@@ -901,7 +1183,7 @@ class Viewport(QOpenGLWidget):
             self.col_move = None
             if abs(dx) > 1e-9 or abs(dy) > 1e-9:
                 self.win.run(lambda: self.ed.move_collision(d[1], dx, dy, self.win.move_collision_too()))
-        elif d[0] == 'part' and self.preview:
+        elif d[0] in ('part', 'gizmo') and self.preview:
             name, m = next(iter(self.preview.items()))
             self.preview = {}
             if np.abs(m - np.eye(4)).max() > 1e-9:
@@ -946,6 +1228,10 @@ class Viewport(QOpenGLWidget):
     def keyPressEvent(self, e):
         k = e.key()
         mod = e.modifiers()
+        if self.mode == 'place' and k == Qt.Key_Escape:        # (1.11) placing cancelled
+            self.place_then = None
+            self.win.set_mode('select')
+            return
         if self.mode == 'draw' and k in (Qt.Key_Return, Qt.Key_Enter):
             self.finish_draw()
         elif self.mode == 'draw' and k == Qt.Key_Escape:

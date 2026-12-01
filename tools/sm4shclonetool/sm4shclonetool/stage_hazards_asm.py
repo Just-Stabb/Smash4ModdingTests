@@ -348,7 +348,7 @@ th_go:  lwz r12, 0x30(r27)              # its place (vtable +0x8C, 0x03128808)
         bctrl
         mr r3, r27
         li r4, 0
-        bl 0x%(start)08X
+        bl lg_rs27                      # (2.10) kept for the logic, then started
 th_out: lmw r27, 0x6C(r1)
         lwz r0, 0x84(r1)
         mtlr r0
@@ -665,7 +665,7 @@ hu_set: mr r3, r27
         bl 0x%(attack_shapes)08X
         mr r3, r27
         li r4, 0
-        bl 0x%(start)08X
+        bl lg_rs27                      # (2.10) kept for the logic, then started
 hu_out: lmw r26, 0xB8(r1)
         lwz r0, 0xD4(r1)
         mtlr r0

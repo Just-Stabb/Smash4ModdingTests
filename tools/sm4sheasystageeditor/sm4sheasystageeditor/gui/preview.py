@@ -18,14 +18,39 @@ CACHE = 6                     # stages' parts kept drawn (their models uploaded)
 FPS = 15
 
 
+TEX_ONLY = '__textures_of__'
+
+
 def mini_doc(src, name):
-    """a stage with only the part `name` of src (its files: lights, effects)"""
+    """a stage with only the part `name` of src (its files: lights, effects). (1.11) The textures its materials name
+    that its own model.nut hasn't come from the stage's other parts (a stage can keep its textures in one part's
+    .nut: the renderers look a missing id up in every part's textures, as the viewport has them all; without this the
+    preview drew such parts with its 'missing' texture): those parts are in as textures only (their model.nut, no
+    model: nothing of them drawn)"""
+    from .. import formats as FM
     from .. import stage as ST
     d = ST.StageDoc()
     d.folder, d.name, d.form = src.folder, src.name, src.form
     d.files = src.files
     d.lvd = src.lvd
-    d.parts = {name: src.parts[name]}
+    part = src.parts[name]
+    d.parts = {name: part}
+    try:
+        want = set(FM.nud_texture_ids(part.files['model.nud'])) if part.files.get('model.nud') else set()
+        have = set(part.texture_ids())
+    except Exception:               # noqa: BLE001
+        want, have = set(), set()
+    need = want - have
+    for n, p in src.parts.items():
+        if not need or n == name or not p.files.get('model.nut'):
+            continue
+        try:
+            ids = set(p.texture_ids())
+        except Exception:           # noqa: BLE001
+            continue
+        if ids & need:
+            d.parts[TEX_ONLY + n] = ST.Part(TEX_ONLY + n, {'model.nut': p.files['model.nut']})
+            need -= ids
     return d
 
 

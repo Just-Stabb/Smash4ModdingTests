@@ -7,5 +7,6 @@ barrel cannons, damage shapes and breaking / falling platforms; 1.9: on Sm4shClo
 start on an event, material colour / visibility keys, the master executable / patch packs panel, rigged meshes skinned
 in the viewport; 1.10: on Sm4shCloneTool 2.9, Hyrule Castle 64's tornado on the stage clones, animations that restart
 or wait for an item, Smashville's guests where its code puts them, the Take parts preview, labels by kind, hide by
-group)."""
-VERSION = "1.10.0"
+group; 1.11: on Sm4shCloneTool 2.10, codable hazards (the Logic tab's rules), one layout / course / guest set at a time,
+the hazards' shapes and paths, background layers behind the stage, readable labels, a models gizmo, click to place)."""
+VERSION = "1.11.0"

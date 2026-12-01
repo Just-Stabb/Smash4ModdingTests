@@ -104,6 +104,27 @@ class _B(object):
         return pts
 
 
+def hyrule_stdat(data):
+    """(segments [(x0, y0, x1, y1, a, b)], area [6], values [22]) of a Hyrule64_f_stdat.bin: its typed values (7 a
+    float, 0x20 a list and its count) as its deserializer 0x023E7DA4 reads them (formats 0x10057FE0 / E3 / E8: 6, 2,
+    22 words)"""
+    o, tk = 8, []
+    while o < len(data):
+        t = data[o]
+        if t in (5, 6, 7, 0x20):
+            tk.append((t, struct.unpack('>f' if t == 7 else '>I', data[o + 1:o + 5])[0]))
+            o += 5
+        else:
+            raise ValueError('type 0x%X at 0x%X' % (t, o))
+    i, out = 0, []
+    for w in (6, 2):
+        n = tk[i][1]
+        i += 1
+        out.append([tuple(float(tk[i + k * w + j][1]) for j in range(w)) for k in range(n)])
+        i += n * w
+    return out[0], [c for p in out[1] for c in p], [float(v) for _t, v in tk[i:i + 22]]
+
+
 def machine(base):
     A = AT.machine(base)
 
@@ -318,7 +339,32 @@ def main():
           'frames, never past frame 29', (state(m, e2), [b - a for a, b in zip(zeros, zeros[1:])], max(fr)),
           (2, [30], 29.0))
 
-    # ---- 2.8's events unchanged without the restart bit: a waiting animation started once
+    # ---- (2.10) Hyrule Castle 64's own values (its stdat, the user's file: $S4CT_HYRULE64 its folder), when given
+    hy = os.environ.get('S4CT_HYRULE64', '')
+    path = os.path.join(hy, 'param', 'Hyrule64_f_stdat.bin') if hy else ''
+    if path and os.path.exists(path):
+        segs, area, vals = hyrule_stdat(open(path, 'rb').read())
+        m = machine(HT.M)(patched)      # (a machine of its own: the twister's message pool is the game's, one a run)
+        m.manager()
+        m.setw(m.w(HT.FIGHTER_MGR) + 0x78, 0xFFFFFFFF)
+        sk = m.skeleton(1)
+        mods = [m.model(nm, sk) for nm in NAMES]
+        for md in mods:
+            m.setw(md + 0x118, 0x000C0000)
+        st = m.lvd_stage(first, (), m.tw_points(vals, area, segs), models=mods)
+        m.setup(st)
+        ev = m.elems(st, G.POINTS)['_tag_TWV0001']
+        prm, mgr = m.w(ev + G.ST_T), m.w(ev + G.ST_OBJ)
+        blk = ([round(m.fl(prm + 0x28 + 4 * i), 3) for i in range(22)],
+               [[round(m.fl(m.w(prm + 0xC) + 0x18 * k + 4 * i), 3) for i in range(6)] for k in range(m.w(prm + 8))],
+               [round(m.fl(m.w(prm + 0x20) + 4 * i), 3) for i in range(6)])
+        check('Hyrule Castle 64\'s own stdat (%s): its 22 values, its 4 segments and its catch area in the params block '
+              'as its stage makes it, the manager waiting its first time between wait_min and wait_max (%g - %g)'
+              % ('param/Hyrule64_f_stdat.bin', vals[0], vals[1]), (blk, mgr != 0, vals[0] <= round(m.fl(mgr + 8), 2) <= vals[1]),
+              (([round(v, 3) for v in vals], [[round(v, 3) for v in sg] for sg in segs], [round(v, 3) for v in area]),
+               True, True))
+    else:
+        print('skip Hyrule Castle 64\'s own stdat: $S4CT_HYRULE64 not set (the user\'s game folder)')
     print('%d failed' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

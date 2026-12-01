@@ -71,12 +71,13 @@ MAT_CHANNELS = ('final', 'eff')
 MAT_PROPS = {'final': 'NU_finalColorGain', 'eff': 'NU_effColorGain'}
 VIS = 'vis'
 # (1.9) when the animation starts (Sm4shCloneTool 2.8's events: the `_tag_ANM` point's x)
-EVENTS = ('start', 'time', 'area', 'platform', 'hazard', 'anim', 'item')     # (1.10) 6: an item touches area n
+EVENTS = ('start', 'time', 'area', 'platform', 'hazard', 'anim', 'item',     # (1.10) 6: an item touches area n
+          'logic')                                                       # (1.11) 7: started by the Logic tab's rules
 EVENT_CODES = {e: i for i, e in enumerate(EVENTS)}
 EVENT_TITLES = {'start': 'At the match\'s start', 'time': 'After a time (seconds)',
                 'area': 'When a fighter touches area n', 'platform': 'When a fighter lands on platform n',
                 'hazard': 'When a 1.8 hazard is set off (its code)', 'anim': 'When animation n ends',
-                'item': 'When an item touches area n'}
+                'item': 'When an item touches area n', 'logic': 'When the Logic tab\'s rules start it'}
 PREVIEW = 60                              # the preview frame of an event the editor can't see (a fighter, a hazard)
 # the .omo header after 'OMO ': version 1 / 3 (the reader checks it), a date (Nov 30, 12:00: the game's own files have
 # their own dates there; nothing reads it), 2 (as every game file)

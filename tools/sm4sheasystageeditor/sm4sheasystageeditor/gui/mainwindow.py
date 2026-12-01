@@ -105,6 +105,13 @@ class MainWindow(QMainWindow):
         from .masterpacks import MasterPacks                # (1.9) Sm4shCloneTool 2.2's master scan, packs, merge:
         self.master_page = MasterPacks(self)                 # a tab of the bottom panel, beside the Timeline
         self.bottom.addTab(self.master_page, 'Master && packs')
+        from .logictab import LogicTab                     # (1.11) the stage's own rules (logic.py)
+        self.logic_tab = LogicTab(self)
+        from PySide6.QtWidgets import QScrollArea
+        self.logic_scroll = QScrollArea()                   # (its minimum height doesn't hold the window's up)
+        self.logic_scroll.setWidgetResizable(True)
+        self.logic_scroll.setWidget(self.logic_tab)
+        self.bottom.addTab(self.logic_scroll, 'Logic')
         self.props_dock.raise_()
         self._menus()
         from . import gameview                  # (1.7) View > Game view
@@ -212,8 +219,12 @@ class MainWindow(QMainWindow):
           'Draw a drop-through (soft) platform')
         A('mode_move', '&Move part', lambda: self.set_mode('move'), 'M', 'move',
           'Drag the selected model part (Shift: in depth)')
+        A('mode_models', 'Select and move m&odels', lambda: self.set_mode('models'), 'T', 'move',
+          '(1.11) Click a model to select it, then drag its gizmo: the X / Y / Z arrows, the XY square, the ring '
+          '(turn), the corner box (scale); snapping as set; its bound collision follows (Move collision too)')
         g = QActionGroup(self)
-        for a in (self.act_mode_select, self.act_mode_draw, self.act_mode_drop, self.act_mode_move):
+        for a in (self.act_mode_select, self.act_mode_draw, self.act_mode_drop, self.act_mode_move,
+                  self.act_mode_models):
             a.setCheckable(True)
             g.addAction(a)
         self.act_mode_select.setChecked(True)
@@ -310,6 +321,8 @@ class MainWindow(QMainWindow):
           'The Timeline tab with the selected part\'s keys (taller)')
         A('check', '&Check the stage', self.run_checks, 'F7', 'check',
           'Collision, ledges, normals, spawns, boxes, texture ids')
+        A('logic', '&Logic (the stage\'s own rules)...', self.show_logic, 'Ctrl+Shift+L', None,
+          '(1.11) Rules: when something happens on the stage, do something (stage clones: Sm4shCloneTool 2.10)')
         A('split', 'Split line', lambda: self._sel_line(lambda ci, li: self.ed.insert_vertex(ci, li)), 'Insert')
         A('flip', 'Flip normal', lambda: self._sel_line(lambda ci, li: self.ed.flip_normal(ci, li)), 'N')
         A('ledge_l', 'Left ledge on / off', lambda: self._sel_line(
@@ -361,6 +374,10 @@ class MainWindow(QMainWindow):
         self.groups_menu.setToolTip('Whole groups of objects off in the viewport (not drawn, not picked); the stage\'s '
                                     'files never change. Kept with the project')
         self.groups_menu.aboutToShow.connect(self.fill_groups)
+        self.layout_menu = m.addMenu('Layout')                    # (1.11) layouts.py, Smashville's guest set
+        self.layout_menu.setToolTip('Which collision file, course or guest set of the stage is shown (the editor\'s '
+                                    'view: kept with the project, never written to the stage)')
+        self.layout_menu.aboutToShow.connect(self.fill_layouts)
         pm = m.addMenu('Panels')
         for d in (self.stage_dock, self.props_dock, self.settings_dock, self.bottom_dock):
             pm.addAction(d.toggleViewAction())
@@ -370,10 +387,11 @@ class MainWindow(QMainWindow):
         for a in (self.act_text_up, self.act_text_down, self.act_text_reset, self.act_contrast, self.act_light):
             m.addAction(a)
         m = mb.addMenu('&Stage')
-        for a in (self.act_mode_select, self.act_mode_draw, self.act_mode_drop, self.act_mode_move, None,
+        for a in (self.act_mode_select, self.act_mode_draw, self.act_mode_drop, self.act_mode_move,
+                  self.act_mode_models, None,
                   self.act_import, self.act_copy, self.act_background, self.act_slice, None, self.act_spawn,
                   self.act_respawn, self.act_itemline, None, self.act_animate, self.act_key, self.act_key_prev,
-                  self.act_key_next, self.act_edit_keys, None, self.act_check):
+                  self.act_key_next, self.act_edit_keys, None, self.act_logic, self.act_check):
             m.addAction(a) if a else m.addSeparator()
             if a is self.act_itemline:                       # (1.6) the gimmicks
                 gm = m.addMenu('Add &gimmick')
@@ -400,7 +418,7 @@ class MainWindow(QMainWindow):
                 ('tools', 'File and view', (self.act_project, self.act_save, self.act_build, None, self.act_undo,
                                             self.act_redo, None, self.act_view3d, self.act_frame, self.act_grid)),
                 ('stage_tools', 'Stage tools', (self.act_mode_select, self.act_mode_draw, self.act_mode_drop,
-                                                self.act_mode_move, None, self.act_import, self.act_copy,
+                                                self.act_mode_move, self.act_mode_models, None, self.act_import, self.act_copy,
                                                 self.act_slice, self.act_spawn, None, self.act_check)),
                 ('drawing', 'Drawing', ())):
             tb = QToolBar(title)
@@ -461,7 +479,7 @@ class MainWindow(QMainWindow):
         QWidget.setTabOrder(self.view, self.playbar.first_focus())
         short = {'project': 'Project', 'save': 'Save', 'build': 'Build', 'undo': 'Undo', 'redo': 'Redo',
                  'view3d': 'Side view', 'frame': 'Frame', 'mode_select': 'Select', 'mode_draw': 'Draw',
-                 'mode_drop': 'Platform', 'mode_move': 'Move', 'import': 'Import', 'copy': 'Take parts',
+                 'mode_drop': 'Platform', 'mode_move': 'Move', 'mode_models': 'Models', 'import': 'Import', 'copy': 'Take parts',
                  'slice': 'Cut model', 'spawn': 'Spawn', 'check': 'Check', 'grid': 'Grid'}
         for k, t in short.items():
             getattr(self, 'act_' + k).setIconText(t)
@@ -813,6 +831,8 @@ class MainWindow(QMainWindow):
         if what != 'selection':
             self.tree.fill(self.ed, self.view.hidden_parts)
             self.refresh_timing()
+            if getattr(self, 'logic_tab', None) is not None:     # (1.11)
+                self.logic_tab.refresh()
             self.check_timer.start(400)
             self.update_title()
         self.refresh_selection()
@@ -910,6 +930,46 @@ class MainWindow(QMainWindow):
             b.setData(key)
             b.toggled.connect(lambda on, k=key: self.hide_group(k, on))
 
+    def fill_layouts(self):
+        """(1.11) View > Layout: the stage's collision files, its courses (course pieces), Smashville's guest sets"""
+        from .. import layouts as LY
+        from .. import placement as PL
+        m = self.layout_menu
+        m.clear()
+        if self.ed is None:
+            m.addAction('(no stage open)').setEnabled(False)
+            return
+        doc = self.ed.doc
+        files = LY.lvd_files(doc)
+        sec = m.addSection('Collision file') if len(files) > 1 else None
+        if len(files) > 1:
+            for rel in files:
+                a = m.addAction(rel.split('/')[-1])
+                a.setCheckable(True)
+                a.setChecked(rel == doc.lvd_rel)
+                a.triggered.connect(lambda _c=False, r=rel: self.run(lambda: self.ed.set_layout_file(r)))
+        cs = LY.courses(doc)
+        if cs:
+            m.addSection('Course (its pieces; the game picks one a match)')
+            cur = LY.course(doc)
+            for c in cs:
+                a = m.addAction(c)
+                a.setCheckable(True)
+                a.setChecked(c == cur)
+                a.triggered.connect(lambda _c=False, c=c: self.run(lambda: self.ed.set_course(c)))
+        v = PL.village(doc)
+        if v is not None:
+            sm = m.addMenu('Smashville\'s guests: set %d of %d' % (PL.village_set(doc) + 1, len(v['sets'])))
+            for k, guests in enumerate(v['sets']):
+                names = [v['guests'][g][1].replace('dys_GUEST_', '').replace('_set', '') for g in guests
+                         if 0 <= g < len(v['guests'])]
+                a = sm.addAction('Set %d: %s' % (k + 1, ', '.join(names[:4]) + (' ...' if len(names) > 4 else '')))
+                a.setCheckable(True)
+                a.setChecked(k == PL.village_set(doc))
+                a.triggered.connect(lambda _c=False, k=k: self.run(lambda: self.ed.set_village_set(k)))
+        if sec is None and not cs and v is None:
+            m.addAction('(one layout: %s)' % (doc.lvd_rel or '').split('/')[-1]).setEnabled(False)
+
     def hide_group(self, key, on):
         """(1.10) a group hidden / shown (None: Show all); kept with the stage's scene tree (saved with the project)"""
         from .. import groups as GRP
@@ -938,6 +998,16 @@ class MainWindow(QMainWindow):
         if ref and self.ed:
             if ref[0] in ('vertex', 'line', 'collision', 'part', 'spawn', 'respawn', 'camera', 'blast'):
                 self.ed.select(tuple(ref))
+            elif ref[0] == 'logic':                      # (1.11) a rule: the Logic tab, the rule selected
+                self.show_logic()
+                self.logic_tab.rules.setCurrentRow(int(ref[1]))
+
+    def show_logic(self):
+        """(1.11) the Logic tab"""
+        self.bottom_dock.show()
+        self.bottom_dock.raise_()
+        self.bottom.setCurrentWidget(self.logic_scroll)
+        self.logic_tab.refresh()
 
     def _sel_line(self, fn):
         if self.ed and self.ed.sel and self.ed.sel[0] == 'line':
@@ -949,7 +1019,8 @@ class MainWindow(QMainWindow):
         if kind:
             self.view.draw_kind = kind
         self.view.draw_pts = []
-        {'select': self.act_mode_select, 'move': self.act_mode_move}.get(
+        {'select': self.act_mode_select, 'move': self.act_mode_move, 'models': self.act_mode_models,
+         'place': self.act_mode_select}.get(
             mode, self.act_mode_drop if kind == 'drop' else self.act_mode_draw).setChecked(True)
         self.view.setFocus()
         self.view.update()
@@ -1072,6 +1143,7 @@ class MainWindow(QMainWindow):
         self.view.frame_all()
         self.refresh_selection()
         self.run_checks()
+        self.logic_tab.refresh()
         self.update_title()
 
     def confirm_discard(self):
@@ -1346,10 +1418,28 @@ class MainWindow(QMainWindow):
             return
         self.run(lambda: self.ed.add_final_smash_points())
 
-    def import_model(self, path=None):
+    def place_first(self, what, then):
+        """(1.11) a click in the view picks where the next thing goes (snapped to the grid when snapping is on), then
+        then((x, y)) opens its picker"""
         if self.ed is None:
             return
+        self.set_mode('place')
+        self.view.place_what = what
+        self.view.place_then = then
+        self.log('click in the view where %s go (Esc: cancel)' % what)
+        self.view.update()
+
+    def import_model(self, path=None, at=None):
+        """(1.11) a click in the view first (where the model goes), then the import dialog"""
+        if self.ed is None:
+            return
+        if (at is None or isinstance(at, bool)) and not isinstance(path, str):
+            self.place_first('the model', lambda xy: self.import_model(None, xy))
+            return
         dlg = D.ImportDialog(self, self.ed.doc, path if isinstance(path, str) else None)
+        if at is not None:
+            dlg.tx.setValue(at[0])
+            dlg.ty.setValue(at[1])
         if dlg.exec() != QDialog.Accepted or dlg.scene is None:
             return
         opts = dlg.options()
@@ -1357,8 +1447,12 @@ class MainWindow(QMainWindow):
         if name and dlg.make_col.isChecked():
             self.run(lambda: self.ed.collision_from_part(name))
 
-    def copy_parts(self):
+    def copy_parts(self, at=None):
+        """(1.11) a click in the view first (where the parts go), then the parts picker"""
         if self.ed is None or self.project is None:
+            return
+        if at is None or isinstance(at, bool):
+            self.place_first('the parts', lambda xy: self.copy_parts(xy))
             return
         dlg = D.CopyPartsDialog(self, self.project, self.ed.doc)
         if dlg.exec() != QDialog.Accepted:
@@ -1366,7 +1460,8 @@ class MainWindow(QMainWindow):
         src, names, with_cols, cols = dlg.picked()
         if src is None or not (names or cols):
             return
-        self.run(lambda: self.ed.copy_parts(src, names, with_cols, cols))
+        spot = None if dlg.keep.isChecked() else at
+        self.run(lambda: self.ed.copy_parts(src, names, with_cols, cols, at=spot))
 
     def background_copy(self):
         if not (self.ed and self.ed.sel and self.ed.sel[0] == 'part'):

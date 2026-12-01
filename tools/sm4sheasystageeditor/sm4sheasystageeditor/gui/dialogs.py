@@ -361,6 +361,11 @@ class CopyPartsDialog(Dialog):
         self.with_cols = QCheckBox('Copy the collision that belongs to them (moving platforms rigged to a part)')
         self.with_cols.setChecked(True)
         v.addWidget(self.with_cols)
+        self.keep = QCheckBox('Keep them where they are on their stage (not at the spot clicked)')   # (1.11)
+        self.keep.setToolTip('Off: the parts go to the spot you clicked in the view. Parts whose collision follows '
+                             'their animation (moving platforms) always keep their place: their animation is it')
+        self.keep.setChecked(False)
+        v.addWidget(self.keep)
         g = QGroupBox('Other collisions of that stage')
         gv = QVBoxLayout(g)
         self.cols = QListWidget()

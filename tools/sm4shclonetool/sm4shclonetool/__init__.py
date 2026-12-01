@@ -12,5 +12,7 @@ gimmick objects, and spikes / lava / frostbite floors hurt with the attack the f
 barrel cannons, damage shapes and breaking / falling platforms work in game (2.7); its parts' animations play once or start on an
 event (a time, a fighter touching an area or landing on a platform, a hazard, another animation's end), and its falling
 platforms fall as Mario Maker's donut blocks do (2.8); Hyrule Castle 64's tornado works on its stage clones (its own classes),
-and its parts' animations restart on their event or wait for an item (2.9)."""
-VERSION = "2.9.0"
+and its parts' animations restart on their event or wait for an item (2.9); its stage clones run their stage's own rules (the
+stage logic interpreter: conditions, actions, variables and timers written as data in the stage file, validated at the
+setup, run each frame with the battle's random numbers) (2.10)."""
+VERSION = "2.10.0"

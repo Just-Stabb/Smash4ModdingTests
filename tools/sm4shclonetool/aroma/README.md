@@ -11,6 +11,15 @@ Wii U and refused to patch, "the plugin's memory (0x8...) is out of the game's b
 through FunctionPatcher". 2.3.x's loaded and found none of the game's words where Cemu has them: see "2.4: where the
 console puts the game".)
 
+## 2.10: the same plugin
+
+2.10 grows the stage gimmicks part to 16 KB (the stage logic interpreter at its `+0x2800`; the `kinds` part moves 4 KB
+more: the patch file says where); no new hook (2.9's tick and setup hooks reach it through two changed words of the
+part); its two calls below `0x03000000` (the battle's random numbers `0x02AB9AA8`, the battle settings `0x02FFFF4C`) go
+through ctr as declared game addresses. The file format is still 3 and the plugin's code is unchanged; the `.wps` was
+rebuilt only for its version (`v2.10.0` in its meta, one character longer: the spare byte 2.9 left after it used;
+recompressed in its place, the CRC table's entry updated).
+
 ## 2.9: the same plugin
 
 2.9 grows the stage gimmicks part to 12 KB (the `kinds` part moves 4 KB: the patch file says where) and adds four

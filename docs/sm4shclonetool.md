@@ -85,7 +85,7 @@ registry)` sets each generator's `CAVE` / `LIMIT`):
 | weapons | 0xA000- (past the file's import-call targets, which end at 0x04B811D0), 0x10000 + 0x1800 per own article | `weapon_expand` |
 | imports, article hooks (2.0) | after the extras (empty without imports / cross-fighter articles) | `motion_exe`, `articles` |
 | stage motion (2.5) | after them, 0x400 (empty without stage clones) | `stage_motion` |
-| stage gimmicks (2.6, 2.7) | after it, 0x2000 (2.6: 0x800; empty without stage clones) | `stage_gimmicks` (+ `stage_hazards_asm`) |
+| stage gimmicks (2.6 - 2.10) | after it, 0x4000 (2.6: 0x800, 2.7 / 2.8: 0x2000, 2.9: 0x3000; empty without stage clones) | `stage_gimmicks` (+ `stage_hazards_asm`, `stage_anim_asm`, `stage_extras_asm`, `stage_logic_asm`) |
 | kinds | after the stage gimmicks, up to `MAX_SPACE` (2 MB from 2.2: the tool's reserved area; 3 MB before) | `kind_expand` (about 5-6 KB a fighter: descriptor, motion table, vl cases) |
 
 The code section is grown to the last word written, at least to `0x04BB8000` (`SIZE`); past the text region's end
@@ -1615,3 +1615,68 @@ whole trace.
 Not done: other stages' hazards (traced to their classes only: the editor's internals doc has the table), a
 tornado's place drawn from Hyrule's own segments (the editor gives one segment at the view's middle; Hyrule's own
 segments are its stage's places), more than one tornado a stage (Hyrule's manager is one a stage).
+
+
+## 2.10: the stage logic interpreter (codable hazards)
+
+`sm4shclonetool/stage_logic_asm.py` (new, at `+0x2800` of stage_gimmicks' part; its docstring has the instruction
+table), written by Sm4shEasyStageEditor 1.11's Logic tab (docs/sm4sheasystageeditor.md "Codable hazards (1.11)" has
+the design and the editor's side).
+
+- **The data**: general points `_tag_LGC0001`.. (`_tag_LGC0001` the header: x 1, y N <= 128), one after another in
+  one lvd document's general points, so the interpreter walks them as an array (element k at the header + k x 0x10C)
+  with no lookup a frame. Each: x op x 1000 + its variant, y / z its values, the text after the tag a rule's,
+  variable's or part's name (`g_name`). Why there: the lvd files stay loaded for the match (stage `+0x1D4`), 2.6's setup
+  already walks their points, each element has 0x18 bytes the game doesn't use for its state (`+0x28..+0x3F`, zeroed by
+  the element constructor `0x0316EE04`), and every route the tool builds writes the stage file; a file of its own would
+  need a loader in the game.
+- **Setup** (`lg_setup`, from 2.9's `xr_point` for the point `_tag_LGC0001`, the stage clones only): the document that
+  holds it found (`0x0314C5B8` / `0x0314C5F0`, its points' list), the header checked, pass 1: each point's tag and
+  number in order, its instruction decoded (`+0x34`) and its y as a number (`+0x38`), the grammar (declarations, then
+  rules: a rule, its conditions, its actions), each op and variant known (`lg_max`); any failure: the header's status
+  0xFF and nothing runs. Pass 2 (`lg_ref`): every reference resolved into `+0x2C` (`a_find` for areas `_tag_ARE`,
+  platforms `_tag_STP`, animations `_tag_ANM`; `lg_hz` for hazard codes, kinds 1-9; `lg_decl` for variables / timers;
+  `0x03141D2C` and the link manager's lookup for a part's model and grounds); a missing one: that instruction 0xFF, its
+  rule 2 (off). Variables start at their z, timers run from z seconds.
+- **Each frame** (`lg_run`, from 2.9's `xr_tk` for the header, f1 the stage update's frame rate): the match time
+  (`+0x30`, its last frame's at `+0x34`) advanced by the rate; one pass over the N instructions: a rule opens (its level
+  true, or false when it is off), timers count down (`lg_timer`: running `+0x3C`, reached 0 this frame `+0x3D`), each
+  condition (`lg_cond`) while the level is still true (NOT: variant + 500), at the rule's first action its mode decides
+  whether its actions run (`lg_decide`: its level last frame `+0x3C`, fired once `+0x3D`), each action (`lg_act`).
+  No jump backwards: the pass is bounded by N (an area's contacts by 32).
+- **The game's calls** (all read in its code, v288): random `0x02AB9AA8(n)` (RNG instance 0 `0x105759C0` stepped as
+  every battle draw, % n: Hyrule Castle 64's segment pick; docs/rollback-netplay.md: instance 0 is the battle's);
+  sudden death `0x02FFFF4C()` (returns the battle settings `0x10470D30`: 926 callers) `+0x14` bit `0x00100000` (Mario
+  Maker's course setup reads it at `0x0247F248` - `0x0247F25C` to pick `LandMisc_*_SuddenDeath`, `0x0247D684`;
+  StageBase's `0x03147C24` and three other stages read the same bit); a hazard off / on `0x03133DFC` / `0x03133DAC`
+  (GimmickControllerBase's deactivate / activate, both guarded by its `+0x14` byte: Delfino Plaza's water switches with
+  them each frame, `0x02D0A814` - `0x02D0A828`); an animation's start / stop / restart as 2.8 (`0x031592B4` with bit 31
+  cleared, `0x03159060` with bit 31 set, `0x0315871C` / `0x031593FC` at frame 0); a part shown / hidden as 2.7's `g_vis`
+  (setAllVisible's way) and its link's grounds `0x0315EDD8`; a conveyor's / wind's speed and angle at its module's third
+  area `+0x184` / `+0x188` (the module as 2.7 reaches it); a spring's power `+0xAC`; a hurting shape's damage: its
+  attack as 2.7's hurter makes it (`0x0314C218`, the HRT / HRK points' values, the new damage), `0x031343CC` again;
+  set off: 2.7 / 2.8's `g_trig`. Calls below `0x03000000` (`0x02AB9AA8`, `0x02FFFF4C`) go through ctr as declared game
+  addresses.
+- **2.6 - 2.9's words**: six changed, no other moved: `xr_point`'s `bnelr` (-> `bne lg_point`), `xt_tw`'s `bne tk_l`
+  (-> `bne lg_tk`), the `bl 0x03133E4C` of `spring`, `water`, `third` and `hurter` (-> `bl lg_rs30` / `bl lg_rs27`:
+  their gimmick stored at their element's `+0x2C` with the magic, then started as before). `lg_setup` frees r12 / ctr
+  after its two long-running far calls (`li r12, 0; mtctr r12`) so the patch set's veneers find them dead (its liveness
+  check: `ppcflow.dead_at`, 600 steps).
+- **The part's room**: 2.9's code ends at `+0x26D4`; the interpreter (`0x1108` bytes) at `+0x2800`, so the part is
+  **16 KB** (`0x4000`, 2.9: `0x3000`) and the `kinds` part starts 0x1000 later (its words move: the word diff). Why it
+  grew: no free room elsewhere in the tool's area (as 2.7 and 2.9 found), and the interpreter is larger than the
+  0x92C bytes left.
+- **Not done**: stage sounds and effects (`0x0312539C(sound object, index, -1)` -> the stage class's own sound table
+  `0x023A8914` (0xA0-byte entries, `0x03125BB8` bounds only the slot): a stage clone's sound object / bank weren't
+  traced, an index past its table isn't safe).
+- **Tests**: `tests/stage_logic_test.py PATCHED.rpx` (run_all on build 3; patchset_test on every relocated image): the
+  part's room and the six words, a platform falling every 10 s (the falling platform set off at frames 600 / 1200 and
+  back between), a lava floor (hurting shapes off and their part hidden at the start, on and shown when a fighter enters
+  the area, not for an item), a switch (a variable counting frames in the area, a timer, an animation restarted and
+  stopped), random numbers (the game's own generator on a seeded state: the same draws as its xorshift, the same twice),
+  sudden death / NOT / collision off and on, hazards' values, the three modes, eight refused programs, missing
+  references (their rules off, the others run), the 128-point program's frame (about 19,400 instructions in the part,
+  the tick's walk over the elements included), vanilla kinds. The machine is stage_anim_test's with the battle settings'
+  getter stood in for. (2.10) `tests/stage_extras_test.py` also runs the tornado with Hyrule Castle 64's own stdat
+  when `$S4CT_HYRULE64` names its folder (the user's file: 4 segments, 3 points, 22 values in the params block).
+- The Aroma plugin is unchanged but for its version (`v2.10.0`), the patch file format still 3.

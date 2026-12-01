@@ -153,6 +153,19 @@ of the same part: 2.8 filled 0x1FB0 of its 0x2000 bytes, so the part grew to 0x3
   event comes again: the condition turning true again, a hazard's trigger, every y seconds for a time); x 6: an item
   touches area y (a contact whose object id is of category 4, 0x03128B84 the contact's entry). A platform point's
   landing flag (+0x3C) is kept a frame in +0x3D (t_stp) so the condition is a level.
+
+(2.10) The stage logic interpreter (stage_logic_asm.py, at +0x2800 of the same part: 2.9 filled it to 0x26D4, so the
+part grew to 0x4000 and kinds moved 0x1000; nothing of 2.6 - 2.9 moved, six of their words changed):
+
+- The stage's own rules as data: general points `_tag_LGC0001` (the header: x 1, y N <= 128) .. `_tag_LGCnnnn`, one
+  after another in one lvd document's points (walked as an array). x op x 1000 + its variant, y / z its values, the
+  text its name. Validated at the setup (xr_point -> lg_point -> lg_setup: tags, numbers, grammar, ops; references
+  resolved, a missing one switches its rule off), run each frame (xr_tk -> lg_tk -> lg_run: one pass, no jumps).
+- The game's calls: the battle's random numbers 0x02AB9AA8 (RNG instance 0, 0x105759C0), the battle settings
+  0x02FFFF4C (+0x14 bit 0x00100000 sudden death: Mario Maker's 0x0247F248), a gimmick off / on 0x03133DFC / 0x03133DAC
+  (Delfino Plaza's water's pair, 0x02D0A814), 2.7 / 2.8's model, visibility, link and trigger calls.
+- The spring's, water's, conveyor / wind's and hurting shapes' gimmicks are kept in their elements (+0x2C) for the
+  rules (their `bl START` -> lg_rs30 / lg_rs27).
 """
 from . import _paths  # noqa: F401
 from ppcasm import Asm  # noqa: E402
@@ -238,9 +251,11 @@ def donut_from_stdat(data):
     return {k: round(float(vals[i]), 6) for k, i in DONUT_INDEX.items()}
 
 
-SIZE = 0x3000                    # the part's room in the code space (2.6's code about 0x610 bytes, 2.7's about 0x1400,
-                                 # 2.8's to 0x1FB0; (2.9) 2.9's code at +0x2000, EXTRAS_AT)
+SIZE = 0x4000                    # the part's room in the code space (2.6's code about 0x610 bytes, 2.7's about 0x1400,
+                                 # 2.8's to 0x1FB0; (2.9) 2.9's code at +0x2000, EXTRAS_AT, to 0x26D4; (2.10) the logic
+                                 # interpreter at +0x2800, LOGIC_AT, to 0x3908: the part grew 0x3000 -> 0x4000)
 EXTRAS_AT = 0x2000               # (2.9) where 2.9's code starts in the part (2.6 - 2.8 keep their words)
+LOGIC_AT = 0x2800                # (2.10) where 2.10's logic interpreter starts (2.9's code ends at +0x26D4)
 # (2.9) the tornado's values: Hyrule Castle 64's params block (0x023E7DFC: its stdat's words at +0x28 + 4 i, read by
 # its manager / twister; stage_extras_asm.py) and the catch area's three points (its stdat's second list)
 TORNADO = ['wait_min', 'wait_max', 'active_min', 'active_max', 'speed', 'still', 'hold', 'offset_y', 'spin', 'period',
@@ -305,6 +320,8 @@ def source(n_kinds):
     AN.params(d)
     from . import stage_extras_asm as EX
     EX.params(d)
+    from . import stage_logic_asm as LG
+    LG.params(d)
     return _pad('''
 floor:                                  # b from 0x0314279C: r3 the stage, r4 the type (1-3), r5 the attack, r12 its vtable
         lwz r11, 0(r3)                  # the stage's kind
@@ -668,7 +685,7 @@ spring:                                 # (rectangle element, stage): GconEventS
         stfs f0, 0x%(power)X(r30)
 sp_go:  mr r3, r30
         li r4, 0
-        bl 0x%(start)08X
+        bl lg_rs30                      # (2.10) kept for the logic, then started
 sp_out: lmw r29, 0x74(r1)
         lwz r0, 0x84(r1)
         mtlr r0
@@ -719,24 +736,28 @@ water:                                  # (rectangle element): a GconArea with w
         bctrl
         mr r3, r30
         li r4, 0
-        bl 0x%(start)08X
+        bl lg_rs30                      # (2.10) kept for the logic, then started
 w_out:  lmw r30, 0x48(r1)
         lwz r0, 0x54(r1)
         mtlr r0
         addi r1, r1, 0x50
         blr
-''' % d + HZ.SOURCE % d + AN.SOURCE % d, EX.SOURCE % d)
+''' % d + HZ.SOURCE % d + AN.SOURCE % d, EX.SOURCE % d, LG.SOURCE % d)
 
 
-def _pad(first, extras):
+def _pad(first, extras, logic):
     """(2.9) 2.6 - 2.8's code, `.word 0` up to EXTRAS_AT (not written: build() leaves them out), then 2.9's, in one
-    assembly (their labels shared)"""
+    assembly (their labels shared); (2.10) then `.word 0` up to LOGIC_AT and 2.10's logic interpreter"""
     from ppcasm import Asm as _A
     a = _A(0)
     a.asm(first)
     n = len(a.items)
     assert 4 * n <= EXTRAS_AT, "2.8's code past 0x%X" % EXTRAS_AT
-    return first + '\npad_from:' + '\n        .word 0' * (EXTRAS_AT // 4 - n) + '\nextras:\n' + extras
+    a.asm('\n        .word 0' * (EXTRAS_AT // 4 - n) + '\n' + extras)
+    m = len(a.items)
+    assert 4 * m <= LOGIC_AT, "2.9's code past 0x%X" % LOGIC_AT
+    return (first + '\npad_from:' + '\n        .word 0' * (EXTRAS_AT // 4 - n) + '\nextras:\n' + extras +
+            '\npad2_from:' + '\n        .word 0' * (LOGIC_AT // 4 - m) + '\nlogic:\n' + logic)
 
 
 def check(read):
@@ -756,7 +777,8 @@ def build(read, stages, cave, limit):
     cw = a.words()
     assert cave + 4 * len(cw) <= limit, 'stage gimmicks part full (%d bytes)' % (4 * len(cw))
     p0, p1 = (a.labels['pad_from'] - cave) // 4, (a.labels['extras'] - cave) // 4
-    words = {cave + 4 * i: w for i, w in enumerate(cw) if not p0 <= i < p1}
+    q0, q1 = (a.labels['pad2_from'] - cave) // 4, (a.labels['logic'] - cave) // 4    # (2.10)
+    words = {cave + 4 * i: w for i, w in enumerate(cw) if not (p0 <= i < p1 or q0 <= i < q1)}
     words[FLOOR_HOOK] = one(FLOOR_HOOK, 'b 0x%08X' % a.labels['floor'])
     words[SETUP_HOOK] = one(SETUP_HOOK, 'b 0x%08X' % a.labels['setup'])
     words[UPDATE_HOOK] = one(UPDATE_HOOK, 'b 0x%08X' % a.labels['tick'])            # (2.7) the hazards each frame

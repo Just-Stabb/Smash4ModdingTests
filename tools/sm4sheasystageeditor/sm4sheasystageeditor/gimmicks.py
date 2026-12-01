@@ -159,6 +159,7 @@ def falling_timeline(delay=60.0, top=1.0, frames=400, y0=0.0):
 # points `_tag_STPnnnn_<link>` (a link's grounds tell who lands on them) and `_tag_ANMnnnn_<folder>` (a part's play
 # settings: x the event, y its value, z 1 once; written by the editor from the part's keys, events.py)
 TRIGGER_AREA, TRIGGER_PLATFORM, ANIM_SETTINGS = 'trigger area', 'trigger platform', 'animation settings'
+LOGIC = 'logic'                                    # (1.11) the Logic tab's rules: `_tag_LGCnnnn` points (logic.py)
 HAZARD_SIZES[TRIGGER_AREA] = (60.0, 40.0)
 
 
@@ -422,6 +423,8 @@ def hazard(k, e):
             return ANIM_SETTINGS
         if t[0] in HAZARDS_18 or t[0] == 'HRK':
             return 'hazard settings'
+        if t[0] == 'LGC':                                                    # (1.11) the logic's program
+            return LOGIC
         if t[0] == 'TWV' and e.type == 4:                                    # (1.10)
             return TORNADO
         if t[0] in ('TWA', 'TWB') and e.type == 4:
@@ -438,7 +441,7 @@ def hazard_name(e):
 def settings_point(k, e):
     """a point that holds values, not a place (the damage floors', a spring's power): not drawn in the viewport"""
     return hazard(k, e) in ('spring power', 'floor settings', 'hazard settings', 'hurting damage shapes',
-                            'damage shapes taking hits', TRIGGER_PLATFORM, ANIM_SETTINGS, TORNADO)
+                            'damage shapes taking hits', TRIGGER_PLATFORM, ANIM_SETTINGS, TORNADO, LOGIC)
 
 
 def new_hazard(what, x, y, n, size=None):

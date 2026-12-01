@@ -17,7 +17,8 @@ falling platforms: hazard18_checks, and in game in hazard_game_checks): ladders,
 """
 import os
 
-TORNADO_TAGS = ('_tag_TWV', '_tag_TWA', '_tag_TWB')   # (1.10) made by Hyrule's classes: checked in W
+TORNADO_TAGS = ('_tag_TWV', '_tag_TWA', '_tag_TWB',   # (1.10) made by Hyrule's classes: checked in W
+                '_tag_LGC')                         # (1.11) the logic: checked in Z (its own machine)
 import shutil
 import sys
 
@@ -156,7 +157,7 @@ def hazard_game_checks(check, doc, rpx, folder):
             return m.elem(e.subname, e.shape.type, e.shape.v)
         return m.elem(e.subname, e.type, (e.x, e.y, e.z))
     new = tuple(GM.SETTINGS) + ('hazard settings', GM.TRIGGER_AREA, GM.TRIGGER_PLATFORM, GM.ANIM_SETTINGS, GM.TORNADO,
-                                GM.TORNADO_PATH)
+                                GM.TORNADO_PATH, GM.LOGIC)
     old = [e for e in lv.shapes if GM.hazard('shape', e) not in new]     # (1.8's: R, 1.9's: S below, their machines)
     oldp = [e for e in lv.points if GM.hazard('gpt', e) not in new]
     st = m.stage(kinds[0], [m.doc([elem(e, 'shape') for e in old], [elem(e, 'gpt') for e in oldp])])

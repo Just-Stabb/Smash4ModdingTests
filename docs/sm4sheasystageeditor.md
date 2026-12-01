@@ -1202,3 +1202,178 @@ animation frames are Hyrule's values); Hyrule's 22 values in a match (they come 
 `Hyrule64_f_stdat.bin`: the test's file is made in its format, not the game's). Restarts and the item event: run in an
 emulator, not seen; an item's areas pairing with the area event's water-off area isn't confirmed. Smashville's guests:
 their places and poses are its code's and its file's, not set beside the game's own picture.
+
+
+## Codable hazards (1.11, on Sm4shCloneTool 2.10)
+
+The stage's own logic: "when ... do ..." rules made in the **Logic tab** (`logic.py`, `gui/logictab.py`,
+`Editor.logic / set_logic / add_logic_preset`), run in game on the stage clones by one interpreter in Sm4shCloneTool
+2.10's executable patch (`stage_logic_asm.py`; docs/sm4shclonetool.md "2.10"). Every call it makes was read in the
+game's code (v288) and the whole interpreter run on it in unicorn (`tests/stage_logic_test.py`).
+
+### The rule system
+
+- **A rule**: a name, a mode (each time it becomes true, every frame while true, once a match), its conditions (all of
+  them; each can be NOT), its actions. **Variables** (1-16, a first value) and **timers** (1-8, optionally running from
+  the start) are declared beside the rules.
+- **Conditions**: the match time (at least y s; every y s), a timer (reached 0 this frame; running), an area (a fighter
+  / an item / anything in trigger area y), a platform (a fighter landed on trigger platform y), a hazard (1.8's codes
+  1-3 set off / broken), an animation (ended; playing), a variable (= != < <= > >= a value), a random chance (y %: the
+  battle's random numbers `0x02AB9AA8`, RNG instance 0, so a rule draws the same numbers on every machine of a match),
+  the match (sudden death: the battle settings' bit `0x02FFFF4C()` +0x14 `0x00100000`, which Mario Maker's course
+  setup reads, `0x0247F248`).
+- **Actions**: an animation (start, stop, restart), a part (hide, show, collision off / on, both), a hazard on / off
+  (conveyors, wind, hurting damage shapes, springs, water: `0x03133DAC` / `0x03133DFC`, Delfino Plaza's water's own
+  pair `0x02D0A814` - `0x02D0A828`), a hazard's value (a conveyor's speed and direction, the wind's strength and angle,
+  hurting shapes' damage, a spring's power), a variable (set, add, a random whole number), a timer (start at y s,
+  stop), set off (1.8's trigger codes, an animation's 4 x 10000 + n).
+- **Not done**: stage sounds and effects (the stage sound call indexes each stage class's own table: a stage clone's
+  sound object and bank weren't traced, an index past its table isn't safe).
+
+### Where it is stored
+
+In the stage's collision file, as general points `_tag_LGC0001`.. one after another at the end of its general points
+(`logic.write`): the header (x 1, y the count), the variables, the timers, then each rule and its conditions and
+actions (x op x 1000 + its variant, y / z its values, the text after the tag a rule's / variable's / part's name). The
+lvd file is the truth: `logic.read` reads the rules back from the points, so undo / redo (the lvd snapshot), the
+project, Save as clone and the build need nothing new. Why the lvd (and not a file of its own): the game keeps a
+stage's lvd files loaded for the whole match (stage `+0x1D4`), 2.6 - 2.9's setup already walks their points, each
+element carries 0x18 bytes the game doesn't use (the interpreter's state, `+0x28..+0x3F`), and the stage file goes out
+by every build route (SD, Aroma, Cemu); a file of its own would need a loader in the game's file system. Animations are
+named by part: a keyed part keeps its `_tag_ANM` number, another animated part named by a rule gets a `_tag_ANM` point
+(x 0: it plays as before, the rules start / stop it); a keyed part's Starts can be **When the Logic tab's rules start
+it** (x 7: it waits).
+
+### Safety
+
+- **Validated at load**: the interpreter's setup checks every point's tag and number, the header's count (at most 128),
+  the grammar and every instruction before it runs anything; a rule naming something the stage hasn't is switched off
+  (the others run). The editor's checks (F7, and the Logic tab's problems line) name the same: a missing area,
+  platform, animation, hazard, variable, timer or part, a value a hazard hasn't, too many points (refused).
+- **Bounded**: one forward pass a frame over at most 128 instructions (no jump backwards), conditions short-circuited,
+  an area's contacts looked at up to 32: a 128-point program costs about 19,400 instructions a frame in the emulator
+  (the tick's walk over the stage's elements included).
+- **Gated** to the tool's stage clones (the setup and tick hooks' kind test), **deterministic**: only the battle's frame
+  (the stage update's rate) and the battle's random numbers are read, never the host's time; the state lives in the
+  stage's own memory (the lvd elements), which a rollback snapshot of the battle heap holds.
+
+### Presets (Logic tab > Add a preset)
+
+| preset | what it needs | its rules |
+|---|---|---|
+| A platform that falls every 10 seconds | a falling platform | every 10 s: set off falling platform 1 (it drops at once: g_trig's flag 2) |
+| A lava floor that switches on when someone enters an area | hurting damage shapes (a trigger area is made) | once at the start: the hurting shapes off and their part hidden; when a fighter enters area 1: on and shown |
+| A switch: stand in an area 2 seconds to play an animation 3 seconds | an animated part (a trigger area is made) | while a fighter stands in area 1: variable 1 + 1; when it reaches 120: timer 1 for 3 s, the animation restarted, the variable 0; when the timer ends: the animation stopped |
+
+### The preview
+
+`logic.Sim` runs the rules frame by frame as the interpreter does, with what the editor can see: the time, timers,
+variables, random numbers (a fixed seed: in game they are the battle's), animations' ends (a once animation's length);
+areas, platforms, hazards and sudden death are false (no fighter in the preview). Its clocks drive the parts the rules
+start / stop / restart (`events.part_frame`), and the parts it hides aren't drawn (`Viewport.visible_parts`), while
+the timeline plays.
+
+### Tests
+
+`tests/v111_checks.py` (Z: the presets, the points as the interpreter reads them, read back, the checks, the 128 limit,
+the preview, undo; in game on the project's build in Sm4shCloneTool's `stage_logic_test.py` machine: the rules
+validated, the conveyor's speed and the spring's power at 3 s, a counter, the falling platform set off at frame 600,
+the water off in sudden death), `tests/v111_gui_test.py` (the Logic tab in the window).
+
+### Not confirmed in game
+
+The interpreter was run on the game's code in an emulator, not in a match: a sudden death match setting the settings'
+bit the rules read (Mario Maker's course reads it at its set-up; read in the code); a conveyor, wind, spring or hurting
+shape switched off and on during a match (Delfino Plaza does it with its water); hurting shapes' attack set again
+while active; random rules in an online match (the battle RNG is the one the rollback work keeps in step).
+
+## One layout at a time, the hazards' shapes and paths, the window (1.11)
+
+### Layouts (`layouts.py`, View > Layout)
+
+- **Collision files**: StageBase's loader (`0x03147470`) counts the param folder's `.lvd` files (`*/param/*`,
+  `*.lvd`: `0x1016BBDC` / `0x1016BBCC`) and, with more than one, loads `*%02u.lvd` for 0 .. count - 1 (`0x1016BBE8`,
+  the first file each pattern matches): record 0 is the first `..00.lvd` (Mario Maker's `MarioMaker_00.lvd`, its course
+  pieces, which its course setup reads: `0x0314C5F0(stage, 0)` at `0x02482480`). The editor opens that one (as 1.0
+  did) and lists the others in View > Layout (`Editor.set_layout_file`: the one edited goes back into the folder as it
+  is; the undo history starts again).
+- **Mario Maker's course pieces**: its `MarioMaker_00.lvd` holds every course's pieces (`Land_<Island|Ground>_<nn>_
+  <A|B|C>_<Static|Rail|Grip|...>`: 7 Island and 8 Ground courses of three sections) and the templates its code places
+  at run time (`Misc_Brick` / `_Hatena` / `_Donut`, `Float_*`, `FloatMisc_*`, `LandMisc_*`: its string pool
+  `0x100642E4` - `0x100643F4`, parsed by its course setup `0x0247F1A8`). Drawn together they overlapped (the user's
+  report). The editor shows one course (View > Layout > Course: Island 00 by default) and hides the others and the
+  templates (`layouts.hidden`: not drawn, not picked); which course a match gets is its code's (not traced further: the
+  editor takes one number for the three sections). A view only: kept in the scene data (`view`), never written.
+- **Smashville's guests**: View > Layout > Smashville's guests: one of its 25 sets (`Editor.set_village_set`: that
+  set's guests shown and posed at their places, the others hidden; one undo step; kept with the project).
+
+### Background layers behind the stage
+
+Both renderers draw the parts of draw range 2 and up first, then clear the depth buffer (the colours kept, `gl.
+clear_depth`), then the stage's layers: a background layer never covers the stage, however near its model is (Hyrule
+Castle 64's `stc_BG_set` reaches z 115, in front of the castle at z 69: drawn over it before; the user's Mario Maker
+screenshot showed the same), as the game draws its far layers behind the stage. Checked on Hyrule Castle 64's own
+folder (H: the castle's pixels as drawn alone).
+
+### Labels
+
+The viewport's labels are queued while it draws and laid out last (`Viewport._flush_labels`): the selected / hovered
+object's first, then in drawing order; a label that would overlap one already placed tries below / left of its point
+and is otherwise left out; off-screen ones aren't drawn; the same text at most 3 times (ledge L / R ...); at most 40.
+`label_stats` keeps the numbers for the tests (G2: no overlap and at most 40 on Battlefield, Kongo Jungle 64, Mario
+Maker's lvd folder, Smashville, Hyrule Castle 64).
+
+### The hazards' shapes and paths (`hazardview.py`, groups "Hazards: hit / hurt shapes", "Hazards: paths")
+
+| what | from | drawn |
+|---|---|---|
+| Smashville's balloons | their own animation is their flight (their world matrix the identity: `0x025CDDB4`, `0x03159248`); each takes hits with a gimmick `0x025CDBE8` (`0x03133A8C(0, 0, 2, 1)`, one shape `0x03133FF0`): a sphere of radius params +0x90 (3.0) at params +0x8C (10.0) above the balloon (`XVillage_stdat.bin`'s words after the guest sets; a capsule instead with a battle setting, `0x025CDB68`) | the flight path (the root bone over the animation), the sphere at the frame |
+| Kongo Jungle 64's barrels (copied ones too) | the barrel goes where `NAME_move_set`'s joint 0 goes (`0x023EE39C`); its capture area its data's 15 x 15 (`+0xB8` / `+0xBC`) | the path, the capture square at the frame |
+| Hyrule Castle 64's tornado (on its own stage) | its stdat (the deserializer's layout) | its 4 segments and the catch triangle at each start |
+| moving platforms | their bound joint over their animation (the stage motion) | the path |
+| Mario Maker's conveyors | its `Conveyor` rectangles (direction picked at random a match, `0x0248A7F8`) | a two-way arrow |
+
+### The window
+
+- **Select and move models** (Stage > Select and move models, T): click a model; its gizmo: the X / Y / Z arrows (a
+  move along that axis only), the XY square (both), the ring (a turn about z through its middle, 5 degree steps when
+  snapping), the corner box (a uniform scale, 0.05 steps); snapping as set; one undo step; what is under it in the scene
+  tree (its bound collision) follows with Move collision too (`Editor.transform_part`).
+- **Click to place**: Import a model and Take parts ask for a click in the view first (snapped when snapping is on),
+  then open their picker; the import's position is the spot, the parts taken go there (`copyparts.place_copied`: their
+  middle at the spot, their collision with them) unless "Keep them where they are on their stage" is ticked; parts
+  whose collision follows their animation (moving platforms) always keep their place (their animation is it).
+- **The Take parts preview's textures**: a stage can keep a part's textures in another part's `.nut` (Battlefield
+  does; very likely Mario Maker's tiles too): the viewport finds them (it looks a missing id up in every part's
+  textures) but the preview's one-part stage didn't, and drew those parts with its missing texture. `preview.mini_doc`
+  now adds the parts holding them as textures only. **Mario Maker's own files are needed to confirm its tiles**: its
+  `model/*/model.nud`, `model.nut`, `model.vbn`, `model.xmb`, `model.mta`, `animation/*/*.omo`, `render/
+  light_set_param.bin`, `render/area_light.xmb` (and `refection_cubemap.nut`), its `effect/` folder.
+
+### Hyrule Castle 64's own folder (H, `tests/hyrule_checks.py`, python -I)
+
+Its `param/Hyrule64_f_stdat.bin` (278 bytes) read with the executable's own formats (`0x10057FE0` / E3 / E8: a nibble a
+run of values, low nibble first, size 2 words, count high 2 bits + 1, 0xF the end: 6, 2, 22 words) and with the
+editor's reader: **4 segments** ((-148.7, 6.4) -> (-94.3, 19.5) values 14 / 0; (-89, 34) -> (60, 34) 0 / 1; (14.8, 95)
+-> (36.7, 95) 0 / 1; (64, 0.2) -> (153.2, 0.2) 0 / 1), the **catch area** (0, 0), (6, 25), (-6, 25), and the **22
+values**: wait 1500 - 2700 frames, active 600 - 1200, speed 0.25, still 120, hold 60, offset y 10, spin 30, period 15,
+radius 5, height 8, launch 4.5 / 0.4 / 15 / 15 / 14, 60 (unused), its models' frames 29 / 30 / 59 / 89. 1.10's test
+values were made in its format; these are the game's. Add Tornado from the folder copies its three parts (their
+pictures as they are, ids renumbered where the stage has them) with the twister's animation and these values; its own
+stage draws its path and catch area; the preview and the game view draw its parts. Sm4shCloneTool's
+`stage_extras_test.py` runs the tornado with these values (`$S4CT_HYRULE64`).
+
+### Wrecking Crew's bombs: not in this release
+
+1.10 named them the next candidate; the user's 1.11 requests (the layouts, shapes and paths, the window) came first.
+What is known: the survey's Wrecking Crew class makes 2 areas, 2 attacks, 1 link and 1 link off / on (its floors are
+its own general-shape paths, one a floor); its code wasn't isolated in this release (no string or table names it near
+its ladder `0x02558CD4`). A bomb that breaks a floor can now be built with the 1.8 hazards and rules (a hurting damage
+shape, a breaking platform set off by a rule).
+
+### Not confirmed in game (1.11)
+
+The rules in a match (above); a course of Mario Maker as the game assembles it (the editor's one number for its three
+sections is a view); the balloons' hurt sphere's place on the balloon (their gimmick's place isn't traced: drawn at
+the balloon's root bone + 10 up); the background order against the game's own picture (the game's far layers may use
+their own projection; the editor's order is the stage over them).

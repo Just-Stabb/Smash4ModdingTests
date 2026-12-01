@@ -93,7 +93,9 @@ def guest_poses(doc, which=None):
     if v is None:
         return {}, []
     sets = v['sets']
-    k = (VILLAGE_SET if which is None else which) % max(1, len(sets))
+    if which is None:                    # (1.11) the set chosen in View > Smashville's guests (kept with the project)
+        which = village_set(doc)
+    k = which % max(1, len(sets))
     shown = {}
     for slot, gi in enumerate(sets[k] if sets else []):
         if gi < 0 or gi >= len(v['guests']) or slot >= len(v['places']):
@@ -108,6 +110,14 @@ def guest_poses(doc, which=None):
         shown[folder] = (m, VILLAGE_MOTIONS[mi] if mi < len(VILLAGE_MOTIONS) else '_wait', rate)
     others = sorted(g[1] for g in v['guests'] if g[1] in doc.parts and g[1] not in shown)
     return shown, others
+
+
+def village_set(doc):
+    """(1.11) the guest set the editor shows (View > Smashville's guests; the first by default)"""
+    try:
+        return int(doc.scene.data.get('view', {}).get('village_set', VILLAGE_SET))
+    except (TypeError, ValueError, AttributeError):
+        return VILLAGE_SET
 
 
 def apply(doc):

@@ -19,7 +19,8 @@ Checks:
   a fighter; vanilla stages untouched), (2.9) stage_extras_test.py (Hyrule Castle 64's tornado, restarting animations,
   the item area event), (2.6) stage_gimmicks_test.py (the damage floors' answer, the ladders, springs
   and water the setup makes; vanilla stages untouched), (2.7) stage_hazards_test.py (conveyors, wind, the barrel cannon,
-  damage shapes, breaking / falling platforms), (2.8) stage_anim_test.py (animations once / on an event), and the
+  damage shapes, breaking / falling platforms), (2.8) stage_anim_test.py (animations once / on an event), (2.10) stage_logic_test.py (the
+  stage logic interpreter and its example rule sets), and the
   custom-move map 0x02A4D40C, all as on PATCHED; every hook made through
   FunctionPatcher, every veneer reaching its target; the hooks' liveness proof (meta far_hooks);
 - the plugin's own C code (aroma/src/patch_core.c, compiled for this PC with plugin_host.c and its mock
@@ -310,8 +311,9 @@ def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
     import stage_hazards_test as HT
     import stage_anim_test as AT
     import stage_extras_test as XT
+    import stage_logic_test as LT
     real_find = X.find_marker
-    real_rpx = (ET.Rpx, RT.Rpx, MT.Rpx, GT.Rpx, HT.Rpx, AT.Rpx, XT.Rpx)
+    real_rpx = (ET.Rpx, RT.Rpx, MT.Rpx, GT.Rpx, HT.Rpx, AT.Rpx, XT.Rpx, LT.Rpx)
     real_m = (ET.M, RT.M, MT.M, GT.M, HT.M)
     ran = set()
     real_uc = (ET.Uc, RT.Uc, MT.Uc, GT.Uc, HT.Uc)
@@ -351,7 +353,7 @@ def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
         return {k: a - PS.LINK + overlay.base for k, a in info['labels'].items()}
     out = []
     X.find_marker = find
-    ET.Rpx = RT.Rpx = MT.Rpx = GT.Rpx = HT.Rpx = AT.Rpx = XT.Rpx = rpx
+    ET.Rpx = RT.Rpx = MT.Rpx = GT.Rpx = HT.Rpx = AT.Rpx = XT.Rpx = LT.Rpx = rpx
     ml = ET.m_labels
     ET.m_labels = labels
     try:
@@ -362,6 +364,7 @@ def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
             mods.append((HT, ['stage_hazards_test.py', 'OVERLAY']))    # (2.7) its hazards
             mods.append((AT, ['stage_anim_test.py', 'OVERLAY']))       # (2.8) its animations' events
             mods.append((XT, ['stage_extras_test.py', 'OVERLAY']))     # (2.9) the tornado, restarts, items
+            mods.append((LT, ['stage_logic_test.py', 'OVERLAY']))      # (2.10) the stage logic
         for mod, argv in mods:
             del mod.FAILS[:]
             buf = io.StringIO()
@@ -388,7 +391,7 @@ def emulate(name, overlay, patched, vanilla, reg, picks, fp=None):
         check('%s: the custom-move map 0x02A4D40C, ids 0-63 = the patched rpx\'s' % name, ids(mo), ids(mp))
     finally:
         X.find_marker = real_find
-        ET.Rpx, RT.Rpx, MT.Rpx, GT.Rpx, HT.Rpx, AT.Rpx, XT.Rpx = real_rpx
+        ET.Rpx, RT.Rpx, MT.Rpx, GT.Rpx, HT.Rpx, AT.Rpx, XT.Rpx, LT.Rpx = real_rpx
         ET.M, RT.M, MT.M, GT.M, HT.M = real_m
         ET.Uc, RT.Uc, MT.Uc, GT.Uc, HT.Uc = real_uc
         ET.m_labels = ml

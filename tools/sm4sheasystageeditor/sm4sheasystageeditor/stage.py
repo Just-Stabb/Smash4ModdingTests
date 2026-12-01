@@ -185,7 +185,8 @@ class StageDoc:
         doc.files = raw
         lvds = sorted(r for r in raw if r.lower().endswith('.lvd'))
         if lvds:
-            pick = next((r for r in lvds if re.search(r'_?00\.lvd$', r)), lvds[0])
+            from . import layouts as LY              # (1.11) the one the stage's name gives (View > Layout: another)
+            pick = LY.default_lvd(lvds, doc.name)
             doc.lvd_rel = pick
             doc.lvd_raw = raw[pick]
             doc.lvd = GM.LVD()             # (1.6) the enemy generators read too

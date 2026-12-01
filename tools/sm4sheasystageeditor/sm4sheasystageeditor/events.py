@@ -40,6 +40,8 @@ def schedule(doc):
             s = 0
         elif ev == 'time':
             s = int(round(st['value'] * 60))
+        elif ev == 'logic':                    # (1.11) the logic's preview clock (part_frame) starts it
+            s = None
         elif ev == 'anim':
             other = num.get(int(st['value']))
             if other is None or other in seen:
@@ -60,6 +62,14 @@ def schedule(doc):
 def part_frame(doc, name, frame, loop=True, sched=None):
     """(the frame the part's own animations show at the timeline's frame, loop): its clock (the timeline's frame
     less its start; 0 before it), not looped when it plays once"""
+    from . import logic as LGX                  # (1.11) a part the Logic tab's rules start / stop: their clock
+    sm = LGX.sim(doc)
+    if sm is not None and name in sm.clock:
+        st_ = sm.at(frame)['clock'].get(name)
+        if st_ is not None:
+            p = doc.parts.get(name)
+            once = p is not None and p.keyed and p.keys.get('mode') == 'once'
+            return int(st_[1]), (False if once else loop)
     p = doc.parts.get(name)
     if p is None or not p.keyed:
         return frame, loop
@@ -89,11 +99,12 @@ def describe(doc, name):
             'platform': 'when a fighter lands on platform %d' % int(v),
             'hazard': 'when hazard %d is set off' % int(v),
             'anim': 'when animation %d (%s) ends' % (int(v), numbered(doc).get(int(v), 'missing')),
-            'item': 'when an item touches area %d' % int(v)}[ev]
+            'item': 'when an item touches area %d' % int(v),
+            'logic': 'when the Logic tab\'s rules start it'}[ev]
     how = {'once': 'plays once and holds its last frame', 'pingpong': 'plays there and back, again and again',
            'loop': 'loops'}[a.get('mode', 'loop')]
     s = schedule(doc).get(name)
-    pre = '' if ev in ('start', 'time') else (' (previewed at frame %d)' % s if s is not None else ' (never starts in '
+    pre = '' if ev in ('start', 'time', 'logic') else (' (previewed at frame %d)' % s if s is not None else ' (never starts in '
                                                                                                     'the preview)')
     again = ''
     if KF.restarts(a):                                                   # (1.10)

@@ -24,7 +24,8 @@ render_gl_test.py's); the falling platform's values, Mario Maker's donut block's
 """
 import os
 
-TORNADO_TAGS = ('_tag_TWV', '_tag_TWA', '_tag_TWB')   # (1.10) made by Hyrule's classes: checked in W
+TORNADO_TAGS = ('_tag_TWV', '_tag_TWA', '_tag_TWB',   # (1.10) made by Hyrule's classes: checked in W
+                '_tag_LGC')                         # (1.11) the logic: checked in Z (its own machine)
 import shutil
 import struct
 import sys

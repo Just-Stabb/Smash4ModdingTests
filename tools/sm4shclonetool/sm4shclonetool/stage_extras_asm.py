@@ -13,7 +13,7 @@ xr_point:                               # (2.9) (general point, stage): the torn
         lis r12, 0x%(twv_hi)04X
         ori r12, r12, 0x%(twv_lo)04X
         cmplw r0, r12
-        bnelr
+        bne lg_point                    # (2.10) past the tornado: the logic
         lwz r0, 0x%(etag8)X(r3)
         lis r12, 0x3030
         ori r12, r12, 0x3031
@@ -30,7 +30,7 @@ xr_tk:  lis r12, 0x%(stp_hi)04X         # (2.9) the tick's elements past 2.8's: 
 xt_tw:  lis r12, 0x%(twv_hi)04X
         ori r12, r12, 0x%(twv_lo)04X
         cmplw r0, r12
-        bne tk_l
+        bne lg_tk                       # (2.10) past the tornado: the logic
         bl t_tw
         b tk_l
 

@@ -82,6 +82,27 @@ def main():
         out[n] = (pm.anim is not None, bool(math.hypot(*c) > 20.0))
     check('X Smashville\'s other parts (balloons, taxis, UFO, Mr. Resetti, the platform): each with its own animation, '
           'none at the origin', out, {n: (True, True) for n in out})
+    # (1.11) another guest set chosen (View > Layout > Smashville's guests)
+    from sm4sheasystageeditor import editor as E
+    ed = E.Editor(doc, log=lambda *a: None)
+    k = next(i for i, st in enumerate(v['sets']) if i > 0 and set(st) != set(v['sets'][PL.VILLAGE_SET]))
+    want = {}
+    for slot, gi in enumerate(v['sets'][k]):
+        if gi >= 0 and v['guests'][gi][1] in doc.parts:
+            g = v['guests'][gi]
+            x, y, z = v['places'][slot]
+            want[g[1]] = (round(x, 3), round(y + g[3], 3), round(z, 3))
+    ed.set_village_set(k)
+    shown2, others2 = PL.guest_poses(doc)
+    got = {n: (round(m[0][3], 3), round(m[1][3], 3), round(m[2][3], 3)) for n, (m, _mo, _r) in shown2.items()}
+    vis = [n for n in shown2 if doc.scene.hidden('part:' + n)]
+    posed = all(doc.parts[n].stage_pose is not None for n in shown2)
+    check('X (1.11) guest set %d chosen (Editor.set_village_set: View > Layout): its %d guests at their places, shown and '
+          'posed, the others hidden; kept in the scene data (the project), the stage\'s files unchanged'
+          % (k + 1, len(want)), (got, vis, posed, all(doc.scene.hidden('part:' + n) for n in others2),
+                                 doc.scene.data['view'].get('village_set')), (want, [], True, True, k))
+    ed.undo()
+    check('X (1.11) undo: the first set again', sorted(PL.guest_poses(doc)[0]) == sorted(shown), True)
     check('X the files written as they were read', doc.to_files() == ST.StageDoc.load(folder, 'XVillage').to_files())
     print('%d checks, %d failed' % (len(RES), RES.count(False)))
     return 0 if all(RES) else 1

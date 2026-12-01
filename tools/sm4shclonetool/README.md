@@ -6,6 +6,19 @@ stage select, and build a package to install. A fighter clone is a real new figh
 own character id, folder, parameters, names and portraits; a stage clone is a new stage kind with its own stage-select
 slot, folder, icons and names. Nothing of the game is replaced.
 
+**2.10.0: the stage's own rules (codable hazards).** A stage clone can carry **rules** ("when ... do ..."), made in
+Sm4shEasyStageEditor 1.11's Logic tab and written as data in its stage file: one interpreter in the executable patch
+checks them when the stage is set up and runs them every frame. Conditions: the match time (or every n seconds), a
+timer reaching 0, a fighter / item in an area, a fighter landing on a platform, a hazard set off or broken, an
+animation ended or playing, a variable compared, a random chance (the battle's own random numbers, so a match stays
+the same on every machine), sudden death; each can be negated. Actions: start / stop / restart an animation, show /
+hide a part, switch a link's collision off / on, turn a conveyor / wind / hurting damage shape / spring / water off or
+on, set its values (speed, direction, wind angle, damage, spring power), set / add / randomise a variable, start /
+stop a timer, set off a 1.8 hazard or an animation. Rules run each time they become true, every frame while true, or
+once a match. A program that isn't one the interpreter takes doesn't run; a rule naming something the stage hasn't is
+switched off; a frame is one pass over at most 128 instructions. See "Stage logic (2.10)". **Rebuild your project** to
+get it (patch file format 3, the Aroma plugin `v2.10.0`).
+
 **2.9.0: Hyrule Castle 64's tornado on the stage clones, animations that restart, the item area event.** A stage
 clone can have **Hyrule Castle 64's own tornado**: its manager and twister (the game's classes) made from general
 points the stage file holds (its values as Hyrule Castle 64's stage parameters give them, and its path: up to four
@@ -625,6 +638,56 @@ On the tool's stage clones (the trace: Sm4shEasyStageEditor's internals doc, "Re
   leave, wait), its movement along the picked segment, a held fighter's place and the launch (its messages 0x35 /
   0x37), the destructor, no path / vanilla kinds; restarts (an area touched again, every 0.5 s), the item area event.
 
+## Stage logic (2.10)
+
+On the tool's stage clones (the design and the trace: Sm4shEasyStageEditor's internals doc, "Codable hazards (1.11)";
+the internals notes, "2.10"):
+
+| tag | what | its values |
+|---|---|---|
+| `_tag_LGC0001[_name]` point | the program's header | x 1 (the format), y N (its points, at most 128) |
+| `_tag_LGC000n[_text]` points (n 2..N, one after another in one collision file's general points) | the instructions: variables and timers first, then the rules (a rule, its conditions, its actions) | x op x 1000 + its variant (+500: NOT, for a condition), y and z its values, the text a rule's / variable's / part's name |
+
+- **Instructions** (stage_logic_asm.py has the whole table): 1 a rule (variant: 0 each time it becomes true, 1 every
+  frame while true, 2 once a match), 2 a variable (y its number 1-16, z its first value), 3 a timer (y 1-8, z seconds
+  it runs from, 0 not); conditions 10 time (0 at least y s, 1 every y s), 11 timer y (0 reached 0, 1 running), 12 area
+  y (0 a fighter, 1 an item, 2 anything), 13 platform y, 14 hazard y set off (kind x 10000 + n: 1-3), 15 animation y (0
+  ended, 1 playing), 16 variable y compared with z (= != < <= > >=), 17 a chance of y percent, 18 sudden death; actions
+  30 animation y (0 start, 1 stop, 2 restart), 31 part (0 hide, 1 show, 2 collision off, 3 on, 4 both off, 5 both on),
+  32 hazard y off / on (kinds 5 conveyor, 6 wind, 7 hurting damage shapes, 8 spring, 9 water), 33 its value z (0
+  speed / strength, 1 direction / angle, 2 damage, 3 spring power), 34 variable y (0 set z, 1 add z, 2 a random whole
+  number below z), 35 timer y (0 start at z s, 1 stop), 36 set off y (1.8's trigger codes).
+- **The game's calls**: the random numbers are the battle's (`0x02AB9AA8(n)`: RNG instance 0 at `0x105759C0` % n, the
+  call Hyrule Castle 64 picks its segments with); sudden death is the battle settings' bit (`0x02FFFF4C()` +0x14
+  `0x00100000`: Mario Maker's course setup picks its SuddenDeath pieces with it, `0x0247F248`); a hazard off / on is
+  Delfino Plaza's water's pair (`0x03133DFC` / `0x03133DAC`, `0x02D0A814` - `0x02D0A828`); the animations', parts' and
+  collision's calls are 2.7 / 2.8's (the model calls, setAllVisible's way, `0x0315EDD8`); a hurting shape's damage is
+  its attack set again (StageBase's fill `0x0314C218`, `0x031343CC`); a conveyor's / wind's values are its third area's
+  (`+0x184` speed, `+0x188` angle, as 2.7 writes the wind's).
+- **Safety**: the setup (2.6's setup hook, the stage clones only) validates the whole program first: each point's tag
+  and number in order inside one collision file's list, N within 128, the grammar, every instruction and variant known;
+  it resolves every reference (an area, platform, animation, hazard, variable, timer, part / link) and switches off
+  an instruction whose reference is missing, with its rule. Each frame (2.7's tick) is one forward pass, no jumps; a
+  rule's conditions stop at the first false one (no random number drawn after it); an area's contacts are looked at
+  up to 32. It reads only the battle's own state (the stage update's frame rate, the battle's random numbers, the
+  battle settings), never the host's time. State: the program's own points (`+0x28..+0x3F` of each element, as 2.7 - 2.9).
+- **How**: 2.9's code ended at `+0x26D4` of the part; the interpreter (0x1108 bytes) starts at `+0x2800`, so the part
+  grew to **16 KB** (`0x4000`) and the `kinds` part starts 0x1000 later (its words move: the word diff). Six words of
+  2.6 - 2.9 changed: the setup's point dispatch (`xr_point`'s `bnelr` -> `bne lg_point`), the tick's (`bne tk_l` ->
+  `bne lg_tk`), and four `bl 0x03133E4C` (the spring's, the water's, the conveyor / wind's, the hurting shapes') now
+  `bl lg_rs30` / `lg_rs27`, which keep the gimmick in its element (+0x2C) before starting it, so a rule can reach it. No
+  new hook.
+- **Not done**: playing a stage sound or effect (the stage sound call `0x0312539C(sound object, index, -1)` indexes
+  each stage class's own table, `0x023A8914`, and a stage clone's sound object and bank weren't traced: an index past
+  the table isn't safe; effects likewise).
+- **Tests**: `tests/stage_logic_test.py` (run_all on build 3, and patchset_test on every relocated image): example rule
+  sets (a platform that falls every 10 seconds, a lava floor switched on when someone enters an area, a switch with a
+  variable, a timer and an animation), the battle's random numbers stepped as the game steps them (and the same twice
+  from one seed), sudden death and NOT, collision off / on, hazards' values, the three modes, programs refused, missing
+  references, a bounded frame (a 128-point program: about 19,400 instructions in the part), vanilla kinds untouched.
+  `tests/stage_extras_test.py` also runs the tornado with Hyrule Castle 64's own values when `$S4CT_HYRULE64` names its
+  folder (the user's file).
+
 ## What a clone owns, and what it shares
 
 A fully independent clone owns: its fighter kind and character id; every database row (fighter / AI / amiibo /
@@ -990,6 +1053,11 @@ which.
   the stand-in carried pre-patched).
 - 1.3's new parts not seen in a game: the announcer's results call, the bank aliases (the base's ids played from the
   clone's banks), Kirby copying a clone (hat / motions / voices), the own fanfare BGM, region-folder names.
+- 2.10's not seen in a game: the rules as a whole (the interpreter was run on the game's code in an emulator, its
+  model / gimmick / ground calls the game's or recorded as in 2.7 - 2.9's tests); that a match's sudden death sets the
+  battle settings' bit the rules read (Mario Maker's course reads it at its setup); a hazard switched off and on again
+  during a match (Delfino Plaza does it each frame with its water; conveyors, wind, springs and hurting shapes not
+  seen); a hurting shape's attack set again while active; random rules in an online match.
 - 2.9's not seen in a game: the tornado as a whole (its manager and twister were run on the game's code in an
   emulator, with the camera-range object, the sounds, the models' matrices and the random numbers stood in for): a
   fighter caught (the event area 0x1F and the fighter's status 0x02E59F40 entering it: not run), spun and launched

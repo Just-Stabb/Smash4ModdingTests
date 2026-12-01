@@ -61,6 +61,13 @@ What it checks (results in WORK/results.txt):
      path (v110_gui_test.py).
   W. (1.10) Hyrule Castle 64's tornado, restarting animations, the item area event (v110_checks.py), in game on the
      project's build (Sm4shCloneTool 2.9's stage_extras_test machine).
+  Z. (1.11) codable hazards: the Logic tab's rules (presets, points, checks, preview, in game with Sm4shCloneTool
+     2.10's stage_logic_test machine on the project's build), one layout at a time (Mario Maker's collision files and
+     courses), the hazards' shapes and paths, Take parts to a spot, the preview's textures (v111_checks.py); the
+     window's 1.11 parts (v111_gui_test.py: the Logic tab, View > Layout, readable labels on every stage, the models'
+     gizmo, click to place); Hyrule Castle 64's own folder (hyrule_checks.py, python -I: its stdat read with the
+     executable's own formats, Add Tornado copying its parts, its path and catch area drawn, its preview, the game
+     view; $SM4SHEASYSTAGEEDITOR_HYRULE64).
   U. (1.9) rigged meshes skinned (motion19_checks.py on the CPU, render_gl_test.py on the GPU).
   V. (1.9) parts whose place only the stage's code knows (Smashville's guests): flagged, hidden, warned (placement.py).
 """
@@ -608,6 +615,8 @@ def project_checks(work, vstages, vparam, vui, exe):
     names19 = MC19.add_motion19(ed)
     import v110_checks as V110                           # (1.10) the clone gets a tornado: W checks it in game below
     V110.add_110(ed)
+    import v111_checks as V111                           # (1.11) the clone gets rules: Z checks them in game below
+    V111.add_111(ed)
     want_files = doc.to_files(rename=('BattleField_f', 'EditedField'))
     spec = proj.save_as_clone(doc, 'EditedField', 'Edited Field', 2, None, bool(exe))
     folder = proj.clone_folder('EditedField')
@@ -637,6 +646,7 @@ def project_checks(work, vstages, vparam, vui, exe):
         HC.hazard18_game_checks(check, rpx, folder)      # (1.8) R. Sm4shCloneTool 2.7's hazards in game
         MC19.motion19_game_checks(check, rpx, folder, names19)   # (1.9) S. Sm4shCloneTool 2.8's animations in game
         V110.v110_game_checks(check, rpx, folder)       # (1.10) W. Sm4shCloneTool 2.9's tornado in game
+        V111.v111_game_checks(check, rpx, folder)       # (1.11) Z. Sm4shCloneTool 2.10's logic in game
     # reopen
     proj = PJ.Project(out, log=logs.append)
     doc2 = proj.open_clone('EditedField')
@@ -875,6 +885,67 @@ def v110_gui(work, data):
     shutil.rmtree(sw)
 
 
+def hyrule_checks(work, bf, exe):
+    """H. (1.11) Hyrule Castle 64's own folder ($SM4SHEASYSTAGEEDITOR_HYRULE64, or a folder named Hyrule64_f in
+    $SM4SHEASYSTAGEEDITOR_RENDER_STAGES), run with python -I under xvfb (the user's game files)"""
+    import render_checks as RC
+    cands = [os.environ.get('SM4SHEASYSTAGEEDITOR_HYRULE64', '')] + \
+        os.environ.get('SM4SHEASYSTAGEEDITOR_RENDER_STAGES', '').split(os.pathsep)
+    src = next((f for f in cands if f and os.path.isdir(f) and
+                (os.path.basename(f.rstrip(os.sep)) == 'Hyrule64_f' or f == cands[0])), None)
+    if src is None:
+        check('H (skipped: no Hyrule Castle 64 folder: $SM4SHEASYSTAGEEDITOR_HYRULE64)', True)
+        return
+    wd = os.path.join(work, 'hyrule')
+    if os.path.exists(wd):
+        shutil.rmtree(wd)
+    os.makedirs(wd)
+    ed_dir = os.path.dirname(HERE)
+    cmd = RC.isolated(os.path.join(HERE, 'hyrule_checks.py'), [src, bf, wd, exe or '', ed_dir,
+                                                                os.path.dirname(ed_dir)])
+    if shutil.which('xvfb-run'):
+        cmd = ['xvfb-run', '-a', '-s', '-screen 0 1920x1080x24'] + cmd
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1500, cwd=os.path.dirname(HERE))
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:], ln.startswith('ok  '))
+    check('H Hyrule Castle 64\'s checks ran to their end under python -I (exit %d)%s'
+          % (r.returncode, '' if r.returncode == 0 else ': ' + r.stderr[-600:]), (r.returncode, len(lines) >= 6),
+          (0, True))
+
+
+def v111_gui(work, data, vstages):
+    """G2. (1.11) v111_gui_test.py under xvfb, python -I (the user's stage folders from the environment are given on
+    its command line): a new project with Battlefield and Kongo Jungle 64"""
+    import render_checks as RC
+    from sm4sheasystageeditor import project as PJ
+    sw = os.path.join(work, 'v111_gui_work')
+    if os.path.exists(sw):
+        shutil.rmtree(sw)
+    os.makedirs(sw)
+    project = os.path.join(sw, 'project')
+    PJ.new_project(project, data, None)
+    extra = [f for f in [os.environ.get('SM4SHEASYSTAGEEDITOR_SMASHVILLE', ''),
+                         os.environ.get('SM4SHEASYSTAGEEDITOR_HYRULE64', '')] +
+             os.environ.get('SM4SHEASYSTAGEEDITOR_RENDER_STAGES', '').split(os.pathsep) if f and os.path.isdir(f)]
+    mm = os.path.join(vstages, 'lvd_only', 'melee', 'MarioMaker_f')
+    cmd = RC.isolated(os.path.join(HERE, 'v111_gui_test.py'), [project, sw, mm] + sorted(set(extra)))
+    if shutil.which('xvfb-run'):
+        cmd = ['xvfb-run', '-a', '-s', '-screen 0 1920x1080x24'] + cmd
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=1500, env=dict(os.environ, HOME=sw))
+    except subprocess.TimeoutExpired as e:
+        r = subprocess.CompletedProcess(cmd, -1, (e.stdout or b'').decode('utf-8', 'replace') if isinstance(
+            e.stdout, bytes) else e.stdout or '', 'timed out')
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': ')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('G2 the window\'s 1.11 test (the Logic tab, layouts, labels, the models\' gizmo, click to place) ran to its '
+          'end (exit %d)%s' % (r.returncode, '' if r.returncode == 0 else ': ' + r.stderr[-800:]),
+          (r.returncode, len(lines) > 8), (0, True))
+    shutil.rmtree(sw)
+
+
 def smashville_checks():
     """X. (1.10) Smashville's guests where its code puts them: on the user's own Smashville folder
     ($SM4SHEASYSTAGEEDITOR_SMASHVILLE, or a folder named XVillage in $SM4SHEASYSTAGEEDITOR_RENDER_STAGES), run with
@@ -941,6 +1012,12 @@ def main():
     V110.v110_checks(check, work, bf)
     smashville_checks()                                  # (1.10) X. Smashville's guests (the user's folder)
     v110_gui(work, data)                                 # (1.10) Y. the preview, labels, groups in the window
+    import v111_checks as V111                           # (1.11) Z. the logic, layouts, hazards' shapes / paths
+    V111.logic_checks(check, work, bf)
+    V111.layout_checks(check, work, vstages)
+    V111.hazard_view_checks(check, work, bf, jungle)
+    hyrule_checks(work, bf, exe)                         # (1.11) H. Hyrule Castle 64's own files (the user's folder)
+    v111_gui(work, data, vstages)                        # (1.11) G2. the Logic tab, layouts, labels, models, placing
     import render_checks as RC                           # (1.7) Q. the game view
     RC.render_checks(check, work, stages, shots)
     if shots:

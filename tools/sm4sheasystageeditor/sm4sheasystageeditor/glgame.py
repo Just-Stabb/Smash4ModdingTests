@@ -388,19 +388,26 @@ class GameRenderer:
                     m = extra @ m
                 item = (name, vao, b, m, ls, tex, curves.get(SH_hash(b), {}), name in sel, pf, pl)
                 n_batches += 1
+                bg = part.is_background
                 if b.state.blend:
                     c = b.verts[:, :3].mean(0)
                     wc = m[:3, :3] @ c + m[:3, 3]
-                    blended.append((float(np.linalg.norm(wc - eye)), item))
+                    blended.append((bg, float(np.linalg.norm(wc - eye)), item))
                 else:
-                    opaque.append(item)
-        ctx.disable(mgl.BLEND)
-        for it in opaque:
-            self._draw_item(it, it[8], it[9])
-        ctx.enable(mgl.BLEND)
-        for _d, it in sorted(blended, key=lambda x: -x[0]):
-            self._draw_item(it, it[8], it[9])
-        ctx.depth_mask = True
+                    opaque.append((bg, item))
+        from .gl import clear_depth
+        for layer in (True, False):                  # (1.11) the background layers first, the stage over them
+            ctx.disable(mgl.BLEND)
+            for bg, it in opaque:
+                if bg == layer:
+                    self._draw_item(it, it[8], it[9])
+            ctx.enable(mgl.BLEND)
+            for bg, _d, it in sorted(blended, key=lambda x: -x[1]):
+                if bg == layer:
+                    self._draw_item(it, it[8], it[9])
+            ctx.depth_mask = True
+            if layer and (any(bg for bg, _i in opaque) or any(bg for bg, _d, _i in blended)):
+                clear_depth(t['fbo'])
         n_particles = 0
         if effects:
             n_particles = self._draw_effects(doc, cam, w, h, frame)

@@ -221,7 +221,8 @@ def v110_game_checks(check, rpx, folder):
     sk = m.skeleton(1)
     mods = [m.model(nm, sk) for nm in GM.TORNADO_PARTS]
     shapes = [m.elem(e.subname, e.shape.type, e.shape.v) for e in lv.shapes]
-    points = [m.elem(e.subname, e.type, (e.x, e.y, e.z)) for e in lv.points]
+    points = [m.elem(e.subname, e.type, (e.x, e.y, e.z)) for e in lv.points
+              if not e.subname.startswith('_tag_LGC')]       # (1.11) the logic: checked in Z (its own machine)
     st = m.lvd_stage(kinds[0], shapes, points, models=mods)
     m.setup(st)
     P = m.elems(st, 0x74)

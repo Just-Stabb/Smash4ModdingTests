@@ -24,6 +24,7 @@ sequence), in WORK/masterscan and WORK/merge.
 (2.9) stage_extras_test.py on build 3: Hyrule Castle 64's tornado, restarting animations, the item area event.
 (2.8) stage_anim_test.py on build 3: stage animations that play once or start on an event (a time, an area, a platform,
 a hazard, another animation's end).
+(2.10) stage_logic_test.py on build 3: the stage logic interpreter (the stage's own rules) with example rule sets.
 """
 import copy
 import json
@@ -466,6 +467,16 @@ def extras_checks(work, out, pkg, data, reg, e3, standin, fx):
           'states, path, hold and launch, deleted with the stage; the fighter\'s tornado status reading the clones as '
           'Hyrule Castle 64; animations restarting on their event; the item area event; vanilla stages untouched: '
           'emulated): %d ok, 0 failed (exit %d)' % (text.count('\nok ') + text.startswith('ok '), rc),
+          ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
+    # (2.10) the stage logic interpreter: example rule sets, the battle's random numbers, programs refused
+    o = os.path.join(work, 'stage_logic_test.txt')
+    rc = run([sys.executable, os.path.join(HERE, 'stage_logic_test.py'), e3], o)
+    text = open(o).read()
+    check('stage_logic_test (the stage\'s own rules validated at the setup and run each frame on the stage clone: a '
+          'platform falling every 10 s, a lava floor switched on by an area, a switch with a variable, a timer and an '
+          'animation, the battle\'s random numbers, sudden death, hazards\' values, collision off / on, the modes, '
+          'programs refused, a bounded frame; vanilla stages untouched: emulated): %d ok, 0 failed (exit %d)'
+          % (text.count('\nok ') + text.startswith('ok '), rc),
           ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
     fs = {f['name']: f for f in reg['fighters']}
     # the announcer call

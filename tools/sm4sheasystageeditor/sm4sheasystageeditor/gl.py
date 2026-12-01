@@ -103,6 +103,16 @@ def look_at(eye, target, up=(0, 1, 0)):
     return m
 
 
+
+def clear_depth(fbo):
+    """(1.11) the depth buffer cleared, the colours kept: the stage's layer drawn over the background layers (draw
+    range 2 and up), however near their models are, as the game draws its far layers behind the stage"""
+    cm = fbo.color_mask
+    fbo.color_mask = (False, False, False, False)
+    fbo.clear(0.0, 0.0, 0.0, 0.0, depth=1.0)
+    fbo.color_mask = cm
+    fbo.use()                       # (moderngl applies a framebuffer's colour mask when it is used)
+
 class Camera:
     def __init__(self):
         self.side = False
@@ -345,24 +355,31 @@ class Renderer:
                 if extra is not None:
                     m = extra @ m
                 item = (name, vao, b, m, ls, b.at(pf, pl))
+                bg = part.is_background
                 if b.state.blend:
                     c = b.verts[:, :3].mean(0)
                     wc = m[:3, :3] @ c + m[:3, 3]
-                    blended.append((float(np.linalg.norm(wc - eye)), item))
+                    blended.append((bg, float(np.linalg.norm(wc - eye)), item))
                 else:
-                    opaque.append(item)
+                    opaque.append((bg, item))
         sel = set(selected)
-        ctx.disable(mgl.BLEND)
-        for it in opaque:
-            self._draw_item(it, sel)
-        ctx.enable(mgl.BLEND)
-        for _d, it in sorted(blended, key=lambda x: -x[0]):
-            b = it[2]
-            ctx.blend_func = (mgl.SRC_ALPHA, mgl.ONE) if b.state.blend == 'add' else \
-                (mgl.SRC_ALPHA, mgl.ONE_MINUS_SRC_ALPHA)
-            ctx.depth_mask = False if b.state.blend == 'add' else True
-            self._draw_item(it, sel)
-        ctx.depth_mask = True
+        for layer in (True, False):                  # (1.11) the background layers first, the stage over them
+            ctx.disable(mgl.BLEND)
+            for bg, it in opaque:
+                if bg == layer:
+                    self._draw_item(it, sel)
+            ctx.enable(mgl.BLEND)
+            for bg, _d, it in sorted(blended, key=lambda x: -x[1]):
+                if bg != layer:
+                    continue
+                b = it[2]
+                ctx.blend_func = (mgl.SRC_ALPHA, mgl.ONE) if b.state.blend == 'add' else \
+                    (mgl.SRC_ALPHA, mgl.ONE_MINUS_SRC_ALPHA)
+                ctx.depth_mask = False if b.state.blend == 'add' else True
+                self._draw_item(it, sel)
+            ctx.depth_mask = True
+            if layer and (any(bg for bg, _i in opaque) or any(bg for bg, _d, _i in blended)):
+                clear_depth(fbo if fbo is not None else ctx.fbo)
         ctx.disable(mgl.BLEND)
 
     def _draw_item(self, it, sel):

@@ -16,9 +16,32 @@ another stage, the checks, high contrast and large text, the dialogs, the Settin
 bound moving platform following its bone (1.4), the keys of an animated part in the Timeline tab (1.5), the gimmicks
 (1.6), the hazards and the Damage floors dialog (1.7), (1.9) a part waiting for a trigger area, material keys, the Master &
 packs tab and a skinned rigged part (1.9: `35_skinned_rigged_part.png`, frame 0 and a later one side by side), (1.10)
-the Take parts preview, the tornado's path and labels off with groups hidden (`36`-`38`).
+the Take parts preview, the tornado's path and labels off with groups hidden (`36`-`38`), (1.11) the Logic tab,
+the models' gizmo, Kongo Jungle 64's hazards' shapes and paths, Mario Maker's one course (`44`-`47`).
 
-**1.10.0** (this release, on **Sm4shCloneTool 2.9**): **ready-made hazards from other stages, animations that
+**1.11.0** (this release, on **Sm4shCloneTool 2.10**): **codable hazards: your own stage logic, one layout at a time,
+the hazards' shapes and paths, a models gizmo, click to place.** The **Logic tab** (Stage > Logic, Ctrl+Shift+L, or the
+bottom panel's tab) holds the stage's own **rules**: *when* (the match time or every n seconds, a timer reaching 0, a
+fighter / item in a trigger area, a landing on a trigger platform, a hazard set off, an animation ended or playing, a
+variable compared, a random chance, sudden death; each can be "not") *do* (start / stop / restart an animation, show /
+hide a part, switch its collision off / on, turn a conveyor / wind / hurting damage shape / spring / water off or on or
+set its speed, direction, angle, damage or power, set / add a variable, start a timer, set off another hazard), each
+rule running each time it becomes true, every frame while true, or once a match, chosen from lists, with **three
+presets** (a platform that falls every 10 seconds, a lava floor switched on when someone enters an area, a switch that
+plays an animation). They are written into the stage file and run in game by Sm4shCloneTool 2.10's interpreter on the
+stage clones (checked when the stage loads, one bounded pass a frame, the battle's own random numbers); the timeline's
+playback shows what the editor can simulate. **View > Layout**: one collision file / course / guest set at a time
+(Mario Maker's course pieces no longer drawn all at once; **Smashville's guest set** chosen there); **background
+layers** drawn behind the stage; **labels** laid out without overlaps; the **hazards' hit / hurt shapes and paths**
+from the stages' code (Smashville's balloons, Kongo Jungle 64's barrel, Hyrule Castle 64's tornado, moving platforms,
+conveyors), each a group of Hide by group; **Select and move models** (T: a gizmo with axes, a plane, a ring and a
+scale box); **Import** and **Take parts** ask for a click where they go first; the Take parts preview finds textures
+kept in other parts. See "Codable hazards (1.11)" and "The view and the window (1.11)". Run on the game's code in an
+emulator, not seen in a match yet. Build your project again (with the new `.wps` on Aroma).
+
+![The Logic tab: a preset's rule and a sudden death rule](screenshots/44_logic_tab.png)
+
+**1.10.0** (on **Sm4shCloneTool 2.9**): **ready-made hazards from other stages, animations that
 restart, Smashville's guests where the game puts them, a preview in Take parts, labels and groups you can hide.**
 Stage > Add gimmick > Hazards > **Tornado (from Hyrule Castle 64)** copies Hyrule Castle 64's tornado (its three model
 parts by their own names) and its values from that stage's own parameters, with a **path** across the view (Tornado
@@ -582,6 +605,67 @@ the guests of the other sets are hidden ("stage code only"). They are stage part
 behind the fighters by their depth. Its balloons (hidden until they fly), taxis and lights (by the clock), UFO and Mr.
 Resetti (events) have their own animations and are drawn where those put them.
 
+## Codable hazards (1.11)
+
+The **Logic tab** (Stage > Logic, Ctrl+Shift+L) is your stage's own logic, as rules: **when** all of a rule's
+conditions hold, **do** its actions. On a **stage clone** built with **Sm4shCloneTool 2.10**, the game runs them.
+
+| | what you choose (lists) |
+|---|---|
+| **a rule** | its name; it runs: each time it becomes true / every frame while true / once a match |
+| **conditions** (each can be "not") | Time (the match time is at least n s; every n s), Timer (reached 0; is running), Area (a fighter / an item / anything is in trigger area n), Platform (a fighter lands on trigger platform n), Hazard (a 1.8 falling / breaking platform or damage shape set off or broken), Animation (a part's ended; is playing), Variable (=, !=, <, <=, >, >= a value), Random (a chance in percent: the battle's own random numbers), Match (sudden death) |
+| **actions** | Animation (start, stop, restart a part's), Part (hide, show, collision off / on, both), Hazard on / off (a conveyor, wind, hurting damage shapes, a spring, water), Hazard value (a conveyor's speed and direction, the wind's strength and angle, hurting shapes' damage, a spring's power), Variable (set, add, a random whole number), Timer (start for n s, stop), Set off (a 1.8 trigger code, or an animation) |
+| **variables, timers** | Add variable (a number, a name, a first value), Add timer (a name, n seconds it runs from the start, 0 not) |
+
+- **Add rule** makes one (when the match time is at least 0 s); its name, mode, conditions and actions are edited in
+  place; **Add a preset** adds a ready-made set on the stage's own hazards: *a platform that falls every 10 seconds*
+  (falling platform 1), *a lava floor that switches on when someone enters an area* (hurting damage shapes, off and
+  hidden until a fighter enters area 1; the area is made if the stage has none), *a switch* (stand in area 1 for 2
+  seconds: the first animated part plays for 3 seconds). Up / Down orders the rules (the game runs them in that order
+  each frame); every change is one undo step.
+- **The problems line** (and the checks, F7) names what a rule refers to that the stage hasn't (an area, platform,
+  animation, hazard, variable, timer, part): in game that rule is switched off, the others run. A stage's rules take
+  at most 128 points of its file (the line under the buttons counts them).
+- **A part the rules start**: in the Timeline tab its Starts can be **When the Logic tab's rules start it** (it waits);
+  any animated part (`dyr_`) can be started, stopped and restarted by a rule.
+- **The preview** (the timeline's playback) runs the rules with what the editor can see: the time, timers, variables,
+  random numbers (a fixed seed: in a match they are the battle's), animations' ends; areas, platforms, hazards and
+  sudden death count as false (no fighter in the editor). Parts the rules hide aren't drawn, parts they start play.
+- **In the stage file**: general points `_tag_LGC0001`.. (one after another, written whole on every change; the editor
+  reads the rules back from them). Built for your stage clones only.
+- Sounds and effects aren't actions yet (the game's stage sound call isn't safe for a stage clone: see the internals).
+
+## The view and the window (1.11)
+
+![Kongo Jungle 64's barrel path and capture area, its moving platforms' paths](screenshots/46_hazard_shapes_paths.png)
+
+- **View > Layout**: a stage whose folder has several collision files (Mario Maker) shows the one the game makes its
+  first; the others can be chosen there. **Mario Maker**'s file holds every course's pieces: one **course** is shown
+  (Island 00 by default; the others in the menu), the other pieces and the blocks / floats its code places are hidden.
+  **Smashville's guests**: which of its 25 sets is shown. All of it is your view (kept with the project), never the
+  stage's files.
+![Mario Maker's collision file with one course shown (its other courses' pieces and its blocks hidden), labels laid out](screenshots/47_mario_maker_one_course.png)
+
+- **Background layers** (the models of draw range 2 and up) are drawn behind the stage's own layer, however near their
+  models are, as the game does (a stage's huge background model no longer covers it).
+- **Labels** are laid out so the view stays readable: the selected / hovered one first; one that would overlap another
+  moves below or left of its point or is left out; the same text at most 3 times; at most 40.
+- **The hazards' shapes and paths** from the stages' own code: Smashville's balloons (their flight path, the sphere
+  they take hits with), Kongo Jungle 64's barrels (their path, their capture area), Hyrule Castle 64's tornado (its
+  path segments and catch area, from its own file), moving platforms (their path), Mario Maker's conveyors (both ways).
+  View > Hide by group > **Hazards: hit / hurt shapes**, **Hazards: paths**.
+- **Select and move models** (Stage, T): click a model, then drag its gizmo: an arrow moves it along X, Y or Z only,
+  the square in X and Y, the ring turns it, the corner box scales it; snapping as set; one undo step each; its bound
+  collision (what is under it in the scene tree) follows with Move collision too.
+
+![The models' gizmo](screenshots/45_models_gizmo.png)
+
+- **Click to place**: Import model and Take parts from another stage first ask for a click in the view (snapped when
+  snapping is on), then open; the model / parts go to that spot. Take parts has **Keep them where they are on their
+  stage**; parts whose collision follows their animation (moving platforms) always keep their place.
+- **Take parts' preview** draws parts whose textures their stage keeps in another part (it showed them untextured /
+  black before).
+
 ## The Take parts preview, labels and groups (1.10)
 
 ![Labels off and groups hidden](screenshots/38_labels_off_groups_hidden.png)
@@ -973,11 +1057,19 @@ Not confirmed:
   animated part of the game is, so it doesn't matter for them); that the loop's length (frame count - 1, read in the
   game's code and seen in its files) shows as such in a match.
 - Hazards and gimmicks of a copied stage part (anything its stage's code does) don't come with it.
+- **Codable hazards (1.11)**: Sm4shCloneTool 2.10's interpreter was run on the game's code in an emulator (the example
+  rule sets, the battle's random numbers, sudden death's bit, hazards switched and set, collision off / on, programs
+  refused), not in a match: a rule seen working in a match, sudden death setting the bit the rules read, a hazard
+  switched off and on again mid-match, hurting shapes' damage changed while active, random rules online.
+- **The view (1.11)**: Mario Maker's course as the game assembles it (the editor's choice is a view); the balloons' hurt
+  sphere's place on them (drawn at the root bone + 10 up); the background order beside the game's own picture; Mario
+  Maker's tiles in the preview (its files weren't available: the fix is the textures other parts keep).
 - **Ready-made hazards (1.10)**: Sm4shCloneTool 2.9's tornado (Hyrule Castle 64's own manager and twister) was run on
   the game's code in an emulator (its states over a whole cycle, its path, a held fighter's place, its launch values,
   its deletion with the stage, the fighter's code reading a stage clone as Hyrule Castle 64), with its camera range,
   sounds, models' matrices and random numbers stood in for. Not seen in a match: a fighter caught, spun and launched;
-  how its models look; Hyrule Castle 64's values as you read them (the tests use a file made in its format). Restarts
+  how its models look; (1.11) Hyrule Castle 64's own values were read from the game's file (and checked against the
+  executable's own formats; the internals list them), not seen in a match. Restarts
   and the item event: emulated, not seen; whether items' areas meet the area event's area is not confirmed.
 - **Smashville's guests (1.10)**: their places, poses and set are its code's and its file's (read, not run); not set
   beside the game's own picture.
@@ -1063,8 +1155,13 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
   tornado is done, with its own classes; the Great Cave Offensive has no wind).
 - **The game view (done in 1.7)**: stages lit, fogged and shaded as the game's shaders do; the always-on effects.
 - **Ready-made hazards, part 1 (done in 1.10)**: Hyrule Castle 64's tornado (its own classes), the Great Cave
-  Offensive's wind (none: proven); next: Wrecking Crew's bombs, Norfair's lava waves (each its own class).
-- **Codable hazards**: your own stage logic.
+  Offensive's wind (none: proven); next: Wrecking Crew's bombs (not in 1.11: the internals say why), Norfair's lava
+  waves (each its own class).
+- **Codable hazards (done in 1.11)**: your own stage logic: rules with conditions, actions, variables and timers,
+  presets, run by Sm4shCloneTool 2.10's interpreter. Next: stage sounds and effects as actions (the game's stage sound
+  call for a stage clone, traced first).
+- **The view (done in 1.11)**: one layout / course / guest set at a time, background layers behind the stage, readable
+  labels, the hazards' shapes and paths, a models gizmo, click to place.
 
 ## Limits and known issues
 
@@ -1073,8 +1170,10 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
   large rigged part playing costs a moment a frame.
 - The simple view's lighting uses the stage's light sets but not the game's shaders (the game view does: "The game
   view").
-- (1.10) Smashville's guests: one set of its 25 is shown (the first); the window can't choose another yet. Its
-  clock's parts (skies, taxis, lights) are all drawn at once.
+- (1.10) Smashville's guests: one set of its 25 is shown ((1.11) chosen in View > Layout). Its clock's parts (skies,
+  taxis, lights) are all drawn at once.
+- (1.11) A stage's rules take at most 128 points (the interpreter's bound); 16 variables, 8 timers. Mario Maker: one
+  course number for its three sections (the game picks its own).
 - (1.10) One tornado a stage (Hyrule Castle 64's manager is the stage's); its parts keep their own names.
 - An FBX file older than FBX 7 is refused: export as FBX 7.4 or 7.5.
 - The collision from a model joins the shapes it cuts as they are: overlapping objects give overlapping outlines.
