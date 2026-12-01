@@ -1203,7 +1203,8 @@ Checked here: 0001 - 0026 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp`, `GX2_Command.cpp` and `GX2_Event.cpp` (`-Wall -Wextra`, no new warning); `check_gameplay_sites.py`:
 235 of 235 sites; `cemu/tests/rollback_store_test.cpp` (0026: a bad list's call not made, asked once, sent with the switch off; another
 thread's wait from the rollback's start; the display waiters released by the rollbacks) passes, also with AddressSanitizer and
-UBSan; `rollback_report_test.py` (KH lines). Not built yet.
+UBSan; `rollback_report_test.py` (KH lines). **Built** with MSVC on Actions: run 46732423405 (commit 69d4fb2; every step passed;
+no warning in `Smash4Probe.cpp`, `GX2_Command.cpp` or `GX2_Event.cpp`). Not run yet: run 20 (`docs/rollback-phase2.md`, P29 / P30).
 
 ## Updating the base
 

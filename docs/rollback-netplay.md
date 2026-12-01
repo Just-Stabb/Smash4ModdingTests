@@ -2137,6 +2137,7 @@ Details: `cemu/README.md`, "Bad display lists, display waiters, all waits (0026)
 - Not done: the effects that stay (dust, wind, shield hits) in every run since 15, into the menus: the likeliest holder is a
   draw-side registration outside the snapshot (the effect library or NU's render lists, in the rendering area): an effect the
   first run made and the restore forgot stays registered and drawn; finding that registration is next.
+- **Built** with MSVC on Actions: run 46732423405 (commit 69d4fb2; every step passed; no warning in the changed files).
 - **Run 20** (`docs/rollback-phase2.md`): P29 (every 4th frame) and P30 (every frame).
 
 ## Risks (known now)
