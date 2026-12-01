@@ -174,6 +174,13 @@ class ReportTest(unittest.TestCase):
         self.assertIn("frame 236: 0x02100000 loads 0x21000040 x3 (first value 0x00001234)", out)
         self.assertIn("frame 236: the clock write at 0x02100008 took its value from: 1 0x12c00314 (in the snapshot: root+0x1) = 0x00000014, not written", out)
 
+    def test_report_0016_lx(self):
+        text = HEADER + k_line(240, 2) + "LX 1 233 0x12b60a94 0x12b60a98 GPU command memory (GX2's command pool, display lists)\n"
+        rc, out = self.run_report(text)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("the logic thread changed, in its step, 1 left-out ranges (LX):", out)
+        self.assertIn("0x12B60A94-0x12B60A98: GPU command memory (GX2's command pool, display lists)", out)
+
     def test_mispredict_corrected_and_killed(self):
         rc, text = self.run_report(HEADER + k_line(250, 4, result="corrected", killed=3) + k_line(270, 4, result="corrected"))
         self.assertEqual(rc, 0, text)

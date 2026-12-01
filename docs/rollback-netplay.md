@@ -244,7 +244,7 @@ against (B).**
 |---|---|---|
 | 0 | **Measure and decide.** (1) Run probe 0001 on the user's PC (written, compile-checked). Add to it: CPU time per battle frame for each guest thread; which thread calls each pad read; whether the main loop ever runs two logic steps in one pass; Latte's writes into guest memory during a battle; snapshot save / restore timing (probe 2, patch 0002: written, compile-checked). (2) Smash4PC spike: **done, (B) ruled out for now** (it runs only the unmodified executable; "Phase 0 decision" below). (3) Measure whether (A) fits: the user's checklist `docs/rollback-phase0.md`. **Status: done** (2026-11-30): the gate passed (R about 3 ms, k = 3-4); "Phase 0 results: run 3". | 1-2 wk |
 | 1 | **Determinism.** **Status: built** (patch 0003, 2026-11-30; "Phase 1" below); the user's test is `docs/rollback-phase1.md`. Forced battle seed and clock seed; the clock-based caves (biome, monsters) take the netplay seed; a battle-only virtual guest clock (`PPCInterpreter_getMainCoreCycleCounter` and alarms advance by frame count); one logic step per loop pass. Frame-anchored input at the three pad reads; the match starts at the first simulation frame behind a barrier. Test: the same input tape on two PCs, compared by a per-frame gameplay checksum, not just the RNG. | 2-4 wk |
-| 2 | **Snapshot / restore and the harness.** **Status: built** (patch 0007, 2026-12-01; "Phase 2" below; run 1: the step-only re-run diverged and froze the GPU, so 0008 re-runs whole passes; run 2 hung at the first rollback, so 0009 parks the render threads; run 3 hung in the effect manager, so 0010 rewinds effects with the battle; run 4 played the first rollback through, with the match clock off by 2, and Cemu died at the second, so 0011 adds crash reports, a GX2R guard and a hunt for the clock's source; run 5 placed the clock's jump in the step and Cemu's death in its recompiled code, so 0012 adds the area after the effect heap to the snapshot, watchpoints and crash dumps; run 6 crashed on 0012's watchpoints before any rollback, so 0013 drops them, puts the whole animation heap in the snapshot and traces one step in the interpreter; run 7 fixed ground, but the trace never ran and the second rollback crashed on its draw side, so 0014 keeps the recompiler out of traced passes and traces the pass after each of the first two restores; run 8 named the clock's writer and crashed again in the untraced second re-run pass, so 0015 follows the clock's value back through the pass and traces the whole re-run batch); the user's test is `docs/rollback-phase2.md`. Region set as data: heaps by name from `MEMCreateExpHeapEx`; RPX .data/.bss; cave data areas from the patch tools' claimed regions; the update thread's stack above the loop; the main thread's registers at the loop top. Exclusions only by proof: GX2 command-buffer rings, OS objects, stdio, sound. Dirty tracking through write watch / page protection on MEM2 (MEM1 compared in full). A headless harness mode the user can run: a sync test (restore N back every frame), a misprediction test, and a no-rollback ground truth, each logging checksums, pass logs and the first differing bytes. | 4-8 wk |
+| 2 | **Snapshot / restore and the harness.** **Status: built** (patch 0007, 2026-12-01; "Phase 2" below; run 1: the step-only re-run diverged and froze the GPU, so 0008 re-runs whole passes; run 2 hung at the first rollback, so 0009 parks the render threads; run 3 hung in the effect manager, so 0010 rewinds effects with the battle; run 4 played the first rollback through, with the match clock off by 2, and Cemu died at the second, so 0011 adds crash reports, a GX2R guard and a hunt for the clock's source; run 5 placed the clock's jump in the step and Cemu's death in its recompiled code, so 0012 adds the area after the effect heap to the snapshot, watchpoints and crash dumps; run 6 crashed on 0012's watchpoints before any rollback, so 0013 drops them, puts the whole animation heap in the snapshot and traces one step in the interpreter; run 7 fixed ground, but the trace never ran and the second rollback crashed on its draw side, so 0014 keeps the recompiler out of traced passes and traces the pass after each of the first two restores; run 8 named the clock's writer and crashed again in the untraced second re-run pass, so 0015 follows the clock's value back through the pass and traces the whole re-run batch; run 9 traced both to bytes left out as stale GPU command memory, so 0016 scopes GPU command memory to the battle and to the bytes a display list used); the user's test is `docs/rollback-phase2.md`. Region set as data: heaps by name from `MEMCreateExpHeapEx`; RPX .data/.bss; cave data areas from the patch tools' claimed regions; the update thread's stack above the loop; the main thread's registers at the loop top. Exclusions only by proof: GX2 command-buffer rings, OS objects, stdio, sound. Dirty tracking through write watch / page protection on MEM2 (MEM1 compared in full). A headless harness mode the user can run: a sync test (restore N back every frame), a misprediction test, and a no-rollback ground truth, each logging checksums, pass logs and the first differing bytes. | 4-8 wk |
 | 3 | **Re-run path.** Re-run frames run all guest code; Latte completes sync and timestamp work deterministically but skips draws for non-presented frames, if proven safe; Cemu's AX frame tick is held during re-runs; nus3 sound de-dup or stop hooks. Measure k frames per 16.7 ms. | 3-5 wk |
 | 4 | **Netplay.** GekkoNet session; input tape keyed by battle frame; input delay from measured RTT (OpenSmash's rule as a start); per-frame checksum, desync report with a dump; executable and gameplay-file hash check before connecting; direct IP with hole punching, relay later; a small UI. | 3-6 wk |
 | 5 | **Hardening.** Final Smash and item loads mid-match (Brawl Online ran the countdown without rollback for the same reason: the loader streams into the heaps); every stage, the Minecraft world; a sync test in the release checklist for every new fighter or cave (a `port_check`-style rule: a cave's writable state must be declared). | 2-4 wk |
@@ -1765,6 +1765,41 @@ Details: `cemu/README.md`, "The clock's source and the whole batch traced (0015)
   followed back to an outside load) also under ASan / UBSan; `rollback_report_test.py` 19 tests.
 - **Built** with MSVC on Actions: run 46607394616 (commit 10afd46; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 9** (`docs/rollback-phase2.md`): P13, the same session on this build.
+
+### Phase 2 results: run 9, P13 (2026-12-01)
+
+The 0015 build (Actions run 46607394616), the same session.
+- **The clock's source**: followed back, the clock's value is its object's `+0x314` at `0x12B60A94` (an 0x838-byte block at
+  `0x12B60780` in the root heap, vtable `0x1014C724`), stored in the step at `0x02FCF640`, and **left out of the snapshot**: the
+  restore never put it back, so every re-run step added to the live value.
+- **The crash chain** (the crash report's last loads and GPRs, during the traced batch): the draw-side walk's child `0x12B639C0`
+  (vtable `0x101554DC`, an 0x5CC block) -> `+0x5BC` = `0x12C89A80` (an 0x140 block) -> `+0x1C` = `0x13A4F488` (an 0x68 block) ->
+  `0xFFFFFFFF` at `0x13A4F800`, `+0x20` = `0x13A4F500` -> `0xFFFFFFFF` at `0x13A4F878`: an index of -1 read as a pointer (guest
+  `0x00000003`).
+- **Why they were left out**: GPU command memory. Three 512 KiB display lists, `0x12B0B5A0`-`0x12B8B5A0`, `0x12B8B5C0`-`0x12C0B5C0`,
+  `0x12C0B5E0`-`0x12C8B5E0`, were reported by `GX2BeginDisplayList` in the menus, long before the battle, with their capacity;
+  0008 kept every range seen since boot left out, so after the menus freed those blocks and the battle reused them, the clock's
+  object, the crash chain's child and its `+0x5BC` object (and, likely, the weapon state behind `wp`) all sat in "GPU command
+  memory": their bytes ran on live while the structures around them went back. Run 8's step loads from "left out" root ranges
+  (`0x12B64190`..`0x12BB8FCC`) were the same thing.
+
+### Phase 2, after run 9: GPU command memory per battle (patch 0016, 2026-12-01)
+
+Details: `cemu/README.md`, "GPU command memory per battle (0016)".
+- **A display list counts only for the bytes it used**: `GX2BeginDisplayList` / `Ex` record the list as being built; `GX2EndDisplayList`
+  (now reported by Cemu's GX2, kind 3) gives its used size, and only that range is left out. Lists only called are counted with
+  the size they're called with, as before.
+- **Per battle**: the battle's seed forgets every display list seen before it; GX2's command pool stays. Lists built or called in
+  the battle are left out as they appear.
+- **A check**: the attribution now lists the bytes the logic thread changed in its step that the snapshot leaves out, by why
+  (LX lines; the loop's words, threads' own objects and stacks, and OS objects only counted). Anything else there is battle state
+  wrongly left out.
+- Not changed: ranges written by the logic thread and a non-parked thread (sound, GX2's event thread, the host) stay out; the LX
+  lines will show if the logic thread writes any of them in its step.
+- Checked here: 0001-0016 apply at `29f2f1f`; syntax checks (`GX2_Command.cpp` too); `check_gameplay_sites.py` 161/161 in both
+  executables; `rollback_store_test.cpp` (a display list counted only when ended, with its used size; a battle's start keeping
+  only the pool) also under ASan / UBSan; `rollback_report_test.py` 20 tests.
+- **Run 10** (`docs/rollback-phase2.md`): P14, the same session on this build, the traced batches still on.
 
 ## Risks (known now)
 

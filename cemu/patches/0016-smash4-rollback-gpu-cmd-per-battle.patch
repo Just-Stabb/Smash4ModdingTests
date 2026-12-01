@@ -1,0 +1,176 @@
+Smash 4 rollback phase 2, after run 9: GPU command memory scoped to the battle and to the bytes a display list used; applied
+after 0001-0015 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 9 (P13): the match clock's source, followed back, is its
+object's +0x314 at 0x12B60A94 (block 0x12B60780, 0x838 bytes, vtable 0x1014C724), incremented in the step at 0x02FCF640, and the
+second rollback's crash chain runs through 0x12B639C0 -> 0x12C89A80 -> 0x13A4F488 / 0x13A4F500 (a -1 index read as a pointer).
+0x12B60A94, 0x12B639C0 and 0x12C89A80 were all "left out": inside three 512 KiB display lists (0x12B0B5A0-0x12C8B5E0) that
+GX2BeginDisplayList reported in the menus, with their capacity, and that 0008 kept left out for the rest of the run, after their
+heap blocks had been freed and reused by battle objects. Half of those structures went back, half didn't. Now:
+- a display list counts only once GX2EndDisplayList says how many bytes it used (GX2_Command.cpp reports kind 3), not its
+  capacity; one only called is counted with its size, as before;
+- a battle's start (its seed) forgets the display lists seen before it; GX2's command pool stays;
+- the attribution lists the bytes the logic thread changed in its step inside left-out ranges, by why they're left out (LX lines;
+  the loop's words, threads and OS objects only counted).
+cemu/README.md "GPU command memory per battle (0016)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Command.cpp b/src/Cafe/OS/libs/gx2/GX2_Command.cpp
+index d1784be..ae39d12 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Command.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Command.cpp
+@@ -421,6 +421,7 @@ namespace GX2
+ 	{
+ 		cemu_assert_debug(displayListAddr != nullptr);
+ 		uint32 displayListSize = GX2WriteGather_endDisplayList(PPCInterpreter_getCurrentInstance(), displayListAddr.GetMPTR());
++		Smash4Probe::OnGpuCommandMemory(displayListAddr.GetMPTR(), displayListSize, 3); // patch 0016: the list's used size
+ 		return displayListSize;
+ 	}
+ 
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index bec5099..ceafd30 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3171,7 +3171,10 @@ namespace Smash4Probe
+ 	static uint64 s_rbRbPages = 0, s_rbRbGMis = 0;
+ 	static std::string s_rbStepFnName;
+ 	static std::mutex s_rbGpuCmdMutex;
+-	static std::vector<std::pair<uint32, uint32>> s_rbGpuCmd, s_rbGpuCmdNew; // GX2 command memory seen since boot / not yet left out
++	static std::vector<std::pair<uint32, uint32>> s_rbGpuCmd, s_rbGpuCmdNew; // GX2 command memory seen this battle / not yet left out
++	static std::pair<uint32, uint32> s_rbGpuCmdPool{ 0, 0 }; // 0016: GX2's command pool (kept across battles)
++	static std::map<uint32, uint32> s_rbDlBuilding;   // 0016: display lists begun (address -> capacity), until GX2EndDisplayList says how much was used
++	static uint64 s_rbGpuCmdStale = 0;             // 0016: ranges dropped at a battle's start (seen before it)
+ 	static uint64 s_rbFirstFrame = 0;              // the session's first saved frame
+ 	static std::atomic<uint64> s_rbForeign{ 0 };   // heap operations by other threads in the restored heaps
+ 	static uint32 s_rbForeignLogged = 0, s_rbOutsideLogged = 0;
+@@ -3526,14 +3529,32 @@ namespace Smash4Probe
+ 	// (GX2BeginDisplayList) and every one it calls (GX2CallDisplayList / GX2DirectCallDisplayList). The GPU reads them, so they are
+ 	// never restored and never compared. kind: 0 the command pool, 1 a display list being built, 2 a display list called
+ 	static const char* const RB_GPUCMD_NAMES[3] = { "GX2's command pool", "a display list (built)", "a display list (called)" };
++	// 0016: kind 3 = a display list ended (GX2EndDisplayList: its used size); a begun list (kind 1) is only recorded until then.
++	// Run 9 (P13): 0008 kept every range seen since boot, with GX2BeginDisplayList's capacity: three 512 KiB lists built in the
++	// menus at 0x12B0B5A0-0x12C8B5E0 stayed left out after their heap blocks were freed and reused by battle objects (the match
++	// clock's object at 0x12B60780, run 8's crash chain at 0x12B639C0 / 0x12C89A80), so half of those structures never went back.
++	// Now a battle's start forgets the lists seen before it (the pool stays), and a built list counts only the bytes it used.
+ 	void OnGpuCommandMemory(uint32 addr, uint32 size, uint32 kind)
+ 	{
+ 		if (!addr || !size)
+ 			return;
+ 		if (kind == 1 && s_rbSession && CurThreadDet() == s_logicThread)
+ 			(s_rbInStepNow ? s_rbSt.dlStep : s_rbSt.dlOutside)++;
++		std::unique_lock _l(s_rbGpuCmdMutex);
++		if (kind == 1)
++		{
++			if (s_rbDlBuilding.size() < 256)
++				s_rbDlBuilding[addr] = size;
++			return;
++		}
++		if (kind == 3)
++		{
++			s_rbDlBuilding.erase(addr);
++			kind = 1;
++		}
+ 		std::pair<uint32, uint32> r{ addr & ~3u, (uint32)std::min<uint64>(((uint64)addr + size + 3) & ~3ull, 0xFFFFFFFCull) };
+-		std::unique_lock _l(s_rbGpuCmdMutex);
++		if (kind == 0)
++			s_rbGpuCmdPool = r;
+ 		for (auto& e : s_rbGpuCmd)
+ 			if (r.first >= e.first && r.second <= e.second)
+ 				return;
+@@ -3547,6 +3568,22 @@ namespace Smash4Probe
+ 				s_rbSession ? std::string(" (left out of the snapshot from now on)") : std::string(""));
+ 	}
+ 
++	// 0016: a battle's start: the display lists seen before it are forgotten (their memory may be anything by now)
++	static void RbGpuCmdBattleStart()
++	{
++		std::unique_lock _l(s_rbGpuCmdMutex);
++		s_rbGpuCmdStale += s_rbGpuCmd.size();
++		s_rbGpuCmd.clear();
++		s_rbGpuCmdNew.clear();
++		s_rbDlBuilding.clear();
++		if (s_rbGpuCmdPool.second)
++		{
++			s_rbGpuCmd.push_back(s_rbGpuCmdPool);
++			s_rbGpuCmdNew.push_back(s_rbGpuCmdPool);
++			s_rbGpuCmdStale--;
++		}
++	}
++
+ 	// all: at a session's start (every range seen since boot); else the ones new since the last call
+ 	static void RbTakeGpuCmd(bool all = false)
+ 	{
+@@ -6163,6 +6200,55 @@ namespace Smash4Probe
+ 			s_rbDrawEx ? "left out" : "kept in the snapshot: the next pass's draw side writes them again", added, renderBytes);
+ 		for (auto& kv : perThread)
+ 			Log("[rb]   {}: {} bytes", kv.first ? ThreadLabel(names, kv.first) : std::string("between threads (host)"), kv.second);
++		// 0016: bytes the logic thread changed in its step that the snapshot leaves out: battle state by definition, unless they are
++		// the loop's words, a thread's own object or stack, or an OS object (run 9: the match clock's counter sat in stale GPU
++		// command memory). Listed by why they are left out.
++		{
++			RbExMerge();
++			uint64 byKind[RBX_KINDS] = {};
++			std::vector<std::pair<uint32, uint32>> ranges;
++			std::vector<uint8> rangeKind;
++			for (uint32 p : pagesSorted)
++			{
++				const RbMark& m = s_rbMarks[p];
++				for (uint32 b = 0; b < RB_PAGE && b < m.bits.size(); b++)
++				{
++					if (!(m.bits[b] & 1))
++						continue;
++					const uint32 a = p + b;
++					int kind = -1;
++					for (auto& e : s_rbEx)
++						if (a >= e.start && a < e.end)
++						{
++							kind = e.kind;
++							break;
++						}
++					if (kind < 0)
++						continue;
++					byKind[kind]++;
++					if (kind == RBX_THREAD || kind == RBX_OSOBJ || kind == RBX_LOOP)
++						continue;
++					if (!ranges.empty() && ranges.back().second + 8 >= a && rangeKind.back() == kind)
++						ranges.back().second = a + 1;
++					else if (ranges.size() < 64)
++					{
++						ranges.push_back({ a, a + 1 });
++						rangeKind.push_back((uint8)kind);
++					}
++				}
++			}
++			std::string kinds, list;
++			for (int k = 0; k < RBX_KINDS; k++)
++				if (byKind[k])
++					kinds += fmt::format("; {}: {} bytes", RBX_NAMES[k], byKind[k]);
++			for (size_t i = 0; i < ranges.size() && i < 24; i++)
++				list += fmt::format(" 0x{:08x}-0x{:08x} ({}: {})", ranges[i].first, ranges[i].second, RBX_NAMES[rangeKind[i]], RbName(ranges[i].first));
++			Log("[rb] the logic thread changed, in its step, bytes the snapshot leaves out{}{}{}", kinds.empty() ? std::string(": none") : kinds,
++				ranges.empty() ? std::string("") : "; outside the loop's words, threads and OS objects:", list);
++			for (size_t i = 0; i < ranges.size(); i++)
++				if (s_csLog.is_open())
++					s_csLog << fmt::format("LX {} {} 0x{:08x} 0x{:08x} {}\n", s_sessionIndex, s_frame, ranges[i].first, ranges[i].second, RBX_NAMES[rangeKind[i]]);
++		}
+ 		// outside the snapshot
+ 		for (auto& kv : s_rbOutside)
+ 		{
+@@ -6685,6 +6771,7 @@ namespace Smash4Probe
+ 			Det_EndSession("a new battle seed");
+ 		s_battleSeed = s_haveSeedOverride ? s_seedOverride : seed;
+ 		s_detArmed = true;
++		RbGpuCmdBattleStart();                        // 0016: display lists from before this battle aren't GPU memory any more
+ 		Log("[det] armed: battle seed 0x{:08x}; the session starts at the next battle logic step", s_battleSeed);
+ 	}
+ 
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index fdb66d9..82afab5 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -49,7 +49,7 @@ namespace Smash4Probe
+ 	bool HoldAudio();                  // true while a rollback re-runs frames: AXOut_update queues no AX frame
+ 	// patch 0008: GPU command memory (kind 0 GX2's command pool, 1 a display list being built, 2 a display list called) is left
+ 	// out of rollback snapshots; GX2 command-space reservations are counted by who makes them
+-	void OnGpuCommandMemory(uint32 addr, uint32 size, uint32 kind);
++	void OnGpuCommandMemory(uint32 addr, uint32 size, uint32 kind); // 0016: kind 3 a display list ended (its used size)
+ 	void OnGx2Command();
+ 	// patch 0011: GX2RSetAttributeBuffer was given an offset past its buffer's end (logged; Cemu then uses offset 0)
+ 	void OnGx2rBadOffset(uint32 buffer, uint32 index, uint32 stride, uint32 offset, uint32 size);

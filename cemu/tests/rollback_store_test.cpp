@@ -7,9 +7,10 @@
 // de-duplicated (dedupe); 0011: a second rollback whose save point a re-run took (P8's crash came there), 11 in a row, the
 // mirror equal to memory after each; the hunt's word compare; the GX2R offset report; 0013: the animation heap's range, the
 // traced step's load decoder and address kinds; 0014: the recompiler kept out of a traced pass; 0015: the clock write's value
-// followed back through the loads and stores of the pass (taint), the store decoder. Linux / g++ (it maps a 4 GiB guest space
+// followed back through the loads and stores of the pass (taint), the store decoder; 0016: display lists scoped to the battle and
+// to their used size. Linux / g++ (it maps a 4 GiB guest space
 // lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer and UBSan.
-// Build and run against a Cemu tree with patches 0001-0015 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0016 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -274,7 +275,8 @@ static void TestPassRollback()
 	}
 	// GPU command memory reported now (a display list in page 10): never restored, never compared
 	const uint32 dl = A + 10 * RB_PAGE + 0x100;
-	OnGpuCommandMemory(dl, 0x200, 1);
+	OnGpuCommandMemory(dl, 0x10000, 1);                 // 0016: begun with a 64 KiB capacity: nothing left out yet ...
+	OnGpuCommandMemory(dl, 0x200, 3);                   // ... ended having used 0x200 bytes: those are left out
 	memory_base[dl + 4] = 0xAB;                  // the GPU's list changes after the save
 	const uint8 live = memory_base[dl + 4];
 	PPCInterpreter_t cpu{};
@@ -668,6 +670,33 @@ static void TestAnimAndTrace()
 	g_exec = nullptr;
 }
 
+// 0016: a battle's start forgets the display lists seen before it (run 9: stale menu lists over reused heap blocks); the
+// command pool stays; a begun list counts only once ended, with its used size
+static void TestGpuCmdBattle()
+{
+	Setup(false);
+	RbGpuCmdBattleStart();
+	OnGpuCommandMemory(A + 0x3000, 0x1000, 0);           // the pool
+	OnGpuCommandMemory(A + 0x8000, 0x80000, 1);          // a menu list begun with 512 KiB ...
+	OnGpuCommandMemory(A + 0x8000, 0x100, 3);            // ... and ended
+	OnGpuCommandMemory(A + 0x10000, 0x100, 2);           // a list called
+	s_rbEx.clear();
+	RbTakeGpuCmd(true);
+	CHECK(s_rbEx.size() == 3);
+	RbGpuCmdBattleStart();                               // the next battle
+	s_rbEx.clear();
+	RbTakeGpuCmd(true);
+	CHECK(s_rbEx.size() == 1 && s_rbEx[0].start == A + 0x3000 && s_rbEx[0].end == A + 0x4000); // only the pool
+	OnGpuCommandMemory(A + 0x20000, 0x80000, 1);         // begun, not ended: not left out
+	RbTakeGpuCmd(false);
+	CHECK(s_rbEx.size() == 1);
+	OnGpuCommandMemory(A + 0x20000, 0x40, 3);
+	RbTakeGpuCmd(false);
+	CHECK(s_rbEx.size() == 2 && s_rbEx[1].start == A + 0x20000 && s_rbEx[1].end == A + 0x20040);
+	s_rbEx.clear();
+	RbGpuCmdBattleStart();
+}
+
 static void TestPads()
 {
 	RbPad a{}, b{};
@@ -695,6 +724,7 @@ int main()
 	TestSecondRollback();
 	TestHuntAndGx2r();
 	TestAnimAndTrace();
+	TestGpuCmdBattle();
 	TestPads();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

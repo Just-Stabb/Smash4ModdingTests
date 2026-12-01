@@ -33,6 +33,7 @@ The checksum log of a session with CEMU_SMASH4_RB set has, besides 0003-0006's l
                                       and those that loaded from outside the snapshot (o) or from bytes left out of it (x)
   TC s F 0xPC | depth 0xADDR (where) = value, written at 0xPC (lr ...) from 0xADDR ... | ...
                                       0015: where a clock write's value came from, followed back through the pass's loads and stores
+  LX s F 0xSTART 0xEND why         0016: bytes the logic thread changed in its step that the snapshot leaves out, and why
   # [rb] CRASH REPORT: ...            0011: Cemu died (or a C++ exception was thrown) while rollbacks ran
   RB s totals ...                     the session's totals
 It reports, per session: the regions, the rollbacks (how many, their results, the restore time, the re-run time per frame, the
@@ -70,6 +71,7 @@ class RbSession:
         self.trace_clock = []      # 0013: T clock lines (frame, pc, lr, before, after)
         self.trace_loads = []      # 0013: T load lines (frame, pc, kind, count, first, last, value)
         self.trace_chains = []     # 0015: TC lines (frame, pc, text)
+        self.left_out_step = []    # 0016: LX lines (start, end, why)
 
 
 class Sessions(dict):
@@ -125,6 +127,8 @@ def parse(path):
                 elif p[0] == "T" and p[3] == "load":
                     sess(int(p[1])).trace_loads.append((int(p[2]), int(p[4], 16), p[5], int(p[6]), int(p[7], 16), int(p[8], 16), int(p[9], 16),
                                                         p[10] if len(p) > 10 else ""))
+                elif p[0] == "LX":
+                    sess(int(p[1])).left_out_step.append((int(p[3], 16), int(p[4], 16), " ".join(p[5:])))
                 elif p[0] == "TC":
                     sess(int(p[1])).trace_chains.append((int(p[2]), int(p[3], 16), line.split(" ", 4)[4] if len(p) > 4 else ""))
                 elif p[0] == "WW":
@@ -238,6 +242,10 @@ def report(path, truth=None, first=5, out=sys.stdout):
             print("  totals: %s" % " ".join("%s=%s" % kv for kv in s.totals.items()), file=out)
         if s.match_end is not None:
             print("  match end (E): frame %d" % s.match_end, file=out)
+        if s.left_out_step:
+            print("  the logic thread changed, in its step, %d left-out ranges (LX):" % len(s.left_out_step), file=out)
+            for a, z, why in s.left_out_step[:first * 2]:
+                print("    0x%08X-0x%08X: %s" % (a, z, why), file=out)
         if s.hunt:
             clock = [h for h in s.hunt if h[1] == "clock"]
             plus = [h for h in s.hunt if h[1] == "plus1"]

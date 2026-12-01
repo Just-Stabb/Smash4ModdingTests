@@ -368,3 +368,33 @@ The file `P13_sync.bat` comes with it (or unzip `Phase2_run9_bat_files.zip` into
 **What it decides:**
 - Where the timer's +2 really comes from (the probe log's "came from" lines), for the fix.
 - If it crashes again, which object was empty and where it lives.
+
+## Results: run 9 (P13), 2026-12-01
+
+The tracing found both remaining problems, and they turned out to be one: some of the fight's memory was wrongly marked as
+"graphics command memory" (memory the build must not touch), because the menus had used that memory for graphics before the
+fight started and the build remembered it. The timer's counter and the object that crashed both lived there, so going back
+restored everything around them except those bytes.
+
+So the new build (patch 0016) only treats memory as graphics command memory while the current fight is actually using it that
+way. The timer, the crash and the weapon difference should all be gone.
+
+## Run 10: P14 (the same test on the new build)
+
+The same as runs 2 to 9, one session, about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0016-smash4-rollback-gpu-cmd-per-battle.patch` too.
+The file `P14_sync.bat` comes with it (or unzip `Phase2_run10_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P14_sync.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK vs a
+   level 9 CPU Mario. Once it starts, don't touch the controller.
+2. About 4 seconds in, the game will stop for a few seconds, twice, then run slowly with the picture jumping back a little.
+3. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump.
+4. **If it freezes for more than a minute:** close Cemu (Task Manager if needed).
+5. If it keeps going: let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+
+**Send back:** every `P14_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`, `smash4_rbdiff_` or
+`smash4_crash_` files), zipped, and what you saw.
+
+**What it decides:**
+- Whether going back and playing frames again now gives exactly the same fight, frame after frame, to the end of the match.

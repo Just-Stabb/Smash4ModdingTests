@@ -23,6 +23,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0013-smash4-rollback-anim-heap-traced-step.patch` | The animation heap and the traced step (phase 2, on top of 0001 - 0012): 0012's hardware watchpoints removed (they broke the recompiler's dispatch); region `anim`, the whole model animation heap, replaces `aft`; one live step run in Cemu's interpreter, logging every instruction that changes the match clock and every load from outside the snapshot (T lines) |
 | `patches/0014-smash4-rollback-traced-passes.patch` | Traced passes (phase 2, on top of 0001 - 0013): the recompiler kept out of a traced pass (0013's trace never ran: Cemu's interpreter enters recompiled code at every call), and the pass after each of the first two restores traced: the match clock's writes and the step's and draw side's loads from outside the snapshot, the exact guest state in a crash report |
 | `patches/0015-smash4-rollback-clock-source-batch-trace.patch` | The clock's source and the whole batch traced (phase 2, on top of 0001 - 0014): a traced pass follows each write of the match clock back through its loads and stores (taint), a rollback's trace covers its whole re-run batch, crash reports add the last loads and where the GPRs point |
+| `patches/0016-smash4-rollback-gpu-cmd-per-battle.patch` | GPU command memory per battle (phase 2, on top of 0001 - 0015): display lists left out only for the bytes they used (from GX2EndDisplayList) and only from the battle they belong to (stale menu lists had left the match clock's object and run 8's crash chain out of the snapshot); in-step writes inside left-out bytes listed |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -61,6 +62,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0012-smash4-rollback-after-eft
 git apply path\to\Smash4ModdingTests\cemu\patches\0013-smash4-rollback-anim-heap-traced-step.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0014-smash4-rollback-traced-passes.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0015-smash4-rollback-clock-source-batch-trace.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0016-smash4-rollback-gpu-cmd-per-battle.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -815,6 +817,29 @@ clock's writer and the `+0x314` setter) in the vanilla executable and `exe_v46z_
 (0015: the store and taint decoders; a fake traced pass whose clock write is followed back to an outside load) passes, also with
 AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46607394616 (commit 10afd46; every step passed; no warning in
 `Smash4Probe.cpp`). Not run yet: run 9 (`docs/rollback-phase2.md`, P13).
+
+## GPU command memory per battle (0016)
+
+Phase 2, run 9 (`docs/rollback-netplay.md`, "Phase 2 results: run 9"): the match clock's source (`0x12B60A94`) and the second
+rollback's crash chain (`0x12B639C0`, `0x12C89A80`) lay in three 512 KiB display lists the menus had begun (0008 kept every
+range since boot, at `GX2BeginDisplayList`'s capacity), whose heap blocks the battle had since reused.
+
+- **`GX2EndDisplayList`** (`GX2_Command.cpp`) now reports the list's used size (`OnGpuCommandMemory` kind 3). `GX2BeginDisplayList` /
+  `Ex` (kind 1) only note the list as being built; it is left out from its end, for the bytes used. `GX2CallDisplayList` /
+  `GX2DirectCallDisplayList` (kind 2) and the command pool (kind 0) as before.
+- **Per battle**: `Det_OnBattleSeed` calls `RbGpuCmdBattleStart`: every display list seen so far is forgotten (counted), the command
+  pool kept. The session's region set (`RbTakeGpuCmd(true)`) then has only the pool and the battle's own lists.
+- **The in-step check**: when an attribution window closes, every byte the logic thread changed in its step that an exclusion
+  covers is counted by the exclusion's kind; outside the loop's words, thread objects / stacks and OS objects, the ranges are
+  listed (probe log, first 24) and written as `LX s F 0xSTART 0xEND why` lines.
+- `rollback_report.py` reports LX lines (tests: 20).
+
+Checked here: 0001 - 0016 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it) and `GX2_Command.cpp` (no new warning);
+`check_gameplay_sites.py`: 161 of 161 sites (0016's: the step's store to the clock object's `+0x314`) in the vanilla executable and
+`exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0016: a begun list left out only once ended, for its used size; a
+battle's start keeping only the pool) passes, also with AddressSanitizer and UBSan. Not run yet: run 10
+(`docs/rollback-phase2.md`, P14).
 
 ## Updating the base
 

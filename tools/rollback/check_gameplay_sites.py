@@ -14,7 +14,7 @@ the step the same way and hooks its return), the main loop's words a re-run fram
 request (hooked: de-duplicated in re-runs), its kill facade and the root heap's creator (cemu/README.md "Rollback harness
 (0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes); 0009 the render thread's loop
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
-effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer. Exit 0 when every site matches in every file. Needs capstone.
+effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -198,6 +198,9 @@ SITES = [
     (0x02FD348C, "stw r0, 0x150(r12)", "... stored at + 0x150: the match clock 0x104881F0"),
     (0x02FD4A5C, "bl 0x2fd3454", "its caller"),
     (0x02FD7CC4, "stw r4, 0x314(r3)", "the only direct store to +0x314: a setter in vtable 0x1014C730 (slot +0xD8)"),
+    # 0016: run 9's chain: the step's store to the clock object's +0x314 (0x12B60A94 in run 9), through a pointer
+    (0x02FCF638, "lwz r9, 0(r11)", "the value stored into the clock object's +0x314 in the step ..."),
+    (0x02FCF640, "stw r9, 0(r8)", "... at 0x02FCF640 (r8 = obj + 0x314)"),
 ]
 
 
