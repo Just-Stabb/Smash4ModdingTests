@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it; 0027 the sound thread's voice-list walk. Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -293,6 +293,13 @@ SITES = [
     (0x03675920, "bl 0x3674594", "... the next one ..."),
     (0x036759D4, "bl 0x3674538", "... a finished voice unlinked ..."),
     (0x036759E0, "bl 0x36741a4", "... and given back to its pool"),
+    # 0028: an effect killed at once, as the game does it: the manager's kill finds the slot and calls 0x0334F308 ...
+    (0x032F02AC, "cmplwi r0, 0x64", "the effect manager's kill: 100 slots ..."),
+    (0x032F02B4, "mulli r0, r0, 0x1c0", "... of 0x1C0 bytes (at mgr + 0x1540, the modpack's + 0x4040: 0028 reads the lwzu at 0x032F02BC) ..."),
+    (0x032F02C0, "cmplw r0, r28", "... the slot holds the handle ..."),
+    (0x032F02DC, "bl 0x334f308", "... and kills it (r4 0: fading; 0028 calls it with r4 1: at once)"),
+    (0x0334F3BC, "lwz r3, -0x6f8c(r31)", "0x0334F308 with r4 != 0: the effect library's system [0x10429074] ..."),
+    (0x0334F3C0, "bl 0x4a55714", "... kills the emitter set at once"),
 ]
 
 

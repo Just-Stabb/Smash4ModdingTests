@@ -35,6 +35,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0025-smash4-rollback-heap-ranges-by-block.patch` | Left-out heap ranges tied to their block (phase 2, on top of 0001 - 0024): GPU-written ranges in heaps left out again (0024's kept effects on screen), every left-out range inside a heap put back once its heap block isn't the same allocation; the draw side's wait for the scene render made again in re-run passes (run 18's every-frame hang) |
 | `patches/0026-smash4-rollback-bad-dl-display-waiters-waits.patch` | Bad display lists, display waiters, all waits (phase 2, on top of 0001 - 0025): a display list call that doesn't start with a packet isn't sent to the GPU (run 19's 1080p death); threads already waiting for a vsync / flip are released at a rollback's start (the 12.8 ms wait); every thread's waits during rollbacks logged; a KH breadcrumb at each re-run step |
 | `patches/0027-smash4-rollback-untracked-sound-handles.patch` | Untracked sound handles (phase 2, on top of 0001 - 0026): a sound handle the snapshot leaves out is released and attached as without rollbacks (run 20's every-frame test broke the sound thread's voice lists); no sound refcount decremented below 0 |
+| `patches/0028-smash4-rollback-live-pacing-effect-kill.patch` | Live pacing, effects killed before a restore (phase 2, on top of 0001 - 0027): a batch waits at its end for the emulated vsync its restore released, so live frames stay at 60 on any display; the effects a restore takes back are killed first through the game, so nothing outside the snapshot keeps drawing them |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -85,6 +86,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0024-smash4-rollback-gpu-write
 git apply path\to\Smash4ModdingTests\cemu\patches\0025-smash4-rollback-heap-ranges-by-block.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0026-smash4-rollback-bad-dl-display-waiters-waits.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0027-smash4-rollback-untracked-sound-handles.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0028-smash4-rollback-live-pacing-effect-kill.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -1232,6 +1234,36 @@ thread's voice-list walk) in the vanilla executable and `exe_v46z_gkb21_cem16`; 
 outside the regions or in a left-out range untracked, its release the game's own; a refcount at 0 not decremented) passes, also
 with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46738338533 (commit bda6afd; every step passed; no
 warning in `Smash4Probe.cpp`). Not run yet: run 21 (`docs/rollback-phase2.md`, P31 / P32).
+
+## Live pacing, effects killed before a restore (0028)
+
+Phase 2, run 21 (`docs/rollback-netplay.md`, "Phase 2 results: run 21"): the sound and the way back to the menus held in both
+tests, but once rollbacks ran the game played too fast (live passes every 8.3 ms in P31, 2.5 ms in P32), and dust, wind and
+shield-hit effects still stayed on screen for good.
+
+- **Live passes stay at the emulated 60 Hz.** 0026 releases the threads already waiting for a vsync or a flip when a restore
+  happens, so the re-run passes don't wait for the display. That wait belonged to the live frame, and nothing made up for it: on
+  the user's 160 Hz display the host's present didn't pace the game either. Now Cemu counts the emulated vsyncs
+  (`GX2RollbackVsyncCount`, GX2_Event.cpp); a restore that released a waiter notes the count, and the batch's end (`RbFinish`) waits,
+  host-side and at most 50 ms, until the next emulated vsync has come. The re-run passes run inside the display wait the live frame
+  had anyway, and the next live pass starts on its slot. Counted, with the average wait. `CEMU_SMASH4_RB_KEEP_PACE=0`: no wait.
+  The session line also gives live game frames and presents per wall second since the line before: 60 on any display.
+- **Effects a restore takes back are killed first.** The effect manager (`[0x10353CA4]`) and the effect heap go back with the
+  snapshot, but what draws an effect doesn't all: the effect library's system (`[0x10429074]`, its emitter lists, what it registers
+  on the draw side). An effect the first run made after the save point was forgotten by the restored manager and kept being drawn,
+  for the rest of the session and into the menus. Right before a restore, each effect the frames being taken back made (0010's
+  records of their requests' handles) that the manager still holds is killed at once, as the game kills one: its slot (the
+  manager's kill at `0x032F0268` gives the count (100), the stride (0x1C0) and the offset (0x1540; the modpack's 0x4040), read from
+  its code) is passed to `0x0334F308(slot, 1, 0, 0)`, which calls the library's immediate emitter-set kill (`0x04A55714`; the
+  manager's own kill passes 0: a fade). The library lets go of it; the restore then puts the manager back as before the effect,
+  and the re-run makes it again. Counted. `CEMU_SMASH4_RB_FX_KILL_FIRST=0`: not killed. Where the library's system lives is logged
+  once a session.
+
+Checked here: 0001 - 0028 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` and `GX2_Event.cpp` (`-Wall -Wextra`, no new warning); `check_gameplay_sites.py`: 245 of 245 sites
+(0028's: the manager's kill and the immediate kill) in the vanilla executable and `exe_v46z_gkb21_cem16`;
+`cemu/tests/rollback_store_test.cpp` (0028: a batch waiting for the next vsync only when owed; presents counted; the per-second
+text) passes, also with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

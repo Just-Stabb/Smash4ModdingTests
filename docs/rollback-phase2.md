@@ -766,3 +766,34 @@ files `P31_sync_every4.bat` and `P32_sync.bat` come with it (or unzip `Phase2_ru
 
 **What it decides:**
 - Whether the sound keeps going for the whole every-frame test, and the game gets back to the menus.
+
+## Results: run 21 (P31 and P32), 2026-12-01
+
+The sound now plays the whole match and the game gets back to the menus, even going back every frame. But once the game started
+going back it played too fast (the new build had stopped it waiting for the screen at all, and on a 160 Hz display nothing else
+held it back), and the effects still stayed on screen.
+
+The new build (patch 0028) keeps the match at its normal speed whatever the display, and removes an effect properly before going
+back past the moment it appeared, so it can't stay on screen.
+
+## Run 22: P33 and P34 (the same test at full speed, then every frame)
+
+The same as run 21, two sessions of about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0028-smash4-rollback-live-pacing-effect-kill.patch` too. The
+files `P33_sync_every4.bat` and `P34_sync.bat` come with it (or unzip `Phase2_run22_bat_files.zip` into the folder with the new
+`Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P33_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. From about 4 seconds in, the game goes back every 4th frame:
+   **watch the effects** (dust, wind, shield hits: do they go away as in a normal match?) and the speed (it should look normal).
+2. Let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+3. Double-click `P34_sync.bat` and do the same match again (every frame): **say how smooth it looks** and whether the speed is normal.
+4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump. **If it freezes for more than a
+   minute:** close Cemu (Task Manager if needed). Then go on with the next step.
+
+**Send back:** every `P33_` and `P34_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in both.
+
+**What it decides:**
+- Whether the match runs at its normal speed while going back (60 game frames a second on any display).
+- Whether the effects that stayed are gone.

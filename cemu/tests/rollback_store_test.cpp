@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0027 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0028 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -76,7 +76,12 @@ namespace GX2
 void LatteBufferCache_notifyDCFlush(MPTR a, uint32 n) { g_dcFlush.push_back({ a, n }); }
 static std::vector<void*> g_woken;                       // 0019: the thread queues woken
 static int g_displayWoken = 0;                           // 0026
-namespace GX2 { void GX2RollbackWakeDisplayWaiters() { g_displayWoken++; } }
+static uint64 g_vsyncs = 0;                              // 0028
+namespace GX2
+{
+	bool GX2RollbackWakeDisplayWaiters() { g_displayWoken++; return true; }
+	uint64 GX2RollbackVsyncCount() { return g_vsyncs++; }    // each read: one more vsync has come
+}
 void __OSLockScheduler(void*) {}
 void __OSUnlockScheduler(void*) {}
 void coreinit::OSThreadQueueInternal::wakeupEntireWaitQueue(bool, bool) { g_woken.push_back(this); }
@@ -1328,6 +1333,24 @@ int main()
 	TestHeapCheckAndRender();
 	TestPads();
 	CHECK(g_displayWoken > 0);                           // 0026: the rollbacks above released the display waiters
+	// 0028: a batch whose restore released a display waiter waits for the next emulated vsync at its end; presents are counted
+	{
+		s_rbSt = RbStats();
+		s_rbPaceOwed = true;
+		s_rbPaceVsync = g_vsyncs;                        // the next read is the same count, the one after it is newer
+		RbPaceAtBatchEnd();
+		CHECK(!s_rbPaceOwed && s_rbSt.paceWaits == 1);
+		RbPaceAtBatchEnd();                              // nothing owed: no wait
+		CHECK(s_rbSt.paceWaits == 1);
+		s_rbSession = true;
+		s_rbRerun = false;
+		s_rbFpsPresents = 0;
+		SkipPresent(0);
+		CHECK(s_rbFpsPresents == 1);
+		s_rbFpsT0 = NowNs() - 1000000000;
+		s_rbFpsFrames = 60;
+		CHECK(RbFpsText().find("live game frames per wall second") != std::string::npos && s_rbFpsFrames == 0);
+	}
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

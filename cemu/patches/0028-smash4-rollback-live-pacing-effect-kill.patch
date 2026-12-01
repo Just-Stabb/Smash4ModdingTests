@@ -1,0 +1,289 @@
+Smash 4 rollback phase 2, after run 21: live passes kept on the emulated 60 Hz, effects the restore takes back killed first;
+applied after 0001-0027 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 21: P32 (every frame) played the whole match with the
+audio and got back to the menus; P31 too. But once rollbacks ran, live frames came every 8.3 ms (P31) / 2.5 ms (P32): 0026
+released the live pass's own vsync / flip wait at each restore and nothing made up for it (the user's display runs at 160 Hz). And
+dust, wind and shield-hit effects still stayed on screen for good. Now:
+- a restore that released a display waiter notes the emulated vsync count (GX2RollbackVsyncCount, GX2_Event.cpp), and the batch's
+  end waits, host-side and at most 50 ms, for the next emulated vsync: the re-run passes run inside the live frame's display wait
+  instead of cutting it (CEMU_SMASH4_RB_KEEP_PACE=0: no wait); live game frames and presents per wall second are logged with each
+  session line;
+- right before a restore, each effect the frames being taken back made (0010's request records) that the manager still holds is
+  killed at once the way the game kills one (0x0334F308(slot, 1, 0, 0): the library's immediate emitter-set kill 0x04A55714; the
+  slots' count, stride and offset read from the manager's kill, the modpack's at +0x4040), so the effect library and the draw side
+  let go of it before the restored manager forgets it; the re-run makes it again (CEMU_SMASH4_RB_FX_KILL_FIRST=0: not killed); the
+  library's system [0x10429074] and where it lives are logged once a session.
+cemu/README.md "Live pacing, effects killed before a restore (0028)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Event.cpp b/src/Cafe/OS/libs/gx2/GX2_Event.cpp
+index df048c4..f4ca110 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Event.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Event.cpp
+@@ -16,6 +16,7 @@ namespace GX2
+ 
+ 	SysAllocator<coreinit::OSThreadQueue> g_vsyncThreadQueue;
+ 	SysAllocator<coreinit::OSThreadQueue> g_flipThreadQueue;
++	static std::atomic<uint64> s_rbVsyncCount{ 0 }; // patch 0028: the emulated vsyncs signalled
+ 
+ 	void GX2SetGPUFence(uint32be* fencePtr, uint32 mask, uint32 compareOp, uint32 compareValue)
+ 	{
+@@ -173,6 +174,7 @@ namespace GX2
+ 		// wake up threads that are waiting for VSYNC or FLIP event
+ 		if (eventType == GX2CallbackEventType::VSYNC)
+ 		{
++			s_rbVsyncCount++; // patch 0028
+ 			__OSLockScheduler();
+ 			g_vsyncThreadQueue->wakeupEntireWaitQueue(false);
+ 			__OSUnlockScheduler();
+@@ -210,12 +212,21 @@ namespace GX2
+ 
+ 	// patch 0026: a rollback's start releases the threads already waiting for a vsync or a flip (a live pass's, entered before the
+ 	// re-run passes began skipping those waits), so the re-run passes don't wait for the display
+-	void GX2RollbackWakeDisplayWaiters()
++	// patch 0028: true when a thread was waiting (the probe then makes up for the display wait at the batch's end)
++	bool GX2RollbackWakeDisplayWaiters()
+ 	{
+ 		__OSLockScheduler();
++		const bool any = !g_vsyncThreadQueue->isEmpty() || !g_flipThreadQueue->isEmpty();
+ 		g_vsyncThreadQueue->wakeupEntireWaitQueue(false);
+ 		g_flipThreadQueue->wakeupEntireWaitQueue(false);
+ 		__OSUnlockScheduler();
++		return any;
++	}
++
++	// patch 0028: the emulated vsyncs signalled so far
++	uint64 GX2RollbackVsyncCount()
++	{
++		return s_rbVsyncCount.load();
+ 	}
+ 
+ 	void GX2WaitForFlip()
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Event.h b/src/Cafe/OS/libs/gx2/GX2_Event.h
+index c75229f..3e02663 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Event.h
++++ b/src/Cafe/OS/libs/gx2/GX2_Event.h
+@@ -9,7 +9,8 @@ namespace GX2
+ 	void GX2WaitForVsync();
+ 	void GX2WaitForFlip();
+ 	bool GX2DrawDone();
+-	void GX2RollbackWakeDisplayWaiters(); // patch 0026
++	bool GX2RollbackWakeDisplayWaiters(); // patch 0026 (0028: true when a thread was waiting)
++	uint64 GX2RollbackVsyncCount();       // patch 0028
+ 
+ 	enum class GX2CallbackEventType
+ 	{
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index fe9d003..e74491c 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3258,6 +3258,8 @@ namespace Smash4Probe
+ 		uint64 exBlockDropped = 0;                    // 0025: left-out heap ranges whose block changed, put back
+ 		uint64 dlBadSkipped = 0, vsyncWoken = 0;      // 0026
+ 		uint64 sndDecRefused = 0, sndUntracked = 0;   // 0027
++		uint64 paceWaits = 0, fxKilledBeforeRestore = 0; // 0028
++		sint64 paceWaitNs = 0;
+ 		sint64 ktLogicNs = 0, ktRenderNs = 0, ktOtherNs = 0; // 0021: host time in a rollback (restore to check) by guest thread kind
+ 		uint64 condWakes = 0, dlBadCalls = 0;         // 0019: parked threads' conds woken after a restore; display lists called that don't start with a packet
+ 		uint64 sndHeld = 0, sndApplied = 0, sndDropped = 0, sndTaken = 0, sndUndone = 0, sndStale = 0; // 0017: sound handles
+@@ -6275,8 +6277,33 @@ namespace Smash4Probe
+ 	// 0018: a re-run pass's draw side doesn't present (GX2SwapScanBuffers: nothing reaches the screen, no flip is asked for) and
+ 	// doesn't wait for a vsync or a flip: run 11 showed the rewound frames on screen ("constantly rolled back slightly") and paced
+ 	// each re-run pass at the display's rate. kind 0 GX2SwapScanBuffers, 1 GX2WaitForVsync, 2 GX2WaitForFlip
++	// 0028: live passes keep the emulated 60 Hz. Run 21: once rollbacks ran, live frames came every 8.3 ms (P31) / 2.5 ms (P32):
++	// 0026 released the live pass's own vsync / flip wait at each restore, and nothing made up for it (the user's display runs at
++	// 160 Hz, so the host's present didn't pace either). Now a restore that released a waiter notes the emulated vsync count, and
++	// the batch's end waits (host-side, at most 50 ms) until the next emulated vsync has come: the re-run passes run inside the
++	// display wait the live frame had anyway. CEMU_SMASH4_RB_KEEP_PACE=0: no wait (0026). Live game frames and presents per wall
++	// second are logged with each session line.
++	static bool s_rbKeepPaceOn = true;
++	static bool s_rbPaceOwed = false;
++	static uint64 s_rbPaceVsync = 0;
++	static uint64 s_rbFpsFrames = 0, s_rbFpsPresents = 0;
++	static sint64 s_rbFpsT0 = 0;
++	static void RbPaceAtBatchEnd()
++	{
++		if (!s_rbPaceOwed)
++			return;
++		s_rbPaceOwed = false;
++		const sint64 t0 = NowNs();
++		while (GX2::GX2RollbackVsyncCount() <= s_rbPaceVsync && NowNs() - t0 < 50'000'000)
++			std::this_thread::sleep_for(std::chrono::microseconds(200));
++		s_rbSt.paceWaits++;
++		s_rbSt.paceWaitNs += NowNs() - t0;
++	}
++
+ 	bool SkipPresent(uint32 kind)
+ 	{
++		if (kind == 0 && s_rbSession && (!s_rbRerun || !s_rbSkipPresentOn))
++			s_rbFpsPresents++;                        // 0028: a present that reaches the screen
+ 		if (!s_rbSkipPresentOn || !s_rbRerun || !RbActive())
+ 			return false;
+ 		if (kind == 0)
+@@ -6605,6 +6632,53 @@ namespace Smash4Probe
+ 		s_rbSt.ktOtherNs += s_rbKt[2];
+ 	}
+ 
++	// ---- 0028: effects the restore takes back are killed first, through the game ----
++	// Dust, wind and shield-hit effects stayed on screen for good since run 15, into the menus. The effect manager ([0x10353CA4])
++	// and the effect heap go back with the snapshot, but what draws an effect (the effect library's system [0x10429074], its emitter
++	// lists and what it registers on the draw side) doesn't all: an effect the first run made after the save point was forgotten by
++	// the restored manager and kept being drawn. Now, right before a restore, every effect the frames being taken back made (their
++	// requests' handles, 0010's records) that is still live in the manager (its slot [mgr + 0x1540 + 0x1C0 x (handle >> 24)] holds
++	// the handle; 0x4040 in the modpack: read from the manager's kill) is killed at once the way the game kills one (0x0334F308(slot, 1, 0, 0): the library's immediate kill of the
++	// emitter set, 0x04A55714), so whatever lives outside the snapshot lets go of it; the restore then puts the manager back, and the
++	// re-run makes those effects again. CEMU_SMASH4_RB_FX_KILL_FIRST=0: not killed.
++	constexpr uint32 RB_FX_KILL_NOW = 0x0334F308, RB_FX_KILL_NOW_WORD = 0x7C0802A6, RB_FX_SYSTEM = 0x10429074;
++	static bool s_rbFxKillFirstOn = true, s_rbFxSystemLogged = false;
++	static void RbFxKillTakenBack(uint64 p0, uint64 K)
++	{
++		if (!s_rbFxKillFirstOn || !s_rbFxRewind || memory_readU32(RB_FX_KILL_NOW) != RB_FX_KILL_NOW_WORD || !PPCInterpreter_getCurrentInstance())
++			return;
++		// the slots' count, stride and offset, read from the manager's own kill (the modpack moves the slots: 0x4040, not 0x1540)
++		const uint32 wCount = memory_readU32(0x032F02AC), wStride = memory_readU32(0x032F02B4), wSlot = memory_readU32(0x032F02BC);
++		if ((wCount & 0xFFFF0000) != 0x28000000 || (wStride & 0xFFFF0000) != 0x1C000000 || (wSlot & 0xFFFF0000) != 0x84030000)
++			return;                                   // cmplwi r0, n / mulli r0, r0, s / lwzu r0, o(r3)
++		const uint32 count = wCount & 0xFFFF, stride = wStride & 0xFFFF, off = wSlot & 0xFFFF;
++		const uint32 mgr = memory_readU32(RB_FX_MGR);
++		if (!mgr || !memory_isAddressRangeAccessible(mgr, off + count * stride))
++			return;
++		if (!s_rbFxSystemLogged)
++		{
++			s_rbFxSystemLogged = true;
++			const uint32 sys = memory_readU32(RB_FX_SYSTEM);
++			Log("[rb] 0028: the effect library's system [0x10429074] = 0x{:08x} ({}, {})", sys, RbName(sys), RbInRegions(sys) ? "in the snapshot" : "outside the snapshot");
++		}
++		for (uint64 k = p0; k <= K; k++)
++		{
++			if (!RbHave(k))
++				continue;
++			for (auto& e : RbRec(k).fx)
++			{
++				const uint32 h = e.handle;
++				if (!h || (h >> 24) >= count)
++					continue;
++				const uint32 slot = mgr + off + (h >> 24) * stride;
++				if (memory_readU32(slot) != h)
++					continue;                         // already gone (or its slot reused)
++				PPCCoreCallback(RB_FX_KILL_NOW, slot, 1u, 0u, 0u);
++				s_rbSt.fxKilledBeforeRestore++;
++			}
++		}
++	}
++
+ 	// ---- 0025: ranges left out inside a heap only while their heap block is the same allocation ----
+ 	// Run 17's heap damage came from a range left out as GPU-written whose heap block was freed and its address reused for a free
+ 	// block's header; 0024 then kept GPU-written heap ranges in the snapshot, and run 18 (P25) showed the effects drawn from them
+@@ -7064,6 +7138,7 @@ namespace Smash4Probe
+ 			return false;
+ 		}
+ 		RbValidateHeapEx();                           // 0025
++		RbFxKillTakenBack(p0, K);                     // 0028: before the restore forgets them
+ 		RbExMerge();
+ 		RbKtBegin();                                  // 0021
+ 		RbGpuDrain();                                 // 0018
+@@ -7072,8 +7147,16 @@ namespace Smash4Probe
+ 		RbWakeParkedConds();                          // 0019
+ 		if (s_rbSkipPresentOn)
+ 		{
+-			GX2::GX2RollbackWakeDisplayWaiters();     // 0026: a live pass's vsync / flip wait, entered before the re-runs skip them
+-			s_rbSt.vsyncWoken++;
++			const uint64 vs = GX2::GX2RollbackVsyncCount();
++			if (GX2::GX2RollbackWakeDisplayWaiters()) // 0026: a live pass's vsync / flip wait, entered before the re-runs skip them
++			{
++				s_rbSt.vsyncWoken++;
++				if (s_rbKeepPaceOn)
++				{
++					s_rbPaceOwed = true;              // 0028: made up for at the batch's end
++					s_rbPaceVsync = vs;
++				}
++			}
+ 		}
+ 		if (!RbHeapsCheck("after a restore") && s_rbHeapBad) // 0023
+ 		{
+@@ -7152,6 +7235,7 @@ namespace Smash4Probe
+ 			RbStopAfterBatch("a heap was damaged after a batch's re-run passes");
+ 		s_rbRerun = false;
+ 		RbSndEndBatch(K);                             // 0018
++		RbPaceAtBatchEnd();                           // 0028
+ 		// effects the previous run made that no re-run request matched (a misprediction's): killed
+ 		uint64 killed = 0;
+ 		if (s_rbKill && s_rbKillOk && !s_rbFxKillList.empty())
+@@ -7327,6 +7411,7 @@ namespace Smash4Probe
+ 		}
+ 		s_rbSt.liveStepNs += stepNs;
+ 		s_rbSt.liveSteps++;
++		s_rbFpsFrames++;                              // 0028
+ 		RbTakeGpuWrites();
+ 		RbTakeGpuCmd();
+ 		if (s_rbHuntAt && k == s_rbHuntAt)
+@@ -7747,6 +7832,24 @@ namespace Smash4Probe
+ 		s_rbKtOtherWaits.clear();
+ 	}
+ 
++	// 0028: live game frames and presents per wall second since the last session line
++	static std::string RbFpsText()
++	{
++		const sint64 now = NowNs();
++		std::string t;
++		if (s_rbFpsT0 && now > s_rbFpsT0)
++		{
++			const double sec = (now - s_rbFpsT0) / 1e9;
++			t = fmt::format("live game frames per wall second {:.2f}, presents per wall second {:.2f} (over {:.1f} s)", s_rbFpsFrames / sec,
++				s_rbFpsPresents / sec, sec);
++		}
++		else
++			t = "live game frames per wall second: from the next line";
++		s_rbFpsT0 = now;
++		s_rbFpsFrames = s_rbFpsPresents = 0;
++		return t;
++	}
++
+ 	static void RbLogStats(const char* when)
+ 	{
+ 		RbLogWaits();                                 // 0022
+@@ -7766,7 +7869,8 @@ namespace Smash4Probe
+ 			"render threads {:.3f}, others {:.3f}; heap checks {}, damage found {} (repaired by a second restore {}); re-run passes' scene renders "
+ 			"skipped {} and the draw side's waits for them {}; GPU-written ranges kept in heap regions {}; left-out heap ranges put back as their "
+ 			"block changed {}; bad display-list calls not made {}; rollbacks that released the display waiters {}; sound: releases on handles left "
+-			"out (untracked) {}, refcount decrements refused (already 0) {}",
++			"out (untracked) {}, refcount decrements refused (already 0) {}; batches that waited for the display slot they used {} ({:.3f} ms avg); "
++			"effects the restores took back killed first {}; {}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+ 			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
+ 			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
+@@ -7778,7 +7882,8 @@ namespace Smash4Probe
+ 			s.gpuDrains, ms(s.gpuDrainNs, s.rollbacks), s.gpuDrainMaxNs / 1e6, s.gpuDrainTimeouts, s.gpuFlushRanges, s.presentsSkipped, s.vsyncSkipped, s.parksAttrib, s.condWakes, s.dlBadCalls,
+ 			s.tdHeld, s.tdReleases, s.tdDeferredFrees, s.tdApplied, s.tdUndone, s.tdDropped, s.tdGuarded, s.dlBlocks, ms(s.ktLogicNs, s.rollbacks),
+ 			ms(s.rerunNs, s.rollbacks), ms(s.ktRenderNs, s.rollbacks), ms(s.ktOtherNs, s.rollbacks), s_rbHeapChecks, s.heapDamage, s.heapRepaired, s.rendersSkipped,
+-			s.drawWaitsSkipped, s.gpuWritesKept, s.exBlockDropped, s.dlBadSkipped, s.vsyncWoken, s.sndUntracked, s.sndDecRefused);
++			s.drawWaitsSkipped, s.gpuWritesKept, s.exBlockDropped, s.dlBadSkipped, s.vsyncWoken, s.sndUntracked, s.sndDecRefused,
++			s.paceWaits, ms(s.paceWaitNs, s.paceWaits), s.fxKilledBeforeRestore, RbFpsText());
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+ 		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
+@@ -7793,6 +7898,7 @@ namespace Smash4Probe
+ 		a.gpuDrainMaxNs = std::max(a.gpuDrainMaxNs, s.gpuDrainMaxNs); a.presentsSkipped += s.presentsSkipped; a.vsyncSkipped += s.vsyncSkipped; a.parksAttrib += s.parksAttrib; a.condWakes += s.condWakes; a.dlBadCalls += s.dlBadCalls;
+ 		a.tdHeld += s.tdHeld; a.tdApplied += s.tdApplied; a.tdUndone += s.tdUndone; a.tdDropped += s.tdDropped; a.tdGuarded += s.tdGuarded; a.tdReleases += s.tdReleases; a.tdDeferredFrees += s.tdDeferredFrees; a.heapDamage += s.heapDamage; a.rendersSkipped += s.rendersSkipped;
+ 		a.gpuWritesKept += s.gpuWritesKept; a.heapRepaired += s.heapRepaired; a.drawWaitsSkipped += s.drawWaitsSkipped; a.exBlockDropped += s.exBlockDropped; a.dlBadSkipped += s.dlBadSkipped; a.vsyncWoken += s.vsyncWoken; a.sndUntracked += s.sndUntracked; a.sndDecRefused += s.sndDecRefused;
++		a.paceWaits += s.paceWaits; a.paceWaitNs += s.paceWaitNs; a.fxKilledBeforeRestore += s.fxKilledBeforeRestore;
+ 		a.dlBlocks += s.dlBlocks; a.ktLogicNs += s.ktLogicNs; a.ktRenderNs += s.ktRenderNs; a.ktOtherNs += s.ktOtherNs;
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
+ 		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;
+@@ -7858,6 +7964,9 @@ namespace Smash4Probe
+ 		s_rbHeapCheckList.clear();
+ 		s_rbStopAfter.clear();                        // 0024
+ 		s_rbExBlock.clear();                          // 0025
++		s_rbPaceOwed = false;                         // 0028
++		s_rbFxSystemLogged = false;
++		s_rbFpsT0 = 0;
+ 		s_rbHeapEverBad = false;
+ 		s_rbHeapBad = nullptr;
+ 		s_rbSndUndo.clear();                          // 0018
+@@ -8113,6 +8222,8 @@ namespace Smash4Probe
+ 		s_rbDrawWaitOn = SettingOn("CEMU_SMASH4_RB_SKIP_DRAW_WAIT"); // 0025: off by default
+ 		s_rbExBlockOn = !Setting("CEMU_SMASH4_RB_EX_BLOCKS") || SettingOn("CEMU_SMASH4_RB_EX_BLOCKS");
+ 		s_rbDlSkipBadOn = !Setting("CEMU_SMASH4_RB_DL_SKIP_BAD") || SettingOn("CEMU_SMASH4_RB_DL_SKIP_BAD"); // 0026
++		s_rbKeepPaceOn = !Setting("CEMU_SMASH4_RB_KEEP_PACE") || SettingOn("CEMU_SMASH4_RB_KEEP_PACE"); // 0028
++		s_rbFxKillFirstOn = !Setting("CEMU_SMASH4_RB_FX_KILL_FIRST") || SettingOn("CEMU_SMASH4_RB_FX_KILL_FIRST");
+ 		s_rbTraceAt = 0;                              // 0014: the live step only on request
+ 		if (ParseEnv("CEMU_SMASH4_RB_TRACE_AT", v))
+ 			s_rbTraceAt = v;

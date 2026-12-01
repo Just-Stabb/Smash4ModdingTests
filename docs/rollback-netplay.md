@@ -2166,6 +2166,26 @@ Details: `cemu/README.md`, "Untracked sound handles (0027)".
 - **Built** with MSVC on Actions: run 46738338533 (commit bda6afd; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 21** (`docs/rollback-phase2.md`): P31 (every 4th frame) and P32 (every frame).
 
+### Phase 2 results: run 21, P31 and P32 (2026-12-01)
+
+The 0027 build (Actions run 46738338533).
+- **The sound and the menus held**: P32 (every frame) 3557 rollbacks, no G mismatch, no watchdog, the audio the whole match and
+  back to the menus; P31 (every 4th frame) 891 rollbacks to the end. A rollback 7.4 ms (P31) / 6.5 ms (P32).
+- **The game ran too fast once rollbacks ran**: the probe's per-pass times went from 16.67 ms to 8.33 (P31) and 2.3 - 2.7 ms (P32)
+  from the first rollbacks to the battle's end, then back to 16.68: 0026 released the live pass's own display wait at every
+  restore, with nothing to make up for it; the user's display runs at 160 Hz.
+- Dust, wind and shield-hit effects still stayed on screen.
+
+### Phase 2, after run 21: live pacing, effects killed before a restore (patch 0028, 2026-12-01)
+
+Details: `cemu/README.md`, "Live pacing, effects killed before a restore (0028)".
+- **Live frames stay at the emulated 60 Hz**: a batch whose restore released a display waiter waits at its end for the next
+  emulated vsync, so the re-runs use the live frame's display wait instead of cutting it. The session line gives live game frames
+  and presents per wall second.
+- **The effects a restore takes back are killed first, through the game** (the effect library's immediate emitter-set kill), so
+  the effect library and the draw side, which the snapshot doesn't cover, let go of them; the re-run makes them again.
+- **Run 22** (`docs/rollback-phase2.md`): P33 (every 4th frame) and P34 (every frame).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
