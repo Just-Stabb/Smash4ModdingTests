@@ -2163,6 +2163,7 @@ Details: `cemu/README.md`, "Untracked sound handles (0027)".
 - **No refcount below 0** from a held or undone decrement.
 - The menu hang should go with it (the spinning audio thread starved the logic thread).
 - Not done: the effects that stay.
+- **Built** with MSVC on Actions: run 46738338533 (commit bda6afd; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 21** (`docs/rollback-phase2.md`): P31 (every 4th frame) and P32 (every frame).
 
 ## Risks (known now)

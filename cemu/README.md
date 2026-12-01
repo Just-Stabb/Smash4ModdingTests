@@ -1230,7 +1230,8 @@ Checked here: 0001 - 0027 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 239 of 239 sites (0027's: the sound
 thread's voice-list walk) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0027: a handle
 outside the regions or in a left-out range untracked, its release the game's own; a refcount at 0 not decremented) passes, also
-with AddressSanitizer and UBSan. Not built yet.
+with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46738338533 (commit bda6afd; every step passed; no
+warning in `Smash4Probe.cpp`). Not run yet: run 21 (`docs/rollback-phase2.md`, P31 / P32).
 
 ## Updating the base
 
