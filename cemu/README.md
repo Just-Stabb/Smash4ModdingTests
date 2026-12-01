@@ -1313,7 +1313,8 @@ match with no G mismatch, but P36 presented 0.46 frames a wall second with 55 li
 Checked here: 0001 - 0030 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 249 of 249 sites (0030's: the kick and
 its call) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0030: a live kick's render drawn
-and presented while a batch runs, a re-run kick's skipped) passes, also with AddressSanitizer and UBSan. Not built yet.
+and presented while a batch runs, a re-run kick's skipped) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions:
+run 46755588354 (commit 89b23d1; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 24 (`docs/rollback-phase2.md`).
 
 ## Updating the base
 

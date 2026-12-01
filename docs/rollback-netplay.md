@@ -2222,6 +2222,7 @@ Details: `cemu/README.md`, "Presents follow the kicking pass (0030)".
 - **ES lines** log the effect library's system and the manager's live slots, for the effects that stay.
 - Not done: the effects. The effect library's system is in the snapshot, the kills fire, and the effects stay: what keeps drawing
   them is outside the snapshot (the rendering area, NU's draw lists) and isn't found yet.
+- **Built** with MSVC on Actions: run 46755588354 (commit 89b23d1; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 24** (`docs/rollback-phase2.md`): P39 (every 4th frame), P40 (every frame), and P41 (every frame with every pass drawn and
   presented) if P40 still shows almost nothing.
 
