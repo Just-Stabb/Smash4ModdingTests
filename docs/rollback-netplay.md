@@ -2056,6 +2056,7 @@ Details: `cemu/README.md`, "Scene renders skipped, heaps checked (0023)".
   frame and the step where its lists first went wrong (and rollbacks stop there instead of the game freezing later).
 - Not done: the freeze's cause itself (what breaks the heap), the sounds' quick repeats (not new starts: something else the re-run
   passes send to the sound system), the effects that stay, the display-list errors.
+- **Built** with MSVC on Actions: run 46712819705 (commit fea778a; every step passed).
 - **Run 17** (`docs/rollback-phase2.md`): P23 (every 4th frame) and P24 (every frame).
 
 ## Risks (known now)

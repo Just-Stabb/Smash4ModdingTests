@@ -1108,7 +1108,8 @@ Checked here: 0001 - 0023 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 234 of 234 sites (0023's: the scene
 render's draw and events, the draw side's wait, run 16's freeze site) in the vanilla executable and `exe_v46z_gkb21_cem16`;
 `cemu/tests/rollback_store_test.cpp` (0023: a whole heap passes; a held spinlock, a broken back link and a cycle are damage; the scene
-render skipped only in re-runs) passes, also with AddressSanitizer and UBSan. Not built yet.
+render skipped only in re-runs) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run
+46712819705 (commit fea778a; every step passed).
 
 ## Updating the base
 
