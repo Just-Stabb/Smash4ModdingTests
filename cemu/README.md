@@ -813,7 +813,8 @@ Checked here: 0001 - 0015 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 159 of 159 sites (0015's: the
 clock's writer and the `+0x314` setter) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp`
 (0015: the store and taint decoders; a fake traced pass whose clock write is followed back to an outside load) passes, also with
-AddressSanitizer and UBSan. Not run yet: run 9 (`docs/rollback-phase2.md`, P13).
+AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46607394616 (commit 10afd46; every step passed; no warning in
+`Smash4Probe.cpp`). Not run yet: run 9 (`docs/rollback-phase2.md`, P13).
 
 ## Updating the base
 

@@ -1763,6 +1763,7 @@ Details: `cemu/README.md`, "The clock's source and the whole batch traced (0015)
 - Checked here: 0001-0015 apply at `29f2f1f`; syntax checks; `check_gameplay_sites.py` 159/159 in both executables (0015's: the
   clock's writer and the `+0x314` setter); `rollback_store_test.cpp` (the store and taint decoders; a fake pass whose clock write is
   followed back to an outside load) also under ASan / UBSan; `rollback_report_test.py` 19 tests.
+- **Built** with MSVC on Actions: run 46607394616 (commit 10afd46; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 9** (`docs/rollback-phase2.md`): P13, the same session on this build.
 
 ## Risks (known now)
