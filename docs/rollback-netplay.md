@@ -1454,6 +1454,7 @@ Details: `cemu/README.md`, "Parking and the watchdog (0009)".
   flushed every frame once rollbacks start.
 - Checked here: 0001-0009 apply; syntax checks; `check_gameplay_sites.py` 133/133 in both executables; `rollback_store_test.cpp`
   with a fake render thread for the park and the watchdog; `rollback_report_test.py` 13 tests.
+- **Built** with MSVC on Actions: run 46580093412 (commit 28c7d2d; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 3** (`docs/rollback-phase2.md`): P7, the same session as P6 on this build. If it hangs again, the watchdog's lines are the
   data for the next fix.
 - **Unproven:** that parked means idle (a thread waiting on the GPU or on Cemu's own object counts as parked by default); that

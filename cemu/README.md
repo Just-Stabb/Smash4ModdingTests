@@ -607,7 +607,8 @@ Checked here: 0001 - 0009 apply at `29f2f1f` with the workflow's loop (the resul
 check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 133 of 133 sites (0009's: the render
 thread's loop) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0009: a fake render
 thread ready, waiting on an event, waiting for a mutex; rollbacks refused from an unparked save point and allowed between parked
-ones; the watchdog's dump over it) passes.
+ones; the watchdog's dump over it) passes. **Built** with MSVC on Actions: run 46580093412 (commit 28c7d2d; every step passed; no
+warning in `Smash4Probe.cpp`). Not run yet: run 3 (`docs/rollback-phase2.md`, P7).
 
 ## Updating the base
 
