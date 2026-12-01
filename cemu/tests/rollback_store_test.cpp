@@ -9,13 +9,13 @@
 // traced step's load decoder and address kinds; 0014: the recompiler kept out of a traced pass; 0015: the clock write's value
 // followed back through the loads and stores of the pass (taint), the store decoder; 0016: display lists scoped to the battle and
 // to their used size; 0017: sound handle references across restores; 0018: sound starts kept / made again / dropped across a
-// batch, the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
+// batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0021 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0022 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -825,29 +825,32 @@ static void TestSoundStarts()
 		memory_writeU32(o + 0x18, memory_readU32(o + 0x18) + 1);
 		memory_writeU32(hd, o);
 	};
-	// first run, frame 20: a start with a handle (voice obj), one without
+	// first run, frame 20's step (key 40): a start with a handle (voice obj), one without
 	RbSndOnSave(20);
 	s_frame = 20;
 	s_rbRerun = false;
-	s_rbSndIndex = 0;
+	RbSndSetKey(40);
 	start(hd, desc);
 	CHECK(cpu.instructionPointer == RB_SND_CREATOR[0] && cpu.spr.LR == RB_SND_CREATE_SITE[0] + 4);
 	attach(obj2, 0x02005000);                            // another caller's attach: not this start's voice
-	CHECK(s_rbSndFrames[20][0].obj == 0 && s_rbSndTaken.size() == 1);
+	CHECK(s_rbSndFrames[40][0].obj == 0 && s_rbSndTaken.size() == 1);
 	s_rbSndTaken.clear();                                // (its reference isn't what this test follows)
 	memory_writeU32(obj2 + 0x18, 1);
 	attach(obj);
 	start(0, desc);
 	CHECK(cpu.instructionPointer == RB_SND_CREATOR[0]);
-	CHECK(s_rbSndFrames[20].size() == 2 && s_rbSndFrames[20][0].obj == obj && s_rbSndFrames[20][1].obj == 0 && s_rbSt.sndStarts == 2);
+	CHECK(s_rbSndFrames[40].size() == 2 && s_rbSndFrames[40][0].obj == obj && s_rbSndFrames[40][1].obj == 0 && s_rbSt.sndStarts == 2);
 	CHECK(memory_readU32(obj + 0x18) == 2);
-	// back to 20: the attach's reference waits
+	RbSndSetKey(41);                                     // the step returns
+	// back to save point 20 (after step 19): the attach's reference waits
 	RbSndOnRestore(20);
+	s_rbRerun = true;
+	RbSndRestoreKey(20);
+	CHECK(s_rbSndKey == 39);
 	memory_writeU32(hd, 0);                              // the restored handle
 	CHECK(s_rbSndUndo.size() == 1 && memory_readU32(obj + 0x18) == 2 && s_rbSt.sndUndone == 0);
 	// the re-run asks for both again: the maker isn't called, the voice comes back
-	s_rbRerun = true;
-	s_rbSndIndex = 0;
+	RbSndSetKey(40);                                     // frame 20's scene-step hook
 	start(hd, desc);
 	CHECK(cpu.instructionPointer == RB_SND_CREATE_SITE[0] + 4 && cpu.gpr[3] == 0 && memory_readU32(out) == obj && s_rbSt.sndReused == 1);
 	CHECK(s_rbSndUndo.empty() && memory_readU32(obj + 0x18) == 1);
@@ -855,33 +858,67 @@ static void TestSoundStarts()
 	CHECK(memory_readU32(obj + 0x18) == 2 && memory_readU32(hd) == obj);
 	start(0, desc);
 	CHECK(cpu.instructionPointer == RB_SND_CREATE_SITE[0] + 4 && s_rbSt.sndReusedFree == 1);
-	RbSndEndRerunFrame(20);
+	RbSndSetKey(41);                                     // its step returns: the re-run's list replaces the first run's
 	RbSndEndBatch(20);
 	CHECK(memory_readU32(obj + 0x18) == 2 && s_rbSt.sndUndone == 0);
-	CHECK(s_rbSndFrames[20].size() == 2 && s_rbSndFrames[20][0].obj == obj && !s_rbSndFrames[20][0].matched);
+	CHECK(s_rbSndFrames[40].size() == 2 && s_rbSndFrames[40][0].obj == obj && !s_rbSndFrames[40][0].matched);
 	// frame 21: a start with voice obj2; the re-run asks for another sound: obj2's reference goes at the batch's end
 	RbSndOnSave(21);
 	s_frame = 21;
 	s_rbRerun = false;
-	s_rbSndIndex = 0;
+	RbSndSetKey(42);
 	start(hd, desc);
 	attach(obj2);
 	CHECK(memory_readU32(obj2 + 0x18) == 2);
+	RbSndSetKey(43);
 	RbSndOnRestore(21);
 	s_rbRerun = true;
-	s_rbSndIndex = 0;
+	RbSndRestoreKey(21);
+	RbSndSetKey(42);
 	memory_writeU32(desc + 4, 1);                        // a different sound
 	start(hd, desc);
 	CHECK(cpu.instructionPointer == RB_SND_CREATOR[0] && s_rbSt.sndStartedAgain == 1);
 	attach(obj);                                         // its new voice (obj stands in)
-	RbSndEndRerunFrame(21);
+	RbSndSetKey(43);
 	RbSndEndBatch(21);
-	CHECK(memory_readU32(obj2 + 0x18) == 1 && s_rbSt.sndUndone == 1 && s_rbSndFrames[21][0].obj == obj);
-	// outside the step nothing is recorded
+	CHECK(memory_readU32(obj2 + 0x18) == 1 && s_rbSt.sndUndone == 1 && s_rbSndFrames[42][0].obj == obj);
+	// 0022: starts after the step (the draw side of the next pass) are recorded too, under 2F + 1
+	s_rbRerun = false;
 	s_rbInStepNow = false;
-	const uint64 n = s_rbSt.sndStarts + s_rbSt.sndStartedAgain;
 	start(hd, desc);
-	CHECK(cpu.instructionPointer == RB_SND_CREATOR[0] && s_rbSt.sndStarts + s_rbSt.sndStartedAgain == n);
+	CHECK(s_rbSndFrames[43].size() == 1);
+	// 0022: a start whose voice comes back in r3 (0x03674014's, the handle in r30)
+	const uint32 obj3 = 0x22000200;
+	memory_writeU32(obj3 + 0x18, 1);
+	memory_writeU32(obj3 + 0x2C, vt);
+	RbSndOnSave(22);
+	s_frame = 22;
+	RbSndSetKey(44);
+	auto start8 = [&](uint32 handle) {
+		cpu.gpr[3] = player;
+		cpu.gpr[4] = handle;
+		cpu.gpr[30] = handle;
+		cpu.spr.LR = 0;
+		HLE_RbSndCreate<8>(&cpu);
+	};
+	start8(hd);
+	CHECK(cpu.instructionPointer == RB_SND_SITES[8].maker && cpu.spr.LR == RB_SND_SITES[8].site + 4);
+	attach(obj3, RB_SND_SITES[8].attachRet);
+	start8(0);
+	CHECK(s_rbSndFrames[44].size() == 2 && s_rbSndFrames[44][0].obj == obj3);
+	RbSndSetKey(45);
+	RbSndOnRestore(22);
+	s_rbRerun = true;
+	RbSndRestoreKey(22);
+	RbSndSetKey(44);
+	start8(hd);
+	CHECK(cpu.instructionPointer == RB_SND_SITES[8].site + 4 && cpu.gpr[3] == obj3);
+	attach(obj3, RB_SND_SITES[8].attachRet);
+	start8(0);
+	CHECK(cpu.instructionPointer == RB_SND_SITES[8].site + 4 && cpu.gpr[3] == 1); // no handle: any non-zero
+	RbSndSetKey(45);
+	RbSndEndBatch(22);
+	CHECK(memory_readU32(obj3 + 0x18) == 2);
 	RbSndFlush();
 	CHECK(s_rbSndFrames.empty() && s_rbSndUndo.empty());
 	s_rbRerun = false;
@@ -1038,8 +1075,16 @@ static void TestTeardown()
 	HLE_RbTdRelease<4>(&cpu);
 	CHECK(RB_TDV_SITE[4] == 0x0341F174 && cpu.instructionPointer == RB_TDV_SITE[4] + 4 && s_rbTdHeld.size() == 1);
 	CHECK(s_rbTdHeld[0].fn == 0x02005550 && s_rbTdHeld[0].site == 0x0341F174 && s_rbTdHeld[0].tag == 20 && s_rbSt.tdReleases == 1);
+	// 0022: the effect library's deferred free (r3 the allocator, r4 the pointer) held the same way
+	cpu.gpr[3] = 0x10600000;
+	cpu.gpr[4] = 0x47E10000;
+	cpu.spr.CTR = 0x02005660;
+	HLE_RbTdRelease<15>(&cpu);
+	CHECK(RB_TDV_SITE[15] == RB_TD_DEFER_SITE && cpu.instructionPointer == RB_TD_DEFER_SITE + 4 && s_rbTdHeld.size() == 2);
+	CHECK(s_rbTdHeld[1].obj == 0x10600000 && s_rbTdHeld[1].flags == 0x47E10000 && s_rbTdHeld[1].fn == 0x02005660 && s_rbSt.tdDeferredFrees == 1);
 	RbTdOnRestore(20);
 	CHECK(s_rbTdHeld.empty());
+	cpu.spr.CTR = 0x02005550;
 	cpu.gpr[3] = 0;                                      // no object: the game's code (its own null check comes before the call anyway)
 	HLE_RbTdRelease<4>(&cpu);
 	CHECK(cpu.instructionPointer == 0x02005550 && cpu.spr.LR == RB_TDV_SITE[4] + 4);
@@ -1058,6 +1103,24 @@ static void TestTeardown()
 	RbKtLoad(0x20100000);
 	RbKtEnd();
 	CHECK(s_rbSt.ktLogicNs >= 0 && s_rbSt.ktOtherNs >= 0 && !s_rbKtOn && s_rbKtKind.count(0x20110000) == 1 && s_rbKtKind[0x20110000] == 2);
+	// 0022: a wait of the logic thread's between being taken off and put back is summed by its object and lr
+	{
+		memset(memory_base + 0x20100000, 0, sizeof(OSThread_t));
+		auto* lt = (OSThread_t*)(memory_base + 0x20100000);
+		memory_writeU32(0x20300000, 0x65566E54);         // 'eVnT'
+		lt->state = OSThread_t::THREAD_STATE::STATE_WAITING;
+		lt->currentWaitQueue = (coreinit::OSThreadQueueInternal*)(memory_base + 0x20300000 + 0xC);
+		s_logicThread = 0x20100000;
+		s_rbKtWaits.clear();
+		RbKtBegin();
+		RbKtStore(0x20100000);
+		RbKtLoad(0x20100000);
+		RbKtEnd();
+		CHECK(s_rbKtWaits.size() == 1 && s_rbKtWaits.begin()->first.first == 0x20300000 && s_rbKtWaits.begin()->second.second == 1);
+		RbLogWaits();
+		CHECK(s_rbKtWaits.empty());
+		memset(memory_base + 0x20100000, 0, sizeof(OSThread_t));
+	}
 	s_logicThread = 0;
 }
 

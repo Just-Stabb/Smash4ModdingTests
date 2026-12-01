@@ -1,0 +1,498 @@
+Smash 4 rollback phase 2, after run 15: the effect library's deferred frees held and its lists in the snapshot, sound de-dup on all
+nine start paths, the logic thread's waits during rollbacks; applied after 0001-0021 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+Run 15 (P19, a rollback every 4th frame) ran 570 rollbacks with no G mismatch past frame 966, then froze at frame 2528: the logic
+thread, running, inside a free called from the effect library's deferred-free flush (0x04A58C8C, lr 0x04A58D08). Sounds sometimes
+repeated: 0018's two start paths made no start at all in a battle (the fighters' go through seven others). Now:
+- the deferred frees (allocator [0x1045581C] slot +0x1C at 0x04A58D04) are held like 0021's releases: dropped by a restore before
+  them, made once out of reach; the three deferred-free lists ([0x10CD00E8 + 4i], [0x10455820] pointers each; their counts and index
+  are in .data) are added to the snapshot when outside its regions (logged either way);
+- the sound de-dup covers all nine start paths (RB_SND_SITES: the maker's call, where the voice goes, the handle's register, the
+  attach's return); starts are recorded on the logic thread under 2F in frame F's step and 2F + 1 after it (the draw side of the
+  next pass), a restore to p0 resuming at 2(p0 - 1) + 1;
+- while a rollback runs, the logic thread's waits (from being taken off the CPU waiting to being put back) are summed by wait object
+  and lr and the longest six logged with each session line.
+cemu/README.md "Deferred frees, all sound starts, waits (0022)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 6c61656..f2b5bfd 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3250,6 +3250,7 @@ namespace Smash4Probe
+ 		uint64 tdHeld = 0, tdApplied = 0, tdUndone = 0, tdDropped = 0, tdGuarded = 0; // 0020: model render data teardowns
+ 		uint64 tdReleases = 0;                        // 0021: of those held, model destructors' releases through a vtable
+ 		uint64 dlBlocks = 0;                          // 0021: heap blocks left out for the display lists in them
++		uint64 tdDeferredFrees = 0;                   // 0022: of those held, the effect library's deferred frees
+ 		sint64 ktLogicNs = 0, ktRenderNs = 0, ktOtherNs = 0; // 0021: host time in a rollback (restore to check) by guest thread kind
+ 		uint64 condWakes = 0, dlBadCalls = 0;         // 0019: parked threads' conds woken after a restore; display lists called that don't start with a packet
+ 		uint64 sndHeld = 0, sndApplied = 0, sndDropped = 0, sndTaken = 0, sndUndone = 0, sndStale = 0; // 0017: sound handles
+@@ -3885,6 +3886,22 @@ namespace Smash4Probe
+ 			else
+ 				Log("[rb] the animation heap wasn't found ([0x1042428C] 0x{:08x}): models' motion state isn't rewound", memory_readU32(0x1042428C));
+ 		}
++		// 0022: the effect library's three deferred-free lists ([0x10CD00E8 + 4i], [0x10455820] pointers each; their counts and the
++		// frame index are in .data): in the snapshot with them, so a restore can't leave entries past a rewound count
++		{
++			const uint32 cap = memory_readU32(0x10455820);
++			for (uint32 i = 0; i < 3; i++)
++			{
++				const uint32 buf = memory_readU32(0x10CD00E8 + 4 * i);
++				if (!buf || !cap || cap > 0x100000)
++					continue;
++				const bool in = RbInRegions(buf) && RbInRegions(buf + cap * 4 - 1);
++				Log("[rb] the effect library's deferred-free list {} at 0x{:08x}+0x{:x}: {}", i, buf, cap * 4, in ? fmt::format("in region {}", RbRegionName(buf))
++					: std::string("outside the regions: added"));
++				if (!in)
++					RbAddRegion(fmt::format("defer{}", i).c_str(), buf, buf + cap * 4, "the effect library's deferred-free list (0022)");
++			}
++		}
+ 		// 0018: the rendering area
+ 		if (s_rbRenderOn)
+ 			RbAddRegion("render", RB_RENDER_START, RB_RENDER_END, "the rendering area (render objects the draw side makes and tears down; no heap seen made)");
+@@ -5782,8 +5799,30 @@ namespace Smash4Probe
+ 	};
+ 	static std::vector<RbSndOp> s_rbSndHeld;       // releases whose decrement is held back
+ 	static std::vector<RbSndOp> s_rbSndTaken;      // references taken (attach) since the oldest reachable save point
+-	constexpr uint32 RB_SND_CREATE_SITE[2] = { 0x03673934, 0x03673A54 }; // in the starts 0x03673854 / 0x03673974
+-	constexpr uint32 RB_SND_CREATE_WORD[2] = { 0x48002FBD, 0x4800354D };   // bl 0x036768F0 / bl 0x03676FA0
++	// 0022: the SoundModule has nine start paths (run 15: the two 0018 hooked made no start in a battle; the fighters' sounds go
++	// through the seven others, called through function pointers), each "release the handle, make a voice, attach the handle":
++	// the voice maker's call site, the maker, the register the voice goes through (an out pointer, or -1: returned in r3), the
++	// handle's register, and the attach's return address. r4 is the sound's description in the first five (its first 0x20 bytes go
++	// into the start's hash), the handle in the last two
++	struct RbSndSite
++	{
++		uint32 site, word, maker;
++		int out, handle;
++		uint32 attachRet;
++	};
++	constexpr RbSndSite RB_SND_SITES[] = {
++		{ 0x03673934, 0x48002FBD, 0x036768F0, 5, 28, 0x03673954 },   // start 0x03673854 (called at 0x033F191C)
++		{ 0x03673A54, 0x4800354D, 0x03676FA0, 5, 28, 0x03673A74 },   // start 0x03673974 (0x033F1948)
++		{ 0x03673B80, 0x48003659, 0x036771D8, 7, 28, 0x03673BA0 },   // start 0x03673A98
++		{ 0x03673C68, 0x48003B75, 0x036777DC, 5, 31, 0x03673C88 },   // start 0x03673BC4
++		{ 0x03673D4C, 0x48003C71, 0x036779BC, 5, 31, 0x03673D6C },   // start 0x03673CA8
++		{ 0x03673E80, 0x48003DA5, 0x03677C24, 3, 31, 0x03673E98 },   // start 0x03673E0C (a handle required)
++		{ 0x03673F20, 0x48004C95, 0x03678BB4, -1, 31, 0x03673F30 },  // start 0x03673EB0 (a handle required; the voice returned)
++		{ 0x03673FBC, 0x48003B31, 0x03677AEC, -1, 30, 0x03673FDC },  // start 0x03673F48 (the voice returned)
++		{ 0x03674088, 0x480045B9, 0x03678640, -1, 30, 0x036740A8 },  // start 0x03674014 (the voice returned)
++	};
++	constexpr size_t RB_SND_NSITES = sizeof(RB_SND_SITES) / sizeof(RB_SND_SITES[0]);
++	constexpr uint32 RB_SND_CREATE_SITE[2] = { 0x03673934, 0x03673A54 }; // 0018's two (the tests use them)
+ 	constexpr uint32 RB_SND_CREATOR[2] = { 0x036768F0, 0x03676FA0 };
+ 	struct RbSndStart
+ 	{
+@@ -5792,6 +5831,7 @@ namespace Smash4Probe
+ 		bool matched = false;
+ 	};
+ 	static uint32 s_rbSndIndex = 0;                // starts in this frame (this run)
++	static uint64 s_rbSndKey = 0;                  // 0022: 2 x frame in its step, 2 x frame + 1 after it (the draw side of the next pass)
+ 	static sint32 s_rbSndPendingStart = -1;        // the start whose attach is awaited: its index in the frame's list
+ 	static bool s_rbSndPendingRerun = false;
+ 	static std::vector<RbSndStart> s_rbSndNew;     // a re-run frame's starts
+@@ -5815,7 +5855,7 @@ namespace Smash4Probe
+ 	static void RbSndOnSave(uint64 k)
+ 	{
+ 		s_rbSndTag = k;
+-		while (!s_rbSndFrames.empty() && s_rbSndFrames.begin()->first + s_rbRingSize + 2 < k) // 0018: starts no rollback reaches
++		while (!s_rbSndFrames.empty() && s_rbSndFrames.begin()->first / 2 + s_rbRingSize + 2 < k) // 0018: starts no rollback reaches
+ 			s_rbSndFrames.erase(s_rbSndFrames.begin());
+ 		const uint64 keep = s_rbRingSize + 1;
+ 		if (k <= keep)
+@@ -5908,14 +5948,15 @@ namespace Smash4Probe
+ 	}
+ 
+ 	static void RbSndStartAttached(uint32 obj);
++	static bool RbSndIsStartAttach(uint32 lr);
+ 	static void HLE_RbSndAttach(PPCInterpreter_t* h)
+ 	{
+ 		if (RbSndActive() && CurThreadDet() == s_logicThread && memory_readU32(h->gpr[3] + 8) == RB_SND_MAGIC && h->gpr[4])
+ 		{
+ 			s_rbSndTaken.push_back({ s_rbSndTag, h->gpr[4] });
+ 			s_rbSt.sndTaken++;
+-			if (h->spr.LR == RB_SND_CREATE_SITE[0] + 0x20 || h->spr.LR == RB_SND_CREATE_SITE[1] + 0x20)
+-				RbSndStartAttached(h->gpr[4]);       // 0018: a start's own attach (bl at 0x03673950 / 0x03673A70)
++			if (RbSndIsStartAttach(h->spr.LR))
++				RbSndStartAttached(h->gpr[4]);       // 0018 / 0022: a start's own attach
+ 		}
+ 		RunDisplaced(h, RB_SND_ATTACH, RB_SND_MFLR);
+ 	}
+@@ -5969,28 +6010,58 @@ namespace Smash4Probe
+ 	// - the batch's end drops the pending references nothing took back (the voices the corrected timeline doesn't ask for).
+ 	static uint64 RbSndHash(uint32 which, const PPCInterpreter_t* h)
+ 	{
++		const RbSndSite& c = RB_SND_SITES[which];
+ 		uint64 x = Mix64(0x534E4453ull + which);  // "SNDS"
+-		x = Mix64(x ^ h->gpr[3]);
+-		x = Mix64(x ^ h->gpr[4]);
+-		if (h->gpr[4] >= 0x10000000 && h->gpr[4] < 0x50000000 - 0x20 && memory_isAddressRangeAccessible(h->gpr[4], 0x20))
++		for (int r = 3; r <= 6; r++)
++			if (r != c.out)
++				x = Mix64(x ^ h->gpr[r]);
++		if (which <= 4 && h->gpr[4] >= 0x10000000 && h->gpr[4] < 0x50000000 - 0x20 && memory_isAddressRangeAccessible(h->gpr[4], 0x20))
+ 			x = Mix64(x ^ HashBytes(memory_base + h->gpr[4], 0x20, 4));
+-		return Mix64(x ^ (h->gpr[28] ? 1 : 0));   // r28: the handle (0: a start nothing keeps a handle to)
++		return Mix64(x ^ (h->gpr[c.handle] ? 1 : 0)); // the handle (0: a start nothing keeps a handle to)
+ 	}
+ 
+-	// at the start's call of the voice maker (bl 0x036768F0 / bl 0x03676FA0): r3 player, r4 the sound's description, r5 where the
+-	// voice goes, r28 the handle (already released by the start), the attach follows when the maker returns 0
++	// 0022: the key the starts are recorded under changes at the scene-step hook (2F) and at the step's return (2F + 1); in a re-run
++	// the list made under the old key replaces the previous run's
++	static void RbSndSetKey(uint64 key)
++	{
++		if (key == s_rbSndKey)
++			return;
++		if (s_rbRerun)
++		{
++			auto& v = s_rbSndFrames[s_rbSndKey];
++			v.swap(s_rbSndNew);
++			for (auto& e : v)
++				e.matched = false;
++		}
++		s_rbSndNew.clear();
++		s_rbSndKey = key;
++		s_rbSndIndex = 0;
++		s_rbSndPendingStart = -1;
++	}
++
++	// a restore to save point p0 (after step p0 - 1): the re-run starts with what comes after that step
++	static void RbSndRestoreKey(uint64 p0)
++	{
++		s_rbSndNew.clear();
++		s_rbSndKey = 2 * (p0 - 1) + 1;
++		s_rbSndIndex = 0;
++		s_rbSndPendingStart = -1;
++	}
++
++	// at a start's call of its voice maker (RB_SND_SITES): the handle already released by the start; the attach follows on success
+ 	template<int W>
+ 	static void HLE_RbSndCreate(PPCInterpreter_t* h)
+ 	{
+-		const uint32 site = RB_SND_CREATE_SITE[W];
+-		if (RbSndActive() && s_rbSndStartHooked && s_rbInStepNow && CurThreadDet() == s_logicThread)
++		const RbSndSite& c = RB_SND_SITES[W];
++		const uint32 site = c.site;
++		if (RbSndActive() && s_rbSndStartHooked && CurThreadDet() == s_logicThread)
+ 		{
+ 			const uint64 x = RbSndHash(W, h);
+ 			const uint32 k = s_rbSndIndex++;
+-			const uint32 hd = h->gpr[28];
++			const uint32 hd = h->gpr[c.handle];
+ 			if (s_rbRerun)
+ 			{
+-				auto it = s_rbSndFrames.find(s_frame);
++				auto it = s_rbSndFrames.find(s_rbSndKey);
+ 				RbSndStart* rec = (it != s_rbSndFrames.end() && k < it->second.size()) ? &it->second[k] : nullptr;
+ 				if (rec && rec->hash == x && !rec->matched)
+ 				{
+@@ -6015,8 +6086,13 @@ namespace Smash4Probe
+ 					{
+ 						rec->matched = true;
+ 						s_rbSndNew.push_back({ x, hd ? rec->obj : 0, false });
+-						memory_writeU32(h->gpr[5], hd ? rec->obj : 0);
+-						h->gpr[3] = 0;
++						if (c.out >= 0)
++						{
++							memory_writeU32(h->gpr[c.out], hd ? rec->obj : 0);
++							h->gpr[3] = 0;                // success
++						}
++						else
++							h->gpr[3] = hd ? rec->obj : 1; // the voice (without a handle any non-zero: the caller only tests it)
+ 						h->instructionPointer = site + 4; // the maker isn't called
+ 						return;
+ 					}
+@@ -6028,9 +6104,9 @@ namespace Smash4Probe
+ 			}
+ 			else
+ 			{
+-				auto& v = s_rbSndFrames[s_frame];
++				auto& v = s_rbSndFrames[s_rbSndKey];
+ 				if (k == 0)
+-					v.clear();                            // a frame number seen before (an earlier battle)
++					v.clear();                            // a key seen before (an earlier battle)
+ 				v.push_back({ x, 0, false });
+ 				s_rbSndPendingStart = hd ? (sint32)v.size() - 1 : -1;
+ 				s_rbSndPendingRerun = false;
+@@ -6038,7 +6114,21 @@ namespace Smash4Probe
+ 			}
+ 		}
+ 		h->spr.LR = site + 4;                         // the displaced bl
+-		h->instructionPointer = RB_SND_CREATOR[W];
++		h->instructionPointer = c.maker;
++	}
++
++	template<size_t... I>
++	static void RbSndRegister(std::index_sequence<I...>)
++	{
++		(osLib_addFunction("smash4probe", fmt::format("rbSndCreate{}", I).c_str(), HLE_RbSndCreate<(int)I>), ...);
++	}
++
++	static bool RbSndIsStartAttach(uint32 lr)
++	{
++		for (auto& c : RB_SND_SITES)
++			if (lr == c.attachRet)
++				return true;
++		return false;
+ 	}
+ 
+ 	// the attach after a recorded start: the voice it made
+@@ -6055,23 +6145,12 @@ namespace Smash4Probe
+ 		}
+ 		else
+ 		{
+-			auto& v = s_rbSndFrames[s_frame];
++			auto& v = s_rbSndFrames[s_rbSndKey];
+ 			if (i < v.size())
+ 				v[i].obj = obj;
+ 		}
+ 	}
+ 
+-	// the end of a re-run frame: its starts replace the previous run's
+-	static void RbSndEndRerunFrame(uint64 f)
+-	{
+-		auto& v = s_rbSndFrames[f];
+-		v.swap(s_rbSndNew);
+-		for (auto& e : v)
+-			e.matched = false;
+-		s_rbSndNew.clear();
+-		s_rbSndPendingStart = -1;
+-	}
+-
+ 	// the batch's end: references the re-runs didn't take back are dropped; old frames forgotten
+ 	static void RbSndEndBatch(uint64 K)
+ 	{
+@@ -6081,7 +6160,7 @@ namespace Smash4Probe
+ 			s_rbSt.sndUndone++;
+ 		}
+ 		s_rbSndUndo.clear();
+-		while (!s_rbSndFrames.empty() && s_rbSndFrames.begin()->first + s_rbRingSize + 2 < K)
++		while (!s_rbSndFrames.empty() && s_rbSndFrames.begin()->first / 2 + s_rbRingSize + 2 < K)
+ 			s_rbSndFrames.erase(s_rbSndFrames.begin());
+ 	}
+ 
+@@ -6177,8 +6256,12 @@ namespace Smash4Probe
+ 	// its vtable slot +0x14 (0x0341F174; ctr 2: a render object the first run had destroyed). Every release a model destructor makes
+ 	// through a vtable (slot +0x14, at 0x0341F128 slot +0x1C) is held the same way: 0x0341EE14 (arrays at +0x750 / +0x760 / +0x770,
+ 	// +0x7A8, +0x790, +0x2A0, +0x748), the base destructor 0x0341F2EC (+0x2A0) and its four derived destructors.
++	// 0022: and the effect library's deferred frees (0x04A58C8C, once a frame: the list of three frames back, each pointer given to
++	// the allocator [0x1045581C]'s slot +0x1C at 0x04A58D04). Run 15 froze in that loop at frame 2528, the logic thread inside the
++	// free: a pointer freed by the first run was freed again by the re-run.
+ 	constexpr uint32 RB_TDV_SITE[] = { 0x0341EF94, 0x0341F018, 0x0341F090, 0x0341F128, 0x0341F174, 0x0341F194, 0x0341F1B4, 0x0341F3CC,
+-		0x0341DEF8, 0x03429870, 0x03429890, 0x034298B0, 0x034298D0, 0x03429D9C, 0x0342E380 };
++		0x0341DEF8, 0x03429870, 0x03429890, 0x034298B0, 0x034298D0, 0x03429D9C, 0x0342E380, 0x04A58D04 };
++	constexpr uint32 RB_TD_DEFER_SITE = 0x04A58D04;
+ 	constexpr size_t RB_TDV_N = sizeof(RB_TDV_SITE) / sizeof(RB_TDV_SITE[0]);
+ 	constexpr uint32 RB_BCTRL = 0x4E800421;
+ 	struct RbTdHeld
+@@ -6269,7 +6352,10 @@ namespace Smash4Probe
+ 		{
+ 			s_rbTdHeld.push_back({ s_rbTdTag, h->gpr[3], h->gpr[4], h->spr.CTR, site });
+ 			s_rbSt.tdHeld++;
+-			s_rbSt.tdReleases++;
++			if (site == RB_TD_DEFER_SITE)
++				s_rbSt.tdDeferredFrees++;             // 0022
++			else
++				s_rbSt.tdReleases++;
+ 			h->instructionPointer = site + 4;         // the call isn't made
+ 			return;
+ 		}
+@@ -6333,10 +6419,22 @@ namespace Smash4Probe
+ 	static bool s_rbKtOn = false;
+ 	static sint64 s_rbKt[3] = {};
+ 	static std::unordered_map<uint32, int> s_rbKtKind; // thread -> 1 parked render thread / 2 other (per rollback)
++	// 0022: run 15: 13.2 of a rollback's 20 ms ran no guest thread at all. What the logic thread waits on then: from the time it's
++	// taken off the CPU waiting (its wait queue's owner, its saved lr) to the time it's put back, summed by (owner, lr)
++	static uint32 s_rbKtWaitQ = 0, s_rbKtWaitLr = 0;
++	static sint64 s_rbKtWaitT = 0;
++	static std::map<std::pair<uint32, uint32>, std::pair<sint64, uint64>> s_rbKtWaits; // (owner, lr) -> (ns, count)
+ 	static void RbKtLoad(uint32 thread)
+ 	{
+ 		if (!s_rbKtOn)
+ 			return;
++		if (thread && thread == s_logicThread && s_rbKtWaitT)
++		{
++			auto& w = s_rbKtWaits[{ s_rbKtWaitQ, s_rbKtWaitLr }];
++			w.first += NowNs() - s_rbKtWaitT;
++			w.second++;
++			s_rbKtWaitT = 0;
++		}
+ 		s_rbKtLoaded = thread;
+ 		s_rbKtT = NowNs();
+ 	}
+@@ -6355,6 +6453,26 @@ namespace Smash4Probe
+ 		}
+ 		s_rbKt[kind] += d;
+ 		s_rbKtLoaded = 0;
++		if (kind == 0 && memory_isAddressRangeAccessible(thread, sizeof(OSThread_t)))
++		{
++			auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(thread);
++			const uint32 q = o->currentWaitQueue.GetMPTR();
++			s_rbKtWaitQ = q;
++			for (uint32 off : { 0xCu, 0x1Cu })           // the queue's owner: most keep it at +0xC (a message queue's receivers +0x1C)
++				if (q >= off && memory_isAddressRangeAccessible(q - off, 4))
++				{
++					const uint32 tag = memory_readU32(q - off);
++					for (auto& tg : RB_TAGS)
++						if (tag == tg.tag)
++						{
++							s_rbKtWaitQ = q - off;
++							break;
++						}
++				}
++			PPCInterpreter_t* cpu = PPCInterpreter_getCurrentInstance(); // the context isn't stored yet: the live lr
++			s_rbKtWaitLr = cpu ? cpu->spr.LR : 0;
++			s_rbKtWaitT = o->state == OSThread_t::THREAD_STATE::STATE_WAITING ? NowNs() : 0;
++		}
+ 	}
+ 	static void RbKtBegin()
+ 	{
+@@ -6370,6 +6488,7 @@ namespace Smash4Probe
+ 			s_rbKt[0] += NowNs() - s_rbKtT;
+ 		s_rbKtOn = false;
+ 		s_rbKtLoaded = 0;
++		s_rbKtWaitT = 0;
+ 		s_rbSt.ktLogicNs += s_rbKt[0];
+ 		s_rbSt.ktRenderNs += s_rbKt[1];
+ 		s_rbSt.ktOtherNs += s_rbKt[2];
+@@ -6461,6 +6580,8 @@ namespace Smash4Probe
+ 		const sint64 t2 = NowNs();
+ 		RbWatchNote("restored");
+ 		RbSndOnRestore(p0);                           // 0017: the sound references taken / dropped after the save point
++		if (s_rbSndDedupeOn())
++			RbSndRestoreKey(p0);                      // 0022
+ 		RbTdOnRestore(p0);                            // 0020: the held teardowns after it dropped
+ 		if (s_rbTraceRb && s_rbTracedRollbacks < 2)
+ 		{
+@@ -6671,14 +6792,14 @@ namespace Smash4Probe
+ 		RbProgress();
+ 		const sint64 stepNs = NowNs() - s_rbStepT0;
+ 		const uint64 k = s_frame;
++		if (s_rbSndDedupeOn())
++			RbSndSetKey(2 * k + 1);                   // 0022: the starts after the step (in a re-run: the step's list replaces the old)
+ 		if (s_rbRerun)
+ 		{
+ 			s_rbRbStepNs += stepNs;
+ 			s_rbSt.rerunMaxFrameNs = std::max(s_rbSt.rerunMaxFrameNs, stepNs);
+ 			RbWatchNote(fmt::format("s{}", k));      // 0011: after the re-run step
+ 			RbFxEndRerunFrame(k);
+-			if (s_rbSndDedupeOn())
+-				RbSndEndRerunFrame(k);                // 0018
+ 			if (s_rbCorrecting && RbHave(k))
+ 				RbRec(k).used = RbRec(k).truth;
+ 			RbSave(k + 1, false);
+@@ -7071,8 +7192,31 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// ---- the session ----
++	static void RbLogWaits()
++	{
++		if (s_rbKtWaits.empty())
++			return;
++		std::vector<std::pair<std::pair<uint32, uint32>, std::pair<sint64, uint64>>> v(s_rbKtWaits.begin(), s_rbKtWaits.end());
++		std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.first > b.second.first; });
++		std::string t;
++		for (size_t i = 0; i < v.size() && i < 6; i++)
++		{
++			const uint32 q = v[i].first.first;
++			std::string what = "queue";
++			if (q && memory_isAddressRangeAccessible(q, 4))
++				for (auto& tg : RB_TAGS)
++					if (memory_readU32(q) == tg.tag)
++						what = tg.name;
++			t += fmt::format("; {} 0x{:08x} ({}) from lr 0x{:08x}: {:.1f} ms in {} waits", what, q, RbName(q), v[i].first.second, v[i].second.first / 1e6,
++				v[i].second.second);
++		}
++		Log("[rb] 0022: what the logic thread waited on during rollbacks (restore to check), the longest first{}", t);
++		s_rbKtWaits.clear();
++	}
++
+ 	static void RbLogStats(const char* when)
+ 	{
++		RbLogWaits();                                 // 0022
+ 		RbStats& s = s_rbSt;
+ 		auto ms = [](sint64 ns, uint64 n) { return n ? ns / 1e6 / n : 0.0; };
+ 		Log("[rb] {} session {} frame {}: saves {} ({:.3f} ms avg, {:.3f} max; {:.0f} pages avg, {} max; write watch {:.3f} ms avg{}); rollbacks {} of {} frames "
+@@ -7083,7 +7227,8 @@ namespace Smash4Probe
+ 			"threads {}; display lists begun by the logic thread in its step {}, outside it {}; parks {} ({:.3f} ms avg, {:.3f} max), {} not idle in time, "
+ 			"rollbacks skipped for an unparked save point {}; heap operations by parked threads in the snapshot (rewound with them) {}; GX2RSetAttributeBuffer offsets past the buffer {}; sound handles: releases held {} (applied {}, dropped by a restore {}), references taken {} (undone by a restore {}), stale handles reported finished {}; sound starts {} (in re-runs: given the first run's voice {} + {} without a handle, made again {}); GPU drained before a restore {} times ({:.3f} ms avg, {:.3f} max, {} timed out), restored ranges reported to the buffer cache {}; re-run passes' presents skipped {}, vsync / flip waits skipped {}; parks not tried while the attribution sampled {}; parked threads woken on their conditions after a restore {}; "
+ 			"display lists called that don't start with a packet {}; model render data teardowns and destructor releases held {} "
+-			"(of them releases {}; made {}, dropped by a restore {}, leaked {}), releases skipped on dead entries {}; display-list heap blocks left "
++			"(of them releases {}, the effect library's deferred frees {}; made {}, dropped by a restore {}, leaked {}), releases skipped on dead "
++			"entries {}; display-list heap blocks left "
+ 			"out {}; a rollback's host time (restore to check) by thread: the logic thread {:.3f} ms avg (its re-run steps {:.3f}), the parked "
+ 			"render threads {:.3f}, others {:.3f}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+@@ -7095,7 +7240,7 @@ namespace Smash4Probe
+ 			s.dlStep, s.dlOutside, s.parks, ms(s.parkNs, s.parks), s.parkMaxNs / 1e6, s.parkTimeouts, s.skipParked, s.parkedHeapOps, s.gx2rBad, s.sndHeld, s.sndApplied, s.sndDropped, s.sndTaken, s.sndUndone,
+ 			s.sndStale, s.sndStarts, s.sndReused, s.sndReusedFree, s.sndStartedAgain,
+ 			s.gpuDrains, ms(s.gpuDrainNs, s.rollbacks), s.gpuDrainMaxNs / 1e6, s.gpuDrainTimeouts, s.gpuFlushRanges, s.presentsSkipped, s.vsyncSkipped, s.parksAttrib, s.condWakes, s.dlBadCalls,
+-			s.tdHeld, s.tdReleases, s.tdApplied, s.tdUndone, s.tdDropped, s.tdGuarded, s.dlBlocks, ms(s.ktLogicNs, s.rollbacks),
++			s.tdHeld, s.tdReleases, s.tdDeferredFrees, s.tdApplied, s.tdUndone, s.tdDropped, s.tdGuarded, s.dlBlocks, ms(s.ktLogicNs, s.rollbacks),
+ 			ms(s.rerunNs, s.rollbacks), ms(s.ktRenderNs, s.rollbacks), ms(s.ktOtherNs, s.rollbacks));
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+@@ -7109,7 +7254,7 @@ namespace Smash4Probe
+ 		a.sndStale += s.sndStale; a.sndStarts += s.sndStarts; a.sndReused += s.sndReused; a.sndReusedFree += s.sndReusedFree; a.sndStartedAgain += s.sndStartedAgain;
+ 		a.gpuDrains += s.gpuDrains; a.gpuDrainTimeouts += s.gpuDrainTimeouts; a.gpuFlushRanges += s.gpuFlushRanges; a.gpuDrainNs += s.gpuDrainNs;
+ 		a.gpuDrainMaxNs = std::max(a.gpuDrainMaxNs, s.gpuDrainMaxNs); a.presentsSkipped += s.presentsSkipped; a.vsyncSkipped += s.vsyncSkipped; a.parksAttrib += s.parksAttrib; a.condWakes += s.condWakes; a.dlBadCalls += s.dlBadCalls;
+-		a.tdHeld += s.tdHeld; a.tdApplied += s.tdApplied; a.tdUndone += s.tdUndone; a.tdDropped += s.tdDropped; a.tdGuarded += s.tdGuarded; a.tdReleases += s.tdReleases;
++		a.tdHeld += s.tdHeld; a.tdApplied += s.tdApplied; a.tdUndone += s.tdUndone; a.tdDropped += s.tdDropped; a.tdGuarded += s.tdGuarded; a.tdReleases += s.tdReleases; a.tdDeferredFrees += s.tdDeferredFrees;
+ 		a.dlBlocks += s.dlBlocks; a.ktLogicNs += s.ktLogicNs; a.ktRenderNs += s.ktRenderNs; a.ktOtherNs += s.ktOtherNs;
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
+ 		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;
+@@ -7275,8 +7420,8 @@ namespace Smash4Probe
+ 		RbProgress();
+ 		s_rbFxIndex = 0;
+ 		s_rbFxPending = false;
+-		s_rbSndIndex = 0;                             // 0018
+-		s_rbSndPendingStart = -1;
++		if (s_rbSndDedupeOn())
++			RbSndSetKey(2 * F);                       // 0018 / 0022: the step's starts
+ 		if (s_rbAttrib)
+ 			Rb_AttribSwitch(s_logicThread);           // the logic thread's writes outside the step (the draw side, the loop)
+ 		if (RbHave(F))
+@@ -7475,14 +7620,20 @@ namespace Smash4Probe
+ 			s_rbSndHooked = s_rbSndHooked && HookExact(RB_SND_ATTACH, RB_SND_MFLR, "rbSndAttach", "rollback: a sound handle's attach");
+ 			s_rbSndHooked = s_rbSndHooked && HookExact(RB_SND_VALID, RB_SND_MFLR, "rbSndValid", "rollback: a sound handle's check");
+ 		}
+-		// 0018: the two sound start paths' calls of the voice makers
++		// 0018 / 0022: the sound start paths' calls of their voice makers
+ 		s_rbSndStartHooked = false;
+-		if (s_rbSndHooked && s_rbSndOn && s_rbSndDedupe && memory_readU32(RB_SND_CREATE_SITE[0]) == RB_SND_CREATE_WORD[0] &&
+-			memory_readU32(RB_SND_CREATE_SITE[1]) == RB_SND_CREATE_WORD[1])
++		uint32 sndSites = 0;
++		if (s_rbSndHooked && s_rbSndOn && s_rbSndDedupe)
+ 		{
+-			s_rbSndStartHooked = HookExact(RB_SND_CREATE_SITE[0], RB_SND_CREATE_WORD[0], "rbSndCreate0", "rollback: a sound start's voice (0x03673934)");
+-			s_rbSndStartHooked = s_rbSndStartHooked && HookExact(RB_SND_CREATE_SITE[1], RB_SND_CREATE_WORD[1], "rbSndCreate1", "rollback: a sound start's voice (0x03673A54)");
++			bool all = true;
++			for (auto& c : RB_SND_SITES)
++				all = all && memory_readU32(c.site) == c.word && memory_readU32(c.attachRet - 4) == (0x48000001u | ((0x03673424u - (c.attachRet - 4)) & 0x03FFFFFCu));
++			if (all)
++				for (size_t i = 0; i < RB_SND_NSITES; i++)
++					sndSites += HookExact(RB_SND_SITES[i].site, RB_SND_SITES[i].word, fmt::format("rbSndCreate{}", i).c_str(), "rollback: a sound start's voice") ? 1 : 0;
++			s_rbSndStartHooked = sndSites == RB_SND_NSITES;
+ 		}
++		Log("[rb] sound starts (0022): {} of {} start paths hooked", sndSites, RB_SND_NSITES);
+ 		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}; traced re-run passes {}",
+ 			RB_RENDER_START, RB_RENDER_END, s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out",
+ 			s_rbGpuDrainOn ? "drained" : "not waited for (CEMU_SMASH4_RB_GPU_DRAIN=0)",
+@@ -7517,7 +7668,7 @@ namespace Smash4Probe
+ 				else if (!ok)
+ 					Log("[rb] 0021: the model destructor's release at 0x{:08x} isn't the expected code: not held", a);
+ 			}
+-		Log("[rb] 0021: model destructors' releases held: {} of {} sites", tdv, RB_TDV_N);
++		Log("[rb] 0021 / 0022: model destructors' releases and the effect library's deferred free held: {} of {} sites", tdv, RB_TDV_N);
+ 		Log("[rb] 0020: the rendering area {}; the model render data's teardown {}; its release loops {}",
+ 			s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out", s_rbTdHooked ? "held while a rollback can reach it"
+ 			: !s_rbTdOn ? "not held (CEMU_SMASH4_RB_TEARDOWN_HOLD=0)" : "not held: its call isn't the expected code",
+@@ -7798,8 +7949,7 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbSndRelease", HLE_RbSndRelease); // 0017
+ 		osLib_addFunction("smash4probe", "rbSndAttach", HLE_RbSndAttach);
+ 		osLib_addFunction("smash4probe", "rbSndValid", HLE_RbSndValid);
+-		osLib_addFunction("smash4probe", "rbSndCreate0", HLE_RbSndCreate<0>); // 0018
+-		osLib_addFunction("smash4probe", "rbSndCreate1", HLE_RbSndCreate<1>);
++		RbSndRegister(std::make_index_sequence<RB_SND_NSITES>{}); // 0018 / 0022
+ 		osLib_addFunction("smash4probe", "rbTeardown", HLE_RbTeardown); // 0020
+ 		RbTdRegister(std::make_index_sequence<RB_TDV_N>{});       // 0021
+ 		osLib_addFunction("smash4probe", "rbTdGuard0", HLE_RbTeardownGuard<0>);

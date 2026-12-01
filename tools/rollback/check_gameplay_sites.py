@@ -15,7 +15,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes); 0009 the render thread's loop
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
-wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases. Exit 0 when every site matches in every file. Needs capstone.
+wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -259,6 +259,26 @@ SITES = [
     (0x0342E380, "bctrl", "a model destructor's release through a vtable: HOOK SITE (0021)"),
     (0x0341F318, "bl 0x341ee14", "the model base destructor 0x0341F2EC calls the teardown 0x0341EE14"),
     (0x032F2334, "bl 0x4b7b380", "NU::CommandManager calls a display list (run 14's bad calls, lr 0x032F2338)"),
+    # 0022: the SoundModule's seven other start paths (called through function pointers): their voice makers' calls (HOOK SITES)
+    # and the attaches after them
+    (0x03673B80, "bl 0x36771d8", "a sound start's voice maker: HOOK SITE (0022) ..."),
+    (0x03673B9C, "bl 0x3673424", "... then the handle's attach"),
+    (0x03673C68, "bl 0x36777dc", "a sound start's voice maker: HOOK SITE (0022) ..."),
+    (0x03673C84, "bl 0x3673424", "... then the handle's attach"),
+    (0x03673D4C, "bl 0x36779bc", "a sound start's voice maker: HOOK SITE (0022) ..."),
+    (0x03673D68, "bl 0x3673424", "... then the handle's attach"),
+    (0x03673E80, "bl 0x3677c24", "a sound start's voice maker: HOOK SITE (0022) ..."),
+    (0x03673E94, "bl 0x3673424", "... then the handle's attach"),
+    (0x03673F20, "bl 0x3678bb4", "a sound start's voice maker: HOOK SITE (0022) ..."),
+    (0x03673F2C, "bl 0x3673424", "... then the handle's attach"),
+    (0x03673FBC, "bl 0x3677aec", "a sound start's voice maker: HOOK SITE (0022) ..."),
+    (0x03673FD8, "bl 0x3673424", "... then the handle's attach"),
+    (0x03674088, "bl 0x3678640", "a sound start's voice maker: HOOK SITE (0022) ..."),
+    (0x036740A4, "bl 0x3673424", "... then the handle's attach"),
+    # 0022: the effect library's deferred free (HOOK SITE: held while a rollback can reach it); run 15 froze in it
+    (0x04A58CFC, "lwz r7, 0x1c(r5)", "0x04A58C8C frees the list of three frames back: the allocator [0x1045581C]'s slot +0x1C ..."),
+    (0x04A58D04, "bctrl", "... called here: HOOK SITE (0022)"),
+    (0x04A58B2C, "stwx r3, r8, r0", "the deferred free's append: list [0x10CD00E8 + 4i] at count [0x10CD00F4 + 4i] (no bound check)"),
 ]
 
 

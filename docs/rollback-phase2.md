@@ -570,3 +570,37 @@ normal match, whether sounds play once, and whether the picture jumps or stutter
 - Whether the whole match runs now, past the shield hit at 16 seconds.
 - Whether effects and sounds look and sound right at full speed while going back.
 - Where the time of each step back goes (the next speed work).
+
+## Results: run 15 (P19), 2026-12-01
+
+The game went back 570 times, every replay exact, and got well past the shield hit at 16 seconds. Then it froze at about 42
+seconds, and the sound with it: the effects system keeps a list of memory to give back a few frames later, and after going back
+it gave the same piece of memory back twice, which broke the memory list. Sounds sometimes repeated because the build only
+recognised two of the nine ways the game starts a sound, and the fighters use the others.
+
+The new build (patch 0022) holds that memory back while the game might still go back, recognises all nine ways sounds start, and
+logs what the game waits on while it replays frames (most of each step back is spent waiting).
+
+## Run 16: P21 and P22 (the same test at full speed, then every frame)
+
+The same as run 15, two sessions of about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0022-smash4-rollback-deferred-frees-sound-sites-waits.patch` too.
+The files `P21_sync_every4.bat` and `P22_sync.bat` come with it (or unzip `Phase2_run16_bat_files.zip` into the folder with the
+new `Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P21_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. From about 4 seconds in, the game goes back every 4th frame;
+   **watch the effects** (landing, dash, shield hits) and **listen to the sound**.
+2. Let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+3. Double-click `P22_sync.bat` and do the same match again. This one goes back every frame: it will run slower; just let it play.
+4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump. **If it freezes for more than a
+   minute:** close Cemu (Task Manager if needed). Then go on with the next step.
+
+**Send back:** every `P21_` and `P22_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in P21: whether effects appear and go away as in a
+normal match, whether sounds play once, and whether the picture jumps or stutters.
+
+**What it decides:**
+- Whether the whole match runs now, in both sessions.
+- Whether sounds play once each while going back.
+- What the game waits on while it replays frames (the speed work), and which effects still stay.

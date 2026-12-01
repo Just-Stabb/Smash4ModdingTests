@@ -29,6 +29,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0019-smash4-rollback-render-threads-cond-wake.patch` | Render threads' bytes, condition wake-ups (phase 2, on top of 0001 - 0018): in the rendering area only the logic thread's bytes go back (run 12 deadlocked on NU's command manager handshake that 0018 restored); after a restore the conditions parked threads wait on are woken; display list calls that don't start with a packet are counted and logged |
 | `patches/0020-smash4-rollback-teardown-hold-render-out.patch` | Teardowns held, rendering area out (phase 2, on top of 0001 - 0019): the rendering area is left out of the snapshot again (runs 12 and 13 broke NU's command manager); the model render data's teardown (run 11's crash) is held while a rollback can reach it, dropped by a restore before it and made once out of reach; its release loops skip dead entries |
 | `patches/0021-smash4-rollback-destructor-releases-dl-blocks.patch` | Destructor releases held, display-list blocks, rollback time (phase 2, on top of 0001 - 0020): every release a model destructor makes through a vtable is held while a rollback can reach it (run 14 crashed at the next one after 0020's); a display list's whole heap block (64 KiB - 2 MiB) is left out of the snapshot; each rollback's real time split by guest thread (KT lines) |
+| `patches/0022-smash4-rollback-deferred-frees-sound-sites-waits.patch` | Deferred frees, all sound starts, waits (phase 2, on top of 0001 - 0021): the effect library's deferred frees held while a rollback can reach them and its lists in the snapshot (run 15 froze in a free from that flush); the sound de-dup on all nine start paths, in the step and after it; the logic thread's waits during rollbacks logged |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -73,6 +74,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0018-smash4-rollback-sound-sta
 git apply path\to\Smash4ModdingTests\cemu\patches\0019-smash4-rollback-render-threads-cond-wake.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0020-smash4-rollback-teardown-hold-render-out.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0021-smash4-rollback-destructor-releases-dl-blocks.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0022-smash4-rollback-deferred-frees-sound-sites-waits.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -1032,6 +1034,53 @@ releases, the base destructor's call of the teardown, NU's display list call) in
 `cemu/tests/rollback_store_test.cpp` (0021: a release held with its slot, dropped by a restore, made outside rollbacks; the time
 split by thread kind) passes, also with AddressSanitizer and UBSan; `rollback_report_test.py` (21 tests: KT lines). **Built** with MSVC on Actions: run 46638084785 (commit 7ce8532; every
 step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 15 (`docs/rollback-phase2.md`, P19 / P20).
+
+## Deferred frees, all sound starts, waits (0022)
+
+Phase 2, run 15 (`docs/rollback-netplay.md`, "Phase 2 results: run 15"): P19 (a rollback every 4th frame) ran 570 rollbacks with no G
+mismatch, past frame 966, and froze at frame 2528 with the sound; sounds sometimes repeated; effects stayed on screen.
+
+- **The freeze.** The watchdog found the logic thread running (not waiting) at a Cemu export stub, lr `0x04A58D08`: inside a free
+  called from the effect library's deferred-free flush `0x04A58C8C`. That flush runs once a frame: it moves to the list of three
+  frames back (index `[0x10455824]`, lists `[0x10CD00E8 + 4i]`, counts `[0x10CD00F4 + 4i]`) and gives every pointer in it, up to a
+  0, to the allocator `[0x1045581C]`'s slot `+0x1C` (at `0x04A58D04`); the append (`0x04A58B04`) has no bound. Most likely a
+  pointer the first run had freed went to the allocator again from the re-run (or a list kept entries past a rewound count), and
+  the heap's lists broke; the logs can't show which.
+  - The free at `0x04A58D04` is held like 0021's releases (it is in their site table): recorded with the allocator, the pointer and
+    the slot, dropped by a restore before it (the restored list holds the pointer again and the re-run frees it again), made once
+    out of reach before the save. The session line counts them apart.
+  - The three lists (`[0x10455820]` pointers each) are added to the snapshot when they're outside its regions, so a restore can't
+    leave entries past a rewound count; the install log says where they are.
+- **Sound starts.** 0018 hooked two start paths, and in a battle they made no start at all (the session lines: "sound starts 0");
+  the fighters' sounds go through seven others, called through function pointers. All nine are hooked now (`RB_SND_SITES`, checked
+  at install with the attach after each):
+
+  | start | maker call | voice | handle |
+  |---|---|---|---|
+  | `0x03673854` | `0x03673934` -> `0x036768F0` | `[r5]` | r28 |
+  | `0x03673974` | `0x03673A54` -> `0x03676FA0` | `[r5]` | r28 |
+  | `0x03673A98` | `0x03673B80` -> `0x036771D8` | `[r7]` | r28 |
+  | `0x03673BC4` | `0x03673C68` -> `0x036777DC` | `[r5]` | r31 |
+  | `0x03673CA8` | `0x03673D4C` -> `0x036779BC` | `[r5]` | r31 |
+  | `0x03673E0C` | `0x03673E80` -> `0x03677C24` | `[r3]` | r31 (required) |
+  | `0x03673EB0` | `0x03673F20` -> `0x03678BB4` | r3 | r31 (required) |
+  | `0x03673F48` | `0x03673FBC` -> `0x03677AEC` | r3 | r30 |
+  | `0x03674014` | `0x03674088` -> `0x03678640` | r3 | r30 |
+
+  A start is hashed from r3 - r6 (not the voice's out pointer) and, for the first five, the sound description's first 0x20 bytes at
+  r4, plus whether it has a handle. Starts are recorded on the logic thread in and out of the step: under key 2F in frame F's step,
+  2F + 1 after it (the next pass's draw side); a restore to p0 resumes at 2(p0 - 1) + 1, and a re-run key's list replaces the old
+  one when the key changes. A matched start with a voice returned in r3 gets the first run's voice (without a handle: 1, the caller
+  only tests it).
+- **The logic thread's waits.** While a rollback runs (restore to check), each time the logic thread is taken off the CPU waiting,
+  the time until it's put back is summed by its wait object and lr; the longest six go to the log with each session line ("0022:
+  what the logic thread waited on"). Run 15: 13.2 of a rollback's 20 ms ran no guest thread.
+
+Checked here: 0001 - 0022 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 228 of 228 sites (0022's: the seven
+start paths' maker calls and attaches, the deferred free) in the vanilla executable and `exe_v46z_gkb21_cem16`;
+`cemu/tests/rollback_store_test.cpp` (0022: starts keyed by the step and after it, a start whose voice comes back in r3, the deferred
+free held, a wait summed) passes, also with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

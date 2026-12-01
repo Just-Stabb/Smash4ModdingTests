@@ -2002,6 +2002,34 @@ Details: `cemu/README.md`, "Destructor releases held, display-list blocks, rollb
 - **Run 15** (`docs/rollback-phase2.md`): P19 with a rollback every 4th frame (`CEMU_SMASH4_RB_EVERY=4`, full speed: to judge effects
   and the picture), then P20 with one every frame.
 
+### Phase 2 results: run 15, P19 (2026-12-01)
+
+The 0021 build (Actions run 46638084785). P19: the same session with a rollback every 4th frame; P20 (every frame) wasn't run.
+- **570 rollbacks** (240 .. 2528) with no G mismatch; frame 966 passed (15 of 15 destructor sites held). The byte check still differs
+  (the first: 1,061 bytes in 41 ranges from `0x1057B627`), as in run 14. 40 - 45 fps.
+- **A freeze at frame 2528**, after the restore (588 pages) and the batch 2526 .. 2527: the logic thread running (state 2) at a Cemu
+  export stub, lr `0x04A58D08`, callers `0x04A56048 0x032EFD54 0x02D88C44 ...`: inside a free from the effect library's deferred-free
+  flush (`0x04A58C8C`: frees the list of three frames back through the allocator `[0x1045581C]`'s slot `+0x1C`). The audio stopped
+  with it (the logic thread never yields again). NU::CommandManager was ready, not waiting: not the cause.
+- **Sounds sometimes repeated**: the session lines say "sound starts 0": 0018's two hooked start paths make no start in a battle.
+- **Effects still stay on screen** (dust clouds, shield hits), with every re-run effect request the same as the first run's.
+- **2 + 1 "Detected error in GPU command buffer"** at `0x135D19E0` and `0x135D24A0`, both inside the block `0x135D0EE0` that 0021 leaves
+  out: NU::CommandManager called lists whose first words the draw side had since overwritten.
+- **Time**: a rollback 20.0 ms from restore to check (24.8 max): the logic thread 3.93 (re-run steps 2.51), the render threads 1.81,
+  other threads 1.08, and 13.19 with no guest thread running.
+
+### Phase 2, after run 15: deferred frees, all sound starts, waits (patch 0022, 2026-12-01)
+
+Details: `cemu/README.md`, "Deferred frees, all sound starts, waits (0022)".
+- **The deferred frees are held** like 0021's releases, and the three deferred-free lists go into the snapshot when they're outside
+  it, so a pointer the first run freed isn't freed again by the re-run.
+- **The sound de-dup covers all nine start paths**, in the step and after it.
+- **The logic thread's waits** during rollbacks are summed by object and lr and logged, to find the 13 ms.
+- Not done: the effects that stay (the requests match, so it's the drawing side: the next step is to find what draws them); the
+  display-list errors (a list address in NU's live queue whose memory the re-run's draw side reuses: the arena's offset goes back
+  with the snapshot, the queue doesn't).
+- **Run 16** (`docs/rollback-phase2.md`): P21 (every 4th frame) and P22 (every frame).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
