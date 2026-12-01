@@ -21,6 +21,7 @@ The checksum log of a session with CEMU_SMASH4_RB set has, besides 0003-0006's l
                                       0021: where a rollback's real time went, from the restore to the check: the logic thread's
                                       slices (its re-run steps among them), the parked render threads', the other threads', and the
                                       rest (no guest thread running)
+  KH s F                              0026: a re-run pass reached its step (frame F), flushed: where an unfinished rollback got to
   KB s F f begin / KR s F f restored pages ms
                                       0009: a rollback begun / its restore done (flushed at once: a hang shows how far it got)
   Y s F f bytes ranges first          sync test: the snapshot after re-running f .. F-1 differs from the first run's in `bytes`
@@ -77,6 +78,7 @@ class RbSession:
         self.trace_chains = []     # 0015: TC lines (frame, pc, text)
         self.left_out_step = []    # 0016: LX lines (start, end, why)
         self.kt = []               # 0021: KT lines (frame, from, wall, logic, steps, render, other, rest)
+        self.reached = []          # 0026: KH lines (re-run frames whose step was reached)
 
 
 class Sessions(dict):
@@ -138,6 +140,8 @@ def parse(path):
                     sess(int(p[1])).trace_chains.append((int(p[2]), int(p[3], 16), line.split(" ", 4)[4] if len(p) > 4 else ""))
                 elif p[0] == "WW":
                     sess(int(p[1])).watch.append((int(p[2]), int(p[3]), line.split(" ", 4)[4] if len(p) > 4 else ""))
+                elif p[0] == "KH":
+                    sess(int(p[1])).reached.append(int(p[2]))
                 elif p[0] == "KT":
                     sess(int(p[1])).kt.append((int(p[2]), int(p[3])) + tuple(float(x) for x in p[4:10]))
                 elif p[0] == "KB":
@@ -246,6 +250,10 @@ def report(path, truth=None, first=5, out=sys.stdout):
             print("  UNFINISHED: %d rollbacks begun, %d finished; the last began at frame %d (back to %d), %s" % (
                 len(s.begun), len(s.rollbacks), last[0], last[1],
                 "its restore done" if s.restored and s.restored[-1][:2] == last else "its restore not done"), file=out)
+            after = [f for f in s.reached if last[1] <= f < last[0]]
+            if s.restored and s.restored[-1][:2] == last:
+                print("    re-run steps reached after it (KH): %s" % (" ".join(str(f) for f in after[-4:]) if after else
+                      "none (it died in the draw side of the first re-run pass, or before)"), file=out)
         if s.attrib:
             names = {"o": "only other threads", "s": "the logic thread and another", "d": "only the logic thread outside its step (the draw side)",
                      "r": "only parked render threads (kept in the snapshot)"}

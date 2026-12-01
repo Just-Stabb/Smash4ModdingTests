@@ -2114,6 +2114,31 @@ Details: `cemu/README.md`, "Left-out heap ranges tied to their block (0025)".
 - **Built** with MSVC on Actions: run 46725509372 (commit f3d24ef; every step passed).
 - **Run 19** (`docs/rollback-phase2.md`): P27 (every 4th frame) and P28 (every frame).
 
+### Phase 2 results: run 19, P27 and P28 (2026-12-01)
+
+The 0025 build (Actions run 46725509372).
+- **P28 (every frame, 4K) played the whole match**: 3557 rollbacks (240 .. 3821), no G mismatch, no heap damage, no watchdog, to
+  the session's end (frame 8091); the audio right. 15.0 ms a rollback, 8.74 with no guest thread: a very low frame rate.
+- **P27 (every 4th frame, 4K)**: 891 rollbacks, no G mismatch, to the end; dust and wind effects still stayed on screen. Restores
+  1.87 ms on average (0023's heap walks and 0025's block checks).
+- **P27 at 1080p died** right after a restore (the checksum log ends `KB 1 2164 2162 begin` / `KR 1 2164 2162 restored 587 1.973`),
+  with no crash report and no watchdog, 10 s after a "Detected error in GPU command buffer" at `0x135D19E0` (NU's display-list
+  block `0x135D0EE0`, error at `+4`).
+- **The wait isn't the GPU**: at 1080p the logic thread still waited 12.8 ms a rollback on the scene render's done event (queue
+  `0x10491328`, lr `0x033026F0`, 1,908 ms in 149 waits), as at 4K: about one display frame.
+
+### Phase 2, after run 19: bad display lists, display waiters, all waits (patch 0026, 2026-12-01)
+
+Details: `cemu/README.md`, "Bad display lists, display waiters, all waits (0026)".
+- **A display list call that doesn't start with a packet isn't sent to the GPU** (run 19's 1080p death followed one).
+- **Threads already waiting for a vsync or a flip are released when a rollback starts**: the live pass's render was waiting for the
+  next display frame, so every batch did (the 12.8 ms).
+- **Every thread's waits during rollbacks are logged**, and a breadcrumb at each re-run step shows how far a rollback got.
+- Not done: the effects that stay (dust, wind, shield hits) in every run since 15, into the menus: the likeliest holder is a
+  draw-side registration outside the snapshot (the effect library or NU's render lists, in the rendering area): an effect the
+  first run made and the restore forgot stays registered and drawn; finding that registration is next.
+- **Run 20** (`docs/rollback-phase2.md`): P29 (every 4th frame) and P30 (every frame).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

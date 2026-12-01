@@ -33,6 +33,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0023-smash4-rollback-skip-scene-render-heap-check.patch` | Scene renders skipped, heaps checked (phase 2, on top of 0001 - 0022): the scene render thread doesn't draw re-run passes (run 16: 14.4 ms of each rollback waited on it); the snapshot's heaps are walked around every restore and held operation, the first damage logged and rollbacks stopped |
 | `patches/0024-smash4-rollback-gpu-writes-heap-repair-clean-stop.patch` | GPU writes in heaps, heap repair, clean stops (phase 2, on top of 0001 - 0023): GPU-written ranges in heap regions stay in the snapshot (run 17's effect heap damage); a heap damaged by a restore is restored again whole; rollbacks stop only at a batch's end, with the sound settled; the draw side's wait for the scene render skipped in re-run passes |
 | `patches/0025-smash4-rollback-heap-ranges-by-block.patch` | Left-out heap ranges tied to their block (phase 2, on top of 0001 - 0024): GPU-written ranges in heaps left out again (0024's kept effects on screen), every left-out range inside a heap put back once its heap block isn't the same allocation; the draw side's wait for the scene render made again in re-run passes (run 18's every-frame hang) |
+| `patches/0026-smash4-rollback-bad-dl-display-waiters-waits.patch` | Bad display lists, display waiters, all waits (phase 2, on top of 0001 - 0025): a display list call that doesn't start with a packet isn't sent to the GPU (run 19's 1080p death); threads already waiting for a vsync / flip are released at a rollback's start (the 12.8 ms wait); every thread's waits during rollbacks logged; a KH breadcrumb at each re-run step |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -81,6 +82,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0022-smash4-rollback-deferred-
 git apply path\to\Smash4ModdingTests\cemu\patches\0023-smash4-rollback-skip-scene-render-heap-check.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0024-smash4-rollback-gpu-writes-heap-repair-clean-stop.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0025-smash4-rollback-heap-ranges-by-block.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0026-smash4-rollback-bad-dl-display-waiters-waits.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -1174,6 +1176,34 @@ syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_ga
 executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0025: a GPU-written range tied to its block, kept out
 while the block stays, put back when the block changes or the range overruns it; the draw wait off by default) passes, also with
 AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46725509372 (commit f3d24ef; every step passed).
+
+## Bad display lists, display waiters, all waits (0026)
+
+Phase 2, run 19 (`docs/rollback-netplay.md`, "Phase 2 results: run 19"): P28 (every frame, 4K) and P27 (every 4th frame, 4K) played
+the whole match with no G mismatch; P27 at 1080p died with no crash report right after a restore, 10 s after a "Detected error in
+GPU command buffer" at `0x135D19E0`; the logic thread's 12.8 ms wait a rollback on the scene render was the same at 1080p as at 4K.
+
+- **Bad display lists aren't sent to the GPU.** During a session, `GX2CallDisplayList` and `GX2DirectCallDisplayList` (GX2_Command.cpp)
+  ask the probe right after reporting the call (0019's check): a list whose first word isn't a PM4 type-3 or filler header isn't
+  sent (counted; 0019 logs the first 16 with the caller). What followed such a word in run 19 (NU's display-list block
+  `0x135D0EE0`) went to the GPU as commands; the process died 10 s later with no exception the handlers saw (a GPU fault ending the
+  process is the likeliest). `CEMU_SMASH4_RB_DL_SKIP_BAD=0`: sent as before.
+- **The display waiters are released at a rollback's start.** Re-run passes skip `GX2WaitForVsync` / `GX2WaitForFlip` (0018), but a
+  thread that entered one in the live pass before the batch began went on waiting for the next display frame, and the scene
+  render's done event (the draw side's wait, 0x10491328) with it: 12.8 ms a rollback whatever the resolution. Right after each
+  restore `GX2RollbackWakeDisplayWaiters` (GX2_Event.cpp) wakes the vsync and flip queues (counted; not with
+  `CEMU_SMASH4_RB_SKIP_PRESENT=0`).
+- **Every thread's waits during rollbacks.** Besides the logic thread's (0022), each other thread's waits that end between a restore
+  and its check are summed by thread, wait object and lr (a thread already waiting at the restore counted from then); the longest
+  eight are logged with each session line ("0026: the other threads' waits").
+- **A breadcrumb at each re-run step**: a `KH s F` line, flushed, in the checksum log when a re-run pass reaches its scene step;
+  `rollback_report.py` names the steps an unfinished rollback reached (none: it died in the first re-run pass's draw side).
+
+Checked here: 0001 - 0026 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp`, `GX2_Command.cpp` and `GX2_Event.cpp` (`-Wall -Wextra`, no new warning); `check_gameplay_sites.py`:
+235 of 235 sites; `cemu/tests/rollback_store_test.cpp` (0026: a bad list's call not made, asked once, sent with the switch off; another
+thread's wait from the rollback's start; the display waiters released by the rollbacks) passes, also with AddressSanitizer and
+UBSan; `rollback_report_test.py` (KH lines). Not built yet.
 
 ## Updating the base
 

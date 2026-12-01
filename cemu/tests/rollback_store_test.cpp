@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0025 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0026 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -75,6 +75,8 @@ namespace GX2
 }
 void LatteBufferCache_notifyDCFlush(MPTR a, uint32 n) { g_dcFlush.push_back({ a, n }); }
 static std::vector<void*> g_woken;                       // 0019: the thread queues woken
+static int g_displayWoken = 0;                           // 0026
+namespace GX2 { void GX2RollbackWakeDisplayWaiters() { g_displayWoken++; } }
 void __OSLockScheduler(void*) {}
 void __OSUnlockScheduler(void*) {}
 void coreinit::OSThreadQueueInternal::wakeupEntireWaitQueue(bool, bool) { g_woken.push_back(this); }
@@ -1010,9 +1012,14 @@ static void TestCondWakeAndDl()
 	memory_writeU32(A + 0x100, 0xC0016900);
 	memory_writeU32(A + 0x200, 0x000000BF);
 	OnGpuCommandMemory(A + 0x100, 0x40, 2);
-	CHECK(s_rbSt.dlBadCalls == 0);
+	CHECK(s_rbSt.dlBadCalls == 0 && !SkipDisplayListCall());
 	OnGpuCommandMemory(A + 0x200, 0x380, 2);
 	CHECK(s_rbSt.dlBadCalls == 1);
+	CHECK(SkipDisplayListCall() && s_rbSt.dlBadSkipped == 1 && !SkipDisplayListCall()); // 0026: not made; asked once
+	s_rbDlSkipBadOn = false;
+	OnGpuCommandMemory(A + 0x200, 0x380, 2);
+	CHECK(!SkipDisplayListCall());
+	s_rbDlSkipBadOn = true;
 	s_rbEx.clear();
 	RbGpuCmdBattleStart();
 }
@@ -1117,8 +1124,23 @@ static void TestTeardown()
 		RbKtLoad(0x20100000);
 		RbKtEnd();
 		CHECK(s_rbKtWaits.size() == 1 && s_rbKtWaits.begin()->first.first == 0x20300000 && s_rbKtWaits.begin()->second.second == 1);
+		// 0026: another thread already waiting when the rollback starts: its wait ends when it's put back
+		const uint32 ot = 0x20110000;
+		memset(memory_base + ot, 0, sizeof(OSThread_t));
+		auto* oth = (OSThread_t*)(memory_base + ot);
+		oth->state = OSThread_t::THREAD_STATE::STATE_WAITING;
+		oth->currentWaitQueue = (coreinit::OSThreadQueueInternal*)(memory_base + 0x20300000 + 0xC);
+		activeThread[0] = ot;
+		activeThreadCount = 1;
+		RbKtBegin();
+		RbKtStore(0x20100000);
+		RbKtLoad(ot);
+		CHECK(s_rbKtOtherWaits.size() == 1 && std::get<0>(s_rbKtOtherWaits.begin()->first) == ot && std::get<1>(s_rbKtOtherWaits.begin()->first) == 0x20300000);
+		RbKtStore(ot);
+		RbKtEnd();
+		activeThreadCount = 0;
 		RbLogWaits();
-		CHECK(s_rbKtWaits.empty());
+		CHECK(s_rbKtWaits.empty() && s_rbKtOtherWaits.empty());
 		memset(memory_base + 0x20100000, 0, sizeof(OSThread_t));
 	}
 	s_logicThread = 0;
@@ -1284,6 +1306,7 @@ int main()
 	TestTeardown();
 	TestHeapCheckAndRender();
 	TestPads();
+	CHECK(g_displayWoken > 0);                           // 0026: the rollbacks above released the display waiters
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

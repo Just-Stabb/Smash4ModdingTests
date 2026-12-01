@@ -104,6 +104,15 @@ class ParseTest(unittest.TestCase):
         rr.report(self.tmp.write("b.log", text), out=out)
         self.assertIn("where it went (KT, avg ms): wall 15.00 = the logic thread 7.00 (its re-run steps 2.30", out.getvalue())
 
+    def test_0026_kh_lines(self):
+        text = HEADER + "KB 1 2164 2162 begin\nKR 1 2164 2162 restored 587 1.973\n"
+        out = io.StringIO()
+        rr.report(self.tmp.write("a.log", text), out=out)
+        self.assertIn("none (it died in the draw side of the first re-run pass, or before)", out.getvalue())
+        out = io.StringIO()
+        rr.report(self.tmp.write("b.log", text + "KH 1 2162\n"), out=out)
+        self.assertIn("re-run steps reached after it (KH): 2162", out.getvalue())
+
     def test_match_end_first_only(self):
         text = HEADER + "E 1 3820 match_end game_set timer=3600\nE 1 3900 match_end game_set timer=3600\nE 1 8000 last_world_frame 4491 idle\n"
         self.assertEqual(rr.parse(self.tmp.write("a.log", text))[1].match_end, 3820)

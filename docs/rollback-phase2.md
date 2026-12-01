@@ -704,3 +704,36 @@ The same as run 18, two sessions of about 5 minutes. Get the newest build (Actio
 **What it decides:**
 - Whether effects behave as in a normal match while going back.
 - Whether the every-frame test gets through the match now.
+
+## Results: run 19 (P27 and P28), 2026-12-01
+
+Both tests at 4K played the whole match in step with the recording, with the sound right, even going back every single frame.
+Effects still stay on screen, and going back every frame is still slow. The 1080p test crashed just after a step back, right
+after the graphics card had been given some broken drawing commands; and the time each step back spends waiting turned out to be
+the game waiting for the next screen refresh, not the graphics card.
+
+The new build (patch 0026) refuses to hand broken drawing commands to the graphics card, stops the replays from waiting for the
+next screen refresh, and logs more about what every part of the game waits on.
+
+## Run 20: P29 and P30 (the same test at full speed, then every frame)
+
+The same as run 19, two sessions of about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0026-smash4-rollback-bad-dl-display-waiters-waits.patch` too.
+The files `P29_sync_every4.bat` and `P30_sync.bat` come with it (or unzip `Phase2_run20_bat_files.zip` into the folder with the
+new `Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder. Any resolution is fine; 1080p is the better test (run 19's
+crash was there).
+
+1. Double-click `P29_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. From about 4 seconds in, the game goes back every 4th frame.
+2. Let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+3. Double-click `P30_sync.bat` and do the same match again. This one goes back every frame: **say how smooth it is** now.
+4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump. **If it freezes for more than a
+   minute:** close Cemu (Task Manager if needed). Then go on with the next step.
+
+**Send back:** every `P29_` and `P30_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, the resolution you used, and what you saw and heard in both.
+
+**What it decides:**
+- How fast going back every frame is now (P30).
+- Whether the crash after a step back is gone.
+- What else the game waits on while it replays frames.
