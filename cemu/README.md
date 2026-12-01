@@ -20,6 +20,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0010-smash4-rollback-effects-rewound.patch` | Effects rewound (phase 2, on top of 0001 - 0009): the effect heap is a region of the snapshot and the effect manager is no longer left out, so effects go back with the battle as one system (run 3 hung in the manager's lists, whose nodes the restore put back under it); re-runs make their effects again and the request hooks check them against the first run; parked threads' heap operations no longer skip rollbacks; the watchdog reads saved contexts big-endian |
 | `patches/0011-smash4-rollback-crash-reports-clock-hunt.patch` | Crash reports and the clock hunt (phase 2, on top of 0001 - 0010): unhandled exceptions, abort(), C++ throws and invalid CRT parameters reported in the probe log with the rollback state; GX2RSetAttributeBuffer with an offset past its buffer uses offset 0 and is reported; one lock for the probe log; a one-pass hunt for the match clock's source (H lines) and watched words around rollbacks (WW lines) |
 | `patches/0012-smash4-rollback-after-eft-watchpoints-dumps.patch` | The area after the effect heap, watchpoints and crash dumps (phase 2, on top of 0001 - 0011): region `aft` (the battle state the logic thread writes in its step right after the effect heap); hardware watchpoints on the match clock and its candidate sources for two frames; first-chance access violations reported with a minidump |
+| `patches/0013-smash4-rollback-anim-heap-traced-step.patch` | The animation heap and the traced step (phase 2, on top of 0001 - 0012): 0012's hardware watchpoints removed (they broke the recompiler's dispatch); region `anim`, the whole model animation heap, replaces `aft`; one live step run in Cemu's interpreter, logging every instruction that changes the match clock and every load from outside the snapshot (T lines) |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -55,6 +56,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0009-smash4-rollback-park-watc
 git apply path\to\Smash4ModdingTests\cemu\patches\0010-smash4-rollback-effects-rewound.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0011-smash4-rollback-crash-reports-clock-hunt.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0012-smash4-rollback-after-eft-watchpoints-dumps.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0013-smash4-rollback-anim-heap-traced-step.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -692,6 +694,9 @@ download of ninja from GitHub's releases, before any compile; every step passed;
 
 ## The area after the effect heap, watchpoints and crash dumps (0012)
 
+*0013 replaced region `aft` with the whole animation heap and removed the watchpoints (run 6: they broke the recompiler's
+dispatch at frame 236). The access-violation reports and the minidump stay.*
+
 Phase 2, run 5 (`docs/rollback-netplay.md`, "Phase 2 results: run 5"): the restore puts the match clock back and the re-run step
 then adds 3; the logic thread writes 50 pages in its step right after the effect heap that no region covered; Cemu died of an
 access violation in its recompiled code that no handler saw.
@@ -720,6 +725,37 @@ vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.c
 closing where the registers can't be set) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run
 46593865781 (commit 838eac3; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 6 (`docs/rollback-phase2.md`,
 P10).
+
+## The animation heap and the traced step (0013)
+
+Phase 2, run 6 (`docs/rollback-netplay.md`, "Phase 2 results: run 6"): Cemu crashed at frame 236, before any rollback, in the
+recompiler's dispatch, right after 0012's debug-register watchpoints were armed; the guest was in a barrel's model animation code
+with r3 a motion object in region `aft`.
+
+- **No hardware watchpoints.** 0012's DR0-DR3 code and `CEMU_SMASH4_RB_DR` are gone.
+- **Region `anim`** (`CEMU_SMASH4_RB_ANIM=0` leaves it out): the model animation heap. Its block comes from MEM_ARENA_2's bump
+  allocator (`0x033746FC`, called at `0x03326314`) right after the effect heap's; the start is kept at `[0x1042428C]`; the size is
+  what the call at `0x03326310` returns, decoded at run time: `lis r3, N; blr` (vanilla's getter `0x02010B18`: 22 MiB) or the
+  modpack's cave (`0x04BAF024`: 46 MiB, 160 MiB when the word it tests is set). The heap's allocator object is at `[0x1057DBD8]`
+  (`.data`, so in the snapshot since 0007). In the modpack: `0x4BA00000`-`0x4E800000`. Replaces 0012's `aft`.
+- **The traced step** (`CEMU_SMASH4_RB_TRACE_AT`, default the frame after the hunt, 236; 0 turns it off): after the scene-step
+  hook's own work (`HLE_DetSceneStep`), the step runs in Cemu's interpreter (`PPCInterpreterSlim_executeInstruction`) until the
+  instruction pointer reaches the step's return (`0x033FA7E8`, not executed: the recompiler resumes there and runs the step-return
+  hook), a quantum (`ppcThreadQuantum`) at a time with `OSYieldThread` in between, as `PPCCore_executeCallbackInternal` does. `mftb`
+  is given the virtual clock (Cemu's interpreter reads the real time base). Before each instruction a load's address is worked out
+  (lwz / lwzu / lbz / lbzu / lhz / lhzu / lha / lhau / lmw / lfs / lfsu / lfd / lfdu and their X forms, lwbrx / lhbrx); after it the
+  match clock is read again. Logged: each change of the clock (`T s F clock 0xPC 0xLR before after`), each instruction that loaded
+  from outside the snapshot (o) or from bytes left out of it (x), apart from the logic thread's own stack (`T s F load 0xPC o|x count
+  0xFIRST 0xLAST 0xVALUE`, up to 8192 instructions), and the loads by page; the first 80 outside loads also in the probe log. Cut
+  short at 400 million instructions.
+- `rollback_report.py` reports T lines (tests: 19).
+
+Checked here: 0001 - 0013 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 149 of 149 sites (0013's: the
+animation heap's set-up and the motion object's size) in the vanilla executable and `exe_v46z_gkb21_cem16`;
+`cemu/tests/rollback_store_test.cpp` (0013: the size from both kinds of call target, the flag, the range; the load decoder; a
+fake step traced through a stub interpreter, its T lines checked) passes, also with AddressSanitizer and UBSan. Not run yet: run 7
+(`docs/rollback-phase2.md`, P11).
 
 ## Updating the base
 

@@ -5,14 +5,15 @@
 // waiting / waiting for a mutex), rollbacks only between parked save points, the watchdog's dump; 0010: the saved context read
 // big-endian, the effect heap found from the effect manager, re-run effect requests checked against the first run's (rewind) and
 // de-duplicated (dedupe); 0011: a second rollback whose save point a re-run took (P8's crash came there), 11 in a row, the
-// mirror equal to memory after each; the hunt's word compare; the GX2R offset report; 0012: the area after the effect heap, the
-// watchpoint window off Windows. Linux / g++ (it maps a 4 GiB guest space
+// mirror equal to memory after each; the hunt's word compare; the GX2R offset report; 0013: the animation heap's range, the
+// traced step's load decoder and address kinds. Linux / g++ (it maps a 4 GiB guest space
 // lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer and UBSan.
-// Build and run against a Cemu tree with patches 0001-0012 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0013 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
 #include <cstdio>
+#include <unistd.h>
 
 // ---- stubs ----
 uint8* memory_base = nullptr;
@@ -33,7 +34,8 @@ namespace MemMapper
 	bool WriteWatchAvailable() { return false; }
 }
 PPCInterpreter_t* PPCCore_executeCallbackInternal(uint32) { return nullptr; }
-void PPCInterpreterSlim_executeInstruction(PPCInterpreter_t*) {}
+static void (*g_exec)(PPCInterpreter_t*) = nullptr;   // 0013: the traced step's "interpreter"
+void PPCInterpreterSlim_executeInstruction(PPCInterpreter_t* h) { if (g_exec) g_exec(h); }
 PPCInterpreter_t* PPCInterpreter_getCurrentInstance() { return nullptr; }
 void PPCInterpreter_relinquishTimeslice() {}
 void PPCRecompiler_attemptEnter(PPCInterpreter_t*, uint32) {}
@@ -578,22 +580,78 @@ static void TestHuntAndGx2r()
 	CHECK(RbStateText().find("frame") != std::string::npos);
 }
 
-// 0012: the area after the effect heap; the watchpoint window (no debug registers here: it says so and stays closed)
-static void TestAfterEftAndDr()
+// 0013: the animation heap's size from the call before its block's allocation (vanilla's getter, the modpack's cave); the
+// load-address decoder the traced step uses; where an address lies (in the snapshot, left out of it, outside it)
+static void TestAnimAndTrace()
 {
+	const uint32 call = RB_ANIM_SIZE_CALL;
+	auto bl = [](uint32 from, uint32 to) { return 0x48000001u | ((to - from) & 0x03FFFFFC); };
+	memory_writeU32(call, bl(call, 0x02010B18));
+	memory_writeU32(0x02010B18, 0x3C600160);              // lis r3, 0x160: vanilla, 22 MiB
+	CHECK(RbAnimSize() == 0x1600000);
+	memory_writeU32(call, bl(call, 0x04BAF024));
+	const uint32 cave[6] = { 0x3D8004BB, 0x818CF078, 0x3C6002E0, 0x2C0C0000, 0x41820008, 0x3C600A00 };
+	for (int i = 0; i < 6; i++)
+		memory_writeU32(0x04BAF024 + 4 * i, cave[i]);
+	memory_writeU32(0x04BAF078, 0);
+	CHECK(RbAnimSize() == 0x2E00000);                     // the modpack: 46 MiB
+	memory_writeU32(0x04BAF078, 1);
+	CHECK(RbAnimSize() == 0xA000000);                     // ... 160 MiB with its flag set
+	memory_writeU32(0x04BAF078, 0);
+	memory_writeU32(RB_ANIM_BLOCK, 0x4BA00000);
 	uint32 a = 0, e = 0;
-	CHECK(RbAfterEftRange(0x4BA00000, 0x360000, a, e) && a == 0x4BA00000 && e == 0x4BD60000);
-	CHECK(!RbAfterEftRange(0x4BA00000, 0, a, e));             // CEMU_SMASH4_RB_AFTER_EFT=0
-	CHECK(!RbAfterEftRange(0x4E700000, 0x360000, a, e));      // would run into nus3's area
-	CHECK(!RbAfterEftRange(0x4BA00010, 0x1000, a, e));
-	s_rbDrOn = true;
-	s_rbDrFrom = 236;
-	s_rbDrState = 0;
-	RbDrFrame(235);
-	CHECK(s_rbDrState == 0);
-	RbDrFrame(236);
-	CHECK(s_rbDrState == 2 && !s_rbDrArmed.load());          // RbDrSet fails off Windows: closed for the session
-	s_rbDrFrom = 0;
+	CHECK(RbAnimRange(a, e) && a == 0x4BA00000 && e == 0x4E800000);
+	memory_writeU32(RB_ANIM_BLOCK, 0x4BA00010);           // not page-aligned: not found
+	CHECK(!RbAnimRange(a, e));
+	memory_writeU32(call, 0x60000000);                    // not a call: no size
+	CHECK(RbAnimSize() == 0);
+	PPCInterpreter_t h{};
+	h.gpr[3] = 0x20000100;
+	h.gpr[4] = 0x10;
+	uint32 ea = 0;
+	CHECK(RbLoadEA(0x80A3FFF8, &h, ea) && ea == 0x200000F8);   // lwz r5, -8(r3)
+	CHECK(RbLoadEA(0x7CA3202E, &h, ea) && ea == 0x20000110);   // lwzx r5, r3, r4
+	CHECK(RbLoadEA(0xC0230004, &h, ea) && ea == 0x20000104);   // lfs f1, 4(r3)
+	CHECK(!RbLoadEA(0x90A30000, &h, ea));                      // stw: not a load
+	CHECK(!RbLoadEA(0x7CA3212E, &h, ea));                      // stwx: not a load
+	Setup(false);
+	CHECK(RbAddrKind(A + 0x10) == 'i' && RbAddrKind(A + 0x1014) == 'x' && RbAddrKind(0x21000000) == 'o');
+	// a traced "step": three instructions at 0x02100000 (a load from outside the snapshot, a load from inside it, a store that
+	// changes the match clock), then the step's return; the fake interpreter runs them
+	memory_writeU32(0x02100000, 0x80A30000);              // lwz r5, 0(r3): r3 = 0x21000040, outside
+	memory_writeU32(0x02100004, 0x80C40000);              // lwz r6, 0(r4): r4 = A + 0x20, inside
+	memory_writeU32(0x02100008, 0x90E80000);              // stw r7, 0(r8): the clock
+	memory_writeU32(0x21000040, 0x1234);
+	memory_writeU32(RB_MATCH_CLOCK, 17);
+	g_exec = [](PPCInterpreter_t* c) {
+		const uint32 pc = c->instructionPointer;
+		if (pc == 0x02100008)
+			memory_writeU32(RB_MATCH_CLOCK, 20);
+		c->instructionPointer = pc == 0x02100008 ? RB_STEP_RET_SITE : pc + 4;
+	};
+	PPCInterpreter_t t{};
+	t.instructionPointer = 0x02100000;
+	t.gpr[3] = 0x21000040;
+	t.gpr[4] = A + 0x20;
+	s_rbTraceDone = false;
+	char path[] = "/tmp/rbtraceXXXXXX";
+	const int fd = mkstemp(path);
+	s_csLog.open(path);
+	RbTraceStep(&t, 236);
+	s_csLog.close();
+	CHECK(t.instructionPointer == RB_STEP_RET_SITE && s_rbTraceDone);
+	CHECK(memory_readU32(RB_MATCH_CLOCK) == 20);
+	{
+		std::ifstream in(path);
+		std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		CHECK(all.find("T 0 236 clock 0x02100008 0x00000000 17 20") != std::string::npos);
+		CHECK(all.find("T 0 236 load 0x02100000 o 1 0x21000040 0x21000040 0x00001234") != std::string::npos);
+		CHECK(all.find("load 0x02100004") == std::string::npos); // inside the snapshot: not an outside input
+	}
+	if (fd >= 0)
+		close(fd);
+	unlink(path);
+	g_exec = nullptr;
 }
 
 static void TestPads()
@@ -622,7 +680,7 @@ int main()
 	TestFx();
 	TestSecondRollback();
 	TestHuntAndGx2r();
-	TestAfterEftAndDr();
+	TestAnimAndTrace();
 	TestPads();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

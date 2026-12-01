@@ -14,7 +14,7 @@ the step the same way and hooks its return), the main loop's words a re-run fram
 request (hooked: de-duplicated in re-runs), its kill facade and the root heap's creator (cemu/README.md "Rollback harness
 (0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes); 0009 the render thread's loop
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
-effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter. Exit 0 when every site matches in every file. Needs capstone.
+effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -180,6 +180,12 @@ SITES = [
     (0x036F3D0C, "addi r22, r27, 0x194", "... the buffers / offsets set last (+0x194): skipped when unchanged"),
     # 0011: the main loop's pass counter, the excluded loop word 0x1042BA94: read only by the replay input recorder (0x02A48B58)
     (0x033FB610, "lwz r3, -0x456c(r3)", "the pass counter's getter 0x033FB60C (0x1042BA94, left out: host-timed)"),
+    # 0013: the animation heap (region anim): its block from MEM_ARENA_2's bump allocator, the start kept at [0x1042428C]
+    (0x0332630C, "lis r31, 0x1042", "the animation heap's set-up 0x033262FC: [0x1042428C] ..."),
+    (0x03326314, "bl 0x33746fc", "... the block from MEM_ARENA_2's bump allocator (its size from the call at 0x03326310, decoded at run time)"),
+    (0x03326318, "stw r3, 0x428c(r31)", "... its start at 0x1042428C"),
+    (0x03326328, "bl 0x36c94c4", "... the heap made over it (its allocator at [0x1057DBD8])"),
+    (0x03326394, "li r4, 0x340", "a model instance's motion object (0x0332637C): 0x340 bytes from that heap"),
 ]
 
 

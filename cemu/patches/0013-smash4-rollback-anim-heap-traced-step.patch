@@ -1,0 +1,486 @@
+Smash 4 rollback phase 2, after run 6: the animation heap in the snapshot, one step traced in the interpreter, no hardware
+watchpoints; applied after 0001-0012 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 6 (P10) crashed at frame 236, before
+any rollback: 0012's debug-register watchpoints, armed that frame, broke Cemu's recompiler dispatch (an access violation in
+PPCRecompiler_getJumpTableBase, the guest in a barrel's model animation code with r3 = 0x4BA02380). That object told what 0012's
+region aft is: the animation heap, every model instance's motion objects (0x340 each) and bone arrays, a block MEM_ARENA_2's bump
+allocator hands out right after the effect heap's (46 MiB in the modpack), whose allocator object lives in .data (restored) while
+its contents weren't. Now:
+- the hardware watchpoints are gone;
+- region anim: the whole animation heap, [0x1042428C] for the size the call at 0x03326310 reaches (vanilla's getter, or the
+  modpack's cave with its flag), replacing aft (CEMU_SMASH4_RB_ANIM=0 leaves it out);
+- once (CEMU_SMASH4_RB_TRACE_AT, default 236; 0 off) a live frame's scene step runs in Cemu's interpreter, a quantum at a time like
+  PPCCore_executeCallbackInternal, mftb given the virtual clock: every instruction that changed the match clock (pc, lr, old ->
+  new) and every one that loaded from outside the snapshot or from bytes left out of it (count, addresses, first value): T lines.
+cemu/README.md "The animation heap and the traced step (0013)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 8f3390c..82eb6ae 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3660,8 +3660,8 @@ namespace Smash4Probe
+ 		return true;
+ 	}
+ 
+-	static uint32 s_rbAfterEftSize = 0x360000;     // 0012 (CEMU_SMASH4_RB_AFTER_EFT)
+-	static bool RbAfterEftRange(uint32 eftEnd, uint32 size, uint32& start, uint32& end);
++	static bool s_rbAnimOn = true;                 // 0013: the animation heap in the snapshot (CEMU_SMASH4_RB_ANIM=0 leaves it out)
++	static bool RbAnimRange(uint32& start, uint32& end);
+ 
+ 	static void RbBuildRegions()
+ 	{
+@@ -3736,15 +3736,20 @@ namespace Smash4Probe
+ 				const RbHeap* eh = RbHeapOf(es);
+ 				RbAddRegion("eft", es, ee, eh && eh->start == es ? "the effect heap (eft), [effect manager + 0] / [+ 4]: rewound with the manager"
+ 					: "the effect heap (eft), [effect manager + 0] / [+ 4] (not a heap seen made: check): rewound with the manager");
+-				// 0012: the area right after it, which the logic thread writes in its step (run 5)
+-				uint32 as = 0, ae = 0;
+-				if (RbAfterEftRange(ee, s_rbAfterEftSize, as, ae))
+-					RbAddRegion("aft", as, ae, "the area after the effect heap: the logic thread writes it in its step (run 5: frame counters, the stage's state?)");
+ 			}
+ 			else
+ 				Log("[rb] the effect heap wasn't found (effect manager 0x{:08x}: [+0] 0x{:08x}, [+4] 0x{:x}): effects aren't consistent across a rollback", mgr,
+ 					mgr ? memory_readU32(mgr) : 0, mgr ? memory_readU32(mgr + 4) : 0);
+ 		}
++		// 0013: the animation heap (0012's region aft was its first 3.4 MiB)
++		if (s_rbAnimOn)
++		{
++			uint32 as = 0, ae = 0;
++			if (RbAnimRange(as, ae))
++				RbAddRegion("anim", as, ae, "the animation heap (model instances' motion objects and bone arrays; block [0x1042428C], allocator [0x1057DBD8])");
++			else
++				Log("[rb] the animation heap wasn't found ([0x1042428C] 0x{:08x}): models' motion state isn't rewound", memory_readU32(0x1042428C));
++		}
+ 		// exclusions
+ 		RbAddEx(RB_LOOP_A, RB_LOOP_A_END, RBX_LOOP);
+ 		RbAddEx(RB_LOOP_B, RB_LOOP_B_END, RBX_LOOP);
+@@ -5128,184 +5133,220 @@ namespace Smash4Probe
+ 			s_rbRerun ? "re-running" : "live", s_rbInStepNow ? "in the step" : "outside the step");
+ 	}
+ 
+-	// ---- 0012: hardware watchpoints for one window (which guest code writes the match clock / reads its candidate sources) ----
+-	// Run 5 (P9): the WW line showed the re-run step of frame 238 taking the clock from 17 to 20 (the battle frame count 241 -> 242),
+-	// so the step derives the clock from something the snapshot doesn't rewind. 0012 puts the area the logic thread writes in its
+-	// step right after the effect heap into the snapshot (region aft, below), and for two live frames (s_rbHuntAt + 1 ..) arms the
+-	// CPU thread's debug registers: DR0 on writes to the clock, DR1-DR3 on accesses to the candidate counters
+-	// (CEMU_SMASH4_RB_DR: four addresses, the first watched for writes; 0 turns it off). A hit records the guest thread, frame and
+-	// phase, the guest LR (the writer's caller: the word before it is usually the bl to the writer) and the host address; the hits
+-	// are logged when the window closes. Windows only (Cemu's own debugger uses the same registers only while it debugs).
+-	static uint32 s_rbDrAddr[4] = { 0x104881F0, 0x4BA02368, 0x366222C0, 0x39E400A4 };
+-	static bool s_rbDrOn = true;
+-	static uint64 s_rbDrFrom = 0;                   // armed from this frame's start, for two frames
+-	static int s_rbDrState = 0;                     // 0 not yet, 1 armed, 2 done
+-	struct RbDrHit
++	// ---- 0013: one step traced in the interpreter (who writes the match clock, and what the step reads from outside the snapshot) ----
++	// Run 6 (P10): 0012's hardware watchpoints broke Cemu's recompiler dispatch (an access violation in PPCRecompiler_getJumpTableBase
++	// at frame 236, the frame they were armed), so they are gone. Instead, once (CEMU_SMASH4_RB_TRACE_AT, default the frame after the
++	// hunt: 236; 0 turns it off), the scene step of a live frame runs in Cemu's own interpreter, from the scene-step hook to the step's
++	// return, as PPCCore_executeCallbackInternal runs a callback (a quantum at a time, yielding to the other threads in between). Before
++	// each instruction its load address is worked out (D- and X-form integer and float loads, lmw); after it, the match clock is read
++	// again (mftb gets the virtual clock, as in the recompiler). So: every instruction that changed the clock (its pc, the guest lr, old -> new), and every instruction that loaded from
++	// outside the snapshot or from bytes left out of it (the logic thread's own stack aside), with its count and addresses: the step's
++	// inputs that a rollback doesn't put back. T lines in the checksum log, the first ones in the probe log.
++	static uint64 s_rbTraceAt = 0;
++	static bool s_rbTraceDue = false, s_rbTraceDone = false;
++	struct RbTraceLoad
+ 	{
+-		uint32 dr, frame, lr, before, value, thread;
+-		bool step, guestCode;
+-		uint64 rip;
++		uint32 count = 0, first = 0, last = 0, value = 0;
++		char kind = 'o';
+ 	};
+-	static RbDrHit s_rbDrHits[64];
+-	static std::atomic<uint32> s_rbDrHitCount{ 0 };
+-	static std::atomic<bool> s_rbDrArmed{ false };
+ 
+-#if BOOST_OS_WINDOWS
+-	constexpr DWORD64 RB_DR7_MASK = 0xFFFF00FFull;  // L0-L3 / G0-G3 and the four RW / LEN fields
+-
+-	static LONG WINAPI RbDrHandler(EXCEPTION_POINTERS* e)
++	// the address a load instruction reads, if it is one (integer / float loads, D- and X-form, lmw); false otherwise
++	static bool RbLoadEA(uint32 w, const PPCInterpreter_t* h, uint32& ea)
+ 	{
+-		if (!e || !e->ExceptionRecord || e->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || !s_rbDrArmed.load())
+-			return EXCEPTION_CONTINUE_SEARCH;
+-		const DWORD64 dr6 = e->ContextRecord->Dr6;
+-		if (!(dr6 & 0xF))
+-			return EXCEPTION_CONTINUE_SEARCH;
+-		const uint32 n = s_rbDrHitCount.fetch_add(1);
+-		if (n < 64)
++		const uint32 op = w >> 26, rA = (w >> 16) & 31, rB = (w >> 11) & 31;
++		switch (op)
+ 		{
+-			RbDrHit& h = s_rbDrHits[n];
+-			h.dr = (dr6 & 1) ? 0 : (dr6 & 2) ? 1 : (dr6 & 4) ? 2 : 3;
+-			PPCInterpreter_t* c = PPCInterpreter_getCurrentInstance();
+-			h.lr = c ? c->spr.LR : 0;
+-			h.before = h.lr >= 0x02000004 && h.lr < 0x10000000 ? memory_readU32(h.lr - 4) : 0;
+-			h.value = memory_readU32(s_rbDrAddr[h.dr]);
+-			h.frame = (uint32)s_frame;
+-			h.step = s_rbInStepNow;
+-			h.rip = e->ContextRecord->Rip;
+-			HMODULE mod = nullptr;
+-			h.guestCode = !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(uintptr_t)h.rip, &mod);
+-			OSThread_t* t = c ? coreinit::OSGetCurrentThread() : nullptr;
+-			h.thread = t ? memory_getVirtualOffsetFromPointer(t) : 0;
+-		}
+-		if (n >= 63)
++		case 32: case 33: case 34: case 35: case 40: case 41: case 42: case 43: case 46: case 48: case 49: case 50: case 51:
++			ea = (rA ? h->gpr[rA] : 0) + (uint32)(sint32)(sint16)(w & 0xFFFF);
++			return true;
++		case 31:
+ 		{
+-			e->ContextRecord->Dr7 &= ~RB_DR7_MASK;
+-			s_rbDrArmed = false;
++			const uint32 xo = (w >> 1) & 0x3FF;
++			if (xo == 23 || xo == 55 || xo == 87 || xo == 119 || xo == 279 || xo == 311 || xo == 343 || xo == 375 || xo == 534 || xo == 790 ||
++				xo == 535 || xo == 567 || xo == 599 || xo == 631)
++			{
++				ea = (rA ? h->gpr[rA] : 0) + h->gpr[rB];
++				return true;
++			}
++			return false;
++		}
++		default:
++			return false;
+ 		}
+-		e->ContextRecord->Dr6 = 0;
+-		return EXCEPTION_CONTINUE_EXECUTION;
+ 	}
+ 
+-	// sets (or clears) the CPU thread's debug registers from a helper thread (a thread can't change its own while running)
+-	static bool RbDrSet(bool on)
++	// 'i' inside the snapshot, 'x' left out inside it, 'o' outside it
++	static char RbAddrKind(uint32 a)
+ 	{
+-		const DWORD id = s_rbCpuThreadId.load();
+-		if (!id)
+-			return false;
+-		static bool handlerAdded = false;
+-		if (on && !handlerAdded)
++		if (!RbInRegions(a))
++			return 'o';
++		for (auto& e : s_rbExM)
++			if (a >= e.first && a < e.second)
++				return 'x';
++		return 'i';
++	}
++
++	static void RbTraceStep(PPCInterpreter_t* h, uint64 F)
++	{
++		s_rbTraceDone = true;
++		uint32 stLo = 0, stHi = 0;
++		if (s_logicThread && memory_isAddressRangeAccessible(s_logicThread, sizeof(OSThread_t)))
+ 		{
+-			handlerAdded = true;
+-			AddVectoredExceptionHandler(1, RbDrHandler);  // first: before Cemu's own single-step handler
++			auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(s_logicThread);
++			stLo = o->stackEnd.GetMPTR();
++			stHi = o->stackBase.GetMPTR();
+ 		}
+-		bool ok = false;
+-		std::thread([&] {
+-			HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, id);
+-			if (!th)
+-				return;
+-			if (SuspendThread(th) != (DWORD)-1)
++		RbExMerge();
++		struct ClockWrite
++		{
++			uint32 pc, lr, before, after;
++		};
++		std::vector<ClockWrite> clockWrites;
++		std::map<uint32, RbTraceLoad> loads;          // by instruction
++		std::map<uint32, uint32> pages;               // loads outside / left out, by page
++		uint32 clock = memory_readU32(RB_MATCH_CLOCK);
++		uint64 n = 0;
++		bool cut = false;
++		const sint64 t0 = NowNs();
++		Log("[rb] tracing the step of frame {} in the interpreter (from 0x{:08x} to the step's return 0x{:08x})", F, h->instructionPointer, RB_STEP_RET_SITE);
++		while (h->instructionPointer != RB_STEP_RET_SITE && !cut)
++		{
++			h->remainingCycles = ppcThreadQuantum;
++			h->skippedCycles = 0;
++			while ((--h->remainingCycles) >= 0 && h->instructionPointer != RB_STEP_RET_SITE)
+ 			{
+-				CONTEXT c{};
+-				c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+-				if (GetThreadContext(th, &c))
++				const uint32 pc = h->instructionPointer;
++				uint32 ea;
++				if (RbLoadEA(memory_readU32(pc), h, ea) && !(ea >= stLo && ea < stHi))
+ 				{
+-					c.Dr7 &= ~RB_DR7_MASK;
+-					c.Dr6 = 0;
+-					if (on)
++					const char k = RbAddrKind(ea);
++					if (k != 'i')
+ 					{
+-						c.Dr0 = (DWORD64)(uintptr_t)(memory_base + s_rbDrAddr[0]);
+-						c.Dr1 = (DWORD64)(uintptr_t)(memory_base + s_rbDrAddr[1]);
+-						c.Dr2 = (DWORD64)(uintptr_t)(memory_base + s_rbDrAddr[2]);
+-						c.Dr3 = (DWORD64)(uintptr_t)(memory_base + s_rbDrAddr[3]);
+-						DWORD64 v = 0;
+-						for (int i = 0; i < 4; i++)
++						auto it = loads.find(pc);
++						if (it == loads.end() && loads.size() < 8192)
+ 						{
+-							if (!s_rbDrAddr[i])
+-								continue;
+-							v |= 1ull << (2 * i);                                   // Li
+-							v |= (DWORD64)(i == 0 ? 1 : 3) << (16 + 4 * i);       // RWi: 01 write, 11 read / write
+-							v |= 3ull << (18 + 4 * i);                             // LENi: 4 bytes
++							RbTraceLoad l;
++							l.first = ea;
++							l.value = memory_isAddressRangeAccessible(ea & ~3u, 4) ? memory_readU32(ea & ~3u) : 0;
++							l.kind = k;
++							it = loads.emplace(pc, l).first;
+ 						}
+-						c.Dr7 |= v;
++						if (it != loads.end())
++						{
++							it->second.count++;
++							it->second.last = ea;
++						}
++						if (pages.size() < 4096 || pages.count(ea & ~(RB_PAGE - 1)))
++							pages[ea & ~(RB_PAGE - 1)]++;
+ 					}
+-					ok = SetThreadContext(th, &c) != 0;
+ 				}
+-				ResumeThread(th);
++				// mftb: the recompiler gives the virtual clock (0003), Cemu's interpreter the real one; give the virtual one here too
++				const uint32 iw = memory_readU32(pc);
++				uint64 vt;
++				if ((iw >> 26) == 31 && ((iw >> 1) & 0x3FF) == 371 && VirtualTime(4, vt))
++				{
++					const uint32 spr = ((iw >> 16) & 0x1F) | (((iw >> 11) & 0x1F) << 5);
++					h->gpr[(iw >> 21) & 31] = spr == 269 ? (uint32)(vt >> 32) : (uint32)vt;
++					h->instructionPointer = pc + 4;
++				}
++				else
++					PPCInterpreterSlim_executeInstruction(h);
++				const uint32 c = memory_readU32(RB_MATCH_CLOCK);
++				if (c != clock)
++				{
++					if (clockWrites.size() < 64)
++						clockWrites.push_back({ pc, h->spr.LR, clock, c });
++					clock = c;
++				}
++				if (++n >= 400000000ull)
++				{
++					cut = true;
++					break;
++				}
+ 			}
+-			CloseHandle(th);
+-		}).join();
+-		return ok;
+-	}
+-#else
+-	static bool RbDrSet(bool) { return false; }
+-#endif
+-
+-	static void RbDrLog()
+-	{
+-		const uint32 n = std::min<uint32>(s_rbDrHitCount.load(), 64);
+-		static const char* const NAMES[4] = { "the match clock (writes)", "candidate 1", "candidate 2", "candidate 3" };
+-		Log("[rb] watchpoints over frames {} .. {}: {} hits (DR0 0x{:08x} writes, DR1 0x{:08x}, DR2 0x{:08x}, DR3 0x{:08x} reads / writes; the first 64 kept)",
+-			s_rbDrFrom, s_rbDrFrom + 1, s_rbDrHitCount.load(), s_rbDrAddr[0], s_rbDrAddr[1], s_rbDrAddr[2], s_rbDrAddr[3]);
+-		for (uint32 i = 0; i < n; i++)
++			if (h->instructionPointer != RB_STEP_RET_SITE && !cut)
++				coreinit::OSYieldThread();
++		}
++		const sint64 ms = (NowNs() - t0) / 1000000;
++		Log("[rb] traced: {} instructions in {} ms{}; the match clock changed {} times; {} instructions loaded from outside the snapshot or from bytes left "
++			"out of it ({} pages; T lines in the checksum log):", n, ms, cut ? " (cut short at 400M: the rest ran in the recompiler)" : "", clockWrites.size(),
++			loads.size(), pages.size());
++		for (auto& w : clockWrites)
+ 		{
+-			const RbDrHit& h = s_rbDrHits[i];
+-			std::string call;
+-			if ((h.before & 0xFC000003) == 0x48000001)
++			Log("[rb]   the match clock {} -> {} by the instruction at 0x{:08x} (0x{:08x}), guest lr 0x{:08x}", w.before, w.after, w.pc, memory_readU32(w.pc), w.lr);
++			if (s_csLog.is_open())
++				s_csLog << fmt::format("T {} {} clock 0x{:08x} 0x{:08x} {} {}\n", s_sessionIndex, F, w.pc, w.lr, w.before, w.after);
++		}
++		std::vector<std::pair<uint32, RbTraceLoad>> byCount(loads.begin(), loads.end());
++		std::sort(byCount.begin(), byCount.end(), [](auto& a, auto& b) { return a.second.count != b.second.count ? a.second.count > b.second.count : a.first < b.first; });
++		uint32 logged = 0;
++		for (auto& kv : byCount)
++		{
++			const RbTraceLoad& l = kv.second;
++			if (s_csLog.is_open())
++				s_csLog << fmt::format("T {} {} load 0x{:08x} {} {} 0x{:08x} 0x{:08x} 0x{:08x}\n", s_sessionIndex, F, kv.first, l.kind, l.count, l.first, l.last, l.value);
++			if (logged < 80 && l.kind == 'o')
+ 			{
+-				sint32 off = (sint32)(h.before & 0x03FFFFFC);
+-				if (off & 0x02000000)
+-					off -= 0x04000000;
+-				call = fmt::format(" (the word before it: bl 0x{:08x})", (uint32)(h.lr - 4 + off));
++				logged++;
++				Log("[rb]   0x{:08x} loads 0x{:08x}{} x{} (outside: {}), first value 0x{:08x}", kv.first, l.first, l.last != l.first ? fmt::format(" .. 0x{:08x}", l.last) : std::string(""),
++					l.count, RbAddrText(l.first), l.value);
+ 			}
+-			else if (h.before)
+-				call = fmt::format(" (the word before it: 0x{:08x})", h.before);
+-			Log("[rb]   DR{} {} 0x{:08x}: frame {} {}, guest thread 0x{:08x}{}, guest lr 0x{:08x}{}, the word now 0x{:08x}, {}", h.dr, NAMES[h.dr],
+-				s_rbDrAddr[h.dr], h.frame, h.step ? "in the step" : "outside the step", h.thread, h.thread == s_logicThread ? " (the logic thread)" : "", h.lr,
+-				call, h.value, h.guestCode ? "from guest code (recompiled)" : fmt::format("from Cemu's code (host 0x{:x})", h.rip));
+-			if (s_csLog.is_open())
+-				s_csLog << fmt::format("DR {} {} {} 0x{:08x} {} 0x{:08x} 0x{:08x} 0x{:08x} 0x{:08x} {}\n", s_sessionIndex, h.frame, h.dr, s_rbDrAddr[h.dr],
+-					h.step ? "step" : "outside", h.thread, h.lr, h.before, h.value, h.guestCode ? "guest" : "host");
+ 		}
++		std::string pg;
++		uint32 np = 0;
++		for (auto& kv : pages)
++			if (np++ < 64)
++				pg += fmt::format(" 0x{:08x}x{}", kv.first, kv.second);
++		Log("[rb]   by page:{}{}", pg, pages.size() > 64 ? fmt::format(" ... {} more", pages.size() - 64) : std::string(""));
+ 		if (s_csLog.is_open())
+ 			s_csLog.flush();
+ 	}
+ 
+-	// at a live frame's start (the scene-step hook)
+-	static void RbDrFrame(uint64 F)
++	// after the scene-step hook's own work (HLE_DetSceneStep), when the trace is due
++	static void Rb_TraceIfDue(PPCInterpreter_t* h)
+ 	{
+-		if (!s_rbDrOn || !s_rbDrFrom || s_rbDrState == 2)
++		if (!s_rbTraceDue)
+ 			return;
+-		if (s_rbDrState == 0 && F == s_rbDrFrom)
+-		{
+-			s_rbDrHitCount = 0;
+-			s_rbDrArmed = true;
+-			if (RbDrSet(true))
+-				s_rbDrState = 1;
+-			else
+-			{
+-				s_rbDrArmed = false;
+-				s_rbDrState = 2;
+-				Log("[rb] watchpoints: the debug registers couldn't be set (not on Windows, or the CPU thread unknown)");
+-			}
+-		}
+-		else if (s_rbDrState == 1 && F >= s_rbDrFrom + 2)
+-		{
+-			s_rbDrArmed = false;
+-			RbDrSet(false);
+-			s_rbDrState = 2;
+-			RbDrLog();
+-		}
++		s_rbTraceDue = false;
++		RbTraceStep(h, s_frame);
+ 	}
+ 
+-	// 0012: the area right after the effect heap that the logic thread writes in its step (run 5: 50 pages of 0x4BA01000-0x4BD1D000,
+-	// frame counters among them; phase 0 saw 1.6-1.8 MB written there per battle in 0x4BA00000-0x4BD60000). No heap creation for it
+-	// was seen (likely a frame heap or NU's own allocator, which the probe doesn't log); CEMU_SMASH4_RB_AFTER_EFT=size (0: off)
+-	static bool RbAfterEftRange(uint32 eftEnd, uint32 size, uint32& start, uint32& end)
++	// 0013: the animation heap (region anim): every model instance's motion objects (0x0332637C: 0x340 each) and per-bone arrays.
++	// Its block comes from MEM_ARENA_2's bump allocator right after the effect heap's (0x03326310: the size getter 0x02010B18, the
++	// block 0x033746FC, its start stored at [0x1042428C]; the heap made over it at 0x03326328, its allocator at [0x1057DBD8], in .data:
++	// in the snapshot since 0007, while the heap's contents weren't). The size: the getter's lis (vanilla 22 MiB; the modpack's cave
++	// 0x04BAF024: 46 MiB, or 160 MiB when its flag word is set; tools/effect_heap_patch.py). Run 6's crash came in it: a barrel's motion
++	// object (0x4BA02380) passed to the model animation code.
++	constexpr uint32 RB_ANIM_BLOCK = 0x1042428C, RB_ANIM_SIZE_CALL = 0x03326310; // bl <size getter> before the block's allocation
++	static uint32 RbLisImm(uint32 w, uint32 reg) { return (w & 0xFFFF0000) == (0x3C000000 | (reg << 21)) ? (w & 0xFFFF) << 16 : 0; }
++	// the size the block was allocated with: the function the call at 0x03326310 reaches, either `lis r3, N; blr` (vanilla's getter
++	// 0x02010B18) or the modpack's cave (0x04BAF024: lis r12, hi; lwz r12, lo(r12); lis r3, A; cmpwi r12, 0; beq +8; lis r3, B)
++	static uint32 RbAnimSize()
+ 	{
+-		if (!size || eftEnd < 0x10000000 || (eftEnd & 0xFFF) || (uint64)eftEnd + size > 0x4E800000ull)
++		const uint32 call = memory_readU32(RB_ANIM_SIZE_CALL);
++		if ((call & 0xFC000003) != 0x48000001)
++			return 0;
++		sint32 off = (sint32)(call & 0x03FFFFFC);
++		if (off & 0x02000000)
++			off -= 0x04000000;
++		const uint32 t = RB_ANIM_SIZE_CALL + off;
++		if (uint32 s = RbLisImm(memory_readU32(t), 3))
++			return s;
++		const uint32 hi = RbLisImm(memory_readU32(t), 12), lw = memory_readU32(t + 4);
++		const uint32 a = RbLisImm(memory_readU32(t + 8), 3), b = RbLisImm(memory_readU32(t + 20), 3);
++		if (!hi || (lw & 0xFFFF0000) != 0x818C0000 || !a)
++			return 0;
++		const uint32 flag = hi + (uint32)(sint32)(sint16)(lw & 0xFFFF);
++		return memory_readU32(flag) && b ? b : a;
++	}
++
++	static bool RbAnimRange(uint32& start, uint32& end)
++	{
++		const uint32 a = memory_readU32(RB_ANIM_BLOCK), n = RbAnimSize();
++		if (a < 0x10000000 || (a & 0xFFF) || !n || n > 0x20000000 || (uint64)a + n > 0x50000000ull || !memory_isAddressRangeAccessible(a, n))
+ 			return false;
+-		start = eftEnd;
+-		end = eftEnd + size;
++		start = a;
++		end = a + n;
+ 		return true;
+ 	}
+ 
+@@ -5962,7 +6003,7 @@ namespace Smash4Probe
+ 		s_rbFxDiffLogged = 0;
+ 		s_rbFxExpectOn = false;
+ 		s_rbHuntDone = s_rbHuntArmed = false;        // 0011
+-		s_rbDrState = 0;                              // 0012
++		s_rbTraceDone = s_rbTraceDue = false;        // 0013
+ 		s_rbHuntPages.clear();
+ 		s_rbWatchRollbacks = 0;
+ 		s_rbWatchText.clear();
+@@ -6073,7 +6114,8 @@ namespace Smash4Probe
+ 			RbWatchNote(fmt::format("d{}", F));      // 0011: after the re-run pass's draw side
+ 			return;
+ 		}
+-		RbDrFrame(F);                                 // 0012: the watchpoint window
++		if (s_rbTraceAt && F == s_rbTraceAt && !s_rbTraceDone)
++			s_rbTraceDue = true;                      // 0013: this frame's step runs in the interpreter (HLE_DetSceneStep)
+ 		if (s_rbAttrib && F >= s_rbAttribEnd)
+ 			RbAttribFinish();
+ 		if (!s_rbAttrib && !s_rbWin && s_rbWatch && !s_matchOver && s_rbAttribFrames && (F == s_rbAttribFirst ||
+@@ -6182,32 +6224,15 @@ namespace Smash4Probe
+ 		s_rbHuntAt = s_rbAttribFrames && s_rbAttribFirst + s_rbAttribFrames + 2 < s_rbFrom ? s_rbAttribFirst + s_rbAttribFrames + 2 : 0;
+ 		if (ParseEnv("CEMU_SMASH4_RB_HUNT_AT", v))
+ 			s_rbHuntAt = v;
+-		// 0012: the area after the effect heap (size; 0 leaves it out) and the watchpoints (four addresses; 0 turns them off)
+-		s_rbAfterEftSize = 0x360000;
+-		if (ParseEnv("CEMU_SMASH4_RB_AFTER_EFT", v))
+-			s_rbAfterEftSize = v & ~0xFFFu;
+-		s_rbDrOn = true;
+-		if (const char* dv = Setting("CEMU_SMASH4_RB_DR"))
+-		{
+-			std::string dl(dv);
+-			if (Trim(dl) == "0")
+-				s_rbDrOn = false;
+-			else
+-			{
+-				size_t pos = 0;
+-				for (int i = 0; i < 4 && pos < dl.size(); i++)
+-				{
+-					size_t comma = dl.find(',', pos);
+-					s_rbDrAddr[i] = (uint32)std::strtoul(Trim(dl.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos)).c_str(), nullptr, 0) & ~3u;
+-					pos = comma == std::string::npos ? dl.size() : comma + 1;
+-				}
+-			}
+-		}
+-		s_rbDrFrom = s_rbHuntAt ? s_rbHuntAt + 1 : 0;
++		// 0013: the animation heap in the snapshot (CEMU_SMASH4_RB_ANIM=0 leaves it out); the traced step (0 turns it off)
++		s_rbAnimOn = !Setting("CEMU_SMASH4_RB_ANIM") || SettingOn("CEMU_SMASH4_RB_ANIM");
++		s_rbTraceAt = s_rbHuntAt ? s_rbHuntAt + 1 : 0;
++		if (ParseEnv("CEMU_SMASH4_RB_TRACE_AT", v))
++			s_rbTraceAt = v;
+ 		s_rbWatchWords.clear();
+ 		{
+ 			const char* wv = Setting("CEMU_SMASH4_RB_WATCH");
+-			std::string wl = wv ? wv : "0x104881F0,0x10470D14,0x4BA02368,0x366222C0,0x39E400A4"; // 0012: + the clock's candidate sources
++			std::string wl = wv ? wv : "0x104881F0,0x10470D14,0x4BA02368,0x366222C0,0x39E400A4"; // 0012: + the clock's candidate sources (0x4BA02368: in the animation heap)
+ 			size_t pos = 0;
+ 			while (pos < wl.size())
+ 			{
+@@ -6454,6 +6479,7 @@ namespace Smash4Probe
+ 	{
+ 		Det_OnSceneStep(hCPU, false);
+ 		RunDisplacedDet(hCPU, DET_SCENE_STEP_SITE, DET_SCENE_STEP_WORD);
++		Rb_TraceIfDue(hCPU);                          // 0013: one step in the interpreter
+ 	}
+ 
+ 	static void HLE_DetExtraStep(PPCInterpreter_t* hCPU)
