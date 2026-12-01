@@ -424,8 +424,9 @@ Checked here: 0001 - 0006 apply at `29f2f1f` with the workflow's apply loop (the
 `Smash4Probe.cpp` compiles (g++ 13 `-fsyntax-only -std=c++20 -Wall -Wextra`, Cemu's precompiled header, fmt 12.1, Boost
 1.83: no warning in it); `check_gameplay_sites.py` finds its 93 sites (0006's hook sites, the game-set byte's writers and
 a reader, and the code around them among them) in the vanilla executable and in the modpack's (`exe_v46z_gkb21_cem16`, the
-one run 4 ran: RPX hash `f86510a2` in its log); `compare_checksums_test.py`: 41 tests. Not run yet: run 5
-(`docs/rollback-phase1.md`) is the test.
+one run 4 ran: RPX hash `f86510a2` in its log); `compare_checksums_test.py`: 41 tests. **Built** with MSVC on Actions: run
+46553686319 (commit e8be9f9; apply, configure, build, package and upload passed; `Smash4Probe.cpp` compiled without a
+warning). Not run yet: run 5 (`docs/rollback-phase1.md`) is the test.
 
 ## Updating the base
 

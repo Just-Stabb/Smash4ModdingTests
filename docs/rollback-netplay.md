@@ -1143,6 +1143,9 @@ from); `Smash4Probe.cpp` compiles (g++ 13 `-fsyntax-only -std=c++20 -Wall -Wextr
 `check_gameplay_sites.py`: 93 of 93 sites in the vanilla executable and in `exe_v46z_gkb21_cem16`;
 `compare_checksums_test.py`: 41 tests (10 new: the E and H lines, `--to-end`).
 
+**Built:** MSVC on Actions, run 46553686319 (commit e8be9f9), artifact `cemu-smash4-windows-x64`: 0001-0006 applied, configure,
+build, package and upload passed; `Smash4Probe.cpp` compiled without a warning.
+
 **Unproven:** that the re-make is the freeze's only host-timed step on other stages and modes (run 4 shows it for this
 tape); that every player always reaches state 4 within 30 frames of the anchor (a slow PC may not: it's logged as late);
 that the game-set byte is set at the end of a stock match too (`0x02E4FC4C` is the match's one "game set"; every run so far
