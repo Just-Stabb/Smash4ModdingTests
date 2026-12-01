@@ -156,6 +156,13 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("CRASH REPORT: abort() on host thread 7", out)
 
+    def test_report_0012_dr(self):
+        text = HEADER + k_line(240, 2) + "DR 1 236 0 0x104881f0 step 0x0e006600 0x02ff7a48 0x4bfff5b9 0x00000010 guest\n"
+        rc, out = self.run_report(text)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("watchpoint hits (DR): 1", out)
+        self.assertIn("DR0 0x104881F0 frame 236 step, thread 0x0E006600, lr 0x02FF7A48, after bl 0x02FF6FFC, value 0x00000010 (guest)", out)
+
     def test_mispredict_corrected_and_killed(self):
         rc, text = self.run_report(HEADER + k_line(250, 4, result="corrected", killed=3) + k_line(270, 4, result="corrected"))
         self.assertEqual(rc, 0, text)

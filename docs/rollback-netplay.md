@@ -244,7 +244,7 @@ against (B).**
 |---|---|---|
 | 0 | **Measure and decide.** (1) Run probe 0001 on the user's PC (written, compile-checked). Add to it: CPU time per battle frame for each guest thread; which thread calls each pad read; whether the main loop ever runs two logic steps in one pass; Latte's writes into guest memory during a battle; snapshot save / restore timing (probe 2, patch 0002: written, compile-checked). (2) Smash4PC spike: **done, (B) ruled out for now** (it runs only the unmodified executable; "Phase 0 decision" below). (3) Measure whether (A) fits: the user's checklist `docs/rollback-phase0.md`. **Status: done** (2026-11-30): the gate passed (R about 3 ms, k = 3-4); "Phase 0 results: run 3". | 1-2 wk |
 | 1 | **Determinism.** **Status: built** (patch 0003, 2026-11-30; "Phase 1" below); the user's test is `docs/rollback-phase1.md`. Forced battle seed and clock seed; the clock-based caves (biome, monsters) take the netplay seed; a battle-only virtual guest clock (`PPCInterpreter_getMainCoreCycleCounter` and alarms advance by frame count); one logic step per loop pass. Frame-anchored input at the three pad reads; the match starts at the first simulation frame behind a barrier. Test: the same input tape on two PCs, compared by a per-frame gameplay checksum, not just the RNG. | 2-4 wk |
-| 2 | **Snapshot / restore and the harness.** **Status: built** (patch 0007, 2026-12-01; "Phase 2" below; run 1: the step-only re-run diverged and froze the GPU, so 0008 re-runs whole passes; run 2 hung at the first rollback, so 0009 parks the render threads; run 3 hung in the effect manager, so 0010 rewinds effects with the battle; run 4 played the first rollback through, with the match clock off by 2, and Cemu died at the second, so 0011 adds crash reports, a GX2R guard and a hunt for the clock's source); the user's test is `docs/rollback-phase2.md`. Region set as data: heaps by name from `MEMCreateExpHeapEx`; RPX .data/.bss; cave data areas from the patch tools' claimed regions; the update thread's stack above the loop; the main thread's registers at the loop top. Exclusions only by proof: GX2 command-buffer rings, OS objects, stdio, sound. Dirty tracking through write watch / page protection on MEM2 (MEM1 compared in full). A headless harness mode the user can run: a sync test (restore N back every frame), a misprediction test, and a no-rollback ground truth, each logging checksums, pass logs and the first differing bytes. | 4-8 wk |
+| 2 | **Snapshot / restore and the harness.** **Status: built** (patch 0007, 2026-12-01; "Phase 2" below; run 1: the step-only re-run diverged and froze the GPU, so 0008 re-runs whole passes; run 2 hung at the first rollback, so 0009 parks the render threads; run 3 hung in the effect manager, so 0010 rewinds effects with the battle; run 4 played the first rollback through, with the match clock off by 2, and Cemu died at the second, so 0011 adds crash reports, a GX2R guard and a hunt for the clock's source; run 5 placed the clock's jump in the step and Cemu's death in its recompiled code, so 0012 adds the area after the effect heap to the snapshot, watchpoints and crash dumps); the user's test is `docs/rollback-phase2.md`. Region set as data: heaps by name from `MEMCreateExpHeapEx`; RPX .data/.bss; cave data areas from the patch tools' claimed regions; the update thread's stack above the loop; the main thread's registers at the loop top. Exclusions only by proof: GX2 command-buffer rings, OS objects, stdio, sound. Dirty tracking through write watch / page protection on MEM2 (MEM1 compared in full). A headless harness mode the user can run: a sync test (restore N back every frame), a misprediction test, and a no-rollback ground truth, each logging checksums, pass logs and the first differing bytes. | 4-8 wk |
 | 3 | **Re-run path.** Re-run frames run all guest code; Latte completes sync and timestamp work deterministically but skips draws for non-presented frames, if proven safe; Cemu's AX frame tick is held during re-runs; nus3 sound de-dup or stop hooks. Measure k frames per 16.7 ms. | 3-5 wk |
 | 4 | **Netplay.** GekkoNet session; input tape keyed by battle frame; input delay from measured RTT (OpenSmash's rule as a start); per-frame checksum, desync report with a dump; executable and gameplay-file hash check before connecting; direct IP with hole punching, relay later; a small UI. | 3-6 wk |
 | 5 | **Hardening.** Final Smash and item loads mid-match (Brawl Online ran the countdown without rollback for the same reason: the loader streams into the heaps); every stage, the Minecraft world; a sync test in the release checklist for every new fighter or cave (a `port_check`-style rule: a cave's writable state must be declared). | 2-4 wk |
@@ -1595,6 +1595,55 @@ Details: `cemu/README.md`, "Crash reports and the clock hunt (0011)".
   warning in `Smash4Probe.cpp` or `GX2_Resource.cpp`).
 - **Run 5** (`docs/rollback-phase2.md`): P9, the same session on this build. It decides: the clock's source (H / WW lines) and
   what kills Cemu (a CRASH REPORT line), or that the GX2R guard was enough.
+
+### Phase 2 results: run 5, P9 (2026-12-01)
+
+The 0011 build (Actions run 46588760938), the same session.
+- **Where the clock jumps** (the WW line): live 19 (battle frames 243), restored 17 (241), after the re-run pass's draw side
+  still 17, after the re-run step of 238 20 (242), then 20 and 21. The restore is right, the draw side leaves the clock alone, and
+  the step adds 3 where the battle frame count adds 1: the step derives the clock from something the snapshot leaves out.
+- **The hunt** (frame 235, 393 H lines): three words equal to the clock afterwards (`0x3A04E190` / `E310` / `E530`, outside the
+  snapshot: HUD digits, it seems); among the counters that went up by 1, the pass counter's copies (`0x366222C0`, `0x39E400A4`,
+  `0x3A2412A0`, `0x3B049860` ...: 1833 -> 1834, and the main loop's own `0x1042BA94`) and, in an area no region covered, right after
+  the effect heap, counters that follow the battle: `0x4BA02368` 235 -> 236, `0x4BAF30F4` 233 -> 234, `0x4BC70EA0` 13 -> 14, ...
+- **The logic thread writes that area in its step**: the attribution's new split lists 50 pages of `0x4BA01000`-`0x4BD1D000`
+  written in the step (phase 0 saw 1.6-1.8 MB a battle written in `0x4BA00000`-`0x4BD60000` and left it as "not known"); no heap
+  creation for it was logged (the probe logs expanded heaps; a frame heap or NU's own allocator wouldn't show). Battle state the
+  restore leaves live there is the likeliest source of both the clock (a stage-side frame count) and `ground` (the platforms'
+  motion). The pass-counter copies fit the clock's +3 equally well; 0012's watchpoints decide.
+- In the byte check, the one word holding a pass-counter value is the replay input recorder's last-seen pass (`0x127A6CCC`, its
+  object `+0x4C`, written by `0x02A49918` / `0x02A48E10` from `0x033FB60C`): it flips the recorder's double buffer once per pass in
+  both runs, so it isn't the clock's source.
+- **The crash**: the second rollback restored (501 pages), then Cemu died with no CRASH REPORT. Windows' error report (the user's
+  Event Viewer): APPCRASH, exception c0000005, module "StackHash", offset `PCH_45_FROM_unknown`: an access violation with the
+  instruction pointer in no module, i.e. in Cemu's recompiled code. 0011's vectored handler only reported C++ throws, stack
+  overflows and heap corruption, not access violations; and recompiled code has no unwind data, so the frame-based dispatch can't
+  get past its frame and neither Cemu's filter nor 0011's ever ran.
+- The GX2R past-the-end warnings come in every run, even without rollbacks: not the crash (0011's guard stays).
+
+### Phase 2, after run 5: the area after the effect heap, watchpoints and crash dumps (patch 0012, 2026-12-01)
+
+Details: `cemu/README.md`, "The area after the effect heap, watchpoints and crash dumps (0012)".
+- **Region `aft`**: `[the effect heap's end, + 0x360000)` (`0x4BA00000`-`0x4BD60000`, phase 0's range; `CEMU_SMASH4_RB_AFTER_EFT`).
+  The battle state the logic thread writes there in its step now goes back with the rest. Also the likeliest cause of the crash:
+  objects in the snapshot pointing into an area the restore didn't touch (or the reverse) give the game a bad pointer, and a bad
+  guest pointer is an access violation in recompiled code.
+- **Watchpoints** for frames 236 and 237 (Windows): the CPU thread's debug registers watch writes to the clock (DR0) and accesses to
+  `0x4BA02368`, `0x366222C0`, `0x39E400A4`. Each hit records the guest thread, the phase, the guest LR and the word before it (the
+  `bl` to the code that wrote or read it) and whether recompiled or Cemu code did it; DR lines when the window closes. If the clock
+  still jumps, these name the code to hook.
+- **Watched words** add the three counters, so the WW line shows which of them goes back with the restore and which runs on.
+- **Crash dumps**: a first-chance access violation once rollbacks have run is reported (the host address and module or recompiled
+  code, the address read or written and its guest address, the guest pc / lr / ctr and GPRs as the recompiler last stored them, a
+  host stack) and a minidump goes to Cemu's folder (`smash4_crash_s<session>_f<frame>.dmp`; P10's .bat renames it with the logs).
+- **Not changed, and why**: the cave region (`0x04B77E20`-`0x04C10000`, the modpack's grown `.text`) holds code as well as the
+  caves' data, and the restore writes back whole dirty pages there; the code bytes in them are the same in every snapshot (nothing
+  writes code during a battle; the probe's hooks are in vanilla `.text`, set before the session), so the recompiler's cache stays
+  valid. The recompiler keeps no per-guest-memory state the restore could break other than the code it compiled.
+- Checked here: 0001-0012 apply at `29f2f1f`; syntax checks (the Windows-only code also with clang against mingw-w64's headers);
+  `check_gameplay_sites.py` 144/144 in both executables; `rollback_store_test.cpp` (also under ASan / UBSan); `rollback_report_test.py`
+  18 tests.
+- **Run 6** (`docs/rollback-phase2.md`): P10, the same session on this build.
 
 ## Risks (known now)
 

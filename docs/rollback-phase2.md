@@ -239,3 +239,36 @@ zipped, and what you saw. If Cemu crashed and there's a new file in Cemu's `cras
 - Where the match timer's count comes from (the probe log's "hunt" and "watch" lines), so the next build can put it back too.
 - If Cemu dies again: the probe log's "CRASH REPORT" line says which part of Cemu and why.
 - If it doesn't die: the graphics guard was the fix, and the log says which buffer it was.
+
+## Results: run 5 (P9), 2026-12-01
+
+The new logging worked. It showed where the timer goes wrong: going back puts it back correctly, but the first frame played
+again adds 3 instead of 1. So the game works the timer out from something the build doesn't put back yet. It also found a
+stretch of memory, right after the effects' memory, that the game writes during every frame and the build never saved: frame
+counters for the stage are kept there.
+
+The crash at the second go-back came from inside the emulated game code (Windows' error report you sent: an access violation
+with no module named). The build's crash logging didn't catch that kind of error; now it does, and it saves a crash dump file.
+
+## Run 6: P10 (the same test, with that memory saved too)
+
+The same as runs 2 to 5, one session, about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0012-smash4-rollback-after-eft-watchpoints-dumps.patch` too.
+The file `P10_sync.bat` comes with it (or unzip `Phase2_run6_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P10_sync.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK vs a
+   level 9 CPU Mario. Once it starts, don't touch the controller.
+2. As before, from about 4 seconds in the match runs slowly and the picture jumps back a little.
+3. **If Cemu closes or crashes:** the .bat window still renames the logs and the crash dump (`P10_smash4_crash_...dmp`). If
+   Windows shows an error box, a screenshot helps.
+4. **If it freezes:** wait about 20 seconds, then close Cemu (Task Manager if needed).
+5. If it keeps going: let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+
+**Send back:** every `P10_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`, `smash4_rbdiff_` or
+`smash4_crash_` files), zipped, and what you saw. If it crashed again, the Event Viewer entry as last time helps too.
+
+**What it decides:**
+- Whether the timer and the moving platforms now come back right (the probe log's "sync test" lines stop, or name fewer things).
+- If not, the "watchpoints" lines name the game code that sets the timer, for the next fix.
+- If Cemu dies again, the CRASH REPORT line and the dump say where in the game code it happened.

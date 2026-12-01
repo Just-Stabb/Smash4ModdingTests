@@ -25,6 +25,9 @@ The checksum log of a session with CEMU_SMASH4_RB set has, besides 0003-0006's l
   WW s F f 0xADDR... | when: values ...
                                       0011: watched words (the match clock, ...) live, restored, after each re-run pass's
                                       draw side (dN) and step (sN), for the first rollbacks
+  DR s F n 0xADDR step|outside 0xTHREAD 0xLR 0xBEFORE 0xVALUE guest|host
+                                      0012: a hardware watchpoint hit (DR0 writes to the match clock, DR1-3 accesses to
+                                      candidate counters): the guest LR and the word before it (usually the bl to the code)
   # [rb] CRASH REPORT: ...            0011: Cemu died (or a C++ exception was thrown) while rollbacks ran
   RB s totals ...                     the session's totals
 It reports, per session: the regions, the rollbacks (how many, their results, the restore time, the re-run time per frame, the
@@ -58,6 +61,7 @@ class RbSession:
         self.match_end = None
         self.hunt = []             # 0011: H lines (frame, kind, addr, before, after, where)
         self.watch = []            # 0011: WW lines (frame, from, text)
+        self.dr = []               # 0012: DR lines (frame, n, addr, phase, thread, lr, before, value, where)
 
 
 class Sessions(dict):
@@ -105,6 +109,9 @@ def parse(path):
                     sess(int(p[1])).q.append((int(p[2]), int(p[3]), p[4], p[5], " ".join(rest), "" if which == "-" else which))
                 elif p[0] == "H":
                     sess(int(p[1])).hunt.append((int(p[2]), p[3], int(p[4], 16), int(p[5]), int(p[6]), p[7]))
+                elif p[0] == "DR":
+                    sess(int(p[1])).dr.append((int(p[2]), int(p[3]), int(p[4], 16), p[5], int(p[6], 16), int(p[7], 16), int(p[8], 16),
+                                               int(p[9], 16), p[10]))
                 elif p[0] == "WW":
                     sess(int(p[1])).watch.append((int(p[2]), int(p[3]), line.split(" ", 4)[4] if len(p) > 4 else ""))
                 elif p[0] == "KB":
@@ -222,6 +229,17 @@ def report(path, truth=None, first=5, out=sys.stdout):
             print("  the clock hunt (H) over frame %d: %d words equal to the clock, %d up by 1" % (s.hunt[0][0], len(clock), len(plus)), file=out)
             for h in (clock + plus)[:first * 4]:
                 print("    %s 0x%08X: %d -> %d (%s)" % ("= clock" if h[1] == "clock" else "+1", h[2], h[3], h[4], h[5]), file=out)
+        if s.dr:
+            print("  watchpoint hits (DR): %d" % len(s.dr), file=out)
+            for h in s.dr[:first * 4]:
+                b = h[6]
+                call = ""
+                if (b & 0xFC000003) == 0x48000001:
+                    off = b & 0x03FFFFFC
+                    if off & 0x02000000:
+                        off -= 0x04000000
+                    call = ", after bl 0x%08X" % ((h[5] - 4 + off) & 0xFFFFFFFF)
+                print("    DR%d 0x%08X frame %d %s, thread 0x%08X, lr 0x%08X%s, value 0x%08X (%s)" % (h[1], h[2], h[0], h[3], h[4], h[5], call, h[7], h[8]), file=out)
         for w in s.watch[:first]:
             print("  watched words (WW), the rollback at frame %d back to %d: %s" % (w[0], w[1], w[2]), file=out)
     for c in sessions.crashes:

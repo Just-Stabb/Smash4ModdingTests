@@ -4,10 +4,11 @@
 // RbFinish), GPU command memory left out, how a frame's checksum is closed; 0009: parking (a fake render thread ready /
 // waiting / waiting for a mutex), rollbacks only between parked save points, the watchdog's dump; 0010: the saved context read
 // big-endian, the effect heap found from the effect manager, re-run effect requests checked against the first run's (rewind) and
-// de-duplicated (dedupe); 0011: a second rollback whose save point a re-run took (P8's crash came there), three in a row, the
-// mirror equal to memory after each; the hunt's word compare; the GX2R offset report. Linux / g++ (it maps a 4 GiB guest space
+// de-duplicated (dedupe); 0011: a second rollback whose save point a re-run took (P8's crash came there), 11 in a row, the
+// mirror equal to memory after each; the hunt's word compare; the GX2R offset report; 0012: the area after the effect heap, the
+// watchpoint window off Windows. Linux / g++ (it maps a 4 GiB guest space
 // lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer and UBSan.
-// Build and run against a Cemu tree with patches 0001-0011 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0012 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -577,6 +578,24 @@ static void TestHuntAndGx2r()
 	CHECK(RbStateText().find("frame") != std::string::npos);
 }
 
+// 0012: the area after the effect heap; the watchpoint window (no debug registers here: it says so and stays closed)
+static void TestAfterEftAndDr()
+{
+	uint32 a = 0, e = 0;
+	CHECK(RbAfterEftRange(0x4BA00000, 0x360000, a, e) && a == 0x4BA00000 && e == 0x4BD60000);
+	CHECK(!RbAfterEftRange(0x4BA00000, 0, a, e));             // CEMU_SMASH4_RB_AFTER_EFT=0
+	CHECK(!RbAfterEftRange(0x4E700000, 0x360000, a, e));      // would run into nus3's area
+	CHECK(!RbAfterEftRange(0x4BA00010, 0x1000, a, e));
+	s_rbDrOn = true;
+	s_rbDrFrom = 236;
+	s_rbDrState = 0;
+	RbDrFrame(235);
+	CHECK(s_rbDrState == 0);
+	RbDrFrame(236);
+	CHECK(s_rbDrState == 2 && !s_rbDrArmed.load());          // RbDrSet fails off Windows: closed for the session
+	s_rbDrFrom = 0;
+}
+
 static void TestPads()
 {
 	RbPad a{}, b{};
@@ -603,6 +622,7 @@ int main()
 	TestFx();
 	TestSecondRollback();
 	TestHuntAndGx2r();
+	TestAfterEftAndDr();
 	TestPads();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

@@ -1,0 +1,357 @@
+Smash 4 rollback phase 2, after run 5: the area after the effect heap in the snapshot, watchpoints on the match clock, crash
+dumps; applied after 0001-0011 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 5 (P9): the WW line showed the restore
+right (the clock 17) and the re-run step of frame 238 taking it to 20 (the battle frame count +1): the step derives the clock from
+something the snapshot leaves out. The attribution showed the logic thread writing, in its step, 50 pages right after the effect
+heap (0x4BA01000-0x4BD1D000, frame counters among them: 235 -> 236 at 0x4BA02368) that no snapshot region covered. Cemu died at
+the second rollback of an access violation in its recompiled code (WER: c0000005, no module), which no filter saw. Now:
+- region aft: the area after the effect heap, [eft end, + 0x360000) (CEMU_SMASH4_RB_AFTER_EFT=size, 0 leaves it out);
+- for frames 236 and 237 the CPU thread's debug registers watch writes to the match clock and accesses to three candidate
+  counters (0x4BA02368, 0x366222C0, 0x39E400A4; CEMU_SMASH4_RB_DR): each hit's guest thread, phase, guest LR and the word before
+  it (usually the bl to the writer), logged (DR lines) when the window closes; Windows only;
+- the watched words (WW) now include those three counters;
+- a first-chance access violation once rollbacks have run is reported (host address, module or recompiled code, the address read
+  or written and its guest address, the guest pc / lr / ctr / GPRs, a host stack) and a minidump written to Cemu's folder
+  (smash4_crash_s<session>_f<frame>.dmp): recompiled code has no unwind data, so the frame-based filters never see its faults.
+cemu/README.md "The area after the effect heap, watchpoints and crash dumps (0012)", docs/rollback-netplay.md "Phase 2",
+docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 2876960..8f3390c 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -12,6 +12,9 @@
+ 
+ #include <bit>
+ #include <csignal>
++#if BOOST_OS_WINDOWS
++#include <DbgHelp.h>                                // patch 0012: a minidump on a crash
++#endif
+ #include <chrono>
+ #include <cstdlib>
+ #include <fstream>
+@@ -3657,6 +3660,9 @@ namespace Smash4Probe
+ 		return true;
+ 	}
+ 
++	static uint32 s_rbAfterEftSize = 0x360000;     // 0012 (CEMU_SMASH4_RB_AFTER_EFT)
++	static bool RbAfterEftRange(uint32 eftEnd, uint32 size, uint32& start, uint32& end);
++
+ 	static void RbBuildRegions()
+ 	{
+ 		std::unique_lock _l(s_rbGpuMutex);
+@@ -3730,6 +3736,10 @@ namespace Smash4Probe
+ 				const RbHeap* eh = RbHeapOf(es);
+ 				RbAddRegion("eft", es, ee, eh && eh->start == es ? "the effect heap (eft), [effect manager + 0] / [+ 4]: rewound with the manager"
+ 					: "the effect heap (eft), [effect manager + 0] / [+ 4] (not a heap seen made: check): rewound with the manager");
++				// 0012: the area right after it, which the logic thread writes in its step (run 5)
++				uint32 as = 0, ae = 0;
++				if (RbAfterEftRange(ee, s_rbAfterEftSize, as, ae))
++					RbAddRegion("aft", as, ae, "the area after the effect heap: the logic thread writes it in its step (run 5: frame counters, the stage's state?)");
+ 			}
+ 			else
+ 				Log("[rb] the effect heap wasn't found (effect manager 0x{:08x}: [+0] 0x{:08x}, [+4] 0x{:x}): effects aren't consistent across a rollback", mgr,
+@@ -4983,13 +4993,65 @@ namespace Smash4Probe
+ 		return s_rbPrevFilter ? s_rbPrevFilter(e) : EXCEPTION_CONTINUE_SEARCH;
+ 	}
+ 
+-	// first chance: only C++ throws, stack overflows and heap corruption, only while rollbacks run, a few
++	// 0012: a minidump into Cemu's folder (written from a helper thread, as dbghelp asks)
++	static void RbWriteMiniDump(EXCEPTION_POINTERS* e)
++	{
++		const fs::path p = ActiveSettings::GetUserDataPath(fmt::format("smash4_crash_s{}_f{}.dmp", s_sessionIndex, s_frame));
++		const DWORD tid = GetCurrentThreadId();
++		bool ok = false;
++		DWORD err = 0;
++		std::thread([&] {
++			HANDLE f = CreateFileW(p.wstring().c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
++			if (f == INVALID_HANDLE_VALUE)
++			{
++				err = GetLastError();
++				return;
++			}
++			MINIDUMP_EXCEPTION_INFORMATION mei;
++			mei.ThreadId = tid;
++			mei.ExceptionPointers = e;
++			mei.ClientPointers = FALSE;
++			ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f, (MINIDUMP_TYPE)(MiniDumpWithIndirectlyReferencedMemory | MiniDumpScanMemory |
++				MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules), &mei, nullptr, nullptr) != 0;
++			if (!ok)
++				err = GetLastError();
++			CloseHandle(f);
++		}).join();
++		RbCrashWrite(ok ? "a minidump of it: " + p.filename().string() : fmt::format("its minidump couldn't be written (error 0x{:x})", err));
++	}
++
++	// first chance: C++ throws, access violations, stack overflows and heap corruption, only once rollbacks have run, a few.
++	// 0012: run 5 died of an access violation outside every module (Cemu's recompiled code) that no filter saw: with no unwind
++	// data for the recompiled code the frame-based dispatch can't get past it, so only a vectored handler sees it
++	static std::atomic<uint32> s_rbAvSeen{ 0 };
+ 	static LONG WINAPI RbVectoredHandler(EXCEPTION_POINTERS* e)
+ 	{
+ 		const EXCEPTION_RECORD* rec = e ? e->ExceptionRecord : nullptr;
+ 		if (!rec || !s_rbEverRolled || !s_rbSession)
+ 			return EXCEPTION_CONTINUE_SEARCH;
+ 		const DWORD c = rec->ExceptionCode;
++		if (c == EXCEPTION_ACCESS_VIOLATION)
++		{
++			const uint32 n = s_rbAvSeen.fetch_add(1);
++			if (n >= 2)
++				return EXCEPTION_CONTINUE_SEARCH;
++			std::string guest;
++			if (PPCInterpreter_t* h = PPCInterpreter_getCurrentInstance())
++			{
++				guest = fmt::format("; guest pc 0x{:08x} (where the recompiled function was entered) lr 0x{:08x} ctr 0x{:08x}; gpr", h->instructionPointer, h->spr.LR,
++					h->spr.CTR);
++				for (int i = 0; i < 32; i++)
++					guest += fmt::format(" {:x}", h->gpr[i]);
++			}
++			const uint64 at = rec->NumberParameters >= 2 ? (uint64)rec->ExceptionInformation[1] : 0;
++			const uint64 base = (uint64)(uintptr_t)memory_base;
++			RbCrashWrite(fmt::format("an access violation (first chance) at {} on {}: {} 0x{:x}{}{}; host stack{}", RbHostAddr(rec->ExceptionAddress), RbHostThread(),
++				rec->NumberParameters >= 1 && rec->ExceptionInformation[0] == 1 ? "writing" : rec->NumberParameters >= 1 && rec->ExceptionInformation[0] == 8 ? "executing" : "reading",
++				at, at >= base && at < base + 0x100000000ull ? fmt::format(" (guest 0x{:08x})", (uint32)(at - base)) : std::string(" (not guest memory)"), guest, RbBacktrace()));
++			if (n == 0)
++				RbWriteMiniDump(e);
++			return EXCEPTION_CONTINUE_SEARCH;
++		}
+ 		if (c == 0xE06D7363)
+ 		{
+ 			if (s_rbCppThrows.fetch_add(1) < 4)
+@@ -5066,6 +5128,187 @@ namespace Smash4Probe
+ 			s_rbRerun ? "re-running" : "live", s_rbInStepNow ? "in the step" : "outside the step");
+ 	}
+ 
++	// ---- 0012: hardware watchpoints for one window (which guest code writes the match clock / reads its candidate sources) ----
++	// Run 5 (P9): the WW line showed the re-run step of frame 238 taking the clock from 17 to 20 (the battle frame count 241 -> 242),
++	// so the step derives the clock from something the snapshot doesn't rewind. 0012 puts the area the logic thread writes in its
++	// step right after the effect heap into the snapshot (region aft, below), and for two live frames (s_rbHuntAt + 1 ..) arms the
++	// CPU thread's debug registers: DR0 on writes to the clock, DR1-DR3 on accesses to the candidate counters
++	// (CEMU_SMASH4_RB_DR: four addresses, the first watched for writes; 0 turns it off). A hit records the guest thread, frame and
++	// phase, the guest LR (the writer's caller: the word before it is usually the bl to the writer) and the host address; the hits
++	// are logged when the window closes. Windows only (Cemu's own debugger uses the same registers only while it debugs).
++	static uint32 s_rbDrAddr[4] = { 0x104881F0, 0x4BA02368, 0x366222C0, 0x39E400A4 };
++	static bool s_rbDrOn = true;
++	static uint64 s_rbDrFrom = 0;                   // armed from this frame's start, for two frames
++	static int s_rbDrState = 0;                     // 0 not yet, 1 armed, 2 done
++	struct RbDrHit
++	{
++		uint32 dr, frame, lr, before, value, thread;
++		bool step, guestCode;
++		uint64 rip;
++	};
++	static RbDrHit s_rbDrHits[64];
++	static std::atomic<uint32> s_rbDrHitCount{ 0 };
++	static std::atomic<bool> s_rbDrArmed{ false };
++
++#if BOOST_OS_WINDOWS
++	constexpr DWORD64 RB_DR7_MASK = 0xFFFF00FFull;  // L0-L3 / G0-G3 and the four RW / LEN fields
++
++	static LONG WINAPI RbDrHandler(EXCEPTION_POINTERS* e)
++	{
++		if (!e || !e->ExceptionRecord || e->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || !s_rbDrArmed.load())
++			return EXCEPTION_CONTINUE_SEARCH;
++		const DWORD64 dr6 = e->ContextRecord->Dr6;
++		if (!(dr6 & 0xF))
++			return EXCEPTION_CONTINUE_SEARCH;
++		const uint32 n = s_rbDrHitCount.fetch_add(1);
++		if (n < 64)
++		{
++			RbDrHit& h = s_rbDrHits[n];
++			h.dr = (dr6 & 1) ? 0 : (dr6 & 2) ? 1 : (dr6 & 4) ? 2 : 3;
++			PPCInterpreter_t* c = PPCInterpreter_getCurrentInstance();
++			h.lr = c ? c->spr.LR : 0;
++			h.before = h.lr >= 0x02000004 && h.lr < 0x10000000 ? memory_readU32(h.lr - 4) : 0;
++			h.value = memory_readU32(s_rbDrAddr[h.dr]);
++			h.frame = (uint32)s_frame;
++			h.step = s_rbInStepNow;
++			h.rip = e->ContextRecord->Rip;
++			HMODULE mod = nullptr;
++			h.guestCode = !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(uintptr_t)h.rip, &mod);
++			OSThread_t* t = c ? coreinit::OSGetCurrentThread() : nullptr;
++			h.thread = t ? memory_getVirtualOffsetFromPointer(t) : 0;
++		}
++		if (n >= 63)
++		{
++			e->ContextRecord->Dr7 &= ~RB_DR7_MASK;
++			s_rbDrArmed = false;
++		}
++		e->ContextRecord->Dr6 = 0;
++		return EXCEPTION_CONTINUE_EXECUTION;
++	}
++
++	// sets (or clears) the CPU thread's debug registers from a helper thread (a thread can't change its own while running)
++	static bool RbDrSet(bool on)
++	{
++		const DWORD id = s_rbCpuThreadId.load();
++		if (!id)
++			return false;
++		static bool handlerAdded = false;
++		if (on && !handlerAdded)
++		{
++			handlerAdded = true;
++			AddVectoredExceptionHandler(1, RbDrHandler);  // first: before Cemu's own single-step handler
++		}
++		bool ok = false;
++		std::thread([&] {
++			HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, id);
++			if (!th)
++				return;
++			if (SuspendThread(th) != (DWORD)-1)
++			{
++				CONTEXT c{};
++				c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
++				if (GetThreadContext(th, &c))
++				{
++					c.Dr7 &= ~RB_DR7_MASK;
++					c.Dr6 = 0;
++					if (on)
++					{
++						c.Dr0 = (DWORD64)(uintptr_t)(memory_base + s_rbDrAddr[0]);
++						c.Dr1 = (DWORD64)(uintptr_t)(memory_base + s_rbDrAddr[1]);
++						c.Dr2 = (DWORD64)(uintptr_t)(memory_base + s_rbDrAddr[2]);
++						c.Dr3 = (DWORD64)(uintptr_t)(memory_base + s_rbDrAddr[3]);
++						DWORD64 v = 0;
++						for (int i = 0; i < 4; i++)
++						{
++							if (!s_rbDrAddr[i])
++								continue;
++							v |= 1ull << (2 * i);                                   // Li
++							v |= (DWORD64)(i == 0 ? 1 : 3) << (16 + 4 * i);       // RWi: 01 write, 11 read / write
++							v |= 3ull << (18 + 4 * i);                             // LENi: 4 bytes
++						}
++						c.Dr7 |= v;
++					}
++					ok = SetThreadContext(th, &c) != 0;
++				}
++				ResumeThread(th);
++			}
++			CloseHandle(th);
++		}).join();
++		return ok;
++	}
++#else
++	static bool RbDrSet(bool) { return false; }
++#endif
++
++	static void RbDrLog()
++	{
++		const uint32 n = std::min<uint32>(s_rbDrHitCount.load(), 64);
++		static const char* const NAMES[4] = { "the match clock (writes)", "candidate 1", "candidate 2", "candidate 3" };
++		Log("[rb] watchpoints over frames {} .. {}: {} hits (DR0 0x{:08x} writes, DR1 0x{:08x}, DR2 0x{:08x}, DR3 0x{:08x} reads / writes; the first 64 kept)",
++			s_rbDrFrom, s_rbDrFrom + 1, s_rbDrHitCount.load(), s_rbDrAddr[0], s_rbDrAddr[1], s_rbDrAddr[2], s_rbDrAddr[3]);
++		for (uint32 i = 0; i < n; i++)
++		{
++			const RbDrHit& h = s_rbDrHits[i];
++			std::string call;
++			if ((h.before & 0xFC000003) == 0x48000001)
++			{
++				sint32 off = (sint32)(h.before & 0x03FFFFFC);
++				if (off & 0x02000000)
++					off -= 0x04000000;
++				call = fmt::format(" (the word before it: bl 0x{:08x})", (uint32)(h.lr - 4 + off));
++			}
++			else if (h.before)
++				call = fmt::format(" (the word before it: 0x{:08x})", h.before);
++			Log("[rb]   DR{} {} 0x{:08x}: frame {} {}, guest thread 0x{:08x}{}, guest lr 0x{:08x}{}, the word now 0x{:08x}, {}", h.dr, NAMES[h.dr],
++				s_rbDrAddr[h.dr], h.frame, h.step ? "in the step" : "outside the step", h.thread, h.thread == s_logicThread ? " (the logic thread)" : "", h.lr,
++				call, h.value, h.guestCode ? "from guest code (recompiled)" : fmt::format("from Cemu's code (host 0x{:x})", h.rip));
++			if (s_csLog.is_open())
++				s_csLog << fmt::format("DR {} {} {} 0x{:08x} {} 0x{:08x} 0x{:08x} 0x{:08x} 0x{:08x} {}\n", s_sessionIndex, h.frame, h.dr, s_rbDrAddr[h.dr],
++					h.step ? "step" : "outside", h.thread, h.lr, h.before, h.value, h.guestCode ? "guest" : "host");
++		}
++		if (s_csLog.is_open())
++			s_csLog.flush();
++	}
++
++	// at a live frame's start (the scene-step hook)
++	static void RbDrFrame(uint64 F)
++	{
++		if (!s_rbDrOn || !s_rbDrFrom || s_rbDrState == 2)
++			return;
++		if (s_rbDrState == 0 && F == s_rbDrFrom)
++		{
++			s_rbDrHitCount = 0;
++			s_rbDrArmed = true;
++			if (RbDrSet(true))
++				s_rbDrState = 1;
++			else
++			{
++				s_rbDrArmed = false;
++				s_rbDrState = 2;
++				Log("[rb] watchpoints: the debug registers couldn't be set (not on Windows, or the CPU thread unknown)");
++			}
++		}
++		else if (s_rbDrState == 1 && F >= s_rbDrFrom + 2)
++		{
++			s_rbDrArmed = false;
++			RbDrSet(false);
++			s_rbDrState = 2;
++			RbDrLog();
++		}
++	}
++
++	// 0012: the area right after the effect heap that the logic thread writes in its step (run 5: 50 pages of 0x4BA01000-0x4BD1D000,
++	// frame counters among them; phase 0 saw 1.6-1.8 MB written there per battle in 0x4BA00000-0x4BD60000). No heap creation for it
++	// was seen (likely a frame heap or NU's own allocator, which the probe doesn't log); CEMU_SMASH4_RB_AFTER_EFT=size (0: off)
++	static bool RbAfterEftRange(uint32 eftEnd, uint32 size, uint32& start, uint32& end)
++	{
++		if (!size || eftEnd < 0x10000000 || (eftEnd & 0xFFF) || (uint64)eftEnd + size > 0x4E800000ull)
++			return false;
++		start = eftEnd;
++		end = eftEnd + size;
++		return true;
++	}
++
+ 	static bool RbBegin(uint64 p0, uint64 K, bool corrected)
+ 	{
+ 		const uint64 P = K + 1;
+@@ -5719,6 +5962,7 @@ namespace Smash4Probe
+ 		s_rbFxDiffLogged = 0;
+ 		s_rbFxExpectOn = false;
+ 		s_rbHuntDone = s_rbHuntArmed = false;        // 0011
++		s_rbDrState = 0;                              // 0012
+ 		s_rbHuntPages.clear();
+ 		s_rbWatchRollbacks = 0;
+ 		s_rbWatchText.clear();
+@@ -5829,6 +6073,7 @@ namespace Smash4Probe
+ 			RbWatchNote(fmt::format("d{}", F));      // 0011: after the re-run pass's draw side
+ 			return;
+ 		}
++		RbDrFrame(F);                                 // 0012: the watchpoint window
+ 		if (s_rbAttrib && F >= s_rbAttribEnd)
+ 			RbAttribFinish();
+ 		if (!s_rbAttrib && !s_rbWin && s_rbWatch && !s_matchOver && s_rbAttribFrames && (F == s_rbAttribFirst ||
+@@ -5937,10 +6182,32 @@ namespace Smash4Probe
+ 		s_rbHuntAt = s_rbAttribFrames && s_rbAttribFirst + s_rbAttribFrames + 2 < s_rbFrom ? s_rbAttribFirst + s_rbAttribFrames + 2 : 0;
+ 		if (ParseEnv("CEMU_SMASH4_RB_HUNT_AT", v))
+ 			s_rbHuntAt = v;
++		// 0012: the area after the effect heap (size; 0 leaves it out) and the watchpoints (four addresses; 0 turns them off)
++		s_rbAfterEftSize = 0x360000;
++		if (ParseEnv("CEMU_SMASH4_RB_AFTER_EFT", v))
++			s_rbAfterEftSize = v & ~0xFFFu;
++		s_rbDrOn = true;
++		if (const char* dv = Setting("CEMU_SMASH4_RB_DR"))
++		{
++			std::string dl(dv);
++			if (Trim(dl) == "0")
++				s_rbDrOn = false;
++			else
++			{
++				size_t pos = 0;
++				for (int i = 0; i < 4 && pos < dl.size(); i++)
++				{
++					size_t comma = dl.find(',', pos);
++					s_rbDrAddr[i] = (uint32)std::strtoul(Trim(dl.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos)).c_str(), nullptr, 0) & ~3u;
++					pos = comma == std::string::npos ? dl.size() : comma + 1;
++				}
++			}
++		}
++		s_rbDrFrom = s_rbHuntAt ? s_rbHuntAt + 1 : 0;
+ 		s_rbWatchWords.clear();
+ 		{
+ 			const char* wv = Setting("CEMU_SMASH4_RB_WATCH");
+-			std::string wl = wv ? wv : "0x104881F0,0x10470D14";
++			std::string wl = wv ? wv : "0x104881F0,0x10470D14,0x4BA02368,0x366222C0,0x39E400A4"; // 0012: + the clock's candidate sources
+ 			size_t pos = 0;
+ 			while (pos < wl.size())
+ 			{

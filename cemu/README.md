@@ -19,6 +19,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0008-smash4-rollback-whole-passes.patch` | Whole passes (phase 2, on top of 0001 - 0007): the snapshot at the step's return, and a rollback re-runs whole main-loop passes (draw side and render threads included) instead of only the scene step; GPU command memory (GX2's command pool, display lists) never restored or compared; GX2 work counted by phase; Q lines name the differing G fields, W lines the values; attribution by the logic thread's phase, A lines |
 | `patches/0010-smash4-rollback-effects-rewound.patch` | Effects rewound (phase 2, on top of 0001 - 0009): the effect heap is a region of the snapshot and the effect manager is no longer left out, so effects go back with the battle as one system (run 3 hung in the manager's lists, whose nodes the restore put back under it); re-runs make their effects again and the request hooks check them against the first run; parked threads' heap operations no longer skip rollbacks; the watchdog reads saved contexts big-endian |
 | `patches/0011-smash4-rollback-crash-reports-clock-hunt.patch` | Crash reports and the clock hunt (phase 2, on top of 0001 - 0010): unhandled exceptions, abort(), C++ throws and invalid CRT parameters reported in the probe log with the rollback state; GX2RSetAttributeBuffer with an offset past its buffer uses offset 0 and is reported; one lock for the probe log; a one-pass hunt for the match clock's source (H lines) and watched words around rollbacks (WW lines) |
+| `patches/0012-smash4-rollback-after-eft-watchpoints-dumps.patch` | The area after the effect heap, watchpoints and crash dumps (phase 2, on top of 0001 - 0011): region `aft` (the battle state the logic thread writes in its step right after the effect heap); hardware watchpoints on the match clock and its candidate sources for two frames; first-chance access violations reported with a minidump |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -53,6 +54,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0008-smash4-rollback-whole-pas
 git apply path\to\Smash4ModdingTests\cemu\patches\0009-smash4-rollback-park-watchdog.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0010-smash4-rollback-effects-rewound.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0011-smash4-rollback-crash-reports-clock-hunt.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0012-smash4-rollback-after-eft-watchpoints-dumps.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -687,6 +689,36 @@ mirror checked after each; the hunt's word compare; the GX2R report) passes, als
 (`RB_TEST_ASAN=1`). **Built** with MSVC on Actions: run 46588760938 (commit 564fea0, attempt 3: the first two failed in vcpkg's
 download of ninja from GitHub's releases, before any compile; every step passed; no warning in `Smash4Probe.cpp` or
 `GX2_Resource.cpp`). Not run yet: run 5 (`docs/rollback-phase2.md`, P9).
+
+## The area after the effect heap, watchpoints and crash dumps (0012)
+
+Phase 2, run 5 (`docs/rollback-netplay.md`, "Phase 2 results: run 5"): the restore puts the match clock back and the re-run step
+then adds 3; the logic thread writes 50 pages in its step right after the effect heap that no region covered; Cemu died of an
+access violation in its recompiled code that no handler saw.
+
+- **Region `aft`**: from the effect heap's end (`[effect manager + 0] + [+ 4]`) for `CEMU_SMASH4_RB_AFTER_EFT` bytes (default
+  0x360000: `0x4BA00000`-`0x4BD60000`, the range phase 0 saw written; 0 leaves it out; it never reaches nus3's `0x4E800000`).
+- **Watchpoints** (Windows; `CEMU_SMASH4_RB_DR`: four addresses, the first watched for writes, the others for reads and writes;
+  default `0x104881F0,0x4BA02368,0x366222C0,0x39E400A4`; `0` turns them off): at the starts of frames s_rbHuntAt + 1 and + 3 (236,
+  238) a helper thread suspends the CPU thread and sets / clears its DR0-DR3 and DR7. A vectored handler, first in line, takes the
+  single-step exceptions they raise: the guest thread, frame and phase, the guest LR and the word before it, the word's value, the
+  host RIP (recompiled code or Cemu's), at most 64; it clears DR6 and goes on. When the window closes the hits go to the probe log
+  and DR lines. Cemu's own debugger and GDB stub use the same registers only while debugging.
+- **Watched words** default to the clock, the battle frame count and the three candidate counters.
+- **Access violations**: the vectored handler (0011) now also reports the first two access violations once rollbacks have run
+  (first chance: recompiled code has no unwind data, so an exception there never reaches a filter; Windows ends the process with
+  "StackHash"): the host address with its module (none: recompiled code), read / write / execute and the address, its guest
+  address when it lies in guest memory, the guest pc / lr / ctr and GPRs as the recompiler last stored them, a host stack. The
+  first also writes a minidump (`MiniDumpWriteDump`, indirectly referenced memory, thread info) to Cemu's folder as
+  `smash4_crash_s<session>_f<frame>.dmp`, from a helper thread.
+- `rollback_report.py` reports DR lines (tests: 18).
+
+Checked here: 0001 - 0012 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); the Windows-only parts (crash reports, watchpoints,
+minidump) with clang against the mingw-w64 headers (stub types for the rest); `check_gameplay_sites.py`: 144 of 144 sites in the
+vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0012: the area's range, the watchpoint window
+closing where the registers can't be set) passes, also with AddressSanitizer and UBSan. Not run yet: run 6
+(`docs/rollback-phase2.md`, P10).
 
 ## Updating the base
 
