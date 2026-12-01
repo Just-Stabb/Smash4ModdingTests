@@ -1840,6 +1840,7 @@ Details: `cemu/README.md`, "Sound handles (0017)".
 - Checked here: 0001-0017 apply at `29f2f1f`; syntax checks; `check_gameplay_sites.py` 173/173 in both executables (0017's: the sound
   handle code); `rollback_store_test.cpp` (a release held and dropped by a restore, held and applied out of reach, an attach undone,
   a dead object reported finished, the flush at the end) also under ASan / UBSan; `rollback_report_test.py` 20 tests.
+- **Built** with MSVC on Actions: run 46616311167 (commit 827851b; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 11** (`docs/rollback-phase2.md`): P15, the same session on this build.
 
 ## Risks (known now)
