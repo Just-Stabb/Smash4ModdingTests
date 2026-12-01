@@ -1,1 +1,2 @@
 cemu/phase1/*.bat -text
+cemu/phase2/*.bat -text

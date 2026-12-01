@@ -81,8 +81,10 @@ jobs:
           Copy-Item mod/cemu/README.md out/README-smash4.md
           Copy-Item mod/docs/rollback-phase0.md out/rollback-phase0.md
           Copy-Item mod/docs/rollback-phase1.md out/rollback-phase1.md
+          Copy-Item mod/docs/rollback-phase2.md out/rollback-phase2.md
           Copy-Item mod/cemu/smash4_rollback.ini.example out/smash4_rollback.ini.example
           Copy-Item mod/cemu/phase1/*.bat out/
+          Copy-Item mod/cemu/phase2/*.bat out/
           Copy-Item patches-applied.txt out/patches-applied.txt
 
       - name: Upload

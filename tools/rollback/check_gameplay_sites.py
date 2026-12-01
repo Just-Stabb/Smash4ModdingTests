@@ -9,7 +9,10 @@ stride or a global; the check disassembles it in each file and compares the text
 entries and the load hold's two hook sites with the code around them (cemu/README.md "Match-end freeze and match records
 (0005)"); the match clock (.bss 0x104881F0) has no instruction that addresses it, so it isn't checked here. 0006 adds the
 game-set byte (the E line) and the re-make gate's and the victory trace's hook sites with the code around them (cemu/README.md
-"Match end and the re-make hold (0006)"). Exit 0 when every site matches in every file. Needs capstone.
+"Match end and the re-make hold (0006)"). 0007 (rollback) adds the main loop's scene-step call and return (the re-run calls
+the step the same way and hooks its return), the main loop's words a re-run frame gets from its first run, the effect manager's
+request (hooked: de-duplicated in re-runs), its kill facade and the root heap's creator (cemu/README.md "Rollback harness
+(0007)"). Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -115,6 +118,35 @@ SITES = [
     (0x02FCED68, "cmpwi r4, 2", "sync task: HOOK SITE (0006 victory trace)"),
     (0x02FCED74, "bl 0x2e46594", "state 2: wait for the FighterEntry (+0x14F5)"),
     (0x02FCEE1C, "lbzx r0, r16, r18", "state 3: the sub-state (+0xC0 + player)"),
+    # 0007: rollback. The re-run calls the scene step the way the main loop does, returning to its own return address
+    (0x033FA7D4, "lwz r11, 0x160(r31)", "main loop: the framework's vtable at +0x160 (the scene-step hook)"),
+    (0x033FA7D8, "lwz r12, 0x14(r11)", "... vt +0x14: the scene step"),
+    (0x033FA7DC, "mtctr r12", "..."),
+    (0x033FA7E0, "mr r3, r31", "... r3 = the framework"),
+    (0x033FA7E4, "bctrl", "... the call"),
+    (0x033FA7E8, "cmpwi r18, 1", "its return: HOOK SITE (0007 the re-run's end)"),
+    # 0007: the main loop's words a re-run frame gets from its first run (not restored)
+    (0x033FA754, "stw r4, -0x4570(r28)", "the frame time (us) at 0x1042BA90"),
+    (0x033FAA7C, "stw r5, -0x456c(r27)", "the pass count at 0x1042BA94, once a pass"),
+    (0x033F3B70, "stw r11, -0x4644(r12)", "the frame pacer: steps run in this pass, 0x1042B9BC"),
+    (0x033F3990, "stw r5, -0x4644(r6)", "the pacer's update resets it each pass"),
+    (0x033F3988, "stb r5, -0x4636(r9)", "... and the catching-up flag 0x1042B9CA"),
+    # 0007: effects. The manager's request (de-duplicated in re-runs) and kill
+    (0x032F00A0, "stwu r1, -0x48(r1)", "the effect manager's request (mgr, r4-r10, two stack words) -> handle: HOOK SITE (0007)"),
+    (0x032F00E8, "bl 0x4b80698", "... locks the manager's mutex"),
+    (0x032F01CC, "lwz r7, 0xb4(r28)", "... the handle serial +0xB4"),
+    (0x032F01DC, "stw r27, 0xb4(r28)", "... serial + 1"),
+    (0x032F01E0, "rlwimi r27, r8, 0x18, 0, 7", "... handle = (pool index << 24) | serial"),
+    (0x032F0174, "li r3, 0", "... its refusals return 0: HOOK SITE (0007)"),
+    (0x032F0250, "mr r3, r30", "... its return with the handle: HOOK SITE (0007)"),
+    (0x0334C614, "bl 0x32f00a0", "facade 0x0334C5C0 calls it"),
+    (0x0334C688, "bl 0x32f00a0", "facade 0x0334C634 calls it"),
+    (0x0334C6A8, "mr r0, r3", "facade kill(handle, flag) (0007 kills a misprediction's effects with it)"),
+    (0x0334C6B0, "lis r3, 0x1035", "... the effect manager [0x10353CA4]"),
+    (0x0334C6B4, "lwz r3, 0x3ca4(r3)", "..."),
+    (0x0334C6BC, "b 0x32f0268", "... the manager's kill"),
+    # 0007: the root heap's creator (the snapshot's main region, found by its caller)
+    (0x03374514, "bl 0x4b7fd88", "MEM_ARENA_2's set-up creates the root heap (MEMCreateExpHeapEx; returns to 0x03374518)"),
 ]
 
 

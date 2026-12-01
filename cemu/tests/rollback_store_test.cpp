@@ -1,0 +1,269 @@
+// Stand-alone test of patch 0007's snapshot store (Smash4Probe.cpp itself, compiled with stubs for the Cemu functions it calls):
+// save / restore with deltas and with full copies, left-out bytes kept live, the byte check, the dirty-page collection by
+// comparison, a rollback over re-run frames, OS objects found by their tags. Linux / g++ (it maps a 4 GiB guest space lazily).
+// Build and run against a Cemu tree with patches 0001-0007 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+#include "Cafe/Smash4/Smash4Probe.cpp"
+#include <sys/mman.h>
+#include <random>
+#include <cstdio>
+
+// ---- stubs ----
+uint8* memory_base = nullptr;
+uint64 s_loggingFlagMask = 0;
+MPTR activeThread[256];
+sint32 activeThreadCount = 0;
+SlimRWLock srwlock_activeThreadList;
+uint32 ppcThreadQuantum = 45000;
+MMURange mmuRange_MEM2{ 0x10000000, 0x40000000, MMU_MEM_AREA_ID::MEM2_DATA, "MEM2" };
+MMURange mmuRange_MEM1{ 0xF4000000, 0x02000000, MMU_MEM_AREA_ID::MEM1, "MEM1" };
+MMURange mmuRange_FGBUCKET{ 0xE0000000, 0x04000000, MMU_MEM_AREA_ID::FGBUCKET, "FGBUCKET" };
+MMURange::MMURange(const uint32 baseAddress, const uint32 size, MMU_MEM_AREA_ID areaId, const std::string_view name, MFLAG flags) : baseAddress(baseAddress), size(size), initSize(size), areaId(areaId), name(name), flags(flags) {}
+CPUMode ActiveSettings::GetCPUMode() { return CPUMode::SinglecoreRecompiler; }
+namespace MemMapper
+{
+	bool GetWrittenPages(void*, size_t, bool, std::vector<void*>&) { return false; }
+	bool ResetWrittenPages(void*, size_t) { return false; }
+	bool WriteWatchAvailable() { return false; }
+}
+PPCInterpreter_t* PPCCore_executeCallbackInternal(uint32) { return nullptr; }
+void PPCInterpreterSlim_executeInstruction(PPCInterpreter_t*) {}
+PPCInterpreter_t* PPCInterpreter_getCurrentInstance() { return nullptr; }
+void PPCInterpreter_relinquishTimeslice() {}
+void PPCRecompiler_attemptEnter(PPCInterpreter_t*, uint32) {}
+RPLModule* RPLLoader_FindModuleByCodeAddr(uint32) { return nullptr; }
+uint32 RPLLoader_GetMaxCodeOffset() { return 0; }
+bool cemuLog_log(LogType, std::string_view) { return true; }
+namespace coreinit
+{
+	OSThread_t* OSGetCurrentThread() { return nullptr; }
+	void OSSleepTicks(uint64) {}
+	void OSYieldThread() {}
+}
+uint8* memory_getPointerFromVirtualOffset(uint32 v) { return memory_base + v; }
+uint32 memory_getVirtualOffsetFromPointer(void* p) { return (uint32)((uint8*)p - memory_base); }
+bool memory_isAddressRangeAccessible(MPTR, uint32) { return true; }
+uint8 memory_readU8(uint32 a) { return memory_base[a]; }
+uint16 memory_readU16(uint32 a) { return (uint16)((memory_base[a] << 8) | memory_base[a + 1]); }
+uint32 memory_readU32(uint32 a) { return ((uint32)memory_base[a] << 24) | ((uint32)memory_base[a + 1] << 16) | ((uint32)memory_base[a + 2] << 8) | memory_base[a + 3]; }
+void memory_writeU32(uint32 a, uint32 v) { memory_base[a] = v >> 24; memory_base[a + 1] = v >> 16; memory_base[a + 2] = v >> 8; memory_base[a + 3] = v; }
+void memory_writeU64(uint32 a, uint64 v) { memory_writeU32(a, (uint32)(v >> 32)); memory_writeU32(a + 4, (uint32)v); }
+void osLib_addFunctionInternal(const char*, const char*, void (*)(PPCInterpreter_t*)) {}
+sint32 osLib_getFunctionIndex(const char*, const char*) { return 0; }
+void osLib_returnFromFunction(PPCInterpreter_t* h, uint32 v) { h->gpr[3] = v; h->instructionPointer = h->spr.LR; }
+
+// ---- the test ----
+using namespace Smash4Probe;
+static int s_fail = 0;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); s_fail++; } } while (0)
+
+constexpr uint32 A = 0x20000000, NPAGES = 64;            // region a: 64 pages
+constexpr uint32 B = 0x30000100, BEND = 0x30008080;       // region b: unaligned ends (edge exclusions)
+
+static void Setup(bool full)
+{
+	s_rbRegions.clear();
+	s_rbEx.clear();
+	s_rbExSeen.clear();
+	s_rbExDirty = true;
+	s_rbPages = 0;
+	RbAddRegion("a", A, A + NPAGES * RB_PAGE, "test");
+	RbAddRegion("b", B, BEND, "test");
+	RbAddEx(A + 0x1010, A + 0x1020, RBX_OSOBJ);             // a mutex-like object inside page 1
+	RbAddEx(A + 5 * RB_PAGE - 8, A + 6 * RB_PAGE + 8, RBX_OTHER); // across pages 4..6
+	RbExMerge();
+	s_rbFull = full;
+	s_rbWatch = false;
+	s_rbCheck = true;
+	s_rbDiffDumps = 1;                                      // no dump files
+	s_rbRingSize = 12;
+	s_rbRingBuf.assign(s_rbRingSize, RbFrame());
+	s_rbStamp.assign(s_rbPages, 0);
+	s_rbStampGen = 1;
+	s_rbPending.clear();
+	s_rbMirror.assign((size_t)s_rbPages * RB_PAGE, 0);
+	RbCopyAll(s_rbMirror.data());
+	s_rbFirstFrame = 1;
+	s_rbSession = true;
+}
+
+static std::vector<uint8> Snap()
+{
+	std::vector<uint8> v((size_t)s_rbPages * RB_PAGE);
+	RbCopyAll(v.data());
+	return v;
+}
+
+static bool Excluded(uint32 a)
+{
+	for (auto& e : s_rbExM)
+		if (a >= e.first && a < e.second)
+			return true;
+	return false;
+}
+
+// a frame's writes: deterministic from (seed, frame), into both regions, the excluded bytes included
+static void Frame(uint64 seed, uint64 k, int variant = 0)
+{
+	std::mt19937 r((uint32)(seed * 1000003 + k * 7919 + variant));
+	for (int n = 0; n < 40; n++)
+	{
+		const bool inB = r() % 4 == 0;
+		const uint32 a = inB ? B + r() % (BEND - B) : A + r() % (NPAGES * RB_PAGE);
+		memory_base[a] = (uint8)r();
+	}
+	memory_base[A + 0x1014] ^= 0x5A;                        // the "OS object" changes every frame
+	memory_base[A + 5 * RB_PAGE] += 1;                      // so does the other thread's range
+}
+
+static void TestSpans()
+{
+	Setup(false);
+	std::vector<std::pair<uint32, uint32>> got;
+	RbSpans(A + RB_PAGE, [&](uint32 o, uint32 l) { got.push_back({ o, l }); });
+	CHECK(got.size() == 2 && got[0] == std::make_pair(0u, 0x10u) && got[1] == std::make_pair(0x20u, RB_PAGE - 0x20));
+	got.clear();
+	RbSpans(A + 5 * RB_PAGE, [&](uint32 o, uint32 l) { got.push_back({ o, l }); });
+	CHECK(got.empty());                                     // page 5 wholly left out
+	got.clear();
+	RbSpans(A + 4 * RB_PAGE, [&](uint32 o, uint32 l) { got.push_back({ o, l }); });
+	CHECK(got.size() == 1 && got[0] == std::make_pair(0u, RB_PAGE - 8));
+	got.clear();
+	RbSpans(B & ~(RB_PAGE - 1), [&](uint32 o, uint32 l) { got.push_back({ o, l }); });
+	CHECK(got.size() == 1 && got[0] == std::make_pair(0x100u, RB_PAGE - 0x100)); // the edge before region b
+	CHECK(RbPageIndex(A) == 0 && RbPageIndex(A + NPAGES * RB_PAGE - 1) == (sint32)NPAGES - 1 && RbPageIndex(B) == (sint32)NPAGES && RbPageIndex(A - 1) < 0);
+}
+
+static void TestStore(bool full)
+{
+	Setup(full);
+	std::vector<std::vector<uint8>> ref(40);
+	s_frame = 1;
+	RbSave(1, true);
+	ref[1] = Snap();
+	for (uint64 k = 1; k < 20; k++)
+	{
+		s_frame = k;
+		Frame(1, k);
+		RbSave(k + 1, true);
+		ref[k + 1] = Snap();
+	}
+	// back to 15 from 20, then the same frames again: the state at 20 again, and the byte check says so
+	const uint64 F = 20, f = 15;
+	RbCheckPrepare(f, F);
+	uint64 pages = 0;
+	CHECK(RbRestore(f, F, pages));
+	std::vector<uint8> now = Snap();
+	uint64 bad = 0, keptLive = 0;
+	for (auto& r : s_rbRegions)
+		for (uint32 a = r.pstart; a < r.pend; a++)
+		{
+			const size_t i = (size_t)(r.firstPage + (a - r.pstart) / RB_PAGE) * RB_PAGE + (a & (RB_PAGE - 1));
+			if (Excluded(a))
+				keptLive += now[i] == ref[F][i];               // left out: still the live (frame 20) bytes
+			else
+				bad += now[i] != ref[f][i];
+		}
+	CHECK(bad == 0);
+	CHECK(keptLive > 0);
+	CHECK(memory_base[A + 0x1014] == ref[F][0x1014]);       // the "OS object" wasn't restored
+	for (uint64 i = f; i < F; i++)
+	{
+		Frame(1, i);
+		RbSave(i + 1, false);
+	}
+	CHECK(RbCheckCompare(f, F) == 0);
+	// again, but frame 17 does something else this time: the byte check finds it
+	std::vector<uint8> orig = Snap();
+	RbCheckPrepare(f, F);
+	CHECK(RbRestore(f, F, pages));
+	for (uint64 i = f; i < F; i++)
+	{
+		Frame(1, i, i == 17 ? 1 : 0);
+		RbSave(i + 1, false);
+	}
+	const uint64 diffs = RbCheckCompare(f, F);
+	CHECK(diffs > 0);
+	{
+		std::vector<uint8> v = Snap();
+		uint64 expect = 0;
+		for (auto& r : s_rbRegions)
+			for (uint32 a = r.pstart; a < r.pend; a++)
+			{
+				const size_t i = (size_t)(r.firstPage + (a - r.pstart) / RB_PAGE) * RB_PAGE + (a & (RB_PAGE - 1));
+				if (!Excluded(a) && v[i] != orig[i])
+					expect++;
+			}
+		printf("  expected %llu differing bytes\n", (unsigned long long)expect);
+		CHECK(diffs == expect);
+	}
+	// and the rolled-forward state carries on: a later rollback to 18 restores what the re-run made
+	std::vector<uint8> at20 = Snap();
+	for (uint64 k = 20; k < 23; k++)
+	{
+		Frame(1, k);
+		RbSave(k + 1, true);
+	}
+	RbCheckPrepare(20, 23);
+	CHECK(RbRestore(20, 23, pages));
+	std::vector<uint8> back = Snap();
+	bad = 0;
+	for (auto& r : s_rbRegions)
+		for (uint32 a = r.pstart; a < r.pend; a++)
+		{
+			const size_t i = (size_t)(r.firstPage + (a - r.pstart) / RB_PAGE) * RB_PAGE + (a & (RB_PAGE - 1));
+			if (!Excluded(a))
+				bad += back[i] != at20[i];
+		}
+	CHECK(bad == 0);
+	printf("store %s: restored %llu pages; byte check after a changed frame: %llu bytes\n", full ? "full" : "delta", (unsigned long long)pages,
+		(unsigned long long)diffs);
+}
+
+static void TestTags()
+{
+	Setup(false);
+	const uint32 m = A + 30 * RB_PAGE + 0x40;
+	memory_base[m] = 'X'; memory_base[m + 1] = 't'; memory_base[m + 2] = 'U'; memory_base[m + 3] = 'm'; // 'mUtX' as a host word
+	memory_writeU32(m + 0xC, 0);
+	memory_writeU32(m + 0x10, 0);
+	const uint32 q = A + 31 * RB_PAGE + 0x80;
+	memory_writeU32(q, 0x6D536751);                         // 'mSgQ', big-endian
+	memory_writeU32(q + 0xC, 0x10500000);
+	memory_writeU32(q + 0x10, 0);
+	memory_writeU32(q + 0x2C, A + 40 * RB_PAGE);            // its array: 4 messages
+	memory_writeU32(q + 0x30, 4);
+	const uint32 bogus = A + 32 * RB_PAGE;
+	memory_writeU32(bogus, 0x65566E54);                      // 'eVnT' with a queue pointer that can't be one
+	memory_writeU32(bogus + 0xC, 0x00000123);
+	RbScanOsObjects(A, A + NPAGES * RB_PAGE, false);
+	RbExMerge();
+	CHECK(Excluded(m) && Excluded(m + 0x2B) && !Excluded(m + 0x2C));
+	CHECK(Excluded(q) && Excluded(q + 0x3B));
+	CHECK(Excluded(A + 40 * RB_PAGE) && Excluded(A + 40 * RB_PAGE + 0x3F) && !Excluded(A + 40 * RB_PAGE + 0x40));
+	CHECK(!Excluded(bogus));
+}
+
+static void TestPads()
+{
+	RbPad a{}, b{};
+	a.kind = b.kind = 1;
+	a.len = b.len = 4;
+	a.data[0] = b.data[0] = 7;
+	CHECK(RbPadSame(a, b));
+	b.data[3] = 1;
+	CHECK(!RbPadSame(a, b));
+}
+
+int main()
+{
+	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (memory_base == MAP_FAILED)
+		return 2;
+	TestSpans();
+	TestStore(false);
+	TestStore(true);
+	TestTags();
+	TestPads();
+	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
+	return s_fail ? 1 : 0;
+}

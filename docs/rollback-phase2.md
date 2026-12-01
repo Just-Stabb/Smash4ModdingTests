@@ -1,0 +1,92 @@
+# Rollback phase 2: the checklist
+
+Phase 2 of the rollback plan (`docs/rollback-netplay.md`) is the heart of rollback: the new Cemu build (patches 0001 to 0007)
+can save the battle at every frame, go back to an earlier frame, and play the frames since again, all inside one frame and
+without showing them. Netplay does that every time the other player's input turns out different from the guess.
+
+This run tests it on one PC with the tapes you recorded in phase 1. You don't play: each session replays a tape.
+- **P1** plays the Kongo Jungle 64 tape and saves the battle every frame, but never goes back. That's the reference.
+- **P2** and **P3** are the "sync test": every frame, the build goes back 2 (P2) or 7 (P3) frames and plays them again with the
+  same input. The game has to come out exactly the same as P1.
+- **P4** is the "misprediction test": whenever your input changes, the build first plays 4 frames on a wrong guess (your input
+  from the frame before), then goes back and plays them on the right input, like netplay does when a guess was wrong. The game
+  still has to come out exactly the same as P1.
+- **P5** is the sync test again, on the Battlefield tape.
+
+About 20 minutes in all.
+
+## Settings
+
+The same as phase 1:
+- **CPU mode: Single-core recompiler** (Cemu's own game profile for the USA / EUR game already sets it).
+- Graphics API: Vulkan, as you normally play. Keep your usual graphic packs, but none that changes the game's speed or frame rate.
+- Use the same controller, plugged in the same way, as player 1.
+- Don't change any setting between the sessions.
+
+**The logs.** As in phase 1: `smash4_probe.log`, `smash4_checksums.log` and `log.txt` in `%APPDATA%\Cemu` (or the `portable`
+folder next to `Cemu.exe`). The .bat files rename them after each session (`P1_smash4_probe.log`, and so on), and any dump files
+too. The tapes `tape_C8.bin` and `tape_C1.bin` must still be in that folder, where phase 1 left them.
+
+## Get the build
+
+1. On the repository's GitHub page, open the **Actions** tab, then **Cemu (Smash 4 patches)** in the list on the left.
+2. Open the **newest** run on branch `claude/msc-c-moveset-code-rbda9p` with a green tick.
+3. Under **Artifacts**, download `cemu-smash4-windows-x64` (you must be signed in to GitHub).
+4. Unzip it into a **new** folder. Check that `patches-applied.txt` lists `0007-smash4-rollback-snapshot-harness.patch` too.
+5. The .bat files for this run, `P1_truth.bat` to `P5_sync_bf.bat`, are in the build's folder. If they aren't, unzip the
+   `Phase2_run1_bat_files.zip` I sent you into the folder with the new `Cemu.exe`.
+
+The build needs a bit more memory than usual while a match runs (about 200 MB more for the snapshots).
+
+## Run 1: P1 to P5
+
+Each .bat file starts Cemu with that session's settings and waits. When you close Cemu, it renames the session's files and says
+what to run next. Leave its black window open while the game runs. In every session: once the match starts, don't touch the
+controller. Let it play through the victory screen and the results (if it stays on a results screen, press A to go on) back to
+the main menu, wait about a minute there, then close Cemu.
+
+1. **P1: the reference.** Double-click `P1_truth.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off,
+   **Kongo Jungle 64**, you as DK vs a level 9 CPU Mario.
+   - Expect a short pause (about a second or two) a few seconds into the match, and again every 10 seconds: the build is
+     looking at which parts of memory each part of the game writes.
+2. **P2: the sync test.** `P2_sync.bat`, the same match. P2 checks that P1's files are there first.
+   - The match should look and sound normal. Small visual hiccups are possible; note them.
+3. **P3: the deeper sync test.** `P3_sync7.bat`, the same match.
+   - This one does about 8 times the work per frame, so the match will probably run slower than normal. That's fine.
+4. **P4: the misprediction test.** `P4_mispredict.bat`, the same match.
+   - Now and then DK may twitch for a moment (a few frames on the wrong input, then corrected). Note what you see.
+5. **P5: the sync test on Battlefield.** `P5_sync_bf.bat`. Set up the same match as in C1: Smash, 1 minute timed, items off,
+   **Battlefield**, you as DK vs a level 9 CPU Mario.
+
+If a session crashes or freezes, close Cemu (Task Manager if needed). The .bat window still renames the logs. Then go on with the
+next session anyway, and say which one failed and when (countdown, during the match, at the end).
+
+**Quick check** (in `P2_smash4_probe.log`):
+- a `[rb] rollback (0007) on: mode sync ...` line, with `write watch available` and the hooks `on`;
+- `[rb] region ...` lines and a `[rb] the snapshot covers ...` line;
+- `[rb] attribution done ...` lines a few seconds into the match;
+- `[rb] every 600 frames: ...` lines with `rollbacks` going up.
+
+If any of these is missing, say so.
+
+## What to send back
+
+| from | files |
+|---|---|
+| P1 to P5 | every `P1_` to `P5_` file: `smash4_probe.log`, `smash4_checksums.log`, `log.txt`, and any `smash4_dump_` / `smash4_rbdiff_` files |
+| notes | anything odd you saw or heard in each session (twitches, stutters, sounds doubled or cut, a slow match, a crash) |
+
+The checksum logs are large: zip them.
+
+## What the results decide
+
+- **P2, P3 and P5 the same as their reference on every frame up to the match's end, and no re-run difference in their logs:**
+  saving, going back and playing frames again gives exactly the game played straight through. The snapshot holds the whole
+  battle. Phase 3 (making re-runs cheap and quiet) and the netplay phase can start.
+- **P4 the same as P1:** a frame played on a wrong guess and then corrected ends up exactly where it should. That's what netplay
+  does every time a guess is wrong.
+- **A difference:** the logs name the first frame and the memory that differs (which object, which part of memory, which
+  thread writes it). That piece goes into the snapshot (or out of it), and the test runs again. A crash or freeze says the same
+  from the other side: something restored that belongs to another part of the game.
+- The timings in the logs (how long saving, going back and playing a frame again take) say how many frames of rollback fit in
+  a frame on your PC.

@@ -14,9 +14,10 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0004-smash4-rollback-gameplay-checksum.patch` | Gameplay checksum (phase 1, on top of 0001 - 0003): with each checksum a G line hashing the battle itself (fighters, weapons, items, the RNG, the game speed, the stage's collision) through the game's pointers, with no addresses; V lines with the decoded values; dumps of those objects |
 | `patches/0005-smash4-rollback-match-end-freeze.patch` | Match-end freeze and match records (phase 1, on top of 0001 - 0004): the load hold puts the victory screen's portrait loads, which set the match-end freeze's length, on a fixed frame; the G lines gain the match clock, the FighterManager's battle words and each FighterEntry's match record (stocks, KOs, falls); L lines log the held loads |
 | `patches/0006-smash4-rollback-match-end-remake.patch` | Match end and the re-make hold (phase 1, on top of 0001 - 0005): the match's end from the game's own state (the FighterManager's game-set byte) as an `E ... match_end` line, where netplay's session ends; the victory screen's fighters re-made on a fixed frame (the re-make gate); the victory controller traced per player; 0005's load hold off by default (it never ran) |
+| `patches/0007-smash4-rollback-snapshot-harness.patch` | Rollback harness (phase 2, on top of 0001 - 0006): the battle's region set saved at every frame boundary (write-watched dirty pages, a ring of per-frame deltas), restored, and the frames since re-run inside the scene-step hook without drawing; the sync test, the misprediction test and the save-only ground truth (`CEMU_SMASH4_RB`); effect requests de-duplicated in re-runs; the AX tick held during re-runs; write attribution by thread; K / Q / Y lines |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
-`docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`.
+`docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
 
 ## Ready-made build (GitHub Actions)
 
@@ -43,6 +44,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0003-smash4-rollback-determini
 git apply path\to\Smash4ModdingTests\cemu\patches\0004-smash4-rollback-gameplay-checksum.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0005-smash4-rollback-match-end-freeze.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0006-smash4-rollback-match-end-remake.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0007-smash4-rollback-snapshot-harness.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -427,6 +429,101 @@ a reader, and the code around them among them) in the vanilla executable and in 
 one run 4 ran: RPX hash `f86510a2` in its log); `compare_checksums_test.py`: 41 tests. **Built** with MSVC on Actions: run
 46553686319 (commit e8be9f9; apply, configure, build, package and upload passed; `Smash4Probe.cpp` compiled without a
 warning). Not run yet: run 5 (`docs/rollback-phase1.md`) is the test.
+
+## Rollback harness (0007)
+
+Phase 2 of the rollback plan (`docs/rollback-netplay.md`, "Phase 2"). The user's test is `docs/rollback-phase2.md`. Off unless
+`CEMU_SMASH4_RB` is `save`, `sync` or `mispredict` (it turns the determinism features of 0003 on by itself). Lines start `[rb]` in
+`smash4_probe.log`; the checksum log gains K, Q, Y and RB lines. It needs the single-core recompiler and one scene step per pass
+(0003's default); without them it logs why and stays off.
+
+**What it does, in a battle session.** At the scene-step hook (0x033FA7D4, before each scene step: the start of frame F) it saves
+the region set, then (sync / mispredict) may roll back:
+- **The region set** (built at the session's first frame from the heaps seen since the game started; `RB ... region` lines):
+  `data` .data / .bss `0x102F6C00`-`0x10CFAAD4`; `root` the root heap, the expanded heap MEM_ARENA_2's set-up makes at boot
+  (caller `0x03374518`; `0x11039068`, 137.8 MiB); `fm` the expanded heap holding the FighterManager `[0x102F7024]` (`0x19A00000`,
+  2 MiB) and `nu` the one after it from the same creator (`0x19C00000`, 14 MiB); `cave` the modpack's grown .text from `0x04B77E20`
+  to the executable's text end. Rounded out to 4 KiB pages; the bytes outside a region in its edge pages are left out.
+- **Left out inside it** (kept live on a restore, not compared): every OS thread object and stack (the thread list is read again
+  at each rollback); every OS sync object found by its tag (mutex, event, cond, semaphore, fast mutex / cond, message queue and its
+  array, alarm: at the session's start, then in the saved pages every 60 frames); the main loop's words (the frame pacer
+  `0x1042B994`-`0x1042B9CC`, the frame time and pass count `0x1042BA90`-`0x1042BA98`); the effect manager `[0x10353CA4]` (its heap
+  block); the bytes write attribution sees other threads write (below); the bytes Latte writes (0002's GPU-write sites, on in
+  sessions); `CEMU_SMASH4_RB_EXCLUDE`.
+- **The store.** By default a mirror of the regions plus, per frame, the pre-images of the pages the frame wrote, in a ring of
+  `depth + 3` frames (`CEMU_SMASH4_RB_STORE=full`: a full copy per frame instead, about 165 MiB each). Dirty pages come from
+  Windows' write watch: Cemu reserves the guest's 4 GiB with `MEM_WRITE_WATCH` (`MemMapperWin.cpp`; set
+  `CEMU_SMASH4_WRITEWATCH=0` in the environment to reserve it as before); without it (or `CEMU_SMASH4_RB_DIRTY=compare`) every page
+  is compared with the mirror. `CEMU_SMASH4_RB_VERIFY=N` compares every N frames as well and logs pages the write watch missed.
+- **A rollback** to frame f restores each page's oldest pre-image since f (left-out bytes untouched), then re-runs the scene steps
+  f .. F-1 inside the hook: the framework's vt +0x14 called exactly as the main loop's `bctrl` at 0x033FA7E4 calls it (the frame's
+  own registers from its first run, r3 the framework, the same stack pointer, LR 0x033FA7E8, where a hook ends the re-run), so the
+  re-runs never draw, swap or present. Each re-run frame gets its first run's main-loop words and pad input (the tape isn't read
+  again), the virtual clock of its frame, and a save after it (so the ring holds the re-run timeline). Cemu's AX frame tick is held
+  for the whole batch (`AXOut_update` returns at once; `CEMU_SMASH4_RB_HOLD_AUDIO=0` turns that off). Then the live step F runs.
+- **Effects.** The effect manager and eft's heap aren't rewound. In a re-run frame, the k-th request to the manager
+  (`0x032F00A0`, hooked) that matches the k-th of that frame's previous run (r4-r10, 32 bytes at each of them that points into MEM2,
+  the two stack arguments) returns the previous run's handle without making an effect; a request that doesn't match is made. The
+  previous run's requests nothing matched are killed after the batch (`0x0334C6A8(handle, 0)`; `CEMU_SMASH4_RB_KILL=0` keeps them).
+  Only requests inside a scene step count. `CEMU_SMASH4_RB_EFFECTS=duplicate` makes every re-run request again (for comparison).
+- **Write attribution** (`CEMU_SMASH4_RB_ATTRIB=3` frames at frame `CEMU_SMASH4_RB_ATTRIB_AT=230`, again every
+  `CEMU_SMASH4_RB_ATTRIB_EVERY=600`): at every guest thread switch the write watch of MEM2, MEM1 and the foreground bucket is read
+  and reset, and each changed byte of the regions is put down to the thread that ran (or to "between threads": the host). Bytes
+  only other threads changed are left out from then on; bytes the logic thread changed too ("shared") as well, unless
+  `CEMU_SMASH4_RB_SHARED=keep`. The report lists both, by thread, with names; and what each thread wrote outside the regions (the
+  logic thread's, by heap: state the snapshot may miss).
+- **Heap operations by other threads.** Cemu's `MEMAllocFromExpHeapEx` / `MEMFreeToExpHeap` report to the probe: another thread
+  (or the host) allocating or freeing in a heap inside the regions makes a rollback across it unsafe, so it's skipped
+  (`CEMU_SMASH4_RB_SKIP_FOREIGN=0` doesn't) and the first 16 are logged; the logic thread allocating outside the regions is logged too.
+
+**The modes.**
+
+| `CEMU_SMASH4_RB` | what |
+|---|---|
+| `save` | a snapshot every frame, no rollback: the ground truth with the snapshot's costs and attribution |
+| `sync` | every `CEMU_SMASH4_RB_EVERY` (1) frames from frame `CEMU_SMASH4_RB_FROM` (240), back `CEMU_SMASH4_RB_DEPTH` (2) frames and re-run them on the same input; each re-run frame's G checksum is compared with its first run's (a mismatch: a Q line, the values in the probe log), and after the batch the snapshot is compared byte for byte with the first run's (`CEMU_SMASH4_RB_CHECK`, on; a difference: a Y line, the ranges named in the probe log, the first one's pages dumped to `smash4_rbdiff_s<session>_f<frame>_first.bin` / `_rerun.bin`) |
+| `mispredict` | needs a tape being replayed. When the tape's input for frame F differs from frame F-1's (a "repeat the last input" prediction would be wrong), frames F .. F+`CEMU_SMASH4_RB_DELAY`-1 (4) run on frame F-1's input; then the state goes back to F and the frames are re-run on the tape's. Windows are `CEMU_SMASH4_RB_GAP` (8) frames apart at least. The checksum lines of the predicted frames are written when they're corrected, so the log is the confirmed timeline, comparable with a ground truth |
+
+Rollbacks stop at the match's end (0006's E line), as netplay's will.
+
+**Log lines.** `[rb] rollback (0007) on: ...` (settings, hooks); `[rb] region ...`, `[rb] the snapshot covers ...` (the set and what's
+left out, by kind); `[rb] attribution ...` (per thread); `[rb] every 600 frames: ...` (saves: ms and pages, the write watch's ms;
+rollbacks: restore ms, re-run ms a frame, the re-run saves' ms, checks; skipped and why; mismatches; effects re-attached, made,
+killed; windows); `[rb] byte check ...`, `[rb] sync test: re-running frame ...`. In the checksum log: `RB s region NAME start end`,
+`K s F f N restore_ms rerun_ms saves_ms check_ms pages same|DIFFERS|corrected killed`, `Q s frame from G_rerun G_first fields`,
+`Y s F f bytes ranges first_address`, `RB s totals ...`. `tools/rollback/rollback_report.py LOG [--truth TRUTH_LOG]` summarises
+them and compares the G lines with a ground truth up to the match's end; tests: `tools/rollback/rollback_report_test.py`.
+
+| setting | what |
+|---|---|
+| `CEMU_SMASH4_RB` | `save`, `sync` or `mispredict` (off by default) |
+| `CEMU_SMASH4_RB_DEPTH`, `_EVERY`, `_FROM` | sync: frames back (2), how often (every 1 frames), from which frame (240) |
+| `CEMU_SMASH4_RB_DELAY`, `_GAP` | mispredict: frames on the wrong input (4), frames between windows (8) |
+| `CEMU_SMASH4_RB_STORE` | `full`: full copies instead of deltas |
+| `CEMU_SMASH4_RB_DIRTY`, `_VERIFY` | `compare`: no write watch; verify every N frames |
+| `CEMU_SMASH4_RB_CHECK` | `0`: no byte check after sync rollbacks |
+| `CEMU_SMASH4_RB_EFFECTS`, `_KILL` | `duplicate`: re-run requests make effects again; `0`: don't kill a misprediction's effects |
+| `CEMU_SMASH4_RB_HOLD_AUDIO` | `0`: AX frames keep coming during re-runs |
+| `CEMU_SMASH4_RB_ATTRIB`, `_ATTRIB_AT`, `_ATTRIB_EVERY` | write attribution: frames per sample (3; 0 off), the first (230), then every N (600) |
+| `CEMU_SMASH4_RB_SHARED` | `keep`: bytes the logic thread and another write stay in the snapshot |
+| `CEMU_SMASH4_RB_SKIP_FOREIGN` | `0`: roll back across another thread's heap operations anyway |
+| `CEMU_SMASH4_RB_REGIONS`, `_EXCLUDE` | `name:start:size,...` more regions; `start-end` / `start+size` more left out |
+| `CEMU_SMASH4_RB_SCAN_EVERY` | frames between scans of the saved pages for new OS objects (60) |
+| `CEMU_SMASH4_WRITEWATCH` | environment only, read at Cemu's start: `0` reserves guest memory without the write watch |
+
+**New hooks** (each word checked first; `check_gameplay_sites.py` checks them and the code around them in both executables):
+`0x033FA7E8` (`cmpwi r18, 1`, where the main loop's step call returns; ends a re-run, marks the live step's end), `0x032F00A0`
+(`stwu r1, -0x48(r1)`, the effect manager's request), `0x032F0250` (`mr r3, r30`, its return with the handle), `0x032F0174`
+(`li r3, 0`, its refusals). Other Cemu changes: `MemMapper` (the write-watched reservation, `GetWrittenPages` /
+`ResetWrittenPages`), `MMU.cpp` (uses it), `ax_out.cpp` (the AX hold), `coreinit_MEM_ExpHeap.cpp` (heap operations).
+
+Checked here: 0001 - 0007 apply at `29f2f1f` with the workflow's apply loop (the result is the tree the patch was made from); g++ 13
+syntax check (`-Wall -Wextra`, no warning in `Smash4Probe.cpp`) of `Smash4Probe.cpp`, `MMU.cpp`, `MemMapperUnix.cpp`, `ax_out.cpp`,
+`coreinit_MEM_ExpHeap.cpp` (`MemMapperWin.cpp` only builds on Windows: the Actions build is its check); `check_gameplay_sites.py`:
+118 of 118 sites in the vanilla executable and in `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (the snapshot store:
+`Smash4Probe.cpp` itself, compiled with stubs for Cemu) passes: spans around left-out bytes, deltas and full copies restore every
+kept byte and no left-out one, a re-run of the same frames passes the byte check, a changed frame fails it by exactly the changed
+bytes, a later rollback over re-run frames, OS objects by tag; `rollback_report_test.py`: 10 tests.
 
 ## Updating the base
 

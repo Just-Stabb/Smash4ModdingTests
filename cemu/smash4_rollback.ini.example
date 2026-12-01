@@ -25,3 +25,13 @@
 #CEMU_SMASH4_GAMEPLAY_VALUES=60
 #CEMU_SMASH4_DUMP_AT=0,1800,3600
 #CEMU_SMASH4_DUMP_GAMEPLAY=1
+
+# rollback (0007, cemu/README.md "Rollback harness (0007)"): save = a snapshot every frame; sync = every frame back N frames and
+# re-run them (the sync test); mispredict = frames on a wrong input, then corrected (needs a tape being replayed)
+#CEMU_SMASH4_RB=sync
+#CEMU_SMASH4_RB_DEPTH=2
+#CEMU_SMASH4_RB_FROM=240
+#CEMU_SMASH4_RB_DELAY=4
+#CEMU_SMASH4_RB_GAP=8
+# every N frames also compare the snapshot pages with the previous snapshot (pages the write watch missed)
+#CEMU_SMASH4_RB_VERIFY=30

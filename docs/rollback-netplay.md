@@ -244,7 +244,7 @@ against (B).**
 |---|---|---|
 | 0 | **Measure and decide.** (1) Run probe 0001 on the user's PC (written, compile-checked). Add to it: CPU time per battle frame for each guest thread; which thread calls each pad read; whether the main loop ever runs two logic steps in one pass; Latte's writes into guest memory during a battle; snapshot save / restore timing (probe 2, patch 0002: written, compile-checked). (2) Smash4PC spike: **done, (B) ruled out for now** (it runs only the unmodified executable; "Phase 0 decision" below). (3) Measure whether (A) fits: the user's checklist `docs/rollback-phase0.md`. **Status: done** (2026-11-30): the gate passed (R about 3 ms, k = 3-4); "Phase 0 results: run 3". | 1-2 wk |
 | 1 | **Determinism.** **Status: built** (patch 0003, 2026-11-30; "Phase 1" below); the user's test is `docs/rollback-phase1.md`. Forced battle seed and clock seed; the clock-based caves (biome, monsters) take the netplay seed; a battle-only virtual guest clock (`PPCInterpreter_getMainCoreCycleCounter` and alarms advance by frame count); one logic step per loop pass. Frame-anchored input at the three pad reads; the match starts at the first simulation frame behind a barrier. Test: the same input tape on two PCs, compared by a per-frame gameplay checksum, not just the RNG. | 2-4 wk |
-| 2 | **Snapshot / restore and the harness.** Region set as data: heaps by name from `MEMCreateExpHeapEx`; RPX .data/.bss; cave data areas from the patch tools' claimed regions; the update thread's stack above the loop; the main thread's registers at the loop top. Exclusions only by proof: GX2 command-buffer rings, OS objects, stdio, sound. Dirty tracking through write watch / page protection on MEM2 (MEM1 compared in full). A headless harness mode the user can run: a sync test (restore N back every frame), a misprediction test, and a no-rollback ground truth, each logging checksums, pass logs and the first differing bytes. | 4-8 wk |
+| 2 | **Snapshot / restore and the harness.** **Status: built** (patch 0007, 2026-12-01; "Phase 2" below); the user's test is `docs/rollback-phase2.md`. Region set as data: heaps by name from `MEMCreateExpHeapEx`; RPX .data/.bss; cave data areas from the patch tools' claimed regions; the update thread's stack above the loop; the main thread's registers at the loop top. Exclusions only by proof: GX2 command-buffer rings, OS objects, stdio, sound. Dirty tracking through write watch / page protection on MEM2 (MEM1 compared in full). A headless harness mode the user can run: a sync test (restore N back every frame), a misprediction test, and a no-rollback ground truth, each logging checksums, pass logs and the first differing bytes. | 4-8 wk |
 | 3 | **Re-run path.** Re-run frames run all guest code; Latte completes sync and timestamp work deterministically but skips draws for non-presented frames, if proven safe; Cemu's AX frame tick is held during re-runs; nus3 sound de-dup or stop hooks. Measure k frames per 16.7 ms. | 3-5 wk |
 | 4 | **Netplay.** GekkoNet session; input tape keyed by battle frame; input delay from measured RTT (OpenSmash's rule as a start); per-frame checksum, desync report with a dump; executable and gameplay-file hash check before connecting; direct IP with hole punching, relay later; a small UI. | 3-6 wk |
 | 5 | **Hardening.** Final Smash and item loads mid-match (Brawl Online ran the countdown without rollback for the same reason: the loader streams into the heaps); every stage, the Minecraft world; a sync test in the release checklist for every new fighter or cave (a `port_check`-style rule: a cave's writable state must be declared). | 2-4 wk |
@@ -1192,6 +1192,178 @@ Three replays of `tape_C8.bin` (Kongo Jungle 64) on the 0006 build (Actions run 
   pose sequence a frame later), and each PC shows its own. **Phase 1 is done for netplay's purposes.**
   - Finding the real re-make path stays open as a low-priority item, for a fully synced victory screen.
 - **Still unproven:** a stock match's end (every run was timed; `+0xA8` at a final KO), other modes, a second PC.
+
+## Phase 2: snapshot / restore and the harness (patch 0007, 2026-12-01)
+
+**Status:** written, checked here, built with MSVC on Actions (below). Not run yet: the user's test is `docs/rollback-phase2.md`
+(run 1, P1-P5). Settings and log lines: `cemu/README.md`, "Rollback harness (0007)".
+
+### How a rollback runs (read in the vanilla v288 executable; the same words in `exe_v46z_gkb21_cem16`)
+
+- **The frame boundary** is 0003's scene-step hook, `0x033FA7D4` in the main loop `0x033FA64C`: the state there is the state at
+  the start of frame F. The pass before it has already run the frame timing, the frame pacer's update (`0x033F3868`) and the draw
+  side (the framework's vt `+0x2C`), all on the logic thread.
+- **The re-run calls the scene step inside that hook**, the way the main loop calls it: `0x033FA7D4`-`0x033FA7E4` are `lwz r11,
+  0x160(r31)` (the framework's vtable), `lwz r12, 0x14(r11)`, `mtctr r12`, `mr r3, r31`, `bctrl`. 0007 sets the same registers
+  (the frame's own, saved at its hook in the first run, so even the volatile ones match), keeps the main loop's stack pointer and
+  sets LR to `0x033FA7E8`, the call's return address, where a hook (`cmpwi r18, 1`) ends the re-run. So the step sees the same
+  stack addresses and return address as live. The execution loop is Cemu's `PPCCore_executeCallbackInternal`'s (a quantum, then
+  `OSYieldThread`), so other guest threads keep running in between, as they do during a live step.
+- **Why not re-run whole passes.** A pass draws, swaps and waits for the vsync, so a re-run frame would present and cost 16.7 ms.
+  Re-running only the step is what Ember does (it calls the undetoured battle update from GGPO's advance callback).
+- **Steps back to back are a path the game has.** After a stall the main loop runs a second scene step in the same pass with no
+  draw between (the catch-up loop `0x033FA838`-`0x033FA860`, phase 1). Only the frame pacer's words differ on that path:
+  `0x033F3B24` / `0x033F3B54` / `0x033F3B64` count the extra step and set the "catching up" flag (`0x1042B9CA`, read by
+  `0x023A7DDC`).
+- **The main loop's own words** are therefore not restored but set per re-run frame to the first run's values at that frame's
+  hook, then put back: the frame pacer `0x1042B994`-`0x1042B9CC` (steps run in the pass `0x1042B9BC`, written at `0x033F3B70`, reset
+  each pass at `0x033F3990`; the catching-up flag; the vsync counter), the frame time `0x1042BA90` (`0x033FA754`) and the pass count
+  `0x1042BA94` (`0x033FAA7C`, once a pass). The pass count matters: `0x02A48B58` (11 callers in the battle code) flips a
+  double-buffer bit (`+0x50`) whenever it sees a new pass (`0x02A48DF8`); with the first run's count every re-run frame sees a new
+  pass, as live.
+- **What a re-run doesn't repeat** is the draw side between two re-run steps. Whatever it writes that the next step reads would
+  show as a re-run mismatch on the second re-run frame of a batch (the first one starts from the snapshot, taken after the draw
+  side). That's the sync test's first question.
+- **Inputs.** A re-run frame gets the pad results its frame had (sync: what the first run got, the tape included; mispredict: the
+  tape's), at the same three post-call sites as 0003's tape. The tape isn't read again. Cemu's own `VPADRead` still runs in
+  re-runs and its host-side state (the previous buttons, for trigger / release) moves on; with the tape that's overwritten, but
+  netplay (phase 4) has to skip the HLE call in re-runs.
+- **Rollbacks stop at the match's end** (0006's E line), where netplay's session ends.
+
+### The region set, and why
+
+Built at the session's first frame, from the expanded heaps seen since the game started (0001 logs each `MEMCreateExpHeapEx`, with
+its caller). Rounded out to 4 KiB pages; an edge page's bytes outside the region are left out.
+
+| region | where | why it's in |
+|---|---|---|
+| `data` | the executable's `.data` / `.bss`, `0x102F6C00`-`0x10CFAAD4` (10 MiB) | the RNGs, the match clock `0x104881F0`, the battle singleton `0x10470D00`, the object holder `[0x1035184C]`, the managers' pointers, the category 3 objects (their modules are in `.bss`: `0x10496788`, run 5's layout line), game globals. Brawl Online takes every module's `.data` / `.bss` too |
+| `root` | the root heap: the expanded heap MEM_ARENA_2's set-up makes at boot (caller `0x03374518`; `0x11039068`, 137.8 MiB) | the object holder's managers and every fighter, weapon, item and object entry with its modules (`0x12C1E4C8`, `0x137Fxxxx`), the ground manager `0x12B14340`, the stage manager `0x12B153C0`, the camera manager `0x12B14580`, the battle sub-heaps (`0x11A78500`, `0x12D2FF80`): run 2's analysis |
+| `fm` | the expanded heap holding the FighterManager `[0x102F7024]` (`0x19A00000`, 2 MiB, made at boot by NU's heap code `0x04A49AC4`) | the FighterManager and its FighterEntries (stocks, KOs, the results' tallies: 0005's `fm` / `e<i>` fields) |
+| `nu` | the expanded heap right after it from the same creator (`0x19C00000`, 14 MiB) | phase 0's write map: 0.6 MB written in a battle across these two heaps, and the attribution put the render threads' writes elsewhere. Kept in until attribution shows otherwise |
+| `cave` | the modpack's grown `.text`, from `0x04B77E20` (vanilla's `.text` ends at `0x04B77E1C`) to the executable's text end | the caves' data (`ACC_CACHE`, `THREADS`, the position variables, Smash Run's state, the visual caves' frame ticks): the patch tools put their writable data among their code there |
+
+The pages a frame writes are what's saved, so the size of the set costs only memory (a mirror of it, about 165 MiB), not time.
+
+**Left out**, each for a reason:
+
+| left out | why |
+|---|---|
+| the effect heap `0x47E00000` (60 MiB, eft) | presentation: particles, emitters, eft's GPU buffers and command buffers (run 2). Restoring GPU command buffers under the GPU is how Brawl Online hung. Effect requests are de-duplicated instead (below) |
+| sound: nus3 `0x4E800000`-`0x4E970000`, the sound heap `0x4EB00000` | sound is held during re-runs, not rewound (Brawl Online); the sound thread owns it |
+| the rendering area `0x36600000`-`0x42220000` | GPU output: register shadows, stream-out (phase 0, run 3), written by `core0_scene_render`, `NU::CommandManager` and Latte |
+| MEM1, the foreground bucket | render targets and NU's frame heaps; the attribution reports any logic-thread write there |
+| the resource heap (the MEM2 space between the NU heaps and the effect heap, with the 18 MiB heap at `0x228249C0`) | loaded files, read-only in a battle; the 18 MiB heap and the 9 MiB one inside it are made at boot by code outside `cross_f.rpx` (another module at `0x04C1xxxx`) |
+| `0x4BA00000`-`0x4BD60000` (right after the effect heap; 1.6-1.8 MB written per battle in phase 0) | not known; the attribution says whether the logic thread writes it |
+| other modules' data, Cemu's own area (`0x0E000000`), GX2 / OS memory | OS and library state, never rewound |
+
+**Left out inside the set** (kept live on a restore, not compared):
+
+| left out | why |
+|---|---|
+| every OS thread object and stack (read again at each rollback) | each thread's own; the logic thread's stack holds only the main loop's frame (its stopwatch) above the hook |
+| every OS sync object, found by its tag: mutex, event, cond, semaphore, fast mutex / cond, message queue and its message array, alarm (at the session's start, then in the saved pages every 60 frames) | owner and waiter links belong to the OS and other threads: an old copy of a mutex held by the render thread would deadlock. The effect manager's mutex (`+0xC444`) is one |
+| the main loop's words (above) | host-timed, and each re-run frame gets its first run's |
+| the effect manager `[0x10353CA4]` (its heap block, 0xC490 bytes in vanilla, 0x2B00 more in the modpack: `tools/effect_slots_patch.py`) | its instance pool (`+0x1540`, 100 x 0x1C0: handle, effect id, owner, follow target) and handle serial (`+0xB4`) follow eft's emitter sets, which aren't rewound |
+| bytes another thread changes (write attribution, below) | render, sound, loader or host writes into the set; restoring them would turn another thread's data back under it |
+| bytes Latte writes into the set (0002's GPU-write sites, on during sessions) | the GPU's |
+
+**Write attribution** makes the last two rows data rather than guesses. For 3 frames at frame 230 (the fight has started: the match
+clock starts at about 220) and every 600 frames after, every guest thread switch (0002's scheduler load / store hooks) reads and
+resets the write watch of MEM2, MEM1 and the foreground bucket. Each changed byte of the set goes to the thread that just ran (or to
+"between threads": the host); each page outside the set to its writer. The bytes only other threads changed are left out from then
+on, and so are those the logic thread changed too ("shared": a lock word, a queue index), with each range logged by thread and by
+heap block. The logic thread's writes outside the set are listed by heap: that's state the snapshot would miss. Rollbacks wait for
+the first sample (they start at frame 240).
+
+**Other threads' heap operations.** Cemu's `MEMAllocFromExpHeapEx` / `MEMFreeToExpHeap` (HLE: atomic for the guest) now report to the
+probe. A restore puts a heap's lists back; if another thread allocated or freed in a restored heap since the target frame, its block
+would be freed under it. Such a rollback is skipped and logged (the thread, the heap, the caller).
+
+### Effects: what the code shows, and the choice
+
+The effect manager (`[0x10353CA4]`, 0xC490 bytes, `docs/native-notes.md` "Effect manager: bank slots"):
+- **The request** `0x032F00A0(mgr, r4 bank << 16 | id, r5-r10, two stack words)` (from the facades `0x0334C5C0` / `0x0334C634`, its
+  only callers, called from EffectModule and the rest of the game): locks the manager's mutex (`+0xC444`), refuses while `+0xB1` (not
+  ready) or without the bank's slot (`0x032F0174`, returns 0), finds a free record in the pool (`+0x1540`, 100 x 0x1C0, `+0` handle 0
+  when free), increments the serial (`+0xB4`), makes the handle `(index << 24) | serial` (`0x032F01E0`), sets the record up with eft
+  (`0x0334D8D8`: the emitter set lives in the effect heap) and returns the handle (`0x032F0250`), or 0 when the pool is full.
+- **The kill** `0x032F0268(mgr, handle, flag)` (facade `0x0334C6A8(handle, flag)`, 95 callers, all with flag 0) acts only if the
+  record at `handle >> 24` still holds exactly that handle. So a stale handle is harmless.
+- **The per-frame update** `0x032EFAE4` updates every live record (`0x0334E080`: follow targets, bones), the screen-effect manager
+  and the camera block. It's reached through a function pointer (the facade `0x0334C57C`, called from `0x02D88A08`, itself called
+  through a table); whether it runs inside the scene step wasn't settled from the code.
+- Fighters keep handles: EffectModule's lists, WorkModule variables (`EFFECT_FOLLOW`'s handle), MSC.
+
+Options:
+- *Restore the manager with the battle* (but not eft's heap): its records would point at emitter sets eft has since freed or
+  reused, and emitters made since would be orphaned. Restoring eft's heap as well means restoring GPU buffers under the GPU.
+- *Suppress requests in re-runs* (return 0): the fighters would keep 0 where the ground truth has a handle: the state differs.
+- *Let re-runs make them again*: every re-run frame's effects doubled; the serial drifts from the ground truth, so the handles the
+  fighters keep do too; looping effects from the first run orphaned; and in a misprediction an orphan following an object the
+  restore erased would follow freed memory.
+- **De-duplicate (chosen)**, as Brawl Online does with sound starts: in a re-run frame, the k-th request that matches the k-th
+  request of that frame's previous run (r4-r10, 32 bytes at each of them that points into MEM2, the two stack words) gets the
+  previous run's handle back and makes nothing; a request that doesn't match is made. After the batch, the previous run's requests
+  that nothing matched (a misprediction's) are killed through the facade. Only requests inside a scene step count (the draw side
+  isn't re-run).
+- So in the sync test the manager's pool and serial move exactly as in the ground truth, and the fighters keep the ground truth's
+  handles. In a misprediction, the wrong timeline's effects are killed and the right one's made, so the serial (and the handles)
+  then differ from the ground truth by the extra effects: values nothing in the battle compares, as far as known.
+- **Not covered:** an effect the wrong timeline *killed* stays dead in the corrected one (a visual loss, unless something reads an
+  effect's existence: not seen); effects made without the manager's request (sword trails, any cave calling eft directly) are made
+  again in re-runs; if the manager's update runs inside the step, re-runs advance live effects one extra frame each.
+
+**Sound** is held, not de-duplicated yet (phase 3's nus3 work): Cemu's AX frame tick (`AXOut_update`, called from the scheduler)
+returns at once during a batch, so the sound thread gets no AX frame while frames are re-run; sounds the re-run frames request play
+again.
+
+### Costs (estimates from phase 0's measurements; run 1 measures them)
+
+- **Save, every frame:** the write watch's query over the set's 42,000 pages, then two 4 KiB copies per page the frame wrote (the
+  pre-image out of the mirror, the page into it). Phase 0: 880-980 pages a frame, 0.13-0.16 ms per copy pass, so about 0.3 ms plus
+  the query.
+- **Restore, k frames back:** the union of those frames' pages (many pages are written every frame, so about 1,000-2,000 pages for
+  k = 2-7), 0.15-0.3 ms.
+- **Re-run, a frame:** R, phase 0's 2.9 ms (all guest threads per step in a match; the logic thread alone 1.4-1.9 ms), plus its save.
+  With the sound thread's AX frames held during a batch, somewhat less.
+- **Sync test, depth 2:** about 2 x 3.2 + 0.3 + the byte check (comparing about 2,000 pages, ~0.5 ms) = about 7 ms extra a frame: the
+  match should keep 60. Depth 7: about 25 ms extra, so the match runs at about half speed. Mispredict: a batch of 4 frames every
+  12 or more, about 13 ms then.
+- **Memory:** the mirror (about 165 MiB), the ring (depth + 3 frames of about 4 MB), the byte check's copies.
+- **Attribution:** a few hundred write-watch reads per sampled frame, over 1.1 GiB each; a pause of roughly a second each time.
+
+### Checked here
+
+- 0001-0007 apply at `29f2f1f` with the workflow's apply loop; the result is the tree the patch was made from.
+- g++ 13 syntax check (`-std=c++20 -Wall -Wextra`, Cemu's precompiled header, fmt, Boost): `Smash4Probe.cpp` (no warning in it),
+  `MMU.cpp`, `MemMapperUnix.cpp`, `ax_out.cpp`, `coreinit_MEM_ExpHeap.cpp`. `MemMapperWin.cpp` (the write watch) builds only on
+  Windows: the MSVC build is its check.
+- `cemu/tests/rollback_store_test.cpp`: `Smash4Probe.cpp` itself, compiled with stubs for the Cemu functions it calls, on a lazily
+  mapped 4 GiB guest space. The store (deltas and full copies) restores every kept byte to the target frame and leaves every
+  left-out byte live; a re-run of the same frames passes the byte check; a re-run with one frame changed fails it by exactly the
+  changed bytes; a later rollback over re-run frames restores the re-run timeline; OS objects are found by tag (both byte orders,
+  the message queue's array, a bad queue pointer rejected).
+- `tools/rollback/check_gameplay_sites.py`: 118 of 118 sites (0007's: the step call and its return, the main loop's words' writers,
+  the effect request with its serial, handle and returns, the kill facade, the root heap's creator) in the vanilla executable and in
+  `exe_v46z_gkb21_cem16`.
+- `tools/rollback/rollback_report.py` (summarises K / Q / Y / RB lines, compares G lines with a ground truth up to the match's end):
+  `rollback_report_test.py`, 10 tests; `compare_checksums_test.py`: 41.
+
+### Unproven until run 1
+
+- That the write watch works on Cemu's 4 GiB reservation and is cheap (P1 verifies it against comparisons every 30 frames).
+- That re-running only the scene step gives the first run's state: the draw side's writes, the effect manager's update, the
+  render threads reading half-restored data, other threads' writes the attribution's samples miss.
+- That the region set holds the whole battle (the sync test's byte check and G lines say; the attribution lists the logic
+  thread's writes outside it).
+- That nothing restored belongs to another thread (a crash or freeze would say so: Brawl Online's FIFO and `FILE` table).
+- That no other thread allocates in the root heap during a battle (else every rollback is skipped, and the log says by whom).
+- The costs above.
+- Effects: whether a re-run's requests match the first run's (the `[rb]` lines count re-attached and made), whether a
+  misprediction's kills look right.
+- Cemu's VPAD host state moving on in re-runs (harmless with the tape).
+- A second PC.
 
 ## Risks (known now)
 
