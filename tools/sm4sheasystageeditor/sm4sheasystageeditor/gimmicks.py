@@ -162,6 +162,164 @@ TRIGGER_AREA, TRIGGER_PLATFORM, ANIM_SETTINGS = 'trigger area', 'trigger platfor
 HAZARD_SIZES[TRIGGER_AREA] = (60.0, 40.0)
 
 
+# (1.10) Sm4shCloneTool 2.9: Hyrule Castle 64's tornado (its own classes: its manager and twister), from general points
+# `_tag_TWV0001`..`_TWV0010` (its values: the stdat's 22 words then its catch area's 3 points, x / y / z each) and its
+# path `_tag_TWA000k` (a segment's start: x, y, its first value) / `_tag_TWB000k` (its end: x, y, its second value),
+# k = 1..4. The three model parts by Hyrule's own names (the manager finds them so: 0x102FB028).
+TORNADO_PARTS = ['dyr_twister_set', 'stc_twister_p_set', 'stc_twister_stone_set']
+TORNADO_STAGE = 'Hyrule64_f'
+TORNADO, TORNADO_PATH = 'tornado values', 'tornado path'
+TORNADO_SEGMENTS = 4
+# its values (stage_gimmicks.TORNADO's order, the stdat's: Hyrule's manager 0x023E9170 / 0x023EA54C, twister 0x023E8C94 /
+# 0x023EB05C read them at params +0x28 + 4 i): (field, tip)
+TORNADO_FIELDS = [
+    ('wait_min', 'frames it waits before it comes, at least (a random time between these two: 0x023EA54C)'),
+    ('wait_max', 'frames it waits before it comes, at most'),
+    ('active_min', 'frames it stays, at least (a random time between these two)'),
+    ('active_max', 'frames it stays, at most'),
+    ('speed', 'how fast it travels along its path, a frame'),
+    ('still', 'frames it stands still when it has come and before it leaves, and at each end of its path'),
+    ('hold', 'frames it holds a fighter before it lets them go (and over which they rise to its height)'),
+    ('offset_y', 'the height of the circle a held fighter goes round, above the tornado\'s place'),
+    ('spin', 'how fast a held fighter spins'),
+    ('period', 'frames a held fighter takes to go round once'),
+    ('radius', 'the radius of the circle a held fighter goes round'),
+    ('height', 'how high a held fighter rises'),
+    ('launch_a', 'the launch on release (0x37: the fighter\'s speed up from these and its damage), first value'),
+    ('launch_b', 'the launch, second value'),
+    ('launch_c', 'the launch, third value'),
+    ('launch_d', 'the launch, fourth value'),
+    ('launch_e', 'the launch, fifth value'),
+    ('unused', 'a value no code of the tornado reads (kept as Hyrule\'s)'),
+    ('appear_end', 'the frame of its models\' animation where coming ends'),
+    ('loop_start', 'the frame its models\' animation loops from while it stays'),
+    ('loop_end', 'the frame its models\' animation loops at while it stays'),
+    ('leave_end', 'the frame of its models\' animation where leaving ends')]
+TORNADO_AREA = [('area_x0', 'its catch area (a triangle round its place): the first point, x'),
+                ('area_y0', 'the first point, y'), ('area_x1', 'the second point, x'), ('area_y1', 'the second point, y'),
+                ('area_x2', 'the third point, x'), ('area_y2', 'the third point, y')]
+
+
+def stdat_tokens(data):
+    """(1.10) the typed values of a stage's `_stdat.bin` as the game's reader takes them (0x033B5500 / 0x033B5448): an
+    8-byte head, then a type byte and its value: 5 int, 6 int, 7 float (4 bytes), 8 a string (length, bytes), 0x20 a
+    list (its count: the next values are its elements'), 1 / 2 a byte, 3 / 4 a half. [(type, value)]"""
+    import struct
+    o, out = 8, []
+    while o < len(data):
+        t = data[o]
+        if t in (5, 6, 7):
+            out.append((t, struct.unpack('>f' if t == 7 else '>i', data[o + 1:o + 5])[0]))
+            o += 5
+        elif t == 8:
+            n = struct.unpack('>I', data[o + 1:o + 5])[0]
+            out.append((t, data[o + 5:o + 5 + n].decode('latin-1')))
+            o += 5 + n
+        elif t == 0x20:
+            out.append((t, struct.unpack('>I', data[o + 1:o + 5])[0]))
+            o += 5
+        elif t in (1, 2):
+            out.append((t, data[o + 1]))
+            o += 2
+        elif t in (3, 4):
+            out.append((t, struct.unpack('>h', data[o + 1:o + 3])[0]))
+            o += 3
+        else:
+            raise ValueError('stdat: type 0x%X at 0x%X' % (t, o))
+    return out
+
+
+def hyrule_tornado(data):
+    """(1.10) Hyrule Castle 64's tornado from its `Hyrule64_f_stdat.bin` as its deserializer reads it (0x023E7DA4: a
+    list of 6-value segments, a list of 2-value points, 22 values; formats 0x10057FE0 / E3 / E8): {'segments': [(x0,
+    y0, x1, y1, a, b)], 'area': [6 floats], 'values': {field: float}}"""
+    tk = stdat_tokens(data)
+    i = 0
+
+    def lst(w):
+        nonlocal i
+        if tk[i][0] != 0x20:
+            raise ValueError('Hyrule64_f_stdat.bin: no list at value %d' % i)
+        n = tk[i][1]
+        i += 1
+        out = []
+        for _ in range(n):
+            out.append(tuple(float(tk[i + j][1]) for j in range(w)))
+            i += w
+        return out
+    segs = lst(6)
+    pts = lst(2)
+    vals = [float(v) for _t, v in tk[i:i + len(TORNADO_FIELDS)]]
+    if len(vals) < len(TORNADO_FIELDS) or len(pts) < 3:
+        raise ValueError('Hyrule64_f_stdat.bin: %d values, %d points (22 and 3 expected)' % (len(vals), len(pts)))
+    return {'segments': segs, 'area': [c for p in pts[:3] for c in p],
+            'values': dict(zip([f for f, _t in TORNADO_FIELDS], vals))}
+
+
+def tornado_values(lv):
+    """(1.10) {field: value} of the stage's tornado (its TWV points), or None without one"""
+    vals = [0.0] * 30
+    have = False
+    for p in lv.points:
+        t = tag_code(p)
+        if t and t[0] == 'TWV' and 1 <= int(t[1]) <= 10:
+            k = int(t[1]) - 1
+            vals[3 * k:3 * k + 3] = [float(p.x), float(p.y), float(p.z)]
+            have = True
+    if not have:
+        return None
+    names = [f for f, _t in TORNADO_FIELDS + TORNADO_AREA]
+    return dict(zip(names, vals))
+
+
+def set_tornado_values(lv, values):
+    """(1.10) the tornado's values (some of them) into its TWV points (made when missing)"""
+    names = [f for f, _t in TORNADO_FIELDS + TORNADO_AREA]
+    bad = set(values) - set(names)
+    if bad:
+        raise ValueError('the tornado has no %s' % ', '.join(sorted(bad)))
+    cur = tornado_values(lv) or {f: 0.0 for f in names}
+    cur.update({f: float(v) for f, v in values.items()})
+    flat = [cur[f] for f in names] + [0.0] * (30 - len(names))
+    pts = {int(tag_code(p)[1]): p for p in lv.points if tag_code(p) and tag_code(p)[0] == 'TWV'}
+    for k in range(1, 11):
+        p = pts.get(k)
+        if p is None:
+            p = new_point('_tag_TWV%04d_Tornado' % k, 0.0, 0.0, 0.0, code='TWV', n=k)
+            lv.points.append(p)
+        _with_xyz(p, flat[3 * (k - 1):3 * k])
+
+
+def tornado_segments(lv):
+    """(1.10) [(k, start point, end point)] of the tornado's path (a TWA000k with its TWB000k)"""
+    a, b = {}, {}
+    for p in lv.points:
+        t = tag_code(p)
+        if t and t[0] in ('TWA', 'TWB'):
+            (a if t[0] == 'TWA' else b)[int(t[1])] = p
+    return [(k, a[k], b[k]) for k in sorted(a) if k in b]
+
+
+def new_tornado_segment(lv, x0, y0, x1, y1, va=0.0, vb=0.0):
+    """(1.10) a segment of the tornado's path (the next free number, up to 4): its two points"""
+    have = {k for k, _a, _b in tornado_segments(lv)}
+    k = next((n for n in range(1, TORNADO_SEGMENTS + 1) if n not in have), None)
+    if k is None:
+        raise ValueError('the tornado has its %d path segments already (Hyrule Castle 64\'s manager takes 4)'
+                         % TORNADO_SEGMENTS)
+    lv.points.append(new_point('_tag_TWA%04d_Path' % k, x0, y0, va, code='TWA', n=k))
+    lv.points.append(new_point('_tag_TWB%04d_Path' % k, x1, y1, vb, code='TWB', n=k))
+    return k
+
+
+def tornado_area(lv, x, y):
+    """(1.10) its catch area (a triangle) round (x, y), as the twister moves it with itself (0x023EA210)"""
+    v = tornado_values(lv)
+    if not v:
+        return []
+    return [(x + v['area_x%d' % i], y + v['area_y%d' % i]) for i in range(3)]
+
+
 def section(lv, k):
     return getattr(lv, SECTIONS[k])
 
@@ -264,6 +422,10 @@ def hazard(k, e):
             return ANIM_SETTINGS
         if t[0] in HAZARDS_18 or t[0] == 'HRK':
             return 'hazard settings'
+        if t[0] == 'TWV' and e.type == 4:                                    # (1.10)
+            return TORNADO
+        if t[0] in ('TWA', 'TWB') and e.type == 4:
+            return TORNADO_PATH
     return None
 
 
@@ -276,7 +438,7 @@ def hazard_name(e):
 def settings_point(k, e):
     """a point that holds values, not a place (the damage floors', a spring's power): not drawn in the viewport"""
     return hazard(k, e) in ('spring power', 'floor settings', 'hazard settings', 'hurting damage shapes',
-                            'damage shapes taking hits', TRIGGER_PLATFORM, ANIM_SETTINGS)
+                            'damage shapes taking hits', TRIGGER_PLATFORM, ANIM_SETTINGS, TORNADO)
 
 
 def new_hazard(what, x, y, n, size=None):
@@ -502,6 +664,11 @@ def label(k, e):
         return '%s %d%s' % ({TRIGGER_AREA: 'Trigger area', TRIGGER_PLATFORM: 'Trigger platform',
                              ANIM_SETTINGS: 'Animation'}[hz], int(tag_code(e)[1]),
                             ' (%s)' % nm if nm and hz != TRIGGER_AREA else '')
+    if hz == TORNADO:                                                       # (1.10)
+        return 'Tornado values %d' % int(tag_code(e)[1])
+    if hz == TORNADO_PATH:
+        t = tag_code(e)
+        return 'Tornado path %d %s' % (int(t[1]), 'start' if t[0] == 'TWA' else 'end')
     if hz == 'hazard settings':
         t = tag_code(e)
         return '%s %d values' % ({'HRK': 'Hurting shapes'}.get(t[0], HAZARDS_18.get(t[0], t[0]).capitalize()),
@@ -560,6 +727,14 @@ def status(k, e):
                                     % (hazard_name(e) or '?', int(tag_code(e)[1])),
                   ANIM_SETTINGS: 'how the part %s\'s animation plays (once, or from an event): the editor writes it '
                                  'from the part\'s keys' % (hazard_name(e) or '?')}
+        if hz in (TORNADO, TORNADO_PATH):                                   # (1.10)
+            return 'live', ('Made in game on the stage clones by Sm4shCloneTool 2.9: Hyrule Castle 64\'s own tornado '
+                            '(its manager and twister: it comes after a random wait, travels along its path, catches '
+                            'fighters, spins them round and launches them, then leaves), its models the parts %s. %s'
+                            % (', '.join(TORNADO_PARTS),
+                               'Its values (the Properties of a path point).' if hz == TORNADO else
+                               'A segment of its path: it picks one of them at random each time it comes, and goes '
+                               'back and forth along it.'))
         if hz in what19:
             return 'live', ('Made in game on the stage clones by Sm4shCloneTool 2.8 (its stage animations\' events, '
                             'the game\'s own model calls): %s.' % what19[hz])
@@ -755,12 +930,23 @@ def fields(k, e, lv=None):
         out.append(('radius', e.shape.v[2]))
     if lv is not None and hazard(k, e) in SETTINGS:              # (1.8) its values
         out += list(settings_of(lv, k, e).items())
+    if lv is not None and hazard(k, e) == TORNADO_PATH:          # (1.10) the tornado's values
+        out.append(('value', e.z))
+        out += list((tornado_values(lv) or {}).items())
     return out
 
 
 def set_field(k, e, f, val, lv=None):
     val = float(val)
     hz = hazard(k, e)
+    if hz == TORNADO_PATH and lv is not None:                       # (1.10)
+        if f == 'value':
+            e.z = val
+            _restart(k, e)
+            return
+        if f in [x[0] for x in TORNADO_FIELDS + TORNADO_AREA]:
+            set_tornado_values(lv, {f: val})
+            return
     if lv is not None and hz in SETTINGS and f in [x[0] for x in SETTINGS[hz]] + (
             [x[0] for x in HURT_K] if hz == 'hurting damage shapes' else []):
         set_settings(lv, k, e, {f: val})                         # (1.8)
@@ -940,7 +1126,7 @@ def check_19(lv, Issue, parts=None):
         if parts is not None and nm not in parts:
             out.append(Issue('warning', '%s: the stage has no part %s: it does nothing' % (label('gpt', e), nm), ref))
         ev, v = int(round(e.x)), int(round(e.y))
-        want = {2: '_tag_ARE%04d' % v, 3: '_tag_STP%04d' % v, 5: '_tag_ANM%04d' % v}.get(ev)
+        want = {2: '_tag_ARE%04d' % v, 3: '_tag_STP%04d' % v, 5: '_tag_ANM%04d' % v, 6: '_tag_ARE%04d' % v}.get(ev)
         if ev == 4:
             kind, n = divmod(v, 10000)
             want = '_tag_%s%04d' % (TRIGGER_KINDS.get(kind, '???'), n) if kind in (1, 2, 3) else '_tag_???'
@@ -950,6 +1136,43 @@ def check_19(lv, Issue, parts=None):
         if ev == 5 and want in anims and int(round(anims[want].z)) & 1 == 0:
             out.append(Issue('warning', '%s: it waits for animation %d to end, which loops (never ends): it never starts'
                              % (label('gpt', e), v), ref))
+    out += check_110(lv, Issue, parts)
+    return out
+
+
+def check_110(lv, Issue, parts=None):
+    """(1.10) the tornado: its values, its path, its parts"""
+    out = []
+    v = tornado_values(lv)
+    segs = tornado_segments(lv)
+    ends = [(i, p) for i, p in enumerate(lv.points) if hazard('gpt', p) == TORNADO_PATH]
+    first = next((('gpt', i) for i, p in enumerate(lv.points) if hazard('gpt', p) in (TORNADO, TORNADO_PATH)), None)
+    if v is None and ends:
+        out.append(Issue('warning', 'Tornado path without the tornado\'s values: no tornado is made (add it from Stage > '
+                                    'Add gimmick > Hazards > Tornado)', first))
+    if v is None:
+        return out
+    if not segs:
+        out.append(Issue('warning', 'Tornado: no path (a segment\'s start and end): no tornado is made', first))
+    paired = {k for k, _a, _b in segs}
+    for i, p in ends:
+        if int(tag_code(p)[1]) not in paired:
+            out.append(Issue('warning', '%s: its other end is missing: the segment isn\'t used' % label('gpt', p),
+                             ('gpt', i)))
+    if parts is not None:
+        miss = [x for x in TORNADO_PARTS if x not in parts]
+        if miss:
+            out.append(Issue('warning', 'Tornado: the stage has no %s (Hyrule Castle 64\'s tornado parts, by their own '
+                                        'names): nothing of it is drawn' % ', '.join(miss), first))
+    if v['wait_max'] < v['wait_min'] or v['active_max'] < v['active_min']:
+        out.append(Issue('warning', 'Tornado: a time\'s most is below its least (the game picks between them)', first))
+    if v['speed'] <= 0:
+        out.append(Issue('warning', 'Tornado: speed %g: it never travels (its segments take their length / speed '
+                                    'frames)' % v['speed'], first))
+    if segs:
+        out.append(Issue('info', 'Tornado (Hyrule Castle 64\'s, Sm4shCloneTool 2.9): %d path segment(s); it comes '
+                                 'after %g - %g frames and stays %g - %g' % (len(segs), v['wait_min'], v['wait_max'],
+                                                                           v['active_min'], v['active_max']), first))
     return out
 
 

@@ -5,7 +5,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QDoubleSpinBox,
                                QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QPushButton, QRadioButton, QSpinBox, QTreeWidget, QTreeWidgetItem,
+                               QListWidgetItem, QPushButton, QRadioButton, QSpinBox, QSplitter, QTreeWidget,
+                               QTreeWidgetItem,
                                QVBoxLayout, QWidget, QPlainTextEdit)
 
 from .. import collision as C
@@ -321,17 +322,23 @@ class ImportDialog(Dialog):
 
 
 class CopyPartsDialog(Dialog):
-    """parts of another stage (and their collision) into this one"""
+    """parts of another stage (and their collision) into this one; (1.10) a part's name clicked: its preview beside
+    the lists (gui/preview.py)"""
 
     def __init__(self, parent, project, current):
         super().__init__(parent)
         self.setWindowTitle('Take parts from another stage')
         self.setMinimumSize(600, 460)
-        self.resize(760, 620)
+        self.resize(980, 640)
         self.project = project
         self.current = current
         self.src = None
-        v = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        self.split = QSplitter(Qt.Horizontal)
+        self.split.setChildrenCollapsible(False)
+        left = QWidget()
+        v = QVBoxLayout(left)
+        v.setContentsMargins(0, 0, 0, 0)
         h = QHBoxLayout()
         h.addWidget(QLabel('Stage'))
         self.stage = QComboBox()
@@ -346,7 +353,9 @@ class CopyPartsDialog(Dialog):
         g = QGroupBox('Model parts (their textures, skeleton and animation come with them)')
         gv = QVBoxLayout(g)
         self.parts = QListWidget()
-        self.parts.setSelectionMode(QAbstractItemView.NoSelection)
+        self.parts.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.parts.setToolTip('Tick the parts to copy; click a name to see it in the preview')
+        self.parts.currentItemChanged.connect(self._preview)
         gv.addWidget(self.parts)
         v.addWidget(g, 2)
         self.with_cols = QCheckBox('Copy the collision that belongs to them (moving platforms rigged to a part)')
@@ -362,15 +371,38 @@ class CopyPartsDialog(Dialog):
         hint.setObjectName('hint')
         hint.setWordWrap(True)
         v.addWidget(hint)
+        self.split.addWidget(left)
+        from .preview import PartPreview                 # (1.10)
+        view = getattr(parent, 'view', None)
+        pg = QGroupBox('Preview')
+        pv = QVBoxLayout(pg)
+        self.preview = PartPreview(self, game_view=lambda: bool(getattr(view, 'game_view', False)))
+        pv.addWidget(self.preview)
+        self.split.addWidget(pg)
+        self.split.setStretchFactor(0, 3)
+        self.split.setStretchFactor(1, 2)
+        outer.addWidget(self.split, 1)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText('Copy into this stage')
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
-        v.addWidget(bb)
+        outer.addWidget(bb)
         if self.stage.count():
             self._load()
 
+    def _preview(self, it, _prev=None):
+        """(1.10) the clicked part drawn in the preview"""
+        name = it.data(Qt.UserRole) if it is not None else None
+        kind_name = self.stage.currentData()
+        self.preview.show_part(self.src, kind_name, name if isinstance(name, str) else None)
+
+    def done(self, r):
+        self.preview.close_worker()
+        super().done(r)
+
     def _load(self):
+        if self.stage.currentData() is None:
+            return
         kind, name = self.stage.currentData()
         try:
             self.src = self.project.open_clone(name) if kind == 'clone' else self.project.open_vanilla(name)
@@ -378,8 +410,10 @@ class CopyPartsDialog(Dialog):
             self.src = None
             self.parts.clear()
             self.parts.addItem('Can\'t open it: %s' % e)
+            self.preview.show_part(None, None, None)
             return
         self.parts.clear()
+        self.preview.show_part(None, None, None)
         for n, p in self.src.parts.items():
             cols = [c.name for c in self.src.part_collisions(p)]
             it = QListWidgetItem('%s   [%s%s%s]' % (n, p.layer, ', animated' if p.anims else '',
@@ -475,7 +509,8 @@ SHORTCUTS = [
     ('Right-drag / arrows', 'Orbit (3D) or pan (side view)'), ('Middle-drag / Shift+arrows', 'Pan'),
     ('Wheel / + / -', 'Zoom'), ('Ctrl+I', 'Import a model'), ('Ctrl+Shift+C', 'Take parts from another stage'),
     ('Ctrl+K', 'Collision from the selected model'), ('F7', 'Check the stage'), ('P / Shift+P', 'Add a spawn / respawn'),
-    ('Ctrl+= / Ctrl+- / Ctrl+0', 'Text size bigger / smaller / normal'), ('Ctrl+H', 'High contrast on / off'),
+    ('Ctrl+= / Ctrl+- / Ctrl+0', 'Text size bigger / smaller / normal'), ('Ctrl+L', 'Labels on / off'),
+    ('Ctrl+H', 'High contrast on / off'),
     ('Ctrl+,', 'Settings (every setting the editor remembers, and resetting them)'), ('F1', 'This list'),
 ]
 

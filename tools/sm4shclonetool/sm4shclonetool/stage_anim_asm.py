@@ -12,7 +12,7 @@ an_rect:                                # (2.8) (rectangle element, stage): an a
         ori r12, r12, 0x%(are_lo)04X
         cmplw r0, r12
         beq sensor
-        blr
+        b xr_rect                       # (2.9) past 2.8's
 
 an_point:                               # (2.8) (general point, stage): animations, platforms telling who lands
         lwz r0, 0x%(etag4)X(r3)
@@ -24,7 +24,7 @@ an_point:                               # (2.8) (general point, stage): animatio
         ori r12, r12, 0x%(stp_lo)04X
         cmplw r0, r12
         beq stepper
-        blr
+        b xr_point                      # (2.9) past 2.8's: the tornado
 
 sensor:                                 # (rectangle element, stage): Port Town Aero Dive's machines' area (0x02560BE4:
         stwu r1, -0x50(r1)              # a GconArea with water data that is off: short 0 (0x02560C18), the rest 0;
@@ -198,8 +198,8 @@ af_d:   divwu r8, r5, r6
 an_tk:  lis r12, 0x%(anm_hi)04X         # (2.8) the tick's elements: an animation
         ori r12, r12, 0x%(anm_lo)04X
         cmplw r0, r12
-        bne tk_l
-        bl t_anim
+        bne xr_tk                       # (2.9) past 2.8's: platform points, the tornado
+        bl t_anim2                      # (2.9) 2.8's t_anim with restarts and the item area event
         b tk_l
 
 tg_an:  cmpwi r30, 4                    # (2.8) g_trig's kind 4: an animation (_tag_ANM, a general point): its flag

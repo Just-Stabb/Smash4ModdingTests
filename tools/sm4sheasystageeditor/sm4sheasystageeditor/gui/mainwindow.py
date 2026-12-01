@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog
 from .. import VERSION
 from .. import collision as C
 from .. import editor as E
+from .. import gimmicks as GM
 from .. import project as PJ
 from .. import scene as SC
 from .. import settings as SET
@@ -275,7 +276,12 @@ class MainWindow(QMainWindow):
                                                                     'copied and its capture rectangle (launch angle, '
                                                                     'power, auto-fire in Properties)'),
                 ('damage', 'Selected damage shape works in game', 'A Damager hurts with an attack, a Damagee takes '
-                                                                  'hits (its values in Properties)')):
+                                                                  'hits (its values in Properties)'),
+                ('tornado', 'Tornado (from Hyrule Castle 64)', '(1.10) Hyrule Castle 64\'s tornado: its three parts '
+                                                               'copied, its values from its stage, a path across the '
+                                                               'view\'s middle (Sm4shCloneTool 2.9)'),
+                ('tornado_path', 'Tornado path segment', '(1.10) Another segment of the tornado\'s path across the '
+                                                         'view\'s middle (up to 4: it picks one each time it comes)')):
             a = QAction(text, self)
             a.setToolTip(tip)
             a.setStatusTip(tip)
@@ -321,6 +327,9 @@ class MainWindow(QMainWindow):
             self.view.show[key] = on
             a.toggled.connect(lambda on, k=key: self._show(k, on))
             self.show_acts[key] = a
+        self.show_acts['labels'].setShortcut('Ctrl+L')         # (1.10) labels on / off
+        self.show_acts['labels'].setToolTip('The names drawn in the viewport (Ctrl+L); the selected and the hovered '
+                                            'object keep theirs')
 
     def _menus(self):
         mb = self.menuBar()
@@ -348,6 +357,10 @@ class MainWindow(QMainWindow):
         sm.addSeparator()
         for a in self.show_acts.values():
             sm.addAction(a)
+        self.groups_menu = m.addMenu('Hide by group')            # (1.10) groups.py
+        self.groups_menu.setToolTip('Whole groups of objects off in the viewport (not drawn, not picked); the stage\'s '
+                                    'files never change. Kept with the project')
+        self.groups_menu.aboutToShow.connect(self.fill_groups)
         pm = m.addMenu('Panels')
         for d in (self.stage_dock, self.props_dock, self.settings_dock, self.bottom_dock):
             pm.addAction(d.toggleViewAction())
@@ -877,6 +890,39 @@ class MainWindow(QMainWindow):
         if SET.get(self.settings, 'show.' + key) != on:
             self.set_setting('show.' + key, on)
 
+    def fill_groups(self):
+        """(1.10) View > Hide by group: Show all, then a check per group the stage has (ticked: hidden)"""
+        from .. import groups as GRP
+        m = self.groups_menu
+        m.clear()
+        a = m.addAction('Show all')
+        a.setToolTip('Every group shown again')
+        a.triggered.connect(lambda: self.hide_group(None, False))
+        m.addSeparator()
+        if self.ed is None or self.ed.doc is None:
+            a.setEnabled(False)
+            return
+        h = GRP.hidden(self.ed.doc)
+        for key, title in GRP.present(self.ed.doc):
+            b = m.addAction(title)
+            b.setCheckable(True)
+            b.setChecked(key in h)
+            b.setData(key)
+            b.toggled.connect(lambda on, k=key: self.hide_group(k, on))
+
+    def hide_group(self, key, on):
+        """(1.10) a group hidden / shown (None: Show all); kept with the stage's scene tree (saved with the project)"""
+        from .. import groups as GRP
+        if self.ed is None or self.ed.doc is None:
+            return
+        if key is None:
+            GRP.show_all(self.ed.doc)
+        else:
+            GRP.set_hidden(self.ed.doc, key, on)
+        self.ed.dirty = True
+        self.view.hover = None
+        self.view.update()
+
     def _visibility(self, name, on):
         if on:
             self.view.hidden_parts.discard(name)
@@ -1246,6 +1292,18 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, APP, 'Kongo Jungle 64 (64Jungle) is not in the project\'s data: %s' % e)
                 return
             self.run(lambda: self.ed.add_barrel(src, x, y))
+        elif what == 'tornado':                                  # (1.10)
+            if self.project is None:
+                return
+            try:
+                src = self.project.open_vanilla(GM.TORNADO_STAGE)
+            except Exception as e:
+                QMessageBox.warning(self, APP, 'Hyrule Castle 64 (%s) is not in the project\'s data: %s'
+                                    % (GM.TORNADO_STAGE, e))
+                return
+            self.run(lambda: self.ed.add_tornado(src, x, y))
+        elif what == 'tornado_path':
+            self.run(lambda: self.ed.add_tornado_segment(x, y))
         elif what == 'damage':
             if not (sel and sel[0] == 'dmg'):
                 QMessageBox.information(self, APP, 'Select a damage shape first.')

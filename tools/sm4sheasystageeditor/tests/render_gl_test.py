@@ -218,6 +218,37 @@ def skin_pictures(out, folders):
         return
 
 
+def village_pictures(out, folders):
+    """(1.10) Smashville's guests drawn where its code puts them (placement.py), in both views: a picture of its
+    background with its guests and one without them"""
+    from PIL import Image
+    from sm4sheasystageeditor import gl as G
+    from sm4sheasystageeditor import glgame as GG
+    from sm4sheasystageeditor import lighting
+    from sm4sheasystageeditor import placement as PL
+    from sm4sheasystageeditor import stage as ST
+    src = next((f for f in folders if os.path.exists(os.path.join(f, 'param', 'XVillage_stdat.bin'))), None)
+    if src is None:
+        return
+    doc = ST.StageDoc.load(src, 'XVillage')
+    shown, _o = PL.guest_poses(doc)
+    L = lighting.Lights(doc.files)
+    c = G.Camera()
+    c.target = np.array((10.0, 8.0, -50.0))
+    c.yaw, c.pitch, c.dist = 0, 10, 120
+    W, H = 960, 540
+    a, _s = GG.offscreen(doc, c, W, H, frame=0, lights=L)
+    s = G.offscreen(doc, c, W, H, frame=0, lights=L)
+    for n in shown:
+        doc.parts.pop(n)
+    b, _s = GG.offscreen(doc, c, W, H, frame=0, lights=L)
+    Image.fromarray(a[:, :, :3]).save(os.path.join(out, 'smashville_guests.png'))
+    Image.fromarray(s[:, :, :3]).save(os.path.join(out, 'smashville_guests_simple_view.png'))
+    d = np.abs(a[:, :, :3].astype(int) - b[:, :, :3].astype(int)).sum(2)
+    check('Q (1.10) Smashville\'s %d guests drawn at their places behind the stage, in the game view (%d pixels theirs)'
+          % (len(shown), int((d > 10).sum())), bool(len(shown) and (d > 10).sum() > 500), True)
+
+
 def main():
     out = sys.argv[1]
     folders = sys.argv[2:]
@@ -231,6 +262,7 @@ def main():
         ctx.release()
     pictures(out, folders)
     skin_pictures(out, folders)
+    village_pictures(out, folders)
     print('%d checks, %d failed' % (len(RES), RES.count(False)))
     return 0 if all(RES) else 1
 

@@ -46,6 +46,7 @@ class Part:
         self.origin = origin            # 'stage' (the stage's own), 'imported', 'copied from X'
         self.note = note
         self.keys = None                # (1.5) its keyframe animation (keyframes.py, plain JSON), or None
+        self.stage_pose = None          # (1.10) where its stage's code puts it (placement.apply): matrix, .omo
 
     def state(self):
         import copy as _copy
@@ -120,8 +121,13 @@ class Part:
         return FM.vbn_read(d) if d else []
 
     def animation(self):
-        """the folder's .omo (an Omo), or None"""
+        """the folder's .omo (an Omo), or None ((1.10) none of its own: the shared one its stage's code plays on it)"""
         import omo
+        if not any(n.lower().endswith('.omo') for n in self.anims) and (self.stage_pose or {}).get('omo'):
+            try:
+                return omo.Omo(self.stage_pose['omo'])
+            except Exception:
+                return None
         for n in sorted(self.anims):
             if n.lower().endswith('.omo'):
                 try:
@@ -191,6 +197,7 @@ class StageDoc:
             doc.lvd_rel = 'param/%s00.lvd' % doc.name
         doc.scene.derive(doc)
         from . import placement as PL                # (1.9) parts the stage's own code places: hidden by default
+        PL.apply(doc)                                # (1.10) Smashville's guests where its code puts them
         hid = PL.default_hidden(doc)
         if hid:
             doc.scene.data['hidden'] = sorted(set(doc.scene.data['hidden']) | set(hid))
@@ -252,6 +259,8 @@ class StageDoc:
             self.parts[st[0]] = Part.from_state(st)
         self.files = dict(files)
         self.hidden_parts = list(hidden)
+        from . import placement as PL                # (1.10) the stage-code poses (not in the snapshot)
+        PL.apply(self)
 
     # ------------------------------------------------------------ names and ids
     def unique_part_name(self, name):

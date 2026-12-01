@@ -569,6 +569,70 @@ class Editor:
         self.changed('selection')
         return sel
 
+    def add_tornado(self, src, x, y, half=60.0):
+        """(1.10) Hyrule Castle 64's tornado: its three parts copied from src (Hyrule Castle 64's StageDoc) by their
+        own names (its manager finds them so), its values read from src's param/Hyrule64_f_stdat.bin (as its stage reads
+        them: GM.hyrule_tornado), and one path segment across (x, y) (Hyrule's own segments are its stage's places).
+        One tornado a stage (Hyrule's manager is the stage's)."""
+        lv = self.doc.lvd
+        miss = [n for n in GM.TORNADO_PARTS if n not in src.parts]
+        if miss:
+            raise EditError('%s has no %s: copy the tornado from Hyrule Castle 64 (%s)'
+                            % (src.name, ', '.join(miss), GM.TORNADO_STAGE))
+        have = [n for n in GM.TORNADO_PARTS if n in self.doc.parts]
+        if have or GM.tornado_values(lv) is not None:
+            raise EditError('the stage has a tornado already (%s): Hyrule Castle 64\'s manager is one a stage'
+                            % (', '.join(have) or 'its values'))
+        rel = 'param/%s_stdat.bin' % src.name
+        raw = src.files.get(rel)
+        if raw is None:
+            raise EditError('%s has no %s: the tornado\'s values come from it' % (src.name, rel))
+        try:
+            hy = GM.hyrule_tornado(raw)
+        except (ValueError, IndexError) as e:
+            raise EditError('%s: %s' % (rel, e))
+
+        def go():
+            rep = CP.copy_parts(self.doc, src, list(GM.TORNADO_PARTS), False, (), self.log)
+            for old, new in rep['parts']:
+                if new != old:
+                    raise EditError('the part %s came in as %s: the tornado needs its own name' % (old, new))
+            GM.set_tornado_values(lv, dict(hy['values'], **dict(zip([f for f, _t in GM.TORNADO_AREA], hy['area']))))
+            a, b = (hy['segments'][0][4], hy['segments'][0][5]) if hy['segments'] else (0.0, 0.0)
+            k = GM.new_tornado_segment(lv, x - half, y, x + half, y, a, b)
+            return 'gpt', next(j for j, p in enumerate(lv.points) if p.subname[:12] == '_tag_TWA%04d' % k)
+        sel = self.edit('add Hyrule Castle 64\'s tornado', go)
+        self.sel = sel
+        self.changed('selection')
+        return sel
+
+    def add_tornado_segment(self, x, y, half=60.0):
+        """(1.10) another segment of the tornado's path across (x, y) (up to 4; it picks one at random each time)"""
+        lv = self.doc.lvd
+        if GM.tornado_values(lv) is None:
+            raise EditError('the stage has no tornado: add it first (from Hyrule Castle 64)')
+        segs = GM.tornado_segments(lv)
+        va, vb = (segs[0][1].z, segs[0][2].z) if segs else (0.0, 0.0)
+
+        def go():
+            try:
+                k = GM.new_tornado_segment(lv, x - half, y, x + half, y, va, vb)
+            except ValueError as e:
+                raise EditError(str(e))
+            return 'gpt', next(j for j, p in enumerate(lv.points) if p.subname[:12] == '_tag_TWA%04d' % k)
+        sel = self.edit('add a tornado path segment', go)
+        self.sel = sel
+        self.changed('selection')
+        return sel
+
+    def tornado(self):
+        """(1.10) the stage's tornado: {'values': {field: value}, 'segments': [(k, (x0, y0), (x1, y1))]}, or None"""
+        lv = self.doc.lvd
+        v = GM.tornado_values(lv)
+        if v is None:
+            return None
+        return {'values': v, 'segments': [(k, (a.x, a.y), (b.x, b.y)) for k, a, b in GM.tornado_segments(lv)]}
+
     def hazard_settings(self, k, i):
         """(1.8) the values of a 2.7 hazard as the executable reads them, or None"""
         return GM.settings_of(self.doc.lvd, k, self.items(k)[i])
@@ -880,17 +944,19 @@ class Editor:
         if not KF.needs_point(p.keys):
             return
         st = KF.start(p.keys)
-        xyz = (float(KF.EVENT_CODES[st['event']]), float(st['value']), 1.0 if p.keys.get('mode') == 'once' else 0.0)
+        xyz = (float(KF.EVENT_CODES[st['event']]), float(st['value']),
+               (1.0 if p.keys.get('mode') == 'once' else 0.0) + (2.0 if KF.restarts(p.keys) else 0.0))   # (1.10) bit 1
         if keep is None:
             keep = GM.new_point('%s_%s' % (mine, p.name), 0.0, 0.0, 0.0, code='ANM', n=n)
             lv.points.append(keep)
         keep.subname = '%s_%s' % (mine, p.name)
         GM._with_xyz(keep, xyz)
 
-    def set_start(self, name, event=None, value=None, preview=None):
+    def set_start(self, name, event=None, value=None, preview=None, restart=None):
         """(1.9) when the part's animation starts: event (keyframes.EVENTS: the match's start, after a time in seconds,
-        a fighter touching area n / landing on platform n, the 1.8 hazard of code n set off, animation n ended), its
-        value, and the frame the editor's preview starts it on for an event it can't see"""
+        a fighter touching area n / landing on platform n, the 1.8 hazard of code n set off, animation n ended, (1.10)
+        an item touching area n), its value, and the frame the editor's preview starts it on for an event it can't
+        see; (1.10) restart: it starts again from frame 0 each time its event comes again"""
         if event is not None and event not in KF.EVENTS:
             raise EditError('no event %r (%s)' % (event, ', '.join(KF.EVENTS)))
 
@@ -905,8 +971,11 @@ class Editor:
                 st['value'] = v
             if preview is not None:
                 st['preview'] = max(0, int(preview))
+            if restart is not None:
+                st['restart'] = bool(restart)
             a['start'] = st
-        return self._key_edit('start of %s: %s' % (name, KF.EVENT_TITLES.get(event, 'value')), name, fn)
+        return self._key_edit('start of %s: %s' % (name, KF.EVENT_TITLES.get(event, 'restarts' if restart is not None
+                                                                         else 'value')), name, fn)
 
     def add_trigger_area(self, x, y):
         """(1.9) an area `_tag_AREnnnn_Area` around (x, y) whose touch starts the animations waiting for it"""

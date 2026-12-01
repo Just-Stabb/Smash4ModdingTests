@@ -23,6 +23,8 @@ render_gl_test.py's); the falling platform's values, Mario Maker's donut block's
   (stage_hazards_test.py's machine).
 """
 import os
+
+TORNADO_TAGS = ('_tag_TWV', '_tag_TWA', '_tag_TWB')   # (1.10) made by Hyrule's classes: checked in W
 import shutil
 import struct
 import sys
@@ -266,7 +268,8 @@ def motion19_game_checks(check, rpx, folder, names):
     frames = {k: doc.parts[n].animation().frames for k, n in names.items()}
     models = {k: m.anim_model(names[k], frames[k]) for k in names}
     shapes = [m.elem(e.subname, e.shape.type, e.shape.v) for e in lv.shapes]
-    points = [m.elem(e.subname, e.type, (e.x, e.y, e.z)) for e in lv.points]
+    points = [m.elem(e.subname, e.type, (e.x, e.y, e.z)) for e in lv.points
+              if not e.subname.startswith(TORNADO_TAGS)]   # (1.10) the tornado: v110_checks' machine
     st = m.lvd_stage(kind, shapes, points, models=list(models.values()))
     m.setup(st)
     P = m.elems(st, SG.POINTS)
@@ -303,7 +306,8 @@ def motion19_game_checks(check, rpx, folder, names):
     h = hm.ground(rel, (float(col.start[0]), float(col.start[1])))
     ln = hm.link(link, [h])
     shapes = [hm.elem(e.subname, e.shape.type, e.shape.v) for e in lv.shapes]
-    points = [hm.elem(e.subname, e.type, (e.x, e.y, e.z)) for e in lv.points]
+    points = [hm.elem(e.subname, e.type, (e.x, e.y, e.z)) for e in lv.points
+              if not e.subname.startswith(TORNADO_TAGS)]   # (1.10) the tornado: v110_checks' machine
     st = hm.lvd_stage(kind, shapes, points, links=[ln])
     hm.setup(st)
     y0 = hm.fl(h + 8)

@@ -12,8 +12,119 @@ such parts stand in their rest pose at the skeleton's rest place (the stage's or
 where the game shows them. The editor hides them by default (the scene tree's hidden list: Show brings them back),
 says why in the scene tree and the checks, and warns what a stage clone does with them: the game's generic stage draws
 every model folder of the stage, so on a clone they would stand there in game too (delete them: a deleted part is kept
-as a hidden model)."""
+as a hidden model).
+
+(1.10) Smashville's guests, traced to their places (v288; Smashville is kind 0x26, class 0x025CC17C): its stage params
+`param/XVillage_stdat.bin` (deserializer 0x025CBF60: words at +0, lists at +0x48 / +0x5C / +0x70, words at +0x84, a
+list at +0xA0, words at +0xB4) hold the guests: +0x48 a list of 39 entries (0x24 bytes: an index, the model folder's
+name, the motion rate (model +0xF8), a height offset, a third value), +0x5C which of the 12 motions (the table at
+0x102FC65C: `_wait`, `_hear`, `_clap`, `_komari`, `_musu`, `_niko`, `_walk`, `_run`, `_sleep`, `_sit`, `_pose_wait`,
+`_Monban_wait`) each may play, +0x70 25 sets of 8 guests (-1 none: a match shows one set), +0xA0 the 8 places (x, y,
+z: behind the stage, z -42 to -74). A guest goes to its place (0x025CFFF4: params +0xAC [slot], its world matrix the
+place with y + its height offset, turned about y by 0x025CFD0C: 0 at rest, toward the point 0x104FA998 when it looks),
+posed with `animation/dys_common_set/dys_common_set<motion>.omo` (the name `%s%s` at 0x025CFE68, 0x025CFDF4;
+0x025CFEE0 loads it, 0x0330A314 plays it) at its rate. The editor draws the guests of one set (VILLAGE_SET, the
+first: Properties can't choose yet) where the game puts them, in their first allowed motion; the other guests hidden
+(not in that match). Smashville's other parts were checked for the same problem: the balloons (dyr_BalloonA..C) are
+hidden at the start and flown by its code (0x025CDDB4: identity matrix, +0x118 |= 0x80020000, visibility off); the
+skies, taxis, window / stage / platform lights are shown by the clock in 5 periods (lists at 0x102FC598..0x102FC5EC,
+light_set_param_01..05); the UFO and Mr. Resetti (dyr_UFO_set, dyr_perio_set: 0x102FC6DC / 0x102FC6E8) are event
+objects; each of them has its own animation folder, which the editor plays, so none stands at the origin.
+"""
+import struct
+
 from . import formats as FM
+
+VILLAGE_MOTIONS = ['_wait', '_hear', '_clap', '_komari', '_musu', '_niko', '_walk', '_run', '_sleep', '_sit',
+                   '_pose_wait', '_Monban_wait']
+VILLAGE_ANIM = 'dys_common_set'
+VILLAGE_SET = 0
+
+
+def village(doc):
+    """(1.10) Smashville's guests from its stage params (`param/<name>_stdat.bin`, as 0x025CBF60 reads them), or None
+    when the stage has none: {'guests': [(index, folder, rate, y offset, third)], 'motions': [[0 / 1] * 12],
+    'sets': [[guest index or -1] * 8], 'places': [(x, y, z)] * 8}"""
+    from .gimmicks import stdat_tokens
+    raw = doc.files.get('param/%s_stdat.bin' % doc.name)
+    if not raw or not any(n.startswith('dys_GUEST_') for n in doc.parts):
+        return None
+    try:
+        tk = stdat_tokens(raw)
+        i = 0
+        while i < len(tk) and tk[i][0] != 0x20:
+            i += 1
+        n = tk[i][1]
+        i += 1
+        guests = []
+        for _ in range(n):
+            g = tk[i:i + 5]
+            if g[1][0] != 8:
+                return None
+            guests.append((int(g[0][1]), g[1][1], float(g[2][1]), float(g[3][1]), float(g[4][1])))
+            i += 5
+
+        def lists():
+            nonlocal i
+            m = tk[i][1]
+            i += 1
+            out = []
+            for _ in range(m):
+                k = tk[i][1]
+                out.append([int(v) for _t, v in tk[i + 1:i + 1 + k]])
+                i += 1 + k
+            return out
+        motions = lists()
+        sets = lists()
+        while i < len(tk) and tk[i][0] != 0x20:
+            i += 1
+        m = tk[i][1]
+        i += 1
+        places = [tuple(float(tk[i + 3 * j + c][1]) for c in range(3)) for j in range(m)]
+        return {'guests': guests, 'motions': motions, 'sets': sets, 'places': places}
+    except (IndexError, ValueError, KeyError):
+        return None
+
+
+def guest_poses(doc, which=None):
+    """(1.10) {guest folder: (place matrix 4x4 (rows), motion name, rate)} of the set shown (VILLAGE_SET), and the
+    folders of the guests it doesn't show; ({}, []) on another stage"""
+    v = village(doc)
+    if v is None:
+        return {}, []
+    sets = v['sets']
+    k = (VILLAGE_SET if which is None else which) % max(1, len(sets))
+    shown = {}
+    for slot, gi in enumerate(sets[k] if sets else []):
+        if gi < 0 or gi >= len(v['guests']) or slot >= len(v['places']):
+            continue
+        _idx, folder, rate, dy, _third = v['guests'][gi]
+        if folder not in doc.parts:
+            continue
+        flags = v['motions'][gi] if gi < len(v['motions']) else []
+        mi = next((j for j, f in enumerate(flags) if f), 0)
+        x, y, z = v['places'][slot]
+        m = [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, y + dy], [0.0, 0.0, 1.0, z], [0.0, 0.0, 0.0, 1.0]]
+        shown[folder] = (m, VILLAGE_MOTIONS[mi] if mi < len(VILLAGE_MOTIONS) else '_wait', rate)
+    others = sorted(g[1] for g in v['guests'] if g[1] in doc.parts and g[1] not in shown)
+    return shown, others
+
+
+def apply(doc):
+    """(1.10) the guests of the set shown get their place and pose (part.stage_pose: the place matrix and the shared
+    animation's .omo): the renderer draws them there"""
+    shown, _others = guest_poses(doc)
+    for n, p in doc.parts.items():
+        p.stage_pose = None
+        if n in shown and not p.keyed:
+            m, motion, rate = shown[n]
+            rel = 'animation/%s/%s%s.omo' % (VILLAGE_ANIM, VILLAGE_ANIM, motion)
+            data = doc.files.get(rel)
+            if data is None and motion != '_wait':
+                rel = 'animation/%s/%s_wait.omo' % (VILLAGE_ANIM, VILLAGE_ANIM)
+                data = doc.files.get(rel)
+            p.stage_pose = {'matrix': m, 'omo': data, 'motion': rel.rsplit('/', 1)[-1], 'rate': rate}
+    return shown
 
 
 def shared_animations(doc):
@@ -27,10 +138,17 @@ def shared_animations(doc):
 
 
 def code_placed(doc):
-    """{part name: why} of the parts whose place and pose in game come from the stage's code, not its files"""
+    """{part name: why} of the parts whose place and pose in game come from the stage's code, not its files ((1.10)
+    Smashville's guests: drawn where its code puts them, the set shown; the others hidden, not in that match)"""
     out = {}
     shared = shared_animations(doc)
+    shown, others = guest_poses(doc)
+    for n in others:
+        out[n] = ('a guest of Smashville not in the set the editor shows (its code shows one of its 25 sets of 8 guests '
+                  'a match: XVillage_stdat.bin)')
     for n, p in sorted(doc.parts.items()):
+        if n in shown or n in out:
+            continue
         if p.keyed or not p.files.get('model.nud') or not p.files.get('model.vbn'):
             continue
         if p.animation() is not None:

@@ -185,6 +185,10 @@ class PartModel:
         except Exception as e:      # noqa: BLE001
             self.error = 'model.vbn: %s' % e
         self.anim = part.animation()
+        self.place = None                       # (1.10) where its stage's code puts it (placement.apply)
+        sp = getattr(part, 'stage_pose', None)
+        if sp and sp.get('matrix'):
+            self.place = np.array(sp['matrix'], dtype=np.float64)
         if not part.files.get('model.nud'):
             return
         try:
@@ -241,12 +245,21 @@ class PartModel:
                     b.vis = vis[m.name]
                 self.batches.append(b)
         self.textures = {}
+        if self.place is not None:                              # (1.10) its unrigged meshes where its code puts it
+            r, t = self.place[:3, :3], self.place[:3, 3]
+            for b in self.batches:
+                if b.bone < 0 and getattr(b, 'skin', None) is None:
+                    b.verts[:, 0:3] = (b.verts[:, 0:3].astype(np.float64) @ r.T + t).astype(np.float32)
+                    b.verts[:, 3:6] = (b.verts[:, 3:6].astype(np.float64) @ r.T).astype(np.float32)
 
     def bone_matrices(self, frame=0, loop=True):
         if not self.bones:
             return []
         f = motion_frame(frame, self.anim.frames, loop) if self.anim is not None else 0
-        return FM.bone_worlds(self.bones, self.anim, f)
+        w = FM.bone_worlds(self.bones, self.anim, f)
+        if self.place is not None:                              # (1.10) its stage's code's place
+            return [self.place @ m for m in w]
+        return w
 
     def skinned(self, b, mats, key=None):
         """(1.9) a rigged batch's (positions, normals) [n, 3] float32 with its bones' world matrices mats (the
@@ -283,7 +296,9 @@ class PartModel:
         lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
         for b in self.batches:
             p = b.verts[:, :3].astype(np.float64)
-            if b.bone >= 0 and b.bone < len(mats):
+            if getattr(b, 'skin', None) is not None and mats:          # (1.10) rigged: as drawn
+                p = self.skinned(b, mats)[0].astype(np.float64)
+            elif b.bone >= 0 and b.bone < len(mats):
                 p = p @ mats[b.bone][:3, :3].T + mats[b.bone][:3, 3]
             lo, hi = np.minimum(lo, p.min(0)), np.maximum(hi, p.max(0))
         return lo, hi

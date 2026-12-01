@@ -106,7 +106,7 @@ def main():
           'previewed at frame 100 (its field shown)',
           ([e.subname for e in doc.lvd.shapes if GM.hazard('shape', e) == GM.TRIGGER_AREA], KF.start(p.keys),
            k.preview_box.isVisibleTo(k)),
-          (['_tag_ARE0001_Area'], {'event': 'area', 'value': 1.0, 'preview': 100}, True))
+          (['_tag_ARE0001_Area'], {'event': 'area', 'value': 1.0, 'preview': 100, 'restart': False}, True))
     w.view.seek(50)
     SH.pump(50)
     f50 = EV.part_frame(doc, name, 50)

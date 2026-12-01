@@ -5,5 +5,7 @@ save / build through Sm4shCloneTool (1.4: on Sm4shCloneTool 2.5, whose stage mot
 springs, water and damage floors that work in game on the stage clones; 1.8: on Sm4shCloneTool 2.7, conveyors, wind,
 barrel cannons, damage shapes and breaking / falling platforms; 1.9: on Sm4shCloneTool 2.8, animations that play once or
 start on an event, material colour / visibility keys, the master executable / patch packs panel, rigged meshes skinned
-in the viewport)."""
-VERSION = "1.9.0"
+in the viewport; 1.10: on Sm4shCloneTool 2.9, Hyrule Castle 64's tornado on the stage clones, animations that restart
+or wait for an item, Smashville's guests where its code puts them, the Take parts preview, labels by kind, hide by
+group)."""
+VERSION = "1.10.0"

@@ -628,10 +628,19 @@ class Props(QScrollArea):
                          ('base', '(1.8) the attack\'s base knockback'), ('set', '(1.8) the attack\'s set knockback'),
                          ('effect', '(1.8) the attack\'s effect (0 normal, 5 flame ...)'),
                          ('trigger', '(1.8) at 0, the hazard it sets off: kind x 10000 + number (1 falling platform, 2 '
-                                     'breaking platform, 3 damage shapes taking hits); 0: it breaks')):
-            s = spin(tip=tip)
+                                     'breaking platform, 3 damage shapes taking hits); 0: it breaks'),
+                         ('value', '(1.10) the tornado path segment\'s own value (Hyrule Castle 64\'s segments: the '
+                                   'start\'s an angle, the end\'s a value)')) + tuple(
+                             (f, '(1.10) the tornado (Hyrule Castle 64\'s, its stdat\'s value): ' + t)
+                             for f, t in GM.TORNADO_FIELDS + GM.TORNADO_AREA):
+            if fld in self.gim_spins:                    # (1.10) a name the tornado shares (height, radius, speed):
+                s = self.gim_spins[fld]                      # one field, its tip both
+                s.setDecimals(4)
+                s.setToolTip(s.toolTip() + '; ' + tip)
+                continue
+            s = spin(tip=tip, dec=4 if fld in dict(GM.TORNADO_FIELDS) else 2)
             s.valueChanged.connect(lambda _v, fl=fld: self._gim_field(fl))
-            f.addRow({'topspeed': 'Top speed'}.get(fld, fld if len(fld) < 3 else fld.capitalize()), s)
+            f.addRow({'topspeed': 'Top speed'}.get(fld, fld if len(fld) < 3 else fld.capitalize().replace('_', ' ')), s)
             self.gim_spins[fld] = s
         self.gim_form = f
         v.addLayout(f)

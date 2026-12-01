@@ -6,6 +6,18 @@ stage select, and build a package to install. A fighter clone is a real new figh
 own character id, folder, parameters, names and portraits; a stage clone is a new stage kind with its own stage-select
 slot, folder, icons and names. Nothing of the game is replaced.
 
+**2.9.0: Hyrule Castle 64's tornado on the stage clones, animations that restart, the item area event.** A stage
+clone can have **Hyrule Castle 64's own tornado**: its manager and twister (the game's classes) made from general
+points the stage file holds (its values as Hyrule Castle 64's stage parameters give them, and its path: up to four
+segments), its models the three parts Sm4shEasyStageEditor 1.10 copies from Hyrule Castle 64 by their own names. It
+waits a random time, comes along one of its segments at random, catches fighters in its area, spins them round and up,
+lets them go with its launch, and leaves, as on Hyrule Castle 64 (the fighter's own tornado code treats the stage
+clones as Hyrule Castle 64); it is deleted with the stage. A part's animation can now **restart** each time its event
+comes again (a fighter touching the area again, a landing, the hazard, the other animation's end; a time: every that
+many seconds), and wait for **an item** touching an area. The Great Cave Offensive turned out to have no wind: its
+`_tag_AIR` rectangles are where fighters enter the stage from the air (the game's entry code, for every stage). See
+"Stage extras (2.9)". **Rebuild your project** to get it (patch file format 3, the Aroma plugin `v2.9.0`).
+
 **2.8.0: stage clones' animations play once or start on an event, and falling platforms fall as Mario Maker's donut
 blocks.** A part's animation (a `dyr_` folder's `.omo`, its `model.mta`) can now **play once** (it holds its last
 frame) or **wait for an event**: a time, a fighter touching an area, a fighter landing on a platform, a 2.7 hazard set
@@ -588,6 +600,31 @@ event, on the tool's stage clones (the trace: Sm4shEasyStageEditor's internals d
   falling platform: its delay counted only while stood on, its shake, pause and the donut's fall curve frame by frame,
   and (with the data's param folder) the values against `MarioMaker_f_stdat.bin`.
 
+## Stage extras (2.9)
+
+On the tool's stage clones (the trace: Sm4shEasyStageEditor's internals doc, "Ready-made hazards (1.10)"):
+
+| tag | in game | its values |
+|---|---|---|
+| `_tag_TWV0001`..`_TWV0010` points | Hyrule Castle 64's tornado: its params block (the stage's `+0x1144` on Hyrule Castle 64, `0x023E7DFC`) built from them, then its manager `0x023E9170` (path, models `dyr_twister_set` / `stc_twister_p_set` / `stc_twister_stone_set`, twister `0x023E8C94` with its event area 0x1F), run each frame (`0x023EA54C`) and deleted with the stage (`0x023E7FD8`) | x / y / z in order: Hyrule's 22 stdat words (wait min / max, active min / max, speed, still, hold, offset, spin, period, radius, height, 5 launch values, 5 model-animation frames), then the catch area's 3 points |
+| `_tag_TWA000k` / `_tag_TWB000k` points (k 1-4) | a segment of its path (it picks one at random each time it comes, goes back and forth along it) | the start's x, y and first value / the end's x, y and second value |
+| `_tag_ANM` point, z bit 1 | (2.8's animation) restarts from frame 0 each time its event comes again | z 2 + 1 once |
+| `_tag_ANM` point, x 6 | starts when an item touches area y (a contact of category 4) | |
+
+- **How**: 2.8 filled the stage gimmicks part's 8 KB to 0x1FB0 bytes, so the part grew to **12 KB** (`0x3000`) and
+  2.9's code starts at its `+0x2000`: every word of 2.6 - 2.8 stays where it was, the `kinds` part starts 0x1000
+  later (its words move: the word diff). 2.8's code reaches 2.9's through four words (the rectangle and point
+  dispatch's last `blr`, the tick's `bne` and its `bl t_anim`, now `bl t_anim2`). New hooks: StageBaseCafe's destructor
+  (`0x02D1A72C`: the tornado deleted before StageBase's own clean-up) and the fighter's tornado status's three reads of
+  the stage's kind (`0x02E5A044`, `0x02E5A6E0`, `0x02E5A86C`: the stage clones read as Hyrule Castle 64, kind 0x74; it
+  holds fighters the Hyrule way only there). The tornado's params block is the game's heap's (operator new), freed with
+  the stage; its state is in its first values point.
+- **Tests**: `tests/stage_extras_test.py` (run_all on build 3, and patchset_test on every relocated image): the part's
+  room, the hooks, the fighter's three reads (clone kinds -> 0x74, others unchanged), the tornado's setup (params as
+  Hyrule's stdat makes them, its manager, twister, event area 0x1F), its states over 1300 frames (wait, come, active,
+  leave, wait), its movement along the picked segment, a held fighter's place and the launch (its messages 0x35 /
+  0x37), the destructor, no path / vanilla kinds; restarts (an area touched again, every 0.5 s), the item area event.
+
 ## What a clone owns, and what it shares
 
 A fully independent clone owns: its fighter kind and character id; every database row (fighter / AI / amiibo /
@@ -953,6 +990,12 @@ which.
   the stand-in carried pre-patched).
 - 1.3's new parts not seen in a game: the announcer's results call, the bank aliases (the base's ids played from the
   clone's banks), Kirby copying a clone (hat / motions / voices), the own fanfare BGM, region-folder names.
+- 2.9's not seen in a game: the tornado as a whole (its manager and twister were run on the game's code in an
+  emulator, with the camera-range object, the sounds, the models' matrices and the random numbers stood in for): a
+  fighter caught (the event area 0x1F and the fighter's status 0x02E59F40 entering it: not run), spun and launched
+  (the launch's speed from the 0x37 values and the fighter's damage: read, not run), the models' animation frames, what
+  each of Hyrule's 22 values looks like in a match (they come from the user's Hyrule64_f_stdat.bin through the
+  editor); that an item's areas pair with the area event's water-off area (the item event); a restart seen in a match.
 - 2.8's not seen in a game: a part's animation held, started and stopped by the model calls (the frame and pose set
   by `0x031593FC` and the draw model's material calls ran as stand-ins: their paired-single maths isn't in unicorn), the
   material animation (model.mta) following the bones' clock and its loop length, a fighter touching an area (the

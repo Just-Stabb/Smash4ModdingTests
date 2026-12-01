@@ -1579,3 +1579,39 @@ docs/sm4sheasystageeditor.md "Motion, part 3 (1.9)" the whole trace.
 
 Not done: an animation started again by its event (each starts once a match), the area event for items, a donut's
 own return (Mario Maker's course object; 2.8 keeps the element's frames).
+
+
+## 2.9: Hyrule Castle 64's tornado, restarting animations, the item area event
+
+`sm4shclonetool/stage_extras_asm.py` (new, at `+0x2000` of stage_gimmicks' part) and 2.8's `stage_anim_asm.py` (four
+words); `stage_gimmicks.py`'s docstring has the research, docs/sm4sheasystageeditor.md "Ready-made hazards (1.10)" the
+whole trace.
+
+- **Hyrule Castle 64's tornado** (kind 0x74, class `0x023E7F20`): its own manager (`0x023E9170`, update `0x023EA54C`,
+  destructor `0x023E7FD8`) and twister (`0x023E8C94`, event area 0x1F `0x03136E3C`, messages `0x023EB05C`), made from
+  `_tag_TWV0001..0010` points (Hyrule's stdat values: the params block `0x023E7DFC` lays out, 0x140 bytes from operator
+  new) and `_tag_TWA / TWB000k` points (its path, up to 4 segments) at the setup (2.8's `an_point` -> `xr_point`), run by
+  the tick (`an_tk` -> `xr_tk` -> `t_tw`), deleted at StageBaseCafe's destructor (a new branch hook `0x02D1A72C` `mr r3,
+  r31`). The fighter's tornado status (`0x02E59F40`) holds the fighter the Hyrule way only on kind 0x74 (`0x02E5A054`,
+  `0x02E5A6EC`, `0x02E5A878`): three new branch hooks on the loads before them (`0x02E5A044`, `0x02E5A6E0`,
+  `0x02E5A86C`) read the tool's stage kinds as 0x74. Every call below `0x03000000` goes through ctr.
+- **Animations** (`t_anim2`, 2.8's `t_anim` with two additions, reached by `an_tk`'s `bl`): z bit 1 restarts (each time
+  the event comes again: its condition turning true again, a hazard's trigger, every y seconds); x 6 an item touches
+  area y (`0x03128B84`: a contact whose id is of category 4). `t_stp` keeps a platform point's landing flag a frame.
+- **The Great Cave Offensive's wind**: none (its class makes no area and its update runs no push; its `_tag_AIR`
+  rectangles are the generic entry code's air-entry areas, `0x02DB0C6C` / `0x02DB11EC`): nothing to make; 2.7's wind
+  (the generic push) stays the one wind.
+- **The part's room**: the stage gimmicks part is 12 KB (`0x3000`, 2.8: `0x2000`, full to `0x1FB0`); 2.9's code
+  (`0x6D0` bytes) at `+0x2000`, so no word of 2.6 - 2.8 moved but the four that reach 2.9's (the rectangle / point
+  dispatch's `blr`, `an_tk`'s `bne` and `bl`); the zero words between are not written. The `kinds` part starts 0x1000
+  later (its words move). Why it grew: no free room elsewhere in the tool's area (as 2.7 found), and a part at the top
+  of area 1 would make the patched file and the Aroma cave 2 MB.
+- **Tests**: `tests/stage_extras_test.py PATCHED.rpx` (run_all on build 3; patchset_test on every relocated image):
+  21 checks; the machine is stage_anim_test's with operator delete's frees, the memset / clear helpers, the OS mutex's thunks, the camera-range
+  object, the sounds, the message delegate's registration, the models' world matrices and the game's random numbers
+  stood in for.
+- The Aroma plugin is unchanged but for its version (`v2.9.0`), the patch file format still 3.
+
+Not done: other stages' hazards (traced to their classes only: the editor's internals doc has the table), a
+tornado's place drawn from Hyrule's own segments (the editor gives one segment at the view's middle; Hyrule's own
+segments are its stage's places), more than one tornado a stage (Hyrule's manager is one a stage).

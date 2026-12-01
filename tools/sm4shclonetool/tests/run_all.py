@@ -21,6 +21,7 @@ sequence), in WORK/masterscan and WORK/merge.
 (2.5) stage_motion_test.py on build 3 (its stage clone): bound collision following its bone, in unicorn.
 (2.6) stage_gimmicks_test.py on build 3: the stage file's damage floors, ladders, springs and water, in unicorn.
 (2.7) stage_hazards_test.py on build 3: conveyors, wind, barrel cannons, damage shapes, breaking / falling platforms.
+(2.9) stage_extras_test.py on build 3: Hyrule Castle 64's tornado, restarting animations, the item area event.
 (2.8) stage_anim_test.py on build 3: stage animations that play once or start on an event (a time, an area, a platform,
 a hazard, another animation's end).
 """
@@ -456,6 +457,15 @@ def extras_checks(work, out, pkg, data, reg, e3, standin, fx):
           'event: a time, a fighter touching an area or landing on a platform, a 1.8 hazard, another animation\'s end; '
           'vanilla stages untouched: emulated): %d ok, 0 failed (exit %d)'
           % (text.count('\nok ') + text.startswith('ok '), rc),
+          ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
+    # (2.9) Hyrule Castle 64's tornado (its own classes), restarting animations, the item area event
+    o = os.path.join(work, 'stage_extras_test.txt')
+    rc = run([sys.executable, os.path.join(HERE, 'stage_extras_test.py'), e3], o)
+    text = open(o).read()
+    check('stage_extras_test (Hyrule Castle 64\'s tornado made by its own manager and twister on the stage clone, its '
+          'states, path, hold and launch, deleted with the stage; the fighter\'s tornado status reading the clones as '
+          'Hyrule Castle 64; animations restarting on their event; the item area event; vanilla stages untouched: '
+          'emulated): %d ok, 0 failed (exit %d)' % (text.count('\nok ') + text.startswith('ok '), rc),
           ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
     fs = {f['name']: f for f in reg['fighters']}
     # the announcer call

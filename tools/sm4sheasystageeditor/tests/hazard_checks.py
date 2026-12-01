@@ -16,6 +16,8 @@ falling platforms: hazard18_checks, and in game in hazard_game_checks): ladders,
   draws them.
 """
 import os
+
+TORNADO_TAGS = ('_tag_TWV', '_tag_TWA', '_tag_TWB')   # (1.10) made by Hyrule's classes: checked in W
 import shutil
 import sys
 
@@ -153,7 +155,8 @@ def hazard_game_checks(check, doc, rpx, folder):
         if k == 'shape':
             return m.elem(e.subname, e.shape.type, e.shape.v)
         return m.elem(e.subname, e.type, (e.x, e.y, e.z))
-    new = tuple(GM.SETTINGS) + ('hazard settings', GM.TRIGGER_AREA, GM.TRIGGER_PLATFORM, GM.ANIM_SETTINGS)
+    new = tuple(GM.SETTINGS) + ('hazard settings', GM.TRIGGER_AREA, GM.TRIGGER_PLATFORM, GM.ANIM_SETTINGS, GM.TORNADO,
+                                GM.TORNADO_PATH)
     old = [e for e in lv.shapes if GM.hazard('shape', e) not in new]     # (1.8's: R, 1.9's: S below, their machines)
     oldp = [e for e in lv.points if GM.hazard('gpt', e) not in new]
     st = m.stage(kinds[0], [m.doc([elem(e, 'shape') for e in old], [elem(e, 'gpt') for e in oldp])])
@@ -317,7 +320,8 @@ def hazard18_game_checks(check, rpx, folder):
     m = HT.M(rpx)
     m.manager()
     shapes = [m.elem(e.subname, e.shape.type, e.shape.v) for e in lv.shapes]
-    points = [m.elem(e.subname, e.type, (e.x, e.y, e.z)) for e in lv.points]
+    points = [m.elem(e.subname, e.type, (e.x, e.y, e.z)) for e in lv.points
+              if not e.subname.startswith(TORNADO_TAGS)]   # (1.10) the tornado: v110_checks' machine
     st = m.lvd_stage(kinds[0], shapes, points)
     m.setup(st)
     hz = {GM.hazard('shape', e): e for e in lv.shapes if GM.hazard('shape', e)}

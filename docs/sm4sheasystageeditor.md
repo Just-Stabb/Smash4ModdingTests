@@ -1043,3 +1043,162 @@ scene tree's visible parts), "stage code only" in the scene tree with the reason
 runs the generic stage, which draws every model folder: they would stand there in game; delete or key them). The
 stages at hand (Battlefield, Kongo Jungle 64, Yoshi's Island, Gaur Plain) have no such part; the test (V) builds one as
 Smashville's are. Not checked on Smashville's own files (not in the test data).
+
+(1.10) Smashville's guests are now drawn where its code puts them: "Smashville's guests (1.10)" below.
+
+## Ready-made hazards (1.10, on Sm4shCloneTool 2.9)
+
+Hazards taken from other stages with what makes them work (the roadmap's "ready-made hazards"): Hyrule Castle 64's
+tornado (shipped), the Great Cave Offensive's wind (there is none: proven below), the other candidates (the table).
+Every mechanic read in the game's code (v288) and run on it in unicorn (Sm4shCloneTool's `tests/stage_extras_test.py`).
+
+### Hyrule Castle 64's tornado (the trace)
+
+- **The stage**: kind 0x74 (`Hyrule64_f`), class `0x023E7F20` (0x11F0 bytes; vtable `0x100581E8`: setup `+0x1C`
+  `0x023E812C`, update `+0x2C` `0x023EAAD8`, `+0x74` `0x023E95C0` its objects, destructor `+0xC` `0x023E80B8`). Its
+  survey row ("area 1, gimmick 1") was in fact Kongo Jungle 64's barrel's area (attributed to the nearest constructor):
+  the tornado makes no GconArea.
+- **Its values**: stage `+0x1144`, a 0xA4-byte block (`0x023E7DFC`) read from `<folder>/param/<name>_stdat.bin` (the
+  name made with "%s/param/%s_stdat.bin", `0x100CEC30`, by `0x02A84048` at the setup `0x023EBCF8`) by its deserializer
+  `0x023E7DA4`: a list of 6-value segments at `+0x00` (count `+0x08`, data `+0x0C`; element format `0x10057FE0`), a
+  list of 2-value points at `+0x14` (count `+0x1C`, data `+0x20`; `0x10057FE3`), 22 words at `+0x28` (`0x10057FE8`).
+  In the file: a type byte per value (7 a float, 0x20 a list and its count), after an 8-byte head (as every stdat).
+- **The manager** (`0x023E9170(0, stage, params, [stage +0xFF0])`, 0x64 bytes, at stage `+0x1140`): `+0` its state,
+  `+4` / `+8` its time, `+0x10` the params, `+0x14` / `+0x18` its sound, `+0x2C` / `+0x30` its segments (up to 4, 0x38
+  bytes: x0 y0 x1 y1, `+0x10` speed (params `+0x38`), `+0x14` still (`+0x3C`), `+0x18` the first value x 0x1006818C,
+  `+0x1C` the second, `+0x20` its length / speed, `+0x24` held, `+0x28` / `+0x2C` its own state and clock, `+0x30`
+  its current point), `+0x38` its models (0x023E8180: `dyr_twister_set`, `stc_twister_p_set`, `stc_twister_stone_set`,
+  names at `0x102FB028`; hidden and stopped until it comes), `+0x3C` its twister, `+0x40` a camera range
+  (`0x02AB867C`).
+- **Each frame** (`0x023EA54C`, from the stage's update after the generic one): every segment runs its own clock
+  (`0x023E9614`: to its end in its length / speed frames, still `still` frames, back, still...) unless held; state 0
+  waits a random time in [wait_min, wait_max] (`0x02AB9A60`), then, when no Final Smash plays (`0x023E9A64`: fighter
+  manager `+0x78` -1, no fighter in statuses 0x67 / 0x6C), picks a segment at random (`0x02AB9AA8`) and shows its
+  models there (state 1, their animation to `appear_end`); state 2 (`0x023EA4BC`: the twister on at the segment's
+  point) for a random time in [active_min, active_max], the segment held its first and last `still` frames, the models
+  looping between `loop_start` and `loop_end`, the twister following the point (`0x023EA210`); state 3 the models
+  leaving (to `leave_end`, `0x023EA540`), the twister off (`0x023E90A4`), then state 0.
+- **The twister** (`0x023E8C94`, 0x84 bytes): a GimmickControllerBase (kind 0xA, flags 0x80, vtable `0x10058598`), its
+  area an **event area of kind 0x1F** (`0x03136E3C`: group 0x15, the event data `+0x1B0`; the catch area its three
+  points round its place, moved with it each frame), its messages (`0x023EB05C`, registered with `0x02A88654`): **0x35**
+  (the held fighter asks, each frame): added to its list (`0x023EAED8`, its time `hold`) and answered its place: x the
+  tornado's + sin(2 pi t / `period`) x `radius`, y the tornado's + `offset_y` + `height` x min(t / `hold`, 1), its
+  speed (the tornado's), a spin angle (`spin` x t); **0x37** (its launch): 0.0, 1.0, then the five launch words (params
+  `+0x58..+0x68`); **0x38** (it left): off its list. It sends **0x36** (let go) after `hold` frames and to everyone when
+  it leaves (`0x023E90A4`, then `0x03133DFC`). No damage is in its code.
+- **The fighter's side** (generic code, every fighter): its tornado status `0x02E59F40` sends 0x35 each frame and puts
+  itself at the answer, on 0x36 asks 0x37 and is thrown up at a speed made from the first two launch values and its
+  damage (`0x04ADE848`) for a time from the next two (`0x02C5474C`, a work value), then status 0x2E. **It does the
+  Hyrule way only when the stage's kind is 0x74** (`0x02E5A054`, `0x02E5A6EC`: 0x2E there, 0xD3 elsewhere, `0x02E5A878`);
+  the only event-0x1F area of the game is this twister's (`0x03136E3C` has no other caller).
+- **On a stage clone (2.9)**: `_tag_TWV0001..0010` points (the 22 words, then the catch area's 6 values) and
+  `_tag_TWA / TWB000k` (a segment's start / end, x, y and its value): the params block built as `0x023E7DFC` lays it out
+  (operator new), Hyrule's manager made with it at the setup's end, run each frame, deleted at StageBaseCafe's
+  destructor (`0x02D1A72C`); the fighter's three reads of the stage's kind give 0x74 on the stage clones.
+- **The editor**: Stage > Add gimmick > Hazards > **Tornado (from Hyrule Castle 64)** copies its three parts by their
+  own names (`gimmicks.TORNADO_PARTS`: the manager finds them so; one tornado a stage), reads the values from the same
+  folder's `param/Hyrule64_f_stdat.bin` (`gimmicks.hyrule_tornado`, the deserializer's layout) and makes one segment
+  across the view's middle (Hyrule's own first segment's two values); **Tornado path segment** adds more (up to 4).
+  The path points are drawn (an arrow start -> end, the catch triangle at the start), their Properties show the
+  tornado's 28 values (`TORNADO_FIELDS`, `TORNADO_AREA`); the values points aren't drawn. Checks: no path, a lone end,
+  missing parts, a time's most below its least, speed 0, an info line.
+
+### The Great Cave Offensive's wind: there is none
+
+- Its class (kind 0xA, `0x02CA3850`, vtable `0x10110CDC`: setup `0x02CA3C90`, update `0x02CA4948`) makes no area (the
+  survey's "no area" holds), and its update calls the generic update and three objects of its own: `+0x13E4`
+  (`0x023FBF90`: its trucks, two gimmicks `0x023F97DC` with their attack), `+0x13E8` (`0x023FBA24`: a scheduler that
+  picks among its events: treasure chests, barrel cannons, `0x023F8C0C`) and `+0x13F4` (`0x023F6ACC`: sounds). None
+  pushes a fighter (no KineticModule call, no area of the third kind).
+- Its four `_tag_AIR000n_00_WindNN` rectangles (`GeneralRect__tag_AIR0001_00_Win`...) are read by tag id `0x014C8001`
+  + n, which the game loads in two places only, `0x02DB0D10` (in `0x02DB0C6C`) and `0x02DB131C` (in `0x02DB11EC`, from
+  the entry code `0x02D98944`): the generic **entry** selection, a random point in the area (`0x02DB017C`, the
+  xorshift at `0x105759C0`) for a fighter whose entry is in the air (its fighter table's `+0xC`), "GND" `0x07710001` +
+  n the ground ones. So "Wind" is the areas' name, not what they do; 1.8's wind (the generic push) needs no other.
+
+### Other stages' hazards (what was looked at)
+
+| hazard | stage | what drives it (traced) | shipped | why not |
+|---|---|---|---|---|
+| tornado | Hyrule Castle 64 | its manager / twister classes, the fighter's tornado status | **yes (1.10)** | |
+| wind | the Great Cave Offensive | none: its `_tag_AIR` areas are air entries | (nothing to make) | proven above |
+| barrel cannon | Kongo Jungle 64 | its class | yes (1.8) | |
+| moving platforms | Mushroom Kingdom U, many | the part's animation + bound collision | yes (1.4: Take parts) | |
+| Kamek / the stage's changes | Mushroom Kingdom U | its class swaps whole stage layouts (survey: `MarioU`, model 1; its sets are the stage) | no | the whole stage is the hazard: not a part to place |
+| fire hydrant | PAC-LAND | its class (spring 1, linkmove 8, newground 6: its scrolling stage) | no | tied to PAC-LAND's scrolling and its grounds made at run time; its spring is GconEventSpring, which 1.7 already gives |
+| bombs | Wrecking Crew | its class (attack 2, link 1, linkonoff 1: floors broken by its bombs) | no | its bombs break its own floors (their links by name) and chain: a class of its own to port, as the tornado's; next candidate |
+| lava waves | Norfair | its class (gimmick 6, attack 2, link 2: the waves, the capsule) | no | the waves are its stage's own state machine with its models and warnings; a large class; later |
+| cannon / claw | Halberd | its class (gimmick 2, linkmove 6, linkonoff 20: the flight sequence) | no | bound to the ship's flight sequence (its whole stage); not self-contained |
+| Ridley | Pyrosphere | its class (an enemy with its own AI and fighter-like states) | no | too big (an enemy) |
+| day / night | Gaur Plain | its lighting and models by time | no | the editor's game view already plays a stage's light sets; making it a part needs its lighting, not a hazard |
+
+The order to take the next ones: Wrecking Crew's bombs, Norfair's lava waves (each its own class, as the tornado was).
+
+### Animations that restart; the item event (2.9)
+
+- **Restarts** (the Timeline's Starts row, a check box): the `_tag_ANM` point's z bit 1 (z = 2 + once). In game
+  (`t_anim2`): started again from frame 0 when its event comes again: the condition turning true again (a fighter /
+  an item in the area, on the platform, the other animation ended, the hazard's state), a hazard's trigger, or every y
+  seconds for a time (from its last start); while the condition holds it plays on. The editor's preview restarts a
+  time event every y seconds (`events.part_frame`); the others are something it can't see (their first time).
+- **An item touches area n** (event 6): the area's contacts (`0x03128B08`, `0x03128B84`: a contact entry's `+4` the
+  other object's id) with an id of category 4 (items: `id >> 28`, docs/native-notes.md). The checks name a missing area.
+
+### Smashville's guests (1.10)
+
+- **Where**: Smashville (kind 0x26, class `0x025CC17C`) reads `param/XVillage_stdat.bin` with `0x025CBF60` (words at
+  `+0`, lists at `+0x48` / `+0x5C` / `+0x70`, words at `+0x84`, a list at `+0xA0`, words at `+0xB4`): `+0x48` 39 guests
+  (0x24 bytes: an index, the folder's name, `+0x18` its motion rate (written to model `+0xF8`, `0x025D0C9C`), `+0x1C` a
+  height offset, `+0x20` a third value), `+0x5C` which of the 12 motions each may play, `+0x70` 25 sets of 8 (-1 none:
+  a match shows one set; Brewster with his café, `stc_Hatonosu_set`, is one of them), `+0xA0` the 8 places (x, y, z:
+  behind the stage, z -42 to -74), then two values. A guest (`0x025CFFF4(guest, slot, index)`) stands at its place
+  with y + its offset, turned about y by `0x025CFD0C` (0 at rest; toward `0x104FA998` when it looks), its animation
+  `stage/melee/XVillage/animation/dys_common_set` + the motion's suffix (`0x025CFDF4`, `%s%s` at `0x025CFE68`; loaded by
+  `0x025CFEE0`, played with `0x0330A314`; Brewster's own folder is kept: `0x025CFF28` compares the name).
+- **The editor** (`placement.village`, `guest_poses`, `apply`): the first set's guests drawn at their places (a place
+  matrix on their bones: `render.PartModel.place`; still meshes moved by it), posed with their first allowed motion's
+  `.omo` (`Part.stage_pose`, `Part.animation()`); the other guests hidden by default ("stage code only": not in that
+  match). The set shown isn't chosen in the window yet (`placement.VILLAGE_SET`).
+- **The layer / draw range**: the guests' model.xmb have draw range 0 (the stage) and light set 1: they are stage parts
+  the game draws as any other, behind the fighters by their z (-42 to -74), not a background layer; the 1.9 report
+  (stacked on the fighters' layer at the origin) was their rest pose at the skeleton's place, now replaced by their
+  places.
+- **Smashville's other parts**: the balloons (`dyr_BalloonA..C_set`) are hidden and stopped at the start and placed by
+  its code when they fly (`0x025CDDB4`: an identity matrix, `+0x118 |= 0x80020000`, visibility off; their own
+  animation is their bobbing); the skies, the taxis (day / night), the window, stage and platform lights are shown by
+  the clock in five periods (the lists at `0x102FC598`..`0x102FC5EC`, `light_set_param_01`..`05`); the UFO and Mr.
+  Resetti (`dyr_UFO_set`, `dyr_perio_set`, `0x102FC6DC` / `0x102FC6E8`) are event objects. Each has its own animation
+  folder, which the editor plays: none stands at the origin (checked by `tests/smashville_checks.py`). The editor shows
+  them all at once (the clock's periods and the events are its code's).
+- **Tests**: `tests/smashville_checks.py` (X; run with `python -I` on the user's own XVillage folder,
+  `$SM4SHEASYSTAGEEDITOR_SMASHVILLE`), and the game view draws the guests (Q, `render_gl_test.py`'s Smashville picture).
+
+### The Take parts preview, labels, hide by group (1.10)
+
+- **Preview** (`gui/preview.py`): a part's name clicked in Take parts from another stage draws it alone (`mini_doc`)
+  with the viewport's renderer (gl.Renderer or glgame.GameRenderer, as the window's view) offscreen on a worker thread
+  with its own OpenGL context (moderngl's standalone; the list stays usable), at its place / pose in game (its files',
+  or its stage's code's: Smashville's guests), framed to fit (`framing`, `fit`: the part's drawn bounds and the
+  picture's aspect), turned with a drag, zoomed with the wheel; Play plays its animation (15 pictures a second), its
+  bound collision drawn over it where the game puts it (`scene.game_points`). The last 6 parts' models stay uploaded
+  (`CACHE`). The dialog puts it beside the lists with a splitter.
+- **Labels**: View > Show > Labels (Ctrl+L) and, under it, by kind: camera and blast zone, item spawners, collision
+  and ledges, gimmicks and hazards (settings `show.labels_*`, saved); the selected and the hovered object keep theirs
+  (`Viewport.hover`, the object under the mouse).
+- **Hide by group** (`groups.py`, View > Hide by group): spawns, respawns, item spawners, Final Smash points, other
+  general points, camera box, blast zone, collision floors / walls / ceilings / drop-through, ledges, gimmicks, each
+  hazard kind the stage has, models by layer (draw range) and by prefix (`stc_` / `dyr_` / `dys_`); Show all. Hidden
+  groups aren't drawn or picked (both views: the overlay and `Viewport.hit`, and `visible_parts` for the models); kept
+  in the scene tree's data (`hidden_groups`, saved with the project); the stage's files never change.
+- **Tests**: `tests/v110_gui_test.py` (Y, in the window), `tests/v110_checks.py` (W: the tornado, restarts, the item
+  event on Battlefield's folder with a test Hyrule Castle 64 folder; in game on the project's build).
+
+### Not confirmed in game
+
+The tornado on a stage clone was run on the game's code in an emulator (its manager's states and path, its twister's
+area and messages, the destructor, the fighter's three reads), with the camera range, sounds, the models' matrices and
+random numbers stood in for; not seen in a match: a fighter caught, spun and launched; its models' look (their
+animation frames are Hyrule's values); Hyrule's 22 values in a match (they come from the user's own
+`Hyrule64_f_stdat.bin`: the test's file is made in its format, not the game's). Restarts and the item event: run in an
+emulator, not seen; an item's areas pairing with the area event's water-off area isn't confirmed. Smashville's guests:
+their places and poses are its code's and its file's, not set beside the game's own picture.

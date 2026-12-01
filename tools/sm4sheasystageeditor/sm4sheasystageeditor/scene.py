@@ -71,7 +71,7 @@ def key(nid):
 
 def empty():
     return {'version': VERSION, 'parent': {}, 'bone': {}, 'groups': {}, 'labels': {}, 'hidden': [], 'locked': [],
-            'order': []}
+            'order': [], 'hidden_groups': []}           # (1.10) View > Hide by group (groups.py)
 
 
 # ---------------------------------------------------------------- ids <-> the editor's selections

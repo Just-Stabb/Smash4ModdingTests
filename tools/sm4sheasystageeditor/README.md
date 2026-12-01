@@ -15,9 +15,29 @@ More pictures in `screenshots/`: the side view with collision, a model imported 
 another stage, the checks, high contrast and large text, the dialogs, the Settings tab, the scene tree, the grid, a
 bound moving platform following its bone (1.4), the keys of an animated part in the Timeline tab (1.5), the gimmicks
 (1.6), the hazards and the Damage floors dialog (1.7), (1.9) a part waiting for a trigger area, material keys, the Master &
-packs tab and a skinned rigged part (1.9: `35_skinned_rigged_part.png`, frame 0 and a later one side by side).
+packs tab and a skinned rigged part (1.9: `35_skinned_rigged_part.png`, frame 0 and a later one side by side), (1.10)
+the Take parts preview, the tornado's path and labels off with groups hidden (`36`-`38`).
 
-**1.9.0** (this release, on **Sm4shCloneTool 2.8**): **animations that play once or start on an event, material
+**1.10.0** (this release, on **Sm4shCloneTool 2.9**): **ready-made hazards from other stages, animations that
+restart, Smashville's guests where the game puts them, a preview in Take parts, labels and groups you can hide.**
+Stage > Add gimmick > Hazards > **Tornado (from Hyrule Castle 64)** copies Hyrule Castle 64's tornado (its three model
+parts by their own names) and its values from that stage's own parameters, with a **path** across the view (Tornado
+path segment adds more, up to 4): on a stage clone Sm4shCloneTool 2.9 makes it with Hyrule Castle 64's own code. It
+waits, comes along one of its segments, catches fighters, spins them up and launches them, then leaves; its timing,
+speed, catch area and launch are in the path points' Properties. The Timeline's Starts row has **Restarts** (the
+animation starts again each time its event comes again; a time: every that many seconds) and **When an item touches
+area n**. The Great Cave Offensive turned out to have **no wind** (its "Wind" areas are where fighters enter from the
+air): the 1.8 wind stays the one. **Smashville's guests** are drawn at their places behind the stage, posed with their
+shared animations (one set of the stage's 25; the others hidden): see "Ready-made hazards (1.10)". **Take parts from
+another stage**: click a part's name to see it in a preview beside the list (the viewport's renderer, game or simple
+view, at its place in game; drag to turn it, Play, its bound collision). **View > Show > Labels** (Ctrl+L) and the
+labels of each kind; **View > Hide by group** switches whole groups off (spawns, respawns, item spawners, points,
+boxes, each collision kind, ledges, each hazard kind, models by layer or prefix; Show all), kept with the project and
+never written to the stage. Build your project again (with the new `.wps` on Aroma). Not seen in a match yet.
+
+![Take parts from another stage: a part's preview](screenshots/36_take_parts_preview.png)
+
+**1.9.0** (on **Sm4shCloneTool 2.8**): **animations that play once or start on an event, material
 colour / visibility keys, the Master & packs tab, rigged meshes skinned.** In the Timeline tab a keyed part now
 **Plays: Once** (it holds its last frame) and **Starts**: at the match's start, after a time, when a fighter touches a
 **trigger area** or lands on a **trigger platform** (Stage > Add gimmick > Animation triggers), when a 1.8 hazard is
@@ -522,6 +542,65 @@ executable and patch pack panel (its README, "Master executable and patch packs 
   **Merge** (the package and the executable outputs made again with every clone; all or nothing), "Higher pack wins on
   an edit clash". The project is opened again after it.
 
+## Ready-made hazards (1.10)
+
+![The tornado's path: its start selected, its values in Properties](screenshots/37_tornado.png)
+
+On a **stage clone** built with **Sm4shCloneTool 2.9**:
+
+| what | how to add it | its values (Properties of a path point) | what the game gets |
+|---|---|---|---|
+| **Tornado** (Hyrule Castle 64's) | Stage > Add gimmick > Hazards > Tornado (from Hyrule Castle 64): its parts `dyr_twister_set`, `stc_twister_p_set`, `stc_twister_stone_set` copied (one tornado a stage), its values read from Hyrule Castle 64's `param/Hyrule64_f_stdat.bin`, a path segment across the view's middle | wait (least / most frames before it comes), active (least / most it stays), speed, still (frames it stands at its ends), hold (frames it holds a fighter), offset y, spin, period, radius, height (the circle a held fighter goes round and up), five launch values, its models' animation frames; its catch area's 3 points; a segment's own value | Hyrule Castle 64's own tornado (its classes): after a random wait it comes along a segment picked at random, goes back and forth on it, catches fighters in its area, spins them round and up, lets them go with its launch, then leaves; the fighters' own tornado code as on Hyrule Castle 64 |
+| **Tornado path segment** | Stage > Add gimmick > Hazards > Tornado path segment (up to 4) | its start and end (drag them), its value | one more segment it may pick |
+
+- In the collision file: points `_tag_TWV0001`..`_TWV0010` (the values, not drawn) and `_tag_TWA000k` /
+  `_tag_TWB000k` (a segment's start and end). Drawn: an arrow from start to end and its catch triangle at the start.
+- **The values are Hyrule Castle 64's own**, read from your game's file when you add it (the editor refuses without
+  it). Its own path segments are its stage's places: the editor gives one segment at the view's middle instead.
+- **The checks** (F7): no path, a segment's lone end, missing parts, a time's most below its least, a speed of 0.
+- **The Great Cave Offensive's wind**: there is none in its code. Its four `_tag_AIR` rectangles ("Wind01".."Wind04")
+  are where fighters whose entry is in the air come in (the game's entry code reads them on every stage); the 1.8 wind
+  (Stage > Add gimmick > Hazards > Wind) is the game's only area push.
+- **Other stages' hazards** (Wrecking Crew's bombs, Norfair's lava waves, Halberd's cannon, Pyrosphere's Ridley, ...):
+  each is its stage's own class; the internals doc's "Other stages' hazards" has what was looked at and why they
+  aren't in this release.
+
+### Animations: restarts and the item event (1.10)
+
+In the Timeline tab's **Starts** row: **Restarts** (shown for every event but the match's start): the animation starts
+again from frame 0 each time its event comes again (a fighter touches the area again after leaving it, lands again,
+the hazard is set off again, the other animation ends again; a time: every that many seconds). **When an item touches
+area n**: as the area event, for items. Written in the part's `_tag_ANM` point (z + 2; x 6). The preview restarts a
+time event; the others it shows their first time.
+
+### Smashville's guests (1.10)
+
+Opening Smashville (stage/melee/XVillage), its guests stand where its code puts them: the 8 places of its stage
+parameters (`param/XVillage_stdat.bin`, behind the stage), posed with their first motion of the shared
+`animation/dys_common_set` (their own when they have one), one set of the stage's 25 (the first: a match shows one);
+the guests of the other sets are hidden ("stage code only"). They are stage parts on the stage's layer (draw range 0),
+behind the fighters by their depth. Its balloons (hidden until they fly), taxis and lights (by the clock), UFO and Mr.
+Resetti (events) have their own animations and are drawn where those put them.
+
+## The Take parts preview, labels and groups (1.10)
+
+![Labels off and groups hidden](screenshots/38_labels_off_groups_hidden.png)
+
+- **Take parts from another stage**: click a part's name (its check box still ticks it): it is drawn beside the lists
+  as the viewport draws it (the game view or the simple view, as the window shows the stage), at its place and pose in
+  game, framed to fit. Drag to turn it, the wheel zooms; **Play** plays its animation; **Collision** draws the
+  collision bound to it (a moving platform's). It loads on its own (the list stays usable); the last parts shown are
+  kept. The splitter between the lists and the preview can be dragged.
+- **Labels**: View > Show > Labels (Ctrl+L) turns the names in the viewport off; under it, each kind (camera and blast
+  zone, item spawners, collision and ledges, gimmicks and hazards). The selected object, and the one under the mouse,
+  keep their label. Saved in the settings (the Settings tab has them).
+- **Hide by group**: View > Hide by group ticks whole groups off: spawns, respawns, item spawners, Final Smash points,
+  other general points, the camera box, the blast zone, collision floors / walls / ceilings / drop-through, ledges,
+  gimmicks, each hazard kind the stage has, models by layer (the stage, near, far backgrounds...) and by prefix
+  (`stc_`, `dyr_`, `dys_`). A hidden group isn't drawn (both views) and can't be picked; **Show all** brings them back.
+  It is kept with the stage's scene tree in the project and never changes the stage's files or the build. The scene
+  tree's own check boxes work alongside it.
+
 ## The grid
 
 ![The grid in the side view: 5 units, a major line every 4 cells](screenshots/24_grid_side_view.png)
@@ -826,6 +905,7 @@ the folder). Tick other collisions of that stage to copy them too.
 | P / Shift+P / F7 | add a spawn / respawn / check the stage |
 | Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+H / F1 | text size / high contrast / the shortcuts |
 | Ctrl+, | the Settings tab |
+| Ctrl+L | (1.10) the viewport's labels on or off (View > Show has each kind; View > Hide by group the groups) |
 
 ## Command line
 
@@ -893,6 +973,14 @@ Not confirmed:
   animated part of the game is, so it doesn't matter for them); that the loop's length (frame count - 1, read in the
   game's code and seen in its files) shows as such in a match.
 - Hazards and gimmicks of a copied stage part (anything its stage's code does) don't come with it.
+- **Ready-made hazards (1.10)**: Sm4shCloneTool 2.9's tornado (Hyrule Castle 64's own manager and twister) was run on
+  the game's code in an emulator (its states over a whole cycle, its path, a held fighter's place, its launch values,
+  its deletion with the stage, the fighter's code reading a stage clone as Hyrule Castle 64), with its camera range,
+  sounds, models' matrices and random numbers stood in for. Not seen in a match: a fighter caught, spun and launched;
+  how its models look; Hyrule Castle 64's values as you read them (the tests use a file made in its format). Restarts
+  and the item event: emulated, not seen; whether items' areas meet the area event's area is not confirmed.
+- **Smashville's guests (1.10)**: their places, poses and set are its code's and its file's (read, not run); not set
+  beside the game's own picture.
 - **Animations on events (1.9)**: Sm4shCloneTool 2.8's once / waiting / started parts were run on the game's own code in
   an emulator (its model calls, the model's own update stopping a once animation at its end, the area's contact readers,
   the platform's landing callback, the hazards' states, the build's stage clone as the editor wrote it), with the
@@ -971,10 +1059,11 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
 - **Gimmicks, part 3 (done in 1.8)**: breaking / falling platforms and damage shapes that take hits (Sm4shCloneTool
   2.7's per-frame part), damage shapes that hurt, conveyors and wind (the game's own area push, traced), Kongo Jungle
   64's barrel cannon (its own class).
-- **Gimmicks, part 4**: a barrel's path drawn in the editor (now: its part's keys), the Great Cave Offensive's radial
-  wind and Hyrule Castle 64's tornado (the third area kind 3, the game's radial pull), enemies.
+- **Gimmicks, part 4**: a barrel's path drawn in the editor (now: its part's keys), enemies ((1.10) Hyrule Castle 64's
+  tornado is done, with its own classes; the Great Cave Offensive has no wind).
 - **The game view (done in 1.7)**: stages lit, fogged and shaded as the game's shaders do; the always-on effects.
-- **Ready-made hazards** taken from other stages (with what makes them work).
+- **Ready-made hazards, part 1 (done in 1.10)**: Hyrule Castle 64's tornado (its own classes), the Great Cave
+  Offensive's wind (none: proven); next: Wrecking Crew's bombs, Norfair's lava waves (each its own class).
 - **Codable hazards**: your own stage logic.
 
 ## Limits and known issues
@@ -984,7 +1073,8 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
   large rigged part playing costs a moment a frame.
 - The simple view's lighting uses the stage's light sets but not the game's shaders (the game view does: "The game
   view").
-- (1.9) A part placed only by its stage's own code (Smashville's guests) is hidden, not drawn where the game shows it:
-  where and when the stage shows it isn't in its files (its code, not traced to the spots).
+- (1.10) Smashville's guests: one set of its 25 is shown (the first); the window can't choose another yet. Its
+  clock's parts (skies, taxis, lights) are all drawn at once.
+- (1.10) One tornado a stage (Hyrule Castle 64's manager is the stage's); its parts keep their own names.
 - An FBX file older than FBX 7 is refused: export as FBX 7.4 or 7.5.
 - The collision from a model joins the shapes it cuts as they are: overlapping objects give overlapping outlines.

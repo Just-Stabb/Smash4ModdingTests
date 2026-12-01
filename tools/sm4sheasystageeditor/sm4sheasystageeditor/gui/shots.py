@@ -125,6 +125,9 @@ def run(w, a):
             if it.data(Qt.UserRole) in ('dyr_MovePlate_01', 'stc_Plant_set', 'dyr_Barrel_set'):
                 it.setCheckState(Qt.Checked)
                 want.append(it.data(Qt.UserRole))
+        for i in range(dlg.parts.count()):                   # (1.10) a part clicked: its preview
+            if dlg.parts.item(i).data(Qt.UserRole) == 'dyr_MovePlate_01':
+                dlg.parts.setCurrentRow(i)
         dialog('09_copy_parts_dialog', dlg)
         src, names, with_cols, cols = dlg.picked()
         if src is not None and names:
@@ -401,6 +404,10 @@ def run(w, a):
         except Exception as e:                               # noqa: BLE001
             log.append('1.9 shots: %s' % e)
         w.toggle_view()
+    try:                                                     # (1.10)
+        shots_110(w, ed, shot, dialog, log)
+    except Exception as e:                                   # noqa: BLE001
+        log.append('1.10 shots: %s' % e)
     w.default_docks()
     # the layout at the usual screen sizes
     model = paths['dae'] if a.shot_work else None
@@ -411,6 +418,58 @@ def run(w, a):
                                                         w.bottom.log.toPlainText())
     w.ed.dirty = False
     QApplication.instance().quit()
+
+
+def shots_110(w, ed, shot, dialog, log):
+    """(1.10) the Take parts preview, the tornado's path, labels off and groups hidden"""
+    from . import dialogs as D
+    from .. import gimmicks as GM
+    others = [n for n in w.project.vanilla_stages() if n != ed.doc.name]
+    if '64Jungle' in others:
+        dlg = D.CopyPartsDialog(w, w.project, ed.doc)
+        dlg.stage.setCurrentIndex(max(0, dlg.stage.findText('64Jungle')))
+        dlg._load()
+
+        def pick(d):
+            for i in range(d.parts.count()):
+                if d.parts.item(i).data(Qt.UserRole) == 'dyr_MovePlate_01':
+                    d.parts.setCurrentRow(i)
+            d.preview.turn(-20, 6)
+            pump(300)
+        dialog('36_take_parts_preview', dlg, pick)
+    lv = ed.doc.lvd
+    if GM.tornado_values(lv) is None:                       # its values as Add gimmick > Tornado writes them (Hyrule
+        def go():                                            # Castle 64's own come from its stdat: these are examples)
+            GM.set_tornado_values(lv, {'wait_min': 600, 'wait_max': 1200, 'active_min': 480, 'active_max': 720,
+                                       'speed': 0.75, 'still': 60, 'hold': 90, 'offset_y': 8, 'spin': 0.3,
+                                       'period': 30, 'radius': 14, 'height': 60, 'area_x0': -15, 'area_x1': 15,
+                                       'area_y2': 45})
+            GM.new_tornado_segment(lv, -70.0, 0.4, 60.0, 0.4)
+            GM.new_tornado_segment(lv, 40.0, 60.0, -40.0, 60.0)
+        ed.edit('a tornado (the screenshot\'s example values)', go)
+    if not w.view.cam.side:
+        w.toggle_view()
+    from .. import groups as GRP
+    for k, _t in GRP.present(ed.doc):                        # the other gimmicks hidden by group for the picture
+        if (k.startswith('hazard:') and k != 'hazard:' + GM.TORNADO_PATH) or k in ('gimmicks', 'items', 'fs_points'):
+            w.hide_group(k, True)
+    i = next(j for j, p in enumerate(ed.doc.lvd.points) if p.subname.startswith('_tag_TWA0001'))
+    ed.select(('gpt', i))
+    w.view.frame_all()
+    shot('37_tornado')
+    w.hide_group(None, False)
+    w.toggle_view()
+    ed.select(None)
+    w.show_acts['labels'].setChecked(False)
+    w.hide_group('col:soft', True)
+    bg = [k for k, _t in GRP.present(ed.doc) if k.startswith('layer:') and k != 'layer:0']
+    for k in bg:
+        w.hide_group(k, True)
+    w.fill_groups()
+    shot('38_labels_off_groups_hidden')
+    w.hide_group(None, False)
+    w.show_acts['labels'].setChecked(True)
+    log.append('1.10 shots: preview, tornado, labels / groups')
 
 
 def layout_pass(w, out, log, model=None, keyed=None, gim=None):

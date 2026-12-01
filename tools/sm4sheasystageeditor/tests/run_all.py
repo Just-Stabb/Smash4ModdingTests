@@ -55,6 +55,12 @@ What it checks (results in WORK/results.txt):
      areas and platforms, the per-part clock; in game with Sm4shCloneTool 2.8 (its stage_anim_test.py machine on the
      build); the falling platform's donut values (VPARAM's MarioMaker_f_stdat.bin).
   T. (1.9) the Master & packs tab (motion19_gui_test.py, master_gui_test.py: scan, export, merge).
+  X. (1.10) Smashville's guests where its code puts them (smashville_checks.py, python -I, the user's XVillage folder:
+     $SM4SHEASYSTAGEEDITOR_SMASHVILLE or in $SM4SHEASYSTAGEEDITOR_RENDER_STAGES); Q draws them in the game view.
+  Y. (1.10) the window: the Take parts preview, labels on / off by kind, hide by group, Restarts, the tornado's
+     path (v110_gui_test.py).
+  W. (1.10) Hyrule Castle 64's tornado, restarting animations, the item area event (v110_checks.py), in game on the
+     project's build (Sm4shCloneTool 2.9's stage_extras_test machine).
   U. (1.9) rigged meshes skinned (motion19_checks.py on the CPU, render_gl_test.py on the GPU).
   V. (1.9) parts whose place only the stage's code knows (Smashville's guests): flagged, hidden, warned (placement.py).
 """
@@ -600,6 +606,8 @@ def project_checks(work, vstages, vparam, vui, exe):
     HC.add_hazards(ed)
     import motion19_checks as MC19                       # (1.9) the clone gets animations on events: S in game below
     names19 = MC19.add_motion19(ed)
+    import v110_checks as V110                           # (1.10) the clone gets a tornado: W checks it in game below
+    V110.add_110(ed)
     want_files = doc.to_files(rename=('BattleField_f', 'EditedField'))
     spec = proj.save_as_clone(doc, 'EditedField', 'Edited Field', 2, None, bool(exe))
     folder = proj.clone_folder('EditedField')
@@ -628,6 +636,7 @@ def project_checks(work, vstages, vparam, vui, exe):
         HC.hazard_game_checks(check, doc, rpx, folder)   # (1.7) P. the hazards in game
         HC.hazard18_game_checks(check, rpx, folder)      # (1.8) R. Sm4shCloneTool 2.7's hazards in game
         MC19.motion19_game_checks(check, rpx, folder, names19)   # (1.9) S. Sm4shCloneTool 2.8's animations in game
+        V110.v110_game_checks(check, rpx, folder)       # (1.10) W. Sm4shCloneTool 2.9's tornado in game
     # reopen
     proj = PJ.Project(out, log=logs.append)
     doc2 = proj.open_clone('EditedField')
@@ -851,6 +860,45 @@ def scene_gui_checks(work, data, jungle):
     shutil.rmtree(sw, ignore_errors=True)
 
 
+def v110_gui(work, data):
+    """Y. (1.10) v110_gui_test.py under xvfb: a new project with Battlefield and Kongo Jungle 64"""
+    import motion19_checks as MC19
+    from sm4sheasystageeditor import project as PJ
+    sw = os.path.join(work, 'v110_gui_work')
+    if os.path.exists(sw):
+        shutil.rmtree(sw)
+    os.makedirs(sw)
+    project = os.path.join(sw, 'project')
+    PJ.new_project(project, data, None)
+    MC19._gui(check, [sys.executable, os.path.join(HERE, 'v110_gui_test.py'), project, sw], 900,
+              'Y the window\'s 1.10 test (the Take parts preview, labels, hide by group, restarts, the tornado path)')
+    shutil.rmtree(sw)
+
+
+def smashville_checks():
+    """X. (1.10) Smashville's guests where its code puts them: on the user's own Smashville folder
+    ($SM4SHEASYSTAGEEDITOR_SMASHVILLE, or a folder named XVillage in $SM4SHEASYSTAGEEDITOR_RENDER_STAGES), run with
+    python -I (the user's game files)"""
+    import render_checks as RC
+    cands = [os.environ.get('SM4SHEASYSTAGEEDITOR_SMASHVILLE', '')] + \
+        os.environ.get('SM4SHEASYSTAGEEDITOR_RENDER_STAGES', '').split(os.pathsep)
+    src = next((f for f in cands if f and os.path.isdir(f) and
+                (os.path.basename(f.rstrip(os.sep)) == 'XVillage' or f == cands[0])), None)
+    if src is None:
+        check('X (skipped: no Smashville folder: $SM4SHEASYSTAGEEDITOR_SMASHVILLE)', True)
+        return
+    ed_dir = os.path.dirname(HERE)
+    r = subprocess.run(RC.isolated(os.path.join(HERE, 'smashville_checks.py'),
+                                   [src, ed_dir, os.path.dirname(ed_dir)]), capture_output=True, text=True,
+                       timeout=900, cwd=os.path.dirname(HERE))
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:], ln.startswith('ok  '))
+    check('X Smashville\'s checks ran to their end under python -I (exit %d)%s'
+          % (r.returncode, '' if r.returncode == 0 else ': ' + r.stderr[-600:]), (r.returncode, len(lines) >= 6),
+          (0, True))
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     shots = None
@@ -887,8 +935,12 @@ def main():
     MC19.motion19_checks(check, work, bf, vparam)
     MC19.placement_checks(check, work, bf, [stages[n] for n in ('64Jungle', 'DxYorster') if n in stages] +
                           [x for x in os.environ.get('SM4SHEASYSTAGEEDITOR_RENDER_STAGES', '').split(os.pathsep)
-                           if x and os.path.isdir(x)])
+                           if x and os.path.isdir(x) and os.path.basename(x.rstrip(os.sep)) != 'XVillage'])
     MC19.motion19_gui(check, work, data, exe)
+    import v110_checks as V110                           # (1.10) W. the tornado, restarts, the item event
+    V110.v110_checks(check, work, bf)
+    smashville_checks()                                  # (1.10) X. Smashville's guests (the user's folder)
+    v110_gui(work, data)                                 # (1.10) Y. the preview, labels, groups in the window
     import render_checks as RC                           # (1.7) Q. the game view
     RC.render_checks(check, work, stages, shots)
     if shots:

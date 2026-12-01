@@ -11,6 +11,15 @@ Wii U and refused to patch, "the plugin's memory (0x8...) is out of the game's b
 through FunctionPatcher". 2.3.x's loaded and found none of the game's words where Cemu has them: see "2.4: where the
 console puts the game".)
 
+## 2.9: the same plugin
+
+2.9 grows the stage gimmicks part to 12 KB (the `kinds` part moves 4 KB: the patch file says where) and adds four
+branch hooks (StageBaseCafe's destructor `0x02D1A72C`, the fighter's tornado status `0x02E5A044` / `0x02E5A6E0` /
+`0x02E5A86C`), each through FunctionPatcher as before (r11 / ctr written before they are read after each: the meta's
+liveness proof); its calls below `0x03000000` (Hyrule Castle 64's tornado classes) go through ctr as declared game
+addresses. The file format is still 3 and the plugin's code is unchanged; the `.wps` was rebuilt only for its version
+(`v2.9.0` in its meta: recompressed in its place, using the byte after it, the CRC table's entry updated).
+
 ## 2.8: the same plugin
 
 2.8 adds the stage animations' events to the stage gimmicks part (in its 8 KB: no hook, no part moved; its calls are

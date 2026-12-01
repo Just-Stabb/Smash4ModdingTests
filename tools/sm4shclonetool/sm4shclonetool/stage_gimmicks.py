@@ -112,6 +112,47 @@ falling platform's rectangle values hold its rest once read): still no data in t
   +0x28..+0x3F as 2.7's (the model +0x2C, the time waited +0x30, the trigger flag +0x3C).
 - Falling platforms (t_fal) now do what Mario Maker's donut block's update 0x0248B000 does, with its own values
   (DONUT below: read from param/stage/MarioMaker_f_stdat.bin as the game reads it) where 2.7 approximated.
+
+(2.9) Hyrule Castle 64's tornado, animation events that restart, the item area event (stage_extras_asm.py, at +0x2000
+of the same part: 2.8 filled 0x1FB0 of its 0x2000 bytes, so the part grew to 0x3000 and kinds moved 0x1000; nothing of
+2.6 - 2.8 moved):
+
+- Hyrule Castle 64 (kind 0x74, class 0x023E7F20, 0x11F0 bytes, vtable 0x100581E8: setup 0x023E812C, update 0x023EAAD8,
+  +0x74 0x023E95C0) keeps its tornado's params at stage +0x1144 (0xA4 bytes, 0x023E7DFC; its stdat
+  `<folder>/param/<name>_stdat.bin`, "%s/param/%s_stdat.bin" 0x100CEC30, deserializer 0x023E7DA4: a list of 0x18-byte
+  segments at +0x00 (count +0x08, data +0x0C), a list of 8-byte points at +0x14 (count +0x1C, data +0x20), 22 words at
+  +0x28) and its manager at +0x1140 (0x023E9170(0, stage, params, [stage +0xFF0]), 0x64 bytes): the segments (up to
+  4: x0 y0 x1 y1, a value x 0x1006818C, a value; each runs its own clock 0x023E9614: to its end at `speed`, still
+  `still` frames, back...), the models dyr_twister_set / stc_twister_p_set / stc_twister_stone_set (names at
+  0x102FB028; 0x023E8180, hidden until it comes), the twister 0x023E8C94 (a GimmickControllerBase kind 0xA flags 0x80,
+  vtable 0x10058598, its event area of kind 0x1F: 0x03136E3C, the catch area the 3 points around it; messages
+  0x023EB05C: 0x35 a held fighter asks its place (on a circle of `radius` round the tornado, `period` frames a turn,
+  rising to `height` over `hold` frames, spun by `spin`), 0x37 its launch (0.0, 1.0, the 5 launch words), 0x38 it left;
+  it sends 0x36 (released) after `hold` frames and when it leaves), its camera range (+0x40, 0x02AB867C).
+  The update 0x023EA54C (from 0x023EAAD8): 0 waiting a random time in [wait_min, wait_max] (0x02AB9A60), then (no Final
+  Smash playing: 0x023E9A64) a random segment (0x02AB9AA8), 1 its models appearing (to frame appear_end), 2 active a
+  random time in [active_min, active_max] (still `still` frames at its start and end), 3 leaving (to leave_end), 0.
+  Its destructor 0x023E7FD8 (from Hyrule's 0x023E80B8). The fighter's tornado status 0x02E59F40 (sends 0x35 / 0x37 /
+  0x38) holds the fighter the Hyrule way only when the stage's kind is 0x74 (0x02E5A054, 0x02E5A6EC: status 0x2E
+  there, else 0xD3, 0x02E5A878); the only event-0x1F area in the game is this twister's (0x03136E3C's only caller).
+- 2.9: general points `_tag_TWV0001`..`_TWV0010` (the 22 words then the catch area's 6 values, x / y / z each, in
+  that order: TORNADO, TORNADO_AREA) and `_tag_TWA000k` (x0, y0, its first value) / `_tag_TWB000k` (x1, y1, its
+  second), k = 1..4: the setup (2.8's an_point -> xr_point) builds the params block (operator new 0x03374578, 0x140
+  bytes) and Hyrule's manager with it; the tick (an_tk -> xr_tk) runs 0x023EA54C; StageBaseCafe's destructor
+  (0x02D1A72C `mr r3, r31`, before StageBase's 0x03141020, the lvd files still loaded: a branch hook) deletes the
+  manager (0x023E7FD8(m, 3)) and the params block (0x0337460C). The fighter's three reads of the stage's kind
+  (0x02E5A044 `lwz r0, 0(r8)`, 0x02E5A6E0 `lwz r8, 0(r9)`, 0x02E5A86C `lwz r6, 0(r6)`: branch hooks; r11 / ctr written
+  before they are read after each) give 0x74 for the tool's stage kinds. The models are the three parts by Hyrule's
+  names (the editor copies them from Hyrule64_f).
+- The Great Cave Offensive has no wind: its class (kind 0xA, 0x02CA3850, vtable 0x10110CDC) makes no area and its
+  update (0x02CA4948) runs its trucks / treasure scheduler / sounds (0x023FBF90, 0x023FBA24, 0x023F6ACC) only; its
+  `_tag_AIR000n` rectangles are read, as every stage's, by the game's entry code (tag id 0x014C8001 + n: the only two
+  loads of it, 0x02DB0D10 / 0x02DB131C in 0x02DB0C6C / 0x02DB11EC, a random point in the area for a fighter whose
+  entry is in the air; GND 0x07710001 the ground ones).
+- Animations (t_anim2, replacing 2.8's t_anim through an_tk's `bl`): z bit 1 restarts (from frame 0 each time the
+  event comes again: the condition turning true again, a hazard's trigger, every y seconds for a time); x 6: an item
+  touches area y (a contact whose object id is of category 4, 0x03128B84 the contact's entry). A platform point's
+  landing flag (+0x3C) is kept a frame in +0x3D (t_stp) so the condition is a level.
 """
 from . import _paths  # noqa: F401
 from ppcasm import Asm  # noqa: E402
@@ -125,6 +166,11 @@ SETUP_BACK = 0x02D1CF68
 UPDATE_HOOK = 0x02D1D0E8         # (2.7) StageBaseCafe's update 0x02D1CF9C: mr r3, r31 (its epilogue, every path's)
 UPDATE_BACK = 0x02D1D0EC
 ORIGINAL = ((FLOOR_HOOK, 'lwz r0, 0x35C(r12)'), (SETUP_HOOK, 'lmw r26, 0x240(r1)'), (UPDATE_HOOK, 'mr r3, r31'))
+# (2.9) Hyrule Castle 64's tornado: StageBaseCafe's destructor (the manager deleted) and the fighter's tornado status's
+# three reads of the stage's kind (stage_extras_asm.FK: the stage clones read as Hyrule Castle 64)
+TD_HOOK = 0x02D1A72C
+ORIGINAL_29 = ((TD_HOOK, 'mr r3, r31'), (0x02E5A044, 'lwz r0, 0(r8)'), (0x02E5A6E0, 'lwz r8, 0(r9)'),
+               (0x02E5A86C, 'lwz r6, 0(r6)'))
 FLOOR_ENTRY = 0x03142764         # (stage, type, &attack) -> 1: hurt with it
 BASE_FILL = 0x0314C218           # StageBase's +0x35C: the generic attack for these floors (answers 0)
 HURT_FILL = 0x0314C330           # StageBase's +0x364: the hurt floor's attack, answers 1
@@ -192,7 +238,15 @@ def donut_from_stdat(data):
     return {k: round(float(vals[i]), 6) for k, i in DONUT_INDEX.items()}
 
 
-SIZE = 0x2000                    # the part's room in the code space (2.6's code about 0x610 bytes, 2.7's about 0x1400)
+SIZE = 0x3000                    # the part's room in the code space (2.6's code about 0x610 bytes, 2.7's about 0x1400,
+                                 # 2.8's to 0x1FB0; (2.9) 2.9's code at +0x2000, EXTRAS_AT)
+EXTRAS_AT = 0x2000               # (2.9) where 2.9's code starts in the part (2.6 - 2.8 keep their words)
+# (2.9) the tornado's values: Hyrule Castle 64's params block (0x023E7DFC: its stdat's words at +0x28 + 4 i, read by
+# its manager / twister; stage_extras_asm.py) and the catch area's three points (its stdat's second list)
+TORNADO = ['wait_min', 'wait_max', 'active_min', 'active_max', 'speed', 'still', 'hold', 'offset_y', 'spin', 'period',
+           'radius', 'height', 'launch_a', 'launch_b', 'launch_c', 'launch_d', 'launch_e', 'unused', 'appear_end',
+           'loop_start', 'loop_end', 'leave_end']
+TORNADO_AREA = ['area_x0', 'area_y0', 'area_x1', 'area_y1', 'area_x2', 'area_y2']
 
 
 def word(s):
@@ -202,7 +256,8 @@ def word(s):
 TAG = word('_tag')
 CODES = {'ladder': '_LDR', 'spring': '_SPR', 'water': '_WTR', 'floor': '_DMG', 'floor2': '_DMK',
          'cnv': '_CNV', 'wnd': '_WND', 'brl': '_BRL', 'brk': '_BRK', 'fal': '_FAL', 'hrt': '_HRT', 'hrk': '_HRK',
-         'hit': '_HIT', 'anm': '_ANM', 'are': '_ARE', 'stp': '_STP'}
+         'hit': '_HIT', 'anm': '_ANM', 'are': '_ARE', 'stp': '_STP',
+         'twv': '_TWV', 'twa': '_TWA', 'twb': '_TWB'}
 
 
 def one(addr, text):
@@ -248,7 +303,9 @@ def source(n_kinds):
     HZ.params(d)
     from . import stage_anim_asm as AN
     AN.params(d)
-    return '''
+    from . import stage_extras_asm as EX
+    EX.params(d)
+    return _pad('''
 floor:                                  # b from 0x0314279C: r3 the stage, r4 the type (1-3), r5 the attack, r12 its vtable
         lwz r11, 0(r3)                  # the stage's kind
         addi r11, r11, -0x%(first)X
@@ -668,12 +725,23 @@ w_out:  lmw r30, 0x48(r1)
         mtlr r0
         addi r1, r1, 0x50
         blr
-''' % d + HZ.SOURCE % d + AN.SOURCE % d
+''' % d + HZ.SOURCE % d + AN.SOURCE % d, EX.SOURCE % d)
+
+
+def _pad(first, extras):
+    """(2.9) 2.6 - 2.8's code, `.word 0` up to EXTRAS_AT (not written: build() leaves them out), then 2.9's, in one
+    assembly (their labels shared)"""
+    from ppcasm import Asm as _A
+    a = _A(0)
+    a.asm(first)
+    n = len(a.items)
+    assert 4 * n <= EXTRAS_AT, "2.8's code past 0x%X" % EXTRAS_AT
+    return first + '\npad_from:' + '\n        .word 0' * (EXTRAS_AT // 4 - n) + '\nextras:\n' + extras
 
 
 def check(read):
     """the hooked words are the game's"""
-    for a, t in ORIGINAL:
+    for a, t in ORIGINAL + ORIGINAL_29:
         if read(a) != one(a, t):
             raise AssertionError('stage gimmicks: 0x%08X is 0x%08X, expected 0x%08X (%s)' % (a, read(a), one(a, t), t))
 
@@ -687,10 +755,15 @@ def build(read, stages, cave, limit):
     a.asm(source(2 * len(stages)))
     cw = a.words()
     assert cave + 4 * len(cw) <= limit, 'stage gimmicks part full (%d bytes)' % (4 * len(cw))
-    words = {cave + 4 * i: w for i, w in enumerate(cw)}
+    p0, p1 = (a.labels['pad_from'] - cave) // 4, (a.labels['extras'] - cave) // 4
+    words = {cave + 4 * i: w for i, w in enumerate(cw) if not p0 <= i < p1}
     words[FLOOR_HOOK] = one(FLOOR_HOOK, 'b 0x%08X' % a.labels['floor'])
     words[SETUP_HOOK] = one(SETUP_HOOK, 'b 0x%08X' % a.labels['setup'])
     words[UPDATE_HOOK] = one(UPDATE_HOOK, 'b 0x%08X' % a.labels['tick'])            # (2.7) the hazards each frame
+    words[TD_HOOK] = one(TD_HOOK, 'b 0x%08X' % a.labels['teardown'])                # (2.9) the tornado deleted
+    from . import stage_extras_asm as EX
+    for h, _t, lab in EX.FK:                                                         # (2.9) the fighter's tornado
+        words[h] = one(h, 'b 0x%08X' % a.labels[lab])
     return words, {'labels': dict(a.labels), 'kinds': (FIRST_KIND, FIRST_KIND + 2 * len(stages))}
 
 

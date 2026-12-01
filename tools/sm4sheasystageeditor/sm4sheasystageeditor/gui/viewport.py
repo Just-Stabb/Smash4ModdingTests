@@ -15,6 +15,7 @@ from .. import formats as FM
 from .. import gimmicks as GM
 from .. import gl as G
 from .. import grid as GR
+from .. import groups as GRP
 from .. import scene as SC
 
 PICK_PX = 9
@@ -81,7 +82,9 @@ class Viewport(QOpenGLWidget):
         self.col_move = None              # (collision, dx, dy) while one is dragged in Move mode
         self.grid = None                  # (1.3) the grid: {'show', 'step', 'major'} (the window sets it)
         self.show = dict(models=True, backgrounds=True, collision=True, points=True, boxes=True, items=True,
-                         normals=True, labels=True, gimmicks=True)
+                         normals=True, labels=True, gimmicks=True, labels_boxes=True, labels_items=True,
+                         labels_collision=True, labels_gimmicks=True)
+        self.hover = None                 # (1.10) the object under the mouse (its label shown with labels off)
         self.hidden_parts = set()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -112,7 +115,13 @@ class Viewport(QOpenGLWidget):
     # ------------------------------------------------------------ (1.3) the scene tree's hidden / locked
     def visible_parts(self):
         doc = self.ed.doc
-        return {n for n in doc.parts if n not in self.hidden_parts and not doc.scene.hidden('part:' + n)}
+        gh = GRP.hidden(doc)                                   # (1.10) hidden groups (models by layer / prefix)
+        return {n for n in doc.parts if n not in self.hidden_parts and not doc.scene.hidden('part:' + n) and
+                not (gh and GRP.part_hidden(doc, n, gh))}
+
+    def group_off(self, key):
+        """(1.10) the group is hidden (View > Hide by group)"""
+        return key in GRP.hidden(self.ed.doc)
 
     def _shown(self, nid, pick=False):
         """drawn (not hidden in the scene tree), and for picking not locked either"""
@@ -227,8 +236,10 @@ class Viewport(QOpenGLWidget):
         pen = QPen(self.theme.color(key), self.theme.line_width(width), style, Qt.RoundCap, Qt.RoundJoin)
         return pen
 
-    def _label(self, p, pt, text, key='text'):
-        if not self.show['labels']:
+    def _label(self, p, pt, text, key='text', cat=None, force=False):
+        """(1.10) cat: the label's kind (boxes, items, collision, gimmicks: its own View > Show toggle); force: the
+        selected / hovered object's, drawn with labels off"""
+        if not force and not (self.show['labels'] and (cat is None or self.show.get('labels_' + cat, True))):
             return
         fm = p.fontMetrics()
         r = fm.boundingRect(text)
@@ -249,7 +260,7 @@ class Viewport(QOpenGLWidget):
             for kind, items, key, style, label in (('blast', lv.blast, 'blast', Qt.DashDotLine, 'Blast zone'),
                                                    ('camera', lv.camera, 'camera', Qt.DashLine, 'Camera')):
                 for k, b in enumerate(items):
-                    if not self._shown('%s:%d' % (kind, k)):
+                    if not self._shown('%s:%d' % (kind, k)) or self.group_off(kind):
                         continue
                     pts, front = self.P([(b.left, b.top), (b.right, b.top), (b.right, b.bottom), (b.left, b.bottom)])
                     if not front.all():
@@ -258,8 +269,8 @@ class Viewport(QOpenGLWidget):
                     p.setPen(self._pen('select' if on else key, 3 if on else 1.5, style))
                     p.setBrush(Qt.NoBrush)
                     p.drawPolygon(QPolygonF(pts))
-                    self._label(p, pts[0], label, key)
-        if self.show['items']:
+                    self._label(p, pts[0], label, key, 'boxes', on or self._hovered((kind, k)))
+        if self.show['items'] and not self.group_off('items'):
             for k, it in enumerate(lv.items):
                 if not self._shown('item:%d' % k):
                     continue
@@ -274,7 +285,7 @@ class Viewport(QOpenGLWidget):
                         p.setBrush(self.theme.color('item'))
                         p.drawRect(QRectF(q.x() - 3, q.y() - 3, 6, 6))
                     if s == 0:
-                        self._label(p, pts[0], 'Items', 'item')
+                        self._label(p, pts[0], 'Items', 'item', 'items', on or self._hovered(('item', k)))
         if self.show.get('gimmicks', True):
             self._paint_gimmicks(p, lv, sel)
         if self.show['collision']:
@@ -283,6 +294,8 @@ class Viewport(QOpenGLWidget):
                     self._paint_collision(p, ci, c, sel)
         if self.show['points']:
             for kind, items, key in (('spawn', lv.spawns, 'spawn'), ('respawn', lv.respawns, 'respawn')):
+                if self.group_off(kind + 's'):
+                    continue
                 for k, pt in enumerate(items):
                     if not self._shown('%s:%d' % (kind, k)):
                         continue
@@ -367,8 +380,9 @@ class Viewport(QOpenGLWidget):
         drop = C.drop_through(c)
         in_multi = 'col:' + c.name in self.multi
         col_sel = sel is not None and sel[0] in ('collision', 'line', 'vertex') and sel[1] == ci or in_multi
+        gh = GRP.hidden(self.ed.doc)
         for i in range(n):
-            if not (front[i] and front[i + 1]):
+            if not (front[i] and front[i + 1]) or GRP.line_group(c, i) in gh:     # (1.10) a hidden line kind
                 continue
             t = 'soft' if drop else C.line_type(c.normals[i]) if i < len(c.normals) else 'floor'
             style = {'floor': Qt.SolidLine, 'soft': Qt.DashLine, 'wall': Qt.DashDotLine, 'ceiling': Qt.DotLine}[t]
@@ -401,17 +415,17 @@ class Viewport(QOpenGLWidget):
                 ang = math.atan2(d[1], d[0])
                 for s in (-1, 1):
                     p.drawLine(tip, QPointF(tip.x() - 5 * math.cos(ang + s * 0.5), tip.y() - 5 * math.sin(ang + s * 0.5)))
-        # vertices: square handles (the selected collision's bigger)
+        # vertices: square handles (the selected collision's bigger); (1.10) not those of hidden line kinds only
         p.setPen(self._pen('vertex', 1))
         for vi, q in enumerate(pts):
-            if not front[vi]:
+            if not front[vi] or not self._vertex_shown(c, vi, gh):
                 continue
             on = sel == ('vertex', ci, vi)
             r = (5 if on else 3.5 if col_sel else 2.5) * self.theme.scale
             p.setBrush(self.theme.color('select' if on else 'vertex'))
             p.drawRect(QRectF(q.x() - r, q.y() - r, 2 * r, 2 * r))
         # ledges: a hook with L / R
-        for cl in c.cliffs:
+        for cl in (c.cliffs if 'ledges' not in gh else ()):
             (q,), fr = self.P([(cl.x + off[0], cl.y + off[1])])
             if not fr.all():
                 continue
@@ -424,9 +438,22 @@ class Viewport(QOpenGLWidget):
             path.lineTo(q.x() + 5 * s, q.y() + 10)
             p.setBrush(Qt.NoBrush)
             p.drawPath(path)
-            self._label(p, QPointF(q.x() + (14 * s if s > 0 else -40), q.y() + 4), 'ledge %s' % side, 'ledge')
-        if col_sel and self.show['labels'] and pts:
-            self._label(p, pts[0], '%s%s' % (c.name, ' (drop-through)' if drop else ''), 'select')
+            self._label(p, QPointF(q.x() + (14 * s if s > 0 else -40), q.y() + 4), 'ledge %s' % side, 'ledge',
+                        'collision', col_sel)
+        hov = self.hover is not None and self.hover[0] in ('line', 'vertex', 'collision') and self.hover[1] == ci
+        if (col_sel or hov) and pts:
+            self._label(p, pts[0], '%s%s' % (c.name, ' (drop-through)' if drop else ''), 'select', 'collision', True)
+
+    def _vertex_shown(self, c, vi, gh):
+        """(1.10) a vertex is drawn / picked when a line of a shown kind ends at it"""
+        if not gh:
+            return True
+        n = C.line_count(c)
+        return any(GRP.line_group(c, i) not in gh for i in (vi - 1, vi) if 0 <= i < n)
+
+    def _hovered(self, sel):
+        h = self.hover
+        return h is not None and tuple(h[:len(sel)]) == tuple(sel)
 
     def _paint_hud(self, p, w, h):
         th = self.theme
@@ -477,6 +504,8 @@ class Viewport(QOpenGLWidget):
             for i, e in enumerate(SC._items(self.ed.doc, k)):
                 nid = '%s:%d' % (k, i)
                 if not self._shown(nid) or GM.settings_point(k, e):     # (1.7) values, not a place: not drawn
+                    continue
+                if self.group_off(GRP.gimmick_group(k, e)):            # (1.10) its group hidden
                     continue
                 pts, closed = GM.outline(k, e)
                 qs, front = self.P(pts)
@@ -557,13 +586,29 @@ class Viewport(QOpenGLWidget):
                         q2, f2 = self.P([a0, a1])
                         if f2.all():
                             p.drawLine(q2[0], q2[1])
+                if hz == GM.TORNADO_PATH and GM.tag_code(e)[0] == 'TWA':     # (1.10) its path: start -> end, and
+                    seg = [s for s in GM.tornado_segments(self.ed.doc.lvd) if s[1] is e]   # its catch area there
+                    if seg:
+                        a, b = seg[0][1], seg[0][2]
+                        ang = math.atan2(b.y - a.y, b.x - a.x)
+                        hd = 8.0
+                        lines = [((a.x, a.y), (b.x, b.y)), ((b.x, b.y), (b.x - hd * math.cos(ang - 0.5),
+                                                                        b.y - hd * math.sin(ang - 0.5))),
+                                 ((b.x, b.y), (b.x - hd * math.cos(ang + 0.5), b.y - hd * math.sin(ang + 0.5)))]
+                        tri = GM.tornado_area(self.ed.doc.lvd, a.x, a.y)
+                        lines += list(zip(tri, tri[1:] + tri[:1]))
+                        p.setPen(self._pen('select' if on else key, 1.2, Qt.SolidLine))
+                        for a0, a1 in lines:
+                            q2, f2 = self.P([a0, a1])
+                            if f2.all():
+                                p.drawLine(q2[0], q2[1])
                 if on:
                     p.setBrush(self.theme.color('select'))
                     hq, hf = self.P([xy for _h, xy in GM.handles(k, e)])
                     for q, f in zip(hq, hf):
                         if f:
                             p.drawRect(QRectF(q.x() - 3.5, q.y() - 3.5, 7, 7))
-                self._label(p, qs[0], GM.label(k, e), key)
+                self._label(p, qs[0], GM.label(k, e), key, 'gimmicks', on or self._hovered((k, i)))
 
     # ------------------------------------------------------------ hit testing
     def hit(self, x, y):
@@ -581,19 +626,22 @@ class Viewport(QOpenGLWidget):
         m = QPointF(x, y)
         if self.show['points']:
             for kind, items in (('spawn', lv.spawns), ('respawn', lv.respawns)):
+                if self.group_off(kind + 's'):
+                    continue
                 for k, pt in enumerate(items):
                     if not self._shown('%s:%d' % (kind, k), True):
                         continue
                     (q,), fr = self.P([(pt.x, pt.y)])
                     if fr.all():
                         consider((kind, k), math.dist((q.x(), q.y()), (x, y)) - 4)
+        gh = GRP.hidden(self.ed.doc)
         if self.show['collision']:
             for ci, c in enumerate(lv.collisions):
                 if not self._col_shown(c, True):
                     continue
                 pts, fr = self.CP(c)
                 for vi, q in enumerate(pts):
-                    if fr[vi]:
+                    if fr[vi] and self._vertex_shown(c, vi, gh):
                         consider(('vertex', ci, vi), math.dist((q.x(), q.y()), (x, y)) - 3)
             if best is None:
                 for ci, c in enumerate(lv.collisions):
@@ -601,11 +649,11 @@ class Viewport(QOpenGLWidget):
                         continue
                     pts, fr = self.CP(c)
                     for i in range(C.line_count(c)):
-                        if fr[i] and fr[i + 1]:
+                        if fr[i] and fr[i + 1] and GRP.line_group(c, i) not in gh:
                             _q, d, _t = C.nearest_on_segment((x, y), (pts[i].x(), pts[i].y()),
                                                              (pts[i + 1].x(), pts[i + 1].y()))
                             consider(('line', ci, i), d)
-        if best is None and self.show['items']:
+        if best is None and self.show['items'] and 'items' not in gh:
             for k, it in enumerate(lv.items):
                 if not self._shown('item:%d' % k, True):
                     continue
@@ -618,7 +666,8 @@ class Viewport(QOpenGLWidget):
             inside = None
             for k in SC.GIMMICK_KINDS:
                 for i, e in enumerate(SC._items(self.ed.doc, k)):
-                    if not self._shown('%s:%d' % (k, i), True) or GM.settings_point(k, e):
+                    if not self._shown('%s:%d' % (k, i), True) or GM.settings_point(k, e) or \
+                            GRP.gimmick_group(k, e) in gh:
                         continue
                     hq, hf = self.P([xy for _h, xy in GM.handles(k, e)])
                     for (h, _xy), q, f in zip(GM.handles(k, e), hq, hf):
@@ -634,7 +683,7 @@ class Viewport(QOpenGLWidget):
         if best is None and self.show['boxes']:
             for kind, items in (('camera', lv.camera), ('blast', lv.blast)):
                 for k, b in enumerate(items):
-                    if not self._shown('%s:%d' % (kind, k), True):
+                    if not self._shown('%s:%d' % (kind, k), True) or kind in gh:
                         continue
                     pts, fr = self.P([(b.left, b.top), (b.right, b.top), (b.right, b.bottom), (b.left, b.bottom)])
                     if not fr.all():
@@ -752,6 +801,11 @@ class Viewport(QOpenGLWidget):
         if d is None:
             if self.mode == 'draw':
                 self.update()
+            elif self.ed is not None and self.ed.doc is not None:      # (1.10) the hovered object's label
+                h = self.hit(x, y)
+                if h != self.hover:
+                    self.hover = h
+                    self.overlay.update()
             return
         lx, ly = self._last
         self._last = (x, y)

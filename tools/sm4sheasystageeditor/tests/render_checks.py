@@ -178,15 +178,27 @@ def _mat(flags, fog=None):
     return m
 
 
+def isolated(script, args):
+    """(1.10) a command running script with `python3 -I` (no environment, no current folder on the path: the stage
+    folders given are the user's game files), this process's import path given explicitly"""
+    path = [p for p in sys.path if p and os.path.isdir(p)]
+    code = ('import runpy, sys; sys.path[:0] = %r; sys.argv = %r; runpy.run_path(%r, run_name="__main__")'
+            % (path, [script] + list(args), script))
+    return [sys.executable, '-I', '-c', code]
+
+
 def gl_checks(check, work, stages, shots):
     out = os.path.join(work, 'render_shots')
     if os.path.exists(out):
         shutil.rmtree(out)
     os.makedirs(out)
-    cmd = [sys.executable, os.path.join(HERE, 'render_gl_test.py'), out] + \
-        [stages[n] for n in ('BattleField_f', '64Jungle', 'DxYorster') if n in stages]
+    args = [out] + [stages[n] for n in ('BattleField_f', '64Jungle', 'DxYorster') if n in stages]
     extra = os.environ.get('SM4SHEASYSTAGEEDITOR_RENDER_STAGES', '')
-    cmd += [p for p in extra.split(os.pathsep) if p and os.path.isdir(p)]
+    args += [p for p in extra.split(os.pathsep) if p and os.path.isdir(p)]
+    sv = os.environ.get('SM4SHEASYSTAGEEDITOR_SMASHVILLE', '')     # (1.10) Smashville's guests in the game view
+    if sv and os.path.isdir(sv) and sv not in args:
+        args.append(sv)
+    cmd = isolated(os.path.join(HERE, 'render_gl_test.py'), args)    # (1.10) python -I: the user's stage files
     if shutil.which('xvfb-run'):
         cmd = ['xvfb-run', '-a', '-s', '-screen 0 1920x1080x24'] + cmd
     try:

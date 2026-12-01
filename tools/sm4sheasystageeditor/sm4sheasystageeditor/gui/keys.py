@@ -15,7 +15,7 @@ match's start, after a time, a fighter touching an area / landing on a platform,
 animation's end) and the frame the preview starts it on for an event the editor can't see."""
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QMenu, QPushButton, QSpinBox,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QMenu, QPushButton, QSpinBox,
                                QToolTip, QVBoxLayout, QWidget)
 
 from .. import keyframes as KF
@@ -388,6 +388,13 @@ class KeyEditor(QWidget):
         self.preview.valueChanged.connect(self._preview)
         self.preview_box = self._labelled('Preview at frame', self.preview)
         f.addWidget(self.preview_box)
+        self.restart = QCheckBox('Restarts')                 # (1.10) Sm4shCloneTool 2.9: z bit 1
+        self.restart.setToolTip('(1.10) It starts again from frame 0 each time its event comes again (a fighter touches '
+                                'the area again, lands again, the hazard goes off again, the other animation ends '
+                                'again; a time: every that many seconds). Off: it starts once a match')
+        self.restart.setAccessibleName('Restarts each time its event comes again')
+        self.restart.toggled.connect(self._restart)
+        f.addWidget(self.restart)
         self.when = Wrap('')
         self.when.setObjectName('hint')
         f.addWidget(self.when)
@@ -562,7 +569,7 @@ class KeyEditor(QWidget):
                 lab = self.event_value_box.findChild(QLabel)
                 if lab is not None:
                     lab.setText({'time': 'Seconds', 'area': 'Area', 'platform': 'Platform', 'hazard': 'Code',
-                                 'anim': 'Animation'}.get(ev, 'Value'))
+                                 'anim': 'Animation', 'item': 'Area'}.get(ev, 'Value'))
                 self.event_value.setDecimals(2 if ev == 'time' else 0)
                 self.event_value.setToolTip({
                     'time': 'Seconds after the match\'s start (60 frames a second)',
@@ -571,9 +578,12 @@ class KeyEditor(QWidget):
                     'hazard': 'The 1.8 hazard\'s code: kind x 10000 + number (1 falling platform landed on, 2 breaking '
                               'platform broken, 3 damage shapes broken; a damage shape\'s trigger 4 x 10000 + n starts '
                               'animation n)',
-                    'anim': 'The number of the animation whose end starts this one (it must play once)'}.get(ev, ''))
+                    'anim': 'The number of the animation whose end starts this one (it must play once)',
+                    'item': '(1.10) The trigger area\'s number: an item touching it starts this one'}.get(ev, ''))
                 self.preview.setValue(st['preview'])
-                self.preview_box.setVisible(ev in ('area', 'platform', 'hazard'))
+                self.preview_box.setVisible(ev in ('area', 'platform', 'hazard', 'item'))
+                self.restart.setChecked(st['restart'])
+                self.restart.setVisible(ev != 'start')
                 from .. import events as EV
                 self.when.setText('Animation %d. %s' % (a.get('number') or 0, EV.describe(self.win.ed.doc, p.name)))
             for w in (self.head, self.tools, self.values, self.lanes, self.start_row):
@@ -753,6 +763,13 @@ class KeyEditor(QWidget):
         if self._busy or a is None or val == KF.start(a)['value']:
             return
         self._run(lambda: self.win.ed.set_start(self.part, value=val))
+        self.refresh()
+
+    def _restart(self, on):
+        a = self.anim()
+        if self._busy or a is None or bool(on) == KF.start(a)['restart']:
+            return
+        self._run(lambda: self.win.ed.set_start(self.part, restart=bool(on)))
         self.refresh()
 
     def _preview(self, val):

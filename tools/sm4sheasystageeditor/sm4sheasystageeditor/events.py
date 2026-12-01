@@ -67,6 +67,9 @@ def part_frame(doc, name, frame, loop=True, sched=None):
     if s is None:
         return 0, loop
     f = max(0, int(frame) - s)
+    st = KF.start(p.keys)
+    if KF.restarts(p.keys) and st['event'] == 'time' and st['value'] > 0:   # (1.10) again every y seconds
+        f = f % max(1, int(round(st['value'] * 60)))
     if p.keys.get('mode') == 'once':
         return f, False
     return f, loop
@@ -85,10 +88,15 @@ def describe(doc, name):
             'area': 'when a fighter touches area %d' % int(v),
             'platform': 'when a fighter lands on platform %d' % int(v),
             'hazard': 'when hazard %d is set off' % int(v),
-            'anim': 'when animation %d (%s) ends' % (int(v), numbered(doc).get(int(v), 'missing'))}[ev]
+            'anim': 'when animation %d (%s) ends' % (int(v), numbered(doc).get(int(v), 'missing')),
+            'item': 'when an item touches area %d' % int(v)}[ev]
     how = {'once': 'plays once and holds its last frame', 'pingpong': 'plays there and back, again and again',
            'loop': 'loops'}[a.get('mode', 'loop')]
     s = schedule(doc).get(name)
     pre = '' if ev in ('start', 'time') else (' (previewed at frame %d)' % s if s is not None else ' (never starts in '
                                                                                                     'the preview)')
-    return 'Starts %s%s, %s.' % (when, pre, how)
+    again = ''
+    if KF.restarts(a):                                                   # (1.10)
+        again = (' It starts again from frame 0 every %g s.' % v if ev == 'time' else
+                 ' It starts again from frame 0 each time the event comes again (the preview shows its first time).')
+    return 'Starts %s%s, %s.%s' % (when, pre, how, again)

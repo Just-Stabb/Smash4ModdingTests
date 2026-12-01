@@ -71,11 +71,12 @@ MAT_CHANNELS = ('final', 'eff')
 MAT_PROPS = {'final': 'NU_finalColorGain', 'eff': 'NU_effColorGain'}
 VIS = 'vis'
 # (1.9) when the animation starts (Sm4shCloneTool 2.8's events: the `_tag_ANM` point's x)
-EVENTS = ('start', 'time', 'area', 'platform', 'hazard', 'anim')
+EVENTS = ('start', 'time', 'area', 'platform', 'hazard', 'anim', 'item')     # (1.10) 6: an item touches area n
 EVENT_CODES = {e: i for i, e in enumerate(EVENTS)}
 EVENT_TITLES = {'start': 'At the match\'s start', 'time': 'After a time (seconds)',
                 'area': 'When a fighter touches area n', 'platform': 'When a fighter lands on platform n',
-                'hazard': 'When a 1.8 hazard is set off (its code)', 'anim': 'When animation n ends'}
+                'hazard': 'When a 1.8 hazard is set off (its code)', 'anim': 'When animation n ends',
+                'item': 'When an item touches area n'}
 PREVIEW = 60                              # the preview frame of an event the editor can't see (a fighter, a hazard)
 # the .omo header after 'OMO ': version 1 / 3 (the reader checks it), a date (Nov 30, 12:00: the game's own files have
 # their own dates there; nothing reads it), 2 (as every game file)
@@ -122,7 +123,15 @@ def start(anim):
     """(1.9) {'event', 'value', 'preview'} of the animation (the match's start when it has none)"""
     st = dict(anim.get('start') or {})
     ev = st.get('event') if st.get('event') in EVENTS else 'start'
-    return {'event': ev, 'value': float(st.get('value', 0.0) or 0.0), 'preview': int(st.get('preview', PREVIEW) or 0)}
+    return {'event': ev, 'value': float(st.get('value', 0.0) or 0.0), 'preview': int(st.get('preview', PREVIEW) or 0),
+            'restart': bool(st.get('restart'))}
+
+
+def restarts(anim):
+    """(1.10) whether its animation starts again from frame 0 each time its event comes again (Sm4shCloneTool 2.9: the
+    `_tag_ANM` point's z bit 1); the match's start comes once"""
+    st = start(anim)
+    return st['restart'] and st['event'] != 'start'
 
 
 def needs_point(anim):
