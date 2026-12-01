@@ -684,7 +684,9 @@ also checked with clang against the mingw-w64 headers (stub types for the rest);
 (0011's: the GX2RSetAttributeBuffer call, the pass counter's getter) in the vanilla executable and `exe_v46z_gkb21_cem16`;
 `cemu/tests/rollback_store_test.cpp` (0011: 11 depth-2 rollbacks in a row, each from a save point a re-run took, the state and the
 mirror checked after each; the hunt's word compare; the GX2R report) passes, also built with AddressSanitizer and UBSan
-(`RB_TEST_ASAN=1`). Not run yet: run 5 (`docs/rollback-phase2.md`, P9).
+(`RB_TEST_ASAN=1`). **Built** with MSVC on Actions: run 46588760938 (commit 564fea0, attempt 3: the first two failed in vcpkg's
+download of ninja from GitHub's releases, before any compile; every step passed; no warning in `Smash4Probe.cpp` or
+`GX2_Resource.cpp`). Not run yet: run 5 (`docs/rollback-phase2.md`, P9).
 
 ## Updating the base
 

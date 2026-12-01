@@ -1591,6 +1591,8 @@ Details: `cemu/README.md`, "Crash reports and the clock hunt (0011)".
 - Checked here: 0001-0011 apply at `29f2f1f`; syntax checks (the Windows-only code also against the mingw-w64 headers with clang);
   `check_gameplay_sites.py` 144/144 in both executables; `rollback_store_test.cpp` (the second rollback, the hunt's compare, the
   GX2R report) also with AddressSanitizer / UBSan; `rollback_report_test.py` 17 tests.
+- **Built** with MSVC on Actions: run 46588760938 (commit 564fea0, attempt 3; the first two failed downloading ninja in vcpkg; no
+  warning in `Smash4Probe.cpp` or `GX2_Resource.cpp`).
 - **Run 5** (`docs/rollback-phase2.md`): P9, the same session on this build. It decides: the clock's source (H / WW lines) and
   what kills Cemu (a CRASH REPORT line), or that the GX2R guard was enough.
 
