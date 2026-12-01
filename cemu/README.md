@@ -36,6 +36,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0026-smash4-rollback-bad-dl-display-waiters-waits.patch` | Bad display lists, display waiters, all waits (phase 2, on top of 0001 - 0025): a display list call that doesn't start with a packet isn't sent to the GPU (run 19's 1080p death); threads already waiting for a vsync / flip are released at a rollback's start (the 12.8 ms wait); every thread's waits during rollbacks logged; a KH breadcrumb at each re-run step |
 | `patches/0027-smash4-rollback-untracked-sound-handles.patch` | Untracked sound handles (phase 2, on top of 0001 - 0026): a sound handle the snapshot leaves out is released and attached as without rollbacks (run 20's every-frame test broke the sound thread's voice lists); no sound refcount decremented below 0 |
 | `patches/0028-smash4-rollback-live-pacing-effect-kill.patch` | Live pacing, effects killed before a restore (phase 2, on top of 0001 - 0027): a batch waits at its end for the emulated vsync its restore released, so live frames stay at 60 on any display; the effects a restore takes back are killed first through the game, so nothing outside the snapshot keeps drawing them |
+| `patches/0029-smash4-rollback-undo-kill-writes.patch` | Kills undone in the snapshot (phase 2, on top of 0001 - 0028): the pages 0028's effect kills write are put back to the last save before the restore (run 22's crash right after a restore) |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -87,6 +88,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0025-smash4-rollback-heap-rang
 git apply path\to\Smash4ModdingTests\cemu\patches\0026-smash4-rollback-bad-dl-display-waiters-waits.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0027-smash4-rollback-untracked-sound-handles.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0028-smash4-rollback-live-pacing-effect-kill.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0029-smash4-rollback-undo-kill-writes.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -1265,6 +1267,29 @@ syntax check of `Smash4Probe.cpp` and `GX2_Event.cpp` (`-Wall -Wextra`, no new w
 `cemu/tests/rollback_store_test.cpp` (0028: a batch waiting for the next vsync only when owed; presents counted; the per-second
 text) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46745575377 (commit 910ab33; every step
 passed; no warning in `Smash4Probe.cpp` or `GX2_Event.cpp`). Not run yet: run 22 (`docs/rollback-phase2.md`, P33 / P34).
+
+## Kills undone in the snapshot (0029)
+
+Phase 2, run 22 (`docs/rollback-netplay.md`, "Phase 2 results: run 22"): P33 crashed at frame 369, 1 ms after a restore, in the
+draw side of the first re-run pass: the walk of the list at `0x10573F08` (`0x03306830`, called at `0x033026F4`) called `0x03352E70`
+(lr `0x033068C4`) on a node's object that read 2.
+
+- **Why**: 0028 kills the effects being taken back right before the restore, but after the save at the same step's return. The
+  restore puts back the pages the frames since its save point wrote (their deltas); the pages the kills wrote after the last save are
+  in no delta, so the restore left them as the kills had made them: here a node the kill path added, in a page the restore didn't
+  touch, under a list head the restore did put back.
+- **Now**, when any effect was killed, every region page written since that save (the write watch, or a compare with the mirror) is
+  put back to the mirror, the state at that save, before the restore runs (left-out bytes keep the kills' writes, as everything
+  outside the snapshot does: that is what the kills are for). Counted on the session line.
+- The logic thread's longer rollback time in run 22 (11.6 ms against 4.4) is 0028's wait for the display slot at the batch's end,
+  counted in its slice: by design.
+- For a bisect if this misses: `CEMU_SMASH4_RB_FX_KILL_FIRST=0` (no kills) and `CEMU_SMASH4_RB_KEEP_PACE=0` (no display wait), each
+  in a bat of run 23.
+
+Checked here: 0001 - 0029 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 247 of 247 sites (0029's: the draw
+side's list walk) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0029: writes after a
+save put back, a left-out byte's kept) passes, also with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

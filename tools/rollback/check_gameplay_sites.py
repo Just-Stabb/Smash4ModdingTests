@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill. Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -300,6 +300,9 @@ SITES = [
     (0x032F02DC, "bl 0x334f308", "... and kills it (r4 0: fading; 0028 calls it with r4 1: at once)"),
     (0x0334F3BC, "lwz r3, -0x6f8c(r31)", "0x0334F308 with r4 != 0: the effect library's system [0x10429074] ..."),
     (0x0334F3C0, "bl 0x4a55714", "... kills the emitter set at once"),
+    # 0029: run 22's crash: the draw side's walk of the list at 0x10573F08 (0x03306830, called at 0x033026F4)
+    (0x033026F4, "bl 0x3306830", "the draw side walks the list at 0x10573F08 ..."),
+    (0x033068C0, "bl 0x3352e70", "... calling 0x03352E70 on each node's object (+8): run 22's crash, a node a kill had added"),
 ]
 
 

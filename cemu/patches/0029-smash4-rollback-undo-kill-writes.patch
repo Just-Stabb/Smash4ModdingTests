@@ -1,0 +1,101 @@
+Smash 4 rollback phase 2, after run 22: the writes 0028's effect kills make undone before the restore; applied after 0001-0028 at
+Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 22's P33 crashed at frame 369, 1 ms after a restore, in the draw side's walk of
+the list at 0x10573F08 (0x03306830, called at 0x033026F4; lr 0x033068C4: 0x03352E70 on a node's object, 2): 0028 killed the
+effects being taken back after the save at that step's return, so the pages the kills wrote were in no frame's delta and the
+restore left them as the kills had made them (a node added in one page, the list's head restored in another). Now, when any
+effect was killed, every region page written since that save is put back to the mirror (the state at the save) before the
+restore; only what lies outside the snapshot, or is left out of it, keeps the kills (what they were for). Also: the 0028 vsync wait
+at a batch's end counts in the logic thread's rollback time (run 22's 11.6 ms against 4.4: the wait, by design).
+cemu/README.md "Kills undone in the snapshot (0029)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index e74491c..2f9fc7c 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3259,6 +3259,7 @@ namespace Smash4Probe
+ 		uint64 dlBadSkipped = 0, vsyncWoken = 0;      // 0026
+ 		uint64 sndDecRefused = 0, sndUntracked = 0;   // 0027
+ 		uint64 paceWaits = 0, fxKilledBeforeRestore = 0; // 0028
++		uint64 fxKillPagesUndone = 0;                 // 0029
+ 		sint64 paceWaitNs = 0;
+ 		sint64 ktLogicNs = 0, ktRenderNs = 0, ktOtherNs = 0; // 0021: host time in a rollback (restore to check) by guest thread kind
+ 		uint64 condWakes = 0, dlBadCalls = 0;         // 0019: parked threads' conds woken after a restore; display lists called that don't start with a packet
+@@ -6643,9 +6644,25 @@ namespace Smash4Probe
+ 	// re-run makes those effects again. CEMU_SMASH4_RB_FX_KILL_FIRST=0: not killed.
+ 	constexpr uint32 RB_FX_KILL_NOW = 0x0334F308, RB_FX_KILL_NOW_WORD = 0x7C0802A6, RB_FX_SYSTEM = 0x10429074;
+ 	static bool s_rbFxKillFirstOn = true, s_rbFxSystemLogged = false;
++	// 0029: every region page written since the last save back to the mirror (its state at that save); the pages count
++	static uint64 RbUndoSinceSave()
++	{
++		std::vector<uint32> pages;
++		RbCollectDirty(pages, false);
++		for (uint32 p : pages)
++		{
++			const sint32 idx = RbPageIndex(p);
++			if (idx >= 0)
++				RbRestorePage(p, RbMirror(idx));
++		}
++		if (s_rbWatch)
++			RbWwResetRegions();
++		return pages.size();
++	}
++
+ 	static void RbFxKillTakenBack(uint64 p0, uint64 K)
+ 	{
+-		if (!s_rbFxKillFirstOn || !s_rbFxRewind || memory_readU32(RB_FX_KILL_NOW) != RB_FX_KILL_NOW_WORD || !PPCInterpreter_getCurrentInstance())
++		if (!s_rbFxKillFirstOn || !s_rbFxRewind || s_rbFull || memory_readU32(RB_FX_KILL_NOW) != RB_FX_KILL_NOW_WORD || !PPCInterpreter_getCurrentInstance())
+ 			return;
+ 		// the slots' count, stride and offset, read from the manager's own kill (the modpack moves the slots: 0x4040, not 0x1540)
+ 		const uint32 wCount = memory_readU32(0x032F02AC), wStride = memory_readU32(0x032F02B4), wSlot = memory_readU32(0x032F02BC);
+@@ -6661,6 +6678,7 @@ namespace Smash4Probe
+ 			const uint32 sys = memory_readU32(RB_FX_SYSTEM);
+ 			Log("[rb] 0028: the effect library's system [0x10429074] = 0x{:08x} ({}, {})", sys, RbName(sys), RbInRegions(sys) ? "in the snapshot" : "outside the snapshot");
+ 		}
++		bool killed = false;
+ 		for (uint64 k = p0; k <= K; k++)
+ 		{
+ 			if (!RbHave(k))
+@@ -6675,8 +6693,16 @@ namespace Smash4Probe
+ 					continue;                         // already gone (or its slot reused)
+ 				PPCCoreCallback(RB_FX_KILL_NOW, slot, 1u, 0u, 0u);
+ 				s_rbSt.fxKilledBeforeRestore++;
++				killed = true;
+ 			}
+ 		}
++		if (!killed)
++			return;
++		// 0029: the kills ran after the save at this step's return, so the pages they wrote are in no frame's delta and the restore
++		// wouldn't put them back (run 22's P33 crashed 1 ms after a restore in the draw side's walk of the list at 0x10573F08
++		// (0x03306830): a node added by a kill in a page the restore left as it was). Every region page written since that save is put
++		// back to the mirror (the state at the save) first; only what lies outside the snapshot (or is left out of it) keeps the kills
++		s_rbSt.fxKillPagesUndone += RbUndoSinceSave();
+ 	}
+ 
+ 	// ---- 0025: ranges left out inside a heap only while their heap block is the same allocation ----
+@@ -7870,7 +7896,7 @@ namespace Smash4Probe
+ 			"skipped {} and the draw side's waits for them {}; GPU-written ranges kept in heap regions {}; left-out heap ranges put back as their "
+ 			"block changed {}; bad display-list calls not made {}; rollbacks that released the display waiters {}; sound: releases on handles left "
+ 			"out (untracked) {}, refcount decrements refused (already 0) {}; batches that waited for the display slot they used {} ({:.3f} ms avg); "
+-			"effects the restores took back killed first {}; {}",
++			"effects the restores took back killed first {} (the pages those kills wrote put back first {}); {}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+ 			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
+ 			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
+@@ -7883,7 +7909,7 @@ namespace Smash4Probe
+ 			s.tdHeld, s.tdReleases, s.tdDeferredFrees, s.tdApplied, s.tdUndone, s.tdDropped, s.tdGuarded, s.dlBlocks, ms(s.ktLogicNs, s.rollbacks),
+ 			ms(s.rerunNs, s.rollbacks), ms(s.ktRenderNs, s.rollbacks), ms(s.ktOtherNs, s.rollbacks), s_rbHeapChecks, s.heapDamage, s.heapRepaired, s.rendersSkipped,
+ 			s.drawWaitsSkipped, s.gpuWritesKept, s.exBlockDropped, s.dlBadSkipped, s.vsyncWoken, s.sndUntracked, s.sndDecRefused,
+-			s.paceWaits, ms(s.paceWaitNs, s.paceWaits), s.fxKilledBeforeRestore, RbFpsText());
++			s.paceWaits, ms(s.paceWaitNs, s.paceWaits), s.fxKilledBeforeRestore, s.fxKillPagesUndone, RbFpsText());
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+ 		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
+@@ -7898,7 +7924,7 @@ namespace Smash4Probe
+ 		a.gpuDrainMaxNs = std::max(a.gpuDrainMaxNs, s.gpuDrainMaxNs); a.presentsSkipped += s.presentsSkipped; a.vsyncSkipped += s.vsyncSkipped; a.parksAttrib += s.parksAttrib; a.condWakes += s.condWakes; a.dlBadCalls += s.dlBadCalls;
+ 		a.tdHeld += s.tdHeld; a.tdApplied += s.tdApplied; a.tdUndone += s.tdUndone; a.tdDropped += s.tdDropped; a.tdGuarded += s.tdGuarded; a.tdReleases += s.tdReleases; a.tdDeferredFrees += s.tdDeferredFrees; a.heapDamage += s.heapDamage; a.rendersSkipped += s.rendersSkipped;
+ 		a.gpuWritesKept += s.gpuWritesKept; a.heapRepaired += s.heapRepaired; a.drawWaitsSkipped += s.drawWaitsSkipped; a.exBlockDropped += s.exBlockDropped; a.dlBadSkipped += s.dlBadSkipped; a.vsyncWoken += s.vsyncWoken; a.sndUntracked += s.sndUntracked; a.sndDecRefused += s.sndDecRefused;
+-		a.paceWaits += s.paceWaits; a.paceWaitNs += s.paceWaitNs; a.fxKilledBeforeRestore += s.fxKilledBeforeRestore;
++		a.paceWaits += s.paceWaits; a.paceWaitNs += s.paceWaitNs; a.fxKilledBeforeRestore += s.fxKilledBeforeRestore; a.fxKillPagesUndone += s.fxKillPagesUndone;
+ 		a.dlBlocks += s.dlBlocks; a.ktLogicNs += s.ktLogicNs; a.ktRenderNs += s.ktRenderNs; a.ktOtherNs += s.ktOtherNs;
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
+ 		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;

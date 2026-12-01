@@ -2187,6 +2187,23 @@ Details: `cemu/README.md`, "Live pacing, effects killed before a restore (0028)"
 - **Built** with MSVC on Actions: run 46745575377 (commit 910ab33; every step passed; no warning in the changed files).
 - **Run 22** (`docs/rollback-phase2.md`): P33 (every 4th frame) and P34 (every frame).
 
+### Phase 2 results: run 22, P33 (2026-12-01)
+
+The 0028 build (Actions run 46745575377). P33 (every 4th frame) crashed at frame 369 after 33 rollbacks, 1 ms after the restore at
+372 (re-running 370 .. 371, in the draw side): an access violation reading guest `0x8` in the draw side's walk of the list at
+`0x10573F08` (`0x03306830`; lr `0x033068C4`: `0x03352E70` on a node's object, which read 2). The effect library's system turned out
+to be in the snapshot (`0x12C811C0`, a root-heap block). The logic thread's rollback time rose to 11.6 ms (wall 14.6): 0028's wait for
+the display slot, counted in its slice. P34 wasn't run.
+
+### Phase 2, after run 22: kills undone in the snapshot (patch 0029, 2026-12-01)
+
+Details: `cemu/README.md`, "Kills undone in the snapshot (0029)".
+- 0028's effect kills ran after the save at the step's return, so the pages they wrote were in no delta and the restore left them
+  half done (the crash). Now every region page written since that save is put back to the save's state before the restore; only
+  what the snapshot doesn't cover keeps the kills.
+- **Run 23** (`docs/rollback-phase2.md`): P35 (every 4th frame), P36 (every frame), and two bisect sessions, P37 (no effect kills) and
+  P38 (no display wait), for if P35 or P36 fails.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

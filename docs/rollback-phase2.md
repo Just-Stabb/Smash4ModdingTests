@@ -797,3 +797,33 @@ files `P33_sync_every4.bat` and `P34_sync.bat` come with it (or unzip `Phase2_ru
 **What it decides:**
 - Whether the match runs at its normal speed while going back (60 game frames a second on any display).
 - Whether the effects that stayed are gone.
+
+## Results: run 22 (P33), 2026-12-01
+
+P33 crashed after about 6 seconds. The new way of removing effects before going back left some of the game's memory half changed,
+and the game tripped over it right after the step back.
+
+The new build (patch 0029) puts that memory back too. In case something else is at fault, this run has two extra test files that
+each turn one of the previous build's two changes off.
+
+## Run 23: P35, P36, and if needed P37 and P38
+
+The same match as before. Get the newest build (Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`);
+`patches-applied.txt` must list `0029-smash4-rollback-undo-kill-writes.patch` too. The files `P35_sync_every4.bat`, `P36_sync.bat`,
+`P37_bisect_no_fxkill.bat` and `P38_bisect_no_pace.bat` come with it (or unzip `Phase2_run23_bat_files.zip` into the folder with the new
+`Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P35_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. It goes back every 4th frame: **watch the effects** and the
+   speed (it should look normal). Let it play through the results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P36_sync.bat` and do the same match again (every frame): **say how smooth it looks** and whether the speed is normal.
+3. **Only if P35 or P36 crashed or froze:** do the same match with `P37_bisect_no_fxkill.bat`, then with `P38_bisect_no_pace.bat`.
+4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump. **If it freezes for more than a
+   minute:** close Cemu (Task Manager if needed). Then go on with the next step.
+
+**Send back:** every `P35_` to `P38_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in each.
+
+**What it decides:**
+- Whether the match runs at normal speed with the effects behaving, at every 4th frame and every frame.
+- If not, which of the previous build's two changes is at fault (P37 / P38).
