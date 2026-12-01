@@ -362,7 +362,9 @@ and the loads the hold released (L lines). Tests: `tools/rollback/compare_checks
 Checked here: 0001 - 0005 apply at `29f2f1f` with the workflow's apply loop (the result is the tree the patch was made from);
 `Smash4Probe.cpp` compiles (g++ 13 `-fsyntax-only -std=c++20 -Wall -Wextra`, Cemu's precompiled header, fmt 12.1, Boost 1.83:
 no warning in it); `check_gameplay_sites.py` finds its 77 sites (0005's hook sites and the code around them among them) in the
-vanilla executable and two of the modpack's. Not run yet: run 4 (`docs/rollback-phase1.md`) is the test.
+vanilla executable and two of the modpack's. **Built** with MSVC on Actions: run 46543827746 (commit 49068ec; apply,
+configure, build, package and upload passed; `Smash4Probe.cpp` compiled without a warning). Not run yet: run 4
+(`docs/rollback-phase1.md`) is the test.
 
 ## Updating the base
 

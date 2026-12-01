@@ -210,7 +210,9 @@ you still have it (C10 compares itself with it).
 
 1. **C10.** Double-click `C10_replay.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle
    64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. Let it run through the victory screen
-   and the results back to the main menu, wait about a minute there, close Cemu.
+   and the results back to the main menu, wait about a minute there, close Cemu. (The tape's button presses on the results
+   screens now come a moment earlier than when you made them, because the freeze is longer. If the game stays on a results
+   screen, press A to go on: that's fine, what matters ends with the victory screen.)
 2. **C11.** `C11_replay.bat`, exactly the same.
 3. **C12.** `C12_replay.bat`, exactly the same.
 

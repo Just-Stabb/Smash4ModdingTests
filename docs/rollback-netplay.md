@@ -1046,7 +1046,8 @@ comparison's helpers in a stand-alone test; `check_gameplay_sites.py`: 77 of 77 
 the modpack's; `compare_checksums_test.py`: 31 tests. On run 3's logs the tool now prints `battle world paused: DIFFERENT, A
 3826-3831 (6), 3935-3955 (21); B 3826-3831 (6), 3935-3956 (22)` for C8 / C9 and `same in both` for C6 / C7.
 
-**Built:** MSVC on Actions: pending.
+**Built:** MSVC on Actions, run 46543827746 (commit 49068ec), artifact `cemu-smash4-windows-x64`: 0001-0005 applied, configure,
+build, package and upload passed; `Smash4Probe.cpp` compiled without a warning.
 
 **Run 4** (`docs/rollback-phase1.md`, "Run 4"): three replays of run 3's Kongo Jungle 64 tape (`tape_C8.bin`) with 0005:
 C10 (compared with C8 if its log is still there: another build, so on the fields both have), C11 against C10, C12 against
