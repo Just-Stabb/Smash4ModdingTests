@@ -11,9 +11,10 @@
 // to their used size; 0017: sound handle references across restores; 0018: sound starts kept / made again / dropped across a
 // batch, the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
-// list calls checked for a packet header. Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
+// list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
+// its release loops' guard. Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0019 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0020 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -962,10 +963,10 @@ static void TestCondWakeAndDl()
 	s_rbCondWakeOn = true;
 	activeThreadCount = 0;
 	s_rbParkNames.clear();
+	CHECK(!RbInRenderArea(0x39E409AC));                 // 0020: the area is left out by default
+	s_rbRenderOn = true;
 	CHECK(RbInRenderArea(0x39E409AC) && !RbInRenderArea(0x42220000) && !RbInRenderArea(0x136D1C40));
 	s_rbRenderOn = false;
-	CHECK(!RbInRenderArea(0x39E409AC));
-	s_rbRenderOn = true;
 	// display list calls: a type-3 header is fine, eft data (run 12) isn't
 	s_rbSession = true;
 	memory_writeU32(A + 0x100, 0xC0016900);
@@ -976,6 +977,57 @@ static void TestCondWakeAndDl()
 	CHECK(s_rbSt.dlBadCalls == 1);
 	s_rbEx.clear();
 	RbGpuCmdBattleStart();
+}
+
+// 0020: the model render data's teardown (0x034786D4 from 0x0341F154) held while rollbacks run, dropped by a restore to before it,
+// let go once out of reach (here with no guest thread: counted as leaked); outside rollbacks the call is made; the release loops
+// skip an entry whose vtable isn't live
+static void TestTeardown()
+{
+	Setup(false);
+	s_rbMode = RB_SYNC;
+	s_rbStopped = false;
+	s_rbSt = RbStats();
+	s_rbTdOn = s_rbTdHooked = true;
+	s_rbTdHeld.clear();
+	PPCInterpreter_t cpu{};
+	const uint32 obj = 0x22005000;
+	auto teardown = [&]() {
+		cpu.gpr[3] = obj;
+		cpu.gpr[4] = 3;
+		cpu.spr.LR = 0;
+		cpu.instructionPointer = 0;
+		HLE_RbTeardown(&cpu);
+	};
+	RbTdOnSave(10);
+	teardown();
+	CHECK(cpu.instructionPointer == RB_TD_SITE + 4 && s_rbTdHeld.size() == 1 && s_rbTdHeld[0].tag == 10 && s_rbTdHeld[0].flags == 3);
+	RbTdOnRestore(10);                                   // the restored model points at it again
+	CHECK(s_rbTdHeld.empty() && s_rbSt.tdUndone == 1);
+	RbTdOnSave(11);
+	teardown();
+	RbTdOnSave(11 + RbTdReach());                        // still reachable: held
+	CHECK(s_rbTdHeld.size() == 1);
+	RbTdOnSave(12 + RbTdReach());                        // out of reach: let go (no guest thread here: leaked)
+	CHECK(s_rbTdHeld.empty() && s_rbSt.tdDropped == 1);
+	s_rbMode = RB_OFF;                                   // no rollbacks: the call is made
+	teardown();
+	CHECK(cpu.instructionPointer == RB_TD_FN && cpu.spr.LR == RB_TD_SITE + 4 && s_rbTdHeld.empty());
+	// the guard
+	const uint32 e = 0x22006000, vt = 0x10100000;
+	memory_writeU32(vt + 0x14, 0x02001000);
+	memory_writeU32(e, vt);
+	cpu.gpr[3] = e;
+	HLE_RbTeardownGuard<0>(&cpu);
+	CHECK(cpu.gpr[5] == vt && cpu.instructionPointer == RB_TDG_SITE[0] + 4);
+	memory_writeU32(e, 0);                               // run 11's entry: torn down
+	HLE_RbTeardownGuard<1>(&cpu);
+	CHECK(cpu.instructionPointer == RB_TDG_SKIP[1] && s_rbSt.tdGuarded == 1);
+	s_rbSession = false;                                 // outside a session the game's own code runs
+	HLE_RbTeardownGuard<2>(&cpu);
+	CHECK(cpu.gpr[11] == 0 && cpu.instructionPointer == RB_TDG_SITE[2] + 4);
+	s_rbSession = true;
+	s_rbTdHooked = false;
 }
 
 static void TestPads()
@@ -1010,6 +1062,7 @@ int main()
 	TestSoundStarts();
 	TestGpuAndPresent();
 	TestCondWakeAndDl();
+	TestTeardown();
 	TestPads();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

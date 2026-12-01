@@ -504,3 +504,35 @@ dash and shield effects stay on screen; whether the picture jumps back or stutte
 - Whether going back keeps working for the whole match now.
 - Whether sounds and effects behave as in a normal match while going back every frame.
 - Who still asks the graphics card to draw from the wrong memory, if the error dumps remain.
+
+## Results: run 13 (P17), 2026-12-01
+
+Cemu crashed the first time the game went back. Putting back only half of the drawing threads' memory (the game's half) left one
+drawing thread with a to-do list whose new entries had been taken away, and it read an entry that wasn't there.
+
+The new build (patch 0020) stops putting that memory back at all, as in run 11, which played much further. Instead it fixes the
+one thing that went wrong in run 11: when the game throws away a model's drawing data during frames that may be replayed, the
+build now waits a few frames before really throwing it away, so a replay finds it still there.
+
+## Run 14: P18 (the same test on the new build)
+
+The same as runs 2 to 13, one session, about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0020-smash4-rollback-teardown-hold-render-out.patch` too.
+The file `P18_sync.bat` comes with it (or unzip `Phase2_run14_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P18_sync.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK vs a
+   level 9 CPU Mario. Once it starts, don't touch the controller.
+2. About 4 seconds in, the game starts going back every frame.
+3. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump.
+4. **If it freezes for more than a minute:** close Cemu (Task Manager if needed).
+5. If it keeps going: let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+
+**Send back:** every `P18_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`, `smash4_rbdiff_` or
+`smash4_crash_` files), zipped, and what you saw and heard: whether sound effects play, play twice or cut off; whether landing,
+dash and shield effects stay on screen; whether the picture jumps back or stutters.
+
+**What it decides:**
+- Whether going back keeps working for the whole match now.
+- Whether sounds and effects behave as in a normal match while going back every frame.
+- Who still asks the graphics card to draw from the wrong memory, if the error dumps come back.

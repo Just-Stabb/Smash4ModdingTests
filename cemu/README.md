@@ -27,6 +27,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0017-smash4-rollback-sound-handles.patch` | Sound handles (phase 2, on top of 0001 - 0016): a sound handle's release holds its refcount decrement until no rollback can reach before it, a restore undoes the references taken and drops the releases held after its save point, a handle on a dead object reads as finished; V lines print the weapons' energies and the ground pools' hashes |
 | `patches/0018-smash4-rollback-sound-starts-render-present.patch` | Sound starts, the rendering area, presents (phase 2, on top of 0001 - 0017): a re-run's sound start that matches the first run's keeps the first run's voice, and the voices nothing asks for again lose their reference at the batch's end; the rendering area `0x36600000`-`0x42220000` is in the snapshot (run 11 crashed on a render object the draw side had torn down); the GPU is drained before a restore and the restored pages reported to its buffer cache; re-run passes present nothing and don't wait for vsyncs; traced passes off by default; V lines print positions' and speeds' bits |
 | `patches/0019-smash4-rollback-render-threads-cond-wake.patch` | Render threads' bytes, condition wake-ups (phase 2, on top of 0001 - 0018): in the rendering area only the logic thread's bytes go back (run 12 deadlocked on NU's command manager handshake that 0018 restored); after a restore the conditions parked threads wait on are woken; display list calls that don't start with a packet are counted and logged |
+| `patches/0020-smash4-rollback-teardown-hold-render-out.patch` | Teardowns held, rendering area out (phase 2, on top of 0001 - 0019): the rendering area is left out of the snapshot again (runs 12 and 13 broke NU's command manager); the model render data's teardown (run 11's crash) is held while a rollback can reach it, dropped by a restore before it and made once out of reach; its release loops skip dead entries |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -69,6 +70,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0016-smash4-rollback-gpu-cmd-p
 git apply path\to\Smash4ModdingTests\cemu\patches\0017-smash4-rollback-sound-handles.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0018-smash4-rollback-sound-starts-render-present.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0019-smash4-rollback-render-threads-cond-wake.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0020-smash4-rollback-teardown-hold-render-out.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -962,6 +964,38 @@ handshake wait, its two callers) in the vanilla executable and `exe_v46z_gkb21_c
 parked thread's cond woken, not an event nor an unparked thread, the switch; the rendering area's bounds; a bad display list call
 counted) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46629162905 (commit 21ab105; every
 step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 13 (`docs/rollback-phase2.md`, P17).
+
+## Teardowns held, rendering area out (0020)
+
+Phase 2, run 13 (`docs/rollback-netplay.md`, "Phase 2 results: run 13"): Cemu crashed at the first rollback, in NU::CommandManager's
+first pass after the restore (guest pc `0x03729378`, called from `0x036F4600`, reading `0xC`). With 0019 the logic thread's side of the
+manager's queue went back and the manager's own side didn't. Run 12 (the whole area restored) had deadlocked the manager; run 11
+(the area left out) ran 966 frames and about 700 rollbacks before its one crash.
+
+- **The rendering area is left out again** (0018's region off by default). `CEMU_SMASH4_RB_RENDER=1` puts it back, with 0019's rule
+  (only the logic thread's bytes there).
+- **The model render data's teardown is held.** Run 11's crash: the model teardown `0x0341EE14` calls `0x034786D4` on
+  `[model + 0x6E4]` (at `0x0341F154`, its only caller); that releases 3 x 5 entries (vtable slot `+0x14` on `+0x0`, `+0xC`, `+0x10`;
+  the animation manager on `+0x4`; `[0x1042E94C]` on `+0x8`) and deletes the object. The entries' render objects are in the area. On
+  the logic thread while rollbacks run, that call isn't made: the object and flags are recorded with the latest save point, and
+  the model clears its pointer and goes on as usual.
+  - A restore to p0 drops the held teardowns from p0 on: the restored model points at the object again, intact, and the re-run
+    tears it down again (held again).
+  - At save point k, the teardowns tagged before k - reach are made (`PPCCoreCallback(0x034786D4, object, flags)`) at the top of
+    `RbSave`, before the save; reach = the deepest rollback the mode makes (`max(depth, delay)`) + 2.
+  - The session's end makes the rest. `CEMU_SMASH4_RB_TEARDOWN_HOLD=0`: not held.
+  - For those few frames the object's render objects stay registered; the model itself is gone.
+- **Release loops guarded.** In `0x034786D4`'s three loops (`0x03478708`, `0x03478788`, `0x034787C4`) an entry whose vtable isn't in
+  the executable's data or whose slot `+0x14` isn't code is skipped and cleared, as after a release (counted; the first 8 logged).
+  The game's code runs as usual outside sessions.
+- 0019's condition wake-ups and display-list call checks stay. The session line counts teardowns held / made / dropped by a restore
+  / leaked and the entries skipped.
+
+Checked here: 0001 - 0020 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 194 of 194 sites (0020's: the release
+loops and their clears, the delete) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0020:
+a teardown held, dropped by a restore, let go out of reach, made outside rollbacks; the guard on a live and a dead entry and outside
+a session; the area off by default) passes, also with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

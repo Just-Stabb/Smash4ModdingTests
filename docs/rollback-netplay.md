@@ -1937,6 +1937,38 @@ Details: `cemu/README.md`, "Render threads' bytes, condition wake-ups (0019)".
 - **Built** with MSVC on Actions: run 46629162905 (commit 21ab105; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 13** (`docs/rollback-phase2.md`): P17, the same session on this build.
 
+### Phase 2 results: run 13, P17 (2026-12-01)
+
+The 0019 build (Actions run 46629162905), the same session.
+- **A crash at the first rollback**: the restore at frame 240 (back to 238, 1,555 pages), then 227 ms later, while re-running
+  238 .. 239 outside the step, an access violation in guest code reading `0xC`: guest pc `0x03729378` (entered from `0x036F4600`,
+  a command the manager runs through its ctr), sp `0x115D6DB0`, NU::CommandManager's stack. The logic thread was waiting (lr
+  `0x033026F0`).
+- With 0019, in the rendering area only the logic thread's bytes went back: the producer side of NU's command queue was rewound,
+  the manager's own side (its positions, written only by it) stayed live, and the manager read an entry that wasn't there.
+  0018 (the whole area) had deadlocked it, run 11 (the area out) ran 966 frames.
+- No "display list called" line and no GPU command buffer error before the crash.
+
+### Phase 2, after run 13: teardowns held, rendering area out (patch 0020, 2026-12-01)
+
+Details: `cemu/README.md`, "Teardowns held, rendering area out (0020)".
+- **The choice**: the rendering area goes back out of the snapshot (run 11's rule, which held up for about 700 rollbacks), and run
+  11's crash is fixed where it happens: the model render data's teardown (`0x034786D4`, called only at `0x0341F154` from the model
+  teardown `0x0341EE14`) is held while a rollback can reach it, like 0017's sound releases. A restore before it drops it (the
+  restored model finds its render data intact and the re-run tears it down again); once out of reach it is made, before the save.
+- Why not restore the area coherently (save and restore only with NU's command manager idle and its queue empty): the manager's
+  queue and positions, its handshake state and its waiting thread's stack would all have to agree at every save point and every
+  restore; runs 12 and 13 broke on two different halves of that, and parking already waits for the manager to be idle without
+  making its state restorable. Holding one teardown is narrow and was the only crash in 966 frames of run 11.
+- Why not every free in the area: its blocks are NU's own (no heap the probe saw made), freed through many paths (thousands of
+  draw-side ranges); the teardown is the one path seen failing. The release loops in it now also skip entries whose vtable isn't
+  live, as a guard.
+- Kept from 0019: the conds parked threads wait on are woken after a restore; display list calls are checked.
+- Checked here: 0001-0020 apply at `29f2f1f`; syntax checks; `check_gameplay_sites.py` 194/194 in both executables;
+  `rollback_store_test.cpp` (a teardown held, dropped by a restore, let go out of reach, made outside rollbacks; the guard) also
+  under ASan / UBSan; `rollback_report_test.py`, `compare_checksums_test.py`.
+- **Run 14** (`docs/rollback-phase2.md`): P18, the same session on this build.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
