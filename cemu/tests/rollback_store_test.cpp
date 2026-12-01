@@ -8,9 +8,9 @@
 // mirror equal to memory after each; the hunt's word compare; the GX2R offset report; 0013: the animation heap's range, the
 // traced step's load decoder and address kinds; 0014: the recompiler kept out of a traced pass; 0015: the clock write's value
 // followed back through the loads and stores of the pass (taint), the store decoder; 0016: display lists scoped to the battle and
-// to their used size. Linux / g++ (it maps a 4 GiB guest space
+// to their used size; 0017: sound handle references across restores. Linux / g++ (it maps a 4 GiB guest space
 // lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer and UBSan.
-// Build and run against a Cemu tree with patches 0001-0016 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0017 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -697,6 +697,75 @@ static void TestGpuCmdBattle()
 	RbGpuCmdBattleStart();
 }
 
+// 0017: sound handles: a release's decrement held back and dropped by a restore before it, applied once out of reach; an attach's
+// reference undone by a restore before it; a handle on an object that isn't alive reported finished
+static void TestSoundHandles()
+{
+	Setup(false);
+	s_rbMode = RB_SYNC;
+	s_rbStopped = false;
+	s_rbSndOn = s_rbSndHooked = true;
+	s_rbSt = RbStats();
+	const uint32 obj = 0x22000000, obj2 = 0x22000100, vt = 0x10100000, hd = 0x22001000;
+	memory_writeU32(vt + 0x24, 0x02001000);
+	memory_writeU32(vt + 0x6C, 0x02002000);
+	for (uint32 o : { obj, obj2 })
+	{
+		memory_writeU32(o + 0x18, 1);
+		memory_writeU32(o + 0x2C, vt);
+	}
+	memory_writeU32(RB_SND_GEN, 5);
+	memory_base[RB_SND_ON] = 1;
+	auto setHandle = [&](uint32 o) {
+		memory_writeU32(hd, o);
+		memory_writeU32(hd + 4, 5);
+		memory_writeU32(hd + 8, RB_SND_MAGIC);
+		memory_base[hd + 0xC] = 0;
+	};
+	PPCInterpreter_t cpu{};
+	// a release after save point 10: held, then dropped by a restore to 10 (the restored handle holds the reference again)
+	setHandle(obj);
+	RbSndOnSave(10);
+	cpu.gpr[3] = hd;
+	cpu.spr.LR = 0x02003000;
+	HLE_RbSndRelease(&cpu);
+	CHECK(memory_readU32(hd) == 0 && memory_readU32(obj + 0x18) == 1 && cpu.instructionPointer == 0x02003000 && s_rbSndHeld.size() == 1);
+	RbSndOnRestore(10);
+	CHECK(s_rbSndHeld.empty() && memory_readU32(obj + 0x18) == 1 && s_rbSt.sndDropped == 1);
+	// an attach after save point 11: its reference undone by a restore to 11
+	RbSndOnSave(11);
+	cpu.gpr[4] = obj2;
+	HLE_RbSndAttach(&cpu);
+	CHECK(cpu.instructionPointer == RB_SND_ATTACH + 4 && s_rbSndTaken.size() == 1);
+	memory_writeU32(obj2 + 0x18, 2);                    // the game's attach took the reference
+	RbSndOnRestore(11);
+	CHECK(memory_readU32(obj2 + 0x18) == 1 && s_rbSt.sndUndone == 1 && s_rbSndTaken.empty());
+	// a release no rollback can reach any more: applied
+	setHandle(obj);
+	RbSndOnSave(12);
+	HLE_RbSndRelease(&cpu);
+	RbSndOnSave(12 + s_rbRingSize + 2);
+	CHECK(memory_readU32(obj + 0x18) == 0 && s_rbSndHeld.empty() && s_rbSt.sndApplied == 1);
+	// the validity check: a live object goes on to the game's check; one that isn't alive is "finished"
+	memory_writeU32(obj + 0x18, 1);
+	setHandle(obj);
+	cpu.gpr[3] = hd;
+	HLE_RbSndValid(&cpu);
+	CHECK(cpu.instructionPointer == RB_SND_VALID + 4);
+	memory_writeU32(obj + 0x2C, 0x6D617000);           // run 10's object: its vtable slot held "map\0"
+	cpu.spr.LR = 0x02003000;
+	HLE_RbSndValid(&cpu);
+	CHECK(cpu.gpr[3] == 1 && cpu.instructionPointer == 0x02003000 && s_rbSt.sndStale == 1);
+	// at the session's end the held releases go through
+	setHandle(obj2);
+	cpu.gpr[3] = hd;
+	HLE_RbSndRelease(&cpu);
+	RbSndFlush();
+	CHECK(memory_readU32(obj2 + 0x18) == 0);
+	s_rbMode = RB_OFF;
+	s_rbSndHooked = false;
+}
+
 static void TestPads()
 {
 	RbPad a{}, b{};
@@ -725,6 +794,7 @@ int main()
 	TestHuntAndGx2r();
 	TestAnimAndTrace();
 	TestGpuCmdBattle();
+	TestSoundHandles();
 	TestPads();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

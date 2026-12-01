@@ -1,0 +1,355 @@
+Smash 4 rollback phase 2, after run 10: sound handles kept consistent across restores, the weapons' and the ground pools' hashed
+values printed; applied after 0001-0016 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 10 (P14): the match clock is right
+and three rollbacks completed; the fourth crashed in the step calling a sound handle's object (0x03678D80 -> slot +0x6C of an
+object in nus3's memory that had been freed and reused: its "vtable" slot held "map\0"). The battle's sound handles go back with a
+restore; the objects' refcounts and the sound thread that frees them don't. Now, on the logic thread while rollbacks run:
+- a handle's release (0x036733C0) clears the handle but holds its refcount decrement, tagged with the latest save point, until
+  no rollback can reach before it; a restore drops the held ones after its save point;
+- a handle's attach (0x03673424) is recorded; a restore takes back the references taken after its save point;
+- a handle's check (0x03673234) reports a handle whose object doesn't look alive as finished, instead of letting the caller use it;
+- CEMU_SMASH4_RB_SOUND=0 turns this off;
+- V lines also print the weapons' (and other non-fighters') energy values and id, and the ground pools' own hashes.
+cemu/README.md "Sound handles (0017)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index ceafd30..c53229a 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -2250,6 +2250,14 @@ namespace Smash4Probe
+ 				vy += GBitsF(o.energy[i][1]);
+ 			}
+ 		s += fmt::format(" speed={:.4f},{:.4f} energies={}", vx, vy, o.nEnergy);
++		// 0017: every energy the hash covers (run 10: wp differed in a field the line didn't show)
++		if (o.cat != 0)
++		{
++			s += " en=";
++			for (uint32 i = 0; i < o.nEnergy; i++)
++				s += fmt::format("{}{:08x},{:08x},{}", i ? ";" : "", o.energy[i][0], o.energy[i][1], o.energy[i][2]);
++			s += fmt::format(" id16=0x{:x}", o.id >> 16);
++		}
+ 		return s;
+ 	}
+ 
+@@ -2280,6 +2288,7 @@ namespace Smash4Probe
+ 		return HashBytes((const uint8*)w.data(), w.size() * 4, h);
+ 	}
+ 
++	static uint64 s_gGroundSub[3] = {};            // 0017: the three pools' own hashes, for the V line
+ 	static uint64 GGround(uint32& grounds, uint32& vertices, uint32& handles)
+ 	{
+ 		grounds = vertices = handles = 0;
+@@ -2290,9 +2299,12 @@ namespace Smash4Probe
+ 		static const uint32 gWords[] = { 0x68, 0x6C };
+ 		static const uint32 vWords[] = { 0x8, 0xC };
+ 		static const uint32 hWords[] = { 0x4, 0x8, 0x1C, 0x28, 0x2C };
+-		h = Mix64(h ^ GPool(gm, 0xC, 0x14, 0x88, 0x70, gWords, 0x72, grounds));
+-		h = Mix64(h ^ GPool(gm, 0x40, 0x48, 0x38, 0x30, vWords, 0, vertices));
+-		h = Mix64(h ^ GPool(gm, 0x78, 0x80, 0x170, 0x160, hWords, 0x163, handles));
++		s_gGroundSub[0] = GPool(gm, 0xC, 0x14, 0x88, 0x70, gWords, 0x72, grounds);
++		s_gGroundSub[1] = GPool(gm, 0x40, 0x48, 0x38, 0x30, vWords, 0, vertices);
++		s_gGroundSub[2] = GPool(gm, 0x78, 0x80, 0x170, 0x160, hWords, 0x163, handles);
++		h = Mix64(h ^ s_gGroundSub[0]);
++		h = Mix64(h ^ s_gGroundSub[1]);
++		h = Mix64(h ^ s_gGroundSub[2]);
+ 		return h;
+ 	}
+ 
+@@ -2420,8 +2432,9 @@ namespace Smash4Probe
+ 			s_csLog << fmt::format("G {} {} {}{}\n", s_sessionIndex, s_frame, totalStr, fields);
+ 		if (fieldsOut)
+ 			*fieldsOut = fields;
+-		vlines.insert(vlines.begin(), fmt::format("world speed={:.4f} battle_frames={} counter20={} timer={} grounds={} vertices={} handles={}",
+-			GBitsF(GU32(G_BATTLE + 0x1C)), GU32(G_BATTLE + 0x14), GU32(G_BATTLE + 0x20), GU32(G_MATCH_CLOCK), grounds, vertices, handles));
++		vlines.insert(vlines.begin(), fmt::format("world speed={:.4f} battle_frames={} counter20={} timer={} grounds={} vertices={} handles={} pools={:08x},{:08x},{:08x}",
++			GBitsF(GU32(G_BATTLE + 0x1C)), GU32(G_BATTLE + 0x14), GU32(G_BATTLE + 0x20), GU32(G_MATCH_CLOCK), grounds, vertices, handles,
++			(uint32)s_gGroundSub[0], (uint32)s_gGroundSub[1], (uint32)s_gGroundSub[2]));
+ 		s_gFrames++;
+ 		s_gNs += NowNs() - t0;
+ 		return totalStr;
+@@ -3221,7 +3234,8 @@ namespace Smash4Probe
+ 		uint64 restoredPages = 0, gMismatch = 0, byteDiffs = 0, padMiss = 0;
+ 		uint64 fxLive = 0, fxReattached = 0, fxMade = 0, fxKilled = 0;
+ 		uint64 fxSame = 0, fxDiff = 0, parkedHeapOps = 0;
+-		uint64 gx2rBad = 0;                           // 0011: GX2RSetAttributeBuffer offsets past the buffer                // 0010 (rewind): re-run requests the same as the first run's (handle too) / not
++		uint64 gx2rBad = 0;                           // 0011: GX2RSetAttributeBuffer offsets past the buffer
++		uint64 sndHeld = 0, sndApplied = 0, sndDropped = 0, sndTaken = 0, sndUndone = 0, sndStale = 0; // 0017: sound handles                // 0010 (rewind): re-run requests the same as the first run's (handle too) / not
+ 		uint64 windows = 0, windowsDiffer = 0;
+ 		sint64 rerunPassNs = 0, liveStepNs = 0, rollbackWallNs = 0;
+ 		uint64 rerunPasses = 0, liveSteps = 0;
+@@ -3923,9 +3937,11 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// the state at the start of frame k (at its hook, or after re-running k-1); the writes since the last save are frame k-1's
++	static void RbSndOnSave(uint64 k);
+ 	static void RbSave(uint64 k, bool live)
+ 	{
+ 		const sint64 t0 = NowNs();
++		RbSndOnSave(k);                               // 0017
+ 		uint64 npages = 0;
+ 		if (s_rbFull)
+ 		{
+@@ -5641,6 +5657,174 @@ namespace Smash4Probe
+ 		return true;
+ 	}
+ 
++	// ---- 0017: sound handles across rollbacks ----
++	// Run 10 (P14): the fourth rollback crashed in the step on a sound handle: 0x03678D80 asks 0x03673234 whether the handle is still
++	// good, then calls its object's vtable +0x6C; the object (0x4E9101E0, nus3's memory, not in the snapshot) had been freed and
++	// reused (its "vtable" slot held "map\0"). A handle is { +0 object, +4 the sound system's generation [0x10446614], +8 magic
++	// 0x00876500, +0xC flag } in battle memory; it holds a reference on its object (refcount at object +0x18, atomic inc
++	// 0x0369945C / dec 0x03699478): attach 0x03673424 releases the old object and takes the new one, release 0x036733C0 drops it.
++	// The battle's handles go back with a restore, the objects' refcounts (and the sound thread that frees an object at 0) don't:
++	// a handle released after the save point comes back holding an object the sound thread may already have freed, and a handle
++	// attached after it leaves an extra reference behind. So, on the logic thread while rollbacks run:
++	// - release: the handle is cleared as usual, but the decrement is held back, tagged with the latest save point, until no
++	//   rollback can reach back past it (then applied); a restore drops the ones after its save point (they never happened);
++	// - attach: as usual, recorded with the latest save point; a restore undoes the references taken after its save point;
++	// - 0x03673234: a handle whose object doesn't look alive (its vtable not in the executable's data, the vtable's +0x24 / +0x6C
++	//   not code, its refcount 0 or absurd) is reported finished instead of used (counted, the first ones logged).
++	constexpr uint32 RB_SND_RELEASE = 0x036733C0, RB_SND_ATTACH = 0x03673424, RB_SND_VALID = 0x03673234;
++	constexpr uint32 RB_SND_MFLR = 0x7C0802A6;
++	constexpr uint32 RB_SND_RELEASE_CHECK[2][2] = { { 0x036733D4, 0x819F0000 }, { 0x036733FC, 0x807F0000 } }; // lwz r12, 0(r31); lwz r3, 0(r31)
++	constexpr uint32 RB_SND_ATTACH_CHECK = 0x03673440, RB_SND_ATTACH_WORD = 0x801E0008;       // lwz r0, 8(r30)
++	constexpr uint32 RB_SND_VALID_CHECK = 0x03673298, RB_SND_VALID_WORD = 0x8163002C;         // lwz r11, 0x2c(r3)
++	constexpr uint32 RB_SND_GEN = 0x10446614, RB_SND_ON = 0x104466B8, RB_SND_MAGIC = 0x00876500;
++	struct RbSndOp
++	{
++		uint64 tag;                                  // the latest save point when it happened
++		uint32 obj;
++	};
++	static std::vector<RbSndOp> s_rbSndHeld;       // releases whose decrement is held back
++	static std::vector<RbSndOp> s_rbSndTaken;      // references taken (attach) since the oldest reachable save point
++	static uint64 s_rbSndTag = 0;
++	static bool s_rbSndOn = true, s_rbSndHooked = false;
++	static uint32 s_rbSndBadLogged = 0;
++
++	static bool RbSndActive() { return s_rbSndOn && s_rbSndHooked && RbActive(); }
++
++	static void RbSndDec(uint32 obj)
++	{
++		if (obj && memory_isAddressRangeAccessible(obj + 0x18, 4))
++			memory_writeU32(obj + 0x18, memory_readU32(obj + 0x18) - 1);
++	}
++
++	// at a save point k: decrements nothing can roll back past any more are applied
++	static void RbSndOnSave(uint64 k)
++	{
++		s_rbSndTag = k;
++		const uint64 keep = s_rbRingSize + 1;
++		if (k <= keep)
++			return;
++		const uint64 limit = k - keep;
++		size_t j = 0;
++		for (auto& op : s_rbSndHeld)
++		{
++			if (op.tag < limit)
++			{
++				RbSndDec(op.obj);
++				s_rbSt.sndApplied++;
++			}
++			else
++				s_rbSndHeld[j++] = op;
++		}
++		s_rbSndHeld.resize(j);
++		j = 0;
++		for (auto& op : s_rbSndTaken)
++			if (op.tag >= limit)
++				s_rbSndTaken[j++] = op;
++		s_rbSndTaken.resize(j);
++	}
++
++	// a restore to save point p0: what happened after it is undone
++	static void RbSndOnRestore(uint64 p0)
++	{
++		size_t j = 0;
++		for (auto& op : s_rbSndHeld)
++		{
++			if (op.tag >= p0)
++				s_rbSt.sndDropped++;                 // the restored handle holds that reference again
++			else
++				s_rbSndHeld[j++] = op;
++		}
++		s_rbSndHeld.resize(j);
++		j = 0;
++		for (auto& op : s_rbSndTaken)
++		{
++			if (op.tag >= p0)
++			{
++				RbSndDec(op.obj);                    // the restored handle doesn't hold it
++				s_rbSt.sndUndone++;
++			}
++			else
++				s_rbSndTaken[j++] = op;
++		}
++		s_rbSndTaken.resize(j);
++		s_rbSndTag = p0;
++	}
++
++	// the session's end (or rollbacks stopping): every held decrement is applied
++	static void RbSndFlush()
++	{
++		for (auto& op : s_rbSndHeld)
++		{
++			RbSndDec(op.obj);
++			s_rbSt.sndApplied++;
++		}
++		s_rbSndHeld.clear();
++		s_rbSndTaken.clear();
++	}
++
++	static void HLE_RbSndRelease(PPCInterpreter_t* h)
++	{
++		if (RbSndActive() && CurThreadDet() == s_logicThread)
++		{
++			const uint32 hd = h->gpr[3];
++			const uint32 obj = memory_readU32(hd);
++			if (obj && memory_readU8(RB_SND_ON) && memory_readU32(RB_SND_GEN) == memory_readU32(hd + 4))
++			{
++				s_rbSndHeld.push_back({ s_rbSndTag, obj });
++				s_rbSt.sndHeld++;
++			}
++			memory_base[hd + 0xC] = 0;
++			memory_writeU32(hd, 0);
++			h->instructionPointer = h->spr.LR;      // the release is done (it returns nothing the callers use)
++			return;
++		}
++		RunDisplaced(h, RB_SND_RELEASE, RB_SND_MFLR);
++	}
++
++	static void HLE_RbSndAttach(PPCInterpreter_t* h)
++	{
++		if (RbSndActive() && CurThreadDet() == s_logicThread && memory_readU32(h->gpr[3] + 8) == RB_SND_MAGIC && h->gpr[4])
++		{
++			s_rbSndTaken.push_back({ s_rbSndTag, h->gpr[4] });
++			s_rbSt.sndTaken++;
++		}
++		RunDisplaced(h, RB_SND_ATTACH, RB_SND_MFLR);
++	}
++
++	static bool RbSndObjAlive(uint32 obj)
++	{
++		if (!obj || !memory_isAddressRangeAccessible(obj, 0x30))
++			return false;
++		const uint32 vt = memory_readU32(obj + 0x2C), rc = memory_readU32(obj + 0x18);
++		if (vt < 0x10000000 || vt >= RB_DATA_END || (vt & 3) || !memory_isAddressRangeAccessible(vt, 0x70))
++			return false;
++		const uint32 f1 = memory_readU32(vt + 0x24), f2 = memory_readU32(vt + 0x6C);
++		auto code = [](uint32 a) { return a >= 0x02000000 && a < 0x05000000 && !(a & 3); };
++		return code(f1) && code(f2) && rc >= 1 && rc < 0x10000;
++	}
++
++	static void HLE_RbSndValid(PPCInterpreter_t* h)
++	{
++		if (RbSndActive() && CurThreadDet() == s_logicThread)
++		{
++			const uint32 hd = h->gpr[3];
++			const uint32 obj = memory_readU32(hd);
++			if (obj && memory_readU32(hd + 8) == RB_SND_MAGIC && !RbSndObjAlive(obj))
++			{
++				s_rbSt.sndStale++;
++				if (s_rbSndBadLogged < 8)
++				{
++					s_rbSndBadLogged++;
++					Log("[rb] sound: a handle at 0x{:08x} holds object 0x{:08x} that isn't alive (vtable 0x{:08x}, refcount {}); reported finished; frame {}, {}, caller 0x{:08x}",
++						hd, obj, memory_readU32(obj + 0x2C), memory_readU32(obj + 0x18), s_frame, s_rbRerun ? "re-running" : "live", h->spr.LR);
++				}
++				osLib_returnFromFunction(h, 1);       // "done": the caller won't touch the object
++				return;
++			}
++		}
++		RunDisplaced(h, RB_SND_VALID, RB_SND_MFLR);
++	}
++
+ 	static bool RbBegin(uint64 p0, uint64 K, bool corrected)
+ 	{
+ 		const uint64 P = K + 1;
+@@ -5688,6 +5872,7 @@ namespace Smash4Probe
+ 		RbRestore(p0, P, pages);
+ 		const sint64 t2 = NowNs();
+ 		RbWatchNote("restored");
++		RbSndOnRestore(p0);                           // 0017: the sound references taken / dropped after the save point
+ 		if (s_rbTraceRb && s_rbTracedRollbacks < 2)
+ 		{
+ 			// 0014: the pass after this restore (its draw side, then the re-run step of p0) runs in the interpreter (HLE_RbStepReturn)
+@@ -6290,14 +6475,15 @@ namespace Smash4Probe
+ 			"re-runs {}, killed {}, re-run requests the same as the first run's (handle too) {}, different {}; windows {} ({} with a real difference); pad reads not in the record {}; live steps {:.3f} ms avg; re-run passes {:.3f} ms "
+ 			"avg; rollbacks {:.1f} ms avg from restore to check; GX2 command reservations by the logic thread in its step {}, outside it {}, by other "
+ 			"threads {}; display lists begun by the logic thread in its step {}, outside it {}; parks {} ({:.3f} ms avg, {:.3f} max), {} not idle in time, "
+-			"rollbacks skipped for an unparked save point {}; heap operations by parked threads in the snapshot (rewound with them) {}; GX2RSetAttributeBuffer offsets past the buffer {}",
++			"rollbacks skipped for an unparked save point {}; heap operations by parked threads in the snapshot (rewound with them) {}; GX2RSetAttributeBuffer offsets past the buffer {}; sound handles: releases held {} (applied {}, dropped by a restore {}), references taken {} (undone by a restore {}), stale handles reported finished {}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+ 			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
+ 			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
+ 			ms(s.rerunNs, s.rerunFrames), s.rerunMaxFrameNs / 1e6, ms(s.rerunSaveNs, s.rerunFrames), ms(s.checkNs, s.rollbacks), s.skipped, s.skipRecords,
+ 			s.skipForeign, s.skipAttrib, s.gMismatch, s.byteDiffs, s.fxLive, s.fxReattached, s.fxMade, s.fxKilled, s.fxSame, s.fxDiff, s.windows, s.windowsDiffer, s.padMiss,
+ 			ms(s.liveStepNs, s.liveSteps), ms(s.rerunPassNs, s.rerunPasses), ms(s.rollbackWallNs, s.rollbacks), s.gx2Step, s.gx2Outside, s.gx2Other,
+-			s.dlStep, s.dlOutside, s.parks, ms(s.parkNs, s.parks), s.parkMaxNs / 1e6, s.parkTimeouts, s.skipParked, s.parkedHeapOps, s.gx2rBad);
++			s.dlStep, s.dlOutside, s.parks, ms(s.parkNs, s.parks), s.parkMaxNs / 1e6, s.parkTimeouts, s.skipParked, s.parkedHeapOps, s.gx2rBad, s.sndHeld, s.sndApplied, s.sndDropped, s.sndTaken, s.sndUndone,
++			s.sndStale);
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+ 		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
+@@ -6306,6 +6492,8 @@ namespace Smash4Probe
+ 		a.rerunMaxFrameNs = std::max(a.rerunMaxFrameNs, s.rerunMaxFrameNs); a.checkNs += s.checkNs; a.rerunSaveNs += s.rerunSaveNs;
+ 		a.restoredPages += s.restoredPages; a.gMismatch += s.gMismatch; a.byteDiffs += s.byteDiffs; a.padMiss += s.padMiss;
+ 		a.fxSame += s.fxSame; a.fxDiff += s.fxDiff; a.parkedHeapOps += s.parkedHeapOps; a.gx2rBad += s.gx2rBad;
++		a.sndHeld += s.sndHeld; a.sndApplied += s.sndApplied; a.sndDropped += s.sndDropped; a.sndTaken += s.sndTaken; a.sndUndone += s.sndUndone;
++		a.sndStale += s.sndStale;
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
+ 		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;
+ 		a.gx2Step += s.gx2Step; a.gx2Outside += s.gx2Outside; a.gx2Other += s.gx2Other; a.dlStep += s.dlStep; a.dlOutside += s.dlOutside;
+@@ -6315,6 +6503,7 @@ namespace Smash4Probe
+ 
+ 	static void Rb_SessionEnd()
+ 	{
++		RbSndFlush();                                 // 0017: the held sound releases go through
+ 		s_rbStopped = false;                          // the next session starts afresh
+ 		s_rbWin = false;
+ 		if (!s_rbSession)
+@@ -6358,6 +6547,10 @@ namespace Smash4Probe
+ 		s_rbHuntDone = s_rbHuntArmed = false;        // 0011
+ 		s_rbTraceDone = s_rbTraceDue = false;        // 0013
+ 		s_rbTracedRollbacks = 0;                      // 0014
++		s_rbSndHeld.clear();                          // 0017
++		s_rbSndTaken.clear();
++		s_rbSndTag = 0;
++		s_rbSndBadLogged = 0;
+ 		s_rbHuntPages.clear();
+ 		s_rbWatchRollbacks = 0;
+ 		s_rbWatchText.clear();
+@@ -6590,6 +6783,7 @@ namespace Smash4Probe
+ 		if (ParseEnv("CEMU_SMASH4_RB_TRACE_AT", v))
+ 			s_rbTraceAt = v;
+ 		s_rbTraceRb = !Setting("CEMU_SMASH4_RB_TRACE") || SettingOn("CEMU_SMASH4_RB_TRACE");
++		s_rbSndOn = !Setting("CEMU_SMASH4_RB_SOUND") || SettingOn("CEMU_SMASH4_RB_SOUND"); // 0017
+ 		s_rbWatchWords.clear();
+ 		{
+ 			const char* wv = Setting("CEMU_SMASH4_RB_WATCH");
+@@ -6638,6 +6832,17 @@ namespace Smash4Probe
+ 			fxOk = fxOk && HookExact(RB_FX_FAIL_SITE, RB_FX_FAIL_WORD, "rbFxReturnFail", "rollback: the effect request's refusals");
+ 		}
+ 		s_rbFxHooked = fxOk;
++		// 0017: sound handles (release, attach, the validity check)
++		s_rbSndHooked = memory_readU32(RB_SND_RELEASE_CHECK[0][0]) == RB_SND_RELEASE_CHECK[0][1] && memory_readU32(RB_SND_RELEASE_CHECK[1][0]) == RB_SND_RELEASE_CHECK[1][1]
++			&& memory_readU32(RB_SND_ATTACH_CHECK) == RB_SND_ATTACH_WORD && memory_readU32(RB_SND_VALID_CHECK) == RB_SND_VALID_WORD;
++		if (s_rbSndHooked && s_rbSndOn)
++		{
++			s_rbSndHooked = HookExact(RB_SND_RELEASE, RB_SND_MFLR, "rbSndRelease", "rollback: a sound handle's release");
++			s_rbSndHooked = s_rbSndHooked && HookExact(RB_SND_ATTACH, RB_SND_MFLR, "rbSndAttach", "rollback: a sound handle's attach");
++			s_rbSndHooked = s_rbSndHooked && HookExact(RB_SND_VALID, RB_SND_MFLR, "rbSndValid", "rollback: a sound handle's check");
++		}
++		Log("[rb] sound handles (0017): {}", !s_rbSndOn ? "off (CEMU_SMASH4_RB_SOUND=0)" : s_rbSndHooked ? "releases held back, attaches undone by a restore, stale handles reported finished"
++			: "the sound handle code isn't the expected code: not handled");
+ 		if (!fxOk)
+ 			s_rbDedupe = false;
+ 		s_rbKillOk = true;
+@@ -6907,6 +7112,9 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "detVictoryTrace", HLE_DetVictoryTrace);
+ 		osLib_addFunction("smash4probe", "rbStepReturn", HLE_RbStepReturn);
+ 		osLib_addFunction("smash4probe", "rbFxRequest", HLE_RbFxRequest);
++		osLib_addFunction("smash4probe", "rbSndRelease", HLE_RbSndRelease); // 0017
++		osLib_addFunction("smash4probe", "rbSndAttach", HLE_RbSndAttach);
++		osLib_addFunction("smash4probe", "rbSndValid", HLE_RbSndValid);
+ 		osLib_addFunction("smash4probe", "rbFxReturnOk", HLE_RbFxReturn<0>);
+ 		osLib_addFunction("smash4probe", "rbFxReturnFail", HLE_RbFxReturn<1>);
+ 	}

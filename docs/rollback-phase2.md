@@ -398,3 +398,35 @@ The file `P14_sync.bat` comes with it (or unzip `Phase2_run10_bat_files.zip` int
 
 **What it decides:**
 - Whether going back and playing frames again now gives exactly the same fight, frame after frame, to the end of the match.
+
+## Results: run 10 (P14), 2026-12-01
+
+Big step: the timer now comes back right, and going back worked three times in a row before anything went wrong. The fourth
+time, Cemu crashed on a sound: the fight keeps little "handles" to the sounds it plays, going back restored the handles, but
+the sound system had already thrown one of those sounds away, so the game reached for something that wasn't there any more.
+
+The new build (patch 0017) keeps the sound system from throwing a sound away until going back can no longer bring its handle
+back, and undoes the sound handles taken in frames that get replayed. It also logs a few more details about the one remaining
+difference (a projectile's values).
+
+## Run 11: P15 (the same test on the new build)
+
+The same as runs 2 to 10, one session, about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0017-smash4-rollback-sound-handles.patch` too.
+The file `P15_sync.bat` comes with it (or unzip `Phase2_run11_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P15_sync.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK vs a
+   level 9 CPU Mario. Once it starts, don't touch the controller.
+2. About 4 seconds in, the game will stop for a few seconds, twice, then run slowly with the picture jumping back a little. Some
+   sounds may play twice: that's expected for now.
+3. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump.
+4. **If it freezes for more than a minute:** close Cemu (Task Manager if needed).
+5. If it keeps going: let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+
+**Send back:** every `P15_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`, `smash4_rbdiff_` or
+`smash4_crash_` files), zipped, and what you saw (and heard).
+
+**What it decides:**
+- Whether going back keeps working for the whole match now.
+- Which value of the projectile still comes out different, for the next fix.

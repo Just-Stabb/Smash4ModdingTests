@@ -24,6 +24,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0014-smash4-rollback-traced-passes.patch` | Traced passes (phase 2, on top of 0001 - 0013): the recompiler kept out of a traced pass (0013's trace never ran: Cemu's interpreter enters recompiled code at every call), and the pass after each of the first two restores traced: the match clock's writes and the step's and draw side's loads from outside the snapshot, the exact guest state in a crash report |
 | `patches/0015-smash4-rollback-clock-source-batch-trace.patch` | The clock's source and the whole batch traced (phase 2, on top of 0001 - 0014): a traced pass follows each write of the match clock back through its loads and stores (taint), a rollback's trace covers its whole re-run batch, crash reports add the last loads and where the GPRs point |
 | `patches/0016-smash4-rollback-gpu-cmd-per-battle.patch` | GPU command memory per battle (phase 2, on top of 0001 - 0015): display lists left out only for the bytes they used (from GX2EndDisplayList) and only from the battle they belong to (stale menu lists had left the match clock's object and run 8's crash chain out of the snapshot); in-step writes inside left-out bytes listed |
+| `patches/0017-smash4-rollback-sound-handles.patch` | Sound handles (phase 2, on top of 0001 - 0016): a sound handle's release holds its refcount decrement until no rollback can reach before it, a restore undoes the references taken and drops the releases held after its save point, a handle on a dead object reads as finished; V lines print the weapons' energies and the ground pools' hashes |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -63,6 +64,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0013-smash4-rollback-anim-heap
 git apply path\to\Smash4ModdingTests\cemu\patches\0014-smash4-rollback-traced-passes.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0015-smash4-rollback-clock-source-batch-trace.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0016-smash4-rollback-gpu-cmd-per-battle.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0017-smash4-rollback-sound-handles.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -841,6 +843,34 @@ syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it) and `GX2_C
 battle's start keeping only the pool) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run
 46611314869 (commit cbeef49; every step passed; no warning in `Smash4Probe.cpp` or `GX2_Command.cpp`). Not run yet: run 10
 (`docs/rollback-phase2.md`, P14).
+
+## Sound handles (0017)
+
+Phase 2, run 10 (`docs/rollback-netplay.md`, "Phase 2 results: run 10"): the fourth rollback crashed calling a sound handle's
+object that the sound thread had freed and reused; the handle had come back with the restore, the object's refcount hadn't.
+
+- **The handle** (read in the code): `{ +0 object, +4 generation [0x10446614], +8 magic 0x00876500, +0xC flag }`; its object's
+  refcount at `+0x18` (atomic inc `0x0369945C` / dec `0x03699478`, called through `0x03674660` / `0x03674668`).
+- **Hooks** (each first word `mflr r0`, run afterwards; installed when the words around them are as expected): `0x036733C0` release,
+  `0x03673424` attach, `0x03673234` check. They act only on the logic thread while rollbacks run (`CEMU_SMASH4_RB_SOUND=0`: never).
+- **Release**: if the handle holds an object and its generation is current, the decrement is recorded with the latest save point
+  (`RbSave` tags), the handle cleared (`+0xC` = 0, `+0` = 0) and the function returns without decrementing. At each save point k
+  the held decrements tagged before k - (ring size + 1) are applied (the probe writes `+0x18` - 1; the guest is single-core). A
+  restore to p0 drops those tagged p0 or later.
+- **Attach**: recorded with the latest save point when the handle's magic is right; the game's code then runs (its own release of
+  the old object goes through the hook above). A restore to p0 decrements the objects attached at p0 or later.
+- **Check**: if the handle's object doesn't look alive (vtable at `+0x2C` not in the executable's data, its `+0x24` / `+0x6C` not
+  code, refcount 0 or over 0xFFFF) it returns 1 (finished) without running the game's check.
+- The session's end applies every held decrement. The session line counts held / applied / dropped releases, taken / undone
+  references and stale handles.
+- **V lines**: non-fighters print `en=` (each energy's two words and flag) and `id16=`; the world line `pools=` (the ground
+  manager's three pools' hashes).
+
+Checked here: 0001 - 0017 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 173 of 173 sites (0017's: the sound
+handle code) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp` (0017: a release held then
+dropped by a restore, held then applied out of reach, an attach undone, a dead object reported finished, the flush) passes, also
+with AddressSanitizer and UBSan. Not run yet: run 11 (`docs/rollback-phase2.md`, P15).
 
 ## Updating the base
 

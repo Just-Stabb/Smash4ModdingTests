@@ -14,7 +14,7 @@ the step the same way and hooks its return), the main loop's words a re-run fram
 request (hooked: de-duplicated in re-runs), its kill facade and the root heap's creator (cemu/README.md "Rollback harness
 (0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes); 0009 the render thread's loop
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
-effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source. Exit 0 when every site matches in every file. Needs capstone.
+effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -201,6 +201,19 @@ SITES = [
     # 0016: run 9's chain: the step's store to the clock object's +0x314 (0x12B60A94 in run 9), through a pointer
     (0x02FCF638, "lwz r9, 0(r11)", "the value stored into the clock object's +0x314 in the step ..."),
     (0x02FCF640, "stw r9, 0(r8)", "... at 0x02FCF640 (r8 = obj + 0x314)"),
+    # 0017: sound handles { +0 object, +4 generation, +8 magic 0x00876500, +0xC flag }; the object's refcount at +0x18
+    (0x036733C0, "mflr r0", "a handle's release 0x036733C0: HOOK SITE (0017) ..."),
+    (0x036733D4, "lwz r12, 0(r31)", "... its object ..."),
+    (0x036733EC, "bl 0x3678c08", "... the generation check ([0x10446614]) ..."),
+    (0x03673400, "bl 0x3674668", "... the object's refcount down (+0x18)"),
+    (0x03673424, "mflr r0", "a handle's attach 0x03673424: HOOK SITE (0017) ..."),
+    (0x03673488, "bl 0x36733c0", "... releases the old object ..."),
+    (0x03673494, "bl 0x3674660", "... and takes a reference on the new one"),
+    (0x03673234, "mflr r0", "a handle's check 0x03673234: HOOK SITE (0017) ..."),
+    (0x03673298, "lwz r11, 0x2c(r3)", "... the object's vtable +0x2C, slot +0x24"),
+    (0x03678DC0, "lwz r0, 0x6c(r12)", "run 10's crash: 0x03678D80 calls the handle's object's slot +0x6C"),
+    (0x03674664, "b 0x369945c", "the refcount: an atomic increment ..."),
+    (0x0367466C, "b 0x3699478", "... and decrement"),
 ]
 
 
