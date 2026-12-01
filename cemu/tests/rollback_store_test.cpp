@@ -6,9 +6,10 @@
 // big-endian, the effect heap found from the effect manager, re-run effect requests checked against the first run's (rewind) and
 // de-duplicated (dedupe); 0011: a second rollback whose save point a re-run took (P8's crash came there), 11 in a row, the
 // mirror equal to memory after each; the hunt's word compare; the GX2R offset report; 0013: the animation heap's range, the
-// traced step's load decoder and address kinds; 0014: the recompiler kept out of a traced pass. Linux / g++ (it maps a 4 GiB guest space
+// traced step's load decoder and address kinds; 0014: the recompiler kept out of a traced pass; 0015: the clock write's value
+// followed back through the loads and stores of the pass (taint), the store decoder. Linux / g++ (it maps a 4 GiB guest space
 // lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer and UBSan.
-// Build and run against a Cemu tree with patches 0001-0014 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0015 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -614,13 +615,21 @@ static void TestAnimAndTrace()
 	CHECK(RbLoadEA(0xC0230004, &h, ea) && ea == 0x20000104);   // lfs f1, 4(r3)
 	CHECK(!RbLoadEA(0x90A30000, &h, ea));                      // stw: not a load
 	CHECK(!RbLoadEA(0x7CA3212E, &h, ea));                      // stwx: not a load
+	int src = -1, d = -1, s1 = -1, s2 = -1;
+	CHECK(RbStoreEA(0x90A3FFF8, &h, ea, src) && ea == 0x200000F8 && src == 5);   // stw r5, -8(r3)
+	CHECK(RbStoreEA(0x7CA3212E, &h, ea, src) && ea == 0x20000110 && src == 5);   // stwx r5, r3, r4
+	CHECK(!RbStoreEA(0x80A30000, &h, ea, src));
+	CHECK(RbTaintOp(0x7CA32214, d, s1, s2) && d == 5 && s1 == 3 && s2 == 4);     // add r5, r3, r4
+	CHECK(RbTaintOp(0x7C651B78, d, s1, s2) && d == 5 && s1 == 3 && s2 == 3);     // mr r5, r3 (or r5, r3, r3)
+	CHECK(RbTaintOp(0x38A30001, d, s1, s2) && d == 5 && s1 == 3);                // addi r5, r3, 1
+	CHECK(RbTaintOp(0x38A00001, d, s1, s2) && d == 5 && s1 == -1);               // li r5, 1: no source
 	Setup(false);
 	CHECK(RbAddrKind(A + 0x10) == 'i' && RbAddrKind(A + 0x1014) == 'x' && RbAddrKind(0x21000000) == 'o');
 	// a traced "step": three instructions at 0x02100000 (a load from outside the snapshot, a load from inside it, a store that
 	// changes the match clock), then the step's return; the fake interpreter runs them
 	memory_writeU32(0x02100000, 0x80A30000);              // lwz r5, 0(r3): r3 = 0x21000040, outside
 	memory_writeU32(0x02100004, 0x80C40000);              // lwz r6, 0(r4): r4 = A + 0x20, inside
-	memory_writeU32(0x02100008, 0x90E80000);              // stw r7, 0(r8): the clock
+	memory_writeU32(0x02100008, 0x90A80000);              // stw r5, 0(r8): the clock, from the outside load
 	memory_writeU32(0x21000040, 0x1234);
 	memory_writeU32(RB_MATCH_CLOCK, 17);
 	g_exec = [](PPCInterpreter_t* c) {
@@ -634,6 +643,7 @@ static void TestAnimAndTrace()
 	t.instructionPointer = 0x02100000;
 	t.gpr[3] = 0x21000040;
 	t.gpr[4] = A + 0x20;
+	t.gpr[8] = RB_MATCH_CLOCK;
 	s_rbTraceDone = false;
 	char path[] = "/tmp/rbtraceXXXXXX";
 	const int fd = mkstemp(path);
@@ -649,6 +659,8 @@ static void TestAnimAndTrace()
 		CHECK(all.find("T 0 236 clock 0x02100008 0x00000000 17 20 draw") != std::string::npos);
 		CHECK(all.find("T 0 236 load 0x02100000 o 1 0x21000040 0x21000040 0x00001234 draw") != std::string::npos);
 		CHECK(all.find("load 0x02100004") == std::string::npos); // inside the snapshot: not an outside input
+		CHECK(all.find("TC 0 236 0x02100008 | 1 0x21000040 (outside: ") != std::string::npos); // 0015: the stored value's source
+		CHECK(all.find("not written in this pass") != std::string::npos);
 	}
 	if (fd >= 0)
 		close(fd);

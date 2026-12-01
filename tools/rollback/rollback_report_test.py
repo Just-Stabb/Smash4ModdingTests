@@ -166,11 +166,13 @@ class ReportTest(unittest.TestCase):
     def test_report_0013_trace(self):
         text = HEADER + k_line(240, 2) + "T 1 236 clock 0x02100008 0x02ff7a48 17 18 step\nT 1 236 load 0x02100000 o 3 0x21000040 0x21000048 0x00001234\n"
         text += "T 1 236 load 0x02100010 x 1 0x1042ba94 0x1042ba94 0x00000700\n"
+        text += "TC 1 236 0x02100008 | 1 0x12c00314 (in the snapshot: root+0x1) = 0x00000014, not written in this pass\n"
         rc, out = self.run_report(text)
         self.assertEqual(rc, 0, out)
         self.assertIn("traced step (T): the match clock changed 1 times; 1 instructions loaded from outside the snapshot, 1 from bytes left out", out)
         self.assertIn("frame 236: the clock 17 -> 18 at 0x02100008 (lr 0x02FF7A48), step", out)
         self.assertIn("frame 236: 0x02100000 loads 0x21000040 x3 (first value 0x00001234)", out)
+        self.assertIn("frame 236: the clock write at 0x02100008 took its value from: 1 0x12c00314 (in the snapshot: root+0x1) = 0x00000014, not written", out)
 
     def test_mispredict_corrected_and_killed(self):
         rc, text = self.run_report(HEADER + k_line(250, 4, result="corrected", killed=3) + k_line(270, 4, result="corrected"))

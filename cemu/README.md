@@ -22,6 +22,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0012-smash4-rollback-after-eft-watchpoints-dumps.patch` | The area after the effect heap, watchpoints and crash dumps (phase 2, on top of 0001 - 0011): region `aft` (the battle state the logic thread writes in its step right after the effect heap); hardware watchpoints on the match clock and its candidate sources for two frames; first-chance access violations reported with a minidump |
 | `patches/0013-smash4-rollback-anim-heap-traced-step.patch` | The animation heap and the traced step (phase 2, on top of 0001 - 0012): 0012's hardware watchpoints removed (they broke the recompiler's dispatch); region `anim`, the whole model animation heap, replaces `aft`; one live step run in Cemu's interpreter, logging every instruction that changes the match clock and every load from outside the snapshot (T lines) |
 | `patches/0014-smash4-rollback-traced-passes.patch` | Traced passes (phase 2, on top of 0001 - 0013): the recompiler kept out of a traced pass (0013's trace never ran: Cemu's interpreter enters recompiled code at every call), and the pass after each of the first two restores traced: the match clock's writes and the step's and draw side's loads from outside the snapshot, the exact guest state in a crash report |
+| `patches/0015-smash4-rollback-clock-source-batch-trace.patch` | The clock's source and the whole batch traced (phase 2, on top of 0001 - 0014): a traced pass follows each write of the match clock back through its loads and stores (taint), a rollback's trace covers its whole re-run batch, crash reports add the last loads and where the GPRs point |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -59,6 +60,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0011-smash4-rollback-crash-rep
 git apply path\to\Smash4ModdingTests\cemu\patches\0012-smash4-rollback-after-eft-watchpoints-dumps.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0013-smash4-rollback-anim-heap-traced-step.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0014-smash4-rollback-traced-passes.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0015-smash4-rollback-clock-source-batch-trace.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -785,6 +787,33 @@ vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.c
 during the traced pass and not after) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46602354364
 (commit 98e8d00; every step passed; no warning in `Smash4Probe.cpp` or `PPCRecompiler.cpp`). Not run yet: run 8
 (`docs/rollback-phase2.md`, P12).
+
+## The clock's source and the whole batch traced (0015)
+
+Phase 2, run 8 (`docs/rollback-netplay.md`, "Phase 2 results: run 8"): the traced pass named the clock's writer (`0x02FD348C`, a
+copy of its object's `+0x314`) and the second rollback crashed again, in the re-run pass after the traced one.
+
+- **Taint** (traced passes only): each GPR carries up to 4 load addresses its value came from; loads set it, the common integer
+  ops (addi / addis / mulli / addic / subfic, rlwinm / rlwimi / rlwnm, ori / oris / xori / andi., add / subf / addc / subfc / adde /
+  subfe / mullw / mulhw / divw / divwu / neg / addze / addme, and / or / xor / andc / nor / nand / eqv / orc / slw / srw / sraw /
+  srawi / extsh / extsb / cntlzw) combine their sources'; other instructions leave it as it was (so the chain can lose a value; it
+  says so). Every integer store (stw / stwu / stb / stbu / sth / sthu and their X forms, stwbrx / sthbrx) is kept: address -> pc,
+  lr, value, the stored register's sources (up to 2^20 words).
+- **A clock write followed back**: the stored register's sources; for each, whether it lies in the snapshot, left out or outside
+  (with its region / heap), its value, and the store in this pass that wrote it (pc, lr) with that store's sources, breadth-first
+  up to depth 6 and 24 words. `TC s F 0xPC | depth 0xADDR (where) = value, written at ... from ... | ...` and the probe log.
+- **A rollback's trace covers its whole batch**: it ends at the step's return only once the frame counter has reached the batch's last
+  frame; the intermediate step-return hooks run inside the interpreter (they save, as usual) and the trace goes on into the next
+  pass's draw side.
+- **Crash reports during a traced pass** add the last 32 loads (pc: address = value) and, for each GPR holding a MEM2 address,
+  where it lies (region and heap block, or outside the snapshot and which heap).
+- `rollback_report.py` shows TC lines (tests: 19).
+
+Checked here: 0001 - 0015 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 159 of 159 sites (0015's: the
+clock's writer and the `+0x314` setter) in the vanilla executable and `exe_v46z_gkb21_cem16`; `cemu/tests/rollback_store_test.cpp`
+(0015: the store and taint decoders; a fake traced pass whose clock write is followed back to an outside load) passes, also with
+AddressSanitizer and UBSan. Not run yet: run 9 (`docs/rollback-phase2.md`, P13).
 
 ## Updating the base
 

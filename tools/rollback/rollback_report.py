@@ -31,6 +31,8 @@ The checksum log of a session with CEMU_SMASH4_RB set has, besides 0003-0006's l
   T s F clock 0xPC 0xLR before after [draw|step] / T s F load 0xPC o|x count 0xFIRST 0xLAST 0xVALUE [draw|step]
                                       0013: one step traced in the interpreter: the instructions that changed the match clock,
                                       and those that loaded from outside the snapshot (o) or from bytes left out of it (x)
+  TC s F 0xPC | depth 0xADDR (where) = value, written at 0xPC (lr ...) from 0xADDR ... | ...
+                                      0015: where a clock write's value came from, followed back through the pass's loads and stores
   # [rb] CRASH REPORT: ...            0011: Cemu died (or a C++ exception was thrown) while rollbacks ran
   RB s totals ...                     the session's totals
 It reports, per session: the regions, the rollbacks (how many, their results, the restore time, the re-run time per frame, the
@@ -67,6 +69,7 @@ class RbSession:
         self.dr = []               # 0012: DR lines (frame, n, addr, phase, thread, lr, before, value, where)
         self.trace_clock = []      # 0013: T clock lines (frame, pc, lr, before, after)
         self.trace_loads = []      # 0013: T load lines (frame, pc, kind, count, first, last, value)
+        self.trace_chains = []     # 0015: TC lines (frame, pc, text)
 
 
 class Sessions(dict):
@@ -122,6 +125,8 @@ def parse(path):
                 elif p[0] == "T" and p[3] == "load":
                     sess(int(p[1])).trace_loads.append((int(p[2]), int(p[4], 16), p[5], int(p[6]), int(p[7], 16), int(p[8], 16), int(p[9], 16),
                                                         p[10] if len(p) > 10 else ""))
+                elif p[0] == "TC":
+                    sess(int(p[1])).trace_chains.append((int(p[2]), int(p[3], 16), line.split(" ", 4)[4] if len(p) > 4 else ""))
                 elif p[0] == "WW":
                     sess(int(p[1])).watch.append((int(p[2]), int(p[3]), line.split(" ", 4)[4] if len(p) > 4 else ""))
                 elif p[0] == "KB":
@@ -255,6 +260,8 @@ def report(path, truth=None, first=5, out=sys.stdout):
                 len(s.trace_clock), sum(1 for t in s.trace_loads if t[2] == "o"), sum(1 for t in s.trace_loads if t[2] == "x")), file=out)
             for t in s.trace_clock[:first]:
                 print("    frame %d: the clock %d -> %d at 0x%08X (lr 0x%08X)%s" % (t[0], t[3], t[4], t[1], t[2], (", " + t[5]) if t[5] else ""), file=out)
+            for c in s.trace_chains[:first]:
+                print("    frame %d: the clock write at 0x%08X took its value from: %s" % (c[0], c[1], c[2].strip(" |")), file=out)
             for t in [t for t in s.trace_loads if t[2] == "o"][:first * 4]:
                 print("    frame %d: 0x%08X loads 0x%08X x%d (first value 0x%08X)%s" % (t[0], t[1], t[4], t[3], t[6], (", " + t[7]) if t[7] else ""), file=out)
         for w in s.watch[:first]:

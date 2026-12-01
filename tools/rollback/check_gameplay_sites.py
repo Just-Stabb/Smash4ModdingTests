@@ -14,7 +14,7 @@ the step the same way and hooks its return), the main loop's words a re-run fram
 request (hooked: de-duplicated in re-runs), its kill facade and the root heap's creator (cemu/README.md "Rollback harness
 (0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes); 0009 the render thread's loop
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
-effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in. Exit 0 when every site matches in every file. Needs capstone.
+effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -191,6 +191,13 @@ SITES = [
     (0x032CD63C, "lwz r0, 0x8c(r8)", "... calling each one's vtable +0x8C (vtable at +0x18) with (child, owner + 0x44)"),
     (0x03092828, "lwz r12, 0x5bc(r27)", "... the child's +0x8C for vtable 0x1015547C (0x03092728): its +0x5BC, null in run 7 ..."),
     (0x0309282C, "lwz r8, 0x1c(r12)", "... read at +0x1C: the access violation at guest 0x0000001C"),
+    # 0015: the match clock's writer (run 8's traced pass): 0x02FD3454 copies its object's +0x314 into [[obj+0x14]+0x12688+0x150]
+    (0x02FD3478, "lwz r11, 0x14(r26)", "0x02FD3454 (called at 0x02FD4A5C): [obj + 0x14] ..."),
+    (0x02FD347C, "addi r31, r31, 0x2688", "... + 0x12688 ..."),
+    (0x02FD3480, "lwz r0, 0x314(r26)", "... the value: obj + 0x314 ..."),
+    (0x02FD348C, "stw r0, 0x150(r12)", "... stored at + 0x150: the match clock 0x104881F0"),
+    (0x02FD4A5C, "bl 0x2fd3454", "its caller"),
+    (0x02FD7CC4, "stw r4, 0x314(r3)", "the only direct store to +0x314: a setter in vtable 0x1014C730 (slot +0xD8)"),
 ]
 
 
