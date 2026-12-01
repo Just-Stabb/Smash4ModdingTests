@@ -201,3 +201,41 @@ zipped, and what you saw (in particular anything odd with the effects, or the gr
 - A difference: the log names the part of the fight (or the effects) that came out differently.
 - A graphics error or crash in `log.txt`: the effects' memory the graphics chip reads was put back under it (the build keeps the
   graphics chip's command lists out of the save, but not the effects' vertex data).
+
+## Results: run 4 (P8), 2026-12-01
+
+Real progress: the first go-back now works all the way through. The game went back two frames, played them again, and the fight
+came out exactly as before: both fighters, their positions, damage, the random numbers. The effects fix from run 3 worked.
+
+Two things are left:
+- **The match timer** came out two frames ahead after going back. The timer is worked out from something the build doesn't put
+  back yet (most likely a count of how many frames the game has drawn), and the moving platforms on Kongo Jungle follow it.
+- **Cemu closed itself** at the second go-back, without an error message. Just before, Cemu's log had a graphics warning it
+  normally never shows (a vertex buffer used past its end), which can crash the graphics side.
+
+So the new build (patch 0011) guards against that graphics case, and if Cemu still dies it now writes down why, and where, in the
+probe log. It also hunts, for one frame before the going back starts, for the counter the timer comes from, and records the
+timer before and after each go-back.
+
+## Run 5: P9 (the same test, with crash reports)
+
+The same as runs 2 to 4, one session, about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0011-smash4-rollback-crash-reports-clock-hunt.patch` too.
+The file `P9_sync.bat` comes with it (or unzip `Phase2_run5_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P9_sync.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK vs a
+   level 9 CPU Mario. Once it starts, don't touch the controller.
+2. As before, from about 4 seconds in the match runs slowly and the picture jumps back a little.
+3. **If Cemu closes or crashes:** that's fine, the .bat window still renames the logs. If Windows shows an error box, note what it
+   says (a screenshot is best) before closing it.
+4. **If it freezes:** wait about 20 seconds, then close Cemu (Task Manager if needed).
+5. If it keeps going: let it play through the victory screen and the results back to the main menu, wait about a minute, close Cemu.
+
+**Send back:** every `P9_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_` / `smash4_rbdiff_` files),
+zipped, and what you saw. If Cemu crashed and there's a new file in Cemu's `crashdump` folder, send that too.
+
+**What it decides:**
+- Where the match timer's count comes from (the probe log's "hunt" and "watch" lines), so the next build can put it back too.
+- If Cemu dies again: the probe log's "CRASH REPORT" line says which part of Cemu and why.
+- If it doesn't die: the graphics guard was the fix, and the log says which buffer it was.

@@ -4,8 +4,10 @@
 // RbFinish), GPU command memory left out, how a frame's checksum is closed; 0009: parking (a fake render thread ready /
 // waiting / waiting for a mutex), rollbacks only between parked save points, the watchdog's dump; 0010: the saved context read
 // big-endian, the effect heap found from the effect manager, re-run effect requests checked against the first run's (rewind) and
-// de-duplicated (dedupe). Linux / g++ (it maps a 4 GiB guest space lazily).
-// Build and run against a Cemu tree with patches 0001-0010 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// de-duplicated (dedupe); 0011: a second rollback whose save point a re-run took (P8's crash came there), three in a row, the
+// mirror equal to memory after each; the hunt's word compare; the GX2R offset report. Linux / g++ (it maps a 4 GiB guest space
+// lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer and UBSan.
+// Build and run against a Cemu tree with patches 0001-0011 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -486,6 +488,95 @@ static void TestFx()
 	s_rbMode = RB_OFF;
 }
 
+// 0011: P8's sequence. Depth-2 rollbacks every frame from frame 8: back to save point f - 1 at the step return of f, re-run
+// f - 1 .. f, then the live frame f + 1 and its rollback, whose save point (f) a re-run took; each must give the first run's state
+static void TestSecondRollback()
+{
+	Setup(false);
+	s_rbSt = RbStats();
+	s_rbMode = RB_SYNC;
+	s_rbStopped = false;
+	s_rbFirstFrame = 1;
+	s_rbParkNames.clear();
+	std::vector<std::vector<uint8>> after(40);
+	PPCInterpreter_t cpu{};
+	auto mirrorOk = [] {
+		uint64 bad = 0;
+		for (auto& r : s_rbRegions)
+			for (uint32 p = r.pstart; p < r.pend; p += RB_PAGE)
+			{
+				const sint32 idx = RbPageIndex(p);
+				RbSpans(p, [&](uint32 o, uint32 l) { bad += memcmp(memory_base + p + o, RbMirror(idx) + o, l) != 0; });
+			}
+		return bad == 0;
+	};
+	for (uint64 k = 1; k < 20; k++)
+	{
+		s_frame = k;
+		Frame(5, k);
+		RbSave(k + 1, true);
+		after[k] = Snap();
+		if (k < 9)
+			continue;
+		// the step return of frame k: back to save point k - 1 (the state after step k - 2), re-run k - 1 and k
+		CHECK(RbBegin(k - 1, k, false));
+		{
+			std::vector<uint8> now = Snap();
+			uint64 bad = 0;
+			for (auto& r : s_rbRegions)
+				for (uint32 a = r.pstart; a < r.pend; a++)
+				{
+					const size_t i = (size_t)(r.firstPage + (a - r.pstart) / RB_PAGE) * RB_PAGE + (a & (RB_PAGE - 1));
+					if (!Excluded(a))
+						bad += now[i] != after[k - 2][i];
+				}
+			CHECK(bad == 0);
+		}
+		CHECK(mirrorOk());
+		CHECK(Rb_CloseKind() == 1);
+		for (uint64 j = k - 1; j <= k; j++)
+		{
+			s_frame = j;
+			RbRec(j).kind = RBK_RERUN;
+			Frame(5, j);
+			RbSave(j + 1, false);
+			if (j == k)
+				RbFinish(&cpu);
+		}
+		CHECK(!s_rbRerun);
+		CHECK(mirrorOk());
+		after[k] = Snap();
+	}
+	CHECK(s_rbSt.rollbacks == 11 && s_rbSt.byteDiffs == 0);
+	s_rbMode = RB_OFF;
+}
+
+// 0011: the hunt's word compare, and the GX2R report
+static void TestHuntAndGx2r()
+{
+	const uint32 p = 0x21000000;
+	std::vector<uint8> before(RB_PAGE);
+	memory_writeU32(p + 0x10, 41);
+	memory_writeU32(p + 0x20, 7);
+	memcpy(before.data(), memory_base + p, RB_PAGE);
+	memory_writeU32(p + 0x10, 42);               // a counter: +1
+	memory_writeU32(p + 0x20, 99);               // equal to the "clock"
+	memory_writeU32(p + 0x30, 5);                // something else
+	std::vector<RbHuntHit> plusOne, isClock;
+	uint64 changed = 0;
+	RbHuntSpan(p, RB_PAGE, before.data(), false, 99, plusOne, isClock, changed);
+	CHECK(changed == 3 && plusOne.size() == 1 && plusOne[0].addr == p + 0x10 && plusOne[0].after == 42);
+	CHECK(isClock.size() == 1 && isClock[0].addr == p + 0x20);
+	s_rbSt = RbStats();
+	const uint32 buf = 0x21001000;
+	memory_writeU32(buf + 4, 0x20);
+	memory_writeU32(buf + 8, 4);
+	memory_writeU32(buf + 0xC, 0x21002000);
+	OnGx2rBadOffset(buf, 1, 0x20, 0x100, 0x80);
+	CHECK(s_rbSt.gx2rBad == 1);
+	CHECK(RbStateText().find("frame") != std::string::npos);
+}
+
 static void TestPads()
 {
 	RbPad a{}, b{};
@@ -510,6 +601,8 @@ int main()
 	TestParked();
 	TestEftRange();
 	TestFx();
+	TestSecondRollback();
+	TestHuntAndGx2r();
 	TestPads();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

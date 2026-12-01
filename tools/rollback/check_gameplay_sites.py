@@ -14,7 +14,7 @@ the step the same way and hooks its return), the main loop's words a re-run fram
 request (hooked: de-duplicated in re-runs), its kill facade and the root heap's creator (cemu/README.md "Rollback harness
 (0007)"); 0008 adds the main loop's draw side and what it runs (a re-run now runs whole passes); 0009 the render thread's loop
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
-effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone). Exit 0 when every site matches in every file. Needs capstone.
+effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -175,6 +175,11 @@ SITES = [
     (0x032F337C, "bl 0x32f4190", "... and sorts the list at +0x44 +0x28 (std::list::sort: loops while its count is non-zero; run 3's spin)"),
     (0x032F3F04, "bl 0x3376098", "the lists' 12-byte nodes come from the game's small-object allocator ..."),
     (0x033760AC, "addi r3, r3, 0x5a54", "... at 0x10575A54 (.data, in the snapshot)"),
+    # 0011: the game's only GX2RSetAttributeBuffer call (run 4's log.txt: offsets past the buffer in re-runs); a state cache at +0x194
+    (0x036F3DA8, "bl 0x4b7b938", "NU's attribute-buffer setter 0x036F3CE4: GX2RSetAttributeBuffer (the import's REL24 call)"),
+    (0x036F3D0C, "addi r22, r27, 0x194", "... the buffers / offsets set last (+0x194): skipped when unchanged"),
+    # 0011: the main loop's pass counter, the excluded loop word 0x1042BA94: read only by the replay input recorder (0x02A48B58)
+    (0x033FB610, "lwz r3, -0x456c(r3)", "the pass counter's getter 0x033FB60C (0x1042BA94, left out: host-timed)"),
 ]
 
 

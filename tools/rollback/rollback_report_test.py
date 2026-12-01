@@ -85,6 +85,17 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(s.rollbacks[0]["fx_differ"], 0)
         self.assertIsNone(s.rollbacks[1]["fx_differ"])
 
+    def test_0011_lines(self):
+        text = HEADER + "H 1 235 clock 0x3a040010 18 19 outside\nH 1 235 plus1 0x1042ba94 900 901 left-out\n"
+        text += "WW 1 240 238 0x104881f0 0x10470d14 | live: 19 243 restored: 17 241 d238: 17 241 s238: 20 242\n"
+        text += "# [rb] CRASH REPORT: abort() on the GPU thread; session 1 frame 239\n"
+        ss = rr.parse(self.tmp.write("a.log", text))
+        s = ss[1]
+        self.assertEqual(s.hunt[0], (235, "clock", 0x3A040010, 18, 19, "outside"))
+        self.assertEqual(s.watch[0][:2], (240, 238))
+        self.assertIn("s238: 20 242", s.watch[0][2])
+        self.assertEqual(ss.crashes, ["CRASH REPORT: abort() on the GPU thread; session 1 frame 239"])
+
     def test_match_end_first_only(self):
         text = HEADER + "E 1 3820 match_end game_set timer=3600\nE 1 3900 match_end game_set timer=3600\nE 1 8000 last_world_frame 4491 idle\n"
         self.assertEqual(rr.parse(self.tmp.write("a.log", text))[1].match_end, 3820)
@@ -133,6 +144,17 @@ class ReportTest(unittest.TestCase):
         rc, text = self.run_report(HEADER + k % (240, "same", 0) + k % (241, "same", 3) + k % (250, "corrected", 5))
         self.assertEqual(rc, 1)
         self.assertIn("re-run effect requests not the first run's (sync rollbacks): 3, in 1 rollbacks, the first at frame 241", text)
+
+    def test_report_0011(self):
+        text = HEADER + k_line(240, 2) + "H 1 235 clock 0x3a040010 18 19 outside\nWW 1 240 238 0x104881f0 | live: 19 restored: 17\n"
+        rc, out = self.run_report(text)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("the clock hunt (H) over frame 235: 1 words equal to the clock, 0 up by 1", out)
+        self.assertIn("= clock 0x3A040010: 18 -> 19 (outside)", out)
+        self.assertIn("the rollback at frame 240 back to 238: 0x104881f0 | live: 19 restored: 17", out)
+        rc, out = self.run_report(text + "# [rb] CRASH REPORT: abort() on host thread 7\n")
+        self.assertEqual(rc, 1)
+        self.assertIn("CRASH REPORT: abort() on host thread 7", out)
 
     def test_mispredict_corrected_and_killed(self):
         rc, text = self.run_report(HEADER + k_line(250, 4, result="corrected", killed=3) + k_line(270, 4, result="corrected"))

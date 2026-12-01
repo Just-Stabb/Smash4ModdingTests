@@ -20,6 +20,12 @@ The checksum log of a session with CEMU_SMASH4_RB set has, besides 0003-0006's l
   KB s F f begin / KR s F f restored pages ms
                                       0009: a rollback begun / its restore done (flushed at once: a hang shows how far it got)
   Y s F f bytes ranges first          sync test: the snapshot after re-running f .. F-1 differs from the first run's in `bytes`
+  H s F clock|plus1 0xADDR before after outside|left-out
+                                      0011's hunt over one pass: a word equal to the match clock after it, or up by 1
+  WW s F f 0xADDR... | when: values ...
+                                      0011: watched words (the match clock, ...) live, restored, after each re-run pass's
+                                      draw side (dN) and step (sN), for the first rollbacks
+  # [rb] CRASH REPORT: ...            0011: Cemu died (or a C++ exception was thrown) while rollbacks ran
   RB s totals ...                     the session's totals
 It reports, per session: the regions, the rollbacks (how many, their results, the restore time, the re-run time per frame, the
 time the re-run frames' saves and the checks took), the re-run checksum mismatches (Q) and the byte-check differences (Y), with
@@ -50,19 +56,30 @@ class RbSession:
         self.begun = []            # 0009: KB lines (frame, from)
         self.restored = []         # 0009: KR lines (frame, from, pages, ms)
         self.match_end = None
+        self.hunt = []             # 0011: H lines (frame, kind, addr, before, after, where)
+        self.watch = []            # 0011: WW lines (frame, from, text)
+
+
+class Sessions(dict):
+    """session index -> RbSession; .crashes: 0011's crash report lines (they carry no session)"""
+    crashes = ()
 
 
 def parse(path):
-    sessions = {}
+    sessions = Sessions()
 
     def sess(i):
         if i not in sessions:
             sessions[i] = RbSession(i)
         return sessions[i]
 
+    crashes = []
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         for lineno, line in enumerate(f, 1):
             line = line.rstrip("\n")
+            if line.startswith("# [rb] CRASH REPORT:"):
+                crashes.append(line[len("# [rb] "):])
+                continue
             if not line or line.startswith("#"):
                 continue
             p = line.split()
@@ -86,6 +103,10 @@ def parse(path):
                     if rest and "=" not in rest[0]:
                         which, rest = rest[0], rest[1:]
                     sess(int(p[1])).q.append((int(p[2]), int(p[3]), p[4], p[5], " ".join(rest), "" if which == "-" else which))
+                elif p[0] == "H":
+                    sess(int(p[1])).hunt.append((int(p[2]), p[3], int(p[4], 16), int(p[5]), int(p[6]), p[7]))
+                elif p[0] == "WW":
+                    sess(int(p[1])).watch.append((int(p[2]), int(p[3]), line.split(" ", 4)[4] if len(p) > 4 else ""))
                 elif p[0] == "KB":
                     sess(int(p[1])).begun.append((int(p[2]), int(p[3])))
                 elif p[0] == "KR":
@@ -102,6 +123,7 @@ def parse(path):
                         s.match_end = int(p[2])
             except (IndexError, ValueError) as e:
                 raise ValueError("%s:%d: can't read %r (%s)" % (path, lineno, line[:80], e))
+    sessions.crashes = crashes
     return sessions
 
 
@@ -113,7 +135,7 @@ def stats(values):
 
 def report(path, truth=None, first=5, out=sys.stdout):
     sessions = parse(path)
-    if not sessions:
+    if not sessions and not sessions.crashes:
         print("%s: no rollback lines (RB / K / KB / Q / Y): a session without CEMU_SMASH4_RB?" % path, file=out)
         return 2
     bad = 0
@@ -194,6 +216,17 @@ def report(path, truth=None, first=5, out=sys.stdout):
             print("  totals: %s" % " ".join("%s=%s" % kv for kv in s.totals.items()), file=out)
         if s.match_end is not None:
             print("  match end (E): frame %d" % s.match_end, file=out)
+        if s.hunt:
+            clock = [h for h in s.hunt if h[1] == "clock"]
+            plus = [h for h in s.hunt if h[1] == "plus1"]
+            print("  the clock hunt (H) over frame %d: %d words equal to the clock, %d up by 1" % (s.hunt[0][0], len(clock), len(plus)), file=out)
+            for h in (clock + plus)[:first * 4]:
+                print("    %s 0x%08X: %d -> %d (%s)" % ("= clock" if h[1] == "clock" else "+1", h[2], h[3], h[4], h[5]), file=out)
+        for w in s.watch[:first]:
+            print("  watched words (WW), the rollback at frame %d back to %d: %s" % (w[0], w[1], w[2]), file=out)
+    for c in sessions.crashes:
+        bad += 1
+        print(c, file=out)
     if truth:
         buf = io.StringIO()
         rc = compare_checksums.compare_logs(truth, path, out=buf, to_end=True)

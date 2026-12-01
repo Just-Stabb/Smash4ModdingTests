@@ -18,6 +18,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0009-smash4-rollback-park-watchdog.patch` | Parking and the watchdog (phase 2, on top of 0001 - 0008): saves and restores only with the render threads idle (they're parked at the step's return), their own bytes kept in the snapshot; a watchdog logging every guest thread when the game stops progressing after a rollback; KB / KR lines and the checksum log flushed every frame from the first rollback |
 | `patches/0008-smash4-rollback-whole-passes.patch` | Whole passes (phase 2, on top of 0001 - 0007): the snapshot at the step's return, and a rollback re-runs whole main-loop passes (draw side and render threads included) instead of only the scene step; GPU command memory (GX2's command pool, display lists) never restored or compared; GX2 work counted by phase; Q lines name the differing G fields, W lines the values; attribution by the logic thread's phase, A lines |
 | `patches/0010-smash4-rollback-effects-rewound.patch` | Effects rewound (phase 2, on top of 0001 - 0009): the effect heap is a region of the snapshot and the effect manager is no longer left out, so effects go back with the battle as one system (run 3 hung in the manager's lists, whose nodes the restore put back under it); re-runs make their effects again and the request hooks check them against the first run; parked threads' heap operations no longer skip rollbacks; the watchdog reads saved contexts big-endian |
+| `patches/0011-smash4-rollback-crash-reports-clock-hunt.patch` | Crash reports and the clock hunt (phase 2, on top of 0001 - 0010): unhandled exceptions, abort(), C++ throws and invalid CRT parameters reported in the probe log with the rollback state; GX2RSetAttributeBuffer with an offset past its buffer uses offset 0 and is reported; one lock for the probe log; a one-pass hunt for the match clock's source (H lines) and watched words around rollbacks (WW lines) |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -51,6 +52,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0007-smash4-rollback-snapshot-
 git apply path\to\Smash4ModdingTests\cemu\patches\0008-smash4-rollback-whole-passes.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0009-smash4-rollback-park-watchdog.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0010-smash4-rollback-effects-rewound.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0011-smash4-rollback-crash-reports-clock-hunt.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -642,6 +644,47 @@ effect heap's set-up, the release, the list sort and the node allocator) in the 
 `cemu/tests/rollback_store_test.cpp` (0010: the effect heap found from the manager, the saved context read big-endian, re-run
 requests checked in rewind mode, de-duplicated and killed in dedupe mode) passes. **Built** with MSVC on Actions: run 46583925905
 (commit c287277; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 4 (`docs/rollback-phase2.md`, P8).
+
+## Crash reports and the clock hunt (0011)
+
+Phase 2, run 4 (`docs/rollback-netplay.md`, "Phase 2 results: run 4"): the first rollback went through and the fight came back
+right, but the match clock (`0x104881F0`) came out 2 ahead (restored, then recomputed from something the snapshot doesn't rewind),
+and Cemu died at the second rollback with no crash log, after a burst of "GX2RSetAttributeBuffer(): Offset exceeds buffer size".
+
+- **Crash reports** (`[rb] CRASH REPORT: ...` in the probe log, `# [rb] CRASH REPORT: ...` in the checksum log, both flushed), set up
+  with a session's rollbacks: an unhandled exception (a filter chained in front of Cemu's own, which still writes its crash log;
+  for an access violation the host address read or written and its guest address), `abort()` (SIGABRT: where an uncaught C++
+  exception ends), a C++ exception thrown on any thread once rollbacks have begun (a first-chance vectored handler: its type and
+  `what()`, at most 4, it may still be caught), a stack overflow / heap corruption / stack buffer overrun seen first-chance, an
+  invalid C runtime parameter. Each has the host thread (the CPU thread running guest code, Latte, or another), the host address
+  with its module and offset, up to 24 host return addresses, and the rollback state (session, frame, re-running which frames, in
+  the step or the draw side, the last restore's frame, pages and age, the logic thread's guest pc / lr). At most 6 reports.
+- **`GX2RSetAttributeBuffer`** (`GX2_Resource.cpp`): an offset past the buffer's size made Cemu hand Latte `size - offset` (wrapped)
+  and an address past the buffer. Now offset 0 is used, and `Smash4Probe::OnGx2rBadOffset` logs the first 16: the GX2RBuffer and
+  its data (in the snapshot or not, which heap block), its flags and element size / count, the attribute index, stride and
+  offset, the guest caller, the frame and the phase; the session line counts them. The game's only call is NU's attribute-buffer
+  setter `0x036F3CE4`.
+- **One lock for the probe log**: 0009 made `Log` lock a `static std::recursive_mutex` inside the template, one per argument list,
+  so two threads (the watchdog, a crash report) could write the stream at once.
+- **The clock hunt** (`CEMU_SMASH4_RB_HUNT_AT`, default the frame 2 after the first attribution window: 235; 0 turns it off): from
+  the step return of the frame before to that frame's step return (its draw side and step), every 32-bit word that changes in the
+  pages the logic thread wrote outside the snapshot during the attribution and in the bytes left out inside it (thread stacks, OS
+  objects, the main loop's words, other threads' ranges; not GPU command memory). `H s F clock|plus1 0xADDR before after
+  outside|left-out` lines for the words equal to the clock afterwards and the words that went up by exactly 1; the first 48 also
+  in the probe log with where they are. The attribution's "outside the snapshot" lines now split the logic thread's writes into
+  its step and the rest, the step's listed in full.
+- **Watched words** (`CEMU_SMASH4_RB_WATCH`, default `0x104881F0,0x10470D14`: the clock and the battle frame count): for the first 4
+  rollbacks, their values live (before the restore), restored, after each re-run pass's draw side (`dN`) and step (`sN`); a `WW`
+  line and a probe-log line, with whether each word's page was restored.
+- `rollback_report.py` reports H, WW and crash-report lines (a crash report fails the report; tests: 17).
+
+Checked here: 0001 - 0011 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it) and `GX2_Resource.cpp`; the Windows-only crash-report code
+also checked with clang against the mingw-w64 headers (stub types for the rest); `check_gameplay_sites.py`: 144 of 144 sites
+(0011's: the GX2RSetAttributeBuffer call, the pass counter's getter) in the vanilla executable and `exe_v46z_gkb21_cem16`;
+`cemu/tests/rollback_store_test.cpp` (0011: 11 depth-2 rollbacks in a row, each from a save point a re-run took, the state and the
+mirror checked after each; the hunt's word compare; the GX2R report) passes, also built with AddressSanitizer and UBSan
+(`RB_TEST_ASAN=1`). Not run yet: run 5 (`docs/rollback-phase2.md`, P9).
 
 ## Updating the base
 

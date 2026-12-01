@@ -1,0 +1,666 @@
+Smash 4 rollback phase 2, after run 4: crash reports, the GX2R offset guard, the match clock's hunt; applied after 0001-0010 at
+Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 4 (P8): no hang any more and the fight itself came back right, but the re-run's
+match clock (0x104881F0) was 2 ahead after a depth-2 rollback (the moving platforms and the camera with it), and Cemu died at the
+second rollback with nothing in log.txt, after a burst of "GX2RSetAttributeBuffer(): Offset exceeds buffer size" during the
+re-runs. Now:
+- GX2RSetAttributeBuffer with an offset past its buffer: Cemu passed size - offset (wrapped to about 4 GiB) and the address past
+  the buffer to Latte; it now uses offset 0 and reports the buffer, its memory, the caller, the frame and the phase;
+- crash reports in the probe log: an unhandled exception (chained in front of Cemu's handler), abort() (where an uncaught C++
+  exception ends), C++ exceptions thrown while rollbacks run (type and what()), invalid CRT parameters; each with the host
+  address and module offset, the host thread, a host stack and the rollback state;
+- the probe log has one lock (0009's was one per argument list);
+- the hunt: over one pass before rollbacks start (CEMU_SMASH4_RB_HUNT_AT, default 235), the words that change in the pages the
+  logic thread writes outside the snapshot and in the bytes left out inside it: those that go up by 1 and those equal to the
+  match clock (H lines); the attribution now splits the logic thread's outside writes into its step and the draw side;
+- watched words (CEMU_SMASH4_RB_WATCH, default the match clock and the battle frame count): live, restored, after each re-run
+  pass's draw side and step, for the first 4 rollbacks (WW lines).
+cemu/README.md "Crash reports and the clock hunt (0011)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Resource.cpp b/src/Cafe/OS/libs/gx2/GX2_Resource.cpp
+index a6029de..813c528 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Resource.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Resource.cpp
+@@ -6,6 +6,7 @@
+ #include "GX2_Resource.h"
+ #include "GX2_Streamout.h"
+ #include "GX2_Draw.h"
++#include "Cafe/Smash4/Smash4Probe.h"                // patch 0011
+ 
+ namespace GX2
+ {
+@@ -113,7 +114,12 @@ namespace GX2
+ 	{
+ 		uint32 bufferSize = buffer->GetSize();
+ 		if (offset > bufferSize)
++		{
+ 			cemuLog_log(LogType::Force, "GX2RSetAttributeBuffer(): Offset exceeds buffer size");
++			// Smash 4 rollback (patch 0011): size - offset wrapped and the address lay past the buffer; log it and use offset 0
++			Smash4Probe::OnGx2rBadOffset(memory_getVirtualOffsetFromPointer(buffer), bufferIndex, stride, offset, bufferSize);
++			offset = 0;
++		}
+ 		GX2SetAttribBuffer(bufferIndex, bufferSize - offset, stride, ((uint8be*)buffer->GetPtr()) + offset);
+ 	}
+ 
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index df6dca2..2876960 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -11,6 +11,7 @@
+ #include "util/MemMapper/MemMapper.h"
+ 
+ #include <bit>
++#include <csignal>
+ #include <chrono>
+ #include <cstdlib>
+ #include <fstream>
+@@ -95,16 +96,23 @@ namespace Smash4Probe
+ 	static void Rb_OnHeapCreate(uint32 kind, uint32 start, uint32 size);
+ 	static void Rb_AttribSwitch(uint32 owner);
+ 	static void Rb_OnGpuWrite(uint32 addr, uint32 size);
++	static void RbNoteGpuThread();
+ 	static bool Rb_GpuWanted();
+ 	static bool Rb_InRerun();
+ 	static void Rb_PadLive(PPCInterpreter_t* hCPU, uint32 kind, uint32 index, uint32 addr, uint32 len, uint32 errAddr);
+ 	static void Rb_PadRerun(PPCInterpreter_t* hCPU, uint32 kind, uint32 index, uint32 addr, uint32 len, uint32 errAddr);
+ 
++	// one lock for every Log (0011: 0009's was a static inside the template, so one per argument list, not one in all)
++	static std::recursive_mutex& LogMutex()
++	{
++		static std::recursive_mutex m;
++		return m;
++	}
++
+ 	template<typename... T>
+ 	static void Log(fmt::format_string<T...> f, T&&... args)
+ 	{
+-		static std::recursive_mutex logMutex;          // patch 0009: the watchdog logs from its own host thread
+-		std::unique_lock _l(logMutex);
++		std::unique_lock _l(LogMutex());               // patch 0009: the watchdog logs from its own host thread
+ 		if (s_log.is_open())
+ 		{
+ 			s_log << fmt::format(f, std::forward<T>(args)...) << '\n';
+@@ -476,6 +484,8 @@ namespace Smash4Probe
+ 
+ 	void OnGpuWrite(uint32 kind, uint32 addr, uint32 size)
+ 	{
++		if (kind != GPU_FLIP_COUNT)
++			RbNoteGpuThread();                        // 0011: Latte's host thread, for crash reports
+ 		Rb_OnGpuWrite(addr, size);                  // 0007: Latte's writes inside the snapshot are left out of it
+ 		if (!s_p2 || kind >= GPU_KIND_COUNT)
+ 			return;
+@@ -3204,7 +3214,8 @@ namespace Smash4Probe
+ 		sint64 restoreNs = 0, restoreMaxNs = 0, rerunNs = 0, rerunMaxFrameNs = 0, checkNs = 0, rerunSaveNs = 0;
+ 		uint64 restoredPages = 0, gMismatch = 0, byteDiffs = 0, padMiss = 0;
+ 		uint64 fxLive = 0, fxReattached = 0, fxMade = 0, fxKilled = 0;
+-		uint64 fxSame = 0, fxDiff = 0, parkedHeapOps = 0;                // 0010 (rewind): re-run requests the same as the first run's (handle too) / not
++		uint64 fxSame = 0, fxDiff = 0, parkedHeapOps = 0;
++		uint64 gx2rBad = 0;                           // 0011: GX2RSetAttributeBuffer offsets past the buffer                // 0010 (rewind): re-run requests the same as the first run's (handle too) / not
+ 		uint64 windows = 0, windowsDiffer = 0;
+ 		sint64 rerunPassNs = 0, liveStepNs = 0, rollbackWallNs = 0;
+ 		uint64 rerunPasses = 0, liveSteps = 0;
+@@ -4683,6 +4694,378 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// at the step return of frame K (its first run): back to the state after step p0 - 1; the main loop then re-runs p0 .. K
++	// ---- 0011: the match clock's source (a hunt), watched words around rollbacks, and crash reports ----
++	// Phase 2 run 4 (P8): the re-run's match clock (0x104881F0) came out 2 ahead after a depth-2 rollback (+1 per re-run pass on
++	// top of the live value), and Cemu died at the second rollback with nothing in log.txt (no crash log: not an access violation
++	// through Cemu's handler; an abort, a fail-fast or a C++ exception nobody caught). So:
++	// - the hunt: once, over the pass of frame s_rbHuntAt (after the first attribution, before rollbacks start), every 32-bit word
++	//   that changes in the pages the logic thread wrote outside the snapshot (from the attribution) and in the bytes left out
++	//   inside it is compared before / after; words that went up by exactly 1, and words equal to the match clock, are logged
++	//   (H lines in the checksum log, the first 48 in the probe log): the clock's source is one of them;
++	// - watched words (CEMU_SMASH4_RB_WATCH, default the match clock and the battle frame count): their values live before a
++	//   restore, after it, after each re-run pass's draw side and after each re-run step, for the first rollbacks (a WW line);
++	// - crash reports: an unhandled exception (chained in front of Cemu's own handler), abort() (an uncaught C++ exception ends
++	//   there), a C++ exception thrown on any thread while rollbacks run (its type and what()), an invalid CRT parameter: each
++	//   writes the rollback state (frame, re-running or not, step or draw side, the last restore, the logic thread's pc / lr) and
++	//   the host address with its module offset to the probe log, flushed, before Cemu goes on dying.
++	static uint64 s_rbHuntAt = 0;                   // 0: off
++	static bool s_rbHuntDone = false, s_rbHuntArmed = false;
++	static std::vector<uint32> s_rbHuntPages;       // pages outside the snapshot the logic thread wrote (attribution)
++	static std::vector<std::pair<uint32, uint32>> s_rbHuntEx; // byte ranges left out inside the snapshot
++	static std::vector<uint8> s_rbHuntBefore;
++	static uint32 s_rbHuntClock0 = 0;
++	constexpr uint32 RB_MATCH_CLOCK = 0x104881F0;
++
++	static std::string RbAddrText(uint32 a)
++	{
++		if (RbInRegions(a))
++			return RbName(a);
++		const RbHeap* h = RbHeapOf(a);
++		return h ? fmt::format("outside the snapshot, heap 0x{:08x}+0x{:x} by 0x{:08x}", h->start, a - h->start, h->caller) : std::string("outside the snapshot, no known heap");
++	}
++
++	static void RbHuntCollect()
++	{
++		s_rbHuntEx.clear();
++		for (auto& e : s_rbEx)
++			if (e.kind != RBX_GPUCMD && e.kind != RBX_EDGE && e.end > e.start && e.end - e.start <= 0x100000)
++				s_rbHuntEx.push_back({ e.start & ~3u, (e.end + 3) & ~3u });
++	}
++
++	static void RbHuntBegin()
++	{
++		if (s_rbHuntDone)
++			return;
++		RbHuntCollect();
++		size_t n = s_rbHuntPages.size() * (size_t)RB_PAGE;
++		for (auto& r : s_rbHuntEx)
++			n += r.second - r.first;
++		s_rbHuntBefore.resize(n);
++		size_t o = 0;
++		for (uint32 p : s_rbHuntPages)
++		{
++			memcpy(s_rbHuntBefore.data() + o, memory_base + p, RB_PAGE);
++			o += RB_PAGE;
++		}
++		for (auto& r : s_rbHuntEx)
++		{
++			memcpy(s_rbHuntBefore.data() + o, memory_base + r.first, r.second - r.first);
++			o += r.second - r.first;
++		}
++		s_rbHuntClock0 = memory_readU32(RB_MATCH_CLOCK);
++		s_rbHuntArmed = true;
++	}
++
++	struct RbHuntHit
++	{
++		uint32 addr, before, after;
++		bool inSnapshot;
++	};
++
++	// compares one span: words up by 1, words equal to the clock (now), and a count of the rest
++	static void RbHuntSpan(uint32 start, uint32 len, const uint8* before, bool inSnapshot, uint32 clock, std::vector<RbHuntHit>& plusOne,
++		std::vector<RbHuntHit>& isClock, uint64& changed)
++	{
++		for (uint32 o = 0; o + 4 <= len; o += 4)
++		{
++			uint32 b, a;
++			memcpy(&b, before + o, 4);
++			memcpy(&a, memory_base + start + o, 4);
++			if (a == b)
++				continue;
++			changed++;
++			const uint32 bv = _swapEndianU32(b), av = _swapEndianU32(a);
++			if (av == bv + 1 && plusOne.size() < 4096)
++				plusOne.push_back({ start + o, bv, av, inSnapshot });
++			if (av == clock && isClock.size() < 256)
++				isClock.push_back({ start + o, bv, av, inSnapshot });
++		}
++	}
++
++	static void RbHuntEnd(uint64 F)
++	{
++		if (!s_rbHuntArmed)
++			return;
++		s_rbHuntArmed = false;
++		s_rbHuntDone = true;
++		const uint32 clock = memory_readU32(RB_MATCH_CLOCK);
++		std::vector<RbHuntHit> plusOne, isClock;
++		uint64 changed = 0;
++		size_t o = 0;
++		for (uint32 p : s_rbHuntPages)
++		{
++			RbHuntSpan(p, RB_PAGE, s_rbHuntBefore.data() + o, false, clock, plusOne, isClock, changed);
++			o += RB_PAGE;
++		}
++		for (auto& r : s_rbHuntEx)
++		{
++			RbHuntSpan(r.first, r.second - r.first, s_rbHuntBefore.data() + o, true, clock, plusOne, isClock, changed);
++			o += r.second - r.first;
++		}
++		std::vector<uint8>().swap(s_rbHuntBefore);
++		Log("[rb] hunt over the pass of frame {}: the match clock went {} -> {}; {} pages outside the snapshot the logic thread writes and {} ranges left out "
++			"inside it: {} words changed, {} went up by 1, {} equal the clock now (H lines in the checksum log):", F, s_rbHuntClock0, clock, s_rbHuntPages.size(),
++			s_rbHuntEx.size(), changed, plusOne.size(), isClock.size());
++		uint32 logged = 0;
++		for (int pass = 0; pass < 2; pass++)
++			for (auto& h : pass == 0 ? isClock : plusOne)
++			{
++				if (s_csLog.is_open())
++					s_csLog << fmt::format("H {} {} {} 0x{:08x} {} {} {}\n", s_sessionIndex, F, pass == 0 ? "clock" : "plus1", h.addr, h.before, h.after,
++						h.inSnapshot ? "left-out" : "outside");
++				if (logged < 48)
++				{
++					logged++;
++					Log("[rb]   {} 0x{:08x}: {} -> {} ({})", pass == 0 ? "= clock" : "+1     ", h.addr, h.before, h.after, h.inSnapshot ? "left out inside the snapshot: " + RbName(h.addr) : RbAddrText(h.addr));
++				}
++			}
++		if (s_csLog.is_open())
++			s_csLog.flush();
++	}
++
++	// watched words
++	static std::vector<uint32> s_rbWatchWords;
++	static std::string s_rbWatchText;
++	static uint32 s_rbWatchRollbacks = 0;
++
++	static void RbWatchNote(const std::string& when)
++	{
++		if (s_rbWatchWords.empty() || s_rbWatchRollbacks >= 4)
++			return;
++		s_rbWatchText += fmt::format(" {}:", when);
++		for (uint32 a : s_rbWatchWords)
++			s_rbWatchText += fmt::format(" {}", memory_readU32(a));
++	}
++
++	static void RbWatchFlush(uint64 P, uint64 p0, const std::vector<uint32>& restored)
++	{
++		if (s_rbWatchWords.empty() || s_rbWatchRollbacks >= 4)
++			return;
++		s_rbWatchRollbacks++;
++		std::string words, pages;
++		for (uint32 a : s_rbWatchWords)
++		{
++			words += fmt::format(" 0x{:08x}", a);
++			pages += std::find(restored.begin(), restored.end(), a & ~(RB_PAGE - 1)) != restored.end() ? " restored" : " not-restored";
++		}
++		Log("[rb] watch{} (pages:{}) for the rollback at frame {} back to {}:{}", words, pages, P, p0, s_rbWatchText);
++		if (s_csLog.is_open())
++			s_csLog << fmt::format("WW {} {} {}{} |{}\n", s_sessionIndex, P, p0, words, s_rbWatchText);
++		s_rbWatchText.clear();
++	}
++
++	// crash reports
++	static std::atomic<uint32> s_rbCrashLogged{ 0 };
++	static std::atomic<uint32> s_rbCppThrows{ 0 };
++#if BOOST_OS_WINDOWS
++	static std::atomic<DWORD> s_rbCpuThreadId{ 0 }, s_rbGpuThreadId{ 0 };
++#endif
++
++	static std::string RbStateText()
++	{
++		std::string s = fmt::format("session {} frame {}; {}; {}; the last restore: frame {}, {} pages, {:.1f} ms ago", s_sessionIndex, s_frame,
++			s_rbRerun ? fmt::format("re-running {} .. {}", s_rbFromFrame, s_rbToFrame) : std::string("not re-running"),
++			s_rbInStepNow ? "in the step" : "outside the step (the draw side / the loop)", s_rbLastRestoreFrame, s_rbLastRestored.size(),
++			s_rbLastRestoreNs ? (NowNs() - s_rbLastRestoreNs) / 1e6 : 0.0);
++		if (PPCInterpreter_t* c = s_rbLogicCpu.load())
++			s += fmt::format("; the logic thread's pc 0x{:08x} lr 0x{:08x}", c->instructionPointer, c->spr.LR);
++		return s;
++	}
++
++	static void RbCrashWrite(const std::string& what)
++	{
++		if (s_rbCrashLogged.fetch_add(1) >= 6)
++			return;
++		const std::string line = "[rb] CRASH REPORT: " + what + "; " + RbStateText();
++		// the probe log's lock may be held by the crashing thread (recursive: fine) or another (wait a little, then write anyway)
++		auto& m = LogMutex();
++		bool locked = false;
++		for (int i = 0; i < 200 && !(locked = m.try_lock()); i++)
++			std::this_thread::sleep_for(std::chrono::milliseconds(1));
++		if (s_log.is_open())
++		{
++			s_log << line << '\n';
++			s_log.flush();
++		}
++		if (locked)
++			m.unlock();
++		if (s_csLog.is_open())
++		{
++			s_csLog << "# " << line << '\n';
++			s_csLog.flush();
++		}
++	}
++
++#if BOOST_OS_WINDOWS
++	static std::string RbHostAddr(const void* p)
++	{
++		HMODULE mod = nullptr;
++		char name[MAX_PATH] = {};
++		if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)p, &mod) && mod)
++		{
++			GetModuleFileNameA(mod, name, MAX_PATH);
++			const char* base = strrchr(name, '\\');
++			return fmt::format("0x{:x} ({}+0x{:x})", (uint64)(uintptr_t)p, base ? base + 1 : name, (uint64)((const uint8*)p - (const uint8*)mod));
++		}
++		return fmt::format("0x{:x}", (uint64)(uintptr_t)p);
++	}
++
++	static std::string RbHostThread()
++	{
++		const DWORD id = GetCurrentThreadId();
++		if (id == s_rbCpuThreadId.load())
++			return fmt::format("the CPU thread (guest code, host thread {})", id);
++		if (id == s_rbGpuThreadId.load())
++			return fmt::format("the GPU thread (Latte, host thread {})", id);
++		return fmt::format("host thread {}", id);
++	}
++
++	static std::string RbBacktrace()
++	{
++		void* frames[24];
++		const USHORT n = RtlCaptureStackBackTrace(1, 24, frames, nullptr);
++		std::string s;
++		for (USHORT i = 0; i < n; i++)
++			s += " " + RbHostAddr(frames[i]);
++		return s;
++	}
++
++	// a C++ exception object's what(), if it is a std::exception (its type name says so); __try in a function without objects
++	static bool RbSafeWhat(void* obj, char* out, size_t n)
++	{
++		__try
++		{
++			const char* w = ((std::exception*)obj)->what();
++			const size_t len = w ? strnlen(w, n - 1) : 0;
++			if (len)
++				memcpy(out, w, len);
++			out[len] = 0;
++			return true;
++		}
++		__except (EXCEPTION_EXECUTE_HANDLER)
++		{
++			return false;
++		}
++	}
++
++	static std::string RbCppExceptionText(const EXCEPTION_RECORD* rec)
++	{
++		if (rec->NumberParameters < 4 || rec->ExceptionInformation[0] != 0x19930520)
++			return "";
++		const uintptr_t base = (uintptr_t)rec->ExceptionInformation[3];
++		const uint8* ti = (const uint8*)rec->ExceptionInformation[2];
++		if (!ti || !base)
++			return "";
++		sint32 ctaRva, ct0Rva, typeRva;
++		memcpy(&ctaRva, ti + 12, 4);
++		const uint8* cta = (const uint8*)(base + ctaRva);
++		memcpy(&ct0Rva, cta + 4, 4);
++		const uint8* ct = (const uint8*)(base + ct0Rva);
++		memcpy(&typeRva, ct + 4, 4);
++		const char* name = (const char*)(base + typeRva + 16);
++		std::string s = fmt::format(" type {}", std::string(name, strnlen(name, 120)));
++		char what[256];
++		if (strstr(name, "@std@@") && RbSafeWhat((void*)rec->ExceptionInformation[1], what, sizeof(what)))
++			s += fmt::format(" what() \"{}\"", what);
++		return s;
++	}
++
++	static LPTOP_LEVEL_EXCEPTION_FILTER s_rbPrevFilter = nullptr;
++	static LONG WINAPI RbUnhandledFilter(EXCEPTION_POINTERS* e)
++	{
++		const EXCEPTION_RECORD* rec = e ? e->ExceptionRecord : nullptr;
++		RbCrashWrite(fmt::format("unhandled exception 0x{:08x} at {} on {}{}{}", rec ? (uint32)rec->ExceptionCode : 0u,
++			RbHostAddr(rec ? rec->ExceptionAddress : nullptr), RbHostThread(),
++			rec && rec->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && rec->NumberParameters >= 2 ? fmt::format(" ({} 0x{:x}, guest 0x{:08x})",
++				rec->ExceptionInformation[0] ? "writing" : "reading", (uint64)rec->ExceptionInformation[1],
++				(uint32)((uint64)rec->ExceptionInformation[1] - (uint64)(uintptr_t)memory_base)) : std::string(""),
++			rec && rec->ExceptionCode == 0xE06D7363 ? RbCppExceptionText(rec) : std::string("")));
++		return s_rbPrevFilter ? s_rbPrevFilter(e) : EXCEPTION_CONTINUE_SEARCH;
++	}
++
++	// first chance: only C++ throws, stack overflows and heap corruption, only while rollbacks run, a few
++	static LONG WINAPI RbVectoredHandler(EXCEPTION_POINTERS* e)
++	{
++		const EXCEPTION_RECORD* rec = e ? e->ExceptionRecord : nullptr;
++		if (!rec || !s_rbEverRolled || !s_rbSession)
++			return EXCEPTION_CONTINUE_SEARCH;
++		const DWORD c = rec->ExceptionCode;
++		if (c == 0xE06D7363)
++		{
++			if (s_rbCppThrows.fetch_add(1) < 4)
++				RbCrashWrite(fmt::format("a C++ exception thrown (first chance: it may still be caught) at {} on {}{}; host stack{}", RbHostAddr(rec->ExceptionAddress),
++					RbHostThread(), RbCppExceptionText(rec), RbBacktrace()));
++		}
++		else if (c == EXCEPTION_STACK_OVERFLOW || c == 0xC0000374 /* heap corruption */ || c == 0xC0000409 /* stack buffer overrun */)
++			RbCrashWrite(fmt::format("exception 0x{:08x} (first chance) at {} on {}", (uint32)c, RbHostAddr(rec->ExceptionAddress), RbHostThread()));
++		return EXCEPTION_CONTINUE_SEARCH;
++	}
++
++	static void RbInvalidParameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, uintptr_t)
++	{
++		RbCrashWrite(fmt::format("an invalid parameter to a C runtime function on {}; host stack{}", RbHostThread(), RbBacktrace()));
++		abort();
++	}
++#endif
++
++	static void RbOnAbort(int)
++	{
++#if BOOST_OS_WINDOWS
++		RbCrashWrite(fmt::format("abort() (an uncaught C++ exception ends here, or a failed check) on {}; host stack{}", RbHostThread(), RbBacktrace()));
++#else
++		RbCrashWrite("abort()");
++#endif
++	}
++
++	static void RbInstallCrashReports()
++	{
++		static bool done = false;
++		if (done)
++			return;
++		done = true;
++		std::signal(SIGABRT, RbOnAbort);
++#if BOOST_OS_WINDOWS
++		s_rbPrevFilter = SetUnhandledExceptionFilter(RbUnhandledFilter);
++		AddVectoredExceptionHandler(0, RbVectoredHandler);
++		_set_invalid_parameter_handler(RbInvalidParameter);
++#endif
++		Log("[rb] crash reports on: unhandled exceptions, abort(), C++ exceptions while rollbacks run, invalid CRT parameters (a CRASH REPORT line here)");
++	}
++
++	static void RbNoteCpuThread()
++	{
++#if BOOST_OS_WINDOWS
++		s_rbCpuThreadId = GetCurrentThreadId();
++#endif
++	}
++
++	static void RbNoteGpuThread()
++	{
++#if BOOST_OS_WINDOWS
++		if (!s_rbGpuThreadId.load())
++			s_rbGpuThreadId = GetCurrentThreadId();
++#endif
++	}
++
++	// GX2RSetAttributeBuffer with an offset past its buffer's end (P8's log.txt: during the re-runs, before the crash): Cemu
++	// passed size - offset (wrapped) and the address past the buffer to Latte; 0011 uses offset 0 (a valid range: a frame's
++	// wrong vertices at worst) and logs who and what
++	static uint32 s_rbGx2rLogged = 0;
++	void OnGx2rBadOffset(uint32 buffer, uint32 index, uint32 stride, uint32 offset, uint32 size)
++	{
++		s_rbSt.gx2rBad++;
++		if (s_rbGx2rLogged >= 16)
++			return;
++		s_rbGx2rLogged++;
++		PPCInterpreter_t* h = PPCInterpreter_getCurrentInstance();
++		const uint32 ptr = buffer ? memory_readU32(buffer + 0xC) : 0;
++		Log("[rb] GX2RSetAttributeBuffer: offset 0x{:x} past the buffer's 0x{:x} bytes (GX2RBuffer 0x{:08x}: {}; flags 0x{:x}, {} x {} bytes, data 0x{:08x}: {}); "
++			"attribute {} stride {}; caller 0x{:08x}; frame {}, {}, {}; offset 0 used",
++			offset, size, buffer, buffer ? RbAddrText(buffer) : std::string("-"), buffer ? memory_readU32(buffer) : 0, buffer ? memory_readU32(buffer + 4) : 0,
++			buffer ? memory_readU32(buffer + 8) : 0, ptr, ptr ? RbAddrText(ptr) : std::string("-"), index, stride, h ? h->spr.LR : 0, s_frame,
++			s_rbRerun ? "re-running" : "live", s_rbInStepNow ? "in the step" : "outside the step");
++	}
++
+ 	static bool RbBegin(uint64 p0, uint64 K, bool corrected)
+ 	{
+ 		const uint64 P = K + 1;
+@@ -4720,6 +5103,8 @@ namespace Smash4Probe
+ 		RbTakeGpuWrites();
+ 		RbTakeGpuCmd();
+ 		RbExMerge();
++		s_rbWatchText.clear();
++		RbWatchNote("live");                          // 0011
+ 		const sint64 t0 = NowNs();
+ 		if (!corrected)
+ 			RbCheckPrepare(p0, P);
+@@ -4727,6 +5112,7 @@ namespace Smash4Probe
+ 		uint64 pages = 0;
+ 		RbRestore(p0, P, pages);
+ 		const sint64 t2 = NowNs();
++		RbWatchNote("restored");
+ 		{
+ 			std::unique_lock _l(s_rbRestoredMutex);
+ 			s_rbLastRestored = s_rbRestoredTmp;
+@@ -4811,6 +5197,14 @@ namespace Smash4Probe
+ 			if (s_rbRbGMis || diff)
+ 				s_csLog.flush();
+ 		}
++		{
++			std::vector<uint32> restored;
++			{
++				std::unique_lock _l(s_rbRestoredMutex);
++				restored = s_rbLastRestored;
++			}
++			RbWatchFlush(K + 1, p0, restored);            // 0011
++		}
+ 	}
+ 
+ 	// the frame that just ended (s_frame, at the scene-step hook, before the counter moves on): what to do with its checksum.
+@@ -4900,6 +5294,7 @@ namespace Smash4Probe
+ 	static void Rb_OnStepEnd(PPCInterpreter_t* hCPU)
+ 	{
+ 		s_rbLogicCpu = hCPU;
++		RbNoteCpuThread();                            // 0011: crash reports name the host thread
+ 		if (s_rbAttrib)
+ 			Rb_AttribSwitch(s_logicThread);           // the step's writes
+ 		s_rbInStepNow = false;
+@@ -4914,6 +5309,7 @@ namespace Smash4Probe
+ 		{
+ 			s_rbRbStepNs += stepNs;
+ 			s_rbSt.rerunMaxFrameNs = std::max(s_rbSt.rerunMaxFrameNs, stepNs);
++			RbWatchNote(fmt::format("s{}", k));      // 0011: after the re-run step
+ 			RbFxEndRerunFrame(k);
+ 			if (s_rbCorrecting && RbHave(k))
+ 				RbRec(k).used = RbRec(k).truth;
+@@ -4929,9 +5325,13 @@ namespace Smash4Probe
+ 		s_rbSt.liveSteps++;
+ 		RbTakeGpuWrites();
+ 		RbTakeGpuCmd();
++		if (s_rbHuntAt && k == s_rbHuntAt)
++			RbHuntEnd(k);                             // 0011: the pass of frame k is over
+ 		RbSave(k + 1, true);
+ 		if (RbHave(k + 1))
+ 			RbRec(k + 1).parked = parked;
++		if (s_rbHuntAt && k + 1 == s_rbHuntAt && !s_rbHuntDone)
++			RbHuntBegin();                            // 0011: from here (the next pass's draw side and step)
+ 		if (s_rbAttrib)
+ 			s_rbShadow.clear();                       // the mirror is current again
+ 		if (s_matchOver)
+@@ -5012,7 +5412,8 @@ namespace Smash4Probe
+ 				const sint32 idx = RbPageIndex(p);
+ 				if (idx < 0)
+ 				{
+-					auto& set = s_rbOutside[owner];
++					// 0011: the logic thread's own writes in its step under owner | 1, outside it under owner
++					auto& set = s_rbOutside[owner && owner == s_logicThread && s_rbInStepNow ? owner | 1 : owner];
+ 					if (set.size() < 400000)
+ 						set.insert(p);
+ 					continue;
+@@ -5222,9 +5623,16 @@ namespace Smash4Probe
+ 				else
+ 					ranges.push_back({ p, p + RB_PAGE });
+ 			}
+-			const bool logic = kv.first && kv.first == s_logicThread;
+-			Log("[rb] outside the snapshot, {} wrote {} KiB in {} ranges:{}", kv.first ? ThreadLabel(names, kv.first) : std::string("between threads (host)"),
+-				kv.second.size() * 4, ranges.size(), RbRangesText(ranges, logic ? 40 : 12, logic));
++			const bool logic = kv.first && (kv.first & ~1u) == s_logicThread;
++			const std::string who = !kv.first ? std::string("between threads (host)") : !logic ? ThreadLabel(names, kv.first)
++				: (kv.first & 1) ? ThreadLabel(names, s_logicThread) + " in its step" : ThreadLabel(names, s_logicThread) + " outside its step";
++			Log("[rb] outside the snapshot, {} wrote {} KiB in {} ranges:{}", who, kv.second.size() * 4, ranges.size(),
++				RbRangesText(ranges, logic && (kv.first & 1) ? 400 : logic ? 40 : 12, logic));
++			// 0011: the hunt's pages (the logic thread's, in its step first)
++			if (logic && !s_rbHuntDone && s_rbHuntPages.size() < 16384)
++				for (uint32 p : kv.second)
++					if (s_rbHuntPages.size() < 16384)
++						s_rbHuntPages.push_back(p);
+ 		}
+ 		if (s_csLog.is_open())
+ 			s_csLog.flush();
+@@ -5245,14 +5653,14 @@ namespace Smash4Probe
+ 			"re-runs {}, killed {}, re-run requests the same as the first run's (handle too) {}, different {}; windows {} ({} with a real difference); pad reads not in the record {}; live steps {:.3f} ms avg; re-run passes {:.3f} ms "
+ 			"avg; rollbacks {:.1f} ms avg from restore to check; GX2 command reservations by the logic thread in its step {}, outside it {}, by other "
+ 			"threads {}; display lists begun by the logic thread in its step {}, outside it {}; parks {} ({:.3f} ms avg, {:.3f} max), {} not idle in time, "
+-			"rollbacks skipped for an unparked save point {}; heap operations by parked threads in the snapshot (rewound with them) {}",
++			"rollbacks skipped for an unparked save point {}; heap operations by parked threads in the snapshot (rewound with them) {}; GX2RSetAttributeBuffer offsets past the buffer {}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+ 			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
+ 			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
+ 			ms(s.rerunNs, s.rerunFrames), s.rerunMaxFrameNs / 1e6, ms(s.rerunSaveNs, s.rerunFrames), ms(s.checkNs, s.rollbacks), s.skipped, s.skipRecords,
+ 			s.skipForeign, s.skipAttrib, s.gMismatch, s.byteDiffs, s.fxLive, s.fxReattached, s.fxMade, s.fxKilled, s.fxSame, s.fxDiff, s.windows, s.windowsDiffer, s.padMiss,
+ 			ms(s.liveStepNs, s.liveSteps), ms(s.rerunPassNs, s.rerunPasses), ms(s.rollbackWallNs, s.rollbacks), s.gx2Step, s.gx2Outside, s.gx2Other,
+-			s.dlStep, s.dlOutside, s.parks, ms(s.parkNs, s.parks), s.parkMaxNs / 1e6, s.parkTimeouts, s.skipParked, s.parkedHeapOps);
++			s.dlStep, s.dlOutside, s.parks, ms(s.parkNs, s.parks), s.parkMaxNs / 1e6, s.parkTimeouts, s.skipParked, s.parkedHeapOps, s.gx2rBad);
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+ 		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
+@@ -5260,7 +5668,7 @@ namespace Smash4Probe
+ 		a.skipAttrib += s.skipAttrib; a.restoreNs += s.restoreNs; a.restoreMaxNs = std::max(a.restoreMaxNs, s.restoreMaxNs); a.rerunNs += s.rerunNs;
+ 		a.rerunMaxFrameNs = std::max(a.rerunMaxFrameNs, s.rerunMaxFrameNs); a.checkNs += s.checkNs; a.rerunSaveNs += s.rerunSaveNs;
+ 		a.restoredPages += s.restoredPages; a.gMismatch += s.gMismatch; a.byteDiffs += s.byteDiffs; a.padMiss += s.padMiss;
+-		a.fxSame += s.fxSame; a.fxDiff += s.fxDiff; a.parkedHeapOps += s.parkedHeapOps;
++		a.fxSame += s.fxSame; a.fxDiff += s.fxDiff; a.parkedHeapOps += s.parkedHeapOps; a.gx2rBad += s.gx2rBad;
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
+ 		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;
+ 		a.gx2Step += s.gx2Step; a.gx2Outside += s.gx2Outside; a.gx2Other += s.gx2Other; a.dlStep += s.dlStep; a.dlOutside += s.dlOutside;
+@@ -5310,6 +5718,11 @@ namespace Smash4Probe
+ 		s_rbOutsideOps = 0;
+ 		s_rbFxDiffLogged = 0;
+ 		s_rbFxExpectOn = false;
++		s_rbHuntDone = s_rbHuntArmed = false;        // 0011
++		s_rbHuntPages.clear();
++		s_rbWatchRollbacks = 0;
++		s_rbWatchText.clear();
++		s_rbGx2rLogged = 0;
+ 		s_rbDiffDumps = 0;
+ 		s_rbWin = false;
+ 		s_rbWinEndPrev = 0;
+@@ -5412,7 +5825,10 @@ namespace Smash4Probe
+ 			RbRec(F).kind = s_rbRerun ? (s_rbCorrecting ? RBK_CORRECTED : RBK_RERUN) : (s_rbWin && F >= s_rbWinStart ? RBK_PREDICTED : RBK_LIVE);
+ 		s_rbStepT0 = NowNs();
+ 		if (s_rbRerun)
++		{
++			RbWatchNote(fmt::format("d{}", F));      // 0011: after the re-run pass's draw side
+ 			return;
++		}
+ 		if (s_rbAttrib && F >= s_rbAttribEnd)
+ 			RbAttribFinish();
+ 		if (!s_rbAttrib && !s_rbWin && s_rbWatch && !s_matchOver && s_rbAttribFrames && (F == s_rbAttribFirst ||
+@@ -5517,6 +5933,25 @@ namespace Smash4Probe
+ 		if (ParseEnv("CEMU_SMASH4_RB_PARK_MS", v) && v)
+ 			s_rbParkMs = std::min<uint32>(v, 10000);
+ 		s_rbParkAnyWait = !(Setting("CEMU_SMASH4_RB_PARK_WAIT") && IEq(Setting("CEMU_SMASH4_RB_PARK_WAIT"), "game"));
++		// 0011: the hunt (a frame after the first attribution, before rollbacks start; 0 turns it off) and the watched words
++		s_rbHuntAt = s_rbAttribFrames && s_rbAttribFirst + s_rbAttribFrames + 2 < s_rbFrom ? s_rbAttribFirst + s_rbAttribFrames + 2 : 0;
++		if (ParseEnv("CEMU_SMASH4_RB_HUNT_AT", v))
++			s_rbHuntAt = v;
++		s_rbWatchWords.clear();
++		{
++			const char* wv = Setting("CEMU_SMASH4_RB_WATCH");
++			std::string wl = wv ? wv : "0x104881F0,0x10470D14";
++			size_t pos = 0;
++			while (pos < wl.size())
++			{
++				size_t comma = wl.find(',', pos);
++				std::string item = Trim(wl.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos));
++				pos = comma == std::string::npos ? wl.size() : comma + 1;
++				const uint32 a = (uint32)std::strtoul(item.c_str(), nullptr, 0);
++				if (a && !(a & 3) && s_rbWatchWords.size() < 8)
++					s_rbWatchWords.push_back(a);
++			}
++		}
+ 	}
+ 
+ 	static void Rb_Install()
+@@ -5530,6 +5965,8 @@ namespace Smash4Probe
+ 			dogStarted = true;
+ 			std::thread(RbDogLoop).detach();          // 0009: the watchdog
+ 		}
++		if (s_rbMode != RB_OFF)
++			RbInstallCrashReports();                  // 0011
+ 		s_rbFxHooked = s_rbKillOk = false;
+ 		if (s_rbMode == RB_OFF)
+ 		{
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index b436c85..db567b3 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -49,4 +49,6 @@ namespace Smash4Probe
+ 	// out of rollback snapshots; GX2 command-space reservations are counted by who makes them
+ 	void OnGpuCommandMemory(uint32 addr, uint32 size, uint32 kind);
+ 	void OnGx2Command();
++	// patch 0011: GX2RSetAttributeBuffer was given an offset past its buffer's end (logged; Cemu then uses offset 0)
++	void OnGx2rBadOffset(uint32 buffer, uint32 index, uint32 stride, uint32 offset, uint32 size);
+ }
