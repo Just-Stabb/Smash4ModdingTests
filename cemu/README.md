@@ -1758,7 +1758,8 @@ syntax check of `Smash4Probe.cpp`, `GX2_Draw.cpp` and `GX2_shader_legacy.cpp` (`
 `check_gameplay_sites.py`: 258 of 258 sites (0040 adds none: its hooks are Cemu's GX2 calls); `cemu/tests/rollback_store_test.cpp`
 (0040: a present per render made, the cap of 3, every present outside rollbacks; out-of-order matches, the union list in sync mode,
 a stack second argument; a bind into a free block, the draw after it not made, a slot bound again, a stale block, `count`) passes,
-also with AddressSanitizer and UBSan. Not built yet.
+also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46975399014 (commit 6138a9b; every step passed; no
+warning in `Smash4Probe.cpp`, `GX2_Draw.cpp` or `GX2_shader_legacy.cpp`). Not run yet: run 34 (`docs/rollback-phase2.md`, P62 / P63 / P64).
 
 ## Updating the base
 

@@ -2461,6 +2461,7 @@ Details: `cemu/README.md`, "Presents per scene render, sound lists merged, draws
   (a union); a second argument on the logic thread's stack isn't compared.
 - **The effects, tested directly:** GPU buffers bound into one of the effect heap's free blocks (as of the last save) are counted
   and logged, and the draw right after such a bind isn't made during rollbacks; `CEMU_SMASH4_RB_FX_ORPHAN=count`: counted only.
+- **Built** with MSVC on Actions: run 46975399014 (commit 6138a9b; every step passed; no warning in the changed files).
 - **Run 34** (`docs/rollback-phase2.md`): P62 (every 4th frame), P63 (every frame), P64 (P62 with the draws made).
 
 ## Risks (known now)
