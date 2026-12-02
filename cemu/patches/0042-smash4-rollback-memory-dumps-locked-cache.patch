@@ -1,0 +1,274 @@
+Smash 4 rollback phase 2, after run 35: the memory a restore leaves different, found by comparing page hashes of every snapshot
+region and the locked caches at fixed frames with a run without rollbacks, the differing pages' bytes written; the locked caches
+counted at each save; applied after 0001-0041 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 35: P65 (every 4th frame),
+P66 (every frame), P67 (P65 with 0041's stream-out fixes only counting) and P68 (P65 without the GPU particle draws) ran at full
+speed with the sound right and no G mismatch, but the effects stuck as before (P66 more) and P68 looked like P65. 0041's free
+chain read worked (4 / 3 / 1 free blocks at a save) and no effect binds went into a free block or one freed since the save;
+stream-out into the effect heap was rare (239 draws in the first window, then none) and no restore turned a signature. The byte
+check (a re-run's bytes against the first run's) found the camera matrix in the game's root block different, and with it the
+effect library's view block and its three 0x63C00-byte frame buffers, and counters in .data at 0x1057b627.
+Now:
+- CEMU_SMASH4_FXDUMP=f1,f2,... hashes every 4 KB page of the snapshot regions and the three locked caches at the end of those
+  frames' live passes (after the save, before a rollback starts) and writes smash4_fxpages_s<session>_f<frame>.bin: the regions,
+  the ranges left out, the hashes; with CEMU_SMASH4_FXDUMP_REF=<prefix> (an earlier run's renamed files) the pages whose hash
+  differs are counted by region and named in the log, and up to CEMU_SMASH4_FXDUMP_PAGES (192) of them written whole, effect heap
+  first, then .data, the locked caches, root, the rest;
+- at each live save the locked caches' allocation masks are read: saves with locked-cache memory allocated, and the most, logged
+  every 600 frames with the dumps written.
+cemu/README.md "Memory dumps against a run without rollbacks, the locked caches (0042)", docs/rollback-netplay.md "Phase 2",
+docs/rollback-phase2.md.
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 3c8e523..06a2ebd 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -57,6 +57,11 @@
+ // CEMU_SMASH4_PROBE2_OFF=1 turns probe 2 off (0001's logging stays); CEMU_SMASH4_SNAP=0 skips the snapshot
+ // timing (it allocates two buffers the size of the written blocks); CEMU_SMASH4_SNAP_MAX_MB caps each (512).
+ 
++namespace coreinit
++{
++	extern uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; // patch 0042: coreinit_LockedCache.cpp's allocation masks
++}
++
+ namespace Smash4Probe
+ {
+ 	constexpr uint32 SEED_SITE = 0x02D87E00;       // lis r3, 0x1057 ; addi r3, r3, 0x59C0 ; b 0x0337413C
+@@ -8135,6 +8140,172 @@ namespace Smash4Probe
+ 		s_rbSoBefore.clear();
+ 	}
+ 
++	// ---- 0042: memory dumps at fixed frames, to compare a run with rollbacks against one without ----
++	// Run 35 ruled out 0040 / 0041's theories: no bind into a free block of the effect heap (the free chain read fine: 1 - 4 free
++	// blocks at a save), the GPU's stream-out data rare (239 draws in one window, none later) and P68 (those draws not made) looked
++	// as P65. The replay is deterministic and the gameplay checksums match, so at a fixed frame a correct rollback leaves memory as a
++	// run without rollbacks has it. CEMU_SMASH4_FXDUMP=f1,f2,...: at the live step end of those frames (after the save, before any
++	// rollback decision; the render threads parked) every 4 KiB page of the snapshot's regions and of the locked caches is hashed
++	// (32 bits) into smash4_fxpages_s<session>_f<frame>.bin, with the regions and the left-out ranges in its text header.
++	// CEMU_SMASH4_FXDUMP_REF=<prefix>: that file of an earlier run (<prefix>smash4_fxpages_s<session>_f<frame>.bin) is read, the pages
++	// whose hash differs are counted by region and logged (the first 40, named), and their bytes go into the file too (the effect
++	// heap's first, then .data, the locked caches, the root heap, the rest; CEMU_SMASH4_FXDUMP_PAGES of them, 192 by default)
++	struct RbDumpRange { std::string name; uint32 start, end; int prio; };
++	static std::vector<uint64> s_rbFxDumpAt;
++	static std::string s_rbFxDumpRef;
++	static uint32 s_rbFxDumpPages = 192;
++	static uint64 s_rbFxDumps = 0;
++	constexpr uint32 RB_LC_BASE[3] = { 0xFFC00000, 0xFFC40000, 0xFFC80000 };
++	constexpr uint32 RB_LC_SIZE = 0x4000;
++	static std::vector<RbDumpRange> RbDumpRanges()
++	{
++		std::vector<RbDumpRange> v;
++		for (auto& r : s_rbRegions)
++			v.push_back({ r.name, r.pstart, r.pend, r.name == "eft" ? 0 : r.name == "data" ? 1 : r.name == "root" ? 3 : 4 });
++		for (int c = 0; c < 3; c++)
++			if (memory_isAddressRangeAccessible(RB_LC_BASE[c], RB_LC_SIZE))
++				v.push_back({ fmt::format("lc{}", c), RB_LC_BASE[c], RB_LC_BASE[c] + RB_LC_SIZE, 2 });
++		return v;
++	}
++	static uint32 RbPageHash32(uint32 a)
++	{
++		const uint64 h = HashBytes(memory_base + a, RB_PAGE, 0x46585047);
++		return (uint32)(h ^ (h >> 32));
++	}
++	// a dump file's page hashes: address -> hash (false: no such file)
++	static bool RbFxDumpRead(const fs::path& p, std::unordered_map<uint32, uint32>& out)
++	{
++		std::ifstream f(p, std::ios::binary);
++		if (!f.is_open())
++			return false;
++		std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
++		if (data.compare(0, 9, "S4FXPG01\n") != 0)
++			return false;
++		const size_t he = data.find("\nE\n");
++		if (he == std::string::npos)
++			return false;
++		std::vector<std::pair<uint32, uint32>> ranges;
++		size_t pos = 0;
++		while (pos < he)
++		{
++			size_t nl = data.find('\n', pos);
++			if (nl == std::string::npos || nl > he)
++				nl = he;
++			const std::string line = data.substr(pos, nl - pos);
++			pos = nl + 1;
++			if (line.size() > 2 && line[0] == 'R' && line[1] == ' ')
++			{
++				char name[64];
++				unsigned s = 0, e = 0;
++				if (sscanf(line.c_str(), "R %63s 0x%x 0x%x", name, &s, &e) == 3 && e > s)
++					ranges.push_back({ s, e });
++			}
++		}
++		size_t off = he + 3;
++		for (auto& r : ranges)
++			for (uint32 a = r.first; a < r.second; a += RB_PAGE)
++			{
++				if (off + 4 > data.size())
++					return false;
++				uint32 h;
++				memcpy(&h, data.data() + off, 4);
++				off += 4;
++				out[a] = h;
++			}
++		return true;
++	}
++	static void RbFxDump(uint64 k)
++	{
++		const sint64 t0 = NowNs();
++		const auto ranges = RbDumpRanges();
++		std::vector<std::pair<uint32, uint32>> pages;   // address, hash
++		for (auto& r : ranges)
++			for (uint32 a = r.start; a < r.end; a += RB_PAGE)
++				pages.push_back({ a, RbPageHash32(a) });
++		std::unordered_map<uint32, uint32> ref;
++		std::string refName = "none";
++		bool haveRef = false;
++		if (!s_rbFxDumpRef.empty())
++		{
++			const fs::path rp = UserFile(fmt::format("{}smash4_fxpages_s{}_f{}.bin", s_rbFxDumpRef, s_sessionIndex, k).c_str(), "");
++			refName = rp.filename().string();
++			haveRef = RbFxDumpRead(rp, ref);
++			if (!haveRef)
++				refName += " (not found)";
++		}
++		// the differing pages, by region (in priority order for their bytes)
++		std::vector<std::pair<int, uint32>> diff;        // priority, address
++		std::map<std::string, uint32> byRegion;
++		size_t pi = 0;
++		for (auto& r : ranges)
++			for (uint32 a = r.start; a < r.end; a += RB_PAGE, pi++)
++			{
++				if (!haveRef)
++					continue;
++				auto it = ref.find(a);
++				if (it != ref.end() && it->second == pages[pi].second)
++					continue;
++				diff.push_back({ r.prio, a });
++				byRegion[r.name]++;
++			}
++		std::stable_sort(diff.begin(), diff.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
++		const size_t nBytes = std::min<size_t>(diff.size(), s_rbFxDumpPages);
++		fs::path p = ActiveSettings::GetUserDataPath(fmt::format("smash4_fxpages_s{}_f{}.bin", s_sessionIndex, k));
++		std::ofstream f(p, std::ios::binary | std::ios::trunc);
++		if (f.is_open())
++		{
++			std::string head = "S4FXPG01\n";
++			head += fmt::format("session {} frame {} rollbacks {} mode {} reference {}\n", s_sessionIndex, k, s_rbSt.rollbacks + s_rbStAll.rollbacks,
++				RB_MODE_NAMES[s_rbMode & 3], refName);
++			for (auto& r : ranges)
++				head += fmt::format("R {} 0x{:08x} 0x{:08x}\n", r.name, r.start, r.end);
++			for (auto& e : s_rbEx)
++				head += fmt::format("X 0x{:08x} 0x{:08x} {}\n", e.start, e.end, (uint32)e.kind);
++			head += "E\n";
++			f.write(head.data(), head.size());
++			for (auto& pg : pages)
++				f.write((const char*)&pg.second, 4);
++			const uint32 n = (uint32)nBytes;
++			f.write((const char*)&n, 4);
++			for (size_t i = 0; i < nBytes; i++)
++			{
++				const uint32 a = diff[i].second;
++				f.write((const char*)&a, 4);
++				f.write((const char*)(memory_base + a), RB_PAGE);
++			}
++		}
++		s_rbFxDumps++;
++		std::string regions, first;
++		for (auto& kv : byRegion)
++			regions += fmt::format("{}{} {}", regions.empty() ? "" : ", ", kv.first, kv.second);
++		for (size_t i = 0; i < diff.size() && i < 40; i++)
++			first += fmt::format("\n[rb]   0x{:08x} {}", diff[i].second, RbName(diff[i].second));
++		Log("[rb] 0042: memory dump at frame {} ({}): {} pages hashed in {} ranges, {:.1f} ms; against {}: {} pages differ{}{}; bytes of {} written{}{}",
++			k, p.filename().string(), pages.size(), ranges.size(), (NowNs() - t0) / 1e6, refName, diff.size(), regions.empty() ? "" : " (", regions.empty() ? ""
++			: regions + ")", nBytes, diff.empty() ? "" : "; the first (by priority):", first);
++	}
++	// 0042: the locked caches at a live save (Cemu's LCAlloc masks): memory there isn't in the snapshot
++	namespace rbLc { constexpr uint32 BLOCKS = RB_LC_SIZE / 0x200; }
++	static uint64 s_rbLcSaves = 0, s_rbLcSavesUsed = 0, s_rbLcMaxBlocks = 0;
++	static void RbLcAtSave()
++	{
++		uint32 used = 0;
++		for (int c = 0; c < PPC_CORE_COUNT && c < 3; c++)
++			for (uint32 i = 0; i < rbLc::BLOCKS; i++)
++				used += coreinit::lcCacheMask[c][i] != 0;
++		s_rbLcSaves++;
++		if (used)
++			s_rbLcSavesUsed++;
++		s_rbLcMaxBlocks = std::max<uint64>(s_rbLcMaxBlocks, used);
++	}
++	static void RbLcLog(const char* when)
++	{
++		Log("[rb] {} session {} frame {}: the locked caches (0042): live saves {}, with locked-cache memory allocated {} (at most {} bytes); dumps "
++			"written {}", when, s_sessionIndex, s_frame, s_rbLcSaves, s_rbLcSavesUsed, s_rbLcMaxBlocks * 0x200, s_rbFxDumps);
++		s_rbLcSaves = s_rbLcSavesUsed = s_rbLcMaxBlocks = 0;
++		s_rbFxDumps = 0;
++	}
++
+ 	// kind 0 an attribute buffer, 1 a vertex uniform block, 2 a pixel one, 3 a geometry one; index its slot
+ 	void OnGx2Bind(uint32 kind, uint32 index, uint32 addr)
+ 	{
+@@ -9060,6 +9231,9 @@ namespace Smash4Probe
+ 		if (s_rbHuntAt && k == s_rbHuntAt)
+ 			RbHuntEnd(k);                             // 0011: the pass of frame k is over
+ 		RbSave(k + 1, true);
++		RbLcAtSave();                                 // 0042
++		if (!s_rbFxDumpAt.empty() && std::find(s_rbFxDumpAt.begin(), s_rbFxDumpAt.end(), k) != s_rbFxDumpAt.end())
++			RbFxDump(k);                              // 0042
+ 		if (RbHave(k + 1))
+ 			RbRec(k + 1).parked = parked;
+ 		if (s_rbHuntAt && k + 1 == s_rbHuntAt && !s_rbHuntDone)
+@@ -9672,6 +9846,7 @@ namespace Smash4Probe
+ 		RbFxBindLog("end of");
+ 		RbSoLog("end of");                            // 0041
+ 		RbSoSessionEnd();
++		RbLcLog("end of");                            // 0042
+ 		s_rbNusFrames.clear();                        // 0038
+ 		s_rbNusNew.clear();
+ 		s_rbNusAdd.clear();                           // 0040
+@@ -9904,6 +10079,7 @@ namespace Smash4Probe
+ 			RbPresentLog("every 600 frames:");       // 0040
+ 			RbFxBindLog("every 600 frames:");
+ 			RbSoLog("every 600 frames:");            // 0041
++			RbLcLog("every 600 frames:");            // 0042
+ 			RbStageSet(RBS_NONE);
+ 		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_MISPREDICT)
+@@ -10050,6 +10226,24 @@ namespace Smash4Probe
+ 		if (const char* sv = Setting("CEMU_SMASH4_RB_SO_SCRUB"))
+ 			s_rbSoScrubMode = IEq(sv, "count") ? RB_SOFIX_COUNT : SettingOn("CEMU_SMASH4_RB_SO_SCRUB") ? RB_SOFIX_ON : RB_SOFIX_OFF;
+ 		s_rbSoSkipDraws = Setting("CEMU_SMASH4_RB_SO_DRAWS") && IEq(Setting("CEMU_SMASH4_RB_SO_DRAWS"), "skip");
++		s_rbFxDumpAt.clear();                         // 0042
++		if (const char* dv = Setting("CEMU_SMASH4_FXDUMP"))
++		{
++			std::string s(dv);
++			size_t pos = 0;
++			while (pos < s.size())
++			{
++				size_t comma = s.find(',', pos);
++				const std::string item = Trim(s.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos));
++				pos = comma == std::string::npos ? s.size() : comma + 1;
++				if (!item.empty())
++					s_rbFxDumpAt.push_back(std::strtoull(item.c_str(), nullptr, 0));
++			}
++		}
++		s_rbFxDumpRef = Setting("CEMU_SMASH4_FXDUMP_REF") ? Setting("CEMU_SMASH4_FXDUMP_REF") : "";
++		s_rbFxDumpPages = 192;
++		if (ParseEnv("CEMU_SMASH4_FXDUMP_PAGES", v))
++			s_rbFxDumpPages = std::min<uint32>(v, 4096);
+ 		s_rbLoadSkipMax = 30;
+ 		if (ParseEnv("CEMU_SMASH4_RB_SKIP_LOADING_MAX", v))
+ 			s_rbLoadSkipMax = v;
+@@ -10166,6 +10360,14 @@ namespace Smash4Probe
+ 			RB_SOFIX_COUNT ? "counted (CEMU_SMASH4_RB_SO_KEEP=count)" : "not checked (CEMU_SMASH4_RB_SO_KEEP=0)", s_rbSoScrubMode == RB_SOFIX_ON ?
+ 			"zeroed" : s_rbSoScrubMode == RB_SOFIX_COUNT ? "counted (CEMU_SMASH4_RB_SO_SCRUB=count)" : "not checked (CEMU_SMASH4_RB_SO_SCRUB=0)",
+ 			s_rbSoSkipDraws ? "not made (CEMU_SMASH4_RB_SO_DRAWS=skip: a test)" : "made");
++		{
++			std::string at;
++			for (uint64 f : s_rbFxDumpAt)
++				at += fmt::format("{}{}", at.empty() ? "" : ", ", f);
++			Log("[rb] 0042: memory dumps {}{}; the locked caches counted at each live save", at.empty() ? "off (CEMU_SMASH4_FXDUMP=frames)" :
++				"at frames " + at, s_rbFxDumpRef.empty() ? std::string("") : fmt::format(", against {}smash4_fxpages_*.bin (bytes of up to {} differing pages)",
++				s_rbFxDumpRef, s_rbFxDumpPages));
++		}
+ 		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}; traced re-run passes {}",
+ 			RB_RENDER_START, RB_RENDER_END, s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out",
+ 			s_rbGpuDrainOn ? "drained" : "not waited for (CEMU_SMASH4_RB_GPU_DRAIN=0)",

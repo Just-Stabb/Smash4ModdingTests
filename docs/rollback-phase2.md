@@ -1221,3 +1221,40 @@ Four sessions of about 5 minutes. Get the newest build (Actions, newest green ru
 - Whether drawing from effect memory the game had freed is what leaves effects on screen (P65 against P67).
 - Whether the stuck effects are the GPU's particles at all (P68).
 - Whether the fixes hold at every frame (P66).
+
+## Results: run 35 (P65, P66, P67, P68), 2026-12-02
+
+All four ran at full speed with the sound right and reached the results screen and the menu, but the effects still got stuck and
+flashed colours in all of them (more in P66, the KO effect too), and P68 (no GPU particles) looked the same as P65 and P67. Both ideas
+behind that build are ruled out: the effects aren't drawn from memory the game had freed, and they aren't the GPU's particles. The logs
+do show that when a frame is played again, the camera comes out very slightly different, and the effect library copies the camera
+every frame. The new build (patch 0042) takes the next step: it records the memory at four moments of the match, so a run with
+rollbacks can be compared with one without, byte by byte, to see exactly which memory a rollback leaves different.
+
+## Run 36: P69, P70, P71 and P72 (no rollback, every 4th frame, every frame, no rollback again; memory recorded)
+
+Four sessions of about 5 minutes, **in this order** (each of P70 - P72 reads the files an earlier one wrote). Get the newest build
+(Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list
+`0042-smash4-rollback-memory-dumps-locked-cache.patch` too. The files `P69_baseline_memory.bat`, `P70_sync_every4_memory.bat`,
+`P71_sync_memory.bat` and `P72_baseline_memory_again.bat` come with it (or unzip `Phase2_run36_bat_files.zip` into the folder with the
+new `Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P69_baseline_memory.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as
+   DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. No rollbacks here: effects should look normal. Let it play
+   through the results back to the main menu, wait about a minute, close Cemu. The window should list four
+   `P69_smash4_fxpages_s1_f....bin` files.
+2. Double-click `P70_sync_every4_memory.bat` and do the same match again (a rollback every 4th frame): do the effects get stuck as in
+   P65? It stops with a message if P69's files aren't there.
+3. Double-click `P71_sync_memory.bat` (every frame): the same.
+4. Double-click `P72_baseline_memory_again.bat` (no rollback again): do the effects look normal?
+5. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P69_`, `P70_`, `P71_` and `P72_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, the
+`smash4_fxpages_` files, about 1 MB each, and any `smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw
+in each.
+
+**What it decides:**
+- Which memory a rollback leaves different from a run without rollbacks, page by page and byte by byte (P70 and P71 against P69),
+  beyond what differs between two runs without rollbacks anyway (P69 against P72).
+- Whether the game keeps anything in the locked caches across frames (outside the snapshot).

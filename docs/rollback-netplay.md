@@ -2486,6 +2486,28 @@ Details: `cemu/README.md`, "The effect heap's free chain, the GPU's stream-out d
 - **Run 35** (`docs/rollback-phase2.md`): P65 (every 4th frame), P66 (every frame), P67 (P65 with the three effect changes only
   counting), P68 (P65 without GPU particle draws).
 
+### Phase 2 results: run 35, P65, P66, P67 and P68 (2026-12-02)
+
+The 0041 build (Actions run 46984040843). All four at full speed, the sound right, no G mismatch, through the results screen to the
+menu. The effects still stuck and flashed colours in all four (P66 more: the blast-zone KO effect too); P68, with the GPU particle
+draws not made, looked like P65 and P67. 0041's free chain read worked (free blocks at a save 1 - 30, frees counted, no read failed)
+and no GPU buffer was bound into a free block or one freed since the save in any window; the GPU's stream-out into the effect heap was
+rare and no restore changed it. Both 0041 theories are ruled out. The byte check found the re-run's camera / view matrix (a root-heap
+block) slightly different from the first run's at every check, and the effect library's view block and frame buffers, which copy it,
+with it. The first mismatch with the reference is after the match in all four (the known re-make offset; P66 on the results screen).
+
+### Phase 2, after run 35: memory dumps against a run without rollbacks, the locked caches (patch 0042, 2026-12-02)
+
+Details: `cemu/README.md`, "Memory dumps against a run without rollbacks, the locked caches (0042)".
+- **Memory dumps at fixed frames** (`CEMU_SMASH4_FXDUMP`): every 4 KB page of the snapshot and the locked caches hashed at the end of
+  chosen frames' live passes (no rollback in flight); with `CEMU_SMASH4_FXDUMP_REF` an earlier run's hashes are compared and the
+  differing pages written whole (the effect heap's first), so a run with rollbacks can be diffed against one without.
+- **The locked caches** (outside the snapshot): their allocations counted at each live save.
+- **Checked:** the write watch is the OS's, so Cemu's own writes for the game (HLE memcpy, DCZeroRange, LCStoreDMABlocks) are caught;
+  Cemu's locked-cache DMA is synchronous, so none is in flight across a save or a restore.
+- **Run 36** (`docs/rollback-phase2.md`): P69 (no rollback, hashes), P70 (every 4th frame, against P69), P71 (every frame, against
+  P69), P72 (no rollback again, against P70; P69 against P72 offline shows what differs between two runs without rollbacks).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

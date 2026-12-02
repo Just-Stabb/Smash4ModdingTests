@@ -49,6 +49,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0039-smash4-rollback-stream-reads-sound-match-draw-wait.patch` | The sound stream, sound commands matched forward, the draw side's wait (phase 2, on top of 0001 - 0038): no rollback back past the sound engine's streaming reads (the frame-852 crash in `__FSPrepareCmd`); re-run sound commands all fail in sync mode, matched forward otherwise; the re-run passes' display lists and the GPU's writes followed; the draw side's wait timed |
 | `patches/0040-smash4-rollback-presents-per-render-sound-union-fx-free-binds.patch` | Presents per scene render, sound lists merged, draws from the effect heap's free blocks (phase 2, on top of 0001 - 0039): during rollbacks a present is shown once per scene render made (the slow start: re-run passes' presents each took a vsync); re-run sound commands matched out of order against a merged recorded list, a stack second argument not compared; GPU buffers bound into the effect heap's free blocks counted and their draws not made |
 | `patches/0041-smash4-rollback-fx-free-chain-streamout-data.patch` | The effect heap's free chain, the GPU's stream-out data (phase 2, on top of 0001 - 0040): 0040's free-block test made to work (the block type is at +0x10) and the effect heap's frees since the save followed; the GPU's stream-out data in the effect heap kept across a restore (Cemu's signature written back) and zeroed in free blocks; GPU particle draws counted and, as a test, not made |
+| `patches/0042-smash4-rollback-memory-dumps-locked-cache.patch` | Memory dumps against a run without rollbacks, the locked caches (phase 2, on top of 0001 - 0041): every 4 KB page of the snapshot regions and the three locked caches hashed at chosen frames (`CEMU_SMASH4_FXDUMP`), compared with an earlier run's files (`CEMU_SMASH4_FXDUMP_REF`) and the differing pages written whole; the locked caches' allocations counted at each save |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -113,6 +114,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0038-smash4-rollback-rerun-sou
 git apply path\to\Smash4ModdingTests\cemu\patches\0039-smash4-rollback-stream-reads-sound-match-draw-wait.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0040-smash4-rollback-presents-per-render-sound-union-fx-free-binds.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0041-smash4-rollback-fx-free-chain-streamout-data.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0042-smash4-rollback-memory-dumps-locked-cache.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -582,6 +584,9 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_SO_KEEP` | 0041: (default) a restore's change to the GPU's stream-out data in the effect heap (a 16-byte piece holding Cemu's signature) is undone; `count`: counted only; `0`: off |
 | `CEMU_SMASH4_RB_SO_SCRUB` | 0041: (default) at a save, stream-out data in one of the effect heap's free blocks is zeroed and the buffer cache told; `count`: counted only; `0`: off |
 | `CEMU_SMASH4_RB_SO_DRAWS` | 0041: `skip`: draws that read the GPU's stream-out data in the effect heap as a vertex buffer aren't made at all (a test: the GPU particles aren't drawn) |
+| `CEMU_SMASH4_FXDUMP` | 0042: frames (a comma list, e.g. `302,1202,2402,3602`) at whose end (the live pass, after the save, before a rollback starts) every 4 KB page of the snapshot regions and the three locked caches is hashed; written to `smash4_fxpages_s<session>_f<frame>.bin` in the log folder. Off by default |
+| `CEMU_SMASH4_FXDUMP_REF` | 0042: the prefix of an earlier run's renamed dump files (e.g. `P69_`: `P69_smash4_fxpages_s1_f1202.bin`): the pages whose hash differs from that file's at the same session and frame are counted by region, named in the log (the first 40) and written whole into this run's file. Without it (or the file missing) only the hashes are written |
+| `CEMU_SMASH4_FXDUMP_PAGES` | 0042: how many differing pages a dump writes whole (default 192, at most 4096): the effect heap's first, then `.data`, the locked caches, the root heap, the rest |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
@@ -1820,7 +1825,61 @@ bound and its draw not made, then allocated again in part; stream-out ranges not
 not the offset word), a bind as a vertex buffer counted and skipped with `skip`, a restore's change undone and with `count` only
 counted, a signature put back counted; a range in a free block counted, then zeroed, the buffer cache told, no longer followed) passes,
 also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46984040843 (commit 6854ce5; every step passed; no
-warning in `Smash4Probe.cpp`). Not run yet: run 35 (`docs/rollback-phase2.md`, P65 / P66 / P67 / P68).
+warning in `Smash4Probe.cpp`). Run 35: see the next section.
+
+## Memory dumps against a run without rollbacks, the locked caches (0042)
+
+Phase 2, run 35 (`docs/rollback-netplay.md`, "Phase 2 results: run 35"): P65 (every 4th frame), P66 (every frame), P67 (P65 with
+0041's changes only counting) and P68 (P65 with the GPU particle draws not made) ran at full speed, the sound right, through the results
+to the menu, no G mismatch in any window. The effects still stuck and flashed colours in all four (P66 more: the blast-zone KO effect
+too); P68 looked like P65 and P67.
+
+- **Both of 0041's theories are out.** The free chain is read now (free blocks at the last save 4 / 3 / 8 / 10 / 22 / 30 a window in
+  P65, 1 - 2 in P66; frees 39 - 197 a window; "the free chain not read" 0), and no GPU buffer was bound into a free block or one freed
+  since the save, in any window of any session: the effect library doesn't draw from memory it let go of. Its binds into the effect heap
+  settle at a flat 27,600 a window on the menu, so it sub-allocates inside its own blocks and the heap's chain says little about
+  what it uses. The GPU's stream-out into the effect heap is rare (174 / 258 writes in some windows, 0 in the others; 239 particle
+  draws a window at most) and no restore turned a signature (0 in every window, also in P66 with 35,092 - 149,660 pieces checked a
+  window); P68 made none of those draws and the stuck effects stayed. Stream-out is not the cause. `CEMU_SMASH4_RB_SO_KEEP` /
+  `_SO_SCRUB` stay on by default: both only act on pieces holding Cemu's signature, and P65 / P67 look the same.
+- **The byte check points elsewhere.** At every byte check (the first 12 rollbacks: frames 240 - 284 every 4th, P66 240 - 251) 538 -
+  5,019 bytes differ between the first run of a frame and its re-run, in the same places: 45 bytes at `0x12c8165f` in a root-heap
+  block (`0x12c811c0`, 0xc28 bytes: floats near 1.0, a camera / view matrix) and the same 45 bytes copied into the effect library's
+  view block (`0x47e45a80`, 0x280 bytes) and into the start of its three 0x63C00-byte frame buffers (`0x47E45F00`, `0x47EA9C00`,
+  `0x47F0D900`) and the 0xE3800-byte blocks after them, plus a float in `.data` at `0x1057b744` and counters near `0x1057b627`. The
+  fight is the same (G lines), but the re-run's camera isn't quite: something the camera reads isn't in the snapshot or isn't the same
+  in a re-run, and the effect library takes its view from it every frame. That alone would move effects, not leave them; which effect
+  memory ends up different is what 0042 measures.
+- **What a restore can't miss.** The write watch is the OS's (`VirtualAlloc(MEM_WRITE_WATCH)` on the whole guest range, 0007), so
+  writes Cemu makes itself for the game (HLE `memcpy`, `DCZeroRange`, `LCStoreDMABlocks`) mark pages as the game's own stores do. Cemu's
+  locked-cache DMA is a synchronous `memcpy` (`coreinit_LockedCache.cpp`; `LCWaitDMAQueue` does nothing), so no DMA is in flight
+  across a save or a restore; but the locked caches themselves (`0xFFC00000` / `0xFFC40000` / `0xFFC80000`, 16 KB each) aren't in
+  the snapshot. Cemu's `lcAllocatedBlocks` count is off (an allocation adds the mask length, a free takes 1), so 0042 reads the
+  allocation masks (`lcCacheMask`) instead.
+- **Memory dumps at fixed frames.** `CEMU_SMASH4_FXDUMP=302,1202,2402,3602` hashes every 4 KB page of every snapshot region (data,
+  root, fm, nu, cave, eft, anim: 270 MiB, 69,221 pages) and the three locked caches at the end of those frames' live passes (after
+  the save, before a rollback decision: no rollback in flight; the frames aren't multiples of 4, so every-4th-frame runs aren't on a
+  rollback frame either) and writes `smash4_fxpages_s<session>_f<frame>.bin`: a text header (`S4FXPG01`, the session, frame, rollbacks
+  so far, the mode, the reference; `R name start end` per range, `X start end kind` per range left out of the snapshot; `E`), then a
+  32-bit hash per page in range order, then the count and (address, 4,096 bytes) of the differing pages written. With
+  `CEMU_SMASH4_FXDUMP_REF=P69_` the run reads `P69_smash4_fxpages_s1_f1202.bin` (an earlier run's file, renamed by its .bat) and
+  compares page by page: "[rb] 0042: memory dump at frame 1202 ...: N pages differ (eft a, data b, lc1 c, ...); bytes of M written; the
+  first (by priority):" and up to 40 pages named (region, heap block). Up to `CEMU_SMASH4_FXDUMP_PAGES` (192) differing pages are
+  written whole, the effect heap's first; a file is about 0.3 MB of hashes plus 4 KB a page written, so about 1 MB. Two runs without
+  rollbacks give the pages that differ anyway (timing); what a run with rollbacks adds beyond them, and where, is what a restore leaves
+  different.
+- **The locked caches at a save.** At each live save the allocation masks of the three cores' locked caches are read: logged every
+  600 frames, "the locked caches (0042): live saves N, with locked-cache memory allocated M (at most X bytes); dumps written D". If M
+  isn't 0, the game holds data in a locked cache across frames, outside the snapshot.
+- **Gameplay.** G mismatches 0 in every window of all four; no Q lines; the first mismatch with the reference is after the match (the
+  fighters re-made at 3950 / 3951, the known offset; P66 at 4508 on the results screen, only the rng, a 5,710-byte dump).
+
+Checked here: 0001 - 0042 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in the changed code); `check_gameplay_sites.py`: 258 of 258 sites (0042
+adds none); `cemu/tests/rollback_store_test.cpp` (0042: a dump without a reference written and read back, its hashes right; one with a
+reference after an effect-heap, a `.data` and a locked-cache byte changed: 3 pages differ, written effect heap first, `.data`, the locked
+cache, their bytes right; the page cap; a missing reference; locked-cache allocations counted at a save and the counters reset by the
+log) passes, also with AddressSanitizer and UBSan.
 
 ## Updating the base
 
