@@ -1374,7 +1374,8 @@ game froze right after the match's end.
 Checked here: 0001 - 0032 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 249 of 249 sites;
 `cemu/tests/rollback_store_test.cpp` (0032: a loading thread's slices counted, another thread's not) passes, also with
-AddressSanitizer and UBSan. Not built yet.
+AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46861941044 (commit 10a9183; every step passed; no
+warning in `Smash4Probe.cpp`). Not run yet: run 26 (`docs/rollback-phase2.md`, P44 / P45).
 
 ## Updating the base
 

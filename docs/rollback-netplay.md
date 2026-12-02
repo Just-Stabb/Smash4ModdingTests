@@ -2262,6 +2262,7 @@ Details: `cemu/README.md`, "The live render first, no rollback past loading (003
   every run since).
 - **No rollback back past the game's loading threads' work** (the freeze after the match's end).
 - **Untracked sound handles are logged**, to find why no re-run sound start finds its first run's voice.
+- **Built** with MSVC on Actions: run 46861941044 (commit 10a9183; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 26** (`docs/rollback-phase2.md`): P44 (every 4th frame) and P45 (every frame); P43 is replaced by P45.
 
 ## Risks (known now)
