@@ -123,6 +123,8 @@ class Editor:
         label, before, after, sel = self.undo_stack.pop()
         self.redo_stack.append((label, before, after, sel))
         self.doc.restore(before)
+        if getattr(self.doc, 'preview_track', None) is not None:    # (1.16) the forms switched off, as restored
+            self._forms_apply()
         self.sel = sel if self._valid(sel) else None
         self.dirty = True
         self.changed()
@@ -134,6 +136,8 @@ class Editor:
         label, before, after, sel = self.redo_stack.pop()
         self.undo_stack.append((label, before, after, sel))
         self.doc.restore(after)
+        if getattr(self.doc, 'preview_track', None) is not None:    # (1.16) the forms switched off, as restored
+            self._forms_apply()
         self.sel = sel if self._valid(sel) else None
         self.dirty = True
         self.changed()
@@ -1793,6 +1797,7 @@ class Editor:
         from . import placement as PL
         before = set(PL.code_placed(self.doc))
         self.doc.preview_track = tr
+        self._forms_apply()
         PL.apply(self.doc)
         after = set(PL.code_placed(self.doc))
         sc = self.doc.scene.data
@@ -1802,6 +1807,60 @@ class Editor:
         sc['hidden'] = sorted((hid - freed) | back)
         self.changed()
         return sorted(n[5:] for n in freed)
+
+    # ------------------------------------------------------------ (1.16) forms, areas, rooms and events (forms.py)
+    def forms(self):
+        """[forms.Entry] of the stage (from its preview track; cached on it)"""
+        from . import forms as FO
+        tr = getattr(self.doc, 'preview_track', None)
+        key = (id(tr), getattr(self.doc, 'name', ''))
+        c = getattr(self.doc, '_forms_cache', None)
+        if c is None or c[0] != key:
+            c = (key, FO.entries(self.doc, tr))
+            self.doc._forms_cache = c
+        return c[1]
+
+    def _forms_apply(self):
+        from . import forms as FO
+        es = self.forms()
+        self.doc.forms_hidden = FO.hidden_parts(self.doc, es)
+        tr = getattr(self.doc, 'preview_track', None)
+        if tr is not None:
+            tr.set_skip(FO.skip_spans(self.doc, es))
+
+    def set_form_shown(self, key, on):
+        """(1.16) a form / area / room / event shown or not (the editor's view, kept with the project): off, its parts
+        aren't drawn and (a form) its frames are left out of the playback; one undo step"""
+        from . import forms as FO
+        if key not in {e.key for e in self.forms()}:
+            raise EditError('the stage has no form or event %r' % key)
+
+        def go():
+            FO.set_off(self.doc, key, not on)
+            self._forms_apply()
+        return self.set_view('%s %s' % ('show' if on else 'hide', key), go)
+
+    def form_frame(self, key):
+        """(1.16) the played frame where the form / event first comes in the track (None: not in it)"""
+        e = next((e for e in self.forms() if e.key == key), None)
+        tr = getattr(self.doc, 'preview_track', None)
+        if e is None or tr is None or not e.spans:
+            return None
+        for a, b in e.spans:
+            p = tr.played(a)
+            if tr.real(p) >= a and tr.real(p) < b:
+                return p
+        return None
+
+    def live_layout(self, frame):
+        """(1.16) {'record', 'mask', 'area', 'file'} live at the played frame (None: no track or no switches)"""
+        from . import forms as FO
+        tr = getattr(self.doc, 'preview_track', None)
+        if tr is None or not tr.frames or 'record' not in tr.lvd:
+            return None
+        st = tr.lvd_at(frame)
+        st['file'] = FO.lvd_name(self.doc, st.get('record'))
+        return st
 
     def set_state(self, title, part):
         """(1.12) which part of a group of states is shown (variants.groups; the editor's view)"""
@@ -2356,11 +2415,21 @@ class Editor:
                 out.append(C.Issue('warning', 'part %s has no model.xmb (the game may not draw it)' % p.name,
                                    ('part', p.name)))
         from . import placement as PL                # (1.9) parts whose place only the stage's code knows
+        generic = PL.generic_stage(self.doc)
         for n, why in PL.code_placed(self.doc).items():
+            if generic:                              # (1.16) the game draws it as its files say too
+                out.append(C.Issue('info', 'part %s: %s (1.13\'s rule: %s)' % (n, PL.GENERIC_WHY, why), ('part', n)))
+                continue
+            if PL.severity(why) == 'info':          # (1.16) not a placement problem: a note
+                out.append(C.Issue('info', 'part %s: %s; the editor hides it by default%s' % (
+                    n, why, '' if why.startswith(PL.NOT_IN_MATCH) else ' (a stage clone draws it as the game\'s '
+                    'renderer does)'), ('part', n)))
+                continue
             out.append(C.Issue('warning', 'part %s: its place in game can\'t be resolved from the files (%s); the '
                                'editor hides it by default; on a stage clone the game draws it in its rest pose at its '
-                               'skeleton\'s rest place (the origin): delete it, or animate it with keys' % (n, why),
-                               ('part', n)))
+                               'skeleton\'s rest place (the origin): delete it, animate it with keys, or (1.16) bake '
+                               'the stage\'s code into it before saving the clone (Stage > Bake the stage\'s code)' % (
+                                   n, why), ('part', n)))
         try:                                         # (1.12) states / variants the stage's code shows one at a time
             from . import variants as VR
             skip = set(VR.helpers(self.doc)) | set(VR.overlays(self.doc)) | set(VR.at_origin(self.doc))

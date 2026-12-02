@@ -88,7 +88,13 @@ def layout(base, reg=None):
     from . import stage_enemies as SE
     esize2 = SE.size_for(reg)
     out['stage_enemies'] = (at + msize + gsize, at + msize + gsize + esize2)
-    out['kinds'] = (at + msize + gsize + esize2, base + MAX_SPACE)
+    # (2.12) the stage clones' form schedules (stage_forms.py): empty without one, so a project without them lays out as
+    # 2.11 did
+    from . import stage_forms as SF
+    fsize = SF.size_for(reg)
+    e2 = at + msize + gsize + esize2
+    out['stage_forms'] = (e2, e2 + fsize)
+    out['kinds'] = (e2 + fsize, base + MAX_SPACE)
     return out
 
 
@@ -232,7 +238,8 @@ def check_sites(path):
         from . import stage_motion as SM
         from . import stage_gimmicks as SG
         from . import stage_enemies as SE
-        for part in (SM, SG, SE):
+        from . import stage_forms as SF
+        for part in (SM, SG, SE, SF):
             try:
                 part.check(img.w)
             except AssertionError as e:
@@ -442,6 +449,10 @@ def generate(view, base, reg):
             from . import stage_enemies as SE
             if SE.size_for(reg):
                 add('stage enemies', SE.build(rv.r32, reg['stages'], *lay['stage_enemies'])[0])
+            # (2.12) the stage files' form schedules (the lvd record switched on the baked frames: attach)
+            from . import stage_forms as SF
+            if SF.size_for(reg):
+                add('stage forms', SF.build(rv.r32, reg['stages'], *lay['stage_forms'])[0])
     finally:
         ppcasm.GAME_REFS = None
         K.Image.text_end = te

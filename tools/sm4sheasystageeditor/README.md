@@ -24,9 +24,75 @@ rotation sphere (`58`), 75m before / after (`59`, `60`), (1.14) 75m moved by its
 Properties (`65`) and the enemy checks (`66`), (1.15) the Stage Builder palette (`67`), drawn ground and lava (`68`), the
 builder's parts in 3D (`69`), an item's Properties (`70`), the Scene tree's Stage Builder rows (`71`), the viewport's
 menu on an item (`72`), the checks (`73`), the Space set's looks (`74`), the stage opened again (`75`) and the pen
-drawing (`76`).
+drawing (`76`), (1.16) Castle Siege in each of its forms (`77` - `79`) and changing (`80`), the Forms panel with a form
+switched off (`81`), Mushroom Kingdom U in the middle of an area change (`82`) and Kalos with one event forced (`83`).
 
-**1.15.0** (this release, on **Sm4shCloneTool 2.11**, unchanged): **Stage Builder parts, as the game's own Stage Builder
+**1.16.0** (this release, on **Sm4shCloneTool 2.12**): **transforming and travelling stages, one form at a time.**
+
+- **A transforming stage plays as in game.** Castle Siege, Kalos Pokemon League, Mushroom Kingdom U, Pokemon Stadium 2,
+  Skyloft, Port Town Aero Dive and the other stages that change form run their own code for a **whole cycle** now
+  (1.14 stopped at 60 s, before most of them change): Castle Siege 11,000 frames (all three forms and back), Kalos,
+  Mushroom Kingdom U, Pokemon Stadium 2 and Skyloft 36,000 (every room / area / type and, with the seed, every
+  legendary and sub-event). The view draws **one form at a time** (no more stacked rooms, areas or Pokemon), with each
+  change as the game makes it (the old form sinking and the new one rising, Kamek and the white-out, the way to Kalos's
+  rooms, the big screen's announcement). What made 1.14 miss them, found in the game's code: the stages' random
+  numbers were never seeded (every pick the first), the battle's GO never came (Mushroom Kingdom U waits for it), no
+  model played its animation (Kamek and Kalos's Dragon room wait for theirs), and parts taken out of the scene were
+  still drawn. All four are stood in for now (the internals notes have the addresses).
+- **The Forms panel** (Stage > Forms and events): each form, area, room and event of the stage by name (Castle Siege's
+  exterior, throne room and lava room; Kalos's hall, four rooms, each room's trainer's team and legendary; Mushroom
+  Kingdom U's four areas, Kamek and its five sub-events; Pokemon Stadium 2's Normal and four types; one per layout on
+  the others), where the stage's code has it, its collision file, and:
+  - **Shown**: untick it and its parts aren't drawn; a form's frames are left out of the playback (the cycle plays on
+    without it);
+  - **Go to**: the playback to where it first comes;
+  - **Preview alone**: its state forced (a few words written into the stage's own state, then a short run of its code):
+    the form or event comes in a few hundred frames whatever the random order (Kalos's Dragon room at frame 330 and
+    Rayquaza at 771, Mushroom Kingdom U's S03 at 373);
+  - **Play the cycle**, **Full cycle**.
+  The timeline shows the forms and events as labelled spans.
+- **The live collision file follows the form**: the record the stage's code has live at the frame (its camera range,
+  blast zone and collisions: Castle Siege's `XEmblem01.lvd` in the throne room ...) is named over the view and drawn
+  dashed when it isn't the one you edit (View > Layout edits it).
+- **Parts at the origin, and parts shown only at some times**: every part the code places is drawn where it puts it and
+  only while it shows it (Mushroom Kingdom U's Kamek, blocks, icicles, beanstalk; Kalos's Pokemon, Ho-Oh, Wailord, the
+  fire pillars, the walkways, the hanging platforms, the lit pillars).
+- **In game: Bake the stage's code into the clone** (Stage menu, or the panel's button). A stage clone runs the game's
+  generic stage, which has none of these forms: on its own it draws every form at once (as you saw). Baked, each part
+  the code moves or shows gets its place as keys (or, with an animation of its own, one .omo merging the two) and when it
+  is shown as visibility keys, over one cycle (Castle Siege's 8,308 frames), the forms you switched off left out; the
+  copies the code makes become folders of their own; and the collision file gets the cycle's **form schedule**, which
+  **Sm4shCloneTool 2.12** switches in game with the game's own calls (that form's camera range, blast zone and
+  collisions only: a clone of Castle Siege otherwise has all three rooms' collisions at once). What works in game per
+  stage, and what stays view-only, is in "Transforming stages in game" below.
+- **The "its place in game can't be resolved from the files" warnings**: on the game's stages the track places them;
+  render helpers and Smashville's guests of other sets are notes now, not warnings; on a clone the bake places them.
+  Over every vanilla folder: 199 (a clone's view in 1.15) / 97 (the vanilla stages with 1.14's track) before, **19** on
+  the vanilla stages and **34** on baked clones now; each one left has its reason (per stage: the internals notes,
+  1.16).
+- **Fixed: copied animated parts stretched** (Take parts with a click, e.g. Kalos's Pokemon into Smashville): moving a
+  rigged, animated part moved its vertices but not its skeleton and animation, so every bone's turn swung the moved
+  vertices about the old joints. Now the skeleton's root and its .omo files move with it, in the view and in the files
+  written (checked: every posed vertex where the source stage poses it, plus the move).
+
+### Transforming stages in game (1.16)
+
+| stage | forms / events | in the view | in game on a clone (baked) |
+|---|---|---|---|
+| Castle Siege (XEmblem) | exterior, throne room, lava room; the connecting platform | each form, the changes, its lvd file | the cycle with any form left out; the schedule switches camera / blast zone / collisions; the statues' breaking, the lava's damage and the effects are not baked |
+| Kalos (Kalos) | hall, Fire / Water / Steel / Dragon rooms, each room's team and legendary, the way | each room and event; Preview alone forces any | one recorded order (the seed's: Fire, Dragon, Water, Steel, Dragon) with rooms / events left out; the order isn't random, the Pokemon stand in their rest pose where their code puts them unless they have an animation of their own; no lvd switch (Kalos keeps record 0) |
+| Mushroom Kingdom U (MarioU) | 4 areas, Kamek, 5 sub-events | each area / event, the changes | one recorded order; the copies (24 blocks, the icicles, urchins) as folders; Kamek has no attack; the schedule switches the camera / blast zone |
+| Pokemon Stadium 2 (XStadium) | Normal, Electric, Flying, Ice, Ground; the screen | each type, the change | one recorded order with types left out; the schedule switches camera / blast zone / collisions; the conveyor / ice / wind effects on fighters are not baked |
+| Skyloft, Port Town, Pilotwings, Mario Circuit ... | one entry per layout (lvd record) | each layout | the platform's path (its stops) and the schedule; no random route |
+| Delfino Plaza | none found | its first state | not baked: its code follows its own animated models' joints, which the stand-in doesn't pose yet |
+| Super Mario Maker | none found | one course (1.11) | not baked |
+
+The vanilla stages themselves can't carry these choices: the editor saves a stage as a new stage clone (it never
+changes the game's own stages), and a clone runs the generic stage. The forms' order on a clone is the recorded one; a
+random order, Kalos's legendary chance, hazards that hurt (Castle Siege's lava, Kalos's flames) and the stage's
+effects stay the vanilla stage's own.
+
+**1.15.0** (on **Sm4shCloneTool 2.11**, unchanged): **Stage Builder parts, as the game's own Stage Builder
 makes them.**
 
 - **Stage > Stage Builder parts (B)** opens a palette with the parts of Smash 4's own Stage Builder (the StageEdit stage):

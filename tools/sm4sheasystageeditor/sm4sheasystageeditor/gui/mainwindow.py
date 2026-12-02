@@ -59,14 +59,16 @@ class TrackWorker(QObject):
     progress = Signal(int, int)
     done = Signal(object, object)
 
-    def __init__(self, doc, exe):
+    def __init__(self, doc, exe, **kw):
         super().__init__()
         self.doc, self.exe, self.stop = doc, exe, False
+        self.kw = kw                     # (1.16) frames, pokes (a state forced)
 
     def go(self):
         from .. import stagesim as SS
         try:
-            tr = SS.make(self.doc, self.exe, progress=lambda d, n: (self.progress.emit(d, n), not self.stop)[1])
+            tr = SS.make(self.doc, self.exe, progress=lambda d, n: (self.progress.emit(d, n), not self.stop)[1],
+                         **self.kw)
             self.done.emit(tr, None)
         except Exception as e:      # noqa: BLE001
             self.done.emit(None, '%s\n\n%s' % (e, traceback.format_exc()))
@@ -142,6 +144,11 @@ class MainWindow(QMainWindow):
         self.builder_scroll.setMinimumHeight(30)
         self.builder_dock = self._dock(self.builder_scroll, 'Stage Builder', Qt.RightDockWidgetArea, 'builder_dock')
         self.builder_dock.hide()                 # (its own panel, right under Properties: Stage > Stage Builder parts, B)
+        from .formspanel import FormsPanel                 # (1.16) forms, areas, rooms and events
+        self.forms_panel = FormsPanel(self)
+        self.forms_dock = self._dock(self.forms_panel, 'Forms', Qt.RightDockWidgetArea, 'forms_dock')
+        self.tabifyDockWidget(self.props_dock, self.forms_dock)
+        self.forms_dock.hide()                   # (shown with a stage that has forms, or Stage > Forms and events)
         self.props_dock.raise_()
         self._menus()
         from . import gameview                  # (1.7) View > Game view
@@ -291,6 +298,12 @@ class MainWindow(QMainWindow):
           'A line along which items appear, across the view\'s middle')
         A('damage_floors', '&Damage floors...', self.damage_floors, None, None,
           '(1.7) The attack of the stage\'s spikes, lava and frostbite lines on the stage clones (Sm4shCloneTool 2.6)')
+        A('forms', 'Forms and events...', self.show_forms, None, None,
+          '(1.16) A transforming / travelling stage\'s forms, areas, rooms and events: go to, preview alone, show / '
+          'hide, what each does in game')
+        A('bake_forms', 'Bake the stage\'s code into the clone...', lambda: self.bake_forms(), None, None,
+          '(1.16) The parts the stage\'s code moves or shows become keys and visibility keys (and Sm4shCloneTool '
+          '2.12\'s lvd record schedule), for a stage clone')
         A('builder', 'Stage &Builder parts...', self.show_builder, 'B', None,
           '(1.15) The game\'s Stage Builder\'s parts: draw ground and lava with its pens, place moving floors, springs '
           'and cannons (its looks from stage/other/StageEdit)')
@@ -443,7 +456,8 @@ class MainWindow(QMainWindow):
                                     'view: kept with the project, never written to the stage)')
         self.layout_menu.aboutToShow.connect(self.fill_layouts)
         pm = m.addMenu('Panels')
-        for d in (self.stage_dock, self.props_dock, self.settings_dock, self.bottom_dock, self.builder_dock):
+        for d in (self.stage_dock, self.props_dock, self.settings_dock, self.bottom_dock, self.builder_dock,
+                  self.forms_dock):
             pm.addAction(d.toggleViewAction())
         pm.addSeparator()
         pm.addAction(self.act_reset_layout)
@@ -474,6 +488,8 @@ class MainWindow(QMainWindow):
                     em.addAction(g)
                 m.addAction(self.act_damage_floors)
                 m.addAction(self.act_builder)                # (1.15)
+                m.addAction(self.act_forms)                  # (1.16)
+                m.addAction(self.act_bake_forms)
         m = mb.addMenu('&Help')
         m.addAction(self.act_shortcuts)
         m.addAction(self.act_about)
@@ -877,11 +893,11 @@ class MainWindow(QMainWindow):
         if os.environ.get('SM4SHEASYSTAGEEDITOR_SYNC') == '1':      # (the tests: only when asked, on their thread)
             if os.environ.get('SM4SHEASYSTAGEEDITOR_EMULATE') == '1':
                 self._apply_track(SS.make(doc, exe, frames=int(os.environ.get('SM4SHEASYSTAGEEDITOR_FRAMES',
-                                                                               SS.FRAMES))))
+                                                                               SS.frames_for(doc)))))
             return
         self.cancel_track()
         dlg = QProgressDialog('Running %s\'s own code for its preview (once: kept in a cache)...' % doc.name, 'Cancel',
-                              0, SS.FRAMES, self)
+                              0, SS.frames_for(doc), self)
         dlg.setWindowTitle(APP)
         dlg.setWindowModality(Qt.NonModal)
         dlg.setMinimumDuration(0)
@@ -909,12 +925,126 @@ class MainWindow(QMainWindow):
         self._track_task = (th, wk, dlg)
         th.start()
 
+    # ------------------------------------------------------------ (1.16) the Forms panel
+    def show_forms(self):
+        if self.forms_dock.isFloating() is False and not self.forms_dock.isVisible():
+            self.tabifyDockWidget(self.props_dock, self.forms_dock)
+        self.forms_dock.show()
+        self.forms_dock.raise_()
+        self.forms_panel.refresh()
+
+    def after_forms(self):
+        """a form switched on / off: the playback's length, the timeline, the parts"""
+        self._timing_key = None
+        self.refresh_timing()
+        self.forms_panel.refresh()
+        self.tree.fill(self.ed, self.view.hidden_parts)
+        self.view.update()
+
+    def preview_form(self, key):
+        """(1.16) key's state forced (a short run of the stage's code with its words written: stagesim pokes), shown
+        from where it comes; None: back to the full cycle"""
+        from .. import stagesim as SS
+        if self.ed is None:
+            return
+        doc = self.ed.doc
+        full = getattr(self, '_full_track', None)
+        if key is None:
+            if full is not None and full[0] is doc:
+                self._apply_track(full[1])
+            return
+        e = next((x for x in self.ed.forms() if x.key == key), None)
+        if e is None or e.force is None:
+            self.log('%s can\'t be forced (no state of it is known)' % key)
+            return
+        tr0 = getattr(doc, 'preview_track', None)
+        if tr0 is not None and not tr0.pokes:
+            self._full_track = (doc, tr0)
+        exe = self.track_exe()
+        if exe is None or not SS.available():
+            self.log('the stage\'s own code can\'t run here (no cross_f.rpx or no unicorn)')
+            return
+        pokes = [tuple(p) for p in e.force]
+        frames = max([p[0] for p in pokes] + [0]) + 2400
+
+        def show(tr):
+            self._apply_track(tr)
+            f = self.ed.form_frame(key)
+            if f is not None:
+                self.view.set_playing(False)
+                self.view.seek(f)
+            self.forms_panel.select(key)
+            self.log('%s forced: %s (%d frames of its code, %d word(s) written)' % (
+                key, 'from frame %d' % f if f is not None else 'it didn\'t come', tr.frames, len(pokes)))
+        tr = SS.cached(doc, exe, frames=frames, pokes=pokes)
+        if tr is not None or os.environ.get('SM4SHEASYSTAGEEDITOR_SYNC') == '1':
+            show(tr if tr is not None else SS.make(doc, exe, frames=frames, pokes=pokes))
+            return
+        self._run_track_task(doc, exe, 'Forcing %s on %s (its own code, a short run)...' % (e.title, doc.name),
+                             frames, show, frames=frames, pokes=pokes)
+
+    def _run_track_task(self, doc, exe, text, total, then, **kw):
+        self.cancel_track()
+        dlg = QProgressDialog(text, 'Cancel', 0, total, self)
+        dlg.setWindowTitle(APP)
+        dlg.setWindowModality(Qt.NonModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        th = QThread(self)
+        wk = TrackWorker(doc, exe, **kw)
+        wk.moveToThread(th)
+        th.started.connect(wk.go)
+        wk.progress.connect(lambda d, n: dlg.setValue(d))
+        dlg.canceled.connect(lambda: setattr(wk, 'stop', True))
+
+        def done(tr, err):
+            th.quit()
+            th.wait()
+            dlg.close()
+            self._track_task = None
+            if err:
+                self.log('the stage\'s code couldn\'t be previewed: %s' % err.split('\n\n')[0])
+                return
+            if self.ed is None or self.ed.doc is not doc:
+                return
+            then(tr)
+        wk.done.connect(done)
+        self._track_task = (th, wk, dlg)
+        th.start()
+
+    def bake_forms(self, ask=True):
+        """(1.16) Stage > Bake the stage's code into the clone (bake.py)"""
+        from .. import bake as BK
+        if self.ed is None:
+            return None
+        doc = self.ed.doc
+        if getattr(doc, 'preview_track', None) is None:
+            QMessageBox.information(self, APP, 'The stage\'s own code hasn\'t run for %s (a stage clone has none: '
+                                    'bake on the vanilla stage, then save it as a new stage clone).' % doc.name)
+            return None
+        if ask and QMessageBox.question(
+                self, APP, 'Bake what %s\'s code does into its parts (keys and visibility keys, the lvd record '
+                'schedule), with the forms switched off left out? One undo step; then save it as a new stage clone.'
+                % doc.name) != QMessageBox.Yes:
+            return None
+        rep = self.run(lambda: BK.bake(self.ed))
+        if rep is not None:
+            self.log(BK.describe(rep))
+            self.ed.attach_track(None)        # the parts now play what was baked, as the clone will
+            self.log('the view now plays the baked parts as a stage clone will (the stage\'s code preview is off; '
+                     'undo the bake and open the stage again to see it)')
+            self.after_forms()
+        return rep
+
     def cancel_track(self):
         t = getattr(self, '_track_task', None)
         if t:
             t[1].stop = True
 
     def _apply_track(self, tr):
+        if tr is not None and not tr.pokes:
+            self._full_track = (self.ed.doc, tr)
         freed = self.ed.attach_track(tr)
         moved = sum(1 for p in self.ed.doc.parts.values() if (getattr(p, 'stage_pose', None) or {}).get('track'))
         self.log('the stage\'s own code (emulated, %d frames%s): %d part(s) moved, hidden or copied by it, %d made '
@@ -923,6 +1053,11 @@ class MainWindow(QMainWindow):
         self._timing_key = None
         self.refresh_timing()
         self.tree.fill(self.ed, self.view.hidden_parts)
+        self.forms_panel.refresh()                           # (1.16)
+        if self.ed.forms() and not self.forms_dock.isVisible():
+            self.show_forms()                                # a stage with forms: its panel
+            self.log('%s has %d form(s) / event(s): the Forms panel lists them (Stage > Forms and events)' % (
+                self.ed.doc.name, len(self.ed.forms())))
         self.view.update()
 
     def set_stage_lighting(self, on):
@@ -1000,6 +1135,8 @@ class MainWindow(QMainWindow):
             self.refresh_timing()
             if getattr(self, 'builder_panel', None) is not None:  # (1.15)
                 self.builder_panel.refresh()
+            if getattr(self, 'forms_panel', None) is not None:    # (1.16) after the signal that changed it
+                QTimer.singleShot(0, self.forms_panel.refresh)
             if getattr(self, 'logic_tab', None) is not None:     # (1.11)
                 self.logic_tab.refresh()
             self.check_timer.start(400)
@@ -1014,6 +1151,8 @@ class MainWindow(QMainWindow):
         key = tuple((n, len(p.files.get('model.mta', b'')), tuple(sorted((k, len(v), zlib.crc32(v))
                                                                          for k, v in p.anims.items())), p.keyed)
                     for n, p in doc.parts.items())
+        tr = getattr(doc, 'preview_track', None)          # (1.16) the track and the forms switched off
+        key += ((id(tr), tr.length if tr is not None else 0, tuple(tr.skip) if tr is not None else ()),)
         if key == getattr(self, '_timing_key', None):
             return
         self._timing_key = key

@@ -114,7 +114,7 @@ def main(argv=None):
         exe = a.exe or (proj.exe if proj is not None else None)
         if not exe:
             raise SystemExit('track needs --exe cross_f.rpx')
-        tr = SS.make(doc, exe, frames=a.frames or SS.FRAMES,
+        tr = SS.make(doc, exe, frames=a.frames or None,
                      progress=lambda d, n: print('  frame %d of %d' % (d, n), flush=True) if d % 600 == 0 else None)
         moved = sorted({f for f, _c in tr.keys if tr.moved(f)})
         print('stage %s: %d frames (%s), %.1f s' % (doc.name, tr.frames, tr.status, tr.seconds))

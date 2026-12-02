@@ -1730,3 +1730,55 @@ registry with a Ridley stage), in unicorn on the game's code around the hooks (`
 `0x02D9B554`); the enemies' own behaviours, the accessor set-up and the resource request are stood in for.
 
 Not confirmed in game: everything above (emulator only); whether the bosses behave away from their stages.
+
+
+## 2.12: a stage clone's form schedule
+
+A stage clone made from a transforming stage carries, after Sm4shEasyStageEditor 1.16's bake, its parts' places and
+visibility as animations and a **form schedule** in its collision file: general points `_tag_FRS0000` (x the cycle's
+frames, y the count) and `_tag_FRS0001`.. (x the frame, y the lvd record). `sm4shclonetool/stage_forms.py` (its
+docstring has the research) switches the live lvd record on those frames. The README's "Stage forms (2.12)" has the
+user's side.
+
+What the game does (v288, read in its code and run in Sm4shEasyStageEditor's emulator):
+
+- The generic stage a clone runs (StageBaseCafe: constructor `0x02D1A660`, 0x1140 bytes from the factory
+  `0x031648A0`; update `0x02D1CF9C`, vtable `0x1011D27C` +0x2C) loads every `*NN.lvd` of its folder as records (stage
+  `+0x1D0`) and leaves every record's collisions on (a clone of Castle Siege: its three rooms' 11 grounds; the ground
+  manager's per-ground flags at `+0x68`), with record 0's camera range and blast zone.
+- StageBase's form calls work on it: `0x0314AF98(stage, n)` (camera range `+0xE8..+0xF4`, blast zone `+0xF8..+0x104`
+  from record n), `0x0314BC84(stage, n)` (`0x0314B9D4(stage, 1 << n)` through the ground manager `[0x102F7DB4]`: only
+  record n's grounds), `0x0314B054(stage, n)` (`+0x10D0`). Castle Siege's own swap `0x02D0B980` calls the three.
+
+The part (4 KB after `stage_enemies`, only in a registry with a schedule: `size_for`; the stage records carry `forms`,
+read from the package's lvd files by `attach` before the patch set and the executable are made):
+
+| hook | word (game's) | now | what it does |
+|---|---|---|---|
+| U `0x02D1CFD4` | `fmr f31, f1` | `bl fm_tick` | on a stage kind with a schedule (`lwz 0(stage)`, both forms' kinds): the record of the last entry at or before its clock; when it differs from the live one, the three calls with it; the clock += f1 (the frame rate), wrapped at the cycle; then `fmr f31, f1` |
+| C `0x02D1A6B8` | `li r12, 0` | `bl fm_reset` | every row's clock 0 and live record -1 (a new match), r12 = 0 |
+
+Why there: the update's prologue `nop`-looking word `0x02D1CFAC` is the paired-single save `ps_merge10 f31, f31, f31`
+(the editor's emulator shows it as a `nop`), and its epilogue (`0x02D1D0E8`) is 2.7's tick, whose words must stay 2.11's;
+at `0x02D1CFD4` r3 is the stage, f1 the rate, the caller's LR saved, and r11 / ctr are dead (the patch set's Aroma
+check: the first try kept r11 in the cave's frame, a read the check rightly refused). The table: rows (kind, cycle
+(float), first entry, count, clock (float), live record; -1 ends), entries (frame (float), record).
+
+The word diff (a vanilla v288 `cross_f.rpx` patched by the 2.11 tool (the repository's previous commit) and by 2.12,
+the memory images compared word by word): with run_all's build 3 registry (three fighter clones, CloneField; no
+schedule) **3 words** differ, all in the marker block (`0x04B78018` the tool's version, `0x04B79310` / `0x04B79318` the
+version inside the marker's record); with build 4's (CloneField with an enemy spawn) **4 words**, the same marker words
+(`0x04B79390..98`): the code space, the hooks and every game word are 2.11's. With a schedule (2.12 against itself, build
+3's registry + a 600-frame schedule): the two hook words, the part's 810 words at `0x04BAA400`, the `kinds` part moved
+0x1000 later (5,274 words) and the 21 game words that point into it (as with 2.11's enemies part), and the marker.
+
+Tests: `tests/stage_forms_test.py` on run_all's build 5 (CloneField with a 600-frame schedule: records 0, 1 at 200, 2 at
+400; 11 checks): the layout, the two hooks, the game's own constructor through hook C, the game's own update through hook
+U (the base update and the three calls stood in for: recorded) at the scheduled frames twice round, at half speed, for
+the Omega kind, nothing for other kinds, a new match from the start; the patch set classifying both hooks. Sm4shEasyStageEditor
+1.16's `v116_checks.py` GE runs the part (assembled for a free page below the game's code, the emulator's import range
+covering the tool's code space) on the generic stage with Castle Siege's folder: each record's camera range and only its
+grounds, on the schedule, through the game's own calls; vanilla Castle Siege with the part in swaps as before.
+
+Not confirmed in game: emulator only; the clock counts the generic update's calls from the stage's making, as the models'
+animations do (in step with the baked parts in the emulator; whether the countdown before GO runs both is not seen).

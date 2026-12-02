@@ -65,7 +65,9 @@ def ka_checks(vstages, exe, out):
     from sm4sheasystageeditor import templates as TP
     doc, tr = track(vstages, exe, 'Kalos', out)
     n = 'stc_B00_YAKUMONO_bighall_surinuke_set'
-    check('KA Kalos ran %d frames (%s)' % (tr.frames, tr.status), (tr.status, tr.frames), ('ok', 3600))
+    from sm4sheasystageeditor import stagesim as SS
+    check('KA Kalos ran %d frames (%s; 1.16: its cycle, stagesim.frames_for)' % (tr.frames, tr.status),
+          (tr.status, tr.frames), ('ok', SS.frames_for(doc)))
     if (n, 0) not in tr.keys:
         check('KA its hall platforms are in the track', False)
         return
@@ -94,18 +96,21 @@ def xd_checks(vstages, exe, out):
     from sm4sheasystageeditor import placement as PL
     from sm4sheasystageeditor import pairs as PR
     doc, tr = track(vstages, exe, 'XDonkey', out)
-    check('XD 75m ran %d frames (%s)' % (tr.frames, tr.status), (tr.status, tr.frames), ('ok', 3600))
+    from sm4sheasystageeditor import stagesim as SS
+    check('XD 75m ran %d frames (%s; 1.16: stagesim.frames_for)' % (tr.frames, tr.status), (tr.status, tr.frames),
+          ('ok', SS.frames_for(doc)))
     n = 'stc_StgDonkey_Elevator_set'
     idx = [i for i, k in enumerate(tr.keys) if k[0] == n]
     check('XD six lifts (copies of its elevator model)', len(idx), 6)
     lifts = PL.XDonkeyLifts(PL.xdonkey_speed(doc))
     best = None
+    mx = {i: tr.mats[:tr.frames, i] for i in idx}       # (1.16: the track keeps changes; read once as arrays)
+    sh = {i: tr.shown[:tr.frames, i] for i in idx}
     for off in range(-4, 5):
         err = 0.0
         for f in range(8, tr.frames - 8):
             hand = sorted((round(p[0], 2), p[1]) for p in lifts.at(f + off) if p is not None)
-            emu = sorted((round(float(tr.mats[f, i, 3]), 2), float(tr.mats[f, i, 7])) for i in idx
-                         if tr.shown[f, i])
+            emu = sorted((round(float(mx[i][f, 3]), 2), float(mx[i][f, 7])) for i in idx if sh[i][f])
             if len(hand) != len(emu):
                 err += 1000
                 continue

@@ -233,6 +233,20 @@ class Timeline(QWidget):
                 p.setPen(th.color('dim'))
                 p.drawText(QRectF(x0 + 6, y, x1 - x0, 16), Qt.AlignLeft | Qt.AlignVCenter,
                            'timing set by the game: %s' % e.note)
+            elif e.kind == 'spans':                 # (1.16) forms / events: labelled spans
+                cols = ('highlight', 'spawn', 'respawn', 'gimmick', 'live', 'blast')
+                titles = sorted({t for _a, _b, t in e.spans})
+                for a, b, t in e.spans:
+                    xa, xb = self._x(a), self._x(b)
+                    p.setPen(Qt.NoPen)
+                    c = th.color(cols[titles.index(t) % len(cols)])
+                    c.setAlpha(150)
+                    p.setBrush(c)
+                    p.drawRoundedRect(QRectF(xa, y + 2, max(2.0, xb - xa), 12), 2, 2)
+                    if xb - xa > 30:
+                        p.setPen(th.color('text'))
+                        p.drawText(QRectF(xa + 3, y, xb - xa - 4, 16), Qt.AlignLeft | Qt.AlignVCenter,
+                                   fm.elidedText(t, Qt.ElideRight, int(xb - xa - 4)))
             elif e.kind == 'static' or e.length <= 1:
                 p.setPen(th.color('dim'))
                 p.drawText(QRectF(x0 + 6, y, x1 - x0, 16), Qt.AlignLeft | Qt.AlignVCenter, e.note or 'fixed')

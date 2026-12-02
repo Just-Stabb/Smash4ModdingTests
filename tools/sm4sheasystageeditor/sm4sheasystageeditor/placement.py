@@ -257,9 +257,18 @@ def track_poses(doc):
         if not tr.moved(n) and len(copies) < 2:
             continue
         note = '' if tr.status == 'ok' else ' (the emulation %s)' % tr.status
-        out[n] = {'instances': (lambda f, n=n, tr=tr: tr.at(n, f)), 'omo': None, 'track': True,
+        out[n] = {'instances': (lambda f, n=n, tr=tr: _track_at(doc, tr, n, f)), 'omo': None, 'track': True,
                   'copies': len(copies), 'why': TRACK_WHY % (tr.frames, tr.frames / 60.0, note)}
     return out
+
+
+def _track_at(doc, tr, n, f):
+    """(1.16) the track's models of the folder at the played frame; none shown while a form / event switched off in
+    the Forms panel holds it (forms.hidden_parts)"""
+    got = tr.at(n, f)
+    if got and n in getattr(doc, 'forms_hidden', ()):
+        return [None] * len(got)
+    return got
 
 
 def _tr(x, y, z):
@@ -313,6 +322,9 @@ def code_placed(doc):
     shown, others = guest_poses(doc)
     tracked = track_poses(doc)                     # (1.14) drawn where the emulated code puts them
     tracked = {n: v for n, v in tracked.items() if n not in shown}
+    from . import bake as BK                        # (1.16) parts a bake placed: their files carry it
+    done = BK.baked(doc)
+    tracked.update({n: True for n in done})
     for n in others:
         out[n] = ('a guest of Smashville not in the set the editor shows (its code shows one of its 25 sets of 8 guests '
                   'a match: XVillage_stdat.bin)')
@@ -342,12 +354,42 @@ def code_placed(doc):
     for f in (VR.helpers, VR.overlays, VR.at_origin):
         try:
             for n, why in f(doc).items():
-                if f is VR.at_origin and n in tracked:
+                if n in tracked:         # (1.16) placed / shown by the track (1.14: at_origin only)
                     continue
                 out.setdefault(n, why)
         except Exception:           # noqa: BLE001
             pass
     return out
+
+
+NOT_IN_MATCH = 'a guest of Smashville'
+HELPER_WHY = 'a render helper'
+
+
+def severity(why):
+    """(1.16) 'info' for a part that isn't a placement problem: a Smashville guest of another set (not in this match),
+    a render helper (the renderer draws it as a pass; never drawn in the editor); 'warning' for the others"""
+    return 'info' if why.startswith(NOT_IN_MATCH) or why.startswith(HELPER_WHY) else 'warning'
+
+
+def generic_stage(doc):
+    """(1.16) a game stage whose kind has no class of its own (its track says so): the game draws it with its generic
+    stage, every part where its files put it, as the editor does: nothing is code-placed"""
+    tr = getattr(doc, 'preview_track', None)
+    return bool(tr is not None and not getattr(doc, 'clone', None) and
+                str(getattr(tr, 'status', '')).startswith('the stage\'s kind has no class'))
+
+
+GENERIC_WHY = ('the game draws this stage with its generic stage (its kind has no class of its own): where its files put '
+               'it, as the editor shows it')
+
+
+def unresolved(doc):
+    """(1.16) {part: why} of the code-placed parts whose place in game the editor can't resolve (code_placed less the
+    notes: severity 'info'; none on a stage the game draws with its generic stage)"""
+    if generic_stage(doc):
+        return {}
+    return {n: w for n, w in code_placed(doc).items() if severity(w) == 'warning'}
 
 
 def default_hidden(doc):

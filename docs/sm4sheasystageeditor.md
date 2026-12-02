@@ -42,11 +42,14 @@ tools/sm4sheasystageeditor/
     ppcemu.py, stagesim.py     (1.14) the game's executable in unicorn (paired singles, null objects, the heap) and a
                                stage's own class run there against a stand-in engine: its preview track, cached
     presets.py                 (1.14) gimmick looks: a stage's ladder / spring / water / conveyor model fitted to one
+    forms.py, bake.py          (1.16) a transforming stage's forms / events from its track (switched off, forced, the
+                               live lvd record); the track baked into a clone's parts and its form schedule
     shading.py, glgame.py,     the game view: the stage shaders' maths (from shader/texas_cross.nsh), its GPU programs,
     stagefx.py                 HDR picture and glare; the stage's always-on particle effects (locator, .ptcl, particles)
     gui/                       the window: app, mainwindow, viewport (+ overlay), panels, scenetree (1.3), keys (1.5:
                                the key editor in the Timeline tab), dialogs, theme, icons, shots, (1.9) masterpacks
-                               (the Master & packs tab: Sm4shCloneTool 2.2's master scan, pack export and merge)
+                               (the Master & packs tab: Sm4shCloneTool 2.2's master scan, pack export and merge),
+                               (1.16) formspanel (the Forms panel)
   tests/                       run_all.py, model_writers.py, sm4shcommand_check.cs, package_clean_test.py (repository)
   make_package.py              the standalone zip (the editor + clonetool/: Sm4shCloneTool's package, vendor, Aroma plugin)
 ```
@@ -2071,9 +2074,220 @@ stage) now runs ("as its code moves it": nothing moves).
   pens. Everything was run in the emulator (the game's own code for the collision, the floors, the parts' places), not
   in a match.
 
-### For 1.16 (each look's own textures)
+### For 1.17 (each look's own textures)
 
 The looks' textures come from one place, `builder.textures_of(look, set, folder)` (top / side / bar), and every look is
-its own model (`stc_sb_lookN_set`) with its own materials (`top_N`, `side_N`, `bar_N`): 1.16 can give each look a
+its own model (`stc_sb_lookN_set`) with its own materials (`top_N`, `side_N`, `bar_N`): 1.17 can give each look a
 texture of the user's (the builder's data already has `textures`: {look: {'top' / 'side' / 'bar': path}}, empty in
 1.15) and make the look's model again; the strokes are kept, so the ground is redrawn with it.
+
+## 1.16: transforming / travelling stages, one form at a time (on Sm4shCloneTool 2.12)
+
+The user's four requests: scrolling / transforming stages (Mushroom Kingdom U, Castle Siege) shown and played as they
+scroll, with their forms / points switchable; Mushroom Kingdom U's parts at the origin; the "its place in game can't be
+resolved from the files" warnings fixed; parts shown / hidden on the game's timings (Kalos). Then a bug: copied animated
+parts stretched (Take parts of Kalos's Pokemon into Smashville).
+
+### What 1.14's emulation missed (all read in v288's code, run in unicorn)
+
+| missed | what the game does | 1.16 (`stagesim.Sim(fixes=True)`, `stagesim._fixes`) |
+|---|---|---|
+| the stages' random numbers | every stage's `rand` (`0x02AB9A60` raw, `0x02AB9AA8` `% n`) reads generator 0, the xorshift128 at `0x105759C0 +0x00..+0x0C`, seeded by the battle through `0x02D87E00` -> `0x0337413C(0x105759C0, seed)`; 1.14 seeded only `+0x20..+0x2C` (the stage maker's copy, `0x03164834`): xorshift on zeros answers 0 for ever (every deck's first, every random time's shortest) | `0x0337413C(0x105759C0, 0x12345678)` before the stage is made (`SEED0`, kept in the cache key) |
+| the battle's GO | the match sequence calls the stage's vtable `+0x19C` (`0x02FB9C94` / `0x02FBA698` / `0x02FF3860` through `[0x102F7020]`); Mushroom Kingdom U's (`0x02CB4428`) sets `+0x151C`, without which its area timer never runs | `Sim.go()` at frame 1 (`GO_FRAME`) |
+| the models' animation players | the stages poll their models' frames and ends: `0x03158D78` frame, `0x03158D94` ended, `0x031593FC` set, `0x03159458` / `0x03158A2C` loop off / on; Kamek waits for his frame 75, Kalos's Dragon room for its statue's end; the material-stop flags need `+0x118` 0x00200000 (`0x031586F4` sets it when a model.mta loads) | a frame per model, + the frame rate a frame, looping on its .omo's count - 1, held at the end with the loop off; 0x00200000 on models with a model.mta; the draw model's material clocks `0x032FFD70` / `0x032FFA58` / `0x032FFA64` stubbed |
+| what is drawn | a model is drawn with `+0x118` bits 0x000C0000 (`0x031597DC`), in the scene 0x00400000 (`0x03158994` adds, `0x031589E0` removes: 925 call sites) and its instance's flag (`0x032FF68C`); 1.14 recorded the last only, so parts taken out of the scene (Kalos's Pokemon, its rooms' props) were drawn all at once | models made with 0x00400000; the scene's own add / remove (`0x033534A4`, `0x03353500`) stood in for; shown = the three |
+| the forms' lvd records | `0x0314AF98(stage, n)` (camera range `+0xE8..+0xF4`, blast zone `+0xF8..+0x104` from record n), `0x0314BC84(stage, n)` -> `0x0314B9D4(stage, 1 << n)` (only record n's collisions), `0x0314B054(stage, n)` (the area index `+0x10D0`) | code hooks (nothing stood in for): the track keeps `record`, `mask`, `area` as changes |
+| the length | Castle Siege's cycle is ~8,300 frames, Kalos / Mushroom Kingdom U / Pokemon Stadium 2's whole order 20,000 - 36,000 | `FRAMES_OF` (Castle Siege 11,000; Kalos, Mushroom Kingdom U, Pokemon Stadium 2, Skyloft 36,000; Port Town 16,000; Pilotwings, Mario Circuit 24,000; the others 7,200); the budget 900 s |
+
+The track (`stagesim.Track`, format version 5: old caches are made again) keeps changes, not frames: per model the
+frames its matrix / shown changes and the value from then (`mf` / `mv`, `sf` / `sv`), the grounds' points when they
+change (a ground's first point and count compared every frame, all of it read every 30), the lvd state and the stages'
+state words (`STATE_FIELDS`: Castle Siege `+0x11D8`, Kalos `+0x196C` / `+0x1AD5` / `+0x1978`, Mushroom Kingdom U
+`+0x1148` / `+0x114C`, Pokemon Stadium 2 `+0x1CD0`). 1.14's arrays are read from them (`tr.mats[f, k, c]`,
+`tr.shown[f, k]`). Castle Siege's 11,000 frames run in 27 s, Kalos's 36,000 in 93 s, Mushroom Kingdom U's in 190 s.
+
+**Forcing** (`record(..., pokes=[(frame, offset, word)])`: a word written into the stage object before that frame's
+update) brings any form or event in a few hundred frames: Castle Siege `+0x11E0 = 1.0` (its form timer: the transition
+starts on the next frame; form 1 at 303, form 2 at 842 with a second write at 600); Kalos the deck `+0x1AEC..+0x1AF8`
+(the room - 1 first), the hall's counter `+0x1968 = 600.0`, `+0x1154 = -1.0` (never the legendary) or the byte
+`+0x1AD6 = 1` (the legendary): the Dragon room at 330, Rayquaza at 771; Mushroom Kingdom U its area deck
+`+0x14CC..+0x14D8` and the timer `+0x1140 = 1.0` (S03 at 373), an event by the event deck's `+0x1504` (event - 1) and
+`+0x1144 = 1.0` (at 10); Pokemon Stadium 2 its type deck's first byte `+0x2058` (read here: Electric 0, Flying 3, Ice 2,
+Ground 1) and the Normal timer `+0x1B88 = 1.0` (the type at 554). `executable words` (`record(words=...)`) runs a patch
+the same way.
+
+### The forms (`forms.py`) and the Forms panel
+
+`forms.entries(doc, track)`: Castle Siege, Kalos, Mushroom Kingdom U and Pokemon Stadium 2 by hand (their forms by
+their state word or lvd record, their events by their parts, each with its force); any other stage whose track
+switches lvd records gets one entry per record, its parts the timed parts shown at least 80 % inside it. A form switched
+off in the panel (`forms_off`, the editor's view kept with the project, one undo step) hides its parts and leaves its
+frames out of the playback (`Track.set_skip`: `real(played)` / `played(real)`); an event switched off only hides its
+parts. The timeline draws two rows of labelled spans (forms; events and transitions). The viewport names the lvd record
+live at the frame (`Editor.live_layout`) and draws its camera range, blast zone and collisions dashed when it isn't the
+file edited. Preview alone records a short forced track (cached like the others); Full cycle goes back.
+
+### Baking into a stage clone (`bake.py`) and Sm4shCloneTool 2.12
+
+A clone runs the generic stage: no class code, every model drawn, every .omo looped from the match's start, every lvd
+record's collisions on at once (read in the emulator on a clone of Castle Siege's folder: 11 grounds) with record 0's
+camera range and blast zone. The bake (one undo step) takes one cycle of the track (`forms.bake_window`: from the first
+change of form to the next change into the same form after all were seen: Castle Siege 2651 - 10959, 8,308 frames; a
+random stage: the window the seed gives), leaves out the forms switched off, and writes:
+- a part with no animation of its own: keys on its skeleton's root(s) (a one-bone skeleton at the origin for a still
+  model; stc_ -> dyr_): world = the track's matrix x its rest, decomposed (translation, Rz Ry Rx degrees, a scale
+  per axis: one may be 0, a model the code flattens), a key where the matrix changes and one on the frame before; a
+  frame flat on two axes or more (Kalos's Pokemon appearing from a scale of 0) is hidden there, the nearest matrix held;
+- a part with an animation (or a material animation) of its own: one .omo of L + 1 frames merging the two (every bone
+  its own animation at the match's frame, the root(s) placed by the track) and its model.mta's curves repeated over the
+  cycle with the visibility added (a part whose model.mta swaps textures keeps it, on its own clock, and is hidden by
+  its root's scale 0 in the .omo: the vendored MTA writer has no texture patterns);
+- visibility keys on every mesh where the part is hidden (the model.mta's frames are 16-bit signed: at most 32,766);
+- the copies the code makes: the folder duplicated per copy (`<name>_c2_set`, ...), each baked;
+- the lvd record schedule: `_tag_FRS0000` (x the cycle, y the count), `_tag_FRSnnnn` (x the frame, y the record) in the
+  collision file, which Sm4shCloneTool 2.12's `stage_forms` reads at the build and switches in game (`0x0314AF98`,
+  `0x0314BC84`, `0x0314B054` from the generic update; docs/sm4shclonetool.md "2.12"). Checked in the emulator: the
+  generic stage on Castle Siege's folder with the part in switches each record's camera range and grounds alone on its
+  schedule, twice round.
+
+Not baked: the order beyond the recorded one, a part's reactions (Castle Siege's breakable statues, Kalos's flames),
+effects and sounds, Kamek's attack, items. Size: a merged .omo stores every frame (Castle Siege's breaking statues: 2.8 MB
+each over 8,308 frames).
+
+### The "can't be resolved" warnings, before and after (every melee and end folder: `v116` audit)
+
+Counted with the editor's own checks (`placement.unresolved`) on every vanilla folder (114 with models): "1.15: clone" /
+"1.15: vanilla" are the research's counts of 1.14 / 1.15 (no track: a clone's view; the 3,600-frame track of 1.14);
+"1.16: vanilla" is the stage with its 1.16 track; "1.16: clone (baked)" the same folder after Bake into the clone and
+read as a clone (no track). Smashville's guests of the other sets and the render helpers are notes now (not counted); a
+stage the game draws with its generic stage (no class of its own) has none (the game draws its parts where its files
+put them too). Folders with no warning before or after are left out.
+
+| folder | 1.15: clone | 1.15: vanilla (track) | 1.16: vanilla (track) | 1.16: clone (baked) | left, and why |
+|---|---|---|---|---|---|
+| end/64Jungle | 2 | 2 | 2 | 2 | vanilla left: dyr_PakEDerm_set; dyr_randall_set. dyr_PakEDerm_set: the run never moves or hides it; dyr_randall_set: the run never moves or hides it |
+| end/Angeland | 3 | 3 | 0 | 0 |  |
+| end/DKReturns | 3 | 3 | 0 | 2 | stc_DxGardenBG_set: the game draws this stage with its generic stage: where its files put it on the vanilla stage too; stc_DxGardenSunRays_set: the game draws this stage with its generic stage: where its files put it on the vanilla stage too |
+| end/Kalos | 2 | 2 | 0 | 0 |  |
+| end/MarioU | 1 | 1 | 0 | 0 |  |
+| end/Miiverse | 4 | 2 | 2 | 2 | vanilla left: dys_trainerM_set; dys_trainer_set. dys_trainerM_set: the run never moves or hides it; dys_trainer_set: the run never moves or hides it |
+| end/Pupupuland64_f | 1 | 1 | 0 | 1 | stc_platform_set: the game draws this stage with its generic stage: where its files put it on the vanilla stage too |
+| end/StreetFighter_f | 1 | 0 | 0 | 0 |  |
+| end/Umbra_f | 2 | 2 | 0 | 2 | dyr_fix_cam_RZ_dammy_set: the game draws this stage with its generic stage: where its files put it on the vanilla stage too; dys_Affinity_set: the game draws this stage with its generic stage: where its files put it on the vanilla stage too |
+| end/WiiFit | 2 | 0 | 0 | 1 | dys_trainer_set: scaled along axes its root is turned from (frame 900: a shear in the root's frame, keys can't hold it) |
+| end/Wufu | 2 | 0 | 0 | 0 |  |
+| end/XHalberd | 1 | 1 | 1 | 1 | vanilla left: dys_HL_MainWing_set. dys_HL_MainWing_set: the run never moves or hides it (skinned, 9 bones, no animation of its own) |
+| end/XKart | 4 | 0 | 0 | 0 |  |
+| end/YoshiU | 1 | 1 | 1 | 1 | vanilla left: dys_S00_ring. dys_S00_ring: the run never moves or hides it (skinned, 32 bones, no animation of its own) |
+| melee/Angeland | 2 | 1 | 0 | 0 |  |
+| melee/Cave | 2 | 0 | 0 | 0 |  |
+| melee/Colloseum_f | 2 | 2 | 0 | 0 |  |
+| melee/DKReturns | 14 | 0 | 0 | 0 |  |
+| melee/DuckHunt | 5 | 0 | 0 | 0 |  |
+| melee/DxOnett | 3 | 0 | 0 | 0 |  |
+| melee/DxYorster | 1 | 0 | 0 | 0 |  |
+| melee/End_f | 9 | 9 | 0 | 2 | dyr_ft2_FX_colorplane_set: scaled along axes its root is turned from (frame 0: a shear in the root's frame, keys can't hold it); dyr_ft2_FX_fadein_set: scaled along axes its root is turned from (frame 109: a shear in the root's frame, keys can't hold it) |
+| melee/Gw3 | 5 | 0 | 0 | 0 |  |
+| melee/Hyrule64_f | 2 | 0 | 0 | 0 |  |
+| melee/Kalos | 8 | 7 | 0 | 0 |  |
+| melee/MarioKart | 4 | 0 | 0 | 1 | dyr_Warning_set: scaled along axes its root is turned from (frame 0: a shear in the root's frame, keys can't hold it) |
+| melee/MarioU | 13 | 4 | 0 | 0 |  |
+| melee/Metroid | 2 | 0 | 0 | 0 |  |
+| melee/Miiverse | 2 | 0 | 0 | 0 |  |
+| melee/Pacland | 4 | 1 | 1 | 2 | vanilla left: dyr_Y_S03_tripNumber_set. dyr_Y_S03_tripNumber_set: the run never moves or hides it; dyr_Y_waterJet_set: its animation has no skeleton to play on |
+| melee/PeachCastle64_f | 2 | 1 | 0 | 0 |  |
+| melee/Skyward | 1 | 1 | 0 | 0 |  |
+| melee/StreetFighter_f | 1 | 0 | 0 | 0 |  |
+| melee/Umbra_f | 2 | 2 | 0 | 2 | dys_Affinity_set: the game draws this stage with its generic stage: where its files put it on the vanilla stage too; stc_fix_ring_fakeShadow_set: the game draws this stage with its generic stage: where its files put it on the vanilla stage too |
+| melee/Village2 | 6 | 0 | 0 | 0 |  |
+| melee/WiiFit | 2 | 0 | 0 | 2 | dys_trainerM_set: scaled along axes its root is turned from (frame 0: a shear in the root's frame, keys can't hold it); dys_trainer_set: scaled along axes its root is turned from (frame 0: a shear in the root's frame, keys can't hold it) |
+| melee/Windyhill | 8 | 7 | 7 | 7 | vanilla left: dys_cookie_set; dys_flicky_set; dys_pecky_set; dys_picky_set; dys_pocky_set; dys_ricky_set; dys_rocky_set. dys_cookie_set: the run never moves or hides it (skinned, 8 bones, no animation of its own); dys_flicky_set: the run never moves or hides it (skinned, 8 bones, no animation of its own); dys_pecky_set: the run never moves or hides it (skinned, 8 bones, no animation of its own); dys_picky_set: the run never moves or hides it (skinned, 8 bones, no animation of its own); dys_pocky_set: the run never moves or hides it (skinned, 8 bones, no animation of its own); dys_ricky_set: the run never moves or hides it (skinned, 8 bones, no animation of its own); dys_rocky_set: the run never moves or hides it (skinned, 6 bones, no animation of its own) |
+| melee/Wrecking | 8 | 0 | 0 | 0 |  |
+| melee/Wufu | 2 | 0 | 0 | 0 |  |
+| melee/XDolpic | 3 | 3 | 3 | 3 | vanilla left: dyr_XDolpic_Bell1_set; dyr_XDolpic_Bell2_set; dyr_XDolpic_Shine_set. dyr_XDolpic_Bell1_set: the run never moves or hides it; dyr_XDolpic_Bell2_set: the run never moves or hides it; dyr_XDolpic_Shine_set: the run never moves or hides it |
+| melee/XDonkey | 3 | 0 | 0 | 0 |  |
+| melee/XFzero | 1 | 1 | 1 | 1 | vanilla left: dyr_XFzero_Dplate_e_ring_set. dyr_XFzero_Dplate_e_ring_set: the run never moves or hides it |
+| melee/XKart | 4 | 0 | 0 | 0 |  |
+| melee/XOldin | 1 | 0 | 0 | 0 |  |
+| melee/XStadium | 11 | 6 | 1 | 2 | vanilla left: stc_Hikou_gr_set. dyr_Hikou_anim_set: scaled along axes its root is turned from (frame 10421: a shear in the root's frame, keys can't hold it); stc_Hikou_gr_set: the run never moves or hides it (an event overlay) |
+| melee/XVillage | 32 | 32 | 0 | 0 |  |
+| melee/XenoBlade | 3 | 2 | 0 | 0 |  |
+| melee/YoshiU | 2 | 0 | 0 | 0 |  |
+| **total** | 199 | 97 | 19 | 34 | (1.16 clone without a bake: 140) |
+
+Why each one is left:
+- **the run never moves or hides it**: the seeded run (7,200 - 36,000 frames, no fighters, no items) never reaches the
+  code that places it: Windy Hill's animals and the Halberd's wing (their code reacts to fighters / an event not
+  reached), Delfino Plaza's bells and shine (they follow another model's joint: the stand-in doesn't pose skeletons,
+  `0x0330A380`), Port Town's ring, PAC-LAND's trip number, the Omega Kongo Jungle 64's and Miiverse's trainers, Pokemon
+  Stadium 2's Flying ground plane (an overlay its run never shows);
+- **scaled along axes its root is turned from**: the code flattens the part (Wii Fit Studio's trainers on their screen,
+  End_f's colour planes, Mario Circuit's warning sign, Pokemon Stadium 2's Flying animation) along an axis its
+  skeleton's root is rotated from: a shear in the root's frame, which a bone's keys (turn, move, scale per axis) can't
+  hold; the vanilla stage shows it right (the track), a clone would need a bone above the root (not made);
+- **its animation has no skeleton to play on**: PAC-LAND's water jet has an .omo but no model.vbn;
+- **the game draws this stage with its generic stage**: the Omega forms of DK Returns, Umbra, Dream Land 64: a clone
+  can only draw them as the vanilla stage does (no warning on the vanilla stage).
+
+### Coverage (1.16): the stages whose code switches forms
+
+81 folders' own code ran to the end of their cycle (the frames above), 29 are drawn by the game's generic stage (no
+class: their files only), 4 hold no models. The ones with forms or events in the Forms panel (entry (spans in the run)):
+
+| folder | run | forms / events (spans) |
+|---|---|---|
+| melee/Kalos | 36000 frames, 114 s | The hall (Big Hall) (12); Fire room (Malva) (2); Fire room: the trainer's team (1); Fire room: Ho-Oh (1); Water room (Siebold) (3); Water room: the trainer's team (2); Water room: Manaphy (the flood, Kalos_01.lvd) (1); Steel room (Wikstrom) (3); Steel room: the trainer's team (2); Steel room: Registeel (1); Dragon room (Drasna) (3); Dragon room: the trainer's team (2); Dragon room: Rayquaza (3); The way between the hall and a room (22) |
+| melee/MarioKart | 24000 frames, 186 s | Layout 0 (MarioKart_00.lvd) (10); Layout 1 (MarioKart_01.lvd) (1); Layout 3 (MarioKart_03.lvd) (2); Layout 4 (MarioKart_04.lvd) (1); Layout 5 (MarioKart_05.lvd) (1); Layout 6 (MarioKart_06.lvd) (2); Layout 7 (MarioKart_07.lvd) (1); Layout 8 (MarioKart_08.lvd) (2) |
+| melee/MarioU | 36000 frames, 230 s | Rock tower (S00) (3); Acorn Plains (S01, the start) (3); Meringue Clouds (S02) (4); Peach's Castle gears (S03) (3); Kamek (each area change) (24); Event 1: Airships (3); Event 2: Blocks (2); Event 3: Icicles (2); Event 4: Rising water (3); Event 5: Beanstalk (3) |
+| melee/Pilotwings | 24000 frames, 230 s | Layout 0 (Pilotwings_00.lvd) (4); Layout 1 (Pilotwings_01.lvd) (3) |
+| melee/Skyward | 36000 frames, 463 s | Layout 0 (Skyward00.lvd) (5); Layout 1 (Skyward01.lvd) (2); Layout 2 (Skyward02.lvd) (3); Layout 4 (Skyward04.lvd) (1); Layout 5 (Skyward05.lvd) (2); Layout 6 (Skyward06.lvd) (1); Layout 7 (Skyward07.lvd) (2); Layout 8 (Skyward08.lvd) (1); Layout 9 (Skyward09.lvd) (1); Layout 10 (Skyward10.lvd) (2); Layout 11 (Skyward11.lvd) (2); Layout 12 (Skyward12.lvd) (5); Layout 13 (Skyward13.lvd) (4); Layout 14 (Skyward14.lvd) (4) |
+| melee/Wufu | 7200 frames, 135 s | Layout 0 (Wufu_00.lvd) (1); Layout 1 (Wufu_01.lvd) (1); Layout 4 (Wufu_04.lvd) (1); Layout 6 (Wufu_06.lvd) (1); Layout 8 (Wufu_08.lvd) (1); Layout 10 (Wufu_10.lvd) (1); Layout 11 (Wufu_11.lvd) (1); Layout 12 (Wufu_12.lvd) (1) |
+| melee/XEmblem | 11000 frames, 32 s | Castle exterior (2); Throne room (the statues) (2); Lava room (1); The connecting platform (each change) (4) |
+| melee/XFzero | 16000 frames, 105 s | Layout 0 (XFzero_00.lvd) (4); Layout 4 (XFzero_04.lvd) (3) |
+| melee/XStadium | 36000 frames, 178 s | Normal (6); Electric (1); Flying (2); Ice (2); Ground (1); The big screen's announcement (each change) (77) |
+
+Delfino Plaza, Super Mario Maker, Midgar, Gaur Plain, Wrecking Crew, Miiverse, Galaxy, Coliseum, Street Fighter,
+Hyrule Castle 64 and the Shrine show no form switch in their runs (Delfino: its code follows its own animated models'
+joints, not stood in for; the others: none was traced).
+
+### Researched, not built: the stage's own class on a clone
+
+The transforming stages' classes read some files by fixed paths (`stage/melee/XEmblem/render/render_param_1.bin`,
+`.../param/XEmblem_stdat.bin`: the strings at `0x1011A96C` ...) and their models by the stage's folder, so a clone kind
+constructed with the original class (the factory's switch `0x03163BFC`) would read the vanilla stage's parameters with
+the clone's models. Its forms could then be switched by patching the class (Castle Siege: `0x02D0D02C` `cmplwi r0, 3` ->
+`2` keeps exterior <-> throne room; `0x02D0D024` `addi r0, r4, 1` -> `2` exterior <-> lava room) behind a kind test. Not
+built: every class would need its kind checks found, and nothing of it can be tried outside a match.
+
+### Delfino Plaza and Super Mario Maker
+
+Delfino's class follows its own animated models' joints (`0x0330A380(player, joint)`, the player's `+0x24` matrices)
+and their frame counts (`0x0330A858`); the stand-in only counts frames, so nothing travels in the emulator: a stand-in
+posing each skeleton from its .omo would be needed (not in 1.16). Super Mario Maker shows no form switch (its course
+manager `0x102FB800..` wasn't traced). Both show their first state.
+
+### Copied animated parts stretched (the user's report)
+
+Take parts with a click (1.11's `copyparts.place_copied`) moved a part to the click by moving its model.nud's vertices.
+A rigged part's skinned vertex is drawn (by the game and the viewport alike) as Σ w (bone's posed world x its rest
+world's inverse) x vertex: with the vertices moved and the skeleton not, each bone's turn swung them about the old
+joints (Kalos's Pokemon stretched by tens of units, a spike from the floor). `copyparts.move_model` now moves the
+skinned / loose meshes, the skeleton's root bones' rest and, in every .omo of the part, the root bones' position track
+(an .omo's position is the bone's whole local position, so a rest moved alone is undone by the animation); meshes bound
+to one bone follow it. The .omo the game plays was not the cause (the viewport and the game pick the same: 1.13's
+smallest CRC-32). Checked (v116_checks CP): two Kalos Pokemon and another stage's rigged animated part, every posed
+vertex at every 12th frame = the source's + the move, from the files written too.
+
+### Tests
+
+`tests/v116_checks.py` (python -I; SC / KA / MU / TR / FO / ED / BK / GE / CP / WA) and `tests/v116_gui_test.py` (G8,
+screenshots 77 - 83), both in run_all (837 checks, 0 failed; Sm4shCloneTool's run_all: 281 checks, 0 failed, with
+build 5 and `stage_forms_test.py`). `tests/v114_checks.py` now expects each stage's 1.16 length (`stagesim.frames_for`)
+and reads the lifts' arrays once (the track keeps changes).
+
+### Not confirmed in game (1.16)
+
+The frames between a stage's set-up and GO in game (the runs call GO at frame 1); stages that switch a model to another
+of its animations (the stand-in keeps the first's count); Mushroom Kingdom U's water, urchin and beanstalk staying
+shown after their event (their end is their own animation's); everything baked and Sm4shCloneTool 2.12's schedule were
+run in the emulator only.

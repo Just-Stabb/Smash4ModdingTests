@@ -343,6 +343,70 @@ class Viewport(QOpenGLWidget):
         stats['boxes'] = [(b.x(), b.y(), b.width(), b.height()) for b in placed]
         self.label_stats = stats
 
+    def live_lvd(self, rel):
+        """(1.16) another collision file of the stage, read once (the playback's live record)"""
+        c = getattr(self, '_live_cache', None)
+        doc = self.ed.doc
+        if c is None or c[0] is not doc:
+            c = self._live_cache = (doc, {})
+        if rel not in c[1]:
+            lv = None
+            if rel in doc.files:
+                try:
+                    lv = GM.LVD()
+                    lv.read(doc.files[rel])
+                except Exception:   # noqa: BLE001
+                    lv = None
+            c[1][rel] = lv
+        return c[1][rel]
+
+    def _paint_live_layout(self, p, w, h):
+        """(1.16) while the stage's code has another lvd record live than the file edited (its forms: Castle Siege's
+        rooms, Mushroom Kingdom U's areas, Pokemon Stadium 2's types ...): that file's camera range, blast zone and
+        collisions drawn over the view (thin, dashed), and a line saying which is live"""
+        st = self.ed.live_layout(self.frame) if hasattr(self.ed, 'live_layout') else None
+        self.live_shown = None
+        if not st or not st.get('file'):
+            return
+        rel = st['file']
+        self.live_shown = rel
+        same = rel == self.ed.doc.lvd_rel
+        txt = 'Live at this frame (the stage\'s code): %s%s' % (rel.split('/')[-1], ' (the file edited)' if same else
+                                                                ' (drawn dashed; the file edited dimmed; View > '
+                                                                'Layout edits it)')
+        box = QRectF(10, h - 30, min(w - 20, p.fontMetrics().horizontalAdvance(txt) + 16), 22)
+        p.setPen(Qt.NoPen)
+        p.setBrush(self.theme.color('label_bg'))
+        p.drawRoundedRect(box, 3, 3)
+        p.setPen(self.theme.color('live'))
+        p.drawText(box.adjusted(8, 0, -4, 0), Qt.AlignLeft | Qt.AlignVCenter, txt)
+        if same:
+            return
+        lv = self.live_lvd(rel)
+        if lv is None:
+            return
+        if self.show['boxes']:
+            for items, key in ((lv.blast, 'blast'), (lv.camera, 'camera')):
+                for b in items:
+                    pts, front = self.P([(b.left, b.top), (b.right, b.top), (b.right, b.bottom), (b.left, b.bottom)])
+                    if front.all():
+                        p.setPen(self._pen(key, 1.5, Qt.DotLine))
+                        p.setBrush(Qt.NoBrush)
+                        p.drawPolygon(QPolygonF(pts))
+        if self.show['collision']:
+            for c in lv.collisions:
+                try:
+                    wp = SC.col_world(c)
+                except Exception:   # noqa: BLE001
+                    wp = [(float(v[0]), float(v[1])) for v in c.verts]
+                if len(wp) < 2:
+                    continue
+                pts, front = self.P([(float(a[0]), float(a[1])) for a in wp])
+                if len(pts) < 2 or not front.all():
+                    continue
+                p.setPen(self._pen('live', 2, Qt.DashLine))
+                p.drawPolyline(QPolygonF(pts))
+
     def paint_overlay(self, p, w, h):
         lv = self.ed.doc.lvd
         sel = self.ed.sel
@@ -350,6 +414,10 @@ class Viewport(QOpenGLWidget):
         self.multi = set(self.ed.multi)
         self._label_q = []                         # (1.11) labels laid out at the end (_flush_labels)
         self._paint_grid(p, w, h)
+        st = self.ed.live_layout(self.frame) if hasattr(self.ed, 'live_layout') else None
+        dim = bool(st and st.get('file') and st['file'] != self.ed.doc.lvd_rel)   # (1.16) another record is live
+        if dim:
+            p.setOpacity(0.35)
         if self.show['boxes']:
             for kind, items, key, style, label in (('blast', lv.blast, 'blast', Qt.DashDotLine, 'Blast zone'),
                                                    ('camera', lv.camera, 'camera', Qt.DashLine, 'Camera')):
@@ -364,6 +432,11 @@ class Viewport(QOpenGLWidget):
                     p.setBrush(Qt.NoBrush)
                     p.drawPolygon(QPolygonF(pts))
                     self._label(p, pts[0], label, key, 'boxes', on or self._hovered((kind, k)))
+        if dim:
+            p.setOpacity(1.0)
+        self._paint_live_layout(p, w, h)           # (1.16) the lvd record the stage's code has live at this frame
+        if dim:
+            p.setOpacity(0.35)
         if self.show['items'] and not self.group_off('items'):
             for k, it in enumerate(lv.items):
                 if not self._shown('item:%d' % k):
@@ -387,6 +460,8 @@ class Viewport(QOpenGLWidget):
             for ci, c in enumerate(lv.collisions):
                 if self._col_shown(c):
                     self._paint_collision(p, ci, c, sel)
+        if dim:
+            p.setOpacity(1.0)
         if self.show['points']:
             for kind, items, key in (('spawn', lv.spawns, 'spawn'), ('respawn', lv.respawns, 'respawn')):
                 off = self.group_off(kind + 's')

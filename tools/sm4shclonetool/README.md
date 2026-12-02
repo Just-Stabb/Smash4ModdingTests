@@ -6,6 +6,13 @@ stage select, and build a package to install. A fighter clone is a real new figh
 own character id, folder, parameters, names and portraits; a stage clone is a new stage kind with its own stage-select
 slot, folder, icons and names. Nothing of the game is replaced.
 
+**2.12.0: a stage clone's forms on a schedule.** A stage clone made from a transforming stage (Castle Siege, Mushroom
+Kingdom U, Pokemon Stadium 2, Skyloft ...) can carry a **form schedule** (Sm4shEasyStageEditor 1.16's "Bake the stage's
+code into the clone": general points `_tag_FRS` in its stage file): the executable patch switches the stage's live lvd
+record on those frames with the game's own calls (that form's camera range, blast zone and collisions only), in step
+with the baked parts' animations. See "Stage forms (2.12)". **Rebuild your project** to get it (patch file format 3, the
+Aroma plugin `v2.12.0`); a project without a schedule builds exactly as with 2.11.
+
 **2.11.0: enemies on the stage clones.** A stage clone's stage file can name **enemy spawns** (Sm4shEasyStageEditor
 1.14's Stage > Add gimmick > Enemies: a point with its enemy's kind, where it appears, which way it faces, how often,
 how many at once and when the first comes). The executable patch has the game's own enemy manager make them on that
@@ -739,6 +746,35 @@ Sm4shEasyStageEditor 1.14) are read **when the executable is built** (`stage_ene
 - **Not confirmed in game**: the enemies were made and run in the emulator only (the game's manager functions around
   the hooks; the enemies' own behaviours not run). Whether a stage boss behaves away from its own stage (its AI's
   idea of the stage's size, Yellow Devil's and Metal Face's entrances) is unknown.
+
+## Stage forms (2.12)
+
+A stage clone runs the game's generic stage (StageBaseCafe), whose set-up loads every `*NN.lvd` of the folder and leaves
+**every one's collisions on at once**, with the first one's camera range and blast zone: a clone of Castle Siege has its
+three rooms' floors together. The transforming stages' own classes switch a form through their base class, and those
+calls work on the generic stage too (run in the emulator on a clone's folder): `0x0314AF98(stage, n)` the camera range
+and blast zone from record n, `0x0314BC84(stage, n)` only record n's collisions on, `0x0314B054(stage, n)` the area
+index (Castle Siege's swap `0x02D0B980` calls the three).
+
+- **The schedule** is read **when the executable is built** (`stage_forms.attach`: the package's
+  `stage/melee|end/<name>/` lvd files, `param/` first): `_tag_FRS0000` (x the cycle's frames, y the count) and
+  `_tag_FRS0001`.. (x the frame, y the record), written by Sm4shEasyStageEditor 1.16's bake.
+- **Hook U** (`0x02D1CFD4`, the generic update's `fmr f31, f1`): `bl fm_tick`: on a stage kind with a schedule its
+  clock advances by the frame rate (the models' animations advance the same way in the same update, so the schedule
+  stays with the baked parts), wraps at the cycle, and when the scheduled record changes the three calls switch to it
+  (at the first frame too: only the first record's collisions on); then `fmr f31, f1` as the game's word.
+- **Hook C** (`0x02D1A6B8`, the generic constructor's `li r12, 0`): `bl fm_reset`: every schedule from its start (a
+  new match), then r12 = 0.
+- **How**: a new part `stage_forms` (4 KB) after `stage_enemies`, only when a stage has a schedule (the `kinds` part
+  then starts 0x1000 later: its words move); the two hooks are `bl` hooks the patch set classifies as before
+  (`rel24_to_cave`; r11 / ctr dead at both, as the Aroma plugin's FunctionPatcher needs).
+- **Tests**: `tests/stage_forms_test.py` (run_all's build 5: CloneField with a 600-frame schedule): the game's own
+  constructor through hook C, the game's own update through hook U making the three calls with the scheduled record
+  at its frames, twice round, at half speed, for the Omega kind, and nothing for other kinds; Sm4shEasyStageEditor
+  1.16's `v116_checks.py` runs the generic stage on Castle Siege's folder with the part in (the game's own lvd calls:
+  each record's camera range and grounds alone).
+- **Not confirmed in game**: emulator only. The schedule's clock counts the generic update's calls from the stage's
+  making (the baked animations' clock does too); whether the countdown before GO runs them in step wasn't seen.
 
 ## What a clone owns, and what it shares
 

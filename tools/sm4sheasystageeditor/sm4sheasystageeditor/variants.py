@@ -165,7 +165,12 @@ def groups(doc, skip=()):
     with overlapping bounds (more than 30 % of the first's)"""
     b = _bounds(doc)
     own = _own(doc)
-    names = sorted(n for n in b if n in own and n not in skip and not own[n].is_background)
+    # (1.16) a part the stage's preview track shows / hides is drawn one state at a time already (its code's own
+    # timing: Castle Siege's statues, Kalos's rooms ...): not a group
+    from . import bake as BK
+    done = BK.baked(doc)
+    names = sorted(n for n in b if n in own and n not in skip and not own[n].is_background and n not in done and
+                   not (getattr(own[n], 'stage_pose', None) or {}).get('track'))
     used, out = set(), []
     for i, a in enumerate(names):
         if a in used:
@@ -202,7 +207,8 @@ def hidden(doc):
     """the parts the states shown hide (each group's others; cached while the parts and choices are the same)"""
     ch = chosen(doc)
     _bounds(doc)
-    key = (id(getattr(doc, '_variant_bounds', None)), tuple(sorted(ch.items())), tuple(doc.parts))
+    key = (id(getattr(doc, '_variant_bounds', None)), tuple(sorted(ch.items())), tuple(doc.parts),
+           id(getattr(doc, 'preview_track', None)))
     c = getattr(doc, '_variant_hidden', None)
     if c is not None and c[0] == key:
         return c[1]

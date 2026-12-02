@@ -28,6 +28,24 @@ The fake engine:
 
 Fixed: the random numbers' seed (`SEED`), no fighters, no items: a stage whose code follows fighters or rolls dice
 moves as it would with that seed and nobody on it (Properties says so).
+
+(1.16) What 1.14's fake engine missed, so that transforming / travelling stages reach every form (the research:
+the internals notes, "1.16"):
+- the stages' random numbers: generator 0 (0x105759C0 +0x00..+0x0C, read by every stage's rand 0x02AB9A60 /
+  0x02AB9AA8: the xorshift at 0x105759C0) is seeded as the battle seeds it (0x02D87E00 -> 0x0337413C(0x105759C0,
+  seed)); 1.14 left it zero (every pick the first, every random time its shortest);
+- the battle's GO (the stage's vtable +0x19C, called by the match sequence through [0x102F7020]) at frame 1: MarioU's
+  area timer and others wait for it;
+- the models' motion players stood in for (a frame per model, advanced by the frame rate, looping on its .omo's count -
+  1 unless the code turned the loop off; 0x03158D78 frame, 0x03158D94 ended, 0x031593FC set, 0x03159458 / 0x03158A2C
+  loop off / on; a model with a model.mta gets 0x00200000 as 0x031586F4 gives it): Kamek, Kalos's Dragon room ... wait
+  on their frames;
+- what the game draws: bits 0x000C0000 (0x031597DC), in the scene 0x00400000 (0x03158994 adds, 0x031589E0 removes: 925
+  call sites) and the drawn instance's flag (0x032FF68C); 1.14 recorded the last only;
+- the lvd record switches (hooks, nothing stood in for): 0x0314AF98(stage, n) the camera range and blast zone from
+  record n, 0x0314B9D4(stage, mask) the collisions on (0x0314BC84(stage, n): 1 << n), 0x0314B054(stage, n) the area index;
+- runs as long as a stage's cycle (FRAMES_OF), recorded as changes (a matrix only when it changes);
+- a state forced (pokes: a word written into the stage object at a frame), so a form or event comes at once.
 """
 import hashlib
 import json
@@ -38,9 +56,23 @@ import time
 from . import ppcemu as PE
 
 SEED = (0x12345678, 0x9ABCDEF0, 0x0F1E2D3C, 0x4B5A6978)
-VERSION = 4                          # the track format / the fake engine's version (a new one remakes the cache)
-FRAMES = 3600                        # frames recorded (60 s at 60 a second; the timeline loops the track)
-BUDGET = 240.0                       # seconds of emulation at most a stage (a slower one keeps what it made)
+SEED0 = 0x12345678                   # (1.16) generator 0's seed (the battle's: 0x0337413C(0x105759C0, seed))
+VERSION = 5                          # the track format / the fake engine's version (a new one remakes the cache)
+FRAMES = 7200                        # frames recorded (2 min at 60 a second; the timeline loops the track)
+# (1.16) the stages whose cycle is longer (the research's runs: every form / event of the seed within them)
+FRAMES_OF = {'XEmblem': 11000, 'Kalos': 36000, 'MarioU': 36000, 'XStadium': 36000, 'Skyward': 36000,
+             'XFzero': 16000, 'Pilotwings': 24000, 'MarioKart': 24000, 'Angeland': 12000, '64Jungle': 12000}
+BUDGET = 900.0                       # seconds of emulation at most a stage (a slower one keeps what it made)
+GO_FRAME = 1                         # (1.16) the frame the battle's GO (vtable +0x19C) comes
+RNG_SEED = 0x0337413C                # (1.16) the generator's seeding (this, seed)
+GO_SLOT = 0x19C
+SCENE_LOW = (0x033534A4, 0x03353500)  # (1.16) the scene's own add / remove (0x03158994 / 0x031589E0 call them)
+IN_SCENE, SHOWN_BITS, HAS_MTA = 0x00400000, 0x000C0000, 0x00200000
+MOTION_GET, MOTION_ENDED, MOTION_SET, MOTION_LOOP_OFF, MOTION_LOOP_ON = (0x03158D78, 0x03158D94, 0x031593FC,
+                                                                         0x03159458, 0x03158A2C)
+MAT_CLOCKS = (0x032FFD70, 0x032FFA58, 0x032FFA64)     # the draw model's material clocks (not made)
+GENERIC, GENERIC_SIZE, GENERIC_KIND = 0x02D1A660, 0x1140, 0x80   # (1.16) StageBaseCafe: a stage clone's class
+LVD_HOOKS = {0x0314AF98: 'record', 0x0314B9D4: 'mask', 0x0314B054: 'area'}
 
 KIND_NAMES = 0x1011D95C              # 128 x (name, variant)
 KIND_SWITCH = 0x03163BFC
@@ -85,9 +117,13 @@ def _sx(v, bits):
 class Sim:
     """one stage's class in the emulator"""
 
-    def __init__(self, machine, doc, kind=None, log=None, block=None):
+    def __init__(self, machine, doc, kind=None, log=None, block=None, fixes=False, seed=SEED0):
         self.m = m = machine
         self.doc = doc
+        self.fixes = fixes               # (1.16) the generator seeded, GO, the motion stand-in, what is drawn, lvd hooks
+        self.seed = seed
+        self.motion = {}                 # (1.16) model -> {frame, count, loop}
+        self.lvd_state = {'record': 0, 'mask': 1, 'area': 0}
         self.block = block               # (1.15) the Stage Builder's block (builder.to_block) on StageEdit
         self.log = log or (lambda s: None)
         self.models = []                 # (folder, model address, instance address)
@@ -99,7 +135,7 @@ class Sim:
         self.kind = kind if kind is not None else kind_of(m, doc.name, getattr(doc, 'form', 'melee'))
         if self.kind is None:
             raise PE.EmuError('no stage kind is named %s' % doc.name)
-        self.ctor = ctor_of(m, self.kind)
+        self.ctor = GENERIC if self.kind == GENERIC_KIND else ctor_of(m, self.kind)
         self._engine()
         self.block_size = self.block_set = 0
         if self.kind == SE_KIND:          # (1.15) the Stage Builder's module's tables
@@ -120,6 +156,8 @@ class Sim:
         for n in sorted(self.doc.parts):
             self.model(n)
         m.stub(LOAD_MODELS, lambda: 0)
+        if self.fixes:
+            self._fixes()
         reg = m.alloc(0x400)                 # the resource registry: [slot] -> its stage resource (+0x114 its folder)
         res = m.alloc(0x200)
         for i in range(16):
@@ -146,6 +184,78 @@ class Sim:
         m.stub(RES['size'], lambda: m.w(m.w(m.r(3)) + 4) if m.w(m.r(3)) else 0)
         for a in RES['release']:
             m.stub(a, lambda: 0)
+
+    def _fixes(self):
+        """(1.16) the generator seeded, the scene's internals, the motion stand-in, the lvd hooks"""
+        m = self.m
+        m.call(RNG_SEED, RNG, self.seed)
+        for a in SCENE_LOW:
+            m.stub(a, lambda: None)
+        counts = {}
+        for n, part in self.doc.parts.items():
+            c = 0
+            try:
+                a = part.animation()
+                c = int(getattr(a, 'frames', 0) or 0) if a is not None else 0
+            except Exception:       # noqa: BLE001
+                c = 0
+            counts[n] = c
+        self._counts = counts
+        for folder, md, _inst in self.models:
+            part = self.doc.parts.get(folder)
+            if part is not None and part.files.get('model.mta'):
+                m.setw(md + M_FLAGS, m.w(md + M_FLAGS) | HAS_MTA)
+        for a in MAT_CLOCKS:
+            m.stub(a, lambda: None)
+
+        def get_frame():
+            m.setfpr(1, self._mrec(m.r(3))['frame'])
+
+        def ended():
+            e = self._mrec(m.r(3))
+            return 1 if (not e['loop'] and e['count'] and e['frame'] >= e['count'] - 1) else 0
+
+        def set_frame():
+            self._mrec(m.r(3))['frame'] = m.fpr(1)
+
+        def loop(v):
+            def fn():
+                self._mrec(m.r(3))['loop'] = v
+            return fn
+        m.stub(MOTION_GET, get_frame)
+        m.stub(MOTION_ENDED, ended)
+        m.stub(MOTION_SET, set_frame)
+        m.stub(MOTION_LOOP_OFF, loop(False))
+        m.stub(MOTION_LOOP_ON, loop(True))
+
+        def lvd(uc, a, _s, _u):
+            self.lvd_state[LVD_HOOKS[a]] = uc.reg_read(PE.P.UC_PPC_REG_4) & 0xFFFFFFFF
+        for a in LVD_HOOKS:
+            m.mu.hook_add(PE.UC_HOOK_CODE, lvd, None, a, a)
+
+    def _mrec(self, md):
+        e = self.motion.get(md)
+        if e is None:
+            e = self.motion[md] = {'frame': 0.0, 'count': self._counts.get(self.m.cstr(md + M_NAME, 64), 0),
+                                   'loop': True}
+        return e
+
+    def _advance_motion(self):
+        """(1.16) every model's frame advanced by the frame rate (the base update 0x031415C8 does it in game), looping
+        on count - 1 (0x03308ED0), held at count - 1 with the loop off"""
+        for _f, md, _i in self.instances():
+            e = self._mrec(md)
+            e['frame'] += 1.0
+            c = e['count']
+            if c > 1:
+                if e['loop'] and e['frame'] >= c - 1:
+                    e['frame'] = 0.0
+                elif not e['loop'] and e['frame'] > c - 1:
+                    e['frame'] = float(c - 1)
+
+    def go(self):
+        """(1.16) the battle's GO (vtable +0x19C)"""
+        return self.slot(GO_SLOT)
 
     def _grounds(self):
         """the game's ground manager (as the battle load makes it: 0x02D47328, its sizes, 0x02D48068), its job object
@@ -202,7 +312,7 @@ class Sim:
         inst = m.alloc(0x600)
         m.write(md + M_PATH, ('model/%s' % folder).encode()[:0x7F] + b'\0')
         m.write(md + M_NAME, folder.encode()[:0x3F] + b'\0')
-        m.setw(md + M_FLAGS, 0x000C0000)             # shown (bits 12 / 13: 0x031597DC)
+        m.setw(md + M_FLAGS, 0x000C0000 | (IN_SCENE if self.fixes else 0))   # shown (bits 12 / 13: 0x031597DC)
         m.setw(md + M_HOLDER + 8, inst)
         m.write(inst + I_MATRIX, struct.pack('>12f', *IDENT))
         for k in range(3):
@@ -332,7 +442,11 @@ class Sim:
 
     def start(self):
         m = self.m
-        self.stage = st = m.call(self.ctor, 0, 0)
+        if self.ctor == GENERIC:        # (1.16) the generic stage a clone runs (the factory 0x031648A0: 0x1140 bytes)
+            st = m.alloc(GENERIC_SIZE)
+            self.stage = st = m.call(GENERIC, st, 0)
+        else:
+            self.stage = st = m.call(self.ctor, 0, 0)
         if not st:
             raise PE.EmuError('the stage\'s constructor made nothing')
         try:
@@ -414,6 +528,8 @@ class Sim:
         for off in FRAME_SLOTS:
             self.slot(off, f=(1.0,))
         self.m.call(G_PASS, self.mgr)      # the ground manager's handle pass (its update runs after the stage's)
+        if self.fixes:
+            self._advance_motion()
 
     def instances(self):
         """[(folder, model, drawn instance)] of the models list (the stage's own models, then the copies its code made:
@@ -436,8 +552,16 @@ class Sim:
         out = []
         for folder, md, inst in self.instances():
             mat = struct.unpack('>12f', m.read(inst + I_MATRIX, 0x30)) if inst else IDENT
-            out.append((folder, mat, self.visible.get(inst, 1)))
+            out.append((folder, mat, self.shown(md, inst)))
         return out
+
+    def shown(self, md, inst):
+        """(1.16) whether the game draws the model: its instance's flag and (fixes) bits 0x000C0000 and in the scene"""
+        v = self.visible.get(inst, 1) if inst else 1
+        if v and self.fixes:
+            fl = self.m.w(md + M_FLAGS)
+            v = 1 if ((fl & SHOWN_BITS) == SHOWN_BITS and fl & IN_SCENE) else 0
+        return 1 if v else 0
 
 
 # ---------------------------------------------------------------------- the executable's tables
@@ -490,92 +614,275 @@ def ctor_of_at(m, tgt):
 
 
 # ---------------------------------------------------------------------- the preview track
+# (1.16) per stage: the stage object's words that hold its form / room / area / event (read each frame, kept as changes)
+STATE_FIELDS = {
+    'XEmblem': (('form', 0x11D8, 'w'),),
+    'Kalos': (('room', 0x196C, 'w'), ('legendary', 0x1AD5, 'b'), ('room_state', 0x1978, 'w')),
+    'MarioU': (('area', 0x1148, 'w'), ('event', 0x114C, 'w')),
+    'XStadium': (('state', 0x1CD0, 'w'),),
+}
+
+
+class _Series:
+    """values that change now and then: frames (sorted, int32) and the value from each on"""
+
+    def __init__(self, frames=(), values=()):
+        import numpy as np
+        self.f = np.asarray(frames, np.int64)
+        self.v = list(values)
+
+    def at(self, frame):
+        import numpy as np
+        if not len(self.f):
+            return None
+        i = int(np.searchsorted(self.f, frame, side='right')) - 1
+        return self.v[i] if i >= 0 else None
+
+    def spans(self, test, end):
+        """[(f0, f1)] where test(value) holds (f1 exclusive)"""
+        out = []
+        for i, f in enumerate(self.f):
+            if test(self.v[i]):
+                f1 = int(self.f[i + 1]) if i + 1 < len(self.f) else int(end)
+                if out and out[-1][1] == int(f):
+                    out[-1] = (out[-1][0], f1)
+                else:
+                    out.append((int(f), f1))
+        return out
+
+
+class _Dense:
+    """(1.14's) tr.mats[f, i, c] / tr.shown[f, i] read from the changes (only the frames asked made)"""
+
+    def __init__(self, tr, what):
+        self.tr, self.what = tr, what
+
+    def __len__(self):
+        return self.tr.frames
+
+    def __getitem__(self, ix):
+        import numpy as np
+        if not isinstance(ix, tuple):
+            ix = (ix,)
+        fr = ix[0]
+        rest = ix[1:]
+        frames = np.arange(self.tr.frames)[fr]
+        scalar_f = np.ndim(frames) == 0
+        frames = np.atleast_1d(frames)
+        keys = np.arange(len(self.tr.keys))
+        kx = rest[0] if rest else slice(None)
+        ks = np.atleast_1d(keys[kx])
+        if self.what == 'mats':
+            out = np.zeros((len(frames), len(ks), 12), np.float32)
+            for j, k in enumerate(ks):
+                out[:, j] = self.tr._mat_series(int(k), frames)
+        else:
+            out = np.zeros((len(frames), len(ks)), np.uint8)
+            for j, k in enumerate(ks):
+                out[:, j] = self.tr._shown_series(int(k), frames)
+        if np.ndim(keys[kx]) == 0:
+            out = out[:, 0]
+        if scalar_f:
+            out = out[0]
+        if self.what == 'mats' and len(rest) > 1:
+            out = out[..., rest[1]]
+        return out
+
+
 class Track:
     """what a stage's code did to its models and grounds, a frame at a time
 
     keys: [(folder, copy)] the models it moved, hid or made (copy 0: the folder's own model, 1..: the copies its code
-    made, in the models list's order); mats: float32 [frames, keys, 12] (3 x 4, row major: the world matrix the game
-    draws the model with); shown: uint8 [frames, keys]; grounds: [float32 [frames, points, 2]] the collision its code
-    made (nan: off); status 'ok' or the reason it stopped (frames: the ones made before)"""
+    made, in the models list's order); per key its matrices (3 x 4, row major: the world matrix the game draws it with)
+    and whether it is shown, as changes (mf / mv, sf / sv: the frame of each change and the value from then on);
+    `mats` / `shown` read them as 1.14's arrays [frames, keys(, 12)]; grounds: per ground made by the code, its points
+    as changes (None: off); (1.16) lvd: the live lvd record ('record': camera range and blast zone, 'mask': the
+    collisions on, 'area': the area index) and fields (STATE_FIELDS) as changes; status 'ok' or the reason it stopped
+    (frames: the ones made before)"""
 
-    def __init__(self, keys=(), mats=None, shown=None, grounds=(), status='ok', frames=0, seconds=0.0, stage='',
-                 errors=()):
+    def __init__(self, keys=(), changes=None, grounds=(), status='ok', frames=0, seconds=0.0, stage='', errors=(),
+                 lvd=None, fields=None, seed=SEED0, pokes=()):
         import numpy as np
         self.keys = [tuple(k) for k in keys]
-        self.mats = mats if mats is not None else np.zeros((0, len(self.keys), 12), np.float32)
-        self.shown = shown if shown is not None else np.zeros((0, len(self.keys)), np.uint8)
-        self.grounds = list(grounds)
+        ch = changes or {}
+        n = len(self.keys)
+        self.mf = ch.get('mf') or [np.zeros(1, np.int64) for _ in range(n)]
+        self.mv = ch.get('mv') or [np.asarray([IDENT], np.float32) for _ in range(n)]
+        self.sf = ch.get('sf') or [np.zeros(1, np.int64) for _ in range(n)]
+        self.sv = ch.get('sv') or [np.ones(1, np.uint8) for _ in range(n)]
+        self.grounds = list(grounds)          # [(frames, [points array or None])]
         self.status = status
         self.frames = int(frames)
         self.seconds = float(seconds)
         self.stage = stage
         self.errors = list(errors)
+        self.lvd = {k: _Series(*v) if not isinstance(v, _Series) else v for k, v in (lvd or {}).items()}
+        self.fields = {k: _Series(*v) if not isinstance(v, _Series) else v for k, v in (fields or {}).items()}
+        self.seed = seed
+        self.pokes = [tuple(p) for p in pokes]
+        self.skip = []                        # (1.16) spans the playback leaves out (forms switched off in the view)
         self._degenerate()
 
-    def _degenerate(self):
-        """a frame whose matrix is degenerate (its 3 x 3 part flat: a scale of 0, or nothing written where the code
-        copies a joint's matrix the stand-in engine doesn't make) is drawn hidden; `lost`: the keys that are so on every
-        frame (placed from something the stand-in doesn't make: left to 1.13's rule, hidden as code-placed)"""
-        import numpy as np
-        n = min(self.frames, len(self.mats))
-        self.lost = set()
-        if not n or not self.keys:
-            return
-        m = np.asarray(self.mats[:n], dtype=np.float64).reshape(n, len(self.keys), 3, 4)[:, :, :, :3]
-        det = np.abs(np.linalg.det(m))
-        bad = ~(det > 1e-9) | ~np.isfinite(det)
-        if bad.any():
-            sh = np.array(self.shown[:n], copy=True)
-            sh[bad] = 0
-            self.shown = np.concatenate([sh, self.shown[n:]]) if len(self.shown) > n else sh
-        self.lost = {self.keys[i] for i in range(len(self.keys)) if bad[:, i].all()}
+    # ------------------------------------------------------------------ 1.14's arrays
+    @property
+    def mats(self):
+        return _Dense(self, 'mats')
 
+    @property
+    def shown(self):
+        return _Dense(self, 'shown')
+
+    def _idx(self, arr, frames):
+        import numpy as np
+        return np.clip(np.searchsorted(arr, frames, side='right') - 1, 0, len(arr) - 1)
+
+    def _mat_series(self, k, frames):
+        return self.mv[k][self._idx(self.mf[k], frames)]
+
+    def _shown_series(self, k, frames):
+        import numpy as np
+        i = self._idx(self.sf[k], frames)
+        v = np.array(self.sv[k][i], copy=True)
+        bad = self.bad[k][self._idx(self.mf[k], frames)]
+        v[bad] = 0
+        first = np.asarray(frames) < self.sf[k][0]
+        v[first] = 0
+        return v
+
+    def _degenerate(self):
+        """a matrix whose 3 x 3 part is flat (a scale of 0, or nothing written where the code copies a joint's matrix
+        the stand-in engine doesn't make) is drawn hidden; `lost`: the keys that are so on every frame"""
+        import numpy as np
+        self.bad = []
+        self.lost = set()
+        for k, mv in enumerate(self.mv):
+            m = np.asarray(mv, np.float64).reshape(-1, 3, 4)[:, :, :3]
+            # (1.16) flat on two axes or more (a scale of 0, nothing written): hidden; flat on one only is a model the
+            # code flattens on purpose (Wii Fit Studio's trainers on their screen, z 0: drawn)
+            nrm = np.linalg.norm(m, axis=1) if len(m) else np.zeros((0, 3))
+            bad = ((nrm < 1e-6).sum(axis=1) >= 2) | ~np.isfinite(m).all(axis=(1, 2))
+            self.bad.append(bad)
+            if len(bad) and bad.all() and self.frames:
+                self.lost.add(self.keys[k])
+
+    # ------------------------------------------------------------------ (1.16) the playback's frame
+    @property
+    def length(self):
+        """the frames the playback plays (the recorded ones less the spans left out)"""
+        return max(1, self.frames - sum(b - a for a, b in self.skip)) if self.frames else 0
+
+    def real(self, frame):
+        """the recorded frame a played frame shows (looped; the spans left out skipped)"""
+        if not self.frames:
+            return 0
+        f = int(frame) % max(1, self.length)
+        for a, b in self.skip:
+            if f >= a:
+                f += b - a
+            else:
+                break
+        return min(f, self.frames - 1)
+
+    def played(self, real):
+        """the played frame of a recorded frame (inside a span left out: the span's end)"""
+        f = int(real)
+        out = f
+        for a, b in self.skip:
+            if f >= b:
+                out -= b - a
+            elif f >= a:
+                out -= f - a
+        return max(0, out)
+
+    def set_skip(self, spans):
+        """the spans left out of the playback, merged and sorted"""
+        out = []
+        for a, b in sorted((max(0, int(a)), min(self.frames, int(b))) for a, b in spans):
+            if b <= a:
+                continue
+            if out and a <= out[-1][1]:
+                out[-1] = (out[-1][0], max(out[-1][1], b))
+            else:
+                out.append((a, b))
+        if out and sum(b - a for a, b in out) >= self.frames:
+            out = []                      # (never everything)
+        self.skip = out
+
+    # ------------------------------------------------------------------ what the editor reads
     def parts(self):
         """{folder: [copy indices]} (a folder whose every model the track lost is left out)"""
         out = {}
         for f, c in self.keys:
             out.setdefault(f, []).append(c)
-        lost = getattr(self, 'lost', set())
-        return {f: cs for f, cs in out.items() if not all((f, c) in lost for c in cs)}
+        return {f: cs for f, cs in out.items() if not all((f, c) in self.lost for c in cs)}
 
-    def at(self, folder, frame):
-        """[4 x 4 matrix or None (hidden)] of the folder's models at the frame (looped over the track)"""
+    def key_shown(self, k, real):
+        return int(self._shown_series(k, [real])[0])
+
+    def at(self, folder, frame, played=True):
+        """[4 x 4 matrix or None (hidden)] of the folder's models at the (played) frame"""
         import numpy as np
         if not self.frames:
             return None
-        f = int(frame) % self.frames
+        f = self.real(frame) if played else int(frame) % self.frames
         out = []
         for i, (fo, _c) in enumerate(self.keys):
             if fo != folder:
                 continue
-            if not self.shown[f, i]:
+            if not self.key_shown(i, f):
                 out.append(None)
                 continue
             m = np.eye(4)
-            m[:3, :4] = np.asarray(self.mats[f, i], dtype=np.float64).reshape(3, 4)
+            m[:3, :4] = np.asarray(self._mat_series(i, [f])[0], dtype=np.float64).reshape(3, 4)
             out.append(m)
         return out
 
-    def ground_at(self, frame):
+    def ground_at(self, frame, played=True):
         """[[(x, y)...]] of the code's grounds at the frame ([] when off)"""
         import numpy as np
         if not self.frames:
             return []
-        f = int(frame) % self.frames
+        f = self.real(frame) if played else int(frame) % self.frames
         out = []
-        for g in self.grounds:
-            p = g[f]
-            out.append([] if not np.isfinite(p).all() else [(float(x), float(y)) for x, y in p])
+        for gf, gv in self.grounds:
+            i = int(np.searchsorted(gf, f, side='right')) - 1
+            p = gv[i] if i >= 0 else None
+            out.append([] if p is None else [(float(x), float(y)) for x, y in p])
         return out
+
+    def lvd_at(self, frame, played=True):
+        """(1.16) {'record', 'mask', 'area'} live at the frame (None: not switched by the code)"""
+        f = self.real(frame) if played else int(frame)
+        return {k: s.at(f) for k, s in self.lvd.items()}
+
+    def field_at(self, name, frame, played=True):
+        s = self.fields.get(name)
+        return None if s is None else s.at(self.real(frame) if played else int(frame))
+
+    def shown_spans(self, folder):
+        """(1.16) [(f0, f1)] (recorded frames) where a model of the folder is shown"""
+        import numpy as np
+        out = []
+        for i, (fo, _c) in enumerate(self.keys):
+            if fo != folder or not self.frames:
+                continue
+            fr = np.unique(np.concatenate([self.sf[i], self.mf[i], [0]]))
+            fr = fr[fr < self.frames]
+            vals = self._shown_series(i, fr)
+            for j, f in enumerate(fr):
+                if vals[j]:
+                    f1 = int(fr[j + 1]) if j + 1 < len(fr) else self.frames
+                    out.append((int(f), f1))
+        return merge_spans(out)
 
     def moved(self, folder):
         """whether a model of the folder leaves its rest place or is hidden at some frame"""
         import numpy as np
         for i, (fo, _c) in enumerate(self.keys):
             if fo == folder and self.frames:
-                if not self.shown[:self.frames, i].all():
+                if not self._shown_series(i, np.arange(self.frames)).all():
                     return True
-                d = self.mats[:self.frames, i] - np.asarray(IDENT, np.float32)
+                d = self.mv[i] - np.asarray(IDENT, np.float32)
                 if np.abs(d).max() > 1e-4:
                     return True
         return False
@@ -584,10 +891,28 @@ class Track:
     def save(self, path):
         import numpy as np
         meta = dict(keys=self.keys, status=self.status, frames=self.frames, seconds=self.seconds, stage=self.stage,
-                    errors=self.errors, version=VERSION, seed=list(SEED), grounds=len(self.grounds))
-        arrs = {'mats': self.mats, 'shown': self.shown, 'meta': np.frombuffer(json.dumps(meta).encode(), np.uint8)}
-        for i, g in enumerate(self.grounds):
-            arrs['g%d' % i] = g
+                    errors=self.errors, version=VERSION, seed=self.seed, grounds=len(self.grounds),
+                    pokes=self.pokes, lvd=sorted(self.lvd), fields=sorted(self.fields))
+        arrs = {'meta': np.frombuffer(json.dumps(meta).encode(), np.uint8)}
+
+        def cat(name, lst, dt):
+            arrs[name + '_n'] = np.asarray([len(x) for x in lst], np.int64)
+            arrs[name] = np.concatenate([np.asarray(x, dt) for x in lst]) if lst else np.zeros(0, dt)
+        cat('mf', self.mf, np.int64)
+        cat('sf', self.sf, np.int64)
+        cat('sv', self.sv, np.uint8)
+        arrs['mv_n'] = np.asarray([len(x) for x in self.mv], np.int64)
+        arrs['mv'] = np.concatenate([np.asarray(x, np.float32).reshape(-1, 12) for x in self.mv]) if self.mv else \
+            np.zeros((0, 12), np.float32)
+        for i, (gf, gv) in enumerate(self.grounds):
+            arrs['g%d_f' % i] = np.asarray(gf, np.int64)
+            arrs['g%d_n' % i] = np.asarray([-1 if p is None else len(p) for p in gv], np.int64)
+            pts = [np.asarray(p, np.float32).reshape(-1, 2) for p in gv if p is not None]
+            arrs['g%d_p' % i] = np.concatenate(pts) if pts else np.zeros((0, 2), np.float32)
+        for k, s in self.lvd.items():
+            arrs['lvd_%s_f' % k], arrs['lvd_%s_v' % k] = s.f, np.asarray(s.v, np.int64)
+        for k, s in self.fields.items():
+            arrs['fld_%s_f' % k], arrs['fld_%s_v' % k] = s.f, np.asarray(s.v, np.float64)
         tmp = '%s.%d.tmp' % (path, os.getpid())
         with open(tmp, 'wb') as fh:
             np.savez_compressed(fh, **arrs)
@@ -600,33 +925,203 @@ class Track:
         meta = json.loads(bytes(z['meta']).decode())
         if meta.get('version') != VERSION:
             raise ValueError('an older track')
-        return cls(meta['keys'], z['mats'], z['shown'], [z['g%d' % i] for i in range(meta.get('grounds', 0))],
-                   meta['status'], meta['frames'], meta['seconds'], meta.get('stage', ''), meta.get('errors', []))
+
+        def split(name, shape=None):
+            n = z[name + '_n']
+            a = z[name]
+            out, o = [], 0
+            for k in n:
+                out.append(a[o:o + int(k)])
+                o += int(k)
+            return out
+        ch = {'mf': split('mf'), 'sf': split('sf'), 'sv': split('sv'), 'mv': split('mv')}
+        grounds = []
+        for i in range(meta.get('grounds', 0)):
+            gf, gn, gp = z['g%d_f' % i], z['g%d_n' % i], z['g%d_p' % i]
+            gv, o = [], 0
+            for k in gn:
+                if k < 0:
+                    gv.append(None)
+                else:
+                    gv.append(gp[o:o + int(k)])
+                    o += int(k)
+            grounds.append((gf, gv))
+        lvd = {k: (z['lvd_%s_f' % k], [int(v) for v in z['lvd_%s_v' % k]]) for k in meta.get('lvd', [])}
+        fields = {k: (z['fld_%s_f' % k], [v.item() for v in z['fld_%s_v' % k]]) for k in meta.get('fields', [])}
+        return cls(meta['keys'], ch, grounds, meta['status'], meta['frames'], meta['seconds'], meta.get('stage', ''),
+                   meta.get('errors', []), lvd, fields, meta.get('seed', SEED0), meta.get('pokes', []))
 
 
-def record(doc, rpx_path=None, frames=FRAMES, budget=BUDGET, progress=None, machine=None):
-    """the stage's code run for `frames` frames: its Track (status says where it stopped). progress(done, total) is
-    called every 60 frames; returning False stops (the track keeps what was made)"""
-    import numpy as np
+def merge_spans(spans):
+    out = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def frames_for(doc):
+    """(1.16) the frames recorded for the stage (its cycle: FRAMES_OF, else FRAMES)"""
+    return FRAMES_OF.get(getattr(doc, 'name', ''), FRAMES)
+
+
+class _Recorder:
+    """(1.16) the changes of every model, ground, lvd record and state field, frame by frame"""
+
+    def __init__(self, sim):
+        import numpy as np
+        self.sim, self.m = sim, sim.m
+        self.np = np
+        self.keys, self.index = [], {}
+        self.mf, self.mv, self.sf, self.sv = [], [], [], []
+        self.last_m, self.last_s = [], []
+        self.gr = {}                      # ground handle -> [frames, values, last signature]
+        self.lvd = {}
+        self.fields = {}
+        self.field_defs = STATE_FIELDS.get(sim.doc.name, ()) if sim.fixes else ()
+
+    def frame(self, f):
+        m = self.m
+        seen = {}
+        for folder, md, inst in self.sim.instances():
+            k = (folder, seen.get(folder, 0))
+            seen[folder] = k[1] + 1
+            i = self.index.get(k)
+            raw = m.read(inst + I_MATRIX, 0x30) if inst else None
+            sh = self.sim.shown(md, inst)
+            if i is None:
+                i = self.index[k] = len(self.keys)
+                self.keys.append(k)
+                self.mf.append([f])
+                self.mv.append([struct.unpack('>12f', raw) if raw else IDENT])
+                self.sf.append([f])
+                self.sv.append([sh])
+                self.last_m.append(raw)
+                self.last_s.append(sh)
+                continue
+            if raw != self.last_m[i]:
+                self.mf[i].append(f)
+                self.mv[i].append(struct.unpack('>12f', raw) if raw else IDENT)
+                self.last_m[i] = raw
+            if sh != self.last_s[i]:
+                self.sf[i].append(f)
+                self.sv[i].append(sh)
+                self.last_s[i] = sh
+        self._grounds(f)
+        if self.sim.fixes:
+            for k, v in self.sim.lvd_state.items():
+                s = self.lvd.setdefault(k, [[], []])
+                if not s[1] or s[1][-1] != v:
+                    s[0].append(f)
+                    s[1].append(v)
+            st = self.sim.stage
+            for name, off, kind in self.field_defs:
+                v = m.b(st + off) if kind == 'b' else m.w(st + off) if kind == 'w' else m.fl(st + off)
+                s = self.fields.setdefault(name, [[], []])
+                if not s[1] or s[1][-1] != v:
+                    s[0].append(f)
+                    s[1].append(v)
+
+    def _grounds(self, f):
+        """each ground's points, read again when its signature (its first point, its count) changed, and every 30
+        frames"""
+        m = self.m
+        for h in self.sim.grounds:
+            e = self.gr.get(h)
+            try:
+                g = m.w(h)
+                sig = (m.w(g + 0x34), m.w(g + 0x3C)) if g else (0, 0)
+                if sig[1]:
+                    sig = sig + (m.w(sig[1] + 8), m.w(sig[1] + 0xC))
+            except Exception:       # noqa: BLE001
+                g, sig = 0, (0, 0)
+            if e is not None and e[2] == sig and f % 30:
+                continue
+            pts = None
+            if g:
+                pts = []
+                v, n = m.w(g + 0x3C), m.w(g + 0x34)
+                for _ in range(min(n, 4096)):
+                    if not v:
+                        break
+                    pts.append((m.fl(v + 8), m.fl(v + 0xC)))
+                    v = m.w(v + 4)
+                pts = pts or None
+            if e is None:
+                self.gr[h] = [[f], [pts], sig]
+                continue
+            e[2] = sig
+            last = e[1][-1]
+            if (last is None) != (pts is None) or (pts is not None and pts != last):
+                e[0].append(f)
+                e[1].append(pts)
+
+    def track(self, n, status, seconds, doc, pokes):
+        np = self.np
+        ident = np.asarray(IDENT, np.float32)
+        keep = []
+        for i, k in enumerate(self.keys):
+            mv = np.asarray(self.mv[i], np.float32)
+            moved = np.abs(mv - ident).max() > 1e-4 if len(mv) else False
+            hid = (not all(self.sv[i])) or self.sf[i][0] > 0
+            if (moved or hid or k[1] > 0) and np.isfinite(mv).all():
+                keep.append(i)
+        ch = {'mf': [np.asarray(self.mf[i], np.int64) for i in keep],
+              'mv': [np.asarray(self.mv[i], np.float32).reshape(-1, 12) for i in keep],
+              'sf': [np.asarray(self.sf[i], np.int64) for i in keep],
+              'sv': [np.asarray(self.sv[i], np.uint8) for i in keep]}
+        grounds = []
+        for h in self.sim.grounds:
+            e = self.gr.get(h)
+            if e is None or all(p is None for p in e[1]):
+                continue
+            gf = [0] + list(e[0]) if e[0][0] > 0 else list(e[0])
+            gv = [None] + list(e[1]) if e[0][0] > 0 else list(e[1])
+            grounds.append((np.asarray(gf, np.int64), [None if p is None else np.asarray(p, np.float32) for p in gv]))
+        lvd = {k: (np.asarray(v[0], np.int64), v[1]) for k, v in self.lvd.items()}
+        fields = {k: (np.asarray(v[0], np.int64), v[1]) for k, v in self.fields.items()}
+        return Track([self.keys[i] for i in keep], ch, grounds, status, n, seconds, doc.name, (), lvd, fields,
+                     self.sim.seed, pokes)
+
+
+def record(doc, rpx_path=None, frames=None, budget=BUDGET, progress=None, machine=None, pokes=(), seed=SEED0,
+           go=GO_FRAME, words=None):
+    """the stage's code run for `frames` frames (None: frames_for): its Track (status says where it stopped).
+    progress(done, total) is called every 60 frames; returning False stops (the track keeps what was made). (1.16)
+    pokes [(frame, offset, word)]: a word written into the stage object before that frame's update (a state forced);
+    words {address: word}: the executable's words changed before the stage is made (a patch tried)"""
     t0 = time.time()
+    frames = int(frames or frames_for(doc))
     m = machine or PE.Machine(rpx_path)
+    for a, v in (words or {}).items():
+        m.setw(a, v)
     try:
-        sim = Sim(m, doc)
+        sim = Sim(m, doc, fixes=True, seed=seed)
     except PE.EmuError as e:
         return Track(status=str(e), stage=doc.name)
     if sim.ctor is None:
         return Track(status='the stage\'s kind has no class of its own (the game\'s generic stage draws it as its files '
                             'say)', stage=doc.name)
     status = 'ok'
-    snaps, grounds = [], []
+    rec = _Recorder(sim)
+    by = {}
+    for f, off, v in pokes:
+        by.setdefault(int(f), []).append((int(off), int(v) & 0xFFFFFFFF))
+    n = 0
     try:
         sim.start()
-        snaps.append(sim.snapshot())
-        grounds.append(sim.ground_lines())
+        rec.frame(0)
+        n = 1
         for f in range(1, frames):
+            for off, v in by.get(f, ()):
+                m.setw(sim.stage + off, v)
+            if f == go:
+                sim.go()
             sim.frame()
-            snaps.append(sim.snapshot())
-            grounds.append(sim.ground_lines())
+            rec.frame(f)
+            n = f + 1
             if f % 60 == 0:
                 if progress is not None and progress(f, frames) is False:
                     status = 'stopped at frame %d' % f
@@ -635,58 +1130,21 @@ def record(doc, rpx_path=None, frames=FRAMES, budget=BUDGET, progress=None, mach
                     status = 'stopped at frame %d (the time allowed)' % f
                     break
     except Exception as e:          # noqa: BLE001
-        status = 'the emulation stopped at frame %d: %s' % (len(snaps), e)
-    n = len(snaps)
-    # the models by (folder, copy): the copy is its place among the folder's models in the models list
-    keys = []
-    for snap in snaps:
-        seen = {}
-        for folder, _mat, _v in snap:
-            k = (folder, seen.get(folder, 0))
-            seen[folder] = k[1] + 1
-            if k not in keys:
-                keys.append(k)
-    index = {k: i for i, k in enumerate(keys)}
-    mats = np.tile(np.asarray(IDENT, np.float32), (n, len(keys), 1))
-    shown = np.zeros((n, len(keys)), np.uint8)
-    for f, snap in enumerate(snaps):
-        seen = {}
-        for folder, mat, v in snap:
-            k = (folder, seen.get(folder, 0))
-            seen[folder] = k[1] + 1
-            i = index[k]
-            mats[f, i] = mat
-            shown[f, i] = 1 if v else 0
-    keep = []
-    ident = np.asarray(IDENT, np.float32)
-    for i, k in enumerate(keys):
-        moved = (np.abs(mats[:, i] - ident).max() > 1e-4) if n else False
-        hid = (not shown[:, i].all()) if n else False
-        if moved or hid or k[1] > 0:
-            if np.isfinite(mats[:, i]).all():
-                keep.append(i)
-    gl = []
-    if grounds:
-        k = max(len(g) for g in grounds)
-        for gi in range(k):
-            npt = max((len(g[gi]) for g in grounds if gi < len(g)), default=0)
-            if not npt:
-                continue
-            arr = np.full((n, npt, 2), np.nan, np.float32)
-            for f, g in enumerate(grounds):
-                if gi < len(g) and len(g[gi]) == npt:
-                    arr[f] = g[gi]
-            gl.append(arr)
-    tr = Track([keys[i] for i in keep], mats[:, keep], shown[:, keep], gl, status, n, time.time() - t0, doc.name)
+        status = 'the emulation stopped at frame %d: %s' % (n, e)
+    tr = rec.track(n, status, time.time() - t0, doc, [tuple(p) for p in pokes])
     tr.errors = sorted(sim.missing)[:20]
     return tr
 
 
 # ---------------------------------------------------------------------- the cache
-def files_key(doc, rpx_path, frames=FRAMES):
-    """the cache key: the fake engine's version, the frames, the executable's and the stage files' hashes"""
+def files_key(doc, rpx_path, frames=None, pokes=(), seed=SEED0, words=None):
+    """the cache key: the fake engine's version, the frames, the seed, the forced state, the executable's and the stage
+    files' hashes"""
     h = hashlib.sha1()
-    h.update(('v%d seed %r frames %d' % (VERSION, SEED, frames)).encode())
+    h.update(('v%d seed %r frames %d' % (VERSION, SEED, int(frames or frames_for(doc)))).encode())
+    if seed != SEED0 or pokes or words:
+        h.update(('seed0 %d pokes %r words %r' % (seed, sorted(tuple(p) for p in pokes),
+                                                  sorted((words or {}).items()))).encode())
     if doc.name == 'StageEdit':              # (1.15) its lvd under common/param, its module's tables
         h.update(b'stage builder 1')
     with open(rpx_path, 'rb') as fh:
@@ -696,6 +1154,8 @@ def files_key(doc, rpx_path, frames=FRAMES):
     for n in sorted(doc.parts):
         for f, b in sorted(doc.parts[n].files.items()):
             h.update(('model/%s/%s' % (n, f)).encode() + b'\0' + hashlib.sha1(b).digest())
+        for f, b in sorted(doc.parts[n].anims.items()):          # (1.16) the motion stand-in reads the counts
+            h.update(('animation/%s/%s' % (n, f)).encode() + b'\0' + hashlib.sha1(b).digest())
     return h.hexdigest()[:20]
 
 
@@ -707,15 +1167,15 @@ def cache_dir():
     return d
 
 
-def cache_path(doc, rpx_path, folder=None, frames=FRAMES):
+def cache_path(doc, rpx_path, folder=None, frames=None, pokes=(), seed=SEED0, words=None):
     return os.path.join(folder or cache_dir(), '%s_%s_%s.npz' % (getattr(doc, 'form', 'melee'), doc.name,
-                                                                files_key(doc, rpx_path, frames)))
+                                                                files_key(doc, rpx_path, frames, pokes, seed, words)))
 
 
-def cached(doc, rpx_path, folder=None, frames=FRAMES):
+def cached(doc, rpx_path, folder=None, frames=None, pokes=(), seed=SEED0, words=None):
     """the stage's track from the cache, or None"""
     try:
-        p = cache_path(doc, rpx_path, folder, frames)
+        p = cache_path(doc, rpx_path, folder, frames, pokes, seed, words)
         if os.path.exists(p):
             return Track.load(p)
     except Exception:               # noqa: BLE001
@@ -723,16 +1183,16 @@ def cached(doc, rpx_path, folder=None, frames=FRAMES):
     return None
 
 
-def make(doc, rpx_path, folder=None, progress=None, frames=FRAMES):
+def make(doc, rpx_path, folder=None, progress=None, frames=None, pokes=(), seed=SEED0, words=None):
     """the stage's track: from the cache, or recorded and cached"""
-    tr = cached(doc, rpx_path, folder, frames)
+    tr = cached(doc, rpx_path, folder, frames, pokes, seed, words)
     if tr is not None:
         return tr
-    tr = record(doc, rpx_path, frames=frames, progress=progress)
+    tr = record(doc, rpx_path, frames=frames, progress=progress, pokes=pokes, seed=seed, words=words)
     if tr.status.startswith('stopped at frame') and 'time allowed' not in tr.status:
         return tr                    # cancelled: not kept
     try:
-        tr.save(cache_path(doc, rpx_path, folder, frames))
+        tr.save(cache_path(doc, rpx_path, folder, frames, pokes, seed, words))
     except Exception:               # noqa: BLE001
         pass
     return tr

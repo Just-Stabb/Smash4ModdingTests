@@ -580,6 +580,8 @@ class Session:
         dst = os.path.join(self.pkg_code, 'cross_f.rpx')
         from . import stage_enemies as SE           # (2.11) the stage files' enemy spawns into the registry's stages
         SE.attach(reg, self.pkg_data, self.log)
+        from . import stage_forms as SF            # (2.12) the stage files' form schedules
+        SF.attach(reg, self.pkg_data, self.log)
         ps = None
         if set(outs) & {'aroma', 'cemu'} or ('rpx' in outs and X.vanilla_view(self.exe, self.force)[1] == X.DEFAULT_BASE):
             # (2.4) once for every output: the patched rpx's relocation entries come from its classification too

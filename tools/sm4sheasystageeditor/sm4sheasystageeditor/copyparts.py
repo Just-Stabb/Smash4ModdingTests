@@ -128,9 +128,7 @@ def place_copied(doc, src, rep, at):
     m[0, 3], m[1, 3] = float(at[0]) - (lo[0] + hi[0]) / 2, float(at[1]) - (lo[1] + hi[1]) / 2
     rep['offset'] = (float(m[0, 3]), float(m[1, 3]))
     for n in moved:
-        p = doc.parts[n]
-        if p.files.get('model.nud'):
-            p.files['model.nud'] = FM.nud_transform(p.files['model.nud'], m)
+        move_model(doc.parts[n], m)
     for c in cols:
         SC.transform_collision(c, m)
     return moved, kept
@@ -143,4 +141,65 @@ def move_part(doc, name, dx, dy):
     if p.files.get('model.nud') and (dx or dy):
         m = np.eye(4)
         m[0, 3], m[1, 3] = float(dx), float(dy)
+        move_model(p, m)
+
+
+def move_model(p, m):
+    """(1.16) a part's model moved by the translation m (4x4). 1.11 - 1.15 moved only its vertices: right for a still
+    model, but a model on a skeleton (a Kalos Pokemon, any rigged and animated part) is drawn as each vertex x (its bones'
+    posed worlds x their rest's inverse): with the vertices moved and the bones not, every bone's turn swung the moved
+    vertices about the old joints (the user's report: copied Pokemon stretched, a spike from the floor). Now: the
+    meshes on no single bone (skinned, or loose) moved; the skeleton's root bones' rest moved; and in every .omo of the
+    part the root bones' position track moved by as much (the .omo's position is the bone's whole local position, so a
+    rest moved alone would be undone by the animation); meshes bound to one bone (rigid, in that bone's space) follow
+    their bone"""
+    import numpy as np
+    d = np.asarray(m, np.float64)[:3, 3]
+    if not p.files.get('model.nud'):
+        return
+    bones = p.bones() if p.files.get('model.vbn') else []
+    if not bones:
         p.files['model.nud'] = FM.nud_transform(p.files['model.nud'], m)
+        return
+    dd, _ = FM.unpack(p.files['model.nud'])
+    loose = {i for i, (_o, _n, bind, bone, _p) in enumerate(FM.nud_layout(dd)) if bind not in (4, 8) or bone < 0}
+    if loose:
+        p.files['model.nud'] = FM.nud_transform(p.files['model.nud'], m, meshes=loose)
+    roots = [b for b in bones if b.parent < 0]
+    for b in roots:
+        b.pos = [float(b.pos[k]) + float(d[k]) for k in range(3)]
+    p.files['model.vbn'] = FM.vbn_write(bones)
+    hashes = {b.hash & 0xFFFFFFFF for b in roots}
+    for n in list(p.anims):
+        if n.lower().endswith('.omo'):
+            try:
+                p.anims[n] = omo_shift(p.anims[n], hashes, d)
+            except Exception:       # noqa: BLE001
+                pass
+
+
+def omo_shift(data, hashes, d):
+    """(1.16) the .omo with the position tracks of the nodes `hashes` moved by d (an interpolated track: its minimum;
+    a constant: its value; full floats: every frame's); a node with no position track takes its bone's rest"""
+    import struct
+    import omo as O
+    om = O.Omo(data)
+    for node in om.nodes:
+        f, h, c, keys = node
+        if (h & 0xFFFFFFFF) not in hashes or not f & O.POS:
+            continue
+        sz = O._sizes(f)
+        kind, t, cs, ks = sz[0]
+        if kind != 'pos':
+            continue
+        if t in (8, 32):                       # interpolated (min + range) / constant: the first three floats
+            v = list(struct.unpack('>3f', c[:12]))
+            v = [v[k] + float(d[k]) for k in range(3)]
+            node[2] = struct.pack('>3f', *v) + c[12:]
+        elif t == 4:                           # full floats every frame
+            new = []
+            for kb in keys:
+                v = list(struct.unpack('>3f', kb[:12]))
+                new.append(struct.pack('>3f', *[v[k] + float(d[k]) for k in range(3)]) + kb[12:])
+            node[3] = new
+    return om.encode()

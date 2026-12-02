@@ -17,10 +17,11 @@ from . import keyframes as KF
 
 
 class Element:
-    def __init__(self, label, length, source, kind, markers=(), note=''):
+    def __init__(self, label, length, source, kind, markers=(), note='', spans=()):
         self.label, self.length, self.source, self.kind = label, int(length), source, kind
         self.markers = list(markers)       # frames to mark (texture swaps, sounds, visibility changes)
         self.note = note
+        self.spans = list(spans)           # (1.16) [(f0, f1, title)] of a stage's forms / events (kind 'spans')
 
     @property
     def by_game(self):
@@ -101,9 +102,10 @@ def elements(doc, lights=None, models=None):
         n = sum(1 for p in doc.parts.values() if (getattr(p, 'stage_pose', None) or {}).get('track'))
         if n or tr.grounds:
             out.append(Element('Stage code (emulated): %d part(s)%s' % (
-                n, ', %d collision(s)' % len(tr.grounds) if tr.grounds else ''), tr.frames, 'the stage\'s code (v288)',
+                n, ', %d collision(s)' % len(tr.grounds) if tr.grounds else ''), tr.length, 'the stage\'s code (v288)',
                 'data', note='its own code run in an emulator: fixed random seed, no fighters, no items; %s' % (
                     'loops at the end' if tr.status == 'ok' else tr.status)))
+        out += form_elements(doc, tr)
     seq = doc.files.get('sound/sequence.bin')
     if seq:
         ev, loop = sequence(seq)
@@ -126,3 +128,27 @@ def elements(doc, lights=None, models=None):
 def length(els):
     """the timeline's length: the longest element that has one (at least 60 frames)"""
     return max([e.length for e in els if e.kind == 'data'] + [60])
+
+
+def form_elements(doc, tr):
+    """(1.16) the stage's forms and its events / transitions as labelled spans on the timeline (played frames: the
+    forms switched off left out), each starting frame marked"""
+    from . import forms as FO
+    c = getattr(doc, '_forms_cache', None)
+    ents = c[1] if c is not None and c[0][0] == id(tr) else FO.entries(doc, tr)
+    out = []
+    off = set(FO.off_keys(doc))
+    for label, kinds in (('Forms (the stage\'s code)', ('form',)), ('Events (the stage\'s code)',
+                                                                   ('event', 'transition'))):
+        spans = []
+        for e in ents:
+            if e.kind not in kinds or e.key in off:
+                continue
+            for a, b in e.spans:
+                pa, pb = tr.played(a), tr.played(b)
+                if pb > pa:
+                    spans.append((pa, pb, e.title))
+        if spans:
+            out.append(Element(label, tr.length, 'stagesim / forms.py', 'spans', [a for a, _b, _t in spans],
+                               note='%d span(s)' % len(spans), spans=sorted(spans)))
+    return out

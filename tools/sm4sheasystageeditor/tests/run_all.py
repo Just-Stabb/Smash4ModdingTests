@@ -73,6 +73,10 @@ What it checks (results in WORK/results.txt):
   GR-SV, G7. (1.15) the Stage Builder's parts against the game's own builder code (StageEdit run in the emulator:
      v115_checks.py, python -I) and the window's Stage Builder (v115_gui_test.py, screenshots 67 - 76);
      $SM4SHEASYSTAGEEDITOR_VANILLA_STAGES with other/StageEdit.
+  SC-WA, G8. (1.16) transforming / travelling stages: the stages' own code in the emulator against the research's frame
+     numbers (Castle Siege's swaps, Kalos's Dragon room / Rayquaza forced, Mushroom Kingdom U, Pokemon Stadium 2), the
+     forms, the bake, Sm4shCloneTool 2.12's form schedule on the game's generic stage, copied rigged parts
+     (v116_checks.py, python -I) and the window's Forms panel (v116_gui_test.py, screenshots 77 - 83).
 """
 import copy
 import hashlib
@@ -1174,6 +1178,68 @@ def _v115_data(sw, data):
     return d2
 
 
+def v116(work, exe):
+    """(1.16) v116_checks.py under python -I (the user's stage folders and executable)"""
+    import render_checks as RC
+    van = os.environ.get('SM4SHEASYSTAGEEDITOR_VANILLA_STAGES', '')
+    if not (exe and van and os.path.isdir(os.path.join(van, 'melee', 'XEmblem'))):
+        check('SC-WA the 1.16 checks (skipped: they need the game\'s cross_f.rpx and its stage folders '
+              '($SM4SHEASYSTAGEEDITOR_VANILLA_STAGES))', True)
+        return
+    wd = os.path.join(work, 'v116')
+    if os.path.exists(wd):
+        shutil.rmtree(wd)
+    os.makedirs(wd)
+    r = subprocess.run(RC.isolated(os.path.join(HERE, 'v116_checks.py'), [wd, van, exe]),
+                       capture_output=True, text=True, timeout=5400, cwd=os.path.dirname(HERE))
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': got')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('SC-WA the 1.16 checks ran to their end under python -I (exit %d)%s' % (
+        r.returncode, '' if r.returncode == 0 else ': ' + r.stderr[-800:]), (r.returncode, len(lines) >= 30), (0, True))
+    shutil.rmtree(wd, ignore_errors=True)
+
+
+def v116_gui(work, data, shots, exe):
+    """G8. (1.16) v116_gui_test.py under xvfb (python -I): Castle Siege's forms, the Forms panel, Mushroom Kingdom U's
+    area change, Kalos's event forced, the bake; screenshots 77 - 83"""
+    import render_checks as RC
+    from sm4sheasystageeditor import project as PJ
+    van = os.environ.get('SM4SHEASYSTAGEEDITOR_VANILLA_STAGES', '')
+    if not (exe and van and os.path.isdir(os.path.join(van, 'melee', 'XEmblem'))):
+        check('G8 the window\'s 1.16 test (skipped: it needs the game\'s cross_f.rpx and its stage folders)', True)
+        return
+    sw = os.path.join(work, 'v116_gui_work')
+    if os.path.exists(sw):
+        shutil.rmtree(sw)
+    os.makedirs(sw)
+    d2 = os.path.join(sw, 'data')
+    os.makedirs(os.path.join(d2, 'stage', 'melee'))
+    for n in ('param', 'ui'):
+        if os.path.exists(os.path.join(data, n)):
+            os.symlink(os.path.abspath(os.path.join(data, n)), os.path.join(d2, n))
+    for n in ('XEmblem', 'MarioU', 'Kalos', 'BattleField_f'):
+        if os.path.isdir(os.path.join(van, 'melee', n)):
+            os.symlink(os.path.join(van, 'melee', n), os.path.join(d2, 'stage', 'melee', n))
+    project = os.path.join(sw, 'project')
+    PJ.new_project(project, d2, None)
+    cmd = RC.isolated(os.path.join(HERE, 'v116_gui_test.py'), [project, sw, exe, shots or os.path.join(sw, 'shots')])
+    if shutil.which('xvfb-run'):
+        cmd = ['xvfb-run', '-a', '-s', '-screen 0 1920x1080x24'] + cmd
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, env=dict(os.environ, HOME=sw))
+    except subprocess.TimeoutExpired as e:
+        r = subprocess.CompletedProcess(cmd, -1, (e.stdout or b'').decode('utf-8', 'replace') if isinstance(
+            e.stdout, bytes) else e.stdout or '', 'timed out')
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': ')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('G8 the window\'s 1.16 test ran to its end (exit %d)%s' % (r.returncode, '' if r.returncode == 0 else
+                                                                   ': ' + r.stderr[-800:]),
+          (r.returncode, len(lines) >= 18), (0, True))
+    shutil.rmtree(sw, ignore_errors=True)
+
+
 def v115(work, data, exe):
     """(1.15) v115_checks.py under python -I: the Stage Builder's parts against the game's own builder code (StageEdit
     run in the emulator), the editor's builder edits, what they make, a stage clone saved with them"""
@@ -1311,6 +1377,8 @@ def main():
     v114_gui(work, data, shots, exe)                     # (1.14) G6. the window's 1.14
     v115(work, data, exe)                                # (1.15) GR / BL / SE / ED / MK / SV
     v115_gui(work, data, shots)                          # (1.15) G7. the window's 1.15
+    v116(work, exe)                                      # (1.16) SC / KA / MU / TR / FO / ED / BK / GE / CP / WA
+    v116_gui(work, data, shots, exe)                     # (1.16) G8. the window's 1.16
     import render_checks as RC                           # (1.7) Q. the game view
     RC.render_checks(check, work, stages, shots)
     if shots:

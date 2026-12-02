@@ -15,5 +15,7 @@ platforms fall as Mario Maker's donut blocks do (2.8); Hyrule Castle 64's tornad
 and its parts' animations restart on their event or wait for an item (2.9); its stage clones run their stage's own rules (the
 stage logic interpreter: conditions, actions, variables and timers written as data in the stage file, validated at the
 setup, run each frame with the battle's random numbers) (2.10); its stage clones' enemy spawns (the stage file's enemy
-points) are made in game by the game's own enemy manager: the Master Fortress minions or a stage boss (2.11)."""
-VERSION = "2.11.0"
+points) are made in game by the game's own enemy manager: the Master Fortress minions or a stage boss (2.11); a stage
+clone's form schedule (its stage file's `_tag_FRS` points, Sm4shEasyStageEditor 1.16's bake) switches its lvd record
+(camera range, blast zone, collisions) with the game's own calls (2.12)."""
+VERSION = "2.12.0"

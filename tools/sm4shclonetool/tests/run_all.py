@@ -513,6 +513,57 @@ def extras_checks(work, out, pkg, data, reg, e3, standin, fx):
           'stages untouched: emulated): %d ok, 0 failed (exit %d)' % (text.count('\nok ') + text.startswith('ok '), rc),
           ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
     os.unlink(e4)
+    # ---------------------------------------------------------------- (2.12) build 5: CloneField with a form schedule
+    from sm4shclonetool import stage_forms as SFM
+    lv = LVDM.LVD()
+    lpath, keep = None, None
+    for p_ in lvds:
+        try:
+            lv.read(open(p_, 'rb').read())
+            lpath, keep = p_, open(p_, 'rb').read()
+            break
+        except Exception:               # noqa: BLE001
+            lv = LVDM.LVD()
+    if lpath is None:
+        os.makedirs(os.path.join(sdir, 'param'), exist_ok=True)
+        lpath = os.path.join(sdir, 'param', 'CloneField_00.lvd')
+    lv.points += SFM.points(600, [(0, 0), (200, 1), (400, 2)])
+    open(lpath, 'wb').write(lv.write())
+    reg5 = SFM.attach(json.loads(json.dumps(X.inspect(e3)['registry'])), os.path.join(out, 'INSTALL_TO_data'),
+                      log=lambda _s: None)
+    e5 = os.path.join(work, 'e5.rpx')
+    X.build(e3, e5, reg5, log=lambda _s: None)
+    if keep is not None:
+        open(lpath, 'wb').write(keep)
+    else:
+        os.unlink(lpath)
+    check('build 5 (2.12): CloneField\'s form schedule read from its stage file into the registry (600 frames: records '
+          '0, 1 at 200, 2 at 400)', reg5['stages'][0].get('forms'), {'cycle': 600, 'entries': [(0, 0), (200, 1),
+                                                                                             (400, 2)]})
+    lay5 = X.layout(X.find_marker(Rpx(e5))[0], reg5)
+    check('build 5: a valid RPX; the forms part after the (empty) enemies part, the kinds part after it; build 3 (no '
+          'schedule) has an empty forms part', (rpx_valid(e5), lay5['kinds'][0] == lay5['stage_forms'][1],
+                                                lay5['stage_forms'][0] == lay5['stage_enemies'][1],
+                                                X.layout(X.find_marker(Rpx(e3))[0], X.inspect(e3)['registry'])
+                                                ['stage_forms'][1] - X.layout(X.find_marker(Rpx(e3))[0],
+                                                                              X.inspect(e3)['registry'])
+                                                ['stage_forms'][0]), ('valid', True, True, 0))
+    o = os.path.join(work, 'stage_forms_test.txt')
+    rc = run([sys.executable, os.path.join(HERE, 'stage_forms_test.py'), e5], o)
+    text = open(o).read()
+    check('stage_forms_test (the clone\'s lvd record switched on its schedule by the game\'s own generic update, with '
+          'the game\'s calls, at the frame rate; reset by the game\'s constructor; Omega kind; other stages untouched: '
+          'emulated): %d ok, 0 failed (exit %d)' % (text.count('\nok ') + text.startswith('ok '), rc),
+          ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
+    try:
+        from sm4shclonetool import patchset as PSM
+        ps5 = PSM.export(e3, reg5, log=lambda _s: None, work=work)
+        check('build 5: the patch set (Aroma / Cemu) classifies the forms part and its two hooks', (
+            any(s_['addr'] == SFM.SITE_U for s_ in ps5.sites), any(s_['addr'] == SFM.SITE_C for s_ in ps5.sites)),
+            (True, True))
+    except Exception as e:          # noqa: BLE001
+        check('build 5: the patch set (Aroma / Cemu) classifies the forms part and its two hooks: %s' % e, False)
+    os.unlink(e5)
 
     o = os.path.join(work, 'stage_logic_test.txt')
     rc = run([sys.executable, os.path.join(HERE, 'stage_logic_test.py'), e3], o)

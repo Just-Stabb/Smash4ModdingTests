@@ -17,5 +17,8 @@ its code puts them; 1.14: on Sm4shCloneTool 2.11, a game stage's parts moved, sh
 (its code run in an emulator on the user's own executable: a preview track the timeline plays, cached), enemy spawns
 that the game's own enemy manager makes on the stage clones, gimmick looks: a stage's ladder, spring, water or conveyor
 model fitted to the gimmick; 1.15: the game's Stage Builder's parts (ground and lava drawn with its pens in its looks,
-moving floors, springs, cannons) made as its own code makes them, on Sm4shCloneTool 2.11's gimmicks)."""
-VERSION = "1.15.0"
+moving floors, springs, cannons) made as its own code makes them, on Sm4shCloneTool 2.11's gimmicks; 1.16: on Sm4shCloneTool
+2.12, transforming / travelling stages shown and played one form at a time (their own code run for a whole cycle: the
+Forms panel, forms switched off, a form or event forced, the live lvd record), their code baked into a stage clone with
+a form schedule the clone tool switches in game, copied rigged animated parts no longer stretched)."""
+VERSION = "1.16.0"
