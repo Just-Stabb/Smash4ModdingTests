@@ -41,6 +41,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0031-smash4-rollback-handle-words-wait-state.patch` | Handles by their words, waits by the state (phase 2, on top of 0001 - 0030): sound handles tracked when their object / generation words are restored (0027 had untracked most, and re-run sound starts were all made again); vsync / flip waits follow the current state again, only the present follows the kicking pass |
 | `patches/0032-smash4-rollback-live-render-first-no-loading.patch` | The live render first, no rollback past loading (phase 2, on top of 0001 - 0031): a restore waits for the live frame's scene render to finish (0030 let it run on the rewound state: the sound died); no rollback back past the game's loading threads' work (run 25's freeze after the match end); untracked sound handles logged |
 | `patches/0033-smash4-rollback-file-commands-cheap-attribution.patch` | File commands stop a rollback, a cheaper attribution (phase 2, on top of 0001 - 0032): a rollback is skipped across a file command (not across any slice of the loading threads: run 26 skipped every rollback), the loading threads logged; the write attribution reads the write watch only where the writer's class changes and its repeats watch the regions only (run 26's frame drop every 10 s) |
+| `patches/0034-smash4-rollback-render-wait-queue-stack-sound.patch` | The render wait fixed, sound on stack handles (phase 2, on top of 0001 - 0033): 0032's wait for the live frame's render looks at the start event's thread queue (+ 0x10, not + 0xC: it ran its full 50 ms at every restore), capped at 20 ms with its time-outs counted; re-run sound starts on handles on the logic thread's stack get their first run's voice back (the repeated sounds) |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -97,6 +98,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0030-smash4-rollback-presents-
 git apply path\to\Smash4ModdingTests\cemu\patches\0031-smash4-rollback-handle-words-wait-state.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0032-smash4-rollback-live-render-first-no-loading.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0033-smash4-rollback-file-commands-cheap-attribution.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0034-smash4-rollback-render-wait-queue-stack-sound.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -558,6 +560,7 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_HOLD_AUDIO` | `0`: AX frames keep coming during re-runs |
 | `CEMU_SMASH4_RB_ATTRIB`, `_ATTRIB_AT`, `_ATTRIB_EVERY` | write attribution: frames per sample (3; 0 off), the first (230), then every N (600) |
 | `CEMU_SMASH4_RB_ATTRIB_DEFER`, `_ATTRIB_REPEAT` | 0033: `0`: the attribution reads the write watch at every thread switch; `full`: its repeats watch MEM2, MEM1 and the foreground bucket, not only the regions |
+| `CEMU_SMASH4_RB_WAIT_RENDER`, `_WAIT_RENDER_MS` | 0032 / 0034: `0`: a restore doesn't wait for the live frame's render first; the wait's limit in ms (20) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
 | `CEMU_SMASH4_RB_SHARED` | `keep`: bytes the logic thread and another write stay in the snapshot |
 | `CEMU_SMASH4_RB_SKIP_FOREIGN` | `0`: roll back across another thread's heap operations anyway |
@@ -1415,6 +1418,40 @@ syntax check of `Smash4Probe.cpp` and `coreinit_FS.cpp` (`-Wall -Wextra`, no war
 249 of 249 sites; `cemu/tests/rollback_store_test.cpp` (0033: a file command counts, a sound stream's doesn't, slices don't; the
 attribution's reads where the class changes) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46868559093 (commit 4c3857d; every step passed; no
 warning in `Smash4Probe.cpp` or `coreinit_FS.cpp`). Not run yet: run 27 (`docs/rollback-phase2.md`, P46 / P47).
+
+## The render wait fixed, sound on stack handles (0034)
+
+Phase 2, run 27 (`docs/rollback-netplay.md`, "Phase 2 results: run 27"): the rollbacks ran again (P46 891, P47 3557, no Q), the
+sound lasted the whole match, both got back to the menus and the drop every 10 s was gone. But P46 played at about half speed and
+P47 at a third, every sound was repeated, and the effects still stayed (more of them with more rollbacks), shield effects popped in
+and out, and some effects flashed red, green or blue as they started.
+
+- **The render wait looked at the wrong word.** Every restore took 52.4 ms (P46; 51.8 P47; 2.0 ms in run 25), of a rollback's
+  57.8 ms wall 51.6 ms with no guest thread running, and the session line said "restores that waited for the live frame's render 149
+  (50.156 ms avg)": 0032 looked for the render thread waiting on its start event's queue at the event + 0xC, which is the event's
+  state word; an OSEvent's thread queue is at + 0x10. The render thread was back there within a millisecond or two (no guest thread
+  ran for the rest), but the wait never saw it and ran its full 50 ms each time: about 12.5 ms a frame at every 4th frame, 50 at
+  every frame. Now it looks at + 0x10, gives up after 20 ms (`CEMU_SMASH4_RB_WAIT_RENDER_MS`), and counts the waits that ran out
+  (the first ones logged with the render thread's state and wait queue).
+- **Sound starts on stack handles keep their first run's voice.** 0033's log put the untracked sound handles on the logic thread's
+  stack (`0x0E107340`-`0x0E207340`; handles `0x0E206C10`-`0x0E2070B8`, released from lr `0x033EF380`, `0x033EFCD8`, `0x033EB730`,
+  `0x033EB8E0`, `0x0367348C`, `0x0367233C`, `0x033EC2C0`, `0x033EFDBC`, ...): the game starts a sound through a temporary handle and
+  lets it go at once; the voice plays on, holding its own reference. 0027 recorded a start's voice only on a handle the restore puts
+  back, so none was known and every re-run start made its sound again (P46: 298 per 600 frames, P47: 1,190, given the first run's
+  voice 0). Now a start's own attach records its voice on any handle, and a re-run start on a handle the snapshot doesn't hold that
+  matches the first run's start gets that voice back while it still plays: the maker isn't called, the game's attach takes one
+  reference and the handle's (untracked) release gives it back. A voice that has ended is made again, as before. Counted on the
+  session line, with the re-run starts that differ from the first run's or have none to match (the first ones logged).
+- **Effects: not fixed.** Every effect a restore takes back is killed first (0028) and asked for again, the same, by the re-run (per
+  600 frames P46: 39 killed, 39 asked for again; P47: 116 / 116, 308 / 308): an effect started in the 2 frames a rollback re-runs is
+  killed and started again, which fits the shield effects popping and an effect showing its first frame's colours again. The ones
+  that stay are still drawn by something outside the snapshot. Run 28's P50 runs P48 without the kills to separate the two.
+
+Checked here: 0001 - 0034 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 249 of 249 sites;
+`cemu/tests/rollback_store_test.cpp` (0034: the render wait ends at once on the event's thread queue and runs out on 0032's address;
+a start on a stack handle gets its first run's voice back, makes an ended one again, counts one that differs) passes, also with
+AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

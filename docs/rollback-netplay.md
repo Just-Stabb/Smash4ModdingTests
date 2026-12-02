@@ -2297,6 +2297,32 @@ Details: `cemu/README.md`, "File commands stop a rollback, a cheaper attribution
 - **Built** with MSVC on Actions: run 46868559093 (commit 4c3857d; every step passed; no warning in `Smash4Probe.cpp` or `coreinit_FS.cpp`).
 - **Run 27** (`docs/rollback-phase2.md`): P46 (every 4th frame) and P47 (every frame).
 
+### Phase 2 results: run 27, P46 and P47 (2026-12-02)
+
+The 0033 build (Actions run 46868559093).
+- **The rollbacks ran again**: P46 (every 4th frame) 891, P47 (every frame) 3557; no G mismatch in the battle, no Q, no watchdog or
+  crash; the loading rule never tripped (ResourceSystem:CheckModified ran 2,900 - 6,800 slices per 600 frames, all resuming at
+  `0x033FCC04`, with no file command; only the sound's stream thread read files). The sound lasted the whole match and both got back
+  to the menus (0032's render-first restore: no lost sound and no freeze at 3948 any more), and the drop every 10 s was gone.
+- **Half speed (P46) and a third (P47)**: 40.0 and 17.2 live frames a wall second. Every restore took 52.4 ms (P46) / 51.8 ms (P47):
+  of a rollback's 57.8 ms wall, 51.6 ms had no guest thread running. 0032's wait for the live frame's render looked at the start
+  event + 0xC (its state word) for the render thread instead of the event's thread queue at + 0x10, so it always ran its full 50 ms.
+  Without it a rollback is about 6 ms (the logic thread's 5.4 ms, of it the restore's copy about 2).
+- **Repeated sounds**: every re-run sound start made its sound again (P46 298, P47 1,190 per 600 frames). The starts' handles are on
+  the logic thread's stack (`0x0E206C10`-`0x0E2070B8`, the stack `0x0E107340`-`0x0E207340`), outside the snapshot, so 0027 never
+  recorded their voices.
+- **Effects**: they still stayed, more with more rollbacks; shield effects popped in and out; some effects flashed red, green or blue
+  as they started (P47). Every effect a restore took back was killed (0028) and asked for again the same by the re-run (P46 39 / 39,
+  P47 up to 308 / 308 per 600 frames).
+
+### Phase 2, after run 27: the render wait fixed, sound on stack handles (patch 0034, 2026-12-02)
+
+Details: `cemu/README.md`, "The render wait fixed, sound on stack handles (0034)".
+- **The render wait looks at the start event's thread queue** (+ 0x10), gives up after 20 ms and counts its time-outs.
+- **Re-run sound starts on stack handles get their first run's voice back** while it plays.
+- Effects not fixed; P50 (P48 without 0028's kills) separates the kills' part (pops, colour flashes) from the effects that stay.
+- **Run 28** (`docs/rollback-phase2.md`): P48 (every 4th frame), P49 (every frame), P50 (every 4th frame, effects not killed).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

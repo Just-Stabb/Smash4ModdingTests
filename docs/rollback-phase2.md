@@ -952,3 +952,39 @@ new `Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder.
 - Whether rollbacks run again in the battle, and with them whether the sound lasts, the play is smooth, and the game gets to the
   results and back to the menus, at every 4th frame and every frame.
 - Whether the drop every 10 seconds is gone.
+
+## Results: run 27 (P46, P47), 2026-12-02
+
+The build went back again (891 and 3557 times), the replays stayed exact, the sound lasted the whole match, both got back to the
+menu, and the drop every 10 seconds was gone. But it ran at half speed (P46) and a third (P47): before each step back the build
+waited for the newest frame to be drawn, looked for the wrong sign that it was, and so always waited its full 50 ms. The repeated
+sounds came from the game starting its sounds through a short-lived handle that the build didn't follow, so each replayed frame
+played its sounds again. The effects that stay aren't fixed yet.
+
+The new build (patch 0034) looks for the right sign (and never waits more than 20 ms), and gives a replayed frame's sound its first
+play's voice back instead of playing it again.
+
+## Run 28: P48, P49 and P50 (full speed, every frame, then without the effect kills)
+
+The same as before, three sessions of about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0034-smash4-rollback-render-wait-queue-stack-sound.patch` too.
+The files `P48_sync_every4.bat`, `P49_sync.bat` and `P50_bisect_no_fxkill.bat` come with it (or unzip `Phase2_run28_bat_files.zip`
+into the folder with the new `Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P48_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Listen** (does the sound last? any sound played twice?) and
+   **watch** (normal speed? smooth? effects that stay, pop in and out, or flash a colour?). Let it play through the results back to
+   the main menu, wait about a minute, close Cemu.
+2. Double-click `P49_sync.bat` and do the same match again (every frame): the same questions.
+3. Double-click `P50_bisect_no_fxkill.bat` and do the same match again (every 4th frame, effects not killed before a step back): the
+   same questions, above all about the effects.
+4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump. **If it freezes for more than a
+   minute:** close Cemu (Task Manager if needed). Then go on with the next step.
+
+**Send back:** every `P48_`, `P49_` and `P50_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in each.
+
+**What it decides:**
+- Whether the game keeps its speed with rollbacks (P48 near full speed, P49 as close as it gets) and the sounds play once.
+- Whether killing the effects a step back takes back causes the popping and the colour flashes (P50 against P48), and whether the
+  effects that stay come with or without the kills.
