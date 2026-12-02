@@ -44,6 +44,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0034-smash4-rollback-render-wait-queue-stack-sound.patch` | The render wait fixed, sound on stack handles (phase 2, on top of 0001 - 0033): 0032's wait for the live frame's render looks at the start event's thread queue (+ 0x10, not + 0xC: it ran its full 50 ms at every restore), capped at 20 ms with its time-outs counted; re-run sound starts on handles on the logic thread's stack get their first run's voice back (the repeated sounds) |
 | `patches/0035-smash4-rollback-render-present-ax-repeats.patch` | The render wait at the present, repeated voices muted (phase 2, on top of 0001 - 0034): the wait for the live frame's render ends once the render side has presented that frame and waits for the display; an AX voice a re-run starts again after a restore isn't mixed (the repeated sounds); display lists are followed to find what keeps drawing the effects |
 | `patches/0036-smash4-rollback-measure-calls-sound-commands.patch` | Measure first (phase 2, on top of 0001 - 0035): an HLE call census (the game's calls into Cemu by name), the sound engine's command allocator counted by thread and pass (and, as a test, failed in re-run passes), the blocked render thread's call chain and who presents |
+| `patches/0037-smash4-rollback-safe-measurements-crash-reports.patch` | 0036's measurements made safe, crashes reported (phase 2, on top of 0001 - 0036): the render chain's walk inside the render thread's stack, the per-thread counts in fixed tables, the census's names built on first use; fatal exceptions reported from a helper thread, std::terminate and pure virtual calls, Windows Error Reporting's local dumps |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -103,6 +104,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0033-smash4-rollback-file-comm
 git apply path\to\Smash4ModdingTests\cemu\patches\0034-smash4-rollback-render-wait-queue-stack-sound.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0035-smash4-rollback-render-present-ax-repeats.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0036-smash4-rollback-measure-calls-sound-commands.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0037-smash4-rollback-safe-measurements-crash-reports.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -1543,6 +1545,55 @@ warning in the changed code); `check_gameplay_sites.py`: 256 of 256 sites (the a
 wait); `cemu/tests/rollback_store_test.cpp` (0036: the allocator's hook counted and its displaced `mflr` run; the census line)
 passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46890941420 (commit 34431bf; every step passed; no
 warning in the changed files). Not run yet: run 30 (`docs/rollback-phase2.md`, P53 / P54 / P55).
+
+## 0036's measurements made safe, crashes reported (0037)
+
+Run 30's P53 (`docs/rollback-netplay.md`, "Phase 2 results: run 30") died during frame 853, 21 frames after the attribution's repeat
+(830 - 832) and one frame after a rollback (852 back to 850) that completed. There was no CRASH REPORT line (0012's vectored handler
+reports access violations, C++ throws and stack overflows once rollbacks have run) and nothing in Cemu's log: the process ended
+without an exception a handler saw (a fast fail, such as a heap corruption check or a stack buffer overrun), or with a stack
+overflow whose report needed more stack than was left. The logs point at no line, so the cause isn't known; 0036's additions that run
+every frame were reviewed, and what in them could misbehave is made safe:
+
+- **The render chain's walk** read the blocked render thread's back chain anywhere in MEM2; now only inside that thread's own stack
+  (`stackEnd` .. `stackBase`), each word checked before it's read, and the walk stops at the first link that leaves it.
+- **The presents' threads and the sound command allocator's threads and callers** were counted in maps keyed by thread names built in
+  the hooks themselves (the present on NU's command manager thread, the allocator on whatever thread): now in fixed tables of thread
+  addresses and counts (8 threads and 32 callers, the rest as "others"), nothing allocated in the hooks; names are looked up when the
+  line is logged.
+- **The HLE census's names** were a static array of strings filled at registration, which can happen before that array is built
+  (the order of static initialisation across files isn't fixed): now a function-local table built on first use, written and read
+  under the HLE table's lock.
+
+And the crash reports, so the next one says where:
+- **Fatal exceptions from a helper thread**: a stack overflow, a breakpoint (a failed `cemu_assert`), an illegal or privileged
+  instruction, heap corruption or a stack buffer overrun is handed (in the vectored handler, now first in the chain) to a helper
+  thread made at the start, with its own stack, which writes the CRASH REPORT line and a minidump (`smash4_crash_*.dmp`) while the
+  faulting thread waits (up to 15 s).
+- `std::terminate` and pure virtual calls are reported.
+- **Windows Error Reporting's local dumps**: where Windows has `WerRegisterAppLocalDump` (Windows 10 1709 on), Cemu asks it to keep a
+  dump of a crash no handler sees in `%LOCALAPPDATA%\CemuSmash4Dumps` (the line at the start says whether it could).
+- Each report names where the probe last was (a save, a rollback's start, the render wait, the render chain's walk, a restore, a
+  batch's end, the 600-frame lines, the attribution).
+
+P53's first 600-frame lines (the measurements did run, and each showed it):
+- **Sound**: the HLE census saw no call into Cemu's sound libraries at all during the session (`snd_core.` / `sndcore2.`), so the
+  game's sound engine doesn't drive AX voices call by call: it mixes its sounds itself and hands Cemu the result through callbacks
+  set up before the battle. A repeated sound has to be stopped inside the engine. Its command allocator `0x03674C00` was called 196
+  times live and 60 times in re-run passes in the first 600 frames, all on the logic thread, from `0x036918DC` (158), `0x03677FEC`
+  (79) and `0x03687BEC` (19).
+- **The render chain**: NU's command manager presents (781 per 600 frames); the render thread, while the wait polled, was blocked at
+  the start of its frame: `0x04AE1C18` (the semaphore wait) on `0x366015BC`, called from `0x0371F540` (a virtual call, slot `+0x144`,
+  that takes a command buffer), from the render function `0x03333A88` (slot `+0x1AC` of its renderer, 0x40 bytes in), from the render
+  loop `0x033021D0`. It waits for NU's command manager to free a command buffer, which follows the display; it hasn't drawn yet, so a
+  restore can't start before that wait is over.
+- **GX2 draws**: 64,151 `GX2DrawEx` and 5,022 `GX2DrawIndexedEx` in the first 600 frames (P57 is the baseline to compare with).
+
+Checked here: 0001 - 0037 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` and `PPCInterpreterHLE.cpp` (`-Wall -Wextra`, no warning in the changed code; the Windows crash code
+is checked by the MSVC build); `check_gameplay_sites.py`: 256 of 256 sites; `cemu/tests/rollback_store_test.cpp` (0037: the fixed
+per-thread and caller tables, the render chain's walk stopping where its back chain leaves the stack) passes, also with
+AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

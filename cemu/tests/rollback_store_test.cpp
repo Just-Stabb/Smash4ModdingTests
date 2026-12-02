@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0036 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0037 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -1567,11 +1567,56 @@ static void TestHeapCheckAndRender()
 		PPCInterpreter_t cpu{};
 		cpu.spr.LR = 0x03677B38;
 		HLE_RbNusCmdAlloc(&cpu);
-		CHECK(s_rbNus.other == 1 && s_rbNus.callers[0x03677B38] == 1 && cpu.gpr[0] == 0x03677B38 && cpu.instructionPointer == RB_NUS_CMD_ALLOC + 4);
+		CHECK(s_rbNus.other == 1 && s_rbNus.callerLr[0] == 0x03677B38 && s_rbNus.callerCount[0] == 1 && cpu.gpr[0] == 0x03677B38 &&
+			cpu.instructionPointer == RB_NUS_CMD_ALLOC + 4);
+		for (int i = 0; i < 40; i++)                     // 0037: more callers than the table holds: counted as others, nothing grows
+		{
+			cpu.spr.LR = 0x03600000 + 4 * i;
+			HLE_RbNusCmdAlloc(&cpu);
+		}
+		CHECK(s_rbNus.callersMore == 9 && s_rbNus.other == 41);
 		const int r0 = g_censusReads;
 		RbCensusLog("test:");
 		CHECK(g_censusReads == r0 + 1 && s_rbNus.other == 0);
 		s_rbSession = sess0;
+	}
+	// 0037: per-thread counts in a fixed table: 8 threads, then "others"; thread 0 (the host) goes to "others"; the text empties it
+	{
+		RbThreadCounts tc;
+		for (uint32 t = 1; t <= 10; t++)
+			RbCountThread(tc, 0x20400000 + t * 0x1000);
+		RbCountThread(tc, 0x20401000);
+		RbCountThread(tc, 0);
+		CHECK(tc.e[0].count == 2 && tc.more == 3);
+		RbThreadCountsText(tc);
+		CHECK(tc.e[0].count == 0 && tc.e[0].thread == 0 && tc.more == 0);
+	}
+	// 0037: the render chain's walk stays inside the render thread's own stack (a back chain pointing out of it stops the walk)
+	{
+		const uint32 rt = 0x20190000, ro = 0x20300000, stLo = 0x20500000, stHi = 0x20510000;
+		memset(memory_base + rt, 0, sizeof(OSThread_t));
+		auto* t = (OSThread_t*)(memory_base + rt);
+		t->stackEnd = (void*)(memory_base + stLo);
+		t->stackBase = (void*)(memory_base + stHi);
+		t->state = OSThread_t::THREAD_STATE::STATE_WAITING;
+		t->currentWaitQueue = (coreinit::OSThreadQueueInternal*)(memory_base + 0x20320000);
+		t->context.gpr[1] = _swapEndianU32(stLo + 0x100);
+		memory_writeU32(stLo + 0x100, stLo + 0x200);     // frame 1 -> frame 2
+		memory_writeU32(stLo + 0x204, 0x03333A88);        // frame 2's saved lr
+		memory_writeU32(stLo + 0x200, 0x7FFF0000);        // frame 2 -> outside the stack: the walk stops there
+		const uint32 rt0 = s_rbRenderThread, ro0 = s_rbRenderObj, ms0 = s_rbWaitRenderMs;
+		s_rbRenderThread = rt;
+		s_rbRenderObj = ro;
+		s_rbWaitRenderMs = 1;
+		s_rbRw = RbRenderWaitStats();
+		RbWaitLiveRender();
+		CHECK(s_rbRw.chains == 1 && s_rbRw.chainCount.size() == 1 && s_rbRw.chainCount.begin()->first.find("< 0x03333a88") != std::string::npos &&
+			s_rbRw.chainCount.begin()->first.find("< 0x", s_rbRw.chainCount.begin()->first.find("0x03333a88") + 1) == std::string::npos);
+		s_rbRenderThread = rt0;
+		s_rbRenderObj = ro0;
+		s_rbWaitRenderMs = ms0;
+		s_rbRw = RbRenderWaitStats();
+		s_rbSt = RbStats();
 	}
 	// 0029: writes made after a save (0028's kills before a restore) put back to the save's state, left-out bytes kept
 	{

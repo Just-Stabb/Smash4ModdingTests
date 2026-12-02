@@ -1,0 +1,469 @@
+Smash 4 rollback phase 2, after run 30's P53: 0036's measurements made safe, fatal crashes reported from a helper thread, Windows
+Error Reporting's local dumps; applied after 0001-0036 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. P53 (0036, every 4th frame)
+died during frame 853, 21 frames after the attribution's repeat at 830 - 832 and one frame after a rollback (852 back to 850) that
+completed: no CRASH REPORT line (the vectored handler would have reported an access violation, a C++ throw or a stack overflow),
+nothing in Cemu's log, so the process ended without an exception any handler saw, or with one (a stack overflow) whose report
+needed more stack than was left. Nothing in the logs points at one line; 0036's additions that run every frame were reviewed and
+those that could misbehave are made safe:
+- the render chain's walk reads only inside the render thread's own stack (stackEnd .. stackBase), each word checked first;
+- the presents' threads and the sound command allocator's threads and callers are counted in fixed tables (no string or map is
+  built in those hooks); names are looked up when the line is logged;
+- the HLE census keeps its names in a function-local table (built on first use, whatever the order of static initialisation),
+  written and read under the HLE table's lock.
+And the crash reports:
+- a stack overflow, a breakpoint (a failed cemu_assert), an illegal or privileged instruction, heap corruption or a stack buffer
+  overrun is handed to a helper thread made at the start (its own stack), which writes the CRASH REPORT line and a minidump while the
+  faulting thread waits; the vectored handler is now first in the chain;
+- std::terminate and pure virtual calls are reported;
+- WerRegisterAppLocalDump (where Windows has it) asks Windows Error Reporting to keep a dump of a crash no handler sees (a fast fail)
+  in %LOCALAPPDATA%\CemuSmash4Dumps;
+- crash reports say where the probe last was (a save, a rollback's start, the render wait, the render chain's walk, a restore, ...).
+cemu/README.md "0036's measurements made safe, crashes reported (0037)", docs/rollback-netplay.md "Phase 2",
+docs/rollback-phase2.md.
+diff --git a/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp b/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp
+index 12e947e..31cf0cb 100644
+--- a/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp
++++ b/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp
+@@ -23,7 +23,13 @@ sint32 s_ppcHleTableWriteIndex = 0;
+ std::mutex s_ppcHleTableMutex;
+ // patch 0036 (Smash 4 rollback): an HLE call census while g_ppcHleCountOn is set (each dispatch counted by index, with the
+ // name the call was first registered under)
+-static std::string s_ppcHleNames[HLE_TABLE_CAPACITY];
++// 0037: the names in a function-local table (built on first use, whatever the order of static initialisation), written and
++// read under s_ppcHleTableMutex
++static std::vector<std::string>& HleNames()
++{
++	static std::vector<std::string> names(HLE_TABLE_CAPACITY);
++	return names;
++}
+ static std::atomic<uint32> s_ppcHleCalls[HLE_TABLE_CAPACITY];
+ std::atomic<bool> g_ppcHleCountOn{ false };
+ 
+@@ -44,7 +50,7 @@ HLEIDX PPCInterpreter_registerHLECall(HLECALL hleCall, std::string hleName)
+ 	}
+ 	cemu_assert(s_ppcHleTableWriteIndex < HLE_TABLE_CAPACITY);
+ 	s_ppcHleTable[s_ppcHleTableWriteIndex] = hleCall;
+-	s_ppcHleNames[s_ppcHleTableWriteIndex] = hleName;
++	HleNames()[s_ppcHleTableWriteIndex] = hleName;
+ 	HLEIDX funcIndex = s_ppcHleTableWriteIndex;
+ 	s_ppcHleTableWriteIndex++;
+ 	return funcIndex;
+@@ -61,16 +67,14 @@ HLECALL PPCInterpreter_getHLECall(HLEIDX funcIndex)
+ 
+ void PPCInterpreter_hleCallCounts(std::vector<std::pair<std::string, uint64>>& out, bool reset)
+ {
+-	sint32 n;
+-	{
+-		std::unique_lock _l(s_ppcHleTableMutex);
+-		n = s_ppcHleTableWriteIndex;
+-	}
++	std::unique_lock _l(s_ppcHleTableMutex);
++	const sint32 n = s_ppcHleTableWriteIndex;
++	auto& names = HleNames();
+ 	for (sint32 i = 0; i < n; i++)
+ 	{
+ 		const uint32 c = reset ? s_ppcHleCalls[i].exchange(0, std::memory_order_relaxed) : s_ppcHleCalls[i].load(std::memory_order_relaxed);
+ 		if (c)
+-			out.emplace_back(s_ppcHleNames[i], c);
++			out.emplace_back(names[i], c);
+ 	}
+ }
+ 
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 556ed9b..3aa3d42 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3078,6 +3078,18 @@ namespace Smash4Probe
+ 	// (CEMU_SMASH4_RB_EFFECTS=dedupe only: the effect manager object [0x10353CA4]); bytes the
+ 	// sampled frames show another thread (render, sound, loaders, the host) writing; bytes Latte writes.
+ 	enum RbModeKind : uint32 { RB_OFF = 0, RB_SAVE = 1, RB_SYNC = 2, RB_MISPREDICT = 3 };
++	// 0037: where the probe last was (a breadcrumb crash reports name). Run 30's P53 died at frame 853 with no report from any handler
++	enum RbStage : uint32 { RBS_NONE, RBS_SAVE, RBS_BEGIN, RBS_RENDER_WAIT, RBS_RENDER_CHAIN, RBS_RESTORE, RBS_RERUN, RBS_FINISH, RBS_LOG600,
++		RBS_NUS_ALLOC, RBS_SWAP, RBS_ATTRIB, RBS_COUNT };
++	static const char* const RBS_NAMES[RBS_COUNT] = { "none", "a save", "a rollback's start", "the wait for the live render",
++		"the render chain's walk", "a restore", "re-run passes", "a batch's end", "the 600-frame lines", "the sound command allocator hook",
++		"a present's count", "the attribution" };
++	static std::atomic<uint32> s_rbStage{ RBS_NONE };
++	static inline void RbStageSet(RbStage st)
++	{
++		s_rbStage.store(st, std::memory_order_relaxed);
++	}
++
+ 	static const char* const RB_MODE_NAMES[4] = { "off", "save", "sync", "mispredict" };
+ 	static uint32 s_rbMode = RB_OFF;
+ 	static uint32 s_rbDepth = 2;                   // sync: frames rolled back each time
+@@ -4209,6 +4221,7 @@ namespace Smash4Probe
+ 	static void RbStopAfterBatch(const std::string& why); // 0024
+ 	static void RbSave(uint64 k, bool live)
+ 	{
++		RbStageSet(RBS_SAVE);                         // 0037
+ 		const sint64 t0 = NowNs();
+ 		RbSndOnSave(k);                               // 0017
+ 		RbTdOnSave(k);                                // 0020: held teardowns out of reach made before the save
+@@ -4293,6 +4306,7 @@ namespace Smash4Probe
+ 
+ 	static bool RbRestore(uint64 f, uint64 F, uint64& pagesOut)
+ 	{
++		RbStageSet(RBS_RESTORE);                      // 0037
+ 		RbExMerge();
+ 		pagesOut = 0;
+ 		s_rbRestoredTmp.clear();
+@@ -5223,6 +5237,8 @@ namespace Smash4Probe
+ 			s_rbLastRestoreNs ? (NowNs() - s_rbLastRestoreNs) / 1e6 : 0.0);
+ 		if (PPCInterpreter_t* c = s_rbLogicCpu.load())
+ 			s += fmt::format("; the logic thread's pc 0x{:08x} lr 0x{:08x}", c->instructionPointer, c->spr.LR);
++		const uint32 st = s_rbStage.load();
++		s += fmt::format("; the probe last at: {}", RBS_NAMES[st < RBS_COUNT ? st : 0]); // 0037
+ 		return s + RbTraceRingText();
+ 	}
+ 
+@@ -5364,6 +5380,69 @@ namespace Smash4Probe
+ 		RbCrashWrite(ok ? "a minidump of it: " + p.filename().string() : fmt::format("its minidump couldn't be written (error 0x{:x})", err));
+ 	}
+ 
++	// 0037: fatal exceptions (a stack overflow, a breakpoint (a failed cemu_assert), an illegal or privileged instruction, heap
++	// corruption, a stack buffer overrun) are reported by a helper thread made at the start, with its own stack, while the faulting
++	// thread waits (up to 15 s): 0012 - 0036 wrote the report on the faulting thread's stack, which a stack overflow doesn't leave room
++	// for. The helper writes the CRASH REPORT line and a minidump. And where Windows offers it (WerRegisterAppLocalDump, Windows 10
++	// 1709 on), Windows Error Reporting is asked to keep a dump of a crash no handler sees (a fast fail, a heap corruption check) in
++	// %LOCALAPPDATA%\CemuSmash4Dumps.
++	static HANDLE s_rbFatalEv = nullptr, s_rbFatalDone = nullptr;
++	static std::atomic<uint32> s_rbFatalTaken{ 0 };
++	static EXCEPTION_POINTERS* s_rbFatalPtrs = nullptr;
++	static DWORD s_rbFatalCode = 0, s_rbFatalTid = 0;
++	static void* s_rbFatalAddr = nullptr;
++	static void RbWriteMiniDumpTid(EXCEPTION_POINTERS* e, DWORD tid)
++	{
++		const fs::path p = ActiveSettings::GetUserDataPath(fmt::format("smash4_crash_s{}_f{}.dmp", s_sessionIndex, s_frame));
++		HANDLE f = CreateFileW(p.wstring().c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
++		if (f == INVALID_HANDLE_VALUE)
++		{
++			RbCrashWrite(fmt::format("its minidump couldn't be written (error 0x{:x})", GetLastError()));
++			return;
++		}
++		MINIDUMP_EXCEPTION_INFORMATION mei;
++		mei.ThreadId = tid;
++		mei.ExceptionPointers = e;
++		mei.ClientPointers = FALSE;
++		const bool ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f, (MINIDUMP_TYPE)(MiniDumpWithIndirectlyReferencedMemory | MiniDumpScanMemory |
++			MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules), &mei, nullptr, nullptr) != 0;
++		const DWORD err = ok ? 0 : GetLastError();
++		CloseHandle(f);
++		RbCrashWrite(ok ? "a minidump of it: " + p.filename().string() : fmt::format("its minidump couldn't be written (error 0x{:x})", err));
++	}
++	static void RbFatalHelper()
++	{
++		for (;;)
++		{
++			if (WaitForSingleObject(s_rbFatalEv, INFINITE) != WAIT_OBJECT_0)
++				return;
++			const char* what = s_rbFatalCode == EXCEPTION_STACK_OVERFLOW ? "a stack overflow" : s_rbFatalCode == EXCEPTION_BREAKPOINT ?
++				"a breakpoint (a failed cemu_assert)" : s_rbFatalCode == EXCEPTION_ILLEGAL_INSTRUCTION ? "an illegal instruction" :
++				s_rbFatalCode == EXCEPTION_PRIV_INSTRUCTION ? "a privileged instruction" : s_rbFatalCode == 0xC0000374 ? "heap corruption" :
++				s_rbFatalCode == 0xC0000409 ? "a stack buffer overrun" : "a fatal exception";
++			RbCrashWrite(fmt::format("{} (exception 0x{:08x}, first chance) at {} on host thread {}{}", what, (uint32)s_rbFatalCode, RbHostAddr(s_rbFatalAddr),
++				s_rbFatalTid, s_rbFatalTid == s_rbCpuThreadId.load() ? " (the CPU thread: guest code)" : s_rbFatalTid == s_rbGpuThreadId.load() ? " (the GPU thread)" : ""));
++			RbWriteMiniDumpTid(s_rbFatalPtrs, s_rbFatalTid);
++			SetEvent(s_rbFatalDone);
++		}
++	}
++	static bool RbFatalCode(DWORD c)
++	{
++		return c == EXCEPTION_STACK_OVERFLOW || c == EXCEPTION_BREAKPOINT || c == EXCEPTION_ILLEGAL_INSTRUCTION || c == EXCEPTION_PRIV_INSTRUCTION ||
++			c == 0xC0000374 || c == 0xC0000409;
++	}
++	static std::wstring s_rbWerPath;
++	static bool RbWerLocalDumps()
++	{
++		using Fn = HRESULT(WINAPI*)(PCWSTR);
++		HMODULE k = GetModuleHandleW(L"kernel32.dll");
++		Fn fn = k ? (Fn)GetProcAddress(k, "WerRegisterAppLocalDump") : nullptr;
++		if (!fn)
++			return false;
++		s_rbWerPath = L"CemuSmash4Dumps";
++		return SUCCEEDED(fn(s_rbWerPath.c_str()));
++	}
++
+ 	// first chance: C++ throws, access violations, stack overflows and heap corruption, only once rollbacks have run, a few.
+ 	// 0012: run 5 died of an access violation outside every module (Cemu's recompiled code) that no filter saw: with no unwind
+ 	// data for the recompiled code the frame-based dispatch can't get past it, so only a vectored handler sees it
+@@ -5371,6 +5450,17 @@ namespace Smash4Probe
+ 	static LONG WINAPI RbVectoredHandler(EXCEPTION_POINTERS* e)
+ 	{
+ 		const EXCEPTION_RECORD* rec = e ? e->ExceptionRecord : nullptr;
++		if (rec && RbFatalCode(rec->ExceptionCode) && s_rbSession && s_rbFatalEv && s_rbFatalTaken.exchange(1) == 0)
++		{
++			// 0037: nothing on this stack but the hand-off (a stack overflow leaves only a few KiB)
++			s_rbFatalPtrs = e;
++			s_rbFatalCode = rec->ExceptionCode;
++			s_rbFatalAddr = rec->ExceptionAddress;
++			s_rbFatalTid = GetCurrentThreadId();
++			SetEvent(s_rbFatalEv);
++			WaitForSingleObject(s_rbFatalDone, 15000);
++			return EXCEPTION_CONTINUE_SEARCH;
++		}
+ 		if (!rec || !s_rbEverRolled || !s_rbSession)
+ 			return EXCEPTION_CONTINUE_SEARCH;
+ 		const DWORD c = rec->ExceptionCode;
+@@ -5402,8 +5492,7 @@ namespace Smash4Probe
+ 				RbCrashWrite(fmt::format("a C++ exception thrown (first chance: it may still be caught) at {} on {}{}; host stack{}", RbHostAddr(rec->ExceptionAddress),
+ 					RbHostThread(), RbCppExceptionText(rec), RbBacktrace()));
+ 		}
+-		else if (c == EXCEPTION_STACK_OVERFLOW || c == 0xC0000374 /* heap corruption */ || c == 0xC0000409 /* stack buffer overrun */)
+-			RbCrashWrite(fmt::format("exception 0x{:08x} (first chance) at {} on {}", (uint32)c, RbHostAddr(rec->ExceptionAddress), RbHostThread()));
++		// (0037: the fatal codes go to the helper above)
+ 		return EXCEPTION_CONTINUE_SEARCH;
+ 	}
+ 
+@@ -5432,10 +5521,22 @@ namespace Smash4Probe
+ 		std::signal(SIGABRT, RbOnAbort);
+ #if BOOST_OS_WINDOWS
+ 		s_rbPrevFilter = SetUnhandledExceptionFilter(RbUnhandledFilter);
+-		AddVectoredExceptionHandler(0, RbVectoredHandler);
++		s_rbFatalEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);   // 0037
++		s_rbFatalDone = CreateEventW(nullptr, FALSE, FALSE, nullptr);
++		if (s_rbFatalEv && s_rbFatalDone)
++			std::thread(RbFatalHelper).detach();
++		AddVectoredExceptionHandler(1, RbVectoredHandler);           // 0037: first in the chain (Cemu's own handlers come after)
+ 		_set_invalid_parameter_handler(RbInvalidParameter);
++		_set_purecall_handler([] { RbCrashWrite(fmt::format("a pure virtual call on {}; host stack{}", RbHostThread(), RbBacktrace())); abort(); });
++		std::set_terminate([] { RbCrashWrite(fmt::format("std::terminate (an uncaught C++ exception) on {}; host stack{}", RbHostThread(), RbBacktrace())); abort(); });
++		const std::string werText = RbWerLocalDumps() ? "; a crash no handler sees is kept by Windows Error Reporting in %LOCALAPPDATA%\\CemuSmash4Dumps"
++			: "; Windows Error Reporting's local dumps not available";
++#else
++		const std::string werText;
+ #endif
+-		Log("[rb] crash reports on: unhandled exceptions, abort(), C++ exceptions while rollbacks run, invalid CRT parameters (a CRASH REPORT line here)");
++		Log("[rb] crash reports on: unhandled exceptions, abort(), std::terminate, pure virtual calls, C++ exceptions while rollbacks run, invalid CRT "
++			"parameters (a CRASH REPORT line here); 0037: stack overflows, breakpoints (cemu_assert), illegal instructions, heap corruption and stack "
++			"buffer overruns reported from a helper thread{}", werText);
+ 	}
+ 
+ 	static void RbNoteCpuThread()
+@@ -7349,6 +7450,52 @@ namespace Smash4Probe
+ 		RbWorkFile(cur ? memory_getVirtualOffsetFromPointer(cur) : 0);
+ 	}
+ 
++	// 0037: per-thread counts kept in a fixed table (thread, count), so the hooks that count allocate nothing and touch no map;
++	// names are looked up when the line is logged
++	struct RbThreadCount
++	{
++		std::atomic<uint32> thread{ 0 };
++		std::atomic<uint64> count{ 0 };
++	};
++	struct RbThreadCounts
++	{
++		RbThreadCount e[8];
++		std::atomic<uint64> more{ 0 };
++	};
++	static RbThreadCounts s_rbPresenters, s_rbNusThreads;
++	static void RbCountThread(RbThreadCounts& tc, uint32 t)
++	{
++		if (!t)
++		{
++			tc.more.fetch_add(1, std::memory_order_relaxed);
++			return;
++		}
++		for (auto& e : tc.e)
++		{
++			uint32 cur = e.thread.load(std::memory_order_relaxed);
++			if (cur == t || (cur == 0 && e.thread.compare_exchange_strong(cur, t)) || cur == t)
++			{
++				e.count.fetch_add(1, std::memory_order_relaxed);
++				return;
++			}
++		}
++		tc.more.fetch_add(1, std::memory_order_relaxed);
++	}
++	static std::string RbThreadCountsText(RbThreadCounts& tc)
++	{
++		std::string s;
++		for (auto& e : tc.e)
++		{
++			const uint32 t = e.thread.exchange(0);
++			const uint64 c = e.count.exchange(0);
++			if (c)
++				s += fmt::format(" '{}' (0x{:08x}) x{}", RbThreadNameOf(t), t, c);
++		}
++		if (const uint64 m = tc.more.exchange(0))
++			s += fmt::format(" others x{}", m);
++		return s.empty() ? std::string(" -") : s;
++	}
++
+ 	// ---- 0036: what the game calls, by name, and the sound engine's command allocations ----
+ 	// Run 29: 0035's AX hook (AXSetVoiceState(1)) never ran ("AX voices started 0" on every line, menus too), nor did 0034's
+ 	// stack-handle path: the hooked start paths see one start a frame, not the fighters' sounds. So this patch measures first:
+@@ -7365,8 +7512,8 @@ namespace Smash4Probe
+ 	struct RbNusStats
+ 	{
+ 		uint64 logicLive = 0, logicRerun = 0, dropped = 0, other = 0;
+-		std::map<std::string, uint64> byThread;
+-		std::map<uint32, uint64> callers;
++		uint32 callerLr[32] = {};                     // 0037: a fixed table, nothing allocated in the hook
++		uint64 callerCount[32] = {}, callersMore = 0;
+ 	};
+ 	static RbNusStats s_rbNus;
+ 	static std::mutex s_rbNusMutex;
+@@ -7382,12 +7529,18 @@ namespace Smash4Probe
+ 			else
+ 			{
+ 				s_rbNus.other++;
+-				const std::string n = RbThreadNameOf(t);
+-				if (s_rbNus.byThread.size() < 16 || s_rbNus.byThread.count(n))
+-					s_rbNus.byThread[n]++;
++				RbCountThread(s_rbNusThreads, t);
+ 			}
+-			if (s_rbNus.callers.size() < 64 || s_rbNus.callers.count(h->spr.LR))
+-				s_rbNus.callers[h->spr.LR]++;
++			bool counted = false;
++			for (int i = 0; i < 32 && !counted; i++)
++				if (s_rbNus.callerLr[i] == h->spr.LR || s_rbNus.callerLr[i] == 0)
++				{
++					s_rbNus.callerLr[i] = h->spr.LR;
++					s_rbNus.callerCount[i]++;
++					counted = true;
++				}
++			if (!counted)
++				s_rbNus.callersMore++;
+ 			if (logic && s_rbRerun && s_rbSndDropOn && RbActive())
+ 			{
+ 				s_rbNus.dropped++;
+@@ -7420,14 +7573,15 @@ namespace Smash4Probe
+ 			snd.empty() ? " none" : snd, draw.empty() ? " none" : draw, top.empty() ? " none" : top);
+ 		std::unique_lock _l(s_rbNusMutex);
+ 		std::vector<std::pair<uint64, uint32>> cv;
+-		for (auto& [lr, c] : s_rbNus.callers)
+-			cv.push_back({ c, lr });
++		for (int i = 0; i < 32; i++)
++			if (s_rbNus.callerCount[i])
++				cv.push_back({ s_rbNus.callerCount[i], s_rbNus.callerLr[i] });
+ 		std::sort(cv.rbegin(), cv.rend());
+-		std::string cs, ts;
++		std::string cs, ts = s_rbNus.other ? RbThreadCountsText(s_rbNusThreads) : std::string("");
+ 		for (size_t i = 0; i < cv.size() && i < 10; i++)
+ 			cs += fmt::format(" 0x{:08x} x{}", cv[i].second, cv[i].first);
+-		for (auto& [n, c] : s_rbNus.byThread)
+-			ts += fmt::format(" '{}' x{}", n, c);
++		if (s_rbNus.callersMore)
++			cs += fmt::format(" others x{}", s_rbNus.callersMore);
+ 		Log("[rb] {} session {} frame {}: the sound engine's command allocator 0x{:08x} (0036, {}): the logic thread live {}, in re-run passes {}{}; "
+ 			"other threads {}{}; callers{}", when, s_sessionIndex, s_frame, RB_NUS_CMD_ALLOC, s_rbNusHooked ? "hooked" : "NOT hooked", s_rbNus.logicLive,
+ 			s_rbNus.logicRerun, s_rbSndDropOn ? fmt::format(" (failed on purpose, CEMU_SMASH4_RB_SND_DROP=1: {})", s_rbNus.dropped) : std::string(""),
+@@ -7588,7 +7742,7 @@ namespace Smash4Probe
+ 		std::map<uint32, uint64> otherLr;
+ 		uint64 chains = 0;                            // 0036: the blocked render thread's call chains (once a wait)
+ 		std::map<std::string, uint64> chainCount;
+-		std::map<std::string, uint64> presenters;     // 0036: who presents, by name
++		std::map<std::string, uint64> presenters;     // 0036: who presents, by name (0037: filled at the log, from s_rbPresenters)
+ 	};
+ 	static RbRenderWaitStats s_rbRw;
+ 	template<int W>
+@@ -7612,9 +7766,7 @@ namespace Smash4Probe
+ 		}
+ 		s_rbRenderSwaps++;                            // the render side's present (the render thread's, or NU's command manager's)
+ 		(t && t == s_rbRenderThread ? s_rbRw.swapsRender : s_rbRw.swapsOther)++;
+-		const std::string pn = RbThreadNameOf(t);    // 0036
+-		if (s_rbRw.presenters.size() < 8 || s_rbRw.presenters.count(pn))
+-			s_rbRw.presenters[pn]++;
++		RbCountThread(s_rbPresenters, t);            // 0036 (0037: a fixed table, nothing allocated here)
+ 	}
+ 	static void RbRenderWaitLog(const char* when)
+ 	{
+@@ -7632,9 +7784,7 @@ namespace Smash4Probe
+ 			"presents by the render thread {}, the logic thread {}, others {}", when, s_sessionIndex, s_frame, s_rbRw.byStart, s_rbRw.bySwap,
+ 			s_rbRw.ranOut, s_rbRw.sRunning, s_rbRw.sVsync, s_rbRw.sFlip, s_rbRw.sStart, s_rbRw.sOther, lrs.empty() ? "" : " (waiting from" + lrs + ")",
+ 			s_rbRw.swapsRender, s_rbRw.swapsLogic, s_rbRw.swapsOther);
+-		std::string pr, ch;
+-		for (auto& [n, c] : s_rbRw.presenters)
+-			pr += fmt::format(" '{}' x{}", n, c);
++		std::string pr = RbThreadCountsText(s_rbPresenters), ch;
+ 		std::vector<std::pair<uint64, std::string>> cv;
+ 		for (auto& [c, n] : s_rbRw.chainCount)
+ 			cv.push_back({ n, c });
+@@ -7642,11 +7792,12 @@ namespace Smash4Probe
+ 		for (size_t i = 0; i < cv.size() && i < 3; i++)
+ 			ch += fmt::format("; x{}: {}", cv[i].first, cv[i].second);
+ 		Log("[rb] {} session {} frame {}: the render chain (0036): presents by{}; the render thread blocked elsewhere, its call chains taken {}{}", when,
+-			s_sessionIndex, s_frame, pr.empty() ? std::string(" -") : pr, s_rbRw.chains, ch);
++			s_sessionIndex, s_frame, pr, s_rbRw.chains, ch);
+ 		s_rbRw = RbRenderWaitStats();
+ 	}
+ 	static void RbWaitLiveRender()
+ 	{
++		RbStageSet(RBS_RENDER_WAIT);                  // 0037
+ 		if (!s_rbWaitRenderOn || !s_rbRenderObj)
+ 			return;
+ 		if (!s_rbRenderThread)
+@@ -7699,12 +7850,15 @@ namespace Smash4Probe
+ 				if (!chainTaken)
+ 				{
+ 					chainTaken = true;
++					RbStageSet(RBS_RENDER_CHAIN);         // 0037
+ 					std::string chain = fmt::format("0x{:08x} on 0x{:08x}", lr, q);
++					// 0037: only inside the render thread's own stack (stackEnd .. stackBase), each word checked before it's read
++					const uint32 lo = o->stackEnd.GetMPTR(), hi = o->stackBase.GetMPTR();
+ 					uint32 sp = _swapEndianU32(o->context.gpr[1]);
+-					for (int d = 0; d < 6 && sp >= 0x10000000 && sp < 0x50000000 && !(sp & 3); d++)
++					for (int d = 0; d < 6 && lo && hi > lo && sp >= lo && sp + 8 <= hi && !(sp & 3) && memory_isAddressRangeAccessible(sp, 4); d++)
+ 					{
+ 						const uint32 next = memory_readU32(sp);
+-						if (next <= sp || next >= 0x50000000)
++						if (next <= sp || next + 8 > hi || (next & 3) || !memory_isAddressRangeAccessible(next, 8))
+ 							break;
+ 						chain += fmt::format(" < 0x{:08x}", memory_readU32(next + 4));
+ 						sp = next;
+@@ -7715,6 +7869,7 @@ namespace Smash4Probe
+ 				}
+ 			}
+ 			waited = true;
++			RbStageSet(RBS_RENDER_WAIT);
+ 			coreinit::OSSleepTicks(TIMER_HZ / 4000); // 0.25 ms: the render thread runs
+ 		}
+ 		if (waited)
+@@ -7772,6 +7927,7 @@ namespace Smash4Probe
+ 
+ 	static bool RbBegin(uint64 p0, uint64 K, bool corrected)
+ 	{
++		RbStageSet(RBS_BEGIN);                        // 0037
+ 		const uint64 P = K + 1;
+ 		if (p0 > K || p0 < s_rbFirstFrame || P - p0 >= s_rbRingSize)
+ 		{
+@@ -7927,6 +8083,7 @@ namespace Smash4Probe
+ 	// at the step return of the last re-run frame, after its save
+ 	static void RbFinish(PPCInterpreter_t* hCPU)
+ 	{
++		RbStageSet(RBS_FINISH);                       // 0037
+ 		const uint64 p0 = s_rbFromFrame, K = s_rbToFrame;
+ 		if (!RbHeapsCheck("after the batch's re-run passes")) // 0023
+ 			RbStopAfterBatch("a heap was damaged after a batch's re-run passes");
+@@ -8289,6 +8446,7 @@ namespace Smash4Probe
+ 
+ 	static void RbAttribStart(uint64 F)
+ 	{
++		RbStageSet(RBS_ATTRIB);                       // 0037
+ 		if (!s_rbWatch || s_rbFull)
+ 			return;
+ 		s_rbWatchAll.clear();
+@@ -8355,6 +8513,7 @@ namespace Smash4Probe
+ 	// a range's bits: 1 the logic thread in the step, 4 the logic thread outside it (the draw side, the loop), 2 another thread
+ 	static void RbAttribFinish()
+ 	{
++		RbStageSet(RBS_ATTRIB);                       // 0037
+ 		s_rbAttrib = false;
+ 		s_rbGNames.clear();
+ 		GDumpRegions(s_rbGNames);
+@@ -8929,12 +9088,14 @@ namespace Smash4Probe
+ 			RbAttribStart(F);
+ 		if (F % 600 == 0)
+ 		{
++			RbStageSet(RBS_LOG600);                  // 0037
+ 			RbLogStats("every 600 frames:");
+ 			RbWorkLog("every 600 frames:");          // 0033
+ 			RbRenderWaitLog("every 600 frames:");    // 0035
+ 			RbAxLog("every 600 frames:");
+ 			RbDlLog("every 600 frames:");
+ 			RbCensusLog("every 600 frames:");        // 0036
++			RbStageSet(RBS_NONE);
+ 		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_MISPREDICT)
+ 		{

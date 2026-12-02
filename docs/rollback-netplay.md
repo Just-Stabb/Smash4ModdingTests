@@ -2379,6 +2379,28 @@ every new hook or count shows in the first 600-frame lines that it ran.
 - **Run 30** (`docs/rollback-phase2.md`): P53 (every 4th frame), P54 (no rollback), P55 (P53 with re-run frames sending no sound
   command).
 
+### Phase 2 results: run 30, P53 (2026-12-02)
+
+The 0036 build (Actions run 46890941420). P53 (every 4th frame) crashed during frame 853 (153 rollbacks, no G mismatch): no CRASH REPORT
+line, nothing in Cemu's log; the last probe lines are the attribution's repeat at 830 - 832, and the rollback at 852 completed. P54
+and P55 weren't run. The first 600-frame lines had the measurements:
+- **No call into Cemu's sound libraries** during the session: the sound engine mixes its own sounds (repeats have to be stopped in
+  the engine); its command allocator `0x03674C00`: 196 calls live, 60 in re-run passes, all on the logic thread.
+- **The render thread waits at the start of its frame** for a command buffer from NU's command manager (lr `0x04AE1C18` on
+  `0x366015BC`, from `0x0371F540` < `0x03333A88` (the render function) < `0x033021D0` (the render loop)); NU's command manager presents.
+- 64,151 `GX2DrawEx` and 5,022 `GX2DrawIndexedEx` in the first 600 frames.
+
+### Phase 2, after run 30's P53: 0036's measurements made safe, crashes reported (patch 0037, 2026-12-02)
+
+Details: `cemu/README.md`, "0036's measurements made safe, crashes reported (0037)". The crash's cause isn't known (no handler saw it).
+- **0036's per-frame code made safe**: the render chain's walk only inside the render thread's stack; per-thread and caller counts
+  in fixed tables (no strings or maps built in the hooks); the census's names built on first use.
+- **Crash reports**: fatal exceptions (stack overflow, failed `cemu_assert`, illegal instruction, heap corruption, stack buffer
+  overrun) reported from a helper thread with a minidump; `std::terminate` and pure virtual calls; Windows Error Reporting's local
+  dumps in `%LOCALAPPDATA%\CemuSmash4Dumps`; each report names where the probe last was.
+- **Run 31** (`docs/rollback-phase2.md`): P56 (every 4th frame), P57 (no rollback), P58 (P56 with re-run frames sending no sound
+  command): run 30's sessions again.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
