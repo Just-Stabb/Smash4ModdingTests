@@ -48,6 +48,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0038-smash4-rollback-rerun-sound-draws-dropped.patch` | Re-run sound commands and GPU draws dropped (phase 2, on top of 0001 - 0037): a re-run pass's sound command fails while it repeats the recorded run's (the repeated sounds; a misprediction's corrected sounds go through), and its own GPU draws outside display lists are skipped |
 | `patches/0039-smash4-rollback-stream-reads-sound-match-draw-wait.patch` | The sound stream, sound commands matched forward, the draw side's wait (phase 2, on top of 0001 - 0038): no rollback back past the sound engine's streaming reads (the frame-852 crash in `__FSPrepareCmd`); re-run sound commands all fail in sync mode, matched forward otherwise; the re-run passes' display lists and the GPU's writes followed; the draw side's wait timed |
 | `patches/0040-smash4-rollback-presents-per-render-sound-union-fx-free-binds.patch` | Presents per scene render, sound lists merged, draws from the effect heap's free blocks (phase 2, on top of 0001 - 0039): during rollbacks a present is shown once per scene render made (the slow start: re-run passes' presents each took a vsync); re-run sound commands matched out of order against a merged recorded list, a stack second argument not compared; GPU buffers bound into the effect heap's free blocks counted and their draws not made |
+| `patches/0041-smash4-rollback-fx-free-chain-streamout-data.patch` | The effect heap's free chain, the GPU's stream-out data (phase 2, on top of 0001 - 0040): 0040's free-block test made to work (the block type is at +0x10) and the effect heap's frees since the save followed; the GPU's stream-out data in the effect heap kept across a restore (Cemu's signature written back) and zeroed in free blocks; GPU particle draws counted and, as a test, not made |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -111,6 +112,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0037-smash4-rollback-safe-meas
 git apply path\to\Smash4ModdingTests\cemu\patches\0038-smash4-rollback-rerun-sound-draws-dropped.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0039-smash4-rollback-stream-reads-sound-match-draw-wait.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0040-smash4-rollback-presents-per-render-sound-union-fx-free-binds.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0041-smash4-rollback-fx-free-chain-streamout-data.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -576,7 +578,10 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_SND_DROP` | 0036 / 0038: (default) a re-run pass's sound command fails while it repeats the recorded run's; `0`: none fail; `all`: every re-run command fails |
 | `CEMU_SMASH4_RB_SKIP_STREAM` | 0039: `0`: the sound engine's streaming reads don't stop a rollback (0033) |
 | `CEMU_SMASH4_RB_PRESENTS` | 0040: `kick`: during rollbacks the command manager's presents follow the pass that last kicked the render (0031), not one shown per scene render made |
-| `CEMU_SMASH4_RB_FX_ORPHAN` | 0040: (default) the draw right after a GPU buffer bound into one of the effect heap's free blocks isn't made during rollbacks; `count`: counted only; `0`: off |
+| `CEMU_SMASH4_RB_FX_ORPHAN` | 0040: (default) the draw right after a GPU buffer bound into one of the effect heap's free blocks isn't made during rollbacks; `count`: counted only; `0`: off. 0041: blocks freed since the save count as free too |
+| `CEMU_SMASH4_RB_SO_KEEP` | 0041: (default) a restore's change to the GPU's stream-out data in the effect heap (a 16-byte piece holding Cemu's signature) is undone; `count`: counted only; `0`: off |
+| `CEMU_SMASH4_RB_SO_SCRUB` | 0041: (default) at a save, stream-out data in one of the effect heap's free blocks is zeroed and the buffer cache told; `count`: counted only; `0`: off |
+| `CEMU_SMASH4_RB_SO_DRAWS` | 0041: `skip`: draws that read the GPU's stream-out data in the effect heap as a vertex buffer aren't made at all (a test: the GPU particles aren't drawn) |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
@@ -1759,7 +1764,62 @@ syntax check of `Smash4Probe.cpp`, `GX2_Draw.cpp` and `GX2_shader_legacy.cpp` (`
 (0040: a present per render made, the cap of 3, every present outside rollbacks; out-of-order matches, the union list in sync mode,
 a stack second argument; a bind into a free block, the draw after it not made, a slot bound again, a stale block, `count`) passes,
 also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46975399014 (commit 6138a9b; every step passed; no
-warning in `Smash4Probe.cpp`, `GX2_Draw.cpp` or `GX2_shader_legacy.cpp`). Not run yet: run 34 (`docs/rollback-phase2.md`, P62 / P63 / P64).
+warning in `Smash4Probe.cpp`, `GX2_Draw.cpp` or `GX2_shader_legacy.cpp`). Run 34: see the next section.
+
+## The effect heap's free chain, the GPU's stream-out data (0041)
+
+Phase 2, run 34 (`docs/rollback-netplay.md`, "Phase 2 results: run 34"): P62 (every 4th frame), P63 (every frame) and P64 (P62 with
+0040's skip only counting) ran at full speed from the start, the sound right, no G mismatch; the effects still stuck (P63 more: the
+blast-zone KO effect too) and some flashed red, green or blue; P64 looked as P62. The user: the stuck effects light up a little at
+every turn of DK's neutral-special charge, and briefly when he rolls (both make new effects).
+
+- **0040's test had nothing to test.** Every window said "into the effect heap 35,918 (its free blocks not read) ... into one of its
+  free blocks 0 ... free blocks at the last save 0" (P62; 41,326 next, P63 67,258 / 79,092). The effect heap is an expanded heap
+  (`heap create kind 0 0x47e00000 size 0x3c00000`, caller `0x04a49ac4`), but 0040 took a block's type from the upper half of its
+  first word; Cemu's `MBlock2_t` keeps it at +0x10 (`typeCode`, `coreinit_MEM_ExpHeap.cpp`), so the first free block failed the check
+  and the read gave up. Now the chain is read with the type at +0x10 (the store test has a block typed the old way, refused, and
+  the right way, read). Blocks the game frees after the save (`MEMFreeToExpHeap` on the effect heap, followed until they're allocated
+  again) count as free too: a bind into one is a draw from memory the effect library has let go of in the live timeline. A failed
+  read is counted. The 0040 line adds "freed since the save", "the free chain not read" and "the effect heap's frees": free blocks at
+  the last save and the frees should be non-zero from the first window.
+- **The GPU's stream-out data in the effect heap.** The GPU's stream-out writes into the effect heap (0039's count) are 0x10- and
+  0x20-byte writes into 0x100-byte blocks in pairs 0x400 apart, with the buffer's offset word at +0x50 / +0x80 (P62's "the GPU wrote"
+  lines: `0x49475300` / `0x49475700`, ...): the effect library's GPU particles. Cemu keeps what a stream-out draw writes only in its
+  host buffer cache and writes a 16-byte signature into guest memory instead (`LatteBufferCache.cpp`, `c_streamoutSig0` / `1`); a
+  later upload of the page skips the 16-byte pieces that still hold it, so the host keeps the GPU's data. 0025 leaves such a range out
+  of the snapshot while its heap block is the same allocation and puts it back when it isn't (P62 / P64: "isn't in the same heap block
+  any more: back in the snapshot", 12 logged each); a restore that then writes other bytes over a piece holding the signature makes
+  the buffer cache upload them over the GPU's particles, and a range left in a freed block keeps a dead emitter's GPU data on the host
+  for whatever is put there next. Now every range the GPU streams out to in the effect heap is followed (from Latte's stream-out
+  write): before a restore the 16-byte pieces holding the signature are noted; after it a piece the restore turned into other bytes
+  is counted and gets the signature back, before the restored pages go to the buffer cache (`CEMU_SMASH4_RB_SO_KEEP=count`: counted
+  only, `=0`: off); at each save a range inside one of the effect heap's free blocks (its emitter gone) has its signatures zeroed and
+  the buffer cache told, and isn't followed any more (`CEMU_SMASH4_RB_SO_SCRUB=count` / `0`). Binds of stream-out data as a vertex
+  buffer and the draws right after them are counted; `CEMU_SMASH4_RB_SO_DRAWS=skip` doesn't make those draws at all, a test: the GPU
+  particles aren't drawn, so if the stuck effects stay, they aren't GPU particles. Logged every 600 frames: "the GPU's stream-out data
+  in the effect heap (0041; ...)". Run 34's stream-out writes into the effect heap were 0 in the first 600 frames (0 / 174 / 0 / 174 /
+  174 / 258 / 0 a window, the same in all three sessions), so these counters can be 0 in the first window; the free-block ones can't.
+- **The light-up clue.** The stuck effects brighten when new effects are made (each turn of DK's charge, a roll's dust): they're
+  drawn by draws that exist without rollbacks too (0038: the render side's draws equal P54's, window by window) with data that new
+  effects write. Both tests above are about that: a draw reading a block the effect library freed (whose bytes the next effect
+  writes) and GPU particle data the host keeps for a dead or rewound emitter.
+- **Gameplay and the dumps.** G mismatches 0 in every window of all three sessions; no Q lines. The first mismatch with the
+  reference is after the match: P62 / P64 at 3950 (the fighters re-made one frame before the reference, the known match-end offset of
+  runs 3 and 4: `fighters=3abf2a20650683e7` here, `0000000000000000` there); P63 re-made them at 3951 as the reference and first differs
+  at 4503, on the results screen (only the rng; no fighter exists, so its dump holds only the FighterManager, the clock and the sync
+  manager: 3 regions, 5,710 bytes, where P62's at 3950 holds the 16 gameplay objects, 4.7 MB).
+- **Sound in P63.** 0040's merge works (out of order 0; P62 / P64 0 "not in the recorded run"), but P63 still counts 33 / 73 / 65 / 73 /
+  89 / 63 / 25 a window: all one command, caller `0x03677FEC`, r3 `0x1CC`, its second argument on the logic thread's stack, which a re-run
+  makes more often than the live run (the first re-run's extras are then added to the list). In sync mode they all fail, so nothing
+  is heard; in misprediction mode they'd go through. Not changed yet.
+
+Checked here: 0001 - 0041 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in the changed code); `check_gameplay_sites.py`: 258 of 258 sites (0041
+adds none); `cemu/tests/rollback_store_test.cpp` (0041: a block typed at +0 refused and at +0x10 read; a block freed since the save,
+bound and its draw not made, then allocated again in part; stream-out ranges noted from the GPU's write (not outside the effect heap,
+not the offset word), a bind as a vertex buffer counted and skipped with `skip`, a restore's change undone and with `count` only
+counted, a signature put back counted; a range in a free block counted, then zeroed, the buffer cache told, no longer followed) passes,
+also with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

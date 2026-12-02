@@ -1,0 +1,462 @@
+Smash 4 rollback phase 2, after run 34: the effect heap's free chain read (0040's test had nothing to test), its frees since the
+save followed, the GPU's stream-out data in the effect heap kept across a restore and zeroed in free blocks, GPU particle draws
+counted (and, as a test, not made); applied after 0001-0040 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 34: P62 (every
+4th frame), P63 (every frame) and P64 (P62 with 0040's skip only counting) ran at full speed from the start with the sound right,
+no G mismatch, but the effects stuck as before (P63 more) and flashed red, green or blue; P62 looked as P64. 0040's line said
+"into the effect heap 35918 (its free blocks not read) ... free blocks at the last save 0" in every window: 0040 read a block's type
+from +0's upper half, and Cemu's MBlock2_t keeps it at +0x10, so the first free block failed the check and nothing was tested.
+The GPU's stream-out into the effect heap: 0x10 / 0x20-byte writes into 0x100-byte blocks in pairs 0x400 apart (the effect
+library's GPU particles), 174 / 182 a window; 0025 leaves such a range out while its heap block is the same allocation and puts it
+back when it isn't (run 34: "isn't in the same heap block any more: back in the snapshot"). Cemu keeps stream-out results only in
+its host buffer cache and marks guest memory with a 16-byte signature that a later upload skips; a restore that writes other bytes
+there makes the cache upload them over the GPU's particles.
+Now:
+- the free chain is read with the type at +0x10 ('FR'); blocks freed since the save (MEMFreeToExpHeap on the effect heap, until
+  allocated again) count as free too; reads that fail are counted;
+- every stream-out range in the effect heap is followed: a restore's change to a 16-byte piece holding the signature is counted and
+  undone (the signature written back; CEMU_SMASH4_RB_SO_KEEP=count / 0), and at a save a range in a free block has its signatures
+  zeroed and the buffer cache told (CEMU_SMASH4_RB_SO_SCRUB=count / 0);
+- binds of stream-out data as a vertex buffer and the draws after them are counted; CEMU_SMASH4_RB_SO_DRAWS=skip doesn't make
+  those draws (a test: the GPU particles aren't drawn at all).
+cemu/README.md "The effect heap's free chain, the GPU's stream-out data (0041)", docs/rollback-netplay.md "Phase 2",
+docs/rollback-phase2.md.
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 28bf5d4..3c8e523 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -498,9 +498,11 @@ namespace Smash4Probe
+ 	bool GpuProbeActive() { return s_p2 || Rb_GpuWanted(); }
+ 
+ 	static void RbGpuWriteCount(uint32 kind, uint32 addr); // 0039 (below)
++	static void RbSoNote(uint32 kind, uint32 addr, uint32 size); // 0041 (below): the GPU's stream-out into the effect heap
+ 	void OnGpuWrite(uint32 kind, uint32 addr, uint32 size)
+ 	{
+ 		RbGpuWriteCount(kind, addr);
++		RbSoNote(kind, addr, size);                   // 0041
+ 		if (kind != GPU_FLIP_COUNT)
+ 			RbNoteGpuThread();                        // 0011: Latte's host thread, for crash reports
+ 		Rb_OnGpuWrite(addr, size);                  // 0007: Latte's writes inside the snapshot are left out of it
+@@ -3243,6 +3245,8 @@ namespace Smash4Probe
+ 	static bool s_rbSkipStreamOn = true;
+ 	static std::atomic<uint32> s_rbEftLo{ 0 }, s_rbEftHi{ 0 }; // 0039: the effect heap (region eft), for the GPU writes' count
+ 	static void RbFxFreeRefresh();                     // 0040 (at the draws, below): the effect heap's free blocks, at each save
++	static void RbFxHeapOp(uint32 heap, uint32 mem, bool alloc); // 0041: the effect heap's frees since the save
++	static void RbSoScrub();                                // 0041: stream-out data left in the effect heap's free blocks, at each save
+ 	// a rule that skips every rollback isn't a rule: after this many in a row (CEMU_SMASH4_RB_SKIP_LOADING_MAX, 0: never) it stops for the
+ 	// session, logged with the threads that tripped it
+ 	static uint32 s_rbLoadSkipRun = 0, s_rbLoadSkipMax = 30;
+@@ -3887,6 +3891,7 @@ namespace Smash4Probe
+ 	{
+ 		if (!s_rbSession || !mem || s_rbMode == RB_OFF)
+ 			return;
++		RbFxHeapOp(heap, mem, alloc);                 // 0041
+ 		PPCInterpreter_t* hCPU = PPCInterpreter_getCurrentInstance();
+ 		OSThread_t* cur = hCPU ? coreinit::OSGetCurrentThread() : nullptr;
+ 		const uint32 t = cur ? memory_getVirtualOffsetFromPointer(cur) : 0;
+@@ -4248,6 +4253,7 @@ namespace Smash4Probe
+ 		RbSndOnSave(k);                               // 0017
+ 		RbTdOnSave(k);                                // 0020: held teardowns out of reach made before the save
+ 		RbFxFreeRefresh();                            // 0040
++		RbSoScrub();                                  // 0041 (with 0040's free blocks, just read)
+ 		uint64 npages = 0;
+ 		if (s_rbFull)
+ 		{
+@@ -7867,7 +7873,11 @@ namespace Smash4Probe
+ 	static std::atomic<uint32> s_rbFxFreeN{ 0 };
+ 	static uint32 s_rbFxOrphanLogged = 0;
+ 	static thread_local uint64 t_rbFxOrphanMask = 0;   // the bind slots holding a free block's address on this thread
+-	// the free chain of the expanded heap at `heap`: {block header, block end} (a block: +4 its data size, +0xC the next; data at +0x14)
++	static std::map<uint32, uint32> s_rbFxFreedLive;    // 0041: block header -> data end, freed since the last save
++	static std::atomic<uint64> s_rbFxFrees{ 0 }, s_rbFxBindsFreedLive{ 0 }, s_rbFxReadFailed{ 0 };
++	// the free chain of the expanded heap at `heap`: {block header, block end} (a block: +4 its data size, +0xC the next, +0x10 its
++	// type 'FR' / 'UD' (16 bits); data at +0x14). 0041: run 34 read 0 free blocks at every save ("its free blocks not read"): 0040 took
++	// the type from +0's upper half, where Cemu's MBlock2_t keeps other fields (coreinit_MEM_ExpHeap.cpp: typeCode at +0x10)
+ 	static bool RbExpHeapFree(uint32 heap, std::vector<std::pair<uint32, uint32>>& out, uint32 probe = 0, bool* inFree = nullptr)
+ 	{
+ 		if (!heap || !memory_isAddressRangeAccessible(heap, 0x54) || memory_readU32(heap) != RB_EXPH)
+@@ -7875,7 +7885,7 @@ namespace Smash4Probe
+ 		uint32 b = memory_readU32(heap + 0x40);
+ 		for (uint32 n = 0; b && n < 65536; n++)
+ 		{
+-			if (!memory_isAddressRangeAccessible(b, 0x14) || (memory_readU32(b) >> 16) != 0x4652) // 'FR'
++			if (!memory_isAddressRangeAccessible(b, 0x14) || memory_readU16(b + 0x10) != 0x4652) // 'FR'
+ 				return false;
+ 			const uint32 end = b + 0x14 + memory_readU32(b + 4);
+ 			if (inFree && probe >= b && probe < end)
+@@ -7902,6 +7912,39 @@ namespace Smash4Probe
+ 		s_rbFxFree.swap(v);
+ 		s_rbFxFreeN = (uint32)s_rbFxFree.size();
+ 		s_rbFxRefreshes.fetch_add(1, std::memory_order_relaxed);
++		if (!ok)
++			s_rbFxReadFailed.fetch_add(1, std::memory_order_relaxed);
++		s_rbFxFreedLive.clear();                     // 0041: the frees since the last save start over
++	}
++	// 0041: blocks of the effect heap the game freed since the last save (and hasn't allocated again): a bind into one draws from memory
++	// the effect library has let go of in the live timeline (0040's list is the save's)
++	static void RbFxHeapOp(uint32 heap, uint32 mem, bool alloc)
++	{
++		if (s_rbFxOrphan == RB_FXORPHAN_OFF)
++			return;
++		std::unique_lock _l(s_rbFxFreeMutex);
++		if (!s_rbFxHeap || heap != s_rbFxHeap)
++			return;
++		if (alloc)
++		{
++			const uint32 sz = memory_isAddressRangeAccessible(mem - 0x14, 0x14) ? memory_readU32(mem - 0x10) : 0;
++			auto it = s_rbFxFreedLive.lower_bound(mem > 0x14 ? mem - 0x14 : 0);
++			if (it != s_rbFxFreedLive.begin())
++				--it;
++			while (it != s_rbFxFreedLive.end() && it->first < mem + std::max<uint32>(sz, 1))
++			{
++				if (it->second > mem - 0x14)
++					it = s_rbFxFreedLive.erase(it);
++				else
++					++it;
++			}
++			return;
++		}
++		if (!memory_isAddressRangeAccessible(mem - 0x14, 0x14))
++			return;
++		s_rbFxFrees.fetch_add(1, std::memory_order_relaxed);
++		if (s_rbFxFreedLive.size() < 65536)
++			s_rbFxFreedLive[mem - 0x14] = mem + memory_readU32(mem - 0x10);
+ 	}
+ 	static std::string RbStackChainText(uint32 thread, uint32 lr, uint32 sp, int depth)
+ 	{
+@@ -7920,18 +7963,204 @@ namespace Smash4Probe
+ 		}
+ 		return chain;
+ 	}
++	// ---- 0041: the GPU's stream-out data in the effect heap ----
++	// Cemu keeps what a stream-out draw writes (the effect library's GPU particles: run 34 logged 0x10 / 0x20-byte writes into
++	// 0x100-byte blocks of the effect heap, in pairs 0x400 apart, with the buffer's offset word at +0x50 / +0x80) only in its host
++	// buffer cache, and writes a 16-byte signature into each 16 bytes of guest memory instead (LatteBufferCache.cpp,
++	// c_streamoutSig0 / 1): a later upload of that page skips the 16-byte pieces that still hold it, so the host keeps the GPU's data.
++	// 0025 leaves such a range out of the snapshot while its heap block is the same allocation, and puts it back when it isn't
++	// (run 34: "isn't in the same heap block any more: back in the snapshot"); a restore then writes the saved bytes over it, and
++	// where they aren't the signature, the buffer cache uploads them over the GPU's particles. Now every range the GPU streams out
++	// to in the effect heap is followed: before a restore the pieces holding the signature are noted; after it, a piece the restore
++	// turned into other bytes is counted and gets the signature back (the host keeps the GPU's data, as without a rollback:
++	// CEMU_SMASH4_RB_SO_KEEP=count: counted only, =0: off). At each save a range inside one of the effect heap's free blocks (its
++	// emitter gone) has its signatures zeroed and the buffer cache told, so the next owner of those bytes can't be drawn with a dead
++	// emitter's GPU data (CEMU_SMASH4_RB_SO_SCRUB=count / 0). Binds of stream-out data as a vertex buffer are counted with the draws
++	// after them; CEMU_SMASH4_RB_SO_DRAWS=skip doesn't make those draws at all (a test: the GPU particles aren't drawn)
++	enum : uint32 { RB_SOFIX_OFF = 0, RB_SOFIX_COUNT = 1, RB_SOFIX_ON = 2 };
++	static uint32 s_rbSoKeep = RB_SOFIX_ON, s_rbSoScrubMode = RB_SOFIX_ON;
++	static bool s_rbSoSkipDraws = false;
++	static std::mutex s_rbSoMutex;
++	static std::map<uint32, uint32> s_rbSoRanges;      // start -> end, 16-byte aligned
++	static std::vector<std::pair<uint32, bool>> s_rbSoBefore; // the pieces before a restore: address, holding the signature
++	static std::atomic<uint64> s_rbSoWrites{ 0 }, s_rbSoNewRanges{ 0 }, s_rbSoSigBefore{ 0 }, s_rbSoTurned{ 0 }, s_rbSoKept{ 0 }, s_rbSoSigBack{ 0 },
++		s_rbSoFreeRanges{ 0 }, s_rbSoScrubbed{ 0 }, s_rbSoBinds{ 0 }, s_rbSoDraws{ 0 }, s_rbSoDrawsSkipped{ 0 }, s_rbSoRestores{ 0 };
++	static thread_local uint64 t_rbSoMask = 0;
++	constexpr uint64 RB_SO_SIG0 = 0xF0F0F0F0155C5B6Aull, RB_SO_SIG1 = 0x8BE6336411814F4Full; // Cemu's, in host byte order
++	static bool RbSoIsSig(uint32 a)
++	{
++		uint64 w[2];
++		memcpy(w, memory_base + a, 16);
++		return w[0] == RB_SO_SIG0 && w[1] == RB_SO_SIG1;
++	}
++	static void RbSoWriteSig(uint32 a)
++	{
++		const uint64 w[2] = { RB_SO_SIG0, RB_SO_SIG1 };
++		memcpy(memory_base + a, w, 16);
++	}
++	static void RbSoNote(uint32 kind, uint32 addr, uint32 size)
++	{
++		if (!s_rbSession || kind != Smash4Probe::GPU_STRMOUT_SIG || !size)
++			return;
++		const uint32 lo = s_rbEftLo.load(std::memory_order_relaxed), hi = s_rbEftHi.load(std::memory_order_relaxed);
++		if (!(addr >= lo && addr < hi))
++			return;
++		s_rbSoWrites.fetch_add(1, std::memory_order_relaxed);
++		const uint32 s = addr & ~15u, e = std::min<uint32>((addr + size + 15) & ~15u, hi);
++		std::unique_lock _l(s_rbSoMutex);
++		auto it = s_rbSoRanges.find(s);
++		if (it != s_rbSoRanges.end())
++			it->second = std::max(it->second, e);
++		else if (s_rbSoRanges.size() < 8192)
++		{
++			s_rbSoRanges[s] = e;
++			s_rbSoNewRanges.fetch_add(1, std::memory_order_relaxed);
++		}
++	}
++	static bool RbSoContains(uint32 a)
++	{
++		std::unique_lock _l(s_rbSoMutex);
++		auto it = s_rbSoRanges.upper_bound(a);
++		if (it == s_rbSoRanges.begin())
++			return false;
++		--it;
++		return a < it->second;
++	}
++	static std::vector<std::pair<uint32, uint32>> RbSoList()
++	{
++		std::unique_lock _l(s_rbSoMutex);
++		return std::vector<std::pair<uint32, uint32>>(s_rbSoRanges.begin(), s_rbSoRanges.end());
++	}
++	static void RbSoBeforeRestore()
++	{
++		s_rbSoBefore.clear();
++		if (!s_rbSession || s_rbSoKeep == RB_SOFIX_OFF)
++			return;
++		for (auto& r : RbSoList())
++			for (uint32 a = r.first; a + 16 <= r.second; a += 16)
++				if (memory_isAddressRangeAccessible(a, 16))
++				{
++					const bool sig = RbSoIsSig(a);
++					s_rbSoBefore.push_back({ a, sig });
++					if (sig)
++						s_rbSoSigBefore.fetch_add(1, std::memory_order_relaxed);
++				}
++		s_rbSoRestores.fetch_add(1, std::memory_order_relaxed);
++	}
++	// after RbRestore, before the restored pages go to the buffer cache (RbGpuFlushRestored)
++	static void RbSoAfterRestore()
++	{
++		{
++			std::unique_lock _l(s_rbFxFreeMutex);
++			s_rbFxFreedLive.clear();                 // the heap is the save's again
++		}
++		for (auto& c : s_rbSoBefore)
++		{
++			const bool sig = RbSoIsSig(c.first);
++			if (c.second && !sig)
++			{
++				s_rbSoTurned.fetch_add(1, std::memory_order_relaxed);
++				if (s_rbSoKeep == RB_SOFIX_ON)
++				{
++					RbSoWriteSig(c.first);
++					s_rbSoKept.fetch_add(1, std::memory_order_relaxed);
++				}
++			}
++			else if (!c.second && sig)
++				s_rbSoSigBack.fetch_add(1, std::memory_order_relaxed);
++		}
++		s_rbSoBefore.clear();
++	}
++	static void RbSoScrub()
++	{
++		if (!s_rbSession || s_rbSoScrubMode == RB_SOFIX_OFF)
++			return;
++		std::vector<std::pair<uint32, uint32>> free;
++		{
++			std::unique_lock _l(s_rbFxFreeMutex);
++			if (!s_rbFxHeap)
++				return;
++			free = s_rbFxFree;
++		}
++		std::vector<std::pair<uint32, uint32>> gone;
++		for (auto& r : RbSoList())
++		{
++			auto it = std::upper_bound(free.begin(), free.end(), std::make_pair(r.first, 0xFFFFFFFFu));
++			if (it == free.begin())
++				continue;
++			--it;
++			if (!(r.first >= it->first + 0x14 && r.second <= it->second))
++				continue;
++			s_rbSoFreeRanges.fetch_add(1, std::memory_order_relaxed);
++			if (s_rbSoScrubMode != RB_SOFIX_ON)
++				continue;
++			gone.push_back(r);
++			bool any = false;
++			for (uint32 a = r.first; a + 16 <= r.second; a += 16)
++				if (memory_isAddressRangeAccessible(a, 16) && RbSoIsSig(a))
++				{
++					memset(memory_base + a, 0, 16);
++					s_rbSoScrubbed.fetch_add(1, std::memory_order_relaxed);
++					any = true;
++				}
++			if (any)
++				LatteBufferCache_notifyDCFlush(r.first, r.second - r.first);
++		}
++		if (gone.empty())
++			return;
++		std::unique_lock _l(s_rbSoMutex);
++		for (auto& r : gone)
++			s_rbSoRanges.erase(r.first);
++	}
++	static void RbSoLog(const char* when)
++	{
++		size_t n;
++		{
++			std::unique_lock _l(s_rbSoMutex);
++			n = s_rbSoRanges.size();
++		}
++		static const char* const mode[3] = { "off", "counted", "on" };
++		Log("[rb] {} session {} frame {}: the GPU's stream-out data in the effect heap (0041; keep {}, scrub {}, draws {}): stream-out writes {}, new ranges "
++			"{}, ranges followed {}; restores {}: 16-byte pieces holding the GPU's data before one {}, turned into other bytes by it {} (signature written back {}), "
++			"signature put back where there was none {}; ranges in a free block at a save {} (pieces zeroed {}); binds of stream-out data as a vertex buffer {}, "
++			"draws right after one {} (not made {})", when, s_sessionIndex, s_frame, mode[s_rbSoKeep], mode[s_rbSoScrubMode],
++			s_rbSoSkipDraws ? "not made (CEMU_SMASH4_RB_SO_DRAWS=skip)" : "made", s_rbSoWrites.exchange(0), s_rbSoNewRanges.exchange(0), n,
++			s_rbSoRestores.exchange(0), s_rbSoSigBefore.exchange(0), s_rbSoTurned.exchange(0), s_rbSoKept.exchange(0), s_rbSoSigBack.exchange(0),
++			s_rbSoFreeRanges.exchange(0), s_rbSoScrubbed.exchange(0), s_rbSoBinds.exchange(0), s_rbSoDraws.exchange(0), s_rbSoDrawsSkipped.exchange(0));
++	}
++	static void RbSoSessionEnd()
++	{
++		std::unique_lock _l(s_rbSoMutex);
++		s_rbSoRanges.clear();
++		s_rbSoBefore.clear();
++	}
++
+ 	// kind 0 an attribute buffer, 1 a vertex uniform block, 2 a pixel one, 3 a geometry one; index its slot
+ 	void OnGx2Bind(uint32 kind, uint32 index, uint32 addr)
+ 	{
+-		if (!s_rbSession || s_rbFxOrphan == RB_FXORPHAN_OFF || kind > 3 || index >= 16)
++		if (!s_rbSession || kind > 3 || index >= 16)
+ 		{
+ 			t_rbFxOrphanMask = 0;
++			t_rbSoMask = 0;
+ 			return;
+ 		}
+ 		const uint64 bit = 1ull << (kind * 16 + index);
++		const uint32 lo = s_rbEftLo.load(std::memory_order_relaxed), hi = s_rbEftHi.load(std::memory_order_relaxed);
++		const bool inEft = addr >= lo && addr < hi;
++		if (kind == 0 && inEft && RbSoContains(addr))   // 0041
++		{
++			t_rbSoMask |= bit;
++			s_rbSoBinds.fetch_add(1, std::memory_order_relaxed);
++		}
++		else
++			t_rbSoMask &= ~bit;
++		if (s_rbFxOrphan == RB_FXORPHAN_OFF)
++		{
++			t_rbFxOrphanMask = 0;
++			return;
++		}
+ 		s_rbFxBinds.fetch_add(1, std::memory_order_relaxed);
+-		const uint32 lo = s_rbEftLo.load(std::memory_order_relaxed), hi = s_rbEftHi.load(std::memory_order_relaxed);
+-		if (!(addr >= lo && addr < hi))
++		if (!inEft)
+ 		{
+ 			t_rbFxOrphanMask &= ~bit;
+ 			return;
+@@ -7954,7 +8183,7 @@ namespace Smash4Probe
+ 				}
+ 			}
+ 		}
+-		bool liveFree = false;
++		bool liveFree = false, freedLive = false;
+ 		if (cachedFree)
+ 		{
+ 			std::vector<std::pair<uint32, uint32>> none;
+@@ -7962,6 +8191,23 @@ namespace Smash4Probe
+ 			if (!liveFree)
+ 				s_rbFxBindsStale.fetch_add(1, std::memory_order_relaxed);
+ 		}
++		else
++		{
++			// 0041: freed since the save (and not allocated again)
++			std::unique_lock _l(s_rbFxFreeMutex);
++			auto it = s_rbFxFreedLive.upper_bound(addr);
++			if (it != s_rbFxFreedLive.begin())
++			{
++				--it;
++				if (addr >= it->first + 0x14 && addr < it->second)
++				{
++					freedLive = liveFree = true;
++					fb = it->first;
++					fe = it->second;
++					s_rbFxBindsFreedLive.fetch_add(1, std::memory_order_relaxed);
++				}
++			}
++		}
+ 		if (!liveFree)
+ 		{
+ 			t_rbFxOrphanMask &= ~bit;
+@@ -7975,25 +8221,38 @@ namespace Smash4Probe
+ 			PPCInterpreter_t* h = PPCInterpreter_getCurrentInstance();
+ 			const uint32 t = CurThreadDet();
+ 			static const char* const kn[4] = { "attribute buffer", "vertex uniform block", "pixel uniform block", "geometry uniform block" };
+-			Log("[rb] 0040: a GPU buffer bound into a free block of the effect heap: {} {} at 0x{:08x} ({}; free block 0x{:08x}-0x{:08x}), thread 0x{:08x} {}, "
+-				"calls {}; frame {}, {}", kn[kind], index, addr, RbName(addr), fb, fe, t, RbThreadName(t),
++			Log("[rb] 0040: a GPU buffer bound into a free block of the effect heap{}: {} {} at 0x{:08x} ({}; free block 0x{:08x}-0x{:08x}), thread 0x{:08x} {}, "
++				"calls {}; frame {}, {}", freedLive ? " (0041: freed since the save)" : "", kn[kind], index, addr, RbName(addr), fb, fe, t, RbThreadName(t),
+ 				h ? RbStackChainText(t, h->spr.LR, h->gpr[1], 6) : std::string("-"), s_frame, s_rbRerun ? "re-running" : "live");
+ 		}
+ 	}
+ 	static void RbFxBindLog(const char* when)
+ 	{
+ 		Log("[rb] {} session {} frame {}: GPU buffers bound (0040, {}): {} in all, into the effect heap {} ({}), into one of its free blocks {} "
+-			"(found free at the save but allocated since: {}); draws right after such a bind {}, not made {}; free blocks at the last save {}, saves read {}",
++			"(found free at the save but allocated since: {}; 0041: freed since the save {}); draws right after such a bind {}, not made {}; free blocks at "
++			"the last save {}, saves read {} (0041: the free chain not read {}); the effect heap's frees {}",
+ 			when, s_sessionIndex, s_frame, s_rbFxOrphan == RB_FXORPHAN_SKIP ? "draws from a free block not made" : s_rbFxOrphan == RB_FXORPHAN_COUNT ?
+ 			"counted only" : "not checked", s_rbFxBinds.exchange(0), s_rbFxBindsEft.exchange(0), s_rbFxHeap ? "an expanded heap" : "its free blocks not read",
+-			s_rbFxBindsFree.exchange(0), s_rbFxBindsStale.exchange(0), s_rbFxDrawsOrphan.exchange(0), s_rbFxDrawsSkipped.exchange(0), s_rbFxFreeN.load(),
+-			s_rbFxRefreshes.exchange(0));
++			s_rbFxBindsFree.exchange(0), s_rbFxBindsStale.exchange(0), s_rbFxBindsFreedLive.exchange(0), s_rbFxDrawsOrphan.exchange(0),
++			s_rbFxDrawsSkipped.exchange(0), s_rbFxFreeN.load(), s_rbFxRefreshes.exchange(0), s_rbFxReadFailed.exchange(0), s_rbFxFrees.exchange(0));
+ 	}
+ 
+ 	bool OnGx2Draw()
+ 	{
+ 		if (!s_rbSession)
+ 			return false;
++		// 0041: stream-out data bound as a vertex buffer since the thread's last draw: a GPU particle draw
++		if (t_rbSoMask)
++		{
++			t_rbSoMask = 0;
++			s_rbSoDraws.fetch_add(1, std::memory_order_relaxed);
++			if (s_rbSoSkipDraws)
++			{
++				t_rbFxOrphanMask = 0;
++				s_rbSoDrawsSkipped.fetch_add(1, std::memory_order_relaxed);
++				return true;
++			}
++		}
+ 		// 0040: a buffer bound into a free block of the effect heap since the thread's last draw (only the draw right after the bind:
+ 		// a slot the next shader doesn't read keeps its old binding, and that draw mustn't be taken for an effect's)
+ 		if (t_rbFxOrphanMask && s_rbFxOrphan != RB_FXORPHAN_OFF)
+@@ -8523,7 +8782,9 @@ namespace Smash4Probe
+ 		RbExMerge();
+ 		RbKtBegin();                                  // 0021
+ 		RbGpuDrain();                                 // 0018
++		RbSoBeforeRestore();                          // 0041
+ 		RbRestore(p0, P, pages);
++		RbSoAfterRestore();                           // 0041 (its pieces are on restored pages: the flush covers them)
+ 		RbGpuFlushRestored();                         // 0018
+ 		RbWakeParkedConds();                          // 0019
+ 		if (s_rbSkipPresentOn)
+@@ -9409,6 +9670,8 @@ namespace Smash4Probe
+ 		RbDrawWaitLog("end of");
+ 		RbPresentLog("end of");                       // 0040
+ 		RbFxBindLog("end of");
++		RbSoLog("end of");                            // 0041
++		RbSoSessionEnd();
+ 		s_rbNusFrames.clear();                        // 0038
+ 		s_rbNusNew.clear();
+ 		s_rbNusAdd.clear();                           // 0040
+@@ -9640,6 +9903,7 @@ namespace Smash4Probe
+ 			RbDrawWaitLog("every 600 frames:");
+ 			RbPresentLog("every 600 frames:");       // 0040
+ 			RbFxBindLog("every 600 frames:");
++			RbSoLog("every 600 frames:");            // 0041
+ 			RbStageSet(RBS_NONE);
+ 		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_MISPREDICT)
+@@ -9780,6 +10044,12 @@ namespace Smash4Probe
+ 		s_rbFxOrphan = RB_FXORPHAN_SKIP;              // 0040
+ 		if (const char* ov = Setting("CEMU_SMASH4_RB_FX_ORPHAN"))
+ 			s_rbFxOrphan = IEq(ov, "count") ? RB_FXORPHAN_COUNT : SettingOn("CEMU_SMASH4_RB_FX_ORPHAN") ? RB_FXORPHAN_SKIP : RB_FXORPHAN_OFF;
++		s_rbSoKeep = s_rbSoScrubMode = RB_SOFIX_ON;   // 0041
++		if (const char* sv = Setting("CEMU_SMASH4_RB_SO_KEEP"))
++			s_rbSoKeep = IEq(sv, "count") ? RB_SOFIX_COUNT : SettingOn("CEMU_SMASH4_RB_SO_KEEP") ? RB_SOFIX_ON : RB_SOFIX_OFF;
++		if (const char* sv = Setting("CEMU_SMASH4_RB_SO_SCRUB"))
++			s_rbSoScrubMode = IEq(sv, "count") ? RB_SOFIX_COUNT : SettingOn("CEMU_SMASH4_RB_SO_SCRUB") ? RB_SOFIX_ON : RB_SOFIX_OFF;
++		s_rbSoSkipDraws = Setting("CEMU_SMASH4_RB_SO_DRAWS") && IEq(Setting("CEMU_SMASH4_RB_SO_DRAWS"), "skip");
+ 		s_rbLoadSkipMax = 30;
+ 		if (ParseEnv("CEMU_SMASH4_RB_SKIP_LOADING_MAX", v))
+ 			s_rbLoadSkipMax = v;
+@@ -9891,6 +10161,11 @@ namespace Smash4Probe
+ 			"follow the kicking pass (CEMU_SMASH4_RB_PRESENTS=kick)" : "follow the kicking pass (0023's render hook isn't installed)",
+ 			s_rbFxOrphan == RB_FXORPHAN_SKIP ? "counted and not drawn" : s_rbFxOrphan == RB_FXORPHAN_COUNT ? "counted (CEMU_SMASH4_RB_FX_ORPHAN=count)"
+ 			: "not checked (CEMU_SMASH4_RB_FX_ORPHAN=0)");
++		Log("[rb] 0041: the effect heap's free chain read with the block type at +0x10; the GPU's stream-out data in the effect heap: a restore's change "
++			"to it {}; in free blocks at a save {}; its draws {}", s_rbSoKeep == RB_SOFIX_ON ? "undone (the signature written back)" : s_rbSoKeep ==
++			RB_SOFIX_COUNT ? "counted (CEMU_SMASH4_RB_SO_KEEP=count)" : "not checked (CEMU_SMASH4_RB_SO_KEEP=0)", s_rbSoScrubMode == RB_SOFIX_ON ?
++			"zeroed" : s_rbSoScrubMode == RB_SOFIX_COUNT ? "counted (CEMU_SMASH4_RB_SO_SCRUB=count)" : "not checked (CEMU_SMASH4_RB_SO_SCRUB=0)",
++			s_rbSoSkipDraws ? "not made (CEMU_SMASH4_RB_SO_DRAWS=skip: a test)" : "made");
+ 		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}; traced re-run passes {}",
+ 			RB_RENDER_START, RB_RENDER_END, s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out",
+ 			s_rbGpuDrainOn ? "drained" : "not waited for (CEMU_SMASH4_RB_GPU_DRAIN=0)",

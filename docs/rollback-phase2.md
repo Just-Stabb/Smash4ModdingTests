@@ -1185,3 +1185,39 @@ the folder with the new `Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's lo
 - Whether the speed is right from the start, at every 4th frame and at every frame.
 - Whether the replayed frames' sound check finds nothing new at every frame.
 - Whether the stuck effects come from drawing with effect memory a rollback freed (P62 against P64).
+
+## Results: run 34 (P62, P63, P64), 2026-12-02
+
+All three ran at full speed from the start, the sound was right and the results screen and menu were reached. The effects still got
+stuck (more in P63) and some flashed red, green or blue; P64 looked the same as P62. The effects test in that build never ran: it
+read the effect memory's list of free pieces from the wrong place and found none, so it had nothing to skip. Your note helps: stuck
+effects lighting up when DK charges or rolls means they're drawn again whenever new effects are made.
+
+The new build (patch 0041) fixes that test, adds a second one (the GPU's own particle data that Cemu keeps outside the game's memory),
+and has a switch that hides the GPU's particles altogether, to tell whether the stuck effects are those.
+
+## Run 35: P65, P66, P67 and P68 (the effect tests on, every frame, the tests only counting, no GPU particles)
+
+Four sessions of about 5 minutes. Get the newest build (Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`);
+`patches-applied.txt` must list `0041-smash4-rollback-fx-free-chain-streamout-data.patch` too. The files `P65_sync_every4.bat`,
+`P66_sync.bat`, `P67_sync_every4_fx_count.bat` and `P68_sync_every4_no_gpu_particles.bat` come with it (or unzip
+`Phase2_run35_bat_files.zip` into the folder with the new `Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P65_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch** the effects: do any get stuck or flash colours? Which
+   ones (dust, landing, shield hit, wind, the KO effect)? Are any effects missing or cut short that shouldn't be? **Listen** too. Let it
+   play through the results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P66_sync.bat` and do the same match again (every frame): the same questions.
+3. Double-click `P67_sync_every4_fx_count.bat` (as P65, with the effect tests only counting): do the effects look like P62's, or like P65's?
+4. Double-click `P68_sync_every4_no_gpu_particles.bat` (as P65, with the GPU's particles not drawn at all, so some effects will be
+   missing on purpose): **do any effects still get stuck?** Which effects are missing?
+5. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P65_`, `P66_`, `P67_` and `P68_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any
+`smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in each.
+
+**What it decides:**
+- Whether drawing from effect memory the game had freed is what leaves effects on screen (P65 against P67).
+- Whether the stuck effects are the GPU's particles at all (P68).
+- Whether the fixes hold at every frame (P66).

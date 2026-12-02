@@ -2464,6 +2464,27 @@ Details: `cemu/README.md`, "Presents per scene render, sound lists merged, draws
 - **Built** with MSVC on Actions: run 46975399014 (commit 6138a9b; every step passed; no warning in the changed files).
 - **Run 34** (`docs/rollback-phase2.md`): P62 (every 4th frame), P63 (every frame), P64 (P62 with the draws made).
 
+### Phase 2 results: run 34, P62, P63 and P64 (2026-12-02)
+
+The 0040 build (Actions run 46975399014). All three at full speed from the start (presents shown 599 / 600 a window, the live frames),
+the sound right, no G mismatch in any window, through the results screen to the menu. The effects still stuck (P63 more: the blast-zone
+KO effect too) and some flashed red, green or blue; P64 looked as P62. The user: the stuck effects light up a little at each turn of DK's
+neutral-special charge and briefly when he rolls. 0040's free-block test never ran: "its free blocks not read", free blocks at the last
+save 0 in every window (it read a block's type from the wrong word). P63's sound check still counts 25 - 89 re-run commands a window
+not in the recorded run, all one command (caller `0x03677FEC`, r3 `0x1CC`) a re-run makes more often than the live run (P62 / P64: 0).
+The first mismatch with the reference is after the match in all three (P62 / P64 at 3950: the known one-frame re-make offset; P63 at
+4503 on the results screen, only the rng, hence its small dump).
+
+### Phase 2, after run 34: the effect heap's free chain, the GPU's stream-out data (patch 0041, 2026-12-02)
+
+Details: `cemu/README.md`, "The effect heap's free chain, the GPU's stream-out data (0041)".
+- **0040's free-block test works now** (the block type at +0x10), and blocks freed since the save count as free too.
+- **The GPU's stream-out data in the effect heap** (Cemu keeps it only on the host and marks guest memory with a signature): a
+  restore's change to it is undone, and at a save it's zeroed in free blocks; `CEMU_SMASH4_RB_SO_KEEP` / `_SO_SCRUB=count`: counted only.
+- **GPU particle draws counted**; `CEMU_SMASH4_RB_SO_DRAWS=skip` doesn't make them (a test of whether the stuck effects are GPU particles).
+- **Run 35** (`docs/rollback-phase2.md`): P65 (every 4th frame), P66 (every frame), P67 (P65 with the three effect changes only
+  counting), P68 (P65 without GPU particle draws).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

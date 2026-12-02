@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0040 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0041 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -1878,10 +1878,10 @@ int main()
 		memset(memory_base + H, 0, 0x10000);
 		memory_writeU32(H, RB_EXPH);
 		memory_writeU32(H + 0x40, F1);                   // the free chain: F1 (0x200 bytes of data), F2 (0x100)
-		memory_writeU32(F1, 0x46520000);
+		memory_writeU32(F1 + 0x10, 0x46520000);          // 0041: the block's type 'FR' at +0x10 (Cemu's MBlock2_t)
 		memory_writeU32(F1 + 4, 0x200);
 		memory_writeU32(F1 + 0xC, F2);
-		memory_writeU32(F2, 0x46520000);
+		memory_writeU32(F2, 0x46520000);                 // 0040 read it here (+0's upper half): not a free block
 		memory_writeU32(F2 + 4, 0x100);
 		const uint32 lo0 = s_rbEftLo, hi0 = s_rbEftHi;
 		s_rbEftLo = H;
@@ -1891,6 +1891,10 @@ int main()
 		s_rbStopped = false;
 		s_rbFxOrphan = RB_FXORPHAN_SKIP;
 		RbFxBindLog("test:");
+		RbFxFreeRefresh();
+		CHECK(s_rbFxHeap == 0 && s_rbFxReadFailed == 1);  // run 34: "its free blocks not read"
+		memory_writeU32(F2, 0);
+		memory_writeU32(F2 + 0x10, 0x46520000);
 		RbFxFreeRefresh();
 		CHECK(s_rbFxHeap == H && s_rbFxFree.size() == 2 && s_rbFxFree[0] == std::make_pair(F1, F1 + 0x214));
 		OnGx2Bind(1, 2, 0x10000000);                     // outside the effect heap
@@ -1914,6 +1918,73 @@ int main()
 		CHECK(!OnGx2Draw() && s_rbFxDrawsOrphan == 3);
 		RbFxBindLog("test:");
 		CHECK(s_rbFxBinds == 0 && s_rbFxBindsFree == 0 && s_rbFxDrawsSkipped == 0);
+		// 0041: a block freed since the save (MEMFreeToExpHeap) and bound before it's allocated again: its draw isn't made
+		s_rbMode = RB_SYNC;
+		const uint32 U = H + 0x5000;
+		memory_writeU32(U + 4, 0x80);
+		RbFxHeapOp(H, U + 0x14, false);
+		CHECK(s_rbFxFreedLive.size() == 1 && s_rbFxFrees == 1);
+		RbFxHeapOp(H + 0x100, U + 0x14, false);          // another heap: not followed
+		CHECK(s_rbFxFreedLive.size() == 1);
+		OnGx2Bind(0, 4, U + 0x20);
+		CHECK(s_rbFxBindsFreedLive == 1 && s_rbFxBindsFree == 1 && OnGx2Draw() && s_rbFxDrawsSkipped == 1);
+		RbFxHeapOp(H, U + 0x14 + 0x40, true);            // part of it allocated again (a split): no longer freed
+		CHECK(s_rbFxFreedLive.empty());
+		OnGx2Bind(0, 4, U + 0x20);
+		CHECK(!OnGx2Draw() && s_rbFxBindsFreedLive == 1);
+		RbFxHeapOp(H, U + 0x14, false);
+		RbFxFreeRefresh();                               // a save: the frees since the last one start over
+		CHECK(s_rbFxFreedLive.empty());
+		// 0041: the GPU's stream-out data in the effect heap
+		const uint32 A = H + 0x6000;
+		memset(memory_base + A, 0, 0x40);
+		RbSoNote(Smash4Probe::GPU_STRMOUT_SIG, A, 0x20); // the GPU thread: a 0x20-byte stream-out (Cemu writes its signature)
+		RbSoWriteSig(A);
+		RbSoWriteSig(A + 0x10);
+		RbSoNote(Smash4Probe::GPU_STRMOUT_SIG, 0x10000000, 0x20); // outside the effect heap
+		RbSoNote(Smash4Probe::GPU_STRMOUT_OFFSET, A + 0x50, 4);   // the offset word: not data
+		CHECK(s_rbSoRanges.size() == 1 && s_rbSoRanges[A] == A + 0x20 && s_rbSoWrites == 1 && RbSoContains(A + 0x1F) && !RbSoContains(A + 0x20));
+		OnGx2Bind(0, 6, A);                              // read as a vertex buffer: a GPU particle draw
+		CHECK(s_rbSoBinds == 1 && !OnGx2Draw() && s_rbSoDraws == 1);
+		OnGx2Bind(1, 6, A);                              // a uniform block there isn't
+		CHECK(!OnGx2Draw() && s_rbSoDraws == 1);
+		s_rbSoSkipDraws = true;                          // CEMU_SMASH4_RB_SO_DRAWS=skip
+		OnGx2Bind(0, 6, A + 0x10);
+		CHECK(OnGx2Draw() && s_rbSoDrawsSkipped == 1);
+		s_rbSoSkipDraws = false;
+		// a restore that turns a piece of it into other bytes: the signature written back (the host keeps the GPU's data)
+		memset(memory_base + A + 0x20, 0, 0x20);
+		RbSoNote(Smash4Probe::GPU_STRMOUT_SIG, A + 0x20, 0x10);
+		RbSoBeforeRestore();
+		CHECK(s_rbSoBefore.size() == 3 && s_rbSoSigBefore == 2);
+		memset(memory_base + A, 0x11, 16);               // the restore: the saved bytes, not the signature
+		RbSoWriteSig(A + 0x20);                          // ... and the signature where the live bytes had none
+		RbFxHeapOp(H, U + 0x14, false);
+		RbSoAfterRestore();
+		CHECK(s_rbSoTurned == 1 && s_rbSoKept == 1 && RbSoIsSig(A) && s_rbSoSigBack == 1 && s_rbFxFreedLive.empty());
+		s_rbSoKeep = RB_SOFIX_COUNT;                     // =count: only counted
+		RbSoBeforeRestore();
+		memset(memory_base + A + 0x10, 0x22, 16);
+		RbSoAfterRestore();
+		CHECK(s_rbSoTurned == 2 && s_rbSoKept == 1 && !RbSoIsSig(A + 0x10));
+		s_rbSoKeep = RB_SOFIX_ON;
+		// a range in one of the effect heap's free blocks at a save: its signatures zeroed, the buffer cache told, not followed any more
+		RbSoNote(Smash4Probe::GPU_STRMOUT_SIG, F1 + 0x20, 0x10);
+		RbSoWriteSig(F1 + 0x20);
+		g_dcFlush.clear();
+		s_rbSoScrubMode = RB_SOFIX_COUNT;
+		RbFxFreeRefresh();
+		RbSoScrub();
+		CHECK(s_rbSoFreeRanges == 1 && s_rbSoScrubbed == 0 && RbSoContains(F1 + 0x20) && g_dcFlush.empty());
+		s_rbSoScrubMode = RB_SOFIX_ON;
+		RbSoScrub();
+		CHECK(s_rbSoFreeRanges == 2 && s_rbSoScrubbed == 1 && !RbSoIsSig(F1 + 0x20) && memory_readU32(F1 + 0x20) == 0 && !RbSoContains(F1 + 0x20));
+		CHECK(g_dcFlush.size() == 1 && g_dcFlush[0].first == F1 + 0x20 && g_dcFlush[0].second == 0x10 && RbSoContains(A));
+		RbSoLog("test:");
+		CHECK(s_rbSoWrites == 0 && s_rbSoTurned == 0 && s_rbSoScrubbed == 0 && s_rbSoDraws == 0 && s_rbSoRanges.size() == 2);
+		RbSoSessionEnd();
+		CHECK(s_rbSoRanges.empty());
+		s_rbMode = RB_OFF;
 		s_rbEftLo = lo0;
 		s_rbEftHi = hi0;
 	}
