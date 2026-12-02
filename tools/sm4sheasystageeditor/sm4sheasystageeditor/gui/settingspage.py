@@ -345,6 +345,22 @@ class SettingsPage(QScrollArea):
         self.clear_recent_button = b
         row.addWidget(b)
         f.addRow(roww)
+        st = SET.BY_KEY['recent_parts']                      # (1.17) the Parts palette's list
+        lab = QLabel()
+        lab.setWordWrap(True)
+        lab.setAccessibleName(st.label)
+        lab.setToolTip(st.help)
+        self.controls['recent_parts'] = lab
+        f.addRow(st.label, lab)
+        f.addRow(_hint(st.help))
+        roww = QWidget()
+        row = Flow(roww)
+        b = QPushButton('Clear recent parts')
+        b.setToolTip('Empty the Parts palette\'s list (pinned parts kept; your stages don\'t change)')
+        b.clicked.connect(self.win.clear_recent_parts)
+        self.clear_parts_button = b
+        row.addWidget(b)
+        f.addRow(roww)
 
     def _group_window(self, f):
         lab = QLabel()
@@ -414,6 +430,11 @@ class SettingsPage(QScrollArea):
                 lst.item(0).setFlags(Qt.NoItemFlags)
             self.remove_recent_button.setEnabled(bool(SET.get(s, 'recent')))
             self.clear_recent_button.setEnabled(bool(SET.get(s, 'recent')))
+            rp = SET.get(s, 'recent_parts')
+            pinned = sum(1 for e in rp if isinstance(e, dict) and e.get('pinned'))
+            self.controls['recent_parts'].setText('%d part(s) in the Parts palette%s' % (
+                len(rp), ' (%d pinned)' % pinned if pinned else ''))
+            self.clear_parts_button.setEnabled(any(not e.get('pinned') for e in rp if isinstance(e, dict)))
             self.refresh_window()
             self.file_label.setText('Settings file: %s%s' % (wrap_path(SET.path()), '' if os.path.exists(SET.path())
                                                              else ' (not written yet)'))
@@ -452,7 +473,7 @@ class SettingsPage(QScrollArea):
         box.setInformativeText(
             'You lose:\n'
             '- the project, game data folder and cross_f.rpx the Open project window remembers,\n'
-            '- the recent projects list,\n'
+            '- the recent projects list and the Parts palette\'s recent parts,\n'
             '- the look (theme, high contrast, text size),\n'
             '- the 3D view, snapping and playback choices,\n'
             '- the window\'s size and where its panels are.\n\n'

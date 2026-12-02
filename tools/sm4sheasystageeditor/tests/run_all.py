@@ -77,6 +77,9 @@ What it checks (results in WORK/results.txt):
      numbers (Castle Siege's swaps, Kalos's Dragon room / Rayquaza forced, Mushroom Kingdom U, Pokemon Stadium 2), the
      forms, the bake, Sm4shCloneTool 2.12's form schedule on the game's generic stage, copied rigged parts
      (v116_checks.py, python -I) and the window's Forms panel (v116_gui_test.py, screenshots 77 - 83).
+  RL-LY, G9. (1.17) placing parts with the mouse, the recent list, Blank Stage A, layers (v117_checks.py,
+     python -I) and the window's Parts palette, ghost, template button and layers (v117_gui_test.py, screenshots
+     84 - 91).
 """
 import copy
 import hashlib
@@ -1240,6 +1243,83 @@ def v116_gui(work, data, shots, exe):
     shutil.rmtree(sw, ignore_errors=True)
 
 
+V117_STAGES = ('Miiverse', 'BattleField_f', 'Kalos', '64Jungle', 'XDonkey')
+
+
+def _v117_data(sw, data, vparam=None, vui=None):
+    """(1.17) a data folder: the user's param / ui (their stage-select pictures: Blank Stage A is saved as a clone of
+    Miiverse) and the stages the checks take parts from"""
+    van = os.environ.get('SM4SHEASYSTAGEEDITOR_VANILLA_STAGES', '')
+    d2 = os.path.join(sw, 'data')
+    os.makedirs(os.path.join(d2, 'stage', 'melee'))
+    for n, given in (('param', vparam), ('ui', vui)):
+        src = given if given and os.path.isdir(given) else os.path.join(data, n)
+        if os.path.exists(src):
+            os.symlink(os.path.abspath(src), os.path.join(d2, n))
+    for n in V117_STAGES:
+        f = os.path.join(van, 'melee', n) if van else ''
+        if not os.path.isdir(f):
+            f = os.path.join(data, 'stage', 'melee', n)
+        if os.path.isdir(f):
+            os.symlink(os.path.abspath(f), os.path.join(d2, 'stage', 'melee', n))
+    return d2
+
+
+def v117(work, data, vparam=None, vui=None):
+    """(1.17) v117_checks.py under python -I: placing parts with the mouse (the ghost against the placement), the
+    recent list, Blank Stage A, models moved between layers (saved and read back)"""
+    import render_checks as RC
+    wd = os.path.join(work, 'v117')
+    if os.path.exists(wd):
+        shutil.rmtree(wd)
+    os.makedirs(wd)
+    d2 = _v117_data(wd, data, vparam, vui)
+    if not os.path.isdir(os.path.join(d2, 'stage', 'melee', 'BattleField_f')):
+        check('RL-LY the 1.17 checks (skipped: no BattleField_f)', True)
+        return
+    r = subprocess.run(RC.isolated(os.path.join(HERE, 'v117_checks.py'), [os.path.join(wd, 'w'), d2]),
+                       capture_output=True, text=True, timeout=3600, cwd=os.path.dirname(HERE))
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': got')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('RL-LY the 1.17 checks ran to their end under python -I (exit %d)%s' % (
+        r.returncode, '' if r.returncode == 0 else ': ' + r.stderr[-800:]), (r.returncode, len(lines) >= 40), (0, True))
+    shutil.rmtree(wd, ignore_errors=True)
+
+
+def v117_gui(work, data, shots, vparam=None, vui=None):
+    """G9. (1.17) v117_gui_test.py under xvfb (python -I): the Parts palette, the ghost following the mouse, clicks
+    placing, undo, Esc / right click, More parts, the list kept, an import placed, the template button, the layer
+    shown, models moved between layers; screenshots 84 - 91"""
+    import render_checks as RC
+    from sm4sheasystageeditor import project as PJ
+    sw = os.path.join(work, 'v117_gui_work')
+    if os.path.exists(sw):
+        shutil.rmtree(sw)
+    os.makedirs(sw)
+    d2 = _v117_data(sw, data, vparam, vui)
+    if not os.path.isdir(os.path.join(d2, 'stage', 'melee', 'BattleField_f')):
+        check('G9 the window\'s 1.17 test (skipped: no BattleField_f)', True)
+        return
+    project = os.path.join(sw, 'project')
+    PJ.new_project(project, d2, None)
+    cmd = RC.isolated(os.path.join(HERE, 'v117_gui_test.py'), [project, sw, shots or os.path.join(sw, 'shots')])
+    if shutil.which('xvfb-run'):
+        cmd = ['xvfb-run', '-a', '-s', '-screen 0 1920x1080x24'] + cmd
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, env=dict(os.environ, HOME=sw))
+    except subprocess.TimeoutExpired as e:
+        r = subprocess.CompletedProcess(cmd, -1, (e.stdout or b'').decode('utf-8', 'replace') if isinstance(
+            e.stdout, bytes) else e.stdout or '', 'timed out')
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(('ok  ', 'FAIL'))]
+    for ln in lines:
+        check(ln[5:].split(': ')[0] if ln.startswith('FAIL') else ln[5:], ln.startswith('ok  '))
+    check('G9 the window\'s 1.17 test ran to its end (exit %d)%s' % (r.returncode, '' if r.returncode == 0 else
+                                                                   ': ' + r.stderr[-800:]),
+          (r.returncode, len(lines) >= 30), (0, True))
+    shutil.rmtree(sw, ignore_errors=True)
+
+
 def v115(work, data, exe):
     """(1.15) v115_checks.py under python -I: the Stage Builder's parts against the game's own builder code (StageEdit
     run in the emulator), the editor's builder edits, what they make, a stage clone saved with them"""
@@ -1379,6 +1459,8 @@ def main():
     v115_gui(work, data, shots)                          # (1.15) G7. the window's 1.15
     v116(work, exe)                                      # (1.16) SC / KA / MU / TR / FO / ED / BK / GE / CP / WA
     v116_gui(work, data, shots, exe)                     # (1.16) G8. the window's 1.16
+    v117(work, data, vparam, vui)                        # (1.17) RL / PG / IM / LK / BA / LY
+    v117_gui(work, data, shots, vparam, vui)             # (1.17) G9. the window's 1.17
     import render_checks as RC                           # (1.7) Q. the game view
     RC.render_checks(check, work, stages, shots)
     if shots:

@@ -19,6 +19,16 @@ edits; the result is saved as a new stage clone as any vanilla stage is.
   `kalos_return`), played once (1.9) and started by the Logic tab (1.11): timer 1 runs from the start for the hall's
   time (10 s), and when it reaches 0 the animation restarts and the timer starts again for the whole cycle.
 
+(1.17) "Blank Stage A" (`blank_a`), on stage/melee/Miiverse: a plain starting point. Miiverse's layout as it is (its
+collision file untouched: the ground COL_00_Floor01 and the three drop-through platforms, the 8 spawns, the 8 respawns,
+the item spawner, the Final Smash points, the camera box (-170..170, -80..130) and the blast zone (-250..250,
+-138..192)), the same neutral light set as above, and only what fighters stand on drawn: its ground (stc_ring_set) and
+its three platforms (stc_platform_set, one model). Everything else is left out: the backdrop (stc_background_set), the
+Miiverse marks behind it (stc_mark_set), the posts and their frames (stc_messageboard_set, stc_frame_set) and the three
+joints they follow (dyr_FighterCallMotion_set, dyr_dummyMotion_set, dyr_shootDownMotion_set). Miiverse's ground and
+platforms are one mesh each with nothing else baked into them (a green checked side and a white top): kept whole. No
+rising platform (that is the other template).
+
 Kalos (stage class at 0x0245BA90, its update 0x0245DA00): a phase machine (+0x1978) with the time in it (+0x1968):
 phase 1 stays in the current room for its time (params list +0x1140: the hall 600 frames, each room 1500;
 Kalos_stdat.bin values 1-5), then picks the next room (a room after the hall, the hall after a room: 0x0245DAC0 -
@@ -40,6 +50,11 @@ KALOS_STDAT = {'hall': 1, 'room': 2, 'top': 7, 'down_speed': 8, 'down_accel': 9,
 KEY_STEP = 4                                        # a key every 4 frames along the curves (linear between)
 
 TEMPLATES = [
+    {'key': 'blank_a', 'title': 'Blank Stage A', 'base': 'Miiverse', 'form': 'melee',
+     'description': 'A plain stage to build on: Miiverse\'s ground and three platforms, its spawn and respawn points, '
+                    'item spawner, camera and blast zone, with a plain even light. No background and no decoration: '
+                    'add your own parts (Take parts, Import model) or change anything. Built from your own Miiverse '
+                    'folder; save it as a new stage clone.'},
     {'key': 'miiverse_rising', 'title': 'Miiverse, neutral lighting, rising top platform', 'base': 'Miiverse',
      'form': 'melee',
      'description': 'Miiverse\'s main stage and platforms (its posts left out), a plain even light (white from the '
@@ -48,6 +63,7 @@ TEMPLATES = [
                     's, gone 30 s, back down in about 1.9 s; Kalos\'s own timing and motion). Built from your own '
                     'Miiverse folder; save it as a new stage clone.'},
 ]
+BLANK_KEEP = ['stc_ring_set', 'stc_platform_set']         # (1.17) Blank Stage A: what fighters stand on
 DROP = ['dyr_FighterCallMotion_set', 'dyr_dummyMotion_set', 'dyr_shootDownMotion_set', 'stc_frame_set',
         'stc_messageboard_set']
 SPLIT_FROM, TOP_PART, TOP_COL = 'stc_platform_set', 'stc_platform_top_set', 'COL_00_PlatformC_through'
@@ -217,6 +233,8 @@ def apply(ed, key, kalos_stdat=None, log=print):
     doc = ed.doc
     if doc.name != t['base']:
         raise TemplateError('the template is built on %s, not %s' % (t['base'], doc.name))
+    if key == 'blank_a':
+        return apply_blank(ed, t, log)
     if SPLIT_FROM not in doc.parts:
         raise TemplateError('%s has no %s' % (doc.name, SPLIT_FROM))
     k = kalos_values(kalos_stdat)
@@ -290,6 +308,35 @@ def apply(ed, key, kalos_stdat=None, log=print):
     ed.dirty = True
     ed.changed()
     log('template %s: %s' % (t['title'], ', '.join('%s %s' % kv for kv in out.items() if kv[0] != 'template')))
+    return out
+
+
+def apply_blank(ed, t, log=print):
+    """(1.17) Blank Stage A: every part but BLANK_KEEP left out, the collision file as it is, the neutral light set"""
+    doc = ed.doc
+    missing = [n for n in BLANK_KEEP if n not in doc.parts]
+    if missing:
+        raise TemplateError('%s has no %s' % (doc.name, ', '.join(missing)))
+    out = {'template': t['key']}
+    dropped = [n for n in list(doc.parts) if n not in BLANK_KEEP]
+    for n in dropped:
+        ed.delete_part(n)
+    out['kept'], out['dropped'] = list(BLANK_KEEP), dropped
+    rel = 'render/light_set_param.bin'
+    if rel not in doc.files:
+        raise TemplateError('%s has no %s' % (doc.name, rel))
+    sets = sorted({int(p.lightset) for p in doc.parts.values() if 0 <= int(p.lightset) <= 15} or {0})
+
+    def light():
+        doc.files[rel] = neutral_light_set(doc.files[rel], sets)
+    ed.edit('neutral lighting', light)
+    out['light_sets'] = sets
+    ed.undo_stack.clear()
+    ed.redo_stack.clear()
+    ed.dirty = True
+    ed.changed()
+    log('template %s: kept %s; left out %s; neutral light set(s) %s' % (t['title'], ', '.join(BLANK_KEEP),
+                                                                       ', '.join(dropped), sets))
     return out
 
 

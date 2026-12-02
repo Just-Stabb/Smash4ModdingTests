@@ -392,16 +392,22 @@ class Props(QScrollArea):
         f = form(g)
         # (1.13) each field applies at once (one undo step each); the Layer shows the part's own (1.12 showed "(keep
         # its own)" whatever it was, and the fields below waited for a button)
+        # (1.17) the layers by their plain names (layerview.py), the draw range as the detail; a change is the Scene
+        # tree's Move to layer (the layer's light set and drawing order, what it does in game said)
+        from .. import layerview as LYV
         self.layer = narrow(QComboBox())
-        for k, (label, _ls, dr, _o) in enumerate(ST.LAYERS):
-            self.layer.addItem('%s (%d)' % (label.split(' (')[0], dr), k)
-            self.layer.setItemData(k, '%s: draw range %d' % (label, dr), Qt.ToolTipRole)
+        for dr in LYV.MOVABLE:
+            self.layer.addItem('%s (%d)' % (LYV.name(dr), dr), dr)
+            self.layer.setItemData(self.layer.count() - 1, '%s: %s' % (LYV.title(dr), LYV.WHAT[dr]), Qt.ToolTipRole)
         self.layer.addItem('Its own', None)
-        self.layer.setItemData(len(ST.LAYERS), 'Its own draw range and light set (below)', Qt.ToolTipRole)
-        self.layer.setToolTip('Which layer the part is drawn on: the stage itself, or a background farther away (its '
-                              'draw range, light set and drawing order set as that layer\'s; applied at once)')
+        self.layer.setItemData(self.layer.count() - 1, 'Its own draw range (below)', Qt.ToolTipRole)
+        self.layer.setToolTip(LYV.EXPLAIN + ' Applied at once; the layer\'s light set and drawing order come with '
+                              'it.')
         self.layer.activated.connect(self._layer)
         f.addRow('Layer', self.layer)
+        self.layer_hint = Wrap(LYV.EXPLAIN)
+        self.layer_hint.setObjectName('hint')
+        f.addRow(self.layer_hint)
         self.lightset = QSpinBox()
         self.lightset.setRange(0, 63)
         self.lightset.setToolTip('The light set (a set of the stage\'s lights, in its light file) the part is lit by')
@@ -799,9 +805,8 @@ class Props(QScrollArea):
                 ', origin: %s' % p.origin if p.origin != 'stage' else '', files,
                 '; animation: ' + ', '.join(p.anims) if p.anims else '', len(p.texture_ids()), nb,
                 '\nIts collision: ' + ', '.join(cols) if cols else '', '\nNote: ' + p.note if p.note else ''))
-            k_ = next((k for k, (_l, ls, dr, _o) in enumerate(ST.LAYERS) if dr == p.draw_range and ls == p.lightset),
-                      next((k for k, (_l, _ls, dr, _o) in enumerate(ST.LAYERS) if dr == p.draw_range), None))
-            self.layer.setCurrentIndex(self.layer.findData(k_) if k_ is not None else self.layer.count() - 1)
+            k_ = self.layer.findData(p.draw_range)
+            self.layer.setCurrentIndex(k_ if k_ >= 0 else self.layer.count() - 1)
             self.xmb_note.setText('Applied at once (undo: Ctrl+Z); written into its model.xmb when the stage is '
                                   'saved.%s' % (' Drawn on the layer set (draw range %d).' % p.draw_range
                                                 if p.layer_set else ''))
@@ -1030,9 +1035,10 @@ class Props(QScrollArea):
 
     # ---- edits from the forms
     def _layer(self, _i):
-        k = self.layer.currentData()
-        if k is not None and self.ed.sel and self.ed.sel[0] == 'part':
-            self._run(lambda: self.ed.set_layer(self.ed.sel[1], layer=k))
+        dr = self.layer.currentData()
+        if dr is not None and self.ed.sel and self.ed.sel[0] == 'part' and \
+                self.ed.doc.parts[self.ed.sel[1]].draw_range != dr:
+            self.win.move_parts_to_layer([self.ed.sel[1]], dr)          # (1.17) as the Scene tree's Layers rows
 
     def _xmb(self):
         if self.ed.sel and self.ed.sel[0] == 'part':

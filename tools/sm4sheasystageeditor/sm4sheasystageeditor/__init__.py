@@ -20,5 +20,8 @@ model fitted to the gimmick; 1.15: the game's Stage Builder's parts (ground and 
 moving floors, springs, cannons) made as its own code makes them, on Sm4shCloneTool 2.11's gimmicks; 1.16: on Sm4shCloneTool
 2.12, transforming / travelling stages shown and played one form at a time (their own code run for a whole cycle: the
 Forms panel, forms switched off, a form or event forced, the live lvd record), their code baked into a stage clone with
-a form schedule the clone tool switches in game, copied rigged animated parts no longer stretched)."""
-VERSION = "1.16.0"
+a form schedule the clone tool switches in game, copied rigged animated parts no longer stretched; 1.17: parts placed
+the Super Mario Maker way (the Parts palette of recent parts with pictures, a part following the mouse until a click
+places it, again and again; imports the same), a template button where a stage to start from is picked, the "Blank
+Stage A" template, the toolbar's layer shown (one layer of models at a time) and models moved between layers)."""
+VERSION = "1.17.0"

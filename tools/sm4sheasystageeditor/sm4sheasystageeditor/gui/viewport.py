@@ -98,6 +98,9 @@ class Viewport(QOpenGLWidget):
         self.gizmo_angle = None           # (1.13) the turn shown while a ring is dragged
         self.outlined = []                # (1.13) the models outlined in the last picture
         self.hidden_parts = set()
+        self.ghost = None                 # (1.17) the part being placed (placing.Ghost), following the mouse
+        self.ghost_at = None              # (1.17) where a click puts it now (snapped)
+        self.layer_filter = None          # (1.17) only this layer's models drawn and picked (None: all layers)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -139,7 +142,15 @@ class Viewport(QOpenGLWidget):
         sm = LGX.sim(doc) if (self.playing or self.frame) else None
         if sm is not None:
             out -= sm.at(int(self.frame))['hidden']
+        if self.layer_filter is not None:                   # (1.17) the toolbar's layer: its models only
+            from .. import layerview as LYV
+            out &= LYV.on_layer(doc, self.layer_filter)
         return out
+
+    def overlay_live(self):
+        """(1.17) the collision, points and gimmicks can be picked (and are drawn fully): all layers or the stage's
+        layer shown; on a background layer alone they are drawn faded and clicks go to that layer's models"""
+        return self.layer_filter in (None, 0)
 
     def group_off(self, key):
         """(1.10) the group is hidden (View > Hide by group)"""
@@ -199,6 +210,9 @@ class Viewport(QOpenGLWidget):
                                       self.theme.outline_rgba(), self.theme.outline_px() * dpr, fbo, self.loop,
                                       self.preview)
             self.outlined = out
+            if self.ghost is not None and self.ghost_at is not None and self.mode == 'place':   # (1.17)
+                self.renderer.draw_ghost(self.ghost.matrices(self.ghost_at), self.cam, int(w * dpr), int(h * dpr),
+                                         fbo, tint=self.theme.ghost_rgba(), alpha=0.62)
             self.gl_error = None
         except Exception as e:      # noqa: BLE001
             self.gl_error = str(e)
@@ -416,6 +430,8 @@ class Viewport(QOpenGLWidget):
         self._paint_grid(p, w, h)
         st = self.ed.live_layout(self.frame) if hasattr(self.ed, 'live_layout') else None
         dim = bool(st and st.get('file') and st['file'] != self.ed.doc.lvd_rel)   # (1.16) another record is live
+        faded = not self.overlay_live()            # (1.17) a background layer alone: the stage's objects faded
+        dim = dim or faded
         if dim:
             p.setOpacity(0.35)
         if self.show['boxes']:
@@ -462,6 +478,8 @@ class Viewport(QOpenGLWidget):
                     self._paint_collision(p, ci, c, sel)
         if dim:
             p.setOpacity(1.0)
+        if faded:
+            p.setOpacity(0.35)
         if self.show['points']:
             for kind, items, key in (('spawn', lv.spawns, 'spawn'), ('respawn', lv.respawns, 'respawn')):
                 off = self.group_off(kind + 's')
@@ -490,8 +508,12 @@ class Viewport(QOpenGLWidget):
                     p.drawText(QRectF(q.x() - 2 * r, q.y() - r, 4 * r, 2 * r), Qt.AlignCenter, txt)
                     f.setBold(False)
                     p.setFont(f)
+        if faded:
+            p.setOpacity(1.0)
         if self.ed.doc.scene.data.get('builder') or self.mode == 'builder':    # (1.15) the Stage Builder's items
             BP.paint(self, p)
+        if self.mode == 'place' and self.ghost is not None and self.ghost_at is not None:     # (1.17)
+            self._paint_ghost(p)
         # the chain being drawn
         if self.mode == 'draw' and (self.draw_pts or self.cursor):
             pts = list(self.draw_pts) + ([self.cursor] if self.cursor else [])
@@ -517,6 +539,87 @@ class Viewport(QOpenGLWidget):
             p.setBrush(c)
             p.drawRect(QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)))
         self._paint_hud(p, w, h)
+        self._paint_banners(p, w, h)
+
+    # ------------------------------------------------------------ (1.17) placing, the layer shown
+    def _paint_ghost(self, p):
+        """the ghost's collision (dashed, in the placing colour), its gimmick rectangles and the spot (a cross)"""
+        g, at = self.ghost, self.ghost_at
+        col = QColor(self.theme.color('ghost'))
+        for pts, drop in g.collisions(at):
+            qs, fr = self.P(pts)
+            if len(qs) < 2 or not fr.all():
+                continue
+            p.setPen(QPen(col, self.theme.line_width(2.5), Qt.DashLine))
+            p.setBrush(Qt.NoBrush)
+            p.drawPolyline(QPolygonF(qs))
+        for l, r, b, t in g.rectangles(at):
+            qs, fr = self.P([(l, b), (r, b), (r, t), (l, t)])
+            if fr.all():
+                p.setPen(QPen(col, self.theme.line_width(2), Qt.DashDotLine))
+                c2 = QColor(col)
+                c2.setAlpha(40)
+                p.setBrush(c2)
+                p.drawPolygon(QPolygonF(qs))
+        (q,), fr = self.P([at])
+        if fr.all():
+            r = 7 * self.theme.scale
+            p.setPen(QPen(col, self.theme.line_width(2)))
+            p.drawLine(QPointF(q.x() - r, q.y()), QPointF(q.x() + r, q.y()))
+            p.drawLine(QPointF(q.x(), q.y() - r), QPointF(q.x(), q.y() + r))
+
+    def placing_hint(self):
+        """(1.17) the line shown while placing"""
+        g = self.ghost
+        snap = self.ed.snap if self.ed is not None else 0
+        return ('Placing %s.  Left click: place (click again for another).  Right click / Esc: stop.  Ctrl+Z: undo '
+                'the last one.%s%s' % (g.label if g is not None else 'it', '  Snapping to %g.' % snap if snap else '',
+                                      ('  Note: some ' + g.note + '.') if g is not None and g.note else ''))
+
+    def layer_banner(self):
+        """(1.17) the line saying which layer alone is shown, or None"""
+        if self.layer_filter is None or self.ed is None or self.ed.doc is None:
+            return None
+        from .. import layerview as LYV
+        doc = self.ed.doc
+        n = len(LYV.on_layer(doc, self.layer_filter))
+        return ('Showing: %s only (draw range %d): %d of %d models. The others are hidden, not deleted:  [  /  ]  '
+                'change, All layers shows them' % (LYV.name(self.layer_filter), self.layer_filter, n, len(doc.parts)))
+
+    def _paint_banners(self, p, w, h):
+        th = self.theme
+        fm = p.fontMetrics()
+        texts = []
+        b = self.layer_banner()
+        if b:
+            texts.append(('top', b))
+        if self.mode == 'place' and self.ghost is not None:
+            texts.append(('bottom', self.placing_hint()))
+        self.banners = texts
+        for where, t in texts:
+            r = fm.boundingRect(QRectF(0, 0, max(200.0, w - 40.0), 400).toRect(), Qt.TextWordWrap, t)
+            bw, bh = r.width() + 20, r.height() + 10
+            x = (w - bw) / 2.0
+            y = 10.0 if where == 'top' else h - bh - 12.0
+            if where == 'top' and w < 900:
+                y = 10.0 + 3 * (fm.height() + 10)
+            c = QColor(th.color('ghost'))
+            p.setPen(QPen(c, th.line_width(1.5)))
+            bg = QColor(th.color('label_bg'))
+            bg.setAlpha(235)
+            p.setBrush(bg)
+            p.drawRoundedRect(QRectF(x, y, bw, bh), 6, 6)
+            p.setPen(th.color('text'))
+            p.drawText(QRectF(x + 10, y + 5, bw - 20, bh - 10), Qt.AlignCenter | Qt.TextWordWrap, t)
+
+    def ghost_move(self, wp):
+        """(1.17) the ghost to the mouse's spot on the plane (snapped as the old click was: the grid and the points
+        nearby)"""
+        if wp is None or self.ed is None:
+            return
+        sp = self.ed.snapped(*wp) if self.ed.snap else wp
+        self.ghost_at = (float(sp[0]), float(sp[1]))
+        self.update()
 
     def grid_lines(self):
         """(1.3) what the grid draws now (grid.lines), or None when it is off"""
@@ -648,9 +751,11 @@ class Viewport(QOpenGLWidget):
                   'move': 'Move: drag a part (Shift: in depth) or a collision line',
                   'models': 'Models: drag the arrows (X / Y / Z), the square (XY), a ring of the sphere (turn about '
                             'X / Y / Z), the outer ring (about the view), inside it (free), the box (scale)',
-                  'place': 'Place: click where %s go%s (Esc: cancel)' % (getattr(self, 'place_what', 'they'),
+                  'place': ('Placing %s (left click: place; right click / Esc: stop)' % self.ghost.label
+                            if self.ghost is not None else
+                            'Place: click where %s go%s (Esc: cancel)' % (getattr(self, 'place_what', 'they'),
                                                                         ' (snapped)' if self.ed and self.ed.snap
-                                                                        else ''),
+                                                                        else '')),
                   'builder': 'Stage Builder: %s (the palette, right; Esc: select)' % dict(
                       (k, t) for k, t, _x in BP.TOOLS).get(getattr(getattr(self.win, 'builder_panel', None), 'tool',
                                                                    'select'), '')}[self.mode]]
@@ -1120,6 +1225,8 @@ class Viewport(QOpenGLWidget):
         """the overlay item under pixel (x, y): a selection tuple or None"""
         if self.ed is None or self.ed.doc is None:
             return None
+        if not self.overlay_live():                  # (1.17) a background layer alone: its models only
+            return None
         lv = self.ed.doc.lvd
         best = None
         bd = PICK_PX * self.theme.scale
@@ -1255,13 +1362,14 @@ class Viewport(QOpenGLWidget):
                             out.append(nid)
                             return
         lv = doc.lvd
-        if self.show['collision']:
+        live = self.overlay_live()                   # (1.17) a background layer alone: its models only
+        if self.show['collision'] and live:
             for c in lv.collisions:
                 if self._col_shown(c, True):
                     qs, fr = self.CP(c)
                     if fr.all():
                         take('col:' + c.name, qs)
-        if self.show['points']:
+        if self.show['points'] and live:
             for kind, items in (('spawn', lv.spawns), ('respawn', lv.respawns)):
                 if self.group_off(kind + 's'):
                     continue
@@ -1270,13 +1378,13 @@ class Viewport(QOpenGLWidget):
                         qs, fr = self.P([(pt.x, pt.y)])
                         if fr.all():
                             take('%s:%d' % (kind, k), qs)
-        if self.show['items'] and 'items' not in gh:
+        if self.show['items'] and 'items' not in gh and live:
             for k, it in enumerate(lv.items):
                 if self._shown('item:%d' % k, True):
                     qs, fr = self.P([p for sec in it.sections for p in sec.points])
                     if len(qs) and fr.all():
                         take('item:%d' % k, qs)
-        if self.show.get('gimmicks', True):
+        if self.show.get('gimmicks', True) and live:
             for k in SC.GIMMICK_KINDS:
                 for i, e in enumerate(SC._items(doc, k)):
                     if not self._shown('%s:%d' % (k, i), True) or GM.settings_point(k, e) or \
@@ -1287,8 +1395,8 @@ class Viewport(QOpenGLWidget):
                     if fr.all():
                         take('%s:%d' % (k, i), qs)
         if self.show['models'] and self.renderer is not None:
-            vis = {n for n in self.visible_parts() if not doc.parts[n].is_background and
-                   not self.ed.node_locked('part:' + n)}
+            vis = {n for n in self.visible_parts() if (not doc.parts[n].is_background or self.layer_filter is not None)
+                   and not self.ed.node_locked('part:' + n)}
             touched = set()
             if not inside and r.width() >= 1 and r.height() >= 1:
                 dpr = self.devicePixelRatioF()
@@ -1391,6 +1499,12 @@ class Viewport(QOpenGLWidget):
         if e.button() != Qt.LeftButton or self.ed is None or self.ed.doc is None:
             return
         wp = self.plane(x, y)
+        if self.mode == 'place' and self.ghost is not None:      # (1.17) a click places one; placing goes on
+            if wp is None:
+                return
+            self.ghost_move(wp)
+            self.win.place_ghost(self.ghost_at)
+            return
         if self.mode == 'place':                     # (1.11) click to place: then the picker opens (place_then)
             if wp is None:
                 return
@@ -1526,6 +1640,9 @@ class Viewport(QOpenGLWidget):
         if wp:
             self.status.emit('x %.2f  y %.2f' % wp)
         d = self.drag
+        if d is None and self.mode == 'place' and self.ghost is not None:     # (1.17) the ghost follows the mouse
+            self.ghost_move(wp)
+            return
         self.cursor_world = wp if self.mode == 'builder' else None     # (1.15) the pen's circle
         if d is not None and isinstance(d[0], str) and d[0].startswith('builder'):
             BP.move(self, wp)
@@ -1687,6 +1804,8 @@ class Viewport(QOpenGLWidget):
             x, y = e.position().x(), e.position().y()
             if d[1] == Qt.LeftButton and d[4] and self.ed is not None and self.ed.doc is not None:
                 self.cycle_pick(x, y)                # (1.13) Alt+click: the next one behind
+            elif d[1] == Qt.RightButton and self.mode == 'place' and self.ghost is not None:
+                self.win.end_placement()             # (1.17) a right click (no drag) stops placing
             elif d[1] == Qt.RightButton and self.ed is not None and self.ed.doc is not None:
                 self.win.view_menu(x, y)             # (1.13) right click: attach / detach / select ...
             return
@@ -1773,9 +1892,15 @@ class Viewport(QOpenGLWidget):
             if bp is not None:
                 bp.set_tool('select')
             return
+        if self.mode == 'place' and k == Qt.Key_Escape and self.ghost is not None:      # (1.17) placing stopped
+            self.win.end_placement()
+            return
         if self.mode == 'place' and k == Qt.Key_Escape:        # (1.11) placing cancelled
             self.place_then = None
             self.win.set_mode('select')
+            return
+        if k in (Qt.Key_BracketLeft, Qt.Key_BracketRight) and not mod & Qt.ControlModifier:   # (1.17) [ / ]
+            self.win.step_layer(-1 if k == Qt.Key_BracketLeft else 1)
             return
         if self.mode == 'draw' and k in (Qt.Key_Return, Qt.Key_Enter):
             self.finish_draw()

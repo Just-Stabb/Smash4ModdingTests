@@ -149,6 +149,17 @@ class MainWindow(QMainWindow):
         self.forms_dock = self._dock(self.forms_panel, 'Forms', Qt.RightDockWidgetArea, 'forms_dock')
         self.tabifyDockWidget(self.props_dock, self.forms_dock)
         self.forms_dock.hide()                   # (shown with a stage that has forms, or Stage > Forms and events)
+        from .partspalette import PartsPalette             # (1.17) the parts used lately, placed with the mouse
+        self.parts_palette = PartsPalette(self)
+        self.parts_scroll = _SA()                # (in a scroll area: it never holds the window's height up)
+        self.parts_scroll.setWidgetResizable(True)
+        self.parts_scroll.setWidget(self.parts_palette)
+        self.parts_scroll.setMinimumHeight(30)
+        self.parts_dock = self._dock(self.parts_scroll, 'Parts', Qt.RightDockWidgetArea, 'parts_dock')
+        self.tabifyDockWidget(self.props_dock, self.parts_dock)
+        self.placing_entry, self.placing_ctx, self.placed_count = None, {}, 0
+        self._sources = {}                       # (1.17) stages parts are taken from (the last few, opened once)
+        self._scenes = {}                        # (1.17) model files read for placing
         self.props_dock.raise_()
         self._menus()
         from . import gameview                  # (1.7) View > Game view
@@ -287,7 +298,20 @@ class MainWindow(QMainWindow):
         self.act_light.setChecked(self.settings['base_theme'] == 'light')
         A('import', '&Import model...', self.import_model, 'Ctrl+I', 'import',
           'A 3D model (OBJ, FBX, COLLADA, glTF) with its textures as a new part')
-        A('copy', '&Take parts from another stage...', self.copy_parts, 'Ctrl+Shift+C', 'copy')
+        A('copy', '&Take parts...', self.show_parts_palette, 'Ctrl+Shift+C', 'copy',      # (1.17) the palette
+          'The Parts palette: the parts you used lately, with their pictures. Click one, then click in the view to '
+          'put it there (as many as you like; right click or Esc stops). "More parts..." picks new ones from any stage')
+        A('more_parts', '&More parts from another stage...', lambda: self.copy_parts(), None, None,
+          'Browse every stage\'s parts (the game\'s and your clones) and pick some: they follow the mouse until you '
+          'click (and go into the Parts palette)')
+        A('stop_placing', 'Stop placing', lambda: self.end_placement(), None, None,
+          'Stop placing the part that follows the mouse (Esc or a right click in the view do the same)')
+        A('layer_prev', 'Previous layer', lambda: self.step_layer(-1), '[', 'layer_prev',      # (1.17) layers shown
+          'Show only the previous layer of the stage\'s models (All layers comes round too)')
+        A('layer_next', 'Next layer', lambda: self.step_layer(1), ']', 'layer_next',
+          'Show only the next layer of the stage\'s models (All layers comes round too)')
+        A('layer_all', 'All layers', lambda: self.set_layer_filter(None), None, None,
+          'Show the models of every layer (the default)')
         A('background', 'Copy part as &background...', self.background_copy, None, 'background',
           'A copy of the selected part on a background layer')
         A('slice', 'Collision from &model', self.collision_from_part, 'Ctrl+K', 'slice',
@@ -455,9 +479,12 @@ class MainWindow(QMainWindow):
         self.layout_menu.setToolTip('Which collision file, course or guest set of the stage is shown (the editor\'s '
                                     'view: kept with the project, never written to the stage)')
         self.layout_menu.aboutToShow.connect(self.fill_layouts)
+        lm = m.addMenu('Layer shown')                             # (1.17)
+        for a in (self.act_layer_all, self.act_layer_prev, self.act_layer_next):
+            lm.addAction(a)
         pm = m.addMenu('Panels')
         for d in (self.stage_dock, self.props_dock, self.settings_dock, self.bottom_dock, self.builder_dock,
-                  self.forms_dock):
+                  self.forms_dock, self.parts_dock):
             pm.addAction(d.toggleViewAction())
         pm.addSeparator()
         pm.addAction(self.act_reset_layout)
@@ -467,7 +494,8 @@ class MainWindow(QMainWindow):
         m = mb.addMenu('&Stage')
         for a in (self.act_mode_select, self.act_mode_draw, self.act_mode_drop, self.act_mode_move,
                   self.act_mode_models, self.act_rotate, self.act_attach, self.act_detach, None,
-                  self.act_import, self.act_copy, self.act_background, self.act_slice, None, self.act_spawn,
+                  self.act_import, self.act_copy, self.act_more_parts, self.act_stop_placing, self.act_background,
+                  self.act_slice, None, self.act_spawn,
                   self.act_respawn, self.act_itemline, None, self.act_animate, self.act_key, self.act_key_prev,
                   self.act_key_next, self.act_edit_keys, None, self.act_logic, self.act_check):
             m.addAction(a) if a else m.addSeparator()
@@ -501,13 +529,14 @@ class MainWindow(QMainWindow):
         for name, title, acts in (
                 ('tools', 'File and view', (self.act_project, self.act_save, self.act_build, None, self.act_undo,
                                             self.act_redo, None, self.act_view3d, self.act_frame, self.act_grid)),
+                ('layers', 'Layers', ()),             # (1.17) the layer shown: beside the view's tools
                 ('stage_tools', 'Stage tools', (self.act_mode_select, self.act_mode_draw, self.act_mode_drop,
                                                 self.act_mode_move, self.act_mode_models, None, self.act_import, self.act_copy,
                                                 self.act_slice, self.act_spawn, None, self.act_check)),
                 ('drawing', 'Drawing', ())):
             tb = QToolBar(title)
             tb.setObjectName(name)
-            tb.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            tb.setToolButtonStyle(Qt.ToolButtonIconOnly if name == 'layers' else Qt.ToolButtonTextUnderIcon)
             tb.setMovable(False)
             self.addToolBar(Qt.TopToolBarArea, tb)
             self.toolbars.append(tb)
@@ -518,7 +547,7 @@ class MainWindow(QMainWindow):
                     tb.addAction(a)
         self.toolbar = self.toolbars[0]
         self._tb_size()
-        tb = self.toolbars[2]
+        tb = self.toolbars[3]
         self.draw_box = QWidget()
         self.draw_labels = (QLabel(' Snap '), QLabel(' Surface '), QLabel(' Grid '))
         lab = self.draw_labels[0]
@@ -556,7 +585,25 @@ class MainWindow(QMainWindow):
         self.draw_stacked = None
         self._stack_drawing(False)
         tb.addWidget(self.draw_box)
+        tb = self.toolbars[1]                                    # (1.17) the layer shown: after the view's tools
+        self.layer_label = QLabel(' Layer ')
+        tb.addWidget(self.layer_label)
+        tb.addAction(self.act_layer_prev)
+        self.layer_box = QComboBox()
+        self.layer_box.setToolTip('Show only one layer of the stage\'s models: the stage itself, the near or the far '
+                                  'background ...; All layers (the default) shows them all. [ and ] step through '
+                                  'them. Hidden models are only hidden in the view, never deleted')
+        self.layer_box.setAccessibleName('Layer shown')
+        self.layer_box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.layer_box.setMinimumContentsLength(18)
+        self.layer_box.setMaximumWidth(int(250 * max(1.0, self.theme.scale)))
+        self.layer_label.setBuddy(self.layer_box)
+        self.layer_box.addItem('All layers', None)
+        self.layer_box.activated.connect(lambda _i: self.set_layer_filter(self.layer_box.currentData()))
+        tb.addWidget(self.layer_box)
+        tb.addAction(self.act_layer_next)
         # Tab: the toolbar's fields, then the viewport and the play bar (reading order)
+        QWidget.setTabOrder(self.layer_box, self.snap_box)            # (1.17) the layer shown (first row) first
         QWidget.setTabOrder(self.snap_box, self.grid_box)
         QWidget.setTabOrder(self.grid_box, self.kind_box)
         QWidget.setTabOrder(self.kind_box, self.view)
@@ -564,7 +611,8 @@ class MainWindow(QMainWindow):
         short = {'project': 'Project', 'save': 'Save', 'build': 'Build', 'undo': 'Undo', 'redo': 'Redo',
                  'view3d': 'Side view', 'frame': 'Frame', 'mode_select': 'Select', 'mode_draw': 'Draw',
                  'mode_drop': 'Platform', 'mode_move': 'Move', 'mode_models': 'Models', 'import': 'Import', 'copy': 'Take parts',
-                 'slice': 'Cut model', 'spawn': 'Spawn', 'check': 'Check', 'grid': 'Grid'}
+                 'slice': 'Cut model', 'spawn': 'Spawn', 'check': 'Check', 'grid': 'Grid', 'layer_prev': 'Previous',
+                 'layer_next': 'Next'}
         for k, t in short.items():
             getattr(self, 'act_' + k).setIconText(t)
 
@@ -1093,6 +1141,8 @@ class MainWindow(QMainWindow):
         self.playbar.loop.setChecked(s['loop'])
         self.playbar.set_speed(s['speed'], store=False)
         self._fill_recent()
+        if getattr(self, 'parts_palette', None) is not None:     # (1.17)
+            self.parts_palette.refresh()
         self.apply_grid()
         self.view.update()
 
@@ -1348,6 +1398,8 @@ class MainWindow(QMainWindow):
             self.run(lambda: fn(ci, li))
 
     def set_mode(self, mode, kind=None):
+        if mode != 'place' and self.view.ghost is not None:         # (1.17) placing stops
+            self._drop_ghost()
         self.view.mode = mode
         if kind:
             self.view.draw_kind = kind
@@ -1444,19 +1496,23 @@ class MainWindow(QMainWindow):
         if not self.confirm_discard():
             return
         dlg = D.StagePicker(self, self.project)
+        self.last_picker = dlg
         if dlg.exec() != QDialog.Accepted or not dlg.choice():
             return
         kind, name = dlg.choice()
+        if kind == 'template':                              # (1.17) the picker's "Start from a template"
+            self.new_from_template(name, confirm=False)
+            return
         self.load_stage(kind, name, dlg.form())
 
-    def new_from_template(self, key=None):
+    def new_from_template(self, key=None, confirm=True):
         """(1.12) File > New from template: a recipe (templates.TEMPLATES) applied to its base stage, opened from the
         project's data folder (the user's own files); then Save as new stage clone"""
         from .. import templates as TP
         if self.project is None:
             self.open_project()
             return
-        if not self.confirm_discard():
+        if confirm and not self.confirm_discard():
             return
         if not isinstance(key, str):
             dlg = D.TemplateDialog(self, self.project)
@@ -1512,6 +1568,10 @@ class MainWindow(QMainWindow):
             self.view.cam.side = True
             self.act_view3d.setChecked(True)
         self.ed.listeners.append(self._changed)
+        if self.view.ghost is not None:                     # (1.17) placing stops; every layer shown again
+            self._drop_ghost()
+            self.view.mode = 'select'
+        self.view.layer_filter = None
         self.view.hidden_parts = set()
         self.view.frame = 0
         if self.view.renderer:
@@ -1530,6 +1590,7 @@ class MainWindow(QMainWindow):
         from . import gameview
         self.log(gameview.effects_line(doc))
         self.view.frame_all()
+        self.fill_layer_box()
         self.refresh_selection()
         self.run_checks()
         self.logic_tab.refresh()
@@ -1723,7 +1784,8 @@ class MainWindow(QMainWindow):
 
     def add_gimmick(self, what):
         """(1.6) a gimmick element at the view's middle. (1.14) a ladder, spring or water: its look first (presets.py:
-        "No model (gimmick only)" or a stage's model fitted to it)"""
+        "No model (gimmick only)" or a stage's model fitted to it); (1.17) then it follows the mouse until a click
+        places it (and goes into the Parts palette)"""
         if self.ed is None:
             return
         t = self.view.cam.target
@@ -1734,9 +1796,14 @@ class MainWindow(QMainWindow):
             key = self.choose_look(what, (x - w / 2.0, x + w / 2.0, b, b + h))
             if key is None:
                 return
+            from .. import presets as PS                   # (1.17) then it follows the mouse until a click
             data = getattr(self.project, 'data', None)
-            self.run(lambda: self.ed.add_gimmick_preset(what, x, y, key, data))
-            return
+            if not any(PS.available(data, q) for q in PS.of(what)):     # no look to choose (no data folder):
+                self.run(lambda: self.ed.add_gimmick_preset(what, x, y, key, data))   # at the view's middle, as before
+                return None
+            p = PS.BY_KEY.get(key)
+            return self.start_placement({'kind': 'look', 'what': what, 'preset': key,
+                                         'look_title': p.title if p is not None else PS.NONE_TITLE})
         self.run(lambda: self.ed.add_gimmick(what, x, y))
 
     def add_enemy(self, name):
@@ -1883,12 +1950,12 @@ class MainWindow(QMainWindow):
         self.view.update()
 
     def import_model(self, path=None, at=None):
-        """(1.11) a click in the view first (where the model goes), then the import dialog"""
+        """(1.17) the import dialog, then the model follows the mouse until a click places it (again for more; it
+        goes into the Parts palette). at (x, y) given (scripts, 1.11 - 1.16's way): imported there at once"""
         if self.ed is None:
             return
-        if (at is None or isinstance(at, bool)) and not isinstance(path, str):
-            self.place_first('the model', lambda xy: self.import_model(None, xy))
-            return
+        if at is None or isinstance(at, bool):
+            return self.import_to_place(path if isinstance(path, str) else None)
         dlg = D.ImportDialog(self, self.ed.doc, path if isinstance(path, str) else None)
         if at is not None:
             dlg.tx.setValue(0.0)                # (1.12) the model's middle goes to the spot (import_model's at)
@@ -1904,6 +1971,49 @@ class MainWindow(QMainWindow):
             self.run(lambda: self.ed.collision_from_part(name))
         if name:
             self.after_import(name)
+
+    def import_to_place(self, path=None):
+        """(1.17) Import model: its file and options, then placing it with the mouse"""
+        from .. import placing as PL
+        dlg = D.ImportDialog(self, self.ed.doc, path)
+        dlg.tx.setValue(0.0)                    # the model's middle goes where you click
+        dlg.ty.setValue(0.0)
+        self.last_import_dialog = dlg
+        if dlg.exec() != QDialog.Accepted or dlg.scene is None:
+            return None
+        opts = dlg.options()
+        opts.translate = (0.0, 0.0, opts.translate[2])
+        rig = dlg.rig if opts.animate else None
+        entry = {'kind': 'import', 'path': os.path.abspath(dlg.path.text()), 'options': PL.options_json(opts),
+                 'collision': bool(dlg.make_col.isChecked())}
+        self._scenes[entry['path']] = dlg.scene
+        try:
+            g = PL.import_ghost(entry, self.ed.doc, dlg.scene, opts, rig, self.log)
+        except Exception as e:      # noqa: BLE001
+            QMessageBox.warning(self, APP, 'Can\'t import it: %s' % e)
+            return None
+        r = self._ghost_ratio(g)                # (1.12) a model far from the stage's size: fit it first?
+        self.last_size_ratio = r
+        if r is not None and not 0.05 <= r <= 20.0:
+            msg = ('%s is %s the stage (%.3g x its size): its units may be another scale (centimetres, inches). Fit '
+                   'it to the stage (80 %% of its width)?' % (PL.title(entry), 'much smaller than' if r < 1 else
+                                                             'much larger than', r))
+            self.log(msg)
+            if QMessageBox.question(self, APP, msg, QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == \
+                    QMessageBox.Yes:
+                opts.scale = float(opts.scale) * 0.8 / r
+                entry['options'] = PL.options_json(opts)
+                g = PL.import_ghost(entry, self.ed.doc, dlg.scene, opts, rig, self.log)
+        return self.start_placement(entry, {'scene': dlg.scene, 'opts': opts, 'rig': rig, 'ghost': g})
+
+    def _ghost_ratio(self, g):
+        import numpy as np
+        lo, hi = g.bounds_at(g.centre)
+        if not (np.isfinite(lo).all() and np.isfinite(hi).all()):
+            return None
+        w = float(max(hi[0] - lo[0], hi[1] - lo[1]))
+        sw = max(self.ed.stage_size()) or 1.0
+        return w / sw if w > 0 else None
 
     def after_import(self, name, ask=True):
         """(1.12) the new part framed (it is always seen, whatever its size), and a warning with "Fit to stage" when
@@ -2003,6 +2113,17 @@ class MainWindow(QMainWindow):
         self.act_attach.setEnabled(bool(flat))
         m.addAction(self.act_detach)
         self.act_detach.setEnabled(any(self.ed.doc.scene.parent(n) is not None for n in nodes))
+        parts = [SC.key(n) for n in self.ed.selected_nodes() if SC.kind(n) == 'part']
+        if parts:                                            # (1.17) Move to layer
+            from .. import layerview as LYV
+            lm = m.addMenu('Move to layer')
+            lm.setToolTip(LYV.EXPLAIN)
+            cur = {self.ed.doc.parts[n].draw_range for n in parts}
+            for dr in LYV.MOVABLE:
+                a = lm.addAction(LYV.title(dr))
+                a.setToolTip(LYV.WHAT[dr])
+                a.setEnabled(cur != {dr})
+                a.triggered.connect(lambda _c=False, dr=dr: self.move_parts_to_layer(parts, dr))
         m.addSeparator()
         m.addAction(self.act_rotate)
         m.addAction(self.act_delete)
@@ -2049,12 +2170,12 @@ class MainWindow(QMainWindow):
         self.view.update()
 
     def copy_parts(self, at=None):
-        """(1.11) a click in the view first (where the parts go), then the parts picker"""
+        """(1.17) More parts: the Take parts browser, then the parts follow the mouse until a click places them (again
+        for more; they go into the Parts palette). at (x, y) given (scripts, 1.11 - 1.16's way): placed there at once"""
         if self.ed is None or self.project is None:
             return
         if at is None or isinstance(at, bool):
-            self.place_first('the parts', lambda xy: self.copy_parts(xy))
-            return
+            return self.take_to_place()
         dlg = D.CopyPartsDialog(self, self.project, self.ed.doc)
         if dlg.exec() != QDialog.Accepted:
             return
@@ -2064,6 +2185,280 @@ class MainWindow(QMainWindow):
         spot = None if dlg.keep.isChecked() else at
         gim = dlg.gimmicks()                                     # (1.12) paired gimmicks
         self.run(lambda: self.ed.copy_parts(src, names, with_cols, cols, at=spot, gimmicks=gim))
+
+    def take_to_place(self):
+        """(1.17) the Take parts browser's choice as a palette entry, then placing it"""
+        dlg = D.CopyPartsDialog(self, self.project, self.ed.doc)
+        self.last_copy_dialog = dlg
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        src, names, with_cols, cols = dlg.picked()
+        if src is None or not (names or cols):
+            return None
+        kind_name = getattr(dlg, 'src_key', None) or dlg.stage.currentData()
+        entry = {'kind': 'parts', 'stage': list(kind_name), 'form': getattr(src, 'form', 'melee') or 'melee',
+                 'names': list(names), 'with_cols': bool(with_cols), 'cols': list(cols),
+                 'gimmicks': list(dlg.gimmicks()), 'keep': bool(dlg.keep.isChecked())}
+        self._sources[self._src_key(entry)] = src
+        return self.start_placement(entry, {'src': src})
+
+    # ------------------------------------------------------------ (1.17) placing with the mouse, the Parts palette
+    def show_parts_palette(self):
+        """Take parts: the Parts palette (the parts used lately); with none yet, the browser at once"""
+        self.parts_dock.show()
+        self.parts_dock.raise_()
+        self.parts_palette.refresh()
+        if self.ed is not None and self.project is not None and not self.settings.get('recent_parts') and \
+                not os.environ.get('SM4SHEASYSTAGEEDITOR_NO_BROWSE'):
+            self.copy_parts()
+
+    @staticmethod
+    def _src_key(e):
+        st = e.get('stage') or ['vanilla', '']
+        return (st[0], st[1], e.get('form', 'melee'))
+
+    def load_source(self, e):
+        """the stage a 'parts' entry takes from (the last few kept open)"""
+        k = self._src_key(e)
+        if k not in self._sources:
+            kind, name, form = k
+            self._sources[k] = (self.project.open_clone(name, form) if kind == 'clone' else
+                                self.project.open_vanilla(name, form))
+            while len(self._sources) > 4:
+                self._sources.pop(next(iter(self._sources)))
+        return self._sources[k]
+
+    def entry_available(self, e):
+        """(ok, why not) for a palette entry in this project"""
+        from .. import presets as PS
+        k = e.get('kind')
+        if k == 'parts':
+            if self.project is None:
+                return False, 'open a project first'
+            kind, name, form = self._src_key(e)
+            if kind == 'clone':
+                ok = os.path.isdir(self.project.clone_folder(name, form))
+                return ok, '' if ok else 'this project has no clone %s' % name
+            ok = bool(self.project.data) and os.path.isdir(os.path.join(self.project.data, 'stage', form, name))
+            return ok, '' if ok else 'stage/%s/%s isn\'t in the game data folder' % (form, name)
+        if k == 'import':
+            ok = os.path.exists(e.get('path', ''))
+            return ok, '' if ok else 'the file %s isn\'t there any more' % e.get('path', '')
+        if k == 'look':
+            p = PS.BY_KEY.get(e.get('preset'))
+            if p is None:
+                return True, ''
+            ok = PS.available(getattr(self.project, 'data', None), p)
+            return ok, '' if ok else 'stage/%s/%s isn\'t in the game data folder' % (p.form, p.stage)
+        return False, 'unknown'
+
+    def _ghost_of(self, e, ctx):
+        from .. import placing as PL
+        if ctx.get('ghost') is not None:
+            return ctx['ghost']
+        k = e['kind']
+        if k == 'parts':
+            ctx.setdefault('src', self.load_source(e))
+            return PL.parts_ghost(e, ctx['src'])
+        if k == 'import':
+            from .. import meshio
+            path = e['path']
+            sc = self._scenes.get(path) or meshio.load(path)
+            self._scenes[path] = sc
+            opts = PL.options_of(e.get('options', {}))
+            rig = None
+            if opts.animate:
+                from .. import animimport as AN
+                try:
+                    rig = AN.read(sc)
+                except Exception:   # noqa: BLE001
+                    rig = None
+            ctx.update(scene=sc, opts=opts, rig=rig)
+            return PL.import_ghost(e, self.ed.doc, sc, opts, rig, self.log)
+        if k == 'look':
+            return PL.look_ghost(e, getattr(self.project, 'data', None))
+        raise ValueError('unknown entry %r' % k)
+
+    def start_placement(self, entry, ctx=None):
+        """the entry follows the mouse in the view until a click places it (it goes first in the recent list)"""
+        from PySide6.QtGui import QCursor
+        from .. import placing as PL
+        if self.ed is None or self.ed.doc is None:
+            return None
+        ctx = dict(ctx or {})
+        ok, why = self.entry_available(entry)
+        if not ok:
+            QMessageBox.information(self, APP, 'Can\'t place %s: %s.' % (PL.title(entry), why))
+            return None
+        try:
+            g = self._ghost_of(entry, ctx)
+        except Exception as e:      # noqa: BLE001
+            self.log('error: %s' % e)
+            QMessageBox.warning(self, APP, 'Can\'t place %s: %s' % (PL.title(entry), e))
+            return None
+        entry = self.add_recent_part(entry, g)
+        if entry.get('kind') == 'parts' and entry.get('keep'):     # where they are on their stage: no click needed
+            self.run(lambda: PL.place(self.ed, entry, (0.0, 0.0), src=ctx.get('src')))
+            self.log('%s copied where it is on its stage' % PL.title(entry))
+            return None
+        if self.view.ghost is not None:
+            self._drop_ghost()
+        self.set_mode('place')
+        self.placing_entry, self.placing_ctx, self.placed_count = entry, ctx, 0
+        self.view.ghost = g
+        self.parts_dock.show()                   # the palette says what is being placed (its Stop placing button)
+        self.parts_dock.raise_()
+        pos = self.view.mapFromGlobal(QCursor.pos())
+        wp = self.view.plane(pos.x(), pos.y()) if self.view.rect().contains(pos) else None
+        if wp is None:
+            t = self.view.cam.target
+            wp = (float(t[0]), float(t[1]))
+        self.view.ghost_move(wp)
+        self.parts_palette.placing(g.label)
+        self.log('placing %s: left click in the view places it (again for another); right click or Esc stops%s'
+                 % (g.label, ('; some ' + g.note) if g.note else ''))
+        self.view.setFocus()
+        self.view.update()
+        return g
+
+    def place_ghost(self, at):
+        """a left click while placing: one placement at `at` (one undo step); placing goes on"""
+        from .. import placing as PL
+        e, ctx = self.placing_entry, self.placing_ctx
+        if e is None or self.ed is None:
+            return None
+        if e['kind'] == 'parts':
+            ctx.setdefault('src', self.load_source(e))
+        out = self.run(lambda: PL.place(self.ed, e, at, src=ctx.get('src'), data=getattr(self.project, 'data', None),
+                                        scene=ctx.get('scene'), opts=ctx.get('opts'), rig=ctx.get('rig')))
+        if out is not None:
+            self.placed_count += 1
+            self.log('placed %s at (%.1f, %.1f) (%d so far; Ctrl+Z takes it back)' % (
+                PL.title(e), at[0], at[1], self.placed_count))
+            self.tree.fill(self.ed, self.view.hidden_parts)
+        self.view.update()
+        return out
+
+    def _drop_ghost(self):
+        self.view.ghost, self.view.ghost_at = None, None
+        r = self.view.renderer
+        if r is not None:
+            self.view.makeCurrent()
+            try:
+                r.release_ghost()
+            finally:
+                self.view.doneCurrent()
+        self.parts_palette.placing(None)
+
+    def end_placement(self):
+        """Esc, a right click or Stop placing: the part no longer follows the mouse"""
+        if self.view.ghost is None and self.view.mode != 'place':
+            return
+        n = self.placed_count
+        label = self.view.ghost.label if self.view.ghost is not None else 'it'
+        self.placing_entry, self.placing_ctx = None, {}
+        self.set_mode('select')
+        self.log('stopped placing %s (%d placed)' % (label, n))
+
+    def add_recent_part(self, entry, ghost=None):
+        """the entry first in the recent list (its picture drawn now when it has none), kept in the settings"""
+        from .. import placing as PL
+        from .. import thumbs as TH
+        entry = dict(entry)
+        old = next((x for x in self.settings.get('recent_parts') or [] if PL.key(x) == PL.key(entry)), None)
+        if old is not None and old.get('thumb') and not entry.get('thumb'):
+            entry['thumb'] = old['thumb']
+        if ghost is not None and not (entry.get('thumb') and os.path.exists(entry['thumb'])):
+            try:
+                entry['thumb'] = TH.thumbnail(entry, ghost.matrices(ghost.centre), ghost.rects)
+            except Exception as e:  # noqa: BLE001
+                self.log('(no picture for %s: %s)' % (PL.title(entry), e))
+            if self.view.isVisible():
+                self.view.update()
+        self.set_setting('recent_parts', PL.add(self.settings.get('recent_parts') or [], entry))
+        self._parts_changed()
+        return next((x for x in self.settings['recent_parts'] if PL.key(x) == PL.key(entry)), entry)
+
+    def pin_recent_part(self, key, on=True):
+        from .. import placing as PL
+        self.set_setting('recent_parts', PL.pin(self.settings.get('recent_parts') or [], key, on))
+        self._parts_changed()
+
+    def remove_recent_part(self, key):
+        from .. import placing as PL
+        self.set_setting('recent_parts', PL.remove(self.settings.get('recent_parts') or [], key))
+        self._parts_changed()
+
+    def clear_recent_parts(self):
+        from .. import placing as PL
+        self.set_setting('recent_parts', PL.clear(self.settings.get('recent_parts') or []))
+        self._parts_changed()
+
+    def _parts_changed(self):
+        self.parts_palette.refresh()
+        if self.settings_page is not None:
+            self.settings_page.refresh()
+
+    # ------------------------------------------------------------ (1.17) the layer shown, moving models between layers
+    def fill_layer_box(self):
+        from .. import layerview as LYV
+        b = self.layer_box
+        b.blockSignals(True)
+        b.clear()
+        doc = self.ed.doc if self.ed is not None else None
+        ch = LYV.filter_choices(doc) if doc is not None else [(None, 'All layers')]
+        for dr, t in ch:
+            n = len(LYV.on_layer(doc, dr)) if doc is not None and dr is not None else None
+            b.addItem(t if n is None else '%s: %d' % (t, n), dr)
+            if dr is not None:
+                b.setItemData(b.count() - 1, '%s: %s' % (LYV.title(dr), LYV.WHAT.get(dr, '')), Qt.ToolTipRole)
+        b.setCurrentIndex(max(0, b.findData(self.view.layer_filter)))
+        b.blockSignals(False)
+
+    def set_layer_filter(self, dr):
+        """only the models of draw range dr drawn and picked (None: all layers)"""
+        from .. import layerview as LYV
+        self.view.layer_filter = dr
+        if dr is not None and self.ed is not None and self.ed.sel and self.ed.sel[0] == 'part' and \
+                self.ed.sel[1] not in LYV.on_layer(self.ed.doc, dr):
+            self.ed.select(None)                           # what can't be seen isn't selected
+            self.refresh_selection()
+        self.fill_layer_box()
+        self.log('showing %s' % ('all layers' if dr is None else LYV.title(dr) + ' only (the others are hidden in '
+                                                                                  'the view, not deleted)'))
+        self.view.update()
+
+    def step_layer(self, d):
+        from .. import layerview as LYV
+        if self.ed is None or self.ed.doc is None:
+            return
+        self.set_layer_filter(LYV.step(self.ed.doc, self.view.layer_filter, d))
+
+    def move_parts_to_layer(self, names, dr):
+        """the models moved to draw range dr (one undo step); what it does in game said in the log and the status
+        bar"""
+        from .. import layerview as LYV
+        names = [n for n in names if self.ed is not None and n in self.ed.doc.parts]
+        if not names:
+            self.log('only models have layers: select a model (collisions and points are on the fighters\' plane)')
+            return None
+        notes = self.run(lambda: self.ed.move_to_layer(names, dr))
+        if notes is None:
+            return None
+        lines = [t for v in notes.values() for t in v]
+        msg = 'Moved %s to the %s.' % (names[0] if len(names) == 1 else '%d models' % len(names), LYV.title(dr))
+        if self.view.layer_filter is not None and self.view.layer_filter != dr:
+            msg += ' It is not shown now (the view shows %s only).' % LYV.name(self.view.layer_filter)
+        if lines:
+            msg += ' In game: ' + '; '.join(lines) + '.'
+        self.statusBar().showMessage(msg, 15000)
+        self.last_layer_note = msg
+        self.log(msg)
+        self.fill_layer_box()
+        self.tree.fill(self.ed, self.view.hidden_parts)
+        self.refresh_selection()
+        self.view.update()
+        return notes
 
     def background_copy(self):
         if not (self.ed and self.ed.sel and self.ed.sel[0] == 'part'):

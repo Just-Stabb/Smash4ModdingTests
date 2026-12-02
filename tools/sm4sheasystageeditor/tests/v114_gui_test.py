@@ -132,9 +132,17 @@ def main():
     doc = w.ed.doc
     os.environ['SM4SHEASYSTAGEEDITOR_LOOK'] = 'water.xdolpic'
     n0 = len(doc.parts)
+
+    def place_here():
+        # (1.17) a gimmick with a look follows the mouse until a click: one click at the view's middle, then stop
+        if v.ghost is not None:
+            t = v.cam.target
+            w.place_ghost((round(float(t[0])), round(float(t[1]))))
+            w.end_placement()
     v.cam.target[:] = [0.0, -20.0, 0.0]
     w.add_gimmick('water')
     SH.pump(400)
+    place_here()
     dlg = getattr(w, '_look_dialog', None)
     if dlg is not None:
         check('PR the look dialog: "No model (gimmick only)" first, then the stages\' looks',
@@ -151,11 +159,13 @@ def main():
     v.cam.target[:] = [-60.0, 0.0, 0.0]
     w.add_gimmick('ladder')
     SH.pump(300)
+    place_here()
     if getattr(w, '_look_dialog', None) is not None:
         w._look_dialog.close()
     check('PR a ladder with 75m\'s look', len(doc.parts), n0 + 2)
     os.environ['SM4SHEASYSTAGEEDITOR_LOOK'] = 'none'
     w.add_gimmick('spring')
+    place_here()
     if getattr(w, '_look_dialog', None) is not None:
         w._look_dialog.close()
     check('PR a spring with no model (the default)', len(doc.parts), n0 + 2)

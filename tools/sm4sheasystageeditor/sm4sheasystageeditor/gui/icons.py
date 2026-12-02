@@ -191,6 +191,21 @@ def draw(name, p, c):
         _pen(p, c, 3)
         p.drawLine(QPointF(8, 14), QPointF(20, 14))
         p.drawLine(QPointF(44, 14), QPointF(56, 14))
+    elif name in ('layer_prev', 'layer_next'):     # (1.17) layers: three stacked sheets and an arrow
+        _pen(p, c, 4)
+        for k, y in enumerate((14, 26, 38)):
+            path = QPainterPath()
+            path.moveTo(10, y + 6)
+            path.lineTo(30, y)
+            path.lineTo(50, y + 6)
+            path.lineTo(30, y + 12)
+            path.closeSubpath()
+            p.drawPath(path)
+        _pen(p, c, 5)
+        if name == 'layer_prev':
+            _arrow(p, 58, 54, 40, 54, 8)
+        else:
+            _arrow(p, 40, 54, 58, 54, 8)
     elif name == 'text':
         f = p.font()
         f.setPixelSize(40)

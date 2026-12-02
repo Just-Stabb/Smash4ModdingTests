@@ -44,12 +44,17 @@ tools/sm4sheasystageeditor/
     presets.py                 (1.14) gimmick looks: a stage's ladder / spring / water / conveyor model fitted to one
     forms.py, bake.py          (1.16) a transforming stage's forms / events from its track (switched off, forced, the
                                live lvd record); the track baked into a clone's parts and its form schedule
+    placing.py, thumbs.py      (1.17) placing with the mouse: the recent list, the ghost of each kind (Take parts,
+                               import, gimmick looks) where a click puts it, the click; the palette's pictures (cached)
+    layerview.py               (1.17) layers in plain words: the filter's choices, moving models (light set / order),
+                               what a move does in game
+    templates.py               (1.12) File > New from template (Miiverse rising; (1.17) Blank Stage A)
     shading.py, glgame.py,     the game view: the stage shaders' maths (from shader/texas_cross.nsh), its GPU programs,
     stagefx.py                 HDR picture and glare; the stage's always-on particle effects (locator, .ptcl, particles)
     gui/                       the window: app, mainwindow, viewport (+ overlay), panels, scenetree (1.3), keys (1.5:
                                the key editor in the Timeline tab), dialogs, theme, icons, shots, (1.9) masterpacks
                                (the Master & packs tab: Sm4shCloneTool 2.2's master scan, pack export and merge),
-                               (1.16) formspanel (the Forms panel)
+                               (1.16) formspanel (the Forms panel), (1.17) partspalette (the Parts palette)
   tests/                       run_all.py, model_writers.py, sm4shcommand_check.cs, package_clean_test.py (repository)
   make_package.py              the standalone zip (the editor + clonetool/: Sm4shCloneTool's package, vendor, Aroma plugin)
 ```
@@ -2074,10 +2079,10 @@ stage) now runs ("as its code moves it": nothing moves).
   pens. Everything was run in the emulator (the game's own code for the collision, the floors, the parts' places), not
   in a match.
 
-### For 1.17 (each look's own textures)
+### For 1.18 (each look's own textures)
 
 The looks' textures come from one place, `builder.textures_of(look, set, folder)` (top / side / bar), and every look is
-its own model (`stc_sb_lookN_set`) with its own materials (`top_N`, `side_N`, `bar_N`): 1.17 can give each look a
+its own model (`stc_sb_lookN_set`) with its own materials (`top_N`, `side_N`, `bar_N`): 1.18 can give each look a
 texture of the user's (the builder's data already has `textures`: {look: {'top' / 'side' / 'bar': path}}, empty in
 1.15) and make the look's model again; the strokes are kept, so the ground is redrawn with it.
 
@@ -2291,3 +2296,110 @@ The frames between a stage's set-up and GO in game (the runs call GO at frame 1)
 of its animations (the stand-in keeps the first's count); Mushroom Kingdom U's water, urchin and beanstalk staying
 shown after their event (their end is their own animation's); everything baked and Sm4shCloneTool 2.12's schedule were
 run in the emulator only.
+
+## 1.17: placing parts the Super Mario Maker way, templates where you start, layers (on Sm4shCloneTool 2.12, unchanged)
+
+The user's requests: "make it so the taking parts button brings up a menu of recently used parts with previews and it
+displays the model or preview along with the movement of the mouse until its position is selected via left click ...
+a readily accessible button to select a new part from something else ... have adding models work the same way ...
+Think of how Super Mario Maker's tile/enemy placement works"; "when selecting a stage to clone, there's also a button
+to select a template. A new template "Blank Stage A" should just be Miiverse's layout and collision/spawn/item points
+with neutral lighting, and no decorative elements"; then "a button at the top to scroll through layers to render only
+things on that layer (All layers default)" and "make it easy to drag an object from one layer to another"; and, above
+all, that the editor be easy to use for someone who has never made a stage. Sm4shCloneTool is unchanged (2.12): every
+edit is one the editor already made; nothing new is written to a stage clone.
+
+### Placing (`placing.py`, `gui/partspalette.py`, the viewport's Place mode)
+
+- **Entries** (plain JSON, the setting `recent_parts`): `parts` (Take parts' choice: the stage (vanilla / clone), the
+  form, the part names, their collision, other collisions by index, the paired gimmicks, "where they are"), `import`
+  (the model file's path, its import options, collision from it), `look` (a ladder / spring / water and its 1.14 look,
+  or none). `placing.key` is an entry's identity (not its pin or picture). The list: the most recent first, pinned
+  ones first of all and never pushed out, at most `RECENT_MAX` = 24 (`add`, `pin`, `remove`, `clear`, `trim`).
+- **The ghost** (`placing.Ghost`): the parts as a click makes them (`plain_part`: the files, not the source stage's
+  code-placed pose, exactly what `copyparts.copy_parts` copies), each with its matrix before the move (a paired part's
+  `code_place`), whether it moves (the parts whose rigged collision follows their animation keep their place:
+  `place_copied`'s rule), the texture-only parts lending their textures (`lenders`, as the Take parts preview's
+  `mini_doc`), the collisions it brings (world points, drop-through, moves), a look's gimmick rectangle, and the middle
+  that goes on the spot: `place_copied`'s (the moving parts' drawn bounds at frame 0, else the collisions'), the built
+  import's (`Editor.import_model(at=)`'s), the rectangle's spot (`add_gimmick_preset`'s: the fit follows the rectangle
+  as it moves, `presets.fit_matrix` being affine in it). `matrices(at)` / `collisions(at)` / `rectangles(at)` are where
+  a click at `at` puts them.
+- **The click** (`placing.place`): `Editor.copy_parts(src, names, with_cols, cols, at=, gimmicks=)` (1.11 - 1.16's
+  click: `place_copied`, 1.16's rigged move, pairs, gimmicks, bound collisions, the logs), `Editor.import_model(at=)`
+  (and `collision_from_part` in the same `compound`: one undo step), `Editor.add_gimmick_preset(what, x, y, key)`.
+- **The view**: Place mode with `Viewport.ghost`; a mouse move puts the ghost at the plane point under the mouse,
+  snapped as 1.11's click was (`Editor.snapped`: the grid and points nearby); a left click places one and placing goes
+  on; Esc, a right click without a drag, Stop placing, another mode or another stage end it. `gl.Renderer.draw_ghost`
+  draws the ghost's parts at frame 0 into a picture of their own (its own depth: whole, never hidden by the stage) and
+  lays it over the view at 62 %, tinted 25 % with the theme's `ghost` colour and rimmed with it; its models are uploaded
+  under the `GHOST` prefix (the stage's `sync` leaves them) and let go when placing ends. The overlay draws its
+  collision dashed, its gimmick rectangles and a cross on the spot, and the hint along the bottom.
+- **The window**: Take parts (Ctrl+Shift+C) shows the palette (the browser at once while the list is empty); More
+  parts... (`copy_parts()` with no spot) and Import model (`import_model()` with no spot) end in `start_placement`;
+  `copy_parts(at)` / `import_model(path, at)` with a spot keep 1.16's at-once behaviour for scripts. The size question
+  of 1.12 ("much larger than the stage: fit it?") is asked once, before placing (the import scale changed), not after
+  each click. The stages parts come from are kept open (the last 4), model files read once.
+- **Pictures** (`thumbs.py`): drawn once (96 x 96, the simple renderer's `draw_ghost` on a standalone context, from 25
+  degrees to the side and 15 above, framed to fit) and kept as PNG named by the entry's identity and its models' bytes
+  in `.sm4sheasystageeditor_thumbs` beside the settings file; a look with no model gets its rectangle drawn.
+
+### Templates where you start
+
+`gui/dialogs.StagePicker` (File > Open stage, and the picker after opening a project: the one place a stage to start
+from is chosen; Save as new stage clone names the clone of the stage already open) says what each choice does, lists
+the templates first, and has **Start from a template...** (`TemplateDialog`; its choice `('template', key)` runs
+`new_from_template`). The Take parts browser's words: "More parts", "Pick them up", "Put them where they are on their
+stage (no placing with the mouse)".
+
+### Blank Stage A (`templates.apply_blank`, key `blank_a`, listed first)
+
+On the user's `stage/melee/Miiverse`: **kept** `stc_ring_set` (the ground) and `stc_platform_set` (the three
+platforms: one model), unchanged; **left out** `stc_background_set` (the backdrop, draw range 2), `stc_mark_set` (the
+Miiverse marks behind it, 2), `stc_messageboard_set`, `stc_frame_set` (the posts and their frames, 2, placed by its code)
+and `dyr_FighterCallMotion_set`, `dyr_dummyMotion_set`, `dyr_shootDownMotion_set` (the joints the posts follow). The
+collision file is Miiverse's as it is (`param/Miiverse_00.lvd`: `COL_00_Floor01`, the three `COL_00_Platform*_through`,
+8 spawns, 8 respawns, the item spawner, the three Final Smash points, camera -170..170 x -80..130, blast -250..250 x
+-138..192). The light set its models use (0) made neutral with 1.12's `neutral_light_set`. Miiverse's ground and
+platform models are one mesh each with nothing else in them (looked at: a green checked side, a white top), so they
+are kept whole. The other files (render params, the reflection cube map, the sound bank, the stage params) are
+Miiverse's. Checked (BA): the parts, the collision file's sections against Miiverse's, the light set as the game builds
+it, no check errors, saved as a stage clone and read back (its folder holds only the two model folders).
+
+### Layers (`layerview.py`; the toolbar's Layer, the Scene tree's Layers rows)
+
+- **Names**: draw range 0 Stage, 1 Near background, 2 Far background, 3 Glow / effects layer, 4 Detail layer, 5 Sky
+  objects, 6 Render helpers (1.12's trace: ranges 0 - 6 are the game's render layers 1, 2, 7, 12, 13, 14, 15; 6 never
+  drawn on its own, so no model can be moved there).
+- **The layer shown** (`Viewport.layer_filter`, not kept: every window and every stage opened starts on All layers):
+  `visible_parts` keeps that layer's models only, so drawing, picking (`pick_part`) and box selection follow; on a
+  background layer alone the collision, points, gimmicks and boxes are drawn at 35 % and can't be picked
+  (`overlay_live`): they are on the fighters' plane, the stage's layer. A banner over the view says which layer and how
+  many of the models are shown, and that the others are hidden, not deleted. [ / ] (and Previous / Next) step through
+  All layers and the stage's layers.
+- **Moving** (`Editor.move_to_layer`): the model.xmb's draw range, and the light set and drawing order of a model
+  already on that layer (`modelbuild.template_xmb`, as 1.13's Layer preset; else the editor's preset; else its own),
+  `Part.layer_set` (drawn on it at once); one undo step. `layerview.side_effects` says: a model with collision moved
+  to a far layer (fighters still stand on it, drawn behind the whole stage), a far layer is drawn behind everything, the
+  glow / detail layers (not confirmed for other models), shadows, the light set changing. Properties > Layer
+  (the layers by name now), the Scene tree's drop on a Layers row (`SceneTree.dropped`), and right-click > Move to
+  layer (the view's and the Scene tree's menus) all go through it. Checked (LY): saved as a stage clone, the built
+  model.xmb read back with the xmb reader.
+
+### Ease of use
+
+New words are plain (Parts, More parts, Pick them up, Start from a template, Layer, Move to layer, Showing: ... only);
+every new control has a tooltip; the view says what to do while placing and which layer is shown; the empty palette
+says how to fill it and opens the browser by itself; an entry whose stage or file is gone is greyed with the reason;
+each placement and each layer move is one undo step; the picker says "(none yet)" when the project has no stage yet.
+
+### Tests
+
+`tests/v117_checks.py` (python -I; RL / PG / IM / LK / BA / LY) and `tests/v117_gui_test.py` (G9, screenshots 84 - 91),
+both in run_all. The 1.11 / 1.12 window tests now stop placing after their click (placing goes on), the 1.14 test places
+its gimmick looks with a click, the 1.12 template test picks the Miiverse template by its key (Blank Stage A is first).
+
+### Not confirmed in game (1.17)
+
+What the game shows behind Blank Stage A (no background model: its clear colour is expected); models moved to draw
+ranges 3 / 4 (their passes not traced). Placing writes what 1.16 wrote, so nothing else is new in game.

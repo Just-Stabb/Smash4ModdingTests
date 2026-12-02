@@ -205,14 +205,17 @@ def main():
     mouse(QEvent.MouseButtonPress, x, y)
     mouse(QEvent.MouseButtonRelease, x, y)
     SH.pump(300)
+    mode_after = v.mode
+    w.end_placement()                    # (1.17) placing goes on after a click until Esc / a right click
     new = [n for n in ed.doc.parts if n not in before]
     sp = ed.snapped(*spot) if ed.snap else spot
     got = None
     if new:
         lo, hi = RD.PartModel(ed.doc.parts[new[0]]).bounds(0)
         got = [round(float(t), 2) for t in ((lo + hi) / 2)[:2]]
-    check('Take parts: a click in the view first (Place mode), then the picker; the part put at the spot clicked '
-          '(snapped)', (mode, v.mode, got), ('place', 'select', [round(float(sp[0]), 2), round(float(sp[1]), 2)]))
+    check('Take parts (1.17: the picker first, then the part follows the mouse: Place mode until Esc): the part put '
+          'at the spot clicked (snapped)', (mode, mode_after, v.mode, got),
+          ('place', 'place', 'select', [round(float(sp[0]), 2), round(float(sp[1]), 2)]))
     v.cam.side = False
 
     # ---- labels readable, layouts, the hazards' shapes and paths, on every stage

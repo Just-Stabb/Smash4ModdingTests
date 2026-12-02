@@ -64,6 +64,8 @@ class Setting:
             return isinstance(v, list) and all(isinstance(x, str) for x in v)
         if k == 'blob':
             return isinstance(v, str)
+        if k == 'entries':                   # (1.17) a list of plain JSON objects
+            return isinstance(v, list) and all(isinstance(x, dict) for x in v)
         if k == 'color':
             import re
             return isinstance(v, str) and bool(re.match(r'^#[0-9A-Fa-f]{6}$', v))
@@ -148,6 +150,10 @@ SPEC = [
     S('recent', 'recent', 'Recent projects', [], 'list',
       'The last 10 projects you opened (File > Recent projects, and the Open project window). Clearing the list '
       'doesn\'t touch the projects.'),
+    S('recent_parts', 'recent', 'Recent parts', [], 'entries',
+      '(1.17) The parts you placed lately (the Parts palette: Stage > Take parts, Ctrl+Shift+C), most recent first, '
+      'pinned ones on top: at most 24. Their pictures are kept in a folder beside this file. Clearing the list keeps '
+      'the pinned ones and never changes a stage.'),
     S('geometry', 'window', 'Window size and place', '', 'blob',
       'Where the window was and how big, remembered when you quit.'),
     S('window_state', 'window', 'Panels', '', 'blob',
@@ -278,6 +284,6 @@ def describe_group(group):
         'grid': 'the grid shown or not, its size, its link to the snapping grid and its major lines',
         'editing': 'the snapping grid, snapping to points and the surface of new lines',
         'playback': 'loop, speed and the stage lighting choice',
-        'recent': 'the recent projects list',
+        'recent': 'the recent projects list and the Parts palette\'s recent parts (pinned too)',
         'window': 'the window\'s size and place and where its panels are',
     }[group]

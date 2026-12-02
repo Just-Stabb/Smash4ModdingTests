@@ -111,7 +111,9 @@ def check(top, what, screen=None, focus_order=True):
         if lay is None:
             continue
         kids = [k for k in parent.children() if isinstance(k, QWidget) and _shown(k, top) and not k.isWindow()
-                and lay.indexOf(k) >= 0]
+                and lay.indexOf(k) >= 0 and k.geometry().intersects(parent.rect())]
+        # ((1.17) a dock in a tab that isn't the current one is parked outside the window by Qt: two such docks
+        # (Settings and Parts behind Properties) are not an overlap anyone sees)
         for i, a in enumerate(kids):
             for b in kids[i + 1:]:
                 x = a.geometry().intersected(b.geometry())

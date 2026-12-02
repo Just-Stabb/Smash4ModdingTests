@@ -1146,7 +1146,39 @@ class Editor:
             p.set_xmb(ch)
             if p.draw_range != dr0 or layer is not None:
                 p.layer_set = True              # (1.13) drawn on the layer set (variants.far_parts), kept with the project
+        if draw_range is not None and name in self.doc.parts and int(draw_range) != self.doc.parts[name].draw_range:
+            from . import layerview as LYV      # (1.17) what the new draw range does in game
+            for t in LYV.side_effects(self.doc, self, name, int(draw_range)):
+                if 'light set changes' not in t:
+                    self.log('NOTE: %s: %s' % (name, t))
         self.edit('part settings', go)
+
+    def move_to_layer(self, names, dr):
+        """(1.17) the parts moved to draw range dr (layerview.py: its model.xmb's draw range, with the layer's light set
+        and drawing order), drawn on it at once (Part.layer_set); one undo step. Returns {name: [side effects]}"""
+        from . import layerview as LYV
+        if isinstance(names, str):
+            names = [names]
+        names = [n for n in names if n in self.doc.parts]
+        if int(dr) not in LYV.MOVABLE:
+            raise EditError('%s can\'t take models' % LYV.title(int(dr)))
+        if not names:
+            raise EditError('no model to move')
+        notes = {n: LYV.side_effects(self.doc, self, n, int(dr)) for n in names}
+
+        def go():
+            for n in names:
+                p = self.part(n)
+                if not p.files.get('model.xmb'):
+                    raise EditError('%s has no model.xmb (its layer can\'t be set)' % n)
+                p.set_xmb(LYV.move_values(self.doc, p, int(dr)))
+                p.layer_set = True
+        self.edit('move %s to the %s' % (names[0] if len(names) == 1 else '%d models' % len(names),
+                                         LYV.name(int(dr)).lower()), go)
+        for n, lines in notes.items():
+            for t in lines:
+                self.log('NOTE: %s: %s' % (n, t))
+        return notes
 
     def attached_nodes(self, name):
         """(1.13) what is attached to a model (under it in the scene tree; groups' contents too), models excepted"""

@@ -25,9 +25,41 @@ Properties (`65`) and the enemy checks (`66`), (1.15) the Stage Builder palette 
 builder's parts in 3D (`69`), an item's Properties (`70`), the Scene tree's Stage Builder rows (`71`), the viewport's
 menu on an item (`72`), the checks (`73`), the Space set's looks (`74`), the stage opened again (`75`) and the pen
 drawing (`76`), (1.16) Castle Siege in each of its forms (`77` - `79`) and changing (`80`), the Forms panel with a form
-switched off (`81`), Mushroom Kingdom U in the middle of an area change (`82`) and Kalos with one event forced (`83`).
+switched off (`81`), Mushroom Kingdom U in the middle of an area change (`82`) and Kalos with one event forced (`83`),
+(1.17) the Parts palette (`84`), a part following the mouse in the side view and in 3D (`85`, `86`), an imported model
+following the mouse (`87`), the stage picker's template button (`88`), Blank Stage A (`89`), one layer shown (`90`) and
+a model dragged onto a layer (`91`).
 
-**1.16.0** (this release, on **Sm4shCloneTool 2.12**): **transforming and travelling stages, one form at a time.**
+**1.17.0** (this release, on **Sm4shCloneTool 2.12**, unchanged): **placing parts the Super Mario Maker way, templates
+where you start, layers.**
+
+![The Parts palette](screenshots/84_parts_palette.png)
+
+- **The Parts palette** (Stage > Take parts, Ctrl+Shift+C, the toolbar's Take parts): the parts you used lately, each
+  with a picture of its model. **Click one and it follows the mouse** in the view, see-through and tinted, with its
+  collision drawn dashed, snapped to the grid like a move; **each left click places one** (click again for another);
+  **right click or Esc stops**; Ctrl+Z takes the last one back (each placement is one undo step). A line at the bottom
+  of the view says so while you place. **More parts...** (always at the top of the palette) opens the full browser
+  (any stage, any part, paired gimmicks, other collisions): what you pick there follows the mouse the same way and goes
+  into the palette. **Import a model...** too: after its options the model follows the mouse until you click. Gimmicks
+  with a look (Stage > Add gimmick > Ladder / Spring / Water) are placed the same way. The list keeps 24 parts, the most
+  recent first; **Pin** keeps one at the top for good, **Remove** / **Clear list** tidy it (pinned ones stay). It is kept
+  in the settings; the pictures are drawn once and kept in a folder beside the settings file.
+- A placement gives exactly what a click gave in 1.11 - 1.16 at that spot (checked byte for byte): moving platforms
+  keep their place, paired gimmicks come along, rigged animated parts move whole (1.16's fix).
+- **Where you pick a stage to start from** (File > Open stage, and after opening a project) there is a **Start from a
+  template...** button, and the templates are listed first.
+- **New template "Blank Stage A"**: Miiverse's ground and three platforms with its collision, spawns, respawns, item
+  spawner, camera and blast zone, a plain even light, and nothing else (no background, no decoration): a clean stage to
+  build on.
+- **Layers** (the toolbar's **Layer**, with Previous / Next, or [ and ]): show the models of one layer only (the stage,
+  the near background, the far background, ...), **All layers** being the default; the view says which layer alone is
+  shown, so nothing looks deleted. **Move a model to another layer**: drop it on a layer in the Scene tree's **Layers**
+  rows, right-click > Move to layer, or Properties > Layer; one undo step, written into its model.xmb when you save, and
+  what it changes in game is said (a far background is drawn behind the whole stage; a model with collision moved
+  there still has its collision where fighters play).
+
+**1.16.0** (on **Sm4shCloneTool 2.12**): **transforming and travelling stages, one form at a time.**
 
 - **A transforming stage plays as in game.** Castle Siege, Kalos Pokemon League, Mushroom Kingdom U, Pokemon Stadium 2,
   Skyloft, Port Town Aero Dive and the other stages that change form run their own code for a **whole cycle** now
@@ -488,7 +520,7 @@ Sm4shCloneTool. See "Roadmap" for what comes next.
 
 ## Install
 
-1. Unzip `Sm4shEasyStageEditor_v1_12.zip` anywhere.
+1. Unzip `Sm4shEasyStageEditor_v1_17.zip` anywhere.
 2. Double-click **setup.bat** once (installs PySide6, moderngl, numpy and Pillow with pip).
 3. Double-click **run.bat** (the window) or use **run_cli.bat** (the command line).
 
@@ -508,15 +540,38 @@ Sm4shCloneTool. See "Roadmap" for what comes next.
 
 From then on, open the clone (not the vanilla stage) to keep working on it: Save writes into it.
 
+**Never made a stage before?** In step 2 press **Start from a template...** and pick **Blank Stage A**: a plain stage
+with ground, three platforms, spawns and a camera already right. Then add parts (below), move them, and save it as a
+new stage clone (Ctrl+Shift+S).
+
+## Placing parts (1.17)
+
+![A part following the mouse](screenshots/85_ghost_part_side_view.png)
+
+1. Press **Take parts** (toolbar, or Ctrl+Shift+C). The **Parts** panel opens on the right with the parts you used
+   lately. The first time it is empty: the browser opens by itself.
+2. In the browser (**More parts...** later), choose a stage, tick the parts you want (click a name to see it) and press
+   **Pick them up**.
+3. The part now **follows your mouse** in the view, see-through. Move it where you want it and **left click**: it is
+   placed there. Click again to place another one.
+4. **Right click** or **Esc** when you are done (or **Stop placing** in the panel). **Ctrl+Z** takes back the last one.
+5. Next time, the part is waiting in the Parts panel: click its picture and place it again.
+
+Your own models work the same way: **Import a model...** (in the Parts panel, or Ctrl+I), choose the file and its
+options, then click where it goes. Ladders, springs and water with a stage's look (Stage > Add gimmick) too.
+
+Tips: the grid's **Snap** (toolbar) decides how the part snaps as it follows the mouse; the side view (Tab) is the
+easiest place to put things exactly; **Pin** keeps a favourite part at the top of the list.
+
 ## The window
 
 | where | what |
 |---|---|
 | middle | the **viewport**: the stage's models, and on top of them the collision, ledges, spawns (numbered circles), respawns (diamonds, R1 ...), the camera box (dashed), the blast zone (dash-dot) and the item spawners (dotted, square points) |
 | left | the **Scene** tree (1.3): every object of the stage as a hierarchy (tick to show / hide one in the viewport); drag one onto another to make it its child. See "The scene tree" |
-| right | **Properties** of what is selected: everything can be typed in as numbers; beside it the **Settings** tab (below) |
+| right | **Properties** of what is selected: everything can be typed in as numbers; beside it the **Settings** tab (below) and (1.17) the **Parts** palette ("Placing parts") |
 | bottom | **Checks** (problems found, each with its severity in words; double-click one to select it), the **Log** and the **Timeline** (what plays over time; (1.5) the selected part's keys on top) |
-| top | the toolbars (icons with their names: file and view, the stage's tools), the snapping grid, the grid's size and the surface new collision gets; in a narrow window a toolbar that doesn't fit goes on a second row |
+| top | the toolbars (icons with their names: file and view, the stage's tools), the snapping grid, the grid's size and the surface new collision gets, (1.17) the **Layer** shown (All layers, or one alone); in a narrow window a toolbar that doesn't fit goes on a second row |
 
 **Views**: 3D (orbit with the right mouse button or the arrow keys, pan with the middle button or Shift+arrows, zoom
 with the wheel or + / -), and the **side view** (Tab): looking straight at the plane the fighters play on (z = 0),
@@ -1170,6 +1225,17 @@ surfaces.
 
 ## Background layers
 
+**(1.17) Layers in short**: a layer is how far away the game draws a model: the **Stage** layer is drawn with the
+fighters, the **Near background** just behind it, the **Far background** first of all (a far background never covers
+the stage, however near its model is), each lit and fogged by its layer's light set. The toolbar's **Layer** shows one
+layer alone (All layers by default; [ and ] step through them); the collision, spawns and points stay drawn, faded, when
+a background layer is shown alone, and can't be clicked then (they are on the fighters' plane: they belong to the Stage
+layer). **Move a model to another layer** by dropping it on a row of the Scene tree's **Layers** group, with
+right-click > Move to layer (in the view or the Scene tree), or Properties > Layer: it takes that layer's light set and
+drawing order (as the other models there), it is one undo step, and the log and status bar say what it does in game.
+
+![One layer shown](screenshots/90_layer_shown_far_background.png)
+
 Each model folder has a `model.xmb`: its **light set** (which of the stage's lights light it), its **draw range** (0
 the stage, 1 near, 2 the far backgrounds and sky: Battlefield draws its sky dome to about 85000 units with it, 4 for
 things within about 27000 units) and its **drawing order** (far to near). Select a part to change them (Properties >
@@ -1178,7 +1244,11 @@ its own texture ids). Imported models choose their layer in the import dialog.
 
 ## Taking parts from another stage
 
-**Stage > Take parts from another stage** (Ctrl+Shift+C): pick a stage (a vanilla one or a clone of the project), tick
+(1.17) **Stage > Take parts** (Ctrl+Shift+C) opens the Parts palette ("Placing parts" above); its **More parts...** is
+the browser below. After it, the parts follow the mouse until you click (Put them where they are on their stage: at
+once, no click).
+
+**The browser** (1.16 and before: Stage > Take parts from another stage): pick a stage (a vanilla one or a clone of the project), tick
 its model parts: each comes with its textures, skeleton, material animation and **its animation folder**, and (ticked
 by default) **the collision that belongs to it**: a moving platform's collision is rigged to its part (its subname names
 the folder). Tick other collisions of that stage to copy them too.
@@ -1250,7 +1320,9 @@ the folder). Tick other collisions of that stage to copy them too.
 | key lanes: click, Ctrl+click, drag / double-click | (1.5) select a key, one more, move them / add a key there |
 | key lanes: Del / Ctrl+C / Ctrl+V / Left / Right | (1.5) delete / copy / paste at the frame shown / previous / next key |
 | right-drag, arrows / middle-drag, Shift+arrows / wheel, + - | orbit / pan / zoom |
-| Ctrl+I / Ctrl+Shift+C / Ctrl+K | import a model / take parts from another stage / collision from a model |
+| Ctrl+I / Ctrl+Shift+C / Ctrl+K | import a model / (1.17) the Parts palette (Take parts) / collision from a model |
+| while placing: left click / right click, Esc | (1.17) place one more / stop placing (Ctrl+Z: the last one back) |
+| [ / ] | (1.17) show only the previous / next layer of models (All layers comes round too) |
 | P / Shift+P / F7 | add a spawn / respawn / check the stage |
 | Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+H / F1 | text size / high contrast / the shortcuts |
 | Ctrl+, | the Settings tab |
@@ -1291,6 +1363,11 @@ python cli.py render --stage FOLDER --png view.png --side
 
 ## What is not confirmed in game
 
+- (1.17) Blank Stage A: what the game draws behind the stage with no background model (the editor's view shows its
+  own background colour; the game is expected to show its clear colour, not checked in a match). Moving a model to the
+  glow / effects (3) or detail (4) layer: those layers' passes are the renderer's (render layers 12 / 13, not traced
+  further), the editor draws them with the stage. The placing itself writes nothing new: each click is the edit 1.16
+  made (Take parts, import, gimmick looks), so what was confirmed for those holds.
 - (1.15) The Stage Builder parts were checked against the game's own builder code run in the emulator, not in a match.
   Not confirmed: the ledges at a ground's corners (the game lists them, the flag that makes them wasn't seen set), the
   moving floor's line read as drop-through, where the game applies the lava attack, the looks' meshes (the game draws its
@@ -1453,8 +1530,10 @@ keep their animations and rigged collision, and builds go through Sm4shCloneTool
   its code moves), the animation players (which animation its code plays, material frames as 75m's digits).
 
 - **Stage Builder parts (done in 1.15)**: the game's builder's ground, lava, moving floors, springs and cannons, their
-  collision and motion as its code makes them. Next (1.16): each look given textures of your own, to "draw" your own
+  collision and motion as its code makes them. Next (1.18): each look given textures of your own, to "draw" your own
   stage parts; the save file's container (your own builder stages from a console save).
+- **Placing and starting (done in 1.17)**: parts placed the Super Mario Maker way (the Parts palette, a part following
+  the mouse), templates where you start (Blank Stage A), one layer shown at a time and models moved between layers.
 
 ## Limits and known issues
 

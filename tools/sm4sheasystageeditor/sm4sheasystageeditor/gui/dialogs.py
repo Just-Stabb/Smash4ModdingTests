@@ -149,15 +149,32 @@ class ProjectDialog(Dialog):
 
 
 class StagePicker(Dialog):
-    """the stage to edit: one of the project's stage clones, or a vanilla stage (as the base of a new clone)"""
+    """the stage to edit: one of the project's stage clones, a vanilla stage (as the base of a new clone), or (1.17) a
+    template (a ready-made starting point: "Start from a template...", or the list's Templates rows)"""
 
     def __init__(self, parent, project):
         super().__init__(parent)
         self.setWindowTitle('Open a stage')
         self.setMinimumSize(520, 400)
-        self.resize(640, 560)
+        self.resize(680, 600)
         self.project = project
+        self.template = None
         v = QVBoxLayout(self)
+        intro = QLabel('<b>Where does your stage start?</b> Pick one of your stages to keep working on it, or a game '
+                       'stage to start a new stage from a copy of it (the game\'s own files are never changed). New '
+                       'to stage making? <b>Start from a template</b>: a plain, ready-to-play stage to build on.')
+        intro.setWordWrap(True)
+        v.addWidget(intro)
+        trow = QHBoxLayout()
+        self.template_btn = QPushButton('Start from a template...')
+        self.template_btn.setToolTip('Ready-made starting points (Blank Stage A: a plain stage with ground, platforms, '
+                                     'spawns and camera, no decoration; Miiverse with a rising platform): made from '
+                                     'your own data folder, then saved as a new stage')
+        self.template_btn.setAccessibleName('Start from a template')
+        self.template_btn.clicked.connect(self.pick_template)
+        trow.addWidget(self.template_btn)
+        trow.addStretch(1)
+        v.addLayout(trow)
         h = QHBoxLayout()
         self.melee = QRadioButton('Normal form (stage/melee)')
         self.end = QRadioButton('Omega form (stage/end)')
@@ -172,11 +189,11 @@ class StagePicker(Dialog):
         v.addWidget(self.filter)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(['Stage', 'What'])
-        self.tree.setColumnWidth(0, 260)
+        self.tree.setColumnWidth(0, 340)
         self.tree.itemDoubleClicked.connect(lambda *_a: self.accept())
         v.addWidget(self.tree, 1)
-        hint = QLabel('A vanilla stage opens as the base of a new stage clone: File > Save as new stage clone makes '
-                      'the clone with your edits (the vanilla files are never changed).')
+        hint = QLabel('A game stage opens as the start of a new stage: File > Save as new stage clone (Ctrl+Shift+S) '
+                      'makes it a stage of its own with your changes (the game\'s files are never changed).')
         hint.setObjectName('hint')
         hint.setWordWrap(True)
         v.addWidget(hint)
@@ -189,10 +206,35 @@ class StagePicker(Dialog):
     def form(self):
         return 'melee' if self.melee.isChecked() else 'end'
 
+    def pick_template(self):
+        """(1.17) the templates' dialog; a choice opens it (the picker's choice: ('template', key))"""
+        dlg = TemplateDialog(self, self.project)
+        self.template_dialog = dlg
+        if dlg.exec() != QDialog.Accepted or dlg.choice() is None:
+            return
+        self.template = dlg.choice()
+        self.accept()
+
     def _fill(self):
         self.tree.clear()
         flt = self.filter.text().lower()
-        g = QTreeWidgetItem(self.tree, ['This project\'s stage clones', ''])
+        from .. import templates as TP                       # (1.17) the templates first
+        have = set(self.project.vanilla_stages('melee'))
+        gt = QTreeWidgetItem(self.tree, ['Templates (ready-made starting points)', ''])
+        gt.setFlags(Qt.ItemIsEnabled)
+        for t in TP.TEMPLATES:
+            if flt and flt not in t['title'].lower():
+                continue
+            ok = t['base'] in have
+            it = QTreeWidgetItem(gt, [t['title'], t['description'].split(':')[0] if ok else
+                                      'needs %s in your data folder' % t['base']])
+            it.setToolTip(0, t['description'])
+            it.setToolTip(1, t['description'])
+            it.setData(0, Qt.UserRole, ('template', t['key']))
+            if not ok:
+                it.setFlags(it.flags() & ~Qt.ItemIsEnabled)
+        gt.setExpanded(True)
+        g = QTreeWidgetItem(self.tree, ['Your stages (this project\'s stage clones)', ''])
         g.setFlags(Qt.ItemIsEnabled)
         for s in self.project.clones():
             if flt and flt not in s['name'].lower():
@@ -201,8 +243,11 @@ class StagePicker(Dialog):
             it = QTreeWidgetItem(g, [s['name'], 'clone of %s, "%s"%s' % (s['source'], s.get('title') or s['name'],
                                                                           '' if have else ' (no folder yet)')])
             it.setData(0, Qt.UserRole, ('clone', s['name']))
+        if not g.childCount() and not flt:                   # (1.17) say so, rather than an empty group
+            it = QTreeWidgetItem(g, ['(none yet)', 'a stage you save (File > Save as new stage clone) shows here'])
+            it.setFlags(Qt.NoItemFlags)
         g.setExpanded(True)
-        g2 = QTreeWidgetItem(self.tree, ['Vanilla stages (bases for a new clone)', ''])
+        g2 = QTreeWidgetItem(self.tree, ['Game stages (start a new stage from a copy)', ''])
         g2.setFlags(Qt.ItemIsEnabled)
         for n in self.project.vanilla_stages(self.form()):
             if flt and flt not in n.lower():
@@ -212,6 +257,8 @@ class StagePicker(Dialog):
         g2.setExpanded(True)
 
     def choice(self):
+        if self.template is not None:
+            return ('template', self.template)
         it = self.tree.currentItem()
         return it.data(0, Qt.UserRole) if it else None
 
@@ -381,7 +428,7 @@ class CopyPartsDialog(Dialog):
 
     def __init__(self, parent, project, current):
         super().__init__(parent)
-        self.setWindowTitle('Take parts from another stage')
+        self.setWindowTitle('More parts: take parts from another stage')
         self.setMinimumSize(600, 460)
         self.resize(980, 640)
         self.project = project
@@ -430,9 +477,11 @@ class CopyPartsDialog(Dialog):
         self.with_cols = QCheckBox('Copy the collision that belongs to them (moving platforms rigged to a part)')
         self.with_cols.setChecked(True)
         v.addWidget(self.with_cols)
-        self.keep = QCheckBox('Keep them where they are on their stage (not at the spot clicked)')   # (1.11)
-        self.keep.setToolTip('Off: the parts go to the spot you clicked in the view. Parts whose collision follows '
-                             'their animation (moving platforms) always keep their place: their animation is it')
+        self.keep = QCheckBox('Put them where they are on their stage (no placing with the mouse)')   # (1.11)
+        self.keep.setToolTip('Off (the usual): after this window, the parts follow the mouse in the view until you '
+                             'click where they go. On: copied at once where they are on their own stage. Parts whose '
+                             'collision follows their animation (moving platforms) always keep their place: their '
+                             'animation is it')
         self.keep.setChecked(False)
         v.addWidget(self.keep)
         g = QGroupBox('Other collisions of that stage')
@@ -440,8 +489,9 @@ class CopyPartsDialog(Dialog):
         self.cols = QListWidget()
         gv.addWidget(self.cols)
         v.addWidget(g, 1)
-        hint = QLabel('Texture ids that clash with this stage\'s are renumbered; folder and collision names that '
-                      'clash get a number.')
+        hint = QLabel('Tick the parts you want (click a name to see it), then "Pick them up": they follow the '
+                      'mouse in the view until you click, and stay in the Parts palette for next time. Texture ids that '
+                      'clash with this stage\'s are renumbered; names that clash get a number.')
         hint.setObjectName('hint')
         hint.setWordWrap(True)
         v.addWidget(hint)
@@ -457,7 +507,8 @@ class CopyPartsDialog(Dialog):
         self.split.setStretchFactor(1, 2)
         outer.addWidget(self.split, 1)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText('Copy into this stage')
+        bb.button(QDialogButtonBox.Ok).setText('Pick them up')
+        bb.button(QDialogButtonBox.Ok).setToolTip('The ticked parts follow the mouse in the view: click to place them')
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         outer.addWidget(bb)
@@ -500,6 +551,7 @@ class CopyPartsDialog(Dialog):
         if self.stage.currentData() is None:
             return
         kind, name = self.stage.currentData()
+        self.src_key = (kind, name)                      # (1.17) the stage the parts listed come from
         try:
             self.src = self.project.open_clone(name) if kind == 'clone' else self.project.open_vanilla(name)
         except Exception as e:      # noqa: BLE001
@@ -561,7 +613,10 @@ class TemplateDialog(Dialog):
         self.setMinimumSize(520, 320)
         self.resize(640, 380)
         v = QVBoxLayout(self)
-        v.addWidget(QLabel('A ready-made stage: a recipe applied to a stage of your own data folder'))
+        lab = QLabel('A ready-made starting point, made from a stage of your own data folder. Change anything you '
+                     'like, then save it as a new stage (File > Save as new stage clone).')
+        lab.setWordWrap(True)
+        v.addWidget(lab)
         self.list = QListWidget()
         have = set(project.vanilla_stages('melee')) if project is not None else set()
         for t in TP.TEMPLATES:
@@ -578,7 +633,7 @@ class TemplateDialog(Dialog):
         self.info.setWordWrap(True)
         v.addWidget(self.info)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText('Make it')
+        bb.button(QDialogButtonBox.Ok).setText('Start from it')
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
@@ -678,7 +733,11 @@ SHORTCUTS = [
     ('Key lanes: click / Ctrl+click / drag', '(1.5) Select a key / one more / move them (whole frames)'),
     ('Key lanes: double-click / Left / Right', '(1.5) Add a key there / the previous / next key'),
     ('Right-drag / arrows', 'Orbit (3D) or pan (side view)'), ('Middle-drag / Shift+arrows', 'Pan'),
-    ('Wheel / + / -', 'Zoom'), ('Ctrl+I', 'Import a model'), ('Ctrl+Shift+C', 'Take parts from another stage'),
+    ('Wheel / + / -', 'Zoom'), ('Ctrl+I', 'Import a model (then it follows the mouse: click to place it)'),
+    ('Ctrl+Shift+C', '(1.17) Take parts: the Parts palette (click a part, then click in the view to place it; More '
+     'parts... for any stage\'s)'),
+    ('While placing: left click / right click / Esc', '(1.17) Place one more / stop placing / stop placing'),
+    ('[ / ]', '(1.17) Show only the previous / next layer of models (All layers comes round too)'),
     ('Ctrl+K', 'Collision from the selected model'), ('F7', 'Check the stage'), ('P / Shift+P', 'Add a spawn / respawn'),
     ('Ctrl+= / Ctrl+- / Ctrl+0', 'Text size bigger / smaller / normal'), ('Ctrl+L', 'Labels on / off'),
     ('Ctrl+H', 'High contrast on / off'),

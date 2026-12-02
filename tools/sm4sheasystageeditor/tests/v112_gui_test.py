@@ -107,6 +107,7 @@ def main():
     mouse(QEvent.MouseButtonPress, x, y)
     mouse(QEvent.MouseButtonRelease, x, y)
     SH.pump(400)
+    w.end_placement()                    # (1.17) placing goes on after a click until Esc / a right click
     check('Take parts: a part with no pair (75m\'s stc_CHIKEI_set) shows no check box', seen.get('unpaired'), False)
     check('Take parts: a paired part (75m\'s stc_HASIGO_03_set) shows "Also add its gimmick" with what comes '
           '(a ladder 10 x 64) and where it was read; ticking it ticks the part',
@@ -142,6 +143,9 @@ def main():
 
     def fake_tpl(self):
         dlg_seen['items'] = [self.list.item(k).text() for k in range(self.list.count())]
+        for k in range(self.list.count()):          # (1.17: Blank Stage A is listed first) the Miiverse rising one
+            if self.list.item(k).data(Qt.UserRole) == 'miiverse_rising':
+                self.list.setCurrentRow(k)
         dlg_seen['info'] = self.info.text()
         self.resize(720, 400)
         shot('50_template_dialog', self)
@@ -152,8 +156,8 @@ def main():
     SH.pump(600)
     ed = w.ed
     check('File > New from template: the dialog lists "Miiverse, neutral lighting, rising top platform" on Miiverse '
-          '(in the data folder), with its description', (dlg_seen.get('items', [''])[0].startswith(TP.TEMPLATES[0]
-                                                                                                  ['title']),
+          '(in the data folder), with its description', (any(t.startswith('Miiverse, neutral lighting') for t in
+                                                             dlg_seen.get('items', [])),
                                                          'Kalos' in dlg_seen.get('info', '')), (True, True))
     doc = ed.doc
     p = doc.parts.get('dyr_platform_top_set')

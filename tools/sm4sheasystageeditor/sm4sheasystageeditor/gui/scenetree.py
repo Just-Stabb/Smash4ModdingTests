@@ -8,7 +8,10 @@
 - Click to select (it is selected in the viewport too, and the viewport's selection shows here), Ctrl / Shift+click for
   several. Right-click for the menu. Keys: F2 rename, H hide / show, L lock / unlock, Ctrl+G group, Ctrl+Right make
   it a child of the one above, Ctrl+Left out of its parent, F frame it in the viewport, Del delete.
-- The filter field keeps the rows whose name has its text (and their parents)."""
+- The filter field keeps the rows whose name has its text (and their parents).
+- (1.17) The Layers rows at the bottom: each layer of the stage's models (the stage, near and far backgrounds ...) with
+  how many models are on it; drop models on one to move them there (their model.xmb's draw range: what the game reads),
+  double-click one to show that layer alone. Right-click a model: Move to layer."""
 from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, Signal
 from PySide6.QtGui import QAction, QFont, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QToolButton,
@@ -128,7 +131,13 @@ class SceneTree(QWidget):
         t = self.tree
         self._filling = True
         open_ = {n: it.isExpanded() for n, it in self.items.items()}
+        lr = getattr(self, 'layer_items', {}).get('root')            # (1.17) the Layers rows open or not
+        try:
+            self._layers_open = lr.isExpanded() if lr is not None else True
+        except RuntimeError:                     # (its row already gone)
+            self._layers_open = True
         t.clear()
+        self.layer_items = {}
         self.items = {}
         if ed is None or ed.doc is None:
             self._filling = False
@@ -218,9 +227,57 @@ class SceneTree(QWidget):
                 self.items[('builder', bi['id'])] = row
             root.setExpanded(open_.get('builder_root', True))
             self.items['builder_root'] = root
+        self._fill_layers(doc, bold, open_)
         self._filling = False
         self._apply_filter()
         self.show_selection(ed.sel)
+
+    def _fill_layers(self, doc, bold, open_):
+        """(1.17) the Layers rows: drop targets for models"""
+        from .. import layerview as LYV
+        t = self.tree
+        self.layer_items = {}         # (kept apart from self.items: those are the scene's nodes)
+        root = QTreeWidgetItem(t, ['Layers (drop models here)', '', LYV.EXPLAIN])
+        root.setFont(0, bold)
+        root.setFlags((root.flags() | Qt.ItemIsEnabled) & ~Qt.ItemIsDragEnabled & ~Qt.ItemIsDropEnabled &
+                      ~Qt.ItemIsEditable & ~Qt.ItemIsUserCheckable & ~Qt.ItemIsSelectable)
+        root.setToolTip(0, LYV.EXPLAIN + ' Drag a model onto a layer below to move it there (undo brings it back); '
+                                         'double-click a layer to show it alone.')
+        root.setToolTip(2, LYV.EXPLAIN)
+        have = set(LYV.ranges(doc))
+        for dr in sorted(set(LYV.MOVABLE) | have):
+            n = len(LYV.on_layer(doc, dr))
+            row = QTreeWidgetItem(root, [LYV.title(dr), '%d model(s)' % n, LYV.WHAT.get(dr, '')])
+            row.setData(0, ROLE, ('layer', dr))
+            fl = (row.flags() | Qt.ItemIsEnabled) & ~Qt.ItemIsDragEnabled & ~Qt.ItemIsEditable & \
+                ~Qt.ItemIsUserCheckable & ~Qt.ItemIsSelectable
+            if dr in LYV.MOVABLE:
+                fl |= Qt.ItemIsDropEnabled
+            else:
+                fl &= ~Qt.ItemIsDropEnabled
+            row.setFlags(fl)
+            tip = '%s: %s. %d model(s) on it.%s' % (LYV.title(dr), LYV.WHAT.get(dr, ''), n,
+                                                    ' Drop models here to move them to it.' if dr in LYV.MOVABLE
+                                                    else '')
+            for c in range(3):
+                row.setToolTip(c, tip)
+            self.layer_items[dr] = row
+        root.setExpanded(self._layers_open)
+        self.layer_items['root'] = root
+        if not getattr(self, '_layer_dbl', False):
+            self._layer_dbl = True
+            t.itemDoubleClicked.connect(self._layer_double)
+
+    def _layer_double(self, it, _col):
+        d = it.data(0, ROLE) if it is not None else None
+        if isinstance(d, tuple) and d[0] == 'layer':
+            self.win.set_layer_filter(d[1])
+
+    def drop_on_layer(self, dr, nodes=None):
+        """(1.17) the selected models (or nodes) moved to the layer dr"""
+        nodes = nodes if nodes is not None else self.selected_ids()
+        parts = [SC.key(n) for n in nodes if SC.kind(n) == 'part']
+        return self.win.move_parts_to_layer(parts, dr)
 
     def _info(self, doc, nid):
         k, v = SC.kind(nid), SC.key(nid)
@@ -343,6 +400,10 @@ class SceneTree(QWidget):
         if not nodes:
             return
         P = QAbstractItemView.DropIndicatorPosition
+        d = target.data(0, ROLE) if target is not None else None
+        if isinstance(d, tuple) and d[0] == 'layer':             # (1.17) onto a layer: the models move there
+            self.drop_on_layer(d[1], nodes)
+            return
         tid = self.nid(target)
         if target is None or where == P.OnViewport:
             parent, before = None, None
@@ -530,6 +591,17 @@ class SceneTree(QWidget):
                 for b in bones:
                     a = bm.addAction(b.name)
                     a.triggered.connect(lambda _c=False, b=b.name: self.win.run(lambda: self.ed.bind_bone(nid, b)))
+        parts = [SC.key(n) for n in nodes if SC.kind(n) == 'part']               # (1.17) Move to layer
+        if parts:
+            from .. import layerview as LYV
+            lm = m.addMenu('Move to layer')
+            lm.setToolTip(LYV.EXPLAIN)
+            cur = {doc.parts[n].draw_range for n in parts}
+            for dr in LYV.MOVABLE:
+                a = lm.addAction(LYV.title(dr))
+                a.setToolTip(LYV.WHAT[dr])
+                a.setEnabled(cur != {dr})
+                a.triggered.connect(lambda _c=False, dr=dr: self.win.move_parts_to_layer(parts, dr))
         flat = [n for n in nodes if SC.kind(n) not in ('part', 'group')]          # (1.13) the magnet
         act('Attach to model...', lambda: self.win.attach_selection(), None, bool(flat))
         act('Detach from model', lambda: self.win.detach_selection(), None,

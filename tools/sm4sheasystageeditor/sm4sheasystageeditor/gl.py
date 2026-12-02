@@ -101,6 +101,33 @@ void main() {
 }
 '''
 
+# (1.17) a part being placed (the ghost): drawn whole into its own picture, then laid over the view see-through and
+# tinted, with a solid rim around its silhouette (it reads over any stage, in front of what would hide it)
+GHOST = '\x00ghost:'
+GHOST_FS = '''
+#version 330
+uniform sampler2D img;
+uniform vec2 px;
+uniform vec4 tint;
+uniform float alpha;
+out vec4 color;
+void main() {
+    vec2 uv = gl_FragCoord.xy * px;
+    vec4 c = texture(img, uv);
+    if (c.a > 0.01) { color = vec4(mix(c.rgb, tint.rgb, tint.a), alpha); return; }
+    float e = 0.0;
+    for (int i = 0; i < 12; i++) {
+        float a = 6.2831853 * float(i) / 12.0;
+        vec2 dir = vec2(cos(a), sin(a));
+        for (int k = 1; k <= 2; k++) {
+            if (texture(img, uv + dir * float(k) * px).a > 0.01) { e = 1.0; }
+        }
+    }
+    if (e < 0.5) discard;
+    color = vec4(tint.rgb, 0.95);
+}
+'''
+
 
 # ---------------------------------------------------------------- camera
 def perspective(fov, aspect, near, far):
@@ -339,14 +366,14 @@ class Renderer:
 
     def sync(self, doc):
         for name in list(self.models):
-            if name not in doc.parts:
+            if name not in doc.parts and not name.startswith(GHOST):
                 _k, _m, objs = self.models.pop(name)
                 for vao, vbo, ibo, _b in objs:
                     vao.release()
                     vbo.release()
                     ibo.release()
         for name in list(self.texsets):
-            if name not in doc.parts:
+            if name not in doc.parts and not name.startswith(GHOST):
                 for t in self.texsets.pop(name)[1].values():
                     t.release()
         for name, part in doc.parts.items():
@@ -550,6 +577,87 @@ class Renderer:
         op['col'].value = tuple(float(c) for c in color)
         op['r'].value = float(width)
         self.out_vao.render()
+        ctx.disable(mgl.BLEND)
+        ctx.enable(mgl.DEPTH_TEST)
+
+    # ------------------------------------------------------------ (1.17) the ghost of a part being placed
+    def release_ghost(self, keep=()):
+        """the ghost's models and textures let go (keep: ghost names still wanted)"""
+        for name in [n for n in self.models if n.startswith(GHOST) and n not in keep]:
+            for vao, vbo, ibo, _b in self.models.pop(name)[2]:
+                vao.release()
+                vbo.release()
+                ibo.release()
+        for name in [n for n in self.texsets if n.startswith(GHOST) and n not in keep]:
+            for t in self.texsets.pop(name)[1].values():
+                t.release()
+
+    def draw_ghost(self, parts, cam, w, h, fbo=None, tint=(0.35, 0.85, 1.0, 0.25), alpha=0.6):
+        """parts: [(key, Part, 4x4 world matrix)] drawn at frame 0 into a picture of their own, then over fbo
+        see-through (alpha), tinted (tint's alpha: how much) and rimmed in the tint's colour. Texture-only parts (no
+        model.nud) only lend their textures"""
+        ctx, mgl = self.ctx, self.mgl
+        keys = set()
+        for key, part, _m in parts:
+            k = GHOST + key
+            keys.add(k)
+            self._upload(k, part)
+        self.release_ghost(keep=keys)
+        if getattr(self, 'ghost_size', None) != (w, h):
+            for o in ('ghost_fbo', 'ghost_tex', 'ghost_depth'):
+                if getattr(self, o, None) is not None:
+                    getattr(self, o).release()
+            self.ghost_tex = ctx.texture((w, h), 4)
+            self.ghost_tex.filter = (mgl.NEAREST, mgl.NEAREST)
+            self.ghost_tex.repeat_x = self.ghost_tex.repeat_y = False
+            self.ghost_depth = ctx.depth_renderbuffer((w, h))
+            self.ghost_fbo = ctx.framebuffer([self.ghost_tex], self.ghost_depth)
+            self.ghost_size = (w, h)
+        if getattr(self, 'ghost_prog', None) is None:
+            self.ghost_prog = ctx.program(vertex_shader=OUT_VS, fragment_shader=GHOST_FS)
+            self.ghost_vbo = ctx.buffer(np.array([-1, -1, 3, -1, -1, 3], 'f4').tobytes())
+            self.ghost_vao = ctx.vertex_array(self.ghost_prog, [(self.ghost_vbo, '2f', 'in_pos')])
+        self.ghost_fbo.use()
+        ctx.viewport = (0, 0, w, h)
+        ctx.clear(0, 0, 0, 0, depth=1.0)
+        ctx.enable(mgl.DEPTH_TEST)
+        ctx.disable(mgl.BLEND)
+        mvp = cam.matrix(w, h)
+        self.prog['mvp'].write(mvp.T.astype('f4').tobytes())
+        self.prog['tex'].value = 0
+        for key, part, wm in parts:
+            if not part.files.get('model.nud'):
+                continue
+            ent = self.models.get(GHOST + key)
+            if ent is None:
+                continue
+            _k, pm, objs = ent
+            mats = pm.bone_matrices(0, True)
+            for vao, vbo, ibo, b in objs:
+                m = mats[b.bone] if 0 <= b.bone < len(mats) else np.eye(4)
+                if b.skin is not None and mats:
+                    k2 = (0, True, pm.anim_key)
+                    if getattr(b, 'gl_skin', None) != k2:
+                        vbo.write(pm.skinned_verts(b, mats, k2).astype('f4').tobytes())
+                        b.gl_skin = k2
+                self._draw_item((GHOST + key, vao, b, np.asarray(wm, np.float64) @ m, self.DEFAULT_LIGHT,
+                                 b.at(0, True)), ())
+        if fbo is not None:
+            fbo.use()
+        else:
+            ctx.screen.use()
+        ctx.viewport = (0, 0, w, h)
+        ctx.disable(mgl.DEPTH_TEST)
+        ctx.disable(mgl.CULL_FACE)
+        ctx.enable(mgl.BLEND)
+        ctx.blend_func = (mgl.SRC_ALPHA, mgl.ONE_MINUS_SRC_ALPHA)
+        self.ghost_tex.use(0)
+        gp = self.ghost_prog
+        gp['img'].value = 0
+        gp['px'].value = (1.0 / w, 1.0 / h)
+        gp['tint'].value = tuple(float(c) for c in tint)
+        gp['alpha'].value = float(alpha)
+        self.ghost_vao.render()
         ctx.disable(mgl.BLEND)
         ctx.enable(mgl.DEPTH_TEST)
 
