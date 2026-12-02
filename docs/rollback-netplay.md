@@ -2439,6 +2439,7 @@ Details: `cemu/README.md`, "The sound stream, sound commands matched forward, th
 - **Re-run sound commands all fail in sync mode**; outside it they're matched forward through the recorded run.
 - **The re-run passes' display lists and the GPU's writes are followed**, for the effects.
 - **The draw side's wait for the render is timed** in live passes, for a later rollback point.
+- **Built** with MSVC on Actions: run 46910573791 (commit 62f4d88; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 33** (`docs/rollback-phase2.md`): P60 (every 4th frame) and P61 (every frame).
 
 ## Risks (known now)

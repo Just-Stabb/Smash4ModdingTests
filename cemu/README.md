@@ -1698,7 +1698,8 @@ before; P59 (every frame) repeated sounds and crashed at frame 852, as P53 (0036
 Checked here: 0001 - 0039 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in the changed code); `check_gameplay_sites.py`: 258 of 258 sites (the
 draw side's wait and its return); `cemu/tests/rollback_store_test.cpp` (0039: the stream's reads and slices count, a re-run with
-fewer commands still matches forward, sync fails all and counts) passes, also with AddressSanitizer and UBSan. Not built yet.
+fewer commands still matches forward, sync fails all and counts) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46910573791 (commit 62f4d88; every step passed; no
+warning in `Smash4Probe.cpp`). Not run yet: run 33 (`docs/rollback-phase2.md`, P60 / P61).
 
 ## Updating the base
 
