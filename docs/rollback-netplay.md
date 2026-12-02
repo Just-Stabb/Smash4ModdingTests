@@ -2482,6 +2482,7 @@ Details: `cemu/README.md`, "The effect heap's free chain, the GPU's stream-out d
 - **The GPU's stream-out data in the effect heap** (Cemu keeps it only on the host and marks guest memory with a signature): a
   restore's change to it is undone, and at a save it's zeroed in free blocks; `CEMU_SMASH4_RB_SO_KEEP` / `_SO_SCRUB=count`: counted only.
 - **GPU particle draws counted**; `CEMU_SMASH4_RB_SO_DRAWS=skip` doesn't make them (a test of whether the stuck effects are GPU particles).
+- **Built** with MSVC on Actions: run 46984040843 (commit 6854ce5; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 35** (`docs/rollback-phase2.md`): P65 (every 4th frame), P66 (every frame), P67 (P65 with the three effect changes only
   counting), P68 (P65 without GPU particle draws).
 

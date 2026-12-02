@@ -1819,7 +1819,8 @@ adds none); `cemu/tests/rollback_store_test.cpp` (0041: a block typed at +0 refu
 bound and its draw not made, then allocated again in part; stream-out ranges noted from the GPU's write (not outside the effect heap,
 not the offset word), a bind as a vertex buffer counted and skipped with `skip`, a restore's change undone and with `count` only
 counted, a signature put back counted; a range in a free block counted, then zeroed, the buffer cache told, no longer followed) passes,
-also with AddressSanitizer and UBSan. Not built yet.
+also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46984040843 (commit 6854ce5; every step passed; no
+warning in `Smash4Probe.cpp`). Not run yet: run 35 (`docs/rollback-phase2.md`, P65 / P66 / P67 / P68).
 
 ## Updating the base
 
