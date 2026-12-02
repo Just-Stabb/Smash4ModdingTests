@@ -6,18 +6,25 @@ What the game does (v288, read in its code and run in the editor's emulator):
 - A stage clone runs the generic stage (StageBaseCafe, constructor 0x02D1A660, update 0x02D1CF9C). Its set-up loads
   every `*NN.lvd` of the folder as a record (stage +0x1D0) and leaves **every record's collisions on** (on a clone of
   Castle Siege: the three rooms' 11 grounds at once) with record 0's camera range and blast zone.
-- The transforming stages' classes switch a form through their base class: 0x0314AF98(stage, n) the camera range
-  (+0xE8..+0xF4) and the blast zone (+0xF8..+0x104) from record n, 0x0314BC84(stage, n) only record n's collisions on
+- The transforming stages' classes switch a form through their base class: 0x0314AF98(stage, n) the blast zone
+  (+0xE8..+0xF4) and the camera range (+0xF8..+0x104) from record n, 0x0314BC84(stage, n) only record n's collisions on
   (0x0314B9D4(stage, 1 << n) through the ground manager [0x102F7DB4]), 0x0314B054(stage, n) the area index (+0x10D0).
   Castle Siege's swap 0x02D0B980 calls the three in that order; they are StageBase's, so they work on the generic
   stage as well (checked in the emulator on a clone's folder: record n's camera, blast zone and grounds alone).
+- Those calls only change the stage's own fields. The camera manager ([0x10352470], vtable 0x1011E1C8) keeps its own
+  copies of the camera range and the blast zone, and the out-of-bounds checks read its getter (+0x10C); every vanilla
+  swap then calls 0x03141FCC(stage) (Castle Siege 0x02D0BA7C, Mushroom Kingdom U 0x02CB39E4, the generic set-up
+  0x02D1C7EC ...), which hands the stage's camera range (scaled, +0x128) and blast zone to the camera manager (its
+  +0xAC, +0xCC, +0xBC, +0xEC, +0x104). The part calls it after the three as well (without it the camera manager
+  would keep record 0's camera range and blast zone: seen in the emulator).
 
 The part (only in a registry with a stage whose stage file has a schedule: `size_for`):
 - hook U 0x02D1CFD4 (the generic update's `fmr f31, f1` at its prologue's end: r3 the stage, f1 the frame rate, the
   caller's LR saved, r29 the frame pointer): `bl fm_tick`, which does `fmr f31, f1` last. For a stage kind with a schedule, its clock (a float) advances by the frame rate (the models'
   animations advance the same way, in the base update the same function calls: the baked parts and the schedule stay
   together), wraps at the cycle's length, and when the scheduled record differs from the live one the three calls
-  switch to it (at the first frame too: record 0 alone, the clone's other records' collisions off). r3, f1 and the
+  switch to it and 0x03141FCC pushes its boxes to the camera manager (at the first frame too: record 0 alone, the
+  clone's other records' collisions off). r3, f1 and the
   non-volatile registers are kept.
 - hook C 0x02D1A6B8 (the generic constructor's `li r12, 0`, r31 the stage): `bl fm_reset`: every row's clock back to 0
   and its live record to -1 (a new match), then r12 = 0 as the game's word.
@@ -36,6 +43,7 @@ SITE_U, WORD_U = 0x02D1CFD4, 0xFFE00890          # fmr f31, f1 (StageBaseCafe's 
 SITE_C, WORD_C = 0x02D1A6B8, 0x39800000          # li r12, 0 (StageBaseCafe's constructor)
 SITES = ((SITE_U, WORD_U), (SITE_C, WORD_C))
 CAMERA_BLAST, COLLISIONS, AREA = 0x0314AF98, 0x0314BC84, 0x0314B054
+PUSH = 0x03141FCC                                # the stage's camera range and blast zone to the camera manager
 FIRST_KIND = 0x80
 TAG = 'FRS'
 MAX_ENTRIES = 256
@@ -225,6 +233,8 @@ ft_done:
         mr r3, r31
         mr r4, r29
         bl 0x%(area)08X
+        mr r3, r31
+        bl 0x%(push)08X                 # the new boxes to the camera manager, as the vanilla swaps do
 ft_adv: lfd f1, 0x18(r1)
         lfs f0, 16(r30)
         fadds f0, f0, f1
@@ -260,7 +270,7 @@ def data(table):
 def assemble(table, cave):
     rws, ents = data(table)
     a = Asm(cave)
-    src = SOURCE % {'cb': CAMERA_BLAST, 'col': COLLISIONS, 'area': AREA}
+    src = SOURCE % {'cb': CAMERA_BLAST, 'col': COLLISIONS, 'area': AREA, 'push': PUSH}
     src += '\n    fm_rows:\n' + '\n'.join('        .word 0x%X' % (w & 0xFFFFFFFF) for w in rws)
     src += '\n    fm_ents:\n' + '\n'.join('        .word 0x%X' % (w & 0xFFFFFFFF) for w in ents)
     a.asm(src)

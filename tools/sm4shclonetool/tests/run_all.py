@@ -552,8 +552,8 @@ def extras_checks(work, out, pkg, data, reg, e3, standin, fx):
     rc = run([sys.executable, os.path.join(HERE, 'stage_forms_test.py'), e5], o)
     text = open(o).read()
     check('stage_forms_test (the clone\'s lvd record switched on its schedule by the game\'s own generic update, with '
-          'the game\'s calls, at the frame rate; reset by the game\'s constructor; Omega kind; other stages untouched: '
-          'emulated): %d ok, 0 failed (exit %d)' % (text.count('\nok ') + text.startswith('ok '), rc),
+          'the game\'s calls, at the frame rate, its boxes pushed to the camera manager by the game\'s 0x03141FCC; reset '
+          'by the game\'s constructor; Omega kind; other stages untouched: emulated): %d ok, 0 failed (exit %d)' % (text.count('\nok ') + text.startswith('ok '), rc),
           ([x for x in text.splitlines() if x.startswith('FAIL')], rc), ([], 0))
     try:
         from sm4shclonetool import patchset as PSM

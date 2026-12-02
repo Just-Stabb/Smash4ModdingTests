@@ -762,7 +762,9 @@ index (Castle Siege's swap `0x02D0B980` calls the three).
 - **Hook U** (`0x02D1CFD4`, the generic update's `fmr f31, f1`): `bl fm_tick`: on a stage kind with a schedule its
   clock advances by the frame rate (the models' animations advance the same way in the same update, so the schedule
   stays with the baked parts), wraps at the cycle, and when the scheduled record changes the three calls switch to it
-  (at the first frame too: only the first record's collisions on); then `fmr f31, f1` as the game's word.
+  (at the first frame too: only the first record's collisions on) and `0x03141FCC(stage)` hands its camera range and
+  blast zone to the camera manager, as the game's own swaps do (the camera and the out-of-bounds checks read the
+  manager's copies, not the stage's); then `fmr f31, f1` as the game's word.
 - **Hook C** (`0x02D1A6B8`, the generic constructor's `li r12, 0`): `bl fm_reset`: every schedule from its start (a
   new match), then r12 = 0.
 - **How**: a new part `stage_forms` (4 KB) after `stage_enemies`, only when a stage has a schedule (the `kinds` part
@@ -770,11 +772,14 @@ index (Castle Siege's swap `0x02D0B980` calls the three).
   (`rel24_to_cave`; r11 / ctr dead at both, as the Aroma plugin's FunctionPatcher needs).
 - **Tests**: `tests/stage_forms_test.py` (run_all's build 5: CloneField with a 600-frame schedule): the game's own
   constructor through hook C, the game's own update through hook U making the three calls with the scheduled record
-  at its frames, twice round, at half speed, for the Omega kind, and nothing for other kinds; Sm4shEasyStageEditor
-  1.16's `v116_checks.py` runs the generic stage on Castle Siege's folder with the part in (the game's own lvd calls:
-  each record's camera range and grounds alone).
-- **Not confirmed in game**: emulator only. The schedule's clock counts the generic update's calls from the stage's
-  making (the baked animations' clock does too); whether the countdown before GO runs them in step wasn't seen.
+  at its frames, then the game's push, after which a stand-in camera manager (the game's own setters and getters)
+  holds the record's camera range and blast zone, twice round, at half speed, for the Omega kind, and nothing for other
+  kinds; Sm4shEasyStageEditor 1.16's `v116_checks.py` runs the generic stage on Castle Siege's folder with the part in
+  (the game's own lvd calls: each record's blast zone and grounds alone, and the camera manager holding each record's
+  boxes).
+- **Not confirmed in game**: emulator only (the push too: how the camera moves to a new range, and a KO at a switched
+  blast zone, aren't seen). The schedule's clock counts the generic update's calls from the stage's making (the baked
+  animations' clock does too); whether the countdown before GO runs them in step wasn't seen.
 
 ## What a clone owns, and what it shares
 

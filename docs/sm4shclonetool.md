@@ -1746,16 +1746,27 @@ What the game does (v288, read in its code and run in Sm4shEasyStageEditor's emu
   `0x031648A0`; update `0x02D1CF9C`, vtable `0x1011D27C` +0x2C) loads every `*NN.lvd` of its folder as records (stage
   `+0x1D0`) and leaves every record's collisions on (a clone of Castle Siege: its three rooms' 11 grounds; the ground
   manager's per-ground flags at `+0x68`), with record 0's camera range and blast zone.
-- StageBase's form calls work on it: `0x0314AF98(stage, n)` (camera range `+0xE8..+0xF4`, blast zone `+0xF8..+0x104`
+- StageBase's form calls work on it: `0x0314AF98(stage, n)` (blast zone `+0xE8..+0xF4`, camera range `+0xF8..+0x104`
   from record n), `0x0314BC84(stage, n)` (`0x0314B9D4(stage, 1 << n)` through the ground manager `[0x102F7DB4]`: only
   record n's grounds), `0x0314B054(stage, n)` (`+0x10D0`). Castle Siege's own swap `0x02D0B980` calls the three.
+- Those calls change only the stage's own fields. The camera manager (`[0x10352470]`, vtable `0x1011E1C8`) keeps its
+  own copies of the camera range (`+0x44C`, set through its `+0xEC`) and the blast zones (`+0x45C`, set through
+  `+0x104`), and what reads them reads the manager: the camera's update its `+0xF4`, the out-of-bounds checks (42 call
+  sites, items' and fighters') its `+0x10C`. Every vanilla swap therefore calls `0x03141FCC(stage)` after the three
+  (Castle Siege `0x02D0BA7C`, Mushroom Kingdom U `0x02CB39E4`, Pokemon Stadium 2 `0x025C0208`, Pilotwings `0x02CCBC68`,
+  Port Town `0x02D10324`, Delfino `0x02D06A8C`; the generic set-up `0x02D1C7EC` for record 0): it computes the scaled
+  camera range (`+0x128`: the stage's vtable `+0x314`, `0x0314386C`) and hands it and the blast zone to the camera
+  manager (its `+0xAC`, `+0xCC`, `+0xBC`, `+0xEC`, `+0x104` with zone 0). Without it the camera manager keeps record 0's
+  boxes: in the emulator (Castle Siege's folder on the generic stage, a stand-in camera manager running its own code)
+  the record switched at 201 and 401 while the manager's blast zone stayed record 0's; vanilla Castle Siege's own swap
+  reached it at 303.
 
 The part (4 KB after `stage_enemies`, only in a registry with a schedule: `size_for`; the stage records carry `forms`,
 read from the package's lvd files by `attach` before the patch set and the executable are made):
 
 | hook | word (game's) | now | what it does |
 |---|---|---|---|
-| U `0x02D1CFD4` | `fmr f31, f1` | `bl fm_tick` | on a stage kind with a schedule (`lwz 0(stage)`, both forms' kinds): the record of the last entry at or before its clock; when it differs from the live one, the three calls with it; the clock += f1 (the frame rate), wrapped at the cycle; then `fmr f31, f1` |
+| U `0x02D1CFD4` | `fmr f31, f1` | `bl fm_tick` | on a stage kind with a schedule (`lwz 0(stage)`, both forms' kinds): the record of the last entry at or before its clock; when it differs from the live one, the three calls with it, then `0x03141FCC(stage)` (the push to the camera manager, as the vanilla swaps); the clock += f1 (the frame rate), wrapped at the cycle; then `fmr f31, f1` |
 | C `0x02D1A6B8` | `li r12, 0` | `bl fm_reset` | every row's clock 0 and live record -1 (a new match), r12 = 0 |
 
 Why there: the update's prologue `nop`-looking word `0x02D1CFAC` is the paired-single save `ps_merge10 f31, f31, f31`
@@ -1771,14 +1782,28 @@ version inside the marker's record); with build 4's (CloneField with an enemy sp
 (`0x04B79390..98`): the code space, the hooks and every game word are 2.11's. With a schedule (2.12 against itself, build
 3's registry + a 600-frame schedule): the two hook words, the part's 810 words at `0x04BAA400`, the `kinds` part moved
 0x1000 later (5,274 words) and the 21 game words that point into it (as with 2.11's enemies part), and the marker.
+The push (`mr r3, r31` / `bl 0x03141FCC` at `0x04BAA4F0` / `0x04BAA4F4`, after the third call), against the same build
+without it: 48 words, all in the part (`0x04BAA404..0x04BAA5B0`): the two, the rest of `fm_tick` and the table 8 bytes
+later, and the five words that point past them (the table's two addresses in `fm_reset` / `fm_tick`, the entries'
+address, two forward branches); the hooks, the `kinds` part, every game word and the marker are the same. Without a
+schedule the push changes nothing (no part): 2.11 against 2.12 is still only the marker's 3 words (build 3's and build
+4's registries).
 
 Tests: `tests/stage_forms_test.py` on run_all's build 5 (CloneField with a 600-frame schedule: records 0, 1 at 200, 2 at
-400; 11 checks): the layout, the two hooks, the game's own constructor through hook C, the game's own update through hook
-U (the base update and the three calls stood in for: recorded) at the scheduled frames twice round, at half speed, for
-the Omega kind, nothing for other kinds, a new match from the start; the patch set classifying both hooks. Sm4shEasyStageEditor
-1.16's `v116_checks.py` GE runs the part (assembled for a free page below the game's code, the emulator's import range
-covering the tool's code space) on the generic stage with Castle Siege's folder: each record's camera range and only its
-grounds, on the schedule, through the game's own calls; vanilla Castle Siege with the part in swaps as before.
+400; 12 checks): the layout, the two hooks, the game's own constructor through hook C, the game's own update through hook
+U (the base update and the three calls stood in for: recorded, the first writing the record's stand-in boxes to the
+stage) at the scheduled frames twice round, then the game's own `0x03141FCC` run with a stand-in camera manager (an
+object with the game's vtable, so its setters and getters are the game's): after each switch its `+0xF4` / `+0x10C`
+hold the record's camera range and blast zone; at half speed, for the Omega kind, nothing for other kinds, a new match
+from the start; the patch set classifying both hooks. Run on a build without the push, 5 of the 12 fail (no push
+recorded, the camera manager's boxes as they were). Sm4shEasyStageEditor 1.16's `v116_checks.py` GE runs the part
+(assembled for a free page below the game's code, the emulator's import range covering the tool's code space) on the
+generic stage with Castle Siege's folder
+and a stand-in camera manager: each record's blast zone and only its grounds, on the schedule, through the game's own
+calls, and the camera manager holding each record's blast zone and camera range (XEmblem0N.lvd's) after its switch,
+twice round (failing without the push); vanilla Castle Siege with the part in swaps as before.
 
-Not confirmed in game: emulator only; the clock counts the generic update's calls from the stage's making, as the models'
-animations do (in step with the baked parts in the emulator; whether the countdown before GO runs both is not seen).
+Not confirmed in game: emulator only (the push included: the camera manager there is a stand-in object running the
+game's own setters and getters; how the camera moves to a new range and a KO at a switched blast zone are not seen); the
+clock counts the generic update's calls from the stage's making, as the models' animations do (in step with the baked
+parts in the emulator; whether the countdown before GO runs both is not seen).

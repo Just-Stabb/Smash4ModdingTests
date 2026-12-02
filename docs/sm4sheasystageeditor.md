@@ -2101,7 +2101,7 @@ parts stretched (Take parts of Kalos's Pokemon into Smashville).
 | the battle's GO | the match sequence calls the stage's vtable `+0x19C` (`0x02FB9C94` / `0x02FBA698` / `0x02FF3860` through `[0x102F7020]`); Mushroom Kingdom U's (`0x02CB4428`) sets `+0x151C`, without which its area timer never runs | `Sim.go()` at frame 1 (`GO_FRAME`) |
 | the models' animation players | the stages poll their models' frames and ends: `0x03158D78` frame, `0x03158D94` ended, `0x031593FC` set, `0x03159458` / `0x03158A2C` loop off / on; Kamek waits for his frame 75, Kalos's Dragon room for its statue's end; the material-stop flags need `+0x118` 0x00200000 (`0x031586F4` sets it when a model.mta loads) | a frame per model, + the frame rate a frame, looping on its .omo's count - 1, held at the end with the loop off; 0x00200000 on models with a model.mta; the draw model's material clocks `0x032FFD70` / `0x032FFA58` / `0x032FFA64` stubbed |
 | what is drawn | a model is drawn with `+0x118` bits 0x000C0000 (`0x031597DC`), in the scene 0x00400000 (`0x03158994` adds, `0x031589E0` removes: 925 call sites) and its instance's flag (`0x032FF68C`); 1.14 recorded the last only, so parts taken out of the scene (Kalos's Pokemon, its rooms' props) were drawn all at once | models made with 0x00400000; the scene's own add / remove (`0x033534A4`, `0x03353500`) stood in for; shown = the three |
-| the forms' lvd records | `0x0314AF98(stage, n)` (camera range `+0xE8..+0xF4`, blast zone `+0xF8..+0x104` from record n), `0x0314BC84(stage, n)` -> `0x0314B9D4(stage, 1 << n)` (only record n's collisions), `0x0314B054(stage, n)` (the area index `+0x10D0`) | code hooks (nothing stood in for): the track keeps `record`, `mask`, `area` as changes |
+| the forms' lvd records | `0x0314AF98(stage, n)` (blast zone `+0xE8..+0xF4`, camera range `+0xF8..+0x104` from record n), `0x0314BC84(stage, n)` -> `0x0314B9D4(stage, 1 << n)` (only record n's collisions), `0x0314B054(stage, n)` (the area index `+0x10D0`) | code hooks (nothing stood in for): the track keeps `record`, `mask`, `area` as changes |
 | the length | Castle Siege's cycle is ~8,300 frames, Kalos / Mushroom Kingdom U / Pokemon Stadium 2's whole order 20,000 - 36,000 | `FRAMES_OF` (Castle Siege 11,000; Kalos, Mushroom Kingdom U, Pokemon Stadium 2, Skyloft 36,000; Port Town 16,000; Pilotwings, Mario Circuit 24,000; the others 7,200); the budget 900 s |
 
 The track (`stagesim.Track`, format version 5: old caches are made again) keeps changes, not frames: per model the
@@ -2151,9 +2151,11 @@ random stage: the window the seed gives), leaves out the forms switched off, and
 - the copies the code makes: the folder duplicated per copy (`<name>_c2_set`, ...), each baked;
 - the lvd record schedule: `_tag_FRS0000` (x the cycle, y the count), `_tag_FRSnnnn` (x the frame, y the record) in the
   collision file, which Sm4shCloneTool 2.12's `stage_forms` reads at the build and switches in game (`0x0314AF98`,
-  `0x0314BC84`, `0x0314B054` from the generic update; docs/sm4shclonetool.md "2.12"). Checked in the emulator: the
-  generic stage on Castle Siege's folder with the part in switches each record's camera range and grounds alone on its
-  schedule, twice round.
+  `0x0314BC84`, `0x0314B054` from the generic update, then `0x03141FCC`, which hands the record's camera range and blast
+  zone to the camera manager as the game's own swaps do; docs/sm4shclonetool.md "2.12"). Checked in the emulator: the
+  generic stage on Castle Siege's folder with the part in switches each record's blast zone and grounds alone on its
+  schedule, twice round, and a stand-in camera manager (the game's own setters and getters) then holds each record's
+  camera range and blast zone.
 
 Not baked: the order beyond the recorded one, a part's reactions (Castle Siege's breakable statues, Kalos's flames),
 effects and sounds, Kamek's attack, items. Size: a merged .omo stores every frame (Castle Siege's breaking statues: 2.8 MB

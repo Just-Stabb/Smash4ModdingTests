@@ -13,9 +13,14 @@ Checks:
   every row's clock 0 and live record -1, r12 = 0 as the game's word (the bytes +0x1128 / +0x1129 and words +0x1120 /
   +0x1124 it clears are 0), the stage returned;
 - the game's update 0x02D1CF9C (the base update 0x031415C8 stood in for) on the clone's kind: the lvd record calls
-  0x0314AF98, 0x0314BC84 and 0x0314B054 (stood in for: recorded) with the stage and the scheduled record, at the first
-  frame and at each scheduled frame, in that order, the cycle repeated (two cycles: 6 switches, the first of the second
-  cycle at frame 600); the update's own result returned (the base update's), f1 kept (the update runs on with it);
+  0x0314AF98, 0x0314BC84 and 0x0314B054 (stood in for: recorded; the first writes the record's stand-in blast zone to
+  the stage's +0xE8 and camera range to +0xF8, as the game's copies the lvd record's) with the stage and the scheduled
+  record, then the push 0x03141FCC (the game's own code, run) with the stage, at the first frame and at each scheduled
+  frame, in that order, the cycle repeated (two cycles: 6 switches, the first of the second cycle at frame 600); the
+  update's own result returned (the base update's), f1 kept (the update runs on with it);
+- the camera manager (a stand-in object at [0x10352470] with the game's vtable 0x1011E1C8, so its own setters run)
+  holds the scheduled record's camera range (its getter +0xF4) and blast zone (+0x10C, zone 0) after each switch:
+  what the out-of-bounds checks read (the stage's scales +0x334..+0x340 1.0: the stprm isn't loaded here);
 - at half speed (f1 0.5: the models' animations advance by it too) the switches come at twice the frames;
 - the Omega form's kind (kind + 1) has the same schedule;
 - a vanilla stage kind (0x15) and the kind past the clones: no call, the update as without the part;
@@ -34,6 +39,16 @@ from sm4shclonetool import stage_forms as SF  # noqa: E402
 FAILS = []
 CTOR = 0x02D1A660
 BASE_CTOR, HANDLE = 0x031408CC, 0x032D3E3C
+PUSH = 0x03141FCC                       # the game's push of the stage's boxes to the camera manager
+MEMSET = 0x04B811D0                     # an import the push's scaled-box code calls
+CAM_PTR, CAM_VT = 0x10352470, 0x1011E1C8
+CAM_RANGE, CAM_BLAST = 0x02D2AD24, 0x02D2AD9C   # the camera manager's getters (+0xF4, +0x10C)
+
+
+def rec_boxes(r):
+    """record r's stand-in camera range and blast zone (left, right, top, bottom each)"""
+    return ((-150.0 - 5 * r, 150.0 + 5 * r, 130.0 + 5 * r, -50.0 - 5 * r),
+            (-200.0 - 10 * r, 200.0 + 10 * r, 180.0 + 10 * r, -100.0 - 10 * r))
 
 
 def check(what, got, want=True):
@@ -71,10 +86,27 @@ def main():
               (word >> 26 == 18 and word & 3 == 1, lo <= _target(a, word) < hi), (True, True))
     calls = []
     frame = [0]
-    for fn, nm in ((SF.CAMERA_BLAST, 'camera'), (SF.COLLISIONS, 'collisions'), (SF.AREA, 'area')):
+
+    def lvd_record():               # 0x0314AF98 stood in for: the record's boxes into the stage's fields
+        r = m.r(4)
+        cam_box, blast = rec_boxes(r)
+        m.mu.mem_write(m.r(3) + 0xE8, struct.pack('>8f', *(blast + cam_box)))
+        calls.append((frame[0], 'camera', m.r(3), r))
+    m.stub(SF.CAMERA_BLAST, lvd_record)
+    for fn, nm in ((SF.COLLISIONS, 'collisions'), (SF.AREA, 'area')):
         m.stub(fn, lambda nm=nm: (calls.append((frame[0], nm, m.r(3), m.r(4))), None)[1])
+    m.mu.hook_add(MT.UC_HOOK_CODE, lambda uc, a, s, u: calls.append((frame[0], 'push', m.r(3), None)), None,
+                  PUSH, PUSH)        # the game's push runs (recorded only)
+    m.stub(MEMSET, lambda: (m.mu.mem_write(m.r(3), bytes([m.r(4) & 0xFF]) * m.r(5)), m.r(3))[1], import_=True)
     m.stub(BASE_CTOR, lambda: m.r(3))
     m.stub(HANDLE, lambda: m.r(3))
+    cam = m.alloc(0x800)
+    m.setw(cam, CAM_VT)
+    m.setw(CAM_PTR, cam)
+
+    def cam_boxes():
+        return (struct.unpack('>4f', bytes(m.mu.mem_read(m.call(CAM_RANGE, cam), 16))),
+                struct.unpack('>4f', bytes(m.mu.mem_read(m.call(CAM_BLAST, cam, 0), 16))))
 
     def make(k):
         st = m.alloc(0x1200)
@@ -83,6 +115,9 @@ def main():
         m.setw(st, k)
         for off in (0x1044, 0x104C):
             m.setw(st + off, 0)
+        for off in (0x334, 0x338, 0x33C, 0x340):       # the stage's camera scales (its stprm's): 1.0
+            m.setf(st + off, 1.0)
+        m.mu.mem_write(cam + 0x380, bytes(0x180))      # the camera manager's boxes as before any push
         return st, got
 
     st, got = make(kind)
@@ -100,7 +135,7 @@ def main():
             calls.clear()
             r = m.call(MT.STAGE_UPDATE, st, f=(rate,))
             if calls:
-                out.append((f, [(c[1], c[2] == st, c[3]) for c in calls]))
+                out.append((f, [(c[1], c[2] == st, c[3]) for c in calls], cam_boxes()))
             if r != m.base_result:
                 out.append((f, 'result 0x%X' % r))
         return out
@@ -108,14 +143,18 @@ def main():
     want = []
     for c in range(2):
         for f, r in sc['entries']:
-            want.append((c * cyc + f, [('camera', True, r), ('collisions', True, r), ('area', True, r)]))
+            want.append((c * cyc + f, [('camera', True, r), ('collisions', True, r), ('area', True, r),
+                                       ('push', True, None)], rec_boxes(r)))
     got = run(st, 2 * cyc)
-    check('the update on the clone\'s kind 0x%X: the three lvd record calls at the first frame and each scheduled frame, '
-          'two cycles of %d frames (%s), the update\'s result the base update\'s' % (
-              kind, cyc, ', '.join('%d -> %d' % tuple(e) for e in sc['entries'])), got, want)
+    check('the update on the clone\'s kind 0x%X: the camera manager holds each scheduled record\'s camera range and '
+          'blast zone after its switch (%s)' % (kind, ', '.join('frame %d: record %d' % tuple(e) for e in sc['entries'])),
+          [(f, b) for f, _c, b in got], [(f, b) for f, _c, b in want])
+    check('the update on the clone\'s kind 0x%X: the three lvd record calls then the push 0x%08X at the first frame '
+          'and each scheduled frame, two cycles of %d frames (%s), the update\'s result the base update\'s' % (
+              kind, PUSH, cyc, ', '.join('%d -> %d' % tuple(e) for e in sc['entries'])), got, want)
     st2, _ = make(kind)
     got2 = run(st2, 2 * cyc, 0.5)
-    want2 = [(2 * f, c) for f, c in want if 2 * f < 2 * cyc]
+    want2 = [(2 * f, c, b) for f, c, b in want if 2 * f < 2 * cyc]
     check('at half speed (f1 0.5) the switches at twice the frames', got2, want2)
     st3, _ = make(kind + 1)
     check('the Omega form\'s kind 0x%X: the same schedule' % (kind + 1), run(st3, cyc), want[:len(sc['entries'])])

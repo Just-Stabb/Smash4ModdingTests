@@ -20,9 +20,10 @@ ED  the editor: a form switched off (its parts not drawn, its frames left out of
 BK  the bake (Castle Siege): parts baked into keys / their own .omo merged, a baked part drawn where the track has it,
     hidden where it is, the lvd schedule as general points read back;
 GE  a stage clone of Castle Siege (the game's generic stage, StageBaseCafe, on its folder) with Sm4shCloneTool 2.12's
-    forms part written in: the schedule switches the lvd record through the game's own calls (camera range, blast zone,
-    only that record's collisions), every record's collisions on before it (the generic set-up's), vanilla Castle Siege
-    untouched by the part;
+    forms part written in: the schedule switches the lvd record through the game's own calls (blast zone, camera range,
+    only that record's collisions) and hands its boxes to the camera manager (a stand-in object with the game's vtable
+    0x1011E1C8: its own setters and getters run; what the out-of-bounds checks read), every record's collisions on
+    before it (the generic set-up's), vanilla Castle Siege untouched by the part;
 CP  the user's report (copied animated parts stretched): two Kalos Pokemon and another stage's rigged animated part
     copied into Smashville at a click: every frame's posed vertices = the source's + the move (1.11 - 1.15 moved the
     vertices only), and the same from the files written and read back;
@@ -39,6 +40,8 @@ import numpy as np  # noqa: E402
 
 FAILS = []
 CAVE = 0x01800000                   # (GE) a free page within a branch's reach of the game's code
+CAM_PTR, CAM_VT = 0x10352470, 0x1011E1C8    # (GE) the camera manager's pointer and its vtable
+CAM_RANGE, CAM_BLAST = 0x02D2AD24, 0x02D2AD9C   # its getters (+0xF4 the camera range, +0x10C blast zone i)
 
 
 def check(what, got, want=True):
@@ -256,16 +259,25 @@ def ge_checks(vstages, exe, rep):
     words, info = SF.build(m.w, reg['stages'], lo, hi)
     for a, w in words.items():
         m.setw(a, w)
+    cam = m.alloc(0x800)             # the camera manager stood in for by an object with its vtable (its own code runs)
+    m.setw(cam, CAM_VT)
+    m.setw(CAM_PTR, cam)
     sim = SS.Sim(m, doc, kind=SS.GENERIC_KIND, fixes=True)
     st = sim.start()
+    for o in (0x334, 0x338, 0x33C, 0x340):     # the stage's camera scales (its stprm's, not loaded here): 1.0
+        m.setw(st + o, 0x3F800000)
     mgr = sim.mgr
     base_g, n = m.w(mgr + 0x14), m.w(mgr + 0xC)
 
     def on():
         return [i for i in range(n) if m.b(base_g + 0x88 * i + 0x68)]
 
-    def boxes():
+    def boxes():                     # the stage's blast zone (+0xE8) and camera range (+0xF8)
         return [round(x, 1) for x in struct.unpack('>8f', m.read(st + 0xE8, 32))]
+
+    def cam_boxes():                 # the camera manager's (what the camera and the out-of-bounds checks read)
+        return [round(x, 1) for x in struct.unpack('>4f', m.read(m.call(CAM_BLAST, cam, 0), 16)) +
+                struct.unpack('>4f', m.read(m.call(CAM_RANGE, cam), 16))]
     m0 = PE.Machine(exe)             # the generic stage without the part: every record's collisions on
     s0 = SS.Sim(m0, doc, kind=SS.GENERIC_KIND, fixes=True)
     s0.start()
@@ -282,16 +294,23 @@ def ge_checks(vstages, exe, rep):
         sim.frame()
         cur = (sim.lvd_state['record'], sim.lvd_state['mask'], tuple(on()), tuple(boxes()))
         if cur[:2] != (last[:2] if last else None):
-            seen.append((f, cur[0], cur[1], len(cur[2]), cur[3][:4]))
+            seen.append((f, cur[0], cur[1], len(cur[2]), cur[3][:4], cur[3], tuple(cam_boxes())))
         last = cur
-    print('     GE %s' % seen)
+    print('     GE %s' % [s[:5] for s in seen])
     check('GE the generic stage (a clone) has every record\'s collisions on after its set-up (%d grounds)' % len(all_on),
           len(all_on), 11)
     want = [(1, 0, 1), (201, 1, 2), (401, 2, 4), (601, 0, 1), (801, 1, 2), (1001, 2, 4), (1201, 0, 1)]
     check('GE the forms part switches the record on its schedule through the game\'s calls (frame, record, collision '
-          'mask), twice round', [(f, r, mk) for f, r, mk, _n, _b in seen], want)
-    check('GE each switch: that record\'s camera range (XEmblem0N.lvd\'s) and only its grounds (3 / 5 / 3)',
-          [(nn, b[0]) for _f, _r, _m, nn, b in seen[:3]], [(3, -210.0), (5, -180.0), (3, -230.0)])
+          'mask), twice round', [(f, r, mk) for f, r, mk, *_x in seen], want)
+    check('GE each switch: that record\'s blast zone (XEmblem0N.lvd\'s) and only its grounds (3 / 5 / 3)',
+          [(nn, b[0]) for _f, _r, _m, nn, b, *_x in seen[:3]], [(3, -210.0), (5, -180.0), (3, -230.0)])
+    lvd = [(-210.0, 210.0, 180.0, -115.0, -150.0, 150.0, 130.0, -50.0),     # XEmblem00 / 01 / 02.lvd: blast zone,
+           (-180.0, 180.0, 200.0, -40.0, -120.0, 120.0, 150.0, -20.0),      # camera range
+           (-230.0, 230.0, 180.0, -135.0, -170.0, 170.0, 130.0, -60.0)]
+    check('GE each switch: the camera manager holds that record\'s blast zone and camera range (its getters +0x10C, '
+          '+0xF4: what the camera and the out-of-bounds checks read), the same as the stage\'s, twice round',
+          [(f, r, cb == sb, cb) for f, r, _m, _n, _b, sb, cb in seen],
+          [(f, r, True, lvd[r]) for f, r, _m in want])
     m2 = PE.Machine(exe)
     lo2 = CAVE
     m2.mu.mem_map(lo2, SF.SIZE)
