@@ -2321,6 +2321,7 @@ Details: `cemu/README.md`, "The render wait fixed, sound on stack handles (0034)
 - **The render wait looks at the start event's thread queue** (+ 0x10), gives up after 20 ms and counts its time-outs.
 - **Re-run sound starts on stack handles get their first run's voice back** while it plays.
 - Effects not fixed; P50 (P48 without 0028's kills) separates the kills' part (pops, colour flashes) from the effects that stay.
+- **Built** with MSVC on Actions: run 46874222302 (commit afa0c96; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 28** (`docs/rollback-phase2.md`): P48 (every 4th frame), P49 (every frame), P50 (every 4th frame, effects not killed).
 
 ## Risks (known now)
