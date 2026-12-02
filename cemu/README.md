@@ -40,6 +40,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0030-smash4-rollback-presents-follow-kick.patch` | Presents follow the kicking pass (phase 2, on top of 0001 - 0029): the scene render's draw / present skips follow the pass that kicked the render, not the current state (run 23's every-frame test showed almost nothing); the effect library's system logged (ES lines) |
 | `patches/0031-smash4-rollback-handle-words-wait-state.patch` | Handles by their words, waits by the state (phase 2, on top of 0001 - 0030): sound handles tracked when their object / generation words are restored (0027 had untracked most, and re-run sound starts were all made again); vsync / flip waits follow the current state again, only the present follows the kicking pass |
 | `patches/0032-smash4-rollback-live-render-first-no-loading.patch` | The live render first, no rollback past loading (phase 2, on top of 0001 - 0031): a restore waits for the live frame's scene render to finish (0030 let it run on the rewound state: the sound died); no rollback back past the game's loading threads' work (run 25's freeze after the match end); untracked sound handles logged |
+| `patches/0033-smash4-rollback-file-commands-cheap-attribution.patch` | File commands stop a rollback, a cheaper attribution (phase 2, on top of 0001 - 0032): a rollback is skipped across a file command (not across any slice of the loading threads: run 26 skipped every rollback), the loading threads logged; the write attribution reads the write watch only where the writer's class changes and its repeats watch the regions only (run 26's frame drop every 10 s) |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -95,6 +96,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0029-smash4-rollback-undo-kill
 git apply path\to\Smash4ModdingTests\cemu\patches\0030-smash4-rollback-presents-follow-kick.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0031-smash4-rollback-handle-words-wait-state.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0032-smash4-rollback-live-render-first-no-loading.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0033-smash4-rollback-file-commands-cheap-attribution.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -555,6 +557,8 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_EFFECTS`, `_KILL` | `duplicate`: re-run requests make effects again; `0`: don't kill a misprediction's effects |
 | `CEMU_SMASH4_RB_HOLD_AUDIO` | `0`: AX frames keep coming during re-runs |
 | `CEMU_SMASH4_RB_ATTRIB`, `_ATTRIB_AT`, `_ATTRIB_EVERY` | write attribution: frames per sample (3; 0 off), the first (230), then every N (600) |
+| `CEMU_SMASH4_RB_ATTRIB_DEFER`, `_ATTRIB_REPEAT` | 0033: `0`: the attribution reads the write watch at every thread switch; `full`: its repeats watch MEM2, MEM1 and the foreground bucket, not only the regions |
+| `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
 | `CEMU_SMASH4_RB_SHARED` | `keep`: bytes the logic thread and another write stay in the snapshot |
 | `CEMU_SMASH4_RB_SKIP_FOREIGN` | `0`: roll back across another thread's heap operations anyway |
 | `CEMU_SMASH4_RB_REGIONS`, `_EXCLUDE` | `name:start:size,...` more regions; `start-end` / `start+size` more left out |
@@ -1376,6 +1380,40 @@ syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_ga
 `cemu/tests/rollback_store_test.cpp` (0032: a loading thread's slices counted, another thread's not) passes, also with
 AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46861941044 (commit 10a9183; every step passed; no
 warning in `Smash4Probe.cpp`). Not run yet: run 26 (`docs/rollback-phase2.md`, P44 / P45).
+
+## File commands stop a rollback, a cheaper attribution (0033)
+
+Phase 2, run 26 (`docs/rollback-netplay.md`, "Phase 2 results: run 26"): P44 (every 4th frame) and P45 (every frame) ran no rollback
+at all: from frame 239 on, 0032's rule skipped every one (896 and 3582), because some of the loading threads run a slice every frame
+or two during the battle too. As a run without rollbacks it ran at full speed with the sound and the effects right, through the
+results and back to the menus, but the frames dropped every 10 s.
+
+- **A file command stops a rollback, not a slice.** What now counts as loading work is a file command (coreinit's FS: an open, a read
+  or a write) issued since the rollback's target frame by any guest thread but the sound's streaming ones (`nusc*`, `nus::*`), which
+  read all the time. If the rule skips 30 rollbacks in a row it stops for the session and says so, with the threads that tripped it
+  (`CEMU_SMASH4_RB_SKIP_LOADING_MAX`). `CEMU_SMASH4_RB_SKIP_LOADING=slices`: 0032's rule; `0`: none.
+- **The loading threads are logged.** Every 600 frames a line gives, for each loading thread (ResourceSystem:*, GsbResourceManager,
+  SaveStorage) and each thread that issued a file command, its slices, its file commands and where its slices resumed (the call it
+  waited in), so the threads that run in the battle and what they do then show in the next run.
+- **The attribution is cheaper.** The drop every 10 s was the write attribution's repeat (frames 230, 830, 1430, ...: the 60-frame
+  windows with a 230 - 280 ms frame): it read the write watch of MEM2, MEM1 and the foreground bucket at every guest thread switch,
+  about 1,200 in its 3 frames at 0.55 ms each, 640 - 720 ms (the battle ran 56.2 - 56.7 frames a wall second over each 600 frames,
+  60.1 after it; the 600-frame report lines cost nothing visible). The decisions it makes depend only on the writer's class (the
+  logic thread, a parked render thread, any other thread), so the write watch is now read only where the class changes, a gap
+  between two slices going with the slices around it; and the repeats (which still find a few new ranges: 19, 12, 5, 5, 2 in P44)
+  watch only the snapshot's regions. Its line says how many reads it made. `CEMU_SMASH4_RB_ATTRIB_DEFER=0` /
+  `CEMU_SMASH4_RB_ATTRIB_REPEAT=full`: as before.
+- **Untracked sound handles**: run 26's 12 lines were the same two handles every frame (`0x0E206E98`, released from lr
+  `0x033EF380`, 3 a frame; `0x0E2070B8`, lr `0x033EFCD8`, 1 a frame), outside the snapshot's regions; now each address and caller is
+  logged once, and one on the logic thread's stack is named so.
+- 0032's restore after the live frame's render stays: no rollback ran in run 26 to judge it. Runs 21 and 23 (0027, 0029) got back to
+  the menus with rollbacks, runs 24 and 25 (0030, 0031) froze at 3948: the freeze goes with 0030's live render during the batch, as
+  the sound did, so 0032's render wait should fix both; the file-command rule stays as a guard.
+
+Checked here: 0001 - 0033 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` and `coreinit_FS.cpp` (`-Wall -Wextra`, no warning in `Smash4Probe.cpp`); `check_gameplay_sites.py`:
+249 of 249 sites; `cemu/tests/rollback_store_test.cpp` (0033: a file command counts, a sound stream's doesn't, slices don't; the
+attribution's reads where the class changes) passes, also with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

@@ -2265,6 +2265,37 @@ Details: `cemu/README.md`, "The live render first, no rollback past loading (003
 - **Built** with MSVC on Actions: run 46861941044 (commit 10a9183; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 26** (`docs/rollback-phase2.md`): P44 (every 4th frame) and P45 (every frame); P43 is replaced by P45.
 
+### Phase 2 results: run 26, P44 and P45 (2026-12-02)
+
+The 0032 build (Actions run 46861941044). **No rollback ran**: 0032's rule (no rollback back past a slice of the loading threads)
+skipped every one from frame 239 on, 896 in P44 (every 4th frame) and 3582 in P45 (every frame): some of those threads run a slice
+every frame or two in the battle too. As a baseline without rollbacks (saves still taken, 0.40 ms a frame):
+- Full speed, the sound right all match, no effect stayed; both got through the results screen and back to the menu (the session ran
+  to the tape's end, 8091). No Q, no watchdog, no crash. The first G mismatch with the reference, at 3950 (P44) / 3949 (P45), is the
+  victory screen's known one-frame re-make offset (runs 3 and 4), not a rollback's.
+- **A frame drop every 10 s**: the write attribution's repeat at frames 230 + 600n read the write watch at about 1,200 thread switches
+  in its 3 frames (640 - 720 ms; a 230 - 280 ms frame in those windows). The battle ran 56.2 - 56.7 live frames a wall second over each
+  600 frames, 60.1 after it.
+- Against runs 24 and 25: run 25's P42 ran 45.65 live frames a wall second with a rollback every 4th frame at 14.7 ms wall each.
+  The rollback's own work was about 4.6 ms (restore 2.0 ms, re-run 0.8 ms a frame and its save 0.34 ms a frame for 2 frames, the byte
+  check 0.3 ms); the other 10 ms or so were waits (7.3 ms the display wait at the batch's end, the render). Without rollbacks, the
+  same build family runs at 56.5 (60.1 without the attribution): the waits, not the re-runs, cost the speed.
+- The untracked sound handles logged were two, every frame: `0x0E206E98` (lr `0x033EF380`, 3 a frame) and `0x0E2070B8` (lr
+  `0x033EFCD8`, 1 a frame), outside the snapshot's regions (most likely the logic thread's stack).
+- Runs 21 and 23 (0027, 0029) got back to the menus with rollbacks; runs 24 and 25 (0030, 0031) froze at 3948. The freeze goes with
+  0030's live render during the batch (as the lost sound does), which 0032's render wait removes, rather than with the loading.
+
+### Phase 2, after run 26: file commands stop a rollback, a cheaper attribution (patch 0033, 2026-12-02)
+
+Details: `cemu/README.md`, "File commands stop a rollback, a cheaper attribution (0033)".
+- **What stops a rollback is a file command** (an open, a read, a write, not the sound's streams) since its target frame, not a slice
+  of the loading threads; 30 such skips in a row turn the rule off for the session (logged). The loading threads' slices, file
+  commands and where they resumed are logged every 600 frames.
+- **The attribution reads the write watch only where the writer's class changes**, and its repeats watch only the regions (the drop
+  every 10 s).
+- 0032's restore after the live frame's render stays, still to be judged.
+- **Run 27** (`docs/rollback-phase2.md`): P46 (every 4th frame) and P47 (every frame).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

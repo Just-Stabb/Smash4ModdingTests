@@ -1,0 +1,481 @@
+Smash 4 rollback phase 2, after run 26: a rollback stopped by file commands (not by the loading threads' slices), the attribution
+read only where the writer changes; applied after 0001-0032 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 26 (P44 every
+4th frame, P45 every frame) skipped every rollback from frame 239 on: some of the loading threads (ResourceSystem:*,
+GsbResourceManager) run a slice every frame or two during the battle too, so 0032's rule tripped on every one. Without rollbacks
+the sound, the effects and the speed were right, the results and the menus came back, but the frames dropped every 10 s: each 600
+frames' write attribution read the write watch of MEM2, MEM1 and the foreground bucket at every guest thread switch (about 1,200 in
+its 3 frames, 0.55 ms each: 640 - 720 ms; 56.5 frames a wall second in the battle, 60.1 after it).
+Now:
+- what stops a rollback is a file command (coreinit FS: an open, a read, a write) since its target frame by a guest thread other
+  than the sound's streaming threads (nusc*, nus::*), CEMU_SMASH4_RB_SKIP_LOADING=files (the default), slices (0032's rule) or 0;
+  after 30 such skips in a row (CEMU_SMASH4_RB_SKIP_LOADING_MAX) the rule stops for the session, logged;
+- the loading threads' and the file-reading threads' slices, file commands and where their slices resumed are logged every 600
+  frames;
+- the attribution reads the write watch only where the writer's class changes (the logic thread, a parked render thread, any other
+  thread), the gaps between slices going with the slices around them (CEMU_SMASH4_RB_ATTRIB_DEFER=0: at every switch), and its
+  repeats after the session's first watch the snapshot's regions only (CEMU_SMASH4_RB_ATTRIB_REPEAT=full: everything);
+- the untracked sound handles are logged once per address and caller, saying when one is on the logic thread's stack.
+cemu/README.md "File commands stop a rollback, a cheaper attribution (0033)", docs/rollback-netplay.md "Phase 2",
+docs/rollback-phase2.md.
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp b/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp
+index 12ddb8d..a92e0ed 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp
+@@ -13,6 +13,7 @@
+ #include "coreinit_IPCBuf.h"
+ #include "Cafe/CafeSystem.h"
+ #include "Cafe/TitleList/TitleInfo.h"
++#include "Cafe/Smash4/Smash4Probe.h"                // patch 0033: file commands counted
+ 
+ #define FS_CB_PLACEHOLDER_FINISHCMD (MPTR)(0xF122330E)
+ 
+@@ -907,6 +908,7 @@ namespace coreinit
+ 	sint32 FSOpenFileAsync(FSClient_t* fsClient, FSCmdBlock_t* fsCmdBlock, char* path, char* mode, FSFileHandlePtr outFileHandle, uint32 errorMask, FSAsyncParams* fsAsyncParams)
+ 	{
+ 		_FSCmdIntro();
++		Smash4Probe::OnFsCommand(0);           // 0033
+ 		if (outFileHandle == nullptr || path == nullptr || mode == nullptr)
+ 			return -0x400;
+ 		fsCmdBlockBody->returnValues.cmdOpenFile.handlePtr = outFileHandle;
+@@ -934,6 +936,7 @@ namespace coreinit
+ 		}
+ 
+ 		_FSCmdIntro();
++		Smash4Probe::OnFsCommand(0);           // 0033
+ 		if (outFileHandle == nullptr || path == nullptr || mode == nullptr)
+ 			return -0x400;
+ 		fsCmdBlockBody->returnValues.cmdOpenFile.handlePtr = outFileHandle;
+@@ -1061,6 +1064,7 @@ namespace coreinit
+ 	sint32 __FSReadFileAsyncEx(FSClient_t* fsClient, FSCmdBlock_t* fsCmdBlock, void* dest, uint32 size, uint32 count, bool usePos, uint32 filePos, uint32 fileHandle, uint32 flag, uint32 errorMask, FSAsyncParams* fsAsyncParams)
+ 	{
+ 		_FSCmdIntro();
++		Smash4Probe::OnFsCommand(1);           // 0033
+ 		if (size == 0 || count == 0 || dest == NULL)
+ 			dest = _tempFSSpace.GetPtr();
+ 		sint64 transferSizeS64 = (sint64)size * (sint64)count;
+@@ -1155,6 +1159,7 @@ namespace coreinit
+ 	sint32 __FSWriteFileWithPosAsync(FSClient_t* fsClient, FSCmdBlock_t* fsCmdBlock, void* dest, uint32 size, uint32 count, bool useFilePos, uint32 filePos, uint32 fileHandle, uint32 flag, uint32 errorMask, FSAsyncParams* fsAsyncParams)
+ 	{
+ 		_FSCmdIntro();
++		Smash4Probe::OnFsCommand(2);           // 0033
+ 		if (size == 0 || count == 0 || dest == nullptr)
+ 			dest = _tempFSSpace.GetPtr();
+ 		sint64 transferSizeS64 = (sint64)size * (sint64)count;
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index dc49b93..bade954 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -103,6 +103,7 @@ namespace Smash4Probe
+ 	// rollback (patch 0007): defined below
+ 	static void Rb_OnHeapCreate(uint32 kind, uint32 start, uint32 size);
+ 	static void Rb_AttribSwitch(uint32 owner);
++	static void Rb_AttribLoad(uint32 next);          // 0033
+ 	static void Rb_OnGpuWrite(uint32 addr, uint32 size);
+ 	static void RbNoteGpuThread();
+ 	static bool Rb_GpuWanted();
+@@ -427,7 +428,7 @@ namespace Smash4Probe
+ 	{
+ 		RbKtLoad(thread);
+ 		RbWorkLoad(thread);
+-		Rb_AttribSwitch(0);                         // 0007: written since the last switch: between guest threads (host)
++		Rb_AttribLoad(thread);                      // 0007: written since the last switch: between guest threads (host); 0033: deferred
+ 		if (!s_p2)
+ 			return;
+ 		if (s_attribActive)
+@@ -3207,9 +3208,27 @@ namespace Smash4Probe
+ 	// end: the last rollback (back to 3818 at 3820) re-ran the frames that started the results screen's loads while those threads
+ 	// were working on them; afterwards they waited on objects the restore had put back, and the logic thread polled for the loads
+ 	// for good (OSSleepTicks, lr 0x033FCC04). A rollback back past a slice of theirs is skipped (CEMU_SMASH4_RB_SKIP_LOADING=0: not)
++	// 0033: run 26 (P44 / P45) skipped every rollback from frame 239 on: some of those threads run a slice every frame or two in
++	// the battle too. Now what counts is a file command (an open, a read or a write through coreinit's FS) by a guest thread other
++	// than the sound's streaming threads (nusc*, nus::*); the slices and file commands of every loading thread (ResourceSystem:*,
++	// GsbResourceManager, SaveStorage) and of every thread that issued a file command are counted and logged every 600 frames,
++	// with where they resumed. CEMU_SMASH4_RB_SKIP_LOADING=files (the default), slices (0032's rule) or 0 (none)
+ 	static std::atomic<uint64> s_rbWork{ 0 };
+-	static bool s_rbSkipLoadingOn = true;
+-	static std::unordered_map<uint32, bool> s_rbWorkThread;
++	enum : uint32 { RB_LOADSKIP_OFF = 0, RB_LOADSKIP_SLICES = 1, RB_LOADSKIP_FILES = 2 };
++	static uint32 s_rbSkipLoading = RB_LOADSKIP_FILES;
++	// a rule that skips every rollback isn't a rule: after this many in a row (CEMU_SMASH4_RB_SKIP_LOADING_MAX, 0: never) it stops for the
++	// session, logged with the threads that tripped it
++	static uint32 s_rbLoadSkipRun = 0, s_rbLoadSkipMax = 30;
++	static bool s_rbLoadSkipOff = false;
++	struct RbWorkThreadInfo
++	{
++		std::string name;
++		bool loader = false, sound = false;
++		uint64 slices = 0, files = 0, slicesAll = 0, filesAll = 0;
++		std::map<uint32, uint64> resumeLr;            // where its slices resumed (the call it waited in)
++	};
++	static std::unordered_map<uint32, RbWorkThreadInfo> s_rbWorkThread;
++	static std::mutex s_rbWorkMutex;
+ 	static uint32 s_rbForeignLogged = 0, s_rbOutsideLogged = 0;
+ 	static uint64 s_rbOutsideOps = 0;
+ 	static std::mutex s_rbGpuMutex;
+@@ -3234,6 +3253,17 @@ namespace Smash4Probe
+ 	static uint64 s_rbAttribEnd = 0;
+ 	static sint64 s_rbAttribNs = 0;
+ 	static uint64 s_rbAttribSwitches = 0;
++	// 0033: the attribution's cost. Run 26 (no rollbacks) dropped frames every 10 s: each 600 frames' attribution read the write watch
++	// of MEM2, MEM1 and the foreground bucket at every guest thread switch (about 1,200 switches in its 3 frames, 0.55 ms each:
++	// 640 - 720 ms; the battle ran 56.5 frames a wall second, 60.1 after it). Now a read happens only where the writer's class
++	// changes (the logic thread, a parked render thread, any other thread: the decisions depend only on that), the gap between two
++	// slices goes with the slices around it, and the repeats after the first watch only the snapshot's regions.
++	// CEMU_SMASH4_RB_ATTRIB_DEFER=0: a read at every switch again; CEMU_SMASH4_RB_ATTRIB_REPEAT=full: the repeats watch everything
++	static bool s_rbAttribDefer = true, s_rbAttribRepeatFull = false, s_rbAttribLite = false;
++	static std::unordered_map<uint32, uint8> s_rbAttribClassOf;
++	static int s_rbAttribPend = -1;
++	static uint32 s_rbAttribPendOwner = 0;
++	static uint64 s_rbAttribReads = 0;
+ 	static std::unordered_map<uint32, RbMark> s_rbMarks;
+ 	static std::unordered_map<uint32, std::vector<uint8>> s_rbShadow;
+ 	static std::map<uint32, std::set<uint32>> s_rbOutside; // owner -> pages outside the regions it changed
+@@ -6005,11 +6035,16 @@ namespace Smash4Probe
+ 		if (tracked && !RbSndHandleRestored(h->gpr[3]))
+ 		{
+ 			s_rbSt.sndUntracked++;                    // 0027: a handle the snapshot leaves out
+-			static uint32 logged = 0;
+-			if (logged++ < 12)                        // 0032: where they are (run 25: 4,457 per 600 frames, no re-run start reused)
++			// 0032: where they are (run 25: 4,457 per 600 frames, no re-run start reused); 0033: each address / caller pair once (run 26:
++			// the first 12 were the same 4 every frame), and whether it's on the logic thread's stack
++			static std::set<std::pair<uint32, uint32>> loggedPairs;
++			if (loggedPairs.size() < 24 && loggedPairs.insert({ h->gpr[3], h->spr.LR }).second)
+ 			{
+ 				const uint32 hd = h->gpr[3];
+ 				std::string ex = "outside the regions";
++				if (OSThread_t* cur = coreinit::OSGetCurrentThread())
++					if (hd < cur->stackBase.GetMPTR() && hd >= cur->stackEnd.GetMPTR())
++						ex = fmt::format("on the logic thread's stack (0x{:08x}-0x{:08x})", cur->stackEnd.GetMPTR(), cur->stackBase.GetMPTR());
+ 				if (RbInRegions(hd))
+ 				{
+ 					ex = "in the snapshot";
+@@ -6017,7 +6052,8 @@ namespace Smash4Probe
+ 						if (e.start < hd + 8 && e.end > hd)
+ 							ex = fmt::format("left out 0x{:08x}-0x{:08x} as {}", e.start, e.end, RBX_NAMES[e.kind]);
+ 				}
+-				Log("[rb] 0032: an untracked sound handle at 0x{:08x} ({}): {}; released from lr 0x{:08x}, frame {}", hd, RbName(hd), ex, h->spr.LR, s_frame);
++				Log("[rb] 0032: an untracked sound handle at 0x{:08x} ({}): {}; released from lr 0x{:08x}, frame {}{}", hd, RbName(hd), ex, h->spr.LR, s_frame,
++					RbInRegions(hd) ? fmt::format(" (words now 0x{:08x} 0x{:08x})", memory_readU32(hd), memory_readU32(hd + 4)) : std::string(""));
+ 			}
+ 		}
+ 		if (tracked && RbSndHandleRestored(h->gpr[3]))
+@@ -7137,20 +7173,81 @@ namespace Smash4Probe
+ 		h->instructionPointer = RB_RENDER_FN;
+ 	}
+ 
+-	static void RbWorkLoad(uint32 thread)
++	static RbWorkThreadInfo& RbWorkInfo(uint32 thread)
+ 	{
+-		if (!thread || !s_rbSession || !s_rbSkipLoadingOn)
+-			return;
+ 		auto it = s_rbWorkThread.find(thread);
+ 		if (it == s_rbWorkThread.end())
+ 		{
+-			const std::string n = RbThreadNameOf(thread);
+-			it = s_rbWorkThread.emplace(thread, n.rfind("ResourceSystem", 0) == 0 || n.rfind("GsbResourceManager", 0) == 0).first;
++			RbWorkThreadInfo w;
++			w.name = RbThreadNameOf(thread);
++			w.loader = w.name.rfind("ResourceSystem", 0) == 0 || w.name.rfind("GsbResourceManager", 0) == 0 || w.name.rfind("SaveStorage", 0) == 0;
++			w.sound = w.name.rfind("nusc", 0) == 0 || w.name.rfind("nus::", 0) == 0;
++			it = s_rbWorkThread.emplace(thread, std::move(w)).first;
+ 		}
+-		if (it->second)
++		return it->second;
++	}
++
++	static void RbWorkLoad(uint32 thread)
++	{
++		if (!thread || !s_rbSession || s_rbMode == RB_OFF)
++			return;
++		std::unique_lock _l(s_rbWorkMutex);
++		RbWorkThreadInfo& w = RbWorkInfo(thread);
++		if (!w.loader && !w.files)
++			return;
++		w.slices++;
++		if (w.resumeLr.size() < 16 && memory_isAddressRangeAccessible(thread, sizeof(OSThread_t)))
++			w.resumeLr[_swapEndianU32(((OSThread_t*)memory_getPointerFromVirtualOffset(thread))->context.lr)]++;
++		if (s_rbSkipLoading == RB_LOADSKIP_SLICES && w.loader)
+ 			s_rbWork++;
+ 	}
+ 
++	static void RbWorkFile(uint32 t)
++	{
++		if (!t)
++			return;
++		std::unique_lock _l(s_rbWorkMutex);
++		RbWorkThreadInfo& w = RbWorkInfo(t);
++		w.files++;
++		if (s_rbSkipLoading == RB_LOADSKIP_FILES && !w.sound)
++			s_rbWork++;
++	}
++
++	// 0033: coreinit's FS was given a command (kind 0 an open, 1 a read, 2 a write) on the current guest thread
++	void OnFsCommand(uint32 kind)
++	{
++		(void)kind;
++		if (!s_rbSession || s_rbMode == RB_OFF)
++			return;
++		PPCInterpreter_t* hCPU = PPCInterpreter_getCurrentInstance();
++		OSThread_t* cur = hCPU ? coreinit::OSGetCurrentThread() : nullptr;
++		RbWorkFile(cur ? memory_getVirtualOffsetFromPointer(cur) : 0);
++	}
++
++	// 0033: every 600 frames, the loading threads' and the file-reading threads' slices and file commands since the last line
++	static void RbWorkLog(const char* when)
++	{
++		std::unique_lock _l(s_rbWorkMutex);
++		std::string t;
++		for (auto& [thread, w] : s_rbWorkThread)
++		{
++			if (!w.slices && !w.files)
++				continue;
++			std::string lrs;
++			size_t n = 0;
++			for (auto& [lr, c] : w.resumeLr)
++				if (n++ < 4)
++					lrs += fmt::format("{}0x{:08x} x{}", lrs.empty() ? "" : " ", lr, c);
++			t += fmt::format("; 0x{:08x} '{}'{}: {} slices, {} file commands (resumed at {})", thread, w.name, w.sound ? " (sound, not counted)" : "",
++				w.slices, w.files, lrs.empty() ? "-" : lrs);
++			w.slicesAll += w.slices;
++			w.filesAll += w.files;
++			w.slices = w.files = 0;
++			w.resumeLr.clear();
++		}
++		Log("[rb] {} session {} frame {}: loading threads (0033){}", when, s_sessionIndex, s_frame, t.empty() ? std::string(": none ran") : t);
++	}
++
+ 	// 0032: the live frame's scene render finished before a restore. 0030 stopped skipping the live frame's render when a batch
+ 	// starts, so it ran during the batch on the state the restore had just rewound and the re-runs were changing (run 24 / 25:
+ 	// the sound effects died within seconds, all audio by 40 s; P35 under 0029, which dropped that render, kept its sound). Now a
+@@ -7243,11 +7340,19 @@ namespace Smash4Probe
+ 			RbSkip("another thread allocated or freed in a restored heap since the target frame", s_rbSt.skipForeign);
+ 			return false;
+ 		}
+-		if (s_rbSkipLoadingOn && RbRec(p0).workAtStart != s_rbWork.load())
++		if (s_rbSkipLoading != RB_LOADSKIP_OFF && !s_rbLoadSkipOff && RbRec(p0).workAtStart != s_rbWork.load())
+ 		{
+-			RbSkip("the game's loading threads ran since the target frame (0032)", s_rbSt.skipLoading);
++			RbSkip(s_rbSkipLoading == RB_LOADSKIP_FILES ? "the game issued a file command since the target frame (0033)"
++				: "the game's loading threads ran since the target frame (0032)", s_rbSt.skipLoading);
++			if (s_rbLoadSkipMax && ++s_rbLoadSkipRun >= s_rbLoadSkipMax)
++			{
++				s_rbLoadSkipOff = true;
++				Log("[rb] 0033: {} rollbacks in a row skipped for loading work (frame {}): that rule stops for this session; the threads:", s_rbLoadSkipRun, s_frame);
++				RbWorkLog("at that point,");
++			}
+ 			return false;
+ 		}
++		s_rbLoadSkipRun = 0;
+ 		if (!s_rbParkNames.empty() && (!RbRec(p0).parked || !RbRec(P).parked))
+ 		{
+ 			RbSkip(fmt::format("save point {} or {} was taken with a render thread busy", p0, P).c_str(), s_rbSt.skipParked);
+@@ -7629,12 +7734,10 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// ---- attribution: which thread writes which bytes of the snapshot (a few sampled frames) ----
+-	static void Rb_AttribSwitch(uint32 owner)
++	static void Rb_AttribRead(uint32 owner)
+ 	{
+-		if (!s_rbAttrib)
+-			return;
+ 		const sint64 t0 = NowNs();
+-		s_rbAttribSwitches++;
++		s_rbAttribReads++;
+ 		for (auto& rg : s_rbWatchAll)
+ 		{
+ 			s_rbWwBuf.clear();
+@@ -7681,19 +7784,85 @@ namespace Smash4Probe
+ 		}
+ 		s_rbAttribNs += NowNs() - t0;
+ 	}
++	// 0033: 0 the logic thread, 1 a parked render thread, 2 any other thread (or the host, between slices)
++	static uint8 RbAttribClass(uint32 t)
++	{
++		if (t && t == s_logicThread)
++			return 0;
++		if (!t)
++			return 2;
++		auto it = s_rbAttribClassOf.find(t);
++		if (it == s_rbAttribClassOf.end())
++			it = s_rbAttribClassOf.emplace(t, RbIsParkThread(t) ? 1 : 2).first;
++		return it->second;
++	}
++	// a slice ended (or the logic thread's step / draw side did): what was written since the last read is owner's
++	static void Rb_AttribSwitch(uint32 owner)
++	{
++		if (!s_rbAttrib)
++			return;
++		s_rbAttribSwitches++;
++		if (!s_rbAttribDefer || RbAttribClass(owner) == 0)
++		{
++			Rb_AttribRead(owner);                     // the logic thread's writes: always read (nothing else pending: read at its load)
++			s_rbAttribPend = -1;
++			return;
++		}
++		if (s_rbAttribPend < 0)
++		{
++			s_rbAttribPend = RbAttribClass(owner);
++			s_rbAttribPendOwner = owner;
++		}
++	}
++	// a thread is about to run: what is pending is read first when that thread's class differs
++	static void Rb_AttribLoad(uint32 next)
++	{
++		if (!s_rbAttrib)
++			return;
++		if (!s_rbAttribDefer)
++		{
++			s_rbAttribSwitches++;
++			Rb_AttribRead(0);                         // the gap between two slices: the host
++			return;
++		}
++		const uint8 c = RbAttribClass(next);
++		if (s_rbAttribPend >= 0 && (c == 0 || c != (uint8)s_rbAttribPend))
++		{
++			Rb_AttribRead(s_rbAttribPendOwner);
++			s_rbAttribPend = -1;
++		}
++		if (c != 0 && s_rbAttribPend < 0)
++		{
++			s_rbAttribPend = c;
++			s_rbAttribPendOwner = next;
++		}
++	}
+ 
+ 	static void RbAttribStart(uint64 F)
+ 	{
+ 		if (!s_rbWatch || s_rbFull)
+ 			return;
+ 		s_rbWatchAll.clear();
+-		for (MMURange* r : { &mmuRange_MEM2, &mmuRange_MEM1, &mmuRange_FGBUCKET })
+-			if (r->isMapped())
+-				s_rbWatchAll.push_back({ r->getBase(), r->getEnd() });
+-		if (RbInRegions(RB_CAVE_START))
++		s_rbAttribLite = s_rbAttribWindows > 0 && !s_rbAttribRepeatFull; // 0033: the repeats watch the regions only
++		if (s_rbAttribLite)
++		{
+ 			for (auto& r : s_rbRegions)
+-				if (r.name == "cave")
+-					s_rbWatchAll.push_back({ r.pstart, r.pend });
++				s_rbWatchAll.push_back({ r.pstart, r.pend });
++		}
++		else
++		{
++			for (MMURange* r : { &mmuRange_MEM2, &mmuRange_MEM1, &mmuRange_FGBUCKET })
++				if (r->isMapped())
++					s_rbWatchAll.push_back({ r->getBase(), r->getEnd() });
++			if (RbInRegions(RB_CAVE_START))
++				for (auto& r : s_rbRegions)
++					if (r.name == "cave")
++						s_rbWatchAll.push_back({ r.pstart, r.pend });
++		}
++		s_rbAttribClassOf.clear();
++		s_rbAttribPend = -1;
++		s_rbAttribPendOwner = 0;
++		s_rbAttribReads = 0;
+ 		// the regions' writes so far go to the next save; everything else starts from zero
+ 		for (auto& r : s_rbRegions)
+ 		{
+@@ -7712,7 +7881,9 @@ namespace Smash4Probe
+ 		s_rbAttrib = true;
+ 		s_rbAttribEnd = F + s_rbAttribFrames;
+ 		s_rbAttribWindows++;
+-		Log("[rb] attribution: frames {} .. {}: every guest thread switch reads the write watch (MEM2, MEM1, the foreground bucket)", F, s_rbAttribEnd - 1);
++		Log("[rb] attribution: frames {} .. {}: {} reads the write watch ({})", F, s_rbAttribEnd - 1,
++			s_rbAttribDefer ? "a thread switch that changes the writer's class (0033)" : "every guest thread switch",
++			s_rbAttribLite ? "the snapshot's regions (0033: a repeat)" : "MEM2, MEM1, the foreground bucket");
+ 	}
+ 
+ 	static std::string RbRangesText(const std::vector<std::pair<uint32, uint32>>& ranges, size_t maxN, bool names)
+@@ -7845,11 +8016,11 @@ namespace Smash4Probe
+ 				o = last + 1;
+ 			}
+ 		}
+-		Log("[rb] attribution done ({} thread switches, {:.0f} ms): in the snapshot the logic thread changed {} bytes in its step; other threads {} bytes only "
++		Log("[rb] attribution done ({} thread switches, {} write watch reads, {:.0f} ms): in the snapshot the logic thread changed {} bytes in its step; other threads {} bytes only "
+ 			"they changed and {} bytes the logic thread changed too ({}); the logic thread outside the step only (the draw side) {} bytes ({}); {} new ranges "
+ 			"left out; every range is an A line in the checksum log; of those other threads' bytes, {} are the parked render threads' only (kept in the "
+ 			"snapshot)",
+-			s_rbAttribSwitches, s_rbAttribNs / 1e6, logicBytes, otherBytes, sharedBytes, s_rbSharedEx ? "left out" : "kept in the snapshot", drawBytes,
++			s_rbAttribSwitches, s_rbAttribReads, s_rbAttribNs / 1e6, logicBytes, otherBytes, sharedBytes, s_rbSharedEx ? "left out" : "kept in the snapshot", drawBytes,
+ 			s_rbDrawEx ? "left out" : "kept in the snapshot: the next pass's draw side writes them again", added, renderBytes);
+ 		if (renderAreaOwnBytes)
+ 			Log("[rb] attribution (0019): {} bytes only the parked render threads changed in the rendering area left out (their handshakes with the logic thread)", renderAreaOwnBytes);
+@@ -8087,6 +8258,7 @@ namespace Smash4Probe
+ 		if (!s_rbSession)
+ 			return;
+ 		RbLogStats("end of");
++		RbWorkLog("end of");                          // 0033
+ 		const RbStats& a = s_rbStAll;
+ 		Log("[rb] session {} totals: saves {} ({:.3f} ms avg, {:.3f} max, {:.0f} pages avg); rollbacks {} re-running {} frames (restore {:.3f} ms avg, {:.3f} max; "
+ 			"re-run {:.3f} ms a frame avg); G mismatches {}, byte-check differences {}; skipped {}",
+@@ -8138,7 +8310,12 @@ namespace Smash4Probe
+ 		s_rbPaceOwed = false;                         // 0028
+ 		s_rbKickRerun = false;                        // 0030
+ 		s_rbRenderThread = s_rbRenderObj = s_rbRenderObjKick = 0; // 0032
+-		s_rbWorkThread.clear();
++		{
++			std::unique_lock _l(s_rbWorkMutex);
++			s_rbWorkThread.clear();
++		}
++		s_rbLoadSkipRun = 0;                          // 0033
++		s_rbLoadSkipOff = false;
+ 		s_rbFxSystemLogged = false;
+ 		s_rbFpsT0 = 0;
+ 		s_rbHeapEverBad = false;
+@@ -8280,7 +8457,10 @@ namespace Smash4Probe
+ 			(s_rbAttribEvery && F > s_rbAttribFirst && (F - s_rbAttribFirst) % s_rbAttribEvery == 0)))
+ 			RbAttribStart(F);
+ 		if (F % 600 == 0)
++		{
+ 			RbLogStats("every 600 frames:");
++			RbWorkLog("every 600 frames:");          // 0033
++		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_MISPREDICT)
+ 		{
+ 			Log("[rb] the tape stopped replaying: rollbacks stop for this session");
+@@ -8353,6 +8533,8 @@ namespace Smash4Probe
+ 		s_rbAttribEvery = s_rbAttribFrames ? 600 : 0;
+ 		if (ParseEnv("CEMU_SMASH4_RB_ATTRIB_EVERY", v))
+ 			s_rbAttribEvery = v;
++		s_rbAttribDefer = !Setting("CEMU_SMASH4_RB_ATTRIB_DEFER") || SettingOn("CEMU_SMASH4_RB_ATTRIB_DEFER"); // 0033
++		s_rbAttribRepeatFull = Setting("CEMU_SMASH4_RB_ATTRIB_REPEAT") && IEq(Setting("CEMU_SMASH4_RB_ATTRIB_REPEAT"), "full");
+ 		s_rbScanEvery = 60;
+ 		if (ParseEnv("CEMU_SMASH4_RB_SCAN_EVERY", v))
+ 			s_rbScanEvery = v;
+@@ -8398,7 +8580,12 @@ namespace Smash4Probe
+ 		s_rbDlSkipBadOn = !Setting("CEMU_SMASH4_RB_DL_SKIP_BAD") || SettingOn("CEMU_SMASH4_RB_DL_SKIP_BAD"); // 0026
+ 		s_rbKeepPaceOn = !Setting("CEMU_SMASH4_RB_KEEP_PACE") || SettingOn("CEMU_SMASH4_RB_KEEP_PACE"); // 0028
+ 		s_rbWaitRenderOn = !Setting("CEMU_SMASH4_RB_WAIT_RENDER") || SettingOn("CEMU_SMASH4_RB_WAIT_RENDER"); // 0032
+-		s_rbSkipLoadingOn = !Setting("CEMU_SMASH4_RB_SKIP_LOADING") || SettingOn("CEMU_SMASH4_RB_SKIP_LOADING");
++		s_rbSkipLoading = RB_LOADSKIP_FILES;          // 0033
++		s_rbLoadSkipMax = 30;
++		if (ParseEnv("CEMU_SMASH4_RB_SKIP_LOADING_MAX", v))
++			s_rbLoadSkipMax = v;
++		if (const char* lv = Setting("CEMU_SMASH4_RB_SKIP_LOADING"))
++			s_rbSkipLoading = IEq(lv, "slices") ? RB_LOADSKIP_SLICES : IEq(lv, "files") || SettingOn("CEMU_SMASH4_RB_SKIP_LOADING") ? RB_LOADSKIP_FILES : RB_LOADSKIP_OFF;
+ 		s_rbFxKillFirstOn = !Setting("CEMU_SMASH4_RB_FX_KILL_FIRST") || SettingOn("CEMU_SMASH4_RB_FX_KILL_FIRST");
+ 		s_rbTraceAt = 0;                              // 0014: the live step only on request
+ 		if (ParseEnv("CEMU_SMASH4_RB_TRACE_AT", v))
+@@ -8480,6 +8667,10 @@ namespace Smash4Probe
+ 		// 0023: the scene render thread's draw, skipped in re-run passes
+ 		s_rbSkipRenderHooked = s_rbSkipRenderOn && HookExact(RB_RENDER_CALL_SITE, RB_RENDER_CALL_WORD, "rbSceneRender", "rollback: the scene render thread's draw");
+ 		const bool kickHooked = HookExact(RB_KICK_SITE, RB_KICK_WORD, "rbRenderKick", "rollback: the main loop kicks the scene render"); // 0030
++		Log("[rb] 0033: rollbacks back past {}; attribution reads {}, its repeats watch {}; 0032: restores wait for the live frame's render: {}",
++			s_rbSkipLoading == RB_LOADSKIP_FILES ? "a file command (not the sound's streams) skipped" : s_rbSkipLoading == RB_LOADSKIP_SLICES ?
++			"a loading thread's slice skipped (0032)" : "loading work not skipped", s_rbAttribDefer ? "where the writer's class changes" : "at every switch",
++			s_rbAttribRepeatFull ? "everything" : "the regions", s_rbWaitRenderOn ? "on" : "off");
+ 		Log("[rb] 0030: the scene render's kick {}", kickHooked ? "noted (draw / present skips follow the pass that kicked it)" : "not hooked (the code isn't the expected code)");
+ 		s_rbDrawWaitHooked = s_rbDrawWaitOn && HookExact(RB_DRAWWAIT_SITE, RB_DRAWWAIT_WORD, "rbDrawWait", "rollback: the draw side's wait for the scene render"); // 0024
+ 		Log("[rb] 0023: re-run passes' scene renders {}; heaps {}", s_rbSkipRenderHooked ? "skipped" : s_rbSkipRenderOn ? "drawn (the call isn't the expected code)"
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index d74f904..45d386a 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -61,4 +61,6 @@ namespace Smash4Probe
+ 	// patch 0026: right after OnGpuCommandMemory(kind 2): true when the display list called doesn't start with a packet header
+ 	// during a session (the call is then not made)
+ 	bool SkipDisplayListCall();
++	// patch 0033: coreinit's FS was given a command on the current guest thread (kind 0 an open, 1 a read, 2 a write)
++	void OnFsCommand(uint32 kind);
+ }

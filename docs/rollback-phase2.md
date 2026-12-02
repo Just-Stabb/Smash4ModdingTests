@@ -919,3 +919,36 @@ files `P44_sync_every4.bat` and `P45_sync.bat` come with it (or unzip `Phase2_ru
 
 **What it decides:**
 - Whether the sound lasts, the play is smooth, and the game gets to the results and back to the menus, at every 4th frame and every frame.
+
+## Results: run 26 (P44, P45), 2026-12-02
+
+Both ran at full speed with the sound right and no effect staying, and both got through the results screen and back to the menu.
+But the build's new rule (don't go back past the game's loading) tripped on every frame, so it never went back at all: this was the
+game without rollbacks. The small drop every 10 seconds was the build's own check of which thread writes what, which it repeated
+every 600 frames.
+
+The new build (patch 0033) only counts real file loading (the game opening, reading or writing a file), makes that check much
+cheaper, and keeps 0032's fix (draw the newest frame before going back), which this run couldn't test.
+
+## Run 27: P46 and P47 (the same test at full speed, then every frame)
+
+The same as before, two sessions of about 5 minutes. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0033-smash4-rollback-file-commands-cheap-attribution.patch`
+too. The files `P46_sync_every4.bat` and `P47_sync.bat` come with it (or unzip `Phase2_run27_bat_files.zip` into the folder with the
+new `Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P46_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Listen** (does the sound last the whole match?) and **watch**
+   (smooth? normal speed? any drop every 10 seconds? do effects stay?). Let it play through the results back to the main menu, wait
+   about a minute, close Cemu.
+2. Double-click `P47_sync.bat` and do the same match again (every frame): the same questions.
+3. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump. **If it freezes for more than a
+   minute:** close Cemu (Task Manager if needed). Then go on with the next step.
+
+**Send back:** every `P46_` and `P47_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in both.
+
+**What it decides:**
+- Whether rollbacks run again in the battle, and with them whether the sound lasts, the play is smooth, and the game gets to the
+  results and back to the menus, at every 4th frame and every frame.
+- Whether the drop every 10 seconds is gone.

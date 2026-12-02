@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0032 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0033 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -1304,13 +1304,79 @@ static void TestHeapCheckAndRender()
 		((OSThread_t*)(memory_base + lt))->threadName = (const char*)(memory_base + nm);
 		((OSThread_t*)(memory_base + ot))->threadName = (const char*)(memory_base + nm2);
 		s_rbSession = true;
+		const auto mode0 = s_rbMode;
+		s_rbMode = RB_SYNC;
 		s_rbWorkThread.clear();
+		s_rbSkipLoading = RB_LOADSKIP_SLICES;            // 0032's rule
 		const uint64 w0 = s_rbWork.load();
 		RbWorkLoad(lt);
 		RbWorkLoad(ot);
 		RbWorkLoad(lt);
 		CHECK(s_rbWork.load() == w0 + 2);
+		// 0033 (the default): slices don't count, a file command does, except on the sound's streaming threads; the slices of a
+		// loading thread or of a thread that issued a file command are logged
 		s_rbWorkThread.clear();
+		s_rbSkipLoading = RB_LOADSKIP_FILES;
+		const uint32 st = 0x20140000, nm3 = 0x20200400;
+		memset(memory_base + st, 0, sizeof(OSThread_t));
+		strcpy((char*)memory_base + nm3, "nuscFileAsyncRequest");
+		((OSThread_t*)(memory_base + st))->threadName = (const char*)(memory_base + nm3);
+		const uint64 w1 = s_rbWork.load();
+		RbWorkLoad(lt);
+		RbWorkLoad(ot);
+		CHECK(s_rbWork.load() == w1);
+		RbWorkFile(st);                                  // a sound stream's read
+		CHECK(s_rbWork.load() == w1);
+		RbWorkFile(ot);                                  // any other thread's open / read / write
+		CHECK(s_rbWork.load() == w1 + 1);
+		RbWorkLoad(ot);
+		CHECK(s_rbWorkThread[lt].slices == 1 && s_rbWorkThread[lt].loader && s_rbWorkThread[ot].slices == 1 && s_rbWorkThread[ot].files == 1 &&
+			s_rbWorkThread[st].sound);
+		RbWorkLog("test:");
+		CHECK(s_rbWorkThread[lt].slices == 0 && s_rbWorkThread[lt].slicesAll == 1 && s_rbWorkThread[ot].filesAll == 1);
+		s_rbWorkThread.clear();
+		s_rbMode = mode0;
+	}
+	// 0033: the attribution reads the write watch only where the writer's class changes (the logic thread, a parked render thread,
+	// any other thread), the gaps between slices going with the slices around them
+	{
+		const uint32 lg = 0x20150000, pk = 0x20160000, pk2 = 0x20170000, ot = 0x20180000, n1 = 0x20200500, n2 = 0x20200600, n3 = 0x20200700;
+		for (uint32 t : { lg, pk, pk2, ot })
+			memset(memory_base + t, 0, sizeof(OSThread_t));
+		strcpy((char*)memory_base + n1, "core0_scene_render");
+		strcpy((char*)memory_base + n2, "NU::CommandManager");
+		strcpy((char*)memory_base + n3, "nus::DeviceUpdateThread");
+		((OSThread_t*)(memory_base + pk))->threadName = (const char*)(memory_base + n1);
+		((OSThread_t*)(memory_base + pk2))->threadName = (const char*)(memory_base + n2);
+		((OSThread_t*)(memory_base + ot))->threadName = (const char*)(memory_base + n3);
+		const uint32 lt0 = s_logicThread;
+		const auto park0 = s_rbParkNames;
+		s_logicThread = lg;
+		s_rbParkNames = { "core0_scene_render", "NU::CommandManager" };
+		s_rbWatchAll.clear();
+		s_rbAttribClassOf.clear();
+		s_rbAttribPend = -1;
+		s_rbAttribReads = 0;
+		s_rbAttrib = true;
+		s_rbAttribDefer = true;
+		// logic, render, command manager, render, other, other, logic: reads after the logic slice, before the other thread
+		// (the parked threads' writes), before the logic thread (the other threads'), after it
+		auto slice = [](uint32 t) { Rb_AttribLoad(t); Rb_AttribSwitch(t); };
+		for (uint32 t : { lg, pk, pk2, pk, ot, ot, lg })
+			slice(t);
+		CHECK(s_rbAttribReads == 4);
+		CHECK(RbAttribClass(pk) == 1 && RbAttribClass(pk2) == 1 && RbAttribClass(ot) == 2 && RbAttribClass(lg) == 0 && RbAttribClass(0) == 2);
+		s_rbAttribDefer = false;                         // CEMU_SMASH4_RB_ATTRIB_DEFER=0: a read at every load and store
+		s_rbAttribReads = 0;
+		for (uint32 t : { lg, pk, pk2 })
+			slice(t);
+		CHECK(s_rbAttribReads == 6);
+		s_rbAttribDefer = true;
+		s_rbAttrib = false;
+		s_rbAttribClassOf.clear();
+		s_rbAttribPend = -1;
+		s_logicThread = lt0;
+		s_rbParkNames = park0;
 	}
 	// 0029: writes made after a save (0028's kills before a restore) put back to the save's state, left-out bytes kept
 	{
