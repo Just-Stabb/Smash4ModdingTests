@@ -42,6 +42,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0032-smash4-rollback-live-render-first-no-loading.patch` | The live render first, no rollback past loading (phase 2, on top of 0001 - 0031): a restore waits for the live frame's scene render to finish (0030 let it run on the rewound state: the sound died); no rollback back past the game's loading threads' work (run 25's freeze after the match end); untracked sound handles logged |
 | `patches/0033-smash4-rollback-file-commands-cheap-attribution.patch` | File commands stop a rollback, a cheaper attribution (phase 2, on top of 0001 - 0032): a rollback is skipped across a file command (not across any slice of the loading threads: run 26 skipped every rollback), the loading threads logged; the write attribution reads the write watch only where the writer's class changes and its repeats watch the regions only (run 26's frame drop every 10 s) |
 | `patches/0034-smash4-rollback-render-wait-queue-stack-sound.patch` | The render wait fixed, sound on stack handles (phase 2, on top of 0001 - 0033): 0032's wait for the live frame's render looks at the start event's thread queue (+ 0x10, not + 0xC: it ran its full 50 ms at every restore), capped at 20 ms with its time-outs counted; re-run sound starts on handles on the logic thread's stack get their first run's voice back (the repeated sounds) |
+| `patches/0035-smash4-rollback-render-present-ax-repeats.patch` | The render wait at the present, repeated voices muted (phase 2, on top of 0001 - 0034): the wait for the live frame's render ends once the render side has presented that frame and waits for the display; an AX voice a re-run starts again after a restore isn't mixed (the repeated sounds); display lists are followed to find what keeps drawing the effects |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -99,6 +100,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0031-smash4-rollback-handle-wo
 git apply path\to\Smash4ModdingTests\cemu\patches\0032-smash4-rollback-live-render-first-no-loading.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0033-smash4-rollback-file-commands-cheap-attribution.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0034-smash4-rollback-render-wait-queue-stack-sound.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0035-smash4-rollback-render-present-ax-repeats.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -560,7 +562,8 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_HOLD_AUDIO` | `0`: AX frames keep coming during re-runs |
 | `CEMU_SMASH4_RB_ATTRIB`, `_ATTRIB_AT`, `_ATTRIB_EVERY` | write attribution: frames per sample (3; 0 off), the first (230), then every N (600) |
 | `CEMU_SMASH4_RB_ATTRIB_DEFER`, `_ATTRIB_REPEAT` | 0033: `0`: the attribution reads the write watch at every thread switch; `full`: its repeats watch MEM2, MEM1 and the foreground bucket, not only the regions |
-| `CEMU_SMASH4_RB_WAIT_RENDER`, `_WAIT_RENDER_MS` | 0032 / 0034: `0`: a restore doesn't wait for the live frame's render first; the wait's limit in ms (20) |
+| `CEMU_SMASH4_RB_WAIT_RENDER`, `_WAIT_RENDER_MS` | 0032 / 0034 / 0035: `0`: a restore doesn't wait for the live frame's render first; `done`: it waits for the render's start event, not its present; the wait's limit in ms (20) |
+| `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
 | `CEMU_SMASH4_RB_SHARED` | `keep`: bytes the logic thread and another write stay in the snapshot |
 | `CEMU_SMASH4_RB_SKIP_FOREIGN` | `0`: roll back across another thread's heap operations anyway |
@@ -1453,6 +1456,47 @@ syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_ga
 a start on a stack handle gets its first run's voice back, makes an ended one again, counts one that differs) passes, also with
 AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46874222302 (commit afa0c96; every step passed; no
 warning in `Smash4Probe.cpp`). Not run yet: run 28 (`docs/rollback-phase2.md`, P48 / P49 / P50).
+
+## The render wait at the present, repeated voices muted (0035)
+
+Phase 2, run 28 (`docs/rollback-netplay.md`, "Phase 2 results: run 28"): P48 (every 4th frame), P49 (every frame) and P50 (P48
+without 0028's effect kills) stayed in sync and got back to the menus. But they ran below full speed for most of the match, every
+sound was repeated, and the effects still stayed, the same with and without the kills.
+
+- **The render wait ends at the render's present.** No wait ran out any more, but a restore took 15.5 ms (P48), 13.1 - 13.5 ms of it
+  the wait, and of a rollback's 20.5 ms wall 14.9 ms had no guest thread running, the render thread 0.4 ms: the render was quick and
+  then waited for the display (its vsync or flip wait) before it got back to its start event. A restore must not overlap the
+  render's reading of the game, which ends with its present. Now the render loop's return from its start event (`0x033021BC` the
+  first time, `0x033021E0` after: `lbz r0, 0x2660(r31)`) counts its iterations, the kick notes which one it starts, and the wait ends
+  once the render side has presented (`GX2SwapScanBuffers` off the logic thread) in that iteration and the render thread waits for a
+  vsync or a flip; else, as before, at its start event. `CEMU_SMASH4_RB_WAIT_RENDER=done`: the start event only. Every 600 frames a
+  line says how the waits ended and what the render thread was doing while the wait polled (running, its vsync or flip wait, its
+  start event, elsewhere with where), and which thread presents.
+- **AX voices a re-run starts again are muted.** 0034's path for starts on stack handles never ran ("given the first run's voice 0",
+  made again 298 per 600 frames): the start paths the probe hooks see one start a frame (600 per 600 frames, in the menus too), the
+  same each frame, while the fighters' sounds take another way. Whatever the way, a sound is heard through an AX voice the game
+  starts with `AXSetVoiceState(1)`. Now a voice that starts after a restore with the samples (address, start offset, format) of
+  one started before that restore, within 150 ms, is taken as the re-run's repeat of it, once per earlier voice and restore: it
+  plays on for the game as usual (it ends, is freed and reused as always) but the mixer leaves it out. Counted every 600 frames
+  with the threads that start voices; the first starts after the first rollback are logged with their thread and caller.
+  `CEMU_SMASH4_RB_AX_DEDUP=0`: only counted; `CEMU_SMASH4_RB_AX_WINDOW_MS`: the window.
+- **Effects: what draws them is followed.** The effects that stay are the same with 0028's kills (P48) and without (P50). The
+  effect library's system (`0x12C811C0`) read the same at every 600th frame in P48 (891 rollbacks) and P49 (3557), so the
+  rollbacks leave no extra effect in it; after the match it is replaced (`0x12B158C0`), while run 18 saw the effects stay into the
+  menus: what keeps drawing them is outside the snapshot (the rendering area, NU's lists), not the effect library's own state. A
+  candidate is a display list a re-run pass's draw side builds that the render side then calls for good: display lists are now
+  followed (begun when, in a re-run pass or not; called when), and every 600 frames a line gives those called, those still called
+  300 frames or more after they were built (and of them built in a re-run, with their addresses), and the calls of lists never
+  begun in the session.
+- P48's dump is small (5,710 bytes) because its first gameplay mismatch with the reference came at 4503, after the battle world had
+  stopped (4491) and the fighters were gone: the dump holds only the managers. P49 and P50 had the victory screen's known one-frame
+  re-make offset at 3950 (with the fighters: 4.7 MB); P48's re-make fell on the reference's frame.
+
+Checked here: 0001 - 0035 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp`, `GX2_Event.cpp`, `ax_voice.cpp` and `ax_mix.cpp` (`-Wall -Wextra`, no warning in the changed
+code); `check_gameplay_sites.py`: 253 of 253 sites (the render loop's start-event return added); `cemu/tests/rollback_store_test.cpp`
+(0035: the wait ends at the present only in the kicked iteration and in a display wait; repeated voices muted once per restore,
+within the window; display lists followed and forgotten) passes, also with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

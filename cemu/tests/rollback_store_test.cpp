@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0034 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0035 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -81,6 +81,7 @@ namespace GX2
 {
 	bool GX2RollbackWakeDisplayWaiters() { g_displayWoken++; return true; }
 	uint64 GX2RollbackVsyncCount() { return g_vsyncs++; }    // each read: one more vsync has come
+	void GX2RollbackDisplayQueues(uint32& v, uint32& f) { v = 0x20310000; f = 0x20310010; } // 0035
 }
 void __OSLockScheduler(void*) {}
 void __OSUnlockScheduler(void*) {}
@@ -1455,6 +1456,98 @@ static void TestHeapCheckAndRender()
 		s_rbRenderObj = ro0;
 		s_rbWaitRenderMs = ms0;
 		s_rbSt = RbStats();
+	}
+	// 0035: the render wait also ends when the render thread has presented in the iteration the kick started and waits for the display;
+	// not on a present from before that iteration, and not while it waits elsewhere
+	{
+		const uint32 rt = 0x20190000, ro = 0x20300000;
+		memset(memory_base + rt, 0, sizeof(OSThread_t));
+		auto* t = (OSThread_t*)(memory_base + rt);
+		const uint32 rt0 = s_rbRenderThread, ro0 = s_rbRenderObj, ms0 = s_rbWaitRenderMs;
+		const bool hooked0 = s_rbRenderBeginHooked;
+		s_rbRenderThread = rt;
+		s_rbRenderObj = ro;
+		s_rbWaitRenderMs = 1;
+		s_rbRenderBeginHooked = true;
+		s_rbSt = RbStats();
+		s_rbRw = RbRenderWaitStats();
+		t->state = OSThread_t::THREAD_STATE::STATE_WAITING;
+		t->currentWaitQueue = (coreinit::OSThreadQueueInternal*)(memory_base + 0x20310000); // its vsync wait
+		s_rbKickBegun = 5;
+		s_rbRenderBegun = 5;                             // the kicked iteration hasn't begun: a present of the one before doesn't count
+		s_rbSwapsAtBegin = 10;
+		s_rbRenderSwaps = 11;
+		RbWaitLiveRender();
+		CHECK(s_rbRw.bySwap == 0 && s_rbRw.ranOut == 1 && s_rbRw.sVsync >= 1);
+		s_rbRenderBegun = 6;                             // begun, not presented yet
+		s_rbSwapsAtBegin = 11;
+		RbWaitLiveRender();
+		CHECK(s_rbRw.bySwap == 0 && s_rbRw.ranOut == 2);
+		s_rbRenderSwaps = 12;                            // presented, in its vsync wait: done
+		RbWaitLiveRender();
+		CHECK(s_rbRw.bySwap == 1 && s_rbRw.ranOut == 2);
+		t->currentWaitQueue = (coreinit::OSThreadQueueInternal*)(memory_base + 0x20320000); // presented but waiting elsewhere: not
+		RbWaitLiveRender();
+		CHECK(s_rbRw.bySwap == 1 && s_rbRw.ranOut == 3 && s_rbRw.sOther >= 1);
+		s_rbWaitRenderSwapOn = false;                    // CEMU_SMASH4_RB_WAIT_RENDER=done
+		t->currentWaitQueue = (coreinit::OSThreadQueueInternal*)(memory_base + 0x20310000);
+		RbWaitLiveRender();
+		CHECK(s_rbRw.bySwap == 1 && s_rbRw.ranOut == 4);
+		s_rbWaitRenderSwapOn = true;
+		s_rbRenderThread = rt0;
+		s_rbRenderObj = ro0;
+		s_rbWaitRenderMs = ms0;
+		s_rbRenderBeginHooked = hooked0;
+		s_rbSt = RbStats();
+		s_rbRw = RbRenderWaitStats();
+	}
+	// 0035: an AX voice that starts after a restore with the samples of one started before it, within the window, repeats it: muted
+	// (once per earlier voice and restore); other samples, a start outside the window, or a second one after the same restore aren't
+	{
+		const sint64 ms = 1'000'000;
+		s_rbAxRecent.clear();
+		s_rbAxNext = 0;
+		s_rbAxDedupOn = true;
+		s_rbAxWindowMs = 150;
+		CHECK(!RbAxStartAt(3, 0x111, 1000 * ms, 0, "nus::DeviceUpdateThread", 0));          // first run, no restore yet
+		CHECK(!RbAxStartAt(4, 0x222, 1005 * ms, 0, "nus::DeviceUpdateThread", 0));
+		CHECK(RbAxStartAt(5, 0x111, 1040 * ms, 1030 * ms, "nus::DeviceUpdateThread", 0));   // the re-run's repeat
+		CHECK(AxVoiceMuted(5) && !AxVoiceMuted(3));
+		CHECK(!RbAxStartAt(6, 0x111, 1045 * ms, 1030 * ms, "nus::DeviceUpdateThread", 0));  // again after the same restore: a new one
+		CHECK(!RbAxStartAt(7, 0x333, 1050 * ms, 1030 * ms, "nus::DeviceUpdateThread", 0));  // other samples
+		CHECK(RbAxStartAt(8, 0x222, 1070 * ms, 1060 * ms, "nus::DeviceUpdateThread", 0));   // the next restore repeats the other one
+		CHECK(!RbAxStartAt(9, 0x222, 1300 * ms, 1290 * ms, "nus::DeviceUpdateThread", 0));  // outside the window
+		OnAxVoiceStop(5);
+		CHECK(!AxVoiceMuted(5) && AxVoiceMuted(8));
+		s_rbAxDedupOn = false;                           // CEMU_SMASH4_RB_AX_DEDUP=0: counted, not muted
+		const uint64 rep0 = s_rbAxRepeats;
+		CHECK(!RbAxStartAt(10, 0x333, 1080 * ms, 1075 * ms, "x", 0) && s_rbAxRepeats == rep0 + 1);
+		s_rbAxDedupOn = true;
+		OnAxVoiceStop(8);
+		s_rbAxRecent.clear();
+		s_rbAxNext = 0;
+	}
+	// 0035: display lists begun (in re-run passes or not) and called; one called long after it was built is reported
+	{
+		const bool sess0 = s_rbSession;
+		s_rbSession = true;
+		s_rbDlInfo.clear();
+		s_rbDlUnknown.clear();
+		s_rbDlBuilt = s_rbDlBuiltRerun = 0;
+		s_frame = 1000;
+		s_rbRerun = false;
+		RbDlNote(0x36700000, 1);
+		RbDlNote(0x36700000, 2);
+		RbDlNote(0x36710000, 2);                         // never begun in the session
+		s_frame = 1400;
+		RbDlNote(0x36700000, 2);
+		CHECK(s_rbDlInfo[0x36700000].calls == 2 && s_rbDlInfo[0x36700000].lastCall == 1400 && s_rbDlUnknown[0x36710000] == 1 && s_rbDlBuilt == 1);
+		RbDlLog("test:");
+		CHECK(s_rbDlBuilt == 0 && s_rbDlUnknown.empty() && s_rbDlInfo.count(0x36700000));
+		s_frame = 3000;
+		RbDlLog("test:");                                // not called for 1600 frames: forgotten
+		CHECK(s_rbDlInfo.empty());
+		s_rbSession = sess0;
 	}
 	// 0029: writes made after a save (0028's kills before a restore) put back to the save's state, left-out bytes kept
 	{

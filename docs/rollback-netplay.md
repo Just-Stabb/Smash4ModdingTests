@@ -2324,6 +2324,33 @@ Details: `cemu/README.md`, "The render wait fixed, sound on stack handles (0034)
 - **Built** with MSVC on Actions: run 46874222302 (commit afa0c96; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 28** (`docs/rollback-phase2.md`): P48 (every 4th frame), P49 (every frame), P50 (every 4th frame, effects not killed).
 
+### Phase 2 results: run 28, P48, P49 and P50 (2026-12-02)
+
+The 0034 build (Actions run 46874222302). P48 (every 4th frame) 891 rollbacks, P49 (every frame) 3557, P50 (every 4th frame, 0028's
+effect kills off) 891; no G mismatch in the battle, no Q, no watchdog or crash; all three back to the menus.
+- **Speed**: no render wait ran out, but each took 13.1 - 13.5 ms (P48; P49 20 ms at first, 8.6 ms late in the match), the restore
+  15.5 ms (P48) / 12.9 ms (P49); of a P48 rollback's 20.5 ms wall, 14.9 ms had no guest thread running and the render thread ran
+  0.4 ms: the render waited for the display before it got back to its start event. Live frames a wall second rose over the match,
+  48 to 57 (P48, P50) and 37.5 to 59.7 (P49).
+- **Sound**: every re-run start still made its sound again ("given the first run's voice 0", 298 per 600 frames in P48, 1,190 in
+  P49), and 0034's stack-handle path never ran. The hooked start paths see one start a frame (600 per 600 frames, in the menus
+  too), the same each frame: the fighters' sounds don't go through them.
+- **Effects**: the same with and without the kills (P50 killed none): dust, landing, wind and shield-hit effects stay; colours flash
+  as effects start (P49). The effect library's system read the same at each 600th frame in P48 and P49 and is replaced after the
+  match.
+- P48's dump is 5,710 bytes: its first gameplay mismatch came at 4503, after the battle world stopped (4491), with no fighter left
+  to dump; P49 / P50 had the victory screen's known one-frame re-make offset at 3950.
+
+### Phase 2, after run 28: the render wait at the present, repeated voices muted (patch 0035, 2026-12-02)
+
+Details: `cemu/README.md`, "The render wait at the present, repeated voices muted (0035)".
+- **The render wait ends once the render side has presented the kicked frame** and waits for the display; what the render thread
+  does while the wait polls is counted.
+- **An AX voice that a re-run starts again after a restore is muted** (same samples as one started before the restore, within
+  150 ms, once per voice and restore); voice starts are counted by thread.
+- **Display lists are followed** to find what keeps drawing the effects that stay (the effect library's own state doesn't).
+- **Run 29** (`docs/rollback-phase2.md`): P51 (every 4th frame) and P52 (every frame).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

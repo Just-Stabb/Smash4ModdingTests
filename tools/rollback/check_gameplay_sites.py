@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick. Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -305,6 +305,11 @@ SITES = [
     (0x033068C0, "bl 0x3352e70", "... calling 0x03352E70 on each node's object (+8): run 22's crash, a node a kill had added"),
     # 0030: the main loop kicks the scene render (HOOK SITE 0x03302E88) before each step: draw / present skips follow that pass
     (0x03302E88, "addi r3, r3, 0x263c", "the scene render's kick 0x03302E88: OSSignalEvent(+0x263C) ... HOOK SITE (0030)"),
+    # 0035: the render loop's return from its start event (HOOK SITES): counts the iterations the kicks start
+    (0x033021B8, "bl 0x4b80a90", "the render loop's first wait on its start event (OSWaitEvent(+0x263C)) (0035)"),
+    (0x033021BC, "lbz r0, 0x2660(r31)", "... returns here: HOOK SITE (0035)"),
+    (0x033021DC, "bl 0x4b80a90", "the render loop's wait on its start event in the loop (0035)"),
+    (0x033021E0, "lbz r0, 0x2660(r31)", "... returns here: HOOK SITE (0035)"),
     (0x033FA7BC, "bl 0x3302e88", "... from the main loop, before the scene step (0x033FA7D4)"),
 ]
 

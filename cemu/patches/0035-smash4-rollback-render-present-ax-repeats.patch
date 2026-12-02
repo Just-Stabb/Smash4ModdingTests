@@ -1,0 +1,551 @@
+Smash 4 rollback phase 2, after run 28: the render wait ends at the render's present, AX voices repeated after a restore muted,
+display lists followed; applied after 0001-0034 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 28 (P48 every 4th frame, P49
+every frame, P50 every 4th without 0028's effect kills): no Q, back to the menus; but slower than full speed for most of the match,
+every sound repeated, and the effects that stay (with and without the kills). The render wait no longer ran out but took 13.1 -
+13.5 ms a restore (P48), the render thread running 0.4 ms of it: it waits for the display before it gets back to its start event.
+The sound starts the probe hooks see are one a frame (600 per 600 frames, menus too), the same each frame, so 0034's stack-handle
+path never ran; the fighters' sounds take another way. And the effect library's system read the same at every 600th frame in P48
+and P49 and is replaced after the match, while the effects stay into the menus (run 18): what draws them is outside the snapshot.
+Now:
+- the render wait also ends once the render side has presented (GX2SwapScanBuffers off the logic thread) in the render loop
+  iteration the kick started (the loop's return from its start event, 0x033021BC / 0x033021E0, counts them) and the render thread
+  waits for a vsync or a flip: nothing left reads the game; CEMU_SMASH4_RB_WAIT_RENDER=done: the start event only. What the render
+  thread did while the wait polled is counted and logged every 600 frames;
+- an AX voice that starts after a restore with the samples (address, start offset, format) of one started before it, within 150 ms
+  (CEMU_SMASH4_RB_AX_WINDOW_MS), once per earlier voice and restore, is a re-run's repeat: it plays on for the game but isn't
+  mixed (CEMU_SMASH4_RB_AX_DEDUP=0: only counted); voice starts and repeats are counted with the threads that start them, the first
+  ones logged;
+- display lists are followed (begun when, in a re-run pass or not, called when) and the ones still called long after they were
+  built are logged every 600 frames, to find what keeps drawing the effects.
+cemu/README.md "The render wait at the present, repeated voices muted (0035)", docs/rollback-netplay.md "Phase 2",
+docs/rollback-phase2.md.
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Event.cpp b/src/Cafe/OS/libs/gx2/GX2_Event.cpp
+index f4ca110..85cfca6 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Event.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Event.cpp
+@@ -223,6 +223,13 @@ namespace GX2
+ 		return any;
+ 	}
+ 
++	// patch 0035: where a thread waiting for a vsync or a flip waits
++	void GX2RollbackDisplayQueues(uint32& vsyncQueue, uint32& flipQueue)
++	{
++		vsyncQueue = memory_getVirtualOffsetFromPointer(g_vsyncThreadQueue.GetPtr());
++		flipQueue = memory_getVirtualOffsetFromPointer(g_flipThreadQueue.GetPtr());
++	}
++
+ 	// patch 0028: the emulated vsyncs signalled so far
+ 	uint64 GX2RollbackVsyncCount()
+ 	{
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Event.h b/src/Cafe/OS/libs/gx2/GX2_Event.h
+index 3e02663..94a5954 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Event.h
++++ b/src/Cafe/OS/libs/gx2/GX2_Event.h
+@@ -11,6 +11,7 @@ namespace GX2
+ 	bool GX2DrawDone();
+ 	bool GX2RollbackWakeDisplayWaiters(); // patch 0026 (0028: true when a thread was waiting)
+ 	uint64 GX2RollbackVsyncCount();       // patch 0028
++	void GX2RollbackDisplayQueues(uint32& vsyncQueue, uint32& flipQueue); // patch 0035: the vsync / flip wait queues (guest addresses)
+ 
+ 	enum class GX2CallbackEventType
+ 	{
+diff --git a/src/Cafe/OS/libs/snd_core/ax_mix.cpp b/src/Cafe/OS/libs/snd_core/ax_mix.cpp
+index 02483cf..220db40 100644
+--- a/src/Cafe/OS/libs/snd_core/ax_mix.cpp
++++ b/src/Cafe/OS/libs/snd_core/ax_mix.cpp
+@@ -1,4 +1,5 @@
+ #include "Cafe/OS/libs/snd_core/ax.h"
++#include "Cafe/Smash4/Smash4Probe.h"                // patch 0035: repeated voices after a rollback not mixed
+ #include "Cafe/OS/libs/snd_core/ax_internal.h"
+ #include "Cafe/HW/MMU/MMU.h"
+ #include "config/ActiveSettings.h"
+@@ -866,7 +867,8 @@ namespace snd_core
+ 			AXVoiceMix_ApplyADSR(internalVoice, tmpSampleBuffer, sampleCount);
+ 			AXVoiceMix_ApplyBiquad(internalVoice, tmpSampleBuffer, sampleCount);
+ 			AXVoiceMix_ApplyLowPass(internalVoice, tmpSampleBuffer, sampleCount);
+-			AXVoiceMix_MixIntoBuses(internalVoice, tmpSampleBuffer, sampleCount, sampleCount);
++			if (!Smash4Probe::AxVoiceMuted((uint32)internalVoice->index)) // patch 0035: a rollback's repeat plays on, unheard
++				AXVoiceMix_MixIntoBuses(internalVoice, tmpSampleBuffer, sampleCount, sampleCount);
+ 			// next
+ 			internalVoice = internalVoice->nextToProcess.GetPtr();
+ 		}
+diff --git a/src/Cafe/OS/libs/snd_core/ax_voice.cpp b/src/Cafe/OS/libs/snd_core/ax_voice.cpp
+index 0b2f881..295bf99 100644
+--- a/src/Cafe/OS/libs/snd_core/ax_voice.cpp
++++ b/src/Cafe/OS/libs/snd_core/ax_voice.cpp
+@@ -1,4 +1,5 @@
+ #include "Cafe/OS/common/OSCommon.h"
++#include "Cafe/Smash4/Smash4Probe.h"                // patch 0035: repeated voices after a rollback
+ #include "Cafe/HW/Espresso/PPCState.h"
+ #include "Cafe/HW/Espresso/PPCCallback.h"
+ #include "Cafe/OS/libs/snd_core/ax.h"
+@@ -418,6 +419,7 @@ namespace snd_core
+ 		vpb->callbackEx = callbackEx;
+ 		AXVPB_SetVoiceDefault(vpb);
+ 		__AXVoiceListSpinlock.unlock();
++		Smash4Probe::OnAxVoiceStop((uint32)vpb->index); // patch 0035
+ 		return vpb;
+ 	}
+ 
+@@ -431,6 +433,7 @@ namespace snd_core
+ 			__AXVoiceListSpinlock.unlock();
+ 			return;
+ 		}
++		Smash4Probe::OnAxVoiceStop((uint32)vpb->index); // patch 0035
+ 		AXVoiceProtection_Release(vpb);
+ 		AXVoiceList_RemoveVoice(vpb);
+ 		if (vpb->playbackState != (uint32be)0)
+@@ -610,6 +613,12 @@ namespace snd_core
+ 	{
+ 		if (vpb->playbackState != (uint32be)voiceState)
+ 		{
++			// patch 0035: a start is checked for a rollback's repeat (then it isn't mixed); a stop clears that
++			if (voiceState == 1)
++				Smash4Probe::OnAxVoiceStart((uint32)vpb->index, _swapEndianU32(vpb->offsets.samples), _swapEndianU32(vpb->offsets.currentOffset),
++					_swapEndianU16(vpb->offsets.format));
++			else if (voiceState == 0)
++				Smash4Probe::OnAxVoiceStop((uint32)vpb->index);
+ 			vpb->playbackState = voiceState;
+ 			AXVPBInternal_t* internal = __AXVPBInternalVoiceArray + (sint32)vpb->index;
+ 			internal->playbackState = _swapEndianU16(voiceState);
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 5ab6a30..df4d043 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -725,8 +725,10 @@ namespace Smash4Probe
+ 			MeasureDirty();
+ 	}
+ 
++	static void RbOnSwapAny();                        // 0035
+ 	void OnSwap()
+ 	{
++		RbOnSwapAny();
+ 		if (!s_p2)
+ 			return;
+ 		std::unique_lock _l(s_mutex);
+@@ -3663,10 +3665,96 @@ namespace Smash4Probe
+ 		return true;
+ 	}
+ 
++	// 0035: the effects that stay. Every run since 15 kept some effects (dust, landing, wind, shield hits) on screen, more with more
++	// rollbacks, with 0028's kills (P48) and without (P50); the CPU side doesn't hold them: the effect library's system (0x12C811C0)
++	// read the same at every 600th frame with rollbacks every 4th frame (P48) and every frame (P49), and the battle's system is
++	// replaced after the match (0x12B158C0) while run 18 saw the effects stay into the menus. What outside the snapshot keeps
++	// drawing them isn't known; a candidate is a display list built by a re-run pass's draw side and called by the render side
++	// for good. Each display list begun in a session is noted (frame, whether in a re-run pass) with its calls; every 600 frames a
++	// line gives the lists called in that time, those built long before (300+ frames) and still called, of them built in re-runs,
++	// and the calls of lists never begun in the session
++	struct RbDlInfo
++	{
++		uint64 built = 0, lastCall = 0, calls = 0;
++		bool rerun = false;
++	};
++	static std::mutex s_rbDlMutex;
++	static std::unordered_map<uint32, RbDlInfo> s_rbDlInfo;
++	static std::unordered_map<uint32, uint64> s_rbDlUnknown;
++	static uint64 s_rbDlBuilt = 0, s_rbDlBuiltRerun = 0;
++	static void RbDlNote(uint32 addr, uint32 kind)
++	{
++		if (!s_rbSession)
++			return;
++		const bool rerun = kind == 1 && CurThreadDet() == s_logicThread && s_rbRerun;
++		std::unique_lock _l(s_rbDlMutex);
++		if (kind == 1)
++		{
++			if (s_rbDlInfo.size() < 20000)
++			{
++				RbDlInfo& d = s_rbDlInfo[addr];
++				d.built = s_frame;
++				d.rerun = rerun;
++				d.calls = 0;
++			}
++			s_rbDlBuilt++;
++			if (rerun)
++				s_rbDlBuiltRerun++;
++			return;
++		}
++		auto it = s_rbDlInfo.find(addr);
++		if (it != s_rbDlInfo.end())
++		{
++			it->second.calls++;
++			it->second.lastCall = s_frame;
++		}
++		else if (s_rbDlUnknown.size() < 4096 || s_rbDlUnknown.count(addr))
++			s_rbDlUnknown[addr]++;
++	}
++	static void RbDlLog(const char* when)
++	{
++		std::unique_lock _l(s_rbDlMutex);
++		const uint64 F = s_frame, from = F > 600 ? F - 600 : 0;
++		uint64 called = 0, old = 0, oldRerun = 0, unknownCalls = 0;
++		std::vector<std::pair<uint32, RbDlInfo>> olds;
++		for (auto it = s_rbDlInfo.begin(); it != s_rbDlInfo.end();)
++		{
++			const RbDlInfo& d = it->second;
++			if (d.calls && d.lastCall >= from)
++			{
++				called++;
++				if (d.lastCall >= d.built + 300)
++				{
++					old++;
++					if (d.rerun)
++						oldRerun++;
++					if (olds.size() < 6)
++						olds.push_back({ it->first, d });
++				}
++			}
++			if ((!d.calls || d.lastCall < from) && d.built + 600 < F)
++				it = s_rbDlInfo.erase(it);
++			else
++				++it;
++		}
++		for (auto& [a, c] : s_rbDlUnknown)
++			unknownCalls += c;
++		std::string t;
++		for (auto& [a, d] : olds)
++			t += fmt::format(" 0x{:08x} (built at {}{}, last called at {}, {} calls)", a, d.built, d.rerun ? " in a re-run" : "", d.lastCall, d.calls);
++		Log("[rb] {} session {} frame {}: display lists (0035): begun {} (in re-run passes {}); called in these 600 frames {}, of them built 300+ "
++			"frames before their last call {} (built in a re-run {}){}; calls of lists not begun in the session {} ({} lists)", when, s_sessionIndex, F,
++			s_rbDlBuilt, s_rbDlBuiltRerun, called, old, oldRerun, t.empty() ? "" : ":" + t, unknownCalls, s_rbDlUnknown.size());
++		s_rbDlBuilt = s_rbDlBuiltRerun = 0;
++		s_rbDlUnknown.clear();
++	}
++
+ 	void OnGpuCommandMemory(uint32 addr, uint32 size, uint32 kind)
+ 	{
+ 		if (!addr || !size)
+ 			return;
++		if (kind == 1 || kind == 2)
++			RbDlNote(addr, kind);                     // 0035
+ 		if (kind == 2 && s_rbSession)
+ 			RbCheckDlCall(addr, size);                // 0019
+ 		if (kind == 1 && s_rbSession && CurThreadDet() == s_logicThread)
+@@ -4681,6 +4769,11 @@ namespace Smash4Probe
+ 	static uint64 s_rbLastRestoreFrame = 0;
+ 	static sint64 s_rbLastRestoreNs = 0;
+ 	static bool s_rbEverRolled = false;
++	static sint64 RbLastRestoreNs()                   // 0035: when the latest restore was made (0: none this session)
++	{
++		std::unique_lock _l(s_rbRestoredMutex);
++		return s_rbSession ? s_rbLastRestoreNs : 0;
++	}
+ 
+ 	static std::string RbThreadNameOf(uint32 t)
+ 	{
+@@ -6405,12 +6498,15 @@ namespace Smash4Probe
+ 	// draw and present by the current "re-running" state. Now the kick notes whether the pass that made it is a re-run, and the
+ 	// render thread's draw skip, and any present or vsync / flip wait off the logic thread, follow that.
+ 	static bool s_rbKickRerun = false;
++	static std::atomic<uint64> s_rbRenderBegun{ 0 }, s_rbRenderSwaps{ 0 }, s_rbSwapsAtBegin{ 0 }; // 0035 (below, at the render wait)
++	static uint64 s_rbKickBegun = 0;
+ 	constexpr uint32 RB_KICK_SITE = 0x03302E88, RB_KICK_WORD = 0x3863263C;   // addi r3, r3, 0x263C (then b OSSignalEvent)
+ 	static uint32 s_rbRenderObjKick = 0;
+ 	static void HLE_RbRenderKick(PPCInterpreter_t* h)
+ 	{
+ 		s_rbKickRerun = s_rbRerun && RbActive();
+ 		s_rbRenderObjKick = h->gpr[3];                // 0032: the render loop's object (its start event at + 0x263C)
++		s_rbKickBegun = s_rbRenderBegun.load();       // 0035: the render loop's iterations begun so far
+ 		h->gpr[3] += 0x263C;                          // the displaced addi
+ 		h->instructionPointer = RB_KICK_SITE + 4;
+ 	}
+@@ -7253,6 +7349,105 @@ namespace Smash4Probe
+ 		RbWorkFile(cur ? memory_getVirtualOffsetFromPointer(cur) : 0);
+ 	}
+ 
++	// ---- 0035: AX voice starts. Run 28: every re-run still made its sounds again (P48: 298 per 600 frames, given the first run's
++	// voice 0) and 0034's path for starts on the logic thread's stack never ran: the hooked start paths see one start a frame (600
++	// per 600 frames, menus too), the same one each frame; the fighters' sounds don't reach them. Whatever path a sound takes, it is
++	// heard through an AX voice the game starts (AXSetVoiceState(1)). A voice that starts after a restore with the same samples
++	// (address, start offset, format) as one started before that restore, within 150 ms (CEMU_SMASH4_RB_AX_WINDOW_MS), is a
++	// re-run's repeat of it: it plays on for the game as usual but is left out of the mix (once per earlier voice and restore).
++	// Counted every 600 frames, with the threads that start voices; the first starts after the first rollback are logged with
++	// their thread and caller. CEMU_SMASH4_RB_AX_DEDUP=0: not muted (only counted)
++	struct RbAxStart
++	{
++		uint64 key;
++		sint64 ns, matchedRestore;
++	};
++	static std::mutex s_rbAxMutex;
++	static std::vector<RbAxStart> s_rbAxRecent;
++	static size_t s_rbAxNext = 0;
++	static std::atomic<uint8> s_rbAxMuted[256];
++	static bool s_rbAxDedupOn = true;
++	static uint32 s_rbAxWindowMs = 150, s_rbAxLogged = 0;
++	static uint64 s_rbAxStarts = 0, s_rbAxRepeats = 0, s_rbAxStartsAll = 0, s_rbAxRepeatsAll = 0;
++	static std::map<std::string, uint64> s_rbAxByThread;
++	static sint64 RbLastRestoreNs();
++
++	static bool RbAxStartAt(uint32 index, uint64 key, sint64 now, sint64 lastRestore, const std::string& who, uint32 lr)
++	{
++		std::unique_lock _l(s_rbAxMutex);
++		bool dup = false;
++		if (lastRestore)
++			for (auto& e : s_rbAxRecent)
++				if (e.key == key && e.ns < lastRestore && e.matchedRestore != lastRestore && now - e.ns <= (sint64)s_rbAxWindowMs * 1'000'000)
++				{
++					e.matchedRestore = lastRestore;
++					dup = true;
++					break;
++				}
++		const RbAxStart n{ key, now, dup ? lastRestore : 0 };
++		if (s_rbAxRecent.size() < 256)
++			s_rbAxRecent.push_back(n);
++		else
++		{
++			s_rbAxRecent[s_rbAxNext] = n;
++			s_rbAxNext = (s_rbAxNext + 1) % 256;
++		}
++		s_rbAxStarts++;
++		if (dup)
++			s_rbAxRepeats++;
++		if (s_rbAxByThread.size() < 16 || s_rbAxByThread.count(who))
++			s_rbAxByThread[who]++;
++		if (s_rbEverRolled && s_rbAxLogged < 16)
++		{
++			s_rbAxLogged++;
++			Log("[rb] 0035: AX voice {} started by '{}' (lr 0x{:08x}) at frame {}{}", index, who, lr, s_frame,
++				dup ? fmt::format(": a repeat of a voice started before the restore {:.1f} ms ago{}", (now - lastRestore) / 1e6,
++					s_rbAxDedupOn ? ", muted" : "") : std::string(""));
++		}
++		const bool mute = dup && s_rbAxDedupOn;
++		if (index < 256)
++			s_rbAxMuted[index] = mute ? 1 : 0;
++		return mute;
++	}
++
++	bool OnAxVoiceStart(uint32 index, uint32 samples, uint32 currentOffset, uint32 format)
++	{
++		if (index < 256)
++			s_rbAxMuted[index] = 0;
++		if (!s_rbSession || s_rbMode == RB_OFF || !samples)
++			return false;
++		const uint64 key = Mix64(Mix64(((uint64)samples << 32) | currentOffset) ^ format);
++		PPCInterpreter_t* h = PPCInterpreter_getCurrentInstance();
++		const uint32 t = h ? CurThreadDet() : 0;
++		return RbAxStartAt(index, key, NowNs(), RbLastRestoreNs(), t ? RbThreadNameOf(t) : std::string("(host)"), h ? h->spr.LR : 0);
++	}
++
++	void OnAxVoiceStop(uint32 index)
++	{
++		if (index < 256)
++			s_rbAxMuted[index] = 0;
++	}
++
++	bool AxVoiceMuted(uint32 index)
++	{
++		return index < 256 && s_rbAxMuted[index].load(std::memory_order_relaxed) != 0;
++	}
++
++	static void RbAxLog(const char* when)
++	{
++		std::unique_lock _l(s_rbAxMutex);
++		std::string t;
++		for (auto& [n, c] : s_rbAxByThread)
++			t += fmt::format("{}'{}' {}", t.empty() ? "" : ", ", n, c);
++		Log("[rb] {} session {} frame {}: AX voices (0035): started {}, repeats of a voice started before a restore {} ({}); started by {}", when,
++			s_sessionIndex, s_frame, s_rbAxStarts, s_rbAxRepeats, s_rbAxDedupOn ? "muted" : "not muted: CEMU_SMASH4_RB_AX_DEDUP=0",
++			t.empty() ? std::string("-") : t);
++		s_rbAxStartsAll += s_rbAxStarts;
++		s_rbAxRepeatsAll += s_rbAxRepeats;
++		s_rbAxStarts = s_rbAxRepeats = 0;
++		s_rbAxByThread.clear();
++	}
++
+ 	// 0033: every 600 frames, the loading threads' and the file-reading threads' slices and file commands since the last line
+ 	static void RbWorkLog(const char* when)
+ 	{
+@@ -7290,6 +7485,63 @@ namespace Smash4Probe
+ 	static bool s_rbWaitRenderOn = true;
+ 	static uint32 s_rbWaitRenderMs = 20, s_rbWaitRenderLogged = 0;
+ 	constexpr uint32 RB_EVENT_QUEUE = 0x10;            // offsetof(OSEvent, threadQueue)
++	// 0035: run 28's waits ended (none ran out) but took 13.1 - 13.5 ms (P48), the render thread running 0.4 ms of it: it waited for
++	// the display (its vsync / flip wait) before it got back to its start event. What a restore must not overlap is the render's
++	// reading of the game's state, which ends with its present. So the wait now also ends once the render thread has presented
++	// (GX2SwapScanBuffers off the logic thread) in the loop iteration the kick started and waits for a vsync or a flip: the render
++	// loop's return from its start event
++	// (0x033021BC first, 0x033021E0 after: lbz r0, 0x2660(r31)) counts the iterations, the kick notes the count it starts.
++	// CEMU_SMASH4_RB_WAIT_RENDER=done: only the start event (0032 - 0034). What the render thread was doing while the wait polled is
++	// counted (running, its vsync / flip wait, its start event, elsewhere, with where) and logged every 600 frames.
++	constexpr uint32 RB_RENDER_BEGIN_SITE[2] = { 0x033021BC, 0x033021E0 }, RB_RENDER_BEGIN_WORD = 0x881F2660; // lbz r0, 0x2660(r31)
++	static bool s_rbWaitRenderSwapOn = true, s_rbRenderBeginHooked = false;
++	struct RbRenderWaitStats
++	{
++		uint64 byStart = 0, bySwap = 0, ranOut = 0, swapsRender = 0, swapsLogic = 0, swapsOther = 0;
++		uint64 sRunning = 0, sVsync = 0, sFlip = 0, sStart = 0, sOther = 0;
++		std::map<uint32, uint64> otherLr;
++	};
++	static RbRenderWaitStats s_rbRw;
++	template<int W>
++	static void HLE_RbRenderBegin(PPCInterpreter_t* h)
++	{
++		s_rbRenderBegun++;                            // the render thread got its kick: a new iteration
++		s_rbSwapsAtBegin = s_rbRenderSwaps.load();
++		h->gpr[0] = memory_readU8(h->gpr[31] + 0x2660); // the displaced lbz
++		h->instructionPointer = RB_RENDER_BEGIN_SITE[W] + 4;
++	}
++	// GX2SwapScanBuffers, any thread
++	static void RbOnSwapAny()
++	{
++		if (!s_rbSession)
++			return;
++		const uint32 t = CurThreadDet();
++		if (t && t == s_logicThread)
++		{
++			s_rbRw.swapsLogic++;
++			return;
++		}
++		s_rbRenderSwaps++;                            // the render side's present (the render thread's, or NU's command manager's)
++		(t && t == s_rbRenderThread ? s_rbRw.swapsRender : s_rbRw.swapsOther)++;
++	}
++	static void RbRenderWaitLog(const char* when)
++	{
++		std::string lrs;
++		size_t n = 0;
++		std::vector<std::pair<uint64, uint32>> v;
++		for (auto& [lr, c] : s_rbRw.otherLr)
++			v.push_back({ c, lr });
++		std::sort(v.rbegin(), v.rend());
++		for (auto& [c, lr] : v)
++			if (n++ < 4)
++				lrs += fmt::format(" 0x{:08x} x{}", lr, c);
++		Log("[rb] {} session {} frame {}: the render wait (0035): ended at the render's start event {}, after its present {}, ran out {}; polls "
++			"while it waited: the render thread running or ready {}, in its vsync wait {}, its flip wait {}, on its start event {}, elsewhere {}{}; "
++			"presents by the render thread {}, the logic thread {}, others {}", when, s_sessionIndex, s_frame, s_rbRw.byStart, s_rbRw.bySwap,
++			s_rbRw.ranOut, s_rbRw.sRunning, s_rbRw.sVsync, s_rbRw.sFlip, s_rbRw.sStart, s_rbRw.sOther, lrs.empty() ? "" : " (waiting from" + lrs + ")",
++			s_rbRw.swapsRender, s_rbRw.swapsLogic, s_rbRw.swapsOther);
++		s_rbRw = RbRenderWaitStats();
++	}
+ 	static void RbWaitLiveRender()
+ 	{
+ 		if (!s_rbWaitRenderOn || !s_rbRenderObj)
+@@ -7305,16 +7557,41 @@ namespace Smash4Probe
+ 				return;
+ 		}
+ 		const uint32 startQ = s_rbRenderObj + 0x263C + RB_EVENT_QUEUE;
++		uint32 vsyncQ = 0, flipQ = 0;
++		GX2::GX2RollbackDisplayQueues(vsyncQ, flipQ);
++		const uint64 need = s_rbKickBegun + 1;        // 0035: the iteration the kick started
+ 		const sint64 t0 = NowNs();
+ 		bool waited = false, done = false;
+ 		auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(s_rbRenderThread);
+ 		while (NowNs() - t0 < (sint64)s_rbWaitRenderMs * 1'000'000)
+ 		{
+-			if (o->state == OSThread_t::THREAD_STATE::STATE_WAITING && o->currentWaitQueue.GetMPTR() == startQ)
++			const bool waiting = o->state == OSThread_t::THREAD_STATE::STATE_WAITING;
++			const uint32 q = waiting ? o->currentWaitQueue.GetMPTR() : 0;
++			if (waiting && q == startQ)
+ 			{
+ 				done = true;
++				s_rbRw.byStart++;
+ 				break;
+ 			}
++			if (s_rbWaitRenderSwapOn && s_rbRenderBeginHooked && waiting && (q == vsyncQ || q == flipQ) && s_rbRenderBegun.load() >= need &&
++				s_rbRenderSwaps.load() > s_rbSwapsAtBegin.load())
++			{
++				done = true;                          // 0035: it has presented the kicked frame and waits for the display: nothing left reads the game
++				s_rbRw.bySwap++;
++				break;
++			}
++			if (!waiting)
++				s_rbRw.sRunning++;
++			else if (q == vsyncQ)
++				s_rbRw.sVsync++;
++			else if (q == flipQ)
++				s_rbRw.sFlip++;
++			else
++			{
++				s_rbRw.sOther++;
++				if (s_rbRw.otherLr.size() < 32)
++					s_rbRw.otherLr[_swapEndianU32(o->context.lr)]++;
++			}
+ 			waited = true;
+ 			coreinit::OSSleepTicks(TIMER_HZ / 4000); // 0.25 ms: the render thread runs
+ 		}
+@@ -7325,6 +7602,7 @@ namespace Smash4Probe
+ 		}
+ 		if (!done)
+ 		{
++			s_rbRw.ranOut++;
+ 			s_rbSt.renderWaitTimeouts++;
+ 			if (s_rbWaitRenderLogged < 6)
+ 			{
+@@ -8311,6 +8589,18 @@ namespace Smash4Probe
+ 			return;
+ 		RbLogStats("end of");
+ 		RbWorkLog("end of");                          // 0033
++		RbRenderWaitLog("end of");                    // 0035
++		RbAxLog("end of");
++		RbDlLog("end of");
++		{
++			std::unique_lock _d(s_rbDlMutex);
++			s_rbDlInfo.clear();
++		}
++		{
++			std::unique_lock _a(s_rbAxMutex);
++			s_rbAxRecent.clear();
++			s_rbAxNext = 0;
++		}
+ 		const RbStats& a = s_rbStAll;
+ 		Log("[rb] session {} totals: saves {} ({:.3f} ms avg, {:.3f} max, {:.0f} pages avg); rollbacks {} re-running {} frames (restore {:.3f} ms avg, {:.3f} max; "
+ 			"re-run {:.3f} ms a frame avg); G mismatches {}, byte-check differences {}; skipped {}",
+@@ -8512,6 +8802,9 @@ namespace Smash4Probe
+ 		{
+ 			RbLogStats("every 600 frames:");
+ 			RbWorkLog("every 600 frames:");          // 0033
++			RbRenderWaitLog("every 600 frames:");    // 0035
++			RbAxLog("every 600 frames:");
++			RbDlLog("every 600 frames:");
+ 		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_MISPREDICT)
+ 		{
+@@ -8631,8 +8924,13 @@ namespace Smash4Probe
+ 		s_rbExBlockOn = !Setting("CEMU_SMASH4_RB_EX_BLOCKS") || SettingOn("CEMU_SMASH4_RB_EX_BLOCKS");
+ 		s_rbDlSkipBadOn = !Setting("CEMU_SMASH4_RB_DL_SKIP_BAD") || SettingOn("CEMU_SMASH4_RB_DL_SKIP_BAD"); // 0026
+ 		s_rbKeepPaceOn = !Setting("CEMU_SMASH4_RB_KEEP_PACE") || SettingOn("CEMU_SMASH4_RB_KEEP_PACE"); // 0028
+-		s_rbWaitRenderOn = !Setting("CEMU_SMASH4_RB_WAIT_RENDER") || SettingOn("CEMU_SMASH4_RB_WAIT_RENDER"); // 0032
++		s_rbWaitRenderOn = !Setting("CEMU_SMASH4_RB_WAIT_RENDER") || SettingOn("CEMU_SMASH4_RB_WAIT_RENDER"); // 0032 (0035: done / swap are on)
+ 		s_rbWaitRenderMs = 20;                        // 0034
++		s_rbAxDedupOn = !Setting("CEMU_SMASH4_RB_AX_DEDUP") || SettingOn("CEMU_SMASH4_RB_AX_DEDUP"); // 0035
++		s_rbAxWindowMs = 150;
++		if (ParseEnv("CEMU_SMASH4_RB_AX_WINDOW_MS", v) && v)
++			s_rbAxWindowMs = std::min<uint32>(v, 2000);
++		s_rbWaitRenderSwapOn = !(Setting("CEMU_SMASH4_RB_WAIT_RENDER") && IEq(Setting("CEMU_SMASH4_RB_WAIT_RENDER"), "done")); // 0035
+ 		if (ParseEnv("CEMU_SMASH4_RB_WAIT_RENDER_MS", v) && v)
+ 			s_rbWaitRenderMs = std::min<uint32>(v, 1000);
+ 		s_rbSkipLoading = RB_LOADSKIP_FILES;          // 0033
+@@ -8722,6 +9020,11 @@ namespace Smash4Probe
+ 		// 0023: the scene render thread's draw, skipped in re-run passes
+ 		s_rbSkipRenderHooked = s_rbSkipRenderOn && HookExact(RB_RENDER_CALL_SITE, RB_RENDER_CALL_WORD, "rbSceneRender", "rollback: the scene render thread's draw");
+ 		const bool kickHooked = HookExact(RB_KICK_SITE, RB_KICK_WORD, "rbRenderKick", "rollback: the main loop kicks the scene render"); // 0030
++		s_rbRenderBeginHooked = HookExact(RB_RENDER_BEGIN_SITE[0], RB_RENDER_BEGIN_WORD, "rbRenderBegin0", "rollback: the render loop got its kick")
++			&& HookExact(RB_RENDER_BEGIN_SITE[1], RB_RENDER_BEGIN_WORD, "rbRenderBegin1", "rollback: the render loop got its kick"); // 0035
++		Log("[rb] 0035: the wait for the live frame's render ends {}", !s_rbWaitRenderOn ? "(no wait: CEMU_SMASH4_RB_WAIT_RENDER=0)"
++			: s_rbWaitRenderSwapOn && s_rbRenderBeginHooked ? "at its present or its start event" : s_rbWaitRenderSwapOn ? "at its start event (the render loop isn't the expected code)"
++			: "at its start event (CEMU_SMASH4_RB_WAIT_RENDER=done)");
+ 		Log("[rb] 0033: rollbacks back past {}; attribution reads {}, its repeats watch {}; 0032: restores wait for the live frame's render: {}",
+ 			s_rbSkipLoading == RB_LOADSKIP_FILES ? "a file command (not the sound's streams) skipped" : s_rbSkipLoading == RB_LOADSKIP_SLICES ?
+ 			"a loading thread's slice skipped (0032)" : "loading work not skipped", s_rbAttribDefer ? "where the writer's class changes" : "at every switch",
+@@ -9049,6 +9352,8 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbSceneRender", HLE_RbSceneRender); // 0023
+ 		osLib_addFunction("smash4probe", "rbDrawWait", HLE_RbDrawWait);       // 0024
+ 		osLib_addFunction("smash4probe", "rbRenderKick", HLE_RbRenderKick);   // 0030
++		osLib_addFunction("smash4probe", "rbRenderBegin0", HLE_RbRenderBegin<0>); // 0035
++		osLib_addFunction("smash4probe", "rbRenderBegin1", HLE_RbRenderBegin<1>);
+ 		osLib_addFunction("smash4probe", "rbTeardown", HLE_RbTeardown); // 0020
+ 		RbTdRegister(std::make_index_sequence<RB_TDV_N>{});       // 0021
+ 		osLib_addFunction("smash4probe", "rbTdGuard0", HLE_RbTeardownGuard<0>);
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 45d386a..1b82507 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -63,4 +63,10 @@ namespace Smash4Probe
+ 	bool SkipDisplayListCall();
+ 	// patch 0033: coreinit's FS was given a command on the current guest thread (kind 0 an open, 1 a read, 2 a write)
+ 	void OnFsCommand(uint32 kind);
++	// patch 0035: AX voices. OnAxVoiceStart: a voice starts (AXSetVoiceState(1)) with these samples; true when it repeats, after a
++	// rollback's restore, a voice started before it (it then plays on but isn't mixed). OnAxVoiceStop: it stopped or was freed /
++	// acquired. AxVoiceMuted: whether the mixer leaves the voice out (any thread)
++	bool OnAxVoiceStart(uint32 index, uint32 samples, uint32 currentOffset, uint32 format);
++	void OnAxVoiceStop(uint32 index);
++	bool AxVoiceMuted(uint32 index);
+ }
