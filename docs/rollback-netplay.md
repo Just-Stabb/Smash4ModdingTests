@@ -2505,6 +2505,7 @@ Details: `cemu/README.md`, "Memory dumps against a run without rollbacks, the lo
 - **The locked caches** (outside the snapshot): their allocations counted at each live save.
 - **Checked:** the write watch is the OS's, so Cemu's own writes for the game (HLE memcpy, DCZeroRange, LCStoreDMABlocks) are caught;
   Cemu's locked-cache DMA is synchronous, so none is in flight across a save or a restore.
+- **Built** with MSVC on Actions: run 46991665136 (commit b77ccb0; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 36** (`docs/rollback-phase2.md`): P69 (no rollback, hashes), P70 (every 4th frame, against P69), P71 (every frame, against
   P69), P72 (no rollback again, against P70; P69 against P72 offline shows what differs between two runs without rollbacks).
 

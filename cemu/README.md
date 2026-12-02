@@ -1879,7 +1879,8 @@ syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in the changed co
 adds none); `cemu/tests/rollback_store_test.cpp` (0042: a dump without a reference written and read back, its hashes right; one with a
 reference after an effect-heap, a `.data` and a locked-cache byte changed: 3 pages differ, written effect heap first, `.data`, the locked
 cache, their bytes right; the page cap; a missing reference; locked-cache allocations counted at a save and the counters reset by the
-log) passes, also with AddressSanitizer and UBSan.
+log) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46991665136 (commit b77ccb0; every step passed; no
+warning in `Smash4Probe.cpp`). Not run yet: run 36 (`docs/rollback-phase2.md`, P69 / P70 / P71 / P72).
 
 ## Updating the base
 
