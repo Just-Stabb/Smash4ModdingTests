@@ -1601,7 +1601,8 @@ syntax check of `Smash4Probe.cpp`, `PPCInterpreterHLE.cpp` and `GX2_Draw.cpp` (`
 Windows crash code is checked by the MSVC build); `check_gameplay_sites.py`: 256 of 256 sites; `cemu/tests/rollback_store_test.cpp`
 (0037: the fixed per-thread and caller tables, the render chain's walk stopping where its back chain leaves the stack, the draws by
 thread) passes, also with
-AddressSanitizer and UBSan. Not built yet.
+AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46897749533 (commit 71e520b; every step passed; no
+warning in the changed files). Not run yet: run 31 (`docs/rollback-phase2.md`, P56 / P57).
 
 ## Updating the base
 

@@ -2401,6 +2401,7 @@ Details: `cemu/README.md`, "0036's measurements made safe, crashes reported (003
   overrun) reported from a helper thread with a minidump; `std::terminate` and pure virtual calls; Windows Error Reporting's local
   dumps in `%LOCALAPPDATA%\CemuSmash4Dumps`; each report names where the probe last was.
 - **GX2's draws counted by thread and pass** (live, re-run, render thread, others), to compare the live picture's draws with P54's.
+- **Built** with MSVC on Actions: run 46897749533 (commit 71e520b; every step passed; no warning in the changed files).
 - **Run 31** (`docs/rollback-phase2.md`): P56 (every 4th frame) and P57 (P56 with re-run frames sending no sound command); P54 stands
   as the baseline.
 
