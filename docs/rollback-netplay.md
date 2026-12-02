@@ -2405,6 +2405,24 @@ Details: `cemu/README.md`, "0036's measurements made safe, crashes reported (003
 - **Run 31** (`docs/rollback-phase2.md`): P56 (every 4th frame) and P57 (P56 with re-run frames sending no sound command); P54 stands
   as the baseline.
 
+### Phase 2 results: run 31, P56 and P57 (2026-12-02)
+
+The 0037 build (Actions run 46897749533). P56 (every 4th frame) and P57 (the same with every re-run sound command failed) ran the whole
+match: 891 rollbacks each, no Q, no crash or watchdog (P53's crash didn't come back), a restore 15.3 - 15.5 ms. **P57's sound was right**:
+nothing doubled, cut short or stuck. The draws by thread: the logic thread 4,542 - 13,860 per 600 frames in live passes and 1,672 -
+6,890 in re-run passes, NU's command manager 126,692 - 229,821 (the render thread none). Against P54 the census's draws are higher by
+exactly the re-run passes' draws; the picture's own draws are the same as without rollbacks.
+
+### Phase 2, after run 31: re-run sound commands and GPU draws dropped (patch 0038, 2026-12-02)
+
+Details: `cemu/README.md`, "Re-run sound commands and GPU draws dropped (0038)".
+- **A re-run pass's sound command fails while it repeats the recorded run's** (default; a misprediction's corrected commands go
+  through from the first difference).
+- **A re-run pass's own GPU draws (outside display lists) are skipped**: the GPU work they did twice more per rollback isn't rewound;
+  the effects that stay aren't extra draws of the picture.
+- **Speed**: a rollback started after the next pass's wait for the render (proposed, with its costs and risks); a diagnostic first.
+- **Run 32** (`docs/rollback-phase2.md`): P58 (every 4th frame) and P59 (every frame).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

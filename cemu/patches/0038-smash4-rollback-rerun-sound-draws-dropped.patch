@@ -1,0 +1,259 @@
+Smash 4 rollback phase 2, after run 31: re-run sound commands that repeat the recorded run fail by default, re-run passes' own
+GPU draws skipped; applied after 0001-0037 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 31: P56 (every 4th frame) and P57
+(the same with every re-run sound command failed, CEMU_SMASH4_RB_SND_DROP=1) both stayed in sync through 891 rollbacks; P57's sound
+played once each, nothing cut short or stuck. The draws by thread against P54 (no rollback): the HLE census's draws exceed P54's,
+window by window, exactly by the logic thread's draws in re-run passes (2,623 - 6,890 per 600 frames); NU's command manager (95 % of
+all draws) and the live passes draw the same as without rollbacks, and after the match the counts equal P54's, so the effects that
+stay aren't extra draws of the picture. The logic thread's own draws (its draw side's, about 10 - 23 a frame: the effect library's
+GPU work) still reach the GPU in re-run passes, and what they write there isn't rewound.
+Now:
+- the sound engine's command allocator records each live pass's allocations (frame and side of the step, caller, size, second
+  argument); in a re-run pass the k-th allocation fails while it matches the k-th recorded one; from the first that doesn't (a
+  misprediction's correction asks for another sound) the rest of that frame side's go through, and the re-run's list replaces the
+  recorded one. Default on; CEMU_SMASH4_RB_SND_DROP=0: none fail (0036), =all: every re-run command fails (0036's test);
+- a re-run pass's draw on the logic thread that isn't going into a display list is skipped (counted; into a display list: counted,
+  kept); CEMU_SMASH4_RB_RERUN_DRAWS=1: drawn as before.
+cemu/README.md "Re-run sound commands and GPU draws dropped (0038)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Draw.cpp b/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
+index 922b80f..9755763 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
+@@ -32,7 +32,8 @@ namespace GX2
+ 
+ 	void GX2DrawIndexedEx(GX2PrimitiveMode2 primitiveMode, uint32 count, GX2IndexType indexType, void* indexData, uint32 baseVertex, uint32 numInstances)
+ 	{
+-		Smash4Probe::OnGx2Draw();               // patch 0037
++		if (Smash4Probe::OnGx2Draw())          // patch 0037 / 0038: a re-run pass's draw skipped
++			return;
+ 		GX2ReserveCmdSpace(3 + 3 + 2 + 2 + 6);
+ 		gx2WriteGather_submit(
+ 			// IT_SET_CTL_CONST
+@@ -58,7 +59,8 @@ namespace GX2
+ 
+ 	void GX2DrawIndexedEx2(GX2PrimitiveMode2 primitiveMode, uint32 count, GX2IndexType indexType, void* indexData, uint32 baseVertex, uint32 numInstances, uint32 baseInstance)
+ 	{
+-		Smash4Probe::OnGx2Draw();               // patch 0037
++		if (Smash4Probe::OnGx2Draw())          // patch 0037 / 0038: a re-run pass's draw skipped
++			return;
+ 		GX2ReserveCmdSpace(3 + 3 + 3 + 2 + 2 + 6 + 3);
+ 		gx2WriteGather_submit(
+ 			// IT_SET_CTL_CONST
+@@ -91,7 +93,8 @@ namespace GX2
+ 
+ 	void GX2DrawEx(GX2PrimitiveMode2 primitiveMode, uint32 count, uint32 baseVertex, uint32 numInstances)
+ 	{
+-		Smash4Probe::OnGx2Draw();               // patch 0037
++		if (Smash4Probe::OnGx2Draw())          // patch 0037 / 0038: a re-run pass's draw skipped
++			return;
+ 		GX2ReserveCmdSpace(3 + 3 + 2 + 2 + 6);
+ 		gx2WriteGather_submit(
+ 			// IT_SET_CTL_CONST
+@@ -115,7 +118,8 @@ namespace GX2
+ 
+ 	void GX2DrawIndexedImmediateEx(GX2PrimitiveMode2 primitiveMode, uint32 count, GX2IndexType indexType, void* indexData, uint32 baseVertex, uint32 numInstances)
+ 	{
+-		Smash4Probe::OnGx2Draw();               // patch 0037
++		if (Smash4Probe::OnGx2Draw())          // patch 0037 / 0038: a re-run pass's draw skipped
++			return;
+ 		uint32* indexDataU32 = (uint32*)indexData;
+ 		uint32 numIndexU32s;
+ 		bool use32BitIndices = false;
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index c6df26f..3378ad2 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -7518,6 +7518,68 @@ namespace Smash4Probe
+ 	};
+ 	static RbNusStats s_rbNus;
+ 	static std::mutex s_rbNusMutex;
++	// 0038: run 31's P57 (CEMU_SMASH4_RB_SND_DROP=1: every re-run command failed) played its sounds once each, nothing cut short or
++	// stuck, and stayed in sync (no Q in 891 rollbacks): the re-run passes' sound commands are what repeated the sounds. Now that is
++	// the default, made safe for a misprediction's correction: each live pass's allocations are recorded (frame and side of the step,
++	// caller, size and second argument), and a re-run pass's k-th allocation fails only while it matches the k-th of the recorded
++	// run of that frame and side; from the first one that doesn't (the corrected timeline asks for another sound) the rest of that
++	// frame side's commands go through, and the re-run's list replaces the recorded one (a later rollback over that frame compares
++	// with the corrected timeline). In sync mode every re-run matches, so all are dropped (P57). CEMU_SMASH4_RB_SND_DROP=0: none
++	// dropped (0036); =all: every re-run command dropped, matching or not (0036's test). A sound the dropped command would have started
++	// plays on from the first run (it was already heard); a looping sound started in the re-run frames keeps its first run's voice,
++	// which the game no longer holds (the re-run's handle got the error), so it could keep playing: none was heard in P57.
++	struct RbNusCmd
++	{
++		uint32 lr, a3, a4;
++		bool operator==(const RbNusCmd& o) const { return lr == o.lr && a3 == o.a3 && a4 == o.a4; }
++	};
++	static std::map<uint64, std::vector<RbNusCmd>> s_rbNusFrames; // (2F + side) -> the commands in order
++	static std::vector<RbNusCmd> s_rbNusNew;        // the re-run's list for the current key
++	static uint64 s_rbNusKey = ~0ull;
++	static uint32 s_rbNusIdx = 0;
++	static bool s_rbNusDiverged = false, s_rbNusKeyRerun = false;
++	enum : uint32 { RB_SNDDROP_OFF = 0, RB_SNDDROP_MATCH = 1, RB_SNDDROP_ALL = 2 };
++	static uint32 s_rbSndDrop = RB_SNDDROP_MATCH;
++	static uint64 s_rbNusLet = 0;                    // re-run commands let through (they differed from the recorded run)
++	static void RbNusSwitchKey(uint64 key, bool rerun)
++	{
++		if (key == s_rbNusKey && rerun == s_rbNusKeyRerun)
++			return;
++		if (s_rbNusKeyRerun && s_rbNusKey != ~0ull)
++			s_rbNusFrames[s_rbNusKey].swap(s_rbNusNew); // the re-run's list replaces the recorded one
++		s_rbNusNew.clear();
++		s_rbNusKey = key;
++		s_rbNusKeyRerun = rerun;
++		s_rbNusIdx = 0;
++		s_rbNusDiverged = false;
++		if (!rerun)
++			s_rbNusFrames[key].clear();
++		while (s_rbNusFrames.size() > 64)               // the frames no rollback reaches
++			s_rbNusFrames.erase(s_rbNusFrames.begin());
++	}
++	// true: this re-run allocation fails (a match of the recorded run's)
++	static bool RbNusRecord(const PPCInterpreter_t* h, bool rerun)
++	{
++		const uint64 key = 2 * s_frame + (s_rbInStepNow ? 0 : 1);
++		RbNusSwitchKey(key, rerun);
++		const RbNusCmd c{ h->spr.LR, h->gpr[3], h->gpr[4] };
++		const uint32 k = s_rbNusIdx++;
++		if (!rerun)
++		{
++			s_rbNusFrames[key].push_back(c);
++			return false;
++		}
++		s_rbNusNew.push_back(c);
++		if (s_rbSndDrop == RB_SNDDROP_ALL)
++			return true;
++		const auto it = s_rbNusFrames.find(key);
++		if (!s_rbNusDiverged && it != s_rbNusFrames.end() && k < it->second.size() && it->second[k] == c)
++			return true;
++		s_rbNusDiverged = true;
++		s_rbNusLet++;
++		return false;
++	}
++
+ 	static void HLE_RbNusCmdAlloc(PPCInterpreter_t* h)
+ 	{
+ 		if (s_rbSession)
+@@ -7542,7 +7604,7 @@ namespace Smash4Probe
+ 				}
+ 			if (!counted)
+ 				s_rbNus.callersMore++;
+-			if (logic && s_rbRerun && s_rbSndDropOn && RbActive())
++			if (logic && s_rbSndDrop != RB_SNDDROP_OFF && RbActive() && RbNusRecord(h, s_rbRerun))
+ 			{
+ 				s_rbNus.dropped++;
+ 				osLib_returnFromFunction(h, 0);       // no command space: the caller's error path
+@@ -7557,15 +7619,41 @@ namespace Smash4Probe
+ 	// passes' draw sides. Now the logic thread's draws in live passes and in re-run passes, the render thread's and the others' are
+ 	// counted apart, so the live picture's draws compare with P54's: draws that grow with the rollbacks and stay mean something
+ 	// outside the snapshot issues the effects that stay
++	// 0038: run 31 (P56, P57) against P54 (no rollback): the HLE census's draws of P56 / P57 exceed P54's, window by window, by the
++	// logic thread's draws in re-run passes (600: 2,729 more, 2,623 re-run draws; 1200: 3,936 / 3,930; 1800: 3,674 / 3,676; ...), and
++	// nothing else: NU's command manager (126,692 - 229,821 draws per 600 frames, 95 % of them) and the live passes draw the same as
++	// without rollbacks, and after the match the counts equal P54's. So the effects that stay aren't extra draws of the picture. But
++	// the logic thread's own draws (about 10 - 23 a frame, its draw side's: the effect library's GPU work, such as stream-out particle
++	// updates, would be these) go to the GPU in re-run passes too, and what they write (GPU-side particle buffers, stream-out offsets the
++	// GPU stores into the effect heap's blocks, which the snapshot leaves out) isn't rewound: each rollback runs that GPU work twice
++	// more over the same frames. Now a re-run pass's draw on the logic thread that isn't going into a display list is skipped (counted;
++	// those going into a display list are counted apart and kept). CEMU_SMASH4_RB_RERUN_DRAWS=1: drawn, as before
+ 	static std::atomic<uint64> s_rbDrawLive{ 0 }, s_rbDrawRerun{ 0 }, s_rbDrawRender{ 0 }, s_rbDrawOther{ 0 };
++	static std::atomic<uint64> s_rbDrawRerunSkipped{ 0 }, s_rbDrawRerunListed{ 0 };
++	static bool s_rbSkipRerunDraws = true;
+ 	static RbThreadCounts s_rbDrawThreads;
+-	void OnGx2Draw()
++	bool OnGx2Draw()
+ 	{
+ 		if (!s_rbSession)
+-			return;
++			return false;
+ 		const uint32 t = CurThreadDet();
++		if (t && t == s_logicThread && s_rbRerun)
++		{
++			s_rbDrawRerun.fetch_add(1, std::memory_order_relaxed);
++			if (GX2::GX2GetDisplayListWriteStatus())
++			{
++				s_rbDrawRerunListed.fetch_add(1, std::memory_order_relaxed);
++				return false;
++			}
++			if (s_rbSkipRerunDraws && RbActive())
++			{
++				s_rbDrawRerunSkipped.fetch_add(1, std::memory_order_relaxed);
++				return true;                          // not drawn
++			}
++			return false;
++		}
+ 		if (t && t == s_logicThread)
+-			(s_rbRerun ? s_rbDrawRerun : s_rbDrawLive).fetch_add(1, std::memory_order_relaxed);
++			s_rbDrawLive.fetch_add(1, std::memory_order_relaxed);
+ 		else if (t && t == s_rbRenderThread)
+ 			s_rbDrawRender.fetch_add(1, std::memory_order_relaxed);
+ 		else
+@@ -7573,15 +7661,17 @@ namespace Smash4Probe
+ 			s_rbDrawOther.fetch_add(1, std::memory_order_relaxed);
+ 			RbCountThread(s_rbDrawThreads, t);
+ 		}
++		return false;
+ 	}
+ 
+ 	static void RbCensusLog(const char* when)
+ 	{
+ 		{
+ 			const uint64 o = s_rbDrawOther.exchange(0);
+-			Log("[rb] {} session {} frame {}: GX2 draws by thread (0037): the logic thread in live passes {}, in re-run passes {}; the render thread {}; "
+-				"others {}{}", when, s_sessionIndex, s_frame, s_rbDrawLive.exchange(0), s_rbDrawRerun.exchange(0), s_rbDrawRender.exchange(0), o,
+-				o ? RbThreadCountsText(s_rbDrawThreads) : std::string(""));
++			Log("[rb] {} session {} frame {}: GX2 draws by thread (0037): the logic thread in live passes {}, in re-run passes {} (0038: into display "
++				"lists {}, skipped {}{}); the render thread {}; others {}{}", when, s_sessionIndex, s_frame, s_rbDrawLive.exchange(0), s_rbDrawRerun.exchange(0),
++				s_rbDrawRerunListed.exchange(0), s_rbDrawRerunSkipped.exchange(0), s_rbSkipRerunDraws ? "" : ", CEMU_SMASH4_RB_RERUN_DRAWS=1: drawn",
++				s_rbDrawRender.exchange(0), o, o ? RbThreadCountsText(s_rbDrawThreads) : std::string(""));
+ 		}
+ 		std::vector<std::pair<std::string, uint64>> v;
+ 		PPCInterpreter_hleCallCounts(v, true);
+@@ -7614,9 +7704,11 @@ namespace Smash4Probe
+ 			cs += fmt::format(" others x{}", s_rbNus.callersMore);
+ 		Log("[rb] {} session {} frame {}: the sound engine's command allocator 0x{:08x} (0036, {}): the logic thread live {}, in re-run passes {}{}; "
+ 			"other threads {}{}; callers{}", when, s_sessionIndex, s_frame, RB_NUS_CMD_ALLOC, s_rbNusHooked ? "hooked" : "NOT hooked", s_rbNus.logicLive,
+-			s_rbNus.logicRerun, s_rbSndDropOn ? fmt::format(" (failed on purpose, CEMU_SMASH4_RB_SND_DROP=1: {})", s_rbNus.dropped) : std::string(""),
++			s_rbNus.logicRerun, s_rbSndDropOn ? fmt::format(" (0038: failed as repeats of the recorded run {}, let through as different {}{})", s_rbNus.dropped,
++				s_rbNusLet, s_rbSndDrop == RB_SNDDROP_ALL ? ", CEMU_SMASH4_RB_SND_DROP=all" : "") : std::string(" (none failed: CEMU_SMASH4_RB_SND_DROP=0)"),
+ 			s_rbNus.other, ts, cs.empty() ? std::string(" -") : cs);
+ 		s_rbNus = RbNusStats();
++		s_rbNusLet = 0;
+ 	}
+ 
+ 	// ---- 0035: AX voice starts. Run 28: every re-run still made its sounds again (P48: 298 per 600 frames, given the first run's
+@@ -8904,6 +8996,10 @@ namespace Smash4Probe
+ 		RbAxLog("end of");
+ 		RbDlLog("end of");
+ 		RbCensusLog("end of");                        // 0036
++		s_rbNusFrames.clear();                        // 0038
++		s_rbNusNew.clear();
++		s_rbNusKey = ~0ull;
++		s_rbNusKeyRerun = false;
+ 		g_ppcHleCountOn = false;
+ 		{
+ 			std::unique_lock _d(s_rbDlMutex);
+@@ -9248,7 +9344,11 @@ namespace Smash4Probe
+ 		s_rbWaitRenderOn = !Setting("CEMU_SMASH4_RB_WAIT_RENDER") || SettingOn("CEMU_SMASH4_RB_WAIT_RENDER"); // 0032 (0035: done / swap are on)
+ 		s_rbWaitRenderMs = 20;                        // 0034
+ 		s_rbAxDedupOn = !Setting("CEMU_SMASH4_RB_AX_DEDUP") || SettingOn("CEMU_SMASH4_RB_AX_DEDUP"); // 0035
+-		s_rbSndDropOn = SettingOn("CEMU_SMASH4_RB_SND_DROP");    // 0036 (a test)
++		s_rbSkipRerunDraws = !SettingOn("CEMU_SMASH4_RB_RERUN_DRAWS"); // 0038
++		s_rbSndDrop = RB_SNDDROP_MATCH;              // 0038: on by default, matched
++		if (const char* dv = Setting("CEMU_SMASH4_RB_SND_DROP"))
++			s_rbSndDrop = IEq(dv, "all") ? RB_SNDDROP_ALL : SettingOn("CEMU_SMASH4_RB_SND_DROP") ? RB_SNDDROP_MATCH : RB_SNDDROP_OFF;
++		s_rbSndDropOn = s_rbSndDrop != RB_SNDDROP_OFF;
+ 		s_rbAxWindowMs = 150;
+ 		if (ParseEnv("CEMU_SMASH4_RB_AX_WINDOW_MS", v) && v)
+ 			s_rbAxWindowMs = std::min<uint32>(v, 2000);
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index d552dc6..9ea2ccd 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -69,6 +69,7 @@ namespace Smash4Probe
+ 	bool OnAxVoiceStart(uint32 index, uint32 samples, uint32 currentOffset, uint32 format);
+ 	void OnAxVoiceStop(uint32 index);
+ 	bool AxVoiceMuted(uint32 index);
+-	// patch 0037: a GX2 draw (GX2DrawEx / GX2DrawIndexedEx / ...2 / ImmediateEx), counted by thread and pass during a session
+-	void OnGx2Draw();
++	// patch 0037: a GX2 draw (GX2DrawEx / GX2DrawIndexedEx / ...2 / ImmediateEx), counted by thread and pass during a session;
++	// 0038: true when the draw is skipped (a re-run pass's draw on the logic thread that isn't going into a display list)
++	bool OnGx2Draw();
+ }

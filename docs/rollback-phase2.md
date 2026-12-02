@@ -1088,3 +1088,34 @@ anything odd in P56).
 - Whether the replayed frames' sound commands are what repeats the sounds (P57), and what the render thread waits on.
 - Whether the stuck effects come from extra draws (P56's live draws against P54's).
 - If anything crashes again, where (the report and the dump).
+
+## Results: run 31 (P56, P57), 2026-12-02
+
+Both ran to the end in sync without a crash. In P57, where the replayed frames' sound commands were thrown away, the sound was
+right: nothing played twice, nothing was cut short or stuck. The drawing counts showed that the picture draws the same as without
+rollbacks; only the replayed frames' own drawing work (which goes straight to the graphics chip) comes on top.
+
+The new build (patch 0038) throws away the replayed frames' sound commands by default (keeping any that differ, for when a real
+online rollback corrects a guess), and skips the replayed frames' own drawing work, which may be what keeps the stuck effects.
+
+## Run 32: P58 and P59 (the same test at full speed, then every frame)
+
+Two sessions of about 5 minutes. Get the newest build (Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`);
+`patches-applied.txt` must list `0038-smash4-rollback-rerun-sound-draws-dropped.patch` too. The files `P58_sync_every4.bat` and
+`P59_sync.bat` come with it (or unzip `Phase2_run32_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P58_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Listen** (any sound twice, missing, cut short or stuck?) and
+   **watch** (do effects still get stuck or change colour? any effect missing or flickering?). Let it play through the results back
+   to the main menu, wait about a minute, close Cemu.
+2. Double-click `P59_sync.bat` and do the same match again (every frame): the same questions.
+3. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P58_` and `P59_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in both.
+
+**What it decides:**
+- Whether the sound stays right by default (and at every frame).
+- Whether skipping the replayed frames' own drawing work fixes the stuck and colour-changing effects.

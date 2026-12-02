@@ -45,6 +45,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0035-smash4-rollback-render-present-ax-repeats.patch` | The render wait at the present, repeated voices muted (phase 2, on top of 0001 - 0034): the wait for the live frame's render ends once the render side has presented that frame and waits for the display; an AX voice a re-run starts again after a restore isn't mixed (the repeated sounds); display lists are followed to find what keeps drawing the effects |
 | `patches/0036-smash4-rollback-measure-calls-sound-commands.patch` | Measure first (phase 2, on top of 0001 - 0035): an HLE call census (the game's calls into Cemu by name), the sound engine's command allocator counted by thread and pass (and, as a test, failed in re-run passes), the blocked render thread's call chain and who presents |
 | `patches/0037-smash4-rollback-safe-measurements-crash-reports.patch` | 0036's measurements made safe, crashes reported (phase 2, on top of 0001 - 0036): the render chain's walk inside the render thread's stack, the per-thread counts in fixed tables, the census's names built on first use; fatal exceptions reported from a helper thread, std::terminate and pure virtual calls, Windows Error Reporting's local dumps |
+| `patches/0038-smash4-rollback-rerun-sound-draws-dropped.patch` | Re-run sound commands and GPU draws dropped (phase 2, on top of 0001 - 0037): a re-run pass's sound command fails while it repeats the recorded run's (the repeated sounds; a misprediction's corrected sounds go through), and its own GPU draws outside display lists are skipped |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -105,6 +106,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0034-smash4-rollback-render-wa
 git apply path\to\Smash4ModdingTests\cemu\patches\0035-smash4-rollback-render-present-ax-repeats.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0036-smash4-rollback-measure-calls-sound-commands.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0037-smash4-rollback-safe-measurements-crash-reports.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0038-smash4-rollback-rerun-sound-draws-dropped.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -567,7 +569,8 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_ATTRIB`, `_ATTRIB_AT`, `_ATTRIB_EVERY` | write attribution: frames per sample (3; 0 off), the first (230), then every N (600) |
 | `CEMU_SMASH4_RB_ATTRIB_DEFER`, `_ATTRIB_REPEAT` | 0033: `0`: the attribution reads the write watch at every thread switch; `full`: its repeats watch MEM2, MEM1 and the foreground bucket, not only the regions |
 | `CEMU_SMASH4_RB_WAIT_RENDER`, `_WAIT_RENDER_MS` | 0032 / 0034 / 0035: `0`: a restore doesn't wait for the live frame's render first; `done`: it waits for the render's start event, not its present; the wait's limit in ms (20) |
-| `CEMU_SMASH4_RB_SND_DROP` | 0036, a test: `1`: in re-run passes the sound engine's command allocator fails, so re-run frames send the sound engine nothing |
+| `CEMU_SMASH4_RB_SND_DROP` | 0036 / 0038: (default) a re-run pass's sound command fails while it repeats the recorded run's; `0`: none fail; `all`: every re-run command fails |
+| `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
 | `CEMU_SMASH4_RB_SHARED` | `keep`: bytes the logic thread and another write stay in the snapshot |
@@ -1603,6 +1606,54 @@ Windows crash code is checked by the MSVC build); `check_gameplay_sites.py`: 256
 thread) passes, also with
 AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46897749533 (commit 71e520b; every step passed; no
 warning in the changed files). Not run yet: run 31 (`docs/rollback-phase2.md`, P56 / P57).
+
+## Re-run sound commands and GPU draws dropped (0038)
+
+Phase 2, run 31 (`docs/rollback-netplay.md`, "Phase 2 results: run 31"): P56 (every 4th frame, with 0037's counts) and P57 (the same
+with every re-run sound command failed, `CEMU_SMASH4_RB_SND_DROP=1`) both ran the whole match in sync (891 rollbacks each, no Q, no
+crash: P53's crash didn't come back). P57's sound played once each, nothing cut short or stuck.
+
+- **The re-run passes' sound commands are what repeated the sounds; failing them is the default now, matched.** Each live pass's
+  calls of the sound engine's command allocator `0x03674C00` are recorded (frame and side of the step, caller, size and second
+  argument). In a re-run pass the k-th allocation fails (the engine's "no command space" path) while it matches the k-th recorded
+  one. From the first that doesn't, the rest of that frame side's commands go through, and the re-run's list replaces the recorded
+  one, so a later rollback over the same frame compares with the corrected timeline. In sync mode every re-run matches, so all fail,
+  as in P57. With a misprediction, the corrected timeline's new sounds (a hit that only happens with the right input) are made: the
+  re-run matches the predicted run until the inputs make the game ask for something else, and from there on its commands go
+  through. What the rule can't do: a sound the predicted run started that the corrected timeline doesn't have still plays (it was
+  already heard), and a looping sound started in the re-run frames keeps its first run's voice, which the game no longer holds (its
+  re-run handle got the error), so it could keep playing; P57 had none. Counted (failed as repeats, let through as different).
+  `CEMU_SMASH4_RB_SND_DROP=0`: none fail; `=all`: every re-run command fails (P57's test).
+- **The re-run passes' own GPU draws are skipped.** Against P54 (no rollback), the HLE census's draws of P56 and P57 are higher,
+  window by window, by exactly the logic thread's draws in re-run passes (600: 2,729 more and 2,623 re-run draws; 1200: 3,936 /
+  3,930; 1800: 3,674 / 3,676; 2400: 3,959 / 3,952; 3000: 6,897 / 6,890; 3600: 4,825 / 4,851). NU's command manager (126,692 -
+  229,821 draws per 600 frames, about 95 % of all) and the live passes draw the same as without rollbacks, and after the match the
+  counts equal P54's. So the effects that stay aren't extra draws of the picture: they're in what the existing draws draw. The
+  logic thread's own draws (its draw side's, about 10 - 23 a frame, outside NU's command buffers: the effect library's GPU work,
+  such as its stream-out particle updates) go to the GPU in re-run passes too, and what they write (GPU-side particle buffers in the
+  rendering area, the stream-out offsets the GPU stores into the effect heap's blocks, which the snapshot leaves out) isn't
+  rewound: each rollback ran that GPU work twice more over the same frames. Now a re-run pass's draw on the logic thread that isn't
+  going into a display list is skipped (`GX2DrawEx`, `GX2DrawIndexedEx`, `...Ex2`, `...ImmediateEx`, and `GX2RDrawIndexed` through
+  them). The GPU-side state then stays where the first run left it, which in sync mode is the corrected timeline's; with a
+  misprediction the GPU-side particles keep the predicted run's work (a visual difference only). Counted on the draws line
+  (skipped, into display lists); `CEMU_SMASH4_RB_RERUN_DRAWS=1`: drawn as before. Whether this is what keeps the effects (and
+  flashes their colours) is what run 32 shows.
+- **Speed: a different rollback point (proposed, not built).** The ~13 ms each restore waits is the live render waiting, at the start
+  of its frame, for NU's command manager to free a command buffer (run 30). In every pass the logic thread waits for that render
+  anyway, in its draw side (`0x033026EC`, OSWaitEvent on the render's done event, at the next pass's start). A rollback started
+  right after that wait returns (`0x033026F0`, called from the main loop at `0x033FA75C`) has nothing left to wait for. Costs and
+  risks: the snapshot and the re-run start are built around the step's return; starting a rollback later in the next pass means
+  either taking the snapshots there (the re-runs then run from the draw side on; the save, the start keys of 0018 / 0022 / 0038 and
+  the re-run accounting move with it), or keeping them at the step's return and putting the logic thread back there (its registers
+  and the main loop's stack frame saved with each snapshot, a jump back into guest code): new and riskier. Either way the part of
+  the next pass before that wait (the loop's end and the draw side's start: GX2 state, the engine's per-frame calls; whether it
+  reads the pad or the clock is to be checked) runs once more per rollback. Next: a diagnostic that times the draw side's wait in live
+  passes and lists what runs between the step's return and it, before building it.
+
+Checked here: 0001 - 0038 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` and `GX2_Draw.cpp` (`-Wall -Wextra`, no warning in the changed code); `check_gameplay_sites.py`:
+256 of 256 sites; `cemu/tests/rollback_store_test.cpp` (0038: re-run commands fail while they match the recorded run's, the rest go
+through from the first difference and replace the record; `all`) passes, also with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

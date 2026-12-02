@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0037 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0038 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -1576,7 +1576,7 @@ static void TestHeapCheckAndRender()
 		}
 		CHECK(s_rbNus.callersMore == 9 && s_rbNus.other == 41);
 		s_rbDrawLive = s_rbDrawRerun = s_rbDrawRender = s_rbDrawOther = 0;
-		OnGx2Draw();                                     // 0037: no current guest thread here: counted as another thread's
+		CHECK(!OnGx2Draw());                             // 0037: no current guest thread here: counted as another thread's, drawn
 		CHECK(s_rbDrawOther == 1 && s_rbDrawLive == 0);
 		const int r0 = g_censusReads;
 		RbCensusLog("test:");
@@ -1620,6 +1620,38 @@ static void TestHeapCheckAndRender()
 		s_rbWaitRenderMs = ms0;
 		s_rbRw = RbRenderWaitStats();
 		s_rbSt = RbStats();
+	}
+	// 0038: the sound engine's commands in re-run passes fail while they match the recorded live run of that frame and side; from
+	// the first that differs (a corrected timeline) the rest go through, and the re-run's list replaces the recorded one
+	{
+		const uint64 f0 = s_frame;
+		const bool step0 = s_rbInStepNow;
+		s_rbNusFrames.clear();
+		s_rbNusKey = ~0ull;
+		s_rbSndDrop = RB_SNDDROP_MATCH;
+		PPCInterpreter_t cpu{};
+		auto cmd = [&](uint32 lr, uint32 a3, bool rerun) { cpu.spr.LR = lr; cpu.gpr[3] = a3; cpu.gpr[4] = 0; return RbNusRecord(&cpu, rerun); };
+		s_rbInStepNow = true;
+		s_frame = 500;                                   // live: two commands recorded
+		CHECK(!cmd(0x036918DC, 0x94, false) && !cmd(0x03677FEC, 0x40, false));
+		s_frame = 501;
+		CHECK(!cmd(0x036918DC, 0x94, false));
+		s_frame = 500;                                   // re-run of 500: the same two: both fail
+		CHECK(cmd(0x036918DC, 0x94, true) && cmd(0x03677FEC, 0x40, true));
+		s_frame = 501;                                   // re-run of 501, corrected: another command first: it and the rest go through
+		const uint64 let0 = s_rbNusLet;
+		CHECK(!cmd(0x03687BEC, 0x20, true) && !cmd(0x036918DC, 0x94, true) && s_rbNusLet == let0 + 2);
+		s_frame = 502;                                   // live again: 501's corrected list is now the recorded one
+		CHECK(!cmd(0x036918DC, 0x94, false));
+		CHECK(s_rbNusFrames[2 * 501].size() == 2 && s_rbNusFrames[2 * 501][0].lr == 0x03687BEC);
+		s_rbSndDrop = RB_SNDDROP_ALL;                    // =all: every re-run command fails
+		s_frame = 501;
+		CHECK(cmd(0x01234567, 0x1, true));
+		s_rbSndDrop = RB_SNDDROP_MATCH;
+		s_rbNusFrames.clear();
+		s_rbNusKey = ~0ull;
+		s_frame = f0;
+		s_rbInStepNow = step0;
 	}
 	// 0029: writes made after a save (0028's kills before a restore) put back to the save's state, left-out bytes kept
 	{
