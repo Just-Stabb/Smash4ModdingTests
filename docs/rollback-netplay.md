@@ -2352,6 +2352,32 @@ Details: `cemu/README.md`, "The render wait at the present, repeated voices mute
 - **Built** with MSVC on Actions: run 46883920421 (commit bad86a5; every step passed; no warning in the changed files).
 - **Run 29** (`docs/rollback-phase2.md`): P51 (every 4th frame) and P52 (every frame).
 
+### Phase 2 results: run 29, P51 and P52 (2026-12-02)
+
+The 0035 build (Actions run 46883920421). P51 (every 4th frame) and P52 (every frame): no G mismatch in the battle, no Q, no watchdog
+or crash, both back to the menus. P51 ran near full speed but not steadily (48 to 58 live frames a wall second over the match; a
+restore 15.6 ms, 13.2 - 13.7 of it the render wait); P52 slow for about 20 s (37.5), then 57 - 60. Sounds repeated (sometimes in P51,
+constantly in P52); effects stayed and changed colour.
+- **0035's mechanisms never fired**: "AX voices started 0" on every line, menus too (the game doesn't start voices through
+  `AXSetVoiceState`); the render wait never ended at a present ("after its present 0": the render thread doesn't present; "others"
+  do, 781 - 898 per 600 frames); while it waited the render thread was blocked at lr `0x04AE1C18`, NU's semaphore wait `0x04AE1BEC`
+  (a bounded queue's put `0x0373C204` or get `0x0373C514`).
+- **Display lists ruled out** for the effects: none built in a re-run (or 300+ frames before) was still called; the 60 lists never
+  begun in the session were built before it.
+
+### Phase 2, after run 29: measure first (patch 0036, 2026-12-02)
+
+Details: `cemu/README.md`, "Measure first: the calls, the sound commands, the render chain (0036)". Three patches in a row shipped
+hooks that never fired (0034's stack-handle path, 0035's AX hook and present condition), so 0036 measures before the next fix, and
+every new hook or count shows in the first 600-frame lines that it ran.
+- **An HLE call census** (sound libraries, GX2 draws, the busiest calls), against a baseline without rollbacks (P54).
+- **The sound engine's command allocator** counted by thread and pass; as a test (P55), failed in re-run passes.
+- **The render chain**: the blocked render thread's callers and the presents' threads.
+- **Effects**: left are NU's draw lists and the effect library's GPU-side buffers in the rendering area; the census's GX2 draws
+  (P53 against P54) decide which.
+- **Run 30** (`docs/rollback-phase2.md`): P53 (every 4th frame), P54 (no rollback), P55 (P53 with re-run frames sending no sound
+  command).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

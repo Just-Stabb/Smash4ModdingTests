@@ -1020,3 +1020,36 @@ The files `P51_sync_every4.bat` and `P52_sync.bat` come with it (or unzip `Phase
 **What it decides:**
 - Whether the game keeps full speed with rollbacks, whether the repeated sounds are gone (and no sound goes missing).
 - What keeps drawing the effects that stay (the new lines in `smash4_probe.log`).
+
+## Results: run 29 (P51, P52), 2026-12-02
+
+Both stayed exact and got back to the menu, but the two new fixes never kicked in: the game doesn't start its sounds the way the
+build watched for, and the render thread never does the step the new wait looked for. So the speed, the repeated sounds and the
+stuck effects were as before. The build also showed that the game's drawing lists aren't what keeps the stuck effects on screen.
+
+The new build (patch 0036) doesn't try another fix blind: it records how the game's sound engine talks to the system, what the
+render thread is waiting on, and how much the game draws, and one session tests turning off the replayed frames' sound commands.
+
+## Run 30: P53, P54 and P55 (rollbacks, no rollbacks, and a sound test)
+
+Three sessions of about 5 minutes. Get the newest build (Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`);
+`patches-applied.txt` must list `0036-smash4-rollback-measure-calls-sound-commands.patch` too. The files `P53_sync_every4.bat`,
+`P54_baseline_no_rollback.bat` and `P55_test_no_rerun_sound.bat` come with it (or unzip `Phase2_run30_bat_files.zip` into the folder
+with the new `Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P53_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. Let it play through the results back to the main menu, wait
+   about a minute, close Cemu. (It should look and sound like P51.)
+2. Double-click `P54_baseline_no_rollback.bat` and do the same match again (no rollbacks: it should look and sound normal).
+3. Double-click `P55_test_no_rerun_sound.bat` and do the same match again. **Listen**: are sounds still played twice? Is any sound
+   missing, cut short, or stuck (a sound that goes on and on)?
+4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump. **If it freezes for more than a
+   minute:** close Cemu (Task Manager if needed). Then go on with the next step.
+
+**Send back:** every `P53_`, `P54_` and `P55_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you heard in P55 (and anything odd in the others).
+
+**What it decides:**
+- How the game's sounds reach the system and whether the replayed frames' sound commands are what repeats them (P55).
+- What the render thread waits on while the build waits for it, and which thread shows the frames.
+- Whether the stuck effects come from extra draws or from stale picture data (P53's draw counts against P54's).

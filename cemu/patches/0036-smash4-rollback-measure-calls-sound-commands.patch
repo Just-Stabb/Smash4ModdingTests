@@ -1,0 +1,308 @@
+Smash 4 rollback phase 2, after run 29: measure before fixing - an HLE call census, the sound engine's command allocator counted
+(and, as a test, failed in re-run passes), the blocked render thread's call chain and who presents; applied after 0001-0035 at
+Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 29 (P51 every 4th frame, P52 every frame): in sync, back to the menus, but
+0035's two mechanisms never fired: no AX voice was ever started through AXSetVoiceState ("AX voices started 0", menus too), and
+the render wait never ended at a present: the render thread doesn't present (presents by "others" 781 - 898 per 600 frames) and
+while the wait polled it was blocked at lr 0x04AE1C18 (NU's semaphore wait 0x04AE1BEC, called from a bounded queue's put
+0x0373C204 or get 0x0373C514). Display lists aren't what keeps drawing the effects (none built in a re-run is still called).
+Now, with a counter for each so the run's first 600-frame lines show they ran:
+- Cemu's HLE dispatcher counts every call by function while a session runs (PPCInterpreter_getHLECall, g_ppcHleCountOn); every
+  600 frames the sound libraries' calls, GX2's draws and the busiest others are logged;
+- the sound engine's command allocator 0x03674C00 (95 callers: every start, stop and parameter change) is hooked and counted by
+  thread, on the logic thread live and in re-run passes, with its callers; CEMU_SMASH4_RB_SND_DROP=1 (a test, off by default) makes
+  it fail in re-run passes (the engine's "no command space" path), so a re-run frame sends the sound engine nothing;
+- the render wait's polls record the blocked render thread's call chain (its stack's back chain) and the presents' threads by name.
+cemu/README.md "Measure first: the calls, the sound commands, the render chain (0036)", docs/rollback-netplay.md "Phase 2",
+docs/rollback-phase2.md.
+diff --git a/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp b/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp
+index cf7ba19..12e947e 100644
+--- a/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp
++++ b/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp
+@@ -21,6 +21,11 @@ static constexpr size_t HLE_TABLE_CAPACITY = 0x4000;
+ HLECALL s_ppcHleTable[HLE_TABLE_CAPACITY]{};
+ sint32 s_ppcHleTableWriteIndex = 0;
+ std::mutex s_ppcHleTableMutex;
++// patch 0036 (Smash 4 rollback): an HLE call census while g_ppcHleCountOn is set (each dispatch counted by index, with the
++// name the call was first registered under)
++static std::string s_ppcHleNames[HLE_TABLE_CAPACITY];
++static std::atomic<uint32> s_ppcHleCalls[HLE_TABLE_CAPACITY];
++std::atomic<bool> g_ppcHleCountOn{ false };
+ 
+ HLEIDX PPCInterpreter_registerHLECall(HLECALL hleCall, std::string hleName)
+ {
+@@ -39,6 +44,7 @@ HLEIDX PPCInterpreter_registerHLECall(HLECALL hleCall, std::string hleName)
+ 	}
+ 	cemu_assert(s_ppcHleTableWriteIndex < HLE_TABLE_CAPACITY);
+ 	s_ppcHleTable[s_ppcHleTableWriteIndex] = hleCall;
++	s_ppcHleNames[s_ppcHleTableWriteIndex] = hleName;
+ 	HLEIDX funcIndex = s_ppcHleTableWriteIndex;
+ 	s_ppcHleTableWriteIndex++;
+ 	return funcIndex;
+@@ -48,9 +54,26 @@ HLECALL PPCInterpreter_getHLECall(HLEIDX funcIndex)
+ {
+ 	if (funcIndex < 0 || funcIndex >= HLE_TABLE_CAPACITY)
+ 		return nullptr;
++	if (g_ppcHleCountOn.load(std::memory_order_relaxed))
++		s_ppcHleCalls[funcIndex].fetch_add(1, std::memory_order_relaxed);
+ 	return s_ppcHleTable[funcIndex];
+ }
+ 
++void PPCInterpreter_hleCallCounts(std::vector<std::pair<std::string, uint64>>& out, bool reset)
++{
++	sint32 n;
++	{
++		std::unique_lock _l(s_ppcHleTableMutex);
++		n = s_ppcHleTableWriteIndex;
++	}
++	for (sint32 i = 0; i < n; i++)
++	{
++		const uint32 c = reset ? s_ppcHleCalls[i].exchange(0, std::memory_order_relaxed) : s_ppcHleCalls[i].load(std::memory_order_relaxed);
++		if (c)
++			out.emplace_back(s_ppcHleNames[i], c);
++	}
++}
++
+ std::mutex s_hleLogMutex;
+ 
+ void PPCInterpreter_virtualHLE(PPCInterpreter_t* hCPU, unsigned int opcode)
+diff --git a/src/Cafe/HW/Espresso/PPCState.h b/src/Cafe/HW/Espresso/PPCState.h
+index fd943d3..0d8dea0 100644
+--- a/src/Cafe/HW/Espresso/PPCState.h
++++ b/src/Cafe/HW/Espresso/PPCState.h
+@@ -235,6 +235,8 @@ using HLEIDX = sint32;
+ 
+ HLEIDX PPCInterpreter_registerHLECall(HLECALL hleCall, std::string hleName);
+ HLECALL PPCInterpreter_getHLECall(HLEIDX funcIndex);
++extern std::atomic<bool> g_ppcHleCountOn;           // patch 0036: count HLE dispatches (Smash 4 rollback census)
++void PPCInterpreter_hleCallCounts(std::vector<std::pair<std::string, uint64>>& out, bool reset);
+ 
+ // HLE scheduler
+ 
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index df4d043..556ed9b 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -7349,6 +7349,92 @@ namespace Smash4Probe
+ 		RbWorkFile(cur ? memory_getVirtualOffsetFromPointer(cur) : 0);
+ 	}
+ 
++	// ---- 0036: what the game calls, by name, and the sound engine's command allocations ----
++	// Run 29: 0035's AX hook (AXSetVoiceState(1)) never ran ("AX voices started 0" on every line, menus too), nor did 0034's
++	// stack-handle path: the hooked start paths see one start a frame, not the fighters' sounds. So this patch measures first:
++	// - an HLE call census (every Cemu HLE function the game calls, counted while a session runs): every 600 frames the sound
++	//   libraries' calls (snd_core., sndcore2., snd_user.), GX2's draws and the busiest calls, so the next run shows how the game's
++	//   sound engine reaches AX and whether the draws grow with the effects that stay;
++	// - the sound engine's command allocator 0x03674C00 (95 callers in the engine: every start, stop and parameter change of a
++	//   sound allocates a command there): calls by thread, on the logic thread live and in re-run passes, and the callers;
++	// - CEMU_SMASH4_RB_SND_DROP=1 (a test, off by default): in re-run passes that allocator fails (returns 0, as when the engine
++	//   has no command space), so a re-run frame makes no sound command at all; whether that keeps the gameplay checksum (the
++	//   sound handles the game keeps) is what the test shows.
++	constexpr uint32 RB_NUS_CMD_ALLOC = 0x03674C00, RB_NUS_CMD_ALLOC_WORD = 0x7C0802A6; // mflr r0
++	static bool s_rbNusHooked = false, s_rbSndDropOn = false;
++	struct RbNusStats
++	{
++		uint64 logicLive = 0, logicRerun = 0, dropped = 0, other = 0;
++		std::map<std::string, uint64> byThread;
++		std::map<uint32, uint64> callers;
++	};
++	static RbNusStats s_rbNus;
++	static std::mutex s_rbNusMutex;
++	static void HLE_RbNusCmdAlloc(PPCInterpreter_t* h)
++	{
++		if (s_rbSession)
++		{
++			const uint32 t = CurThreadDet();
++			const bool logic = t && t == s_logicThread;
++			std::unique_lock _l(s_rbNusMutex);
++			if (logic)
++				(s_rbRerun ? s_rbNus.logicRerun : s_rbNus.logicLive)++;
++			else
++			{
++				s_rbNus.other++;
++				const std::string n = RbThreadNameOf(t);
++				if (s_rbNus.byThread.size() < 16 || s_rbNus.byThread.count(n))
++					s_rbNus.byThread[n]++;
++			}
++			if (s_rbNus.callers.size() < 64 || s_rbNus.callers.count(h->spr.LR))
++				s_rbNus.callers[h->spr.LR]++;
++			if (logic && s_rbRerun && s_rbSndDropOn && RbActive())
++			{
++				s_rbNus.dropped++;
++				osLib_returnFromFunction(h, 0);       // no command space: the caller's error path
++				return;
++			}
++		}
++		RunDisplaced(h, RB_NUS_CMD_ALLOC, RB_NUS_CMD_ALLOC_WORD);
++	}
++
++	static void RbCensusLog(const char* when)
++	{
++		std::vector<std::pair<std::string, uint64>> v;
++		PPCInterpreter_hleCallCounts(v, true);
++		std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
++		std::string snd, draw, top;
++		uint64 total = 0;
++		size_t ntop = 0;
++		for (auto& [n, c] : v)
++		{
++			total += c;
++			if (n.rfind("snd_core.", 0) == 0 || n.rfind("sndcore2.", 0) == 0 || n.rfind("snd_user.", 0) == 0 || n.rfind("snduser2.", 0) == 0)
++				snd += fmt::format(" {} x{}", n, c);
++			else if (n.rfind("gx2.GX2Draw", 0) == 0)
++				draw += fmt::format(" {} x{}", n, c);
++			else if (ntop++ < 12)
++				top += fmt::format(" {} x{}", n, c);
++		}
++		Log("[rb] {} session {} frame {}: HLE calls (0036): {} in all; sound:{}; GX2 draws:{}; busiest others:{}", when, s_sessionIndex, s_frame, total,
++			snd.empty() ? " none" : snd, draw.empty() ? " none" : draw, top.empty() ? " none" : top);
++		std::unique_lock _l(s_rbNusMutex);
++		std::vector<std::pair<uint64, uint32>> cv;
++		for (auto& [lr, c] : s_rbNus.callers)
++			cv.push_back({ c, lr });
++		std::sort(cv.rbegin(), cv.rend());
++		std::string cs, ts;
++		for (size_t i = 0; i < cv.size() && i < 10; i++)
++			cs += fmt::format(" 0x{:08x} x{}", cv[i].second, cv[i].first);
++		for (auto& [n, c] : s_rbNus.byThread)
++			ts += fmt::format(" '{}' x{}", n, c);
++		Log("[rb] {} session {} frame {}: the sound engine's command allocator 0x{:08x} (0036, {}): the logic thread live {}, in re-run passes {}{}; "
++			"other threads {}{}; callers{}", when, s_sessionIndex, s_frame, RB_NUS_CMD_ALLOC, s_rbNusHooked ? "hooked" : "NOT hooked", s_rbNus.logicLive,
++			s_rbNus.logicRerun, s_rbSndDropOn ? fmt::format(" (failed on purpose, CEMU_SMASH4_RB_SND_DROP=1: {})", s_rbNus.dropped) : std::string(""),
++			s_rbNus.other, ts, cs.empty() ? std::string(" -") : cs);
++		s_rbNus = RbNusStats();
++	}
++
+ 	// ---- 0035: AX voice starts. Run 28: every re-run still made its sounds again (P48: 298 per 600 frames, given the first run's
+ 	// voice 0) and 0034's path for starts on the logic thread's stack never ran: the hooked start paths see one start a frame (600
+ 	// per 600 frames, menus too), the same one each frame; the fighters' sounds don't reach them. Whatever path a sound takes, it is
+@@ -7500,6 +7586,9 @@ namespace Smash4Probe
+ 		uint64 byStart = 0, bySwap = 0, ranOut = 0, swapsRender = 0, swapsLogic = 0, swapsOther = 0;
+ 		uint64 sRunning = 0, sVsync = 0, sFlip = 0, sStart = 0, sOther = 0;
+ 		std::map<uint32, uint64> otherLr;
++		uint64 chains = 0;                            // 0036: the blocked render thread's call chains (once a wait)
++		std::map<std::string, uint64> chainCount;
++		std::map<std::string, uint64> presenters;     // 0036: who presents, by name
+ 	};
+ 	static RbRenderWaitStats s_rbRw;
+ 	template<int W>
+@@ -7523,6 +7612,9 @@ namespace Smash4Probe
+ 		}
+ 		s_rbRenderSwaps++;                            // the render side's present (the render thread's, or NU's command manager's)
+ 		(t && t == s_rbRenderThread ? s_rbRw.swapsRender : s_rbRw.swapsOther)++;
++		const std::string pn = RbThreadNameOf(t);    // 0036
++		if (s_rbRw.presenters.size() < 8 || s_rbRw.presenters.count(pn))
++			s_rbRw.presenters[pn]++;
+ 	}
+ 	static void RbRenderWaitLog(const char* when)
+ 	{
+@@ -7540,6 +7632,17 @@ namespace Smash4Probe
+ 			"presents by the render thread {}, the logic thread {}, others {}", when, s_sessionIndex, s_frame, s_rbRw.byStart, s_rbRw.bySwap,
+ 			s_rbRw.ranOut, s_rbRw.sRunning, s_rbRw.sVsync, s_rbRw.sFlip, s_rbRw.sStart, s_rbRw.sOther, lrs.empty() ? "" : " (waiting from" + lrs + ")",
+ 			s_rbRw.swapsRender, s_rbRw.swapsLogic, s_rbRw.swapsOther);
++		std::string pr, ch;
++		for (auto& [n, c] : s_rbRw.presenters)
++			pr += fmt::format(" '{}' x{}", n, c);
++		std::vector<std::pair<uint64, std::string>> cv;
++		for (auto& [c, n] : s_rbRw.chainCount)
++			cv.push_back({ n, c });
++		std::sort(cv.rbegin(), cv.rend());
++		for (size_t i = 0; i < cv.size() && i < 3; i++)
++			ch += fmt::format("; x{}: {}", cv[i].first, cv[i].second);
++		Log("[rb] {} session {} frame {}: the render chain (0036): presents by{}; the render thread blocked elsewhere, its call chains taken {}{}", when,
++			s_sessionIndex, s_frame, pr.empty() ? std::string(" -") : pr, s_rbRw.chains, ch);
+ 		s_rbRw = RbRenderWaitStats();
+ 	}
+ 	static void RbWaitLiveRender()
+@@ -7561,7 +7664,7 @@ namespace Smash4Probe
+ 		GX2::GX2RollbackDisplayQueues(vsyncQ, flipQ);
+ 		const uint64 need = s_rbKickBegun + 1;        // 0035: the iteration the kick started
+ 		const sint64 t0 = NowNs();
+-		bool waited = false, done = false;
++		bool waited = false, done = false, chainTaken = false;
+ 		auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(s_rbRenderThread);
+ 		while (NowNs() - t0 < (sint64)s_rbWaitRenderMs * 1'000'000)
+ 		{
+@@ -7589,8 +7692,27 @@ namespace Smash4Probe
+ 			else
+ 			{
+ 				s_rbRw.sOther++;
++				const uint32 lr = _swapEndianU32(o->context.lr);
+ 				if (s_rbRw.otherLr.size() < 32)
+-					s_rbRw.otherLr[_swapEndianU32(o->context.lr)]++;
++					s_rbRw.otherLr[lr]++;
++				// 0036: where the render thread is blocked: its callers (the stack's back chain from its saved r1), once a wait
++				if (!chainTaken)
++				{
++					chainTaken = true;
++					std::string chain = fmt::format("0x{:08x} on 0x{:08x}", lr, q);
++					uint32 sp = _swapEndianU32(o->context.gpr[1]);
++					for (int d = 0; d < 6 && sp >= 0x10000000 && sp < 0x50000000 && !(sp & 3); d++)
++					{
++						const uint32 next = memory_readU32(sp);
++						if (next <= sp || next >= 0x50000000)
++							break;
++						chain += fmt::format(" < 0x{:08x}", memory_readU32(next + 4));
++						sp = next;
++					}
++					s_rbRw.chains++;
++					if (s_rbRw.chainCount.size() < 16 || s_rbRw.chainCount.count(chain))
++						s_rbRw.chainCount[chain]++;
++				}
+ 			}
+ 			waited = true;
+ 			coreinit::OSSleepTicks(TIMER_HZ / 4000); // 0.25 ms: the render thread runs
+@@ -8592,6 +8714,8 @@ namespace Smash4Probe
+ 		RbRenderWaitLog("end of");                    // 0035
+ 		RbAxLog("end of");
+ 		RbDlLog("end of");
++		RbCensusLog("end of");                        // 0036
++		g_ppcHleCountOn = false;
+ 		{
+ 			std::unique_lock _d(s_rbDlMutex);
+ 			s_rbDlInfo.clear();
+@@ -8725,6 +8849,11 @@ namespace Smash4Probe
+ 			RbWwResetRegions();
+ 		s_rbFirstFrame = F;
+ 		s_rbSession = true;
++		{
++			std::vector<std::pair<std::string, uint64>> drop;
++			PPCInterpreter_hleCallCounts(drop, true);    // 0036: the census starts with the session
++			g_ppcHleCountOn = true;
++		}
+ 		RbLogRegionSet();
+ 		Log("[rb] session {} at frame {}: mode {} ({}), store {} ({} frames kept), dirty pages from {}{}; set up in {:.0f} ms", s_sessionIndex, F, RB_MODE_NAMES[s_rbMode],
+ 			s_rbMode == RB_SYNC ? fmt::format("every {} frames back {} frames, from frame {}, whole passes re-run{}", s_rbEvery, s_rbDepth, s_rbFrom,
+@@ -8805,6 +8934,7 @@ namespace Smash4Probe
+ 			RbRenderWaitLog("every 600 frames:");    // 0035
+ 			RbAxLog("every 600 frames:");
+ 			RbDlLog("every 600 frames:");
++			RbCensusLog("every 600 frames:");        // 0036
+ 		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_MISPREDICT)
+ 		{
+@@ -8927,6 +9057,7 @@ namespace Smash4Probe
+ 		s_rbWaitRenderOn = !Setting("CEMU_SMASH4_RB_WAIT_RENDER") || SettingOn("CEMU_SMASH4_RB_WAIT_RENDER"); // 0032 (0035: done / swap are on)
+ 		s_rbWaitRenderMs = 20;                        // 0034
+ 		s_rbAxDedupOn = !Setting("CEMU_SMASH4_RB_AX_DEDUP") || SettingOn("CEMU_SMASH4_RB_AX_DEDUP"); // 0035
++		s_rbSndDropOn = SettingOn("CEMU_SMASH4_RB_SND_DROP");    // 0036 (a test)
+ 		s_rbAxWindowMs = 150;
+ 		if (ParseEnv("CEMU_SMASH4_RB_AX_WINDOW_MS", v) && v)
+ 			s_rbAxWindowMs = std::min<uint32>(v, 2000);
+@@ -9020,6 +9151,9 @@ namespace Smash4Probe
+ 		// 0023: the scene render thread's draw, skipped in re-run passes
+ 		s_rbSkipRenderHooked = s_rbSkipRenderOn && HookExact(RB_RENDER_CALL_SITE, RB_RENDER_CALL_WORD, "rbSceneRender", "rollback: the scene render thread's draw");
+ 		const bool kickHooked = HookExact(RB_KICK_SITE, RB_KICK_WORD, "rbRenderKick", "rollback: the main loop kicks the scene render"); // 0030
++		s_rbNusHooked = HookExact(RB_NUS_CMD_ALLOC, RB_NUS_CMD_ALLOC_WORD, "rbNusCmdAlloc", "rollback: the sound engine's command allocator"); // 0036
++		Log("[rb] 0036: the sound engine's command allocator {}{}; HLE calls counted during sessions", s_rbNusHooked ? "hooked" : "NOT hooked (the code isn't the expected code)",
++			s_rbSndDropOn ? " (CEMU_SMASH4_RB_SND_DROP=1: it fails in re-run passes)" : "");
+ 		s_rbRenderBeginHooked = HookExact(RB_RENDER_BEGIN_SITE[0], RB_RENDER_BEGIN_WORD, "rbRenderBegin0", "rollback: the render loop got its kick")
+ 			&& HookExact(RB_RENDER_BEGIN_SITE[1], RB_RENDER_BEGIN_WORD, "rbRenderBegin1", "rollback: the render loop got its kick"); // 0035
+ 		Log("[rb] 0035: the wait for the live frame's render ends {}", !s_rbWaitRenderOn ? "(no wait: CEMU_SMASH4_RB_WAIT_RENDER=0)"
+@@ -9354,6 +9488,7 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbRenderKick", HLE_RbRenderKick);   // 0030
+ 		osLib_addFunction("smash4probe", "rbRenderBegin0", HLE_RbRenderBegin<0>); // 0035
+ 		osLib_addFunction("smash4probe", "rbRenderBegin1", HLE_RbRenderBegin<1>);
++		osLib_addFunction("smash4probe", "rbNusCmdAlloc", HLE_RbNusCmdAlloc); // 0036
+ 		osLib_addFunction("smash4probe", "rbTeardown", HLE_RbTeardown); // 0020
+ 		RbTdRegister(std::make_index_sequence<RB_TDV_N>{});       // 0021
+ 		osLib_addFunction("smash4probe", "rbTdGuard0", HLE_RbTeardownGuard<0>);

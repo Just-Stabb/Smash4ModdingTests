@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0035 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0036 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -82,6 +82,15 @@ namespace GX2
 	bool GX2RollbackWakeDisplayWaiters() { g_displayWoken++; return true; }
 	uint64 GX2RollbackVsyncCount() { return g_vsyncs++; }    // each read: one more vsync has come
 	void GX2RollbackDisplayQueues(uint32& v, uint32& f) { v = 0x20310000; f = 0x20310010; } // 0035
+}
+std::atomic<bool> g_ppcHleCountOn{ false };            // 0036: the HLE census (Cemu's dispatcher counts; here a fixed set)
+static int g_censusReads = 0;
+void PPCInterpreter_hleCallCounts(std::vector<std::pair<std::string, uint64>>& out, bool)
+{
+	g_censusReads++;
+	out.push_back({ "gx2.GX2DrawIndexedEx", 300 });
+	out.push_back({ "sndcore2.AXSetVoiceOffsets", 5 });
+	out.push_back({ "coreinit.OSGetTime", 900 });
 }
 void __OSLockScheduler(void*) {}
 void __OSUnlockScheduler(void*) {}
@@ -1547,6 +1556,21 @@ static void TestHeapCheckAndRender()
 		s_frame = 3000;
 		RbDlLog("test:");                                // not called for 1600 frames: forgotten
 		CHECK(s_rbDlInfo.empty());
+		s_rbSession = sess0;
+	}
+	// 0036: the sound engine's command allocator counted (another thread's call runs the displaced mflr and goes on); the census
+	// line reads the counts
+	{
+		const bool sess0 = s_rbSession;
+		s_rbSession = true;
+		s_rbNus = RbNusStats();
+		PPCInterpreter_t cpu{};
+		cpu.spr.LR = 0x03677B38;
+		HLE_RbNusCmdAlloc(&cpu);
+		CHECK(s_rbNus.other == 1 && s_rbNus.callers[0x03677B38] == 1 && cpu.gpr[0] == 0x03677B38 && cpu.instructionPointer == RB_NUS_CMD_ALLOC + 4);
+		const int r0 = g_censusReads;
+		RbCensusLog("test:");
+		CHECK(g_censusReads == r0 + 1 && s_rbNus.other == 0);
 		s_rbSession = sess0;
 	}
 	// 0029: writes made after a save (0028's kills before a restore) put back to the save's state, left-out bytes kept

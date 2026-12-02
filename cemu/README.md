@@ -43,6 +43,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0033-smash4-rollback-file-commands-cheap-attribution.patch` | File commands stop a rollback, a cheaper attribution (phase 2, on top of 0001 - 0032): a rollback is skipped across a file command (not across any slice of the loading threads: run 26 skipped every rollback), the loading threads logged; the write attribution reads the write watch only where the writer's class changes and its repeats watch the regions only (run 26's frame drop every 10 s) |
 | `patches/0034-smash4-rollback-render-wait-queue-stack-sound.patch` | The render wait fixed, sound on stack handles (phase 2, on top of 0001 - 0033): 0032's wait for the live frame's render looks at the start event's thread queue (+ 0x10, not + 0xC: it ran its full 50 ms at every restore), capped at 20 ms with its time-outs counted; re-run sound starts on handles on the logic thread's stack get their first run's voice back (the repeated sounds) |
 | `patches/0035-smash4-rollback-render-present-ax-repeats.patch` | The render wait at the present, repeated voices muted (phase 2, on top of 0001 - 0034): the wait for the live frame's render ends once the render side has presented that frame and waits for the display; an AX voice a re-run starts again after a restore isn't mixed (the repeated sounds); display lists are followed to find what keeps drawing the effects |
+| `patches/0036-smash4-rollback-measure-calls-sound-commands.patch` | Measure first (phase 2, on top of 0001 - 0035): an HLE call census (the game's calls into Cemu by name), the sound engine's command allocator counted by thread and pass (and, as a test, failed in re-run passes), the blocked render thread's call chain and who presents |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -101,6 +102,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0032-smash4-rollback-live-rend
 git apply path\to\Smash4ModdingTests\cemu\patches\0033-smash4-rollback-file-commands-cheap-attribution.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0034-smash4-rollback-render-wait-queue-stack-sound.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0035-smash4-rollback-render-present-ax-repeats.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0036-smash4-rollback-measure-calls-sound-commands.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -563,6 +565,7 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_ATTRIB`, `_ATTRIB_AT`, `_ATTRIB_EVERY` | write attribution: frames per sample (3; 0 off), the first (230), then every N (600) |
 | `CEMU_SMASH4_RB_ATTRIB_DEFER`, `_ATTRIB_REPEAT` | 0033: `0`: the attribution reads the write watch at every thread switch; `full`: its repeats watch MEM2, MEM1 and the foreground bucket, not only the regions |
 | `CEMU_SMASH4_RB_WAIT_RENDER`, `_WAIT_RENDER_MS` | 0032 / 0034 / 0035: `0`: a restore doesn't wait for the live frame's render first; `done`: it waits for the render's start event, not its present; the wait's limit in ms (20) |
+| `CEMU_SMASH4_RB_SND_DROP` | 0036, a test: `1`: in re-run passes the sound engine's command allocator fails, so re-run frames send the sound engine nothing |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
 | `CEMU_SMASH4_RB_SHARED` | `keep`: bytes the logic thread and another write stay in the snapshot |
@@ -1498,6 +1501,47 @@ code); `check_gameplay_sites.py`: 253 of 253 sites (the render loop's start-even
 (0035: the wait ends at the present only in the kicked iteration and in a display wait; repeated voices muted once per restore,
 within the window; display lists followed and forgotten) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46883920421 (commit bad86a5; every step passed; no
 warning in the changed files). Not run yet: run 29 (`docs/rollback-phase2.md`, P51 / P52).
+
+## Measure first: the calls, the sound commands, the render chain (0036)
+
+Phase 2, run 29 (`docs/rollback-netplay.md`, "Phase 2 results: run 29"): P51 (every 4th frame) and P52 (every frame) stayed in sync
+and got back to the menus, but 0035's two mechanisms never fired, and 0034's stack-handle path hadn't either. So 0036 changes no
+behaviour by default: it measures what the next fix has to be built on, and every new hook or count has a line in the first 600
+frames that shows it ran (or says it didn't).
+
+- **What run 29 showed.** "AX voices (0035): started 0" on every line, menus included: the game never starts a voice through
+  `AXSetVoiceState`, so its sound engine reaches AX some other way. The render wait never ended at a present ("after its present 0"):
+  the render thread doesn't present (presents "by others" 781 - 898 per 600 frames), and while the wait polled, the render thread
+  was blocked at lr `0x04AE1C18` (4,650 - 7,839 polls per 600 frames), in NU's semaphore wait `0x04AE1BEC`, which only a bounded
+  queue calls (its put `0x0373C204` when full, its get `0x0373C514` when empty). Display lists don't keep the effects: of the 66 - 84
+  lists called per 600 frames none was built 300 frames or more before (none in a re-run); the 60 lists never begun in the session
+  were built before it (while the battle loaded, presumably) and are called about 10 times a frame throughout.
+- **An HLE call census.** Cemu's HLE dispatcher (`PPCInterpreter_getHLECall`, interpreter and recompiler alike) counts every call by
+  function while a session runs. Every 600 frames a line gives the sound libraries' calls (`snd_core.`, `sndcore2.`, `snd_user.`),
+  GX2's draws and the 12 busiest other calls: how the sound engine feeds AX, and whether the draws grow with the effects that stay
+  (against P54, the same match without rollbacks).
+- **The sound engine's commands.** The engine's command allocator `0x03674C00` (95 callers in the engine; every start, stop and
+  parameter change of a sound allocates a command there) is hooked and counted: on the logic thread live and in re-run passes, on
+  other threads by name, with its busiest callers. `CEMU_SMASH4_RB_SND_DROP=1` (a test, P55) makes it fail in re-run passes (its
+  callers' "no command space" path, `0x03677B34`: 0 back is the error), so a re-run frame sends the sound engine nothing: no
+  repeated sound if the re-run's commands are what repeats them; the gameplay checksum says whether the game's kept sound handles
+  then differ.
+- **The render chain.** The render wait's polls take the blocked render thread's call chain (its stack's back chain from the saved
+  `r1`) once a wait, and the presents are counted by thread name: which queue the render thread waits on, from where in its frame,
+  and which thread presents (NU's command manager?), so the wait can end where the render stops reading the game.
+- **Effects, what's left.** The effect library's state, display lists and 0028's kills are ruled out. Left: (1) NU's draw lists in
+  the rendering area (left out of the snapshot), which the logic thread writes in its step every frame (`0x36602000`-`0x3660C000`)
+  and which could hold an effect's draw entry past its rollback; (2) the effect library's GPU-side buffers in the rendering area
+  (the step writes an alternating `0x7C000`-byte buffer at `0x36E4B000` / `0x37E4B000`), drawn with what another effect wrote
+  (the colours); (3) ranges left out inside the snapshot (none of the attribution's in the effect heap besides the GPU's writes).
+  The census decides between (1) and (2): if the GX2 draws grow with the rollbacks and stay after the match, something issues extra
+  draws (1); if they match P54's, the stuck images are stale GPU-side data (2).
+
+Checked here: 0001 - 0036 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp`, `PPCInterpreterHLE.cpp`, `BackendX64.cpp` and `PPCInterpreterImpl.cpp` (`-Wall -Wextra`, no
+warning in the changed code); `check_gameplay_sites.py`: 256 of 256 sites (the allocator, its error path, the render thread's
+wait); `cemu/tests/rollback_store_test.cpp` (0036: the allocator's hook counted and its displaced `mflr` run; the census line)
+passes, also with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 
