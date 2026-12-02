@@ -39,6 +39,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0029-smash4-rollback-undo-kill-writes.patch` | Kills undone in the snapshot (phase 2, on top of 0001 - 0028): the pages 0028's effect kills write are put back to the last save before the restore (run 22's crash right after a restore) |
 | `patches/0030-smash4-rollback-presents-follow-kick.patch` | Presents follow the kicking pass (phase 2, on top of 0001 - 0029): the scene render's draw / present skips follow the pass that kicked the render, not the current state (run 23's every-frame test showed almost nothing); the effect library's system logged (ES lines) |
 | `patches/0031-smash4-rollback-handle-words-wait-state.patch` | Handles by their words, waits by the state (phase 2, on top of 0001 - 0030): sound handles tracked when their object / generation words are restored (0027 had untracked most, and re-run sound starts were all made again); vsync / flip waits follow the current state again, only the present follows the kicking pass |
+| `patches/0032-smash4-rollback-live-render-first-no-loading.patch` | The live render first, no rollback past loading (phase 2, on top of 0001 - 0031): a restore waits for the live frame's scene render to finish (0030 let it run on the rewound state: the sound died); no rollback back past the game's loading threads' work (run 25's freeze after the match end); untracked sound handles logged |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -93,6 +94,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0028-smash4-rollback-live-paci
 git apply path\to\Smash4ModdingTests\cemu\patches\0029-smash4-rollback-undo-kill-writes.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0030-smash4-rollback-presents-follow-kick.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0031-smash4-rollback-handle-words-wait-state.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0032-smash4-rollback-live-render-first-no-loading.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -1342,6 +1344,37 @@ syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_ga
 re-run start given its first run's voice and none made again; a live kick's render presented but its vsync wait skipped during a
 batch; a re-run kick's render skipped) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46759929608
 (commit 6856939; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 25 (`docs/rollback-phase2.md`, P42 / P43).
+
+## The live render first, no rollback past loading (0032)
+
+Phase 2, run 25 (`docs/rollback-netplay.md`, "Phase 2 results: run 25"): P42 (every 4th frame) stayed in sync (no Q), but the sound
+effects died within seconds and all audio by 37 s, the play was choppy (45.65 live frames a wall second, presents 56.99), and the
+game froze right after the match's end.
+
+- **The live frame's render runs before the restore, on the live state.** 0030 stopped skipping the live frame's scene render when
+  a batch begins (the kick's pass decides), so it ran during the batch: on the state the restore had just rewound and the re-runs
+  were changing. Runs 24 and 25 (0030, 0031) lost their sound within seconds; run 23 (0029, which dropped that render) didn't
+  (the session counters of sound handles and starts are the same in all three). Now, after 0028's kills (and 0029's undo of their
+  snapshot writes), the logic thread lets the render thread run (`OSSleepTicks`, 0.25 ms at a time, at most 50 ms) until it waits on
+  its start event again (the kick's object `+ 0x263C`, its queue `+ 0xC`): the live frame is drawn and presented, its display wait
+  included, before anything is rewound; 0026's release of display waiters and 0028's wait at the batch's end then have nothing to do.
+  Counted, with the average wait. `CEMU_SMASH4_RB_WAIT_RENDER=0`: not.
+- **No rollback back past the game's loading.** The match ended at 3820, and the last rollback (back to 3818 at 3820) re-ran the
+  frames that started the results screen's loads while the game's loading threads (ResourceSystem:Reading / Dividing / CheckModified
+  / Compaction, GsbResourceManager) worked on them. Afterwards they waited on objects whose pages that restore had put back, and the
+  logic thread polled for the loads for good (`OSSleepTicks`, lr `0x033FCC04`). Now each slice those threads run is counted
+  (`OnThreadLoad`) and a save point notes the count; a rollback back to a save point before one of their slices is skipped (counted on
+  the session line). `CEMU_SMASH4_RB_SKIP_LOADING=0`: not.
+- **Untracked sound handles logged.** 0031 tracks a handle by its object and generation words, yet run 25 still had 4,457 untracked
+  releases per 600 frames and no re-run start given its first run's voice: the first 12 untracked handles are now logged with their
+  address, where they lie and the left-out range that covers them, to fix that next.
+- The byte check's differences in run 25 (750 - 890 bytes from `0x1044694C` / `0x1057B6EA`) are the sound system's globals: the
+  re-runs make their sounds again (none reused), so its voice bookkeeping differs; the gameplay checksum (G) matched throughout.
+
+Checked here: 0001 - 0032 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 249 of 249 sites;
+`cemu/tests/rollback_store_test.cpp` (0032: a loading thread's slices counted, another thread's not) passes, also with
+AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

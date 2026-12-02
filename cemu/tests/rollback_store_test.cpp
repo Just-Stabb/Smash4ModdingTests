@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0031 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0032 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -1293,6 +1293,24 @@ static void TestHeapCheckAndRender()
 		s_heapsAll.clear();
 		s_rbHeapCheckList.clear();
 		s_rbHeapCheckBuilt = false;
+	}
+	// 0032: a slice of the game's loading threads is counted (a rollback back past one is skipped); other threads aren't
+	{
+		const uint32 lt = 0x20120000, nm = 0x20200200, ot = 0x20130000, nm2 = 0x20200300;
+		memset(memory_base + lt, 0, sizeof(OSThread_t));
+		memset(memory_base + ot, 0, sizeof(OSThread_t));
+		strcpy((char*)memory_base + nm, "ResourceSystem:Reading");
+		strcpy((char*)memory_base + nm2, "core0_scene_render");
+		((OSThread_t*)(memory_base + lt))->threadName = (const char*)(memory_base + nm);
+		((OSThread_t*)(memory_base + ot))->threadName = (const char*)(memory_base + nm2);
+		s_rbSession = true;
+		s_rbWorkThread.clear();
+		const uint64 w0 = s_rbWork.load();
+		RbWorkLoad(lt);
+		RbWorkLoad(ot);
+		RbWorkLoad(lt);
+		CHECK(s_rbWork.load() == w0 + 2);
+		s_rbWorkThread.clear();
 	}
 	// 0029: writes made after a save (0028's kills before a restore) put back to the save's state, left-out bytes kept
 	{

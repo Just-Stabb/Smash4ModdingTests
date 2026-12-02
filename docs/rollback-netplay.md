@@ -2245,6 +2245,25 @@ Details: `cemu/README.md`, "Handles by their words, waits by the state (0031)".
 - **Built** with MSVC on Actions: run 46759929608 (commit 6856939; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 25** (`docs/rollback-phase2.md`): P42 (every 4th frame) and P43 (every frame).
 
+### Phase 2 results: run 25, P42 (2026-12-02)
+
+The 0031 build (Actions run 46759929608). P42 (every 4th frame): 891 rollbacks, no Q; every rollback's byte check differed (750 -
+890 bytes from the sound system's globals `0x1044694C` / `0x1057B6EA`). The sound effects died within seconds and all audio at
+about 37 s; the play was choppy and slow (45.65 live frames, 56.99 presents a wall second); the game froze right after the match's
+end (E at 3820; the last restore at 3820, back to 3818; watchdog at 3948 with the logic thread in `OSSleepTicks`, lr `0x033FCC04`,
+and the loading threads waiting on objects whose pages that restore had put back). Sound lines: 4,457 untracked releases per 600
+frames, no re-run start given its first run's voice (0031 didn't change that). A rollback 14.7 ms wall, the logic thread 11.15 of it
+(7.3 of that the display wait at the batch's end). P43 wasn't run.
+
+### Phase 2, after run 25: the live render first, no rollback past loading (patch 0032, 2026-12-02)
+
+Details: `cemu/README.md`, "The live render first, no rollback past loading (0032)".
+- **A restore first waits for the live frame's render** (0030 let it run during the batch on the rewound state; the sound died in
+  every run since).
+- **No rollback back past the game's loading threads' work** (the freeze after the match's end).
+- **Untracked sound handles are logged**, to find why no re-run sound start finds its first run's voice.
+- **Run 26** (`docs/rollback-phase2.md`): P44 (every 4th frame) and P45 (every frame); P43 is replaced by P45.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

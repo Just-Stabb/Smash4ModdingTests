@@ -1,0 +1,239 @@
+Smash 4 rollback phase 2, after run 25: the live frame's render finished before a restore, no rollback back past the loading
+threads' work, untracked sound handles logged; applied after 0001-0031 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 25's
+P42 (every 4th frame) stayed in sync, but the sound effects died within seconds and all audio by 37 s (as in run 24, not in run 23
+under 0029), the play was choppy (45.65 live frames a wall second), and the game froze right after the match's end. 0030 stopped
+skipping the live frame's scene render when a batch begins, so it ran during the batch, on the state the restore had just rewound
+and the re-runs were changing. And the last rollback (back to 3818 at 3820, the match ending at 3820) re-ran the frames that
+started the results screen's loads while the game's loading threads (ResourceSystem:*, GsbResourceManager) worked on them: they
+then waited on objects the restore had put back, and the logic thread polled for the loads for good (OSSleepTicks, lr 0x033FCC04).
+Now:
+- before a restore (after 0028's kills and 0029's undo) the logic thread lets the render thread run (OSSleepTicks, at most 50 ms)
+  until it waits on its start event again (the kick's object + 0x263C): the live frame is drawn and presented on the live state,
+  its display wait included (CEMU_SMASH4_RB_WAIT_RENDER=0: not);
+- the loading threads' slices are counted (OnThreadLoad) and a rollback back past one is skipped (CEMU_SMASH4_RB_SKIP_LOADING=0:
+  not);
+- the first 12 untracked sound handles are logged with where they are and why (run 25: 4,457 untracked releases per 600 frames,
+  no re-run start given its first run's voice).
+cemu/README.md "The live render first, no rollback past loading (0032)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index e5631fe..dc49b93 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -421,10 +421,12 @@ namespace Smash4Probe
+ 	}
+ 
+ 	static void RbKtLoad(uint32 thread);              // 0021: a rollback's host time by thread
++	static void RbWorkLoad(uint32 thread);            // 0032
+ 	static void RbKtStore(uint32 thread);
+ 	void OnThreadLoad(uint32 thread)
+ 	{
+ 		RbKtLoad(thread);
++		RbWorkLoad(thread);
+ 		Rb_AttribSwitch(0);                         // 0007: written since the last switch: between guest threads (host)
+ 		if (!s_p2)
+ 			return;
+@@ -3164,6 +3166,7 @@ namespace Smash4Probe
+ 		bool parked = false;                         // 0009: saved with the render threads idle (a rollback may go back to it)
+ 		uint64 lastWorldFrame = 0, worldSteps = 0;   // the probe's own counters at its start
+ 		uint64 foreignAtStart = 0;                   // the foreign heap op count at its start
++		uint64 workAtStart = 0;                      // 0032: the resource threads' slices at its start
+ 		bool deltaValid = false;                     // pages / pre: what the frame wrote, as pre-images (taken at the next save)
+ 		std::vector<uint32> pages;
+ 		std::vector<uint8> pre;
+@@ -3200,6 +3203,13 @@ namespace Smash4Probe
+ 	static uint64 s_rbGpuCmdStale = 0;             // 0016: ranges dropped at a battle's start (seen before it)
+ 	static uint64 s_rbFirstFrame = 0;              // the session's first saved frame
+ 	static std::atomic<uint64> s_rbForeign{ 0 };   // heap operations by other threads in the restored heaps
++	// 0032: slices the game's loading threads (ResourceSystem:*, GsbResourceManager) ran. Run 25's P42 froze right after the match
++	// end: the last rollback (back to 3818 at 3820) re-ran the frames that started the results screen's loads while those threads
++	// were working on them; afterwards they waited on objects the restore had put back, and the logic thread polled for the loads
++	// for good (OSSleepTicks, lr 0x033FCC04). A rollback back past a slice of theirs is skipped (CEMU_SMASH4_RB_SKIP_LOADING=0: not)
++	static std::atomic<uint64> s_rbWork{ 0 };
++	static bool s_rbSkipLoadingOn = true;
++	static std::unordered_map<uint32, bool> s_rbWorkThread;
+ 	static uint32 s_rbForeignLogged = 0, s_rbOutsideLogged = 0;
+ 	static uint64 s_rbOutsideOps = 0;
+ 	static std::mutex s_rbGpuMutex;
+@@ -3260,6 +3270,8 @@ namespace Smash4Probe
+ 		uint64 sndDecRefused = 0, sndUntracked = 0;   // 0027
+ 		uint64 paceWaits = 0, fxKilledBeforeRestore = 0; // 0028
+ 		uint64 fxKillPagesUndone = 0;                 // 0029
++		uint64 skipLoading = 0, renderWaits = 0;      // 0032
++		sint64 renderWaitNs = 0;
+ 		sint64 paceWaitNs = 0;
+ 		sint64 ktLogicNs = 0, ktRenderNs = 0, ktOtherNs = 0; // 0021: host time in a rollback (restore to check) by guest thread kind
+ 		uint64 condWakes = 0, dlBadCalls = 0;         // 0019: parked threads' conds woken after a restore; display lists called that don't start with a packet
+@@ -4136,6 +4148,7 @@ namespace Smash4Probe
+ 			r.lastWorldFrame = s_lastWorldFrame;          // a re-run renews them: they're the re-run timeline's now
+ 			r.worldSteps = s_worldSteps;
+ 			r.foreignAtStart = s_rbForeign.load();
++			r.workAtStart = s_rbWork.load();          // 0032
+ 		}
+ 		const sint64 dt = NowNs() - t0;
+ 		if (live)
+@@ -5990,7 +6003,23 @@ namespace Smash4Probe
+ 	{
+ 		const bool tracked = RbSndActive() && CurThreadDet() == s_logicThread;
+ 		if (tracked && !RbSndHandleRestored(h->gpr[3]))
++		{
+ 			s_rbSt.sndUntracked++;                    // 0027: a handle the snapshot leaves out
++			static uint32 logged = 0;
++			if (logged++ < 12)                        // 0032: where they are (run 25: 4,457 per 600 frames, no re-run start reused)
++			{
++				const uint32 hd = h->gpr[3];
++				std::string ex = "outside the regions";
++				if (RbInRegions(hd))
++				{
++					ex = "in the snapshot";
++					for (auto& e : s_rbEx)
++						if (e.start < hd + 8 && e.end > hd)
++							ex = fmt::format("left out 0x{:08x}-0x{:08x} as {}", e.start, e.end, RBX_NAMES[e.kind]);
++				}
++				Log("[rb] 0032: an untracked sound handle at 0x{:08x} ({}): {}; released from lr 0x{:08x}, frame {}", hd, RbName(hd), ex, h->spr.LR, s_frame);
++			}
++		}
+ 		if (tracked && RbSndHandleRestored(h->gpr[3]))
+ 		{
+ 			const uint32 hd = h->gpr[3];
+@@ -6312,9 +6341,11 @@ namespace Smash4Probe
+ 	// render thread's draw skip, and any present or vsync / flip wait off the logic thread, follow that.
+ 	static bool s_rbKickRerun = false;
+ 	constexpr uint32 RB_KICK_SITE = 0x03302E88, RB_KICK_WORD = 0x3863263C;   // addi r3, r3, 0x263C (then b OSSignalEvent)
++	static uint32 s_rbRenderObjKick = 0;
+ 	static void HLE_RbRenderKick(PPCInterpreter_t* h)
+ 	{
+ 		s_rbKickRerun = s_rbRerun && RbActive();
++		s_rbRenderObjKick = h->gpr[3];                // 0032: the render loop's object (its start event at + 0x263C)
+ 		h->gpr[3] += 0x263C;                          // the displaced addi
+ 		h->instructionPointer = RB_KICK_SITE + 4;
+ 	}
+@@ -7106,6 +7137,59 @@ namespace Smash4Probe
+ 		h->instructionPointer = RB_RENDER_FN;
+ 	}
+ 
++	static void RbWorkLoad(uint32 thread)
++	{
++		if (!thread || !s_rbSession || !s_rbSkipLoadingOn)
++			return;
++		auto it = s_rbWorkThread.find(thread);
++		if (it == s_rbWorkThread.end())
++		{
++			const std::string n = RbThreadNameOf(thread);
++			it = s_rbWorkThread.emplace(thread, n.rfind("ResourceSystem", 0) == 0 || n.rfind("GsbResourceManager", 0) == 0).first;
++		}
++		if (it->second)
++			s_rbWork++;
++	}
++
++	// 0032: the live frame's scene render finished before a restore. 0030 stopped skipping the live frame's render when a batch
++	// starts, so it ran during the batch on the state the restore had just rewound and the re-runs were changing (run 24 / 25:
++	// the sound effects died within seconds, all audio by 40 s; P35 under 0029, which dropped that render, kept its sound). Now a
++	// restore first lets the render thread run (OSSleepTicks, at most 50 ms) until it waits on its start event again (the kick's
++	// object + 0x263C), i.e. the live frame is drawn and presented, on the live state. CEMU_SMASH4_RB_WAIT_RENDER=0: not.
++	static uint32 s_rbRenderObj = 0, s_rbRenderThread = 0;
++	static bool s_rbWaitRenderOn = true;
++	static void RbWaitLiveRender()
++	{
++		if (!s_rbWaitRenderOn || !s_rbRenderObj)
++			return;
++		if (!s_rbRenderThread)
++		{
++			srwlock_activeThreadList.LockRead();
++			for (sint32 i = 0; i < activeThreadCount; i++)
++				if (RbThreadNameOf(activeThread[i]) == "core0_scene_render")
++					s_rbRenderThread = activeThread[i];
++			srwlock_activeThreadList.UnlockRead();
++			if (!s_rbRenderThread)
++				return;
++		}
++		const uint32 startQ = s_rbRenderObj + 0x263C + 0xC;
++		const sint64 t0 = NowNs();
++		bool waited = false;
++		while (NowNs() - t0 < 50'000'000)
++		{
++			auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(s_rbRenderThread);
++			if (o->state == OSThread_t::THREAD_STATE::STATE_WAITING && o->currentWaitQueue.GetMPTR() == startQ)
++				break;
++			waited = true;
++			coreinit::OSSleepTicks(TIMER_HZ / 4000); // 0.25 ms: the render thread runs
++		}
++		if (waited)
++		{
++			s_rbSt.renderWaits++;
++			s_rbSt.renderWaitNs += NowNs() - t0;
++		}
++	}
++
+ 	// 0019: after a restore, every condition variable a parked thread waits on is woken (a spurious wake-up: a condition's waiter
+ 	// checks its predicate again and waits again if it doesn't hold). A restore can change a predicate without the signal that
+ 	// goes with it (run 12: NU::CommandManager and the logic thread both waited on the cond at 0x39E40960, each for a value of
+@@ -7159,6 +7243,11 @@ namespace Smash4Probe
+ 			RbSkip("another thread allocated or freed in a restored heap since the target frame", s_rbSt.skipForeign);
+ 			return false;
+ 		}
++		if (s_rbSkipLoadingOn && RbRec(p0).workAtStart != s_rbWork.load())
++		{
++			RbSkip("the game's loading threads ran since the target frame (0032)", s_rbSt.skipLoading);
++			return false;
++		}
+ 		if (!s_rbParkNames.empty() && (!RbRec(p0).parked || !RbRec(P).parked))
+ 		{
+ 			RbSkip(fmt::format("save point {} or {} was taken with a render thread busy", p0, P).c_str(), s_rbSt.skipParked);
+@@ -7190,7 +7279,9 @@ namespace Smash4Probe
+ 			return false;
+ 		}
+ 		RbValidateHeapEx();                           // 0025
+-		RbFxKillTakenBack(p0, K);                     // 0028: before the restore forgets them
++		RbFxKillTakenBack(p0, K);                     // 0028: before the restore forgets them (0029: their snapshot writes undone)
++		s_rbRenderObj = s_rbRenderObjKick;
++		RbWaitLiveRender();                           // 0032: then the live frame's render done, on the live state, before the restore
+ 		RbExMerge();
+ 		RbKtBegin();                                  // 0021
+ 		RbGpuDrain();                                 // 0018
+@@ -7947,7 +8038,8 @@ namespace Smash4Probe
+ 			"skipped {} and the draw side's waits for them {}; GPU-written ranges kept in heap regions {}; left-out heap ranges put back as their "
+ 			"block changed {}; bad display-list calls not made {}; rollbacks that released the display waiters {}; sound: releases on handles left "
+ 			"out (untracked) {}, refcount decrements refused (already 0) {}; batches that waited for the display slot they used {} ({:.3f} ms avg); "
+-			"effects the restores took back killed first {} (the pages those kills wrote put back first {}); {}",
++			"effects the restores took back killed first {} (the pages those kills wrote put back first {}); rollbacks skipped while the loading "
++			"threads worked {}; restores that waited for the live frame's render {} ({:.3f} ms avg); {}",
+ 			when, s_sessionIndex, s_frame, s.saves, ms(s.saveNs, s.saves), s.saveMaxNs / 1e6, s.saves ? (double)s.savePages / s.saves : 0.0, s.maxPages,
+ 			ms(s.watchNs, s.saves), s.verifies ? fmt::format(", verified {} times, {} pages missed", s.verifies, s.missed) : std::string(""),
+ 			s.rollbacks, s.rerunFrames, ms(s.restoreNs, s.rollbacks), s.restoreMaxNs / 1e6, s.rollbacks ? (double)s.restoredPages / s.rollbacks : 0.0,
+@@ -7960,7 +8052,8 @@ namespace Smash4Probe
+ 			s.tdHeld, s.tdReleases, s.tdDeferredFrees, s.tdApplied, s.tdUndone, s.tdDropped, s.tdGuarded, s.dlBlocks, ms(s.ktLogicNs, s.rollbacks),
+ 			ms(s.rerunNs, s.rollbacks), ms(s.ktRenderNs, s.rollbacks), ms(s.ktOtherNs, s.rollbacks), s_rbHeapChecks, s.heapDamage, s.heapRepaired, s.rendersSkipped,
+ 			s.drawWaitsSkipped, s.gpuWritesKept, s.exBlockDropped, s.dlBadSkipped, s.vsyncWoken, s.sndUntracked, s.sndDecRefused,
+-			s.paceWaits, ms(s.paceWaitNs, s.paceWaits), s.fxKilledBeforeRestore, s.fxKillPagesUndone, RbFpsText());
++			s.paceWaits, ms(s.paceWaitNs, s.paceWaits), s.fxKilledBeforeRestore, s.fxKillPagesUndone, s.skipLoading, s.renderWaits,
++			ms(s.renderWaitNs, s.renderWaits), RbFpsText());
+ 		RbStats& a = s_rbStAll;
+ 		a.saves += s.saves; a.savePages += s.savePages; a.maxPages = std::max(a.maxPages, s.maxPages); a.missed += s.missed; a.verifies += s.verifies;
+ 		a.saveNs += s.saveNs; a.saveMaxNs = std::max(a.saveMaxNs, s.saveMaxNs); a.watchNs += s.watchNs;
+@@ -7976,6 +8069,7 @@ namespace Smash4Probe
+ 		a.tdHeld += s.tdHeld; a.tdApplied += s.tdApplied; a.tdUndone += s.tdUndone; a.tdDropped += s.tdDropped; a.tdGuarded += s.tdGuarded; a.tdReleases += s.tdReleases; a.tdDeferredFrees += s.tdDeferredFrees; a.heapDamage += s.heapDamage; a.rendersSkipped += s.rendersSkipped;
+ 		a.gpuWritesKept += s.gpuWritesKept; a.heapRepaired += s.heapRepaired; a.drawWaitsSkipped += s.drawWaitsSkipped; a.exBlockDropped += s.exBlockDropped; a.dlBadSkipped += s.dlBadSkipped; a.vsyncWoken += s.vsyncWoken; a.sndUntracked += s.sndUntracked; a.sndDecRefused += s.sndDecRefused;
+ 		a.paceWaits += s.paceWaits; a.paceWaitNs += s.paceWaitNs; a.fxKilledBeforeRestore += s.fxKilledBeforeRestore; a.fxKillPagesUndone += s.fxKillPagesUndone;
++		a.skipLoading += s.skipLoading; a.renderWaits += s.renderWaits; a.renderWaitNs += s.renderWaitNs;
+ 		a.dlBlocks += s.dlBlocks; a.ktLogicNs += s.ktLogicNs; a.ktRenderNs += s.ktRenderNs; a.ktOtherNs += s.ktOtherNs;
+ 		a.fxLive += s.fxLive; a.fxReattached += s.fxReattached; a.fxMade += s.fxMade; a.fxKilled += s.fxKilled; a.windows += s.windows; a.windowsDiffer += s.windowsDiffer;
+ 		a.rerunPassNs += s.rerunPassNs; a.liveStepNs += s.liveStepNs; a.rollbackWallNs += s.rollbackWallNs; a.rerunPasses += s.rerunPasses; a.liveSteps += s.liveSteps;
+@@ -8043,6 +8137,8 @@ namespace Smash4Probe
+ 		s_rbExBlock.clear();                          // 0025
+ 		s_rbPaceOwed = false;                         // 0028
+ 		s_rbKickRerun = false;                        // 0030
++		s_rbRenderThread = s_rbRenderObj = s_rbRenderObjKick = 0; // 0032
++		s_rbWorkThread.clear();
+ 		s_rbFxSystemLogged = false;
+ 		s_rbFpsT0 = 0;
+ 		s_rbHeapEverBad = false;
+@@ -8301,6 +8397,8 @@ namespace Smash4Probe
+ 		s_rbExBlockOn = !Setting("CEMU_SMASH4_RB_EX_BLOCKS") || SettingOn("CEMU_SMASH4_RB_EX_BLOCKS");
+ 		s_rbDlSkipBadOn = !Setting("CEMU_SMASH4_RB_DL_SKIP_BAD") || SettingOn("CEMU_SMASH4_RB_DL_SKIP_BAD"); // 0026
+ 		s_rbKeepPaceOn = !Setting("CEMU_SMASH4_RB_KEEP_PACE") || SettingOn("CEMU_SMASH4_RB_KEEP_PACE"); // 0028
++		s_rbWaitRenderOn = !Setting("CEMU_SMASH4_RB_WAIT_RENDER") || SettingOn("CEMU_SMASH4_RB_WAIT_RENDER"); // 0032
++		s_rbSkipLoadingOn = !Setting("CEMU_SMASH4_RB_SKIP_LOADING") || SettingOn("CEMU_SMASH4_RB_SKIP_LOADING");
+ 		s_rbFxKillFirstOn = !Setting("CEMU_SMASH4_RB_FX_KILL_FIRST") || SettingOn("CEMU_SMASH4_RB_FX_KILL_FIRST");
+ 		s_rbTraceAt = 0;                              // 0014: the live step only on request
+ 		if (ParseEnv("CEMU_SMASH4_RB_TRACE_AT", v))
