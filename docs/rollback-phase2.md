@@ -1258,3 +1258,37 @@ in each.
 - Which memory a rollback leaves different from a run without rollbacks, page by page and byte by byte (P70 and P71 against P69),
   beyond what differs between two runs without rollbacks anyway (P69 against P72).
 - Whether the game keeps anything in the locked caches across frames (outside the snapshot).
+
+## Results: run 36 (P69, P70, P71, P72), 2026-12-02
+
+All four ran and recorded the memory at the four moments. Two runs without rollbacks turned out to differ from each other almost as
+much as a run with rollbacks does (timing), so most of what the files recorded is noise; the part that only rollbacks change is
+small but grows during the match, mostly in the effects' memory. Two findings: the effects' memory gets more and more fragmented
+with rollbacks, and with a rollback every frame (P71, like P66) the game's clean-up of finished models and effects was almost never
+done; that was a bug in the rollback code (fixed now) and fits P66's extra stuck effects, like the KO effect. The new build (patch
+0043) fixes it, records only what rollbacks change (P69 and P72 tell it what to ignore), and follows a few suspect values every frame.
+
+## Run 37: P73, P74 and P75 (every 4th frame, every frame, no rollback; memory recorded without the noise)
+
+Three sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0043-smash4-rollback-teardown-tag-dump-mask-word-trace.patch`
+too. The files `P73_sync_every4_masked.bat`, `P74_sync_masked.bat` and `P75_baseline_trace.bat` come with it (or unzip
+`Phase2_run37_bat_files.zip` into the folder with the new `Cemu.exe`). Keep `P1_smash4_checksums.log` and **all the `P69_` and `P72_`
+files** in Cemu's log folder: these sessions compare themselves with them (each stops with a message if they're missing).
+
+1. Double-click `P73_sync_every4_masked.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you
+   as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch** the effects: do they still get stuck and flash
+   colours as in P65 / P70? Let it play through the results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P74_sync_masked.bat` (a rollback every frame) and do the same match. **Compare with P66 / P71:** are there fewer stuck
+   effects now? Does the blast-zone KO effect still stay?
+3. Double-click `P75_baseline_trace.bat` (no rollback): effects should look normal.
+4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P73_`, `P74_` and `P75_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, the `smash4_fxpages_`
+files, and any `smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw in each, P74 against P66 above all.
+
+**What it decides:**
+- Whether a rollback every frame still leaves more effects stuck than one every 4th frame (the fix in P74).
+- The bytes of every page only rollbacks change (P73 / P74), and the same pages without rollbacks (P75).
+- The frame where the effect-library word, the effect heap and the camera first differ from a run without rollbacks (the FW lines).

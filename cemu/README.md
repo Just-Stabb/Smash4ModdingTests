@@ -50,6 +50,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0040-smash4-rollback-presents-per-render-sound-union-fx-free-binds.patch` | Presents per scene render, sound lists merged, draws from the effect heap's free blocks (phase 2, on top of 0001 - 0039): during rollbacks a present is shown once per scene render made (the slow start: re-run passes' presents each took a vsync); re-run sound commands matched out of order against a merged recorded list, a stack second argument not compared; GPU buffers bound into the effect heap's free blocks counted and their draws not made |
 | `patches/0041-smash4-rollback-fx-free-chain-streamout-data.patch` | The effect heap's free chain, the GPU's stream-out data (phase 2, on top of 0001 - 0040): 0040's free-block test made to work (the block type is at +0x10) and the effect heap's frees since the save followed; the GPU's stream-out data in the effect heap kept across a restore (Cemu's signature written back) and zeroed in free blocks; GPU particle draws counted and, as a test, not made |
 | `patches/0042-smash4-rollback-memory-dumps-locked-cache.patch` | Memory dumps against a run without rollbacks, the locked caches (phase 2, on top of 0001 - 0041): every 4 KB page of the snapshot regions and the three locked caches hashed at chosen frames (`CEMU_SMASH4_FXDUMP`), compared with an earlier run's files (`CEMU_SMASH4_FXDUMP_REF`) and the differing pages written whole; the locked caches' allocations counted at each save |
+| `patches/0043-smash4-rollback-teardown-tag-dump-mask-word-trace.patch` | The held teardowns' tag after a restore, the dumps' noise mask, a word trace (phase 2, on top of 0001 - 0042): a restore sets the held teardowns' tag to its point (with a rollback every frame the model teardowns and the effect library's deferred frees held in a re-run's first step were lost); pages that differ between two runs without rollbacks left out of a dump's differences (`CEMU_SMASH4_FXDUMP_MASK`), the written pages named; words traced at every live save (`CEMU_SMASH4_FXWORDS`) |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -115,6 +116,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0039-smash4-rollback-stream-re
 git apply path\to\Smash4ModdingTests\cemu\patches\0040-smash4-rollback-presents-per-render-sound-union-fx-free-binds.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0041-smash4-rollback-fx-free-chain-streamout-data.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0042-smash4-rollback-memory-dumps-locked-cache.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0043-smash4-rollback-teardown-tag-dump-mask-word-trace.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -586,7 +588,10 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_SO_DRAWS` | 0041: `skip`: draws that read the GPU's stream-out data in the effect heap as a vertex buffer aren't made at all (a test: the GPU particles aren't drawn) |
 | `CEMU_SMASH4_FXDUMP` | 0042: frames (a comma list, e.g. `302,1202,2402,3602`) at whose end (the live pass, after the save, before a rollback starts) every 4 KB page of the snapshot regions and the three locked caches is hashed; written to `smash4_fxpages_s<session>_f<frame>.bin` in the log folder. Off by default |
 | `CEMU_SMASH4_FXDUMP_REF` | 0042: the prefix of an earlier run's renamed dump files (e.g. `P69_`: `P69_smash4_fxpages_s1_f1202.bin`): the pages whose hash differs from that file's at the same session and frame are counted by region, named in the log (the first 40) and written whole into this run's file. Without it (or the file missing) only the hashes are written |
-| `CEMU_SMASH4_FXDUMP_PAGES` | 0042: how many differing pages a dump writes whole (default 192, at most 4096): the effect heap's first, then `.data`, the locked caches, the root heap, the rest |
+| `CEMU_SMASH4_FXDUMP_PAGES` | 0042: how many differing pages a dump writes whole (default 192, 1024 with a mask (0043), at most 4096): the effect heap's first, then `.data`, the locked caches, the root heap, the rest |
+| `CEMU_SMASH4_FXDUMP_MASK` | 0043: two prefixes of runs without rollbacks (e.g. `P69_,P72_`): a page whose hash differs between their files at that frame is noise, counted apart in the log and not written; without both files nothing is taken as noise |
+| `CEMU_SMASH4_FXWORDS` | 0043: `default` (or `addr[:words],...`): those words at every live save, as `FW session frame word ...` lines in `smash4_checksums.log` (hex; `-` where not mapped). `default`: the effect library's object word `0x48254AA4`, the effect heap's chains `0x47E00040`, the deferred-free lists' pointer, index, buffers and counts, the camera / view matrix (`0x12C8165C`) and the effect library's copy (`0x47E45B4C`), and the other words run 35's byte checks name |
+| `CEMU_SMASH4_RB_TD_RETAG` | 0043: (default) a restore sets the held teardowns' tag to its point; `0`: as before (the newest save's tag until the re-run's first save) |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
@@ -1880,7 +1885,67 @@ adds none); `cemu/tests/rollback_store_test.cpp` (0042: a dump without a referen
 reference after an effect-heap, a `.data` and a locked-cache byte changed: 3 pages differ, written effect heap first, `.data`, the locked
 cache, their bytes right; the page cap; a missing reference; locked-cache allocations counted at a save and the counters reset by the
 log) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46991665136 (commit b77ccb0; every step passed; no
-warning in `Smash4Probe.cpp`). Not run yet: run 36 (`docs/rollback-phase2.md`, P69 / P70 / P71 / P72).
+warning in `Smash4Probe.cpp`). Run 36: see the next section.
+
+## The held teardowns' tag after a restore, the dumps' noise mask, a word trace (0043)
+
+Phase 2, run 36 (`docs/rollback-netplay.md`, "Phase 2 results: run 36"): P69 (no rollback), P70 (every 4th frame), P71 (every frame)
+and P72 (no rollback again), the memory hashed at frames 302 / 1202 / 2402 / 3602. Both 0042 hooks fired: the dumps at all four frames
+in every session; "live saves 599, with locked-cache memory allocated 599 (at most 45056 bytes)" in the first window.
+
+- **Most of the differences are noise.** P69 against P72, both without rollbacks (offline, from P72's file, which has every page's
+  hash): 3,496 / 3,612 / 3,630 / 3,721 pages differ (root 3,050 - 3,067, eft 222 - 422, nu 144 - 145, anim 34 - 41, fm 20, data 20,
+  cave 5, lc0 1), as many as P70 (3,369 - 3,783) or P71 (3,526 - 3,937) differ from P69. fm's 20 pages are noise too. The pages that
+  are the same in P69 and P72 and differ in P70 (both against P69 and in P72 against P70): 67 / 106 / 132 / 251 (eft 20 / 55 / 78 /
+  151, root 37 / 39 / 43 / 87, nu 8 - 9, data 2, lc0 0 - 1, fm 0 - 1); in P71 74 / 86 / 115 / 248, 33 / 49 / 69 / 177 of them the same
+  pages as P70's. The noise had taken the 192 pages written whole, so most of these have no bytes in the files.
+- **The bytes there are.**
+  - `0x48254aa4`, a word of an effect-library object (`0x48254a60` points to `0x10cd0108`, next to its deferred-free lists at
+    `0x10CD00E8`), is 1 without rollbacks and 0 in P70 and P71 at all four frames. Its `.data` page `0x10cd0000` is among the
+    rollback-only pages at every frame too (no bytes).
+  - The effect-heap pages around `0x484cb000` - `0x484d1000` and `0x48523000` - `0x48532000` hold matrices and floats a little
+    different (the 4th - 6th digit): view-dependent data, like run 35's camera / view matrix (root page `0x12c81000` is a rollback-only
+    page at every frame). `0x485b9000` holds particle-like records (a float, a step, a type 1 / 2, a counter 9 - 14) in another order.
+  - `0x4813f000` (in a `0xe3800`-byte effect frame buffer, little-endian floats: 1.0 x3 and +inf x3) is zero in P70 at 302 only.
+- **The effect heap fragments with rollbacks.** Its header (`0x47e00040`: free head, free tail, used head, used tail) differs in
+  every run, so it's noise by the mask, but the used tail climbs only with rollbacks: `0x494688ec` / `0x49468dec` at 1202 / 3602
+  without, `0x4947cbec` / `0x494ca2ec` in P70 and `0x4947f9ec` / `0x494ee96c` in P71; the growing rollback-only pages `0x49468000` -
+  `0x4948c000` are that top. 0040's line agrees: free blocks at a save 3 / 2 / 1 / 1 / 6 / 1 a window without rollbacks, 4 / 3 / 8 / 10 /
+  21 / 31 in P70. Run 35's byte check showed the heap's free head itself (`eft+0x42`: `...8700` first, `...8f80` re-run) different
+  after a re-run.
+- **A rollback every frame lost the held teardowns and deferred frees.** The session lines: P69 made 139 / 140 / 180 / 187 / 403 /
+  377 held model teardowns and effect deferred frees a window; P70 the same (139 / 140 / 180 / 187 / 403 / 377, dropped by a restore 69
+  - 197); P71 made 20 / 4 / 1 / 4 / 6 / 17 and dropped 378 / 389 / 537 / 549 / 1,214 / 1,084. 0020 tags a hold with the newest save point; after a restore the
+  tag stayed the live save's (K + 1) until the first re-run step's save, so what that step held (the re-run of p0) carried K + 1; the
+  next rollback, a frame later, goes back to p0 + 1 and dropped it (K + 1 is past that point), and step p0 isn't re-run after that,
+  so it was never made. The
+  model render data of torn-down models and the effect library's freed memory stayed (P71's heap tail the highest); P66 / P71's
+  extra stuck effects (the blast-zone KO effect) fit. With a rollback every 4th frame the next restore comes later and the hold was
+  only made 2 frames late. Now a restore to p0 sets the tag to p0 (`CEMU_SMASH4_RB_TD_RETAG=0`: as before); logged every 600
+  frames: "0043: teardowns / frees held in a re-run's first step N (the tag set to the restored point at M restores)". Both are
+  non-zero from the first window (run 36's first window held 215 / 398 teardowns and frees in P70 / P71).
+- **The locked caches.** 45,056 bytes (88 of the three cores' 96 blocks) are allocated at every save of the match, with and without
+  rollbacks: the game holds them for good, outside the snapshot. One page (`0xffc03000`, lc0) is a rollback-only page from frame 1202 on; its
+  bytes come with the masked dumps.
+- **The dumps' noise mask.** `CEMU_SMASH4_FXDUMP_MASK=P69_,P72_` reads both files at the dump's frame: a page whose hash differs
+  between them is noise, counted by region apart ("besides them N that differ between ... too, the noise: M; of them here: ...")
+  and not written. With a mask, up to 1,024 pages are written (`CEMU_SMASH4_FXDUMP_PAGES`); after them come their names (`N count`,
+  then `0xaddress region+offset [block start+offset of size]` lines), and the header gets a `mask` line. Run 36's rollback-only pages
+  (up to 251) then all fit, about 1 MB a file.
+- **A word trace.** `CEMU_SMASH4_FXWORDS=default` writes `FW session frame word ...` at every live save into `smash4_checksums.log`:
+  `0x48254aa4` (2 words), the effect heap's chains (`0x47e00040`, 4), the deferred-free lists' pointer and index (`0x10455820`, 2),
+  buffers and counts (`0x10CD00E8`, 6), the camera / view matrix (`0x12c8165c`, 13) and the effect library's copy (`0x47e45b4c`, 13),
+  `.data` `0x1057b624` (2) / `0x1057b744` (2), `0x127a6ccc`, `0x111b2af0`: 46 words. A run with rollbacks against one without shows
+  the first frame each one differs (the flag's, the camera's, the heap's).
+- **Gameplay.** G mismatches 0 in all four; the first mismatch with the reference is after the match.
+
+Checked here: 0001 - 0043 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in the changed code); `check_gameplay_sites.py`: 258 of 258 sites (0043
+adds none); `cemu/tests/rollback_store_test.cpp` (0043: a rollback every frame back 2: a teardown of step 30 held again by the
+re-runs, kept after the restore to 31 and let go once out of reach, and with `CEMU_SMASH4_RB_TD_RETAG=0` lost as in P71; the counters
+and their reset; a masked dump: the page that differs between the two mask files counted as noise and not written, the other two
+written with their names, the header's mask line; a missing mask file takes nothing as noise; the word trace parsed (`default`: 10
+items, 46 words; an address aligned down), its FW line written, `0` off) passes, also with AddressSanitizer and UBSan.
 
 ## Updating the base
 

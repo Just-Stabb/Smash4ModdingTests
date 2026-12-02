@@ -1,0 +1,342 @@
+Smash 4 rollback phase 2, after run 36: a restore's point as the held teardowns' tag (with a rollback every frame the held model
+teardowns and effect deferred frees were lost), a noise mask for the memory dumps from two runs without rollbacks, the written pages
+named, words traced at every live save; applied after 0001-0042 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 36: P69 (no
+rollback), P70 (every 4th frame), P71 (every frame), P72 (no rollback again), memory hashed at frames 302 / 1202 / 2402 / 3602. P69
+against P72 (both without rollbacks) differ in 3,496 - 3,721 pages (root about 3,050, eft 222 - 422, nu 145, fm 20, data 20), as
+many as P70 / P71 differ from P69: most of the difference is run-to-run noise, and it took the 192 pages written whole. The pages
+the same in P69 and P72 but different in P70 and in P72 against P70: 67 / 106 / 132 / 251 (eft 20 / 55 / 78 / 151, growing; root 37 -
+87; nu 8 - 9; data 2: 0x10573000 / 0x10575000 and 0x10cd0000, the effect library's statics; lc0 1). The effect heap's used tail
+climbs with rollbacks (0x494ca2ec at 3602 in P70, 0x494ee96c in P71, 0x49468dec without) and its free blocks at a save reach 31
+(1 - 6 without); a word of the effect library's object at 0x48254aa4 is 1 without rollbacks and 0 with them at every dump. P71 made
+4 - 20 of its held teardowns / deferred frees a window where P69 made 139 - 403: after a restore the tag stayed the newest live
+save's until the first re-run step's save, so that step's holds were dropped by the next restore and never made again.
+Now:
+- a restore to p0 sets the held teardowns' tag to p0 (CEMU_SMASH4_RB_TD_RETAG=0: as before); the holds in a re-run's first step
+  and the restores that set it are counted;
+- CEMU_SMASH4_FXDUMP_MASK=<prefix>,<prefix>: pages that differ between those runs' files are noise, counted apart and not written
+  (1024 pages written by default with a mask); each written page's name (region, heap block) follows the pages;
+- CEMU_SMASH4_FXWORDS=default (or addr[:words],...): the words at every live save as FW lines in the checksum log.
+cemu/README.md "The held teardowns' tag after a restore, the dumps' noise mask, a word trace (0043)", docs/rollback-netplay.md
+"Phase 2", docs/rollback-phase2.md.
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 06a2ebd..d484524 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -24,6 +24,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <unordered_map>
++#include <unordered_set>                             // patch 0043: the dump noise mask
+ #include <thread>
+ #include <map>
+ #include <utility>                                   // patch 0021: std::index_sequence
+@@ -6773,6 +6774,13 @@ namespace Smash4Probe
+ 	static std::vector<RbTdHeld> s_rbTdHeld;
+ 	static uint64 s_rbTdTag = 0;
+ 	static bool s_rbTdOn = true, s_rbTdHooked = false, s_rbTdGuardHooked = false;
++	// 0043: run 36's P71 (a rollback every frame) made 4 - 20 of its held teardowns and deferred frees a window where the run without
++	// rollbacks made 139 - 403 (dropped by a restore 378 - 1214): after a restore the tag was still the newest live save's (K + 1)
++	// until the first re-run step's save, so what that step held was dropped by the next restore (the tag at or past its point), and
++	// the step isn't re-run after that: lost. With a rollback every 4th frame the next restore comes later, so it was only made late.
++	// Now a restore to p0 sets the tag to p0 (the step the re-run starts with); CEMU_SMASH4_RB_TD_RETAG=0: as before
++	static bool s_rbTdRetagOn = true, s_rbTdAfterRestore = false;
++	static uint64 s_rbTdFirstHolds = 0, s_rbTdRetags = 0;
+ 
+ 	static uint64 RbTdReach()
+ 	{
+@@ -6794,6 +6802,7 @@ namespace Smash4Probe
+ 	static void RbTdOnSave(uint64 k)
+ 	{
+ 		s_rbTdTag = k;
++		s_rbTdAfterRestore = false;                   // 0043
+ 		if (s_rbTdHeld.empty() || k <= RbTdReach())
+ 			return;
+ 		const uint64 limit = k - RbTdReach();
+@@ -6832,6 +6841,12 @@ namespace Smash4Probe
+ 				s_rbTdHeld[j++] = t;
+ 		}
+ 		s_rbTdHeld.resize(j);
++		if (s_rbTdRetagOn && s_rbTdTag != p0)         // 0043: the re-run's first step holds with its own point's tag
++		{
++			s_rbTdTag = p0;
++			s_rbTdRetags++;
++		}
++		s_rbTdAfterRestore = true;
+ 	}
+ 
+ 	static void RbTdFlush()
+@@ -6853,6 +6868,7 @@ namespace Smash4Probe
+ 		{
+ 			s_rbTdHeld.push_back({ s_rbTdTag, h->gpr[3], h->gpr[4], h->spr.CTR, site });
+ 			s_rbSt.tdHeld++;
++			s_rbTdFirstHolds += s_rbTdAfterRestore;   // 0043
+ 			if (site == RB_TD_DEFER_SITE)
+ 				s_rbSt.tdDeferredFrees++;             // 0022
+ 			else
+@@ -6876,6 +6892,7 @@ namespace Smash4Probe
+ 		{
+ 			s_rbTdHeld.push_back({ s_rbTdTag, h->gpr[3], h->gpr[4], RB_TD_FN, RB_TD_SITE });
+ 			s_rbSt.tdHeld++;
++			s_rbTdFirstHolds += s_rbTdAfterRestore;   // 0043
+ 			h->instructionPointer = RB_TD_SITE + 4;  // the call isn't made
+ 			return;
+ 		}
+@@ -8154,6 +8171,12 @@ namespace Smash4Probe
+ 	static std::vector<uint64> s_rbFxDumpAt;
+ 	static std::string s_rbFxDumpRef;
+ 	static uint32 s_rbFxDumpPages = 192;
++	// 0043: run 36's two runs without rollbacks (P69, P72) differ in about 3,500 pages anyway (root 3,050, eft 222 - 422, nu 145, fm
++	// 20, data 20, ...), about as many as a run with rollbacks differs from either, and that noise took the 192 pages written whole.
++	// CEMU_SMASH4_FXDUMP_MASK=<prefix>,<prefix>: two runs without rollbacks; a page whose hash differs between their files at that
++	// frame is noise: counted apart and not written. The pages written (1024 by default with a mask) get their names at the end
++	static std::vector<std::string> s_rbFxDumpMask;
++	static uint64 s_rbFxNoise = 0;
+ 	static uint64 s_rbFxDumps = 0;
+ 	constexpr uint32 RB_LC_BASE[3] = { 0xFFC00000, 0xFFC40000, 0xFFC80000 };
+ 	constexpr uint32 RB_LC_SIZE = 0x4000;
+@@ -8233,10 +8256,37 @@ namespace Smash4Probe
+ 			if (!haveRef)
+ 				refName += " (not found)";
+ 		}
++		// 0043: the noise mask: the pages that differ between two runs without rollbacks at this frame
++		std::unordered_set<uint32> noise;
++		std::string maskName;
++		bool haveMask = false;
++		if (s_rbFxDumpMask.size() >= 2)
++		{
++			std::vector<std::unordered_map<uint32, uint32>> m(s_rbFxDumpMask.size());
++			haveMask = true;
++			for (size_t i = 0; i < m.size(); i++)
++			{
++				const fs::path mp = UserFile(fmt::format("{}smash4_fxpages_s{}_f{}.bin", s_rbFxDumpMask[i], s_sessionIndex, k).c_str(), "");
++				const bool ok = RbFxDumpRead(mp, m[i]);
++				maskName += fmt::format("{}{}{}", maskName.empty() ? "" : " / ", mp.filename().string(), ok ? "" : " (not found)");
++				haveMask = haveMask && ok;
++			}
++			if (haveMask)
++				for (auto& kv : m[0])
++					for (size_t i = 1; i < m.size(); i++)
++					{
++						auto it = m[i].find(kv.first);
++						if (it == m[i].end() || it->second != kv.second)
++						{
++							noise.insert(kv.first);
++							break;
++						}
++					}
++		}
+ 		// the differing pages, by region (in priority order for their bytes)
+ 		std::vector<std::pair<int, uint32>> diff;        // priority, address
+-		std::map<std::string, uint32> byRegion;
+-		size_t pi = 0;
++		std::map<std::string, uint32> byRegion, byRegionNoise;
++		size_t pi = 0, nNoise = 0;
+ 		for (auto& r : ranges)
+ 			for (uint32 a = r.start; a < r.end; a += RB_PAGE, pi++)
+ 			{
+@@ -8245,9 +8295,16 @@ namespace Smash4Probe
+ 				auto it = ref.find(a);
+ 				if (it != ref.end() && it->second == pages[pi].second)
+ 					continue;
++				if (haveMask && noise.count(a))
++				{
++					byRegionNoise[r.name]++;          // 0043: differs between the runs without rollbacks too
++					nNoise++;
++					continue;
++				}
+ 				diff.push_back({ r.prio, a });
+ 				byRegion[r.name]++;
+ 			}
++		s_rbFxNoise += nNoise;
+ 		std::stable_sort(diff.begin(), diff.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+ 		const size_t nBytes = std::min<size_t>(diff.size(), s_rbFxDumpPages);
+ 		fs::path p = ActiveSettings::GetUserDataPath(fmt::format("smash4_fxpages_s{}_f{}.bin", s_sessionIndex, k));
+@@ -8257,6 +8314,8 @@ namespace Smash4Probe
+ 			std::string head = "S4FXPG01\n";
+ 			head += fmt::format("session {} frame {} rollbacks {} mode {} reference {}\n", s_sessionIndex, k, s_rbSt.rollbacks + s_rbStAll.rollbacks,
+ 				RB_MODE_NAMES[s_rbMode & 3], refName);
++			if (!s_rbFxDumpMask.empty())                // 0043
++				head += fmt::format("mask {} noise {} differing {}\n", maskName, noise.size(), nNoise);
+ 			for (auto& r : ranges)
+ 				head += fmt::format("R {} 0x{:08x} 0x{:08x}\n", r.name, r.start, r.end);
+ 			for (auto& e : s_rbEx)
+@@ -8273,6 +8332,11 @@ namespace Smash4Probe
+ 				f.write((const char*)&a, 4);
+ 				f.write((const char*)(memory_base + a), RB_PAGE);
+ 			}
++			// 0043: the written pages' names (region, heap block) after them
++			std::string names = fmt::format("N {}\n", nBytes);
++			for (size_t i = 0; i < nBytes; i++)
++				names += fmt::format("0x{:08x} {}\n", diff[i].second, RbName(diff[i].second));
++			f.write(names.data(), names.size());
+ 		}
+ 		s_rbFxDumps++;
+ 		std::string regions, first;
+@@ -8280,9 +8344,18 @@ namespace Smash4Probe
+ 			regions += fmt::format("{}{} {}", regions.empty() ? "" : ", ", kv.first, kv.second);
+ 		for (size_t i = 0; i < diff.size() && i < 40; i++)
+ 			first += fmt::format("\n[rb]   0x{:08x} {}", diff[i].second, RbName(diff[i].second));
+-		Log("[rb] 0042: memory dump at frame {} ({}): {} pages hashed in {} ranges, {:.1f} ms; against {}: {} pages differ{}{}; bytes of {} written{}{}",
++		std::string noiseText;
++		if (!s_rbFxDumpMask.empty())                    // 0043
++		{
++			std::string nr;
++			for (auto& kv : byRegionNoise)
++				nr += fmt::format("{}{} {}", nr.empty() ? "" : ", ", kv.first, kv.second);
++			noiseText = haveMask ? fmt::format(" (0043: besides them {} that differ between {} too, the noise: {}{}{})", nNoise, maskName,
++				noise.size(), nr.empty() ? "" : "; of them here: ", nr) : fmt::format(" (0043: the mask {} not read: no page taken as noise)", maskName);
++		}
++		Log("[rb] 0042: memory dump at frame {} ({}): {} pages hashed in {} ranges, {:.1f} ms; against {}: {} pages differ{}{}{}; bytes of {} written{}{}",
+ 			k, p.filename().string(), pages.size(), ranges.size(), (NowNs() - t0) / 1e6, refName, diff.size(), regions.empty() ? "" : " (", regions.empty() ? ""
+-			: regions + ")", nBytes, diff.empty() ? "" : "; the first (by priority):", first);
++			: regions + ")", noiseText, nBytes, diff.empty() ? "" : "; the first (by priority):", first);
+ 	}
+ 	// 0042: the locked caches at a live save (Cemu's LCAlloc masks): memory there isn't in the snapshot
+ 	namespace rbLc { constexpr uint32 BLOCKS = RB_LC_SIZE / 0x200; }
+@@ -8298,6 +8371,66 @@ namespace Smash4Probe
+ 			s_rbLcSavesUsed++;
+ 		s_rbLcMaxBlocks = std::max<uint64>(s_rbLcMaxBlocks, used);
+ 	}
++	// 0043: words traced at every live save (FW lines in the checksum log), to find the frame a run with rollbacks first differs from
++	// one without in each: CEMU_SMASH4_FXWORDS=addr[:words],... or "default" (RB_FW_DEFAULT)
++	struct RbFwItem { uint32 addr, words; };
++	static std::vector<RbFwItem> s_rbFw;
++	static uint64 s_rbFwLines = 0;
++	static constexpr const char* RB_FW_DEFAULT =
++		"0x48254AA4:2,"      // run 36: the effect library's object (0x48254a60 -> 0x10cd0108) word that is 1 without rollbacks, 0 with them
++		"0x47E00040:4,"      // the effect heap's free / used chains (heads, tails): run 36's used tail climbs with rollbacks
++		"0x10455820:2,"      // the effect library's deferred-free lists' pointer and index
++		"0x10CD00E8:6,"      // their buffers and counts
++		"0x12C8165C:13,"     // run 35 / 36: the camera / view matrix a re-run makes a little different
++		"0x47E45B4C:13,"     // and the effect library's copy of it
++		"0x1057B624:2,0x1057B744:2,0x127A6CCC,0x111B2AF0"; // the other words the byte checks name every time
++	static void RbFwParse(const char* v)
++	{
++		s_rbFw.clear();
++		if (!v || !*v || !strcmp(v, "0"))
++			return;
++		std::string s = IEq(v, "default") || !strcmp(v, "1") ? RB_FW_DEFAULT : v;
++		size_t pos = 0;
++		while (pos < s.size())
++		{
++			size_t comma = s.find(',', pos);
++			const std::string item = Trim(s.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos));
++			pos = comma == std::string::npos ? s.size() : comma + 1;
++			if (item.empty())
++				continue;
++			const size_t colon = item.find(':');
++			const uint32 a = (uint32)std::strtoull(item.substr(0, colon).c_str(), nullptr, 0) & ~3u;
++			const uint32 n = colon == std::string::npos ? 1 : std::clamp<uint32>((uint32)std::strtoul(item.c_str() + colon + 1, nullptr, 0), 1, 64);
++			if (a)
++				s_rbFw.push_back({ a, n });
++		}
++	}
++	static void RbFwAtSave(uint64 k)
++	{
++		if (s_rbFw.empty() || !s_csLog.is_open())
++			return;
++		std::string line = fmt::format("FW {} {}", s_sessionIndex, k);
++		for (auto& w : s_rbFw)
++			for (uint32 i = 0; i < w.words; i++)
++			{
++				const uint32 a = w.addr + 4 * i;
++				line += memory_isAddressRangeAccessible(a, 4) ? fmt::format(" {:08x}", memory_readU32(a)) : std::string(" -");
++			}
++		line += "\n";
++		s_csLog << line;
++		s_rbFwLines++;
++	}
++	static void RbTagLog(const char* when)
++	{
++		uint32 words = 0;
++		for (auto& w : s_rbFw)
++			words += w.words;
++		Log("[rb] {} session {} frame {}: 0043: teardowns / frees held in a re-run's first step {} (the tag set to the restored point at {} "
++			"restores{}); word-trace lines {} ({} words each); dump pages taken as noise {}", when, s_sessionIndex, s_frame, s_rbTdFirstHolds,
++			s_rbTdRetags, s_rbTdRetagOn ? "" : ": off, CEMU_SMASH4_RB_TD_RETAG=0, so not set", s_rbFwLines,
++			words, s_rbFxNoise);
++		s_rbTdFirstHolds = s_rbTdRetags = s_rbFwLines = s_rbFxNoise = 0;
++	}
+ 	static void RbLcLog(const char* when)
+ 	{
+ 		Log("[rb] {} session {} frame {}: the locked caches (0042): live saves {}, with locked-cache memory allocated {} (at most {} bytes); dumps "
+@@ -9232,6 +9365,7 @@ namespace Smash4Probe
+ 			RbHuntEnd(k);                             // 0011: the pass of frame k is over
+ 		RbSave(k + 1, true);
+ 		RbLcAtSave();                                 // 0042
++		RbFwAtSave(k);                                // 0043
+ 		if (!s_rbFxDumpAt.empty() && std::find(s_rbFxDumpAt.begin(), s_rbFxDumpAt.end(), k) != s_rbFxDumpAt.end())
+ 			RbFxDump(k);                              // 0042
+ 		if (RbHave(k + 1))
+@@ -9847,6 +9981,7 @@ namespace Smash4Probe
+ 		RbSoLog("end of");                            // 0041
+ 		RbSoSessionEnd();
+ 		RbLcLog("end of");                            // 0042
++		RbTagLog("end of");                           // 0043
+ 		s_rbNusFrames.clear();                        // 0038
+ 		s_rbNusNew.clear();
+ 		s_rbNusAdd.clear();                           // 0040
+@@ -9907,6 +10042,7 @@ namespace Smash4Probe
+ 		s_rbSndBadLogged = 0;
+ 		s_rbTdHeld.clear();                           // 0020
+ 		s_rbTdTag = 0;
++		s_rbTdAfterRestore = false;                   // 0043
+ 		s_rbHeapCheckBuilt = false;                   // 0023
+ 		s_rbHeapCheckList.clear();
+ 		s_rbStopAfter.clear();                        // 0024
+@@ -10080,6 +10216,7 @@ namespace Smash4Probe
+ 			RbFxBindLog("every 600 frames:");
+ 			RbSoLog("every 600 frames:");            // 0041
+ 			RbLcLog("every 600 frames:");            // 0042
++			RbTagLog("every 600 frames:");           // 0043
+ 			RbStageSet(RBS_NONE);
+ 		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_MISPREDICT)
+@@ -10189,6 +10326,7 @@ namespace Smash4Probe
+ 		s_rbAnimOn = !Setting("CEMU_SMASH4_RB_ANIM") || SettingOn("CEMU_SMASH4_RB_ANIM");
+ 		s_rbRenderOn = SettingOn("CEMU_SMASH4_RB_RENDER"); // 0018; 0020: off by default
+ 		s_rbTdOn = !Setting("CEMU_SMASH4_RB_TEARDOWN_HOLD") || SettingOn("CEMU_SMASH4_RB_TEARDOWN_HOLD"); // 0020
++		s_rbTdRetagOn = !Setting("CEMU_SMASH4_RB_TD_RETAG") || SettingOn("CEMU_SMASH4_RB_TD_RETAG"); // 0043
+ 		s_rbGpuDrainOn = !Setting("CEMU_SMASH4_RB_GPU_DRAIN") || SettingOn("CEMU_SMASH4_RB_GPU_DRAIN");
+ 		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");
+ 		s_rbSkipPresentOn = !Setting("CEMU_SMASH4_RB_SKIP_PRESENT") || SettingOn("CEMU_SMASH4_RB_SKIP_PRESENT");
+@@ -10241,9 +10379,24 @@ namespace Smash4Probe
+ 			}
+ 		}
+ 		s_rbFxDumpRef = Setting("CEMU_SMASH4_FXDUMP_REF") ? Setting("CEMU_SMASH4_FXDUMP_REF") : "";
+-		s_rbFxDumpPages = 192;
++		s_rbFxDumpMask.clear();                       // 0043
++		if (const char* mv = Setting("CEMU_SMASH4_FXDUMP_MASK"))
++		{
++			std::string s(mv);
++			size_t pos = 0;
++			while (pos < s.size())
++			{
++				size_t comma = s.find(',', pos);
++				const std::string item = Trim(s.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos));
++				pos = comma == std::string::npos ? s.size() : comma + 1;
++				if (!item.empty())
++					s_rbFxDumpMask.push_back(item);
++			}
++		}
++		s_rbFxDumpPages = s_rbFxDumpMask.size() >= 2 ? 1024 : 192;
+ 		if (ParseEnv("CEMU_SMASH4_FXDUMP_PAGES", v))
+ 			s_rbFxDumpPages = std::min<uint32>(v, 4096);
++		RbFwParse(Setting("CEMU_SMASH4_FXWORDS")); // 0043
+ 		s_rbLoadSkipMax = 30;
+ 		if (ParseEnv("CEMU_SMASH4_RB_SKIP_LOADING_MAX", v))
+ 			s_rbLoadSkipMax = v;
+@@ -10367,6 +10520,13 @@ namespace Smash4Probe
+ 			Log("[rb] 0042: memory dumps {}{}; the locked caches counted at each live save", at.empty() ? "off (CEMU_SMASH4_FXDUMP=frames)" :
+ 				"at frames " + at, s_rbFxDumpRef.empty() ? std::string("") : fmt::format(", against {}smash4_fxpages_*.bin (bytes of up to {} differing pages)",
+ 				s_rbFxDumpRef, s_rbFxDumpPages));
++			std::string mask;
++			for (auto& m : s_rbFxDumpMask)
++				mask += fmt::format("{}{}", mask.empty() ? "" : " / ", m);
++			Log("[rb] 0043: a restore sets the held teardowns' tag to its point {}; dump noise mask {}; word trace {}", s_rbTdRetagOn ? "(on)" :
++				"(off: CEMU_SMASH4_RB_TD_RETAG=0)", s_rbFxDumpMask.size() >= 2 ? mask : std::string("off (CEMU_SMASH4_FXDUMP_MASK=prefix,prefix)"),
++				s_rbFw.empty() ? std::string("off (CEMU_SMASH4_FXWORDS=default)") : fmt::format("{} items, FW lines in the checksum log at each live save",
++				s_rbFw.size()));
+ 		}
+ 		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}; traced re-run passes {}",
+ 			RB_RENDER_START, RB_RENDER_END, s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out",

@@ -2509,6 +2509,28 @@ Details: `cemu/README.md`, "Memory dumps against a run without rollbacks, the lo
 - **Run 36** (`docs/rollback-phase2.md`): P69 (no rollback, hashes), P70 (every 4th frame, against P69), P71 (every frame, against
   P69), P72 (no rollback again, against P70; P69 against P72 offline shows what differs between two runs without rollbacks).
 
+### Phase 2 results: run 36, P69, P70, P71 and P72 (2026-12-02)
+
+The 0042 build (Actions run 46991665136), no comments from the user beyond the files. Both 0042 hooks fired (dumps at 302 / 1202 /
+2402 / 3602 in every session; the locked caches allocated at every save, 45,056 bytes). The two runs without rollbacks (P69, P72)
+differ from each other in about 3,500 pages, as many as a run with rollbacks differs from P69: most of the difference is noise.
+The pages that differ only with rollbacks: 67 / 106 / 132 / 251 at the four frames in P70 (effect heap 20 / 55 / 78 / 151, growing).
+An effect-library word (`0x48254aa4`) is 1 without rollbacks and 0 with them; the effect heap fragments with rollbacks (31 free
+blocks at a save against 1 - 6, its top climbing); camera-dependent floats differ a little. P71 (every frame) made almost none of
+its held model teardowns and effect deferred frees (4 - 20 a window against 139 - 403): a restore left them tagged with the newest
+save, so the next restore dropped them for good. G mismatches 0 in all four.
+
+### Phase 2, after run 36: the held teardowns' tag after a restore, the dumps' noise mask, a word trace (patch 0043, 2026-12-02)
+
+Details: `cemu/README.md`, "The held teardowns' tag after a restore, the dumps' noise mask, a word trace (0043)".
+- **Fix:** a restore sets the held teardowns' tag to its point, so a rollback every frame no longer loses the model teardowns and the
+  effect library's deferred frees held in a re-run's first step.
+- **Dumps without the noise** (`CEMU_SMASH4_FXDUMP_MASK`): pages that differ between two runs without rollbacks aren't counted as
+  damage or written; the written pages are named.
+- **A word trace** (`CEMU_SMASH4_FXWORDS`): the suspect words (the effect-library word, the effect heap's chains, the deferred-free
+  lists, the camera) at every frame, to find when each first differs from a run without rollbacks.
+- **Run 37** (`docs/rollback-phase2.md`): P73 (every 4th frame), P74 (every frame), P75 (no rollback, against P73).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

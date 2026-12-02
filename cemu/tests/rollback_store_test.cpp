@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0042 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0043 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -1202,6 +1202,41 @@ static void TestTeardown()
 	cpu.gpr[3] = obj;
 	HLE_RbTdRelease<0>(&cpu);                            // no rollbacks: the call is made
 	CHECK(cpu.instructionPointer == 0x02005550 && cpu.spr.LR == RB_TDV_SITE[0] + 4 && s_rbTdHeld.empty());
+	// 0043: a rollback every frame, back 2 (run 36's P71): a teardown in step 30 is dropped by the restores to 29 and 30 and held
+	// again by their re-runs of step 30; the re-run after the restore to 30 starts with step 30, whose hold took the newest live
+	// save's tag (32) and was dropped by the restore to 31, after which step 30 isn't re-run: lost. Now it's tagged 30 and kept
+	for (int retag = 1; retag >= 0; retag--)
+	{
+		s_rbMode = RB_SYNC;
+		s_rbTdRetagOn = retag != 0;
+		s_rbTdHeld.clear();
+		s_rbSt = RbStats();
+		s_rbTdFirstHolds = s_rbTdRetags = 0;
+		RbTdOnSave(30);                                  // the live step 30
+		teardown();
+		RbTdOnSave(31);
+		RbTdOnRestore(29);                               // back to 29: dropped
+		CHECK(s_rbTdHeld.empty() && s_rbTdTag == (retag ? 29u : 31u));
+		RbTdOnSave(30);                                  // the re-run's step 29 ends; its step 30 holds it again
+		teardown();
+		CHECK(s_rbTdHeld.size() == 1 && s_rbTdHeld[0].tag == 30);
+		RbTdOnSave(31);                                  // the re-run's step 30 ends, then the live step 31
+		RbTdOnSave(32);
+		RbTdOnRestore(30);                               // back to 30: dropped; the re-run's first step holds it again
+		teardown();
+		CHECK(s_rbTdHeld.size() == 1 && s_rbTdHeld[0].tag == (retag ? 30u : 32u) && s_rbTdFirstHolds == 1);
+		RbTdOnSave(31);
+		RbTdOnSave(32);                                  // the live step 32
+		RbTdOnSave(33);
+		RbTdOnRestore(31);                               // back to 31: step 30 isn't re-run any more
+		CHECK(s_rbTdHeld.size() == (retag ? 1u : 0u) && s_rbTdRetags == (retag ? 3u : 0u));
+		RbTdOnSave(30 + RbTdReach() + 1);                // out of reach: let go (no guest thread here: counted as leaked)
+		CHECK(s_rbTdHeld.empty() && s_rbSt.tdDropped == (retag ? 1u : 0u) && s_rbSt.tdUndone == (retag ? 2u : 3u));
+		RbTagLog("test:");
+		CHECK(s_rbTdFirstHolds == 0 && s_rbTdRetags == 0);
+	}
+	s_rbTdRetagOn = true;
+	s_rbMode = RB_OFF;
 	s_rbTdHooked = false;
 	// 0021: a rollback's time by thread kind
 	s_logicThread = 0x20100000;
@@ -2028,7 +2063,7 @@ int main()
 			memcpy(&a1, d.data() + off + 8 + RB_PAGE, 4);
 			memcpy(&a2, d.data() + off + 12 + 2 * RB_PAGE, 4);
 			CHECK(n == 3 && a0 == 0x23002000 && a1 == 0x23101000 && a2 == 0xFFC40000);  // the effect heap's first, then .data, the locked cache
-			CHECK(d.size() == off + 4 + 3 * (4 + RB_PAGE) && (uint8)d[off + 8 + 0x10] == (0x5A ^ 1));
+			CHECK(d.compare(off + 4 + 3 * (4 + RB_PAGE), 4, "N 3\n") == 0 && (uint8)d[off + 8 + 0x10] == (0x5A ^ 1)); // 0043: then their names
 		}
 		s_rbFxDumpPages = 1;                             // the cap
 		RbFxDump(900);
@@ -2039,9 +2074,74 @@ int main()
 			memcpy(&n, d.data() + d.find("\nE\n") + 3 + 4 * h2.size(), 4);
 			CHECK(n == 1);
 		}
+		// 0043: the noise mask: two runs without rollbacks whose files differ in the effect-heap page; it isn't written, the others are
+		std::error_code ec;
+		const fs::path fa = ActiveSettings::GetUserDataPath("mA_smash4_fxpages_s7_f900.bin"), fb = ActiveSettings::GetUserDataPath("mB_smash4_fxpages_s7_f900.bin");
+		fs::copy_file(fr, fa, fs::copy_options::overwrite_existing, ec);
+		memory_base[0x23101FFF] ^= 1;                    // only the effect-heap page changed: the second run without rollbacks
+		memory_base[0xFFC40004] ^= 1;
+		s_rbFxDumpRef.clear();
+		RbFxDump(900);
+		fs::rename(f1, fb);
+		memory_base[0x23101FFF] ^= 1;
+		memory_base[0xFFC40004] ^= 1;
+		s_rbFxDumpRef = "refA_";
+		s_rbFxDumpMask = { "mA_", "mB_" };
+		s_rbFxDumpPages = 1024;
+		s_rbFxNoise = 0;
+		RbFxDump(900);
+		{
+			std::ifstream in(f1, std::ios::binary);
+			std::string d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+			const size_t off = d.find("\nE\n") + 3 + 4 * h2.size();
+			uint32 n = 0, a0 = 0, a1 = 0;
+			memcpy(&n, d.data() + off, 4);
+			memcpy(&a0, d.data() + off + 4, 4);
+			memcpy(&a1, d.data() + off + 8 + RB_PAGE, 4);
+			CHECK(n == 2 && a0 == 0x23101000 && a1 == 0xFFC40000 && s_rbFxNoise == 1);
+			CHECK(d.find("mask mA_smash4_fxpages_s7_f900.bin / mB_smash4_fxpages_s7_f900.bin noise 1 differing 1\n") != std::string::npos);
+			CHECK(d.compare(off + 4 + 2 * (4 + RB_PAGE), 15, "N 2\n0x23101000 ") == 0 && d.find("\n0xffc40000 ") != std::string::npos);
+		}
+		s_rbFxDumpMask = { "mA_", "zz_" };               // a mask file missing: nothing taken as noise
+		RbFxDump(900);
+		{
+			std::ifstream in(f1, std::ios::binary);
+			std::string d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+			uint32 n = 0;
+			memcpy(&n, d.data() + d.find("\nE\n") + 3 + 4 * h2.size(), 4);
+			CHECK(n == 3 && d.find("zz_smash4_fxpages_s7_f900.bin (not found)") != std::string::npos);
+		}
+		s_rbFxDumpMask.clear();
+		fs::remove(fa, ec);
+		fs::remove(fb, ec);
+		// 0043: the word trace
+		RbFwParse("default");
+		{
+			uint32 words = 0;
+			for (auto& w : s_rbFw)
+				words += w.words;
+			CHECK(s_rbFw.size() == 10 && words == 46 && s_rbFw[0].addr == 0x48254AA4 && s_rbFw[4].words == 13);
+		}
+		RbFwParse("0x23000002:2, 0x23100004");          // aligned down to a word
+		CHECK(s_rbFw.size() == 2 && s_rbFw[0].addr == 0x23000000 && s_rbFw[0].words == 2 && s_rbFw[1].words == 1);
+		{
+			const fs::path cs = ActiveSettings::GetUserDataPath("fwtest_checksums.log");
+			s_csLog.open(cs);
+			s_rbFwLines = 0;
+			RbFwAtSave(5);
+			s_csLog.close();
+			std::ifstream in(cs);
+			std::string line;
+			std::getline(in, line);
+			CHECK(line == "FW 7 5 5a5a5a5a 5a5a5a5a a5a5a5a5" && s_rbFwLines == 1);
+			fs::remove(cs, ec);
+		}
+		RbFwParse("0");
+		CHECK(s_rbFw.empty());
+		RbTagLog("test:");
+		CHECK(s_rbFwLines == 0 && s_rbFxNoise == 0);
 		s_rbFxDumpRef = "nothere_";                      // no reference file: hashes only
 		RbFxDump(900);
-		std::error_code ec;
 		fs::remove(f1, ec);
 		fs::remove(fr, ec);
 		s_rbFxDumpRef.clear();
@@ -2049,7 +2149,7 @@ int main()
 		s_sessionIndex = sess0;
 		s_rbRegions = regions0;
 		// the locked caches: memory allocated there at a save is outside the snapshot
-		CHECK(s_rbFxDumps == 4);
+		CHECK(s_rbFxDumps == 7);
 		RbLcLog("test:");
 		RbLcAtSave();
 		coreinit::lcCacheMask[1][3] = 1;
