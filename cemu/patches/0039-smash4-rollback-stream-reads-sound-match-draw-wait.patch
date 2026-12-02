@@ -1,0 +1,410 @@
+Smash 4 rollback phase 2, after run 32: the sound stream's work stops a rollback (the frame-852 crash), re-run sound commands
+matched forward (all failed in sync mode), the re-run passes' display lists followed, the draw side's wait timed; applied after
+0001-0038 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 32: P58 (every 4th frame) had its sound right but its effects as
+before; P59 (every frame) repeated sounds and crashed at frame 852, as P53 had: a breakpoint (a failed cemu_assert) at
+Cemu.exe+0x38036E, the end of __FSPrepareCmd (+0x380250, its status checks 0xD900A21 / 0xD900A24): a file command on a command
+block that wasn't idle. The only thread making file commands in the battle is the sound engine's streaming thread
+(nuscFileAsyncRequest, 4 - 6 reads per 600 frames), which 0033's rule left out: a rollback back past one of its reads put the
+engine's stream state back while Cemu's FS (outside the snapshot) went on, and the thread asked again on the busy block. P58's
+matcher let 24 - 66 re-run commands through per 600 frames: a re-run pass makes fewer sound commands than its live pass (36 against
+196), so the k-th re-run command isn't the live k-th. Every re-run draw on the logic thread went into a display list (2,641 of
+2,641), so 0038's skip (draws outside one) never fired.
+Now:
+- the streaming thread's file commands and slices count as loading work (a rollback back past one is skipped), and the wait for
+  the live render comes first in a rollback's start, so the checks see what ran during it; CEMU_SMASH4_RB_SKIP_STREAM=0: not;
+- a re-run sound command matches when it appears in the recorded run from the current position on (searched forward); in sync
+  mode every re-run command fails and the matcher only counts what it would have let through (logged, should be 0);
+- calls of display lists last built in a re-run pass are counted, and the GPU's writes into guest memory by kind (and how many in
+  the effect heap);
+- the draw side's wait for the render is timed in live passes (0x033026EC to its return 0x033026F0), with the time from the step's
+  return to it, for a later rollback point.
+cemu/README.md "The sound stream, sound commands matched forward, the draw side's wait (0039)", docs/rollback-netplay.md "Phase 2",
+docs/rollback-phase2.md.
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 3378ad2..73133f8 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -497,8 +497,10 @@ namespace Smash4Probe
+ 
+ 	bool GpuProbeActive() { return s_p2 || Rb_GpuWanted(); }
+ 
++	static void RbGpuWriteCount(uint32 kind, uint32 addr); // 0039 (below)
+ 	void OnGpuWrite(uint32 kind, uint32 addr, uint32 size)
+ 	{
++		RbGpuWriteCount(kind, addr);
+ 		if (kind != GPU_FLIP_COUNT)
+ 			RbNoteGpuThread();                        // 0011: Latte's host thread, for crash reports
+ 		Rb_OnGpuWrite(addr, size);                  // 0007: Latte's writes inside the snapshot are left out of it
+@@ -3230,6 +3232,16 @@ namespace Smash4Probe
+ 	static std::atomic<uint64> s_rbWork{ 0 };
+ 	enum : uint32 { RB_LOADSKIP_OFF = 0, RB_LOADSKIP_SLICES = 1, RB_LOADSKIP_FILES = 2 };
+ 	static uint32 s_rbSkipLoading = RB_LOADSKIP_FILES;
++	// 0039: P53 (0036) and P59 (0038) crashed at frame 852 the same way: a breakpoint, a failed cemu_assert in __FSPrepareCmd
++	// (Cemu.exe+0x38036E, the end of the function at +0x380250: its status checks, 0xD900A21 / 0xD900A24) - a file command made on a
++	// command block that wasn't idle. The only thread that makes file commands in the battle is the sound engine's streaming thread
++	// (nuscFileAsyncRequest, 4 - 6 a 600 frames: the music's reads), which 0033 left out of the loading rule ("they read all the
++	// time"; they don't). A rollback back past one of its reads put the engine's stream state (in the snapshot) back to before
++	// the read while the read itself (Cemu's FS, outside it) went on; the thread then asked again on the same, still busy, command
++	// block. Now the streaming thread's file commands and its slices (where it handles a read's completion) count as loading work:
++	// a rollback back past one is skipped (about 10 - 20 rollbacks per 600 frames). CEMU_SMASH4_RB_SKIP_STREAM=0: not counted (0033)
++	static bool s_rbSkipStreamOn = true;
++	static std::atomic<uint32> s_rbEftLo{ 0 }, s_rbEftHi{ 0 }; // 0039: the effect heap (region eft), for the GPU writes' count
+ 	// a rule that skips every rollback isn't a rule: after this many in a row (CEMU_SMASH4_RB_SKIP_LOADING_MAX, 0: never) it stops for the
+ 	// session, logged with the threads that tripped it
+ 	static uint32 s_rbLoadSkipRun = 0, s_rbLoadSkipMax = 30;
+@@ -3237,7 +3249,7 @@ namespace Smash4Probe
+ 	struct RbWorkThreadInfo
+ 	{
+ 		std::string name;
+-		bool loader = false, sound = false;
++		bool loader = false, sound = false, stream = false; // 0039: stream: the sound engine's file-streaming thread
+ 		uint64 slices = 0, files = 0, slicesAll = 0, filesAll = 0;
+ 		std::map<uint32, uint64> resumeLr;            // where its slices resumed (the call it waited in)
+ 	};
+@@ -3694,6 +3706,10 @@ namespace Smash4Probe
+ 	static std::unordered_map<uint32, RbDlInfo> s_rbDlInfo;
+ 	static std::unordered_map<uint32, uint64> s_rbDlUnknown;
+ 	static uint64 s_rbDlBuilt = 0, s_rbDlBuiltRerun = 0;
++	// 0039: run 32 counted every re-run pass's draw on the logic thread as "into a display list" (2,641 of 2,641): its draw side records
++	// into display lists, and 0038's skip (draws outside one) never fired. Whether those lists reach the GPU is what matters: a call
++	// of a list whose last build was in a re-run pass is counted
++	static uint64 s_rbDlCallsRerunBuilt = 0;
+ 	static void RbDlNote(uint32 addr, uint32 kind)
+ 	{
+ 		if (!s_rbSession)
+@@ -3719,6 +3735,8 @@ namespace Smash4Probe
+ 		{
+ 			it->second.calls++;
+ 			it->second.lastCall = s_frame;
++			if (it->second.rerun)
++				s_rbDlCallsRerunBuilt++;              // 0039: a list a re-run pass built (its last build) reaches the GPU
+ 		}
+ 		else if (s_rbDlUnknown.size() < 4096 || s_rbDlUnknown.count(addr))
+ 			s_rbDlUnknown[addr]++;
+@@ -3755,9 +3773,10 @@ namespace Smash4Probe
+ 		for (auto& [a, d] : olds)
+ 			t += fmt::format(" 0x{:08x} (built at {}{}, last called at {}, {} calls)", a, d.built, d.rerun ? " in a re-run" : "", d.lastCall, d.calls);
+ 		Log("[rb] {} session {} frame {}: display lists (0035): begun {} (in re-run passes {}); called in these 600 frames {}, of them built 300+ "
+-			"frames before their last call {} (built in a re-run {}){}; calls of lists not begun in the session {} ({} lists)", when, s_sessionIndex, F,
+-			s_rbDlBuilt, s_rbDlBuiltRerun, called, old, oldRerun, t.empty() ? "" : ":" + t, unknownCalls, s_rbDlUnknown.size());
+-		s_rbDlBuilt = s_rbDlBuiltRerun = 0;
++			"frames before their last call {} (built in a re-run {}){}; calls of lists not begun in the session {} ({} lists); 0039: calls of lists last "
++			"built in a re-run pass {}", when, s_sessionIndex, F, s_rbDlBuilt, s_rbDlBuiltRerun, called, old, oldRerun, t.empty() ? "" : ":" + t, unknownCalls,
++			s_rbDlUnknown.size(), s_rbDlCallsRerunBuilt);
++		s_rbDlBuilt = s_rbDlBuiltRerun = s_rbDlCallsRerunBuilt = 0;
+ 		s_rbDlUnknown.clear();
+ 	}
+ 
+@@ -4044,6 +4063,8 @@ namespace Smash4Probe
+ 			if (RbEftRange(mgr, es, ee))
+ 			{
+ 				const RbHeap* eh = RbHeapOf(es);
++				s_rbEftLo = es;                       // 0039: for the GPU writes' count
++				s_rbEftHi = ee;
+ 				RbAddRegion("eft", es, ee, eh && eh->start == es ? "the effect heap (eft), [effect manager + 0] / [+ 4]: rewound with the manager"
+ 					: "the effect heap (eft), [effect manager + 0] / [+ 4] (not a heap seen made: check): rewound with the manager");
+ 			}
+@@ -7376,6 +7397,15 @@ namespace Smash4Probe
+ 	static bool s_rbDrawWaitHooked = false;
+ 	static bool s_rbDrawWaitOn = false;            // 0025: off unless CEMU_SMASH4_RB_SKIP_DRAW_WAIT=1 (run 18's P26 hung with it: the draw side
+ 	                                               // went on building into what NU's command manager was still walking)
++	// 0039: the speed diagnostic for a later rollback point. Each restore waits about 13 ms for the live frame's render (run 30: the
++	// render thread waits at its frame's start for NU's command manager to free a command buffer). Every live pass's draw side waits
++	// for that render too (OSWaitEvent at 0x033026EC). How long that wait takes in live passes, and how long the main loop runs from
++	// the step's return to it (what a rollback started after it would run once more), is timed: the wait from its call (0x033026EC)
++	// to its return (0x033026F0, the bl that follows), on the logic thread in live passes, logged every 600 frames
++	constexpr uint32 RB_DRAWWAIT_RET_SITE = 0x033026F0, RB_DRAWWAIT_RET_WORD = 0x48050E89, RB_DRAWWAIT_RET_FN = 0x03353578; // bl 0x03353578
++	static sint64 s_rbDwT0 = 0, s_rbStepRetNs = 0;
++	static uint64 s_rbDwN = 0, s_rbDwNs = 0, s_rbDwMaxNs = 0, s_rbDwPreNs = 0, s_rbDwNsAll = 0, s_rbDwNAll = 0;
++	static bool s_rbDwRetHooked = false;
+ 	static void HLE_RbDrawWait(PPCInterpreter_t* h)
+ 	{
+ 		if (s_rbDrawWaitOn && s_rbRerun && RbActive())
+@@ -7384,9 +7414,38 @@ namespace Smash4Probe
+ 			h->instructionPointer = RB_DRAWWAIT_SITE + 4;
+ 			return;
+ 		}
++		s_rbDwT0 = 0;
++		if (s_rbSession && !s_rbRerun && CurThreadDet() == s_logicThread)
++		{
++			s_rbDwT0 = NowNs();
++			if (s_rbStepRetNs)
++				s_rbDwPreNs += (uint64)(s_rbDwT0 - s_rbStepRetNs);
++		}
+ 		h->spr.LR = RB_DRAWWAIT_SITE + 4;
+ 		h->instructionPointer = RB_DRAWWAIT_FN;
+ 	}
++	static void HLE_RbDrawWaitRet(PPCInterpreter_t* h)
++	{
++		if (s_rbDwT0 && CurThreadDet() == s_logicThread)
++		{
++			const uint64 d = (uint64)(NowNs() - s_rbDwT0);
++			s_rbDwN++;
++			s_rbDwNs += d;
++			s_rbDwMaxNs = std::max(s_rbDwMaxNs, d);
++			s_rbDwT0 = 0;
++		}
++		h->spr.LR = RB_DRAWWAIT_RET_SITE + 4;
++		h->instructionPointer = RB_DRAWWAIT_RET_FN;
++	}
++	static void RbDrawWaitLog(const char* when)
++	{
++		Log("[rb] {} session {} frame {}: the draw side's wait for the render (0039, {}): in live passes {} ({:.3f} ms avg, {:.3f} max); from the step's "
++			"return to it {:.3f} ms avg", when, s_sessionIndex, s_frame, s_rbDrawWaitHooked && s_rbDwRetHooked ? "timed" : "NOT hooked", s_rbDwN,
++			s_rbDwN ? s_rbDwNs / 1e6 / s_rbDwN : 0.0, s_rbDwMaxNs / 1e6, s_rbDwN ? s_rbDwPreNs / 1e6 / s_rbDwN : 0.0);
++		s_rbDwNAll += s_rbDwN;
++		s_rbDwNsAll += s_rbDwNs;
++		s_rbDwN = s_rbDwNs = s_rbDwMaxNs = s_rbDwPreNs = 0;
++	}
+ 
+ 	static void HLE_RbSceneRender(PPCInterpreter_t* h)
+ 	{
+@@ -7409,6 +7468,7 @@ namespace Smash4Probe
+ 			w.name = RbThreadNameOf(thread);
+ 			w.loader = w.name.rfind("ResourceSystem", 0) == 0 || w.name.rfind("GsbResourceManager", 0) == 0 || w.name.rfind("SaveStorage", 0) == 0;
+ 			w.sound = w.name.rfind("nusc", 0) == 0 || w.name.rfind("nus::", 0) == 0;
++			w.stream = w.name.rfind("nuscFileAsync", 0) == 0;
+ 			it = s_rbWorkThread.emplace(thread, std::move(w)).first;
+ 		}
+ 		return it->second;
+@@ -7420,13 +7480,13 @@ namespace Smash4Probe
+ 			return;
+ 		std::unique_lock _l(s_rbWorkMutex);
+ 		RbWorkThreadInfo& w = RbWorkInfo(thread);
+-		if (!w.loader && !w.files)
++		if (!w.loader && !w.files && !w.stream)
+ 			return;
+ 		w.slices++;
+ 		if (w.resumeLr.size() < 16 && memory_isAddressRangeAccessible(thread, sizeof(OSThread_t)))
+ 			w.resumeLr[_swapEndianU32(((OSThread_t*)memory_getPointerFromVirtualOffset(thread))->context.lr)]++;
+-		if (s_rbSkipLoading == RB_LOADSKIP_SLICES && w.loader)
+-			s_rbWork++;
++		if ((s_rbSkipLoading == RB_LOADSKIP_SLICES && w.loader) || (s_rbSkipLoading == RB_LOADSKIP_FILES && w.stream && s_rbSkipStreamOn))
++			s_rbWork++;                               // 0039: the sound stream's slices (its reads' completions) count too
+ 	}
+ 
+ 	static void RbWorkFile(uint32 t)
+@@ -7436,7 +7496,7 @@ namespace Smash4Probe
+ 		std::unique_lock _l(s_rbWorkMutex);
+ 		RbWorkThreadInfo& w = RbWorkInfo(t);
+ 		w.files++;
+-		if (s_rbSkipLoading == RB_LOADSKIP_FILES && !w.sound)
++		if (s_rbSkipLoading == RB_LOADSKIP_FILES && (!w.sound || (w.stream && s_rbSkipStreamOn)))
+ 			s_rbWork++;
+ 	}
+ 
+@@ -7537,6 +7597,7 @@ namespace Smash4Probe
+ 	static std::vector<RbNusCmd> s_rbNusNew;        // the re-run's list for the current key
+ 	static uint64 s_rbNusKey = ~0ull;
+ 	static uint32 s_rbNusIdx = 0;
++	static size_t s_rbNusPos = 0;                    // 0039: where the forward search of the recorded list goes on
+ 	static bool s_rbNusDiverged = false, s_rbNusKeyRerun = false;
+ 	enum : uint32 { RB_SNDDROP_OFF = 0, RB_SNDDROP_MATCH = 1, RB_SNDDROP_ALL = 2 };
+ 	static uint32 s_rbSndDrop = RB_SNDDROP_MATCH;
+@@ -7551,33 +7612,61 @@ namespace Smash4Probe
+ 		s_rbNusKey = key;
+ 		s_rbNusKeyRerun = rerun;
+ 		s_rbNusIdx = 0;
++		s_rbNusPos = 0;
+ 		s_rbNusDiverged = false;
+ 		if (!rerun)
+ 			s_rbNusFrames[key].clear();
+ 		while (s_rbNusFrames.size() > 64)               // the frames no rollback reaches
+ 			s_rbNusFrames.erase(s_rbNusFrames.begin());
+ 	}
+-	// true: this re-run allocation fails (a match of the recorded run's)
++	// 0039: run 32's P58 (sync, every 4th frame) let 24 - 66 re-run commands through per 600 frames, and P59 (every frame) repeated
++	// sounds: a re-run pass makes fewer commands than its live pass (P58: 36 against 196 live in the first 600 frames, the re-run
++	// passes covering half the frames), so its k-th command isn't the live run's k-th (an engine call that sends a command only when
++	// a value changed sees the value the live run already sent: the engine is outside the snapshot). Now a re-run command matches
++	// when it appears in the recorded list from the current position on (the list is searched forward and the position moves past the
++	// match); only one found nowhere further is different. And in sync mode, where a re-run is the live run again by construction,
++	// every re-run command fails (as P57) and the matcher only runs as a check: the ones it would have let through are counted and
++	// the first few logged, which in a sync run should be none.
++	static uint64 s_rbNusWouldLet = 0;
++	static uint32 s_rbNusLetLogged = 0;
+ 	static bool RbNusRecord(const PPCInterpreter_t* h, bool rerun)
+ 	{
+ 		const uint64 key = 2 * s_frame + (s_rbInStepNow ? 0 : 1);
+ 		RbNusSwitchKey(key, rerun);
+ 		const RbNusCmd c{ h->spr.LR, h->gpr[3], h->gpr[4] };
+-		const uint32 k = s_rbNusIdx++;
++		s_rbNusIdx++;
+ 		if (!rerun)
+ 		{
+ 			s_rbNusFrames[key].push_back(c);
++			s_rbNusPos = 0;
+ 			return false;
+ 		}
+ 		s_rbNusNew.push_back(c);
+-		if (s_rbSndDrop == RB_SNDDROP_ALL)
+-			return true;
++		bool found = false;
+ 		const auto it = s_rbNusFrames.find(key);
+-		if (!s_rbNusDiverged && it != s_rbNusFrames.end() && k < it->second.size() && it->second[k] == c)
++		if (it != s_rbNusFrames.end())
++			for (size_t i = s_rbNusPos; i < it->second.size(); i++)
++				if (it->second[i] == c)
++				{
++					s_rbNusPos = i + 1;
++					found = true;
++					break;
++				}
++		const bool sync = s_rbMode == RB_SYNC;
++		if (!found)
++		{
++			(sync ? s_rbNusWouldLet : s_rbNusLet)++;
++			if (s_rbNusLetLogged < 8)
++			{
++				s_rbNusLetLogged++;
++				Log("[rb] 0039: a re-run sound command not in its recorded run{}: caller 0x{:08x} r3 0x{:08x} r4 0x{:08x}, frame {} {}, #{} (recorded {}, from #{})",
++					sync ? " (sync: failed all the same)" : "", c.lr, c.a3, c.a4, s_frame, s_rbInStepNow ? "in the step" : "outside it", s_rbNusIdx - 1,
++					it != s_rbNusFrames.end() ? it->second.size() : 0, s_rbNusPos);
++			}
++		}
++		if (s_rbSndDrop == RB_SNDDROP_ALL || sync)
+ 			return true;
+-		s_rbNusDiverged = true;
+-		s_rbNusLet++;
+-		return false;
++		return found;
+ 	}
+ 
+ 	static void HLE_RbNusCmdAlloc(PPCInterpreter_t* h)
+@@ -7664,6 +7753,33 @@ namespace Smash4Probe
+ 		return false;
+ 	}
+ 
++	// 0039: the GPU's writes into guest memory during a session, by kind, and how many land in the effect heap (stream-out offsets,
++	// for the effects that stay: what the GPU keeps of a particle system the snapshot doesn't rewind)
++	static std::atomic<uint64> s_rbGpuWriteKind[Smash4Probe::GPU_KIND_COUNT], s_rbGpuWriteEft[Smash4Probe::GPU_KIND_COUNT];
++	static void RbGpuWriteCount(uint32 kind, uint32 addr)
++	{
++		if (!s_rbSession || kind >= GPU_KIND_COUNT)
++			return;
++		s_rbGpuWriteKind[kind].fetch_add(1, std::memory_order_relaxed);
++		if (addr >= s_rbEftLo.load(std::memory_order_relaxed) && addr < s_rbEftHi.load(std::memory_order_relaxed))
++			s_rbGpuWriteEft[kind].fetch_add(1, std::memory_order_relaxed);
++	}
++	static void RbGpuWriteLog(const char* when)
++	{
++		static const char* const names[] = { "mem writes", "EOP timestamps", "semaphores", "register shadows", "stream-out offsets", "stream-out data",
++			"stream-out signatures", "sample timers", "bottom-of-pipe", "query results", "texture readbacks", "surface readbacks", "surface copies",
++			"flip counts" };
++		static_assert(sizeof(names) / sizeof(names[0]) == Smash4Probe::GPU_KIND_COUNT);
++		std::string t;
++		for (uint32 k = 0; k < Smash4Probe::GPU_KIND_COUNT; k++)
++		{
++			const uint64 n = s_rbGpuWriteKind[k].exchange(0), e = s_rbGpuWriteEft[k].exchange(0);
++			if (n)
++				t += fmt::format("{}{} {} (in the effect heap {})", t.empty() ? "" : ", ", names[k], n, e);
++		}
++		Log("[rb] {} session {} frame {}: GPU writes into guest memory (0039): {}", when, s_sessionIndex, s_frame, t.empty() ? std::string("none") : t);
++	}
++
+ 	static void RbCensusLog(const char* when)
+ 	{
+ 		{
+@@ -7704,11 +7820,12 @@ namespace Smash4Probe
+ 			cs += fmt::format(" others x{}", s_rbNus.callersMore);
+ 		Log("[rb] {} session {} frame {}: the sound engine's command allocator 0x{:08x} (0036, {}): the logic thread live {}, in re-run passes {}{}; "
+ 			"other threads {}{}; callers{}", when, s_sessionIndex, s_frame, RB_NUS_CMD_ALLOC, s_rbNusHooked ? "hooked" : "NOT hooked", s_rbNus.logicLive,
+-			s_rbNus.logicRerun, s_rbSndDropOn ? fmt::format(" (0038: failed as repeats of the recorded run {}, let through as different {}{})", s_rbNus.dropped,
+-				s_rbNusLet, s_rbSndDrop == RB_SNDDROP_ALL ? ", CEMU_SMASH4_RB_SND_DROP=all" : "") : std::string(" (none failed: CEMU_SMASH4_RB_SND_DROP=0)"),
++			s_rbNus.logicRerun, s_rbSndDropOn ? fmt::format(" (0038 / 0039: failed {}, let through as different {}; not in the recorded run {}{})", s_rbNus.dropped,
++				s_rbNusLet, s_rbNusWouldLet, s_rbSndDrop == RB_SNDDROP_ALL ? ", CEMU_SMASH4_RB_SND_DROP=all" : s_rbMode == RB_SYNC ? ", sync: all failed" : "")
++				: std::string(" (none failed: CEMU_SMASH4_RB_SND_DROP=0)"),
+ 			s_rbNus.other, ts, cs.empty() ? std::string(" -") : cs);
+ 		s_rbNus = RbNusStats();
+-		s_rbNusLet = 0;
++		s_rbNusLet = s_rbNusWouldLet = 0;
+ 	}
+ 
+ 	// ---- 0035: AX voice starts. Run 28: every re-run still made its sounds again (P48: 298 per 600 frames, given the first run's
+@@ -7824,7 +7941,8 @@ namespace Smash4Probe
+ 			for (auto& [lr, c] : w.resumeLr)
+ 				if (n++ < 4)
+ 					lrs += fmt::format("{}0x{:08x} x{}", lrs.empty() ? "" : " ", lr, c);
+-			t += fmt::format("; 0x{:08x} '{}'{}: {} slices, {} file commands (resumed at {})", thread, w.name, w.sound ? " (sound, not counted)" : "",
++			t += fmt::format("; 0x{:08x} '{}'{}: {} slices, {} file commands (resumed at {})", thread, w.name,
++				w.stream && s_rbSkipStreamOn ? " (the sound stream: its slices and file commands counted, 0039)" : w.sound ? " (sound, not counted)" : "",
+ 				w.slices, w.files, lrs.empty() ? "-" : lrs);
+ 			w.slicesAll += w.slices;
+ 			w.filesAll += w.files;
+@@ -8050,6 +8168,11 @@ namespace Smash4Probe
+ 	static bool RbBegin(uint64 p0, uint64 K, bool corrected)
+ 	{
+ 		RbStageSet(RBS_BEGIN);                        // 0037
++		// 0039: the wait for the live frame's render comes first, before the checks: other threads run while it waits (the sound
++		// stream's reads among them), and the checks below then see their work (0032 - 0038 waited after the checks and the kills)
++		s_rbRenderObj = s_rbRenderObjKick;
++		RbWaitLiveRender();
++		RbStageSet(RBS_BEGIN);
+ 		const uint64 P = K + 1;
+ 		if (p0 > K || p0 < s_rbFirstFrame || P - p0 >= s_rbRingSize)
+ 		{
+@@ -8112,8 +8235,7 @@ namespace Smash4Probe
+ 		}
+ 		RbValidateHeapEx();                           // 0025
+ 		RbFxKillTakenBack(p0, K);                     // 0028: before the restore forgets them (0029: their snapshot writes undone)
+-		s_rbRenderObj = s_rbRenderObjKick;
+-		RbWaitLiveRender();                           // 0032: then the live frame's render done, on the live state, before the restore
++		// (0032's wait for the live frame's render: at the top since 0039)
+ 		RbExMerge();
+ 		RbKtBegin();                                  // 0021
+ 		RbGpuDrain();                                 // 0018
+@@ -8443,7 +8565,10 @@ namespace Smash4Probe
+ 	static void HLE_RbStepReturn(PPCInterpreter_t* hCPU)
+ 	{
+ 		if (s_session && CurThreadDet() == s_logicThread)
++		{
+ 			Rb_OnStepEnd(hCPU);
++			s_rbStepRetNs = s_rbRerun ? 0 : NowNs();  // 0039: the speed diagnostic (after any batch the step's return started)
++		}
+ 		RunDisplacedDet(hCPU, RB_STEP_RET_SITE, RB_STEP_RET_WORD);
+ 		if (CurThreadDet() == s_logicThread)
+ 			Rb_TraceIfDue(hCPU);                      // 0014: the pass after a restore, in the interpreter
+@@ -8996,6 +9121,8 @@ namespace Smash4Probe
+ 		RbAxLog("end of");
+ 		RbDlLog("end of");
+ 		RbCensusLog("end of");                        // 0036
++		RbGpuWriteLog("end of");                      // 0039
++		RbDrawWaitLog("end of");
+ 		s_rbNusFrames.clear();                        // 0038
+ 		s_rbNusNew.clear();
+ 		s_rbNusKey = ~0ull;
+@@ -9221,6 +9348,8 @@ namespace Smash4Probe
+ 			RbAxLog("every 600 frames:");
+ 			RbDlLog("every 600 frames:");
+ 			RbCensusLog("every 600 frames:");        // 0036
++			RbGpuWriteLog("every 600 frames:");      // 0039
++			RbDrawWaitLog("every 600 frames:");
+ 			RbStageSet(RBS_NONE);
+ 		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_MISPREDICT)
+@@ -9356,6 +9485,7 @@ namespace Smash4Probe
+ 		if (ParseEnv("CEMU_SMASH4_RB_WAIT_RENDER_MS", v) && v)
+ 			s_rbWaitRenderMs = std::min<uint32>(v, 1000);
+ 		s_rbSkipLoading = RB_LOADSKIP_FILES;          // 0033
++		s_rbSkipStreamOn = !Setting("CEMU_SMASH4_RB_SKIP_STREAM") || SettingOn("CEMU_SMASH4_RB_SKIP_STREAM"); // 0039
+ 		s_rbLoadSkipMax = 30;
+ 		if (ParseEnv("CEMU_SMASH4_RB_SKIP_LOADING_MAX", v))
+ 			s_rbLoadSkipMax = v;
+@@ -9455,7 +9585,8 @@ namespace Smash4Probe
+ 			"a loading thread's slice skipped (0032)" : "loading work not skipped", s_rbAttribDefer ? "where the writer's class changes" : "at every switch",
+ 			s_rbAttribRepeatFull ? "everything" : "the regions", s_rbWaitRenderOn ? "on" : "off");
+ 		Log("[rb] 0030: the scene render's kick {}", kickHooked ? "noted (draw / present skips follow the pass that kicked it)" : "not hooked (the code isn't the expected code)");
+-		s_rbDrawWaitHooked = s_rbDrawWaitOn && HookExact(RB_DRAWWAIT_SITE, RB_DRAWWAIT_WORD, "rbDrawWait", "rollback: the draw side's wait for the scene render"); // 0024
++		s_rbDrawWaitHooked = HookExact(RB_DRAWWAIT_SITE, RB_DRAWWAIT_WORD, "rbDrawWait", "rollback: the draw side's wait for the scene render"); // 0024 (0039: always, timed)
++		s_rbDwRetHooked = HookExact(RB_DRAWWAIT_RET_SITE, RB_DRAWWAIT_RET_WORD, "rbDrawWaitRet", "rollback: the draw side's wait returned"); // 0039
+ 		Log("[rb] 0023: re-run passes' scene renders {}; heaps {}", s_rbSkipRenderHooked ? "skipped" : s_rbSkipRenderOn ? "drawn (the call isn't the expected code)"
+ 			: "drawn (CEMU_SMASH4_RB_SKIP_RENDER=0)", s_rbHeapCheckOn ? "checked around restores" : "not checked (CEMU_SMASH4_RB_HEAP_CHECK=0)");
+ 		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}; traced re-run passes {}",
+@@ -9776,6 +9907,7 @@ namespace Smash4Probe
+ 		RbSndRegister(std::make_index_sequence<RB_SND_NSITES>{}); // 0018 / 0022
+ 		osLib_addFunction("smash4probe", "rbSceneRender", HLE_RbSceneRender); // 0023
+ 		osLib_addFunction("smash4probe", "rbDrawWait", HLE_RbDrawWait);       // 0024
++		osLib_addFunction("smash4probe", "rbDrawWaitRet", HLE_RbDrawWaitRet); // 0039
+ 		osLib_addFunction("smash4probe", "rbRenderKick", HLE_RbRenderKick);   // 0030
+ 		osLib_addFunction("smash4probe", "rbRenderBegin0", HLE_RbRenderBegin<0>); // 0035
+ 		osLib_addFunction("smash4probe", "rbRenderBegin1", HLE_RbRenderBegin<1>);

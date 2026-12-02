@@ -1119,3 +1119,34 @@ Two sessions of about 5 minutes. Get the newest build (Actions, newest green run
 **What it decides:**
 - Whether the sound stays right by default (and at every frame).
 - Whether skipping the replayed frames' own drawing work fixes the stuck and colour-changing effects.
+
+## Results: run 32 (P58, P59), 2026-12-02
+
+P58 sounded right but its effects were as before. P59 repeated sounds, ran slow, and crashed at the same point as P53: the music's
+next piece was being read from the disc when the build went back past the moment it was asked for, and the music player asked again
+while the first read was still going.
+
+The new build (patch 0039) never goes back past a music read, throws away every replayed frame's sound commands in this test, and
+measures more about the effects and the speed.
+
+## Run 33: P60 and P61 (the same test at full speed, then every frame)
+
+Two sessions of about 5 minutes. Get the newest build (Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`);
+`patches-applied.txt` must list `0039-smash4-rollback-stream-reads-sound-match-draw-wait.patch` too. The files `P60_sync_every4.bat`
+and `P61_sync.bat` come with it (or unzip `Phase2_run33_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P60_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Listen** (any sound twice, missing, cut short or stuck? the
+   music?) and **watch** (effects stuck or changing colour? speed?). Let it play through the results back to the main menu, wait
+   about a minute, close Cemu.
+2. Double-click `P61_sync.bat` and do the same match again (every frame): the same questions.
+3. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P60_` and `P61_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in both.
+
+**What it decides:**
+- Whether P61 gets past frame 852 now, and whether the sound is right at every frame.
+- Where the effects that stay come from (the display lists' and the GPU's counts), and how much time a later rollback point would save.

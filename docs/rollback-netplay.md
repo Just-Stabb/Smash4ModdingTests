@@ -2424,6 +2424,23 @@ Details: `cemu/README.md`, "Re-run sound commands and GPU draws dropped (0038)".
 - **Built** with MSVC on Actions: run 46903353629 (commit f2eda5c; every step passed; no warning in the changed files).
 - **Run 32** (`docs/rollback-phase2.md`): P58 (every 4th frame) and P59 (every frame).
 
+### Phase 2 results: run 32, P58 and P59 (2026-12-02)
+
+The 0038 build (Actions run 46903353629). P58 (every 4th frame): in sync to the end, sound right, effects as before; the matcher
+failed 12 - 36 re-run sound commands per 600 frames and let 24 - 66 through. 0038's draw skip never fired: every re-run draw went into
+a display list (2,641 of 2,641). P59 (every frame): sounds repeated, slow (a restore 21.2 ms, a rollback 30.8 ms wall), then a crash at
+frame 852, as P53: a failed `cemu_assert` in Cemu's `__FSPrepareCmd` (a file command on a busy command block), while the logic thread
+waited for the live render before a rollback.
+
+### Phase 2, after run 32: the sound stream, sound commands matched forward, the draw side's wait (patch 0039, 2026-12-02)
+
+Details: `cemu/README.md`, "The sound stream, sound commands matched forward, the draw side's wait (0039)".
+- **No rollback back past the sound engine's streaming reads** (the crash: the stream's state went back while its read went on).
+- **Re-run sound commands all fail in sync mode**; outside it they're matched forward through the recorded run.
+- **The re-run passes' display lists and the GPU's writes are followed**, for the effects.
+- **The draw side's wait for the render is timed** in live passes, for a later rollback point.
+- **Run 33** (`docs/rollback-phase2.md`): P60 (every 4th frame) and P61 (every frame).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

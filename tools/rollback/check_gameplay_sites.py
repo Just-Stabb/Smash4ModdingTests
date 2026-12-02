@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator. Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0039 the draw side's wait and its return. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -314,6 +314,9 @@ SITES = [
     (0x03674C00, "mflr r0", "the sound engine's command allocator 0x03674C00: HOOK SITE (0036)"),
     (0x03677B34, "bl 0x3674c00", "... called by a voice creator (0 back: the error path)"),
     (0x04AE1C14, "bl 0x4b80ab8", "the render thread's blocking wait (lr 0x04AE1C18 in run 29: NU's semaphore wait)"),
+    # 0039: the draw side's wait for the render and its return (both hooked, timed)
+    (0x033026EC, "bl 0x33026d8", "the draw side's wait for the scene render (OSWaitEvent(+0x2618)): HOOK SITE (0024, 0039)"),
+    (0x033026F0, "bl 0x3353578", "... its return: HOOK SITE (0039)"),
     (0x033FA7BC, "bl 0x3302e88", "... from the main loop, before the scene step (0x033FA7D4)"),
 ]
 
