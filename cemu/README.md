@@ -1413,7 +1413,8 @@ results and back to the menus, but the frames dropped every 10 s.
 Checked here: 0001 - 0033 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
 syntax check of `Smash4Probe.cpp` and `coreinit_FS.cpp` (`-Wall -Wextra`, no warning in `Smash4Probe.cpp`); `check_gameplay_sites.py`:
 249 of 249 sites; `cemu/tests/rollback_store_test.cpp` (0033: a file command counts, a sound stream's doesn't, slices don't; the
-attribution's reads where the class changes) passes, also with AddressSanitizer and UBSan. Not built yet.
+attribution's reads where the class changes) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46868559093 (commit 4c3857d; every step passed; no
+warning in `Smash4Probe.cpp` or `coreinit_FS.cpp`). Not run yet: run 27 (`docs/rollback-phase2.md`, P46 / P47).
 
 ## Updating the base
 

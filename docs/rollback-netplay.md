@@ -2294,6 +2294,7 @@ Details: `cemu/README.md`, "File commands stop a rollback, a cheaper attribution
 - **The attribution reads the write watch only where the writer's class changes**, and its repeats watch only the regions (the drop
   every 10 s).
 - 0032's restore after the live frame's render stays, still to be judged.
+- **Built** with MSVC on Actions: run 46868559093 (commit 4c3857d; every step passed; no warning in `Smash4Probe.cpp` or `coreinit_FS.cpp`).
 - **Run 27** (`docs/rollback-phase2.md`): P46 (every 4th frame) and P47 (every frame).
 
 ## Risks (known now)
