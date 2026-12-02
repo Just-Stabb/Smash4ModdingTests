@@ -2349,6 +2349,7 @@ Details: `cemu/README.md`, "The render wait at the present, repeated voices mute
 - **An AX voice that a re-run starts again after a restore is muted** (same samples as one started before the restore, within
   150 ms, once per voice and restore); voice starts are counted by thread.
 - **Display lists are followed** to find what keeps drawing the effects that stay (the effect library's own state doesn't).
+- **Built** with MSVC on Actions: run 46883920421 (commit bad86a5; every step passed; no warning in the changed files).
 - **Run 29** (`docs/rollback-phase2.md`): P51 (every 4th frame) and P52 (every frame).
 
 ## Risks (known now)

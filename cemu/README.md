@@ -1496,7 +1496,8 @@ Checked here: 0001 - 0035 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp`, `GX2_Event.cpp`, `ax_voice.cpp` and `ax_mix.cpp` (`-Wall -Wextra`, no warning in the changed
 code); `check_gameplay_sites.py`: 253 of 253 sites (the render loop's start-event return added); `cemu/tests/rollback_store_test.cpp`
 (0035: the wait ends at the present only in the kicked iteration and in a display wait; repeated voices muted once per restore,
-within the window; display lists followed and forgotten) passes, also with AddressSanitizer and UBSan. Not built yet.
+within the window; display lists followed and forgotten) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46883920421 (commit bad86a5; every step passed; no
+warning in the changed files). Not run yet: run 29 (`docs/rollback-phase2.md`, P51 / P52).
 
 ## Updating the base
 
