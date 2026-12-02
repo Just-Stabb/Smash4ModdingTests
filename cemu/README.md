@@ -1653,7 +1653,8 @@ crash: P53's crash didn't come back). P57's sound played once each, nothing cut 
 Checked here: 0001 - 0038 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
 syntax check of `Smash4Probe.cpp` and `GX2_Draw.cpp` (`-Wall -Wextra`, no warning in the changed code); `check_gameplay_sites.py`:
 256 of 256 sites; `cemu/tests/rollback_store_test.cpp` (0038: re-run commands fail while they match the recorded run's, the rest go
-through from the first difference and replace the record; `all`) passes, also with AddressSanitizer and UBSan. Not built yet.
+through from the first difference and replace the record; `all`) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46903353629 (commit f2eda5c; every step passed; no
+warning in the changed files). Not run yet: run 32 (`docs/rollback-phase2.md`, P58 / P59).
 
 ## Updating the base
 

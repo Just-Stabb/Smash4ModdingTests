@@ -2421,6 +2421,7 @@ Details: `cemu/README.md`, "Re-run sound commands and GPU draws dropped (0038)".
 - **A re-run pass's own GPU draws (outside display lists) are skipped**: the GPU work they did twice more per rollback isn't rewound;
   the effects that stay aren't extra draws of the picture.
 - **Speed**: a rollback started after the next pass's wait for the render (proposed, with its costs and risks); a diagnostic first.
+- **Built** with MSVC on Actions: run 46903353629 (commit f2eda5c; every step passed; no warning in the changed files).
 - **Run 32** (`docs/rollback-phase2.md`): P58 (every 4th frame) and P59 (every frame).
 
 ## Risks (known now)
