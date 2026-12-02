@@ -66,6 +66,6 @@ for %%D in ("%LOGDIR%\smash4_dump_*.bin" "%LOGDIR%\smash4_rbdiff_*.bin" "%LOGDIR
   echo   P56_%%~nxD
 )
 echo.
-echo Done. Next: P57_baseline_no_rollback.bat, the same match without going back.
+echo Done. Next: P57_test_no_rerun_sound.bat, P56 with the replayed frames sending no sound command.
 echo The files are in %LOGDIR%
 pause

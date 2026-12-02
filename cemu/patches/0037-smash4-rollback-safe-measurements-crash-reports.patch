@@ -18,6 +18,8 @@ And the crash reports:
 - WerRegisterAppLocalDump (where Windows has it) asks Windows Error Reporting to keep a dump of a crash no handler sees (a fast fail)
   in %LOCALAPPDATA%\CemuSmash4Dumps;
 - crash reports say where the probe last was (a save, a rollback's start, the render wait, the render chain's walk, a restore, ...).
+And the GX2 draws are counted by thread and pass (the logic thread live and in re-run passes, the render thread, others): run 30's
+census counted P53's re-run passes' draws with the live ones, so its draw counts didn't compare with P54's (no rollback).
 cemu/README.md "0036's measurements made safe, crashes reported (0037)", docs/rollback-netplay.md "Phase 2",
 docs/rollback-phase2.md.
 diff --git a/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp b/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp
@@ -69,8 +71,50 @@ index 12e947e..31cf0cb 100644
  	}
  }
  
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Draw.cpp b/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
+index 3a5fff5..922b80f 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
+@@ -1,4 +1,5 @@
+ #include "Cafe/HW/Latte/ISA/RegDefines.h"
++#include "Cafe/Smash4/Smash4Probe.h"                // patch 0037: draws counted by thread and pass
+ #include "GX2.h"
+ #include "Cafe/HW/Latte/Core/Latte.h"
+ #include "Cafe/HW/Latte/Core/LatteDraw.h"
+@@ -31,6 +32,7 @@ namespace GX2
+ 
+ 	void GX2DrawIndexedEx(GX2PrimitiveMode2 primitiveMode, uint32 count, GX2IndexType indexType, void* indexData, uint32 baseVertex, uint32 numInstances)
+ 	{
++		Smash4Probe::OnGx2Draw();               // patch 0037
+ 		GX2ReserveCmdSpace(3 + 3 + 2 + 2 + 6);
+ 		gx2WriteGather_submit(
+ 			// IT_SET_CTL_CONST
+@@ -56,6 +58,7 @@ namespace GX2
+ 
+ 	void GX2DrawIndexedEx2(GX2PrimitiveMode2 primitiveMode, uint32 count, GX2IndexType indexType, void* indexData, uint32 baseVertex, uint32 numInstances, uint32 baseInstance)
+ 	{
++		Smash4Probe::OnGx2Draw();               // patch 0037
+ 		GX2ReserveCmdSpace(3 + 3 + 3 + 2 + 2 + 6 + 3);
+ 		gx2WriteGather_submit(
+ 			// IT_SET_CTL_CONST
+@@ -88,6 +91,7 @@ namespace GX2
+ 
+ 	void GX2DrawEx(GX2PrimitiveMode2 primitiveMode, uint32 count, uint32 baseVertex, uint32 numInstances)
+ 	{
++		Smash4Probe::OnGx2Draw();               // patch 0037
+ 		GX2ReserveCmdSpace(3 + 3 + 2 + 2 + 6);
+ 		gx2WriteGather_submit(
+ 			// IT_SET_CTL_CONST
+@@ -111,6 +115,7 @@ namespace GX2
+ 
+ 	void GX2DrawIndexedImmediateEx(GX2PrimitiveMode2 primitiveMode, uint32 count, GX2IndexType indexType, void* indexData, uint32 baseVertex, uint32 numInstances)
+ 	{
++		Smash4Probe::OnGx2Draw();               // patch 0037
+ 		uint32* indexDataU32 = (uint32*)indexData;
+ 		uint32 numIndexU32s;
+ 		bool use32BitIndices = false;
 diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
-index 556ed9b..3aa3d42 100644
+index 556ed9b..c6df26f 100644
 --- a/src/Cafe/Smash4/Smash4Probe.cpp
 +++ b/src/Cafe/Smash4/Smash4Probe.cpp
 @@ -3078,6 +3078,18 @@ namespace Smash4Probe
@@ -240,7 +284,15 @@ index 556ed9b..3aa3d42 100644
  	}
  
  	static void RbNoteCpuThread()
-@@ -7349,6 +7450,52 @@ namespace Smash4Probe
+@@ -6500,6 +6601,7 @@ namespace Smash4Probe
+ 	static bool s_rbKickRerun = false;
+ 	static std::atomic<uint64> s_rbRenderBegun{ 0 }, s_rbRenderSwaps{ 0 }, s_rbSwapsAtBegin{ 0 }; // 0035 (below, at the render wait)
+ 	static uint64 s_rbKickBegun = 0;
++	static uint32 s_rbRenderObj = 0, s_rbRenderThread = 0;   // 0032: the render loop's object and thread
+ 	constexpr uint32 RB_KICK_SITE = 0x03302E88, RB_KICK_WORD = 0x3863263C;   // addi r3, r3, 0x263C (then b OSSignalEvent)
+ 	static uint32 s_rbRenderObjKick = 0;
+ 	static void HLE_RbRenderKick(PPCInterpreter_t* h)
+@@ -7349,6 +7451,52 @@ namespace Smash4Probe
  		RbWorkFile(cur ? memory_getVirtualOffsetFromPointer(cur) : 0);
  	}
  
@@ -293,7 +345,7 @@ index 556ed9b..3aa3d42 100644
  	// ---- 0036: what the game calls, by name, and the sound engine's command allocations ----
  	// Run 29: 0035's AX hook (AXSetVoiceState(1)) never ran ("AX voices started 0" on every line, menus too), nor did 0034's
  	// stack-handle path: the hooked start paths see one start a frame, not the fighters' sounds. So this patch measures first:
-@@ -7365,8 +7512,8 @@ namespace Smash4Probe
+@@ -7365,8 +7513,8 @@ namespace Smash4Probe
  	struct RbNusStats
  	{
  		uint64 logicLive = 0, logicRerun = 0, dropped = 0, other = 0;
@@ -304,7 +356,7 @@ index 556ed9b..3aa3d42 100644
  	};
  	static RbNusStats s_rbNus;
  	static std::mutex s_rbNusMutex;
-@@ -7382,12 +7529,18 @@ namespace Smash4Probe
+@@ -7382,12 +7530,18 @@ namespace Smash4Probe
  			else
  			{
  				s_rbNus.other++;
@@ -328,7 +380,45 @@ index 556ed9b..3aa3d42 100644
  			if (logic && s_rbRerun && s_rbSndDropOn && RbActive())
  			{
  				s_rbNus.dropped++;
-@@ -7420,14 +7573,15 @@ namespace Smash4Probe
+@@ -7398,8 +7552,37 @@ namespace Smash4Probe
+ 		RunDisplaced(h, RB_NUS_CMD_ALLOC, RB_NUS_CMD_ALLOC_WORD);
+ 	}
+ 
++	// 0037: GX2's draws by thread and pass. Run 30's census counted all draws together: P53 (every 4th frame) 64,151 GX2DrawEx and
++	// 5,022 GX2DrawIndexedEx in its first 600 frames against 62,931 and 3,513 in P54 (no rollback), but P53's include the re-run
++	// passes' draw sides. Now the logic thread's draws in live passes and in re-run passes, the render thread's and the others' are
++	// counted apart, so the live picture's draws compare with P54's: draws that grow with the rollbacks and stay mean something
++	// outside the snapshot issues the effects that stay
++	static std::atomic<uint64> s_rbDrawLive{ 0 }, s_rbDrawRerun{ 0 }, s_rbDrawRender{ 0 }, s_rbDrawOther{ 0 };
++	static RbThreadCounts s_rbDrawThreads;
++	void OnGx2Draw()
++	{
++		if (!s_rbSession)
++			return;
++		const uint32 t = CurThreadDet();
++		if (t && t == s_logicThread)
++			(s_rbRerun ? s_rbDrawRerun : s_rbDrawLive).fetch_add(1, std::memory_order_relaxed);
++		else if (t && t == s_rbRenderThread)
++			s_rbDrawRender.fetch_add(1, std::memory_order_relaxed);
++		else
++		{
++			s_rbDrawOther.fetch_add(1, std::memory_order_relaxed);
++			RbCountThread(s_rbDrawThreads, t);
++		}
++	}
++
+ 	static void RbCensusLog(const char* when)
+ 	{
++		{
++			const uint64 o = s_rbDrawOther.exchange(0);
++			Log("[rb] {} session {} frame {}: GX2 draws by thread (0037): the logic thread in live passes {}, in re-run passes {}; the render thread {}; "
++				"others {}{}", when, s_sessionIndex, s_frame, s_rbDrawLive.exchange(0), s_rbDrawRerun.exchange(0), s_rbDrawRender.exchange(0), o,
++				o ? RbThreadCountsText(s_rbDrawThreads) : std::string(""));
++		}
+ 		std::vector<std::pair<std::string, uint64>> v;
+ 		PPCInterpreter_hleCallCounts(v, true);
+ 		std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+@@ -7420,14 +7603,15 @@ namespace Smash4Probe
  			snd.empty() ? " none" : snd, draw.empty() ? " none" : draw, top.empty() ? " none" : top);
  		std::unique_lock _l(s_rbNusMutex);
  		std::vector<std::pair<uint64, uint32>> cv;
@@ -349,7 +439,16 @@ index 556ed9b..3aa3d42 100644
  		Log("[rb] {} session {} frame {}: the sound engine's command allocator 0x{:08x} (0036, {}): the logic thread live {}, in re-run passes {}{}; "
  			"other threads {}{}; callers{}", when, s_sessionIndex, s_frame, RB_NUS_CMD_ALLOC, s_rbNusHooked ? "hooked" : "NOT hooked", s_rbNus.logicLive,
  			s_rbNus.logicRerun, s_rbSndDropOn ? fmt::format(" (failed on purpose, CEMU_SMASH4_RB_SND_DROP=1: {})", s_rbNus.dropped) : std::string(""),
-@@ -7588,7 +7742,7 @@ namespace Smash4Probe
+@@ -7567,7 +7751,7 @@ namespace Smash4Probe
+ 	// render thread on the queue at the event + 0xC, the event's state word; an OSEvent's thread queue is at + 0x10, so the wait never
+ 	// saw the thread back (it was, within a millisecond or two). Now the queue at + 0x10, a cap of 20 ms
+ 	// (CEMU_SMASH4_RB_WAIT_RENDER_MS) and the waits that ran out counted, the first ones logged with the thread's state
+-	static uint32 s_rbRenderObj = 0, s_rbRenderThread = 0;
++	// (0037: s_rbRenderObj / s_rbRenderThread are declared with the kick, above)
+ 	static bool s_rbWaitRenderOn = true;
+ 	static uint32 s_rbWaitRenderMs = 20, s_rbWaitRenderLogged = 0;
+ 	constexpr uint32 RB_EVENT_QUEUE = 0x10;            // offsetof(OSEvent, threadQueue)
+@@ -7588,7 +7772,7 @@ namespace Smash4Probe
  		std::map<uint32, uint64> otherLr;
  		uint64 chains = 0;                            // 0036: the blocked render thread's call chains (once a wait)
  		std::map<std::string, uint64> chainCount;
@@ -358,7 +457,7 @@ index 556ed9b..3aa3d42 100644
  	};
  	static RbRenderWaitStats s_rbRw;
  	template<int W>
-@@ -7612,9 +7766,7 @@ namespace Smash4Probe
+@@ -7612,9 +7796,7 @@ namespace Smash4Probe
  		}
  		s_rbRenderSwaps++;                            // the render side's present (the render thread's, or NU's command manager's)
  		(t && t == s_rbRenderThread ? s_rbRw.swapsRender : s_rbRw.swapsOther)++;
@@ -369,7 +468,7 @@ index 556ed9b..3aa3d42 100644
  	}
  	static void RbRenderWaitLog(const char* when)
  	{
-@@ -7632,9 +7784,7 @@ namespace Smash4Probe
+@@ -7632,9 +7814,7 @@ namespace Smash4Probe
  			"presents by the render thread {}, the logic thread {}, others {}", when, s_sessionIndex, s_frame, s_rbRw.byStart, s_rbRw.bySwap,
  			s_rbRw.ranOut, s_rbRw.sRunning, s_rbRw.sVsync, s_rbRw.sFlip, s_rbRw.sStart, s_rbRw.sOther, lrs.empty() ? "" : " (waiting from" + lrs + ")",
  			s_rbRw.swapsRender, s_rbRw.swapsLogic, s_rbRw.swapsOther);
@@ -380,7 +479,7 @@ index 556ed9b..3aa3d42 100644
  		std::vector<std::pair<uint64, std::string>> cv;
  		for (auto& [c, n] : s_rbRw.chainCount)
  			cv.push_back({ n, c });
-@@ -7642,11 +7792,12 @@ namespace Smash4Probe
+@@ -7642,11 +7822,12 @@ namespace Smash4Probe
  		for (size_t i = 0; i < cv.size() && i < 3; i++)
  			ch += fmt::format("; x{}: {}", cv[i].first, cv[i].second);
  		Log("[rb] {} session {} frame {}: the render chain (0036): presents by{}; the render thread blocked elsewhere, its call chains taken {}{}", when,
@@ -394,7 +493,7 @@ index 556ed9b..3aa3d42 100644
  		if (!s_rbWaitRenderOn || !s_rbRenderObj)
  			return;
  		if (!s_rbRenderThread)
-@@ -7699,12 +7850,15 @@ namespace Smash4Probe
+@@ -7699,12 +7880,15 @@ namespace Smash4Probe
  				if (!chainTaken)
  				{
  					chainTaken = true;
@@ -412,7 +511,7 @@ index 556ed9b..3aa3d42 100644
  							break;
  						chain += fmt::format(" < 0x{:08x}", memory_readU32(next + 4));
  						sp = next;
-@@ -7715,6 +7869,7 @@ namespace Smash4Probe
+@@ -7715,6 +7899,7 @@ namespace Smash4Probe
  				}
  			}
  			waited = true;
@@ -420,7 +519,7 @@ index 556ed9b..3aa3d42 100644
  			coreinit::OSSleepTicks(TIMER_HZ / 4000); // 0.25 ms: the render thread runs
  		}
  		if (waited)
-@@ -7772,6 +7927,7 @@ namespace Smash4Probe
+@@ -7772,6 +7957,7 @@ namespace Smash4Probe
  
  	static bool RbBegin(uint64 p0, uint64 K, bool corrected)
  	{
@@ -428,7 +527,7 @@ index 556ed9b..3aa3d42 100644
  		const uint64 P = K + 1;
  		if (p0 > K || p0 < s_rbFirstFrame || P - p0 >= s_rbRingSize)
  		{
-@@ -7927,6 +8083,7 @@ namespace Smash4Probe
+@@ -7927,6 +8113,7 @@ namespace Smash4Probe
  	// at the step return of the last re-run frame, after its save
  	static void RbFinish(PPCInterpreter_t* hCPU)
  	{
@@ -436,7 +535,7 @@ index 556ed9b..3aa3d42 100644
  		const uint64 p0 = s_rbFromFrame, K = s_rbToFrame;
  		if (!RbHeapsCheck("after the batch's re-run passes")) // 0023
  			RbStopAfterBatch("a heap was damaged after a batch's re-run passes");
-@@ -8289,6 +8446,7 @@ namespace Smash4Probe
+@@ -8289,6 +8476,7 @@ namespace Smash4Probe
  
  	static void RbAttribStart(uint64 F)
  	{
@@ -444,7 +543,7 @@ index 556ed9b..3aa3d42 100644
  		if (!s_rbWatch || s_rbFull)
  			return;
  		s_rbWatchAll.clear();
-@@ -8355,6 +8513,7 @@ namespace Smash4Probe
+@@ -8355,6 +8543,7 @@ namespace Smash4Probe
  	// a range's bits: 1 the logic thread in the step, 4 the logic thread outside it (the draw side, the loop), 2 another thread
  	static void RbAttribFinish()
  	{
@@ -452,7 +551,7 @@ index 556ed9b..3aa3d42 100644
  		s_rbAttrib = false;
  		s_rbGNames.clear();
  		GDumpRegions(s_rbGNames);
-@@ -8929,12 +9088,14 @@ namespace Smash4Probe
+@@ -8929,12 +9118,14 @@ namespace Smash4Probe
  			RbAttribStart(F);
  		if (F % 600 == 0)
  		{
@@ -467,3 +566,14 @@ index 556ed9b..3aa3d42 100644
  		}
  		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_MISPREDICT)
  		{
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 1b82507..d552dc6 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -69,4 +69,6 @@ namespace Smash4Probe
+ 	bool OnAxVoiceStart(uint32 index, uint32 samples, uint32 currentOffset, uint32 format);
+ 	void OnAxVoiceStop(uint32 index);
+ 	bool AxVoiceMuted(uint32 index);
++	// patch 0037: a GX2 draw (GX2DrawEx / GX2DrawIndexedEx / ...2 / ImmediateEx), counted by thread and pass during a session
++	void OnGx2Draw();
+ }

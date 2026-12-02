@@ -1549,7 +1549,9 @@ warning in the changed files). Not run yet: run 30 (`docs/rollback-phase2.md`, P
 ## 0036's measurements made safe, crashes reported (0037)
 
 Run 30's P53 (`docs/rollback-netplay.md`, "Phase 2 results: run 30") died during frame 853, 21 frames after the attribution's repeat
-(830 - 832) and one frame after a rollback (852 back to 850) that completed. There was no CRASH REPORT line (0012's vectored handler
+(830 - 832) and one frame after a rollback (852 back to 850) that completed. P54, the same build and match without rollbacks, ran the
+whole tape (to 8091) at 60 frames a wall second with every 0036 count in place, so the crash needs rollbacks: what of 0036 acts only
+around them is the render chain's walk (in the wait before a restore) and the allocator hook in re-run passes. There was no CRASH REPORT line (0012's vectored handler
 reports access violations, C++ throws and stack overflows once rollbacks have run) and nothing in Cemu's log: the process ended
 without an exception a handler saw (a fast fail, such as a heap corruption check or a stack buffer overrun), or with a stack
 overflow whose report needed more stack than was left. The logs point at no line, so the cause isn't known; 0036's additions that run
@@ -1587,12 +1589,18 @@ P53's first 600-frame lines (the measurements did run, and each showed it):
   that takes a command buffer), from the render function `0x03333A88` (slot `+0x1AC` of its renderer, 0x40 bytes in), from the render
   loop `0x033021D0`. It waits for NU's command manager to free a command buffer, which follows the display; it hasn't drawn yet, so a
   restore can't start before that wait is over.
-- **GX2 draws**: 64,151 `GX2DrawEx` and 5,022 `GX2DrawIndexedEx` in the first 600 frames (P57 is the baseline to compare with).
+- **GX2 draws**: 64,151 `GX2DrawEx` and 5,022 `GX2DrawIndexedEx` in the first 600 frames, against P54's (no rollback) 62,931 and
+  3,513; P54's battle drew 62,900 - 77,900 / 2,900 - 6,200 per 600 frames. P53's counts include the re-run passes' draw sides, so they
+  don't compare: now **GX2's draws are counted by thread and pass** (`GX2DrawEx`, `GX2DrawIndexedEx`, `...Ex2`, `...ImmediateEx` call
+  the probe): the logic thread's in live passes and in re-run passes, the render thread's and the others'. The live picture's draws
+  then compare with P54's: draws that grow with the rollbacks and stay mean something outside the snapshot issues the effects that
+  stay.
 
 Checked here: 0001 - 0037 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
-syntax check of `Smash4Probe.cpp` and `PPCInterpreterHLE.cpp` (`-Wall -Wextra`, no warning in the changed code; the Windows crash code
-is checked by the MSVC build); `check_gameplay_sites.py`: 256 of 256 sites; `cemu/tests/rollback_store_test.cpp` (0037: the fixed
-per-thread and caller tables, the render chain's walk stopping where its back chain leaves the stack) passes, also with
+syntax check of `Smash4Probe.cpp`, `PPCInterpreterHLE.cpp` and `GX2_Draw.cpp` (`-Wall -Wextra`, no warning in the changed code; the
+Windows crash code is checked by the MSVC build); `check_gameplay_sites.py`: 256 of 256 sites; `cemu/tests/rollback_store_test.cpp`
+(0037: the fixed per-thread and caller tables, the render chain's walk stopping where its back chain leaves the stack, the draws by
+thread) passes, also with
 AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base

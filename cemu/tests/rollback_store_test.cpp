@@ -1575,9 +1575,12 @@ static void TestHeapCheckAndRender()
 			HLE_RbNusCmdAlloc(&cpu);
 		}
 		CHECK(s_rbNus.callersMore == 9 && s_rbNus.other == 41);
+		s_rbDrawLive = s_rbDrawRerun = s_rbDrawRender = s_rbDrawOther = 0;
+		OnGx2Draw();                                     // 0037: no current guest thread here: counted as another thread's
+		CHECK(s_rbDrawOther == 1 && s_rbDrawLive == 0);
 		const int r0 = g_censusReads;
 		RbCensusLog("test:");
-		CHECK(g_censusReads == r0 + 1 && s_rbNus.other == 0);
+		CHECK(g_censusReads == r0 + 1 && s_rbNus.other == 0 && s_rbDrawOther == 0);
 		s_rbSession = sess0;
 	}
 	// 0037: per-thread counts in a fixed table: 8 threads, then "others"; thread 0 (the host) goes to "others"; the text empties it

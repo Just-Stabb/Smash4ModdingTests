@@ -1054,37 +1054,37 @@ with the new `Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder.
 - What the render thread waits on while the build waits for it, and which thread shows the frames.
 - Whether the stuck effects come from extra draws or from stale picture data (P53's draw counts against P54's).
 
-## Results: run 30 (P53), 2026-12-02
+## Results: run 30 (P53, P54), 2026-12-02
 
-P53 crashed about 14 seconds into the match, with no report from the build or from Cemu. Its first 10 seconds of records did come in:
-the game's sound engine mixes its sounds itself (so a repeated sound has to be stopped inside it), and the render thread waits at
-the start of each frame for the part of the game that sends frames to the screen.
+P53 crashed about 14 seconds into the match, with no report from the build or from Cemu. P54 (no rollbacks) ran to the end
+normally, so the crash comes with the rollbacks. P53's first 10 seconds of records did come in: the game's sound engine mixes its
+sounds itself (so a repeated sound has to be stopped inside it), and the render thread waits at the start of each frame for the part
+of the game that sends frames to the screen.
 
-The new build (patch 0037) makes the new measurements safer and catches more kinds of crash, with a dump file. Run 30's three
-sessions are run again under new numbers.
+The new build (patch 0037) makes the new measurements safer, catches more kinds of crash with a dump file, and counts the drawing
+of the live picture apart from the replayed frames'. P54 stays as the comparison, so run 31 has two sessions.
 
-## Run 31: P56, P57 and P58 (rollbacks, no rollbacks, and a sound test)
+## Run 31: P56 and P57 (rollbacks with the counts, and a sound test)
 
-The same three sessions as run 30, about 5 minutes each. Get the newest build (Actions, newest green run on
-`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0037-smash4-rollback-safe-measurements-crash-reports.patch`
-too. The files `P56_sync_every4.bat`, `P57_baseline_no_rollback.bat` and `P58_test_no_rerun_sound.bat` come with it (or unzip
-`Phase2_run31_bat_files.zip` into the folder with the new `Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder.
+About 5 minutes each. Get the newest build (Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`);
+`patches-applied.txt` must list `0037-smash4-rollback-safe-measurements-crash-reports.patch` too. The files `P56_sync_every4.bat` and
+`P57_test_no_rerun_sound.bat` come with it (or unzip `Phase2_run31_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` in Cemu's log folder.
 
 1. Double-click `P56_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
    vs a level 9 CPU Mario. Once it starts, don't touch the controller. Let it play through the results back to the main menu, wait
    about a minute, close Cemu.
-2. Double-click `P57_baseline_no_rollback.bat` and do the same match again (no rollbacks: it should look and sound normal).
-3. Double-click `P58_test_no_rerun_sound.bat` and do the same match again. **Listen**: are sounds still played twice? Is any sound
+2. Double-click `P57_test_no_rerun_sound.bat` and do the same match again. **Listen**: are sounds still played twice? Is any sound
    missing, cut short, or stuck (a sound that goes on and on)?
-4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump. Also open `%LOCALAPPDATA%\CemuSmash4Dumps`
+3. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump. Also open `%LOCALAPPDATA%\CemuSmash4Dumps`
    (paste it into Explorer's address bar) and send any file in it. **If it freezes for more than a minute:** close Cemu (Task Manager
    if needed). Then go on with the next step.
 
-**Send back:** every `P56_`, `P57_` and `P58_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
-`smash4_rbdiff_` or `smash4_crash_` files), any file in `%LOCALAPPDATA%\CemuSmash4Dumps`, zipped, and what you heard in P58 (and
-anything odd in the others).
+**Send back:** every `P56_` and `P57_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), any file in `%LOCALAPPDATA%\CemuSmash4Dumps`, zipped, and what you heard in P57 (and
+anything odd in P56).
 
 **What it decides:**
-- Whether the replayed frames' sound commands are what repeats the sounds (P58), and what the render thread waits on.
-- Whether the stuck effects come from extra draws (P56's draw counts against P57's).
+- Whether the replayed frames' sound commands are what repeats the sounds (P57), and what the render thread waits on.
+- Whether the stuck effects come from extra draws (P56's live draws against P54's).
 - If anything crashes again, where (the report and the dump).

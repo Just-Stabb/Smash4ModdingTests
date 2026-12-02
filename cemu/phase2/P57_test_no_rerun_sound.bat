@@ -1,8 +1,8 @@
 @echo off
-rem Rollback phase 2, run 31, session P58: a test: P56 with the replayed frames sending the sound engine no command, CEMU_SMASH4_RB_SND_DROP=1
+rem Rollback phase 2, run 31, session P57: a test: P56 with the replayed frames sending the sound engine no command, CEMU_SMASH4_RB_SND_DROP=1
 rem Put this file in the same folder as the new Cemu.exe (the build with patches 0001 to 0037)
 rem and double-click it. It starts Cemu with the test settings, waits for you to close Cemu, then renames
-rem the logs to P58_... for you. Full steps: rollback-phase2.md, "Run 31".
+rem the logs to P57_... for you. Full steps: rollback-phase2.md, "Run 31".
 setlocal
 cd /d "%~dp0"
 if not exist "Cemu.exe" (
@@ -45,7 +45,7 @@ set CEMU_SMASH4_RB_EVERY=4
 rem test: in replayed frames the sound engine's command allocator fails, so they make no sound command
 set CEMU_SMASH4_RB_SND_DROP=1
 echo.
-echo Session P58: a test: P56 with the replayed frames sending the sound engine no command, CEMU_SMASH4_RB_SND_DROP=1
+echo Session P57: a test: P56 with the replayed frames sending the sound engine no command, CEMU_SMASH4_RB_SND_DROP=1
 echo Set up the same match as in C8: Smash, 1 minute timed, items off, Kongo Jungle 64, you as DK vs a level 9 CPU Mario.
 echo Once the match starts, don't touch the controller. Let it play through the victory screen and the results
 echo (if it stays on a results screen, press A to go on) back to the main menu, wait about a minute there, then close Cemu.
@@ -57,17 +57,17 @@ start "" /wait "%~dp0Cemu.exe"
 echo Cemu closed. Renaming the logs in %LOGDIR% ...
 for %%F in (smash4_probe.log smash4_checksums.log log.txt) do (
   if exist "%LOGDIR%\%%F" (
-    move /Y "%LOGDIR%\%%F" "%LOGDIR%\P58_%%F" >nul
-    echo   P58_%%F
+    move /Y "%LOGDIR%\%%F" "%LOGDIR%\P57_%%F" >nul
+    echo   P57_%%F
   ) else (
     echo   %%F not found
   )
 )
 for %%D in ("%LOGDIR%\smash4_dump_*.bin" "%LOGDIR%\smash4_rbdiff_*.bin" "%LOGDIR%\smash4_crash_*.dmp") do (
-  move /Y "%%~fD" "%LOGDIR%\P58_%%~nxD" >nul
-  echo   P58_%%~nxD
+  move /Y "%%~fD" "%LOGDIR%\P57_%%~nxD" >nul
+  echo   P57_%%~nxD
 )
 echo.
-echo Done. That was the last session of run 31. Zip every P56_, P57_ and P58_ file and send them.
+echo Done. That was the last session of run 31. Zip every P56_ and P57_ file and send them.
 echo The files are in %LOGDIR%
 pause
