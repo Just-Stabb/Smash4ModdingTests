@@ -47,6 +47,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0037-smash4-rollback-safe-measurements-crash-reports.patch` | 0036's measurements made safe, crashes reported (phase 2, on top of 0001 - 0036): the render chain's walk inside the render thread's stack, the per-thread counts in fixed tables, the census's names built on first use; fatal exceptions reported from a helper thread, std::terminate and pure virtual calls, Windows Error Reporting's local dumps |
 | `patches/0038-smash4-rollback-rerun-sound-draws-dropped.patch` | Re-run sound commands and GPU draws dropped (phase 2, on top of 0001 - 0037): a re-run pass's sound command fails while it repeats the recorded run's (the repeated sounds; a misprediction's corrected sounds go through), and its own GPU draws outside display lists are skipped |
 | `patches/0039-smash4-rollback-stream-reads-sound-match-draw-wait.patch` | The sound stream, sound commands matched forward, the draw side's wait (phase 2, on top of 0001 - 0038): no rollback back past the sound engine's streaming reads (the frame-852 crash in `__FSPrepareCmd`); re-run sound commands all fail in sync mode, matched forward otherwise; the re-run passes' display lists and the GPU's writes followed; the draw side's wait timed |
+| `patches/0040-smash4-rollback-presents-per-render-sound-union-fx-free-binds.patch` | Presents per scene render, sound lists merged, draws from the effect heap's free blocks (phase 2, on top of 0001 - 0039): during rollbacks a present is shown once per scene render made (the slow start: re-run passes' presents each took a vsync); re-run sound commands matched out of order against a merged recorded list, a stack second argument not compared; GPU buffers bound into the effect heap's free blocks counted and their draws not made |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -109,6 +110,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0036-smash4-rollback-measure-c
 git apply path\to\Smash4ModdingTests\cemu\patches\0037-smash4-rollback-safe-measurements-crash-reports.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0038-smash4-rollback-rerun-sound-draws-dropped.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0039-smash4-rollback-stream-reads-sound-match-draw-wait.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0040-smash4-rollback-presents-per-render-sound-union-fx-free-binds.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -573,6 +575,8 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_WAIT_RENDER`, `_WAIT_RENDER_MS` | 0032 / 0034 / 0035: `0`: a restore doesn't wait for the live frame's render first; `done`: it waits for the render's start event, not its present; the wait's limit in ms (20) |
 | `CEMU_SMASH4_RB_SND_DROP` | 0036 / 0038: (default) a re-run pass's sound command fails while it repeats the recorded run's; `0`: none fail; `all`: every re-run command fails |
 | `CEMU_SMASH4_RB_SKIP_STREAM` | 0039: `0`: the sound engine's streaming reads don't stop a rollback (0033) |
+| `CEMU_SMASH4_RB_PRESENTS` | 0040: `kick`: during rollbacks the command manager's presents follow the pass that last kicked the render (0031), not one shown per scene render made |
+| `CEMU_SMASH4_RB_FX_ORPHAN` | 0040: (default) the draw right after a GPU buffer bound into one of the effect heap's free blocks isn't made during rollbacks; `count`: counted only; `0`: off |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
@@ -1699,7 +1703,62 @@ Checked here: 0001 - 0039 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in the changed code); `check_gameplay_sites.py`: 258 of 258 sites (the
 draw side's wait and its return); `cemu/tests/rollback_store_test.cpp` (0039: the stream's reads and slices count, a re-run with
 fewer commands still matches forward, sync fails all and counts) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46910573791 (commit 62f4d88; every step passed; no
-warning in `Smash4Probe.cpp`). Not run yet: run 33 (`docs/rollback-phase2.md`, P60 / P61).
+warning in `Smash4Probe.cpp`). Run 33: see the next section.
+
+## Presents per scene render, sound lists merged, draws from the effect heap's free blocks (0040)
+
+Phase 2, run 33 (`docs/rollback-netplay.md`, "Phase 2 results: run 33"): P60 (every 4th frame) and P61 (every frame) ran to the end
+without a crash and without doubled or cut sound; both were slower than 60 at first (P60 until about 39 s, P61 until about 16 s, then
+smooth); the effects stayed as before.
+
+- **The slow start: re-run passes' presents.** NU's command manager presents once per main-loop pass (through a vtable, `0x036F4E88`),
+  re-run passes included, and each present that is shown takes an emulated vsync. 0031's rule (a present follows the pass that last
+  kicked the render) skipped only part of them: in the first 600 frames P60 skipped 90 of its 178 re-run passes' presents, P61 349 of
+  698, and the share grew as the passes' phase against the render drifted. Live fps = 60 x live frames / presents shown fits every
+  600-frame window within 0.3 fps: P60 48.5 / 50.0 / 53.0 / 55.6 / 58.2 measured against 48.5 / 50.0 / 52.9 / 55.6 / 58.3 predicted,
+  P61 36.6 / 57.0 / 59.4 against 36.7 / 57.1 / 59.6. P54 (no rollbacks) presented once per frame and ran at 60 from the start. The
+  draw side's wait (0039) was about 13.7 ms a pass without rollbacks: vsync pacing, not a late render. P61's render-wait run-outs
+  (348 / 381 / 30 / 4 / 1 / 0 per 600 frames) fall with the same curve: the render was waiting on the extra vsyncs. Now, during
+  rollbacks, a present off the logic thread is shown only when a scene render was made since the last shown one (HLE_RbSceneRender
+  adds a credit, at most 3; a re-run kick's skipped render adds none); outside rollbacks every present is shown. Logged every 600
+  frames: "presents (0040, ...)": renders made, shown, skipped, shown outside rollbacks, renders beyond 3, and how often 0031's rule
+  would have decided otherwise. Shown should be about the live frames, and fps 60 from the first window.
+  `CEMU_SMASH4_RB_PRESENTS=kick`: 0031's rule.
+- **Sound: "not in the recorded run" in P61.** P61's matcher check counted 34 / 74 / 66 re-run commands per 600 frames that the
+  recorded run didn't have (P60: 0). With a rollback every frame each frame is re-run twice, and 0038 replaced a frame's recorded
+  list with its re-run's: the second re-run compared against the first re-run's list, which is shorter (an engine call that sends a
+  command only when a value changed). And the logged commands differed only in their second argument (r4), an address on the logic
+  thread's stack (`0x0E206B80` / `0x0E206B98` / `0x0E206AD0`), which depends on the call path's depth. Now a re-run command matches
+  any command of its frame's recorded list not matched yet (forward from the position first, then from the start: out of order,
+  counted); the commands a re-run makes that the list doesn't have are added to it at their positions when the frame's re-run ends
+  (a union: the live run's stay); a second argument inside the logic thread's stack isn't compared (counted). The allocator line
+  adds "0040: matched out of order, added to a recorded list, second arguments on the logic thread's stack". The sync check should
+  say 0 in P63 too.
+- **Effects: draws from the effect heap's free blocks.** What run 33 rules out: P60 called no display list last built in a re-run
+  pass (0 in every window) and its effects stuck as P61's (438 / 521 calls), so the re-run passes' display lists aren't the holder; P61's
+  calls of them follow its render-wait run-outs (the live render late, not the re-run's drawing). The GPU's stream-out writes into
+  the effect heap are once per live frame in both (174 / 182 in the second 600 frames) and don't depend on rollbacks. The byte check
+  (P60's first / re-run dumps at frame 240) shows the effect library's view matrices and its triple buffers (`0x47E45F00`,
+  `0x47EA9C00`, `0x47F0D900`, 0x63C00 bytes each) differing between a frame's first run and its re-run: blocks the render side
+  writes and the snapshot keeps. The most likely holder now (not shown yet): a restore puts the effect heap's allocator (in the snapshot) back while the render side goes on
+  drawing with buffers it bound from that heap: a block the restore made free again (an emitter's particle buffer allocated after
+  the save) is still drawn from, and a new emitter can be given the same bytes. Run 18 (0012) restored those GPU-written blocks
+  and every dust effect stayed for good, the same picture. The test: at each save the effect heap's free blocks are read
+  (an expanded heap: 'EXPH', its free chain at +0x40, blocks 'FR' with their size at +4 and next at +0xC, data at +0x14); every
+  vertex attribute buffer (`GX2SetAttribBuffer`) and uniform block (`_GX2SubmitUniformBlock`) bound into the effect heap is
+  checked against them and the live chain (a block found free at the save and allocated since counts as "stale", not free). A
+  bind into a free block is counted, the first 8 logged with the binding thread's call chain, and during rollbacks the draw right
+  after it isn't made. Logged every 600 frames: "GPU buffers bound (0040, ...)": binds, into the effect heap, into a free block,
+  stale, draws right after such a bind, not made, the free blocks at the last save. If the free-block binds are non-zero in
+  rollback windows and the stuck effects go (P62 against P64, the same every-4th-frame session with `CEMU_SMASH4_RB_FX_ORPHAN=count`), that's the holder; if they're 0,
+  the render side isn't drawing from freed memory and the next candidate is the effect library's emitter state outside its heap.
+
+Checked here: 0001 - 0040 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp`, `GX2_Draw.cpp` and `GX2_shader_legacy.cpp` (`-Wall -Wextra`, no warning in the changed code);
+`check_gameplay_sites.py`: 258 of 258 sites (0040 adds none: its hooks are Cemu's GX2 calls); `cemu/tests/rollback_store_test.cpp`
+(0040: a present per render made, the cap of 3, every present outside rollbacks; out-of-order matches, the union list in sync mode,
+a stack second argument; a bind into a free block, the draw after it not made, a slot bound again, a stale block, `count`) passes,
+also with AddressSanitizer and UBSan. Not built yet.
 
 ## Updating the base
 

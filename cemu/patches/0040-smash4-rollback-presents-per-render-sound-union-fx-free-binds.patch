@@ -1,0 +1,509 @@
+Smash 4 rollback phase 2, after run 33: a present shown once per scene render made (the slow start), re-run sound commands
+matched out of order into a merged list (P61's "not in the recorded run"), GPU buffers bound into the effect heap's free blocks
+counted and their draws not made (a direct test of the stuck effects); applied after 0001-0039 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 33: P60 (every 4th frame) and P61 (every frame) ran without a crash or doubled
+sound, but slower than 60 at first (P60 to about 39 s, P61 to about 16 s), and the effects stayed as before. Live fps was
+60 x live frames / (the command manager's presents not skipped) in every 600-frame window, within 0.3 fps (P60 48.5 / 50.0 /
+53.0 / 55.6 / 58.2 against 48.5 / 50.0 / 52.9 / 55.6 / 58.3; P61 36.6 / 57.0 / 59.4 against 36.7 / 57.1 / 59.6): every main-loop
+pass presents, re-run passes too, and 0031's rule (a present follows the pass that last kicked the render) skipped only part of
+the re-run passes' presents (P60's first window 90 of 178, P61's 349 of 698), the share growing as the passes' phase drifted.
+Each shown present takes a vsync. P61's matcher said "not in the recorded run" 34 / 74 / 66 times per 600 frames: in sync mode
+every frame is re-run twice and 0038's list replacement made the second re-run compare against the first re-run's (shorter)
+list, and some commands' second argument is an address on the logic thread's stack, which differs between call paths.
+Now:
+- off the logic thread, during rollbacks, a command-manager present is shown only when a scene render was made since the last
+  shown one (credits, at most 3); CEMU_SMASH4_RB_PRESENTS=kick: 0031's rule;
+- a re-run sound command matches any recorded command of its frame not matched yet (out of order too); commands a re-run makes
+  that the recorded run didn't are added to the recorded list (a union, not a replacement); a second argument on the logic
+  thread's stack isn't compared;
+- the effect heap's free blocks are read at each save; a vertex attribute buffer or uniform block bound into one is counted
+  (the first 8 logged with the call chain) and the draw right after it isn't made during rollbacks;
+  CEMU_SMASH4_RB_FX_ORPHAN=count: counted only, =0: off.
+cemu/README.md "Presents per scene render, sound lists merged, draws from the effect heap's free blocks (0040)",
+docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Draw.cpp b/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
+index 9755763..7d9dd01 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
+@@ -15,6 +15,7 @@ namespace GX2
+ {
+ 	void GX2SetAttribBuffer(uint32 bufferIndex, uint32 sizeInBytes, uint32 stride, void* data)
+ 	{
++		Smash4Probe::OnGx2Bind(0, bufferIndex, memory_getVirtualOffsetFromPointer(data)); // patch 0040
+ 		GX2ReserveCmdSpace(9);
+ 		MPTR physicalAddress = memory_virtualToPhysical(memory_getVirtualOffsetFromPointer(data));
+ 		// write PM4 command
+diff --git a/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp b/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
+index 560ae05..76111ca 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "GX2.h"
+ #include "GX2_Shader.h"
++#include "Cafe/Smash4/Smash4Probe.h"
+ 
+ void gx2Export_GX2SetPixelShader(PPCInterpreter_t* hCPU)
+ {
+@@ -280,6 +281,9 @@ void gx2Export_GX2SetComputeShader(PPCInterpreter_t* hCPU)
+ 
+ void _GX2SubmitUniformBlock(uint32 registerBase, uint32 index, MPTR virtualAddress, uint32 size)
+ {
++	// patch 0040: the bound buffer checked against the effect heap's free blocks during a rollback session
++	Smash4Probe::OnGx2Bind(registerBase == mmSQ_VTX_UNIFORM_BLOCK_START - mmSQ_TEX_RESOURCE_WORD0 ? 1 :
++		registerBase == mmSQ_PS_UNIFORM_BLOCK_START - mmSQ_TEX_RESOURCE_WORD0 ? 2 : 3, index, virtualAddress);
+ 	GX2::GX2ReserveCmdSpace(9);
+ 	gx2WriteGather_submit(pm4HeaderType3(IT_SET_RESOURCE, 8),
+ 		registerBase + index * 7,
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 73133f8..28bf5d4 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3242,6 +3242,7 @@ namespace Smash4Probe
+ 	// a rollback back past one is skipped (about 10 - 20 rollbacks per 600 frames). CEMU_SMASH4_RB_SKIP_STREAM=0: not counted (0033)
+ 	static bool s_rbSkipStreamOn = true;
+ 	static std::atomic<uint32> s_rbEftLo{ 0 }, s_rbEftHi{ 0 }; // 0039: the effect heap (region eft), for the GPU writes' count
++	static void RbFxFreeRefresh();                     // 0040 (at the draws, below): the effect heap's free blocks, at each save
+ 	// a rule that skips every rollback isn't a rule: after this many in a row (CEMU_SMASH4_RB_SKIP_LOADING_MAX, 0: never) it stops for the
+ 	// session, logged with the threads that tripped it
+ 	static uint32 s_rbLoadSkipRun = 0, s_rbLoadSkipMax = 30;
+@@ -4246,6 +4247,7 @@ namespace Smash4Probe
+ 		const sint64 t0 = NowNs();
+ 		RbSndOnSave(k);                               // 0017
+ 		RbTdOnSave(k);                                // 0020: held teardowns out of reach made before the save
++		RbFxFreeRefresh();                            // 0040
+ 		uint64 npages = 0;
+ 		if (s_rbFull)
+ 		{
+@@ -6638,8 +6640,70 @@ namespace Smash4Probe
+ 		return CurThreadDet() == s_logicThread ? s_rbRerun : s_rbKickRerun;
+ 	}
+ 
++	// 0040: run 33's live frames per wall second fit 60 x (live frames) / (NU's command manager's presents that reached the screen) in
++	// every 600-frame window of both sessions (P60 48.5 / 50.0 / 53.0 / 55.6 / 58.2 against 48.5 / 50.0 / 52.9 / 55.6 / 58.3 so worked
++	// out; P61 36.6 / 57.0 / 59.4 against 36.7 / 57.1 / 59.6): the command manager presents once per main-loop pass, re-run passes
++	// included (P61: 1,297 presents for 600 live and 698 re-run passes), each present that reaches the screen takes an emulated vsync,
++	// and 0031's rule (a present follows the pass that last kicked the render) caught only part of the re-run passes' presents (P60
++	// 90 of 178 in its first 600 frames, P61 349 of 698), more as the match went on (the command manager's phase against the logic
++	// thread drifted): hence the slow start, the recovery after 16 s (P61) / 39 s (P60), and P54 (no rollback) at 60 from the start.
++	// Now a present off the logic thread reaches the screen only while a scene render was made (its render function called, 0023's
++	// skip not taken) since the last present that did: each render made gives one present, a re-run pass (whose render is skipped)
++	// none. Counted every 600 frames with how often 0031's rule would have decided otherwise. CEMU_SMASH4_RB_PRESENTS=kick: 0031's rule
++	enum : uint32 { RB_PRESENTS_KICK = 0, RB_PRESENTS_RENDERS = 1 };
++	static uint32 s_rbPresentRule = RB_PRESENTS_RENDERS;
++	static std::atomic<int> s_rbPresentCredit{ 0 };
++	static std::atomic<uint64> s_rbPrShown{ 0 }, s_rbPrSkipped{ 0 }, s_rbPrRenders{ 0 }, s_rbPrCapped{ 0 }, s_rbPrKickDiffer{ 0 }, s_rbPrIdle{ 0 };
++	constexpr int RB_PRESENT_CREDIT_MAX = 3;
++	static void RbPresentRenderMade()               // the scene render thread calls its render function (HLE_RbSceneRender)
++	{
++		if (!s_rbSession)
++			return;
++		s_rbPrRenders.fetch_add(1, std::memory_order_relaxed);
++		const int c = s_rbPresentCredit.load();
++		if (c < RB_PRESENT_CREDIT_MAX)
++			s_rbPresentCredit.store(c + 1);
++		else
++			s_rbPrCapped.fetch_add(1, std::memory_order_relaxed);
++	}
++	// a present off the logic thread: true = not shown
++	static bool RbPresentByRenders()
++	{
++		const int c = s_rbPresentCredit.load();
++		const bool made = c > 0;
++		if (made)
++			s_rbPresentCredit.store(c - 1);
++		if (!s_rbSkipPresentOn || !RbActive())
++		{
++			s_rbPrIdle.fetch_add(1, std::memory_order_relaxed); // no rollbacks running: shown, as always
++			s_rbFpsPresents++;
++			return false;
++		}
++		if (made == s_rbKickRerun)                   // 0031 would have skipped a shown one, or shown a skipped one
++			s_rbPrKickDiffer.fetch_add(1, std::memory_order_relaxed);
++		if (!made)
++		{
++			s_rbSt.presentsSkipped++;
++			s_rbPrSkipped.fetch_add(1, std::memory_order_relaxed);
++			return true;
++		}
++		s_rbPrShown.fetch_add(1, std::memory_order_relaxed);
++		s_rbFpsPresents++;
++		return false;
++	}
++	static void RbPresentLog(const char* when)
++	{
++		Log("[rb] {} session {} frame {}: presents (0040, {}): scene renders made {}, presents shown {}, skipped {} (no render made since the last "
++			"shown), shown outside rollbacks {}, renders beyond {} unpresented {}; 0031's rule (the kicking pass) would have decided otherwise {} times",
++			when, s_sessionIndex, s_frame, s_rbPresentRule == RB_PRESENTS_RENDERS ? "one per scene render made" : "CEMU_SMASH4_RB_PRESENTS=kick: counted only",
++			s_rbPrRenders.exchange(0), s_rbPrShown.exchange(0), s_rbPrSkipped.exchange(0), s_rbPrIdle.exchange(0), RB_PRESENT_CREDIT_MAX,
++			s_rbPrCapped.exchange(0), s_rbPrKickDiffer.exchange(0));
++	}
++
+ 	bool SkipPresent(uint32 kind)
+ 	{
++		if (kind == 0 && s_rbSession && s_rbPresentRule == RB_PRESENTS_RENDERS && CurThreadDet() != s_logicThread)
++			return RbPresentByRenders();          // 0040
+ 		// 0031: only the present (kind 0) follows the kicking pass; the vsync / flip waits (1, 2) follow the current state on every
+ 		// thread again, as before 0030. Run 24: with the live frame's render no longer skipped, its vsync wait (and NU's command
+ 		// manager's) ran inside each batch, and every rollback waited 26 ms for them before its first re-run pass could go on
+@@ -7455,6 +7519,7 @@ namespace Smash4Probe
+ 			h->instructionPointer = RB_RENDER_CALL_SITE + 4;
+ 			return;
+ 		}
++		RbPresentRenderMade();                        // 0040: a present is owed for this render
+ 		h->spr.LR = RB_RENDER_CALL_SITE + 4;
+ 		h->instructionPointer = RB_RENDER_FN;
+ 	}
+@@ -7602,12 +7667,42 @@ namespace Smash4Probe
+ 	enum : uint32 { RB_SNDDROP_OFF = 0, RB_SNDDROP_MATCH = 1, RB_SNDDROP_ALL = 2 };
+ 	static uint32 s_rbSndDrop = RB_SNDDROP_MATCH;
+ 	static uint64 s_rbNusLet = 0;                    // re-run commands let through (they differed from the recorded run)
++	// 0040: run 33's P61 (sync, a rollback every frame) counted 34 / 74 / 66 re-run commands per 600 frames "not in the recorded run"
++	// (P60, every 4th frame: 0). Every frame is re-run twice there, and the second re-run was matched against the first re-run's list,
++	// which had replaced the live one: a re-run makes fewer commands than its live pass (the engine, outside the snapshot, sends some
++	// only on a change), so the second re-run's commands weren't all in it. The logged ones also differed from the record only in their
++	// second argument, an address on the logic thread's stack (0x0E206B80 / 0x0E206B98 / 0x0E206AD0 ...), which depends on the call path.
++	// Now: a command's second argument counts only when it isn't on the logic thread's stack; a re-run command matches any recorded one
++	// not matched yet (forward from the last match first, then from the start: counted as out of order); and at the end of a re-run's
++	// frame side the recorded list keeps its commands, with the re-run's unmatched ones added where they came (a union: a later re-run of
++	// the same frame is matched against everything either run sent)
++	static std::vector<uint8> s_rbNusUsed;           // the recorded list's entries matched by the current re-run
++	static std::vector<std::pair<size_t, RbNusCmd>> s_rbNusAdd; // the re-run's unmatched commands, with where they go in the list
++	static uint64 s_rbNusOutOfOrder = 0, s_rbNusMerged = 0, s_rbNusStackArgs = 0;
+ 	static void RbNusSwitchKey(uint64 key, bool rerun)
+ 	{
+ 		if (key == s_rbNusKey && rerun == s_rbNusKeyRerun)
+ 			return;
+-		if (s_rbNusKeyRerun && s_rbNusKey != ~0ull)
+-			s_rbNusFrames[s_rbNusKey].swap(s_rbNusNew); // the re-run's list replaces the recorded one
++		if (s_rbNusKeyRerun && s_rbNusKey != ~0ull && !s_rbNusAdd.empty())
++		{
++			std::vector<RbNusCmd>& rec = s_rbNusFrames[s_rbNusKey];
++			std::vector<RbNusCmd> merged;
++			merged.reserve(rec.size() + s_rbNusAdd.size());
++			size_t j = 0;
++			for (size_t i = 0; i <= rec.size(); i++)
++			{
++				for (; j < s_rbNusAdd.size() && s_rbNusAdd[j].first == i; j++)
++					merged.push_back(s_rbNusAdd[j].second);
++				if (i < rec.size())
++					merged.push_back(rec[i]);
++			}
++			for (; j < s_rbNusAdd.size(); j++)
++				merged.push_back(s_rbNusAdd[j].second);
++			s_rbNusMerged += s_rbNusAdd.size();
++			rec.swap(merged);                           // 0040: the union of the recorded run and the re-run
++		}
++		s_rbNusAdd.clear();
++		s_rbNusUsed.clear();
+ 		s_rbNusNew.clear();
+ 		s_rbNusKey = key;
+ 		s_rbNusKeyRerun = rerun;
+@@ -7629,11 +7724,26 @@ namespace Smash4Probe
+ 	// the first few logged, which in a sync run should be none.
+ 	static uint64 s_rbNusWouldLet = 0;
+ 	static uint32 s_rbNusLetLogged = 0;
++	constexpr uint32 RB_NUS_STACK_ARG = 0xFFFFFFFF;
++	// 0040: whether a is on the logic thread's stack
++	static bool RbOnLogicStack(uint32 a)
++	{
++		if (!s_logicThread || !memory_isAddressRangeAccessible(s_logicThread, sizeof(OSThread_t)))
++			return false;
++		const auto* o = (const OSThread_t*)memory_getPointerFromVirtualOffset(s_logicThread);
++		const uint32 lo = o->stackEnd.GetMPTR(), hi = o->stackBase.GetMPTR();
++		return lo && hi > lo && a >= lo && a < hi;
++	}
+ 	static bool RbNusRecord(const PPCInterpreter_t* h, bool rerun)
+ 	{
+ 		const uint64 key = 2 * s_frame + (s_rbInStepNow ? 0 : 1);
+ 		RbNusSwitchKey(key, rerun);
+-		const RbNusCmd c{ h->spr.LR, h->gpr[3], h->gpr[4] };
++		RbNusCmd c{ h->spr.LR, h->gpr[3], h->gpr[4] };
++		if (RbOnLogicStack(c.a4))
++		{
++			c.a4 = RB_NUS_STACK_ARG;                    // 0040: a stack address: not compared
++			s_rbNusStackArgs++;
++		}
+ 		s_rbNusIdx++;
+ 		if (!rerun)
+ 		{
+@@ -7645,16 +7755,28 @@ namespace Smash4Probe
+ 		bool found = false;
+ 		const auto it = s_rbNusFrames.find(key);
+ 		if (it != s_rbNusFrames.end())
+-			for (size_t i = s_rbNusPos; i < it->second.size(); i++)
+-				if (it->second[i] == c)
++		{
++			std::vector<RbNusCmd>& rec = it->second;
++			s_rbNusUsed.resize(rec.size(), 0);
++			for (size_t i = s_rbNusPos; i < rec.size() && !found; i++)
++				if (!s_rbNusUsed[i] && rec[i] == c)
+ 				{
++					s_rbNusUsed[i] = 1;
+ 					s_rbNusPos = i + 1;
+ 					found = true;
+-					break;
+ 				}
++			for (size_t i = 0; i < s_rbNusPos && i < rec.size() && !found; i++)
++				if (!s_rbNusUsed[i] && rec[i] == c)
++				{
++					s_rbNusUsed[i] = 1;                     // 0040: out of order (the position stays)
++					found = true;
++					s_rbNusOutOfOrder++;
++				}
++		}
+ 		const bool sync = s_rbMode == RB_SYNC;
+ 		if (!found)
+ 		{
++			s_rbNusAdd.push_back({ s_rbNusPos, c });    // 0040: into the recorded list at the key's end
+ 			(sync ? s_rbNusWouldLet : s_rbNusLet)++;
+ 			if (s_rbNusLetLogged < 8)
+ 			{
+@@ -7721,10 +7843,169 @@ namespace Smash4Probe
+ 	static std::atomic<uint64> s_rbDrawRerunSkipped{ 0 }, s_rbDrawRerunListed{ 0 };
+ 	static bool s_rbSkipRerunDraws = true;
+ 	static RbThreadCounts s_rbDrawThreads;
++
++	// ---- 0040: draws from the effect heap's free blocks ----
++	// The effects that stay (dust, landing, wind, shield hits; they change colour; run 18 saw them into the menus) aren't held by the
++	// effect library: its system reads the same with and without rollbacks (0035), the re-run passes' own draws all go into display
++	// lists (0038 / 0039: 0 skipped) and lists built in re-runs reach the GPU only while the render is late (0039: 0 in P60, 438 / 521 /
++	// 38 / 4 / 1 / 0 per 600 frames in P61, with the render wait's run-outs: 348 / 381 / 30 / 4 / 1 / 0), while P60 shows the same
++	// effects; the effect heap's stream-out writes come once per live frame in both runs (174 / 258 in the same windows of P60 and
++	// P61). What draws them is outside the snapshot, and it draws from somewhere: an effect that stays and changes colour fits a draw
++	// that still reads an effect's buffers after the effect library freed them (the memory then holds whatever is put there next).
++	// Each GPU buffer the game binds (GX2SetAttribBuffer, GX2R included, and the vertex / pixel / geometry uniform blocks) that points
++	// into the effect heap is checked against the heap's free blocks (taken at every save, an address found there checked again on the
++	// live heap): every 600 frames the binds into the effect heap, those into a free block (with the first ones logged: thread,
++	// caller chain, block) and the draws made with one bound. CEMU_SMASH4_RB_FX_ORPHAN: on (the default) such a draw isn't made, so
++	// whether the stuck effects go is the test; =count: counted only; =0: not checked
++	enum : uint32 { RB_FXORPHAN_OFF = 0, RB_FXORPHAN_COUNT = 1, RB_FXORPHAN_SKIP = 2 };
++	static uint32 s_rbFxOrphan = RB_FXORPHAN_SKIP;
++	static std::mutex s_rbFxFreeMutex;
++	static std::vector<std::pair<uint32, uint32>> s_rbFxFree;   // the free blocks (header to end), sorted
++	static uint32 s_rbFxHeap = 0;                    // the effect heap's header (0: not an expanded heap)
++	static std::atomic<uint64> s_rbFxBinds{ 0 }, s_rbFxBindsEft{ 0 }, s_rbFxBindsFree{ 0 }, s_rbFxBindsStale{ 0 }, s_rbFxDrawsOrphan{ 0 },
++		s_rbFxDrawsSkipped{ 0 }, s_rbFxRefreshes{ 0 };
++	static std::atomic<uint32> s_rbFxFreeN{ 0 };
++	static uint32 s_rbFxOrphanLogged = 0;
++	static thread_local uint64 t_rbFxOrphanMask = 0;   // the bind slots holding a free block's address on this thread
++	// the free chain of the expanded heap at `heap`: {block header, block end} (a block: +4 its data size, +0xC the next; data at +0x14)
++	static bool RbExpHeapFree(uint32 heap, std::vector<std::pair<uint32, uint32>>& out, uint32 probe = 0, bool* inFree = nullptr)
++	{
++		if (!heap || !memory_isAddressRangeAccessible(heap, 0x54) || memory_readU32(heap) != RB_EXPH)
++			return false;
++		uint32 b = memory_readU32(heap + 0x40);
++		for (uint32 n = 0; b && n < 65536; n++)
++		{
++			if (!memory_isAddressRangeAccessible(b, 0x14) || (memory_readU32(b) >> 16) != 0x4652) // 'FR'
++				return false;
++			const uint32 end = b + 0x14 + memory_readU32(b + 4);
++			if (inFree && probe >= b && probe < end)
++			{
++				*inFree = true;
++				return true;
++			}
++			if (!inFree)
++				out.push_back({ b, end });
++			b = memory_readU32(b + 0xC);
++		}
++		return true;
++	}
++	static void RbFxFreeRefresh()
++	{
++		if (!s_rbSession || s_rbFxOrphan == RB_FXORPHAN_OFF)
++			return;
++		const uint32 lo = s_rbEftLo.load();
++		std::vector<std::pair<uint32, uint32>> v;
++		const bool ok = lo && RbExpHeapFree(lo, v);
++		std::sort(v.begin(), v.end());
++		std::unique_lock _l(s_rbFxFreeMutex);
++		s_rbFxHeap = ok ? lo : 0;
++		s_rbFxFree.swap(v);
++		s_rbFxFreeN = (uint32)s_rbFxFree.size();
++		s_rbFxRefreshes.fetch_add(1, std::memory_order_relaxed);
++	}
++	static std::string RbStackChainText(uint32 thread, uint32 lr, uint32 sp, int depth)
++	{
++		std::string chain = fmt::format("0x{:08x}", lr);
++		if (!thread || !memory_isAddressRangeAccessible(thread, sizeof(OSThread_t)))
++			return chain;
++		auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(thread);
++		const uint32 slo = o->stackEnd.GetMPTR(), shi = o->stackBase.GetMPTR();
++		for (int d = 0; d < depth && slo && shi > slo && sp >= slo && sp + 8 <= shi && !(sp & 3) && memory_isAddressRangeAccessible(sp, 4); d++)
++		{
++			const uint32 next = memory_readU32(sp);
++			if (next <= sp || next + 8 > shi || (next & 3) || !memory_isAddressRangeAccessible(next, 8))
++				break;
++			chain += fmt::format(" < 0x{:08x}", memory_readU32(next + 4));
++			sp = next;
++		}
++		return chain;
++	}
++	// kind 0 an attribute buffer, 1 a vertex uniform block, 2 a pixel one, 3 a geometry one; index its slot
++	void OnGx2Bind(uint32 kind, uint32 index, uint32 addr)
++	{
++		if (!s_rbSession || s_rbFxOrphan == RB_FXORPHAN_OFF || kind > 3 || index >= 16)
++		{
++			t_rbFxOrphanMask = 0;
++			return;
++		}
++		const uint64 bit = 1ull << (kind * 16 + index);
++		s_rbFxBinds.fetch_add(1, std::memory_order_relaxed);
++		const uint32 lo = s_rbEftLo.load(std::memory_order_relaxed), hi = s_rbEftHi.load(std::memory_order_relaxed);
++		if (!(addr >= lo && addr < hi))
++		{
++			t_rbFxOrphanMask &= ~bit;
++			return;
++		}
++		s_rbFxBindsEft.fetch_add(1, std::memory_order_relaxed);
++		bool cachedFree = false;
++		uint32 heap = 0, fb = 0, fe = 0;
++		{
++			std::unique_lock _l(s_rbFxFreeMutex);
++			heap = s_rbFxHeap;
++			auto it = std::upper_bound(s_rbFxFree.begin(), s_rbFxFree.end(), std::make_pair(addr, 0xFFFFFFFFu));
++			if (it != s_rbFxFree.begin())
++			{
++				--it;
++				if (addr >= it->first && addr < it->second)
++				{
++					cachedFree = true;
++					fb = it->first;
++					fe = it->second;
++				}
++			}
++		}
++		bool liveFree = false;
++		if (cachedFree)
++		{
++			std::vector<std::pair<uint32, uint32>> none;
++			RbExpHeapFree(heap, none, addr, &liveFree);  // allocated since the save: not free any more
++			if (!liveFree)
++				s_rbFxBindsStale.fetch_add(1, std::memory_order_relaxed);
++		}
++		if (!liveFree)
++		{
++			t_rbFxOrphanMask &= ~bit;
++			return;
++		}
++		t_rbFxOrphanMask |= bit;
++		s_rbFxBindsFree.fetch_add(1, std::memory_order_relaxed);
++		if (s_rbFxOrphanLogged < 8)
++		{
++			s_rbFxOrphanLogged++;
++			PPCInterpreter_t* h = PPCInterpreter_getCurrentInstance();
++			const uint32 t = CurThreadDet();
++			static const char* const kn[4] = { "attribute buffer", "vertex uniform block", "pixel uniform block", "geometry uniform block" };
++			Log("[rb] 0040: a GPU buffer bound into a free block of the effect heap: {} {} at 0x{:08x} ({}; free block 0x{:08x}-0x{:08x}), thread 0x{:08x} {}, "
++				"calls {}; frame {}, {}", kn[kind], index, addr, RbName(addr), fb, fe, t, RbThreadName(t),
++				h ? RbStackChainText(t, h->spr.LR, h->gpr[1], 6) : std::string("-"), s_frame, s_rbRerun ? "re-running" : "live");
++		}
++	}
++	static void RbFxBindLog(const char* when)
++	{
++		Log("[rb] {} session {} frame {}: GPU buffers bound (0040, {}): {} in all, into the effect heap {} ({}), into one of its free blocks {} "
++			"(found free at the save but allocated since: {}); draws right after such a bind {}, not made {}; free blocks at the last save {}, saves read {}",
++			when, s_sessionIndex, s_frame, s_rbFxOrphan == RB_FXORPHAN_SKIP ? "draws from a free block not made" : s_rbFxOrphan == RB_FXORPHAN_COUNT ?
++			"counted only" : "not checked", s_rbFxBinds.exchange(0), s_rbFxBindsEft.exchange(0), s_rbFxHeap ? "an expanded heap" : "its free blocks not read",
++			s_rbFxBindsFree.exchange(0), s_rbFxBindsStale.exchange(0), s_rbFxDrawsOrphan.exchange(0), s_rbFxDrawsSkipped.exchange(0), s_rbFxFreeN.load(),
++			s_rbFxRefreshes.exchange(0));
++	}
++
+ 	bool OnGx2Draw()
+ 	{
+ 		if (!s_rbSession)
+ 			return false;
++		// 0040: a buffer bound into a free block of the effect heap since the thread's last draw (only the draw right after the bind:
++		// a slot the next shader doesn't read keeps its old binding, and that draw mustn't be taken for an effect's)
++		if (t_rbFxOrphanMask && s_rbFxOrphan != RB_FXORPHAN_OFF)
++		{
++			t_rbFxOrphanMask = 0;
++			s_rbFxDrawsOrphan.fetch_add(1, std::memory_order_relaxed);
++			if (s_rbFxOrphan == RB_FXORPHAN_SKIP && RbActive())
++			{
++				s_rbFxDrawsSkipped.fetch_add(1, std::memory_order_relaxed);
++				return true;
++			}
++		}
+ 		const uint32 t = CurThreadDet();
+ 		if (t && t == s_logicThread && s_rbRerun)
+ 		{
+@@ -7820,12 +8101,15 @@ namespace Smash4Probe
+ 			cs += fmt::format(" others x{}", s_rbNus.callersMore);
+ 		Log("[rb] {} session {} frame {}: the sound engine's command allocator 0x{:08x} (0036, {}): the logic thread live {}, in re-run passes {}{}; "
+ 			"other threads {}{}; callers{}", when, s_sessionIndex, s_frame, RB_NUS_CMD_ALLOC, s_rbNusHooked ? "hooked" : "NOT hooked", s_rbNus.logicLive,
+-			s_rbNus.logicRerun, s_rbSndDropOn ? fmt::format(" (0038 / 0039: failed {}, let through as different {}; not in the recorded run {}{})", s_rbNus.dropped,
+-				s_rbNusLet, s_rbNusWouldLet, s_rbSndDrop == RB_SNDDROP_ALL ? ", CEMU_SMASH4_RB_SND_DROP=all" : s_rbMode == RB_SYNC ? ", sync: all failed" : "")
++			s_rbNus.logicRerun, s_rbSndDropOn ? fmt::format(" (0038 / 0039: failed {}, let through as different {}; not in the recorded run {}{}; 0040: "
++				"matched out of order {}, added to a recorded list {}, second arguments on the logic thread's stack (not compared) {})", s_rbNus.dropped,
++				s_rbNusLet, s_rbNusWouldLet, s_rbSndDrop == RB_SNDDROP_ALL ? ", CEMU_SMASH4_RB_SND_DROP=all" : s_rbMode == RB_SYNC ? ", sync: all failed" : "",
++				s_rbNusOutOfOrder, s_rbNusMerged, s_rbNusStackArgs)
+ 				: std::string(" (none failed: CEMU_SMASH4_RB_SND_DROP=0)"),
+ 			s_rbNus.other, ts, cs.empty() ? std::string(" -") : cs);
+ 		s_rbNus = RbNusStats();
+ 		s_rbNusLet = s_rbNusWouldLet = 0;
++		s_rbNusOutOfOrder = s_rbNusMerged = s_rbNusStackArgs = 0;
+ 	}
+ 
+ 	// ---- 0035: AX voice starts. Run 28: every re-run still made its sounds again (P48: 298 per 600 frames, given the first run's
+@@ -9123,8 +9407,12 @@ namespace Smash4Probe
+ 		RbCensusLog("end of");                        // 0036
+ 		RbGpuWriteLog("end of");                      // 0039
+ 		RbDrawWaitLog("end of");
++		RbPresentLog("end of");                       // 0040
++		RbFxBindLog("end of");
+ 		s_rbNusFrames.clear();                        // 0038
+ 		s_rbNusNew.clear();
++		s_rbNusAdd.clear();                           // 0040
++		s_rbNusUsed.clear();
+ 		s_rbNusKey = ~0ull;
+ 		s_rbNusKeyRerun = false;
+ 		g_ppcHleCountOn = false;
+@@ -9350,6 +9638,8 @@ namespace Smash4Probe
+ 			RbCensusLog("every 600 frames:");        // 0036
+ 			RbGpuWriteLog("every 600 frames:");      // 0039
+ 			RbDrawWaitLog("every 600 frames:");
++			RbPresentLog("every 600 frames:");       // 0040
++			RbFxBindLog("every 600 frames:");
+ 			RbStageSet(RBS_NONE);
+ 		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_MISPREDICT)
+@@ -9486,6 +9776,10 @@ namespace Smash4Probe
+ 			s_rbWaitRenderMs = std::min<uint32>(v, 1000);
+ 		s_rbSkipLoading = RB_LOADSKIP_FILES;          // 0033
+ 		s_rbSkipStreamOn = !Setting("CEMU_SMASH4_RB_SKIP_STREAM") || SettingOn("CEMU_SMASH4_RB_SKIP_STREAM"); // 0039
++		s_rbPresentRule = Setting("CEMU_SMASH4_RB_PRESENTS") && IEq(Setting("CEMU_SMASH4_RB_PRESENTS"), "kick") ? RB_PRESENTS_KICK : RB_PRESENTS_RENDERS; // 0040
++		s_rbFxOrphan = RB_FXORPHAN_SKIP;              // 0040
++		if (const char* ov = Setting("CEMU_SMASH4_RB_FX_ORPHAN"))
++			s_rbFxOrphan = IEq(ov, "count") ? RB_FXORPHAN_COUNT : SettingOn("CEMU_SMASH4_RB_FX_ORPHAN") ? RB_FXORPHAN_SKIP : RB_FXORPHAN_OFF;
+ 		s_rbLoadSkipMax = 30;
+ 		if (ParseEnv("CEMU_SMASH4_RB_SKIP_LOADING_MAX", v))
+ 			s_rbLoadSkipMax = v;
+@@ -9589,6 +9883,14 @@ namespace Smash4Probe
+ 		s_rbDwRetHooked = HookExact(RB_DRAWWAIT_RET_SITE, RB_DRAWWAIT_RET_WORD, "rbDrawWaitRet", "rollback: the draw side's wait returned"); // 0039
+ 		Log("[rb] 0023: re-run passes' scene renders {}; heaps {}", s_rbSkipRenderHooked ? "skipped" : s_rbSkipRenderOn ? "drawn (the call isn't the expected code)"
+ 			: "drawn (CEMU_SMASH4_RB_SKIP_RENDER=0)", s_rbHeapCheckOn ? "checked around restores" : "not checked (CEMU_SMASH4_RB_HEAP_CHECK=0)");
++		// 0040: a present is owed per scene render made, which needs 0023's hook on the render call
++		if (s_rbPresentRule == RB_PRESENTS_RENDERS && !s_rbSkipRenderHooked)
++			s_rbPresentRule = RB_PRESENTS_KICK;
++		Log("[rb] 0040: the command manager's presents during rollbacks {}; draws from the effect heap's free blocks {}",
++			s_rbPresentRule == RB_PRESENTS_RENDERS ? "shown once per scene render made" : Setting("CEMU_SMASH4_RB_PRESENTS") ?
++			"follow the kicking pass (CEMU_SMASH4_RB_PRESENTS=kick)" : "follow the kicking pass (0023's render hook isn't installed)",
++			s_rbFxOrphan == RB_FXORPHAN_SKIP ? "counted and not drawn" : s_rbFxOrphan == RB_FXORPHAN_COUNT ? "counted (CEMU_SMASH4_RB_FX_ORPHAN=count)"
++			: "not checked (CEMU_SMASH4_RB_FX_ORPHAN=0)");
+ 		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}; traced re-run passes {}",
+ 			RB_RENDER_START, RB_RENDER_END, s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out",
+ 			s_rbGpuDrainOn ? "drained" : "not waited for (CEMU_SMASH4_RB_GPU_DRAIN=0)",
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 9ea2ccd..1e04b29 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -72,4 +72,7 @@ namespace Smash4Probe
+ 	// patch 0037: a GX2 draw (GX2DrawEx / GX2DrawIndexedEx / ...2 / ImmediateEx), counted by thread and pass during a session;
+ 	// 0038: true when the draw is skipped (a re-run pass's draw on the logic thread that isn't going into a display list)
+ 	bool OnGx2Draw();
++	// patch 0040: a GPU buffer bound for the next draw (kind 0 an attribute buffer, 1 / 2 / 3 a vertex / pixel / geometry uniform block;
++	// index its slot; addr its guest address): checked against the effect heap's free blocks during a session
++	void OnGx2Bind(uint32 kind, uint32 index, uint32 addr);
+ }

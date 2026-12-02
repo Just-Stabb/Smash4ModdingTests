@@ -1150,3 +1150,38 @@ and `P61_sync.bat` come with it (or unzip `Phase2_run33_bat_files.zip` into the 
 **What it decides:**
 - Whether P61 gets past frame 852 now, and whether the sound is right at every frame.
 - Where the effects that stay come from (the display lists' and the GPU's counts), and how much time a later rollback point would save.
+
+## Results: run 33 (P60, P61), 2026-12-02
+
+Both ran to the end without crashing, and the sound was right in both. Both were slower than they should be at first (P60 for
+about 39 seconds, P61 for about 16): while the build replayed frames, some of the replayed frames still put a picture on the screen,
+and each one waited for the screen's next refresh. The effects were as before.
+
+The new build (patch 0040) shows a picture only once per frame drawn, compares the replayed sounds more carefully (P61's check found
+sounds that weren't really new), and tests one explanation for the stuck effects directly: drawing from effect memory that going
+back had freed.
+
+## Run 34: P62, P63 and P64 (every 4th frame, every frame, and every 4th frame with the effects test off)
+
+Three sessions of about 5 minutes. Get the newest build (Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`);
+`patches-applied.txt` must list `0040-smash4-rollback-presents-per-render-sound-union-fx-free-binds.patch` too. The files
+`P62_sync_every4.bat`, `P63_sync.bat` and `P64_sync_every4_fx_count.bat` come with it (or unzip `Phase2_run34_bat_files.zip` into
+the folder with the new `Cemu.exe`). Keep `P1_smash4_checksums.log` in Cemu's log folder.
+
+1. Double-click `P62_sync_every4.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+   vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch** (effects stuck or changing colour? any effect missing
+   or flickering? is the speed right from the start?) and **listen** (any sound twice, missing or cut short?). Let it play through the
+   results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P63_sync.bat` and do the same match again (every frame): the same questions.
+3. Double-click `P64_sync_every4_fx_count.bat` and do the same match again (as P62, with the effects test only counting): do the
+   effects look different from P62?
+4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P62_`, `P63_` and `P64_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in each.
+
+**What it decides:**
+- Whether the speed is right from the start, at every 4th frame and at every frame.
+- Whether the replayed frames' sound check finds nothing new at every frame.
+- Whether the stuck effects come from drawing with effect memory a rollback freed (P62 against P64).

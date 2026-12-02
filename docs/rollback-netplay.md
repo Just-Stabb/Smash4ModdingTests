@@ -2442,6 +2442,27 @@ Details: `cemu/README.md`, "The sound stream, sound commands matched forward, th
 - **Built** with MSVC on Actions: run 46910573791 (commit 62f4d88; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 33** (`docs/rollback-phase2.md`): P60 (every 4th frame) and P61 (every frame).
 
+### Phase 2 results: run 33, P60 and P61 (2026-12-02)
+
+The 0039 build (Actions run 46910573791). Both ran to the end: no crash (P61 passed frame 852), no doubled or cut sound, the effects
+as before. Both were slow at first (P60 until about 39 s, P61 until about 16 s). Live fps was 60 x live frames / the command manager's
+presents shown, within 0.3 fps in every 600-frame window (P60 48.5 rising to 58.2, P61 36.6 to 59.4): 0031's rule let through part
+of the re-run passes' presents (P60 88 of 178 in the first window, P61 349 of 698), each taking a vsync. A restore took 2.0 ms (P60)
+/ 1.5 ms (P61). P61's sound check counted 34 / 74 / 66 re-run commands "not in the recorded run" per 600 frames (P60: 0): the
+second re-run of a frame compared against the first re-run's shorter list, and some commands' second argument is a logic-thread
+stack address. Effects: P60 called no display list built in a re-run pass, yet its effects stuck as P61's; the GPU's stream-out
+writes into the effect heap are once per live frame in both.
+
+### Phase 2, after run 33: presents per scene render, sound lists merged, draws from the effect heap's free blocks (patch 0040, 2026-12-02)
+
+Details: `cemu/README.md`, "Presents per scene render, sound lists merged, draws from the effect heap's free blocks (0040)".
+- **A present is shown once per scene render made** during rollbacks (the slow start); `CEMU_SMASH4_RB_PRESENTS=kick`: 0031's rule.
+- **Re-run sound commands match out of order** against a recorded list that keeps the live run's commands and adds the re-runs'
+  (a union); a second argument on the logic thread's stack isn't compared.
+- **The effects, tested directly:** GPU buffers bound into one of the effect heap's free blocks (as of the last save) are counted
+  and logged, and the draw right after such a bind isn't made during rollbacks; `CEMU_SMASH4_RB_FX_ORPHAN=count`: counted only.
+- **Run 34** (`docs/rollback-phase2.md`): P62 (every 4th frame), P63 (every frame), P64 (P62 with the draws made).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

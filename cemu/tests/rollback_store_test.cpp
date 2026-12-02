@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0039 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0040 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include <sys/mman.h>
 #include <random>
@@ -1670,6 +1670,53 @@ static void TestHeapCheckAndRender()
 		s_frame = 601;
 		const uint64 w0 = s_rbNusWouldLet;
 		CHECK(cmd(0x0BADC0DE, 0x8, true) && s_rbNusWouldLet == w0 + 1 && s_rbNusLet == let1);
+		// 0040: a re-run command matches a recorded one not matched yet, out of order too
+		s_rbMode = RB_MISPREDICT;
+		s_frame = 700;
+		CHECK(!cmd(0x036918DC, 0x94, false) && !cmd(0x03677FEC, 0x40, false));
+		s_frame = 701;
+		CHECK(!cmd(0x036918DC, 0x94, false));
+		s_frame = 700;
+		const uint64 ooo0 = s_rbNusOutOfOrder, let2 = s_rbNusLet;
+		CHECK(cmd(0x03677FEC, 0x40, true) && cmd(0x036918DC, 0x94, true) && s_rbNusOutOfOrder == ooo0 + 1 && s_rbNusLet == let2);
+		CHECK(!cmd(0x03677FEC, 0x40, true) && s_rbNusLet == let2 + 1);   // a third command: both recorded ones are taken
+		// 0040: in sync mode (every frame re-run twice) the first re-run's extra command joins the recorded list, the live run's stay:
+		// the second re-run, which makes the live run's commands again, finds them all
+		s_rbMode = RB_SYNC;
+		s_frame = 720;
+		CHECK(!cmd(0x036918DC, 0x94, false) && !cmd(0x03677FEC, 0x40, false) && !cmd(0x03687BEC, 0x20, false));
+		s_frame = 721;
+		CHECK(!cmd(0x036918DC, 0x94, false));
+		s_frame = 720;                                   // the first re-run: fewer commands, and one the live run didn't make
+		const uint64 w1 = s_rbNusWouldLet, m0 = s_rbNusMerged;
+		CHECK(cmd(0x036918DC, 0x94, true) && cmd(0x0BADC0DE, 0x8, true) && cmd(0x03687BEC, 0x20, true) && s_rbNusWouldLet == w1 + 1);
+		s_frame = 721;                                   // (the next frame side's re-run ends 720's: its list merged)
+		CHECK(cmd(0x036918DC, 0x94, true));
+		CHECK(s_rbNusMerged == m0 + 1 && s_rbNusFrames[2 * 720].size() == 4 && s_rbNusFrames[2 * 720][1].lr == 0x0BADC0DE);
+		s_frame = 720;                                   // the second re-run: the live run's three commands again, all found
+		CHECK(cmd(0x036918DC, 0x94, true) && cmd(0x03677FEC, 0x40, true) && cmd(0x03687BEC, 0x20, true) && s_rbNusWouldLet == w1 + 1);
+		s_frame = 721;
+		CHECK(cmd(0x036918DC, 0x94, true));
+		CHECK(s_rbNusFrames[2 * 720].size() == 4);       // nothing new to add
+		// 0040: a second argument on the logic thread's stack isn't compared (the stack's depth differs between call paths)
+		{
+			const uint32 lt0 = s_logicThread, lg = 0x20190000;
+			memset(memory_base + lg, 0, sizeof(OSThread_t));
+			((OSThread_t*)(memory_base + lg))->stackEnd = (void*)(memory_base + 0x0E200000);
+			((OSThread_t*)(memory_base + lg))->stackBase = (void*)(memory_base + 0x0E210000);
+			s_logicThread = lg;
+			s_rbMode = RB_MISPREDICT;
+			auto cmd4 = [&](uint32 lr, uint32 a3, uint32 a4, bool rerun) { cpu.spr.LR = lr; cpu.gpr[3] = a3; cpu.gpr[4] = a4; return RbNusRecord(&cpu, rerun); };
+			s_frame = 730;
+			CHECK(!cmd4(0x03677FEC, 0x1CC, 0x0E206B80, false) && !cmd4(0x03677FEC, 0x1CC, 0x12345670, false));
+			s_frame = 731;
+			CHECK(!cmd4(0x036918DC, 0x94, 0, false));
+			s_frame = 730;
+			const uint64 let3 = s_rbNusLet, sa0 = s_rbNusStackArgs;
+			CHECK(cmd4(0x03677FEC, 0x1CC, 0x0E206B98, true) && s_rbNusLet == let3 && s_rbNusStackArgs == sa0 + 1); // another stack address: the same
+			CHECK(!cmd4(0x03677FEC, 0x1CC, 0x12345678, true) && s_rbNusLet == let3 + 1);                          // another heap address: different
+			s_logicThread = lt0;
+		}
 		s_rbMode = mode0;
 		s_rbNusFrames.clear();
 		s_rbNusKey = ~0ull;
@@ -1766,6 +1813,7 @@ int main()
 		HLE_RbRenderKick(&kc);                           // a live pass kicks
 		CHECK(kc.gpr[3] == 0x1049263C && kc.instructionPointer == RB_KICK_SITE + 4 && !s_rbKickRerun);
 		s_logicThread = 1;                               // this test's thread (0) isn't the logic thread now
+		s_rbPresentRule = RB_PRESENTS_KICK;              // 0040: 0031's rule (CEMU_SMASH4_RB_PRESENTS=kick) for this part
 		s_rbRerun = true;                                // a batch runs while the live frame renders
 		s_rbFpsPresents = 0;
 		CHECK(!SkipPresent(0) && s_rbFpsPresents == 1);  // the live frame's present goes through
@@ -1782,9 +1830,92 @@ int main()
 		s_rbRerun = false;
 		s_rbKickRerun = false;
 		s_rbMode = RB_OFF;
+		s_rbPresentRule = RB_PRESENTS_RENDERS;
 		s_rbFpsT0 = NowNs() - 1000000000;
 		s_rbFpsFrames = 60;
 		CHECK(RbFpsText().find("live game frames per wall second") != std::string::npos && s_rbFpsFrames == 0);
+	}
+	// 0040: off the logic thread a present is shown once per scene render made: a re-run pass's present (its render skipped) isn't
+	{
+		s_rbSession = true;
+		s_rbMode = RB_SYNC;
+		s_rbStopped = false;
+		s_logicThread = 1;
+		s_rbSkipPresentOn = true;
+		s_rbSkipRenderOn = true;
+		s_rbPresentRule = RB_PRESENTS_RENDERS;
+		s_rbPresentCredit = 0;
+		s_rbKickRerun = false;
+		RbPresentLog("test:");
+		PPCInterpreter_t rc{};
+		HLE_RbSceneRender(&rc);                          // a live kick: the render is made, a present is owed
+		CHECK(rc.instructionPointer == RB_RENDER_FN && s_rbPresentCredit == 1 && s_rbPrRenders == 1);
+		s_rbFpsPresents = 0;
+		const uint64 sk0 = s_rbSt.presentsSkipped;
+		CHECK(!SkipPresent(0) && SkipPresent(0) && SkipPresent(0)); // its present shown, the two re-run passes' not
+		CHECK(s_rbFpsPresents == 1 && s_rbSt.presentsSkipped == sk0 + 2 && s_rbPrShown == 1 && s_rbPrSkipped == 2);
+		CHECK(s_rbPrKickDiffer == 2);                    // 0031 (the live kick) would have shown the two re-run passes' presents too
+		HLE_RbSceneRender(&rc);
+		HLE_RbSceneRender(&rc);                          // two renders before their presents: both shown, then none
+		CHECK(!SkipPresent(0) && !SkipPresent(0) && SkipPresent(0) && s_rbPrShown == 3);
+		for (int i = 0; i < 5; i++)
+			HLE_RbSceneRender(&rc);
+		CHECK(s_rbPresentCredit == RB_PRESENT_CREDIT_MAX && s_rbPrCapped == 2);
+		s_rbKickRerun = true;                            // a re-run kick: the render is skipped, nothing owed
+		HLE_RbSceneRender(&rc);
+		CHECK(rc.instructionPointer == RB_RENDER_CALL_SITE + 4 && s_rbPresentCredit == RB_PRESENT_CREDIT_MAX);
+		s_rbKickRerun = false;
+		s_rbMode = RB_OFF;                               // no rollbacks: every present shown, a credit used if there is one
+		s_rbPresentCredit = 0;
+		CHECK(!SkipPresent(0) && !SkipPresent(0) && s_rbPrIdle == 2 && s_rbPresentCredit == 0);
+		RbPresentLog("test:");
+		CHECK(s_rbPrShown == 0 && s_rbPrRenders == 0 && s_rbPrIdle == 0);
+		s_logicThread = 0;
+	}
+	// 0040: a GPU buffer bound into a free block of the effect heap: counted, and the draw right after it isn't made
+	{
+		const uint32 H = 0x21000000, F1 = H + 0x1000, F2 = H + 0x3000;
+		memset(memory_base + H, 0, 0x10000);
+		memory_writeU32(H, RB_EXPH);
+		memory_writeU32(H + 0x40, F1);                   // the free chain: F1 (0x200 bytes of data), F2 (0x100)
+		memory_writeU32(F1, 0x46520000);
+		memory_writeU32(F1 + 4, 0x200);
+		memory_writeU32(F1 + 0xC, F2);
+		memory_writeU32(F2, 0x46520000);
+		memory_writeU32(F2 + 4, 0x100);
+		const uint32 lo0 = s_rbEftLo, hi0 = s_rbEftHi;
+		s_rbEftLo = H;
+		s_rbEftHi = H + 0x10000;
+		s_rbSession = true;
+		s_rbMode = RB_SYNC;
+		s_rbStopped = false;
+		s_rbFxOrphan = RB_FXORPHAN_SKIP;
+		RbFxBindLog("test:");
+		RbFxFreeRefresh();
+		CHECK(s_rbFxHeap == H && s_rbFxFree.size() == 2 && s_rbFxFree[0] == std::make_pair(F1, F1 + 0x214));
+		OnGx2Bind(1, 2, 0x10000000);                     // outside the effect heap
+		OnGx2Bind(0, 3, H + 0x800);                      // a used block
+		CHECK(!OnGx2Draw() && s_rbFxBindsEft == 1 && s_rbFxBindsFree == 0);
+		OnGx2Bind(0, 3, F1 + 0x40);                      // a free block's data
+		CHECK(s_rbFxBindsFree == 1 && OnGx2Draw() && s_rbFxDrawsSkipped == 1);
+		CHECK(!OnGx2Draw());                             // only the draw right after the bind
+		OnGx2Bind(2, 1, F2 + 0x20);
+		OnGx2Bind(2, 1, H + 0x900);                      // the slot bound again elsewhere before the draw
+		CHECK(!OnGx2Draw() && s_rbFxBindsFree == 2 && s_rbFxDrawsOrphan == 1);
+		memory_writeU32(F1 + 0xC, 0);                    // F2 allocated since the save: found free there, not on the live heap
+		OnGx2Bind(0, 0, F2 + 0x20);
+		CHECK(!OnGx2Draw() && s_rbFxBindsStale == 1 && s_rbFxBindsFree == 2);
+		s_rbFxOrphan = RB_FXORPHAN_COUNT;                // =count: the draw is made
+		OnGx2Bind(3, 0, F1 + 0x20);
+		CHECK(!OnGx2Draw() && s_rbFxDrawsOrphan == 2 && s_rbFxDrawsSkipped == 1);
+		s_rbFxOrphan = RB_FXORPHAN_SKIP;
+		s_rbMode = RB_OFF;                               // no rollbacks running: counted, drawn
+		OnGx2Bind(0, 1, F1 + 0x20);
+		CHECK(!OnGx2Draw() && s_rbFxDrawsOrphan == 3);
+		RbFxBindLog("test:");
+		CHECK(s_rbFxBinds == 0 && s_rbFxBindsFree == 0 && s_rbFxDrawsSkipped == 0);
+		s_rbEftLo = lo0;
+		s_rbEftHi = hi0;
 	}
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
