@@ -2375,6 +2375,7 @@ every new hook or count shows in the first 600-frame lines that it ran.
 - **The render chain**: the blocked render thread's callers and the presents' threads.
 - **Effects**: left are NU's draw lists and the effect library's GPU-side buffers in the rendering area; the census's GX2 draws
   (P53 against P54) decide which.
+- **Built** with MSVC on Actions: run 46890941420 (commit 34431bf; every step passed; no warning in the changed files).
 - **Run 30** (`docs/rollback-phase2.md`): P53 (every 4th frame), P54 (no rollback), P55 (P53 with re-run frames sending no sound
   command).
 

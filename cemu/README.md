@@ -1541,7 +1541,8 @@ Checked here: 0001 - 0036 apply at `29f2f1f` with the workflow's loop (the resul
 syntax check of `Smash4Probe.cpp`, `PPCInterpreterHLE.cpp`, `BackendX64.cpp` and `PPCInterpreterImpl.cpp` (`-Wall -Wextra`, no
 warning in the changed code); `check_gameplay_sites.py`: 256 of 256 sites (the allocator, its error path, the render thread's
 wait); `cemu/tests/rollback_store_test.cpp` (0036: the allocator's hook counted and its displaced `mflr` run; the census line)
-passes, also with AddressSanitizer and UBSan. Not built yet.
+passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 46890941420 (commit 34431bf; every step passed; no
+warning in the changed files). Not run yet: run 30 (`docs/rollback-phase2.md`, P53 / P54 / P55).
 
 ## Updating the base
 
