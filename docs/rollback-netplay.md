@@ -2751,6 +2751,7 @@ Details: `cemu/README.md`, "The effect library's per-frame buffers by the draws'
   (0025), looked for again if one changes.
 - **Diagnostic:** each candidate logged with its binds (as what) and the words in the effect heap pointing at it (with the used
   block holding each), so the three 0xE3800 blocks the draws don't use are named; every 600 frames a `0052:` line.
+- **Built** with MSVC on Actions: run 47077685965 (commit 52f1f6c; every step passed; no warning in the changed file).
 - **Run 46** (`docs/rollback-phase2.md`): P100 (every 4th frame, 0049's GPU frames), P101 (the same with the emitter ring named by
   address), P102 (every frame, GPU frames), P103 (every 4th frame without the check).
 

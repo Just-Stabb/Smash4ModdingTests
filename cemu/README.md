@@ -2476,7 +2476,8 @@ save, the unbound blocks of the first size kept; a restore keeps a byte in a blo
 0025 dropping one block puts all back and publishes the candidates again; a bound candidate whose header changed: all looked for
 again, nothing out; blocks named by address (one of a size not asked for) out at the first live save; the window counts reset by
 the log, `=0` looks for nothing) passes, also with AddressSanitizer and UBSan. The effect library and real draws can't run in the
-test.
+test. **Built** with MSVC on Actions: run 47077685965 (commit 52f1f6c; every step passed; no warning in `Smash4Probe.cpp`). Not run
+yet: run 46 (`docs/rollback-phase2.md`, P100 / P101 / P102 / P103).
 
 ## Updating the base
 
