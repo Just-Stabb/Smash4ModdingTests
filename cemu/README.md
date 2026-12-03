@@ -2180,7 +2180,8 @@ executable and `exe_v46z_gkb21_cem16` (0047 adds none); `cemu/tests/rollback_sto
 target once, with its first label, a block of size 0 not; one pass finding a word pointing into a block and one at a range's
 object, the word just past a block not, the cap; the file's header, T line, L1 lines for a block and a torn-down instance still
 referenced, the L2 line for the 0x200 bytes below an L1 word; no file with `CEMU_SMASH4_DRAWREFS=0`) passes, also with
-AddressSanitizer and UBSan. Not built yet. Not run yet: run 41 (`docs/rollback-phase2.md`, P84 / P85).
+AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 47035334576 (commit a1a7863; every step passed; no warning in
+`Smash4Probe.cpp`). Not run yet: run 41 (`docs/rollback-phase2.md`, P84 / P85).
 
 ## Updating the base
 

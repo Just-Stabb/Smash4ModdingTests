@@ -2611,7 +2611,7 @@ Details: `cemu/README.md`, "The draws' owners searched for (0047)".
 - **Diagnostic:** each recorded draw gets the drawing thread's registers and return addresses; after each record the memory is
   searched for what points at its uniform blocks and objects, and at what holds those (two levels), and at the instances 0046 tore
   down; every render data store and teardown is logged.
-- **Not built yet.**
+- **Built** with MSVC on Actions: run 47035334576 (commit a1a7863; every step passed; no warning in the changed files).
 - **Run 41** (`docs/rollback-phase2.md`): P84 (every 4th frame) and P85 (no rollback), both with the search.
 
 ## Risks (known now)
