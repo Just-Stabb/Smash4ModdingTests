@@ -3004,6 +3004,7 @@ Details: `cemu/README.md`, "Calls given the pending lists' copies (0057)". P123 
 - **Redirect `auto`** (default): 0055's redirect below 4 frames (as P122), in place from 4.
 - **Census** of `0xCAFEBEEF` words (as lists end, before the restore, in what calls hand the GPU, new at a batch's end, written past
   the redirect), to settle H1 / H2.
+- **Built** with MSVC on Actions: run 47212251486 (commit 0c204dc; every step passed; no warning in the changed files).
 - **Run 52** (`docs/rollback-phase2.md`): P124 (P120 with 0057), P125 (2 frames, the regression check), P126 (mispredict 4), P127 (the
   redirect forced on 4 frames back with the copies and the write-back: the H1 / H2 check).
 

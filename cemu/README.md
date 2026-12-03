@@ -2793,6 +2793,7 @@ Checked here: 0001 - 0057 apply at `29f2f1f` with the workflow's loop (the resul
 batch only, once per call, not for calls past a list's end or outside batches or with `DL_CALL=0`; built in place 4 frames back with
 `auto`, redirected 2 frames back and with `1`; placeholder words counted as lists end, before the restore, in calls and new at the
 batch's end; a pending list written while a redirected list is built counted) passes, also with AddressSanitizer and UBSan.
+Built with MSVC on Actions: run 47212251486 (commit 0c204dc; every step passed; no warning in the changed files; the first build, 47210514171, failed on a cast in `GX2DirectCallDisplayList`, fixed in 0c204dc).
 
 ## Where phase 2 stands (after run 51)
 
