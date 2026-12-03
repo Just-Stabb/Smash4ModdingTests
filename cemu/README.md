@@ -1945,7 +1945,9 @@ adds none); `cemu/tests/rollback_store_test.cpp` (0043: a rollback every frame b
 re-runs, kept after the restore to 31 and let go once out of reach, and with `CEMU_SMASH4_RB_TD_RETAG=0` lost as in P71; the counters
 and their reset; a masked dump: the page that differs between the two mask files counted as noise and not written, the other two
 written with their names, the header's mask line; a missing mask file takes nothing as noise; the word trace parsed (`default`: 10
-items, 46 words; an address aligned down), its FW line written, `0` off) passes, also with AddressSanitizer and UBSan.
+items, 46 words; an address aligned down), its FW line written, `0` off) passes, also with AddressSanitizer and UBSan. **Built** with
+MSVC on Actions: run 46998715681 (commit 821da77; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 37
+(`docs/rollback-phase2.md`, P73 / P74 / P75).
 
 ## Updating the base
 

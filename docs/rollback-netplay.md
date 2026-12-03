@@ -2529,6 +2529,7 @@ Details: `cemu/README.md`, "The held teardowns' tag after a restore, the dumps' 
   damage or written; the written pages are named.
 - **A word trace** (`CEMU_SMASH4_FXWORDS`): the suspect words (the effect-library word, the effect heap's chains, the deferred-free
   lists, the camera) at every frame, to find when each first differs from a run without rollbacks.
+- **Built** with MSVC on Actions: run 46998715681 (commit 821da77; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 37** (`docs/rollback-phase2.md`): P73 (every 4th frame), P74 (every frame), P75 (no rollback, against P73).
 
 ## Risks (known now)
