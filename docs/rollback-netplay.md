@@ -2953,6 +2953,32 @@ Details: `cemu/README.md`, "Display lists kept off the pending frames' lists (00
 - **Built** with MSVC on Actions: run 47145851296 (commit 881adec; every step passed; no warning in the changed files).
 - **Run 50** (`docs/rollback-phase2.md`): P116 (P112 again), P117 (P114 again), P118 (P115 again), P119 (P113 again, the whole match).
 
+### Phase 2 results: run 50, P116 (2026-12-03): 0055's write-back crashed the GPU thread
+
+Only P116 was run (sync, 4 frames back every 4th frame): "P116 froze entirely after 5s." Details: `cemu/README.md`,
+"Display-list write-back off, the first batches logged (0056)".
+- **Crash:** right after the restore for a batch re-running 560 - 563: an access violation on the GPU thread in Latte's command
+  processor (`Cemu.exe+0x34FE14`), then heap corruption on the CPU thread and a fault on a third host thread. No GPU command buffer
+  error before it.
+- **Cause, from the crash dump:** the GPU was reading a SET_RESOURCE packet in NU's third display-list arena whose payload was the
+  game's `0xCAFEBEEF` placeholder; the game fills these words in after `GX2EndDisplayList`. 0054's copies are taken at the end, so
+  0055's batch-end write-back (on in the run 50 bats) put the placeholders back into lists the command manager still called (the
+  batch-end lines show about two packets' payloads, 64 bytes, put back per list, and 144 - 164 bytes of the per-frame list at
+  `0x0E206260`).
+- **Not implicated:** 0055's redirect (it moves a re-run pass's own list bytes into a scratch buffer; nothing from it is copied into
+  an arena). Unconfirmed: which batch wrote the placeholders the GPU read, who fills the placeholders, and whether the command
+  manager ever calls a list a re-run pass built (the 600-frame counters hadn't been logged yet).
+
+### Phase 2, after run 50: the display-list write-back off (patch 0056, 2026-12-03)
+
+- **`CEMU_SMASH4_RB_DL_KEEP` defaults to `count`:** the pending lists are compared at the batch's end, not written back. The
+  comparison (and `=on`'s write-back) uses the lists' bytes just before the restore, not the end-time copies.
+- **Logged early:** the first 12 batches get a line each (pending lists, re-run lists in the scratch buffer, the command manager's
+  calls, the lists changed during the batch), and the threads ending display lists are named, so a crash in the first seconds
+  still leaves the counts.
+- **Run 51** (`docs/rollback-phase2.md`): P120 (P116 again), P121 (P120 with the redirect off, the control), P122 (2 frames, the
+  regression check: P113 was clean), P123 (P117 / P114 again). Depth 7 waits until depth 4 is clean.
+
 ### What's left before real netplay (plan, 2026-12-03)
 
 In priority order; a "round" is a patch plus a test run by the user (about half a day of work each, plus the user's time).
@@ -2967,7 +2993,8 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    Run 48 (no patch): the corrections stopped at the first music read (0039's rule) and depth 4 broke NU's display lists; 0054 is meant
    to fix both, and run 49 tests the whole match at depths 2, 4 and 7. Run 49: the music's fix works (corrections all match long at
    depth 4); the display lists didn't (the command manager draws the live frame's lists while the first re-run draw side rebuilds
-   their arena, 4 and 7 frames deep): 0055, run 50.
+   their arena, 4 and 7 frames deep): 0055, run 50. Run 50: 0055's batch-end write-back put the game's placeholder packets back and
+   crashed the GPU thread at depth 4; 0056 turns it off, run 51 checks the redirect alone (with a control without it) and depth 2.
 2. **The transport, 5 - 10 rounds.** GekkoNet (BSD-2, as Brawl Online uses) for input exchange, prediction, frame advantage and
    pacing; the session start at the first simulation frame (each side loads alone, as Brawl Online does); inputs through 0003's
    tape path (frame-anchored); the G checksum exchanged as the desync digest (cheap; the V lines and dumps on a mismatch for
@@ -2985,7 +3012,7 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
 5. **Rumble, 1 small round (downgraded after run 48: nothing noticed; run 49: the battle calls only `WPADControlMotor` and one
    `VPADStopMotor`, and the re-runs call it again, harmlessly so far).** `VPADControlMotor` / `VPADStopMotor` from re-run passes would repeat or cut vibration: drop them in
    re-runs (as 0038 drops sound commands) and let the live pass's calls through.
-6. **Cleanup, 2 - 3 rounds, after (1).** Fold 0001 - 0053 into a few patches (determinism; the snapshot store and restore; sound;
+6. **Cleanup, 2 - 3 rounds, after (1).** Fold 0001 - 0056 into a few patches (determinism; the snapshot store and restore; sound;
    render and effects; diagnostics), the diagnostics off by default and the dead experiments (0050's wait, 0051's size rule)
    removed, with the test suite kept. Until then: the recommended configuration above (`cemu/README.md`, "Where phase 2 stands").
 

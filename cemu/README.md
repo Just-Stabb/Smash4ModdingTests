@@ -63,6 +63,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0053-smash4-rollback-eft-pending-buffers-kept.patch` | The effect buffers of the frame drawn after a rollback kept (phase 2, on top of 0001 - 0052): every GX2 attribute / uniform-block bind into the effect heap is recorded (the last two live frames'); before a restore those ranges' bytes are copied (not the rings 0052 leaves out, not stream-out data, only inside a used block), and after it each range the restore changed is written back when its block is the same one at the restored point or the range is in a free block there (trail buffers: run 46's thin streaks); ranges rewritten by the re-run passes counted at the batch's end; every 600 frames a `0053:` line; `CEMU_SMASH4_RB_EFT_KEEP=count`: counted only |
 | `patches/0054-smash4-rollback-display-lists-stream-wait.patch` | Display lists and the sound stream across deeper rollbacks (phase 2, on top of 0001 - 0053): every display list ended in a session is copied with its frame, and after a restore to point P the copies of frames P-2 and P-1 that differ from memory are written back (NU's three display-list arenas are built into in turn, so 3+ frames back the restored command manager called another frame's list: run 48's flashes and crash at depth 4); the sound stream's reads no longer stop a rollback: its FS objects are left out of the snapshot and a rollback waits for its thread to be idle (`CEMU_SMASH4_RB_SKIP_STREAM=wait`, the default; run 48's misprediction sessions stopped at the first read); 0049's frame window goes on after rollbacks stop; every 600 frames a `0054:` line (0055 replaced its display-list write-back) |
 | `patches/0055-smash4-rollback-display-lists-redirect.patch` | A re-run pass's display lists kept off the lists the command manager hasn't called yet (phase 2, on top of 0001 - 0054): run 49's bad calls all came right after the restore, as the draw side of the rollback point's frame before ran again and built into the arena of the live frame K - 1 the command manager was still drawing (4 and 7 frames back; 0054's write-back did the same); now 0054's write-back is gone, a list the logic thread begins in a re-run pass over the live lists of frames K - 2 / K - 1 is built into a scratch buffer in Cemu's area (`CEMU_SMASH4_RB_DL_REDIRECT`), and those lists are checked (written back if changed) at the batch's end; a misprediction window starts only at a parked save point (run 49's P113 stopped at 2034); every 600 frames a `0055:` line |
+| `patches/0056-smash4-rollback-display-lists-keep-count.patch` | 0055's batch-end write-back off by default (phase 2, on top of 0001 - 0055): run 50's P116 crashed on the GPU thread executing a SET_RESOURCE packet still holding the game's 0xCAFEBEEF placeholder words, which the game fills in after `GX2EndDisplayList`; 0055 had written the end-time copies (placeholders included) back over the pending lists at every batch's end. Now `CEMU_SMASH4_RB_DL_KEEP` defaults to `count`, and the comparison (and `=on`'s write-back) uses the lists' bytes just before the restore; the first 12 batches get a line each and the threads ending display lists are named |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -141,6 +142,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0052-smash4-rollback-eft-frame
 git apply path\to\Smash4ModdingTests\cemu\patches\0053-smash4-rollback-eft-pending-buffers-kept.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0054-smash4-rollback-display-lists-stream-wait.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0055-smash4-rollback-display-lists-redirect.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0056-smash4-rollback-display-lists-keep-count.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -629,7 +631,7 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_PRESENT_WAIT` | 0050: (default `50`; 0051: off by default, `50` waits as run 44 did) before a rollback, after 0035's wait, while a scene render made hasn't been presented by NU's command manager (0040's credit above 0), the logic thread waits up to this many milliseconds for that present (polling every 0.25 ms), so 0018's drain covers its draws before the restore; every 600 frames a `0050:` line; `0` (or `off`): not (as 0049) |
 | `CEMU_SMASH4_RB_EFT_FRAMEBUF` | 0051: (default on, sizes `0xE3800,0x63C00`) the effect heap's used blocks of these sizes, three of a size, found at a live save and left out of the snapshot (the effect library's per-frame buffers: a restore leaves them as they are); a comma-separated list of sizes replaces the default; `0` (or `off`): kept in the snapshot (as 0050). 0052: every used block of these sizes is a candidate, and the ones the draws bind go out (three of a size nobody binds after 60 live saves); a value from `0x10000000` up in the list is a block's data address, that block (any size) going out at the first live save after the look, e.g. `0xE3800,0x63C00,0x47F71A00,0x48055300,0x48138C00` |
 | `CEMU_SMASH4_RB_EFT_KEEP` | 0053: (default `on`) the effect-heap buffers the frame recorded before a restore binds (the last two live frames' attribute / uniform-block binds) are copied before the restore and written back after it where the restore changed them, when the block is the same one at the restored point or the range is in a free block there; `count`: counted, not written back (as 0052); `0` (or `off`): not looked at |
-| `CEMU_SMASH4_RB_DL_KEEP` | 0054: (default `on`) every display list ended in a session is copied with its frame; after a restore to point P the copies of frames P-2 and P-1 that differ from memory are written back, the copies of P on dropped; `count`: compared, not written back; `0` (or `off`): not copied. 0055: copied in live passes only; nothing is written back after the restore; at a batch's end the pending lists (frames K - 2 / K - 1 of a rollback at the step return of K) are compared with their copies and written back where they changed (`count`: compared only; `0`: no copies, so nothing pending and no redirect) |
+| `CEMU_SMASH4_RB_DL_KEEP` | 0054: (default `on`) every display list ended in a session is copied with its frame; after a restore to point P the copies of frames P-2 and P-1 that differ from memory are written back, the copies of P on dropped; `count`: compared, not written back; `0` (or `off`): not copied. 0055: copied in live passes only; nothing is written back after the restore; at a batch's end the pending lists (frames K - 2 / K - 1 of a rollback at the step return of K) are compared with their copies and written back where they changed (`count`: compared only; `0`: no copies, so nothing pending and no redirect). 0056: the default is `count`; the comparison and `on`'s write-back use the lists' bytes just before the restore (the game fills placeholder packets after a list's end: writing the end-time copies back crashed run 50's P116) |
 | `CEMU_SMASH4_RB_DL_REDIRECT` | 0055: (default on) a display list the logic thread begins in a re-run pass over one of the pending lists is built into a 512 KiB scratch buffer in Cemu's area instead (the game gets its size as usual); `0` (or `off`): built in place (as 0054) |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
@@ -2683,7 +2685,51 @@ log resets the counts; old copies aged out leave nothing pending; `DL_KEEP=0` co
 and UBSan. NU's arenas and the command manager can't run in the test. **Built** with MSVC on Actions: run 47145851296 (commit
 881adec; every step passed; no warning in `Smash4Probe.cpp` or `GX2_Command.cpp`). Run 50: `docs/rollback-phase2.md`.
 
-## Where phase 2 stands (after run 49)
+## Display-list write-back off, the first batches logged (0056)
+
+Phase 2, run 50 (`docs/rollback-phase2.md`, "Results: run 50"): P116 (sync, 4 frames back every 4th frame, 0055) froze about 5 s
+into the match ("P116 froze entirely after 5s"); P117 - P119 weren't run. The logs:
+
+- **The crash.** 0.9 ms after the restore for the re-run of 560 - 563 (596 pages; the session's frame 559 at that moment), an
+  access violation on the GPU thread in Latte's command processor (`Cemu.exe+0x34FE14`, called from `+0x34D59C` / `+0x34E214`),
+  reading host memory beyond a table (`0x7FF9A8DF4AA8`; the probe's "guest 0x3AE54AA8" is that address minus the guest base, not a
+  guest read); unhandled at frame 561, then heap corruption on the CPU thread and a third host thread's fault reading 0x48: the
+  freeze. No "Detected error in GPU command buffer" dump before it (P112, run 49, had 224 in a match).
+- **What the GPU read.** The crash dump (`P116_smash4_crash_s1_f559.dmp`) holds the memory around the registers: RBX pointed at
+  `0x136D1E84` in NU's third arena (R12 its start, `0x136D0F20`), the payload of a SET_RESOURCE packet (`0xC0076D00`) whose seven
+  words were all `0xCAFEBEEF`; the packets around it carry real buffer addresses (`0x000008D5 0x48EDC040 ...`,
+  `0x000007F5 0x4813A000 ...`). The game builds these packets with a placeholder and fills them in after `GX2EndDisplayList`;
+  a resource slot of 0xCAFEBEEF sends Latte past its tables.
+- **How the placeholders got there.** 0054's copies are taken at the list's end, and 0055 wrote them back over the pending lists
+  wherever they differed at every batch's end: "0x136D1960+0x820 of frame 238 (64 bytes differed)", "0x135D1D20+0xAC0 of frame 242
+  (64 bytes)", ... (two packets' worth of filled-in words) and the list at `0x0E206260` (0x120 bytes, in Cemu's own area, every
+  frame: 144 - 164 bytes against K - 2's copy, 6 - 9 against K - 1's). Each write-back put placeholders back into a list the command
+  manager still called. That P116's crash came from this write-back (and not the redirect, which only moves a re-run pass's own list
+  bytes into the scratch buffer and can't put placeholders into an arena) is the reading of the dump and the code; which batch wrote
+  the placeholders the GPU then read isn't in the logs (the batch-end lines stop after 8).
+- 0054's write-back after the restore (run 49) wrote the same kind of end-time copies; some of run 49's bad calls and flashes may
+  have been that too (unconfirmed).
+
+0056:
+
+- **`CEMU_SMASH4_RB_DL_KEEP` defaults to `count`**: the pending lists are compared at the batch's end, nothing is written back.
+- **The comparison uses the lists' bytes just before the restore** (as the game left them), not the end-time copies; `=on` writes
+  those back (a list the re-runs changed goes back to what the command manager had). Lists that changed since their end are counted
+  ("changed since they ended"); a list pending twice at one address (`0x0E206260`, built every frame) is taken once.
+- **The first 12 batches** of a session get a line each: "0056: the batch P .. K: pending lists (address, size, frame, changed since
+  its end); re-run lists begun B, in the scratch buffer S; the command manager's calls during it: into the pending lists, a whole one,
+  elsewhere, a whole list a re-run pass built, not a packet; pending lists changed during it". A crash in the first seconds still
+  leaves them.
+- **The threads ending display lists** are named once per (thread, address) pair, up to 12 ("0056: display list ... ended by thread
+  ..."): which thread builds the list at `0x0E206260`.
+- The redirect (0055) stays on.
+
+Checked here: 0001 - 0056 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from);
+`cemu/tests/rollback_store_test.cpp` (0056: a list changed after its end is kept as it is at the batch's end, not put back to the
+end-time copy; one changed during the batch goes back (with `=on`) to its bytes before the restore; a list pending twice at one
+address is taken once; the first batch logged; the builders named once each) passes, also with AddressSanitizer and UBSan.
+
+## Where phase 2 stands (after run 50)
 
 Run 47 (`docs/rollback-netplay.md`, "Phase 2 results: run 47" and "Phase 2 milestone"): with 0001 - 0053, sync rollbacks two
 frames deep, every 4th frame (P104) and every frame (P106), keep the match's gameplay identical to the run without rollbacks and
@@ -2702,13 +2748,14 @@ and the flash, and 0053's counts match: every range the restores changed (52 - 2
 | `CEMU_SMASH4_RB_CHECK` | `0` | the sync test's byte check (about 0.3 ms a rollback); keep it for tests |
 | `CEMU_SMASH4_GPUCHECK`, `GPUSEQ`, `DRAWREC`, `DRAWREFS`, `FXDUMP`, `FXWORDS`, `GAMEPLAY_VALUES` | unset | diagnostics |
 | `CEMU_SMASH4_RB_PRESENT_WAIT` | unset (off) | 0050's wait never helped |
-| `CEMU_SMASH4_RB_DL_KEEP`, `CEMU_SMASH4_RB_DL_REDIRECT`, `CEMU_SMASH4_RB_SKIP_STREAM` | default (on, on, `wait`) | 0054 / 0055: needed 3+ frames back and for corrections (run 49: the stream wait works; run 50 checks the lists) |
+| `CEMU_SMASH4_RB_DL_KEEP`, `CEMU_SMASH4_RB_DL_REDIRECT`, `CEMU_SMASH4_RB_SKIP_STREAM` | default (`count`, on, `wait`) | 0054 - 0056: needed 3+ frames back and for corrections (run 49: the stream wait works; run 50: the write-back crashed, off since 0056; run 51 checks the redirect) |
 
 Run 48 (the first misprediction run) showed that the above holds 2 frames deep only and that corrections stopped at the first music
 read: 0054, above. Run 49: corrections now go on past the music's reads with the music right, and 2 frames deep stays clean; 4 and 7
 frames deep still flash (the command manager reading K - 1's lists while the first re-run draw side rebuilds that arena): 0055.
+Run 50: 0055's batch-end write-back crashed 4 frames deep (placeholder packets put back): 0056.
 
-The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0055 into a few patches
+The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0056 into a few patches
 with these defaults, and the plan for what's left before real netplay (misprediction mode, the transport, depth, the particles'
 random course, rumble), are in `docs/rollback-netplay.md`, "What's left before real netplay".
 

@@ -1873,3 +1873,70 @@ out), `DRAWTRACK=0`, `DRAWREFS=0`; P117 - P119 also `RB_CHECK=0`.
 - P119: corrections through the whole match (no "rollbacks stop"; the `0055:` lines count the windows put off for an unparked save
   point), and no G mismatch with P1 before the match's end.
 - Speed: full speed at 7 frames, as in run 49.
+
+## Results: run 50 (P116), 2026-12-03
+
+**P116 froze about 5 seconds into the match, and the cause was the last build's fix itself.** "P116 froze entirely after 5s."
+The crash dump shows the graphics thread reading a drawing command that still held the game's placeholder value instead of the
+address of what it should draw. The game writes those commands with a placeholder first and fills in the real address a moment
+later. The last build kept a copy of each frame's drawing commands as they were written and, at the end of every rollback, wrote the
+copy back over the commands still waiting to be drawn wherever they differed; the copy was taken before the game filled in the
+addresses, so it put the placeholders back, and the graphics thread followed one into memory that isn't there. P116's run used that
+write-back (it was on in all four run 50 files), so P117 - P119 would most likely have crashed the same way; don't run them.
+
+The other half of the last build (re-runs building their drawing commands somewhere else, so they don't overwrite the ones being
+drawn) isn't what crashed, as far as the dump and the code show, but P116 crashed before the log's first count, so whether it
+removes the flashes isn't known yet. The new build (0056) turns the write-back off (it only compares now) and logs the first 12
+rollbacks of a session one by one, so even an early crash leaves the counts. The `P116_` files can go; keep
+`P1_smash4_checksums.log`, the `P107_` files and the `P69_` / `P72_` files.
+
+## Run 51: P120, P121, P122 and P123 (the crash fixed; the drawing-commands fix with and without it)
+
+Four sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0056-smash4-rollback-display-lists-keep-count.patch` too.
+The files `P120_sync_every4_depth4.bat`, `P121_sync_every4_depth4_noredirect.bat`, `P122_mispredict2_play.bat` and
+`P123_mispredict4_play.bat` come with it (or unzip `Phase2_run51_bat_files.zip` into the folder with the new `Cemu.exe`). The run 50
+files `P117_` - `P119_` aren't needed: delete them (they'd crash like P116). Keep `P1_smash4_checksums.log`, the `P107_` files and
+the `P69_` / `P72_` files in Cemu's log folder.
+
+1. Double-click `P120_sync_every4_depth4.bat` (P116 again, with the crash fixed). Set up the same match as in C8: Smash, 1 minute
+   timed, items off, **Kongo Jungle 64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch and
+   listen**: flashes of light, effects popping or trailing late (like the fireball), the music, or a crash or freeze. **Note the
+   match timer** at anything you see or hear. Let it play through the results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P121_sync_every4_depth4_noredirect.bat` (P120 without the drawing-commands fix, for comparison) and do the same
+   match. Flashes are expected here; note roughly how often you see them compared with P120.
+3. Double-click `P122_mispredict2_play.bat` (P113 again, 2 frames on each wrong guess: clean in run 49, so it checks that nothing
+   broke it) and do the same match: sounds played twice or cut short, effects popping, DK jerking or snapping into place, the music,
+   full speed.
+4. Double-click `P123_mispredict4_play.bat` (P114 again, 4 frames on each wrong guess) and do the same match: as P122, plus flashes
+   and late effects.
+5. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P120_`, `P121_`, `P122_` and `P123_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, and any
+`smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in each, with the match timer where
+you noted it.
+
+**Settings:**
+
+| Session | Mode | Frames back | Display lists | Diagnostics |
+|---|---|---|---|---|
+| P120 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | redirect on | G checksum against P1; byte check on (as P116) |
+| P121 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | redirect off (the control) | as P120 |
+| P122 | mispredict, `RB_DELAY=2`, `RB_GAP=0` | 2 | redirect on | G checksum against P1 only (play settings) |
+| P123 | mispredict, `RB_DELAY=4`, `RB_GAP=0` | 4 | redirect on | G checksum against P1 only (play settings) |
+
+All four: `RB_EFFECTS=rewind`, `RB_DL_KEEP=count` (0056's default: compared, never written back), `RB_SKIP_STREAM=wait`,
+`DRAWTRACK=0`, `DRAWREFS=0`; P122 and P123 also `RB_CHECK=0`. Depth 7 (run 50's P118) waits until depth 4 is clean.
+
+**What it decides:**
+- The crash: P120 - P123 play through without it. If P120 still crashes and P121 doesn't, the redirect is the cause; the `0056:`
+  batch lines (the first 12 rollbacks) say what the command manager called during each.
+- The display lists: P120 / P123 without "Detected error in GPU command buffer" dumps in `log.txt` and with "not a packet" at 0;
+  re-run lists built in the scratch buffer; "a whole list a re-run pass built" at 0 (if not, the command manager draws re-run lists
+  and the redirect is the wrong model); the pending lists unchanged during the batches. P121 shows the same counts without the
+  redirect (the dumps of run 49 expected).
+- What the user sees: P120 clean where P121 flashes means the redirect is the fix. Both flashing with the dumps gone points at other
+  per-frame data the re-runs rewrite under the frame being drawn (uniform blocks, skinning).
+- P122: as clean as P113, corrections through the whole match, no G mismatch with P1 before the match's end. P123: the same 4 deep.
+- The builders: the `0056: display list ... ended by thread` lines name the thread building the list at `0x0E206260`.
