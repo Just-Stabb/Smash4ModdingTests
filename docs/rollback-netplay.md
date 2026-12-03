@@ -2614,6 +2614,27 @@ Details: `cemu/README.md`, "The draws' owners searched for (0047)".
 - **Built** with MSVC on Actions: run 47035334576 (commit a1a7863; every step passed; no warning in the changed files).
 - **Run 41** (`docs/rollback-phase2.md`): P84 (every 4th frame) and P85 (no rollback), both with the search.
 
+### Phase 2 results: run 41, P84 and P85 (2026-12-03)
+
+The 0047 build (Actions run 47035334576). The user sent the files without comments. P84 (every 4th frame) has the same 39 / 103
+extra draws at 1202 / 2402 as P79. The reference search found who draws them: the instances 0046 tore down are still listed in NU's
+scenes (12-byte list nodes `0x3B0B0778` - `0x3B0B0970` in the rendering area point at them), and the extra draws' uniform blocks
+lie right behind those instances. The game takes a model's instances out of the scenes when it hides the model (a remove request
+to NU's scene manager), before any teardown; render data shown in frames a rollback takes back is never hidden, and the scenes are
+outside the snapshot, so its instances stay drawn (from freed bytes, after 0046's teardown). The uniform blocks' own first-level
+owners are only the GPU command buffer (the search's cap was reached there in both runs). Model `0x13A5C380`'s new render data
+every 20 frames is the game's own (the run without rollbacks has the same).
+
+### Phase 2, after run 41: the forgotten instances taken out of the scenes (patch 0048, 2026-12-03)
+
+Details: `cemu/README.md`, "The forgotten instances taken out of the scenes (0048)".
+- **Fix:** right before each of 0046's render data teardowns, its instances (and its model's own instance when the restored model
+  holds another) are taken out of every NU scene holding them, the way the game's remove request does; after the restore they're
+  looked for again; every 600 frames the counts and the scenes' sizes.
+- **Not built yet.**
+- **Run 42** (`docs/rollback-phase2.md`): P86 (every 4th frame, the search on), P87 (no rollback, the scenes' sizes and draws), P88
+  (every frame).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

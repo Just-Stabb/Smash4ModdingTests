@@ -55,6 +55,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0045-smash4-rollback-draw-buffers-followed.patch` | The draws' buffers followed and recorded (phase 2, on top of 0001 - 0044): every draw's attribute buffers in the effect heap (and with `CEMU_SMASH4_DRAWTRACK=all` the rendering area) hashed and followed across frames (bytes unchanged for 60+ frames counted, the longest named every 600 frames); `CEMU_SMASH4_DRAWREC=frames`: one frame's draws written to `smash4_draws_s<session>_f<frame>.txt`; `CEMU_SMASH4_RB_GPU_FLUSH=all`: the whole memory reported to Latte's buffer cache after each restore |
 | `patches/0046-smash4-rollback-forgotten-render-data.patch` | Forgotten model render data torn down (phase 2, on top of 0001 - 0045): a model's render data (`[model + 0x6E4]`, the NU model instances the draw side draws, registered in the rendering area) made in frames a restore takes back is torn down right before the restore (`0x034786D4(object, 3)`), and a held teardown of render data the restored model won't hold is made instead of dropped (with a model made after the restored point, its other held releases too); the snapshot pages these write put back to the save's state; `CEMU_SMASH4_RB_ORPHANS=0`: off |
 | `patches/0047-smash4-rollback-draw-owners-searched.patch` | The draws' owners searched for (phase 2, on top of 0001 - 0046): each recorded draw gets the drawing thread's r24 - r31 and return addresses; after each draw record the memory is searched for the words pointing at its uniform blocks in the rendering area, its registers' objects and the instances 0046 tore down, then at the objects holding those, written to `smash4_refs_s<session>_f<frame>.txt`; RD / RT lines in the checksum log for every render data store and 0046 teardown; `CEMU_SMASH4_DRAWREFS=0`: no search |
+| `patches/0048-smash4-rollback-instances-out-of-scenes.patch` | The forgotten instances taken out of the scenes (phase 2, on top of 0001 - 0047): right before each of 0046's render data teardowns, the instances the game's hide names (each LOD's +0x0, [+0x4]'s first word, [+0x8]'s second, +0xC, +0x10, and the model's own +0x6F0 when the restored model holds another) are taken out of every NU scene holding them, the way the scene manager's remove request does; after the restore they're looked for again; every 600 frames the counts and the scenes' sizes; `CEMU_SMASH4_RB_UNSCENE=0`: off |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -125,6 +126,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0044-smash4-rollback-held-free
 git apply path\to\Smash4ModdingTests\cemu\patches\0045-smash4-rollback-draw-buffers-followed.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0046-smash4-rollback-forgotten-render-data.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0047-smash4-rollback-draw-owners-searched.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0048-smash4-rollback-instances-out-of-scenes.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -607,6 +609,7 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_GPU_FLUSH` | 0018: (default) the restored pages are reported to Latte's buffer cache after a restore; `0`: not; 0045: `all`: the whole snapshot and the rendering area instead |
 | `CEMU_SMASH4_RB_ORPHANS` | 0046: (default) before a restore, a model's render data made in the frames it takes back that the restored model won't hold is torn down (live, or held by 0020: made instead of dropped, with a model made after the point its other held releases too); every 600 frames a `0046:` line; `0` (or `off`): not (as 0045) |
 | `CEMU_SMASH4_DRAWREFS` | 0047: (default) after each `CEMU_SMASH4_DRAWREC` record, the words in 0x10000000 - 0x50000000 pointing at its uniform blocks in the rendering area, its draws' r24 - r31 objects and 0046's torn-down instances (L1, 24 each), then at the objects holding those (their heap block up to 0x4000 bytes, else the 0x200 bytes below: L2, 12 each), to `smash4_refs_s<session>_f<frame>.txt`; `0`: not searched |
+| `CEMU_SMASH4_RB_UNSCENE` | 0048: (default) right before each render data teardown 0046 makes, its instances (and its model's +0x6F0 when the restored model holds another) are taken out of every NU scene holding them (`0x0334095C`, then the scene's vt +0x64, as the scene manager's op 2); after the restore they're looked for again; every 600 frames a `0048:` line with the scenes' sizes; `0` (or `off`): not (as 0047) |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
@@ -2181,7 +2184,63 @@ target once, with its first label, a block of size 0 not; one pass finding a wor
 object, the word just past a block not, the cap; the file's header, T line, L1 lines for a block and a torn-down instance still
 referenced, the L2 line for the 0x200 bytes below an L1 word; no file with `CEMU_SMASH4_DRAWREFS=0`) passes, also with
 AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 47035334576 (commit a1a7863; every step passed; no warning in
-`Smash4Probe.cpp`). Not run yet: run 41 (`docs/rollback-phase2.md`, P84 / P85).
+`Smash4Probe.cpp`). Run 41: see the next section.
+
+## The forgotten instances taken out of the scenes (0048)
+
+Phase 2, run 41 (`docs/rollback-netplay.md`, "Phase 2 results: run 41"): P84 (every 4th frame, 0046 on, the owners searched for)
+against P85 (the same tape without rollbacks, the same search). The user sent the files without comments.
+
+- **The same extra draws.** Aligned against P85 (the draws' slots, sizes and call stacks; P85's scratch blocks sit elsewhere, so
+  addresses aren't compared), P84 has 39 / 103 extra draws at 1202 / 2402, P79's numbers, every one NU's command manager's through
+  the same call chain (`0x036ED4E0` -> `0x036ED2C0` (a list of draw packets, vt +0xC) -> `0x037174EC` -> the draw); at 3602 761
+  against 251. Per window P84 drew 132225 / 149859 / 165862 / 182675 / 220900 / 236971, P85 131499 / 136994 / 137917 / 138996 / 149050.
+- **The uniform blocks' first-level owners are the command buffer.** Every `v7` block, extra or not, P84's or P85's, has its 24
+  L1 words (the cap) in one 4 MiB block of the root heap (`0x111C6E00`, right below the command manager's thread `0x115C6E20`): the
+  GPU commands that bind it, in pairs 0x24 / 0x6C apart. The scan reached the cap there, so no other owner of a uniform block is
+  named, in either run; comparing the two runs' second-level owners shows nothing.
+- **The torn-down instances are still in NU's scenes.** The instances 0046 tore down (the RT lines' LOD 0 word: `0x4173D440` -
+  `0x417C8C40`; only LOD 0 is set) are pointed at from the rendering area, among others by `0x3B0B0778` - `0x3B0B0970` (10 of them at
+  1202, 28 at 2402): 12-byte list nodes `{prev, next, instance}` linked to their neighbours (L2: `0x3B0B057C` -> `0x3B0B0584`,
+  `0x3B0B0584` -> `0x3B0B0578`). The extra draws' `v7` blocks lie right behind torn-down instances (`0x4175F8C0` -> `0x41761400`,
+  `0x4178ABC0` -> `0x4178C700`, `0x417A76C0` -> `0x417A9200`: 0x1B40 on; `0x4176E640` -> `0x41770200`, `0x417C8C40` -> `0x417CA800`:
+  0x1BC0), 9 blocks at 1202 for 10 listed instances, 22 at 2402 for 28.
+- **How the game takes them out.** It shows a model by putting its render data's instances in NU's scenes (`0x03424898` calls
+  `0x03479300`: op 1 requests) and hides it by queueing their removal (`0x03424954` calls `0x034793F4`: per LOD the instance +0x0,
+  [+0x4]'s first word, [+0x8]'s second, +0xC, +0x10, and then the model's +0x6F0: op 2 requests `{2, instance, 3}` to the scene
+  manager `[0x10423DD4]`, queued by `0x033412A0` / `0x03340E64` in lists at manager +0x4C). The manager's flush `0x03340B7C` makes
+  them: for op 2, if scene k (`[manager + 4 + 4k]`, k = 0 - 2) holds the instance (`0x0334095C`, a walk of the scene's vt +0x74 /
+  +0x7C), `scene->vt[0x64](instance)`. The model teardown (`0x0341EE14`, the render data's `0x034786D4`, which deletes each
+  instance through its vt +0x14) takes nothing out: it comes after a hide. 0046 tears down render data shown in a frame the restore
+  takes back and never hidden, so the scenes keep its deleted instances and draw them from their freed bytes, with one uniform
+  block that's never written again. The scenes and their nodes are in the rendering area, outside the snapshot, so a restore
+  doesn't take them out either; without 0046 (P79) the instances weren't deleted, but still drawn and never updated.
+- **Model `0x13A5C380`'s render data every 20 frames is the game's own:** P85 has the same RD lines (site 2, the copy at
+  `0x034222DC`, at 224, 251, 271, 291, 311, then 631, 764, ...): a model object the game reuses, set up from another model when its
+  `+0x6E4` is 0 (`0x03422258`).
+- **0048** takes them out the way the game does: right before each of 0046's render data teardowns, every instance the hide's
+  list names, and the model's own instance `+0x6F0` when the restored model holds another one there (the word as of the point, as
+  0046 reads it), is taken out of each scene that holds it (`0x0334095C`, then the scene's vt +0x64); those already in no scene
+  (hidden before their teardown, as the game does) are counted. After the restore each one is looked for in the scenes again
+  (none should be back). Every 600 frames: "0048: on; instances looked for before 0046's teardowns L, taken out of the scenes T
+  (R removals; the model's +0x6F0 M), in no scene already O; looked for again after the restore C, in a scene again B; no scene
+  manager N; the scenes hold a / b / c instances" (counted on the game's logic thread; the same line without rollbacks gives the
+  baseline sizes). The first 8 instances taken out are logged ("0048: before the restore to ... instance ... taken out of N
+  scene(s)"). `CEMU_SMASH4_RB_UNSCENE=0`: off (as 0047). The scene manager's code is checked at start (`0x03479428`,
+  `0x0334095C`, `0x03340984` / `0x03340988`, `0x03340CF4`); if it differs, 0048 is off and says so.
+- **Expected in the first window:** with rollbacks every 4th frame, the first teardown at 251 (as in P84) takes its instance
+  out ("taken out of the scenes" above 0 by frame 600), none in a scene again after the restore; P86's per-window draws and draw
+  records at P85's (about 137000 a window, 249 / 224 / 251 records), its refs files with no `L1 ... torn...` line from
+  `0x3B0B0xxx`; the scenes' sizes as P87's (no rollbacks).
+
+Checked here: 0001 - 0048 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 285 of 285 sites in the vanilla
+executable and `exe_v46z_gkb21_cem16` (0048 adds 15: the scene manager's global in the hide's list, the list's instance words, the
+hide's call and its +0x6F0, the flush's lists, scenes and op 2, the holds-it test and its walk); `cemu/tests/rollback_store_test.cpp`
+(0048: the hide's instance list from a render data, 0 words left out; the manager's scenes, a missing manager or scene or vtable
+giving none; no manager at a teardown counted with no call made; a release and `CEMU_SMASH4_RB_UNSCENE=0` not looked at; nothing
+looked for again after a restore without a guest thread; the census not counted off the logic thread) passes, also with
+AddressSanitizer and UBSan. The game's calls themselves can't run in the test (no guest thread). **Not built yet.**
 
 ## Updating the base
 

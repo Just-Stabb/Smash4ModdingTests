@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0039 the draw side's wait and its return. Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -332,6 +332,22 @@ SITES = [
     (0x0342E424, "stw r3, 0x6e4(r29)", "... and stored: HOOK SITE (0046)"),
     (0x0341EE20, "mr r31, r3", "the model teardown 0x0341EE14 keeps the model in r31 (0046: the held releases' model)"),
     (0x0341F144, "lwz r3, 0x6e4(r31)", "... its render data, torn down at 0x0341F154 (0020)"),
+    # 0048: NU's scene manager and the hide that takes a render data's instances out of its scenes (called before 0046's teardowns)
+    (0x03479428, "lwz r3, 0x3dd4(r28)", "the hide's list 0x034793F4: the scene manager [0x10423DD4] (with lis r28, 0x1042 at 0x03479410)"),
+    (0x0347942C, "bl 0x33412a0", "... its op 2 request for the LOD's instance +0x0"),
+    (0x03479444, "lwz r10, 4(r30)", "... +0x4's object, whose first word is an instance"),
+    (0x03479470, "lwz r4, 4(r12)", "... +0x8's object, whose second word is an instance"),
+    (0x03479478, "lwz r4, 0xc(r30)", "... the instance +0xC"),
+    (0x0347948C, "lwz r4, 0x10(r30)", "... the instance +0x10 (LOD stride 0x14 at 0x034794A4)"),
+    (0x03424984, "bl 0x34793f4", "the model's hide 0x03424954 calls it ..."),
+    (0x03424988, "lwz r4, 0x6f0(r31)", "... and takes the model's own instance +0x6F0 out too"),
+    (0x03340BC0, "addi r27, r28, 0x4c", "the requests' flush 0x03340B7C: the request lists at manager +0x4C"),
+    (0x03340C0C, "addi r22, r28, 4", "... the scenes at manager +4 (one per list)"),
+    (0x03340CE0, "bl 0x334095c", "... op 2: if the scene holds the instance (0x0334095C) ..."),
+    (0x03340CF4, "lwz r0, 0x64(r10)", "... the scene's vt +0x64 takes it out (0048 calls it)"),
+    (0x0334095C, "mflr r0", "the holds-it test 0x0334095C (scene, instance)"),
+    (0x03340988, "lwz r0, 0x74(r12)", "... walks the scene: vt +0x74 the first instance ..."),
+    (0x033409C8, "lwz r12, 0x7c(r11)", "... vt +0x7C the next (0048's census walks it the same way)"),
 ]
 
 

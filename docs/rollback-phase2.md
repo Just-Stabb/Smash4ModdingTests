@@ -1429,3 +1429,41 @@ you noticed (the stuck effects will still be there: this build only looks).
   run without rollbacks.
 - Whether the leftovers the previous build removed are still hooked up to the drawing side afterwards.
 
+
+## Results: run 41 (P84, P85), 2026-12-03
+
+Both ran. This time the files name the owner. When the game shows a model, it adds the model's pieces to the engine's draw lists
+(its "scenes"); when it hides one, it asks the engine to take them out again, and only then deletes the model. In a frame that a
+rollback takes back, a model can be shown and then forgotten by the rollback without ever being hidden: the previous build deleted
+those forgotten models, but nothing took them out of the draw lists, which live in memory the rollback doesn't restore. So the engine
+kept drawing them from what was left in memory, frozen: those are the stuck effects. The draw lists at that spot still point at
+exactly the pieces the previous build deleted, and the frozen items lie right next to them. (The model that got new parts every 20
+frames does that without rollbacks too: that's normal.)
+
+## Run 42: P86, P87 and P88 (the forgotten pieces taken out of the draw lists)
+
+Three sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0048-smash4-rollback-instances-out-of-scenes.patch` too. The
+files `P86_sync_every4_unscene.bat`, `P87_baseline_scenes.bat` and `P88_sync_every1_unscene.bat` come with it (or unzip
+`Phase2_run42_bat_files.zip` into the folder with the new `Cemu.exe`). Keep `P1_smash4_checksums.log` and **all the `P69_` and `P72_`
+files** in Cemu's log folder (each session stops with a message if they're missing). The `P84_` and `P85_` files can go.
+
+1. Double-click `P86_sync_every4_unscene.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**,
+   you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. At about 20, 40 and 60 seconds into the match the
+   game may pause for a second or two while it searches its memory: that's expected. **Watch for the stuck effects** (the first one
+   used to appear about 4 seconds in, after DK lands from Mario's down throw). Let it play through the results back to the main
+   menu, wait about a minute, close Cemu.
+2. Double-click `P87_baseline_scenes.bat` (no rollback) and do the same match.
+3. Double-click `P88_sync_every1_unscene.bat` (a rollback every frame: slower) and do the same match. Watch for stuck effects
+   again.
+4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P86_`, `P87_` and `P88_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, the `smash4_fxpages_`,
+`smash4_draws_` and `smash4_refs_` files, and any `smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you
+saw: whether any effect still got stuck in P86 or P88, and when.
+
+**What it decides:**
+- Whether taking the forgotten pieces out of the draw lists ends the stuck effects: P86's draws should then match P85's and P87's
+  (about 137000 a window, not 150000 - 237000), and the draw lists stay the same size as without rollbacks.
+- If some stay: whether they're pieces the rollback put back into a list (counted), or another kind of leftover.

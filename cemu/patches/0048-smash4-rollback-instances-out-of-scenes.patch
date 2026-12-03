@@ -1,0 +1,272 @@
+Smash 4 rollback phase 2, after run 41: the instances of the render data 0046 tears down taken out of NU's scenes first;
+applied after 0001-0047 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 41: P84 (every 4th frame, 0046 on, the
+owners searched for) against P85 (the same tape without rollbacks). P84 drew 39 / 103 extra draws at 1202 / 2402 (as P79), its
+per-window draws 132225 / 149859 / 165862 / 182675 / 220900 / 236971 against P85's 131499 / 136994 / 137917 / 138996 / 149050.
+The instances 0046 tore down (its LOD 0 instance words, 0x4173D440 - 0x417C8C40) are still listed in NU's scenes: their pointers
+sit in the scenes' 12-byte list nodes {prev, next, instance} at 0x3B0B0778 - 0x3B0B0970 in the rendering area (10 at 1202,
+28 at 2402), and the extra draws' uniform blocks (v7) lie right behind them (0x1B40 / 0x1BC0 bytes on). The game shows a
+model by putting its instances in the scenes (0x03424898 -> 0x03479300) and hides it by queueing their removal (0x03424954 ->
+0x034793F4: op 2 requests to the scene manager [0x10423DD4], made by 0x03340B7C: if scene k ([manager + 4 + 4k]) holds it
+(0x0334095C), scene->vt[0x64](instance)); the model teardown (0x0341EE14, render data 0x034786D4) only deletes them, after a
+hide. 0046 tears down render data shown in frames the restore takes back and never hidden, so the scenes keep drawing its
+deleted instances from their freed bytes; the scenes are outside the snapshot. Model 0x13A5C380's render data every 20 frames
+(224, 251, 271, 291, 311) is the game's own: P85 has the same RD lines. Now:
+- right before each of 0046's render data teardowns, every instance the hide's list names (per LOD: +0x0, [+0x4]'s first word,
+  [+0x8]'s second, +0xC, +0x10) and the model's own instance +0x6F0 (when the restored model holds another one there) is taken
+  out of each scene that holds it, the way op 2 does; those in no scene (hidden before, as the game does) are counted;
+- after the restore each instance taken out is looked for in the scenes again (it should be in none);
+- every 600 frames, a 0048 line: the counts and the scenes' sizes (their vt +0x74 / +0x7C walk);
+- CEMU_SMASH4_RB_UNSCENE=0: off (as 0047).
+cemu/README.md "The forgotten instances taken out of the scenes (0048)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 7d46d0f..8086604 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -6873,6 +6873,32 @@ namespace Smash4Probe
+ 	static std::mutex s_rbRdTornMutex;                // the list is read by the presenting thread (the reference search)
+ 	static uint64 s_rbRdStoreLines = 0, s_rbRdTornLines = 0;
+ 	static bool RbExpHeapFree(uint32 heap, std::vector<std::pair<uint32, uint32>>& out, uint32 probe, bool* inFree);
++	// 0048: run 41 (P84 against P85, the same tape without rollbacks) found who draws them. The instances 0046 tore down (its RT
++	// lines' LOD 0 instance, 0x4173D440 - 0x417C8C40) are still listed in NU's scenes: their pointers sit in the scenes' 12-byte list
++	// nodes {prev, next, instance} at 0x3B0B0778 - 0x3B0B0970 in the rendering area (10 of them at 1202, 28 at 2402), and the extra
++	// draws' uniform blocks (v7) lie right behind those instances (0x1B40 / 0x1BC0 bytes on, e.g. 0x4175F8C0 -> 0x41761400). A model
++	// is drawn while its instances are in the scenes: the game puts them in when it shows the model (0x03424898: 0x03479300, op 1)
++	// and takes them out when it hides it (0x03424954: 0x034793F4 queues op 2 for every instance of the render data: LOD +0x0,
++	// [+0x4]'s first word, [+0x8]'s second, +0xC, +0x10; and [model + 0x6F0]), in requests to NU's scene manager ([0x10423DD4],
++	// queued by 0x033412A0 / 0x03340E64, made by 0x03340B7C on the next pass: op 2 is "if scene k ([manager + 4 + 4k], k = 0 - 2)
++	// holds it (0x0334095C), scene->vt[0x64](instance)"); the model teardown (0x0341EE14, render data 0x034786D4) only deletes them,
++	// after a hide. The render data 0046 tears down was shown in a frame the restore takes back and never hidden, so the scenes
++	// keep pointing at its deleted instances, drawn from their freed bytes for good (one uniform block hash that never changes). The
++	// scenes are in the rendering area, outside the snapshot, so a restore doesn't take them out either. Now each instance of the
++	// render data 0046 tears down (and its model's +0x6F0 when the restored model holds another one there) is taken out of every
++	// scene that holds it, the way the request does, right before its teardown; after the restore each one is looked for again in
++	// the scenes (it should be in none), and the scenes' sizes are counted every 600 frames. CEMU_SMASH4_RB_UNSCENE=0: off (as 0047)
++	constexpr uint32 RB_SC_MGR = 0x10423DD4;          // NU's scene manager (lwz r3, 0x3DD4(r28) at 0x03479428)
++	constexpr uint32 RB_SC_HAS = 0x0334095C;          // (scene, instance): 1 when the scene holds it (its vt +0x74 / +0x7C walk)
++	constexpr uint32 RB_SC_VT_REMOVE = 0x64;          // the scene's remove (the request's op 2, 0x03340CF4)
++	constexpr uint32 RB_SC_VT_FIRST = 0x74, RB_SC_VT_NEXT = 0x7C;
++	constexpr uint32 RB_SC_MODEL_INST = 0x6F0;        // the model's own instance (0x03424988: op 2 on it at a hide)
++	constexpr uint32 RB_SC_COUNT_MAX = 100000;
++	static bool s_rbScOn = true, s_rbScReady = false;
++	static uint64 s_rbScLooked = 0, s_rbScTaken = 0, s_rbScRemoves = 0, s_rbScOut = 0, s_rbScModel = 0, s_rbScBack = 0, s_rbScChecked = 0;
++	static uint64 s_rbScNoMgr = 0;
++	static uint32 s_rbScLogged = 0;
++	static std::vector<uint32> s_rbScTakenNow;        // the instances taken out before the restore being made (looked for after it)
+ 
+ 	static uint64 RbTdReach()
+ 	{
+@@ -7397,6 +7423,154 @@ namespace Smash4Probe
+ 		return ((uint32)src[off] << 24) | ((uint32)src[off + 1] << 16) | ((uint32)src[off + 2] << 8) | src[off + 3];
+ 	}
+ 
++	// 0048: the scenes NU's scene manager draws (0 when there's no manager)
++	static uint32 RbScScene(uint32 k)
++	{
++		const uint32 mgr = GU32(RB_SC_MGR);
++		if (!GOk(mgr, 0x10))
++			return 0;
++		const uint32 sc = GU32(mgr + 4 + 4 * k);
++		return GOk(sc, 4) && GOk(GU32(sc), RB_SC_VT_NEXT + 4) ? sc : 0;
++	}
++
++	// 0048: the instances a hide takes out of the scenes for render data obj (0x034793F4's list, 0 left out)
++	static void RbScInstances(uint32 obj, std::vector<uint32>& out)
++	{
++		for (uint32 l = 0; l < 3; l++)
++		{
++			const uint32 e = obj + l * 0x14;
++			if (const uint32 a = GU32(e))
++				out.push_back(a);
++			if (const uint32 b = GU32(e + 4))
++				if (const uint32 a = GU32(b))
++					out.push_back(a);
++			if (const uint32 c = GU32(e + 8))
++				if (const uint32 a = GU32(c + 4))
++					out.push_back(a);
++			if (const uint32 a = GU32(e + 0xC))
++				out.push_back(a);
++			if (const uint32 a = GU32(e + 0x10))
++				out.push_back(a);
++		}
++	}
++
++	// 0048: how many scenes hold instance a (each one asked as the request does)
++	static uint32 RbScHeldBy(uint32 a)
++	{
++		uint32 n = 0;
++		for (uint32 k = 0; k < 3; k++)
++			if (const uint32 sc = RbScScene(k))
++				if (PPCCoreCallback(RB_SC_HAS, sc, a) & 0xFF)
++					n++;
++		return n;
++	}
++
++	// 0048: instance a taken out of every scene holding it (the request's op 2); returns how many held it
++	static uint32 RbScTakeOut(uint32 a)
++	{
++		uint32 n = 0;
++		for (uint32 k = 0; k < 3; k++)
++		{
++			const uint32 sc = RbScScene(k);
++			if (!sc || !(PPCCoreCallback(RB_SC_HAS, sc, a) & 0xFF))
++				continue;
++			PPCCoreCallback(memory_readU32(memory_readU32(sc) + RB_SC_VT_REMOVE), sc, a);
++			n++;
++		}
++		return n;
++	}
++
++	// 0048: before teardown t (made before a restore to p0): its render data's instances, and its model's own instance when the
++	// restored model holds another one, taken out of the scenes
++	static void RbScBeforeTeardown(uint64 p0, uint64 P, const RbTdHeld& t)
++	{
++		if (!s_rbScOn || t.site != RB_TD_SITE)
++			return;
++		if (!GOk(GU32(RB_SC_MGR), 0x10))
++		{
++			s_rbScNoMgr++;
++			return;
++		}
++		std::vector<uint32> inst;
++		RbScInstances(t.obj, inst);
++		const size_t own = inst.size();
++		if (t.owner)
++		{
++			const uint32 m = GU32(t.owner + RB_SC_MODEL_INST);
++			if (m && RbWordAt(p0, P, t.owner + RB_SC_MODEL_INST) != m)
++				inst.push_back(m);
++		}
++		for (size_t i = 0; i < inst.size(); i++)
++		{
++			s_rbScLooked++;
++			const uint32 n = RbScTakeOut(inst[i]);
++			if (!n)
++			{
++				s_rbScOut++;                          // not in a scene (hidden before its teardown, as the game does)
++				continue;
++			}
++			s_rbScTaken++;
++			s_rbScRemoves += n;
++			if (i >= own)
++				s_rbScModel++;
++			s_rbScTakenNow.push_back(inst[i]);
++			if (s_rbScLogged < 8)
++			{
++				s_rbScLogged++;
++				Log("[rb] 0048: before the restore to {} (frame {}): instance 0x{:08x} of {} 0x{:08x} (model 0x{:08x}) taken out of {} scene(s)",
++					p0, s_frame, inst[i], i >= own ? "the model's +0x6F0, render data" : "render data", t.obj, t.owner, n);
++			}
++		}
++	}
++
++	// 0048: after the restore: the instances taken out before it looked for again (none should be back in a scene)
++	static void RbScAfterRestore()
++	{
++		if (s_rbScTakenNow.empty())
++			return;
++		if (PPCInterpreter_getCurrentInstance())
++			for (uint32 a : s_rbScTakenNow)
++			{
++				s_rbScChecked++;
++				if (RbScHeldBy(a))
++				{
++					s_rbScBack++;
++					if (s_rbScLogged < 16)
++					{
++						s_rbScLogged++;
++						Log("[rb] 0048: after the restore (frame {}): instance 0x{:08x} is in a scene again", s_frame, a);
++					}
++				}
++			}
++		s_rbScTakenNow.clear();
++	}
++
++	// 0048: how many instances each scene holds (its vt +0x74 / +0x7C walk, as 0x0334095C makes it)
++	static std::string RbScSizes()
++	{
++		if (!PPCInterpreter_getCurrentInstance() || CurThreadDet() != s_logicThread)
++			return "not counted (not on the game's logic thread)";
++		std::string out;
++		for (uint32 k = 0; k < 3; k++)
++		{
++			const uint32 sc = RbScScene(k);
++			if (!out.empty())
++				out += " / ";
++			if (!sc)
++			{
++				out += "none";
++				continue;
++			}
++			const uint32 vt = memory_readU32(sc);
++			uint32 n = 0;
++			for (uint32 a = PPCCoreCallback(memory_readU32(vt + RB_SC_VT_FIRST), sc); a && n < RB_SC_COUNT_MAX;
++				a = PPCCoreCallback(memory_readU32(vt + RB_SC_VT_NEXT), sc))
++				n++;
++			out += fmt::format("{}{}", n, n >= RB_SC_COUNT_MAX ? "+" : "");
++		}
++		return out;
++	}
++
+ 	// what to tear down before a restore to p0 (taken out of the held list and the records); in order: the held ones as held
+ 	static void RbRdCollect(uint64 p0, uint64 P, std::vector<RbTdHeld>& run)
+ 	{
+@@ -7526,6 +7700,7 @@ namespace Smash4Probe
+ 					s_rbRdTornLines++;
+ 				}
+ 			}
++			RbScBeforeTeardown(p0, P, t);             // 0048: out of the scenes first, as a hide does
+ 			RbTdRun(t);
+ 			s_rbRdTorn++;
+ 		}
+@@ -7544,6 +7719,12 @@ namespace Smash4Probe
+ 			"thread {}; 0047: RD lines {}, RT lines {} (torn down kept for the reference search {})", when, s_sessionIndex, s_frame, s_rbRdMade,
+ 			s_rbRd.size(), s_rbRdTorn, s_rbRdRestores, s_rbRdLiveTorn, s_rbRdNewModels, s_rbRdNewLeft, s_rbRdHeldMade, s_rbRdRelMade,
+ 			s_rbRdLiveKept, s_rbRdHeldKept, s_rbRdPages, s_rbRdNoThread, s_rbRdStoreLines, s_rbRdTornLines, s_rbRdTornList.size());
++		Log("[rb] {} session {} frame {}: 0048: {}; instances looked for before 0046's teardowns {}, taken out of the scenes {} ({} "
++			"removals; the model's +0x6F0 {}), in no scene already {}; looked for again after the restore {}, in a scene again {}; no scene "
++			"manager {}; the scenes hold {} instances", when, s_sessionIndex, s_frame, !s_rbScOn ? "off (CEMU_SMASH4_RB_UNSCENE=0)"
++			: s_rbScReady ? "on" : "off: the scene manager's code isn't the expected code", s_rbScLooked, s_rbScTaken, s_rbScRemoves,
++			s_rbScModel, s_rbScOut, s_rbScChecked, s_rbScBack, s_rbScNoMgr, s_rbScReady ? RbScSizes() : std::string("not counted"));
++		s_rbScLooked = s_rbScTaken = s_rbScRemoves = s_rbScModel = s_rbScOut = s_rbScChecked = s_rbScBack = s_rbScNoMgr = 0;
+ 		s_rbRdStoreLines = s_rbRdTornLines = 0;
+ 		s_rbRdMade = s_rbRdLiveTorn = s_rbRdLiveKept = s_rbRdHeldMade = s_rbRdHeldKept = s_rbRdRelMade = 0;
+ 		s_rbRdNewModels = s_rbRdNewLeft = s_rbRdRestores = s_rbRdPages = s_rbRdTorn = s_rbRdNoThread = 0;
+@@ -9952,6 +10133,7 @@ namespace Smash4Probe
+ 		RbGpuDrain();                                 // 0018
+ 		RbSoBeforeRestore();                          // 0041
+ 		RbRestore(p0, P, pages);
++		RbScAfterRestore();                           // 0048
+ 		RbSoAfterRestore();                           // 0041 (its pieces are on restored pages: the flush covers them)
+ 		RbGpuFlushRestored();                         // 0018
+ 		RbWakeParkedConds();                          // 0019
+@@ -10912,6 +11094,8 @@ namespace Smash4Probe
+ 		s_rbTdMade.clear();                           // 0044
+ 		s_rbRd.clear();                               // 0046
+ 		s_rbRdLogged = 0;
++		s_rbScTakenNow.clear();                       // 0048
++		s_rbScLogged = 0;
+ 		{
+ 			std::unique_lock _tl(s_rbRdTornMutex);
+ 			s_rbRdTornList.clear();                   // 0047
+@@ -11211,6 +11395,7 @@ namespace Smash4Probe
+ 		s_rbTdSafeOn = SettingOn("CEMU_SMASH4_RB_TD_SAFE");   // 0044: off by default
+ 		s_rbTdRemakeOn = !Setting("CEMU_SMASH4_RB_TD_REMAKE") || SettingOn("CEMU_SMASH4_RB_TD_REMAKE"); // 0044
+ 		s_rbRdOn = !Setting("CEMU_SMASH4_RB_ORPHANS") || SettingOn("CEMU_SMASH4_RB_ORPHANS"); // 0046
++		s_rbScOn = !Setting("CEMU_SMASH4_RB_UNSCENE") || SettingOn("CEMU_SMASH4_RB_UNSCENE"); // 0048
+ 		s_refOn = !Setting("CEMU_SMASH4_DRAWREFS") || SettingOn("CEMU_SMASH4_DRAWREFS"); // 0047
+ 		s_rbGpuDrainOn = !Setting("CEMU_SMASH4_RB_GPU_DRAIN") || SettingOn("CEMU_SMASH4_RB_GPU_DRAIN");
+ 		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");
+@@ -11486,6 +11671,13 @@ namespace Smash4Probe
+ 		Log("[rb] 0046: render data the restore forgets {}", s_rbRdHooked ? "torn down before it (recorded at its four stores; held teardowns too)"
+ 			: !s_rbRdOn ? "left (CEMU_SMASH4_RB_ORPHANS=0)" : !s_rbTdHooked ? "left: 0020's teardown hold isn't hooked"
+ 			: "recorded nowhere: its stores aren't the expected code (held teardowns still made)");
++		// 0048: the scene manager's global, its holds-it test and the request's remove call
++		s_rbScReady = memory_readU32(0x03479428) == 0x807C3DD4 && memory_readU32(RB_SC_HAS) == 0x7C0802A6 &&
++			memory_readU32(0x03340CF4) == 0x800A0064 && memory_readU32(0x03340984) == 0x819E0000 && memory_readU32(0x03340988) == 0x800C0074;
++		if (!s_rbScReady)
++			s_rbScOn = false;
++		Log("[rb] 0048: the instances of the render data 0046 tears down {}", !s_rbScReady ? "left in the scenes: the scene manager's code isn't the expected code"
++			: s_rbScOn ? "taken out of NU's scenes first (as a hide does)" : "left in the scenes (CEMU_SMASH4_RB_UNSCENE=0)");
+ 		Log("[rb] 0020: the rendering area {}; the model render data's teardown {}; its release loops {}",
+ 			s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out", s_rbTdHooked ? "held while a rollback can reach it"
+ 			: !s_rbTdOn ? "not held (CEMU_SMASH4_RB_TEARDOWN_HOLD=0)" : "not held: its call isn't the expected code",
