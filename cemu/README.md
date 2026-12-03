@@ -59,6 +59,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0049-smash4-rollback-buffer-cache-check.patch` | The buffer cache against memory (phase 2, on top of 0001 - 0048): with `CEMU_SMASH4_GPUCHECK`, after each draw's buffers are synced on Latte's thread, every attribute buffer and uniform block it reads in the effect heap or the rendering area has its pages compared with what Latte's buffer cache holds (stale pages counted, the first 8 named; `=sync`: uploaded again before the draw); buffers holding stream-out data counted anywhere; every 600 frames a `0049:` line; `CEMU_SMASH4_GPUSEQ=from-to`: the GPU frames of those live frames, each effect / stream-out draw and stream-out write, in `smash4_gpuseq_s<session>.txt` |
 | `patches/0050-smash4-rollback-present-before-restore.patch` | The last render presented before a rollback (phase 2, on top of 0001 - 0049): after 0035's wait for the scene render thread, while a scene render made hasn't been presented by NU's command manager (0040's credit above 0), the rollback waits for that present (up to 50 ms, `CEMU_SMASH4_RB_PRESENT_WAIT`), so 0018's drain then lets the GPU draw that frame before the restore rewrites its buffers; every 600 frames a `0050:` line |
 | `patches/0051-smash4-rollback-eft-frame-buffers.patch` | The effect library's per-frame buffers left out of the snapshot (phase 2, on top of 0001 - 0050): at a live save, until found, the effect heap's used blocks of 0xE3800 (the emitters' attribute / uniform blocks, written by the draw side) and 0x63C00 (the view blocks, written by NU's command manager), three of each, are left out (tied to their blocks by 0025's check, looked for again if one changes), so a restore no longer puts the save point's bytes under the frame recorded before it; just before each restore NU's command manager's state and GX2's per-core command buffers holding unsubmitted commands are counted; every 600 frames a `0051:` line; 0050's wait off by default; `CEMU_SMASH4_RB_EFT_FRAMEBUF=0`: kept (as 0050) |
+| `patches/0052-smash4-rollback-eft-frame-buffers-by-binds.patch` | The effect library's per-frame buffers picked by the draws' binds (phase 2, on top of 0001 - 0051): run 45 found six used blocks of 0xE3800, not three, so 0051 left the emitter ring in; now every used block of the sizes is a candidate, the GX2 attribute / uniform-block binds falling in each are counted, and a candidate the draws bind (or one named by address in `CEMU_SMASH4_RB_EFT_FRAMEBUF`) leaves the snapshot at the next live save; a size nobody binds goes out after 60 live saves when it has exactly three; each candidate is logged with its binds and the words in the effect heap pointing at it; every 600 frames a `0052:` line |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -133,6 +134,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0048-smash4-rollback-instances
 git apply path\to\Smash4ModdingTests\cemu\patches\0049-smash4-rollback-buffer-cache-check.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0050-smash4-rollback-present-before-restore.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0051-smash4-rollback-eft-frame-buffers.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0052-smash4-rollback-eft-frame-buffers-by-binds.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -619,7 +621,7 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_GPUCHECK` | 0049: `1` (or `on`): during a session, after each GPU draw's buffers are synced (Latte's thread), every attribute buffer (the range the draw reaches) and uniform block it reads in the effect heap or the rendering area (up to 64 KiB) has its 1 KiB pages' memory hashes compared with Latte's buffer cache (stale pages counted, the first 8 stale buffers named); buffers elsewhere have only their stream-out pages counted; every 600 frames a `0049:` line; `sync`: and the stale pages uploaded again before the draw; unset or `0`: off (as 0048) |
 | `CEMU_SMASH4_GPUSEQ` | 0049, with `CEMU_SMASH4_GPUCHECK`: `from-to` (live frames, e.g. `240-840`): for the GPU frames presented while the newest live frame is in that range, every draw with an effect-heap buffer or stream-out data (its shaders' hashes, its buffers' addresses, sizes, memory hashes, stale and stream-out pages), every stream-out write, and a line per GPU frame (live frame, restores so far, draws, stale draws), written to `smash4_gpuseq_s<session>.txt` when the window ends; unset: none |
 | `CEMU_SMASH4_RB_PRESENT_WAIT` | 0050: (default `50`; 0051: off by default, `50` waits as run 44 did) before a rollback, after 0035's wait, while a scene render made hasn't been presented by NU's command manager (0040's credit above 0), the logic thread waits up to this many milliseconds for that present (polling every 0.25 ms), so 0018's drain covers its draws before the restore; every 600 frames a `0050:` line; `0` (or `off`): not (as 0049) |
-| `CEMU_SMASH4_RB_EFT_FRAMEBUF` | 0051: (default on, sizes `0xE3800,0x63C00`) the effect heap's used blocks of these sizes, three of a size, found at a live save and left out of the snapshot (the effect library's per-frame buffers: a restore leaves them as they are); a comma-separated list of sizes replaces the default; `0` (or `off`): kept in the snapshot (as 0050) |
+| `CEMU_SMASH4_RB_EFT_FRAMEBUF` | 0051: (default on, sizes `0xE3800,0x63C00`) the effect heap's used blocks of these sizes, three of a size, found at a live save and left out of the snapshot (the effect library's per-frame buffers: a restore leaves them as they are); a comma-separated list of sizes replaces the default; `0` (or `off`): kept in the snapshot (as 0050). 0052: every used block of these sizes is a candidate, and the ones the draws bind go out (three of a size nobody binds after 60 live saves); a value from `0x10000000` up in the list is a block's data address, that block (any size) going out at the first live save after the look, e.g. `0xE3800,0x63C00,0x47F71A00,0x48055300,0x48138C00` |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
@@ -2415,8 +2417,66 @@ looked for again 60 saves later; three of one size left out, four of another not
 byte inside a block and puts one outside back; 0025 dropping one block puts all back and looks again; `=0` looks for nothing; the
 command manager waiting / running, a core's unsubmitted words and another's display list counted; the counts reset by the log)
 passes, also with AddressSanitizer and UBSan. The effect library and the command manager themselves can't run in the test.
-**Built** with MSVC on Actions: run 47069772681 (commit 91e6c08; every step passed; no warning in `Smash4Probe.cpp`). Not run yet:
-run 45 (`docs/rollback-phase2.md`, P96 / P97 / P98 / P99).
+**Built** with MSVC on Actions: run 47069772681 (commit 91e6c08; every step passed; no warning in `Smash4Probe.cpp`). Run 45: see
+the next section.
+
+## The effect library's per-frame buffers by the draws' binds (0052)
+
+Phase 2, run 45 (`docs/rollback-netplay.md`, "Phase 2 results: run 45"): P96 (every 4th frame), P97 (the same with
+`CEMU_SMASH4_RB_EFT_FRAMEBUF=0`), P98 (every frame), all three with 0049's GPU frames of live frames 240 - 840, and P99 (every 4th
+frame, no check), on the 0051 build.
+
+- **0051 left the wrong set out.** Its line, the same in P96 / P98 / P99 from frame 1: "5166 used blocks walked: 6 of 0xe3800, 3 of
+  0x63c00 (0x47e45f00 0x47ea9c00 0x47f0d900)". Six blocks of 0xE3800, not three, so the three-of-a-size rule rejected that size:
+  only the view ring left the snapshot (restores that left it alone: 89 / 146 per window in P96, 350 / 583 in P98, 88 / 146 in
+  P99), and the emitter ring (`0x47F71A00` / `0x48055300` / `0x48138C00`) still went back with every restore.
+- **The GPU frames say the same.** Matched by content against P90 (same tape, no rollback): P96's frames between the restores match
+  P90's; its restore frames still have about 2920 emitter buffers whose bytes are no P90 frame's (the save point's bytes under that
+  frame's layout), as in P89. P97 (`=0`) drifts in the frames between as well. P98 (a rollback every frame): about 13300 such
+  buffers. The other three 0xE3800 blocks are never named in any of run 45's logs (attribution, byte checks, GPU frames): only the
+  three above are.
+- **What was waiting at the restore.** 0051's counts: at every restore of every session `NU::CommandManager` was waiting on its
+  handshake condition (the thread queue `0x39E4096C`, from lr `0x036D512C`), never running or ready, and no core's GX2 command
+  buffer held commands written and not yet submitted (no display list being written either). 0018's drain (it waits until GX2's
+  retired timestamp reaches the last submitted one; the retired one is written by Latte's end-of-pipe event when it gets there)
+  found nothing to wait for ("drained 0 times" in P96, once for 0.2 ms in P98). So the wrong frame isn't in Latte, or in a GX2
+  buffer, when the restore runs: its commands go to the GPU after the restore, read the emitter ring then, and find the save point's
+  bytes. A wait for Latte to retire everything before the restore can't change that, so 0052 doesn't add one; leaving the ring out
+  does.
+- **0052** picks the blocks by the draws. At a live save, until found, every used block of the sizes in
+  `CEMU_SMASH4_RB_EFT_FRAMEBUF` (default `0xE3800,0x63C00`) becomes a candidate (up to 16), published to `OnGx2Bind`, which counts
+  the GX2 attribute-buffer and uniform-block binds that fall in each (and as what: attributes, vertex / pixel / geometry uniforms).
+  The words in the effect heap holding a candidate's start are found too (the first three, with the used block each is in), so the
+  log says what owns each block. At each live save after that, a candidate the draws have bound leaves the snapshot (the same kind
+  as 0051's, tied to its block by 0025's check); a size none of whose blocks were bound in 60 live saves goes out if it has exactly
+  three (0051's rule, for a ring bound some other way); a block named by its data address in the setting (a value from
+  `0x10000000` up, any size) goes out at once. A candidate whose block header changed before it goes out, or a left-out block
+  0025 drops: all go back in and they're looked for again.
+- **Log lines.** At the look: "0052: candidates for the effect library's per-frame buffers at frame F: N used blocks walked: 6 of
+  0xe3800, 3 of 0x63c00: 0x47f71a00 (0xe3800) kept, binds 0, K words point at it: 0x... (+0x.. in the used block 0x... of 0x...);
+  ...". When blocks go out: "0052: effect library per-frame buffers left out of the snapshot at frame F (S live saves after the
+  look): ..." with each candidate's binds, kinds and state. Every 600 frames: "0052: GX2 attribute / uniform-block binds in the
+  effect heap B, in a candidate C; candidates (S live saves watched): 0x... (0xe3800) left out, binds W (all T) as attributes/vertex
+  uniforms; ..." (W this window, T since the look). The `0051:` line still gives the left-out count, the restores and the command
+  manager counts.
+- **Expected in the first window:** the candidates at frame 1 or so (nine: six of 0xE3800, three of 0x63C00); binds in a candidate
+  non-zero; the emitter ring `0x47F71A00` / `0x48055300` / `0x48138C00` left out within the first frames that draw an effect, with
+  binds as attributes / uniforms; the other three 0xE3800 blocks either bound too (then they're another ring the draws read, and
+  their pointers say whose) or kept with 0 binds; the view ring left out by its binds or after 60 live saves. In 0049's GPU frames
+  (P100, P102) the restore frames' emitter bytes should equal P90's; P101 names the emitter ring by address, the same result if
+  the binds find it.
+
+Checked here: 0001 - 0052 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in the changed lines); `check_gameplay_sites.py`: 285 of 285 sites
+in the vanilla executable and `exe_v46z_gkb21_cem16` (0052 adds none); `cemu/tests/rollback_store_test.cpp` (0052: six blocks of
+one size and three of another published as candidates, nothing out before a bind; a pointer to one found with the used block
+holding it; three binds through `OnGx2Bind` (attributes, vertex and pixel uniforms) take that ring out at the next live save, a
+bind just past a block and one outside the heap count for no candidate; the unbound three of the other size out at the 60th live
+save, the unbound blocks of the first size kept; a restore keeps a byte in a block left out and puts one in a block kept back;
+0025 dropping one block puts all back and publishes the candidates again; a bound candidate whose header changed: all looked for
+again, nothing out; blocks named by address (one of a size not asked for) out at the first live save; the window counts reset by
+the log, `=0` looks for nothing) passes, also with AddressSanitizer and UBSan. The effect library and real draws can't run in the
+test.
 
 ## Updating the base
 

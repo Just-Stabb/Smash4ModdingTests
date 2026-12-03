@@ -12,12 +12,13 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0051: the effect library's per-frame buffers (three used blocks of a size in the effect heap) left out of
+// its release loops' guard; 0052: every used block of those sizes a candidate, the GX2 binds in each counted, the bound ones (or
+// those named by address) left out, three of a size nobody binds after 60 live saves, the words pointing at each named; 0051: the effect library's per-frame buffers (three used blocks of a size in the effect heap) left out of
 // the snapshot, tied to their blocks and looked for again when one changes, the command manager and GX2's command buffers counted just
 // before a restore, 0050's wait off by default; 0050: a rollback waits for the command manager's present of the last scene render (its display lists drawn before the restore); 0049: Latte's buffer cache compared with memory at each draw (stale pages counted, uploaded again with =sync), the GPU frames' draws and stream-out writes in a window written out; 0048: the instances of the render data 0046 tears down taken out of NU's scenes before it (the hide's list, the manager's scenes), looked for after the restore, the scenes counted; 0047: the recorded draws' owners searched for (words pointing at their uniform blocks, registers' objects and 0046's torn-down instances, then at the objects holding those); 0046: render data the restore forgets (made after the restored point, live or torn down and held) torn down before it, the word as of the restored point read from the frames' pre-images; 0045: the draws' effect-heap attribute buffers hashed and followed across frames (unchanged for 60+ frames counted), a draw record between two presents shown, the whole memory reported to the buffer cache after a restore (CEMU_SMASH4_RB_GPU_FLUSH=all); 0044: held teardowns / frees made only at a save no coming rollback goes back past, a deferred free a restore undid held again (not when its pointer is in a free block of the effect heap by then); 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0051 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0052 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -1902,6 +1903,8 @@ static void TestPads()
 	CHECK(!RbPadSame(a, b));
 }
 
+// 0052: the candidates (every used block of the sizes), the binds counted in each, the bound ones left out (three of a size nobody
+// binds after 60 live saves, the blocks named by address at once), the words pointing at each named
 // 0051: the effect library's per-frame buffers left out of the snapshot (three used blocks of a size in the effect heap), tied to
 // their blocks, looked for again when one changes; what the command manager and GX2's command buffers do before a restore
 static void TestEftFrameBuffers()
@@ -1912,50 +1915,78 @@ static void TestEftFrameBuffers()
 	memory_writeU32(H, RB_EXPH);
 	memory_writeU32(H + 0x18, H + 0x54);                 // its data
 	memory_writeU32(H + 0x1C, A + NPAGES * RB_PAGE);
-	// used blocks: 3 of 0x800 and 4 of 0x200 (not three: kept), one of 0x100
-	const uint32 hd[] = { H + 0x100, H + 0x1000, H + 0x2000, H + 0x3000, H + 0x3400, H + 0x3800, H + 0x3C00, H + 0x4000 };
-	const uint32 sz[] = { 0x800, 0x800, 0x800, 0x200, 0x200, 0x200, 0x200, 0x100 };
+	// used blocks: 6 of 0x800 (0052: three of them bound by draws), 3 of 0x200 (bound by none: out after 60 live saves), one of 0x100
+	// holding a pointer to the second 0x800 block
+	const uint32 hd[] = { H + 0x100, H + 0x1000, H + 0x2000, H + 0x3000, H + 0x3400, H + 0x3800, H + 0x4000, H + 0x4C00, H + 0x5800, H + 0x6400 };
+	const uint32 sz[] = { 0x800, 0x800, 0x800, 0x200, 0x200, 0x200, 0x800, 0x800, 0x800, 0x100 };
 	memory_writeU32(H + 0x48, hd[0]);
-	for (int i = 0; i < 8; i++)
+	for (int i = 0; i < 10; i++)
 	{
 		memory_writeU32(hd[i] + 4, sz[i]);
-		memory_writeU32(hd[i] + 0xC, i < 7 ? hd[i + 1] : 0);
+		memory_writeU32(hd[i] + 0xC, i < 9 ? hd[i + 1] : 0);
 	}
-	const uint32 lo0 = s_rbEftLo;
+	memory_writeU32(hd[9] + 0x14 + 0x10, hd[1] + 0x14);
+	const uint32 lo0 = s_rbEftLo, hi0 = s_rbEftHi;
 	const auto sizes0 = s_rbEfSizes;
 	const bool on0 = s_rbEfOn;
 	s_rbEfOn = true;
 	s_rbEfSizes = { 0x800, 0x200 };
+	s_rbEfForce.clear();
 	s_rbEfBlocks.clear();
+	RbEfUnpublish();
 	s_rbEfLookIn = 0;
 	RbEfLog("test:");                                    // counts from 0
 	s_rbEftLo = 0;
 	s_frame = 3;
 	RbEfAtSave(true);                                    // the effect heap not known: looked again a second later
-	CHECK(s_rbEfLooks == 1 && s_rbEfFound == 0 && s_rbEfLookIn == 60 && s_rbEfBlocks.empty());
+	CHECK(s_rbEfLooks == 1 && s_rbEfFound == 0 && s_rbEfLookIn == 60 && s_rbEfBlocks.empty() && s_rbEfCandN == 0);
 	s_rbEftLo = H;
+	s_rbEftHi = H + 0x8000;
 	for (int i = 0; i < 60; i++)
 		RbEfAtSave(true);
 	CHECK(s_rbEfLooks == 1 && s_rbEfLookIn == 0);
 	RbEfAtSave(false);                                   // a re-run pass's save: nothing
 	CHECK(s_rbEfLooks == 1);
-	RbEfAtSave(true);
-	CHECK(s_rbEfLooks == 2 && s_rbEfFound == 1 && s_rbEfBlocks.size() == 3);
-	CHECK(s_rbEfWhy.find("8 used blocks walked: 3 of 0x800 (") != std::string::npos && s_rbEfWhy.find("4 of 0x200") != std::string::npos);
+	RbEfAtSave(true);                                    // 0052: all nine published as candidates, none left out yet
+	CHECK(s_rbEfLooks == 2 && s_rbEfFound == 0 && s_rbEfBlocks.empty() && s_rbEfCandN == 9 && s_rbEfCands.size() == 9);
+	CHECK(s_rbEfWhy.find("10 used blocks walked: 6 of 0x800, 3 of 0x200") != std::string::npos);
+	CHECK(s_rbEfCands[1].first == hd[1] + 0x14 && s_rbEfCandWhere[1].find(fmt::format("1 words point at it: 0x{:08x} (+0x10 in the used block "
+		"0x{:08x} of 0x100)", hd[9] + 0x24, hd[9] + 0x14)) != std::string::npos);
+	CHECK(s_rbEfCandWhere[0] == "no word in the heap points at it");
+	CHECK(s_rbEfCands[3].first == hd[6] + 0x14 && s_rbEfCands[6].first == hd[3] + 0x14 && s_rbEfCands[6].second == 0x200);
+	// the draws bind the second ring (blocks 6, 7, 8) and nothing of the first
+	s_rbSession = true;
+	OnGx2Bind(0, 0, hd[6] + 0x14 + 0x100, 0x40);
+	OnGx2Bind(1, 2, hd[7] + 0x14, 0x40);
+	OnGx2Bind(2, 1, hd[8] + 0x14 + 0x7F0, 0x10);
+	OnGx2Bind(2, 1, hd[8] + 0x14 + 0x800, 0x10);       // just past it: not in a candidate
+	OnGx2Bind(0, 1, 0x10000000, 0x10);                  // outside the effect heap
+	CHECK(s_rbEfBindsEft == 4 && s_rbEfBindsCand == 3 && s_rbEfCandHits[3] == 1 && s_rbEfCandHits[4] == 1 && s_rbEfCandHits[5] == 1);
+	CHECK(s_rbEfCandHits[0] == 0 && s_rbEfCandKinds[3] == 1 && s_rbEfCandKinds[4] == 2 && s_rbEfCandKinds[5] == 4);
+	RbEfAtSave(true);                                    // the three bound go out
+	CHECK(s_rbEfFound == 1 && s_rbEfBlocks.size() == 3 && s_rbEfWatched == 1 && s_rbEfCandOut[3] && !s_rbEfCandOut[0] && !s_rbEfCandOut[6]);
 	size_t n = 0;
 	for (auto& e : s_rbEx)
 		if (e.kind == RBX_EFFRAME)
 		{
-			CHECK(e.start == hd[n] + 0x14 && e.end == hd[n] + 0x14 + 0x800);
+			CHECK(e.start == hd[6 + n] + 0x14 && e.end == hd[6 + n] + 0x14 + 0x800);
 			n++;
 		}
 	CHECK(n == 3);
-	RbEfAtSave(true);                                    // found: not looked for again
-	CHECK(s_rbEfLooks == 2 && s_rbEfFound == 1);
-	// a restore leaves them alone: a byte in a block keeps its live value, one outside goes back
+	CHECK(RbEfCandText(false).find(fmt::format("0x{:08x} (0x800) left out, binds 1 as vertex uniforms", hd[7] + 0x14)) != std::string::npos);
+	CHECK(RbEfCandText(false).find(fmt::format("0x{:08x} (0x800) kept, binds 0, 1 words", hd[1] + 0x14)) != std::string::npos);
+	OnGx2Bind(0, 0, hd[6] + 0x14, 0x40);                // bound again: nothing more to do
+	for (int i = 0; i < 58; i++)
+		RbEfAtSave(true);
+	CHECK(s_rbEfFound == 1 && s_rbEfBlocks.size() == 3 && s_rbEfWatched == 59);
+	RbEfAtSave(true);                                    // 60 live saves: the three of 0x200 nothing bound go out; the unbound 0x800s stay
+	CHECK(s_rbEfFound == 2 && s_rbEfBlocks.size() == 6 && s_rbEfCandOut[6] && s_rbEfCandOut[8] && !s_rbEfCandOut[0] && !s_rbEfCandOut[2]);
+	RbEfAtSave(true);
+	CHECK(s_rbEfFound == 2 && s_rbEfLooks == 2);
+	// a restore leaves them alone: a byte in a block left out keeps its live value, one in a block kept goes back
 	RbExMerge();
-	const uint32 inA = hd[1] + 0x14 + 0x40, outA = hd[3] + 0x14 + 0x10;
-	CHECK(Excluded(inA) && !Excluded(outA) && !Excluded(hd[1] + 0x10));
+	const uint32 inA = hd[7] + 0x14 + 0x40, outA = hd[1] + 0x14 + 0x10;
+	CHECK(Excluded(inA) && !Excluded(outA) && !Excluded(hd[7] + 0x10) && Excluded(hd[4] + 0x14));
 	s_frame = 1;
 	RbSave(1, true);
 	memory_base[inA] = 0x77;
@@ -1965,35 +1996,51 @@ static void TestEftFrameBuffers()
 	uint64 pages = 0;
 	CHECK(RbRestore(1, 2, pages));
 	CHECK(memory_base[inA] == 0x77 && memory_base[outA] == 0);
-	// 0025: a block that changed puts its range back in, and the next live save puts all of them back and looks again
+	// 0025: a block that changed puts its range back in, and the next live save puts all of them back and looks again at once
 	s_rbHeapCheckList = { { H, 0x8000, 0 } };
 	s_rbExBlockOn = true;
 	s_rbExBlock.clear();
 	RbValidateHeapEx();                                  // tied to their blocks
-	CHECK(s_rbExBlock.size() >= 3);
-	memory_writeU32(hd[2] + 4, 0x700);                   // the third block is now another allocation
+	CHECK(s_rbExBlock.size() >= 6);
+	memory_writeU32(hd[8] + 4, 0x700);                   // the third block of the bound ring is now another allocation
 	RbValidateHeapEx();
 	n = 0;
 	for (auto& e : s_rbEx)
 		n += e.kind == RBX_EFFRAME;
-	CHECK(n == 2);
-	RbEfAtSave(true);                                    // lost: all out, looked for at once (two of 0x800 now: none)
+	CHECK(n == 5);
+	RbEfAtSave(true);                                    // lost: all out, candidates found again (five of 0x800 now)
 	n = 0;
 	for (auto& e : s_rbEx)
 		n += e.kind == RBX_EFFRAME;
-	CHECK(n == 0 && s_rbEfLost == 1 && s_rbEfLooks == 3 && s_rbEfBlocks.empty() && s_rbEfLookIn == 60);
+	CHECK(n == 0 && s_rbEfLost == 1 && s_rbEfLooks == 3 && s_rbEfBlocks.empty() && s_rbEfCandN == 8 && s_rbEfCandHits[3] == 0);
 	for (auto& [k, v] : s_rbExBlock)
 		CHECK(std::get<2>(k) != RBX_EFFRAME);
-	memory_writeU32(hd[2] + 4, 0x800);
-	s_rbEfLookIn = 0;
+	CHECK(s_rbEfWhy.find("5 of 0x800") != std::string::npos);
+	memory_writeU32(hd[8] + 4, 0x800);
+	// a bound candidate that isn't its block any more when it would go out: looked for again, nothing left out
+	OnGx2Bind(0, 0, hd[0] + 0x14, 0x40);
+	memory_writeU32(hd[0] + 4, 0x600);
 	RbEfAtSave(true);
-	CHECK(s_rbEfFound == 2 && s_rbEfBlocks.size() == 3);
+	CHECK(s_rbEfLost == 2 && s_rbEfBlocks.empty() && s_rbEfCandN == 0 && s_rbEfCands.empty() && s_rbEfLookIn == 0);
+	memory_writeU32(hd[0] + 4, 0x800);
+	// a block named by its address goes out at the first live save after the look, bound or not (and a size not asked for)
+	s_rbEfForce = { hd[1] + 0x14, hd[9] + 0x14 };
+	RbEfAtSave(true);
+	CHECK(s_rbEfLooks == 4 && s_rbEfCandN == 10 && s_rbEfBlocks.empty());
+	RbEfAtSave(true);
+	CHECK(s_rbEfBlocks.size() == 2 && s_rbEfBlocks[0] == std::make_pair(hd[1] + 0x14, 0x800u) && s_rbEfBlocks[1] == std::make_pair(hd[9] + 0x14, 0x100u));
+	s_rbEfForce.clear();
+	// the window counts go back to 0 with the log line, the totals stay
+	RbEfLog("test:");
+	CHECK(s_rbEfBindsEft == 0 && s_rbEfBindsCand == 0 && s_rbEfCandWin[0] == 0);
 	// CEMU_SMASH4_RB_EFT_FRAMEBUF=0: nothing looked for
+	s_rbEx.erase(std::remove_if(s_rbEx.begin(), s_rbEx.end(), [](const RbEx& e) { return e.kind == RBX_EFFRAME; }), s_rbEx.end());
 	s_rbEfBlocks.clear();
+	RbEfUnpublish();
 	s_rbEfOn = false;
 	s_rbEfLookIn = 0;
 	RbEfAtSave(true);
-	CHECK(s_rbEfLooks == 4 && s_rbEfBlocks.empty());
+	CHECK(s_rbEfLooks == 0 && s_rbEfBlocks.empty() && s_rbEfCandN == 0);
 	// the command manager and the command buffers just before a restore
 	const uint32 t = 0x20500000, nm = 0x20510000, q = 0x20520000;
 	memset(memory_base + t, 0, sizeof(OSThread_t));
@@ -2025,9 +2072,11 @@ static void TestEftFrameBuffers()
 	s_rbHeapCheckList.clear();
 	s_rbExBlock.clear();
 	s_rbEftLo = lo0;
+	s_rbEftHi = hi0;
 	s_rbEfSizes = sizes0;
 	s_rbEfOn = on0;
 	s_rbEfBlocks.clear();
+	RbEfUnpublish();
 	s_rbEfLookIn = 0;
 	s_rbEx.erase(std::remove_if(s_rbEx.begin(), s_rbEx.end(), [](const RbEx& e) { return e.kind == RBX_EFFRAME; }), s_rbEx.end());
 	s_rbExDirty = true;

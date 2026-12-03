@@ -2730,6 +2730,30 @@ Details: `cemu/README.md`, "The effect library's per-frame buffers (0051)".
 - **Run 45** (`docs/rollback-phase2.md`): P96 (every 4th frame, 0049's GPU frames), P97 (the same with `=0`, to compare), P98
   (every frame, GPU frames), P99 (every 4th frame without the check).
 
+### Phase 2 results: run 45, P96 - P99 (2026-12-03)
+
+The 0051 build (Actions run 47069772681). 0051 found "6 of 0xe3800, 3 of 0x63c00" used blocks in the effect heap at frame 1 of
+every session, so its three-of-a-size rule left only the view ring out (`0x47E45F00` / `0x47EA9C00` / `0x47F0D900`) and the
+emitter ring (`0x47F71A00` / `0x48055300` / `0x48138C00`) still went back with every restore. The GPU frames agree: matched by
+content against P90, P96's frames between restores match, its restore frames still hold about 2920 emitter buffers with no P90
+frame's bytes (as P89); P97 (`=0`) drifts between restores too; P98 has about 13300. The other three 0xE3800 blocks are never named
+in any run 45 log. 0051's counts at every restore: `NU::CommandManager` waiting on its handshake (queue `0x39E4096C`, lr
+`0x036D512C`), no GX2 command buffer holding unsubmitted commands; 0018's drain (retired timestamp up to the last submitted) had
+nothing to wait for. The wrong frame's commands reach the GPU after the restore, so a wait for Latte to retire can't help; leaving
+the emitter ring out still should.
+
+### Phase 2, after run 45: the effect library's per-frame buffers picked by the draws' binds (patch 0052, 2026-12-03)
+
+Details: `cemu/README.md`, "The effect library's per-frame buffers by the draws' binds (0052)".
+- **Fix:** every used block of 0xE3800 and 0x63C00 in the effect heap is a candidate; `OnGx2Bind` counts the GX2 attribute /
+  uniform-block binds in each, and the candidates the draws bind leave the snapshot at the next live save (three of a size nobody
+  binds after 60 live saves, as 0051; blocks named by data address in `CEMU_SMASH4_RB_EFT_FRAMEBUF` at once). Tied to their blocks
+  (0025), looked for again if one changes.
+- **Diagnostic:** each candidate logged with its binds (as what) and the words in the effect heap pointing at it (with the used
+  block holding each), so the three 0xE3800 blocks the draws don't use are named; every 600 frames a `0052:` line.
+- **Run 46** (`docs/rollback-phase2.md`): P100 (every 4th frame, 0049's GPU frames), P101 (the same with the emitter ring named by
+  address), P102 (every frame, GPU frames), P103 (every 4th frame without the check).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

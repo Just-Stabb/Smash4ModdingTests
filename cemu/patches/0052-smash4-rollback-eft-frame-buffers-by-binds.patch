@@ -1,0 +1,396 @@
+Smash 4 rollback phase 2, after run 45: the effect library's per-frame buffers picked by the draws' binds; applied after
+0001-0051 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 45: 0051 found 6 used blocks of 0xE3800 in the effect heap, not
+3 ("5166 used blocks walked: 6 of 0xe3800, 3 of 0x63c00"), so its three-of-a-size rule left the emitter ring (0x47F71A00 /
+0x48055300 / 0x48138C00) in the snapshot and only the view ring (0x47E45F00 / 0x47EA9C00 / 0x47F0D900) out: P96's restore frames
+still drew the save point's emitter bytes (2920 buffers no frame's, as in P89), the frames between matched P90. Just before
+every restore NU::CommandManager was waiting on its handshake (queue 0x39E4096C, from lr 0x036D512C) and no core's GX2 command
+buffer held unsubmitted commands; 0018's drain (retired timestamp up to the last submitted) found nothing to wait for. The
+wrong frame isn't in Latte at the restore: it is submitted after it, so a wait for Latte to retire can't change it.
+Now:
+- at a live save, until found, every used block of the sizes in CEMU_SMASH4_RB_EFT_FRAMEBUF (default 0xE3800,0x63C00) is a
+  candidate (up to 16), published to OnGx2Bind, which counts the GX2 attribute / uniform-block binds falling in each (and as
+  what); the words in the effect heap pointing at each candidate's start are found (the first three, with the used block they
+  are in) and logged with it;
+- at each live save after that, a candidate the draws have bound (or one the setting names by its data address: a value from
+  0x10000000 up, any size) leaves the snapshot; after 60 live saves a size none of whose blocks were bound goes out when it has
+  exactly three (0051's rule); a candidate whose block header changed before it goes out: all go back in, looked for again;
+- every 600 frames a 0052 line: binds in the effect heap, binds in a candidate, and each candidate with its binds (window and
+  total), as what, left out or kept.
+cemu/README.md "The effect library's per-frame buffers by the draws' binds (0052)", docs/rollback-netplay.md "Phase 2",
+docs/rollback-phase2.md.
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index b2427db..1176ae8 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -9049,6 +9049,7 @@ namespace Smash4Probe
+ 
+ 	// kind 0 an attribute buffer, 1 a vertex uniform block, 2 a pixel one, 3 a geometry one; index its slot
+ 	static void RbDvBind(uint32 kind, uint32 index, uint32 addr, uint32 size); // 0045
++	static void RbEfBindHit(uint32 kind, uint32 addr);                       // 0052
+ 	void OnGx2Bind(uint32 kind, uint32 index, uint32 addr, uint32 size)
+ 	{
+ 		RbDvBind(kind, index, addr, size);           // 0045
+@@ -9061,6 +9062,8 @@ namespace Smash4Probe
+ 		const uint64 bit = 1ull << (kind * 16 + index);
+ 		const uint32 lo = s_rbEftLo.load(std::memory_order_relaxed), hi = s_rbEftHi.load(std::memory_order_relaxed);
+ 		const bool inEft = addr >= lo && addr < hi;
++		if (inEft)
++			RbEfBindHit(kind, addr);                     // 0052: the binds in each candidate for the effect library's per-frame buffers
+ 		if (kind == 0 && inEft && RbSoContains(addr))   // 0041
+ 		{
+ 			t_rbSoMask |= bit;
+@@ -10395,17 +10398,57 @@ namespace Smash4Probe
+ 	// 0 / off: kept in the snapshot, the run 44 behaviour), three of a size or none of it; the ranges are tied to their blocks (0025)
+ 	// and looked for again if a block goes. Counted every 600 frames with what NU's command manager and GX2's command buffers were
+ 	// doing just before each restore (running / waiting on what from where; commands written and not yet submitted, per core).
++	// 0052: run 45 found six used blocks of 0xE3800, not three, so 0051's three-of-a-size rule left the emitter ring in the snapshot
++	// (only the view ring went out). Now every used block of those sizes is a candidate, published at a live save to OnGx2Bind, which
++	// counts the GX2 attribute / uniform-block binds that fall in each one; a candidate the draws bind (or named in the setting by its
++	// address) leaves the snapshot at the next live save, and a size none of whose blocks the draws bind in 60 live saves goes out as in
++	// 0051 when it has exactly three. Each candidate is logged with its binds and the words in the effect heap that point at it (and
++	// the used block holding each), so the blocks left in are named too.
+ 	static bool s_rbEfOn = true;
+ 	static std::vector<uint32> s_rbEfSizes = { 0xE3800, 0x63C00 };
++	static std::vector<uint32> s_rbEfForce;            // 0052: block data starts named in CEMU_SMASH4_RB_EFT_FRAMEBUF: left out when found
+ 	static std::vector<std::pair<uint32, uint32>> s_rbEfBlocks;  // left out: data start, size
+ 	static uint32 s_rbEfLookIn = 0;                    // live saves until the next look
+ 	static uint64 s_rbEfLooks = 0, s_rbEfFound = 0, s_rbEfLost = 0, s_rbEfRestores = 0, s_rbEfFoundFrame = 0;
+ 	static std::string s_rbEfWhy;                      // what the last look found
+-	// the effect heap's used blocks of the sizes asked for, three of a size (MEMExpHeap: the used chain at +0x48, the heap's data
+-	// between +0x18 and +0x1C; a block: +4 its data size, +0xC the next, its data at +0x14)
+-	static bool RbEfFind(std::vector<std::pair<uint32, uint32>>& out, std::string& why)
++	// 0052: the candidates, read by OnGx2Bind on the threads that record draws (published with the count last)
++	static constexpr uint32 RB_EF_CANDS = 16;
++	static std::atomic<uint32> s_rbEfCandN{ 0 };
++	static std::atomic<uint32> s_rbEfCandLo[RB_EF_CANDS], s_rbEfCandHi[RB_EF_CANDS], s_rbEfCandKinds[RB_EF_CANDS];
++	static std::atomic<uint64> s_rbEfCandHits[RB_EF_CANDS], s_rbEfCandWin[RB_EF_CANDS];
++	static std::atomic<uint64> s_rbEfBindsEft{ 0 }, s_rbEfBindsCand{ 0 };   // binds in the effect heap / in a candidate (every 600 frames)
++	static std::vector<std::pair<uint32, uint32>> s_rbEfCands;   // the logic thread's copy: data start, size
++	static std::vector<std::string> s_rbEfCandWhere;  // what points at each
++	static std::vector<char> s_rbEfCandOut;           // left out yet
++	static uint32 s_rbEfWatched = 0;                  // live saves since the candidates were published
++	static void RbEfBindHit(uint32 kind, uint32 addr)
++	{
++		s_rbEfBindsEft.fetch_add(1, std::memory_order_relaxed);
++		const uint32 n = std::min(s_rbEfCandN.load(std::memory_order_acquire), RB_EF_CANDS);
++		for (uint32 i = 0; i < n; i++)
++			if (addr >= s_rbEfCandLo[i].load(std::memory_order_relaxed) && addr < s_rbEfCandHi[i].load(std::memory_order_relaxed))
++			{
++				s_rbEfCandHits[i].fetch_add(1, std::memory_order_relaxed);
++				s_rbEfCandWin[i].fetch_add(1, std::memory_order_relaxed);
++				s_rbEfCandKinds[i].fetch_or(1u << (kind & 3), std::memory_order_relaxed);
++				s_rbEfBindsCand.fetch_add(1, std::memory_order_relaxed);
++				return;
++			}
++	}
++	static void RbEfUnpublish()
++	{
++		s_rbEfCandN.store(0, std::memory_order_release);
++		s_rbEfCands.clear();
++		s_rbEfCandWhere.clear();
++		s_rbEfCandOut.clear();
++		s_rbEfWatched = 0;
++	}
++	// the effect heap's used blocks of the sizes asked for, all of them (MEMExpHeap: the used chain at +0x48, the heap's data between
++	// +0x18 and +0x1C; a block: +4 its data size, +0xC the next, its data at +0x14), with the words in the heap that point at each
++	static bool RbEfFind(std::vector<std::pair<uint32, uint32>>& out, std::vector<std::string>& where, std::string& why)
+ 	{
+ 		out.clear();
++		where.clear();
+ 		const uint32 h = s_rbEftLo.load();
+ 		if (!h || !memory_isAddressRangeAccessible(h, 0x54) || memory_readU32(h) != RB_EXPH)
+ 		{
+@@ -10414,28 +10457,89 @@ namespace Smash4Probe
+ 		}
+ 		const uint32 lo = memory_readU32(h + 0x18), hi = memory_readU32(h + 0x1C);
+ 		std::map<uint32, std::vector<uint32>> bySize;
++		std::vector<std::pair<uint32, uint32>> used;      // every used block: data start, size
+ 		uint32 b = memory_readU32(h + 0x48), n = 0;
+ 		for (; b && n < 2000000 && b >= lo && b < hi && memory_isAddressRangeAccessible(b, 0x14); n++)
+ 		{
+ 			const uint32 sz = memory_readU32(b + 4);
+-			if (std::find(s_rbEfSizes.begin(), s_rbEfSizes.end(), sz) != s_rbEfSizes.end())
++			used.push_back({ b + 0x14, sz });
++			if (std::find(s_rbEfSizes.begin(), s_rbEfSizes.end(), sz) != s_rbEfSizes.end() ||
++				std::find(s_rbEfForce.begin(), s_rbEfForce.end(), b + 0x14) != s_rbEfForce.end())
+ 				bySize[sz].push_back(b + 0x14);
+ 			b = memory_readU32(b + 0xC);
+ 		}
++		std::sort(used.begin(), used.end());
+ 		why.clear();
+-		for (uint32 sz : s_rbEfSizes)
++		std::vector<uint32> order = s_rbEfSizes;       // the sizes asked for, then those of the blocks named by address
++		for (auto& [sz, v] : bySize)
++			if (std::find(order.begin(), order.end(), sz) == order.end())
++				order.push_back(sz);
++		for (uint32 sz : order)
+ 		{
+ 			auto& v = bySize[sz];
+ 			std::sort(v.begin(), v.end());
+ 			why += fmt::format("{}{} of 0x{:x}", why.empty() ? "" : ", ", v.size(), sz);
+-			if (v.size() != 3)
+-				continue;
+ 			for (uint32 d : v)
+-				out.push_back({ d, sz });
+-			why += fmt::format(" (0x{:08x} 0x{:08x} 0x{:08x})", v[0], v[1], v[2]);
++				if (out.size() < RB_EF_CANDS)
++					out.push_back({ d, sz });
+ 		}
+ 		why = fmt::format("{} used blocks walked: {}", n, why);
+-		return !out.empty();
++		if (out.empty())
++			return false;
++		// the words in the heap's data that hold a candidate's start (the first three of each, with the used block they're in)
++		std::vector<std::pair<uint32, uint32>> ptr(out.size(), { 0, 0 });   // count, first three below
++		std::vector<std::vector<uint32>> at(out.size());
++		std::vector<std::pair<uint32, size_t>> starts;
++		for (size_t i = 0; i < out.size(); i++)
++			starts.push_back({ out[i].first, i });
++		std::sort(starts.begin(), starts.end());
++		const uint32 end = (uint32)std::min<uint64>(hi, (uint64)lo + 0x4000000) & ~3u;
++		if (lo < end && memory_isAddressRangeAccessible(lo, end - lo))
++			for (uint32 a = (lo + 3) & ~3u; a < end; a += 4)
++			{
++				const uint32 w = memory_readU32(a);
++				if (w < starts.front().first || w > starts.back().first)
++					continue;
++				auto it = std::lower_bound(starts.begin(), starts.end(), std::make_pair(w, (size_t)0));
++				if (it == starts.end() || it->first != w)
++					continue;
++				ptr[it->second].first++;
++				if (at[it->second].size() < 3)
++					at[it->second].push_back(a);
++			}
++		for (size_t i = 0; i < out.size(); i++)
++		{
++			std::string s = ptr[i].first ? fmt::format("{} words point at it:", ptr[i].first) : std::string("no word in the heap points at it");
++			for (uint32 a : at[i])
++			{
++				auto it = std::upper_bound(used.begin(), used.end(), std::make_pair(a, 0xFFFFFFFFu));
++				if (it != used.begin() && a < std::prev(it)->first + std::prev(it)->second)
++					s += fmt::format(" 0x{:08x} (+0x{:x} in the used block 0x{:08x} of 0x{:x})", a, a - std::prev(it)->first, std::prev(it)->first,
++						std::prev(it)->second);
++				else
++					s += fmt::format(" 0x{:08x} (not in a used block)", a);
++			}
++			where.push_back(s);
++		}
++		return true;
++	}
++	static std::string RbEfCandText(bool window)
++	{
++		std::string s;
++		for (size_t i = 0; i < s_rbEfCands.size() && i < RB_EF_CANDS; i++)
++		{
++			const uint32 k = s_rbEfCandKinds[i].load(std::memory_order_relaxed);
++			std::string kinds;
++			for (int j = 0; j < 4; j++)
++				if (k & (1u << j))
++					kinds += fmt::format("{}{}", kinds.empty() ? "" : "/", j == 0 ? "attributes" : j == 1 ? "vertex uniforms" : j == 2 ? "pixel uniforms" :
++						"geometry uniforms");
++			s += fmt::format("{}0x{:08x} (0x{:x}) {}, binds {}{}{}{}", s.empty() ? "" : "; ", s_rbEfCands[i].first, s_rbEfCands[i].second,
++				s_rbEfCandOut[i] ? "left out" : "kept", window ? s_rbEfCandWin[i].load(std::memory_order_relaxed) : s_rbEfCandHits[i].load(std::memory_order_relaxed),
++				window ? fmt::format(" (all {})", s_rbEfCandHits[i].load(std::memory_order_relaxed)) : std::string(),
++				kinds.empty() ? "" : " as " + kinds, window || i >= s_rbEfCandWhere.size() ? std::string() : ", " + s_rbEfCandWhere[i]);
++		}
++		return s;
+ 	}
+ 	static void RbEfAtSave(bool live)
+ 	{
+@@ -10446,38 +10550,108 @@ namespace Smash4Probe
+ 			size_t have = 0;                              // 0025 drops a range whose block changed: all go back in, looked for again
+ 			for (auto& e : s_rbEx)
+ 				have += e.kind == RBX_EFFRAME;
+-			if (have == s_rbEfBlocks.size())
+-				return;
+-			s_rbEx.erase(std::remove_if(s_rbEx.begin(), s_rbEx.end(), [](const RbEx& e) { return e.kind == RBX_EFFRAME; }), s_rbEx.end());
+-			s_rbExDirty = true;
+-			for (auto it = s_rbExBlock.begin(); it != s_rbExBlock.end();)
+-				it = std::get<2>(it->first) == RBX_EFFRAME ? s_rbExBlock.erase(it) : std::next(it);
+-			s_rbEfLost++;
+-			Log("[rb] 0051: the effect library's per-frame buffers aren't all left out any more at frame {} (a block changed): looked for again",
+-				s_frame);
+-			s_rbEfBlocks.clear();
+-			s_rbEfLookIn = 0;
++			if (have != s_rbEfBlocks.size())
++			{
++				s_rbEx.erase(std::remove_if(s_rbEx.begin(), s_rbEx.end(), [](const RbEx& e) { return e.kind == RBX_EFFRAME; }), s_rbEx.end());
++				s_rbExDirty = true;
++				for (auto it = s_rbExBlock.begin(); it != s_rbExBlock.end();)
++					it = std::get<2>(it->first) == RBX_EFFRAME ? s_rbExBlock.erase(it) : std::next(it);
++				s_rbEfLost++;
++				Log("[rb] 0052: the effect library's per-frame buffers aren't all left out any more at frame {} (a block changed): looked for again",
++					s_frame);
++				s_rbEfBlocks.clear();
++				RbEfUnpublish();
++				s_rbEfLookIn = 0;
++			}
+ 		}
+-		if (s_rbEfLookIn)
++		if (s_rbEfCands.empty())
+ 		{
+-			s_rbEfLookIn--;
++			if (s_rbEfLookIn)
++			{
++				s_rbEfLookIn--;
++				return;
++			}
++			s_rbEfLooks++;
++			std::vector<std::pair<uint32, uint32>> v;
++			std::vector<std::string> where;
++			if (!RbEfFind(v, where, s_rbEfWhy))
++			{
++				s_rbEfLookIn = 60;                        // a second of live saves
++				if (s_rbEfLooks <= 3)
++					Log("[rb] 0052: the effect library's per-frame buffers not found at frame {}: {}", s_frame, s_rbEfWhy);
++				return;
++			}
++			s_rbEfCandN.store(0, std::memory_order_release);
++			for (size_t i = 0; i < v.size(); i++)
++			{
++				s_rbEfCandLo[i].store(v[i].first, std::memory_order_relaxed);
++				s_rbEfCandHi[i].store(v[i].first + v[i].second, std::memory_order_relaxed);
++				s_rbEfCandKinds[i].store(0, std::memory_order_relaxed);
++				s_rbEfCandHits[i].store(0, std::memory_order_relaxed);
++				s_rbEfCandWin[i].store(0, std::memory_order_relaxed);
++			}
++			s_rbEfCands = v;
++			s_rbEfCandWhere = where;
++			s_rbEfCandOut.assign(v.size(), 0);
++			s_rbEfWatched = 0;
++			s_rbEfCandN.store((uint32)v.size(), std::memory_order_release);
++			Log("[rb] 0052: candidates for the effect library's per-frame buffers at frame {}: {}: {}", s_frame, s_rbEfWhy, RbEfCandText(false));
++			return;                                       // the draws bind them from now on
++		}
++		s_rbEfWatched++;
++		// left out: a candidate the draws bound or the setting names; after 60 live saves, a size no draw bound with exactly three blocks
++		std::vector<size_t> add;
++		std::string why;
++		for (size_t i = 0; i < s_rbEfCands.size(); i++)
++			if (!s_rbEfCandOut[i] && (s_rbEfCandHits[i].load(std::memory_order_relaxed) ||
++				std::find(s_rbEfForce.begin(), s_rbEfForce.end(), s_rbEfCands[i].first) != s_rbEfForce.end()))
++				add.push_back(i);
++		if (s_rbEfWatched == 60)
++			for (uint32 sz : s_rbEfSizes)
++			{
++				std::vector<size_t> of;
++				bool bound = false;
++				for (size_t i = 0; i < s_rbEfCands.size(); i++)
++					if (s_rbEfCands[i].second == sz)
++					{
++						of.push_back(i);
++						bound |= s_rbEfCandOut[i] || std::find(add.begin(), add.end(), i) != add.end();
++					}
++				if (!bound && of.size() == 3)
++				{
++					add.insert(add.end(), of.begin(), of.end());
++					why += fmt::format("{}the three of 0x{:x} (no draw bound one in 60 live saves)", why.empty() ? "" : ", ", sz);
++				}
++			}
++		if (add.empty())
+ 			return;
++		for (size_t i : add)
++		{
++			const auto [d, sz] = s_rbEfCands[i];
++			if (!memory_isAddressRangeAccessible(d - 0x14, 0x14) || memory_readU32(d - 0x14 + 4) != sz)
++			{
++				s_rbEfLost++;                             // the block went (and maybe came back as something else): look again
++				Log("[rb] 0052: the candidate 0x{:08x} (0x{:x}) isn't that block any more at frame {}: looked for again", d, sz, s_frame);
++				s_rbEx.erase(std::remove_if(s_rbEx.begin(), s_rbEx.end(), [](const RbEx& e) { return e.kind == RBX_EFFRAME; }), s_rbEx.end());
++				s_rbExDirty = true;
++				for (auto it = s_rbExBlock.begin(); it != s_rbExBlock.end();)
++					it = std::get<2>(it->first) == RBX_EFFRAME ? s_rbExBlock.erase(it) : std::next(it);
++				s_rbEfBlocks.clear();
++				RbEfUnpublish();
++				s_rbEfLookIn = 0;
++				return;
++			}
+ 		}
+-		s_rbEfLooks++;
+-		std::vector<std::pair<uint32, uint32>> v;
+-		if (!RbEfFind(v, s_rbEfWhy))
++		for (size_t i : add)
+ 		{
+-			s_rbEfLookIn = 60;                            // a second of live saves
+-			if (s_rbEfLooks <= 3)
+-				Log("[rb] 0051: the effect library's per-frame buffers not found at frame {}: {}", s_frame, s_rbEfWhy);
+-			return;
++			RbAddEx(s_rbEfCands[i].first, s_rbEfCands[i].first + s_rbEfCands[i].second, RBX_EFFRAME);
++			s_rbEfBlocks.push_back(s_rbEfCands[i]);
++			s_rbEfCandOut[i] = 1;
+ 		}
+-		for (auto& [d, sz] : v)
+-			RbAddEx(d, d + sz, RBX_EFFRAME);
+-		s_rbEfBlocks = v;
+ 		s_rbEfFound++;
+ 		s_rbEfFoundFrame = s_frame;
+-		Log("[rb] 0051: the effect library's per-frame buffers left out of the snapshot from frame {}: {}", s_frame, s_rbEfWhy);
++		Log("[rb] 0052: effect library per-frame buffers left out of the snapshot at frame {} ({} live saves after the look{}{}): {}", s_frame,
++			s_rbEfWatched, why.empty() ? "" : ": ", why, RbEfCandText(false));
+ 	}
+ 	// what NU's command manager and GX2's command buffers were doing just before a restore
+ 	static uint32 s_rbCmThread = 0;
+@@ -10543,9 +10717,14 @@ namespace Smash4Probe
+ 			"lost {}; just before the restores ({}): NU::CommandManager running {}, ready {}, waiting {}{}, not found {}; GX2 command buffers holding "
+ 			"commands not yet submitted: core 0 {}, core 1 {}, core 2 {}; display lists being written: {} / {} / {}", when, s_sessionIndex, s_frame,
+ 			!s_rbEfOn ? "kept in the snapshot (CEMU_SMASH4_RB_EFT_FRAMEBUF=0)" : s_rbEfBlocks.empty() ? "not found yet" :
+-			fmt::format("left out (from frame {})", s_rbEfFoundFrame), s_rbEfWhy.empty() ? std::string("not looked for") : s_rbEfWhy, s_rbEfRestores,
++			fmt::format("left out ({} blocks, last from frame {})", s_rbEfBlocks.size(), s_rbEfFoundFrame), s_rbEfWhy.empty() ? std::string("not looked for") : s_rbEfWhy, s_rbEfRestores,
+ 			s_rbEfLooks, s_rbEfFound, s_rbEfLost, s_rbCmN, s_rbCmRunning, s_rbCmReady, s_rbCmWaiting, ws, s_rbCmNone, pend(0), pend(1), pend(2),
+ 			s_rbCmDl[0], s_rbCmDl[1], s_rbCmDl[2]);
++		Log("[rb] {} session {} frame {}: 0052: GX2 attribute / uniform-block binds in the effect heap {}, in a candidate {}; candidates ({} live "
++			"saves watched): {}", when, s_sessionIndex, s_frame, s_rbEfBindsEft.exchange(0), s_rbEfBindsCand.exchange(0), s_rbEfWatched,
++			s_rbEfCands.empty() ? std::string("none yet") : RbEfCandText(true));
++		for (uint32 i = 0; i < RB_EF_CANDS; i++)
++			s_rbEfCandWin[i].store(0, std::memory_order_relaxed);
+ 		s_rbEfRestores = s_rbEfLooks = s_rbEfFound = s_rbEfLost = 0;
+ 		s_rbCmN = s_rbCmNone = s_rbCmRunning = s_rbCmReady = s_rbCmWaiting = 0;
+ 		for (int c = 0; c < 3; c++)
+@@ -11621,6 +11800,7 @@ namespace Smash4Probe
+ 		s_rbEfBlocks.clear();                         // 0051 (s_rbEx is built again with the regions)
+ 		s_rbEfLookIn = 0;
+ 		s_rbEfWhy.clear();
++		RbEfUnpublish();                              // 0052
+ 		s_rbCmThread = 0;
+ 		s_rbPaceOwed = false;                         // 0028
+ 		s_rbKickRerun = false;                        // 0030
+@@ -11962,6 +12142,7 @@ namespace Smash4Probe
+ 			s_rbPwMs = IEq(pw, "off") ? 0 : (uint32)std::min<unsigned long>(std::strtoul(pw, nullptr, 0), 1000);
+ 		s_rbEfOn = true;                              // 0051
+ 		s_rbEfSizes = { 0xE3800, 0x63C00 };
++		s_rbEfForce.clear();                          // 0052: a value from 0x10000000 up is a block's data start, not a size
+ 		if (const char* ef = Setting("CEMU_SMASH4_RB_EFT_FRAMEBUF"))
+ 		{
+ 			if (!strcmp(ef, "0") || IEq(ef, "off"))
+@@ -11975,11 +12156,13 @@ namespace Smash4Probe
+ 					const unsigned long v = std::strtoul(p, &e, 0);
+ 					if (e == p)
+ 						break;
+-					if (v)
++					if (v >= 0x10000000)
++						s_rbEfForce.push_back((uint32)v);
++					else if (v)
+ 						s_rbEfSizes.push_back((uint32)v);
+ 					p = *e == ',' ? e + 1 : e;
+ 				}
+-				if (s_rbEfSizes.empty())
++				if (s_rbEfSizes.empty() && s_rbEfForce.empty())
+ 					s_rbEfOn = false;
+ 			}
+ 		}
+@@ -12176,9 +12359,12 @@ namespace Smash4Probe
+ 			std::string efs;
+ 			for (uint32 z : s_rbEfSizes)
+ 				efs += fmt::format("{}0x{:x}", efs.empty() ? "" : ", ", z);
+-			Log("[rb] 0050: a rollback waits for the last render's present {}; 0051: the effect library's per-frame buffers (used blocks of {} in "
+-				"the effect heap, three of a size) {}", s_rbPwMs ? fmt::format("(up to {} ms)", s_rbPwMs) : std::string("(off: CEMU_SMASH4_RB_PRESENT_WAIT=ms)"),
+-				efs, s_rbEfOn ? "left out of the snapshot (on)" : "kept in it (off: CEMU_SMASH4_RB_EFT_FRAMEBUF=0)");
++			for (uint32 z : s_rbEfForce)
++				efs += fmt::format(", the block at 0x{:08x}", z);
++			Log("[rb] 0050: a rollback waits for the last render's present {}; 0051 / 0052: the effect library's per-frame buffers (used blocks of {} "
++				"in the effect heap: the ones the draws bind, else three of a size) {}", s_rbPwMs ? fmt::format("(up to {} ms)", s_rbPwMs) :
++				std::string("(off: CEMU_SMASH4_RB_PRESENT_WAIT=ms)"), efs, s_rbEfOn ? "left out of the snapshot (on)" :
++				"kept in it (off: CEMU_SMASH4_RB_EFT_FRAMEBUF=0)");
+ 		}
+ 		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}; traced re-run passes {}",
+ 			RB_RENDER_START, RB_RENDER_END, s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out",
