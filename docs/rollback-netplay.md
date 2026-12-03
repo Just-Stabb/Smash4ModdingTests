@@ -2703,6 +2703,33 @@ Details: `cemu/README.md`, "The last render presented before a rollback (0050)".
 - **Run 44** (`docs/rollback-phase2.md`): P93 (every 4th frame, 0049's GPU frames), P94 (every frame, the same), P95 (every 4th
   frame without the check).
 
+### Phase 2 results: run 44, P93 - P95 (2026-12-03)
+
+The 0050 build (Actions run 47061377705). The user: effects still flicker and flash colours (most from DK's first shield on), still
+replay and end early; P94 (every frame) looked like P91; no slowdown, nothing crashed. 0050's own count shows why it changed
+nothing: at almost every rollback the last scene render had been presented already (P93 90 of 91, then 148 of 149; P94 360 of 361,
+then 594 of 597), and the few waits (one per session at its first rollbacks) all ran out at 50 ms. Gameplay still matches P1 to
+frame 3949 in all three. Read again draw by draw, run 43's P89 shows what is drawn wrong: the effect draws read two rings of three
+per-frame blocks in the effect heap. The emitters' attribute / uniform blocks (used blocks of 0xE3800 at `0x47F71A00`,
+`0x48055300`, `0x48138C00`) are written by the logic thread on its draw side (0033's attribution, every sample); the view blocks
+(0x63C00 at `0x47E45F00`, `0x47EA9C00`, `0x47F0D900`) and the renderer block `0x47E45A80` (the view ring's pointer at +0x1C8) by
+NU's command manager. In the restore frame the emitter draws use exactly P90's addresses for that frame, but the bytes there are the
+save point's (704 buffers P90's three frames back, 2944 no frame's); the view is right but one ring slot on. The frame drawn after
+the restore was recorded, its emitter data written, before it, and the restore put the save point's bytes back under it.
+
+### Phase 2, after run 44: the effect library's per-frame buffers left out (patch 0051, 2026-12-03)
+
+Details: `cemu/README.md`, "The effect library's per-frame buffers (0051)".
+- **Fix:** both rings (three used blocks of 0xE3800 and three of 0x63C00 in the effect heap, found at a live save) are left out of
+  the snapshot: they're output only (the GPU alone reads them, each draw side writes what it draws before recording it), so a
+  restore no longer rewrites the frame recorded before it. Tied to their blocks (0025's check), looked for again if one changes.
+  `CEMU_SMASH4_RB_EFT_FRAMEBUF=0`: kept, as before. 0050's wait is off by default.
+- **Diagnostic:** just before each restore, what `NU::CommandManager` is doing and which of GX2's per-core command buffers hold
+  commands not yet submitted, counted every 600 frames with the blocks found.
+- **Not built yet.**
+- **Run 45** (`docs/rollback-phase2.md`): P96 (every 4th frame, 0049's GPU frames), P97 (the same with `=0`, to compare), P98
+  (every frame, GPU frames), P99 (every 4th frame without the check).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

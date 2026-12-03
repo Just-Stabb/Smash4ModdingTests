@@ -1546,3 +1546,42 @@ flicker or flash colours, and whether they looked like the run without rollbacks
   rollback frames too, and the effects look normal.
 - If the wait often runs out (counted), the frame can't be handed over while the rollback waits, and the next step keeps the
   rollback away from that frame's effect data instead.
+
+## Results: run 44 (P93, P94, P95), 2026-12-03
+
+All three ran at full speed and nothing crashed, but the effects still flickered, flashed colours and ended early, and P94 looked
+like P91. The wait 0050 added almost never had anything to wait for: the previous frame had already been handed over at 99% of
+the rollbacks, and the few waits there were ran out. So the frame drawn wrong isn't one waiting to be handed over. Looking again at
+run 43's frame lists, effect by effect: the effects' particle data for a frame is written into one of three rotating buffers
+before the frame is handed to the graphics card, and the rollback puts that buffer's older contents back before the card has drawn
+it. The data is only ever read by the graphics card, so the fix (0051) simply leaves those buffers out of what a rollback restores.
+
+## Run 45: P96, P97, P98 and P99 (the effect buffers left out of the rollback)
+
+Four sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0051-smash4-rollback-eft-frame-buffers.patch` too. The files
+`P96_sync_every4_eft_out.bat`, `P97_sync_every4_eft_kept.bat`, `P98_sync_every1_eft_out.bat` and
+`P99_sync_every4_eft_out_fast.bat` come with it (or unzip `Phase2_run45_bat_files.zip` into the folder with the new `Cemu.exe`).
+Keep `P1_smash4_checksums.log` and **all the `P69_` and `P72_` files** in Cemu's log folder. The `P93_` to `P95_` files can go.
+
+1. Double-click `P96_sync_every4_eft_out.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle
+   64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch the effects** (the shield's start,
+   the dust, Mario's fireball, DK's forward air trail): flicker, colour flashes, effects lagging, replaying or ending early. Let it
+   play through the results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P97_sync_every4_eft_kept.bat` (the same with the fix turned off, to compare) and do the same match. It should
+   look like P93.
+3. Double-click `P98_sync_every1_eft_out.bat` (a rollback every frame) and do the same match. Watch whether effects still look
+   thinner or end early.
+4. Double-click `P99_sync_every4_eft_out_fast.bat` (as P96, without the graphics check) and do the same match.
+5. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P96_`, `P97_`, `P98_` and `P99_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, the
+`smash4_gpuseq_` files, and any `smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw in each:
+whether effects still flicker, flash colours or end early, and whether P96 / P98 looked different from P97.
+
+**What it decides:**
+- Whether the restore rewriting the effect buffers is the cause: P96's and P98's frame lists should match P90's in the rollback
+  frames too (P97's shouldn't), and the effects look normal.
+- If the restore frames still differ, the `0051:` line's counts (the command manager's state and the graphics commands not yet
+  sent at each restore) show where that frame was, and the next step drains it before the restore instead.

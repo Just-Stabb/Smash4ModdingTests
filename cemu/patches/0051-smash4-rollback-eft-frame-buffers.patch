@@ -1,0 +1,368 @@
+Smash 4 rollback phase 2, after run 44: the effect library's per-frame buffers left out of the snapshot; applied after 0001-0050
+at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 44: 0050's wait found the last render presented already at 90 of 91 /
+148 of 149 rollbacks (P93) and 594 of 597 (P94), and every wait it made ran out (50 ms): the frame drawn wrong isn't one waiting
+for its present, and the effects still flickered. What run 43's P89 shows against P90 (same tape, no rollback), draw by draw: the
+effect draws read two rings of three per-frame blocks in the effect heap. The emitter blocks (attributes, uniform blocks: the
+used blocks of 0xE3800 at 0x47F71A00 / 0x48055300 / 0x48138C00) are written by the logic thread on its draw side, outside the
+step (0033's attribution, class 'd', every sample); the view blocks (the used blocks of 0x63C00 at 0x47E45F00 / 0x47EA9C00 /
+0x47F0D900) and the effect renderer's block 0x47E45A80 (+0x1C8: the view ring's pointer) by NU::CommandManager. In the GPU frame
+each restore falls in, the emitter draws use P90's addresses for that frame (same block, same offsets: recorded before the
+restore) but the bytes are the restore point's (704 buffers equal P90's three frames back, 2944 no frame's: the save point's
+bytes under a layout it didn't have); the view block is right but one ring slot on (the pointer restored two frames back). The
+frame drawn after the restore was recorded, its emitter data written, before it, and the restore put the save point's bytes
+back under it. Both rings are output only (the GPU alone reads them; each draw side writes all it draws before recording it).
+Now:
+- at a live save, until found, the effect heap's used blocks of each size in CEMU_SMASH4_RB_EFT_FRAMEBUF (default
+  0xE3800,0x63C00; 0 / off: kept, as in run 44), three of a size, are left out of the snapshot (a new kind, tied to its blocks by
+  0025's check; all go back in and are looked for again if a block changes); the allocator's state still goes back;
+- just before each restore, NU::CommandManager's state (running / ready / waiting on what, from where) and GX2's per-core
+  command buffers holding commands not yet submitted (and display lists being written) are counted;
+- every 600 frames, a 0051 line: found where, restores that left them alone, looks, and those counts;
+- 0050's wait off by default (CEMU_SMASH4_RB_PRESENT_WAIT=50: as in run 44).
+cemu/README.md "The effect library's per-frame buffers (0051)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 13ee236..b2427db 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3148,10 +3148,11 @@ namespace Smash4Probe
+ 	};
+ 	static std::vector<RbRegion> s_rbRegions;
+ 	enum RbExKind : uint8 { RBX_EDGE, RBX_LOOP, RBX_THREAD, RBX_OSOBJ, RBX_EFFECT, RBX_OTHER, RBX_SHARED, RBX_GPU, RBX_USER, RBX_GPUCMD, RBX_DRAW,
+-		RBX_KINDS };
++		RBX_EFFRAME, RBX_KINDS };
+ 	static const char* const RBX_NAMES[RBX_KINDS] = { "page edges outside the regions", "the main loop's words", "OS thread objects and stacks",
+ 		"OS sync objects", "the effect manager", "written by another thread", "written by the logic thread and another", "written by the GPU",
+-		"CEMU_SMASH4_RB_EXCLUDE", "GPU command memory (GX2's command pool, display lists)", "written by the logic thread outside the step only" };
++		"CEMU_SMASH4_RB_EXCLUDE", "GPU command memory (GX2's command pool, display lists)", "written by the logic thread outside the step only",
++		"the effect library's per-frame buffers (0051)" };
+ 	struct RbEx
+ 	{
+ 		uint32 start, end;
+@@ -3255,6 +3256,7 @@ namespace Smash4Probe
+ 	static void RbFxFreeRefresh();                     // 0040 (at the draws, below): the effect heap's free blocks, at each save
+ 	static void RbFxHeapOp(uint32 heap, uint32 mem, bool alloc); // 0041: the effect heap's frees since the save
+ 	static void RbSoScrub();                                // 0041: stream-out data left in the effect heap's free blocks, at each save
++	static void RbEfAtSave(bool live);                      // 0051: the effect library's per-frame buffers left out, found at a live save
+ 	// a rule that skips every rollback isn't a rule: after this many in a row (CEMU_SMASH4_RB_SKIP_LOADING_MAX, 0: never) it stops for the
+ 	// session, logged with the threads that tripped it
+ 	static uint32 s_rbLoadSkipRun = 0, s_rbLoadSkipMax = 30;
+@@ -4264,6 +4266,7 @@ namespace Smash4Probe
+ 		RbTdOnSave(k);                                // 0020: held teardowns out of reach made before the save
+ 		RbFxFreeRefresh();                            // 0040
+ 		RbSoScrub();                                  // 0041 (with 0040's free blocks, just read)
++		RbEfAtSave(live);                             // 0051
+ 		uint64 npages = 0;
+ 		if (s_rbFull)
+ 		{
+@@ -7738,7 +7741,8 @@ namespace Smash4Probe
+ 	// staying on screen for good. Now every range left out inside an expanded heap in the snapshot (GPU-written, GPU command memory,
+ 	// other threads' or shared bytes) is tied, when first seen before a restore, to the used block holding it; before each restore
+ 	// those whose block is gone, or now a different allocation, or that don't lie inside one used block at all (a range across a
+-	// block header) are put back in the snapshot. CEMU_SMASH4_RB_EX_BLOCKS=0: not checked (needs 0023's heap check).
++	// block header) are put back in the snapshot. CEMU_SMASH4_RB_EX_BLOCKS=0: not checked (needs 0023's heap check). 0051: the effect
++	// library's per-frame buffers the same way.
+ 	static bool s_rbExBlockOn = true;
+ 	static std::map<std::tuple<uint32, uint32, uint8>, std::pair<uint32, uint32>> s_rbExBlock;
+ 	static std::vector<RbHeap> s_rbHeapCheckList;   // the heaps checked: in the snapshot and whole at the session's first check (0023)
+@@ -7754,7 +7758,8 @@ namespace Smash4Probe
+ 			const uint32 lo = memory_readU32(h.start + 0x18), hi = memory_readU32(h.start + 0x1C);
+ 			std::vector<const RbEx*> cand;
+ 			for (auto& e : s_rbEx)
+-				if ((e.kind == RBX_GPU || e.kind == RBX_GPUCMD || e.kind == RBX_OTHER || e.kind == RBX_SHARED) && e.start >= lo && e.start < hi)
++				if ((e.kind == RBX_GPU || e.kind == RBX_GPUCMD || e.kind == RBX_OTHER || e.kind == RBX_SHARED || e.kind == RBX_EFFRAME) && e.start >= lo &&
++					e.start < hi)
+ 					cand.push_back(&e);
+ 			if (cand.empty())
+ 				continue;
+@@ -10324,8 +10329,9 @@ namespace Smash4Probe
+ 	// 0035's wait, while a scene render made hasn't been presented (0040's credit above 0), the logic thread waits for that present
+ 	// (polling every 0.25 ms, other threads running, CEMU_SMASH4_RB_PRESENT_WAIT=ms, default 50; 0: off), then 0018's drain waits
+ 	// for the GPU to finish what the present submitted. Counted every 600 frames: rollbacks begun, already presented, waited (the
+-	// credit seen), the wait's time, timeouts.
+-	static uint32 s_rbPwMs = 50;                       // 0: off
++	// credit seen), the wait's time, timeouts. 0051: off by default (run 44: already presented at 99% of rollbacks, every wait ran
++	// out, and the frame drawn wrong is still there); CEMU_SMASH4_RB_PRESENT_WAIT=50 waits as run 44 did.
++	static uint32 s_rbPwMs = 0;                        // 0: off
+ 	static uint64 s_rbPwBegins = 0, s_rbPwAlready = 0, s_rbPwWaited = 0, s_rbPwTimeouts = 0, s_rbPwNs = 0, s_rbPwMaxNs = 0, s_rbPwOff = 0;
+ 	static uint64 s_rbPwCredit[4] = {};                // the credit seen when a rollback began: 0, 1, 2, 3+
+ 	static void RbWaitLivePresent()
+@@ -10362,13 +10368,191 @@ namespace Smash4Probe
+ 	{
+ 		Log("[rb] {} session {} frame {}: 0050: the last render's present before a rollback ({}): rollbacks begun {}, already presented {}, waited {} "
+ 			"({:.3f} ms avg, {:.3f} max), timed out {}, not waited (off) {}; the unpresented renders seen 0 / 1 / 2 / 3+: {} / {} / {} / {}", when,
+-			s_sessionIndex, s_frame, s_rbPwMs ? fmt::format("waited for, up to {} ms", s_rbPwMs) : std::string("off: CEMU_SMASH4_RB_PRESENT_WAIT=0"),
++			s_sessionIndex, s_frame, s_rbPwMs ? fmt::format("waited for, up to {} ms", s_rbPwMs) : std::string("off: CEMU_SMASH4_RB_PRESENT_WAIT=ms to wait"),
+ 			s_rbPwBegins, s_rbPwAlready, s_rbPwWaited, s_rbPwWaited ? s_rbPwNs / 1e6 / s_rbPwWaited : 0.0, s_rbPwMaxNs / 1e6, s_rbPwTimeouts,
+ 			s_rbPwOff, s_rbPwCredit[0], s_rbPwCredit[1], s_rbPwCredit[2], s_rbPwCredit[3]);
+ 		s_rbPwBegins = s_rbPwAlready = s_rbPwWaited = s_rbPwTimeouts = s_rbPwNs = s_rbPwMaxNs = s_rbPwOff = 0;
+ 		s_rbPwCredit[0] = s_rbPwCredit[1] = s_rbPwCredit[2] = s_rbPwCredit[3] = 0;
+ 	}
+ 
++	// ---- 0051: the effect library's per-frame buffers left out of the snapshot ----
++	// Run 44 (0050's wait): at 90 of 91 / 148 of 149 (P93) and 594 of 597 (P94) rollbacks the last render had been presented already,
++	// and the few waits all ran out (50 ms each): the frame the GPU draws wrong isn't one waiting for its present. What run 43's P89
++	// shows instead, against P90 on the same tape, frame by frame: the effect draws come from two rings of three per-frame blocks in the
++	// effect heap. The emitters' blocks (attributes and uniform blocks, the used blocks of 0xE3800 at 0x47F71A00 / 0x48055300 /
++	// 0x48138C00) are written by the logic thread on its draw side, outside the step (0033's attribution, class 'd', every sample); the
++	// view blocks (the used blocks of 0x63C00 at 0x47E45F00 / 0x47EA9C00 / 0x47F0D900) by NU::CommandManager, as is the effect
++	// renderer's own block 0x47E45A80 (+0x1C8: the view ring's current pointer). In the GPU frame a restore falls in, the emitter draws
++	// use the addresses P90's frame has (the same block, the same offsets: the draws were recorded before the restore) but the bytes
++	// there are the restore point's (P90's three frames back, 704 buffers, or no frame's, 2944: the save point's bytes under a layout
++	// it didn't have), while the view block is right but one ring slot on (the command manager's pointer restored two frames back):
++	// the frame drawn after the restore was recorded, its emitter data written, before it, and the restore put the save point's bytes
++	// back under it. The next three frames match P90 byte for byte. Both rings are output only: what the draw side writes into one is
++	// read by the GPU alone, and each frame's draw side writes all it draws before it records the draw. So they leave the snapshot:
++	// a restore no longer rewrites them, the frame recorded before it draws what it recorded, and the re-run passes' draw sides write
++	// their frames into their own slots again (the allocator's state, in the effect library's objects, still goes back with the rest).
++	// At a live save, until found: the effect heap's used blocks of each size in CEMU_SMASH4_RB_EFT_FRAMEBUF (default 0xE3800,0x63C00;
++	// 0 / off: kept in the snapshot, the run 44 behaviour), three of a size or none of it; the ranges are tied to their blocks (0025)
++	// and looked for again if a block goes. Counted every 600 frames with what NU's command manager and GX2's command buffers were
++	// doing just before each restore (running / waiting on what from where; commands written and not yet submitted, per core).
++	static bool s_rbEfOn = true;
++	static std::vector<uint32> s_rbEfSizes = { 0xE3800, 0x63C00 };
++	static std::vector<std::pair<uint32, uint32>> s_rbEfBlocks;  // left out: data start, size
++	static uint32 s_rbEfLookIn = 0;                    // live saves until the next look
++	static uint64 s_rbEfLooks = 0, s_rbEfFound = 0, s_rbEfLost = 0, s_rbEfRestores = 0, s_rbEfFoundFrame = 0;
++	static std::string s_rbEfWhy;                      // what the last look found
++	// the effect heap's used blocks of the sizes asked for, three of a size (MEMExpHeap: the used chain at +0x48, the heap's data
++	// between +0x18 and +0x1C; a block: +4 its data size, +0xC the next, its data at +0x14)
++	static bool RbEfFind(std::vector<std::pair<uint32, uint32>>& out, std::string& why)
++	{
++		out.clear();
++		const uint32 h = s_rbEftLo.load();
++		if (!h || !memory_isAddressRangeAccessible(h, 0x54) || memory_readU32(h) != RB_EXPH)
++		{
++			why = "the effect heap isn't known yet";
++			return false;
++		}
++		const uint32 lo = memory_readU32(h + 0x18), hi = memory_readU32(h + 0x1C);
++		std::map<uint32, std::vector<uint32>> bySize;
++		uint32 b = memory_readU32(h + 0x48), n = 0;
++		for (; b && n < 2000000 && b >= lo && b < hi && memory_isAddressRangeAccessible(b, 0x14); n++)
++		{
++			const uint32 sz = memory_readU32(b + 4);
++			if (std::find(s_rbEfSizes.begin(), s_rbEfSizes.end(), sz) != s_rbEfSizes.end())
++				bySize[sz].push_back(b + 0x14);
++			b = memory_readU32(b + 0xC);
++		}
++		why.clear();
++		for (uint32 sz : s_rbEfSizes)
++		{
++			auto& v = bySize[sz];
++			std::sort(v.begin(), v.end());
++			why += fmt::format("{}{} of 0x{:x}", why.empty() ? "" : ", ", v.size(), sz);
++			if (v.size() != 3)
++				continue;
++			for (uint32 d : v)
++				out.push_back({ d, sz });
++			why += fmt::format(" (0x{:08x} 0x{:08x} 0x{:08x})", v[0], v[1], v[2]);
++		}
++		why = fmt::format("{} used blocks walked: {}", n, why);
++		return !out.empty();
++	}
++	static void RbEfAtSave(bool live)
++	{
++		if (!s_rbEfOn || !live || !s_rbSession)
++			return;
++		if (!s_rbEfBlocks.empty())
++		{
++			size_t have = 0;                              // 0025 drops a range whose block changed: all go back in, looked for again
++			for (auto& e : s_rbEx)
++				have += e.kind == RBX_EFFRAME;
++			if (have == s_rbEfBlocks.size())
++				return;
++			s_rbEx.erase(std::remove_if(s_rbEx.begin(), s_rbEx.end(), [](const RbEx& e) { return e.kind == RBX_EFFRAME; }), s_rbEx.end());
++			s_rbExDirty = true;
++			for (auto it = s_rbExBlock.begin(); it != s_rbExBlock.end();)
++				it = std::get<2>(it->first) == RBX_EFFRAME ? s_rbExBlock.erase(it) : std::next(it);
++			s_rbEfLost++;
++			Log("[rb] 0051: the effect library's per-frame buffers aren't all left out any more at frame {} (a block changed): looked for again",
++				s_frame);
++			s_rbEfBlocks.clear();
++			s_rbEfLookIn = 0;
++		}
++		if (s_rbEfLookIn)
++		{
++			s_rbEfLookIn--;
++			return;
++		}
++		s_rbEfLooks++;
++		std::vector<std::pair<uint32, uint32>> v;
++		if (!RbEfFind(v, s_rbEfWhy))
++		{
++			s_rbEfLookIn = 60;                            // a second of live saves
++			if (s_rbEfLooks <= 3)
++				Log("[rb] 0051: the effect library's per-frame buffers not found at frame {}: {}", s_frame, s_rbEfWhy);
++			return;
++		}
++		for (auto& [d, sz] : v)
++			RbAddEx(d, d + sz, RBX_EFFRAME);
++		s_rbEfBlocks = v;
++		s_rbEfFound++;
++		s_rbEfFoundFrame = s_frame;
++		Log("[rb] 0051: the effect library's per-frame buffers left out of the snapshot from frame {}: {}", s_frame, s_rbEfWhy);
++	}
++	// what NU's command manager and GX2's command buffers were doing just before a restore
++	static uint32 s_rbCmThread = 0;
++	static uint64 s_rbCmN = 0, s_rbCmNone = 0, s_rbCmRunning = 0, s_rbCmReady = 0, s_rbCmWaiting = 0;
++	static uint64 s_rbCmPend[3] = {}, s_rbCmPendWords[3] = {}, s_rbCmDl[3] = {};
++	static std::map<std::pair<uint32, uint32>, uint64> s_rbCmWaits;   // (queue, lr) -> count
++	static void RbCmAtRestore()
++	{
++		s_rbCmN++;
++		if (!s_rbCmThread)
++		{
++			srwlock_activeThreadList.LockRead();
++			for (sint32 i = 0; i < activeThreadCount; i++)
++				if (RbThreadNameOf(activeThread[i]) == "NU::CommandManager")
++					s_rbCmThread = activeThread[i];
++			srwlock_activeThreadList.UnlockRead();
++		}
++		if (!s_rbCmThread || !memory_isAddressRangeAccessible(s_rbCmThread, sizeof(OSThread_t)))
++			s_rbCmNone++;
++		else
++		{
++			auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(s_rbCmThread);
++			const auto st = (OSThread_t::THREAD_STATE)o->state;
++			if (st == OSThread_t::THREAD_STATE::STATE_RUNNING)
++				s_rbCmRunning++;
++			else if (st != OSThread_t::THREAD_STATE::STATE_WAITING)
++				s_rbCmReady++;
++			else
++			{
++				s_rbCmWaiting++;
++				const auto key = std::make_pair(o->currentWaitQueue.GetMPTR(), (uint32)_swapEndianU32(o->context.lr));
++				if (s_rbCmWaits.size() < 32 || s_rbCmWaits.count(key))
++					s_rbCmWaits[key]++;
++			}
++		}
++		for (int c = 0; c < 3 && c < (int)Espresso::CORE_COUNT; c++)
++		{
++			const auto& cb = GX2::s_perCoreCBState[c];
++			if (!cb.currentWritePtr || cb.currentWritePtr == cb.bufferPtr)
++				continue;
++			if (cb.isDisplayList)
++				s_rbCmDl[c]++;
++			else
++			{
++				s_rbCmPend[c]++;
++				s_rbCmPendWords[c] += (uint64)(cb.currentWritePtr - cb.bufferPtr);
++			}
++		}
++	}
++	static void RbEfLog(const char* when)
++	{
++		std::vector<std::pair<uint64, std::pair<uint32, uint32>>> w;
++		for (auto& [k, c] : s_rbCmWaits)
++			w.push_back({ c, k });
++		std::sort(w.rbegin(), w.rend());
++		std::string ws;
++		for (size_t i = 0; i < w.size() && i < 4; i++)
++			ws += fmt::format("{}0x{:08x} from lr 0x{:08x} x{}", i ? ", " : " (on ", w[i].second.first, w[i].second.second, w[i].first);
++		if (!ws.empty())
++			ws += ")";
++		auto pend = [](int c) { return s_rbCmPend[c] ? fmt::format("{} ({} words avg)", s_rbCmPend[c], s_rbCmPendWords[c] / s_rbCmPend[c]) : std::string("0"); };
++		Log("[rb] {} session {} frame {}: 0051: the effect library's per-frame buffers {}: {}; restores that left them alone {}, looks {}, found {}, "
++			"lost {}; just before the restores ({}): NU::CommandManager running {}, ready {}, waiting {}{}, not found {}; GX2 command buffers holding "
++			"commands not yet submitted: core 0 {}, core 1 {}, core 2 {}; display lists being written: {} / {} / {}", when, s_sessionIndex, s_frame,
++			!s_rbEfOn ? "kept in the snapshot (CEMU_SMASH4_RB_EFT_FRAMEBUF=0)" : s_rbEfBlocks.empty() ? "not found yet" :
++			fmt::format("left out (from frame {})", s_rbEfFoundFrame), s_rbEfWhy.empty() ? std::string("not looked for") : s_rbEfWhy, s_rbEfRestores,
++			s_rbEfLooks, s_rbEfFound, s_rbEfLost, s_rbCmN, s_rbCmRunning, s_rbCmReady, s_rbCmWaiting, ws, s_rbCmNone, pend(0), pend(1), pend(2),
++			s_rbCmDl[0], s_rbCmDl[1], s_rbCmDl[2]);
++		s_rbEfRestores = s_rbEfLooks = s_rbEfFound = s_rbEfLost = 0;
++		s_rbCmN = s_rbCmNone = s_rbCmRunning = s_rbCmReady = s_rbCmWaiting = 0;
++		for (int c = 0; c < 3; c++)
++			s_rbCmPend[c] = s_rbCmPendWords[c] = s_rbCmDl[c] = 0;
++		s_rbCmWaits.clear();
++	}
++
+ 	static bool RbBegin(uint64 p0, uint64 K, bool corrected)
+ 	{
+ 		RbStageSet(RBS_BEGIN);                        // 0037
+@@ -10444,9 +10628,12 @@ namespace Smash4Probe
+ 		// (0032's wait for the live frame's render: at the top since 0039)
+ 		RbExMerge();
+ 		RbKtBegin();                                  // 0021
++		RbCmAtRestore();                              // 0051: the command manager and GX2's command buffers, counted
+ 		RbGpuDrain();                                 // 0018
+ 		RbSoBeforeRestore();                          // 0041
+ 		RbRestore(p0, P, pages);
++		if (!s_rbEfBlocks.empty())
++			s_rbEfRestores++;                         // 0051
+ 		s_gcRestores.fetch_add(1, std::memory_order_relaxed); // 0049
+ 		RbScAfterRestore();                           // 0048
+ 		RbSoAfterRestore();                           // 0041 (its pieces are on restored pages: the flush covers them)
+@@ -11334,6 +11521,7 @@ namespace Smash4Probe
+ 		RbWorkLog("end of");                          // 0033
+ 		RbRenderWaitLog("end of");                    // 0035
+ 		RbPresentWaitLog("end of");                   // 0050
++		RbEfLog("end of");                            // 0051
+ 		RbAxLog("end of");
+ 		RbDlLog("end of");
+ 		RbCensusLog("end of");                        // 0036
+@@ -11430,6 +11618,10 @@ namespace Smash4Probe
+ 		s_rbHeapCheckList.clear();
+ 		s_rbStopAfter.clear();                        // 0024
+ 		s_rbExBlock.clear();                          // 0025
++		s_rbEfBlocks.clear();                         // 0051 (s_rbEx is built again with the regions)
++		s_rbEfLookIn = 0;
++		s_rbEfWhy.clear();
++		s_rbCmThread = 0;
+ 		s_rbPaceOwed = false;                         // 0028
+ 		s_rbKickRerun = false;                        // 0030
+ 		s_rbRenderThread = s_rbRenderObj = s_rbRenderObjKick = 0; // 0032
+@@ -11591,6 +11783,7 @@ namespace Smash4Probe
+ 			RbWorkLog("every 600 frames:");          // 0033
+ 			RbRenderWaitLog("every 600 frames:");    // 0035
+ 			RbPresentWaitLog("every 600 frames:");   // 0050
++			RbEfLog("every 600 frames:");            // 0051
+ 			RbAxLog("every 600 frames:");
+ 			RbDlLog("every 600 frames:");
+ 			RbCensusLog("every 600 frames:");        // 0036
+@@ -11764,9 +11957,32 @@ namespace Smash4Probe
+ 		s_rbKeepPaceOn = !Setting("CEMU_SMASH4_RB_KEEP_PACE") || SettingOn("CEMU_SMASH4_RB_KEEP_PACE"); // 0028
+ 		s_rbWaitRenderOn = !Setting("CEMU_SMASH4_RB_WAIT_RENDER") || SettingOn("CEMU_SMASH4_RB_WAIT_RENDER"); // 0032 (0035: done / swap are on)
+ 		s_rbWaitRenderMs = 20;                        // 0034
+-		s_rbPwMs = 50;                                // 0050
++		s_rbPwMs = 0;                                 // 0050 (0051: off by default; =50 waits as run 44 did)
+ 		if (const char* pw = Setting("CEMU_SMASH4_RB_PRESENT_WAIT"))
+ 			s_rbPwMs = IEq(pw, "off") ? 0 : (uint32)std::min<unsigned long>(std::strtoul(pw, nullptr, 0), 1000);
++		s_rbEfOn = true;                              // 0051
++		s_rbEfSizes = { 0xE3800, 0x63C00 };
++		if (const char* ef = Setting("CEMU_SMASH4_RB_EFT_FRAMEBUF"))
++		{
++			if (!strcmp(ef, "0") || IEq(ef, "off"))
++				s_rbEfOn = false;
++			else if (!IEq(ef, "on") && strcmp(ef, "1"))
++			{
++				s_rbEfSizes.clear();
++				for (const char* p = ef; *p;)
++				{
++					char* e = nullptr;
++					const unsigned long v = std::strtoul(p, &e, 0);
++					if (e == p)
++						break;
++					if (v)
++						s_rbEfSizes.push_back((uint32)v);
++					p = *e == ',' ? e + 1 : e;
++				}
++				if (s_rbEfSizes.empty())
++					s_rbEfOn = false;
++			}
++		}
+ 		s_rbAxDedupOn = !Setting("CEMU_SMASH4_RB_AX_DEDUP") || SettingOn("CEMU_SMASH4_RB_AX_DEDUP"); // 0035
+ 		s_rbSkipRerunDraws = !SettingOn("CEMU_SMASH4_RB_RERUN_DRAWS"); // 0038
+ 		s_rbSndDrop = RB_SNDDROP_MATCH;              // 0038: on by default, matched
+@@ -11957,6 +12173,12 @@ namespace Smash4Probe
+ 			Log("[rb] 0044: effect-library deferred frees a restore undid held again and made again {}; held teardowns / frees made only at a "
+ 				"save no coming rollback goes back past {}", s_rbTdRemakeOn ? "(on)" : "(off: CEMU_SMASH4_RB_TD_REMAKE=0)",
+ 				s_rbTdSafeOn ? "(on: CEMU_SMASH4_RB_TD_SAFE=1)" : "(off)");
++			std::string efs;
++			for (uint32 z : s_rbEfSizes)
++				efs += fmt::format("{}0x{:x}", efs.empty() ? "" : ", ", z);
++			Log("[rb] 0050: a rollback waits for the last render's present {}; 0051: the effect library's per-frame buffers (used blocks of {} in "
++				"the effect heap, three of a size) {}", s_rbPwMs ? fmt::format("(up to {} ms)", s_rbPwMs) : std::string("(off: CEMU_SMASH4_RB_PRESENT_WAIT=ms)"),
++				efs, s_rbEfOn ? "left out of the snapshot (on)" : "kept in it (off: CEMU_SMASH4_RB_EFT_FRAMEBUF=0)");
+ 		}
+ 		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}; traced re-run passes {}",
+ 			RB_RENDER_START, RB_RENDER_END, s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out",
