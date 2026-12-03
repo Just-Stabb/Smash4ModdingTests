@@ -60,6 +60,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0050-smash4-rollback-present-before-restore.patch` | The last render presented before a rollback (phase 2, on top of 0001 - 0049): after 0035's wait for the scene render thread, while a scene render made hasn't been presented by NU's command manager (0040's credit above 0), the rollback waits for that present (up to 50 ms, `CEMU_SMASH4_RB_PRESENT_WAIT`), so 0018's drain then lets the GPU draw that frame before the restore rewrites its buffers; every 600 frames a `0050:` line |
 | `patches/0051-smash4-rollback-eft-frame-buffers.patch` | The effect library's per-frame buffers left out of the snapshot (phase 2, on top of 0001 - 0050): at a live save, until found, the effect heap's used blocks of 0xE3800 (the emitters' attribute / uniform blocks, written by the draw side) and 0x63C00 (the view blocks, written by NU's command manager), three of each, are left out (tied to their blocks by 0025's check, looked for again if one changes), so a restore no longer puts the save point's bytes under the frame recorded before it; just before each restore NU's command manager's state and GX2's per-core command buffers holding unsubmitted commands are counted; every 600 frames a `0051:` line; 0050's wait off by default; `CEMU_SMASH4_RB_EFT_FRAMEBUF=0`: kept (as 0050) |
 | `patches/0052-smash4-rollback-eft-frame-buffers-by-binds.patch` | The effect library's per-frame buffers picked by the draws' binds (phase 2, on top of 0001 - 0051): run 45 found six used blocks of 0xE3800, not three, so 0051 left the emitter ring in; now every used block of the sizes is a candidate, the GX2 attribute / uniform-block binds falling in each are counted, and a candidate the draws bind (or one named by address in `CEMU_SMASH4_RB_EFT_FRAMEBUF`) leaves the snapshot at the next live save; a size nobody binds goes out after 60 live saves when it has exactly three; each candidate is logged with its binds and the words in the effect heap pointing at it; every 600 frames a `0052:` line |
+| `patches/0053-smash4-rollback-eft-pending-buffers-kept.patch` | The effect buffers of the frame drawn after a rollback kept (phase 2, on top of 0001 - 0052): every GX2 attribute / uniform-block bind into the effect heap is recorded (the last two live frames'); before a restore those ranges' bytes are copied (not the rings 0052 leaves out, not stream-out data, only inside a used block), and after it each range the restore changed is written back when its block is the same one at the restored point or the range is in a free block there (trail buffers: run 46's thin streaks); ranges rewritten by the re-run passes counted at the batch's end; every 600 frames a `0053:` line; `CEMU_SMASH4_RB_EFT_KEEP=count`: counted only |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -135,6 +136,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0049-smash4-rollback-buffer-ca
 git apply path\to\Smash4ModdingTests\cemu\patches\0050-smash4-rollback-present-before-restore.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0051-smash4-rollback-eft-frame-buffers.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0052-smash4-rollback-eft-frame-buffers-by-binds.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0053-smash4-rollback-eft-pending-buffers-kept.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -622,6 +624,7 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_GPUSEQ` | 0049, with `CEMU_SMASH4_GPUCHECK`: `from-to` (live frames, e.g. `240-840`): for the GPU frames presented while the newest live frame is in that range, every draw with an effect-heap buffer or stream-out data (its shaders' hashes, its buffers' addresses, sizes, memory hashes, stale and stream-out pages), every stream-out write, and a line per GPU frame (live frame, restores so far, draws, stale draws), written to `smash4_gpuseq_s<session>.txt` when the window ends; unset: none |
 | `CEMU_SMASH4_RB_PRESENT_WAIT` | 0050: (default `50`; 0051: off by default, `50` waits as run 44 did) before a rollback, after 0035's wait, while a scene render made hasn't been presented by NU's command manager (0040's credit above 0), the logic thread waits up to this many milliseconds for that present (polling every 0.25 ms), so 0018's drain covers its draws before the restore; every 600 frames a `0050:` line; `0` (or `off`): not (as 0049) |
 | `CEMU_SMASH4_RB_EFT_FRAMEBUF` | 0051: (default on, sizes `0xE3800,0x63C00`) the effect heap's used blocks of these sizes, three of a size, found at a live save and left out of the snapshot (the effect library's per-frame buffers: a restore leaves them as they are); a comma-separated list of sizes replaces the default; `0` (or `off`): kept in the snapshot (as 0050). 0052: every used block of these sizes is a candidate, and the ones the draws bind go out (three of a size nobody binds after 60 live saves); a value from `0x10000000` up in the list is a block's data address, that block (any size) going out at the first live save after the look, e.g. `0xE3800,0x63C00,0x47F71A00,0x48055300,0x48138C00` |
+| `CEMU_SMASH4_RB_EFT_KEEP` | 0053: (default `on`) the effect-heap buffers the frame recorded before a restore binds (the last two live frames' attribute / uniform-block binds) are copied before the restore and written back after it where the restore changed them, when the block is the same one at the restored point or the range is in a free block there; `count`: counted, not written back (as 0052); `0` (or `off`): not looked at |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
@@ -2476,8 +2479,70 @@ save, the unbound blocks of the first size kept; a restore keeps a byte in a blo
 0025 dropping one block puts all back and publishes the candidates again; a bound candidate whose header changed: all looked for
 again, nothing out; blocks named by address (one of a size not asked for) out at the first live save; the window counts reset by
 the log, `=0` looks for nothing) passes, also with AddressSanitizer and UBSan. The effect library and real draws can't run in the
-test. **Built** with MSVC on Actions: run 47077685965 (commit 52f1f6c; every step passed; no warning in `Smash4Probe.cpp`). Not run
-yet: run 46 (`docs/rollback-phase2.md`, P100 / P101 / P102 / P103).
+test. **Built** with MSVC on Actions: run 47077685965 (commit 52f1f6c; every step passed; no warning in `Smash4Probe.cpp`). Run 46: see
+the next section.
+
+## The effect buffers of the frame drawn after a rollback (0053)
+
+Phase 2, run 46 (`docs/rollback-netplay.md`, "Phase 2 results: run 46"): P100 (every 4th frame), P101 (the same with the emitter
+ring named by address), P102 (every frame), all three with 0049's GPU frames of live frames 240 - 840, and P103 (every 4th frame,
+no check), on the 0052 build. The user: "P100 fixes the effect issues and they look correct except there's a thin streak after
+about 14s, 16s, 25s, and more often at other points that happens occasionally after various actions such as rolling, charging DK
+neutral special, doing a throw, dashing, etc, and a large white flash after about 36s." P101 the same (the flash maybe missed),
+P102 and P103 like P100.
+
+- **0052 picked the right blocks.** At frame 1, nine candidates: the emitter ring `0x47F71A00` / `0x48055300` / `0x48138C00`
+  (each pointed at from the 0x280 block `0x47F71580`, +0x250 / +0x254 / +0x258), a second ring of 0xE3800 `0x4821C900` /
+  `0x48300200` / `0x483E3B00` (from the 0x280 block `0x4821C480`, the same offsets), and the view ring `0x47E45F00` / `0x47EA9C00` /
+  `0x47F0D900` (from `0x47E45A80`, the same offsets: three objects of one class, one per ring). The emitter ring went out at frames
+  25 - 27, at its first binds (20 each, as attributes, vertex and pixel uniforms), the view ring at 27 - 29 (2 binds each, as
+  vertex and pixel uniforms; bound, so not by the three-of-a-size rule). The second ring had 0 binds in every window of every
+  session: kept. Lost 0 everywhere. P101 had the emitter ring out from frame 2 (named), otherwise the same.
+- **The restore frames' rings now match.** Matched by content against P90: P100's restore frames have 43 emitter buffers whose
+  bytes are no P90 frame's (run 45's P96: 2920), 5293 equal. P101 and P102 differ from P90 in every frame, restore or not, by
+  10 - 50 emitter buffers in the same pattern (480: 46, 540: 17, 840: 49 in both): their particles took another random course from
+  the start (the effect library's randomness isn't all in the tape; P100's matched P90's). Against each other, P102 (a rollback every
+  frame) matches P101 but for one or two buffers per restore frame.
+- **What's left: trail buffers.** Those one or two (P100: 1 - 3 in a restore frame, none between) are attribute buffers (slots 1 -
+  4) of 0x80 - 0x780 bytes in small used blocks of the effect heap at `0x49468780` - `0x4946CB00`, the size growing frame by frame
+  at one address (`0x4946A580`: 0x100, 0x180 ...): trails (stripes). In the restore frame each is at P90's address for that frame
+  but holds the save point's bytes (no P90 frame's, or P90's 2 - 5 frames back). The same mechanism as the rings: written by the
+  draw side of the frame recorded before the restore, read by the GPU after it, rewritten by the restore. These look like the thin
+  streaks the user saw.
+- **The white flash** (about 36 s, P100 only) is past the window of P100's GPU frames (240 - 840); nothing in its log marks it.
+  Run 47's GPU frames cover live frames 240 - 2640.
+- **0053** keeps what the frame drawn after the restore reads, whatever buffer it is. Every GX2 attribute-buffer and uniform-block
+  bind into the effect heap is recorded (the binds of the last two live frames: the list turns over at each live save). Before a
+  restore the bytes of those ranges are copied: merged where they overlap, not those already left out (0052's rings), not 0041's
+  stream-out data, and only ranges inside a used block of the effect heap. After the restore each range it changed is written back
+  when its block is the same one at the restored point (the header's first word, size and type unchanged) or the range lies in
+  a free block's data there (allocated after the restored point), and otherwise left as restored (another block is there) and
+  counted. The pages written are restored ones, so 0018's flush reports them to the buffer cache and the write watch takes them
+  into the next save. At the batch's end (after the re-run passes) the ranges written back are compared again: one a re-run pass's
+  draw side rewrote is counted (the GPU may have drawn it by then or not).
+- **Log line** every 600 frames: "0053: the pending frame's effect-heap buffers kept across a restore (on): binds recorded B
+  (dropped 0); at the restores (R): ranges N (left out already X, stream-out S, not in a used block U), changed by the restore C (D
+  bytes) (in the 64 KiB at 0x49460000 xC ...), written back W (the same block W1, free at the restored point W2), left as restored
+  L; at the batches' ends (R): written back ones checked K, rewritten by the re-run passes V". `CEMU_SMASH4_RB_EFT_KEEP=count`:
+  counted, nothing written back (run 46's behaviour); `=0`: off.
+- **About the 24 frames before 0052 takes the emitter ring out:** a block no draw has bound yet isn't read by any recorded frame,
+  so a restore then can't put wrong bytes under one; and 0053 keeps whatever the pending frame binds, ring or not, from the first
+  frame.
+- **Expected in the first window:** binds recorded non-zero (about 60 a frame), ranges at each restore (about 50, most of them
+  "left out already"), "changed by the restore" a few per restore in the 64 KiB at `0x49460000`, written back nearly all of them,
+  "left as restored" near 0; in P105 (`=count`) the same "changed" counts and nothing written back. In 0049's GPU frames, P104's and
+  P106's restore frames should match P107's (the same match without rollbacks) wherever their particles took the same course, and
+  the user should see no thin streaks in P104 / P106 while P105 still has them.
+
+Checked here: 0001 - 0053 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in the changed lines); `check_gameplay_sites.py`: 285 of 285 sites
+in the vanilla executable and `exe_v46z_gkb21_cem16` (0053 adds none); `cemu/tests/rollback_store_test.cpp` (0053: seven binds
+through `OnGx2Bind`, one without a size not recorded; turned over at a live save, not at a re-run pass's; before a real restore,
+ranges merged, one in a left-out ring and one in no used block passed over; after it, a range in the same block written back, one
+in a block allocated after the restored point (free there) written back with the free block's header untouched, one where another
+block was at the restored point left as restored, an unchanged one not counted; a re-run rewrite counted at the batch's end; the
+counts reset by the log; `=count` counts and writes nothing; `=0` records nothing) passes, also with AddressSanitizer and UBSan. The
+effect library and real draws can't run in the test.
 
 ## Updating the base
 

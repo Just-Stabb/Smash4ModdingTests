@@ -1,0 +1,346 @@
+Smash 4 rollback phase 2, after run 46: the effect-heap buffers the frame recorded before a restore reads, kept across it;
+applied after 0001-0052 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 46: 0052 left the emitter ring (0x47F71A00 /
+0x48055300 / 0x48138C00, owner block 0x47F71580 +0x250..+0x258) and the view ring (owner 0x47E45A80, same layout) out by their
+binds at frames 25 - 29, lost 0; the second 0xE3800 ring (0x4821C900 / 0x48300200 / 0x483E3B00, owner 0x4821C480) was never bound.
+The user: the effects look correct, but for thin streaks after rolls, DK's charge, throws and dashes, and one large white flash
+(P100). Against P90 the restore frames' emitter buffers no frame's fell from 2920 to 43; P102 (every frame) matches P101 but for
+one or two attribute buffers a restore, of 0x80 - 0x780 bytes in small used blocks at 0x49468780 - 0x4946CB00 (trail buffers, the
+size growing with the trail): P90's address for that frame, the save point's bytes. (P101's / P102's particles differ from P90's
+in every frame, rollback or not: the effect library's randomness depends on more than the tape.)
+Now:
+- every GX2 attribute / uniform-block bind into the effect heap is recorded (the last two live frames', rotated at each live save);
+- before a restore, the bytes of those ranges are copied (not those left out already, not stream-out data, only inside a used
+  block); after it, each range the restore changed is written back when its block is the same one at the restored point (header
+  word, size and type) or the range lies in a free block's data there, else left as restored; the pages are restored ones, so
+  0018's flush and the write watch cover them;
+- at the batch's end the written-back ranges are compared again (rewritten by re-run passes: counted);
+- every 600 frames a 0053 line; CEMU_SMASH4_RB_EFT_KEEP=count (counted only), =0 (off).
+cemu/README.md "The effect buffers of the frame drawn after a rollback (0053)", docs/rollback-netplay.md "Phase 2",
+docs/rollback-phase2.md.
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 1176ae8..305037b 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3257,6 +3257,7 @@ namespace Smash4Probe
+ 	static void RbFxHeapOp(uint32 heap, uint32 mem, bool alloc); // 0041: the effect heap's frees since the save
+ 	static void RbSoScrub();                                // 0041: stream-out data left in the effect heap's free blocks, at each save
+ 	static void RbEfAtSave(bool live);                      // 0051: the effect library's per-frame buffers left out, found at a live save
++	static void RbPbAtSave(bool live);                      // 0053: the recorded binds rotated at a live save
+ 	// a rule that skips every rollback isn't a rule: after this many in a row (CEMU_SMASH4_RB_SKIP_LOADING_MAX, 0: never) it stops for the
+ 	// session, logged with the threads that tripped it
+ 	static uint32 s_rbLoadSkipRun = 0, s_rbLoadSkipMax = 30;
+@@ -4267,6 +4268,7 @@ namespace Smash4Probe
+ 		RbFxFreeRefresh();                            // 0040
+ 		RbSoScrub();                                  // 0041 (with 0040's free blocks, just read)
+ 		RbEfAtSave(live);                             // 0051
++		RbPbAtSave(live);                             // 0053
+ 		uint64 npages = 0;
+ 		if (s_rbFull)
+ 		{
+@@ -9050,6 +9052,7 @@ namespace Smash4Probe
+ 	// kind 0 an attribute buffer, 1 a vertex uniform block, 2 a pixel one, 3 a geometry one; index its slot
+ 	static void RbDvBind(uint32 kind, uint32 index, uint32 addr, uint32 size); // 0045
+ 	static void RbEfBindHit(uint32 kind, uint32 addr);                       // 0052
++	static void RbPbBind(uint32 addr, uint32 size);                          // 0053
+ 	void OnGx2Bind(uint32 kind, uint32 index, uint32 addr, uint32 size)
+ 	{
+ 		RbDvBind(kind, index, addr, size);           // 0045
+@@ -9063,7 +9066,10 @@ namespace Smash4Probe
+ 		const uint32 lo = s_rbEftLo.load(std::memory_order_relaxed), hi = s_rbEftHi.load(std::memory_order_relaxed);
+ 		const bool inEft = addr >= lo && addr < hi;
+ 		if (inEft)
++		{
+ 			RbEfBindHit(kind, addr);                     // 0052: the binds in each candidate for the effect library's per-frame buffers
++			RbPbBind(addr, size);                        // 0053: what the frame being recorded reads, kept across a restore
++		}
+ 		if (kind == 0 && inEft && RbSoContains(addr))   // 0041
+ 		{
+ 			t_rbSoMask |= bit;
+@@ -10732,6 +10738,220 @@ namespace Smash4Probe
+ 		s_rbCmWaits.clear();
+ 	}
+ 
++	// ---- 0053: the pending frame's effect-heap buffers kept across a restore ----
++	// Run 46 (0052): the emitter ring (0x47F71A00 / 0x48055300 / 0x48138C00, owned by the 0x280 block 0x47F71580: +0x250 / +0x254 /
++	// +0x258) and the view ring (owner 0x47E45A80, the same layout) left the snapshot by their binds at frames 25 - 29 and stayed out
++	// (lost 0); the second 0xE3800 ring (0x4821C900 / 0x48300200 / 0x483E3B00, owner 0x4821C480) was never bound in any session. The
++	// restore frames' emitter and view bytes now match P90 (P100: 43 of 5400 emitter buffers no frame's, was 2920), and P102 (a rollback
++	// every frame) matches P101's frames (whose particles differ from P90's from the start: the effect library's randomness isn't the
++	// tape's) but for one or two buffers a restore: attribute buffers of 0x80 - 0x780 bytes in small used blocks of the effect heap
++	// (0x49468780 - 0x4946CB00: trails, the size growing with the trail), at P90's address for that frame but with the save point's
++	// bytes. They look like the thin streaks the user saw: per-emitter buffers
++	// outside the rings, written by the draw side of the frame recorded before the restore and read by the GPU after it. Now every
++	// GX2 attribute / uniform-block bind into the effect heap is recorded (the last two live frames' binds, rotated at each live save);
++	// before a restore their bytes are copied (not those already left out, not stream-out data, only inside a used block), and after
++	// it each range the restore changed is written back when its block is the same one at the restored point (header, size and type
++	// unchanged) or lies in a free block's data there; otherwise it's left as restored and counted. The written-back pages are among the
++	// restored ones, so 0018's flush covers them and the write watch takes them for the next save. At the batch's end (the re-run
++	// passes done) the ranges written back are compared again: re-run draw sides that rewrote them are counted. CEMU_SMASH4_RB_EFT_KEEP:
++	// on (default), count (only counted), off.
++	enum { RB_PB_OFF = 0, RB_PB_COUNT, RB_PB_ON };
++	static int s_rbPbMode = RB_PB_ON;
++	struct RbPbRange { uint32 a, n; };
++	struct RbPbKept { uint32 a, n, hdr, h0, h4, type, off; };
++	static std::mutex s_rbPbMutex;
++	static std::vector<RbPbRange> s_rbPbCur, s_rbPbPrev; // the binds of the live frame being drawn and of the one before
++	static std::vector<RbPbKept> s_rbPbKeep, s_rbPbBack;  // copied before the restore / written back after it
++	static std::vector<uint8> s_rbPbBytes, s_rbPbBackBytes;
++	static std::atomic<uint64> s_rbPbBinds{ 0 }, s_rbPbDropped{ 0 };
++	static uint64 s_rbPbRestores = 0, s_rbPbRanges = 0, s_rbPbInEx = 0, s_rbPbSo = 0, s_rbPbNotUsed = 0, s_rbPbChanged = 0, s_rbPbChangedBytes = 0;
++	static uint64 s_rbPbSame = 0, s_rbPbFree = 0, s_rbPbSkipped = 0, s_rbPbBatches = 0, s_rbPbChecked = 0, s_rbPbRewritten = 0;
++	static std::map<uint32, uint64> s_rbPbChangedAt;     // 64 KiB area -> ranges the restore changed (the log's first few)
++	static void RbPbBind(uint32 addr, uint32 size)
++	{
++		if (s_rbPbMode == RB_PB_OFF || !size)
++			return;
++		s_rbPbBinds.fetch_add(1, std::memory_order_relaxed);
++		std::unique_lock _l(s_rbPbMutex);
++		if (s_rbPbCur.size() >= 8192)
++		{
++			s_rbPbDropped.fetch_add(1, std::memory_order_relaxed);
++			return;
++		}
++		s_rbPbCur.push_back({ addr, std::min<uint32>(size, 0x40000) });
++	}
++	static void RbPbAtSave(bool live)
++	{
++		if (!live)
++			return;
++		std::unique_lock _l(s_rbPbMutex);
++		s_rbPbPrev.swap(s_rbPbCur);
++		s_rbPbCur.clear();
++	}
++	// the effect heap's used blocks, sorted: data start, size, block header
++	static void RbPbUsed(std::vector<std::pair<uint32, uint32>>& used)
++	{
++		used.clear();
++		const uint32 h = s_rbEftLo.load();
++		if (!h || !memory_isAddressRangeAccessible(h, 0x54) || memory_readU32(h) != RB_EXPH)
++			return;
++		const uint32 lo = memory_readU32(h + 0x18), hi = memory_readU32(h + 0x1C);
++		uint32 b = memory_readU32(h + 0x48), n = 0;
++		for (; b && n < 2000000 && b >= lo && b < hi && memory_isAddressRangeAccessible(b, 0x14); n++)
++		{
++			used.push_back({ b + 0x14, memory_readU32(b + 4) });
++			b = memory_readU32(b + 0xC);
++		}
++		std::sort(used.begin(), used.end());
++	}
++	static bool RbPbInEx(uint32 a)
++	{
++		auto it = std::upper_bound(s_rbExM.begin(), s_rbExM.end(), a, [](uint32 x, const std::pair<uint32, uint32>& r) { return x < r.second; });
++		return it != s_rbExM.end() && a >= it->first;
++	}
++	static void RbPbBeforeRestore()
++	{
++		s_rbPbKeep.clear();
++		s_rbPbBytes.clear();
++		if (s_rbPbMode == RB_PB_OFF || !s_rbSession)
++			return;
++		std::vector<RbPbRange> v;
++		{
++			std::unique_lock _l(s_rbPbMutex);
++			v = s_rbPbPrev;
++			v.insert(v.end(), s_rbPbCur.begin(), s_rbPbCur.end());
++		}
++		s_rbPbRestores++;
++		if (v.empty())
++			return;
++		std::sort(v.begin(), v.end(), [](const RbPbRange& x, const RbPbRange& y) { return x.a < y.a || (x.a == y.a && x.n > y.n); });
++		std::vector<RbPbRange> m;                         // overlapping binds merged (a buffer bound twice, or a part of it)
++		for (auto& r : v)
++		{
++			if (!m.empty() && r.a < m.back().a + m.back().n)
++				m.back().n = std::max(m.back().n, r.a + r.n - m.back().a);
++			else
++				m.push_back(r);
++		}
++		std::vector<std::pair<uint32, uint32>> used;
++		RbPbUsed(used);
++		for (auto& r : m)
++		{
++			s_rbPbRanges++;
++			if (RbPbInEx(r.a))
++			{
++				s_rbPbInEx++;                             // 0051 / 0052's rings: the restore leaves them alone
++				continue;
++			}
++			if (RbSoContains(r.a))
++			{
++				s_rbPbSo++;                               // 0041's stream-out data
++				continue;
++			}
++			auto it = std::upper_bound(used.begin(), used.end(), std::make_pair(r.a, 0xFFFFFFFFu));
++			if (it == used.begin() || r.a + (uint64)r.n > (uint64)std::prev(it)->first + std::prev(it)->second ||
++				!memory_isAddressRangeAccessible(r.a, r.n))
++			{
++				s_rbPbNotUsed++;
++				continue;
++			}
++			const uint32 hdr = std::prev(it)->first - 0x14;
++			s_rbPbKeep.push_back({ r.a, r.n, hdr, memory_readU32(hdr), memory_readU32(hdr + 4), memory_readU16(hdr + 0x10), (uint32)s_rbPbBytes.size() });
++			s_rbPbBytes.insert(s_rbPbBytes.end(), memory_base + r.a, memory_base + r.a + r.n);
++		}
++	}
++	// after RbRestore, before the restored pages go to the buffer cache (RbGpuFlushRestored)
++	static void RbPbAfterRestore()
++	{
++		s_rbPbBack.clear();
++		s_rbPbBackBytes.clear();
++		bool freeRead = false;
++		std::vector<std::pair<uint32, uint32>> free;      // the restored point's free blocks: header, end
++		for (auto& k : s_rbPbKeep)
++		{
++			const uint8* was = s_rbPbBytes.data() + k.off;
++			if (memcmp(memory_base + k.a, was, k.n) == 0)
++				continue;
++			s_rbPbChanged++;
++			s_rbPbChangedBytes += k.n;
++			if (s_rbPbChangedAt.size() < 64 || s_rbPbChangedAt.count(k.a & ~0xFFFFu))
++				s_rbPbChangedAt[k.a & ~0xFFFFu]++;
++			if (s_rbPbMode != RB_PB_ON)
++				continue;
++			bool ok = memory_readU32(k.hdr) == k.h0 && memory_readU32(k.hdr + 4) == k.h4 && memory_readU16(k.hdr + 0x10) == k.type;
++			if (ok)
++				s_rbPbSame++;
++			else
++			{
++				if (!freeRead)
++				{
++					freeRead = true;
++					if (RbExpHeapFree(s_rbEftLo.load(), free))
++						std::sort(free.begin(), free.end());
++					else
++						free.clear();
++				}
++				auto it = std::upper_bound(free.begin(), free.end(), std::make_pair(k.a, 0xFFFFFFFFu));
++				ok = it != free.begin() && k.a >= std::prev(it)->first + 0x14 && k.a + (uint64)k.n <= std::prev(it)->second;
++				if (ok)
++					s_rbPbFree++;                         // allocated after the restored point: its data is free there
++			}
++			if (!ok)
++			{
++				s_rbPbSkipped++;                          // another block there at the restored point: left as restored
++				continue;
++			}
++			memcpy(memory_base + k.a, was, k.n);
++			s_rbPbBack.push_back(k);
++			s_rbPbBack.back().off = (uint32)s_rbPbBackBytes.size();
++			s_rbPbBackBytes.insert(s_rbPbBackBytes.end(), was, was + k.n);
++		}
++		s_rbPbKeep.clear();
++		s_rbPbBytes.clear();
++	}
++	// at the batch's end: the ranges written back, rewritten by the re-run passes since?
++	static void RbPbAtBatchEnd()
++	{
++		s_rbPbBatches++;
++		for (auto& k : s_rbPbBack)
++		{
++			s_rbPbChecked++;
++			if (memcmp(memory_base + k.a, s_rbPbBackBytes.data() + k.off, k.n) != 0)
++				s_rbPbRewritten++;
++		}
++		s_rbPbBack.clear();
++		s_rbPbBackBytes.clear();
++	}
++	static void RbPbLog(const char* when)
++	{
++		std::string at;
++		for (auto& [a, c] : s_rbPbChangedAt)
++			if (at.size() < 400)
++				at += fmt::format("{}0x{:08x} x{}", at.empty() ? " (in the 64 KiB at " : ", ", a, c);
++		if (!at.empty())
++			at += ")";
++		Log("[rb] {} session {} frame {}: 0053: the pending frame's effect-heap buffers {}: binds recorded {} (dropped {}); at the restores ({}): "
++			"ranges {} (left out already {}, stream-out {}, not in a used block {}), changed by the restore {} ({} bytes){}, written back {} "
++			"(the same block {}, free at the restored point {}), left as restored {}; at the batches' ends ({}): written back ones checked {}, "
++			"rewritten by the re-run passes {}", when, s_sessionIndex, s_frame, s_rbPbMode == RB_PB_ON ? "kept across a restore (on)" :
++			s_rbPbMode == RB_PB_COUNT ? "counted (CEMU_SMASH4_RB_EFT_KEEP=count)" : "not looked at (CEMU_SMASH4_RB_EFT_KEEP=0)",
++			s_rbPbBinds.exchange(0), s_rbPbDropped.exchange(0), s_rbPbRestores, s_rbPbRanges, s_rbPbInEx, s_rbPbSo, s_rbPbNotUsed, s_rbPbChanged,
++			s_rbPbChangedBytes, at, s_rbPbSame + s_rbPbFree, s_rbPbSame, s_rbPbFree, s_rbPbSkipped, s_rbPbBatches, s_rbPbChecked, s_rbPbRewritten);
++		s_rbPbRestores = s_rbPbRanges = s_rbPbInEx = s_rbPbSo = s_rbPbNotUsed = s_rbPbChanged = s_rbPbChangedBytes = 0;
++		s_rbPbSame = s_rbPbFree = s_rbPbSkipped = s_rbPbBatches = s_rbPbChecked = s_rbPbRewritten = 0;
++		s_rbPbChangedAt.clear();
++	}
++	static void RbPbReset()
++	{
++		std::unique_lock _l(s_rbPbMutex);
++		s_rbPbCur.clear();
++		s_rbPbPrev.clear();
++		s_rbPbKeep.clear();
++		s_rbPbBytes.clear();
++		s_rbPbBack.clear();
++		s_rbPbBackBytes.clear();
++	}
++
+ 	static bool RbBegin(uint64 p0, uint64 K, bool corrected)
+ 	{
+ 		RbStageSet(RBS_BEGIN);                        // 0037
+@@ -10810,12 +11030,14 @@ namespace Smash4Probe
+ 		RbCmAtRestore();                              // 0051: the command manager and GX2's command buffers, counted
+ 		RbGpuDrain();                                 // 0018
+ 		RbSoBeforeRestore();                          // 0041
++		RbPbBeforeRestore();                          // 0053
+ 		RbRestore(p0, P, pages);
+ 		if (!s_rbEfBlocks.empty())
+ 			s_rbEfRestores++;                         // 0051
+ 		s_gcRestores.fetch_add(1, std::memory_order_relaxed); // 0049
+ 		RbScAfterRestore();                           // 0048
+ 		RbSoAfterRestore();                           // 0041 (its pieces are on restored pages: the flush covers them)
++		RbPbAfterRestore();                           // 0053 (the same: a range the restore changed is on a restored page)
+ 		RbGpuFlushRestored();                         // 0018
+ 		RbWakeParkedConds();                          // 0019
+ 		if (s_rbSkipPresentOn)
+@@ -10910,6 +11132,7 @@ namespace Smash4Probe
+ 		s_rbRerun = false;
+ 		RbSndEndBatch(K);                             // 0018
+ 		RbPaceAtBatchEnd();                           // 0028
++		RbPbAtBatchEnd();                             // 0053
+ 		// effects the previous run made that no re-run request matched (a misprediction's): killed
+ 		uint64 killed = 0;
+ 		if (s_rbKill && s_rbKillOk && !s_rbFxKillList.empty())
+@@ -11701,6 +11924,7 @@ namespace Smash4Probe
+ 		RbRenderWaitLog("end of");                    // 0035
+ 		RbPresentWaitLog("end of");                   // 0050
+ 		RbEfLog("end of");                            // 0051
++		RbPbLog("end of");                            // 0053
+ 		RbAxLog("end of");
+ 		RbDlLog("end of");
+ 		RbCensusLog("end of");                        // 0036
+@@ -11801,6 +12025,7 @@ namespace Smash4Probe
+ 		s_rbEfLookIn = 0;
+ 		s_rbEfWhy.clear();
+ 		RbEfUnpublish();                              // 0052
++		RbPbReset();                                  // 0053
+ 		s_rbCmThread = 0;
+ 		s_rbPaceOwed = false;                         // 0028
+ 		s_rbKickRerun = false;                        // 0030
+@@ -11964,6 +12189,7 @@ namespace Smash4Probe
+ 			RbRenderWaitLog("every 600 frames:");    // 0035
+ 			RbPresentWaitLog("every 600 frames:");   // 0050
+ 			RbEfLog("every 600 frames:");            // 0051
++			RbPbLog("every 600 frames:");            // 0053
+ 			RbAxLog("every 600 frames:");
+ 			RbDlLog("every 600 frames:");
+ 			RbCensusLog("every 600 frames:");        // 0036
+@@ -12143,6 +12369,9 @@ namespace Smash4Probe
+ 		s_rbEfOn = true;                              // 0051
+ 		s_rbEfSizes = { 0xE3800, 0x63C00 };
+ 		s_rbEfForce.clear();                          // 0052: a value from 0x10000000 up is a block's data start, not a size
++		s_rbPbMode = RB_PB_ON;                        // 0053
++		if (const char* pb = Setting("CEMU_SMASH4_RB_EFT_KEEP"))
++			s_rbPbMode = IEq(pb, "count") ? RB_PB_COUNT : (!strcmp(pb, "0") || IEq(pb, "off")) ? RB_PB_OFF : RB_PB_ON;
+ 		if (const char* ef = Setting("CEMU_SMASH4_RB_EFT_FRAMEBUF"))
+ 		{
+ 			if (!strcmp(ef, "0") || IEq(ef, "off"))
+@@ -12365,6 +12594,9 @@ namespace Smash4Probe
+ 				"in the effect heap: the ones the draws bind, else three of a size) {}", s_rbPwMs ? fmt::format("(up to {} ms)", s_rbPwMs) :
+ 				std::string("(off: CEMU_SMASH4_RB_PRESENT_WAIT=ms)"), efs, s_rbEfOn ? "left out of the snapshot (on)" :
+ 				"kept in it (off: CEMU_SMASH4_RB_EFT_FRAMEBUF=0)");
++			Log("[rb] 0053: the effect-heap buffers the frame recorded before a restore reads {}", s_rbPbMode == RB_PB_ON ?
++				"kept across the restore (on)" : s_rbPbMode == RB_PB_COUNT ? "counted, not kept (CEMU_SMASH4_RB_EFT_KEEP=count)" :
++				"not looked at (CEMU_SMASH4_RB_EFT_KEEP=0)");
+ 		}
+ 		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}; traced re-run passes {}",
+ 			RB_RENDER_START, RB_RENDER_END, s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out",

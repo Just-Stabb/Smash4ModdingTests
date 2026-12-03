@@ -1625,3 +1625,43 @@ whether effects still flicker, flash colours or end early, and whether P100 / P1
   `0x47F71A00` / `0x48055300` / `0x48138C00` left out with binds, and P100's and P102's frame lists should match P90's in the
   rollback frames too, with the effects looking normal. P101 shows the same if the binds pick the right blocks.
 - What the other three blocks of that size are: the `0052:` candidates line names what points at each and whether any draw uses it.
+
+## Results: run 46 (P100, P101, P102, P103), 2026-12-03
+
+0052 worked: the effects look right in all four sessions. The logs show it found the particle buffers by watching which ones the
+effect draws use, and left them out of the rollback from the first effects on; the frame lists confirm that the frames right after
+a rollback now draw the right particles. What's left: thin streaks now and then after rolls, DK's charge, throws and dashes, and one
+large white flash at about 36 seconds in P100. In the frame lists, one or two small buffers still come out wrong right after each
+rollback: the trails behind moves and dust, each kept in its own small buffer whose length grows as the trail does. They go wrong
+the same way the particle buffers did. 0053 keeps every effect buffer the next frame is about to draw exactly as it was before the
+rollback, whatever buffer it is. The white flash was later than the part of the match the frame lists covered; this run covers 4 to
+44 seconds.
+
+## Run 47: P104, P105, P106 and P107 (the effect buffers of the next frame kept)
+
+Four sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0053-smash4-rollback-eft-pending-buffers-kept.patch` too.
+The files `P104_sync_every4_eft_keep.bat`, `P105_sync_every4_eft_count.bat`, `P106_sync_every1_eft_keep.bat` and
+`P107_baseline_gpuseq.bat` come with it (or unzip `Phase2_run47_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log` and **all the `P69_` and `P72_` files** in Cemu's log folder. The `P100_` to `P103_` files can go.
+
+1. Double-click `P104_sync_every4_eft_keep.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle
+   64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch the effects**, the trails and dust
+   after rolls, dashes, throws and DK's charge: thin streaks, flashes. If you see a streak or the white flash, **note the match
+   timer** at that moment. Let it play through the results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P105_sync_every4_eft_count.bat` (the same with the new change only counting, to compare: it should look like
+   P100) and do the same match.
+3. Double-click `P106_sync_every1_eft_keep.bat` (a rollback every frame) and do the same match.
+4. Double-click `P107_baseline_gpuseq.bat` (no rollbacks: the picture to compare the others with) and do the same match.
+5. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P104_`, `P105_`, `P106_` and `P107_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, the
+`smash4_gpuseq_` files (about 20 MB each this time), and any `smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped,
+and what you saw in each: streaks and flashes, with the match timer where you noted it, and whether P104 / P106 looked different
+from P105.
+
+**What it decides:**
+- Whether the trail buffers are the streaks: the `0053:` lines should show the ranges each rollback changed written back (P104,
+  P106) or only counted (P105), and P104 / P106 should have no streaks while P105 does.
+- The white flash: with the match timer and frame lists to 44 seconds, the frame it's in can be found and compared with P107.

@@ -2755,6 +2755,32 @@ Details: `cemu/README.md`, "The effect library's per-frame buffers by the draws'
 - **Run 46** (`docs/rollback-phase2.md`): P100 (every 4th frame, 0049's GPU frames), P101 (the same with the emitter ring named by
   address), P102 (every frame, GPU frames), P103 (every 4th frame without the check).
 
+### Phase 2 results: run 46, P100 - P103 (2026-12-03)
+
+The 0052 build (Actions run 47077685965). The user: P100 "fixes the effect issues and they look correct except there's a thin
+streak" now and then after rolls, DK's neutral special charge, throws and dashes (about 14 s, 16 s, 25 s and more), and "a large
+white flash after about 36s"; P101, P102 and P103 like P100 (the flash maybe missed). 0052's candidates name three objects of one
+0x280-byte class, each holding a ring of three blocks at +0x250 / +0x254 / +0x258: the emitter ring (`0x47F71A00` / `0x48055300` /
+`0x48138C00`, owner `0x47F71580`), a second 0xE3800 ring (`0x4821C900` / `0x48300200` / `0x483E3B00`, owner `0x4821C480`) and the
+view ring (owner `0x47E45A80`). The emitter and view rings went out by their binds at frames 25 - 29 and stayed out (lost 0); the
+second ring was never bound in any session. Against P90, P100's restore frames now have 43 emitter buffers with no P90 frame's bytes
+(P96: 2920). P101 / P102 differ from P90 in every frame alike (their particles took another random course from the start), and
+P102 (a rollback every frame) matches P101 but for one or two attribute buffers per restore: 0x80 - 0x780 bytes in small used
+blocks at `0x49468780` - `0x4946CB00` (trails: one address, the size growing), at P90's address with the save point's bytes. The
+flash is past the GPU-frame window (240 - 840).
+
+### Phase 2, after run 46: the effect buffers of the frame drawn after a rollback kept (patch 0053, 2026-12-03)
+
+Details: `cemu/README.md`, "The effect buffers of the frame drawn after a rollback (0053)".
+- **Fix:** every GX2 attribute / uniform-block bind into the effect heap is recorded (the last two live frames'); before a restore
+  those ranges' bytes are copied (not the rings already out, not stream-out data, only inside used blocks), and after it each range
+  the restore changed is written back if its block is the same one at the restored point or the range lies in a free block there.
+  `CEMU_SMASH4_RB_EFT_KEEP=count`: counted only, `=0`: off.
+- **Diagnostic:** per 600 frames the ranges, how many the restore changed (and where), written back (same block / free block), left
+  as restored, and how many the batch's re-run passes rewrote.
+- **Run 47** (`docs/rollback-phase2.md`): P104 (every 4th frame), P105 (the same with `=count`), P106 (every frame), P107 (no
+  rollback, the baseline), all with 0049's GPU frames of live frames 240 - 2640.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
