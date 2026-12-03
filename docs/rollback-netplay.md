@@ -153,7 +153,8 @@ Four entries: our current plan (A); a static recompilation (B, the ssbu-recomp /
 ### (D) Brawl Online's design ([sarahkittyy/brawlonline.net](https://github.com/sarahkittyy/brawlonline.net)), the template for (A)
 
 - **What it is.** Rollback for Brawl / Project+ in a Dolphin fork, live with players. It forked from Brawlback and uses
-  GekkoNet.
+  GekkoNet. The region-set design below is Brawl Online's P+ path; Brawlback itself now rewinds the whole machine (see
+  "Brawlback today" at the end of this section).
 - **Licences:** Dolphin part GPL-2.0+, game code MIT, launcher GPL-3.0, Rust server GPL-2.0+.
 - **How a P+ match works:**
   - Each player uses the menus alone. The match is synced from the **first simulation frame**, not the first scene
@@ -193,6 +194,28 @@ Four entries: our current plan (A); a static recompilation (B, the ssbu-recomp /
   - a deterministic timebase, where Cemu reads time from the host's `rdtsc`.
   Whole-machine rollback, Brawl Online's answer for unknown mods, would need Cemu savestates, which don't exist. We
   don't need it: the modpack is one known build.
+- **Brawlback today (correction, 2026-12-03).** The paragraphs above describe Brawl Online's region set; the current
+  Brawlback-Dolphin ([brawlback-team/brawlback-dolphin](https://github.com/brawlback-team/brawlback-dolphin), HEAD `abbe8f0`,
+  GPL-2.0-or-later) is not a region-set design. It rewinds the **whole emulated machine** at the frame boundary:
+  all of MEM1 / MEM2 (and ARAM and the locked L1 cache) as undo logs over a dirty-page bitmap, plus everything else through
+  Dolphin's `DoState` with RAM excluded, so CPU, DSP, timing and devices come back exactly (`Source/Core/Core/Rollback/Rollback.h`
+  lines 1-12). The GPU's registers and TMEM are kept per snapshot slot; re-run frames still parse the whole GX command stream
+  and skip only host draws, copies, clears and presents (`Source/Core/VideoCommon/VideoState.h` lines 24-49). The mixer drops
+  the samples re-run frames push, since they played the first time (`Source/Core/AudioCommon/Mixer.cpp` lines 261-268).
+- **Brawlback lessons** for this port. Its code may be ported (Cemu is MPL-2.0 with no "Incompatible With Secondary Licenses"
+  notice, so MPL 2.0 section 3.3 allows the combination; a build with ported code is then distributed under GPL-2.0-or-later
+  as a whole, with its source, and the ported code keeps its copyright / SPDX lines and names its origin). Nothing is ported
+  yet: 0050 is our own code.
+  - **Drain before restore.** The GPU is synced and its command FIFO drained to the frame boundary, with buffered vertices
+    flushed, before guest RAM is touched; a restored frame is never shown again ("showing the stale one first would flicker
+    backward for a frame"). Our 0018 drain covered only what was submitted; 0050 now also waits for the command manager's
+    present of the last render (run 43's one-frame flicker per rollback).
+  - **Fast-drain fallback.** If waiting costs too much, the replaced frame's draws and present are dropped and the old picture
+    stays on screen: a frame repeated instead of drawn wrong. It needs the frame's command buffers tagged when submitted.
+  - **Skip flags positioned in the command stream**, not a global flag the GPU thread reads later (the lesson of our 0030 /
+    0031 present rule).
+  - **Rumble off** in sessions, since a re-run would repeat it. Smash 4 imports `VPADControlMotor`, `VPADStopMotor` and
+    `WPADControlMotor`; whether it calls them in battle isn't known yet (a re-run pass's call would be dropped).
 
 ### Summary
 
@@ -2676,7 +2699,7 @@ pass K, often after the restore: the GPU then draws it from restored memory. One
 Details: `cemu/README.md`, "The last render presented before a rollback (0050)".
 - **Fix:** before a rollback changes memory, while a scene render made hasn't been presented, the logic thread waits (up to 50 ms)
   for the command manager's present of it; 0018's drain then lets the GPU finish drawing that frame before the restore.
-- **Not built yet.**
+- **Built** with MSVC on Actions: run 47061377705 (commit 3870f9f; every step passed; no warning in the changed files).
 - **Run 44** (`docs/rollback-phase2.md`): P93 (every 4th frame, 0049's GPU frames), P94 (every frame, the same), P95 (every 4th
   frame without the check).
 

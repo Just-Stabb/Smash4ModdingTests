@@ -2359,7 +2359,8 @@ syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_ga
 executable and `exe_v46z_gkb21_cem16` (0050 adds none); `cemu/tests/rollback_store_test.cpp` (0050: nothing unpresented, no wait;
 one unpresented and never presented here, a 1 ms wait timed out; `CEMU_SMASH4_RB_PRESENT_WAIT=0` and `CEMU_SMASH4_RB_PRESENTS=kick`
 not waited; the counts reset by the log) passes, also with AddressSanitizer and UBSan. The command manager itself can't run in the
-test (no guest thread). Not built yet.
+test (no guest thread). **Built** with MSVC on Actions: run 47061377705 (commit 3870f9f; every step passed; no warning in
+`Smash4Probe.cpp`). Not run yet: run 44 (`docs/rollback-phase2.md`, P93 / P94 / P95).
 
 ## Updating the base
 
