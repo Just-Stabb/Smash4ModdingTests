@@ -2659,6 +2659,27 @@ Details: `cemu/README.md`, "The buffer cache against memory (0049)".
 - **Run 43** (`docs/rollback-phase2.md`): P89 (every 4th frame), P90 (no rollback), P91 (every frame), P92 (every 4th frame, stale
   pages uploaded again).
 
+### Phase 2 results: run 43, P89 - P92 (2026-12-03)
+
+The 0049 build (Actions run 47054626505). The user: in P89 effects still flicker and flash red / green / blue (the shield's start
+often), look choppy and seem to replay their path on a delay (Mario's fireball); in P91 (every frame) effects look thinner and end
+early (DK's forward air trail); P92 (stale pages uploaded again) looked like P89. The buffer cache isn't it: P90 without rollbacks
+has as many stale pages as P89. 0049's GPU frames show what is: every GPU frame's effect bytes match the run without rollbacks
+except the frame each restore falls in (P89: 121 of 145 differ there, the next three frames match in 144 / 144 / 143; P91: 492 of
+585). In that frame the draws and buffer addresses are right but the bytes are the restore point's: frame 252's particle blocks at
+`0x47F720C0` etc. hold what frame 249 wrote there (the effect library's per-frame buffers are used every third frame). The rollback
+runs at the step return of frame K; frame K - 1, built into display lists in its pass, is presented by NU's command manager during
+pass K, often after the restore: the GPU then draws it from restored memory. One frame drawn from three frames back per rollback.
+
+### Phase 2, after run 43: the last render presented before a rollback (patch 0050, 2026-12-03)
+
+Details: `cemu/README.md`, "The last render presented before a rollback (0050)".
+- **Fix:** before a rollback changes memory, while a scene render made hasn't been presented, the logic thread waits (up to 50 ms)
+  for the command manager's present of it; 0018's drain then lets the GPU finish drawing that frame before the restore.
+- **Not built yet.**
+- **Run 44** (`docs/rollback-phase2.md`): P93 (every 4th frame, 0049's GPU frames), P94 (every frame, the same), P95 (every 4th
+  frame without the check).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
