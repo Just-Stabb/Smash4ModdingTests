@@ -2550,7 +2550,7 @@ Details: `cemu/README.md`, "Held frees a restore undid, made again (0044)".
 - **Fix:** a restore holds again the effect-library deferred frees that saves after its point made, and the re-run's saves make them
   again at the same save as the first time (`CEMU_SMASH4_RB_TD_REMAKE`, on); the model teardowns undone that way are counted.
 - **Option:** `CEMU_SMASH4_RB_TD_SAFE=1` makes nothing at a save a coming rollback goes back past (the model teardowns included).
-- **Not built yet.**
+- **Built** with MSVC on Actions: run 47007280545 (commit 6028650; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 38** (`docs/rollback-phase2.md`): P76 (every 4th frame), P77 (every frame), P78 (every 4th frame, `CEMU_SMASH4_RB_TD_SAFE=1`).
 
 ## Risks (known now)

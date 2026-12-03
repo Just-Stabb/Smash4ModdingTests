@@ -2003,7 +2003,8 @@ the first rollback frame, mispredict windows, no rollbacks, off; a due entry wai
 anyway after 64 frames; a restore past the save that made a deferred free and a release: the free held again with its tag, the
 release counted, the one made at the restored point kept; made again unless its pointer is in a free block of a test heap; `0` for
 the remake: counted only; the made list pruned once out of reach; the counters reset by the log) passes, also with AddressSanitizer
-and UBSan. Not built yet. Not run yet: run 38 (`docs/rollback-phase2.md`, P76 / P77 / P78).
+and UBSan. **Built** with MSVC on Actions: run 47007280545 (commit 6028650; every step passed; no warning in
+`Smash4Probe.cpp`). Not run yet: run 38 (`docs/rollback-phase2.md`, P76 / P77 / P78).
 
 ## Updating the base
 
