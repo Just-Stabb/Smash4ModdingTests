@@ -53,6 +53,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0043-smash4-rollback-teardown-tag-dump-mask-word-trace.patch` | The held teardowns' tag after a restore, the dumps' noise mask, a word trace (phase 2, on top of 0001 - 0042): a restore sets the held teardowns' tag to its point (with a rollback every frame the model teardowns and the effect library's deferred frees held in a re-run's first step were lost); pages that differ between two runs without rollbacks left out of a dump's differences (`CEMU_SMASH4_FXDUMP_MASK`), the written pages named; words traced at every live save (`CEMU_SMASH4_FXWORDS`) |
 | `patches/0044-smash4-rollback-held-frees-made-again.patch` | Held frees a restore undid, made again (phase 2, on top of 0001 - 0043): a held effect-library deferred free made at a save that the next rollback went back past was undone with the save while its held entry was gone, so its block leaked (run 37: the effect heap's top grew by 0x44000+ bytes of frozen particle arrays); now a restore holds it again and the re-run's saves make it at the same save (`CEMU_SMASH4_RB_TD_REMAKE`); `CEMU_SMASH4_RB_TD_SAFE=1` makes nothing at a save a coming rollback undoes |
 | `patches/0045-smash4-rollback-draw-buffers-followed.patch` | The draws' buffers followed and recorded (phase 2, on top of 0001 - 0044): every draw's attribute buffers in the effect heap (and with `CEMU_SMASH4_DRAWTRACK=all` the rendering area) hashed and followed across frames (bytes unchanged for 60+ frames counted, the longest named every 600 frames); `CEMU_SMASH4_DRAWREC=frames`: one frame's draws written to `smash4_draws_s<session>_f<frame>.txt`; `CEMU_SMASH4_RB_GPU_FLUSH=all`: the whole memory reported to Latte's buffer cache after each restore |
+| `patches/0046-smash4-rollback-forgotten-render-data.patch` | Forgotten model render data torn down (phase 2, on top of 0001 - 0045): a model's render data (`[model + 0x6E4]`, the NU model instances the draw side draws, registered in the rendering area) made in frames a restore takes back is torn down right before the restore (`0x034786D4(object, 3)`), and a held teardown of render data the restored model won't hold is made instead of dropped (with a model made after the restored point, its other held releases too); the snapshot pages these write put back to the save's state; `CEMU_SMASH4_RB_ORPHANS=0`: off |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -121,6 +122,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0042-smash4-rollback-memory-du
 git apply path\to\Smash4ModdingTests\cemu\patches\0043-smash4-rollback-teardown-tag-dump-mask-word-trace.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0044-smash4-rollback-held-frees-made-again.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0045-smash4-rollback-draw-buffers-followed.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0046-smash4-rollback-forgotten-render-data.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -601,6 +603,7 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_DRAWTRACK` | 0045: (default) every draw's attribute buffers bound since the thread's last draw, in the effect heap, hashed and followed across live frames (unchanged for 60+ frames counted; the 8 longest named every 600 frames); `all`: the rendering area's too (up to 64 KiB each); `0`: off |
 | `CEMU_SMASH4_DRAWREC` | 0045: live frames (e.g. `1202,2402,3602`): the draws from the first present shown after each to the next written to `smash4_draws_s<session>_f<frame>.txt` (thread, `list` / `now`, every bound attribute buffer `a<slot>` (`~`: bound before this draw) and uniform block `v` / `p` / `g<slot>` as address+size#hash, attribute buffers with /frames unchanged) |
 | `CEMU_SMASH4_RB_GPU_FLUSH` | 0018: (default) the restored pages are reported to Latte's buffer cache after a restore; `0`: not; 0045: `all`: the whole snapshot and the rendering area instead |
+| `CEMU_SMASH4_RB_ORPHANS` | 0046: (default) before a restore, a model's render data made in the frames it takes back that the restored model won't hold is torn down (live, or held by 0020: made instead of dropped, with a model made after the point its other held releases too); every 600 frames a `0046:` line; `0` (or `off`): not (as 0045) |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
@@ -2056,7 +2059,77 @@ its header and `D` line (the new binding, an older one marked `~`, the uniform b
 buffer not drawn for 600 frames dropped; `CEMU_SMASH4_RB_GPU_FLUSH=all` reporting the region and the rendering area, and without it
 the restored page only) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 47014893893 (commit 688de6a; every step passed; no warning
 in the changed files). Not run yet: run 39 (`docs/rollback-phase2.md`,
-P79 / P80 / P81).
+P79 / P80 / P81). Run 39: see the next section.
+
+## Forgotten model render data torn down (0046)
+
+Phase 2, run 39 (`docs/rollback-netplay.md`, "Phase 2 results: run 39"): P79 (every 4th frame, draws recorded), P80 (no rollback,
+draws recorded), P81 (every 4th frame, `CEMU_SMASH4_RB_GPU_FLUSH=all`). The user: "About 4 seconds in, after DK lands from being hit
+by Mario's down throw the first effect gets stuck." "P81 has stuck effects, and the same amount as in P78." "P81 has a consistently
+lower framerate and runs slower."
+
+- **Not the GPU's caches.** P81 reported the whole snapshot and the rendering area to Latte's buffer cache after every restore (88 -
+  147 times a window) and the stuck effects stayed. `CEMU_SMASH4_RB_GPU_FLUSH=all` stays off.
+- **Extra draws.** "0045: draws" per 600 frames, P79: 132897 / 151491 / 165862 / 182675 / 220900 / 236971; P80: 131499 / 136994 /
+  137917 / 138998 / 149050 / 149542 (P81 as P79). Rendering-area buffers bound: P79 62776 -> 146358, P80 61 - 63k throughout.
+  The recorded frames: 1202: 289 draws against 250, 2402: 328 / 225, 3602: 403 / 252. Aligned draw by draw (rendering-area
+  addresses ignored), P79's list is P80's plus 39 / 103 / 151 draws and nothing missing; every extra one is drawn at once (not into
+  a display list) by NU's command manager (`0x115C6E20`), with a model's mesh as attribute buffer 0 (static vertex buffers in the
+  rendering area: one buffer drawn from several offsets, e.g. `0x3FFA4E00` - `0x3FFA79E0`, `0x3FFFBF00` - `0x3FFFF4F0`; up to
+  `0x403B9380` by 3602) and its own 0x2A0-byte uniform block `v7` (`0x41748300` - `0x4183D700`), 1 - 7 draws per instance: 9 model
+  instances (4 meshes) at 1202, 22 (8) at 2402, 37 (9) at 3602. The meshes were first drawn at frames about 74 (the match's own), 242, 408, 633, 860,
+  934, 1366, 1814, 2082: the first just after the first rollback (240), which is when the user saw the first stuck effect.
+  So the stuck effects are model instances the run without rollbacks doesn't draw, piling up; their own uniform block is frozen and
+  the shared ones (light, camera) are current, which is why they light up with DK's charge.
+- **0038's "the picture draws the same as without rollbacks"** compared the census's first 600 frames, where the gap is about 1 %
+  (P79 132897 against P80 131499); run 31's NU command manager counts (126,692 - 229,821 a window) were already growing, with no
+  per-window baseline to compare them with.
+- **Whose instances.** A model's render data (`[model + 0x6E4]`, 0x68 bytes from the heap, constructor `0x034785F4`) holds per LOD
+  the NU model instances (`+0x0` / `+0xC` / `+0x10`, made by `0x033344F0` and set by `0x03478A18`) the draw side draws; run 11's
+  crash entry `0x417DD040` was one, in the same range as the extra draws' uniform blocks. It's made in four places, each storing it
+  right after: `0x0341DF9C` (`stw r3, 0x6E4(r29)`), `0x03421AB8` (`stw r12, 0x6E4(r28)`), `0x034222DC` (`stw r29, 0x6E4(r30)`,
+  after the copy `0x03478C68`, whose `bnel` at `0x03478C98` calls the constructor) and `0x0342E424` (`stw r3, 0x6E4(r29)`); it's
+  torn down only by `0x034786D4(object, 3)` from the model teardown `0x0341EE14` at `0x0341F154` (0020 holds that call). The
+  instances are registered in the rendering area, outside the snapshot. Render data made in a frame a restore takes back:
+  - live at the restore: the restored model doesn't point at it, nothing ever tears it down, its instances are drawn for good;
+  - torn down after the restored point too: 0020 held the teardown, and the restore drops it (that rule is for a model the restore
+    brings back still holding its render data, which the re-run tears down again), so it's never made.
+- **0046.** The four stores are hooked: render data made on the logic thread while rollbacks run is recorded with 0020's tag (the
+  save point of the step that made it) and its model. Right before a restore to p0 (after 0028's effect kills):
+  - the word the restored model will have at `+0x6E4` is read from the state at p0: the oldest pre-image of its page among the
+    frames taken back (the full copy with the full store; the word as it is when no frame wrote the page or it isn't in the
+    snapshot);
+  - each held render data teardown tagged p0 or later whose object isn't that word is made (`0x034786D4(object, 3)`) instead of
+    dropped; when the word isn't 0 either (the model's memory held something else at p0: the model itself was made after it), that
+    model's other held releases from `0x0341EE14` (its arrays at `+0x750` / `+0x760` / `+0x774`, `+0x7A8`, `+0x790`, `+0x2A0`, ...;
+    the model is `r31` there, now kept with each held entry) tagged p0 or later are made too, in the order they were held;
+  - each recorded render data tagged p0 or later that its model still holds and that isn't that word is torn down; the models made
+    after p0 among them are counted, and those with another render object (`+0x790`, `+0x7A8`, `+0x2A0` or `+0x748` set: left as
+    they are) too;
+  - then every snapshot page written since the live save is put back to the save's state (0029's undo, as after 0028's kills), so
+    the restore stays exact and only what lies outside the snapshot (the instances' release in the rendering area) keeps the
+    teardowns. The heaps are checked after.
+  The ones still held at p0's state are dropped as before (counted "kept"). A teardown made now, held or not, forgets its record;
+  the session's start clears them. The first 8 teardowns are logged ("0046: before the restore to p0 (frame F): render data /
+  release 0x... of model 0x... (tag, its word +0x6E4 then 0x..., now 0x...)"), and every 600 frames: "0046: render data recorded N
+  (live now L); before a restore torn down T at R restores (live, made after the restored point: X, of them with a model made after
+  it too Y (Z with other render objects left); held teardowns made instead of dropped H, their models' other releases O; kept: live
+  KL, held KH); pages put back U; no guest thread 0". `CEMU_SMASH4_RB_ORPHANS=0`: off (as 0045).
+- **Expected in the first window** (P82): render data recorded and torn down from the first rollback (240) on, as the user's first
+  stuck effect came then; the draws per window close to P80's (131 - 150k) and the recorded frames' draw lists equal to P80's. If
+  the counts fire and the extra draws stay, the instances come from another owner (the other render objects, counted).
+
+Checked here: 0001 - 0046 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in it); `check_gameplay_sites.py`: 270 of 270 sites in the vanilla
+executable and `exe_v46z_gkb21_cem16` (0046's 12: the constructor, its four callers and stores, the copy's `bnel`, the teardown's
+`r31` and its render data load); `cemu/tests/rollback_store_test.cpp` (0046: the four stores recorded with their tag and model
+(not outside rollbacks); a held teardown kept by a model holding its object at p0 and one made with its model's other release
+(not the effect library's deferred free); render data live at the restore torn down (a model made after the point, counted with
+its other render object, and an older model's lazily made render data); kept when its model held the same object at p0, not
+looked at before p0, left when its model no longer holds it; the word at p0 from the frames' pre-images, an unwritten word and one
+outside the snapshot as they are now, and from the full store's copy; no guest thread: nothing taken; a teardown made now forgets
+its record; the log's reset) passes, also with AddressSanitizer and UBSan. Not built yet. Not run yet: run 40
+(`docs/rollback-phase2.md`, P82 / P83).
 
 ## Updating the base
 

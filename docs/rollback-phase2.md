@@ -1361,3 +1361,37 @@ and `smash4_draws_` files, and any `smash4_dump_`, `smash4_rbdiff_` or `smash4_c
 - Whether the stuck effects are drawn from the game's memory (draws whose data stays the same frame after frame in P79 and not in
   P80, with their addresses) or come from the graphics side.
 - Whether reading the whole GPU cache again after each rollback (P81) changes them.
+
+## Results: run 39 (P79, P80, P81), 2026-12-03
+
+All three ran. You saw the first stuck effect about 4 seconds in (after DK lands from Mario's down throw), P81 no better than P78,
+and P81 slower. The files answer the question: the run with rollbacks draws dozens of extra things every frame that the run
+without rollbacks doesn't (39 more at 20 seconds, 103 at 40, 151 at 60), more and more over the match, starting right at the
+first rollback (4 seconds in). They are leftover copies of models the effects use: made in a frame that a rollback then replayed,
+forgotten by the game's restored memory, but still registered with the part of the game that draws. P81's change to the graphics
+side did nothing because the problem isn't there. The new build (patch 0046) gets rid of those copies right before each rollback,
+the same way the game itself does when a model goes away.
+
+## Run 40: P82 and P83 (every 4th frame and every frame, with the leftover models removed)
+
+Two sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0046-smash4-rollback-forgotten-render-data.patch` too. The
+files `P82_sync_every4_orphans.bat` and `P83_sync_every1_orphans.bat` come with it (or unzip `Phase2_run40_bat_files.zip` into the
+folder with the new `Cemu.exe`). Keep `P1_smash4_checksums.log` and **all the `P69_` and `P72_` files** in Cemu's log folder (each
+session stops with a message if they're missing). The `P76_` - `P81_` files can go (P79 / P80 are already here).
+
+1. Double-click `P82_sync_every4_orphans.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**,
+   you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch the effects:** do any still get stuck
+   (about 4 seconds in, after Mario's down throw, was the first one last time)? If some do, note roughly when and what they look
+   like. Let it play through the results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P83_sync_every1_orphans.bat` (a rollback every frame: slower) and do the same match. Same
+   question: stuck effects or not, and when.
+3. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P82_` and `P83_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, the `smash4_fxpages_` and
+`smash4_draws_` files, and any `smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw in each.
+
+**What it decides:**
+- Whether removing the leftover models before each rollback ends the stuck effects (P82's and P83's draws should then match P80's).
+- If some stay: which ones are left, from the draw records, and whether they belong to the models' other parts (counted in the log).

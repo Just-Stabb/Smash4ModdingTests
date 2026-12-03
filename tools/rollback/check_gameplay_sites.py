@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0039 the draw side's wait and its return. Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0039 the draw side's wait and its return. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -318,6 +318,20 @@ SITES = [
     (0x033026EC, "bl 0x33026d8", "the draw side's wait for the scene render (OSWaitEvent(+0x2618)): HOOK SITE (0024, 0039)"),
     (0x033026F0, "bl 0x3353578", "... its return: HOOK SITE (0039)"),
     (0x033FA7BC, "bl 0x3302e88", "... from the main loop, before the scene step (0x033FA7D4)"),
+    # 0046: a model's render data (0x68 bytes, constructor 0x034785F4) stored into [model + 0x6E4] (HOOK SITES: recorded, so a
+    # restore that forgets it tears it down first), and the teardown's model register
+    (0x034785F4, "mflr r0", "the render data's constructor 0x034785F4 (0x68 bytes, NU model instances per LOD at +0x0 / +0xC / +0x10)"),
+    (0x0341DF98, "bl 0x34785f4", "... made for a model ..."),
+    (0x0341DF9C, "stw r3, 0x6e4(r29)", "... and stored: HOOK SITE (0046)"),
+    (0x03421AB0, "bl 0x34785f4", "... made for a model ..."),
+    (0x03421AB8, "stw r12, 0x6e4(r28)", "... and stored: HOOK SITE (0046)"),
+    (0x03478C98, "bnel 0x34785f4", "... made by the copy 0x03478C68 ..."),
+    (0x034222D4, "bl 0x3478c68", "... called here ..."),
+    (0x034222DC, "stw r29, 0x6e4(r30)", "... and stored: HOOK SITE (0046)"),
+    (0x0342E420, "bl 0x34785f4", "... made for a model ..."),
+    (0x0342E424, "stw r3, 0x6e4(r29)", "... and stored: HOOK SITE (0046)"),
+    (0x0341EE20, "mr r31, r3", "the model teardown 0x0341EE14 keeps the model in r31 (0046: the held releases' model)"),
+    (0x0341F144, "lwz r3, 0x6e4(r31)", "... its render data, torn down at 0x0341F154 (0020)"),
 ]
 
 

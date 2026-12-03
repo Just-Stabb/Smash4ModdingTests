@@ -1,0 +1,359 @@
+Smash 4 rollback phase 2, after run 39: a model's render data the restore forgets is torn down before it; applied after 0001-0045
+at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 39: P79 (every 4th frame, draws recorded), P80 (no rollback, the same),
+P81 (every 4th frame, CEMU_SMASH4_RB_GPU_FLUSH=all). P81's whole-memory buffer-cache report changed nothing: not stale GPU
+copies. P79 drew more than P80 every window (132897 / 151491 / 165862 / 182675 / 220900 / 236971 against 131499 / 136994 /
+137917 / 138998 / 149050 / 149542); at frames 1202 / 2402 / 3602 NU's command manager (0x115C6E20) drew 39 / 103 / 151 draws
+P80 doesn't: model instances' meshes (static vertex buffers 0x3FFA4E00 - 0x403B9380) each with its own 0x2A0-byte uniform block
+(0x41748300 - 0x4183D700, in the rendering area), piling up from the first rollback (frame 240) on.
+A model's render data ([model + 0x6E4], 0x68 bytes, constructor 0x034785F4, stored at 0x0341DF9C / 0x03421AB8 / 0x034222DC /
+0x0342E424, torn down only by 0x034786D4 from 0x0341F154) holds the NU model instances the draw side draws, registered in the
+rendering area, outside the snapshot. Render data made in a frame a restore takes back stayed registered for good: live at the
+restore (nothing tears it down), or torn down after the restored point too (0020's held teardown is dropped by the restore).
+Now:
+- its four stores are hooked: render data made while rollbacks run is recorded with 0020's tag and its model;
+- right before a restore to p0 (after 0028's kills): render data made from p0 on that its model still holds and that the
+  restored model won't (the model's word +0x6E4 as of p0, read from the oldest pre-image of its page in the frames taken back,
+  isn't it) is torn down (0x034786D4(object, 3)); a held render data teardown from p0 on whose object the restored model won't
+  hold is made instead of dropped, and when that model didn't exist at p0 (the word is another object, not 0) its other held
+  releases from 0x0341EE14 too (the model is r31 there); then the snapshot pages these wrote are put back to the save's state
+  (0029's undo), so only the release in the rendering area stays;
+- an every-600-frames 0046 line and the first 8 teardowns logged with their addresses; CEMU_SMASH4_RB_ORPHANS=0: off.
+cemu/README.md "Forgotten model render data torn down (0046)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index f1f2336..0df5031 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -6782,6 +6782,7 @@ namespace Smash4Probe
+ 		uint32 fn = RB_TD_FN;                         // 0021: what to call (0x034786D4, or the vtable slot read at the site)
+ 		uint32 site = RB_TD_SITE;
+ 		bool again = false;                           // 0044: made once, then a restore undid it: held again
++		uint32 owner = 0;                             // 0046: the model (r31) at 0x0341F154 and the model teardown's releases
+ 	};
+ 	static std::vector<RbTdHeld> s_rbTdHeld;
+ 	static uint64 s_rbTdTag = 0;
+@@ -6819,6 +6820,38 @@ namespace Smash4Probe
+ 	constexpr uint64 RB_TD_WAIT_MAX = 64;
+ 	static uint64 s_rbTdWaitSaves = 0, s_rbTdWaitEntries = 0, s_rbTdLate = 0, s_rbTdUndoneMade = 0, s_rbTdAgain = 0, s_rbTdUndoneOther = 0;
+ 	static uint64 s_rbTdRemade = 0, s_rbTdRemakeFree = 0;
++	// 0046: run 39 (P79 against P80, the same tape without rollbacks) showed the stuck effects are extra draws: NU's command manager
++	// (0x115C6E20) drew 39 / 103 / 151 more draws at frames 1202 / 2402 / 3602 (289 / 328 / 403 against 250 / 225 / 252), every one a
++	// model instance's mesh (vertex buffers 0x3FFA4E00 - 0x403B9380, static) with its own 0x2A0-byte uniform block (v7, 0x41748300 -
++	// 0x4183D700, in the rendering area) the run without rollbacks doesn't draw; they pile up from the first rollback (frame 240) on.
++	// A model's render data ([model + 0x6E4], 0x68 bytes from the heap, made by 0x034785F4 and stored at 0x0341DF9C / 0x03421AB8 /
++	// 0x034222DC / 0x0342E424) holds per LOD the NU model instances (+0x0 / +0xC / +0x10) the draw side draws; they live, registered,
++	// in the rendering area, which the snapshot leaves out. Render data made in a frame a restore takes back is forgotten by the
++	// restored model, but its instances stay registered and drawn for good:
++	// - made after the restored point and still live at the restore: nothing ever tears it down;
++	// - made after it and torn down after it too (0020 held that teardown): the restore drops the held teardown (written for a model
++	//   the restore brings back still pointing at its render data), so it's never made.
++	// Now, right before a restore to p0 (after 0028's kills), the render data the restored state doesn't hold is torn down the game's
++	// way (0x034786D4(object, 3), as 0x0341F154 does), and with a model the restored state doesn't hold either, that model's other
++	// held releases (0x0341EE14's, tagged from p0 on) are made; the snapshot pages these write are put back to the save's state
++	// (0029's undo), so only what lies outside the snapshot (the instances' release in the rendering area) stays. Whether the
++	// restored state holds it: the model's word +0x6E4 as of p0 (the oldest pre-image of its page in the frames taken back) isn't the
++	// object (for the model: isn't the object and isn't 0). CEMU_SMASH4_RB_ORPHANS=0: off (as 0045)
++	constexpr uint32 RB_RD_FN = 0x034785F4;          // the render data's constructor (its 3 callers: 0x0341DF98 / 0x03421AB0 / 0x0342E420, and 0x03478C68's bnel)
++	constexpr uint32 RB_RD_SITE[4] = { 0x0341DF9C, 0x03421AB8, 0x034222DC, 0x0342E424 };
++	constexpr uint32 RB_RD_WORD[4] = { 0x907D06E4, 0x919C06E4, 0x93BE06E4, 0x907D06E4 }; // stw r3 / r12 / r29 / r3, 0x6E4(r29 / r28 / r30 / r29)
++	constexpr uint32 RB_RD_OFF = 0x6E4;
++	constexpr uint32 RB_TD_MODEL_LO = 0x0341EE14, RB_TD_MODEL_HI = 0x0341F2EC; // the model teardown (r31 the model throughout)
++	struct RbRdRec
++	{
++		uint64 tag;                                   // the save point of the step that made it (0020's tag)
++		uint32 model;
++	};
++	static std::unordered_map<uint32, RbRdRec> s_rbRd; // render data made in the session (while rollbacks run), by object
++	static bool s_rbRdOn = true, s_rbRdHooked = false;
++	static uint64 s_rbRdMade = 0, s_rbRdLiveTorn = 0, s_rbRdLiveKept = 0, s_rbRdHeldMade = 0, s_rbRdHeldKept = 0, s_rbRdRelMade = 0;
++	static uint64 s_rbRdNewModels = 0, s_rbRdNewLeft = 0, s_rbRdRestores = 0, s_rbRdPages = 0, s_rbRdTorn = 0, s_rbRdNoThread = 0;
++	static uint32 s_rbRdLogged = 0;
+ 	static bool RbExpHeapFree(uint32 heap, std::vector<std::pair<uint32, uint32>>& out, uint32 probe, bool* inFree);
+ 
+ 	static uint64 RbTdReach()
+@@ -6857,6 +6890,8 @@ namespace Smash4Probe
+ 
+ 	static void RbTdRun(const RbTdHeld& t)
+ 	{
++		if (t.site == RB_TD_SITE)
++			s_rbRd.erase(t.obj);                      // 0046: torn down
+ 		PPCCoreCallback(t.fn, t.obj, t.flags);
+ 		s_rbSt.tdApplied++;
+ 	}
+@@ -7006,6 +7041,8 @@ namespace Smash4Probe
+ 		if (RbTdActive() && h->gpr[3])
+ 		{
+ 			s_rbTdHeld.push_back({ s_rbTdTag, h->gpr[3], h->gpr[4], h->spr.CTR, site });
++			if (site >= RB_TD_MODEL_LO && site < RB_TD_MODEL_HI)
++				s_rbTdHeld.back().owner = h->gpr[31]; // 0046: the model being torn down
+ 			s_rbSt.tdHeld++;
+ 			s_rbTdFirstHolds += s_rbTdAfterRestore;   // 0043
+ 			if (site == RB_TD_DEFER_SITE)
+@@ -7030,11 +7067,14 @@ namespace Smash4Probe
+ 		if (RbTdActive() && h->gpr[3])
+ 		{
+ 			s_rbTdHeld.push_back({ s_rbTdTag, h->gpr[3], h->gpr[4], RB_TD_FN, RB_TD_SITE });
++			s_rbTdHeld.back().owner = h->gpr[31];     // 0046: the model (r31 in 0x0341EE14)
+ 			s_rbSt.tdHeld++;
+ 			s_rbTdFirstHolds += s_rbTdAfterRestore;   // 0043
+ 			h->instructionPointer = RB_TD_SITE + 4;  // the call isn't made
+ 			return;
+ 		}
++		if (h->gpr[3])
++			s_rbRd.erase(h->gpr[3]);                  // 0046: torn down now
+ 		h->spr.LR = RB_TD_SITE + 4;                   // the displaced bl
+ 		h->instructionPointer = RB_TD_FN;
+ 	}
+@@ -7277,6 +7317,188 @@ namespace Smash4Probe
+ 		s_rbSt.fxKillPagesUndone += RbUndoSinceSave();
+ 	}
+ 
++	// ---- 0046: render data the restore forgets torn down first ----
++	// the render data's store into [model + 0x6E4] (the instruction displaced: stw rS, 0x6E4(rA)); recorded on the logic thread
++	// while rollbacks run, with 0020's tag
++	template<int W>
++	static void HLE_RbRdStore(PPCInterpreter_t* h)
++	{
++		const uint32 w = RB_RD_WORD[W], rs = (w >> 21) & 31, ra = (w >> 16) & 31;
++		const uint32 obj = h->gpr[rs], model = h->gpr[ra];
++		memory_writeU32(model + RB_RD_OFF, obj);
++		if (obj && RbTdActive())
++		{
++			s_rbRd[obj] = { s_rbTdTag, model };
++			s_rbRdMade++;
++		}
++		h->instructionPointer = RB_RD_SITE[W] + 4;
++	}
++
++	template<size_t... I>
++	static void RbRdRegister(std::index_sequence<I...>)
++	{
++		(osLib_addFunction("smash4probe", fmt::format("rbRdStore{}", I).c_str(), HLE_RbRdStore<(int)I>), ...);
++	}
++
++	// a word as the restore to p0 will leave it (from the start of frame P, after RbSave(P)): the oldest pre-image of its page in
++	// the frames p0 .. P-1, or the full copy of p0; outside the regions (or a page no frame wrote) the word as it is now
++	static uint32 RbWordAt(uint64 p0, uint64 P, uint32 a)
++	{
++		const sint32 idx = RbPageIndex(a & ~(RB_PAGE - 1));
++		if (idx < 0 || !RbInRegions(a))
++			return memory_readU32(a);
++		const uint32 page = a & ~(RB_PAGE - 1), off = a - page;
++		const uint8* src = nullptr;
++		if (s_rbFull)
++		{
++			if (RbHave(p0) && RbRec(p0).full.size() >= (size_t)(idx + 1) * RB_PAGE)
++				src = RbRec(p0).full.data() + (size_t)idx * RB_PAGE;
++		}
++		else
++			for (uint64 k = p0; k < P && !src; k++)
++			{
++				if (!RbHave(k))
++					continue;
++				const RbFrame& d = RbRec(k);
++				for (size_t i = 0; i < d.pages.size(); i++)
++					if (d.pages[i] == page)
++					{
++						src = d.pre.data() + i * RB_PAGE;
++						break;
++					}
++			}
++		if (!src || off + 4 > RB_PAGE)
++			return memory_readU32(a);
++		return ((uint32)src[off] << 24) | ((uint32)src[off + 1] << 16) | ((uint32)src[off + 2] << 8) | src[off + 3];
++	}
++
++	// what to tear down before a restore to p0 (taken out of the held list and the records); in order: the held ones as held
++	static void RbRdCollect(uint64 p0, uint64 P, std::vector<RbTdHeld>& run)
++	{
++		// held render data teardowns (tag p0 on) whose object the restored model doesn't hold; their models, when the restored state
++		// doesn't hold those either (the word is another object, not 0: the model was made after p0)
++		std::unordered_map<uint32, bool> models;      // model -> made after p0 (its other releases go too)
++		std::unordered_set<uint32> rd;                // the held render data taken
++		for (auto& t : s_rbTdHeld)
++		{
++			if (t.site != RB_TD_SITE || t.tag < p0 || !t.owner)
++				continue;
++			const uint32 w = RbWordAt(p0, P, t.owner + RB_RD_OFF);
++			if (w == t.obj)
++			{
++				s_rbRdHeldKept++;                     // the restored model holds it: dropped by the restore, made again by the re-run
++				continue;
++			}
++			rd.insert(t.obj);
++			models[t.owner] = w != 0;
++		}
++		size_t j = 0;
++		for (auto& t : s_rbTdHeld)
++		{
++			bool take = false;
++			if (t.tag >= p0)
++			{
++				if (t.site == RB_TD_SITE)
++					take = rd.count(t.obj) != 0;
++				else if (t.owner)
++				{
++					auto m = models.find(t.owner);
++					take = m != models.end() && m->second;
++				}
++			}
++			if (!take)
++			{
++				s_rbTdHeld[j++] = t;
++				continue;
++			}
++			if (t.site == RB_TD_SITE)
++				s_rbRdHeldMade++;
++			else
++				s_rbRdRelMade++;
++			s_rbRd.erase(t.obj);
++			run.push_back(t);
++		}
++		s_rbTdHeld.resize(j);
++		// live render data made from p0 on (its model still holds it) that the restored model doesn't hold
++		std::vector<std::pair<uint64, uint32>> live;
++		for (auto& [obj, r] : s_rbRd)
++			if (r.tag >= p0)
++				live.push_back({ r.tag, obj });
++		std::sort(live.begin(), live.end());
++		for (auto& [tag, obj] : live)
++		{
++			const RbRdRec r = s_rbRd[obj];
++			if (rd.count(obj) || memory_readU32(r.model + RB_RD_OFF) != obj)
++				continue;                             // torn down (held: above) or no longer its model's
++			const uint32 w = RbWordAt(p0, P, r.model + RB_RD_OFF);
++			if (w == obj)
++			{
++				s_rbRdLiveKept++;
++				continue;
++			}
++			if (w)
++			{
++				s_rbRdNewModels++;                    // the model itself was made after p0: its other render objects stay (counted)
++				for (uint32 off : { 0x790u, 0x7A8u, 0x2A0u, 0x748u })
++					if (memory_readU32(r.model + off))
++					{
++						s_rbRdNewLeft++;
++						break;
++					}
++			}
++			s_rbRdLiveTorn++;
++			RbTdHeld t{ tag, obj, 3, RB_TD_FN, RB_TD_SITE };
++			t.owner = r.model;
++			run.push_back(t);
++			s_rbRd.erase(obj);
++		}
++	}
++
++	// right before a restore to p0 (P = the live save just taken): tear down what the restored state forgets, then put the
++	// snapshot's pages back to the save's state
++	static void RbRdBeforeRestore(uint64 p0, uint64 P)
++	{
++		if (!s_rbRdOn || !s_rbTdHooked)
++			return;
++		if (!PPCInterpreter_getCurrentInstance())
++		{
++			s_rbRdNoThread++;                         // no guest thread to run them on (not expected): left to 0020's drop
++			return;
++		}
++		std::vector<RbTdHeld> run;
++		RbRdCollect(p0, P, run);
++		if (run.empty())
++			return;
++		for (auto& t : run)
++		{
++			if (s_rbRdLogged < 8)
++			{
++				s_rbRdLogged++;
++				Log("[rb] 0046: before the restore to {} (frame {}): {} 0x{:08x} of model 0x{:08x} (tag {}, its word +0x6E4 then 0x{:08x}, now 0x{:08x})",
++					p0, s_frame, t.site == RB_TD_SITE ? "render data" : "release", t.obj, t.owner, t.tag,
++					t.owner ? RbWordAt(p0, P, t.owner + RB_RD_OFF) : 0, t.owner ? memory_readU32(t.owner + RB_RD_OFF) : 0);
++			}
++			RbTdRun(t);
++			s_rbRdTorn++;
++		}
++		s_rbRdRestores++;
++		if (!s_rbFull)
++			s_rbRdPages += RbUndoSinceSave();         // 0029's undo: only what lies outside the snapshot keeps the teardowns
++		if (!RbHeapsCheck("after 0046's teardowns before a restore"))
++			RbStopAfterBatch("a heap was damaged after 0046's teardowns before a restore");
++	}
++
++	static void RbRdLog(const char* when)
++	{
++		Log("[rb] {} session {} frame {}: 0046: render data recorded {} (live now {}); before a restore torn down {} at {} restores (live, "
++			"made after the restored point: {}, of them with a model made after it too {} ({} with other render objects left); held "
++			"teardowns made instead of dropped {}, their models' other releases {}; kept: live {}, held {}); pages put back {}; no guest "
++			"thread {}", when, s_sessionIndex, s_frame, s_rbRdMade, s_rbRd.size(), s_rbRdTorn, s_rbRdRestores, s_rbRdLiveTorn,
++			s_rbRdNewModels, s_rbRdNewLeft, s_rbRdHeldMade, s_rbRdRelMade, s_rbRdLiveKept, s_rbRdHeldKept, s_rbRdPages, s_rbRdNoThread);
++		s_rbRdMade = s_rbRdLiveTorn = s_rbRdLiveKept = s_rbRdHeldMade = s_rbRdHeldKept = s_rbRdRelMade = 0;
++		s_rbRdNewModels = s_rbRdNewLeft = s_rbRdRestores = s_rbRdPages = s_rbRdTorn = s_rbRdNoThread = 0;
++	}
++
+ 	// ---- 0025: ranges left out inside a heap only while their heap block is the same allocation ----
+ 	// Run 17's heap damage came from a range left out as GPU-written whose heap block was freed and its address reused for a free
+ 	// block's header; 0024 then kept GPU-written heap ranges in the snapshot, and run 18 (P25) showed the effects drawn from them
+@@ -8577,6 +8799,7 @@ namespace Smash4Probe
+ 			s_rbTdUndoneMade, s_rbTdAgain, s_rbTdRemade, s_rbTdRemakeFree, s_rbTdUndoneOther, s_rbTdHeld.size(), s_rbTdMade.size());
+ 		s_rbTdWaitSaves = s_rbTdWaitEntries = s_rbTdLate = s_rbTdUndoneMade = s_rbTdAgain = s_rbTdUndoneOther = 0;
+ 		s_rbTdRemade = s_rbTdRemakeFree = 0;
++		RbRdLog(when);                                // 0046
+ 	}
+ 	static void RbLcLog(const char* when)
+ 	{
+@@ -9450,6 +9673,7 @@ namespace Smash4Probe
+ 		}
+ 		RbValidateHeapEx();                           // 0025
+ 		RbFxKillTakenBack(p0, K);                     // 0028: before the restore forgets them (0029: their snapshot writes undone)
++		RbRdBeforeRestore(p0, P);                     // 0046: the render data it forgets torn down (its snapshot writes undone)
+ 		// (0032's wait for the live frame's render: at the top since 0039)
+ 		RbExMerge();
+ 		RbKtBegin();                                  // 0021
+@@ -10414,6 +10638,8 @@ namespace Smash4Probe
+ 		s_rbTdTag = 0;
+ 		s_rbTdAfterRestore = false;                   // 0043
+ 		s_rbTdMade.clear();                           // 0044
++		s_rbRd.clear();                               // 0046
++		s_rbRdLogged = 0;
+ 		{
+ 			std::unique_lock _dl(s_dvMutex);          // 0045
+ 			s_dvKeys.clear();
+@@ -10708,6 +10934,7 @@ namespace Smash4Probe
+ 		s_rbTdRetagOn = !Setting("CEMU_SMASH4_RB_TD_RETAG") || SettingOn("CEMU_SMASH4_RB_TD_RETAG"); // 0043
+ 		s_rbTdSafeOn = SettingOn("CEMU_SMASH4_RB_TD_SAFE");   // 0044: off by default
+ 		s_rbTdRemakeOn = !Setting("CEMU_SMASH4_RB_TD_REMAKE") || SettingOn("CEMU_SMASH4_RB_TD_REMAKE"); // 0044
++		s_rbRdOn = !Setting("CEMU_SMASH4_RB_ORPHANS") || SettingOn("CEMU_SMASH4_RB_ORPHANS"); // 0046
+ 		s_rbGpuDrainOn = !Setting("CEMU_SMASH4_RB_GPU_DRAIN") || SettingOn("CEMU_SMASH4_RB_GPU_DRAIN");
+ 		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");
+ 		s_rbGpuFlushAll = Setting("CEMU_SMASH4_RB_GPU_FLUSH") && IEq(Setting("CEMU_SMASH4_RB_GPU_FLUSH"), "all"); // 0045
+@@ -10965,6 +11192,23 @@ namespace Smash4Probe
+ 					Log("[rb] 0021: the model destructor's release at 0x{:08x} isn't the expected code: not held", a);
+ 			}
+ 		Log("[rb] 0021 / 0022: model destructors' releases and the effect library's deferred free held: {} of {} sites", tdv, RB_TDV_N);
++		// 0046: the render data's stores (all four or none)
++		s_rbRdHooked = false;
++		if (s_rbTdHooked && s_rbRdOn)
++		{
++			bool ok = memory_readU32(RB_RD_FN) == 0x7C0802A6; // mflr r0
++			for (int i = 0; i < 4; i++)
++				ok = ok && memory_readU32(RB_RD_SITE[i]) == RB_RD_WORD[i];
++			if (ok)
++			{
++				s_rbRdHooked = true;
++				for (int i = 0; i < 4; i++)
++					s_rbRdHooked = HookExact(RB_RD_SITE[i], RB_RD_WORD[i], fmt::format("rbRdStore{}", i).c_str(), "rollback: a model's render data stored") && s_rbRdHooked;
++			}
++		}
++		Log("[rb] 0046: render data the restore forgets {}", s_rbRdHooked ? "torn down before it (recorded at its four stores; held teardowns too)"
++			: !s_rbRdOn ? "left (CEMU_SMASH4_RB_ORPHANS=0)" : !s_rbTdHooked ? "left: 0020's teardown hold isn't hooked"
++			: "recorded nowhere: its stores aren't the expected code (held teardowns still made)");
+ 		Log("[rb] 0020: the rendering area {}; the model render data's teardown {}; its release loops {}",
+ 			s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out", s_rbTdHooked ? "held while a rollback can reach it"
+ 			: !s_rbTdOn ? "not held (CEMU_SMASH4_RB_TEARDOWN_HOLD=0)" : "not held: its call isn't the expected code",
+@@ -11255,6 +11499,7 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbNusCmdAlloc", HLE_RbNusCmdAlloc); // 0036
+ 		osLib_addFunction("smash4probe", "rbTeardown", HLE_RbTeardown); // 0020
+ 		RbTdRegister(std::make_index_sequence<RB_TDV_N>{});       // 0021
++		RbRdRegister(std::make_index_sequence<4>{});              // 0046
+ 		osLib_addFunction("smash4probe", "rbTdGuard0", HLE_RbTeardownGuard<0>);
+ 		osLib_addFunction("smash4probe", "rbTdGuard1", HLE_RbTeardownGuard<1>);
+ 		osLib_addFunction("smash4probe", "rbTdGuard2", HLE_RbTeardownGuard<2>);

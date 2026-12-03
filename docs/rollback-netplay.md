@@ -2573,6 +2573,30 @@ Details: `cemu/README.md`, "The draws' buffers followed and recorded (0045)".
 - **Run 39** (`docs/rollback-phase2.md`): P79 (every 4th frame, draws recorded), P80 (no rollback, draws recorded), P81 (every 4th
   frame, the whole buffer cache read again after each rollback).
 
+### Phase 2 results: run 39, P79, P80 and P81 (2026-12-03)
+
+The 0045 build (Actions run 47014893893). The user: "About 4 seconds in, after DK lands from being hit by Mario's down throw the
+first effect gets stuck." "P81 has stuck effects, and the same amount as in P78." "P81 has a consistently lower framerate and runs
+slower." The answer is in the draws: the rollback run draws more and more than the run without rollbacks (per 600 frames P79
+132897 -> 236971, P80 131499 -> 149542), and at frames 1202 / 2402 / 3602 P79's draw list is P80's plus 39 / 103 / 151 draws, all
+by NU's command manager, all model instances' meshes with their own uniform block in the rendering area (9 / 22 / 37 instances),
+the first just after the first rollback (frame 240, when the user saw the first stuck effect). Reading the whole memory into the GPU
+cache again (P81) changed nothing: not stale GPU copies. 0038's "the picture draws the same" compared the first 600 frames only,
+where the gap is about 1 %. G mismatches 0.
+
+### Phase 2, after run 39: forgotten model render data torn down (patch 0046, 2026-12-03)
+
+Details: `cemu/README.md`, "Forgotten model render data torn down (0046)".
+- **The cause:** a model's render data (`[model + 0x6E4]`: the NU model instances the draw side draws, registered in the rendering
+  area, outside the snapshot) made in frames a rollback takes back stays registered: the restored model doesn't know it, and when
+  the first run had torn it down too, 0020's held teardown was dropped by the restore.
+- **The fix:** right before a restore, render data made in the frames it takes back that the restored model won't hold is torn
+  down the game's way, held teardowns of it are made instead of dropped (with a model made in those frames, its other held releases
+  too), and the snapshot pages that writes are put back, so the restore stays exact.
+- **Not built yet.**
+- **Run 40** (`docs/rollback-phase2.md`): P82 (every 4th frame, draws recorded) and P83 (every frame, draws recorded), against
+  run 39's P80.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
