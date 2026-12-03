@@ -1802,3 +1802,74 @@ P113 - P115 also `RB_CHECK=0`.
 - The corrections themselves, now through a whole match: sounds, effects and the picture with the guess taken back.
 - Speed at depth 7 (P115): the frame times and the restore / re-run costs in the logs.
 - Rumble: the HLE census line's "rumble (0054):" part says whether the battle calls a motor function.
+
+## Results: run 49 (P112, P113, P114, P115), 2026-12-03
+
+**The music is fixed; going back 4 or 7 frames still flashes, and now we know why.** The music played right in all four sessions,
+with the rollbacks going back past its file reads (the old rule skipped those), and P114 corrected its wrong guesses through the
+whole match. P113 looked and sounded right, but its corrections stopped at frame 2034 (about a third of the match): the test's own
+measuring, which runs for 3 frames every 10 seconds, made one save point unusable just when a wrong guess began there, and a guess
+that can't be corrected stops the test's rollbacks. Not the game; the next build doesn't start a wrong guess at such a frame.
+
+The flashes, popping and late effects (the fireball's trail), and in P115 the damage and timer numbers showing their raw images and
+DK looking choppy, have one cause in the logs: when the game goes back, the first thing it re-runs rebuilds a frame's drawing
+commands in the same slot where the graphics engine is still reading the commands of the frame on screen next. The game keeps three
+slots and uses them in turn, so this happens when the rollback goes back 4 or 7 frames (1 more than a multiple of 3) and never at 2,
+which is why P113 was clean. The last build's fix wrote old commands back into that very slot, so it couldn't help. The game kept
+full speed in all four; P115's choppiness isn't dropped frames (every frame was shown), most likely the same wrong commands drawn
+for that frame at every rollback (half the frames at 7 deep every 4th frame), but that is not confirmed. On rumble: the battle rumbles only
+through the Wii Remote / Pro Controller start / stop call (never the GamePad's pattern call, which only gets one stop at the end),
+and the re-runs repeat it; you felt nothing wrong, which fits a repeated start or stop.
+
+The new build (0055) has the re-runs build their drawing commands somewhere else whenever they would land on the commands still
+being drawn, and drops the old write-back. Run 50 checks it at 4 and 7 frames, and the wrong-guess test through a whole match. The
+`P112_` to `P115_` files can go; keep `P1_smash4_checksums.log`, the `P107_` files and the `P69_` / `P72_` files.
+
+## Run 50: P116, P117, P118 and P119 (deeper rollbacks with the drawing commands kept)
+
+Four sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0055-smash4-rollback-display-lists-redirect.patch` too.
+The files `P116_sync_every4_depth4.bat`, `P117_mispredict4_play.bat`, `P118_sync_every4_depth7.bat` and
+`P119_mispredict2_play.bat` come with it (or unzip `Phase2_run50_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log`, the `P107_` files and the `P69_` / `P72_` files in Cemu's log folder.
+
+1. Double-click `P116_sync_every4_depth4.bat` (P112 again, with the new fix). Set up the same match as in C8: Smash, 1 minute
+   timed, items off, **Kongo Jungle 64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch and
+   listen**: flashes of light, effects popping or trailing late (like the fireball), the music, or a crash. **Note the match timer**
+   at anything you see or hear. Let it play through the results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P117_mispredict4_play.bat` (P114 again: the wrong-guess test 4 frames deep, with the play settings) and do the
+   same match: flashes, popping or late effects, sounds played twice or cut short, DK jerking or snapping into place, the music,
+   full speed.
+3. Double-click `P118_sync_every4_depth7.bat` (P115 again: 7 frames deep) and do the same match: as P116, plus the damage and timer
+   numbers flashing their raw images, DK looking choppy, and full speed.
+4. Double-click `P119_mispredict2_play.bat` (P113 again: 2 frames, through the whole match this time) and do the same match: as P113.
+5. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P116_`, `P117_`, `P118_` and `P119_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, and any
+`smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in each, with the match timer where
+you noted it.
+
+**Settings:**
+
+| Session | Mode | Frames back | Diagnostics |
+|---|---|---|---|
+| P116 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | G checksum against P1; byte check on (as P112) |
+| P117 | mispredict, `RB_DELAY=4`, `RB_GAP=0` | 4 | G checksum against P1 only (play settings) |
+| P118 | sync, `RB_DEPTH=7`, `RB_EVERY=4` | 7 | G checksum against P1 (play settings) |
+| P119 | mispredict, `RB_DELAY=2`, `RB_GAP=0` | 2 | G checksum against P1 only (play settings) |
+
+All four: `RB_EFFECTS=rewind`, `RB_DL_REDIRECT=1`, `RB_DL_KEEP=1`, `RB_SKIP_STREAM=wait` (0055's and 0054's defaults, written
+out), `DRAWTRACK=0`, `DRAWREFS=0`; P117 - P119 also `RB_CHECK=0`.
+
+**What it decides:**
+- The display lists: P116 / P117 / P118 without "Detected error in GPU command buffer" dumps in `log.txt` and with the `0055:`
+  lines' "not a packet" at 0, re-run lists built in the scratch buffer at depth 4 and 7, the command manager's calls into the
+  pending lists above 0, "a whole list a re-run pass built" at 0 (if not 0, the command manager does draw re-run lists and the
+  redirect is the wrong model), and the pending lists unchanged at the batches' ends.
+- What the user sees: if the flashes, popping, late effects, HUD images and choppiness are gone, they were the stale lists. If some
+  stay with the dumps gone, the next suspect is other per-frame data the re-runs rewrite under the frame being drawn (uniform blocks,
+  skinning), not the lists.
+- P119: corrections through the whole match (no "rollbacks stop"; the `0055:` lines count the windows put off for an unparked save
+  point), and no G mismatch with P1 before the match's end.
+- Speed: full speed at 7 frames, as in run 49.

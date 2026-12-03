@@ -2896,6 +2896,62 @@ Details: `cemu/README.md`, "Display lists and the sound stream across deeper rol
 - **Run 49** (`docs/rollback-phase2.md`): P112 (P110 again), P113 (misprediction 2 frames, play settings), P114 (misprediction
   4 frames, with the values and GPU frames), P115 (sync 7 frames back every 4th frame).
 
+### Phase 2 results: run 49, P112 - P115 (2026-12-03): the music holds, deeper rollbacks still flash
+
+0054's build (Actions run 47133251697). P112: sync 4 frames back every 4th frame (run 48's P110 again); P113: misprediction 2 frames
+(play settings); P114: misprediction 4 frames (with recordings); P115: sync 7 frames back every 4th frame. The user: "P112: Occasional
+flashes and late effects (ex. Mario fireball trailing its movement path from a short period beforehand after hitting DK). The music
+didn't skip or stop and there was no crash. P113: No doubled or cut sounds, no effect popping, no DK snapping into place, the music
+was unaffected and the game ran at full speed. P114: No doubled or cut sounds, no DK snapping into place, occasional flashes and
+effect popping/late effects like in P112, ran at full speed with music unaffected. P115: Effects popping more often, flashes
+happening more often, late effects, DK looks somewhat choppy but the movement is able to be followed, no music or audio
+skipping/stopping, the UI seemed to flash its 'unadjusted form' in certain areas (ex. Damage hud showing for each character showing
+the image used for %, numbers etc and timer showing the time number images briefly), game runs at full speed and didn't crash".
+
+- **The sound stream's fix works.** Corrections now go past the music's reads: P114 corrected all match long (421 rollbacks, 0
+  skipped), the stream thread was idle at every rollback (0 time-outs), 1 - 4 rollbacks a 600 frames went back past its work, and
+  the music was right in every session. No crash (P110's depth-4 crash didn't come back in P112).
+- **The flashes: the command manager draws the live frame's lists while the first re-run draw side rebuilds their arena.** Cemu's
+  logs: 224 (P112), 0 (P113), 118 (P114) and 288 (P115) "Detected error in GPU command buffer" dumps. Every logged bad call (0019)
+  was made by `NU::CommandManager` while the probe's frame was the rollback point's p0 - 1, i.e. right after the restore, while the
+  draw side of p0 - 1 ran again (the snapshot is taken at the step's return, before that frame's draw side); run 48's P110 had the
+  same without 0054. The list called is the live frame K - 1's (a rollback runs at the step return of frame K, and K - 1's lists are
+  drawn during pass K): P112's bad call at `0x136518E0` (0x820 bytes) in the rollback at 239 back to 236 is exactly frame 238's
+  second list, not frame 235's, whose bytes were there. The draw side of p0 - 1 = K - d builds into K - 1's arena when d (the frames
+  re-run) is 1 more than a multiple of 3: 4 and 7, never 2. 0054's write-back of frames p0 - 2 / p0 - 1 put p0 - 1's lists into the
+  same arena just before, so it didn't help. 0054's reading (the restored queue holding the save point's pieces) doesn't fit the call seen.
+  Just before the restores the command manager waited on its condition (`0x39E4096C`, lr `0x036D512C`, 148 of 148 in a window):
+  it calls K - 1's lists after it wakes; what wakes it (0019's wake of parked conditions, or the draw side's kick) isn't known.
+- **P113 stopped correcting at frame 2034** (445 rollbacks before): its window began at 2033, a save point taken while 0033's
+  attribution sampled (frames 2030 - 2032; no park is tried then), so the correction was skipped and the session's rollbacks ended.
+  The harness's own sampling, not the game. P113's clean result covers 2034 of 8091 frames, P114's the whole match.
+- **P112's 886 byte-check differences** (one per rollback) are the known noise of the sync byte check (run 47's P104: 869 of 869).
+  No re-run's G checksum differed from its first run anywhere; the first gameplay mismatch with the reference run is after the match
+  (3950, the fighters re-made for the victory poses; P115: 4508).
+- **Speed:** full speed in all four (16.67 ms frames; P115 re-runs 6230 frames at 0.64 ms each, restores 2.27 ms). P115's choppy DK
+  isn't dropped frames or presents (one present per scene render, 599 of 599 a 600 frames); most likely K - 1 drawn from rebuilt
+  lists and data at every rollback (7 deep every 4th frame: half the frames), unconfirmed. The HUD's raw images fit the same cause
+  (its draws are in the same lists), also unconfirmed.
+- **Rumble:** the battle calls `WPADControlMotor` (tens to a few hundred times a 600 frames) and `VPADStopMotor` once at the end;
+  never `VPADControlMotor`. The counts grow with the frames re-run (the first 600 frames: 48 at depth 2, 54 at misprediction depth 4,
+  72 at sync depth 4, 99 at depth 7), so re-run passes call it again; the user felt nothing wrong (a repeated start / stop changes
+  nothing). The census doesn't split live from re-run calls: the repeat is inferred.
+
+### Phase 2, after run 49: a re-run pass's display lists kept off the pending ones (patch 0055, 2026-12-03)
+
+Details: `cemu/README.md`, "Display lists kept off the pending frames' lists (0055)".
+- **0054's write-back after the restore is gone;** display lists are copied in live passes only.
+- **Redirect:** at a rollback (step return of K) the live lists of frames K - 2 and K - 1 are the pending ones; a list the logic
+  thread begins in a re-run pass over one of them is built into a 512 KiB scratch buffer in Cemu's area instead, so the arenas keep
+  the lists the command manager is drawing. At the batch's end the pending lists are compared with their copies and written back if
+  they changed. `CEMU_SMASH4_RB_DL_REDIRECT=0`: off; `CEMU_SMASH4_RB_DL_KEEP=count`: compare only.
+- **Misprediction windows start only at a parked save point** (the attribution's frames no longer end the corrections).
+- **Diagnostic:** per 600 frames the rollbacks and pending lists, the re-run lists built in the scratch buffer, the command manager's
+  calls during batches (into the pending lists, a whole pending list, elsewhere, a whole list a re-run built, not a packet), the
+  pending lists at the batch's end, the windows put off. If the command manager ever calls a list a re-run pass built, the redirect
+  is the wrong model and the count says so.
+- **Run 50** (`docs/rollback-phase2.md`): P116 (P112 again), P117 (P114 again), P118 (P115 again), P119 (P113 again, the whole match).
+
 ### What's left before real netplay (plan, 2026-12-03)
 
 In priority order; a "round" is a patch plus a test run by the user (about half a day of work each, plus the user's time).
@@ -2908,7 +2964,9 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    keep the guessed run's GPU motion; 0053, which writes back the guessed frame's buffers (right for the frame already recorded,
    but it must not outlive it); the gameplay checksum against the truth run.
    Run 48 (no patch): the corrections stopped at the first music read (0039's rule) and depth 4 broke NU's display lists; 0054 is meant
-   to fix both, and run 49 tests the whole match at depths 2, 4 and 7.
+   to fix both, and run 49 tests the whole match at depths 2, 4 and 7. Run 49: the music's fix works (corrections all match long at
+   depth 4); the display lists didn't (the command manager draws the live frame's lists while the first re-run draw side rebuilds
+   their arena, 4 and 7 frames deep): 0055, run 50.
 2. **The transport, 5 - 10 rounds.** GekkoNet (BSD-2, as Brawl Online uses) for input exchange, prediction, frame advantage and
    pacing; the session start at the first simulation frame (each side loads alone, as Brawl Online does); inputs through 0003's
    tape path (frame-anchored); the G checksum exchanged as the desync digest (cheap; the V lines and dumps on a mismatch for
@@ -2923,7 +2981,8 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    drifted a little, inside the match: so it isn't only the menus, part of it follows host timing. The likely source is the
    effect library's own random generator (or a seed it takes from the clock) advanced outside the logic step. Find it and reseed it
    at the session's first frame from the session seed, or keep it in the logic step's order.
-5. **Rumble, 1 small round (downgraded after run 48: nothing noticed; 0054 counts the motor calls first).** `VPADControlMotor` / `VPADStopMotor` from re-run passes would repeat or cut vibration: drop them in
+5. **Rumble, 1 small round (downgraded after run 48: nothing noticed; run 49: the battle calls only `WPADControlMotor` and one
+   `VPADStopMotor`, and the re-runs call it again, harmlessly so far).** `VPADControlMotor` / `VPADStopMotor` from re-run passes would repeat or cut vibration: drop them in
    re-runs (as 0038 drops sound commands) and let the live pass's calls through.
 6. **Cleanup, 2 - 3 rounds, after (1).** Fold 0001 - 0053 into a few patches (determinism; the snapshot store and restore; sound;
    render and effects; diagnostics), the diagnostics off by default and the dead experiments (0050's wait, 0051's size rule)
