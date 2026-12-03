@@ -1,0 +1,483 @@
+Smash 4 rollback phase 2, after run 51: during a rollback's batch, the command manager's calls into the lists it hadn't called
+before the restore are given copies of them as they were then; the redirect only for batches of fewer than 4 frames; placeholder
+words counted; applied after 0001-0056 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+Run 51: P120 (0056: no write-back, redirect on, 4 frames back every 4th frame) crashed at frame 301 as P116 did at 561: the GPU
+thread executing a SET_RESOURCE packet (0xC0076D00) at 0x135D28FC in the list of frame K - 1 whose payload was 0xCAFEBEEF (RDI held
+the word, R14 0x40024, the same registers as P116's dump), 0.9 ms after the restore, while the first re-run draw side (which at 4
+frames builds into K - 1's arena) ran. So 0055's write-back wasn't the cause (0056's reading of run 50 was wrong). P121 (redirect
+off) ran with run 49's flashes, 265 GPU command errors, and died at frame 3137 on Vulkan buffer memory (as run 48's P110). P122
+(2 frames, redirect on) was clean. The pending lists never changed between their end and the restore; with the redirect, K - 1's
+list changed by 64 bytes (one placeholder block) during half the batches, without it never.
+Now:
+- CEMU_SMASH4_RB_DL_CALL (on by default): at the restore the pending lists (K - 2, K - 1) are copied into a 1 MiB ring in Cemu's
+  area; during the batch a call by another thread into one of them hands the GPU the copy (GX2CallDisplayList /
+  GX2DirectCallDisplayList), so the GPU reads the live frame's lists as built whatever the re-runs write into the arenas;
+- CEMU_SMASH4_RB_DL_REDIRECT=auto (the default): 0055's redirect for batches of fewer than 4 frames, in place from 4 (1: always,
+  0: never);
+- a census of 0xCAFEBEEF words: in lists as they end (live / re-running), in the pending lists before the restore, in what calls
+  hand the GPU (outside / during batches), new in the pending lists at the batch's end; with the redirect, a pending list changed
+  while a redirected re-run list was built (written past the redirect) is counted and logged with its words.
+cemu/README.md "Calls given the pending lists' copies (0057)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Command.cpp b/src/Cafe/OS/libs/gx2/GX2_Command.cpp
+index 841c4c9..6d7c6d8 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Command.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Command.cpp
+@@ -434,7 +434,7 @@ namespace GX2
+ 		// write PM4 command
+ 		GX2ReserveCmdSpace(4);
+ 		gx2WriteGather_submit(pm4HeaderType3(IT_INDIRECT_BUFFER_PRIV, 3),
+-			memory_virtualToPhysical(addr),
++			memory_virtualToPhysical(Smash4Probe::CalledDisplayListAddress(addr)), // patch 0057
+ 			0, // high address bits
+ 			size / 4);
+ 	}
+@@ -456,7 +456,8 @@ namespace GX2
+ 			// make sure any preceeding commands are submitted first
+ 			GX2Command_Flush(0x100, false);
+ 		}
+-		GX2Command_SubmitCommandBuffer(static_cast<uint32be*>(addr), size / 4, nullptr, false);
++		GX2Command_SubmitCommandBuffer(static_cast<uint32be*>(memory_getPointerFromVirtualOffset(Smash4Probe::CalledDisplayListAddress(
++			memory_getVirtualOffsetFromPointer(addr)))), size / 4, nullptr, false); // patch 0057
+ 	}
+ 
+ 	void GX2CopyDisplayList(MEMPTR<uint32be*> addr, uint32 size)
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 181aebe..f668ff8 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3266,6 +3266,10 @@ namespace Smash4Probe
+ 	static void RbDkEnded(uint32 a, uint32 n);             // 0054: a display list ended, copied with its frame
+ 	static void RbDrCall(uint32 addr, uint32 size, bool bad); // 0055: a display list called during a batch
+ 	static void RbDrEnded(uint32 a, uint32 n);             // 0055: a redirected list's used size
++	static uint32 RbDcMap(uint32 addr, uint32 size);       // 0057: a call into a pending list during a batch: its copy
++	static void RbCbCall(uint32 addr, uint32 at, uint32 size); // 0057: placeholder words in what a call hands the GPU
++	static void RbCbEnded(uint32 a, uint32 n);             // 0057: placeholder words in a list as it ends
++	static thread_local std::pair<uint32, uint32> t_rbDcCall{ 0, 0 }; // 0057: this thread's last call: the game's address, the one used
+ 	static void RbStreamNoteFs(uint32 client, uint32 block, uint32 queue); // 0054: the stream's FS objects
+ 	static std::atomic<uint32> s_rbEftLo{ 0 }, s_rbEftHi{ 0 }; // 0039: the effect heap (region eft), for the GPU writes' count
+ 	static void RbFxFreeRefresh();                     // 0040 (at the draws, below): the effect heap's free blocks, at each save
+@@ -3817,10 +3821,15 @@ namespace Smash4Probe
+ 			return;
+ 		if (kind == 1 || kind == 2)
+ 			RbDlNote(addr, kind);                     // 0035
++		if (kind == 2)
++			t_rbDcCall = { 0, 0 };                    // 0057: nothing left from a call the probe skipped
+ 		if (kind == 2 && s_rbSession)
+ 		{
+-			RbCheckDlCall(addr, size);                // 0019
++			const uint32 at = RbDcMap(addr, size);    // 0057: during a batch, a pending list's call goes to its copy
++			t_rbDcCall = { addr, at };
++			RbCheckDlCall(at, size);                  // 0019
+ 			RbDrCall(addr, size, t_rbDlLastBad);      // 0055
++			RbCbCall(addr, at, size);                 // 0057
+ 		}
+ 		if (kind == 1 && s_rbSession && CurThreadDet() == s_logicThread)
+ 			(s_rbInStepNow ? s_rbSt.dlStep : s_rbSt.dlOutside)++;
+@@ -3836,6 +3845,7 @@ namespace Smash4Probe
+ 			s_rbDlBuilding.erase(addr);
+ 			kind = 1;
+ 			_l.unlock();
++			RbCbEnded(addr, size);                    // 0057: before RbDrEnded closes the redirect
+ 			RbDrEnded(addr, size);                    // 0055
+ 			RbDkEnded(addr, size);                    // 0054: copied with its frame
+ 			_l.lock();
+@@ -11036,6 +11046,8 @@ namespace Smash4Probe
+ 	// CEMU_SMASH4_RB_DL_KEEP=on). CEMU_SMASH4_RB_DL_REDIRECT=0 turns the redirect off. Counted: the command manager's calls
+ 	// during batches, into the pending lists or elsewhere, and those not starting with a packet.
+ 	static bool s_rbDrOn = true;                       // CEMU_SMASH4_RB_DL_REDIRECT
++	static bool s_rbDrAuto = true;                     // 0057: auto (the default): only in batches of fewer than 4 frames
++	static bool s_rbDrInPlace = false;                 // 0057: this batch builds in place (auto, 4 frames or more)
+ 	constexpr uint32 RB_DR_SCRATCH = 0x80000;          // one arena's size: a list begun with more isn't redirected
+ 	static uint32 s_rbDrScratch = 0;                   // in Cemu's area (0x0E000000), taken at the first redirect
+ 	struct RbDrRange
+@@ -11044,6 +11056,8 @@ namespace Smash4Probe
+ 		uint64 frame = 0;
+ 		std::vector<uint8> now;                    // 0056: its bytes just before the restore (as the game patched them since its end)
+ 		bool patched = false;                      // 0056: they differ from the copy taken at its end
++		uint32 copy = 0;                           // 0057: where the command manager's calls into it go during the batch (0: none)
++		std::vector<uint8> seen;                   // 0057: its bytes at the last look during the batch (what changed past the redirect)
+ 	};
+ 	static std::vector<RbDrRange> s_rbDrPend;          // the pending live lists (under s_rbDkMutex)
+ 	static std::vector<std::pair<uint32, uint32>> s_rbDrDone; // this batch's redirected lists: the game's address, used size
+@@ -11059,11 +11073,64 @@ namespace Smash4Probe
+ 	struct RbDrSnap
+ 	{
+ 		uint64 begun = 0, redirected = 0, pend = 0, pendWhole = 0, other = 0, redirWhole = 0, bad = 0;
++		uint64 mapped = 0, beefCalls = 0, leakBytes = 0;     // 0057
++		uint64 beefAtRestore = 0;                            // 0057: 0xCAFEBEEF words in the pending lists just before the restore
+ 	};
+ 	static RbDrSnap s_rbDrSnap0;
+ 	static uint32 s_rbDrBatchLogged = 0;
+ 	static std::set<std::pair<uint32, uint32>> s_rbDkBuilders;   // (thread, list address) logged
+ 
++	// 0057: run 51. P120 (0056: no write-back, redirect on) crashed like P116, at frame 301: the GPU thread executing a SET_RESOURCE
++	// packet (c0076d00) in the list of frame K - 1 whose payload was 0xCAFEBEEF, 0.9 ms after the restore, while the first re-run
++	// draw side (p0 - 1, which at 4 frames builds into K - 1's arena) ran; so the write-back wasn't the cause. P121 (redirect off) ran
++	// 52 s with run 49's flashes and 265 GPU command errors and died on Vulkan buffer memory at frame 3137 (as run 48's P110). P122
++	// (2 frames, redirect on) was clean. The pending lists never changed between their end and the restore (no late fill seen), and
++	// with the redirect K - 1's list changed by 64 bytes (one placeholder block) during half the batches, without it never: the
++	// likely reading is that the game writes those blocks through its own pointer into the arena, past GX2's write pointer that the
++	// redirect moves (H2), not that it fills them after the list's end (H1). Now:
++	//  - the command manager's calls into a pending list during a batch are given a copy of the list as it was just before the restore
++	//    (CEMU_SMASH4_RB_DL_CALL, on by default; a 1 MiB ring in Cemu's area): whatever a re-run pass writes into the arena, the GPU
++	//    reads the live frame's list as built;
++	//  - CEMU_SMASH4_RB_DL_REDIRECT=auto (the default) keeps 0055's redirect for batches of fewer than 4 frames (P122, P113: clean) and
++	//    builds in place from 4 frames (the re-runs then rebuild the arena whole, as the game's state after the batch expects);
++	//  - a census of 0xCAFEBEEF words: in lists as they end (live / re-run), in the pending lists before the restore, in what the
++	//    command manager's calls hand the GPU (outside / during batches), new in the pending lists at a batch's end; and with the
++	//    redirect, a pending list changed while a redirected re-run list was built (written past the redirect: H2's sign)
++	static bool s_rbDcOn = true;                       // CEMU_SMASH4_RB_DL_CALL
++	constexpr uint32 RB_DC_RING = 0x100000;            // the copies' ring in Cemu's area
++	static uint32 s_rbDcRing = 0, s_rbDcPos = 0;
++	static uint64 s_rbDcCopies = 0, s_rbDcCopyBytes = 0, s_rbDcNoRoom = 0, s_rbDrInPlaceBatches = 0;
++	static std::atomic<uint64> s_rbDcMapped{ 0 }, s_rbDcUnmapped{ 0 };
++	static std::atomic<uint64> s_rbCbEndLive{ 0 }, s_rbCbEndLiveWords{ 0 }, s_rbCbEndRerun{ 0 }, s_rbCbEndRerunWords{ 0 },
++		s_rbCbCallsOut{ 0 }, s_rbCbCallsIn{ 0 }, s_rbCbCallWords{ 0 }, s_rbCbAtRestore{ 0 }, s_rbCbNewAtEnd{ 0 }, s_rbLkLists{ 0 },
++		s_rbLkBytes{ 0 }, s_rbLkBeef{ 0 }, s_rbCbCalls{ 0 };
++	static std::atomic<uint32> s_rbCbLogged{ 0 }, s_rbLkLogged{ 0 };
++
++	// 0xCAFEBEEF words (the game's placeholder) in n bytes (word-aligned); first: the offset of the first one (n if none)
++	static uint32 RbBeefIn(const uint8* p, uint32 n, uint32* first = nullptr)
++	{
++		uint32 c = 0;
++		if (first)
++			*first = n;
++		for (uint32 i = 0; i + 4 <= n; i += 4)
++			if (p[i] == 0xCA && p[i + 1] == 0xFE && p[i + 2] == 0xBE && p[i + 3] == 0xEF)
++			{
++				if (first && !c)
++					*first = i;
++				c++;
++			}
++		return c;
++	}
++
++	static uint32 RbBeefAt(uint32 a, uint32 n, uint32* first = nullptr)
++	{
++		if (first)
++			*first = n;
++		if (!a || !n || n > 0x80000 || !memory_isAddressRangeAccessible(a, n))
++			return 0;
++		return RbBeefIn(memory_base + a, n & ~3u, first);
++	}
++
+ 	// a display list ended (GX2EndDisplayList: its used size), on the thread that built it; a re-run pass's lists aren't copied
+ 	static void RbDkEnded(uint32 a, uint32 n)
+ 	{
+@@ -11103,11 +11170,14 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// just before the restore of a rollback at the step return of frame K: the live lists of K - 2 and K - 1 are the pending ones
+-	static void RbDkAtRestore(uint64 K)
++	static void RbDkAtRestore(uint64 K, uint64 p0 = 0)
+ 	{
+ 		std::unique_lock _l(s_rbDkMutex);
+ 		s_rbDrPend.clear();
+ 		s_rbDrRollbacks++;
++		s_rbDrInPlace = s_rbDrAuto && p0 && K >= p0 + 3;      // 0057: 4 frames or more (K - p0 + 1)
++		if (s_rbDrInPlace)
++			s_rbDrInPlaceBatches++;
+ 		if (s_rbDkMode != RB_DK_OFF)
+ 			for (auto& l : s_rbDk)
+ 				if (l.frame + 2 >= K && l.frame < K)
+@@ -11132,10 +11202,43 @@ namespace Smash4Probe
+ 		if (s_rbDrPend.empty())
+ 			s_rbDrNoPend++;
+ 		s_rbDrPendLists += s_rbDrPend.size();
++		// 0057: the pending lists' bytes before the restore: counted for placeholders and copied for the command manager's calls
++		uint64 beef = 0;
++		for (auto& r : s_rbDrPend)
++		{
++			uint32 first;
++			const uint32 w = RbBeefIn(r.now.data(), r.n & ~3u, &first);
++			beef += w;
++			if (w && s_rbCbLogged < 12)
++			{
++				s_rbCbLogged++;
++				Log("[rb] 0057: placeholder words (0xCAFEBEEF) in a pending list just before the restore at {}: 0x{:08x}+0x{:x} of frame {}, {} "
++					"(the first at +0x{:x})", K, r.a, r.n, r.frame, w, first);
++			}
++			r.seen = r.now;
++			if (!s_rbDcOn)
++				continue;
++			const uint32 need = (r.n + 0xFF) & ~0xFFu;
++			if (need > RB_DC_RING / 4)
++			{
++				s_rbDcNoRoom++;
++				continue;
++			}
++			if (!s_rbDcRing)
++				s_rbDcRing = coreinit_allocFromSysArea(RB_DC_RING, 0x100);
++			if (s_rbDcPos + need > RB_DC_RING)
++				s_rbDcPos = 0;
++			r.copy = s_rbDcRing + s_rbDcPos;
++			s_rbDcPos += need;
++			memcpy(memory_base + r.copy, r.now.data(), r.n);
++			s_rbDcCopies++;
++			s_rbDcCopyBytes += r.n;
++		}
++		s_rbCbAtRestore += beef;
+ 		s_rbDrDone.clear();
+ 		s_rbDrOpen = 0;
+ 		s_rbDrSnap0 = { s_rbDrBegun.load(), s_rbDrRedirected.load(), s_rbDrCallsPend.load(), s_rbDrCallsPendWhole.load(), s_rbDrCallsOther.load(),
+-			s_rbDrCallsRedirWhole.load(), s_rbDrBadInBatch.load() };
++			s_rbDrCallsRedirWhole.load(), s_rbDrBadInBatch.load(), s_rbDcMapped.load(), s_rbCbCallsIn.load(), s_rbLkBytes.load(), beef };
+ 		s_rbDrBatch = true;
+ 	}
+ 
+@@ -11152,6 +11255,8 @@ namespace Smash4Probe
+ 		if (!s_rbDrOn || !s_rbSession || !s_rbRerun || !addr || CurThreadDet() != s_logicThread)
+ 			return addr;
+ 		s_rbDrBegun++;
++		if (s_rbDrInPlace)
++			return addr;                              // 0057: auto, 4 frames or more: built in place
+ 		{
+ 			std::unique_lock _l(s_rbDkMutex);
+ 			if (!RbDrInPend(addr, std::max<uint32>(size, 4)))
+@@ -11169,6 +11274,16 @@ namespace Smash4Probe
+ 		return s_rbDrScratch;
+ 	}
+ 
++	// 0057: GX2CallDisplayList / GX2DirectCallDisplayList: the address the call hands the GPU (the copy RbDcMap picked, else addr)
++	uint32 CalledDisplayListAddress(uint32 addr)
++	{
++		if (t_rbDcCall.first != addr)
++			return addr;
++		const uint32 at = t_rbDcCall.second;
++		t_rbDcCall = { 0, 0 };
++		return at;
++	}
++
+ 	static void RbDrEnded(uint32 a, uint32 n)
+ 	{
+ 		if (!s_rbDrOpen || a != s_rbDrOpen || CurThreadDet() != s_logicThread)
+@@ -11177,6 +11292,98 @@ namespace Smash4Probe
+ 		std::unique_lock _l(s_rbDkMutex);
+ 		if (s_rbDrDone.size() < 256)
+ 			s_rbDrDone.push_back({ a, n });
++		// 0057: a pending list that changed while this list was built in the scratch buffer: written past the redirect
++		for (auto& r : s_rbDrPend)
++		{
++			if (r.seen.size() != r.n || !memory_isAddressRangeAccessible(r.a, r.n))
++				continue;
++			const uint8* m = memory_base + r.a;
++			if (!memcmp(m, r.seen.data(), r.n))
++				continue;
++			uint32 d = 0, at = r.n;
++			for (uint32 i = 0; i < r.n; i++)
++				if (m[i] != r.seen[i])
++				{
++					d++;
++					at = std::min(at, i);
++				}
++			const uint32 bNow = RbBeefIn(m, r.n & ~3u), bBefore = RbBeefIn(r.seen.data(), r.n & ~3u);
++			s_rbLkLists++;
++			s_rbLkBytes += d;
++			if (bNow > bBefore)
++				s_rbLkBeef += bNow - bBefore;
++			if (s_rbLkLogged < 12)
++			{
++				s_rbLkLogged++;
++				std::string w;
++				for (uint32 i = at & ~3u; i < r.n && i < (at & ~3u) + 0x40; i += 4)
++					w += fmt::format(" {:08x}", _swapEndianU32(*(const uint32*)(m + i)));
++				Log("[rb] 0057: while a re-run pass (frame {}) built its list for 0x{:08x} (0x{:x} bytes) in the scratch buffer, the pending list "
++					"0x{:08x}+0x{:x} of frame {} changed: {} bytes, the first at +0x{:x}; placeholder words {} (before {}); there now:{}", s_frame, a, n,
++					r.a, r.n, r.frame, d, at, bNow, bBefore, w);
++			}
++			r.seen.assign(m, m + r.n);
++		}
++	}
++
++	// 0057: a display list ended: its placeholder words counted (a re-run's redirected list where it was built)
++	static void RbCbEnded(uint32 a, uint32 n)
++	{
++		if (!s_rbSession || s_rbMode == RB_OFF || !a || !n)
++			return;
++		const bool rerun = s_rbRerun;
++		const uint32 at = rerun && s_rbDrOpen == a && s_rbDrScratch && CurThreadDet() == s_logicThread ? s_rbDrScratch : a;
++		uint32 first;
++		const uint32 w = RbBeefAt(at, n, &first);
++		if (!w)
++			return;
++		(rerun ? s_rbCbEndRerun : s_rbCbEndLive)++;
++		(rerun ? s_rbCbEndRerunWords : s_rbCbEndLiveWords) += w;
++		if (s_rbCbLogged < 12)
++		{
++			s_rbCbLogged++;
++			Log("[rb] 0057: placeholder words (0xCAFEBEEF) in a display list as it ended: 0x{:08x} (0x{:x} bytes{}), frame {} ({}), {} (the first "
++				"at +0x{:x})", a, n, at != a ? ", built in the scratch buffer" : "", s_frame, rerun ? "re-running" : "live", w, first);
++		}
++	}
++
++	// 0057: a display list called (not by the logic thread): during a batch, a call into a pending list gets its copy
++	static uint32 RbDcMap(uint32 addr, uint32 size)
++	{
++		if (!s_rbDcOn || !s_rbDrBatch || CurThreadDet() == s_logicThread)
++			return addr;
++		std::unique_lock _l(s_rbDkMutex);
++		for (auto& r : s_rbDrPend)
++			if (r.copy && addr >= r.a && (uint64)addr + size <= (uint64)r.a + r.n)
++			{
++				s_rbDcMapped++;
++				return r.copy + (addr - r.a);
++			}
++		if (RbDrInPend(addr, std::max<uint32>(size, 4)))
++			s_rbDcUnmapped++;
++		return addr;
++	}
++
++	static void RbCbCall(uint32 addr, uint32 at, uint32 size)
++	{
++		if (CurThreadDet() == s_logicThread)
++			return;
++		s_rbCbCalls++;
++		uint32 first;
++		const uint32 w = RbBeefAt(at, size, &first);
++		if (!w)
++			return;
++		const bool batch = s_rbDrBatch;
++		(batch ? s_rbCbCallsIn : s_rbCbCallsOut)++;
++		s_rbCbCallWords += w;
++		if (s_rbCbLogged < 12)
++		{
++			s_rbCbLogged++;
++			const uint32 t = CurThreadDet();
++			Log("[rb] 0057: placeholder words (0xCAFEBEEF) in a display list called: 0x{:08x} (0x{:x} bytes{}), by thread 0x{:08x} {}, frame {} ({}), "
++				"{} (the first at +0x{:x})", addr, size, at != addr ? fmt::format(", given its copy at 0x{:08x}", at) : std::string(), t,
++				RbThreadName(t), s_frame, batch ? "during a batch" : "outside batches", w, first);
++		}
+ 	}
+ 
+ 	// the command manager (or any thread but the logic one) calls a display list during a batch
+@@ -11218,9 +11425,15 @@ namespace Smash4Probe
+ 			// 0056: compared with (and with DL_KEEP=on written back from) the bytes just before the restore, not 0054's copies from
+ 			// the list's end: run 50's P116 crashed after 0055 wrote such copies, placeholders included, over patched lists
+ 			std::string first;
++			uint64 beefNew = 0;
+ 			for (auto& r : s_rbDrPend)
+ 			{
+ 				uint8* m = memory_base + r.a;
++				{
++					const uint32 bNow = RbBeefIn(m, r.n & ~3u), bBefore = RbBeefIn(r.now.data(), r.n & ~3u);   // 0057
++					if (bNow > bBefore)
++						beefNew += bNow - bBefore;
++				}
+ 				if (!memcmp(m, r.now.data(), r.n))
+ 				{
+ 					s_rbDkSame++;
+@@ -11244,6 +11457,7 @@ namespace Smash4Probe
+ 					first += fmt::format("{}0x{:08x}+0x{:x} of frame {} ({} bytes, the first at +0x{:x})", first.empty() ? "" : ", ", r.a, r.n,
+ 						r.frame, d, at);
+ 			}
++			s_rbCbNewAtEnd += beefNew;
+ 			if (!first.empty() && s_rbDrLogged < 8 && s_rbDrBatchLogged >= 12)
+ 			{
+ 				s_rbDrLogged++;
+@@ -11258,18 +11472,22 @@ namespace Smash4Probe
+ 					if (pend.size() < 300)
+ 						pend += fmt::format("{}0x{:08x}+0x{:x} ({}{})", pend.empty() ? "" : ", ", r.a, r.n, r.frame, r.patched ? ", changed since its end" : "");
+ 				const RbDrSnap& z = s_rbDrSnap0;
+-				Log("[rb] 0056: the batch {} .. {}: pending lists {}; re-run lists begun {}, in the scratch buffer {}; the command manager's calls "
+-					"during it: into the pending lists {} (a whole one {}), elsewhere {}, a whole list a re-run pass built {}, not a packet {}; "
+-					"pending lists changed during it{}: {}", s_rbFromFrame, s_rbToFrame, pend.empty() ? "none" : pend, s_rbDrBegun.load() - z.begun,
+-					s_rbDrRedirected.load() - z.redirected, s_rbDrCallsPend.load() - z.pend, s_rbDrCallsPendWhole.load() - z.pendWhole,
+-					s_rbDrCallsOther.load() - z.other, s_rbDrCallsRedirWhole.load() - z.redirWhole, s_rbDrBadInBatch.load() - z.bad,
+-					s_rbDkMode == RB_DK_ON ? " (written back)" : "", first.empty() ? "none" : first);
++				Log("[rb] 0056: the batch {} .. {}: pending lists {}; re-run lists begun {}, in the scratch buffer {}{}; the command manager's calls "
++					"during it: into the pending lists {} (a whole one {}; 0057: given their copies {}), elsewhere {}, a whole list a re-run pass "
++					"built {}, not a packet {}; pending lists changed during it{}: {}; 0057: placeholder words in the pending lists before the "
++					"restore {}, new at the end {}, calls handing the GPU some {}, bytes changed past the redirect {}", s_rbFromFrame, s_rbToFrame,
++					pend.empty() ? "none" : pend, s_rbDrBegun.load() - z.begun, s_rbDrRedirected.load() - z.redirected, s_rbDrInPlace ?
++					" (built in place: 4 frames or more)" : "", s_rbDrCallsPend.load() - z.pend, s_rbDrCallsPendWhole.load() - z.pendWhole,
++					s_rbDcMapped.load() - z.mapped, s_rbDrCallsOther.load() - z.other, s_rbDrCallsRedirWhole.load() - z.redirWhole,
++					s_rbDrBadInBatch.load() - z.bad, s_rbDkMode == RB_DK_ON ? " (written back)" : "", first.empty() ? "none" : first,
++					z.beefAtRestore, beefNew, s_rbCbCallsIn.load() - z.beefCalls, s_rbLkBytes.load() - z.leakBytes);
+ 			}
+ 		}
+ 		s_rbDrPend.clear();
+ 		s_rbDrDone.clear();
+ 		s_rbDrOpen = 0;
+ 		s_rbDrBatch = false;
++		s_rbDrInPlace = false;
+ 	}
+ 
+ 	static void RbDkReset()
+@@ -11283,6 +11501,9 @@ namespace Smash4Probe
+ 		s_rbDrBatch = false;
+ 		s_rbDrBatchLogged = 0;
+ 		s_rbDkBuilders.clear();
++		s_rbDrInPlace = false;
++		s_rbCbLogged = 0;
++		s_rbLkLogged = 0;
+ 	}
+ 
+ 	// ---- 0054: the sound stream's reads waited for, not skipped ----
+@@ -11408,6 +11629,18 @@ namespace Smash4Probe
+ 			s_rbStreamMode == RB_STREAM_WAIT ? "wait" : s_rbStreamMode == RB_STREAM_SKIP ? "1" : "0", s_rbStreamFiles.exchange(0), s_rbStreamExAdded,
+ 			s_rbStreamExOutside, s_rbSwWaits, s_rbSwChecks, s_rbSwWaits ? s_rbSwNs / 1e6 / s_rbSwWaits : 0.0, s_rbSwMaxNs / 1e6, s_rbSwTimeouts,
+ 			s_rbSwCrossed);
++		Log("[rb] {} session {} frame {}: 0057: batches built in place (4 frames or more, CEMU_SMASH4_RB_DL_REDIRECT={}) {}; the command "
++			"manager's calls given a pending list's copy {} ({}), into a pending list but not within one copy {}; copies {} ({} bytes), too big "
++			"for the ring {}; placeholder words (0xCAFEBEEF): in lists as they ended live {} ({} words), re-running {} ({} words); in the "
++			"pending lists before the restores {}, new at the batches' ends {}; calls handing the GPU some: outside batches {}, during "
++			"batches {} ({} words, of {} calls); pending lists changed while a redirected re-run list was built {} ({} bytes, placeholder "
++			"words added {})", when, s_sessionIndex, s_frame, !s_rbDrOn ? "0" : s_rbDrAuto ? "auto" : "1", s_rbDrInPlaceBatches,
++			s_rbDcMapped.exchange(0), s_rbDcOn ? "on" : "off: CEMU_SMASH4_RB_DL_CALL=0", s_rbDcUnmapped.exchange(0), s_rbDcCopies,
++			s_rbDcCopyBytes, s_rbDcNoRoom, s_rbCbEndLive.exchange(0), s_rbCbEndLiveWords.exchange(0), s_rbCbEndRerun.exchange(0),
++			s_rbCbEndRerunWords.exchange(0), s_rbCbAtRestore.exchange(0), s_rbCbNewAtEnd.exchange(0), s_rbCbCallsOut.exchange(0),
++			s_rbCbCallsIn.exchange(0), s_rbCbCallWords.exchange(0), s_rbCbCalls.exchange(0), s_rbLkLists.exchange(0), s_rbLkBytes.exchange(0),
++			s_rbLkBeef.exchange(0));
++		s_rbDrInPlaceBatches = s_rbDcCopies = s_rbDcCopyBytes = s_rbDcNoRoom = 0;
+ 		s_rbDrRollbacks = s_rbDrNoPend = s_rbDrPendLists = s_rbDrTooBig = s_rbDrWinParked = s_rbDrPatched = 0;
+ 		s_rbDkSame = s_rbDkDiffer = s_rbDkDifferBytes = s_rbDkWritten = 0;
+ 		s_rbSwWaits = s_rbSwNs = s_rbSwMaxNs = s_rbSwTimeouts = s_rbSwCrossed = s_rbSwChecks = 0;
+@@ -11507,7 +11740,7 @@ namespace Smash4Probe
+ 		RbGpuDrain();                                 // 0018
+ 		RbSoBeforeRestore();                          // 0041
+ 		RbPbBeforeRestore();                          // 0053
+-		RbDkAtRestore(K);                             // 0055: the lists the command manager hasn't called yet (K - 2, K - 1)
++		RbDkAtRestore(K, p0);                         // 0055: the lists the command manager hasn't called yet (K - 2, K - 1); 0057: copied
+ 		RbRestore(p0, P, pages);
+ 		if (!s_rbEfBlocks.empty())
+ 			s_rbEfRestores++;                         // 0051
+@@ -12906,6 +13139,9 @@ namespace Smash4Probe
+ 			s_rbDkMode = IEq(dk, "count") ? RB_DK_COUNT : (!strcmp(dk, "0") || IEq(dk, "off")) ? RB_DK_OFF : RB_DK_ON;
+ 		s_rbDrOn = !(Setting("CEMU_SMASH4_RB_DL_REDIRECT") && (!strcmp(Setting("CEMU_SMASH4_RB_DL_REDIRECT"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_DL_REDIRECT"), "off")));   // 0055
++		s_rbDrAuto = !Setting("CEMU_SMASH4_RB_DL_REDIRECT") || IEq(Setting("CEMU_SMASH4_RB_DL_REDIRECT"), "auto");   // 0057
++		s_rbDcOn = !(Setting("CEMU_SMASH4_RB_DL_CALL") && (!strcmp(Setting("CEMU_SMASH4_RB_DL_CALL"), "0") ||
++			IEq(Setting("CEMU_SMASH4_RB_DL_CALL"), "off")));       // 0057
+ 		s_rbPresentRule = Setting("CEMU_SMASH4_RB_PRESENTS") && IEq(Setting("CEMU_SMASH4_RB_PRESENTS"), "kick") ? RB_PRESENTS_KICK : RB_PRESENTS_RENDERS; // 0040
+ 		s_rbFxOrphan = RB_FXORPHAN_SKIP;              // 0040
+ 		if (const char* ov = Setting("CEMU_SMASH4_RB_FX_ORPHAN"))
+@@ -13095,9 +13331,11 @@ namespace Smash4Probe
+ 				"kept across the restore (on)" : s_rbPbMode == RB_PB_COUNT ? "counted, not kept (CEMU_SMASH4_RB_EFT_KEEP=count)" :
+ 				"not looked at (CEMU_SMASH4_RB_EFT_KEEP=0)");
+ 			Log("[rb] 0055: a re-run pass's display lists over the command manager's pending ones (frames K - 2 / K - 1) {}; at the batch's end "
+-				"those {}; misprediction windows start only at a parked save point; 0056: the first 12 batches logged, list builders named", s_rbDrOn ? "built in a scratch buffer (on)" :
+-				"built in place (off: CEMU_SMASH4_RB_DL_REDIRECT=0)", s_rbDkMode == RB_DK_ON ? "written back where they changed (CEMU_SMASH4_RB_DL_KEEP=on)" :
+-				s_rbDkMode == RB_DK_COUNT ? "compared, not written back (count, 0056's default)" : "not copied (CEMU_SMASH4_RB_DL_KEEP=0)");
++				"those {}; misprediction windows start only at a parked save point; 0056: the first 12 batches logged, list builders named; 0057: "
++				"the command manager's calls into them during a batch {}, placeholder words counted", !s_rbDrOn ? "built in place (off: CEMU_SMASH4_RB_DL_REDIRECT=0)" :
++				s_rbDrAuto ? "built in a scratch buffer in batches of fewer than 4 frames, in place from 4 (auto, 0057's default)" : "built in a scratch buffer (on)", s_rbDkMode == RB_DK_ON ? "written back where they changed (CEMU_SMASH4_RB_DL_KEEP=on)" :
++				s_rbDkMode == RB_DK_COUNT ? "compared, not written back (count, 0056's default)" : "not copied (CEMU_SMASH4_RB_DL_KEEP=0)",
++				s_rbDcOn ? "given a copy of the list as it was before the restore (on)" : "made into the arena (off: CEMU_SMASH4_RB_DL_CALL=0)");
+ 			Log("[rb] 0054: the sound stream's reads {}", s_rbStreamMode == RB_STREAM_WAIT ? "waited for before a rollback, their FS objects left out "
+ 				"(CEMU_SMASH4_RB_SKIP_STREAM=wait)" : s_rbStreamMode == RB_STREAM_SKIP ? "stop a rollback (0039: CEMU_SMASH4_RB_SKIP_STREAM=1)" :
+ 				"not counted (0033: CEMU_SMASH4_RB_SKIP_STREAM=0)");
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 7340806..11a681c 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -64,6 +64,9 @@ namespace Smash4Probe
+ 	// patch 0055: GX2BeginDisplayList(Ex): the address to build the list into (a re-run pass's list that would overwrite a list
+ 	// the command manager hasn't called yet goes into a scratch buffer instead; else the game's own address)
+ 	uint32 RedirectDisplayList(uint32 addr, uint32 size);
++	// patch 0057: GX2CallDisplayList / GX2DirectCallDisplayList, right after OnGpuCommandMemory(kind 2): the address to hand the GPU
++	// (during a rollback's batch, a call into a list the command manager hadn't called before the restore gets a copy of it as it was)
++	uint32 CalledDisplayListAddress(uint32 addr);
+ 	// patch 0033: coreinit's FS was given a command on the current guest thread (kind 0 an open, 1 a read, 2 a write); patch 0054:
+ 	// with the FS client, the command block and the async result's message queue (0: none)
+ 	void OnFsCommand(uint32 kind, uint32 client, uint32 block, uint32 queue);

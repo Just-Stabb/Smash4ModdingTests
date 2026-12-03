@@ -2955,6 +2955,9 @@ Details: `cemu/README.md`, "Display lists kept off the pending frames' lists (00
 
 ### Phase 2 results: run 50, P116 (2026-12-03): 0055's write-back crashed the GPU thread
 
+**Corrected after run 51:** the write-back was not the cause (P120 crashed the same way without it; the lists don't change between
+their end and the restore, so there is no fill after the end). See "Phase 2 results: run 51" below.
+
 Only P116 was run (sync, 4 frames back every 4th frame): "P116 froze entirely after 5s." Details: `cemu/README.md`,
 "Display-list write-back off, the first batches logged (0056)".
 - **Crash:** right after the restore for a batch re-running 560 - 563: an access violation on the GPU thread in Latte's command
@@ -2980,6 +2983,30 @@ Only P116 was run (sync, 4 frames back every 4th frame): "P116 froze entirely af
 - **Run 51** (`docs/rollback-phase2.md`): P120 (P116 again), P121 (P120 with the redirect off, the control), P122 (2 frames, the
   regression check: P113 was clean), P123 (P117 / P114 again). Depth 7 waits until depth 4 is clean.
 
+### Phase 2 results: run 51, P120 - P122 (2026-12-03): both arms fail 4 frames back, 2 frames back clean
+
+Details: `cemu/README.md`, "Calls given the pending lists' copies (0057)". P123 wasn't run.
+- **P120** (0056, redirect on, sync 4 back every 4th frame) crashed at frame 301 as P116 did: the GPU thread executing a SET_RESOURCE
+  packet holding `0xCAFEBEEF` in frame K - 1's list (same registers as P116's dump), 0.9 ms after the restore, during the first
+  re-run draw side, which 4 frames back builds into K - 1's arena. During the batches K - 1's list changed by 64 bytes in half of
+  them; between their end and the restore the pending lists never changed.
+- **P121** (the same, redirect off): run 49's flashes, 265 GPU command errors, then Vulkan buffer memory ran out on the GPU thread at
+  frame 3137 (where run 48's P110 stopped too). The re-runs rebuilt the pending lists byte for byte.
+- **P122** (mispredict, 2 frames, redirect on): clean, 699 rollbacks to frame 4200, no G mismatch before the match's end at 3950.
+- **Reading (unconfirmed):** the game writes its placeholder blocks through its own pointer, past the GX2 write pointer the redirect
+  moves (H2), rather than filling them after the list's end (H1). Either way the GPU reads the live frame's lists from an arena the
+  re-runs are writing.
+
+### Phase 2, after run 51: the command manager's calls given copies (patch 0057, 2026-12-03)
+
+- **Copies:** at the restore the pending lists (K - 2, K - 1) are copied into a ring in Cemu's area; during the batch the command
+  manager's calls into them hand the GPU the copies (`CEMU_SMASH4_RB_DL_CALL`, on).
+- **Redirect `auto`** (default): 0055's redirect below 4 frames (as P122), in place from 4.
+- **Census** of `0xCAFEBEEF` words (as lists end, before the restore, in what calls hand the GPU, new at a batch's end, written past
+  the redirect), to settle H1 / H2.
+- **Run 52** (`docs/rollback-phase2.md`): P124 (P120 with 0057), P125 (2 frames, the regression check), P126 (mispredict 4), P127 (the
+  redirect forced on 4 frames back with the copies and the write-back: the H1 / H2 check).
+
 ### What's left before real netplay (plan, 2026-12-03)
 
 In priority order; a "round" is a patch plus a test run by the user (about half a day of work each, plus the user's time).
@@ -2995,7 +3022,9 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    to fix both, and run 49 tests the whole match at depths 2, 4 and 7. Run 49: the music's fix works (corrections all match long at
    depth 4); the display lists didn't (the command manager draws the live frame's lists while the first re-run draw side rebuilds
    their arena, 4 and 7 frames deep): 0055, run 50. Run 50: 0055's batch-end write-back put the game's placeholder packets back and
-   crashed the GPU thread at depth 4; 0056 turns it off, run 51 checks the redirect alone (with a control without it) and depth 2.
+   crashed the GPU thread at depth 4 (0056's reading, wrong: run 51's P120 crashed the same way without it, and without the redirect
+   P121 flashed and died on Vulkan memory); depth 2 is clean (P122). 0057 gives the command manager copies of the pending lists
+   during a batch; run 52.
 2. **The transport, 5 - 10 rounds.** GekkoNet (BSD-2, as Brawl Online uses) for input exchange, prediction, frame advantage and
    pacing; the session start at the first simulation frame (each side loads alone, as Brawl Online does); inputs through 0003's
    tape path (frame-anchored); the G checksum exchanged as the desync digest (cheap; the V lines and dumps on a mismatch for

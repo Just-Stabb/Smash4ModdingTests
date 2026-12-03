@@ -1940,3 +1940,67 @@ All four: `RB_EFFECTS=rewind`, `RB_DL_KEEP=count` (0056's default: compared, nev
   per-frame data the re-runs rewrite under the frame being drawn (uniform blocks, skinning).
 - P122: as clean as P113, corrections through the whole match, no G mismatch with P1 before the match's end. P123: the same 4 deep.
 - The builders: the `0056: display list ... ended by thread` lines name the thread building the list at `0x0E206260`.
+
+## Results: run 51 (P120, P121, P122), 2026-12-03
+
+**Going back 4 frames still breaks, with and without the last fix; going back 2 frames is fine.** P120 crashed after about 5 seconds
+the same way P116 did, so the last build's explanation (the write-back) was wrong. The dumps show the graphics side drawing the
+frame on screen next while the first replayed frame writes its own drawing commands over it: with the "build somewhere else" fix on,
+the game still writes a few placeholder blocks straight into the commands being drawn (the crash), and with it off (P121) it writes
+the whole frame's commands there (the flashes you saw, then after about 50 seconds the graphics driver ran out of memory, at the same
+moment run 48's P110 died). P122 (2 frames, wrong guesses through the whole match) played clean to the end, with no gameplay
+difference from P1 before the match's end.
+
+The new build (0057) stops the graphics side reading from the area being rewritten: when a rollback starts, it copies the drawing
+commands the graphics side hasn't drawn yet and hands it those copies until the rollback ends. Going back fewer than 4 frames stays as
+it was in P122. It also counts the placeholder blocks everywhere, to settle how the game writes them. The `P120_` - `P122_` files
+can go; keep `P1_smash4_checksums.log`, the `P107_` files and the `P69_` / `P72_` files.
+
+## Run 52: P124, P125, P126 and P127 (the graphics side given copies during a rollback)
+
+Four sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0057-smash4-rollback-display-list-call-copies.patch` too.
+The files `P124_sync_every4_depth4.bat`, `P125_mispredict2_play.bat`, `P126_mispredict4_play.bat` and
+`P127_sync_every4_depth4_check.bat` come with it (or unzip `Phase2_run52_bat_files.zip` into the folder with the new `Cemu.exe`).
+Delete `P123_mispredict4_play.bat` from run 51 (it would crash like P120). Keep `P1_smash4_checksums.log`, the `P107_` files and the
+`P69_` / `P72_` files in Cemu's log folder.
+
+1. Double-click `P124_sync_every4_depth4.bat` (P120 again, with the new fix). Set up the same match as in C8: Smash, 1 minute
+   timed, items off, **Kongo Jungle 64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch and
+   listen**: flashes of light, effects popping or trailing late (like the fireball), the damage and timer numbers flashing, the
+   music, or a crash or freeze (P121 froze about 50 s in, after a fireball). **Note the match timer** at anything you see or hear.
+   Let it play through the results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P125_mispredict2_play.bat` (P122 again: 2 frames on each wrong guess, the check that nothing broke) and do the same
+   match: sounds played twice or cut short, effects popping, DK jerking or snapping into place, the music, full speed.
+3. Double-click `P126_mispredict4_play.bat` (4 frames on each wrong guess) and do the same match: as P125, plus flashes and late
+   effects.
+4. Double-click `P127_sync_every4_depth4_check.bat` (a check for the logs: P124 with the re-runs' commands always built elsewhere,
+   as in P120, but with the new copies) and do the same match. It may flash or crash; note what you see and when.
+5. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P124_`, `P125_`, `P126_` and `P127_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, and any
+`smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in each, with the match timer where
+you noted it.
+
+**Settings:**
+
+| Session | Mode | Frames back | Display lists | Diagnostics |
+|---|---|---|---|---|
+| P124 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | `DL_CALL=1`, `DL_REDIRECT=auto` (in place), `DL_KEEP=count` | G checksum against P1; byte check on |
+| P125 | mispredict, `RB_DELAY=2`, `RB_GAP=0` | 2 | as P124 (`auto`: redirected) | G checksum against P1 only (play settings) |
+| P126 | mispredict, `RB_DELAY=4`, `RB_GAP=0` | 4 | as P124 (in place) | G checksum against P1 only (play settings) |
+| P127 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | `DL_CALL=1`, `DL_REDIRECT=1`, `DL_KEEP=on` | as P124 |
+
+All four: `RB_EFFECTS=rewind`, `RB_SKIP_STREAM=wait`, `DRAWTRACK=0`, `DRAWREFS=0`; P125 and P126 also `RB_CHECK=0`.
+
+**What it decides:**
+- The fix: P124 and P126 play through with no crash, no "Detected error in GPU command buffer" in `log.txt`, no flashes; the
+  `0056:` batch lines and the `0057:` lines show the command manager's calls into the pending lists given their copies and no call
+  handing the GPU placeholder words. If P124 still flashes with the copies used, something besides the lists (uniform blocks,
+  skinning) is read under the re-runs.
+- Depth 2: P125 as clean as P122.
+- H1 / H2: `0057:` lines. No live list ending with placeholder words and P127's "while a re-run pass ... built its list ... the
+  pending list ... changed" lines with placeholder words means the game writes them past GX2's write pointer (H2); live lists ending
+  with placeholders that calls outside rollbacks never hand the GPU means the game fills them later (H1).
+- Depth 7 (run 50's P118) after this, if depth 4 is clean.

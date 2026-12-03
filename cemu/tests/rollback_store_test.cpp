@@ -19,7 +19,7 @@
 // before a restore, 0050's wait off by default; 0050: a rollback waits for the command manager's present of the last scene render (its display lists drawn before the restore); 0049: Latte's buffer cache compared with memory at each draw (stale pages counted, uploaded again with =sync), the GPU frames' draws and stream-out writes in a window written out; 0048: the instances of the render data 0046 tears down taken out of NU's scenes before it (the hide's list, the manager's scenes), looked for after the restore, the scenes counted; 0047: the recorded draws' owners searched for (words pointing at their uniform blocks, registers' objects and 0046's torn-down instances, then at the objects holding those); 0046: render data the restore forgets (made after the restored point, live or torn down and held) torn down before it, the word as of the restored point read from the frames' pre-images; 0045: the draws' effect-heap attribute buffers hashed and followed across frames (unchanged for 60+ frames counted), a draw record between two presents shown, the whole memory reported to the buffer cache after a restore (CEMU_SMASH4_RB_GPU_FLUSH=all); 0044: held teardowns / frees made only at a save no coming rollback goes back past, a deferred free a restore undid held again (not when its pointer is in a free block of the effect heap by then); 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0056 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0057 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -54,7 +54,13 @@ void PPCRecompiler_attemptEnter(PPCInterpreter_t*, uint32) {}
 RPLModule* RPLLoader_FindModuleByCodeAddr(uint32) { return nullptr; }
 uint32 RPLLoader_GetMaxCodeOffset() { return 0; }
 bool cemuLog_log(LogType, std::string_view) { return true; }
-uint32 coreinit_allocFromSysArea(uint32, uint32) { return 0x0E100000; }   // 0055: the redirected lists' scratch buffer
+uint32 coreinit_allocFromSysArea(uint32 size, uint32)                    // 0055: the redirected lists' scratch buffer; 0057: the copies' ring
+{
+	static uint32 next = 0x0E100000;
+	const uint32 r = next;
+	next += (size + 0xFF) & ~0xFFu;
+	return r;
+}
 namespace coreinit
 {
 	OSThread_t* OSGetCurrentThread() { return nullptr; }
@@ -2188,6 +2194,110 @@ static void TestPendingKeep()
 	s_rbEfOn = ef0;
 }
 
+// 0057: during a batch the command manager's calls into a pending list get a copy of it as it was before the restore; 4 frames or
+// more deep (auto) the re-runs build in place; placeholder words (0xCAFEBEEF) counted where lists end, before the restore, in what a
+// call hands the GPU and new at the batch's end; a pending list changed while a redirected list is built is counted (past the redirect)
+static void TestDlCallCopy()
+{
+	Setup(false);
+	const int mode0 = s_rbMode;
+	s_rbMode = RB_SYNC;
+	s_rbDkMode = RB_DK_COUNT;
+	s_rbDcOn = s_rbDrOn = s_rbDrAuto = true;
+	s_logicThread = 0;
+	RbDkReset();
+	s_rbDk.clear();
+	RbDkLog("test:");
+	const uint32 AR[3] = { A + 0x20000, A + 0x24000, A + 0x28000 };
+	auto beef = [&](uint32 a, uint32 words) {
+		for (uint32 i = 0; i < words; i++)
+			*(uint32*)(memory_base + a + i * 4) = _swapEndianU32(0xCAFEBEEF);
+	};
+	auto build = [&](uint64 f, uint8 v, uint32 placeholders) {
+		s_frame = f;
+		const uint32 a = AR[f % 3];
+		memset(memory_base + a, v, 0x200);
+		beef(a + 0x40, placeholders);
+		OnGpuCommandMemory(a, 0x80000, 1);
+		OnGpuCommandMemory(a, 0x200, 3);
+	};
+	for (uint64 f = 20; f <= 22; f++)
+		build(f, (uint8)f, 0);
+	CHECK(s_rbCbEndLive == 0);
+	build(23, 23, 4);                                    // a live list ending with a placeholder block: counted
+	CHECK(s_rbCbEndLive == 1 && s_rbCbEndLiveWords == 4);
+	// 4 frames deep (21 .. 24): built in place; 22's and 23's lists copied
+	RbDkAtRestore(24, 21);
+	CHECK(s_rbDrInPlace && s_rbDrPend.size() == 2 && s_rbDcCopies == 2 && s_rbCbAtRestore == 4 && s_rbDcRing >= 0x0E100000);
+	for (auto& r : s_rbDrPend)
+		CHECK(r.copy >= s_rbDcRing && r.copy < s_rbDcRing + RB_DC_RING && !memcmp(memory_base + r.copy, memory_base + r.a, r.n));
+	s_rbRerun = true;
+	s_frame = 20;                                        // the draw side of 20 again: 23's arena
+	CHECK(RedirectDisplayList(AR[20 % 3], 0x80000) == AR[20 % 3] && s_rbDrRedirected == 0);
+	memset(memory_base + AR[23 % 3], 0x99, 0x200);       // rebuilt in place
+	s_logicThread = 1;                                   // this thread is the command manager now
+	OnGpuCommandMemory(AR[23 % 3], 0x200, 2);            // 23's whole list: its copy, with its placeholders
+	const uint32 at = CalledDisplayListAddress(AR[23 % 3]);
+	CHECK(at != AR[23 % 3] && memory_base[at] == 23 && s_rbDcMapped == 1 && s_rbCbCallsIn == 1 && s_rbCbCallWords == 4);
+	SkipDisplayListCall();
+	CHECK(CalledDisplayListAddress(AR[23 % 3]) == AR[23 % 3]);   // taken once
+	OnGpuCommandMemory(AR[22 % 3] + 0x100, 0x200, 2);    // runs past 22's list: no copy holds it
+	CHECK(CalledDisplayListAddress(AR[22 % 3] + 0x100) == AR[22 % 3] + 0x100 && s_rbDcUnmapped == 1);
+	SkipDisplayListCall();
+	OnGpuCommandMemory(AR[21 % 3], 0x20, 2);             // not pending
+	CHECK(CalledDisplayListAddress(AR[21 % 3]) == AR[21 % 3] && s_rbDcMapped == 1);
+	SkipDisplayListCall();
+	s_logicThread = 0;
+	s_rbRerun = false;
+	RbDkAtBatchEnd();
+	CHECK(!s_rbDrInPlace && !s_rbDrBatch && s_rbCbNewAtEnd == 0 && s_rbDrBatchLogged == 1);
+	s_logicThread = 1;
+	OnGpuCommandMemory(AR[23 % 3], 0x200, 2);            // outside a batch: the arena
+	CHECK(CalledDisplayListAddress(AR[23 % 3]) == AR[23 % 3] && s_rbDcMapped == 1);
+	SkipDisplayListCall();
+	s_logicThread = 0;
+	// 2 frames deep (25 .. 26): the redirect as before; a pending list written past it while a redirected list is built: counted
+	build(24, 24, 0);
+	build(25, 25, 0);
+	RbDkAtRestore(26, 25);
+	CHECK(!s_rbDrInPlace && s_rbDrPend.size() == 2);
+	s_rbRerun = true;
+	s_frame = 24;
+	CHECK(RedirectDisplayList(AR[24 % 3], 0x80000) == s_rbDrScratch && s_rbDrRedirected == 1);
+	OnGpuCommandMemory(AR[24 % 3], 0x80000, 1);
+	beef(AR[24 % 3] + 0x80, 16);                         // into the arena, past GX2's write pointer
+	OnGpuCommandMemory(AR[24 % 3], 0x180, 3);
+	CHECK(s_rbLkLists == 1 && s_rbLkBytes == 64 && s_rbLkBeef == 16);
+	s_rbRerun = false;
+	RbDkAtBatchEnd();
+	CHECK(s_rbCbNewAtEnd == 16);
+	// off: no copies, calls go to the arena
+	s_rbDcOn = false;
+	RbDkAtRestore(26, 25);
+	for (auto& r : s_rbDrPend)
+		CHECK(r.copy == 0);
+	s_logicThread = 1;
+	OnGpuCommandMemory(AR[25 % 3], 0x200, 2);
+	CHECK(CalledDisplayListAddress(AR[25 % 3]) == AR[25 % 3]);
+	SkipDisplayListCall();
+	s_logicThread = 0;
+	RbDkAtBatchEnd();
+	s_rbDcOn = true;
+	// DL_REDIRECT=1 (not auto): redirected 4 frames deep too
+	s_rbDrAuto = false;
+	RbDkAtRestore(26, 23);
+	CHECK(!s_rbDrInPlace);
+	RbDkAtBatchEnd();
+	s_rbDrAuto = true;
+	RbDkLog("test:");
+	CHECK(s_rbDcMapped == 0 && s_rbCbEndLive == 0 && s_rbLkLists == 0 && s_rbCbNewAtEnd == 0 && s_rbDcCopies == 0);
+	RbDkReset();
+	s_rbDk.clear();
+	s_rbDkHeld = 0;
+	s_rbMode = mode0;
+	s_rbDkMode = RB_DK_COUNT;
+}
+
 // 0054: display lists copied with their frame when they end; after a restore to point P the copies of frames P-2 and P-1 that differ
 // from memory written back in build order (count: only compared), the copies of P on dropped, old ones aged out; the sound stream's FS
 // objects left out of the snapshot (inside it only), its idle wait recognised, a rollback's wait for it ending at once when idle and
@@ -2219,7 +2329,8 @@ static void TestDlKeepAndStream()
 	CHECK(s_rbDrRollbacks == 1 && s_rbDrPend.size() == 2 && s_rbDrPendLists == 2 && s_rbDrBatch && s_rbDrNoPend == 0);
 	s_rbRerun = true;
 	s_frame = 9;                                         // the draw side of 9 again: 12's arena
-	CHECK(RedirectDisplayList(AR[9 % 3], 0x80000) == 0x0E100000 && s_rbDrRedirected == 1 && s_rbDrBegun == 1);
+	CHECK(RedirectDisplayList(AR[9 % 3], 0x80000) == s_rbDrScratch && s_rbDrScratch >= 0x0E100000 && s_rbDrScratch != s_rbDcRing &&
+		s_rbDrRedirected == 1 && s_rbDrBegun == 1);
 	CHECK(RedirectDisplayList(AR[11 % 3], 0x200) == AR[11 % 3] && s_rbDrRedirected == 1);   // 11's arena: nothing pending there
 	CHECK(RedirectDisplayList(AR[13 % 3], 0x100000) == AR[13 % 3] && s_rbDrTooBig == 1);    // more than the scratch buffer holds
 	OnGpuCommandMemory(AR[9 % 3], 0x80000, 1);
@@ -3167,6 +3278,7 @@ int main()
 	TestEftFrameBuffers();                               // 0051
 	TestPendingKeep();                                   // 0053
 	TestDlKeepAndStream();                               // 0054 / 0055
+	TestDlCallCopy();                                    // 0057
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
