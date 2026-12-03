@@ -2727,7 +2727,7 @@ into the match ("P116 froze entirely after 5s"); P117 - P119 weren't run. The lo
 Checked here: 0001 - 0056 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from);
 `cemu/tests/rollback_store_test.cpp` (0056: a list changed after its end is kept as it is at the batch's end, not put back to the
 end-time copy; one changed during the batch goes back (with `=on`) to its bytes before the restore; a list pending twice at one
-address is taken once; the first batch logged; the builders named once each) passes, also with AddressSanitizer and UBSan.
+address is taken once; the first batch logged; the builders named once each) passes, also with AddressSanitizer and UBSan. Built with MSVC on Actions: run 47153104083 (commit 523115c; every step passed; no warning in the changed files).
 
 ## Where phase 2 stands (after run 50)
 

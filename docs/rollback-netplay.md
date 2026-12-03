@@ -2976,6 +2976,7 @@ Only P116 was run (sync, 4 frames back every 4th frame): "P116 froze entirely af
 - **Logged early:** the first 12 batches get a line each (pending lists, re-run lists in the scratch buffer, the command manager's
   calls, the lists changed during the batch), and the threads ending display lists are named, so a crash in the first seconds
   still leaves the counts.
+- **Built** with MSVC on Actions: run 47153104083 (commit 523115c; every step passed; no warning in the changed files).
 - **Run 51** (`docs/rollback-phase2.md`): P120 (P116 again), P121 (P120 with the redirect off, the control), P122 (2 frames, the
   regression check: P113 was clean), P123 (P117 / P114 again). Depth 7 waits until depth 4 is clean.
 
