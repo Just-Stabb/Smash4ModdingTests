@@ -2655,7 +2655,7 @@ Details: `cemu/README.md`, "The buffer cache against memory (0049)".
   it reads is compared page by page with what Latte's buffer cache holds (stale pages counted and named; `=sync` uploads them
   again, a candidate fix); draws reading stream-out data are counted anywhere; `CEMU_SMASH4_GPUSEQ` writes a window of GPU frames
   (each effect / stream-out draw with its buffers' hashes, each stream-out write, a line per frame) to compare frame by frame.
-- **Not built yet.**
+- **Built** with MSVC on Actions: run 47054626505 (commit d06b33a; every step passed; no warning in the changed files).
 - **Run 43** (`docs/rollback-phase2.md`): P89 (every 4th frame), P90 (no rollback), P91 (every frame), P92 (every 4th frame, stale
   pages uploaded again).
 

@@ -2304,7 +2304,9 @@ buffers outside both regions asked only for stream-out pages, a rendering-area b
 uncached buffer counted; stale pages counted, named and, with `sync`, asked to be uploaded again; the sequence window opening
 after the first GPU frame in range, a draw with no effect buffer left out, the stream-out write line, a restore marked on its GPU
 frame, the file written once when the window ends; the log resetting the counts) passes, also with AddressSanitizer and UBSan.
-Latte's buffer cache itself can't run in the test (no GPU). Not built yet.
+Latte's buffer cache itself can't run in the test (no GPU). **Built** with MSVC on Actions: run 47054626505 (commit d06b33a;
+every step passed; no warning in `Smash4Probe.cpp`, `LatteBufferCache.cpp` or `LatteBufferData.cpp`). Not run yet: run 43
+(`docs/rollback-phase2.md`, P89 / P90 / P91 / P92).
 
 ## Updating the base
 
