@@ -20,7 +20,7 @@ Now:
 cemu/README.md "Calls given the pending lists' copies (0057)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
 
 diff --git a/src/Cafe/OS/libs/gx2/GX2_Command.cpp b/src/Cafe/OS/libs/gx2/GX2_Command.cpp
-index 841c4c9..6d7c6d8 100644
+index 841c4c9..3f5684b 100644
 --- a/src/Cafe/OS/libs/gx2/GX2_Command.cpp
 +++ b/src/Cafe/OS/libs/gx2/GX2_Command.cpp
 @@ -434,7 +434,7 @@ namespace GX2
@@ -37,7 +37,7 @@ index 841c4c9..6d7c6d8 100644
  			GX2Command_Flush(0x100, false);
  		}
 -		GX2Command_SubmitCommandBuffer(static_cast<uint32be*>(addr), size / 4, nullptr, false);
-+		GX2Command_SubmitCommandBuffer(static_cast<uint32be*>(memory_getPointerFromVirtualOffset(Smash4Probe::CalledDisplayListAddress(
++		GX2Command_SubmitCommandBuffer(reinterpret_cast<uint32be*>(memory_getPointerFromVirtualOffset(Smash4Probe::CalledDisplayListAddress(
 +			memory_getVirtualOffsetFromPointer(addr)))), size / 4, nullptr, false); // patch 0057
  	}
  
