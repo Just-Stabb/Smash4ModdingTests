@@ -2593,7 +2593,7 @@ Details: `cemu/README.md`, "Forgotten model render data torn down (0046)".
 - **The fix:** right before a restore, render data made in the frames it takes back that the restored model won't hold is torn
   down the game's way, held teardowns of it are made instead of dropped (with a model made in those frames, its other held releases
   too), and the snapshot pages that writes are put back, so the restore stays exact.
-- **Not built yet.**
+- **Built** with MSVC on Actions: run 47029432432 (commit b6b534b; every step passed; no warning in the changed files).
 - **Run 40** (`docs/rollback-phase2.md`): P82 (every 4th frame, draws recorded) and P83 (every frame, draws recorded), against
   run 39's P80.
 

@@ -2128,7 +2128,8 @@ executable and `exe_v46z_gkb21_cem16` (0046's 12: the constructor, its four call
 its other render object, and an older model's lazily made render data); kept when its model held the same object at p0, not
 looked at before p0, left when its model no longer holds it; the word at p0 from the frames' pre-images, an unwritten word and one
 outside the snapshot as they are now, and from the full store's copy; no guest thread: nothing taken; a teardown made now forgets
-its record; the log's reset) passes, also with AddressSanitizer and UBSan. Not built yet. Not run yet: run 40
+its record; the log's reset) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 47029432432 (commit b6b534b; every step passed;
+no warning in `Smash4Probe.cpp`). Not run yet: run 40
 (`docs/rollback-phase2.md`, P82 / P83).
 
 ## Updating the base
