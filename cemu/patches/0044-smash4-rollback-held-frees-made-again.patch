@@ -1,0 +1,262 @@
+Smash 4 rollback phase 2, after run 37: held effect-library deferred frees that a restore undid are held again and made again (a
+free made at a save that the next rollback went back past was lost, its block leaked); applied after 0001-0043 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 37: P73 (every 4th frame), P74 (every frame), P75 (no rollback), with 0043's
+retag on. The effect heap's used tail climbed in both rollback runs (0x4946a56c at 250 to 0x494d6c6c in P73 and 0x4951a46c in
+P74 at 4200) and stayed at 0x4945d2ec - 0x4946d0ec in P75; the blocks above 0x49468f80 (0x100 - 0x1200 bytes of 0x80-byte
+particle records) were used in P73 / P74 and free in P75, and never changed again (frames 2402 and 3602 byte for byte). A held
+free is made at the top of RbSave(k), so save k holds it, and the rollback right after (back to k - depth) restored a save from
+before it: the block was allocated again and the held entry gone. P74 at frame 253: the free that P75 makes (free head
+0x49468f80) is there and is gone at 254. With a rollback every 4th frame the makes of 2 saves in 4 were undone, every frame most.
+Now:
+- a restore puts back what a save after its point made: an effect-library deferred free (0x04A58D04) is held again and made again
+  by the re-run's saves (at the same save as the first time, so the frees come at the frames they come without rollbacks), unless
+  its pointer lies in a free block of the effect heap by then; the model teardowns / releases (render objects outside the
+  snapshot) are counted, not made twice. CEMU_SMASH4_RB_TD_REMAKE=0: as before;
+- CEMU_SMASH4_RB_TD_SAFE=1 (off by default): nothing is made at a save the coming rollback goes back past (it waits for the next
+  one no rollback undoes, at most 64 frames);
+- counted every 600 frames and at the end ("0044: ...").
+cemu/README.md "Held frees a restore undid, made again (0044)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index d484524..94a4a40 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -6770,6 +6770,7 @@ namespace Smash4Probe
+ 		uint32 obj, flags;
+ 		uint32 fn = RB_TD_FN;                         // 0021: what to call (0x034786D4, or the vtable slot read at the site)
+ 		uint32 site = RB_TD_SITE;
++		bool again = false;                           // 0044: made once, then a restore undid it: held again
+ 	};
+ 	static std::vector<RbTdHeld> s_rbTdHeld;
+ 	static uint64 s_rbTdTag = 0;
+@@ -6781,12 +6782,63 @@ namespace Smash4Probe
+ 	// Now a restore to p0 sets the tag to p0 (the step the re-run starts with); CEMU_SMASH4_RB_TD_RETAG=0: as before
+ 	static bool s_rbTdRetagOn = true, s_rbTdAfterRestore = false;
+ 	static uint64 s_rbTdFirstHolds = 0, s_rbTdRetags = 0;
++	// 0044: run 37 (P73 / P74) still leaked: the effect heap's used blocks climbed 0x4946A56C -> 0x494D6C6C (P73) and 0x4951A46C (P74) by
++	// frame 4200, where the run without rollbacks (P75) stayed at 0x4945D2EC - 0x4946D0EC; the blocks above (0x100 - 0x1200 bytes of
++	// 0x80-byte particle records) never changed again (frames 2402 / 3602 byte for byte). A held free is made at the top of RbSave(k),
++	// so save k and the later ones hold it, and a rollback right after (back to k - depth: the step end right after a live save, or
++	// a re-run's last save that the next rollback goes back past) restores a save taken before it was made: the block is allocated
++	// again, while the held entry is gone. P74 shows it at frame 253: the free that the run without rollbacks makes (free head
++	// 0x49468F80) is there at 253 and gone at 254. A rollback every 4th frame lost the makes of 2 saves in 4, every frame most of them.
++	// Now what a restore undoes (made at a save after the restored point) is held again when it's an effect-library deferred free (all
++	// its bytes are in the snapshot): the re-run's saves make it again, at the same save as the first time (its first one past reach),
++	// so the heap's frees come at the frames they come without rollbacks; not when its pointer is in a free block of the effect heap by
++	// then. The model teardowns' and releases' render objects are outside the snapshot: made once only, counted.
++	// CEMU_SMASH4_RB_TD_REMAKE=0: not held again. And CEMU_SMASH4_RB_TD_SAFE=1 (off by default: the frees then come a save or two
++	// later than without rollbacks, so the heap's layout differs) makes nothing at a save the coming rollback goes back past: it waits
++	// for the next save no rollback undoes (sync: the next rollback is the one after save R, the first multiple of N from this save, or
++	// past the batch for a re-run's save, and from the first frame rollbacks start, back to R - depth; mispredict: an open window, back
++	// to its start), at most RB_TD_WAIT_MAX frames past its first chance
++	struct RbTdMade
++	{
++		uint64 at;                                    // the save whose top made it
++		RbTdHeld t;
++	};
++	static std::vector<RbTdMade> s_rbTdMade;
++	static bool s_rbTdSafeOn = false, s_rbTdRemakeOn = true;
++	constexpr uint64 RB_TD_WAIT_MAX = 64;
++	static uint64 s_rbTdWaitSaves = 0, s_rbTdWaitEntries = 0, s_rbTdLate = 0, s_rbTdUndoneMade = 0, s_rbTdAgain = 0, s_rbTdUndoneOther = 0;
++	static uint64 s_rbTdRemade = 0, s_rbTdRemakeFree = 0;
++	static bool RbExpHeapFree(uint32 heap, std::vector<std::pair<uint32, uint32>>& out, uint32 probe, bool* inFree);
+ 
+ 	static uint64 RbTdReach()
+ 	{
+ 		return (uint64)std::max(s_rbDepth, s_rbDelay) + 2;
+ 	}
+ 
++	// 0044: whether no rollback to come goes back past save k (what its top makes stays made)
++	static bool RbTdSaveSafe(uint64 k)
++	{
++		if (!s_rbTdSafeOn)
++			return true;
++		if (s_rbMode == RB_SYNC)
++		{
++			const uint64 n = std::max<uint32>(s_rbEvery, 1);
++			uint64 from = s_rbRerun ? s_rbToFrame + 2 : k; // a re-run's saves: the next rollback follows a live save after the batch
++			from = std::max<uint64>({ from, s_rbFrom, s_rbFirstFrame + s_rbDepth + 1 }); // none before rollbacks start
++			const uint64 r = (from + n - 1) / n * n;
++			return k + s_rbDepth <= r;
++		}
++		if (s_rbMode == RB_MISPREDICT)
++			return !(s_rbWin && k > s_rbWinStart);
++		return true;
++	}
++
++	// 0044: what save k's top made, for a restore that goes back past it
++	static void RbTdNoteMade(uint64 k, const RbTdHeld& t)
++	{
++		s_rbTdMade.push_back({ k, t });
++	}
++
+ 	static bool RbTdActive()
+ 	{
+ 		return s_rbTdOn && s_rbTdHooked && RbActive() && CurThreadDet() == s_logicThread;
+@@ -6798,14 +6850,67 @@ namespace Smash4Probe
+ 		s_rbSt.tdApplied++;
+ 	}
+ 
++	// 0044: a deferred free a restore undid isn't made again when its pointer is in a free block of the effect heap by now
++	static bool RbTdAgainFreed(const RbTdHeld& t)
++	{
++		if (!t.again)
++			return false;
++		bool inFree = false;
++		std::vector<std::pair<uint32, uint32>> none;
++		const uint32 heap = s_rbEftLo.load();
++		if (heap && RbExpHeapFree(heap, none, t.flags, &inFree) && inFree)
++		{
++			s_rbTdRemakeFree++;
++			return true;
++		}
++		s_rbTdRemade++;
++		return false;
++	}
++
++	static bool RbTdMake(const RbTdHeld& t)
++	{
++		if (RbTdAgainFreed(t))
++			return false;
++		RbTdRun(t);
++		return true;
++	}
++
+ 	// at the top of RbSave(k): the held teardowns out of reach are made (before the save takes the state)
+ 	static void RbTdOnSave(uint64 k)
+ 	{
+ 		s_rbTdTag = k;
+ 		s_rbTdAfterRestore = false;                   // 0043
++		{
++			// 0044: made entries no restore can reach any more (a restore goes back at most RbTdReach() saves)
++			size_t m = 0;
++			for (auto& e : s_rbTdMade)
++				if (e.at + RbTdReach() + 2 >= k)
++					s_rbTdMade[m++] = e;
++			s_rbTdMade.resize(m);
++		}
+ 		if (s_rbTdHeld.empty() || k <= RbTdReach())
+ 			return;
+ 		const uint64 limit = k - RbTdReach();
++		if (!RbTdSaveSafe(k))
++		{
++			// 0044: the coming rollback goes back past this save: made at the next one it doesn't (unless one waited too long)
++			uint64 due = 0, old = 0;
++			for (auto& t : s_rbTdHeld)
++				if (t.tag < limit)
++				{
++					due++;
++					old += t.tag + RB_TD_WAIT_MAX < limit;
++				}
++			if (!due)
++				return;
++			if (!old)
++			{
++				s_rbTdWaitSaves++;
++				s_rbTdWaitEntries += due;
++				return;
++			}
++			s_rbTdLate++;
++		}
+ 		std::vector<RbTdHeld> run;
+ 		size_t j = 0;
+ 		for (auto& t : s_rbTdHeld)
+@@ -6824,7 +6929,8 @@ namespace Smash4Probe
+ 			return;
+ 		}
+ 		for (auto& t : run)
+-			RbTdRun(t);
++			if (RbTdMake(t))
++				RbTdNoteMade(k, t);                   // 0044
+ 		if (!RbHeapsCheck("after held teardowns / frees were made")) // 0023
+ 			RbStopAfterBatch("a heap was damaged after held teardowns / frees were made");
+ 	}
+@@ -6841,6 +6947,27 @@ namespace Smash4Probe
+ 				s_rbTdHeld[j++] = t;
+ 		}
+ 		s_rbTdHeld.resize(j);
++		// 0044: what a save after p0 made, the restore undid: a deferred free is held again (its tag is before p0: kept), the rest counted
++		j = 0;
++		for (auto& e : s_rbTdMade)
++		{
++			if (e.at <= p0)
++			{
++				s_rbTdMade[j++] = e;
++				continue;
++			}
++			s_rbTdUndoneMade++;
++			if (s_rbTdRemakeOn && e.t.site == RB_TD_DEFER_SITE)
++			{
++				RbTdHeld t = e.t;
++				t.again = true;
++				s_rbTdHeld.push_back(t);
++				s_rbTdAgain++;
++			}
++			else
++				s_rbTdUndoneOther++;
++		}
++		s_rbTdMade.resize(j);
+ 		if (s_rbTdRetagOn && s_rbTdTag != p0)         // 0043: the re-run's first step holds with its own point's tag
+ 		{
+ 			s_rbTdTag = p0;
+@@ -6853,10 +6980,11 @@ namespace Smash4Probe
+ 	{
+ 		if (!s_rbTdHeld.empty() && PPCInterpreter_getCurrentInstance())
+ 			for (auto& t : s_rbTdHeld)
+-				RbTdRun(t);
++				RbTdMake(t);
+ 		else
+ 			s_rbSt.tdDropped += s_rbTdHeld.size();
+ 		s_rbTdHeld.clear();
++		s_rbTdMade.clear();                           // 0044: no restore comes after this
+ 	}
+ 
+ 	// 0021: a model destructor's release through a vtable (bctrl; r3 the object, ctr the slot read just before)
+@@ -7280,6 +7408,7 @@ namespace Smash4Probe
+ 		{
+ 			s_rbSt.tdDropped += s_rbTdHeld.size();       // a damaged heap: the held teardowns / frees aren't made (leaked)
+ 			s_rbTdHeld.clear();
++			s_rbTdMade.clear();                       // 0044
+ 		}
+ 		else
+ 			RbTdFlush();
+@@ -8430,6 +8559,13 @@ namespace Smash4Probe
+ 			s_rbTdRetags, s_rbTdRetagOn ? "" : ": off, CEMU_SMASH4_RB_TD_RETAG=0, so not set", s_rbFwLines,
+ 			words, s_rbFxNoise);
+ 		s_rbTdFirstHolds = s_rbTdRetags = s_rbFwLines = s_rbFxNoise = 0;
++		Log("[rb] {} session {} frame {}: 0044: saves that made nothing because the coming rollback goes back past them {} ({} entries "
++			"waited), made there anyway after waiting {}+ frames {}; made at a save a restore then went back past {}: effect-library deferred "
++			"frees held again {} (made again {}, in a free block by then {}), other teardowns / releases (made once only) {}; held now {}, "
++			"made and still reachable {}", when, s_sessionIndex, s_frame, s_rbTdWaitSaves, s_rbTdWaitEntries, RB_TD_WAIT_MAX, s_rbTdLate,
++			s_rbTdUndoneMade, s_rbTdAgain, s_rbTdRemade, s_rbTdRemakeFree, s_rbTdUndoneOther, s_rbTdHeld.size(), s_rbTdMade.size());
++		s_rbTdWaitSaves = s_rbTdWaitEntries = s_rbTdLate = s_rbTdUndoneMade = s_rbTdAgain = s_rbTdUndoneOther = 0;
++		s_rbTdRemade = s_rbTdRemakeFree = 0;
+ 	}
+ 	static void RbLcLog(const char* when)
+ 	{
+@@ -10043,6 +10179,7 @@ namespace Smash4Probe
+ 		s_rbTdHeld.clear();                           // 0020
+ 		s_rbTdTag = 0;
+ 		s_rbTdAfterRestore = false;                   // 0043
++		s_rbTdMade.clear();                           // 0044
+ 		s_rbHeapCheckBuilt = false;                   // 0023
+ 		s_rbHeapCheckList.clear();
+ 		s_rbStopAfter.clear();                        // 0024
+@@ -10327,6 +10464,8 @@ namespace Smash4Probe
+ 		s_rbRenderOn = SettingOn("CEMU_SMASH4_RB_RENDER"); // 0018; 0020: off by default
+ 		s_rbTdOn = !Setting("CEMU_SMASH4_RB_TEARDOWN_HOLD") || SettingOn("CEMU_SMASH4_RB_TEARDOWN_HOLD"); // 0020
+ 		s_rbTdRetagOn = !Setting("CEMU_SMASH4_RB_TD_RETAG") || SettingOn("CEMU_SMASH4_RB_TD_RETAG"); // 0043
++		s_rbTdSafeOn = SettingOn("CEMU_SMASH4_RB_TD_SAFE");   // 0044: off by default
++		s_rbTdRemakeOn = !Setting("CEMU_SMASH4_RB_TD_REMAKE") || SettingOn("CEMU_SMASH4_RB_TD_REMAKE"); // 0044
+ 		s_rbGpuDrainOn = !Setting("CEMU_SMASH4_RB_GPU_DRAIN") || SettingOn("CEMU_SMASH4_RB_GPU_DRAIN");
+ 		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");
+ 		s_rbSkipPresentOn = !Setting("CEMU_SMASH4_RB_SKIP_PRESENT") || SettingOn("CEMU_SMASH4_RB_SKIP_PRESENT");
+@@ -10527,6 +10666,9 @@ namespace Smash4Probe
+ 				"(off: CEMU_SMASH4_RB_TD_RETAG=0)", s_rbFxDumpMask.size() >= 2 ? mask : std::string("off (CEMU_SMASH4_FXDUMP_MASK=prefix,prefix)"),
+ 				s_rbFw.empty() ? std::string("off (CEMU_SMASH4_FXWORDS=default)") : fmt::format("{} items, FW lines in the checksum log at each live save",
+ 				s_rbFw.size()));
++			Log("[rb] 0044: effect-library deferred frees a restore undid held again and made again {}; held teardowns / frees made only at a "
++				"save no coming rollback goes back past {}", s_rbTdRemakeOn ? "(on)" : "(off: CEMU_SMASH4_RB_TD_REMAKE=0)",
++				s_rbTdSafeOn ? "(on: CEMU_SMASH4_RB_TD_SAFE=1)" : "(off)");
+ 		}
+ 		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}; traced re-run passes {}",
+ 			RB_RENDER_START, RB_RENDER_END, s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out",

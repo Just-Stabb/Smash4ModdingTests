@@ -2532,6 +2532,27 @@ Details: `cemu/README.md`, "The held teardowns' tag after a restore, the dumps' 
 - **Built** with MSVC on Actions: run 46998715681 (commit 821da77; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 37** (`docs/rollback-phase2.md`): P73 (every 4th frame), P74 (every frame), P75 (no rollback, against P73).
 
+### Phase 2 results: run 37, P73, P74 and P75 (2026-12-03)
+
+The 0043 build (Actions run 46998715681). The user: "I didn't notice any differences in the effects between P74 and the other
+rollback every frame tests". 0043's counters fired from the first window (held in a re-run's first step 24 / 122 in P73 / P74), but
+the effect heap still leaked: its used tail climbs to `0x494d6c6c` (P73) / `0x4951a46c` (P74) by frame 4200 and stays at
+`0x4945d2ec` - `0x4946d0ec` without rollbacks (P75); the blocks above `0x49468f80` hold particle arrays that never change again.
+Damage against three runs without rollbacks (P69, P72, P75): 29 / 44 / 72 / 173 pages at 302 / 1202 / 2402 / 3602 in P73 (effect
+heap 11 / 26 / 46 / 105). The cause: a held free made at a save is undone when the next rollback goes back past that save, and its
+held entry is already gone (P74 frame 253: the free P75 makes is there, and gone at 254). The camera is one update ahead only in the
+first live step after a batch and equal the step after (not the root); the effect-library word `0x48254aa4` never differed.
+G mismatches 0 in all three.
+
+### Phase 2, after run 37: held frees a restore undid, made again (patch 0044, 2026-12-03)
+
+Details: `cemu/README.md`, "Held frees a restore undid, made again (0044)".
+- **Fix:** a restore holds again the effect-library deferred frees that saves after its point made, and the re-run's saves make them
+  again at the same save as the first time (`CEMU_SMASH4_RB_TD_REMAKE`, on); the model teardowns undone that way are counted.
+- **Option:** `CEMU_SMASH4_RB_TD_SAFE=1` makes nothing at a save a coming rollback goes back past (the model teardowns included).
+- **Not built yet.**
+- **Run 38** (`docs/rollback-phase2.md`): P76 (every 4th frame), P77 (every frame), P78 (every 4th frame, `CEMU_SMASH4_RB_TD_SAFE=1`).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

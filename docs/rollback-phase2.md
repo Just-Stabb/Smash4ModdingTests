@@ -1292,3 +1292,38 @@ files, and any `smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zippe
 - Whether a rollback every frame still leaves more effects stuck than one every 4th frame (the fix in P74).
 - The bytes of every page only rollbacks change (P73 / P74), and the same pages without rollbacks (P75).
 - The frame where the effect-library word, the effect heap and the camera first differ from a run without rollbacks (the FW lines).
+
+## Results: run 37 (P73, P74, P75), 2026-12-03
+
+All three ran. You saw no difference in the effects in P74 against the earlier every-frame tests. The files show why: the effects'
+memory still fills up with rollbacks. When an effect ends, the game frees its memory a few frames later; the rollback code holds
+such a free back and makes it later, and a free it made just before a rollback was taken back by that rollback, which put the
+memory back as it was before, with nothing left to free it again. The effects' memory then keeps blocks of dead particles for good
+(their bytes never change again), more with a rollback every frame. The camera is a frame ahead right after each rollback and back in
+step the next frame, so it isn't the cause. The new build (patch 0044) frees those blocks again after the rollback, at the same
+moment as without rollbacks, and has a second rule to try in P78.
+
+## Run 38: P76, P77 and P78 (every 4th frame, every frame, every 4th frame with the second rule)
+
+Three sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0044-smash4-rollback-held-frees-made-again.patch` too. The files
+`P76_sync_every4_frees.bat`, `P77_sync_frees.bat` and `P78_sync_every4_safe.bat` come with it (or unzip `Phase2_run38_bat_files.zip`
+into the folder with the new `Cemu.exe`). Keep `P1_smash4_checksums.log` and **all the `P69_` and `P72_` files** in Cemu's log
+folder: these sessions compare themselves with them (each stops with a message if they're missing). The `P73_` - `P75_` files can go.
+
+1. Double-click `P76_sync_every4_frees.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**,
+   you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch** the effects: do any still get stuck, light
+   up when DK charges or rolls, flash red / green / blue? Let it play through the results back to the main menu, wait about a minute,
+   close Cemu.
+2. Double-click `P77_sync_frees.bat` (a rollback every frame) and do the same match. Compare with P74: fewer stuck effects?
+3. Double-click `P78_sync_every4_safe.bat` (every 4th frame, the second rule) and do the same match. Compare with P76.
+4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P76_`, `P77_` and `P78_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, the `smash4_fxpages_`
+files, and any `smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw in each (stuck effects or not,
+P76 against P73 and P77 against P74 above all).
+
+**What it decides:**
+- Whether the effects' memory stops filling up with rollbacks (P76 / P77 against P75's, through the traced words and the dumps).
+- Whether the stuck effects go with it; if they stay in P76 but not in P78, they come from the model clean-ups instead.

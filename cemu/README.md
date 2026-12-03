@@ -51,6 +51,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0041-smash4-rollback-fx-free-chain-streamout-data.patch` | The effect heap's free chain, the GPU's stream-out data (phase 2, on top of 0001 - 0040): 0040's free-block test made to work (the block type is at +0x10) and the effect heap's frees since the save followed; the GPU's stream-out data in the effect heap kept across a restore (Cemu's signature written back) and zeroed in free blocks; GPU particle draws counted and, as a test, not made |
 | `patches/0042-smash4-rollback-memory-dumps-locked-cache.patch` | Memory dumps against a run without rollbacks, the locked caches (phase 2, on top of 0001 - 0041): every 4 KB page of the snapshot regions and the three locked caches hashed at chosen frames (`CEMU_SMASH4_FXDUMP`), compared with an earlier run's files (`CEMU_SMASH4_FXDUMP_REF`) and the differing pages written whole; the locked caches' allocations counted at each save |
 | `patches/0043-smash4-rollback-teardown-tag-dump-mask-word-trace.patch` | The held teardowns' tag after a restore, the dumps' noise mask, a word trace (phase 2, on top of 0001 - 0042): a restore sets the held teardowns' tag to its point (with a rollback every frame the model teardowns and the effect library's deferred frees held in a re-run's first step were lost); pages that differ between two runs without rollbacks left out of a dump's differences (`CEMU_SMASH4_FXDUMP_MASK`), the written pages named; words traced at every live save (`CEMU_SMASH4_FXWORDS`) |
+| `patches/0044-smash4-rollback-held-frees-made-again.patch` | Held frees a restore undid, made again (phase 2, on top of 0001 - 0043): a held effect-library deferred free made at a save that the next rollback went back past was undone with the save while its held entry was gone, so its block leaked (run 37: the effect heap's top grew by 0x44000+ bytes of frozen particle arrays); now a restore holds it again and the re-run's saves make it at the same save (`CEMU_SMASH4_RB_TD_REMAKE`); `CEMU_SMASH4_RB_TD_SAFE=1` makes nothing at a save a coming rollback undoes |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -117,6 +118,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0040-smash4-rollback-presents-
 git apply path\to\Smash4ModdingTests\cemu\patches\0041-smash4-rollback-fx-free-chain-streamout-data.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0042-smash4-rollback-memory-dumps-locked-cache.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0043-smash4-rollback-teardown-tag-dump-mask-word-trace.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0044-smash4-rollback-held-frees-made-again.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -592,6 +594,8 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_FXDUMP_MASK` | 0043: two prefixes of runs without rollbacks (e.g. `P69_,P72_`): a page whose hash differs between their files at that frame is noise, counted apart in the log and not written; without both files nothing is taken as noise |
 | `CEMU_SMASH4_FXWORDS` | 0043: `default` (or `addr[:words],...`): those words at every live save, as `FW session frame word ...` lines in `smash4_checksums.log` (hex; `-` where not mapped). `default`: the effect library's object word `0x48254AA4`, the effect heap's chains `0x47E00040`, the deferred-free lists' pointer, index, buffers and counts, the camera / view matrix (`0x12C8165C`) and the effect library's copy (`0x47E45B4C`), and the other words run 35's byte checks name |
 | `CEMU_SMASH4_RB_TD_RETAG` | 0043: (default) a restore sets the held teardowns' tag to its point; `0`: as before (the newest save's tag until the re-run's first save) |
+| `CEMU_SMASH4_RB_TD_REMAKE` | 0044: (default) a held effect-library deferred free that a save after a restore's point made is held again by the restore and made again by the re-run's saves (not when its pointer is in a free block of the effect heap by then); `0`: as before (lost: its block leaks) |
+| `CEMU_SMASH4_RB_TD_SAFE` | 0044: `1`: no held teardown or free is made at a save the coming rollback goes back past (sync: the rollback after the first save that is a multiple of `CEMU_SMASH4_RB_EVERY`, back `CEMU_SMASH4_RB_DEPTH`; mispredict: an open window); it waits for the next save, at most 64 frames past its first chance. Off by default: the frees then come a save or two later than without rollbacks |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
@@ -1946,8 +1950,60 @@ re-runs, kept after the restore to 31 and let go once out of reach, and with `CE
 and their reset; a masked dump: the page that differs between the two mask files counted as noise and not written, the other two
 written with their names, the header's mask line; a missing mask file takes nothing as noise; the word trace parsed (`default`: 10
 items, 46 words; an address aligned down), its FW line written, `0` off) passes, also with AddressSanitizer and UBSan. **Built** with
-MSVC on Actions: run 46998715681 (commit 821da77; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 37
-(`docs/rollback-phase2.md`, P73 / P74 / P75).
+MSVC on Actions: run 46998715681 (commit 821da77; every step passed; no warning in `Smash4Probe.cpp`). Run 37: see the next section.
+
+## Held frees a restore undid, made again (0044)
+
+Phase 2, run 37 (`docs/rollback-netplay.md`, "Phase 2 results: run 37"): P73 (every 4th frame), P74 (every frame), P75 (no
+rollback), with 0043's retag on, the memory against P69 with P69 / P72 as the noise mask, 46 words traced at every live save. 0043's
+counters fired from the first window ("held in a re-run's first step 24 / 122 (the tag set to the restored point at 89 / 352
+restores)" in P73 / P74, 0 / 0 in P75). The user saw no change in the effects: stuck effects that light up when new effects are made
+(DK's charge, rolls) and flash red / green / blue, common particles (wind, shield, landing, dust).
+
+- **The real damage** (pages the same in P69, P72 and P75 and different in the run): P73 29 / 44 / 72 / 173 pages at 302 / 1202 /
+  2402 / 3602, eft 11 / 26 / 46 / 105 of them, growing; P74 about the same. All have bytes now.
+- **The effect heap leaks with rollbacks.** Its used tail (`0x47e0004c`, FW word 6): P75 stays at `0x4945d2ec` - `0x4946d0ec` up to
+  frame 3900; P73 climbs `0x4946a56c` (250) / `0x4946f76c` (600) / `0x4947fc6c` (2400) / `0x494a7f6c` (3600) / `0x494d6c6c` (4200), P74
+  to `0x4951a46c`. The pages `0x49468000` - `0x494ad000` are used blocks in P73 at 3602 (56 named at page starts, `0x100` - `0x1200`
+  bytes: `0x80`-byte particle records, floats 1.0 for the scale, colours like 0.26 / 0.51 / 0.23, lives like 7.0 / 10.0 / 16.0) and
+  free (never written) in P75, and they never change again: frames 2402 and 3602 byte for byte the same.
+- **Why: a held free made at a save that the next rollback went back past.** 0020 / 0022 make a held teardown or effect-library
+  deferred free (`0x04A58D04`) at the top of `RbSave(k)` once it's out of reach, so save k holds the free, and the rollback right after
+  (at the same step end, back to k - depth) restores an older save: the block is allocated again, the held entry is gone, nothing
+  frees it. P74's word trace shows it at frame 253: the free that P75 makes there (the free head becomes `0x49468f80`) is in P74's
+  frame 253 and gone at 254. In P73 the makes of 2 saves in 4 (the live saves 4j - 1 and 4j) were undone; in P74 almost all.
+  The window counts hid it: "made 139" a window in all three runs (the undone makes counted too).
+- **The camera isn't the root.** The camera (`0x12c8165c`) and the effect library's copy (`0x47e45b4c`) are one update ahead of P75
+  in the first live step after a batch (P73: the frames 4j, 753 of about 915; P74: about 3,037 of 3,660) and equal again the step
+  after: a one-frame difference that doesn't stay. The effect library's flag word `0x48254aa4` never differed in run 37; the
+  deferred-free lists (`0x10CD00E8`) drain the same (0 - 2 entries); their index is in another phase from frame 1 (noise).
+- **What the stuck effects are, as far as the files go.** The leaked blocks are the effect library's particle arrays (frozen after
+  their emitters died); a leaked block holds memory but isn't drawn by itself. The other undone makes are the model teardowns and
+  releases (`0x0341F154`, the destructors' vtable releases): their render objects are outside the snapshot and stay torn down, but
+  whatever those calls change inside the snapshot (lists, heap blocks) comes back with the restore, a dead object's leftovers. Run
+  38 tells which of the two the stuck effects follow.
+- **0044.** A restore to p0 now looks at what the saves after p0 made (kept until no restore can reach them): an effect-library
+  deferred free is held again with its own tag (before p0) and made again by the re-run's saves, at the same save as the first time,
+  so the frees come at the frames they come without rollbacks; not when its pointer is in a free block of the effect heap by then.
+  The model teardowns / releases are counted, not made twice (their render objects are already gone). `CEMU_SMASH4_RB_TD_REMAKE=0`:
+  as before. `CEMU_SMASH4_RB_TD_SAFE=1` (off by default) instead makes nothing at a save the coming rollback goes back past (sync:
+  the rollback after the first save that is a multiple of `CEMU_SMASH4_RB_EVERY` from this one, or past the batch for a re-run's
+  save, and none before `CEMU_SMASH4_RB_FROM`; mispredict: an open window): it waits for the next save (at most 64 frames), which
+  covers the model teardowns too, but a free then comes a save or two later than without rollbacks. Logged every 600 frames and at
+  the end: "0044: saves that made nothing because the coming rollback goes back past them N (E entries waited), made there anyway
+  after waiting 64+ frames L; made at a save a restore then went back past U: effect-library deferred frees held again A (made again
+  R, in a free block by then F), other teardowns / releases (made once only) O; held now H, made and still reachable M". With the
+  defaults U, A and R fire from the first window of a run with rollbacks (the waits only with `CEMU_SMASH4_RB_TD_SAFE=1`; with it, U
+  should stay 0).
+
+Checked here: 0001 - 0044 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp` (`-Wall -Wextra`, no warning in the changed code); `check_gameplay_sites.py`: 258 of 258 sites (0044
+adds none); `cemu/tests/rollback_store_test.cpp` (0044: the safe-save rule for sync every 4 / every frame, a re-run's saves, before
+the first rollback frame, mispredict windows, no rollbacks, off; a due entry waiting at an unsafe save and made at the next, made
+anyway after 64 frames; a restore past the save that made a deferred free and a release: the free held again with its tag, the
+release counted, the one made at the restored point kept; made again unless its pointer is in a free block of a test heap; `0` for
+the remake: counted only; the made list pruned once out of reach; the counters reset by the log) passes, also with AddressSanitizer
+and UBSan. Not built yet. Not run yet: run 38 (`docs/rollback-phase2.md`, P76 / P77 / P78).
 
 ## Updating the base
 

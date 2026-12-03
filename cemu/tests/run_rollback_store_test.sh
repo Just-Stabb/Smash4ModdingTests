@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds and runs rollback_store_test.cpp (patch 0007's snapshot store) against a Cemu tree with patches 0001-0043 applied.
+# Builds and runs rollback_store_test.cpp (patch 0007's snapshot store) against a Cemu tree with patches 0001-0044 applied.
 # RB_TEST_ASAN=1: built with AddressSanitizer and UBSan (host memory errors in the store's bookkeeping)
 #   run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE_DIR
 # CEMU_TREE: the patched Cemu checkout (with its submodules' headers); FMT_INCLUDE_DIR: fmt 10+ headers (fmt/format.h).

@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0044: held teardowns / frees made only at a save no coming rollback goes back past, a deferred free a restore undid held again (not when its pointer is in a free block of the effect heap by then); 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0043 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0044 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -1138,6 +1138,7 @@ static void TestTeardown()
 	s_rbSt = RbStats();
 	s_rbTdOn = s_rbTdHooked = true;
 	s_rbTdHeld.clear();
+	s_rbTdSafeOn = false;                                // 0044's optional rule (off by default): its own tests below
 	PPCInterpreter_t cpu{};
 	const uint32 obj = 0x22005000;
 	auto teardown = [&]() {
@@ -1236,6 +1237,91 @@ static void TestTeardown()
 		CHECK(s_rbTdFirstHolds == 0 && s_rbTdRetags == 0);
 	}
 	s_rbTdRetagOn = true;
+	// 0044: a save the coming rollback goes back past makes nothing (run 37: the frees made there were undone, the blocks leaked)
+	// (CEMU_SMASH4_RB_TD_SAFE=1, off by default); by default a deferred free a restore undid is held again (below)
+	const uint32 from0 = s_rbFrom;
+	const uint64 first0 = s_rbFirstFrame;
+	s_rbTdSafeOn = true;
+	s_rbMode = RB_SYNC;
+	s_rbEvery = 4;
+	s_rbDepth = 2;
+	s_rbRerun = false;
+	s_rbFirstFrame = 0;
+	s_rbFrom = 240;
+	CHECK(RbTdSaveSafe(16));                             // no rollback before frame 240
+	s_rbFrom = 0;
+	CHECK(RbTdSaveSafe(13) && RbTdSaveSafe(14) && !RbTdSaveSafe(15) && !RbTdSaveSafe(16)); // the rollback after save 16 goes back to 14
+	s_rbRerun = true;
+	s_rbToFrame = 15;                                    // that batch's re-run saves 15 and 16: the next rollback goes back to 18
+	CHECK(RbTdSaveSafe(15) && RbTdSaveSafe(16));
+	s_rbEvery = 1;                                       // every frame: of a batch for 20 (saves 20, 21), the next goes back to 20
+	s_rbToFrame = 20;
+	CHECK(RbTdSaveSafe(20) && !RbTdSaveSafe(21));
+	s_rbRerun = false;
+	CHECK(!RbTdSaveSafe(20));                            // a live save: the rollback right after it goes back past it
+	s_rbMode = RB_MISPREDICT;
+	s_rbWin = true;
+	s_rbWinStart = 30;
+	CHECK(RbTdSaveSafe(30) && !RbTdSaveSafe(31));
+	s_rbWin = false;
+	CHECK(RbTdSaveSafe(31));
+	s_rbMode = RB_SAVE;
+	CHECK(RbTdSaveSafe(15));
+	s_rbMode = RB_SYNC;
+	s_rbTdSafeOn = false;
+	CHECK(RbTdSaveSafe(21));
+	s_rbTdSafeOn = true;
+	s_rbEvery = 4;
+	s_rbSt = RbStats();
+	s_rbTdHeld.clear();
+	s_rbTdMade.clear();
+	s_rbTdHeld.push_back({ 1, obj, 3 });
+	RbTdOnSave(16);                                      // due (1 < 16 - reach), but unsafe: it waits
+	CHECK(s_rbTdHeld.size() == 1 && s_rbTdWaitSaves == 1 && s_rbTdWaitEntries == 1 && s_rbSt.tdDropped == 0);
+	RbTdOnSave(17);                                      // safe: made (no guest thread here: counted as leaked)
+	CHECK(s_rbTdHeld.empty() && s_rbSt.tdDropped == 1 && s_rbTdWaitSaves == 1);
+	s_rbTdHeld.push_back({ 1, obj, 3 });
+	RbTdOnSave(72);                                      // unsafe, but it waited RB_TD_WAIT_MAX frames past its first chance
+	CHECK(s_rbTdHeld.empty() && s_rbTdLate == 1 && s_rbSt.tdDropped == 2);
+	// a restore back past the save that made one: an effect-library deferred free is held again, a model release is only counted
+	const RbTdHeld df{ 5, 0x10600000, 0x22011020, 0x02005660, RB_TD_DEFER_SITE }, rel{ 5, obj, 3, 0x02005550, RB_TDV_SITE[4] };
+	RbTdNoteMade(14, df);
+	RbTdNoteMade(16, df);
+	RbTdNoteMade(16, rel);
+	RbTdOnRestore(14);
+	CHECK(s_rbTdHeld.size() == 1 && s_rbTdHeld[0].again && s_rbTdHeld[0].tag == 5 && s_rbTdHeld[0].flags == 0x22011020);
+	CHECK(s_rbTdMade.size() == 1 && s_rbTdMade[0].at == 14 && s_rbTdUndoneMade == 2 && s_rbTdAgain == 1 && s_rbTdUndoneOther == 1);
+	// made again unless its pointer is in a free block of the effect heap by then
+	const uint32 H = 0x22010000, B = 0x22011000, lo0 = s_rbEftLo;
+	memory_writeU32(H, RB_EXPH);
+	memory_writeU32(H + 0x40, B);
+	memory_writeU32(B + 4, 0x100);
+	memory_writeU32(B + 0xC, 0);
+	memory_writeU32(B + 0x10, 0x46520000);              // 'FR'
+	s_rbEftLo = H;
+	CHECK(RbTdAgainFreed(s_rbTdHeld[0]) && s_rbTdRemakeFree == 1 && s_rbTdRemade == 0);
+	RbTdHeld t2 = s_rbTdHeld[0];
+	t2.flags = 0x22012000;
+	CHECK(!RbTdAgainFreed(t2) && s_rbTdRemade == 1);
+	t2.again = false;
+	CHECK(!RbTdAgainFreed(t2) && s_rbTdRemade == 1 && s_rbTdRemakeFree == 1);
+	s_rbEftLo = lo0;
+	s_rbTdHeld.clear();
+	s_rbTdRemakeOn = false;
+	RbTdNoteMade(15, df);
+	RbTdOnRestore(14);
+	CHECK(s_rbTdHeld.empty() && s_rbTdUndoneOther == 2 && s_rbTdMade.size() == 1);
+	s_rbTdRemakeOn = true;
+	s_rbTdHeld.push_back({ 20, obj, 3 });
+	RbTdOnSave(14 + RbTdReach() + 3);                    // made at 14: no restore reaches it any more
+	CHECK(s_rbTdMade.empty());
+	RbTagLog("test:");
+	CHECK(s_rbTdWaitSaves == 0 && s_rbTdLate == 0 && s_rbTdUndoneMade == 0 && s_rbTdAgain == 0 && s_rbTdRemade == 0 && s_rbTdRemakeFree == 0);
+	s_rbTdHeld.clear();
+	s_rbEvery = 1;
+	s_rbFrom = from0;
+	s_rbFirstFrame = first0;
+	s_rbTdSafeOn = false;
 	s_rbMode = RB_OFF;
 	s_rbTdHooked = false;
 	// 0021: a rollback's time by thread kind
