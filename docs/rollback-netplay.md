@@ -2635,6 +2635,30 @@ Details: `cemu/README.md`, "The forgotten instances taken out of the scenes (004
 - **Run 42** (`docs/rollback-phase2.md`): P86 (every 4th frame, the search on), P87 (no rollback, the scenes' sizes and draws), P88
   (every frame).
 
+### Phase 2 results: run 42, P86 - P88 (2026-12-03)
+
+The 0048 build (Actions run 47046374581). The user: "P86: The lingering effects are gone. The color issue and flickering on effects
+still happens. The flickering issue seems to have gotten worse (ex. Shield starting effect or dust flickering). P87: Looks normal.
+P88: Same as P86 but with worse flickering. Even Mario's fireball flickers now, when it hadn't been before." 0048 took the torn-down
+instances out of the scenes from the first window (P86 3, P88 20 by frame 600; none back after a restore), the scenes' sizes match
+the run without rollbacks at every window, and the draws per window are the baseline's (P86 131679 - 149604, P88 131691 - 149541,
+P87 131499 - 149542). The draw records have the same draws in the same order; only their buffers' hashes differ. The effect
+library's 3-way frame index (`0x10455824`) goes up by one per live frame through the battle in every run, so its per-frame GPU
+buffers aren't taken out of turn after a rollback. Smash 4's GPU buffer cache in Cemu is never flushed at a present: a page is
+read from memory again only when a cache flush reported it, and the effect library's GPU particles (about 17 stream-out writes a
+frame, none in the effect heap) exist only in that cache. What the GPU draws for the flickering effects hasn't been looked at yet.
+
+### Phase 2, after run 42: the buffer cache against memory (patch 0049, 2026-12-03)
+
+Details: `cemu/README.md`, "The buffer cache against memory (0049)".
+- **Measurement:** with `CEMU_SMASH4_GPUCHECK`, after each GPU draw's buffers are synced, every effect-heap / rendering-area buffer
+  it reads is compared page by page with what Latte's buffer cache holds (stale pages counted and named; `=sync` uploads them
+  again, a candidate fix); draws reading stream-out data are counted anywhere; `CEMU_SMASH4_GPUSEQ` writes a window of GPU frames
+  (each effect / stream-out draw with its buffers' hashes, each stream-out write, a line per frame) to compare frame by frame.
+- **Not built yet.**
+- **Run 43** (`docs/rollback-phase2.md`): P89 (every 4th frame), P90 (no rollback), P91 (every frame), P92 (every 4th frame, stale
+  pages uploaded again).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

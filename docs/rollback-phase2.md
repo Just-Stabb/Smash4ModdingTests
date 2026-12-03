@@ -1467,3 +1467,45 @@ saw: whether any effect still got stuck in P86 or P88, and when.
 - Whether taking the forgotten pieces out of the draw lists ends the stuck effects: P86's draws should then match P85's and P87's
   (about 137000 a window, not 150000 - 237000), and the draw lists stay the same size as without rollbacks.
 - If some stay: whether they're pieces the rollback put back into a list (counted), or another kind of leftover.
+
+## Results: run 42 (P86, P87, P88), 2026-12-03
+
+All three ran. The stuck effects are gone: the build took the forgotten pieces out of the draw lists from the first minute, the
+draw lists stayed the same size as without rollbacks, and every 10 seconds the game drew as many things as without rollbacks. But
+effects still flicker and flash colours, and more rollbacks make it worse (every frame worse than every 4th; Mario's fireball too).
+The game itself draws the same things in the same order; the effect library's own per-frame counter stays in step through every
+rollback. What's left to look at is what the graphics side actually gets for those draws: Cemu keeps a copy of the game's
+drawing data on the graphics card and only refreshes the parts the game says it changed, and the effects' GPU-made particles exist
+only in that copy.
+
+## Run 43: P89, P90, P91 and P92 (what the graphics card draws)
+
+Four sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0049-smash4-rollback-buffer-cache-check.patch` too. The
+files `P89_sync_every4_gpucheck.bat`, `P90_baseline_gpucheck.bat`, `P91_sync_every1_gpucheck.bat` and `P92_sync_every4_gpusync.bat`
+come with it (or unzip `Phase2_run43_bat_files.zip` into the folder with the new `Cemu.exe`). Keep `P1_smash4_checksums.log` and
+**all the `P69_` and `P72_` files** in Cemu's log folder (these sessions don't use the `P69_` / `P72_` files, later ones may). The
+`P84_` to `P88_` files can go.
+
+1. Double-click `P89_sync_every4_gpucheck.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle
+   64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. It may run a little slower than run 42 (every
+   draw is checked). **Watch the effects** (the shield's start, the dust, Mario's fireball): flicker and colour flashes, and roughly
+   when. Let it play through the results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P90_baseline_gpucheck.bat` (no rollback) and do the same match.
+3. Double-click `P91_sync_every1_gpucheck.bat` (a rollback every frame: slower) and do the same match. Watch the effects again.
+4. Double-click `P92_sync_every4_gpusync.bat` (as P89, but whatever the check finds out of date on the graphics card is refreshed
+   before it's drawn) and do the same match. **Compare with P89:** is the flicker the same, less, or gone?
+5. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P89_`, `P90_`, `P91_` and `P92_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, the
+`smash4_gpuseq_` files, and any `smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw in each:
+flicker or colour flashes, which effects, and whether P92 looked different from P89.
+
+**What it decides:**
+- Whether the graphics card draws out-of-date data after rollbacks: stale pages counted in P89 / P91 but not in P90 mean writes
+  Cemu's copy missed (then P92 should look clean, and the fix is to report those writes); none anywhere means the card draws what
+  the game wrote.
+- In that case, the frame-by-frame list of effect draws (frames 240 - 840) against P90's shows what changes from frame to frame
+  around a rollback: an effect missing for a frame, its data going back to an older frame's, or the GPU particles' buffers written
+  or drawn out of turn.

@@ -56,6 +56,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0046-smash4-rollback-forgotten-render-data.patch` | Forgotten model render data torn down (phase 2, on top of 0001 - 0045): a model's render data (`[model + 0x6E4]`, the NU model instances the draw side draws, registered in the rendering area) made in frames a restore takes back is torn down right before the restore (`0x034786D4(object, 3)`), and a held teardown of render data the restored model won't hold is made instead of dropped (with a model made after the restored point, its other held releases too); the snapshot pages these write put back to the save's state; `CEMU_SMASH4_RB_ORPHANS=0`: off |
 | `patches/0047-smash4-rollback-draw-owners-searched.patch` | The draws' owners searched for (phase 2, on top of 0001 - 0046): each recorded draw gets the drawing thread's r24 - r31 and return addresses; after each draw record the memory is searched for the words pointing at its uniform blocks in the rendering area, its registers' objects and the instances 0046 tore down, then at the objects holding those, written to `smash4_refs_s<session>_f<frame>.txt`; RD / RT lines in the checksum log for every render data store and 0046 teardown; `CEMU_SMASH4_DRAWREFS=0`: no search |
 | `patches/0048-smash4-rollback-instances-out-of-scenes.patch` | The forgotten instances taken out of the scenes (phase 2, on top of 0001 - 0047): right before each of 0046's render data teardowns, the instances the game's hide names (each LOD's +0x0, [+0x4]'s first word, [+0x8]'s second, +0xC, +0x10, and the model's own +0x6F0 when the restored model holds another) are taken out of every NU scene holding them, the way the scene manager's remove request does; after the restore they're looked for again; every 600 frames the counts and the scenes' sizes; `CEMU_SMASH4_RB_UNSCENE=0`: off |
+| `patches/0049-smash4-rollback-buffer-cache-check.patch` | The buffer cache against memory (phase 2, on top of 0001 - 0048): with `CEMU_SMASH4_GPUCHECK`, after each draw's buffers are synced on Latte's thread, every attribute buffer and uniform block it reads in the effect heap or the rendering area has its pages compared with what Latte's buffer cache holds (stale pages counted, the first 8 named; `=sync`: uploaded again before the draw); buffers holding stream-out data counted anywhere; every 600 frames a `0049:` line; `CEMU_SMASH4_GPUSEQ=from-to`: the GPU frames of those live frames, each effect / stream-out draw and stream-out write, in `smash4_gpuseq_s<session>.txt` |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -127,6 +128,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0045-smash4-rollback-draw-buff
 git apply path\to\Smash4ModdingTests\cemu\patches\0046-smash4-rollback-forgotten-render-data.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0047-smash4-rollback-draw-owners-searched.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0048-smash4-rollback-instances-out-of-scenes.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0049-smash4-rollback-buffer-cache-check.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -610,6 +612,8 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_ORPHANS` | 0046: (default) before a restore, a model's render data made in the frames it takes back that the restored model won't hold is torn down (live, or held by 0020: made instead of dropped, with a model made after the point its other held releases too); every 600 frames a `0046:` line; `0` (or `off`): not (as 0045) |
 | `CEMU_SMASH4_DRAWREFS` | 0047: (default) after each `CEMU_SMASH4_DRAWREC` record, the words in 0x10000000 - 0x50000000 pointing at its uniform blocks in the rendering area, its draws' r24 - r31 objects and 0046's torn-down instances (L1, 24 each), then at the objects holding those (their heap block up to 0x4000 bytes, else the 0x200 bytes below: L2, 12 each), to `smash4_refs_s<session>_f<frame>.txt`; `0`: not searched |
 | `CEMU_SMASH4_RB_UNSCENE` | 0048: (default) right before each render data teardown 0046 makes, its instances (and its model's +0x6F0 when the restored model holds another) are taken out of every NU scene holding them (`0x0334095C`, then the scene's vt +0x64, as the scene manager's op 2); after the restore they're looked for again; every 600 frames a `0048:` line with the scenes' sizes; `0` (or `off`): not (as 0047) |
+| `CEMU_SMASH4_GPUCHECK` | 0049: `1` (or `on`): during a session, after each GPU draw's buffers are synced (Latte's thread), every attribute buffer (the range the draw reaches) and uniform block it reads in the effect heap or the rendering area (up to 64 KiB) has its 1 KiB pages' memory hashes compared with Latte's buffer cache (stale pages counted, the first 8 stale buffers named); buffers elsewhere have only their stream-out pages counted; every 600 frames a `0049:` line; `sync`: and the stale pages uploaded again before the draw; unset or `0`: off (as 0048) |
+| `CEMU_SMASH4_GPUSEQ` | 0049, with `CEMU_SMASH4_GPUCHECK`: `from-to` (live frames, e.g. `240-840`): for the GPU frames presented while the newest live frame is in that range, every draw with an effect-heap buffer or stream-out data (its shaders' hashes, its buffers' addresses, sizes, memory hashes, stale and stream-out pages), every stream-out write, and a line per GPU frame (live frame, restores so far, draws, stale draws), written to `smash4_gpuseq_s<session>.txt` when the window ends; unset: none |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
@@ -2241,8 +2245,66 @@ hide's call and its +0x6F0, the flush's lists, scenes and op 2, the holds-it tes
 giving none; no manager at a teardown counted with no call made; a release and `CEMU_SMASH4_RB_UNSCENE=0` not looked at; nothing
 looked for again after a restore without a guest thread; the census not counted off the logic thread) passes, also with
 AddressSanitizer and UBSan. The game's calls themselves can't run in the test (no guest thread). **Built** with MSVC on Actions: run
-47046374581 (commit 82305c1; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 42 (`docs/rollback-phase2.md`,
-P86 / P87 / P88).
+47046374581 (commit 82305c1; every step passed; no warning in `Smash4Probe.cpp`). Run 42: see the next section.
+
+## The buffer cache against memory (0049)
+
+Phase 2, run 42 (`docs/rollback-netplay.md`, "Phase 2 results: run 42"): P86 (every 4th frame) and P88 (every frame), both with
+0046 and 0048 on, against P87 (the same tape without rollbacks). The user: "P86: The lingering effects are gone. The color issue
+and flickering on effects still happens. The flickering issue seems to have gotten worse (ex. Shield starting effect or dust
+flickering). P87: Looks normal. P88: Same as P86 but with worse flickering. Even Mario's fireball flickers now, when it hadn't
+been before."
+
+- **0048 works.** Its first window: P86 looked for 13 instances before 0046's teardowns, took 3 out of the scenes (10 were in
+  none already), none back after the restore; P88 41 / 20 / 21 / 0. The scenes hold 19 / 128 / 43 instances at 600 in all three
+  runs and the same sizes at every window after (12 / 216 / 43 at 7800).
+- **The draws are the baseline's.** Per 600 frames P86 drew 131679 / 137050 / 137938 / 139168 / 149146 / 149604, P88 131691 /
+  137039 / 137881 / 139075 / 149113 / 149541, P87 131499 / 136994 / 137917 / 138996 / 149050 / 149542 (run 41's P84: up to 236971).
+  The draw records at 1202 / 2402 / 3602 have the same draws in the same order as P87's; only their buffers' hashes differ, and a
+  record in a run with rollbacks isn't the same rendered frame as the baseline's, so the records can't say which frame flickers.
+- **The effect library's frame index keeps step.** Its 3-way index (`0x10455824`, the word after its deferred-free lists' pointer,
+  in the FW lines) goes up by exactly one per live frame through the whole battle (frames 5 - 4491) in P86 and P88 as in P87: a
+  restore and its re-run leave it where the live run had it. (It is one behind P87's from frame 1, before any rollback, and
+  stays so.) So the per-frame GPU buffers aren't picked out of turn after a rollback; what is still open is whether the GPU
+  draws them with the bytes in memory.
+- **Smash 4's buffer cache is never flushed at a present.** Latte keeps vertex and uniform data in a host buffer cache and reads
+  a 1 KiB page from memory again only when its hash is checked: at a new cache node, after `ActiveSettings::FlushGPUCacheOnSwap`
+  (a few listed games, not Smash 4), or for the pages a `DCFlushRange` / `DCStoreRangeNoSync` / `GX2Invalidate` (CPU) / 0018's restore
+  flush reported, at the GPU thread's next non-incremental draw. A page written without such a report keeps its old bytes on the
+  GPU: an older frame's particles or colours. And the effect library's GPU particles (stream-out, 0041) live only in that cache:
+  run 42 counted about 17 stream-out writes a frame (10315 a window), none in the effect heap; re-run passes make no draws, so none
+  of their stream-out.
+- **0049** looks at what the GPU draws. With `CEMU_SMASH4_GPUCHECK=1`, at the end of `LatteBufferCache_Sync` (after the draw's buffers
+  are synced and bound), every attribute buffer (the range the draw reaches, as the sync computes it) and uniform block (full-cbank
+  shaders) the draw reads in the effect heap or the rendering area (up to 64 KiB) has its pages' memory hashes compared with the
+  cache's (`LatteBufferCache_rbStalePages`, a new `BufferCacheNode` method using the cache's own page hash; stream-out pages left
+  out); a page that differs is stale. Buffers elsewhere have only their stream-out pages counted (the cache's page flags, nothing
+  hashed). `=sync`: the stale pages are uploaded again before the draw, a fix if they are the flicker. Every 600 frames: "0049: GPU
+  draws checked D (counted); buffers checked B (not in the cache U); draws with an effect-heap buffer E, with a rendering-area
+  buffer R; draws with a stale buffer: effect heap SE, others SR; stale pages P (uploaded again Q); GPU frames G, with a restore GR;
+  GPU frames with a stale draw: with a restore FR, others FO; restores so far N; sequence frames S, files written W; draws reading
+  stream-out pages O, stream-out writes OW; first stale: ...". `CEMU_SMASH4_GPUSEQ=240-840`: for the GPU frames presented while
+  the newest live frame is 240 - 840, `smash4_gpuseq_s1.txt`: per GPU frame, each draw with an effect-heap buffer or stream-out data
+  (`d <index> vs <vertex shader hash> ps <pixel shader hash>` and `a / v / p / g<address>+<size>#<memory hash>[!<stale pages>][~<stream-out
+  pages>]`), each stream-out write (`o <address>+<size>`), then `F <GPU frame> live <frame> restores <n> [(restore)] draws ... eft ...
+  ra ... stale ... pages ... so ... sowrites ... efthash ...`. Frame by frame within a run (an effect draw missing for one frame, a
+  buffer's hash going back to an older frame's, a stream-out pair written or drawn out of turn) and against P90 on the same tape.
+- **Expected in the first window:** "0049: GPU draws checked" about 130000 (the draws per window), effect-heap draws in the tens of
+  thousands, "GPU frames" about 600, "stream-out writes" about 10000 (run 42's count), "restores so far" about 146 (P89) / 585
+  (P91) / 0 (P90: no rollback, so 0 by design), "sequence frames" 0 (the window starts at 240 but is written at its end, 840: the
+  second window's line says "files written 1"). The stale counts are the finding: above 0 only with rollbacks means a write the
+  cache missed (fix: report those pages); 0 in all runs means the GPU draws what memory holds and the difference is in what the game
+  wrote (the sequence file then shows which draws change).
+
+Checked here: 0001 - 0049 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp`, `LatteBufferCache.cpp` and `LatteBufferData.cpp` (`-Wall -Wextra`, no warning in the lines 0049
+adds); `check_gameplay_sites.py`: 285 of 285 sites in the vanilla executable and `exe_v46z_gkb21_cem16` (0049 adds none: it hooks
+only Cemu's code); `cemu/tests/rollback_store_test.cpp` (0049, with the cache stubbed: off without the setting or a session;
+buffers outside both regions asked only for stream-out pages, a rendering-area block over 64 KiB checked over its first 64 KiB, an
+uncached buffer counted; stale pages counted, named and, with `sync`, asked to be uploaded again; the sequence window opening
+after the first GPU frame in range, a draw with no effect buffer left out, the stream-out write line, a restore marked on its GPU
+frame, the file written once when the window ends; the log resetting the counts) passes, also with AddressSanitizer and UBSan.
+Latte's buffer cache itself can't run in the test (no GPU). Not built yet.
 
 ## Updating the base
 

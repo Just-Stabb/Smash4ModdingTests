@@ -1,0 +1,530 @@
+Smash 4 rollback phase 2, after run 42: Latte's buffer cache compared with memory at every draw, and the GPU's frames in a
+window written out; applied after 0001-0048 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 42: with 0048 the stuck
+effects are gone (P86 every 4th frame, P88 every frame, against P87 without rollbacks on the same tape): P86's draws per 600
+frames 131679 / 137050 / 137938 / 139168 / 149146 / 149604 against P87's 131499 / ... / 149542. But effects still flicker and
+flash colours, more with more rollbacks (P88 worse than P86; Mario's fireball now too). The draw records have the same draws in
+the same order, only their hashes differ. Smash 4 isn't one of the games whose buffer cache Cemu flushes at a present
+(ActiveSettings::FlushGPUCacheOnSwap): Latte takes a vertex / uniform buffer's bytes from memory again only for pages a
+DCFlushRange / DCStoreRangeNoSync / GX2Invalidate (or 0018's restore flush) reported, at its next non-incremental draw. A page
+written with no report is drawn with old bytes. And the effect library's GPU particles live only in the host buffer cache
+(stream-out, 0041: about 17 writes a frame, none in the effect heap in run 42); re-run passes make no draws, so none of their
+stream-out. Now, with CEMU_SMASH4_GPUCHECK during a session (Latte's thread):
+- after each draw's buffers are synced (LatteBufferCache_Sync), every attribute buffer (the range the draw reaches) and uniform
+  block it reads in the effect heap or the rendering area (up to 64 KiB) has its pages' memory hashes compared with the cache's
+  (LatteBufferCache_rbStalePages): stale pages counted, the first 8 stale buffers named; =sync: those pages uploaded again
+  before the draw (a fix if they are the flicker);
+- buffers elsewhere: their stream-out pages counted (the cache's page flags only);
+- every 600 frames, a 0049 line: draws, stale draws / pages by region, GPU frames with a stale draw with and without a restore
+  in them, draws reading stream-out data, stream-out writes, restores;
+- CEMU_SMASH4_GPUSEQ=from-to: for the GPU frames presented while the live frame is in that range, each draw with an
+  effect-heap or stream-out buffer (its shaders' hashes, its buffers' addresses, sizes, memory hashes, stale and stream-out
+  pages) and each stream-out write, then a line per GPU frame, in smash4_gpuseq_s<session>.txt.
+cemu/README.md "The buffer cache against memory (0049)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+diff --git a/src/Cafe/HW/Latte/Core/LatteBufferCache.cpp b/src/Cafe/HW/Latte/Core/LatteBufferCache.cpp
+index a561a20..55af9b5 100644
+--- a/src/Cafe/HW/Latte/Core/LatteBufferCache.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteBufferCache.cpp
+@@ -2,6 +2,7 @@
+ #include "util/ChunkedHeap/ChunkedHeap.h"
+ #include "util/helpers/fspinlock.h"
+ #include "config/ActiveSettings.h"
++#include "Cafe/Smash4/Smash4Probe.h"            // patch 0049
+ 
+ #define CACHE_PAGE_SIZE		0x400
+ #define CACHE_PAGE_SIZE_M1	(CACHE_PAGE_SIZE-1)
+@@ -1157,6 +1158,31 @@ public:
+ 
+ 	bool HasStreamoutData() const { return m_hasStreamoutData; };
+ 
++	// Smash 4 probe (patch 0049): the pages of [rangeBegin, rangeEnd) (page aligned, inside this node) whose bytes in memory differ
++	// from what the cache last took from memory (pages holding stream-out data left out, counted in soPages); resync: those pages
++	// uploaded again; compare false: only the stream-out pages counted
++	uint32 rbStalePages(MPTR rangeBegin, MPTR rangeEnd, bool resync, bool compare, uint32& soPages)
++	{
++		soPages = 0;
++		if (!compare && !m_hasStreamoutData)
++			return 0;
++		const uint32 first = getPageIndexFromAddrAligned(rangeBegin);
++		const uint32 count = getPageCountFromRangeAligned(rangeBegin, rangeEnd);
++		uint8* pagePtr = memory_getPointerFromPhysicalOffset(rangeBegin);
++		uint32 stale = 0;
++		for (uint32 i = 0; i < count; i++, pagePtr += CACHE_PAGE_SIZE)
++		{
++			const CachePageInfo& info = m_pageInfo[first + i];
++			if (info.hasStreamoutData)
++				soPages++;
++			else if (compare && info.hash != hashPage(pagePtr))
++				stale++;
++		}
++		if (stale && resync)
++			checkAndSyncModifications(rangeBegin, rangeEnd, true);
++		return stale;
++	}
++
+ private:
+ 	struct CachePageInfo
+ 	{
+@@ -1719,6 +1745,24 @@ void LatteBufferCache_processDCFlushQueue()
+ 	s_DCFlushQueueAlternate->ForAllAndClear([](uint32 index) {LatteBufferCache_invalidatePage(index * CACHE_PAGE_SIZE); });
+ }
+ 
++// Smash 4 probe (patch 0049): how many pages of [physAddress, +size) the cache holds with bytes that differ from memory now
++// (cached: false when no cache node holds the range's start; soPages: its pages holding stream-out data, not compared); resync:
++// those pages uploaded again; compare false: only the stream-out pages counted (no page hashed)
++uint32 LatteBufferCache_rbStalePages(MPTR physAddress, uint32 size, bool resync, bool compare, bool* cached, uint32* soPages)
++{
++	*cached = false;
++	*soPages = 0;
++	if (size == 0 || physAddress == MPTR_NULL || physAddress >= 0xFFFFF000 || (physAddress + size) < physAddress)
++		return 0;
++	BufferCacheNode* node = g_gpuBufferCache.GetRange(physAddress);
++	if (!node || physAddress < node->GetRangeBegin() || physAddress >= node->GetRangeEnd())
++		return 0;
++	*cached = true;
++	const MPTR begin = physAddress & ~CACHE_PAGE_SIZE_M1;
++	const MPTR end = std::min<MPTR>((physAddress + size + CACHE_PAGE_SIZE_M1) & ~CACHE_PAGE_SIZE_M1, node->GetRangeEnd());
++	return node->rbStalePages(begin, end, resync, compare, *soPages);
++}
++
+ void LatteBufferCache_notifyDrawDone()
+ {
+ 
+@@ -1726,6 +1770,7 @@ void LatteBufferCache_notifyDrawDone()
+ 
+ void LatteBufferCache_notifySwapTVScanBuffer()
+ {
++	Smash4Probe::OnGpuSwap();                // patch 0049
+ 	if( ActiveSettings::FlushGPUCacheOnSwap() )
+ 		g_currentCacheChronon++;
+ }
+diff --git a/src/Cafe/HW/Latte/Core/LatteBufferCache.h b/src/Cafe/HW/Latte/Core/LatteBufferCache.h
+index bfcc14a..0e51c75 100644
+--- a/src/Cafe/HW/Latte/Core/LatteBufferCache.h
++++ b/src/Cafe/HW/Latte/Core/LatteBufferCache.h
+@@ -16,3 +16,6 @@ void LatteBufferCache_incrementalCleanup();
+ void LatteBufferCache_getStats(uint32& heapSize, uint32& allocationSize, uint32& allocNum);
+ 
+ void LatteBufferCache_notifySwapTVScanBuffer();
++
++// Smash 4 probe (patch 0049): pages of the range whose cached bytes differ from memory now (and its stream-out pages)
++uint32 LatteBufferCache_rbStalePages(MPTR physAddress, uint32 size, bool resync, bool compare, bool* cached, uint32* soPages);
+diff --git a/src/Cafe/HW/Latte/Core/LatteBufferData.cpp b/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
+index 538f35e..cd360a0 100644
+--- a/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
+@@ -7,6 +7,7 @@
+ #include "Cafe/GameProfile/GameProfile.h"
+ 
+ #include "Cafe/HW/Latte/Core/LatteBufferCache.h"
++#include "Cafe/Smash4/Smash4Probe.h"            // patch 0049
+ #ifdef ENABLE_VULKAN
+ #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
+ #endif
+@@ -199,6 +200,52 @@ void LatteBufferCache_ProcessQueues()
+ 	LatteBufferCache_processDeallocations();
+ }
+ 
++// Smash 4 probe (patch 0049): the buffers this draw reads (address, size, kind: 0 attribute, 1 / 2 / 3 vertex / pixel / geometry uniform
++// block), handed to the probe after they were synced
++static void LatteBufferCache_rbDrawCheck(LatteFetchShader* fetchShader, uint32 maxVtxIndex, uint32 maxInstance, LatteDecompilerShader* vs,
++	LatteDecompilerShader* ps, LatteDecompilerShader* gs)
++{
++	uint32 ranges[3 * 64];
++	uint32 n = 0;
++	const uint32* bufferRegStartPtr = LatteGPUState.contextRegister + mmSQ_VTX_ATTRIBUTE_BLOCK_START;
++	for (auto& bufferGroup : fetchShader->bufferGroups)
++	{
++		const uint32* bufferRegs = bufferRegStartPtr + bufferGroup.attributeBufferIndex * 7;
++		const MPTR bufferAddress = bufferRegs[0];
++		if (bufferAddress == MPTR_NULL || n >= 64)
++			continue;
++		const uint32 bufferStride = (bufferRegs[2] >> 11) & 0xFFFF;
++		const uint32 tmpMaxVtxIndex = bufferGroup.hasVtxIndexAccess ? maxVtxIndex : 0;
++		const uint32 tmpMaxInstance = bufferGroup.hasInstanceIndexAccess ? maxInstance : 0;
++		uint32 size = bufferStride * std::max<uint32>(tmpMaxVtxIndex, tmpMaxInstance) + bufferGroup.totalAttribRangeSize;
++		size = (size + 127) & ~127;
++		ranges[3 * n] = bufferAddress;
++		ranges[3 * n + 1] = size ? size : 1;
++		ranges[3 * n + 2] = 0;
++		n++;
++	}
++	const std::pair<LatteDecompilerShader*, uint32> stages[3] = { { vs, mmSQ_VTX_UNIFORM_BLOCK_START }, { ps, mmSQ_PS_UNIFORM_BLOCK_START },
++		{ gs, mmSQ_GS_UNIFORM_BLOCK_START } };
++	for (uint32 k = 0; k < 3; k++)
++	{
++		LatteDecompilerShader* shader = stages[k].first;
++		if (!shader || shader->uniformMode != LATTE_DECOMPILER_UNIFORM_MODE_FULL_CBANK)
++			continue;
++		for (const auto& buf : shader->list_quickBufferList)
++		{
++			const MPTR addr = LatteGPUState.contextRegister[stages[k].second + buf.index * 7 + 0];
++			if (addr == MPTR_NULL || n >= 64)
++				continue;
++			const uint32 size = std::min<uint32>(LatteGPUState.contextRegister[stages[k].second + buf.index * 7 + 1] + 1, buf.size);
++			ranges[3 * n] = addr;
++			ranges[3 * n + 1] = size;
++			ranges[3 * n + 2] = k + 1;
++			n++;
++		}
++	}
++	Smash4Probe::OnGpuDraw(ranges, n, vs ? vs->baseHash : 0, ps ? ps->baseHash : 0);
++}
++
+ // upload vertex and uniform buffers and update bindings
+ void LatteBufferCache_Sync(uint32 maxVtxIndex, uint32 baseInstance, uint32 instanceCount, uint32 attribBufferDirtyMask, uint32 vsUniformBufferDirtyMask, uint32 psUniformBufferDirtyMask, uint32 gsUniformBufferDirtyMask, uint8& stageUniformModifiedMask, bool isIncremental)
+ {
+@@ -321,4 +368,6 @@ void LatteBufferCache_Sync(uint32 maxVtxIndex, uint32 baseInstance, uint32 insta
+ 		if ( LatteBufferCache_syncGPUUniformBuffers(geometryShader, mmSQ_GS_UNIFORM_BLOCK_START, LatteConst::ShaderType::Geometry, gsUniformBufferDirtyMask) )
+ 			stageUniformModifiedMask |= (1<<VulkanRendererConst::SHADER_STAGE_INDEX_GEOMETRY);
+ 	}
++	if (Smash4Probe::GpuDrawCheckOn()) [[unlikely]]
++		LatteBufferCache_rbDrawCheck(parsedFetchShader, maxVtxIndex, maxInstance, vertexShader, pixelShader, geometryShader); // patch 0049
+ }
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 8086604..daffe76 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -111,6 +111,7 @@ namespace Smash4Probe
+ 	static void Rb_AttribSwitch(uint32 owner);
+ 	static void Rb_AttribLoad(uint32 next);          // 0033
+ 	static void Rb_OnGpuWrite(uint32 addr, uint32 size);
++	static void RbGcStreamout(uint32 kind, uint32 addr, uint32 size); // 0049
+ 	static void RbNoteGpuThread();
+ 	static bool Rb_GpuWanted();
+ 	static bool Rb_InRerun();
+@@ -509,6 +510,7 @@ namespace Smash4Probe
+ 	{
+ 		RbGpuWriteCount(kind, addr);
+ 		RbSoNote(kind, addr, size);                   // 0041
++		RbGcStreamout(kind, addr, size);              // 0049
+ 		if (kind != GPU_FLIP_COUNT)
+ 			RbNoteGpuThread();                        // 0011: Latte's host thread, for crash reports
+ 		Rb_OnGpuWrite(addr, size);                  // 0007: Latte's writes inside the snapshot are left out of it
+@@ -9568,6 +9570,257 @@ namespace Smash4Probe
+ 		s_rbGpuFlushAllN = 0;
+ 	}
+ 
++	// ---- 0049: Latte's buffer cache against memory, and the GPU's frames in a window ----
++	// Run 42: with 0048 the stuck effects are gone and every 600 frames have as many draws as a run without rollbacks, but effects
++	// flicker and flash colours, more with more rollbacks (every frame worse than every 4th; Mario's fireball too). Smash 4 doesn't
++	// flush Latte's buffer cache at a present (ActiveSettings::FlushGPUCacheOnSwap is false for it): the cache takes a buffer's bytes
++	// from memory again only for the pages a DCFlushRange / DCStore / GX2Invalidate (or 0018's restore flush) reported, processed at
++	// the GPU thread's next non-incremental draw. A page written without such a report keeps its old bytes on the GPU: a particle with
++	// an older frame's vertex data or colours. CEMU_SMASH4_GPUCHECK=1: after every draw's sync on Latte's thread, each buffer it reads
++	// (attribute buffers: the range the draw reaches; uniform blocks) in the effect heap or the rendering area (up to 64 KiB) has its
++	// pages compared with what the cache holds (LatteBufferCache_rbStalePages): a page whose memory hash isn't the cache's is stale.
++	// =sync: and the stale pages uploaded again before the draw (a fix if stale pages are the flicker). Logged every 600 frames: draws,
++	// stale draws / pages by region, in GPU frames with or without a restore, the first 8 stale buffers. CEMU_SMASH4_GPUSEQ=from-to: for
++	// the GPU frames presented while the live frame is in that range, every draw with an effect-heap buffer written to
++	// smash4_gpuseq_s<session>.txt (its buffers with hashes and stale pages, then a line per frame: live frame, restores, draws), to
++	// compare frame by frame within a run and with a run without rollbacks (the same tape). The stream-out draws' writes (0041: the
++	// effect library's GPU particles, which Cemu keeps only on the host and a rollback doesn't take back; run 42: none in the effect
++	// heap, about 17 a frame elsewhere) go in as "o" lines, and every draw reading a buffer with stream-out pages (in any region: only
++	// the cache's page flags read there) as a "d" line, to see whether the particles' buffer pairs are still written and drawn in turn
++	// after a restore (re-run passes make no draws, so no stream-out: if the effect library flips its pair in a re-run's calculation,
++	// or doesn't, the GPU's data can be a frame behind or ahead of what the restored emitters expect).
++	static std::atomic<uint32> s_gcMode{ 0 };              // 0 off, 1 checked, 2 and stale pages uploaded again
++	static std::atomic<uint64> s_gcGen{ 0 };               // bumped at a session's start: the GPU thread resets its state
++	static std::atomic<uint64> s_gcRestores{ 0 };          // restores this session (RbBegin)
++	static std::atomic<uint64> s_gcSeqFrom{ 0 }, s_gcSeqTo{ 0 };
++	static std::atomic<uint64> s_gcDraws{ 0 }, s_gcBufs{ 0 }, s_gcEftDraws{ 0 }, s_gcRaDraws{ 0 }, s_gcStaleEft{ 0 }, s_gcStaleRa{ 0 },
++		s_gcStalePages{ 0 }, s_gcResynced{ 0 }, s_gcUncached{ 0 }, s_gcSwaps{ 0 }, s_gcStaleRbFrames{ 0 }, s_gcStaleQuietFrames{ 0 },
++		s_gcRbFrames{ 0 }, s_gcSeqFiles{ 0 }, s_gcSeqFrames{ 0 }, s_gcSoDraws{ 0 }, s_gcSoWrites{ 0 };
++	static std::mutex s_gcMutex;
++	struct RbGcStale
++	{
++		uint32 addr, size, kind, pages;
++		uint64 gpuFrame, live, restores;
++	};
++	static std::vector<RbGcStale> s_gcFirst;               // the first stale buffers since the last log (named on the logic thread)
++	// Latte's thread only
++	static uint64 g_gcGen = ~0ull, g_gcFrame = 0, g_gcRestoresSeen = 0, g_gcSeqSession = 0;
++	static uint32 g_gcFrameDraws = 0, g_gcFrameEft = 0, g_gcFrameRa = 0, g_gcFrameStale = 0, g_gcFrameStalePages = 0, g_gcFrameIndex = 0,
++		g_gcFrameSo = 0, g_gcFrameSoWrites = 0;
++	static uint64 g_gcFrameEftHash = 0;
++	static bool g_gcSeqOpen = false, g_gcSeqDone = false;
++	static std::string g_gcSeq;
++
++	static void RbGcSeqWrite()
++	{
++		if (g_gcSeq.empty())
++			return;
++		const fs::path p = UserFile(fmt::format("smash4_gpuseq_s{}.txt", g_gcSeqSession).c_str(), "");
++		std::ofstream f(p, std::ios::binary);
++		if (f.is_open())
++		{
++			f << g_gcSeq;
++			s_gcSeqFiles++;
++		}
++		g_gcSeq.clear();
++		g_gcSeq.shrink_to_fit();
++	}
++
++	static void RbGcSessionCheck()
++	{
++		const uint64 gen = s_gcGen.load(std::memory_order_acquire);
++		if (gen == g_gcGen)
++			return;
++		RbGcSeqWrite();                               // a window the last session didn't finish
++		g_gcGen = gen;
++		g_gcFrame = 0;
++		g_gcRestoresSeen = s_gcRestores.load(std::memory_order_relaxed);
++		g_gcFrameDraws = g_gcFrameEft = g_gcFrameRa = g_gcFrameStale = g_gcFrameStalePages = g_gcFrameIndex = g_gcFrameSo = g_gcFrameSoWrites = 0;
++		g_gcFrameEftHash = 0;
++		g_gcSeqOpen = g_gcSeqDone = false;
++	}
++
++	bool GpuDrawCheckOn()
++	{
++		return s_gcMode.load(std::memory_order_relaxed) != 0 && s_rbSession.load(std::memory_order_relaxed);
++	}
++
++	void OnGpuDraw(const uint32* r, uint32 n, uint64 vsHash, uint64 psHash)
++	{
++		RbGcSessionCheck();
++		const bool resync = s_gcMode.load(std::memory_order_relaxed) == 2;
++		uint32 regions = 0, stalePages = 0, staleBufs = 0, uncached = 0, checked = 0, soBufs = 0;
++		std::string line;
++		bool eftDraw = false;
++		for (uint32 i = 0; i < n; i++)
++		{
++			const uint32 a = r[3 * i], kind = r[3 * i + 2];
++			const uint32 reg = RbDvRegion(a);
++			// outside both regions only the stream-out pages are counted (no page hashed): the GPU particles' buffers, wherever they are
++			const uint32 size = reg ? std::min(r[3 * i + 1], RB_DV_MAXHASH) : r[3 * i + 1];
++			bool cached = false;
++			uint32 so = 0;
++			const uint32 st = LatteBufferCache_rbStalePages(a, size, resync && reg, reg != 0, &cached, &so);
++			soBufs += so != 0;
++			if (!reg && !so)
++				continue;
++			if (reg)
++			{
++				regions |= reg;
++				eftDraw |= reg == 1;
++				checked++;
++				uncached += !cached;
++			}
++			if (st)
++			{
++				stalePages += st;
++				staleBufs++;
++				std::unique_lock _l(s_gcMutex);
++				if (s_gcFirst.size() < 8)
++					s_gcFirst.push_back({ a, size, kind, st, g_gcFrame, s_dvLiveFrame.load(std::memory_order_relaxed),
++						s_gcRestores.load(std::memory_order_relaxed) });
++			}
++			if (g_gcSeqOpen && (reg == 1 || st || so))
++			{
++				const uint64 h = RbDvHash(a, std::min(size, RB_DV_MAXHASH));
++				line += fmt::format(" {}{:08x}+{:x}#{:08x}", "avpg"[kind & 3], a, size, (uint32)(h ^ (h >> 32)));
++				if (st)
++					line += fmt::format("!{}", st);
++				if (so)
++					line += fmt::format("~{}", so);
++				if (reg == 1)
++					g_gcFrameEftHash = (g_gcFrameEftHash ^ h) * 0x100000001B3ull;
++			}
++		}
++		s_gcDraws.fetch_add(1, std::memory_order_relaxed);
++		s_gcBufs.fetch_add(checked, std::memory_order_relaxed);
++		g_gcFrameDraws++;
++		if (regions & 1)
++		{
++			s_gcEftDraws.fetch_add(1, std::memory_order_relaxed);
++			g_gcFrameEft++;
++		}
++		if (regions & 2)
++		{
++			s_gcRaDraws.fetch_add(1, std::memory_order_relaxed);
++			g_gcFrameRa++;
++		}
++		if (uncached)
++			s_gcUncached.fetch_add(uncached, std::memory_order_relaxed);
++		if (soBufs)
++		{
++			s_gcSoDraws.fetch_add(1, std::memory_order_relaxed);
++			g_gcFrameSo++;
++		}
++		if (staleBufs)
++		{
++			(eftDraw ? s_gcStaleEft : s_gcStaleRa).fetch_add(1, std::memory_order_relaxed);
++			s_gcStalePages.fetch_add(stalePages, std::memory_order_relaxed);
++			if (resync)
++				s_gcResynced.fetch_add(stalePages, std::memory_order_relaxed);
++			g_gcFrameStale++;
++			g_gcFrameStalePages += stalePages;
++		}
++		if (g_gcSeqOpen && !line.empty())
++		{
++			g_gcSeq += fmt::format("d {} vs {:016x} ps {:016x}{}\n", g_gcFrameIndex, vsHash, psHash, line);
++			if (g_gcSeq.size() > (64u << 20))
++			{
++				g_gcSeq += "(stopped: 64 MiB)\n";
++				g_gcSeqOpen = false;
++				g_gcSeqDone = true;
++				RbGcSeqWrite();
++			}
++		}
++		g_gcFrameIndex++;
++	}
++
++	// a stream-out draw wrote [addr, +size) (OnGpuWrite, Latte's thread): in the sequence window, a line after that draw's
++	static void RbGcStreamout(uint32 kind, uint32 addr, uint32 size)
++	{
++		if ((kind != GPU_STRMOUT_SIG && kind != GPU_STRMOUT_DATA) || !GpuDrawCheckOn())
++			return;
++		RbGcSessionCheck();
++		s_gcSoWrites.fetch_add(1, std::memory_order_relaxed);
++		g_gcFrameSoWrites++;
++		if (g_gcSeqOpen)
++			g_gcSeq += fmt::format("o {:08x}+{:x}\n", addr, size);
++	}
++
++	void OnGpuSwap()
++	{
++		if (!s_rbSession.load(std::memory_order_relaxed) || !s_gcMode.load(std::memory_order_relaxed))
++			return;
++		RbGcSessionCheck();
++		s_gcSwaps.fetch_add(1, std::memory_order_relaxed);
++		const uint64 restores = s_gcRestores.load(std::memory_order_relaxed);
++		const bool restored = restores != g_gcRestoresSeen;  // a restore while this GPU frame's draws were made
++		g_gcRestoresSeen = restores;
++		if (restored)
++			s_gcRbFrames.fetch_add(1, std::memory_order_relaxed);
++		if (g_gcFrameStale)
++			(restored ? s_gcStaleRbFrames : s_gcStaleQuietFrames).fetch_add(1, std::memory_order_relaxed);
++		const uint64 live = s_dvLiveFrame.load(std::memory_order_relaxed);
++		if (g_gcSeqOpen)
++		{
++			g_gcSeq += fmt::format("F {} live {} restores {}{} draws {} eft {} ra {} stale {} pages {} so {} sowrites {} efthash {:016x}\n", g_gcFrame,
++				live, restores, restored ? " (restore)" : "", g_gcFrameDraws, g_gcFrameEft, g_gcFrameRa, g_gcFrameStale, g_gcFrameStalePages, g_gcFrameSo,
++				g_gcFrameSoWrites, g_gcFrameEftHash);
++			s_gcSeqFrames.fetch_add(1, std::memory_order_relaxed);
++		}
++		const uint64 from = s_gcSeqFrom.load(std::memory_order_relaxed), to = s_gcSeqTo.load(std::memory_order_relaxed);
++		if (to && !g_gcSeqDone)
++		{
++			if (live >= from && live <= to)
++			{
++				if (!g_gcSeqOpen)
++				{
++					g_gcSeqOpen = true;
++					g_gcSeqSession = s_sessionIndex;
++					g_gcSeq = fmt::format("S4GPUSEQ1 session {} live frames {} - {} (Latte's thread, per GPU frame: each draw with an effect-heap buffer "
++						"\"d <draw index in the frame> vs <vertex shader hash> ps <pixel shader hash>\" and <a / v / p / g><address>+<size>#<memory "
++						"hash>[!<stale pages>][~<stream-out pages, not compared>] for its effect-heap buffers, stale rendering-area ones and any holding "
++						"stream-out data; \"o <address>+<size>\": the draw before it streamed out there; then \"F <GPU frame> live <newest live frame> "
++						"restores <so far>\" with the frame's draws: all, with an effect-heap / rendering-area buffer, stale, stale pages, reading "
++						"stream-out data, stream-out writes, the effect buffers' hashes combined; GPUCHECK {})\n", g_gcSeqSession, from, to,
++						s_gcMode.load() == 2 ? "sync" : "1");
++				}
++			}
++			else if (g_gcSeqOpen && live > to)
++			{
++				g_gcSeqOpen = false;
++				g_gcSeqDone = true;
++				RbGcSeqWrite();
++			}
++		}
++		g_gcFrame++;
++		g_gcFrameDraws = g_gcFrameEft = g_gcFrameRa = g_gcFrameStale = g_gcFrameStalePages = g_gcFrameIndex = g_gcFrameSo = g_gcFrameSoWrites = 0;
++		g_gcFrameEftHash = 0;
++	}
++
++	static void RbGcLog(const char* when)
++	{
++		std::vector<RbGcStale> v;
++		{
++			std::unique_lock _l(s_gcMutex);
++			v.swap(s_gcFirst);
++		}
++		std::string first;
++		for (size_t i = 0; i < v.size(); i++)
++			first += fmt::format("{}0x{:08x}+0x{:x} ({}; {} {}) {} of its pages, GPU frame {} live frame {} restores {}", i ? "; " : "", v[i].addr,
++				v[i].size, RbName(v[i].addr), v[i].kind ? "uniform block" : "attribute buffer", "avpg"[v[i].kind & 3], v[i].pages, v[i].gpuFrame,
++				v[i].live, v[i].restores);
++		const uint32 mode = s_gcMode.load();
++		Log("[rb] {} session {} frame {}: 0049: GPU draws checked {} ({}); buffers checked {} (not in the cache {}); draws with an effect-heap buffer "
++			"{}, with a rendering-area buffer {}; draws with a stale buffer: effect heap {}, others {}; stale pages {} (uploaded again {}); GPU frames "
++			"{}, with a restore {}; GPU frames with a stale draw: with a restore {}, others {}; restores so far {}; sequence frames {} (CEMU_SMASH4_GPUSEQ "
++			"{}-{}), files written {}; draws reading stream-out pages {}, stream-out writes {}{}{}", when, s_sessionIndex, s_frame, s_gcDraws.exchange(0), mode == 2 ? "stale pages uploaded again" : mode ?
++			"counted" : "off: CEMU_SMASH4_GPUCHECK=1 or sync", s_gcBufs.exchange(0), s_gcUncached.exchange(0), s_gcEftDraws.exchange(0),
++			s_gcRaDraws.exchange(0), s_gcStaleEft.exchange(0), s_gcStaleRa.exchange(0), s_gcStalePages.exchange(0), s_gcResynced.exchange(0),
++			s_gcSwaps.exchange(0), s_gcRbFrames.exchange(0), s_gcStaleRbFrames.exchange(0), s_gcStaleQuietFrames.exchange(0), s_gcRestores.load(),
++			s_gcSeqFrames.exchange(0), s_gcSeqFrom.load(), s_gcSeqTo.load(), s_gcSeqFiles.exchange(0), s_gcSoDraws.exchange(0), s_gcSoWrites.exchange(0), first.empty() ? "" : "; first stale: ", first);
++	}
++
+ 	static void RbFxBindLog(const char* when)
+ 	{
+ 		Log("[rb] {} session {} frame {}: GPU buffers bound (0040, {}): {} in all, into the effect heap {} ({}), into one of its free blocks {} "
+@@ -10133,6 +10386,7 @@ namespace Smash4Probe
+ 		RbGpuDrain();                                 // 0018
+ 		RbSoBeforeRestore();                          // 0041
+ 		RbRestore(p0, P, pages);
++		s_gcRestores.fetch_add(1, std::memory_order_relaxed); // 0049
+ 		RbScAfterRestore();                           // 0048
+ 		RbSoAfterRestore();                           // 0041 (its pieces are on restored pages: the flush covers them)
+ 		RbGpuFlushRestored();                         // 0018
+@@ -11030,6 +11284,7 @@ namespace Smash4Probe
+ 		RbLcLog("end of");                            // 0042
+ 		RbTagLog("end of");                           // 0043
+ 		RbDvLog("end of");                            // 0045
++		RbGcLog("end of");                            // 0049
+ 		s_rbNusFrames.clear();                        // 0038
+ 		s_rbNusNew.clear();
+ 		s_rbNusAdd.clear();                           // 0040
+@@ -11096,6 +11351,8 @@ namespace Smash4Probe
+ 		s_rbRdLogged = 0;
+ 		s_rbScTakenNow.clear();                       // 0048
+ 		s_rbScLogged = 0;
++		s_gcRestores = 0;                             // 0049
++		s_gcGen.fetch_add(1, std::memory_order_release);
+ 		{
+ 			std::unique_lock _tl(s_rbRdTornMutex);
+ 			s_rbRdTornList.clear();                   // 0047
+@@ -11282,6 +11539,7 @@ namespace Smash4Probe
+ 			RbLcLog("every 600 frames:");            // 0042
+ 			RbTagLog("every 600 frames:");           // 0043
+ 			RbDvLog("every 600 frames:");            // 0045
++			RbGcLog("every 600 frames:");            // 0049
+ 			RbStageSet(RBS_NONE);
+ 		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_MISPREDICT)
+@@ -11400,6 +11658,21 @@ namespace Smash4Probe
+ 		s_rbGpuDrainOn = !Setting("CEMU_SMASH4_RB_GPU_DRAIN") || SettingOn("CEMU_SMASH4_RB_GPU_DRAIN");
+ 		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");
+ 		s_rbGpuFlushAll = Setting("CEMU_SMASH4_RB_GPU_FLUSH") && IEq(Setting("CEMU_SMASH4_RB_GPU_FLUSH"), "all"); // 0045
++		s_gcMode = 0;                                 // 0049
++		if (const char* gc = Setting("CEMU_SMASH4_GPUCHECK"))
++			s_gcMode = IEq(gc, "sync") ? 2 : SettingOn("CEMU_SMASH4_GPUCHECK") ? 1 : 0;
++		s_gcSeqFrom = s_gcSeqTo = 0;
++		if (const char* gs = Setting("CEMU_SMASH4_GPUSEQ"))
++		{
++			char* e = nullptr;
++			const uint64 a = std::strtoull(gs, &e, 0);
++			const uint64 b = (e && *e == '-') ? std::strtoull(e + 1, nullptr, 0) : 0;
++			if (b >= a && b)
++			{
++				s_gcSeqFrom = a;
++				s_gcSeqTo = b;
++			}
++		}
+ 		s_dvTrack = 1;                                // 0045
+ 		if (const char* tv = Setting("CEMU_SMASH4_DRAWTRACK"))
+ 			s_dvTrack = IEq(tv, "all") ? 2 : SettingOn("CEMU_SMASH4_DRAWTRACK") ? 1 : 0;
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 461f0e0..2fd2256 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -78,4 +78,10 @@ namespace Smash4Probe
+ 	void OnGx2Bind(uint32 kind, uint32 index, uint32 addr, uint32 size = 0);
+ 	// patch 0045: GX2SwapScanBuffers went on to present (not a re-run pass's present skipped): the draw records' frame boundary
+ 	void OnPresentShown();
++	// patch 0049 (Latte's GPU thread): CEMU_SMASH4_GPUCHECK during a session. GpuDrawCheckOn: whether OnGpuDraw is wanted; OnGpuDraw:
++	// after a draw's buffers were synced, the buffers it reads (address, size, kind triples: kind 0 an attribute buffer, 1 / 2 / 3 a
++	// vertex / pixel / geometry uniform block) with its vertex / pixel shaders' hashes; OnGpuSwap: Latte presents a frame
++	bool GpuDrawCheckOn();
++	void OnGpuDraw(const uint32* ranges, uint32 count, uint64 vsHash, uint64 psHash);
++	void OnGpuSwap();
+ }

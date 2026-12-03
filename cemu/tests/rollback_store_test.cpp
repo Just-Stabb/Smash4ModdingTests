@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0048: the instances of the render data 0046 tears down taken out of NU's scenes before it (the hide's list, the manager's scenes), looked for after the restore, the scenes counted; 0047: the recorded draws' owners searched for (words pointing at their uniform blocks, registers' objects and 0046's torn-down instances, then at the objects holding those); 0046: render data the restore forgets (made after the restored point, live or torn down and held) torn down before it, the word as of the restored point read from the frames' pre-images; 0045: the draws' effect-heap attribute buffers hashed and followed across frames (unchanged for 60+ frames counted), a draw record between two presents shown, the whole memory reported to the buffer cache after a restore (CEMU_SMASH4_RB_GPU_FLUSH=all); 0044: held teardowns / frees made only at a save no coming rollback goes back past, a deferred free a restore undid held again (not when its pointer is in a free block of the effect heap by then); 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0049: Latte's buffer cache compared with memory at each draw (stale pages counted, uploaded again with =sync), the GPU frames' draws and stream-out writes in a window written out; 0048: the instances of the render data 0046 tears down taken out of NU's scenes before it (the hide's list, the manager's scenes), looked for after the restore, the scenes counted; 0047: the recorded draws' owners searched for (words pointing at their uniform blocks, registers' objects and 0046's torn-down instances, then at the objects holding those); 0046: render data the restore forgets (made after the restored point, live or torn down and held) torn down before it, the word as of the restored point read from the frames' pre-images; 0045: the draws' effect-heap attribute buffers hashed and followed across frames (unchanged for 60+ frames counted), a draw record between two presents shown, the whole memory reported to the buffer cache after a restore (CEMU_SMASH4_RB_GPU_FLUSH=all); 0044: held teardowns / frees made only at a save no coming rollback goes back past, a deferred free a restore undid held again (not when its pointer is in a free block of the effect heap by then); 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0048 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0049 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -75,6 +75,17 @@ namespace GX2
 	uint64 GX2GetRetiredTimeStamp() { return g_tsRetired < g_tsSubmitted ? g_tsRetired++ : g_tsRetired; }
 }
 void LatteBufferCache_notifyDCFlush(MPTR a, uint32 n) { g_dcFlush.push_back({ a, n }); }
+struct StaleCall { MPTR a; uint32 n; bool resync; };
+static std::vector<StaleCall> g_staleCalls;              // 0049: the buffer cache's stale-page checks
+static std::map<uint32, uint32> g_stalePages;            // address -> stale pages to answer (0x80000000: stream-out pages)
+uint32 LatteBufferCache_rbStalePages(MPTR a, uint32 n, bool resync, bool compare, bool* cached, uint32* soPages)
+{
+	g_staleCalls.push_back({ a, n, resync });
+	auto it = g_stalePages.find(a);
+	*cached = it != g_stalePages.end();
+	*soPages = *cached && (it->second & 0x80000000) ? 1 : 0;
+	return *cached && compare ? (it->second & 0x7FFFFFFF) : 0;
+}
 static std::vector<void*> g_woken;                       // 0019: the thread queues woken
 static int g_displayWoken = 0;                           // 0026
 static uint64 g_vsyncs = 0;                              // 0028
@@ -2583,6 +2594,113 @@ int main()
 		s_rbScReady = ready0;
 		s_rbScOn = on0;
 		memory_writeU32(RB_SC_MGR, mgr0);
+	}
+	// 0049: Latte's buffer cache against memory at each draw (the cache itself is stubbed: it answers stale pages by address), the
+	// GPU frames' sequence file
+	{
+		const uint32 lo0 = s_rbEftLo, hi0 = s_rbEftHi;
+		const bool sess0 = s_rbSession;
+		const int sessIdx0 = s_sessionIndex;
+		s_rbEftLo = 0x22040000;
+		s_rbEftHi = 0x22050000;
+		s_rbSession = true;
+		s_gcMode = 0;
+		CHECK(!GpuDrawCheckOn());                        // CEMU_SMASH4_GPUCHECK unset: off
+		s_gcMode = 1;
+		CHECK(GpuDrawCheckOn());
+		s_rbSession = false;
+		CHECK(!GpuDrawCheckOn());                        // no session
+		s_rbSession = true;
+		RbGcLog("test:");                                // counters from 0
+		g_staleCalls.clear();
+		g_stalePages.clear();
+		g_stalePages[0x22040100] = 2;                    // an effect-heap attribute buffer, 2 pages stale
+		g_stalePages[0x36600400] = 0;                    // a rendering-area uniform block, in the cache, not stale
+		g_stalePages[0x22041000] = 0x80000000;           // stream-out pages, nothing else stale
+		s_gcGen++;                                       // a new session: the GPU thread's state reset at its next call
+		const uint32 r1[] = { 0x22040100, 0x300, 0, 0x10000000, 0x40, 0, 0x36600400, 0x20000, 2, 0x22044000, 0x80, 1 };
+		OnGpuDraw(r1, 4, 0x1111, 0x2222);
+		CHECK(g_staleCalls.size() == 4);                 // the buffer outside both regions too (its stream-out pages only)
+		CHECK(g_staleCalls.size() == 4 && g_staleCalls[0].a == 0x22040100 && g_staleCalls[0].n == 0x300 && !g_staleCalls[0].resync);
+		CHECK(g_staleCalls.size() == 4 && g_staleCalls[1].a == 0x10000000 && g_staleCalls[1].n == 0x40);
+		CHECK(g_staleCalls.size() == 4 && g_staleCalls[2].n == RB_DV_MAXHASH); // a rendering-area block over 64 KiB: its first 64 KiB
+		CHECK(s_gcDraws == 1 && s_gcBufs == 3 && s_gcEftDraws == 1 && s_gcRaDraws == 1 && s_gcStaleEft == 1 && s_gcStaleRa == 0);
+		CHECK(s_gcStalePages == 2 && s_gcResynced == 0 && s_gcUncached == 1); // 0x22044000 isn't in the cache
+		{
+			std::unique_lock _l(s_gcMutex);
+			CHECK(s_gcFirst.size() == 1 && s_gcFirst[0].addr == 0x22040100 && s_gcFirst[0].pages == 2 && s_gcFirst[0].kind == 0);
+		}
+		const uint32 r2[] = { 0x36600400, 0x100, 1 };
+		OnGpuDraw(r2, 1, 0, 0);                          // only a rendering-area buffer, not stale
+		CHECK(s_gcDraws == 2 && s_gcEftDraws == 1 && s_gcRaDraws == 2 && s_gcStaleEft == 1 && s_gcStaleRa == 0);
+		s_gcMode = 2;                                    // =sync: the stale pages uploaded again
+		g_staleCalls.clear();
+		OnGpuDraw(r1, 1, 0, 0);
+		CHECK(g_staleCalls.size() == 1 && g_staleCalls[0].resync && s_gcResynced == 2 && s_gcStalePages == 4);
+		s_gcMode = 1;
+		// the sequence window: live frames 10 - 11
+		s_sessionIndex = 7;
+		const fs::path sp = ActiveSettings::GetUserDataPath("smash4_gpuseq_s7.txt");
+		std::error_code ec;
+		fs::remove(sp, ec);
+		s_gcSeqFrom = 10;
+		s_gcSeqTo = 11;
+		s_gcRestores = 0;
+		s_gcGen++;
+		s_dvLiveFrame = 9;
+		OnGpuSwap();                                     // GPU frame 0 at live frame 9: before the window
+		s_dvLiveFrame = 10;
+		OnGpuSwap();                                     // GPU frame 1 at live frame 10: the window opens for the next frame
+		OnGpuDraw(r1, 4, 0x1111, 0x2222);
+		const uint32 r3[] = { 0x10000000, 0x40, 0 };
+		OnGpuDraw(r3, 1, 0x3333, 0x4444);                // no effect-heap buffer: counted, no line
+		const uint32 r4[] = { 0x22041000, 0x40, 0, 0x10100000, 0x200, 0 };
+		g_stalePages[0x10100000] = 0x80000003;           // outside both regions: only its stream-out pages count (3 stale not asked for)
+		OnGpuDraw(r4, 2, 0x5555, 0x6666);                // stream-out pages: not compared, marked
+		RbGcStreamout(GPU_STRMOUT_SIG, 0x22041000, 0x20);
+		RbGcStreamout(GPU_MEM_WRITE, 0x22041000, 0x20);  // not a stream-out write: no line
+		s_gcRestores++;                                  // a restore while this frame's draws were made
+		OnGpuSwap();
+		s_dvLiveFrame = 12;
+		OnGpuDraw(r2, 1, 0, 0);
+		OnGpuSwap();                                     // the window is over: written
+		CHECK(s_gcSeqFiles == 1 && s_gcSeqFrames == 2 && s_gcSoWrites == 1 && s_gcSoDraws == 1 && s_gcRbFrames == 1 && s_gcStaleRbFrames == 1);
+		CHECK(s_gcStaleQuietFrames == 0);
+		std::ifstream sf(sp, std::ios::binary);
+		std::string txt((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
+		CHECK(txt.rfind("S4GPUSEQ1 session 7 live frames 10 - 11", 0) == 0);
+		CHECK(txt.find("\nd 0 vs 0000000000001111 ps 0000000000002222 a22040100+300#") != std::string::npos);
+		CHECK(txt.find("!2 v22044000+80#") != std::string::npos); // the rendering-area block, not stale, has no entry
+		CHECK(txt.find("p36600400") == std::string::npos);
+		CHECK(txt.find("\nd 2 vs 0000000000005555 ps 0000000000006666 a22041000+40#") != std::string::npos);
+		CHECK(txt.find("a22041000+40#") != std::string::npos && txt.find("~1 a10100000+200#", txt.find("a22041000+40#")) != std::string::npos);
+		CHECK(txt.find("a10100000+200#") != std::string::npos && txt.find("~1\n", txt.find("a10100000+200#")) != std::string::npos);
+		CHECK(txt.find("v22044000+80#") != std::string::npos);
+		CHECK(txt.find("vs 0000000000003333") == std::string::npos);
+		CHECK(txt.find("\no 22041000+20\n") != std::string::npos && txt.find("\no 22041000+20\no") == std::string::npos);
+		CHECK(txt.find("\nF 2 live 10 restores 1 (restore) draws 3 eft 2 ra 1 stale 1 pages 2 so 1 sowrites 1 efthash ") != std::string::npos);
+		CHECK(txt.find("\nF 3 live 12 restores 1 draws 1 eft 0 ra 1 stale 0 pages 0 so 0 sowrites 0 efthash 0000000000000000") != std::string::npos);
+		CHECK(txt.find("\nF 1 ") == std::string::npos);  // the frame the window opened at isn't in it
+		sf.close();
+		fs::remove(sp, ec);
+		s_dvLiveFrame = 10;
+		OnGpuSwap();                                     // back in the range (a later session frame): written only once
+		CHECK(s_gcSeqFiles == 1);
+		RbGcLog("test:");
+		CHECK(s_gcDraws == 0 && s_gcStalePages == 0 && s_gcSeqFiles == 0);
+		{
+			std::unique_lock _l(s_gcMutex);
+			CHECK(s_gcFirst.empty());
+		}
+		s_gcSeqFrom = s_gcSeqTo = 0;
+		s_gcMode = 0;
+		s_rbSession = sess0;
+		s_rbEftLo = lo0;
+		s_rbEftHi = hi0;
+		s_sessionIndex = sessIdx0;
+		s_dvLiveFrame = 0;
+		g_stalePages.clear();
+		g_staleCalls.clear();
 	}
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

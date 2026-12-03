@@ -1,0 +1,79 @@
+@echo off
+rem Rollback phase 2, run 43, session P92: a fix test, stale GPU buffers uploaded again: every 4th frame, go back 2 frames, Kongo Jungle 64 tape
+rem Put this file in the same folder as the new Cemu.exe (the build with patches 0001 to 0049)
+rem and double-click it. It starts Cemu with the test settings, waits for you to close Cemu, then renames
+rem the logs to P92_... for you. Full steps: rollback-phase2.md, "Run 43".
+setlocal
+cd /d "%~dp0"
+if not exist "Cemu.exe" (
+  echo This file has to be in the same folder as Cemu.exe. Move it there and double-click it again.
+  pause
+  exit /b 1
+)
+set "LOGDIR=%APPDATA%\Cemu"
+if exist "%~dp0portable\" set "LOGDIR=%~dp0portable"
+if not exist "%LOGDIR%\tape_C8.bin" (
+  echo tape_C8.bin isn't in Cemu's log folder. It's the tape C8_record.bat made in phase 1: put it back there.
+  pause
+  exit /b 1
+)
+if not exist "%LOGDIR%\P1_smash4_checksums.log" (
+  echo P1_smash4_checksums.log isn't in Cemu's log folder. Run P1_truth.bat first: this session compares itself with it.
+  pause
+  exit /b 1
+)
+set CEMU_SMASH4_SEED=0x12345678
+set CEMU_SMASH4_CLOCKSEED=0x9ABCDEF0
+set CEMU_SMASH4_PROBE2_OFF=1
+set CEMU_SMASH4_HASH_EVERY=0
+set CEMU_SMASH4_TAPE=replay
+set CEMU_SMASH4_TAPE_FILE=tape_C8.bin
+set CEMU_SMASH4_CHECKSUM=1
+rem the memory checksum (F lines) over the RNG only: the G lines decide, and the snapshot has its own checks
+set CEMU_SMASH4_REGIONS=rng:0x105759C0:0x40
+set CEMU_SMASH4_CHECKSUM_BLOCKS=0
+set CEMU_SMASH4_DUMP_GAMEPLAY=1
+set CEMU_SMASH4_GAMEPLAY_VALUES=60
+set CEMU_SMASH4_RB=sync
+set CEMU_SMASH4_RB_DEPTH=2
+set CEMU_SMASH4_RB_EFFECTS=rewind
+rem the fight's values on every frame, so a difference can be read field by field
+set CEMU_SMASH4_GAMEPLAY_VALUES=1
+set CEMU_SMASH4_CHECKSUM_REF=P1_smash4_checksums.log
+rem a rollback every 4th frame: the game keeps its speed, so effects and the picture can be judged
+set CEMU_SMASH4_RB_EVERY=4
+rem 0046 and 0048 are on by default: forgotten render data torn down before a restore, its instances taken out of the scenes first
+rem 0049: at every GPU draw, the effect and rendering-area buffers it reads compared with what Cemu's buffer cache holds
+rem =sync: a page whose memory differs from the cache is uploaded again before the draw. Does the flicker change against P89?
+set CEMU_SMASH4_GPUCHECK=sync
+rem the GPU frames of live frames 240 to 840: each effect draw and stream-out write, written to smash4_gpuseq_s1.txt
+set CEMU_SMASH4_GPUSEQ=240-840
+set CEMU_SMASH4_DRAWTRACK=0
+set CEMU_SMASH4_DRAWREFS=0
+echo.
+echo Session P92: a fix test, stale GPU buffers uploaded again: every 4th frame, go back 2 frames, Kongo Jungle 64 tape
+echo Set up the same match as in C8: Smash, 1 minute timed, items off, Kongo Jungle 64, you as DK vs a level 9 CPU Mario.
+echo Once the match starts, don't touch the controller. Let it play through the victory screen and the results
+echo (if it stays on a results screen, press A to go on) back to the main menu, wait about a minute there, then close Cemu.
+echo This window renames the logs when Cemu closes: leave it open.
+echo.
+rem dumps left from an earlier session would be taken for this one's: set them aside
+for %%D in ("%LOGDIR%\smash4_dump_*.bin" "%LOGDIR%\smash4_rbdiff_*.bin" "%LOGDIR%\smash4_crash_*.dmp" "%LOGDIR%\smash4_gpuseq_*.txt") do move /Y "%%~fD" "%LOGDIR%\earlier_%%~nxD" >nul
+start "" /wait "%~dp0Cemu.exe"
+echo Cemu closed. Renaming the logs in %LOGDIR% ...
+for %%F in (smash4_probe.log smash4_checksums.log log.txt) do (
+  if exist "%LOGDIR%\%%F" (
+    move /Y "%LOGDIR%\%%F" "%LOGDIR%\P92_%%F" >nul
+    echo   P92_%%F
+  ) else (
+    echo   %%F not found
+  )
+)
+for %%D in ("%LOGDIR%\smash4_dump_*.bin" "%LOGDIR%\smash4_rbdiff_*.bin" "%LOGDIR%\smash4_crash_*.dmp" "%LOGDIR%\smash4_gpuseq_*.txt") do (
+  move /Y "%%~fD" "%LOGDIR%\P92_%%~nxD" >nul
+  echo   P92_%%~nxD
+)
+echo.
+echo Done. That was the last session of run 43. Zip every P89_, P90_, P91_ and P92_ file and send them.
+echo The files are in %LOGDIR%
+pause
