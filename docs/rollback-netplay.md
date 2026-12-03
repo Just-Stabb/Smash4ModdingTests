@@ -2950,6 +2950,7 @@ Details: `cemu/README.md`, "Display lists kept off the pending frames' lists (00
   calls during batches (into the pending lists, a whole pending list, elsewhere, a whole list a re-run built, not a packet), the
   pending lists at the batch's end, the windows put off. If the command manager ever calls a list a re-run pass built, the redirect
   is the wrong model and the count says so.
+- **Built** with MSVC on Actions: run 47145851296 (commit 881adec; every step passed; no warning in the changed files).
 - **Run 50** (`docs/rollback-phase2.md`): P116 (P112 again), P117 (P114 again), P118 (P115 again), P119 (P113 again, the whole match).
 
 ### What's left before real netplay (plan, 2026-12-03)

@@ -2680,7 +2680,8 @@ buffer stay in place, a list ended in a re-run pass isn't copied, a list begun o
 stays in place; the command manager's calls during the batch counted into / outside the pending lists and as not a packet, and
 outside batches, a whole pending list and a whole redirected list told apart; at the batch's end a changed pending list written back and the other found as built; `count` compares only; the
 log resets the counts; old copies aged out leave nothing pending; `DL_KEEP=0` copies nothing) passes, also with AddressSanitizer
-and UBSan. NU's arenas and the command manager can't run in the test.
+and UBSan. NU's arenas and the command manager can't run in the test. **Built** with MSVC on Actions: run 47145851296 (commit
+881adec; every step passed; no warning in `Smash4Probe.cpp` or `GX2_Command.cpp`). Run 50: `docs/rollback-phase2.md`.
 
 ## Where phase 2 stands (after run 49)
 
