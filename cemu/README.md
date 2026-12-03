@@ -2054,7 +2054,8 @@ with the same bytes 70 frames later counted as unchanged, a draw with no new bin
 rendering area only with `all`, a buffer over 64 KiB not hashed; a draw record armed at its frame, taken between two presents,
 its header and `D` line (the new binding, an older one marked `~`, the uniform block, frames unchanged); the log's reset and a
 buffer not drawn for 600 frames dropped; `CEMU_SMASH4_RB_GPU_FLUSH=all` reporting the region and the rendering area, and without it
-the restored page only) passes, also with AddressSanitizer and UBSan. Not built yet. Not run yet: run 39 (`docs/rollback-phase2.md`,
+the restored page only) passes, also with AddressSanitizer and UBSan. **Built** with MSVC on Actions: run 47014893893 (commit 688de6a; every step passed; no warning
+in the changed files). Not run yet: run 39 (`docs/rollback-phase2.md`,
 P79 / P80 / P81).
 
 ## Updating the base

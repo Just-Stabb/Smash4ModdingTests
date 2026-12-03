@@ -2569,7 +2569,7 @@ Details: `cemu/README.md`, "The draws' buffers followed and recorded (0045)".
   bytes for 60+ frames counted and named; one frame's draws written to a file at chosen frames, to compare with a run without
   rollbacks.
 - **A/B:** `CEMU_SMASH4_RB_GPU_FLUSH=all` reports the whole memory to Latte's buffer cache after each restore.
-- **Not built yet.**
+- **Built** with MSVC on Actions: run 47014893893 (commit 688de6a; every step passed; no warning in the changed files).
 - **Run 39** (`docs/rollback-phase2.md`): P79 (every 4th frame, draws recorded), P80 (no rollback, draws recorded), P81 (every 4th
   frame, the whole buffer cache read again after each rollback).
 
