@@ -1679,3 +1679,61 @@ What's next is no longer about how a rollback looks: testing rollbacks that corr
 the network side. The plan is in `rollback-netplay.md`, "What's left before real netplay". No new sessions for now. The `P104_`
 to `P106_` files can go; keep the `P107_` files (the new baseline without rollbacks), `P1_smash4_checksums.log` and the `P69_` /
 `P72_` files.
+
+## Run 48: P108, P109, P110 and P111 (rollbacks that correct a wrong guess)
+
+No new build: the one from run 47 (`patches-applied.txt` ends with
+`0053-smash4-rollback-eft-pending-buffers-kept.patch`, Actions run 47085432905). Netplay guesses that the other player's input
+stays what it was; when it changes, the frames played on that wrong guess are rolled back and played again with the real input.
+Until now every rollback replayed the same input. In these sessions, whenever DK's input on the tape changes, the build plays the
+next 2 (P108, P111) or 4 (P109) frames on the old input, then goes back and plays them with the real one. So the guessed frames
+can start moves, sounds and effects that the real timeline doesn't have, which must vanish cleanly. The match itself still has to
+end up exactly like P1.
+
+Unzip `Phase2_run48_bat_files.zip` into the folder with `Cemu.exe` (or take the files from the build). Four sessions of about 5
+minutes, **in this order**. Keep `P1_smash4_checksums.log`, the `P107_` files and the `P69_` / `P72_` files in Cemu's log folder;
+the `P104_` to `P106_` files can go.
+
+1. Double-click `P108_mispredict2_gpuseq.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle
+   64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch and listen**: a sound played twice,
+   cut short or wrong; an effect that pops in and vanishes, or plays twice; a hit spark or dust where nothing happened; the
+   controller rumbling twice; DK jerking or snapping into place. **Note the match timer** at anything you see or hear. Let it
+   play through the results back to the main menu, wait about a minute, close Cemu. It records the effect draws, so it may run a
+   little slower than normal.
+2. Double-click `P109_mispredict4_gpuseq.bat` (the same with 4 frames on the wrong guess) and do the same match: is it worse?
+3. Double-click `P110_sync_every4_depth4.bat` (rollbacks 4 frames deep every 4th frame, always with the right input: it should
+   look and sound like a match without rollbacks) and do the same match.
+4. Double-click `P111_mispredict2_play.bat` (P108 with only the settings netplay would use, nothing recorded) and do the same
+   match: what you see and hear, and whether it keeps full speed.
+5. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P108_`, `P109_`, `P110_` and `P111_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, the
+`smash4_gpuseq_` files of P108 / P109, and any `smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw
+and heard in each, with the match timer where you noted it.
+
+**Settings:**
+
+| Session | Mode | Frames back | Diagnostics |
+|---|---|---|---|
+| P108 | mispredict, `RB_DELAY=2`, `RB_GAP=0` | 2 | G checksum against P1 with the fight's values every frame; GPU effect draws, frames 240 - 2640, against P107 |
+| P109 | mispredict, `RB_DELAY=4`, `RB_GAP=0` | 4 | as P108 |
+| P110 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | G checksum against P1; byte check on |
+| P111 | mispredict, `RB_DELAY=2`, `RB_GAP=0` | 2 | G checksum against P1 only |
+
+All four: `RB_EFFECTS=rewind`, `DRAWTRACK=0`, `DRAWREFS=0`; P108, P109 and P111 also `RB_CHECK=0` (the recommended play settings).
+`RB_GAP=0` lets a new wrong guess start right after the last one is corrected, as in netplay.
+
+**What it decides:**
+- The match: a G mismatch against P1 means a corrected frame didn't come out right; the values lines name the field.
+- Sound: the 600-frame lines count re-run sound commands "not in the recorded run" (caller `0x03677FEC`). In these sessions those
+  are the corrected timeline's new sounds and should go through; the guessed run's sounds that the real one doesn't have should
+  stop. A sound heard twice or cut at a noted time points at 0038 / 0039.
+- Effects: the guessed run's effects that the real one doesn't make must be killed (0028) and their memory freed (0044); 0053's
+  write-back of the next frame's buffers must not keep a guessed frame's trails. Effects popping or trails left behind point there;
+  the effect draws against P107 show it frame by frame.
+- Particles: 0041 keeps the GPU particles' motion of the guessed run (a visual difference only); P108 / P109 against P107 show how
+  far it goes.
+- P110 against P104 / P106: whether depth 4 is as clean as depth 2 with the right input, so P109's problems can be told apart
+  from depth's.
+- Rumble isn't handled in rollbacks yet: a rumble heard twice is expected and noted for later.
