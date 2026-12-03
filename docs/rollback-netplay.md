@@ -2892,6 +2892,7 @@ Details: `cemu/README.md`, "Display lists and the sound stream across deeper rol
 - 0049's frame window goes on after rollbacks stop; the HLE census names the rumble calls.
 - **Diagnostic:** per 600 frames the copies, how many differed from memory at the restores (by frame), written back; the stream's
   file commands, FS objects left out, waits, time-outs and rollbacks back past its work.
+- **Built** with MSVC on Actions: run 47133251697 (commit 876e531; every step passed; no warning in the changed files).
 - **Run 49** (`docs/rollback-phase2.md`): P112 (P110 again), P113 (misprediction 2 frames, play settings), P114 (misprediction
   4 frames, with the values and GPU frames), P115 (sync 7 frames back every 4th frame).
 

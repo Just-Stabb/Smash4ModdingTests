@@ -2607,7 +2607,8 @@ its copy; a restore 4 frames back writes back the two lists whose arenas were bu
 copies; a restore 2 frames back finds them the same; `=count` compares and writes nothing; old copies aged out; `=0` copies
 nothing; the stream's FS objects left out inside the snapshot only, each once; its thread idle in its request wait, not in the FS
 wait, where the rollback's wait gives up after 100 ms and counts it; `=1` doesn't wait) passes, also with AddressSanitizer and UBSan.
-NU's arenas, the command manager and the stream thread can't run in the test.
+NU's arenas, the command manager and the stream thread can't run in the test. **Built** with MSVC on Actions: run 47133251697
+(commit 876e531; every step passed; no warning in `Smash4Probe.cpp` or `coreinit_FS.cpp`). Run 49: `docs/rollback-phase2.md`.
 
 ## Where phase 2 stands (after run 47)
 
