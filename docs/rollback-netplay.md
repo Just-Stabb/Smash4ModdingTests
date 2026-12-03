@@ -2726,7 +2726,7 @@ Details: `cemu/README.md`, "The effect library's per-frame buffers (0051)".
   `CEMU_SMASH4_RB_EFT_FRAMEBUF=0`: kept, as before. 0050's wait is off by default.
 - **Diagnostic:** just before each restore, what `NU::CommandManager` is doing and which of GX2's per-core command buffers hold
   commands not yet submitted, counted every 600 frames with the blocks found.
-- **Not built yet.**
+- **Built** with MSVC on Actions: run 47069772681 (commit 91e6c08; every step passed; no warning in the changed file).
 - **Run 45** (`docs/rollback-phase2.md`): P96 (every 4th frame, 0049's GPU frames), P97 (the same with `=0`, to compare), P98
   (every frame, GPU frames), P99 (every 4th frame without the check).
 

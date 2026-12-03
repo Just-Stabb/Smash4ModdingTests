@@ -2415,7 +2415,8 @@ looked for again 60 saves later; three of one size left out, four of another not
 byte inside a block and puts one outside back; 0025 dropping one block puts all back and looks again; `=0` looks for nothing; the
 command manager waiting / running, a core's unsubmitted words and another's display list counted; the counts reset by the log)
 passes, also with AddressSanitizer and UBSan. The effect library and the command manager themselves can't run in the test.
-Not built yet.
+**Built** with MSVC on Actions: run 47069772681 (commit 91e6c08; every step passed; no warning in `Smash4Probe.cpp`). Not run yet:
+run 45 (`docs/rollback-phase2.md`, P96 / P97 / P98 / P99).
 
 ## Updating the base
 
