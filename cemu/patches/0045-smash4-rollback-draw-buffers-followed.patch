@@ -1,0 +1,411 @@
+Smash 4 rollback phase 2, after run 38: the draws' buffers followed and recorded, to tell whether the stuck effects are drawn from
+game memory, and a whole-memory buffer-cache report after a restore; applied after 0001-0044 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 38: P76 (every 4th frame), P77 (every frame), P78 (every 4th frame,
+CEMU_SMASH4_RB_TD_SAFE=1). 0044's fix works: the effect heap's used tail is P75's at every frame (0x4946b0ec / 0x4945d2ec /
+0x49468dec at 600 / 2400 / 3600), 20 / 74 deferred frees made again in the first window of P76 / P77, 28 saves waited in P78; the
+damage against P69 fell (P76 eft 18 / 39 / 46 / 63 pages). The user saw the same stuck effects in all three, so neither the leak
+nor the model teardowns make them.
+Now:
+- every GX2 draw a live pass or another thread makes hashes the attribute buffers bound since that thread's last draw (address
+  and size from GX2SetAttribBuffer, which GX2RSetAttributeBuffer calls) in the effect heap (CEMU_SMASH4_DRAWTRACK=all: and in the
+  rendering area, up to 64 KiB; 0: off) and follows, per buffer, since which live frame its bytes are unchanged; every 600 frames:
+  the draws, how many drew bytes unchanged for 60+ frames, the 8 longest-unchanged buffers named with their last uniform blocks;
+- CEMU_SMASH4_DRAWREC=frame,...: the draws from the first present shown after that live frame to the next, written to
+  smash4_draws_s<session>_f<frame>.txt (thread, into a display list or not, every bound attribute buffer and uniform block with
+  address, size, hash, frames unchanged);
+- CEMU_SMASH4_RB_GPU_FLUSH=all: after a restore the whole snapshot and the rendering area are reported to Latte's buffer cache;
+- OnGx2Bind takes the buffer's size; GX2SwapScanBuffers calls OnPresentShown once it presents.
+cemu/README.md "The draws' buffers followed and recorded (0045)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+diff --git a/src/Cafe/OS/libs/gx2/GX2.cpp b/src/Cafe/OS/libs/gx2/GX2.cpp
+index b5b6d22..a9fe1b9 100644
+--- a/src/Cafe/OS/libs/gx2/GX2.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2.cpp
+@@ -57,6 +57,7 @@ void gx2Export_GX2SwapScanBuffers(PPCInterpreter_t* hCPU)
+ 		osLib_returnFromFunction(hCPU, 0);
+ 		return;
+ 	}
++	Smash4Probe::OnPresentShown(); // patch 0045: the draw records' frame boundary
+ 
+ 	bool isPokken = false;
+ 
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Draw.cpp b/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
+index 7d9dd01..9ed4073 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
+@@ -15,7 +15,7 @@ namespace GX2
+ {
+ 	void GX2SetAttribBuffer(uint32 bufferIndex, uint32 sizeInBytes, uint32 stride, void* data)
+ 	{
+-		Smash4Probe::OnGx2Bind(0, bufferIndex, memory_getVirtualOffsetFromPointer(data)); // patch 0040
++		Smash4Probe::OnGx2Bind(0, bufferIndex, memory_getVirtualOffsetFromPointer(data), sizeInBytes); // patch 0040 (0045: the size)
+ 		GX2ReserveCmdSpace(9);
+ 		MPTR physicalAddress = memory_virtualToPhysical(memory_getVirtualOffsetFromPointer(data));
+ 		// write PM4 command
+diff --git a/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp b/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
+index 76111ca..cececc3 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
+@@ -283,7 +283,7 @@ void _GX2SubmitUniformBlock(uint32 registerBase, uint32 index, MPTR virtualAddre
+ {
+ 	// patch 0040: the bound buffer checked against the effect heap's free blocks during a rollback session
+ 	Smash4Probe::OnGx2Bind(registerBase == mmSQ_VTX_UNIFORM_BLOCK_START - mmSQ_TEX_RESOURCE_WORD0 ? 1 :
+-		registerBase == mmSQ_PS_UNIFORM_BLOCK_START - mmSQ_TEX_RESOURCE_WORD0 ? 2 : 3, index, virtualAddress);
++		registerBase == mmSQ_PS_UNIFORM_BLOCK_START - mmSQ_TEX_RESOURCE_WORD0 ? 2 : 3, index, virtualAddress, size); // 0045: the size
+ 	GX2::GX2ReserveCmdSpace(9);
+ 	gx2WriteGather_submit(pm4HeaderType3(IT_SET_RESOURCE, 8),
+ 		registerBase + index * 7,
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 94a4a40..f1f2336 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3999,6 +3999,8 @@ namespace Smash4Probe
+ 	static bool s_rbRenderOn = false;              // 0020: left out unless CEMU_SMASH4_RB_RENDER=1 (runs 12 / 13: NU's command manager)
+ 	static bool s_rbGpuDrainOn = true;             // CEMU_SMASH4_RB_GPU_DRAIN=0: no wait for the GPU before a restore
+ 	static bool s_rbGpuFlushOn = true;             // CEMU_SMASH4_RB_GPU_FLUSH=0: restored pages not reported to the GPU's buffer cache
++	static bool s_rbGpuFlushAll = false;           // 0045: CEMU_SMASH4_RB_GPU_FLUSH=all: the whole snapshot and the rendering area
++	static uint64 s_rbGpuFlushAllN = 0;
+ 	static bool s_rbSkipPresentOn = true;          // CEMU_SMASH4_RB_SKIP_PRESENT=0: re-run passes present and wait for vsyncs as live ones
+ 	static bool s_rbCondWakeOn = true;             // 0019: CEMU_SMASH4_RB_COND_WAKE=0: no wake-up of the parked threads' conditions after a restore
+ 	static bool RbInRenderArea(uint32 a) { return s_rbRenderOn && a >= RB_RENDER_START && a < RB_RENDER_END; }
+@@ -6582,6 +6584,15 @@ namespace Smash4Probe
+ 	{
+ 		if (!s_rbGpuFlushOn || s_rbRestoredTmp.empty())
+ 			return;
++		if (s_rbGpuFlushAll)
++		{
++			// 0045: every region and the rendering area, as a DCFlush of all of it
++			for (auto& r : s_rbRegions)
++				LatteBufferCache_notifyDCFlush(r.pstart, r.pend - r.pstart);
++			LatteBufferCache_notifyDCFlush(RB_RENDER_START, RB_RENDER_END - RB_RENDER_START);
++			s_rbGpuFlushAllN++;
++			return;
++		}
+ 		std::vector<uint32> v(s_rbRestoredTmp);
+ 		std::sort(v.begin(), v.end());
+ 		uint32 a = v[0], e = v[0] + RB_PAGE;
+@@ -8576,8 +8587,10 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// kind 0 an attribute buffer, 1 a vertex uniform block, 2 a pixel one, 3 a geometry one; index its slot
+-	void OnGx2Bind(uint32 kind, uint32 index, uint32 addr)
++	static void RbDvBind(uint32 kind, uint32 index, uint32 addr, uint32 size); // 0045
++	void OnGx2Bind(uint32 kind, uint32 index, uint32 addr, uint32 size)
+ 	{
++		RbDvBind(kind, index, addr, size);           // 0045
+ 		if (!s_rbSession || kind > 3 || index >= 16)
+ 		{
+ 			t_rbFxOrphanMask = 0;
+@@ -8666,6 +8679,219 @@ namespace Smash4Probe
+ 				h ? RbStackChainText(t, h->spr.LR, h->gpr[1], 6) : std::string("-"), s_frame, s_rbRerun ? "re-running" : "live");
+ 		}
+ 	}
++	// ---- 0045: the draws' buffers, against a run without rollbacks ----
++	// Run 38: with the effect heap's leak fixed (P76 - P78: its used tail P75's at every frame) the stuck effects stayed exactly as
++	// before (DK's charge and rolls light them up; they flash red / green / blue; wind, shield, landing, dust), so the memory the
++	// dumps compare may not be where they come from. A stuck particle drawn from memory is a draw whose vertex data stays the same
++	// frame after frame: every GX2 draw a live pass or another thread makes (not a re-run pass's) looks at the attribute buffers bound
++	// since that thread's last draw (GX2SetAttribBuffer / GX2RSetAttributeBuffer: address and size), in the effect heap (and with
++	// CEMU_SMASH4_DRAWTRACK=all in the rendering area 0x36600000 - 0x42220000 too, up to 64 KiB), hashes their bytes and keeps, per
++	// buffer (address, size), since which frame they haven't changed. Logged every 600 frames: the draws, how many drew a buffer
++	// unchanged for 60+ frames, the longest-unchanged buffers (named, with the uniform blocks of their last draw). And
++	// CEMU_SMASH4_DRAWREC=frame,...: from the first present shown after that live frame to the next, every such draw written to
++	// smash4_draws_s<session>_f<frame>.txt (thread, display list or not, every bound attribute buffer and uniform block with its
++	// hash and frames unchanged), to compare line by line with a run without rollbacks.
++	// And CEMU_SMASH4_RB_GPU_FLUSH=all: after each restore the whole snapshot and the rendering area are reported to Latte's buffer
++	// cache (not only the restored pages), so every buffer it holds is read from memory again.
++	struct RbDvBuf
++	{
++		uint32 addr = 0, size = 0;
++	};
++	struct RbDvKey
++	{
++		uint64 hash = 0, since = 0, last = 0, draws = 0;
++		uint32 vs0 = 0, ps0 = 0;
++	};
++	static thread_local RbDvBuf t_dvBuf[4][16];
++	static thread_local uint32 t_dvAttrNew = 0;      // attribute slots bound since this thread's last draw
++	static std::mutex s_dvMutex;
++	static std::unordered_map<uint64, RbDvKey> s_dvKeys;
++	static uint32 s_dvTrack = 1;                       // 0 off, 1 the effect heap, 2 and the rendering area
++	constexpr uint64 RB_DV_FROZEN = 60;
++	constexpr uint32 RB_DV_MAXHASH = 0x10000;
++	static uint64 s_dvDraws = 0, s_dvEftDraws = 0, s_dvEftFrozen = 0, s_dvRaDraws = 0, s_dvRaFrozen = 0, s_dvBig = 0;
++	static std::vector<uint64> s_dvRecAt;
++	static bool s_dvArmed = false, s_dvCapturing = false;
++	static uint64 s_dvArmFrame = 0, s_dvRecDraws = 0, s_dvRecFiles = 0, s_dvPresents = 0;
++	static std::string s_dvRec;
++	static std::atomic<uint64> s_dvLiveFrame{ 0 };    // the newest live step end (s_frame goes back during a batch)
++
++	static void RbDvBind(uint32 kind, uint32 index, uint32 addr, uint32 size)
++	{
++		if (kind > 3 || index >= 16)
++			return;
++		t_dvBuf[kind][index] = { addr, size };
++		if (kind == 0)
++			t_dvAttrNew |= 1u << index;
++	}
++
++	static uint32 RbDvRegion(uint32 a)
++	{
++		if (a >= s_rbEftLo.load(std::memory_order_relaxed) && a < s_rbEftHi.load(std::memory_order_relaxed))
++			return 1;
++		if (a >= RB_RENDER_START && a < RB_RENDER_END)
++			return 2;
++		return 0;
++	}
++
++	static uint64 RbDvHash(uint32 a, uint32 n)
++	{
++		n = std::min(n, RB_DV_MAXHASH);
++		if (!n || !memory_isAddressRangeAccessible(a, n))
++			return 0;
++		return HashBytes(memory_base + a, n, 0x44524157);
++	}
++
++	static void RbDvDraw()
++	{
++		const uint32 fresh = t_dvAttrNew;
++		t_dvAttrNew = 0;
++		if (!s_dvTrack && !s_dvCapturing)
++			return;
++		const uint64 frame = s_dvLiveFrame.load(std::memory_order_relaxed);
++		std::unique_lock _l(s_dvMutex);
++		s_dvDraws++;
++		std::string line;
++		if (s_dvCapturing)
++			line = fmt::format("D {:08x} {}", CurThreadDet(), GX2::GX2GetDisplayListWriteStatus() ? "list" : "now");
++		for (uint32 i = 0; i < 16; i++)
++		{
++			const RbDvBuf b = t_dvBuf[0][i];
++			if (!b.addr || !b.size)
++				continue;
++			const bool isNew = (fresh >> i) & 1;
++			const uint32 reg = RbDvRegion(b.addr);
++			const bool track = isNew && reg && (reg == 1 || s_dvTrack == 2) && s_dvTrack;
++			if (!track && !s_dvCapturing)
++				continue;
++			if (track && reg == 2 && b.size > RB_DV_MAXHASH)
++			{
++				s_dvBig++;
++				if (!s_dvCapturing)
++					continue;
++			}
++			const uint64 h = RbDvHash(b.addr, b.size);
++			uint64 unchanged = 0;
++			if (track && !(reg == 2 && b.size > RB_DV_MAXHASH))
++			{
++				RbDvKey& k = s_dvKeys[((uint64)b.addr << 32) | b.size];
++				if (k.draws == 0 || k.hash != h)
++				{
++					k.hash = h;
++					k.since = frame;
++				}
++				k.last = frame;
++				k.draws++;
++				k.vs0 = t_dvBuf[1][0].addr;
++				k.ps0 = t_dvBuf[2][0].addr;
++				unchanged = frame - k.since;
++				const bool frozen = unchanged >= RB_DV_FROZEN;
++				if (reg == 1)
++				{
++					s_dvEftDraws++;
++					s_dvEftFrozen += frozen;
++				}
++				else
++				{
++					s_dvRaDraws++;
++					s_dvRaFrozen += frozen;
++				}
++			}
++			if (s_dvCapturing)
++				line += fmt::format(" a{}{}={:08x}+{:x}#{:08x}/{}", i, isNew ? "" : "~", b.addr, b.size, (uint32)(h ^ (h >> 32)), unchanged);
++		}
++		if (!s_dvCapturing)
++			return;
++		for (uint32 kind = 1; kind <= 3; kind++)
++			for (uint32 i = 0; i < 16; i++)
++			{
++				const RbDvBuf b = t_dvBuf[kind][i];
++				if (!b.addr || !b.size)
++					continue;
++				const uint64 h = RbDvHash(b.addr, b.size);
++				line += fmt::format(" {}{}={:08x}+{:x}#{:08x}", "_vpg"[kind], i, b.addr, b.size, (uint32)(h ^ (h >> 32)));
++			}
++		s_dvRec += line;
++		s_dvRec += '\n';
++		if (++s_dvRecDraws >= 50000)
++			s_dvCapturing = false;                    // a runaway: written at the next present
++	}
++
++	// the live step end of frame k (after its save): a draw record from the next present shown
++	static void RbDvAtSave(uint64 k)
++	{
++		s_dvLiveFrame.store(k, std::memory_order_relaxed);
++		if (s_dvRecAt.empty() || std::find(s_dvRecAt.begin(), s_dvRecAt.end(), k) == s_dvRecAt.end())
++			return;
++		std::unique_lock _l(s_dvMutex);
++		s_dvArmed = true;
++		s_dvArmFrame = k;
++	}
++
++	void OnPresentShown()
++	{
++		if (!s_rbSession)
++			return;
++		std::unique_lock _l(s_dvMutex);
++		s_dvPresents++;
++		if (s_dvCapturing || (!s_dvRec.empty() && !s_dvArmed))
++		{
++			s_dvCapturing = false;
++			const fs::path p = UserFile(fmt::format("smash4_draws_s{}_f{}.txt", s_sessionIndex, s_dvArmFrame).c_str(), "");
++			std::ofstream f(p, std::ios::binary);
++			if (f.is_open())
++			{
++				f << s_dvRec;
++				s_dvRecFiles++;
++			}
++			s_dvRec.clear();
++			return;
++		}
++		if (s_dvArmed)
++		{
++			s_dvArmed = false;
++			s_dvCapturing = true;
++			s_dvRecDraws = 0;
++			s_dvRec = fmt::format("S4DRAWS1 session {} frame {} (the draws from the first present shown after the live step end of that "
++				"frame to the next; a<slot>[~ bound before this draw]=address+size#hash/frames unchanged, v / p / g<slot> uniform blocks)\n",
++				s_sessionIndex, s_dvArmFrame);
++		}
++	}
++
++	static void RbDvLog(const char* when)
++	{
++		std::unique_lock _l(s_dvMutex);
++		std::vector<std::pair<uint64, RbDvKey>> fz;
++		const uint64 now = s_dvLiveFrame.load(std::memory_order_relaxed);
++		for (auto it = s_dvKeys.begin(); it != s_dvKeys.end();)
++		{
++			if (it->second.last + 600 < now)
++			{
++				it = s_dvKeys.erase(it);
++				continue;
++			}
++			if (it->second.last + 600 >= now && it->second.last - it->second.since >= RB_DV_FROZEN)
++				fz.push_back(*it);
++			++it;
++		}
++		std::sort(fz.begin(), fz.end(), [](const auto& a, const auto& b) { return a.second.last - a.second.since > b.second.last - b.second.since; });
++		std::string top;
++		for (size_t i = 0; i < fz.size() && i < 8; i++)
++		{
++			const uint32 a = (uint32)(fz[i].first >> 32), n = (uint32)fz[i].first;
++			top += fmt::format("{}0x{:08x}+0x{:x} ({}) unchanged from frame {} to {}, {} draws, uniform blocks vs 0x{:08x} ps 0x{:08x}", i ? "; " : "",
++				a, n, RbName(a), fz[i].second.since, fz[i].second.last, fz[i].second.draws, fz[i].second.vs0, fz[i].second.ps0);
++		}
++		Log("[rb] {} session {} frame {}: 0045: draws {} ({}); with an effect-heap attribute buffer bound since the last draw {}, its bytes unchanged "
++			"for {}+ frames {}; rendering-area buffers {}, unchanged {}, over 64 KiB not hashed {}; buffers drawn in the last 600 frames {}, "
++			"unchanged for {}+ frames when last drawn {}{}{}; draw records written {}, presents shown {}; whole-memory buffer-cache reports after a "
++			"restore {}", when, s_sessionIndex, s_frame, s_dvDraws, s_dvTrack == 2 ? "effect heap and rendering area" : s_dvTrack ? "effect heap" :
++			"off", s_dvEftDraws, RB_DV_FROZEN, s_dvEftFrozen, s_dvRaDraws, s_dvRaFrozen, s_dvBig, s_dvKeys.size(), RB_DV_FROZEN, fz.size(),
++			top.empty() ? "" : ": ", top, s_dvRecFiles, s_dvPresents, s_rbGpuFlushAllN);
++		s_dvDraws = s_dvEftDraws = s_dvEftFrozen = s_dvRaDraws = s_dvRaFrozen = s_dvBig = s_dvRecFiles = s_dvPresents = 0;
++		s_rbGpuFlushAllN = 0;
++	}
++
+ 	static void RbFxBindLog(const char* when)
+ 	{
+ 		Log("[rb] {} session {} frame {}: GPU buffers bound (0040, {}): {} in all, into the effect heap {} ({}), into one of its free blocks {} "
+@@ -8677,10 +8903,16 @@ namespace Smash4Probe
+ 			s_rbFxDrawsSkipped.exchange(0), s_rbFxFreeN.load(), s_rbFxRefreshes.exchange(0), s_rbFxReadFailed.exchange(0), s_rbFxFrees.exchange(0));
+ 	}
+ 
++	static void RbDvDraw();                           // 0045
+ 	bool OnGx2Draw()
+ 	{
+ 		if (!s_rbSession)
+ 			return false;
++		{
++			const uint32 td = CurThreadDet();
++			if (!(td && td == s_logicThread && s_rbRerun)) // 0045: the draws a live pass or the render thread makes
++				RbDvDraw();
++		}
+ 		// 0041: stream-out data bound as a vertex buffer since the thread's last draw: a GPU particle draw
+ 		if (t_rbSoMask)
+ 		{
+@@ -9504,6 +9736,7 @@ namespace Smash4Probe
+ 		RbFwAtSave(k);                                // 0043
+ 		if (!s_rbFxDumpAt.empty() && std::find(s_rbFxDumpAt.begin(), s_rbFxDumpAt.end(), k) != s_rbFxDumpAt.end())
+ 			RbFxDump(k);                              // 0042
++		RbDvAtSave(k);                                // 0045
+ 		if (RbHave(k + 1))
+ 			RbRec(k + 1).parked = parked;
+ 		if (s_rbHuntAt && k + 1 == s_rbHuntAt && !s_rbHuntDone)
+@@ -10118,6 +10351,7 @@ namespace Smash4Probe
+ 		RbSoSessionEnd();
+ 		RbLcLog("end of");                            // 0042
+ 		RbTagLog("end of");                           // 0043
++		RbDvLog("end of");                            // 0045
+ 		s_rbNusFrames.clear();                        // 0038
+ 		s_rbNusNew.clear();
+ 		s_rbNusAdd.clear();                           // 0040
+@@ -10180,6 +10414,13 @@ namespace Smash4Probe
+ 		s_rbTdTag = 0;
+ 		s_rbTdAfterRestore = false;                   // 0043
+ 		s_rbTdMade.clear();                           // 0044
++		{
++			std::unique_lock _dl(s_dvMutex);          // 0045
++			s_dvKeys.clear();
++			s_dvLiveFrame = 0;
++			s_dvArmed = s_dvCapturing = false;
++			s_dvRec.clear();
++		}
+ 		s_rbHeapCheckBuilt = false;                   // 0023
+ 		s_rbHeapCheckList.clear();
+ 		s_rbStopAfter.clear();                        // 0024
+@@ -10354,6 +10595,7 @@ namespace Smash4Probe
+ 			RbSoLog("every 600 frames:");            // 0041
+ 			RbLcLog("every 600 frames:");            // 0042
+ 			RbTagLog("every 600 frames:");           // 0043
++			RbDvLog("every 600 frames:");            // 0045
+ 			RbStageSet(RBS_NONE);
+ 		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_MISPREDICT)
+@@ -10468,6 +10710,24 @@ namespace Smash4Probe
+ 		s_rbTdRemakeOn = !Setting("CEMU_SMASH4_RB_TD_REMAKE") || SettingOn("CEMU_SMASH4_RB_TD_REMAKE"); // 0044
+ 		s_rbGpuDrainOn = !Setting("CEMU_SMASH4_RB_GPU_DRAIN") || SettingOn("CEMU_SMASH4_RB_GPU_DRAIN");
+ 		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");
++		s_rbGpuFlushAll = Setting("CEMU_SMASH4_RB_GPU_FLUSH") && IEq(Setting("CEMU_SMASH4_RB_GPU_FLUSH"), "all"); // 0045
++		s_dvTrack = 1;                                // 0045
++		if (const char* tv = Setting("CEMU_SMASH4_DRAWTRACK"))
++			s_dvTrack = IEq(tv, "all") ? 2 : SettingOn("CEMU_SMASH4_DRAWTRACK") ? 1 : 0;
++		s_dvRecAt.clear();
++		if (const char* dv = Setting("CEMU_SMASH4_DRAWREC"))
++		{
++			std::string s(dv);
++			size_t pos = 0;
++			while (pos < s.size())
++			{
++				size_t comma = s.find(',', pos);
++				const std::string item = Trim(s.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos));
++				pos = comma == std::string::npos ? s.size() : comma + 1;
++				if (!item.empty())
++					s_dvRecAt.push_back(std::strtoull(item.c_str(), nullptr, 0));
++			}
++		}
+ 		s_rbSkipPresentOn = !Setting("CEMU_SMASH4_RB_SKIP_PRESENT") || SettingOn("CEMU_SMASH4_RB_SKIP_PRESENT");
+ 		s_rbCondWakeOn = !Setting("CEMU_SMASH4_RB_COND_WAKE") || SettingOn("CEMU_SMASH4_RB_COND_WAKE"); // 0019
+ 		s_rbDlBlocksOn = !Setting("CEMU_SMASH4_RB_DL_BLOCKS") || SettingOn("CEMU_SMASH4_RB_DL_BLOCKS"); // 0021
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 1e04b29..461f0e0 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -74,5 +74,8 @@ namespace Smash4Probe
+ 	bool OnGx2Draw();
+ 	// patch 0040: a GPU buffer bound for the next draw (kind 0 an attribute buffer, 1 / 2 / 3 a vertex / pixel / geometry uniform block;
+ 	// index its slot; addr its guest address): checked against the effect heap's free blocks during a session
+-	void OnGx2Bind(uint32 kind, uint32 index, uint32 addr);
++	// 0045: and its size (the draws' buffers hashed: unchanged bytes frame after frame, draw records)
++	void OnGx2Bind(uint32 kind, uint32 index, uint32 addr, uint32 size = 0);
++	// patch 0045: GX2SwapScanBuffers went on to present (not a re-run pass's present skipped): the draw records' frame boundary
++	void OnPresentShown();
+ }

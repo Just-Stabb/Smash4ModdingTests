@@ -52,6 +52,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0042-smash4-rollback-memory-dumps-locked-cache.patch` | Memory dumps against a run without rollbacks, the locked caches (phase 2, on top of 0001 - 0041): every 4 KB page of the snapshot regions and the three locked caches hashed at chosen frames (`CEMU_SMASH4_FXDUMP`), compared with an earlier run's files (`CEMU_SMASH4_FXDUMP_REF`) and the differing pages written whole; the locked caches' allocations counted at each save |
 | `patches/0043-smash4-rollback-teardown-tag-dump-mask-word-trace.patch` | The held teardowns' tag after a restore, the dumps' noise mask, a word trace (phase 2, on top of 0001 - 0042): a restore sets the held teardowns' tag to its point (with a rollback every frame the model teardowns and the effect library's deferred frees held in a re-run's first step were lost); pages that differ between two runs without rollbacks left out of a dump's differences (`CEMU_SMASH4_FXDUMP_MASK`), the written pages named; words traced at every live save (`CEMU_SMASH4_FXWORDS`) |
 | `patches/0044-smash4-rollback-held-frees-made-again.patch` | Held frees a restore undid, made again (phase 2, on top of 0001 - 0043): a held effect-library deferred free made at a save that the next rollback went back past was undone with the save while its held entry was gone, so its block leaked (run 37: the effect heap's top grew by 0x44000+ bytes of frozen particle arrays); now a restore holds it again and the re-run's saves make it at the same save (`CEMU_SMASH4_RB_TD_REMAKE`); `CEMU_SMASH4_RB_TD_SAFE=1` makes nothing at a save a coming rollback undoes |
+| `patches/0045-smash4-rollback-draw-buffers-followed.patch` | The draws' buffers followed and recorded (phase 2, on top of 0001 - 0044): every draw's attribute buffers in the effect heap (and with `CEMU_SMASH4_DRAWTRACK=all` the rendering area) hashed and followed across frames (bytes unchanged for 60+ frames counted, the longest named every 600 frames); `CEMU_SMASH4_DRAWREC=frames`: one frame's draws written to `smash4_draws_s<session>_f<frame>.txt`; `CEMU_SMASH4_RB_GPU_FLUSH=all`: the whole memory reported to Latte's buffer cache after each restore |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -119,6 +120,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0041-smash4-rollback-fx-free-c
 git apply path\to\Smash4ModdingTests\cemu\patches\0042-smash4-rollback-memory-dumps-locked-cache.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0043-smash4-rollback-teardown-tag-dump-mask-word-trace.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0044-smash4-rollback-held-frees-made-again.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0045-smash4-rollback-draw-buffers-followed.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -596,6 +598,9 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_TD_RETAG` | 0043: (default) a restore sets the held teardowns' tag to its point; `0`: as before (the newest save's tag until the re-run's first save) |
 | `CEMU_SMASH4_RB_TD_REMAKE` | 0044: (default) a held effect-library deferred free that a save after a restore's point made is held again by the restore and made again by the re-run's saves (not when its pointer is in a free block of the effect heap by then); `0`: as before (lost: its block leaks) |
 | `CEMU_SMASH4_RB_TD_SAFE` | 0044: `1`: no held teardown or free is made at a save the coming rollback goes back past (sync: the rollback after the first save that is a multiple of `CEMU_SMASH4_RB_EVERY`, back `CEMU_SMASH4_RB_DEPTH`; mispredict: an open window); it waits for the next save, at most 64 frames past its first chance. Off by default: the frees then come a save or two later than without rollbacks |
+| `CEMU_SMASH4_DRAWTRACK` | 0045: (default) every draw's attribute buffers bound since the thread's last draw, in the effect heap, hashed and followed across live frames (unchanged for 60+ frames counted; the 8 longest named every 600 frames); `all`: the rendering area's too (up to 64 KiB each); `0`: off |
+| `CEMU_SMASH4_DRAWREC` | 0045: live frames (e.g. `1202,2402,3602`): the draws from the first present shown after each to the next written to `smash4_draws_s<session>_f<frame>.txt` (thread, `list` / `now`, every bound attribute buffer `a<slot>` (`~`: bound before this draw) and uniform block `v` / `p` / `g<slot>` as address+size#hash, attribute buffers with /frames unchanged) |
+| `CEMU_SMASH4_RB_GPU_FLUSH` | 0018: (default) the restored pages are reported to Latte's buffer cache after a restore; `0`: not; 0045: `all`: the whole snapshot and the rendering area instead |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
@@ -2004,7 +2009,53 @@ anyway after 64 frames; a restore past the save that made a deferred free and a 
 release counted, the one made at the restored point kept; made again unless its pointer is in a free block of a test heap; `0` for
 the remake: counted only; the made list pruned once out of reach; the counters reset by the log) passes, also with AddressSanitizer
 and UBSan. **Built** with MSVC on Actions: run 47007280545 (commit 6028650; every step passed; no warning in
-`Smash4Probe.cpp`). Not run yet: run 38 (`docs/rollback-phase2.md`, P76 / P77 / P78).
+`Smash4Probe.cpp`). Not run yet: run 38 (`docs/rollback-phase2.md`, P76 / P77 / P78). Run 38: see the next section.
+
+## The draws' buffers followed and recorded (0045)
+
+Phase 2, run 38 (`docs/rollback-netplay.md`, "Phase 2 results: run 38"): P76 (every 4th frame), P77 (every frame), P78 (every 4th
+frame, `CEMU_SMASH4_RB_TD_SAFE=1`). The user: "I didn't notice any differences between P76 and P78. They both still have the same
+effect issues previously mentioned. P77 is also the same as P74."
+
+- **0044's fix works.** The effect heap's used tail (FW word 6) is P75's at every frame: `0x4946b0ec` / `0x4945d2ec` / `0x49468dec`
+  at 600 / 2400 / 3600 in all three. First window: P76 "made at a save a restore then went back past 56: effect-library deferred
+  frees held again 20 (made again 20, in a free block by then 0), other teardowns / releases 36"; P77 150 (74 frees, 76 others);
+  P78 "saves that made nothing ... 28 (82 entries waited)" and 0 undone, as it should. Against P69 (two-run mask): P76 68 / 89 /
+  103 / 166 pages at 302 / 1202 / 2402 / 3602 (eft 18 / 39 / 46 / 63), P73 had 126 / 123 / 151 / 238 (eft 69 / 71 / 91 / 136).
+  G mismatches 0 everywhere.
+- **The stuck effects are not the leak nor the model teardowns** (P78 waited them out with no visible change). Four rounds of game
+  memory fixes haven't changed what the user sees, so 0045 asks where the stuck draws read their data.
+- **What a stuck particle should look like in the draws.** The effect library draws its particles from attribute buffers in the
+  effect heap (0040 counted about 106 such binds a frame); a particle that stays in place is a draw whose buffer bytes stay the same
+  frame after frame. The user's clue (they light up when DK charges or rolls, and flash colours) fits a draw whose geometry is old
+  while its uniform blocks are current.
+- **0045.** Every GX2 draw a live pass or another thread makes (not a re-run pass's) looks at the attribute buffers bound since
+  that thread's last draw (`GX2SetAttribBuffer`, which `GX2RSetAttributeBuffer` calls: address and size; `OnGx2Bind` now takes the
+  size), in the effect heap and, with `CEMU_SMASH4_DRAWTRACK=all`, the rendering area (`0x36600000`-`0x42220000`, up to 64 KiB);
+  it hashes their bytes and keeps per buffer since which live frame they haven't changed. Every 600 frames: "0045: draws N (...);
+  with an effect-heap attribute buffer bound since the last draw E, its bytes unchanged for 60+ frames F; rendering-area buffers R,
+  unchanged R2, over 64 KiB not hashed B; buffers drawn in the last 600 frames K, unchanged for 60+ frames when last drawn Z: the
+  8 longest (address+size (name) unchanged from frame X to Y, draws, uniform blocks vs / ps); draw records written W, presents shown
+  P; whole-memory buffer-cache reports after a restore G". `CEMU_SMASH4_DRAWREC=1202,2402,3602`: the draws from the first present
+  shown after the live step end of that frame to the next (`OnPresentShown`, called by `GX2SwapScanBuffers` once it presents) go
+  to `smash4_draws_s<session>_f<frame>.txt`: one `D` line per draw (thread, `list` if it goes into a display list, every bound
+  attribute buffer and uniform block with address, size, hash, the attribute buffers' frames unchanged). Against a run without
+  rollbacks (P80, same heap layout now) the draws whose bytes differ, or that only the rollback run makes, are the stuck effects,
+  with their addresses. `CEMU_SMASH4_RB_GPU_FLUSH=all`: after each restore the whole snapshot and the rendering area are reported to
+  Latte's buffer cache (a visual A/B: if the stuck effects go, they are the cache's).
+- **What it decides.** Frozen effect-heap buffers drawn only in the rollback run: the stuck effects are game memory (the effect
+  library still draws dead particles; the addresses say whose). None (the rollback run's draws match P80's): they don't come from
+  the draws the CPU issues from memory (the GPU side: Latte's caches, stream-out data, display lists built before).
+
+Checked here: 0001 - 0045 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++ 13
+syntax check of `Smash4Probe.cpp`, `GX2.cpp`, `GX2_Draw.cpp`, `GX2_shader_legacy.cpp` (`-Wall -Wextra`, no warning in the changed
+code); `check_gameplay_sites.py`: 258 of 258 sites (0045 adds none); `cemu/tests/rollback_store_test.cpp` (0045: a buffer drawn
+with the same bytes 70 frames later counted as unchanged, a draw with no new bind not looked at, changed bytes start over, the
+rendering area only with `all`, a buffer over 64 KiB not hashed; a draw record armed at its frame, taken between two presents,
+its header and `D` line (the new binding, an older one marked `~`, the uniform block, frames unchanged); the log's reset and a
+buffer not drawn for 600 frames dropped; `CEMU_SMASH4_RB_GPU_FLUSH=all` reporting the region and the rendering area, and without it
+the restored page only) passes, also with AddressSanitizer and UBSan. Not built yet. Not run yet: run 39 (`docs/rollback-phase2.md`,
+P79 / P80 / P81).
 
 ## Updating the base
 

@@ -1327,3 +1327,37 @@ P76 against P73 and P77 against P74 above all).
 **What it decides:**
 - Whether the effects' memory stops filling up with rollbacks (P76 / P77 against P75's, through the traced words and the dumps).
 - Whether the stuck effects go with it; if they stay in P76 but not in P78, they come from the model clean-ups instead.
+
+## Results: run 38 (P76, P77, P78), 2026-12-03
+
+All three ran. You saw no difference: the same stuck effects in P76 and P78, and P77 like P74. The files show the fix did its job:
+the effects' memory now stays exactly as in the run without rollbacks. So the stuck effects don't come from that, nor from the
+model clean-ups (P78 changed those and nothing changed on screen). The new build (patch 0045) looks at what the game actually draws:
+it follows each effect draw's data from frame to frame and notes the draws whose data never changes, and it writes down every draw
+of a few frames so they can be compared with a run without rollbacks. P81 tries one quick change on the graphics side.
+
+## Run 39: P79, P80 and P81 (every 4th frame with the draws recorded, no rollback with the draws recorded, every 4th frame with the GPU cache read again)
+
+Three sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0045-smash4-rollback-draw-buffers-followed.patch` too. The files
+`P79_sync_every4_draws.bat`, `P80_baseline_draws.bat` and `P81_sync_every4_gpuflush.bat` come with it (or unzip
+`Phase2_run39_bat_files.zip` into the folder with the new `Cemu.exe`). Keep `P1_smash4_checksums.log` and **all the `P69_` and `P72_`
+files** in Cemu's log folder (each session stops with a message if they're missing). The `P76_` - `P78_` files can go.
+
+1. Double-click `P79_sync_every4_draws.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**,
+   you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. Note roughly **when** stuck effects appear (the
+   match clock) and what they look like. Let it play through the results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P80_baseline_draws.bat` (no rollback) and do the same match: effects should look normal.
+3. Double-click `P81_sync_every4_gpuflush.bat` (every 4th frame) and do the same match. **Compare with P79:** are the stuck effects
+   still there, fewer, or gone? It may run slower; say so if it does.
+4. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P79_`, `P80_` and `P81_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, the `smash4_fxpages_`
+and `smash4_draws_` files, and any `smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw in each
+(P81 against P79 above all).
+
+**What it decides:**
+- Whether the stuck effects are drawn from the game's memory (draws whose data stays the same frame after frame in P79 and not in
+  P80, with their addresses) or come from the graphics side.
+- Whether reading the whole GPU cache again after each rollback (P81) changes them.

@@ -2553,6 +2553,26 @@ Details: `cemu/README.md`, "Held frees a restore undid, made again (0044)".
 - **Built** with MSVC on Actions: run 47007280545 (commit 6028650; every step passed; no warning in `Smash4Probe.cpp`).
 - **Run 38** (`docs/rollback-phase2.md`): P76 (every 4th frame), P77 (every frame), P78 (every 4th frame, `CEMU_SMASH4_RB_TD_SAFE=1`).
 
+### Phase 2 results: run 38, P76, P77 and P78 (2026-12-03)
+
+The 0044 build (Actions run 47007280545). The user: "I didn't notice any differences between P76 and P78. They both still have
+the same effect issues previously mentioned. P77 is also the same as P74." The leak is fixed: the effect heap's used tail is the
+run without rollbacks' at every frame (`0x4946b0ec` / `0x4945d2ec` / `0x49468dec` at 600 / 2400 / 3600); P76 / P77 made 20 / 74
+undone frees again in the first window; P78's rule held 28 saves and undid nothing. The effect heap's pages that differ from P69
+fell (P76 18 / 39 / 46 / 63 against P73's 69 / 71 / 91 / 136). The stuck effects didn't change, so they come neither from the leak
+nor from the model teardowns. G mismatches 0.
+
+### Phase 2, after run 38: the draws' buffers followed and recorded (patch 0045, 2026-12-03)
+
+Details: `cemu/README.md`, "The draws' buffers followed and recorded (0045)".
+- **Diagnostic:** every draw's effect-heap (and rendering-area) attribute buffers hashed across frames: buffers drawn with the same
+  bytes for 60+ frames counted and named; one frame's draws written to a file at chosen frames, to compare with a run without
+  rollbacks.
+- **A/B:** `CEMU_SMASH4_RB_GPU_FLUSH=all` reports the whole memory to Latte's buffer cache after each restore.
+- **Not built yet.**
+- **Run 39** (`docs/rollback-phase2.md`): P79 (every 4th frame, draws recorded), P80 (no rollback, draws recorded), P81 (every 4th
+  frame, the whole buffer cache read again after each rollback).
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
