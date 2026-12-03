@@ -2542,7 +2542,8 @@ ranges merged, one in a left-out ring and one in no used block passed over; afte
 in a block allocated after the restored point (free there) written back with the free block's header untouched, one where another
 block was at the restored point left as restored, an unchanged one not counted; a re-run rewrite counted at the batch's end; the
 counts reset by the log; `=count` counts and writes nothing; `=0` records nothing) passes, also with AddressSanitizer and UBSan. The
-effect library and real draws can't run in the test.
+effect library and real draws can't run in the test. **Built** with MSVC on Actions: run 47085432905 (commit 141ffc0; every step
+passed; no warning in `Smash4Probe.cpp`). Not run yet: run 47 (`docs/rollback-phase2.md`, P104 / P105 / P106 / P107).
 
 ## Updating the base
 

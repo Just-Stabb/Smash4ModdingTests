@@ -2778,6 +2778,7 @@ Details: `cemu/README.md`, "The effect buffers of the frame drawn after a rollba
   `CEMU_SMASH4_RB_EFT_KEEP=count`: counted only, `=0`: off.
 - **Diagnostic:** per 600 frames the ranges, how many the restore changed (and where), written back (same block / free block), left
   as restored, and how many the batch's re-run passes rewrote.
+- **Built** with MSVC on Actions: run 47085432905 (commit 141ffc0; every step passed; no warning in the changed file).
 - **Run 47** (`docs/rollback-phase2.md`): P104 (every 4th frame), P105 (the same with `=count`), P106 (every frame), P107 (no
   rollback, the baseline), all with 0049's GPU frames of live frames 240 - 2640.
 
