@@ -2631,7 +2631,7 @@ Details: `cemu/README.md`, "The forgotten instances taken out of the scenes (004
 - **Fix:** right before each of 0046's render data teardowns, its instances (and its model's own instance when the restored model
   holds another) are taken out of every NU scene holding them, the way the game's remove request does; after the restore they're
   looked for again; every 600 frames the counts and the scenes' sizes.
-- **Not built yet.**
+- **Built** with MSVC on Actions: run 47046374581 (commit 82305c1; every step passed; no warning in the changed files).
 - **Run 42** (`docs/rollback-phase2.md`): P86 (every 4th frame, the search on), P87 (no rollback, the scenes' sizes and draws), P88
   (every frame).
 

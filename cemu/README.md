@@ -2240,7 +2240,9 @@ hide's call and its +0x6F0, the flush's lists, scenes and op 2, the holds-it tes
 (0048: the hide's instance list from a render data, 0 words left out; the manager's scenes, a missing manager or scene or vtable
 giving none; no manager at a teardown counted with no call made; a release and `CEMU_SMASH4_RB_UNSCENE=0` not looked at; nothing
 looked for again after a restore without a guest thread; the census not counted off the logic thread) passes, also with
-AddressSanitizer and UBSan. The game's calls themselves can't run in the test (no guest thread). **Not built yet.**
+AddressSanitizer and UBSan. The game's calls themselves can't run in the test (no guest thread). **Built** with MSVC on Actions: run
+47046374581 (commit 82305c1; every step passed; no warning in `Smash4Probe.cpp`). Not run yet: run 42 (`docs/rollback-phase2.md`,
+P86 / P87 / P88).
 
 ## Updating the base
 
