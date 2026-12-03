@@ -1737,3 +1737,68 @@ All four: `RB_EFFECTS=rewind`, `DRAWTRACK=0`, `DRAWREFS=0`; P108, P109 and P111 
 - P110 against P104 / P106: whether depth 4 is as clean as depth 2 with the right input, so P109's problems can be told apart
   from depth's.
 - Rumble isn't handled in rollbacks yet: a rumble heard twice is expected and noted for later.
+
+## Results: run 48 (P108, P109, P110, P111), 2026-12-03
+
+**The wrong-guess test barely ran, and going back 4 frames broke the picture.** In P108, P109 and P111 the build stopped rolling
+back after 1 - 3 seconds of rollbacks: a correction would have gone back past one of the music's file reads, which
+an older safety rule doesn't allow, and when a wrong guess can't be corrected the test stops rolling back for the rest of the match.
+So what you watched was mostly a match without rollbacks, which is why nothing looked wrong; the corrections that did run came out
+exactly right. In P109 and P111 the last wrong guess then stayed in, so the match went its own way from there (the logs' first
+mismatch, at frame 294). P110's flashes and late shield effects were real: going back 3 frames or more, the
+game's graphics engine was sent the drawing commands of another frame (it keeps only three frames' worth and reuses them in turn),
+which also caused the crash; P109 had the same errors in its few rollbacks. The P108 / P109 effect recordings weren't written because
+of the early stop, not anything you did. On rumble: thanks; the next build counts whether the battle uses rumble at all.
+
+The new build (0054) puts back the drawing commands a deeper rollback needs and lets rollbacks go past the music's reads safely
+(they wait for the read to finish instead of being skipped). Run 49 checks both. The `P108_` to `P111_` files can go; keep
+`P1_smash4_checksums.log`, the `P107_` files and the `P69_` / `P72_` files.
+
+## Run 49: P112, P113, P114 and P115 (deeper rollbacks and wrong guesses through the whole match)
+
+Four sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0054-smash4-rollback-display-lists-stream-wait.patch` too.
+The files `P112_sync_every4_depth4.bat`, `P113_mispredict2_play.bat`, `P114_mispredict4_gpuseq.bat` and
+`P115_sync_every4_depth7.bat` come with it (or unzip `Phase2_run49_bat_files.zip` into the folder with the new `Cemu.exe`). Keep
+`P1_smash4_checksums.log`, the `P107_` files and the `P69_` / `P72_` files in Cemu's log folder.
+
+1. Double-click `P112_sync_every4_depth4.bat` (P110 again, with the fix). Set up the same match as in C8: Smash, 1 minute timed,
+   items off, **Kongo Jungle 64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch and
+   listen**: flashes of light, effects such as the shield coming back late, the music skipping, stopping, stuttering or repeating a
+   bit, or a crash. **Note the match timer** at anything you see or hear. Let it play through the results back to the main menu,
+   wait about a minute, close Cemu.
+2. Double-click `P113_mispredict2_play.bat` (the wrong-guess test, 2 frames, through the whole match this time, with the settings
+   netplay would use) and do the same match: sounds played twice, cut short or wrong, effects popping in and out or playing twice,
+   DK jerking or snapping into place, the music, and whether it keeps full speed.
+3. Double-click `P114_mispredict4_gpuseq.bat` (the same 4 frames deep, with recordings; it may run a little slower) and do the same
+   match: is it worse than P113?
+4. Double-click `P115_sync_every4_depth7.bat` (rollbacks 7 frames deep, the deepest netplay would go) and do the same match: as P112,
+   and whether it keeps full speed.
+5. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P112_`, `P113_`, `P114_` and `P115_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, the
+`smash4_gpuseq_` file of P114 (about 20 MB), and any `smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you
+saw and heard in each, with the match timer where you noted it.
+
+**Settings:**
+
+| Session | Mode | Frames back | Diagnostics |
+|---|---|---|---|
+| P112 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | G checksum against P1; byte check on |
+| P113 | mispredict, `RB_DELAY=2`, `RB_GAP=0` | 2 | G checksum against P1 only (play settings) |
+| P114 | mispredict, `RB_DELAY=4`, `RB_GAP=0` | 4 | G against P1 with the fight's values every frame; GPU effect draws, frames 240 - 2640, against P107 |
+| P115 | sync, `RB_DEPTH=7`, `RB_EVERY=4` | 7 | G checksum against P1 (play settings) |
+
+All four: `RB_EFFECTS=rewind`, `RB_DL_KEEP=1`, `RB_SKIP_STREAM=wait` (0054's defaults, written out), `DRAWTRACK=0`, `DRAWREFS=0`;
+P113 - P115 also `RB_CHECK=0`.
+
+**What it decides:**
+- Depth: P112 / P114 / P115 without flashes, late effects, "Detected error in GPU command buffer" dumps or bad display-list calls,
+  with the `0054:` lines showing the lists written back (differing copies at depth 4 and 7, none needed at depth 2).
+- The music: rollbacks now go back past its reads (the `0054:` lines count them). If the game's own stream state goes back with a
+  restore, the music would skip, stop or repeat; if not, it plays on. P113 / P114 should run their corrections to the end of the
+  match (windows in the thousands, no "rollbacks stop") with no G mismatch before the match's end.
+- The corrections themselves, now through a whole match: sounds, effects and the picture with the guess taken back.
+- Speed at depth 7 (P115): the frame times and the restore / re-run costs in the logs.
+- Rumble: the HLE census line's "rumble (0054):" part says whether the battle calls a motor function.

@@ -1,0 +1,563 @@
+Smash 4 rollback phase 2, after run 48: the display lists of the frames before a rollback's point written back; the sound stream's
+reads waited for, not skipped; applied after 0001-0053 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 48 (misprediction mode,
+no new patch): P110 (sync, 4 frames back every 4th frame) had giant flashes and old shield effects drawn again, 113 "Detected error
+in GPU command buffer" dumps and 16 calls of display lists not starting with a packet, all by NU::CommandManager right after a
+restore, and crashed at frame 3136 (a failed cemu_assert on the GPU thread); P109 (mispredict, 4 frames) had 23 dumps; no session 2
+frames back ever had one. NU builds each frame's draws into one of three 512 KiB arenas in turn (0x135D0EE0 / 0x13650F00 /
+0x136D0F20, left out since 0021; the bad calls' arena follows the frame number mod 3), and a restore puts the command manager's
+queue back to pieces of the list built just before the save point; 3+ frames back, that arena was built into again. And the three
+misprediction sessions stopped rolling back at frames 433 / 294 / 294: a window's correction would have gone back past a sound
+stream read (0039 skips such a rollback; a window that can't be corrected ends the session's rollbacks).
+Now:
+- every display list ended in a session is copied with its frame; after a restore to point P, the copies of frames P-2 and P-1 that
+  differ from memory are written back in build order, the copies of P on dropped (CEMU_SMASH4_RB_DL_KEEP=count: compared only, 0: off);
+- CEMU_SMASH4_RB_SKIP_STREAM=wait (the new default): the stream thread's work doesn't stop a rollback; the FS client, command block
+  and result queue its file commands use are left out of the snapshot, and a rollback first waits (at most 100 ms) until the stream
+  thread is back in its idle wait (lr 0x03695FC4), else it's skipped; rollbacks back past its work counted (=1: 0039, =0: 0033);
+- 0049's frame window (CEMU_SMASH4_GPUSEQ) goes on after rollbacks stop (run 48's P108 / P109 wrote no file);
+- coreinit's FS hook passes the client, block and queue; every 600 frames a 0054 line; the HLE census line names rumble calls
+  ("rumble (0054):", any HLE function with Motor in its name).
+cemu/README.md "Display lists and the sound stream across deeper rollbacks (0054)", docs/rollback-netplay.md "Phase 2",
+docs/rollback-phase2.md.
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp b/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp
+index a92e0ed..1626368 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp
+@@ -908,7 +908,7 @@ namespace coreinit
+ 	sint32 FSOpenFileAsync(FSClient_t* fsClient, FSCmdBlock_t* fsCmdBlock, char* path, char* mode, FSFileHandlePtr outFileHandle, uint32 errorMask, FSAsyncParams* fsAsyncParams)
+ 	{
+ 		_FSCmdIntro();
+-		Smash4Probe::OnFsCommand(0);           // 0033
++		Smash4Probe::OnFsCommand(0, memory_getVirtualOffsetFromPointer(fsClient), memory_getVirtualOffsetFromPointer(fsCmdBlock), fsAsyncParams ? fsAsyncParams->ioMsgQueue.GetMPTR() : 0); // 0033, 0054
+ 		if (outFileHandle == nullptr || path == nullptr || mode == nullptr)
+ 			return -0x400;
+ 		fsCmdBlockBody->returnValues.cmdOpenFile.handlePtr = outFileHandle;
+@@ -936,7 +936,7 @@ namespace coreinit
+ 		}
+ 
+ 		_FSCmdIntro();
+-		Smash4Probe::OnFsCommand(0);           // 0033
++		Smash4Probe::OnFsCommand(0, memory_getVirtualOffsetFromPointer(fsClient), memory_getVirtualOffsetFromPointer(fsCmdBlock), fsAsyncParams ? fsAsyncParams->ioMsgQueue.GetMPTR() : 0); // 0033, 0054
+ 		if (outFileHandle == nullptr || path == nullptr || mode == nullptr)
+ 			return -0x400;
+ 		fsCmdBlockBody->returnValues.cmdOpenFile.handlePtr = outFileHandle;
+@@ -1064,7 +1064,7 @@ namespace coreinit
+ 	sint32 __FSReadFileAsyncEx(FSClient_t* fsClient, FSCmdBlock_t* fsCmdBlock, void* dest, uint32 size, uint32 count, bool usePos, uint32 filePos, uint32 fileHandle, uint32 flag, uint32 errorMask, FSAsyncParams* fsAsyncParams)
+ 	{
+ 		_FSCmdIntro();
+-		Smash4Probe::OnFsCommand(1);           // 0033
++		Smash4Probe::OnFsCommand(1, memory_getVirtualOffsetFromPointer(fsClient), memory_getVirtualOffsetFromPointer(fsCmdBlock), fsAsyncParams ? fsAsyncParams->ioMsgQueue.GetMPTR() : 0); // 0033, 0054
+ 		if (size == 0 || count == 0 || dest == NULL)
+ 			dest = _tempFSSpace.GetPtr();
+ 		sint64 transferSizeS64 = (sint64)size * (sint64)count;
+@@ -1159,7 +1159,7 @@ namespace coreinit
+ 	sint32 __FSWriteFileWithPosAsync(FSClient_t* fsClient, FSCmdBlock_t* fsCmdBlock, void* dest, uint32 size, uint32 count, bool useFilePos, uint32 filePos, uint32 fileHandle, uint32 flag, uint32 errorMask, FSAsyncParams* fsAsyncParams)
+ 	{
+ 		_FSCmdIntro();
+-		Smash4Probe::OnFsCommand(2);           // 0033
++		Smash4Probe::OnFsCommand(2, memory_getVirtualOffsetFromPointer(fsClient), memory_getVirtualOffsetFromPointer(fsCmdBlock), fsAsyncParams ? fsAsyncParams->ioMsgQueue.GetMPTR() : 0); // 0033, 0054
+ 		if (size == 0 || count == 0 || dest == nullptr)
+ 			dest = _tempFSSpace.GetPtr();
+ 		sint64 transferSizeS64 = (sint64)size * (sint64)count;
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 305037b..7bf9a66 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -31,6 +31,7 @@
+ #include <tuple>                                     // patch 0025
+ #include <mutex>
+ #include <set>
++#include <deque>                                     // patch 0054
+ #include <vector>
+ 
+ // What it logs (smash4_probe.log in Cemu's user folder):
+@@ -3195,6 +3196,7 @@ namespace Smash4Probe
+ 		uint64 lastWorldFrame = 0, worldSteps = 0;   // the probe's own counters at its start
+ 		uint64 foreignAtStart = 0;                   // the foreign heap op count at its start
+ 		uint64 workAtStart = 0;                      // 0032: the resource threads' slices at its start
++		uint64 streamAtStart = 0;                    // 0054: the sound stream's slices and file commands at its start
+ 		bool deltaValid = false;                     // pages / pre: what the frame wrote, as pre-images (taken at the next save)
+ 		std::vector<uint32> pages;
+ 		std::vector<uint8> pre;
+@@ -3252,6 +3254,15 @@ namespace Smash4Probe
+ 	// block. Now the streaming thread's file commands and its slices (where it handles a read's completion) count as loading work:
+ 	// a rollback back past one is skipped (about 10 - 20 rollbacks per 600 frames). CEMU_SMASH4_RB_SKIP_STREAM=0: not counted (0033)
+ 	static bool s_rbSkipStreamOn = true;
++	// 0054: =wait (the default): the stream's work doesn't stop a rollback, which waits for its thread to be idle (below, before RbBegin)
++	enum { RB_STREAM_OFF = 0, RB_STREAM_SKIP, RB_STREAM_WAIT };
++	static int s_rbStreamMode = RB_STREAM_WAIT;
++	constexpr uint32 RB_STREAM_IDLE_LR = 0x03695FC4;   // nuscFileAsyncRequest's wait for a request (run 48's thread lists)
++	constexpr uint32 RB_FS_CLIENT_SIZE = 0x1700, RB_FS_BLOCK_SIZE = 0xA80, RB_OSMQ_SIZE = 0x3C; // FSClient_t, FSCmdBlock_t, OSMessageQueue
++	static std::atomic<uint32> s_rbStreamThread{ 0 };
++	static std::atomic<uint64> s_rbStreamWork{ 0 }, s_rbStreamFiles{ 0 };
++	static void RbDkEnded(uint32 a, uint32 n);             // 0054: a display list ended, copied with its frame
++	static void RbStreamNoteFs(uint32 client, uint32 block, uint32 queue); // 0054: the stream's FS objects
+ 	static std::atomic<uint32> s_rbEftLo{ 0 }, s_rbEftHi{ 0 }; // 0039: the effect heap (region eft), for the GPU writes' count
+ 	static void RbFxFreeRefresh();                     // 0040 (at the draws, below): the effect heap's free blocks, at each save
+ 	static void RbFxHeapOp(uint32 heap, uint32 mem, bool alloc); // 0041: the effect heap's frees since the save
+@@ -3817,6 +3828,9 @@ namespace Smash4Probe
+ 		{
+ 			s_rbDlBuilding.erase(addr);
+ 			kind = 1;
++			_l.unlock();
++			RbDkEnded(addr, size);                    // 0054: copied with its frame
++			_l.lock();
+ 		}
+ 		std::pair<uint32, uint32> r{ addr & ~3u, (uint32)std::min<uint64>(((uint64)addr + size + 3) & ~3ull, 0xFFFFFFFCull) };
+ 		if (kind == 0)
+@@ -4325,6 +4339,7 @@ namespace Smash4Probe
+ 			r.worldSteps = s_worldSteps;
+ 			r.foreignAtStart = s_rbForeign.load();
+ 			r.workAtStart = s_rbWork.load();          // 0032
++			r.streamAtStart = s_rbStreamWork.load();  // 0054
+ 		}
+ 		const sint64 dt = NowNs() - t0;
+ 		if (live)
+@@ -8164,6 +8179,8 @@ namespace Smash4Probe
+ 			w.loader = w.name.rfind("ResourceSystem", 0) == 0 || w.name.rfind("GsbResourceManager", 0) == 0 || w.name.rfind("SaveStorage", 0) == 0;
+ 			w.sound = w.name.rfind("nusc", 0) == 0 || w.name.rfind("nus::", 0) == 0;
+ 			w.stream = w.name.rfind("nuscFileAsync", 0) == 0;
++			if (w.stream)
++				s_rbStreamThread = thread;            // 0054
+ 			it = s_rbWorkThread.emplace(thread, std::move(w)).first;
+ 		}
+ 		return it->second;
+@@ -8182,6 +8199,8 @@ namespace Smash4Probe
+ 			w.resumeLr[_swapEndianU32(((OSThread_t*)memory_getPointerFromVirtualOffset(thread))->context.lr)]++;
+ 		if ((s_rbSkipLoading == RB_LOADSKIP_SLICES && w.loader) || (s_rbSkipLoading == RB_LOADSKIP_FILES && w.stream && s_rbSkipStreamOn))
+ 			s_rbWork++;                               // 0039: the sound stream's slices (its reads' completions) count too
++		if (w.stream)
++			s_rbStreamWork++;                         // 0054: counted (a rollback back past it waits for it instead)
+ 	}
+ 
+ 	static void RbWorkFile(uint32 t)
+@@ -8193,17 +8212,24 @@ namespace Smash4Probe
+ 		w.files++;
+ 		if (s_rbSkipLoading == RB_LOADSKIP_FILES && (!w.sound || (w.stream && s_rbSkipStreamOn)))
+ 			s_rbWork++;
++		if (w.stream)
++			s_rbStreamWork++;                         // 0054
+ 	}
+ 
+ 	// 0033: coreinit's FS was given a command (kind 0 an open, 1 a read, 2 a write) on the current guest thread
+-	void OnFsCommand(uint32 kind)
++	// 0054: with the FS client, command block and the result's message queue (0 for none), left out of the snapshot when the sound
++	// stream's thread uses them
++	void OnFsCommand(uint32 kind, uint32 client, uint32 block, uint32 queue)
+ 	{
+ 		(void)kind;
+ 		if (!s_rbSession || s_rbMode == RB_OFF)
+ 			return;
+ 		PPCInterpreter_t* hCPU = PPCInterpreter_getCurrentInstance();
+ 		OSThread_t* cur = hCPU ? coreinit::OSGetCurrentThread() : nullptr;
+-		RbWorkFile(cur ? memory_getVirtualOffsetFromPointer(cur) : 0);
++		const uint32 t = cur ? memory_getVirtualOffsetFromPointer(cur) : 0;
++		RbWorkFile(t);
++		if (t && t == s_rbStreamThread.load() && s_rbStreamMode == RB_STREAM_WAIT)
++			RbStreamNoteFs(client, block, queue);
+ 	}
+ 
+ 	// 0037: per-thread counts kept in a fixed table (thread, count), so the hooks that count allocate nothing and touch no map;
+@@ -9947,7 +9973,7 @@ namespace Smash4Probe
+ 		std::vector<std::pair<std::string, uint64>> v;
+ 		PPCInterpreter_hleCallCounts(v, true);
+ 		std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+-		std::string snd, draw, top;
++		std::string snd, draw, top, motor;
+ 		uint64 total = 0;
+ 		size_t ntop = 0;
+ 		for (auto& [n, c] : v)
+@@ -9957,11 +9983,13 @@ namespace Smash4Probe
+ 				snd += fmt::format(" {} x{}", n, c);
+ 			else if (n.rfind("gx2.GX2Draw", 0) == 0)
+ 				draw += fmt::format(" {} x{}", n, c);
++			else if (n.find("Motor") != std::string::npos)
++				motor += fmt::format(" {} x{}", n, c); // 0054: rumble (VPADControlMotor, WPADControlMotor, ...), whether the battle calls it
+ 			else if (ntop++ < 12)
+ 				top += fmt::format(" {} x{}", n, c);
+ 		}
+-		Log("[rb] {} session {} frame {}: HLE calls (0036): {} in all; sound:{}; GX2 draws:{}; busiest others:{}", when, s_sessionIndex, s_frame, total,
+-			snd.empty() ? " none" : snd, draw.empty() ? " none" : draw, top.empty() ? " none" : top);
++		Log("[rb] {} session {} frame {}: HLE calls (0036): {} in all; sound:{}; GX2 draws:{}; rumble (0054):{}; busiest others:{}", when, s_sessionIndex,
++			s_frame, total, snd.empty() ? " none" : snd, draw.empty() ? " none" : draw, motor.empty() ? " none" : motor, top.empty() ? " none" : top);
+ 		std::unique_lock _l(s_rbNusMutex);
+ 		std::vector<std::pair<uint64, uint32>> cv;
+ 		for (int i = 0; i < 32; i++)
+@@ -10952,6 +10980,253 @@ namespace Smash4Probe
+ 		s_rbPbBackBytes.clear();
+ 	}
+ 
++	// ---- 0054: the display lists of the frames before a rollback's point written back ----
++	// Run 48: P110 (sync, 4 frames back every 4th frame) showed giant flashes and old shield effects drawn again, had 113 "Detected
++	// error in GPU command buffer" dumps and 16 calls of lists not starting with a packet (0019), all made by NU::CommandManager right
++	// after a restore, and crashed at frame 3136 (a failed cemu_assert on the GPU thread); P109 (mispredict, 4 frames) had 23 such
++	// dumps in its 12 rollbacks; no session going 2 frames back ever had one. NU's draw side builds each frame's draws into one of three
++	// 512 KiB display-list arenas in the root heap (0x135D0EE0, 0x13650F00, 0x136D0F20, which 0021 leaves out of the snapshot), in
++	// turn (the bad calls' arena follows the frame number mod 3), and the command manager calls pieces of them. A restore puts the
++	// command manager's queue back to the save point, where it still holds pieces of the list the draw side built just before it.
++	// Going back 2 frames, the draw sides since then used the other two arenas; going back 3 or more, one of them built into that
++	// arena again, so the queue's pieces point into another frame's list. Now every display list ended in a session (GX2EndDisplayList)
++	// is copied with its frame; after a restore to point P, the copies of frames P-2 and P-1 that differ from memory are written back
++	// (in the order they were built) before any other thread runs, and the copies of frames P on are dropped (the re-run passes build
++	// them again). CEMU_SMASH4_RB_DL_KEEP: on (default), count (compared, not written back), 0 (off).
++	enum { RB_DK_OFF = 0, RB_DK_COUNT, RB_DK_ON };
++	static int s_rbDkMode = RB_DK_ON;
++	struct RbDkList
++	{
++		uint64 frame = 0;
++		uint32 a = 0;
++		std::vector<uint8> b;
++	};
++	static std::mutex s_rbDkMutex;
++	static std::deque<RbDkList> s_rbDk;                // in build order
++	static uint64 s_rbDkHeld = 0;                      // bytes copied and kept
++	static std::atomic<uint64> s_rbDkRecorded{ 0 }, s_rbDkRecordedBytes{ 0 };
++	static uint64 s_rbDkRestores = 0, s_rbDkFound = 0, s_rbDkNone = 0, s_rbDkSame = 0, s_rbDkDiffer = 0, s_rbDkDifferBytes = 0,
++		s_rbDkWritten = 0, s_rbDkDropped = 0;
++	static uint64 s_rbDkDifferBy[2] = { 0, 0 };        // differing copies of frame P-2 / P-1
++	static uint32 s_rbDkLogged = 0;
++
++	// a display list ended (GX2EndDisplayList: its used size), on the thread that built it
++	static void RbDkEnded(uint32 a, uint32 n)
++	{
++		if (s_rbDkMode == RB_DK_OFF || !s_rbSession || s_rbMode == RB_OFF || !a || !n || n > 0x80000 || !memory_isAddressRangeAccessible(a, n))
++			return;
++		std::unique_lock _l(s_rbDkMutex);
++		const uint64 F = s_frame, keep = (uint64)std::max<uint32>(s_rbRingSize, 4) + 3;
++		while (!s_rbDk.empty() && (s_rbDk.front().frame + keep < F || s_rbDkHeld > (32u << 20)))
++		{
++			s_rbDkHeld -= s_rbDk.front().b.size();
++			s_rbDk.pop_front();
++		}
++		for (auto it = s_rbDk.begin(); it != s_rbDk.end(); ++it)
++			if (it->frame == F && it->a == a)
++			{
++				s_rbDkHeld -= it->b.size();           // built again in the same frame: the newer copy counts
++				s_rbDk.erase(it);
++				break;
++			}
++		RbDkList l;
++		l.frame = F;
++		l.a = a;
++		l.b.assign(memory_base + a, memory_base + a + n);
++		s_rbDkHeld += n;
++		s_rbDk.push_back(std::move(l));
++		s_rbDkRecorded++;
++		s_rbDkRecordedBytes += n;
++	}
++
++	// after the restore to point p0 (the state after step p0 - 1), before any other guest thread runs
++	static void RbDkAfterRestore(uint64 p0)
++	{
++		if (s_rbDkMode == RB_DK_OFF)
++			return;
++		std::unique_lock _l(s_rbDkMutex);
++		s_rbDkRestores++;
++		uint64 found = 0;
++		std::string first;
++		for (auto& l : s_rbDk)
++		{
++			if (l.frame + 2 < p0 || l.frame >= p0)
++				continue;
++			found++;
++			const uint32 n = (uint32)l.b.size();
++			if (!memory_isAddressRangeAccessible(l.a, n))
++				continue;
++			uint8* m = memory_base + l.a;
++			if (!memcmp(m, l.b.data(), n))
++			{
++				s_rbDkSame++;
++				continue;
++			}
++			uint32 d = 0;
++			for (uint32 i = 0; i < n; i++)
++				d += m[i] != l.b[i];
++			s_rbDkDiffer++;
++			s_rbDkDifferBytes += d;
++			s_rbDkDifferBy[l.frame + 1 == p0 ? 1 : 0]++;
++			if (s_rbDkMode == RB_DK_ON)
++			{
++				memcpy(m, l.b.data(), n);
++				s_rbDkWritten++;
++			}
++			if (s_rbDkLogged < 8 && first.size() < 300)
++				first += fmt::format("{}0x{:08x}+0x{:x} of frame {} ({} bytes differed)", first.empty() ? "" : ", ", l.a, n, l.frame, d);
++		}
++		s_rbDkFound += found;
++		if (!found)
++			s_rbDkNone++;
++		if (!first.empty())
++		{
++			s_rbDkLogged++;
++			Log("[rb] 0054: after the restore to {} (frame {}): display lists of frames {} / {} {}: {}", p0, s_frame, p0 - 2, p0 - 1,
++				s_rbDkMode == RB_DK_ON ? "written back" : "that differ (not written back: CEMU_SMASH4_RB_DL_KEEP=count)", first);
++		}
++		for (auto it = s_rbDk.begin(); it != s_rbDk.end();)
++			if (it->frame >= p0)
++			{
++				s_rbDkHeld -= it->b.size();
++				s_rbDkDropped++;
++				it = s_rbDk.erase(it);
++			}
++			else
++				++it;
++	}
++
++	static void RbDkReset()
++	{
++		std::unique_lock _l(s_rbDkMutex);
++		s_rbDk.clear();
++		s_rbDkHeld = 0;
++	}
++
++	// ---- 0054: the sound stream's reads waited for, not skipped ----
++	// Run 48: the three misprediction sessions stopped rolling back after 61 (P108, frame 433), 12 (P109, 294) and 24 (P111, 294)
++	// rollbacks: a window's correction would have gone back past one of the sound stream's reads, which 0039's rule skips, and a
++	// window that can't be corrected ends the session's rollbacks; the rest of the match ran without any (P109 / P111 off P1's course
++	// from frame 294, the window's guessed input kept). P110 skipped 5 - 6 rollbacks a 600 frames for them. Netplay can't skip a
++	// correction. 0039's crash (run 32, frame 852: __FSPrepareCmd's assert, a file command on a command block that wasn't idle) came
++	// from a restore that put the stream's FS objects back to a read in flight. Now (CEMU_SMASH4_RB_SKIP_STREAM=wait, the default) the
++	// stream thread's slices and file commands don't stop a rollback: the FS client, the command block and the result's message queue
++	// its file commands use are left out of the snapshot (as OS objects: a restore never puts them back), and a rollback first waits
++	// (before its checks, at most 100 ms) until the stream thread is back in its idle wait (its saved lr 0x03695FC4: no read in
++	// flight or unhandled); if it isn't by then, the rollback is skipped. The rollbacks that went back past its work are counted and
++	// the first few logged. =1: 0039's rule (skipped); =0: 0033's (not counted).
++	// (the stream thread, its mode and counters: with 0039's switch above)
++	static std::mutex s_rbStreamMutex;
++	static std::vector<std::pair<uint32, uint32>> s_rbStreamExNew; // FS objects to leave out (taken at the next live save)
++	static std::set<uint32> s_rbStreamExSeen;
++	static uint64 s_rbStreamExAdded = 0, s_rbStreamExOutside = 0;
++	static uint64 s_rbSwWaits = 0, s_rbSwNs = 0, s_rbSwMaxNs = 0, s_rbSwTimeouts = 0, s_rbSwCrossed = 0, s_rbSwChecks = 0;
++	static uint32 s_rbSwLogged = 0, s_rbStreamExLogged = 0;
++
++	static bool RbStreamIdle()
++	{
++		const uint32 t = s_rbStreamThread.load();
++		if (!t || !memory_isAddressRangeAccessible(t, sizeof(OSThread_t)))
++			return true;
++		auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(t);
++		return o->state == OSThread_t::THREAD_STATE::STATE_WAITING && _swapEndianU32(o->context.lr) == RB_STREAM_IDLE_LR;
++	}
++
++	// the stream thread made a file command with these FS objects (its own thread; any guest thread may call)
++	static void RbStreamNoteFs(uint32 client, uint32 block, uint32 queue)
++	{
++		s_rbStreamFiles++;
++		std::unique_lock _l(s_rbStreamMutex);
++		const std::pair<uint32, uint32> objs[3] = { { client, RB_FS_CLIENT_SIZE }, { block, RB_FS_BLOCK_SIZE }, { queue, RB_OSMQ_SIZE } };
++		for (auto& [a, n] : objs)
++		{
++			if (!a || s_rbStreamExSeen.count(a) || s_rbStreamExSeen.size() >= 64)
++				continue;
++			s_rbStreamExSeen.insert(a);
++			s_rbStreamExNew.push_back({ a, n });
++		}
++	}
++
++	// at a live save: the FS objects seen since, left out of the snapshot where they're in it
++	static void RbStreamTakeEx()
++	{
++		std::vector<std::pair<uint32, uint32>> v;
++		{
++			std::unique_lock _l(s_rbStreamMutex);
++			v.swap(s_rbStreamExNew);
++		}
++		for (auto& [a, n] : v)
++		{
++			bool in;
++			{
++				std::unique_lock _l(s_rbGpuMutex);
++				in = RbInRegions(a) || RbInRegions(a + n - 1);
++			}
++			if (in)
++			{
++				RbAddEx(a, a + n, RBX_OSOBJ);
++				s_rbStreamExAdded++;
++			}
++			else
++				s_rbStreamExOutside++;
++			if (s_rbStreamExLogged < 6)
++			{
++				s_rbStreamExLogged++;
++				Log("[rb] 0054: the sound stream's FS object 0x{:08x}+0x{:x} ({}) {}", a, n, RbName(a), in ? "left out of the snapshot" : "outside the snapshot");
++			}
++		}
++	}
++
++	// before a rollback's checks: the stream thread back in its idle wait; false: it wasn't in time (the rollback is skipped)
++	static bool RbStreamWait()
++	{
++		if (s_rbStreamMode != RB_STREAM_WAIT || !s_rbStreamThread.load())
++			return true;
++		s_rbSwChecks++;
++		if (RbStreamIdle())
++			return true;
++		const sint64 t0 = NowNs();
++		s_rbSwWaits++;
++		while (!RbStreamIdle() && NowNs() - t0 < 100'000'000)
++			coreinit::OSSleepTicks(TIMER_HZ / 4000); // 0.25 ms: the stream thread runs
++		const uint64 dt = (uint64)(NowNs() - t0);
++		s_rbSwNs += dt;
++		s_rbSwMaxNs = std::max(s_rbSwMaxNs, dt);
++		if (RbStreamIdle())
++			return true;
++		s_rbSwTimeouts++;
++		if (s_rbSwLogged < 8)
++		{
++			s_rbSwLogged++;
++			auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(s_rbStreamThread.load());
++			Log("[rb] 0054: the sound stream's thread 0x{:08x} wasn't back in its idle wait after 100 ms at frame {} (state {}, lr 0x{:08x}): the "
++				"rollback is skipped", s_rbStreamThread.load(), s_frame, (uint32)o->state.value(), _swapEndianU32(o->context.lr));
++		}
++		return false;
++	}
++
++	static void RbDkLog(const char* when)
++	{
++		uint64 lists;
++		{
++			std::unique_lock _l(s_rbDkMutex);
++			lists = s_rbDk.size();
++		}
++		Log("[rb] {} session {} frame {}: 0054: display lists {}: ended {} ({} bytes), copies held {}; at the restores ({}): copies of the 2 "
++			"frames before the point {} (none at {} restores), the same as memory {}, differing {} ({} bytes; of the frame 2 before {}, 1 before "
++			"{}), written back {}; copies dropped for the re-runs {}. The sound stream (CEMU_SMASH4_RB_SKIP_STREAM={}): file commands {}, FS "
++			"objects left out {} (outside the snapshot {}); rollbacks waiting for it {} of {} ({:.3f} ms avg, {:.3f} max), not idle in time {}, "
++			"rollbacks back past its work {}", when, s_sessionIndex, s_frame, s_rbDkMode == RB_DK_ON ? "of the frames before a rollback's point "
++			"written back (on)" : s_rbDkMode == RB_DK_COUNT ? "compared (CEMU_SMASH4_RB_DL_KEEP=count)" : "not copied (CEMU_SMASH4_RB_DL_KEEP=0)",
++			s_rbDkRecorded.exchange(0), s_rbDkRecordedBytes.exchange(0), lists, s_rbDkRestores, s_rbDkFound, s_rbDkNone, s_rbDkSame, s_rbDkDiffer,
++			s_rbDkDifferBytes, s_rbDkDifferBy[0], s_rbDkDifferBy[1], s_rbDkWritten, s_rbDkDropped, s_rbStreamMode == RB_STREAM_WAIT ? "wait" :
++			s_rbStreamMode == RB_STREAM_SKIP ? "1" : "0", s_rbStreamFiles.exchange(0), s_rbStreamExAdded, s_rbStreamExOutside, s_rbSwWaits,
++			s_rbSwChecks, s_rbSwWaits ? s_rbSwNs / 1e6 / s_rbSwWaits : 0.0, s_rbSwMaxNs / 1e6, s_rbSwTimeouts, s_rbSwCrossed);
++		s_rbDkRestores = s_rbDkFound = s_rbDkNone = s_rbDkSame = s_rbDkDiffer = s_rbDkDifferBytes = s_rbDkWritten = s_rbDkDropped = 0;
++		s_rbDkDifferBy[0] = s_rbDkDifferBy[1] = 0;
++		s_rbSwWaits = s_rbSwNs = s_rbSwMaxNs = s_rbSwTimeouts = s_rbSwCrossed = s_rbSwChecks = 0;
++	}
++
+ 	static bool RbBegin(uint64 p0, uint64 K, bool corrected)
+ 	{
+ 		RbStageSet(RBS_BEGIN);                        // 0037
+@@ -10962,6 +11237,11 @@ namespace Smash4Probe
+ 		RbWaitLivePresent();                          // 0050: and the command manager's present of that render
+ 		RbStageSet(RBS_BEGIN);
+ 		const uint64 P = K + 1;
++		if (!RbStreamWait())                          // 0054: the sound stream's read handled first
++		{
++			RbSkip("the sound stream's read wasn't done in time (0054)", s_rbSt.skipLoading);
++			return false;
++		}
+ 		if (p0 > K || p0 < s_rbFirstFrame || P - p0 >= s_rbRingSize)
+ 		{
+ 			RbSkip("not enough saved frames", s_rbSt.skipRecords);
+@@ -10991,6 +11271,16 @@ namespace Smash4Probe
+ 			return false;
+ 		}
+ 		s_rbLoadSkipRun = 0;
++		if (s_rbStreamMode == RB_STREAM_WAIT && RbHave(p0) && RbRec(p0).streamAtStart != s_rbStreamWork.load())
++		{
++			s_rbSwCrossed++;                          // 0054: 0039 would have skipped it
++			if (s_rbSwLogged < 8)
++			{
++				s_rbSwLogged++;
++				Log("[rb] 0054: the rollback at frame {} back to {} goes back past {} slices / file commands of the sound stream (its thread idle now)",
++					K, p0, s_rbStreamWork.load() - RbRec(p0).streamAtStart);
++			}
++		}
+ 		if (!s_rbParkNames.empty() && (!RbRec(p0).parked || !RbRec(P).parked))
+ 		{
+ 			RbSkip(fmt::format("save point {} or {} was taken with a render thread busy", p0, P).c_str(), s_rbSt.skipParked);
+@@ -11038,6 +11328,7 @@ namespace Smash4Probe
+ 		RbScAfterRestore();                           // 0048
+ 		RbSoAfterRestore();                           // 0041 (its pieces are on restored pages: the flush covers them)
+ 		RbPbAfterRestore();                           // 0053 (the same: a range the restore changed is on a restored page)
++		RbDkAfterRestore(p0);                         // 0054: the display lists the restored command manager still calls
+ 		RbGpuFlushRestored();                         // 0018
+ 		RbWakeParkedConds();                          // 0019
+ 		if (s_rbSkipPresentOn)
+@@ -11282,7 +11573,11 @@ namespace Smash4Probe
+ 			Rb_AttribSwitch(s_logicThread);           // the step's writes
+ 		s_rbInStepNow = false;
+ 		if (!RbActive())
++		{
++			if (s_rbSession && !s_rbRerun)
++				s_dvLiveFrame.store(s_frame, std::memory_order_relaxed); // 0054: 0049's frame window goes on after rollbacks stop
+ 			return;
++		}
+ 		RbProgress();
+ 		const bool parked = RbPark();                 // 0009: the render threads idle before the save (and a restore)
+ 		RbProgress();
+@@ -11311,6 +11606,7 @@ namespace Smash4Probe
+ 		s_rbFpsFrames++;                              // 0028
+ 		RbTakeGpuWrites();
+ 		RbTakeGpuCmd();
++		RbStreamTakeEx();                             // 0054
+ 		if (s_rbHuntAt && k == s_rbHuntAt)
+ 			RbHuntEnd(k);                             // 0011: the pass of frame k is over
+ 		RbSave(k + 1, true);
+@@ -11925,6 +12221,7 @@ namespace Smash4Probe
+ 		RbPresentWaitLog("end of");                   // 0050
+ 		RbEfLog("end of");                            // 0051
+ 		RbPbLog("end of");                            // 0053
++		RbDkLog("end of");                            // 0054
+ 		RbAxLog("end of");
+ 		RbDlLog("end of");
+ 		RbCensusLog("end of");                        // 0036
+@@ -12026,6 +12323,7 @@ namespace Smash4Probe
+ 		s_rbEfWhy.clear();
+ 		RbEfUnpublish();                              // 0052
+ 		RbPbReset();                                  // 0053
++		RbDkReset();                                  // 0054
+ 		s_rbCmThread = 0;
+ 		s_rbPaceOwed = false;                         // 0028
+ 		s_rbKickRerun = false;                        // 0030
+@@ -12190,6 +12488,7 @@ namespace Smash4Probe
+ 			RbPresentWaitLog("every 600 frames:");   // 0050
+ 			RbEfLog("every 600 frames:");            // 0051
+ 			RbPbLog("every 600 frames:");            // 0053
++			RbDkLog("every 600 frames:");            // 0054
+ 			RbAxLog("every 600 frames:");
+ 			RbDlLog("every 600 frames:");
+ 			RbCensusLog("every 600 frames:");        // 0036
+@@ -12408,7 +12707,13 @@ namespace Smash4Probe
+ 		if (ParseEnv("CEMU_SMASH4_RB_WAIT_RENDER_MS", v) && v)
+ 			s_rbWaitRenderMs = std::min<uint32>(v, 1000);
+ 		s_rbSkipLoading = RB_LOADSKIP_FILES;          // 0033
+-		s_rbSkipStreamOn = !Setting("CEMU_SMASH4_RB_SKIP_STREAM") || SettingOn("CEMU_SMASH4_RB_SKIP_STREAM"); // 0039
++		s_rbStreamMode = RB_STREAM_WAIT;              // 0054 (0039: 1, 0033: 0)
++		if (const char* sv = Setting("CEMU_SMASH4_RB_SKIP_STREAM"))
++			s_rbStreamMode = IEq(sv, "wait") ? RB_STREAM_WAIT : SettingOn("CEMU_SMASH4_RB_SKIP_STREAM") ? RB_STREAM_SKIP : RB_STREAM_OFF;
++		s_rbSkipStreamOn = s_rbStreamMode == RB_STREAM_SKIP; // 0039
++		s_rbDkMode = RB_DK_ON;                        // 0054
++		if (const char* dk = Setting("CEMU_SMASH4_RB_DL_KEEP"))
++			s_rbDkMode = IEq(dk, "count") ? RB_DK_COUNT : (!strcmp(dk, "0") || IEq(dk, "off")) ? RB_DK_OFF : RB_DK_ON;
+ 		s_rbPresentRule = Setting("CEMU_SMASH4_RB_PRESENTS") && IEq(Setting("CEMU_SMASH4_RB_PRESENTS"), "kick") ? RB_PRESENTS_KICK : RB_PRESENTS_RENDERS; // 0040
+ 		s_rbFxOrphan = RB_FXORPHAN_SKIP;              // 0040
+ 		if (const char* ov = Setting("CEMU_SMASH4_RB_FX_ORPHAN"))
+@@ -12597,6 +12902,11 @@ namespace Smash4Probe
+ 			Log("[rb] 0053: the effect-heap buffers the frame recorded before a restore reads {}", s_rbPbMode == RB_PB_ON ?
+ 				"kept across the restore (on)" : s_rbPbMode == RB_PB_COUNT ? "counted, not kept (CEMU_SMASH4_RB_EFT_KEEP=count)" :
+ 				"not looked at (CEMU_SMASH4_RB_EFT_KEEP=0)");
++			Log("[rb] 0054: the display lists of the 2 frames before a rollback's point {}; the sound stream's reads {}", s_rbDkMode == RB_DK_ON ?
++				"written back after the restore (on)" : s_rbDkMode == RB_DK_COUNT ? "compared, not written back (CEMU_SMASH4_RB_DL_KEEP=count)" :
++				"not copied (CEMU_SMASH4_RB_DL_KEEP=0)", s_rbStreamMode == RB_STREAM_WAIT ? "waited for before a rollback, their FS objects left out "
++				"(CEMU_SMASH4_RB_SKIP_STREAM=wait)" : s_rbStreamMode == RB_STREAM_SKIP ? "stop a rollback (0039: CEMU_SMASH4_RB_SKIP_STREAM=1)" :
++				"not counted (0033: CEMU_SMASH4_RB_SKIP_STREAM=0)");
+ 		}
+ 		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}; traced re-run passes {}",
+ 			RB_RENDER_START, RB_RENDER_END, s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out",
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 2fd2256..c007b17 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -61,8 +61,9 @@ namespace Smash4Probe
+ 	// patch 0026: right after OnGpuCommandMemory(kind 2): true when the display list called doesn't start with a packet header
+ 	// during a session (the call is then not made)
+ 	bool SkipDisplayListCall();
+-	// patch 0033: coreinit's FS was given a command on the current guest thread (kind 0 an open, 1 a read, 2 a write)
+-	void OnFsCommand(uint32 kind);
++	// patch 0033: coreinit's FS was given a command on the current guest thread (kind 0 an open, 1 a read, 2 a write); patch 0054:
++	// with the FS client, the command block and the async result's message queue (0: none)
++	void OnFsCommand(uint32 kind, uint32 client, uint32 block, uint32 queue);
+ 	// patch 0035: AX voices. OnAxVoiceStart: a voice starts (AXSetVoiceState(1)) with these samples; true when it repeats, after a
+ 	// rollback's restore, a voice started before it (it then plays on but isn't mixed). OnAxVoiceStop: it stopped or was freed /
+ 	// acquired. AxVoiceMuted: whether the mixer leaves the voice out (any thread)

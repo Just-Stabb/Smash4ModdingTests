@@ -2843,6 +2843,58 @@ streaming reads), 0038 (re-run sound commands and draws dropped), 0041 (`RB_SO_K
 attribution samples, 0036's census, 0039's GPU-write log, 0051 / 0052 / 0053's 600-frame lines (cheap), 0050's present wait (off
 already). Making those defaults is part of the cleanup below.
 
+### Phase 2 results: run 48, P108 - P111 (2026-12-03): the first misprediction run
+
+No new patch: the 0053 build (Actions run 47085432905). P108 / P109 / P111: misprediction mode, 2 / 4 / 2 frames on the wrong guess
+at every input change of DK's (`RB_GAP=0`); P108 / P109 with the fight's values and 0049's GPU frames; P110: sync 4 frames back
+every 4th frame (the control at depth 4); P111 with the play settings only. The user: "P108: Nothing played twice, cut short or
+wrong. No incorrect effects. No snapping into place. P109: I noticed nothing wrong, looked the same as P108. P110: There are giant
+flashes of light seemingly at random, shield effects recurring on a delay. The game crashed after a bit. P111: No issues noticed,
+seemed the same as P108." And: "I have yet to notice rumble problems in any rollback test."
+
+- **The misprediction sessions stopped rolling back almost at once.** P108 after 61 rollbacks (62 windows, at frame 433), P109 after
+  12 (frame 294), P111 after 24 (frame 294): each time "rollback ... skipped: the game issued a file command since the target frame
+  (0033)" and then "the window ... couldn't be corrected: ... rollbacks stop". The file command is the sound stream's
+  (`nuscFileAsyncRequest`, the music: 4 - 5 reads a 600 frames, the only file commands in the battle), which 0039 made stop a
+  rollback. In sync mode that skips one rollback (P110: 3 - 6 a 600 frames); a misprediction window that can't be corrected ends the
+  session's rollbacks, its guessed input kept. So the sessions' saves stop there too (P108's 433 saves, 61 rollbacks: one window
+  per 3 frames from 240 on, as the tape's input changes; P109 / P111's 294), P109 and P111 left P1's course at frame 294 (their first
+  G mismatch, from the kept guess: the harness stopping, not a bad correction), and P108's kept guess at 432 - 433 changed nothing
+  (its first G mismatch is the usual one after the match, 3950; P105 / P107 have it at 3949). The corrected windows before that
+  matched P1 frame for frame (G mismatches 0, effect requests re-made as the first run's but 2, sound commands repeated in re-runs 5,
+  all dropped). So "nothing wrong" covers 1 - 3 seconds of corrections; the rest of each match ran with no rollback.
+- **No GPU frame files** in P108 / P109: 0049's window (live frames 240 - 2640) ends when the live frame passes 2640, and the live
+  frame came from the rollback saves, which stopped (`sequence frames 7852, files written 0`). Not the user: the file was never
+  written.
+- **Depth 4 calls another frame's display list.** P110 had 113 "Detected error in GPU command buffer" dumps in Cemu's log, 16 display
+  lists called not starting with a packet (0019), all by `NU::CommandManager` (lr `0x032F2338`) right after a restore, and crashed at
+  frame 3136 (a failed `cemu_assert` on the GPU thread, `Cemu.exe+0x33B1AF`, re-running 3136 - 3139 after a 601-page restore; then
+  an access violation on the UI thread and abort()). P109 (also 4 frames) had 23 dumps in its 12 rollbacks; no session 2 frames back
+  has ever had one (runs 45 - 48: 0). The calls are pieces of NU's three 512 KiB display-list arenas (`0x135D0EE0`, `0x13650F00`,
+  `0x136D0F20`, out of the snapshot since 0021), and the arena of each bad call follows the frame number mod 3. A restore puts the
+  command manager's queue back to the save point, where it still holds pieces of the list built just before it; 3+ frames back, a
+  later frame built into that arena again. The flashes and the late shield effects are those stale lists drawn. The byte check
+  differed at every rollback, as in every sync run (known noise), and the G checksum matched P1 to the crash.
+- **Rumble.** Nothing heard of it in any run. The logs can't say whether the battle calls a motor function at all (the HLE census
+  only named the busiest calls); 0054 names them. Cemu plays `VPADControlMotor` patterns from a queue at 60 Hz (a re-run's call
+  would add a pattern) and `WPADControlMotor` is start / stop (a repeat changes nothing). In netplay a guessed hit that didn't happen
+  could buzz briefly and can't be taken back, as in any rollback game. Downgraded: look at 0054's count first.
+
+### Phase 2, after run 48: display lists and the sound stream across deeper rollbacks (patch 0054, 2026-12-03)
+
+Details: `cemu/README.md`, "Display lists and the sound stream across deeper rollbacks (0054)".
+- **Display lists:** every display list ended in a session is copied with its frame; after a restore to point P the copies of
+  frames P-2 and P-1 that differ from memory are written back in build order, the copies of P on dropped.
+  `CEMU_SMASH4_RB_DL_KEEP=count`: compared only, `=0`: off.
+- **The sound stream:** `CEMU_SMASH4_RB_SKIP_STREAM=wait` (the new default): its reads don't stop a rollback; its FS client, command
+  block and result queue are left out of the snapshot, and a rollback first waits (at most 100 ms) for the stream thread's idle
+  wait, else it's skipped. `=1`: 0039's rule.
+- 0049's frame window goes on after rollbacks stop; the HLE census names the rumble calls.
+- **Diagnostic:** per 600 frames the copies, how many differed from memory at the restores (by frame), written back; the stream's
+  file commands, FS objects left out, waits, time-outs and rollbacks back past its work.
+- **Run 49** (`docs/rollback-phase2.md`): P112 (P110 again), P113 (misprediction 2 frames, play settings), P114 (misprediction
+  4 frames, with the values and GPU frames), P115 (sync 7 frames back every 4th frame).
+
 ### What's left before real netplay (plan, 2026-12-03)
 
 In priority order; a "round" is a patch plus a test run by the user (about half a day of work each, plus the user's time).
@@ -2854,6 +2906,8 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    guessed run's be cut); effects (0028's kills of effects the guess made, 0044's held frees); 0041's stream-out particles, which
    keep the guessed run's GPU motion; 0053, which writes back the guessed frame's buffers (right for the frame already recorded,
    but it must not outlive it); the gameplay checksum against the truth run.
+   Run 48 (no patch): the corrections stopped at the first music read (0039's rule) and depth 4 broke NU's display lists; 0054 is meant
+   to fix both, and run 49 tests the whole match at depths 2, 4 and 7.
 2. **The transport, 5 - 10 rounds.** GekkoNet (BSD-2, as Brawl Online uses) for input exchange, prediction, frame advantage and
    pacing; the session start at the first simulation frame (each side loads alone, as Brawl Online does); inputs through 0003's
    tape path (frame-anchored); the G checksum exchanged as the desync digest (cheap; the V lines and dumps on a mismatch for
@@ -2868,7 +2922,7 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    drifted a little, inside the match: so it isn't only the menus, part of it follows host timing. The likely source is the
    effect library's own random generator (or a seed it takes from the clock) advanced outside the logic step. Find it and reseed it
    at the session's first frame from the session seed, or keep it in the logic step's order.
-5. **Rumble, 1 small round.** `VPADControlMotor` / `VPADStopMotor` from re-run passes would repeat or cut vibration: drop them in
+5. **Rumble, 1 small round (downgraded after run 48: nothing noticed; 0054 counts the motor calls first).** `VPADControlMotor` / `VPADStopMotor` from re-run passes would repeat or cut vibration: drop them in
    re-runs (as 0038 drops sound commands) and let the live pass's calls through.
 6. **Cleanup, 2 - 3 rounds, after (1).** Fold 0001 - 0053 into a few patches (determinism; the snapshot store and restore; sound;
    render and effects; diagnostics), the diagnostics off by default and the dead experiments (0050's wait, 0051's size rule)
