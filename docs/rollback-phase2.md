@@ -1665,3 +1665,17 @@ from P105.
 - Whether the trail buffers are the streaks: the `0053:` lines should show the ranges each rollback changed written back (P104,
   P106) or only counted (P105), and P104 / P106 should have no streaks while P105 does.
 - The white flash: with the match timer and frame lists to 44 seconds, the frame it's in can be found and compared with P107.
+
+## Results: run 47 (P104, P105, P106, P107), 2026-12-03
+
+**Rollback now looks right.** With a rollback every 4th frame (P104) and every frame (P106) there were no effect problems at all:
+no streaks, no white flash, nothing stuck or replayed, and the game ran at full speed. P105, with the new change only counting,
+still had the streaks and the flash, and the logs show the change at work in P104 / P106: at every rollback it put back the small
+effect buffers (the trails) the next frame was about to draw, and nothing went wrong with them afterwards. The flash is most likely a
+burst of new effects at about 35 seconds whose buffers a rollback had reset in P105. The match itself stayed identical to the
+run without rollbacks in all four sessions.
+
+What's next is no longer about how a rollback looks: testing rollbacks that correct a wrong guess (as real netplay does), then
+the network side. The plan is in `rollback-netplay.md`, "What's left before real netplay". No new sessions for now. The `P104_`
+to `P106_` files can go; keep the `P107_` files (the new baseline without rollbacks), `P1_smash4_checksums.log` and the `P69_` /
+`P72_` files.

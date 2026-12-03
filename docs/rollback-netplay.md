@@ -2782,6 +2782,98 @@ Details: `cemu/README.md`, "The effect buffers of the frame drawn after a rollba
 - **Run 47** (`docs/rollback-phase2.md`): P104 (every 4th frame), P105 (the same with `=count`), P106 (every frame), P107 (no
   rollback, the baseline), all with 0049's GPU frames of live frames 240 - 2640.
 
+### Phase 2 results: run 47, P104 - P107 (2026-12-03): the sync tests look right
+
+The 0053 build (Actions run 47085432905). The user: "P104: I noticed no effect problems whatsoever; no streaks, no white flash.
+P105: Streaks and white flash after about 38s (same time as before). P106: Same as P104." P107 is the baseline (no rollback).
+
+- **0053 did what it was meant to.** P104 (every 4th frame): the restores changed 30 - 202 of the next frame's ranges a window
+  (52 in the first: 37888 bytes), all in the 64 KiB at `0x49460000` (and `0x49470000` later), all written back (most in the same
+  block, 1 - 23 a window in a block free at the restored point), 0 left as restored, and 0 rewritten by the re-run passes before
+  the batch's end. P106 (every frame): 59 - 491 a window, all written back, 0 left, 0 rewritten. P105 (`=count`): the same counts,
+  nothing written back. About 60 effect-heap binds a frame are recorded; of the ~40 ranges a restore looks at, about two thirds are
+  in the rings 0052 leaves out; none was outside a used block.
+- **The pictures, by content against P107.** The particles' random course differs between sessions (below), so whole frames
+  can't be compared; the test is whether restore frames are worse than the others. P104: the trail buffers (`0x49460000` -
+  `0x49480000`) differ from P107 2.08 a frame in restore frames and 2.07 in the others, other effect-heap buffers 13.96 / 14.18: no
+  restore-frame excess (its particles took another course from frame 241). P105 (counting only) kept P107's course to frame 579:
+  trail buffers 0.51 a restore frame against 0.22 in the others: the excess 0053 removes. P106 has a restore in almost every frame.
+- **The white flash.** In P105, the restore frame with the most wrong buffers outside the rings (after 579, where P105's draws
+  drift a frame from P107's) is live frame 2084: 19 buffers from 8 effect draws that start at 2083 (pixel shaders
+  `f9dfbe5ae100e044` / `f9dfbe5ae100df44`, attribute slots 1 - 3, all in `0x49468A80` - `0x4946C080`), each with bytes no P107
+  frame has: a burst of effects created in the two frames the restore took back, drawn from the save point's bytes, whatever those
+  blocks held before. No other restore frame in 1700 - 2640 has more than 5. That's the likely flash (2084 is 34.7 s into the
+  session; the user's "about 36 / 38 s" is a stopwatch estimate). Those ranges are all in the area 0053 writes back, and P104 / P106
+  showed no flash.
+- **Gameplay.** No G mismatch during the match in any session (rollbacks 869 / 871 / 3496, g_mismatches 0). The first mismatch with
+  P1 is after the match (it ends at 3820): P105 / P107 at 3949, P106 at 3950, where the results screen's fighters appear one frame
+  apart from P1's (the known re-make offset, 0006). P104's re-make landed on P1's frame, so its first mismatch is the return to the
+  menu at 4520 (the battle world gone, P1 one frame later): hence its dump at f4520. Only 2 G mismatches in all in P104.
+- **Costs.** P104: save 0.38 ms, restore 2.21 ms, re-run 0.87 ms a frame; P106 (every frame): 0.34 / 1.56 / 0.76 ms; 27 / 86
+  rollbacks skipped (file commands, streaming reads). All four ran at full speed.
+
+### Phase 2 milestone: rollback looks right in the sync tests (2026-12-03)
+
+With 0001 - 0053, a rollback every 4th frame and every frame, two frames deep, keeps the gameplay identical to the run without
+rollbacks (the G checksum, every frame of the match) and now looks right: no stuck, replayed or flickering effects, no streaks,
+no flashes, sound right, full speed. The effect fixes, in the order they were found:
+
+- **0018 / 0041:** the restored pages are reported to Latte's buffer cache (else old vertex / uniform data stayed on the GPU); the
+  GPU's stream-out particle data, which only the host holds, is kept across a restore and scrubbed from free blocks.
+- **0020 - 0022, 0043, 0044:** teardowns and the effect library's deferred frees are held while a rollback can reach them; a
+  restore retags them to its point (0043: with a rollback every frame they were made too early), and a held free a restore undid is
+  held again and made again (0044: the effect heap leaked and effects ended early).
+- **0028 / 0029:** effects a restore takes back are killed through the game first, and the kills' own writes undone.
+- **0040:** a draw from a block the effect heap has freed isn't made during rollbacks.
+- **0046 / 0048:** model render data made in the frames a restore takes back is torn down before it, and its instances taken out
+  of NU's scenes first (the stuck "ghost" effects drawn from freed instances).
+- **0052:** the effect library's two per-frame rings (emitter data, view data) are left out of the snapshot, picked by the draws'
+  binds: the frame recorded before a restore no longer draws the save point's particles (the flicker at every rollback).
+- **0053:** every other effect-heap buffer that frame reads (trails) is put back after the restore: the thin streaks and the flash.
+
+**Must stay on** (all default): 0017 - 0022 / 0027 / 0031 (sound handles, teardowns, deferred frees), 0019 (condition wake-ups),
+0023 / 0024 / 0025 (heap checks and repair, left-out ranges tied to blocks), 0026 / 0028 / 0030 / 0035 / 0040 (display waiters,
+pacing, presents, the render wait), 0028 / 0029 (effect kills), 0032 / 0033 / 0039 (no rollback past loading, file commands,
+streaming reads), 0038 (re-run sound commands and draws dropped), 0041 (`RB_SO_KEEP` / `RB_SO_SCRUB`), 0043 / 0044 (`RB_TD_RETAG` /
+`RB_TD_REMAKE`), 0046 / 0048 (`RB_ORPHANS` / `RB_UNSCENE`), 0052 (`RB_EFT_FRAMEBUF`), 0053 (`RB_EFT_KEEP`), 0018's GPU flush.
+**Diagnostics that can go off for play** (set in the test bats today): `CEMU_SMASH4_GPUCHECK` / `GPUSEQ` (off by default),
+`CEMU_SMASH4_DRAWTRACK` (0045: on by default, should default to off), `CEMU_SMASH4_DRAWREC` / `DRAWREFS` / `FXDUMP` / `FXWORDS`
+(off unless set), `CEMU_SMASH4_RB_CHECK` (the sync test's byte check: on by default, 0.3 ms a rollback, off for play),
+`CEMU_SMASH4_GAMEPLAY_VALUES` and the per-block checksum lines (keep the G checksum itself as the desync digest), 0033's write
+attribution samples, 0036's census, 0039's GPU-write log, 0051 / 0052 / 0053's 600-frame lines (cheap), 0050's present wait (off
+already). Making those defaults is part of the cleanup below.
+
+### What's left before real netplay (plan, 2026-12-03)
+
+In priority order; a "round" is a patch plus a test run by the user (about half a day of work each, plus the user's time).
+
+1. **Misprediction mode (`CEMU_SMASH4_RB=mispredict`), 1 - 3 rounds.** Every fix so far was checked in sync mode, where the re-run
+   repeats the recorded run. Real rollbacks correct a wrong guess, so the re-run differs. Run it first without a patch (P4-style:
+   4 frames on a wrong guess at each input change), then fix what shows. Known suspects: sound (the re-run command from caller
+   `0x03677FEC`, r3 `0x1CC`, that 0038 / 0039 match against the recorded run: a corrected run's sounds must go through and the
+   guessed run's be cut); effects (0028's kills of effects the guess made, 0044's held frees); 0041's stream-out particles, which
+   keep the guessed run's GPU motion; 0053, which writes back the guessed frame's buffers (right for the frame already recorded,
+   but it must not outlive it); the gameplay checksum against the truth run.
+2. **The transport, 5 - 10 rounds.** GekkoNet (BSD-2, as Brawl Online uses) for input exchange, prediction, frame advantage and
+   pacing; the session start at the first simulation frame (each side loads alone, as Brawl Online does); inputs through 0003's
+   tape path (frame-anchored); the G checksum exchanged as the desync digest (cheap; the V lines and dumps on a mismatch for
+   diagnosis). Brawlback's pacing after rollback bursts and its two-level desync check are the parts worth copying (GPL-2.0+:
+   allowed with credit under MPL 2.0 section 3.3, the build then GPL-2.0-or-later).
+3. **Performance headroom, 1 round, no patch.** Now: save 0.34 - 0.38 ms, restore 1.6 - 2.2 ms, a re-run frame 0.76 - 0.87 ms
+   (draws skipped). Seven frames deep is about 2.5 + 7 x 1.2 = 11 ms of a 16.7 ms frame on the user's PC: tight on slower ones. A run
+   at depths 4 and 7 measures it; if it's short, the cheapest cuts are the byte check off, fewer restored pages (the write watch
+   per page) and the per-restore heap walks (0023, 0052 / 0053's used-chain walk).
+4. **The particles' random course, 1 - 2 rounds.** Visual only (the gameplay checksum matches), but two peers would see different
+   particles. P107 (no rollback) and P90 (no rollback) already differ at frame 241, and P105 kept P107's course until 579 and then
+   drifted a little, inside the match: so it isn't only the menus, part of it follows host timing. The likely source is the
+   effect library's own random generator (or a seed it takes from the clock) advanced outside the logic step. Find it and reseed it
+   at the session's first frame from the session seed, or keep it in the logic step's order.
+5. **Rumble, 1 small round.** `VPADControlMotor` / `VPADStopMotor` from re-run passes would repeat or cut vibration: drop them in
+   re-runs (as 0038 drops sound commands) and let the live pass's calls through.
+6. **Cleanup, 2 - 3 rounds, after (1).** Fold 0001 - 0053 into a few patches (determinism; the snapshot store and restore; sound;
+   render and effects; diagnostics), the diagnostics off by default and the dead experiments (0050's wait, 0051's size rule)
+   removed, with the test suite kept. Until then: the recommended configuration above (`cemu/README.md`, "Where phase 2 stands").
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;

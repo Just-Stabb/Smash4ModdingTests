@@ -2543,7 +2543,31 @@ in a block allocated after the restored point (free there) written back with the
 block was at the restored point left as restored, an unchanged one not counted; a re-run rewrite counted at the batch's end; the
 counts reset by the log; `=count` counts and writes nothing; `=0` records nothing) passes, also with AddressSanitizer and UBSan. The
 effect library and real draws can't run in the test. **Built** with MSVC on Actions: run 47085432905 (commit 141ffc0; every step
-passed; no warning in `Smash4Probe.cpp`). Not run yet: run 47 (`docs/rollback-phase2.md`, P104 / P105 / P106 / P107).
+passed; no warning in `Smash4Probe.cpp`). Run 47: see the next section.
+
+## Where phase 2 stands (after run 47)
+
+Run 47 (`docs/rollback-netplay.md`, "Phase 2 results: run 47" and "Phase 2 milestone"): with 0001 - 0053, sync rollbacks two
+frames deep, every 4th frame (P104) and every frame (P106), keep the match's gameplay identical to the run without rollbacks and
+look right: no effect problems, no streaks, no flash, sound right, full speed. P105 (0053 only counting) still showed the streaks
+and the flash, and 0053's counts match: every range the restores changed (52 - 202 a window in P104, all in the 64 KiB at
+`0x49460000` / `0x49470000`) written back, none left as restored, none rewritten by the re-run passes.
+
+**Recommended configuration for play** (everything not listed at its default):
+
+| Setting | Value | Why |
+|---|---|---|
+| `CEMU_SMASH4_RB_EFFECTS` | `rewind` (default) | the effects go back with the snapshot |
+| `CEMU_SMASH4_RB_EFT_FRAMEBUF`, `CEMU_SMASH4_RB_EFT_KEEP` | default (on) | 0052 / 0053: the effect rings out of the snapshot, the next frame's effect buffers kept |
+| `CEMU_SMASH4_RB_SO_KEEP`, `RB_SO_SCRUB`, `RB_FX_ORPHAN`, `RB_TD_RETAG`, `RB_TD_REMAKE`, `RB_ORPHANS`, `RB_UNSCENE`, `RB_KILL`, `RB_GPU_FLUSH` | default (on) | the effect and render fixes of 0018 - 0048 |
+| `CEMU_SMASH4_DRAWTRACK` | `0` | 0045's draw hashing: a diagnostic, on by default |
+| `CEMU_SMASH4_RB_CHECK` | `0` | the sync test's byte check (about 0.3 ms a rollback); keep it for tests |
+| `CEMU_SMASH4_GPUCHECK`, `GPUSEQ`, `DRAWREC`, `DRAWREFS`, `FXDUMP`, `FXWORDS`, `GAMEPLAY_VALUES` | unset | diagnostics |
+| `CEMU_SMASH4_RB_PRESENT_WAIT` | unset (off) | 0050's wait never helped |
+
+The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0053 into a few patches
+with these defaults, and the plan for what's left before real netplay (misprediction mode, the transport, depth, the particles'
+random course, rumble), are in `docs/rollback-netplay.md`, "What's left before real netplay".
 
 ## Updating the base
 
