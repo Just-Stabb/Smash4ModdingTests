@@ -1,0 +1,388 @@
+Smash 4 rollback phase 2, after run 40: the recorded draws' owners searched for in memory; applied after 0001-0046 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d. Run 40: P82 (every 4th frame), P83 (every frame), both with 0046. 0046 tore down
+11 - 28 render data a window (P82) from the first rollbacks on, and the draws didn't change: P82's per-window draws from frame
+1800 on are P79's to the draw (165862 / 182675 / 220900 / 236971), its records 546 / 327 / 402 against P79's 289 / 328 / 403 and
+P80's 250 / 225 / 252; P83 reached 477568 draws a window. The extra instances' uniform block v7 (0x2A0 bytes, 0x41748300 -
+0x4183D700) has the same bytes (hash 46ef2938) in every one of them at every recorded frame; P80 draws no such block at all at
+1202 / 2402 / 3602. So what 0046 tears down isn't what's drawn, or its release doesn't stay; 0047 looks for the owners:
+- every recorded draw (CEMU_SMASH4_DRAWREC) also gets the drawing thread's r24 - r31, lr and up to 6 return addresses from the
+  stack's back chain;
+- after each record, one pass over 0x10000000 - 0x50000000 finds the words pointing at the record's uniform blocks in the
+  rendering area, at the registers' objects and at the NU instances 0046 tore down (level 1, at most 24 each), then a second
+  pass the words pointing at the objects holding those (their heap block up to 0x4000 bytes, else the 0x200 bytes below the word;
+  level 2, at most 12 each), written to smash4_refs_s<session>_f<frame>.txt with every address named (region, heap block,
+  vtable); the teardowns' 9 instance words listed (T lines); CEMU_SMASH4_DRAWREFS=0: off;
+- the checksum log gets an RD line for every render data store (frame, tag, live / re-run, site, model, object) and an RT line
+  for every render data 0046 tears down (frame, point, object, model, the 9 instance words);
+- a 0047 line every 600 frames.
+cemu/README.md "The draws' owners searched for (0047)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 0df5031..7d46d0f 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -6852,6 +6852,26 @@ namespace Smash4Probe
+ 	static uint64 s_rbRdMade = 0, s_rbRdLiveTorn = 0, s_rbRdLiveKept = 0, s_rbRdHeldMade = 0, s_rbRdHeldKept = 0, s_rbRdRelMade = 0;
+ 	static uint64 s_rbRdNewModels = 0, s_rbRdNewLeft = 0, s_rbRdRestores = 0, s_rbRdPages = 0, s_rbRdTorn = 0, s_rbRdNoThread = 0;
+ 	static uint32 s_rbRdLogged = 0;
++	// 0047: run 40 (P82 / P83, 0046 on) drew exactly as many extra model instances as P79 (P82 from frame 1800 on: 165862 / 182675 /
++	// 220900 / 236971 draws a window, P79's to the draw; the records 546 / 327 / 402, P79 289 / 328 / 403), though 0046 tore down
++	// 11 - 28 render data a window from the first rollbacks on: what it tears down isn't what's drawn, or its release doesn't stay.
++	// The extra instances' uniform block v7 (0x2A0 bytes, 0x41748300 - 0x4183D700) has the same bytes in all of them and never
++	// changes; the run without rollbacks draws no block there at 1202 / 2402 / 3602 at all. So 0047 finds their owners instead of
++	// guessing: each recorded draw also gets the drawing thread's r24 - r31 and its return addresses, and after each record the
++	// memory (0x10000000 - 0x50000000) is searched for the words that point at the record's uniform blocks in the rendering area,
++	// at those registers' objects and at the instances 0046 tore down (level 1), then for the words that point at the objects
++	// holding those (their heap block, or the 0x200 bytes below one outside a known heap: level 2), written to
++	// smash4_refs_s<session>_f<frame>.txt with each address named; every render data store goes to the checksum log as an RD line
++	// (frame, tag, live / re-run, model, object), and every render data 0046 tears down to an RT line with its 9 instance words
++	struct RbRdTorn
++	{
++		uint64 frame, p0;
++		uint32 obj, model;
++		uint32 e[9];                                  // +0x0 / +0xC / +0x10 of each of the 3 LODs (stride 0x14)
++	};
++	static std::vector<RbRdTorn> s_rbRdTornList;
++	static std::mutex s_rbRdTornMutex;                // the list is read by the presenting thread (the reference search)
++	static uint64 s_rbRdStoreLines = 0, s_rbRdTornLines = 0;
+ 	static bool RbExpHeapFree(uint32 heap, std::vector<std::pair<uint32, uint32>>& out, uint32 probe, bool* inFree);
+ 
+ 	static uint64 RbTdReach()
+@@ -7330,6 +7350,11 @@ namespace Smash4Probe
+ 		{
+ 			s_rbRd[obj] = { s_rbTdTag, model };
+ 			s_rbRdMade++;
++			if (s_csLog.is_open())
++			{
++				s_csLog << fmt::format("RD {} {} {} {} {:08x} {:08x}\n", s_frame, s_rbTdTag, s_rbRerun ? "rerun" : "live", W, model, obj);
++				s_rbRdStoreLines++;
++			}
+ 		}
+ 		h->instructionPointer = RB_RD_SITE[W] + 4;
+ 	}
+@@ -7478,6 +7503,29 @@ namespace Smash4Probe
+ 					p0, s_frame, t.site == RB_TD_SITE ? "render data" : "release", t.obj, t.owner, t.tag,
+ 					t.owner ? RbWordAt(p0, P, t.owner + RB_RD_OFF) : 0, t.owner ? memory_readU32(t.owner + RB_RD_OFF) : 0);
+ 			}
++			if (t.site == RB_TD_SITE)
++			{
++				RbRdTorn r{ s_frame, p0, t.obj, t.owner, {} };
++				for (uint32 l = 0; l < 3; l++)
++				{
++					r.e[l * 3 + 0] = memory_readU32(t.obj + l * 0x14);
++					r.e[l * 3 + 1] = memory_readU32(t.obj + l * 0x14 + 0xC);
++					r.e[l * 3 + 2] = memory_readU32(t.obj + l * 0x14 + 0x10);
++				}
++				{
++					std::unique_lock _tl(s_rbRdTornMutex);
++					if (s_rbRdTornList.size() < 4096)
++						s_rbRdTornList.push_back(r);
++				}
++				if (s_csLog.is_open())
++				{
++					s_csLog << fmt::format("RT {} {} {:08x} {:08x}", r.frame, r.p0, r.obj, r.model);
++					for (uint32 e : r.e)
++						s_csLog << fmt::format(" {:08x}", e);
++					s_csLog << '\n';
++					s_rbRdTornLines++;
++				}
++			}
+ 			RbTdRun(t);
+ 			s_rbRdTorn++;
+ 		}
+@@ -7493,8 +7541,10 @@ namespace Smash4Probe
+ 		Log("[rb] {} session {} frame {}: 0046: render data recorded {} (live now {}); before a restore torn down {} at {} restores (live, "
+ 			"made after the restored point: {}, of them with a model made after it too {} ({} with other render objects left); held "
+ 			"teardowns made instead of dropped {}, their models' other releases {}; kept: live {}, held {}); pages put back {}; no guest "
+-			"thread {}", when, s_sessionIndex, s_frame, s_rbRdMade, s_rbRd.size(), s_rbRdTorn, s_rbRdRestores, s_rbRdLiveTorn,
+-			s_rbRdNewModels, s_rbRdNewLeft, s_rbRdHeldMade, s_rbRdRelMade, s_rbRdLiveKept, s_rbRdHeldKept, s_rbRdPages, s_rbRdNoThread);
++			"thread {}; 0047: RD lines {}, RT lines {} (torn down kept for the reference search {})", when, s_sessionIndex, s_frame, s_rbRdMade,
++			s_rbRd.size(), s_rbRdTorn, s_rbRdRestores, s_rbRdLiveTorn, s_rbRdNewModels, s_rbRdNewLeft, s_rbRdHeldMade, s_rbRdRelMade,
++			s_rbRdLiveKept, s_rbRdHeldKept, s_rbRdPages, s_rbRdNoThread, s_rbRdStoreLines, s_rbRdTornLines, s_rbRdTornList.size());
++		s_rbRdStoreLines = s_rbRdTornLines = 0;
+ 		s_rbRdMade = s_rbRdLiveTorn = s_rbRdLiveKept = s_rbRdHeldMade = s_rbRdHeldKept = s_rbRdRelMade = 0;
+ 		s_rbRdNewModels = s_rbRdNewLeft = s_rbRdRestores = s_rbRdPages = s_rbRdTorn = s_rbRdNoThread = 0;
+ 	}
+@@ -8965,6 +9015,217 @@ namespace Smash4Probe
+ 		return HashBytes(memory_base + a, n, 0x44524157);
+ 	}
+ 
++	// ---- 0047: the recorded draws' owners searched for ----
++	struct RbRefT
++	{
++		uint32 lo, hi;
++		std::string what;
++	};
++	static std::map<std::pair<uint32, uint32>, std::string> s_refTargets; // (lo, hi) -> what (the first label)
++	static bool s_refOn = true;
++	static uint32 s_refScanLo = 0x10000000, s_refScanHi = 0x50000000;
++	static uint64 s_refFiles = 0, s_refHits = 0, s_refScanMs = 0;
++	constexpr uint32 RB_REF_CAP1 = 24, RB_REF_CAP2 = 12, RB_REF_BELOW = 0x200;
++
++	static void RbRefTarget(uint32 lo, uint32 size, const std::string& what)
++	{
++		if (!s_refOn || !size)
++			return;
++		s_refTargets.emplace(std::make_pair(lo, lo + size), what);
++	}
++
++	static bool RbRefPtr(uint32 v)
++	{
++		return v >= 0x10000000 && v < 0x50000000 && !(v & 3);
++	}
++
++	// the drawing thread's r24 - r31 and return addresses (the stack's back chain), as " r=... lr=... ret=..."
++	static std::string RbDvRegs()
++	{
++		PPCInterpreter_t* h = PPCInterpreter_getCurrentInstance();
++		if (!h)
++			return {};
++		std::string s = " r=";
++		for (uint32 r = 24; r < 32; r++)
++		{
++			s += fmt::format("{}{:08x}", r > 24 ? "," : "", h->gpr[r]);
++			if (RbRefPtr(h->gpr[r]))
++				RbRefTarget(h->gpr[r], 1, fmt::format("r{}", r));
++		}
++		s += fmt::format(" lr={:08x} ret=", h->spr.LR);
++		uint32 sp = h->gpr[1];
++		for (int n = 0; n < 6; n++)
++		{
++			if (!sp || !memory_isAddressRangeAccessible(sp, 8))
++				break;
++			sp = memory_readU32(sp);
++			if (!sp || !memory_isAddressRangeAccessible(sp, 8))
++				break;
++			s += fmt::format("{}{:08x}", n ? "," : "", memory_readU32(sp + 4));
++		}
++		return s;
++	}
++
++	// the known expanded heaps' used blocks, sorted (one walk per search)
++	static void RbRefBlocks(std::vector<std::pair<uint32, uint32>>& out)
++	{
++		out.clear();
++		for (auto& hp : s_heapsAll)
++		{
++			if (!memory_isAddressRangeAccessible(hp.start, 0x54) || memory_readU32(hp.start) != RB_EXPH)
++				continue;
++			uint32 b = memory_readU32(hp.start + 0x48);
++			for (uint32 n = 0; b && n < 2000000 && memory_isAddressRangeAccessible(b, 0x14); n++)
++			{
++				out.push_back({ b + 0x14, memory_readU32(b + 4) });
++				b = memory_readU32(b + 0xC);
++			}
++		}
++		std::sort(out.begin(), out.end());
++	}
++
++	// one pass over the memory: every aligned word pointing into a target range (t sorted by start); hits[i] = the words' addresses
++	// (at most cap each)
++	static void RbRefScan(const std::vector<RbRefT>& t, uint32 cap, std::vector<std::vector<uint32>>& hits)
++	{
++		hits.assign(t.size(), {});
++		if (t.empty())
++			return;
++		std::vector<uint32> los(t.size());
++		uint32 maxHi = 0, maxLen = 0;
++		for (size_t i = 0; i < t.size(); i++)
++		{
++			los[i] = t[i].lo;
++			maxHi = std::max(maxHi, t[i].hi);
++			maxLen = std::max(maxLen, t[i].hi - t[i].lo);
++		}
++		const uint32 minLo = los.front();
++		constexpr uint32 CH = 0x100000;
++		for (uint64 c = s_refScanLo; c < s_refScanHi; c += CH)
++		{
++			const uint32 base = (uint32)c;
++			if (!memory_isAddressRangeAccessible(base, CH))
++				continue;
++			const uint8* m = memory_base + base;
++			for (uint32 o = 0; o < CH; o += 4)
++			{
++				const uint32 v = ((uint32)m[o] << 24) | ((uint32)m[o + 1] << 16) | ((uint32)m[o + 2] << 8) | m[o + 3];
++				if (v < minLo || v >= maxHi)
++					continue;
++				size_t i = std::upper_bound(los.begin(), los.end(), v) - los.begin();
++				while (i > 0)
++				{
++					i--;
++					if (v - t[i].lo >= maxLen)
++						break;                        // nothing further down can reach v
++					if (v >= t[i].lo && v < t[i].hi && hits[i].size() < cap)
++						hits[i].push_back(base + o);
++				}
++			}
++		}
++	}
++
++	static std::string RbRefName(uint32 a, const std::vector<std::pair<uint32, uint32>>& blocks, uint32* bs, uint32* bz)
++	{
++		std::string s;
++		for (auto& r : s_rbRegions)
++			if (a >= r.start && a < r.end)
++				s = fmt::format("{}+0x{:x}", r.name, a - r.start);
++		if (s.empty())
++			s = a >= RB_RENDER_START && a < RB_RENDER_END ? "rendering area" : "outside the regions";
++		auto it = std::upper_bound(blocks.begin(), blocks.end(), std::make_pair(a, 0xFFFFFFFFu));
++		if (it != blocks.begin())
++		{
++			--it;
++			if (a >= it->first && a - it->first < it->second)
++			{
++				*bs = it->first;
++				*bz = it->second;
++				const uint32 w0 = memory_readU32(it->first);
++				s += fmt::format(" [block 0x{:08x}+0x{:x} of 0x{:x}", it->first, a - it->first, it->second);
++				if (w0 >= 0x10000000 && w0 < RB_DATA_START)
++					s += fmt::format(", +0 = 0x{:08x} (vtable?)", w0);
++				s += "]";
++				return s;
++			}
++		}
++		*bs = *bz = 0;
++		return s;
++	}
++
++	// after a draw record: who points at its uniform blocks and registers' objects, and at the instances 0046 tore down
++	static void RbRefWrite(uint64 frame)
++	{
++		if (!s_refOn)
++			return;
++		const sint64 t0 = NowNs();
++		std::vector<RbRdTorn> torn;
++		{
++			std::unique_lock _tl(s_rbRdTornMutex);
++			torn = s_rbRdTornList;
++		}
++		for (auto& r : torn)
++			for (uint32 k = 0; k < 9; k++)
++				if (RbRefPtr(r.e[k]))
++					s_refTargets.emplace(std::make_pair(r.e[k], r.e[k] + 1), fmt::format("torn{:08x}/{}", r.obj, k));
++		std::vector<RbRefT> t1;
++		for (auto& [k, w] : s_refTargets)
++			t1.push_back({ k.first, k.second, w });
++		s_refTargets.clear();
++		std::vector<std::pair<uint32, uint32>> blocks;
++		RbRefBlocks(blocks);
++		std::vector<std::vector<uint32>> h1, h2;
++		RbRefScan(t1, RB_REF_CAP1, h1);
++		// level 2: the objects holding the level-1 words (their block, else the 0x200 bytes below)
++		std::map<std::pair<uint32, uint32>, std::string> l2;
++		std::string out = fmt::format("S4REFS1 session {} frame {} (L1: words pointing at a recorded draw's uniform block in the rendering "
++			"area, a register's object or an instance 0046 tore down; L2: words pointing at the object holding an L1 word; T: 0046's "
++			"teardowns, the 9 instance words)\n", s_sessionIndex, frame);
++		for (auto& r : torn)
++		{
++			out += fmt::format("T {} {} {:08x} {:08x}", r.frame, r.p0, r.obj, r.model);
++			for (uint32 e : r.e)
++				out += fmt::format(" {:08x}", e);
++			out += '\n';
++		}
++		uint64 hits = 0;
++		for (size_t i = 0; i < t1.size(); i++)
++		{
++			for (uint32 a : h1[i])
++			{
++				uint32 bs, bz;
++				const std::string nm = RbRefName(a, blocks, &bs, &bz);
++				out += fmt::format("L1 {:08x}+{:x} {} <- {:08x} {}\n", t1[i].lo, t1[i].hi - t1[i].lo, t1[i].what, a, nm);
++				hits++;
++				if (bz && bz <= 0x4000)
++					l2.emplace(std::make_pair(bs, bs + bz), fmt::format("blk{:08x}", bs));
++				else
++					l2.emplace(std::make_pair(a >= RB_REF_BELOW ? a - RB_REF_BELOW : 0, a + 4), fmt::format("near{:08x}", a));
++			}
++		}
++		std::vector<RbRefT> t2;
++		for (auto& [k, w] : l2)
++			t2.push_back({ k.first, k.second, w });
++		RbRefScan(t2, RB_REF_CAP2, h2);
++		for (size_t i = 0; i < t2.size(); i++)
++			for (uint32 a : h2[i])
++			{
++				uint32 bs, bz;
++				out += fmt::format("L2 {:08x}+{:x} {} <- {:08x} (-> {:08x}) {}\n", t2[i].lo, t2[i].hi - t2[i].lo, t2[i].what, a,
++					memory_readU32(a), RbRefName(a, blocks, &bs, &bz));
++				hits++;
++			}
++		const fs::path p = UserFile(fmt::format("smash4_refs_s{}_f{}.txt", s_sessionIndex, frame).c_str(), "");
++		std::ofstream f(p, std::ios::binary);
++		if (f.is_open())
++		{
++			f << out;
++			s_refFiles++;
++		}
++		s_refHits += hits;
++		s_refScanMs += (uint64)((NowNs() - t0) / 1000000);
++	}
++
+ 	static void RbDvDraw()
+ 	{
+ 		const uint32 fresh = t_dvAttrNew;
+@@ -8977,6 +9238,9 @@ namespace Smash4Probe
+ 		std::string line;
+ 		if (s_dvCapturing)
+ 			line = fmt::format("D {:08x} {}", CurThreadDet(), GX2::GX2GetDisplayListWriteStatus() ? "list" : "now");
++		std::string regs;
++		if (s_dvCapturing)
++			regs = RbDvRegs();                        // 0047
+ 		for (uint32 i = 0; i < 16; i++)
+ 		{
+ 			const RbDvBuf b = t_dvBuf[0][i];
+@@ -9033,7 +9297,10 @@ namespace Smash4Probe
+ 					continue;
+ 				const uint64 h = RbDvHash(b.addr, b.size);
+ 				line += fmt::format(" {}{}={:08x}+{:x}#{:08x}", "_vpg"[kind], i, b.addr, b.size, (uint32)(h ^ (h >> 32)));
++				if (kind <= 2 && b.addr >= RB_RENDER_START && b.addr < RB_RENDER_END)
++					RbRefTarget(b.addr, b.size, fmt::format("{}{}", "_vp"[kind], i)); // 0047
+ 			}
++		line += regs;
+ 		s_dvRec += line;
+ 		s_dvRec += '\n';
+ 		if (++s_dvRecDraws >= 50000)
+@@ -9068,6 +9335,7 @@ namespace Smash4Probe
+ 				s_dvRecFiles++;
+ 			}
+ 			s_dvRec.clear();
++			RbRefWrite(s_dvArmFrame);                 // 0047
+ 			return;
+ 		}
+ 		if (s_dvArmed)
+@@ -9075,6 +9343,7 @@ namespace Smash4Probe
+ 			s_dvArmed = false;
+ 			s_dvCapturing = true;
+ 			s_dvRecDraws = 0;
++			s_refTargets.clear();                     // 0047
+ 			s_dvRec = fmt::format("S4DRAWS1 session {} frame {} (the draws from the first present shown after the live step end of that "
+ 				"frame to the next; a<slot>[~ bound before this draw]=address+size#hash/frames unchanged, v / p / g<slot> uniform blocks)\n",
+ 				s_sessionIndex, s_dvArmFrame);
+@@ -9112,6 +9381,9 @@ namespace Smash4Probe
+ 			"off", s_dvEftDraws, RB_DV_FROZEN, s_dvEftFrozen, s_dvRaDraws, s_dvRaFrozen, s_dvBig, s_dvKeys.size(), RB_DV_FROZEN, fz.size(),
+ 			top.empty() ? "" : ": ", top, s_dvRecFiles, s_dvPresents, s_rbGpuFlushAllN);
+ 		s_dvDraws = s_dvEftDraws = s_dvEftFrozen = s_dvRaDraws = s_dvRaFrozen = s_dvBig = s_dvRecFiles = s_dvPresents = 0;
++		Log("[rb] {} session {} frame {}: 0047: draw records' reference searches written {} ({}; words found {}, {} ms)", when, s_sessionIndex,
++			s_frame, s_refFiles, s_refOn ? "on" : "off: CEMU_SMASH4_DRAWREFS=0", s_refHits, s_refScanMs);
++		s_refFiles = s_refHits = s_refScanMs = 0;
+ 		s_rbGpuFlushAllN = 0;
+ 	}
+ 
+@@ -10640,6 +10912,10 @@ namespace Smash4Probe
+ 		s_rbTdMade.clear();                           // 0044
+ 		s_rbRd.clear();                               // 0046
+ 		s_rbRdLogged = 0;
++		{
++			std::unique_lock _tl(s_rbRdTornMutex);
++			s_rbRdTornList.clear();                   // 0047
++		}
+ 		{
+ 			std::unique_lock _dl(s_dvMutex);          // 0045
+ 			s_dvKeys.clear();
+@@ -10935,6 +11211,7 @@ namespace Smash4Probe
+ 		s_rbTdSafeOn = SettingOn("CEMU_SMASH4_RB_TD_SAFE");   // 0044: off by default
+ 		s_rbTdRemakeOn = !Setting("CEMU_SMASH4_RB_TD_REMAKE") || SettingOn("CEMU_SMASH4_RB_TD_REMAKE"); // 0044
+ 		s_rbRdOn = !Setting("CEMU_SMASH4_RB_ORPHANS") || SettingOn("CEMU_SMASH4_RB_ORPHANS"); // 0046
++		s_refOn = !Setting("CEMU_SMASH4_DRAWREFS") || SettingOn("CEMU_SMASH4_DRAWREFS"); // 0047
+ 		s_rbGpuDrainOn = !Setting("CEMU_SMASH4_RB_GPU_DRAIN") || SettingOn("CEMU_SMASH4_RB_GPU_DRAIN");
+ 		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");
+ 		s_rbGpuFlushAll = Setting("CEMU_SMASH4_RB_GPU_FLUSH") && IEq(Setting("CEMU_SMASH4_RB_GPU_FLUSH"), "all"); // 0045

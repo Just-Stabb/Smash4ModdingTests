@@ -1395,3 +1395,37 @@ session stops with a message if they're missing). The `P76_` - `P81_` files can 
 **What it decides:**
 - Whether removing the leftover models before each rollback ends the stuck effects (P82's and P83's draws should then match P80's).
 - If some stay: which ones are left, from the draw records, and whether they belong to the models' other parts (counted in the log).
+
+## Results: run 40 (P82, P83), 2026-12-03
+
+Both ran, and you saw no difference. The files agree: the new step did remove leftovers before each rollback, but not the ones on
+screen. The extra things drawn are exactly as many as in run 39 (from about 30 seconds on, to the draw), and every one of them is
+frozen: same shape, same data, never updated. So the next build stops guessing and asks the memory directly: when it writes down
+a frame's drawing, it also looks up which parts of the game's memory point at each extra item, and what points at those, so the
+owner of the leftovers shows up by address. P85 does the same without rollbacks, to compare.
+
+## Run 41: P84 and P85 (every 4th frame and no rollback, with the owners of what's drawn looked up)
+
+Two sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0047-smash4-rollback-draw-owners-searched.patch` too. The
+files `P84_sync_every4_refs.bat` and `P85_baseline_refs.bat` come with it (or unzip `Phase2_run41_bat_files.zip` into the folder with
+the new `Cemu.exe`). Keep `P1_smash4_checksums.log` and **all the `P69_` and `P72_` files** in Cemu's log folder (each session stops
+with a message if they're missing). The `P82_` and `P83_` files can go.
+
+1. Double-click `P84_sync_every4_refs.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo Jungle 64**,
+   you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. At about 20, 40 and 60 seconds into the match the
+   game may pause for a second or two while it searches its memory: that's expected. Let it play through the results back to the
+   main menu, wait about a minute, close Cemu.
+2. Double-click `P85_baseline_refs.bat` (no rollback) and do the same match. Same short pauses.
+3. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P84_` and `P85_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, the `smash4_fxpages_`,
+`smash4_draws_` and `smash4_refs_` files, and any `smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and anything
+you noticed (the stuck effects will still be there: this build only looks).
+
+**What it decides:**
+- Which objects in the game's memory hold the extra things drawn (by address, with what kind of object each is), against the
+  run without rollbacks.
+- Whether the leftovers the previous build removed are still hooked up to the drawing side afterwards.
+

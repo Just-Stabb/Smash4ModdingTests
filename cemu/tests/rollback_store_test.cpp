@@ -12,10 +12,10 @@
 // batch (0022: all nine start paths, keyed by the step and the pass after it), the GPU drained and the restored pages reported to the buffer cache, re-run passes' presents skipped, no park tried
 // while the attribution samples; 0019: the parked threads' conditions woken after a restore, the rendering area's bounds, display
 // list calls checked for a packet header; 0020: the model render data's teardown held, dropped by a restore, made out of reach, and
-// its release loops' guard; 0046: render data the restore forgets (made after the restored point, live or torn down and held) torn down before it, the word as of the restored point read from the frames' pre-images; 0045: the draws' effect-heap attribute buffers hashed and followed across frames (unchanged for 60+ frames counted), a draw record between two presents shown, the whole memory reported to the buffer cache after a restore (CEMU_SMASH4_RB_GPU_FLUSH=all); 0044: held teardowns / frees made only at a save no coming rollback goes back past, a deferred free a restore undid held again (not when its pointer is in a free block of the effect heap by then); 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
+// its release loops' guard; 0047: the recorded draws' owners searched for (words pointing at their uniform blocks, registers' objects and 0046's torn-down instances, then at the objects holding those); 0046: render data the restore forgets (made after the restored point, live or torn down and held) torn down before it, the word as of the restored point read from the frames' pre-images; 0045: the draws' effect-heap attribute buffers hashed and followed across frames (unchanged for 60+ frames counted), a draw record between two presents shown, the whole memory reported to the buffer cache after a restore (CEMU_SMASH4_RB_GPU_FLUSH=all); 0044: held teardowns / frees made only at a save no coming rollback goes back past, a deferred free a restore undid held again (not when its pointer is in a free block of the effect heap by then); 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0046 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0047 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -2464,6 +2464,73 @@ int main()
 		s_rbTdHeld.clear();
 		s_rbRd.clear();
 		s_rbMode = RB_OFF;
+	}
+	// 0047: the recorded draws' owners searched for (one pass over the memory, two levels), RD / RT lines
+	{
+		const uint32 lo0 = s_refScanLo, hi0 = s_refScanHi;
+		s_refScanLo = 0x24000000;
+		s_refScanHi = 0x24200000;                        // two 1 MiB chunks
+		memset(memory_base + 0x24000000, 0, 0x200000);
+		const uint32 ub = 0x41748300;                    // an instance's uniform block in the rendering area
+		memory_writeU32(0x24000100, ub + 0x10);          // L1: points into it (an instance object at 0x240000F0)
+		memory_writeU32(0x24100200, 0x240000F0);         // L2: points at the 0x200 bytes below the L1 word
+		memory_writeU32(0x24100300, ub + 0x2A0);         // just past it: not a hit
+		memory_writeU32(0x24000104, 0x22007000);         // a torn-down instance still referenced
+		{
+			std::unique_lock _l(s_dvMutex);
+			s_refTargets.clear();
+			RbRefTarget(ub, 0x2A0, "v7");
+			RbRefTarget(ub, 0x2A0, "p7");                // the same block again: kept once, first label
+			RbRefTarget(0x10000010, 0, "v0");            // no size: not a target
+			CHECK(s_refTargets.size() == 1 && s_refTargets.begin()->second == "v7");
+		}
+		std::vector<RbRefT> t{ { 0x24000000, 0x24000100, "x" }, { ub, ub + 0x2A0, "v7" } }; // sorted by start (as from the map)
+		std::vector<std::vector<uint32>> h;
+		RbRefScan(t, 24, h);
+		CHECK(h.size() == 2 && h[1].size() == 1 && h[1][0] == 0x24000100);
+		CHECK(h[0].size() == 1 && h[0][0] == 0x24100200); // 0x240000F0 is in [0x24000000, 0x24000100)
+		RbRefScan(t, 0, h);
+		CHECK(h[0].empty() && h[1].empty());             // cap 0: nothing kept
+		{
+			std::unique_lock _tl(s_rbRdTornMutex);
+			s_rbRdTornList.clear();
+			RbRdTorn r{ 251, 250, 0x1382C140, 0x13A5C380, { 0x22007000, 0, 0, 0, 0, 0, 0, 0, 0 } };
+			s_rbRdTornList.push_back(r);
+		}
+		const int sess0 = s_sessionIndex;
+		s_sessionIndex = 9;
+		const fs::path rp = ActiveSettings::GetUserDataPath("smash4_refs_s9_f1202.txt");
+		std::error_code ec;
+		fs::remove(rp, ec);
+		const uint64 files0 = s_refFiles;
+		{
+			std::unique_lock _l(s_dvMutex);
+			RbRefTarget(ub, 0x2A0, "v7");
+			RbRefWrite(1202);
+			CHECK(s_refTargets.empty());
+		}
+		CHECK(s_refFiles == files0 + 1);
+		std::ifstream rf(rp, std::ios::binary);
+		std::string txt((std::istreambuf_iterator<char>(rf)), std::istreambuf_iterator<char>());
+		CHECK(txt.rfind("S4REFS1 session 9 frame 1202", 0) == 0);
+		CHECK(txt.find("\nT 251 250 1382c140 13a5c380 22007000 00000000") != std::string::npos);
+		CHECK(txt.find("\nL1 41748300+2a0 v7 <- 24000100 ") != std::string::npos);
+		CHECK(txt.find("\nL1 22007000+1 torn1382c140/0 <- 24000104 ") != std::string::npos);
+		CHECK(txt.find("\nL2 23ffff00+204 near24000100 <- 24100200 (-> 240000f0) ") != std::string::npos);
+		CHECK(txt.find("24100300") == std::string::npos);
+		s_refOn = false;                                 // CEMU_SMASH4_DRAWREFS=0: no file
+		RbRefWrite(1203);
+		CHECK(s_refFiles == files0 + 1);
+		s_refOn = true;
+		rf.close();
+		fs::remove(rp, ec);
+		{
+			std::unique_lock _tl(s_rbRdTornMutex);
+			s_rbRdTornList.clear();
+		}
+		s_sessionIndex = sess0;
+		s_refScanLo = lo0;
+		s_refScanHi = hi0;
 	}
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

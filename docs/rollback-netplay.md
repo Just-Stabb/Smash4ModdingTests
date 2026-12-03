@@ -2597,6 +2597,23 @@ Details: `cemu/README.md`, "Forgotten model render data torn down (0046)".
 - **Run 40** (`docs/rollback-phase2.md`): P82 (every 4th frame, draws recorded) and P83 (every frame, draws recorded), against
   run 39's P80.
 
+### Phase 2 results: run 40, P82 and P83 (2026-12-03)
+
+The 0046 build (Actions run 47029432432). The user: "I couldn't tell any difference from previous tests." 0046 tore down 11 - 28
+render data a window (P82) from the first rollbacks on, and the draws didn't move: P82's per-window draws from frame 1800 on are
+P79's to the draw, its records 297 / 103 / 151 draws over P80's (19 / 22 / 37 model instances), P83's 340 / 322 / 822. The extra
+instances' own uniform block has the same bytes in all of them and never changes, and the run without rollbacks draws no block in
+that range at the recorded frames. So the render data 0046 tears down isn't what's drawn extra (or its release doesn't stay).
+
+### Phase 2, after run 40: the draws' owners searched for (patch 0047, 2026-12-03)
+
+Details: `cemu/README.md`, "The draws' owners searched for (0047)".
+- **Diagnostic:** each recorded draw gets the drawing thread's registers and return addresses; after each record the memory is
+  searched for what points at its uniform blocks and objects, and at what holds those (two levels), and at the instances 0046 tore
+  down; every render data store and teardown is logged.
+- **Not built yet.**
+- **Run 41** (`docs/rollback-phase2.md`): P84 (every 4th frame) and P85 (no rollback), both with the search.
+
 ## Risks (known now)
 
 - **Speed.** A rollback of k frames re-runs k game frames inside one. Brawl in Dolphin costs ~2.8 ms per re-run frame;
