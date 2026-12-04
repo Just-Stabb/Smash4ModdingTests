@@ -3061,6 +3061,30 @@ GPU error or crash, the first G mismatch at the match's end.
 - **Run 54** (`docs/rollback-phase2.md`): P132 (P128 with 0059), P133 (2 frames), P134 (mispredict 4: the sound), P135 (a check with
   0046's teardowns off: is the dust still black?).
 
+### Phase 2 results: run 54, P132 - P135 (2026-12-04): the doubled sound fixed; one-frame effects left; 4 back at the speed edge
+
+Details: `cemu/README.md`, "Torn-down instances released later, a rollback's parts timed (0060)". All four played to the end with
+no crash or GPU command error, the first G mismatch at the match's end.
+- **The doubled fireball sound is gone** (P134). 0059's window stopped 9 re-run commands as moved (P133: 4); sync is unchanged.
+- **Misplaced effects remain at every depth:** run 54's shot (0:25.33, frame 2300, an attack trail on the ground left of DK) is one
+  frame before 0046 teardowns at 2299 in P132, P133 and P134. The torn-down instances are NU's (class `0x10207B48`), deleted at the
+  teardown when their count reaches 0, while the pending frames still draw them. P135 (teardowns off) showed no black dust but
+  still a misplaced effect: one more cause, not found.
+- **Speed:** P132 (sync 4 back every 4th frame, byte check on) at 54 - 59 fps, its batches 10.95 ms (median 10.67) against P128's
+  10.66 (10.38): the same parts within 0.1 ms each; P134 against P130 (no byte check) shows 0059 costs nothing, so P132's 0.3 ms is
+  run-to-run spread at the edge. Without the byte check (P134, P135, P130) the medians are 10.1 - 10.3 ms, the level that played
+  at full speed.
+
+### Phase 2, after run 54: torn-down instances released later, a rollback's parts timed (patch 0060, 2026-12-04)
+
+- **Deferred release** (`CEMU_SMASH4_RB_RD_DEFER`, 4 frames): the NU instances of render data 0046 tears down are taken off it before
+  the teardown and released the game's way 4 live frames after the rollback, once the pending frames are drawn.
+- **Timing:** each part of a restore, every heap check, the batch's end and the saves (hooks and page copies, live and re-run) in a
+  `0060:` line every 600 frames.
+- **`CEMU_SMASH4_RB_HEAP_CHECK=restore`:** only the heap check before each restore (one walk a rollback instead of three or four).
+- **Run 55** (`docs/rollback-phase2.md`): P136 (sync 4 back every 4th frame, play settings), P137 / P138 (mispredict 2 / 4), P139
+  (P136 with the light heap check, for the speed). No depth 7.
+
 ### What's left before real netplay (plan, 2026-12-04)
 
 In priority order; a "round" is a patch plus a test run by the user (about half a day of work each, plus the user's time).
@@ -3081,7 +3105,9 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    during a batch. Run 52: no crash, flash or HUD problem at depth 4 any more, the effects choppy (the effect rings, the same
    reuse as the arenas); 0058 copies them. Run 53: that's fixed; a one-frame black or misplaced effect stays at every depth (the
    dust lines up with 0046's teardowns before the restore) and a correction can play a moved sound twice: 0059 (copies in
-   corrections, sounds across the batch), run 54; deferring the teardowns' instance release is next.
+   corrections, sounds across the batch), run 54. Run 54: the sound is fixed; the misplaced effects also line up with 0046's
+   teardowns (the instances deleted while the pending frames draw them): 0060 releases them 4 frames later, run 55. One misplaced
+   effect with the teardowns off (P135) says there is another cause.
 2. **The transport, 5 - 10 rounds.** GekkoNet (BSD-2, as Brawl Online uses) for input exchange, prediction, frame advantage and
    pacing; the session start at the first simulation frame (each side loads alone, as Brawl Online does); inputs through 0003's
    tape path (frame-anchored); the G checksum exchanged as the desync digest (cheap; the V lines and dumps on a mismatch for
@@ -3095,7 +3121,11 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    visuals found. Before run 53: save 0.34 - 0.38 ms, restore 1.6 - 2.2 ms, a re-run frame 0.76 - 0.87 ms
    (draws skipped). Seven frames deep is about 2.5 + 7 x 1.2 = 11 ms of a 16.7 ms frame on the user's PC: tight on slower ones. A run
    at depths 4 and 7 measures it; if it's short, the cheapest cuts are the byte check off, fewer restored pages (the write watch
-   per page) and the per-restore heap walks (0023, 0052 / 0053's used-chain walk).
+   per page) and the per-restore heap walks (0023, 0052 / 0053's used-chain walk). Run 54: 4 frames back every 4th frame with the
+   byte check on fell to 54 - 59 fps (P132, batches 10.7 ms median); without it the batches are 10.1 - 10.3 ms median, the level
+   that ran at full speed. So for play: the byte check off, depth at most 4. 0060 times every part of a rollback (run 55) to pick
+   the next cut; the candidates are the heap walks (`CEMU_SMASH4_RB_HEAP_CHECK=restore` is measured in P139) and the re-run saves
+   only a later rollback can need (about 1 ms of a 4-frame batch in sync).
 4. **The particles' random course, 1 - 2 rounds.** Visual only (the gameplay checksum matches), but two peers would see different
    particles. P107 (no rollback) and P90 (no rollback) already differ at frame 241, and P105 kept P107's course until 579 and then
    drifted a little, inside the match: so it isn't only the menus, part of it follows host timing. The likely source is the

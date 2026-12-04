@@ -1,0 +1,407 @@
+Smash 4 rollback phase 2, after run 54: the model instances of torn-down render data released after the pending frames are
+drawn; a rollback's parts timed; a lighter heap check to choose; applied after 0001-0059 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+Run 54: 0059 ended the doubled fireball sound (P134); all four sessions played to the end with no crash. Left: a one-frame effect
+drawn black or in the wrong place at every depth, and P132 (sync, 4 frames back, byte check on) at 54 - 59 fps. Run 54's
+0:25.33 shot (frame 2300, an attack trail on the ground left of DK) falls one frame before RT lines at 2299 in P132, P133 and
+P134: render data made at 2298, torn down by 0046 before the restore and made again by the re-run. Every torn-down instance is
+NU's class 0x10207B48, whose release (vtable +0x14, 0x0370E1DC) takes one off a count and at 0 deletes it: the pending frames
+K - 2 / K - 1 then draw from freed bytes the re-run's new instance or anything else reuses. P135 (0046 off) showed no black
+dust. P132's batches took 0.3 ms longer than P128's (10.95 against 10.66 ms), but P134 against P130 (the same build change)
+shows none (10.31 against 10.34): run-to-run spread around the edge, not 0059.
+Now:
+- CEMU_SMASH4_RB_RD_DEFER (frames, 4 by default; 0: as before): each NU instance of render data 0046 tears down, outside the
+  snapshot, is taken off it before the teardown (its word zeroed, a snapshot write the undo and restore put back) and released
+  the game's way at the first live save that many frames after the rollback's live save; the RT lines add each LOD's +0x4 /
+  +0x8 words, still released by the teardown;
+- each part of a restore, the heap checks, the batch's end and the saves' hooks and page copies are timed (0060 line every 600
+  frames);
+- CEMU_SMASH4_RB_HEAP_CHECK=restore: only the heap check before each restore is made.
+cemu/README.md "Torn-down instances released later, a rollback's parts timed (0060)", docs/rollback-netplay.md,
+docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 2414f85..6bbbe6c 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -4287,6 +4287,38 @@ namespace Smash4Probe
+ 			memcpy(dst + (size_t)r.firstPage * RB_PAGE, memory_base + r.pstart, r.pend - r.pstart);
+ 	}
+ 
++	// 0060: where a rollback's time goes. Run 54's P132 (sync, depth 4, byte check on) ran at 54 - 59 fps with its batches 0.3 ms
++	// longer than P128's (10.95 against 10.66 ms avg); the restore phase (2.4 ms) was one number. Now each part of a restore, the
++	// heap checks (0023) wherever they run, the batch's end and the saves' own work and page copies are timed and logged every 600
++	// frames as ms per rollback (per save for the saves)
++	enum RbPh : uint8 { RBP_HC_BEFORE, RBP_HEAPEX, RBP_KILLS, RBP_RD, RBP_MISC, RBP_DRAIN, RBP_SOPB, RBP_RCOPY, RBP_DK, RBP_RESTORE,
++		RBP_AFTER, RBP_HC_AFTER, RBP_HC_BATCH, RBP_FINISH, RBP_SV_HOOKS_RR, RBP_SV_COPY_RR, RBP_SV_HOOKS_LIVE, RBP_SV_COPY_LIVE, RBP_N };
++	static const char* const RB_PH_NAME[RBP_N] = { "heap check before", "0025's ranges", "0028's kills", "0046's teardowns",
++		"0051 / 0021", "the GPU drained", "0041 / 0053", "0058 / 0059's copies", "0055 / 0057's lists", "the pages put back",
++		"after the restore (0048, 0041, 0053, flush, wakes)", "heap check after", "heap check after the batch", "the batch's end (0055 - 0058, 0053, sound, pace, kills)",
++		"hooks", "pages", "hooks", "pages" };
++	static uint64 s_rbPhNs[RBP_N] = {}, s_rbPhMaxNs[RBP_N] = {};
++	static uint64 s_rbPhBatches = 0, s_rbPhLiveSaves = 0, s_rbPhRerunSaves = 0;
++	static uint64 s_rbHcNs = 0, s_rbHcCalls = 0, s_rbHcBlocks = 0, s_rbHcSkipped = 0, s_rbHcMaxNs = 0;
++	static bool s_rbHeapCheckOn = true;               // 0023 (defined here since 0060)
++	static bool s_rbHcLight = false;                  // CEMU_SMASH4_RB_HEAP_CHECK=restore: only the check before each restore
++	static void RbPhAdd(RbPh p, sint64 ns)
++	{
++		s_rbPhNs[p] += (uint64)ns;
++		s_rbPhMaxNs[p] = std::max<uint64>(s_rbPhMaxNs[p], (uint64)ns);
++	}
++	struct RbPhMark
++	{
++		sint64 t;
++		void operator()(RbPh p)
++		{
++			const sint64 n = NowNs();
++			RbPhAdd(p, n - t);
++			t = n;
++		}
++	};
++	static void RbRdDeferRun(uint64 k, bool all);     // 0060
++
+ 	// the state at the start of frame k (at its hook, or after re-running k-1); the writes since the last save are frame k-1's
+ 	static void RbSndOnSave(uint64 k);
+ 	static void RbTdOnSave(uint64 k);                 // 0020
+@@ -4296,12 +4328,16 @@ namespace Smash4Probe
+ 	{
+ 		RbStageSet(RBS_SAVE);                         // 0037
+ 		const sint64 t0 = NowNs();
++		if (live)
++			RbRdDeferRun(k, false);                   // 0060: the deferred instance releases whose frames are drawn by now
+ 		RbSndOnSave(k);                               // 0017
+ 		RbTdOnSave(k);                                // 0020: held teardowns out of reach made before the save
+ 		RbFxFreeRefresh();                            // 0040
+ 		RbSoScrub();                                  // 0041 (with 0040's free blocks, just read)
+ 		RbEfAtSave(live);                             // 0051
+ 		RbPbAtSave(live);                             // 0053
++		const sint64 tHooks = NowNs();                // 0060
++		RbPhAdd(live ? RBP_SV_HOOKS_LIVE : RBP_SV_HOOKS_RR, tHooks - t0);
+ 		uint64 npages = 0;
+ 		if (s_rbFull)
+ 		{
+@@ -4361,6 +4397,8 @@ namespace Smash4Probe
+ 			r.streamAtStart = s_rbStreamWork.load();  // 0054
+ 		}
+ 		const sint64 dt = NowNs() - t0;
++		RbPhAdd(live ? RBP_SV_COPY_LIVE : RBP_SV_COPY_RR, NowNs() - tHooks); // 0060
++		(live ? s_rbPhLiveSaves : s_rbPhRerunSaves)++;
+ 		if (live)
+ 		{
+ 			s_rbSt.saves++;
+@@ -6913,6 +6951,29 @@ namespace Smash4Probe
+ 	static std::vector<RbRdTorn> s_rbRdTornList;
+ 	static std::mutex s_rbRdTornMutex;                // the list is read by the presenting thread (the reference search)
+ 	static uint64 s_rbRdStoreLines = 0, s_rbRdTornLines = 0;
++	// 0060: run 53 / 54 tied the dust drawn black for a frame (P128: 5 of 5 shots one frame before an RT line; P135 with 0046 off: none
++	// seen) and the effects drawn in the wrong place for a frame (run 54's 0:25.33 shot, frame 2300: RT lines at 2299 in P132, P133 and
++	// P134, each a render data made at 2298 and torn down before the restore) to 0046's teardowns. The teardown releases each LOD's
++	// model instances right away (0x034786D4: [obj + l * 0x14 + 0 / 0xC / 0x10]'s vtable +0x14); every instance in the RT lines is NU's
++	// class 0x10207B48, whose +0x14 (0x0370E1DC) takes one off a count at +0x44 and at 0 deletes it (0x0370E164: its parts released,
++	// its bytes given back to its allocator [+0x48]). The command manager's pending lists (frames K - 2, K - 1, built before the
++	// restore) still draw from those bytes, which the re-run's new instance (made in the same frame) or anything else then reuses:
++	// one frame drawn from another instance's matrices or from garbage. Now (CEMU_SMASH4_RB_RD_DEFER, the frames to wait, 4 by
++	// default; 0 off) each such instance outside the snapshot is taken off the render data before the teardown (the word zeroed: a
++	// snapshot write, put back by 0029's undo and the restore) and released the same way at the first live save that many frames
++	// after the rollback's live save, once its frames are drawn; it stays out of the scenes (0048) meanwhile. The rest of the
++	// teardown is as before. The RT lines also give each LOD's +0x4 / +0x8 words (0x0340CB3C's and 0x0343A9A8's objects, still
++	// released by the teardown)
++	constexpr uint32 RB_RD_INST_RELEASE = 0x0370E1DC;
++	struct RbRdDef
++	{
++		uint64 due;
++		uint32 inst, fn;
++	};
++	static std::vector<RbRdDef> s_rbRdDef;
++	static uint32 s_rbRdDeferFrames = 4;
++	static uint64 s_rbRdDeferred = 0, s_rbRdDefReleased = 0, s_rbRdDefDeleted = 0, s_rbRdDefInSnap = 0, s_rbRdDefOther = 0;
++	static uint64 s_rbRdDefDropped = 0, s_rbRdDefFlushed = 0, s_rbRdDefMaxWait = 0, s_rbRdW4 = 0, s_rbRdW8 = 0;
+ 	static bool RbExpHeapFree(uint32 heap, std::vector<std::pair<uint32, uint32>>& out, uint32 probe, bool* inFree);
+ 	// 0048: run 41 (P84 against P85, the same tape without rollbacks) found who draws them. The instances 0046 tore down (its RT
+ 	// lines' LOD 0 instance, 0x4173D440 - 0x417C8C40) are still listed in NU's scenes: their pointers sit in the scenes' 12-byte list
+@@ -7694,6 +7755,81 @@ namespace Smash4Probe
+ 		}
+ 	}
+ 
++	// 0060: render data obj's instances taken off it before its teardown, to be released after the live save P + the frames to wait
++	static void RbRdDetach(uint32 obj, uint64 P)
++	{
++		for (uint32 l = 0; l < 3; l++)
++		{
++			s_rbRdW4 += memory_readU32(obj + l * 0x14 + 4) != 0;
++			s_rbRdW8 += memory_readU32(obj + l * 0x14 + 8) != 0;
++		}
++		if (!s_rbRdDeferFrames)
++			return;
++		for (uint32 l = 0; l < 3; l++)
++			for (uint32 off : { 0x0u, 0xCu, 0x10u })
++			{
++				const uint32 at = obj + l * 0x14 + off, in = memory_readU32(at);
++				if (!in)
++					continue;
++				if (RbInRegions(in) || !memory_isAddressRangeAccessible(in, 0x50))
++				{
++					s_rbRdDefInSnap++;                // in the snapshot (or not memory): the teardown releases it as before
++					continue;
++				}
++				const uint32 vt = memory_readU32(in);
++				const uint32 fn = vt && memory_isAddressRangeAccessible(vt + 0x14, 4) ? memory_readU32(vt + 0x14) : 0;
++				if (fn != RB_RD_INST_RELEASE)
++				{
++					s_rbRdDefOther++;                 // another class: as before
++					continue;
++				}
++				memory_writeU32(at, 0);               // the teardown skips it (its loop's null check)
++				s_rbRdDef.push_back({ P + s_rbRdDeferFrames, in, fn });
++				s_rbRdDeferred++;
++			}
++	}
++
++	// 0060: the deferred releases due at the live save k (all: every one, the session's end), taken off the list
++	static void RbRdDeferTake(uint64 k, bool all, std::vector<RbRdDef>& run)
++	{
++		size_t j = 0;
++		for (auto& d : s_rbRdDef)
++		{
++			if (all || d.due <= k)
++				run.push_back(d);
++			else
++				s_rbRdDef[j++] = d;
++		}
++		s_rbRdDef.resize(j);
++		for (auto& d : run)
++			if (!all && k > d.due)
++				s_rbRdDefMaxWait = std::max<uint64>(s_rbRdDefMaxWait, k - d.due);
++	}
++
++	static void RbRdDeferRun(uint64 k, bool all)
++	{
++		if (s_rbRdDef.empty())
++			return;
++		if (!PPCInterpreter_getCurrentInstance())
++		{
++			if (all)
++			{
++				s_rbRdDefDropped += s_rbRdDef.size(); // no guest thread to run them on (not expected): leaked
++				s_rbRdDef.clear();
++			}
++			return;
++		}
++		std::vector<RbRdDef> run;
++		RbRdDeferTake(k, all, run);
++		for (auto& d : run)
++		{
++			if (PPCCoreCallback(d.fn, d.inst, 3u) == 0)
++				s_rbRdDefDeleted++;                   // the last count: deleted
++			s_rbRdDefReleased++;
++			s_rbRdDefFlushed += all;
++		}
++	}
++
+ 	// right before a restore to p0 (P = the live save just taken): tear down what the restored state forgets, then put the
+ 	// snapshot's pages back to the save's state
+ 	static void RbRdBeforeRestore(uint64 p0, uint64 P)
+@@ -7745,11 +7881,16 @@ namespace Smash4Probe
+ 						const uint32 fn = vt && memory_isAddressRangeAccessible(vt + 0x14, 4) ? memory_readU32(vt + 0x14) : 0;
+ 						s_csLog << fmt::format(" vt{}={:08x}:{:08x}", l, vt, fn);
+ 					}
++					// 0060: each LOD's +0x4 / +0x8 words (released by the teardown through 0x0340CB3C / 0x0343A9A8)
++					for (uint32 l = 0; l < 3; l++)
++						s_csLog << fmt::format(" w{}={:08x}/{:08x}", l, memory_readU32(t.obj + l * 0x14 + 4), memory_readU32(t.obj + l * 0x14 + 8));
+ 					s_csLog << '\n';
+ 					s_rbRdTornLines++;
+ 				}
+ 			}
+ 			RbScBeforeTeardown(p0, P, t);             // 0048: out of the scenes first, as a hide does
++			if (t.site == RB_TD_SITE)
++				RbRdDetach(t.obj, P);                 // 0060: its instances released once the pending frames are drawn
+ 			RbTdRun(t);
+ 			s_rbRdTorn++;
+ 		}
+@@ -7777,6 +7918,30 @@ namespace Smash4Probe
+ 		s_rbRdStoreLines = s_rbRdTornLines = 0;
+ 		s_rbRdMade = s_rbRdLiveTorn = s_rbRdLiveKept = s_rbRdHeldMade = s_rbRdHeldKept = s_rbRdRelMade = 0;
+ 		s_rbRdNewModels = s_rbRdNewLeft = s_rbRdRestores = s_rbRdPages = s_rbRdTorn = s_rbRdNoThread = 0;
++		Log("[rb] {} session {} frame {}: 0060 (CEMU_SMASH4_RB_RD_DEFER={}): instances taken off torn-down render data to release later {} "
++			"(left to the teardown: in the snapshot {}, another class {}); released {} ({} deleted, at the session's end {}, the latest {} "
++			"frames past due; no guest thread {}), waiting {}; torn-down render data's LOD words +0x4 set {}, +0x8 set {}", when,
++			s_sessionIndex, s_frame, s_rbRdDeferFrames, s_rbRdDeferred, s_rbRdDefInSnap, s_rbRdDefOther, s_rbRdDefReleased,
++			s_rbRdDefDeleted, s_rbRdDefFlushed, s_rbRdDefMaxWait, s_rbRdDefDropped, s_rbRdDef.size(), s_rbRdW4, s_rbRdW8);
++		s_rbRdDeferred = s_rbRdDefInSnap = s_rbRdDefOther = s_rbRdDefReleased = s_rbRdDefDeleted = s_rbRdDefFlushed = 0;
++		s_rbRdDefMaxWait = s_rbRdDefDropped = s_rbRdW4 = s_rbRdW8 = 0;
++		// 0060: the timing
++		const uint64 nb = std::max<uint64>(s_rbPhBatches, 1);
++		std::string ph;
++		for (int i = RBP_HC_BEFORE; i <= RBP_FINISH; i++)
++			ph += fmt::format("{}{} {:.3f} ({:.3f} max)", i ? ", " : "", RB_PH_NAME[i], s_rbPhNs[i] / 1e6 / nb, s_rbPhMaxNs[i] / 1e6);
++		Log("[rb] {} session {} frame {}: 0060: rollbacks {}, ms each: {}; heap checks (CEMU_SMASH4_RB_HEAP_CHECK={}) {} ({:.3f} ms avg, "
++			"{:.3f} max, {} blocks avg; left out {}); saves: live {} (hooks {:.3f} ms avg, pages {:.3f}), re-run {} (hooks {:.3f}, pages {:.3f})",
++			when, s_sessionIndex, s_frame, s_rbPhBatches, ph, !s_rbHeapCheckOn ? "0" : s_rbHcLight ? "restore" : "on", s_rbHcCalls,
++			s_rbHcCalls ? s_rbHcNs / 1e6 / s_rbHcCalls : 0.0, s_rbHcMaxNs / 1e6, s_rbHcCalls ? s_rbHcBlocks / s_rbHcCalls : 0, s_rbHcSkipped,
++			s_rbPhLiveSaves, s_rbPhLiveSaves ? s_rbPhNs[RBP_SV_HOOKS_LIVE] / 1e6 / s_rbPhLiveSaves : 0.0,
++			s_rbPhLiveSaves ? s_rbPhNs[RBP_SV_COPY_LIVE] / 1e6 / s_rbPhLiveSaves : 0.0, s_rbPhRerunSaves,
++			s_rbPhRerunSaves ? s_rbPhNs[RBP_SV_HOOKS_RR] / 1e6 / s_rbPhRerunSaves : 0.0,
++			s_rbPhRerunSaves ? s_rbPhNs[RBP_SV_COPY_RR] / 1e6 / s_rbPhRerunSaves : 0.0);
++		for (int i = 0; i < RBP_N; i++)
++			s_rbPhNs[i] = s_rbPhMaxNs[i] = 0;
++		s_rbPhBatches = s_rbPhLiveSaves = s_rbPhRerunSaves = 0;
++		s_rbHcNs = s_rbHcCalls = s_rbHcBlocks = s_rbHcSkipped = s_rbHcMaxNs = 0;
+ 	}
+ 
+ 	// ---- 0025: ranges left out inside a heap only while their heap block is the same allocation ----
+@@ -8012,7 +8177,6 @@ namespace Smash4Probe
+ 	// and used chains: block bounds, back links, the tails, no cycle; its spinlock not held) before and after each restore, after the
+ 	// held operations made at a save, and after the batch's last re-run step. The first damage found is logged with where it was
+ 	// found, the frame and the heap's chains around it, and rollbacks stop for the session (CEMU_SMASH4_RB_HEAP_CHECK=0: no checks).
+-	static bool s_rbHeapCheckOn = true;
+ 	static uint64 s_rbHeapChecks = 0;
+ 	static bool s_rbHeapCheckBuilt = false;
+ 	static bool RbHeapChainOk(uint32 heap, uint32 off, uint32 lo, uint32 hi, std::string& why)
+@@ -8031,6 +8195,7 @@ namespace Smash4Probe
+ 				return false;
+ 			}
+ 			const uint32 back = memory_readU32(b + 8), sz = memory_readU32(b + 4);
++			s_rbHcBlocks++;                           // 0060
+ 			if (back != prev)
+ 			{
+ 				why = fmt::format("{} chain: block 0x{:08x}'s back link 0x{:08x}, not 0x{:08x}", off == 0x40 ? "free" : "used", b, back, prev);
+@@ -8052,7 +8217,26 @@ namespace Smash4Probe
+ 		return true;
+ 	}
+ 
++	// 0060: each check timed; CEMU_SMASH4_RB_HEAP_CHECK=restore makes only the one before each restore (damage a batch or a held
++	// operation makes is found at the next restore and stops the rollbacks there; 0024's repair after a restore isn't tried)
++	static bool RbHeapsCheckWalk(const char* where);
+ 	static bool RbHeapsCheck(const char* where)
++	{
++		if (s_rbHcLight && s_rbHeapCheckOn && !s_rbStopped && strcmp(where, "before a restore") != 0)
++		{
++			s_rbHeapBad = nullptr;
++			s_rbHcSkipped++;
++			return true;
++		}
++		const sint64 t = NowNs();
++		const bool ok = RbHeapsCheckWalk(where);
++		const uint64 dt = (uint64)(NowNs() - t);
++		s_rbHcNs += dt;
++		s_rbHcMaxNs = std::max(s_rbHcMaxNs, dt);
++		s_rbHcCalls++;
++		return ok;
++	}
++	static bool RbHeapsCheckWalk(const char* where)
+ 	{
+ 		s_rbHeapBad = nullptr;
+ 		if (!s_rbHeapCheckOn || s_rbStopped)
+@@ -11981,25 +12165,36 @@ namespace Smash4Probe
+ 		if (!corrected)
+ 			RbCheckPrepare(p0, P);
+ 		const sint64 t1 = NowNs();
++		RbPhMark pm{ t1 };                            // 0060
+ 		uint64 pages = 0;
+ 		if (!RbHeapsCheck("before a restore"))        // 0023
+ 		{
+ 			RbStopNow("a heap was damaged before a restore (0023's check)"); // 0024: the live state is damaged: no restore fixes it
+ 			return false;
+ 		}
++		pm(RBP_HC_BEFORE);
+ 		RbValidateHeapEx();                           // 0025
++		pm(RBP_HEAPEX);
+ 		RbFxKillTakenBack(p0, K);                     // 0028: before the restore forgets them (0029: their snapshot writes undone)
++		pm(RBP_KILLS);
+ 		RbRdBeforeRestore(p0, P);                     // 0046: the render data it forgets torn down (its snapshot writes undone)
++		pm(RBP_RD);
+ 		// (0032's wait for the live frame's render: at the top since 0039)
+ 		RbExMerge();
+ 		RbKtBegin();                                  // 0021
+ 		RbCmAtRestore();                              // 0051: the command manager and GX2's command buffers, counted
++		pm(RBP_MISC);
+ 		RbGpuDrain();                                 // 0018
++		pm(RBP_DRAIN);
+ 		RbSoBeforeRestore();                          // 0041
+ 		RbPbBeforeRestore();                          // 0053
++		pm(RBP_SOPB);
+ 		RbRcAtRestore(K, p0, corrected);              // 0058: the effect rings copied (3 frames back or more; 0059: or a correction)
++		pm(RBP_RCOPY);
+ 		RbDkAtRestore(K, p0);                         // 0055: the lists the command manager hasn't called yet (K - 2, K - 1); 0057: copied
++		pm(RBP_DK);
+ 		RbRestore(p0, P, pages);
++		pm(RBP_RESTORE);
+ 		if (!s_rbEfBlocks.empty())
+ 			s_rbEfRestores++;                         // 0051
+ 		s_gcRestores.fetch_add(1, std::memory_order_relaxed); // 0049
+@@ -12021,6 +12216,7 @@ namespace Smash4Probe
+ 				}
+ 			}
+ 		}
++		pm(RBP_AFTER);
+ 		if (!RbHeapsCheck("after a restore") && s_rbHeapBad) // 0023
+ 		{
+ 			// 0024: put the heap back whole from the same save point, then check again
+@@ -12034,6 +12230,7 @@ namespace Smash4Probe
+ 			else
+ 				RbStopAfterBatch("a heap stayed damaged after a restore and its repair");
+ 		}
++		pm(RBP_HC_AFTER);
+ 		const sint64 t2 = NowNs();
+ 		RbWatchNote("restored");
+ 		RbSndOnRestore(p0);                           // 0017: the sound references taken / dropped after the save point
+@@ -12096,8 +12293,11 @@ namespace Smash4Probe
+ 	{
+ 		RbStageSet(RBS_FINISH);                       // 0037
+ 		const uint64 p0 = s_rbFromFrame, K = s_rbToFrame;
++		RbPhMark pm{ NowNs() };                       // 0060
+ 		if (!RbHeapsCheck("after the batch's re-run passes")) // 0023
+ 			RbStopAfterBatch("a heap was damaged after a batch's re-run passes");
++		pm(RBP_HC_BATCH);
++		s_rbPhBatches++;
+ 		s_rbRerun = false;
+ 		RbDkAtBatchEnd();                             // 0055
+ 		RbRcAtBatchEnd();                             // 0058
+@@ -12121,6 +12321,7 @@ namespace Smash4Probe
+ 		s_rbSt.fxKilled += killed;
+ 		s_rbFxKillList.clear();
+ 		s_rbFxPending = false;
++		pm(RBP_FINISH);
+ 		const sint64 t4 = NowNs();
+ 		const uint64 diff = s_rbCorrecting ? 0 : RbCheckCompare(p0, K + 1);
+ 		const sint64 t5 = NowNs();
+@@ -12890,6 +13091,7 @@ namespace Smash4Probe
+ 	static void Rb_SessionEnd()
+ 	{
+ 		RbSndFlush();                                 // 0017: the held sound releases go through
++		RbRdDeferRun(0, true);                        // 0060: the deferred instance releases made
+ 		RbTdFlush();                                  // 0020: the held teardowns made
+ 		s_rbStopped = false;                          // the next session starts afresh
+ 		s_rbWin = false;
+@@ -12982,6 +13184,8 @@ namespace Smash4Probe
+ 		s_rbTdMade.clear();                           // 0044
+ 		s_rbRd.clear();                               // 0046
+ 		s_rbRdLogged = 0;
++		s_rbRdDefDropped += s_rbRdDef.size();         // 0060: none left after a session's end (its flush)
++		s_rbRdDef.clear();
+ 		s_rbScTakenNow.clear();                       // 0048
+ 		s_rbScLogged = 0;
+ 		s_gcRestores = 0;                             // 0049
+@@ -13341,6 +13545,11 @@ namespace Smash4Probe
+ 		s_rbCondWakeOn = !Setting("CEMU_SMASH4_RB_COND_WAKE") || SettingOn("CEMU_SMASH4_RB_COND_WAKE"); // 0019
+ 		s_rbDlBlocksOn = !Setting("CEMU_SMASH4_RB_DL_BLOCKS") || SettingOn("CEMU_SMASH4_RB_DL_BLOCKS"); // 0021
+ 		s_rbHeapCheckOn = !Setting("CEMU_SMASH4_RB_HEAP_CHECK") || SettingOn("CEMU_SMASH4_RB_HEAP_CHECK"); // 0023
++		s_rbHcLight = Setting("CEMU_SMASH4_RB_HEAP_CHECK") && IEq(Setting("CEMU_SMASH4_RB_HEAP_CHECK"), "restore"); // 0060
++		s_rbHeapCheckOn = s_rbHeapCheckOn || s_rbHcLight;
++		s_rbRdDeferFrames = 4;                        // 0060
++		if (ParseEnv("CEMU_SMASH4_RB_RD_DEFER", v))
++			s_rbRdDeferFrames = std::min<uint32>(v, 60);
+ 		s_rbSkipRenderOn = !Setting("CEMU_SMASH4_RB_SKIP_RENDER") || SettingOn("CEMU_SMASH4_RB_SKIP_RENDER");
+ 		s_rbDrawWaitOn = SettingOn("CEMU_SMASH4_RB_SKIP_DRAW_WAIT"); // 0025: off by default
+ 		s_rbExBlockOn = !Setting("CEMU_SMASH4_RB_EX_BLOCKS") || SettingOn("CEMU_SMASH4_RB_EX_BLOCKS");
+@@ -13609,6 +13818,10 @@ namespace Smash4Probe
+ 				"other-thread binds and the pending lists' copies moved to them (auto)");
+ 			Log("[rb] 0059: a re-run's sound command not in its frame's recorded list {}", s_rbNusWinOn ? "fails while the recorded run sent it "
+ 				"as often in the batch's frames (CEMU_SMASH4_RB_SND_WINDOW on)" : "is let through (CEMU_SMASH4_RB_SND_WINDOW=0)");
++			Log("[rb] 0060: the model instances of render data 0046 tears down {}; heap checks {}; a rollback's parts timed", s_rbRdDeferFrames ?
++				fmt::format("released {} frames after the rollback (CEMU_SMASH4_RB_RD_DEFER={})", s_rbRdDeferFrames, s_rbRdDeferFrames) :
++				std::string("released at the teardown (CEMU_SMASH4_RB_RD_DEFER=0)"), !s_rbHeapCheckOn ? "off (CEMU_SMASH4_RB_HEAP_CHECK=0)" :
++				s_rbHcLight ? "only before each restore (CEMU_SMASH4_RB_HEAP_CHECK=restore)" : "around restores, after batches and held operations (on)");
+ 			Log("[rb] 0054: the sound stream's reads {}", s_rbStreamMode == RB_STREAM_WAIT ? "waited for before a rollback, their FS objects left out "
+ 				"(CEMU_SMASH4_RB_SKIP_STREAM=wait)" : s_rbStreamMode == RB_STREAM_SKIP ? "stop a rollback (0039: CEMU_SMASH4_RB_SKIP_STREAM=1)" :
+ 				"not counted (0033: CEMU_SMASH4_RB_SKIP_STREAM=0)");

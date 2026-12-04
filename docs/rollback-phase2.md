@@ -2140,3 +2140,66 @@ stretched effects have no explanation yet. Rollbacks are capped at 4 frames unti
 - The misplaced effects in corrections: P133 without them; the `0059:` lines show copies in corrections and ranges moved.
 - The sound: P134 without a doubled sound; the sound engine's line counts "failed as moved".
 - Depth 2: P133 as clean as P129 otherwise.
+
+## Results: run 54 (P132, P133, P134, P135), 2026-12-04
+
+**The doubled sound is fixed; the one-frame effect problems remain; going back 4 frames every 4th frame with the byte check on is
+just too slow.** All four sessions played to the end with no crash and no gameplay difference from P1 before the match's end. P134
+no longer played the fireball's hit sound twice. All four still show an effect in the wrong place for a frame; P135 (the teardown
+off) showed no black dust. P132 ran at 54 - 59 fps.
+
+What the logs show: your 0:25.33 screenshot (an attack trail on the ground left of DK) comes one frame before the build tears down
+a model the rollback took back, as the black dust did in run 53: the model's mesh is deleted while the graphics side still has two
+frames to draw with it, and the replay's new mesh can take its memory. The new build keeps those meshes 4 frames longer. P135 (no
+teardowns) still had a misplaced effect, so there is at least one other cause, not found yet. P132 took 10.95 ms per rollback against
+P128's 10.66; no single part grew, and the same build change cost nothing in P134 against P130, so P132 sits right at the limit
+of your frame time with the byte check on. Without it (the play settings) the rollbacks take 10.1 - 10.3 ms, the level that ran at
+full speed; run 55 uses the play settings and times every part of a rollback. The `P132_` - `P135_` files can go; keep
+`P1_smash4_checksums.log`, the `P107_` files and the `P69_` / `P72_` files.
+
+## Run 55: P136, P137, P138 and P139 (the models' meshes kept until drawn, the play settings)
+
+Four sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0060-smash4-rollback-deferred-instance-release.patch` too.
+The files `P136_sync_every4_depth4_play.bat`, `P137_mispredict2_play.bat`, `P138_mispredict4_play.bat` and
+`P139_sync_every4_depth4_play_light_heap_check.bat` come with it (or unzip `Phase2_run55_bat_files.zip` into the folder with the
+new `Cemu.exe`). Keep `P1_smash4_checksums.log`, the `P107_` files and the `P69_` / `P72_` files in Cemu's log folder.
+
+1. Double-click `P136_sync_every4_depth4_play.bat` (P132 with the play settings). Set up the same match as in C8: Smash, 1 minute
+   timed, items off, **Kongo Jungle 64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch**
+   for an effect that is black or in the wrong place for a frame when it appears (the dust when Mario lands or rolls or DK dashes,
+   DK's back-air trail, attack trails, the hit and shield rings) and **note the match timer** each time (a screenshot with the timer
+   is best); and **the speed**: if the fps counter dips below 60, note the timer and how low. Also flashes, streaks, a sound played
+   twice, the HUD, the music, a crash or freeze. Let it play through the results back to the main menu, wait about a minute, close
+   Cemu.
+2. Double-click `P137_mispredict2_play.bat` (2 frames on each wrong guess) and do the same match: as P136, plus sounds played twice
+   or cut short, DK jerking or snapping into place.
+3. Double-click `P138_mispredict4_play.bat` (4 frames on each wrong guess) and do the same match: as P137.
+4. Double-click `P139_sync_every4_depth4_play_light_heap_check.bat` (P136 with fewer safety checks) and do the same match: above
+   all the speed, against P136; and anything P136 showed.
+5. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P136_`, `P137_`, `P138_` and `P139_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, and any
+`smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in each, with the match timer (or
+screenshots with it) where you noted something, and the fps where it dipped.
+
+**Settings:**
+
+| Session | Mode | Frames back | Meshes kept, heap checks | Diagnostics |
+|---|---|---|---|---|
+| P136 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | `RB_RD_DEFER=4`, heap checks as before | G checksum against P1 only (play settings) |
+| P137 | mispredict, `RB_DELAY=2`, `RB_GAP=0` | 2 | as P136 | as P136 |
+| P138 | mispredict, `RB_DELAY=4`, `RB_GAP=0` | 4 | as P136 | as P136 |
+| P139 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | `RB_RD_DEFER=4`, `RB_HEAP_CHECK=restore` (one a rollback) | as P136 |
+
+All four: `RB_EFFECTS=rewind`, `DL_CALL=1`, `DL_REDIRECT=auto`, `DL_KEEP=count`, `EFT_RINGCOPY=auto`, `SND_WINDOW=1`,
+`RB_SKIP_STREAM=wait`, `DRAWTRACK=0`, `DRAWREFS=0`, `RB_CHECK=0`. No 7-frame session (capped at 4).
+
+**What it decides:**
+- The deferred release: no black dust and fewer misplaced effects in P136 - P138. Each one still seen (timer -> frame 220 +
+  elapsed x 60) is checked against the RT lines (now with each LOD's `+0x4` / `+0x8` words) and the `0060 (CEMU_SMASH4_RB_RD_DEFER=4)`
+  lines (instances taken off, released, deleted, waiting): one next to an RT line means something else the teardown releases; one
+  far from any is the other cause.
+- The speed: P136's fps against P132's 54 - 59 (byte check off now); the `0060:` lines give every part of a rollback (the restore's
+  parts, every heap check, the batch's end, the saves) to choose the next cut. P139 against P136 shows what the heap checks cost.

@@ -19,7 +19,7 @@
 // before a restore, 0050's wait off by default; 0050: a rollback waits for the command manager's present of the last scene render (its display lists drawn before the restore); 0049: Latte's buffer cache compared with memory at each draw (stale pages counted, uploaded again with =sync), the GPU frames' draws and stream-out writes in a window written out; 0048: the instances of the render data 0046 tears down taken out of NU's scenes before it (the hide's list, the manager's scenes), looked for after the restore, the scenes counted; 0047: the recorded draws' owners searched for (words pointing at their uniform blocks, registers' objects and 0046's torn-down instances, then at the objects holding those); 0046: render data the restore forgets (made after the restored point, live or torn down and held) torn down before it, the word as of the restored point read from the frames' pre-images; 0045: the draws' effect-heap attribute buffers hashed and followed across frames (unchanged for 60+ frames counted), a draw record between two presents shown, the whole memory reported to the buffer cache after a restore (CEMU_SMASH4_RB_GPU_FLUSH=all); 0044: held teardowns / frees made only at a save no coming rollback goes back past, a deferred free a restore undid held again (not when its pointer is in a free block of the effect heap by then); 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0059 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0060 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -2594,6 +2594,84 @@ static void TestDlKeepAndStream()
 	RbDkReset();
 }
 
+// 0060: 0046's torn-down render data's model instances released some frames later; a rollback's parts timed; the light heap check
+static void TestRdDefer()
+{
+	Setup(false);
+	s_rbStopped = false;
+	s_rbRdDef.clear();
+	RbRdLog("test:");
+	const uint32 O = A + 0x3800;                         // the render data (in the snapshot)
+	const uint32 I0 = 0x40100000, I1 = 0x40100800, I2 = 0x40101000, VT = 0x10207B48, VT2 = 0x10208000;
+	memset(memory_base + O, 0, 0x68);
+	memory_writeU32(VT + 0x14, RB_RD_INST_RELEASE);
+	memory_writeU32(VT2 + 0x14, 0x03700000);
+	memory_writeU32(I0, VT);                             // LOD 0's instance: NU's class, outside the snapshot
+	memory_writeU32(I1, VT2);                            // LOD 1's: another class
+	memory_writeU32(I2, VT);
+	memory_writeU32(O + 0x0, I0);
+	memory_writeU32(O + 0x14, I1);
+	memory_writeU32(O + 0x14 + 0x10, I2);                // LOD 1's +0x10
+	memory_writeU32(O + 0x28 + 0xC, A + 0x3900);         // LOD 2's +0xC: in the snapshot
+	memory_writeU32(O + 0x4, 0x40102000);                // LOD 0's +0x4 and +0x8 words: counted
+	memory_writeU32(O + 0x28 + 0x8, 0x40103000);
+	s_rbRdDeferFrames = 4;
+	RbRdDetach(O, 100);
+	CHECK(s_rbRdDeferred == 2 && s_rbRdDefOther == 1 && s_rbRdDefInSnap == 1 && s_rbRdW4 == 1 && s_rbRdW8 == 1);
+	CHECK(memory_readU32(O) == 0 && memory_readU32(O + 0x24) == 0);   // taken off: the teardown skips them
+	CHECK(memory_readU32(O + 0x14) == I1 && memory_readU32(O + 0x34) == A + 0x3900); // the rest left to the teardown
+	CHECK(s_rbRdDef.size() == 2 && s_rbRdDef[0].inst == I0 && s_rbRdDef[0].due == 104 && s_rbRdDef[1].inst == I2 && s_rbRdDef[0].fn == RB_RD_INST_RELEASE);
+	std::vector<RbRdDef> run;
+	RbRdDeferTake(103, false, run);                      // not due yet
+	CHECK(run.empty() && s_rbRdDef.size() == 2);
+	RbRdDeferRun(105, false);                            // no guest thread here: they wait
+	CHECK(s_rbRdDef.size() == 2 && s_rbRdDefReleased == 0);
+	memory_writeU32(O, I0);
+	memory_writeU32(VT + 0x14, RB_RD_INST_RELEASE);
+	RbRdDetach(O, 102);                                  // a later rollback's (due 106)
+	CHECK(s_rbRdDef.size() == 3);
+	RbRdDeferTake(105, false, run);                      // the first two due (one frame late)
+	CHECK(run.size() == 2 && s_rbRdDef.size() == 1 && s_rbRdDef[0].due == 106 && s_rbRdDefMaxWait == 1);
+	s_rbRdDeferFrames = 0;                               // CEMU_SMASH4_RB_RD_DEFER=0: left to the teardown, still counted
+	memory_writeU32(O + 0x4, 0);
+	memory_writeU32(O, I0);
+	RbRdDetach(O, 110);
+	CHECK(memory_readU32(O) == I0 && s_rbRdDef.size() == 1 && s_rbRdW4 == 2 && s_rbRdW8 == 3);
+	RbRdDeferRun(0, true);                               // the session's end with no guest thread: dropped (counted)
+	CHECK(s_rbRdDef.empty() && s_rbRdDefDropped == 1);
+	s_rbRdDeferFrames = 4;
+	// the timing and the light heap check
+	RbPhMark pm{ NowNs() };
+	pm(RBP_DRAIN);
+	s_rbPhBatches = 1;
+	const uint32 H = A + 0x2000, b1 = A + 0x2100;
+	memset(memory_base + H, 0, 0x400);
+	memory_writeU32(H, RB_EXPH);
+	memory_writeU32(H + 0x18, A + 0x2054);
+	memory_writeU32(H + 0x1C, A + 0x3000);
+	memory_writeU32(H + 0x48, b1);
+	memory_writeU32(H + 0x4C, b1);
+	memory_writeU32(b1 + 4, 0x80);
+	memory_writeU32(b1 + 8, 0);
+	memory_writeU32(b1 + 0xC, 0);
+	s_heapsAll.clear();
+	s_heapsAll.push_back({ H, 0x1000, 0x04A49AC4 });
+	s_rbHeapCheckBuilt = false;
+	s_rbHeapCheckOn = true;
+	s_rbHcLight = false;
+	CHECK(RbHeapsCheck("after a restore") && s_rbHcCalls == 1 && s_rbHcBlocks >= 1);
+	memory_writeU32(b1 + 8, b1);                         // a broken back link
+	s_rbHcLight = true;
+	CHECK(RbHeapsCheck("after a restore") && s_rbHcSkipped == 1 && s_rbHcCalls == 1); // left out
+	CHECK(!RbHeapsCheck("before a restore") && s_rbHcCalls == 2 && s_rbHeapBad);       // the one made
+	memory_writeU32(b1 + 8, 0);
+	s_rbHcLight = false;
+	RbRdLog("test:");
+	CHECK(s_rbRdDeferred == 0 && s_rbRdDefDropped == 0 && s_rbRdW8 == 0 && s_rbPhBatches == 0 && s_rbPhNs[RBP_DRAIN] == 0 && s_rbHcCalls == 0 && s_rbHcSkipped == 0);
+	s_heapsAll.clear();
+	s_rbHeapCheckBuilt = false;
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -3431,6 +3509,7 @@ int main()
 	TestDlKeepAndStream();                               // 0054 / 0055
 	TestDlCallCopy();                                    // 0057
 	TestEftRingCopy();                                   // 0058
+	TestRdDefer();                                       // 0060
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

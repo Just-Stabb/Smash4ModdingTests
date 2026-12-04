@@ -67,6 +67,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0057-smash4-rollback-display-list-call-copies.patch` | During a rollback's batch the command manager's calls into the lists it hadn't called before the restore get copies of them as they were then (phase 2, on top of 0001 - 0056): run 51's P120 crashed like P116 with 0056's write-back off (the GPU executing a SET_RESOURCE packet holding 0xCAFEBEEF in frame K - 1's list, during the first re-run draw side), and P121 without the redirect flashed and died on Vulkan buffer memory. `CEMU_SMASH4_RB_DL_CALL` (on): the copies; `CEMU_SMASH4_RB_DL_REDIRECT=auto` (default): the redirect for batches under 4 frames, in place from 4; a census of the placeholder words (as lists end, before the restore, in what calls hand the GPU, new at a batch's end, written past the redirect) |
 | `patches/0058-smash4-rollback-effect-ring-copies.patch` | In rollbacks 3 frames back or more the effect library's per-frame rings are copied at the restore and the live frames' draws during the batch read the copy (phase 2, on top of 0001 - 0057): run 52's 4-frame sessions ran the whole match with no crash, flash or HUD problem but choppy effects and a flashing shield; going back 4 (or 7) frames, the first re-run frame writes its effect data into the ring block frame K - 1 is drawn from. `CEMU_SMASH4_RB_EFT_RINGCOPY` (`auto`): the copy, the ring binds in the pending lists' copies (0057) and other threads' binds during the batch moved to it; counted by thread |
 | `patches/0059-smash4-rollback-correction-copies-sound-window.patch` | 0058's effect copies in every correction too, with the effect-heap ranges the pending frames bind; sound commands matched across the batch's frames; the torn-down instances' classes logged (phase 2, on top of 0001 - 0058): run 53 ended the 4-frame flashing, streaks and choppiness, but left a one-frame black or misplaced effect at every depth (the black dust lines up with 0046's teardowns), a doubled hit sound in corrections, and 7 frames back too slow (55 fps) with DK jittery and the HUD garbled. `CEMU_SMASH4_RB_EFT_RINGCOPY=auto` now copies in corrections at any depth; `CEMU_SMASH4_RB_SND_WINDOW` (on) |
+| `patches/0060-smash4-rollback-deferred-instance-release.patch` | the model instances of render data 0046 tears down released 4 frames later, after the pending frames are drawn; a rollback's parts timed; a lighter heap check to choose (phase 2, on top of 0001 - 0059): run 54 ended the doubled sound, but the one-frame misplaced effects stayed at every depth (run 54's shot one frame before 0046's teardowns, whose NU instances are deleted while the pending frames draw them) and 4 frames back every 4th frame with the byte check on ran at 54 - 59 fps. `CEMU_SMASH4_RB_RD_DEFER` (4 frames; 0: as before), `CEMU_SMASH4_RB_HEAP_CHECK=restore` (one heap check a rollback), the `0060:` timing line |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -149,6 +150,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0056-smash4-rollback-display-l
 git apply path\to\Smash4ModdingTests\cemu\patches\0057-smash4-rollback-display-list-call-copies.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0058-smash4-rollback-effect-ring-copies.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0059-smash4-rollback-correction-copies-sound-window.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0060-smash4-rollback-deferred-instance-release.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -2913,7 +2915,67 @@ batch's frames fails, a second one goes through, a new one goes through, and wit
 passes, also with AddressSanitizer and UBSan.
 Built with MSVC on Actions: run 47283083514 (commit 50ac45b; every step passed; no warning in the changed files).
 
-## Where phase 2 stands (after run 53)
+## Torn-down instances released later, a rollback's parts timed (0060)
+
+Phase 2, run 54 (`docs/rollback-phase2.md`, "Results: run 54"). The user: "The double fireball sound is gone from P134. P132 runs
+between 54-59fps. All of the tests still have the misplaced effects for one frame. I didn't notice the black dust in P135."
+
+- **All four played to the end:** no crash, no GPU command error (the 24 `GX2RSetAttributeBuffer(): Offset exceeds buffer size`
+  lines at the end of every `log.txt` are there in run 53 too, at shutdown); the first G mismatch at the match's end (P132 3949,
+  P133 / P135 3950, P134 4502, the menu); 886 / 699 / 421 / 886 rollbacks, the same as run 53's P128 - P130.
+- **0059's sound window:** P134 let 47 re-run commands through (P130: 72): 9 of the difference failed as moved within the batch's
+  frames (P133: 4), the other 16 weren't sent by P134's re-runs at all. Every command it let through was one the recorded run
+  didn't send as often in the batch's frames (counted "past"); sync (P132, P135) is unchanged: all 478 re-run commands failed, none
+  let through, none moved. By its rule it only stops a command the batch hasn't sent more often than the recorded run did in
+  the batch's frames (every command counts toward that, the ones found in their own frame too), so a second real occurrence still
+  goes through; the user heard nothing missing. That nothing real was stopped is not checked beyond that.
+- **Misplaced effects:** run 54's shot at 0:25.33 (frame 2300: a white attack trail on the ground left of DK) falls one frame
+  before RT lines at 2299 in P132, P133 and P134 (which session it was is not known), each a render data made at 2298 (live), torn
+  down before the restore and made again by the re-run in 2298: a model the rollback's window made, like run 53's black dust. Every
+  instance in the RT lines is NU's class `0x10207B48`, and only LOD 0's (`[obj + 0]`) is set; its `+0x14` (`0x0370E1DC`) takes one
+  off a count at `+0x44` and at 0 deletes it (`0x0370E164`: its parts released, its bytes given back to its allocator `[+0x48]`).
+  By timing (not confirmed in memory): the command manager's pending frames (K - 2, K - 1) still draw that instance after the teardown, from bytes the re-run's new
+  instance (made in the same frame) or anything else may by then hold: one frame drawn with another instance's matrices (in the
+  wrong place) or with garbage (black). P135 (0046 off) still showed misplaced effects to the user, with no teardowns at all: there
+  is at least one other cause, not found (as P129's ring in run 53, 11 frames from any teardown).
+- **Speed:** P132's batches took 10.95 ms on average (median 10.67, 41 % over 11 ms) against P128's 10.66 (10.38, 34 %): restore
+  2.42 against 2.42, re-run steps 3.15 against 3.04, re-run saves 1.33 against 1.30, byte check 0.24 against 0.24, the rest 3.81
+  against 3.66. 0059's copy is 0.17 ms of the restore in both (0058 copied the rings at depth 4 already; 0059's ranges are about
+  1.8 KB a rollback). P134 against P130 (the same build change, no byte check) shows no cost at all (10.31 against 10.34): P132's
+  extra 0.3 ms is run-to-run spread, and sync every 4th frame at 4 deep with the byte check sits right at the edge of the user's
+  frame budget (the live frame's pass waits about 9 ms for the render; a median batch over about 10.5 ms starts costing frames).
+  Without the byte check: P135 10.43 ms (median 10.26, 27 % over 11 ms), P134 10.31 (10.09, 25 %), P130 10.34 (10.06, 24 %), the
+  last two at full speed for the user. 2 frames deep takes 6.5 ms (P133; 6.0 in P129: 0059 copies in every correction now).
+
+0060:
+
+- **Instances released after the pending frames** (`CEMU_SMASH4_RB_RD_DEFER`, frames to wait, 4 by default, at most 60; `0`: as
+  before): before 0046 tears down a render data, each of its instances (`+0x0`, `+0xC`, `+0x10` of each LOD) that lies outside the
+  snapshot and is of the class above is taken off it (its word zeroed, a snapshot write that 0029's undo and the restore put back),
+  so the teardown skips it; it is released the game's way (`vtable + 0x14`, r4 = 3) at the first live save that many frames after
+  the rollback's live save, by when the pending frames are drawn. It stays out of the scenes meanwhile (0048 takes it out before
+  the teardown as before). Instances in the snapshot or of another class are left to the teardown (counted). The rest of the
+  teardown is unchanged: each LOD's `+0x4` / `+0x8` objects (`0x0340CB3C`, `0x0343A9A8`), now in the RT lines as `w0=` .. `w2=`
+  and counted, are still released by it; whether those also need to wait is for the RT lines to show.
+- **A rollback's parts timed:** each part of the restore (the heap check before it, 0025, 0028's kills, 0046, 0051 / 0021, the GPU
+  drain, 0041 / 0053, 0058 / 0059's copies, 0055 / 0057's lists, the pages put back, what follows the restore, the heap check after
+  it), the heap check after the batch, the batch's end, and the saves' own work and page copies (live and re-run apart); every heap
+  check's time and blocks walked. One `0060:` line every 600 frames.
+- **A lighter heap check to choose** (`CEMU_SMASH4_RB_HEAP_CHECK=restore`): only the check before each restore runs; damage a
+  batch or a held operation makes is found at the next restore and stops the rollbacks there, and 0024's repair after a restore
+  isn't tried (no heap damage at all in the logs of runs 50 - 54, 16 sessions). The default stays as before.
+- **Counted:** a `0060 (CEMU_SMASH4_RB_RD_DEFER=...)` line (instances taken off, left to the teardown in the snapshot / of another
+  class, released, deleted, at the session's end, the latest frames past due, waiting; render data with `+0x4` / `+0x8` set) and
+  the `0060:` timing line, both every 600 frames; the startup `[rb] 0060:` line.
+
+Checked here: 0001 - 0060 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from);
+`cemu/tests/rollback_store_test.cpp` (0060: the instances of NU's class outside the snapshot taken off and queued 4 frames on, one of
+another class and one in the snapshot left; none due a frame early, both a frame late; with no guest thread they wait, and at the
+session's end they're counted as dropped; with the setting 0 nothing is taken off; the `+0x4` / `+0x8` counts; the light heap check
+leaves out every check but the one before a restore and still finds damage there; the counters reset) passes, also with
+AddressSanitizer and UBSan.
+
+## Where phase 2 stands (after run 54)
 
 Run 47 (`docs/rollback-netplay.md`, "Phase 2 results: run 47" and "Phase 2 milestone"): with 0001 - 0053, sync rollbacks two
 frames deep, every 4th frame (P104) and every frame (P106), keep the match's gameplay identical to the run without rollbacks and
@@ -2929,10 +2991,11 @@ and the flash, and 0053's counts match: every range the restores changed (52 - 2
 | `CEMU_SMASH4_RB_EFT_FRAMEBUF`, `CEMU_SMASH4_RB_EFT_KEEP` | default (on) | 0052 / 0053: the effect rings out of the snapshot, the next frame's effect buffers kept |
 | `CEMU_SMASH4_RB_SO_KEEP`, `RB_SO_SCRUB`, `RB_FX_ORPHAN`, `RB_TD_RETAG`, `RB_TD_REMAKE`, `RB_ORPHANS`, `RB_UNSCENE`, `RB_KILL`, `RB_GPU_FLUSH` | default (on) | the effect and render fixes of 0018 - 0048 |
 | `CEMU_SMASH4_DRAWTRACK` | `0` | 0045's draw hashing: a diagnostic, on by default |
-| `CEMU_SMASH4_RB_CHECK` | `0` | the sync test's byte check (about 0.3 ms a rollback); keep it for tests |
+| `CEMU_SMASH4_RB_CHECK` | `0` | the sync test's byte check (0.24 ms a rollback in run 54, enough to tip 4 frames back every 4th frame under 60 fps); keep it for tests |
 | `CEMU_SMASH4_GPUCHECK`, `GPUSEQ`, `DRAWREC`, `DRAWREFS`, `FXDUMP`, `FXWORDS`, `GAMEPLAY_VALUES` | unset | diagnostics |
 | `CEMU_SMASH4_RB_PRESENT_WAIT` | unset (off) | 0050's wait never helped |
-| `CEMU_SMASH4_RB_DL_KEEP`, `CEMU_SMASH4_RB_DL_REDIRECT`, `CEMU_SMASH4_RB_DL_CALL`, `CEMU_SMASH4_RB_EFT_RINGCOPY`, `CEMU_SMASH4_RB_SND_WINDOW`, `CEMU_SMASH4_RB_SKIP_STREAM` | default (`count`, `auto`, on, `auto`, on, `wait`) | 0054 - 0059: needed 3+ frames back and for corrections (run 49: the stream wait works; run 51: 2 frames back clean with the redirect, 4 frames back crashed with it and without it; run 52: 0057's copies end the crashes and flashes at 4 frames, the effects stay choppy; run 53: 0058 ends the choppiness; run 54 checks 0059) |
+| `CEMU_SMASH4_RB_DL_KEEP`, `CEMU_SMASH4_RB_DL_REDIRECT`, `CEMU_SMASH4_RB_DL_CALL`, `CEMU_SMASH4_RB_EFT_RINGCOPY`, `CEMU_SMASH4_RB_SND_WINDOW`, `CEMU_SMASH4_RB_SKIP_STREAM`, `CEMU_SMASH4_RB_RD_DEFER` | default (`count`, `auto`, on, `auto`, on, `wait`, 4) | 0054 - 0060: needed 3+ frames back and for corrections (run 49: the stream wait works; run 51: 2 frames back clean with the redirect, 4 frames back crashed with it and without it; run 52: 0057's copies end the crashes and flashes at 4 frames, the effects stay choppy; run 53: 0058 ends the choppiness; run 54: 0059 ends the doubled sound; run 55 checks 0060) |
+| `CEMU_SMASH4_RB_HEAP_CHECK` | default (on); `restore` being measured | 0023's heap checks around every restore; run 55's P139 measures `restore` (one check a rollback) against P136 |
 | `CEMU_SMASH4_RB_DEPTH` / the netplay's rollback limit | at most 4 | run 53: 7 frames back takes 14.8 ms a batch (55 fps on the user's PC) and still garbles the HUD; 4 takes 10.7 ms and plays at full speed |
 
 Run 48 (the first misprediction run) showed that the above holds 2 frames deep only and that corrections stopped at the first music
@@ -2945,8 +3008,12 @@ flashes (the first re-run writes K - 1's effect ring block, by the reading above
 Run 53: 0058 ends that; left are a black or misplaced effect for a frame at every depth (the dust: 0046's teardowns before the
 restore, by timing), a sound a correction moves played twice, and 7 frames back too slow and still garbled: 0059 for the second
 and part of the first; depth capped at 4 for now.
+Run 54: 0059 ends the doubled sound; the misplaced effect of a frame also falls next to 0046's teardowns (the instances released
+while the pending frames still draw them): 0060 releases them 4 frames later. P135 (no teardowns) still showed one, so another
+cause is left. 4 frames back every 4th frame with the byte check on runs at 54 - 59 fps (batches 10.7 ms median), without it at
+the level that ran at full speed (10.1 - 10.3 ms median); 0060 times a rollback's parts to find what to cut.
 
-The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0059 into a few patches
+The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0060 into a few patches
 with these defaults, and the plan for what's left before real netplay (misprediction mode, the transport, depth, the particles'
 random course, rumble), are in `docs/rollback-netplay.md`, "What's left before real netplay".
 
