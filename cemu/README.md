@@ -3162,6 +3162,7 @@ after each batch the first run's and the mirror equal to memory, the merged fram
 them, its line's text, a texture left out; `FXJUMP=watch` recording nothing; the presents' late counts and the batches' bands;
 0064's cases below) passes, also with AddressSanitizer and UBSan; no warning in `Smash4Probe.cpp` with GCC's `-Wall -Wextra`.
 `tools/rollback/compare_fxdraws_test.py` passes.
+Built with MSVC on Actions: run 47356261085 (commit c2fff3d; every step passed; no warning in the changed files).
 
 ## Unattended runs (0064)
 
@@ -3197,6 +3198,7 @@ The FXDRAWS comparison checks the draws' bytes instead.
 Checked here: the menu tape recorded over two scenes and replayed with a read fewer in the first (the next scene's start puts
 it back on its reads), a read past the tape left to the live pads, `smash4_done.txt`'s OK after the session's end, FAILED on a
 second battle and on no battle in time (`cemu/tests/rollback_store_test.cpp`).
+Built with MSVC on Actions: run 47356261085 (commit c2fff3d; every step passed; no warning in the changed files).
 
 ## Where phase 2 stands (after run 57)
 

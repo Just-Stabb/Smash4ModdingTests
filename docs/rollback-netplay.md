@@ -3152,6 +3152,7 @@ error, the first G mismatch after the match's end (3949 / 3950; P143 4504, in th
 - **Not done this round:** the effect barrier (waiting until the command manager has nothing queued costs up to two vsyncs at
   every rollback here, against the frame-rate condition: `cemu/README.md`, 0063), the particles' reseed, whole-frame visual
   checks.
+- **Built** with MSVC on Actions: run 47356261085 (commit c2fff3d; every step passed; no warning in the changed files).
 - **Run 58** (`docs/rollback-phase2.md`): P149 the reference (and, the first time, the menus recorded), P150 / P151 sync speed with
   and without 0063's cuts, P152 mispredict 4, P153 the draws against P149's, P154 the dust's reads; all unattended after P149.
 
