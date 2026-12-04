@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Mewtwo's Time Stacks HUD files (tools/mewtwo_hud_flx.py) checked against the dmg they were built from.
+
+  python3 tools/mewtwo_hud_test.py SRC_DMG_DIR ICON.png BUILT_DMG_DIR
+
+- every per-player panel sprite (1 - 4) has one `mwclock_mc`, on top, alpha 0 (the executable shows it), over the
+  percent's left (right of and above the portrait hexagon); nothing else in dmg.flx changed (the old sprites / places
+  kept, the panels' other places as they were);
+- `mwclock_mc` holds the icon image and `mwnum_mc` (11 frames: the 11 digit images in order);
+- texlist.lst: the old entries unchanged, the new ones on one new texture slot (img-NNNNN.nut, its id 0x2800FE33, BC3,
+  256 x 256), each inside it; the icon cell decodes back to the user's icon (BC3: within a small error); the other
+  .nut files byte for byte the source's (those BUILT_DMG_DIR has: a package ships the new one only). Exits 1 on a
+  failure.
+"""
+import os
+import sys
+
+import numpy as np
+from PIL import Image
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import flx  # noqa: E402
+import nut  # noqa: E402
+import mewtwo_hud_flx as H  # noqa: E402
+
+FAILS = []
+
+
+def check(what, got, want):
+    ok = got == want
+    print('%s %s%s' % ('ok  ' if ok else 'FAIL', what, '' if ok else ': got %r, want %r' % (got, want)))
+    if not ok:
+        FAILS.append(what)
+
+
+def main():
+    if len(sys.argv) != 4:
+        sys.exit(__doc__)
+    src, icon_path, out = sys.argv[1:]
+    f0 = flx.read(open(os.path.join(src, 'dmg.flx'), 'rb').read())
+    f = flx.read(open(os.path.join(out, 'dmg.flx'), 'rb').read())
+    t0 = flx.Tlst(open(os.path.join(src, 'texlist.lst'), 'rb').read())
+    t = flx.Tlst(open(os.path.join(out, 'texlist.lst'), 'rb').read())
+    clocks = []
+    for panel in (1, 2, 3, 4):
+        k0, k = f0.frame_key(panel, 0), f.frame_key(panel, 0)
+        names = [f.instance_name(f.places[pi]) for pi in k.places]
+        mine = [f.places[pi] for pi in k.places if f.instance_name(f.places[pi]) == 'mwclock_mc']
+        check('panel %d: one mwclock_mc, on top' % panel, (len(mine), names[0]), (1, 'mwclock_mc'))
+        check('panel %d: its other places as they were' % panel, names[1:],
+              [f0.instance_name(f0.places[pi]) for pi in k0.places])
+        p = mine[0]
+        check('panel %d: alpha 0 (shown by the executable)' % panel, f.colors[p.color].mul[0], 0)
+        face = next(f.places[pi] for pi in k.places if f.instance_name(f.places[pi]) == 'face_bg_mc')
+        m, fm = f.transforms[p.xform].matrix(), f.transforms[face.xform].matrix()
+        check('panel %d: right of and above the portrait' % panel, (m[4] > fm[4], m[5] < fm[5]), (True, True))
+        clocks.append(p.char)
+    check('one mwclock_mc sprite for the 4 panels', len(set(clocks)), 1)
+    check('the source\'s sprites kept, 2 added', (len(f.sprites), [s.nframes for s in f.sprites[:len(f0.sprites)]]),
+          (len(f0.sprites) + 2, [s.nframes for s in f0.sprites]))
+    ck = clocks[0]
+    kp = [f.places[pi] for pi in f.frame_key(ck, 0).places]
+    imgs = [f.images[p.char] for p in kp if p.kind == flx.KIND_IMAGE]
+    nums = [p for p in kp if f.instance_name(p) == 'mwnum_mc']
+    check('mwclock_mc: the icon image and mwnum_mc', (imgs, len(nums)), (['inf_dmg_mw_icon'], 1))
+    ns = nums[0].char
+    frames = []
+    for fr in range(f.sprites[ns].nframes):
+        frames += [f.images[f.places[pi].char] for pi in f.frame_key(ns, fr).places]
+    check('mwnum_mc: 11 frames, the digits 0 - 9 and 9+', frames, ['inf_dmg_mw_num%d' % d for d in range(11)])
+    old = [(e.name, e.tex, e.u0, e.v0, e.u1, e.v1) for e in t0.entries]
+    check('texlist: the old entries unchanged', [(e.name, e.tex, e.u0, e.v0, e.u1, e.v1) for e in t.entries[:len(old)]],
+          old)
+    new = t.entries[len(old):]
+    slot = len(t0.slots)
+    check('texlist: 12 new entries on one new slot', (len(t.slots), sorted({e.tex for e in new}), len(new)),
+          (slot + 1, [slot], 12))
+    check('texlist: each inside its texture', all(0 <= e.u0 < e.u1 <= 1 and 0 <= e.v0 < e.v1 <= 1 for e in new), True)
+    d, texs = nut.load(os.path.join(out, 'img-%05d.nut' % slot))
+    check('the new texture: one, id 0x2800FE33, BC3 256 x 256', [(x.tex_id, x.fmt & 0x3F, x.w, x.h) for x in texs],
+          [(H.TEXTURE_ID, 0x33, 256, 256)])
+    rgba = nut.decode(d, texs[0])
+    e = t.find('inf_dmg_mw_icon')
+    x, y = int(round(e.u0 * 256)), int(round(e.v0 * 256))
+    cell = rgba[y:y + 120, x:x + 120].astype(np.int32)
+    icon = np.asarray(Image.open(icon_path).convert('RGBA')).astype(np.int32)
+    err = np.abs(cell - icon)
+    check('the icon decodes back to the user\'s (BC3: mean error < 4, alpha < 3)',
+          (bool(err[..., :3].mean() < 4), bool(err[..., 3].mean() < 3)), (True, True))
+    # (a package holds only the new / changed files: the .nut files it has besides the new one)
+    same = [fn for fn in os.listdir(src) if fn.endswith('.nut') and os.path.exists(os.path.join(out, fn)) and
+            open(os.path.join(src, fn), 'rb').read() != open(os.path.join(out, fn), 'rb').read()]
+    check('the other .nut files (those in BUILT_DMG_DIR) unchanged', same, [])
+    print('%d failure(s)' % len(FAILS))
+    sys.exit(1 if FAILS else 0)
+
+
+if __name__ == '__main__':
+    main()

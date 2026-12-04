@@ -392,6 +392,7 @@ The grown text region (`textregion` / `grow:0x04C00000`) holds, in order:
 | `0x04BFE800` - `0x04C00000` | **reserved: the cave's `.bss`** (its tables, zero in the RPX; cem13 0x04BFE800 - 0x04BFFA84, cem14 - 0x04BFFF0C) | `tools/cementoss_cave.py` `BSS` |
 | `0x04C00000` - `0x04C0C000` | **the cave's second region** (cem15 on): code put in `.text.cave2` (`CAVE2` in cementoss_cave.c), then all the cave's read-only data and `.data` (cem15: 3 660 bytes; cem16: 12 492) | `tools/cementoss_cave.py` `CAVE2` / `LIMIT2` |
 | `0x04C0C000` - `0x04C10000` | its tables (`.bss.cave2`, zero in the RPX; cem15 to 0x04C0CA80, cem16 to 0x04C0CF00) | `tools/cementoss_cave.py` `BSS2` |
+| `0x04C10000` - `0x04C11000` | **Mewtwo's cave** (over cem16: the text grown to 0x04C11000): its header (`mw_head`: 'MW2H', the panel update it chains), the Time Stacks HUD's code and tables; it hooks the damage panel's update word after `cem_panel_hook` (`fighters/mewtwo/README.md`) | `tools/mewtwo_cave.py` |
 
 Before cem13 the `.bss` sat inside the cave right after its code (cem12: to `0x04BFCD6C`). The builder asserts every
 word from `0x04BFE258` to `0x04C00000` is zero (or its own, over an older cave). Over an older cave (`--over`) it writes
