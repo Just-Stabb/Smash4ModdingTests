@@ -2397,3 +2397,96 @@ All of them: `RB_EFFECTS=rewind`, `DL_CALL=1`, `DL_REDIRECT=auto`, `DL_KEEP=coun
 - The dust's path: P154's FR lines at frames 550, 826, ... (one before each teardown) name what the graphics side read.
 - Whether the unattended run works: each session's `_smash4_done.txt` and the `[auto]` lines in its probe log (the scenes, the
   menu tape's reads replayed, left live and missed).
+
+## Research after run 57 (no tests): the batch's time, the misplaced first frames, the particles' random course, cleanup
+
+**Where a sync batch's time goes** (run 57's P148, 4 frames back every 4th frame, 886 batches; medians from its `K` / `KT` lines
+and 0060's `ms each` lines; `cemu/README.md`, "Where a pass's time goes (0065)"):
+
+| Part | ms | Cut |
+|---|---|---|
+| the heap walk before the restore (0023) | 0.73 | shared with 0025 since 0063 |
+| 0025's ranges | 0.63 | 0063: from the same walk (about 0.6 off) |
+| the kills, teardowns, 0041 / 0053, 0058 / 0059's copies, lists | 0.45 | - |
+| the pages put back (about 565) | 0.39 | already only the pages written since (incremental) |
+| the heap checks after the restore and the batch (`RB_HEAP_CHECK=on`) | 0.5 | `RB_HEAP_CHECK=restore` (run 58 / 59) |
+| four re-run steps | 2.85 | can't: the game's simulation |
+| four re-run saves (each mostly the write watch, 0.3) | 1.22 | 0063's merged saves keep one (about 0.9 off); 0065's buffer a little more |
+| the rest of the four passes, the parked render threads, the others | about 3.7 | 0065 splits it |
+| the batch | 10.0 (mispredict 2: 6.2) | about 8 expected with 0063 (unconfirmed) |
+
+The budget is about 9 ms (the frame's 16.7 ms less the logic thread's own 7.7 ms). Ideas checked and dropped: skipping re-run
+draw sides (they compute the collision, joint matrices and camera the next step reads, run 1's P2, and build display lists live
+renders call later: 35 - 69 calls per 600 frames in P148); skipping the re-run passes' GX2 calls (the same lists); the park
+(0.01 ms a park); a barrier on the command manager (up to 2 vsyncs a rollback, earlier). Emulator rollbacks elsewhere (GGPO
+games, Brawlback on Dolphin, RetroArch's run-ahead) all re-run whole frames and stay under budget with a cheap state copy; here
+the copy is already incremental (dirty pages from the write watch), so what's left is the game's own work per re-run pass.
+Still open, for after run 59's split: what the 0.8 ms of each re-run pass outside the step and the save is (the draw side's own
+work, a wait, or the host between thread slices), and whether the write watch's reset (about 0.35 ms a save) can be cheaper
+(fewer regions, or the reset only for the pages it returned).
+
+**The misplaced first frames (DK's back-air trail).** No new logs this round. Three candidates, and how run 59's P159 against
+P155 (`tools/rollback/compare_fxdraws.py`) tells them apart:
+- a stale ring slot: the effect's first draw after a restore reads a ring block the pending frames still held (0058's copies);
+  its bytes then match P155's draw of an earlier frame (the tool's nearest match is a frame or two before);
+- a pre-rollback transform: the emitter's spawn matrix taken from the bone matrices the draw side computed before the restore
+  (matches P155's draw of the frame the rollback started at);
+- a pending frame's matrix: the spawn read from the frame on its way to the screen (matches the frame before the live one).
+A fix goes behind a setting once one of these matches; none can be told apart without P159's draws.
+
+**The particles' random course (a design, not built).** The gameplay is identical (G lines), but the particles' own random
+numbers (the effect library's) aren't found yet. Plan: (1) find it with a hunt like 0011's: over a few live frames, the words in
+the effect heap and the effect library's data that change every frame with particles alive, tested against the generators the
+library could use (a 32-bit LCG, xorshift128's four words), and logged with who wrote them (the attribution); (2) reseed it at
+each pass's start from (the session's seed, the frame), in live and re-run passes alike (`CEMU_SMASH4_FX_RESEED=1`, off by
+default), so the same frame draws the same particles in any run; (3) check with FXDRAWS that P155 and a rollback session then
+draw byte-identical particle frames. Risk: a generator also used by the gameplay would change the match (the G lines show it at
+once).
+
+**Cleanup before phase 3 (notes only, nothing removed):**
+- dead: 0024's `RB_SKIP_DRAW_WAIT` (hung in run 18, never on), 0050's `RB_PRESENT_WAIT` (never helped), 0031's `RB_PRESENTS=kick`
+  (0040 replaced it), 0061's `FXJUMP=1 / 2` (noise in run 57; keep `watch` until the dust and the misplaced frames are closed),
+  `PROBE2_OFF` / `HASH_EVERY` / `CHECKSUM_BLOCKS` (every session sets them the same way: make that the default);
+- diagnostics to fold into one optional log (`CEMU_SMASH4_DIAG`): GPUCHECK, GPUSEQ, DRAWREC, DRAWREFS, DRAWTRACK (0045),
+  FXDUMP, FXWORDS, GAMEPLAY_VALUES, FXDRAWS (keep until the misplaced frames are closed), 0011's hunt and watched words,
+  0013 - 0015's traces, 0021 / 0022 / 0026's waits, 0039's draw-wait timing, 0060's part timing, 0063's presents, 0065's split;
+- defaults to settle with run 59: `RB_HEAP_CHECK=restore`, `RB_RERUN_SAVES=reach` (then drop `all`), `RB_CHECK=0` for play;
+- folding: 0001 - 0065 into a few patches by subject (determinism; the snapshot and the re-run; effects; display lists and the
+  GPU; sound; diagnostics), the settings above as their defaults.
+
+## Run 59: P155 - P161, by hand (replaces run 58; the pass split)
+
+Run 59 replaces run 58: the same sessions under new numbers, on the build with 0065 (`cemu/README.md`, "Where a pass's time
+goes (0065)"), plus mispredict 2. Every session is a double-click as before run 58: no RUN file, no PowerShell, no menu tape.
+
+Get the newest build (Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list
+`0065-smash4-rollback-pass-split.patch`. Unzip `Phase2_run59_bat_files.zip` (the bats only) into the folder with the new
+`Cemu.exe`. Keep `tape_C8.bin` and `P1_smash4_checksums.log` in Cemu's log folder.
+
+Each session: double-click it, set up the same match as in C8 (Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+vs a level 9 CPU Mario), don't touch the controller once it starts, let it play through the results back to the main menu, wait
+about a minute, close Cemu. The window renames the logs to `P15x_...`. P160 is the exception: close Cemu once the match timer
+reads 0:20.
+
+| Session | Mode | What it tests | Watch for |
+|---|---|---|---|
+| P155 | no rollback (`RB=save`), FXDRAWS 2290 - 2310 and 3560 - 3600 | the reference for P159's draws | nothing should be off: it's the plain game |
+| P156 | sync, 4 back every 4th frame, 0063's cuts (`RERUN_SAVES=reach`, `HEAP_CHECK=restore`) | the speed with the cuts; 0065's split | fps dips below 60 (note the timer) |
+| P157 | as P156 with run 57's costs (`RERUN_SAVES=all`, `HEAP_CHECK=on`) | what 0063's cuts gain (0065's buffer is in both) | the same; it may dip more |
+| P158 | mispredict, `RB_DELAY=4`, `RB_GAP=0`, the cuts | the realistic case's speed | dips, DK snapping, a sound twice |
+| P159 | as P156, FXDRAWS as P155, `FXJUMP=watch` | the misplaced first frames against P155 | an effect in the wrong place for a frame (the timer; 0:04 is the back air) |
+| P160 | as P159 without FXDRAWS, `RB_RD_DEFER=0`, by hand to 0:20 | the dust's path (FR lines) | the black dust is expected here |
+| P161 | mispredict, `RB_DELAY=2`, `RB_GAP=0`, the cuts | the shallow realistic case, with the split | dips (run 57's P146 held 60) |
+
+All of them: `RB_EFFECTS=rewind`, `DL_CALL=1`, `DL_REDIRECT=auto`, `DL_KEEP=count`, `EFT_RINGCOPY=auto`, `SND_WINDOW=1`,
+`RB_SKIP_STREAM=wait`, `RB_RD_DEFER=4` (P160: 0), `DRAWTRACK=0`, `DRAWREFS=0`, `RB_CHECK=0`; the G checksum against P1 on every
+frame. Send every `P155_` to `P161_` file, zipped.
+
+**What it decides:**
+- The frame rate: `0063: presents` in P156 / P158 / P161 against P157 (late presents, batches by wall time), and `KT` / `K` lines.
+- Where the rest of a pass goes: `0065: the logic thread's time between marks`, re-run passes: `step -> step return` is the step,
+  `step return -> saved` the save, and the pairs from `saved` round to `step` the draw side, its wait and the loop. The biggest of
+  those is the next cut.
+- The misplaced first frames: `compare_fxdraws.py P159_smash4_fxdraws_s1.txt P155_smash4_fxdraws_s1.txt` (the three candidates
+  above).
+- The dust's path: P160's FR lines one frame before each teardown.

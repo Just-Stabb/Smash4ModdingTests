@@ -72,6 +72,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0062-smash4-rollback-detector-noise-instance-watch.patch` | 0061's noise cut and the black dust's memory watched (phase 2, on top of 0001 - 0061): run 56's FJ lines were the game's writes after a draw call and reset records. Each address keeps 6 builds with size and kind, the bytes are hashed again at the next live save, only the effect heap by default (`CEMU_SMASH4_FXJUMP=2` adds the rendering area), no line before the match; every model instance 0046 / 0060 releases is watched for 8 frames and the GPU's reads over it compared with its bytes before the release (FR lines) |
 | `patches/0063-smash4-rollback-frame-rate-cuts-draws-written.patch` | The frame rate cut and measured, the draws written (phase 2, on top of 0001 - 0062): re-run saves no later rollback lands on merged into the batch's next one (`CEMU_SMASH4_RB_RERUN_SAVES`), 0025 reuses 0023's walk, every present timed (late ones counted every 600 frames, batches by wall time); the GPU check sees the remapped uniform blocks (the models') and, while 0062 watches, the textures; `CEMU_SMASH4_FXJUMP=watch`; `CEMU_SMASH4_FXDRAWS` writes every draw of chosen live frames with its bytes |
 | `patches/0064-smash4-unattended-runs.patch` | Unattended runs (phase 2, on top of 0001 - 0063): the menus recorded once and replayed by scene (`CEMU_SMASH4_MENUTAPE`), `smash4_done.txt` written when the run is over or has failed (`CEMU_SMASH4_AUTO_EXIT`, `AUTO_START_WAIT`, `AUTO_STOP_FRAME`), for `RUN58.bat` / `smash4_auto.ps1` to close Cemu and go on |
+| `patches/0065-smash4-rollback-pass-split.patch` | Where a pass's time goes (phase 2, on top of 0001 - 0064): the logic thread's time between a pass's marks (restore end, save done, draw wait called / returned, render kick, scene step, step return), live and re-run apart, logged every 600 frames; the write watch's addresses gathered in a per-thread buffer instead of a 0.5 MB zeroed vector at each save |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -159,6 +160,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0061-smash4-rollback-misplaced
 git apply path\to\Smash4ModdingTests\cemu\patches\0062-smash4-rollback-detector-noise-instance-watch.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0063-smash4-rollback-frame-rate-cuts-draws-written.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0064-smash4-unattended-runs.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0065-smash4-rollback-pass-split.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -3200,6 +3202,42 @@ it back on its reads), a read past the tape left to the live pads, `smash4_done.
 second battle and on no battle in time (`cemu/tests/rollback_store_test.cpp`).
 Built with MSVC on Actions: run 47356261085 (commit c2fff3d; every step passed; no warning in the changed files).
 
+## Where a pass's time goes (0065)
+
+Run 57's sync batches, 4 frames back every 4th frame (P148's 886 `K` / `KT` lines, medians): 10.0 ms a batch, of it the restore
+2.26 ms (0060's parts: the heap walk before it 0.73, 0025's ranges 0.63, the pages 0.39, the after-checks 0.5 with
+`RB_HEAP_CHECK=on`, the kills, teardowns and copies 0.4), the four re-run steps 2.85 ms, their saves 1.22 ms, and the rest of the
+four passes with the other threads about 3.7 ms (`KT`: the logic thread's guest time 7.54 ms in all, the parked render threads'
+0.46, the others' 0.54, no guest thread 1.48). 0063 takes off about 2 ms of that (merged re-run saves about 0.9, one heap walk
+about 0.6, `RB_HEAP_CHECK=restore` about 0.5): about 8 ms is expected in run 59's P156, against a budget of about 9 ms (the frame's
+16.7 ms less the logic thread's own 7.7 ms). Each re-run pass costs about 1.9 ms (`re-run passes 1.87 - 1.94 ms avg`), of which
+the step 0.77 and the save 0.32; the other 0.8 isn't broken down by any log yet. 0065:
+- **The pass split.** The logic thread's time between consecutive marks: the restore's end, a save done (live and re-run), the
+  draw side's wait for the render called and returned (0x033026EC / 0x033026F0), the render kick (0x03302E88), the scene step's
+  start (0x033FA7D4) and the step's return (0x033FA7E8), summed by (from, to), live and re-run passes apart, logged every 600
+  frames (`0065: the logic thread's time between marks (N marks); live passes; ...; re-run passes; ...`, each pair with its count,
+  average and longest). Timestamps only: nothing the game sees changes; the mark count is the counter. A pair across a live /
+  re-run change isn't counted.
+- **The write watch's buffer.** 0007's `GetWrittenPages` made the caller's vector one entry per page of the range (69,221 for the
+  270 MiB snapshot: 0.5 MB zeroed at every save, live and re-run) before `GetWriteWatch` filled it; now a per-thread buffer that
+  only grows takes the addresses and only the written ones are appended. Same pages, same order. The write watch itself (about
+  0.35 ms a save: `write watch 0.348 - 0.435 ms avg`) is most of a save's cost and stays.
+
+What can't be cut (from the code and the logs):
+- **The re-run draw sides.** Run 1 (P2) showed the draw side computes state the next step reads (the stage's moving collision,
+  the fighters' joint matrices, the camera; `Smash4Probe.cpp`, "the re-run (0008): whole main-loop passes"), and display lists a
+  re-run pass builds are called later by live renders (`calls of lists last built in a re-run pass` 35 - 69 per 600 frames in P148).
+  Skipping the draw side, or its GX2 calls, in re-run passes would break both. The split shows how much of the 0.8 ms is the draw
+  side and how much is waiting.
+- **The re-run steps** (0.71 ms each): the game's own simulation, as in every emulator rollback (GGPO, Brawlback on Dolphin and
+  RetroArch's run-ahead all re-run the frames whole; they stay under budget by a cheap state copy, not by skipping frames).
+- **The park** (render threads idle at each save): 0.008 - 0.012 ms avg a park in P148, not a cost.
+
+Checked here: 0001 - 0065 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from);
+`cemu/tests/rollback_store_test.cpp` (0065's case: the pairs summed live and re-run apart, none across the change or outside a
+session, the log clearing them) passes, also with AddressSanitizer. The Windows write-watch change can't be compiled here.
+Built with MSVC on Actions: run 47364181515 (commit 482f6da; every step passed; no warning in the changed files).
+
 ## Where phase 2 stands (after run 57)
 
 Run 47 (`docs/rollback-netplay.md`, "Phase 2 results: run 47" and "Phase 2 milestone"): with 0001 - 0053, sync rollbacks two
@@ -3249,8 +3287,10 @@ Run 57: it doesn't (57.8 - 59.6 live frames a second without the detector): a 10
 room; 2 frames back on wrong guesses holds 60.0. The black dust (0060 off) falls one frame before each teardown; 0062 couldn't see
 the models' reads (Cemu's remapped uniforms). 0063 cuts the batch (merged re-run saves, one heap walk) and counts late presents;
 0064 makes the runs unattended. Holding 60 fps at depth 4 every 4th frame and in mispredict 4 is now an exit condition of phase 2.
+After run 57, with no tests: 0065 splits a pass's time and trims the write watch's buffer; run 59 (by hand, P155 - P161)
+replaces run 58 with the same sessions on that build (`docs/rollback-phase2.md`, "Run 59").
 
-The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0064 into a few patches
+The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0065 into a few patches
 with these defaults, and the plan for what's left before real netplay (misprediction mode, the transport, depth, the particles'
 random course, rumble), are in `docs/rollback-netplay.md`, "What's left before real netplay".
 
