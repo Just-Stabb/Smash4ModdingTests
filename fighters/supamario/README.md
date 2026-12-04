@@ -5047,3 +5047,152 @@ stage's), 100 at most, all let go; S4UW's paused count and mode; the base's fill
 64 ok; `eft_vertex_test` 0 failures; `msc_stack_check` 0 of 2511 (globals 127 of 128), the projectile's 0 of 48;
 `fighter_texture_ids.py check` 0 errors; `import_call_check` 0 on both exes. Sm4shCommand unchanged (no command or
 slot). 0 failures.
+
+## Ultra Instinct v15 (`supamario_ultrainstinct_v15.zip`; exe unchanged: `exe_v46z_ui10`; Sm4shCommand unchanged)
+Over v14. Changed: the MSC only (`fighters/supamario/supamario.c`; the values in `tools/supamario_ui15.py`, added to
+`supamario_ui_build.msc_values`). The user: Secret Sensation "active from frame 1"; the throw vanish ("if he presses
+an attack+direction or tilt input during his throws (except down throw) he does a vanish towards the opponent to hit
+the aerial version of the input", "make the vanish happen later than pressed so that the throw finishes and the vanish
+comes a bit after, predicting the trajectory of the opponent", "the vanish should teleport him behind the opponent no
+matter what aerial vanish is used. Forward air should teleport behind the opponent at a different timing so that the
+attack can still land the sweetspot"); the Kamehameha's vanishes ("when Supamario is in UI, please make Kamehameha
+teleport a set distance away and at the same height as an opponent right before firing if it's fully charged but the
+button isn't released. Also please make it so tapping a direction teleports Supamario a set distance when charging
+Kamehameha in UI. The distance should be short and it should be repeatable with a small cooldown per teleport", "The
+tap vanishes should also be once per airtime but should apply the check right before the beam fires", "Can you make
+it so that holding a direction counts the same way tapping does, but the first vanish should only happen about 8
+frames after charging").
+
+**Build:** v14's full build can't be run again (its base inputs, `cb/base/supamario`, v13's output and XV2's
+1510_GKS_HKN, are gone from the scratchpad). The MSC alone is compiled over v14's complete output with v14's build ids
+(its `ultrainstinct.json`: effect / sound ids, overlays, mesh index): `supamario_godfist_build.msc()`'s steps
+(`supamario_kame_build.supamario_values` + `substitute` + msclang). The route proven first: v14's `supamario.c` with
+`SS_ON` 5 gives v14's `supamario.mscsb` byte for byte (sha1 a402906055cf0bb314e44ae2ab9c35a7580a078b, 373648 bytes).
+Every other file of v14's install is unchanged.
+
+### 1. Secret Sensation from its first frame
+- `SS_ON` 0 (`tools/supamario_ui_build.py`): the counter shape (the cave's ShieldModule group 1) on from frame 0 to 29,
+  off at 30; the 45-frame stance unchanged.
+- **The catch (found by the new test):** the per-frame hook's `ui_shape` switches the autododge's shape off when he
+  leaves the autododge's statuses, going by TIMER_5 (`UI_V_SHAPE`), which Wait left "on" (3, counting down). On the
+  stance's next frame the hook saw 0x155 with TIMER_5 still above 0.5 and switched the shape **off**; v14's `SS_ON` 5
+  switched it on again later, but with 0 nothing would have: the shape off for the whole stance. Now `ss_init` writes
+  TIMER_5 0 (the stance's shape isn't the autododge's: the hook leaves it alone) and `ss_loop` renews the shape on
+  every frame of its window (ui_shape's v9 way: the game's ShieldModule re-init can drop the group, and the ON call has
+  no side effect). `ss_init` also puts it on at the main (the coordinator's edit, kept).
+- Proven for every order of the hook and the status's main on the entry frame (the game's is unknown): the hook first
+  with Wait still read, the hook after the main and its loop with 0x155 read, the test's model; and the game dropping
+  the shape mid-window: up at the end of every frame 0-29, down from 30. The coordinator's edit alone fails all four.
+
+### 2. The throw vanish (tv_*)
+- **When:** transformed, in his forward / back / up throw (status 0x3E, motions 0x78 / 0x79 / 0x7A); never the down
+  throw (0x7B); never untransformed.
+- **Input:** attack pressed with the control stick past 0.3, or the C-stick flicked past 0.6 after being under 0.25
+  earlier in the throw (a C-stick held from the grab doesn't count). The direction is read **along his facing at the
+  throw's start** (back throw turns him at its frame 44; the stick is still read as he faced at the grab), the larger
+  axis wins: forward / back / up / down -> forward / back / up / down air. Neutral attack (or the stick under 0.3) does
+  nothing. The first input of the throw is kept; once per throw.
+- **Only queued:** nothing comes out on the press; his input buffer (`BUFFER_CLEAR`) is emptied on every throw frame
+  from the press on and on the first frame after (the press can't come out as a tilt / smash when the throw ends).
+- **Timing:** the throw plays to its end (no IASA in his throws: the motion's end, Wait). **`TV_DELAY` = 8** frames
+  after it (the first frame out of the throw is 1; at 8) he vanishes (the vanish lines `UI_FX_VANISH` and the vanish
+  sound where he stands, hidden) and asks his aerial status (0x34); on the next frame its main (func_311, which picks
+  the aerial's motion) gets the queued motion, puts him at his spot facing as below, stops his speeds, shows him with
+  the lines. The aerial is his own: its hitboxes, its landing lag, everything; no invulnerability added.
+- **The prediction:** the thrown fighter's slot is the one in Thrown (0x44) within 40 of him; its launch is its first
+  frame out of 0x44; its frames in flight count only the frames it moved (hitlag left out). At the vanish: its last
+  frame's way v, frames in flight n, its gravity g / max fall F (fighter_param 0x03000018 / 0x03000019 by kind, from
+  `reference/spreadsheets` for kinds 0-0x40; the extra kinds at their base fighter's: an approximation for the
+  Ultimate ports with their own stats); the knockback speed is v + (0, min(g n, F)); then stepped 1 + the aerial's
+  frame frames (the aerial's main is the frame after the vanish): |knockback| less 0.051 a frame along its line,
+  gravity g more a frame up to F. A grounded fighter is held at its height; a solid floor met on the way (Line_Test)
+  is where it lands. The point aimed at: its position + 7 up (its middle).
+- **The side rule (one place: `tv_place`):** every direction puts him **behind** the fighter: on the far side of the
+  predicted point from where he stood at the throw's end (his facing when it is within 1 above / below him).
+  - Forward air: behind, facing back toward it, placed for its **sweetspot** (frames 17-20 the 14% spike, angle 280,
+    in his game script; ID 1, RArmJ, X 3.4, radius 4.6) at **frame 17**: its centre 10.49 in front of him, 11.17 up.
+  - Back air: behind, **his back to it**: its clean hit (10.5%) is its first active frame, **frame 6** (ID 1, RLegJ,
+    X 1.6, radius 5.9: 8.19 behind him, 6.89 up).
+  - Up air: behind and **below**, facing it: no sweetspot, its first active frame **4** (ID 1, RKneeJ, X 3.8, radius
+    5.5: 7.91 in front, 17.80 up).
+  - Down air: behind and **above**, facing it: the drill's first hit, **frame 5** (ID 2, the lowest, TransN Y -1,
+    radius 5): right over his feet, so he is put 2.5 past the point (half its radius: the point stays in it).
+  - How far past it: the hitbox's own reach toward it, at least 3, never more than half its radius past its reach.
+    Height: the point less the hitbox's height plus his own fall over those frames (his gravity from rest). Not into
+    the stage (a solid floor between the point's height and the spot: on it) and 30 inside the blast zone.
+  - The hitbox centres were measured (`tools/supamario_ui15.py measure`) from his own animations (main.pac's C05
+    AttackAir F / B / Hi / Lw) on Mario's skeleton (model.vbn / model.jtb: the clone's; bones by the jtb, the bind
+    pose for untracked bones), and the script check reads each hitbox from his game.bin.
+- **Cancels (between the throw's end and the vanish):** he must stay in a passive status: Wait, Walk, WalkBrake, Turn,
+  Fall, Squat .. SquatRv, the teeters (Ottotto / OttottoWait). Anything else ends it: a jump, an attack, a special, a
+  shield / dodge, a dash, a grab, being hit or grabbed, the autododge. The thrown fighter KO'd (Dead / Rebirth / Entry)
+  or gone (its slot empty): nothing. His own KO clears it. If the aerial never starts (hit on the frame it was asked),
+  he is shown again the next frame.
+- **State:** TIMER_8-14 (unused before; kept negative: a timer counts down only above 0), TIMER_15 the Kamehameha's.
+
+### 3. The Kamehameha's vanishes (km_*; transformed only)
+- **Tap / hold vanishes while charging:** from the charge's **8th frame** (`KM_FIRST` 8, the charge's count: motion
+  frame 6 is its first) the control stick past 0.5 moves him **`KM_TAP_DIST` 15** that way (about his height), in
+  **8 directions** (the stick's angle to 45 degrees on screen; the borders at 22.5), with the vanish lines at both ends,
+  the vanish sound, hidden 2 frames (`KM_HIDE`). One every **`KM_TAP_CD` 12** frames: a held direction gives a series
+  at that interval, a tap gives one. A direction pushed earlier and still held fires on frame 8; one let go before
+  frame 8 is **dropped** (not buffered). The charge goes on (his speeds stopped; the air charge's float goes on).
+  Stopped short of the stage on the way (Line_Test from 2 over his feet: a floor -> on it; a wall -> 3 back; a ceiling
+  -> his feet 14 under it; moving down the passable platforms count, moving up they don't), never into the ground,
+  kept 30 inside the blast zone. On the ground a move along the floor keeps him grounded (his X).
+- **Full-charge vanish:** the charge full (100) with special still held (the auto fire; a release fires as before):
+  5 frames before the beam (`KM_LEAD_HIDE`) he vanishes (lines, sound, hidden); 3 frames before it (`KM_LEAD`) he is
+  put **`KM_DIST` 35** from the **nearest live opponent** (any slot, not KO'd) on his own side of it, at its height,
+  facing it, shown with the lines; the beam fires at it. The spot: a solid floor from 30 over it to 4 under it (or a
+  platform from just over it to 4 under) -> on that floor (so a spot at or under the ground's height is on the
+  ground; he lands the frame after when he was in the air); otherwise in the air (he fires airborne). Kept 30 inside
+  the blast zone. Nobody: no vanish.
+- **Once per airtime (both kinds):** nothing is used by a charge's start or a vanish; right before the beam fires
+  (`kame_n_generate`), **in the air**, a charge that made any vanish (a tap or the full-charge one) uses the airtime
+  up (TIMER_15 -1). Used: later charges in that airtime have no tap vanishes and no full-charge vanish (they fire where
+  he is). A charge left without firing uses nothing; a charge without a vanish uses nothing. Landing or a ledge
+  (cliff statuses 0x72-0x7A or his situation not air) give it back; a hit doesn't (a KO does). On the ground no limit.
+- Leaving the move while hidden (a hit): its end shows him.
+
+### Not confirmed in game / approximated
+- The order of the per-frame hook and a status's main on its first frame (covered both ways for Secret Sensation).
+- That the aerial status asked from Wait starts airborne where func_311 puts him (its pre makes it an air status);
+  the fall model's first frame (his gravity from the aerial's first frame on: +-1 frame, under 1.5 units for forward
+  air); that the game's hitbox frame is the motion frame of the same number.
+- The thrown fighter's flight: Smash 4's knockback decay (0.051) and gravity, measured from its own movement, no DI,
+  no tech / bounce (a solid floor on the way: it lands there); the extra kinds' gravity at their base fighter's. The
+  test also starts the fighter's gravity a frame later: still inside every hitbox.
+- Up air against a fighter within ~11 of the floor: he can't be under it (he is put on the floor behind it, facing it,
+  and the hitbox (17.8 over his feet) doesn't reach): the floor's limit.
+- The hitbox centres come from Mario's skeleton with Supamario's animations (the clone's model: the same skeleton).
+- Line_Test against the real stages (the tests' stage is a model: a block, its sides, a passable platform).
+
+### Ultra Instinct v15, results
+`supamario_ui_test.py --exe --package --since` (since: v14's build) **567 ok, 1 known artifact, 3 skipped**. v15's
+own checks: Secret Sensation's shape up at the end of every frame 0-29 and down from 30 in all four hook orderings (the
+v14 source with only `SS_ON` 0 failed all four: the hook's shape update dropped it on frame 1 while the Wait timer
+still ran; `ss_init` now clears it and `ss_loop` renews it every frame); the throw vanish's delay, 50 throws per
+direction (forward / back / up throw, knockback 60-110, Mario / Fox / Jigglypuff / Bowser / Sephiroth, both facings)
+with his hitbox on the simulated fighter at the hit frame, at most 2.10 off for forward air's sweetspot (radius 4.6),
+0.51 back air (5.9), 4.62 up air (5.5), 2.50 down air (5.0), always on the far side, facing as asked (18 of the 50 up-air
+throws put the fighter too low for him to be under it: he is on the floor behind it, hitbox short, the floor's limit),
+robust to the other gravity start; the input / window / cancel / down-throw / untransformed / opponent-gone checks; the
+Kamehameha's 32 (holding repeats every 12 frames, nothing before the charge's frame 8, a held direction's first vanish on
+frame 8, an early tap dropped, the 8 directions, the floor / platform / wall / blast-zone clamps, the full-charge spot,
+height, facing, ground / air, the nearest live opponent and nobody, once per airtime applied at the beam, nothing used
+by a cancelled charge or one with no vanish, given back on landing and a ledge, not on a hit or a jump, no limit on the
+ground). The one failure is v14's Hkn_Fir ring check, which compares the ring alpha with the `--since` build expecting
+v13's (x2): with v14's build as `--since` the unchanged ptcl reads x1, so it is a test artifact (v13's build is no
+longer in the scratchpad to run it as v14 did). Skipped (their base folder, `cb/base/supamario`, is gone): the v4
+script lookup, the v5 aura, the silver hair / eyes models; `supamario_sf_test`'s v12 foot test likewise.
+`supamario_godfist_test` 566 ok, `supamario_corebreaker_test` 104 ok (0 failures); `supamario_timeskip_test` 195 ok,
+3 failures (the grass / grey effect-render energy numbers of ts_hit / ts_e11: the effect data is byte-identical to v14,
+so not v15; the renderer run differs from v14's record); `supamario_sledgehammer_test` 140 / 1 and
+`supamario_fakedeath_test` 46 / 1 ("every other script as the user's": vanilla Mario stood in for the missing user
+base); `msc_stack_check` 0 of 2558 (globals 127 of 128), the projectile's 0 of 48 (27); `fighter_texture_ids.py check`
+0 errors; `eft_vertex_test` 0 failures. Not run (their inputs are gone; the exe is unchanged since v14):
+`supamario_ui_cave_test` (exe_v46z_outline5), `mesh_vis_test`, `outline_shell_test`. The rebuild: v14's source with
+`SS_ON` 5 over v14's output reproduces v14's `supamario.mscsb` byte for byte (sha1 a402906055cf0bb314e44ae2ab9c35a7580a078b,
+373648 bytes); v15's is 386384 bytes (sha1 73b60abfbd1a43d7ecfc9945f2dedab69fa0f77e), reproducible. Sm4shCommand /
+ModAnimNames unchanged (no new script, slot or command). The user's `KAME_VANISH_FIRST` 8 is `KM_FIRST` in
+`tools/supamario_ui15.py` (`UI_KM_FIRST` in the C).

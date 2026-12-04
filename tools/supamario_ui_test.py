@@ -39,6 +39,13 @@ import supamario_sf_build as SF  # noqa: E402
 import supamario_ui_fx11 as FX11  # noqa: E402
 
 PROBLEMS = []
+SKIPPED = []
+
+
+def skip(name, why):
+    """v15: a test whose input isn't there (the base fighter folder, the XV2 skill folder): said, not passed"""
+    print('SKIP %s: %s' % (name, why))
+    SKIPPED.append(name)
 
 
 def fbits(x):
@@ -186,6 +193,14 @@ class Run:
         return vm
 
     def fn(self, vm, name):
+        """v15: by the source's function order (msc_stack_check's, every definition) when it names every script;
+        else FT.func_index (counted from the end: it misses the func_N defined after the added ones, so a function
+        before them, the Kamehameha's kame_n_*, came out shifted)"""
+        if not hasattr(self, 'names'):
+            import msc_stack_check as MSC
+            self.names = MSC.function_names([os.path.join(HERE, '..', 'fighters', 'supamario', 'supamario.c')])
+        if len(self.names) == len(vm.m.scripts) and name in self.names:
+            return vm.func(self.names.index(name))
         return vm.func(FT.func_index(vm, name))
 
     def call(self, vm, name, *args):
@@ -860,8 +875,10 @@ def ss_tests(r):
     check('Secret Sensation (transformed, grounded down special): its stance motion 0x245',
           [e[2] for e in g.ev('motion')][:1], [B.MOT_SS])
     sh = [(e[0], e[2]) for e in g.ev('shield')]
-    check('  the counter shape on at %d, off at %d (Marth-like)' % (B.SS_ON, B.SS_OFF), sh[:2],
-          [(B.SS_ON, (0, 2, 0, 1, 1)), (B.SS_OFF, (0, 2, 0, 0, 1))])
+    check('  the counter shape on at %d (v15: renewed every frame to %d), off at %d (Marth-like)' % (B.SS_ON, B.SS_OFF - 1,
+                                                                                               B.SS_OFF),
+          (sorted({n for n, a in sh if a == (0, 2, 0, 1, 1)}), [n for n, a in sh if a == (0, 2, 0, 0, 1)][:1]),
+          (list(range(B.SS_ON, B.SS_OFF)), [B.SS_OFF]))
     check('  no counter: Wait after the %d-frame stance' % B.SS_END, (g.status, g.n), (0, B.SS_END - 1))
     g, vm, zs = ss_run(r, form=0.0, frames=1)
     check('  not transformed: the grounded down special is Fake Death (motion 0x229)',
@@ -954,6 +971,650 @@ def ss_tests(r):
     g, vm, zs = ss_run(r, rec=(1.0, 30.0, 0.0, True), at=10, frames=13, stop_at=B.SS_STOP_MAX + 5)
     check('v10: the fallback: past %d frames of the counter the asks stop (0) even if he hasn\'t arrived'
           % B.SS_STOP_MAX, g.vars.get(B.V_STOP), 0.0)
+
+
+# ===================================================================
+# v15 (fighters/supamario/README.md "Ultra Instinct v15"): Secret Sensation's shape from its first frame under every
+# order of the hook and the status's main; the throw vanish (tv_*); the transformed Kamehameha's vanishes (km_*)
+import supamario_ui15 as U15  # noqa: E402
+
+V15_STAGE = [  # (x0, y0, x1, y1, normal x, normal y, passable): a block (floor y 0, x -80..80, sides, bottom y -40) and
+    (-80.0, 0.0, 80.0, 0.0, 0.0, 1.0, False),            # a passable platform (y 30, x -30..0)
+    (80.0, 0.0, 80.0, -40.0, 1.0, 0.0, False),
+    (-80.0, -40.0, -80.0, 0.0, -1.0, 0.0, False),
+    (80.0, -40.0, -80.0, -40.0, 0.0, -1.0, False),
+    (-30.0, 30.0, 0.0, 30.0, 0.0, 1.0, True)]
+V15_BLAST = (200.0, -200.0, 180.0, -140.0)               # StageData 0-3 (the code takes them by order)
+
+
+def v15_line(x0, y0, x1, y1, solid, stage=None):
+    """the first stage line the segment meets against its normal: (kind, x, y) or None"""
+    best = None
+    dx, dy = x1 - x0, y1 - y0
+    for ax, ay, bx, by, nx, ny, passable in (stage or V15_STAGE):
+        if passable and solid:
+            continue
+        if dx * nx + dy * ny >= 0.0:
+            continue
+        ex, ey = bx - ax, by - ay
+        den = dx * ey - dy * ex
+        if abs(den) < 1e-12:
+            continue
+        t = ((ax - x0) * ey - (ay - y0) * ex) / den
+        u = ((ax - x0) * dy - (ay - y0) * dx) / den
+        if 0.0 <= t <= 1.0 and 0.0 <= u <= 1.0 and (best is None or t < best[0]):
+            kind = 1 if ny >= 0.6 else 3 if ny <= -0.6 else 2
+            best = (t, kind, x0 + t * dx, y0 + t * dy)
+    return best[1:] if best else None
+
+
+class Game15(Game):
+    """Game with the other fighters (slots: x, y, facing, status, kind, situation), the stage (Line_Test, StageData),
+    his gravity, the motion's frame / rate, special held and the status work ints"""
+    def __init__(self, **kw):
+        Game.__init__(self, **kw)
+        self.slots = {}
+        self.iw = {}
+        self.mframe, self.mrate = 0.0, 1.0
+        self.held = False
+        self.stage = V15_STAGE
+        self.vars[0x3000018], self.vars[0x3000019] = 0.08715, 1.5       # his gravity / max fall (Mario's)
+
+    def fvar(self, v):
+        if 0x0F000020 <= v < 0x0F000040:
+            s, n = (v - 0x0F000020) // 4 + 1, (v - 0x0F000020) % 4
+            o = self.slots.get(s)
+            return 0.0 if o is None else (o['x'], o['y'], 0.0, o['face'])[n]
+        for s, o in self.slots.items():
+            if v == 0x0F0000B2 + 8 * s:
+                return float(o['status'])
+            if v == 0x0F0000B5 + 8 * s:
+                return float(o['kind'])
+            if v == 0x0F000156 + 0x20 * s:
+                return float(o['sit'])
+        return Game.fvar(self, v)
+
+    def setvar(self, v, val):
+        Game.setvar(self, v, val)
+        if v == 0x0F0003D4:
+            g = self.vars.get
+            hit = v15_line(g(0x0F0003D0, 0.0), g(0x0F0003D1, 0.0), g(0x0F0003D2, 0.0), g(0x0F0003D3, 0.0), val >= 2.5,
+                           self.stage)
+            self.vars[0x0F0003D4] = 1.0 if hit else 0.0
+            self.vars[0x0F0003D8] = float(hit[0]) if hit else 0.0
+            self.vars[0x0F0003D6], self.vars[0x0F0003D7] = (hit[1], hit[2]) if hit else (g(0x0F0003D2), g(0x0F0003D3))
+            self.log.append((self.n, 'line', round(val, 1), hit))
+
+    def sys(self, sid, a):
+        f = R.i2f
+        if sid == 0x16 and a[0] == 0x6:
+            return self.iw.get(a[1], 0)
+        if sid == 0x16 and a[0] == 0x7:
+            self.iw[a[2]] = a[1]
+            return 0
+        if sid == 0x13 and a[0] == 0x1:
+            return R.f2i(self.mframe)
+        if sid == 0x12 and a[0] == 0x4:
+            self.mrate = f(a[1]) if a[1] else 0.0
+            self.log.append((self.n, 'rate', self.mrate))
+            return 0
+        if sid == 0xE and a[0] == 0x2712:
+            return int(self.held)
+        if sid == 0x2C:
+            return R.f2i(V15_BLAST[a[0]])
+        if sid == 0x20:
+            self.log.append((self.n, 'article', tuple(a)))
+            return 0
+        if sid == 0x10:
+            self.log.append((self.n, 'kinetic', tuple(a)))
+            return 0
+        return Game.sys(self, sid, a)
+
+
+def v15_ss_tests(r):
+    """Change 1 (the user: Secret Sensation "active from frame 1"): the counter shape up on EVERY frame of 0-29 and off
+    from 30, whatever the game's order of the per-frame hook (ui_tick: its ui_shape switches the autododge's shape off
+    when it leaves the autododge's statuses) and the status's main on the entry frame: (a) the hook before the main with
+    the old status (Wait) still read, (b) the hook after the main and its loop, the status read as 0x155 (v14's danger:
+    TIMER_5 from Wait said "on", the hook turned it off and only frame UI_SS_ON turned it on), (c) the test's usual model
+    (the hook before, the status already 0x155); and (d) the game dropping the group mid-window (the v9 re-init) puts it
+    back the same frame"""
+    for order in ('a', 'b', 'c', 'd'):
+        g = Game(status=0, damage=150.0, x=0.0, y=0.0, face=1.0)
+        g.vars[C.V_FORM], g.vars[B.V_AURA] = 2000.0, 999.0
+        vm = r.vm(g)
+        vm.g[18] = 0
+        g.req = None
+        r.call(vm, 'func_82')                   # the Wait frame before: the autododge's shape on, TIMER_5 3
+        g.n = 0
+        for t in TIMERS:
+            if g.vars.get(t, 0.0) > 0.0:
+                g.vars[t] = max(0.0, g.vars[t] - 1.0)
+        if order == 'a':
+            r.call(vm, 'func_82')               # st still 0 (Wait)
+        g.status = 0x155
+        r.call(vm, 'func_2265')                 # main (func_78: its loop once: frame 0)
+        if order == 'b':
+            r.call(vm, 'func_82')
+        ends = [g.shield]
+        for k in range(1, 46):
+            g.n = k
+            for t in TIMERS + (B.V_SS,):
+                if g.vars.get(t, 0.0) > 0.0:
+                    g.vars[t] = max(0.0, g.vars[t] - 1.0)
+            if order == 'd' and k == 10:
+                g.shield = 0                    # the module's re-init (ui_shape's v9 note)
+            g.req = None
+            r.call(vm, 'func_82')
+            r.call(vm, 'ss_loop')
+            ends.append(g.shield)
+            if g.req is not None:
+                break
+        want = [1] * B.SS_OFF + [0] * (len(ends) - B.SS_OFF)
+        check('v15: Secret Sensation (%s): the counter shape up at the end of every frame 0-%d, down from %d (the user: '
+              '"active from frame 1")' % ({'a': 'the hook before its main, Wait still read',
+                                          'b': 'the hook after its main and loop, 0x155 read',
+                                          'c': 'the hook before, 0x155 read',
+                                          'd': 'the game dropping the shape at frame 10'}[order], B.SS_OFF - 1, B.SS_OFF),
+              ends, want)
+    check('v15: SS_ON 0 (from its first frame), SS_OFF 30, the stance 45', (B.SS_ON, B.SS_OFF, B.SS_END), (0, 30, 45))
+
+
+# ---- the throw vanish
+THROW_LEN = {0x78: 28, 0x79: 67, 0x7A: 40}        # ThrowF / ThrowB / ThrowHi's motions (their FRAME counts)
+THROW_REL = {0x78: 13, 0x79: 44, 0x7A: 18}        # Throw_Applier's frame
+
+
+def v15_grav(kind):
+    return U15.grav_table().get(kind, U15.grav_table()[3])
+
+
+class Victim:
+    """a thrown fighter (Smash 4's knockback: launch speed kb x 0.03 along the angle, less 0.051 a frame; gravity apart,
+    from 0, its gravity more a frame (first moved frame -g) up to its max fall; hitlag frames without moving)"""
+    def __init__(self, kind, kb, angle, hitlag=4, g0_first=True):
+        self.kind = kind
+        self.g, self.f = v15_grav(kind)
+        a = math.radians(angle)
+        self.kx, self.ky = kb * 0.03 * math.cos(a), kb * 0.03 * math.sin(a)
+        self.gs = 0.0
+        self.hl = hitlag
+        self.g0_first = g0_first
+
+    def step(self, o):
+        if self.hl > 0:
+            self.hl -= 1
+            return
+        m = math.hypot(self.kx, self.ky)
+        k = max(0.0, m - U15.TV_KB_DECAY) / m if m > 0 else 0.0
+        self.kx, self.ky = self.kx * k, self.ky * k
+        if self.g0_first:
+            self.gs = max(self.gs - self.g, -self.f)
+            o['x'] += self.kx
+            o['y'] += self.ky + self.gs
+        else:                                       # gravity from the next frame (the other convention)
+            o['x'] += self.kx
+            o['y'] += self.ky + self.gs
+            self.gs = max(self.gs - self.g, -self.f)
+
+
+def tv_run(r, motion=0x78, press_at=5, stick=(1.0, 0.0), cstick=None, kb=80.0, angle=40.0, kind=3, side=1.0,
+           form=2000.0, after=None, victim_event=None, hitlag=4, g0_first=True, turn_at=None, extra=40, x0=0.0,
+           skip_main=False):
+    """Supamario (slot 1, at x0 on the floor facing `side`) throws slot 2 (kind) with `motion`; attack pressed at
+    throw frame press_at with the stick (x on screen, y) (cstick: {frame: (x, y)} instead); the victim released at the
+    throw's frame, launched kb at angle (mirrored by `side`); after: {frame after the throw: status} (his own); the
+    aerial's main (func_310 -> func_311) run when the vanish asks 0x34. Returns g, vm, info"""
+    g = Game15(status=0x3E, damage=150.0, x=x0, y=0.0, face=side)
+    g.vars[C.V_FORM], g.vars[B.V_AURA] = form, 999.0
+    g.iw[0x11000002] = motion
+    g.slots[1] = me = {'x': x0, 'y': 0.0, 'face': side, 'status': 0x3E, 'kind': 0x41, 'sit': 0}
+    g.slots[2] = op = {'x': x0 + 8.0 * side, 'y': 0.0, 'face': -side, 'status': 0x44, 'kind': kind, 'sit': 0}
+    vm = r.vm(g)
+    v = None
+    n = THROW_LEN[motion]
+    info = {'throw_end': None, 'req': None, 'path': {}, 'vis': []}
+    for k in range(n + U15.TV_DELAY + extra):
+        g.n = k
+        vm.g[18] = 2 if g.air else 0
+        if k == THROW_REL[motion] and op['status'] == 0x44:
+            ang = angle if side > 0 else 180.0 - angle
+            if motion == 0x79:
+                ang = 180.0 - ang
+            v = Victim(kind, kb, ang, hitlag=hitlag, g0_first=g0_first)
+            op['status'], op['sit'] = 0x45, 2
+        elif v is not None and op['status'] not in (0xB1,) and op['sit'] == 2:
+            px_, py_ = op['x'], op['y']
+            v.step(op)
+            if op['y'] < 0.0 <= py_ and abs(op['x']) < 80.0:
+                t_ = py_ / (py_ - op['y'])                   # it lands (stays where it met the floor)
+                op['x'], op['y'], op['sit'] = px_ + t_ * (op['x'] - px_), 0.0, 0
+        if turn_at is not None and k == turn_at and g.status == 0x3E:
+            g.face = -g.face
+        if victim_event and k in victim_event:
+            victim_event[k](op)
+        info['path'][k] = (op['x'], op['y'], op['sit'])
+        for key in (0x0F000108, 0x0F000260, 0x0F000111, 0x0F000261, 0x0F000113):
+            g.vars[key] = 0.0
+        if g.status == 0x3E and k == press_at and cstick is None:
+            g.vars[0x0F000108] = 1.0
+            g.vars[0x0F000260], g.vars[0x0F000111] = stick
+        if g.status == 0x3E and cstick is not None and k in cstick:
+            g.vars[0x0F000261], g.vars[0x0F000113] = cstick[k]
+        if k == n:
+            g.status = 0                          # the throw's end (its motion over -> Wait)
+            info['throw_end'] = k
+            info['me_end'] = g.x
+        if after and info['throw_end'] is not None and k - info['throw_end'] in after:
+            g.status = after[k - info['throw_end']]
+        me['x'], me['y'], me['face'], me['status'] = g.x, g.y, g.face, g.status
+        g.req = None
+        r.call(vm, 'func_82')
+        me['x'], me['y'] = g.x, g.y
+        if g.req == 0x34 and info['req'] is None and skip_main:
+            info['req'] = k
+            g.status = 0x46
+        elif g.req == 0x34 and info['req'] is None:
+            info['req'] = k
+            g.status = 0x34
+            vm.g[18] = 2 if g.air else 0
+            r.call(vm, 'func_310')
+            info['placed'] = (g.x, g.y, g.face, g.motion)
+            info['entry'] = k + 1
+            me['x'], me['y'], me['face'], me['status'] = g.x, g.y, g.face, 0x34
+            info['vanish_frame'] = k
+    info['vis'] = [(e[0], e[2][1]) for e in g.ev('visibility')]
+    return g, vm, info
+
+
+def tv_hitbox_check(info, kind_dir, gs=0.08715, fs=1.5):
+    """his placement hitbox (AERIAL_AT) at its frame, his fall from rest, vs the victim's simulated middle then: the
+    distance, the far side, his facing, the side he started from"""
+    a = U15.AERIAL[kind_dir]
+    fwd, up = U15.AERIAL_AT[kind_dir]
+    x, y, face, mot = info['placed']
+    fall, vy = 0.0, 0.0
+    for _ in range(a['frame']):
+        vy = min(vy + gs, fs)
+        fall += vy
+    hx, hy = x + face * fwd, y - fall + up
+    at = info['entry'] + a['frame']
+    ox, oy = info['path'][at][:2]
+    oy += U15.TV_OPP_MID
+    return math.hypot(hx - ox, hy - oy), a['r'], (x - ox), face, mot, (ox - info['me_end'])
+
+
+def v15_throw_tests(r):
+    """Change 2: the throw vanish"""
+    D = U15.TV_DELAY
+    check('v15 throw vanish: the delay a named constant, %d frames after the throw (the user: 6-10)' % D, 6 <= D <= 10,
+          True)
+    # the timing: queued on the press, nothing until the throw's end + the delay
+    g, vm, info = tv_run(r)
+    end, req = info['throw_end'], info['req']
+    check('  forward throw, forward + attack at its frame 5: nothing on the press (no status asked, still shown), the '
+          'vanish asked %d frames after the throw\'s end (frame %d -> %d)' % (D, end, end + D - 1),
+          ([e for e in g.ev('status') if e[0] < req], req - end + 1, info['vis'][:1]), ([], D, [(req, 0)]))
+    check('  the press emptied his buffer every throw frame from it on and on the first frame after (BUFFER_CLEAR)',
+          sorted({e[0] for e in g.ev('set') if e[2] == 0x0F0003C9}), list(range(5, end)) + [end])
+    check('  the vanish: lines and the vanish sound where he was, hidden; the aerial (0x34) asked; on its main shown '
+          'with the lines at the new spot',
+          ([(e[0], e[2]) for e in g.ev('effect') if e[2] == 0x2710 and e[3] == B.fx_id('vanish')],
+           [e[0] for e in g.ev('sound')], info['vis'], [e[2] for e in g.ev('status')]),
+          ([(req, 0x2710), (req, 0x2710)], [req], [(req, 0), (req, 1)], [0x34]))
+    check('  its motion the queued aerial\'s: forward air (0x69); airborne', (info['placed'][3], g.air), (0x69, True))
+    # the prediction against the simulated launch: every direction, several knockbacks / weights / throws / sides
+    import fighter_param as FP
+    kinds = [('Mario', 3), ('Fox (fast faller)', FP.KINDS.index('fox')), ('Jigglypuff (floaty)', FP.KINDS.index('purin')),
+             ('Bowser (heavy)', FP.KINDS.index('koopa')), ('Sephiroth (extra kind 0x42)', 0x42)]
+    names = {1: 'forward air', 2: 'back air', 3: 'up air', 4: 'down air'}
+    sticks = {1: (1.0, 0.0), 2: (-1.0, 0.0), 3: (0.0, 1.0), 4: (0.0, -1.0)}
+    worst = {}
+    cases = 0
+    for d in (1, 2, 3, 4):
+        for motion, kb, angle in ((0x78, 70.0, 45.0), (0x78, 110.0, 35.0), (0x7A, 90.0, 85.0), (0x79, 100.0, 40.0),
+                                  (0x7A, 60.0, 90.0)):
+            for kname, kind in kinds:
+                for side in (1.0, -1.0):
+                    st = (sticks[d][0] * side, sticks[d][1])
+                    g, vm, info = tv_run(r, motion=motion, stick=st, kb=kb, angle=angle, kind=kind, side=side,
+                                         turn_at=THROW_REL[0x79] if motion == 0x79 else None)
+                    if info['req'] is None:
+                        worst.setdefault(d, []).append(('no vanish', motion, kb, kname, side))
+                        continue
+                    dist, rad, rel, face, mot, oside = tv_hitbox_check(info, d)
+                    s = 1.0 if oside > 0 else -1.0
+                    far = rel * s > 0
+                    want_face = s if d == 2 else -s
+                    floor = info['placed'][1] == 0.0 and dist > rad
+                    if floor:
+                        # under the stage: put on its floor (behind, facing it); up air's hitbox (17.8 over his feet)
+                        # can't reach a fighter that low (the floor's limit)
+                        worst.setdefault(('floor', d), []).append((motion, kb, kname))
+                    ok = (dist <= rad or floor) and far and face == want_face and mot == U15.AIR_MOTION[d]
+                    cases += 1
+                    if not ok:
+                        at = info['entry'] + U15.AERIAL[d]['frame']
+                        worst.setdefault(d, []).append((motion, kb, angle, kname, side, round(dist, 2), far, face,
+                                                        'landed' if info['path'][at][2] == 0 else 'air',
+                                                        round(info['placed'][1], 2), round(info['path'][at][1], 2)))
+                    worst.setdefault(('dist', d), []).append(dist)
+                    worst.setdefault(('fl', d), []).append(floor)
+    for d in (1, 2, 3, 4):
+        a = U15.AERIAL[d]
+        dl = worst.get(('dist', d), [])
+        check('  %s (stick %s along his facing at the throw): over %d throws (forward / back / up, knockback 60-110, '
+              'Mario / Fox / Jigglypuff / Bowser / Sephiroth, facing right and left): his %s hitbox (ID %d, frame %d, '
+              'radius %g) on the simulated fighter\'s middle at that frame (at most %.2f off), he behind it (its far '
+              'side from where he threw), %s, the motion 0x%X' % (
+                  names[d], {1: 'forward', 2: 'back', 3: 'up', 4: 'down'}[d], len(dl),
+                  'sweetspot' if d == 1 else 'clean' if d == 2 else 'first active', a['id'], a['frame'], a['r'],
+                  max(d_ for d_, w_ in zip(dl, worst.get(('fl', d), [False] * len(dl))) if not w_) if dl else -1,
+                  'his back to it' if d == 2 else 'facing it', U15.AIR_MOTION[d]),
+              worst.get(d, []), [])
+        if worst.get(('floor', d)):
+            print('     (%s: %d of them with the fighter too low for him to be under it: on the floor behind it, facing '
+                  'it, the hitbox short)' % (names[d], len(worst[('floor', d)])))
+    check('  forward air: placed for its sweetspot (the 14% spike, frames 17-20 in his game script), not its frame-16 '
+          'hit; back air: its clean hit is its first active frame (6); up air / down air: no sweetspot, first active '
+          'frame (4 / 5)', [(U15.AERIAL[k]['frame']) for k in (1, 2, 3, 4)], [17, 6, 4, 5])
+    # up air below / down air above
+    for d, rel in ((3, 'below'), (4, 'above')):
+        g, vm, info = tv_run(r, stick=sticks[d])
+        at = info['entry'] + U15.AERIAL[d]['frame']
+        oy = info['path'][at][1] + U15.TV_OPP_MID
+        check('  %s: he starts %s the fighter\'s middle' % (names[d], rel),
+              (info['placed'][1] < oy) if d == 3 else (info['placed'][1] > oy), True)
+    # the other gravity convention (the first flight frame without gravity): still inside the hitbox
+    bad = []
+    for d in (1, 2, 3, 4):
+        for kb, kind in ((80.0, 3), (110.0, FP.KINDS.index('fox')), (70.0, FP.KINDS.index('purin'))):
+            g, vm, info = tv_run(r, stick=sticks[d], kb=kb, kind=kind, g0_first=False)
+            dist, rad, rel, face, mot, oside = tv_hitbox_check(info, d)
+            if dist > rad:
+                bad.append((d, kb, kind, round(dist, 2)))
+    check('  robust to the game starting the fighter\'s gravity a frame later (unconfirmed): still inside every hitbox',
+          bad, [])
+    # the input: neutral attack, the C-stick, the window, the down throw, untransformed
+    g, vm, info = tv_run(r, stick=(0.0, 0.0))
+    check('  neutral attack in the throw: nothing (no vanish, nothing cleared)',
+          (info['req'], [e for e in g.ev('set') if e[2] == 0x0F0003C9]), (None, []))
+    g, vm, info = tv_run(r, stick=(0.2, 0.1))
+    check('  attack with the stick under %g: nothing' % U15.TV_DIR_MIN, info['req'], None)
+    g, vm, info = tv_run(r, cstick={k: ((0.0, 0.0) if k < 8 else (0.0, 1.0)) for k in range(28)})
+    check('  the C-stick flicked up (neutral first): up air', (info['req'] is not None, info.get('placed', (0,) * 4)[3]),
+          (True, 0x6B))
+    g, vm, info = tv_run(r, cstick={k: (-1.0, 0.0) for k in range(28)})
+    check('  the C-stick held from the grab (never back to neutral in the throw): nothing', info['req'], None)
+    g, vm, info = tv_run(r, cstick={k: ((0.0, 0.0) if k < 8 else (-1.0, 0.0)) for k in range(28)}, side=-1.0)
+    check('  facing left, the C-stick flicked left (forward): forward air', info.get('placed', (0,) * 4)[3], 0x69)
+    g, vm, info = tv_run(r, motion=0x79, stick=(-1.0, 0.0), turn_at=THROW_REL[0x79], press_at=50)
+    check('  back throw (he turns at its frame 44), the stick left (back, as he faced at the throw\'s start) pressed at '
+          'frame 50: back air', info.get('placed', (0,) * 4)[3], 0x6A)
+    g = Game15(status=0x3E, damage=150.0)
+    g.vars[C.V_FORM], g.vars[B.V_AURA] = 2000.0, 999.0
+    g.iw[0x11000002] = 0x7B
+    g.slots[2] = {'x': 8.0, 'y': 0.0, 'face': -1.0, 'status': 0x44, 'kind': 3, 'sit': 0}
+    vm = r.vm(g)
+    for k in range(60):
+        g.n = k
+        g.vars[0x0F000108] = 1.0 if k == 5 else 0.0
+        g.vars[0x0F000260] = 1.0 if k == 5 else 0.0
+        if k == 48:
+            g.status = 0
+        g.req = None
+        r.call(vm, 'func_82')
+    check('  the down throw (0x7B): never (no state, no vanish)', (g.vars.get(U15.V_TV_Q, 0.0), g.ev('status'),
+                                                                  g.ev('visibility')), (0.0, [], []))
+    g, vm, info = tv_run(r, form=0.0)
+    check('  untransformed: never', (info['req'], g.vars.get(U15.V_TV_Q, 0.0)), (None, 0.0))
+    g, vm, info = tv_run(r, press_at=None)
+    check('  no press in the throw: nothing', info['req'], None)
+    # cancels between the throw's end and the vanish
+    g = Game15()
+    vm = r.vm(g)
+    keep = [st for st in range(0x160) if r.call(vm, 'tv_passive', R.f2i(float(st)))]
+    check('  the statuses that keep it (tv_passive): Wait, Walk, WalkBrake, Turn, Fall, Squat .. SquatRv, Ottotto / '
+          'OttottoWait; nothing else of 0-0x15F', keep, list(U15.TV_PASSIVE))
+    for what, after, want in (('a jump (JumpSquat 0xA)', {3: 0xA}, None), ('an attack (jab 0x25)', {2: 0x25}, None),
+                              ('a dash (0x3)', {4: 0x3}, None), ('his shield (0x1C)', {1: 0x1C}, None),
+                              ('a grab (0x39)', {2: 0x39}, None), ('hit (Damage 0x46)', {5: 0x46}, None),
+                              ('grabbed (CapturePulled 0x40)', {5: 0x40}, None),
+                              ('the autododge (0x155)', {3: 0x155}, None),
+                              ('walking (Walk 0x1, kept)', {2: 0x1}, 'kept'), ('turning (Turn 0x6, kept)', {2: 0x6}, 'kept'),
+                              ('crouching (Squat 0x11, kept)', {2: 0x11}, 'kept')):
+        g, vm, info = tv_run(r, after=after)
+        got = 'kept' if info['req'] is not None else None
+        check('  %s before the vanish: %s' % (what, 'cancelled (no vanish, shown, state cleared)' if want is None else
+                                             'the vanish still comes'),
+              (got, [v for f_, v in info['vis']][-1:] if got else info['vis'],
+               g.vars.get(U15.V_TV_Q, 0.0) if got is None else 'n/a'),
+              (want, [1] if got else [], 0.0 if want is None else 'n/a'))
+    for what, ev in (('KO\'d (Dead 0xB1)', lambda o: o.update(status=0xB1)),
+                     ('gone (its slot empty)', lambda o: o.update(face=0.0))):
+        g, vm, info = tv_run(r, victim_event={THROW_LEN[0x78] + 3: ev})
+        check('  the thrown fighter %s before the vanish: nothing' % what, (info['req'], info['vis']), (None, []))
+    g, vm, info = tv_run(r, extra=80)
+    check('  once a throw: one vanish, then the state cleared (the aerial\'s main placed him)',
+          (len([e for e in g.ev('status') if e[2] == 0x34]), g.vars.get(U15.V_TV_Q, 0.0)), (1, 0.0))
+    g, vm, info = tv_run(r, skip_main=True, extra=10)
+    check('  the aerial never started (hit on the frame it was asked): shown again the next frame, the state cleared',
+          (info['vis'], g.vars.get(U15.V_TV_Q, 0.0)), ([(info['req'], 0), (info['req'] + 1, 1)], 0.0))
+
+
+# ---- the Kamehameha's vanishes
+def km_run(r, frames=60, held=None, stick=None, air=False, y=0.0, x=0.0, opps=None, form=2000.0, g=None, vm=None,
+           events=None):
+    """status 0x152 from its main (kame_n_init) frame by frame (the hook, kame_n_loop, the motion's frame on by its
+    rate); held(k): special held; stick(k): (raw x, y); opps: {slot: (x, y, status)}; events: {k: f(g)}"""
+    if g is None:
+        g = Game15(status=0x152, damage=150.0, air=air, x=x, y=y, face=1.0)
+        g.vars[C.V_FORM], g.vars[B.V_AURA] = form, 999.0
+        g.slots[1] = {'x': x, 'y': y, 'face': 1.0, 'status': 0x152, 'kind': 0x41, 'sit': 2 if air else 0}
+        for s, (ox, oy, ost) in (opps or {}).items():
+            g.slots[s] = {'x': ox, 'y': oy, 'face': -1.0, 'status': ost, 'kind': 3, 'sit': 2 if oy > 0 else 0}
+        vm = r.vm(g)
+    g.status, g.mframe, g.mrate = 0x152, 0.0, 1.0
+    vm.g[18] = 2 if g.air else 0
+    r.call(vm, 'kame_n_init')
+    trace = []
+    start = g.n
+    for k in range(frames):
+        g.n = start + k + 1
+        g.held = held(k) if held else False
+        sx, sy = stick(k) if stick else (0.0, 0.0)
+        g.vars[0x0F000260], g.vars[0x0F000111] = sx, sy
+        if events and k in events:
+            events[k](g)
+        g.slots[1].update(x=g.x, y=g.y)
+        vm.g[18] = 2 if g.air else 0
+        g.req = None
+        r.call(vm, 'func_82')
+        if g.status == 0x152:
+            r.call(vm, 'kame_n_loop')
+        g.slots[1].update(x=g.x, y=g.y)
+        trace.append((k, round(g.x, 4), round(g.y, 4), g.air))
+        g.mframe += g.mrate
+    return g, vm, trace
+
+
+def v15_kame_tests(r):
+    HOLD = 6                                   # KAME_N_HOLD_FRAME: the charge's first frame (its count 1)
+    FIRST = U15.KM_FIRST
+    CD = U15.KM_TAP_CD
+    DIST = U15.KM_TAP_DIST
+    first_k = HOLD + FIRST - 1                 # the loop frame where the charge reaches FIRST
+    # holding right from the start, special held 60 frames (no full charge), on the ground
+    g, vm, tr = km_run(r, frames=60, held=lambda k: True, stick=lambda k: (1.0, 0.0))
+    hides = [e[0] for e in g.ev('visibility') if e[2][1] == 0]
+    xs = [(e[0], round(e[3], 3)) for e in g.ev('set') if e[2] == 0x0f000000]
+    check('v15 Kamehameha (transformed): a direction held from the charge\'s start: the first vanish on the charge\'s '
+          'frame %d (loop frame %d), then one every %d frames while held (the user: "holding a direction counts the same '
+          'way tapping does")' % (FIRST, first_k, CD), hides[:4], [first_k + 1 + i * CD for i in range(4)])
+    check('  each %g to the right on the ground (his X only: the floor holds him)' % DIST, xs[:3],
+          [(first_k + 1 + i * CD, DIST * (i + 1)) for i in range(3)])
+    check('  shown again %d frames after each, with the vanish lines; the sound at each' % U15.KM_HIDE,
+          ([e[0] for e in g.ev('visibility') if e[2][1] == 1][:2], len([e for e in g.ev('sound') if e[0] in hides])),
+          ([first_k + 1 + U15.KM_HIDE, first_k + 1 + CD + U15.KM_HIDE], len(hides)))
+    check('  the charge goes on (still held, no beam, the motion held at its charge frame)',
+          (g.ev('article'), round(g.mframe, 1)), ([], float(HOLD)))
+    # nothing before frame 8: a tap released before it is dropped
+    g, vm, tr = km_run(r, frames=40, held=lambda k: True, stick=lambda k: (1.0, 0.0) if HOLD + 1 <= k <= HOLD + 4 else (0.0, 0.0))
+    check('  a tap let go before the charge\'s frame %d: dropped (no vanish)' % FIRST, g.ev('visibility'), [])
+    g, vm, tr = km_run(r, frames=40, held=lambda k: True, stick=lambda k: (0.0, 1.0) if k in (20, 21) else (0.0, 0.0),
+                       air=True, y=50.0)
+    check('  a tap (2 frames) later in the charge: one vanish, %g up' % DIST,
+          ([e[0] for e in g.ev('visibility') if e[2][1] == 0], [round(e[3], 3) for e in g.ev('set') if e[2] == 0x0f000001]),
+          ([21], [50.0 + DIST]))
+    # the 8 directions in the air
+    want8 = {(1.0, 0.0): (DIST, 0.0), (-1.0, 0.0): (-DIST, 0.0), (0.0, 1.0): (0.0, DIST), (0.0, -1.0): (0.0, -DIST),
+             (0.7, 0.7): (U15.KM_TAP_DIST / math.sqrt(2), U15.KM_TAP_DIST / math.sqrt(2)),
+             (-0.7, 0.7): (-U15.KM_TAP_DIST / math.sqrt(2), U15.KM_TAP_DIST / math.sqrt(2)),
+             (0.7, -0.7): (U15.KM_TAP_DIST / math.sqrt(2), -U15.KM_TAP_DIST / math.sqrt(2)),
+             (-0.7, -0.7): (-U15.KM_TAP_DIST / math.sqrt(2), -U15.KM_TAP_DIST / math.sqrt(2)),
+             (0.9, 0.3): (DIST, 0.0), (0.3, 0.9): (0.0, DIST)}
+    got8 = {}
+    for st, want in want8.items():
+        g, vm, tr = km_run(r, frames=first_k + 2, held=lambda k: True, stick=lambda k, s=st: s, air=True, y=100.0,
+                           x=-100.0)
+        x1 = [e[3] for e in g.ev('set') if e[2] == 0x0f000000]
+        y1 = [e[3] for e in g.ev('set') if e[2] == 0x0f000001]
+        got8[st] = (round(x1[0] + 100.0, 3) if x1 else None, round(y1[0] - 100.0, 3) if y1 else None)
+    check('  8 directions (the stick\'s angle to 45 degrees, on screen; 22.5-degree borders: (0.9, 0.3) is right, '
+          '(0.3, 0.9) up), in the air', got8, {k: (round(v[0], 3), round(v[1], 3)) for k, v in want8.items()})
+    # the floor: never into the ground
+    g, vm, tr = km_run(r, frames=first_k + 2, held=lambda k: True, stick=lambda k: (0.0, -1.0), air=True, y=6.0)
+    check('  6 over the floor, down: put on the floor (Y 0), not %g under it' % (DIST - 6.0),
+          [round(e[3], 3) for e in g.ev('set') if e[2] == 0x0f000001], [0.0])
+    g, vm, tr = km_run(r, frames=first_k + 2, held=lambda k: True, stick=lambda k: (0.7, -0.7), air=True, y=4.0)
+    yy = [round(e[3], 3) for e in g.ev('set') if e[2] == 0x0f000001]
+    check('  4 over the floor, down-right: on the floor (Y 0), short of its full reach', (yy, round(g.x, 3) < U15.KM_TAP_DIST / math.sqrt(2)), ([0.0], True))
+    g, vm, tr = km_run(r, frames=first_k + 2, held=lambda k: True, stick=lambda k: (0.0, -1.0))
+    check('  on the floor, down: stays on the floor (no vanish into the ground)', (round(g.y, 3), g.air), (0.0, False))
+    g, vm, tr = km_run(r, frames=first_k + 2, held=lambda k: True, stick=lambda k: (0.0, -1.0), air=True, y=40.0, x=-15.0)
+    check('  over the passable platform (Y 30), down from 40: on it (Y 30)',
+          [round(e[3], 3) for e in g.ev('set') if e[2] == 0x0f000001], [30.0])
+    g, vm, tr = km_run(r, frames=first_k + 2, held=lambda k: True, stick=lambda k: (0.0, 1.0), air=False, y=0.0, x=-15.0)
+    check('  under the passable platform, up from the floor: through it (Y %g), airborne' % DIST, (round(g.y, 3), g.air),
+          (DIST, True))
+    g, vm, tr = km_run(r, frames=first_k + 2, held=lambda k: True, stick=lambda k: (-1.0, 0.0), air=True, y=-20.0, x=90.0)
+    check('  against the stage\'s side (a wall at X 80), left from 90 under the stage\'s top: stopped %g short of it'
+          % U15.KM_MARGIN, round(g.x, 3), 80.0 + U15.KM_MARGIN)
+    g, vm, tr = km_run(r, frames=first_k + 2, held=lambda k: True, stick=lambda k: (1.0, 0.0), air=True, y=50.0, x=165.0)
+    check('  near the right blast zone (200): kept %g inside it (X %g)' % (U15.KM_EDGE, 200.0 - U15.KM_EDGE),
+          round(g.x, 3), 200.0 - U15.KM_EDGE)
+    # the full-charge vanish
+    FULL = 100                                  # KAME_N_FULL
+    opps = {2: (60.0, 0.0, 0), 3: (-150.0, 0.0, 0)}
+    g, vm, tr = km_run(r, frames=HOLD + FULL + 20, held=lambda k: True, opps=opps)
+    art = [e[0] for e in g.ev('article')]
+    hides = [e[0] for e in g.ev('visibility') if e[2][1] == 0]
+    shows = [e[0] for e in g.ev('visibility') if e[2][1] == 1]
+    check('v15 Kamehameha, full charge with special still held (the auto fire): hidden %d and shown %d frames before the '
+          'beam, %g from the nearest opponent (X 60) on his side of it, at its height, facing it, on the ground; then the '
+          'beam' % (U15.KM_LEAD_HIDE, U15.KM_LEAD, U15.KM_DIST),
+          (len(art), [art[0] - h for h in hides], [art[0] - s for s in shows], round(g.x, 3), round(g.y, 3), g.face, g.air),
+          (1, [U15.KM_LEAD_HIDE], [U15.KM_LEAD], 60.0 - U15.KM_DIST, 0.0, 1.0, False))
+    g, vm, tr = km_run(r, frames=HOLD + FULL + 20, held=lambda k: True, opps={2: (60.0, 0.0, 0xB1), 3: (-90.0, 0.0, 0)})
+    check('  the nearest KO\'d (Dead): the next live one (X -90): %g to its right, facing left' % U15.KM_DIST,
+          (round(g.x, 3), g.face), (-90.0 + U15.KM_DIST, -1.0))
+    g, vm, tr = km_run(r, frames=HOLD + FULL + 20, held=lambda k: True, opps={})
+    check('  nobody: no vanish, the beam fires where he is', (g.ev('visibility'), round(g.x, 3), len(g.ev('article'))),
+          ([], 0.0, 1))
+    g, vm, tr = km_run(r, frames=HOLD + 40 + 20, held=lambda k: k < HOLD + 40, opps=opps)
+    check('  released before full (the release fire): unchanged, no vanish', (g.ev('visibility'), round(g.x, 3),
+                                                                              len(g.ev('article'))), ([], 0.0, 1))
+    g, vm, tr = km_run(r, frames=HOLD + FULL + 20, held=lambda k: True, opps={2: (20.0, 60.0, 0)}, air=True, y=10.0)
+    check('  an airborne opponent (20, 60) with no floor under the spot: he fires airborne at its height (Y 60), on his '
+          'side (X %g), facing it' % (20.0 - U15.KM_DIST), (round(g.x, 3), round(g.y, 3), g.air, g.face),
+          (20.0 - U15.KM_DIST, 60.0, True, 1.0))
+    g, vm, tr = km_run(r, frames=HOLD + FULL + 20, held=lambda k: True, opps={2: (30.0, 0.0, 0)}, air=True, y=50.0, x=75.0)
+    check('  the opponent on the floor (X 30), he in the air on its right: put on the floor at X %g (it lands him), '
+          'facing it' % (30.0 + U15.KM_DIST), (round(g.x, 3), round(g.y, 3), g.face), (30.0 + U15.KM_DIST, 0.0, -1.0))
+    g, vm, tr = km_run(r, frames=HOLD + FULL + 20, held=lambda k: True, opps={2: (60.0, 0.0, 0)}, air=True, y=50.0, x=90.0)
+    check('  the opponent on the floor at the stage\'s edge (X 60), he on its right: the spot (X %g) past the edge, no '
+          'floor there: airborne at its height' % (60.0 + U15.KM_DIST), (round(g.x, 3), round(g.y, 3), g.air),
+          (60.0 + U15.KM_DIST, 0.0, True))
+    g, vm, tr = km_run(r, frames=HOLD + FULL + 20, held=lambda k: True, opps={2: (-100.0, -10.0, 0)}, air=True, y=20.0, x=-60.0)
+    check('  the spot under the ground (an opponent at Y -10 off the stage\'s left, he over the stage): on the floor (Y 0)',
+          (round(g.x, 3), round(g.y, 3)), (-100.0 + U15.KM_DIST, 0.0))
+    g, vm, tr = km_run(r, frames=HOLD + FULL + 20, held=lambda k: True, opps=opps, form=0.0)
+    g2, vm2, tr2 = km_run(r, frames=60, held=lambda k: True, stick=lambda k: (1.0, 0.0), form=0.0)
+    check('  untransformed: no full-charge vanish, no tap vanish', (g.ev('visibility'), g2.ev('visibility')), ([], []))
+    # once per airtime: applied right before the beam, in the air, when the charge made a vanish
+    AIR = U15.V_KM_AIR
+
+    def air_game(**kw):
+        g = Game15(status=0x152, damage=150.0, air=True, x=-50.0, y=80.0, face=1.0)
+        g.vars[C.V_FORM], g.vars[B.V_AURA] = kw.get('form', 2000.0), 999.0
+        g.slots[1] = {'x': -50.0, 'y': 80.0, 'face': 1.0, 'status': 0x152, 'kind': 0x41, 'sit': 2}
+        g.slots[2] = {'x': 120.0, 'y': 90.0, 'face': -1.0, 'status': 0, 'kind': 3, 'sit': 2}
+        return g, r.vm(g)
+    fire_after = HOLD + 45                       # a release charge: let go at this loop frame (4 taps before)
+    g, vm = air_game()
+    km_run(r, g=g, vm=vm, frames=fire_after + 15, held=lambda k: k < fire_after,
+           stick=lambda k: (1.0, 0.0) if k < fire_after else (0.0, 0.0))
+    taps1 = len([e for e in g.ev('visibility') if e[2][1] == 0])
+    used1 = g.vars.get(AIR, 0.0)
+    n1 = g.n
+    km_run(r, g=g, vm=vm, frames=HOLD + FULL + 20, held=lambda k: True, stick=lambda k: (1.0, 0.0))
+    check('v15 once per airtime (the user: "The tap vanishes should also be once per airtime but should apply the check '
+          'right before the beam fires"): %d taps in an air charge, the beam fired in the air: the airtime used (TIMER_15 '
+          '-1) at the beam' % taps1, (taps1 >= 3, used1, [e[0] for e in g.ev('set') if e[2] == AIR and e[3] == -1.0][:1] ==
+                                       [e[0] for e in g.ev('article')][:1]), (True, -1.0, True))
+    check('  the next air charge in the same airtime: no tap vanish (a direction held) and no full-charge vanish (held '
+          'full): it fires where he is', ([e for e in g.ev('visibility', n1 + 1)], len(g.ev('article', n1 + 1))), ([], 1))
+    g, vm = air_game()
+    km_run(r, g=g, vm=vm, frames=first_k + 2 * CD + 2, held=lambda k: True, stick=lambda k: (1.0, 0.0))
+    taps = len([e for e in g.ev('visibility') if e[2][1] == 0])
+    r.call(vm, 'func_2279')                   # left before the beam (a hit / a cancel): its end
+    g.status = 0x46
+    g.n += 1
+    vm.g[18] = 2
+    r.call(vm, 'func_82')
+    n1 = g.n
+    km_run(r, g=g, vm=vm, frames=first_k + 2, held=lambda k: True, stick=lambda k: (1.0, 0.0))
+    check('  %d taps, the charge left without firing (hit): nothing used; the next air charge still has its taps' % taps,
+          (g.vars.get(AIR, 0.0), len([e for e in g.ev('visibility', n1 + 1) if e[2][1] == 0])), (0.0, 1))
+    g, vm = air_game()
+    km_run(r, g=g, vm=vm, frames=fire_after + 15, held=lambda k: k < fire_after)
+    n1 = g.n
+    used = g.vars.get(AIR, 0.0)
+    km_run(r, g=g, vm=vm, frames=first_k + 2, held=lambda k: True, stick=lambda k: (1.0, 0.0))
+    check('  a charge with no vanish fired in the air: nothing used, the next charge has its taps',
+          (used, len([e for e in g.ev('visibility', n1 + 1) if e[2][1] == 0])), (0.0, 1))
+    g, vm = air_game()
+    km_run(r, g=g, vm=vm, frames=HOLD + FULL + 20, held=lambda k: True)
+    check('  the full-charge vanish alone (in the air, the spot airborne) uses it too', (g.vars.get(AIR, 0.0),
+                                                                                         len(g.ev('article'))), (-1.0, 1))
+    for what, fn, want in (('landing (Wait on the ground)', lambda g: (setattr(g, 'air', False), setattr(g, 'status', 0)), 0.0),
+                           ('a ledge (CliffCatch 0x73)', lambda g: (setattr(g, 'status', 0x73),), 0.0),
+                           ('a hit in the air (Damage 0x46)', lambda g: (setattr(g, 'status', 0x46),), -1.0),
+                           ('a jump in the air (0xB)', lambda g: (setattr(g, 'status', 0xB),), -1.0)):
+        g, vm = air_game()
+        km_run(r, g=g, vm=vm, frames=fire_after + 15, held=lambda k: k < fire_after,
+               stick=lambda k: (1.0, 0.0) if k < first_k + 2 else (0.0, 0.0))
+        fn(g)
+        g.n += 1
+        vm.g[18] = 2 if g.air else 0
+        r.call(vm, 'func_82')
+        check('  used, then %s: %s' % (what, 'given back' if want == 0.0 else 'still used'), g.vars.get(AIR, 0.0), want)
+    g = Game15(status=0x152, damage=150.0, air=False, x=-50.0, y=0.0, face=1.0)
+    g.vars[C.V_FORM], g.vars[B.V_AURA] = 2000.0, 999.0
+    g.slots[1] = {'x': -50.0, 'y': 0.0, 'face': 1.0, 'status': 0x152, 'kind': 0x41, 'sit': 0}
+    vm = r.vm(g)
+    km_run(r, g=g, vm=vm, frames=fire_after + 15, held=lambda k: k < fire_after,
+           stick=lambda k: (1.0, 0.0) if k < first_k + 2 else (0.0, 0.0))
+    n1 = g.n
+    km_run(r, g=g, vm=vm, frames=first_k + 2, held=lambda k: True, stick=lambda k: (1.0, 0.0))
+    check('  on the ground no limit: taps, the beam, and the next charge has its taps',
+          (g.vars.get(AIR, 0.0), len([e for e in g.ev('visibility', n1 + 1) if e[2][1] == 0])), (0.0, 1))
+
+
+def v15_tests(r):
+    v15_ss_tests(r)
+    v15_throw_tests(r)
+    v15_kame_tests(r)
 
 
 def script_tests(out, ts_out):
@@ -1324,6 +1985,9 @@ def acmd_lookup_tests(f):
     in each file (sorted unsigned: the game's binary search, docs/native-notes.md "Script binding")"""
     import struct as st_
     mtab = os.path.join(BASE_DIR, 'script', 'animcmd', 'body', 'motion.mtable')
+    if not os.path.exists(mtab):
+        skip('v4: the game\'s script lookup for each slot (acmd_lookup_tests)', 'no base fighter folder (%s)' % BASE_DIR)
+        return None
     d = open(mtab, 'rb').read()
     ws = st_.unpack('>%dI' % (len(d) // 4), d)
     for slot, name in ((B.MOT_FORM, 'speciallwlight'), (B.MOT_STRIKE, 'speciallwheavy'), (B.MOT_DODGE, 'specialairlwlight'),
@@ -2059,13 +2723,20 @@ def main():
     mode_tests(r)
     reset_tests(r)
     ss_tests(r)
+    v15_tests(r)                                         # v15: Secret Sensation from frame 0, the throw / Kamehameha vanishes
     script_tests(out, ts_out)
     motion_tests(out, ts_out)
     effect_tests(out, ts_out)
     aura_tests(out, ts_out)
-    aura_v5_tests(out, base)
+    if os.path.isdir(base):
+        aura_v5_tests(out, base)
+    else:
+        skip('v5 aura (aura_v5_tests)', 'no base fighter folder (%s)' % base)
     aura_v6_tests(out)
-    model_tests(out, base)
+    if os.path.isdir(base):
+        model_tests(out, base)
+    else:
+        skip('the silver hair / eyes models (model_tests)', 'no base fighter folder (%s)' % base)
     if exe:
         native_tests(exe)
     import supamario_sf_test as SFT                      # v11: Soaring Fist, the effect fixes, crouch
@@ -2076,7 +2747,7 @@ def main():
         package_since_tests(pkg, out, since, exe)
     elif pkg:
         package_tests(pkg, out, ts_out)
-    print('%d problem(s)' % len(PROBLEMS))
+    print('%d problem(s)%s' % (len(PROBLEMS), ', %d skipped: %s' % (len(SKIPPED), '; '.join(SKIPPED)) if SKIPPED else ''))
     sys.exit(1 if PROBLEMS else 0)
 
 

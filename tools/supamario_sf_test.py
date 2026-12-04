@@ -943,7 +943,10 @@ def run(r, out, ts_out, base, skill_dir=None, exe=None):
     weapon_tests(out)
     v12_knockback_tests()
     v12_jitter_tests(r)
-    v12_foot_tests(out, base)
+    if os.path.isdir(base):
+        v12_foot_tests(out, base)
+    else:
+        print('SKIP v12: his feet on the floor in Soaring Fist (v12_foot_tests): no base fighter folder (%s)' % base)
     v12_hold_tests(r)
     v13_swirl_tests(r)
     v14_rumble_tests(r)

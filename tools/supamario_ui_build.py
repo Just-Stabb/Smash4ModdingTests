@@ -207,10 +207,10 @@ MOT_ESCAPE_N = 0x4B                  # Mario's spot dodge (Secret Sensation's sl
 SCRIPT = {anim.FORM: 'speciallwlight', anim.STRIKE: 'speciallwheavy', anim.DODGE: 'specialairlwlight',
           anim.SS: 'specialairlwheavy'}
 # Secret Sensation (the user's, Dragon Ball FighterZ's; the transformed grounded down special): the counter shape on
-# frames 5-30 of a 45-frame stance (Marth-like); a counter: a 14-frame slide (EscapeN) behind the fighter to answer, a
-# little into the background (Z out to -6 and back), ending airborne: 10 past a grounded one, 6 above its feet; 10 past
-# and 10 above an airborne one; no hitbox
-SS_ON, SS_OFF, SS_END = 5, 30, anim.part_len('ss_in') + anim.part_len('ss_hold')   # (v11: the stance's own 45;
+# frames 5-30 of a 45-frame stance (Marth-like; v15, the user's "active from frame 1": on frames 0-29, off at 30); a
+# counter: a 14-frame slide (EscapeN) behind the fighter to answer, a little into the background (Z out to -6 and
+# back), ending airborne: 10 past a grounded one, 6 above its feet; 10 past and 10 above an airborne one; no hitbox
+SS_ON, SS_OFF, SS_END = 0, 30, anim.part_len('ss_in') + anim.part_len('ss_hold')   # (v11: the stance's own 45;
 # its animation goes on with Soaring Fist's)
 SS_SLIDE_N, SS_DEPTH = 14, 6.0       # v1-v9 (v10: SS_HOLD + SS_DASH)
 SS_SLIDE_N = SS_HOLD + SS_DASH       # v10: 24 frames (the hold, then the dash)
@@ -430,6 +430,8 @@ def msc_values():
     v['TS_AURA_SIZE'] = fl(U12.TS_AURA_SIZE)     # v12: Time Skip's aura bigger, following (ts_aura)
     v['UI_PIACE_Y'] = fl(FX11.PIACE_Y)   # v11: the sparkles on TransN at his hip's height (supamario_ui_fx11.piace)
     v.update(SF.msc_values())        # v11: Soaring Fist (tools/supamario_sf_build.py)
+    import supamario_ui15 as U15
+    v.update(U15.msc_values())       # v15: the throw vanish, the Kamehameha's vanishes (tools/supamario_ui15.py)
     return v
 
 
