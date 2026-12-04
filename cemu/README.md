@@ -2848,6 +2848,7 @@ Checked here: 0001 - 0058 apply at `29f2f1f` with the workflow's loop (the resul
 and 256-byte offsets; the ring binds in the pending lists' copies moved, other binds and the arena's lists not; other threads' binds
 moved during the batch only, the logic thread's not; nothing moved outside a batch or with `0`; the counters reset by the 600-frame
 line) passes, also with AddressSanitizer and UBSan.
+Built with MSVC on Actions: run 47273405389 (commit 9545e79; every step passed; no warning in the changed files).
 
 ## Where phase 2 stands (after run 52)
 

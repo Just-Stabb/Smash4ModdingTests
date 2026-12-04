@@ -3029,6 +3029,7 @@ first G mismatch at the match's end (3949 / 3950), rollbacks to the end (886, 69
   buffer in Cemu's area; the ring binds in 0057's copies of the pending lists point at it, and so do other threads' binds during
   the batch. The re-runs write the rings as before.
 - **Counted:** binds into the rings by thread (logic live / re-running, others), moved binds and list words, copy time.
+- **Built** with MSVC on Actions: run 47273405389 (commit 9545e79; every step passed; no warning in the changed files).
 - **Run 53** (`docs/rollback-phase2.md`): P128 (P124 with 0058), P129 (2 frames, the regression check), P130 (mispredict 4), P131
   (7 frames back, not played since run 50).
 
