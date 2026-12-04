@@ -1094,6 +1094,46 @@ def v2_tests(path, check):
     g.sit = 2
     vm.g[4] = 0x4C
     check(vm.F('cem_tech_try') == 1, 'tech: again after landing')
+
+    # v3.4.3 (the user: "once per airtime, reset on landing or grabbing ledge"): a hit no longer gives it back
+    def after(vm, g, steps):
+        for status, sit in steps:       # (status, situation) a frame each, the per-frame hook run
+            vm.g[4] = status
+            g.sit = sit
+            vm.g[18] = sit
+            vm.F('cem_v2_frame')
+        vm.g[4] = 0x4C                  # tumbling again, hitstun over
+        g.sit = 2
+        vm.g[18] = 2
+        return vm.F('cem_tech_try')
+    vm, g, r = tech()
+    check(r == 1 and after(vm, g, ((0x157, 2), (0x47, 2), (0x47, 2), (0x4C, 2))) == 0,
+          'v3.4.3 tech: once per airtime: teched, hit again in the air (DamageFlyHi 0x47) -> no second tech')
+    for hit in range(0x45, 0x4C):
+        vm, g, r = tech()
+        check(after(vm, g, ((0xE, 2), (hit, 2), (0x4C, 2))) == 0,
+              'v3.4.3 tech: a hit in the air (status 0x%X) does not give it back' % hit)
+    vm, g, r = tech()
+    check(after(vm, g, ((0x47, 2), (0x4C, 2), (0x16, 0), (0xB, 2))) == 1,
+          'v3.4.3 tech: teched, hit, landed (Landing 0x16, situation ground) -> available again')
+    vm, g, r = tech()
+    check(after(vm, g, ((0xE, 2), (0x73, 1), (0x7A, 2))) == 1,
+          'v3.4.3 tech: teched, grabbed the ledge (CliffCatch 0x73, situation 1) -> available again')
+    vm, g, r = tech()
+    check(after(vm, g, ((0xE, 2), (0x72, 2))) == 1,
+          'v3.4.3 tech: teched, CliffCatchMove 0x72 while still in the air -> available again (the ledge range 0x72 - '
+          '0x7A)')
+    vm, g, r = tech()
+    check(after(vm, g, ((0xE, 2), (0x45, 0), (0x47, 2))) == 1,
+          'v3.4.3 tech: teched, landed into a hit taken standing (Damage 0x45 on the ground), launched -> available '
+          '(grounded)')
+    vm, g, r = tech()
+    check(after(vm, g, ((0xE, 2), (0x48, 2), (0x4B, 2), (0x47, 2))) == 0,
+          'v3.4.3 tech: a meteor bounce that never makes him grounded (DamageFlyLw 0x48 -> DamageFlyReflect 0x4B in the '
+          'air) does not give it back')
+    vm, g, r = tech()
+    check(after(vm, g, ((0xE, 2), (0x48, 2), (0x4B, 0), (0x47, 2))) == 1,
+          'v3.4.3 tech: a meteor that puts him on the floor (situation ground a frame) gives it back (grounded)')
     for stick, lr, want in (((0.0, 0.0), 1.0, (0.0, 0.0)), ((1.0, 0.0), 1.0, (1.0, 0.0)), ((-1.0, 0.0), 1.0, (-1.0, 0.0)),
                             ((0.0, 1.0), 1.0, (0.0, 1.0)), ((0.0, -1.0), 1.0, (0.0, -1.0)),
                             ((0.7, 0.7), 1.0, (0.7071, 0.7071)), ((-0.7, -0.7), -1.0, (-0.7071, -0.7071)),

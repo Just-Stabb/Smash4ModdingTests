@@ -7,6 +7,134 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## v3.4.3 (`scratchpad/cementoss_v3_4_3.zip`, sha1 75984362, over v3.4.2): speeds after a hit, the air tech once per airtime
+
+The user's v3.4.2 report: "Cementoss' air tech doesn't move him", "Most speed types out of hitstun don't work", and
+"make Cementoss' tech once per airtime, reset on landing or grabbing ledge". The package is his MSC only
+(`cementoss.mscsb`). No executable change (cem16 stays), and no article, script, motion, effect or vl change. No new
+script, motion slot or ACMD command, so ModAnimNames and Sm4shCommand are unchanged.
+
+### Cause (the game's code: vanilla `cross_f.rpx` v288, run in unicorn by `tools/cementoss_kinetic_test.py`)
+
+A launch's speed is kinetic **energy 4's**, the damage energy. It is a stop-class energy (vtable `0x1012C4D0`, at
+module `+0x430`). The damage statuses' kinetic types reset it from the DamageModule's launch speed: 0x22 DamageFlyHi /
+Lw (`0x02E7C2A0`, type 2), 0x20 Damage (`0x02E7BF2C`, type 1, flattened), 0x25 (`0x02E7C748`, reflected).
+
+- **Every kinetic type change turns it back on without clearing it.** The set-type (`0x02C4FA00` -> setter vt `+0x4C`
+  `0x02C5414C`) runs the common step `0x02E7F8D4`. That step disables every energy (vt `+0x9C`, except for type 0x32),
+  then **always enables 4 and 6**. Then the per-type switch (`0x02E7A4DC`) runs. Types 0 / 6 / 0x32 / 0x5A etc. never
+  touch 4's speed, and the energies left off are cleared (`0x02C540E4`), but 4 is on.
+- **Nothing of his reached it.** `cem_set_speed` (op 0xE on 3 / 2 / 1) and op 0x11 on energies 1 - 3 reset other
+  energies. Ops 0xB / 0xC (v2.2 - v2.4) only switched it on or off until the next type change.
+- **It fades slowly after hitstun.** The stop-class update `0x02E84348`, damage types 1 - 3, cuts it by
+  fighter_param_common 0x2000122 (`launch_speed_decay_per_frame`, 0.051) a frame, whatever status he is in.
+
+On the game's code, 20 frames after a (3, 2) launch and a new status (kinetic 0), energy 4 still holds (2.16, 1.48).
+`cem_set_speed(0, 0)` then left him moving at (2.16, 1.48), and `cem_set_speed(1.5, 0.5)` at (3.66, 1.98). Every
+speed he set after a hit had the leftover added: the forward air's homing and hold, gamma's push and stall, beta's
+air flip / dive, the wall run, the stairs, the jab's step and the slab ride / lift.
+
+The game's own statuses that set their own speed drop the launch with its clear-speed, **op 0x7 on energy 4**
+(the energy's vt `+0x24`; MSC handler `0x02C510C4`, case `0x02C516F4`). They are Mario's tech (`func_811`), the jump
+out of tumble (`func_861`: statuses 0xC / 0xD / 0x154) and the landing (`func_385`). Op 7 asserts unless the object
+id's category is 0, a fighter (`0x02C5174C`). Fighters pass; articles must never use it.
+
+**The air tech.** On the same code, v3.4.2's tech does move him in every direction: it already cleared energy 4 at
+its start (v2.5) and on its first 8 frames. Its one exposure was a launch coming back on energy 4 after frame 8. The
+v3.4.2 shape, all 8 directions after four launches (`tools/cementoss_kinetic_test.py`):
+
+- across, a 15 - 21 unit shift past the neutral tech's path;
+- up, 17 - 21;
+- straight down, 9.9 after a (3, 2) launch: his fall speed caps it, gravity only slows a faster fall to it, while
+  the neutral path speeds up;
+- after a big launch the x0.3 of his speed that the user's design keeps can carry him the launch's way more than the
+  shift moves him back (a (5, 5) launch, stick left: 11 units right). That is the design, unchanged.
+
+**Not explained by the code run here:** the in-game report. The run does not model:
+
+- energies 5 - 7 (their update needs modules faked here);
+- the post-update speed caps `0x0275FF54`;
+- the object's movement from the sum (vt `+0x284`).
+
+Mario's own setter overrides vt `+0x1C` for kinetic types > 0x63 only (`0x02F65678`), so the types used here are the
+common set-up's.
+
+### Fix (MSC only: `fighters/cementoss/cementoss.c`)
+
+- **`cem_drop_launch()`** = `KineticModule(0x7, 0x4)`.
+  - `cem_set_speed` calls it first, which covers all of its callers: the wall run (`cem_wr_frame` / `cem_wr_main` /
+    `cem_wr_off`), the forward air (`cem_fair_aim` / `cem_fair_update`), gamma (`cem_g_loop`), the tech
+    (`cem_tech_main` / `cem_tech_loop`) and up special (`cem_u_spawn_first`, `cem_u_main`, `cem_u_attach`).
+  - Every direct speed write (op 0x11 / 0xE on energies 1 - 3) calls it too: `cem_jab_move`, `cem_ride_land`,
+    `cem_lift`, `cem_fair_stay` (hover and ground brake), `cem_fair_hold_front` (both), `cem_fair_aim`,
+    `cem_fair_update`, `cem_g_loop` (ground push), `cem_g_stall`, `cem_b_loop` (flip, dive), `cem_u_main`,
+    `cem_u_ride_speed`, `cem_u_finish`.
+  - `cem_situation` (his specials' set-up, and their landing) calls it as well.
+  - Left alone:
+    - `rolloff_*`: the universal roll-off, kept as Hero's reference version;
+    - Mario's own statuses: an aerial or a fall with no speed of its own still drifts with the launch, as in Smash;
+    - ops 0xB / 0xC (an energy on / off, no speed): `cem_wr_*`, `cem_u_*`;
+    - the articles' MSC: `cm_still`'s op 0x11 / 0xF on energy 0. They are weapons, with no launch, and op 7 would
+      assert.
+- **The tech** drops the launch on every frame of the tech (`cem_tech_loop`), not just its first 8. The main still
+  clears 4 and 5 and keeps the user's x0.3 of his speed (taken before the clear) and MHUR's push.
+- **Once per airtime** (the user). `cem_tech_reset` (the per-frame hook) gives the tech back only through
+  `cem_tech_back()`: situation not air (`StatusModule(1) != 2`), or a ledge status 0x72 CliffCatchMove - 0x7A
+  CliffJumpQuick2 (the cave's `CLIFF_KINDS` range). The damage-status reset (0x45 - 0x4B) of v2 - v3.4.2 is gone, and
+  `cem_tech_try` is the only other writer (sets it). What this gives:
+  - landing, a ground tech and a hit taken standing: grounded, so it is back;
+  - a ledge grab, situation 1 or a ledge status while still in the air: back;
+  - a hit in the air, any of 0x45 - 0x4B: not back;
+  - a meteor bounce that stays in the air (DamageFlyReflect 0x4B): not back;
+  - a meteor that puts him on the floor (situation ground for a frame): back.
+
+### Tests
+
+- **`tools/cementoss_kinetic_test.py RPX MSCSB [--src C]`** (new): the game's KineticModule from the RPX, his MSC
+  bridged.
+  - The cause: energy 4 on with the leftover after a new status.
+  - `cem_set_speed` after 3 launches x 3 kinetic types (0, 0x5A, 0x32) x 3 speeds: exactly the speed asked, and
+    energy 4 stays empty.
+  - `cem_g_stall` after a downward launch, and `cem_situation`.
+  - A source check: every `cem_*` function with op 0x11 / 0xE on energies 1 - 3 calls `cem_drop_launch()`.
+  - The air tech in 8 directions after 4 launches. Energy 4 must be empty on every frame, he must be at least 9.4
+    along the stick past the neutral tech's path at frame 9, and still 5 past it at the end.
+  - A launch put back on energy 4 at tech frame 5 / 12 / 20 is dropped.
+  - Not modelled: energies 5 - 7 (it updates energies 0 - 4), the post-update speed caps, the fighter object's
+    movement.
+  - Results: v3.4.2's mscsb (`--src` its source) **32 failures**. They are the 27 set-speed cases, the stall,
+    `cem_situation`, the source check, and the launch put back at tech frames 12 / 20. Its 32 tech direction checks, and
+    the frame-5 case, pass. v3.4.3: **0 failures** (66 ok).
+- **`tools/cementoss_msc_test.py`**: new v3.4.3 tech checks:
+  - tech, then hit again in the air (0x47): no second tech;
+  - each damage status 0x45 - 0x4B in the air: not back;
+  - landing (0x16, ground): back;
+  - ledge (0x73, situation 1): back;
+  - CliffCatchMove 0x72 still in the air: back;
+  - a hit taken standing, then launched: back;
+  - a meteor bounce in the air (0x48 -> 0x4B): not back;
+  - a meteor onto the floor: back.
+
+  Results: v3.4.2's mscsb **10 failures** (the 8 "not back after a hit" / bounce cases and the in-air ledge status),
+  v3.4.3 **0 failures** (820 ok, the full run: jab params 33.4 / 28.0, his model.vbn, the stage root). One more check
+  fails on v3.4.2's mscsb in that run: v3.3.5's beta floor probe. It comes from the harness, whose line 1780 takes
+  function names from the repo's source rather than `SRC`.
+- `tools/cementoss_wallrun_test.py` 0 failed. `tools/msc_stack_check.py` 0 of 2601 scripts, globals 128 / 128.
+
+### Build
+
+    python3 tools/cementoss_build.py msc OUT          (OUT/script/msc/cementoss.mscsb: the package's only file)
+
+The other v3.4.2 files stay; their build is in v3.4.2's section below.
+
+### Not confirmed in game
+
+- That energy 4's leftover is what the user saw as "speed types out of hitstun don't work". It is the cause shown on
+  the game's own kinetic code, not watched in game.
+- The air tech's in-game failure: not reproduced on the game's kinetic code (above). v3.4.3 rules out a launch coming
+  back during the tech. Next would be a diag log of his energies during the tech in game.
+- The ledge statuses as "grabbing the ledge": a tether hang (0xF3 / 0xF4) isn't counted; Mario has no tether.
+
 ## v3.4.2 (`scratchpad/cementoss_v3_4_2.zip`, sha1 715037e4, over v3.4.1): the cement balls, squished pillars, the wall run's room, the stairs, the jab / forward air / down air hitboxes, down air's bounce
 
 The user's list (v3.4.1 playtest): the cement balls "spawning cement away from its center", smaller, easy to aim; "the
@@ -2479,7 +2607,8 @@ Tumble recovery only: tumbling in the air after hitstun (DamageFall), the jump b
 double jump (the double jump is still there otherwise). co055 PassiveAir; intangible its first 10 frames only (leaving
 the status ends it: nothing lingers); actionable from frame 16 (aerials, jump, air dodge, specials), Fall at its end
 (25); momentum x0.3; the stick at its first frame picks a direction (8 directions; neutral none): a 12-unit shift over
-the first 8 frames, then 0.5 a frame extra that way; once per airborne stint (reset on landing, the ledge, being hit).
+the first 8 frames, then 0.5 a frame extra that way; once per airborne stint (reset on landing, the ledge, being hit;
+v3.4.3: once per airtime, back only on the ground or at a ledge, not when hit).
 
 ### Sm4shCommand
 

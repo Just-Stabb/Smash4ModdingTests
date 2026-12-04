@@ -1657,6 +1657,19 @@ GamePad's is `dmg_drc/dmg_drc.flx` (its own class, 0x02668000-0x02676000).
     nothing. Op 0xE (8 words: energy, type, x, y, 3 more) gets that energy and calls its reset (`[energy + 0x1C]` vt
     `+0x1C`) for any energy: energy 4 (the guard damage pushback, type 0xB: func_460) is set only this way.
     Set_Kinetic_Handler_Aerial is fighter-only.
+  - **A launch lives on energy 4** (`tools/cementoss_kinetic_test.py`, Cementoss v3.4.3). It is stop-class, vtable
+    `0x1012C4D0`, at module `+0x430`, mask 2. The damage kinetic types reset it from the DamageModule's speed: 0x22
+    `0x02E7C2A0` type 2, 0x20 `0x02E7BF2C` type 1, 0x25 `0x02E7C748` reflected.
+    - Every set-type (`0x02C4FA00` -> setter vt `+0x4C` `0x02C5414C`) runs `0x02E7F8D4`. It disables every energy
+      (vt `+0x9C`, except for type 0x32), then **always enables 4 and 6** without clearing them.
+    - Outside hitstun it decays by only common 0x2000122 (0.051) a frame (`0x02E84348`, damage types 1 - 3), in any
+      status, and adds to every speed set on energies 1 - 3.
+    - Op 7 (an energy's clear-speed, vt `+0x24`; case `0x02C516F4`) drops it. It asserts (line 0x284) unless the
+      object id's category is 0 (fighters).
+    - The game's own statuses use op 7 on energy 4 where they set their own speed: Mario's tech `func_811`, the
+      jump out of tumble `func_861`, the landing `func_385`.
+    - Fighter setters override vt `+0x1C` for kinetic types > 0x63 only (Mario `0x02F65678`), so every other type is
+      the common set-up's (`0x02E7EE14`).
 - **Reflection:** the weapon's reflect module (accessor `+0x7C`, vtable `0x1010B00C`) records a hit
   on a reflector (`0x02C6C7DC` / `0x02C6CA00`).
   - Fields: `+8` reflector's ID (reset every frame), `+0xC` its team, `+0x10` / `+0x14` / `+0x18`

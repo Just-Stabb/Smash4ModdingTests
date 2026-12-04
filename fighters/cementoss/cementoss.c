@@ -37646,6 +37646,7 @@ void cem_jab_move()
     {
         f = 1.0f;
     }
+    cem_drop_launch();                  // v3.4.3
     KineticModule(0x11, 0x3, PostureModuleF(0) * cem_jab_fwd(cem_jab_travel(n) * ((cem_jab_d(n, f) -
                                                          cem_jab_d(n, f - 1.0f)) +
                                                          PostureModuleF(0) * cem_jab_chase(n, f)), n), 0);
@@ -38380,6 +38381,7 @@ void cem_ride_land()
     PostureModule(0x3, x, WorkModuleF(0, 0x0f0003d7), 0);
     func_20(0);
     GroundModule(0x2710, 0x1);
+    cem_drop_launch();                  // v3.4.3
     KineticModule(0x11, 0x1, 0);
     if (global4 == 0xb || global4 == 0xc || global4 == 0xe || global4 == 0xf)
     {
@@ -38421,6 +38423,7 @@ void cem_lift()
     func_20(0x2);
     GroundModule(0x2710, 0x5);
     PostureModule(0x3, x, ty + 0.2f, 0);
+    cem_drop_launch();                  // v3.4.3
     if (KineticModuleF(0xb, 0x1) < 0)
     {
         KineticModule(0x11, 0x1, 0);
@@ -38454,6 +38457,7 @@ int cem_fair_stay()
         }
         if (cem_fair_hov && (cem_fair_slot == 0 || MotionModuleF(0x1) > cem_fair_first()))
         {
+            cem_drop_launch();                  // v3.4.3
             KineticModule(0x11, 0x1, 0);        // v3.3: hovering: no fall (v3.3.2: it follows a target's height
         }                                       // until the first active frame, then holds that height)
         return 0;
@@ -38471,6 +38475,7 @@ int cem_fair_stay()
         KineticModule(0xe, 0x2, 0, 0, 0, 0, 0, 0);
         KineticModule(0xe, 0x1, 0, 0, 0, 0, 0, 0);
     }
+    cem_drop_launch();                  // v3.4.3
     KineticModule(0x11, 0x3, KineticModuleF(0xa, 0x3) * cem_fair_brake(), 0);
     if (MotionModule(0x2712) == 0x1)
     {
@@ -39115,8 +39120,24 @@ float cem_sqrt(float v)
 // energies' reset (KineticModule op 0xE, the game's own way: Mario's cape, func_2263, sets energy 3 so; the jump sets
 // gravity's 1 so); v2's op 0x11 on energy 3 did nothing in the air. Across: the stop energy (3, type 6); up / down:
 // gravity's (1); air control's (2) zeroed.
+// v3.4.3 (the user: "most speed types out of hitstun don't work"): a launch's speed is kinetic energy 4's (the damage
+// energy: the damage statuses' kinetic types 0x20 - 0x25 reset it, 0x02E7C2A0 / 0x02E7BF2C). Every kinetic type change
+// turns energy 4 on again (the setter's 0x02E7F8D4 disables every energy, then always enables 4 and 6) without clearing
+// it; op 0x11 / op 0xE on energies 1 - 3 never reach it; and outside hitstun it decays at only fighter_param_common
+// 0x2000122 (0.051) a frame (the stop-class update 0x02E84348, damage types 1 - 3). So every speed he set after a hit
+// had what was left of the launch added (a 3.0 launch: 2.0 still there 20 frames on, 40 more frames to fade). Smash's
+// own statuses that set their own speed drop it with its clear-speed (op 0x7: the energy's vt +0x24): Mario's tech
+// (func_811), the jump out of tumble (func_861: statuses 0xC / 0xD / 0x154), the landing (func_385). The same here:
+// before every speed his moves set (tools/cementoss_kinetic_test.py runs it on the game's own kinetic code). Fighters
+// only: op 7 asserts for a non-fighter (0x02C5174C: the object id's category), so never in the articles' MSC
+void cem_drop_launch()
+{
+    KineticModule(0x7, 0x4);
+}
+
 void cem_set_speed(float vx, float vy)
 {
+    cem_drop_launch();                  // v3.4.3: the launch's leftover not added to it
     KineticModule(0xb, 0x3);
     KineticModule(0xe, 0x3, 0x6, vx, 0, 0, 0, 0);
     KineticModule(0xe, 0x2, 0, 0, 0, 0, 0, 0);
@@ -39205,6 +39226,7 @@ void cem_fair_hold_front()
         {
             vx = 0;
         }
+        cem_drop_launch();              // v3.4.3
         KineticModule(0x11, 0x3, vx, KineticModuleF(0xb, 0x3));
     }
     else if (dx < 0 && vx < 0 && vx < dx + cem_fair_stop())
@@ -39214,6 +39236,7 @@ void cem_fair_hold_front()
         {
             vx = 0;
         }
+        cem_drop_launch();              // v3.4.3
         KineticModule(0x11, 0x3, vx, KineticModuleF(0xb, 0x3));
     }
 }
@@ -39246,6 +39269,7 @@ void cem_fair_aim(float f)
     {
         vx = 0;
     }
+    cem_drop_launch();                                          // v3.4.3
     KineticModule(0x11, 0x2, 0, KineticModuleF(0xb, 0x2));     // no air control in the window
     cem_set_speed(vx, vy);
 }
@@ -39324,6 +39348,7 @@ void cem_fair_update()
         }
         return;                             // v3.3.1 (the user): no clamp at the target (v2.9's hold at its front gone)
     }
+    cem_drop_launch();                                          // v3.4.3
     KineticModule(0x11, 0x2, 0, KineticModuleF(0xb, 0x2));     // no air control in the window
     lr = PostureModuleF(0);
     v = cem_fair_vx;                        // what he carries, or MHUR's movement speed if that's bigger
@@ -40014,6 +40039,7 @@ void cem_strip(int ground, int air, float f)
 // the kinetic / ground set-up for his situation (Mario's specials' way)
 void cem_situation()
 {
+    cem_drop_launch();                  // v3.4.3: no launch carried into his specials (their start / a landing in them)
     if (global18 == 0)
     {
         KineticModule(0, 0x6);
@@ -40414,6 +40440,7 @@ int cem_g_loop()
         else
         {
             vx = -cem_g_push() * MathF(0x4, a);
+            cem_drop_launch();          // v3.4.3
             KineticModule(0xe, 0x3, 0x6, vx, 0, 0, 0, 0);
         }
     }
@@ -40453,6 +40480,7 @@ void cem_g_stall()
 {
     if (global18 == 0x2 && KineticModuleF(0xb, 0x1) < -cem_g_fall())
     {
+        cem_drop_launch();              // v3.4.3
         KineticModule(0x11, 0x1, -cem_g_fall());
     }
 }
@@ -41039,6 +41067,7 @@ int cem_b_loop()
     }
     if (cem_ph == 10)                   // the flip into the dive
     {
+        cem_drop_launch();              // v3.4.3
         KineticModule(0x11, 0x1, 0.4f);
         if (cem_t >= cem_b_flip_len())
         {
@@ -41051,6 +41080,7 @@ int cem_b_loop()
     }
     if (cem_ph == 11)                   // the dive, until he lands
     {
+        cem_drop_launch();              // v3.4.3
         KineticModule(0x11, 0x1, -cem_b_dive_v());
         if (cem_t % cem_b_dive_len() == 0)
         {
@@ -41110,7 +41140,8 @@ void cem_nop()
 // the tech (leaving it ends it: cem_tech_end), his speed x
 // cem_tech_slow() at once (gravity as normal), then along the stick held at its start (8 ways, neutral none): a shift of
 // cem_tech_shift_v() x cem_tech_shift_frames() and a small push (cem_tech_keep()) kept; actions from cem_tech_act() (or
-// its end), once per airborne stint (again after he lands, grabs a ledge or is hit).
+// its end), once per airborne stint (v3.4.3, the user: "once per airtime, reset on landing or grabbing ledge": back
+// only on the ground or at a ledge, no longer when he is hit; cem_tech_reset).
 int cem_tech_used;
 int cem_tech_xlu() { return 10; }        // intangible the flip's first 10 frames, only in the tech (cem_tech_end clears it)
 // v2.4: MHUR's numbers where they fit the user's rules (MHUR's executable, BP_ActionDamageAirRecover: BP_SetSpeedEasy
@@ -41126,9 +41157,20 @@ float cem_tech_keep() { return 0.435f; }      // ... then MHUR's 200 cm/s that w
 float cem_tdx;
 float cem_tdy;
 
+// v3.4.3 (the user: "make Cementoss' tech once per airtime, reset on landing or grabbing ledge"): back only while he is
+// on the ground (situation 0: any ground status, a landing, a ground tech, a hit taken standing, a meteor that puts him
+// on the floor) or at a ledge (situation 1, or a ledge status 0x72 CliffCatchMove - 0x7A CliffJumpQuick2: the same
+// range as the cave's CLIFF_KINDS, tools/acmd_ext_cave.py). v2 - v3.4.2 also gave it back at every hit (Damage 0x45 -
+// DamageFlyReflect 0x4B): a hit in the air no longer does (a bounce off the ground that never makes him grounded
+// neither: the airtime goes on)
+int cem_tech_back()
+{
+    return StatusModule(0x1) != 0x2 || global4 >= 0x72 && global4 <= 0x7a;
+}
+
 void cem_tech_reset()
 {
-    if (StatusModule(0x1) != 0x2 || global4 >= 0x45 && global4 <= 0x4b)
+    if (cem_tech_back())
     {
         cem_tech_used = 0;
     }
@@ -41152,10 +41194,8 @@ int cem_tech_try()
 int cem_tech_loop()
 {
     cem_t += 1;
-    if (cem_t <= cem_tech_shift_frames())
-    {
-        KineticModule(0x7, 0x4);        // v2.5: no knockback comes back while it shifts
-    }
+    cem_drop_launch();                  // v2.5: no knockback comes back while it shifts (v3.4.3: its whole length, not
+                                        // only the shift's 8 frames: the push kept with no launch added)
     if (cem_t == cem_tech_shift_frames() + 1 && (cem_tdx != 0 || cem_tdy != 0))
     {
         // the shift over: the small push stays (cem_tech_keep())
@@ -41667,6 +41707,7 @@ void cem_u_main()
     else
     {
         MotionModule(0x1, 0x225, 0, cem_u_start_rate());
+        cem_drop_launch();              // v3.4.3 (cem_set_speed's own too)
         KineticModule(0x11, 0x3, 0, 0);
         cem_set_speed(0, 0);
         KineticModule(0xc, 0x1);        // v3.4.2: no fall, no drift until he is on the stairs (cem_u_attach)
@@ -41701,10 +41742,12 @@ void cem_u_ride_speed()
     if (cem_u_own_walk())
     {
         v = cem_stairs_push() * cem_u_cos() * PostureModuleF(0);
+        cem_drop_launch();              // v3.4.3
         KineticModule(0xb, 0x3);
         KineticModule(0x11, 0x3, v, 0);
         return;
     }
+    cem_drop_launch();                  // v3.4.3
     KineticModule(0x11, 0x3, 0, 0);
     KineticModule(0xc, 0x3);
 }
@@ -41915,6 +41958,7 @@ int cem_u_loop()
 void cem_u_finish()
 {
     cem_u_tell(0, 0);
+    cem_drop_launch();                  // v3.4.3
     KineticModule(0x11, 0x3, 0, 0);
     KineticModule(0xb, 0x1);            // v3.4.2: his fall back (off while he hung at the stairs' start)
     KineticModule(0xb, 0x3);
