@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""The master executable's grown text: one table of the cave regions past the base's code, and the damage panel's
+update chain (docs/runtime-collision.md section 7, docs/native-notes.md "The release chain's regions").
+
+  python3 tools/exe_layout.py                  the table (asserted: in order, no overlap)
+  python3 tools/exe_layout.py --chain RPX      the damage panel's update chain in RPX, outermost first
+
+The release executable is built in this order: the base (exe_v46z_ui10: every older cave, docs/native-notes.md) ->
+Greninja's cave (tools/gekkouga_clone_cave.py: exe_v46z_gkbN) -> kind 0x48, his weapon kinds and Cementoss's cave
+(tools/cementoss_cave.py: _cemN) -> Mewtwo's cave (tools/mewtwo_cave.py). Each builder takes its addresses from REGIONS
+(an import fails when two regions overlap, so a region that grows has to move the next one here, not in its tool).
+
+The damage panel's update (InfoGadgetDmg's vtable 0x100871D8 + 0x3C, a data word with no relocation) is a chain: each
+cave's hook calls the update it found there, then draws its own HUD. Mewtwo's hook is always the outermost one: every
+builder that hooks the word (Greninja's, Cementoss's) reads it as tools/mewtwo_cave.py's `without()` shows it (Mewtwo's
+hook taken out: the update his header chained), writes its own hook, and then lays Mewtwo's cave over its words again
+(`mewtwo_cave.layer`), so his hook is in every executable they build, once.
+"""
+import struct
+import sys
+
+TEXT_BASE = 0x02000000
+PANEL_VT = 0x100871D8 + 0x3C      # InfoGadgetDmg's update (docs/native-notes.md "Damage panel")
+GAME_UPDATE = 0x02661808          # the game's own update (the end of the chain)
+
+# (name, lo, hi, owner, what), in address order; hi is the region's end (exclusive)
+REGIONS = [
+    ('base', 0x04BB8670, 0x04BEA000, 'exe_v46z_ui10',
+     'every older cave (docs/native-notes.md), Supamario\'s last (0x04BE8000 - 0x04BEA000)'),
+    ('greninja', 0x04BEA000, 0x04BF8000, 'tools/gekkouga_clone_cave.py',
+     'Greninja\'s cave (CAVE - LIMIT_CART; without the cart feature it stops at LIMIT 0x04BF4000)'),
+    ('cementoss', 0x04BF8000, 0x04BFD000, 'tools/cementoss_cave.py',
+     'Cementoss\'s cave, region 1: code (CAVE - LIMIT)'),
+    ('weapon_data', 0x04BFD000, 0x04BFE800, 'tools/weapon_expand_append.py',
+     'the appended weapon kinds\' data (--append-at 0x04BFD000 --append-limit 0x04BFE800; used to 0x04BFE258)'),
+    ('cementoss_bss', 0x04BFE800, 0x04C00000, 'tools/cementoss_cave.py', 'region 1\'s tables (.bss, zero in the RPX)'),
+    ('cementoss2', 0x04C00000, 0x04C0C000, 'tools/cementoss_cave.py',
+     'Cementoss\'s cave, region 2: .text.cave2, all its read-only data and .data (CAVE2 - LIMIT2)'),
+    ('cementoss_bss2', 0x04C0C000, 0x04C10000, 'tools/cementoss_cave.py', 'region 2\'s tables (.bss.cave2)'),
+    ('mewtwo', 0x04C10000, 0x04C11000, 'tools/mewtwo_cave.py',
+     'Mewtwo\'s cave: its header (\'MW2H\', the update it chains), the Time Stacks HUD'),
+]
+# regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
+# copy there too, and zeroes it (none has moved yet)
+RETIRED = []
+
+
+def check():
+    last = 0
+    names = set()
+    for name, lo, hi, _o, _w in REGIONS:
+        assert name not in names, 'region %s twice' % name
+        names.add(name)
+        assert lo < hi and lo % 4 == 0 and hi % 4 == 0, 'region %s 0x%08X - 0x%08X' % (name, lo, hi)
+        assert lo >= last, 'region %s (0x%08X) overlaps the one before it (to 0x%08X)' % (name, lo, last)
+        last = hi
+    for name, lo, hi in RETIRED:
+        assert name in names and lo < hi, name
+
+
+check()
+
+
+def span(name):
+    """(lo, hi) of a region"""
+    for n, lo, hi, _o, _w in REGIONS:
+        if n == name:
+            return lo, hi
+    raise KeyError(name)
+
+
+def homes(name):
+    """every (lo, hi) the region has had: the current one first, then the retired ones"""
+    return [span(name)] + [(lo, hi) for n, lo, hi in RETIRED if n == name]
+
+
+def region_of(a):
+    for n, lo, hi, _o, _w in REGIONS:
+        if lo <= a < hi:
+            return n
+    return None
+
+
+def text_end():
+    """the end of the last region: the text region every full build grows to"""
+    return REGIONS[-1][2]
+
+
+def grow_args(end):
+    return ['textregion:0x%X' % (end - TEXT_BASE), 'grow:0x%08X' % end]
+
+
+class View:
+    """an executable (kind_expand.Image) seen with `words` (address -> u32) written over it, and the `zero` spans
+    ((lo, hi), ...) reading 0 (an address past its sections there reads 0 too, as a grown text would). Reads through
+    w / h / b / blob / cstr; everything else (relocs, text_end, mem, path) is the executable's."""
+
+    def __init__(self, img, words=None, zero=()):
+        self.img = img
+        self.words = dict(words or {})
+        self.zero = list(zero)
+
+    def _zeroed(self, a):
+        return any(lo <= a < hi for lo, hi in self.zero)
+
+    def w(self, a):
+        if not a & 3:
+            if a in self.words:
+                return self.words[a]
+            if self.zero and self._zeroed(a):
+                return 0
+            try:
+                return self.img.w(a)
+            except KeyError:
+                pass
+        return struct.unpack('>I', self.blob(a, 4))[0]
+
+    def blob(self, a, n):
+        try:
+            data = bytearray(self.img.blob(a, n))
+        except KeyError:
+            covered = all(self._zeroed(x) or (x & ~3) in self.words for x in range(a, a + n))
+            if not covered:
+                raise
+            data = bytearray(n)
+        for x in range(a & ~3, a + n, 4):
+            if x in self.words:
+                v = struct.pack('>I', self.words[x])
+            elif self._zeroed(x):
+                v = b'\0' * 4
+            else:
+                continue
+            for i in range(4):
+                if a <= x + i < a + n:
+                    data[x + i - a] = v[i]
+        return bytes(data)
+
+    def h(self, a):
+        return struct.unpack('>H', self.blob(a, 2))[0]
+
+    def b(self, a):
+        return self.blob(a, 1)[0]
+
+    def cstr(self, a):
+        out = b''
+        while True:
+            c = self.blob(a + len(out), 1)
+            if c == b'\0':
+                return out.decode('latin1')
+            out += c
+
+    def __getattr__(self, n):
+        return getattr(self.img, n)
+
+
+def first_call(img, fn, words=32):
+    """the target of a hook's first call: a `bl`, or `lis rX / ori (addi) rX / mtctr rX / bctrl` (a far call); None if
+    none"""
+    for i in range(words):
+        a = fn + 4 * i
+        try:
+            x = img.w(a)
+        except KeyError:
+            return None
+        if x >> 26 == 18 and x & 3 == 1:
+            off = x & 0x3FFFFFC
+            return a + (off - 0x4000000 if off & 0x2000000 else off)
+        if x >> 26 == 15 and (x >> 16) & 0x1F == 0:                     # lis rX, hi
+            r = (x >> 21) & 0x1F
+            try:
+                o, m, c = img.w(a + 4), img.w(a + 8), img.w(a + 12)
+            except KeyError:
+                return None
+            if o >> 26 in (24, 14) and (o >> 21) & 0x1F == r and (o >> 16) & 0x1F == r and \
+                    m == (0x7C0903A6 | (r << 21)) and c == 0x4E800421:  # ori / addi rX, rX, lo; mtctr rX; bctrl
+                lo = o & 0xFFFF
+                if o >> 26 == 14 and lo & 0x8000:
+                    lo -= 0x10000
+                return (((x & 0xFFFF) << 16) + lo) & 0xFFFFFFFF
+    return None
+
+
+def panel_chain(img, limit=16):
+    """the damage panel's update chain: [(region name or 'game', the hook's address)], outermost first, ending with the
+    game's update. A Mewtwo hook's next update is its header's; any other hook's is its first call."""
+    import mewtwo_cave as M
+    out = []
+    v = img.w(PANEL_VT)
+    for _ in range(limit):
+        if v == GAME_UPDATE:
+            out.append(('game', v))
+            return out
+        home = M.home_of(img, v)
+        if home:
+            out.append(('mewtwo', v))
+            v = img.w(home[0] + 8)
+            continue
+        name = region_of(v) or ('trait_badge' if v == 0x04B84000 else 'other')
+        out.append(('cementoss' if name.startswith('cementoss') else name, v))
+        nxt = first_call(img, v)
+        if nxt is None:
+            return out
+        v = nxt
+    raise AssertionError('the panel chain does not end: %s' % ['%s 0x%08X' % x for x in out])
+
+
+def chain_names(img):
+    return [n for n, _a in panel_chain(img)]
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == '--chain':
+        import kind_expand as K
+        for n, a in panel_chain(K.Image(sys.argv[2])):
+            print('0x%08X %s' % (a, n))
+        return
+    for name, lo, hi, owner, what in REGIONS:
+        print('0x%08X - 0x%08X %-15s %s: %s' % (lo, hi, name, owner, what))
+    print('text end 0x%08X (textregion:0x%X)' % (text_end(), text_end() - TEXT_BASE))
+
+
+if __name__ == '__main__':
+    sys.path.insert(0, __import__('os').path.dirname(__import__('os').path.abspath(__file__)))
+    main()

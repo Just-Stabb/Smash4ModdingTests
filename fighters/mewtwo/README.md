@@ -20,6 +20,8 @@ tools read them from his folder.
 | `tools/mewtwo_hud_flx.py` | The damage panel (`ui/info/dmg`): the clock icon and its digits. |
 | `tools/mewtwo_msc_test.py` | Runs the MSC in the repo's MSC interpreter and reads the built game.bin. |
 | `tools/mewtwo_cave_test.py` | Runs the cave in unicorn over the patched executable. |
+| `tools/exe_layout.py` | The release chain's region table and the damage panel's update chain (`--chain RPX`). |
+| `tools/mewtwo_chain_test.py` | Checks that the Cementoss and Greninja builds carry the cave: orders, re-runs, byte for byte. |
 | `tools/mewtwo_hud_test.py` | Checks the built dmg files. |
 
 ## Up air: the balls at the user's angles
@@ -174,20 +176,46 @@ same route as Cementoss's skill HUD and Greninja's gauge.
   - **The shadow ball count** at 0x10099D08: 8 → 12.
   - Every replaced word is asserted. The update word has no relocation.
 
-### Combining with the master executable
+### Part of every Cementoss and Greninja executable build
 
-It is built over **exe_v46z_gkb21_cem16** (sha1 0fe76825…) and keeps everything in it: Greninja's, Cementoss's, the
-trait badge, Hero's menu.
+The user asked for the HUD to go "along with their executables": every executable the Cementoss and Greninja builds
+make carries this cave, so a later rebuild of theirs never drops it and nobody re-applies it by hand.
 
-- **Re-applying.** Running `mewtwo_cave.py` again on its own output gives the same arguments: it reads the chained
-  update back from its header.
-- **A later Cementoss or Greninja cave rebuild.** Their builders read the panel word as their own.
-  1. Take their executable without this cave. `mewtwo_cave.py --undo` prints the two words that put the update word and
-     the count back.
-  2. Run their builder.
-  3. Run this cave again over the result.
+- **Design: Mewtwo's hook is always the outermost update, laid over last.** `tools/cementoss_cave.py` and
+  `tools/gekkouga_clone_cave.py` end with Mewtwo's cave as their last step:
+  1. They read the executable through `mewtwo_cave.without()`. That is the executable as if this cave weren't there:
+     the update word reads as the update his header chains, the shadow ball count as 8 and his region as 0.
+  2. They build their own words against it, chaining the update they read, as they always have.
+  3. `mewtwo_cave.layer()` lays this cave over their words. His header then chains their new hook, and his region is
+     rewritten in place. Any old copy of his cave in the executable that the new one doesn't overwrite is written 0.
+  4. Their args (`--out`, and the `--over` args of the next build) carry his words and grow the text to his region's
+     end.
+- **Why this design and not a shared hook list.** A list that every cave walks would need Cementoss's and Greninja's
+  existing hooks rebuilt into a new shape. That would change cem16's and gkb21's code and drop the byte-for-byte
+  rebuilds their tests rely on. Keeping the chain and only fixing who is outermost leaves their code as it is. And
+  because each builder strips Mewtwo's cave before it reads the chain, no builder can ever chain Mewtwo's hook under
+  its own, so his hook can't appear twice.
+- **One table of regions.** `tools/exe_layout.py` `REGIONS` lists every cave region past the base: Greninja's,
+  Cementoss's two and their tables, the weapon data, and Mewtwo's 0x04C10000 - 0x04C11000. All three builders take
+  their addresses from it, and an import fails if two regions overlap.
+  - If Cementoss's region grows, the table moves Mewtwo's region past it, and his old place goes in `RETIRED`.
+  - His builder finds an old copy there (its header 'MW2H' at a region's start, its hook the update word), rebuilds at
+    the new place and writes the old one 0. `mewtwo_chain_test.py` tests this with the table moved one page up.
+- **`--no-mewtwo`** on either builder leaves this cave out: the args of cem16 / gkb21 and before, byte for byte
+  (`gekkouga_clones_test.py` uses it for the shipped Greninja packages' executables).
+- **By hand.** `mewtwo_cave.py` on any executable of the chain, with or without this cave, gives the same words.
+  `--undo` still prints the two words that take it out of the chain.
+- **Byte for byte.** Rebuilding cem16 through the new path, `cementoss_cave.py --rpx cem15 --over cave15_args.txt`,
+  then `rpx_patch.py`, gives Mewtwo v1's `cross_f.rpx` byte for byte (sha1 bc9394ef). The same file also comes out of:
+  - cem16 `--no-mewtwo` followed by `mewtwo_cave.py`;
+  - Mewtwo's cave on cem15 first, then Cementoss's over it;
+  - any number of re-runs of either builder over the result.
 
-  A new cave that hooks the panel the same way should chain whatever word it finds.
+  The executable bytes don't change, so there is no new package.
+- **Greninja.** `gekkouga_clone_cave.py --rpx exe_v46z_ui10.rpx` now also carries the cave. The chain is
+  `mw_panel_hook` -> `gk_panel` -> the trait badge -> the game's, and the text is grown to 0x04C11000 with Cementoss's
+  regions still zero. The Cementoss steps that follow (kind 0x48, the weapon append, his cave) find his regions free.
+  His cave then goes into the chain under Mewtwo's hook.
 
 ## Building
 
@@ -206,6 +234,14 @@ python3 tools/mewtwo_cave.py --rpx MASTER --out ARGS.txt
 python3 tools/rpx_patch.py MASTER OUT/code/cross_f.rpx $(cat ARGS.txt)
 ```
 
+The executable can equally come from Cementoss's builder, which lays this cave over its own (`CEM15` is
+exe_v46z_gkb21_cem15):
+
+```
+python3 tools/cementoss_cave.py --rpx CEM15 --over cave15_args.txt --out ARGS.txt
+python3 tools/rpx_patch.py CEM15 OUT/code/cross_f.rpx $(cat ARGS.txt)   # the same file, byte for byte
+```
+
 ## Tests
 
 - **`python3 tools/mewtwo_msc_test.py USER_shadowball.mscsb BUILT_shadowball.mscsb BUILT_game.bin`** (12 checks).
@@ -219,15 +255,31 @@ python3 tools/rpx_patch.py MASTER OUT/code/cross_f.rpx $(cat ARGS.txt)
     - a later angle (the next ball's) is left alone;
     - with two Mewtwos, the nearest one's angle is taken;
     - another fighter's VAR_24 is never read.
-- **`python3 tools/mewtwo_cave_test.py MASTER [PATCHED]`** (26 checks).
-  - **The words:** the hook, the header's chained update, the count 12, the rebuild giving the same arguments,
-    `--undo`.
+- **`python3 tools/mewtwo_cave_test.py MASTER [PATCHED]`** (27 checks). MASTER may already carry the cave (a
+  builder's output: seen through `without()`), and PATCHED may be a Cementoss or Greninja build.
+  - **The words:** the hook, the header's chained update, the count 12, the panel chain with this hook once and
+    outermost, the rebuild giving the same arguments, `--undo`.
   - **A fake damage panel in unicorn:**
     - the chained update runs first with the hook's arguments, and its result is returned;
     - the stacks are read with get_int 0x210000DB;
     - the frames are 1 + n, 9+ and clamped at 0;
     - the alpha follows the fade, dimmed at 0;
     - other fighters' slots, a non-Mewtwo object, state 2 and a panel without the clip are left alone.
+- **`python3 tools/mewtwo_chain_test.py CEM15 cave15_args.txt --v1 MEWTWO_V1_RPX --ui10 UI10`** (30 checks):
+  the builds carrying this cave.
+  - **Cementoss.** Its args are its own `--no-mewtwo` args plus this cave over them. The chain is Mewtwo ->
+    `cem_panel_hook` -> `gk_panel` -> the trait badge -> the game's. The file is Mewtwo v1's byte for byte, and the
+    same as the two-step build and as Mewtwo-first-then-Cementoss.
+  - **Re-runs.** Cementoss over its own output (`--over` its own args, or cem16's args without Mewtwo's words) and
+    Mewtwo over that, twice: the same args, the same file, his hook once.
+  - **The region moved** (the table edited as a Cementoss growth would, Mewtwo one page up, the old place retired):
+    his cave rebuilt at the new place, the old region all 0, his hook once and chaining `cem_panel_hook`; built again,
+    and Cementoss rebuilt over it, no change.
+  - **Greninja.** His build carries the cave (Mewtwo -> `gk_panel` -> the badge -> the game's), the same file as
+    `--no-mewtwo` then `mewtwo_cave.py`, and Mewtwo's builder over it changes nothing.
+- **`cementoss_cave_test.py`** and **`gekkouga_clone_cave_test.py`** check their builds' panel chain too (Mewtwo's
+  hook outermost when the build carries it), and that running Mewtwo's builder (and Cementoss's, `--over` its own args)
+  again changes no word.
 - **`python3 tools/mewtwo_hud_test.py DMG ICON BUILT_DMG`** (26 checks).
   - **dmg.flx:** one `mwclock_mc` on top of each panel at alpha 0, the panel's other places unchanged.
   - **The clip's parts:** the icon plus `mwnum_mc` with its 11 digit frames.

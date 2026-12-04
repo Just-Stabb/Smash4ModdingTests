@@ -13,7 +13,10 @@ imports; the variables go through the acmd_ext cave's user_entry (the hv_var cha
 
 Checks:
 - words: every replaced word was the game's (or the chained branch), nothing else differs but the cave and the grown
-  text; the pools' slack immediates (+48 grounds / handles, +240 lines / vertices on both paths);
+  text; the pools' slack immediates (+48 grounds / handles, +240 lines / vertices on both paths); the damage panel's
+  update chain (tools/exe_layout.py): Mewtwo's hook (when PATCHED has his cave laid over: the builder's default) ->
+  cem_panel_hook -> Greninja's -> the trait badge -> the game's; the builder run again over PATCHED (--over its own
+  args) and Mewtwo's run again: the same words (his hook once);
 - a real manager: the game's constructor (0x02D47328) and the computed-path sizing (0x02D48068 -> init 0x02D47B28,
   through our init hook): the caps (stage totals + the game's slack + our reserve);
 - create (CEM_OP 1): the game's ground maker (0x02D49F2C): 1 ground, 1 handle, 5 vertices, 4 lines used; the lines'
@@ -41,7 +44,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import cementoss_cave as C  # noqa: E402
+import exe_layout as R  # noqa: E402
 import kind_expand as K  # noqa: E402
+import mewtwo_cave as M  # noqa: E402
 import line_test_cave as LT  # noqa: E402
 from kind_expand_test import Emu, REGS  # noqa: E402
 from unicorn.ppc_const import UC_PPC_REG_MSR, UC_PPC_REG_FPR1  # noqa: E402
@@ -197,6 +202,30 @@ def find_user_entry(img):
     raise SystemExit('user_entry not found')
 
 
+def chain_checks(pimg, words, syms, mewtwo):
+    """the damage panel's update chain (tools/exe_layout.py): Mewtwo's hook (when laid over) -> cem_panel_hook ->
+    Greninja's -> the trait badge -> the game's; this builder run again over PATCHED (--over its own args) and Mewtwo's
+    builder run again over it give the same words: his hook stays in the chain, once"""
+    chain = R.panel_chain(pimg)
+    check('panel chain: %s' % ' -> '.join(n for n, _a in chain), [n for n, _a in chain],
+          (['mewtwo'] if mewtwo else []) + ['cementoss', 'greninja', 'trait_badge', 'game'])
+    check('panel chain: the Cementoss hook in it is cem_panel_hook', [a for n, a in chain if n == 'cementoss'],
+          [syms['cem_panel_hook']])
+    if not mewtwo:
+        return
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        prev = os.path.join(td, 'args.txt')
+        open(prev, 'w').write(' '.join(C.args(None, words, True)))
+        again, _info = C.build_all(pimg, prev, True)
+    check('rebuilt over PATCHED (--over its own args): the same words, Mewtwo\'s hook once',
+          (again == words, sorted(a for a, w in again.items() if pimg.w(a) != w)[:4]), (True, []))
+    mw, mwinfo = M.build(pimg)
+    check('Mewtwo\'s cave laid over again: no word changes (it chains cem_panel_hook)',
+          ({a: w for a, w in mw.items() if pimg.w(a) != w}, mwinfo['prev'], mwinfo['again']),
+          ({}, syms['cem_panel_hook'], True))
+
+
 def main():
     over = None
     if '--over' in sys.argv:                # v3.1: BASE already has the cave (cem8), PREV its args: seen as before it
@@ -204,10 +233,10 @@ def main():
         over = sys.argv[i + 1]
         del sys.argv[i:i + 2]
     base, patched = sys.argv[1], sys.argv[2]
-    bimg, pimg = K.Image(base), K.Image(patched)
-    if over:
-        bimg = C.OverImage(bimg, over)
-    words, info = C.build(bimg)
+    pimg = K.Image(patched)
+    mewtwo = M.find(pimg) is not None              # built with Mewtwo's cave laid over (the builder's default from cem16 on)
+    words, info = C.build_all(base, over, mewtwo)  # (BASE read without Mewtwo's cave, and with --over without this one)
+    bimg = info['view']
     syms = info['syms']
     # ---- words
     also = {}
@@ -219,7 +248,9 @@ def main():
     check('words: the other arguments\' words are in PATCHED (%d)' % len(also),
           sum(1 for a, w in also.items() if pimg.w(a) != w), 0)
     bad = [a for a, w in words.items() if pimg.w(a) != w]
-    check('words: every word of the cave and its hooks is in PATCHED', len(bad), 0)
+    check('words: every word of the cave and its hooks is in PATCHED%s' % (' (and Mewtwo\'s cave laid over)' if mewtwo
+                                                                             else ''), len(bad), 0)
+    chain_checks(pimg, words, syms, mewtwo)
     hv = info['hv']
     check('hook: hvv_zero was a b (Line_Test\'s lt_var) and chains there', LT.bdecode(hv['hvv_zero'],
           bimg.w(hv['hvv_zero'])) == info['var_prev'], True)

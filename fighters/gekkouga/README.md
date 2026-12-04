@@ -2480,3 +2480,28 @@ Only the flash table's data changes; gkb19 = RELEASE - ice4 byte for byte (relea
 **Not confirmed in game**: everything; in particular `StageData` from the beetle's MSC (a weapon's: the same syscall and
 GroundModule route as the game's weapon removal), the 50 margin against the real KO point, the radar's size against the
 real panel, the air fall after the switch.
+
+## Executable builds: Mewtwo's cave laid over (builder change, no new package)
+
+The user: "Can you make it so Mewtwo's hud is along with their executables". From now on every executable
+`tools/gekkouga_clone_cave.py` builds carries Mewtwo's cave (`tools/mewtwo_cave.py`: the Time Stacks HUD and the shadow
+ball count, fighters/mewtwo/README.md):
+
+- **The input.** The base is read through `mewtwo_cave.without()` (his cave taken out, if it has one).
+- **The last step.** `args()` / `all_words()` end with `mewtwo_cave.layer()`: his hook becomes the damage panel's update
+  word, chaining `gk_panel` (-> the trait badge -> the game's).
+- **The text.** It is grown to his region's end, 0x04C11000 (`textregion:0x2C11000 grow:0x04C11000`). Cementoss's
+  regions in between stay zero for the Cementoss steps that follow; his cave then chains `gk_panel` under Mewtwo's
+  hook.
+- **The addresses.** `CAVE` / `LIMIT_CART` come from one table, `tools/exe_layout.py` `REGIONS` (docs/native-notes.md
+  "The release chain's regions and the panel update chain").
+- **`--no-mewtwo`** (`args(..., mewtwo=False)`) gives this cave alone: gkb21 and every earlier executable's args, byte
+  for byte. `gekkouga_clones_test.py` rebuilds the shipped packages' executables with it.
+
+Tests:
+- `gekkouga_clone_cave_test.py exe_v46z_ui10.rpx BUILT` (release, built with Mewtwo's cave): 394 / 0. The new checks:
+  every word including his, the panel chain (Mewtwo -> `gk_panel` -> the trait badge -> the game's), and Mewtwo's builder
+  over it changing no word. The v6 panel check now reads the update his hook chains.
+- The diag build over `exe_v46z_ui10_diag.rpx`: 436 / 0. A `--no-mewtwo` build: 393 / 0 (its chain without Mewtwo).
+- `mewtwo_chain_test.py ... --ui10 exe_v46z_ui10.rpx`: the build is the same file as `--no-mewtwo` followed by
+  `mewtwo_cave.py`, and Mewtwo's builder over it changes nothing.

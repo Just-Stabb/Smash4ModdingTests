@@ -30,7 +30,11 @@ What it writes:
 - the pools' slack (the stage's computed path 0x02D48068 and Stage Builder's 0x0264B228): + RESERVE_G grounds and
   handles, + RESERVE_L lines, + RESERVE_V vertices;
 - cem_acc_of = the acmd_ext cave's acc_of (WorkModule -> accessor, for the layer pick);
-- kind 0x48's motion table: the slots in MOTIONS get his own animations (aim strips' shots, beta's parts, the air tech).
+- kind 0x48's motion table: the slots in MOTIONS get his own animations (aim strips' shots, beta's parts, the air tech);
+- Mewtwo's cave (tools/mewtwo_cave.py: the Time Stacks HUD, the shadow ball count), laid over these words as the last
+  step (`mewtwo_cave.layer`): the executable is read without it (`mewtwo_cave.without`: the panel update word as the
+  update his hook chained), his hook stays the outermost update and chains cem_panel_hook, once, however often this
+  runs. `--no-mewtwo`: this cave's words alone (cem16 and before, byte for byte). The regions: tools/exe_layout.py.
 """
 import argparse
 import os
@@ -41,28 +45,28 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import exe_layout as R  # noqa: E402
 import line_test_cave as LT  # noqa: E402
+import mewtwo_cave as M  # noqa: E402
 
 SRC_C = os.path.join(HERE, 'cementoss_cave.c')
 SRC_S = os.path.join(HERE, 'cementoss_cave_hooks.S')
-CAVE = 0x04BF8000                 # past the text the executable has (gekkouga_clone_cave.py's LIMIT_CART 0x04BF8000)
-LIMIT = 0x04BFD000                # the cave's end (then the weapon kinds' data: weapon_expand_append.py --append-at)
+CAVE, LIMIT = R.span('cementoss')  # 0x04BF8000 - 0x04BFD000: past gekkouga_clone_cave.py's LIMIT_CART 0x04BF8000, then
+                                  # the weapon kinds' data (weapon_expand_append.py --append-at); tools/exe_layout.py
 # v3.3.3.1 (cem13): the cave's .bss (its tables, zero in the RPX) moved out of the cave to the grown text's last 6 KB, so
 # the cave's code has LIMIT - CAVE to itself (cem12's code + tables filled it to 0x04BFCD6C). Reserved: the weapon kinds'
 # data (weapon_expand_append.py --append-at 0x04BFD000) ends at 0x04BFE258 (Cementoss's article list and its zero
 # terminator entry 0x04BFE248 - 0x04BFE257; cem12's last non-zero word 0x04BFE240), so a later append must stop at BSS
 # (--append-limit 0x04BFE800): 1.4 KB left for it
-BSS = 0x04BFE800
-BSS_END = 0x04C00000              # (the grown text's end until cem14)
+BSS, BSS_END = R.span('cementoss_bss')   # 0x04BFE800 - 0x04C00000 (the grown text's end until cem14)
 WEAPON_DATA_END = 0x04BFE258
 # v3.3.5 (cem15): the cave's second region, the text grown past 0x04C00000 (nothing else in the repo grows there:
 # docs/runtime-collision.md section 7): code put in `.text.cave2` (CAVE2 in cementoss_cave.c), then the cave's whole
 # read-only data and .data (out of the first region, which v3.3.4 had filled), to LIMIT2; its tables (`.bss.cave2`)
 # from BSS2. The first region keeps the rest of the code (its hooks' targets unchanged in kind)
-CAVE2 = 0x04C00000
-LIMIT2 = 0x04C0C000
-BSS2 = 0x04C0C000
-GROW = 0x04C10000                 # the text region grown to here (cem13 - cem14: 0x04C00000)
+CAVE2, LIMIT2 = R.span('cementoss2')     # 0x04C00000 - 0x04C0C000
+BSS2, GROW = R.span('cementoss_bss2')    # 0x04C0C000 - 0x04C10000: this cave's end, the text region grown to here
+                                         # (cem13 - cem14: 0x04C00000; with Mewtwo's cave laid over: his region's end)
 FRAME_SITE = 0x02FF4F18           # bl 0x02D48510 (the ground manager's update), r3 = [0x102F7DB4]
 MGR_UPDATE = 0x02D48510
 INIT_SITE = 0x02D47B28            # the ground manager's init: stwu r1, -0x40(r1)
@@ -70,7 +74,7 @@ LOG_SITE = 0x02C0F2E4             # v3.3.2 (cem12): the hit log question's tail 
 LOG_SEARCH = 0x02C1118C
 PAIR_SITE = 0x02FF5118            # v3.3.4 (cem14): the battle step's collision pair pass call bl 0x02C117F4 (r3 [0x10338CB0])
 PAIR_UPDATE = 0x02C117F4
-PANEL_VT = 0x100871D8 + 0x3C      # InfoGadgetDmg's update
+PANEL_VT = R.PANEL_VT              # InfoGadgetDmg's update
 RESERVE_G, RESERVE_L, RESERVE_V = 48, 240, 240
 SLACK = [  # (address, the game's word, the field, how much more)
     (0x02D480B0, 0x38A50016, 'grounds (computed path) addi r5, r5, 0x16', RESERVE_G),
@@ -304,9 +308,33 @@ def motion_table(img):
     return img.w(img.w(found[0] + 4))
 
 
-def args(img, words):
-    return ['textregion:0x%X' % (GROW - 0x02000000), 'grow:0x%08X' % GROW] + \
-        ['0x%08X=0x%08X' % kv for kv in sorted(words.items())]
+def args(img, words, mewtwo=False):
+    """rpx_patch.py's args: the text grown to this cave's end (with Mewtwo's cave laid over: to his region's end)"""
+    return R.grow_args(max(GROW, M.GROW) if mewtwo else GROW) + ['0x%08X=0x%08X' % kv for kv in sorted(words.items())]
+
+
+def build_all(rpx, over=None, mewtwo=True):
+    """(words, info): everything this builder writes over RPX (a path or a kind_expand.Image): the executable read
+    without Mewtwo's cave (and, with OVER, without this cave: OverImage), this cave's words, then Mewtwo's cave laid over
+    them (MEWTWO). info: build()'s, + 'view' (the executable as both were before) and 'mewtwo' (mewtwo_cave.build's
+    info, or None)"""
+    import kind_expand as K
+    base = K.Image(rpx) if isinstance(rpx, str) else rpx
+    img = M.without(base)
+    if over:
+        img = OverImage(img, over)
+    for x in list(range(CAVE, min(LIMIT, CAVE + 0x10000), 4)) + list(range(WEAPON_DATA_END, GROW, 4)):
+        try:
+            assert img.w(x) == 0 or (over and x in img.prev), 'cave word 0x%08X not free' % x
+        except KeyError:
+            if x < LIMIT:
+                break                                   # past the text: grown
+    words, info = build(img)
+    info['view'] = img
+    info['mewtwo'] = None
+    if mewtwo:
+        words, info['mewtwo'] = M.layer(img, words, base)
+    return words, info
 
 
 class OverImage:
@@ -322,6 +350,13 @@ class OverImage:
             if '=' in tok:
                 k, v = tok.split('=')
                 prev[int(k, 16)] = int(v, 16)
+        # args written with Mewtwo's cave laid over (this builder's default now): his words are his builder's (IMG is
+        # read without his cave: mewtwo_cave.without); the update word this cave wrote is the one his header chains
+        for lo, hi in R.homes('mewtwo'):
+            if lo <= prev.get(PANEL_VT, 0) < hi and lo + 8 in prev:
+                prev[PANEL_VT] = prev[lo + 8]
+        prev = {a: w for a, w in prev.items()
+                if a != M.SB_COUNT and not any(lo <= a < hi for lo, hi in R.homes('mewtwo'))}
         self.prev = prev
         s = LT.find(img.w)
         self.pre = {}
@@ -367,19 +402,11 @@ def main():
     ap.add_argument('--info', action='store_true')
     ap.add_argument('--over', metavar='PREV_ARGS', help='v3.1: RPX already has this cave, put there by PREV_ARGS (cem8\'s '
                     'cave_args.txt): build against it as it was before, the new words replacing the old')
+    ap.add_argument('--no-mewtwo', action='store_true', help='leave Mewtwo\'s cave out (tools/mewtwo_cave.py; laid over '
+                    'by default): the args of cem16 and before')
     a = ap.parse_args()
-    import kind_expand as K
-    img = K.Image(a.rpx)
-    if a.over:
-        img = OverImage(img, a.over)
-    for x in list(range(CAVE, min(LIMIT, CAVE + 0x10000), 4)) + list(range(WEAPON_DATA_END, GROW, 4)):
-        try:
-            assert img.w(x) == 0 or (a.over and x in img.prev), 'cave word 0x%08X not free' % x
-        except KeyError:
-            if x < LIMIT:
-                break                                   # past the text: grown
-    words, info = build(img)
-    out = args(img, words)
+    words, info = build_all(a.rpx, a.over, not a.no_mewtwo)
+    out = args(info['view'], words, not a.no_mewtwo)
     if a.out:
         open(a.out, 'w').write(' '.join(out) + '\n')
     else:
@@ -390,6 +417,10 @@ def main():
                          CAVE2 + info['size2'], info['size2'], LIMIT2 - CAVE2 - info['size2'], BSS,
                          info['syms']['__bss_end'], BSS2, info['syms']['__bss2_end'], len(words), info['var_prev'],
                          info['panel_prev']))
+    mw = info['mewtwo']
+    if mw:
+        sys.stderr.write('mewtwo cave laid over: 0x%08X - 0x%08X, panel -> 0x%08X (chains cem_panel_hook 0x%08X), shadow '
+                         'ball max %d\n' % (M.CAVE, M.CAVE + mw['size'], mw['syms']['mw_panel_hook'], mw['prev'], M.SB_NEW))
     if a.info:
         for k, v in sorted(info['syms'].items(), key=lambda kv: kv[1]):
             sys.stderr.write('  0x%08X %s\n' % (v, k))

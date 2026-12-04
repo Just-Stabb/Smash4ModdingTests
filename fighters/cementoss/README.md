@@ -7,6 +7,34 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## Executable builds: Mewtwo's cave laid over (builder change, no new package)
+
+The user: "Can you make it so Mewtwo's hud is along with their executables". From now on every executable
+`tools/cementoss_cave.py` builds carries Mewtwo's cave (`tools/mewtwo_cave.py`: the Time Stacks HUD and the shadow ball
+count, fighters/mewtwo/README.md). How it works:
+
+- **The input.** The builder reads its input executable through `mewtwo_cave.without()`: the damage panel's update word
+  reads as the update Mewtwo's header chains, the count as 8, his region as 0.
+- **Its own words.** It builds its words against that, chaining the update it reads, as before.
+- **The last step.** It ends with `mewtwo_cave.layer()`: his hook becomes the update word again, now chaining
+  `cem_panel_hook`.
+- **The args.** They carry his words and grow the text to 0x04C11000 (`textregion:0x2C11000 grow:0x04C11000`).
+- **`--over`.** A previous build's args that carry his words have them set aside (`OverImage`).
+
+Run it again, over its own output or after `mewtwo_cave.py`, in any order: the same file, with his hook in the chain
+once. The addresses come from one table, `tools/exe_layout.py` `REGIONS`, which `CAVE` / `LIMIT` / `BSS` / `CAVE2` /
+`LIMIT2` / `BSS2` / `GROW` now read. If this cave's regions grow, edit the table: Mewtwo's region moves past them, and
+his builder clears his old place (docs/runtime-collision.md section 7).
+
+- **Byte for byte.** `cementoss_cave.py --rpx cem15 --over cave15_args.txt` + `rpx_patch.py` = Mewtwo v1's
+  `cross_f.rpx` (cem16 + his cave, sha1 bc9394ef). `--no-mewtwo` gives cem16's `cave16_args.txt` byte for byte.
+- **Tests.**
+  - `cementoss_cave_test.py cem15 BUILT --over cave15_args.txt`: 210 / 0. The 4 new checks: the panel chain (Mewtwo ->
+    `cem_panel_hook` -> `gk_panel` -> the trait badge -> the game's), the hook being `cem_panel_hook`, the builder over
+    its own output giving the same words, and Mewtwo's builder over it changing nothing.
+  - The old pair, cem15 -> cem16 without his cave: 208 / 0 (the chain checks: no Mewtwo).
+  - `mewtwo_chain_test.py`: the orders, re-runs and the moved region (fighters/mewtwo/README.md "Tests").
+
 ## v3.4.3 (`scratchpad/cementoss_v3_4_3.zip`, sha1 75984362, over v3.4.2): speeds after a hit, the air tech once per airtime
 
 The user's v3.4.2 report: "Cementoss' air tech doesn't move him", "Most speed types out of hitstun don't work", and
@@ -2679,6 +2707,10 @@ python3 tools/cementoss_msc_test.py KF/fighter/cementoss/script/msc/cementoss.ms
 ```
 Executable: as "The slot" above, then sound_alias_cave's table row (`sound_alias_cave.build()` against the executable:
 only the 0x48 row differs).
+
+Executable (the builder after v3.4.3): `tools/cementoss_cave.py` lays Mewtwo's cave over its words as its last step (its
+args carry it; `--no-mewtwo` for this cave alone), so every build below ends with his hook outermost in the panel chain
+("Executable builds: Mewtwo's cave laid over" above).
 
 v2 (over v1's KF; ASSETS = the MHUR asset library, CH000 = MHUR's Ch000 export, E = a work folder):
 ```

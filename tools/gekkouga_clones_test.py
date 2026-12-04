@@ -5078,7 +5078,7 @@ def package_tests(out, pkg, base, base_diag, v1=None, earlier=()):
             if not b:
                 continue
             p = os.path.join(td, '%d.rpx' % i)
-            a = C.args(b, dg, feats)
+            a = C.args(b, dg, feats, mewtwo=False)        # (the packages' exes predate Mewtwo's cave laid over)
             subprocess.run([sys.executable, os.path.join(HERE, 'rpx_patch.py'), b, p] + a, check=True, stdout=subprocess.DEVNULL)
             if member not in names and z1 and len(earlier) >= 8:
                 check('v9: %s: none in this package; the installed one (%s) is the cave rebuilt from the script (features %s)'

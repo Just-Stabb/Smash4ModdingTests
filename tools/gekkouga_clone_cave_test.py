@@ -9,7 +9,9 @@ _diag pair with --diag). Fake fighters / modules in emulator memory; the game fu
 
 Checks:
 - words: the patched RPX has every word of the cave; the hooked words in BASE are the game's; no relocation on them;
-  the cave space and the trampoline are free in BASE; nothing else differs between BASE and PATCHED;
+  the cave space and the trampoline are free in BASE; nothing else differs between BASE and PATCHED; the damage panel's
+  update chain (tools/exe_layout.py): Mewtwo's hook (when PATCHED has his cave laid over: the builder's default) ->
+  gk_panel -> the trait badge -> the game's, and Mewtwo's cave laid over again changes no word (his hook once);
 - the clone weapon kind 0x1A1: the game's weapon descriptor getter (0x0320D934) returns its descriptor (bunshin's
   bytes, its motion info: his 668 body motions' hashes and flags, v2 his parts / groups); the singleton getter (0x03210C30) its own singleton
   whose vtable is bunshin's but +0xAC; the module set-up's row stub gives its own row (bunshin's + the shuriken's
@@ -36,7 +38,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gekkouga_clone_cave as C  # noqa: E402
+import exe_layout as R  # noqa: E402
 import kind_expand as K  # noqa: E402
+import mewtwo_cave as M  # noqa: E402
 import weapon_expand as W  # noqa: E402
 from kind_expand_test import Emu, REGS, decode  # noqa: E402
 from unicorn.ppc_const import UC_PPC_REG_1, UC_PPC_REG_MSR, UC_PPC_REG_FPR1, UC_PPC_REG_FPR2, UC_PPC_REG_LR  # noqa: E402
@@ -173,9 +177,19 @@ class Run(Emu):
 
 
 def words_checks(base, patched, diag, feats=None):
-    out, info = C.build(base, diag, feats)
     img, pimg = K.Image(base), K.Image(patched)
-    check('the patched RPX has every word', [hex(a) for a, (w, _n) in sorted(out.words.items()) if pimg.w(a) != w][:4], [])
+    mewtwo = M.find(pimg) is not None               # built with Mewtwo's cave laid over (the default from gkb21 on)
+    words, info = C.all_words(base, diag, feats, mewtwo)
+    check('the patched RPX has every word%s' % (' (Mewtwo\'s cave laid over: %d of them)' % sum(
+        1 for a in words if M.CAVE <= a < M.GROW or a == M.SB_COUNT) if mewtwo else ''),
+        [hex(a) for a, w in sorted(words.items()) if pimg.w(a) != w][:4], [])
+    chain = [n for n, _a in R.panel_chain(pimg)]
+    check('the panel update chain: %s' % ' -> '.join(chain), chain,
+          (['mewtwo'] if mewtwo else []) + ['greninja', 'trait_badge', 'game'])
+    if mewtwo:
+        check('Mewtwo\'s cave laid over again changes no word (his hook once, chaining gk_panel)',
+              ({a: w for a, w in M.build(pimg)[0].items() if pimg.w(a) != w}, M.undo_args(pimg)[0]),
+              ({}, '0x%08X=0x%08X' % (C.PANEL_VT, info['labels']['gk_panel'])))
     check('the hooked words in the base are the game\'s', [hex(a) for a, w in C.ORIGINAL.items() if img.w(a) != w], [])
     check('no relocation on a hooked word', [hex(a) for a in C.ORIGINAL if a in img.relocs()], [])
     check('the cave space is past the base\'s text', img.text_end() <= C.CAVE, True)
@@ -184,7 +198,7 @@ def words_checks(base, patched, diag, feats=None):
     for base_, data in img.mem:
         for o in range(0, len(data), 4):
             a = base_ + o
-            if a in out.words:
+            if a in words:
                 continue
             try:
                 if pimg.w(a) != struct.unpack('>I', data[o:o + 4])[0]:
@@ -194,7 +208,7 @@ def words_checks(base, patched, diag, feats=None):
             if len(diff) > 3:
                 break
     check('nothing else differs from the base', diff, [])
-    return out, info
+    return words, info
 
 
 def weapon_checks(e, img, info, diag=False):
@@ -2164,7 +2178,9 @@ def panel_checks(e, info, diag):
             e.mu.reg_write(REGS[i], 0x5A5A0000 + i)
         r = e.call(lab['gk_panel'], P)
         return r, [c for c in e.calls if c[0] in ('prev', 'visible', 'ko_set', 'colour')], e.kept()
-    check('v6 panel hook: the vtable +0x3C word is ours (it was the trait badge cave)', e.w(C.PANEL_VT), lab['gk_panel'])
+    check('v6 panel hook: the vtable +0x3C word is ours (it was the trait badge cave; with Mewtwo\'s cave laid over: the '
+          'update his hook chains)', e.w(C.PANEL_VT) if not M.home_of(e, e.w(C.PANEL_VT)) else
+          e.w(M.home_of(e, e.w(C.PANEL_VT))[0] + 8), lab['gk_panel'])
     check('v6 panel: charge 1033 -> the previous update (its r3 kept), his slot\'s KO meter shown, 33, mode 1\'s colour; '
           'Little Mac\'s slot and the empty ones untouched; the registers kept', run(1033),
           (0x77, [('prev', P), ('visible', ko, 1), ('ko_set', P, 0, 33), ('colour', ko, A['ctf'] + 12)], True))

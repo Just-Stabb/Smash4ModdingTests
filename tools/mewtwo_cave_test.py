@@ -3,8 +3,10 @@
 
   python3 tools/mewtwo_cave_test.py MASTER.rpx [PATCHED.rpx]
 
-MASTER: the executable it is built over (exe_v46z_gkb21_cem16); PATCHED: tools/rpx_patch.py's output with
-mewtwo_cave.py's args (made in a temporary directory when not given).
+MASTER: the executable it is built over (exe_v46z_gkb21_cem16, or one a builder already laid this cave over:
+tools/cementoss_cave.py's or tools/gekkouga_clone_cave.py's output, seen without it); PATCHED: tools/rpx_patch.py's
+output with mewtwo_cave.py's args, or a builder's output that carries the cave (made in a temporary directory when not
+given). tools/mewtwo_chain_test.py tests the builders' chain (orders, re-runs, byte for byte).
 - the words: the panel update word is mw_panel_hook, the header holds the update it replaced (the master's), the shadow
   ball's max count is 12 (its entry's kind 0x166 before it); a rebuild over the patched one gives the same args;
   --undo gives the master's two words back.
@@ -25,6 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import kind_expand as K  # noqa: E402
 import kind_expand_test as KT  # noqa: E402
+import exe_layout as R  # noqa: E402
 import mewtwo_cave as M  # noqa: E402
 from unicorn.ppc_const import UC_PPC_REG_MSR  # noqa: E402
 
@@ -157,7 +160,7 @@ def main():
         sys.exit(__doc__)
     master = sys.argv[1]
     mimg = K.Image(master)
-    master_prev = mimg.w(M.PANEL_VT)
+    master_prev = M.without(mimg).w(M.PANEL_VT)      # the update under this cave's hook
     with tempfile.TemporaryDirectory() as td:
         out = sys.argv[2] if len(sys.argv) == 3 else os.path.join(td, 'cross_f.rpx')
         a = patched(master, os.path.join(td, 'check.rpx'))
@@ -169,6 +172,9 @@ def main():
         check('words: the panel update is mw_panel_hook', img.w(M.PANEL_VT), syms['mw_panel_hook'])
         check('words: the header holds the master\'s update (cem16: cem_panel_hook)', (img.w(M.CAVE), img.w(M.HEAD_PREV)),
               (M.MAGIC, master_prev))
+        chain = [n for n, _a in R.panel_chain(img)]
+        check('words: the panel chain has this hook once, outermost', (chain.count('mewtwo'), chain[0], chain[-1]),
+              (1, 'mewtwo', 'game'))
         check('words: the shadow ball entry {0x166, 12}', (img.w(M.SB_COUNT - 4), img.w(M.SB_COUNT)), (0x166, 12))
         check('words: rebuilt over itself, the same args', M.args(words), a)
         check('words: --undo puts the master\'s back', M.undo_args(img),

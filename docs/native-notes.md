@@ -1575,6 +1575,39 @@ GamePad's is `dmg_drc/dmg_drc.flx` (its own class, 0x02668000-0x02676000).
     `0x0265F138(P, slot, is_stamina)` sets the damage display type. Names come from `0x0300074C`
     (8 player slots of 0x1D00 bytes, UTF-16 name at +0x66).
 
+### The release chain's regions and the panel update chain (`tools/exe_layout.py`)
+
+The release executable is built in one order: the base `exe_v46z_ui10` (every older cave) -> Greninja's cave
+(`tools/gekkouga_clone_cave.py`, `exe_v46z_gkbN`) -> kind 0x48, his weapon kinds and Cementoss's cave
+(`tools/cementoss_cave.py`, `_cemN`) -> Mewtwo's cave (`tools/mewtwo_cave.py`). The regions past the base's code are one
+table, `tools/exe_layout.py` `REGIONS`; each builder takes its addresses from it, and an import fails if two overlap
+(so a region that grows moves the next one in the table, not in its tool):
+
+| region | range | owner |
+|---|---|---|
+| base | `0x04BB8670` - `0x04BEA000` | exe_v46z_ui10's caves (this file; Supamario's last, `0x04BE8000` - `0x04BEA000`) |
+| greninja | `0x04BEA000` - `0x04BF8000` | `gekkouga_clone_cave.py` `CAVE` - `LIMIT_CART` |
+| cementoss | `0x04BF8000` - `0x04BFD000` | `cementoss_cave.py` region 1 (code) |
+| weapon_data | `0x04BFD000` - `0x04BFE800` | `weapon_expand_append.py --append-at 0x04BFD000 --append-limit 0x04BFE800` |
+| cementoss_bss | `0x04BFE800` - `0x04C00000` | `cementoss_cave.py` region 1's tables |
+| cementoss2 | `0x04C00000` - `0x04C0C000` | `cementoss_cave.py` region 2 (code, read-only data, .data) |
+| cementoss_bss2 | `0x04C0C000` - `0x04C10000` | `cementoss_cave.py` region 2's tables |
+| mewtwo | `0x04C10000` - `0x04C11000` | `mewtwo_cave.py` (header 'MW2H', the Time Stacks HUD) |
+
+`RETIRED` lists a region's old place once it moves (none yet): its builder finds its old copy there and writes it 0.
+
+**The panel update chain.** InfoGadgetDmg's update word (`0x100871D8 + 0x3C` = `0x10087214`, no relocation) is a
+chain: each cave's hook calls the update it found there, then draws its HUD. In the master (cem16 + Mewtwo v1):
+`mw_panel_hook` 0x04C10010 -> `cem_panel_hook` 0x04BFC3F4 -> `gk_panel` 0x04BF111C -> the trait badge 0x04B84000 -> the
+game's 0x02661808 (`python3 tools/exe_layout.py --chain RPX` prints it). **Mewtwo's hook is always the outermost**:
+Greninja's and Cementoss's builders read the executable through `mewtwo_cave.without()` (his cave taken out: the update
+word reads as the update his header chains, the shadow ball count 8, his region 0), build their own words, then
+`mewtwo_cave.layer()` lays his cave over them (his header chaining their new hook, his region rewritten in place, any
+old copy's words zeroed). Their args (and `--over` args) carry his words; `--no-mewtwo` leaves them out (the args of
+cem16 / gkb21 and before, byte for byte). So any order of builds, and any re-run, gives the same executable with his
+hook in it once (`tools/mewtwo_chain_test.py`). A new cave that hooks the panel should do the same: read through
+`without()`, chain what it reads, end with `layer()`.
+
 ## New ACMD commands (dispatch, Extra hitboxes)
 
 `tools/acmd_ext_cave.py` (cave `0x04B90000`–`0x04B94000`, extras table `0x04B92000`), user docs

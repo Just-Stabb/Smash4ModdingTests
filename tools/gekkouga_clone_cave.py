@@ -11,6 +11,11 @@ its id), +0xAC sets his hitstop at its hit. Diag: S4GF / S4GI / S4GC / S4GU alon
   python3 tools/gekkouga_clone_cave.py --rpx exe_v46z_ui10_diag.rpx --diag # + the TEST ONLY OSReport lines (exe_v46z_gk3_diag)
   python3 tools/gekkouga_clone_cave.py --rpx exe_v46z_ui10.rpx --info      # where everything went
 
+Mewtwo's cave (tools/mewtwo_cave.py: the Time Stacks HUD, the shadow ball count) is laid over these words as the last
+step (`mewtwo_cave.layer`): his hook is the panel update word's, chaining gk_panel, and the text is grown to his region's
+end (tools/exe_layout.py), so a Greninja build carries it. `--no-mewtwo` (args(..., mewtwo=False)): this cave alone, the
+args of exe_v46z_gkb21 and every executable before it, byte for byte.
+
 Greninja (fighter kind 0x30) runs his own native code; for him ONLY this adds (every other fighter, Kirby's Greninja copy
 included, runs the game's words as before: the hooks sit in Greninja's own specializer, vtable 0x101347B4):
 
@@ -71,18 +76,21 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import exe_layout as R  # noqa: E402
 import kind_expand as K  # noqa: E402
+import mewtwo_cave as M  # noqa: E402
 import outline_cave as OL  # noqa: E402
 import weapon_expand as W  # noqa: E402
 import weapon_expand_append as WA  # noqa: E402
 from ppcasm import Asm, ha  # noqa: E402
 
-CAVE = 0x04BEA000
+CAVE = R.span('greninja')[0]     # 0x04BEA000 (tools/exe_layout.py)
 LIMIT = 0x04BF4000                # v3: 8 KB more (zero in exe_v46z_ui10: past its text); v13: 24 KB (the hit check's
                                   # projectiles / items and the swing bind filled v12's)
 TEXT_REGION = LIMIT - 0x02000000
-LIMIT_CART = 0x04BF8000           # clone articles v1 (feature cart): 16 KB more (zero past the text; the diag build had 1 KB
-                                  # left); exes without cart keep LIMIT (their text region / grow arguments, byte for byte)
+LIMIT_CART = R.span('greninja')[1]  # 0x04BF8000: clone articles v1 (feature cart): 16 KB more (zero past the text; the
+                                    # diag build had 1 KB left); exes without cart keep LIMIT (their text region / grow
+                                    # arguments, byte for byte)
 
 
 def limit_of(feats):
@@ -5094,8 +5102,8 @@ def layout(img, feats=None):
 
 
 def build(rpx, diag=False, feats=None):
-    """(Out, info): every word, asserted against the base"""
-    img = K.Image(rpx)
+    """(Out, info): every word, asserted against the base (read without Mewtwo's cave: mewtwo_cave.without)"""
+    img = M.without(K.Image(rpx))
     out = Out(img)
     end = img.text_end()
     assert end <= CAVE, 'the cave space 0x%08X is in use (text ends 0x%08X)' % (CAVE, end)
@@ -8160,11 +8168,22 @@ def ktrail_words(rpx, img, out):
             out.put(a, w, 'ktrail: trail table 0x%08X' % a)
 
 
-def args(rpx, diag=False, feats=None):
-    out, _info = build(rpx, diag, feats)
-    lim = limit_of(_info['feats'])
-    return ['textregion:0x%X' % (lim - 0x02000000), 'grow:0x%08X' % lim] + \
-        ['0x%08X=0x%08X' % (a, w) for a, (w, _n) in sorted(out.words.items())]
+def all_words(rpx, diag=False, feats=None, mewtwo=True):
+    """({address: word}, info): this cave's words, then Mewtwo's cave laid over them (MEWTWO: tools/mewtwo_cave.py
+    layer: his hook the panel update word, chaining gk_panel); info['mewtwo']: mewtwo_cave.build's info (or None)"""
+    out, info = build(rpx, diag, feats)
+    words = {a: w for a, (w, _n) in out.words.items()}
+    info['mewtwo'] = None
+    if mewtwo:
+        words, info['mewtwo'] = M.layer(out.img, words, out.img.img if isinstance(out.img, R.View) else out.img)
+    return words, info
+
+
+def args(rpx, diag=False, feats=None, mewtwo=True):
+    """rpx_patch.py's args (MEWTWO False: this cave's alone, as exe_v46z_gkb21 and before were built)"""
+    words, info = all_words(rpx, diag, feats, mewtwo)
+    lim = limit_of(info['feats'])
+    return R.grow_args(max(lim, M.GROW) if mewtwo else lim) + ['0x%08X=0x%08X' % kv for kv in sorted(words.items())]
 
 
 def main():
@@ -8174,6 +8193,8 @@ def main():
     ap.add_argument('--info', action='store_true')
     ap.add_argument('--features', default=None, help='comma list of %s (default: %s); "" = the safe set' %
                     (','.join(sorted(FEATURES)), ','.join(sorted(RELEASE))))
+    ap.add_argument('--no-mewtwo', action='store_true', help='leave Mewtwo\'s cave out (tools/mewtwo_cave.py; laid over '
+                    'by default): the args of exe_v46z_gkb21 and before')
     o = ap.parse_args()
     feats = RELEASE if o.features is None else frozenset(f for f in o.features.split(',') if f)
     if o.info:
@@ -8185,7 +8206,7 @@ def main():
             print('%-10s 0x%08X' % (nm, info['labels'][nm]))
         print('end        0x%08X (limit 0x%08X), %d words' % (info['end'], limit_of(feats), len(out.words)))
         return
-    print(' '.join(args(o.rpx, o.diag, feats)))
+    print(' '.join(args(o.rpx, o.diag, feats, not o.no_mewtwo)))
 
 
 if __name__ == '__main__':
