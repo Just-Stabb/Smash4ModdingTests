@@ -3125,6 +3125,7 @@ error, the first G mismatch after the match's end (3949 / 3950; P143 4504, in th
 - **The dust's memory watched:** every instance 0046 releases at a restore or 0060 releases later is watched for 8 frames: its
   first 0x2000 bytes taken just before the release, every buffer the GPU reads over them compared with them; FR lines and a
   `0062:` line every 600 frames.
+- **Built** with MSVC on Actions: run 47344583173 (commit 5b3c5e3; every step passed; no warning in the changed files).
 - **Run 57** (`docs/rollback-phase2.md`): P145 (sync 4 back every 4th frame), P146 (mispredict 2), P147 (the dust check, 0060 off,
   to 0:20), P148 (P145 without the detector, the speed).
 

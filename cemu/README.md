@@ -3099,6 +3099,7 @@ released at a restore watched: an unchanged read, a changed read of the same buf
 buffer's changed read with its floats, a read past its 0x2000 bytes ignored; a flag before the match counted without a line; the
 FR lines' text; the watch let go 8 frames on; deferred watches counted; off) passes, also with AddressSanitizer and UBSan; no
 warning in `Smash4Probe.cpp` with GCC's `-Wall -Wextra`.
+Built with MSVC on Actions: run 47344583173 (commit 5b3c5e3; every step passed; no warning in the changed files).
 
 ## Where phase 2 stands (after run 56)
 
