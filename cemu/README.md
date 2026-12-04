@@ -3036,6 +3036,7 @@ outside its maps counted), an unrecorded buffer, a quiet flag 4 frames on, the F
 
 Checked here: 0001 - 0061 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); the test
 above passes, also with AddressSanitizer and UBSan; no warning in `Smash4Probe.cpp` with GCC's `-Wall -Wextra`.
+Built with MSVC on Actions: run 47334258827 (commit 171f2a8; every step passed; no warning in the changed files).
 
 ## Where phase 2 stands (after run 54)
 

@@ -3094,6 +3094,7 @@ had (0058 / 0059's copy mapped back), as FJ lines with the frame, match timer, r
 the bytes as built and drawn. It finds draws from reused or rewritten memory; it can't see an effect the game itself builds in a
 wrong place, buffers elsewhere, textures, or the GPU particles' stream-out data, and gives no screen position or effect name
 (details: `cemu/README.md`, "Misplaced effects found by the logs (0061)").
+- **Built** with MSVC on Actions: run 47334258827 (commit 171f2a8; every step passed; no warning in the changed files).
 - **Run 56** replaces run 55 (not run): P140 - P143 (run 55's four sessions with the detector on) and P144 (a short check with 0060's
   wait off, where the 0:25.33 trail should be found).
 
