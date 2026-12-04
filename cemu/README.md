@@ -65,6 +65,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0055-smash4-rollback-display-lists-redirect.patch` | A re-run pass's display lists kept off the lists the command manager hasn't called yet (phase 2, on top of 0001 - 0054): run 49's bad calls all came right after the restore, as the draw side of the rollback point's frame before ran again and built into the arena of the live frame K - 1 the command manager was still drawing (4 and 7 frames back; 0054's write-back did the same); now 0054's write-back is gone, a list the logic thread begins in a re-run pass over the live lists of frames K - 2 / K - 1 is built into a scratch buffer in Cemu's area (`CEMU_SMASH4_RB_DL_REDIRECT`), and those lists are checked (written back if changed) at the batch's end; a misprediction window starts only at a parked save point (run 49's P113 stopped at 2034); every 600 frames a `0055:` line |
 | `patches/0056-smash4-rollback-display-lists-keep-count.patch` | 0055's batch-end write-back off by default (phase 2, on top of 0001 - 0055): run 50's P116 crashed on the GPU thread executing a SET_RESOURCE packet still holding the game's 0xCAFEBEEF placeholder words, which the game fills in after `GX2EndDisplayList`; 0055 had written the end-time copies (placeholders included) back over the pending lists at every batch's end. Now `CEMU_SMASH4_RB_DL_KEEP` defaults to `count`, and the comparison (and `=on`'s write-back) uses the lists' bytes just before the restore; the first 12 batches get a line each and the threads ending display lists are named |
 | `patches/0057-smash4-rollback-display-list-call-copies.patch` | During a rollback's batch the command manager's calls into the lists it hadn't called before the restore get copies of them as they were then (phase 2, on top of 0001 - 0056): run 51's P120 crashed like P116 with 0056's write-back off (the GPU executing a SET_RESOURCE packet holding 0xCAFEBEEF in frame K - 1's list, during the first re-run draw side), and P121 without the redirect flashed and died on Vulkan buffer memory. `CEMU_SMASH4_RB_DL_CALL` (on): the copies; `CEMU_SMASH4_RB_DL_REDIRECT=auto` (default): the redirect for batches under 4 frames, in place from 4; a census of the placeholder words (as lists end, before the restore, in what calls hand the GPU, new at a batch's end, written past the redirect) |
+| `patches/0058-smash4-rollback-effect-ring-copies.patch` | In rollbacks 3 frames back or more the effect library's per-frame rings are copied at the restore and the live frames' draws during the batch read the copy (phase 2, on top of 0001 - 0057): run 52's 4-frame sessions ran the whole match with no crash, flash or HUD problem but choppy effects and a flashing shield; going back 4 (or 7) frames, the first re-run frame writes its effect data into the ring block frame K - 1 is drawn from. `CEMU_SMASH4_RB_EFT_RINGCOPY` (`auto`): the copy, the ring binds in the pending lists' copies (0057) and other threads' binds during the batch moved to it; counted by thread |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -145,6 +146,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0054-smash4-rollback-display-l
 git apply path\to\Smash4ModdingTests\cemu\patches\0055-smash4-rollback-display-lists-redirect.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0056-smash4-rollback-display-lists-keep-count.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0057-smash4-rollback-display-list-call-copies.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0058-smash4-rollback-effect-ring-copies.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -636,6 +638,7 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_DL_KEEP` | 0054: (default `on`) every display list ended in a session is copied with its frame; after a restore to point P the copies of frames P-2 and P-1 that differ from memory are written back, the copies of P on dropped; `count`: compared, not written back; `0` (or `off`): not copied. 0055: copied in live passes only; nothing is written back after the restore; at a batch's end the pending lists (frames K - 2 / K - 1 of a rollback at the step return of K) are compared with their copies and written back where they changed (`count`: compared only; `0`: no copies, so nothing pending and no redirect). 0056: the default is `count`; the comparison and `on`'s write-back use the lists' bytes just before the restore (the game fills placeholder packets after a list's end: writing the end-time copies back crashed run 50's P116) |
 | `CEMU_SMASH4_RB_DL_REDIRECT` | 0055: (default on) a display list the logic thread begins in a re-run pass over one of the pending lists is built into a 512 KiB scratch buffer in Cemu's area instead (the game gets its size as usual); `0` (or `off`): built in place (as 0054). 0057: `auto` (the default) redirects in batches of fewer than 4 frames and builds in place from 4; `1` (or `on`): always |
 | `CEMU_SMASH4_RB_DL_CALL` | 0057: (default on) at a rollback's restore the pending lists (frames K - 2, K - 1) are copied into a 1 MiB ring in Cemu's area, and during the batch a call into one of them by another thread (the command manager) hands the GPU the copy; `0` (or `off`): the arena, as before |
+| `CEMU_SMASH4_RB_EFT_RINGCOPY` | 0058: (default `auto`) in a rollback 3 frames back or more, the effect library's per-frame rings (0051 / 0052's six blocks) are copied at the restore into a 4 MiB buffer in Cemu's area; the buffer binds into a ring in the pending lists' copies (0057) and those another thread than the logic thread makes during the batch point at the copy; `1` (or `on`): at every rollback; `0` (or `off`): not copied (0057) |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
@@ -2795,7 +2798,58 @@ batch only, once per call, not for calls past a list's end or outside batches or
 batch's end; a pending list written while a redirected list is built counted) passes, also with AddressSanitizer and UBSan.
 Built with MSVC on Actions: run 47212251486 (commit 0c204dc; every step passed; no warning in the changed files; the first build, 47210514171, failed on a cast in `GX2DirectCallDisplayList`, fixed in 0c204dc).
 
-## Where phase 2 stands (after run 51)
+## The effect rings copied (0058)
+
+Phase 2, run 52 (`docs/rollback-phase2.md`, "Results: run 52"). The user: "P124 Didn't crash or freeze, there weren't late effects
+or flashing and the timer/damage hud had no issues. There were other effect issues before that got reintroduced like the shield
+effect flashing but no lingering effects, but the effects seemed slightly choppy." "P125 had no noticeable issues whatsoever." "P126
+was the same as P124." "P127 no crash or flashes, choppy effects, rgb issue on effects sometimes happen occasionally, shield effects
+flashing, no lingering effects, no damage hud/timer issues."
+
+- **All four played the whole match:** no crash, no "Detected error in GPU command buffer" in `log.txt`, the first G mismatch at
+  the match's end (3949 / 3950, as every run), rollbacks to the end (P124 and P127 886 batches, P125 699, P126 421). 0057's copies
+  fixed run 50 / 51's crash and flashes at 4 frames.
+- **H1 or H2 (0057's question): H2.** P127 (redirect forced on): in the first 600 frames no list ended live or in a re-run with a
+  placeholder word, no call handed the GPU any (outside or during batches, 2760 calls in batches), none in the pending lists before
+  the restores; while redirected re-run lists were built, the pending K - 1 list changed 191 times (10457 bytes, 432 placeholder
+  words, 16 a time: "pending list 0x13651940+0x820 of frame 238 changed: 64 bytes, the first at +0x4e0; placeholder words 16 (before
+  0)"). The game writes its placeholder blocks (and their fills) through its own pointer into the arena, past GX2's write pointer the
+  redirect moves; nothing is filled after a list's end. With 0057's copies the GPU never reads them (124 calls given a copy).
+- **The effects at 4 frames: the rings (reading, not confirmed).** The effect library's per-frame buffers (0051 / 0052: three
+  emitter blocks of `0xE3800` at `0x47F71A00`, `0x48055300`, `0x48138C00`, three view blocks of `0x63C00`) are used in turn by
+  frame (P124's 0052 lines: frame 25 binds the first, 26 the second, 27 the third) and left out of the snapshot, like NU's display
+  list arenas. A rollback's re-runs (p0 - 1 .. K - 1) write each frame's effect data into its block while the command manager draws
+  the pending frames K - 2 and K - 1 from theirs. 2 frames back, the re-runs are K - 2 and K - 1 themselves: each block gets its
+  own frame's data again (the same but for the corrected input). 4 frames back the first re-run is K - 4, which uses K - 1's block:
+  K - 1 can be drawn with the effect vertices and colours of 3 frames earlier, then K - 1's own come back at its re-run: choppy
+  effects, a flashing shield bubble, wrong colours now and then (the view blocks hold the colour / matrix uniforms). 7 frames back
+  K - 7 and K - 5 hit K - 1's and K - 2's blocks; 3 frames back none. The binds into the rings scale with frames built, not drawn
+  (per 600 frames at frame 1200: P124 54212 binds over 1192 frames built, P125 36593 over 884, P126 38635 over 936: 41 - 46 a
+  frame), so they are most likely made by the logic thread into the display lists, not by the command manager.
+- 0053's keeps work as before (P124 at frame 3600: 297 ranges written back, 4 left as restored, none rewritten by the re-runs).
+
+0058:
+
+- **The rings copied** (`CEMU_SMASH4_RB_EFT_RINGCOPY`, `auto`: 3 frames back or more; `1` every rollback; `0` off): at the restore
+  (the GPU drained by 0018) the six ring blocks (`0x3D5C00` bytes) are copied into a 4 MiB buffer in Cemu's area, each at the same
+  offset within 256 bytes, and the GPU's buffer cache is told to read it again. The buffer is taken once, only with 1 MiB of Cemu's
+  32 MiB area left after it (else counted as too big and not copied).
+- **The pending lists' binds moved:** in 0057's copies of K - 2 and K - 1, every SET_RESOURCE packet (`0xC0076D00` .. `0xC0000000`,
+  what `GX2SetAttribBuffer` and the uniform-block binds write) whose address lies in a ring gets the copy's address, so the GPU
+  draws the live frames with the effect data they were built with whatever the re-runs write.
+- **Other threads' binds moved:** during the batch, a bind into a ring by a thread other than the logic thread is handed the copy
+  (`GX2SetAttribBuffer`, `_GX2SubmitUniformBlock`); the logic thread's (live or re-running) keep the ring.
+- **Counted** in a `0058:` line every 600 frames: copies, bytes, time per copy, too big; binds into the rings by the logic thread live
+  / re-running and by other threads, the ones moved; words moved in the pending lists' copies. If the effects' binds are in the
+  lists (the reading above), "words moved" is non-zero in every 4-frame window and "other threads" stays 0.
+
+Checked here: 0001 - 0058 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from);
+`cemu/tests/rollback_store_test.cpp` (0058: no copy 2 frames back with `auto`, one 4 frames back and with `1` at 2; the copy's bytes
+and 256-byte offsets; the ring binds in the pending lists' copies moved, other binds and the arena's lists not; other threads' binds
+moved during the batch only, the logic thread's not; nothing moved outside a batch or with `0`; the counters reset by the 600-frame
+line) passes, also with AddressSanitizer and UBSan.
+
+## Where phase 2 stands (after run 52)
 
 Run 47 (`docs/rollback-netplay.md`, "Phase 2 results: run 47" and "Phase 2 milestone"): with 0001 - 0053, sync rollbacks two
 frames deep, every 4th frame (P104) and every frame (P106), keep the match's gameplay identical to the run without rollbacks and
@@ -2814,15 +2868,17 @@ and the flash, and 0053's counts match: every range the restores changed (52 - 2
 | `CEMU_SMASH4_RB_CHECK` | `0` | the sync test's byte check (about 0.3 ms a rollback); keep it for tests |
 | `CEMU_SMASH4_GPUCHECK`, `GPUSEQ`, `DRAWREC`, `DRAWREFS`, `FXDUMP`, `FXWORDS`, `GAMEPLAY_VALUES` | unset | diagnostics |
 | `CEMU_SMASH4_RB_PRESENT_WAIT` | unset (off) | 0050's wait never helped |
-| `CEMU_SMASH4_RB_DL_KEEP`, `CEMU_SMASH4_RB_DL_REDIRECT`, `CEMU_SMASH4_RB_DL_CALL`, `CEMU_SMASH4_RB_SKIP_STREAM` | default (`count`, `auto`, on, `wait`) | 0054 - 0057: needed 3+ frames back and for corrections (run 49: the stream wait works; run 51: 2 frames back clean with the redirect, 4 frames back crashed with it and without it; run 52 checks 0057's copies) |
+| `CEMU_SMASH4_RB_DL_KEEP`, `CEMU_SMASH4_RB_DL_REDIRECT`, `CEMU_SMASH4_RB_DL_CALL`, `CEMU_SMASH4_RB_EFT_RINGCOPY`, `CEMU_SMASH4_RB_SKIP_STREAM` | default (`count`, `auto`, on, `auto`, `wait`) | 0054 - 0058: needed 3+ frames back and for corrections (run 49: the stream wait works; run 51: 2 frames back clean with the redirect, 4 frames back crashed with it and without it; run 52: 0057's copies end the crashes and flashes at 4 frames, the effects stay choppy; run 53 checks 0058's ring copies) |
 
 Run 48 (the first misprediction run) showed that the above holds 2 frames deep only and that corrections stopped at the first music
 read: 0054, above. Run 49: corrections now go on past the music's reads with the music right, and 2 frames deep stays clean; 4 and 7
 frames deep still flash (the command manager reading K - 1's lists while the first re-run draw side rebuilds that arena): 0055.
 Run 50: P116 crashed 4 frames deep; 0056 blamed the batch-end write-back. Run 51: P120 crashed the same way without it, P121
 (no redirect) flashed and died on Vulkan memory; the GPU reads K - 1's lists while the re-runs write into its arena: 0057.
+Run 52: with 0057, 4 frames back plays the whole match with no crash, flash or HUD problem; the effects are choppy and the shield
+flashes (the first re-run writes K - 1's effect ring block, by the reading above): 0058. 2 frames back stays clean.
 
-The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0057 into a few patches
+The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0058 into a few patches
 with these defaults, and the plan for what's left before real netplay (misprediction mode, the transport, depth, the particles'
 random course, rumble), are in `docs/rollback-netplay.md`, "What's left before real netplay".
 

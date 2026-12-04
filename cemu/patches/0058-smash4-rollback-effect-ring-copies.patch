@@ -1,0 +1,289 @@
+Smash 4 rollback phase 2, after run 52: in rollbacks 3 frames back or more, the effect library's per-frame rings are copied at the
+restore and what the GPU draws for the live frames during the batch reads the copy; applied after 0001-0057 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+Run 52: with 0057 the 4-frame sessions (P124, P126, P127) played the whole match with no crash, no GPU command error, no flash and
+the HUD right, but the effects were choppy and the shield effect flashed (P127 also coloured flashes now and then); 2 frames (P125)
+were clean. P127's census (redirect forced on) settles 0056's question: the game writes placeholder blocks into K - 1's list
+through its own pointer while redirected re-run lists are built (191 lists, 432 placeholder words in the first 600 frames), not
+after a list's end (H2; H1 refuted). The effect rings (0051 / 0052: three emitter blocks of 0xE3800 and three view blocks of
+0x63C00, used in turn and left out of the snapshot) are the remaining shared per-frame memory: going back 4 (or 7) frames, the
+first re-run draw side writes the block frame K - 1 uses, while the command manager draws K - 1 (at 2 frames it writes K - 2's,
+already drawn). Unconfirmed: the effects' binds may come from the display lists or from the command manager's thread; both are
+handled and counted.
+Now (CEMU_SMASH4_RB_EFT_RINGCOPY: auto, the default, from 3 frames back; 1 always; 0 off):
+- at the restore (the GPU drained, 0018) the ring blocks are copied into a 4 MiB buffer in Cemu's area (the GPU's buffer cache
+  told to read it again);
+- the SET_RESOURCE packets (c0076d00 .. c0000000) in the pending lists' copies (0057) that bind into a ring point at the copy;
+- during the batch a bind by another thread than the logic thread into a ring (GX2SetAttribBuffer, the uniform blocks) is handed
+  the copy; the re-runs (the logic thread) write and bind the rings as before;
+- counted every 600 frames: copies, bytes, time, binds into the rings by thread (live / re-running logic thread, other), moved.
+cemu/README.md "The effect rings copied (0058)", docs/rollback-netplay.md "Phase 2", docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Draw.cpp b/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
+index 9ed4073..a484f0b 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
+@@ -17,7 +17,7 @@ namespace GX2
+ 	{
+ 		Smash4Probe::OnGx2Bind(0, bufferIndex, memory_getVirtualOffsetFromPointer(data), sizeInBytes); // patch 0040 (0045: the size)
+ 		GX2ReserveCmdSpace(9);
+-		MPTR physicalAddress = memory_virtualToPhysical(memory_getVirtualOffsetFromPointer(data));
++		MPTR physicalAddress = memory_virtualToPhysical(Smash4Probe::BindAddress(memory_getVirtualOffsetFromPointer(data))); // patch 0058
+ 		// write PM4 command
+ 		gx2WriteGather_submit(
+ 			pm4HeaderType3(IT_SET_RESOURCE, 8),
+diff --git a/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp b/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
+index cececc3..4969e02 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
+@@ -287,7 +287,7 @@ void _GX2SubmitUniformBlock(uint32 registerBase, uint32 index, MPTR virtualAddre
+ 	GX2::GX2ReserveCmdSpace(9);
+ 	gx2WriteGather_submit(pm4HeaderType3(IT_SET_RESOURCE, 8),
+ 		registerBase + index * 7,
+-		memory_virtualToPhysical(virtualAddress),
++		memory_virtualToPhysical(Smash4Probe::BindAddress(virtualAddress)), // patch 0058
+ 		size - 1,
+ 		0,
+ 		1,
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index f668ff8..82886b2 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -60,6 +60,7 @@
+ // timing (it allocates two buffers the size of the written blocks); CEMU_SMASH4_SNAP_MAX_MB caps each (512).
+ 
+ uint32 coreinit_allocFromSysArea(uint32 size, uint32 alignment); // patch 0055: the redirected lists' scratch buffer
++extern MPTR sysAreaAllocatorOffset;                              // patch 0058: the room left in Cemu's area
+ 
+ namespace coreinit
+ {
+@@ -11169,6 +11170,156 @@ namespace Smash4Probe
+ 		s_rbDkRecordedBytes += n;
+ 	}
+ 
++
++	// 0058: run 52. With 0057 the 4-frame sessions ran the whole match with no crash, no flash and the HUD right, but the effects
++	// stayed choppy and the shield effect flashed (P124 / P126; P127 also coloured flashes now and then); 2 frames (P125) were clean.
++	// The effect library's per-frame rings (0051 / 0052: three emitter blocks of 0xE3800, three view blocks of 0x63C00, used in turn
++	// and left out of the snapshot) behave like NU's display-list arenas: going back d frames, the first re-run draw side (p0 - 1)
++	// writes the block of frame p0 - 1 mod 3, which for d = 4 (or 7) is K - 1's, the frame the command manager draws during the batch.
++	// From 3 frames back (CEMU_SMASH4_RB_EFT_RINGCOPY=auto; 1: always, 0: off) the rings are copied at the restore into a buffer in
++	// Cemu's area (once per rollback: the GPU has finished everything at the restore, 0018's drain), the buffer binds in the pending
++	// lists' copies (0057: SET_RESOURCE packets, c0076d00 .. c0000000) that point into a ring are moved to the copy, and so are the
++	// binds other threads make during the batch (GX2SetAttribBuffer / the uniform blocks); the re-runs write the rings as before.
++	// Counted: the binds into the rings by thread (live / re-running logic thread, others), the ones moved, the list words moved.
++	static int s_rbRcMode = 2;                         // 0: off, 1: always, 2: auto (3 frames back or more)
++	constexpr uint32 RB_RC_SIZE = 0x400000;            // the rings' copy (3 x 0xE3800 + 3 x 0x63C00 = 0x3D5C00)
++	static uint32 s_rbRcBuf = 0;
++	struct RbRcMap { uint32 a, n, to; };
++	static std::mutex s_rbRcMutex;
++	static std::vector<RbRcMap> s_rbRcMaps;            // this batch's ring blocks and their copies (under s_rbRcMutex)
++	static std::atomic<bool> s_rbRcActive{ false };
++	static uint64 s_rbRcCopies = 0, s_rbRcBytes = 0, s_rbRcTooBig = 0, s_rbRcNs = 0, s_rbRcMaxNs = 0;
++	static std::atomic<uint64> s_rbRcMoved{ 0 }, s_rbRcListWords{ 0 }, s_rbRcBindLive{ 0 }, s_rbRcBindRerun{ 0 }, s_rbRcBindOther{ 0 };
++	static std::atomic<uint32> s_rbRcSeenN{ 0 };       // the rings as last seen (for the bind census on any thread)
++	static std::atomic<uint32> s_rbRcSeenLo[8], s_rbRcSeenHi[8];
++
++	static void RbRcPublish()
++	{
++		uint32 n = 0;
++		for (auto& [a, sz] : s_rbEfBlocks)
++			if (n < 8)
++			{
++				s_rbRcSeenLo[n] = a;
++				s_rbRcSeenHi[n] = a + sz;
++				n++;
++			}
++		s_rbRcSeenN = n;
++	}
++
++	// just before the restore of a rollback from p0 to K (the GPU has finished: RbGpuDrain)
++	static void RbRcAtRestore(uint64 K, uint64 p0)
++	{
++		{
++			std::unique_lock _l(s_rbRcMutex);
++			s_rbRcMaps.clear();
++		}
++		s_rbRcActive = false;
++		RbRcPublish();
++		if (!s_rbSession || s_rbRcMode == 0 || s_rbEfBlocks.empty() || (s_rbRcMode == 2 && (!p0 || K < p0 + 2)))
++			return;
++		uint64 total = 0;
++		for (auto& [a, sz] : s_rbEfBlocks)
++			total += ((uint64)sz + 0x1FF) & ~0xFFull;
++		if (total > RB_RC_SIZE)
++		{
++			s_rbRcTooBig++;
++			return;
++		}
++		const sint64 t0 = NowNs();
++		if (!s_rbRcBuf)
++		{
++			// Cemu's area is 32 MiB (the system heap's 8 MiB in it): 1 MiB is left over for others, else no copies (counted as too big)
++			if ((uint64)sysAreaAllocatorOffset + RB_RC_SIZE + 0x100000 > mmuRange_CEMU_AREA.getSize())
++			{
++				s_rbRcTooBig++;
++				return;
++			}
++			s_rbRcBuf = coreinit_allocFromSysArea(RB_RC_SIZE, 0x100);
++		}
++		std::vector<RbRcMap> maps;
++		uint32 at = s_rbRcBuf;
++		for (auto& [a, sz] : s_rbEfBlocks)
++		{
++			if (!memory_isAddressRangeAccessible(a, sz))
++				continue;
++			const uint32 to = (at + 0xFF) & ~0xFFu;   // the same offsets within 256 bytes (uniform blocks' alignment)
++			const uint32 dst = to + (a & 0xFF);
++			memcpy(memory_base + dst, memory_base + a, sz);
++			maps.push_back({ a, sz, dst });
++			at = dst + sz;
++			s_rbRcBytes += sz;
++		}
++		if (maps.empty())
++			return;
++		LatteBufferCache_notifyDCFlush(s_rbRcBuf, at - s_rbRcBuf);   // the GPU's buffer cache reads the copy again
++		{
++			std::unique_lock _l(s_rbRcMutex);
++			s_rbRcMaps = std::move(maps);
++		}
++		s_rbRcActive = true;
++		s_rbRcCopies++;
++		const sint64 dt = NowNs() - t0;
++		s_rbRcNs += dt;
++		s_rbRcMaxNs = std::max<uint64>(s_rbRcMaxNs, dt);
++	}
++
++	static uint32 RbRcMove(uint32 addr)
++	{
++		std::unique_lock _l(s_rbRcMutex);
++		for (auto& m : s_rbRcMaps)
++			if (addr >= m.a && addr < m.a + m.n)
++				return m.to + (addr - m.a);
++		return 0;
++	}
++
++	// a pending list's copy (0057): its buffer binds into the rings moved to the rings' copy
++	static void RbRcPatchList(uint32 copy, uint32 n)
++	{
++		if (!s_rbRcActive || !copy)
++			return;
++		uint8* p = memory_base + copy;
++		for (uint32 i = 0; i + 9 * 4 <= n; i += 4)
++		{
++			if (_swapEndianU32(*(uint32*)(p + i)) != 0xC0076D00 || _swapEndianU32(*(uint32*)(p + i + 8 * 4)) != 0xC0000000)
++				continue;
++			const uint32 a = _swapEndianU32(*(uint32*)(p + i + 2 * 4));
++			if (const uint32 to = RbRcMove(a))
++			{
++				*(uint32*)(p + i + 2 * 4) = _swapEndianU32(to);
++				s_rbRcListWords++;
++			}
++			i += 8 * 4;
++		}
++	}
++
++	static void RbRcAtBatchEnd()
++	{
++		s_rbRcActive = false;
++		std::unique_lock _l(s_rbRcMutex);
++		s_rbRcMaps.clear();
++	}
++
++	// GX2SetAttribBuffer / the uniform blocks: the address the bind hands the GPU
++	uint32 BindAddress(uint32 addr)
++	{
++		const uint32 n = std::min<uint32>(s_rbRcSeenN.load(std::memory_order_relaxed), 8);
++		bool ring = false;
++		for (uint32 i = 0; i < n && !ring; i++)
++			ring = addr >= s_rbRcSeenLo[i].load(std::memory_order_relaxed) && addr < s_rbRcSeenHi[i].load(std::memory_order_relaxed);
++		if (!ring || !s_rbSession)
++			return addr;
++		const bool logic = CurThreadDet() == s_logicThread;
++		(logic ? (s_rbRerun ? s_rbRcBindRerun : s_rbRcBindLive) : s_rbRcBindOther)++;
++		if (logic || !s_rbRcActive)
++			return addr;
++		if (const uint32 to = RbRcMove(addr))
++		{
++			s_rbRcMoved++;
++			return to;
++		}
++		return addr;
++	}
++
+ 	// just before the restore of a rollback at the step return of frame K: the live lists of K - 2 and K - 1 are the pending ones
+ 	static void RbDkAtRestore(uint64 K, uint64 p0 = 0)
+ 	{
+@@ -11231,6 +11382,7 @@ namespace Smash4Probe
+ 			r.copy = s_rbDcRing + s_rbDcPos;
+ 			s_rbDcPos += need;
+ 			memcpy(memory_base + r.copy, r.now.data(), r.n);
++			RbRcPatchList(r.copy, r.n);               // 0058: its binds into the effect rings moved to their copy
+ 			s_rbDcCopies++;
+ 			s_rbDcCopyBytes += r.n;
+ 		}
+@@ -11640,6 +11792,14 @@ namespace Smash4Probe
+ 			s_rbCbEndRerunWords.exchange(0), s_rbCbAtRestore.exchange(0), s_rbCbNewAtEnd.exchange(0), s_rbCbCallsOut.exchange(0),
+ 			s_rbCbCallsIn.exchange(0), s_rbCbCallWords.exchange(0), s_rbCbCalls.exchange(0), s_rbLkLists.exchange(0), s_rbLkBytes.exchange(0),
+ 			s_rbLkBeef.exchange(0));
++		Log("[rb] {} session {} frame {}: 0058: the effect rings (CEMU_SMASH4_RB_EFT_RINGCOPY={}) copied at {} restores ({} bytes, {:.3f} ms avg, "
++			"{:.3f} max; too big {}); binds into the rings: the logic thread live {}, re-running {}, other threads {} (moved to the copy {}); "
++			"words in the pending lists' copies moved {}", when, s_sessionIndex, s_frame, s_rbRcMode == 0 ? "0" : s_rbRcMode == 1 ? "1" : "auto",
++			s_rbRcCopies, s_rbRcBytes, s_rbRcCopies ? s_rbRcNs / 1e6 / s_rbRcCopies : 0.0, s_rbRcMaxNs / 1e6, s_rbRcTooBig,
++			s_rbRcBindLive.exchange(0), s_rbRcBindRerun.exchange(0), s_rbRcBindOther.exchange(0), s_rbRcMoved.exchange(0),
++			s_rbRcListWords.exchange(0));
++		s_rbRcCopies = s_rbRcBytes = s_rbRcTooBig = s_rbRcNs = s_rbRcMaxNs = 0;
++		RbRcPublish();
+ 		s_rbDrInPlaceBatches = s_rbDcCopies = s_rbDcCopyBytes = s_rbDcNoRoom = 0;
+ 		s_rbDrRollbacks = s_rbDrNoPend = s_rbDrPendLists = s_rbDrTooBig = s_rbDrWinParked = s_rbDrPatched = 0;
+ 		s_rbDkSame = s_rbDkDiffer = s_rbDkDifferBytes = s_rbDkWritten = 0;
+@@ -11740,6 +11900,7 @@ namespace Smash4Probe
+ 		RbGpuDrain();                                 // 0018
+ 		RbSoBeforeRestore();                          // 0041
+ 		RbPbBeforeRestore();                          // 0053
++		RbRcAtRestore(K, p0);                         // 0058: the effect rings copied (3 frames back or more)
+ 		RbDkAtRestore(K, p0);                         // 0055: the lists the command manager hasn't called yet (K - 2, K - 1); 0057: copied
+ 		RbRestore(p0, P, pages);
+ 		if (!s_rbEfBlocks.empty())
+@@ -11841,6 +12002,7 @@ namespace Smash4Probe
+ 			RbStopAfterBatch("a heap was damaged after a batch's re-run passes");
+ 		s_rbRerun = false;
+ 		RbDkAtBatchEnd();                             // 0055
++		RbRcAtBatchEnd();                             // 0058
+ 		RbSndEndBatch(K);                             // 0018
+ 		RbPaceAtBatchEnd();                           // 0028
+ 		RbPbAtBatchEnd();                             // 0053
+@@ -13142,6 +13304,9 @@ namespace Smash4Probe
+ 		s_rbDrAuto = !Setting("CEMU_SMASH4_RB_DL_REDIRECT") || IEq(Setting("CEMU_SMASH4_RB_DL_REDIRECT"), "auto");   // 0057
+ 		s_rbDcOn = !(Setting("CEMU_SMASH4_RB_DL_CALL") && (!strcmp(Setting("CEMU_SMASH4_RB_DL_CALL"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_DL_CALL"), "off")));       // 0057
++		s_rbRcMode = 2;                               // 0058
++		if (const char* rc = Setting("CEMU_SMASH4_RB_EFT_RINGCOPY"))
++			s_rbRcMode = IEq(rc, "auto") ? 2 : (!strcmp(rc, "0") || IEq(rc, "off")) ? 0 : 1;
+ 		s_rbPresentRule = Setting("CEMU_SMASH4_RB_PRESENTS") && IEq(Setting("CEMU_SMASH4_RB_PRESENTS"), "kick") ? RB_PRESENTS_KICK : RB_PRESENTS_RENDERS; // 0040
+ 		s_rbFxOrphan = RB_FXORPHAN_SKIP;              // 0040
+ 		if (const char* ov = Setting("CEMU_SMASH4_RB_FX_ORPHAN"))
+@@ -13336,6 +13501,9 @@ namespace Smash4Probe
+ 				s_rbDrAuto ? "built in a scratch buffer in batches of fewer than 4 frames, in place from 4 (auto, 0057's default)" : "built in a scratch buffer (on)", s_rbDkMode == RB_DK_ON ? "written back where they changed (CEMU_SMASH4_RB_DL_KEEP=on)" :
+ 				s_rbDkMode == RB_DK_COUNT ? "compared, not written back (count, 0056's default)" : "not copied (CEMU_SMASH4_RB_DL_KEEP=0)",
+ 				s_rbDcOn ? "given a copy of the list as it was before the restore (on)" : "made into the arena (off: CEMU_SMASH4_RB_DL_CALL=0)");
++			Log("[rb] 0058: the effect library's rings {}", s_rbRcMode == 0 ? "not copied (CEMU_SMASH4_RB_EFT_RINGCOPY=0)" : s_rbRcMode == 1 ?
++				"copied at every restore, the batch's other-thread binds and the pending lists' copies moved to them (CEMU_SMASH4_RB_EFT_RINGCOPY=1)" :
++				"copied at restores 3 frames back or more, the batch's other-thread binds and the pending lists' copies moved to them (auto)");
+ 			Log("[rb] 0054: the sound stream's reads {}", s_rbStreamMode == RB_STREAM_WAIT ? "waited for before a rollback, their FS objects left out "
+ 				"(CEMU_SMASH4_RB_SKIP_STREAM=wait)" : s_rbStreamMode == RB_STREAM_SKIP ? "stop a rollback (0039: CEMU_SMASH4_RB_SKIP_STREAM=1)" :
+ 				"not counted (0033: CEMU_SMASH4_RB_SKIP_STREAM=0)");
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 11a681c..0dec526 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -67,6 +67,9 @@ namespace Smash4Probe
+ 	// patch 0057: GX2CallDisplayList / GX2DirectCallDisplayList, right after OnGpuCommandMemory(kind 2): the address to hand the GPU
+ 	// (during a rollback's batch, a call into a list the command manager hadn't called before the restore gets a copy of it as it was)
+ 	uint32 CalledDisplayListAddress(uint32 addr);
++	// patch 0058: GX2SetAttribBuffer / the uniform-block binds: the address to hand the GPU (during a batch 3+ frames back, another
++	// thread's bind into the effect library's per-frame rings goes to their copy taken at the restore)
++	uint32 BindAddress(uint32 addr);
+ 	// patch 0033: coreinit's FS was given a command on the current guest thread (kind 0 an open, 1 a read, 2 a write); patch 0054:
+ 	// with the FS client, the command block and the async result's message queue (0: none)
+ 	void OnFsCommand(uint32 kind, uint32 client, uint32 block, uint32 queue);

@@ -2004,3 +2004,71 @@ All four: `RB_EFFECTS=rewind`, `RB_SKIP_STREAM=wait`, `DRAWTRACK=0`, `DRAWREFS=0
   pending list ... changed" lines with placeholder words means the game writes them past GX2's write pointer (H2); live lists ending
   with placeholders that calls outside rollbacks never hand the GPU means the game fills them later (H1).
 - Depth 7 (run 50's P118) after this, if depth 4 is clean.
+
+## Results: run 52 (P124, P125, P126, P127), 2026-12-04
+
+**Going back 4 frames no longer crashes or flashes; the effects are still choppy.** All four sessions played the whole match: no
+crash or freeze, no late effects, no flashes, the damage and timer numbers right, no gameplay difference from P1 before the match's
+end. P125 (2 frames) had no issue at all. P124, P126 (4 frames) and P127 had choppy effects and the shield bubble flashing; P127
+also showed wrong effect colours now and then. The logs show no graphics errors in any of them.
+
+P127's counts settle how the game writes the placeholder blocks that crashed P116 and P120: it writes them straight into the area
+of the frame being drawn (past where Cemu thinks the commands end), not later. 0057's copies keep the graphics side away from them.
+
+The choppy effects (reading from the logs and the code, not confirmed): the effect library keeps three buffers that it uses in
+turn, one per frame, like the drawing commands' three areas. Going back 4 frames, the first replayed frame writes its effects into
+the buffer of the frame the graphics side is about to draw, so that frame can show effects from 3 frames earlier for a moment; going
+back 2 frames, each replayed frame writes its own buffer again. The new build (0058) copies the three buffers when a rollback starts,
+and the frames still to be drawn use the copy. The `P124_` - `P127_` files can go; keep `P1_smash4_checksums.log`, the `P107_` files
+and the `P69_` / `P72_` files.
+
+## Run 53: P128, P129, P130 and P131 (the effect buffers copied during a rollback)
+
+Four sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0058-smash4-rollback-effect-ring-copies.patch` too.
+The files `P128_sync_every4_depth4.bat`, `P129_mispredict2_play.bat`, `P130_mispredict4_play.bat` and
+`P131_sync_every4_depth7.bat` come with it (or unzip `Phase2_run53_bat_files.zip` into the folder with the new `Cemu.exe`).
+Keep `P1_smash4_checksums.log`, the `P107_` files and the `P69_` / `P72_` files in Cemu's log folder.
+
+1. Double-click `P128_sync_every4_depth4.bat` (P124 again, with the new fix). Set up the same match as in C8: Smash, 1 minute
+   timed, items off, **Kongo Jungle 64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch**
+   the effects most of all: choppy or stuttering effects, the shield bubble flashing, colours going wrong for a moment, effects
+   popping or trailing late; also flashes of light, the damage and timer numbers, the music, a crash or freeze. **Note the match
+   timer** at anything you see or hear. Let it play through the results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P129_mispredict2_play.bat` (P125 again: 2 frames on each wrong guess, the check that nothing broke) and do the same
+   match: sounds played twice or cut short, effects popping, the shield bubble, DK jerking or snapping into place, the music, full
+   speed.
+3. Double-click `P130_mispredict4_play.bat` (4 frames on each wrong guess) and do the same match: as P128, plus sounds and DK's
+   movement.
+4. Double-click `P131_sync_every4_depth7.bat` (7 frames back, not played since run 50's P118) and do the same match: as P128, and
+   whether the game keeps its full speed. Note anything at all and when.
+5. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P128_`, `P129_`, `P130_` and `P131_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, and any
+`smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in each, with the match timer where
+you noted it.
+
+**Settings:**
+
+| Session | Mode | Frames back | Display lists, effect rings | Diagnostics |
+|---|---|---|---|---|
+| P128 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | `DL_CALL=1`, `DL_REDIRECT=auto` (in place), `DL_KEEP=count`, `EFT_RINGCOPY=auto` (copied) | G checksum against P1; byte check on |
+| P129 | mispredict, `RB_DELAY=2`, `RB_GAP=0` | 2 | as P128 (`auto`: redirected, rings not copied) | G checksum against P1 only (play settings) |
+| P130 | mispredict, `RB_DELAY=4`, `RB_GAP=0` | 4 | as P128 | G checksum against P1 only (play settings) |
+| P131 | sync, `RB_DEPTH=7`, `RB_EVERY=4` | 7 | as P128 | G checksum against P1 only (play settings) |
+
+All four: `RB_EFFECTS=rewind`, `RB_SKIP_STREAM=wait`, `DRAWTRACK=0`, `DRAWREFS=0`; P129 - P131 also `RB_CHECK=0`.
+
+**Why depth 7 now:** run 52's logs are clean at 4 frames (no crash, no GPU error, no gameplay difference); what is left there is the
+effects, and the reading puts 7 frames back on the same ring reuse (K - 7 and K - 5 write the blocks of K - 1 and K - 2), so 0058
+targets both. P131 also checks speed (a 7-frame batch with the copies). If P128 still shows choppy effects, P131 is read for crashes
+and speed only.
+
+**What it decides:**
+- The effects: P128 and P130 without choppy effects or the shield flashing means the rings were the cause. The `0058:` lines: copies
+  at every 4-frame rollback, "words in the pending lists' copies moved" non-zero (the binds are in the display lists) or "other
+  threads" binds moved (the command manager binds them). Copies made and binds moved but the effects still choppy: something else
+  per frame (the stream-out particles, 0053's ranges) is read under the re-runs.
+- Depth 2: P129 as clean as P125 (no copies there with `auto`).
+- Depth 7: P131 plays through at full speed, no crash or GPU error.

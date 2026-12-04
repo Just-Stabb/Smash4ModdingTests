@@ -19,7 +19,7 @@
 // before a restore, 0050's wait off by default; 0050: a rollback waits for the command manager's present of the last scene render (its display lists drawn before the restore); 0049: Latte's buffer cache compared with memory at each draw (stale pages counted, uploaded again with =sync), the GPU frames' draws and stream-out writes in a window written out; 0048: the instances of the render data 0046 tears down taken out of NU's scenes before it (the hide's list, the manager's scenes), looked for after the restore, the scenes counted; 0047: the recorded draws' owners searched for (words pointing at their uniform blocks, registers' objects and 0046's torn-down instances, then at the objects holding those); 0046: render data the restore forgets (made after the restored point, live or torn down and held) torn down before it, the word as of the restored point read from the frames' pre-images; 0045: the draws' effect-heap attribute buffers hashed and followed across frames (unchanged for 60+ frames counted), a draw record between two presents shown, the whole memory reported to the buffer cache after a restore (CEMU_SMASH4_RB_GPU_FLUSH=all); 0044: held teardowns / frees made only at a save no coming rollback goes back past, a deferred free a restore undid held again (not when its pointer is in a free block of the effect heap by then); 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0057 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0058 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -54,11 +54,12 @@ void PPCRecompiler_attemptEnter(PPCInterpreter_t*, uint32) {}
 RPLModule* RPLLoader_FindModuleByCodeAddr(uint32) { return nullptr; }
 uint32 RPLLoader_GetMaxCodeOffset() { return 0; }
 bool cemuLog_log(LogType, std::string_view) { return true; }
-uint32 coreinit_allocFromSysArea(uint32 size, uint32)                    // 0055: the redirected lists' scratch buffer; 0057: the copies' ring
+MMURange mmuRange_CEMU_AREA{ 0x0E000000, 0x02000000, MMU_MEM_AREA_ID::CEMU_PRIVATE, "CEMU_AREA" };   // 0058
+MPTR sysAreaAllocatorOffset = 0x100000;                                  // 0058: the room left checked
+uint32 coreinit_allocFromSysArea(uint32 size, uint32)                    // 0055: the redirected lists' scratch buffer; 0057: the copies' ring; 0058: the rings' copy
 {
-	static uint32 next = 0x0E100000;
-	const uint32 r = next;
-	next += (size + 0xFF) & ~0xFFu;
+	const uint32 r = 0x0E000000 + sysAreaAllocatorOffset;
+	sysAreaAllocatorOffset += (size + 0xFF) & ~0xFFu;
 	return r;
 }
 namespace coreinit
@@ -2194,6 +2195,96 @@ static void TestPendingKeep()
 	s_rbEfOn = ef0;
 }
 
+// 0058: 3 frames back or more (auto) the effect rings are copied at the restore; during the batch another thread's bind into a ring
+// gets the copy (the logic thread's and those outside a batch don't), and the pending lists' copies have their ring binds moved
+static void TestEftRingCopy()
+{
+	Setup(false);
+	const int mode0 = s_rbMode;
+	s_rbMode = RB_SYNC;
+	s_rbDkMode = RB_DK_COUNT;
+	s_rbDcOn = s_rbDrOn = s_rbDrAuto = true;
+	s_rbRcMode = 2;
+	s_logicThread = 0;
+	RbDkReset();
+	s_rbDk.clear();
+	RbDkLog("test:");
+	auto blocks0 = s_rbEfBlocks;
+	const uint32 R0 = A + 0x30000, R1 = A + 0x38100;     // two "ring blocks"
+	s_rbEfBlocks = { { R0, 0x2000 }, { R1, 0x800 } };
+	memset(memory_base + R0, 0x5A, 0x2000);
+	memset(memory_base + R1, 0x6B, 0x800);
+	const uint32 AR[3] = { A + 0x20000, A + 0x24000, A + 0x28000 };
+	// a list with a buffer bind into R0 + 0x100 (as GX2SetAttribBuffer writes it) and one outside the rings
+	auto w32 = [&](uint32 a, uint32 v) { *(uint32*)(memory_base + a) = _swapEndianU32(v); };
+	auto build = [&](uint64 f) {
+		s_frame = f;
+		const uint32 a = AR[f % 3];
+		memset(memory_base + a, 0, 0x200);
+		const uint32 pk[9] = { 0xC0076D00, 0x8C0, R0 + 0x100, 0x3F, 0x8000, 0, 0, 0, 0xC0000000 };
+		for (uint32 i = 0; i < 9; i++)
+			w32(a + 0x10 + i * 4, pk[i]);
+		const uint32 pk2[9] = { 0xC0076D00, 0x8C7, A + 0x3F000, 0x3F, 0x8000, 0, 0, 0, 0xC0000000 };
+		for (uint32 i = 0; i < 9; i++)
+			w32(a + 0x40 + i * 4, pk2[i]);
+		OnGpuCommandMemory(a, 0x80000, 1);
+		OnGpuCommandMemory(a, 0x200, 3);
+	};
+	for (uint64 f = 30; f <= 33; f++)
+		build(f);
+	// 2 frames back (auto): nothing copied
+	RbDkAtRestore(34, 33);
+	CHECK(true);
+	RbRcAtRestore(34, 33);
+	CHECK(!s_rbRcActive && s_rbRcCopies == 0);
+	RbDkAtBatchEnd();
+	RbRcAtBatchEnd();
+	// 4 frames back: the rings copied, the pending lists' binds into them moved
+	RbRcAtRestore(34, 31);
+	CHECK(s_rbRcActive && s_rbRcCopies == 1 && s_rbRcBytes == 0x2800 && s_rbRcMaps.size() == 2);
+	const uint32 c0 = s_rbRcMaps[0].to, c1 = s_rbRcMaps[1].to;
+	CHECK((c0 & 0xFF) == (R0 & 0xFF) && (c1 & 0xFF) == (R1 & 0xFF) && memory_base[c0] == 0x5A && memory_base[c1 + 0x7FF] == 0x6B);
+	RbDkAtRestore(34, 31);
+	CHECK(s_rbDrPend.size() == 2 && s_rbRcListWords == 2);
+	for (auto& r : s_rbDrPend)
+	{
+		CHECK(_swapEndianU32(*(uint32*)(memory_base + r.copy + 0x18)) == c0 + 0x100);      // moved
+		CHECK(_swapEndianU32(*(uint32*)(memory_base + r.copy + 0x48)) == A + 0x3F000);     // not a ring: kept
+		CHECK(_swapEndianU32(*(uint32*)(memory_base + r.a + 0x18)) == R0 + 0x100);         // the arena's list untouched
+	}
+	memset(memory_base + R0, 0x11, 0x2000);              // the re-runs rewrite the ring
+	s_rbRerun = true;
+	CHECK(BindAddress(R0 + 0x40) == R0 + 0x40 && s_rbRcBindRerun == 1);                     // the logic thread: the ring itself
+	s_logicThread = 1;
+	CHECK(BindAddress(R0 + 0x40) == c0 + 0x40 && memory_base[c0 + 0x40] == 0x5A && s_rbRcMoved == 1 && s_rbRcBindOther == 1);
+	CHECK(BindAddress(R1 + 0x10) == c1 + 0x10 && s_rbRcMoved == 2);
+	CHECK(BindAddress(A + 0x3F000) == A + 0x3F000 && s_rbRcMoved == 2);                     // not a ring
+	s_logicThread = 0;
+	s_rbRerun = false;
+	RbDkAtBatchEnd();
+	RbRcAtBatchEnd();
+	s_logicThread = 1;
+	CHECK(!s_rbRcActive && BindAddress(R0 + 0x40) == R0 + 0x40 && s_rbRcMoved == 2);         // outside a batch
+	s_logicThread = 0;
+	// off
+	s_rbRcMode = 0;
+	RbRcAtRestore(34, 31);
+	CHECK(!s_rbRcActive && s_rbRcCopies == 1);
+	s_rbRcMode = 1;                                      // always: 2 frames back too
+	RbRcAtRestore(34, 33);
+	CHECK(s_rbRcActive && s_rbRcCopies == 2);
+	RbRcAtBatchEnd();
+	s_rbRcMode = 2;
+	RbDkLog("test:");
+	CHECK(s_rbRcCopies == 0 && s_rbRcMoved == 0 && s_rbRcListWords == 0 && s_rbRcBindOther == 0);
+	s_rbEfBlocks = blocks0;
+	RbRcPublish();
+	RbDkReset();
+	s_rbDk.clear();
+	s_rbDkHeld = 0;
+	s_rbMode = mode0;
+}
+
 // 0057: during a batch the command manager's calls into a pending list get a copy of it as it was before the restore; 4 frames or
 // more deep (auto) the re-runs build in place; placeholder words (0xCAFEBEEF) counted where lists end, before the restore, in what a
 // call hands the GPU and new at the batch's end; a pending list changed while a redirected list is built is counted (past the redirect)
@@ -3279,6 +3370,7 @@ int main()
 	TestPendingKeep();                                   // 0053
 	TestDlKeepAndStream();                               // 0054 / 0055
 	TestDlCallCopy();                                    // 0057
+	TestEftRingCopy();                                   // 0058
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

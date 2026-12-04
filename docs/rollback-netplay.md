@@ -3008,7 +3008,31 @@ Details: `cemu/README.md`, "Calls given the pending lists' copies (0057)". P123 
 - **Run 52** (`docs/rollback-phase2.md`): P124 (P120 with 0057), P125 (2 frames, the regression check), P126 (mispredict 4), P127 (the
   redirect forced on 4 frames back with the copies and the write-back: the H1 / H2 check).
 
-### What's left before real netplay (plan, 2026-12-03)
+### Phase 2 results: run 52, P124 - P127 (2026-12-04): no crash or flash 4 frames back, the effects choppy
+
+Details: `cemu/README.md`, "The effect rings copied (0058)". All four played the whole match: no crash, no GPU command error, the
+first G mismatch at the match's end (3949 / 3950), rollbacks to the end (886, 699, 421, 886 batches).
+- **P124** (sync 4 back every 4th frame) and **P126** (mispredict 4): no crash, freeze, late effect, flash or HUD problem; the
+  effects slightly choppy and the shield effect flashing again. **P127** (the same with the redirect forced on): the same, plus
+  wrong effect colours now and then. **P125** (mispredict 2, the regression check): no issue at all.
+- **H2 settled** by P127's census: no list ends with placeholder words and no call hands the GPU any, but while redirected re-run
+  lists are built the pending K - 1 list gains 16-word placeholder blocks (191 lists, 432 words in the first 600 frames). The game
+  writes them through its own pointer, past GX2's write pointer; nothing is filled after a list's end (H1 refuted).
+- **Reading (unconfirmed):** the effect library's per-frame rings (three blocks of each size, used by frame in turn, out of the
+  snapshot) repeat the arenas' problem: 4 (and 7) frames back the first re-run frame (K - 4) writes the block K - 1 is drawn from,
+  so K - 1 can be drawn with effect data 3 frames old; 2 frames back each re-run rewrites its own frame's block. The binds into
+  the rings follow frames built, not drawn, so they are most likely in the display lists.
+
+### Phase 2, after run 52: the effect rings copied (patch 0058, 2026-12-04)
+
+- **Copies:** from 3 frames back (`CEMU_SMASH4_RB_EFT_RINGCOPY=auto`) the six ring blocks are copied at the restore into a 4 MiB
+  buffer in Cemu's area; the ring binds in 0057's copies of the pending lists point at it, and so do other threads' binds during
+  the batch. The re-runs write the rings as before.
+- **Counted:** binds into the rings by thread (logic live / re-running, others), moved binds and list words, copy time.
+- **Run 53** (`docs/rollback-phase2.md`): P128 (P124 with 0058), P129 (2 frames, the regression check), P130 (mispredict 4), P131
+  (7 frames back, not played since run 50).
+
+### What's left before real netplay (plan, 2026-12-04)
 
 In priority order; a "round" is a patch plus a test run by the user (about half a day of work each, plus the user's time).
 
@@ -3025,7 +3049,8 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    their arena, 4 and 7 frames deep): 0055, run 50. Run 50: 0055's batch-end write-back put the game's placeholder packets back and
    crashed the GPU thread at depth 4 (0056's reading, wrong: run 51's P120 crashed the same way without it, and without the redirect
    P121 flashed and died on Vulkan memory); depth 2 is clean (P122). 0057 gives the command manager copies of the pending lists
-   during a batch; run 52.
+   during a batch. Run 52: no crash, flash or HUD problem at depth 4 any more, the effects choppy (the effect rings, the same
+   reuse as the arenas); 0058 copies them; run 53 checks depths 2, 4 and 7.
 2. **The transport, 5 - 10 rounds.** GekkoNet (BSD-2, as Brawl Online uses) for input exchange, prediction, frame advantage and
    pacing; the session start at the first simulation frame (each side loads alone, as Brawl Online does); inputs through 0003's
    tape path (frame-anchored); the G checksum exchanged as the desync digest (cheap; the V lines and dumps on a mismatch for
