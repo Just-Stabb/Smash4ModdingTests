@@ -19,7 +19,7 @@
 // before a restore, 0050's wait off by default; 0050: a rollback waits for the command manager's present of the last scene render (its display lists drawn before the restore); 0049: Latte's buffer cache compared with memory at each draw (stale pages counted, uploaded again with =sync), the GPU frames' draws and stream-out writes in a window written out; 0048: the instances of the render data 0046 tears down taken out of NU's scenes before it (the hide's list, the manager's scenes), looked for after the restore, the scenes counted; 0047: the recorded draws' owners searched for (words pointing at their uniform blocks, registers' objects and 0046's torn-down instances, then at the objects holding those); 0046: render data the restore forgets (made after the restored point, live or torn down and held) torn down before it, the word as of the restored point read from the frames' pre-images; 0045: the draws' effect-heap attribute buffers hashed and followed across frames (unchanged for 60+ frames counted), a draw record between two presents shown, the whole memory reported to the buffer cache after a restore (CEMU_SMASH4_RB_GPU_FLUSH=all); 0044: held teardowns / frees made only at a save no coming rollback goes back past, a deferred free a restore undid held again (not when its pointer is in a free block of the effect heap by then); 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0058 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0059 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -1865,6 +1865,36 @@ static void TestHeapCheckAndRender()
 			CHECK(!cmd4(0x03677FEC, 0x1CC, 0x12345678, true) && s_rbNusLet == let3 + 1);                          // another heap address: different
 			s_logicThread = lt0;
 		}
+		// 0059: a correction that moves a sound to another of the batch's frames: it fails as long as the recorded run sent it as often
+		// in those frames; once more than that, it's new
+		{
+			s_rbMode = RB_MISPREDICT;
+			s_frame = 800;
+			CHECK(!cmd(0x036918DC, 0x2D0, false));       // the guessed run: the hit's sound at 800
+			s_frame = 801;
+			CHECK(!cmd(0x03687BEC, 0x20, false));
+			s_frame = 802;
+			CHECK(!cmd(0x03687BEC, 0x21, false));
+			RbNusWinAtRestore(801, 802);                 // the batch re-runs 800 .. 802
+			CHECK(s_rbNusWinActive && s_rbNusWinRec.size() == 3);
+			const uint64 mv0 = s_rbNusWinMoved, let4 = s_rbNusLet, past0 = s_rbNusWinPast;
+			s_frame = 800;
+			CHECK(!cmd(0x03687BEC, 0x99, true) && s_rbNusLet == let4 + 1 && s_rbNusWinPast == past0 + 1);   // new: through
+			s_frame = 801;                               // the corrected run's hit a frame later: fails, as a moved repeat
+			CHECK(cmd(0x036918DC, 0x2D0, true) && s_rbNusWinMoved == mv0 + 1 && s_rbNusLet == let4 + 1);
+			CHECK(cmd(0x03687BEC, 0x20, true));          // its own frame's: fails as before
+			s_frame = 802;                               // the hit a second time: more than the recorded run made: through
+			CHECK(!cmd(0x036918DC, 0x2D0, true) && s_rbNusLet == let4 + 2);
+			s_rbNusWinOn = false;                        // off: a moved one goes through
+			RbNusWinAtRestore(801, 802);
+			CHECK(!s_rbNusWinActive);
+			s_frame = 801;
+			CHECK(!cmd(0x036918DC, 0x2D1, true));
+			s_rbNusWinOn = true;
+			s_rbNusWinRec.clear();
+			s_rbNusWinSent.clear();
+			s_rbNusWinActive = false;
+		}
 		s_rbMode = mode0;
 		s_rbNusFrames.clear();
 		s_rbNusKey = ~0ull;
@@ -2275,8 +2305,38 @@ static void TestEftRingCopy()
 	CHECK(s_rbRcActive && s_rbRcCopies == 2);
 	RbRcAtBatchEnd();
 	s_rbRcMode = 2;
+	// 0059: auto copies in a correction 2 frames back too, with the pending frames' effect-heap ranges (0053's list), and the binds
+	// into them move: in the pending lists' copies and other threads' during the batch
+	{
+		auto keep0 = s_rbPbKeep;
+		s_rbPbKeep = { { A + 0x3F000, 0x100, 0, 0, 0, 0, 0 } };
+		memset(memory_base + A + 0x3F000, 0x7C, 0x100);
+		RbRcAtRestore(34, 33, false);                    // sync, 2 frames back: nothing
+		CHECK(!s_rbRcActive && s_rbRcCopies == 2);
+		RbRcAtRestore(34, 33, true);                     // a correction: rings and the range
+		CHECK(s_rbRcActive && s_rbRcCopies == 3 && s_rbRcCorrected == 1 && s_rbRcRanges == 1 && s_rbRcRangeBytes == 0x100 && s_rbRcMaps.size() == 3);
+		const uint32 cr = s_rbRcMaps[2].to;
+		CHECK((cr & 0xFF) == 0 && memory_base[cr + 0xFF] == 0x7C && cr + 0x100 <= s_rbRcBuf + RB_RC_SIZE);
+		const uint64 lw0 = s_rbRcListWords;
+		RbDkAtRestore(34, 33);
+		CHECK(s_rbDrPend.size() == 2 && s_rbRcListWords == lw0 + 4);   // per list: the ring bind and the range's
+		for (auto& r : s_rbDrPend)
+			CHECK(_swapEndianU32(*(uint32*)(memory_base + r.copy + 0x48)) == cr);
+		memset(memory_base + A + 0x3F000, 0x11, 0x100);  // the re-runs rewrite it
+		s_logicThread = 1;
+		CHECK(BindAddress(A + 0x3F010) == cr + 0x10 && s_rbRcRangeMoved == 1 && memory_base[cr + 0x10] == 0x7C);
+		CHECK(BindAddress(A + 0x3F100) == A + 0x3F100 && s_rbRcRangeMoved == 1);   // past it
+		s_logicThread = 0;
+		CHECK(BindAddress(A + 0x3F010) == A + 0x3F010);  // the logic thread's own
+		RbDkAtBatchEnd();
+		RbRcAtBatchEnd();
+		s_logicThread = 1;
+		CHECK(BindAddress(A + 0x3F010) == A + 0x3F010 && s_rbRcRangeMoved == 1);   // after the batch
+		s_logicThread = 0;
+		s_rbPbKeep = keep0;
+	}
 	RbDkLog("test:");
-	CHECK(s_rbRcCopies == 0 && s_rbRcMoved == 0 && s_rbRcListWords == 0 && s_rbRcBindOther == 0);
+	CHECK(s_rbRcCopies == 0 && s_rbRcMoved == 0 && s_rbRcListWords == 0 && s_rbRcBindOther == 0 && s_rbRcRanges == 0 && s_rbRcRangeMoved == 0);
 	s_rbEfBlocks = blocks0;
 	RbRcPublish();
 	RbDkReset();

@@ -1,0 +1,269 @@
+Smash 4 rollback phase 2, after run 53: the effect copies in corrections at any depth with the pending frames' effect-heap ranges;
+sound commands matched across the batch's frames; the torn-down instances' classes logged; applied after 0001-0058 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+Run 53: 0058 ended the 4-frame flashing, streaks and choppy effects (P128, P130); all four sessions played the whole match with no
+GPU error or crash. Left: a one-frame effect drawn black (dust) or in a wrong place (DK's back-air trail, a hit ring) at every depth,
+P130's fireball hit sound played twice, and 7 frames back (P131) DK jittery, the HUD garbled, effects stretched, 55 fps. The five
+black-dust screenshots of P128 (match timer -> frame 220 + elapsed x 60) each fall one frame before a 0046 teardown (RT lines 2419,
+2471, 2843, 2959, 3283): a model the rollback's window made (the dust's mesh) torn down before the restore while the command
+manager still draws the pending frames with it. P129's misplaced ring has no teardown near it (the nearest 11 frames away).
+P130's let-through sound commands (5 - 21 per 600 frames) are re-run commands not in their own frame's recorded list.
+Now:
+- CEMU_SMASH4_RB_EFT_RINGCOPY=auto also copies in every correction (any depth), and with the rings it copies the effect-heap ranges
+  the pending frames bind (0053's list, the bytes before the restore) and moves the binds into them (the pending lists' copies,
+  other threads' binds during the batch), as 0058 does the rings';
+- CEMU_SMASH4_RB_SND_WINDOW (on): the recorded sound commands of the batch's frames are counted at the restore; a re-run command
+  not in its own frame's list fails while the batch hasn't sent it more often than the recorded run did in those frames;
+- RT lines name each torn-down instance's vtable and its +0x14 entry (the teardown's call), to defer the instances' release past
+  the pending frames next.
+cemu/README.md "Effect copies in corrections, sounds across the batch (0059)", docs/rollback-netplay.md, docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 82886b2..2414f85 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -7737,6 +7737,14 @@ namespace Smash4Probe
+ 					s_csLog << fmt::format("RT {} {} {:08x} {:08x}", r.frame, r.p0, r.obj, r.model);
+ 					for (uint32 e : r.e)
+ 						s_csLog << fmt::format(" {:08x}", e);
++					// 0059: each instance's class (vtable) and its +0x14 entry (what the teardown calls on it), for deferring them
++					for (uint32 l = 0; l < 3; l++)
++					{
++						const uint32 in = r.e[l * 3 + 0];
++						const uint32 vt = in && memory_isAddressRangeAccessible(in, 4) ? memory_readU32(in) : 0;
++						const uint32 fn = vt && memory_isAddressRangeAccessible(vt + 0x14, 4) ? memory_readU32(vt + 0x14) : 0;
++						s_csLog << fmt::format(" vt{}={:08x}:{:08x}", l, vt, fn);
++					}
+ 					s_csLog << '\n';
+ 					s_rbRdTornLines++;
+ 				}
+@@ -8399,6 +8407,20 @@ namespace Smash4Probe
+ 	// the first few logged, which in a sync run should be none.
+ 	static uint64 s_rbNusWouldLet = 0;
+ 	static uint32 s_rbNusLetLogged = 0;
++	// 0059: run 53's P130 (a wrong guess 4 frames deep) played the fireball's hit sound twice: a correction that moves a hit by a
++	// frame makes its sound command in another frame than the guessed run did, so it isn't in its own frame's recorded list and was let
++	// through (P130: 5 - 21 let through per 600 frames, P129 5 - 18). Now (CEMU_SMASH4_RB_SND_WINDOW, on) the recorded commands of the
++	// batch's frames (p0 - 1 .. K, both sides) are counted at the restore, and a re-run command not in its own frame's list fails all the
++	// same while the batch hasn't sent it more often than the recorded run did anywhere in those frames (a repeat moved in time); only
++	// one beyond that count is new. Counted: failed as moved, let through past the count.
++	static bool s_rbNusWinOn = true;
++	struct RbNusCmdLess
++	{
++		bool operator()(const RbNusCmd& x, const RbNusCmd& y) const { return x.lr != y.lr ? x.lr < y.lr : x.a3 != y.a3 ? x.a3 < y.a3 : x.a4 < y.a4; }
++	};
++	static std::map<RbNusCmd, uint32, RbNusCmdLess> s_rbNusWinRec, s_rbNusWinSent;
++	static bool s_rbNusWinActive = false;
++	static uint64 s_rbNusWinMoved = 0, s_rbNusWinPast = 0, s_rbNusWinBatches = 0;
+ 	constexpr uint32 RB_NUS_STACK_ARG = 0xFFFFFFFF;
+ 	// 0040: whether a is on the logic thread's stack
+ 	static bool RbOnLogicStack(uint32 a)
+@@ -8449,6 +8471,21 @@ namespace Smash4Probe
+ 				}
+ 		}
+ 		const bool sync = s_rbMode == RB_SYNC;
++		if (s_rbNusWinActive)
++		{
++			const uint32 sent = ++s_rbNusWinSent[c];    // 0059: this batch's re-runs, this command
++			if (!found && !sync)
++			{
++				const auto w = s_rbNusWinRec.find(c);
++				if (w != s_rbNusWinRec.end() && sent <= w->second)
++				{
++					s_rbNusWinMoved++;                  // in the recorded run, in another of the batch's frames: a repeat moved in time
++					found = true;
++				}
++				else
++					s_rbNusWinPast++;
++			}
++		}
+ 		if (!found)
+ 		{
+ 			s_rbNusAdd.push_back({ s_rbNusPos, c });    // 0040: into the recorded list at the key's end
+@@ -8466,6 +8503,21 @@ namespace Smash4Probe
+ 		return found;
+ 	}
+ 
++	// 0059: at a restore to p0 (the step return of K): the recorded commands of frames p0 - 1 .. K, counted
++	static void RbNusWinAtRestore(uint64 p0, uint64 K)
++	{
++		std::unique_lock _l(s_rbNusMutex);
++		s_rbNusWinRec.clear();
++		s_rbNusWinSent.clear();
++		s_rbNusWinActive = s_rbNusWinOn && s_rbSndDrop == RB_SNDDROP_MATCH && p0;
++		if (!s_rbNusWinActive)
++			return;
++		s_rbNusWinBatches++;
++		for (auto it = s_rbNusFrames.lower_bound(2 * (p0 - 1)); it != s_rbNusFrames.end() && it->first <= 2 * K + 1; ++it)
++			for (auto& c : it->second)
++				s_rbNusWinRec[c]++;
++	}
++
+ 	static void HLE_RbNusCmdAlloc(PPCInterpreter_t* h)
+ 	{
+ 		if (s_rbSession)
+@@ -10025,12 +10077,15 @@ namespace Smash4Probe
+ 			s_rbNus.logicRerun, s_rbSndDropOn ? fmt::format(" (0038 / 0039: failed {}, let through as different {}; not in the recorded run {}{}; 0040: "
+ 				"matched out of order {}, added to a recorded list {}, second arguments on the logic thread's stack (not compared) {})", s_rbNus.dropped,
+ 				s_rbNusLet, s_rbNusWouldLet, s_rbSndDrop == RB_SNDDROP_ALL ? ", CEMU_SMASH4_RB_SND_DROP=all" : s_rbMode == RB_SYNC ? ", sync: all failed" : "",
+-				s_rbNusOutOfOrder, s_rbNusMerged, s_rbNusStackArgs)
++				s_rbNusOutOfOrder, s_rbNusMerged, s_rbNusStackArgs) + fmt::format("; 0059 (CEMU_SMASH4_RB_SND_WINDOW={}): batches counted {}, "
++				"failed as moved within the batch's frames {}, not in them (or past their count) {}", s_rbNusWinOn ? "on" : "0", s_rbNusWinBatches,
++				s_rbNusWinMoved, s_rbNusWinPast)
+ 				: std::string(" (none failed: CEMU_SMASH4_RB_SND_DROP=0)"),
+ 			s_rbNus.other, ts, cs.empty() ? std::string(" -") : cs);
+ 		s_rbNus = RbNusStats();
+ 		s_rbNusLet = s_rbNusWouldLet = 0;
+ 		s_rbNusOutOfOrder = s_rbNusMerged = s_rbNusStackArgs = 0;
++		s_rbNusWinMoved = s_rbNusWinPast = s_rbNusWinBatches = 0;
+ 	}
+ 
+ 	// ---- 0035: AX voice starts. Run 28: every re-run still made its sounds again (P48: 298 per 600 frames, given the first run's
+@@ -11181,14 +11236,23 @@ namespace Smash4Probe
+ 	// lists' copies (0057: SET_RESOURCE packets, c0076d00 .. c0000000) that point into a ring are moved to the copy, and so are the
+ 	// binds other threads make during the batch (GX2SetAttribBuffer / the uniform blocks); the re-runs write the rings as before.
+ 	// Counted: the binds into the rings by thread (live / re-running logic thread, others), the ones moved, the list words moved.
+-	static int s_rbRcMode = 2;                         // 0: off, 1: always, 2: auto (3 frames back or more)
+-	constexpr uint32 RB_RC_SIZE = 0x400000;            // the rings' copy (3 x 0xE3800 + 3 x 0x63C00 = 0x3D5C00)
++	// 0059: run 53. With 0058, 4 frames back no longer flashed, streaked or stuttered (P128, P130); one-frame effect problems stayed
++	// at every depth: an effect drawn black (dust) or in a wrong place (DK's back-air trail, a hit ring) on its first frame. P129 (2
++	// frames, a wrong guess at each input change) had one; 0058 copies nothing at 2 frames. A correction makes the re-run of K - 2 write
++	// other effect data into the ring block and into the effect-heap buffers K - 2's list binds (0053's ranges: trails and other
++	// per-emitter buffers, allocated per frame) while the command manager draws K - 2 from them. Now auto copies in every correction too,
++	// whatever the depth, and with the rings it copies the effect-heap ranges the pending frames bind (0053's list, its bytes as they are
++	// before the restore) and moves the binds into them as it does the rings'. Sync rollbacks under 3 frames still copy nothing.
++	static int s_rbRcMode = 2;                         // 0: off, 1: always, 2: auto (3 frames back or more, or a correction)
++	constexpr uint32 RB_RC_SIZE = 0x480000;            // the rings' copy (3 x 0xE3800 + 3 x 0x63C00 = 0x3D5C00), then 0059's ranges
+ 	static uint32 s_rbRcBuf = 0;
+ 	struct RbRcMap { uint32 a, n, to; };
+ 	static std::mutex s_rbRcMutex;
+ 	static std::vector<RbRcMap> s_rbRcMaps;            // this batch's ring blocks and their copies (under s_rbRcMutex)
+ 	static std::atomic<bool> s_rbRcActive{ false };
+ 	static uint64 s_rbRcCopies = 0, s_rbRcBytes = 0, s_rbRcTooBig = 0, s_rbRcNs = 0, s_rbRcMaxNs = 0;
++	static uint64 s_rbRcCorrected = 0, s_rbRcRanges = 0, s_rbRcRangeBytes = 0, s_rbRcRangeNoRoom = 0; // 0059
++	static std::atomic<uint64> s_rbRcRangeMoved{ 0 };           // 0059: other threads' binds into the ranges, moved
+ 	static std::atomic<uint64> s_rbRcMoved{ 0 }, s_rbRcListWords{ 0 }, s_rbRcBindLive{ 0 }, s_rbRcBindRerun{ 0 }, s_rbRcBindOther{ 0 };
+ 	static std::atomic<uint32> s_rbRcSeenN{ 0 };       // the rings as last seen (for the bind census on any thread)
+ 	static std::atomic<uint32> s_rbRcSeenLo[8], s_rbRcSeenHi[8];
+@@ -11207,7 +11271,7 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// just before the restore of a rollback from p0 to K (the GPU has finished: RbGpuDrain)
+-	static void RbRcAtRestore(uint64 K, uint64 p0)
++	static void RbRcAtRestore(uint64 K, uint64 p0, bool corrected = false)
+ 	{
+ 		{
+ 			std::unique_lock _l(s_rbRcMutex);
+@@ -11215,7 +11279,7 @@ namespace Smash4Probe
+ 		}
+ 		s_rbRcActive = false;
+ 		RbRcPublish();
+-		if (!s_rbSession || s_rbRcMode == 0 || s_rbEfBlocks.empty() || (s_rbRcMode == 2 && (!p0 || K < p0 + 2)))
++		if (!s_rbSession || s_rbRcMode == 0 || s_rbEfBlocks.empty() || (s_rbRcMode == 2 && !corrected && (!p0 || K < p0 + 2)))
+ 			return;
+ 		uint64 total = 0;
+ 		for (auto& [a, sz] : s_rbEfBlocks)
+@@ -11251,6 +11315,23 @@ namespace Smash4Probe
+ 		}
+ 		if (maps.empty())
+ 			return;
++		// 0059: the effect-heap ranges the pending frames bind (0053's, taken just before: their bytes are still the live ones)
++		for (auto& k : s_rbPbKeep)
++		{
++			const uint32 to = ((at + 0xFF) & ~0xFFu) + (k.a & 0xFF);
++			if ((uint64)to + k.n > (uint64)s_rbRcBuf + RB_RC_SIZE)
++			{
++				s_rbRcRangeNoRoom++;
++				continue;
++			}
++			memcpy(memory_base + to, memory_base + k.a, k.n);
++			maps.push_back({ k.a, k.n, to });
++			at = to + k.n;
++			s_rbRcRanges++;
++			s_rbRcRangeBytes += k.n;
++		}
++		if (corrected)
++			s_rbRcCorrected++;
+ 		LatteBufferCache_notifyDCFlush(s_rbRcBuf, at - s_rbRcBuf);   // the GPU's buffer cache reads the copy again
+ 		{
+ 			std::unique_lock _l(s_rbRcMutex);
+@@ -11306,8 +11387,20 @@ namespace Smash4Probe
+ 		bool ring = false;
+ 		for (uint32 i = 0; i < n && !ring; i++)
+ 			ring = addr >= s_rbRcSeenLo[i].load(std::memory_order_relaxed) && addr < s_rbRcSeenHi[i].load(std::memory_order_relaxed);
+-		if (!ring || !s_rbSession)
++		if (!s_rbSession)
+ 			return addr;
++		if (!ring)
++		{
++			// 0059: another thread's bind during the batch into one of the pending frames' effect-heap ranges
++			if (!s_rbRcActive.load(std::memory_order_relaxed) || CurThreadDet() == s_logicThread)
++				return addr;
++			if (const uint32 to = RbRcMove(addr))
++			{
++				s_rbRcRangeMoved++;
++				return to;
++			}
++			return addr;
++		}
+ 		const bool logic = CurThreadDet() == s_logicThread;
+ 		(logic ? (s_rbRerun ? s_rbRcBindRerun : s_rbRcBindLive) : s_rbRcBindOther)++;
+ 		if (logic || !s_rbRcActive)
+@@ -11799,6 +11892,10 @@ namespace Smash4Probe
+ 			s_rbRcBindLive.exchange(0), s_rbRcBindRerun.exchange(0), s_rbRcBindOther.exchange(0), s_rbRcMoved.exchange(0),
+ 			s_rbRcListWords.exchange(0));
+ 		s_rbRcCopies = s_rbRcBytes = s_rbRcTooBig = s_rbRcNs = s_rbRcMaxNs = 0;
++		Log("[rb] {} session {} frame {}: 0059: copies made in corrections {}; the pending frames' effect-heap ranges copied {} ({} bytes, no room "
++			"{}), other threads' binds into them moved {}", when, s_sessionIndex, s_frame, s_rbRcCorrected, s_rbRcRanges, s_rbRcRangeBytes,
++			s_rbRcRangeNoRoom, s_rbRcRangeMoved.exchange(0));
++		s_rbRcCorrected = s_rbRcRanges = s_rbRcRangeBytes = s_rbRcRangeNoRoom = 0;
+ 		RbRcPublish();
+ 		s_rbDrInPlaceBatches = s_rbDcCopies = s_rbDcCopyBytes = s_rbDcNoRoom = 0;
+ 		s_rbDrRollbacks = s_rbDrNoPend = s_rbDrPendLists = s_rbDrTooBig = s_rbDrWinParked = s_rbDrPatched = 0;
+@@ -11900,7 +11997,7 @@ namespace Smash4Probe
+ 		RbGpuDrain();                                 // 0018
+ 		RbSoBeforeRestore();                          // 0041
+ 		RbPbBeforeRestore();                          // 0053
+-		RbRcAtRestore(K, p0);                         // 0058: the effect rings copied (3 frames back or more)
++		RbRcAtRestore(K, p0, corrected);              // 0058: the effect rings copied (3 frames back or more; 0059: or a correction)
+ 		RbDkAtRestore(K, p0);                         // 0055: the lists the command manager hasn't called yet (K - 2, K - 1); 0057: copied
+ 		RbRestore(p0, P, pages);
+ 		if (!s_rbEfBlocks.empty())
+@@ -11940,6 +12037,7 @@ namespace Smash4Probe
+ 		const sint64 t2 = NowNs();
+ 		RbWatchNote("restored");
+ 		RbSndOnRestore(p0);                           // 0017: the sound references taken / dropped after the save point
++		RbNusWinAtRestore(p0, K);                     // 0059: the batch's recorded sound commands counted
+ 		if (s_rbSndDedupeOn())
+ 			RbSndRestoreKey(p0);                      // 0022
+ 		RbTdOnRestore(p0);                            // 0020: the held teardowns after it dropped
+@@ -12818,6 +12916,9 @@ namespace Smash4Probe
+ 		RbDvLog("end of");                            // 0045
+ 		RbGcLog("end of");                            // 0049
+ 		s_rbNusFrames.clear();                        // 0038
++		s_rbNusWinRec.clear();                        // 0059
++		s_rbNusWinSent.clear();
++		s_rbNusWinActive = false;
+ 		s_rbNusNew.clear();
+ 		s_rbNusAdd.clear();                           // 0040
+ 		s_rbNusUsed.clear();
+@@ -13285,6 +13386,7 @@ namespace Smash4Probe
+ 		if (const char* dv = Setting("CEMU_SMASH4_RB_SND_DROP"))
+ 			s_rbSndDrop = IEq(dv, "all") ? RB_SNDDROP_ALL : SettingOn("CEMU_SMASH4_RB_SND_DROP") ? RB_SNDDROP_MATCH : RB_SNDDROP_OFF;
+ 		s_rbSndDropOn = s_rbSndDrop != RB_SNDDROP_OFF;
++		s_rbNusWinOn = !(Setting("CEMU_SMASH4_RB_SND_WINDOW") && !SettingOn("CEMU_SMASH4_RB_SND_WINDOW")); // 0059
+ 		s_rbAxWindowMs = 150;
+ 		if (ParseEnv("CEMU_SMASH4_RB_AX_WINDOW_MS", v) && v)
+ 			s_rbAxWindowMs = std::min<uint32>(v, 2000);
+@@ -13503,7 +13605,10 @@ namespace Smash4Probe
+ 				s_rbDcOn ? "given a copy of the list as it was before the restore (on)" : "made into the arena (off: CEMU_SMASH4_RB_DL_CALL=0)");
+ 			Log("[rb] 0058: the effect library's rings {}", s_rbRcMode == 0 ? "not copied (CEMU_SMASH4_RB_EFT_RINGCOPY=0)" : s_rbRcMode == 1 ?
+ 				"copied at every restore, the batch's other-thread binds and the pending lists' copies moved to them (CEMU_SMASH4_RB_EFT_RINGCOPY=1)" :
+-				"copied at restores 3 frames back or more, the batch's other-thread binds and the pending lists' copies moved to them (auto)");
++				"copied at restores 3 frames back or more and in corrections (0059), with the pending frames' effect-heap ranges, the batch's "
++				"other-thread binds and the pending lists' copies moved to them (auto)");
++			Log("[rb] 0059: a re-run's sound command not in its frame's recorded list {}", s_rbNusWinOn ? "fails while the recorded run sent it "
++				"as often in the batch's frames (CEMU_SMASH4_RB_SND_WINDOW on)" : "is let through (CEMU_SMASH4_RB_SND_WINDOW=0)");
+ 			Log("[rb] 0054: the sound stream's reads {}", s_rbStreamMode == RB_STREAM_WAIT ? "waited for before a rollback, their FS objects left out "
+ 				"(CEMU_SMASH4_RB_SKIP_STREAM=wait)" : s_rbStreamMode == RB_STREAM_SKIP ? "stop a rollback (0039: CEMU_SMASH4_RB_SKIP_STREAM=1)" :
+ 				"not counted (0033: CEMU_SMASH4_RB_SKIP_STREAM=0)");

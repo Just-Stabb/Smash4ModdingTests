@@ -2072,3 +2072,71 @@ and speed only.
   per frame (the stream-out particles, 0053's ranges) is read under the re-runs.
 - Depth 2: P129 as clean as P125 (no copies there with `auto`).
 - Depth 7: P131 plays through at full speed, no crash or GPU error.
+
+## Results: run 53 (P128, P129, P130, P131), 2026-12-04
+
+**Going back 4 frames now looks right apart from a one-frame effect problem; 7 frames is too slow.** All four sessions played the
+whole match with no crash and no gameplay difference from P1 before the match's end. P128 (4 frames), P129 (2 frames) and P130 (4
+frames on wrong guesses) had no flashing, streaks or choppy effects; in all three an effect is sometimes black (the dust) or in a
+wrong place (DK's back-air trail, a hit ring) for its first frame. P130 also played the fireball's hit sound twice. P131 (7 frames)
+ran at 55 fps with DK jittery, the HUD garbled and effects stretched.
+
+What the logs show: every black dust you sent from P128 comes one frame before the moment the build tears down a model that the
+rollback took back (the dust's own mesh), which happens before the replay while the graphics side still has two frames to draw with
+it. That isn't fixed yet; the new build logs what it needs to fix it. The doubled sound came from a correction moving the hit by a
+frame; the new build recognises a sound the guessed run already made in a nearby frame. The 2-frame misplaced ring came from the
+effect buffers being rewritten during a correction; the new build copies them in every correction. 7 frames back costs about 15 ms
+per rollback against about 11 at 4 frames, too much to fit in a frame: rollbacks stay at 4 frames for now. The `P128_` - `P131_`
+files can go; keep `P1_smash4_checksums.log`, the `P107_` files and the `P69_` / `P72_` files.
+
+## Run 54: P132, P133, P134 and P135 (effect copies in corrections, sounds across the rollback)
+
+Three sessions of about 5 minutes and a short check, **in this order**. Get the newest build (Actions, newest green run on
+`claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0059-smash4-rollback-correction-copies-sound-window.patch`
+too. The files `P132_sync_every4_depth4.bat`, `P133_mispredict2_play.bat`, `P134_mispredict4_play.bat` and
+`P135_sync_every4_depth4_orphans_off.bat` come with it (or unzip `Phase2_run54_bat_files.zip` into the folder with the new
+`Cemu.exe`). Delete `P131_sync_every4_depth7.bat` (7 frames is on hold). Keep `P1_smash4_checksums.log`, the `P107_` files and the
+`P69_` / `P72_` files in Cemu's log folder.
+
+1. Double-click `P132_sync_every4_depth4.bat` (P128 again). Set up the same match as in C8: Smash, 1 minute timed, items off,
+   **Kongo Jungle 64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch** for an effect that is
+   black or in the wrong place for a frame when it appears (the dust when Mario lands or rolls or DK dashes, DK's back-air trail, the
+   hit and shield rings) and **note the match timer** each time (a screenshot with the timer is best); also flashes, streaks, choppy
+   effects, the HUD, the music, a crash or freeze. Let it play through the results back to the main menu, wait about a minute, close
+   Cemu.
+2. Double-click `P133_mispredict2_play.bat` (2 frames on each wrong guess) and do the same match: as P132, plus sounds played twice
+   or cut short, DK jerking or snapping into place, the music, full speed.
+3. Double-click `P134_mispredict4_play.bat` (4 frames on each wrong guess) and do the same match: above all, any sound played twice
+   (the fireball's hit in P130), with the match timer; and as P133.
+4. Double-click `P135_sync_every4_depth4_orphans_off.bat`: a check, not a fix. One of the older fixes is off, so **effects will get
+   stuck on screen and pile up**: ignore that. Only watch the dust when Mario lands or rolls or DK dashes: is it ever black for a
+   frame? About 30 seconds of the match is enough; then close Cemu.
+5. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P132_`, `P133_`, `P134_` and `P135_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, and any
+`smash4_dump_`, `smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in each, with the match timer (or
+screenshots with it) where you noted something.
+
+**Settings:**
+
+| Session | Mode | Frames back | Effect copies, sound | Diagnostics |
+|---|---|---|---|---|
+| P132 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | `EFT_RINGCOPY=auto` (copied), `SND_WINDOW=1` | G checksum against P1; byte check on |
+| P133 | mispredict, `RB_DELAY=2`, `RB_GAP=0` | 2 | as P132 (copied in every correction) | G checksum against P1 only (play settings) |
+| P134 | mispredict, `RB_DELAY=4`, `RB_GAP=0` | 4 | as P132 | G checksum against P1 only (play settings) |
+| P135 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | as P132, `RB_ORPHANS=0` (0046 off) | G checksum against P1 only (play settings) |
+
+All four: `RB_EFFECTS=rewind`, `DL_CALL=1`, `DL_REDIRECT=auto`, `DL_KEEP=count`, `RB_SKIP_STREAM=wait`, `DRAWTRACK=0`, `DRAWREFS=0`;
+P133 - P135 also `RB_CHECK=0`.
+
+**Why no 7-frame session:** P131's batch takes 14.8 ms against 10.7 at 4 frames, so it can't keep 60 fps on this PC, and its HUD and
+stretched effects have no explanation yet. Rollbacks are capped at 4 frames until the batch is cheaper.
+
+**What it decides:**
+- The dust: in P132, each black frame the user notes (timer -> frame 220 + elapsed x 60) next to an RT line in
+  `smash4_checksums.log` confirms 0046's teardowns; P135 without black dust (stuck effects aside) confirms it outright. The RT lines'
+  `vt` fields name the instances' destroy calls for the fix.
+- The misplaced effects in corrections: P133 without them; the `0059:` lines show copies in corrections and ranges moved.
+- The sound: P134 without a doubled sound; the sound engine's line counts "failed as moved".
+- Depth 2: P133 as clean as P129 otherwise.

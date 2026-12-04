@@ -3033,6 +3033,33 @@ first G mismatch at the match's end (3949 / 3950), rollbacks to the end (886, 69
 - **Run 53** (`docs/rollback-phase2.md`): P128 (P124 with 0058), P129 (2 frames, the regression check), P130 (mispredict 4), P131
   (7 frames back, not played since run 50).
 
+### Phase 2 results: run 53, P128 - P131 (2026-12-04): 4 frames back clean but for one-frame effects; 7 frames too slow
+
+Details: `cemu/README.md`, "Effect copies in corrections, sounds across the batch (0059)". All four played the whole match with no
+GPU error or crash, the first G mismatch at the match's end.
+- **P128** (sync 4 back every 4th frame), **P129** (mispredict 2), **P130** (mispredict 4): no flashing, streaks or choppy effects
+  any more; at every depth an effect is black (the dust) or in a wrong place (DK's back-air trail, a hit ring) for the first frame
+  or two after it appears. P130 played the fireball's hit sound twice.
+- **The black dust lines up with 0046's teardowns:** each of P128's five shots (timer -> frame 220 + elapsed x 60) is one frame
+  before an RT line (a model the rollback's window made, the dust's mesh, torn down before the restore while the pending frames
+  still draw it). P129's misplaced ring has none near it: a correction 2 frames back rewriting the effect buffers K - 2 binds.
+- **The doubled sound:** a correction moved the hit by a frame, so its sound command wasn't in its own frame's recorded list.
+- **P131** (7 back): 55 fps, DK jittery, the HUD garbled, effects stretched. A batch takes 14.8 ms (restore 2.5, re-run steps 4.6,
+  re-run saves 2.2, the rest 5.5; 0058's copy 0.18) against 10.7 ms at 4 frames: it doesn't fit in its frame, so every 4th frame
+  misses its vsync. The HUD and the stretching aren't explained.
+
+### Phase 2, after run 53: effect copies in corrections, sounds across the batch (patch 0059, 2026-12-04)
+
+- **Copies in corrections:** 0058's copy now also runs in every correction (any depth), and copies the effect-heap ranges the pending
+  frames bind (0053's list) with the rings; the binds into them move to the copy.
+- **Sounds:** a re-run's sound command not in its own frame's list fails while the recorded run sent it as often in the batch's
+  frames (`CEMU_SMASH4_RB_SND_WINDOW`, on).
+- **RT lines** name the torn-down instances' classes and the call the teardown makes on them, for deferring their release past the
+  pending frames (the dust's fix, not done yet).
+- **Depth:** capped at 4 for now (see "What's left", item 3).
+- **Run 54** (`docs/rollback-phase2.md`): P132 (P128 with 0059), P133 (2 frames), P134 (mispredict 4: the sound), P135 (a check with
+  0046's teardowns off: is the dust still black?).
+
 ### What's left before real netplay (plan, 2026-12-04)
 
 In priority order; a "round" is a patch plus a test run by the user (about half a day of work each, plus the user's time).
@@ -3051,13 +3078,20 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    crashed the GPU thread at depth 4 (0056's reading, wrong: run 51's P120 crashed the same way without it, and without the redirect
    P121 flashed and died on Vulkan memory); depth 2 is clean (P122). 0057 gives the command manager copies of the pending lists
    during a batch. Run 52: no crash, flash or HUD problem at depth 4 any more, the effects choppy (the effect rings, the same
-   reuse as the arenas); 0058 copies them; run 53 checks depths 2, 4 and 7.
+   reuse as the arenas); 0058 copies them. Run 53: that's fixed; a one-frame black or misplaced effect stays at every depth (the
+   dust lines up with 0046's teardowns before the restore) and a correction can play a moved sound twice: 0059 (copies in
+   corrections, sounds across the batch), run 54; deferring the teardowns' instance release is next.
 2. **The transport, 5 - 10 rounds.** GekkoNet (BSD-2, as Brawl Online uses) for input exchange, prediction, frame advantage and
    pacing; the session start at the first simulation frame (each side loads alone, as Brawl Online does); inputs through 0003's
    tape path (frame-anchored); the G checksum exchanged as the desync digest (cheap; the V lines and dumps on a mismatch for
    diagnosis). Brawlback's pacing after rollback bursts and its two-level desync check are the parts worth copying (GPL-2.0+:
    allowed with credit under MPL 2.0 section 3.3, the build then GPL-2.0-or-later).
-3. **Performance headroom, 1 round, no patch.** Now: save 0.34 - 0.38 ms, restore 1.6 - 2.2 ms, a re-run frame 0.76 - 0.87 ms
+3. **Performance headroom and the rollback depth.** Run 53 measured it: a batch takes 6.0 ms at 2 frames, 10.7 ms at 4 (full
+   speed) and 14.8 ms at 7 (restore 2.5, re-run steps 4.6, re-run saves 2.2, the draw sides and waits 5.5), which doesn't fit in its
+   frame on the user's PC (55 fps); 7 frames also still garbles the HUD and stretches effects. **Recommendation: cap rollbacks at 4
+   frames for now** (with 1 - 2 frames of input delay that covers about 100 ms of one-way latency); going deeper needs the batch
+   under about 10 ms (saves only where a later rollback can land, not every re-run frame; fewer restored pages) and the 7-frame
+   visuals found. Before run 53: save 0.34 - 0.38 ms, restore 1.6 - 2.2 ms, a re-run frame 0.76 - 0.87 ms
    (draws skipped). Seven frames deep is about 2.5 + 7 x 1.2 = 11 ms of a 16.7 ms frame on the user's PC: tight on slower ones. A run
    at depths 4 and 7 measures it; if it's short, the cheapest cuts are the byte check off, fewer restored pages (the write watch
    per page) and the per-restore heap walks (0023, 0052 / 0053's used-chain walk).
