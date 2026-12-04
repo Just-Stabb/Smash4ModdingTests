@@ -3086,6 +3086,17 @@ no crash or GPU command error, the first G mismatch at the match's end.
 - **Run 55** (`docs/rollback-phase2.md`): P136 (sync 4 back every 4th frame, play settings), P137 / P138 (mispredict 2 / 4), P139
   (P136 with the light heap check, for the speed). No depth 7.
 
+### Phase 2, after run 54: misplaced effects found by the logs (patch 0061, 2026-12-04)
+
+The user can't reliably see a one-frame effect. `CEMU_SMASH4_FXJUMP=1` records the bytes (hashes) of every effect-heap and
+rendering-area buffer each draw call binds, and on Latte's thread flags a draw that reads bytes none of that address's last 4 builds
+had (0058 / 0059's copy mapped back), as FJ lines with the frame, match timer, rollback, nearest 0046 teardown, buffer, shaders and
+the bytes as built and drawn. It finds draws from reused or rewritten memory; it can't see an effect the game itself builds in a
+wrong place, buffers elsewhere, textures, or the GPU particles' stream-out data, and gives no screen position or effect name
+(details: `cemu/README.md`, "Misplaced effects found by the logs (0061)").
+- **Run 56** replaces run 55 (not run): P140 - P143 (run 55's four sessions with the detector on) and P144 (a short check with 0060's
+  wait off, where the 0:25.33 trail should be found).
+
 ### What's left before real netplay (plan, 2026-12-04)
 
 In priority order; a "round" is a patch plus a test run by the user (about half a day of work each, plus the user's time).
@@ -3108,7 +3119,7 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    dust lines up with 0046's teardowns before the restore) and a correction can play a moved sound twice: 0059 (copies in
    corrections, sounds across the batch), run 54. Run 54: the sound is fixed; the misplaced effects also line up with 0046's
    teardowns (the instances deleted while the pending frames draw them): 0060 releases them 4 frames later, run 55. One misplaced
-   effect with the teardowns off (P135) says there is another cause.
+   effect with the teardowns off (P135) says there is another cause. 0061 makes the logs find these effects (run 56, replacing run 55).
 2. **The transport, 5 - 10 rounds.** GekkoNet (BSD-2, as Brawl Online uses) for input exchange, prediction, frame advantage and
    pacing; the session start at the first simulation frame (each side loads alone, as Brawl Online does); inputs through 0003's
    tape path (frame-anchored); the G checksum exchanged as the desync digest (cheap; the V lines and dumps on a mismatch for

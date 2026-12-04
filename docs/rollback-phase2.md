@@ -2159,6 +2159,8 @@ full speed; run 55 uses the play settings and times every part of a rollback. Th
 
 ## Run 55: P136, P137, P138 and P139 (the models' meshes kept until drawn, the play settings)
 
+**Superseded by run 56 (below): don't run these.** The `P136_` - `P139_` files and `Phase2_run55_bat_files.zip` can be deleted.
+
 Four sessions of about 5 minutes, **in this order**. Get the newest build (Actions, newest green run on
 `claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0060-smash4-rollback-deferred-instance-release.patch` too.
 The files `P136_sync_every4_depth4_play.bat`, `P137_mispredict2_play.bat`, `P138_mispredict4_play.bat` and
@@ -2203,3 +2205,54 @@ All four: `RB_EFFECTS=rewind`, `DL_CALL=1`, `DL_REDIRECT=auto`, `DL_KEEP=count`,
   far from any is the other cause.
 - The speed: P136's fps against P132's 54 - 59 (byte check off now); the `0060:` lines give every part of a rollback (the restore's
   parts, every heap check, the batch's end, the saves) to choose the next cut. P139 against P136 shows what the heap checks cost.
+
+## Run 56: P140, P141, P142, P143 and P144 (run 55 again, with the logs finding the misplaced effects)
+
+Run 56 replaces run 55: the same four sessions with the new build, whose logs now look for the one-frame misplaced or black effects
+by themselves, plus a short check of that detector. Delete the `P136_` - `P139_` files. Get the newest build (Actions, newest green
+run on `claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list `0061-smash4-rollback-misplaced-effect-detection.patch`
+too. The files `P140_sync_every4_depth4_play.bat`, `P141_mispredict2_play.bat`, `P142_mispredict4_play.bat`,
+`P143_sync_every4_depth4_play_light_heap_check.bat` and `P144_sync_every4_depth4_detector_check.bat` come with it (or unzip
+`Phase2_run56_bat_files.zip` into the folder with the new `Cemu.exe`). Keep `P1_smash4_checksums.log`, the `P107_` files and the
+`P69_` / `P72_` files in Cemu's log folder.
+
+1. Double-click `P140_sync_every4_depth4_play.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo
+   Jungle 64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. **Watch the speed**: if the fps counter
+   dips below 60, note the match timer and how low. You don't have to hunt for misplaced effects any more (the logs do), but note
+   any you happen to see, with the timer. Also flashes, streaks, a sound played twice, the HUD, the music, a crash or freeze. Let it
+   play through the results back to the main menu, wait about a minute, close Cemu.
+2. Double-click `P141_mispredict2_play.bat` (2 frames on each wrong guess) and do the same match: as P140, plus sounds played twice
+   or cut short, DK jerking or snapping into place.
+3. Double-click `P142_mispredict4_play.bat` (4 frames on each wrong guess) and do the same match: as P141.
+4. Double-click `P143_sync_every4_depth4_play_light_heap_check.bat` (P140 with fewer safety checks) and do the same match: above
+   all the speed, against P140.
+5. Double-click `P144_sync_every4_depth4_detector_check.bat`: a short check of the logs, not a fix. Run 54's behaviour is back on
+   purpose, so a misplaced or black effect for a frame is expected. Play until the match timer reads about **0:20**, then close Cemu.
+6. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P140_` - `P144_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, and any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in each, with the match timer where you noted
+something, and the fps where it dipped.
+
+**Settings:**
+
+| Session | Mode | Frames back | Meshes kept, heap checks | Diagnostics |
+|---|---|---|---|---|
+| P140 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | `RB_RD_DEFER=4`, heap checks as before | G checksum against P1; `FXJUMP=1` |
+| P141 | mispredict, `RB_DELAY=2`, `RB_GAP=0` | 2 | as P140 | as P140 |
+| P142 | mispredict, `RB_DELAY=4`, `RB_GAP=0` | 4 | as P140 | as P140 |
+| P143 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | `RB_RD_DEFER=4`, `RB_HEAP_CHECK=restore` | as P140 |
+| P144 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | `RB_RD_DEFER=0` (run 54's), heap checks as before | as P140; to about 0:20 |
+
+All five: `RB_EFFECTS=rewind`, `DL_CALL=1`, `DL_REDIRECT=auto`, `DL_KEEP=count`, `EFT_RINGCOPY=auto`, `SND_WINDOW=1`,
+`RB_SKIP_STREAM=wait`, `DRAWTRACK=0`, `DRAWREFS=0`, `RB_CHECK=0`. No 7-frame session (capped at 4).
+
+**What it decides:**
+- The detector: P144 should have FJ lines (`smash4_checksums.log`) at about frame 2299 - 2301 (0:25.33), "in torn-down instance";
+  if it has none there, the detector misses what the user saw in run 54. Its quiet lines and counts in P141 / P142 (long stretches
+  without rollbacks) give its noise.
+- The deferred release: P140 - P142 without FJ lines "in torn-down instance" (and none at 0:25.33); every other FJ line after a
+  restore is a misplaced effect with its frame, timer and buffer, to tell you where to look, and to fix next.
+- The speed: P140's fps against P132's 54 - 59 (byte check off now); the `0060:` lines give each part of a rollback, the `0061` line
+  the detector's own cost; P143 against P140 shows what the heap checks cost.

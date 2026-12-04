@@ -1,0 +1,486 @@
+Smash 4 rollback phase 2, after run 54 (with 0060): effects drawn from bytes the game didn't build for them, found by the logs;
+applied after 0001-0060 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+The user: "The misplaced effects are hard to find other than at the specific times because they're only seen for one frame."
+A one-frame misplaced or black effect is a draw of the pending frames (K - 2, K - 1, built before a restore) that the GPU makes
+after it from memory a re-run (or a reuse the restore allows: a torn-down instance's bytes) wrote other bytes into.
+Now (CEMU_SMASH4_FXJUMP=1, off by default): every draw a live pass or another thread makes records the hash of each buffer it
+bound since its last draw in the effect heap or the rendering area (the last 4 builds per address, a uniform block's first 0x400
+bytes); on Latte's thread each such buffer a draw reads (a 0058 / 0059 copy mapped back) is hashed again, and bytes matching none
+of that address's builds are counted (within 3 GPU frames of a restore, or quiet) and written as FJ lines in the checksum log:
+the live frame and match timer, frames since the restore, the newest rollback, the nearest 0046 teardown and the torn-down
+instance holding the address, the buffer and its owner, the shaders, and a uniform block's first differing 16 bytes as built and
+as drawn. The cost on both threads is in the 600-frame 0061 line.
+cemu/README.md "Misplaced effects found by the logs (0061)", docs/rollback-netplay.md, docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 6bbbe6c..733b585 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -4318,6 +4318,8 @@ namespace Smash4Probe
+ 		}
+ 	};
+ 	static void RbRdDeferRun(uint64 k, bool all);     // 0060
++	static void RbFjDrain();                          // 0061
++	static void RbFjLog(const char* when);            // 0061
+ 
+ 	// the state at the start of frame k (at its hook, or after re-running k-1); the writes since the last save are frame k-1's
+ 	static void RbSndOnSave(uint64 k);
+@@ -9321,6 +9323,7 @@ namespace Smash4Probe
+ 		s_rbTdWaitSaves = s_rbTdWaitEntries = s_rbTdLate = s_rbTdUndoneMade = s_rbTdAgain = s_rbTdUndoneOther = 0;
+ 		s_rbTdRemade = s_rbTdRemakeFree = 0;
+ 		RbRdLog(when);                                // 0046
++		RbFjLog(when);                                // 0061
+ 	}
+ 	static void RbLcLog(const char* when)
+ 	{
+@@ -9455,6 +9458,8 @@ namespace Smash4Probe
+ 	};
+ 	static thread_local RbDvBuf t_dvBuf[4][16];
+ 	static thread_local uint32 t_dvAttrNew = 0;      // attribute slots bound since this thread's last draw
++	static thread_local uint64 t_fjFresh = 0;         // 0061: slots (kind * 16 + index) bound since this thread's last draw
++	static void RbFjBuild();                          // 0061
+ 	static std::mutex s_dvMutex;
+ 	static std::unordered_map<uint64, RbDvKey> s_dvKeys;
+ 	static uint32 s_dvTrack = 1;                       // 0 off, 1 the effect heap, 2 and the rendering area
+@@ -9472,6 +9477,7 @@ namespace Smash4Probe
+ 		if (kind > 3 || index >= 16)
+ 			return;
+ 		t_dvBuf[kind][index] = { addr, size };
++		t_fjFresh |= 1ull << (kind * 16 + index);    // 0061
+ 		if (kind == 0)
+ 			t_dvAttrNew |= 1u << index;
+ 	}
+@@ -9708,6 +9714,7 @@ namespace Smash4Probe
+ 	{
+ 		const uint32 fresh = t_dvAttrNew;
+ 		t_dvAttrNew = 0;
++		RbFjBuild();                                  // 0061
+ 		if (!s_dvTrack && !s_dvCapturing)
+ 			return;
+ 		const uint64 frame = s_dvLiveFrame.load(std::memory_order_relaxed);
+@@ -9935,13 +9942,368 @@ namespace Smash4Probe
+ 		g_gcSeqOpen = g_gcSeqDone = false;
+ 	}
+ 
++	// ---- 0061: effects drawn from bytes the game didn't build for them ----
++	// Run 54: a misplaced or black effect lasts one frame, hard to see. What makes one: the command manager's pending frames (K - 2,
++	// K - 1, built before a restore) are drawn by the GPU after it, reading their buffers from memory then; a re-run (or anything the
++	// restore lets reuse that memory: a torn-down instance's bytes, 0046 / 0060) can have written other bytes there. So
++	// (CEMU_SMASH4_FXJUMP=1) every draw a live pass or another thread makes records, for each buffer it bound since its last draw in
++	// the effect heap or the rendering area (attribute buffers and uniform blocks, up to 64 KiB), the bytes' hash (the last 4 builds
++	// of that address kept, with the live frame; a uniform block's first 0x400 bytes too); and on Latte's thread, after each draw's
++	// sync, each such buffer the GPU reads (a 0058 / 0059 copy mapped back to the address it copies) is hashed again: bytes that
++	// match none of that address's recorded builds are a draw from bytes the game never built there. Counted after a restore (within
++	// 3 GPU frames) and in quiet frames (the noise: a game write after its draw call); each one written to the checksum log as an FJ
++	// line (the live frame and match timer, GPU frame, frames since a restore, the newest rollback, the nearest 0046 teardown and the
++	// torn-down instance holding the address, the buffer and its owner, the shaders, and for a uniform block the first differing 16
++	// bytes as built and as drawn, as floats), at most 200 after restores and 50 quiet ones per 600 frames.
++	struct RbFjRec
++	{
++		uint32 size = 0, kind = 0, cnt = 0, newest = 0;
++		uint64 h[4] = {}, f[4] = {};
++		std::vector<uint8> bytes;                     // the newest build's first bytes (uniform blocks)
++	};
++	struct RbFjMap { uint32 a, n, to; };
++	struct RbFjEvent
++	{
++		uint64 live, gpuFrame, sinceRestore, restores, builtFrame, lastK, lastP0;
++		uint32 addr, read, size, kind, diffWords, row;
++		uint64 vs, ps;
++		bool hasRow;
++		uint8 built[16], drawn[16];
++	};
++	constexpr uint32 RB_FJ_KEEP = 0x400;
++	static std::atomic<bool> s_fjOn{ false };
++	static std::mutex s_fjMutex;                      // the records
++	static std::unordered_map<uint32, RbFjRec> s_fjRecs;
++	static std::mutex s_fjRcMutex;                    // the newest 0058 / 0059 copy's maps (kept after the batch: the GPU reads it later)
++	static std::vector<RbFjMap> s_fjRcMaps;
++	static std::atomic<uint32> s_fjRcLo{ 0 }, s_fjRcHi{ 0 };
++	static std::atomic<uint64> s_fjLastK{ 0 }, s_fjLastP0{ 0 };
++	static std::mutex s_fjEvMutex;
++	static std::vector<RbFjEvent> s_fjEvents;
++	static std::atomic<uint64> s_fjBuilt{ 0 }, s_fjBuildNs{ 0 }, s_fjChecked{ 0 }, s_fjGpuNs{ 0 }, s_fjNewest{ 0 }, s_fjOlder{ 0 },
++		s_fjUnrecorded{ 0 }, s_fjFlagRb{ 0 }, s_fjFlagQuiet{ 0 }, s_fjCopyReads{ 0 }, s_fjCopyUnmapped{ 0 }, s_fjCopyShort{ 0 },
++		s_fjFramesRb{ 0 }, s_fjFramesQuiet{ 0 }, s_fjDropped{ 0 };
++	static uint64 s_fjLinesRb = 0, s_fjLinesQuiet = 0, s_fjLinesCut = 0;
++	// Latte's thread only
++	static uint64 g_fjGen = ~0ull, g_fjFrame = 0, g_fjRestoresSeen = 0, g_fjSinceRestore = 1000;
++	static uint32 g_fjFrameFlags = 0;
++
++	static void RbFjBuild()
++	{
++		const uint64 fresh = t_fjFresh;
++		t_fjFresh = 0;
++		if (!fresh || !s_fjOn.load(std::memory_order_relaxed))
++			return;
++		const sint64 t0 = NowNs();
++		const uint64 frame = s_dvLiveFrame.load(std::memory_order_relaxed);
++		uint64 built = 0;
++		std::unique_lock _l(s_fjMutex);
++		for (uint32 kind = 0; kind < 4; kind++)
++			for (uint32 i = 0; i < 16; i++)
++			{
++				if (!((fresh >> (kind * 16 + i)) & 1))
++					continue;
++				const RbDvBuf b = t_dvBuf[kind][i];
++				if (!b.addr || !b.size || !RbDvRegion(b.addr))
++					continue;
++				const uint32 n = std::min(b.size, RB_DV_MAXHASH);
++				if (!memory_isAddressRangeAccessible(b.addr, n))
++					continue;
++				const uint64 h = HashBytes(memory_base + b.addr, n, 0x464A4D50);
++				RbFjRec& r = s_fjRecs[b.addr];
++				if (r.size != n || r.kind != kind)
++				{
++					r = RbFjRec();
++					r.size = n;
++					r.kind = kind;
++				}
++				if (r.cnt && r.h[r.newest] == h)
++					r.f[r.newest] = frame;
++				else
++				{
++					r.newest = (r.newest + 1) & 3;
++					r.h[r.newest] = h;
++					r.f[r.newest] = frame;
++					r.cnt = std::min<uint32>(r.cnt + 1, 4);
++					if (kind)
++						r.bytes.assign(memory_base + b.addr, memory_base + b.addr + std::min(n, RB_FJ_KEEP));
++				}
++				built++;
++			}
++		s_fjBuilt.fetch_add(built, std::memory_order_relaxed);
++		s_fjBuildNs.fetch_add((uint64)(NowNs() - t0), std::memory_order_relaxed);
++	}
++
++	// the newest 0058 / 0059 copy's maps (RbRcAtRestore), for the GPU's reads of the copy
++	static void RbFjSetCopy(std::vector<RbFjMap>&& maps, uint32 lo, uint32 hi)
++	{
++		std::unique_lock _l(s_fjRcMutex);
++		s_fjRcMaps = std::move(maps);
++		s_fjRcLo.store(lo, std::memory_order_relaxed);
++		s_fjRcHi.store(hi, std::memory_order_relaxed);
++	}
++
++	// Latte's thread: one draw's buffers (OnGpuDraw's ranges: address, size, kind)
++	static void RbFjGpuDraw(const uint32* r, uint32 n, uint64 vsHash, uint64 psHash, uint64 restoresNow)
++	{
++		const sint64 t0 = NowNs();
++		uint64 checked = 0;
++		for (uint32 i = 0; i < n; i++)
++		{
++			const uint32 read = r[3 * i], kind = r[3 * i + 2];
++			uint32 orig = read, room = 0xFFFFFFFFu;
++			const uint32 lo = s_fjRcLo.load(std::memory_order_relaxed), hi = s_fjRcHi.load(std::memory_order_relaxed);
++			if (lo && read >= lo && read < hi)
++			{
++				s_fjCopyReads.fetch_add(1, std::memory_order_relaxed);
++				bool found = false;
++				{
++					std::unique_lock _l(s_fjRcMutex);
++					for (auto& m : s_fjRcMaps)
++						if (read >= m.to && read < m.to + m.n)
++						{
++							orig = m.a + (read - m.to);
++							room = m.to + m.n - read;
++							found = true;
++							break;
++						}
++				}
++				if (!found)
++				{
++					s_fjCopyUnmapped.fetch_add(1, std::memory_order_relaxed);
++					continue;
++				}
++			}
++			if (!RbDvRegion(orig))
++				continue;
++			RbFjRec rec;                              // without its bytes (taken below for a flagged draw only)
++			{
++				std::unique_lock _l(s_fjMutex);
++				auto it = s_fjRecs.find(orig);
++				if (it == s_fjRecs.end() || !it->second.cnt)
++				{
++					s_fjUnrecorded.fetch_add(1, std::memory_order_relaxed);
++					continue;
++				}
++				const RbFjRec& f = it->second;
++				rec.size = f.size;
++				rec.kind = f.kind;
++				rec.cnt = f.cnt;
++				rec.newest = f.newest;
++				memcpy(rec.h, f.h, sizeof(rec.h));
++				memcpy(rec.f, f.f, sizeof(rec.f));
++			}
++			if (rec.size > room)
++			{
++				s_fjCopyShort.fetch_add(1, std::memory_order_relaxed); // the copy holds less than the build hashed
++				continue;
++			}
++			if (!memory_isAddressRangeAccessible(read, rec.size))
++				continue;
++			checked++;
++			const uint64 h = HashBytes(memory_base + read, rec.size, 0x464A4D50);
++			if (h == rec.h[rec.newest])
++			{
++				s_fjNewest.fetch_add(1, std::memory_order_relaxed);
++				continue;
++			}
++			bool older = false;
++			for (uint32 j = 0; j < rec.cnt; j++)
++				older = older || rec.h[j] == h;
++			if (older)
++			{
++				s_fjOlder.fetch_add(1, std::memory_order_relaxed);
++				continue;
++			}
++			const bool afterRb = g_fjSinceRestore <= 3;
++			(afterRb ? s_fjFlagRb : s_fjFlagQuiet).fetch_add(1, std::memory_order_relaxed);
++			g_fjFrameFlags++;
++			RbFjEvent e{};
++			e.live = s_dvLiveFrame.load(std::memory_order_relaxed);
++			e.gpuFrame = g_fjFrame;
++			e.sinceRestore = g_fjSinceRestore;
++			e.restores = restoresNow;
++			e.builtFrame = rec.f[rec.newest];
++			e.lastK = s_fjLastK.load(std::memory_order_relaxed);
++			e.lastP0 = s_fjLastP0.load(std::memory_order_relaxed);
++			e.addr = orig;
++			e.read = read;
++			e.size = rec.size;
++			e.kind = kind;
++			e.vs = vsHash;
++			e.ps = psHash;
++			{
++				std::unique_lock _l(s_fjMutex);
++				auto it = s_fjRecs.find(orig);
++				if (it != s_fjRecs.end() && it->second.h[it->second.newest] == rec.h[rec.newest])
++					rec.bytes = it->second.bytes;
++			}
++			if (!rec.bytes.empty())
++			{
++				const uint8* m = memory_base + read;
++				const uint32 nb = (uint32)rec.bytes.size() & ~3u;
++				for (uint32 o = 0; o < nb; o += 4)
++					if (memcmp(m + o, rec.bytes.data() + o, 4) != 0)
++					{
++						if (!e.hasRow)
++						{
++							e.hasRow = true;
++							e.row = o & ~15u;
++							const uint32 rn = std::min<uint32>(16, nb - e.row);
++							memcpy(e.built, rec.bytes.data() + e.row, rn);
++							memcpy(e.drawn, m + e.row, rn);
++						}
++						e.diffWords++;
++					}
++			}
++			std::unique_lock _l(s_fjEvMutex);
++			if (s_fjEvents.size() < 512)
++				s_fjEvents.push_back(e);
++			else
++				s_fjDropped.fetch_add(1, std::memory_order_relaxed);
++		}
++		s_fjChecked.fetch_add(checked, std::memory_order_relaxed);
++		s_fjGpuNs.fetch_add((uint64)(NowNs() - t0), std::memory_order_relaxed);
++	}
++
++	// Latte's thread, at a swap: frames since the newest restore
++	static void RbFjSwap(uint64 gen, uint64 restores)
++	{
++		if (gen != g_fjGen)
++		{
++			g_fjGen = gen;
++			g_fjFrame = 0;
++			g_fjRestoresSeen = restores;
++			g_fjSinceRestore = 1000;
++			g_fjFrameFlags = 0;
++		}
++		if (g_fjFrameFlags)
++			(g_fjSinceRestore <= 3 ? s_fjFramesRb : s_fjFramesQuiet).fetch_add(1, std::memory_order_relaxed);
++		g_fjFrameFlags = 0;
++		g_fjFrame++;
++		if (restores != g_fjRestoresSeen)
++		{
++			g_fjRestoresSeen = restores;
++			g_fjSinceRestore = 0;
++		}
++		else if (g_fjSinceRestore < 1000)
++			g_fjSinceRestore++;
++	}
++
++	static std::string RbFjTimer(uint64 f)
++	{
++		if (f < 220)
++			return "before the match";
++		const double t = 60.0 - (double)(f - 220) / 60.0;
++		if (t < 0)
++			return "after the match";
++		const uint32 cs = (uint32)(t * 100.0 + 0.5);
++		return fmt::format("{}:{:02}.{:02}", cs / 6000, (cs / 100) % 60, cs % 100);
++	}
++
++	static float RbFjFloat(const uint8* p)
++	{
++		const uint32 v = ((uint32)p[0] << 24) | ((uint32)p[1] << 16) | ((uint32)p[2] << 8) | p[3];
++		float f;
++		memcpy(&f, &v, 4);
++		return f;
++	}
++
++	static std::string RbFjFloats(const uint8* p)
++	{
++		return fmt::format("{:.4g} {:.4g} {:.4g} {:.4g}", RbFjFloat(p), RbFjFloat(p + 4), RbFjFloat(p + 8), RbFjFloat(p + 12));
++	}
++
++	// the logic thread (a live save, the 600-frame log): the flagged draws written as FJ lines
++	static void RbFjDrain()
++	{
++		std::vector<RbFjEvent> ev;
++		{
++			std::unique_lock _l(s_fjEvMutex);
++			if (s_fjEvents.empty())
++				return;
++			ev.swap(s_fjEvents);
++		}
++		std::vector<RbRdTorn> torn;
++		{
++			std::unique_lock _tl(s_rbRdTornMutex);
++			torn = s_rbRdTornList;
++		}
++		for (auto& e : ev)
++		{
++			const bool afterRb = e.sinceRestore <= 3;
++			uint64& lines = afterRb ? s_fjLinesRb : s_fjLinesQuiet;
++			if (lines >= (afterRb ? 200u : 50u) || !s_csLog.is_open())
++			{
++				s_fjLinesCut++;
++				continue;
++			}
++			lines++;
++			// the nearest teardown, and one whose instance (the 0x2000 bytes from it) holds the address
++			std::string rt = "none";
++			uint64 best = ~0ull;
++			std::string inInst;
++			for (auto& t : torn)
++			{
++				const uint64 d = t.frame > e.live ? t.frame - e.live : e.live - t.frame;
++				if (d < best)
++				{
++					best = d;
++					rt = fmt::format("{} ({:+})", t.frame, (sint64)t.frame - (sint64)e.live);
++				}
++				for (uint32 k = 0; k < 9; k++)
++					if (t.e[k] && e.addr >= t.e[k] && e.addr - t.e[k] < 0x2000)
++						inInst = fmt::format(" in torn-down instance 0x{:08x}+0x{:x} (RT {})", t.e[k], e.addr - t.e[k], t.frame);
++			}
++			std::string vals;
++			if (e.hasRow)
++				vals = fmt::format(" words differing {}, first at +0x{:x}: built ({}) drawn ({})", e.diffWords, e.row, RbFjFloats(e.built),
++					RbFjFloats(e.drawn));
++			s_csLog << fmt::format("FJ {} timer {} gpu {} {} rollback {} <- {} RT {}{} {}{:08x}+{:x} ({}){} vs {:016x} ps {:016x} built at {}{}\n",
++				e.live, RbFjTimer(e.live), e.gpuFrame, afterRb ? fmt::format("restore+{}", e.sinceRestore) : std::string("quiet"),
++				e.lastK, e.lastP0, rt, inInst, "avpg"[e.kind & 3], e.addr, e.size, RbName(e.addr),
++				e.read != e.addr ? fmt::format(" read from the copy 0x{:08x}", e.read) : std::string(), e.vs, e.ps, e.builtFrame, vals);
++		}
++	}
++
++	static void RbFjLog(const char* when)
++	{
++		RbFjDrain();
++		{
++			// records not built for 600 frames forgotten
++			const uint64 now = s_dvLiveFrame.load(std::memory_order_relaxed);
++			std::unique_lock _l(s_fjMutex);
++			for (auto it = s_fjRecs.begin(); it != s_fjRecs.end();)
++			{
++				if (it->second.f[it->second.newest] + 600 < now)
++					it = s_fjRecs.erase(it);
++				else
++					++it;
++			}
++		}
++		const uint64 checked = s_fjChecked.exchange(0), built = s_fjBuilt.exchange(0);
++		Log("[rb] {} session {} frame {}: 0061 (CEMU_SMASH4_FXJUMP={}): buffers recorded at draw calls {} ({:.3f} ms in all); read by the GPU "
++			"and checked {} ({:.3f} ms in all): as built last {}, as an earlier build {}, as no build: within 3 GPU frames of a restore {} ({} "
++			"frames), in quiet frames {} ({} frames); not recorded {}; reads of the effect copy {} (not mapped {}, shorter than the build {}); "
++			"FJ lines: after restores {}, quiet {}, left out {} (+{} not queued); records {}", when, s_sessionIndex, s_frame,
++			s_fjOn.load() ? "1" : "0", built, s_fjBuildNs.exchange(0) / 1e6, checked, s_fjGpuNs.exchange(0) / 1e6, s_fjNewest.exchange(0),
++			s_fjOlder.exchange(0), s_fjFlagRb.exchange(0), s_fjFramesRb.exchange(0), s_fjFlagQuiet.exchange(0), s_fjFramesQuiet.exchange(0),
++			s_fjUnrecorded.exchange(0), s_fjCopyReads.exchange(0), s_fjCopyUnmapped.exchange(0), s_fjCopyShort.exchange(0), s_fjLinesRb,
++			s_fjLinesQuiet, s_fjLinesCut, s_fjDropped.exchange(0), s_fjRecs.size());
++		s_fjLinesRb = s_fjLinesQuiet = s_fjLinesCut = 0;
++	}
++
+ 	bool GpuDrawCheckOn()
+ 	{
+-		return s_gcMode.load(std::memory_order_relaxed) != 0 && s_rbSession.load(std::memory_order_relaxed);
++		return (s_gcMode.load(std::memory_order_relaxed) != 0 || s_fjOn.load(std::memory_order_relaxed)) && s_rbSession.load(std::memory_order_relaxed);
+ 	}
+ 
+ 	void OnGpuDraw(const uint32* r, uint32 n, uint64 vsHash, uint64 psHash)
+ 	{
++		if (s_fjOn.load(std::memory_order_relaxed))
++			RbFjGpuDraw(r, n, vsHash, psHash, s_gcRestores.load(std::memory_order_relaxed)); // 0061
++		if (!s_gcMode.load(std::memory_order_relaxed))
++			return;
+ 		RbGcSessionCheck();
+ 		const bool resync = s_gcMode.load(std::memory_order_relaxed) == 2;
+ 		uint32 regions = 0, stalePages = 0, staleBufs = 0, uncached = 0, checked = 0, soBufs = 0;
+@@ -10044,6 +10406,8 @@ namespace Smash4Probe
+ 
+ 	void OnGpuSwap()
+ 	{
++		if (s_rbSession.load(std::memory_order_relaxed) && s_fjOn.load(std::memory_order_relaxed))
++			RbFjSwap(s_gcGen.load(std::memory_order_acquire), s_gcRestores.load(std::memory_order_relaxed)); // 0061
+ 		if (!s_rbSession.load(std::memory_order_relaxed) || !s_gcMode.load(std::memory_order_relaxed))
+ 			return;
+ 		RbGcSessionCheck();
+@@ -11516,6 +11880,12 @@ namespace Smash4Probe
+ 		}
+ 		if (corrected)
+ 			s_rbRcCorrected++;
++		{
++			std::vector<RbFjMap> fm;                  // 0061: the GPU's reads of the copy checked against the builds they copy
++			for (auto& m : maps)
++				fm.push_back({ m.a, m.n, m.to });
++			RbFjSetCopy(std::move(fm), s_rbRcBuf, at);
++		}
+ 		LatteBufferCache_notifyDCFlush(s_rbRcBuf, at - s_rbRcBuf);   // the GPU's buffer cache reads the copy again
+ 		{
+ 			std::unique_lock _l(s_rbRcMutex);
+@@ -12198,6 +12568,8 @@ namespace Smash4Probe
+ 		if (!s_rbEfBlocks.empty())
+ 			s_rbEfRestores++;                         // 0051
+ 		s_gcRestores.fetch_add(1, std::memory_order_relaxed); // 0049
++		s_fjLastK.store(P, std::memory_order_relaxed);  // 0061: as the K lines number it (the live save)
++		s_fjLastP0.store(p0, std::memory_order_relaxed);
+ 		RbScAfterRestore();                           // 0048
+ 		RbSoAfterRestore();                           // 0041 (its pieces are on restored pages: the flush covers them)
+ 		RbPbAfterRestore();                           // 0053 (the same: a range the restore changed is on a restored page)
+@@ -12496,6 +12868,7 @@ namespace Smash4Probe
+ 		if (!s_rbFxDumpAt.empty() && std::find(s_rbFxDumpAt.begin(), s_rbFxDumpAt.end(), k) != s_rbFxDumpAt.end())
+ 			RbFxDump(k);                              // 0042
+ 		RbDvAtSave(k);                                // 0045
++		RbFjDrain();                                  // 0061
+ 		if (RbHave(k + 1))
+ 			RbRec(k + 1).parked = parked;
+ 		if (s_rbHuntAt && k + 1 == s_rbHuntAt && !s_rbHuntDone)
+@@ -13547,6 +13920,7 @@ namespace Smash4Probe
+ 		s_rbHeapCheckOn = !Setting("CEMU_SMASH4_RB_HEAP_CHECK") || SettingOn("CEMU_SMASH4_RB_HEAP_CHECK"); // 0023
+ 		s_rbHcLight = Setting("CEMU_SMASH4_RB_HEAP_CHECK") && IEq(Setting("CEMU_SMASH4_RB_HEAP_CHECK"), "restore"); // 0060
+ 		s_rbHeapCheckOn = s_rbHeapCheckOn || s_rbHcLight;
++		s_fjOn = SettingOn("CEMU_SMASH4_FXJUMP");     // 0061
+ 		s_rbRdDeferFrames = 4;                        // 0060
+ 		if (ParseEnv("CEMU_SMASH4_RB_RD_DEFER", v))
+ 			s_rbRdDeferFrames = std::min<uint32>(v, 60);
+@@ -13818,6 +14192,8 @@ namespace Smash4Probe
+ 				"other-thread binds and the pending lists' copies moved to them (auto)");
+ 			Log("[rb] 0059: a re-run's sound command not in its frame's recorded list {}", s_rbNusWinOn ? "fails while the recorded run sent it "
+ 				"as often in the batch's frames (CEMU_SMASH4_RB_SND_WINDOW on)" : "is let through (CEMU_SMASH4_RB_SND_WINDOW=0)");
++			Log("[rb] 0061: draws read by the GPU from bytes no draw call built there {}", s_fjOn.load() ? "looked for and written as FJ lines (CEMU_SMASH4_FXJUMP=1)" :
++				"not looked for (CEMU_SMASH4_FXJUMP unset)");
+ 			Log("[rb] 0060: the model instances of render data 0046 tears down {}; heap checks {}; a rollback's parts timed", s_rbRdDeferFrames ?
+ 				fmt::format("released {} frames after the rollback (CEMU_SMASH4_RB_RD_DEFER={})", s_rbRdDeferFrames, s_rbRdDeferFrames) :
+ 				std::string("released at the teardown (CEMU_SMASH4_RB_RD_DEFER=0)"), !s_rbHeapCheckOn ? "off (CEMU_SMASH4_RB_HEAP_CHECK=0)" :
