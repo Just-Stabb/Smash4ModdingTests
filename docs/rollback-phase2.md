@@ -2256,3 +2256,71 @@ All five: `RB_EFFECTS=rewind`, `DL_CALL=1`, `DL_REDIRECT=auto`, `DL_KEEP=count`,
   restore is a misplaced effect with its frame, timer and buffer, to tell you where to look, and to fix next.
 - The speed: P140's fps against P132's 54 - 59 (byte check off now); the `0060:` lines give each part of a rollback, the `0061` line
   the detector's own cost; P143 against P140 shows what the heap checks cost.
+
+## Results: run 56 (P140, P141, P142, P143, P144), 2026-12-04
+
+**0060 ends the black dust; the logs' new detector didn't see it, and its lines were mostly noise.** All five sessions ran with no
+crash and no gameplay difference from P1 before the match's end. You saw no black dust and no flashes in P140 - P143 (0060 on), and
+the black dust several times in P144 (0060 off, run 54's behaviour). P141 and P142 ran at 60 fps with occasional single-frame dips
+and no doubled or cut sounds and no snapping; P140 ran at 54 - 60, and P143 (the lighter heap check) no differently.
+
+What the logs show:
+- The detector's FJ lines were the same with and without the dust: the same line at 0:25.35 (frame 2299, an effect buffer read
+  from 0058's copy) in P140, P143 and P144, and the same share of rollbacks with a teardown had a line in P144 (32 of 113) as in
+  P140 (51 of 182).
+  Its "built" bytes are leftovers and its "drawn" bytes a sane position: the game fills some effect buffers after their draw call,
+  which the graphics side reads later anyway. In P141, where many frames are far from a rollback, the flags far from one outnumber
+  those right after one (458 to 65 in the match), so they don't come from the rollbacks. None of them was in a torn-down model.
+- The detector never looked at the dust's memory in a way that could see it: no line in the models' instances, whose memory a new
+  model can take over once the instance is released. The new build watches those instances directly.
+- Speed: in the match the game's side of a frame waited about 9.3 ms for the graphics side in P140 (9.1 in P143), so the rollbacks
+  (2.4 ms to restore, then 4 frames re-run at about 1.1 ms each, about 6.7 ms every 4th frame) fit; the detector cost about 0.5 ms
+  a frame on the graphics thread and 0.7 ms on the GPU thread, which is where the dips are likely to come from (not confirmed).
+  Run 57's P148 runs P145 without the detector to show it.
+
+The `P140_` - `P144_` files can go; keep `P1_smash4_checksums.log`, the `P107_` files and the `P69_` / `P72_` files.
+
+## Run 57: P145, P146, P147 and P148 (the detector's noise cut, the dust's memory watched)
+
+Get the newest build (Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list
+`0062-smash4-rollback-detector-noise-instance-watch.patch` too. The files `P145_sync_every4_depth4_play.bat`,
+`P146_mispredict2_play.bat`, `P147_sync_every4_depth4_dust_check.bat` and `P148_sync_every4_depth4_speed_check.bat` come with it (or
+unzip `Phase2_run57_bat_files.zip` into the folder with the new `Cemu.exe`). Keep `P1_smash4_checksums.log`, the `P107_` files and
+the `P69_` / `P72_` files in Cemu's log folder.
+
+1. Double-click `P145_sync_every4_depth4_play.bat`. Set up the same match as in C8: Smash, 1 minute timed, items off, **Kongo
+   Jungle 64**, you as DK vs a level 9 CPU Mario. Once it starts, don't touch the controller. Watch the speed (if the fps counter
+   dips below 60, note the match timer and how low) and note any effect black or in the wrong place for a frame, with the timer.
+   Also flashes, streaks, a sound played twice, the HUD, the music, a crash or freeze. Let it play through the results back to the
+   main menu, wait about a minute, close Cemu.
+2. Double-click `P146_mispredict2_play.bat` (2 frames on each wrong guess) and do the same match: as P145, plus sounds played twice
+   or cut short, DK jerking or snapping into place.
+3. Double-click `P147_sync_every4_depth4_dust_check.bat`: a check of the logs, not a fix. As in P144 the black dust is expected;
+   note the match timer each time you see it. **Stop early: once the match timer reads 0:20 or less (about 40 seconds into the
+   match), close Cemu yourself** - the session doesn't stop on its own, and the window says so too.
+4. Double-click `P148_sync_every4_depth4_speed_check.bat` (P145 with the logs' detector off) and do the same match: only the speed,
+   against P145.
+5. **If Cemu closes or crashes:** the .bat window still renames the logs and any crash dump; also send any file in
+   `%LOCALAPPDATA%\CemuSmash4Dumps`. **If it freezes for more than a minute:** close Cemu (Task Manager if needed). Then go on.
+
+**Send back:** every `P145_` - `P148_` file (`smash4_probe.log`, `smash4_checksums.log`, `log.txt`, and any `smash4_dump_`,
+`smash4_rbdiff_` or `smash4_crash_` files), zipped, and what you saw and heard in each, with the match timer where you noted
+something, and the fps where it dipped.
+
+**Settings:**
+
+| Session | Mode | Frames back | Meshes kept | Diagnostics |
+|---|---|---|---|---|
+| P145 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | `RB_RD_DEFER=4` | G checksum against P1; `FXJUMP=1` (0062: the effect heap, the instances watched) |
+| P146 | mispredict, `RB_DELAY=2`, `RB_GAP=0` | 2 | as P145 | as P145 |
+| P147 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | `RB_RD_DEFER=0` (as P144) | as P145; to 0:20 |
+| P148 | sync, `RB_DEPTH=4`, `RB_EVERY=4` | 4 | `RB_RD_DEFER=4` | G checksum against P1; `FXJUMP=0` |
+
+All four: `RB_EFFECTS=rewind`, `DL_CALL=1`, `DL_REDIRECT=auto`, `DL_KEEP=count`, `EFT_RINGCOPY=auto`, `SND_WINDOW=1`,
+`RB_SKIP_STREAM=wait`, `DRAWTRACK=0`, `DRAWREFS=0`, `RB_CHECK=0`, heap checks as before.
+
+**What it decides:**
+- The dust: P147's FR lines (`smash4_checksums.log`) say whether the graphics side reads a released model's memory after the
+  release and whether the bytes changed by then, at the frames whose timers you note; P145's (0060 on) should show no changed reads.
+- The noise: P145 / P146's FJ lines after the cut. Any left after a restore is a candidate for a real misplaced effect.
+- The speed: P148 against P145, and the 0061 line's costs (now the effect heap only).

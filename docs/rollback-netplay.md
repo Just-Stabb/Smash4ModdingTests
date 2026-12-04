@@ -3098,6 +3098,36 @@ wrong place, buffers elsewhere, textures, or the GPU particles' stream-out data,
 - **Run 56** replaces run 55 (not run): P140 - P143 (run 55's four sessions with the detector on) and P144 (a short check with 0060's
   wait off, where the 0:25.33 trail should be found).
 
+### Phase 2 results: run 56, P140 - P144 (2026-12-04): 0060 ends the black dust; 0061's lines mostly noise
+
+Details: `cemu/README.md`, "The detector's noise cut, released instances watched (0062)". All five ran with no crash or GPU command
+error, the first G mismatch after the match's end (3949 / 3950; P143 4504, in the menu; P144 none).
+- **The black dust is 0046's teardowns, and 0060 ends it:** none in P140 - P143 (`RB_RD_DEFER=4`), several times in P144
+  (`RB_RD_DEFER=0`, re-run to frame 2700 at the coordinator's request). No flashes, normal HUD.
+- **0061's FJ lines didn't see the dust and were mostly noise.** The same line at 0:25.35 (frame 2299: an effect-ring block read
+  through 0058's copy) in P140, P143 and P144; the same share of teardown rollbacks with a line with the dust and without it (P144
+  32 of 113, P140 51 of 182); in P141 more flags far from a rollback than right after one (458 to 65 in the match). Their built bytes
+  are leftovers and their drawn bytes sane values: the game fills some effect buffers after the draw call. A record was also reset
+  when a ring address came back with another size or kind. No line was in a torn-down instance (`0x4173xxxx - 0x4178xxxx` in P144):
+  the detector never compared the released instances' memory with what it held before the release.
+- **Speed:** P140 54 - 60 fps; P141 / P142 60 with single-frame dips; P143 (`RB_HEAP_CHECK=restore`) as P140. In the match the
+  game's side waited about 9.3 ms a frame for the graphics side (P143 9.1); a 4-frame rollback is about 6.7 ms every 4th frame
+  (restore 2.4, re-run frames about 1.07 each with their saves). 0061 cost about 0.5 ms a frame on the graphics thread and 0.7 ms
+  on the GPU thread, recording about 700 buffers a frame (probably most in the rendering area: about 440 a frame are still recorded in the menus).
+  Whether depth 4 holds 60 fps without the detector is not measured yet: run 57's P148.
+
+### Phase 2, after run 56: the detector's noise cut, released instances watched (patch 0062, 2026-12-04)
+
+- **Noise:** each address keeps its last 6 builds with their size and kind (no reset when a ring address is reused); at every live
+  save the bytes the last frame's draw calls hashed are hashed again, and a change since the draw call is kept as the game left
+  it (counted, not flagged); only the effect heap is recorded (`CEMU_SMASH4_FXJUMP=1`; `2` adds the rendering area); no FJ line
+  before the match.
+- **The dust's memory watched:** every instance 0046 releases at a restore or 0060 releases later is watched for 8 frames: its
+  first 0x2000 bytes taken just before the release, every buffer the GPU reads over them compared with them; FR lines and a
+  `0062:` line every 600 frames.
+- **Run 57** (`docs/rollback-phase2.md`): P145 (sync 4 back every 4th frame), P146 (mispredict 2), P147 (the dust check, 0060 off,
+  to 0:20), P148 (P145 without the detector, the speed).
+
 ### What's left before real netplay (plan, 2026-12-04)
 
 In priority order; a "round" is a patch plus a test run by the user (about half a day of work each, plus the user's time).
@@ -3121,6 +3151,8 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    corrections, sounds across the batch), run 54. Run 54: the sound is fixed; the misplaced effects also line up with 0046's
    teardowns (the instances deleted while the pending frames draw them): 0060 releases them 4 frames later, run 55. One misplaced
    effect with the teardowns off (P135) says there is another cause. 0061 makes the logs find these effects (run 56, replacing run 55).
+   Run 56: no black dust with 0060 (P140 - P143), the dust back without it (P144); 2 and 4 frames on wrong guesses at 60 fps with
+   no sound or snapping problems. 0061's lines were noise; 0062 cuts it and watches the released instances (run 57).
 2. **The transport, 5 - 10 rounds.** GekkoNet (BSD-2, as Brawl Online uses) for input exchange, prediction, frame advantage and
    pacing; the session start at the first simulation frame (each side loads alone, as Brawl Online does); inputs through 0003's
    tape path (frame-anchored); the G checksum exchanged as the desync digest (cheap; the V lines and dumps on a mismatch for
@@ -3138,7 +3170,9 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    byte check on fell to 54 - 59 fps (P132, batches 10.7 ms median); without it the batches are 10.1 - 10.3 ms median, the level
    that ran at full speed. So for play: the byte check off, depth at most 4. 0060 times every part of a rollback (run 55) to pick
    the next cut; the candidates are the heap walks (`CEMU_SMASH4_RB_HEAP_CHECK=restore` is measured in P139) and the re-run saves
-   only a later rollback can need (about 1 ms of a 4-frame batch in sync).
+   only a later rollback can need (about 1 ms of a 4-frame batch in sync). Run 56: the light heap check saves about 0.2 ms a
+   rollback (P143), not visible to the user; with 0061 on, the game's side still waits about 9 ms a frame for the graphics side,
+   so the dips more likely come from the graphics and GPU threads (the detector's 1.2 ms among them); P148 measures it.
 4. **The particles' random course, 1 - 2 rounds.** Visual only (the gameplay checksum matches), but two peers would see different
    particles. P107 (no rollback) and P90 (no rollback) already differ at frame 241, and P105 kept P107's course until 579 and then
    drifted a little, inside the match: so it isn't only the menus, part of it follows host timing. The likely source is the

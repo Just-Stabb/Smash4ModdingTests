@@ -19,7 +19,7 @@
 // before a restore, 0050's wait off by default; 0050: a rollback waits for the command manager's present of the last scene render (its display lists drawn before the restore); 0049: Latte's buffer cache compared with memory at each draw (stale pages counted, uploaded again with =sync), the GPU frames' draws and stream-out writes in a window written out; 0048: the instances of the render data 0046 tears down taken out of NU's scenes before it (the hide's list, the manager's scenes), looked for after the restore, the scenes counted; 0047: the recorded draws' owners searched for (words pointing at their uniform blocks, registers' objects and 0046's torn-down instances, then at the objects holding those); 0046: render data the restore forgets (made after the restored point, live or torn down and held) torn down before it, the word as of the restored point read from the frames' pre-images; 0045: the draws' effect-heap attribute buffers hashed and followed across frames (unchanged for 60+ frames counted), a draw record between two presents shown, the whole memory reported to the buffer cache after a restore (CEMU_SMASH4_RB_GPU_FLUSH=all); 0044: held teardowns / frees made only at a save no coming rollback goes back past, a deferred free a restore undid held again (not when its pointer is in a free block of the effect heap by then); 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0061 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0062 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -2678,6 +2678,7 @@ static void TestFxJump()
 	Setup(false);
 	s_rbSession = true;
 	s_fjOn = true;
+	s_fjScope = 2;                                       // 0062: the rendering area too (CEMU_SMASH4_FXJUMP=2)
 	s_fjRecs.clear();
 	s_fjEvents.clear();
 	RbFjLog("test:");
@@ -2789,7 +2790,135 @@ static void TestFxJump()
 	RbFjBuild();
 	CHECK(s_fjBuilt == 0 && t_fjFresh == 0);
 	s_fjRecs.clear();
+	s_fjLateList.clear();
 	RbFjSetCopy({}, 0, 0);
+	s_fjScope = 1;
+}
+
+// 0062: the game's writes after a draw call, the effect heap only, records across sizes and kinds, the released instances watched
+static void TestFxJump62()
+{
+	Setup(false);
+	s_rbSession = true;
+	s_fjOn = true;
+	s_fjScope = 1;
+	s_fjRecs.clear();
+	s_fjLateList.clear();
+	s_fjEvents.clear();
+	s_fwEvents.clear();
+	s_fwW.clear();
+	s_fwN = 0;
+	RbFjLog("test:");
+	const uint32 E = 0x47F00000;                         // the effect heap
+	s_rbEftLo = E;
+	s_rbEftHi = E + 0x100000;
+	auto put = [&](uint32 a, float x, uint32 n = 0x40) { for (uint32 o = 0; o < n; o += 4) { uint32 v; float f = x + o; memcpy(&v, &f, 4); memory_writeU32(a + o, v); } };
+	const uint64 gen = s_gcGen.load();
+	const uint64 restores = 0;
+	for (int i = 0; i < 6; i++)
+		RbFjSwap(gen, restores);                         // quiet frames
+	s_dvLiveFrame = 2299;
+	// a uniform block the game fills after its draw call: hashed again at the live save, then drawn as the game left it
+	put(E, 1.0f);
+	RbDvBind(1, 0, E, 0x40);
+	RbFjBuild();
+	CHECK(s_fjBuilt == 1 && s_fjLateList.size() == 1 && s_fjRecs[E].lateQueued);
+	put(E, 3.0f);
+	RbFjLate();
+	CHECK(s_fjLateChecked == 1 && s_fjLateNew == 1 && s_fjLateList.empty() && s_fjRecs[E].cnt == 2 && s_fjRecs[E].e[1].late);
+	const uint32 re[3] = { E, 0x40, 1 };
+	RbFjGpuDraw(re, 1, 0x11, 0x22, restores);
+	CHECK(s_fjAsLate == 1 && s_fjFlagQuiet == 0 && s_fjChecked == 1);
+	RbFjLate();                                          // nothing built since: nothing hashed
+	CHECK(s_fjLateChecked == 1);
+	// the same address used again with another size and kind (the rings come round): the earlier build kept
+	put(E, 10.0f);
+	RbDvBind(1, 0, E, 0x40);
+	RbFjBuild();
+	put(E, 20.0f, 0x20);
+	RbDvBind(0, 0, E, 0x20);
+	RbFjBuild();
+	CHECK(s_fjRecs[E].cnt == 4 && s_fjRecs[E].e[s_fjRecs[E].newest].kind == 0 && s_fjRecs[E].e[s_fjRecs[E].newest].size == 0x20);
+	put(E, 10.0f);                                       // the GPU reads the earlier build's bytes as a uniform block
+	const uint64 older0 = s_fjOlder;
+	RbFjGpuDraw(re, 1, 0x11, 0x22, restores);
+	CHECK(s_fjOlder == older0 + 1 && s_fjFlagQuiet == 0);
+	put(E, 77.0f);                                       // bytes no build made: flagged
+	RbFjGpuDraw(re, 1, 0x11, 0x22, restores);
+	CHECK(s_fjFlagQuiet == 1 && s_fjEvents.size() == 1 && s_fjEvents[0].size == 0x20);
+	// the rendering area isn't recorded or checked with CEMU_SMASH4_FXJUMP=1
+	const uint32 U = RB_RENDER_START + 0x300000;
+	put(U, 1.0f);
+	const uint64 built0 = s_fjBuilt;
+	RbDvBind(1, 1, U, 0x40);
+	RbFjBuild();
+	const uint32 ru[3] = { U, 0x40, 1 };
+	const uint64 unrec0 = s_fjUnrecorded;
+	RbFjGpuDraw(ru, 1, 0x11, 0x22, restores);
+	CHECK(s_fjBuilt == built0 && !s_fjRecs.count(U) && s_fjUnrecorded == unrec0);
+	// an instance released at a restore: the GPU's reads of its bytes compared with them as they were just before the release
+	const uint32 I = RB_RENDER_START + 0x100000;
+	put(I + 0x1B40, 5.0f);
+	put(I + 0x1BC0, 6.0f);
+	s_frame = 2299;
+	RbFwWatchInst(I, false);
+	RbFwWatchInst(0, true);                              // no instance: nothing
+	CHECK(s_fwN == 1 && s_fwWatchedRestore == 1 && s_fwWatchedDeferred == 0);
+	const uint32 rw[6] = { I + 0x1B40, 0x40, 1, I + 0x1BC0, 0x40, 2 };
+	RbFjGpuDraw(rw, 1, 0x33, 0x44, restores);            // unchanged
+	CHECK(s_fwReads == 1 && s_fwReadsChanged == 0 && s_fwEvents.size() == 1);
+	put(I + 0x1B40, 500.0f);                             // a new instance's bytes there
+	RbFjGpuDraw(rw, 1, 0x33, 0x44, restores);            // changed, the same buffer: counted, one line already
+	CHECK(s_fwReads == 2 && s_fwReadsChanged == 1 && s_fwEvents.size() == 1);
+	put(I + 0x1BC0, 600.0f);
+	RbFjGpuDraw(rw + 3, 1, 0x33, 0x44, restores);
+	CHECK(s_fwReads == 3 && s_fwReadsChanged == 2 && s_fwEvents.size() == 2 && s_fwEvents[1].changed == 16 && s_fwEvents[1].row == 0x1BC0);
+	const uint32 far[3] = { I + 0x2000, 0x40, 1 };       // past its 0x2000 bytes
+	RbFjGpuDraw(far, 1, 0x33, 0x44, restores);
+	CHECK(s_fwReads == 3);
+	// a flag before the match: counted, no line
+	s_dvLiveFrame = 100;
+	put(E, 99.0f);
+	RbFjGpuDraw(re, 1, 0x11, 0x22, restores);
+	CHECK(s_fjEvents.size() == 2);
+	const fs::path cs = ActiveSettings::GetUserDataPath("fj62test_checksums.log");
+	s_csLog.open(cs);
+	RbFjDrain();
+	s_csLog.close();
+	{
+		std::ifstream in(cs);
+		std::string line, all;
+		int n = 0;
+		while (std::getline(in, line))
+		{
+			n++;
+			all += line + "\n";
+		}
+		CHECK(n == 3 && s_fjLinesQuiet == 1 && s_fjLinesPre == 1 && s_fwLines == 2 && s_fwEvents.empty());
+		CHECK(all.find(fmt::format("quiet instance 0x{:08x} released at 2299 (at a restore, 0046) read v{:08x}+40 (+0x1b40 in it) words changed 0 of 16 vs", I, I + 0x1B40)) != std::string::npos);
+		CHECK(all.find(fmt::format("read p{:08x}+40 (+0x1bc0 in it) words changed 16 of 16, first at +0x1bc0: before (6 10 14 18) now (600 604 608 612)", I + 0x1BC0)) != std::string::npos);
+	}
+	fs::remove(cs);
+	// let go 8 frames on
+	s_frame = 2308;
+	RbFjLate();
+	CHECK(s_fwN == 0 && s_fwW.empty());
+	RbFwWatchInst(I, true);
+	CHECK(s_fwWatchedDeferred == 1);
+	RbFjLog("test:");
+	CHECK(s_fjLateChecked == 0 && s_fwWatchedRestore == 0 && s_fwWatchedDeferred == 0 && s_fwReads == 0 && s_fwLines == 0 && s_fjAsLate == 0 && s_fjLinesPre == 0);
+	// off: no watch
+	s_fjOn = false;
+	s_fwW.clear();
+	s_fwN = 0;
+	RbFwWatchInst(I, false);
+	CHECK(s_fwN == 0);
+	s_fjRecs.clear();
+	s_fjLateList.clear();
+	s_rbEftLo = 0;
+	s_rbEftHi = 0;
+	s_frame = 0;
+	s_dvLiveFrame = 0;
 }
 
 int main()
@@ -3631,6 +3760,7 @@ int main()
 	TestEftRingCopy();                                   // 0058
 	TestRdDefer();                                       // 0060
 	TestFxJump();                                        // 0061
+	TestFxJump62();                                      // 0062
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

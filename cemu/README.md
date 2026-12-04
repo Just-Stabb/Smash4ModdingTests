@@ -69,6 +69,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0059-smash4-rollback-correction-copies-sound-window.patch` | 0058's effect copies in every correction too, with the effect-heap ranges the pending frames bind; sound commands matched across the batch's frames; the torn-down instances' classes logged (phase 2, on top of 0001 - 0058): run 53 ended the 4-frame flashing, streaks and choppiness, but left a one-frame black or misplaced effect at every depth (the black dust lines up with 0046's teardowns), a doubled hit sound in corrections, and 7 frames back too slow (55 fps) with DK jittery and the HUD garbled. `CEMU_SMASH4_RB_EFT_RINGCOPY=auto` now copies in corrections at any depth; `CEMU_SMASH4_RB_SND_WINDOW` (on) |
 | `patches/0060-smash4-rollback-deferred-instance-release.patch` | the model instances of render data 0046 tears down released 4 frames later, after the pending frames are drawn; a rollback's parts timed; a lighter heap check to choose (phase 2, on top of 0001 - 0059): run 54 ended the doubled sound, but the one-frame misplaced effects stayed at every depth (run 54's shot one frame before 0046's teardowns, whose NU instances are deleted while the pending frames draw them) and 4 frames back every 4th frame with the byte check on ran at 54 - 59 fps. `CEMU_SMASH4_RB_RD_DEFER` (4 frames; 0: as before), `CEMU_SMASH4_RB_HEAP_CHECK=restore` (one heap check a rollback), the `0060:` timing line |
 | `patches/0061-smash4-rollback-misplaced-effect-detection.patch` | the one-frame misplaced or black effects found by the logs (phase 2, on top of 0001 - 0060): the user can't see them reliably. `CEMU_SMASH4_FXJUMP=1` records each draw call's effect-heap and rendering-area buffers' bytes (hashes) and flags a GPU draw that reads bytes none of them had, as FJ lines (frame, match timer, rollback, nearest teardown, buffer, shaders, the bytes as built and drawn) |
+| `patches/0062-smash4-rollback-detector-noise-instance-watch.patch` | 0061's noise cut and the black dust's memory watched (phase 2, on top of 0001 - 0061): run 56's FJ lines were the game's writes after a draw call and reset records. Each address keeps 6 builds with size and kind, the bytes are hashed again at the next live save, only the effect heap by default (`CEMU_SMASH4_FXJUMP=2` adds the rendering area), no line before the match; every model instance 0046 / 0060 releases is watched for 8 frames and the GPU's reads over it compared with its bytes before the release (FR lines) |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -153,6 +154,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0058-smash4-rollback-effect-ri
 git apply path\to\Smash4ModdingTests\cemu\patches\0059-smash4-rollback-correction-copies-sound-window.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0060-smash4-rollback-deferred-instance-release.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0061-smash4-rollback-misplaced-effect-detection.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0062-smash4-rollback-detector-noise-instance-watch.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -3038,7 +3040,67 @@ Checked here: 0001 - 0061 apply at `29f2f1f` with the workflow's loop (the resul
 above passes, also with AddressSanitizer and UBSan; no warning in `Smash4Probe.cpp` with GCC's `-Wall -Wextra`.
 Built with MSVC on Actions: run 47334258827 (commit 171f2a8; every step passed; no warning in the changed files).
 
-## Where phase 2 stands (after run 54)
+## The detector's noise cut, released instances watched (0062)
+
+Run 56 (`docs/rollback-phase2.md`, "Results: run 56"): the user saw no black dust in P140 - P143 (0060 on) and saw it several
+times in P144 (`CEMU_SMASH4_RB_RD_DEFER=0`; re-run to frame 2700). So the black dust is 0046's teardowns releasing the instances
+while the pending frames still draw them, and 0060's wait ends it. 0061's FJ lines didn't show that:
+- **The same lines with and without the dust.** `FJ 2299 timer 0:25.35 ... restore+3 rollback 2300 <- 2296 RT 2299 (+0)
+  a4805xxxx+160 (eft ... [block 0x48055300 ...]) read from the copy ... words differing 80, first at +0x0: built (7.007e-26 1.969e+34
+  1.948 6.191) drawn (22.07 3.394 0.6875 1)` stands in P140, P143 and P144 alike (P140 at `0x47f71c00`, the same values). Of the
+  rollbacks with a teardown, P144 had a line at 32 of 113 and P140 at 51 of 182 (both 28 %; without a teardown 15 - 16 %).
+- **What the flagged bytes are.** The "built" bytes are leftovers (`4.601e-41` = `0x00008042` repeated, huge exponents), the
+  "drawn" bytes sane values (a position and a 1). Some effect buffers are filled after their draw call; the graphics side reads
+  them later, so it draws the filled bytes, and the hash taken at the draw call can't match. A read as an attribute buffer whose
+  record holds a uniform block's bytes (82 of P140's restore lines from the copy; 81 more the other way round) shows the other
+  fault: when a ring address came back with another size or kind, the record was reset and the pending frames' builds lost.
+- **The rate:** in P141 (2 frames on a wrong guess; many frames far from a rollback) the flags far from one outnumber those right
+  after one in most windows of the match (458 to 65 in all), so they don't come from the rollbacks. Before the match every line
+  was a 64 KiB rendering-area attribute buffer (probably streaming buffers appended to after the draw call); after it, quiet
+  effect-heap uniform blocks.
+- **No line in a torn-down instance.** P144's 124 RT lines name instances at `0x4173B6C0 - 0x41782BC0`; no FJ line in any session
+  fell in `0x40000000 - 0x42220000` at all (the rendering-area lines were all `0x36xxxxxx - 0x38xxxxxx` attribute buffers). Why,
+  not confirmed: a new instance's build at the same address before the GPU drew the pending frames would match it (any of the last
+  4 builds counted), the dust's draws may read the instance's bytes unchanged (the dust then coming from another freed object:
+  `+0x4` / `+0x8` or a texture), or its reads may not be in the buffers Latte's hook passes (uniforms as registers, textures).
+
+0062 (`CEMU_SMASH4_FXJUMP=1`, on in run 57's play bats):
+- **Records keep 6 builds with their size and kind**: a ring address used again with another size or kind no longer resets the
+  pending frames' builds. On the GPU side each size the entries have is hashed once (nearly always one) and every entry of that
+  size compared.
+- **The game's writes after the draw call:** at every live save the bytes each address the last frame's draw calls hashed is
+  hashed again; a change since the draw call is kept as an entry "as the game left it". A GPU read that matches one is counted,
+  not flagged.
+- **The effect heap only** by default; `CEMU_SMASH4_FXJUMP=2` records and checks the rendering area too (0061's scope). No FJ
+  line before the match (counted).
+- **The released instances watched:** every model instance 0046's teardown releases at a restore (0060 off, or one it leaves) and
+  every one 0060 releases later is watched for 8 frames: its first 0x2000 bytes (the instance and the uniform blocks behind it,
+  `+0x1B40` / `+0x1BC0`) taken just before the release, and every buffer the GPU reads over them (any kind, recorded or not)
+  compared with those bytes. **FR lines** in `smash4_checksums.log`, each instance and buffer once, 100 per 600 frames:
+  `FR <live frame> timer <0:SS.ss> gpu <GPU frame> restore+<n> | quiet instance <address> released at <frame> (at a restore, 0046 |
+  deferred, 0060) read <a|v|p|g><address>+<size> (+<offset> in it) words changed <n> of <m>[, first at +<offset>: before (<4
+  floats>) now (<4 floats>)] vs <vertex shader hash> ps <pixel shader hash>`.
+- **Counted:** the 600-frame `0061` line adds reads matching the game's bytes after the draw call, FJ lines before the match, and
+  the live saves' second hashes (and their time, and how many changed); a new `0062:` line: instances watched (at a restore / deferred,
+  let go early past 64), the GPU's reads of their bytes and how many saw them changed, FR lines.
+
+What it can decide: P147 (0060 off) shows whether the GPU reads a released instance's memory after the release and whether those
+bytes changed by then, near the timers the user notes; P145 (0060 on) should show no changed reads before the deferred release.
+What it still can't see: textures and objects other than the instances (the `+0x4` / `+0x8` objects the teardown still releases);
+uniforms the shaders take as registers; reads Latte's hook doesn't pass (it gives the attribute buffers and the uniform blocks of
+shaders that use them); the rendering area's misdraws by default (only the instances are watched there); an effect the game itself
+builds in a wrong place; and a game write after the next live save (later than one frame after the draw call: still a flag).
+
+Checked here: 0001 - 0062 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from);
+`cemu/tests/rollback_store_test.cpp` (0061's cases with the rendering area on; 0062: a uniform block filled after its draw call,
+kept at the live save and then drawn as the game left it; the same address built again as an attribute buffer of another size,
+the earlier build still matched, a third set of bytes flagged; the rendering area left alone with `FXJUMP=1`; an instance
+released at a restore watched: an unchanged read, a changed read of the same buffer counted without a second line, another
+buffer's changed read with its floats, a read past its 0x2000 bytes ignored; a flag before the match counted without a line; the
+FR lines' text; the watch let go 8 frames on; deferred watches counted; off) passes, also with AddressSanitizer and UBSan; no
+warning in `Smash4Probe.cpp` with GCC's `-Wall -Wextra`.
+
+## Where phase 2 stands (after run 56)
 
 Run 47 (`docs/rollback-netplay.md`, "Phase 2 results: run 47" and "Phase 2 milestone"): with 0001 - 0053, sync rollbacks two
 frames deep, every 4th frame (P104) and every frame (P106), keep the match's gameplay identical to the run without rollbacks and
@@ -3056,10 +3118,10 @@ and the flash, and 0053's counts match: every range the restores changed (52 - 2
 | `CEMU_SMASH4_DRAWTRACK` | `0` | 0045's draw hashing: a diagnostic, on by default |
 | `CEMU_SMASH4_RB_CHECK` | `0` | the sync test's byte check (0.24 ms a rollback in run 54, enough to tip 4 frames back every 4th frame under 60 fps); keep it for tests |
 | `CEMU_SMASH4_GPUCHECK`, `GPUSEQ`, `DRAWREC`, `DRAWREFS`, `FXDUMP`, `FXWORDS`, `GAMEPLAY_VALUES` | unset | diagnostics |
-| `CEMU_SMASH4_FXJUMP` | unset (off); `1` in tests | 0061's detector of effects drawn from bytes no draw call built; its cost is in its 600-frame line (run 56 measures it) |
+| `CEMU_SMASH4_FXJUMP` | unset (off); `1` in tests | 0061 / 0062's detector of effects drawn from bytes no draw call built (`1` the effect heap and the released instances, `2` the rendering area too); run 56: about 1.2 ms a frame with the rendering area (0061), run 57 measures `1` |
 | `CEMU_SMASH4_RB_PRESENT_WAIT` | unset (off) | 0050's wait never helped |
-| `CEMU_SMASH4_RB_DL_KEEP`, `CEMU_SMASH4_RB_DL_REDIRECT`, `CEMU_SMASH4_RB_DL_CALL`, `CEMU_SMASH4_RB_EFT_RINGCOPY`, `CEMU_SMASH4_RB_SND_WINDOW`, `CEMU_SMASH4_RB_SKIP_STREAM`, `CEMU_SMASH4_RB_RD_DEFER` | default (`count`, `auto`, on, `auto`, on, `wait`, 4) | 0054 - 0060: needed 3+ frames back and for corrections (run 49: the stream wait works; run 51: 2 frames back clean with the redirect, 4 frames back crashed with it and without it; run 52: 0057's copies end the crashes and flashes at 4 frames, the effects stay choppy; run 53: 0058 ends the choppiness; run 54: 0059 ends the doubled sound; run 55 checks 0060) |
-| `CEMU_SMASH4_RB_HEAP_CHECK` | default (on); `restore` being measured | 0023's heap checks around every restore; run 55's P139 measures `restore` (one check a rollback) against P136 |
+| `CEMU_SMASH4_RB_DL_KEEP`, `CEMU_SMASH4_RB_DL_REDIRECT`, `CEMU_SMASH4_RB_DL_CALL`, `CEMU_SMASH4_RB_EFT_RINGCOPY`, `CEMU_SMASH4_RB_SND_WINDOW`, `CEMU_SMASH4_RB_SKIP_STREAM`, `CEMU_SMASH4_RB_RD_DEFER` | default (`count`, `auto`, on, `auto`, on, `wait`, 4) | 0054 - 0060: needed 3+ frames back and for corrections (run 49: the stream wait works; run 51: 2 frames back clean with the redirect, 4 frames back crashed with it and without it; run 52: 0057's copies end the crashes and flashes at 4 frames, the effects stay choppy; run 53: 0058 ends the choppiness; run 54: 0059 ends the doubled sound; run 56: 0060 ends the black dust, P144 with `RB_RD_DEFER=0` still had it) |
+| `CEMU_SMASH4_RB_HEAP_CHECK` | default (on); `restore` measured | 0023's heap checks around every restore; run 56's P143 (`restore`, one check a rollback) saved about 0.2 ms a rollback, no difference to the user |
 | `CEMU_SMASH4_RB_DEPTH` / the netplay's rollback limit | at most 4 | run 53: 7 frames back takes 14.8 ms a batch (55 fps on the user's PC) and still garbles the HUD; 4 takes 10.7 ms and plays at full speed |
 
 Run 48 (the first misprediction run) showed that the above holds 2 frames deep only and that corrections stopped at the first music
@@ -3076,8 +3138,12 @@ Run 54: 0059 ends the doubled sound; the misplaced effect of a frame also falls 
 while the pending frames still draw them): 0060 releases them 4 frames later. P135 (no teardowns) still showed one, so another
 cause is left. 4 frames back every 4th frame with the byte check on runs at 54 - 59 fps (batches 10.7 ms median), without it at
 the level that ran at full speed (10.1 - 10.3 ms median); 0060 times a rollback's parts to find what to cut.
+Run 56 (run 55 was replaced before it ran): no black dust with 0060 at any depth, and it's back with 0060 off (P144): 0060 is the
+fix. 2 and 4 frames on wrong guesses played at 60 fps with single-frame dips and no sound or snapping problems; 4 frames back every
+4th frame at 54 - 60 with 0061's detector on. The detector's lines were noise (0062 cuts it and watches the released instances);
+whether depth 4 every 4th frame holds 60 without it is run 57's P148.
 
-The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0061 into a few patches
+The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0062 into a few patches
 with these defaults, and the plan for what's left before real netplay (misprediction mode, the transport, depth, the particles'
 random course, rumble), are in `docs/rollback-netplay.md`, "What's left before real netplay".
 
