@@ -72876,6 +72876,7 @@ int kirby_copy_trait(int kind)
     if (kind == 0x1b) { return trait_rush(); }      // Diddy Kong
     if (kind == 0x30) { return trait_technical(); } // Greninja
     if (kind == 0x33) { return trait_technical(); } // Mewtwo
+    if (kind == 0x1c) { return trait_strike(); }    // King Dedede
     return trait_normal();                       // not listed yet
 }
 
