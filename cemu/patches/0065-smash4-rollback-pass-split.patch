@@ -1,0 +1,176 @@
+Smash 4 rollback phase 2, run 59 on: where a pass's time goes; applied after 0001-0064 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+Run 57's sync depth 4 batches (10.0 ms median: restore 2.3, re-run steps 2.8, re-run saves 1.2, the rest of the four passes and
+the other threads about 3.7) left about 3.7 ms of the passes outside the step and the save unexplained. The logic thread's time
+between consecutive marks (the restore's end, a save done, the draw side's wait for the render called and returned, the render
+kick, the scene step's start, the step's return) is now summed by (from, to), live and re-run passes apart, and logged every
+600 frames ("0065: the logic thread's time between marks"); timestamps only. The write watch's addresses (0007) go into a
+per-thread buffer that only grows instead of a 0.5 MB zeroed vector at each save.
+cemu/README.md "Where a pass's time goes (0065)", docs/rollback-phase2.md "Run 59".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index dd66a72..8f7bc20 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -4349,6 +4349,9 @@ namespace Smash4Probe
+ 	static void RbFdFlush();                          // 0063
+ 	static void RbPtLog(const char* when);            // 0063
+ 	static void RbPtBatch(sint64 ns);                 // 0063
++	enum { RBPS_RESTORED, RBPS_SAVED, RBPS_DWCALL, RBPS_DWRET, RBPS_KICK, RBPS_STEP, RBPS_STEPRET, RBPS_N };
++	static void RbPsMark(int point);                  // 0065
++	static void RbPsLog(const char* when);            // 0065
+ 	static void RbFwWatchInst(uint32 inst, bool deferred); // 0062
+ 
+ 	// the state at the start of frame k (at its hook, or after re-running k-1); the writes since the last save are frame k-1's
+@@ -6796,6 +6799,7 @@ namespace Smash4Probe
+ 	static void HLE_RbRenderKick(PPCInterpreter_t* h)
+ 	{
+ 		s_rbKickRerun = s_rbRerun && RbActive();
++		RbPsMark(RBPS_KICK);                          // 0065
+ 		s_rbRenderObjKick = h->gpr[3];                // 0032: the render loop's object (its start event at + 0x263C)
+ 		s_rbKickBegun = s_rbRenderBegun.load();       // 0035: the render loop's iterations begun so far
+ 		h->gpr[3] += 0x263C;                          // the displaced addi
+@@ -8427,6 +8431,7 @@ namespace Smash4Probe
+ 			h->instructionPointer = RB_DRAWWAIT_SITE + 4;
+ 			return;
+ 		}
++		RbPsMark(RBPS_DWCALL);                        // 0065
+ 		s_rbDwT0 = 0;
+ 		if (s_rbSession && !s_rbRerun && CurThreadDet() == s_logicThread)
+ 		{
+@@ -8439,6 +8444,7 @@ namespace Smash4Probe
+ 	}
+ 	static void HLE_RbDrawWaitRet(PPCInterpreter_t* h)
+ 	{
++		RbPsMark(RBPS_DWRET);                         // 0065
+ 		if (s_rbDwT0 && CurThreadDet() == s_logicThread)
+ 		{
+ 			const uint64 d = (uint64)(NowNs() - s_rbDwT0);
+@@ -9416,6 +9422,7 @@ namespace Smash4Probe
+ 		RbRdLog(when);                                // 0046
+ 		RbFjLog(when);                                // 0061
+ 		RbPtLog(when);                                // 0063
++		RbPsLog(when);                                // 0065
+ 	}
+ 	static void RbLcLog(const char* when)
+ 	{
+@@ -10841,6 +10848,51 @@ namespace Smash4Probe
+ 		s_rbHcUsedShared = s_rbHcUsedWalked = 0;
+ 	}
+ 
++	// 0065: where a pass's time goes, live and in re-runs: the logic thread's time between consecutive marks (the restore's end, the
++	// step return's work done, the draw side's wait for the render called / returned, the render kick, the scene step's start, the step's
++	// return), summed by (from, to) and by live / re-run pass, logged every 600 frames. Timestamps only: nothing in the game changes
++	static const char* const RBPS_NAMES[RBPS_N] = { "restored", "saved", "draw wait", "its return", "kick", "step", "step return" };
++	static uint64 s_psNs[2][RBPS_N][RBPS_N] = {}, s_psN[2][RBPS_N][RBPS_N] = {}, s_psMaxNs[2][RBPS_N][RBPS_N] = {};
++	static sint64 s_psLastT = 0;
++	static int s_psLast = -1, s_psLastKind = 0;
++	static uint64 s_psMarks = 0;                      // the counter
++	static void RbPsMark(int point)
++	{
++		if (!s_session || !s_rbSession || CurThreadDet() != s_logicThread)
++			return;
++		const sint64 now = NowNs();
++		const int kind = s_rbRerun && RbActive() ? 1 : 0;
++		s_psMarks++;
++		if (s_psLast >= 0 && s_psLastKind == kind && now >= s_psLastT)
++		{
++			const uint64 d = (uint64)(now - s_psLastT);
++			s_psNs[kind][s_psLast][point] += d;
++			s_psN[kind][s_psLast][point]++;
++			s_psMaxNs[kind][s_psLast][point] = std::max(s_psMaxNs[kind][s_psLast][point], d);
++		}
++		s_psLast = point;
++		s_psLastKind = kind;
++		s_psLastT = now;
++	}
++	static void RbPsLog(const char* when)
++	{
++		std::string out[2];
++		for (int k = 0; k < 2; k++)
++			for (int a = 0; a < RBPS_N; a++)
++				for (int b = 0; b < RBPS_N; b++)
++				{
++					const uint64 n = s_psN[k][a][b];
++					if (!n)
++						continue;
++					out[k] += fmt::format("; {} -> {} x{} {:.3f} ms avg ({:.3f} max)", RBPS_NAMES[a], RBPS_NAMES[b], n, s_psNs[k][a][b] / 1e6 / n,
++						s_psMaxNs[k][a][b] / 1e6);
++					s_psNs[k][a][b] = s_psN[k][a][b] = s_psMaxNs[k][a][b] = 0;
++				}
++		Log("[rb] {} session {} frame {}: 0065: the logic thread's time between marks ({} marks); live passes{}; re-run passes{}", when,
++			s_sessionIndex, s_frame, s_psMarks, out[0].empty() ? std::string(": none") : out[0], out[1].empty() ? std::string(": none") : out[1]);
++		s_psMarks = 0;
++	}
++
+ 	bool FwWatching()
+ 	{
+ 		return s_fwN.load(std::memory_order_relaxed) != 0;
+@@ -13211,6 +13263,7 @@ namespace Smash4Probe
+ 		s_rbRerun = true;
+ 		s_rbFromFrame = p0;
+ 		s_rbToFrame = K;
++		RbPsMark(RBPS_RESTORED);                      // 0065
+ 		{
+ 			// 0063: the earliest frame a later rollback can go back to. Sync: the next one starts at the next multiple of
+ 			// CEMU_SMASH4_RB_EVERY and goes back as far as this one (CEMU_SMASH4_RB_DEPTH frames); mispredict: the next window
+@@ -13395,6 +13448,7 @@ namespace Smash4Probe
+ 	{
+ 		s_rbLogicCpu = hCPU;
+ 		RbNoteCpuThread();                            // 0011: crash reports name the host thread
++		RbPsMark(RBPS_STEPRET);                       // 0065
+ 		if (s_rbAttrib)
+ 			Rb_AttribSwitch(s_logicThread);           // the step's writes
+ 		s_rbInStepNow = false;
+@@ -13422,6 +13476,7 @@ namespace Smash4Probe
+ 			RbSave(k + 1, false);
+ 			if (RbHave(k + 1))
+ 				RbRec(k + 1).parked = parked;
++			RbPsMark(RBPS_SAVED);                     // 0065
+ 			if (k >= s_rbToFrame)
+ 				RbFinish(hCPU);
+ 			RbProgress();
+@@ -13448,6 +13503,7 @@ namespace Smash4Probe
+ 			RbHuntBegin();                            // 0011: from here (the next pass's draw side and step)
+ 		if (s_rbAttrib)
+ 			s_rbShadow.clear();                       // the mirror is current again
++		RbPsMark(RBPS_SAVED);                         // 0065
+ 		if (s_matchOver)
+ 			return;
+ 		if (s_rbMode == RB_SYNC)
+@@ -14294,6 +14350,7 @@ namespace Smash4Probe
+ 		if (RbHave(F))
+ 			RbRec(F).kind = s_rbRerun ? (s_rbCorrecting ? RBK_CORRECTED : RBK_RERUN) : (s_rbWin && F >= s_rbWinStart ? RBK_PREDICTED : RBK_LIVE);
+ 		s_rbStepT0 = NowNs();
++		RbPsMark(RBPS_STEP);                          // 0065
+ 		if (s_rbRerun)
+ 		{
+ 			RbWatchNote(fmt::format("d{}", F));      // 0011: after the re-run pass's draw side
+diff --git a/src/util/MemMapper/MemMapperWin.cpp b/src/util/MemMapper/MemMapperWin.cpp
+index 037c20e..0d823bf 100644
+--- a/src/util/MemMapper/MemMapperWin.cpp
++++ b/src/util/MemMapper/MemMapperWin.cpp
+@@ -60,18 +60,18 @@ namespace MemMapper
+ 	{
+ 		if (!sWriteWatch || size == 0)
+ 			return false;
+-		const size_t at = out.size();
++		// Smash 4 patch 0065: the addresses go into a per-thread buffer that only grows, then only the written ones are appended
++		// (0007 resized the caller's vector to one entry per page of the range first: 0.5 MB zeroed at each save for 270 MiB)
++		static thread_local std::vector<void*> tScratch;
+ 		const size_t cap = (size + sPageSize - 1) / sPageSize;
+-		out.resize(at + cap);
++		if (tScratch.size() < cap)
++			tScratch.resize(cap);
+ 		ULONG_PTR count = (ULONG_PTR)cap;
+ 		DWORD granularity = 0;
+-		const UINT r = GetWriteWatch(reset ? WRITE_WATCH_FLAG_RESET : 0, baseAddr, size, out.data() + at, &count, &granularity);
++		const UINT r = GetWriteWatch(reset ? WRITE_WATCH_FLAG_RESET : 0, baseAddr, size, tScratch.data(), &count, &granularity);
+ 		if (r != 0)
+-		{
+-			out.resize(at);
+ 			return false;
+-		}
+-		out.resize(at + (size_t)count);
++		out.insert(out.end(), tScratch.begin(), tScratch.begin() + (size_t)count);
+ 		return true;
+ 	}
+ 
