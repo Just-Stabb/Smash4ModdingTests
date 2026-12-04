@@ -3082,6 +3082,7 @@ no crash or GPU command error, the first G mismatch at the match's end.
 - **Timing:** each part of a restore, every heap check, the batch's end and the saves (hooks and page copies, live and re-run) in a
   `0060:` line every 600 frames.
 - **`CEMU_SMASH4_RB_HEAP_CHECK=restore`:** only the heap check before each restore (one walk a rollback instead of three or four).
+- **Built** with MSVC on Actions: run 47292747784 (commit 0594118; every step passed; no warning in the changed files).
 - **Run 55** (`docs/rollback-phase2.md`): P136 (sync 4 back every 4th frame, play settings), P137 / P138 (mispredict 2 / 4), P139
   (P136 with the light heap check, for the speed). No depth 7.
 

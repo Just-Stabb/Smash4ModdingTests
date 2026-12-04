@@ -2974,6 +2974,7 @@ another class and one in the snapshot left; none due a frame early, both a frame
 session's end they're counted as dropped; with the setting 0 nothing is taken off; the `+0x4` / `+0x8` counts; the light heap check
 leaves out every check but the one before a restore and still finds damage there; the counters reset) passes, also with
 AddressSanitizer and UBSan.
+Built with MSVC on Actions: run 47292747784 (commit 0594118; every step passed; no warning in the changed files).
 
 ## Where phase 2 stands (after run 54)
 
