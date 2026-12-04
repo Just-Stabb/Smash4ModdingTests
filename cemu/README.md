@@ -2911,6 +2911,7 @@ Checked here: 0001 - 0059 apply at `29f2f1f` with the workflow's loop (the resul
 offsets; their binds moved in the pending lists' copies and for other threads during the batch only; a sound moved to another of the
 batch's frames fails, a second one goes through, a new one goes through, and with the window off it goes through; the counters reset)
 passes, also with AddressSanitizer and UBSan.
+Built with MSVC on Actions: run 47283083514 (commit 50ac45b; every step passed; no warning in the changed files).
 
 ## Where phase 2 stands (after run 53)
 

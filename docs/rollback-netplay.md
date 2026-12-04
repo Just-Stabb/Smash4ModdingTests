@@ -3057,6 +3057,7 @@ GPU error or crash, the first G mismatch at the match's end.
 - **RT lines** name the torn-down instances' classes and the call the teardown makes on them, for deferring their release past the
   pending frames (the dust's fix, not done yet).
 - **Depth:** capped at 4 for now (see "What's left", item 3).
+- **Built** with MSVC on Actions: run 47283083514 (commit 50ac45b; every step passed; no warning in the changed files).
 - **Run 54** (`docs/rollback-phase2.md`): P132 (P128 with 0059), P133 (2 frames), P134 (mispredict 4: the sound), P135 (a check with
   0046's teardowns off: is the dust still black?).
 
