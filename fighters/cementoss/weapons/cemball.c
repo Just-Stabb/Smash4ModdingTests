@@ -997,6 +997,14 @@ float cm_inset() { return 0.02f; }
 float cm_hx;            // the last probe's contact (world)
 float cm_hy;
 
+// v3.4.2: Line_Test's mode is Space + 2 x Floors, and Floors 1 LEAVES OUT the passable (drop-through) lines
+// (tools/line_test_cave.py: `all` = !(mode & 2); on the game's code: tools/cementoss_cave_test.py). v2.4 - v3.4.1 had
+// it the other way round everywhere: falling balls went through platforms and slab tops, support probes meant to see
+// them missed them (a pillar on a slab broke as it finished growing: the quick shrinking crumble), and sweeps meant for
+// solid lines stopped at platforms. Every call now names what it wants
+float cm_lt_all() { return 1.0f; }      // world space, every line: passable platforms / slab tops counted
+float cm_lt_solid() { return 3.0f; }    // world space, solid lines only
+
 int cm_probe(float x0, float y0, float x1, float y1, int pass)
 {
     WorkModule(0, x0, 0x0f0003d0);
@@ -1005,11 +1013,11 @@ int cm_probe(float x0, float y0, float x1, float y1, int pass)
     WorkModule(0, y1, 0x0f0003d3);
     if (pass)
     {
-        WorkModule(0, 3.0f, 0x0f0003d4);    // world space, passable platforms counted
+        WorkModule(0, cm_lt_all(), 0x0f0003d4);     // passable platforms counted
     }
     else
     {
-        WorkModule(0, 1.0f, 0x0f0003d4);    // solid lines only
+        WorkModule(0, cm_lt_solid(), 0x0f0003d4);   // solid lines only
     }
     if (WorkModuleF(0, 0x0f0003d4) < 0.5f)
     {
@@ -1411,7 +1419,7 @@ float cm_free(float x, float y, float dx, float dy, float len)
     WorkModule(0, y + dy, 0x0f0003d1);
     WorkModule(0, x + dx * len, 0x0f0003d2);
     WorkModule(0, y + dy * len, 0x0f0003d3);
-    WorkModule(0, 1.0f, 0x0f0003d4);
+    WorkModule(0, cm_lt_solid(), 0x0f0003d4);    // v3.4.2: solid only, as meant (was every line)
     if (WorkModuleF(0, 0x0f0003d4) < 0.5f)
     {
         return len;
@@ -1522,9 +1530,33 @@ int cb_gt()                             // 重力変化時刻 0.1 / 0.3 s
 // v2.9 (the user: "make the projectiles slightly lob / have gravity"): MHUR's gravity x the speed multiplier squared
 // (v2.6.1: ~0.0027 / 0.0022, from 0.1 / 0.3 s) made way for a visible lob: cem_ball_gravity() from the first step, no
 // fall-speed cap, and the aim tilted up by cem_ball_lob_deg() (cm_start)
-float cem_ball_gravity() { return 0.03f; }
-float cem_ball_lob_deg() { return 6.0f; }
+// v3.4.2 (the user: "make neutral special's cement projectile lob sooner"): alpha's (neutral special's) arc starts at
+// once: aimed 15 degrees over the stick (was 6) under 0.12 a frame (was 0.03; both from its first step, as before), so
+// it tops out ~9 frames out and comes down from there (v3.4.1: a near-flat line for its first ~30 frames). Its speed
+// is kept (4.35 a frame): the aim reads as before at short range. Gamma's (down special's) is v3.4.1's
+float cem_ball_gravity()
+{
+    if (cm_type == 1)
+    {
+        return 0.12f;
+    }
+    return 0.03f;
+}
+
+float cem_ball_lob_deg()
+{
+    if (cm_type == 1)
+    {
+        return 15.0f;
+    }
+    return 6.0f;
+}
+
 float cb_g() { return cem_ball_gravity(); }
+
+// v3.4.2 (the user: "reduce its size some"): the ball (its model and its hitbox alike) x this
+float cem_ball_size() { return 0.75f; }
+float cem_ball_draw_r() { return 7.2f; }    // the ball model's radius at scale 1 (cementoss_build.py BALL_RADIUS)
 
 float cb_scale()                        // 0.1 -> 1 over 0.1 / 0.05 s (推移タイプ Sub)
 {
@@ -1537,8 +1569,10 @@ float cb_scale()                        // 0.1 -> 1 over 0.1 / 0.05 s (推移タ
     {
         u = (float)cm_t / 3.0f;
     }
-    return 0.1f + 0.9f * cm_ease(u);
+    return (0.1f + 0.9f * cm_ease(u)) * cem_ball_size();     // v3.4.2: x cem_ball_size()
 }
+
+float cb_draw_r() { return cem_ball_draw_r() * cb_scale(); }    // v3.4.2: its drawn radius now
 
 int cb_out()                            // past a blast line (StageData 0 left, 1 right, 2 top, 3 bottom)
 {
@@ -1650,30 +1684,6 @@ float cb_half()                         // gamma's capsule: half-height 144 cm (
     return 6.3f * cb_scale();
 }
 
-int cb_line()
-{
-    WorkModule(0, cm_x, 0x0f0003d0);
-    WorkModule(0, cm_y, 0x0f0003d1);
-    WorkModule(0, cm_x + cm_vx, 0x0f0003d2);
-    WorkModule(0, cm_y + cm_vy, 0x0f0003d3);
-    if (cm_vy < 0)                      // v2.4: was the other way (rising met platforms, falling went through)
-    {
-        WorkModule(0, 3.0f, 0x0f0003d4);
-    }
-    else
-    {
-        WorkModule(0, 1.0f, 0x0f0003d4);
-    }
-    if (WorkModuleF(0, 0x0f0003d4) < 0.5f)
-    {
-        return 0;
-    }
-    cm_rx = WorkModuleF(0, 0x0f0003d6);
-    cm_ry = WorkModuleF(0, 0x0f0003d7);
-    cm_rsurf = cb_surface((int)(WorkModuleF(0, 0x0f0003d8) + 0.5f), WorkModuleF(0, 0x0f0003d9));
-    return 1;
-}
-
 int cb_surface(int kind, float nx)      // LINE_KIND 1 floor, 2 wall, 3 ceiling -> 1 floor, 2 / 3 wall facing right /
 {                                       // left, 4 ceiling
     if (kind == 1)
@@ -1691,38 +1701,6 @@ int cb_surface(int kind, float nx)      // LINE_KIND 1 floor, 2 wall, 3 ceiling 
     return 3;
 }
 
-// v3.3.4 (cem14; the user: "throwing a pillar projectile into a pillar while another one is forming results in a 2nd
-// pillar being made inside of the first one"): its step against the live blocks (CEM_SWEEP 0x0F0003EF): a block grown
-// over it (a pillar rising past it) is met at the face it came in through (the game's line test meets a face from its
-// outside only: it flew on through the block to the floor under it); slabs' drop-through tops only falling. Its own
-// entry in the executable's table is freed after (CEM_OP 0)
-float cb_sx;            // what the sweep met
-float cb_sy;
-int cb_ssurf;
-
-int cb_sweep()
-{
-    int r;
-    cm_box_write(cm_x, cm_y, cm_x + cm_vx, cm_y + cm_vy);
-    if (cm_vy < 0)
-    {
-        WorkModule(0, 3.0f, 0x0f0003ef);
-    }
-    else
-    {
-        WorkModule(0, 1.0f, 0x0f0003ef);
-    }
-    r = (int)(WorkModuleF(0, 0x0f0003ef) + 0.5f);
-    if (r >= 11)
-    {
-        cb_sx = WorkModuleF(0, 0x0f0003db);
-        cb_sy = WorkModuleF(0, 0x0f0003dc);
-        cb_ssurf = cb_surface(r - 10, WorkModuleF(0, 0x0f0003dd));
-    }
-    WorkModule(0, 0, 0x0f0003df);
-    return r >= 11;
-}
-
 // its flight (CEM_PLACE's way for its block: 1 + its angle from -180 degrees in 22.5-degree steps; 0 not moving)
 int cb_way()
 {
@@ -1735,28 +1713,134 @@ int cb_way()
     return 1 + k % 16;
 }
 
-// the stage between here and the next step (LINE_* variables, world space); passable platforms only when falling;
-// v3.3.4: or a block met nearer (cb_sweep)
+// v3.4.2 (the user: the cement "spawning ... away from its center"; "it should be easy for the player to aim and create
+// cement where they'd like"): v2.4 - v3.4.1 met the stage with one ray from the ball's centre, so a ball coming down at a
+// shallow angle was drawn into the floor for a while (its centre still above it) and its block was made where the
+// centre got to: ~r / tan(angle) past where it visibly landed (23 units at 20 degrees with v3.4.1's ball). Now its step
+// is cast from its centre and from the leading points of its drawn circle (ahead, below / above, and between: cb_cast);
+// the first contact stops it there, drawn touching the surface, and its block is asked for at the foot of its centre on
+// that surface (a floor: straight under the ball; a wall: level with it). Each ray: the stage's lines (passable ones
+// only falling) and the live blocks (CEM_SWEEP 0x0F0003EF, v3.3.4: a block grown over it is met at the face it came in
+// through; slabs' drop-through tops only falling; its own entry freed after: CEM_OP 0)
+float cb_best;          // the nearest contact this step (a fraction of the step; 2 none)
+float cb_cx;            // the ball's centre there
+float cb_cy;
+
+int cb_falling() { return cm_vy < 0; }
+
+void cb_take(float f, float hx, float hy, float nx, float ny, int surf, float ox, float oy)
+{
+    float u;
+    if (f >= cb_best || f < -0.05f)
+    {
+        return;
+    }
+    if (f < 0)
+    {
+        f = 0;
+    }
+    cb_best = f;
+    cb_cx = cm_x + f * cm_vx;
+    cb_cy = cm_y + f * cm_vy;
+    // the foot of its centre on the surface's line: the point met moved along the line (T = (-ny, nx)) by -(o . T)
+    u = ox * ny - oy * nx;
+    if (u > cb_draw_r())
+    {
+        u = cb_draw_r();
+    }
+    if (u < -cb_draw_r())
+    {
+        u = -cb_draw_r();
+    }
+    cm_rx = hx - ny * u;
+    cm_ry = hy + nx * u;
+    cm_rsurf = surf;
+}
+
+void cb_cast(float ox, float oy)
+{
+    float x0;
+    float y0;
+    float hx;
+    float hy;
+    float nx;
+    float ny;
+    int r;
+    x0 = cm_x + ox;
+    y0 = cm_y + oy;
+    WorkModule(0, x0, 0x0f0003d0);
+    WorkModule(0, y0, 0x0f0003d1);
+    WorkModule(0, x0 + cm_vx, 0x0f0003d2);
+    WorkModule(0, y0 + cm_vy, 0x0f0003d3);
+    if (cb_falling())                   // v2.4: platforms met falling only (v3.4.2: the modes the right way round)
+    {
+        WorkModule(0, cm_lt_all(), 0x0f0003d4);
+    }
+    else
+    {
+        WorkModule(0, cm_lt_solid(), 0x0f0003d4);
+    }
+    if (WorkModuleF(0, 0x0f0003d4) > 0.5f)
+    {
+        hx = WorkModuleF(0, 0x0f0003d6);
+        hy = WorkModuleF(0, 0x0f0003d7);
+        nx = WorkModuleF(0, 0x0f0003d9);
+        cb_take(((hx - x0) * cm_vx + (hy - y0) * cm_vy) / (cm_vx * cm_vx + cm_vy * cm_vy), hx, hy, nx,
+                WorkModuleF(0, 0x0f0003da), cb_surface((int)(WorkModuleF(0, 0x0f0003d8) + 0.5f), nx), ox, oy);
+    }
+    cm_box_write(x0, y0, x0 + cm_vx, y0 + cm_vy);
+    if (cb_falling())
+    {
+        WorkModule(0, 3.0f, 0x0f0003ef);    // CEM_SWEEP's own modes: 3 slabs' tops too (falling), 1 not
+    }
+    else
+    {
+        WorkModule(0, 1.0f, 0x0f0003ef);
+    }
+    r = (int)(WorkModuleF(0, 0x0f0003ef) + 0.5f);
+    if (r >= 11)
+    {
+        nx = WorkModuleF(0, 0x0f0003dd);
+        ny = 0;                         // its normal's Y from the kind (a tilted block's within its tilt)
+        if (r == 11)
+        {
+            ny = 1.0f - 0.5f * nx * nx;
+        }
+        if (r == 13)
+        {
+            ny = 0.5f * nx * nx - 1.0f;
+        }
+        cb_take(WorkModuleF(0, 0x0f0003de), WorkModuleF(0, 0x0f0003db), WorkModuleF(0, 0x0f0003dc), nx, ny,
+                cb_surface(r - 10, nx), ox, oy);
+    }
+    WorkModule(0, 0, 0x0f0003df);
+}
+
 int cb_meet()
 {
-    int sw;
-    sw = cb_sweep();
-    if (cb_line() == 0)
+    float r;
+    float sx;
+    float sy;
+    r = cb_draw_r();
+    sx = 1.0f;
+    if (cm_vx < 0)
     {
-        if (sw == 0)
-        {
-            return 0;
-        }
+        sx = -1.0f;
     }
-    else if (sw == 0 || (cm_rx - cm_x) * (cm_rx - cm_x) + (cm_ry - cm_y) * (cm_ry - cm_y) <=
-                        (cb_sx - cm_x) * (cb_sx - cm_x) + (cb_sy - cm_y) * (cb_sy - cm_y))
+    sy = 1.0f;
+    if (cm_vy < 0)
     {
-        return 1;
+        sy = -1.0f;
     }
-    cm_rx = cb_sx;
-    cm_ry = cb_sy;
-    cm_rsurf = cb_ssurf;
-    return 1;
+    cb_best = 2.0f;
+    cb_cast(0, 0);
+    cb_cast(0, sy * r);
+    if (cm_vx != 0)
+    {
+        cb_cast(sx * r, 0);
+        cb_cast(sx * r * 0.7071f, sy * r * 0.7071f);
+    }
+    return cb_best <= 1.0f;
 }
 
 // its request, when his VAR_28 is free (else it waits, invisible, a few frames)
@@ -1776,12 +1860,12 @@ int cb_request()
 // surface it had reached, if it hit as it got there)
 void cb_hit_fighter()
 {
-    cm_rx = cm_x;
-    cm_ry = cm_y;
-    if (cm_touch)
-    {
+    if (cm_touch)                       // v3.4.2: on the surface it had reached: its foot there (cb_meet's), not the
+    {                                   // ball's centre (now drawn touching it)
         return;
     }
+    cm_rx = cm_x;
+    cm_ry = cm_y;
     cm_rsurf = 0;
     if (cm_type != 1)
     {
@@ -1791,7 +1875,7 @@ void cb_hit_fighter()
     WorkModule(0, cm_y, 0x0f0003d1);
     WorkModule(0, cm_x, 0x0f0003d2);
     WorkModule(0, cm_y - 60.0f, 0x0f0003d3);
-    WorkModule(0, 3.0f, 0x0f0003d4);
+    WorkModule(0, cm_lt_all(), 0x0f0003d4);         // v3.4.2: platforms counted, as meant (was solid only)
     if (WorkModuleF(0, 0x0f0003d4) > 0.5f)
     {
         cm_ry = WorkModuleF(0, 0x0f0003d7);
@@ -1847,10 +1931,10 @@ void cm_run()
     }
     if (cb_meet())                      // v2.6.1: was the block at once, from a frame before it got there (the line
     {                                   // test looks a step ahead): now it goes there, its hitbox swept along that
-        cm_sx = cm_rx - cm_x;           // last part, and the block the frame after unless it hit someone (gamma:
-        cm_sy = cm_ry - cm_y;           // the slab is then made where it hit, on that surface)
-        cm_x = cm_rx;
-        cm_y = cm_ry;
+        cm_sx = cb_cx - cm_x;           // last part, and the block the frame after unless it hit someone (gamma:
+        cm_sy = cb_cy - cm_y;           // the slab is then made where it hit, on that surface); v3.4.2: the ball
+        cm_x = cb_cx;                   // drawn touching the surface, its block asked for at its foot (cm_rx / ry)
+        cm_y = cb_cy;
         cm_place(cm_x, cm_y, 0);
         cm_touch = 1;
         cb_hitbox();

@@ -79,7 +79,7 @@ class WallGame(V2Game):
         if sid == 0x16 and a[0] == 0 and len(a) == 3 and a[2] == 0x0F0003D4:
             v = self.vars
             hit = self.world.ray(v.get(0x0F0003D0, 0.0), v.get(0x0F0003D1, 0.0), v.get(0x0F0003D2, 0.0),
-                                 v.get(0x0F0003D3, 0.0), i2f(a[1]) > 2.5)
+                                 v.get(0x0F0003D3, 0.0), i2f(a[1]) < 2.5)
             if hit:
                 t, x, y, nx, ny = hit
                 v.update({0x0F0003D4: 1.0, 0x0F0003D6: x, 0x0F0003D7: y, 0x0F0003D9: nx, 0x0F0003DA: ny,
@@ -270,6 +270,31 @@ def main():
     wb.add_lvd(bf)
     trail, ch, g, vm = run(path, wb, 66.0, 0.11, 1.0, status=0x3, entry='func_641')
     check(not trail, 'v2.6.1 Battlefield alone, a dash at its right end: no wall to run up (its sides go down)')
+    # 7. v3.4.2 (the user: "Running up walls should only allow Cementoss to reach the top of the structure if he has
+    # enough space to fit by (he can run between smaller than character spaced gaps right now)"): his body (19.4 tall
+    # along the surface's normal, 4.5 either side of his feet: cem_wr_body_h / _w, his run / dash ECB) needs room
+    for gap, fits in ((12.0, False), (18.0, False), (21.0, True), (30.0, True)):
+        w7 = World()
+        w7.add_lvd(bf)
+        w7.add_box(20.0, 0.11, 50.99, 47.08)
+        w7.add_box(5.0, 47.08 + gap, 70.0, 47.08 + gap + 10.0)      # a block over the pillar's top, gap above it
+        trail, ch, g, vm = run(path, w7, 12.0, 0.11, 1.0)
+        top = bool(trail) and ch and ch[-1][0] == 0x4 and trail[-1][1] > 47.0
+        check(bool(trail) and top == fits and (fits or (ch and ch[-1][0] == 0xE and
+                                                         max(t[1] for t in trail) < 47.2)),
+              'v3.4.2 up a pillar with a block %.0f over its top: %s (end %s at (%.2f, %.2f), highest feet %.2f)'
+              % (gap, 'onto the top (Run)' if fits else 'never onto the top, drops off (Fall)', ch,
+                 trail[-1][0] if trail else 0, trail[-1][1] if trail else 0, max(t[1] for t in trail) if trail else 0))
+    for gap, fits in ((12.0, False), (19.0, False), (20.0, True), (30.0, True)):
+        w8 = World()
+        w8.add_lvd(bf)
+        w8.add_box(20.0, 0.11, 50.99, 47.08)
+        w8.add_box(20.0 - gap - 20.0, 0.11, 20.0 - gap, 200.0)    # a tall block behind him, gap from the pillar
+        trail, ch, g, vm = run(path, w8, 20.0 - min(gap, 10.0) + 4.0, 0.11, 1.0)
+        top = bool(trail) and ch and ch[-1][0] == 0x4 and trail[-1][1] > 47.0
+        check(top == fits and (fits or not trail),
+              'v3.4.2 a block %.0f behind him as he runs into the pillar: %s (%d frames, %s)'
+              % (gap, 'up and onto the top' if fits else 'no wall run (no room for him on the wall)', len(trail), ch))
     print('%d failed' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

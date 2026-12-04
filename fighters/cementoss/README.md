@@ -7,6 +7,165 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## v3.4.2 (`scratchpad/cementoss_v3_4_2.zip`, sha1 715037e4, over v3.4.1): the cement balls, squished pillars, the wall run's room, the stairs, the jab / forward air / down air hitboxes, down air's bounce
+
+The user's list (v3.4.1 playtest): the cement balls "spawning cement away from its center", smaller, easy to aim; "the
+cement pillars sometimes end up squished even with no objects in the way"; the wall run reaching tops / gaps he
+doesn't fit; up special's walking "an animation that he's forced into based on input, not a state he transitions
+into", the stairs "attaching him to the start where he walks up/down on command"; forward air and forward tilt / jab
+hitboxes "much larger than the visual" ("large and match the effect ... but not so large that it extends as far as it
+used to"; "Hitboxes are fine reaching into the depth axis, just not missing opponents who may not be on the axis
+Cementoss is standing in"); down air "still doesn't cause a bounce when hitting the opponent with the sweetspot",
+larger legs and hitboxes; neutral special's ball to "lob sooner". The pillar / block / stairs hitboxes are as v3.4.1
+(the user: "The pillars and block hitboxes are fine"). The package: his five MSC files, game.bin and
+motion/body/main.pac. No executable (cem16 stays), effect, model or vl change; no new script, motion slot or ACMD
+command (ModAnimNames / Sm4shCommand unchanged).
+
+### Squished pillars: the line test's modes were the wrong way round (since v2.4)
+
+`LINE_TEST`'s mode is Space + 2 x Floors, and Floors 1 **leaves out** passable lines (`tools/line_test_cave.py`): 1 =
+every line, 3 = solid lines only. Every Cementoss caller since v2.4 used them the other way round (and the harnesses
+modelled the same inversion, so the tests agreed). So: a block's support probe ("passable lines count") looked at
+solid lines only: a pillar / wall section standing on a drop-through platform or on a slab's top (a slab's top is
+passable) found nothing under it and crumbled as soon as its growth ended (the squash the user saw: its
+shrink-and-crumble); a block's growth room ("solid only") stopped at drop-through platforms over it, so a pillar
+grown under a platform came out short; falling balls went through platforms and slab tops. Now
+`cm_lt_all()` (1) / `cm_lt_solid()` (3) in the articles (`tools/cementoss_articles_msc.py`): support probe and a
+fighter hit's floor search every line, growth room solid only, the ball every line falling / solid rising. In his
+MSC: the wall run's probe solid only (was every line), beta's first floor probe solid, its platform probe every
+line (cem_ride_land / cem_lift were already right). The harness's line-test models now read the mode as the game does
+(`< 2.5`: platforms counted). Before / after (v3.4.1's build on the fixed model): support tests 12 failures -> 0
+(Battlefield's platform, a slab's top / side, a wall section on a slab, a slab over a platform), v3.3.5's platform
+tests 5 -> 0 (pillar / wall section riding a moving platform broke at 61 / 10).
+
+### The cement balls: centred, smaller, alpha's lob (`tools/cementoss_articles_msc.py` BALL)
+
+- **Off centre (the cause):** v2.6.1 - v3.4.1 met a surface by its centre point only (one line test per step, the
+  centre's path). A ball coming in at a shallow angle was drawn half sunk into the floor, and its block was asked for
+  where the centre crossed: far past where the drawn ball first touched (r / tan(angle) further on). Now `cb_meet`
+  casts the step from the centre and from its rim (below / above by its way, ahead, the diagonal: line test +
+  CEM_SWEEP for the live blocks), takes the earliest, stops the ball there touching the surface (drawn at that
+  centre) and asks for its block at the foot of its centre on that surface (`cb_take`: the point met moved along the
+  surface by the offset's tangential part, at most a radius). A fighter hit while touching keeps that foot.
+- **Smaller:** `cem_ball_size()` 0.75 on `cb_scale` (the model and the hitbox together): alpha's hit radius 8.35 ->
+  6.26, gamma's capsule 12.5 / 6.3 -> 9.38 / 4.73, drawn radius 7.2 -> 5.4 (`cem_ball_draw_r` 7.2 x size).
+- **Alpha's lob (neutral special):** launch 15 degrees over the stick (was 6), gravity 0.12 a frame (was 0.03), both
+  from its first step (its frame 2) as before; speed kept (4.35 a frame, MHUR 17.4 x 0.25) so the aim reads as before
+  at short range. Gamma's (down special) path is v3.4.1's.
+
+| alpha from standing on flat ground, aimed straight ahead (palm (-2.98, 19.69)) | v3.4.1 | v3.4.2 |
+|---|---|---|
+| launch speed (x, y) a frame | 4.326, 0.455 (6 degrees) | 4.202, 1.126 (15 degrees) |
+| gravity / starts | 0.03 / its frame 2 (the first step) | 0.12 / its frame 2 |
+| top of its arc | frame 17, 66.2 ahead, 23.4 up | frame 11, 39.0 ahead, 25.5 up |
+| meets the ground | its frame 58 (frame 1 = drawn in his palm, the frame after the release), 235.5 ahead of his feet (its centre) | its frame 31, 115.5 ahead (its centre over that point, the ball drawn touching the floor), the pillar under its centre |
+
+(`tools/cementoss_msc_test.py` ball_tests: the path frame by frame against the lob model, both types, six aims, both
+facings; the floor met with the drawn ball touching it, the block under its centre; the cemball VM with an endless
+floor for the table.)
+
+### The wall run's room (`cementoss.c` `cem_wr_fits`)
+
+Nothing checked room for his body. Each new place on the surface is now taken only when the stage's solid lines
+(cement blocks too) leave his body's room: three line tests along the surface's normal from 0.5 off it to
+`cem_wr_body_h()` 19.4 (his run / dash ECB top), at his feet and `cem_wr_body_w()` 4.5 either side along it. No room
+(a ceiling closer than his height over a structure's top, a gap between blocks narrower than him, a wall closer than
+his height behind him): he drops off where he is (his last place, pushed off: Fall) and never reaches it; checked at
+the start too (`cem_wr_try`). `tools/cementoss_wallrun_test.py` group 7: a block 12 / 18 / 21 / 30 over a pillar's top
+(onto the top at 21 and 30 only), a block 12 / 19 / 20 / 30 behind him (the run at 20 and 30 only): 4 failures on
+v3.4.1's MSC, 0 now.
+
+### Up special: on the stairs at once, walking by the stick (`cem_u_attach`, `cem_u_ride_motion`)
+
+- **Away from him (the cause):** in the air the stairs started 4 behind him and his fall / drift stayed on for the
+  24 frames to the ride (`cem_u_ride_at` 38): he fell or drifted off their start before they took him. Now their
+  start is at his feet (in the air 0.5 under them), he hangs still from the move's start (energies 1 / 3 off, no
+  speed; on the ground his speed 0), and he is put on them 2 frames after the first step (`cem_u_attach_after`, when
+  the article has taken its code; 8 at most): his feet 1.5 along them from their start (`cem_u_attach_d`;
+  descending from the ground: their top, where he stands), StatusModule(2, 0) in the air (the game puts him back in the
+  air if no ground is found: Fall), his fall back on, speed 0.
+- **Walking = input:** on the stairs the stick alone moves him (v3.3.3's mapping: forward / up = up, back / down =
+  down, a diagonal by its horizontal part): held, his walk (0xC) and the belt carries him (VAR_27 103 / 105); let go,
+  he stands in his wait (the start's strip played out to its frame 24 first), the belt still (VAR_27 107: a new
+  "held, no belt" state the article reads as speed 0 without stopping). v3.3.1's new descending stairs on down from
+  rising ones are kept. Released on the stairs: the move ends as a ride's release (stopped, Wait after 5).
+
+`tools/cementoss_msc_test.py` u333_tests: 21 failures on v3.4.1's MSC, 0 now.
+
+### Jabs (his forward tilt is jab 1) and forward air (`tools/cementoss_v342.py`)
+
+**Off the plane (the cause of the misses):** his MHUR-sourced motions turn TransN 20 degrees toward the camera (the
+facing rule, "Facing fix" below), and every v3.4.1 jab / forward air hitbox was on TransN with its offset straight
+ahead: its centre sin 20 x Z into the depth. v3.4.1's forward air's far sphere (Z 29.36, radius 10.44) sat 10.04 off
+his plane: drawn to 39.8 ahead, only a 2.86-radius circle of it on the plane opponents stand on. Now every hitbox is on
+TransN with its centre on his plane at that frame (the plane point taken into TransN's frame: X = -sin 20 x forward),
+its place following what is drawn (the hand's glow and the attack light from v3.4.1's effect.bin / ptcl, visible
+extents per frame), the same ID made again frame by frame where it moves (Hitbox_Hold given again after each, as its
+help says). Damage, angles, knockback, hitlag and the Extra fields are v3.4.1's.
+
+| move | v3.4.1 | v3.4.2 (on his plane, at the hitbox's frames) |
+|---|---|---|
+| jab 1 (14 - 17) | TransN (0, 13.05, 10.44) r 11.74: depth -3.57; on the plane forward to 21.0, up to 24.2 | the hand's glow: (14, 9.0) r 6 -> (8, 8.2) r 6.5 -> (4.5, 6) r 7 (up, forward); the light (2.5, 15) r 4; forward to 19.0, up to 20.0 |
+| jab 2 (11 - 13) | as jab 1 | the glow (15, 6) r 5.5 -> (9.5, 6.8) r 5.5 -> (4.5, 3) r 6; the light from 13; forward to 19.0 |
+| jab 3 (12 - 14, 18 - 19, 23 - 25) | as jab 1, the last hit r 13.05; forward to 22.4, up to 25.6 | the burst's dense part (13.4, 12) r 7.5 / 7.5 / 8; its floor light (2.5, 12.5) r 4.5 from 18; forward to 20.0, up to 21.4 |
+| forward air (13 - 24) | (0, 10.44, 12.4) and (0, 10.44, 29.36) r 10.44: depth -4.24 / -10.04; forward to 30.4 on the plane (39.8 drawn) | the swinging hand's glow (15, 6.5) r 7.5 -> (19.5, 6) r 8 -> (22.5, 2) r 8.5; the light from 15; forward to 19.0, up to 31.0 |
+
+The attack light (PtcCementossAtkLight, low, 18 ahead at its middle) is covered from its near edge to its middle (to
+19.0 ahead): its far half isn't, so the reach stays short of v3.4.1's. Jab 3's burst ring that fades out growing to
+37 ahead isn't covered. Forward air's chase aims at its new first hitbox (`cem_fair_aim_x` 10.25 / `_y` -7.0: its
+centre + half its size; was 17.6 / -2.44).
+
+### Down air: the bounce, larger legs and hitboxes
+
+- **The bounce (the cause):** `AttackModule(0x2727, 2)` reads the attack's "hit since" bits (+0xC8), which only
+  `AttackModule(0x2724)` clears (`docs/native-notes.md`); ACMD's Hit_Reset at the chop doesn't. The link hits (frames
+  10 - 12) hit the opponent first in every down air that connects normally, so on the chop's first frame the bit was
+  already set: v3.3.1 - v3.4.1 checked then, found no sweetspot id (the Hit_Reset had emptied the hit logs; v3.3: the
+  link hits' short hitstop), marked the down air done and never looked at the chop's own hit. The v3.3.1 tests set the
+  bit only at the chop. Now `cem_dair_frame` clears it every frame up to the chop (frames 0 - 13: no hitbox is out on
+  13), so the bit is the chop's alone; and only the sourspot alone (CEM_HITID a multiple of 16: ids 4 / 5) doesn't
+  bounce: a sweetspot id, or no id read (CEM_HITID 0, if cem11's read fails in game), bounces.
+- **Legs x 1.5:** `C05AttackAirLw`'s LLegJ / RLegJ scale (each whole leg: thigh, shin, foot) eases 1 -> 1.5 over frames
+  3 - 7, holds over the link hits and the chop to 20, back to 1 by 26 (`DAIR_LEG_KEYS`; as up air's BustN / HeadN).
+- **Hitboxes:** on TransN at the scaled legs' own places each frame (depth dropped), radii v3.4.1's x 1.5: link hits
+  (IDs 0 - 5, 365) thighs 5.4, shins 3.9, ankles 4.5; the chop's sweetspot IDs 0 - 3 (85) thighs 7.56, shins 5.46,
+  sourspot 4 / 5 (280) ankles 4.5. v3.4.1: on the leg bones (depth up to 1.34), forward / back 12.3 / 12.5, down to
+  0.3 over his feet; now forward / back 17.8 / 18.6, down to 5.7 under his feet, up to 16.8.
+
+`tools/cementoss_msc_test.py`: v30_tests "down air as played" (a link hit at 10 / 11 / 12 with and without its
+hitstop, then the chop's sweetspot id 0 / 1 / 2 / 3: a bounce when its hitstop ends; the sourspot alone, the chop
+missing: none; ids from the built game.bin) 13 failures on v3.4.1's MSC, 0 now; v342_hitbox_tests (every hitbox
+centre on his plane at every active frame, the reach on the plane short of v3.4.1's, the hand inside a hitbox every
+frame, down air's on the scaled legs) 11 failures on v3.4.1's game.bin / motions, 0 now.
+`tools/cementoss_motion_test.py`: the leg scale curve (2 failures on v3.4.1's main.pac, 0 now).
+
+### Build
+
+    python3 tools/cementoss_articles_msc.py --compile OUT               (fighters/cementoss/weapons/*.c, OUT/script/msc/<article>)
+    python3 tools/cementoss_build.py msc OUT
+    python3 -I tools/cementoss_v342.py motions BODY_v341 OUT/motion/body/main.pac model.vbn
+    python3 -I tools/cementoss_v342.py scripts GAME_v341 OUT/script/animcmd/body/game.bin OUT/motion/body/main.pac model.vbn
+    python3 -I tools/cementoss_v342.py report GAME BODY model.vbn [GAME_v341 BODY_v341]    (depth / reach per frame)
+
+### Tests
+
+`tools/cementoss_msc_test.py` (full run, the jab params 33.4 / 28.0: 806 ok, 0 failures), `tools/cementoss_wallrun_test.py` (0 failed),
+`tools/cementoss_motion_test.py` (0 failed), `tools/msc_stack_check.py` (0 of 2599 scripts; globals 128 / 68 / 58 / 69 / 59), the
+game.bin's ACMD round trip (byte for byte, 171 scripts).
+
+### Not confirmed in game
+
+- The bounce: the cause above is read from the executable's notes (0x2727 / 0x2724), not watched; that clearing the
+  bit on frames 0 - 13 doesn't lose a link hit registered late; cem11's CEM_HITID in game (a 0 now bounces anyway).
+- Bone-0 hitboxes turning with TransN's animated yaw in game as in the model (the depth correction assumes it; the
+  user's description of the misses matches it).
+- The legs' scale carrying the knees / feet in game (as up air's BustN carries the head).
+- Up special: StatusModule(2, 0) putting him on the stairs 2 frames after the first step in the air (their first
+  step must be built under him by then); his wait / walk switching with the stick on the stairs.
+- The ball's rim casts against live blocks (CEM_SWEEP from the rim points) and its contact on slopes (the normal's Y
+  approximated from the line kind for the sweep).
+- The wall run's room checks on every structure shape (tested on blocks over / behind a pillar).
+
 ## v3.4.1 (`scratchpad/cementoss_v3_4_1.zip`, over v3.4): trail touch-ups, the first part of his MHUR effects
 
 No executable, MSC, motion or game-script change (cem16 and v3.3.6 / v3.4's other files stay). The package holds his

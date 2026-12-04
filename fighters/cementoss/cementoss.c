@@ -38372,7 +38372,7 @@ void cem_ride_land()
     WorkModule(0, y + 0.02f, 0x0f0003d1);
     WorkModule(0, x, 0x0f0003d2);
     WorkModule(0, y - 0.3f, 0x0f0003d3);
-    WorkModule(0, 3.0f, 0x0f0003d4);
+    WorkModule(0, 3.0f, 0x0f0003d4);    // solid lines only (v3.4.2: Line_Test's Floors 1 leaves passable ones out)
     if (WorkModuleF(0, 0x0f0003d4) < 0.5f || WorkModuleF(0, 0x0f0003d8) != 1.0f)
     {
         return;
@@ -38407,7 +38407,8 @@ void cem_lift()
     WorkModule(0, y + cem_lift_reach(), 0x0f0003d1);
     WorkModule(0, x, 0x0f0003d2);
     WorkModule(0, y + 0.15f, 0x0f0003d3);
-    WorkModule(0, 3.0f, 0x0f0003d4);    // world space, drop-through tops too (gamma's slab)
+    WorkModule(0, 3.0f, 0x0f0003d4);    // world space, solid lines only (v3.4.2: the comment said drop-through tops
+                                        // too, but Floors 1 leaves them out, as wanted: no lift onto a platform)
     if (WorkModuleF(0, 0x0f0003d4) < 0.5f || WorkModuleF(0, 0x0f0003d8) != 1.0f)
     {
         return;
@@ -38502,7 +38503,7 @@ int cem_wr_lt(float x0, float y0, float x1, float y1)      // the stage's solid 
     WorkModule(0, y0, 0x0f0003d1);
     WorkModule(0, x1, 0x0f0003d2);
     WorkModule(0, y1, 0x0f0003d3);
-    WorkModule(0, 1.0f, 0x0f0003d4);
+    WorkModule(0, 3.0f, 0x0f0003d4);    // v3.4.2: solid only, as meant (1: every line, platforms too)
     return WorkModuleF(0, 0x0f0003d4) > 0.5f;
 }
 
@@ -38645,6 +38646,41 @@ float cem_wr_floor() { return 0.4995f; } // a floor: a normal's Y from cos 60 (C
                                         // 60; a wall: MovableWallDegrees_Max / Min +-30 from upright)
 
 
+// v3.4.2 (the user: "Running up walls should only allow Cementoss to reach the top of the structure if he has enough
+// space to fit by (he can run between smaller than character spaced gaps right now)"): nothing checked room for his
+// body. His body on the surface: from his feet along N to his height, cem_wr_body_h() (his ECB's top in his run and
+// dash, A02Run / A02Dash: HeadN + 1.5 at most 19.19 / 19.44 over TransN: fighter_param ECB bones 0x13 HeadN, 0x15 /
+// 0xF shoulders, 0x9 / 0x5 knees, 0x3 hip), cem_wr_body_w() either side of his feet along T (his run's ECB 1.9 - 4.6
+// ahead, 3.1 - 6.1 behind TransN). Each new place on the surface is taken only when the stage's solid lines (cement
+// blocks too) leave that room: three line tests along N from 0.5 off the surface to his height, at his feet and his
+// width either side (cem_wr_fits). No room (the top of a structure under a ceiling closer than his height, a gap
+// between blocks narrower than him, a wall closer than his height behind him): he drops off where he is, his last
+// place, pushed off its surface (cem_wr_off: Fall), and never reaches it
+float cem_wr_body_h() { return 19.4f; }
+float cem_wr_body_w() { return 4.5f; }
+
+int cem_wr_fits(float px, float py, float nx, float ny, float lr)
+{
+    float tx;
+    float ty;
+    int k;
+    float u;
+    tx = lr * ny;
+    ty = -lr * nx;
+    k = -1;
+    while (k <= 1)
+    {
+        u = (float)k * cem_wr_body_w();
+        if (cem_wr_lt(px + tx * u + nx * 0.5f, py + ty * u + ny * 0.5f, px + tx * u + nx * cem_wr_body_h(),
+                      py + ty * u + ny * cem_wr_body_h()))
+        {
+            return 0;
+        }
+        k += 1;
+    }
+    return 1;
+}
+
 void cem_wr_take()                      // P and N from the last line test
 {
     cem_wx = WorkModuleF(0, 0x0f0003d6);
@@ -38716,6 +38752,10 @@ int cem_wr_try()
         WorkModuleF(0, 0x0f0003da) <= -cem_wr_floor())
     {
         return 0;                       // not a wall facing him (MHUR: within 30 degrees of upright)
+    }
+    if (cem_wr_fits(WorkModuleF(0, 0x0f0003d6), y, WorkModuleF(0, 0x0f0003d9), WorkModuleF(0, 0x0f0003da), lr) == 0)
+    {
+        return 0;                       // v3.4.2: no room for him on it (a block closer behind him than his height)
     }
     cem_wx = WorkModuleF(0, 0x0f0003d6);
     cem_wy = y;
@@ -38803,6 +38843,10 @@ int cem_wr_loop()
     float qx;
     float qy;
     float v;
+    float ox;
+    float oy;
+    float sx;
+    float sy;
     cem_t += 1;
     lr = PostureModuleF(0);
     v = cem_aim;
@@ -38826,6 +38870,10 @@ int cem_wr_loop()
         return 0;
     }
     cem_aim = cem_wr_v0() + (cem_wr_v1() - cem_wr_v0()) * cem_min_f((float)cem_t / cem_wr_span(), 1.0f);
+    sx = cem_wx;                        // v3.4.2: his last place (P, N), kept for a drop off it (no room ahead)
+    sy = cem_wy;
+    ox = cem_tdx;
+    oy = cem_tdy;
     if (cem_wr_lt(cem_wx + cem_tdx, cem_wy + cem_tdy, cem_wx + cem_tdx + tx * (v + 1.0f), cem_wy + cem_tdy + ty * (v + 1.0f)))
     {
         cem_wr_take();                  // 1. a face ahead (a concave corner)
@@ -38852,6 +38900,15 @@ int cem_wr_loop()
     if (cem_tdy <= -cem_wr_floor())
     {
         cem_wr_off(0xe, 0, 0);          // a ceiling (overhanging more than 30 degrees): never along one
+        return 0;
+    }
+    if (cem_wr_fits(cem_wx, cem_wy, cem_tdx, cem_tdy, lr) == 0)
+    {
+        cem_wx = sx;                    // v3.4.2: no room for him there: off his last place, pushed off its surface
+        cem_wy = sy;
+        cem_tdx = ox;
+        cem_tdy = oy;
+        cem_wr_off(0xe, ox * cem_wr_push(), oy * cem_wr_push());
         return 0;
     }
     cem_wr_place();
@@ -38932,10 +38989,13 @@ float cem_fair_home()  { return 15.0f; }   // the chase's end (Smash frame 15)
 // air's first active frame is"): toward a target, each chase frame his velocity is what is left to the point where its
 // hitbox meets the target, over the frames left to the first active frame: he gets there on that frame, near or far
 // (v2.9's 3.0 floor and MHUR's jump momentum no longer used toward a target)
-float cem_fair_aim_x() { return 17.6f; }   // the target's middle this far in front of his position: the first hitbox's
-                                            // centre (TransN Z 12.4) + half its size (10.44)
-float cem_fair_aim_y() { return -2.44f; }  // his feet this far over the target's feet: its middle (8 up) on the
-                                            // hitbox's height (TransN Y 10.44)
+// v3.4.2 (the user: forward air's hitboxes "much larger than the visual"): its first frame's hitbox now follows his
+// hand's glow (tools/cementoss_v342.py FAIR: 15 up, 6.5 ahead on his plane, radius 7.5; was TransN (10.44, 12.4),
+// radius 10.44, and a second one to 39.8 ahead): the chase aims at it the same way
+float cem_fair_aim_x() { return 10.25f; }  // the target's middle this far in front of his position: the first hitbox's
+                                            // centre (6.5 ahead) + half its size (7.5); v3.4.1: 17.6
+float cem_fair_aim_y() { return -7.0f; }   // his feet this far over the target's feet: its middle (8 up) on the
+                                            // hitbox's height (15 up); v3.4.1: -2.44
 float cem_fair_vx;      // the horizontal speed he carried into the window (its size)
 int cem_fair_on;        // 1 while the forward air's window runs (or its speed's hold)
 int cem_fair_cap;       // 1 when cem_fair took the air speed cap off
@@ -40784,7 +40844,7 @@ int cem_b_floor(float x)
     WorkModule(0, cem_wy + cem_b_cm(300.0f), 0x0f0003d1);  // MHUR's 生成検知+Z 300 cm (24.46) / -Z (cem_b_down)
     WorkModule(0, x, 0x0f0003d2);
     WorkModule(0, cem_wy - cem_b_down(), 0x0f0003d3);
-    WorkModule(0, 1.0f, 0x0f0003d4);    // world space, solid lines
+    WorkModule(0, 3.0f, 0x0f0003d4);    // world space, solid lines (v3.4.2: was 1, every line: platforms over him too)
     if (WorkModuleF(0, 0x0f0003d4) > 0.5f && WorkModuleF(0, 0x0f0003d8) == 1.0f)
     {
         cem_wfy = WorkModuleF(0, 0x0f0003d7);
@@ -40794,7 +40854,7 @@ int cem_b_floor(float x)
     WorkModule(0, cem_wy + 0.5f, 0x0f0003d1);
     WorkModule(0, x, 0x0f0003d2);
     WorkModule(0, cem_wy - cem_b_down(), 0x0f0003d3);
-    WorkModule(0, 3.0f, 0x0f0003d4);    // world space, drop-through platforms counted
+    WorkModule(0, 1.0f, 0x0f0003d4);    // world space, drop-through platforms counted (v3.4.2: was 3, solid only)
     if (WorkModuleF(0, 0x0f0003d4) > 0.5f && WorkModuleF(0, 0x0f0003d8) == 1.0f)
     {
         if (f == 0 || WorkModuleF(0, 0x0f0003d7) > cem_wfy)
@@ -41261,6 +41321,7 @@ int cem_pummel_motion()
 int cem_dair_frame()
 {
     int n;
+    int ids;
     if (MotionModule(0x7) != 0x6c)
     {
         return 0;
@@ -41272,20 +41333,30 @@ int cem_dair_frame()
     }
     if (n == 0)
     {
+        // v3.4.2 (the user: "Down air still doesn't cause a bounce when hitting the opponent with the sweetspot"): the
+        // cause. 0x2727 reads the attack's "hit since" kinds (AttackModule +0xC8: docs/native-notes.md), which only
+        // AttackModule 0x2724 clears; ACMD's Hit_Reset at the chop doesn't. The link hits (frames 10 - 12) hit the
+        // opponent first in every normal down air, so at the chop's first frame it was already set: the check ran on
+        // the link hits (no sweetspot id in CEM_HITID after the Hit_Reset, or v3.3's link hitstop), marked the down air
+        // done (63) and the chop's own hit was never looked at. Now the flag is cleared every frame up to the chop
+        // (frames 0 - 13: no hitbox is out on 13), so it is the chop's alone
         if (MotionModuleF(0x1) < cem_dair_chop() - 0.5f)
         {
+            AttackModule(0x2724);
             return 0;
         }
         if (!AttackModule(0x2727, 0x2))
         {
             return 0;
         }
-        n = 1;
-        // v3.3.1 (the user: "the bounce never happens when hitting an opponent with the sweetspot"): which hitbox hit,
-        // from the game's hit logs (cem11's CEM_HITID: the sum of 2^id of the ids that hit a hurtbox), not its hitstop
-        if ((int)(WorkModuleF(0, 0x0f0003e7) + 0.5f) % cem_dair_sweet_ids() != 0)
+        // v3.3.1: which hitbox hit, from the game's hit logs (cem11's CEM_HITID: the sum of 2^id of the ids that hit a
+        // hurtbox). v3.4.2: the sourspot alone (ids 4 / 5 only: a multiple of 16, not 0) is the one hit that doesn't
+        // bounce; a sweetspot id, or no id read at all (0), bounces
+        n = cem_dair_sweet();
+        ids = (int)(WorkModuleF(0, 0x0f0003e7) + 0.5f);
+        if (ids != 0 && ids % cem_dair_sweet_ids() == 0)
         {
-            n = cem_dair_sweet();
+            n = 1;
         }
     }
     if (StopModule(0x1))
@@ -41543,8 +41614,13 @@ void cem_u_turn_check()
     }
 }
 
-// v3.3.3: the stairs made (frame cem_u_spawn_at()): under his feet (in the air cem_u_air_drop() under them, starting 4
-// behind him), his way, rising / descending as picked
+// v3.3.3: the stairs made (frame cem_u_spawn_at()): under his feet (in the air cem_u_air_drop() under them), his way,
+// rising / descending as picked. v3.4.2 (the user: "Up special still doesn't force Cementoss onto the stairs, they often
+// spawn away from him rather than attaching him to the start where he walks up/down on command from"): in the air
+// v3.3.3 - v3.4.1 started them 4 behind him and kept his fall on (gravity, the stick's drift) through the 24 frames to
+// the ride: he fell / drifted off them before they took him. Now their start is at his feet in the air too (0.5 under
+// them), he hangs where he is from the start of the move until he is put on them (cem_u_main), and he is put on them
+// as soon as they are there (cem_u_attach)
 void cem_u_spawn_first()
 {
     float lr;
@@ -41559,13 +41635,9 @@ void cem_u_spawn_first()
     y = PostureModuleF(0x2);
     if (global18 != 0)
     {
-        x -= 4.0f * cem_u_cos() * lr;
-        y -= cem_u_air_drop() + 4.0f * cem_u_sin();
-        if (cem_u_down())
-        {
-            y += 8.0f * cem_u_sin();    // descending: its top 4 behind and above, the line still under his feet
-        }
+        y -= cem_u_air_drop();
     }
+    cem_set_speed(0, 0);                // v3.4.2: he stays at their start
     if (lr > 0)
     {
         cem_spawn(8, 6, x, y, (float)(1 + 4 * cem_u_down()));
@@ -41590,12 +41662,15 @@ void cem_u_main()
     if (global18 == 0)
     {
         MotionModule(0x1, 0x221, 0, cem_u_start_rate());
+        cem_set_speed(0, 0);            // v3.4.2: no slide off their start (a dash's / run's speed)
     }
     else
     {
         MotionModule(0x1, 0x225, 0, cem_u_start_rate());
         KineticModule(0x11, 0x3, 0, 0);
         cem_set_speed(0, 0);
+        KineticModule(0xc, 0x1);        // v3.4.2: no fall, no drift until he is on the stairs (cem_u_attach)
+        KineticModule(0xc, 0x3);
     }
     cem_sound(cem_vc_u());              // v3.2: his voice as the stairs start
     func_78(cem_u_loop);
@@ -41665,6 +41740,66 @@ float cem_u_ride_stick()
     return WorkModuleF(0, 0x0f000111);
 }
 
+// v3.4.2: put on the stairs as soon as they are there (their code taken, cem_u_attach_after() frames after the first
+// step; at most cem_u_attach_wait()): his feet cem_u_attach_d() along them from their start (rising; descending from
+// the ground: at their top, where he stands), on the ground (in the air: StatusModule 2, the ground situation), his
+// fall back on, no speed: from then on the stick moves him (the ride)
+int cem_u_attach_after() { return 2; }
+int cem_u_attach_wait() { return 8; }
+float cem_u_attach_d() { return 1.5f; }
+
+void cem_u_attach()
+{
+    float d;
+    float lr;
+    cem_ph = 1;
+    lr = cem_u_slr();
+    d = cem_u_attach_d();
+    if (cem_u_get(8192, 2))
+    {
+        if (global18 == 0)
+        {
+            d = 0;
+        }
+        PostureModule(0x3, cem_pend_x + lr * d * cem_u_cos(), cem_pend_y - d * cem_u_sin() + 0.05f, 0);
+    }
+    else
+    {
+        PostureModule(0x3, cem_pend_x + lr * d * cem_u_cos(), cem_pend_y + d * cem_u_sin() + 0.05f, 0);
+    }
+    if (global18 != 0)
+    {
+        StatusModule(0x2, 0);           // onto the stairs under him (the game puts him back in the air if they aren't)
+        cem_situation();
+    }
+    KineticModule(0xb, 0x1);
+    cem_set_speed(0, 0);
+}
+
+// v3.4.2: his motion in the ride follows the stick: his walk while it moves him, else his wait (the start's strip
+// played out to AN_ReturnToNormal first); changed only when that changes
+void cem_u_ride_motion(int dir)
+{
+    int m;
+    m = MotionModule(0x7);
+    if (dir == 1 || dir == 2)
+    {
+        if (m != 0xc)
+        {
+            MotionModule(0x1, 0xc, 0, 1.0f);
+        }
+        return;
+    }
+    if ((m == 0x221 || m == 0x225) && MotionModuleF(0x1) < (float)cem_u_start())
+    {
+        return;
+    }
+    if (m != 0)
+    {
+        MotionModule(0x1, 0, 0, 1.0f);
+    }
+}
+
 int cem_u_loop()
 {
     int b;
@@ -41702,25 +41837,22 @@ int cem_u_loop()
             b += 1;
             cem_u_set(1, 256, b);
         }
-        cem_u_tell(b < cem_u_build_max(), 0);
-        if (cem_t >= cem_u_ride_at())
+        cem_u_tell(b < cem_u_build_max(), 3);   // v3.4.2: his, held still (no belt; not "stopped")
+        if (cem_u_get(256, 2))
         {
-            if (cem_u_get(256, 2))
+            KineticModule(0xb, 0x1);    // released before he was on them: his fall back; the last steps build, then
+            if (cem_t >= cem_u_ride_at() && b >= cem_u_build_max())    // the end (v3.4.1's)
             {
-                if (b >= cem_u_build_max())
-                {
-                    cem_u_finish();
-                    return 0x1;
-                }
-                return 0;               // (released: the last steps build, then the end)
+                cem_u_finish();
+                return 0x1;
             }
-            cem_ph = 1;                 // the ride
-            MotionModule(0x1, 0xc, 0, 1.0f);
-            if (global18 != 0)
-            {
-                StatusModule(0x2, 0);   // onto the stairs under him (the game puts him back in the air if they aren't)
-                cem_situation();
-            }
+            return 0;
+        }
+        if (cem_t >= cem_u_spawn_at() + cem_u_attach_after() &&
+            (cem_pend == 0 && cem_var(24) < 0.5f || cem_t >= cem_u_spawn_at() + cem_u_attach_wait()))
+        {
+            cem_u_attach();             // v3.4.2: on them at once (was: 24 frames later, at cem_u_ride_at())
+            cem_u_ride_motion(0);
         }
         return 0;
     }
@@ -41745,10 +41877,21 @@ int cem_u_loop()
             b = 0;                      // built for cem_u_build_max() frames more
             cem_u_set(1, 256, b);
         }
-        else if (sy > 0.5f && dir != 1 || sy < -0.5f && dir != 2)
+        else
         {
-            dir = 3 - dir;              // up / down the stairs he is on: the belt's way (v3.3.3: never a turn, the
-            cem_u_set(512, 4, dir);     // user: the stick neither turns him nor walks him in the ride)
+            // v3.4.2 (the user: "Up special's walking should be an animation that he's forced into based on input, not
+            // a state he transitions into"): the stick alone moves him: up / forward up the stairs, down / back down
+            // them (cem_u_ride_stick: v3.3.3's), neither: he stands where he is (3: the belt still, the stairs his)
+            dir = 3;
+            if (sy > 0.5f)
+            {
+                dir = 1;
+            }
+            else if (sy < -0.5f)
+            {
+                dir = 2;
+            }
+            cem_u_set(512, 4, dir);
         }
         if (b < cem_u_build_max())
         {
@@ -41757,6 +41900,7 @@ int cem_u_loop()
         }
         cem_u_tell(b < cem_u_build_max(), dir);
         cem_u_ride_speed();
+        cem_u_ride_motion(dir);
         return 0;
     }
     if (cem_t >= cem_u_lag())
@@ -41772,6 +41916,8 @@ void cem_u_finish()
 {
     cem_u_tell(0, 0);
     KineticModule(0x11, 0x3, 0, 0);
+    KineticModule(0xb, 0x1);            // v3.4.2: his fall back (off while he hung at the stairs' start)
+    KineticModule(0xb, 0x3);
     if (global18 != 0)
     {
         func_16(0xe, 0);
@@ -41785,5 +41931,7 @@ void cem_u_finish()
 void cem_u_end()
 {
     cem_u_tell(0, 0);
+    KineticModule(0xb, 0x1);            // v3.4.2: (a hit / a ledge in the start: his fall back)
+    KineticModule(0xb, 0x3);
     cem_u_set_cooldown(cem_u_cool());
 }

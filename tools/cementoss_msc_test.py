@@ -225,10 +225,16 @@ class V2Game:
             return 0
         if sid == 0x15 and a == [0]:
             return f2i(self.lr)
+        if sid == 0x15 and a in ([1], [2]) and getattr(self, 'track_pos', False):
+            return f2i(self.vars[0x0F000000 + a[0] - 1])           # v3.4.2: where he is (a test that follows it)
+        if sid == 0x13 and a == [0x1]:                             # v3.4.2: MotionModuleF(1): its frame (if a test
+            return f2i(getattr(self, 'mframe', 0.0))               # sets one)
         if sid == 0x14:
             self.postures.append(list(a))                          # v3.3.3: every PostureModule op (the model's turn: 2)
             if a[:1] == [3] and len(a) == 4:                       # PostureModule(3, x, y, z): set the position
                 self.setpos = getattr(self, 'setpos', []) + [(round(i2f(a[1]), 3), round(i2f(a[2]), 3))]
+                if getattr(self, 'track_pos', False):              # v3.4.2: (a test that follows where he is put)
+                    self.vars[0x0F000000], self.vars[0x0F000001] = i2f(a[1]), i2f(a[2])
             if a == [0x2710]:
                 self.lr = -self.lr
                 self.turns += 1
@@ -655,7 +661,10 @@ def self_damage_tests(path, check):
         for f in range(40):
             g.status = 3 if f in (5, 12) else 0     # a fighter hit on frames 5 and 12
             g.floor = f >= 30
-            g.vars.update({0x0F0003D6: 100.0, 0x0F0003D7: 0.0, 0x0F0003D8: 2.0, 0x0F0003D9: -1.0})
+            # the wall half a step ahead of it (v3.4.2: the ball's casts take where along its step a ray meets it)
+            cx, cy, vx, vy = (i2f(vm.g.get(bgls[k], 0)) for k in ('cm_x', 'cm_y', 'cm_vx', 'cm_vy'))
+            g.vars.update({0x0F0003D6: cx + 0.5 * vx, 0x0F0003D7: cy + 0.5 * vy, 0x0F0003D8: 2.0, 0x0F0003D9: -1.0,
+                           0x0F0003DA: 0.0})
             vm.g[bgls['cm_t']] = vm.g.get(bgls['cm_t'], 0) + 1
             vm.g[bgls['cm_pt']] = vm.g.get(bgls['cm_pt'], 0) + 1
             B('cm_run')
@@ -1593,21 +1602,26 @@ class FlyGame(ArtGame):
 
 def ball_path(typ, x, y, aim, frames):
     """v2.9: the ball's path as cemball's MSC flies it (the model): its first frame where it was made, then a step a
-    frame (its speed, the aim raised cem_ball_lob_deg 6 faded out from 30 below the horizontal to straight down), gravity
-    0.03 after each step"""
+    frame (its speed, the aim raised cem_ball_lob_deg faded out from 30 below the horizontal to straight down), gravity
+    after each step. v3.4.2: alpha (neutral special) lobs sooner: raised 15 degrees under 0.12 a frame (was 6 / 0.03);
+    gamma's as before (6 / 0.03)"""
     sp = (17.4 if typ == 1 else 28.27) * 0.25
+    lob, grav = (15.0, 0.12) if typ == 1 else (6.0, 0.03)
     a = math.radians(aim)
     sx = -1.0 if math.cos(a) < 0 else 1.0
     e = math.atan2(math.sin(a), math.cos(a) * sx)
     w = min(1.0, max(0.0, (e + math.pi / 2) / math.radians(60)))
-    e = min(e + math.radians(6) * w, math.pi / 2)
+    e = min(e + math.radians(lob) * w, math.pi / 2)
     vx, vy = sx * sp * math.cos(e), sp * math.sin(e)
     out = [(x, y)]
     for _ in range(frames - 1):
         x, y = x + vx, y + vy
-        vy -= 0.03
+        vy -= grav
         out.append((x, y))
     return out
+
+
+BALL_R = 7.2 * 0.75     # v3.4.2: the ball's drawn radius at full size (cem_ball_draw_r x cem_ball_size)
 
 
 def cross_x(path, level):
@@ -1663,11 +1677,11 @@ def ball_tests(arts, check, main_path, vbn=None):
 
     # speeds (MHUR's x 0.25, cem_ball_speed_mult) and v2.9's lob: gravity 0.03 from the first step, the aim raised 6
     # degrees (faded out from 30 below the horizontal to straight down)
-    for typ, v, name in ((1, 17.4, 'alpha'), (2, 28.27, 'gamma')):
+    for typ, v, name, want_g in ((1, 17.4, 'alpha', 0.12), (2, 28.27, 'gamma', 0.03)):
         _o, vm = ball(typ, 0.0, 50.0, 0)
         sp = i2f(vm.call(vm.func(bfns['cb_speed']), []))
         gg = i2f(vm.call(vm.func(bfns['cb_g']), []))
-        check(abs(sp - v * 0.25) < 1e-4 and abs(gg - 0.03) < 1e-6,
+        check(abs(sp - v * 0.25) < 1e-4 and abs(gg - want_g) < 1e-6,
               'v2.9 %s ball: %.4f a frame (MHUR %.2f x 0.25), gravity %.3f (cem_ball_gravity)' % (name, sp, v, gg))
     # the path frame by frame against the model (aims 0 / 30 / 60 / 90 up, 45 / 90 down, both facings)
     for typ, name in ((1, 'alpha'), (2, 'gamma')):
@@ -1707,14 +1721,19 @@ def ball_tests(arts, check, main_path, vbn=None):
                       'facing %s: hits them (frame %s; slab request %s)' % (down, feet, ox, 'right' if lr > 0 else 'left',
                                                                            o['frames'], o.get('req')))
                 o2, _vm = ball(2, x0, y0, aim)
-                want_x = cross_x(ball_path(2, x0, y0, aim, 200), 0.0)  # where its path meets the floor
+                # v3.4.2: the ball (not its centre point) meets the floor: its centre one radius over it, the slab under
+                # its centre (the user: "cement away from its center")
+                want_x = cross_x(ball_path(2, x0, y0, aim, 200), BALL_R)
                 rx, ry, rs = o2.get('req', (None, None, None))
                 if want_x is None or abs(want_x) > 68.4:    # its path past the floor's end: nothing there to meet
                     check(rx is None, 'v2.6.1 nobody there, its path past the floor\'s end (%s): no slab' % want_x)
                     continue
-                check(rx is not None and abs(ry) < 1e-4 and rs == 1 and abs(rx - want_x) < 1.5 and o2['last'] == (rx, ry),
-                      'v2.6.1 nobody there: the slab where it reaches the floor (%.1f, %.1f; path %.1f), the ball drawn '
-                      'there first' % (rx or 0, ry or 0, want_x))
+                last = o2.get('last') or (99.0, 99.0)
+                check(rx is not None and abs(ry) < 1e-4 and rs == 1 and abs(rx - want_x) < 1.0
+                      and abs(last[0] - rx) < 1e-3 and abs(last[1] - BALL_R) < 1e-3,
+                      'v3.4.2 nobody there: the slab where the ball reaches the floor, under its centre (%.1f, %.1f; path '
+                      '%.1f), the ball drawn there first touching it (centre (%.2f, %.2f))'
+                      % (rx or 0, ry or 0, want_x, last[0], last[1]))
     # alpha / gamma aimed down at his feet: the block still under him (the ride / the lift): pillar half 15.5, slab
     # half 32.65 at level 1
     vm, g = v2_vm(main_path)
@@ -2056,17 +2075,24 @@ def jab_hitstun_tests(game_bin, check):
     g = acmd.ACMDFile.load(game_bin)
 
     def hits(name):
-        f, out = 0.0, []
+        # one hit per hitbox window (v3.4.2: its hitboxes made again frame by frame, a second ID on the hit light): its
+        # first frame's ID 0, its reach the farthest of the window's spheres (z + size)
+        f, out, live = 0.0, [], False
         for c in g.scripts[acmd.crc(name)]:
             if c.name == 'FRAME':
                 f = c.params[0]
             elif c.name in ('Hitbox', 'Extra_Special_Hitbox'):
                 p = c.params
                 hm = p[41] if c.name == 'Extra_Special_Hitbox' else 0.0
-                out.append(dict(f=f, dmg=p[3], angle=p[4], kbg=p[5], fkb=p[6], bkb=p[7], size=p[8], z=p[11], hm=hm,
-                                hold=0))
+                if not live:
+                    out.append(dict(f=f, dmg=p[3], angle=p[4], kbg=p[5], fkb=p[6], bkb=p[7], size=p[8], z=p[11], hm=hm,
+                                    hold=0, reach=0.0))
+                    live = True
+                out[-1]['reach'] = max(out[-1]['reach'], p[11] + p[8])
             elif c.name == 'Hitbox_Hold' and out and out[-1]['f'] == f and c.params[0] == 0:
                 out[-1]['hold'] = c.params[1]
+            elif c.name == 'Remove_All_Hitboxes':
+                live = False
         return out
 
     def kb(h, w, pct):
@@ -2093,7 +2119,7 @@ def jab_hitstun_tests(game_bin, check):
         slide = max(moved(0.03 * kb(h, w, pct), need) for w in range(70, 131, 5) for pct in (0, 100))
         if h['hold'] == 1:
             slide = 0.0                     # v2.9: Hitbox_Hold ground hold: a grounded victim isn't moved
-        reach = h['z'] + h['size']
+        reach = h['reach']
         check(worst >= need and h['z'] + slide <= reach + 10.44,
               'v2.7 %s: hitstun %d frames at least (weights 70 - 130, 0 / 100 %%, ground / air) >= the %d to the next '
               'hit; it slides %.1f by then: within his reach (%.1f ahead; his own travel not counted)' % (
@@ -2264,7 +2290,7 @@ def support_tests(arts, check, stage_root=None):
                 w.two_sided = self.two
                 w.lines = self.world.lines + self.own
                 hit = w.ray(v.get(0x0F0003D0, 0.0), v.get(0x0F0003D1, 0.0), v.get(0x0F0003D2, 0.0),
-                            v.get(0x0F0003D3, 0.0), i2f(a[1]) > 2.5)
+                            v.get(0x0F0003D3, 0.0), i2f(a[1]) < 2.5)
                 if hit:
                     t, x, y, nx, ny = hit
                     ln = math.hypot(v.get(0x0F0003D2, 0.0) - v.get(0x0F0003D0, 0.0),
@@ -2533,11 +2559,18 @@ class V30Game(V2Game):
         self.shield_on = False
         self.stop = False
         self.terms = []
+        self.clears = 0
 
     def sys(self, sid, a):
+        # v3.4.2: as the game has it (docs/native-notes.md): a hit ORs its kind into the attack's "hit since" bits
+        # (+0xC8: 2 a hurtbox, 4 a shield) and only AttackModule 0x2724 clears them (not ACMD's Hit_Reset)
         if sid == 0x2E and a[:1] == [0x2727]:
             kinds = a[1] if len(a) > 1 else 0x7F
             return int((self.hit_on and kinds & 2 != 0) or (self.shield_on and kinds & 4 != 0))
+        if sid == 0x2E and a == [0x2724]:
+            self.hit_on = self.shield_on = False
+            self.clears += 1
+            return 0
         if sid == 0x30 and a == [1]:
             return int(self.stop)
         if sid == 0x13 and a == [1]:
@@ -2548,25 +2581,55 @@ class V30Game(V2Game):
         return super().sys(sid, a)
 
 
-def run_dair(path, hit_at=None, hitstop=0, shield=False, frames=40, ids=0):
+def run_dair(path, hit_at=None, hitstop=0, shield=False, frames=40, ids=0, link_at=None, link_stop=0):
     """frames 0 .. frames-1 of the down air (AttackAir 0x34, motion 0x6C): the chop hits at hit_at (its records from
     the next frame), his hitstop the hitstop frames after it; the AttackAir loop's check (cem_dair_frame) and the
-    per-frame hook's (cem_v30_frame) each frame. Returns (the frame it bounced or None, vm, game)"""
+    per-frame hook's (cem_v30_frame) each frame. v3.4.2: link_at: a link hit (frames 10 - 12) on that frame first, its
+    hitstop link_stop frames (the motion held); its "hit since" bit set as the game sets it (once, kept until 0x2724),
+    its ids gone from the logs at the chop's Hit_Reset. Returns (the frame it bounced or None, vm, game)"""
     vm, g = v2_vm(path)
     vm.game = g = V30Game()
     fns, _gls = names_of(SRC)
     vm.g[4] = 0x34
+    mf = 0.0
     for f in range(frames):
-        g.frame = float(f)
+        g.frame = mf
+        if link_at is not None and f == link_at + 1:
+            g.hit_on = True
+            g.vars[0x0F0003E7] = 1.0                    # (a link id in the logs until the Hit_Reset)
+        g.stop = link_at is not None and link_at < f <= link_at + link_stop
+        if mf >= 14.0 and link_at is not None:
+            g.vars[0x0F0003E7] = 0.0                    # the chop's Hit_Reset: the logs empty
         if hit_at is not None and f > hit_at:
-            g.hit_on, g.shield_on = not shield, shield
+            if f == hit_at + 1:
+                if shield:
+                    g.shield_on = True
+                else:
+                    g.hit_on = True
             g.stop = f <= hit_at + hitstop
             g.vars[0x0F0003E7] = float(ids)             # v3.3.1: cem11's CEM_HITID (the ids that hit a hurtbox)
+        if not g.stop:
+            mf += 1.0
         r = vm.call(vm.func(fns['cem_dair_frame']), [])
         vm.call(vm.func(fns['cem_v30_frame']), [])
         if r:
             return f, vm, g
     return None, vm, g
+
+
+def dair_ids(game_bin):
+    """v3.4.2: the chop's sweetspot / sourspot ids (after its Hit_Reset: angle < 180 up, else the spike) as CEM_HITID
+    sums (2^id), from the built game.bin"""
+    import acmd
+    sc = acmd.ACMDFile.load(game_bin).scripts[acmd.crc('attackairlw')]
+    after, sweet, sour = False, set(), set()
+    for c in sc:
+        if c.name == 'Hit_Reset':
+            after = True
+        if after and c.name in ('Hitbox', 'Special_Hitbox', 'Extra_Special_Hitbox'):
+            p = dict(zip(c.info['syntax'], c.params))
+            (sweet if int(p['Angle']) < 180 else sour).add(int(p['ID']))
+    return sweet, sour
 
 
 def v30_tests(path, check, game_bin=None):
@@ -2618,7 +2681,28 @@ def v30_tests(path, check, game_bin=None):
     b, vm, g = run_dair(path, hit_at=14, hitstop=14, shield=True)
     check(b is None, 'down air chop on a shield (14 frames): no bounce')
     b, vm, g = run_dair(path, hit_at=14, hitstop=14, ids=0)
-    check(b is None, 'v3.3.1: a hit the logs don\'t show (CEM_HITID 0): no bounce')
+    check(b == 29, 'v3.4.2: a chop hit the logs don\'t show (CEM_HITID 0: cem11\'s read unconfirmed in game): bounces '
+          '(only the sourspot alone doesn\'t): %s' % b)
+    # v3.4.2 (the user: "Down air still doesn't cause a bounce when hitting the opponent with the sweetspot ... Please
+    # confirm the bounce in a test, not only in the script"): as it is played, the link hits (frames 10 - 12) hit the
+    # opponent first, then the chop. Their "hit since" bit stays set (only 0x2724 clears it): v3.3.1 - v3.4.1 read it on
+    # the chop's first frame, found no sweetspot id (the Hit_Reset had emptied the logs) and marked the down air done.
+    # The ids are the built game.bin's
+    sw, so = dair_ids(game_bin) if game_bin else ({0, 1}, {4, 5})
+    check(sw and so and max(sw) < 4 and min(so) >= 4 and max(so) < 16,
+          'v3.4.2 the chop\'s ids (game.bin): sweetspot %s (0 - 3: CEM_HITID mod 16), sourspot %s' % (sorted(sw), sorted(so)))
+    for link, link_stop in ((10, 0), (11, 5), (12, 5)):
+        for i in sorted(sw):
+            b, vm, g = run_dair(path, hit_at=14 + link_stop, hitstop=14, ids=1 << i, link_at=link, link_stop=link_stop)
+            check(b == 14 + link_stop + 15 and vm.changes[-1:] == [[0xC, 0]],
+                  'v3.4.2 down air as played: a link hit at frame %d (%d frames of hitstop), then the chop\'s sweetspot '
+                  '(id %d) at 14: bounces when its hitstop ends (%s; JumpAerial %s)' % (link, link_stop, i, b, vm.changes))
+        b, vm, g = run_dair(path, hit_at=14 + link_stop, hitstop=5, ids=sum(1 << i for i in so), link_at=link,
+                            link_stop=link_stop)
+        check(b is None, 'v3.4.2 down air as played: a link hit at %d, then the sourspot alone (ids %s): no bounce (%s)'
+              % (link, sorted(so), b))
+        b, vm, g = run_dair(path, link_at=link, link_stop=link_stop, frames=40)
+        check(b is None, 'v3.4.2 down air: a link hit at %d, the chop missing: no bounce (%s)' % (link, b))
     b, vm, g = run_dair(path, hit_at=11, hitstop=14, frames=13)
     check(b is None, 'a hit before the chop (frame 11): nothing counted before frame 14')
     b, vm, g = run_dair(path, hit_at=14, hitstop=14, frames=60, ids=1)
@@ -2649,7 +2733,7 @@ def v30_tests(path, check, game_bin=None):
 
 
 # ===================================================================================================== v3.1
-def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=False, stickx=None):
+def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=False, stickx=None, track=False):
     """his up special (status 0x154) from its main, frames of its loop; the special button held until held_until;
     stick: {frame: stick y}. Returns (vm, game, trace [(frame, VAR_27, motion, energy 3 x, lr)])"""
     vm, g = v2_vm(path)
@@ -2659,6 +2743,7 @@ def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=Fa
     vm.g[19] = vm.g[18]
     g.lr = lr
     g.held = True
+    g.track_pos = track
     if stick and 0 in stick:
         g.vars[0x0F000111] = stick[0]                   # v3.3.3: held from the start (frame 0: before its main)
     if stickx and 0 in stickx:
@@ -2672,6 +2757,7 @@ def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=Fa
         if stickx and f in stickx:
             g.vars[0x0F000260] = stickx[f]              # (world X: + right)
         n = len(vm.changes)
+        g.mframe = f * 24.0 / 38.0                      # the start's motion at its rate (cem_u_start_rate)
         vm.call(vm.func(fns['cem_u_loop']), [])
         if land and getattr(g, 'situ', None) and g.situ[-1] == 0:
             vm.g[18] = vm.g[19] = 0                 # the game found the stairs under him: on the ground
@@ -2685,8 +2771,11 @@ def fair_aim_tests(path, check):
     """v3.3.2 (the user: "make the tracking speed of forward air adjust to the opponent by distance according to when
     forward air's first active frame is"): a target 10 / 30 / 50 ahead, 20 under / level / 20 over, both facings: each
     chase frame (2 - 12) the rest of the way over the frames left, both axes; on the first active frame (13) the
-    target's middle (its feet + 8) within a hitbox (TransN (12.4, 10.44) or (29.36, 10.44) ahead, radius 10.44: the near
-    one's centre + half its size is the aim); none closer than the reach is backed away from; after 13 his velocity kept"""
+    target's middle (its feet + 8) within its hitbox (v3.4.2: 6.5 ahead, 15 up on his plane, radius 7.5: its centre + half
+    its size is the aim; v3.4.1: TransN (12.4, 10.44) / (29.36, 10.44), radius 10.44); none closer than the reach is
+    backed away from; after 13 his velocity kept"""
+    HB = [(6.5, 15.0)]          # (ahead, up) on his plane: tools/cementoss_v342.py FAIR_FIRST
+    HR = 7.5
     bad = []
     n = 0
     for lr in (1.0, -1.0):
@@ -2712,9 +2801,9 @@ def fair_aim_tests(path, check):
                     g.y += g.e1
                 n += 1
                 tx, ty = lr * d, 20.0 + dy + 8.0
-                near = min(math.hypot(tx - (at13[0] + lr * z), ty - (at13[1] + 10.44)) for z in (12.4, 29.36))
+                near = min(math.hypot(tx - (at13[0] + lr * z), ty - (at13[1] + y)) for z, y in HB)
                 back = (at13[0] - 0.0) * lr < -1e-6
-                if near > 10.44 or back or v13 != v20:
+                if near > HR or back or v13 != v20:
                     bad.append((lr, d, dy, tuple(round(v, 2) for v in at13), round(near, 2), v13, v20))
     check(not bad, 'v3.3.2 fair aimed at its first active frame (13): %d targets (10 / 30 / 50 ahead, 20 under / level / '
           '20 over, both facings) inside a hitbox on frame 13, never backed away from, the velocity kept after: bad %s'
@@ -2810,7 +2899,7 @@ def wall_hit_tests(path, check):
                 w = World()
                 w.lines = self.world.lines
                 hit = w.ray(v.get(0x0F0003D0, 0.0), v.get(0x0F0003D1, 0.0), v.get(0x0F0003D2, 0.0),
-                            v.get(0x0F0003D3, 0.0), i2f(a[1]) > 2.5)
+                            v.get(0x0F0003D3, 0.0), i2f(a[1]) < 2.5)
                 if hit:
                     t, x, y, nx, ny = hit
                     ln = math.hypot(v.get(0x0F0003D2, 0.0) - v.get(0x0F0003D0, 0.0),
@@ -3009,7 +3098,8 @@ def u333_tests(path, check):
     for what, stick, param, v27 in (('held down from the start', {0: -1.0}, 5.0, 105.0),
                                     ('down at frame 10 of the stance', {10: -1.0}, 5.0, 105.0),
                                     ('down then up again in the stance', {4: -1.0, 12: 1.0}, 1.0, 103.0),
-                                    ('down only after the first step', {SP + 2: -1.0, SP + 3: 0.0}, 1.0, 103.0)):
+                                    # (v3.4.2: on the stairs from SP + 2, the stick neutral since: he stands, 107)
+                                    ('down only after the first step', {SP + 2: -1.0, SP + 3: 0.0}, 1.0, 107.0)):
         vm, g, tr = run_u(path, RIDE + 2, stick=stick)
         d = {f: v for f, v, _m, _e, _l in tr}
         check(g.spawns[:1] and g.spawns[0][4] == param and d.get(RIDE + 1) == v27,
@@ -3025,8 +3115,9 @@ def u333_tests(path, check):
                 late = 'after' in what
                 nlr = lr if late else -lr
                 sp = g.spawns[0] if g.spawns else None
-                want_x = 0.0 if not air else -4.0 * 0.766044 * nlr
-                ok = sp is not None and sp[4] == (1.0 if nlr > 0 else 2.0) and abs(sp[2] - want_x) < 1e-3
+                # v3.4.2: their start at his feet in the air too (was 4 behind), 0.5 under them
+                ok = sp is not None and sp[4] == (1.0 if nlr > 0 else 2.0) and abs(sp[2]) < 1e-3
+                ok &= sp is not None and abs(sp[3] - (-0.5 if air else 0.0)) < 1e-3
                 ok &= g.lr == nlr and g.turns == (0 if late else 1)
                 ok &= late or ([0x2] in g.postures and g.postures.index([0x2]) > g.postures.index([0x2710]))
                 check(ok, 'v3.3.3 up special %s, facing %+d, %s: %s (facing %+d, model turned %s), the stairs his way '
@@ -3034,19 +3125,43 @@ def u333_tests(path, check):
                                              'no turn' if late else 'turned round', g.lr, [0x2] in g.postures, sp))
     vm, g, tr = run_u(path, SP, air=True, lr=-1.0)
     sp = g.spawns[0] if g.spawns else None
-    check(sp is not None and sp[0] == 8 and sp[1] == 6 and sp[4] == 2.0 and abs(sp[2] - 4 * 0.766044) < 1e-3 and
-          abs(sp[3] + 0.5 + 4 * 0.642788) < 1e-3 and [m[1] for m in g.mlog if m[0] == 'change'][:1] == [0x225],
-          'up special in the air, facing left: the stairs rising left, passing 0.5 under his feet from 4 behind, motion '
-          '0x225: %s' % (sp,))
-    # held through the start: the ride at frame RIDE (WalkFast 0xC), building + up (VAR_27 103)
+    check(sp is not None and sp[0] == 8 and sp[1] == 6 and sp[4] == 2.0 and abs(sp[2]) < 1e-3 and
+          abs(sp[3] + 0.5) < 1e-3 and [m[1] for m in g.mlog if m[0] == 'change'][:1] == [0x225],
+          'v3.4.2 up special in the air, facing left: the stairs rising left, starting 0.5 under his feet (v3.4.1: 4 '
+          'behind), motion 0x225: %s' % (sp,))
+    # v3.4.2 (the user: "they often spawn away from him rather than attaching him to the start"): in the air he hangs
+    # where he is from the move's start (fall and drift off, no speed) until he is on them
+    vm, g, tr = run_u(path, SP - 2, air=True)
+    check(g.enabled.get(1) is False and g.enabled.get(3) is False and g.energy[3] == [0.0, 0.0],
+          'v3.4.2 up special in the air: no fall, no drift before he is on the stairs (energies 1 / 3 off): %s %s'
+          % (g.enabled, g.energy[3]))
+    # v3.4.2 (the user: "attaching him to the start where he walks up/down on command"; "Up special's walking should be
+    # an animation that he's forced into based on input, not a state he transitions into"): held, the stick neutral:
+    # building and held still from SP (VAR_27 107: no belt, not stopped); on the stairs 2 frames after the first step,
+    # his feet 1.5 along them from their start (cem_u_attach); the start's motion played out to its frame 24 (RIDE), then
+    # his wait (0), never his walk; the belt still
     vm, g, tr = run_u(path, RIDE + 4)
-    d = {f: v for f, v, _m, _e, _l in tr}
-    mr = [t for t in tr if t[0] == RIDE][0]
-    check(d[SP + 5] == 101.0 and mr[2] == 0xC and d[RIDE + 1] == 103.0,
-          'held: the start builds from frame %d (VAR_27 101: building, no belt), the ride from frame %d (WalkFast) '
-          'building + up (103): %s / %s / %s' % (SP, RIDE, d[SP + 5], hex(mr[2]), d[RIDE + 1]))
-    check(tr[RIDE][3] > 0.8 and tr[RIDE][3] < 0.85, 'ride at the stairs\' foot: his own walk 1.1 x cos 40 = %.3f'
-          % tr[RIDE][3])
+    d = {f: (v, m) for f, v, m, _e, _l in tr}
+    at = (round(1.5 * 0.766044, 3), round(1.5 * 0.642788 + 0.05, 3))
+    check(d[SP][0] == 107.0 and d[SP + 1][0] == 107.0 and getattr(g, 'setpos', [])[:1] == [at] and d[RIDE - 1][1] == 0x221 and
+          d[RIDE + 1] == (107.0, 0) and 0xC not in [m[1] for m in g.mlog if m[0] == 'change'],
+          'v3.4.2 held, stick neutral: building from frame %d, held still (107); on the stairs at frame %d at %s (1.5 '
+          'along from their start); the start\'s motion to frame %d, then his wait, no walk: %s / %s / %s / %s'
+          % (SP + 1, SP + 3, at, RIDE, d[SP], getattr(g, 'setpos', [])[:1], d[RIDE - 1], d[RIDE + 1]))
+    # the stick up / forward: his walk at once (0xC) and up the stairs (103: the belt carries him); let go: he stands
+    # (107) in his wait; down / back on descending stairs: his walk, down them (105)
+    for stick, stickx, v27 in (({SP + 4: 1.0, SP + 9: 0.0}, None, 103.0), (None, {SP + 4: 1.0, SP + 9: 0.0}, 103.0),
+                               ({0: -1.0, SP + 4: -1.0, SP + 9: 0.0}, None, 105.0)):
+        vm, g, tr = run_u(path, SP + 12, stick=stick, stickx=stickx)
+        d = {f: (v, m) for f, v, m, _e, _l in tr}
+        check(d[SP + 4] == (v27, 0xC) and d[SP + 8] == (v27, 0xC) and d[SP + 9][0] == 107.0 and d[SP + 9][1] != 0xC
+              and g.turns == 0,
+              'v3.4.2 on the stairs, stick %s: his walk and %s the stairs (%s) while held, standing (107, no walk) when '
+              'let go: %s / %s / %s' % ('up' if stick and v27 == 103 else 'forward' if stickx else 'down',
+                                        'up' if v27 == 103 else 'down', v27, d[SP + 4], d[SP + 8], d[SP + 9]))
+    vm, g, tr = run_u(path, SP + 6, stick={SP + 4: 1.0}, track=True)
+    check(abs(g.energy[3][0]) < 1e-6, 'v3.4.2 put on the stairs 1.5 along them: the belt carries him (no own walk at '
+          'their foot): energy 3 x %.3f' % g.energy[3][0])
     # down in the ride: the hand-over in two steps
     P = RIDE + 2
     vm, g, tr = run_u(path, P, stick={P: -1.0})
@@ -3080,8 +3195,8 @@ def u333_tests(path, check):
                 want = WANT[name]
                 if want == 'down':
                     ok = t[1] == 137.0 and len(new) == 1 and new[0][4] == (13.0 if lr > 0 else 14.0)
-                else:
-                    ok = t[1] == 103.0 and not new
+                else:                           # v3.4.2: neutral: he stands (107)
+                    ok = t[1] == (107.0 if want is None else 103.0) and not new
                 ok &= g.turns == 0 and g.lr == lr
                 check(ok, 'v3.3.3 ride, facing %+d, frame %d, stick %s: %s (VAR_27 %s, new stairs %s, turns %d)'
                       % (lr, at, name, {'down': 'new descending stairs, down them', 'up': 'up (as it was)',
@@ -3128,20 +3243,26 @@ def u333_tests(path, check):
     check(vm.changes[-1:] == [[0, 0]] and tr[-1][0] == RIDE + 11 + 5 and g.vars.get(0x0F00031B) == 100.0,
           'released in the ride on the ground: stopped (100), Wait after 5 frames (frame %d): %s' % (tr[-1][0], vm.changes))
     vm, g, tr = run_u(path, RIDE + 20, air=True)
-    check(vm.changes[-1:] == [[0xE, 0]] and tr[-1][0] == RIDE + 1, 'in the air, the ride\'s start puts him on the stairs '
-          '(StatusModule 2, 0); if the game finds no ground (still in the air): Fall (not special fall): %s at %d, situ %s'
-          % (vm.changes, tr[-1][0], getattr(g, 'situ', None)))
+    check(vm.changes[-1:] == [[0xE, 0]] and tr[-1][0] == SP + 3 and getattr(g, 'situ', None) == [0],
+          'v3.4.2 in the air, put on the stairs 2 frames after the first step (StatusModule 2, 0; was at the ride\'s '
+          'start, %d); if the game finds no ground (still in the air): Fall (not special fall): %s at %d, situ %s'
+          % (RIDE, vm.changes, tr[-1][0], getattr(g, 'situ', None)))
     vm, g, tr = run_u(path, RIDE + 40, held_until=RIDE + 11, air=True, land=True)
     check(vm.changes[-1:] == [[0, 0]] and tr[-1][0] == RIDE + 16, 'in the air, landed on the stairs: rides; released: '
           'the ground end (Wait after 5): %s at %d' % (vm.changes, tr[-1][0]))
     # released in the stance / the start: the stairs still made at SP, 15 frames of building, the end at the ride's
     # frame (+5 lag)
-    for rel in (5, SP + 6):
+    for rel in (5, SP + 1):
         vm, g, tr = run_u(path, RIDE + 30, held_until=rel)
         built = [f for f, v, _m, _e, _l in tr if v is not None and int(v) % 2 == 1 and f >= rel]
         check(g.spawns[:1] == [(8, 6.0, 0.0, 0.0, 1.0)] and 13 <= len(built) <= 15 and tr[-1][0] == RIDE + 5,
-              'v3.3.3 released at frame %d: the stairs still made at %d, %d frames of building after the release / '
-              'the first step, the end at %d (+5 lag)' % (rel + 1, SP + 1, len(built), tr[-1][0] + 1))
+              'v3.3.3 released at frame %d (before he is on them): the stairs still made at %d, %d frames of building '
+              'after the release / the first step, the end at %d (+5 lag)' % (rel + 1, SP + 1, len(built), tr[-1][0] + 1))
+    # v3.4.2: released once he is on them (from SP + 2): as in the ride, stopped (100), his wait 5 frames later
+    vm, g, tr = run_u(path, RIDE + 30, held_until=SP + 6)
+    check(vm.changes[-1:] == [[0, 0]] and tr[-1][0] == SP + 11 and g.vars.get(0x0F00031B) == 100.0,
+          'v3.4.2 released at frame %d, on the stairs: stopped (100), Wait after 5 frames (frame %d)'
+          % (SP + 7, tr[-1][0] + 1))
 
 
 def v31_tests(path, check, arts_dir=None):
@@ -3572,7 +3693,7 @@ class CaveGame(MoveGame):
                 if e['kind'] == 3:
                     w.lines[n0 + 1] = w.lines[n0 + 1][:6] + (True,)
             hit = w.ray(v.get(0x0F0003D0, 0.0), v.get(0x0F0003D1, 0.0), v.get(0x0F0003D2, 0.0),
-                        v.get(0x0F0003D3, 0.0), i2f(a[1]) > 2.5)
+                        v.get(0x0F0003D3, 0.0), i2f(a[1]) < 2.5)
             if hit:
                 t, x, y, nx, ny = hit
                 ln = math.hypot(v.get(0x0F0003D2, 0.0) - v.get(0x0F0003D0, 0.0),
@@ -3874,7 +3995,7 @@ def v335_tests(path, check, stage_root=None):
                 w = World()
                 w.lines = [l_ for l_ in self.world.lines if l_ is not None] + self.own
                 hit = w.ray(v.get(0x0F0003D0, 0.0), v.get(0x0F0003D1, 0.0), v.get(0x0F0003D2, 0.0),
-                            v.get(0x0F0003D3, 0.0), i2f(a[1]) > 2.5)
+                            v.get(0x0F0003D3, 0.0), i2f(a[1]) < 2.5)
                 if hit:
                     t, x, y, nx, ny = hit
                     ln = math.hypot(v.get(0x0F0003D2, 0.0) - v.get(0x0F0003D0, 0.0),
@@ -3986,7 +4107,7 @@ def v335_tests(path, check, stage_root=None):
         def lt(game, plat_y=plat_y, solid_y=solid_y):
             v = game.vars
             y0, y1, mode = v.get(0x0F0003D1), v.get(0x0F0003D3), v.get(0x0F0003D4)
-            ys = [y for y, pas in ((plat_y, True), (solid_y, False)) if y is not None and (mode > 2.5 or not pas)
+            ys = [y for y, pas in ((plat_y, True), (solid_y, False)) if y is not None and (mode < 2.5 or not pas)
                   and y1 <= y <= y0]
             if ys:
                 v.update({0x0F0003D4: 1.0, 0x0F0003D7: max(ys), 0x0F0003D8: 1.0})
@@ -4216,7 +4337,7 @@ def v336_tests(path, check, stage_root=None):
                 w = World()
                 w.lines = [l_ for l_ in self.world.lines if l_ is not None] + self.own
                 hit = w.ray(v.get(0x0F0003D0, 0.0), v.get(0x0F0003D1, 0.0), v.get(0x0F0003D2, 0.0),
-                            v.get(0x0F0003D3, 0.0), i2f(a[1]) > 2.5)
+                            v.get(0x0F0003D3, 0.0), i2f(a[1]) < 2.5)
                 if hit:
                     t, x, y, nx, ny = hit
                     ln = math.hypot(v.get(0x0F0003D2, 0.0) - v.get(0x0F0003D0, 0.0),
@@ -4397,6 +4518,72 @@ def v336_tests(path, check, stage_root=None):
     check(r['broke'] is not None, 'v3.3.6: a pillar with nothing under it or on its base still breaks (%s)' % r['broke'])
 
 
+def v342_hitbox_tests(game_bin, body_pac, vbn, check):
+    """v3.4.2 (the user: forward air and forward tilt / jab "much larger than the visual ... not so large that it extends
+    as far as it used to no where near the visual"; "Hitboxes are fine reaching into the depth axis, just not missing
+    opponents who may not be on the axis Cementoss is standing in"; down air "make Cementoss' legs larger and hitboxes
+    larger"): the built game.bin's hitboxes, placed by his built motions (TransN's -20 yaw included) at every active
+    frame: every centre on his plane (depth 0); the jabs' and forward air's reach on the plane short of v3.4.1's; the
+    swinging hand inside a hitbox each frame; down air's on the scaled legs (sweetspot thighs / shins, sourspot ankles)"""
+    import acmd
+    import numpy as np
+    import omo
+    import cementoss_v342 as V
+    g = acmd.ACMDFile.load(game_bin)
+    bones = omo.vbn_read(vbn)
+    old_reach = {'attack11': 21.0, 'attack12': 21.0, 'attack13': 22.4, 'attackairf': 30.4}   # v3.4.1's on his plane
+    hand = {'attack11': 'RHandN', 'attack12': 'LHandN', 'attackairf': 'RHandN'}
+    for label, script, mot in V.MOVES:
+        o = V._motion(body_pac, mot)
+        off, fwd, miss = 0.0, -1e9, []
+        for f, hs in V.active(g, script):
+            w = omo.world(o, bones, min(f, o.frames - 1))
+            cs = []
+            for h in hs:
+                c = V.placed(o, bones, f, h)
+                off = max(off, abs(c[0]))
+                fwd = max(fwd, c[2] + math.sqrt(max(h[5] ** 2 - c[0] ** 2, 0.0)))     # its circle on the plane
+                cs.append((c, h[5]))
+            if script in hand:
+                hp = np.array(w[hand[script]])[:3, 3]
+                if not any(math.hypot(hp[1] - c[1], hp[2] - c[2]) <= r for c, r in cs):
+                    miss.append(f)
+        check(off < 0.02, 'v3.4.2 %s: every hitbox centre on his plane at every active frame (off it at most %.3f; '
+              'v3.4.1: jab 3.57, forward air 10.04, down air 1.34)' % (label, off))
+        if script in old_reach:
+            check(fwd < old_reach[script] - 1.5, 'v3.4.2 %s: reach on his plane %.1f ahead, short of v3.4.1\'s %.1f'
+                  % (label, fwd, old_reach[script]))
+        if script in hand:
+            check(not miss, 'v3.4.2 %s: his %s (its glow) inside a hitbox at every active frame (missed at %s)'
+                  % (label, hand[script], miss))
+    # down air: the legs scaled (the motion) and its hitboxes on them; its ids / angles as v3.4.1's
+    o = V._motion(body_pac, 'C05AttackAirLw')
+    bad = []
+    for f, hs in V.active(g, 'attackairlw'):
+        p = V.dair_points(omo.world(o, bones, f))
+        by = {h[0]: (V.placed(o, bones, f, h), h[5]) for h in hs}
+        want = ({0: 'Lthigh', 1: 'Rthigh', 2: 'Lshin', 3: 'Rshin', 4: 'Lfoot', 5: 'Rfoot'})
+        for i, k in want.items():
+            c, r = by[i]
+            if math.hypot(c[1] - p[k][0], c[2] - p[k][1]) > 0.05:
+                bad.append((f, i))
+    sc = g.scripts[acmd.crc('attackairlw')]
+    after, angles = False, {}
+    for c in sc:
+        if c.name == 'Hit_Reset':
+            after = True
+        if c.name in V.HIT:
+            pp = dict(zip(c.info['syntax'], c.params))
+            angles.setdefault('chop' if after else 'link', set()).add((int(pp['ID']), int(pp['Angle']),
+                                                                       round(float(pp['Size']), 2)))
+    chop = sorted(angles.get('chop', ()))
+    check(not bad and chop == [(0, 85, 7.56), (1, 85, 7.56), (2, 85, 5.46), (3, 85, 5.46), (4, 280, 4.5), (5, 280, 4.5)]
+          and {a for _i, a, _r in angles.get('link', ())} == {365},
+          'v3.4.2 down air: its hitboxes on the scaled legs every active frame (off: %s); the chop\'s sweetspot IDs 0 - 3 '
+          '(85 degrees, radii 7.56 / 5.46: v3.4.1\'s 5.04 / 3.64 x 1.5), sourspot 4 / 5 (280, 4.5: 3.0 x 1.5): %s'
+          % (bad[:4], chop))
+
+
 def main():
     path = sys.argv[1]
     if len(sys.argv) > 2:                   # the built fighter_param.bin: his 0x51 / 0x52
@@ -4451,6 +4638,10 @@ def main():
     ball_tests(os.path.dirname(path), check, path, sys.argv[3] if len(sys.argv) > 3 else None)
     support_tests(os.path.dirname(path), check, sys.argv[4] if len(sys.argv) > 4 else None)
     v30_tests(path, check, os.path.join(os.path.dirname(os.path.dirname(path)), 'animcmd', 'body', 'game.bin'))
+    if len(sys.argv) > 3:
+        v342_hitbox_tests(os.path.join(os.path.dirname(os.path.dirname(path)), 'animcmd', 'body', 'game.bin'),
+                          os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(path))), 'motion', 'body',
+                                       'main.pac'), sys.argv[3], check)
     v31_tests(path, check, os.path.dirname(path))
     v33_tests(path, check)
     beta_tests(path, check)

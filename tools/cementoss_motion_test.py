@@ -9,7 +9,8 @@
   hidden at its bind scale 1 from its first frame;
 - the tracks in vbn order (the joint table's 26 first, as vanilla's: gameplay joints follow the order);
 - up air's upper body (v3.3.3): BustN 1.35 and HeadN 1.35 on top at Ness's peak frame; the face, its plates and the
-  helmet (HatN / FaceN) are HeadN's children, so they grow with it (no track of their own scales them back).
+  helmet (HatN / FaceN) are HeadN's children, so they grow with it (no track of their own scales them back);
+- v3.4.2: down air's legs (LLegJ / RLegJ x 1.5 over its hits).
 """
 import os
 import sys
@@ -99,6 +100,20 @@ def main():
     smaller = [b for b in face + ['HatN', 'FaceN'] if b in hashes and ua.node(hashes[b]) and
                min(min(ua.sample(hashes[b], f)[2]) for f in range(ua.frames)) < 0.999]
     check(not smaller, 'up air: no head child keyed smaller (%s)' % smaller)
+    # v3.4.2 (the user: "please make Cementoss' legs larger ... for down air"): LLegJ / RLegJ (each whole leg) x 1.5 over
+    # the link hits and the chop (frames 7 - 20), 1 up to frame 3 and from 26; the knees / feet not keyed smaller
+    import cementoss_v342 as V342
+    da = pick('C05AttackAirLw')
+    for leg in ('LLegJ', 'RLegJ'):
+        s_ = [da.sample(hashes[leg], f)[2] for f in range(da.frames)]
+        ok = all(abs(c - V342.DAIR_LEG_PEAK) < 1e-3 for f in range(7, 21) for c in s_[f])
+        ok &= all(abs(c - 1.0) < 1e-3 for f in list(range(0, 4)) + list(range(26, da.frames)) for c in s_[f])
+        ok &= all(s_[f][0] >= s_[f - 1][0] - 1e-4 for f in range(1, 8))
+        check(ok, 'v3.4.2 down air: %s scale %.2f over frames 7 - 20 (the link hits 10 - 12, the chop 14 - 15), 1 at '
+              '0 - 3 and 26 on: %s' % (leg, V342.DAIR_LEG_PEAK, [round(v[0], 2) for v in s_[:28]]))
+    small = [b for b in ('LKneeJ', 'RKneeJ', 'LFootJ', 'RFootJ', 'LToeN', 'RToeN') if da.node(hashes[b]) and
+             min(min(da.sample(hashes[b], f)[2]) for f in range(da.frames)) < 0.999]
+    check(not small, 'v3.4.2 down air: no knee / foot / toe keyed smaller (the legs grow whole): %s' % small)
     print('%d failed' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

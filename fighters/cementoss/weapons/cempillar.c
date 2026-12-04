@@ -988,6 +988,14 @@ float cm_inset() { return 0.02f; }
 float cm_hx;            // the last probe's contact (world)
 float cm_hy;
 
+// v3.4.2: Line_Test's mode is Space + 2 x Floors, and Floors 1 LEAVES OUT the passable (drop-through) lines
+// (tools/line_test_cave.py: `all` = !(mode & 2); on the game's code: tools/cementoss_cave_test.py). v2.4 - v3.4.1 had
+// it the other way round everywhere: falling balls went through platforms and slab tops, support probes meant to see
+// them missed them (a pillar on a slab broke as it finished growing: the quick shrinking crumble), and sweeps meant for
+// solid lines stopped at platforms. Every call now names what it wants
+float cm_lt_all() { return 1.0f; }      // world space, every line: passable platforms / slab tops counted
+float cm_lt_solid() { return 3.0f; }    // world space, solid lines only
+
 int cm_probe(float x0, float y0, float x1, float y1, int pass)
 {
     WorkModule(0, x0, 0x0f0003d0);
@@ -996,11 +1004,11 @@ int cm_probe(float x0, float y0, float x1, float y1, int pass)
     WorkModule(0, y1, 0x0f0003d3);
     if (pass)
     {
-        WorkModule(0, 3.0f, 0x0f0003d4);    // world space, passable platforms counted
+        WorkModule(0, cm_lt_all(), 0x0f0003d4);     // passable platforms counted
     }
     else
     {
-        WorkModule(0, 1.0f, 0x0f0003d4);    // solid lines only
+        WorkModule(0, cm_lt_solid(), 0x0f0003d4);   // solid lines only
     }
     if (WorkModuleF(0, 0x0f0003d4) < 0.5f)
     {
@@ -1402,7 +1410,7 @@ float cm_free(float x, float y, float dx, float dy, float len)
     WorkModule(0, y + dy, 0x0f0003d1);
     WorkModule(0, x + dx * len, 0x0f0003d2);
     WorkModule(0, y + dy * len, 0x0f0003d3);
-    WorkModule(0, 1.0f, 0x0f0003d4);
+    WorkModule(0, cm_lt_solid(), 0x0f0003d4);    // v3.4.2: solid only, as meant (was every line)
     if (WorkModuleF(0, 0x0f0003d4) < 0.5f)
     {
         return len;
