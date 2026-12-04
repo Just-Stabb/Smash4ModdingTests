@@ -70,6 +70,8 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0060-smash4-rollback-deferred-instance-release.patch` | the model instances of render data 0046 tears down released 4 frames later, after the pending frames are drawn; a rollback's parts timed; a lighter heap check to choose (phase 2, on top of 0001 - 0059): run 54 ended the doubled sound, but the one-frame misplaced effects stayed at every depth (run 54's shot one frame before 0046's teardowns, whose NU instances are deleted while the pending frames draw them) and 4 frames back every 4th frame with the byte check on ran at 54 - 59 fps. `CEMU_SMASH4_RB_RD_DEFER` (4 frames; 0: as before), `CEMU_SMASH4_RB_HEAP_CHECK=restore` (one heap check a rollback), the `0060:` timing line |
 | `patches/0061-smash4-rollback-misplaced-effect-detection.patch` | the one-frame misplaced or black effects found by the logs (phase 2, on top of 0001 - 0060): the user can't see them reliably. `CEMU_SMASH4_FXJUMP=1` records each draw call's effect-heap and rendering-area buffers' bytes (hashes) and flags a GPU draw that reads bytes none of them had, as FJ lines (frame, match timer, rollback, nearest teardown, buffer, shaders, the bytes as built and drawn) |
 | `patches/0062-smash4-rollback-detector-noise-instance-watch.patch` | 0061's noise cut and the black dust's memory watched (phase 2, on top of 0001 - 0061): run 56's FJ lines were the game's writes after a draw call and reset records. Each address keeps 6 builds with size and kind, the bytes are hashed again at the next live save, only the effect heap by default (`CEMU_SMASH4_FXJUMP=2` adds the rendering area), no line before the match; every model instance 0046 / 0060 releases is watched for 8 frames and the GPU's reads over it compared with its bytes before the release (FR lines) |
+| `patches/0063-smash4-rollback-frame-rate-cuts-draws-written.patch` | The frame rate cut and measured, the draws written (phase 2, on top of 0001 - 0062): re-run saves no later rollback lands on merged into the batch's next one (`CEMU_SMASH4_RB_RERUN_SAVES`), 0025 reuses 0023's walk, every present timed (late ones counted every 600 frames, batches by wall time); the GPU check sees the remapped uniform blocks (the models') and, while 0062 watches, the textures; `CEMU_SMASH4_FXJUMP=watch`; `CEMU_SMASH4_FXDRAWS` writes every draw of chosen live frames with its bytes |
+| `patches/0064-smash4-unattended-runs.patch` | Unattended runs (phase 2, on top of 0001 - 0063): the menus recorded once and replayed by scene (`CEMU_SMASH4_MENUTAPE`), `smash4_done.txt` written when the run is over or has failed (`CEMU_SMASH4_AUTO_EXIT`, `AUTO_START_WAIT`, `AUTO_STOP_FRAME`), for `RUN58.bat` / `smash4_auto.ps1` to close Cemu and go on |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -155,6 +157,8 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0059-smash4-rollback-correctio
 git apply path\to\Smash4ModdingTests\cemu\patches\0060-smash4-rollback-deferred-instance-release.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0061-smash4-rollback-misplaced-effect-detection.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0062-smash4-rollback-detector-noise-instance-watch.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0063-smash4-rollback-frame-rate-cuts-draws-written.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0064-smash4-unattended-runs.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -3101,7 +3105,100 @@ FR lines' text; the watch let go 8 frames on; deferred watches counted; off) pas
 warning in `Smash4Probe.cpp` with GCC's `-Wall -Wextra`.
 Built with MSVC on Actions: run 47344583173 (commit 5b3c5e3; every step passed; no warning in the changed files).
 
-## Where phase 2 stands (after run 56)
+## The frame rate, and the draws written (0063)
+
+Run 57 (`docs/rollback-phase2.md`, "Results: run 57"): 4 frames back every 4th frame ran at 57 - 59 live frames a second with or
+without 0061's detector (P145 / P148), 2 frames back on wrong guesses at 60.0 (P146). A sync batch took 10.5 ms on average: the
+restore 2.4 ms (heap check before it 0.64, 0025's block walk 0.62, pages put back 0.39, copies 0.17) plus heap checks after it
+(0.2) and after the batch (0.29), and four re-run passes of about 1.9 ms (the step 0.78, the save 0.33, the draw side the rest).
+The draw side waits about 9 ms a frame for the render, so the logic thread's own work is about 7.7 ms a frame and a batch has
+about 9 ms of room in its frame. 0062's watch saw no read of a released instance, and 0061's last FJ lines were noise (none near
+the back-air trail at 0:04).
+
+0063:
+- **Re-run saves merged** (`CEMU_SMASH4_RB_RERUN_SAVES=reach`, the default; `=all` as before). A rollback begins at frame
+  `p0`; the next can't go back before `L + every - depth` in sync (`L` the batch's last save, the next rollback at the next
+  multiple of `RB_EVERY`, as deep as this one) or `L + RB_GAP` in mispredict. A re-run save before that frame isn't made: its
+  pages stay with the write watch and go, with the pre-images of the last save made (the batch's restored point), into that
+  save's delta at the batch's next made save; the frames between keep an empty delta and are marked merged. A restore across
+  them is whole; one back to a merged frame is refused ("save point N was merged into an earlier one (0063)", counted). In sync
+  every 4th frame 4 back, 3 of the 4 re-run saves go (about 0.9 ms a batch by run 57's 0.3 ms a save); in mispredict all but the
+  last.
+- **0025 reuses 0023's walk.** The heap check before a restore keeps each heap's used blocks and 0025's check right after takes
+  them (sorted only if they aren't) instead of walking the chain again (most of its 0.62 ms, not measured yet).
+- **Heap checks only before restores** in run 58's play bats (`CEMU_SMASH4_RB_HEAP_CHECK=restore`, 0060): about 0.5 ms a batch.
+- **The frame rate in the logs.** Every game present (Latte's thread, after `SwapBuffers`) is timed against the one before; every
+  600 frames a line: `0063: presents N (F a second between them), late (over 20 ms after the one before) n (over 25 ms, over
+  41.7 ms; within 2 presents of a restore k of the m presents there), the longest; batches by wall time: under 6 ms, 6 - 8,
+  8 - 10, 10 - 12, 12 - 16, 16 or more (the longest); re-run saves merged ... into ... made ones (... pages), rollbacks refused for
+  a merged save point; 0025's block lists from 0023's walk ..., walked again ...`. At 60 Hz with vsync a late present is a frame
+  shown twice (33.3 ms).
+- **The models' uniform blocks seen.** Cemu gives a shader whose uniform reads all use fixed offsets (the models') its uniforms in
+  the remapped mode, which reads the entries straight from memory at the draw; 0049's hook only passed the blocks of the other
+  mode. Now each remapped block is passed too (its start to the end of the last entry read), and while 0062 watches a released
+  instance the draw's textures (kind `t`, base address, pitch x height x 4 bytes, at most 4 MiB). So FR lines can appear now.
+- **`CEMU_SMASH4_FXJUMP=watch`:** 0062's watch of the released instances without 0061's FJ check (`=1` / `=2` as before).
+- **`CEMU_SMASH4_FXDRAWS=from-to[,from-to ...]`** (live frames, up to 4 windows): every GPU draw made while the newest live frame
+  is in a window, with a buffer in the effect heap or the rendering area, written to `smash4_fxdraws_s<session>.txt`: `D <live>
+  g<GPU frame> r<restores> s<GPU frames since the last restore> vs <hash> ps <hash>`, then per buffer `<a|v|p|g><e|r>[c]<address>
+  +<size>#<hash>:<hex>` (`c`: read from 0058 / 0059's copy, the address it copies; the first 0x80 bytes of a uniform block, 0x40 of
+  an attribute buffer); 64 MiB at most, a `0063` line every 600 frames. `tools/rollback/compare_fxdraws.py LIVE REF` lists the
+  draws of a rollback run that a run without rollbacks (same tape, same windows) didn't make, with the floats each read and the
+  nearest reference draw's: the direct check of a misplaced first frame (an emitter's matrix or position in its uniform block).
+
+The effect barrier (Brawlback's `SnapshotExecutionBarrier`: before a restore, wait until the command manager is idle with no
+frame queued, drain the GPU, then restore) isn't built. Here the command manager always holds the lists of the two frames before
+the rollback when one begins (they are the frames on their way to the screen: 0055 / 0057), and 0050 showed every render was
+already presented at rollback begin, so "nothing queued" means letting those two frames be called and presented first: up to two
+vsyncs (33 ms) at every rollback, against the 0 - 1 ms the frame has left. At sync every 4th frame that is about 30 fps; with
+rollbacks every 5 frames (P146) still well under 60. That contradicts the frame-rate exit condition; the alternative kept is to
+make what the pending lists read consistent (0057 - 0059's copies, 0060's deferred release) and find the remaining misplaced
+draw with the FXDRAWS comparison. The particles' random course (the effect library's own random state) isn't reseeded yet.
+
+Checked here: 0001 - 0064 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from);
+`cemu/tests/rollback_store_test.cpp` (0063: sync every 4th frame 4 back over 8 batches with the re-run saves merged, the state
+after each batch the first run's and the mirror equal to memory, the merged frames marked, a rollback back to one refused, one
+6 frames back across them whole, `=all` making every save; 0025 taking 0023's walk; FXDRAWS' windows, a draw in and out of
+them, its line's text, a texture left out; `FXJUMP=watch` recording nothing; the presents' late counts and the batches' bands;
+0064's cases below) passes, also with AddressSanitizer and UBSan; no warning in `Smash4Probe.cpp` with GCC's `-Wall -Wextra`.
+`tools/rollback/compare_fxdraws_test.py` passes.
+
+## Unattended runs (0064)
+
+The user asked for runs that need nobody at the PC: one file to start, one zip to send. 0064 and run 58's files:
+- **The menus replayed** (`CEMU_SMASH4_MENUTAPE=record | replay`, `CEMU_SMASH4_MENUTAPE_FILE`, default `smash4_menutape.bin` in
+  the log folder; run 58 uses `menutape_C8.bin`). Outside battle sessions the game's own pad reads (the three sites the input
+  tape hooks: VPADRead, KPADReadEx, HPADRead) are recorded, each with the scene and its index among that scene's reads. The scene
+  is the object the main loop steps (`[r31 + 0x160]` at the scene-step hook `0x033FA7D4`, with its first word); each change is
+  logged (`[auto] scene N: the main loop steps ...`, 300 at most). In replay, a scene's start puts the tape on that scene's first
+  recorded read, so a load that takes longer than it did when recorded shifts nothing past the next scene's start; a read with no
+  record (another count or kind) is left to the live pads; the counts go in the logs and in `smash4_done.txt`. Battles still
+  replay the input tape (`CEMU_SMASH4_TAPE`), so the battle is C8's whatever the menus did.
+- **The run's end** (`CEMU_SMASH4_AUTO_EXIT=N`): `smash4_done.txt` in the log folder says `OK` N seconds after the battle session
+  ends (`CEMU_SMASH4_AUTO_STOP_FRAME=F`: at the battle's frame F instead), or `FAILED: ...` at once when no battle starts within
+  `CEMU_SMASH4_AUTO_START_WAIT` seconds (300) of the game's first scene step, when a second battle starts, or when the first battle
+  isn't the input tape's (its G checksum differs from the reference's, or the input tape stops, in its first 60 frames).
+- **`smash4_auto.ps1`** (run 58's zip): waits for that file (or Cemu closing, or a time limit), closes Cemu (asked, then forced
+  after 20 s), prints the state; finds the game's `cross_f.rpx` in Cemu's `mlc01` folder, its `mlc_path` or its game paths
+  (`settings.xml`); zips the run's files. It reads and writes only Cemu's folder and its log folder.
+- **`RUN58.bat`** runs P149 - P154 in turn (`call P15x_....bat auto`, Cemu started with `-g <the game>`), records the menus the
+  first time (P149 with `record`: the user sets up the match once), keeps each session's `smash4_done.txt` as `P15x_smash4_done.txt`,
+  writes `run58_summary.txt`, and zips everything into `Run58_results.zip` next to `Cemu.exe`. If a session's automatic start
+  fails, its files are kept as `P15xfailed_...` and the rest of the run asks for the user, session by session, as before.
+
+Not confirmed: that `[r31 + 0x160]` changes once per scene (if it changes every frame, the key falls back to the frame count
+since the last change, and longer loads can shift the menu presses: the `[auto] scene` lines say which); that the game's menus
+are the same on every boot (a remembered cursor, a save message at another time); `smash4_auto.ps1` hasn't been run here (no
+PowerShell in this environment).
+Visual checks of whole frames (captured, hashed per region, against the reference) aren't built: they need a readback in the
+renderer that can't be tried here, and until the particles' random course is reseeded every frame with particles would differ.
+The FXDRAWS comparison checks the draws' bytes instead.
+
+Checked here: the menu tape recorded over two scenes and replayed with a read fewer in the first (the next scene's start puts
+it back on its reads), a read past the tape left to the live pads, `smash4_done.txt`'s OK after the session's end, FAILED on a
+second battle and on no battle in time (`cemu/tests/rollback_store_test.cpp`).
+
+## Where phase 2 stands (after run 57)
 
 Run 47 (`docs/rollback-netplay.md`, "Phase 2 results: run 47" and "Phase 2 milestone"): with 0001 - 0053, sync rollbacks two
 frames deep, every 4th frame (P104) and every frame (P106), keep the match's gameplay identical to the run without rollbacks and
@@ -3119,10 +3216,13 @@ and the flash, and 0053's counts match: every range the restores changed (52 - 2
 | `CEMU_SMASH4_DRAWTRACK` | `0` | 0045's draw hashing: a diagnostic, on by default |
 | `CEMU_SMASH4_RB_CHECK` | `0` | the sync test's byte check (0.24 ms a rollback in run 54, enough to tip 4 frames back every 4th frame under 60 fps); keep it for tests |
 | `CEMU_SMASH4_GPUCHECK`, `GPUSEQ`, `DRAWREC`, `DRAWREFS`, `FXDUMP`, `FXWORDS`, `GAMEPLAY_VALUES` | unset | diagnostics |
-| `CEMU_SMASH4_FXJUMP` | unset (off); `1` in tests | 0061 / 0062's detector of effects drawn from bytes no draw call built (`1` the effect heap and the released instances, `2` the rendering area too); run 56: about 1.2 ms a frame with the rendering area (0061), run 57 measures `1` |
+| `CEMU_SMASH4_FXJUMP` | unset (off); `watch` in tests | 0061 / 0062's detector (`1` the effect heap and the released instances, `2` the rendering area too) was noise in run 57; `watch` keeps only 0062's watch of the released instances (0063) |
+| `CEMU_SMASH4_FXDRAWS` | unset | 0063: every draw of chosen live frames written with its bytes (a diagnostic) |
+| `CEMU_SMASH4_RB_RERUN_SAVES` | default (`reach`) | 0063: re-run saves no later rollback lands on merged (`all`: every one made, run 57's cost) |
+| `CEMU_SMASH4_MENUTAPE`, `CEMU_SMASH4_AUTO_EXIT`, `AUTO_START_WAIT`, `AUTO_STOP_FRAME` | unset | 0064: unattended test runs |
 | `CEMU_SMASH4_RB_PRESENT_WAIT` | unset (off) | 0050's wait never helped |
 | `CEMU_SMASH4_RB_DL_KEEP`, `CEMU_SMASH4_RB_DL_REDIRECT`, `CEMU_SMASH4_RB_DL_CALL`, `CEMU_SMASH4_RB_EFT_RINGCOPY`, `CEMU_SMASH4_RB_SND_WINDOW`, `CEMU_SMASH4_RB_SKIP_STREAM`, `CEMU_SMASH4_RB_RD_DEFER` | default (`count`, `auto`, on, `auto`, on, `wait`, 4) | 0054 - 0060: needed 3+ frames back and for corrections (run 49: the stream wait works; run 51: 2 frames back clean with the redirect, 4 frames back crashed with it and without it; run 52: 0057's copies end the crashes and flashes at 4 frames, the effects stay choppy; run 53: 0058 ends the choppiness; run 54: 0059 ends the doubled sound; run 56: 0060 ends the black dust, P144 with `RB_RD_DEFER=0` still had it) |
-| `CEMU_SMASH4_RB_HEAP_CHECK` | default (on); `restore` measured | 0023's heap checks around every restore; run 56's P143 (`restore`, one check a rollback) saved about 0.2 ms a rollback, no difference to the user |
+| `CEMU_SMASH4_RB_HEAP_CHECK` | `restore` (run 58); default (on) | 0023's heap checks around every restore; run 56's P143 (`restore`, one check a rollback) saved about 0.2 ms a rollback, no difference to the user |
 | `CEMU_SMASH4_RB_DEPTH` / the netplay's rollback limit | at most 4 | run 53: 7 frames back takes 14.8 ms a batch (55 fps on the user's PC) and still garbles the HUD; 4 takes 10.7 ms and plays at full speed |
 
 Run 48 (the first misprediction run) showed that the above holds 2 frames deep only and that corrections stopped at the first music
@@ -3143,8 +3243,12 @@ Run 56 (run 55 was replaced before it ran): no black dust with 0060 at any depth
 fix. 2 and 4 frames on wrong guesses played at 60 fps with single-frame dips and no sound or snapping problems; 4 frames back every
 4th frame at 54 - 60 with 0061's detector on. The detector's lines were noise (0062 cuts it and watches the released instances);
 whether depth 4 every 4th frame holds 60 without it is run 57's P148.
+Run 57: it doesn't (57.8 - 59.6 live frames a second without the detector): a 10.5 ms batch every 4th frame runs past the frame's
+room; 2 frames back on wrong guesses holds 60.0. The black dust (0060 off) falls one frame before each teardown; 0062 couldn't see
+the models' reads (Cemu's remapped uniforms). 0063 cuts the batch (merged re-run saves, one heap walk) and counts late presents;
+0064 makes the runs unattended. Holding 60 fps at depth 4 every 4th frame and in mispredict 4 is now an exit condition of phase 2.
 
-The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0062 into a few patches
+The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0064 into a few patches
 with these defaults, and the plan for what's left before real netplay (misprediction mode, the transport, depth, the particles'
 random course, rumble), are in `docs/rollback-netplay.md`, "What's left before real netplay".
 

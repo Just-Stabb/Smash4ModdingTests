@@ -3129,6 +3129,32 @@ error, the first G mismatch after the match's end (3949 / 3950; P143 4504, in th
 - **Run 57** (`docs/rollback-phase2.md`): P145 (sync 4 back every 4th frame), P146 (mispredict 2), P147 (the dust check, 0060 off,
   to 0:20), P148 (P145 without the detector, the speed).
 
+### Phase 2 results: run 57, P145 - P148 (2026-12-04): the dips aren't the detector; the dust one frame before each teardown
+
+- **Speed:** sync 4 back every 4th frame at 57.1 - 58.9 live frames a second with the detector (P145), 57.8 - 59.6 without it
+  (P148); mispredict 2 at 59.9 - 60.0 (P146). A sync batch is 10.5 ms on average (restore 2.4 ms, heap checks 1.1 in all, 0025's
+  walk 0.6, four re-run passes of 1.9 with a 0.33 ms save each); the logic thread has about 9 ms of room in a frame.
+- **Dust (P147, 0060 off):** the five times the user noted are each one frame before a 0046 teardown. 0062's watch counted no
+  read of the released instances because Cemu's remapped uniforms (the models' shaders) never reached the GPU check.
+- **Detector:** the remaining FJ lines are noise (attribute buffers in bursts at the same frames with and without rollbacks; none
+  near the back-air trail at 0:04). Kept only as 0062's watch.
+- **The user's new conditions:** holding 60 fps at sync depth 4 every 4th frame and in mispredict 2 / 4 is an exit condition of
+  phase 2, before netplay; test runs should run unattended.
+
+### Phase 2, after run 57: the frame rate cut, the draws written, unattended runs (patches 0063, 0064, 2026-12-04)
+
+- **0063:** re-run saves no later rollback can land on merged into the batch's next made save (`CEMU_SMASH4_RB_RERUN_SAVES=reach`,
+  the default); 0025 reuses 0023's walk; every present timed, late ones counted every 600 frames with the batches' wall time; the
+  remapped uniform blocks (and, while watching, the textures) passed to the GPU check; `CEMU_SMASH4_FXJUMP=watch`;
+  `CEMU_SMASH4_FXDRAWS` writes the draws of chosen frames with their bytes, `tools/rollback/compare_fxdraws.py` compares two runs.
+- **0064:** the menus recorded once and replayed by scene (`CEMU_SMASH4_MENUTAPE`), `smash4_done.txt` when a run is over or has
+  failed (`CEMU_SMASH4_AUTO_EXIT`); `RUN58.bat` runs the whole set and zips it.
+- **Not done this round:** the effect barrier (waiting until the command manager has nothing queued costs up to two vsyncs at
+  every rollback here, against the frame-rate condition: `cemu/README.md`, 0063), the particles' reseed, whole-frame visual
+  checks.
+- **Run 58** (`docs/rollback-phase2.md`): P149 the reference (and, the first time, the menus recorded), P150 / P151 sync speed with
+  and without 0063's cuts, P152 mispredict 4, P153 the draws against P149's, P154 the dust's reads; all unattended after P149.
+
 ### What's left before real netplay (plan, 2026-12-04)
 
 In priority order; a "round" is a patch plus a test run by the user (about half a day of work each, plus the user's time).
@@ -3154,6 +3180,8 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    effect with the teardowns off (P135) says there is another cause. 0061 makes the logs find these effects (run 56, replacing run 55).
    Run 56: no black dust with 0060 (P140 - P143), the dust back without it (P144); 2 and 4 frames on wrong guesses at 60 fps with
    no sound or snapping problems. 0061's lines were noise; 0062 cuts it and watches the released instances (run 57).
+   Run 57: the dust falls one frame before each teardown; the watch was blind to the models' uniforms (0063 fixes that); the
+   misplaced first frames are checked directly by 0063's draw dumps against a run without rollbacks (run 58).
 2. **The transport, 5 - 10 rounds.** GekkoNet (BSD-2, as Brawl Online uses) for input exchange, prediction, frame advantage and
    pacing; the session start at the first simulation frame (each side loads alone, as Brawl Online does); inputs through 0003's
    tape path (frame-anchored); the G checksum exchanged as the desync digest (cheap; the V lines and dumps on a mismatch for
@@ -3174,6 +3202,12 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
    only a later rollback can need (about 1 ms of a 4-frame batch in sync). Run 56: the light heap check saves about 0.2 ms a
    rollback (P143), not visible to the user; with 0061 on, the game's side still waits about 9 ms a frame for the graphics side,
    so the dips more likely come from the graphics and GPU threads (the detector's 1.2 ms among them); P148 measures it.
+   Run 57: P148 (no detector) still dips to 57.8 - 59.6: the 10.5 ms batch every 4th frame is past the frame's room (about 9 ms).
+   **60 fps at depth 4 every 4th frame and in mispredict 2 / 4 is now an exit condition of phase 2.** 0063 merges the re-run
+   saves no rollback can land on (about 0.9 ms a sync batch), shares 0023 / 0025's heap walk (up to 0.6 ms), and run 58 plays
+   with the heap check before restores only (about 0.5 ms): about 8.5 - 9 ms a batch expected, unconfirmed; the logs now count
+   late presents. If that isn't enough, the next cuts are the re-run passes' draw sides (about 0.8 ms each, but they keep the
+   effects' state), fewer restored pages, and the restore's remaining walks.
 4. **The particles' random course, 1 - 2 rounds.** Visual only (the gameplay checksum matches), but two peers would see different
    particles. P107 (no rollback) and P90 (no rollback) already differ at frame 241, and P105 kept P107's course until 579 and then
    drifted a little, inside the match: so it isn't only the menus, part of it follows host timing. The likely source is the

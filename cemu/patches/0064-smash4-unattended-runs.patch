@@ -1,0 +1,385 @@
+Smash 4 rollback phase 2, run 58 on: unattended runs; applied after 0001-0063 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+The menus before and after a battle are recorded once (CEMU_SMASH4_MENUTAPE=record) and replayed (=replay): the game's own pad
+reads outside battle sessions, at the three sites the input tape hooks, keyed by the scene the main loop steps ([r31 + 0x160] at
+the scene-step hook, with its first word) and the read's index in it; a scene's start puts the replay on that scene's first
+recorded read, so a longer load shifts nothing past it. CEMU_SMASH4_AUTO_EXIT=N writes smash4_done.txt N seconds after the
+battle session ends (OK), or at once when no battle starts in CEMU_SMASH4_AUTO_START_WAIT seconds, a second battle starts, or
+the first battle isn't the tape's (its gameplay checksum differs from the reference's, or the input tape stops, in its first
+60 frames: FAILED); CEMU_SMASH4_AUTO_STOP_FRAME=F ends it at the battle's frame F. RUN58.bat and smash4_auto.ps1 wait for that
+file and close Cemu.
+cemu/README.md "Unattended runs (0064)", docs/rollback-phase2.md "Run 58".
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 0cb314b..dd66a72 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -1646,11 +1646,17 @@ namespace Smash4Probe
+ 		return r;
+ 	}
+ 
++	static void MtPad(PPCInterpreter_t* hCPU, uint32 kind);   // 0064
++	static void AutoFail(const std::string& why);              // 0064
++	static void AutoSession(bool start);                       // 0064
++
+ 	static void ReplayStop(const std::string& why)
+ 	{
+ 		Log("[det] tape: replay stopped at session {} frame {} read {}: {}; live pads from here ({} reads replayed)", s_sessionIndex, s_frame, s_padIndex, why,
+ 			s_tapeRecordsReplayed);
+ 		s_replayOn = false;
++		if (s_session && s_sessionIndex == 1 && s_frame <= 60)
++			AutoFail("the input tape stopped in the battle's first second (" + why + ")"); // 0064
+ 	}
+ 
+ 	// end of a frame in replay: the tape still holds reads for it (or an earlier one): the game made fewer reads
+@@ -1669,7 +1675,10 @@ namespace Smash4Probe
+ 	static void Det_OnPadResult(PPCInterpreter_t* hCPU, uint32 kind)
+ 	{
+ 		if (!s_session)
++		{
++			MtPad(hCPU, kind);                        // 0064: the menus' reads (the menu tape)
+ 			return;
++		}
+ 		if (CurThreadDet() != s_logicThread)
+ 		{
+ 			if (!s_otherThreadLogged)
+@@ -2730,6 +2739,9 @@ namespace Smash4Probe
+ 					mismatch = true;
+ 					Log("[det] gameplay checksum: FIRST MISMATCH with the reference at session {} frame {}: {} here, {} there (the V lines in the checksum log say what)",
+ 						s_sessionIndex, s_frame, gTotal, it->second);
++					if (s_sessionIndex == 1 && s_frame <= 60)
++						AutoFail(fmt::format("the battle isn't the reference's: its gameplay checksum differs at frame {} (another stage, "
++							"fighter, rule or level?)", s_frame)); // 0064
+ 					s_csLog << fmt::format("# first gameplay (G) mismatch with the reference at session {} frame {} (reference {})\n", s_sessionIndex, s_frame, it->second);
+ 				}
+ 			}
+@@ -14914,6 +14926,7 @@ namespace Smash4Probe
+ 		}
+ 		if (s_tapeMode == 1)
+ 			TapeFlush();
++		AutoSession(false);                           // 0064
+ 		Rb_SessionEnd();                              // 0007
+ 		if (s_vclock)
+ 			s_fixStopwatch = true;                    // the next frame time would span virtual -> real
+@@ -14926,6 +14939,7 @@ namespace Smash4Probe
+ 
+ 	static void Det_StartSession(uint32 self)
+ 	{
++		AutoSession(true);                            // 0064
+ 		s_session = true;
+ 		s_detArmed = false;
+ 		s_sessionIndex++;
+@@ -15043,9 +15057,277 @@ namespace Smash4Probe
+ 		s_rbInStepNow = true;                         // 0008: the scene step runs next (until its return, 0x033FA7E8)
+ 	}
+ 
++	// ---- 0064: unattended runs ----
++	// The menus before and after a battle replayed from a menu tape, and the run's end written to smash4_done.txt (the batch files
++	// wait for that file, then close Cemu). CEMU_SMASH4_MENUTAPE=record | replay (CEMU_SMASH4_MENUTAPE_FILE, by default
++	// smash4_menutape.bin in the log folder): the game's own pad reads outside battle sessions (the three sites the input tape
++	// hooks), each keyed by its scene and its index among the scene's reads. A scene is the object the main loop steps ([r31 +
++	// 0x160] at the scene-step hook 0x033FA7D4) with its first word: when that changes, the replay goes to the scene's first
++	// recorded read, so a load that takes longer than it did when recorded shifts nothing past the next scene's start. A read the
++	// tape has no record for (another count or kind) is left to the live pads. CEMU_SMASH4_AUTO_EXIT=N: N seconds after the battle
++	// session ends, smash4_done.txt says OK; it says FAILED when no battle starts within CEMU_SMASH4_AUTO_START_WAIT seconds (300)
++	// of the game's first scene step, when a second battle starts, or when the first battle isn't the input tape's (its gameplay
++	// checksum differs from the reference's, or the input tape stops, in its first 60 frames). CEMU_SMASH4_AUTO_STOP_FRAME=F: OK
++	// at the first battle's frame F instead (a session cut short).
++#pragma pack(push, 1)
++	struct MtRecord
++	{
++		uint32 scene, read;
++		uint8 kind, reserved0;
++		uint16 len;
++		sint32 ret;
++		uint32 err;
++	};
++#pragma pack(pop)
++	static_assert(sizeof(MtRecord) == 20);
++	static uint32 s_mtMode = 0;                       // 0 off, 1 record, 2 replay
++	static std::ofstream s_mtOut;
++	static std::vector<uint8> s_mtBuf, s_mtIn;
++	static std::vector<size_t> s_mtRecs;
++	static std::unordered_map<uint32, size_t> s_mtSceneFirst; // replay: a scene's first record
++	static size_t s_mtCursor = 0;
++	static uint32 s_mtScene = 0, s_mtRead = 0, s_mtSceneObj = 0, s_mtSceneCls = 0;
++	static uint64 s_mtWritten = 0, s_mtApplied = 0, s_mtMissed = 0, s_mtLive = 0, s_mtJumps = 0;
++	static bool s_autoOn = false, s_autoDone = false;
++	static uint32 s_autoExitSec = 0, s_autoStartWaitSec = 300, s_autoStopFrame = 0, s_autoBattles = 0;
++	static sint64 s_autoBootNs = 0, s_autoEndNs = 0;
++
++	static void MtFlush()
++	{
++		if (s_mtOut.is_open() && !s_mtBuf.empty())
++		{
++			s_mtOut.write((const char*)s_mtBuf.data(), s_mtBuf.size());
++			s_mtOut.flush();
++			s_mtBuf.clear();
++		}
++	}
++
++	static MtRecord MtAt(size_t i)
++	{
++		MtRecord r;
++		memcpy(&r, s_mtIn.data() + s_mtRecs[i], sizeof(r));
++		return r;
++	}
++
++	// the tape's bytes (replay): records and each scene's first
++	static void MtParse()
++	{
++		s_mtRecs.clear();
++		s_mtSceneFirst.clear();
++		s_mtCursor = 0;
++		size_t off = 12;
++		while (off + sizeof(MtRecord) <= s_mtIn.size())
++		{
++			MtRecord r;
++			memcpy(&r, s_mtIn.data() + off, sizeof(r));
++			if (off + sizeof(r) + r.len > s_mtIn.size())
++				break;                                // cut short (Cemu closed while recording)
++			s_mtSceneFirst.emplace(r.scene, s_mtRecs.size());
++			s_mtRecs.push_back(off);
++			off += sizeof(r) + r.len;
++		}
++	}
++
++	static void MtOpen()
++	{
++		const fs::path p = UserFile(Setting("CEMU_SMASH4_MENUTAPE_FILE"), "smash4_menutape.bin");
++		if (s_mtMode == 1)
++		{
++			s_mtOut.open(p, std::ios::binary | std::ios::trunc);
++			if (!s_mtOut.is_open())
++			{
++				Log("[auto] menu tape: can't write {}; not recorded", p.string());
++				s_mtMode = 0;
++				return;
++			}
++			const uint32 version = 1;
++			s_mtOut.write("S4MENU01", 8);
++			s_mtOut.write((const char*)&version, 4);
++			s_mtOut.flush();
++			Log("[auto] menu tape: recording the menus' pad reads to {}", p.string());
++		}
++		else if (s_mtMode == 2)
++		{
++			std::ifstream f(p, std::ios::binary);
++			if (f.is_open())
++				s_mtIn.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
++			if (s_mtIn.size() < 12 || memcmp(s_mtIn.data(), "S4MENU01", 8) != 0)
++			{
++				Log("[auto] menu tape: {} {}; the menus are left to the live pads", p.string(), f.is_open() ? "isn't a menu tape (S4MENU01)" : "can't be read");
++				s_mtMode = 0;
++				return;
++			}
++			MtParse();
++			Log("[auto] menu tape: replaying {}: {} reads over {} scenes", p.string(), s_mtRecs.size(), s_mtSceneFirst.size());
++		}
++	}
++
++	static void MtPad(PPCInterpreter_t* hCPU, uint32 kind)
++	{
++		if (!s_mtMode)
++			return;
++		uint32 addr = 0, len = 0, errAddr = 0;
++		if (kind == 0)
++		{
++			addr = hCPU->gpr[31] + 0x10;
++			len = VPAD_STATUS_SIZE;
++			errAddr = hCPU->gpr[31] + 4;
++		}
++		else if (kind == 1)
++		{
++			addr = hCPU->gpr[30];
++			len = KPAD_STATUS_SIZE;
++		}
++		if (len && !memory_isAddressRangeAccessible(addr, len))
++			len = 0;
++		const uint32 read = s_mtRead++;
++		if (s_mtMode == 1)
++		{
++			MtRecord r{};
++			r.scene = s_mtScene;
++			r.read = read;
++			r.kind = (uint8)kind;
++			r.len = (uint16)len;
++			r.ret = (sint32)hCPU->gpr[3];
++			r.err = errAddr ? memory_readU32(errAddr) : 0;
++			const size_t at = s_mtBuf.size();
++			s_mtBuf.resize(at + sizeof(r) + len);
++			memcpy(s_mtBuf.data() + at, &r, sizeof(r));
++			if (len)
++				memcpy(s_mtBuf.data() + at + sizeof(r), memory_base + addr, len);
++			if (++s_mtWritten % 600 == 0)
++				MtFlush();
++			return;
++		}
++		// replay: this scene's records before this read were missed (the game made fewer reads than when recorded)
++		while (s_mtCursor < s_mtRecs.size())
++		{
++			const MtRecord r = MtAt(s_mtCursor);
++			if (r.scene > s_mtScene || (r.scene == s_mtScene && r.read >= read))
++				break;
++			s_mtCursor++;
++			s_mtMissed++;
++		}
++		if (s_mtCursor >= s_mtRecs.size())
++		{
++			s_mtLive++;
++			return;
++		}
++		const MtRecord r = MtAt(s_mtCursor);
++		if (r.scene != s_mtScene || r.read != read || r.kind != kind)
++		{
++			s_mtLive++;
++			return;
++		}
++		const uint32 n = std::min<uint32>(r.len, len);
++		if (n)
++			memcpy(memory_base + addr, s_mtIn.data() + s_mtRecs[s_mtCursor] + sizeof(MtRecord), n);
++		if (errAddr)
++			memory_writeU32(errAddr, r.err);
++		hCPU->gpr[3] = (uint32)r.ret;
++		s_mtCursor++;
++		s_mtApplied++;
++	}
++
++	static std::string MtCounts()
++	{
++		return s_mtMode == 1 ? fmt::format("menu tape: {} reads recorded over {} scenes", s_mtWritten, s_mtScene) :
++			s_mtMode == 2 ? fmt::format("menu tape: reads replayed {}, left to the live pads {}, records missed {}, jumps to a scene's "
++				"start {}; {} of {} records used; scenes {}", s_mtApplied, s_mtLive, s_mtMissed, s_mtJumps, s_mtCursor, s_mtRecs.size(),
++				s_mtScene) : std::string("no menu tape");
++	}
++
++	static void AutoDone(const std::string& status)
++	{
++		if (!s_autoOn || s_autoDone)
++			return;
++		s_autoDone = true;
++		MtFlush();
++		TapeFlush();
++		if (s_csLog.is_open())
++			s_csLog.flush();
++		Log("[auto] 0064: {} ({}; battles {}, the first battle's frame {})", status, MtCounts(), s_autoBattles, s_frame);
++		std::ofstream f(UserFile("smash4_done.txt", ""), std::ios::binary | std::ios::trunc);
++		if (f.is_open())
++			f << status << "\r\n" << MtCounts() << "\r\n" << fmt::format("battles {}, frame {}\r\n", s_autoBattles, s_frame);
++	}
++
++	static void AutoFail(const std::string& why)
++	{
++		AutoDone("FAILED: " + why);
++	}
++
++	static void AutoSession(bool start)
++	{
++		if (start)
++		{
++			s_autoBattles++;
++			if (s_mtMode)
++				Log("[auto] a battle starts (the {} since Cemu started): {}", s_autoBattles, MtCounts());
++			if (s_autoBattles > 1)
++				AutoFail("a second battle started (the menu tape went on into another match)");
++		}
++		else if (!s_autoEndNs)
++			s_autoEndNs = NowNs();
++	}
++
++	static void AutoCheck(sint64 now)
++	{
++		if (!s_autoOn || s_autoDone)
++			return;
++		if (!s_autoBootNs)
++			s_autoBootNs = now;
++		if (!s_autoBattles && now - s_autoBootNs > (sint64)s_autoStartWaitSec * 1000000000)
++			AutoFail(fmt::format("no battle started within {} s of the game's first scene step (the menu tape didn't reach one: the [auto] "
++				"scene lines say where it was)", s_autoStartWaitSec));
++		else if (s_autoStopFrame && s_session && s_sessionIndex == 1 && s_frame >= s_autoStopFrame)
++			AutoDone(fmt::format("OK: the battle reached frame {} (CEMU_SMASH4_AUTO_STOP_FRAME)", s_autoStopFrame));
++		else if (s_autoEndNs && now - s_autoEndNs > (sint64)s_autoExitSec * 1000000000)
++			AutoDone(fmt::format("OK: {} s after the battle session's end", s_autoExitSec));
++	}
++
++	// before every scene step of the main loop (battles and menus): the scene it steps, the unattended run's checks
++	static void MtSceneStep(PPCInterpreter_t* hCPU)
++	{
++		if (!s_mtMode && !s_autoOn)
++			return;
++		const uint32 at = hCPU->gpr[31] + 0x160;
++		uint32 obj = 0, cls = 0;
++		if (memory_isAddressRangeAccessible(at, 4))
++		{
++			obj = memory_readU32(at);
++			if (obj && memory_isAddressRangeAccessible(obj, 4))
++				cls = memory_readU32(obj);
++		}
++		if (obj != s_mtSceneObj || cls != s_mtSceneCls)
++		{
++			s_mtSceneObj = obj;
++			s_mtSceneCls = cls;
++			s_mtScene++;
++			s_mtRead = 0;
++			if (s_mtMode == 2)
++			{
++				auto it = s_mtSceneFirst.find(s_mtScene);
++				if (it != s_mtSceneFirst.end() && it->second > s_mtCursor)
++				{
++					s_mtMissed += it->second - s_mtCursor;
++					s_mtCursor = it->second;
++					s_mtJumps++;
++				}
++			}
++			if (s_mtScene <= 300)
++				Log("[auto] scene {}: the main loop steps 0x{:08x} (first word 0x{:08x}){}", s_mtScene, obj, cls,
++					s_mtMode == 2 ? fmt::format("; the menu tape's next record {} of {}", s_mtCursor, s_mtRecs.size()) : std::string());
++			if (s_mtMode == 1)
++				MtFlush();
++		}
++		AutoCheck(NowNs());
++	}
++
+ 	// ---- the HLE handlers ----
+ 	static void HLE_DetSceneStep(PPCInterpreter_t* hCPU)
+ 	{
++		MtSceneStep(hCPU);                            // 0064
+ 		Det_OnSceneStep(hCPU, false);
+ 		RunDisplacedDet(hCPU, DET_SCENE_STEP_SITE, DET_SCENE_STEP_WORD);
+ 		Rb_TraceIfDue(hCPU);                          // 0013: one step in the interpreter
+@@ -15176,6 +15458,22 @@ namespace Smash4Probe
+ 			s_idleFrames = v;
+ 		if (ParseEnv("CEMU_SMASH4_GAMEPLAY_VALUES", v))
+ 			s_gValuesEvery = v;
++		// 0064: unattended runs
++		s_mtMode = Setting("CEMU_SMASH4_MENUTAPE") ? (IEq(Setting("CEMU_SMASH4_MENUTAPE"), "record") ? 1 :
++			IEq(Setting("CEMU_SMASH4_MENUTAPE"), "replay") ? 2 : 0) : 0;
++		s_autoOn = ParseEnv("CEMU_SMASH4_AUTO_EXIT", v);
++		s_autoExitSec = s_autoOn ? v : 0;
++		s_autoStartWaitSec = 300;
++		if (ParseEnv("CEMU_SMASH4_AUTO_START_WAIT", v) && v)
++			s_autoStartWaitSec = v;
++		s_autoStopFrame = 0;
++		if (ParseEnv("CEMU_SMASH4_AUTO_STOP_FRAME", v))
++			s_autoStopFrame = v;
++		if (s_autoOn)
++		{
++			std::error_code ec;
++			fs::remove(UserFile("smash4_done.txt", ""), ec); // an earlier run's
++		}
+ 		s_holdFrames = 0;                             // 0006: off unless set (0005's default was 20)
+ 		if (ParseEnv("CEMU_SMASH4_LOAD_HOLD", v))
+ 			s_holdFrames = std::min<uint32>(v, 600);
+@@ -15247,6 +15545,13 @@ namespace Smash4Probe
+ 		CsSetupStatic();
+ 		if (s_tapeMode)
+ 			TapeOpen();
++		if (s_mtMode)
++			MtOpen();                                 // 0064
++		if (s_autoOn || s_mtMode)
++			Log("[auto] 0064: menus {}; {}", s_mtMode == 1 ? "recorded (CEMU_SMASH4_MENUTAPE=record)" : s_mtMode == 2 ?
++				"replayed (CEMU_SMASH4_MENUTAPE=replay)" : "left to the live pads", s_autoOn ? fmt::format("smash4_done.txt written {} (no "
++				"battle within {} s: FAILED)", s_autoStopFrame ? fmt::format("at the battle's frame {}", s_autoStopFrame) :
++				fmt::format("{} s after the battle session's end", s_autoExitSec), s_autoStartWaitSec) : std::string("no smash4_done.txt"));
+ 		if (s_csEvery)
+ 		{
+ 			CsOpen();

@@ -19,7 +19,7 @@
 // before a restore, 0050's wait off by default; 0050: a rollback waits for the command manager's present of the last scene render (its display lists drawn before the restore); 0049: Latte's buffer cache compared with memory at each draw (stale pages counted, uploaded again with =sync), the GPU frames' draws and stream-out writes in a window written out; 0048: the instances of the render data 0046 tears down taken out of NU's scenes before it (the hide's list, the manager's scenes), looked for after the restore, the scenes counted; 0047: the recorded draws' owners searched for (words pointing at their uniform blocks, registers' objects and 0046's torn-down instances, then at the objects holding those); 0046: render data the restore forgets (made after the restored point, live or torn down and held) torn down before it, the word as of the restored point read from the frames' pre-images; 0045: the draws' effect-heap attribute buffers hashed and followed across frames (unchanged for 60+ frames counted), a draw record between two presents shown, the whole memory reported to the buffer cache after a restore (CEMU_SMASH4_RB_GPU_FLUSH=all); 0044: held teardowns / frees made only at a save no coming rollback goes back past, a deferred free a restore undid held again (not when its pointer is in a free block of the effect heap by then); 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0062 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0064 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -1497,7 +1497,10 @@ static void TestHeapCheckAndRender()
 		RbValidateHeapEx();
 		CHECK(s_rbEx.size() == 1);
 		memory_writeU32(c1 + 4, 0x40);                   // the block freed and the address reused: another allocation
+		const uint64 shared0 = s_rbHcUsedShared, walked0 = s_rbHcUsedWalked;
+		CHECK(RbHeapsCheck("before a restore") && s_rbHcUsedOk); // 0063: its walk's used blocks kept for 0025, used once
 		RbValidateHeapEx();
+		CHECK(s_rbHcUsedShared == shared0 + 1 && s_rbHcUsedWalked == walked0 && !s_rbHcUsedOk);
 		CHECK(s_rbEx.empty() && s_rbExBlock.empty() && s_rbSt.exBlockDropped == 1 && s_rbExSeen.empty());
 		s_rbGpuNew.push_back({ c1 + 0x14, c1 + 0x64 });  // written by the GPU again: left out again, tied to the new block?
 		RbTakeGpuWrites();
@@ -2921,6 +2924,287 @@ static void TestFxJump62()
 	s_dvLiveFrame = 0;
 }
 
+// 0063: re-run saves no later rollback lands on merged into the batch's next made save (sync, every 4th frame, depth 4): the state
+// after each batch the first run's, the merged frames refused as targets, a rollback across them whole; =all makes every one
+static void TestMergedSaves()
+{
+	Setup(false);
+	s_rbSt = RbStats();
+	s_rbMode = RB_SYNC;
+	s_rbStopped = false;
+	s_rbFirstFrame = 1;
+	s_rbParkNames.clear();
+	s_rbDepth = 4;
+	s_rbEvery = 4;
+	s_rbSaveReachOn = true;
+	s_rbMergeBase = -1;
+	s_rbSaveMerged = s_rbSaveMergedSpans = s_rbSaveMergedPages = s_rbMergedRefused = 0;
+	std::vector<std::vector<uint8>> after(64);
+	PPCInterpreter_t cpu{};
+	auto mirrorOk = [] {
+		uint64 bad = 0;
+		for (auto& r : s_rbRegions)
+			for (uint32 p = r.pstart; p < r.pend; p += RB_PAGE)
+			{
+				const sint32 idx = RbPageIndex(p);
+				RbSpans(p, [&](uint32 o, uint32 l) { bad += memcmp(memory_base + p + o, RbMirror(idx) + o, l) != 0; });
+			}
+		return bad == 0;
+	};
+	auto same = [](const std::vector<uint8>& want) {
+		const std::vector<uint8> now = Snap();
+		uint64 bad = 0;
+		for (auto& r : s_rbRegions)
+			for (uint32 a = r.pstart; a < r.pend; a++)
+			{
+				const size_t i = (size_t)(r.firstPage + (a - r.pstart) / RB_PAGE) * RB_PAGE + (a & (RB_PAGE - 1));
+				if (!Excluded(a))
+					bad += now[i] != want[i];
+			}
+		return bad == 0;
+	};
+	auto rerun = [&](uint64 from, uint64 to) {
+		for (uint64 j = from; j <= to; j++)
+		{
+			s_frame = j;
+			RbRec(j).kind = RBK_RERUN;
+			Frame(7, j);
+			RbSave(j + 1, false);
+			if (j == to)
+				RbFinish(&cpu);
+		}
+	};
+	s_frame = 0;
+	RbSave(1, true);
+	uint64 batches = 0;
+	for (uint64 k = 1; k < 40; k++)
+	{
+		s_frame = k;
+		Frame(7, k);
+		RbSave(k + 1, true);
+		after[k] = Snap();
+		if (k < 8 || (k + 1) % 4 != 0)
+			continue;
+		CHECK(RbBegin(k - 3, k, false));                 // back to save point k - 3 (the state after step k - 4)
+		CHECK(same(after[k - 4]) && s_rbSaveReachMin == k + 1);
+		rerun(k - 3, k);
+		batches++;
+		CHECK(!s_rbRerun && mirrorOk() && same(after[k]));
+		CHECK(!RbRec(k - 3).merged && RbRec(k - 3).deltaValid && !RbRec(k + 1).merged);
+		for (uint64 j = k - 2; j <= k; j++)
+			CHECK(RbRec(j).merged && RbRec(j).pages.empty() && RbRec(j).deltaValid);
+		after[k] = Snap();
+	}
+	CHECK(s_rbSt.rollbacks == batches && s_rbSt.byteDiffs == 0 && s_rbSaveMerged == 3 * batches && s_rbSaveMergedSpans == batches);
+	// two live frames more; a rollback back to a merged frame is refused, one back to the batch's restored point is whole
+	for (uint64 k = 40; k <= 41; k++)
+	{
+		s_frame = k;
+		Frame(7, k);
+		RbSave(k + 1, true);
+		after[k] = Snap();
+	}
+	CHECK(!RbBegin(37, 41, false) && s_rbMergedRefused == 1 && s_rbSt.rollbacks == batches && !s_rbRerun);
+	CHECK(RbBegin(36, 41, false) && same(after[35]) && s_rbSaveReachMin == 40); // 6 frames back: the next would land at 46 - 6
+	rerun(36, 41);
+	CHECK(!s_rbRerun && mirrorOk() && same(after[41]) && s_rbSt.byteDiffs == 0 && s_rbSaveMerged == 3 * batches + 3);
+	CHECK(RbRec(37).merged && RbRec(39).merged && !RbRec(40).merged && !RbRec(41).merged);
+	// =all: every re-run save made
+	s_rbSaveReachOn = false;
+	for (uint64 k = 42; k <= 45; k++)
+	{
+		s_frame = k;
+		Frame(7, k);
+		RbSave(k + 1, true);
+	}
+	const uint64 merged0 = s_rbSaveMerged;
+	CHECK(RbBegin(42, 45, false));
+	rerun(42, 45);
+	CHECK(!s_rbRerun && mirrorOk() && s_rbSt.byteDiffs == 0 && s_rbSaveMerged == merged0 && !RbRec(43).merged && !RbRec(45).merged);
+	s_rbSaveReachOn = true;
+	s_rbDepth = 2;
+	s_rbEvery = 1;
+	s_rbMode = RB_OFF;
+	s_frame = 0;
+}
+
+// 0063: the draws of chosen live frames written with their bytes; FXJUMP=watch keeps 0062's watch and drops the FJ check; presents
+// timed, batches by wall time
+static void TestFxDraws63()
+{
+	Setup(false);
+	s_rbSession = true;
+	s_gcMode = 0;
+	s_fjOn = false;
+	RbFdParse("2290-2310,3565-3595,junk,9-3");
+	CHECK(s_fdN == 2 && s_fdSetting == "2290-2310,3565-3595" && GpuDrawCheckOn());
+	const uint32 E = 0x47F00000;
+	s_rbEftLo = E;
+	s_rbEftHi = E + 0x100000;
+	memory_writeU32(E, 0x3F800000);
+	memory_writeU32(E + 0x40, 0x12345678);
+	{
+		std::unique_lock _l(s_fdMutex);
+		s_fdBuf.clear();
+	}
+	s_fdDraws = 0;
+	const uint32 r[9] = { E, 0x40, 1, E + 0x40, 0x80, 0, 0x20000000, 0x1000, 4 }; // a uniform block, an attribute buffer, a texture
+	s_dvLiveFrame = 2000;
+	OnGpuDraw(r, 3, 0x11, 0x22);
+	CHECK(s_fdDraws == 0 && s_fdBuf.empty());
+	s_dvLiveFrame = 2300;
+	OnGpuDraw(r, 3, 0x11, 0x22);
+	CHECK(s_fdDraws == 1 && s_fdBuf.rfind("D 2300 g", 0) == 0 && s_fdBuf.find(" ve47f00000+40#") != std::string::npos &&
+		s_fdBuf.find(":3f800000") != std::string::npos && s_fdBuf.find(" ae47f00040+80#") != std::string::npos &&
+		s_fdBuf.find(":12345678") != std::string::npos && s_fdBuf.find("20000000") == std::string::npos && s_fdBuf.back() == '\n');
+	{
+		std::unique_lock _l(s_fdMutex);
+		s_fdBuf.clear();
+	}
+	RbFdParse(nullptr);
+	CHECK(s_fdN == 0 && s_fdSetting.empty() && !GpuDrawCheckOn());
+	// FXJUMP=watch: nothing recorded at draw calls, nothing checked; the watch is on
+	s_fjOn = true;
+	s_fjScope = 0;
+	s_fjRecs.clear();
+	const uint64 built0 = s_fjBuilt.load();
+	RbDvBind(1, 0, E, 0x40);
+	RbFjBuild();
+	CHECK(s_fjBuilt.load() == built0 && s_fjRecs.empty());
+	s_fwN = 1;
+	CHECK(FwWatching());
+	s_fwN = 0;
+	CHECK(!FwWatching());
+	s_fjOn = false;
+	s_fjScope = 1;
+	// presents: one 30 ms after the one before is late (over 20 and 25 ms), within 2 presents of a restore
+	RbPtLog("test:");
+	g_ptLast = 0;
+	RbPtSwap();
+	CHECK(s_ptSwaps == 0 && g_ptLast != 0);
+	s_gcRestores.fetch_add(1);
+	g_ptLast = NowNs() - 30000000;
+	RbPtSwap();
+	CHECK(s_ptSwaps == 1 && s_ptLate == 1 && s_ptLate25 == 1 && s_ptLate42 == 0 && s_ptLateRb == 1 && s_ptRbSwaps == 1 && s_ptMaxNs >= 30000000);
+	g_ptLast = NowNs() - 5000000;
+	RbPtSwap();
+	CHECK(s_ptSwaps == 2 && s_ptLate == 1 && s_ptRbSwaps == 2);
+	RbPtSwap();
+	CHECK(s_ptRbSwaps == 2);                             // the third present after the restore isn't near it
+	RbPtBatch(9000000);
+	RbPtBatch(17000000);
+	CHECK(s_ptBatch[2] == 1 && s_ptBatch[5] == 1 && s_ptBatchMaxNs == 17000000);
+	RbPtLog("test:");
+	CHECK(s_ptSwaps == 0 && s_ptLate == 0 && s_ptBatch[2] == 0 && s_ptBatchMaxNs == 0);
+	s_rbSession = false;
+	RbPtSwap();
+	CHECK(g_ptLast == 0);
+	s_rbEftLo = 0;
+	s_rbEftHi = 0;
+	s_dvLiveFrame = 0;
+}
+
+// 0064: the menu tape (pad reads outside battles keyed by scene and read; a scene's start resyncs the replay) and smash4_done.txt
+static void TestMenuTape64()
+{
+	const uint32 LOOP = 0x20300000, OBJ1 = 0x20300400, OBJ2 = 0x20300500, PAD = 0x20301000, KP = 0x20302000;
+	memory_writeU32(OBJ1, 0x1010AAAA);
+	memory_writeU32(OBJ2, 0x1010BBBB);
+	PPCInterpreter_t step{}, vp{}, kp{};
+	step.gpr[31] = LOOP;
+	vp.gpr[31] = PAD;
+	kp.gpr[30] = KP;
+	auto scene = [&](uint32 obj) { memory_writeU32(LOOP + 0x160, obj); MtSceneStep(&step); };
+	auto vpad = [&](uint8 b, uint32 ret) { memset(memory_base + PAD + 0x10, b, VPAD_STATUS_SIZE); memory_writeU32(PAD + 4, b); vp.gpr[3] = ret; MtPad(&vp, 0); };
+	s_session = false;
+	s_autoOn = false;
+	s_mtMode = 1;
+	s_mtScene = s_mtRead = s_mtSceneObj = s_mtSceneCls = 0;
+	s_mtBuf.clear();
+	s_mtWritten = 0;
+	scene(OBJ1);
+	CHECK(s_mtScene == 1);
+	scene(OBJ1);
+	CHECK(s_mtScene == 1);                               // the same scene stepped again
+	vpad(0x11, 1);
+	vpad(0x22, 1);
+	scene(OBJ2);
+	memset(memory_base + KP, 0x33, KPAD_STATUS_SIZE);
+	kp.gpr[3] = 1;
+	MtPad(&kp, 1);
+	CHECK(s_mtScene == 2 && s_mtWritten == 3 && s_mtBuf.size() == 3 * sizeof(MtRecord) + 2 * VPAD_STATUS_SIZE + KPAD_STATUS_SIZE);
+	// replay: a load in scene 1 makes one read fewer; the next scene's start puts the tape back on its reads
+	s_mtIn.assign((const uint8*)"S4MENU01\x01\0\0\0", (const uint8*)"S4MENU01\x01\0\0\0" + 12);
+	s_mtIn.insert(s_mtIn.end(), s_mtBuf.begin(), s_mtBuf.end());
+	s_mtBuf.clear();
+	MtParse();
+	CHECK(s_mtRecs.size() == 3 && s_mtSceneFirst.size() == 2 && s_mtSceneFirst[2] == 2);
+	s_mtMode = 2;
+	s_mtScene = s_mtRead = s_mtSceneObj = s_mtSceneCls = 0;
+	s_mtApplied = s_mtMissed = s_mtLive = s_mtJumps = 0;
+	scene(OBJ1);
+	vpad(0x00, 0);
+	CHECK(memory_base[PAD + 0x10] == 0x11 && memory_readU32(PAD + 4) == 0x11 && vp.gpr[3] == 1 && s_mtApplied == 1);
+	scene(OBJ2);
+	CHECK(s_mtJumps == 1 && s_mtMissed == 1 && s_mtCursor == 2);
+	memset(memory_base + KP, 0, KPAD_STATUS_SIZE);
+	kp.gpr[3] = 0;
+	MtPad(&kp, 0 + 1);
+	CHECK(memory_base[KP + 5] == 0x33 && kp.gpr[3] == 1 && s_mtApplied == 2);
+	vpad(0x44, 0);                                       // past the tape: the live pads
+	CHECK(memory_base[PAD + 0x10] == 0x44 && s_mtLive == 1);
+	// unattended: a second battle fails the run; smash4_done.txt says why
+	const fs::path done = ActiveSettings::GetUserDataPath("smash4_done.txt");
+	std::error_code ec;
+	fs::remove(done, ec);
+	s_autoOn = true;
+	s_autoDone = false;
+	s_autoBattles = 0;
+	s_autoEndNs = 0;
+	s_autoBootNs = 0;
+	s_autoStartWaitSec = 300;
+	s_autoStopFrame = 0;
+	s_autoExitSec = 30;
+	scene(OBJ1);
+	CHECK(s_autoBootNs != 0 && !s_autoDone);
+	AutoSession(true);
+	CHECK(!s_autoDone);
+	AutoSession(false);
+	CHECK(s_autoEndNs != 0);
+	s_autoEndNs = NowNs() - 31000000000ll;               // 31 s after the session's end
+	scene(OBJ1);
+	CHECK(s_autoDone);
+	{
+		std::ifstream f(done);
+		std::string line;
+		std::getline(f, line);
+		CHECK(line.rfind("OK: 30 s after", 0) == 0);
+	}
+	s_autoDone = false;
+	AutoSession(true);
+	CHECK(s_autoDone);
+	{
+		std::ifstream f(done);
+		std::string line;
+		std::getline(f, line);
+		CHECK(line.rfind("FAILED: a second battle", 0) == 0);
+	}
+	// no battle in time
+	s_autoDone = false;
+	s_autoBattles = 0;
+	s_autoEndNs = 0;
+	s_autoBootNs = NowNs() - 301000000000ll;
+	scene(OBJ2);
+	CHECK(s_autoDone);
+	fs::remove(done, ec);
+	s_autoOn = false;
+	s_autoDone = false;
+	s_mtMode = 0;
+	s_mtIn.clear();
+	s_mtRecs.clear();
+	s_mtSceneFirst.clear();
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -3761,6 +4045,9 @@ int main()
 	TestRdDefer();                                       // 0060
 	TestFxJump();                                        // 0061
 	TestFxJump62();                                      // 0062
+	TestMergedSaves();                                   // 0063
+	TestFxDraws63();                                     // 0063
+	TestMenuTape64();                                    // 0064
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

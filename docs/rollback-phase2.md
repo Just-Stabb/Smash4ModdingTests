@@ -2324,3 +2324,76 @@ All four: `RB_EFFECTS=rewind`, `DL_CALL=1`, `DL_REDIRECT=auto`, `DL_KEEP=count`,
   release and whether the bytes changed by then, at the frames whose timers you note; P145's (0060 on) should show no changed reads.
 - The noise: P145 / P146's FJ lines after the cut. Any left after a restore is a candidate for a real misplaced effect.
 - The speed: P148 against P145, and the 0061 line's costs (now the effect heap only).
+
+## Results: run 57 (P145, P146, P147, P148), 2026-12-04
+
+What the user saw: P145 no black dust, 54 - 60 fps, the one-frame misplaced effects still there (DK's back-air trail at 0:04);
+P146 the same at a steady 60; P147 the black dust at 0:54.50, 0:49.90, 0:37.03, 0:35.96, 0:35.03 and later (0060 off, as
+expected); P148 54 - 60 fps, the misplaced first frames still there.
+
+The logs (frame = 220 + (60 - seconds left) x 60):
+- **The dust follows the teardowns.** The five dust times are frames 550, 826, 1598, 1662 and 1718; each is one frame before a
+  0046 teardown (RT lines at 551, 827, 1599, 1663, 1719, instances `0x4173e440`, `0x41745440`, `0x41794440` / `0x41798900`,
+  `0x417900c0`). The `+0x4` / `+0x8` words were 0 at every teardown.
+- **Why 0062's watch saw nothing (FR 0).** It watched 20 - 31 released instances per 600 frames and counted no GPU read of them.
+  Cemu gives a shader whose uniform-block reads all use fixed offsets (the models' shaders) its uniforms in a "remapped" mode
+  that reads the bytes straight from memory, and the hook 0049 added never passed those blocks on; so the watch couldn't see the
+  models' reads at all. 0063 passes them on (and the textures while the watch runs). That is by reading Cemu's code; run 58's
+  P154 confirms it if FR lines appear at the dust frames.
+- **0061 / 0062's remaining FJ lines are noise.** In the match they were all effect-heap attribute buffers (sizes `0x50` and
+  `0x80`, one pixel shader), in bursts of about 50 at the same frames in P145 and P146 (600, 2000, 2900, 3200, 3300, 3800); in
+  P146 186 came in quiet frames against 36 after restores. No line fell near 0:04 (frames 3560 - 3600), so the detector doesn't
+  see the back-air trail. It isn't worth keeping on: 0063 keeps only 0062's watch (`CEMU_SMASH4_FXJUMP=watch`) and adds a direct
+  check instead (below).
+- **The speed.** Live frames a wall second, frames 1200 - 3600: P145 57.1 - 58.9, P148 (no detector) 57.8 - 59.6, P146 59.9 -
+  60.0. So the dips aren't the detector. A sync batch (4 frames back every 4th frame) took 10.2 - 10.7 ms on average, 6.1 - 6.7
+  ms 2 frames back (P146): the restore 2.4 ms (heap check before 0.64, 0025's ranges 0.62, pages 0.39, copies 0.17, the rest
+  small; after the restore 0.2 + 0.29 more of heap checks) and four re-run passes of about 1.9 ms each (step 0.78, save 0.33,
+  the draw side the rest). The draw side waits about 9 ms a frame for the render in sync sessions, so the logic thread has about
+  7.7 ms of its own work a frame; a 10.5 ms batch every 4th frame runs past the frame's room.
+
+## Run 58: P149 - P154, by themselves (the frame rate cut, the draws written, unattended runs)
+
+New build: patches 0001 - 0064 (`cemu/README.md`, "The frame rate, and the draws written (0063)" and "Unattended runs (0064)").
+This run runs itself: one file starts every session in turn and makes one zip at the end.
+
+**Steps:**
+1. Unzip `Phase2_run58_bat_files.zip` and put every file in it (`RUN58.bat`, `smash4_auto.ps1`, `P149_...` to `P154_...`) next
+   to the new `Cemu.exe`. `tape_C8.bin` and `P1_smash4_checksums.log` stay in Cemu's log folder, as before.
+2. Double-click `RUN58.bat`. It finds Smash 4 in Cemu's folders by itself; if it can't, it asks you to drag the game's
+   `cross_f.rpx` (in the game's `code` folder) onto its window once.
+3. **The first time only, about 3 minutes with you:** the window explains it, then Cemu starts the game by itself. Set up the
+   C8 match by hand (Smash, 1 minute timed, items off, Kongo Jungle 64, you as DK vs a level 9 CPU Mario); if the rules already
+   say 1 minute and items off, don't open the rules. Go calmly: after each new screen appears, wait 2 seconds before pressing
+   anything, and press each button once. Don't touch the controller during the match. After it, if a results screen stays up,
+   press A once. Then leave it: Cemu closes by itself about 2 minutes after the match. Your menu presses are kept in
+   `menutape_C8.bin` in the log folder; later runs start by themselves with it.
+4. **Then walk away.** P150 - P154 start the game, go through the menus, play the match, come back to the menus and close Cemu
+   on their own (about 25 minutes in all). If one of them doesn't start its match by itself, the window says so, and from there
+   each session needs you as in earlier runs (it tells you what to do).
+5. At the end the window says which file to send: `Run58_results.zip`, next to `Cemu.exe`. Send that one file, and anything you
+   noticed if you watched.
+
+**The sessions:**
+
+| Session | Mode | What it measures |
+|---|---|---|
+| P149 | no rollback (`RB=save`); the first time, the menus recorded | the reference: every draw of live frames 2290 - 2310 and 3560 - 3600 (0:04, the back-air trail) written with its bytes |
+| P150 | sync, 4 frames back every 4th frame, 0063's cuts | the speed: presents late per 600 frames, batches by wall time |
+| P151 | as P150 with run 57's costs (`RB_RERUN_SAVES=all`, `RB_HEAP_CHECK=on`) | the cuts' gain, same build |
+| P152 | mispredict, `RB_DELAY=4`, `RB_GAP=0`, 0063's cuts | the realistic case's speed |
+| P153 | as P150, the same draws written, `FXJUMP=watch` | the misplaced first frames: its draws against P149's |
+| P154 | as P153 with `RB_RD_DEFER=0`, to frame 2620 (0:20) | the dust: FR lines now that the models' uniform blocks are seen |
+
+All of them: `RB_EFFECTS=rewind`, `DL_CALL=1`, `DL_REDIRECT=auto`, `DL_KEEP=count`, `EFT_RINGCOPY=auto`, `SND_WINDOW=1`,
+`RB_SKIP_STREAM=wait`, `DRAWTRACK=0`, `DRAWREFS=0`, `RB_CHECK=0`; the G checksum against P1 on every frame. P150, P152 - P154:
+`RB_RERUN_SAVES=reach`, `RB_HEAP_CHECK=restore`.
+
+**What it decides:**
+- The frame rate: the `0063: presents` line every 600 frames in P150 / P152 (late presents, those next to a restore, batches by
+  wall time) against P151's. The aim is no late present at sync depth 4 every 4th frame and in mispredict 4.
+- The misplaced first frames: `tools/rollback/compare_fxdraws.py P153_smash4_fxdraws_s1.txt P149_smash4_fxdraws_s1.txt` lists
+  every draw P153 made that P149 didn't, with the bytes it drew from; one right after a restore at 0:04 is the back-air trail.
+- The dust's path: P154's FR lines at frames 550, 826, ... (one before each teardown) name what the graphics side read.
+- Whether the unattended run works: each session's `_smash4_done.txt` and the `[auto]` lines in its probe log (the scenes, the
+  menu tape's reads replayed, left live and missed).

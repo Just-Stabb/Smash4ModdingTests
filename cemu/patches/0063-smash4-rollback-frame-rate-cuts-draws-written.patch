@@ -1,0 +1,651 @@
+Smash 4 rollback phase 2, after run 57 (with 0062): the frame rate cut and measured, and the draws of chosen frames written with
+their bytes; applied after 0001-0062 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+Run 57: sync depth 4 (a rollback every 4th frame) ran at 57 - 59 live frames a second with or without 0061's detector, mispredict 2
+at 60. A batch took 10.5 ms on average: the restore 2.4 (heap checks 1.1, 0025's block walk 0.6, pages 0.4) and four re-run
+passes of 1.9 (a save of 0.33 each). 0062's watch saw no GPU read of a released instance: the GPU check never saw the uniform
+blocks of shaders in Cemu's remapped mode (the models'), so the watch couldn't. 0061's remaining FJ lines were noise, and none
+came near the misplaced back-air trail at 0:04.
+Now: a re-run save no later rollback can land on (sync: all but the batch's last; mispredict: the same) is merged into the
+batch's next made save (CEMU_SMASH4_RB_RERUN_SAVES=reach, the default; =all as before); 0025 takes the used blocks of 0023's
+walk just before it instead of walking them again; every game present is timed on Latte's thread and the late ones (over 20,
+25 and 41.7 ms after the one before, and those within 2 presents of a restore) counted every 600 frames with the batches' wall
+time in bands. The GPU check sees the remapped uniform blocks (and the textures while 0062 watches); CEMU_SMASH4_FXJUMP=watch
+keeps 0062's watch without 0061's check; CEMU_SMASH4_FXDRAWS=from-to[,...] writes every draw of those live frames with its
+buffers' bytes to smash4_fxdraws_s<session>.txt (tools/rollback/compare_fxdraws.py compares two runs).
+cemu/README.md "The frame rate, and the draws written (0063)", docs/rollback-netplay.md, docs/rollback-phase2.md.
+
+diff --git a/src/Cafe/HW/Latte/Core/LatteBufferData.cpp b/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
+index cd360a0..61ee063 100644
+--- a/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
+@@ -243,6 +243,54 @@ static void LatteBufferCache_rbDrawCheck(LatteFetchShader* fetchShader, uint32 m
+ 			n++;
+ 		}
+ 	}
++	// patch 0063: a shader whose uniform-block reads all have fixed offsets (Cemu's remapped mode: the models' shaders among them)
++	// reads only the entries it uses, from memory, at this draw: each block from its start to the end of the last entry read
++	if (!LatteGPUState.contextNew.SQ_CONFIG.get_DX9_CONSTS())
++	{
++		for (uint32 k = 0; k < 3; k++)
++		{
++			LatteDecompilerShader* shader = stages[k].first;
++			if (!shader || shader->uniformMode != LATTE_DECOMPILER_UNIFORM_MODE_REMAPPED)
++				continue;
++			for (const auto& group : shader->list_remappedUniformEntries_bufferGroups)
++			{
++				const MPTR addr = LatteGPUState.contextRegister[stages[k].second + group.kcacheBankIdOffset / 4];
++				if (addr == MPTR_NULL || group.entries.empty() || n >= 64)
++					continue;
++				uint32 end = 0;
++				for (const auto& e : group.entries)
++					end = std::max<uint32>(end, (uint32)e.indexOffset + 16);
++				ranges[3 * n] = addr;
++				ranges[3 * n + 1] = end;
++				ranges[3 * n + 2] = k + 1;
++				n++;
++			}
++		}
++	}
++	// patch 0063: the textures (kind 4), only while 0062 watches released instances
++	if (Smash4Probe::FwWatching())
++	{
++		const std::pair<LatteDecompilerShader*, const _LatteRegisterSetTextureUnit*> tex[3] = { { vs, LatteGPUState.contextNew.SQ_TEX_START_VS },
++			{ ps, LatteGPUState.contextNew.SQ_TEX_START_PS }, { gs, LatteGPUState.contextNew.SQ_TEX_START_GS } };
++		for (uint32 k = 0; k < 3; k++)
++		{
++			LatteDecompilerShader* shader = tex[k].first;
++			if (!shader)
++				continue;
++			for (sint32 z = 0; z < shader->textureUnitListCount && n < 64; z++)
++			{
++				const auto& t = tex[k].second[shader->textureUnitList[z]];
++				const MPTR addr = t.word2.get_BASE_ADDRESS() << 8;
++				if (addr == MPTR_NULL)
++					continue;
++				const uint64 bytes = (uint64)((t.word0.get_PITCH() + 1) << 3) * (t.word1.get_HEIGHT() + 1) * 4;
++				ranges[3 * n] = addr;
++				ranges[3 * n + 1] = (uint32)std::min<uint64>(bytes, 0x400000);
++				ranges[3 * n + 2] = 4;
++				n++;
++			}
++		}
++	}
+ 	Smash4Probe::OnGpuDraw(ranges, n, vs ? vs->baseHash : 0, ps ? ps->baseHash : 0);
+ }
+ 
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 1540003..0cb314b 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3201,6 +3201,7 @@ namespace Smash4Probe
+ 		uint64 workAtStart = 0;                      // 0032: the resource threads' slices at its start
+ 		uint64 streamAtStart = 0;                    // 0054: the sound stream's slices and file commands at its start
+ 		bool deltaValid = false;                     // pages / pre: what the frame wrote, as pre-images (taken at the next save)
++		bool merged = false;                         // 0063: its re-run save was merged into an earlier one's: no state of its own
+ 		std::vector<uint32> pages;
+ 		std::vector<uint8> pre;
+ 		std::vector<uint8> full;                     // full store: every region at the start of the frame
+@@ -4302,6 +4303,18 @@ namespace Smash4Probe
+ 	static uint64 s_rbHcNs = 0, s_rbHcCalls = 0, s_rbHcBlocks = 0, s_rbHcSkipped = 0, s_rbHcMaxNs = 0;
+ 	static bool s_rbHeapCheckOn = true;               // 0023 (defined here since 0060)
+ 	static bool s_rbHcLight = false;                  // CEMU_SMASH4_RB_HEAP_CHECK=restore: only the check before each restore
++	// 0063: the used blocks 0023's walk before a restore went through, per heap, for 0025's check right after it (one walk, not two)
++	static std::unordered_map<uint32, std::vector<std::pair<uint32, uint32>>> s_rbHcUsed;
++	static bool s_rbHcUsedOk = false;
++	static uint64 s_rbHcUsedShared = 0, s_rbHcUsedWalked = 0;
++	// 0063: a re-run save no later rollback can go back to is merged into the batch's next made save (its pages stay with the write
++	// watch until then, and their pre-images go into the delta of the last save made: the batch's restored point). The frames
++	// between are marked merged: a restore across them is whole, one back to them is refused. CEMU_SMASH4_RB_RERUN_SAVES=all: every
++	// re-run save made (0062 and earlier).
++	static bool s_rbSaveReachOn = true;
++	static uint64 s_rbSaveReachMin = 0;               // the earliest frame a later rollback can go back to (set at each restore)
++	static sint64 s_rbMergeBase = -1;                 // the save whose delta takes the skipped saves' pages (-1: none skipped)
++	static uint64 s_rbSaveMerged = 0, s_rbSaveMergedPages = 0, s_rbSaveMergedSpans = 0, s_rbMergedRefused = 0;
+ 	static void RbPhAdd(RbPh p, sint64 ns)
+ 	{
+ 		s_rbPhNs[p] += (uint64)ns;
+@@ -4321,6 +4334,9 @@ namespace Smash4Probe
+ 	static void RbFjDrain();                          // 0061
+ 	static void RbFjLog(const char* when);            // 0061
+ 	static void RbFjLate();                           // 0062
++	static void RbFdFlush();                          // 0063
++	static void RbPtLog(const char* when);            // 0063
++	static void RbPtBatch(sint64 ns);                 // 0063
+ 	static void RbFwWatchInst(uint32 inst, bool deferred); // 0062
+ 
+ 	// the state at the start of frame k (at its hook, or after re-running k-1); the writes since the last save are frame k-1's
+@@ -4353,13 +4369,40 @@ namespace Smash4Probe
+ 			RbCopyAll(r.full.data());
+ 			npages = s_rbPages;
+ 		}
++		else if (!live && s_rbSaveReachOn && s_rbRerun && k <= s_rbToFrame && k < s_rbSaveReachMin && RbHave(k) &&
++			(s_rbMergeBase >= 0 || (k > 0 && RbHave(k - 1))))
++		{
++			// 0063: no later rollback goes back to k (and the batch's last save, after its last frame, is always made)
++			if (s_rbMergeBase < 0)
++				s_rbMergeBase = (sint64)k - 1;
++			s_rbSaveMerged++;
++		}
+ 		else
+ 		{
+ 			std::vector<uint32>& pages = s_rbDirtyTmp;
+ 			pages.clear();
+ 			RbCollectDirty(pages, live && s_rbVerifyEvery && k % s_rbVerifyEvery == 0);
+ 			npages = pages.size();
+-			RbFrame* d = k > 0 && RbHave(k - 1) ? &RbRec(k - 1) : nullptr;
++			// 0063: after merged saves the pages since the last made one go into its delta; the frames between keep an empty one
++			const uint64 base = s_rbMergeBase >= 0 ? (uint64)s_rbMergeBase : k - 1;
++			RbFrame* d = k > 0 && RbHave(base) ? &RbRec(base) : nullptr;
++			if (s_rbMergeBase >= 0)
++			{
++				for (uint64 j = base + 1; j < k; j++)
++					if (RbHave(j))
++					{
++						RbFrame& m = RbRec(j);
++						m.pages.clear();
++						m.pre.clear();
++						m.deltaValid = d != nullptr;  // a restore across them takes the merged delta
++						m.merged = true;
++					}
++				s_rbMergeBase = -1;
++				s_rbSaveMergedSpans++;
++				s_rbSaveMergedPages += npages;
++			}
++			if (RbHave(k))
++				RbRec(k).merged = false;
+ 			if (d)
+ 			{
+ 				d->pages.assign(pages.begin(), pages.end());
+@@ -4393,6 +4436,7 @@ namespace Smash4Probe
+ 				r.gOk = false;
+ 			}
+ 			r.haveStart = true;
++			r.merged = false;
+ 			r.kind = RBK_LIVE;
+ 		}
+ 		if (r.frame == (sint64)k)
+@@ -4433,6 +4477,7 @@ namespace Smash4Probe
+ 		RbExMerge();
+ 		pagesOut = 0;
+ 		s_rbRestoredTmp.clear();
++		s_rbMergeBase = -1;                           // 0063 (a restore follows a live save: nothing is waiting)
+ 		if (s_rbFull)
+ 		{
+ 			const uint8* src = RbRec(f).full.data();
+@@ -7985,14 +8030,24 @@ namespace Smash4Probe
+ 					cand.push_back(&e);
+ 			if (cand.empty())
+ 				continue;
+-			std::vector<std::pair<uint32, uint32>> blocks;  // used blocks' data: start, size
+-			uint32 b = memory_readU32(h.start + 0x48);
+-			for (uint32 n = 0; b && n < 2000000 && b >= lo && b < hi; n++)
++			// used blocks' data: start, size (0063: as 0023's walk before this restore took them, when it did)
++			std::vector<std::pair<uint32, uint32>> walked;
++			auto hu = s_rbHcUsedOk ? s_rbHcUsed.find(h.start) : s_rbHcUsed.end();
++			std::vector<std::pair<uint32, uint32>>& blocks = hu != s_rbHcUsed.end() ? hu->second : walked;
++			if (hu != s_rbHcUsed.end())
++				s_rbHcUsedShared++;
++			else
+ 			{
+-				blocks.push_back({ b + 0x14, memory_readU32(b + 4) });
+-				b = memory_readU32(b + 0xC);
++				s_rbHcUsedWalked++;
++				uint32 b = memory_readU32(h.start + 0x48);
++				for (uint32 n = 0; b && n < 2000000 && b >= lo && b < hi; n++)
++				{
++					blocks.push_back({ b + 0x14, memory_readU32(b + 4) });
++					b = memory_readU32(b + 0xC);
++				}
+ 			}
+-			std::sort(blocks.begin(), blocks.end());
++			if (!std::is_sorted(blocks.begin(), blocks.end()))
++				std::sort(blocks.begin(), blocks.end());
+ 			for (const RbEx* e : cand)
+ 			{
+ 				std::pair<uint32, uint32> cur{ 0, 0 };
+@@ -8011,6 +8066,7 @@ namespace Smash4Probe
+ 					s_rbExBlock[key] = cur;
+ 			}
+ 		}
++		s_rbHcUsedOk = false;                         // 0063: used once
+ 		if (drop.empty())
+ 			return;
+ 		size_t j = 0;
+@@ -8192,7 +8248,8 @@ namespace Smash4Probe
+ 	// found, the frame and the heap's chains around it, and rollbacks stop for the session (CEMU_SMASH4_RB_HEAP_CHECK=0: no checks).
+ 	static uint64 s_rbHeapChecks = 0;
+ 	static bool s_rbHeapCheckBuilt = false;
+-	static bool RbHeapChainOk(uint32 heap, uint32 off, uint32 lo, uint32 hi, std::string& why)
++	static bool RbHeapChainOk(uint32 heap, uint32 off, uint32 lo, uint32 hi, std::string& why,
++		std::vector<std::pair<uint32, uint32>>* used = nullptr)
+ 	{
+ 		uint32 b = memory_readU32(heap + off), prev = 0;
+ 		for (uint32 n = 0; b; n++)
+@@ -8219,6 +8276,8 @@ namespace Smash4Probe
+ 				why = fmt::format("{} chain: block 0x{:08x}'s size 0x{:x}", off == 0x40 ? "free" : "used", b, sz);
+ 				return false;
+ 			}
++			if (used)
++				used->push_back({ b + 0x14, sz });    // 0063: for 0025
+ 			prev = b;
+ 			b = memory_readU32(b + 0xC);
+ 		}
+@@ -8252,8 +8311,10 @@ namespace Smash4Probe
+ 	static bool RbHeapsCheckWalk(const char* where)
+ 	{
+ 		s_rbHeapBad = nullptr;
++		s_rbHcUsedOk = false;                         // 0063
+ 		if (!s_rbHeapCheckOn || s_rbStopped)
+ 			return true;
++		const bool before = strcmp(where, "before a restore") == 0;
+ 		s_rbHeapChecks++;
+ 		if (!s_rbHeapCheckBuilt)
+ 		{
+@@ -8295,7 +8356,13 @@ namespace Smash4Probe
+ 				ok = false;
+ 				why = fmt::format("its spinlock held by 0x{:08x} (count {})", memory_readU32(h.start + 0x20), memory_readU32(h.start + 0x28));
+ 			}
+-			ok = ok && RbHeapChainOk(h.start, 0x40, lo, hi, why) && RbHeapChainOk(h.start, 0x48, lo, hi, why);
++			std::vector<std::pair<uint32, uint32>>* used = nullptr;
++			if (before)
++			{
++				used = &s_rbHcUsed[h.start];          // 0063: kept for 0025's check right after
++				used->clear();
++			}
++			ok = ok && RbHeapChainOk(h.start, 0x40, lo, hi, why) && RbHeapChainOk(h.start, 0x48, lo, hi, why, used);
+ 			if (!ok)
+ 			{
+ 				s_rbSt.heapDamage++;
+@@ -8312,6 +8379,7 @@ namespace Smash4Probe
+ 				return false;
+ 			}
+ 		}
++		s_rbHcUsedOk = before;                        // 0063
+ 		return true;
+ 	}
+ 
+@@ -9335,6 +9403,7 @@ namespace Smash4Probe
+ 		s_rbTdRemade = s_rbTdRemakeFree = 0;
+ 		RbRdLog(when);                                // 0046
+ 		RbFjLog(when);                                // 0061
++		RbPtLog(when);                                // 0063
+ 	}
+ 	static void RbLcLog(const char* when)
+ 	{
+@@ -9999,7 +10068,7 @@ namespace Smash4Probe
+ 	};
+ 	constexpr uint32 RB_FJ_KEEP = 0x400;
+ 	static std::atomic<bool> s_fjOn{ false };
+-	static uint32 s_fjScope = 1;                      // 0062: 1 the effect heap, 2 and the rendering area
++	static uint32 s_fjScope = 1;                      // 0062: 1 the effect heap, 2 and the rendering area; 0063: 0 the watch only
+ 	static std::mutex s_fjMutex;                      // the records
+ 	static std::unordered_map<uint32, RbFjRec> s_fjRecs;
+ 	static std::vector<uint32> s_fjLateList;          // 0062: addresses built since the last live save (under s_fjMutex)
+@@ -10034,7 +10103,7 @@ namespace Smash4Probe
+ 	{
+ 		const uint64 fresh = t_fjFresh;
+ 		t_fjFresh = 0;
+-		if (!fresh || !s_fjOn.load(std::memory_order_relaxed))
++		if (!fresh || !s_fjOn.load(std::memory_order_relaxed) || !s_fjScope)
+ 			return;
+ 		const sint64 t0 = NowNs();
+ 		const uint64 frame = s_dvLiveFrame.load(std::memory_order_relaxed);
+@@ -10205,6 +10274,7 @@ namespace Smash4Probe
+ 		if (!s_fjOn.load(std::memory_order_relaxed))
+ 			return;
+ 		const sint64 t0 = NowNs();
++		if (s_fjScope)
+ 		{
+ 			std::unique_lock _l(s_fjMutex);
+ 			for (uint32 a : s_fjLateList)
+@@ -10261,6 +10331,8 @@ namespace Smash4Probe
+ 			const uint32 read = r[3 * i], kind = r[3 * i + 2];
+ 			if (watching)
+ 				RbFwGpuRead(read, r[3 * i + 1], kind, vsHash, psHash); // 0062
++			if (kind > 3 || !s_fjScope)
++				continue;                             // 0063: a texture (the watch's only), or the watch alone
+ 			uint32 orig = read, room = 0xFFFFFFFFu;
+ 			const uint32 lo = s_fjRcLo.load(std::memory_order_relaxed), hi = s_fjRcHi.load(std::memory_order_relaxed);
+ 			if (lo && read >= lo && read < hi)
+@@ -10512,11 +10584,20 @@ namespace Smash4Probe
+ 			s_csLog << fmt::format("FR {} timer {} gpu {} {} instance 0x{:08x} released at {} ({}) read {}{:08x}+{:x} (+0x{:x} in it) words changed "
+ 				"{} of {}{} vs {:016x} ps {:016x}\n", e.live, RbFjTimer(e.live), e.gpuFrame, e.sinceRestore <= 3 ?
+ 				fmt::format("restore+{}", e.sinceRestore) : std::string("quiet"), e.inst, e.relFrame, e.deferred ? "deferred, 0060" :
+-				"at a restore, 0046", "avpg"[e.kind & 3], e.addr, e.size, e.addr > e.inst ? e.addr - e.inst : 0, e.changed, e.words, vals,
++				"at a restore, 0046", "avpgt"[std::min<uint32>(e.kind, 4)], e.addr, e.size, e.addr > e.inst ? e.addr - e.inst : 0, e.changed, e.words, vals,
+ 				e.vs, e.ps);
+ 		}
+ 	}
+ 
++	// 0063's settings and counters (the dump itself is below)
++	static uint32 s_fdN = 0;
++	static uint64 s_fdLo[4] = {}, s_fdHi[4] = {};
++	static std::mutex s_fdMutex;
++	static std::string s_fdBuf;                       // under s_fdMutex (Latte's thread writes, the logic thread appends it to the file)
++	static std::atomic<uint64> s_fdDraws{ 0 }, s_fdCut{ 0 }, s_fdBytes{ 0 };
++	static uint64 s_fdFileSession = 0;
++	static std::string s_fdSetting;
++
+ 	static void RbFjLog(const char* when)
+ 	{
+ 		RbFjDrain();
+@@ -10547,18 +10628,222 @@ namespace Smash4Probe
+ 			"by 0060 {}; let go early {}); the GPU's reads of their bytes {} (changed since the release {}); FR lines {}, left out {} (+{} not "
+ 			"queued)", when, s_sessionIndex, s_frame, s_fwWatchedRestore + s_fwWatchedDeferred, s_fwWatchedRestore, s_fwWatchedDeferred,
+ 			s_fwOverflow, s_fwReads.exchange(0), s_fwReadsChanged.exchange(0), s_fwLines, s_fwLinesCut, s_fwDropped.exchange(0));
++		RbFdFlush();
++		if (s_fdN)
++			Log("[rb] {} session {} frame {}: 0063 (CEMU_SMASH4_FXDRAWS={}): draws written {} ({} bytes in the file), left out past 64 MiB {}", when,
++				s_sessionIndex, s_frame, s_fdSetting, s_fdDraws.exchange(0), s_fdBytes.load(), s_fdCut.exchange(0));
+ 		s_fjLinesRb = s_fjLinesQuiet = s_fjLinesCut = s_fjLinesPre = 0;
+ 		s_fjLateChecked = s_fjLateNew = s_fjLateNs = 0;
+ 		s_fwWatchedRestore = s_fwWatchedDeferred = s_fwOverflow = s_fwLines = s_fwLinesCut = 0;
+ 	}
+ 
++	// ---- 0063: the draws of chosen frames written with their bytes ----
++	// Run 57: the one-frame misplaced effects (DK's back-air trail at 0:04 in P145 and P148, 0060 on) gave no FJ line, and 0061's
++	// remaining lines were noise. CEMU_SMASH4_FXDRAWS=from-to[,from-to ...] (live frames, up to 4 windows): every GPU draw made while
++	// the newest live frame is in a window, with a buffer in the effect heap or the rendering area, written to
++	// smash4_fxdraws_s<session>.txt: the live frame, the GPU frame, the restores and GPU frames since the newest, the shaders, and each
++	// such buffer (kind, e / r for the region, c when read from 0058 / 0059's copy, the address it copies, the size, the hash of the
++	// bytes read, and the first bytes: 0x80 of a uniform block, 0x40 of an attribute buffer). The same windows in a run without
++	// rollbacks give the draws as they should be: a draw whose bytes match none there is the misplaced one, with its buffer named.
++
++	static void RbFdParse(const char* v)
++	{
++		s_fdN = 0;
++		s_fdSetting.clear();
++		if (!v)
++			return;
++		std::string str(v);
++		size_t at = 0;
++		while (at < str.size() && s_fdN < 4)
++		{
++			size_t end = str.find(',', at);
++			if (end == std::string::npos)
++				end = str.size();
++			const std::string w = str.substr(at, end - at);
++			const size_t dash = w.find('-');
++			char* e1 = nullptr;
++			const uint64 lo = strtoull(w.c_str(), &e1, 10);
++			const uint64 hi = dash == std::string::npos ? lo : strtoull(w.c_str() + dash + 1, nullptr, 10);
++			if (e1 != w.c_str() && hi >= lo)
++			{
++				s_fdLo[s_fdN] = lo;
++				s_fdHi[s_fdN] = hi;
++				s_fdN++;
++			}
++			at = end + 1;
++		}
++		for (uint32 i = 0; i < s_fdN; i++)
++			s_fdSetting += fmt::format("{}{}-{}", i ? "," : "", s_fdLo[i], s_fdHi[i]);
++	}
++
++	// Latte's thread: one draw's buffers
++	static void RbFdDraw(const uint32* r, uint32 n, uint64 vsHash, uint64 psHash)
++	{
++		const uint64 live = s_dvLiveFrame.load(std::memory_order_relaxed);
++		bool in = false;
++		for (uint32 i = 0; i < s_fdN; i++)
++			in = in || (live >= s_fdLo[i] && live <= s_fdHi[i]);
++		if (!in)
++			return;
++		static const char* hexd = "0123456789abcdef";
++		std::string line;
++		for (uint32 i = 0; i < n; i++)
++		{
++			const uint32 read = r[3 * i], size = r[3 * i + 1], kind = r[3 * i + 2];
++			if (kind > 3 || !size)
++				continue;
++			uint32 orig = read;
++			const uint32 lo = s_fjRcLo.load(std::memory_order_relaxed), hi = s_fjRcHi.load(std::memory_order_relaxed);
++			if (lo && read >= lo && read < hi)
++			{
++				std::unique_lock _l(s_fjRcMutex);
++				for (auto& m : s_fjRcMaps)
++					if (read >= m.to && read < m.to + m.n)
++					{
++						orig = m.a + (read - m.to);
++						break;
++					}
++			}
++			const uint32 reg = RbDvRegion(orig);
++			const uint32 hn = std::min(size, RB_DV_MAXHASH);
++			if (!reg || !memory_isAddressRangeAccessible(read, hn))
++				continue;
++			const uint64 h = HashBytes(memory_base + read, hn, 0x46445257);
++			line += fmt::format(" {}{}{}{:08x}+{:x}#{:08x}:", "avpg"[kind], reg == 1 ? 'e' : 'r', orig != read ? "c" : "", orig, size,
++				(uint32)(h ^ (h >> 32)));
++			const uint32 nb = std::min(size, kind ? 0x80u : 0x40u);
++			const uint8* p = memory_base + read;
++			for (uint32 o = 0; o < nb; o++)
++			{
++				line += hexd[p[o] >> 4];
++				line += hexd[p[o] & 15];
++			}
++		}
++		if (line.empty())
++			return;
++		std::unique_lock _l(s_fdMutex);
++		if (s_fdBuf.size() + s_fdBytes > (64ull << 20))
++		{
++			s_fdCut++;
++			return;
++		}
++		s_fdBuf += fmt::format("D {} g{} r{} s{} vs {:016x} ps {:016x}{}\n", live, g_fjFrame, s_gcRestores.load(std::memory_order_relaxed),
++			g_fjSinceRestore, vsHash, psHash, line);
++		s_fdDraws++;
++	}
++
++	// the logic thread (the 600-frame log, the session's end): what Latte's thread wrote, appended to the session's file
++	static void RbFdFlush()
++	{
++		std::string out;
++		{
++			std::unique_lock _l(s_fdMutex);
++			out.swap(s_fdBuf);
++		}
++		if (out.empty())
++			return;
++		const bool fresh = s_fdFileSession != s_sessionIndex;
++		s_fdFileSession = s_sessionIndex;
++		if (fresh)
++			s_fdBytes = 0;
++		const fs::path p = UserFile(fmt::format("smash4_fxdraws_s{}.txt", s_sessionIndex).c_str(), "");
++		std::ofstream f(p, fresh ? std::ios::binary | std::ios::trunc : std::ios::binary | std::ios::app);
++		if (f.is_open())
++			f << out;
++		s_fdBytes += out.size();
++	}
++
++	// ---- 0063: the frame rate as the screen gets it ----
++	// Run 57: P145 / P148 ran at 57 - 59 live frames a second in sync depth 4 (every 4th frame), P146 (mispredict 2) at 60.0. Each
++	// game present Cemu makes (Latte's thread, after SwapBuffers) is timed against the one before: an interval over 20 ms is late (at
++	// 60 Hz with vsync, a frame shown twice: 33.3 ms), over 25 ms and over 41.7 ms (two refreshes missed) counted too, with how many of
++	// the late ones came within 2 presents of a restore (the rollback's frame or the next). The batches' wall time (from the rollback's
++	// begin to its end, the waits before it left out) in bands, for the budget: a batch over the frame's room shows here first.
++	static std::atomic<uint64> s_ptSwaps{ 0 }, s_ptLate{ 0 }, s_ptLate25{ 0 }, s_ptLate42{ 0 }, s_ptLateRb{ 0 }, s_ptRbSwaps{ 0 }, s_ptMaxNs{ 0 },
++		s_ptSumNs{ 0 };
++	static sint64 g_ptLast = 0;                       // Latte's thread
++	static uint64 g_ptRestoresSeen = 0;
++	static uint32 g_ptSinceRestore = 99;
++	static uint64 s_ptBatch[6] = {}, s_ptBatchMaxNs = 0;  // < 6, 6 - 8, 8 - 10, 10 - 12, 12 - 16, >= 16 ms
++	static void RbPtSwap()
++	{
++		if (!s_rbSession.load(std::memory_order_relaxed))
++		{
++			g_ptLast = 0;
++			return;
++		}
++		const sint64 now = NowNs();
++		const uint64 rs = s_gcRestores.load(std::memory_order_relaxed);
++		if (rs != g_ptRestoresSeen)
++		{
++			g_ptRestoresSeen = rs;
++			g_ptSinceRestore = 0;
++		}
++		else if (g_ptSinceRestore < 99)
++			g_ptSinceRestore++;
++		if (g_ptLast && now > g_ptLast)
++		{
++			const uint64 dt = (uint64)(now - g_ptLast);
++			s_ptSwaps.fetch_add(1, std::memory_order_relaxed);
++			s_ptSumNs.fetch_add(dt, std::memory_order_relaxed);
++			if (g_ptSinceRestore <= 1)
++				s_ptRbSwaps.fetch_add(1, std::memory_order_relaxed);
++			if (dt > 20000000)
++			{
++				s_ptLate.fetch_add(1, std::memory_order_relaxed);
++				if (dt > 25000000)
++					s_ptLate25.fetch_add(1, std::memory_order_relaxed);
++				if (dt > 41700000)
++					s_ptLate42.fetch_add(1, std::memory_order_relaxed);
++				if (g_ptSinceRestore <= 1)
++					s_ptLateRb.fetch_add(1, std::memory_order_relaxed);
++			}
++			uint64 m = s_ptMaxNs.load(std::memory_order_relaxed);
++			while (dt > m && !s_ptMaxNs.compare_exchange_weak(m, dt, std::memory_order_relaxed))
++				;
++		}
++		g_ptLast = now;
++	}
++	static void RbPtBatch(sint64 ns)
++	{
++		const double ms = ns / 1e6;
++		s_ptBatch[ms < 6 ? 0 : ms < 8 ? 1 : ms < 10 ? 2 : ms < 12 ? 3 : ms < 16 ? 4 : 5]++;
++		s_ptBatchMaxNs = std::max<uint64>(s_ptBatchMaxNs, (uint64)std::max<sint64>(ns, 0));
++	}
++	static void RbPtLog(const char* when)
++	{
++		const uint64 n = s_ptSwaps.exchange(0), sum = s_ptSumNs.exchange(0);
++		Log("[rb] {} session {} frame {}: 0063: presents {} ({:.2f} a second between them), late (over 20 ms after the one before) {} "
++			"(over 25 ms {}, over 41.7 ms {}; within 2 presents of a restore {} of the {} presents there), the longest {:.1f} ms; batches by "
++			"wall time: under 6 ms {}, 6 - 8 {}, 8 - 10 {}, 10 - 12 {}, 12 - 16 {}, 16 or more {} (the longest {:.2f} ms); re-run saves merged "
++			"(CEMU_SMASH4_RB_RERUN_SAVES={}) {} into {} made ones ({} pages), rollbacks refused for a merged save point {}; 0025's block "
++			"lists from 0023's walk {}, walked again {}", when, s_sessionIndex, s_frame, n, sum ? n * 1e9 / sum : 0.0, s_ptLate.exchange(0),
++			s_ptLate25.exchange(0), s_ptLate42.exchange(0), s_ptLateRb.exchange(0), s_ptRbSwaps.exchange(0), s_ptMaxNs.exchange(0) / 1e6,
++			s_ptBatch[0], s_ptBatch[1], s_ptBatch[2], s_ptBatch[3], s_ptBatch[4], s_ptBatch[5], s_ptBatchMaxNs / 1e6,
++			s_rbSaveReachOn ? "reach" : "all", s_rbSaveMerged, s_rbSaveMergedSpans, s_rbSaveMergedPages, s_rbMergedRefused,
++			s_rbHcUsedShared, s_rbHcUsedWalked);
++		for (auto& b : s_ptBatch)
++			b = 0;
++		s_ptBatchMaxNs = 0;
++		s_rbSaveMerged = s_rbSaveMergedSpans = s_rbSaveMergedPages = s_rbMergedRefused = 0;
++		s_rbHcUsedShared = s_rbHcUsedWalked = 0;
++	}
++
++	bool FwWatching()
++	{
++		return s_fwN.load(std::memory_order_relaxed) != 0;
++	}
++
+ 	bool GpuDrawCheckOn()
+ 	{
+-		return (s_gcMode.load(std::memory_order_relaxed) != 0 || s_fjOn.load(std::memory_order_relaxed)) && s_rbSession.load(std::memory_order_relaxed);
++		return (s_gcMode.load(std::memory_order_relaxed) != 0 || s_fjOn.load(std::memory_order_relaxed) || s_fdN) &&
++			s_rbSession.load(std::memory_order_relaxed);
+ 	}
+ 
+ 	void OnGpuDraw(const uint32* r, uint32 n, uint64 vsHash, uint64 psHash)
+ 	{
++		if (s_fdN)
++			RbFdDraw(r, n, vsHash, psHash);           // 0063
+ 		if (s_fjOn.load(std::memory_order_relaxed))
+ 			RbFjGpuDraw(r, n, vsHash, psHash, s_gcRestores.load(std::memory_order_relaxed)); // 0061
+ 		if (!s_gcMode.load(std::memory_order_relaxed))
+@@ -10571,6 +10856,8 @@ namespace Smash4Probe
+ 		for (uint32 i = 0; i < n; i++)
+ 		{
+ 			const uint32 a = r[3 * i], kind = r[3 * i + 2];
++			if (kind > 3)
++				continue;                             // 0063: a texture (0062's watch only)
+ 			const uint32 reg = RbDvRegion(a);
+ 			// outside both regions only the stream-out pages are counted (no page hashed): the GPU particles' buffers, wherever they are
+ 			const uint32 size = reg ? std::min(r[3 * i + 1], RB_DV_MAXHASH) : r[3 * i + 1];
+@@ -10665,7 +10952,8 @@ namespace Smash4Probe
+ 
+ 	void OnGpuSwap()
+ 	{
+-		if (s_rbSession.load(std::memory_order_relaxed) && s_fjOn.load(std::memory_order_relaxed))
++		RbPtSwap();                                   // 0063
++		if (s_rbSession.load(std::memory_order_relaxed) && (s_fjOn.load(std::memory_order_relaxed) || s_fdN))
+ 			RbFjSwap(s_gcGen.load(std::memory_order_acquire), s_gcRestores.load(std::memory_order_relaxed)); // 0061
+ 		if (!s_rbSession.load(std::memory_order_relaxed) || !s_gcMode.load(std::memory_order_relaxed))
+ 			return;
+@@ -12736,6 +13024,12 @@ namespace Smash4Probe
+ 			RbSkip("not enough saved frames", s_rbSt.skipRecords);
+ 			return false;
+ 		}
++		if (RbHave(p0) && RbRec(p0).merged)
++		{
++			s_rbMergedRefused++;
++			RbSkip(fmt::format("save point {} was merged into an earlier one (0063)", p0).c_str(), s_rbSt.skipRecords);
++			return false;
++		}
+ 		for (uint64 k = p0; k <= P; k++)
+ 			if (!RbHave(k) || (k < P && !s_rbFull && !RbRec(k).deltaValid) || (s_rbFull && RbRec(k).full.empty()) || !RbRec(k).haveStart)
+ 			{
+@@ -12905,6 +13199,13 @@ namespace Smash4Probe
+ 		s_rbRerun = true;
+ 		s_rbFromFrame = p0;
+ 		s_rbToFrame = K;
++		{
++			// 0063: the earliest frame a later rollback can go back to. Sync: the next one starts at the next multiple of
++			// CEMU_SMASH4_RB_EVERY and goes back as far as this one (CEMU_SMASH4_RB_DEPTH frames); mispredict: the next window
++			// starts CEMU_SMASH4_RB_GAP frames after this one's end at the earliest
++			const uint64 L = K + 1, Ln = s_rbEvery > 1 ? L + s_rbEvery : L + 1, depth = L - p0;
++			s_rbSaveReachMin = s_rbMode == RB_MISPREDICT ? L + s_rbGap : (Ln > depth ? Ln - depth : 0);
++		}
+ 		s_rbCorrecting = corrected;
+ 		s_rbRbStartNs = t0;
+ 		s_rbRbFxDiff0 = s_rbSt.fxDiff;
+@@ -12967,6 +13268,7 @@ namespace Smash4Probe
+ 		s_rbSt.rerunNs += s_rbRbStepNs;
+ 		s_rbSt.checkNs += s_rbRbCheckNs + (t5 - t4);
+ 		s_rbSt.rollbackWallNs += t5 - s_rbRbStartNs;
++		RbPtBatch(t5 - s_rbRbStartNs);               // 0063
+ 		RbKtEnd();                                    // 0021
+ 		if (s_csLog.is_open())
+ 		{
+@@ -14181,6 +14483,10 @@ namespace Smash4Probe
+ 		s_rbHeapCheckOn = s_rbHeapCheckOn || s_rbHcLight;
+ 		s_fjOn = SettingOn("CEMU_SMASH4_FXJUMP");     // 0061
+ 		s_fjScope = Setting("CEMU_SMASH4_FXJUMP") && strcmp(Setting("CEMU_SMASH4_FXJUMP"), "2") == 0 ? 2 : 1; // 0062
++		if (Setting("CEMU_SMASH4_FXJUMP") && IEq(Setting("CEMU_SMASH4_FXJUMP"), "watch"))
++			s_fjScope = 0;                            // 0063: only 0062's watch of released instances
++		RbFdParse(Setting("CEMU_SMASH4_FXDRAWS")); // 0063
++		s_rbSaveReachOn = !Setting("CEMU_SMASH4_RB_RERUN_SAVES") || !IEq(Setting("CEMU_SMASH4_RB_RERUN_SAVES"), "all"); // 0063
+ 		s_rbRdDeferFrames = 4;                        // 0060
+ 		if (ParseEnv("CEMU_SMASH4_RB_RD_DEFER", v))
+ 			s_rbRdDeferFrames = std::min<uint32>(v, 60);
+@@ -14453,11 +14759,17 @@ namespace Smash4Probe
+ 			Log("[rb] 0059: a re-run's sound command not in its frame's recorded list {}", s_rbNusWinOn ? "fails while the recorded run sent it "
+ 				"as often in the batch's frames (CEMU_SMASH4_RB_SND_WINDOW on)" : "is let through (CEMU_SMASH4_RB_SND_WINDOW=0)");
+ 			Log("[rb] 0061: draws read by the GPU from bytes no draw call built there {}", !s_fjOn.load() ? "not looked for (CEMU_SMASH4_FXJUMP unset)" :
+-				s_fjScope == 2 ? "looked for in the effect heap and the rendering area and written as FJ lines (CEMU_SMASH4_FXJUMP=2)" :
++				s_fjScope == 0 ? "not looked for (CEMU_SMASH4_FXJUMP=watch: 0062's watch only)" : s_fjScope == 2 ? "looked for in the effect heap and the rendering area and written as FJ lines (CEMU_SMASH4_FXJUMP=2)" :
+ 				"looked for in the effect heap and written as FJ lines (CEMU_SMASH4_FXJUMP=1)");
+ 			Log("[rb] 0062: {}", s_fjOn.load() ? "the bytes each frame's draw calls hashed are hashed again at the next live save (the game's "
+ 				"writes after its draw call kept); model instances released by 0046 / 0060 watched for the GPU's reads (FR lines)" :
+ 				"off (with CEMU_SMASH4_FXJUMP)");
++			Log("[rb] 0063: the GPU check sees the uniform blocks of shaders in Cemu's remapped mode too (and the textures while 0062 watches); "
++				"draws written with their bytes {}", s_fdN ? fmt::format("for the live frames {} (CEMU_SMASH4_FXDRAWS)", s_fdSetting) :
++				std::string("for no frame (CEMU_SMASH4_FXDRAWS unset)"));
++			Log("[rb] 0063: re-run saves no later rollback goes back to {}; presents timed (late ones counted every 600 frames); 0025 takes "
++				"0023's used blocks from its walk before the restore", s_rbSaveReachOn ? "merged into the batch's next made save "
++				"(CEMU_SMASH4_RB_RERUN_SAVES=reach)" : "made all the same (CEMU_SMASH4_RB_RERUN_SAVES=all)");
+ 			Log("[rb] 0060: the model instances of render data 0046 tears down {}; heap checks {}; a rollback's parts timed", s_rbRdDeferFrames ?
+ 				fmt::format("released {} frames after the rollback (CEMU_SMASH4_RB_RD_DEFER={})", s_rbRdDeferFrames, s_rbRdDeferFrames) :
+ 				std::string("released at the teardown (CEMU_SMASH4_RB_RD_DEFER=0)"), !s_rbHeapCheckOn ? "off (CEMU_SMASH4_RB_HEAP_CHECK=0)" :
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 0dec526..bf5349f 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -92,6 +92,7 @@ namespace Smash4Probe
+ 	// after a draw's buffers were synced, the buffers it reads (address, size, kind triples: kind 0 an attribute buffer, 1 / 2 / 3 a
+ 	// vertex / pixel / geometry uniform block) with its vertex / pixel shaders' hashes; OnGpuSwap: Latte presents a frame
+ 	bool GpuDrawCheckOn();
++	bool FwWatching();                            // patch 0063: 0062 watches a released instance (the draws' textures wanted too)
+ 	void OnGpuDraw(const uint32* ranges, uint32 count, uint64 vsHash, uint64 psHash);
+ 	void OnGpuSwap();
+ }
