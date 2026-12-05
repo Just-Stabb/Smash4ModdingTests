@@ -2625,3 +2625,68 @@ every frame. Send every `P169_` to `P174_` file, zipped.
 - The start: the `LP` lines at 230 - 232 (and at 120 - 122 in P172) against run 60's four of 41 - 88 ms; `attribution done (...)`
   for its time; the G checksum for P172 (an earlier attribution must leave out the same ranges).
 - Whether all four rollback sessions hold 60 with 0067's defaults.
+
+## Results: run 61 (P169 - P174), 2026-12-05
+
+The user: P169 still had the first-frame effects in the wrong place; P170 (the reference) normal; P171 60 fps from the match's
+start; P172 an extremely short stutter in the countdown and 60 after; P173 no dips, 60 the whole time, only the occasional
+first-frame effect distance; P174 the same as P173. **The frame rate is solved**: 0067's defaults stay the defaults (all four were
+written out in the bats) and `RB_ATTRIB_AT` stays available. The first-frame effect position is the one problem left.
+
+- **Gameplay**: the G checksum matched P1's on every match frame in every session (first mismatch 3950 in P169 - P171, 3949 in
+  P172 - P174: both after the match).
+- **0067 learned the view ring and moved nothing.** The votes were clean in every window (frame 600: `0x47F0D900 236/0/0`,
+  `0x47E45F00 0/244/0`, `0x47EA9C00 0/0/242`: each block bound by other threads at one live kick count mod 3 only), a block was
+  chosen at every restore from frame 255 on, and every logged batch said `moved 0, in the block already 4`.
+- **What the misplaced draws read** (`compare_fxdraws.py` and the view block of each drawn frame, P169 against P170, the same build
+  without rollbacks, 2290 - 2310 and 3560 - 3600). In every frame drawn during a batch (GPU frame 3 after the restore; 22 of 22 in the
+  two windows, 110 draws with the shaders `f9dfbe5a...`, `b52acbeb...`, `e30a4f84...` among them) the effects bind the view ring's block
+  of the frame drawn before it, through 0058's copy; P170 binds the next block. 3574: P169 `0x47F0D900` (copy `#54c0`, the same bytes as
+  3573's view) against P170 `0x47E45F00`; 2290, 2294, 2298, ... and 3578, 3582, ... the same, one block back each time. Every other
+  frame's view block matches P170's. The same frames' emitter-ring buffers are the frame's own (P170's addresses).
+- **The mechanism.** Live, the thread that binds the view ring draws frame f after the live kick of f + 1, so at live kick count k
+  it binds the block of frame k - 1 (that is what 0067's votes record). During a batch, frame K (the restore's frame) is drawn
+  before kick K + 1, and 0067 chose the block voted at K's own kick count: K - 1's block. The one the reference binds for K is the
+  block voted at the next kick count, (K + 1) mod 3: for 3575, `0x47E45F00`, what P170 bound. The draws were "in the block already"
+  because the restored pointer at depth 4 also points at K - 4's block, and K - 4 = K - 1 mod 3: that is why run 60's reading
+  ("the restored pointer") fitted the same data, and why 0067's choice changed nothing.
+- **Not the rollback**: P169 and P170 also differ in about 90 particle attribute buffers a window in GPU frames 0 - 2 after a
+  restore (`ae`); P169's bytes there are run 59's P155's (no rollback) and P170's particles took another random course.
+- **Speed.** The first attribution over the regions took 38 - 51 ms (198 in run 60) and gave one present of 35 - 39 ms at frame 232
+  (`LP 232 ... 99 1`) and one of 25 - 32 at the first rollback (240). P172 (`RB_ATTRIB_AT=120`): no present over 25 ms in the
+  countdown (42 ms of attribution spread over the frames), then 6 of 30 - 32 ms over 276 - 360. Late presents in the match: P169 11,
+  P170 1, P171 7, P172 9, P173 7, P174 2, all single (25 - 39 ms). Batches (median): 7.6 - 7.7 ms at depth 4 every 4th frame and in
+  mispredict 4, 5.3 in mispredict 2. The `LP` lines after 4492 are the results screen's loading.
+
+## Run 62: P175 - P179, by hand (the ring shift one kick ahead)
+
+On the build with 0068 (`cemu/README.md`, "The ring shift one kick ahead (0068)"). The bats come in the Cemu build's artifact: get the
+newest green run on `claude/msc-c-moveset-code-rbda9p` (Actions); `patches-applied.txt` must list
+`0068-smash4-rollback-ring-shift-lead.patch` and `bats-included.txt` the five `P175_` to `P179_` bats. Keep `tape_C8.bin` and
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+Each session: double-click it, set up the same match as in C8 (Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+vs a level 9 CPU Mario), don't touch the controller once it starts, let it play through the results back to the main menu, wait
+about a minute, close Cemu. The window renames the logs to `P1xx_...`.
+
+| Session | Mode | What it tests | Watch for |
+|---|---|---|---|
+| P175 | sync, 4 back every 4th frame, the defaults, `RB_EFT_RINGSHIFT=view`, `RB_EFT_RINGSHIFT_LEAD=1`, FXDRAWS 2290 - 2310 and 3560 - 3600, `FXJUMP=watch` | the effect fix (the diagnostic: `0067:` / `0068` lines, the draws against P176) | DK's back-air trail at 0:04 and every effect's first frame in the right place |
+| P176 | no rollback (`RB=save`), FXDRAWS as P175 | the same build's reference for P175's and P179's draws | nothing should be off |
+| P177 | mispredict, `RB_DELAY=4`, `RB_GAP=0`, the defaults, the ring shift | the realistic case with the fix | first-frame effect distance; 60 fps |
+| P178 | mispredict, `RB_DELAY=2`, `RB_GAP=0`, the defaults, the ring shift | the shallow realistic case with the fix | first-frame effect distance; 60 fps |
+| P179 | P175 with `RB_EFT_RINGSHIFT_LEAD=0` (0067's choice) | the control: the first frames should still be off here | first-frame effects off as in P169 |
+
+The defaults, written out in the bats: `RB_RERUN_SAVES=reach`, `RB_HEAP_CHECK=restore`, `RB_ATTRIB_FIRST=regions`,
+`RB_ATTRIB_EVERY=0`. All of them also: `RB_EFFECTS=rewind`, `DL_CALL=1`, `DL_REDIRECT=auto`, `DL_KEEP=count`, `EFT_RINGCOPY=auto`,
+`SND_WINDOW=1`, `RB_SKIP_STREAM=wait`, `RB_RD_DEFER=4`, `DRAWTRACK=0`, `DRAWREFS=0`, `RB_CHECK=0`; the G checksum against P1 on
+every frame. Send every `P175_` to `P179_` file, zipped.
+
+**What it decides:**
+- The effect fix: the view block of each frame drawn during a batch, P175 against P176, should now be P176's (it was one block back
+  in P169), and P179's still one back; `0067: ring shift at the restore of frame ...` lines show `lead 1` and the key, `0067: ring
+  shift, the batch's other-thread ring binds: moved N ... (0068: the first 0x... -> 0x...)` the binds moved (they should be moved now,
+  not "in the block already").
+- Whether the copy of the chosen block (0058's, made at the restore) holds the drawn frame's whole view: the moved draws' bytes against
+  P176's. If the block is right and the bytes still differ, the copy is taken too early for that block.
+- Whether P177 and P178 lose the occasional first-frame distance and keep 60.
