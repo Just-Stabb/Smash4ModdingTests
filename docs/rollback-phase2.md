@@ -2690,3 +2690,58 @@ every frame. Send every `P175_` to `P179_` file, zipped.
 - Whether the copy of the chosen block (0058's, made at the restore) holds the drawn frame's whole view: the moved draws' bytes against
   P176's. If the block is right and the bytes still differ, the copy is taken too early for that block.
 - Whether P177 and P178 lose the occasional first-frame distance and keep 60.
+
+## Results: run 62 (P175 - P176), 2026-12-05
+
+The user: "P175 still had the first frame effect bug". Only P175 and P176 (the reference) were sent.
+
+- **Gameplay**: the G checksum matched P1's on every match frame in both (first mismatch 3950, after the match, the same hashes in
+  both).
+- **0068 acted**: from the 5th batch on every logged batch said `moved 4, in the block already 0` (`0068: the first 0x47f0d900 ->
+  0x47e45f00`, then the next block, and so on round the ring); 2,662 binds moved over the session.
+- **What the moved draws read** (the view block's bytes in each draw, P175 against P176, 2290 - 2310 and 3560 - 3600). Every frame not
+  drawn during a batch (GPU frames 0 - 2 after a restore) read the view bytes of P176's same frame. Every frame drawn during a batch
+  (13: 2290, 2294, ... 2306, 3574, 3578, ... 3598) read 0058's copy of the block 0068 chose, and those bytes are frame K - 3's view:
+  P176's frame K - 3, and P175's own frame K - 3 (3578 read `f295534f` / `8ce4a78b` / `d5cc77e2`, 3575's three views, the same block);
+  9 of 13 shown so, the other 4 have no effect draws three frames before inside the windows. Run 61's (0067, unshifted) were K - 1's.
+- **Why**: 0058 copies the rings at the restore, and both runs' bytes are what the chosen block held then: its last use, three frames
+  before (0068's block) or one (the restored pointer's). The view ring's bytes are written by a render thread (the attribution's
+  `r` writes into each view block, thread `0x115C6E20`), the thread that binds them, when it draws the frame, after the next live
+  kick. At the restore (live kick K done, frame K not drawn yet) frame K's view is in no block, so no block's copy made there can hold
+  it: shifting the bind can't work. During the batch that thread draws K, writes K's view into the ring (where the restored pointer
+  says) and binds it, and 0058 moves the bind to the copy, so the GPU reads the copy's older bytes. This is the first-frame bug:
+  0058's copy is right for the pending frames' lists (written before the restore) and wrong for the view written after it.
+- Speed: P175 16 single late presents in the match (25 - 41 ms, FXDRAWS writing), P176 1.
+
+## Run 63: P180 - P184, by hand (the view as the bind finds it)
+
+On the build with 0069 (`cemu/README.md`, "The view as the bind finds it (0069)"). The bats come in the Cemu build's artifact: get
+the newest green run on `claude/msc-c-moveset-code-rbda9p` (Actions); `patches-applied.txt` must list
+`0069-smash4-rollback-view-bind-fresh.patch` and `bats-included.txt` the five `P180_` to `P184_` bats. Keep `tape_C8.bin` and
+`P1_smash4_checksums.log` in Cemu's log folder.
+
+Each session: double-click it, set up the same match as in C8 (Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+vs a level 9 CPU Mario), don't touch the controller once it starts, let it play through the results back to the main menu, wait
+about a minute, close Cemu. The window renames the logs to `P1xx_...`.
+
+| Session | Mode | What it tests | Watch for |
+|---|---|---|---|
+| P180 | sync, 4 back every 4th frame, the defaults, `RB_EFT_VIEWBIND=fresh` (no ring shift), FXDRAWS 2290 - 2310 and 3560 - 3600, `FXJUMP=watch` | the effect fix (the diagnostic: `0069:` lines, the draws against P181) | DK's back-air trail at 0:04 and every effect's first frame in the right place |
+| P181 | no rollback (`RB=save`), FXDRAWS as P180 | the same build's reference for P180's and P184's draws | nothing should be off |
+| P182 | mispredict, `RB_DELAY=4`, `RB_GAP=0`, the defaults, `RB_EFT_VIEWBIND=fresh` | the realistic case with the fix | first-frame effect distance; 60 fps |
+| P183 | mispredict, `RB_DELAY=2`, `RB_GAP=0`, the defaults, `RB_EFT_VIEWBIND=fresh` | the shallow realistic case with the fix | first-frame effect distance; 60 fps |
+| P184 | P180 with `RB_EFT_VIEWBIND=ring` (the bind left on the ring, no copy) | the other way of reading the fresh view | the same as P180 |
+
+The defaults, written out in the bats: `RB_RERUN_SAVES=reach`, `RB_HEAP_CHECK=restore`, `RB_ATTRIB_FIRST=regions`,
+`RB_ATTRIB_EVERY=0`. All of them also: `RB_EFFECTS=rewind`, `DL_CALL=1`, `DL_REDIRECT=auto`, `DL_KEEP=count`, `EFT_RINGCOPY=auto`,
+`SND_WINDOW=1`, `RB_SKIP_STREAM=wait`, `RB_RD_DEFER=4`, `DRAWTRACK=0`, `DRAWREFS=0`, `RB_CHECK=0`; the G checksum against P1 on
+every frame. Send every `P180_` to `P184_` file, zipped.
+
+**What it decides:**
+- The effect fix: the view bytes of each frame drawn during a batch in P180 (read from the fresh copy: `c` in the fxdraws file, the
+  ring address it copies) against P181's same frame: they should now be equal. `0069: the batch of frame K's first other-thread view
+  bind 0x...+size: the ring's bytes #h, 0058's copy of it #h` gives the hash of the view as the render thread wrote it (fxdraws' hash:
+  look for it in P181's frame K) and of the copy the bind used to get; `their ring bytes changed after the bind N` should be 0 (else
+  the view is written after the bind and `ring` is the one to keep).
+- P184 the same with the ring itself; the session end's `0069:` line counts fresh copies, reuses, no room, binds left on the ring.
+- Whether P182 and P183 lose the occasional first-frame distance and keep 60.

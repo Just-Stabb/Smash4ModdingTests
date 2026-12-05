@@ -76,6 +76,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0066-smash4-rollback-ring-shift-late-presents.patch` | Effects from draw side K's ring block, late presents named (phase 2, on top of 0001 - 0065): run 59's misplaced first-frame effects are all in the GPU frame drawn from draw side K during a batch, which binds the view ring through the restored state's block pointer. `CEMU_SMASH4_RB_EFT_RINGSHIFT=view` / `all` moves those binds to the block the live draw side bound last; `CEMU_SMASH4_RB_EFT_RANGES_AT=kick` gives 0059's range copies the bytes as built at the live kick (both off by default); each present over 25 ms logged with its frame (`LP` lines in the checksum log); `CEMU_SMASH4_RB_HEAP_CHECK=sample[:N]` |
 | `patches/0067-smash4-rollback-ring-shift-learned-start-hitch.patch` | The ring shift's target learned, the start-of-match hitch cut (phase 2, on top of 0001 - 0066): run 60's ring shift moved nothing (the logic thread never binds the view ring); `CEMU_SMASH4_RB_EFT_RINGSHIFT` now takes the block other threads bind live at the same live kick count mod 3. The first attribution (198 ms at frames 230 - 232, the 55 fps at the match's start) watches the snapshot's regions only (`CEMU_SMASH4_RB_ATTRIB_FIRST=full`: as before); defaults: no attribution repeats (`CEMU_SMASH4_RB_ATTRIB_EVERY`), the heap check before each restore only (`CEMU_SMASH4_RB_HEAP_CHECK=on`: as before) |
 | `patches/0068-smash4-rollback-ring-shift-lead.patch` | The ring shift one live kick ahead (phase 2, on top of 0001 - 0067): run 61's frame drawn during each batch bound the view block of the frame before it (the thread that binds the view ring draws frame K before kick K + 1, and 0067 chose the block of K's own kick count, K - 1's). `CEMU_SMASH4_RB_EFT_RINGSHIFT` now takes the block voted at the next kick count (`CEMU_SMASH4_RB_EFT_RINGSHIFT_LEAD`, default 1; 0: 0067's choice); the first moved bind of each of the first 12 batches is logged. The shift stays off by default until run 62 shows it right |
+| `patches/0069-smash4-rollback-view-bind-fresh.patch` | The batch's view as the bind finds it (phase 2, on top of 0001 - 0068): run 62's frame drawn during each batch read frame K - 3's view from 0058's copy of 0068's block (run 61's K - 1's): the render thread writes a frame's view when it draws it, after the restore, so no copy made at the restore holds it. `CEMU_SMASH4_RB_EFT_VIEWBIND=fresh` gives another thread's uniform-block bind into the view ring during the batch a copy of the bytes as the bind finds them; `ring` leaves the bind on the ring; `copy` (default) as before. The first 12 batches log the view's hashes |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
 `docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
@@ -167,6 +168,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0065-smash4-rollback-pass-spli
 git apply path\to\Smash4ModdingTests\cemu\patches\0066-smash4-rollback-ring-shift-late-presents.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0067-smash4-rollback-ring-shift-learned-start-hitch.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0068-smash4-rollback-ring-shift-lead.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0069-smash4-rollback-view-bind-fresh.patch
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -3349,6 +3351,37 @@ left) passes, also with AddressSanitizer.
 Built with MSVC on Actions: run 47484947878 (commit dc4aeba; every step passed; no warning in the changed files). The
 artifact's `bats-included.txt` lists P175 - P179 and `built-from-commit.txt` says dc4aeba.
 
+## The view as the bind finds it (0069)
+
+Run 62 (`docs/rollback-phase2.md`, "Results: run 62"): the gameplay stayed identical to P1; 0068 moved the batch's view binds one
+block ahead (4 a batch, 2,662 in the session) and the first-frame effects were still off. P175 against P176 (the same build without
+rollbacks): the frames not drawn during a batch read P176's view bytes for the same frame; every frame drawn during a batch read
+0058's copy of the chosen block, whose bytes are frame K - 3's view (3578 read 3575's three views; 9 of 13 shown so, the other 4 with no
+effect draws three frames before in the windows). Run 61's were K - 1's. Both are the chosen block as it was at the restore. The
+view ring is written by the render thread that binds it (the attribution's other-thread writes into each view block), when it draws
+the frame, after the next live kick: at the restore frame K's view is in no block, so a copy made there can't hold it whichever block
+is chosen. During the batch that thread writes K's view, binds it, and 0058 moved the bind to the older copy. 0069:
+- **The view copied at the bind** (`CEMU_SMASH4_RB_EFT_VIEWBIND=fresh`): another thread's uniform-block bind into the view ring (the
+  0x63C00 blocks) during a batch gets a copy of the bytes as the bind finds them, made there, in the last 64 KiB of 0058's buffer
+  (kept from 0059's ranges when fresh is on): one per address and bytes (the same view bound again reuses it), the ring's own
+  address when there's no room. The copies stay until the next restore (the GPU is drained there) and are mapped back to the ring in
+  fxdraws (0063) and 0061's check. `BindAddress` takes the bind's size (the uniform blocks give it; attribute buffers don't and keep
+  0058's copy). No ring shift is needed with it.
+- **Or left on the ring** (`ring`): the bind isn't moved at all (no shift, no copy); the GPU reads the ring, which the render thread
+  has just written and the re-runs don't write.
+- `copy` (the default until run 63 shows one right): 0058 / 0066 - 0068 as before.
+- **Logged**: the first 12 batches (with `VIEWBIND` or `RINGSHIFT` set) their first view bind's hashes in fxdraws' form (the ring's
+  bytes, 0058's copy of the address, the shifted block's copy) and the fresh copies whose ring bytes changed after the bind (written
+  after it); the session end counts fresh copies, reuses, no room, binds left on the ring, copies changed after the bind.
+- Cost: one copy of 0x100 - 0x160 bytes per new view in the batch's drawn frame (a few a batch).
+
+Checked here: 0001 - 0069 apply at `29f2f1f` with the workflow's loop (the result is the tree the patches were made from); g++
+syntax check of `Smash4Probe.cpp` and `GX2_shader_legacy.cpp` (`-Wall -Wextra -Wshadow`: no new warning);
+`cemu/tests/rollback_store_test.cpp` (0069: fresh copies the bytes as the bind finds them into the fresh area, reuses the same
+bytes, copies again when they change, maps the copy back for fxdraws, leaves a bind without a size and the emitter ring to 0058's
+copy, counts the copies changed after the bind and logs the hashes; ring leaves the bind on the ring; copy as before) passes, also
+with AddressSanitizer.
+
 ## Where phase 2 stands (after run 57)
 
 Run 47 (`docs/rollback-netplay.md`, "Phase 2 results: run 47" and "Phase 2 milestone"): with 0001 - 0053, sync rollbacks two
@@ -3374,7 +3407,8 @@ and the flash, and 0053's counts match: every range the restores changed (52 - 2
 | `CEMU_SMASH4_RB_PRESENT_WAIT` | unset (off) | 0050's wait never helped |
 | `CEMU_SMASH4_RB_DL_KEEP`, `CEMU_SMASH4_RB_DL_REDIRECT`, `CEMU_SMASH4_RB_DL_CALL`, `CEMU_SMASH4_RB_EFT_RINGCOPY`, `CEMU_SMASH4_RB_SND_WINDOW`, `CEMU_SMASH4_RB_SKIP_STREAM`, `CEMU_SMASH4_RB_RD_DEFER` | default (`count`, `auto`, on, `auto`, on, `wait`, 4) | 0054 - 0060: needed 3+ frames back and for corrections (run 49: the stream wait works; run 51: 2 frames back clean with the redirect, 4 frames back crashed with it and without it; run 52: 0057's copies end the crashes and flashes at 4 frames, the effects stay choppy; run 53: 0058 ends the choppiness; run 54: 0059 ends the doubled sound; run 56: 0060 ends the black dust, P144 with `RB_RD_DEFER=0` still had it) |
 | `CEMU_SMASH4_RB_HEAP_CHECK` | default (`restore` since 0067) | 0023's heap check before each restore (`on`: around restores and after batches too, run 57's cost); 0066's `sample[:N]` saved nothing in run 60 (0025 walks the heaps itself then) |
-| `CEMU_SMASH4_RB_EFT_RINGSHIFT`, `_LEAD` | unset (off), lead 1; `view` in run 62 | 0066 - 0068: the batch's other-thread binds into the view ring moved to the block bound live one kick after the restore's (run 59 - 61's misplaced first frames); the default once run 62 shows it right |
+| `CEMU_SMASH4_RB_EFT_RINGSHIFT`, `_LEAD` | unset (off), lead 1 | 0066 - 0068: the batch's other-thread binds into the view ring moved to another block; run 62 showed no block's copy holds the frame's view (0069) |
+| `CEMU_SMASH4_RB_EFT_VIEWBIND` | unset (`copy`); `fresh` in run 63 (`ring` in P184) | 0069: the batch's other-thread view binds given the view as the render thread has just written it (run 59 - 62's misplaced first frames); the default once run 63 shows it right |
 | `CEMU_SMASH4_RB_EFT_RANGES_AT` | unset (`restore`) | 0066's `kick` changed nothing in run 60 |
 | `CEMU_SMASH4_RB_ATTRIB_EVERY`, `CEMU_SMASH4_RB_ATTRIB_FIRST`, `CEMU_SMASH4_RB_ATTRIB_AT` | default (no repeats; the first over the regions at frame 230, since 0067) | 0033's attribution: the first finds the ranges other threads write; its repeats were the stutter every 600 frames (runs 59, 60); run 61: 60 fps from the match's start with these (`_AT=120` moves its one short stutter into the countdown) |
 | `CEMU_SMASH4_RB_DEPTH` / the netplay's rollback limit | at most 4 | run 53: 7 frames back takes 14.8 ms a batch (55 fps on the user's PC) and still garbles the HUD; 4 takes 10.7 ms and plays at full speed |
@@ -3413,8 +3447,11 @@ from the binds that need it, makes the first attribution cheaper and turns the r
 Run 61: the gameplay identical to P1; 60 fps from the match's start in every rollback session (the frame rate is solved); the
 first frames still off: the frame drawn during a batch bound the view block of the frame before it (0067 keyed the block one live
 kick early). 0068 keys it one kick ahead; run 62 (P175 - P179) tests it.
+Run 62: the gameplay identical to P1; 0068 moved the binds and the first frames stayed off: the moved block's copy held frame K - 3's
+view, because the render thread writes frame K's view only when it draws it, after the restore. 0069 copies the view at the bind
+(or leaves the bind on the ring); run 63 (P180 - P184) tests it.
 
-The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0068 into a few patches
+The checksum's G line stays: it is the desync digest a netplay session would exchange. Folding 0001 - 0069 into a few patches
 with these defaults, and the plan for what's left before real netplay (misprediction mode, the transport, depth, the particles'
 random course, rumble), are in `docs/rollback-netplay.md`, "What's left before real netplay".
 

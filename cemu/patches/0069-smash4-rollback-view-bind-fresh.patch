@@ -1,0 +1,246 @@
+Smash 4 rollback phase 2, run 63 on: the batch's view binds copied as the bind finds them; applied after 0001-0068 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+Run 62 (P175 against P176, the same build without rollbacks): 0068 moved the batch's view binds one block ahead (moved 4 a batch)
+and every frame drawn during a batch still read the wrong view: the bytes of the reference's frame K - 3 (run 61: K - 1's). Both
+are 0058's copy: the chosen block as it was at the restore. The view ring is written by the render thread that binds it, when it
+draws the frame (after the next live kick), so frame K's view is in no block at the restore. CEMU_SMASH4_RB_EFT_VIEWBIND=fresh:
+another thread's uniform-block bind into the view ring during the batch gets a copy of the bytes as the bind finds them (the last
+64 KiB of 0058's buffer); ring: the bind left on the ring; copy (default): as before. BindAddress takes the bind's size. The first
+12 batches log the first view bind's hashes (the ring, 0058's copy, the shifted block's) and the copies rewritten after the bind.
+cemu/README.md "The view as the bind finds it (0069)", docs/rollback-phase2.md "Run 63".
+diff --git a/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp b/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
+index 4969e02..7bfba17 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
+@@ -287,7 +287,7 @@ void _GX2SubmitUniformBlock(uint32 registerBase, uint32 index, MPTR virtualAddre
+ 	GX2::GX2ReserveCmdSpace(9);
+ 	gx2WriteGather_submit(pm4HeaderType3(IT_SET_RESOURCE, 8),
+ 		registerBase + index * 7,
+-		memory_virtualToPhysical(Smash4Probe::BindAddress(virtualAddress)), // patch 0058
++		memory_virtualToPhysical(Smash4Probe::BindAddress(virtualAddress, size)), // patch 0058; 0069: the size
+ 		size - 1,
+ 		0,
+ 		1,
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 9702993..ffb981a 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -12585,6 +12585,35 @@ namespace Smash4Probe
+ 	static uint32 s_rbRsLead = 1;
+ 	static std::atomic<uint32> s_rbRsFirstFrom{ 0 }, s_rbRsFirstTo{ 0 };
+ 	static uint32 s_rbRsLogged = 0;
++	// 0069: run 62 (P175 against P176): with 0068 the batch's view binds went to the block one kick ahead (moved 4 a batch from the
++	// 5th on) and the frame drawn during each batch still read the wrong view: in every one (2290 - 2306, 3574 - 3598) the bytes read were
++	// the reference's frame K - 3's, where run 61's were K - 1's. Both are what 0058's copy holds: the chosen block as it was at the
++	// restore, last written for the frame three before it (or, unshifted, the frame before). The view ring is written by the thread that
++	// binds it (the attribution's other-thread writes into each view block: a render thread), when it draws the frame, after the next
++	// live kick: frame K's view isn't in any block at the restore, so no copy made there can hold it, whichever block is chosen.
++	// CEMU_SMASH4_RB_EFT_VIEWBIND=fresh: another thread's uniform-block bind into the view ring during the batch gets a copy of the bytes
++	// as the bind finds them (the view that thread has just written), made there, in the last 64 KiB of 0058's buffer (one per address
++	// and bytes; the ring's own address when there's no room); ring: the bind left on the ring itself (no shift, no copy); copy (the
++	// default): 0058 / 0066 - 0068 as before. The first 12 batches log their first such bind's hashes (fxdraws' hash: the ring's bytes,
++	// 0058's copy of that address, the shifted block's copy) and the fresh copies whose ring bytes changed after the bind.
++	static int s_rbVbMode = 0;                         // 0: copy, 1: fresh, 2: ring
++	constexpr uint32 RB_RC_FRESH = 0x10000;
++	struct RbVbCopy { uint32 a, n, to; };
++	static std::vector<RbVbCopy> s_rbVbCopies;         // this batch's fresh copies (under s_rbRcMutex)
++	static uint32 s_rbVbAt = 0;                        // the next free byte of the fresh area (under s_rbRcMutex)
++	static std::atomic<uint64> s_rbVbFresh{ 0 }, s_rbVbReused{ 0 }, s_rbVbNoRoom{ 0 }, s_rbVbRing{ 0 }, s_rbVbChanged{ 0 };
++	static std::atomic<bool> s_rbVbFirstDone{ true };
++	static std::string s_rbVbFirst;                    // the batch's first view bind, for the log (under s_rbRcMutex)
++	static uint32 s_rbVbLogged = 0;
++	static uint64 s_rbVbK = 0;
++
++	static uint32 RbVbHash(uint32 a, uint32 n)
++	{
++		if (!a || !n || !memory_isAddressRangeAccessible(a, std::min(n, RB_DV_MAXHASH)))
++			return 0;
++		const uint64 h = HashBytes(memory_base + a, std::min(n, RB_DV_MAXHASH), 0x46445257);   // as 0063's fxdraws
++		return (uint32)(h ^ (h >> 32));
++	}
+ 	static uint64 s_rbRsMovedAt = 0, s_rbRsSameAt = 0, s_rbRsUnknownAt = 0;
+ 	static void RbRsOnLiveKick()
+ 	{
+@@ -12679,7 +12708,12 @@ namespace Smash4Probe
+ 		{
+ 			std::unique_lock _l(s_rbRcMutex);
+ 			s_rbRcMaps.clear();
++			s_rbVbCopies.clear();                     // 0069 (the GPU has finished with them: the drain before the restore)
++			s_rbVbFirst.clear();
++			s_rbVbAt = s_rbRcBuf ? s_rbRcBuf + RB_RC_SIZE - RB_RC_FRESH : 0;
+ 		}
++		s_rbVbK = K;
++		s_rbVbFirstDone = !(s_rbVbMode || s_rbRsMode) || s_rbVbLogged >= 12;
+ 		s_rbRcActive = false;
+ 		for (auto& t : s_rbRsTo)
+ 			t = 0;
+@@ -12710,6 +12744,8 @@ namespace Smash4Probe
+ 				return;
+ 			}
+ 			s_rbRcBuf = coreinit_allocFromSysArea(RB_RC_SIZE, 0x100);
++			std::unique_lock _l(s_rbRcMutex);
++			s_rbVbAt = s_rbRcBuf + RB_RC_SIZE - RB_RC_FRESH;   // 0069
+ 		}
+ 		std::vector<RbRcMap> maps;
+ 		uint32 at = s_rbRcBuf;
+@@ -12730,7 +12766,7 @@ namespace Smash4Probe
+ 		for (auto& k : s_rbPbKeep)
+ 		{
+ 			const uint32 to = ((at + 0xFF) & ~0xFFu) + (k.a & 0xFF);
+-			if ((uint64)to + k.n > (uint64)s_rbRcBuf + RB_RC_SIZE)
++			if ((uint64)to + k.n > (uint64)s_rbRcBuf + RB_RC_SIZE - (s_rbVbMode == 1 ? RB_RC_FRESH : 0))   // 0069: the fresh area kept
+ 			{
+ 				s_rbRcRangeNoRoom++;
+ 				continue;
+@@ -12755,7 +12791,7 @@ namespace Smash4Probe
+ 			std::vector<RbFjMap> fm;                  // 0061: the GPU's reads of the copy checked against the builds they copy
+ 			for (auto& m : maps)
+ 				fm.push_back({ m.a, m.n, m.to });
+-			RbFjSetCopy(std::move(fm), s_rbRcBuf, at);
++			RbFjSetCopy(std::move(fm), s_rbRcBuf, s_rbVbMode == 1 ? s_rbRcBuf + RB_RC_SIZE : at);   // 0069: with the fresh copies
+ 		}
+ 		LatteBufferCache_notifyDCFlush(s_rbRcBuf, at - s_rbRcBuf);   // the GPU's buffer cache reads the copy again
+ 		{
+@@ -12779,6 +12815,39 @@ namespace Smash4Probe
+ 		return 0;
+ 	}
+ 
++	// 0069: another thread's view bind during the batch: a copy of the bytes as the bind finds them (0: no room)
++	static uint32 RbVbFresh(uint32 a, uint32 n)
++	{
++		if (!s_rbRcBuf || n > 0x1000 || !memory_isAddressRangeAccessible(a, n))
++		{
++			s_rbVbNoRoom++;
++			return 0;
++		}
++		std::unique_lock _l(s_rbRcMutex);
++		for (auto& c : s_rbVbCopies)
++			if (c.a == a && c.n == n && memcmp(memory_base + c.to, memory_base + a, n) == 0)
++			{
++				s_rbVbReused++;
++				return c.to;
++			}
++		const uint32 to = ((s_rbVbAt + 0xFF) & ~0xFFu) + (a & 0xFF);
++		if (!s_rbVbAt || (uint64)to + n > (uint64)s_rbRcBuf + RB_RC_SIZE)
++		{
++			s_rbVbNoRoom++;
++			return 0;
++		}
++		memcpy(memory_base + to, memory_base + a, n);
++		s_rbVbAt = to + n;
++		s_rbVbCopies.push_back({ a, n, to });
++		LatteBufferCache_notifyDCFlush(to, n);       // the GPU's buffer cache reads this copy again
++		{
++			std::unique_lock _f(s_fjRcMutex);         // fxdraws (0063) and 0061 map it back to the ring
++			s_fjRcMaps.push_back({ a, n, to });
++		}
++		s_rbVbFresh++;
++		return to;
++	}
++
+ 	// a pending list's copy (0057): its buffer binds into the rings moved to the rings' copy
+ 	static void RbRcPatchList(uint32 copy, uint32 n)
+ 	{
+@@ -12814,10 +12883,23 @@ namespace Smash4Probe
+ 		s_rbRsInBatch = false;
+ 		std::unique_lock _l(s_rbRcMutex);
+ 		s_rbRcMaps.clear();
++		uint64 changed = 0;                           // 0069: fresh copies whose ring bytes were written after the bind
++		for (auto& c : s_rbVbCopies)
++			if (memory_isAddressRangeAccessible(c.a, c.n) && memcmp(memory_base + c.a, memory_base + c.to, c.n) != 0)
++				changed++;
++		s_rbVbChanged += changed;
++		if (!s_rbVbFirst.empty())
++		{
++			s_rbVbLogged++;
++			Log("[rb] 0069: the batch of frame {}'s first other-thread view bind {}; fresh copies {}, their ring bytes changed after the bind {}",
++				s_rbVbK, s_rbVbFirst, s_rbVbCopies.size(), changed);
++			s_rbVbFirst.clear();
++		}
++		s_rbVbCopies.clear();
+ 	}
+ 
+ 	// GX2SetAttribBuffer / the uniform blocks: the address the bind hands the GPU
+-	uint32 BindAddress(uint32 addr)
++	uint32 BindAddress(uint32 addr, uint32 size)
+ 	{
+ 		const uint32 n = std::min<uint32>(s_rbRcSeenN.load(std::memory_order_relaxed), 8);
+ 		bool ring = false;
+@@ -12856,6 +12938,31 @@ namespace Smash4Probe
+ 		}
+ 		if (logic || !s_rbRcActive)
+ 			return addr;
++		// 0069: the view ring (0x63C00 blocks)
++		const bool view = s_rbRcSeenHi[slot].load(std::memory_order_relaxed) - s_rbRcSeenLo[slot].load(std::memory_order_relaxed) == 0x63C00;
++		if (view && size && !s_rbVbFirstDone.exchange(true))
++		{
++			uint32 sh = 0;
++			if (s_rbRsMode)
++			{
++				const uint32 lo = s_rbRcSeenLo[slot].load(std::memory_order_relaxed), to = s_rbRsTo[slot].load(std::memory_order_relaxed);
++				if (to && to != lo)
++					sh = RbRcMove(to + (addr - lo));
++			}
++			const uint32 c0 = RbRcMove(addr);
++			std::string f = fmt::format("0x{:08x}+{:x}: the ring's bytes #{:08x}, 0058's copy of it #{:08x}{}", addr, size, RbVbHash(addr, size),
++				RbVbHash(c0, size), sh ? fmt::format(", the shifted block's copy #{:08x}", RbVbHash(sh, size)) : std::string());
++			std::unique_lock _l(s_rbRcMutex);
++			s_rbVbFirst = std::move(f);
++		}
++		if (view && s_rbVbMode == 2)
++		{
++			s_rbVbRing++;
++			return addr;
++		}
++		if (view && s_rbVbMode == 1 && size)
++			if (const uint32 to = RbVbFresh(addr, size))
++				return to;
+ 		if (s_rbRsMode)
+ 		{
+ 			const uint32 lo = s_rbRcSeenLo[slot].load(std::memory_order_relaxed), to = s_rbRsTo[slot].load(std::memory_order_relaxed);
+@@ -13372,6 +13479,10 @@ namespace Smash4Probe
+ 			s_rbRsRestores, s_rbRsGroupsKnown, s_rbRsGroupsUnknown, s_rbKiOn ? "kick" : "restore", s_rbKiKicks, s_rbKiBytes,
+ 			s_rbKiKicks ? s_rbKiNs / 1e6 / s_rbKiKicks : 0.0, s_rbKiMaxNs / 1e6, s_rbKiFull, s_rbKiFromNew, s_rbKiFromOld, s_rbKiNone, s_rbKiDiffer);
+ 		s_rbRsRestores = s_rbRsGroupsKnown = s_rbRsGroupsUnknown = 0;
++		Log("[rb] {} session {} frame {}: 0069: other threads' view binds during a batch (CEMU_SMASH4_RB_EFT_VIEWBIND={}): fresh copies {}, "
++			"reused {}, no room {}, left on the ring {}; fresh copies whose ring bytes changed after the bind {}", when, s_sessionIndex, s_frame,
++			s_rbVbMode == 1 ? "fresh" : s_rbVbMode == 2 ? "ring" : "copy", s_rbVbFresh.exchange(0), s_rbVbReused.exchange(0),
++			s_rbVbNoRoom.exchange(0), s_rbVbRing.exchange(0), s_rbVbChanged.exchange(0));
+ 		if (s_rbRsMode)
+ 		{
+ 			std::string v;                            // 0067: the votes (then halved: the recent binds count most)
+@@ -14976,6 +15087,11 @@ namespace Smash4Probe
+ 		s_rbRsLead = 1;                               // 0068
+ 		if (const char* ld = Setting("CEMU_SMASH4_RB_EFT_RINGSHIFT_LEAD"))
+ 			s_rbRsLead = (uint32)strtoul(ld, nullptr, 10) % 3;
++		s_rbVbMode = 0;                               // 0069
++		if (const char* vb = Setting("CEMU_SMASH4_RB_EFT_VIEWBIND"))
++			s_rbVbMode = IEq(vb, "fresh") ? 1 : IEq(vb, "ring") ? 2 : 0;
++		s_rbVbLogged = 0;
++		s_rbVbFirstDone = true;
+ 		for (int i = 0; i < 8; i++)
+ 		{
+ 			s_rbRsLastSeq[i] = s_rbRsLastFrame[i] = 0;
+@@ -15185,6 +15301,9 @@ namespace Smash4Probe
+ 				fmt::format("moved to the view ring's block other threads bind at the live kick count {} after the restore's (0068; CEMU_SMASH4_RB_EFT_RINGSHIFT=view)", s_rbRsLead) :
+ 				fmt::format("moved to each ring's block other threads bind at the live kick count {} after the restore's (0068; CEMU_SMASH4_RB_EFT_RINGSHIFT=all)", s_rbRsLead),
+ 				s_rbKiOn ? "with their bytes as the live draw side built them (CEMU_SMASH4_RB_EFT_RANGES_AT=kick)" : "with their bytes at the restore");
++			Log("[rb] 0069: other threads' view-ring binds during a batch {}", s_rbVbMode == 1 ?
++				"given a copy of the bytes as the bind finds them (CEMU_SMASH4_RB_EFT_VIEWBIND=fresh)" : s_rbVbMode == 2 ?
++				"left on the ring (CEMU_SMASH4_RB_EFT_VIEWBIND=ring)" : "as 0058 / 0066 - 0068 set (CEMU_SMASH4_RB_EFT_VIEWBIND unset: copy)");
+ 			Log("[rb] 0058: the effect library's rings {}", s_rbRcMode == 0 ? "not copied (CEMU_SMASH4_RB_EFT_RINGCOPY=0)" : s_rbRcMode == 1 ?
+ 				"copied at every restore, the batch's other-thread binds and the pending lists' copies moved to them (CEMU_SMASH4_RB_EFT_RINGCOPY=1)" :
+ 				"copied at restores 3 frames back or more and in corrections (0059), with the pending frames' effect-heap ranges, the batch's "
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index bf5349f..a0b28ec 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -69,7 +69,7 @@ namespace Smash4Probe
+ 	uint32 CalledDisplayListAddress(uint32 addr);
+ 	// patch 0058: GX2SetAttribBuffer / the uniform-block binds: the address to hand the GPU (during a batch 3+ frames back, another
+ 	// thread's bind into the effect library's per-frame rings goes to their copy taken at the restore)
+-	uint32 BindAddress(uint32 addr);
++	uint32 BindAddress(uint32 addr, uint32 size = 0);   // 0069: the size (uniform blocks)
+ 	// patch 0033: coreinit's FS was given a command on the current guest thread (kind 0 an open, 1 a read, 2 a write); patch 0054:
+ 	// with the FS client, the command block and the async result's message queue (0: none)
+ 	void OnFsCommand(uint32 kind, uint32 client, uint32 block, uint32 queue);
