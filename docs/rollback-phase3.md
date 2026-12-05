@@ -508,6 +508,24 @@ Send every `P197_` to `P199_` file, zipped (a clip of anything odd helps).
 If the HUD or DK still look wrong with `after the restores ... the other 0`, the command buffer's halves aren't the whole story: send
 the logs and a clip.
 
+### Run 68's results: P197 and P198 (P199 still to run)
+
+The user: "P197 and P198 had no issues" (the HUD right, DK smooth, no effect or sound problem, no crash). The logs agree:
+- **No crash**: no `CRASH REPORT` in either; both sessions ended with the match (`[net] end of frame 8091: the session ended (the
+  match ended)`).
+- **GekkoNet**: P197 3,579 batches, P198 3,581, 236 declined before 240 in each; `tokens refused 0`, `desyncs 0`, inputs differing
+  0, missing 0, not the tape's 0.
+- **Gameplay**: `RB 1 totals ... g_mismatches 0 byte_diffs 0 skipped 0` in both; the first G mismatch with P1 is at 3950, after the
+  match (it ended at 3820; the post-match scene, as in every run since phase 2), not a rollback problem.
+- **0123**: the command manager's object found (`0x39e40840`); at every batch asked for the half was "the other" (358 + 5 x 600 +
+  221 = 3,579 in P197, all with the frame count's parity agreeing), one frame added to each, the added frame's save the same every
+  time, left as asked 0, after the restores the save point's half every time and `the other 0`.
+- **Speed**: updates 8.3 ms average (20.1 max) in P197 at 4 frames a batch, 10.6 ms (22.6 max) in P198; both under 16.7 ms.
+- No 0122 skip in either (corrections from 240, as expected).
+
+So the garbled HUD, DK's choppy look and run 67's crash were the command buffer's halves (0123), and a correction at every frame
+holds for a whole match. P199 (0122's guard through GO!) is still to run.
+
 ## Stage 2: two Cemu instances on one PC (loopback)
 
 **Input path for two players.** Each side has one local player: the host is port 1, the guest port 2 (chosen in the session
