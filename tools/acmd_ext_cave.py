@@ -61,6 +61,9 @@ ENTRIES = 128
 ENTRY = 0x30
 TAG = 0xEC00
 TAG_OFF = 0x66
+# exe_v46z_ui11 (the extras fix): PIN True: an entry is never taken from a hitbox that still has it (ext_alloc, below).
+# PIN False builds ui10's code (tools/ext_pin_cave.py diffs the two)
+PIN = True
 
 LOOKUP = 0x02BEE1BC              # li r3, -1 (then blr)
 SIZE1 = 0x02BEE2C0               # slwi r10, r3, 2 / stwx r3, r28, r5 / lwzx r0, r10, r4 -> 0x02BEE2CC
@@ -3957,21 +3960,7 @@ ext_record:
 """ + chk('r8', 'er_out') + """
         mulli r7, r7, 0x84
         add r8, r8, r7                  # slot (its data)
-        lis r9, table@ha
-        addi r9, r9, table@l
-                                        # always a new entry (round robin): a hit of this slot's previous
-                                        # hitbox still being handled keeps its own extras (the slot's entry
-                                        # used to be reused: such a hit read the new hitbox's extras)
-        lis r12, next_entry@ha
-        lwz r10, next_entry@l(r12)
-        addi r0, r10, 1
-        cmplwi r0, %(entries)d
-        blt er_wrap
-        li r0, 0
-er_wrap:
-        stw r0, next_entry@l(r12)
-        mulli r11, r10, %(entry)d
-        add r11, r9, r11
+%(alloc)s
                                         # r10 = entry number, r11 = entry, r8 = slot
         stw r8, 0(r11)
         lwz r0, 0x20(r8)
@@ -4003,7 +3992,8 @@ er_wrap:
         stw r9, 0(r12)
 er_out:
         blr
-""") % dict(tag=TAG_OFF, TAG=TAG, entries=ENTRIES, entry=ENTRY))
+""") % dict(tag=TAG_OFF, TAG=TAG, entries=ENTRIES, entry=ENTRY, alloc=(ALLOC_PIN if PIN else ALLOC_RR) % dict(
+        entries=ENTRIES, entry=ENTRY)))
     a.asm('''
 slot_set:                               # every hitbox set: the slot's tag cleared (ext_record tags an Extra one after)
         li r0, 0
@@ -4088,6 +4078,8 @@ next_entry:
     a.labels.update(b5.labels)
     b6 = Asm(HV_CODE)                   # hitbox variables (exe_v43: free space after ACC_CACHE)
     hv_code(b6)
+    if PIN:
+        ext_alloc_code(b6)              # exe_v46z_ui11: after hv_code (its words unmoved), before HV_TAB
     b7 = Asm(APC_CODE)                  # exe_v46k: Position_Place / Position_Offset_Get, target 12 (position_vars' space)
     apc_code(b7, helpers)
     buf_code(b7)                         # exe_v46l: Buffer_Clear / Buffer_Set (their handlers in CODE2)
@@ -5817,6 +5809,85 @@ def chk_t(reg, tmp, fail):
         bne %(f)s
         andi. %(t)s, %(r)s, 3
         bne %(f)s""" % dict(t=tmp, r=reg, f=fail)
+
+
+# ext_record's entry choice, exe_v46y-ui10 (PIN False): plain round robin. r8 = the slot -> r9 table, r10 n, r11 entry
+ALLOC_RR = """        lis r9, table@ha
+        addi r9, r9, table@l
+                                        # always a new entry (round robin): a hit of this slot's previous
+                                        # hitbox still being handled keeps its own extras (the slot's entry
+                                        # used to be reused: such a hit read the new hitbox's extras)
+        lis r12, next_entry@ha
+        lwz r10, next_entry@l(r12)
+        addi r0, r10, 1
+        cmplwi r0, %(entries)d
+        blt er_wrap
+        li r0, 0
+er_wrap:
+        stw r0, next_entry@l(r12)
+        mulli r11, r10, %(entry)d
+        add r11, r9, r11"""
+# exe_v46z_ui11 (PIN True): the same 11 words: ext_alloc (in HV_CODE's free tail) picks the entry. ext_record is a
+# leaf: its return address goes in r7 (free here: the ID's offset, used)
+ALLOC_PIN = """        mflr r7
+        bl ext_alloc                    # r8 slot -> r9 table, r10 n, r11 entry (round robin, skipping pinned ones)
+        mtlr r7
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop"""
+
+
+def ext_alloc_code(b):
+    """exe_v46z_ui11: ext_alloc(r8 the slot being tagged) -> r9 table, r10 entry number, r11 entry; next_entry moves
+    past it. Round robin from next_entry, but an entry that a hitbox still holds is skipped ("pinned": the slot it
+    names still carries TAG | n at +0x66 and the entry's check words: exactly what ext_find(slot) returns). So an Extra
+    hitbox keeps its extras for as long as it stays in its slot, however many Extra commands run meanwhile (ui10: lost
+    after 128). Any new hitbox in that slot (a plain one included: slot_set zeroes the tag) unpins it. All 128 pinned:
+    the next in turn is taken (ui10's choice). Uses r0, r3, r4, r6, r9, r12 (ext_record's free registers); leaf."""
+    sig = ''.join("""
+        lwz r0, %d(r12)
+        lwz r3, %d(r11)
+        cmplw r0, r3
+        bne ea_take""" % (d, e) for e, d in ((4, 0x20), (8, 0x24), (0xC, 0x28), (0x10, 0x2C), (0x2C, 0x3C)))
+    b.asm("""
+ext_alloc:
+        lis r9, table@ha
+        addi r9, r9, table@l
+        lis r4, next_entry@ha
+        lwz r10, next_entry@l(r4)
+        li r6, %(entries)d
+ea_loop:
+        mulli r11, r10, %(entry)d
+        add r11, r9, r11
+        lwz r12, 0(r11)                 # the slot the entry names""" % dict(entries=ENTRIES, entry=ENTRY) + chk_t('r12', 'r0', 'ea_take') + """
+        lhz r0, %(tag)d(r12)
+        ori r3, r10, %(TAG)d
+        cmplw r0, r3
+        bne ea_take""" % dict(tag=TAG_OFF, TAG=TAG) + sig + """
+        addi r10, r10, 1                # pinned: the next one
+        cmplwi r10, %(entries)d
+        blt ea_wrap
+        li r10, 0
+ea_wrap:
+        addi r6, r6, -1
+        cmpwi r6, 0
+        bne ea_loop
+        mulli r11, r10, %(entry)d       # every entry pinned: the one in turn (r10 is back at it)
+        add r11, r9, r11
+ea_take:
+        addi r0, r10, 1
+        cmplwi r0, %(entries)d
+        blt ea_next
+        li r0, 0
+ea_next:
+        stw r0, next_entry@l(r4)
+        blr
+""" % dict(entries=ENTRIES, entry=ENTRY))
 
 
 def mul(src, dst, k, signed=False):

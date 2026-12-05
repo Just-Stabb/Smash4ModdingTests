@@ -2837,6 +2837,8 @@ The user: "P185: No issues whatsoever. P186: No issues whatsoever. P187: No issu
 - **Draws** (`compare_fxdraws.py P185 P181`): 1,321 of 13,823 differ from P181, spread evenly over GPU frames 0 - 3 after a
   restore (318 / 345 / 320 / 338), none extra in the frame drawn during a batch: the same picture as P180 in run 63 (1,260; the
   particles' random course and the shaders that differ between runs without rollbacks too).
-- **Speed**: frame time average 16.6 - 16.7 ms in all three; no late presents logged in the probe.
+- **Speed**: frame time average 16.6 - 16.7 ms in all three. 0063's present counts (over 20 / 25 / 41.7 ms, to session frame 4200):
+  P185 45 / 11 / 1, P186 44 / 9 / 0, P187 23 / 2 / 0; run 63 on the same settings: P180 42 / 7 / 0, P182 21 / 4 / 0, P183 24 / 2 / 1;
+  P181 (no rollbacks) 14 / 2 / 0. The same as run 63; none the user saw.
 
 **Phase 2 is complete.** Next: phase 3 (`docs/rollback-phase3.md`), stage 0 (the fold) first.
