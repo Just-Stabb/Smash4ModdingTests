@@ -5479,3 +5479,113 @@ On the v17 build 20 of the 21 fail (all but "no vanish"). `supamario_godfist_tes
 same known failures); `msc_stack_check` 0 of 2563 (globals 127 of 128), the projectile's 0 of 48;
 `fighter_texture_ids.py check` 0 errors; `eft_vertex_test` 0 failures. v18's `supamario.mscsb`: 388544 bytes, sha1 ad8391b6d038dd84feefc05fbef1a11df7c57d1e,
 reproducible from the committed source. Sm4shCommand / ModAnimNames unchanged.
+
+## Ultra Instinct v19 (`Supamario_v19.zip`; exe unchanged: `exe_v46z_ui10`; Sm4shCommand unchanged)
+Over v18. The user: "Can you make Ultra Instinct Supamario's rush and transformation counter connect better by giving
+the multihits more hitstun and shieldstun? Also please give the transformation itself 6 frames of lingering
+invulnerability afterwards". Changed: the counter rushes' game script (`speciallwheavy`, `speciallwheavy_c2` in
+`animcmd/body/game.bin`) and the MSC (`fighters/supamario/supamario.c`, `tools/supamario_ui19.py`,
+`tools/supamario_ui_build.py`'s `rush_box`). **Build:** first proven: the committed v18 source rebuilds v18's
+`supamario.mscsb` byte for byte (sha1 ad8391b6d038dd84feefc05fbef1a11df7c57d1e). `SS_ON` 0. The game script: the shipped
+one (v13's, unchanged in v14-v18: sha1 acc704378628f9557e1cc0e3ae156cac8ed8eb7e; the full build's XV2 inputs aren't
+in the repo) through `python3 tools/supamario_ui19.py patch OLD NEW`, which swaps each v13-v18 rush hit for the current
+`rush_box()` and asserts that nothing else changed (14 + 10 hits).
+
+### The moves (values from the game script, before -> after)
+| | long rush (`speciallwheavy`, the transformation's counter) | short rush (`speciallwheavy_c2`, the autododge's) |
+|---|---|---|
+| rush hits (motion frames) | 14: 59, 64 ... 124 (gaps 5) | 10: 379, 384, 389, 395, 400, 405, 410, 415, 421, 426 (gaps 5, 5, 6, 5, 5, 5, 5, 6, 5) |
+| each rush hit | Extra hitbox ID 0: Damage 1.2, Angle 361, KBG 0, FKB 0, BKB 15, Size 6, Hitlag 0.5, SDI 0, ShieldDamage 0, 2 frames, Hitbox_Hold mode 2; **HitstunMul 0 -> -4** | the same |
+| finisher | 129: Damage 8, Angle 35, KBG 75, BKB 80, Hitlag 1.5 (unchanged) | 431 (its frame 82): the same (unchanged) |
+| total damage | 24.8% (unchanged) | 20% (unchanged) |
+
+### Hitstun (the hitbox's own extra)
+**Mechanism:** the Extra hitbox's `HitstunMul`: a negative value adds that many frames to the hit's hitstun (the exe's
+hook `hk_stun` at the game's hitstun store 0x02C25C88, `exe_v46y` and later). `-4` on every rush hit, not on the
+finisher. The rush hits have KBG 0, so the knockback is BKB x rage (his percent; he is 100%+ when transformed) x 0.85
+crouching, with no percent or weight term: the hitstun is the same against every fighter at every percent.
+
+The string (Smash 4's formulas, `supamario_ui_test.v19_string`): a hit holds the victim for its hitlag + its hitstun;
+the next hit arrives the motion gap + his own hitlag later (his motion stops in his hitlag). Hitlag = int((1.2 / 2.6 + 5)
+x 0.5) = 2 (the victim's x 0.67 crouching = 1). Hitstun = int(knockback x 0.4 + added).
+
+| victim's percent / weight | his percent | stance | hitstun v18 -> v19 | held (hitlag + hitstun) v18 -> v19 | next hit arrives (gap 5 / 6) | margin v18 -> v19 |
+|---|---|---|---|---|---|---|
+| 0 / 50 / 100 / 150%, light or heavy (no effect: KBG 0) | 100% (rage x1.085) | standing | 6 -> 10 | 8 -> 12 | 7 / 8 | +1 / 0 -> +5 / +4 |
+| the same | 100% | crouching (CC) | 5 -> 9 | 6 -> 10 | 7 / 8 | **-1 / -2** -> +3 / +2 |
+| the same | 150% (rage x1.15) | standing | 6 -> 10 | 8 -> 12 | 7 / 8 | +1 / 0 -> +5 / +4 |
+| the same | 150% | crouching | 5 -> 9 | 6 -> 10 | 7 / 8 | **-1 / -2** -> +3 / +2 |
+
+(The long rush has only 5-frame gaps; the 6-frame ones are the short rush's. The last rush hit to the finisher is 5
+in both.) v18: a crouching victim could act before each next hit, and a standing one had 0-1 frames to spare (any
+SDI, a frame of difference in the game's counting, broke it). v19: 2-5 frames to spare in every case.
+
+Each rush hit is a new 2-frame box (`Hit_Log_Clear`, the box, `Hitbox_Hold`, removed 2 frames later), so the extras
+table's round robin (below) can't drop its extras.
+
+### Shieldstun (MSC)
+Smash 4's hitboxes have no shieldstun field, and the six hitbox extras act on hurtbox hits only (the victim handler
+0x02C25318 sees no shield hit), so the MSC holds it, the way Core Breaker's dive does (`cb_shield_tick`): `ui_rush_guard`,
+called every frame of the counter (`ui_loop` phase 1). From the rush's first hit (counter frame 59 / 30) to the frame
+before its finisher (128 / 81), while the fighter it hits is in GuardDamage (status 0x1E), its guard count is set to
+**8 frames** (`UI_RUSH_GUARD`: the position variable PUSH `0x0F0000A7 + 8 x target` = 1000 + 8, which sets GuardDamage's
+count int 0x11000009). The long rush's fighter is its attacker (slot `0x01000010`, target slot + 2; none found: target 1,
+the nearest opponent); the short rush's is target 1 (the fighter `ui_rush_s` goes behind).
+
+| | v18 | v19 |
+|---|---|---|
+| per rush hit | about 2 frames of shieldstun (Smash 4's for a 1.2% hit) + 2 hitlag: about 4 frames held | held at 8 frames every frame of the window |
+| vs the next hit (arrives 7-8 frames later) | the shield can drop / be let go between hits | can't: the count never drops below 8 before the finisher; after the window's last frame it runs 8 more, past the finisher's arrival (5 + 2) |
+| after the finisher | its own | its own (nothing written from the finisher's frame on) |
+
+### The transformation's linger
+When the transformation ends by itself (its 325 frames, `ui_loop` phase 0's end), `HitModule(0x2, 7)`: the timed
+intangible frames, the same state the transformation's every-frame `0x0F00011B = 2` write sets (that variable is
+`HitModule(2, N)`; vanilla's ledge / respawn grace). **Read from the executable:** op 2 stores the count (`stw r4,
+0x24(r3)` at 0x02C41C90: a write replaces, it doesn't take the larger); HitModule's update 0x02C42C54 counts it down by 1
+when above 0 (0x02C41C98, per hurtbox state set), and it is called from the fighter's update 0x02E3FF78 <- 0x02E4051C,
+the pass that also reads the controller (0x02E3FE00) and plays the motion; it is not called between the MSC's pass
+(0x02BF2544) and the collision phases (0x02BF29F0 / 0x02BF2C40). So the count is taken outside the MSC-to-hit-check
+stretch: 7 written on the end frame E is checked as 7 at E, 6 at E+1 ... 1 at E+6, 0 at E+7: **intangible on the
+end frame and the 6 after it, hittable from E+7**. It lapses by itself (no flag or variable keeps it), so it can't stick;
+a KO clears it at once (`ui_tick`, Dead's first frame while transformed: `HitModule(0x2, 0)`; no MSC global used, the
+file is at 127 of 128). An exit before the transformation's end (a KO) gets no linger. The counter rushes (already
+intangible through their whole length) get none after them either: the user asked for the transformation.
+
+### Not confirmed in game
+- The count's place in the frame is read statically, not run: if the game took the count between the MSC and the hit
+  check, the linger would be 5 frames (the tests' 'between' model gives +1..+5). Hitstun / shieldstun formulas are the
+  community's Smash 4 ones (hitlag x 0.67 and knockback x 0.85 crouching, rage up to x1.15).
+- The shieldstun hold writes for any GuardDamage of the target in the window, from whatever hit it.
+
+### The exe's extras: what the user's "sometimes it applies" can be (investigated for v19; no exe change in v19)
+Unicorn runs of `exe_v46z_ui10`'s Extra hitbox path (the extras record `ext_record`, the hit-info copy 0x02C21330, the
+hitstun hook): HitstunMul -2 / -4 / 1.5 / 2 on grounded / airborne, flinch / tumble, one or several IDs, re-issued IDs:
+all applied, deterministic. The one real loss: the extras table is **128 entries in one round robin for every Extra
+command in the match**: a hitbox left out without being re-issued loses its extras after 128 other Extra commands (127
+kept, 128 lost: the plain value). Status_Set / Hitstun_Set on an opponent issued on the frame a hit lands (or another
+hit lands on it) is overwritten by the hit's own damage status (the status request is one slot, last write wins, and
+the damage status comes after the attacker's script); it works when issued after the hitlag. v19's rush hits avoid
+both (each a new box; no Status_Set).
+
+### Ultra Instinct v19, results
+`supamario_ui_test.py --exe --package --since` (since: v18's build) **673 ok, 1 known artifact (v14's Hkn_Fir alpha),
+the same skips** (v18's 657 unchanged, plus v19's 16, `v19_tests`):
+- the rush hits from the shipped game script: frames, Damage 1.2, Angle 361, BKB 15, KBG 0, Hitlag 0.5, HitstunMul -4;
+  the finishers unchanged; totals 24.8% / 20%;
+- the modelled string (above): every next hit lands with at least 2 frames to spare, his 100% / 150%, standing /
+  crouching, both rushes;
+- shieldstun: the long rush's attacker (slot 2) in GuardDamage gets PUSH 1008 on counter frames 59-128 exactly, another
+  shielding fighter (slot 3, target 1) none; a non-shielding attacker none; the short rush's target 1 on 30-81; not
+  shielding: none;
+- the linger, the per-frame hook before and after the status's loop: intangible through the transformation and exactly
+  +1..+6 after it, one `HitModule(0x2, 7)`; a jump at +2 keeps it; a KO at +3 clears it that frame (both orders); a KO
+  in the transformation (frame 100): no linger.
+
+On the v18 build 12 of the 16 fail (the 4 "nothing written" ones pass). `supamario_godfist_test` 566 ok,
+`supamario_corebreaker_test` 104 ok; `supamario_timeskip_test` 195 / 3, `supamario_sledgehammer_test` 140 / 1,
+`supamario_fakedeath_test` 46 / 1 (the same known failures, the same lines); `msc_stack_check` 0 of 2564 (globals 127 of
+128), the projectile's 0 of 48; `fighter_texture_ids.py check` 0 errors; `eft_vertex_test` 0 failures. v19's
+`supamario.mscsb`: 388864 bytes, sha1 718b0984e3427cdf86a5d3688c86562012b6c7bc, reproducible from the committed
+source; `game.bin` 46200 bytes, sha1 a16fe6b3f1c31908674eafd99e19654bdb712924. Sm4shCommand / ModAnimNames unchanged
+(no new script or slot; HitstunMul is an existing argument).

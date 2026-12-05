@@ -430,10 +430,10 @@ def msc_values():
     v['TS_AURA_SIZE'] = fl(U12.TS_AURA_SIZE)     # v12: Time Skip's aura bigger, following (ts_aura)
     v['UI_PIACE_Y'] = fl(FX11.PIACE_Y)   # v11: the sparkles on TransN at his hip's height (supamario_ui_fx11.piace)
     v.update(SF.msc_values())        # v11: Soaring Fist (tools/supamario_sf_build.py)
-    import supamario_ui18 as U18
-    v.update(U18.msc_values())       # v15: the throw vanish, the Kamehameha's vanishes (tools/supamario_ui15.py); v16's
+    import supamario_ui19 as U19
+    v.update(U19.msc_values())       # v15: the throw vanish, the Kamehameha's vanishes (tools/supamario_ui15.py); v16's
                                      # fixes on top (tools/supamario_ui16.py), v17's (tools/supamario_ui17.py), v18's
-                                     # (tools/supamario_ui18.py)
+                                     # (tools/supamario_ui18.py), v19's (tools/supamario_ui19.py)
     return v
 
 
@@ -461,10 +461,14 @@ def strike_box():
 
 def rush_box():
     """a rush hit (BDM #1): RUSH_DMG, held in place (angle 361, no growth, low base: the rapid-jab loops' way, with
-    Hitbox_Hold mode 2 after it), its own small hitstop (XV2's 0 / 2)"""
+    Hitbox_Hold mode 2 after it), its own small hitstop (XV2's 0 / 2). v19 (the user: "make ... the rush and
+    transformation counter connect better by giving the multihits more hitstun"): HitstunMul -RUSH_HITSTUN_ADD, that
+    many frames more hitstun (tools/supamario_ui19.py; the finisher unchanged)"""
     import supamario_sledgehammer_build as SB
+    import supamario_ui19 as U19
     return SB.hitbox(ID=0, Part=0, Bone=0, Damage=RUSH_DMG, Angle=361, KBG=0, FKB=0, BKB=15, Size=RUSH_SIZE, Y=RUSH_Y,
-                     Z=RUSH_Z, Hitlag=0.5, SDI=0.0, Clang=0, Rebound=0, SFXLevel=0, SFXType=1, NoGFX=0)
+                     Z=RUSH_Z, Hitlag=0.5, SDI=0.0, Clang=0, Rebound=0, SFXLevel=0, SFXType=1, NoGFX=0,
+                     HitstunMul=-float(U19.RUSH_HITSTUN_ADD))
 
 
 def freeze_box(hold=None):

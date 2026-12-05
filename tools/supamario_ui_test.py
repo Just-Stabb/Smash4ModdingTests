@@ -980,6 +980,7 @@ import supamario_ui15 as U15  # noqa: E402
 import supamario_ui16 as U16  # noqa: E402
 import supamario_ui17 as U17  # noqa: E402
 import supamario_ui18 as U18  # noqa: E402
+import supamario_ui19 as U19  # noqa: E402
 
 V15_STAGE = [  # (x0, y0, x1, y1, normal x, normal y, passable): a block (floor y 0, x -80..80, sides, bottom y -40) and
     (-80.0, 0.0, 80.0, 0.0, 0.0, 1.0, False),            # a passable platform (y 30, x -30..0)
@@ -2189,6 +2190,254 @@ def v18_tests(r, report=False):
     return got
 
 
+# ---------------------------------------------------------------- v19
+# v19 (fighters/supamario/README.md "Ultra Instinct v19"; the user: "make Ultra Instinct Supamario's rush and
+# transformation counter connect better by giving the multihits more hitstun and shieldstun ... give the transformation
+# itself 6 frames of lingering invulnerability afterwards")
+class Game19(Game15):
+    """Game15 whose extended intangibility write (0x0F00011B: HitModule(2, N), docs/position-variables.md) is the same
+    timed count as HitModule(0x2, N)"""
+    def setvar(self, v, val):
+        Game15.setvar(self, v, val)
+        if v == 0x0F00011B:
+            self.intan = int(val)
+
+
+def frame19(r, vm, g, hook_after=False, count='start'):
+    """one frame (Run.frame's) with the timed intangible count: 'start' counted at the frame's start (the reading: the
+    HitModule update 0x02C42C54 runs in the fighter's update pass, not between the MSC and the hit check), 'between'
+    after the MSC before the hit check (the other order, for the README); hook_after: the per-frame hook (func_82)
+    after the status's loop. Returns the frame's intangibility at its hit check"""
+    g.n += 1
+    for t in TIMERS:
+        if g.vars.get(t, 0.0) > 0.0:
+            g.vars[t] = max(0.0, g.vars[t] - 1.0)
+    if g.hitlag > 0:
+        g.hitlag -= 1
+    if count == 'start' and g.intan > 0:
+        g.intan -= 1
+    vm.g[18] = 2 if g.air else 0
+    g.req = None
+    if not hook_after:
+        r.call(vm, 'func_82')
+    if g.status == C.ST_UI and g.loop and g.req is None:
+        r.call(vm, g.loop)
+    if hook_after:
+        req = g.req
+        r.call(vm, 'func_82')
+        g.req = req if req is not None else g.req
+    vm.g[18] = 2 if g.air else 0
+    if g.req is not None and g.req != g.status:
+        r.change(vm, g, g.req)
+    if count == 'between' and g.intan > 0:
+        g.intan -= 1
+    return g.intan > 0
+
+
+def v19_rush_hits(game_bin):
+    """{script: [(frame, hitbox)]} of the counter's two rushes (Extra_Special_Hitbox, ID 0) and their finishers"""
+    f = acmd.ACMDFile.load(game_bin)
+    out = {}
+    for name, _n in U19.RUSH_SCRIPTS:
+        out[name] = [(fr, c) for fr, c in at_frames(f.script(name)) if c.ident == acmd.BY_NAME['extra_special_hitbox']
+                     and hb(c, 'ID') == 0 and min(abs(hb(c, 'Damage') - d) for d in (B.RUSH_DMG, B.FINISH_DMG)) < 1e-3]
+    return out
+
+
+def hb(c, k):
+    return c.params[acmd.INFO[c.ident]['syntax'].index(k)]
+
+
+def v19_string(hits, rage, crouch):
+    """the modelled string (Smash 4's own formulas): for each hit but the finisher, (the gap in motion frames to the
+    next hit, the frames until it lands (the gap + his own hitlag: his motion stops in it), the frames the victim is
+    held (its hitlag + its hitstun), the margin held - arrival). KBG 0: knockback = BKB x rage (his percent: 1 + (p -
+    35) / 115 x 0.15, at most 1.15) x 0.85 crouching; no percent or weight term. Hitstun = int(knockback x 0.4 + added)
+    (the exe's HitstunMul < 0 adds frames, hk_stun); hitlag = int((damage / 2.6 + 5) x Hitlag) (x 0.67 crouching, the
+    victim's)"""
+    rows = []
+    for (fr, c), (fr2, _c2) in zip(hits, hits[1:]):
+        kb = hb(c, 'BKB') * rage * (0.85 if crouch else 1.0) + 0.0 * hb(c, 'KBG')
+        add = -hb(c, 'HitstunMul') if hb(c, 'HitstunMul') < 0 else 0.0
+        mul = hb(c, 'HitstunMul') if hb(c, 'HitstunMul') > 0 else 1.0
+        stun = int(kb * 0.4 * mul + add)
+        lag = (hb(c, 'Damage') / 2.6 + 5.0) * hb(c, 'Hitlag')
+        own, vic = int(lag), int(lag * (0.67 if crouch else 1.0))
+        gap = int(round(fr2 - fr))
+        arrive, held = gap + own, vic + stun
+        rows.append((gap, arrive, stun, held, held - arrive))
+    return rows
+
+
+def rage_of(p):
+    return 1.0 + min(max(p - 35.0, 0.0), 115.0) / 115.0 * 0.15
+
+
+def v19_long(r, guard_slot=2, other_guard=True, slot_status=0x1E):
+    """the transformation's counter (the long rush): the attacker slot 2 (17, 0), slot 3 (-40, 0) another fighter;
+    slot statuses as given. Returns g, vm, the counter's start frame"""
+    g = Game19(status=0, damage=120.0, x=10.0, face=-1.0)
+    g.slots[1] = {'x': 10.0, 'y': 0.0, 'face': -1.0, 'status': 0, 'kind': 0x41, 'sit': 0}
+    g.slots[2] = {'x': 17.0, 'y': 0.0, 'face': -1.0, 'status': slot_status, 'kind': 0, 'sit': 0}
+    g.slots[3] = {'x': -40.0, 'y': 0.0, 'face': 1.0, 'status': 0x1E if other_guard else 0, 'kind': 1, 'sit': 0}
+    g.vars[0x0F0000AA] = 30.0 if other_guard else 0.0          # target 1 (the nearest opponent) in GuardDamage too
+    vm = r.vm(g)
+    frame19(r, vm, g)
+    for k in range(B.FORM_N + B.STRIKE_N + 5):
+        g.slots[1].update(x=g.x, y=g.y, face=g.face, status=g.status)
+        if g.status == C.ST_UI and k == 40:
+            g.sw.update({0x01000006: 10.0, 0x01000007: 1.0, 0x01000008: 17.0, 0x01000009: 0.0})
+            g.flags |= {C.FLAG_HIT, C.FLAG_FOUND}
+        frame19(r, vm, g)
+        if g.status not in (C.ST_UI,) and k > 2:
+            break
+    at = [e for e in g.ev('motion') if e[2] == B.MOT_STRIKE][0][0]
+    return g, vm, at
+
+
+def v19_short(r, guard=True):
+    """the autododge's sway cancelled into the short rush (special at its frame 12); the nearest opponent (target 1)
+    in GuardDamage when guard"""
+    g = Game19(status=0, damage=150.0, x=0.0, face=1.0)
+    g.vars[C.V_FORM], g.vars[B.V_AURA], g.vars[C.V_DODGE_R] = 2000.0, 999.0, 4.0
+    g.vars[0x0F0000AA] = 30.0 if guard else 0x46
+    vm = r.vm(g)
+    for k in range(B.STRIKE_S_N + 40):
+        g.pressed = set()
+        if k == 12:
+            g.pressed.add(1)
+        frame19(r, vm, g)
+    at = [e for e in g.ev('motion_at') if e[2] == B.MOT_STRIKE_S][0][0]
+    return g, vm, at
+
+
+def v19_form(r, hook_after=False, count='start', after=14, events=None, ko_at=None):
+    """the transformation to its end, then `after` frames of Wait; events {frames after its end: status}; ko_at: a KO
+    (Dead, through its end function) that many frames into the transformation. Returns g, the end frame (Wait asked),
+    {frame: intangible at its hit check}"""
+    g = Game19(status=0, damage=120.0, x=10.0, face=-1.0)
+    vm = r.vm(g)
+    inv = {}
+    end = None
+    start = None
+    for k in range(B.FORM_N + after + 5):
+        if start is None and g.status == C.ST_UI:
+            start = g.n
+        if ko_at is not None and start is not None and g.n - start == ko_at and g.status == C.ST_UI:
+            r.change(vm, g, 0xB1)
+        if end is not None and events and g.n + 1 - end in events:
+            g.status = events[g.n + 1 - end]
+        k_ = g.n + 1
+        inv[k_] = frame19(r, vm, g, hook_after=hook_after, count=count)
+        if end is None and start is not None and g.status != C.ST_UI:
+            end = g.n
+        if end is not None and g.n - end >= after:
+            break
+    return g, end, inv
+
+
+def v19_tests(r, out):
+    game_bin = os.path.join(out, 'fighter', 'supamario', 'script', 'animcmd', 'body', 'game.bin')
+    hits = v19_rush_hits(game_bin)
+    # 1. the rush hits (the shipped game.bin)
+    for name, rush_at, fin_at, n in (('speciallwheavy', B.RUSH_AT, B.STRIKE_AT, 14),
+                                     ('speciallwheavy_c2', [B.STRIKE_S_AT + f for f in B.RUSH_S_AT],
+                                      B.STRIKE_S_AT + B.STRIKE_S_HIT, 10)):
+        hs = hits[name]
+        rush = [(fr, c) for fr, c in hs if hb(c, 'Damage') < 5.0]
+        fin = [(fr, c) for fr, c in hs if hb(c, 'Damage') >= 5.0]
+        check('v19 %s: %d rush hits at %s, each Damage %g, Angle 361, BKB 15, KBG 0, Hitlag 0.5 and HitstunMul -%d '
+              '(%d frames more hitstun; v18: 0)' % (name, n, rush_at, B.RUSH_DMG, U19.RUSH_HITSTUN_ADD,
+                                                   U19.RUSH_HITSTUN_ADD),
+              ([int(fr) for fr, _c in rush],
+               sorted({(round(hb(c, 'Damage'), 3), hb(c, 'Angle'), hb(c, 'BKB'), hb(c, 'KBG'), hb(c, 'Hitlag'),
+                        hb(c, 'HitstunMul')) for _fr, c in rush})),
+              (list(rush_at), [(B.RUSH_DMG, 361, 15, 0, 0.5, -float(U19.RUSH_HITSTUN_ADD))]))
+        check('  its finisher unchanged at %d (Damage %g, Angle 35, KBG 75, BKB 80, HitstunMul 0); the total %g%%'
+              % (fin_at, B.FINISH_DMG, n * B.RUSH_DMG + B.FINISH_DMG),
+              ([int(fr) for fr, _c in fin], [(round(hb(c, 'Damage'), 3), hb(c, 'Angle'), hb(c, 'KBG'), hb(c, 'BKB'),
+                                              hb(c, 'HitstunMul')) for _fr, c in fin],
+               round(sum(hb(c, 'Damage') for _fr, c in hs), 3)),
+              ([fin_at], [(B.FINISH_DMG, 35, 75, 80, 0.0)], round(n * B.RUSH_DMG + B.FINISH_DMG, 3)))
+        # 2. the modelled string: every hit lands while the victim is still held (hitlag + hitstun)
+        worst = {}
+        for p in (100.0, 150.0):                 # his percent (rage; transformed from 100%)
+            for crouch in (False, True):
+                rows = v19_string(hs, rage_of(p), crouch)
+                worst[(p, crouch)] = min(m for *_x, m in rows)
+        check('  the modelled string: each next hit (the finisher too) lands while the victim is still held, by 2 frames '
+              'at least (his 100% / 150%, standing / crouching; the victim\'s percent and weight don\'t count: KBG 0)',
+              min(worst.values()) >= 2, True)
+    # 3. shieldstun: the long rush (the attacker, slot 2) and the short one (the nearest opponent)
+    g, vm, at = v19_long(r)
+    push = lambda t: sorted({e[0] - at for e in g.ev('set') if e[2] == 0x0F0000A7 + 8 * t and e[3] == 1000.0 + U19.RUSH_GUARD})
+    lon, loff = B.RUSH_AT[0], B.STRIKE_AT
+    check('v19 shieldstun, the long rush: the attacker (slot 2) held in GuardDamage %d frames (PUSH 1000 + %d) every frame '
+          'from its first hit (%d) to the frame before the finisher (%d), never after; not the others (slot 3, target 1)'
+          % (U19.RUSH_GUARD, U19.RUSH_GUARD, lon, loff),
+          (push(4), push(5), push(1), sorted({e[3] for e in g.ev('set') if e[2] == 0x0F0000A7 + 8 * 4})),
+          (list(range(lon, loff)), [], [], [1000.0 + U19.RUSH_GUARD]))
+    g, vm, at = v19_long(r, slot_status=0x46, other_guard=False)
+    check('  the attacker not shielding (Damage 0x46): no shieldstun written',
+          [e for e in g.ev('set') if 0x0F0000A7 <= e[2] <= 0x0F0000A7 + 8 * 10 and (e[2] - 0x0F0000A7) % 8 == 0], [])
+    g, vm, at = v19_short(r)
+    son, soff = B.RUSH_S_AT[0], B.STRIKE_S_HIT
+    check('v19 shieldstun, the short rush: the nearest opponent (target 1) held %d frames every frame from its first hit '
+          '(%d) to the frame before the finisher (%d)' % (U19.RUSH_GUARD, son, soff),
+          sorted({e[0] - at for e in g.ev('set') if e[2] == 0x0F0000AF and e[3] == 1000.0 + U19.RUSH_GUARD}),
+          list(range(son, soff)))
+    g, vm, at = v19_short(r, guard=False)
+    check('  not shielding: none', [e for e in g.ev('set') if e[2] == 0x0F0000AF], [])
+    # 4. the transformation's lingering intangibility
+    for hook_after in (False, True):
+        what = 'the hook after the status\'s loop' if hook_after else 'the hook before it'
+        g, end, inv = v19_form(r, hook_after=hook_after)
+        late = [k - end for k in sorted(inv) if k > end and inv[k]]
+        form = [k for k in sorted(inv) if k <= end]
+        check('v19 linger (%s): intangible through the transformation and exactly %d frames after its last (frames '
+              '+1..+%d), tangible from +%d on; one HitModule(0x2, %d) at its end, nothing after'
+              % (what, U19.FORM_LINGER, U19.FORM_LINGER, U19.FORM_LINGER + 1, U19.FORM_LINGER + 1),
+              (late, all(inv[k] for k in form if k > form[0]), [(e[0] - end, e[2]) for e in g.ev('hit')]),
+              (list(range(1, U19.FORM_LINGER + 1)), True, [(0, (0x2, U19.FORM_LINGER + 1))]))
+    g, end, inv = v19_form(r, events={2: 0xB})
+    check('  a jump in it (JumpAerial 0xB at +2): the linger kept to +%d' % U19.FORM_LINGER,
+          [k - end for k in sorted(inv) if k > end and inv[k]], list(range(1, U19.FORM_LINGER + 1)))
+    for hook_after in (False, True):
+        g, end, inv = v19_form(r, events={3: 0xB1}, hook_after=hook_after)
+        check('  a KO in it (Dead at +3, %s): cleared at once (HitModule(0x2, 0) that frame), tangible from it'
+              % ('the hook after' if hook_after else 'the hook before'),
+              ([k - end for k in sorted(inv) if k > end and inv[k]], [(e[0] - end, e[2]) for e in g.ev('hit')]),
+              ([1, 2], [(0, (0x2, U19.FORM_LINGER + 1)), (3, (0x2, 0))]))
+    g, end, inv = v19_form(r, ko_at=100)
+    check('  the transformation interrupted (a KO at its frame 100): no linger (no HitModule(0x2, %d); only Dead\'s clear)'
+          % (U19.FORM_LINGER + 1), [e[2] for e in g.ev('hit')], [(0x2, 0)])
+
+
+def v19_report(r, out):
+    """the README's tables: per rush, the gaps and margins before (HitstunMul 0) / after"""
+    import copy
+    game_bin = os.path.join(out, 'fighter', 'supamario', 'script', 'animcmd', 'body', 'game.bin')
+    hits = v19_rush_hits(game_bin)
+    for name, hs in hits.items():
+        old = []
+        for fr, c in hs:
+            c2 = copy.deepcopy(c)
+            if hb(c, 'Damage') < 5.0:
+                c2.params[acmd.INFO[c.ident]['syntax'].index('HitstunMul')] = 0.0
+            old.append((fr, c2))
+        print(name, [int(fr) for fr, _c in hs])
+        for p in (100.0, 150.0):
+            for crouch in (False, True):
+                a, b = v19_string(old, rage_of(p), crouch), v19_string(hs, rage_of(p), crouch)
+                print('  %g%% %s: gaps %s arrive %s | v18 stun %s held %s margins %s | v19 stun %s held %s margins %s' % (
+                    p, 'crouch' if crouch else 'stand', [x[0] for x in a], sorted({x[1] for x in a}),
+                    sorted({x[2] for x in a}), sorted({x[3] for x in a}), sorted({x[4] for x in a}),
+                    sorted({x[2] for x in b}), sorted({x[3] for x in b}), sorted({x[4] for x in b})))
+    for count in ('start', 'between'):
+        g, end, inv = v19_form(r, count=count)
+        print('linger, count %s: intangible after the end at %s' % (count, [k - end for k in sorted(inv) if k > end and inv[k]]))
+
+
 def script_tests(out, ts_out):
     body = os.path.join(out, 'fighter', 'supamario', 'script', 'animcmd', 'body')
     tbody = os.path.join(ts_out, 'fighter', 'supamario', 'script', 'animcmd', 'body')
@@ -3299,6 +3548,7 @@ def main():
     v16_tests(r)                                         # v16: the vanishes on slopes, the tap cooldown, the throw vanish's wait / cancel / drift / neutral air / back throw
     v17_tests(r)                                         # v17: the queued aerial in every hook / main order, hidden longer, the no-direction grace
     v18_tests(r)                                         # v18: intangible on the throw vanish's hidden frames, every exit
+    v19_tests(r, out)                                    # v19: the rushes' hitstun / shieldstun, the transformation's linger
     script_tests(out, ts_out)
     motion_tests(out, ts_out)
     effect_tests(out, ts_out)

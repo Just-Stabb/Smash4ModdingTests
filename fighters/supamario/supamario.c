@@ -42677,6 +42677,13 @@ void ui_tick()
     st = WorkModuleF(0, 0x0F0000A2);
     if (st == UI_ST_DEAD || st == UI_ST_REBIRTH || st == UI_ST_ENTRY)
     {
+        if (st == UI_ST_DEAD && WorkModuleF(0, UI_V_FORM) > 0.5f)
+        {
+            // v19 (README "Ultra Instinct v19"): a KO ends the transformation's lingering intangibility at once (Dead's
+            // first frame: TIMER_0 is cleared below). No global for it (the file uses 127 of the MSC's 128): the
+            // timed frames lapse by themselves anyway, this only stops them outlasting a KO
+            HitModule(0x2, 0);
+        }
         if (WorkModuleF(0, UI_V_FORM) > 0.5f)
         {
             ui_aura_off();
@@ -43004,6 +43011,47 @@ void ui_rush_s(float n)
     }
 }
 
+// v19 (README "Ultra Instinct v19"; the user: "make ... the rush and transformation counter connect better by giving
+// the multihits more hitstun and shieldstun"): Smash 4's hitboxes have no shieldstun of their own (the hitbox extras
+// act on hurtbox hits only), so a shield hit by the rush gets its shieldstun here: from the rush's first hit
+// (UI_RUSH_ON / UI_RUSH_S_ON, the counter's frame n) to the frame before its finisher (UI_RUSH_OFF / UI_RUSH_S_OFF),
+// while the fighter it hits is in GuardDamage (0x1E), its guard count (PUSH: 1000 + frames, Core Breaker's way,
+// cb_shield_tick) is kept at UI_RUSH_GUARD (8 frames) every frame: its shield can't drop between hits (v18: about 2
+// frames of shieldstun, less than the 5-6 frame gaps). After the window the count runs out by itself. The long rush's
+// fighter is its attacker's slot (0x01000010; none found: the nearest opponent), the short rush's the nearest opponent
+// (target 1, the one ui_rush_s goes behind)
+void ui_rush_guard(float n)
+{
+    int t;
+    float on;
+    float off;
+    if (WorkModuleF(0, 0x0100000F) < UI_STRIKE_N - 0.5f)
+    {
+        on = UI_RUSH_S_ON;
+        off = UI_RUSH_S_OFF;
+        t = 0x1;
+    }
+    else
+    {
+        on = UI_RUSH_ON;
+        off = UI_RUSH_OFF;
+        t = (int)WorkModuleF(0, 0x01000010) + 0x2;
+        if (t < 0x3)
+        {
+            t = 0x1;
+        }
+    }
+    if (n < on - 0.5f || n > off - 0.5f)
+    {
+        return;
+    }
+    if (WorkModuleF(0, 0x0F0000A2 + 8 * t) != UI_ST_GUARD_DAMAGE)
+    {
+        return;
+    }
+    WorkModule(0, UI_RUSH_GUARD, 0x0F0000A7 + 8 * t);
+}
+
 // the end: Wait on the ground, Fall in the air (his gravity back)
 void ui_finish()
 {
@@ -43051,6 +43099,13 @@ void ui_loop()
             ShieldModule(0, 0x2, 0, 0, 0x1);
             WorkModule(0, UI_FORMED, UI_V_FORM);
             WorkModule(0, 0.0f, UI_V_AURA);
+            // v19 (README "Ultra Instinct v19"): intangible this frame and UI_FORM_LINGER more (the user's "6 frames
+            // of lingering invulnerability afterwards"): the timed intangible frames (HitModule op 2, vanilla's ledge /
+            // respawn grace; the same state as the 0x0F00011B write above, which it replaces: op 2 stores the count,
+            // 0x02C41C90), counted down by HitModule's own update (0x02C42C54) until 0: they lapse by themselves,
+            // nothing can keep him intangible; a KO clears them (ui_tick). Only the transformation's own end: an exit
+            // before it gets none
+            HitModule(0x2, UI_FORM_LINGER_N);
             ui_finish();
         }
         return;
@@ -43064,6 +43119,7 @@ void ui_loop()
     {
         ui_blink(n);                        // v12: the long rush's world stop and vanish to the attacker
     }
+    ui_rush_guard(n);                       // v19: the rush's shieldstun
     if (n > WorkModuleF(0, 0x0100000F) - 1.5f)
     {
         ui_finish();
