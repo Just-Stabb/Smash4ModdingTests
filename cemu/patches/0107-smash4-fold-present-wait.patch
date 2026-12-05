@@ -1,0 +1,185 @@
+Smash 4 rollback, phase 3 stage 0 (the fold), dead code out (1 of 13): 0050's present wait (CEMU_SMASH4_RB_PRESENT_WAIT, off by default since 0051) removed, and the removed-settings list:
+a removed setting given (environment or smash4_rollback.ini) logs one line at startup, "[rb] removed setting NAME=VALUE given:
+ignored (...)", so an old bat that names one is seen (RbLogRemovedSettings, after Rb_ReadSettings). Each later removal adds
+its names to RB_REMOVED_SETTINGS.
+Applied after 0106 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. A removed setting given logs one line at startup.
+cemu/README.md "The folded stack (0101 - 0119)", docs/rollback-phase3.md "Stage 0: the fold".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 8305139..6acb5d4 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -11637,66 +11637,8 @@ namespace Smash4Probe
+ 		}
+ 	}
+ 
+-	// ---- 0050: the last scene render's present waited for before a rollback changes memory ----
+-	// Run 43 (0049's GPU frames, P89 every 4th frame against P90 without rollbacks on the same tape): the effect draws of every GPU frame
+-	// match P90's byte for byte, except in the GPU frame each restore falls in (121 of 145 differ there; the next three all match). There
+-	// the draws are P90's (the same draws, the same buffer addresses: the effect library's three per-frame buffers 0x47F72xxx /
+-	// 0x48055xxx / 0x48139xxx in turn), but the bytes in them are the restore point's: frame 252's particle blocks at 0x47F720C0 /
+-	// 0x47F72180 / 0x47F72000 / 0x47F72240 hold what frame 249 wrote there (P90's 249 hashes), its uniform block 0x47F72400 the
+-	// restore point's bytes of that address. The rollback runs at the step return of frame K, inside its pass; the frame before (K - 1,
+-	// drawn into display lists in its pass) is presented by NU's command manager during pass K (one present per scene render made,
+-	// 0040). 0035's wait ends when the scene render thread is back at its start event, and 0018's drain covers only what was submitted:
+-	// the command manager's calls of K - 1's display lists and its present often come after, so the GPU draws K - 1 from memory the
+-	// restore has already rewritten. One wrong frame per rollback: flicker and colour flashes at every 4th frame, and with a rollback
+-	// every frame, every frame drawn from three frames back (effects that look thinner, end early, lag on their path). 0050: after
+-	// 0035's wait, while a scene render made hasn't been presented (0040's credit above 0), the logic thread waits for that present
+-	// (polling every 0.25 ms, other threads running, CEMU_SMASH4_RB_PRESENT_WAIT=ms, default 50; 0: off), then 0018's drain waits
+-	// for the GPU to finish what the present submitted. Counted every 600 frames: rollbacks begun, already presented, waited (the
+-	// credit seen), the wait's time, timeouts. 0051: off by default (run 44: already presented at 99% of rollbacks, every wait ran
+-	// out, and the frame drawn wrong is still there); CEMU_SMASH4_RB_PRESENT_WAIT=50 waits as run 44 did.
+-	static uint32 s_rbPwMs = 0;                        // 0: off
+-	static uint64 s_rbPwBegins = 0, s_rbPwAlready = 0, s_rbPwWaited = 0, s_rbPwTimeouts = 0, s_rbPwNs = 0, s_rbPwMaxNs = 0, s_rbPwOff = 0;
+-	static uint64 s_rbPwCredit[4] = {};                // the credit seen when a rollback began: 0, 1, 2, 3+
+-	static void RbWaitLivePresent()
+-	{
+-		s_rbPwBegins++;
+-		const int c0 = s_rbPresentCredit.load();
+-		s_rbPwCredit[std::clamp(c0, 0, 3)]++;
+-		if (!s_rbPwMs || s_rbPresentRule != RB_PRESENTS_RENDERS)
+-		{
+-			s_rbPwOff++;
+-			return;
+-		}
+-		if (c0 <= 0)
+-		{
+-			s_rbPwAlready++;
+-			return;
+-		}
+-		const sint64 t0 = NowNs();
+-		while (s_rbPresentCredit.load() > 0)
+-		{
+-			if (NowNs() - t0 > (sint64)s_rbPwMs * 1'000'000)
+-			{
+-				s_rbPwTimeouts++;
+-				break;
+-			}
+-			coreinit::OSSleepTicks(TIMER_HZ / 4000); // 0.25 ms: the command manager runs
+-		}
+-		const sint64 dt = NowNs() - t0;
+-		s_rbPwWaited++;
+-		s_rbPwNs += dt;
+-		s_rbPwMaxNs = std::max<uint64>(s_rbPwMaxNs, dt);
+-	}
+-	static void RbPresentWaitLog(const char* when)
+-	{
+-		Log("[rb] {} session {} frame {}: 0050: the last render's present before a rollback ({}): rollbacks begun {}, already presented {}, waited {} "
+-			"({:.3f} ms avg, {:.3f} max), timed out {}, not waited (off) {}; the unpresented renders seen 0 / 1 / 2 / 3+: {} / {} / {} / {}", when,
+-			s_sessionIndex, s_frame, s_rbPwMs ? fmt::format("waited for, up to {} ms", s_rbPwMs) : std::string("off: CEMU_SMASH4_RB_PRESENT_WAIT=ms to wait"),
+-			s_rbPwBegins, s_rbPwAlready, s_rbPwWaited, s_rbPwWaited ? s_rbPwNs / 1e6 / s_rbPwWaited : 0.0, s_rbPwMaxNs / 1e6, s_rbPwTimeouts,
+-			s_rbPwOff, s_rbPwCredit[0], s_rbPwCredit[1], s_rbPwCredit[2], s_rbPwCredit[3]);
+-		s_rbPwBegins = s_rbPwAlready = s_rbPwWaited = s_rbPwTimeouts = s_rbPwNs = s_rbPwMaxNs = s_rbPwOff = 0;
+-		s_rbPwCredit[0] = s_rbPwCredit[1] = s_rbPwCredit[2] = s_rbPwCredit[3] = 0;
+-	}
++	// ---- 0050: the last scene render's present waited for before a rollback: removed by the fold (0107; off by default since 0051, run 44:
++	// the render had been presented already at 99% of rollbacks). CEMU_SMASH4_RB_PRESENT_WAIT is a removed setting. ----
+ 
+ 	// ---- 0051: the effect library's per-frame buffers left out of the snapshot ----
+ 	// Run 44 (0050's wait): at 90 of 91 / 148 of 149 (P93) and 594 of 597 (P94) rollbacks the last render had been presented already,
+@@ -13517,7 +13459,6 @@ namespace Smash4Probe
+ 		// stream's reads among them), and the checks below then see their work (0032 - 0038 waited after the checks and the kills)
+ 		s_rbRenderObj = s_rbRenderObjKick;
+ 		RbWaitLiveRender();
+-		RbWaitLivePresent();                          // 0050: and the command manager's present of that render
+ 		RbStageSet(RBS_BEGIN);
+ 		const uint64 P = K + 1;
+ 		if (!RbStreamWait())                          // 0054: the sound stream's read handled first
+@@ -14549,7 +14490,6 @@ namespace Smash4Probe
+ 		RbLogStats("end of");
+ 		RbWorkLog("end of");                          // 0033
+ 		RbRenderWaitLog("end of");                    // 0035
+-		RbPresentWaitLog("end of");                   // 0050
+ 		RbEfLog("end of");                            // 0051
+ 		RbPbLog("end of");                            // 0053
+ 		RbDkLog("end of");                            // 0054
+@@ -14822,7 +14762,6 @@ namespace Smash4Probe
+ 			RbLogStats("every 600 frames:");
+ 			RbWorkLog("every 600 frames:");          // 0033
+ 			RbRenderWaitLog("every 600 frames:");    // 0035
+-			RbPresentWaitLog("every 600 frames:");   // 0050
+ 			RbEfLog("every 600 frames:");            // 0051
+ 			RbPbLog("every 600 frames:");            // 0053
+ 			RbDkLog("every 600 frames:");            // 0054
+@@ -14862,6 +14801,51 @@ namespace Smash4Probe
+ 		}
+ 	}
+ 
++	// ---- 0107 (phase 3's fold): settings whose code the fold removed ----
++	// A bat or settings file from phase 2 may still name one, and would look valid when it isn't: each one given (with a value the fold
++	// removed) is named in one log line at the start, then ignored. values: "" every value; "a|b" these values; "!a|b" every value but
++	// these (compared without case; "x*" any value starting with x).
++	struct RbRemovedSetting
++	{
++		const char* name;
++		const char* values;
++		const char* note;
++	};
++	static const RbRemovedSetting RB_REMOVED_SETTINGS[] = {
++		{ "CEMU_SMASH4_RB_PRESENT_WAIT", "", "0107: 0050's present wait removed (off by default since 0051)" },
++	};
++	static bool RbValueListed(const char* list, const char* v)
++	{
++		const bool negate = *list == '!';
++		bool hit = false;
++		std::string_view l(negate ? list + 1 : list);
++		while (!l.empty() && !hit)
++		{
++			const size_t bar = l.find('|');
++			std::string_view item = l.substr(0, bar);
++			l = bar == std::string_view::npos ? std::string_view() : l.substr(bar + 1);
++			if (!item.empty() && item.back() == '*')
++				hit = boost::istarts_with(std::string_view(v), item.substr(0, item.size() - 1));
++			else
++				hit = boost::iequals(std::string_view(v), item);
++		}
++		return negate ? !hit : hit;
++	}
++	static uint32 RbLogRemovedSettings()
++	{
++		uint32 n = 0;
++		for (auto& r : RB_REMOVED_SETTINGS)
++		{
++			const char* v = Setting(r.name);
++			if (v && (!*r.values || RbValueListed(r.values, v)))
++			{
++				Log("[rb] removed setting {}={} given: ignored ({})", r.name, v, r.note);
++				n++;
++			}
++		}
++		return n;
++	}
++
+ 	static void Rb_ReadSettings()
+ 	{
+ 		s_rbMode = RB_OFF;
+@@ -15024,9 +15008,6 @@ namespace Smash4Probe
+ 		s_rbKeepPaceOn = !Setting("CEMU_SMASH4_RB_KEEP_PACE") || SettingOn("CEMU_SMASH4_RB_KEEP_PACE"); // 0028
+ 		s_rbWaitRenderOn = !Setting("CEMU_SMASH4_RB_WAIT_RENDER") || SettingOn("CEMU_SMASH4_RB_WAIT_RENDER"); // 0032 (0035: done / swap are on)
+ 		s_rbWaitRenderMs = 20;                        // 0034
+-		s_rbPwMs = 0;                                 // 0050 (0051: off by default; =50 waits as run 44 did)
+-		if (const char* pw = Setting("CEMU_SMASH4_RB_PRESENT_WAIT"))
+-			s_rbPwMs = IEq(pw, "off") ? 0 : (uint32)std::min<unsigned long>(std::strtoul(pw, nullptr, 0), 1000);
+ 		s_rbEfOn = true;                              // 0051
+ 		s_rbEfSizes = { 0xE3800, 0x63C00 };
+ 		s_rbEfForce.clear();                          // 0052: a value from 0x10000000 up is a block's data start, not a size
+@@ -15183,6 +15164,7 @@ namespace Smash4Probe
+ 	static void Rb_Install()
+ 	{
+ 		Rb_ReadSettings();
++		RbLogRemovedSettings();                       // 0107
+ 		s_rbSession = s_rbStopped = s_rbRerun = s_rbInStepNow = s_rbSkipClose = false;
+ 		s_rbEverRolled = s_rbFlushAll = false;
+ 		static bool dogStarted = false;
+@@ -15289,9 +15271,8 @@ namespace Smash4Probe
+ 				efs += fmt::format("{}0x{:x}", efs.empty() ? "" : ", ", z);
+ 			for (uint32 z : s_rbEfForce)
+ 				efs += fmt::format(", the block at 0x{:08x}", z);
+-			Log("[rb] 0050: a rollback waits for the last render's present {}; 0051 / 0052: the effect library's per-frame buffers (used blocks of {} "
+-				"in the effect heap: the ones the draws bind, else three of a size) {}", s_rbPwMs ? fmt::format("(up to {} ms)", s_rbPwMs) :
+-				std::string("(off: CEMU_SMASH4_RB_PRESENT_WAIT=ms)"), efs, s_rbEfOn ? "left out of the snapshot (on)" :
++			Log("[rb] 0051 / 0052: the effect library's per-frame buffers (used blocks of {} "
++				"in the effect heap: the ones the draws bind, else three of a size) {}", efs, s_rbEfOn ? "left out of the snapshot (on)" :
+ 				"kept in it (off: CEMU_SMASH4_RB_EFT_FRAMEBUF=0)");
+ 			Log("[rb] 0053: the effect-heap buffers the frame recorded before a restore reads {}", s_rbPbMode == RB_PB_ON ?
+ 				"kept across the restore (on)" : s_rbPbMode == RB_PB_COUNT ? "counted, not kept (CEMU_SMASH4_RB_EFT_KEEP=count)" :

@@ -1,0 +1,141 @@
+Smash 4 rollback, phase 3 stage 0 (the fold), dead code out (7 of 13): 0054's write-back of the pending display lists (CEMU_SMASH4_RB_DL_KEEP=on) removed; on is taken as count (the default);
+0 / off unchanged.
+Applied after 0112 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. A removed setting given logs one line at startup.
+cemu/README.md "The folded stack (0101 - 0119)", docs/rollback-phase3.md "Stage 0: the fold".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 2b5b4f6..32e1642 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -12068,9 +12068,11 @@ namespace Smash4Probe
+ 	// is copied with its frame; after a restore to point P, the copies of frames P-2 and P-1 that differ from memory are written back
+ 	// (in the order they were built) before any other thread runs, and the copies of frames P on are dropped (the re-run passes build
+ 	// them again). CEMU_SMASH4_RB_DL_KEEP: on (default), count (compared, not written back), 0 (off). 0055 (below) replaced the
+-	// write-back after the restore (run 49: it wrote into the arena of the frame the command manager was still drawing).
+-	enum { RB_DK_OFF = 0, RB_DK_COUNT, RB_DK_ON };
+-	static int s_rbDkMode = RB_DK_COUNT;               // 0056: count (run 50's P116 crashed with 0055's write-back on)
++	// write-back after the restore (run 49: it wrote into the arena of the frame the command manager was still drawing). 0056: count
++	// by default (run 50's P116 crashed with 0055's write-back on); 0113 (the fold): DL_KEEP=on, the write-back at the batch's end,
++	// removed (no run since 50 set it): count (default) or 0.
++	enum { RB_DK_OFF = 0, RB_DK_COUNT };
++	static int s_rbDkMode = RB_DK_COUNT;
+ 	struct RbDkList
+ 	{
+ 		uint64 frame = 0;
+@@ -12081,7 +12083,7 @@ namespace Smash4Probe
+ 	static std::deque<RbDkList> s_rbDk;                // in build order
+ 	static uint64 s_rbDkHeld = 0;                      // bytes copied and kept
+ 	static std::atomic<uint64> s_rbDkRecorded{ 0 }, s_rbDkRecordedBytes{ 0 };
+-	static uint64 s_rbDkSame = 0, s_rbDkDiffer = 0, s_rbDkDifferBytes = 0, s_rbDkWritten = 0; // 0055: at the batches' ends
++	static uint64 s_rbDkSame = 0, s_rbDkDiffer = 0, s_rbDkDifferBytes = 0; // 0055: at the batches' ends
+ 
+ 	// ---- 0055: a re-run pass's display lists kept off the lists the command manager hasn't called yet ----
+ 	// Run 49 (0054 on): the sync sessions 4 and 7 frames deep (P112, P115) and the misprediction one 4 deep (P114) still had 224,
+@@ -12782,14 +12784,14 @@ namespace Smash4Probe
+ 			s_rbDrBadInBatch++;
+ 	}
+ 
+-	// at the batch's end: the pending lists compared with their copies, written back where they differ (DL_KEEP=on)
++	// at the batch's end: the pending lists compared with their copies (0113: the write-back, DL_KEEP=on, removed)
+ 	static void RbDkAtBatchEnd()
+ 	{
+ 		std::unique_lock _l(s_rbDkMutex);
+ 		if (s_rbDkMode != RB_DK_OFF && !s_rbDrPend.empty())
+ 		{
+-			// 0056: compared with (and with DL_KEEP=on written back from) the bytes just before the restore, not 0054's copies from
+-			// the list's end: run 50's P116 crashed after 0055 wrote such copies, placeholders included, over patched lists
++			// 0056: compared with the bytes just before the restore, not 0054's copies from the list's end: run 50's P116 crashed after
++			// 0055 wrote such copies, placeholders included, over patched lists
+ 			std::string first;
+ 			uint64 beefNew = 0;
+ 			for (auto& r : s_rbDrPend)
+@@ -12814,11 +12816,6 @@ namespace Smash4Probe
+ 					}
+ 				s_rbDkDiffer++;
+ 				s_rbDkDifferBytes += d;
+-				if (s_rbDkMode == RB_DK_ON)
+-				{
+-					memcpy(m, r.now.data(), r.n);
+-					s_rbDkWritten++;
+-				}
+ 				if (first.size() < 400)
+ 					first += fmt::format("{}0x{:08x}+0x{:x} of frame {} ({} bytes, the first at +0x{:x})", first.empty() ? "" : ", ", r.a, r.n,
+ 						r.frame, d, at);
+@@ -12827,8 +12824,8 @@ namespace Smash4Probe
+ 			if (!first.empty() && s_rbDrLogged < 8 && s_rbDrBatchLogged >= 12)
+ 			{
+ 				s_rbDrLogged++;
+-				Log("[rb] 0056: at the end of the batch {} .. {}: pending display lists changed during it{}: {}", s_rbFromFrame, s_rbToFrame,
+-					s_rbDkMode == RB_DK_ON ? " (written back)" : " (not written back)", first);
++				Log("[rb] 0056: at the end of the batch {} .. {}: pending display lists changed during it (not written back): {}", s_rbFromFrame,
++					s_rbToFrame, first);
+ 			}
+ 			if (s_rbDrBatchLogged < 12)
+ 			{
+@@ -12840,12 +12837,12 @@ namespace Smash4Probe
+ 				const RbDrSnap& z = s_rbDrSnap0;
+ 				Log("[rb] 0056: the batch {} .. {}: pending lists {}; re-run lists begun {}, in the scratch buffer {}{}; the command manager's calls "
+ 					"during it: into the pending lists {} (a whole one {}; 0057: given their copies {}), elsewhere {}, a whole list a re-run pass "
+-					"built {}, not a packet {}; pending lists changed during it{}: {}; 0057: placeholder words in the pending lists before the "
++					"built {}, not a packet {}; pending lists changed during it: {}; 0057: placeholder words in the pending lists before the "
+ 					"restore {}, new at the end {}, calls handing the GPU some {}, bytes changed past the redirect {}", s_rbFromFrame, s_rbToFrame,
+ 					pend.empty() ? "none" : pend, s_rbDrBegun.load() - z.begun, s_rbDrRedirected.load() - z.redirected, s_rbDrInPlace ?
+ 					" (built in place: 4 frames or more)" : "", s_rbDrCallsPend.load() - z.pend, s_rbDrCallsPendWhole.load() - z.pendWhole,
+ 					s_rbDcMapped.load() - z.mapped, s_rbDrCallsOther.load() - z.other, s_rbDrCallsRedirWhole.load() - z.redirWhole,
+-					s_rbDrBadInBatch.load() - z.bad, s_rbDkMode == RB_DK_ON ? " (written back)" : "", first.empty() ? "none" : first,
++					s_rbDrBadInBatch.load() - z.bad, first.empty() ? "none" : first,
+ 					z.beefAtRestore, beefNew, s_rbCbCallsIn.load() - z.beefCalls, s_rbLkBytes.load() - z.leakBytes);
+ 			}
+ 		}
+@@ -12984,14 +12981,14 @@ namespace Smash4Probe
+ 		Log("[rb] {} session {} frame {}: 0055: display lists ended in live passes {} ({} bytes), copies held {}; rollbacks {} (without "
+ 			"pending lists {}), pending lists {} (frames K - 2 / K - 1; changed since they ended {}); re-run passes' lists begun {}, built in the scratch buffer {} ({}), "
+ 			"too big for it {}; the command manager's calls during batches: into the pending lists {} (a whole one {}), elsewhere {}, a whole "
+-			"list a re-run pass built {}, not a packet {} (outside batches {}); at the batches' ends the pending lists as before the restore {}, changed {} ({} bytes), written back {}; misprediction windows "
++			"list a re-run pass built {}, not a packet {} (outside batches {}); at the batches' ends the pending lists as before the restore {}, changed {} ({} bytes); misprediction windows "
+ 			"put off for an unparked save point {}. 0054: the sound stream (CEMU_SMASH4_RB_SKIP_STREAM={}): file commands {}, FS objects "
+ 			"left out {} (outside the snapshot {}); rollbacks waiting for it {} of {} ({:.3f} ms avg, {:.3f} max), not idle in time {}, "
+ 			"rollbacks back past its work {}", when, s_sessionIndex, s_frame, s_rbDkRecorded.exchange(0), s_rbDkRecordedBytes.exchange(0), lists,
+ 			s_rbDrRollbacks, s_rbDrNoPend, s_rbDrPendLists, s_rbDrPatched, s_rbDrBegun.exchange(0), s_rbDrRedirected.exchange(0), s_rbDrOn ? "on" :
+ 			"off: CEMU_SMASH4_RB_DL_REDIRECT=0", s_rbDrTooBig, s_rbDrCallsPend.exchange(0), s_rbDrCallsPendWhole.exchange(0), s_rbDrCallsOther.exchange(0),
+ 			s_rbDrCallsRedirWhole.exchange(0), s_rbDrBadInBatch.exchange(0),
+-			s_rbDrBadOutside.exchange(0), s_rbDkSame, s_rbDkDiffer, s_rbDkDifferBytes, s_rbDkWritten, s_rbDrWinParked,
++			s_rbDrBadOutside.exchange(0), s_rbDkSame, s_rbDkDiffer, s_rbDkDifferBytes, s_rbDrWinParked,
+ 			s_rbStreamMode == RB_STREAM_WAIT ? "wait" : s_rbStreamMode == RB_STREAM_SKIP ? "1" : "0", s_rbStreamFiles.exchange(0), s_rbStreamExAdded,
+ 			s_rbStreamExOutside, s_rbSwWaits, s_rbSwChecks, s_rbSwWaits ? s_rbSwNs / 1e6 / s_rbSwWaits : 0.0, s_rbSwMaxNs / 1e6, s_rbSwTimeouts,
+ 			s_rbSwCrossed);
+@@ -13024,7 +13021,7 @@ namespace Smash4Probe
+ 		RbRcPublish();
+ 		s_rbDrInPlaceBatches = s_rbDcCopies = s_rbDcCopyBytes = s_rbDcNoRoom = 0;
+ 		s_rbDrRollbacks = s_rbDrNoPend = s_rbDrPendLists = s_rbDrTooBig = s_rbDrWinParked = s_rbDrPatched = 0;
+-		s_rbDkSame = s_rbDkDiffer = s_rbDkDifferBytes = s_rbDkWritten = 0;
++		s_rbDkSame = s_rbDkDiffer = s_rbDkDifferBytes = 0;
+ 		s_rbSwWaits = s_rbSwNs = s_rbSwMaxNs = s_rbSwTimeouts = s_rbSwCrossed = s_rbSwChecks = 0;
+ 	}
+ 
+@@ -14378,6 +14375,7 @@ namespace Smash4Probe
+ 		{ "CEMU_SMASH4_RB_TD_RETAG", "", "0112: a restore always sets the held teardowns' tag to its point (0043)" },
+ 		{ "CEMU_SMASH4_RB_TD_REMAKE", "", "0112: deferred frees a restore undid are always held again (0044)" },
+ 		{ "CEMU_SMASH4_RB_TD_SAFE", "", "0112: 0044's wait for a save no rollback goes back past removed (off by default)" },
++		{ "CEMU_SMASH4_RB_DL_KEEP", "!count|0|off", "0113: 0054's write-back of the pending lists (on) removed; count (the default) is used" },
+ 	};
+ 	static bool RbValueListed(const char* list, const char* v)
+ 	{
+@@ -14609,7 +14607,7 @@ namespace Smash4Probe
+ 		s_rbSkipStreamOn = s_rbStreamMode == RB_STREAM_SKIP; // 0039
+ 		s_rbDkMode = RB_DK_COUNT;                     // 0054; 0056: count by default
+ 		if (const char* dk = Setting("CEMU_SMASH4_RB_DL_KEEP"))
+-			s_rbDkMode = IEq(dk, "count") ? RB_DK_COUNT : (!strcmp(dk, "0") || IEq(dk, "off")) ? RB_DK_OFF : RB_DK_ON;
++			s_rbDkMode = (!strcmp(dk, "0") || IEq(dk, "off")) ? RB_DK_OFF : RB_DK_COUNT;   // 0113: on (removed) is taken as count
+ 		s_rbDrOn = !(Setting("CEMU_SMASH4_RB_DL_REDIRECT") && (!strcmp(Setting("CEMU_SMASH4_RB_DL_REDIRECT"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_DL_REDIRECT"), "off")));   // 0055
+ 		s_rbDrAuto = !Setting("CEMU_SMASH4_RB_DL_REDIRECT") || IEq(Setting("CEMU_SMASH4_RB_DL_REDIRECT"), "auto");   // 0057
+@@ -14811,8 +14809,7 @@ namespace Smash4Probe
+ 			Log("[rb] 0055: a re-run pass's display lists over the command manager's pending ones (frames K - 2 / K - 1) {}; at the batch's end "
+ 				"those {}; misprediction windows start only at a parked save point; 0056: the first 12 batches logged, list builders named; 0057: "
+ 				"the command manager's calls into them during a batch {}, placeholder words counted", !s_rbDrOn ? "built in place (off: CEMU_SMASH4_RB_DL_REDIRECT=0)" :
+-				s_rbDrAuto ? "built in a scratch buffer in batches of fewer than 4 frames, in place from 4 (auto, 0057's default)" : "built in a scratch buffer (on)", s_rbDkMode == RB_DK_ON ? "written back where they changed (CEMU_SMASH4_RB_DL_KEEP=on)" :
+-				s_rbDkMode == RB_DK_COUNT ? "compared, not written back (count, 0056's default)" : "not copied (CEMU_SMASH4_RB_DL_KEEP=0)",
++				s_rbDrAuto ? "built in a scratch buffer in batches of fewer than 4 frames, in place from 4 (auto, 0057's default)" : "built in a scratch buffer (on)", s_rbDkMode == RB_DK_COUNT ? "compared, not written back (count, 0056's default)" : "not copied (CEMU_SMASH4_RB_DL_KEEP=0)",
+ 				s_rbDcOn ? "given a copy of the list as it was before the restore (on)" : "made into the arena (off: CEMU_SMASH4_RB_DL_CALL=0)");
+ 			Log("[rb] 0069: other threads' view-ring binds during a batch {}", s_rbVbMode == 1 ?
+ 				"given a copy of the bytes as the bind finds them (CEMU_SMASH4_RB_EFT_VIEWBIND=fresh, 0070's default)" : s_rbVbMode == 2 ?

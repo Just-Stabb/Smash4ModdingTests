@@ -32,12 +32,12 @@ jobs:
           submodules: recursive
           path: Cemu
 
-      - name: "Apply patches (every cemu/patches/*.patch, in file-name order: 0001, 0002, ...)"
+      - name: "Apply patches (every cemu/patches/0*.patch at the top level, in file-name order: 0101, 0102, ...; phase2-history/ is text only)"
         shell: bash
         run: |
           set -euo pipefail
           cd Cemu
-          mapfile -t patches < <(ls ../mod/cemu/patches/*.patch | LC_ALL=C sort)
+          mapfile -t patches < <(ls ../mod/cemu/patches/0*.patch | LC_ALL=C sort)
           if [ "${#patches[@]}" -eq 0 ]; then echo "no patches found"; exit 1; fi
           for p in "${patches[@]}"; do
             echo "applying $p"
@@ -82,9 +82,11 @@ jobs:
           Copy-Item mod/docs/rollback-phase0.md out/rollback-phase0.md
           Copy-Item mod/docs/rollback-phase1.md out/rollback-phase1.md
           Copy-Item mod/docs/rollback-phase2.md out/rollback-phase2.md
+          Copy-Item mod/docs/rollback-phase3.md out/rollback-phase3.md
           Copy-Item mod/cemu/smash4_rollback.ini.example out/smash4_rollback.ini.example
           Copy-Item mod/cemu/phase1/*.bat out/
           Copy-Item mod/cemu/phase2/*.bat out/
+          Copy-Item mod/cemu/phase3/*.bat out/
           Copy-Item patches-applied.txt out/patches-applied.txt
           # which commit and bats this build carries (the newest session bats must be in the list)
           git -C mod rev-parse HEAD | Out-File -Encoding ascii out/built-from-commit.txt

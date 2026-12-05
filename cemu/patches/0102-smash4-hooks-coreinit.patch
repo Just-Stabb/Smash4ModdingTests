@@ -1,0 +1,222 @@
+Smash 4 rollback, phase 3 stage 0 (the fold), 2 of 6: the coreinit and VPAD hooks; applied after 0101 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+A pure squash, no code change: these files exactly as phase 2's 0001 - 0070 left them (the clock 0001 / 0003; the heaps' create
+hooks in MEM, ExpHeap, FrmHeap, UnitHeap 0001 / 0002 / 0007; the thread hook 0002; the FS file commands 0033, the sound stream's FS
+objects 0054; the pad read in vpad.cpp 0001). The old patches are in cemu/patches/phase2-history/.
+cemu/README.md "The folded stack (0101 - 0119)", docs/rollback-phase3.md "Stage 0: the fold".
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp b/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp
+index 12ddb8d..1626368 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_FS.cpp
+@@ -13,6 +13,7 @@
+ #include "coreinit_IPCBuf.h"
+ #include "Cafe/CafeSystem.h"
+ #include "Cafe/TitleList/TitleInfo.h"
++#include "Cafe/Smash4/Smash4Probe.h"                // patch 0033: file commands counted
+ 
+ #define FS_CB_PLACEHOLDER_FINISHCMD (MPTR)(0xF122330E)
+ 
+@@ -907,6 +908,7 @@ namespace coreinit
+ 	sint32 FSOpenFileAsync(FSClient_t* fsClient, FSCmdBlock_t* fsCmdBlock, char* path, char* mode, FSFileHandlePtr outFileHandle, uint32 errorMask, FSAsyncParams* fsAsyncParams)
+ 	{
+ 		_FSCmdIntro();
++		Smash4Probe::OnFsCommand(0, memory_getVirtualOffsetFromPointer(fsClient), memory_getVirtualOffsetFromPointer(fsCmdBlock), fsAsyncParams ? fsAsyncParams->ioMsgQueue.GetMPTR() : 0); // 0033, 0054
+ 		if (outFileHandle == nullptr || path == nullptr || mode == nullptr)
+ 			return -0x400;
+ 		fsCmdBlockBody->returnValues.cmdOpenFile.handlePtr = outFileHandle;
+@@ -934,6 +936,7 @@ namespace coreinit
+ 		}
+ 
+ 		_FSCmdIntro();
++		Smash4Probe::OnFsCommand(0, memory_getVirtualOffsetFromPointer(fsClient), memory_getVirtualOffsetFromPointer(fsCmdBlock), fsAsyncParams ? fsAsyncParams->ioMsgQueue.GetMPTR() : 0); // 0033, 0054
+ 		if (outFileHandle == nullptr || path == nullptr || mode == nullptr)
+ 			return -0x400;
+ 		fsCmdBlockBody->returnValues.cmdOpenFile.handlePtr = outFileHandle;
+@@ -1061,6 +1064,7 @@ namespace coreinit
+ 	sint32 __FSReadFileAsyncEx(FSClient_t* fsClient, FSCmdBlock_t* fsCmdBlock, void* dest, uint32 size, uint32 count, bool usePos, uint32 filePos, uint32 fileHandle, uint32 flag, uint32 errorMask, FSAsyncParams* fsAsyncParams)
+ 	{
+ 		_FSCmdIntro();
++		Smash4Probe::OnFsCommand(1, memory_getVirtualOffsetFromPointer(fsClient), memory_getVirtualOffsetFromPointer(fsCmdBlock), fsAsyncParams ? fsAsyncParams->ioMsgQueue.GetMPTR() : 0); // 0033, 0054
+ 		if (size == 0 || count == 0 || dest == NULL)
+ 			dest = _tempFSSpace.GetPtr();
+ 		sint64 transferSizeS64 = (sint64)size * (sint64)count;
+@@ -1155,6 +1159,7 @@ namespace coreinit
+ 	sint32 __FSWriteFileWithPosAsync(FSClient_t* fsClient, FSCmdBlock_t* fsCmdBlock, void* dest, uint32 size, uint32 count, bool useFilePos, uint32 filePos, uint32 fileHandle, uint32 flag, uint32 errorMask, FSAsyncParams* fsAsyncParams)
+ 	{
+ 		_FSCmdIntro();
++		Smash4Probe::OnFsCommand(2, memory_getVirtualOffsetFromPointer(fsClient), memory_getVirtualOffsetFromPointer(fsCmdBlock), fsAsyncParams ? fsAsyncParams->ioMsgQueue.GetMPTR() : 0); // 0033, 0054
+ 		if (size == 0 || count == 0 || dest == nullptr)
+ 			dest = _tempFSSpace.GetPtr();
+ 		sint64 transferSizeS64 = (sint64)size * (sint64)count;
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_MEM.cpp b/src/Cafe/OS/libs/coreinit/coreinit_MEM.cpp
+index 83658f3..4751b24 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_MEM.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_MEM.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/OS/common/OSCommon.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_FG.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_MEM.h"
+@@ -306,6 +307,7 @@ namespace coreinit
+ 	void* MEMCreateUserHeapHandle(void* heapAddress, uint32 heapSize)
+ 	{
+ 		MEMInitHeapBase((MEMHeapBase*)heapAddress, MEMHeapMagic::USER_HEAP, (uint8*)heapAddress + 0x40, (uint8*)heapAddress + heapSize, 0);
++		Smash4Probe::OnHeapCreate(3, memory_getVirtualOffsetFromPointer(heapAddress), heapSize);
+ 		return heapAddress;
+ 	}
+ 
+@@ -478,6 +480,8 @@ namespace coreinit
+ 	void* default_MEMAllocFromDefaultHeapEx(uint32 size, sint32 alignment)
+ 	{
+ 		void* mem = MEMAllocFromExpHeapEx(gDefaultHeap, size, alignment);
++		if (size >= 0x80000 && mem)
++			Smash4Probe::OnHeapCreate(4, memory_getVirtualOffsetFromPointer(mem), size); // a large block from the default heap
+ 		cemuLog_logDebug(LogType::CoreinitMem, "MEMAllocFromDefaultHeap(0x{:08x},{}) Result: 0x{:08x}", size, alignment, memory_getVirtualOffsetFromPointer(mem));
+ 		return mem;
+ 	}
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_MEM_ExpHeap.cpp b/src/Cafe/OS/libs/coreinit/coreinit_MEM_ExpHeap.cpp
+index 04cc5d8..a7ffe35 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_MEM_ExpHeap.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_MEM_ExpHeap.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/OS/common/OSCommon.h"
+ #include "Cafe/HW/Espresso/PPCCallback.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_MEM_ExpHeap.h"
+@@ -475,6 +476,7 @@ void* MEMAllocFromExpHeapEx(MEMHeapHandle heap, uint32 size, sint32 alignment)
+ 
+ 	heap->ReleaseLock();
+ 
++	Smash4Probe::OnHeapOp(memory_getVirtualOffsetFromPointer(heap), mem ? memory_getVirtualOffsetFromPointer(mem) : 0, size, true); // patch 0007
+ 	return mem;
+ }
+ 
+@@ -483,6 +485,7 @@ void MEMFreeToExpHeap(MEMHeapHandle heap, void* mem)
+ 	IsValidExpHeapHandle_(heap);
+ 	if (mem)
+ 	{
++		Smash4Probe::OnHeapOp(memory_getVirtualOffsetFromPointer(heap), memory_getVirtualOffsetFromPointer(mem), 0, false); // patch 0007
+ 		heap->AcquireLock();
+ 
+ 		cemu_assert_debug(_MEMExpHeap_IsValidUsedMBlock(mem, heap) == true);
+@@ -852,6 +855,7 @@ void export_MEMCreateExpHeapEx(PPCInterpreter_t* hCPU)
+ 	ppcDefineParamU32(size, 1);
+ 	ppcDefineParamU16(options, 2);
+ 	MEMPTR<MEMHeapBase> heap = MEMCreateExpHeapEx(startAddress.GetPtr(), size, options);
++	Smash4Probe::OnHeapCreate(0, startAddress.GetMPTR(), size);
+ 	cemuLog_logDebug(LogType::CoreinitMem, "MEMCreateExpHeapEx(0x{:08x}, 0x{:x}, 0x{:x}) Result: 0x{:08x}", startAddress.GetMPTR(), size, options, heap.GetMPTR());
+ 	osLib_returnFromFunction(hCPU, heap.GetMPTR());
+ }
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_MEM_FrmHeap.cpp b/src/Cafe/OS/libs/coreinit/coreinit_MEM_FrmHeap.cpp
+index b33feb4..c636d30 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_MEM_FrmHeap.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_MEM_FrmHeap.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/OS/common/OSCommon.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_MEM.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_MEM_FrmHeap.h"
+@@ -42,6 +43,7 @@ namespace coreinit
+ 		frmHeap->recordedStates = nullptr;
+ 
+ 		MEMHeapTable_Add(frmHeap);
++		Smash4Probe::OnHeapCreate(1, memory_getVirtualOffsetFromPointer(memStart), size);
+ 		return frmHeap;
+ 	}
+ 
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_MEM_UnitHeap.cpp b/src/Cafe/OS/libs/coreinit/coreinit_MEM_UnitHeap.cpp
+index e202df4..7bcd6db 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_MEM_UnitHeap.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_MEM_UnitHeap.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/OS/common/OSCommon.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_MEM.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_MEM_UnitHeap.h"
+@@ -58,6 +59,7 @@ namespace coreinit
+ 		{
+ 			MEMHeapTable_Add((MEMHeapHandle)startAddr);
+ 		}
++		Smash4Probe::OnHeapCreate(2, memory_getVirtualOffsetFromPointer(memStart), heapSize);
+ 
+ 		return (MEMHeapBase*)startAddr;
+ 	}
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_Thread.cpp b/src/Cafe/OS/libs/coreinit/coreinit_Thread.cpp
+index 9fe4bea..d1c0b47 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_Thread.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_Thread.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/OS/common/OSCommon.h"
+ #include "Cafe/HW/Espresso/PPCCallback.h"
+ #include "Cafe/OS/RPL/rpl.h"
+@@ -1152,6 +1153,7 @@ namespace coreinit
+ 		else
+ 			executedCycles -= hCPU->skippedCycles;
+ 		thread->totalCycles += (uint64)executedCycles;
++		Smash4Probe::OnThreadStore(memory_getVirtualOffsetFromPointer(thread));
+ 		// store context and set current thread to null
+ 		__OSThreadStoreContext(hCPU, thread);
+ 		OSSetCurrentThread(OSGetCoreId(), nullptr);
+@@ -1174,6 +1176,7 @@ namespace coreinit
+ 		// statistics
+ 		thread->wakeUpTime = PPCInterpreter_getMainCoreCycleCounter();
+ 		thread->wakeUpCount = thread->wakeUpCount + 1;
++		Smash4Probe::OnThreadLoad(memory_getVirtualOffsetFromPointer(thread));
+ 	}
+ 
+ 	uint32 s_lehmer_lcg[PPC_CORE_COUNT] = { 0 };
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_Time.cpp b/src/Cafe/OS/libs/coreinit/coreinit_Time.cpp
+index e4bc6aa..948ccd5 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_Time.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_Time.cpp
+@@ -1,5 +1,6 @@
+ #include "Cafe/OS/common/OSCommon.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_Time.h"
++#include "Cafe/Smash4/Smash4Probe.h"
+ 
+ namespace coreinit
+ {
+@@ -352,12 +353,19 @@ namespace coreinit
+ 		}
+ 	}
+ 
++	// the exports, counted by the Smash 4 probe (Cemu's own calls go to the functions above); in a Smash 4 battle session the
++	// logic step's thread reads the virtual clock instead (patch 0003)
++	uint64 export_OSGetTime() { Smash4Probe::OnTimeRead(0); uint64 v; return Smash4Probe::VirtualTime(0, v) ? v : OSGetTime(); }
++	uint64 export_OSGetSystemTime() { Smash4Probe::OnTimeRead(1); uint64 v; return Smash4Probe::VirtualTime(1, v) ? v : OSGetSystemTime(); }
++	uint32 export_OSGetTick() { Smash4Probe::OnTimeRead(2); uint64 v; return Smash4Probe::VirtualTime(2, v) ? (uint32)v : OSGetTick(); }
++	uint32 export_OSGetSystemTick() { Smash4Probe::OnTimeRead(3); uint64 v; return Smash4Probe::VirtualTime(3, v) ? (uint32)v : OSGetSystemTick(); }
++
+ 	void InitializeTimeAndCalendar()
+ 	{
+-		cafeExportRegister("coreinit", OSGetTime, LogType::Placeholder);
+-		cafeExportRegister("coreinit", OSGetSystemTime, LogType::Placeholder);
+-		cafeExportRegister("coreinit", OSGetTick, LogType::Placeholder);
+-		cafeExportRegister("coreinit", OSGetSystemTick, LogType::Placeholder);
++		cafeExportRegisterFunc(export_OSGetTime, "coreinit", "OSGetTime", LogType::Placeholder);
++		cafeExportRegisterFunc(export_OSGetSystemTime, "coreinit", "OSGetSystemTime", LogType::Placeholder);
++		cafeExportRegisterFunc(export_OSGetTick, "coreinit", "OSGetTick", LogType::Placeholder);
++		cafeExportRegisterFunc(export_OSGetSystemTick, "coreinit", "OSGetSystemTick", LogType::Placeholder);
+ 
+ 		cafeExportRegister("coreinit", OSTicksToCalendarTime, LogType::Placeholder);
+ 		cafeExportRegister("coreinit", OSCalendarTimeToTicks, LogType::Placeholder);
+diff --git a/src/Cafe/OS/libs/vpad/vpad.cpp b/src/Cafe/OS/libs/vpad/vpad.cpp
+index dc6b6ad..e0a9333 100644
+--- a/src/Cafe/OS/libs/vpad/vpad.cpp
++++ b/src/Cafe/OS/libs/vpad/vpad.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/OS/common/OSCommon.h"
+ #include "Cafe/HW/Espresso/PPCCallback.h"
+ #include "Cafe/OS/libs/vpad/vpad.h"
+@@ -225,7 +226,8 @@ namespace vpad
+ 		ppcDefineParamU32(length, 2);
+ 		ppcDefineParamPtr(error, uint32be, 3);
+ 		cemuLog_log(LogType::InputAPI, "VPADRead({}, _, {})", channel, length);*/
+-	
++		Smash4Probe::OnPadRead(channel);
++
+ 		// default init which should be always set
+ 		memset(status, 0x00, sizeof(VPADStatus_t));
+ 

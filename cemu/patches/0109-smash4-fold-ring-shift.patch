@@ -1,0 +1,459 @@
+Smash 4 rollback, phase 3 stage 0 (the fold), dead code out (3 of 13): 0066 - 0068's ring shift (CEMU_SMASH4_RB_EFT_RINGSHIFT, its votes, _LEAD) and 0066's kick images
+(CEMU_SMASH4_RB_EFT_RANGES_AT=kick) removed: off by default since 0070 (0069's fresh copies replace the shift); the pending ranges'
+bytes are taken at the restore, as by default. 0069's first-bind log keeps the ring and copy hashes.
+Applied after 0108 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. A removed setting given logs one line at startup.
+cemu/README.md "The folded stack (0101 - 0119)", docs/rollback-phase3.md "Stage 0: the fold".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index abe0acc..84da103 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -6803,17 +6803,10 @@ namespace Smash4Probe
+ 	static uint32 s_rbRenderObj = 0, s_rbRenderThread = 0;   // 0032: the render loop's object and thread
+ 	constexpr uint32 RB_KICK_SITE = 0x03302E88, RB_KICK_WORD = 0x3863263C;   // addi r3, r3, 0x263C (then b OSSignalEvent)
+ 	static uint32 s_rbRenderObjKick = 0;
+-	static void RbKiAtKick();                         // 0066
+-	static void RbRsOnLiveKick();                     // 0067
+ 	static void HLE_RbRenderKick(PPCInterpreter_t* h)
+ 	{
+ 		s_rbKickRerun = s_rbRerun && RbActive();
+-		RbPsMark(RBPS_KICK);                          // 0065
+-		if (!s_rbKickRerun)
+-		{
+-			RbKiAtKick();                             // 0066: the live draw side's effect-heap ranges as built
+-			RbRsOnLiveKick();                         // 0067: the ring shift's clock
+-		}
++		RbPsMark(RBPS_KICK);                          // 0065 (0109: 0066's kick image and 0067's kick clock removed)
+ 		s_rbRenderObjKick = h->gpr[3];                // 0032: the render loop's object (its start event at + 0x263C)
+ 		s_rbKickBegun = s_rbRenderBegun.load();       // 0035: the render loop's iterations begun so far
+ 		h->gpr[3] += 0x263C;                          // the displaced addi
+@@ -12197,89 +12190,8 @@ namespace Smash4Probe
+ 		s_rbPbBackBytes.clear();
+ 	}
+ 
+-	// ---- 0066: the pending frame's effect-heap ranges as its draw side built them ----
+-	// Run 59 (P159 against P155, compare_fxdraws): a back-air trail and a hit ring misplaced for one frame are drawn by the GPU frame the
+-	// command manager makes from draw side K during the batch; outside it every draw matches. 0059 copies the ranges the pending frames
+-	// bind as they are at the restore, after step K ran on them. CEMU_SMASH4_RB_EFT_RANGES_AT=kick: at each live kick (the draw side
+-	// built, 0x03302E88) the ranges bound since the last live save are copied (merged, at most 4 MiB), the last two kicks kept; at a
+-	// restore 0059's copy takes a range's bytes from the newest kick image holding all of it (else as now). 0053's write-back (what the
+-	// restored state reads) is unchanged. Default: restore (as before).
+-	static bool s_rbKiOn = false;
+-	struct RbKiRange { uint32 a, n, off; };
+-	struct RbKiImage { uint64 frame = 0; std::vector<RbKiRange> r; std::vector<uint8> b; };
+-	static RbKiImage s_rbKi[2];                        // [0] the newest kick's, [1] the one before
+-	static uint64 s_rbKiKicks = 0, s_rbKiBytes = 0, s_rbKiNs = 0, s_rbKiMaxNs = 0, s_rbKiFull = 0;   // the counters
+-	static uint64 s_rbKiFromNew = 0, s_rbKiFromOld = 0, s_rbKiNone = 0, s_rbKiDiffer = 0;
+-	static void RbKiAtKick()
+-	{
+-		if (!s_rbKiOn || !s_rbSession)
+-			return;
+-		const sint64 t0 = NowNs();
+-		std::vector<RbPbRange> v;
+-		{
+-			std::unique_lock _l(s_rbPbMutex);
+-			v = s_rbPbCur;
+-		}
+-		std::swap(s_rbKi[0], s_rbKi[1]);
+-		RbKiImage& im = s_rbKi[0];
+-		im.frame = s_frame + 1;                       // the draw side just built is the next step's
+-		im.r.clear();
+-		im.b.clear();
+-		std::sort(v.begin(), v.end(), [](const RbPbRange& x, const RbPbRange& y) { return x.a < y.a || (x.a == y.a && x.n > y.n); });
+-		std::vector<RbPbRange> m;
+-		for (auto& r : v)
+-		{
+-			if (!m.empty() && r.a < m.back().a + m.back().n)
+-				m.back().n = std::max(m.back().n, r.a + r.n - m.back().a);
+-			else
+-				m.push_back(r);
+-		}
+-		for (auto& r : m)
+-		{
+-			if (im.b.size() + r.n > 0x400000)
+-			{
+-				s_rbKiFull++;
+-				break;
+-			}
+-			if (!memory_isAddressRangeAccessible(r.a, r.n))
+-				continue;
+-			im.r.push_back({ r.a, r.n, (uint32)im.b.size() });
+-			im.b.insert(im.b.end(), memory_base + r.a, memory_base + r.a + r.n);
+-		}
+-		s_rbKiKicks++;
+-		s_rbKiBytes += im.b.size();
+-		const sint64 dt = NowNs() - t0;
+-		s_rbKiNs += dt;
+-		s_rbKiMaxNs = std::max<uint64>(s_rbKiMaxNs, dt);
+-	}
+-	// the kick image's bytes for [a, a + n) (the newest kick holding all of it), else null
+-	static const uint8* RbKiFind(uint32 a, uint32 n)
+-	{
+-		for (int i = 0; i < 2; i++)
+-		{
+-			auto& r = s_rbKi[i].r;
+-			auto it = std::upper_bound(r.begin(), r.end(), a, [](uint32 x, const RbKiRange& k) { return x < k.a; });
+-			if (it == r.begin())
+-				continue;
+-			--it;
+-			if (a >= it->a && (uint64)a + n <= (uint64)it->a + it->n)
+-			{
+-				(i == 0 ? s_rbKiFromNew : s_rbKiFromOld)++;
+-				return s_rbKi[i].b.data() + it->off + (a - it->a);
+-			}
+-		}
+-		s_rbKiNone++;
+-		return nullptr;
+-	}
+-	static void RbKiReset()
+-	{
+-		for (auto& im : s_rbKi)
+-		{
+-			im.frame = 0;
+-			im.r.clear();
+-			im.b.clear();
+-		}
+-	}
++	// ---- 0066: the pending frame's effect-heap ranges as its draw side built them (CEMU_SMASH4_RB_EFT_RANGES_AT=kick, the kick images):
++	// removed by the fold (0109; run 60: it changed nothing, the default was always restore) ----
+ 
+ 	// ---- 0054: the display lists of the frames before a rollback's point written back ----
+ 	// Run 48: P110 (sync, 4 frames back every 4th frame) showed giant flashes and old shield effects drawn again, had 113 "Detected
+@@ -12483,39 +12395,9 @@ namespace Smash4Probe
+ 	static std::atomic<uint64> s_rbRcMoved{ 0 }, s_rbRcListWords{ 0 }, s_rbRcBindLive{ 0 }, s_rbRcBindRerun{ 0 }, s_rbRcBindOther{ 0 };
+ 	static std::atomic<uint32> s_rbRcSeenN{ 0 };       // the rings as last seen (for the bind census on any thread)
+ 	static std::atomic<uint32> s_rbRcSeenLo[8], s_rbRcSeenHi[8];
+-	// 0066: CEMU_SMASH4_RB_EFT_RINGSHIFT=view / all (default 0). Run 59: the GPU frame the command manager makes from draw side K during
+-	// the batch binds the rings through the restored state's block pointer: 4 frames back that's (K - 4) mod 3, K - 1's block, so an
+-	// effect new at K is drawn from the frame before's view (where it isn't, or was). With it on, another thread's bind into a ring
+-	// during the batch is moved to the block of the same ring the live draw side bound last before the restore (draw side K's; the
+-	// offset in the block kept), then to its copy. view: the view ring (0x63C00 blocks) only; all: the emitter rings too. Counted:
+-	// moved to another block, already K's, no live block known.
+-	static int s_rbRsMode = 0;                         // 0: off, 1: view, 2: all
+-	static uint64 s_rbRsSeq = 0, s_rbRsLastSeq[8] = {}, s_rbRsLastFrame[8] = {};   // the logic thread's live binds by ring block
+-	static std::atomic<uint32> s_rbRsTo[8];            // during the batch: the block each one's binds go to (0: none)
+-	static std::atomic<uint64> s_rbRsShifted{ 0 }, s_rbRsSame{ 0 }, s_rbRsUnknown{ 0 };   // the counters
+-	static uint64 s_rbRsRestores = 0, s_rbRsGroupsKnown = 0, s_rbRsGroupsUnknown = 0;
+-	// 0067: run 60 (P163 / P168): 0066 moved nothing (rings known 0 of 148 a window): the logic thread never binds the view ring; the
+-	// thread that binds it does so for frame K after K's step return (during the batch, through the restored state's pointer: P168's
+-	// frame 3576 read the block of 3572, the restored point's, from 0058's copy; the emitter ring's binds, in the pending lists, were
+-	// right). Now the target is learned from other threads' binds outside batches: each counted by ring block and by the live kicks so
+-	// far mod 3; at a restore each ring's block for the live kick count then (draw side K's) is the one those binds used, if at least 16
+-	// did and 4 times as many as any other block of the ring. Votes halved every 600 frames. Counted as before, and the first 12
+-	// batches logged (the key, each ring's votes, the block chosen, the binds moved).
+-	static std::atomic<uint64> s_rbRsLiveKicks{ 0 };   // live render kicks so far (the key's clock)
+-	static std::atomic<uint32> s_rbRsVote[8][3];       // other threads' binds outside batches, by ring block and live kicks mod 3
+-	static std::atomic<bool> s_rbRsInBatch{ false };   // from a rollback's restore to its batch's end
+-	static std::atomic<uint64> s_rbRsVotes{ 0 };       // the counter
+-	// 0068: run 61 (P169 against P170, the same build without rollbacks): the votes were clear (each view block bound at one live kick
+-	// count mod 3 only, 236 - 1551 a window, none at the others) and the batch's other-thread binds were already in the block chosen
+-	// ("in the block already 4", moved 0, at every logged batch), yet in every frame drawn during a batch (GPU frame 3 after the
+-	// restore, 2290 - 2310 and 3560 - 3600: 22 of 22) the view block was the one of the frame drawn before, where P170 binds the next
+-	// block. Live, the other thread binds a frame's view block after the next live kick: at kick count K it binds K - 1's. The frame
+-	// drawn during the batch is K's (its emitter buffers are K's), drawn before kick K + 1. So its block is the one bound live at kick
+-	// count K + 1: CEMU_SMASH4_RB_EFT_RINGSHIFT_LEAD (default 1; 0: 0067's choice) is added to the key. The first moved bind of each
+-	// of the first 12 batches is logged (from, to).
+-	static uint32 s_rbRsLead = 1;
+-	static std::atomic<uint32> s_rbRsFirstFrom{ 0 }, s_rbRsFirstTo{ 0 };
+-	static uint32 s_rbRsLogged = 0;
++	// 0066 - 0068: the ring shift (CEMU_SMASH4_RB_EFT_RINGSHIFT, its votes by the live kick count, _LEAD): another thread's bind into a
++	// ring during the batch moved to the block the live draw side would bind. Off by default, not needed with 0069's fresh copies
++	// (0070): removed by the fold (0109). Runs 59 - 62 (docs/rollback-phase2.md) and cemu/patches/phase2-history/ have its story.
+ 	// 0069: run 62 (P175 against P176): with 0068 the batch's view binds went to the block one kick ahead (moved 4 a batch from the
+ 	// 5th on) and the frame drawn during each batch still read the wrong view: in every one (2290 - 2306, 3574 - 3598) the bytes read were
+ 	// the reference's frame K - 3's, where run 61's were K - 1's. Both are what 0058's copy holds: the chosen block as it was at the
+@@ -12551,20 +12433,6 @@ namespace Smash4Probe
+ 		const uint64 h = HashBytes(memory_base + a, std::min(n, RB_DV_MAXHASH), 0x46445257);   // as 0063's fxdraws
+ 		return (uint32)(h ^ (h >> 32));
+ 	}
+-	static uint64 s_rbRsMovedAt = 0, s_rbRsSameAt = 0, s_rbRsUnknownAt = 0;
+-	static void RbRsOnLiveKick()
+-	{
+-		s_rbRsLiveKicks.fetch_add(1);
+-	}
+-	static void RbRsReset()
+-	{
+-		s_rbRsLiveKicks = 0;
+-		for (auto& v : s_rbRsVote)
+-			for (auto& c : v)
+-				c = 0;
+-		s_rbRsInBatch = false;
+-		s_rbRsLogged = 0;
+-	}
+ 
+ 	static void RbRcPublish()
+ 	{
+@@ -12579,66 +12447,6 @@ namespace Smash4Probe
+ 		s_rbRcSeenN = n;
+ 	}
+ 
+-	// 0066: each ring's block (its blocks: those of one size in address order, 3 a ring) published as the block other threads' binds
+-	// into that ring go to during the batch; 0067: the one other threads bind at this live kick count (above)
+-	static void RbRsAtRestore(uint64 K)
+-	{
+-		if (s_rbRsMode == 0)
+-			return;
+-		s_rbRsRestores++;
+-		const uint64 kicks = s_rbRsLiveKicks.load();
+-		const uint32 key = (uint32)((kicks + s_rbRsLead) % 3); // 0068: the lead
+-		const uint32 n = std::min<uint32>((uint32)s_rbEfBlocks.size(), 8);
+-		std::vector<uint32> idx(n);
+-		for (uint32 i = 0; i < n; i++)
+-			idx[i] = i;
+-		std::sort(idx.begin(), idx.end(), [](uint32 x, uint32 y) {
+-			return s_rbEfBlocks[x].second != s_rbEfBlocks[y].second ? s_rbEfBlocks[x].second < s_rbEfBlocks[y].second : s_rbEfBlocks[x].first < s_rbEfBlocks[y].first; });
+-		for (uint32 g = 0; g < n;)
+-		{
+-			uint32 e = g + 1;
+-			while (e < n && e - g < 3 && s_rbEfBlocks[idx[e]].second == s_rbEfBlocks[idx[g]].second)
+-				e++;
+-			const bool want = s_rbRsMode == 2 || s_rbEfBlocks[idx[g]].second == 0x63C00;
+-			if (want && e - g == 3)
+-			{
+-				// 0067: the block other threads bound, outside batches, at this live kick count mod 3
+-				uint32 best = 0xFFFFFFFF, top = 0, second = 0;
+-				for (uint32 i = g; i < e; i++)
+-				{
+-					const uint32 v = s_rbRsVote[idx[i]][key].load(std::memory_order_relaxed);
+-					if (v > top)
+-					{
+-						second = top;
+-						top = v;
+-						best = idx[i];
+-					}
+-					else
+-						second = std::max(second, v);
+-				}
+-				const bool ok = best != 0xFFFFFFFF && top >= 16 && top >= 4 * (uint64)second;
+-				if (ok)
+-				{
+-					s_rbRsGroupsKnown++;
+-					for (uint32 i = g; i < e; i++)
+-						s_rbRsTo[idx[i]] = s_rbEfBlocks[best].first;
+-				}
+-				else
+-					s_rbRsGroupsUnknown++;
+-				if (s_rbRsLogged < 12)
+-				{
+-					std::string v;
+-					for (uint32 i = g; i < e; i++)
+-						v += fmt::format("{}0x{:08x} {}/{}/{}", i == g ? "" : ", ", s_rbEfBlocks[idx[i]].first, s_rbRsVote[idx[i]][0].load(),
+-							s_rbRsVote[idx[i]][1].load(), s_rbRsVote[idx[i]][2].load());
+-					Log("[rb] 0067: ring shift at the restore of frame {} (live kicks {}, lead {}, key {}): ring of 0x{:x} blocks: {} -> {}", K, kicks, s_rbRsLead, key,
+-						s_rbEfBlocks[idx[g]].second, v, ok ? fmt::format("0x{:08x}", s_rbEfBlocks[best].first) : std::string("unknown"));
+-				}
+-			}
+-			g = e;
+-		}
+-	}
+-
+ 	// just before the restore of a rollback from p0 to K (the GPU has finished: RbGpuDrain)
+ 	static void RbRcAtRestore(uint64 K, uint64 p0, bool corrected = false)
+ 	{
+@@ -12650,16 +12458,8 @@ namespace Smash4Probe
+ 			s_rbVbAt = s_rbRcBuf ? s_rbRcBuf + RB_RC_SIZE - RB_RC_FRESH : 0;
+ 		}
+ 		s_rbVbK = K;
+-		s_rbVbFirstDone = !(s_rbVbMode || s_rbRsMode) || s_rbVbLogged >= 12;
++		s_rbVbFirstDone = !s_rbVbMode || s_rbVbLogged >= 12;
+ 		s_rbRcActive = false;
+-		for (auto& t : s_rbRsTo)
+-			t = 0;
+-		s_rbRsInBatch = true;                         // 0067: other threads' binds from here to the batch's end aren't votes
+-		s_rbRsFirstFrom = 0;                          // 0068
+-		s_rbRsFirstTo = 0;
+-		s_rbRsMovedAt = s_rbRsShifted.load();
+-		s_rbRsSameAt = s_rbRsSame.load();
+-		s_rbRsUnknownAt = s_rbRsUnknown.load();
+ 		RbRcPublish();
+ 		if (!s_rbSession || s_rbRcMode == 0 || s_rbEfBlocks.empty() || (s_rbRcMode == 2 && !corrected && (!p0 || K < p0 + 2)))
+ 			return;
+@@ -12708,15 +12508,7 @@ namespace Smash4Probe
+ 				s_rbRcRangeNoRoom++;
+ 				continue;
+ 			}
+-			const uint8* src = memory_base + k.a;
+-			if (s_rbKiOn)
+-				if (const uint8* ki = RbKiFind(k.a, k.n))
+-				{
+-					if (memcmp(ki, src, k.n) != 0)
+-						s_rbKiDiffer++;               // step K (or the frames since the kick) changed it
+-					src = ki;
+-				}
+-			memcpy(memory_base + to, src, k.n);
++			memcpy(memory_base + to, memory_base + k.a, k.n);
+ 			maps.push_back({ k.a, k.n, to });
+ 			at = to + k.n;
+ 			s_rbRcRanges++;
+@@ -12735,7 +12527,6 @@ namespace Smash4Probe
+ 			std::unique_lock _l(s_rbRcMutex);
+ 			s_rbRcMaps = std::move(maps);
+ 		}
+-		RbRsAtRestore(K);                             // 0066
+ 		s_rbRcActive = true;
+ 		s_rbRcCopies++;
+ 		const sint64 dt = NowNs() - t0;
+@@ -12808,16 +12599,6 @@ namespace Smash4Probe
+ 	static void RbRcAtBatchEnd()
+ 	{
+ 		s_rbRcActive = false;
+-		for (auto& t : s_rbRsTo)
+-			t = 0;
+-		if (s_rbRsInBatch && s_rbRsMode && s_rbRsLogged < 12)
+-		{
+-			s_rbRsLogged++;
+-			Log("[rb] 0067: ring shift, the batch's other-thread ring binds: moved {}, in the block already {}, no block known {}{}",
+-				s_rbRsShifted.load() - s_rbRsMovedAt, s_rbRsSame.load() - s_rbRsSameAt, s_rbRsUnknown.load() - s_rbRsUnknownAt,
+-				s_rbRsFirstFrom.load() ? fmt::format(" (0068: the first 0x{:08x} -> 0x{:08x})", s_rbRsFirstFrom.load(), s_rbRsFirstTo.load()) : std::string());
+-		}
+-		s_rbRsInBatch = false;
+ 		std::unique_lock _l(s_rbRcMutex);
+ 		s_rbRcMaps.clear();
+ 		uint64 changed = 0;                           // 0069: fresh copies whose ring bytes were written after the bind
+@@ -12863,32 +12644,15 @@ namespace Smash4Probe
+ 		}
+ 		const bool logic = CurThreadDet() == s_logicThread;
+ 		(logic ? (s_rbRerun ? s_rbRcBindRerun : s_rbRcBindLive) : s_rbRcBindOther)++;
+-		if (logic && !s_rbRerun)
+-		{
+-			s_rbRsLastSeq[slot] = ++s_rbRsSeq;        // 0066: the ring blocks the live draw sides bind
+-			s_rbRsLastFrame[slot] = s_frame;
+-		}
+-		if (!logic && s_rbRsMode && !s_rbRsInBatch.load(std::memory_order_relaxed))
+-		{
+-			s_rbRsVote[slot][s_rbRsLiveKicks.load(std::memory_order_relaxed) % 3].fetch_add(1, std::memory_order_relaxed); // 0067
+-			s_rbRsVotes.fetch_add(1, std::memory_order_relaxed);
+-		}
+ 		if (logic || !s_rbRcActive)
+ 			return addr;
+ 		// 0069: the view ring (0x63C00 blocks)
+ 		const bool view = s_rbRcSeenHi[slot].load(std::memory_order_relaxed) - s_rbRcSeenLo[slot].load(std::memory_order_relaxed) == 0x63C00;
+ 		if (view && size && !s_rbVbFirstDone.exchange(true))
+ 		{
+-			uint32 sh = 0;
+-			if (s_rbRsMode)
+-			{
+-				const uint32 lo = s_rbRcSeenLo[slot].load(std::memory_order_relaxed), to = s_rbRsTo[slot].load(std::memory_order_relaxed);
+-				if (to && to != lo)
+-					sh = RbRcMove(to + (addr - lo));
+-			}
+ 			const uint32 c0 = RbRcMove(addr);
+-			std::string f = fmt::format("0x{:08x}+{:x}: the ring's bytes #{:08x}, 0058's copy of it #{:08x}{}", addr, size, RbVbHash(addr, size),
+-				RbVbHash(c0, size), sh ? fmt::format(", the shifted block's copy #{:08x}", RbVbHash(sh, size)) : std::string());
++			std::string f = fmt::format("0x{:08x}+{:x}: the ring's bytes #{:08x}, 0058's copy of it #{:08x}", addr, size, RbVbHash(addr, size),
++				RbVbHash(c0, size));
+ 			std::unique_lock _l(s_rbRcMutex);
+ 			s_rbVbFirst = std::move(f);
+ 		}
+@@ -12900,23 +12664,6 @@ namespace Smash4Probe
+ 		if (view && s_rbVbMode == 1 && size)
+ 			if (const uint32 to = RbVbFresh(addr, size))
+ 				return to;
+-		if (s_rbRsMode)
+-		{
+-			const uint32 lo = s_rbRcSeenLo[slot].load(std::memory_order_relaxed), to = s_rbRsTo[slot].load(std::memory_order_relaxed);
+-			if (!to)
+-				s_rbRsUnknown++;
+-			else if (to == lo)
+-				s_rbRsSame++;
+-			else
+-			{
+-				const uint32 was = addr;
+-				addr = to + (addr - lo);
+-				uint32 z = 0;
+-				if (s_rbRsFirstFrom.compare_exchange_strong(z, was))   // 0068: the batch's first, for the log
+-					s_rbRsFirstTo = addr;
+-				s_rbRsShifted++;
+-			}
+-		}
+ 		if (const uint32 to = RbRcMove(addr))
+ 		{
+ 			s_rbRcMoved++;
+@@ -13408,32 +13155,10 @@ namespace Smash4Probe
+ 			"{}), other threads' binds into them moved {}", when, s_sessionIndex, s_frame, s_rbRcCorrected, s_rbRcRanges, s_rbRcRangeBytes,
+ 			s_rbRcRangeNoRoom, s_rbRcRangeMoved.exchange(0));
+ 		s_rbRcCorrected = s_rbRcRanges = s_rbRcRangeBytes = s_rbRcRangeNoRoom = 0;
+-		Log("[rb] {} session {} frame {}: 0066: other threads' binds into the rings during a batch (CEMU_SMASH4_RB_EFT_RINGSHIFT={}): moved to "
+-			"draw side K's block {}, in it already {}, no live block known {} (restores {}, rings known {}, unknown {}); the pending ranges' "
+-			"bytes (CEMU_SMASH4_RB_EFT_RANGES_AT={}): kick images {} ({} bytes, {:.3f} ms avg, {:.3f} max, full {}), ranges taken from the "
+-			"newest kick {}, the one before {}, from neither {}, differing from the restore's bytes {}", when, s_sessionIndex, s_frame,
+-			s_rbRsMode == 0 ? "0" : s_rbRsMode == 1 ? "view" : "all", s_rbRsShifted.exchange(0), s_rbRsSame.exchange(0), s_rbRsUnknown.exchange(0),
+-			s_rbRsRestores, s_rbRsGroupsKnown, s_rbRsGroupsUnknown, s_rbKiOn ? "kick" : "restore", s_rbKiKicks, s_rbKiBytes,
+-			s_rbKiKicks ? s_rbKiNs / 1e6 / s_rbKiKicks : 0.0, s_rbKiMaxNs / 1e6, s_rbKiFull, s_rbKiFromNew, s_rbKiFromOld, s_rbKiNone, s_rbKiDiffer);
+-		s_rbRsRestores = s_rbRsGroupsKnown = s_rbRsGroupsUnknown = 0;
+ 		Log("[rb] {} session {} frame {}: 0069: other threads' view binds during a batch (CEMU_SMASH4_RB_EFT_VIEWBIND={}): fresh copies {}, "
+ 			"reused {}, no room {}, left on the ring {}; fresh copies whose ring bytes changed after the bind {}", when, s_sessionIndex, s_frame,
+ 			s_rbVbMode == 1 ? "fresh" : s_rbVbMode == 2 ? "ring" : "copy", s_rbVbFresh.exchange(0), s_rbVbReused.exchange(0),
+ 			s_rbVbNoRoom.exchange(0), s_rbVbRing.exchange(0), s_rbVbChanged.exchange(0));
+-		if (s_rbRsMode)
+-		{
+-			std::string v;                            // 0067: the votes (then halved: the recent binds count most)
+-			for (uint32 i = 0; i < std::min<uint32>((uint32)s_rbEfBlocks.size(), 8); i++)
+-			{
+-				v += fmt::format("{}0x{:08x} {}/{}/{}", i ? ", " : "", s_rbEfBlocks[i].first, s_rbRsVote[i][0].load(), s_rbRsVote[i][1].load(),
+-					s_rbRsVote[i][2].load());
+-				for (auto& c : s_rbRsVote[i])
+-					c = c.load() / 2;
+-			}
+-			Log("[rb] {} session {} frame {}: 0067: other threads' ring binds outside batches counted {} (live kicks {}); by block and live "
+-				"kicks mod 3: {}", when, s_sessionIndex, s_frame, s_rbRsVotes.exchange(0), s_rbRsLiveKicks.load(), v);
+-		}
+-		s_rbKiKicks = s_rbKiBytes = s_rbKiNs = s_rbKiMaxNs = s_rbKiFull = s_rbKiFromNew = s_rbKiFromOld = s_rbKiNone = s_rbKiDiffer = 0;
+ 		RbRcPublish();
+ 		s_rbDrInPlaceBatches = s_rbDcCopies = s_rbDcCopyBytes = s_rbDcNoRoom = 0;
+ 		s_rbDrRollbacks = s_rbDrNoPend = s_rbDrPendLists = s_rbDrTooBig = s_rbDrWinParked = s_rbDrPatched = 0;
+@@ -14803,6 +14528,9 @@ namespace Smash4Probe
+ 	static const RbRemovedSetting RB_REMOVED_SETTINGS[] = {
+ 		{ "CEMU_SMASH4_RB_PRESENT_WAIT", "", "0107: 0050's present wait removed (off by default since 0051)" },
+ 		{ "CEMU_SMASH4_RB_HEAP_CHECK", "sample*", "0108: 0066's sampled heap check removed; the default (restore) is used" },
++		{ "CEMU_SMASH4_RB_EFT_RINGSHIFT", "", "0109: 0066 - 0068's ring shift removed (off by default; 0069's fresh copies replace it)" },
++		{ "CEMU_SMASH4_RB_EFT_RINGSHIFT_LEAD", "", "0109: 0068's ring shift lead removed with the ring shift" },
++		{ "CEMU_SMASH4_RB_EFT_RANGES_AT", "", "0109: 0066's kick images removed; the pending ranges' bytes are taken at the restore" },
+ 	};
+ 	static bool RbValueListed(const char* list, const char* v)
+ 	{
+@@ -15053,29 +14781,11 @@ namespace Smash4Probe
+ 		s_rbRcMode = 2;                               // 0058
+ 		if (const char* rc = Setting("CEMU_SMASH4_RB_EFT_RINGCOPY"))
+ 			s_rbRcMode = IEq(rc, "auto") ? 2 : (!strcmp(rc, "0") || IEq(rc, "off")) ? 0 : 1;
+-		s_rbRsMode = 0;                               // 0066
+-		if (const char* rs = Setting("CEMU_SMASH4_RB_EFT_RINGSHIFT"))
+-			s_rbRsMode = IEq(rs, "all") ? 2 : (IEq(rs, "view") || IEq(rs, "on") || !strcmp(rs, "1")) ? 1 : 0;
+-		s_rbRsSeq = 0;
+-		RbRsReset();                                  // 0067
+-		s_rbRsLead = 1;                               // 0068
+-		if (const char* ld = Setting("CEMU_SMASH4_RB_EFT_RINGSHIFT_LEAD"))
+-			s_rbRsLead = (uint32)strtoul(ld, nullptr, 10) % 3;
+ 		s_rbVbMode = 1;                               // 0069; 0070: fresh by default
+ 		if (const char* vb = Setting("CEMU_SMASH4_RB_EFT_VIEWBIND"))
+ 			s_rbVbMode = IEq(vb, "ring") ? 2 : (IEq(vb, "copy") || !strcmp(vb, "0") || IEq(vb, "off")) ? 0 : 1;
+ 		s_rbVbLogged = 0;
+ 		s_rbVbFirstDone = true;
+-		for (int i = 0; i < 8; i++)
+-		{
+-			s_rbRsLastSeq[i] = s_rbRsLastFrame[i] = 0;
+-			s_rbRsTo[i] = 0;
+-		}
+-		{
+-			const char* ra = Setting("CEMU_SMASH4_RB_EFT_RANGES_AT");
+-			s_rbKiOn = ra && IEq(ra, "kick");
+-			RbKiReset();
+-		}
+ 		s_rbPresentRule = Setting("CEMU_SMASH4_RB_PRESENTS") && IEq(Setting("CEMU_SMASH4_RB_PRESENTS"), "kick") ? RB_PRESENTS_KICK : RB_PRESENTS_RENDERS; // 0040
+ 		s_rbFxOrphan = RB_FXORPHAN_SKIP;              // 0040
+ 		if (const char* ov = Setting("CEMU_SMASH4_RB_FX_ORPHAN"))
+@@ -15270,14 +14980,9 @@ namespace Smash4Probe
+ 				s_rbDrAuto ? "built in a scratch buffer in batches of fewer than 4 frames, in place from 4 (auto, 0057's default)" : "built in a scratch buffer (on)", s_rbDkMode == RB_DK_ON ? "written back where they changed (CEMU_SMASH4_RB_DL_KEEP=on)" :
+ 				s_rbDkMode == RB_DK_COUNT ? "compared, not written back (count, 0056's default)" : "not copied (CEMU_SMASH4_RB_DL_KEEP=0)",
+ 				s_rbDcOn ? "given a copy of the list as it was before the restore (on)" : "made into the arena (off: CEMU_SMASH4_RB_DL_CALL=0)");
+-			Log("[rb] 0066: other threads' binds into the effect rings during a batch {}; the pending frames' effect-heap ranges copied {}",
+-				s_rbRsMode == 0 ? "left at the restored state's block (CEMU_SMASH4_RB_EFT_RINGSHIFT unset)" : s_rbRsMode == 1 ?
+-				fmt::format("moved to the view ring's block other threads bind at the live kick count {} after the restore's (0068; CEMU_SMASH4_RB_EFT_RINGSHIFT=view)", s_rbRsLead) :
+-				fmt::format("moved to each ring's block other threads bind at the live kick count {} after the restore's (0068; CEMU_SMASH4_RB_EFT_RINGSHIFT=all)", s_rbRsLead),
+-				s_rbKiOn ? "with their bytes as the live draw side built them (CEMU_SMASH4_RB_EFT_RANGES_AT=kick)" : "with their bytes at the restore");
+ 			Log("[rb] 0069: other threads' view-ring binds during a batch {}", s_rbVbMode == 1 ?
+ 				"given a copy of the bytes as the bind finds them (CEMU_SMASH4_RB_EFT_VIEWBIND=fresh, 0070's default)" : s_rbVbMode == 2 ?
+-				"left on the ring (CEMU_SMASH4_RB_EFT_VIEWBIND=ring)" : "as 0058 / 0066 - 0068 set (CEMU_SMASH4_RB_EFT_VIEWBIND=copy)");
++				"left on the ring (CEMU_SMASH4_RB_EFT_VIEWBIND=ring)" : "as 0058 sets (CEMU_SMASH4_RB_EFT_VIEWBIND=copy)");
+ 			Log("[rb] 0058: the effect library's rings {}", s_rbRcMode == 0 ? "not copied (CEMU_SMASH4_RB_EFT_RINGCOPY=0)" : s_rbRcMode == 1 ?
+ 				"copied at every restore, the batch's other-thread binds and the pending lists' copies moved to them (CEMU_SMASH4_RB_EFT_RINGCOPY=1)" :
+ 				"copied at restores 3 frames back or more and in corrections (0059), with the pending frames' effect-heap ranges, the batch's "

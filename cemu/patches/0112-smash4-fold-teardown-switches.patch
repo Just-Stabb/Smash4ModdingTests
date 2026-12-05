@@ -1,0 +1,171 @@
+Smash 4 rollback, phase 3 stage 0 (the fold), dead code out (6 of 13): 0043 / 0044's teardown switches removed: CEMU_SMASH4_RB_TD_RETAG and _REMAKE (on by default: always on now) and
+_SAFE (off by default: the wait for a save no rollback goes back past, removed).
+Applied after 0111 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. A removed setting given logs one line at startup.
+cemu/README.md "The folded stack (0101 - 0119)", docs/rollback-phase3.md "Stage 0: the fold".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 4db8133..2b5b4f6 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -6871,8 +6871,8 @@ namespace Smash4Probe
+ 	// rollbacks made 139 - 403 (dropped by a restore 378 - 1214): after a restore the tag was still the newest live save's (K + 1)
+ 	// until the first re-run step's save, so what that step held was dropped by the next restore (the tag at or past its point), and
+ 	// the step isn't re-run after that: lost. With a rollback every 4th frame the next restore comes later, so it was only made late.
+-	// Now a restore to p0 sets the tag to p0 (the step the re-run starts with); CEMU_SMASH4_RB_TD_RETAG=0: as before
+-	static bool s_rbTdRetagOn = true, s_rbTdAfterRestore = false;
++	// Now a restore to p0 sets the tag to p0 (the step the re-run starts with). (0112: always; CEMU_SMASH4_RB_TD_RETAG=0 removed)
++	static bool s_rbTdAfterRestore = false;
+ 	static uint64 s_rbTdFirstHolds = 0, s_rbTdRetags = 0;
+ 	// 0044: run 37 (P73 / P74) still leaked: the effect heap's used blocks climbed 0x4946A56C -> 0x494D6C6C (P73) and 0x4951A46C (P74) by
+ 	// frame 4200, where the run without rollbacks (P75) stayed at 0x4945D2EC - 0x4946D0EC; the blocks above (0x100 - 0x1200 bytes of
+@@ -6885,20 +6885,15 @@ namespace Smash4Probe
+ 	// its bytes are in the snapshot): the re-run's saves make it again, at the same save as the first time (its first one past reach),
+ 	// so the heap's frees come at the frames they come without rollbacks; not when its pointer is in a free block of the effect heap by
+ 	// then. The model teardowns' and releases' render objects are outside the snapshot: made once only, counted.
+-	// CEMU_SMASH4_RB_TD_REMAKE=0: not held again. And CEMU_SMASH4_RB_TD_SAFE=1 (off by default: the frees then come a save or two
+-	// later than without rollbacks, so the heap's layout differs) makes nothing at a save the coming rollback goes back past: it waits
+-	// for the next save no rollback undoes (sync: the next rollback is the one after save R, the first multiple of N from this save, or
+-	// past the batch for a re-run's save, and from the first frame rollbacks start, back to R - depth; mispredict: an open window, back
+-	// to its start), at most RB_TD_WAIT_MAX frames past its first chance
++	// (0112, the fold: CEMU_SMASH4_RB_TD_REMAKE=0, not held again, and CEMU_SMASH4_RB_TD_SAFE=1, nothing made at a save the coming
++	// rollback goes back past, removed: neither was set by a run since 37)
+ 	struct RbTdMade
+ 	{
+ 		uint64 at;                                    // the save whose top made it
+ 		RbTdHeld t;
+ 	};
+ 	static std::vector<RbTdMade> s_rbTdMade;
+-	static bool s_rbTdSafeOn = false, s_rbTdRemakeOn = true;
+-	constexpr uint64 RB_TD_WAIT_MAX = 64;
+-	static uint64 s_rbTdWaitSaves = 0, s_rbTdWaitEntries = 0, s_rbTdLate = 0, s_rbTdUndoneMade = 0, s_rbTdAgain = 0, s_rbTdUndoneOther = 0;
++	static uint64 s_rbTdUndoneMade = 0, s_rbTdAgain = 0, s_rbTdUndoneOther = 0;
+ 	static uint64 s_rbTdRemade = 0, s_rbTdRemakeFree = 0;
+ 	// 0046: run 39 (P79 against P80, the same tape without rollbacks) showed the stuck effects are extra draws: NU's command manager
+ 	// (0x115C6E20) drew 39 / 103 / 151 more draws at frames 1202 / 2402 / 3602 (289 / 328 / 403 against 250 / 225 / 252), every one a
+@@ -7008,24 +7003,6 @@ namespace Smash4Probe
+ 		return (uint64)std::max(s_rbDepth, s_rbDelay) + 2;
+ 	}
+ 
+-	// 0044: whether no rollback to come goes back past save k (what its top makes stays made)
+-	static bool RbTdSaveSafe(uint64 k)
+-	{
+-		if (!s_rbTdSafeOn)
+-			return true;
+-		if (s_rbMode == RB_SYNC)
+-		{
+-			const uint64 n = std::max<uint32>(s_rbEvery, 1);
+-			uint64 from = s_rbRerun ? s_rbToFrame + 2 : k; // a re-run's saves: the next rollback follows a live save after the batch
+-			from = std::max<uint64>({ from, s_rbFrom, s_rbFirstFrame + s_rbDepth + 1 }); // none before rollbacks start
+-			const uint64 r = (from + n - 1) / n * n;
+-			return k + s_rbDepth <= r;
+-		}
+-		if (s_rbMode == RB_MISPREDICT)
+-			return !(s_rbWin && k > s_rbWinStart);
+-		return true;
+-	}
+-
+ 	// 0044: what save k's top made, for a restore that goes back past it
+ 	static void RbTdNoteMade(uint64 k, const RbTdHeld& t)
+ 	{
+@@ -7086,26 +7063,6 @@ namespace Smash4Probe
+ 		if (s_rbTdHeld.empty() || k <= RbTdReach())
+ 			return;
+ 		const uint64 limit = k - RbTdReach();
+-		if (!RbTdSaveSafe(k))
+-		{
+-			// 0044: the coming rollback goes back past this save: made at the next one it doesn't (unless one waited too long)
+-			uint64 due = 0, old = 0;
+-			for (auto& t : s_rbTdHeld)
+-				if (t.tag < limit)
+-				{
+-					due++;
+-					old += t.tag + RB_TD_WAIT_MAX < limit;
+-				}
+-			if (!due)
+-				return;
+-			if (!old)
+-			{
+-				s_rbTdWaitSaves++;
+-				s_rbTdWaitEntries += due;
+-				return;
+-			}
+-			s_rbTdLate++;
+-		}
+ 		std::vector<RbTdHeld> run;
+ 		size_t j = 0;
+ 		for (auto& t : s_rbTdHeld)
+@@ -7152,7 +7109,7 @@ namespace Smash4Probe
+ 				continue;
+ 			}
+ 			s_rbTdUndoneMade++;
+-			if (s_rbTdRemakeOn && e.t.site == RB_TD_DEFER_SITE)
++			if (e.t.site == RB_TD_DEFER_SITE)
+ 			{
+ 				RbTdHeld t = e.t;
+ 				t.again = true;
+@@ -7163,7 +7120,7 @@ namespace Smash4Probe
+ 				s_rbTdUndoneOther++;
+ 		}
+ 		s_rbTdMade.resize(j);
+-		if (s_rbTdRetagOn && s_rbTdTag != p0)         // 0043: the re-run's first step holds with its own point's tag
++		if (s_rbTdTag != p0)                          // 0043: the re-run's first step holds with its own point's tag
+ 		{
+ 			s_rbTdTag = p0;
+ 			s_rbTdRetags++;
+@@ -9321,16 +9278,15 @@ namespace Smash4Probe
+ 		for (auto& w : s_rbFw)
+ 			words += w.words;
+ 		Log("[rb] {} session {} frame {}: 0043: teardowns / frees held in a re-run's first step {} (the tag set to the restored point at {} "
+-			"restores{}); word-trace lines {} ({} words each); dump pages taken as noise {}", when, s_sessionIndex, s_frame, s_rbTdFirstHolds,
+-			s_rbTdRetags, s_rbTdRetagOn ? "" : ": off, CEMU_SMASH4_RB_TD_RETAG=0, so not set", s_rbFwLines,
++			"restores); word-trace lines {} ({} words each); dump pages taken as noise {}", when, s_sessionIndex, s_frame, s_rbTdFirstHolds,
++			s_rbTdRetags, s_rbFwLines,
+ 			words, s_rbFxNoise);
+ 		s_rbTdFirstHolds = s_rbTdRetags = s_rbFwLines = s_rbFxNoise = 0;
+-		Log("[rb] {} session {} frame {}: 0044: saves that made nothing because the coming rollback goes back past them {} ({} entries "
+-			"waited), made there anyway after waiting {}+ frames {}; made at a save a restore then went back past {}: effect-library deferred "
++		Log("[rb] {} session {} frame {}: 0044: made at a save a restore then went back past {}: effect-library deferred "
+ 			"frees held again {} (made again {}, in a free block by then {}), other teardowns / releases (made once only) {}; held now {}, "
+-			"made and still reachable {}", when, s_sessionIndex, s_frame, s_rbTdWaitSaves, s_rbTdWaitEntries, RB_TD_WAIT_MAX, s_rbTdLate,
++			"made and still reachable {}", when, s_sessionIndex, s_frame,
+ 			s_rbTdUndoneMade, s_rbTdAgain, s_rbTdRemade, s_rbTdRemakeFree, s_rbTdUndoneOther, s_rbTdHeld.size(), s_rbTdMade.size());
+-		s_rbTdWaitSaves = s_rbTdWaitEntries = s_rbTdLate = s_rbTdUndoneMade = s_rbTdAgain = s_rbTdUndoneOther = 0;
++		s_rbTdUndoneMade = s_rbTdAgain = s_rbTdUndoneOther = 0;
+ 		s_rbTdRemade = s_rbTdRemakeFree = 0;
+ 		RbRdLog(when);                                // 0046
+ 		RbFjLog(when);                                // 0061
+@@ -14419,6 +14375,9 @@ namespace Smash4Probe
+ 		{ "CEMU_SMASH4_RB_STORE", "full", "0110: the full-copy store removed; the mirror + deltas store is used" },
+ 		{ "CEMU_SMASH4_RB_EFFECTS", "!rewind", "0111: 0007 - 0009's dedupe / duplicate removed; effects are rewound with the snapshot (rewind)" },
+ 		{ "CEMU_SMASH4_RB_KILL", "", "0111: dedupe's kills of unmatched effects removed with it" },
++		{ "CEMU_SMASH4_RB_TD_RETAG", "", "0112: a restore always sets the held teardowns' tag to its point (0043)" },
++		{ "CEMU_SMASH4_RB_TD_REMAKE", "", "0112: deferred frees a restore undid are always held again (0044)" },
++		{ "CEMU_SMASH4_RB_TD_SAFE", "", "0112: 0044's wait for a save no rollback goes back past removed (off by default)" },
+ 	};
+ 	static bool RbValueListed(const char* list, const char* v)
+ 	{
+@@ -14534,9 +14493,6 @@ namespace Smash4Probe
+ 		s_rbAnimOn = !Setting("CEMU_SMASH4_RB_ANIM") || SettingOn("CEMU_SMASH4_RB_ANIM");
+ 		s_rbRenderOn = SettingOn("CEMU_SMASH4_RB_RENDER"); // 0018; 0020: off by default
+ 		s_rbTdOn = !Setting("CEMU_SMASH4_RB_TEARDOWN_HOLD") || SettingOn("CEMU_SMASH4_RB_TEARDOWN_HOLD"); // 0020
+-		s_rbTdRetagOn = !Setting("CEMU_SMASH4_RB_TD_RETAG") || SettingOn("CEMU_SMASH4_RB_TD_RETAG"); // 0043
+-		s_rbTdSafeOn = SettingOn("CEMU_SMASH4_RB_TD_SAFE");   // 0044: off by default
+-		s_rbTdRemakeOn = !Setting("CEMU_SMASH4_RB_TD_REMAKE") || SettingOn("CEMU_SMASH4_RB_TD_REMAKE"); // 0044
+ 		s_rbRdOn = !Setting("CEMU_SMASH4_RB_ORPHANS") || SettingOn("CEMU_SMASH4_RB_ORPHANS"); // 0046
+ 		s_rbScOn = !Setting("CEMU_SMASH4_RB_UNSCENE") || SettingOn("CEMU_SMASH4_RB_UNSCENE"); // 0048
+ 		s_refOn = SettingOn("CEMU_SMASH4_DRAWREFS");  // 0047; 0070: off by default
+@@ -14837,13 +14793,10 @@ namespace Smash4Probe
+ 			std::string mask;
+ 			for (auto& m : s_rbFxDumpMask)
+ 				mask += fmt::format("{}{}", mask.empty() ? "" : " / ", m);
+-			Log("[rb] 0043: a restore sets the held teardowns' tag to its point {}; dump noise mask {}; word trace {}", s_rbTdRetagOn ? "(on)" :
+-				"(off: CEMU_SMASH4_RB_TD_RETAG=0)", s_rbFxDumpMask.size() >= 2 ? mask : std::string("off (CEMU_SMASH4_FXDUMP_MASK=prefix,prefix)"),
++			Log("[rb] 0043: a restore sets the held teardowns' tag to its point (on); dump noise mask {}; word trace {}", s_rbFxDumpMask.size() >= 2 ? mask : std::string("off (CEMU_SMASH4_FXDUMP_MASK=prefix,prefix)"),
+ 				s_rbFw.empty() ? std::string("off (CEMU_SMASH4_FXWORDS=default)") : fmt::format("{} items, FW lines in the checksum log at each live save",
+ 				s_rbFw.size()));
+-			Log("[rb] 0044: effect-library deferred frees a restore undid held again and made again {}; held teardowns / frees made only at a "
+-				"save no coming rollback goes back past {}", s_rbTdRemakeOn ? "(on)" : "(off: CEMU_SMASH4_RB_TD_REMAKE=0)",
+-				s_rbTdSafeOn ? "(on: CEMU_SMASH4_RB_TD_SAFE=1)" : "(off)");
++			Log("[rb] 0044: effect-library deferred frees a restore undid held again and made again (on)");
+ 			std::string efs;
+ 			for (uint32 z : s_rbEfSizes)
+ 				efs += fmt::format("{}0x{:x}", efs.empty() ? "" : ", ", z);

@@ -1,0 +1,477 @@
+Smash 4 rollback, phase 3 stage 0 (the fold), dead code out (10 of 13): 0045's draw records (CEMU_SMASH4_DRAWREC) removed, and 0047's reference searches (CEMU_SMASH4_DRAWREFS, off by default
+since 0070), which ran only from a draw record. DRAWTRACK's hashing and the presents count stay; 0046 / 0047's RD / RT lines and
+the torn-down list 0048 reads stay.
+Applied after 0115 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. A removed setting given logs one line at startup.
+cemu/README.md "The folded stack (0101 - 0119)", docs/rollback-phase3.md "Stage 0: the fold".
+diff --git a/src/Cafe/OS/libs/gx2/GX2.cpp b/src/Cafe/OS/libs/gx2/GX2.cpp
+index a9fe1b9..1036c4f 100644
+--- a/src/Cafe/OS/libs/gx2/GX2.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2.cpp
+@@ -57,7 +57,7 @@ void gx2Export_GX2SwapScanBuffers(PPCInterpreter_t* hCPU)
+ 		osLib_returnFromFunction(hCPU, 0);
+ 		return;
+ 	}
+-	Smash4Probe::OnPresentShown(); // patch 0045: the draw records' frame boundary
++	Smash4Probe::OnPresentShown(); // patch 0045: presents shown counted (0116: the draw records removed)
+ 
+ 	bool isPokken = false;
+ 
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 31bedc5..0a4f976 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -8968,12 +8968,9 @@ namespace Smash4Probe
+ 	// since that thread's last draw (GX2SetAttribBuffer / GX2RSetAttributeBuffer: address and size), in the effect heap (and with
+ 	// CEMU_SMASH4_DRAWTRACK=all in the rendering area 0x36600000 - 0x42220000 too, up to 64 KiB), hashes their bytes and keeps, per
+ 	// buffer (address, size), since which frame they haven't changed. Logged every 600 frames: the draws, how many drew a buffer
+-	// unchanged for 60+ frames, the longest-unchanged buffers (named, with the uniform blocks of their last draw). And
+-	// CEMU_SMASH4_DRAWREC=frame,...: from the first present shown after that live frame to the next, every such draw written to
+-	// smash4_draws_s<session>_f<frame>.txt (thread, display list or not, every bound attribute buffer and uniform block with its
+-	// hash and frames unchanged), to compare line by line with a run without rollbacks.
+-	// And CEMU_SMASH4_RB_GPU_FLUSH=all: after each restore the whole snapshot and the rendering area are reported to Latte's buffer
+-	// cache (not only the restored pages), so every buffer it holds is read from memory again.
++	// unchanged for 60+ frames, the longest-unchanged buffers (named, with the uniform blocks of their last draw).
++	// (0116: CEMU_SMASH4_DRAWREC's draw records and 0047's reference searches made from them removed; 0114: CEMU_SMASH4_RB_GPU_FLUSH=all
++	// removed)
+ 	struct RbDvBuf
+ 	{
+ 		uint32 addr = 0, size = 0;
+@@ -8993,10 +8990,7 @@ namespace Smash4Probe
+ 	constexpr uint64 RB_DV_FROZEN = 60;
+ 	constexpr uint32 RB_DV_MAXHASH = 0x10000;
+ 	static uint64 s_dvDraws = 0, s_dvEftDraws = 0, s_dvEftFrozen = 0, s_dvRaDraws = 0, s_dvRaFrozen = 0, s_dvBig = 0;
+-	static std::vector<uint64> s_dvRecAt;
+-	static bool s_dvArmed = false, s_dvCapturing = false;
+-	static uint64 s_dvArmFrame = 0, s_dvRecDraws = 0, s_dvRecFiles = 0, s_dvPresents = 0;
+-	static std::string s_dvRec;
++	static uint64 s_dvPresents = 0;
+ 	static std::atomic<uint64> s_dvLiveFrame{ 0 };    // the newest live step end (s_frame goes back during a batch)
+ 
+ 	static void RbDvBind(uint32 kind, uint32 index, uint32 addr, uint32 size)
+@@ -9026,233 +9020,16 @@ namespace Smash4Probe
+ 		return HashBytes(memory_base + a, n, 0x44524157);
+ 	}
+ 
+-	// ---- 0047: the recorded draws' owners searched for ----
+-	struct RbRefT
+-	{
+-		uint32 lo, hi;
+-		std::string what;
+-	};
+-	static std::map<std::pair<uint32, uint32>, std::string> s_refTargets; // (lo, hi) -> what (the first label)
+-	static bool s_refOn = true;
+-	static uint32 s_refScanLo = 0x10000000, s_refScanHi = 0x50000000;
+-	static uint64 s_refFiles = 0, s_refHits = 0, s_refScanMs = 0;
+-	constexpr uint32 RB_REF_CAP1 = 24, RB_REF_CAP2 = 12, RB_REF_BELOW = 0x200;
+-
+-	static void RbRefTarget(uint32 lo, uint32 size, const std::string& what)
+-	{
+-		if (!s_refOn || !size)
+-			return;
+-		s_refTargets.emplace(std::make_pair(lo, lo + size), what);
+-	}
+-
+-	static bool RbRefPtr(uint32 v)
+-	{
+-		return v >= 0x10000000 && v < 0x50000000 && !(v & 3);
+-	}
+-
+-	// the drawing thread's r24 - r31 and return addresses (the stack's back chain), as " r=... lr=... ret=..."
+-	static std::string RbDvRegs()
+-	{
+-		PPCInterpreter_t* h = PPCInterpreter_getCurrentInstance();
+-		if (!h)
+-			return {};
+-		std::string s = " r=";
+-		for (uint32 r = 24; r < 32; r++)
+-		{
+-			s += fmt::format("{}{:08x}", r > 24 ? "," : "", h->gpr[r]);
+-			if (RbRefPtr(h->gpr[r]))
+-				RbRefTarget(h->gpr[r], 1, fmt::format("r{}", r));
+-		}
+-		s += fmt::format(" lr={:08x} ret=", h->spr.LR);
+-		uint32 sp = h->gpr[1];
+-		for (int n = 0; n < 6; n++)
+-		{
+-			if (!sp || !memory_isAddressRangeAccessible(sp, 8))
+-				break;
+-			sp = memory_readU32(sp);
+-			if (!sp || !memory_isAddressRangeAccessible(sp, 8))
+-				break;
+-			s += fmt::format("{}{:08x}", n ? "," : "", memory_readU32(sp + 4));
+-		}
+-		return s;
+-	}
+-
+-	// the known expanded heaps' used blocks, sorted (one walk per search)
+-	static void RbRefBlocks(std::vector<std::pair<uint32, uint32>>& out)
+-	{
+-		out.clear();
+-		for (auto& hp : s_heapsAll)
+-		{
+-			if (!memory_isAddressRangeAccessible(hp.start, 0x54) || memory_readU32(hp.start) != RB_EXPH)
+-				continue;
+-			uint32 b = memory_readU32(hp.start + 0x48);
+-			for (uint32 n = 0; b && n < 2000000 && memory_isAddressRangeAccessible(b, 0x14); n++)
+-			{
+-				out.push_back({ b + 0x14, memory_readU32(b + 4) });
+-				b = memory_readU32(b + 0xC);
+-			}
+-		}
+-		std::sort(out.begin(), out.end());
+-	}
+-
+-	// one pass over the memory: every aligned word pointing into a target range (t sorted by start); hits[i] = the words' addresses
+-	// (at most cap each)
+-	static void RbRefScan(const std::vector<RbRefT>& t, uint32 cap, std::vector<std::vector<uint32>>& hits)
+-	{
+-		hits.assign(t.size(), {});
+-		if (t.empty())
+-			return;
+-		std::vector<uint32> los(t.size());
+-		uint32 maxHi = 0, maxLen = 0;
+-		for (size_t i = 0; i < t.size(); i++)
+-		{
+-			los[i] = t[i].lo;
+-			maxHi = std::max(maxHi, t[i].hi);
+-			maxLen = std::max(maxLen, t[i].hi - t[i].lo);
+-		}
+-		const uint32 minLo = los.front();
+-		constexpr uint32 CH = 0x100000;
+-		for (uint64 c = s_refScanLo; c < s_refScanHi; c += CH)
+-		{
+-			const uint32 base = (uint32)c;
+-			if (!memory_isAddressRangeAccessible(base, CH))
+-				continue;
+-			const uint8* m = memory_base + base;
+-			for (uint32 o = 0; o < CH; o += 4)
+-			{
+-				const uint32 v = ((uint32)m[o] << 24) | ((uint32)m[o + 1] << 16) | ((uint32)m[o + 2] << 8) | m[o + 3];
+-				if (v < minLo || v >= maxHi)
+-					continue;
+-				size_t i = std::upper_bound(los.begin(), los.end(), v) - los.begin();
+-				while (i > 0)
+-				{
+-					i--;
+-					if (v - t[i].lo >= maxLen)
+-						break;                        // nothing further down can reach v
+-					if (v >= t[i].lo && v < t[i].hi && hits[i].size() < cap)
+-						hits[i].push_back(base + o);
+-				}
+-			}
+-		}
+-	}
+-
+-	static std::string RbRefName(uint32 a, const std::vector<std::pair<uint32, uint32>>& blocks, uint32* bs, uint32* bz)
+-	{
+-		std::string s;
+-		for (auto& r : s_rbRegions)
+-			if (a >= r.start && a < r.end)
+-				s = fmt::format("{}+0x{:x}", r.name, a - r.start);
+-		if (s.empty())
+-			s = a >= RB_RENDER_START && a < RB_RENDER_END ? "rendering area" : "outside the regions";
+-		auto it = std::upper_bound(blocks.begin(), blocks.end(), std::make_pair(a, 0xFFFFFFFFu));
+-		if (it != blocks.begin())
+-		{
+-			--it;
+-			if (a >= it->first && a - it->first < it->second)
+-			{
+-				*bs = it->first;
+-				*bz = it->second;
+-				const uint32 w0 = memory_readU32(it->first);
+-				s += fmt::format(" [block 0x{:08x}+0x{:x} of 0x{:x}", it->first, a - it->first, it->second);
+-				if (w0 >= 0x10000000 && w0 < RB_DATA_START)
+-					s += fmt::format(", +0 = 0x{:08x} (vtable?)", w0);
+-				s += "]";
+-				return s;
+-			}
+-		}
+-		*bs = *bz = 0;
+-		return s;
+-	}
+-
+-	// after a draw record: who points at its uniform blocks and registers' objects, and at the instances 0046 tore down
+-	static void RbRefWrite(uint64 frame)
+-	{
+-		if (!s_refOn)
+-			return;
+-		const sint64 t0 = NowNs();
+-		std::vector<RbRdTorn> torn;
+-		{
+-			std::unique_lock _tl(s_rbRdTornMutex);
+-			torn = s_rbRdTornList;
+-		}
+-		for (auto& r : torn)
+-			for (uint32 k = 0; k < 9; k++)
+-				if (RbRefPtr(r.e[k]))
+-					s_refTargets.emplace(std::make_pair(r.e[k], r.e[k] + 1), fmt::format("torn{:08x}/{}", r.obj, k));
+-		std::vector<RbRefT> t1;
+-		for (auto& [k, w] : s_refTargets)
+-			t1.push_back({ k.first, k.second, w });
+-		s_refTargets.clear();
+-		std::vector<std::pair<uint32, uint32>> blocks;
+-		RbRefBlocks(blocks);
+-		std::vector<std::vector<uint32>> h1, h2;
+-		RbRefScan(t1, RB_REF_CAP1, h1);
+-		// level 2: the objects holding the level-1 words (their block, else the 0x200 bytes below)
+-		std::map<std::pair<uint32, uint32>, std::string> l2;
+-		std::string out = fmt::format("S4REFS1 session {} frame {} (L1: words pointing at a recorded draw's uniform block in the rendering "
+-			"area, a register's object or an instance 0046 tore down; L2: words pointing at the object holding an L1 word; T: 0046's "
+-			"teardowns, the 9 instance words)\n", s_sessionIndex, frame);
+-		for (auto& r : torn)
+-		{
+-			out += fmt::format("T {} {} {:08x} {:08x}", r.frame, r.p0, r.obj, r.model);
+-			for (uint32 e : r.e)
+-				out += fmt::format(" {:08x}", e);
+-			out += '\n';
+-		}
+-		uint64 hits = 0;
+-		for (size_t i = 0; i < t1.size(); i++)
+-		{
+-			for (uint32 a : h1[i])
+-			{
+-				uint32 bs, bz;
+-				const std::string nm = RbRefName(a, blocks, &bs, &bz);
+-				out += fmt::format("L1 {:08x}+{:x} {} <- {:08x} {}\n", t1[i].lo, t1[i].hi - t1[i].lo, t1[i].what, a, nm);
+-				hits++;
+-				if (bz && bz <= 0x4000)
+-					l2.emplace(std::make_pair(bs, bs + bz), fmt::format("blk{:08x}", bs));
+-				else
+-					l2.emplace(std::make_pair(a >= RB_REF_BELOW ? a - RB_REF_BELOW : 0, a + 4), fmt::format("near{:08x}", a));
+-			}
+-		}
+-		std::vector<RbRefT> t2;
+-		for (auto& [k, w] : l2)
+-			t2.push_back({ k.first, k.second, w });
+-		RbRefScan(t2, RB_REF_CAP2, h2);
+-		for (size_t i = 0; i < t2.size(); i++)
+-			for (uint32 a : h2[i])
+-			{
+-				uint32 bs, bz;
+-				out += fmt::format("L2 {:08x}+{:x} {} <- {:08x} (-> {:08x}) {}\n", t2[i].lo, t2[i].hi - t2[i].lo, t2[i].what, a,
+-					memory_readU32(a), RbRefName(a, blocks, &bs, &bz));
+-				hits++;
+-			}
+-		const fs::path p = UserFile(fmt::format("smash4_refs_s{}_f{}.txt", s_sessionIndex, frame).c_str(), "");
+-		std::ofstream f(p, std::ios::binary);
+-		if (f.is_open())
+-		{
+-			f << out;
+-			s_refFiles++;
+-		}
+-		s_refHits += hits;
+-		s_refScanMs += (uint64)((NowNs() - t0) / 1000000);
+-	}
+-
+ 	static void RbDvDraw()
+ 	{
+ 		const uint32 fresh = t_dvAttrNew;
+ 		t_dvAttrNew = 0;
+ 		RbFjBuild();                                  // 0061
+-		if (!s_dvTrack && !s_dvCapturing)
++		if (!s_dvTrack)
+ 			return;
+ 		const uint64 frame = s_dvLiveFrame.load(std::memory_order_relaxed);
+ 		std::unique_lock _l(s_dvMutex);
+ 		s_dvDraws++;
+-		std::string line;
+-		if (s_dvCapturing)
+-			line = fmt::format("D {:08x} {}", CurThreadDet(), GX2::GX2GetDisplayListWriteStatus() ? "list" : "now");
+-		std::string regs;
+-		if (s_dvCapturing)
+-			regs = RbDvRegs();                        // 0047
+ 		for (uint32 i = 0; i < 16; i++)
+ 		{
+ 			const RbDvBuf b = t_dvBuf[0][i];
+@@ -9260,74 +9037,42 @@ namespace Smash4Probe
+ 				continue;
+ 			const bool isNew = (fresh >> i) & 1;
+ 			const uint32 reg = RbDvRegion(b.addr);
+-			const bool track = isNew && reg && (reg == 1 || s_dvTrack == 2) && s_dvTrack;
+-			if (!track && !s_dvCapturing)
++			if (!isNew || !reg || (reg == 2 && s_dvTrack != 2))
+ 				continue;
+-			if (track && reg == 2 && b.size > RB_DV_MAXHASH)
++			if (reg == 2 && b.size > RB_DV_MAXHASH)
+ 			{
+ 				s_dvBig++;
+-				if (!s_dvCapturing)
+-					continue;
++				continue;
+ 			}
+ 			const uint64 h = RbDvHash(b.addr, b.size);
+-			uint64 unchanged = 0;
+-			if (track && !(reg == 2 && b.size > RB_DV_MAXHASH))
++			RbDvKey& k = s_dvKeys[((uint64)b.addr << 32) | b.size];
++			if (k.draws == 0 || k.hash != h)
+ 			{
+-				RbDvKey& k = s_dvKeys[((uint64)b.addr << 32) | b.size];
+-				if (k.draws == 0 || k.hash != h)
+-				{
+-					k.hash = h;
+-					k.since = frame;
+-				}
+-				k.last = frame;
+-				k.draws++;
+-				k.vs0 = t_dvBuf[1][0].addr;
+-				k.ps0 = t_dvBuf[2][0].addr;
+-				unchanged = frame - k.since;
+-				const bool frozen = unchanged >= RB_DV_FROZEN;
+-				if (reg == 1)
+-				{
+-					s_dvEftDraws++;
+-					s_dvEftFrozen += frozen;
+-				}
+-				else
+-				{
+-					s_dvRaDraws++;
+-					s_dvRaFrozen += frozen;
+-				}
++				k.hash = h;
++				k.since = frame;
+ 			}
+-			if (s_dvCapturing)
+-				line += fmt::format(" a{}{}={:08x}+{:x}#{:08x}/{}", i, isNew ? "" : "~", b.addr, b.size, (uint32)(h ^ (h >> 32)), unchanged);
+-		}
+-		if (!s_dvCapturing)
+-			return;
+-		for (uint32 kind = 1; kind <= 3; kind++)
+-			for (uint32 i = 0; i < 16; i++)
++			k.last = frame;
++			k.draws++;
++			k.vs0 = t_dvBuf[1][0].addr;
++			k.ps0 = t_dvBuf[2][0].addr;
++			const bool frozen = frame - k.since >= RB_DV_FROZEN;
++			if (reg == 1)
+ 			{
+-				const RbDvBuf b = t_dvBuf[kind][i];
+-				if (!b.addr || !b.size)
+-					continue;
+-				const uint64 h = RbDvHash(b.addr, b.size);
+-				line += fmt::format(" {}{}={:08x}+{:x}#{:08x}", "_vpg"[kind], i, b.addr, b.size, (uint32)(h ^ (h >> 32)));
+-				if (kind <= 2 && b.addr >= RB_RENDER_START && b.addr < RB_RENDER_END)
+-					RbRefTarget(b.addr, b.size, fmt::format("{}{}", "_vp"[kind], i)); // 0047
++				s_dvEftDraws++;
++				s_dvEftFrozen += frozen;
+ 			}
+-		line += regs;
+-		s_dvRec += line;
+-		s_dvRec += '\n';
+-		if (++s_dvRecDraws >= 50000)
+-			s_dvCapturing = false;                    // a runaway: written at the next present
++			else
++			{
++				s_dvRaDraws++;
++				s_dvRaFrozen += frozen;
++			}
++		}
+ 	}
+ 
+-	// the live step end of frame k (after its save): a draw record from the next present shown
++	// the live step end of frame k (after its save)
+ 	static void RbDvAtSave(uint64 k)
+ 	{
+ 		s_dvLiveFrame.store(k, std::memory_order_relaxed);
+-		if (s_dvRecAt.empty() || std::find(s_dvRecAt.begin(), s_dvRecAt.end(), k) == s_dvRecAt.end())
+-			return;
+-		std::unique_lock _l(s_dvMutex);
+-		s_dvArmed = true;
+-		s_dvArmFrame = k;
+ 	}
+ 
+ 	void OnPresentShown()
+@@ -9336,30 +9081,6 @@ namespace Smash4Probe
+ 			return;
+ 		std::unique_lock _l(s_dvMutex);
+ 		s_dvPresents++;
+-		if (s_dvCapturing || (!s_dvRec.empty() && !s_dvArmed))
+-		{
+-			s_dvCapturing = false;
+-			const fs::path p = UserFile(fmt::format("smash4_draws_s{}_f{}.txt", s_sessionIndex, s_dvArmFrame).c_str(), "");
+-			std::ofstream f(p, std::ios::binary);
+-			if (f.is_open())
+-			{
+-				f << s_dvRec;
+-				s_dvRecFiles++;
+-			}
+-			s_dvRec.clear();
+-			RbRefWrite(s_dvArmFrame);                 // 0047
+-			return;
+-		}
+-		if (s_dvArmed)
+-		{
+-			s_dvArmed = false;
+-			s_dvCapturing = true;
+-			s_dvRecDraws = 0;
+-			s_refTargets.clear();                     // 0047
+-			s_dvRec = fmt::format("S4DRAWS1 session {} frame {} (the draws from the first present shown after the live step end of that "
+-				"frame to the next; a<slot>[~ bound before this draw]=address+size#hash/frames unchanged, v / p / g<slot> uniform blocks)\n",
+-				s_sessionIndex, s_dvArmFrame);
+-		}
+ 	}
+ 
+ 	static void RbDvLog(const char* when)
+@@ -9388,13 +9109,10 @@ namespace Smash4Probe
+ 		}
+ 		Log("[rb] {} session {} frame {}: 0045: draws {} ({}); with an effect-heap attribute buffer bound since the last draw {}, its bytes unchanged "
+ 			"for {}+ frames {}; rendering-area buffers {}, unchanged {}, over 64 KiB not hashed {}; buffers drawn in the last 600 frames {}, "
+-			"unchanged for {}+ frames when last drawn {}{}{}; draw records written {}, presents shown {}", when, s_sessionIndex, s_frame, s_dvDraws, s_dvTrack == 2 ? "effect heap and rendering area" : s_dvTrack ? "effect heap" :
++			"unchanged for {}+ frames when last drawn {}{}{}; presents shown {}", when, s_sessionIndex, s_frame, s_dvDraws, s_dvTrack == 2 ? "effect heap and rendering area" : s_dvTrack ? "effect heap" :
+ 			"off", s_dvEftDraws, RB_DV_FROZEN, s_dvEftFrozen, s_dvRaDraws, s_dvRaFrozen, s_dvBig, s_dvKeys.size(), RB_DV_FROZEN, fz.size(),
+-			top.empty() ? "" : ": ", top, s_dvRecFiles, s_dvPresents);
+-		s_dvDraws = s_dvEftDraws = s_dvEftFrozen = s_dvRaDraws = s_dvRaFrozen = s_dvBig = s_dvRecFiles = s_dvPresents = 0;
+-		Log("[rb] {} session {} frame {}: 0047: draw records' reference searches written {} ({}; words found {}, {} ms)", when, s_sessionIndex,
+-			s_frame, s_refFiles, s_refOn ? "on" : "off: CEMU_SMASH4_DRAWREFS=0", s_refHits, s_refScanMs);
+-		s_refFiles = s_refHits = s_refScanMs = 0;
++			top.empty() ? "" : ": ", top, s_dvPresents);
++		s_dvDraws = s_dvEftDraws = s_dvEftFrozen = s_dvRaDraws = s_dvRaFrozen = s_dvBig = s_dvPresents = 0;
+ 	}
+ 
+ 	// ---- 0049: Latte's buffer cache against memory, and the GPU's frames in a window ----
+@@ -13684,8 +13402,6 @@ namespace Smash4Probe
+ 			std::unique_lock _dl(s_dvMutex);          // 0045
+ 			s_dvKeys.clear();
+ 			s_dvLiveFrame = 0;
+-			s_dvArmed = s_dvCapturing = false;
+-			s_dvRec.clear();
+ 		}
+ 		s_rbHeapCheckBuilt = false;                   // 0023
+ 		s_rbHeapCheckList.clear();
+@@ -13912,6 +13628,8 @@ namespace Smash4Probe
+ 		{ "CEMU_SMASH4_RB_DL_KEEP", "!count|0|off", "0113: 0054's write-back of the pending lists (on) removed; count (the default) is used" },
+ 		{ "CEMU_SMASH4_RB_TRACE", "", "0115: 0013 - 0015's traced re-run passes removed (off by default since 0018)" },
+ 		{ "CEMU_SMASH4_RB_TRACE_AT", "", "0115: 0013's traced live step removed" },
++		{ "CEMU_SMASH4_DRAWREC", "", "0116: 0045's draw records removed" },
++		{ "CEMU_SMASH4_DRAWREFS", "", "0116: 0047's reference searches (made only from a draw record) removed with them" },
+ 		{ "CEMU_SMASH4_RB_GPU_FLUSH", "all", "0114: 0045's whole-memory report to the buffer cache removed; the restored pages are reported (on)" },
+ 	};
+ 	static bool RbValueListed(const char* list, const char* v)
+@@ -14030,7 +13748,6 @@ namespace Smash4Probe
+ 		s_rbTdOn = !Setting("CEMU_SMASH4_RB_TEARDOWN_HOLD") || SettingOn("CEMU_SMASH4_RB_TEARDOWN_HOLD"); // 0020
+ 		s_rbRdOn = !Setting("CEMU_SMASH4_RB_ORPHANS") || SettingOn("CEMU_SMASH4_RB_ORPHANS"); // 0046
+ 		s_rbScOn = !Setting("CEMU_SMASH4_RB_UNSCENE") || SettingOn("CEMU_SMASH4_RB_UNSCENE"); // 0048
+-		s_refOn = SettingOn("CEMU_SMASH4_DRAWREFS");  // 0047; 0070: off by default
+ 		s_rbGpuDrainOn = !Setting("CEMU_SMASH4_RB_GPU_DRAIN") || SettingOn("CEMU_SMASH4_RB_GPU_DRAIN");
+ 		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");   // (0114: all taken as on)
+ 		s_gcMode = 0;                                 // 0049
+@@ -14051,20 +13768,6 @@ namespace Smash4Probe
+ 		s_dvTrack = 0;                                // 0045; 0070: off by default
+ 		if (const char* tv = Setting("CEMU_SMASH4_DRAWTRACK"))
+ 			s_dvTrack = IEq(tv, "all") ? 2 : SettingOn("CEMU_SMASH4_DRAWTRACK") ? 1 : 0;
+-		s_dvRecAt.clear();
+-		if (const char* dv = Setting("CEMU_SMASH4_DRAWREC"))
+-		{
+-			std::string s(dv);
+-			size_t pos = 0;
+-			while (pos < s.size())
+-			{
+-				size_t comma = s.find(',', pos);
+-				const std::string item = Trim(s.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos));
+-				pos = comma == std::string::npos ? s.size() : comma + 1;
+-				if (!item.empty())
+-					s_dvRecAt.push_back(std::strtoull(item.c_str(), nullptr, 0));
+-			}
+-		}
+ 		s_rbSkipPresentOn = !Setting("CEMU_SMASH4_RB_SKIP_PRESENT") || SettingOn("CEMU_SMASH4_RB_SKIP_PRESENT");
+ 		s_rbCondWakeOn = !Setting("CEMU_SMASH4_RB_COND_WAKE") || SettingOn("CEMU_SMASH4_RB_COND_WAKE"); // 0019
+ 		s_rbDlBlocksOn = !Setting("CEMU_SMASH4_RB_DL_BLOCKS") || SettingOn("CEMU_SMASH4_RB_DL_BLOCKS"); // 0021

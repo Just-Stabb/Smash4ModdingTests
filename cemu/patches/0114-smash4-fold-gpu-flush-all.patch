@@ -1,0 +1,70 @@
+Smash 4 rollback, phase 3 stage 0 (the fold), dead code out (8 of 13): 0045's whole-memory report to the buffer cache after a restore (CEMU_SMASH4_RB_GPU_FLUSH=all) removed; all is taken as on
+(the restored pages reported, the default); 0 unchanged.
+Applied after 0113 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. A removed setting given logs one line at startup.
+cemu/README.md "The folded stack (0101 - 0119)", docs/rollback-phase3.md "Stage 0: the fold".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 32e1642..5b6a5ad 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -4052,8 +4052,7 @@ namespace Smash4Probe
+ 	static bool s_rbRenderOn = false;              // 0020: left out unless CEMU_SMASH4_RB_RENDER=1 (runs 12 / 13: NU's command manager)
+ 	static bool s_rbGpuDrainOn = true;             // CEMU_SMASH4_RB_GPU_DRAIN=0: no wait for the GPU before a restore
+ 	static bool s_rbGpuFlushOn = true;             // CEMU_SMASH4_RB_GPU_FLUSH=0: restored pages not reported to the GPU's buffer cache
+-	static bool s_rbGpuFlushAll = false;           // 0045: CEMU_SMASH4_RB_GPU_FLUSH=all: the whole snapshot and the rendering area
+-	static uint64 s_rbGpuFlushAllN = 0;
++	                                               // (0114: 0045's CEMU_SMASH4_RB_GPU_FLUSH=all, the whole memory reported, removed)
+ 	static bool s_rbSkipPresentOn = true;          // CEMU_SMASH4_RB_SKIP_PRESENT=0: re-run passes present and wait for vsyncs as live ones
+ 	static bool s_rbCondWakeOn = true;             // 0019: CEMU_SMASH4_RB_COND_WAKE=0: no wake-up of the parked threads' conditions after a restore
+ 	static bool RbInRenderArea(uint32 a) { return s_rbRenderOn && a >= RB_RENDER_START && a < RB_RENDER_END; }
+@@ -6663,15 +6662,6 @@ namespace Smash4Probe
+ 	{
+ 		if (!s_rbGpuFlushOn || s_rbRestoredTmp.empty())
+ 			return;
+-		if (s_rbGpuFlushAll)
+-		{
+-			// 0045: every region and the rendering area, as a DCFlush of all of it
+-			for (auto& r : s_rbRegions)
+-				LatteBufferCache_notifyDCFlush(r.pstart, r.pend - r.pstart);
+-			LatteBufferCache_notifyDCFlush(RB_RENDER_START, RB_RENDER_END - RB_RENDER_START);
+-			s_rbGpuFlushAllN++;
+-			return;
+-		}
+ 		std::vector<uint32> v(s_rbRestoredTmp);
+ 		std::sort(v.begin(), v.end());
+ 		uint32 a = v[0], e = v[0] + RB_PAGE;
+@@ -9829,15 +9819,13 @@ namespace Smash4Probe
+ 		}
+ 		Log("[rb] {} session {} frame {}: 0045: draws {} ({}); with an effect-heap attribute buffer bound since the last draw {}, its bytes unchanged "
+ 			"for {}+ frames {}; rendering-area buffers {}, unchanged {}, over 64 KiB not hashed {}; buffers drawn in the last 600 frames {}, "
+-			"unchanged for {}+ frames when last drawn {}{}{}; draw records written {}, presents shown {}; whole-memory buffer-cache reports after a "
+-			"restore {}", when, s_sessionIndex, s_frame, s_dvDraws, s_dvTrack == 2 ? "effect heap and rendering area" : s_dvTrack ? "effect heap" :
++			"unchanged for {}+ frames when last drawn {}{}{}; draw records written {}, presents shown {}", when, s_sessionIndex, s_frame, s_dvDraws, s_dvTrack == 2 ? "effect heap and rendering area" : s_dvTrack ? "effect heap" :
+ 			"off", s_dvEftDraws, RB_DV_FROZEN, s_dvEftFrozen, s_dvRaDraws, s_dvRaFrozen, s_dvBig, s_dvKeys.size(), RB_DV_FROZEN, fz.size(),
+-			top.empty() ? "" : ": ", top, s_dvRecFiles, s_dvPresents, s_rbGpuFlushAllN);
++			top.empty() ? "" : ": ", top, s_dvRecFiles, s_dvPresents);
+ 		s_dvDraws = s_dvEftDraws = s_dvEftFrozen = s_dvRaDraws = s_dvRaFrozen = s_dvBig = s_dvRecFiles = s_dvPresents = 0;
+ 		Log("[rb] {} session {} frame {}: 0047: draw records' reference searches written {} ({}; words found {}, {} ms)", when, s_sessionIndex,
+ 			s_frame, s_refFiles, s_refOn ? "on" : "off: CEMU_SMASH4_DRAWREFS=0", s_refHits, s_refScanMs);
+ 		s_refFiles = s_refHits = s_refScanMs = 0;
+-		s_rbGpuFlushAllN = 0;
+ 	}
+ 
+ 	// ---- 0049: Latte's buffer cache against memory, and the GPU's frames in a window ----
+@@ -14376,6 +14364,7 @@ namespace Smash4Probe
+ 		{ "CEMU_SMASH4_RB_TD_REMAKE", "", "0112: deferred frees a restore undid are always held again (0044)" },
+ 		{ "CEMU_SMASH4_RB_TD_SAFE", "", "0112: 0044's wait for a save no rollback goes back past removed (off by default)" },
+ 		{ "CEMU_SMASH4_RB_DL_KEEP", "!count|0|off", "0113: 0054's write-back of the pending lists (on) removed; count (the default) is used" },
++		{ "CEMU_SMASH4_RB_GPU_FLUSH", "all", "0114: 0045's whole-memory report to the buffer cache removed; the restored pages are reported (on)" },
+ 	};
+ 	static bool RbValueListed(const char* list, const char* v)
+ 	{
+@@ -14495,8 +14484,7 @@ namespace Smash4Probe
+ 		s_rbScOn = !Setting("CEMU_SMASH4_RB_UNSCENE") || SettingOn("CEMU_SMASH4_RB_UNSCENE"); // 0048
+ 		s_refOn = SettingOn("CEMU_SMASH4_DRAWREFS");  // 0047; 0070: off by default
+ 		s_rbGpuDrainOn = !Setting("CEMU_SMASH4_RB_GPU_DRAIN") || SettingOn("CEMU_SMASH4_RB_GPU_DRAIN");
+-		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");
+-		s_rbGpuFlushAll = Setting("CEMU_SMASH4_RB_GPU_FLUSH") && IEq(Setting("CEMU_SMASH4_RB_GPU_FLUSH"), "all"); // 0045
++		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");   // (0114: all taken as on)
+ 		s_gcMode = 0;                                 // 0049
+ 		if (const char* gc = Setting("CEMU_SMASH4_GPUCHECK"))
+ 			s_gcMode = IEq(gc, "sync") ? 2 : SettingOn("CEMU_SMASH4_GPUCHECK") ? 1 : 0;

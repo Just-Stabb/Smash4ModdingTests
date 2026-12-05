@@ -1,0 +1,84 @@
+Smash 4 rollback, phase 3 stage 0 (the fold), 3 of 6: the sound (AX) hooks; applied after 0102 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+A pure squash, no code change: these files exactly as phase 2's 0001 - 0070 left them (ax_out.cpp 0007; the repeated voices muted
+in ax_mix.cpp / ax_voice.cpp 0035). The old patches are in cemu/patches/phase2-history/.
+cemu/README.md "The folded stack (0101 - 0119)", docs/rollback-phase3.md "Stage 0: the fold".
+diff --git a/src/Cafe/OS/libs/snd_core/ax_mix.cpp b/src/Cafe/OS/libs/snd_core/ax_mix.cpp
+index 02483cf..220db40 100644
+--- a/src/Cafe/OS/libs/snd_core/ax_mix.cpp
++++ b/src/Cafe/OS/libs/snd_core/ax_mix.cpp
+@@ -1,4 +1,5 @@
+ #include "Cafe/OS/libs/snd_core/ax.h"
++#include "Cafe/Smash4/Smash4Probe.h"                // patch 0035: repeated voices after a rollback not mixed
+ #include "Cafe/OS/libs/snd_core/ax_internal.h"
+ #include "Cafe/HW/MMU/MMU.h"
+ #include "config/ActiveSettings.h"
+@@ -866,7 +867,8 @@ namespace snd_core
+ 			AXVoiceMix_ApplyADSR(internalVoice, tmpSampleBuffer, sampleCount);
+ 			AXVoiceMix_ApplyBiquad(internalVoice, tmpSampleBuffer, sampleCount);
+ 			AXVoiceMix_ApplyLowPass(internalVoice, tmpSampleBuffer, sampleCount);
+-			AXVoiceMix_MixIntoBuses(internalVoice, tmpSampleBuffer, sampleCount, sampleCount);
++			if (!Smash4Probe::AxVoiceMuted((uint32)internalVoice->index)) // patch 0035: a rollback's repeat plays on, unheard
++				AXVoiceMix_MixIntoBuses(internalVoice, tmpSampleBuffer, sampleCount, sampleCount);
+ 			// next
+ 			internalVoice = internalVoice->nextToProcess.GetPtr();
+ 		}
+diff --git a/src/Cafe/OS/libs/snd_core/ax_out.cpp b/src/Cafe/OS/libs/snd_core/ax_out.cpp
+index 6cb1599..8b9d176 100644
+--- a/src/Cafe/OS/libs/snd_core/ax_out.cpp
++++ b/src/Cafe/OS/libs/snd_core/ax_out.cpp
+@@ -1,5 +1,6 @@
+ #include "Cafe/OS/libs/snd_core/ax.h"
+ #include "Cafe/OS/libs/snd_core/ax_internal.h"
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/HW/MMU/MMU.h"
+ #include "audio/IAudioAPI.h"
+ //#include "ax.h"
+@@ -477,6 +478,8 @@ namespace snd_core
+ 	// called periodically to check for AX updates
+ 	void AXOut_update()
+ 	{
++		if (Smash4Probe::HoldAudio()) // Smash 4 patch 0007: no AX frame while a rollback re-runs frames (sound is held, not rewound)
++			return;
+ 		constexpr static auto kTimeout = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::milliseconds(((IAudioAPI::kBlockCount * 3) / 4) * (AX_FRAMES_PER_GROUP * 3)));
+ 		constexpr static auto kWaitDuration = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::milliseconds(3));
+ 		constexpr static auto kWaitDurationFast = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::microseconds(2900));
+diff --git a/src/Cafe/OS/libs/snd_core/ax_voice.cpp b/src/Cafe/OS/libs/snd_core/ax_voice.cpp
+index 0b2f881..295bf99 100644
+--- a/src/Cafe/OS/libs/snd_core/ax_voice.cpp
++++ b/src/Cafe/OS/libs/snd_core/ax_voice.cpp
+@@ -1,4 +1,5 @@
+ #include "Cafe/OS/common/OSCommon.h"
++#include "Cafe/Smash4/Smash4Probe.h"                // patch 0035: repeated voices after a rollback
+ #include "Cafe/HW/Espresso/PPCState.h"
+ #include "Cafe/HW/Espresso/PPCCallback.h"
+ #include "Cafe/OS/libs/snd_core/ax.h"
+@@ -418,6 +419,7 @@ namespace snd_core
+ 		vpb->callbackEx = callbackEx;
+ 		AXVPB_SetVoiceDefault(vpb);
+ 		__AXVoiceListSpinlock.unlock();
++		Smash4Probe::OnAxVoiceStop((uint32)vpb->index); // patch 0035
+ 		return vpb;
+ 	}
+ 
+@@ -431,6 +433,7 @@ namespace snd_core
+ 			__AXVoiceListSpinlock.unlock();
+ 			return;
+ 		}
++		Smash4Probe::OnAxVoiceStop((uint32)vpb->index); // patch 0035
+ 		AXVoiceProtection_Release(vpb);
+ 		AXVoiceList_RemoveVoice(vpb);
+ 		if (vpb->playbackState != (uint32be)0)
+@@ -610,6 +613,12 @@ namespace snd_core
+ 	{
+ 		if (vpb->playbackState != (uint32be)voiceState)
+ 		{
++			// patch 0035: a start is checked for a rollback's repeat (then it isn't mixed); a stop clears that
++			if (voiceState == 1)
++				Smash4Probe::OnAxVoiceStart((uint32)vpb->index, _swapEndianU32(vpb->offsets.samples), _swapEndianU32(vpb->offsets.currentOffset),
++					_swapEndianU16(vpb->offsets.format));
++			else if (voiceState == 0)
++				Smash4Probe::OnAxVoiceStop((uint32)vpb->index);
+ 			vpb->playbackState = voiceState;
+ 			AXVPBInternal_t* internal = __AXVPBInternalVoiceArray + (sint32)vpb->index;
+ 			internal->playbackState = _swapEndianU16(voiceState);

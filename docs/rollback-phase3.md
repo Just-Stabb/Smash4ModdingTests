@@ -9,7 +9,7 @@ Stages:
 
 | Stage | What | Proves | The user tests |
 |---|---|---|---|
-| 0 | The fold: 0001 - 0070 into a few patches with the final defaults | the folded stack is the same program | 3 sessions on the C8 tape (as run 64) |
+| 0 | The fold: 0001 - 0070 into a few patches with the final defaults | the folded stack is the same program | 4 sessions on the C8 tape (run 65: run 64's three and a reference) |
 | 1 | GekkoNet in the build; a stress session drives our rollbacks | the event mapping (Load / Advance / Save onto our restore / re-run / save) | 1 - 2 sessions on the C8 tape |
 | 2 | Two Cemu instances on one PC over loopback, with simulated latency | the input exchange, prediction and corrections over a socket; the desync check | two windows, one tape each, then one played by hand |
 | 3 | Two PCs on a LAN, then over the internet (direct IP) | real latency, jitter, pacing, frame advantage | matches with a second player |
@@ -69,6 +69,57 @@ that a desync in stage 2 is never blamed on a fold mistake.
 - Losing the per-patch history: kept in `phase2-history/` and the docs.
 - Rebasing on a newer Cemu later is easier after the fold, but must be its own step with its own confirmation run, never in the same
   build as a fold step.
+
+### Stage 0 as built: 0101 - 0119
+
+Done as planned (`cemu/README.md`, "The folded stack (0101 - 0119)", has the details and the proof):
+- **The squash** is 0101 - 0106: four hook patches by area (CPU and memory, coreinit and VPAD, sound, GPU), `Smash4Probe.cpp` / `.h`
+  whole in 0105 (its areas are interleaved line by line), and 0070 unchanged as 0106. Two clean trees at `29f2f1f`, one with
+  0001 - 0070 and one with 0101 - 0106: `git diff` empty and `cmp` of all 1,574 files equal.
+- **Dead code out** is 0107 - 0119, one family each: 0050's present wait; 0066's `HEAP_CHECK=sample`; the ring shift and the kick
+  images; `RB_STORE=full`; `RB_EFFECTS=dedupe` / `duplicate` and `RB_KILL`; the `RB_TD_*` switches; `DL_KEEP=on`;
+  `RB_GPU_FLUSH=all`; the traced passes (with the recompiler's guard); `DRAWREC` (with 0047's `DRAWREFS`, which only ran from a
+  draw record); `FXDUMP` / `FXWORDS`; 0061's detector (`FXJUMP=1` / `2`; `watch` stays); `GPUCHECK` / `GPUSEQ`. A removed setting
+  given logs one startup line (`[rb] removed setting NAME=VALUE given: ignored (...)`).
+- **Kept**: 0036's call measurements (no switch: they run in every session, and the allocator hook is the one 0038 / 0059's re-run
+  sound drop uses), and the diagnostics listed in the plan.
+- The old patches are in `cemu/patches/phase2-history/`; the workflow applies only `cemu/patches/0*.patch`.
+
+## Run 65: P188 - P191, by hand (the folded stack confirmed)
+
+On the build with 0101 - 0119 (`cemu/README.md`, "The folded stack (0101 - 0119)"). It shows that the folded stack plays as phase
+2's did. The bats come in the Cemu build's artifact: get the newest green run on `claude/msc-c-moveset-code-rbda9p` (Actions);
+`patches-applied.txt` must list `0101-smash4-hooks-cpu-memory.patch` to `0119-smash4-fold-gpu-check.patch` and nothing else, and
+`bats-included.txt` the four `P188_` to `P191_` bats. Keep `tape_C8.bin` and `P1_smash4_checksums.log` in Cemu's log folder.
+
+Each session: double-click it, set up the same match as in C8 (Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+vs a level 9 CPU Mario), don't touch the controller once it starts, let it play through the results back to the main menu, wait
+about a minute, close Cemu. Run them in order (each one's window says which is next).
+
+| Session | Mode | What it tests | Watch for |
+|---|---|---|---|
+| P188 | sync, 4 back every 4th frame, FXDRAWS 2290 - 2310 and 3560 - 3600 (P185's windows) | the folded stack's rollbacks; the view exact against P191 | any effect off for a frame; 60 fps |
+| P189 | mispredict, `RB_DELAY=4`, `RB_GAP=0` | the realistic case | effects, sound, DK snapping, 60 fps |
+| P190 | mispredict, `RB_DELAY=2`, `RB_GAP=0` | the shallow realistic case | the same |
+| P191 | save only (no rollback), FXDRAWS as P188 | the reference for P188's draws | nothing should be off: it is the plain game |
+
+Besides the mode, the bats set only the test's own settings (the seeds, the tape, the G checksum against P1, the dumps; P188 also
+`RB_EFFECTS=rewind`, as P185) and, in P188 and P191, FXDRAWS: everything else is the folded stack's default. Send every `P188_` to
+`P191_` file, zipped.
+
+**What it decides** (passes when all hold; "How we prove the folded stack is the same", above):
+- the G checksum identical to P1's on every match frame in all four (the first mismatch after the match only, as in run 64);
+- P188's views of the frames drawn during a batch equal to P191's (the `vbytes.py`-style check: 41 of 41 in run 63);
+- P188's draws that differ from P191's (`compare_fxdraws.py P188 P191`) spread evenly over GPU frames 0 - 3 after a restore, none
+  extra in the frame drawn during a batch (run 64: 318 / 345 / 320 / 338);
+- the counters in run 63 / 64's range: 0058's copies, 0059's ranges (no room 0), 0069's fresh copies (changed after the bind 0, no
+  room 0), 0060's deferred releases; the batch medians within 0.3 ms of run 63 / 64's; the late presents (over 20 / 25 / 41.7 ms) within
+  run 63 / 64's (P185 45 / 11 / 1, P186 44 / 9 / 0, P187 23 / 2 / 0);
+- no `[rb] removed setting` line in any startup log (the bats name only settings that still exist);
+- the user sees no effect, sound or HUD problem, and 60 fps.
+
+A failure points at one removal (0107 - 0119, each its own patch) or, if P188 - P190 differ from run 64 where the removals can't
+reach, at the squash (which is byte-identical, so that would be the build).
 
 ## Stage 1: GekkoNet in the build, a stress session
 

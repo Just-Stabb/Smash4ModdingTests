@@ -21,9 +21,11 @@
 // threads' binds by the live kick count, the first attribution over the regions only, no repeats, the heap check before restores by default; 0068: the ring shift's lead (the block bound at the next live kick count).
 // 0069: the view binds of other threads during a batch copied as the bind finds them (fresh) or left on the ring (ring).
 // 0070: the final defaults (fresh; the byte check, draw tracking and the refs file off).
+// Phase 3's fold: 0101 - 0106 are 0001 - 0070 squashed (the same tree); 0107 - 0119 take out dead switches and diagnostics, each
+// with its tests here, and a removed setting given logs one line (TestRemovedSettings).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0070 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0119 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -50,8 +52,6 @@ namespace MemMapper
 	bool WriteWatchAvailable() { return false; }
 }
 PPCInterpreter_t* PPCCore_executeCallbackInternal(uint32) { return nullptr; }
-static void (*g_exec)(PPCInterpreter_t*) = nullptr;   // 0013: the traced step's "interpreter"
-void PPCInterpreterSlim_executeInstruction(PPCInterpreter_t* h) { if (g_exec) g_exec(h); }
 PPCInterpreter_t* PPCInterpreter_getCurrentInstance() { return nullptr; }
 void PPCInterpreter_relinquishTimeslice() {}
 void PPCRecompiler_attemptEnter(PPCInterpreter_t*, uint32) {}
@@ -93,17 +93,6 @@ namespace GX2
 }
 void LatteBufferCache_notifyDCFlush(MPTR a, uint32 n) { g_dcFlush.push_back({ a, n }); }
 namespace GX2 { GX2PerCoreCBState s_perCoreCBState[Espresso::CORE_COUNT]; } // 0051: GX2's per-core command buffers (GX2_Command.cpp's)
-struct StaleCall { MPTR a; uint32 n; bool resync; };
-static std::vector<StaleCall> g_staleCalls;              // 0049: the buffer cache's stale-page checks
-static std::map<uint32, uint32> g_stalePages;            // address -> stale pages to answer (0x80000000: stream-out pages)
-uint32 LatteBufferCache_rbStalePages(MPTR a, uint32 n, bool resync, bool compare, bool* cached, uint32* soPages)
-{
-	g_staleCalls.push_back({ a, n, resync });
-	auto it = g_stalePages.find(a);
-	*cached = it != g_stalePages.end();
-	*soPages = *cached && (it->second & 0x80000000) ? 1 : 0;
-	return *cached && compare ? (it->second & 0x7FFFFFFF) : 0;
-}
 static std::vector<void*> g_woken;                       // 0019: the thread queues woken
 static int g_displayWoken = 0;                           // 0026
 static uint64 g_vsyncs = 0;                              // 0028
@@ -135,7 +124,7 @@ static int s_fail = 0;
 constexpr uint32 A = 0x20000000, NPAGES = 64;            // region a: 64 pages
 constexpr uint32 B = 0x30000100, BEND = 0x30008080;       // region b: unaligned ends (edge exclusions)
 
-static void Setup(bool full)
+static void Setup()
 {
 	s_rbRegions.clear();
 	s_rbEx.clear();
@@ -147,7 +136,6 @@ static void Setup(bool full)
 	RbAddEx(A + 0x1010, A + 0x1020, RBX_OSOBJ);             // a mutex-like object inside page 1
 	RbAddEx(A + 5 * RB_PAGE - 8, A + 6 * RB_PAGE + 8, RBX_OTHER); // across pages 4..6
 	RbExMerge();
-	s_rbFull = full;
 	s_rbWatch = false;
 	s_rbCheck = true;
 	s_rbDiffDumps = 1;                                      // no dump files
@@ -193,7 +181,7 @@ static void Frame(uint64 seed, uint64 k, int variant = 0)
 
 static void TestSpans()
 {
-	Setup(false);
+	Setup();
 	std::vector<std::pair<uint32, uint32>> got;
 	RbSpans(A + RB_PAGE, [&](uint32 o, uint32 l) { got.push_back({ o, l }); });
 	CHECK(got.size() == 2 && got[0] == std::make_pair(0u, 0x10u) && got[1] == std::make_pair(0x20u, RB_PAGE - 0x20));
@@ -209,9 +197,9 @@ static void TestSpans()
 	CHECK(RbPageIndex(A) == 0 && RbPageIndex(A + NPAGES * RB_PAGE - 1) == (sint32)NPAGES - 1 && RbPageIndex(B) == (sint32)NPAGES && RbPageIndex(A - 1) < 0);
 }
 
-static void TestStore(bool full)
+static void TestStore()
 {
-	Setup(full);
+	Setup();
 	std::vector<std::vector<uint8>> ref(40);
 	s_frame = 1;
 	RbSave(1, true);
@@ -291,13 +279,13 @@ static void TestStore(bool full)
 				bad += back[i] != at20[i];
 		}
 	CHECK(bad == 0);
-	printf("store %s: restored %llu pages; byte check after a changed frame: %llu bytes\n", full ? "full" : "delta", (unsigned long long)pages,
+	printf("store delta: restored %llu pages; byte check after a changed frame: %llu bytes\n", (unsigned long long)pages,
 		(unsigned long long)diffs);
 }
 
 static void TestTags()
 {
-	Setup(false);
+	Setup();
 	const uint32 m = A + 30 * RB_PAGE + 0x40;
 	memory_base[m] = 'X'; memory_base[m + 1] = 't'; memory_base[m + 2] = 'U'; memory_base[m + 3] = 'm'; // 'mUtX' as a host word
 	memory_writeU32(m + 0xC, 0);
@@ -324,7 +312,7 @@ static void TestTags()
 // RbFinish after the last one checks the state against the first run's after step K
 static void TestPassRollback()
 {
-	Setup(false);
+	Setup();
 	s_rbSt = RbStats();
 	s_rbMode = RB_SYNC;
 	s_rbStopped = false;
@@ -410,7 +398,7 @@ static void TestPassRollback()
 // 0009: a rollback needs both save points parked when a park list is set; the park itself with no thread on the list
 static void TestParked()
 {
-	Setup(false);
+	Setup();
 	s_rbSt = RbStats();
 	s_rbMode = RB_SYNC;
 	s_rbStopped = false;
@@ -491,10 +479,10 @@ static void TestEftRange()
 }
 
 // 0010: effect requests in the step. rewind: a re-run makes them again and each is checked against the first run's (hash and
-// handle); dedupe: a matching one gets the first run's handle back, the first run's unmatched ones are killed after the batch
+// handle) (0111: dedupe and duplicate removed)
 static void TestFx()
 {
-	Setup(false);
+	Setup();
 	s_rbMode = RB_SYNC;
 	s_rbStopped = false;
 	s_rbInStepNow = true;
@@ -517,12 +505,8 @@ static void TestFx()
 		}
 		return std::make_pair(answered, got);
 	};
-	for (int mode = 0; mode < 2; mode++)
 	{
-		s_rbFxRewind = mode == 0;
-		s_rbDedupe = mode == 1;
 		s_rbSt = RbStats();
-		s_rbFxKillList.clear();
 		s_rbFxNew.clear();
 		s_rbRerun = false;
 		RbRec(5).frame = 5;
@@ -531,31 +515,18 @@ static void TestFx()
 		run(5, { { 11, 0x01000001 }, { 22, 0x02000002 } });   // the first run: two effects
 		CHECK(s_rbSt.fxLive == 2 && RbRec(5).fx.size() == 2);
 		s_rbRerun = true;
-		if (mode == 0)
-		{
-			auto r = run(5, { { 11, 0x01000001 }, { 22, 0x02000002 } }); // the same requests, the same handles
-			CHECK(r.first == 0 && s_rbSt.fxSame == 2 && s_rbSt.fxDiff == 0);
-			RbFxEndRerunFrame(5);
-			run(5, { { 11, 0x01000001 }, { 33, 0x03000003 } });  // the second differs
-			CHECK(s_rbSt.fxSame == 3 && s_rbSt.fxDiff == 1);
-			RbFxEndRerunFrame(5);
-			run(5, { { 11, 0x01000009 } });                       // another handle; and one request fewer
-			RbFxEndRerunFrame(5);
-			CHECK(s_rbSt.fxSame == 3 && s_rbSt.fxDiff == 3 && s_rbFxKillList.empty());
-		}
-		else
-		{
-			auto r = run(5, { { 11, 0 }, { 33, 0x03000003 } });   // the first is answered with the first run's handle
-			CHECK(r.first == 1 && r.second == 0x01000001 && s_rbSt.fxReattached == 1 && s_rbSt.fxMade == 1);
-			RbFxEndRerunFrame(5);
-			CHECK(s_rbFxKillList.size() == 1 && s_rbFxKillList[0] == 0x02000002); // the first run's second: killed after the batch
-		}
+		auto r = run(5, { { 11, 0x01000001 }, { 22, 0x02000002 } }); // the same requests, the same handles
+		CHECK(r.first == 0 && s_rbSt.fxSame == 2 && s_rbSt.fxDiff == 0);
+		RbFxEndRerunFrame(5);
+		run(5, { { 11, 0x01000001 }, { 33, 0x03000003 } });  // the second differs
+		CHECK(s_rbSt.fxSame == 3 && s_rbSt.fxDiff == 1);
+		RbFxEndRerunFrame(5);
+		r = run(5, { { 11, 0x01000009 } });                   // another handle; and one request fewer; never answered here (0111)
+		RbFxEndRerunFrame(5);
+		CHECK(r.first == 0 && s_rbSt.fxSame == 3 && s_rbSt.fxDiff == 3 && s_rbSt.fxReattached == 0 && s_rbSt.fxMade == 0);
 	}
 	s_rbRerun = false;
 	s_rbInStepNow = false;
-	s_rbFxRewind = true;
-	s_rbDedupe = false;
-	s_rbFxKillList.clear();
 	s_rbMode = RB_OFF;
 }
 
@@ -563,7 +534,7 @@ static void TestFx()
 // f - 1 .. f, then the live frame f + 1 and its rollback, whose save point (f) a re-run took; each must give the first run's state
 static void TestSecondRollback()
 {
-	Setup(false);
+	Setup();
 	s_rbSt = RbStats();
 	s_rbMode = RB_SYNC;
 	s_rbStopped = false;
@@ -648,9 +619,9 @@ static void TestHuntAndGx2r()
 	CHECK(RbStateText().find("frame") != std::string::npos);
 }
 
-// 0013: the animation heap's size from the call before its block's allocation (vanilla's getter, the modpack's cave); the
-// load-address decoder the traced step uses; where an address lies (in the snapshot, left out of it, outside it)
-static void TestAnimAndTrace()
+// 0013: the animation heap's size from the call before its block's allocation (vanilla's getter, the modpack's cave)
+// (0115: the traced passes' tests removed with them)
+static void TestAnim()
 {
 	const uint32 call = RB_ANIM_SIZE_CALL;
 	auto bl = [](uint32 from, uint32 to) { return 0x48000001u | ((to - from) & 0x03FFFFFC); };
@@ -673,73 +644,13 @@ static void TestAnimAndTrace()
 	CHECK(!RbAnimRange(a, e));
 	memory_writeU32(call, 0x60000000);                    // not a call: no size
 	CHECK(RbAnimSize() == 0);
-	PPCInterpreter_t h{};
-	h.gpr[3] = 0x20000100;
-	h.gpr[4] = 0x10;
-	uint32 ea = 0;
-	CHECK(RbLoadEA(0x80A3FFF8, &h, ea) && ea == 0x200000F8);   // lwz r5, -8(r3)
-	CHECK(RbLoadEA(0x7CA3202E, &h, ea) && ea == 0x20000110);   // lwzx r5, r3, r4
-	CHECK(RbLoadEA(0xC0230004, &h, ea) && ea == 0x20000104);   // lfs f1, 4(r3)
-	CHECK(!RbLoadEA(0x90A30000, &h, ea));                      // stw: not a load
-	CHECK(!RbLoadEA(0x7CA3212E, &h, ea));                      // stwx: not a load
-	int src = -1, d = -1, s1 = -1, s2 = -1;
-	CHECK(RbStoreEA(0x90A3FFF8, &h, ea, src) && ea == 0x200000F8 && src == 5);   // stw r5, -8(r3)
-	CHECK(RbStoreEA(0x7CA3212E, &h, ea, src) && ea == 0x20000110 && src == 5);   // stwx r5, r3, r4
-	CHECK(!RbStoreEA(0x80A30000, &h, ea, src));
-	CHECK(RbTaintOp(0x7CA32214, d, s1, s2) && d == 5 && s1 == 3 && s2 == 4);     // add r5, r3, r4
-	CHECK(RbTaintOp(0x7C651B78, d, s1, s2) && d == 5 && s1 == 3 && s2 == 3);     // mr r5, r3 (or r5, r3, r3)
-	CHECK(RbTaintOp(0x38A30001, d, s1, s2) && d == 5 && s1 == 3);                // addi r5, r3, 1
-	CHECK(RbTaintOp(0x38A00001, d, s1, s2) && d == 5 && s1 == -1);               // li r5, 1: no source
-	Setup(false);
-	CHECK(RbAddrKind(A + 0x10) == 'i' && RbAddrKind(A + 0x1014) == 'x' && RbAddrKind(0x21000000) == 'o');
-	// a traced "step": three instructions at 0x02100000 (a load from outside the snapshot, a load from inside it, a store that
-	// changes the match clock), then the step's return; the fake interpreter runs them
-	memory_writeU32(0x02100000, 0x80A30000);              // lwz r5, 0(r3): r3 = 0x21000040, outside
-	memory_writeU32(0x02100004, 0x80C40000);              // lwz r6, 0(r4): r4 = A + 0x20, inside
-	memory_writeU32(0x02100008, 0x90A80000);              // stw r5, 0(r8): the clock, from the outside load
-	memory_writeU32(0x21000040, 0x1234);
-	memory_writeU32(RB_MATCH_CLOCK, 17);
-	g_exec = [](PPCInterpreter_t* c) {
-		CHECK(InterpretOnly(c));                    // 0014: the recompiler stays out while traced
-		const uint32 pc = c->instructionPointer;
-		if (pc == 0x02100008)
-			memory_writeU32(RB_MATCH_CLOCK, 20);
-		c->instructionPointer = pc == 0x02100008 ? RB_STEP_RET_SITE : pc + 4;
-	};
-	PPCInterpreter_t t{};
-	t.instructionPointer = 0x02100000;
-	t.gpr[3] = 0x21000040;
-	t.gpr[4] = A + 0x20;
-	t.gpr[8] = RB_MATCH_CLOCK;
-	s_rbTraceDone = false;
-	char path[] = "/tmp/rbtraceXXXXXX";
-	const int fd = mkstemp(path);
-	s_csLog.open(path);
-	RbTraceStep(&t, 236);
-	s_csLog.close();
-	CHECK(t.instructionPointer == RB_STEP_RET_SITE && s_rbTraceDone);
-	CHECK(!InterpretOnly(&t) && !InterpretOnly(nullptr));
-	CHECK(memory_readU32(RB_MATCH_CLOCK) == 20);
-	{
-		std::ifstream in(path);
-		std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-		CHECK(all.find("T 0 236 clock 0x02100008 0x00000000 17 20 draw") != std::string::npos);
-		CHECK(all.find("T 0 236 load 0x02100000 o 1 0x21000040 0x21000040 0x00001234 draw") != std::string::npos);
-		CHECK(all.find("load 0x02100004") == std::string::npos); // inside the snapshot: not an outside input
-		CHECK(all.find("TC 0 236 0x02100008 | 1 0x21000040 (outside: ") != std::string::npos); // 0015: the stored value's source
-		CHECK(all.find("not written in this pass") != std::string::npos);
-	}
-	if (fd >= 0)
-		close(fd);
-	unlink(path);
-	g_exec = nullptr;
 }
 
 // 0016: a battle's start forgets the display lists seen before it (run 9: stale menu lists over reused heap blocks); the
 // command pool stays; a begun list counts only once ended, with its used size
 static void TestGpuCmdBattle()
 {
-	Setup(false);
+	Setup();
 	RbGpuCmdBattleStart();
 	OnGpuCommandMemory(A + 0x3000, 0x1000, 0);           // the pool
 	OnGpuCommandMemory(A + 0x8000, 0x80000, 1);          // a menu list begun with 512 KiB ...
@@ -766,7 +677,7 @@ static void TestGpuCmdBattle()
 // reference undone by a restore before it; a handle on an object that isn't alive reported finished
 static void TestSoundHandles()
 {
-	Setup(false);
+	Setup();
 	s_rbMode = RB_SYNC;
 	s_rbStopped = false;
 	s_rbSndOn = s_rbSndHooked = true;
@@ -867,7 +778,7 @@ static void TestSoundHandles()
 // differs is made again
 static void TestSoundStarts()
 {
-	Setup(false);
+	Setup();
 	s_rbMode = RB_SYNC;
 	s_rbStopped = false;
 	s_rbSndOn = s_rbSndHooked = s_rbSndStartHooked = s_rbSndDedupe = true;
@@ -1064,7 +975,7 @@ static void TestSoundStarts()
 // 0018: the GPU drained before a restore; the restored pages reported to the buffer cache in runs; a re-run pass presents nothing
 static void TestGpuAndPresent()
 {
-	Setup(false);
+	Setup();
 	s_rbMode = RB_SYNC;
 	s_rbStopped = false;
 	s_rbSt = RbStats();
@@ -1103,7 +1014,7 @@ static void TestGpuAndPresent()
 // thread off the park list; the rendering area's bounds; a display list call whose first word isn't a packet is counted
 static void TestCondWakeAndDl()
 {
-	Setup(false);
+	Setup();
 	s_rbSt = RbStats();
 	s_rbParkNames = { "core0_scene_render" };
 	const uint32 t = 0x20100000, t2 = 0x20110000, name = 0x20200000, name2 = 0x20200100, cond = 0x20300000, ev = 0x20300100;
@@ -1162,13 +1073,12 @@ static void TestCondWakeAndDl()
 // skip an entry whose vtable isn't live
 static void TestTeardown()
 {
-	Setup(false);
+	Setup();
 	s_rbMode = RB_SYNC;
 	s_rbStopped = false;
 	s_rbSt = RbStats();
 	s_rbTdOn = s_rbTdHooked = true;
 	s_rbTdHeld.clear();
-	s_rbTdSafeOn = false;                                // 0044's optional rule (off by default): its own tests below
 	PPCInterpreter_t cpu{};
 	const uint32 obj = 0x22005000;
 	auto teardown = [&]() {
@@ -1236,10 +1146,8 @@ static void TestTeardown()
 	// 0043: a rollback every frame, back 2 (run 36's P71): a teardown in step 30 is dropped by the restores to 29 and 30 and held
 	// again by their re-runs of step 30; the re-run after the restore to 30 starts with step 30, whose hold took the newest live
 	// save's tag (32) and was dropped by the restore to 31, after which step 30 isn't re-run: lost. Now it's tagged 30 and kept
-	for (int retag = 1; retag >= 0; retag--)
-	{
+	{                                                    // (0112: the retag always on; CEMU_SMASH4_RB_TD_RETAG=0 removed)
 		s_rbMode = RB_SYNC;
-		s_rbTdRetagOn = retag != 0;
 		s_rbTdHeld.clear();
 		s_rbSt = RbStats();
 		s_rbTdFirstHolds = s_rbTdRetags = 0;
@@ -1247,7 +1155,7 @@ static void TestTeardown()
 		teardown();
 		RbTdOnSave(31);
 		RbTdOnRestore(29);                               // back to 29: dropped
-		CHECK(s_rbTdHeld.empty() && s_rbTdTag == (retag ? 29u : 31u));
+		CHECK(s_rbTdHeld.empty() && s_rbTdTag == 29u);
 		RbTdOnSave(30);                                  // the re-run's step 29 ends; its step 30 holds it again
 		teardown();
 		CHECK(s_rbTdHeld.size() == 1 && s_rbTdHeld[0].tag == 30);
@@ -1255,64 +1163,32 @@ static void TestTeardown()
 		RbTdOnSave(32);
 		RbTdOnRestore(30);                               // back to 30: dropped; the re-run's first step holds it again
 		teardown();
-		CHECK(s_rbTdHeld.size() == 1 && s_rbTdHeld[0].tag == (retag ? 30u : 32u) && s_rbTdFirstHolds == 1);
+		CHECK(s_rbTdHeld.size() == 1 && s_rbTdHeld[0].tag == 30u && s_rbTdFirstHolds == 1);
 		RbTdOnSave(31);
 		RbTdOnSave(32);                                  // the live step 32
 		RbTdOnSave(33);
 		RbTdOnRestore(31);                               // back to 31: step 30 isn't re-run any more
-		CHECK(s_rbTdHeld.size() == (retag ? 1u : 0u) && s_rbTdRetags == (retag ? 3u : 0u));
+		CHECK(s_rbTdHeld.size() == 1u && s_rbTdRetags == 3u);
 		RbTdOnSave(30 + RbTdReach() + 1);                // out of reach: let go (no guest thread here: counted as leaked)
-		CHECK(s_rbTdHeld.empty() && s_rbSt.tdDropped == (retag ? 1u : 0u) && s_rbSt.tdUndone == (retag ? 2u : 3u));
+		CHECK(s_rbTdHeld.empty() && s_rbSt.tdDropped == 1u && s_rbSt.tdUndone == 2u);
 		RbTagLog("test:");
 		CHECK(s_rbTdFirstHolds == 0 && s_rbTdRetags == 0);
 	}
-	s_rbTdRetagOn = true;
-	// 0044: a save the coming rollback goes back past makes nothing (run 37: the frees made there were undone, the blocks leaked)
-	// (CEMU_SMASH4_RB_TD_SAFE=1, off by default); by default a deferred free a restore undid is held again (below)
+	// 0044: a deferred free a restore undid is held again (0112: 0044's CEMU_SMASH4_RB_TD_SAFE wait removed)
 	const uint32 from0 = s_rbFrom;
 	const uint64 first0 = s_rbFirstFrame;
-	s_rbTdSafeOn = true;
 	s_rbMode = RB_SYNC;
 	s_rbEvery = 4;
 	s_rbDepth = 2;
 	s_rbRerun = false;
 	s_rbFirstFrame = 0;
-	s_rbFrom = 240;
-	CHECK(RbTdSaveSafe(16));                             // no rollback before frame 240
 	s_rbFrom = 0;
-	CHECK(RbTdSaveSafe(13) && RbTdSaveSafe(14) && !RbTdSaveSafe(15) && !RbTdSaveSafe(16)); // the rollback after save 16 goes back to 14
-	s_rbRerun = true;
-	s_rbToFrame = 15;                                    // that batch's re-run saves 15 and 16: the next rollback goes back to 18
-	CHECK(RbTdSaveSafe(15) && RbTdSaveSafe(16));
-	s_rbEvery = 1;                                       // every frame: of a batch for 20 (saves 20, 21), the next goes back to 20
-	s_rbToFrame = 20;
-	CHECK(RbTdSaveSafe(20) && !RbTdSaveSafe(21));
-	s_rbRerun = false;
-	CHECK(!RbTdSaveSafe(20));                            // a live save: the rollback right after it goes back past it
-	s_rbMode = RB_MISPREDICT;
-	s_rbWin = true;
-	s_rbWinStart = 30;
-	CHECK(RbTdSaveSafe(30) && !RbTdSaveSafe(31));
-	s_rbWin = false;
-	CHECK(RbTdSaveSafe(31));
-	s_rbMode = RB_SAVE;
-	CHECK(RbTdSaveSafe(15));
-	s_rbMode = RB_SYNC;
-	s_rbTdSafeOn = false;
-	CHECK(RbTdSaveSafe(21));
-	s_rbTdSafeOn = true;
-	s_rbEvery = 4;
 	s_rbSt = RbStats();
 	s_rbTdHeld.clear();
 	s_rbTdMade.clear();
 	s_rbTdHeld.push_back({ 1, obj, 3 });
-	RbTdOnSave(16);                                      // due (1 < 16 - reach), but unsafe: it waits
-	CHECK(s_rbTdHeld.size() == 1 && s_rbTdWaitSaves == 1 && s_rbTdWaitEntries == 1 && s_rbSt.tdDropped == 0);
-	RbTdOnSave(17);                                      // safe: made (no guest thread here: counted as leaked)
-	CHECK(s_rbTdHeld.empty() && s_rbSt.tdDropped == 1 && s_rbTdWaitSaves == 1);
-	s_rbTdHeld.push_back({ 1, obj, 3 });
-	RbTdOnSave(72);                                      // unsafe, but it waited RB_TD_WAIT_MAX frames past its first chance
-	CHECK(s_rbTdHeld.empty() && s_rbTdLate == 1 && s_rbSt.tdDropped == 2);
+	RbTdOnSave(16);                                      // due (1 < 16 - reach): made (no guest thread here: counted as leaked)
+	CHECK(s_rbTdHeld.empty() && s_rbSt.tdDropped == 1);
 	// a restore back past the save that made one: an effect-library deferred free is held again, a model release is only counted
 	const RbTdHeld df{ 5, 0x10600000, 0x22011020, 0x02005660, RB_TD_DEFER_SITE }, rel{ 5, obj, 3, 0x02005550, RB_TDV_SITE[4] };
 	RbTdNoteMade(14, df);
@@ -1337,21 +1213,15 @@ static void TestTeardown()
 	CHECK(!RbTdAgainFreed(t2) && s_rbTdRemade == 1 && s_rbTdRemakeFree == 1);
 	s_rbEftLo = lo0;
 	s_rbTdHeld.clear();
-	s_rbTdRemakeOn = false;
-	RbTdNoteMade(15, df);
-	RbTdOnRestore(14);
-	CHECK(s_rbTdHeld.empty() && s_rbTdUndoneOther == 2 && s_rbTdMade.size() == 1);
-	s_rbTdRemakeOn = true;
 	s_rbTdHeld.push_back({ 20, obj, 3 });
 	RbTdOnSave(14 + RbTdReach() + 3);                    // made at 14: no restore reaches it any more
 	CHECK(s_rbTdMade.empty());
 	RbTagLog("test:");
-	CHECK(s_rbTdWaitSaves == 0 && s_rbTdLate == 0 && s_rbTdUndoneMade == 0 && s_rbTdAgain == 0 && s_rbTdRemade == 0 && s_rbTdRemakeFree == 0);
+	CHECK(s_rbTdUndoneMade == 0 && s_rbTdAgain == 0 && s_rbTdRemade == 0 && s_rbTdRemakeFree == 0);
 	s_rbTdHeld.clear();
 	s_rbEvery = 1;
 	s_rbFrom = from0;
 	s_rbFirstFrame = first0;
-	s_rbTdSafeOn = false;
 	s_rbMode = RB_OFF;
 	s_rbTdHooked = false;
 	// 0021: a rollback's time by thread kind
@@ -1404,7 +1274,7 @@ static void TestTeardown()
 // skipped only in re-run passes
 static void TestHeapCheckAndRender()
 {
-	Setup(false);
+	Setup();
 	s_rbMode = RB_SYNC;
 	s_rbStopped = false;
 	s_rbSt = RbStats();
@@ -1910,7 +1780,7 @@ static void TestHeapCheckAndRender()
 	}
 	// 0029: writes made after a save (0028's kills before a restore) put back to the save's state, left-out bytes kept
 	{
-		Setup(false);
+		Setup();
 		s_frame = 1;
 		RbSave(1, true);
 		const uint32 v0 = memory_readU32(A + 0x9100), x0 = memory_readU32(A + 0x1014);
@@ -1922,7 +1792,7 @@ static void TestHeapCheckAndRender()
 		CHECK(n >= 2 && memory_readU32(A + 0x9100) == v0 && memory_readU32(A + 0x1014) == x0 + 7);
 	}
 	// 0024: a heap left damaged by a restore (a block header in a left-out range) put back whole by the repair
-	Setup(false);
+	Setup();
 	s_frame = 1;
 	RbSave(1, true);
 	memory_writeU32(A + 0x6100, 0x11111111);             // the save point's header word
@@ -1956,7 +1826,7 @@ static void TestPads()
 // their blocks, looked for again when one changes; what the command manager and GX2's command buffers do before a restore
 static void TestEftFrameBuffers()
 {
-	Setup(false);
+	Setup();
 	const uint32 H = A + 0x8000;                         // a fake effect heap in region a (pages 8 ..)
 	memset(memory_base + H, 0, 0x8000);
 	memory_writeU32(H, RB_EXPH);
@@ -2133,7 +2003,7 @@ static void TestEftFrameBuffers()
 // live frames'), copied before the restore, written back after it when the block is the same one or free at the restored point
 static void TestPendingKeep()
 {
-	Setup(false);
+	Setup();
 	const uint32 H = A + 0x10000;                        // a fake effect heap in region a
 	memset(memory_base + H, 0, 0x10000);
 	memory_writeU32(H, RB_EXPH);
@@ -2236,7 +2106,7 @@ static void TestPendingKeep()
 // gets the copy (the logic thread's and those outside a batch don't), and the pending lists' copies have their ring binds moved
 static void TestEftRingCopy()
 {
-	Setup(false);
+	Setup();
 	const int mode0 = s_rbMode;
 	s_rbMode = RB_SYNC;
 	s_rbDkMode = RB_DK_COUNT;
@@ -2357,7 +2227,7 @@ static void TestEftRingCopy()
 // call hands the GPU and new at the batch's end; a pending list changed while a redirected list is built is counted (past the redirect)
 static void TestDlCallCopy()
 {
-	Setup(false);
+	Setup();
 	const int mode0 = s_rbMode;
 	s_rbMode = RB_SYNC;
 	s_rbDkMode = RB_DK_COUNT;
@@ -2457,15 +2327,15 @@ static void TestDlCallCopy()
 }
 
 // 0054: display lists copied with their frame when they end; after a restore to point P the copies of frames P-2 and P-1 that differ
-// from memory written back in build order (count: only compared), the copies of P on dropped, old ones aged out; the sound stream's FS
+// from memory compared (0113: the write-back, DL_KEEP=on, removed), the copies of P on dropped, old ones aged out; the sound stream's FS
 // objects left out of the snapshot (inside it only), its idle wait recognised, a rollback's wait for it ending at once when idle and
 // giving up (counted) when not
 static void TestDlKeepAndStream()
 {
-	Setup(false);
+	Setup();
 	const int mode0 = s_rbMode;
 	s_rbMode = RB_SYNC;
-	s_rbDkMode = RB_DK_ON;
+	s_rbDkMode = RB_DK_COUNT;
 	RbDkReset();
 	RbDkLog("test:");
 	const uint32 AR[3] = { A + 0x20000, A + 0x24000, A + 0x28000 }; // three arenas, used in turn by frame
@@ -2514,33 +2384,31 @@ static void TestDlKeepAndStream()
 	s_rbRerun = false;
 	CHECK(RedirectDisplayList(AR[9 % 3], 0x80000) == AR[9 % 3]); // a live pass: built in place
 	RbDkAtBatchEnd();
-	CHECK(s_rbDkSame == 1 && s_rbDkDiffer == 1 && s_rbDkDifferBytes == 0x10 && s_rbDkWritten == 1 && memory_base[AR[13 % 3]] == 0x44);
+	CHECK(s_rbDkSame == 1 && s_rbDkDiffer == 1 && s_rbDkDifferBytes == 0x10 && memory_base[AR[13 % 3]] == 0x55);   // not written back
 	CHECK(!s_rbDrBatch && s_rbDrPend.empty() && s_rbDrDone.empty() && s_rbDrBatchLogged == 1); // 0056: the batch logged
 	s_logicThread = 1;
 	OnGpuCommandMemory(AR[11 % 3], 0x20, 2);             // outside a batch
 	SkipDisplayListCall();
 	s_logicThread = 0;
 	CHECK(s_rbDrBadOutside == 1 && s_rbDrCallsOther == 1);
-	// count: compared, not written
-	s_rbDkMode = RB_DK_COUNT;
+	// again: compared, not written
 	RbDkAtRestore(14);
 	memset(memory_base + AR[12 % 3], 0x77, 0x10);
 	RbDkAtBatchEnd();
-	CHECK(s_rbDkDiffer == 2 && s_rbDkWritten == 1 && memory_base[AR[12 % 3]] == 0x77);
+	CHECK(s_rbDkDiffer == 2 && memory_base[AR[12 % 3]] == 0x77);
 	RbDkLog("test:");
 	CHECK(s_rbDrRollbacks == 0 && s_rbDkRecorded == 0 && s_rbDkDiffer == 0 && s_rbDrRedirected == 0 && s_rbDrBadOutside == 0);
 	// 0056: lists the game changed after their end (run 50: placeholder packets filled in) are kept as they are now, not put back
 	// to their end-time copies (P116's crash)
-	s_rbDkMode = RB_DK_ON;
 	memset(memory_base + AR[13 % 3] + 0x20, 0xBE, 8);
 	RbDkAtRestore(14);
 	CHECK(s_rbDrPatched == 2 && s_rbDrPend.size() == 2);   // 12's (0x77 since the count test) and 13's
 	RbDkAtBatchEnd();
-	CHECK(s_rbDkSame == 2 && s_rbDkDiffer == 0 && s_rbDkWritten == 0 && memory_base[AR[13 % 3] + 0x20] == 0xBE && memory_base[AR[12 % 3]] == 0x77);
-	RbDkAtRestore(14);                                   // changed during the batch: written back to the bytes before the restore
+	CHECK(s_rbDkSame == 2 && s_rbDkDiffer == 0 && memory_base[AR[13 % 3] + 0x20] == 0xBE && memory_base[AR[12 % 3]] == 0x77);
+	RbDkAtRestore(14);                                   // changed during the batch: counted against the bytes before the restore
 	memset(memory_base + AR[13 % 3] + 0x20, 0x11, 4);
 	RbDkAtBatchEnd();
-	CHECK(s_rbDkDiffer == 1 && s_rbDkWritten == 1 && memory_base[AR[13 % 3] + 0x20] == 0xBE);
+	CHECK(s_rbDkDiffer == 1 && s_rbDkDifferBytes == 4 && memory_base[AR[13 % 3] + 0x20] == 0x11);
 	// the same address pending twice (a list built every frame at one place): taken once
 	build(15, 0x21);
 	s_frame = 16;
@@ -2550,7 +2418,6 @@ static void TestDlKeepAndStream()
 	RbDkAtBatchEnd();
 	RbDkLog("test:");
 	// aged out: a copy older than the ring + 3 frames goes at the next list; no pending lists at a rollback before it
-	s_rbDkMode = RB_DK_ON;
 	build(40, 1);
 	CHECK(s_rbDk.size() == 1 && s_rbDk.front().frame == 40);
 	RbDkAtRestore(30);
@@ -2563,7 +2430,7 @@ static void TestDlKeepAndStream()
 	RbDkAtRestore(42);
 	CHECK(s_rbDrPend.empty() && s_rbDrNoPend == 2);
 	RbDkAtBatchEnd();
-	s_rbDkMode = RB_DK_ON;
+	s_rbDkMode = RB_DK_COUNT;
 	RbDkLog("test:");
 	// the stream: its FS objects left out where they're in the snapshot
 	s_rbStreamMode = RB_STREAM_WAIT;
@@ -2604,7 +2471,7 @@ static void TestDlKeepAndStream()
 // 0060: 0046's torn-down render data's model instances released some frames later; a rollback's parts timed; the light heap check
 static void TestRdDefer()
 {
-	Setup(false);
+	Setup();
 	s_rbStopped = false;
 	s_rbRdDef.clear();
 	RbRdLog("test:");
@@ -2679,139 +2546,33 @@ static void TestRdDefer()
 	s_rbHeapCheckBuilt = false;
 }
 
-// 0061: a draw read by the GPU from bytes no draw call built there
+// 0061: the GPU frames since the newest restore (Latte's thread), the match timer (0118: 0061's detector and its tests removed)
 static void TestFxJump()
 {
-	Setup(false);
+	Setup();
 	s_rbSession = true;
-	s_fjOn = true;
-	s_fjScope = 2;                                       // 0062: the rendering area too (CEMU_SMASH4_FXJUMP=2)
-	s_fjRecs.clear();
-	s_fjEvents.clear();
-	RbFjLog("test:");
-	const uint32 U = RB_RENDER_START + 0x101B40;        // a uniform block behind a model instance, in the rendering area
-	const uint32 I = RB_RENDER_START + 0x100000;        // the instance
-	const uint32 C = 0x0E400000;                         // the effect copy (0058)
-	auto put = [&](uint32 a, float x) { for (uint32 o = 0; o < 0x40; o += 4) { uint32 v; float f = x + o; memcpy(&v, &f, 4); memory_writeU32(a + o, v); } };
 	const uint64 gen = s_gcGen.load();
 	uint64 restores = 0;
 	RbFjSwap(gen, restores);
 	for (int i = 0; i < 5; i++)
 		RbFjSwap(gen, restores);                         // quiet frames
-	const uint32 rng[3] = { U, 0x40, 1 };
-	// built in the live frame 2299, drawn as built
-	s_dvLiveFrame = 2299;
-	put(U, 1.0f);
-	RbDvBind(1, 0, U, 0x40);
-	RbFjBuild();
-	CHECK(s_fjBuilt == 1 && s_fjRecs.count(U) && s_fjRecs[U].bytes.size() == 0x40);
-	RbFjGpuDraw(rng, 1, 0x11, 0x22, restores);
-	CHECK(s_fjNewest == 1 && s_fjChecked == 1);
-	RbFjBuild();                                         // nothing bound since the last draw: nothing recorded
-	CHECK(s_fjBuilt == 1);
-	// a later build of other bytes; the GPU reads the earlier one's: an earlier build, not flagged
-	s_dvLiveFrame = 2300;
-	put(U, 2.0f);
-	RbDvBind(1, 0, U, 0x40);
-	RbFjBuild();
-	put(U, 1.0f);
-	RbFjGpuDraw(rng, 1, 0x11, 0x22, restores);
-	CHECK(s_fjOlder == 1 && s_fjFlagRb == 0 && s_fjFlagQuiet == 0);
-	// a restore, then the instance's bytes rewritten (a re-run's new instance there): flagged after the restore
+	CHECK(g_fjSinceRestore == 1000 && g_fjFrame == 6);
 	restores++;
-	s_fjLastK = 2300;                                    // the K line's numbering (the live save)
-	s_fjLastP0 = 2296;
 	RbFjSwap(gen, restores);
-	put(U, 500.0f);
-	RbFjGpuDraw(rng, 1, 0x11, 0x22, restores);
-	CHECK(s_fjFlagRb == 1 && s_fjEvents.size() == 1);
-	if (s_fjEvents.size() == 1)
-	{
-		const RbFjEvent& e = s_fjEvents[0];
-		CHECK(e.addr == U && e.read == U && e.hasRow && e.row == 0 && e.diffWords == 16 && e.builtFrame == 2300 && e.lastK == 2300 && e.sinceRestore == 0);
-		CHECK(RbFjFloat(e.built) == 2.0f && RbFjFloat(e.drawn) == 500.0f);
-	}
-	// the GPU reads the copy of a block (0058 / 0059) whose bytes are the build's: as built; outside the copy's maps: not mapped
-	put(U, 2.0f);
-	RbDvBind(1, 0, U, 0x40);
-	RbFjBuild();
-	put(C, 2.0f);
-	put(U, 900.0f);                                      // the original rewritten by the re-run: the copy is what's drawn
-	RbFjSetCopy({ { U, 0x40, C } }, C, C + 0x1000);
-	const uint32 rc[6] = { C, 0x40, 1, C + 0x800, 0x40, 1 };
-	const uint64 newest0 = s_fjNewest;
-	RbFjGpuDraw(rc, 2, 0x11, 0x22, restores);
-	CHECK(s_fjNewest == newest0 + 1 && s_fjCopyReads == 2 && s_fjCopyUnmapped == 1 && s_fjFlagRb == 1);
-	put(C, 7.0f);                                        // a copy that isn't the build: flagged, read from the copy
-	RbFjGpuDraw(rc, 1, 0x11, 0x22, restores);
-	CHECK(s_fjFlagRb == 2 && s_fjEvents.size() == 2 && s_fjEvents[1].read == C && s_fjEvents[1].addr == U);
-	// a buffer no draw call bound: not recorded; outside both regions: not looked at
-	const uint32 r2[6] = { RB_RENDER_START + 0x200000, 0x40, 1, 0x30000000, 0x40, 1 };
-	RbFjGpuDraw(r2, 2, 0x11, 0x22, restores);
-	CHECK(s_fjUnrecorded == 1);
-	// 4 GPU frames after the restore: quiet
+	CHECK(g_fjSinceRestore == 0);
 	for (int i = 0; i < 4; i++)
 		RbFjSwap(gen, restores);
-	RbFjGpuDraw(rng, 1, 0x11, 0x22, restores);
-	CHECK(s_fjFlagQuiet == 1 && s_fjEvents.size() == 3 && s_fjEvents[2].sinceRestore == 4);
-	RbFjSwap(gen, restores);
-	CHECK(s_fjFramesQuiet == 1);
-	// written as FJ lines: the timer, the nearest teardown and the instance holding the address
-	{
-		std::unique_lock _tl(s_rbRdTornMutex);
-		s_rbRdTornList.clear();
-		RbRdTorn t{ 2299, 2296, A + 0x3800, A + 0x3900, {} };
-		t.e[0] = I;
-		s_rbRdTornList.push_back(t);
-	}
+	CHECK(g_fjSinceRestore == 4 && g_fjFrame == 11);
 	CHECK(RbFjTimer(2300) == "0:25.33" && RbFjTimer(220) == "1:00.00" && RbFjTimer(100) == "before the match");
-	const fs::path cs = ActiveSettings::GetUserDataPath("fjtest_checksums.log");
-	s_csLog.open(cs);
-	RbFjDrain();
-	s_csLog.close();
-	{
-		std::ifstream in(cs);
-		std::string line, all;
-		int n = 0;
-		while (std::getline(in, line))
-		{
-			n++;
-			all += line + "\n";
-		}
-		CHECK(n == 3 && s_fjLinesRb == 2 && s_fjLinesQuiet == 1 && s_fjEvents.empty());
-		CHECK(all.find("FJ 2300 timer 0:25.33 gpu ") != std::string::npos && all.find("restore+0 rollback 2300 <- 2296 RT 2299 (-1)") != std::string::npos);
-		CHECK(all.find(fmt::format("in torn-down instance 0x{:08x}+0x1b40 (RT 2299)", I)) != std::string::npos);
-		CHECK(all.find("built (2 6 10 14) drawn (500 504 508 512)") != std::string::npos);
-		CHECK(all.find(fmt::format("read from the copy 0x{:08x}", C)) != std::string::npos && all.find(" quiet rollback") != std::string::npos);
-	}
-	fs::remove(cs);
-	{
-		std::unique_lock _tl(s_rbRdTornMutex);
-		s_rbRdTornList.clear();
-	}
-	RbFjLog("test:");
-	CHECK(s_fjBuilt == 0 && s_fjChecked == 0 && s_fjFlagRb == 0 && s_fjFlagQuiet == 0 && s_fjLinesRb == 0 && s_fjCopyReads == 0 && s_fjUnrecorded == 0);
-	// off: nothing recorded
-	s_fjOn = false;
-	RbDvBind(1, 0, U, 0x40);
-	RbFjBuild();
-	CHECK(s_fjBuilt == 0 && t_fjFresh == 0);
-	s_fjRecs.clear();
-	s_fjLateList.clear();
 	RbFjSetCopy({}, 0, 0);
-	s_fjScope = 1;
 }
 
-// 0062: the game's writes after a draw call, the effect heap only, records across sizes and kinds, the released instances watched
+// 0062: the released instances watched (0118: the second hash of the draw calls' bytes removed with 0061's detector)
 static void TestFxJump62()
 {
-	Setup(false);
+	Setup();
 	s_rbSession = true;
 	s_fjOn = true;
-	s_fjScope = 1;
-	s_fjRecs.clear();
-	s_fjLateList.clear();
-	s_fjEvents.clear();
 	s_fwEvents.clear();
 	s_fwW.clear();
 	s_fwN = 0;
@@ -2825,44 +2586,6 @@ static void TestFxJump62()
 	for (int i = 0; i < 6; i++)
 		RbFjSwap(gen, restores);                         // quiet frames
 	s_dvLiveFrame = 2299;
-	// a uniform block the game fills after its draw call: hashed again at the live save, then drawn as the game left it
-	put(E, 1.0f);
-	RbDvBind(1, 0, E, 0x40);
-	RbFjBuild();
-	CHECK(s_fjBuilt == 1 && s_fjLateList.size() == 1 && s_fjRecs[E].lateQueued);
-	put(E, 3.0f);
-	RbFjLate();
-	CHECK(s_fjLateChecked == 1 && s_fjLateNew == 1 && s_fjLateList.empty() && s_fjRecs[E].cnt == 2 && s_fjRecs[E].e[1].late);
-	const uint32 re[3] = { E, 0x40, 1 };
-	RbFjGpuDraw(re, 1, 0x11, 0x22, restores);
-	CHECK(s_fjAsLate == 1 && s_fjFlagQuiet == 0 && s_fjChecked == 1);
-	RbFjLate();                                          // nothing built since: nothing hashed
-	CHECK(s_fjLateChecked == 1);
-	// the same address used again with another size and kind (the rings come round): the earlier build kept
-	put(E, 10.0f);
-	RbDvBind(1, 0, E, 0x40);
-	RbFjBuild();
-	put(E, 20.0f, 0x20);
-	RbDvBind(0, 0, E, 0x20);
-	RbFjBuild();
-	CHECK(s_fjRecs[E].cnt == 4 && s_fjRecs[E].e[s_fjRecs[E].newest].kind == 0 && s_fjRecs[E].e[s_fjRecs[E].newest].size == 0x20);
-	put(E, 10.0f);                                       // the GPU reads the earlier build's bytes as a uniform block
-	const uint64 older0 = s_fjOlder;
-	RbFjGpuDraw(re, 1, 0x11, 0x22, restores);
-	CHECK(s_fjOlder == older0 + 1 && s_fjFlagQuiet == 0);
-	put(E, 77.0f);                                       // bytes no build made: flagged
-	RbFjGpuDraw(re, 1, 0x11, 0x22, restores);
-	CHECK(s_fjFlagQuiet == 1 && s_fjEvents.size() == 1 && s_fjEvents[0].size == 0x20);
-	// the rendering area isn't recorded or checked with CEMU_SMASH4_FXJUMP=1
-	const uint32 U = RB_RENDER_START + 0x300000;
-	put(U, 1.0f);
-	const uint64 built0 = s_fjBuilt;
-	RbDvBind(1, 1, U, 0x40);
-	RbFjBuild();
-	const uint32 ru[3] = { U, 0x40, 1 };
-	const uint64 unrec0 = s_fjUnrecorded;
-	RbFjGpuDraw(ru, 1, 0x11, 0x22, restores);
-	CHECK(s_fjBuilt == built0 && !s_fjRecs.count(U) && s_fjUnrecorded == unrec0);
 	// an instance released at a restore: the GPU's reads of its bytes compared with them as they were just before the release
 	const uint32 I = RB_RENDER_START + 0x100000;
 	put(I + 0x1B40, 5.0f);
@@ -2872,22 +2595,17 @@ static void TestFxJump62()
 	RbFwWatchInst(0, true);                              // no instance: nothing
 	CHECK(s_fwN == 1 && s_fwWatchedRestore == 1 && s_fwWatchedDeferred == 0);
 	const uint32 rw[6] = { I + 0x1B40, 0x40, 1, I + 0x1BC0, 0x40, 2 };
-	RbFjGpuDraw(rw, 1, 0x33, 0x44, restores);            // unchanged
+	RbFjGpuDraw(rw, 1, 0x33, 0x44);                      // unchanged
 	CHECK(s_fwReads == 1 && s_fwReadsChanged == 0 && s_fwEvents.size() == 1);
 	put(I + 0x1B40, 500.0f);                             // a new instance's bytes there
-	RbFjGpuDraw(rw, 1, 0x33, 0x44, restores);            // changed, the same buffer: counted, one line already
+	RbFjGpuDraw(rw, 1, 0x33, 0x44);                      // changed, the same buffer: counted, one line already
 	CHECK(s_fwReads == 2 && s_fwReadsChanged == 1 && s_fwEvents.size() == 1);
 	put(I + 0x1BC0, 600.0f);
-	RbFjGpuDraw(rw + 3, 1, 0x33, 0x44, restores);
+	RbFjGpuDraw(rw + 3, 1, 0x33, 0x44);
 	CHECK(s_fwReads == 3 && s_fwReadsChanged == 2 && s_fwEvents.size() == 2 && s_fwEvents[1].changed == 16 && s_fwEvents[1].row == 0x1BC0);
 	const uint32 far[3] = { I + 0x2000, 0x40, 1 };       // past its 0x2000 bytes
-	RbFjGpuDraw(far, 1, 0x33, 0x44, restores);
+	RbFjGpuDraw(far, 1, 0x33, 0x44);
 	CHECK(s_fwReads == 3);
-	// a flag before the match: counted, no line
-	s_dvLiveFrame = 100;
-	put(E, 99.0f);
-	RbFjGpuDraw(re, 1, 0x11, 0x22, restores);
-	CHECK(s_fjEvents.size() == 2);
 	const fs::path cs = ActiveSettings::GetUserDataPath("fj62test_checksums.log");
 	s_csLog.open(cs);
 	RbFjDrain();
@@ -2901,7 +2619,7 @@ static void TestFxJump62()
 			n++;
 			all += line + "\n";
 		}
-		CHECK(n == 3 && s_fjLinesQuiet == 1 && s_fjLinesPre == 1 && s_fwLines == 2 && s_fwEvents.empty());
+		CHECK(n == 2 && s_fwLines == 2 && s_fwEvents.empty());
 		CHECK(all.find(fmt::format("quiet instance 0x{:08x} released at 2299 (at a restore, 0046) read v{:08x}+40 (+0x1b40 in it) words changed 0 of 16 vs", I, I + 0x1B40)) != std::string::npos);
 		CHECK(all.find(fmt::format("read p{:08x}+40 (+0x1bc0 in it) words changed 16 of 16, first at +0x1bc0: before (6 10 14 18) now (600 604 608 612)", I + 0x1BC0)) != std::string::npos);
 	}
@@ -2913,15 +2631,13 @@ static void TestFxJump62()
 	RbFwWatchInst(I, true);
 	CHECK(s_fwWatchedDeferred == 1);
 	RbFjLog("test:");
-	CHECK(s_fjLateChecked == 0 && s_fwWatchedRestore == 0 && s_fwWatchedDeferred == 0 && s_fwReads == 0 && s_fwLines == 0 && s_fjAsLate == 0 && s_fjLinesPre == 0);
+	CHECK(s_fwWatchedRestore == 0 && s_fwWatchedDeferred == 0 && s_fwReads == 0 && s_fwLines == 0);
 	// off: no watch
 	s_fjOn = false;
 	s_fwW.clear();
 	s_fwN = 0;
 	RbFwWatchInst(I, false);
 	CHECK(s_fwN == 0);
-	s_fjRecs.clear();
-	s_fjLateList.clear();
 	s_rbEftLo = 0;
 	s_rbEftHi = 0;
 	s_frame = 0;
@@ -2932,7 +2648,7 @@ static void TestFxJump62()
 // after each batch the first run's, the merged frames refused as targets, a rollback across them whole; =all makes every one
 static void TestMergedSaves()
 {
-	Setup(false);
+	Setup();
 	s_rbSt = RbStats();
 	s_rbMode = RB_SYNC;
 	s_rbStopped = false;
@@ -3032,13 +2748,12 @@ static void TestMergedSaves()
 	s_frame = 0;
 }
 
-// 0063: the draws of chosen live frames written with their bytes; FXJUMP=watch keeps 0062's watch and drops the FJ check; presents
+// 0063: the draws of chosen live frames written with their bytes; FXJUMP=watch keeps 0062's watch (0118: the FJ check removed); presents
 // timed, batches by wall time
 static void TestFxDraws63()
 {
-	Setup(false);
+	Setup();
 	s_rbSession = true;
-	s_gcMode = 0;
 	s_fjOn = false;
 	RbFdParse("2290-2310,3565-3595,junk,9-3");
 	CHECK(s_fdN == 2 && s_fdSetting == "2290-2310,3565-3595" && GpuDrawCheckOn());
@@ -3067,20 +2782,13 @@ static void TestFxDraws63()
 	}
 	RbFdParse(nullptr);
 	CHECK(s_fdN == 0 && s_fdSetting.empty() && !GpuDrawCheckOn());
-	// FXJUMP=watch: nothing recorded at draw calls, nothing checked; the watch is on
+	// FXJUMP=watch: the watch is on
 	s_fjOn = true;
-	s_fjScope = 0;
-	s_fjRecs.clear();
-	const uint64 built0 = s_fjBuilt.load();
-	RbDvBind(1, 0, E, 0x40);
-	RbFjBuild();
-	CHECK(s_fjBuilt.load() == built0 && s_fjRecs.empty());
 	s_fwN = 1;
 	CHECK(FwWatching());
 	s_fwN = 0;
 	CHECK(!FwWatching());
 	s_fjOn = false;
-	s_fjScope = 1;
 	// presents: one 30 ms after the one before is late (over 20 and 25 ms), within 2 presents of a restore
 	RbPtLog("test:");
 	g_ptLast = 0;
@@ -3253,13 +2961,13 @@ static void TestPassSplit65()
 	s_logicThread = lt0;
 }
 
-// 0066: the heap check sampled (the walk before every Nth restore), the late presents' LP lines, the batch's other-thread ring binds
-// moved to draw side K's block (CEMU_SMASH4_RB_EFT_RINGSHIFT), the pending ranges' bytes from the kick image (RANGES_AT=kick)
+// 0066: the heap check before restores only (0108: the sampled walk removed), the late presents' LP lines; the rings' copy and 0069's
+// view binds (0109: 0066 - 0068's ring shift and kick images removed)
 static void TestEft66()
 {
-	Setup(false);
+	Setup();
 	s_rbStopped = false;
-	// the heap check, sampled every 3rd restore
+	// the heap check before restores only (restore, the default; 0108: 0066's sampling removed)
 	{
 		const uint32 H = A + 0x2000, b1 = A + 0x2100;
 		memset(memory_base + H, 0, 0x400);
@@ -3276,17 +2984,12 @@ static void TestEft66()
 		s_rbHeapCheckBuilt = false;
 		s_rbHeapCheckOn = true;
 		s_rbHcLight = true;
-		s_rbHcSample = 3;
-		s_rbHcSampleAt = 0;
-		s_rbHcSampleSkipped = 0;
 		const uint64 c0 = s_rbHcCalls;
-		CHECK(RbHeapsCheck("before a restore") && s_rbHcCalls == c0 + 1);          // the 1st walks
+		CHECK(RbHeapsCheck("before a restore") && s_rbHcCalls == c0 + 1);          // walks
 		memory_writeU32(b1 + 8, b1);                     // a broken back link
-		CHECK(RbHeapsCheck("before a restore") && RbHeapsCheck("before a restore") && s_rbHcSampleSkipped == 2 && s_rbHcCalls == c0 + 1);
-		CHECK(RbHeapsCheck("after a restore") && s_rbHcSampleSkipped == 2);        // light: left out, not a sample
-		CHECK(!RbHeapsCheck("before a restore") && s_rbHcCalls == c0 + 2 && s_rbHeapBad);  // the 4th walks: found
+		CHECK(RbHeapsCheck("after a restore") && s_rbHcCalls == c0 + 1);           // light: left out
+		CHECK(!RbHeapsCheck("before a restore") && s_rbHcCalls == c0 + 2 && s_rbHeapBad);  // the next restore's walk finds it
 		memory_writeU32(b1 + 8, 0);
-		s_rbHcSample = 0;
 		s_rbHcLight = false;
 		s_rbHeapBad = nullptr;
 		s_heapsAll.clear();
@@ -3326,7 +3029,7 @@ static void TestEft66()
 		g_ptLast = 0;
 		s_rbSession = rbs0;
 	}
-	// the ring shift and the kick image
+	// the rings' copy (0058) with the pending ranges (0059), other threads' binds moved to it; 0069's view binds
 	{
 		const int mode0 = s_rbMode;
 		s_rbMode = RB_SYNC;
@@ -3338,99 +3041,34 @@ static void TestEft66()
 		for (int i = 0; i < 3; i++)
 			memset(memory_base + V[i], 0x10 + i, 0x63C00);
 		RbRcPublish();
-		s_rbRsMode = 1;                                  // view
-		s_rbRsSeq = 0;
-		for (int i = 0; i < 8; i++)
-			s_rbRsLastSeq[i] = s_rbRsLastFrame[i] = 0;
-		RbRsReset();
 		s_rbRerun = false;
 		s_frame = 32;
-		CHECK(BindAddress(V[0] + 0x40) == V[0] + 0x40);  // the logic thread's live binds: no votes (0067)
-		CHECK(s_rbRsVotes == 0);
-		// 0067: another thread binds, outside batches, block (live kicks + 1) mod 3 after each live kick
-		s_logicThread = 1;
-		for (int k = 0; k < 30; k++)
-		{
-			RbRsOnLiveKick();
-			const uint32 b = V[(s_rbRsLiveKicks.load() + 1) % 3];
-			CHECK(BindAddress(b + 0x80) == b + 0x80);
-			BindAddress(b + 0x100);
-		}
-		s_logicThread = 0;
-		CHECK(s_rbRsVotes == 60 && s_rbRsVote[1][0] == 20 && s_rbRsVote[2][1] == 20 && s_rbRsVote[0][2] == 20 && s_rbRsVote[0][0] == 0);
-		// the pending ranges: the kick image (the bytes as built), then step 34 changes them
+		CHECK(BindAddress(V[0] + 0x40) == V[0] + 0x40);  // the logic thread's live binds: on the ring
 		const uint32 PR = 0x30300000;
 		memset(memory_base + PR, 0x7C, 0x100);
-		s_rbKiOn = true;
-		RbKiReset();
-		{
-			std::unique_lock _l(s_rbPbMutex);
-			s_rbPbCur = { { PR, 0x80 }, { PR + 0x40, 0xC0 } };   // merged: PR .. PR + 0x100
-		}
-		s_frame = 33;
-		RbKiAtKick();
-		CHECK(s_rbKiKicks == 1 && s_rbKi[0].frame == 34 && s_rbKi[0].r.size() == 1 && s_rbKi[0].r[0].n == 0x100 && s_rbKiBytes == 0x100);
-		memset(memory_base + PR, 0x3D, 0x100);           // step 34 rewrites it
 		auto keep0 = s_rbPbKeep;
 		s_rbPbKeep = { { PR + 0x20, 0x40, 0, 0, 0, 0, 0 }, { 0x30400000, 0x20, 0, 0, 0, 0, 0 } };
-		s_rbRsLead = 0;                                  // 0067's choice: 30 live kicks, key 0, block 1
-		RbRcAtRestore(34, 31);
-		CHECK(s_rbRsTo[0] == V[1] && s_rbRsTo[2] == V[1]);
-		RbRcAtBatchEnd();
-		s_rbRsMode = 0;                                  // (the kick image's counts below: one restore)
-		RbRcAtRestore(34, 31);
-		RbRcAtBatchEnd();
-		s_rbRsMode = 1;
-		s_rbKiFromNew = s_rbKiNone = s_rbKiDiffer = 0;
-		s_rbRsGroupsKnown = 0;
-		s_rbRsShifted = s_rbRsSame = s_rbRsUnknown = 0;
-		s_rbRsLead = 1;                                  // 0068 (the default): key 1, the block bound at the next kick count: 2
+		s_rbVbMode = 0;                                  // copy: every ring bind to 0058's copy
 		RbRcAtRestore(34, 31);                           // 4 frames back: the rings copied
-		CHECK(s_rbRcActive && s_rbRcMaps.size() == 6 && s_rbRsGroupsKnown == 1 && s_rbRsTo[0] == V[2] && s_rbRsTo[1] == V[2] && s_rbRsTo[3] == 0);
-		CHECK(s_rbKiFromNew == 1 && s_rbKiNone == 1 && s_rbKiDiffer == 1);
-		const uint32 cr = s_rbRcMaps[4].to, c1 = s_rbRcMaps[2].to;
-		CHECK(memory_base[cr] == 0x7C && memory_base[cr + 0x3F] == 0x7C);   // the kick's bytes, not the restore's
-		// another thread, during the batch: block 0 (the restored state's) goes to block 2's copy
+		CHECK(s_rbRcActive && s_rbRcMaps.size() == 6 && s_rbVbFirstDone);
+		const uint32 cr = s_rbRcMaps[4].to;
+		CHECK(memory_base[cr] == 0x7C && memory_base[cr + 0x3F] == 0x7C);   // the range's bytes at the restore
+		// another thread, during the batch: each ring block to its own copy
 		s_rbRerun = true;
 		s_logicThread = 1;
-		CHECK(BindAddress(V[0] + 0x40) == c1 + 0x40 && memory_base[c1 + 0x40] == 0x12 && s_rbRsShifted == 1);
-		CHECK(s_rbRsFirstFrom == V[0] + 0x40 && s_rbRsFirstTo == V[2] + 0x40);   // 0068: the batch's first, logged
-		CHECK(BindAddress(V[1] + 0x80) == c1 + 0x80 && s_rbRsShifted == 2 && s_rbRsFirstFrom == V[0] + 0x40);
-		CHECK(BindAddress(V[2] + 0x80) == c1 + 0x80 && s_rbRsSame == 1);
-		CHECK(BindAddress(E + 0x10) == s_rbRcMaps[3].to + 0x10 && s_rbRsUnknown == 1);   // not a view ring: moved to its own copy
-		CHECK(s_rbRsVotes == 60);                        // the batch's binds aren't votes
+		CHECK(BindAddress(V[0] + 0x40) == s_rbRcMaps[0].to + 0x40 && memory_base[s_rbRcMaps[0].to + 0x40] == 0x10);
+		CHECK(BindAddress(V[2] + 0x80) == s_rbRcMaps[2].to + 0x80 && memory_base[s_rbRcMaps[2].to + 0x80] == 0x12);
+		CHECK(BindAddress(E + 0x10) == s_rbRcMaps[3].to + 0x10);   // the emitter ring
+		CHECK(BindAddress(PR + 0x30) == cr + 0x10);      // 0059: a pending range
 		s_logicThread = 0;
-		const uint64 seq0 = s_rbRsSeq;
-		CHECK(BindAddress(V[2]) == V[2] && s_rbRsSeq == seq0);   // a re-run's bind: not a live one
+		CHECK(BindAddress(V[2]) == V[2]);                // the logic thread's re-run bind: left
 		s_rbRerun = false;
 		RbRcAtBatchEnd();
-		CHECK(s_rbRsTo[0] == 0);
 		s_logicThread = 1;
 		CHECK(BindAddress(V[0] + 0x40) == V[0] + 0x40);  // outside a batch
 		s_logicThread = 0;
-		// off: the restored state's block, to its own copy
-		s_rbRsMode = 0;
-		RbRcAtRestore(34, 31);
-		s_logicThread = 1;
-		CHECK(BindAddress(V[0] + 0x40) == s_rbRcMaps[0].to + 0x40 && s_rbRsShifted == 2);
-		s_logicThread = 0;
-		RbRcAtBatchEnd();
-		// not clear: block 0 bound 20 times at this key, block 2 10 times (under 4 to 1): no block known
-		s_rbRsMode = 1;
-		RbRsReset();
-		for (int i = 0; i < 20; i++)
-			s_rbRsVote[0][1]++;                          // no live kicks: key 0 + the lead
-		for (int i = 0; i < 10; i++)
-			s_rbRsVote[2][1]++;
-		RbRcAtRestore(40, 36);
-		CHECK(s_rbRsTo[0] == 0 && s_rbRsGroupsUnknown == 1);
-		RbRcAtBatchEnd();
-		s_rbRsVote[2][1] = 5;                            // 4 to 1: known
-		RbRcAtRestore(40, 36);
-		CHECK(s_rbRsTo[2] == V[0] && s_rbRsGroupsKnown == 2);
-		RbRcAtBatchEnd();
 		// 0069: fresh: another thread's view bind during the batch gets a copy of the bytes as the bind finds them
-		s_rbRsMode = 0;
+		// 0069: fresh: another thread's view bind during the batch gets a copy of the bytes as the bind finds them
 		s_rbVbMode = 1;
 		s_rbVbLogged = 0;
 		RbRcAtRestore(44, 40);
@@ -3475,19 +3113,9 @@ static void TestEft66()
 		CHECK(BindAddress(V[1] + 0x200, 0x160) == s_rbRcMaps[1].to + 0x200 && s_rbVbFresh == 2);
 		s_logicThread = 0;
 		RbRcAtBatchEnd();
-		s_rbRsMode = 1;                                  // the votes halved by the log below
 		RbDkLog("test:");
 		CHECK(s_rbVbFresh == 0 && s_rbVbReused == 0 && s_rbVbRing == 0 && s_rbVbChanged == 0);   // 0069's counts, logged and cleared
-		CHECK(s_rbRsShifted == 0 && s_rbRsSame == 0 && s_rbRsUnknown == 0 && s_rbRsGroupsKnown == 0 && s_rbKiKicks == 0 && s_rbKiDiffer == 0);
-		CHECK(s_rbRsVote[0][1] == 10 && s_rbRsVotes == 0);   // halved by the log
-		RbRsReset();
-		s_rbRsMode = 0;
-		s_rbKiOn = false;
-		RbKiReset();
-		{
-			std::unique_lock _l(s_rbPbMutex);
-			s_rbPbCur.clear();
-		}
+		s_rbVbMode = 1;
 		s_rbPbKeep = keep0;
 		s_rbEfBlocks = blocks0;
 		RbRcPublish();
@@ -3495,10 +3123,9 @@ static void TestEft66()
 	}
 	// 0067: the first attribution watches the snapshot's regions (CEMU_SMASH4_RB_ATTRIB_FIRST=full: MEM2, MEM1, the foreground bucket)
 	{
-		const bool w0 = s_rbWatch, f0 = s_rbFull;
+		const bool w0 = s_rbWatch;
 		const uint64 win0 = s_rbAttribWindows;
 		s_rbWatch = true;
-		s_rbFull = false;
 		for (int full = 0; full < 2; full++)
 		{
 			s_rbAttribWindows = 0;
@@ -3510,7 +3137,6 @@ static void TestEft66()
 		s_rbAttribFirstFull = false;
 		s_rbAttribWindows = win0;
 		s_rbWatch = w0;
-		s_rbFull = f0;
 		s_rbPending.clear();
 		s_rbMarks.clear();
 	}
@@ -3519,18 +3145,17 @@ static void TestEft66()
 // 0070: the final defaults: the view copied at the bind; the byte check, draw tracking and the refs file off (each back with its setting)
 static void TestDefaults70()
 {
-	const char* names[] = { "CEMU_SMASH4_RB_EFT_VIEWBIND", "CEMU_SMASH4_RB_CHECK", "CEMU_SMASH4_DRAWTRACK", "CEMU_SMASH4_DRAWREFS", "CEMU_SMASH4_RB" };
+	const char* names[] = { "CEMU_SMASH4_RB_EFT_VIEWBIND", "CEMU_SMASH4_RB_CHECK", "CEMU_SMASH4_DRAWTRACK", "CEMU_SMASH4_RB" }; // (0116: DRAWREFS removed)
 	for (const char* n : names)
 		unsetenv(n);
 	s_settings.clear();
 	Rb_ReadSettings();
-	CHECK(s_rbVbMode == 1 && !s_rbCheck && s_dvTrack == 0 && !s_refOn && s_rbRsMode == 0);
+	CHECK(s_rbVbMode == 1 && !s_rbCheck && s_dvTrack == 0);
 	setenv("CEMU_SMASH4_RB_EFT_VIEWBIND", "copy", 1);
 	setenv("CEMU_SMASH4_RB_CHECK", "1", 1);
 	setenv("CEMU_SMASH4_DRAWTRACK", "1", 1);
-	setenv("CEMU_SMASH4_DRAWREFS", "1", 1);
 	Rb_ReadSettings();
-	CHECK(s_rbVbMode == 0 && s_rbCheck && s_dvTrack == 1 && s_refOn);
+	CHECK(s_rbVbMode == 0 && s_rbCheck && s_dvTrack == 1);
 	setenv("CEMU_SMASH4_RB_EFT_VIEWBIND", "ring", 1);
 	Rb_ReadSettings();
 	CHECK(s_rbVbMode == 2);
@@ -3541,14 +3166,88 @@ static void TestDefaults70()
 		unsetenv(n);
 }
 
+// 0107 - (the fold): removed settings are named in the log when given, the others not
+static void TestRemovedSettings()
+{
+	CHECK(RbValueListed("", "x") == false && RbValueListed("a|b", "B") && !RbValueListed("a|b", "c"));
+	CHECK(RbValueListed("!0|off|watch", "1") && !RbValueListed("!0|off|watch", "WATCH") && RbValueListed("sample*", "sample:4"));
+	s_settings.clear();
+	for (auto& r : RB_REMOVED_SETTINGS)
+		unsetenv(r.name);
+	CHECK(RbLogRemovedSettings() == 0);
+	setenv("CEMU_SMASH4_RB_PRESENT_WAIT", "50", 1);            // 0107
+	CHECK(RbLogRemovedSettings() == 1);
+	setenv("CEMU_SMASH4_RB_HEAP_CHECK", "restore", 1);         // 0108: still a setting
+	CHECK(RbLogRemovedSettings() == 1);
+	setenv("CEMU_SMASH4_RB_HEAP_CHECK", "sample:4", 1);        // 0108: removed, the default used
+	CHECK(RbLogRemovedSettings() == 2);
+	Rb_ReadSettings();
+	CHECK(s_rbHeapCheckOn && s_rbHcLight);
+	setenv("CEMU_SMASH4_RB_EFT_RINGSHIFT", "view", 1);         // 0109
+	setenv("CEMU_SMASH4_RB_EFT_RINGSHIFT_LEAD", "0", 1);
+	setenv("CEMU_SMASH4_RB_EFT_RANGES_AT", "kick", 1);
+	CHECK(RbLogRemovedSettings() == 5);
+	setenv("CEMU_SMASH4_RB_STORE", "delta", 1);                // 0110: only full is a removed value
+	CHECK(RbLogRemovedSettings() == 5);
+	setenv("CEMU_SMASH4_RB_STORE", "full", 1);
+	CHECK(RbLogRemovedSettings() == 6);
+	setenv("CEMU_SMASH4_RB_EFFECTS", "rewind", 1);             // 0111: rewind is still a setting
+	CHECK(RbLogRemovedSettings() == 6);
+	setenv("CEMU_SMASH4_RB_EFFECTS", "dedupe", 1);
+	setenv("CEMU_SMASH4_RB_KILL", "0", 1);
+	CHECK(RbLogRemovedSettings() == 8);
+	setenv("CEMU_SMASH4_RB_TD_RETAG", "0", 1);                 // 0112
+	setenv("CEMU_SMASH4_RB_TD_REMAKE", "0", 1);
+	setenv("CEMU_SMASH4_RB_TD_SAFE", "1", 1);
+	CHECK(RbLogRemovedSettings() == 11);
+	setenv("CEMU_SMASH4_RB_DL_KEEP", "count", 1);              // 0113: count and 0 are still settings
+	CHECK(RbLogRemovedSettings() == 11);
+	setenv("CEMU_SMASH4_RB_DL_KEEP", "on", 1);
+	CHECK(RbLogRemovedSettings() == 12);
+	Rb_ReadSettings();
+	CHECK(s_rbDkMode == RB_DK_COUNT);
+	setenv("CEMU_SMASH4_RB_GPU_FLUSH", "all", 1);              // 0114
+	CHECK(RbLogRemovedSettings() == 13);
+	Rb_ReadSettings();
+	CHECK(s_rbGpuFlushOn);
+	setenv("CEMU_SMASH4_RB_TRACE", "1", 1);                    // 0115
+	setenv("CEMU_SMASH4_RB_TRACE_AT", "300", 1);
+	CHECK(RbLogRemovedSettings() == 15);
+	setenv("CEMU_SMASH4_DRAWREC", "1202", 1);                  // 0116
+	setenv("CEMU_SMASH4_DRAWREFS", "1", 1);
+	CHECK(RbLogRemovedSettings() == 17);
+	setenv("CEMU_SMASH4_FXDUMP", "1202,2402", 1);              // 0117
+	setenv("CEMU_SMASH4_FXDUMP_REF", "p1_", 1);
+	setenv("CEMU_SMASH4_FXDUMP_MASK", "a_,b_", 1);
+	setenv("CEMU_SMASH4_FXDUMP_PAGES", "1024", 1);
+	setenv("CEMU_SMASH4_FXWORDS", "default", 1);
+	CHECK(RbLogRemovedSettings() == 22);
+	setenv("CEMU_SMASH4_FXJUMP", "watch", 1);                  // 0118: watch stays
+	CHECK(RbLogRemovedSettings() == 22);
+	setenv("CEMU_SMASH4_FXJUMP", "2", 1);
+	CHECK(RbLogRemovedSettings() == 23);
+	Rb_ReadSettings();
+	CHECK(s_fjOn);
+	setenv("CEMU_SMASH4_FXJUMP", "0", 1);
+	CHECK(RbLogRemovedSettings() == 22);
+	Rb_ReadSettings();
+	CHECK(!s_fjOn);
+	unsetenv("CEMU_SMASH4_FXJUMP");
+	setenv("CEMU_SMASH4_GPUCHECK", "sync", 1);                 // 0119
+	setenv("CEMU_SMASH4_GPUSEQ", "2290-2310", 1);
+	CHECK(RbLogRemovedSettings() == 24);
+	for (auto& r : RB_REMOVED_SETTINGS)
+		unsetenv(r.name);
+	CHECK(RbLogRemovedSettings() == 0);
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	if (memory_base == MAP_FAILED)
 		return 2;
 	TestSpans();
-	TestStore(false);
-	TestStore(true);
+	TestStore();                                         // 0110: the delta store only (the full store removed)
 	TestTags();
 	TestPassRollback();
 	TestParked();
@@ -3556,7 +3255,7 @@ int main()
 	TestFx();
 	TestSecondRollback();
 	TestHuntAndGx2r();
-	TestAnimAndTrace();
+	TestAnim();
 	TestGpuCmdBattle();
 	TestSoundHandles();
 	TestSoundStarts();
@@ -3764,144 +3463,21 @@ int main()
 		s_rbEftLo = lo0;
 		s_rbEftHi = hi0;
 	}
-	// 0042: memory dumps at fixed frames against an earlier run's, and the locked caches at a save
+	// 0042: the locked caches at a save (0117: the memory dumps and 0043's word trace removed)
 	{
-		const auto regions0 = s_rbRegions;
-		s_rbRegions.clear();
-		RbRegion re, rd;
-		re.name = "eft"; re.start = re.pstart = 0x23000000; re.end = re.pend = 0x23004000;
-		rd.name = "data"; rd.start = rd.pstart = 0x23100000; rd.end = rd.pend = 0x23102000;
-		s_rbRegions.push_back(rd);
-		s_rbRegions.push_back(re);
-		memset(memory_base + 0x23000000, 0x5A, 0x4000);
-		memset(memory_base + 0x23100000, 0xA5, 0x2000);
-		const int sess0 = s_sessionIndex;
-		s_sessionIndex = 7;
-		s_rbFxDumpRef.clear();
-		s_rbFxDumpPages = 192;
-		const fs::path f1 = ActiveSettings::GetUserDataPath("smash4_fxpages_s7_f900.bin"), fr = ActiveSettings::GetUserDataPath("refA_smash4_fxpages_s7_f900.bin");
-		RbFxDump(900);                                   // the baseline: hashes only
-		std::unordered_map<uint32, uint32> h1;
-		CHECK(RbFxDumpRead(f1, h1) && h1.size() == 4 + 2 + 3 * 4 && h1.count(0x23003000) && h1.count(0xFFC80000 + 0x3000));
-		CHECK(h1[0x23001000] == RbPageHash32(0x23001000) && h1[0x23001000] == h1[0x23002000]);
-		fs::rename(f1, fr);
-		memory_base[0x23002010] ^= 1;                    // the run with rollbacks: an effect-heap page, a .data page and a locked cache differ
-		memory_base[0x23101FFF] ^= 1;
-		memory_base[0xFFC40004] ^= 1;
-		s_rbFxDumpRef = "refA_";
-		RbFxDump(900);
-		std::unordered_map<uint32, uint32> h2;
-		CHECK(RbFxDumpRead(f1, h2) && h2[0x23002000] != h1[0x23002000] && h2[0x23001000] == h1[0x23001000]);
-		{
-			std::ifstream in(f1, std::ios::binary);
-			std::string d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-			CHECK(d.find("reference refA_smash4_fxpages_s7_f900.bin\n") != std::string::npos && d.find("R eft 0x23000000 0x23004000\n") != std::string::npos);
-			const size_t off = d.find("\nE\n") + 3 + 4 * h2.size();
-			uint32 n = 0, a0 = 0, a1 = 0, a2 = 0;
-			memcpy(&n, d.data() + off, 4);
-			memcpy(&a0, d.data() + off + 4, 4);
-			memcpy(&a1, d.data() + off + 8 + RB_PAGE, 4);
-			memcpy(&a2, d.data() + off + 12 + 2 * RB_PAGE, 4);
-			CHECK(n == 3 && a0 == 0x23002000 && a1 == 0x23101000 && a2 == 0xFFC40000);  // the effect heap's first, then .data, the locked cache
-			CHECK(d.compare(off + 4 + 3 * (4 + RB_PAGE), 4, "N 3\n") == 0 && (uint8)d[off + 8 + 0x10] == (0x5A ^ 1)); // 0043: then their names
-		}
-		s_rbFxDumpPages = 1;                             // the cap
-		RbFxDump(900);
-		{
-			std::ifstream in(f1, std::ios::binary);
-			std::string d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-			uint32 n = 0;
-			memcpy(&n, d.data() + d.find("\nE\n") + 3 + 4 * h2.size(), 4);
-			CHECK(n == 1);
-		}
-		// 0043: the noise mask: two runs without rollbacks whose files differ in the effect-heap page; it isn't written, the others are
-		std::error_code ec;
-		const fs::path fa = ActiveSettings::GetUserDataPath("mA_smash4_fxpages_s7_f900.bin"), fb = ActiveSettings::GetUserDataPath("mB_smash4_fxpages_s7_f900.bin");
-		fs::copy_file(fr, fa, fs::copy_options::overwrite_existing, ec);
-		memory_base[0x23101FFF] ^= 1;                    // only the effect-heap page changed: the second run without rollbacks
-		memory_base[0xFFC40004] ^= 1;
-		s_rbFxDumpRef.clear();
-		RbFxDump(900);
-		fs::rename(f1, fb);
-		memory_base[0x23101FFF] ^= 1;
-		memory_base[0xFFC40004] ^= 1;
-		s_rbFxDumpRef = "refA_";
-		s_rbFxDumpMask = { "mA_", "mB_" };
-		s_rbFxDumpPages = 1024;
-		s_rbFxNoise = 0;
-		RbFxDump(900);
-		{
-			std::ifstream in(f1, std::ios::binary);
-			std::string d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-			const size_t off = d.find("\nE\n") + 3 + 4 * h2.size();
-			uint32 n = 0, a0 = 0, a1 = 0;
-			memcpy(&n, d.data() + off, 4);
-			memcpy(&a0, d.data() + off + 4, 4);
-			memcpy(&a1, d.data() + off + 8 + RB_PAGE, 4);
-			CHECK(n == 2 && a0 == 0x23101000 && a1 == 0xFFC40000 && s_rbFxNoise == 1);
-			CHECK(d.find("mask mA_smash4_fxpages_s7_f900.bin / mB_smash4_fxpages_s7_f900.bin noise 1 differing 1\n") != std::string::npos);
-			CHECK(d.compare(off + 4 + 2 * (4 + RB_PAGE), 15, "N 2\n0x23101000 ") == 0 && d.find("\n0xffc40000 ") != std::string::npos);
-		}
-		s_rbFxDumpMask = { "mA_", "zz_" };               // a mask file missing: nothing taken as noise
-		RbFxDump(900);
-		{
-			std::ifstream in(f1, std::ios::binary);
-			std::string d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-			uint32 n = 0;
-			memcpy(&n, d.data() + d.find("\nE\n") + 3 + 4 * h2.size(), 4);
-			CHECK(n == 3 && d.find("zz_smash4_fxpages_s7_f900.bin (not found)") != std::string::npos);
-		}
-		s_rbFxDumpMask.clear();
-		fs::remove(fa, ec);
-		fs::remove(fb, ec);
-		// 0043: the word trace
-		RbFwParse("default");
-		{
-			uint32 words = 0;
-			for (auto& w : s_rbFw)
-				words += w.words;
-			CHECK(s_rbFw.size() == 10 && words == 46 && s_rbFw[0].addr == 0x48254AA4 && s_rbFw[4].words == 13);
-		}
-		RbFwParse("0x23000002:2, 0x23100004");          // aligned down to a word
-		CHECK(s_rbFw.size() == 2 && s_rbFw[0].addr == 0x23000000 && s_rbFw[0].words == 2 && s_rbFw[1].words == 1);
-		{
-			const fs::path cs = ActiveSettings::GetUserDataPath("fwtest_checksums.log");
-			s_csLog.open(cs);
-			s_rbFwLines = 0;
-			RbFwAtSave(5);
-			s_csLog.close();
-			std::ifstream in(cs);
-			std::string line;
-			std::getline(in, line);
-			CHECK(line == "FW 7 5 5a5a5a5a 5a5a5a5a a5a5a5a5" && s_rbFwLines == 1);
-			fs::remove(cs, ec);
-		}
-		RbFwParse("0");
-		CHECK(s_rbFw.empty());
-		RbTagLog("test:");
-		CHECK(s_rbFwLines == 0 && s_rbFxNoise == 0);
-		s_rbFxDumpRef = "nothere_";                      // no reference file: hashes only
-		RbFxDump(900);
-		fs::remove(f1, ec);
-		fs::remove(fr, ec);
-		s_rbFxDumpRef.clear();
-		s_rbFxDumpPages = 192;
-		s_sessionIndex = sess0;
-		s_rbRegions = regions0;
-		// the locked caches: memory allocated there at a save is outside the snapshot
-		CHECK(s_rbFxDumps == 7);
+		// memory allocated there at a save is outside the snapshot
 		RbLcLog("test:");
 		RbLcAtSave();
 		coreinit::lcCacheMask[1][3] = 1;
 		coreinit::lcCacheMask[1][4] = 2;
 		RbLcAtSave();
-		CHECK(s_rbLcSaves == 2 && s_rbLcSavesUsed == 1 && s_rbLcMaxBlocks == 2 && s_rbFxDumps == 0);
+		CHECK(s_rbLcSaves == 2 && s_rbLcSavesUsed == 1 && s_rbLcMaxBlocks == 2);
 		RbLcLog("test:");
-		CHECK(s_rbLcSaves == 0 && s_rbLcSavesUsed == 0 && s_rbFxDumps == 0);
+		CHECK(s_rbLcSaves == 0 && s_rbLcSavesUsed == 0);
 		coreinit::lcCacheMask[1][3] = coreinit::lcCacheMask[1][4] = 0;
 	}
 	// 0045: the draws' attribute buffers in the effect heap hashed and followed across frames, a draw record between two presents,
-	// the whole memory reported to the buffer cache after a restore
+	// (0114: the whole-memory report removed; the restored pages are reported)
 	{
 		std::error_code ec;
 		const uint32 lo0 = s_rbEftLo, hi0 = s_rbEftHi;
@@ -3940,55 +3516,29 @@ int main()
 		OnGx2Bind(0, 2, 0x36700000, 0x20000);            // over 64 KiB: not hashed
 		RbDvDraw();
 		CHECK(s_dvRaDraws == 1 && s_dvBig == 1 && s_dvKeys.size() == 2);
-		// the draw record: armed at the live step end of frame 300, from the next present shown to the one after
-		s_dvRecAt = { 300 };
-		RbDvAtSave(299);
-		CHECK(!s_dvArmed);
-		RbDvAtSave(300);
-		CHECK(s_dvArmed && !s_dvCapturing);
+		// presents shown counted (0116: CEMU_SMASH4_DRAWREC's draw records removed)
 		OnPresentShown();
-		CHECK(s_dvCapturing && !s_dvArmed);
-		OnGx2Bind(0, 0, A, 0x80);
-		RbDvDraw();
 		OnPresentShown();
-		CHECK(!s_dvCapturing && s_dvRecFiles == 1 && s_dvPresents == 2);
-		{
-			const fs::path dp = ActiveSettings::GetUserDataPath("smash4_draws_s7_f300.txt");
-			std::ifstream in(dp);
-			std::string l1, l2;
-			std::getline(in, l1);
-			std::getline(in, l2);
-			CHECK(l1.compare(0, 31, "S4DRAWS1 session 7 frame 300 (t") == 0);
-			CHECK(l2.compare(0, 2, "D ") == 0 && l2.find(" now a0=22020100+80#") != std::string::npos && l2.find(" a1~=36600100+20#") != std::string::npos);
-			CHECK(l2.find(" v0=22021000+40#") != std::string::npos && l2.find("/60") != std::string::npos);
-			in.close();
-			fs::remove(dp, ec);
-		}
+		CHECK(s_dvPresents == 2);
 		RbDvLog("test:");
-		CHECK(s_dvDraws == 0 && s_dvEftDraws == 0 && s_dvRecFiles == 0 && s_dvPresents == 0 && s_dvKeys.size() == 2);
+		CHECK(s_dvDraws == 0 && s_dvEftDraws == 0 && s_dvPresents == 0 && s_dvKeys.size() == 2);
 		RbDvAtSave(1000);                                // not drawn for 600 frames: dropped at the next log
 		RbDvLog("test:");
 		CHECK(s_dvKeys.empty());
-		// CEMU_SMASH4_RB_GPU_FLUSH=all
+		// the restored pages reported to the buffer cache (0114: CEMU_SMASH4_RB_GPU_FLUSH=all removed)
 		const auto regions0 = s_rbRegions;
 		s_rbRegions.clear();
 		RbRegion re;
 		re.name = "eft"; re.start = re.pstart = 0x23000000; re.end = re.pend = 0x23004000;
 		s_rbRegions.push_back(re);
 		g_dcFlush.clear();
-		s_rbGpuFlushOn = s_rbGpuFlushAll = true;
+		s_rbGpuFlushOn = true;
 		s_rbRestoredTmp = { 0x23001000 };
-		RbGpuFlushRestored();
-		CHECK(g_dcFlush.size() == 2 && g_dcFlush[0].first == 0x23000000 && g_dcFlush[0].second == 0x4000 && g_dcFlush[1].first == RB_RENDER_START);
-		CHECK(s_rbGpuFlushAllN == 1);
-		s_rbGpuFlushAll = false;
-		g_dcFlush.clear();
 		RbGpuFlushRestored();
 		CHECK(g_dcFlush.size() == 1 && g_dcFlush[0].first == 0x23001000 && g_dcFlush[0].second == 0x1000);
 		g_dcFlush.clear();
 		s_rbRestoredTmp.clear();
 		s_rbRegions = regions0;
-		s_dvRecAt.clear();
 		s_dvTrack = 1;
 		s_rbEftLo = lo0;
 		s_rbEftHi = hi0;
@@ -3996,11 +3546,10 @@ int main()
 	}
 	// 0046: render data the restore forgets (made after the restored point: live, or torn down and held) torn down before it
 	{
-		Setup(false);
+		Setup();
 		s_rbMode = RB_SYNC;
 		s_rbStopped = false;
 		s_rbTdOn = s_rbTdHooked = s_rbRdOn = true;
-		s_rbTdSafeOn = false;
 		s_rbTdHeld.clear();
 		s_rbTdMade.clear();
 		s_rbRd.clear();
@@ -4104,8 +3653,8 @@ int main()
 		CHECK(s_rbRdMade == made0 && !s_rbRd.count(O1));
 		RbRdLog("test:");
 		CHECK(s_rbRdMade == 0 && s_rbRdTorn == 0 && s_rbRdLiveTorn == 0 && s_rbRdNoThread == 0 && s_rbRdHeldKept == 0);
-		// the full store: the word at p0 from its full copy
-		Setup(true);
+		// again, a word changed between two saves: the word at p0 from frame 1's pre-image (0110: the full store's copy removed)
+		Setup();
 		s_rbMode = RB_SYNC;
 		s_frame = 1;
 		memory_writeU32(M2 + RB_RD_OFF, 0x5A5A5A5A);
@@ -4118,73 +3667,7 @@ int main()
 		s_rbRd.clear();
 		s_rbMode = RB_OFF;
 	}
-	// 0047: the recorded draws' owners searched for (one pass over the memory, two levels), RD / RT lines
-	{
-		const uint32 lo0 = s_refScanLo, hi0 = s_refScanHi;
-		s_refScanLo = 0x24000000;
-		s_refScanHi = 0x24200000;                        // two 1 MiB chunks
-		memset(memory_base + 0x24000000, 0, 0x200000);
-		const uint32 ub = 0x41748300;                    // an instance's uniform block in the rendering area
-		memory_writeU32(0x24000100, ub + 0x10);          // L1: points into it (an instance object at 0x240000F0)
-		memory_writeU32(0x24100200, 0x240000F0);         // L2: points at the 0x200 bytes below the L1 word
-		memory_writeU32(0x24100300, ub + 0x2A0);         // just past it: not a hit
-		memory_writeU32(0x24000104, 0x22007000);         // a torn-down instance still referenced
-		{
-			std::unique_lock _l(s_dvMutex);
-			s_refTargets.clear();
-			RbRefTarget(ub, 0x2A0, "v7");
-			RbRefTarget(ub, 0x2A0, "p7");                // the same block again: kept once, first label
-			RbRefTarget(0x10000010, 0, "v0");            // no size: not a target
-			CHECK(s_refTargets.size() == 1 && s_refTargets.begin()->second == "v7");
-		}
-		std::vector<RbRefT> t{ { 0x24000000, 0x24000100, "x" }, { ub, ub + 0x2A0, "v7" } }; // sorted by start (as from the map)
-		std::vector<std::vector<uint32>> h;
-		RbRefScan(t, 24, h);
-		CHECK(h.size() == 2 && h[1].size() == 1 && h[1][0] == 0x24000100);
-		CHECK(h[0].size() == 1 && h[0][0] == 0x24100200); // 0x240000F0 is in [0x24000000, 0x24000100)
-		RbRefScan(t, 0, h);
-		CHECK(h[0].empty() && h[1].empty());             // cap 0: nothing kept
-		{
-			std::unique_lock _tl(s_rbRdTornMutex);
-			s_rbRdTornList.clear();
-			RbRdTorn r{ 251, 250, 0x1382C140, 0x13A5C380, { 0x22007000, 0, 0, 0, 0, 0, 0, 0, 0 } };
-			s_rbRdTornList.push_back(r);
-		}
-		const int sess0 = s_sessionIndex;
-		s_sessionIndex = 9;
-		const fs::path rp = ActiveSettings::GetUserDataPath("smash4_refs_s9_f1202.txt");
-		std::error_code ec;
-		fs::remove(rp, ec);
-		const uint64 files0 = s_refFiles;
-		{
-			std::unique_lock _l(s_dvMutex);
-			RbRefTarget(ub, 0x2A0, "v7");
-			RbRefWrite(1202);
-			CHECK(s_refTargets.empty());
-		}
-		CHECK(s_refFiles == files0 + 1);
-		std::ifstream rf(rp, std::ios::binary);
-		std::string txt((std::istreambuf_iterator<char>(rf)), std::istreambuf_iterator<char>());
-		CHECK(txt.rfind("S4REFS1 session 9 frame 1202", 0) == 0);
-		CHECK(txt.find("\nT 251 250 1382c140 13a5c380 22007000 00000000") != std::string::npos);
-		CHECK(txt.find("\nL1 41748300+2a0 v7 <- 24000100 ") != std::string::npos);
-		CHECK(txt.find("\nL1 22007000+1 torn1382c140/0 <- 24000104 ") != std::string::npos);
-		CHECK(txt.find("\nL2 23ffff00+204 near24000100 <- 24100200 (-> 240000f0) ") != std::string::npos);
-		CHECK(txt.find("24100300") == std::string::npos);
-		s_refOn = false;                                 // CEMU_SMASH4_DRAWREFS=0: no file
-		RbRefWrite(1203);
-		CHECK(s_refFiles == files0 + 1);
-		s_refOn = true;
-		rf.close();
-		fs::remove(rp, ec);
-		{
-			std::unique_lock _tl(s_rbRdTornMutex);
-			s_rbRdTornList.clear();
-		}
-		s_sessionIndex = sess0;
-		s_refScanLo = lo0;
-		s_refScanHi = hi0;
-	}
+	// (0116: 0047's reference searches' tests removed with them)
 	// 0048: the instances of the render data 0046 tears down taken out of NU's scenes first (the game's calls aren't made here:
 	// no guest thread; the lists, the manager's scenes and the paths that make no call are)
 	{
@@ -4237,141 +3720,19 @@ int main()
 		s_rbScOn = on0;
 		memory_writeU32(RB_SC_MGR, mgr0);
 	}
-	// 0049: Latte's buffer cache against memory at each draw (the cache itself is stubbed: it answers stale pages by address), the
-	// GPU frames' sequence file
+	// 0049 (0119: GPUCHECK / GPUSEQ removed): a draw wanted only with 0062's watch or 0063's FXDRAWS (TestFxDraws63)
 	{
-		const uint32 lo0 = s_rbEftLo, hi0 = s_rbEftHi;
 		const bool sess0 = s_rbSession;
-		const int sessIdx0 = s_sessionIndex;
-		s_rbEftLo = 0x22040000;
-		s_rbEftHi = 0x22050000;
 		s_rbSession = true;
-		s_gcMode = 0;
-		CHECK(!GpuDrawCheckOn());                        // CEMU_SMASH4_GPUCHECK unset: off
-		s_gcMode = 1;
+		s_fjOn = false;
+		s_fdN = 0;
+		CHECK(!GpuDrawCheckOn());
+		s_fjOn = true;
 		CHECK(GpuDrawCheckOn());
 		s_rbSession = false;
 		CHECK(!GpuDrawCheckOn());                        // no session
-		s_rbSession = true;
-		RbGcLog("test:");                                // counters from 0
-		g_staleCalls.clear();
-		g_stalePages.clear();
-		g_stalePages[0x22040100] = 2;                    // an effect-heap attribute buffer, 2 pages stale
-		g_stalePages[0x36600400] = 0;                    // a rendering-area uniform block, in the cache, not stale
-		g_stalePages[0x22041000] = 0x80000000;           // stream-out pages, nothing else stale
-		s_gcGen++;                                       // a new session: the GPU thread's state reset at its next call
-		const uint32 r1[] = { 0x22040100, 0x300, 0, 0x10000000, 0x40, 0, 0x36600400, 0x20000, 2, 0x22044000, 0x80, 1 };
-		OnGpuDraw(r1, 4, 0x1111, 0x2222);
-		CHECK(g_staleCalls.size() == 4);                 // the buffer outside both regions too (its stream-out pages only)
-		CHECK(g_staleCalls.size() == 4 && g_staleCalls[0].a == 0x22040100 && g_staleCalls[0].n == 0x300 && !g_staleCalls[0].resync);
-		CHECK(g_staleCalls.size() == 4 && g_staleCalls[1].a == 0x10000000 && g_staleCalls[1].n == 0x40);
-		CHECK(g_staleCalls.size() == 4 && g_staleCalls[2].n == RB_DV_MAXHASH); // a rendering-area block over 64 KiB: its first 64 KiB
-		CHECK(s_gcDraws == 1 && s_gcBufs == 3 && s_gcEftDraws == 1 && s_gcRaDraws == 1 && s_gcStaleEft == 1 && s_gcStaleRa == 0);
-		CHECK(s_gcStalePages == 2 && s_gcResynced == 0 && s_gcUncached == 1); // 0x22044000 isn't in the cache
-		{
-			std::unique_lock _l(s_gcMutex);
-			CHECK(s_gcFirst.size() == 1 && s_gcFirst[0].addr == 0x22040100 && s_gcFirst[0].pages == 2 && s_gcFirst[0].kind == 0);
-		}
-		const uint32 r2[] = { 0x36600400, 0x100, 1 };
-		OnGpuDraw(r2, 1, 0, 0);                          // only a rendering-area buffer, not stale
-		CHECK(s_gcDraws == 2 && s_gcEftDraws == 1 && s_gcRaDraws == 2 && s_gcStaleEft == 1 && s_gcStaleRa == 0);
-		s_gcMode = 2;                                    // =sync: the stale pages uploaded again
-		g_staleCalls.clear();
-		OnGpuDraw(r1, 1, 0, 0);
-		CHECK(g_staleCalls.size() == 1 && g_staleCalls[0].resync && s_gcResynced == 2 && s_gcStalePages == 4);
-		s_gcMode = 1;
-		// the sequence window: live frames 10 - 11
-		s_sessionIndex = 7;
-		const fs::path sp = ActiveSettings::GetUserDataPath("smash4_gpuseq_s7.txt");
-		std::error_code ec;
-		fs::remove(sp, ec);
-		s_gcSeqFrom = 10;
-		s_gcSeqTo = 11;
-		s_gcRestores = 0;
-		s_gcGen++;
-		s_dvLiveFrame = 9;
-		OnGpuSwap();                                     // GPU frame 0 at live frame 9: before the window
-		s_dvLiveFrame = 10;
-		OnGpuSwap();                                     // GPU frame 1 at live frame 10: the window opens for the next frame
-		OnGpuDraw(r1, 4, 0x1111, 0x2222);
-		const uint32 r3[] = { 0x10000000, 0x40, 0 };
-		OnGpuDraw(r3, 1, 0x3333, 0x4444);                // no effect-heap buffer: counted, no line
-		const uint32 r4[] = { 0x22041000, 0x40, 0, 0x10100000, 0x200, 0 };
-		g_stalePages[0x10100000] = 0x80000003;           // outside both regions: only its stream-out pages count (3 stale not asked for)
-		OnGpuDraw(r4, 2, 0x5555, 0x6666);                // stream-out pages: not compared, marked
-		RbGcStreamout(GPU_STRMOUT_SIG, 0x22041000, 0x20);
-		RbGcStreamout(GPU_MEM_WRITE, 0x22041000, 0x20);  // not a stream-out write: no line
-		s_gcRestores++;                                  // a restore while this frame's draws were made
-		OnGpuSwap();
-		s_dvLiveFrame = 12;
-		OnGpuDraw(r2, 1, 0, 0);
-		OnGpuSwap();                                     // the window is over: written
-		CHECK(s_gcSeqFiles == 1 && s_gcSeqFrames == 2 && s_gcSoWrites == 1 && s_gcSoDraws == 1 && s_gcRbFrames == 1 && s_gcStaleRbFrames == 1);
-		CHECK(s_gcStaleQuietFrames == 0);
-		std::ifstream sf(sp, std::ios::binary);
-		std::string txt((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
-		CHECK(txt.rfind("S4GPUSEQ1 session 7 live frames 10 - 11", 0) == 0);
-		CHECK(txt.find("\nd 0 vs 0000000000001111 ps 0000000000002222 a22040100+300#") != std::string::npos);
-		CHECK(txt.find("!2 v22044000+80#") != std::string::npos); // the rendering-area block, not stale, has no entry
-		CHECK(txt.find("p36600400") == std::string::npos);
-		CHECK(txt.find("\nd 2 vs 0000000000005555 ps 0000000000006666 a22041000+40#") != std::string::npos);
-		CHECK(txt.find("a22041000+40#") != std::string::npos && txt.find("~1 a10100000+200#", txt.find("a22041000+40#")) != std::string::npos);
-		CHECK(txt.find("a10100000+200#") != std::string::npos && txt.find("~1\n", txt.find("a10100000+200#")) != std::string::npos);
-		CHECK(txt.find("v22044000+80#") != std::string::npos);
-		CHECK(txt.find("vs 0000000000003333") == std::string::npos);
-		CHECK(txt.find("\no 22041000+20\n") != std::string::npos && txt.find("\no 22041000+20\no") == std::string::npos);
-		CHECK(txt.find("\nF 2 live 10 restores 1 (restore) draws 3 eft 2 ra 1 stale 1 pages 2 so 1 sowrites 1 efthash ") != std::string::npos);
-		CHECK(txt.find("\nF 3 live 12 restores 1 draws 1 eft 0 ra 1 stale 0 pages 0 so 0 sowrites 0 efthash 0000000000000000") != std::string::npos);
-		CHECK(txt.find("\nF 1 ") == std::string::npos);  // the frame the window opened at isn't in it
-		sf.close();
-		fs::remove(sp, ec);
-		s_dvLiveFrame = 10;
-		OnGpuSwap();                                     // back in the range (a later session frame): written only once
-		CHECK(s_gcSeqFiles == 1);
-		RbGcLog("test:");
-		CHECK(s_gcDraws == 0 && s_gcStalePages == 0 && s_gcSeqFiles == 0);
-		{
-			std::unique_lock _l(s_gcMutex);
-			CHECK(s_gcFirst.empty());
-		}
-		s_gcSeqFrom = s_gcSeqTo = 0;
-		s_gcMode = 0;
+		s_fjOn = false;
 		s_rbSession = sess0;
-		s_rbEftLo = lo0;
-		s_rbEftHi = hi0;
-		s_sessionIndex = sessIdx0;
-		s_dvLiveFrame = 0;
-		g_stalePages.clear();
-		g_staleCalls.clear();
-	}
-	// 0050: the last scene render's present waited for before a rollback (no command manager here: the credit only changes by hand)
-	{
-		const int credit0 = s_rbPresentCredit.load();
-		const uint32 rule0 = s_rbPresentRule, ms0 = s_rbPwMs;
-		s_rbPresentRule = RB_PRESENTS_RENDERS;
-		RbPresentWaitLog("test:");                       // counts from 0
-		CHECK(s_rbPwBegins == 0 && s_rbPwWaited == 0);
-		s_rbPwMs = 50;
-		s_rbPresentCredit = 0;
-		RbWaitLivePresent();                             // presented already: no wait
-		CHECK(s_rbPwBegins == 1 && s_rbPwAlready == 1 && s_rbPwWaited == 0 && s_rbPwCredit[0] == 1);
-		s_rbPwMs = 1;
-		s_rbPresentCredit = 1;
-		RbWaitLivePresent();                             // never presented here: waits its 1 ms, timed out
-		CHECK(s_rbPwBegins == 2 && s_rbPwWaited == 1 && s_rbPwTimeouts == 1 && s_rbPwCredit[1] == 1 && s_rbPwMaxNs >= 1000000);
-		s_rbPresentCredit = 3;
-		s_rbPwMs = 0;                                    // CEMU_SMASH4_RB_PRESENT_WAIT=0: off
-		RbWaitLivePresent();
-		CHECK(s_rbPwOff == 1 && s_rbPwWaited == 1 && s_rbPwCredit[3] == 1);
-		s_rbPwMs = 50;
-		s_rbPresentRule = RB_PRESENTS_KICK;              // CEMU_SMASH4_RB_PRESENTS=kick: no credit kept, not waited
-		RbWaitLivePresent();
-		CHECK(s_rbPwOff == 2 && s_rbPwWaited == 1);
-		RbPresentWaitLog("test:");
-		CHECK(s_rbPwBegins == 0 && s_rbPwOff == 0 && s_rbPwTimeouts == 0 && s_rbPwCredit[1] == 0 && s_rbPwMaxNs == 0);
-		s_rbPresentCredit = credit0;
-		s_rbPresentRule = rule0;
-		s_rbPwMs = ms0;
 	}
 	TestEftFrameBuffers();                               // 0051
 	TestPendingKeep();                                   // 0053
@@ -4387,6 +3748,7 @@ int main()
 	TestPassSplit65();                                   // 0065
 	TestEft66();                                         // 0066
 	TestDefaults70();                                    // 0070 (last: it reads the settings again)
+	TestRemovedSettings();                               // 0107 -
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

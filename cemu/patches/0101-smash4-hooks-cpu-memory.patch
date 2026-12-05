@@ -1,0 +1,294 @@
+Smash 4 rollback, phase 3 stage 0 (the fold), 1 of 6: the CPU and memory hooks; applied first, at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+A pure squash, no code change: these files exactly as phase 2's 0001 - 0070 left them (src/Cafe/CMakeLists.txt and GamePatch.cpp
+from 0001; the recompiler's IML hook 0003, its traced-pass guard 0014; PPCState.h and the HLE census in PPCInterpreterHLE.cpp 0036 /
+0037; MMU.cpp 0007; MemMapper's written-page tracking 0007, 0065). The old patches are in cemu/patches/phase2-history/.
+cemu/README.md "The folded stack (0101 - 0119)", docs/rollback-phase3.md "Stage 0: the fold".
+diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
+index b509e72..5191357 100644
+--- a/src/Cafe/CMakeLists.txt
++++ b/src/Cafe/CMakeLists.txt
+@@ -24,6 +24,8 @@ add_library(CemuCafe
+   Filesystem/WUHB/WUHBReader.h
+   GamePatch.cpp
+   GamePatch.h
++  Smash4/Smash4Probe.cpp
++  Smash4/Smash4Probe.h
+   GameProfile/GameProfile.cpp
+   GameProfile/GameProfile.h
+   GraphicPack/GraphicPack2.cpp
+diff --git a/src/Cafe/GamePatch.cpp b/src/Cafe/GamePatch.cpp
+index f197d01..6fe03f2 100644
+--- a/src/Cafe/GamePatch.cpp
++++ b/src/Cafe/GamePatch.cpp
+@@ -3,6 +3,7 @@
+ #include "Cafe/HW/Espresso/Interpreter/PPCInterpreterInternal.h"
+ #include "CafeSystem.h"
+ #include "config/ActiveSettings.h" // Selectively add some patches based on network settings.
++#include "Cafe/Smash4/Smash4Probe.h"
+ 
+ void hleExport_breathOfTheWild_busyLoop(PPCInterpreter_t* hCPU)
+ {
+@@ -518,6 +519,8 @@ void GamePatch_scan()
+ 		memory_writeU32(hleAddr + 0x40, 0x38600001);
+ 	}
+ 
++	Smash4Probe::Install();
++
+ 	uint32 hleInstallEnd = GetTickCount();
+ 	cemuLog_log(LogType::Force, "HLE scan time: {}ms", hleInstallEnd-hleInstallStart);
+ }
+diff --git a/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp b/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp
+index cf7ba19..31cf0cb 100644
+--- a/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp
++++ b/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp
+@@ -21,6 +21,17 @@ static constexpr size_t HLE_TABLE_CAPACITY = 0x4000;
+ HLECALL s_ppcHleTable[HLE_TABLE_CAPACITY]{};
+ sint32 s_ppcHleTableWriteIndex = 0;
+ std::mutex s_ppcHleTableMutex;
++// patch 0036 (Smash 4 rollback): an HLE call census while g_ppcHleCountOn is set (each dispatch counted by index, with the
++// name the call was first registered under)
++// 0037: the names in a function-local table (built on first use, whatever the order of static initialisation), written and
++// read under s_ppcHleTableMutex
++static std::vector<std::string>& HleNames()
++{
++	static std::vector<std::string> names(HLE_TABLE_CAPACITY);
++	return names;
++}
++static std::atomic<uint32> s_ppcHleCalls[HLE_TABLE_CAPACITY];
++std::atomic<bool> g_ppcHleCountOn{ false };
+ 
+ HLEIDX PPCInterpreter_registerHLECall(HLECALL hleCall, std::string hleName)
+ {
+@@ -39,6 +50,7 @@ HLEIDX PPCInterpreter_registerHLECall(HLECALL hleCall, std::string hleName)
+ 	}
+ 	cemu_assert(s_ppcHleTableWriteIndex < HLE_TABLE_CAPACITY);
+ 	s_ppcHleTable[s_ppcHleTableWriteIndex] = hleCall;
++	HleNames()[s_ppcHleTableWriteIndex] = hleName;
+ 	HLEIDX funcIndex = s_ppcHleTableWriteIndex;
+ 	s_ppcHleTableWriteIndex++;
+ 	return funcIndex;
+@@ -48,9 +60,24 @@ HLECALL PPCInterpreter_getHLECall(HLEIDX funcIndex)
+ {
+ 	if (funcIndex < 0 || funcIndex >= HLE_TABLE_CAPACITY)
+ 		return nullptr;
++	if (g_ppcHleCountOn.load(std::memory_order_relaxed))
++		s_ppcHleCalls[funcIndex].fetch_add(1, std::memory_order_relaxed);
+ 	return s_ppcHleTable[funcIndex];
+ }
+ 
++void PPCInterpreter_hleCallCounts(std::vector<std::pair<std::string, uint64>>& out, bool reset)
++{
++	std::unique_lock _l(s_ppcHleTableMutex);
++	const sint32 n = s_ppcHleTableWriteIndex;
++	auto& names = HleNames();
++	for (sint32 i = 0; i < n; i++)
++	{
++		const uint32 c = reset ? s_ppcHleCalls[i].exchange(0, std::memory_order_relaxed) : s_ppcHleCalls[i].load(std::memory_order_relaxed);
++		if (c)
++			out.emplace_back(names[i], c);
++	}
++}
++
+ std::mutex s_hleLogMutex;
+ 
+ void PPCInterpreter_virtualHLE(PPCInterpreter_t* hCPU, unsigned int opcode)
+diff --git a/src/Cafe/HW/Espresso/PPCState.h b/src/Cafe/HW/Espresso/PPCState.h
+index fd943d3..0d8dea0 100644
+--- a/src/Cafe/HW/Espresso/PPCState.h
++++ b/src/Cafe/HW/Espresso/PPCState.h
+@@ -235,6 +235,8 @@ using HLEIDX = sint32;
+ 
+ HLEIDX PPCInterpreter_registerHLECall(HLECALL hleCall, std::string hleName);
+ HLECALL PPCInterpreter_getHLECall(HLEIDX funcIndex);
++extern std::atomic<bool> g_ppcHleCountOn;           // patch 0036: count HLE dispatches (Smash 4 rollback census)
++void PPCInterpreter_hleCallCounts(std::vector<std::pair<std::string, uint64>>& out, bool reset);
+ 
+ // HLE scheduler
+ 
+diff --git a/src/Cafe/HW/Espresso/Recompiler/PPCRecompiler.cpp b/src/Cafe/HW/Espresso/Recompiler/PPCRecompiler.cpp
+index 6be50ec..b550e8b 100644
+--- a/src/Cafe/HW/Espresso/Recompiler/PPCRecompiler.cpp
++++ b/src/Cafe/HW/Espresso/Recompiler/PPCRecompiler.cpp
+@@ -19,6 +19,7 @@
+ #include "BackendAArch64/BackendAArch64.h"
+ #endif
+ #include "util/highresolutiontimer/HighResolutionTimer.h"
++#include "Cafe/Smash4/Smash4Probe.h"                // patch 0014
+ 
+ #define PPCREC_FORCE_SYNCHRONOUS_COMPILATION	0 // if 1, then function recompilation will block and execute on the thread that called PPCRecompiler_visitAddressNoBlock
+ #define PPCREC_LOG_RECOMPILATION_RESULTS		0
+@@ -145,6 +146,8 @@ void PPCRecompiler_enter(PPCInterpreter_t* hCPU, PPCREC_JUMP_ENTRY funcPtr)
+ void PPCRecompiler_attemptEnterWithoutRecompile(PPCInterpreter_t* hCPU, uint32 enterAddress)
+ {
+ 	cemu_assert_debug(hCPU->instructionPointer == enterAddress);
++	if (Smash4Probe::InterpretOnly(hCPU))
++		return;                                         // Smash 4 rollback (patch 0014): a pass traced in the interpreter
+ 	if (s_ppcRecompilerState.recompilerEnableCount <= 0)
+ 		return;
+ 	auto funcPtr = ppcRecompilerInstanceData->ppcRecompilerDirectJumpTable[enterAddress / 4];
+@@ -158,6 +161,8 @@ void PPCRecompiler_attemptEnterWithoutRecompile(PPCInterpreter_t* hCPU, uint32 e
+ void PPCRecompiler_attemptEnter(PPCInterpreter_t* hCPU, uint32 enterAddress)
+ {
+ 	cemu_assert_debug(hCPU->instructionPointer == enterAddress);
++	if (Smash4Probe::InterpretOnly(hCPU))
++		return;                                         // Smash 4 rollback (patch 0014): a pass traced in the interpreter
+ 	if (s_ppcRecompilerState.recompilerEnableCount <= 0)
+ 		return;
+ 	if (hCPU->remainingCycles <= 0)
+diff --git a/src/Cafe/HW/Espresso/Recompiler/PPCRecompilerImlGen.cpp b/src/Cafe/HW/Espresso/Recompiler/PPCRecompilerImlGen.cpp
+index 89e805d..47c1823 100644
+--- a/src/Cafe/HW/Espresso/Recompiler/PPCRecompilerImlGen.cpp
++++ b/src/Cafe/HW/Espresso/Recompiler/PPCRecompilerImlGen.cpp
+@@ -7,6 +7,7 @@
+ #include "IML/IMLRegisterAllocatorRanges.h"
+ #include "PPCFunctionBoundaryTracker.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_Time.h"
++#include "Cafe/Smash4/Smash4Probe.h"
+ 
+ bool PPCRecompiler_decodePPCInstruction(ppcImlGenContext_t* ppcImlGenContext);
+ 
+@@ -481,11 +482,17 @@ bool PPCRecompilerImlGen_MFSPR(ppcImlGenContext_t* ppcImlGenContext, uint32 opco
+ 
+ ATTR_MS_ABI uint32 PPCRecompiler_GetTBL()
+ {
++	uint64 v; // Smash 4 patch 0003: the virtual clock on the battle logic step's thread during a battle session
++	if (Smash4Probe::VirtualTime(4, v))
++		return (uint32)v;
+ 	return (uint32)coreinit::OSGetSystemTime();
+ }
+ 
+ ATTR_MS_ABI uint32 PPCRecompiler_GetTBU()
+ {
++	uint64 v;
++	if (Smash4Probe::VirtualTime(4, v))
++		return (uint32)(v >> 32);
+ 	return (uint32)(coreinit::OSGetSystemTime() >> 32);
+ }
+ 
+diff --git a/src/Cafe/HW/MMU/MMU.cpp b/src/Cafe/HW/MMU/MMU.cpp
+index 2a3c7bb..6b43f98 100644
+--- a/src/Cafe/HW/MMU/MMU.cpp
++++ b/src/Cafe/HW/MMU/MMU.cpp
+@@ -129,7 +129,15 @@ void memory_init()
+ {
+ 	// reserve a continous range of 4GB
+ 	if(!memory_base)
+-		memory_base = (uint8*)MemMapper::ReserveMemory(nullptr, (size_t)0x100000000, MemMapper::PAGE_PERMISSION::P_RW);
++	{
++		// Smash 4 patch 0007: the guest's pages are write-watched (Windows), so rollback snapshots copy only what a frame wrote;
++		// CEMU_SMASH4_WRITEWATCH=0 (environment) reserves them as before
++		const char* ww = getenv("CEMU_SMASH4_WRITEWATCH");
++		if (ww && strcmp(ww, "0") == 0)
++			memory_base = (uint8*)MemMapper::ReserveMemory(nullptr, (size_t)0x100000000, MemMapper::PAGE_PERMISSION::P_RW);
++		else
++			memory_base = (uint8*)MemMapper::ReserveMemoryWriteWatch(nullptr, (size_t)0x100000000, MemMapper::PAGE_PERMISSION::P_RW);
++	}
+ 	if( !memory_base )
+ 	{
+ 		debug_printf("memory_init(): Unable to reserve 4GB of memory\n");
+diff --git a/src/util/MemMapper/MemMapper.h b/src/util/MemMapper/MemMapper.h
+index be30738..15fcd69 100644
+--- a/src/util/MemMapper/MemMapper.h
++++ b/src/util/MemMapper/MemMapper.h
+@@ -17,6 +17,14 @@ namespace MemMapper
+ 	size_t GetPageSize();
+ 
+ 	void* ReserveMemory(void* baseAddr, size_t size, PAGE_PERMISSION permissionFlags);
++
++	// Smash 4 patch 0007 (rollback snapshots): a reservation whose pages the OS tracks for writes (Windows' write watch;
++	// elsewhere a plain reservation). GetWrittenPages appends the page-aligned addresses written in [baseAddr, baseAddr + size)
++	// since the last reset (reset: start over afterwards); false when there's no write watch or the call failed.
++	void* ReserveMemoryWriteWatch(void* baseAddr, size_t size, PAGE_PERMISSION permissionFlags);
++	bool WriteWatchAvailable();
++	bool GetWrittenPages(void* baseAddr, size_t size, bool reset, std::vector<void*>& out);
++	bool ResetWrittenPages(void* baseAddr, size_t size);
+ 	void FreeReservation(void* baseAddr, size_t size);
+ 
+ 	void* AllocateMemory(void* baseAddr, size_t size, PAGE_PERMISSION permissionFlags, bool fromReservation = false);
+diff --git a/src/util/MemMapper/MemMapperUnix.cpp b/src/util/MemMapper/MemMapperUnix.cpp
+index 8e800e5..f060d0d 100644
+--- a/src/util/MemMapper/MemMapperUnix.cpp
++++ b/src/util/MemMapper/MemMapperUnix.cpp
+@@ -35,6 +35,27 @@ namespace MemMapper
+ 		return mmap(baseAddr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+ 	}
+ 
++	// Smash 4 patch 0007: no write watch here (Windows only); the rollback snapshot compares pages instead
++	void* ReserveMemoryWriteWatch(void* baseAddr, size_t size, PAGE_PERMISSION permissionFlags)
++	{
++		return ReserveMemory(baseAddr, size, permissionFlags);
++	}
++
++	bool WriteWatchAvailable()
++	{
++		return false;
++	}
++
++	bool GetWrittenPages(void* baseAddr, size_t size, bool reset, std::vector<void*>& out)
++	{
++		return false;
++	}
++
++	bool ResetWrittenPages(void* baseAddr, size_t size)
++	{
++		return false;
++	}
++
+ 	void FreeReservation(void* baseAddr, size_t size)
+ 	{
+ 		munmap(baseAddr, size);
+diff --git a/src/util/MemMapper/MemMapperWin.cpp b/src/util/MemMapper/MemMapperWin.cpp
+index 0e8d349..0d823bf 100644
+--- a/src/util/MemMapper/MemMapperWin.cpp
++++ b/src/util/MemMapper/MemMapperWin.cpp
+@@ -37,6 +37,49 @@ namespace MemMapper
+ 		return r;
+ 	}
+ 
++	// Smash 4 patch 0007: write watch (VirtualAlloc MEM_WRITE_WATCH, GetWriteWatch / ResetWriteWatch)
++	static bool sWriteWatch = false;
++
++	void* ReserveMemoryWriteWatch(void* baseAddr, size_t size, PAGE_PERMISSION permissionFlags)
++	{
++		void* r = VirtualAlloc(baseAddr, size, MEM_RESERVE | MEM_WRITE_WATCH, GetPageProtection(permissionFlags));
++		if (r)
++		{
++			sWriteWatch = true;
++			return r;
++		}
++		return ReserveMemory(baseAddr, size, permissionFlags);
++	}
++
++	bool WriteWatchAvailable()
++	{
++		return sWriteWatch;
++	}
++
++	bool GetWrittenPages(void* baseAddr, size_t size, bool reset, std::vector<void*>& out)
++	{
++		if (!sWriteWatch || size == 0)
++			return false;
++		// Smash 4 patch 0065: the addresses go into a per-thread buffer that only grows, then only the written ones are appended
++		// (0007 resized the caller's vector to one entry per page of the range first: 0.5 MB zeroed at each save for 270 MiB)
++		static thread_local std::vector<void*> tScratch;
++		const size_t cap = (size + sPageSize - 1) / sPageSize;
++		if (tScratch.size() < cap)
++			tScratch.resize(cap);
++		ULONG_PTR count = (ULONG_PTR)cap;
++		DWORD granularity = 0;
++		const UINT r = GetWriteWatch(reset ? WRITE_WATCH_FLAG_RESET : 0, baseAddr, size, tScratch.data(), &count, &granularity);
++		if (r != 0)
++			return false;
++		out.insert(out.end(), tScratch.begin(), tScratch.begin() + (size_t)count);
++		return true;
++	}
++
++	bool ResetWrittenPages(void* baseAddr, size_t size)
++	{
++		return sWriteWatch && size != 0 && ResetWriteWatch(baseAddr, size) == 0;
++	}
++
+ 	void FreeReservation(void* baseAddr, size_t size)
+ 	{
+ 		VirtualFree(baseAddr, size, MEM_RELEASE);

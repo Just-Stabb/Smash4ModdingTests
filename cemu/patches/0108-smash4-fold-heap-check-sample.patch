@@ -1,0 +1,97 @@
+Smash 4 rollback, phase 3 stage 0 (the fold), dead code out (2 of 13): 0066's sampled heap check (CEMU_SMASH4_RB_HEAP_CHECK=sample[:N]) removed; such a value is taken as unset (the default,
+restore: the heaps checked before each restore, 0067) and logged as removed. HEAP_CHECK=0 / 1 / restore are unchanged.
+Applied after 0107 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. A removed setting given logs one line at startup.
+cemu/README.md "The folded stack (0101 - 0119)", docs/rollback-phase3.md "Stage 0: the fold".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 6acb5d4..abe0acc 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -4321,10 +4321,7 @@ namespace Smash4Probe
+ 	static uint64 s_rbHcNs = 0, s_rbHcCalls = 0, s_rbHcBlocks = 0, s_rbHcSkipped = 0, s_rbHcMaxNs = 0;
+ 	static bool s_rbHeapCheckOn = true;               // 0023 (defined here since 0060)
+ 	static bool s_rbHcLight = false;                  // CEMU_SMASH4_RB_HEAP_CHECK=restore: only the check before each restore
+-	// 0066: CEMU_SMASH4_RB_HEAP_CHECK=sample[:N]: as restore, but the walk before only every Nth restore (default 8); 0025 walks the
+-	// heaps it needs itself in between. Damage is found up to N - 1 rollbacks later.
+-	static uint32 s_rbHcSample = 0, s_rbHcSampleAt = 0;
+-	static uint64 s_rbHcSampleSkipped = 0;            // the counter
++	// 0066's CEMU_SMASH4_RB_HEAP_CHECK=sample[:N] (the walk before every Nth restore only): removed by the fold (0108; no run since 57 set it)
+ 	// 0063: the used blocks 0023's walk before a restore went through, per heap, for 0025's check right after it (one walk, not two)
+ 	static std::unordered_map<uint32, std::vector<std::pair<uint32, uint32>>> s_rbHcUsed;
+ 	static bool s_rbHcUsedOk = false;
+@@ -8023,7 +8020,7 @@ namespace Smash4Probe
+ 			ph += fmt::format("{}{} {:.3f} ({:.3f} max)", i ? ", " : "", RB_PH_NAME[i], s_rbPhNs[i] / 1e6 / nb, s_rbPhMaxNs[i] / 1e6);
+ 		Log("[rb] {} session {} frame {}: 0060: rollbacks {}, ms each: {}; heap checks (CEMU_SMASH4_RB_HEAP_CHECK={}) {} ({:.3f} ms avg, "
+ 			"{:.3f} max, {} blocks avg; left out {}); saves: live {} (hooks {:.3f} ms avg, pages {:.3f}), re-run {} (hooks {:.3f}, pages {:.3f})",
+-			when, s_sessionIndex, s_frame, s_rbPhBatches, ph, !s_rbHeapCheckOn ? "0" : s_rbHcSample > 1 ? fmt::format("sample:{}, skipped {}", s_rbHcSample, s_rbHcSampleSkipped) : s_rbHcLight ? std::string("restore") : std::string("on"), s_rbHcCalls,
++			when, s_sessionIndex, s_frame, s_rbPhBatches, ph, !s_rbHeapCheckOn ? "0" : s_rbHcLight ? "restore" : "on", s_rbHcCalls,
+ 			s_rbHcCalls ? s_rbHcNs / 1e6 / s_rbHcCalls : 0.0, s_rbHcMaxNs / 1e6, s_rbHcCalls ? s_rbHcBlocks / s_rbHcCalls : 0, s_rbHcSkipped,
+ 			s_rbPhLiveSaves, s_rbPhLiveSaves ? s_rbPhNs[RBP_SV_HOOKS_LIVE] / 1e6 / s_rbPhLiveSaves : 0.0,
+ 			s_rbPhLiveSaves ? s_rbPhNs[RBP_SV_COPY_LIVE] / 1e6 / s_rbPhLiveSaves : 0.0, s_rbPhRerunSaves,
+@@ -8033,7 +8030,6 @@ namespace Smash4Probe
+ 			s_rbPhNs[i] = s_rbPhMaxNs[i] = 0;
+ 		s_rbPhBatches = s_rbPhLiveSaves = s_rbPhRerunSaves = 0;
+ 		s_rbHcNs = s_rbHcCalls = s_rbHcBlocks = s_rbHcSkipped = s_rbHcMaxNs = 0;
+-		s_rbHcSampleSkipped = 0;
+ 	}
+ 
+ 	// ---- 0025: ranges left out inside a heap only while their heap block is the same allocation ----
+@@ -8334,13 +8330,6 @@ namespace Smash4Probe
+ 			s_rbHcSkipped++;
+ 			return true;
+ 		}
+-		if (s_rbHcSample > 1 && s_rbHeapCheckOn && !s_rbStopped && (s_rbHcSampleAt++ % s_rbHcSample) != 0)
+-		{
+-			s_rbHeapBad = nullptr;
+-			s_rbHcUsedOk = false;                     // 0025 walks for itself
+-			s_rbHcSampleSkipped++;
+-			return true;
+-		}
+ 		const sint64 t = NowNs();
+ 		const bool ok = RbHeapsCheckWalk(where);
+ 		const uint64 dt = (uint64)(NowNs() - t);
+@@ -14813,6 +14802,7 @@ namespace Smash4Probe
+ 	};
+ 	static const RbRemovedSetting RB_REMOVED_SETTINGS[] = {
+ 		{ "CEMU_SMASH4_RB_PRESENT_WAIT", "", "0107: 0050's present wait removed (off by default since 0051)" },
++		{ "CEMU_SMASH4_RB_HEAP_CHECK", "sample*", "0108: 0066's sampled heap check removed; the default (restore) is used" },
+ 	};
+ 	static bool RbValueListed(const char* list, const char* v)
+ 	{
+@@ -14979,19 +14969,16 @@ namespace Smash4Probe
+ 		s_rbSkipPresentOn = !Setting("CEMU_SMASH4_RB_SKIP_PRESENT") || SettingOn("CEMU_SMASH4_RB_SKIP_PRESENT");
+ 		s_rbCondWakeOn = !Setting("CEMU_SMASH4_RB_COND_WAKE") || SettingOn("CEMU_SMASH4_RB_COND_WAKE"); // 0019
+ 		s_rbDlBlocksOn = !Setting("CEMU_SMASH4_RB_DL_BLOCKS") || SettingOn("CEMU_SMASH4_RB_DL_BLOCKS"); // 0021
+-		s_rbHeapCheckOn = !Setting("CEMU_SMASH4_RB_HEAP_CHECK") || SettingOn("CEMU_SMASH4_RB_HEAP_CHECK"); // 0023
+-		// 0060; 0067: restore is the default (runs 58 - 60 played with it); on / 1 / all: every check, as before
+-		s_rbHcLight = !Setting("CEMU_SMASH4_RB_HEAP_CHECK") || IEq(Setting("CEMU_SMASH4_RB_HEAP_CHECK"), "restore");
+-		s_rbHcSample = 0;                             // 0066
+-		if (const char* hc = Setting("CEMU_SMASH4_RB_HEAP_CHECK"); hc && (IEq(hc, "sample") || strncmp(hc, "sample:", 7) == 0 || strncmp(hc, "SAMPLE:", 7) == 0))
+-		{
+-			s_rbHcSample = 8;
+-			if (hc[6] == ':')
+-				s_rbHcSample = std::clamp<uint32>((uint32)strtoul(hc + 7, nullptr, 10), 2, 1000);
+-			s_rbHcLight = true;
+-		}
+-		s_rbHcSampleAt = 0;
+-		s_rbHeapCheckOn = s_rbHeapCheckOn || s_rbHcLight;
++		{
++			// 0023; 0060; 0067: restore is the default (runs 58 - 60 played with it); on / 1 / all: every check, as before; 0 off.
++			// 0108: 0066's sample[:N] removed (taken as unset: the default)
++			const char* hc = Setting("CEMU_SMASH4_RB_HEAP_CHECK");
++			if (hc && RbValueListed("sample*", hc))
++				hc = nullptr;
++			s_rbHeapCheckOn = !hc || SettingOn("CEMU_SMASH4_RB_HEAP_CHECK");
++			s_rbHcLight = !hc || IEq(hc, "restore");
++			s_rbHeapCheckOn = s_rbHeapCheckOn || s_rbHcLight;
++		}
+ 		s_fjOn = SettingOn("CEMU_SMASH4_FXJUMP");     // 0061
+ 		s_fjScope = Setting("CEMU_SMASH4_FXJUMP") && strcmp(Setting("CEMU_SMASH4_FXJUMP"), "2") == 0 ? 2 : 1; // 0062
+ 		if (Setting("CEMU_SMASH4_FXJUMP") && IEq(Setting("CEMU_SMASH4_FXJUMP"), "watch"))
+@@ -15312,7 +15299,6 @@ namespace Smash4Probe
+ 			Log("[rb] 0060: the model instances of render data 0046 tears down {}; heap checks {}; a rollback's parts timed", s_rbRdDeferFrames ?
+ 				fmt::format("released {} frames after the rollback (CEMU_SMASH4_RB_RD_DEFER={})", s_rbRdDeferFrames, s_rbRdDeferFrames) :
+ 				std::string("released at the teardown (CEMU_SMASH4_RB_RD_DEFER=0)"), !s_rbHeapCheckOn ? "off (CEMU_SMASH4_RB_HEAP_CHECK=0)" :
+-				s_rbHcSample > 1 ? fmt::format("before every {}th restore (CEMU_SMASH4_RB_HEAP_CHECK=sample)", s_rbHcSample) :
+ 				s_rbHcLight ? std::string("only before each restore (restore, 0067's default)") : std::string("around restores, after batches and held operations (on)"));
+ 			Log("[rb] 0054: the sound stream's reads {}", s_rbStreamMode == RB_STREAM_WAIT ? "waited for before a rollback, their FS objects left out "
+ 				"(CEMU_SMASH4_RB_SKIP_STREAM=wait)" : s_rbStreamMode == RB_STREAM_SKIP ? "stop a rollback (0039: CEMU_SMASH4_RB_SKIP_STREAM=1)" :

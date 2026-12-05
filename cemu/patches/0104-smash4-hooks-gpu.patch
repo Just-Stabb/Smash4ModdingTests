@@ -1,0 +1,732 @@
+Smash 4 rollback, phase 3 stage 0 (the fold), 4 of 6: the GPU hooks (GX2 and Latte); applied after 0103 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+A pure squash, no code change: these files exactly as phase 2's 0001 - 0070 left them (GX2.cpp 0002 / 0018 / 0045; GX2_Command.cpp
+0008 / 0016 / 0026 / 0055 / 0057; GX2_Draw.cpp 0037 / 0038 / 0040 / 0045 / 0058; GX2_Event.cpp / .h 0018 / 0026 / 0028 / 0035;
+GX2_Resource.cpp 0011; GX2_shader_legacy.cpp 0040 / 0045 / 0058 / 0069; Latte's command processor, queries, stream-out, surface
+copies, readback and timing 0002; the buffer cache 0049 / 0063). The old patches are in cemu/patches/phase2-history/.
+cemu/README.md "The folded stack (0101 - 0119)", docs/rollback-phase3.md "Stage 0: the fold".
+diff --git a/src/Cafe/HW/Latte/Core/LatteBufferCache.cpp b/src/Cafe/HW/Latte/Core/LatteBufferCache.cpp
+index a561a20..55af9b5 100644
+--- a/src/Cafe/HW/Latte/Core/LatteBufferCache.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteBufferCache.cpp
+@@ -2,6 +2,7 @@
+ #include "util/ChunkedHeap/ChunkedHeap.h"
+ #include "util/helpers/fspinlock.h"
+ #include "config/ActiveSettings.h"
++#include "Cafe/Smash4/Smash4Probe.h"            // patch 0049
+ 
+ #define CACHE_PAGE_SIZE		0x400
+ #define CACHE_PAGE_SIZE_M1	(CACHE_PAGE_SIZE-1)
+@@ -1157,6 +1158,31 @@ public:
+ 
+ 	bool HasStreamoutData() const { return m_hasStreamoutData; };
+ 
++	// Smash 4 probe (patch 0049): the pages of [rangeBegin, rangeEnd) (page aligned, inside this node) whose bytes in memory differ
++	// from what the cache last took from memory (pages holding stream-out data left out, counted in soPages); resync: those pages
++	// uploaded again; compare false: only the stream-out pages counted
++	uint32 rbStalePages(MPTR rangeBegin, MPTR rangeEnd, bool resync, bool compare, uint32& soPages)
++	{
++		soPages = 0;
++		if (!compare && !m_hasStreamoutData)
++			return 0;
++		const uint32 first = getPageIndexFromAddrAligned(rangeBegin);
++		const uint32 count = getPageCountFromRangeAligned(rangeBegin, rangeEnd);
++		uint8* pagePtr = memory_getPointerFromPhysicalOffset(rangeBegin);
++		uint32 stale = 0;
++		for (uint32 i = 0; i < count; i++, pagePtr += CACHE_PAGE_SIZE)
++		{
++			const CachePageInfo& info = m_pageInfo[first + i];
++			if (info.hasStreamoutData)
++				soPages++;
++			else if (compare && info.hash != hashPage(pagePtr))
++				stale++;
++		}
++		if (stale && resync)
++			checkAndSyncModifications(rangeBegin, rangeEnd, true);
++		return stale;
++	}
++
+ private:
+ 	struct CachePageInfo
+ 	{
+@@ -1719,6 +1745,24 @@ void LatteBufferCache_processDCFlushQueue()
+ 	s_DCFlushQueueAlternate->ForAllAndClear([](uint32 index) {LatteBufferCache_invalidatePage(index * CACHE_PAGE_SIZE); });
+ }
+ 
++// Smash 4 probe (patch 0049): how many pages of [physAddress, +size) the cache holds with bytes that differ from memory now
++// (cached: false when no cache node holds the range's start; soPages: its pages holding stream-out data, not compared); resync:
++// those pages uploaded again; compare false: only the stream-out pages counted (no page hashed)
++uint32 LatteBufferCache_rbStalePages(MPTR physAddress, uint32 size, bool resync, bool compare, bool* cached, uint32* soPages)
++{
++	*cached = false;
++	*soPages = 0;
++	if (size == 0 || physAddress == MPTR_NULL || physAddress >= 0xFFFFF000 || (physAddress + size) < physAddress)
++		return 0;
++	BufferCacheNode* node = g_gpuBufferCache.GetRange(physAddress);
++	if (!node || physAddress < node->GetRangeBegin() || physAddress >= node->GetRangeEnd())
++		return 0;
++	*cached = true;
++	const MPTR begin = physAddress & ~CACHE_PAGE_SIZE_M1;
++	const MPTR end = std::min<MPTR>((physAddress + size + CACHE_PAGE_SIZE_M1) & ~CACHE_PAGE_SIZE_M1, node->GetRangeEnd());
++	return node->rbStalePages(begin, end, resync, compare, *soPages);
++}
++
+ void LatteBufferCache_notifyDrawDone()
+ {
+ 
+@@ -1726,6 +1770,7 @@ void LatteBufferCache_notifyDrawDone()
+ 
+ void LatteBufferCache_notifySwapTVScanBuffer()
+ {
++	Smash4Probe::OnGpuSwap();                // patch 0049
+ 	if( ActiveSettings::FlushGPUCacheOnSwap() )
+ 		g_currentCacheChronon++;
+ }
+diff --git a/src/Cafe/HW/Latte/Core/LatteBufferCache.h b/src/Cafe/HW/Latte/Core/LatteBufferCache.h
+index bfcc14a..0e51c75 100644
+--- a/src/Cafe/HW/Latte/Core/LatteBufferCache.h
++++ b/src/Cafe/HW/Latte/Core/LatteBufferCache.h
+@@ -16,3 +16,6 @@ void LatteBufferCache_incrementalCleanup();
+ void LatteBufferCache_getStats(uint32& heapSize, uint32& allocationSize, uint32& allocNum);
+ 
+ void LatteBufferCache_notifySwapTVScanBuffer();
++
++// Smash 4 probe (patch 0049): pages of the range whose cached bytes differ from memory now (and its stream-out pages)
++uint32 LatteBufferCache_rbStalePages(MPTR physAddress, uint32 size, bool resync, bool compare, bool* cached, uint32* soPages);
+diff --git a/src/Cafe/HW/Latte/Core/LatteBufferData.cpp b/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
+index 538f35e..61ee063 100644
+--- a/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
+@@ -7,6 +7,7 @@
+ #include "Cafe/GameProfile/GameProfile.h"
+ 
+ #include "Cafe/HW/Latte/Core/LatteBufferCache.h"
++#include "Cafe/Smash4/Smash4Probe.h"            // patch 0049
+ #ifdef ENABLE_VULKAN
+ #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
+ #endif
+@@ -199,6 +200,100 @@ void LatteBufferCache_ProcessQueues()
+ 	LatteBufferCache_processDeallocations();
+ }
+ 
++// Smash 4 probe (patch 0049): the buffers this draw reads (address, size, kind: 0 attribute, 1 / 2 / 3 vertex / pixel / geometry uniform
++// block), handed to the probe after they were synced
++static void LatteBufferCache_rbDrawCheck(LatteFetchShader* fetchShader, uint32 maxVtxIndex, uint32 maxInstance, LatteDecompilerShader* vs,
++	LatteDecompilerShader* ps, LatteDecompilerShader* gs)
++{
++	uint32 ranges[3 * 64];
++	uint32 n = 0;
++	const uint32* bufferRegStartPtr = LatteGPUState.contextRegister + mmSQ_VTX_ATTRIBUTE_BLOCK_START;
++	for (auto& bufferGroup : fetchShader->bufferGroups)
++	{
++		const uint32* bufferRegs = bufferRegStartPtr + bufferGroup.attributeBufferIndex * 7;
++		const MPTR bufferAddress = bufferRegs[0];
++		if (bufferAddress == MPTR_NULL || n >= 64)
++			continue;
++		const uint32 bufferStride = (bufferRegs[2] >> 11) & 0xFFFF;
++		const uint32 tmpMaxVtxIndex = bufferGroup.hasVtxIndexAccess ? maxVtxIndex : 0;
++		const uint32 tmpMaxInstance = bufferGroup.hasInstanceIndexAccess ? maxInstance : 0;
++		uint32 size = bufferStride * std::max<uint32>(tmpMaxVtxIndex, tmpMaxInstance) + bufferGroup.totalAttribRangeSize;
++		size = (size + 127) & ~127;
++		ranges[3 * n] = bufferAddress;
++		ranges[3 * n + 1] = size ? size : 1;
++		ranges[3 * n + 2] = 0;
++		n++;
++	}
++	const std::pair<LatteDecompilerShader*, uint32> stages[3] = { { vs, mmSQ_VTX_UNIFORM_BLOCK_START }, { ps, mmSQ_PS_UNIFORM_BLOCK_START },
++		{ gs, mmSQ_GS_UNIFORM_BLOCK_START } };
++	for (uint32 k = 0; k < 3; k++)
++	{
++		LatteDecompilerShader* shader = stages[k].first;
++		if (!shader || shader->uniformMode != LATTE_DECOMPILER_UNIFORM_MODE_FULL_CBANK)
++			continue;
++		for (const auto& buf : shader->list_quickBufferList)
++		{
++			const MPTR addr = LatteGPUState.contextRegister[stages[k].second + buf.index * 7 + 0];
++			if (addr == MPTR_NULL || n >= 64)
++				continue;
++			const uint32 size = std::min<uint32>(LatteGPUState.contextRegister[stages[k].second + buf.index * 7 + 1] + 1, buf.size);
++			ranges[3 * n] = addr;
++			ranges[3 * n + 1] = size;
++			ranges[3 * n + 2] = k + 1;
++			n++;
++		}
++	}
++	// patch 0063: a shader whose uniform-block reads all have fixed offsets (Cemu's remapped mode: the models' shaders among them)
++	// reads only the entries it uses, from memory, at this draw: each block from its start to the end of the last entry read
++	if (!LatteGPUState.contextNew.SQ_CONFIG.get_DX9_CONSTS())
++	{
++		for (uint32 k = 0; k < 3; k++)
++		{
++			LatteDecompilerShader* shader = stages[k].first;
++			if (!shader || shader->uniformMode != LATTE_DECOMPILER_UNIFORM_MODE_REMAPPED)
++				continue;
++			for (const auto& group : shader->list_remappedUniformEntries_bufferGroups)
++			{
++				const MPTR addr = LatteGPUState.contextRegister[stages[k].second + group.kcacheBankIdOffset / 4];
++				if (addr == MPTR_NULL || group.entries.empty() || n >= 64)
++					continue;
++				uint32 end = 0;
++				for (const auto& e : group.entries)
++					end = std::max<uint32>(end, (uint32)e.indexOffset + 16);
++				ranges[3 * n] = addr;
++				ranges[3 * n + 1] = end;
++				ranges[3 * n + 2] = k + 1;
++				n++;
++			}
++		}
++	}
++	// patch 0063: the textures (kind 4), only while 0062 watches released instances
++	if (Smash4Probe::FwWatching())
++	{
++		const std::pair<LatteDecompilerShader*, const _LatteRegisterSetTextureUnit*> tex[3] = { { vs, LatteGPUState.contextNew.SQ_TEX_START_VS },
++			{ ps, LatteGPUState.contextNew.SQ_TEX_START_PS }, { gs, LatteGPUState.contextNew.SQ_TEX_START_GS } };
++		for (uint32 k = 0; k < 3; k++)
++		{
++			LatteDecompilerShader* shader = tex[k].first;
++			if (!shader)
++				continue;
++			for (sint32 z = 0; z < shader->textureUnitListCount && n < 64; z++)
++			{
++				const auto& t = tex[k].second[shader->textureUnitList[z]];
++				const MPTR addr = t.word2.get_BASE_ADDRESS() << 8;
++				if (addr == MPTR_NULL)
++					continue;
++				const uint64 bytes = (uint64)((t.word0.get_PITCH() + 1) << 3) * (t.word1.get_HEIGHT() + 1) * 4;
++				ranges[3 * n] = addr;
++				ranges[3 * n + 1] = (uint32)std::min<uint64>(bytes, 0x400000);
++				ranges[3 * n + 2] = 4;
++				n++;
++			}
++		}
++	}
++	Smash4Probe::OnGpuDraw(ranges, n, vs ? vs->baseHash : 0, ps ? ps->baseHash : 0);
++}
++
+ // upload vertex and uniform buffers and update bindings
+ void LatteBufferCache_Sync(uint32 maxVtxIndex, uint32 baseInstance, uint32 instanceCount, uint32 attribBufferDirtyMask, uint32 vsUniformBufferDirtyMask, uint32 psUniformBufferDirtyMask, uint32 gsUniformBufferDirtyMask, uint8& stageUniformModifiedMask, bool isIncremental)
+ {
+@@ -321,4 +416,6 @@ void LatteBufferCache_Sync(uint32 maxVtxIndex, uint32 baseInstance, uint32 insta
+ 		if ( LatteBufferCache_syncGPUUniformBuffers(geometryShader, mmSQ_GS_UNIFORM_BLOCK_START, LatteConst::ShaderType::Geometry, gsUniformBufferDirtyMask) )
+ 			stageUniformModifiedMask |= (1<<VulkanRendererConst::SHADER_STAGE_INDEX_GEOMETRY);
+ 	}
++	if (Smash4Probe::GpuDrawCheckOn()) [[unlikely]]
++		LatteBufferCache_rbDrawCheck(parsedFetchShader, maxVtxIndex, maxInstance, vertexShader, pixelShader, geometryShader); // patch 0049
+ }
+diff --git a/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp b/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp
+index de67772..95022ae 100644
+--- a/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/HW/Latte/ISA/RegDefines.h"
+ #include "Cafe/OS/libs/gx2/GX2.h" // for write gatherer and special state. Get rid of dependency
+ #include "Cafe/OS/libs/gx2/GX2_Event.h" // for notification callbacks
+@@ -298,6 +299,7 @@ LatteCMDPtr LatteCP_itStreamoutBufferUpdate(LatteCMDPtr cmd, uint32 nWords)
+ 		MPTR virtualAddress = memory_physicalToVirtual(physicalAddressWrite);
+ 		uint32 bufferOffset = LatteGPUState.contextRegister[mmVGT_STRMOUT_BUFFER_OFFSET_0 + 4 * soIndex];
+ 		memory_writeU32(virtualAddress + 0x00, bufferOffset);
++		Smash4Probe::OnGpuWrite(Smash4Probe::GPU_STRMOUT_OFFSET, virtualAddress, 4);
+ 	}
+ 	else
+ 	{
+@@ -338,15 +340,24 @@ LatteCMDPtr LatteCP_itSetRegistersGeneric(LatteCMDPtr cmd, uint32 nWords)
+ 		// state shadowing enabled
+ 		uint32* __restrict shadowAddrs = LatteGPUState.contextRegisterShadowAddr + registerIndex;
+ 		sint32 indexCounter = 0;
++		MPTR s4ShadowFirst = 0, s4ShadowLast = 0; // Smash 4 probe: the shadow words this packet wrote
++		uint32 s4ShadowCount = 0;
+ 		while (nWords--)
+ 		{
+ 			uint32 dataWord = LatteReadCMD();
+ 			MPTR regShadowAddr = shadowAddrs[indexCounter];
+ 			if (regShadowAddr)
++			{
+ 				*(uint32*)(memory_base + regShadowAddr) = _swapEndianU32(dataWord);
++				if (!s4ShadowCount++)
++					s4ShadowFirst = regShadowAddr;
++				s4ShadowLast = regShadowAddr;
++			}
+ 			outputReg[indexCounter] = dataWord;
+ 			indexCounter++;
+ 		}
++		if (s4ShadowCount && Smash4Probe::GpuProbeActive())
++			Smash4Probe::OnGpuWrite(Smash4Probe::GPU_REG_SHADOW, std::min(s4ShadowFirst, s4ShadowLast), std::max(s4ShadowFirst, s4ShadowLast) - std::min(s4ShadowFirst, s4ShadowLast) + 4);
+ 	}
+ 	else
+ 	{
+@@ -389,16 +400,25 @@ bool LatteCP_itSetRegistersGeneric2(LatteCMDPtr cmd, uint32 nWords, TRegRangeCal
+ 		// state shadowing enabled
+ 		uint32* shadowAddrs = LatteGPUState.contextRegisterShadowAddr + registerIndex;
+ 		sint32 indexCounter = 0;
++		MPTR s4ShadowFirst = 0, s4ShadowLast = 0; // Smash 4 probe: the shadow words this packet wrote
++		uint32 s4ShadowCount = 0;
+ 		while (nWords--)
+ 		{
+ 			uint32 dataWord = LatteReadCMD();
+ 			MPTR regShadowAddr = shadowAddrs[indexCounter];
+ 			if (regShadowAddr)
++			{
+ 				*(uint32*)(memory_base + regShadowAddr) = _swapEndianU32(dataWord);
++				if (!s4ShadowCount++)
++					s4ShadowFirst = regShadowAddr;
++				s4ShadowLast = regShadowAddr;
++			}
+ 			hasRegChange |= (outputReg[indexCounter] != dataWord);
+ 			outputReg[indexCounter] = dataWord;
+ 			indexCounter++;
+ 		}
++		if (s4ShadowCount && Smash4Probe::GpuProbeActive())
++			Smash4Probe::OnGpuWrite(Smash4Probe::GPU_REG_SHADOW, std::min(s4ShadowFirst, s4ShadowLast), std::max(s4ShadowFirst, s4ShadowLast) - std::min(s4ShadowFirst, s4ShadowLast) + 4);
+ 	}
+ 	else
+ 	{
+@@ -560,6 +580,7 @@ LatteCMDPtr LatteCP_itMemWrite(LatteCMDPtr cmd, uint32 nWords)
+ 		return cmd;
+ 	}
+ 	uint32be* memPtr = (uint32be*)memory_getPointerFromPhysicalOffset(valuePhysAddr);
++	Smash4Probe::OnGpuWrite(Smash4Probe::GPU_MEM_WRITE, memory_physicalToVirtual(valuePhysAddr), word1 == 0x40000 ? 4 : 8);
+ 
+ 	if (word1 == 0x40000)
+ 	{
+@@ -601,6 +622,7 @@ LatteCMDPtr LatteCP_itEventWriteEOP(LatteCMDPtr cmd, uint32 nWords)
+ 		stdx::atomic_ref<uint64be> atomicRef(*(uint64be*)memory_getPointerFromPhysicalOffset(word1));
+ 		uint64 val = ((uint64)word4 << 32) | word3;
+ 		atomicRef.store(val);
++		Smash4Probe::OnGpuWrite(Smash4Probe::GPU_EOP_TIMESTAMP, memory_physicalToVirtual(word1), 8);
+ 	}
+ 	else
+ 	{	cemu_assert_unimplemented();
+@@ -623,6 +645,7 @@ LatteCMDPtr LatteCP_itMemSemaphore(LatteCMDPtr cmd, uint32 nWords)
+ 
+ 	std::atomic<uint64le>* semaphoreData = _rawPtrToAtomic((uint64le*)memory_getPointerFromPhysicalOffset(semaphorePhysicalAddress));
+ 	static_assert(sizeof(std::atomic<uint64le>) == sizeof(uint64le));
++	Smash4Probe::OnGpuWrite(Smash4Probe::GPU_SEMAPHORE, memory_physicalToVirtual(semaphorePhysicalAddress), 8);
+ 
+ 	if (SEM_SIGNAL == 6)
+ 	{
+@@ -810,6 +833,7 @@ LatteCMDPtr LatteCP_itHLESampleTimer(LatteCMDPtr cmd, uint32 nWords)
+ 	cemu_assert_debug(nWords == 1);
+ 	MPTR timerMPTR = (MPTR)LatteReadCMD();
+ 	memory_writeU64(timerMPTR, coreinit::OSGetSystemTime());
++	Smash4Probe::OnGpuWrite(Smash4Probe::GPU_SAMPLE_TIMER, timerMPTR, 8);
+ 	return cmd;
+ }
+ 
+@@ -855,6 +879,7 @@ LatteCMDPtr LatteCP_itHLEBottomOfPipeCB(LatteCMDPtr cmd, uint32 nWords)
+ 	// write timestamp
+ 	*(uint32*)memory_getPointerFromPhysicalOffset(timestampMPTR) = _swapEndianU32((uint32)(timestamp >> 32));
+ 	*(uint32*)memory_getPointerFromPhysicalOffset(timestampMPTR + 4) = _swapEndianU32((uint32)timestamp);
++	Smash4Probe::OnGpuWrite(Smash4Probe::GPU_BOP_TIMESTAMP, memory_physicalToVirtual(timestampMPTR), 8);
+ 	// send event
+ 	GX2::__GX2NotifyEvent(GX2::GX2CallbackEventType::TIMESTAMP_BOTTOM);
+ 	return cmd;
+diff --git a/src/Cafe/HW/Latte/Core/LatteQuery.cpp b/src/Cafe/HW/Latte/Core/LatteQuery.cpp
+index a8329e6..d4c2c3a 100644
+--- a/src/Cafe/HW/Latte/Core/LatteQuery.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteQuery.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/HW/Latte/ISA/RegDefines.h"
+ #include "Cafe/HW/Latte/Core/Latte.h"
+ #include "Cafe/HW/Latte/Core/LatteDraw.h"
+@@ -60,6 +61,7 @@ void LatteQuery_finishGX2Query(LatteGX2QueryInformation* gx2Query)
+ 	*(uint64*)(queryObjectData + 4) = 0;
+ 	*(uint64*)(queryObjectData + 6) = 0;
+ 
++	Smash4Probe::OnGpuWrite(Smash4Probe::GPU_QUERY_RESULT, gx2Query->queryMPTR, 40);
+ 	*(uint64*)(queryObjectData + 8) = 0; // overwrites the 'OCPU' magic constant letting GX2QueryGetOcclusionResult know that the query is finished (for CPU queries)
+ }
+ 
+diff --git a/src/Cafe/HW/Latte/Core/LatteStreamoutGPU.cpp b/src/Cafe/HW/Latte/Core/LatteStreamoutGPU.cpp
+index ccea31b..962cc14 100644
+--- a/src/Cafe/HW/Latte/Core/LatteStreamoutGPU.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteStreamoutGPU.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/HW/Latte/Core/LatteConst.h"
+ #include "Cafe/HW/Latte/ISA/RegDefines.h"
+ #include "Cafe/HW/Latte/Core/Latte.h"
+@@ -154,6 +155,8 @@ void LatteStreamout_FinishDrawcall(bool useDirectMemoryMode)
+ 				continue;
+ 			if (activeStreamoutOperation.streamoutBufferWrite[i].rangeSize > 0)
+ 			{
++				Smash4Probe::OnGpuWrite(useDirectMemoryMode ? Smash4Probe::GPU_STRMOUT_DATA : Smash4Probe::GPU_STRMOUT_SIG,
++					activeStreamoutOperation.streamoutBufferWrite[i].rangeAddr, activeStreamoutOperation.streamoutBufferWrite[i].rangeSize);
+ 				if(useDirectMemoryMode)
+ 					g_renderer->bufferCache_copyStreamoutToMainBuffer(activeStreamoutOperation.streamoutBufferWrite[i].ringBufferOffset, activeStreamoutOperation.streamoutBufferWrite[i].rangeAddr, activeStreamoutOperation.streamoutBufferWrite[i].rangeSize);
+ 				else
+diff --git a/src/Cafe/HW/Latte/Core/LatteSurfaceCopy.cpp b/src/Cafe/HW/Latte/Core/LatteSurfaceCopy.cpp
+index ea20495..6e660f2 100644
+--- a/src/Cafe/HW/Latte/Core/LatteSurfaceCopy.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteSurfaceCopy.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/HW/Latte/Core/Latte.h"
+ #include "Cafe/HW/Latte/Core/LatteDraw.h"
+ #include "Cafe/HW/Latte/Core/LatteShader.h"
+@@ -34,6 +35,8 @@ void LatteSurfaceCopy_CopyInRAM(const LatteSurfaceCopyParam& src, const LatteSur
+ 	gx2SurfaceCopySoftware((uint8*)MEMPTR<void>(src.physDataAddr).GetPtr(), src.heightInTexels, src.pitch, 1, src.sliceIndex, src.swizzle, (uint32)src.tilemode,
+ 		(uint8*)MEMPTR<void>(dst.physDataAddr).GetPtr(), dst.heightInTexels, dst.pitch, 1, dst.sliceIndex, dst.swizzle, (uint32)dst.tilemode,
+ 		copyWidth, copyHeight, dstBpp);
++	if (Smash4Probe::GpuProbeActive())
++		Smash4Probe::OnGpuWrite(Smash4Probe::GPU_SURFACE_RAMCOPY, dst.physDataAddr, dst.pitch * copyHeight * dstBpp / 8);
+ }
+ 
+ void LatteSurfaceCopy_copySurfaceNew(const LatteSurfaceCopyParam& src, const LatteSurfaceCopyParam& dst, const LatteSurfaceCopyRect& rect)
+@@ -73,6 +76,8 @@ void LatteSurfaceCopy_copySurfaceNew(const LatteSurfaceCopyParam& src, const Lat
+ 	{
+ 		cemu_assert_debug(rect.x == 0 && rect.y == 0);
+ 		LatteTextureReadback_ReadbackToLinearBlocking(sourceView, MEMPTR<uint8>(dst.physDataAddr).GetPtr(), rect.width, rect.height, dst.pitch);
++		if (Smash4Probe::GpuProbeActive())
++			Smash4Probe::OnGpuWrite(Smash4Probe::GPU_SURFACE_READBACK, dst.physDataAddr, dst.pitch * rect.height * Latte::GetFormatBits(dst.surfaceFormat) / 8);
+ 		return;
+ 	}
+ 	// look up destination texture
+diff --git a/src/Cafe/HW/Latte/Core/LatteTextureReadback.cpp b/src/Cafe/HW/Latte/Core/LatteTextureReadback.cpp
+index 078915c..1ebff65 100644
+--- a/src/Cafe/HW/Latte/Core/LatteTextureReadback.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteTextureReadback.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/HW/Latte/Core/Latte.h"
+ #include "Cafe/HW/Latte/Core/LattePerformanceMonitor.h"
+ #include "Cafe/HW/Latte/Renderer/Renderer.h"
+@@ -145,6 +146,9 @@ void LatteTextureReadback_UpdateFinishedTransfers(bool forceFinish)
+ 		}
+ #endif
+ 		uint8* pixelData = readbackInfo->GetData();
++		if (Smash4Probe::GpuProbeActive())
++			Smash4Probe::OnGpuWrite(Smash4Probe::GPU_TEX_READBACK, readbackInfo->hostTextureCopy.physAddress,
++				readbackInfo->hostTextureCopy.pitch * readbackInfo->hostTextureCopy.height * Latte::GetFormatBits(readbackInfo->hostTextureCopy.format) / 8);
+ 		LatteTextureLoader_writeReadbackTextureToMemory(&readbackInfo->hostTextureCopy, readbackInfo->m_firstSlice, readbackInfo->m_firstMip, pixelData, readbackInfo->m_rowPitch);
+ 		readbackInfo->ReleaseData();
+ 		// get the original texture if it still exists and invalidate the current data hash
+diff --git a/src/Cafe/HW/Latte/Core/LatteTiming.cpp b/src/Cafe/HW/Latte/Core/LatteTiming.cpp
+index 60f4c52..fc678e5 100644
+--- a/src/Cafe/HW/Latte/Core/LatteTiming.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteTiming.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/HW/Latte/Core/Latte.h"
+ #include "Cafe/OS/libs/gx2/GX2_Event.h"
+ #ifdef ENABLE_VULKAN
+@@ -101,6 +102,7 @@ void LatteTiming_signalVsync()
+ 				if ((currentFlipRequestCount >= currentFlipExecuteCount) || (currentFlipExecuteCount - currentFlipRequestCount < 4))
+ 				{
+ 					LatteGPUState.sharedArea->flipExecuteCountBE = _swapEndianU32(_swapEndianU32(LatteGPUState.sharedArea->flipExecuteCountBE) + 1);
++					Smash4Probe::OnGpuWrite(Smash4Probe::GPU_FLIP_COUNT, LatteGPUState.sharedAreaAddr, 4);
+ 				}
+ 
+ 				LatteGPUState.flipCounter++;
+@@ -113,6 +115,7 @@ void LatteTiming_signalVsync()
+ 				{
+ 					LatteGPUState.flipRequestCount.fetch_sub(1);
+ 					LatteGPUState.sharedArea->flipExecuteCountBE = _swapEndianU32(_swapEndianU32(LatteGPUState.sharedArea->flipExecuteCountBE) + 1);
++					Smash4Probe::OnGpuWrite(Smash4Probe::GPU_FLIP_COUNT, LatteGPUState.sharedAreaAddr, 4);
+ 				}
+ 
+ 			}
+diff --git a/src/Cafe/OS/libs/gx2/GX2.cpp b/src/Cafe/OS/libs/gx2/GX2.cpp
+index cc07dc5..a9fe1b9 100644
+--- a/src/Cafe/OS/libs/gx2/GX2.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2.cpp
+@@ -1,3 +1,4 @@
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/OS/common/OSCommon.h"
+ #include "Cafe/HW/Latte/ISA/RegDefines.h"
+ #include "Cafe/HW/Espresso/PPCCallback.h"
+@@ -50,6 +51,13 @@ uint64 lastSwapTime = 0;
+ void gx2Export_GX2SwapScanBuffers(PPCInterpreter_t* hCPU)
+ {
+ 	cemuLog_log(LogType::GX2, "GX2SwapScanBuffers()");
++	Smash4Probe::OnSwap();
++	if (Smash4Probe::SkipPresent(0)) // patch 0018: a rollback's re-run pass isn't shown
++	{
++		osLib_returnFromFunction(hCPU, 0);
++		return;
++	}
++	Smash4Probe::OnPresentShown(); // patch 0045: the draw records' frame boundary
+ 
+ 	bool isPokken = false;
+ 
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Command.cpp b/src/Cafe/OS/libs/gx2/GX2_Command.cpp
+index 3edefac..3f5684b 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Command.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Command.cpp
+@@ -10,6 +10,7 @@
+ #include "GX2_Command.h"
+ #include "GX2_Shader.h"
+ #include "GX2_Misc.h"
++#include "Cafe/Smash4/Smash4Probe.h"
+ #include "OS/libs/coreinit/coreinit_MEM.h"
+ 
+ namespace GX2
+@@ -87,6 +88,7 @@ namespace GX2
+ 			cemuLog_log(LogType::Force, "GX2: Failed to allocate command buffer pool");
+ 		}
+ 		s_commandState->commandPoolSizeInU32s = poolSize / sizeof(uint32be);
++		Smash4Probe::OnGpuCommandMemory(memory_getVirtualOffsetFromPointer(s_commandState->commandPoolBase.GetPtr()), poolSize, 0); // patch 0008
+ 		s_commandState->gpuCommandReadPtr = s_commandState->commandPoolBase;
+ 		// init per-core command buffer state
+ 		for (uint32 i = 0; i < Espresso::CORE_COUNT; i++)
+@@ -328,6 +330,7 @@ namespace GX2
+ 	 */
+ 	void GX2ReserveCmdSpace(uint32 reservedFreeSpaceInU32)
+ 	{
++		Smash4Probe::OnGx2Command(); // patch 0008
+ 		uint32 coreIndex = coreinit::OSGetCoreId();
+ 		auto& coreCBState = s_perCoreCBState[coreIndex];
+ 		if (coreCBState.currentWritePtr == nullptr)
+@@ -404,28 +407,34 @@ namespace GX2
+ 
+ 	void GX2BeginDisplayList(MEMPTR<void> displayListAddr, uint32 size)
+ 	{
+-		GX2WriteGather_beginDisplayList(PPCInterpreter_getCurrentInstance(), displayListAddr.GetMPTR(), size);
++		Smash4Probe::OnGpuCommandMemory(displayListAddr.GetMPTR(), size, 1); // patch 0008
++		GX2WriteGather_beginDisplayList(PPCInterpreter_getCurrentInstance(), Smash4Probe::RedirectDisplayList(displayListAddr.GetMPTR(), size), size); // patch 0055
+ 	}
+ 
+ 	void GX2BeginDisplayListEx(MEMPTR<void> displayListAddr, uint32 size, bool profiling)
+ 	{
+-		GX2WriteGather_beginDisplayList(PPCInterpreter_getCurrentInstance(), displayListAddr.GetMPTR(), size);
++		Smash4Probe::OnGpuCommandMemory(displayListAddr.GetMPTR(), size, 1); // patch 0008
++		GX2WriteGather_beginDisplayList(PPCInterpreter_getCurrentInstance(), Smash4Probe::RedirectDisplayList(displayListAddr.GetMPTR(), size), size); // patch 0055
+ 	}
+ 
+ 	uint32 GX2EndDisplayList(MEMPTR<void> displayListAddr)
+ 	{
+ 		cemu_assert_debug(displayListAddr != nullptr);
+ 		uint32 displayListSize = GX2WriteGather_endDisplayList(PPCInterpreter_getCurrentInstance(), displayListAddr.GetMPTR());
++		Smash4Probe::OnGpuCommandMemory(displayListAddr.GetMPTR(), displayListSize, 3); // patch 0016: the list's used size
+ 		return displayListSize;
+ 	}
+ 
+ 	void GX2CallDisplayList(MPTR addr, uint32 size)
+ 	{
+ 		cemu_assert_debug((size&3) == 0);
++		Smash4Probe::OnGpuCommandMemory(addr, size, 2); // patch 0008
++		if (Smash4Probe::SkipDisplayListCall()) // patch 0026: not a display list any more
++			return;
+ 		// write PM4 command
+ 		GX2ReserveCmdSpace(4);
+ 		gx2WriteGather_submit(pm4HeaderType3(IT_INDIRECT_BUFFER_PRIV, 3),
+-			memory_virtualToPhysical(addr),
++			memory_virtualToPhysical(Smash4Probe::CalledDisplayListAddress(addr)), // patch 0057
+ 			0, // high address bits
+ 			size / 4);
+ 	}
+@@ -434,6 +443,9 @@ namespace GX2
+ 	{
+ 		// this API submits to TCL directly and bypasses write-gatherer
+ 		// its basically a way to manually submit a command buffer to the GPU
++		Smash4Probe::OnGpuCommandMemory(memory_getVirtualOffsetFromPointer(addr), size, 2); // patch 0008
++		if (Smash4Probe::SkipDisplayListCall()) // patch 0026
++			return;
+ 		uint32 coreIndex = coreinit::OSGetCoreId();
+ 		if (coreIndex != sGX2MainCoreIndex)
+ 		{
+@@ -444,7 +456,8 @@ namespace GX2
+ 			// make sure any preceeding commands are submitted first
+ 			GX2Command_Flush(0x100, false);
+ 		}
+-		GX2Command_SubmitCommandBuffer(static_cast<uint32be*>(addr), size / 4, nullptr, false);
++		GX2Command_SubmitCommandBuffer(reinterpret_cast<uint32be*>(memory_getPointerFromVirtualOffset(Smash4Probe::CalledDisplayListAddress(
++			memory_getVirtualOffsetFromPointer(addr)))), size / 4, nullptr, false); // patch 0057
+ 	}
+ 
+ 	void GX2CopyDisplayList(MEMPTR<uint32be*> addr, uint32 size)
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Draw.cpp b/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
+index 3a5fff5..a484f0b 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
+@@ -1,4 +1,5 @@
+ #include "Cafe/HW/Latte/ISA/RegDefines.h"
++#include "Cafe/Smash4/Smash4Probe.h"                // patch 0037: draws counted by thread and pass
+ #include "GX2.h"
+ #include "Cafe/HW/Latte/Core/Latte.h"
+ #include "Cafe/HW/Latte/Core/LatteDraw.h"
+@@ -14,8 +15,9 @@ namespace GX2
+ {
+ 	void GX2SetAttribBuffer(uint32 bufferIndex, uint32 sizeInBytes, uint32 stride, void* data)
+ 	{
++		Smash4Probe::OnGx2Bind(0, bufferIndex, memory_getVirtualOffsetFromPointer(data), sizeInBytes); // patch 0040 (0045: the size)
+ 		GX2ReserveCmdSpace(9);
+-		MPTR physicalAddress = memory_virtualToPhysical(memory_getVirtualOffsetFromPointer(data));
++		MPTR physicalAddress = memory_virtualToPhysical(Smash4Probe::BindAddress(memory_getVirtualOffsetFromPointer(data))); // patch 0058
+ 		// write PM4 command
+ 		gx2WriteGather_submit(
+ 			pm4HeaderType3(IT_SET_RESOURCE, 8),
+@@ -31,6 +33,8 @@ namespace GX2
+ 
+ 	void GX2DrawIndexedEx(GX2PrimitiveMode2 primitiveMode, uint32 count, GX2IndexType indexType, void* indexData, uint32 baseVertex, uint32 numInstances)
+ 	{
++		if (Smash4Probe::OnGx2Draw())          // patch 0037 / 0038: a re-run pass's draw skipped
++			return;
+ 		GX2ReserveCmdSpace(3 + 3 + 2 + 2 + 6);
+ 		gx2WriteGather_submit(
+ 			// IT_SET_CTL_CONST
+@@ -56,6 +60,8 @@ namespace GX2
+ 
+ 	void GX2DrawIndexedEx2(GX2PrimitiveMode2 primitiveMode, uint32 count, GX2IndexType indexType, void* indexData, uint32 baseVertex, uint32 numInstances, uint32 baseInstance)
+ 	{
++		if (Smash4Probe::OnGx2Draw())          // patch 0037 / 0038: a re-run pass's draw skipped
++			return;
+ 		GX2ReserveCmdSpace(3 + 3 + 3 + 2 + 2 + 6 + 3);
+ 		gx2WriteGather_submit(
+ 			// IT_SET_CTL_CONST
+@@ -88,6 +94,8 @@ namespace GX2
+ 
+ 	void GX2DrawEx(GX2PrimitiveMode2 primitiveMode, uint32 count, uint32 baseVertex, uint32 numInstances)
+ 	{
++		if (Smash4Probe::OnGx2Draw())          // patch 0037 / 0038: a re-run pass's draw skipped
++			return;
+ 		GX2ReserveCmdSpace(3 + 3 + 2 + 2 + 6);
+ 		gx2WriteGather_submit(
+ 			// IT_SET_CTL_CONST
+@@ -111,6 +119,8 @@ namespace GX2
+ 
+ 	void GX2DrawIndexedImmediateEx(GX2PrimitiveMode2 primitiveMode, uint32 count, GX2IndexType indexType, void* indexData, uint32 baseVertex, uint32 numInstances)
+ 	{
++		if (Smash4Probe::OnGx2Draw())          // patch 0037 / 0038: a re-run pass's draw skipped
++			return;
+ 		uint32* indexDataU32 = (uint32*)indexData;
+ 		uint32 numIndexU32s;
+ 		bool use32BitIndices = false;
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Event.cpp b/src/Cafe/OS/libs/gx2/GX2_Event.cpp
+index 338b7d7..85cfca6 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Event.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Event.cpp
+@@ -9,12 +9,14 @@
+ #include "Cafe/HW/Latte/Renderer/Renderer.h"
+ #include "config/ActiveSettings.h"
+ #include "util/helpers/ConcurrentQueue.h"
++#include "Cafe/Smash4/Smash4Probe.h"
+ 
+ namespace GX2
+ {
+ 
+ 	SysAllocator<coreinit::OSThreadQueue> g_vsyncThreadQueue;
+ 	SysAllocator<coreinit::OSThreadQueue> g_flipThreadQueue;
++	static std::atomic<uint64> s_rbVsyncCount{ 0 }; // patch 0028: the emulated vsyncs signalled
+ 
+ 	void GX2SetGPUFence(uint32be* fencePtr, uint32 mask, uint32 compareOp, uint32 compareValue)
+ 	{
+@@ -172,6 +174,7 @@ namespace GX2
+ 		// wake up threads that are waiting for VSYNC or FLIP event
+ 		if (eventType == GX2CallbackEventType::VSYNC)
+ 		{
++			s_rbVsyncCount++; // patch 0028
+ 			__OSLockScheduler();
+ 			g_vsyncThreadQueue->wakeupEntireWaitQueue(false);
+ 			__OSUnlockScheduler();
+@@ -200,13 +203,43 @@ namespace GX2
+ 
+ 	void GX2WaitForVsync()
+ 	{
++		if (Smash4Probe::SkipPresent(1)) // patch 0018: a rollback's re-run pass doesn't wait for the display
++			return;
+ 		__OSLockScheduler();
+ 		g_vsyncThreadQueue.GetPtr()->queueAndWait(coreinit::OSGetCurrentThread());
+ 		__OSUnlockScheduler();
+ 	}
+ 
++	// patch 0026: a rollback's start releases the threads already waiting for a vsync or a flip (a live pass's, entered before the
++	// re-run passes began skipping those waits), so the re-run passes don't wait for the display
++	// patch 0028: true when a thread was waiting (the probe then makes up for the display wait at the batch's end)
++	bool GX2RollbackWakeDisplayWaiters()
++	{
++		__OSLockScheduler();
++		const bool any = !g_vsyncThreadQueue->isEmpty() || !g_flipThreadQueue->isEmpty();
++		g_vsyncThreadQueue->wakeupEntireWaitQueue(false);
++		g_flipThreadQueue->wakeupEntireWaitQueue(false);
++		__OSUnlockScheduler();
++		return any;
++	}
++
++	// patch 0035: where a thread waiting for a vsync or a flip waits
++	void GX2RollbackDisplayQueues(uint32& vsyncQueue, uint32& flipQueue)
++	{
++		vsyncQueue = memory_getVirtualOffsetFromPointer(g_vsyncThreadQueue.GetPtr());
++		flipQueue = memory_getVirtualOffsetFromPointer(g_flipThreadQueue.GetPtr());
++	}
++
++	// patch 0028: the emulated vsyncs signalled so far
++	uint64 GX2RollbackVsyncCount()
++	{
++		return s_rbVsyncCount.load();
++	}
++
+ 	void GX2WaitForFlip()
+ 	{
++		if (Smash4Probe::SkipPresent(2)) // patch 0018
++			return;
+ 		if ((sint32)(_swapEndianU32(LatteGPUState.sharedArea->flipRequestCountBE) == _swapEndianU32(LatteGPUState.sharedArea->flipExecuteCountBE)))
+ 			return; // dont wait if no flip is requested
+ 		__OSLockScheduler();
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Event.h b/src/Cafe/OS/libs/gx2/GX2_Event.h
+index 8795aaa..94a5954 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Event.h
++++ b/src/Cafe/OS/libs/gx2/GX2_Event.h
+@@ -9,6 +9,9 @@ namespace GX2
+ 	void GX2WaitForVsync();
+ 	void GX2WaitForFlip();
+ 	bool GX2DrawDone();
++	bool GX2RollbackWakeDisplayWaiters(); // patch 0026 (0028: true when a thread was waiting)
++	uint64 GX2RollbackVsyncCount();       // patch 0028
++	void GX2RollbackDisplayQueues(uint32& vsyncQueue, uint32& flipQueue); // patch 0035: the vsync / flip wait queues (guest addresses)
+ 
+ 	enum class GX2CallbackEventType
+ 	{
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Resource.cpp b/src/Cafe/OS/libs/gx2/GX2_Resource.cpp
+index a6029de..813c528 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Resource.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Resource.cpp
+@@ -6,6 +6,7 @@
+ #include "GX2_Resource.h"
+ #include "GX2_Streamout.h"
+ #include "GX2_Draw.h"
++#include "Cafe/Smash4/Smash4Probe.h"                // patch 0011
+ 
+ namespace GX2
+ {
+@@ -113,7 +114,12 @@ namespace GX2
+ 	{
+ 		uint32 bufferSize = buffer->GetSize();
+ 		if (offset > bufferSize)
++		{
+ 			cemuLog_log(LogType::Force, "GX2RSetAttributeBuffer(): Offset exceeds buffer size");
++			// Smash 4 rollback (patch 0011): size - offset wrapped and the address lay past the buffer; log it and use offset 0
++			Smash4Probe::OnGx2rBadOffset(memory_getVirtualOffsetFromPointer(buffer), bufferIndex, stride, offset, bufferSize);
++			offset = 0;
++		}
+ 		GX2SetAttribBuffer(bufferIndex, bufferSize - offset, stride, ((uint8be*)buffer->GetPtr()) + offset);
+ 	}
+ 
+diff --git a/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp b/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
+index 560ae05..7bfba17 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_shader_legacy.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "GX2.h"
+ #include "GX2_Shader.h"
++#include "Cafe/Smash4/Smash4Probe.h"
+ 
+ void gx2Export_GX2SetPixelShader(PPCInterpreter_t* hCPU)
+ {
+@@ -280,10 +281,13 @@ void gx2Export_GX2SetComputeShader(PPCInterpreter_t* hCPU)
+ 
+ void _GX2SubmitUniformBlock(uint32 registerBase, uint32 index, MPTR virtualAddress, uint32 size)
+ {
++	// patch 0040: the bound buffer checked against the effect heap's free blocks during a rollback session
++	Smash4Probe::OnGx2Bind(registerBase == mmSQ_VTX_UNIFORM_BLOCK_START - mmSQ_TEX_RESOURCE_WORD0 ? 1 :
++		registerBase == mmSQ_PS_UNIFORM_BLOCK_START - mmSQ_TEX_RESOURCE_WORD0 ? 2 : 3, index, virtualAddress, size); // 0045: the size
+ 	GX2::GX2ReserveCmdSpace(9);
+ 	gx2WriteGather_submit(pm4HeaderType3(IT_SET_RESOURCE, 8),
+ 		registerBase + index * 7,
+-		memory_virtualToPhysical(virtualAddress),
++		memory_virtualToPhysical(Smash4Probe::BindAddress(virtualAddress, size)), // patch 0058; 0069: the size
+ 		size - 1,
+ 		0,
+ 		1,

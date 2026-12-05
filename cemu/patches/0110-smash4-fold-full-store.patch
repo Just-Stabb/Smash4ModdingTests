@@ -1,0 +1,313 @@
+Smash 4 rollback, phase 3 stage 0 (the fold), dead code out (4 of 13): the full-copy snapshot store (CEMU_SMASH4_RB_STORE=full, phase 2's bisect switch) removed; the mirror + deltas store
+(the default) is the only store. Save, restore, the byte check, the heap restore and the attribution lose their full branches.
+Applied after 0109 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. A removed setting given logs one line at startup.
+cemu/README.md "The folded stack (0101 - 0119)", docs/rollback-phase3.md "Stage 0: the fold".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 84da103..f16ae3d 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3126,7 +3126,7 @@ namespace Smash4Probe
+ 	static uint32 s_rbEvery = 1;                   // sync: a rollback every N frames
+ 	static uint32 s_rbFrom = 240;                  // no rollback before this session frame (the match clock starts at about 220)
+ 	static uint32 s_rbRingSize = 0;
+-	static bool s_rbFull = false;                  // store: full copies (CEMU_SMASH4_RB_STORE=full) or a mirror + per-frame deltas
++	// the store: a mirror + per-frame deltas (0110: CEMU_SMASH4_RB_STORE=full, the full copies, removed by the fold)
+ 	static bool s_rbWatch = false;                 // dirty pages from the OS's write watch (else by comparing with the mirror)
+ 	static uint32 s_rbVerifyEvery = 0;             // every N frames, compare with the mirror as well (pages the write watch missed)
+ 	static bool s_rbCheck = true;                  // sync: compare the re-run state with the first run's, byte for byte
+@@ -3216,7 +3216,6 @@ namespace Smash4Probe
+ 		bool merged = false;                         // 0063: its re-run save was merged into an earlier one's: no state of its own
+ 		std::vector<uint32> pages;
+ 		std::vector<uint8> pre;
+-		std::vector<uint8> full;                     // full store: every region at the start of the frame
+ 		std::vector<RbPad> used, truth;              // the pad reads the frame's latest run got; mispredict: the tape's
+ 		std::vector<RbFx> fx;                        // the effect requests of its latest run
+ 		std::string g, gFields;                      // G total and fields of the state after its first run
+@@ -3353,7 +3352,6 @@ namespace Smash4Probe
+ 	// the byte check
+ 	static std::vector<uint32> s_rbChkPages;
+ 	static std::vector<uint8> s_rbChkData;
+-	static std::vector<uint8> s_rbChkFull;
+ 	static uint32 s_rbDiffDumps = 0;
+ 	// statistics (every 600 frames and at the session's end)
+ 	struct RbStats
+@@ -4384,14 +4382,7 @@ namespace Smash4Probe
+ 		const sint64 tHooks = NowNs();                // 0060
+ 		RbPhAdd(live ? RBP_SV_HOOKS_LIVE : RBP_SV_HOOKS_RR, tHooks - t0);
+ 		uint64 npages = 0;
+-		if (s_rbFull)
+-		{
+-			RbFrame& r = RbRec(k);
+-			r.full.resize((size_t)s_rbPages * RB_PAGE);
+-			RbCopyAll(r.full.data());
+-			npages = s_rbPages;
+-		}
+-		else if (!live && s_rbSaveReachOn && s_rbRerun && k <= s_rbToFrame && k < s_rbSaveReachMin && RbHave(k) &&
++		if (!live && s_rbSaveReachOn && s_rbRerun && k <= s_rbToFrame && k < s_rbSaveReachMin && RbHave(k) &&
+ 			(s_rbMergeBase >= 0 || (k > 0 && RbHave(k - 1))))
+ 		{
+ 			// 0063: no later rollback goes back to k (and the batch's last save, after its last frame, is always made)
+@@ -4500,21 +4491,6 @@ namespace Smash4Probe
+ 		pagesOut = 0;
+ 		s_rbRestoredTmp.clear();
+ 		s_rbMergeBase = -1;                           // 0063 (a restore follows a live save: nothing is waiting)
+-		if (s_rbFull)
+-		{
+-			const uint8* src = RbRec(f).full.data();
+-			for (auto& r : s_rbRegions)
+-				for (uint32 p = r.pstart; p < r.pend; p += RB_PAGE)
+-				{
+-					const uint8* s = src + (size_t)(r.firstPage + (p - r.pstart) / RB_PAGE) * RB_PAGE;
+-					if (memcmp(memory_base + p, s, RB_PAGE) == 0)
+-						continue;
+-					RbRestorePage(p, s);
+-					pagesOut++;
+-					s_rbRestoredTmp.push_back(p);
+-				}
+-			return true;
+-		}
+ 		// the oldest pre-image of each page wins: frames f, f+1, ... in order, each page once
+ 		s_rbStampGen++;
+ 		for (uint64 k = f; k < F; k++)
+@@ -4548,11 +4524,6 @@ namespace Smash4Probe
+ 		s_rbChkData.clear();
+ 		if (!s_rbCheck)
+ 			return;
+-		if (s_rbFull)
+-		{
+-			s_rbChkFull.swap(RbRec(F).full);         // the first run's state at F (RbSave(F) in the re-run makes a new one)
+-			return;
+-		}
+ 		s_rbStampGen++;
+ 		for (uint64 k = f; k < F; k++)
+ 			for (uint32 p : RbRec(k).pages)
+@@ -4603,35 +4574,24 @@ namespace Smash4Probe
+ 		if (!s_rbCheck)
+ 			return 0;
+ 		std::vector<std::pair<uint32, const uint8*>> pages;   // page -> the first run's bytes
+-		if (s_rbFull)
++		s_rbStampGen++;
++		for (size_t i = 0; i < s_rbChkPages.size(); i++)
+ 		{
+-			if (s_rbChkFull.size() != (size_t)s_rbPages * RB_PAGE)
+-				return 0;
+-			for (auto& r : s_rbRegions)
+-				for (uint32 p = r.pstart; p < r.pend; p += RB_PAGE)
+-					pages.push_back({ p, s_rbChkFull.data() + (size_t)(r.firstPage + (p - r.pstart) / RB_PAGE) * RB_PAGE });
++			s_rbStamp[RbPageIndex(s_rbChkPages[i])] = s_rbStampGen;
++			pages.push_back({ s_rbChkPages[i], s_rbChkData.data() + i * RB_PAGE });
+ 		}
+-		else
++		// pages only the re-run wrote: unchanged in the first run from f to F, so its state at F is the state at f, the
++		// re-run's first pre-image of them
++		for (uint64 k = f; k < F; k++)
+ 		{
+-			s_rbStampGen++;
+-			for (size_t i = 0; i < s_rbChkPages.size(); i++)
+-			{
+-				s_rbStamp[RbPageIndex(s_rbChkPages[i])] = s_rbStampGen;
+-				pages.push_back({ s_rbChkPages[i], s_rbChkData.data() + i * RB_PAGE });
+-			}
+-			// pages only the re-run wrote: unchanged in the first run from f to F, so its state at F is the state at f, the
+-			// re-run's first pre-image of them
+-			for (uint64 k = f; k < F; k++)
++			RbFrame& d = RbRec(k);
++			for (size_t i = 0; i < d.pages.size(); i++)
+ 			{
+-				RbFrame& d = RbRec(k);
+-				for (size_t i = 0; i < d.pages.size(); i++)
+-				{
+-					const sint32 idx = RbPageIndex(d.pages[i]);
+-					if (idx < 0 || s_rbStamp[idx] == s_rbStampGen)
+-						continue;
+-					s_rbStamp[idx] = s_rbStampGen;
+-					pages.push_back({ d.pages[i], d.pre.data() + i * RB_PAGE });
+-				}
++				const sint32 idx = RbPageIndex(d.pages[i]);
++				if (idx < 0 || s_rbStamp[idx] == s_rbStampGen)
++					continue;
++				s_rbStamp[idx] = s_rbStampGen;
++				pages.push_back({ d.pages[i], d.pre.data() + i * RB_PAGE });
+ 			}
+ 		}
+ 		RbExMerge();
+@@ -7497,7 +7457,7 @@ namespace Smash4Probe
+ 
+ 	static void RbFxKillTakenBack(uint64 p0, uint64 K)
+ 	{
+-		if (!s_rbFxKillFirstOn || !s_rbFxRewind || s_rbFull || memory_readU32(RB_FX_KILL_NOW) != RB_FX_KILL_NOW_WORD || !PPCInterpreter_getCurrentInstance())
++		if (!s_rbFxKillFirstOn || !s_rbFxRewind || memory_readU32(RB_FX_KILL_NOW) != RB_FX_KILL_NOW_WORD || !PPCInterpreter_getCurrentInstance())
+ 			return;
+ 		// the slots' count, stride and offset, read from the manager's own kill (the modpack moves the slots: 0x4040, not 0x1540)
+ 		const uint32 wCount = memory_readU32(0x032F02AC), wStride = memory_readU32(0x032F02B4), wSlot = memory_readU32(0x032F02BC);
+@@ -7577,24 +7537,18 @@ namespace Smash4Probe
+ 			return memory_readU32(a);
+ 		const uint32 page = a & ~(RB_PAGE - 1), off = a - page;
+ 		const uint8* src = nullptr;
+-		if (s_rbFull)
++		for (uint64 k = p0; k < P && !src; k++)
+ 		{
+-			if (RbHave(p0) && RbRec(p0).full.size() >= (size_t)(idx + 1) * RB_PAGE)
+-				src = RbRec(p0).full.data() + (size_t)idx * RB_PAGE;
++			if (!RbHave(k))
++				continue;
++			const RbFrame& d = RbRec(k);
++			for (size_t i = 0; i < d.pages.size(); i++)
++				if (d.pages[i] == page)
++				{
++					src = d.pre.data() + i * RB_PAGE;
++					break;
++				}
+ 		}
+-		else
+-			for (uint64 k = p0; k < P && !src; k++)
+-			{
+-				if (!RbHave(k))
+-					continue;
+-				const RbFrame& d = RbRec(k);
+-				for (size_t i = 0; i < d.pages.size(); i++)
+-					if (d.pages[i] == page)
+-					{
+-						src = d.pre.data() + i * RB_PAGE;
+-						break;
+-					}
+-			}
+ 		if (!src || off + 4 > RB_PAGE)
+ 			return memory_readU32(a);
+ 		return ((uint32)src[off] << 24) | ((uint32)src[off + 1] << 16) | ((uint32)src[off + 2] << 8) | src[off + 3];
+@@ -7976,8 +7930,7 @@ namespace Smash4Probe
+ 			s_rbRdTorn++;
+ 		}
+ 		s_rbRdRestores++;
+-		if (!s_rbFull)
+-			s_rbRdPages += RbUndoSinceSave();         // 0029's undo: only what lies outside the snapshot keeps the teardowns
++		s_rbRdPages += RbUndoSinceSave();             // 0029's undo: only what lies outside the snapshot keeps the teardowns
+ 		if (!RbHeapsCheck("after 0046's teardowns before a restore"))
+ 			RbStopAfterBatch("a heap was damaged after 0046's teardowns before a restore");
+ 	}
+@@ -8228,34 +8181,21 @@ namespace Smash4Probe
+ 				memcpy(memory_base + cur, src + (cur - p), pend - cur);
+ 		};
+ 		uint64 pages = 0;
+-		if (s_rbFull)
+-		{
+-			const uint8* src = RbRec(f).full.data();
+-			for (auto& r : s_rbRegions)
+-				for (uint32 p = std::max(r.pstart, lo & ~(RB_PAGE - 1)); p < r.pend && p < hi; p += RB_PAGE)
+-				{
+-					copyPage(p, src + (size_t)(r.firstPage + (p - r.pstart) / RB_PAGE) * RB_PAGE);
+-					pages++;
+-				}
+-		}
+-		else
++		std::set<uint32> done;
++		for (uint64 k = f; k < F; k++)
+ 		{
+-			std::set<uint32> done;
+-			for (uint64 k = f; k < F; k++)
++			RbFrame& d = RbRec(k);
++			for (size_t i = 0; i < d.pages.size(); i++)
+ 			{
+-				RbFrame& d = RbRec(k);
+-				for (size_t i = 0; i < d.pages.size(); i++)
+-				{
+-					const uint32 p = d.pages[i];
+-					if (p + RB_PAGE <= lo || p >= hi || !done.insert(p).second)
+-						continue;
+-					copyPage(p, d.pre.data() + i * RB_PAGE);
+-					const sint32 idx = RbPageIndex(p);
+-					if (idx >= 0)
+-						memcpy(RbMirror(idx), memory_base + p, RB_PAGE);
+-					s_rbRestoredTmp.push_back(p);
+-					pages++;
+-				}
++				const uint32 p = d.pages[i];
++				if (p + RB_PAGE <= lo || p >= hi || !done.insert(p).second)
++					continue;
++				copyPage(p, d.pre.data() + i * RB_PAGE);
++				const sint32 idx = RbPageIndex(p);
++				if (idx >= 0)
++					memcpy(RbMirror(idx), memory_base + p, RB_PAGE);
++				s_rbRestoredTmp.push_back(p);
++				pages++;
+ 			}
+ 		}
+ 		Log("[rb] 0024: the heap 0x{:08x}-0x{:08x} restored again whole ({} pages)", lo, hi, pages);
+@@ -13192,7 +13132,7 @@ namespace Smash4Probe
+ 			return false;
+ 		}
+ 		for (uint64 k = p0; k <= P; k++)
+-			if (!RbHave(k) || (k < P && !s_rbFull && !RbRec(k).deltaValid) || (s_rbFull && RbRec(k).full.empty()) || !RbRec(k).haveStart)
++			if (!RbHave(k) || (k < P && !RbRec(k).deltaValid) || !RbRec(k).haveStart)
+ 			{
+ 				RbSkip(fmt::format("save point {} isn't there", k).c_str(), s_rbSt.skipRecords);
+ 				return false;
+@@ -13779,7 +13719,7 @@ namespace Smash4Probe
+ 	static void RbAttribStart(uint64 F)
+ 	{
+ 		RbStageSet(RBS_ATTRIB);                       // 0037
+-		if (!s_rbWatch || s_rbFull)
++		if (!s_rbWatch)
+ 			return;
+ 		s_rbWatchAll.clear();
+ 		s_rbAttribLite = (s_rbAttribWindows > 0 || !s_rbAttribFirstFull) && !s_rbAttribRepeatFull; // 0033: the repeats watch the regions only (0067: the first too)
+@@ -14261,7 +14201,6 @@ namespace Smash4Probe
+ 		std::vector<uint32>().swap(s_rbStamp);
+ 		std::vector<RbFrame>().swap(s_rbRingBuf);
+ 		std::vector<uint8>().swap(s_rbChkData);
+-		std::vector<uint8>().swap(s_rbChkFull);
+ 		s_rbRingSize = 0;
+ 	}
+ 
+@@ -14373,14 +14312,11 @@ namespace Smash4Probe
+ 		s_rbStamp.assign(s_rbPages, 0);
+ 		s_rbStampGen = 1;
+ 		s_rbPending.clear();
+-		s_rbWatch = !s_rbFull && MemMapper::WriteWatchAvailable() && !(Setting("CEMU_SMASH4_RB_DIRTY") && IEq(Setting("CEMU_SMASH4_RB_DIRTY"), "compare"));
++		s_rbWatch = MemMapper::WriteWatchAvailable() && !(Setting("CEMU_SMASH4_RB_DIRTY") && IEq(Setting("CEMU_SMASH4_RB_DIRTY"), "compare"));
+ 		try
+ 		{
+-			if (!s_rbFull)
+-			{
+-				s_rbMirror.resize((size_t)s_rbPages * RB_PAGE);
+-				RbCopyAll(s_rbMirror.data());
+-			}
++			s_rbMirror.resize((size_t)s_rbPages * RB_PAGE);
++			RbCopyAll(s_rbMirror.data());
+ 		}
+ 		catch (const std::bad_alloc&)
+ 		{
+@@ -14402,7 +14338,7 @@ namespace Smash4Probe
+ 				s_rbCheck ? ", byte check on" : "")
+ 				: s_rbMode == RB_MISPREDICT ? fmt::format("windows of {} predicted frames, {} frames apart at least, from frame {}", s_rbDelay, s_rbGap, s_rbFrom)
+ 				: std::string("snapshots only"),
+-			s_rbFull ? "full copies" : "mirror + deltas", s_rbRingSize, s_rbWatch ? "the write watch" : "comparing with the mirror",
++			"mirror + deltas", s_rbRingSize, s_rbWatch ? "the write watch" : "comparing with the mirror",
+ 			s_rbVerifyEvery ? fmt::format(" (verified every {} frames)", s_rbVerifyEvery) : std::string(""), (NowNs() - t0) / 1e6);
+ 		return true;
+ 	}
+@@ -14531,6 +14467,7 @@ namespace Smash4Probe
+ 		{ "CEMU_SMASH4_RB_EFT_RINGSHIFT", "", "0109: 0066 - 0068's ring shift removed (off by default; 0069's fresh copies replace it)" },
+ 		{ "CEMU_SMASH4_RB_EFT_RINGSHIFT_LEAD", "", "0109: 0068's ring shift lead removed with the ring shift" },
+ 		{ "CEMU_SMASH4_RB_EFT_RANGES_AT", "", "0109: 0066's kick images removed; the pending ranges' bytes are taken at the restore" },
++		{ "CEMU_SMASH4_RB_STORE", "full", "0110: the full-copy store removed; the mirror + deltas store is used" },
+ 	};
+ 	static bool RbValueListed(const char* list, const char* v)
+ 	{
+@@ -14592,7 +14529,6 @@ namespace Smash4Probe
+ 		s_rbFrom = 240;
+ 		if (ParseEnv("CEMU_SMASH4_RB_FROM", v))
+ 			s_rbFrom = v;
+-		s_rbFull = Setting("CEMU_SMASH4_RB_STORE") && IEq(Setting("CEMU_SMASH4_RB_STORE"), "full");
+ 		s_rbVerifyEvery = 0;
+ 		if (ParseEnv("CEMU_SMASH4_RB_VERIFY", v))
+ 			s_rbVerifyEvery = v;
+@@ -15091,7 +15027,7 @@ namespace Smash4Probe
+ 		Log("[rb] rollback (0007 / 0008) on: mode {}; depth {}, delay {}, gap {}, every {}, from frame {}; store {}; dirty pages {} (write watch {}){}; byte check {}; "
+ 			"effects {} (hooks {}, kill {}); audio held in re-runs {}; attribution {} frames at {} and every {}; hooks: step return 0x{:08x} {}; snapshots at the "
+ 			"step's return, whole passes re-run; the draw side's bytes {}; parked at saves and restores: {} ({} ms at most{}); watchdog on",
+-			RB_MODE_NAMES[s_rbMode], s_rbDepth, s_rbDelay, s_rbGap, s_rbEvery, s_rbFrom, s_rbFull ? "full copies" : "mirror + deltas",
++			RB_MODE_NAMES[s_rbMode], s_rbDepth, s_rbDelay, s_rbGap, s_rbEvery, s_rbFrom, "mirror + deltas",
+ 			Setting("CEMU_SMASH4_RB_DIRTY") ? Setting("CEMU_SMASH4_RB_DIRTY") : "watch", MemMapper::WriteWatchAvailable() ? "available" : "NOT available: set at Cemu's start, CEMU_SMASH4_WRITEWATCH",
+ 			s_rbVerifyEvery ? fmt::format(", verified every {} frames", s_rbVerifyEvery) : std::string(""), s_rbCheck ? "on" : "off",
+ 			s_rbFxRewind ? "rewound with the snapshot (the effect manager and eft's heap; re-run requests checked)" : s_rbDedupe ? "de-duplicated in re-runs" : "made again in re-runs",
