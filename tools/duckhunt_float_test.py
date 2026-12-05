@@ -17,7 +17,14 @@ a double jump); the down + jump start (before the double jump) and the tap-jump 
 aerials when jump is let go; the float motion (0x13) whatever the stick does, feathers every 7 frames, no other effect
 call, the double jump sound once a float (not from the double jump); no air control (energy 2) or other energies
 written; Fall's and AttackAir's pres set kinetic type 0x13. --data (the install's fighter/duckhunt): motion.mtable
-0x13 is DuckhuntFloat with no ACMD script, JumpAerialFront and its effect unchanged. Exits 1 on a failure.
+0x13 is DuckhuntFloat with no ACMD script, JumpAerialFront and its effect unchanged.
+
+Checks (v3; the frame also runs the status' per-frame exec (kind 4, func_74) and Fall's init func_581 / exit
+func_583): Fall's exec is dhf_fall_exec; outside a float Fall still leans (func_582: FallF toward his facing, FallB
+away); in the hover, the stick back / forward / up / down / diagonals, both facings: no 2nd motion (FallF / FallB)
+ever added, the float motion at full weight, facing unchanged (no PostureModule call), the same height and kinetic
+writes as at neutral; a lean on before the float is gone on its first frame and back after it; float aerials picked
+by func_311 from the stick (bair for back), facing unchanged, no lean. Exits 1 on a failure.
 """
 import os
 import sys
@@ -31,7 +38,11 @@ f2i, i2f, s32 = R.f2i, R.i2f, R.s32
 SRC = os.path.join(os.path.dirname(HERE), 'fighters', 'duckhunt', 'duckhunt.c')
 
 GRAV, MAXF, FFALL = 0.076, 1.65, 2.64            # his fighter_param gravity / max fall / fast fall
-PARAMS = {0x200001A: -0.66, 0x200001F: 0.6625, 0x3000018: GRAV, 0x3000019: MAXF, 0x300001B: FFALL}
+PARAMS = {0x200001A: -0.66, 0x200001F: 0.6625, 0x3000018: GRAV, 0x3000019: MAXF, 0x300001B: FFALL,
+          0x2000029: 0.1, 0x200002A: 0.05}             # common: FallF / FallB blend speed, its minimum (spreadsheet)
+LEAN = (0x11000002, 0x11000003, 0x11000004)      # Fall's status work: FallF, FallB, the 2nd motion on (func_581/582)
+FALLF, FALLB = 0x25, 0x26
+AIR_KIND = {1: 0x68, 2: 0x69, 3: 0x6A, 4: 0x6B, 5: 0x6C}  # ControlModule(0x10) -> func_311's aerial (n f b hi lw)
 JUMP, ATTACK = 2, 0
 FALL, AIR, DJUMP, LANDING, LANDING_AIR = 0xE, 0x34, 0xD, 0x16, 0x18
 FF_FLAG = 0x21000001
@@ -51,6 +62,13 @@ class Game:
         self.sit = 2
         self.y, self.vy, self.acc, self.maxf = 100.0, 0.0, -GRAV, MAXF
         self.stick = 0.0
+        self.stick_x = 0.0
+        self.lr = 1.0                                   # facing (PostureModuleF(0))
+        self.wf = {0x1: 1.0}                            # work floats (0x1000006: Fall's smoothed stick X)
+        self.wi = {}                                    # Fall's status work ints LEAN (cleared at a status change)
+        self.motion2, self.mweight = None, 1.0          # the 2nd (blended) motion and the main motion's weight
+        self.m8 = []                                    # (frame, motion) of every MotionModule(0x8): a 2nd motion added
+        self.posture = []                               # (frame, args) of every PostureModule call (none read / set)
         self.held = set()
         self.ff = False
         self.wm15 = {0x1E00003F, 0x1E00003E, 0x1E00001B, 0x1E000044}   # transitions on (the air statuses')
@@ -68,6 +86,8 @@ class Game:
         if sid == 0x3:                                  # sv_set_mem(0x1, kind, status, function)
             self.mem[(a[1], a[2])] = a[3]
             return 0
+        if sid == 0xE and a == [0x10]:
+            return self.air_kind()
         if sid == 0xE:                                  # ControlModule
             if a[0] == 0x2712:
                 return int(a[1] in self.held)
@@ -78,9 +98,26 @@ class Game:
             return 0
         if sid == 0xF and a == [1]:
             return f2i(self.stick)
+        if sid == 0xF and a == [0]:
+            return f2i(self.stick_x)
+        if sid == 0x15 and a == [0]:
+            return f2i(self.lr)
+        if sid == 0x14:
+            self.posture.append((self.t, list(a)))
+            return 0
         if sid == 0x17 and len(a) == 2 and a[0] == 0:
+            if a[1] in self.wf:
+                return f2i(self.wf[a[1]])
             return f2i(PARAMS.get(a[1], 0.0))
         if sid == 0x16:                                 # WorkModule
+            if a[0] == 0 and len(a) == 3:
+                self.wf[a[2]] = i2f(a[1])
+                return 0
+            if a[0] == 0x7 and len(a) == 3 and a[2] in LEAN:
+                self.wi[a[2]] = s32(a[1])
+                return 0
+            if a[0] == 0x6 and a[1] in LEAN:
+                return self.wi.get(a[1], 0)
             if a[0] == 0x15:
                 return int(a[1] in self.wm15)
             if a[-1] == FF_FLAG:
@@ -119,6 +156,13 @@ class Game:
                 self.motion, self.mframe = a[1], 0
             elif a[0] == 0x2712:                        # the motion ended
                 return int(self.mframe >= self.mlen - 1)
+            elif a[0] == 0x8:                           # a 2nd motion blended over the main one
+                self.motion2 = a[1]
+                self.m8.append((self.t, a[1]))
+            elif a[0] == 0x9:                           # the 2nd motion removed
+                self.motion2 = None
+            elif a[0] == 0xA:                           # the main motion's weight
+                self.mweight = i2f(a[1])
             return 0
         if sid == 0x13 and a == [1]:
             return f2i(float(self.mframe))
@@ -131,6 +175,15 @@ class Game:
             self.sounds.append(a[1])
             return 0
         return 0
+
+    def air_kind(self):
+        """ControlModule(0x10): the aerial's kind from the stick against his facing (1 n, 2 f, 3 b, 4 hi, 5 lw)"""
+        x, y = self.stick_x * self.lr, self.stick
+        if abs(x) < 0.25 and abs(y) < 0.25:
+            return 1
+        if abs(x) >= abs(y):
+            return 2 if x > 0 else 3
+        return 4 if y > 0 else 5
 
 
 class Sim(R.VM):
@@ -156,8 +209,11 @@ class Sim(R.VM):
         self.special = False
         self.status_log = []
         self.call(self.m.scripts[fn['dhf_init']])
+        self.game.mem.setdefault((4, AIR), self.addr['func_340'])   # the vanilla per-frame execs (line 3393 / 3422)
+        self.game.mem.setdefault((4, FALL), self.addr['func_582'])  # (kept when dhf_init replaced them)
         self.g[4] = FALL
         self.g[18] = 2
+        self.call(self.m.scripts[fn['func_581']])     # Fall's init
         self.loop = ('py', self.vanilla_fall_loop)
 
     # ---- the VM: Python stand-ins for the vanilla functions around the float
@@ -177,9 +233,9 @@ class Sim(R.VM):
         elif n == 'func_315':
             self.call(self.m.scripts[self.fn['func_314']])
             self.loop = ('py', self.vanilla_air_loop)
-        elif n == 'func_314':                           # func_312(1): global16 = func_316, the aerial (func_310)
-            self.g[16] = self.addr['func_316']
-            g.motion, g.mframe = 0x68, 0
+        elif n == 'func_314':                           # func_312(1): global16 = func_316, the aerial (func_310:
+            self.g[16] = self.addr['func_316']          # func_311's pick, the real one)
+            g.motion, g.mframe = s32(super().call(self.m.scripts[self.fn['func_311']])), 0
         elif n == 'func_319':
             if g.sit == 0:
                 self.pending.append(LANDING_AIR)
@@ -213,6 +269,9 @@ class Sim(R.VM):
     # ---- a frame
     def change(self, st):
         g = self.game
+        if self.g.get(4) == FALL:
+            self.call(self.m.scripts[self.fn['func_583']])     # Fall's exit: the 2nd motion off
+        g.wi = {}                                       # status work cleared
         self.g[5], self.g[4], self.g[16] = self.g.get(4, 0), st, 0
         self.status_log.append((g.t, st))
         self.loop = None
@@ -228,11 +287,15 @@ class Sim(R.VM):
             self.call(self.at[main])
         elif st == DJUMP:
             self.loop = ('py', self.vanilla_fall_loop)
+        if st == FALL:
+            self.call(self.m.scripts[self.fn['func_581']])     # its init (global2)
 
-    def frame(self, held=(), stick=0.0, press=(), cancel=False):
+    def frame(self, held=(), stick=0.0, press=(), cancel=False, stick_x=0.0):
         g = self.game
         g.held = set(held)
         g.stick = stick
+        g.stick_x = stick_x
+        self.g[48] = f2i(stick_x)
         g.cancel = cancel
         self.g[32] = f2i(stick)
         self.g[38] = 1 if ATTACK in press else 0
@@ -252,6 +315,9 @@ class Sim(R.VM):
             assert n < 8, 'status loop'
             st = self.pending.pop(0)
             self.change(st)
+        ex = g.mem.get((4, self.status()))             # the status' per-frame exec (func_74, the system line)
+        if ex:
+            self.call(self.at[ex])
         if g.sit == 2:
             g.vy = max(g.vy + g.acc, -(FFALL if g.ff else g.maxf))
             g.y += g.vy
@@ -562,6 +628,89 @@ def run(path, src, data=None):
     s.frame(held={JUMP}, press={ATTACK})
     float_frames(s, 14, held={JUMP})
     check(sum(1 for t, a in s.game.fx[n:] if a[1] == FEATHER) == 2, "feathers in a float aerial too")
+
+    # ------------------------------------------------------------ v3: the stick does not lean / turn him in a float
+    s = new(path, src)
+    check(s.game.mem.get((4, FALL)) == s.addr.get('dhf_fall_exec'),
+          "dhf_init registers Fall's per-frame exec (kind 4): dhf_fall_exec over func_582")
+    # outside a float the lean is vanilla's (func_582): FallF toward his facing, FallB away, none at neutral
+    for lr in (1.0, -1.0):
+        for x, want in ((1.0, FALLF if lr > 0 else FALLB), (-1.0, FALLB if lr > 0 else FALLF), (0.0, None)):
+            s = new(path, src)
+            s.game.lr = lr
+            for _ in range(30):
+                s.frame(stick_x=x)
+            check(not s.on() and s.game.motion2 == want and (want is None or s.game.mweight < 0.99),
+                  "Fall, no float, facing %+d, stick X %+.0f: the lean %s (2nd motion %s, main weight %.2f)" % (
+                      lr, x, {FALLF: 'FallF', FALLB: 'FallB', None: 'none'}[want],
+                      hex(s.game.motion2) if s.game.motion2 else None, s.game.mweight))
+
+    def hover(x, y, lr=1.0, n=120, lean_first=False):
+        s = new(path, src)
+        s.game.lr = lr
+        if lean_first:                                  # leaning in Fall when the float starts
+            for _ in range(30):
+                s.frame(stick_x=x)
+        n8 = len(s.game.m8)
+        t0 = s.game.t
+        start(s, stick_x=x, stick=y)
+        r = []
+        for _ in range(n):
+            s.frame(held={JUMP}, stick_x=x, stick=y)
+            r.append((round(s.game.y, 6), round(s.game.vy, 6), s.game.motion, s.game.motion2, s.game.mweight))
+        return s, r, s.game.m8[n8:], [k for k in s.game.kin if k[0] >= t0], [p for p in s.game.posture if p[0] >= t0]
+
+    base = hover(0.0, 0.0)
+    for name, x, y in (('back', -1.0, 0.0), ('forward', 1.0, 0.0), ('up', 0.0, 1.0), ('down', 0.0, -1.0),
+                       ('back + down', -0.8, -0.8), ('forward + up', 0.8, 0.8), ('back half', -0.5, 0.0)):
+        for lr in (1.0, -1.0):
+            s, r, m8, kin, post = hover(x, y, lr)
+            tag = "the hover, stick %s, facing %+d" % (name, lr)
+            check(s.on() and s.status() == FALL and not m8 and all(q[3] is None for q in r),
+                  "%s: no FallF / FallB (no 2nd motion added on any of 120 frames: %s)" % (tag, m8[:2]))
+            check(all(abs(q[4] - 1.0) < 1e-6 and q[2] == MOTION for q in r),
+                  "%s: DuckhuntFloat alone at full weight" % tag)
+            check(s.game.lr == lr and not post, "%s: facing unchanged, no PostureModule call" % tag)
+            check(abs(i2f(f2i(s.game.wf.get(0x1000006, 0.0)))) < 1e-9, "%s: the smoothed stick held at 0" % tag)
+            check([q[:2] for q in r] == [q[:2] for q in base[1]] and
+                  [k[1:] for k in kin] == [k[1:] for k in base[3]] and all(k[2] == 1 for k in kin),
+                  "%s: the same height / vertical speed and kinetic writes as stick neutral (gravity only, "
+                  "no air control (energy 2) written: his drift is the exe's, as before)" % tag)
+    s, r, m8, kin, post = hover(-1.0, 0.0, lean_first=True)
+    check(s.game.m8[:1] == [(s.game.m8[0][0], FALLB)] and not m8 and all(q[3] is None for q in r),
+          "leaning back (FallB) in Fall when the float starts: the lean is gone from the float's first frame")
+    # let go: the lean is back in Fall, from 0 (eased in, as vanilla's)
+    for _ in range(3):
+        s.frame(stick_x=-1.0)
+    check(not s.on() and s.game.motion2 == FALLB, "jump let go (stick back): Fall leans back again (vanilla)")
+
+    # aerials in a float: the stick picks the aerial as always, but nothing turns or leans him
+    for name, x, y, want in (('neutral', 0.0, 0.0, 0x68), ('forward', 1.0, 0.0, 0x69), ('back', -1.0, 0.0, 0x6A),
+                             ('up', 0.0, 1.0, 0x6B), ('down', 0.0, -1.0, 0x6C)):
+        for lr in (1.0, -1.0):
+            s = new(path, src)
+            s.game.lr = lr
+            start(s)
+            float_frames(s, 3, held={JUMP})
+            n8, t0 = len(s.game.m8), s.game.t
+            s.frame(held={JUMP}, press={ATTACK}, stick_x=x * lr, stick=y)
+            mot = s.game.motion
+            aer = []
+            for _ in range(12):
+                s.frame(held={JUMP}, stick_x=-x * lr, stick=-y)    # then the stick the other way
+                aer.append((s.status(), s.game.motion2, s.game.motion))
+            s.frame(held={JUMP}, cancel=True, stick_x=x * lr, stick=y)
+            for _ in range(20):
+                s.frame(held={JUMP}, stick_x=x * lr, stick=y)
+                aer.append((s.status(), s.game.motion2, s.game.motion))
+            tag = "float aerial, stick %s, facing %+d" % (name, lr)
+            check(mot == want, "%s: %s (0x%X) as func_311 picks it, his facing kept" % (
+                tag, {0x68: 'nair', 0x69: 'fair', 0x6A: 'bair', 0x6B: 'uair', 0x6C: 'dair'}[want], mot))
+            check(s.game.lr == lr and not [p for p in s.game.posture if p[0] >= t0],
+                  "%s: facing unchanged through it and back to the hover (no PostureModule call)" % tag)
+            check(s.on() and not s.game.m8[n8:] and all(q[1] is None for q in aer),
+                  "%s: no FallF / FallB in the aerial or the hover after it" % tag)
+            check(all(k[2] == 1 for k in s.game.kin if k[0] >= t0), "%s: gravity only written (drift untouched)" % tag)
 
     # ------------------------------------------------------------ the pres' kinetic type
     for name, st in (('func_476', 'Fall'), ('func_261', 'AttackAir')):

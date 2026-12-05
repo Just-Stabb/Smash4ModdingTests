@@ -37976,6 +37976,7 @@ void dhf_init()
     global44 = dhf_enter_hold;              // Peach's global44 = func_2311
     sv_set_mem(0x1, 0x1, 0xe, dhf_fall_main);
     sv_set_mem(0x1, 0x1, 0x34, dhf_air_main);
+    sv_set_mem(0x1, 0x4, 0xe, dhf_fall_exec);  // Fall's per-frame exec: func_582 (line 3422) without the lean in a float
 }
 
 // jump let go (and the stick not held up): Peach's float end, func_2293 (0x1E00009C)
@@ -38136,6 +38137,33 @@ void dhf_fall_main()
     func_40();
     func_22(dhf_motion(), 0, 1.0f);
     func_78(dhf_hover_loop);
+}
+
+// Fall's per-frame exec (status 0xE kind 4, called by func_74 every frame): func_582 outside a float. func_582 is
+// the stick lean: it eases stick X (global48) into 0x1000006 and, past param 0x200002A, blends FallF (0x25, stick
+// toward his facing) or FallB (0x26, away) over the main motion as a 2nd motion. In the hover that turned the dog
+// and duck with the stick. In a float it runs func_582 as with the stick at neutral, every frame (the same flag
+// gates 0x2100000E / 0x2000004E, the same 0x2100000D count): no 2nd
+// motion, the main motion at full weight, the smoothed stick held at 0 (so nothing carries out of the float).
+// Peach's float (status 0x15E) has no per-frame exec at all, so her stick never leans her either.
+void dhf_fall_exec()
+{
+    if (!dhf_on)
+    {
+        func_582();
+        return;
+    }
+    if (WorkModule(0x10, 0x2100000e) == 0 && WorkModule(0x10, 0x2000004e) == 0)
+    {
+        MotionModule(0x9);
+        MotionModule(0xa, 1.0f - MotionModuleF(0x2));
+        WorkModule(0x7, 0xffffffff, 0x11000004);
+        WorkModule(0, 0, 0x1000006);
+    }
+    if (WorkModule(0x10, 0x2100000d))
+    {
+        WorkModule(0x9, 0x11000005);
+    }
 }
 
 void dhf_feathers()

@@ -26,12 +26,12 @@ The user's other files are untouched: `game.bin`, `expression.bin`, `effect.bin`
 
 ```sh
 python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/duckhunt/duckhunt.c -o duckhunt.mscsb
-python3 tools/msc_stack_check.py duckhunt.mscsb fighters/duckhunt/duckhunt.c   # 0 of 2379; globals 75 of 128
+python3 tools/msc_stack_check.py duckhunt.mscsb fighters/duckhunt/duckhunt.c   # 0 of 2380; globals 75 of 128
 python3 tools/rolloff_hold_test.py duckhunt.mscsb                              # duckhunt ok
 # the float's motion, from the user's fighter/duckhunt folder (wrap check per bone; --render: PNGs)
 python3 tools/duckhunt_float_anim.py DUCKHUNT_DIR OUT_DIR [--render PNG_DIR]
 # DATA_DIR: the install's fighter/duckhunt (the new motion.mtable with the user's ACMD files)
-python3 tools/duckhunt_float_test.py duckhunt.mscsb --data DATA_DIR            # 120 checks, 0 failures
+python3 tools/duckhunt_float_test.py duckhunt.mscsb --data DATA_DIR            # 239 checks, 0 failures
 ```
 
 | Version | File | Size (bytes) | sha1 |
@@ -43,6 +43,9 @@ python3 tools/duckhunt_float_test.py duckhunt.mscsb --data DATA_DIR            #
 | v2 | `duckhuntpt2.pac` | 170320 | `65cc1a87cbc5a39b9ff1cca34d55df0518c43759` |
 | v2 | `duckhuntpt3.pac` | 1396032 | `4e1cab631f2df39665915eee1c22d785040b0a59` |
 | v2 | `motion.mtable` | | `5efa15feb8d4cc4edb0947f72d74b6e428dd1b38` |
+| v3 | `duckhunt.mscsb` | 317440 | `84a4a5e26defdff6628da3ac036c558d7d849cfd` |
+
+v3 changes only `duckhunt.mscsb`; the v2 data files stay as they are.
 
 The data files are built from the user's files, which have these sha1s:
 
@@ -77,6 +80,8 @@ v2 changes:
 - more feathers;
 - "make the float's fall speed cap lower than his normal fall speed and please remove the double jump effect from the
   float".
+
+v3 change: "make it so that stick input doesn't affect Duck Hunt's rotation when floating" (below, **The stick lean**).
 
 ### Peach's Smash 4 float (what this is copied from)
 
@@ -157,6 +162,40 @@ The vl `0x0400000x` values are her Final Smash, not the float.
   - `dhf_fall_main` and `dhf_air_main` run the float when `dhf_on` is set;
   - otherwise they run the vanilla mains, `func_501` and `func_315`.
 - Both statuses' pres are untouched: kinetic type `0x13`, air control as above.
+
+**The stick lean (v3)**
+
+What turned him with the stick in a float was **Fall's per-frame exec, `func_582`**, the common FallF / FallB lean:
+- It is registered as Fall's kind 4 callback, `sv_set_mem(0x1, 0x4, 0xe, func_582)` (also for `0xF` and `0x10`).
+  `func_74` (the system line) calls the status' kind 4 callback every frame unless the fighter is stopped. The hover
+  runs in Fall, so it ran under the float.
+- Each frame it eases the stick X (`global48`) into work float `0x1000006` at common param `0x02000029` (0.1).
+  Past `0x0200002A` (0.05) it blends a second motion over the main one: FallF (`0x25`) when the stick points the way
+  he faces (stick X x `PostureModuleF(0)` > 0), FallB (`0x26`) the other way. Their slots come from Fall's init,
+  `func_581`. The main motion's weight is `1 - |stick| - ...`, so with the stick held the dog and duck show about
+  96% FallB or FallF and almost none of DuckhuntFloat. The community spreadsheet's descriptions of those two params
+  ("Animation blend speed for Fall to FallF/FallB animations", "Minimum animation blend amount") agree.
+- Nothing else in the float turns him. Facing (`PostureModule`) is never written from the float's functions or from
+  Fall's and AttackAir's callbacks; `func_88` only reads it. AttackAir's per-frame exec (`func_340`,
+  `FighterUtil(0x1)`) is not a rotation either. In the v1.1.7 exe, `FighterUtil` (sys `0xC`, table entry at
+  `0x104187A0` -> `0x030AF760`) case 1 goes to `0x02E67D44`. That reads common param `0x0200011E` and energy 4's Y
+  speed, then sets a GroundModule flag (vt `0xC4`). It is the same callback Peach's aerials use.
+- Peach's float is its own status `0x15E`, registered with a main (`func_2292`) and an exit (`func_2296`) only. It has
+  no per-frame exec, so her stick never leans her. Her float aerials are AttackAir with `func_340`, as his are.
+
+The fix (`dhf_fall_exec`):
+- `dhf_init` registers it as Fall's kind 4 callback in `func_582`'s place.
+- When no float is on, it runs `func_582` unchanged, so falling outside a float still leans.
+- In a float it runs `func_582` as it runs with the stick at neutral: the second motion removed, the main motion at
+  full weight, and `0x11000004` = -1, under the same `0x2100000E` / `0x2000004E` gates and with the same
+  `0x2100000D` count. It also holds the smoothed stick at 0, so nothing carries out of the float. When the float ends,
+  Fall's init resets it anyway and the lean eases back in.
+- If he was already leaning when the float starts, the lean is gone on the float's first frame: the status change
+  runs Fall's exit `func_583`, which removes the second motion.
+- Aerials are not changed: `func_311` picks the aerial from the stick against his facing as before. A back air is a
+  back air, and he does not turn. His drift is the statuses' air control (energy 2, in the exe), which the float has
+  never written; v3 does not change that.
+- `0xF` and `0x10` (FallAerial, FallSpecial) keep `func_582`.
 
 **Starting**
 
@@ -308,7 +347,7 @@ A double jump, a special or an aerial clears nothing.
 ### Tests
 
 `tools/duckhunt_float_test.py` runs the compiled file in `tools/rolloff_hold_test.py`'s MSC interpreter, with the
-modules stubbed. It makes 120 checks.
+modules stubbed. It makes 239 checks.
 
 The float itself:
 - the hold, then 0.3;
@@ -332,6 +371,21 @@ The look and sound:
 - no energy but gravity written;
 - both pres using kinetic `0x13`.
 
+The stick (v3; the frame also runs the status' kind 4 exec, with Fall's init `func_581` and exit `func_583`):
+- outside a float, Fall still leans: FallF toward his facing, FallB away, none at neutral, for both facings;
+- in the hover, with the stick held back, forward, up, down, back + down, forward + up and half back, for both
+  facings, over 120 frames:
+  - no second motion is ever added, and DuckhuntFloat stays at full weight;
+  - facing is unchanged and there is no PostureModule call;
+  - the smoothed stick stays at 0;
+  - height, vertical speed and kinetic writes are the same as at neutral (gravity only, no energy 2);
+- a lean already on when the float starts is gone on its first frame, and is back in Fall after the float is let go;
+- float aerials with the stick neutral, forward, back, up and down, for both facings: nair / fair / bair / uair / dair
+  as `func_311` picks them; facing unchanged through the aerial and back into the hover with the stick reversed; no
+  second motion; gravity the only energy written.
+
+The v2 build fails 36 of these checks (the lean in the hover); v3 passes all 239.
+
 With `--data`:
 - `motion.mtable` `0x13` = DuckhuntFloat with no script in any of the four ACMD files;
 - `0x1D` and the double jump's effect script unchanged.
@@ -345,9 +399,12 @@ These have not been played:
 - **The new motion slot.** Slot `0x13` playing the new animations by name is how the game picks animations
   (fighter_files.md 4.2, and the Kirby copy packs use it), but not on this slot. A missing or unloaded file would show
   as a T-pose or the last motion.
-- **What the user sees when holding back** is inferred from the MSC and the renders, as above. If the game also
-  blends a Fall-status motion with others by the stick natively, I found no such code in the MSC and did not trace
-  one in the exe. `0x13`'s table flags are `0x0`, as JumpAerialFront's were in v1.
+- **What the user saw when holding back.** v2 said here that no code in the MSC blends a Fall motion by the stick.
+  That was wrong: `func_582` does (v3, above). So in v1 and v2, holding back in the hover showed mostly **FallB**
+  (motion `0x26`, `FitDuckhuntBodyMainA04FallB.omo`) over the float motion. That is probably the "back falling" pose
+  the user asked v2 to loop, rather than JumpAerialBack frames 6-10, which v2's dog loop uses. With v3, the hover shows
+  only DuckhuntFloat. The dog's loop can be rebuilt from FallB if the user wants that look. `0x13`'s table flags are
+  `0x0`, as JumpAerialFront's were in v1.
 - **Frame order.** In the interpreter, a main's loop first runs the frame after the main. If the game runs it on the
   main's own frame, the hold is one frame shorter. The motion restart at its end may show frame 51 twice. That frame
   is an eased end, so it should not show.
