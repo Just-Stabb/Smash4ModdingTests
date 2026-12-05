@@ -4,7 +4,10 @@ bug class the ports so far hit in game (docs/ultimate-port-guide.md "Bug catalog
 fixes, Squirtle v1-v5, Sephiroth's tests, Steve's, Incineroar's).
 
   python3 tools/port_check.py NAME PKG [PKG ...] [--vanilla DIR] [--ult-param PRC] [--labels CSV]
-                              [--motion-list BIN] [--strict]
+                              [--motion-list BIN] [--rpx RPX] [--strict]
+  python3 tools/port_check.py --results NAME PKG [PKG ...] [--vanilla DIR] [--rpx RPX]
+      only the results-screen checks (R1 / R2 / R3), for any fighter put on the character select screen (a vanilla
+      kind such as littlemacg as well as a port)
 
 NAME: the port (an extra_kinds.json record: brave, pzenigame, ...). PKG: zips or folders, in the
 order they were installed (later ones win, as when copied over each other: a fix package over the
@@ -2404,7 +2407,7 @@ def check_lod_and_camera(inst, name, src, ult, rep):
     old = [w for w in wins if inst.get('fighter/%s/camera/result/win%d/camera_motion.omo' % (name, w)) is not None]
     if cam is None and not wins:
         rep.add('INFO', 'R1 win-camera', 'no Ultimate camera folder for %s (port_sources "ult_camera": camera-SSBU.zip)'
-                % ult)
+                % (ult or name))
     elif len(have) < len(wins):
         rep.add('ERROR', 'R1 win-camera', 'win poses %s without their Ultimate camera where the result scene loads it '
                 '(motion/camera/result/%s/N/camera_motion.omo / .vbn: data/script/xscene_result.xtal; without them the '
@@ -3951,6 +3954,79 @@ def check_result_param(inst, name, src, rep):
                 'the mouth is; ultimate_fighter.display_entry): %s' % ', '.join(bad))
 
 
+# the results scene's motions (change_demo_motion_win, 0x030CB97C: the winner's Win1-3 then its WinNWait loop, a loser's
+# Lose): every fighter kind's motion table slots 0x1AD-0x1B3, loaded from fighter/NAME/motion/bodyresult/
+RESULT_MOTIONS = ('J02Win1', 'J02Win1Wait', 'J02Win2', 'J02Win2Wait', 'J02Win3', 'J02Win3Wait', 'J02Lose')
+RESULT_SLOTS = range(0x1AD, 0x1B4)
+
+
+def _install_rpx(inst, rpx=None):
+    """a path to the executable to read (--rpx, or the install's code/cross_f.rpx in a temporary file), or None"""
+    if rpx:
+        return rpx
+    data = inst.get('code/cross_f.rpx')
+    if data is None:
+        return None
+    import tempfile
+    with tempfile.NamedTemporaryFile(suffix='.rpx', delete=False) as f:
+        f.write(data)
+    return f.name
+
+
+def check_result_motions(inst, name, kind, src, rep, rpx=None):
+    """R3 result-motions (Giga Mac, user: "if he wins a match the game crashes on the victory screen"): the results
+    scene plays the winner's J02Win1-3 (+ J02WinNWait) and the losers' J02Lose from fighter/NAME/motion/bodyresult/
+    (main.pac, lhand / rhand), the animations its motion table names for slots 0x1AD-0x1B3 (by hash: the table is
+    in the executable). Giga Mac's table names FitLittlemacGBodyMainJ02Win1 ... but vanilla has no
+    fighter/littlemacg/motion/bodyresult at all (only Little Mac's transformation ever used him): his win crashed.
+    ERROR when the pack (install or vanilla) is missing or lacks one of them (by the executable's hashes when the
+    install has code/cross_f.rpx or --rpx is given, else by name); WARN when fighter/NAME/motion/bodyentry (J00EntryR /
+    J00EntryL, the match-start entry) is missing. Fix for a fighter with none: its base's, retargeted
+    (tools/gigamac_motions.py for Giga Mac)."""
+    def pack(rel):
+        data = inst.get(rel)
+        if data is None and src.get('vanilla') and os.path.exists(os.path.join(src['vanilla'], rel)):
+            data = open(os.path.join(src['vanilla'], rel), 'rb').read()
+        if data is None:
+            return None
+        n = struct.unpack('>I', data[8:12])[0] if data[:4] == b'KCAP' else 0
+        offs = struct.unpack('>%dI' % n, data[0x10:0x10 + 4 * n])
+        return [data[o:data.index(b'\0', o)].decode('latin1') for o in offs]
+    names = pack('fighter/%s/motion/bodyresult/main.pac' % name)
+    if names is None:
+        rep.add('ERROR', 'R3 result-motions', 'no fighter/%s/motion/bodyresult/main.pac (install or vanilla): the results '
+                'scene crashes when %s wins (J02Win1-3 / J02Lose; tools/gigamac_motions.py builds Giga Mac\'s from Little '
+                'Mac\'s)' % (name, name))
+    else:
+        import mtable
+        have = {mtable.anim_hash(n[:-4] if n.endswith('.omo') else n) for n in names}
+        exe = _install_rpx(inst, rpx)
+        want = None
+        if exe and kind is not None:
+            try:
+                tbl = mtable.motion_table(exe, kind)['main']
+                want = [(i, tbl[i][0]) for i in RESULT_SLOTS if i < len(tbl)]
+            except SystemExit:
+                want = None
+            finally:
+                if exe != rpx:
+                    os.unlink(exe)
+        if want:
+            miss = ['0x%X (hash 0x%08X)' % (i, h) for i, h in want if h not in have]
+            how = 'the executable\'s motion table'
+        else:
+            miss = [m for m in RESULT_MOTIONS if not any(n.endswith('Main%s.omo' % m) for n in names)]
+            how = 'by name'
+        if miss:
+            rep.add('ERROR', 'R3 result-motions', 'fighter/%s/motion/bodyresult/main.pac lacks result motions (%s): %s; '
+                    'the results scene crashes on them' % (name, how, ', '.join(miss)))
+        else:
+            rep.add('INFO', 'R3 result-motions', 'result motions in fighter/%s/motion/bodyresult/ (%s)' % (name, how))
+    if pack('fighter/%s/motion/bodyentry/main.pac' % name) is None:
+        rep.add('WARN', 'R3 result-motions', 'no fighter/%s/motion/bodyentry/main.pac (J00EntryR / L, the entry at a '
+                'match\'s start)' % name)
+
+
 def check_turn_rot(src, name, ult, rep):
     """S26 turn-rot: an Ultimate *Turn status whose game script turns the fighter (REVERSE_LR) and then goes back to the
     move it came from (Byleth's SpecialLwTurn -> SpecialLw at the frame it left). Smash 4's Reverse_Direction (ACMD
@@ -3992,9 +4068,25 @@ def main():
     ap.add_argument('--labels')
     ap.add_argument('--motion-list')
     ap.add_argument('--strict', action='store_true')
+    ap.add_argument('--results', action='store_true', help='only the results-screen checks (R1 win cameras, R2 '
+                    'result_param, R3 result motions), for any fighter made playable (a vanilla kind too: littlemacg)')
+    ap.add_argument('--rpx', help='the executable (motion tables) when the packages hold none (code/cross_f.rpx)')
     a = ap.parse_args()
     import port_sources
     src = port_sources.load()
+    if a.vanilla:
+        src['vanilla'] = a.vanilla
+    if a.results:
+        inst = Install(a.pkgs)
+        kind = port_sources.kind_of(a.name)
+        print('%s (kind %s): results-screen checks, %d files from %d packages\n' % (
+            a.name, '0x%X' % kind if kind is not None else '?', len(inst.files), len(a.pkgs)))
+        rep = Report()
+        check_lod_and_camera(inst, a.name, src, None, rep)
+        check_result_param(inst, a.name, src, rep)
+        check_result_motions(inst, a.name, kind, src, rep, a.rpx)
+        n = rep.show()
+        sys.exit(1 if n['ERROR'] or (a.strict and n['WARN']) else 0)
     rec = record(a.name)
     kind = int(rec['kind'], 0)
     base = dict(rec)
@@ -4077,6 +4169,7 @@ def main():
     check_turn_rot(src, a.name, base['ult'], rep)
     check_weapon_twice(inst, a.name, rep)
     check_result_param(inst, a.name, src, rep)
+    check_result_motions(inst, a.name, kind, src, rep, a.rpx)
     check_rapid_slide(inst, a.name, rep)
     check_camera_effect_exe(inst, a.name, rep)
     check_screen_invert_exe(inst, a.name, rep)

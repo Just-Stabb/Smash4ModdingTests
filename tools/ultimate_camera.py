@@ -97,9 +97,10 @@ def result_dir(out_root, name):
     return os.path.join(out_root, 'motion', 'camera', 'result', name)
 
 
-def convert_dir(cam_dir, out_root, name, template):
+def convert_dir(cam_dir, out_root, name, template, scale=1.0):
     """cam_dir: Ultimate's camera/fighter/<name>/cNN; out_root: the package's data root (OUT/NAME); name: the kind's
-    folder name"""
+    folder name; scale: the camera's positions times this, about the fighter's origin (a fighter bigger than the one
+    the cameras were made for: Giga Mac with Little Mac's, tools/gigamac_motions.py)"""
     out = result_dir(out_root, name)
     info = {}
     for w in WINS:
@@ -107,6 +108,7 @@ def convert_dir(cam_dir, out_root, name, template):
         if not os.path.exists(src):
             continue
         c = read_camera(src)
+        c['pos'] = c['pos'] * scale
         d = os.path.join(out, '%d' % w)
         os.makedirs(d, exist_ok=True)
         open(os.path.join(d, 'camera_motion.omo'), 'wb').write(camera_omo(c))
@@ -120,7 +122,7 @@ def convert_dir(cam_dir, out_root, name, template):
                                            view_height=round(h1, 2)))
     os.makedirs(out, exist_ok=True)
     json.dump(dict(_comment='Ultimate\'s win cameras (tools/ultimate_camera.py); Smash 4 plays camera_motion.omo '
-                   'without a field of view: it is here', source=cam_dir, wins=info),
+                   'without a field of view: it is here', source=cam_dir, scale=scale, wins=info),
               open(os.path.join(out, 'camera.json'), 'w'), indent=1)
     return sorted(info)
 
@@ -146,6 +148,7 @@ def main():
     p.add_argument('out_root')
     p.add_argument('name')
     p.add_argument('--template', required=True)
+    p.add_argument('--scale', type=float, default=1.0, help='positions times this (a bigger fighter than the source\'s)')
     p = sub.add_parser('info')
     p.add_argument('files', nargs='+')
     a = ap.parse_args()
@@ -158,7 +161,7 @@ def main():
                       'height %.1f' % (os.path.basename(f), fr, *e, *t, d, c['fov'][fr], h))
         return
     if a.cmd == 'convert-dir':
-        print('win cameras: %s' % ', '.join(convert_dir(a.cam_dir, a.out_root, a.name, a.template)))
+        print('win cameras: %s' % ', '.join(convert_dir(a.cam_dir, a.out_root, a.name, a.template, a.scale)))
         return
     import port_sources
     src = port_sources.load()

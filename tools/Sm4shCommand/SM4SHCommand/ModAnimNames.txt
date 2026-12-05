@@ -690,3 +690,27 @@ ParabeetleRidden -> parabeetle/FitGekkougaParabeetleMainA02Ridden.omo
 // (tools/duckhunt_float_anim.py). The file is named for the slot's hash in the executable's motion table.
 DuckhuntFloat
 DuckhuntFloat -> body/FitDuckhuntBodyMainA02RunBrake.omo
+
+// ---- Giga Mac (littlemacg)
+// GigaMac_playable_v1: no new motion slots (his motion table, in the executable, already has every common slot), but
+// Little Mac's scripts copied into Giga Mac's game / effect / sound / expression for the motions he never had
+// (tools/gigamac_acmd.py; the animations: Little Mac's retargeted, tools/gigamac_motions.py), and EscapeB's roll-off
+// (tools/rolloff_acmd.py). The names AnimNames.txt didn't have:
+ItemLightThrowF4
+ItemLightThrowB4
+ItemLightThrowHi4
+ItemLightThrowLw4
+ItemLightThrowAirF4
+ItemLightThrowAirB4
+ItemLightThrowAirHi4
+ItemLightThrowAirLw4
+ShootLegsSlowF
+ShootLegsMiddleF
+ShootLegsSlowB
+ShootLegsMiddleB
+// motion 0x198 (an ItemAssist slot): its script name isn't known, so a label
+0xC1188718 = ItemAssist_0x198
+// the rest (already in AnimNames.txt): CaptureDamageHi / Lw, CapturePulledHi / Lw, CaptureWaitHi / Lw, DamageHi1-3,
+// DamageN1-3, DamageLw1-3, DownAttackU / D, DownBoundU / D, DownDamageU / U3 / D / D3, EntryR / L, EscapeB, FuraFura,
+// FuraSleepEnd, GenesisGet / Fire / Loop / End, ItemGrassPull, ItemHeavyGet, ItemHeavyThrowF4 / B4 / Hi4 / Lw4, Screw,
+// ScrewAir, SlipAttack
