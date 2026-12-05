@@ -5,7 +5,8 @@ GigaMac v3: Giga Mac as **his own fighter**: kind **`0x49`**, folder `fighter/gi
 transformation: he respawns as Giga Mac, KOs credit whoever did them, he has his own Final Smash (the Giga KO Uppercut)
 and stamina / KO meter as Little Mac's. Trait **Juggernaut** (`docs/character-traits.md`, `kirby_copy_trait()`).
 Roll-off: the default speed 2.2, air multiplier 1.0 (Hero's momentum mechanics). Kind `0x3C` (fighter/littlemacg) is
-vanilla again: only Little Mac's Final Smash. v1 / v2 (Giga Mac on `0x3C`): `fighters/littlemacg/README.md`, whose
+only Little Mac's Final Smash again (no select-screen hooks in the executable); v1's littlemacg data fixes (no permanent
+armor, hitstun, grabbable, hurt animations; `tools/gigamac_native_test.py` passes on v3's executable) stay installed for it. v1 / v2 (Giga Mac on `0x3C`): `fighters/littlemacg/README.md`, whose
 animations, script conversion, results screen and portraits v3 reuses.
 
 Not an Ultimate port (Giga Mac is Smash 4's own): every value below comes from Smash 4's files (vanilla `littlemacg` /

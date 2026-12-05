@@ -1,7 +1,8 @@
 # Giga Mac (littlemacg)
 
 > **Superseded by GigaMac v3** (`fighters/gigamac/README.md`): Giga Mac is now his own fighter, kind `0x49`
-> (fighter/gigamac, on Little Mac's base), and kind `0x3C` is vanilla again (only Little Mac's Final Smash). This file
+> (fighter/gigamac, on Little Mac's base), and kind `0x3C` is only Little Mac's Final Smash again (the executable's
+> select-screen hooks for it are gone; v1's data fixes below stay installed for the Final Smash form). This file
 > documents v1 / v2 (fighter/littlemacg, kind `0x3C`); v2's `tools/gigamac_css_cave.py` / `gigamac_css_test.py` are
 > retired (git history). Much of it still holds for v3: the retargeted animations, the scripts' conversion
 > (`tools/gigamac_acmd.py`), the results screen, the portraits.
