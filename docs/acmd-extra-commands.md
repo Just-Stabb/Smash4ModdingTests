@@ -105,6 +105,20 @@ Extra_Special_Hitbox(ID=0, Part=0, Bone=0, Damage=12.0, Angle=361, KBG=100, FKB=
   tag (`0x02C0874C`, in AttackModule's set-hitbox), so it never keeps an earlier Extra hitbox's extras when its
   angle and knockback match. Extra hitboxes with IDs 8 and 9 (fighters have 10) get their extras too (only 0-7
   did).
+- **Extra hitboxes: how long the extras last** (exe_v46z_ui11 and the executables built on it: gkb22, gkb22_cem16,
+  gkb22_cem18; `tools/ext_pin_cave.py`): as long as the hitbox stays out. The extras records are one table of 128
+  for the whole match (every fighter, CPU copy and article), handed out in turn; a record whose hitbox is still in
+  its slot (the slot still carries that record's tag and the hitbox's angle / knockback / bone) is skipped, so a
+  hitbox put out once and left out (a long active window, a trap, a beam, a held drill) keeps its extras to its last
+  hit. A new command with its ID (Extra or plain) or a removed hitbox whose ID is reused frees the record. Only with
+  more than 128 Extra hitboxes out at once is the next in turn taken anyway (the oldest loses its extras).
+  **Before** (exe_v46y - exe_v46z_ui10, gkb21, cem16, cem18) records were handed out in turn regardless, so a hitbox
+  left out lost its extras after 128 other Extra commands in the match (anyone's) and then hit as its plain command;
+  on those executables re-issue long hitboxes every few frames. Test: `tools/ext_pin_test.py` (unicorn, the
+  executable's own code: fails on the old executables, passes on the new).
+- **Status_Set / Hitstun_Set on the opponent a hit lands on:** not on the hit's frame. The hit's own damage status
+  (and its hitstun) is set after the script runs and overwrites them; set them after the hitlag (a `WAIT` past the
+  hit's hitstop, or a thread).
 
 ### Variables in Extra hitboxes (exe_v43, Sm4shCommand v1.4.11)
 

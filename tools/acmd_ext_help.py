@@ -247,6 +247,16 @@ _EXTRA_RULES = [
     '## Gotchas',
     '- Each Extra command takes its own extras record, so re-issuing the same ID every frame (a multi-hit, a moving '
     'hitbox) keeps each hit\'s own extras.',
+    '- How long the extras last (changed in exe_v46z_ui11, and gkb22 / gkb22_cem16 / gkb22_cem18 built on it): as '
+    'long as the hitbox stays out, however long that is and whatever else runs meanwhile. A hitbox put out once and '
+    'left out (a long active window, a lingering trap, a beam, a held drill) hits with its extras on its last frame '
+    'as on its first. The records are shared by every fighter and article in the match (128 of them); one a hitbox '
+    'still holds is never handed out again until that hitbox is gone (replaced by another command with its ID, or '
+    'removed and its ID reused). Only with more than 128 Extra hitboxes out at once does the oldest lose its extras.',
+    '- Before that (exe_v46y - exe_v46z_ui10, gkb21, cem16, cem18): the records were handed out in turn whether a '
+    'hitbox still held one or not, so a hitbox left out lost its extras once 128 other Extra commands had run (anyone\'s: '
+    'another fighter\'s multi-hit, a projectile\'s) and then hit as its plain command (no extra hitstun, hitstop or DI '
+    'change). On those executables re-issue a long hitbox every few frames, as a multi-hit does.',
     '- A later plain hitbox command with the same ID replaces the hitbox and drops the extras. Change_Hitbox_Damage / '
     'Change_Hitbox_Size keep them.',
     '- DIMul scales the max DI angle (fighter_param 0x0200011A) the fighter that was hit reads, until its next hit. '
@@ -408,8 +418,9 @@ HELP = {
         '## Gotchas',
         '- A status runs its own code: it may need things the move didn\'t set up (a dizzy without a shield break '
         'before it, a status of another fighter\'s number). Stick to common statuses, or test in game.',
-        '- Setting it on the frame of a hit: the hit\'s own damage status may come after it. Set it a frame later, or '
-        'after the hitlag, if the hit status wins.',
+        '- On an opponent this attack hits: don\'t set it on the frame the hit lands. The hit\'s own damage status '
+        '(Damage, DamageFly, GuardDamage, ...) is set after the script runs and overwrites it, so the status you set '
+        'never shows. Set it after the hitlag: a WAIT past the hit\'s hitstop (as Example 1), or a thread.',
         '- Shield break chain: 0x59 launch, 0x5A tumble, 0x5B landing, 0x5C-0x5E dizzy.',
         '',
         NOT_VIEWER,
@@ -432,8 +443,9 @@ HELP = {
         '- It only matters while the target is in a hit status (Damage, DamageFly, ...).',
         '- To change the hitstun a move gives instead (before or after the hit), use LASTHIT_HITSTUN_MUL '
         '(SET_FLOAT to 0x0F000052) or an Extra hitbox\'s HitstunMul.',
-        '- The hit sets the target\'s hitstun itself, so set it after the hit has landed: a WAIT past the hitlag, or a '
-        'thread.',
+        '- On an opponent this attack hits: don\'t set it on the frame the hit lands. The hit\'s own damage status and '
+        'its hitstun are set after the script runs and overwrite it. Set it after the hitlag: a WAIT past the hit\'s '
+        'hitstop (as Example 1), or a thread.',
         '',
         NOT_VIEWER,
         NEEDS,
@@ -1171,6 +1183,21 @@ EXAMPLES = {
         '    Goto(Offset=0)',
         '}',
         'Remove_All_Hitboxes()',
+        '',
+        '// Example 8 (exe_v46z_ui11 and later): a long-lived Extra hitbox. A drill held out for 90 frames, put out',
+        '// once: every hit of it, the last as the first, gives 3 frames more hitstun and no DI, however many other',
+        '// Extra commands run meanwhile (other fighters\' multi-hits, projectiles). Hit_Log_Clear lets it hit again',
+        '// every 6 frames without re-issuing it. (Older executables: the extras could be gone after 128 other Extra',
+        '// commands in the match; there, re-issue the hitbox inside the loop instead.)',
+        'FRAME(Frames=10)',
+        _hitbox('Extra_Special_Hitbox', Damage=1.2, Angle=361, KBG=15, BKB=25, Size=5, Z=9, Hitlag=0.4, SFXLevel=0,
+                HitstunMul=-3, DIMul=0.001),
+        'Set_Loop(Iterations=15){',
+        '    WAIT(Frames=6)',
+        '    Hit_Log_Clear(Part=0)',
+        '    Goto(Offset=0)',
+        '}',
+        'Remove_All_Hitboxes()',
     ],
     'Extra_Extended_Special_Hitbox': [
         '// Example 1: a sword swing as a capsule from (0, 8, 6) to (0, 8, 14): half the hitstun, a 20-frame freeze',
@@ -1322,6 +1349,8 @@ EXAMPLES = {
         'Remove_All_Hitboxes()',
         'Hit_Check(Target=0, When=0, Kinds=2)',
         'True(Offset=0){',
+        '    // after the hitlag (about 8 frames for an 8% hit): the hit\'s own damage status would overwrite it before',
+        '    WAIT(Frames=9)',
         '    Status_Set(Target=2, Status=0x59)',
         '}',
         '',
@@ -2046,6 +2075,8 @@ EXAMPLES['Position_Place'] = [
     'WAIT(Frames=1)',
     'Remove_All_Hitboxes()',
     'Position_Place(Target=12, Relative=1, Fwd=12, Up=5, Depth=0, Axes=0, Frames=10, Collision=1)',
+    '// its hitstun after the hit\'s hitlag (on the frame the hit lands, the hit\'s own would overwrite it)',
+    'WAIT(Frames=4)',
     'Hitstun_Set(Target=12, Frames=20)',
     'FRAME(Frames=17)',
     _hitbox('Hitbox', Damage=8, Angle=45, KBG=90, BKB=60, Size=8, Y=10, Z=12),
@@ -2133,7 +2164,8 @@ _T12 = {
                         'Target_Slot_Get(Target=12, Variable=VAR_0)'],
     'Status_Get': ['// Target 12: the status of the fighter this attack hit',
                    'Status_Get(Target=12, Variable=VAR_0)'],
-    'Status_Set': ['// Target 12: dizzy (0x5D) only the fighter this attack hit; nobody if it missed',
+    'Status_Set': ['// Target 12: dizzy (0x5D) only the fighter this attack hit; nobody if it missed.',
+                   '// Put it after the hit\'s hitlag, not on the frame it lands (its damage status would overwrite it)',
                    'FRAME(Frames=12)',
                    'Status_Set(Target=12, Status=0x5D)'],
     'Hitstun_Get': ['// Target 12: frames of hitstun the fighter this attack hit has left',
