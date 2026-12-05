@@ -3313,6 +3313,8 @@ syntax check of `Smash4Probe.cpp` (`-Wall -Wextra -Wshadow`: no new warning); `c
 from other threads' binds by live kicks, none from the logic thread or during a batch, the target from them, an unclear vote left
 unknown, the votes halved by the log; the first attribution over the regions, `full` over the three areas) passes, also with
 AddressSanitizer.
+Built with MSVC on Actions: run 47480066294 (commit f429579; every step passed; no warning in the changed files; the artifact's
+`bats-included.txt` lists P169 - P174).
 
 ## Where phase 2 stands (after run 57)
 
