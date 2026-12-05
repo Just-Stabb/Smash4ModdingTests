@@ -1,0 +1,231 @@
+"""Kirby's Cementoss copy hat (fighters/kirby/specials.md "Cementoss copy"): the top of Cementoss's own block head
+(his Smash 4 model, the port's), scaled onto the top of Kirby's head as a Smash 4 hat model
+(fighter/kirby/model/cementosscap/c00 - c07: model.nud, metal.nud, model.nut and the template hat's other files).
+tools/kirby_cem_copy_cave.py loads model/cementosscap/cNN (NN: Kirby's costume) for a Cementoss player's slot.
+
+  python3 tools/kirby_cem_copy_hat.py CEM_MODEL_DIR TEMPLATE_HAT_DIR OUT_MODEL_DIR
+
+CEM_MODEL_DIR: Cementoss's fighter/cementoss/model/body/c00 (model.nud, model.nut). TEMPLATE_HAT_DIR: a rigid Kirby
+copy hat (Hero's fighter/kirby/model/bravecap/c00, tools/kirby_copy_hats.py: one bone TopN; its vbn, jtb, mta, nhb,
+sb and xmb are copied, its model / metal materials are the templates, its metal texture is reused).
+
+What is kept: the polygons textured with his head's texture (0x40C80002) above HEAD_CUT (the block's flat top and the
+upper 1.1 of its four sides; his face, mouth and his eyes (their own polygons, texture 0x40C80003) stay off: Kirby's
+own show), each triangle whole. v2 (the user: "not reach all the way on the sides of his head", "remove the hair"):
+- no hair: his topknot (the polygons textured 0x40C80004, 796 vertices skinned to HeadN only, behind his head) is
+  left out, and the hair painted on the head texture is painted over (HAIR_LUM: every texel darker than that - the
+  black patch the topknot sits on at the back, its dark-grey surround, the black patch and bar on the top face - is
+  filled in from the cement around it, repeated neighbour averaging); v1 kept the topknot (scaled 0.6) and the paint;
+- smaller, on top: SCALE 2.2 (v1 2.8: his 3.2 wide head -> 7.0, v1 9.0 = Kirby's full head width), the sides 2.4
+  deep (v1 5.0: cut at 22.3, v1 21.6), the bottom BOTTOM 3.6 above the anchor (v1 2.0), where Kirby's body sphere is
+  3.1 across from its axis (its front and back walls meet it, the sides stand just clear): a block on the crown of
+  his head, nothing down his sides.
+Placement (kirby_copy_hats.py): the hat's vertices are offsets in Kirby's world frame from the bone the game puts a hat
+on (BodyBN, y 5.17), Kirby's body sphere centre y 5.28, radius 4.70; the block is scaled about its top's centre. One
+texture set for every costume (the port's c00: his other costumes are colours of his suit, not of his head).
+Texture ids: 0x40C8F000 + 0x80 x NN (kirby_copy_hats.py's scheme: Hero 0x40C5F000, Sephiroth 0x40C2F000; no file of
+Cementoss's uses 0x40C8E000 or above): + 0 the head, + 1 its normal map, + 3 the metal texture.
+"""
+import os
+import shutil
+import sys
+import zlib
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import nud  # noqa: E402
+import nut  # noqa: E402
+
+HEAD_TEX, NORMAL_TEX = 0x40C80002, 0x40C80001      # (0x40C80004: his topknot, left out)
+HEAD_CUT = 22.3         # his head block: y 18.7 - 23.4 (x +-1.6, z -1.5 - 1.1)
+SCALE = 2.2
+TOP = (0.0, 23.4, -0.2)     # the block top's centre (his model space): the scale's fixed point
+BOTTOM = 3.6            # the cut bottom's height above the anchor after scaling (the anchor: BodyBN, y 5.17)
+HAIR_LUM = 140          # head texels darker than this are painted hair (the cement is 175 - 235)
+TEX_BASE = 0x40C8F000
+SIZES = {HEAD_TEX: 512, NORMAL_TEX: 64}
+SPHERE = (np.array([0.0, 5.28 - 5.17, 0.07]), 4.70)     # Kirby's body sphere in the hat frame
+
+
+def rigged(path):
+    """nud.read, with each rigged polygon's positions / normals / tangents / bitangents (p.rpos, p.rnrm, p.rtan,
+    p.rbit; vertex type 7: half float normal, bitangent, tangent)"""
+    d = open(path, 'rb').read()
+    if d[:2] == b'\x78\x9c':
+        d = zlib.decompress(d)
+    ms = nud.read(path)
+    for m in ms:
+        for p in m.polygons:
+            if p.pos is None and getattr(p, 'rpos', None) is not None:
+                st = nud._vertex_add_stride(p.vert_size)
+                a = np.frombuffer(d, np.uint8, p.nv * st, p.vaoff).reshape(p.nv, st)
+                if p.vert_size & 0xF == 7:
+                    p.rbit = a[:, 20:26].copy().view('>f2').astype(np.float64)
+                    p.rtan = a[:, 28:34].copy().view('>f2').astype(np.float64)
+                else:
+                    p.rbit = p.rtan = None
+    return ms
+
+
+def triangles(idx, strip):
+    idx = [int(i) for i in idx]
+    if strip == 0x40:
+        return [tuple(idx[i:i + 3]) for i in range(0, len(idx) - 2, 3)]
+    out, flip = [], False
+    for i in range(len(idx) - 2):
+        a, b, c = idx[i:i + 3]
+        if 0xFFFF in (a, b, c):
+            flip = False
+            continue
+        if len({a, b, c}) == 3:
+            out.append((a, c, b) if flip else (a, b, c))
+        flip = not flip
+    return out
+
+
+def unit(v):
+    return v / (np.linalg.norm(v, axis=1, keepdims=True) + 1e-9)
+
+
+def pieces(cem_dir):
+    """[(texture, pos, nrm, tan, bit, uv, col, tris)] of the kept polygons, in the hat frame"""
+    out = []
+    top = np.array(TOP)
+    shift = np.array([0.0, BOTTOM - SCALE * (HEAD_CUT - TOP[1]), 0.0])
+    for m in rigged(os.path.join(cem_dir, 'model.nud')):
+        for p in m.polygons:
+            if p.pos is not None or getattr(p, 'rpos', None) is None or not p.materials:
+                continue
+            tex = p.materials[0].textures[0]['hash']
+            if tex != HEAD_TEX:
+                continue                    # his eyes, suit, hands, and the topknot (hair, v2)
+            tris = triangles(p.idx, p.strip)
+            tris = [t for t in tris if p.rpos[list(t), 1].min() >= HEAD_CUT]
+            if not tris:
+                continue
+            used = sorted({v for t in tris for v in t})
+            remap = {v: i for i, v in enumerate(used)}
+            pos = (p.rpos[used] - top) * SCALE + shift
+            nrm = unit(p.rnrm[used])
+            tan = unit(p.rtan[used]) if p.rtan is not None else unit(np.cross(nrm, [0, 1, 0]))
+            bit = unit(p.rbit[used]) if p.rbit is not None else np.cross(nrm, tan)
+            col = p.col[used] if p.col is not None else np.full((len(used), 4), 127.0)
+            out.append((tex, pos, nrm, tan, bit, p.uvs[0][used], col,
+                        np.array([[remap[v] for v in t] for t in tris], np.int64).ravel()))
+    return out
+
+
+def hair_mask(img):
+    rgb = img[..., :3].astype(np.float64)
+    return rgb @ [0.299, 0.587, 0.114] < HAIR_LUM
+
+
+def no_hair(img, rounds=400):
+    """the head texture with its painted hair (texels darker than HAIR_LUM) filled in from the cement around it"""
+    out = img.astype(np.float64).copy()
+    hole = hair_mask(img)
+    known = ~hole
+    rgb = out[..., :3]
+    rgb[hole] = 0
+    for _ in range(rounds):
+        if known.all():
+            break
+        s = np.zeros_like(rgb)
+        n = np.zeros(known.shape)
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+            k = np.roll(np.roll(known, dy, 0), dx, 1)
+            s += np.roll(np.roll(rgb, dy, 0), dx, 1) * k[..., None]
+            n += k
+        grow = ~known & (n > 0)
+        rgb[grow] = s[grow] / n[grow][:, None]
+        known = known | grow
+    for _ in range(20):                     # smooth the filled texels a little
+        s = sum(np.roll(np.roll(rgb, dy, 0), dx, 1) for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)))
+        rgb[hole] = (s[hole] / 4.0)
+    out[..., :3] = rgb
+    return np.clip(np.round(out), 0, 255).astype(np.uint8)
+
+
+def textures(cem_dir, tmpl_dir):
+    """{source texture id: RGBA (the head's hair painted over)}, the template's metal texture (RGBA), {id: RGBA as his}"""
+    d, texs = nut.load(os.path.join(cem_dir, 'model.nut'))
+    out, src = {}, {}
+    for t in texs:
+        if t.tex_id in SIZES:
+            img = nut.decode(d, t)
+            n = SIZES[t.tex_id]
+            if img.shape[0] != n:
+                from PIL import Image
+                img = np.asarray(Image.fromarray(img.astype(np.uint8)).resize((n, n), Image.LANCZOS))
+            out[t.tex_id] = img
+            src[t.tex_id] = img
+    out[HEAD_TEX] = no_hair(out[HEAD_TEX])
+    md, mtexs = nut.load(os.path.join(tmpl_dir, 'model.nut'))
+    metal_nud = nud.read(os.path.join(tmpl_dir, 'metal.nud'))
+    metal_id = metal_nud[0].polygons[0].materials[0].textures[0]['hash']
+    metal = nut.decode(md, next(t for t in mtexs if t.tex_id == metal_id))
+    return out, metal, src
+
+
+def build(cem_dir, tmpl_dir, out_dir, log=print):
+    parts = pieces(cem_dir)
+    texs, metal, texs_src = textures(cem_dir, tmpl_dir)
+    mat = nud.read(os.path.join(tmpl_dir, 'model.nud'))[0].polygons[0].materials[0]
+    mmat = nud.read(os.path.join(tmpl_dir, 'metal.nud'))[0].polygons[0].materials[0]
+    assert len(mat.textures) == 3 and len(mmat.textures) == 4
+    for c in range(8):
+        base = TEX_BASE + 0x80 * c
+        ids = {HEAD_TEX: base, NORMAL_TEX: base + 1}
+        dst = os.path.join(out_dir, 'cementosscap', 'c%02d' % c)
+        os.makedirs(dst, exist_ok=True)
+        for f in os.listdir(tmpl_dir):
+            if f not in ('model.nud', 'metal.nud', 'model.nut'):
+                shutil.copy(os.path.join(tmpl_dir, f), os.path.join(dst, f))
+        meshes, metals = [], []
+        for i, (tex, pos, nrm, tan, bit, uv, col, idx) in enumerate(parts):
+            p = nud.Polygon()
+            p.pos, p.nrm, p.tan, p.bit = pos, nrm, tan, bit
+            n = len(pos)
+            p.bones = np.zeros((n, 4), np.int64)
+            p.weights = np.tile([255, 0, 0, 0], (n, 1))
+            p.uvs, p.col, p.idx = [uv], col, idx
+            m = mat.copy()
+            m.textures[0]['hash'], m.textures[1]['hash'] = ids[tex], ids[NORMAL_TEX]
+            p.materials = [m]
+            name = 'cementoss_head_%d_VIS_O_OBJ' % i
+            meshes.append(nud.Mesh(name, [p], bone=-1, bind=4))
+            q = nud.Polygon()
+            q.pos, q.nrm, q.tan, q.bit, q.bones, q.weights, q.uvs, q.col, q.idx = \
+                p.pos, p.nrm, p.tan, p.bit, p.bones, p.weights, p.uvs, p.col, p.idx
+            mm = mmat.copy()
+            mm.textures[0]['hash'], mm.textures[2]['hash'] = base + 3, ids[NORMAL_TEX]
+            q.materials = [mm]
+            metals.append(nud.Mesh(name, [q], bone=-1, bind=4))
+        open(os.path.join(dst, 'model.nud'), 'wb').write(nud.write(meshes, top_bone=0))
+        open(os.path.join(dst, 'metal.nud'), 'wb').write(nud.write(metals, top_bone=0))
+        open(os.path.join(dst, 'model.nut'), 'wb').write(nut.write_ntwu(
+            [(ids[k], 0x31, texs[k]) for k in (HEAD_TEX, NORMAL_TEX)] + [(base + 3, 0x31, metal)]))
+    allp = np.concatenate([p[1] for p in parts])
+    c, r = SPHERE
+    inside = (np.linalg.norm(allp - c, axis=1) < r).mean()
+    half = np.abs(allp[:, 0]).max()
+    log('hair: the topknot left out; %d head texels painted over (darker than %d)' % (
+        hair_mask(texs_src[HEAD_TEX]).sum(), HAIR_LUM))
+    log('cementosscap c00 - c07: %d meshes, %d vertices, box %s .. %s (hat frame), %.1f %% of vertices inside '
+        'Kirby\'s body sphere; half width %.2f; textures 0x%08X + 0x80 x NN' % (
+            len(parts), len(allp), np.round(allp.min(0), 2).tolist(), np.round(allp.max(0), 2).tolist(),
+            100 * inside, half, TEX_BASE))
+    return parts
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    if len(args) != 3:
+        sys.exit(__doc__)
+    build(*args)
+
+
+if __name__ == '__main__':
+    main()
