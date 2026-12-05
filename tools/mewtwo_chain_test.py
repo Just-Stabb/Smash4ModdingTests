@@ -13,8 +13,8 @@ Every executable is made with tools/rpx_patch.py in a temporary directory. Check
   cave first on cem15 then Cementoss's over it);
 - re-runs: Cementoss's builder over its own output (--over its own args, or cem16's args without Mewtwo's words) and
   Mewtwo's over it give the same args and the same file (his hook never twice);
-- the region moving (tools/exe_layout.py: the table edited as a Cementoss growth would make it, Mewtwo's region one
-  page up, the old one RETIRED): his cave rebuilt over the shipped one is at the new place, the old region all zero, his
+- the region moving (tools/exe_layout.py: the table edited as a Cementoss growth would make it, Mewtwo's region moved
+  past the last region, the old one RETIRED): his cave rebuilt over the shipped one is at the new place, the old region all zero, his
   hook once, chaining cem_panel_hook; built again: no change;
 - Greninja (with UI10): his build carries Mewtwo's cave (chain Mewtwo -> gk_panel -> the trait badge -> the game's), the
   same file as --no-mewtwo + mewtwo_cave.py, and Mewtwo's builder over it changes nothing.
@@ -128,11 +128,13 @@ def cementoss_checks(cem15, cave15, v1):
 
 
 def move_checks(new, info, p_full):
-    """the region table edited as a Cementoss growth would: Mewtwo's region one page up, the old one retired"""
+    """the region table edited as a Cementoss growth would: Mewtwo's region moved up past the last region (one page
+    up while it was the last; past status_trail's since exe_v46z_ui12), the old one retired"""
     saved = (list(R.REGIONS), list(R.RETIRED), M.CAVE, M.GROW, M.HEAD_PREV)
     lo, hi = M.CAVE, M.GROW
+    top = R.text_end()
     try:
-        R.REGIONS[:] = [r for r in R.REGIONS if r[0] != 'mewtwo'] + [('mewtwo', hi, hi + 0x1000, 'tools/mewtwo_cave.py',
+        R.REGIONS[:] = [r for r in R.REGIONS if r[0] != 'mewtwo'] + [('mewtwo', top, top + 0x1000, 'tools/mewtwo_cave.py',
                                                                       'moved (test)')]
         R.RETIRED[:] = [('mewtwo', lo, hi)]
         R.check()

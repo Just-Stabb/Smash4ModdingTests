@@ -39,6 +39,9 @@ REGIONS = [
     ('cementoss_bss2', 0x04C0C000, 0x04C10000, 'tools/cementoss_cave.py', 'region 2\'s tables (.bss.cave2)'),
     ('mewtwo', 0x04C10000, 0x04C11000, 'tools/mewtwo_cave.py',
      'Mewtwo\'s cave: its header (\'MW2H\', the update it chains), the Time Stacks HUD'),
+    ('status_trail', 0x04C11000, 0x04C13000, 'tools/status_trail_cave.py',
+     'the Status_Set / Hitstun_Set hold and Effect_Loop (exe_v46z_ui12 on: code, then its tables; in every executable '
+     'of the chain, so the text grows to here from the base on)'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

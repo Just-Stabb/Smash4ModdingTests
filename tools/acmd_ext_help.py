@@ -28,7 +28,7 @@ for _g, _names in (
                                  'Rotation_Set', 'Joint_Position_Get', 'Line_Test']),
         ('Animation', ['Motion_Get', 'Motion_Set', 'Animation_Rate_Set']),
         ('Targets & tracking', ['Track_Target', 'Last_Hit_Get', 'Target_Slot_Get']),
-        ('Threads', ['Thread_Start', 'Thread_Stop']),
+        ('Threads', ['Thread_Start', 'Thread_Stop', 'Effect_Loop']),
         ('Time & stage', ['Time_Scale', 'Target_Time_Scale', 'Stage_Freeze']),
         ('Variables', ['New_Var'])):
     for _n in _names:
@@ -213,7 +213,9 @@ GROUP_HELP = {
     ],
     NEW_GROUP + ' / Threads': [
         'Thread_Start(ID, Flags){ ... } runs its block on its own, frame by frame, while the script goes on; it '
-        'keeps going after the animation ends or changes. Thread_Stop(ID) ends it.',
+        'keeps going after the animation ends or changes. Thread_Stop(ID) ends it. Effect_Loop(ID, Mode) (exe_v46z_ui12) '
+        'makes a thread re-run its block each time it ends until the move\'s effects end: looped sword trails and '
+        'glows (Mode 2 holds one trail unbroken).',
     ],
     NEW_GROUP + ' / Variables': [
         'New_Var(Name=..., Type=int / float, Initial=..., Scope=object / move) declares a variable with your own name. '
@@ -418,9 +420,19 @@ HELP = {
         '## Gotchas',
         '- A status runs its own code: it may need things the move didn\'t set up (a dizzy without a shield break '
         'before it, a status of another fighter\'s number). Stick to common statuses, or test in game.',
-        '- On an opponent this attack hits: don\'t set it on the frame the hit lands. The hit\'s own damage status '
-        '(Damage, DamageFly, GuardDamage, ...) is set after the script runs and overwrites it, so the status you set '
-        'never shows. Set it after the hitlag: a WAIT past the hit\'s hitstop (as Example 1), or a thread.',
+        '- On an opponent this attack hits (exe_v46z_ui12, gkb23 and later: changed): set it on the frame the hit is '
+        'known (Hit_Check sees it: the frame after the hit lands, as Example 1) or the frame after that. The request '
+        'is now held for the target for its frame and the 2 after it: the status the hit gives it in that window '
+        '(Damage, DamageFly, GuardDamage, shield break, sleep, stun, trip, bury, freeze, ...) becomes yours, so yours '
+        'sticks. Your status then runs from the hit on, in place of the damage status: the hit\'s hitstun isn\'t set '
+        '(Hitstun_Set or the status decides), its damage and hitlag are kept.',
+        '- Before (exe_v46z_ui11, gkb22, cem16, cem18 and older) the hit\'s own damage status was set after the '
+        'script ran and overwrote it, so a Status_Set on the hit frame never showed: these help pages said to wait '
+        'out the hitlag (a WAIT past the hit\'s hitstop, Example 3). That still works on every executable; on the '
+        'new ones it\'s no longer needed.',
+        '- Several Status_Set on one target in a frame: the last one wins. A second hit (another attacker) landing '
+        'in the window also becomes your status. Your status itself (e.g. 0x1B) is never replaced, nor a status that '
+        'isn\'t a hit\'s (a landing, Wait). On this fighter itself (Target 0) nothing is held, as before.',
         '- Shield break chain: 0x59 launch, 0x5A tumble, 0x5B landing, 0x5C-0x5E dizzy.',
         '',
         NOT_VIEWER,
@@ -443,9 +455,16 @@ HELP = {
         '- It only matters while the target is in a hit status (Damage, DamageFly, ...).',
         '- To change the hitstun a move gives instead (before or after the hit), use LASTHIT_HITSTUN_MUL '
         '(SET_FLOAT to 0x0F000052) or an Extra hitbox\'s HitstunMul.',
-        '- On an opponent this attack hits: don\'t set it on the frame the hit lands. The hit\'s own damage status and '
-        'its hitstun are set after the script runs and overwrite it. Set it after the hitlag: a WAIT past the hit\'s '
-        'hitstop (as Example 1), or a thread.',
+        '- On an opponent this attack hits (exe_v46z_ui12, gkb23 and later: changed): set it on the frame the hit is '
+        'known (Hit_Check sees it: the frame after the hit lands, as Example 1) or the frame after that. The frames '
+        'are now held for the target for that frame and the 2 after it: the hitstun the hit\'s damage status sets in '
+        'that window (and a rescale of it) is replaced by yours. Your frames win over the hit\'s computed hitstun and '
+        'over LASTHIT_HITSTUN_MUL / HitstunMul; after the window the hitstun counts down from them as usual.',
+        '- Before (exe_v46z_ui11, gkb22, cem16, cem18 and older) the hit\'s damage status set its own hitstun after '
+        'the script ran and overwrote yours, so these help pages said to wait out the hitlag (a WAIT past the hit\'s '
+        'hitstop, Example 3). That still works everywhere; on the new executables it\'s no longer needed.',
+        '- Several Hitstun_Set on one target in a frame: the last one wins. On this fighter itself (Target 0) nothing '
+        'is held, as before.',
         '',
         NOT_VIEWER,
         NEEDS,
@@ -1342,15 +1361,15 @@ EXAMPLES = {
         'Float_Var_Compare(Variable=VAR_1, Method=0, Value=0x47)',
     ],
     'Status_Set': [
-        '// Example 1: a hit that shield-breaks the fighter it hit (0x59 = the shield break launch)',
+        '// Example 1 (exe_v46z_ui12 and later): a hit that shield-breaks the fighter it hit (0x59 = the shield break',
+        '// launch), set the frame the hit is known: it sticks (the hit\'s damage status becomes 0x59). Before ui12 this',
+        '// was overwritten by the hit\'s damage status: see Example 3',
         'FRAME(Frames=10)',
         _hitbox('Hitbox', Damage=8, Angle=361, KBG=100, BKB=40, Size=5, Z=8),
-        'WAIT(Frames=2)',
+        'WAIT(Frames=1)',
         'Remove_All_Hitboxes()',
         'Hit_Check(Target=0, When=0, Kinds=2)',
         'True(Offset=0){',
-        '    // after the hitlag (about 8 frames for an 8% hit): the hit\'s own damage status would overwrite it before',
-        '    WAIT(Frames=9)',
         '    Status_Set(Target=2, Status=0x59)',
         '}',
         '',
@@ -1359,6 +1378,18 @@ EXAMPLES = {
         'Input_Compare(Target=0, Input=22, Method=0, Value=2)',
         'True(Offset=0){',
         '    Status_Set(Target=0, Status=0xE)',
+        '}',
+        '',
+        '// Example 3 (any executable; what ui11 and older need): wait out the hitlag first (about 8 frames for an 8%',
+        '// hit), so the hit\'s own damage status is already in and is replaced',
+        'FRAME(Frames=10)',
+        _hitbox('Hitbox', Damage=8, Angle=361, KBG=100, BKB=40, Size=5, Z=8),
+        'WAIT(Frames=1)',
+        'Remove_All_Hitboxes()',
+        'Hit_Check(Target=0, When=0, Kinds=2)',
+        'True(Offset=0){',
+        '    WAIT(Frames=9)',
+        '    Status_Set(Target=2, Status=0x59)',
         '}',
     ],
     'Hitstun_Get': [
@@ -1376,20 +1407,32 @@ EXAMPLES = {
         'Hitstun_Get(Target=2, What=1, Variable=VAR_1)',
     ],
     'Hitstun_Set': [
-        '// Example 1: a weak poke whose victim can act right after the hitlag',
+        '// Example 1 (exe_v46z_ui12 and later): a weak poke whose victim can act right after the hitlag: no hitstun,',
+        '// set the frame the hit is known. It sticks: the hitstun the hit\'s damage status sets is replaced by 0.',
+        '// Before ui12 the hit\'s own hitstun overwrote it: see Example 3',
         'FRAME(Frames=4)',
         _hitbox('Hitbox', Damage=3, Angle=361, KBG=20, BKB=20, Size=4, Z=7, SFXLevel=0),
-        'WAIT(Frames=2)',
+        'WAIT(Frames=1)',
         'Remove_All_Hitboxes()',
         'Hit_Check(Target=0, When=0, Kinds=2)',
         'True(Offset=0){',
-        '    // wait out the hitlag (about 6 frames for a 3% hit), then end the hitstun',
-        '    WAIT(Frames=7)',
         '    Hitstun_Set(Target=2, Frames=0)',
         '}',
         '',
         '// Example 2: lock the fighter in player slot 2 in hitstun for 30 more frames',
         'Hitstun_Set(Target=4, Frames=30)',
+        '',
+        '// Example 3 (any executable; what ui11 and older need): wait out the hitlag (about 6 frames for a 3% hit),',
+        '// then end the hitstun',
+        'FRAME(Frames=4)',
+        _hitbox('Hitbox', Damage=3, Angle=361, KBG=20, BKB=20, Size=4, Z=7, SFXLevel=0),
+        'WAIT(Frames=1)',
+        'Remove_All_Hitboxes()',
+        'Hit_Check(Target=0, When=0, Kinds=2)',
+        'True(Offset=0){',
+        '    WAIT(Frames=7)',
+        '    Hitstun_Set(Target=2, Frames=0)',
+        '}',
     ],
     'Hitstop_Set': [
         '// Example 1: a dramatic freeze on the fighter just hit, 8 frames, shaking',
@@ -2075,8 +2118,8 @@ EXAMPLES['Position_Place'] = [
     'WAIT(Frames=1)',
     'Remove_All_Hitboxes()',
     'Position_Place(Target=12, Relative=1, Fwd=12, Up=5, Depth=0, Axes=0, Frames=10, Collision=1)',
-    '// its hitstun after the hit\'s hitlag (on the frame the hit lands, the hit\'s own would overwrite it)',
-    'WAIT(Frames=4)',
+    '// its hitstun: exe_v46z_ui12 and later, here, the frame the hit is known (held: the hit\'s own hitstun becomes',
+    '// 20); ui11 and older overwrote it with the hit\'s, and needed a WAIT(Frames=4) past the hitlag first',
     'Hitstun_Set(Target=12, Frames=20)',
     'FRAME(Frames=17)',
     _hitbox('Hitbox', Damage=8, Angle=45, KBG=90, BKB=60, Size=8, Y=10, Z=12),
@@ -2165,7 +2208,8 @@ _T12 = {
     'Status_Get': ['// Target 12: the status of the fighter this attack hit',
                    'Status_Get(Target=12, Variable=VAR_0)'],
     'Status_Set': ['// Target 12: dizzy (0x5D) only the fighter this attack hit; nobody if it missed.',
-                   '// Put it after the hit\'s hitlag, not on the frame it lands (its damage status would overwrite it)',
+                   '// exe_v46z_ui12 and later: the frame the hit is known (the hit\'s damage status becomes 0x5D);',
+                   '// ui11 and older: after the hit\'s hitlag (on the hit frame its damage status overwrote it)',
                    'FRAME(Frames=12)',
                    'Status_Set(Target=12, Status=0x5D)'],
     'Hitstun_Get': ['// Target 12: frames of hitstun the fighter this attack hit has left',
@@ -4112,3 +4156,119 @@ VANILLA_EXAMPLES.update({
         'Stop_Sound_Effect(SFX=0x768005D)',
     ],
 })
+
+# --- status_trail v1: Effect_Loop (tools/status_trail_cave.py, exe_v46z_ui12) ------------------------------------------
+_GLOW = ('Sword_Glow(Texture1=272, Texture2=273, BlurLength=8, Bone1=0x19, X1=0, Y1=0.1, Z1=0, Bone2=0x19, X2=0, Y2=14, '
+         'Z2=0, Terminate=1, Graphic=0x3390001, Bone3=0x19, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=1, TrailMode=0, '
+         'Axis=0, Unused=0, BlendMode=0xB, Shader=1)')
+GROUP['Effect_Loop'] = 'Threads'
+HELP['Effect_Loop'] = [
+    '## How it works',
+    'Makes a thread (Thread_Start\'s block, this object\'s, by its ID) an effect loop: each time the block ends it '
+    'starts again from its first command (the next frame), so the sword trails and glows in it are put up again '
+    'every cycle, for as long as the move lasts. It ends by itself when the move\'s effects end (the status '
+    'changes: the game\'s own "end of the action", where it ends the effects and the trails made with Terminate=1), '
+    'or at Effect_Loop(ID, 0), Thread_Stop(ID), a KO / the object\'s set-up.',
+    '"Sword trails / glows" here: the block\'s Sword_Glow / Sword_Glow2 trail (with its Graphic, the blade flare at '
+    'Bone3) and any effect it puts on a bone (External_Graphic, the game\'s EFFECT_FOLLOW, Graphic_Effect4, '
+    'EFFECT_FOLLOW_COLOR, ...). Any other command in the block loops too (hitboxes, sounds).',
+    '',
+    '## What already covered part of it',
+    '- A Sword_Glow with Terminate=1 already lasts until Terminate_Sword_Glow or the end of the move: one trail for '
+    'one move needs no loop.',
+    '- Thread_Start with Set_Loop / Goto and WAIT already re-issues effects (Thread_Start Example 2), but such a '
+    'thread outlives the move (threads keep running after the status changes) unless a Thread_Stop catches every '
+    'way out of the move, each re-issued Sword_Glow starts a new trail (the old one restarts or a second one '
+    'stacks on it), and a Set_Loop has a fixed count.',
+    '- Effect_Loop adds: the loop ends with the move by itself, has no count, and (Mode 2) keeps one trail unbroken '
+    'however often the block runs.',
+    '',
+    '## Parameters',
+    '- ID: the thread\'s ID (as given to Thread_Start), this object\'s. Give Effect_Loop after the Thread_Start (the '
+    'same frame or later). -1: every thread of this object (Modes 1 / 2), every loop of it (Mode 0). An ID with no '
+    'thread: nothing.',
+    '- Mode:',
+    '  - 1: re-arm. The block restarts each time it ends; the period is the block\'s own length (a WAIT at its end). '
+    'Each cycle makes its effects again: end the last cycle\'s first (Terminate_Sword_Glow, Terminate_Graphic_Effect '
+    'in the block) for a pulse, or leave them for layered glows.',
+    '  - 2: re-arm and hold the trail. As 1, and the first trail the block makes runs on unbroken: while it is up, '
+    'trail commands of this object (the block\'s next Sword_Glows, the move\'s scripts\') start no other one, and '
+    'Terminate_Sword_Glow in the scripts is ignored. The move\'s end still ends it (Terminate=1), and Mode 0 can fade '
+    'it. The block\'s other effects re-arm as in Mode 1.',
+    '  - 0: stop. The loop(s) and their threads end now (a block in mid-run is cut); a trail Mode 2 held fades over '
+    'FadeTime frames (-1: it stays on, for a later Terminate_Sword_Glow or the move\'s end).',
+    '- FadeTime: Mode 0 only (as Terminate_Sword_Glow\'s FadeTime); write 0 in Modes 1 / 2.',
+    '',
+    '## Timing',
+    '- The block\'s first run is the frame after Thread_Start (a thread\'s first frame); each restart is the frame '
+    'after its Script_End. A block of WAIT(Frames=10) runs every 11 frames.',
+    '- Flags bit 1 of the Thread_Start: the loop also runs through hitlag (as any thread).',
+    '- The loop\'s end with the move: the status change ends the object\'s effects first, then the loop ends at its '
+    'next run (it makes nothing more). A status that keeps the effects (some multi-status moves) keeps the loop too.',
+    '',
+    '## Gotchas',
+    '- A plain Thread_Start again with the same ID restarts the thread as a plain one (no loop): give Effect_Loop again.',
+    '- Mode 2 holds one trail per object: while it\'s up, this object\'s other trails (another move\'s, a second '
+    'Sword_Glow) don\'t start. End it (Mode 0) before a trail of its own is wanted.',
+    '- Effect_Loop from inside its own block (re-issued each cycle) is fine: the same loop, its held trail kept.',
+    '- Up to 32 threads at once across all objects (each loop is one).',
+    '- Not seen in game yet: tested in an emulator on the executable\'s own code (the thread runner, the game\'s '
+    'interpreter, the Sword_Glow / Terminate_Sword_Glow handlers, the EffectModule entries). Whether Sword_Glow\'s '
+    'Graphic flare is held with the trail in Mode 2 (made with it) or made again each cycle is not confirmed.',
+    '',
+    NOT_VIEWER + ' The viewer runs the thread\'s block once, as a plain thread.',
+    'Needs exe_v46z_ui12 / gkb23 / gkb23_cem16 / gkb23_cem18 or later (tools/status_trail_cave.py). Without it a '
+    'script that uses this command won\'t load properly: ship the executable with any script that uses it.',
+]
+EXAMPLES['Effect_Loop'] = [
+    '// Example 1: a sword that keeps its cyan trail for the whole move, however long it lasts (a held charge, a',
+    '// loop of spins): Mode 2 holds the one trail; the block runs every 21 frames and its Sword_Glow starts no',
+    '// second trail. It ends with the move (Terminate=1)',
+    'Thread_Start(Offset=0, ID=1, Flags=0){',
+    '    ' + _GLOW,
+    '    WAIT(Frames=20)',
+    '}',
+    'Effect_Loop(ID=1, Mode=2, FadeTime=0)',
+    '',
+    '// Example 2: a pulsing glow on the sword every 12 frames until the move ends: Mode 1 re-arms the block, which',
+    '// ends the last pulse first (External_Graphic = the game\'s EFFECT_FOLLOW: the glow follows the sword joint)',
+    'Thread_Start(Offset=0, ID=2, Flags=1){',
+    '    Terminate_Graphic_Effect(Graphic=0x3390001, KillParticles=0, KillImmediately=0)',
+    '    External_Graphic(Graphic=0x3390001, Bone=0x19, X=0, Y=7, Z=0, XRot=0, YRot=0, ZRot=0, Size=1.2, Terminate=1)',
+    '    WAIT(Frames=11)',
+    '}',
+    'Effect_Loop(ID=2, Mode=1, FadeTime=0)',
+    '',
+    '// Example 3: a held trail let go early: from frame 30 the loop stops and the trail fades over 6 frames',
+    '// (Terminate_Sword_Glow alone is ignored while Mode 2 holds the trail)',
+    'Thread_Start(Offset=0, ID=3, Flags=0){',
+    '    ' + _GLOW,
+    '    WAIT(Frames=9)',
+    '}',
+    'Effect_Loop(ID=3, Mode=2, FadeTime=0)',
+    'FRAME(Frames=30)',
+    'Effect_Loop(ID=3, Mode=0, FadeTime=6)',
+    '',
+    '// Example 4: every thread of this move loops (ID -1), until frame 50 where all of them stop and a held trail',
+    '// is left on (FadeTime -1) for the move\'s end to take',
+    'Thread_Start(Offset=0, ID=4, Flags=0){',
+    '    ' + _GLOW,
+    '    WAIT(Frames=15)',
+    '}',
+    'Thread_Start(Offset=0, ID=5, Flags=0){',
+    '    External_Graphic(Graphic=0x3390001, Bone=0x19, X=0, Y=12, Z=0, XRot=0, YRot=0, ZRot=0, Size=0.8, Terminate=1)',
+    '    WAIT(Frames=7)',
+    '}',
+    'Effect_Loop(ID=-1, Mode=2, FadeTime=0)',
+    'FRAME(Frames=50)',
+    'Effect_Loop(ID=-1, Mode=0, FadeTime=-1)',
+]
+_ov = GROUP_HELP[NEW_GROUP]
+_ov[_ov.index('## More'):_ov.index('## More')] = [
+    '## Status_Set / Hitstun_Set on the hit frame (exe_v46z_ui12)',
+    '- On an opponent a hit lands on, Status_Set / Hitstun_Set now stick when given the frame the hit is known (or '
+    'the frame after): the request is held for the target 2 more frames, and the hit\'s own damage status / hitstun '
+    'in that window become yours. Before ui12 they were overwritten, and had to wait out the hitlag (that still '
+    'works). See their help.',
+    '',
+]

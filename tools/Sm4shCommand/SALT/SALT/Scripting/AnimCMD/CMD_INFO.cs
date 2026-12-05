@@ -180,7 +180,8 @@ namespace SALT.Moveset.AnimCMD
             {0x370CA2AD,11},
             {0xD627E02A,5},
             {0xDB280FCF,11},
-            {0xFFC60785,12}
+            {0xFFC60785,12},
+            {0x17940AFE,4}
         };
         #endregion
         #region Names
@@ -821,6 +822,7 @@ namespace SALT.Moveset.AnimCMD
             {0xD627E02A,"Mesh_Visibility"},
             {0xDB280FCF,"Outline_Set"},
             {0xFFC60785,"Outline_Shell"},
+            {0x17940AFE,"Effect_Loop"},
         };
         #endregion
         #region Params
@@ -1463,6 +1465,7 @@ namespace SALT.Moveset.AnimCMD
             {0xD627E02A,"0,0,0,0"},
             {0xDB280FCF,"0,1,1,1,1,1,0,0,0,0"},
             {0xFFC60785,"0,1,1,1,1,1,0,0,0,0,0"},
+            {0x17940AFE,"0,0,0"},
         };
         #endregion
         #region syntax
@@ -2103,6 +2106,7 @@ namespace SALT.Moveset.AnimCMD
             {0xD627E02A,"Target,Mesh,Visible,Persist"},
             {0xDB280FCF,"Target,Red,Green,Blue,Alpha,Tint,Frames,FadeIn,FadeOut,Flash"},
             {0xFFC60785,"Target,Red,Green,Blue,Alpha,Width,Frames,FadeIn,FadeOut,Flash,Blend"},
+            {0x17940AFE,"ID,Mode,FadeTime"},
         };
         #endregion
 
@@ -2745,6 +2749,7 @@ namespace SALT.Moveset.AnimCMD
             {0xD627E02A,"Hides or shows one of an object's meshes by name, for this animation or until changed, over the motion's visibility animation and the visibility groups; a mesh with several parts changes whole (exe_v46z_outline2). New command: needs the patched cross_f.rpx (tools/mesh_vis_cave.py, exe_v46z_outline; v2 in exe_v46z_outline2)."},
             {0xDB280FCF,"A coloured glow on an object's silhouette edges (a rim light), optionally with a body tint, faded in and out and pulsing: the fighter shaders' own fresnel rim, coloured per object. One per object; ends with Alpha 0, its Frames, a KO, the match end or a training reset. New command: needs the patched cross_f.rpx (tools/outline_cave.py, exe_v46z_outline)."},
             {0xFFC60785,"A band of colour round an object's silhouette, outside it (a real outline): its meshes drawn again, pushed out along their normals with their front faces culled, in a flat colour behind the body; grown in and out and pulsing. One per object; ends with Alpha 0, its Frames, a KO, the match end or a training reset. New command: needs the patched cross_f.rpx (tools/outline_shell_cave.py, exe_v46z_outline2)."},
+            {0x17940AFE,"Makes a thread an effect loop: its block (sword trails, glows: Sword_Glow, EFFECT_FOLLOW, ...) runs again each time it ends, until the move's effects end, Effect_Loop(ID, 0) or Thread_Stop; Mode 2 also holds the trail its block starts unbroken. New command: needs the patched cross_f.rpx (tools/status_trail_cave.py, exe_v46z_ui12)."},
         };
         #endregion
         /// <summary>

@@ -10906,6 +10906,20 @@
 "Flash",
 "Blend"
 ]
+},
+"17940AFE": {
+"size": 4,
+"name": "Effect_Loop",
+"format": [
+0,
+0,
+0
+],
+"syntax": [
+"ID",
+"Mode",
+"FadeTime"
+]
 }
 }
 }

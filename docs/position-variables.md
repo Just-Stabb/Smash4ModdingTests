@@ -127,7 +127,11 @@ second hitbox comes out and the fighter it hit goes into shield break (status `0
 (Sm4shCommand works out `True`'s offset from the braces.) `SELF_HIT` = `0x0F0000A0`,
 `LASTHIT_STATUS` = `0x0F0000B2`. Status numbers: `reference/msc-note-sheet/Actions_Fighters.csv`
 (shield break: `0x59` launch, `0x5A` tumble, `0x5B` landing, `0x5C`–`0x5E` dizzy). A status
-change takes effect on the fighter's next frame.
+change takes effect on the fighter's next frame. On another fighter a hit lands on, a status (`+2`) or hitstun
+(`HITSTUN`) written there is held for it that frame and the 2 after (exe_v46z_ui12 / gkb23 and later,
+`tools/status_trail_cave.py`): the hit's own damage status / hitstun in that window become the written ones, so
+writing them the frame the hit is known sticks; before ui12 the hit's overwrote them (write them after the hitlag).
+docs/acmd-extra-commands.md "Notes".
 
 ## Inputs and state
 

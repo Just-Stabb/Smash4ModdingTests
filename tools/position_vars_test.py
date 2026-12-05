@@ -241,6 +241,12 @@ def setup(fighters, count=8):
     mu.mem_map(0x037E0000, 0x20000); mu.mem_write(0x037E0000, mem(0x037E0000, 0x20000))
     mu.mem_write(SETPOS, b''.join(struct.pack('>I', w) for w in fake.words()))
     mu.mem_map(0x04B70000, 0x40000); mu.mem_write(0x04B70000, mem(0x04B70000, 0x40000))  # grown .text (combat variables ... acmd_ext_cave.py)
+    try:                                                # exe_v46z_ui12 on: status_trail_cave.py's (the ext / seti hooks go there)
+        st = mem(0x04C11000, 0x2000)
+    except BaseException:                               # (rpx_patch.locate exits: not in a section)
+        st = b''
+    if len(st) == 0x2000:
+        mu.mem_map(0x04C10000, 0x4000); mu.mem_write(0x04C11000, st)
     mu.mem_map(0x030B0000, 0x10000)
     for k, (addr, src) in enumerate(FAKES.items()):    # each in its own space, a branch at the wrapper
         body = 0x030B8000 + 0x100 * k

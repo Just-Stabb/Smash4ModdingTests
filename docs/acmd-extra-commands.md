@@ -4,7 +4,7 @@ These are new commands for game, effect, sound and expression scripts. They need
 `cross_f.rpx` (`tools/acmd_ext_cave.py`, part of the standard build). Without it, a script that uses
 them won't load properly, so ship the executable with any script that uses them.
 
-Sm4shCommand knows them, with tooltips for every parameter. View > Commands (v1.4.7; Leave_Ground_Cancel from v1.4.8, New_Var from v1.4.9, Gravity_Set from v1.4.10, variables in Extra hitboxes from v1.4.11, Position_Place / Position_Offset_Get and Target 12 from v1.4.12, Buffer_Clear / Buffer_Set from v1.4.13, Time_Scale / Target_Time_Scale / Stage_Freeze from v1.7.0 (Stage_Freeze's On 2 / 3 and the flash-free On 1 from v1.7.8), Var_Reset_Set and New_Var's Reset from v1.7.4, Hitbox_Hold from v1.7.5, Effect_Camera from v1.7.6, its v5 squash fix from v1.7.10, Screen_Invert from v1.7.12) lists all of them in one
+Sm4shCommand knows them, with tooltips for every parameter. View > Commands (v1.4.7; Leave_Ground_Cancel from v1.4.8, New_Var from v1.4.9, Gravity_Set from v1.4.10, variables in Extra hitboxes from v1.4.11, Position_Place / Position_Offset_Get and Target 12 from v1.4.12, Buffer_Clear / Buffer_Set from v1.4.13, Time_Scale / Target_Time_Scale / Stage_Freeze from v1.7.0 (Stage_Freeze's On 2 / 3 and the flash-free On 1 from v1.7.8), Var_Reset_Set and New_Var's Reset from v1.7.4, Hitbox_Hold from v1.7.5, Effect_Camera from v1.7.6, its v5 squash fix from v1.7.10, Screen_Invert from v1.7.12, Effect_Loop from v1.7.35) lists all of them in one
 group, **New Commands**, at the top of the list (vanilla commands stay in their own groups), in subgroups:
 
 | Subgroup | Commands |
@@ -15,7 +15,7 @@ group, **New Commands**, at the top of the list (vanilla commands stay in their 
 | Position & rotation | Position_Get / _Set, Position_Place, Position_Offset_Get, Rotation_Get / _Set, Joint_Position_Get, Line_Test |
 | Animation | Motion_Get / _Set, Animation_Rate_Set |
 | Targets & tracking | Track_Target, Last_Hit_Get, Target_Slot_Get |
-| Threads | Thread_Start, Thread_Stop |
+| Threads | Thread_Start, Thread_Stop, Effect_Loop |
 | Time & stage | Time_Scale, Target_Time_Scale, Stage_Freeze |
 | Effects | Effect_Camera, Screen_Invert |
 | Variables | New_Var, Var_Reset_Set |
@@ -33,6 +33,7 @@ them too.
 | `Hitbox_Hold` | a hitbox whose hits keep the victim in place (no knockback travel; damage, hitstun, hitlag kept): the rapid-jab setting the port pipeline gives Ultimate's setoff-off rapid-jab hits (exe_v46y_hold, Sm4shCommand v1.7.5: "Hitbox_Hold" below) |
 | `Track_Target` | homing on the nearest fighter |
 | `Thread_Start` / `Thread_Stop` | a block that runs on its own |
+| `Effect_Loop` | a thread made an effect loop: its block runs again each time it ends until the move's effects end; Mode 2 holds the one sword trail it starts unbroken (exe_v46z_ui12, Sm4shCommand v1.7.35: "Effect_Loop" below) |
 | `Input_Compare` / `Input_Get` / `Input_Set` | a fighter's buttons and sticks |
 | `Buffer_Clear` / `Buffer_Set` | a fighter's input buffer: empty it (all or some inputs, once or for some frames), or put an input in it as if pressed (exe_v46l, Sm4shCommand v1.4.13: below) |
 | `Hit_Reset` / `Hit_Log_Clear` | the "has hit" flag / who a hitbox has hit |
@@ -116,9 +117,20 @@ Extra_Special_Hitbox(ID=0, Part=0, Bone=0, Damage=12.0, Angle=361, KBG=100, FKB=
   left out lost its extras after 128 other Extra commands in the match (anyone's) and then hit as its plain command;
   on those executables re-issue long hitboxes every few frames. Test: `tools/ext_pin_test.py` (unicorn, the
   executable's own code: fails on the old executables, passes on the new).
-- **Status_Set / Hitstun_Set on the opponent a hit lands on:** not on the hit's frame. The hit's own damage status
-  (and its hitstun) is set after the script runs and overwrites them; set them after the hitlag (a `WAIT` past the
-  hit's hitstop, or a thread).
+- **Status_Set / Hitstun_Set on the opponent a hit lands on (changed in exe_v46z_ui12 / gkb23 / gkb23_cem16 /
+  gkb23_cem18, `tools/status_trail_cave.py`):** give them the frame the hit is known (Hit_Check sees it: the frame
+  after the hit lands) or the frame after; they now stick. Each request on another object (not Target 0) is held for
+  the target for its frame and the 2 after it (a frame counter in tsu_frame's world step): a status change of that
+  target into a status a hit gives (guard damage, Damage / DamageFly / roll, capture and down damage, shield break,
+  sleep, stun, trip, bury, freeze, plunge, Ryu's crumples) in the window becomes the requested status (the
+  StatusModule's change, vt `+0x16C`; at most 4 times a request; a pending request of that kind is dropped), and a
+  hitstun write (`set_int(0x1000003E)`, the damage status's init or a rescale) in the window writes the held frames,
+  without LASTHIT_HITSTUN_MUL. Several requests in a frame: the last wins. The status then runs from the hit on in
+  place of the damage status (the hit's damage and hitlag are kept; its hitstun isn't set). **Before** (exe_v46z_ui11,
+  gkb22, cem16, cem18 and older) the hit's own damage status (and its hitstun), set after the script ran, overwrote
+  them: they had to be given after the hitlag (a `WAIT` past the hit's hitstop, or a thread), which still works.
+  Test: `tools/status_trail_test.py` (unicorn, the executable's own code: fails on the old executables, passes on the
+  new).
 
 ### Variables in Extra hitboxes (exe_v43, Sm4shCommand v1.4.11)
 
@@ -366,6 +378,59 @@ Its documented behaviour is unchanged.
 - The diag executable (`tools/diag_godfist_cave.py` + `tools/diag_threads_cave.py`, built on exe_v46m) prints the
   thread's `S4GF k=8` lines. It also prints the first fighter steps' `S4TH ... r1=... old=0` lines, which show the
   stack and that exe_v46l's check would have skipped them.
+
+## Effect_Loop (exe_v46z_ui12, Sm4shCommand v1.7.35: `tools/status_trail_cave.py`)
+
+User: "add a new command that allows sword trails/glows to be looped". `Effect_Loop(ID, Mode, FadeTime)` makes one of
+this object's threads (Thread_Start's block, by its ID) an effect loop.
+
+| Parameter | Meaning |
+|---|---|
+| ID | the thread's ID; give it after the Thread_Start (same frame or later). -1: every thread of this object (Modes 1 / 2), every loop of it (Mode 0) |
+| Mode | 1 re-arm: the block starts again from its first command the frame after its `Script_End`, until the move's effects end. 2 re-arm + hold the trail: as 1, and the first trail the block starts is held: while it's up this object's trail commands (the block's next runs, the scripts') start no other one and a script's `Terminate_Sword_Glow` is ignored. 0 stop: the loop(s) and their threads end now; a held trail fades over FadeTime |
+| FadeTime | Mode 0: frames a held trail fades over (as Terminate_Sword_Glow's); -1 leaves it on. Modes 1 / 2: 0 |
+
+- **"Sword trails / glows"** (the reading chosen): Sword_Glow / Sword_Glow2's trail (EffectModule vt `+0xEC` /
+  `+0xF4`, with its Graphic flare at Bone3) and any effect the block puts on a bone (External_Graphic, the game's
+  EFFECT_FOLLOW, Graphic_Effect4, EFFECT_FOLLOW_COLOR ...). Mode 1 makes them again each cycle (end the last one in
+  the block for a pulse); Mode 2 keeps one trail unbroken.
+- **Re-arm, until what:** re-arm (the block restarted, not a held command) until the object's effects end with its
+  move: the EffectModule's "end of the action" (vt `+0x33C`, `0x02C3163C`, from the status-change listener: the game's
+  own point where it ends the move's effects and the trails made with Terminate=1, skipped for a status that keeps
+  the effects, and only when the module's `+0xA2` says the action's effects end), or Mode 0, `Thread_Stop`, the
+  object's set-up (KO). After that the loop makes nothing more (it ends at its next run).
+- **What already covered part of it:** a Sword_Glow with Terminate=1 already lasts until Terminate_Sword_Glow or the
+  move's end (one trail for one move needs no loop); Thread_Start with Set_Loop / Goto and WAIT re-issues effects
+  (Thread_Start Example 2), but the thread outlives the move unless a Thread_Stop catches every way out of it, a
+  Set_Loop has a fixed count, and each re-issued Sword_Glow starts a new trail (the old one restarts or a second one
+  stacks). Effect_Loop ends with the move by itself, has no count, and Mode 2 keeps one trail.
+- **How:** the thread runner (`acmd_ext_cave.py` thread_run) is hooked at its run (`tr_run`: the loop's side entry is
+  `el_cur` while its block runs; a loop whose effects ended goes to `tr_end`), after the interpreter call (`el_cur`
+  0) and at `tr_end` (a loop that reached its block's end is reset with the game's state reset and pointed at its
+  block again instead of freed). A looping thread carries bit `0x40000000` in its flags word (`+0xC`; Thread_Start
+  keeps only bit 1 of its Flags, so a plain Thread_Start in the slot clears it) and a side entry per slot (accessor,
+  block, mode, EffectModule, trail up, effects ended, slot, ID), valid while the slot is still that object's at that
+  block with the bit. EffectModule vt `+0xEC` / `+0xF4` (trail create) return 0 without a trail while a Mode 2 loop of
+  that module holds one (and mark it held when the loop's own block makes it); vt `+0x10C` with `r4` 0 (a script's
+  Terminate_Sword_Glow) returns while one is held (`0x4000`, the action's end, goes through); vt `+0x33C` marks that
+  module's loops ended. Mode 0 drops the thread (`thread_drop`) and calls vt `+0x10C(0, FadeTime)` itself.
+- **Timing:** the block's first run is the frame after Thread_Start; each restart the frame after its Script_End (a
+  block with WAIT(Frames=10) runs every 11 frames). Thread_Start's Flags bit 1: also through hitlag.
+- Index 2700 (CRC `0x17940AFE`), chained in front of the earlier caves' command-table fallbacks (as
+  `tools/line_test_cave.py`; the branches back to the game's loaders go through `ctr`: the cave at `0x04C11000` is out
+  of `b`'s reach of `0x02BEExxx`).
+- **Not confirmed in game:** tested in unicorn on the executables' own code (`tools/status_trail_test.py`: the
+  thread runner, the game's interpreter, its Sword_Glow / Terminate_Sword_Glow handlers, the EffectModule entries'
+  first words; the bodies stubbed). Whether Sword_Glow's Graphic flare is made with the trail (so held with it in
+  Mode 2) or by the MSC dispatcher on its own each cycle is not confirmed; nor every caller of vt `+0xF4`.
+
+```
+Thread_Start(Offset=0, ID=1, Flags=0){
+    Sword_Glow(Texture1=272, Texture2=273, BlurLength=8, Bone1=0x19, X1=0, Y1=0.1, Z1=0, Bone2=0x19, X2=0, Y2=14, Z2=0, Terminate=1, Graphic=0x3390001, Bone3=0x19, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=1, TrailMode=0, Axis=0, Unused=0, BlendMode=0xB, Shader=1)
+    WAIT(Frames=20)
+}
+Effect_Loop(ID=1, Mode=2, FadeTime=0)        // one cyan trail for the whole move, however long
+```
 
 ## Input_Compare / Input_Get / Input_Set
 
@@ -821,9 +886,9 @@ variable's own code (the same rules), for any target above.
 
 | Command | The variable it uses |
 |---|---|
-| `Status_Get(Target, Variable)` / `Status_Set(Target, Status)` | `STATUS` (`StatusModule`; the change takes effect on its next frame) |
+| `Status_Get(Target, Variable)` / `Status_Set(Target, Status)` | `STATUS` (`StatusModule`; the change takes effect on its next frame; exe_v46z_ui12: held for a hit 2 more frames, "Notes" above) |
 | `Hitstun_Get(Target, What, Variable)` | What 0: `HITSTUN` (frames left), 1: `HITSTUN_DEALT` (the last hit's) |
-| `Hitstun_Set(Target, Frames)` | `HITSTUN` |
+| `Hitstun_Set(Target, Frames)` | `HITSTUN` (exe_v46z_ui12: held for a hit 2 more frames, "Notes" above) |
 | `Hitstop_Set(Target, Frames, Shake)` | `HITSTOP_SHAKE` (Shake 1) / `HITSTOP` (0) |
 | `Damage_Get(Target, Variable)` / `Damage_Set(Target, Percent)` | `DAMAGE` |
 | `Body_State_Set(Target, State, Frames)` | State 0: `INTANGIBLE`, 1: `INVINCIBLE` |

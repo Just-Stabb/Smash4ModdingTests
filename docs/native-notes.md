@@ -4213,3 +4213,47 @@ MSC on a bunshin-based kind, the 4-shape group.
   +0xC: the blast zone of the caller's area (fighter or weapon). The vanilla Dead status (`func_220`) puts the KO place
   0.01 past the crossed line.
 
+
+## Status_Set / Hitstun_Set held for a hit, Effect_Loop (`tools/status_trail_cave.py`, exe_v46z_ui12 / gkb23 / gkb23_cem16 / gkb23_cem18)
+
+Space: `exe_layout.py` region `status_trail` `0x04C11000`-`0x04C13000` in every executable of the chain (after
+Mewtwo's: the text grows to it from ui11's `0x04BEA000` / gkb22's `0x04BF8000` too, zeros between). User docs:
+docs/acmd-extra-commands.md "Notes" (Status_Set / Hitstun_Set) and "Effect_Loop".
+
+- **Frame counter:** tsu_frame's `bl 0x02BFB97C` (the frame state fill) at `0x04BD4A0C` (`tools/ts_tick_cave.py`, once
+  a battle object world step) -> `bl sh_tick`: `sh_fcount` + 1, then `bctr` to the fill (LR still tsu_frame's).
+- **Requests:** position_vars_cave's `ext_status_set + 4` (`mr r22, r3`, the kind read; `0x04B7965C` in ui11) and
+  `ext_hitstun_set + 4` (`mr r5, r3`; `0x04B79140`), reached by every route (Status_Set / Hitstun_Set, Target 2 / 12,
+  the variables; LASTHIT_HITSTUN_MUL's `ext_q_mul` calls `ext_set_hitstun` itself, not hooked). There `r24` = the
+  target's accessor, `r27` = this fighter's (find_self; `r24 == r27` = Target 0 / itself: not held). One 0x20-byte
+  entry per target (16; same accessor, else a free / expired one, else round robin): accessor, its StatusModule
+  `[+0x20]`, WorkModule `[+0x28]`, kind, stamp, frames, stamp, flag bytes, substitutions. Recorded before the write.
+- **Status:** the fighter StatusModule's change, vt `+0x16C` = `0x02E88B28` (`stwu; stmw r24; mflr r0; mr r30, r3`;
+  `0x02E88B38 mr r28, r4` hooked; r0 = LR copy kept, r5-r12 free): a held target's StatusModule (`r3`) changing within
+  2 frames of the request into a hit's status (`SH_HIT`: 0x1E GuardDamage, 0x41 / 0x45 - 0x48 the damage statuses,
+  0x57 / 0x59 / 0x5F / 0x61 / 0x63 / 0x84 / 0xC2 / 0xC5 / 0xDB / 0x139 / 0x13A: down / capture damage, shield break,
+  sleep, stun, trip, bury, freeze, plunge, Ryu's crumples, from reference/msc-note-sheet/Actions_Fighters.csv) other
+  than the requested one goes into the requested one (4 times a request at most); the request slot `+0x54` (-1 =
+  none: `0x02E88C70`, `0x02E88A18`) holding that kind is cleared.
+- **Hitstun:** position_vars_cave's `seti_hook` (every WorkModule class's set_int: `lis/ori r12, 0x1000003E; cmplw r5,
+  r12; bne seti_other`, hooked at that `bne`, `0x037EE01C`): a held target's WorkModule in the window -> `r4` = the held
+  frames, straight to `seti_other` (the store; no LASTHIT_HITSTUN_MUL `seti_adjust`). Not held -> `seti_hook + 0x10`
+  as before.
+- **Effect_Loop:** index 2700; thread_run hooked at `tr_run` (`lwz r3, 4(r29)`), after the interpreter call (`lwz r0,
+  0x14(r29)`), `tr_end` (`addi r3, r29, 0x10`); a loop that ends its block: STATE_RESET `0x02BEE9B8`, state `+0x10` -
+  `+0x47` zeroed, `+0x18` = -1, `+0x10` / `+0x14` = the block, on to `tr_next`. EffectModule (`[acc +0xA0]`; vtables
+  `0x10105FE8`, `0x101228F8`, `0x101542B4`): vt `+0xEC` `0x02C2BE54` / `+0xF4` `0x02C2BF78` trail create (Sword_Glow's
+  handler `0x02BDE20C` -> vt `+0x2EC` MSC dispatcher `0x02C2CEC8`, case 0x271B / 0x271C / 0x2731 at `0x02C307F8` ->
+  `+0xEC`; it ignores the result), `+0x10C` `0x02C2C0A4` end trails (`r4` 0 from Terminate_Sword_Glow `0x02BDDEBC`,
+  `0x4000` from the action's end), `+0x33C` `0x02C3163C` the action's end (if `+0xA2`: vt `+0xCC(0x4000, 0, 1)` kills
+  the effects, vt `+0x10C(0x4000, 0)` the Terminate=1 trails; called by the status-change listener `0x02C2CCA0`, not for
+  a status whose data `[+0x1C] & 0x80` keeps effects or with `+0xA1` set, and from `0x02C285F0`).
+- **Command tables:** chained in front of the last cave's fallbacks at acmd_ext's sites (`line_test_cave.find`); the
+  branches back to the game's loaders `0x02BEE2CC` / `0x02BEE3CC` / `0x02BEE854` are out of `b`'s reach of
+  `0x04C11000` (32 MB): `lis/ori; mtctr; bctr` with a dead register (s1 `r12` after the `bl`, s2 `r0` (`r12` holds the
+  size, `r11` is live), fetch `r6`; `ctr` unused there).
+- Test: `tools/status_trail_test.py` (unicorn): old executables fail, new pass.
+- **Not confirmed in game:** the order of the victim's status change against the attacker's script within a frame
+  (both orders are covered); that no rescale of the hitstun comes after the window in a damage status that the
+  window let through (only Hitstun_Set without Status_Set); `+0xA1` deferring vt `+0x33C`; every caller of vt `+0xF4`;
+  whether Sword_Glow's Graphic flare is made inside vt `+0xEC` (held with the trail).
