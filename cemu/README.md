@@ -3595,6 +3595,10 @@ AddressSanitizer and UBSan; `Smash4Probe.cpp` and `Smash4Net.cpp` have no warnin
 and from 0121 is the same byte for byte for run 65's four sessions' settings, the bare and empty environments and the removed
 settings. Run 66 (P192 - P193, `cemu/phase3/`) is the confirmation run (`docs/rollback-phase3.md`, "Run 66").
 
+Built with MSVC on Actions: run 47507534501 (commit bfa0845; every step passed, GekkoLib and asio included). The artifact's
+`patches-applied.txt` lists 0101 - 0121 only, `bats-included.txt` has P192 and P193, `built-from-commit.txt` says bfa0845, and
+`THIRD_PARTY_NOTICES.txt` (GekkoNet BSD-2, asio BSL-1.0, zpp_bits MIT) is in it.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0121), fix conflicts,
