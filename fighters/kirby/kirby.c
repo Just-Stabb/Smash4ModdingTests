@@ -1766,6 +1766,7 @@ WorkModule(0x0, WorkModule(0x6, 0x208000C2), 0x02000340); //Common Param Name 83
     sideb_reflect_off();    // air side B reflector off if the swing ended early (added, before crouchjump_update)
     crouchjump_update();    // jump out of a crouch: higher, keeps momentum, trail effect (added)
     newcopy_update();       // Hero / Sephiroth copies: Kirby's MP (end of the file)
+    cemk_frame();           // Cementoss copy: the magazine, the cement articles' mail ("Copy: Cementoss")
     khm_update();           // Hero copy: Stone = Command Selection, the spells, the buffs, the panel (end of the file)
     kirby_trait_update();   // copy ability trait: stat boosts / moveset changes (added), see the end of the file
     upb_air_update();       // up B available again on the ground / when hit (added)
@@ -39478,6 +39479,10 @@ int func_2348()
 int func_2349()
 {
     int var0;
+    if (cemk_copy())
+    {
+        return cemk_has_shot();     // the Cementoss copy: only with a shot in the magazine ("Copy: Cementoss")
+    }
     if (WorkModule(0x10, 0x2000009a))
     {
         var0 = WorkModule(0x6, 0x100000a4);
@@ -43373,6 +43378,11 @@ int func_2592()
 // [Copy: Mario 0x19A] main
 void func_2593()
 {
+    if (cemk_copy())
+    {
+        cemk_main();    // the Cementoss copy: alpha, Pillar Split ("Copy: Cementoss")
+        return;
+    }
     if (supa_copy())
     {
         skame_init(); // Supamario copy: the Kamehameha (end of the file)
@@ -74327,6 +74337,521 @@ void rolloff_hold_update()
 }
 
 // ===================================================================
+// Copy: Cementoss (added; the user: "Kirby should be able to take Cementoss's copy ability").
+// fighters/kirby/specials.md "Cementoss copy". The executable (tools/kirby_cem_copy_cave.py) grants Cementoss (kind
+// 0x48) as Mario's copy (0x100000A4 = 3) with the marker 0x100000A0 = 0x48, loads motion/cementossbody (his alpha's
+// strips retargeted onto Kirby: tools/kirby_cem_copy_motions.py) and model/cementosscap for his slot, and gives Mario's
+// copy list his cement ball (article 6) and pillar (article 7). Kirby's Mario copy status (0x19A) then runs alpha,
+// Pillar Split, as Cementoss's (fighters/cementoss/cementoss.c "alpha: Pillar Split", cem_a_*): held up to 3 s and
+// aimed with the stick (the 13-aim hold strip, frames 0 - 12 of the Mario copy slots 0x331 / 0x332), let go: the
+// throw (the 44-frame shot strip, 13 + 13 t + aim), the ball from Kirby's throwing hand on its frame 1; the ball
+// becomes a pillar where it lands (the ball asks for it in his VAR_28, as Cementoss's). The magazine is alpha's: 5
+// shots, one back every 2.5 s after a 1 s delay, an emptied one all back after 2 + 8.5 s; no shot, no neutral special
+// (func_2349). No HUD (the executable draws Cementoss's only for kind 0x48).
+// The articles (fighters/cementoss/weapons/*.c, tools/cementoss_articles_msc.py) take a Kirby as their owner while his
+// VAR_31 has the marker 8388608 (2^23) on (written every frame with the pillars' newest count, cem_ctl's word); lost
+// copy (or a KO): VAR_31 / 24 / 28 cleared, so his balls and pillars go at once (cm_owner_gone).
+// Sounds: Kirby's own (a copy's sound ids are looked up in Kirby's banks and the copied fighter's Kirby-copy bank, and
+// Cementoss's is Mario's renamed): the throw 0xA006E (his side smash's swing), the pillar 0xA005A (his Stone). No
+// voice. The copy motion's own scripts (Mario's fireball game / effect / sound scripts) are silenced every frame
+// (ncp_silence: copy_fx_cave.py SILENCE).
+// State in Kirby's VAR_0 - VAR_15 (0x0F000300 + n, floats; the 128-global limit): 0 phase (0 hold, 1 throw), 1 frames
+// in it, 2 the aim (degrees along his facing), 3 thrown, 4 shots, 5 the magazine's timer, 6 its phase (0 full /
+// waiting, 1 delay, 2 reloading, 3 penalty delay, 4 penalty reload), 7 the pillars' count, 8 a spawn waiting for VAR_24
+// (its code, 0 none), 9 its article, 10 - 12 its point and parameter, 13 had the copy last frame, 14 the marker-less
+// guess (cemk_guess), 15 frames VAR_24 has stayed taken.
+// Without the marker (a Kirby who had the copy swallowed by another Kirby passes on Mario's copy kind only) it is
+// Cementoss's copy when the match has a Cementoss and no Mario or Supamario, as the Hero / Sephiroth copies' guess.
+// ===================================================================
+float cemk_var(int n)
+{
+    return WorkModuleF(0, 0x0f000300 + n);
+}
+
+int cemk_ivar(int n)
+{
+    return (int)(WorkModuleF(0, 0x0f000300 + n) + 0.5f);
+}
+
+void cemk_set(int n, float v)
+{
+    WorkModule(0, v + 0, 0x0f000300 + n);
+}
+
+int cemk_guess()
+{
+    int s;
+    int k;
+    int cem;
+    int mario;
+    cem = 0;
+    mario = 0;
+    s = 0;
+    while (s < 0x8)
+    {
+        k = (int)WorkModuleF(0, 0x0f0000bd + 0x8 * s);
+        if (k == 0x48) { cem = 0x1; }
+        if (k == 0x3 || k == 0x41) { mario = 0x1; }
+        s += 1;
+    }
+    return cem && mario == 0;
+}
+
+int cemk_copy()
+{
+    if (!WorkModule(0x10, 0x2000009a) || WorkModule(0x6, 0x100000a4) != 0x3)
+    {
+        return 0;
+    }
+    if (WorkModule(0x6, 0x100000a0) == 0x48)
+    {
+        return 0x1;
+    }
+    if (WorkModule(0x6, 0x100000a0) == 0)
+    {
+        return cemk_ivar(14);
+    }
+    return 0;
+}
+
+int cemk_se_shot() { return 0xa006e; }      // Kirby's side smash swing (Cementoss: SeCh101_AttackUnique1Shot)
+int cemk_se_pillar() { return 0xa005a; }    // Kirby's Stone (Cementoss: AttackUnique1Wall_0)
+
+// ---------------------------------------------------------------- the magazine (alpha's: cem_max / cem_reload ...)
+void cemk_mag(int shots, int timer, int phase)
+{
+    cemk_set(4, (float)shots);
+    cemk_set(5, (float)timer);
+    cemk_set(6, (float)phase);
+}
+
+void cemk_fill()
+{
+    cemk_mag(5, 0, 0);
+}
+
+void cemk_use()
+{
+    int s;
+    s = cemk_ivar(4) - 1;
+    if (s <= 0)
+    {
+        cemk_mag(0, 120, 3);                // emptied: 2 s, then the 8.5 s penalty reload
+        return;
+    }
+    if (cemk_ivar(6) == 0)
+    {
+        cemk_mag(s, 60, 1);                 // the first reload after 1 s
+        return;
+    }
+    cemk_mag(s, cemk_ivar(5), cemk_ivar(6));
+}
+
+void cemk_tick()
+{
+    int s;
+    int tm;
+    int ph;
+    s = cemk_ivar(4);
+    tm = cemk_ivar(5);
+    ph = cemk_ivar(6);
+    if (ph == 0)
+    {
+        return;
+    }
+    tm -= 1;
+    if (tm > 0)
+    {
+        cemk_mag(s, tm, ph);
+        return;
+    }
+    if (ph == 1)
+    {
+        cemk_mag(s, 150, 2);
+    }
+    else if (ph == 2)
+    {
+        s += 1;
+        if (s >= 5)
+        {
+            cemk_mag(5, 0, 0);
+        }
+        else
+        {
+            cemk_mag(s, 150, 2);
+        }
+    }
+    else if (ph == 3)
+    {
+        cemk_mag(0, 510, 4);
+    }
+    else
+    {
+        cemk_mag(5, 0, 0);
+    }
+}
+
+int cemk_has_shot()
+{
+    return cemk_ivar(4) > 0;
+}
+
+// ---------------------------------------------------------------- the articles (cem_spawn / cem_requests)
+void cemk_spawn_try()
+{
+    if (cemk_ivar(8) == 0)
+    {
+        return;
+    }
+    if (cemk_var(24) > 0.5f)
+    {
+        cemk_set(15, cemk_var(15) + 1.0f);
+        if (cemk_ivar(15) > 30)
+        {
+            cemk_set(24, 0);                // never taken (no article made): free it
+            cemk_set(15, 0);
+        }
+        return;
+    }
+    cemk_set(15, 0);
+    cemk_set(25, cemk_var(10));
+    cemk_set(26, cemk_var(11));
+    cemk_set(27, cemk_var(12));
+    cemk_set(24, cemk_var(8));
+    ArticleModule(0x2710, cemk_ivar(9));
+    cemk_set(8, 0);
+}
+
+void cemk_spawn(int art, int code, float x, float y, float p)
+{
+    cemk_set(8, (float)code);
+    cemk_set(9, (float)art);
+    cemk_set(10, x);
+    cemk_set(11, y);
+    cemk_set(12, p);
+    cemk_spawn_try();
+}
+
+void cemk_requests()
+{
+    int c;
+    int seq;
+    c = cemk_ivar(28);
+    if (c <= 0 || cemk_ivar(8) != 0)
+    {
+        return;
+    }
+    if (c % 16 == 3)
+    {
+        seq = cemk_ivar(7) + 1;
+        cemk_set(7, (float)(seq % 64));
+        cemk_spawn(7, 3 + 256 * (seq % 64), cemk_var(29), cemk_var(30), (float)(c / 256));
+        SoundModule(0x2710, cemk_se_pillar());
+    }
+    cemk_set(28, 0);
+}
+
+// every frame (the main loop): the magazine, the articles' mail, the owner marker; a lost copy cleared
+void cemk_frame()
+{
+    int had;
+    cemk_set(14, (float)cemk_guess());
+    had = cemk_ivar(13);
+    if (cemk_copy() == 0)
+    {
+        if (had || cemk_var(31) > 0.5f)
+        {
+            cemk_set(31, 0);
+            cemk_set(24, 0);
+            cemk_set(28, 0);
+            cemk_set(8, 0);
+            cemk_set(13, 0);
+        }
+        return;
+    }
+    if (had == 0 || global4 == 0xb1 || global4 == 0xb2)
+    {
+        cemk_fill();                        // a new copy (or a KO): full
+        cemk_set(8, 0);
+        cemk_set(13, 1.0f);
+    }
+    cemk_tick();
+    cemk_requests();
+    cemk_spawn_try();
+    cemk_set(31, (float)(8192 * (cemk_ivar(7) % 64) + 8388608));
+}
+
+// ---------------------------------------------------------------- aiming (cem_read_aim / cem_aimf)
+float cemk_abs(float x)
+{
+    if (x < 0)
+    {
+        return -x;
+    }
+    return x;
+}
+
+void cemk_read_aim()
+{
+    float x;
+    float y;
+    float a;
+    x = WorkModuleF(0, 0x0f000260) * PostureModuleF(0);
+    y = WorkModuleF(0, 0x0f000111);
+    if (x * x + y * y < 0.0625f)
+    {
+        return;
+    }
+    if (x < 0)
+    {
+        x = 0;
+        if (cemk_abs(y) < 0.25f)
+        {
+            return;
+        }
+    }
+    a = MathF(0x1, y, x) * 57.29578f;
+    if (a > 90.0f)
+    {
+        a = 90.0f;
+    }
+    if (a < -90.0f)
+    {
+        a = -90.0f;
+    }
+    cemk_set(2, a);
+}
+
+float cemk_aimf()
+{
+    return (cemk_var(2) + 90.0f) / 15.0f;
+}
+
+// ---- generated: tools/kirby_cem_copy_motions.py (Kirby's throwing hand at the throw, per aim step) ----
+float cemk_hand_k(int air, int k, int axis)
+{
+    if (air == 0)                      // SpecialN
+    {
+        if (axis == 0)
+        {
+            if (k == 0) { return 3.95f; }
+            if (k == 1) { return 3.45f; }
+            if (k == 2) { return 2.74f; }
+            if (k == 3) { return 1.85f; }
+            if (k == 4) { return 0.81f; }
+            if (k == 5) { return -0.33f; }
+            if (k == 6) { return -1.49f; }
+            if (k == 7) { return -2.63f; }
+            if (k == 8) { return -3.69f; }
+            if (k == 9) { return -4.60f; }
+            if (k == 10) { return -5.32f; }
+            if (k == 11) { return -5.81f; }
+            return -6.06f;
+        }
+        if (axis == 1)
+        {
+            if (k == 0) { return 7.96f; }
+            if (k == 1) { return 8.85f; }
+            if (k == 2) { return 9.64f; }
+            if (k == 3) { return 10.27f; }
+            if (k == 4) { return 10.69f; }
+            if (k == 5) { return 10.89f; }
+            if (k == 6) { return 10.83f; }
+            if (k == 7) { return 10.51f; }
+            if (k == 8) { return 9.96f; }
+            if (k == 9) { return 9.19f; }
+            if (k == 10) { return 8.25f; }
+            if (k == 11) { return 7.18f; }
+            return 6.05f;
+        }
+    }
+    if (air == 1)                      // SpecialAirN
+    {
+        if (axis == 0)
+        {
+            if (k == 0) { return 3.95f; }
+            if (k == 1) { return 3.45f; }
+            if (k == 2) { return 2.74f; }
+            if (k == 3) { return 1.85f; }
+            if (k == 4) { return 0.81f; }
+            if (k == 5) { return -0.33f; }
+            if (k == 6) { return -1.49f; }
+            if (k == 7) { return -2.63f; }
+            if (k == 8) { return -3.69f; }
+            if (k == 9) { return -4.60f; }
+            if (k == 10) { return -5.32f; }
+            if (k == 11) { return -5.81f; }
+            return -6.06f;
+        }
+        if (axis == 1)
+        {
+            if (k == 0) { return 7.96f; }
+            if (k == 1) { return 8.85f; }
+            if (k == 2) { return 9.64f; }
+            if (k == 3) { return 10.27f; }
+            if (k == 4) { return 10.69f; }
+            if (k == 5) { return 10.89f; }
+            if (k == 6) { return 10.83f; }
+            if (k == 7) { return 10.51f; }
+            if (k == 8) { return 9.96f; }
+            if (k == 9) { return 9.19f; }
+            if (k == 10) { return 8.25f; }
+            if (k == 11) { return 7.18f; }
+            return 6.05f;
+        }
+    }
+    return 0;
+}
+// ---- end of the generated hand table ----
+
+float cemk_hand_d(int air, int axis)
+{
+    float a;
+    int k;
+    a = cemk_aimf();
+    if (a < 0)
+    {
+        a = 0;
+    }
+    if (a > 12.0f)
+    {
+        a = 12.0f;
+    }
+    k = (int)a;
+    if (k >= 12)
+    {
+        return cemk_hand_k(air, 12, axis);
+    }
+    return cemk_hand_k(air, k, axis) + (cemk_hand_k(air, k + 1, axis) - cemk_hand_k(air, k, axis)) * (a - (float)k);
+}
+
+int cemk_air()
+{
+    if (global18 == 0x2)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+float cemk_hand_x()                     // world X / Y of Kirby's throwing hand (his RHaveN) on the throw's frame
+{
+    return WorkModuleF(0, 0x0f000000) + PostureModuleF(0) * cemk_hand_d(cemk_air(), 0);
+}
+
+float cemk_hand_y()
+{
+    return WorkModuleF(0, 0x0f000001) + cemk_hand_d(cemk_air(), 1);
+}
+
+float cemk_screen_aim()                 // the aim on screen (0 right, 90 up, 180 left)
+{
+    if (PostureModuleF(0) < 0)
+    {
+        return 180.0f - cemk_var(2);
+    }
+    return cemk_var(2);
+}
+
+// ---------------------------------------------------------------- the status (Mario copy 0x19A: func_2593)
+// the strips' frame in the Mario copy slot (0x331 ground, 0x332 air), at rate 0; its scripts silenced
+void cemk_strip(float f)
+{
+    int slot;
+    slot = 0x331;
+    if (global18 == 0x2)
+    {
+        slot = 0x332;
+    }
+    if (MotionModule(0x7) != slot)
+    {
+        MotionModule(0x1, slot, f, 0.0f);
+    }
+    MotionModule(0x2713, f);
+    ncp_silence();
+}
+
+void cemk_situation()
+{
+    if (global18 == 0)
+    {
+        KineticModule(0, 0x6);
+        GroundModule(0x2710, 0x9);
+    }
+    else
+    {
+        KineticModule(0, 0);
+        GroundModule(0x2710, 0x5);
+    }
+}
+
+int cemk_min(int a, int b)
+{
+    if (a < b)
+    {
+        return a;
+    }
+    return b;
+}
+
+// alpha (cem_a_loop): held (up to 180 frames, cem_a_hold_max), then the 44-frame throw, the ball on its frame 1
+int cemk_loop()
+{
+    int t;
+    float f;
+    if (StatusModule(0x6) == 0x1 || global19 == 0 && global18 == 0x2 || global19 != 0 && global18 == 0)
+    {
+        cemk_situation();
+    }
+    t = cemk_ivar(1) + 1;
+    cemk_set(1, (float)t);
+    if (cemk_ivar(0) == 0)
+    {
+        cemk_read_aim();
+        cemk_strip(cemk_aimf());
+        if (ControlModule(0x2712, 0x1) == 0 || t >= 180)
+        {
+            cemk_set(0, 1.0f);          // let go: the throw
+            cemk_set(1, 0);
+        }
+        return 0;
+    }
+    f = 13.0f + (float)(13 * cemk_min(t, 43)) + cemk_aimf();
+    cemk_strip(f);
+    if (t >= 1 && cemk_ivar(3) == 0)
+    {
+        cemk_set(3, 1.0f);
+        cemk_use();
+        SoundModule(0x2710, cemk_se_shot());
+        cemk_spawn(6, 1, cemk_hand_x(), cemk_hand_y(), cemk_screen_aim());
+    }
+    if (t >= 43)
+    {
+        if (global18 == 0)
+        {
+            func_16(0, 0);
+        }
+        else
+        {
+            func_16(0xe, 0);
+        }
+    }
+    return 0;
+}
+
+void cemk_main()
+{
+    cemk_set(0, 0);
+    cemk_set(1, 0);
+    cemk_set(2, 0);
+    cemk_set(3, 0);
+    cemk_situation();
+    cemk_read_aim();
+    cemk_strip(cemk_aimf());
+    func_78(cemk_loop);
+}
+
+// ===================================================================
 // Hero / Sephiroth copies (added; user: "Please give Kirby his hats for Hero and Sephiroth and add their copy
 // abilities"). fighters/kirby/specials.md "Hero / Sephiroth copies".
 // Both new kinds are granted as Kirby's Robin copy (kind 0x2C): the executable (exe_v44,
@@ -74444,6 +74969,10 @@ int newcopy_real_kind()
     if (m == 0x3 && WorkModule(0x6, 0x100000a4) == 0x2c)
     {
         return 0x42;
+    }
+    if (cemk_copy())
+    {
+        return 0x48;        // Cementoss: granted as Mario's copy ("Copy: Cementoss")
     }
     return WorkModule(0x6, 0x100000a4);
 }
