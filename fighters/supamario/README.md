@@ -5428,3 +5428,54 @@ The 50-throw sweep per aerial (his hitbox on the simulated fighter at its frame)
 v16); `msc_stack_check` 0 of 2562 (globals 127 of 128), the projectile's 0 of 48; `fighter_texture_ids.py check` 0
 errors; `eft_vertex_test` 0 failures. v17's `supamario.mscsb`: 388448 bytes, sha1 723dadd40fa577643f937ea6bc6bd674020fd138, reproducible from the committed
 source. Sm4shCommand / ModAnimNames unchanged (no new script, slot or command).
+
+## Ultra Instinct v18 (`Supamario_v18.zip`; exe unchanged: `exe_v46z_ui10`; Sm4shCommand unchanged)
+Over v17. The user: "Make him invincible during the invisible frames". Changed: the throw vanish's MSC only
+(`fighters/supamario/supamario.c`, `tools/supamario_ui18.py`). **Build:** as v17's; first proven: the committed v17
+source rebuilds v17's `supamario.mscsb` byte for byte (sha1 723dadd40fa577643f937ea6bc6bd674020fd138). `SS_ON` 0.
+
+- **Mechanism:** **intangible** (hitboxes and grabs don't collide with him: no hit, no hitlag, no catch), by the timed
+  intangible frames, **`HitModule(0x2, n)`**. That is vanilla's op (the ledge grace in `func_196`, cleared with
+  `HitModule(0x2, 0)` in `func_200`), and it is the state the file's other vanishes and the autododge write through the
+  extended variable `0x0F00011B` ("intangible for N frames" = `HitModule(2, N)`). It is not the status's own body state
+  (op 0, which the motion's intangible window and the dodges use) and not invincibility (op 1, which still collides).
+  **`TV_INV_STEP` 2** frames are renewed on every hidden frame, the file's rule (Core Breaker v7, Fake Death). Whatever
+  the order of the timer's count and the hit check, every hidden frame is covered, and if anything ever skipped the
+  clear, it would lapse on its own one frame after the last renewal.
+- **Where:** set at the vanish (`tv_go`), at Fall's main (`tv_fall_main`), and by the hook on every hidden frame
+  (`tv_tick`: phase 2 waiting for Fall, phase 3 hidden in Fall, phase 5 waiting for the aerial's main).
+- **Exits, all cleared with `HitModule(0x2, 0)`:**
+  - he is shown in the queued aerial (`tv_motion` → `tv_show`, its main);
+  - his own aerial by an attack press while hidden (`tv_motion` phase 3 → `tv_clear` → `tv_show`);
+  - any other status while hidden: a special, a jump, an air dodge, a ledge (CliffCatch), a landing, a hit, a KO. The
+    hook's next look finds a status other than Fall / the asked aerial and calls `tv_clear` → `tv_show`;
+  - the asked aerial never starting (`UI_TV_FAIL`) or Fall never starting (phase 2, `tv_clear`).
+
+  Only op 2 is cleared, so the status a cancel goes into keeps its own intangibility: the air dodge's (op 0, the
+  motion's window) and the ledge's (op 0 at CliffCatch).
+- No other vanish changed (the rush counters', Secret Sensation's, the autododge's, the Kamehameha's: their tests are
+  unchanged and pass).
+
+### Not confirmed in game
+- Whether the game counts the timed frames before or after its hit check: with 2 renewed every frame and 0 at the show,
+  he is intangible on every hidden frame in either case. After a cancel by a status change, he is tangible from the
+  hook's next frame (the frame he is shown), at most a frame after the new status started.
+- That intangibility stops grabs is the game's rule for intangible hurtboxes (spot dodge / rolls: README "Intangible"),
+  not re-tested in game.
+
+### Ultra Instinct v18, results
+`supamario_ui_test.py --exe --package --since` (since: v17's build) **657 ok, 1 known artifact, 3 skipped** (v17's 636
+unchanged, plus v18's 21, `v18_tests`). v18's tests run the throw vanish with the model's timed-frame countdown (the
+count at the frame's start, the hit check at its end):
+- intangible on every hidden frame (4, from the vanish's frame) and tangible from the frame he is shown and before the
+  vanish, in all three orders of the hook and the mains; only op 2 is used (2 renewed, 0 at the show);
+- each exit while hidden: his own aerial by a press (on the first hidden frame too), a special, a jump, an air dodge,
+  a ledge (CliffCatch), a landing, another status (a hit), each in two orders: intangible exactly while hidden,
+  tangible from the frame he is shown, never again, the last call `HitModule(0x2, 0)`;
+- Fall never starting; no vanish: his intangibility never touched.
+
+On the v17 build 20 of the 21 fail (all but "no vanish"). `supamario_godfist_test` 566 ok, `supamario_corebreaker_test`
+104 ok; `supamario_timeskip_test` 195 / 3, `supamario_sledgehammer_test` 140 / 1, `supamario_fakedeath_test` 46 / 1 (the
+same known failures); `msc_stack_check` 0 of 2563 (globals 127 of 128), the projectile's 0 of 48;
+`fighter_texture_ids.py check` 0 errors; `eft_vertex_test` 0 failures. v18's `supamario.mscsb`: 388544 bytes, sha1 ad8391b6d038dd84feefc05fbef1a11df7c57d1e,
+reproducible from the committed source. Sm4shCommand / ModAnimNames unchanged.

@@ -979,6 +979,7 @@ def ss_tests(r):
 import supamario_ui15 as U15  # noqa: E402
 import supamario_ui16 as U16  # noqa: E402
 import supamario_ui17 as U17  # noqa: E402
+import supamario_ui18 as U18  # noqa: E402
 
 V15_STAGE = [  # (x0, y0, x1, y1, normal x, normal y, passable): a block (floor y 0, x -80..80, sides, bottom y -40) and
     (-80.0, 0.0, 80.0, 0.0, 0.0, 1.0, False),            # a passable platform (y 30, x -30..0)
@@ -1023,6 +1024,7 @@ class Game15(Game):
         self.vars[0x3000018], self.vars[0x3000019] = 0.08715, 1.5       # his gravity / max fall (Mario's)
         self.vy = 0.0                     # v16: his gravity energy's speed as set (KineticModule(0x11, 1, v))
         self.stick_code = 0               # v16: ControlModule(0x10), the stick's aerial (func_311)
+        self.intan = 0                    # v18: the timed intangible frames (HitModule(0x2, n)), counted down a frame
 
     def step(self):
         """v16: the end of his frame, minimal: a downward speed set by the MSC (km_put's landing) moves him in the air;
@@ -1089,6 +1091,11 @@ class Game15(Game):
             return 0
         if sid == 0xE and a[0] == 0x10:
             return self.stick_code
+        if sid == 0x2D:                   # v18: HitModule
+            self.log.append((self.n, 'hit', tuple(a)))
+            if a[0] == 0x2:
+                self.intan = a[1]
+            return 0
         return Game.sys(self, sid, a)
 
 
@@ -1206,8 +1213,11 @@ def tv_run(r, motion=0x78, press_at=5, stick=(1.0, 0.0), cstick=None, kb=80.0, a
     n = THROW_LEN[motion]
     info = {'throw_end': None, 'req': None, 'path': {}, 'vis': []}
     pending = None
+    info['inv'], info['shown'] = {}, {}
     for k in range(n + U15.TV_DELAY + extra):
         g.n = k
+        if g.intan > 0:
+            g.intan -= 1                          # v18: the model's countdown, at the frame's start
         if pending is not None and hook_first == 'new':
             g.status = pending                    # the asked status in place before this frame's hook
         vm.g[18] = 2 if g.air else 0
@@ -1302,6 +1312,9 @@ def tv_run(r, motion=0x78, press_at=5, stick=(1.0, 0.0), cstick=None, kb=80.0, a
             else:
                 info['placed'] = info['placed'][:3] + (g.motion,)
             me['x'], me['y'], me['face'], me['status'] = g.x, g.y, g.face, 0x34
+        info['inv'][k] = g.intan > 0              # v18: intangible / shown at the end of the frame (its hit check)
+        vis_ = [e[2][1] for e in g.log if e[1] == 'visibility']
+        info['shown'][k] = not vis_ or vis_[-1] != 0
     info['vis'] = [(e[0], e[2][1]) for e in g.ev('visibility')]
     return g, vm, info
 
@@ -2114,6 +2127,66 @@ def v17_throw_tests(r, report=False):
 
 def v17_tests(r):
     v17_throw_tests(r)
+
+
+# ===================================================================
+# v18 (fighters/supamario/README.md "Ultra Instinct v18"): intangible on the throw vanish's hidden frames (the user:
+# "Make him invincible during the invisible frames"), tangible from the frame he is shown, whatever ends it
+def v18_inv(info):
+    """the frames from the vanish on where his intangibility (the model's timed frames > 0 at the frame's hit check)
+    isn't 'hidden', and the frames before the vanish he was intangible"""
+    req = info['req']
+    wrong = [k for k in sorted(info['inv']) if k >= req and info['inv'][k] != (not info['shown'][k])]
+    early = [k for k in sorted(info['inv']) if k < req and info['inv'][k]]
+    return wrong, early
+
+
+def v18_tests(r, report=False):
+    got = {}
+    for order in (None, 'new', 'old'):
+        g, vm, info = tv_run(r, hook_first=order, extra=40)
+        wrong, early = v18_inv(info)
+        hidden = [k for k in sorted(info['inv']) if info['inv'][k]]
+        ops = sorted({e[2][:2] for e in g.ev('hit')})
+        got['queued %s' % (order or 'main first')] = (hidden, wrong, early, ops)
+        if not report:
+            check('v18 throw vanish (%s): intangible on every hidden frame (%d: the vanish\'s frame to the one before he '
+                  'is shown in the queued aerial), tangible from the frame he is shown and before the vanish; only the '
+                  'timed intangible frames (HitModule op 2: %d renewed, 0 at the show)' % (
+                      order and ('the mains a frame late, the hook reading the %s status' % order) or
+                      'the mains the frame asked', U17.TV_HIDE, U18.TV_INV_STEP),
+                  (len(hidden), hidden[:1] == [info['req']], wrong, early, ops),
+                  (U17.TV_HIDE, True, [], [], [(0x2, 0), (0x2, U18.TV_INV_STEP)]))
+    for what, ev in (('his own down air (an attack press)', {2: (0x34, 5)}),
+                     ('his own neutral air the first hidden frame', {1: (0x34, 1)}),
+                     ('a special (0x152)', {1: (0x152, 0)}), ('a jump (JumpAerial 0xB)', {2: (0xB, 0)}),
+                     ('an air dodge (EscapeAir 0x22)', {2: (0x22, 0)}), ('a ledge (CliffCatch 0x73)', {2: (0x73, 0)}),
+                     ('a landing (LandingHeavy 0x16)', {1: (0x16, 0)}), ('any other status (Damage 0x46)', {2: (0x46, 0)})):
+        for order in (None, 'new'):
+            g, vm, info = tv_run(r, wait_event=ev, hook_first=order, extra=40)
+            wrong, early = v18_inv(info)
+            if info.get('own_at') is None:
+                check('  %s (%s): taken while hidden' % (what, order or 'main first'), None, 'taken')
+                continue
+            after = [k for k in sorted(info['inv']) if k > info['own_at'] + 1 and info['inv'][k]]
+            last_hit = [e[2] for e in g.ev('hit')][-1:]
+            got['exit %s %s' % (what, order or 'main first')] = (wrong, early, after, last_hit)
+            if not report:
+                check('  ended while hidden by %s (%s): intangible exactly while hidden, tangible from the frame he is '
+                      'shown (at most the next), never again; its last call HitModule(0x2, 0)' % (
+                          what, order and 'the mains a frame late' or 'the mains the frame asked'),
+                      (wrong, early, after, last_hit), ([], [], [], [(0x2, 0)]))
+    g, vm, info = tv_run(r, skip_main=True, extra=10)
+    wrong, early = v18_inv(info)
+    got['fall never started'] = (wrong, early, [e[2] for e in g.ev('hit')][-1:])
+    if not report:
+        check('  Fall never started (hit on the frame it was asked): shown the next frame, tangible with it',
+              got['fall never started'], ([], [], [(0x2, 0)]))
+    g, vm, info = tv_run(r, press_at=None)
+    got['no vanish'] = g.ev('hit')
+    if not report:
+        check('  no vanish (no press): his intangibility never touched', got['no vanish'], [])
+    return got
 
 
 def script_tests(out, ts_out):
@@ -3225,6 +3298,7 @@ def main():
     v15_tests(r)                                         # v15: Secret Sensation from frame 0, the throw / Kamehameha vanishes
     v16_tests(r)                                         # v16: the vanishes on slopes, the tap cooldown, the throw vanish's wait / cancel / drift / neutral air / back throw
     v17_tests(r)                                         # v17: the queued aerial in every hook / main order, hidden longer, the no-direction grace
+    v18_tests(r)                                         # v18: intangible on the throw vanish's hidden frames, every exit
     script_tests(out, ts_out)
     motion_tests(out, ts_out)
     effect_tests(out, ts_out)

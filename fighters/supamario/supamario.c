@@ -43550,6 +43550,11 @@ void ss_end()
 // by an attack press, a special, a jump, an air dodge, a hit) shows him and ends it. A press with no direction waits
 // UI_TV_NAIR_GRACE frames for the stick to arrive (pressed together, the stick lags) before it is neutral air; the
 // C-stick out of neutral at the press decides instead.
+// v18 (README "Ultra Instinct v18"; the user: "Make him invincible during the invisible frames"): intangible on every
+// hidden frame (tv_inv: the timed intangible frames, HitModule(0x2, UI_TV_INV_STEP), vanilla's op (func_196 / func_200),
+// renewed every hidden frame by the hook, the file's 2-frame rule): hitboxes and grabs pass through him; cleared
+// (HitModule(0x2, 0)) the moment he is shown (tv_show: the queued aerial's main, his own aerial's) or the vanish ends
+// while hidden (tv_clear: a special, a jump, an air dodge, a ledge, a landing, any status but Fall / the asked aerial)
 // State (TIMER_8-14; a timer counts down only above 0, so every value is kept negative):
 //   TIMER_8  UI_V_TV_Q    -(1 + kind + 8 phase + 64 csn): kind 0 none, 1-5 forward / back / up / down / neutral air;
 //                         phase 0 in the throw, 1 after it (the delay), 2 the vanish asked (Fall), 3 placed (in Fall,
@@ -43637,6 +43642,7 @@ void tv_clear()
     if (tv_code() != 0 && tv_phase() == 0x2)
     {
         VisibilityModule(0x2710, 0x1);
+        HitModule(0x2, 0);                              // v18: tangible again
     }
     if (tv_code() != 0 && (tv_phase() == 0x3 || tv_phase() == 0x5))
     {
@@ -43651,11 +43657,19 @@ void tv_clear()
     WorkModule(0, 0.0f, UI_V_TV_AUX);
 }
 
-// v17: shown at his spot with the vanish lines
+// v17: shown at his spot with the vanish lines; v18: tangible again from this frame (his hidden frames' intangibility off)
 void tv_show()
 {
+    HitModule(0x2, 0);
     VisibilityModule(0x2710, 0x1);
     EffectModule(0x2710, UI_FX_VANISH, UI_BONE_HIP, 0, 0, 0, 0, 0, 0, UI_VANISH_SIZE, 0, 0, 0, 0, 0, 0, 0x1);
+}
+
+// v18: intangible this frame and the next (renewed every hidden frame: it lapses on its own a frame after the last
+// renewal, whatever ends the vanish; tv_show / tv_clear end it at once)
+void tv_inv()
+{
+    HitModule(0x2, UI_TV_INV_STEP);
 }
 
 // slot s (1-8): its X / Y, its status, whether it is there and alive (not KO'd: Dead / Rebirth / Entry), not him
@@ -44124,6 +44138,7 @@ void tv_go(int kind, int s)
     EffectModule(0x2710, UI_FX_VANISH, UI_BONE_HIP, 0, 0, 0, 0, 0, 0, UI_VANISH_SIZE, 0, 0, 0, 0, 0, 0, 0x1);
     SoundModule(0x2710, UI_SND_VANISH);
     VisibilityModule(0x2710, 0);
+    tv_inv();                                           // v18: intangible from the vanish
     tv_set(kind, 0x2, 0);
     tv_cnt_put(UI_V_TV_T, 0);
     if (WorkModuleF(0, 0x0F0000A2) == UI_TV_ST_FALL)
@@ -44187,7 +44202,9 @@ void tv_tick(float st)
         if (t > UI_TV_FAIL || (st != UI_TV_ST_FALL && st != UI_TV_ST_AIR))
         {
             tv_clear();
+            return;
         }
+        tv_inv();                                       // v18: still hidden (its main shows him)
         return;
     }
     if (ph == 0x3)
@@ -44200,6 +44217,7 @@ void tv_tick(float st)
             tv_clear();
             return;
         }
+        tv_inv();                                       // v18: hidden: intangible
         t = tv_cnt(UI_V_TV_T) + 0x1;                    // v17: frames since the vanish was asked
         tv_cnt_put(UI_V_TV_T, t);
         if ((float)t >= (float)UI_TV_HIDE - tv_get(UI_V_TV_PX))
@@ -44217,7 +44235,9 @@ void tv_tick(float st)
         if (t > UI_TV_FAIL || tv_passive(st) == 0)
         {
             tv_clear();                                 // Fall never started (a hit on that frame): shown again
+            return;
         }
+        tv_inv();                                       // v18: hidden: intangible
         return;
     }
     if (ph == 0)
@@ -44370,6 +44390,7 @@ void tv_fall_main()
     KineticModule(0x11, 0x2, 0.0f, 0.0f);
     KineticModule(0x11, 0x1, 0.0f - vy);
     KineticModule(0xb, 0x2);
+    tv_inv();                                           // v18
     tv_set(tv_kind(), 0x3, 0);
     tv_put(UI_V_TV_PX, (float)lag);                     // v17: kept for tv_tick (TIMER_12 is free from here)
 }
