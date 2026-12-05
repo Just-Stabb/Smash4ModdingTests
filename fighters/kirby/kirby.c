@@ -72878,7 +72878,7 @@ int kirby_copy_trait(int kind)
     if (kind == 0x33) { return trait_technical(); } // Mewtwo
     if (kind == 0x1c) { return trait_strike(); }    // King Dedede
     if (kind == 0x2d) { return trait_shooter(); }   // Duck Hunt
-    if (kind == 0x3c) { return trait_juggernaut(); } // Giga Mac (littlemacg; Kirby copies it only with an executable change, see fighters/littlemacg/README.md)
+    if (kind == 0x3c) { return trait_juggernaut(); } // Giga Mac (littlemacg: granted as Little Mac's copy, "Giga Mac copy" at the end)
     return trait_normal();                       // not listed yet
 }
 

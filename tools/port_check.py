@@ -6,8 +6,8 @@ fixes, Squirtle v1-v5, Sephiroth's tests, Steve's, Incineroar's).
   python3 tools/port_check.py NAME PKG [PKG ...] [--vanilla DIR] [--ult-param PRC] [--labels CSV]
                               [--motion-list BIN] [--rpx RPX] [--strict]
   python3 tools/port_check.py --results NAME PKG [PKG ...] [--vanilla DIR] [--rpx RPX]
-      only the results-screen and select-screen checks (R1 / R2 / R3 / R4), for any fighter put on the character
-      select screen (a vanilla kind such as littlemacg as well as a port)
+      only the results-screen, select-screen and Kirby-copy checks (R1 / R2 / R3 / R4 / R5), for any fighter put on
+      the character select screen (a vanilla kind such as littlemacg as well as a port)
 
 NAME: the port (an extra_kinds.json record: brave, pzenigame, ...). PKG: zips or folders, in the
 order they were installed (later ones win, as when copied over each other: a fix package over the
@@ -4106,6 +4106,54 @@ def check_css_id(inst, name, kind, src, rep, rpx=None):
             '0-%d' % (name, uid, pos, nm, (end or 59) - 1, scan - 1))
 
 
+def check_kirby_copy(inst, name, kind, rep, rpx=None):
+    """R5 kirby-copy (Giga Mac, user: "allow Kirby to take Giga Mac's copy ability"): tools/gigamac_css_cave.py's copy
+    list (the executable's region at LIST_AT: {kind, granted kind, marker, flags}) lets Kirby copy a kind >= 0x3A as an
+    old kind's copy; a row with COPY_VOICE makes the game load the kind's own Kirby-copy voice bank,
+    fighter/NAME/sound/snd_se_vc_Kirby_copy_<Cap>.nus3bank (Cap: the executable's table 0x102FF588), which a vanilla
+    transformation kind doesn't have: ERROR when the install lacks it (the bank's load would fail with him in a match);
+    INFO: how Kirby copies the kind, or that he can't (a transformation kind, 0x3A-0x3D, without a row; the new kinds
+    have copy caves of their own: kirby_copy_new_cave.py, kirby_cem_copy_cave.py)."""
+    if kind is None:
+        return
+    exe = _install_rpx(inst, rpx)
+    if not exe:
+        return
+    try:
+        import kind_expand as K
+        import gigamac_css_cave as G
+        img = K.Image(exe)
+        w = img.w
+        rows = []
+        try:
+            x = w(G.HOOK_GRANT)
+            if x >> 26 == 18 and G.bl_target(G.HOOK_GRANT, x) == G.CODE_AT:
+                a = G.LIST_AT
+                while w(a) != 0xFFFFFFFF and a < G.COPY_KIND_AT:
+                    rows.append(tuple(w(a + 4 * i) for i in range(4)))
+                    a += 16
+        except KeyError:
+            pass
+        cap = img.cstr(w(0x102FF588 + 4 * kind)) if kind < 0x41 else None
+    finally:
+        if exe != rpx:
+            os.unlink(exe)
+    row = [r for r in rows if r[0] == kind]
+    if not row:
+        if 0x3A <= kind <= 0x3D:        # the transformations (new kinds have their own copy caves)
+            rep.add('INFO', 'R5 kirby-copy', 'Kirby can\'t copy %s (kind 0x%X): not in the executable\'s copy list (%s)'
+                    % (name, kind, ', '.join('0x%X' % r[0] for r in rows) or 'none'))
+        return
+    k, granted, marker, flags = row[0]
+    rep.add('INFO', 'R5 kirby-copy', 'Kirby copies %s (kind 0x%X) as kind 0x%X\'s copy, marker 0x%X%s' % (
+        name, k, granted, marker, ', with his own Kirby-copy voice bank' if flags & G.COPY_VOICE else ''))
+    if flags & G.COPY_VOICE and cap:
+        rel = 'fighter/%s/sound/snd_se_vc_Kirby_copy_%s.nus3bank' % (name, cap)
+        if inst.get(rel) is None:
+            rep.add('ERROR', 'R5 kirby-copy', 'the executable loads %s for a %s player (copy list flag COPY_VOICE) and '
+                    'the install has no such file' % (rel, name))
+
+
 def check_turn_rot(src, name, ult, rep):
     """S26 turn-rot: an Ultimate *Turn status whose game script turns the fighter (REVERSE_LR) and then goes back to the
     move it came from (Byleth's SpecialLwTurn -> SpecialLw at the frame it left). Smash 4's Reverse_Direction (ACMD
@@ -4148,7 +4196,7 @@ def main():
     ap.add_argument('--motion-list')
     ap.add_argument('--strict', action='store_true')
     ap.add_argument('--results', action='store_true', help='only the results-screen checks (R1 win cameras, R2 '
-                    'result_param, R3 result motions), for any fighter made playable (a vanilla kind too: littlemacg)')
+                    'result_param, R3 result motions, R4 select-screen id, R5 Kirby copy), for any fighter made playable (a vanilla kind too: littlemacg)')
     ap.add_argument('--rpx', help='the executable (motion tables) when the packages hold none (code/cross_f.rpx)')
     a = ap.parse_args()
     import port_sources
@@ -4168,6 +4216,7 @@ def main():
         check_result_param(inst, a.name, src, rep)
         check_result_motions(inst, a.name, kind, src, rep, a.rpx)
         check_css_id(inst, a.name, kind, src, rep, a.rpx)
+        check_kirby_copy(inst, a.name, kind, rep, a.rpx)
         n = rep.show()
         sys.exit(1 if n['ERROR'] or (a.strict and n['WARN']) else 0)
     rec = record(a.name)
@@ -4254,6 +4303,7 @@ def main():
     check_result_param(inst, a.name, src, rep)
     check_result_motions(inst, a.name, kind, src, rep, a.rpx)
     check_css_id(inst, a.name, kind, src, rep, a.rpx)
+    check_kirby_copy(inst, a.name, kind, rep, a.rpx)
     check_rapid_slide(inst, a.name, rep)
     check_camera_effect_exe(inst, a.name, rep)
     check_screen_invert_exe(inst, a.name, rep)

@@ -2628,3 +2628,15 @@ User (fix v10): "make it so Kirby can leave the stone the moment the hitboxes fi
   - then in 0x176: sword int 0, hitboxes 5-9 removed, blade effects ended, (0x26, 1), no hitbox or effect made after,
     and no motion change (the stone's end motion kept).
   - Fix v10's MSC fails all 28 special and timer checks.
+
+## Added: Giga Mac copy (GigaMac_playable_v2)
+
+User: "Please also allow Kirby to take Giga Mac's copy ability". Giga Mac (kind `0x3C`) is granted as **Little Mac's
+copy** (`0x29`) with the marker int `0x100000A0` = `0x3C` by `tools/gigamac_css_cave.py`'s copy list (a general
+`{kind, granted kind, marker, flags}` list chained before kirby_copy_new_cave.py's stubs; also the copy resources, his
+Kirby-copy voice bank and Little Mac's vl with his). `kirby.c` "Giga Mac copy" (end of the file): Little Mac's copy
+statuses `0x212`-`0x219` bind Giga Mac's own game scripts (`gmcopy_kind()` `0x3C`, `gmcopy_motion()` = Little Mac's
+motion - `0x18`) in `func_3653` / `func_3654`, so the hitboxes are his (twice Little Mac's damage); Kirby's Little Mac
+copy animations, hat, effects and sounds; no KO punch; trait Juggernaut (`newcopy_real_kind()`); without the marker,
+Giga Mac's when the match has him and no Little Mac (`gmcopy_guess()`). Tests: `tools/kirby_newcopy_test.py`
+gigamac_tests (MSC), `tools/gigamac_css_test.py` (executable). Details: `fighters/littlemacg/README.md` "Kirby's copy".

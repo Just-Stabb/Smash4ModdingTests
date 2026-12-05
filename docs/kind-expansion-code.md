@@ -160,6 +160,12 @@ too), and their own hats / motion packs: the copy resources load **per player sl
 0x030C487C) take `brave` / `bravecap`, `edge` / `edgecap` for a slot of those kinds. fighters/kirby/specials.md
 "Hero / Sephiroth copies".
 
+Giga Mac (`0x3C`, a vanilla transformation kind), GigaMac_playable_v2 (`tools/gigamac_css_cave.py`): granted as Little
+Mac's copy (`0x29`, marker `0x3C`) through a general copy list `{kind, granted kind, marker, flags}` whose hooks
+(copy_grant's map / store, the three copy-resource stubs, the voice bank's bound `0x030C0FF8`) chain to
+kirby_copy_new_cave.py's stubs; his vl load case loads Little Mac's vl too. Another kind is one more row.
+fighters/littlemacg/README.md "Kirby's copy".
+
 ### 1.8 IDs that encode the kind
 
 - **ACMD effect IDs** `0x3KKnnnn` (kind KK's own effects) and `0x4KKnnnn` (Final Smash): an 8-bit kind
