@@ -17,10 +17,11 @@
 // those named by address) left out, three of a size nobody binds after 60 live saves, the words pointing at each named; 0051: the effect library's per-frame buffers (three used blocks of a size in the effect heap) left out of
 // the snapshot, tied to their blocks and looked for again when one changes, the command manager and GX2's command buffers counted just
 // before a restore, 0050's wait off by default; 0050: a rollback waits for the command manager's present of the last scene render (its display lists drawn before the restore); 0049: Latte's buffer cache compared with memory at each draw (stale pages counted, uploaded again with =sync), the GPU frames' draws and stream-out writes in a window written out; 0048: the instances of the render data 0046 tears down taken out of NU's scenes before it (the hide's list, the manager's scenes), looked for after the restore, the scenes counted; 0047: the recorded draws' owners searched for (words pointing at their uniform blocks, registers' objects and 0046's torn-down instances, then at the objects holding those); 0046: render data the restore forgets (made after the restored point, live or torn down and held) torn down before it, the word as of the restored point read from the frames' pre-images; 0045: the draws' effect-heap attribute buffers hashed and followed across frames (unchanged for 60+ frames counted), a draw record between two presents shown, the whole memory reported to the buffer cache after a restore (CEMU_SMASH4_RB_GPU_FLUSH=all); 0044: held teardowns / frees made only at a save no coming rollback goes back past, a deferred free a restore undid held again (not when its pointer is in a free block of the effect heap by then); 0043: a restore's point as the held teardowns' tag (a rollback every frame lost them), a noise mask from two runs without rollbacks for the dumps, the written pages named, words traced at each live save; 0042: page hashes of the regions and the locked caches at fixed frames, against an earlier run's, with the differing pages' bytes, and the locked caches at a save; 0041: the effect heap's free chain read (the block type at +0x10), its frees since the save, the GPU's stream-out data kept across a restore and zeroed in free blocks, its draws counted and skipped; 0040: a present shown once per scene render made, re-run sound commands matched out of order into a merged list (a stack second argument not compared), GPU buffers bound into the effect heap's free blocks counted and their draws not made; 0039: the sound stream's work stops a rollback, re-run commands matched forward (all in sync), the draw side's wait timed; 0038: re-run sound commands that repeat the recorded run fail, re-run draws counted; 0037: the 0036 counts in fixed tables, the render chain's walk inside its stack; 0036: the HLE census and the sound engine's command allocator counted; 0035: the render wait ends at the render's present, AX voices repeated after a restore muted, display lists followed; 0034: the render wait on the event's thread queue, re-run sound starts on stack handles given their first run's voice; 0033: file commands (not loading threads' slices) stop a rollback, the attribution reads only where the writer's class changes; 0032: the loading threads' slices counted; 0031: handles tracked by their object / generation words, vsync waits by the current state; 0030: presents and render skips follow the pass that kicked the render; 0029: the writes since the last save undone before a restore; 0028: a batch waits for the display slot its restore released, fps per wall second; 0027: sound handles the snapshot leaves out untracked, no refcount below 0; 0026: bad display-list calls not made, other threads' waits, the display waiters released; 0025: left-out heap ranges tied to their block, the draw wait off by default; 0024: heap repair, stops after the batch with the sound settled, the draw wait skipped; 0023: the snapshot's heaps checked, the scene render skipped in re-runs; 0022: the effect library's deferred free held, the logic thread's waits summed; 0021: the model destructors' releases through a vtable held the same way, a rollback's time by thread.
-// 0066: the heap check sampled, LP lines, the ring shift and the kick images.
+// 0066: the heap check sampled, LP lines, the ring shift and the kick images; 0067: the ring shift's target learned from other
+// threads' binds by the live kick count, the first attribution over the regions only, no repeats, the heap check before restores by default.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0066 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0067 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -3339,12 +3340,22 @@ static void TestEft66()
 		s_rbRsSeq = 0;
 		for (int i = 0; i < 8; i++)
 			s_rbRsLastSeq[i] = s_rbRsLastFrame[i] = 0;
+		RbRsReset();
 		s_rbRerun = false;
 		s_frame = 32;
-		CHECK(BindAddress(V[0] + 0x40) == V[0] + 0x40);  // draw side 33 (live): block 0
-		s_frame = 33;
-		CHECK(BindAddress(V[1] + 0x80) == V[1] + 0x80);  // draw side 34 (live): block 1
-		CHECK(s_rbRsLastSeq[1] > s_rbRsLastSeq[0] && s_rbRsLastFrame[1] == 33);
+		CHECK(BindAddress(V[0] + 0x40) == V[0] + 0x40);  // the logic thread's live binds: no votes (0067)
+		CHECK(s_rbRsVotes == 0);
+		// 0067: another thread binds, outside batches, block (live kicks + 1) mod 3 after each live kick
+		s_logicThread = 1;
+		for (int k = 0; k < 30; k++)
+		{
+			RbRsOnLiveKick();
+			const uint32 b = V[(s_rbRsLiveKicks.load() + 1) % 3];
+			CHECK(BindAddress(b + 0x80) == b + 0x80);
+			BindAddress(b + 0x100);
+		}
+		s_logicThread = 0;
+		CHECK(s_rbRsVotes == 60 && s_rbRsVote[1][0] == 20 && s_rbRsVote[2][1] == 20 && s_rbRsVote[0][2] == 20 && s_rbRsVote[0][0] == 0);
 		// the pending ranges: the kick image (the bytes as built), then step 34 changes them
 		const uint32 PR = 0x30300000;
 		memset(memory_base + PR, 0x7C, 0x100);
@@ -3354,12 +3365,13 @@ static void TestEft66()
 			std::unique_lock _l(s_rbPbMutex);
 			s_rbPbCur = { { PR, 0x80 }, { PR + 0x40, 0xC0 } };   // merged: PR .. PR + 0x100
 		}
+		s_frame = 33;
 		RbKiAtKick();
 		CHECK(s_rbKiKicks == 1 && s_rbKi[0].frame == 34 && s_rbKi[0].r.size() == 1 && s_rbKi[0].r[0].n == 0x100 && s_rbKiBytes == 0x100);
 		memset(memory_base + PR, 0x3D, 0x100);           // step 34 rewrites it
 		auto keep0 = s_rbPbKeep;
 		s_rbPbKeep = { { PR + 0x20, 0x40, 0, 0, 0, 0, 0 }, { 0x30400000, 0x20, 0, 0, 0, 0, 0 } };
-		RbRcAtRestore(34, 31);                           // 4 frames back: the rings copied
+		RbRcAtRestore(34, 31);                           // 4 frames back: the rings copied; 30 live kicks: key 0, block 1
 		CHECK(s_rbRcActive && s_rbRcMaps.size() == 6 && s_rbRsGroupsKnown == 1 && s_rbRsTo[0] == V[1] && s_rbRsTo[1] == V[1] && s_rbRsTo[3] == 0);
 		CHECK(s_rbKiFromNew == 1 && s_rbKiNone == 1 && s_rbKiDiffer == 1);
 		const uint32 cr = s_rbRcMaps[4].to, c1 = s_rbRcMaps[1].to;
@@ -3370,6 +3382,7 @@ static void TestEft66()
 		CHECK(BindAddress(V[0] + 0x40) == c1 + 0x40 && memory_base[c1 + 0x40] == 0x11 && s_rbRsShifted == 1);
 		CHECK(BindAddress(V[1] + 0x80) == c1 + 0x80 && s_rbRsSame == 1);
 		CHECK(BindAddress(E + 0x10) == s_rbRcMaps[3].to + 0x10 && s_rbRsUnknown == 1);   // not a view ring: moved to its own copy
+		CHECK(s_rbRsVotes == 60);                        // the batch's binds aren't votes
 		s_logicThread = 0;
 		const uint64 seq0 = s_rbRsSeq;
 		CHECK(BindAddress(V[2]) == V[2] && s_rbRsSeq == seq0);   // a re-run's bind: not a live one
@@ -3386,13 +3399,24 @@ static void TestEft66()
 		CHECK(BindAddress(V[0] + 0x40) == s_rbRcMaps[0].to + 0x40 && s_rbRsShifted == 1);
 		s_logicThread = 0;
 		RbRcAtBatchEnd();
-		// stale: no live bind within 3 frames of K
+		// not clear: block 0 bound 20 times at this key, block 2 10 times (under 4 to 1): no block known
 		s_rbRsMode = 1;
+		RbRsReset();
+		for (int i = 0; i < 20; i++)
+			s_rbRsVote[0][0]++;
+		for (int i = 0; i < 10; i++)
+			s_rbRsVote[2][0]++;
 		RbRcAtRestore(40, 36);
 		CHECK(s_rbRsTo[0] == 0 && s_rbRsGroupsUnknown == 1);
 		RbRcAtBatchEnd();
+		s_rbRsVote[2][0] = 5;                            // 4 to 1: known
+		RbRcAtRestore(40, 36);
+		CHECK(s_rbRsTo[2] == V[0] && s_rbRsGroupsKnown == 2);
+		RbRcAtBatchEnd();
 		RbDkLog("test:");
 		CHECK(s_rbRsShifted == 0 && s_rbRsSame == 0 && s_rbRsUnknown == 0 && s_rbRsGroupsKnown == 0 && s_rbKiKicks == 0 && s_rbKiDiffer == 0);
+		CHECK(s_rbRsVote[0][0] == 10 && s_rbRsVotes == 0);   // halved by the log
+		RbRsReset();
 		s_rbRsMode = 0;
 		s_rbKiOn = false;
 		RbKiReset();
@@ -3404,6 +3428,27 @@ static void TestEft66()
 		s_rbEfBlocks = blocks0;
 		RbRcPublish();
 		s_rbMode = mode0;
+	}
+	// 0067: the first attribution watches the snapshot's regions (CEMU_SMASH4_RB_ATTRIB_FIRST=full: MEM2, MEM1, the foreground bucket)
+	{
+		const bool w0 = s_rbWatch, f0 = s_rbFull;
+		const uint64 win0 = s_rbAttribWindows;
+		s_rbWatch = true;
+		s_rbFull = false;
+		for (int full = 0; full < 2; full++)
+		{
+			s_rbAttribWindows = 0;
+			s_rbAttribFirstFull = full != 0;
+			RbAttribStart(230);
+			CHECK(s_rbAttrib && s_rbAttribLite == !full && (full || s_rbWatchAll.size() == s_rbRegions.size()));
+			s_rbAttrib = false;
+		}
+		s_rbAttribFirstFull = false;
+		s_rbAttribWindows = win0;
+		s_rbWatch = w0;
+		s_rbFull = f0;
+		s_rbPending.clear();
+		s_rbMarks.clear();
 	}
 }
 
