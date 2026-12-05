@@ -23,6 +23,10 @@
 // 0070: the final defaults (fresh; the byte check, draw tracking and the refs file off).
 // Phase 3's fold: 0101 - 0106 are 0001 - 0070 squashed (the same tree); 0107 - 0119 take out dead switches and diagnostics, each
 // with its tests here, and a removed setting given logs one line (TestRemovedSettings).
+// Phase 3, stage 1: 0120 builds GekkoNet and Smash4Net.cpp (linked here); 0121's net mode (CEMU_SMASH4_NET=stress): its settings
+// (TestNetSettings) and a real GekkoNet stress session (GekkoLib linked) over the probe's saves, restores and re-runs (TestNet0120: the loads
+// as batches with the session's inputs, the state the same as the run without it, a desync's report and dump, a refused token,
+// corrections declined while the window is 0). cemu/tests/net_mapping_test.cpp tests Smash4Net.cpp's mapping alone.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
 // Build and run against a Cemu tree with patches 0101-0119 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
@@ -3241,6 +3245,267 @@ static void TestRemovedSettings()
 	CHECK(RbLogRemovedSettings() == 0);
 }
 
+// 0120: GekkoNet's stress session drives the corrections (RbNetBoundary / RbNetAfterSave / RbNetGame, as Rb_OnStepEnd calls them):
+// a fake tape gives player 1's input, a checksum of the regions' bytes stands in for G; the state ends as a run without the session,
+// every load's token is the held save's, the inputs fed are the tape's; a re-run that changes a checksum is GekkoNet's desync (the
+// session ends); a token that isn't the held save's ends it; corrections declined while the window is 0 (before RB_FROM, the attribution)
+static sint64 g_netCorruptAt = -1;
+static uint32 NetTestChecksum(std::vector<std::string>* v)
+{
+	uint64 h = 0x4E4554;
+	for (auto& r : s_rbRegions)
+		for (uint32 p = r.pstart; p < r.pend; p += RB_PAGE)
+			RbSpans(p, [&](uint32 o, uint32 l) { h = HashBytes(memory_base + p + o, l, h); });
+	if (v)
+		*v = { fmt::format("test frame={} h={:016x}", s_frame, h) };
+	uint32 cs = (uint32)(h ^ (h >> 32));
+	if (s_rbRerun && (sint64)s_frame == g_netCorruptAt)
+		cs ^= 1;
+	return cs;
+}
+
+constexpr uint32 NET_VBUF = 0x40000000, NET_KBUF = 0x40001000;
+static void NetTape(uint32 frames)
+{
+	s_tapeIn.clear();
+	s_tapeRecs.clear();
+	s_tapeFrameFirst.clear();
+	for (uint32 f = 1; f <= frames; f++)
+		for (uint16 i = 0; i < 2; i++)
+		{
+			TapeRecord r{};
+			r.session = s_sessionIndex;
+			r.frame = f;
+			r.index = i;
+			r.kind = (uint8)i;                        // VPADRead, KPADReadEx
+			r.ret = 1;
+			r.len = i == 0 ? VPAD_STATUS_SIZE : KPAD_STATUS_SIZE;
+			const size_t at = s_tapeIn.size();
+			s_tapeIn.resize(at + sizeof(r) + r.len);
+			memcpy(s_tapeIn.data() + at, &r, sizeof(r));
+			for (uint32 b = 0; b < r.len; b++)
+				s_tapeIn[at + sizeof(r) + b] = (uint8)((f / 7) * 13 + b + i);  // changes every 7 frames
+			s_tapeFrameFirst.emplace(((uint64)r.session << 32) | f, s_tapeRecs.size());
+			s_tapeRecs.push_back(at);
+		}
+}
+
+// one frame's pad reads (live: the tape's replay writes the buffer first, as Det_TapePad does) and writes that depend on them
+static void NetStep(PPCInterpreter_t& cpu, uint64 k, bool rerun)
+{
+	s_frame = k;
+	s_rbInStepNow = true;
+	auto it = s_tapeFrameFirst.find(((uint64)s_sessionIndex << 32) | k);
+	for (uint32 i = 0; it != s_tapeFrameFirst.end() && i < 2; i++)
+	{
+		const TapeRecord r = TapeAt(it->second + i);
+		const uint32 addr = r.kind == 0 ? NET_VBUF : NET_KBUF;
+		if (rerun)
+		{
+			memset(memory_base + addr, 0xEE, r.len);  // the live pad's bytes: the feed must replace them
+			Rb_PadRerun(&cpu, r.kind, i, addr, r.len, 0);
+		}
+		else
+		{
+			memcpy(memory_base + addr, s_tapeIn.data() + s_tapeRecs[it->second + i] + sizeof(TapeRecord), r.len);
+			cpu.gpr[3] = (uint32)r.ret;
+			Rb_PadLive(&cpu, r.kind, i, addr, r.len, 0);
+		}
+	}
+	Frame(9, k);
+	for (uint32 b = 0; b < 16; b++)
+		memory_base[A + 0x3000 + b] += memory_base[NET_VBUF + b] ^ memory_base[NET_KBUF + 0x20 + b];
+	s_rbInStepNow = false;
+}
+
+// frames first .. last the way Rb_OnStepEnd's net branches run them (batches re-run at once)
+static void NetRun(PPCInterpreter_t& cpu, uint64 first, uint64 last)
+{
+	for (uint64 k = first; k <= last; k++)
+	{
+		if (RbHave(k))
+			RbRec(k).kind = RBK_LIVE;
+		NetStep(cpu, k, false);
+		RbSave(k + 1, true);
+		RbNetAfterSave(k);
+		RbNetBoundary(k);
+		if (!s_rbRerun)
+			continue;
+		CHECK(s_rbToFrame == k && s_rbCorrecting);
+		for (uint64 j = s_rbFromFrame; j <= s_rbToFrame; j++)
+		{
+			RbRec(j).kind = RBK_CORRECTED;
+			NetStep(cpu, j, true);
+			RbRec(j).used = RbRec(j).truth;
+			RbSave(j + 1, false);
+			RbNetAfterSave(j);
+			if (j == s_rbToFrame)
+				RbFinish(&cpu);
+		}
+		CHECK(!s_rbRerun);
+	}
+}
+
+static void NetSetup(uint64 frames)
+{
+	memset(memory_base + A, 0, NPAGES * RB_PAGE);    // every run from the same memory
+	memset(memory_base + (B & ~(RB_PAGE - 1)), 0, (BEND - (B & ~(RB_PAGE - 1)) + RB_PAGE - 1) & ~(RB_PAGE - 1));
+	Setup();
+	s_rbSt = RbStats();
+	s_rbStAll = RbStats();
+	s_rbMode = RB_NET;
+	s_rbStopped = false;
+	s_rbFirstFrame = 1;
+	s_rbParkNames.clear();
+	s_rbSaveReachOn = true;
+	s_rbMergeBase = -1;
+	s_rbMergedRefused = 0;
+	s_rbFrom = 0;
+	s_rbAttrib = false;
+	s_matchOver = false;
+	s_netCfg = Smash4Net::Config();
+	s_netCfg.kind = Smash4Net::Kind::Stress;
+	s_netReach = 4;
+	RbNetSessionReset();
+	s_netChecksumFn = NetTestChecksum;
+	g_netCorruptAt = -1;
+	s_sessionIndex = 3;
+	NetTape((uint32)frames + 2);
+	s_tapeMode = 2;
+	s_replayOn = true;
+	memset(memory_base + NET_VBUF, 0, 0x2000);
+	s_frame = 0;
+	RbSave(1, true);
+}
+
+static void TestNet0120()
+{
+	PPCInterpreter_t cpu{};
+	const uint64 N = 60;
+	// the run without the session (the same frames, the tape's input straight)
+	NetSetup(N);
+	s_rbMode = RB_SAVE;
+	for (uint64 k = 1; k <= N; k++)
+	{
+		NetStep(cpu, k, false);
+		RbSave(k + 1, true);
+	}
+	const std::vector<uint8> straight = Snap();
+	auto same = [](const std::vector<uint8>& want) {
+		const std::vector<uint8> now = Snap();
+		uint64 bad = 0;
+		for (auto& r : s_rbRegions)
+			for (uint32 a = r.pstart; a < r.pend; a++)
+			{
+				const size_t i = (size_t)(r.firstPage + (a - r.pstart) / RB_PAGE) * RB_PAGE + (a & (RB_PAGE - 1));
+				if (!Excluded(a))
+					bad += now[i] != want[i];
+			}
+		return bad == 0;
+	};
+	// the stress session: a load every frame from its fifth, three frames re-run, the same game
+	NetSetup(N);
+	NetRun(cpu, 1, N);
+	CHECK(s_net.Active() && s_netF0 == 2);
+	const auto& st = s_net.GetStats();
+	CHECK(st.loads == N - 5 && s_netSt.batches == st.loads && st.declined == 0 && st.rollingFrames == 3 * st.loads);
+	CHECK(s_rbSt.rollbacks == st.loads && s_rbSt.rerunFrames == 3 * st.loads && s_rbSt.byteDiffs == 0 && s_rbMergedRefused == 0);
+	CHECK(s_netSt.tokenBad == 0 && s_netSt.inputBad == 0 && s_netSt.desyncs == 0 && s_netSt.padDiffer == 0 && s_netSt.padMissing == 0);
+	CHECK(s_netSt.padFed == 2 * (N - 1) && s_net.Pending() == 1 && st.answeredLater + 1 == st.deferredSaves); // frame N + 1's save waits
+	CHECK(same(straight));
+	// how a frame closes in the net mode: taken once, then compared (a stress session re-runs it up to 3 times)
+	s_frame = N - 2;
+	s_rbSkipClose = false;
+	RbRec(N - 2).kind = RBK_CORRECTED;
+	RbRec(N - 2).gOk = false;
+	CHECK(Rb_CloseKind() == 0);
+	RbRec(N - 2).gOk = true;
+	CHECK(Rb_CloseKind() == 2);
+	s_rbMode = RB_MISPREDICT;
+	CHECK(Rb_CloseKind() == 0);                       // a mispredict correction is taken as before
+	s_rbMode = RB_NET;
+	RbNetEnd("the test's match end");
+	CHECK(!s_net.Active());
+	printf("net (0120): %llu loads, %llu batches, %llu frames re-run, %llu pad reads fed; the same state as the run without the session\n",
+		(unsigned long long)st.loads, (unsigned long long)s_netSt.batches, (unsigned long long)s_rbSt.rerunFrames, (unsigned long long)s_netSt.padFed);
+	// a re-run that changes frame 20's checksum: GekkoNet's desync, the session ends, the frames go on without corrections
+	NetSetup(N);
+	g_netCorruptAt = 20;
+	NetRun(cpu, 1, N);
+	CHECK(s_netSt.desyncs == 1 && !s_net.Active() && s_net.EndReason().find("desync at frame 18") != std::string::npos); // battle frame 20 = session frame 18
+	CHECK(s_netSt.batches < N - 5 && same(straight));
+	{
+		std::error_code ec;                           // the dump the desync wrote (0004's, of the boundary that found it)
+		for (uint64 f = 20; f <= 26; f++)
+			fs::remove(ActiveSettings::GetUserDataPath(fmt::format("smash4_dump_s3_f{}.bin", f)), ec);
+	}
+	// a load whose token isn't the held save's ends the session
+	NetSetup(N);
+	NetRun(cpu, 1, 20);
+	RbRec(19).netGen += 1000;                         // the save point the next boundary's load (battle frame 21 - 2) goes back to
+	NetRun(cpu, 21, 21);
+	CHECK(s_netSt.tokenBad == 1 && !s_net.Active() && !s_rbRerun);
+	NetRun(cpu, 22, N);
+	CHECK(same(straight) && s_netSt.tokenBad == 1);
+	// the window 0: corrections before RB_FROM and while the attribution samples declined (their saves answer: no desync)
+	NetSetup(N);
+	s_rbFrom = 30;
+	NetRun(cpu, 1, 40);
+	const uint64 before = s_net.GetStats().declined;
+	s_rbAttrib = true;
+	NetRun(cpu, 41, 43);
+	s_rbAttrib = false;
+	NetRun(cpu, 44, N);
+	CHECK(s_net.Active() && s_netSt.desyncs == 0 && s_netSt.declinedWindow == s_net.GetStats().declined && s_net.GetStats().declined == before + 3);
+	CHECK(before == 26 && same(straight));            // the loads at frames 6 .. 31 go back to save points 4 .. 29
+	printf("net (0120): a desync found at frame 20, a refused token, %llu corrections declined while the window was 0\n",
+		(unsigned long long)s_net.GetStats().declined);
+	RbNetEnd("the test's end");
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_frame = 0;
+}
+
+// 0120: CEMU_SMASH4_NET: unset, the defaults stay; stress: the net mode, the first attribution at 120, corrections from 123
+static void TestNetSettings()
+{
+	const char* names[] = { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_CHECK", "CEMU_SMASH4_NET_WINDOW", "CEMU_SMASH4_RB", "CEMU_SMASH4_RB_ATTRIB_AT",
+		"CEMU_SMASH4_RB_FROM" };
+	for (const char* n : names)
+		unsetenv(n);
+	s_settings.clear();
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	CHECK(s_rbMode == RB_OFF && s_netCfg.kind == Smash4Net::Kind::Off && s_rbAttribFirst == 230 && s_rbFrom == 240);
+	setenv("CEMU_SMASH4_RB", "sync", 1);
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	CHECK(s_rbMode == RB_SYNC && s_netCfg.kind == Smash4Net::Kind::Off);
+	setenv("CEMU_SMASH4_NET", "stress", 1);
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	CHECK(s_rbMode == RB_NET && s_netCfg.kind == Smash4Net::Kind::Stress && s_netCfg.checkDistance == 4 && s_netCfg.window == 4 && s_netReach == 4);
+	CHECK(s_rbAttribFirst == 120 && s_rbFrom == 123);
+	setenv("CEMU_SMASH4_NET_CHECK", "40", 1);
+	setenv("CEMU_SMASH4_RB_ATTRIB_AT", "100", 1);
+	setenv("CEMU_SMASH4_RB_FROM", "240", 1);
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	CHECK(s_netCfg.checkDistance == 12 && s_netReach == 12 && s_rbAttribFirst == 100 && s_rbFrom == 240);
+	setenv("CEMU_SMASH4_NET", "host", 1);             // stage 2's
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	CHECK(s_rbMode == RB_SYNC && s_netCfg.kind == Smash4Net::Kind::Off);
+	for (const char* n : names)
+		unsetenv(n);
+	s_settings.clear();
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	s_netReach = 4;
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -3749,6 +4014,8 @@ int main()
 	TestEft66();                                         // 0066
 	TestDefaults70();                                    // 0070 (last: it reads the settings again)
 	TestRemovedSettings();                               // 0107 -
+	TestNetSettings();                                   // 0120
+	TestNet0120();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

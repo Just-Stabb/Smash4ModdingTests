@@ -4,8 +4,11 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0119 (phase 3's fold, "The folded stack
-  (0101 - 0119)" below):
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0121 (phase 3's fold, "The folded stack
+  (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below).
+- GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
+  `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
+  `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
 
 | patch | what |
 |---|---|
@@ -16,6 +19,8 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0105-smash4-probe-rollback.patch` | The squash, 5 of 6: `src/Cafe/Smash4/Smash4Probe.cpp` / `.h` as 0001 - 0069 left them |
 | `patches/0106-smash4-rollback-defaults.patch` | The squash, 6 of 6: 0070 unchanged (phase 2's final defaults) |
 | `patches/0107-smash4-fold-present-wait.patch` - `patches/0119-smash4-fold-gpu-check.patch` | Dead code out, one family each, and a startup line for each removed setting given (the list below) |
+| `patches/0120-smash4-gekkonet-build.patch` | Phase 3 stage 1, 1 of 2: GekkoNet's `GekkoLib` in the build (static, linked into CemuCafe), and `src/Cafe/Smash4/Smash4Net.h` / `.cpp`: a GekkoNet session and the mapping of its events onto the probe's saves, restores and re-runs (nothing calls it yet) |
+| `patches/0121-smash4-net-stress.patch` | Phase 3 stage 1, 2 of 2: `CEMU_SMASH4_NET=stress`, a `GekkoStressSession` driving the rollbacks (the mode `net`); NET unset changes nothing |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -94,7 +99,7 @@ tree. Each one's section below stays as its history:
 | `patches/phase2-history/0070-smash4-rollback-final-defaults.patch` | Phase 2's final defaults (on top of 0001 - 0069): run 63 showed `CEMU_SMASH4_RB_EFT_VIEWBIND=fresh` exact (every view of every frame drawn during a batch equal to the run without rollbacks) and the user saw no misplaced effect at 60 fps; it's the default now (`copy`: as before), the ring shift stays off. The byte check (`CEMU_SMASH4_RB_CHECK`), 0045's draw tracking (`CEMU_SMASH4_DRAWTRACK`) and 0047's refs file (`CEMU_SMASH4_DRAWREFS`), set off in every test since run 54, are off by default (`=1` brings each back) |
 
 The phase 0 checklist the user follows (which build, which sessions, what to send back) is
-`docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`.
+`docs/rollback-phase0.md`; phase 1's is `docs/rollback-phase1.md`; phase 2's is `docs/rollback-phase2.md`; phase 3's is `docs/rollback-phase3.md`.
 
 ## Ready-made build (GitHub Actions)
 
@@ -134,6 +139,10 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0116-smash4-fold-draw-records.
 git apply path\to\Smash4ModdingTests\cemu\patches\0117-smash4-fold-fx-dumps.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0118-smash4-fold-fxjump-detector.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0119-smash4-fold-gpu-check.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0120-smash4-gekkonet-build.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0121-smash4-net-stress.patch
+git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
+git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
 
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
@@ -3529,8 +3538,65 @@ P191, `cemu/phase3/`) is the confirmation run (`docs/rollback-phase3.md`, "Run 6
 Built with MSVC on Actions: run 47500471481 (commit 21276ec; every step passed; no warning in the changed files). The
 artifact's `patches-applied.txt` lists 0101 - 0119 only, `bats-included.txt` lists P188 - P191 and `built-from-commit.txt` says 21276ec.
 
+## GekkoNet (0120 - 0121)
+
+Phase 3, stage 1 (`docs/rollback-phase3.md`, "Stage 1: GekkoNet in the build, a stress session" and "Stage 1 as built"):
+[GekkoNet](https://github.com/HeatXD/GekkoNet)'s sessions drive the probe's rollbacks. Stage 1 runs a `GekkoStressSession`: one
+Cemu, the C8 tape as player 1's input, GekkoNet loading and re-running on purpose and comparing the checksums.
+
+**The build.** GekkoNet isn't in a patch: the workflow clones `HeatXD/GekkoNet` at `5d7b05cd8cc067e890b34d3c7757c707145fd408` into
+`dependencies/GekkoNet` and checks that `Smash4Net.h`'s `GEKKONET_COMMIT` names the same commit. 0120's root `CMakeLists.txt` stops
+with a message when it isn't there, adds `dependencies/GekkoNet/GekkoLib` (`add_subdirectory`, `EXCLUDE_FROM_ALL`, a static
+library with `GEKKONET_STATIC`, the static CRT as Cemu's), and `src/Cafe/CMakeLists.txt` links it into `CemuCafe` with
+`Smash4Net.cpp`. `THIRD_PARTY_NOTICES.txt` (next to this file, and in the artifact) holds GekkoNet's BSD-2 licence, asio's notice
+and the Boost Software License 1.0 text (asio 1.38.1, vendored in GekkoNet) and zpp_bits' MIT licence, each verbatim; the workflow
+checks that the pinned sources' licence texts are in it.
+
+**0120** (`Smash4Net.h` / `.cpp`, the standard library and `gekkonet.h` only): `Session` (start, the frame boundary, a frame's save
+answered, the window, the end) and `MakePlan`, which reads one update's Save / Load / Advance events in the probe's terms and checks
+their order (a mapping it doesn't expect ends the session with the reason). **0121** (`Smash4Probe.cpp`): the mode `net`, at each
+live step return: GekkoNet's Save events answered with an 8-byte token (the save point and its generation) and the G checksum
+folded to 32 bits, the local input given, a Load and its rolling Advances run as one correction (`RbBegin`, the inputs fed to the
+re-runs' pad reads), the live Advance's input fed to the next frame's pad reads. A desync logs, writes both runs' V lines and the
+dump, and ends the session; so does the match's end.
+
+| setting | values | what |
+|---|---|---|
+| `CEMU_SMASH4_NET` | unset / `0` / `off` (default), `stress` | `stress`: a `GekkoStressSession` drives the rollbacks (`CEMU_SMASH4_RB` is then ignored, with a line; the tape must replay). Other values: a line, no session (stage 2 adds the game sessions) |
+| `CEMU_SMASH4_NET_CHECK` | 1 - 12, default 4 | the stress session's check distance: each update loads that many frames back and re-runs the frames between |
+| `CEMU_SMASH4_NET_WINDOW` | 0 - 8, default 4 | the prediction window (a game session's; a stress session doesn't predict). The reach and the save ring follow `max(check, window)` |
+| `CEMU_SMASH4_RB_ATTRIB_AT`, `CEMU_SMASH4_RB_FROM` | as before | in net mode their defaults are 120 and 123 (the countdown) instead of 230 and 240 |
+
+The log: a `[net] GekkoNet (0120, commit 5d7b05c) drives the rollbacks: ...` startup line (net mode only), `[net] session N: ...`
+when it starts, `[net] frame N: ...` every 600 frames and `[net] end of frame N: ...` (loads, frames re-run, declined, batches,
+inputs fed, tokens refused, desyncs, checksum and update times), GekkoNet's own messages as `[gekko] ...`, and in the checksum log
+`NET N end ...` (or `NET N ended ...` when a desync, a 5 s stall or a refused mapping ended it early) and, on a desync,
+`# GekkoNet desync ...` with V (the latest run) and VF (the first) lines. `gekko_rollback_stats` stays 0 in a stress session (only a
+game session fills it); the `[net]` counts stand in.
+
+**Tests** (Linux, g++ 13):
+
+```
+bash cemu/tests/run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR
+bash cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE_DIR GEKKONET_DIR
+```
+
+`CEMU_TREE` is Cemu at `29f2f1f` with 0101 - 0121 applied, `GEKKONET_DIR` a GekkoNet checkout at the pinned commit (both scripts
+build `GekkoLib` from it); `RB_TEST_ASAN=1` adds AddressSanitizer and UBSan. `net_mapping_test.cpp` drives a real `GekkoStressSession`
+against a fake game (a counter and its checksum) at check distances 4, 2 and 8 (the Save / Load / Advance order, the token's round
+trip, the final state the straight run's), a desync (logged, the session ended), declined corrections, a real `GekkoGameSession`'s
+first save, and scripted stalls, timeouts and bad tokens. `rollback_store_test.cpp`'s `TestNet0120` runs the probe itself under a
+real stress session (55 loads as 55 batches, 165 frames re-run, the state byte for byte the run without it; a desync's report and
+dump; a refused token; corrections declined while the window is 0) and `TestNetSettings` the settings.
+
+Checked here: 0101 - 0121 apply at `29f2f1f` with the workflow's loop (git tree `a3e49f9`); both tests pass against it, also with
+AddressSanitizer and UBSan; `Smash4Probe.cpp` and `Smash4Net.cpp` have no warning with `-Wall -Wextra`; a CMake project with 0120's
+`add_subdirectory` lines builds `GekkoLib` on Linux. With `CEMU_SMASH4_NET` unset nothing changes: the startup log built from 0119
+and from 0121 is the same byte for byte for run 65's four sessions' settings, the bare and empty environments and the removed
+settings. Run 66 (P192 - P193, `cemu/phase3/`) is the confirmation run (`docs/rollback-phase3.md`, "Run 66").
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0119), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0121), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

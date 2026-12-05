@@ -1,0 +1,627 @@
+Smash 4 rollback netplay, phase 3 stage 1 (2 of 2): CEMU_SMASH4_NET=stress, a GekkoStressSession (CEMU_SMASH4_NET_CHECK frames back,
+4 by default; desync detection on) drives the rollbacks (the mode "net"): at each live step return its Save events get an 8-byte
+token (the save point and its generation) and the frame's G checksum folded to 32 bits; its Load and rolling Advances are one
+correction (RbBegin with GekkoNet's inputs, as mispredict's), its live Advance the next frame's input (fed to its pad reads); player
+1's input is the tape's (a frame's reads named by their frame and hash); declined (the held saves answer) where the window is 0:
+before RB_FROM, while the attribution samples (moved to frame 120 in this mode), after the match's end, or where RbBegin refuses;
+a desync logs, writes both runs' V lines and the dump, and ends the session; the match's end ends it. NET unset: nothing changes.
+Applied after 0120 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_rollback_store_test.sh (TestNet0120).
+cemu/README.md "GekkoNet (0120 - 0121)", docs/rollback-phase3.md "Stage 1" and "Run 66".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 5262f26..5248847 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -6,6 +6,7 @@
+ #include "Cafe/OS/RPL/rpl.h"
+ #include "config/ActiveSettings.h"
+ #include "Cafe/Smash4/Smash4Probe.h"
++#include "Cafe/Smash4/Smash4Net.h"                 // patch 0120: GekkoNet (phase 3)
+ #include "Cafe/OS/RPL/rpl_structs.h"                // patch 0007
+ #include "Cafe/HW/Espresso/Recompiler/PPCRecompiler.h"
+ #include "Cafe/OS/libs/gx2/GX2_Command.h"            // patch 0018: the GPU drained before a restore
+@@ -3103,7 +3104,7 @@ namespace Smash4Probe
+ 	// the frame time and pass count 0x1042BA90-0x1042BA98: host-timed, and each re-run frame gets its first run's values);
+ 	// (CEMU_SMASH4_RB_EFFECTS=dedupe only: the effect manager object [0x10353CA4]); bytes the
+ 	// sampled frames show another thread (render, sound, loaders, the host) writing; bytes Latte writes.
+-	enum RbModeKind : uint32 { RB_OFF = 0, RB_SAVE = 1, RB_SYNC = 2, RB_MISPREDICT = 3 };
++	enum RbModeKind : uint32 { RB_OFF = 0, RB_SAVE = 1, RB_SYNC = 2, RB_MISPREDICT = 3, RB_NET = 4 }; // 0120: net (CEMU_SMASH4_NET)
+ 	// 0037: where the probe last was (a breadcrumb crash reports name). Run 30's P53 died at frame 853 with no report from any handler
+ 	enum RbStage : uint32 { RBS_NONE, RBS_SAVE, RBS_BEGIN, RBS_RENDER_WAIT, RBS_RENDER_CHAIN, RBS_RESTORE, RBS_RERUN, RBS_FINISH, RBS_LOG600,
+ 		RBS_NUS_ALLOC, RBS_SWAP, RBS_ATTRIB, RBS_COUNT };
+@@ -3116,7 +3117,7 @@ namespace Smash4Probe
+ 		s_rbStage.store(st, std::memory_order_relaxed);
+ 	}
+ 
+-	static const char* const RB_MODE_NAMES[4] = { "off", "save", "sync", "mispredict" };
++	static const char* const RB_MODE_NAMES[5] = { "off", "save", "sync", "mispredict", "net" };
+ 	static uint32 s_rbMode = RB_OFF;
+ 	static uint32 s_rbDepth = 2;                   // sync: frames rolled back each time
+ 	static uint32 s_rbDelay = 4;                   // mispredict: frames a window runs on predicted input before it's corrected
+@@ -3217,6 +3218,12 @@ namespace Smash4Probe
+ 		std::vector<RbFx> fx;                        // the effect requests of its latest run
+ 		std::string g, gFields;                      // G total and fields of the state after its first run
+ 		bool gOk = false;
++		// 0120 (net): the save point's latest save as GekkoNet knows it: its generation (the token's), the folded G checksum at the
++		// step return and its V lines; the first run's checksum and V lines (a desync report shows both); its frame's input set
++		// from GekkoNet's live Advance (the pad reads are fed from truth)
++		uint32 netGen = 0, netCs = 0, netCs0 = 0;
++		bool netCsOk = false, netFed = false;
++		std::vector<std::string> netV, netV0;
+ 	};
+ 	static std::vector<RbFrame> s_rbRingBuf;
+ 	static RbFrame& RbRec(uint64 f) { return s_rbRingBuf[f % s_rbRingSize]; }
+@@ -4312,6 +4319,7 @@ namespace Smash4Probe
+ 	// re-run save made (0062 and earlier).
+ 	static bool s_rbSaveReachOn = true;
+ 	static uint64 s_rbSaveReachMin = 0;               // the earliest frame a later rollback can go back to (set at each restore)
++	static uint64 s_netReach = 4;                     // 0120 (net): frames back GekkoNet may load (the stress session's check distance)
+ 	static sint64 s_rbMergeBase = -1;                 // the save whose delta takes the skipped saves' pages (-1: none skipped)
+ 	static uint64 s_rbSaveMerged = 0, s_rbSaveMergedPages = 0, s_rbSaveMergedSpans = 0, s_rbMergedRefused = 0;
+ 	static void RbPhAdd(RbPh p, sint64 ns)
+@@ -4429,6 +4437,10 @@ namespace Smash4Probe
+ 				r.fx.clear();
+ 				r.g.clear();
+ 				r.gOk = false;
++				r.netGen = r.netCs = r.netCs0 = 0;    // 0120
++				r.netCsOk = r.netFed = false;
++				r.netV.clear();
++				r.netV0.clear();
+ 			}
+ 			r.haveStart = true;
+ 			r.merged = false;
+@@ -4672,6 +4684,8 @@ namespace Smash4Probe
+ 		return a.kind == b.kind && a.ret == b.ret && a.err == b.err && a.len == b.len && memcmp(a.data, b.data, a.len) == 0;
+ 	}
+ 
++	static void RbNetPadLive(PPCInterpreter_t* hCPU, RbFrame& fr, RbPad& cur, uint32 kind, uint32 index, uint32 addr, uint32 len, uint32 errAddr); // 0120
++
+ 	// a live frame's pad read, after the tape (or the pad) wrote it: keep it; in a mispredict window, give the game the
+ 	// prediction instead (the last confirmed frame's read with the same index: GGPO's "repeat the last input")
+ 	static void Rb_PadLive(PPCInterpreter_t* hCPU, uint32 kind, uint32 index, uint32 addr, uint32 len, uint32 errAddr)
+@@ -4685,7 +4699,9 @@ namespace Smash4Probe
+ 		}
+ 		RbFrame& fr = RbRec(s_frame);
+ 		RbPad cur = RbCapture(hCPU, kind, index, addr, len, errAddr);
+-		if (s_rbMode == RB_MISPREDICT)
++		if (s_rbMode == RB_NET && fr.netFed)
++			RbNetPadLive(hCPU, fr, cur, kind, index, addr, len, errAddr); // 0120: the input GekkoNet's live Advance gave the frame
++		else if (s_rbMode == RB_MISPREDICT)
+ 		{
+ 			fr.truth.push_back(cur);
+ 			if (s_rbWin && s_frame >= s_rbWinStart && s_rbWinStart > 0 && RbHave(s_rbWinStart - 1))
+@@ -4708,7 +4724,7 @@ namespace Smash4Probe
+ 		if (!RbHave(s_frame))
+ 			return;
+ 		RbFrame& fr = RbRec(s_frame);
+-		const auto& src = s_rbMode == RB_MISPREDICT ? fr.truth : fr.used;
++		const auto& src = s_rbMode == RB_MISPREDICT || s_rbMode == RB_NET ? fr.truth : fr.used; // 0120: net: GekkoNet's rolling inputs
+ 		if (index < src.size() && src[index].kind == kind)
+ 		{
+ 			RbFeed(hCPU, src[index], addr, len, errAddr);
+@@ -11656,7 +11672,9 @@ namespace Smash4Probe
+ 			// CEMU_SMASH4_RB_EVERY and goes back as far as this one (CEMU_SMASH4_RB_DEPTH frames); mispredict: the next window
+ 			// starts CEMU_SMASH4_RB_GAP frames after this one's end at the earliest
+ 			const uint64 L = K + 1, Ln = s_rbEvery > 1 ? L + s_rbEvery : L + 1, depth = L - p0;
+-			s_rbSaveReachMin = s_rbMode == RB_MISPREDICT ? L + s_rbGap : (Ln > depth ? Ln - depth : 0);
++			// 0120 (net): GekkoNet may load any frame inside its reach (the stress session: check distance frames back)
++			s_rbSaveReachMin = s_rbMode == RB_MISPREDICT ? L + s_rbGap : s_rbMode == RB_NET ? (L > s_netReach ? L - s_netReach : 0)
++				: (Ln > depth ? Ln - depth : 0);
+ 		}
+ 		s_rbCorrecting = corrected;
+ 		s_rbRbStartNs = t0;
+@@ -11748,6 +11766,8 @@ namespace Smash4Probe
+ 			return 1;
+ 		if (r.kind == RBK_RERUN && r.gOk)
+ 			return 2;
++		if (s_rbMode == RB_NET && r.kind == RBK_CORRECTED && r.gOk)
++			return 2;                                 // 0120: a stress session re-runs a frame up to check distance - 1 times: taken once
+ 		return 0;
+ 	}
+ 
+@@ -11798,7 +11818,7 @@ namespace Smash4Probe
+ 	// the first run's G of the frame that just closed (sync)
+ 	static void Rb_StoreG()
+ 	{
+-		if (!RbActive() || s_rbMode != RB_SYNC || !s_gOn || !RbHave(s_frame))
++		if (!RbActive() || (s_rbMode != RB_SYNC && s_rbMode != RB_NET) || !s_gOn || !RbHave(s_frame)) // 0120: net too
+ 			return;
+ 		RbFrame& r = RbRec(s_frame);
+ 		if (r.gOk)
+@@ -11814,6 +11834,390 @@ namespace Smash4Probe
+ 		r.gOk = true;
+ 	}
+ 
++	// ---- 0120: GekkoNet (phase 3 stage 1; docs/rollback-phase3.md "Stage 1", Smash4Net.h) ----
++	// CEMU_SMASH4_NET=stress: one Cemu, a GekkoStressSession (CEMU_SMASH4_NET_CHECK frames back, 4 by default; desync detection on)
++	// drives the rollbacks (CEMU_SMASH4_RB is then "net"). Session frame f is battle frame F0 + f, F0 the frame after the first step
++	// return of the rollback session; GekkoNet's state of frame f is the save point F0 + f + 1 (an 8-byte token: the point and that
++	// save's generation) and its checksum the frame's G checksum at the step return (64 bits folded: the halves xored). At each live
++	// step return (the boundary of battle frame K): the local input of frame K + 1 (the tape's reads of that frame: their battle frame
++	// and a hash, 8 bytes), then GekkoNet's update: its Load and rolling Advances are one correction (RbBegin(F0 + f + 1, K) with
++	// the rolling frames' inputs in their truth records, re-run as the mispredict mode's corrections are), its live Advance the
++	// input of frame K + 1 (fed to its pad reads). A correction is declined (the frames stay as they ran; their saves answer) where the
++	// prediction window is 0 (before RB_FROM, while the attribution samples, after the match's end) or where RbBegin refuses it (a
++	// save point taken with a render thread busy, loading work, ...). Defaults with NET in the net mode: the first attribution at 120
++	// (in the countdown) and rollbacks from the frame after it (RB_ATTRIB_AT / RB_FROM given win). The match's end closes the session.
++	static Smash4Net::Config s_netCfg;
++	static Smash4Net::Session s_net;
++	static sint64 s_netF0 = -1;                       // battle frame of session frame 0 (-1: not started this battle session)
++	static bool s_netTried = false;                   // the session was started (or failed to) this battle session
++	static uint64 s_netK = 0;                         // the boundary being handled (battle frame)
++	static uint32 s_netGenNext = 1;
++	static bool s_netNeedBoundary = false;            // a correction started without the next frame's input (the boundary again after it)
++	static uint64 s_netUnparkedAt = 0;                // the last save point taken with a render thread busy (the window is 0 near it)
++	static uint32 (*s_netChecksumFn)(std::vector<std::string>*) = nullptr; // the tests' state checksum (else the folded G)
++	struct RbNetStats
++	{
++		uint64 batches = 0, declinedWindow = 0, declinedRefused = 0, declinedDiffer = 0, tokenBad = 0, inputBad = 0;
++		uint64 padFed = 0, padDiffer = 0, padMissing = 0, desyncs = 0, csCount = 0;
++		sint64 csNs = 0, csMaxNs = 0, updNs = 0, updMaxNs = 0;
++		uint32 logged = 0;
++	};
++	static RbNetStats s_netSt;
++
++	static bool RbNetOn() { return s_rbMode == RB_NET && s_netCfg.kind != Smash4Net::Kind::Off; }
++
++	// the checksum GekkoNet compares: the state's G checksum (at the step return) folded to 32 bits
++	static uint32 RbNetChecksum(std::vector<std::string>* vlines)
++	{
++		const sint64 t0 = NowNs();
++		uint32 cs;
++		if (s_netChecksumFn)
++			cs = s_netChecksumFn(vlines);
++		else
++		{
++			std::vector<std::string> v;
++			const std::string g = GFrame(v, nullptr, false);
++			const uint64 h = std::strtoull(g.c_str(), nullptr, 16);
++			cs = (uint32)(h ^ (h >> 32));
++			if (vlines)
++				*vlines = std::move(v);
++		}
++		const sint64 dt = NowNs() - t0;
++		s_netSt.csCount++;
++		s_netSt.csNs += dt;
++		s_netSt.csMaxNs = std::max(s_netSt.csMaxNs, dt);
++		return cs;
++	}
++
++	// the tape's reads of battle frame `frame` (this battle session) and their hash: player 1's input in a stress session
++	static uint32 RbNetTapeReads(uint64 frame, std::vector<RbPad>* out)
++	{
++		uint64 h = 0x4E45545441504531ull;             // "NETTAPE1"
++		if (out)
++			out->clear();
++		auto it = s_tapeFrameFirst.find(((uint64)s_sessionIndex << 32) | frame);
++		if (it != s_tapeFrameFirst.end())
++			for (size_t i = it->second; i < s_tapeRecs.size(); i++)
++			{
++				const TapeRecord r = TapeAt(i);
++				if (r.session != s_sessionIndex || r.frame != frame)
++					break;
++				RbPad p;
++				p.kind = r.kind;
++				p.index = r.index;
++				p.ret = r.ret;
++				p.err = r.err;
++				p.len = (uint16)std::min<uint32>(r.len, sizeof(p.data));
++				if (p.len)
++					memcpy(p.data, s_tapeIn.data() + s_tapeRecs[i] + sizeof(TapeRecord), p.len);
++				const uint32 head[5] = { p.kind, p.index, (uint32)p.ret, p.err, p.len };
++				h = Mix64(h ^ HashBytes((const uint8*)head, sizeof(head), h));
++				h = Mix64(h ^ HashBytes(p.data, p.len, h));
++				if (out)
++					out->push_back(p);
++			}
++		return (uint32)(h ^ (h >> 32));
++	}
++
++	static void RbNetEncode(uint64 frame, uint8* in)
++	{
++		const uint32 h = RbNetTapeReads(frame, nullptr);
++		for (int i = 0; i < 4; i++)
++		{
++			in[i] = (uint8)(frame >> (8 * i));
++			in[4 + i] = (uint8)(h >> (8 * i));
++		}
++	}
++
++	// GekkoNet's input of battle frame F back into the frame's pad reads: it must name frame F and the tape's reads of it
++	static bool RbNetDecode(const Smash4Net::FrameInput& in, uint64 F, std::vector<RbPad>& pads)
++	{
++		if (in.bytes.size() < 8)
++			return false;
++		uint32 frame = 0, h = 0;
++		for (int i = 0; i < 4; i++)
++		{
++			frame |= (uint32)in.bytes[i] << (8 * i);
++			h |= (uint32)in.bytes[4 + i] << (8 * i);
++		}
++		const bool ok = frame == (uint32)F && RbNetTapeReads(frame, &pads) == h;
++		if (!ok)
++		{
++			s_netSt.inputBad++;
++			if (s_netSt.inputBad <= 8)
++				Log("[net] GekkoNet's input for frame {} (session frame {}) names frame {} with hash {:08x}: not the tape's ({:08x}){}", F, in.frame, frame, h,
++					RbNetTapeReads(F, nullptr), frame == (uint32)F ? "" : ": the frames are misaligned");
++		}
++		return ok;
++	}
++
++	static bool RbNetPadsSame(const std::vector<RbPad>& a, const std::vector<RbPad>& b)
++	{
++		if (a.size() != b.size())
++			return false;
++		for (size_t i = 0; i < a.size(); i++)
++			if (!RbPadSame(a[i], b[i]))
++				return false;
++		return true;
++	}
++
++	static void RbNetPadLive(PPCInterpreter_t* hCPU, RbFrame& fr, RbPad& cur, uint32 kind, uint32 index, uint32 addr, uint32 len, uint32 errAddr)
++	{
++		if (index < fr.truth.size() && fr.truth[index].kind == kind)
++		{
++			if (!RbPadSame(cur, fr.truth[index]))
++				s_netSt.padDiffer++;                  // the game's read (the tape's replay) isn't GekkoNet's input
++			RbFeed(hCPU, fr.truth[index], addr, len, errAddr);
++			cur = fr.truth[index];
++			cur.index = (uint16)index;
++			s_netSt.padFed++;
++		}
++		else if (s_replayOn)
++			s_netSt.padMissing++;
++	}
++
++	// the reason a correction can't be made now (the prediction window is 0 then), or nullptr
++	static const char* RbNetWindowZeroWhy(uint64 p0)
++	{
++		if (p0 < s_rbFrom)
++			return "before RB_FROM";
++		if (s_rbAttrib)
++			return "the attribution is sampling";
++		if (s_matchOver)
++			return "the match is over";
++		return nullptr;
++	}
++
++	class RbNetGame : public Smash4Net::Game
++	{
++	public:
++		bool HeldSave(int f, Smash4Net::Token& token, uint32_t& checksum) override
++		{
++			const uint64 sp = (uint64)(s_netF0 + f + 1);
++			if (!RbHave(sp) || !RbRec(sp).netCsOk)
++				return false;
++			token.savePoint = (uint32)sp;
++			token.gen = RbRec(sp).netGen;
++			checksum = RbRec(sp).netCs;
++			return true;
++		}
++
++		bool Correct(int f, const Smash4Net::Token& token, const std::vector<Smash4Net::FrameInput>& rolling) override
++		{
++			const uint64 p0 = (uint64)(s_netF0 + f + 1), K = s_netK;
++			if (token.savePoint != (uint32)p0 || !RbHave(p0) || RbRec(p0).netGen != token.gen)
++			{
++				s_netSt.tokenBad++;
++				Smash4Probe::Log("[net] GekkoNet loads frame {} (save point {}) with the token {} / {}: the save held there is {} / {}", f, p0, token.savePoint, token.gen,
++					RbHave(p0) ? p0 : 0, RbHave(p0) ? RbRec(p0).netGen : 0);
++				s_net.End("a load's token isn't the save held for its frame");
++				return false;
++			}
++			bool differ = false;
++			for (const auto& in : rolling)
++			{
++				const uint64 F = (uint64)(s_netF0 + in.frame);
++				std::vector<RbPad> pads;
++				if (!RbHave(F) || !RbNetDecode(in, F, pads))
++				{
++					s_net.End(fmt::format("the input of re-run frame {} isn't the tape's", F));
++					return false;
++				}
++				differ = differ || !RbNetPadsSame(pads, RbRec(F).used);
++				RbRec(F).truth = std::move(pads);
++			}
++			if (rolling.empty())
++				return true;                          // a load of the frame that ran last: nothing to re-run
++			const char* why = RbNetWindowZeroWhy(p0);
++			if (why || !RbBegin(p0, K, true))
++			{
++				(why ? s_netSt.declinedWindow : s_netSt.declinedRefused)++;
++				if (differ)
++					s_netSt.declinedDiffer++;         // a game session would part here (stage 2's window 0 avoids it)
++				if (s_netSt.logged < 8)
++				{
++					s_netSt.logged++;
++					Smash4Probe::Log("[net] the correction at frame {} back to save point {} declined: {}", K, p0, why ? why : "refused (the line above says why)");
++				}
++				return false;
++			}
++			s_netSt.batches++;
++			return true;
++		}
++
++		void Live(const Smash4Net::FrameInput& in) override
++		{
++			const uint64 F = (uint64)(s_netF0 + in.frame);
++			if (!RbHave(F))
++				return;
++			std::vector<RbPad> pads;
++			RbFrame& r = RbRec(F);
++			r.netFed = RbNetDecode(in, F, pads);
++			if (r.netFed)
++				r.truth = std::move(pads);
++		}
++
++		void Desync(int f, uint32_t local, uint32_t remote) override
++		{
++			s_netSt.desyncs++;
++			const uint64 F = (uint64)(s_netF0 + f), sp = F + 1;
++			Smash4Probe::Log("[net] GekkoNet: DESYNC at session frame {} (battle frame {}): checksum {:08x} now, {:08x} at its first check; the values in the checksum log "
++				"(V: the latest run, VF: the first)", f, F, local, remote);
++			if (s_csLog.is_open())
++			{
++				s_csLog << fmt::format("# GekkoNet desync at session {} frame {} (session frame {}): {:08x} the latest run, {:08x} the first\n", s_sessionIndex, F, f,
++					local, remote);
++				if (RbHave(sp))
++				{
++					for (auto& v : RbRec(sp).netV)
++						s_csLog << fmt::format("V {} {} {}\n", s_sessionIndex, F, v);
++					for (auto& v : RbRec(sp).netV0)
++						s_csLog << fmt::format("VF {} {} {}\n", s_sessionIndex, F, v);
++				}
++				s_csLog.flush();
++			}
++			CsDump("GekkoNet desync (the state now, at the boundary that found it)");
++		}
++
++		void Log(const std::string& line) override
++		{
++			Smash4Probe::Log("{}", line);
++		}
++	};
++	static RbNetGame s_netGame;
++
++	// a save point k + 1 was just made (live or re-run): its checksum, generation, and GekkoNet's Save events waiting for it
++	static void RbNetAfterSave(uint64 k)
++	{
++		if (!RbNetOn() || s_netF0 < 0 || !s_net.Active() || !RbHave(k + 1))
++			return;
++		RbFrame& r = RbRec(k + 1);
++		std::vector<std::string> v;
++		const uint32 cs = RbNetChecksum(&v);
++		r.netGen = s_netGenNext++;
++		if (!r.netCsOk)
++		{
++			r.netCs0 = cs;
++			r.netV0 = v;
++		}
++		r.netCs = cs;
++		r.netV = std::move(v);
++		r.netCsOk = true;
++		s_net.FrameSaved((int)((sint64)k - s_netF0), Smash4Net::Token{ (uint32)(k + 1), r.netGen }, cs);
++	}
++
++	static void RbNetLog(const char* when)
++	{
++		if (!RbNetOn() || !s_netTried)
++			return;
++		const RbNetStats& n = s_netSt;
++		Log("[net] {} frame {}: {}; batches {}, declined {} (window 0) + {} (refused), {} of them with other inputs; inputs fed {} (differing {}, missing {}), "
++			"not the tape's {}; tokens refused {}; desyncs {}; checksums {} ({:.3f} ms avg, {:.3f} max); updates {:.3f} ms avg, {:.3f} max", when, s_frame,
++			s_net.Active() ? s_net.StatsText() : "the session ended (" + s_net.EndReason() + ")", n.batches, n.declinedWindow, n.declinedRefused,
++			n.declinedDiffer, n.padFed, n.padDiffer, n.padMissing, n.inputBad, n.tokenBad, n.desyncs, n.csCount, n.csCount ? n.csNs / 1e6 / n.csCount : 0.0,
++			n.csMaxNs / 1e6, s_net.GetStats().updates ? n.updNs / 1e6 / s_net.GetStats().updates : 0.0, n.updMaxNs / 1e6);
++	}
++
++	static void RbNetEnd(const std::string& why)
++	{
++		if (!RbNetOn() || !s_net.Active())
++			return;
++		s_net.End(why);
++		if (s_csLog.is_open())
++		{
++			const auto& g = s_net.GetStats();
++			s_csLog << fmt::format("NET {} end frame {} loads {} rolling_frames {} declined {} batches {} desyncs {} tokens_refused {} inputs_not_tape {} "
++				"pads_differing {} why {}\n", s_sessionIndex, s_frame, g.loads, g.rollingFrames, g.declined, s_netSt.batches, s_netSt.desyncs, s_netSt.tokenBad,
++				s_netSt.inputBad, s_netSt.padDiffer, why);
++			s_csLog.flush();
++		}
++	}
++
++	// the boundary after battle frame K (a live step return; or a batch's last re-run frame when the correction came without the next
++	// frame's input): the session started at the first one, the window set, the local input given, GekkoNet's events acted on
++	static void RbNetBoundary(uint64 K)
++	{
++		if (!RbNetOn())
++			return;
++		if (!s_netTried)
++		{
++			s_netTried = true;
++			if (!s_net.Start(s_netCfg, &s_netGame))
++				return;
++			s_netF0 = (sint64)K + 1;
++			Log("[net] session {}: GekkoNet {} session (commit {}) from battle frame {} (its frame 0): check distance {}, desync detection {}, window {}, "
++				"input {} bytes (the tape's reads of the frame: its number and their hash); corrections from frame {}, the first attribution at {}",
++				s_sessionIndex, Smash4Net::KindName(s_netCfg.kind), std::string(Smash4Net::GEKKONET_COMMIT).substr(0, 7), s_netF0, s_netCfg.checkDistance,
++				s_netCfg.desyncDetection ? "on" : "off", s_netCfg.window, s_netCfg.inputSize, s_rbFrom, s_rbAttribFirst);
++			RbNetAfterSave(K);                        // the state before frame 0 (a game session's first save)
++		}
++		if (!s_net.Active())
++			return;
++		s_netK = K;
++		// the window (stage 2's game sessions; a stress session doesn't predict): 0 where a correction would be declined
++		if (!s_rbParkNames.empty() && RbHave(K + 1) && !RbRec(K + 1).parked)
++			s_netUnparkedAt = K + 1;
++		const bool zero = RbNetWindowZeroWhy(K + 1) || (s_netUnparkedAt && K + 1 <= s_netUnparkedAt + s_netReach);
++		s_net.SetWindow(zero ? 0 : s_netCfg.window);
++		uint8 in[8];
++		RbNetEncode(K + 1, in);
++		s_netNeedBoundary = false;
++		const sint64 t0 = NowNs();
++		const auto r = s_net.AtBoundary((int)((sint64)K - s_netF0), in);
++		const sint64 dt = NowNs() - t0;
++		s_netSt.updNs += dt;
++		s_netSt.updMaxNs = std::max(s_netSt.updMaxNs, dt);
++		if (r == Smash4Net::Session::Result::AfterBatch)
++			s_netNeedBoundary = true;
++		else if (r == Smash4Net::Session::Result::Ended && s_csLog.is_open())
++		{
++			s_csLog << fmt::format("NET {} ended frame {} why {}\n", s_sessionIndex, K, s_net.EndReason());
++			s_csLog.flush();
++		}
++	}
++
++	static void RbNetSessionReset()
++	{
++		if (s_net.Active())
++			s_net.End("a new battle session");
++		s_netF0 = -1;
++		s_netTried = false;
++		s_netK = 0;
++		s_netGenNext = 1;
++		s_netNeedBoundary = false;
++		s_netUnparkedAt = 0;
++		s_netSt = RbNetStats();
++	}
++
++	// CEMU_SMASH4_NET (=stress; host / join are stage 2's), CEMU_SMASH4_NET_CHECK (1 - 12, 4), CEMU_SMASH4_NET_WINDOW (0 - 8, 4)
++	static void RbNetReadSettings()
++	{
++		s_netCfg = Smash4Net::Config();
++		const char* m = Setting("CEMU_SMASH4_NET");
++		if (!m || !*m || IEq(m, "0") || IEq(m, "off"))
++			return;
++		if (!IEq(m, "stress"))
++		{
++			Log("[net] CEMU_SMASH4_NET={}: not in this build (stage 1 has stress only); no session", m);
++			return;
++		}
++		s_netCfg.kind = Smash4Net::Kind::Stress;
++		uint32 v;
++		if (ParseEnv("CEMU_SMASH4_NET_CHECK", v) && v)
++			s_netCfg.checkDistance = std::min<uint32>(v, 12);
++		if (ParseEnv("CEMU_SMASH4_NET_WINDOW", v))
++			s_netCfg.window = std::min<uint32>(v, 8);
++		s_netReach = std::max(s_netCfg.checkDistance, s_netCfg.window);
++		const char* rb = Setting("CEMU_SMASH4_RB");
++		if (rb && *rb && !IEq(rb, "net"))
++			Log("[net] CEMU_SMASH4_RB={} ignored: CEMU_SMASH4_NET drives the rollbacks (mode net)", rb);
++		s_rbMode = RB_NET;
++		if (!Setting("CEMU_SMASH4_RB_ATTRIB_AT"))
++			s_rbAttribFirst = 120;                    // in the countdown (docs/rollback-phase3.md, "Things phase 2 skips")
++		if (!Setting("CEMU_SMASH4_RB_FROM"))
++			s_rbFrom = s_rbAttribFirst + s_rbAttribFrames;
++	}
++
+ 	// the main loop's step call returned (0x033FA7E8): the frame's end
+ 	static void Rb_OnStepEnd(PPCInterpreter_t* hCPU)
+ 	{
+@@ -11827,6 +12231,8 @@ namespace Smash4Probe
+ 		{
+ 			if (s_rbSession && !s_rbRerun)
+ 				s_dvLiveFrame.store(s_frame, std::memory_order_relaxed); // 0054: 0049's frame window goes on after rollbacks stop
++			if (s_rbSession && s_rbStopped)
++				RbNetEnd("rollbacks stopped (the line above says why)"); // 0120
+ 			return;
+ 		}
+ 		RbProgress();
+@@ -11848,8 +12254,13 @@ namespace Smash4Probe
+ 			if (RbHave(k + 1))
+ 				RbRec(k + 1).parked = parked;
+ 			RbPsMark(RBPS_SAVED);                     // 0065
++			RbNetAfterSave(k);                        // 0120: GekkoNet's save of this re-run frame answered
+ 			if (k >= s_rbToFrame)
++			{
+ 				RbFinish(hCPU);
++				if (s_netNeedBoundary && RbActive())
++					RbNetBoundary(k);                 // 0120: the correction came without the next frame's input: the boundary again
++			}
+ 			RbProgress();
+ 			return;
+ 		}
+@@ -11872,6 +12283,16 @@ namespace Smash4Probe
+ 		if (s_rbAttrib)
+ 			s_rbShadow.clear();                       // the mirror is current again
+ 		RbPsMark(RBPS_SAVED);                         // 0065
++		if (s_rbMode == RB_NET)
++		{
++			// 0120: the live frame's save answered, then the boundary (GekkoNet's update); the match's end closes the session
++			RbNetAfterSave(k);
++			if (s_matchOver)
++				RbNetEnd("the match ended");
++			else
++				RbNetBoundary(k);
++			return;
++		}
+ 		if (s_matchOver)
+ 			return;
+ 		if (s_rbMode == RB_SYNC)
+@@ -12470,6 +12891,8 @@ namespace Smash4Probe
+ 		s_rbWin = false;
+ 		if (!s_rbSession)
+ 			return;
++		RbNetEnd("the battle session ended");        // 0120
++		RbNetLog("end of");
+ 		RbLogStats("end of");
+ 		RbWorkLog("end of");                          // 0033
+ 		RbRenderWaitLog("end of");                    // 0035
+@@ -12629,9 +13052,16 @@ namespace Smash4Probe
+ 			Log("[rb] mispredict needs a tape being replayed (its input is the \"remote\" player's): snapshots only (save) this session");
+ 			s_rbMode = RB_SAVE;
+ 		}
++		RbNetSessionReset();                          // 0120
++		if (s_rbMode == RB_NET && (s_tapeMode != 2 || !s_replayOn))
++		{
++			Log("[net] the stress session needs a tape being replayed (it's player 1's input): snapshots only (save) this session");
++			s_rbMode = RB_SAVE;
++		}
+ 		const sint64 t0 = NowNs();
+ 		RbBuildRegions();
+-		s_rbRingSize = std::max<uint32>(s_rbMode == RB_MISPREDICT ? s_rbDelay : s_rbDepth, 1) + 3;
++		s_rbRingSize = s_rbMode == RB_NET ? (uint32)s_netReach + 3                    // 0120: every frame GekkoNet may load, and the batch's end
++			: std::max<uint32>(s_rbMode == RB_MISPREDICT ? s_rbDelay : s_rbDepth, 1) + 3;
+ 		s_rbRingBuf.assign(s_rbRingSize, RbFrame());
+ 		s_rbStamp.assign(s_rbPages, 0);
+ 		s_rbStampGen = 1;
+@@ -12661,6 +13091,7 @@ namespace Smash4Probe
+ 			s_rbMode == RB_SYNC ? fmt::format("every {} frames back {} frames, from frame {}, whole passes re-run{}", s_rbEvery, s_rbDepth, s_rbFrom,
+ 				s_rbCheck ? ", byte check on" : "")
+ 				: s_rbMode == RB_MISPREDICT ? fmt::format("windows of {} predicted frames, {} frames apart at least, from frame {}", s_rbDelay, s_rbGap, s_rbFrom)
++				: s_rbMode == RB_NET ? fmt::format("GekkoNet's {} session drives the corrections, from frame {}", Smash4Net::KindName(s_netCfg.kind), s_rbFrom)
+ 				: std::string("snapshots only"),
+ 			"mirror + deltas", s_rbRingSize, s_rbWatch ? "the write watch" : "comparing with the mirror",
+ 			s_rbVerifyEvery ? fmt::format(" (verified every {} frames)", s_rbVerifyEvery) : std::string(""), (NowNs() - t0) / 1e6);
+@@ -12742,8 +13173,11 @@ namespace Smash4Probe
+ 			RbLcLog("every 600 frames:");            // 0042
+ 			RbTagLog("every 600 frames:");           // 0043
+ 			RbDvLog("every 600 frames:");            // 0045
++			RbNetLog("every 600 frames:");           // 0120
+ 			RbStageSet(RBS_NONE);
+ 		}
++		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_NET)
++			RbNetEnd("the tape stopped replaying");   // 0120
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_MISPREDICT)
+ 		{
+ 			Log("[rb] the tape stopped replaying: rollbacks stop for this session");
+@@ -13051,6 +13485,7 @@ namespace Smash4Probe
+ 	static void Rb_Install()
+ 	{
+ 		Rb_ReadSettings();
++		RbNetReadSettings();                          // 0120
+ 		RbLogRemovedSettings();                       // 0107
+ 		s_rbSession = s_rbStopped = s_rbRerun = s_rbInStepNow = s_rbSkipClose = false;
+ 		s_rbEverRolled = s_rbFlushAll = false;
+@@ -13264,6 +13699,11 @@ namespace Smash4Probe
+ 			s_rbHoldAudio ? "on" : "off", s_rbAttribFrames, s_rbAttribFirst, s_rbAttribEvery, RB_STEP_RET_SITE, retOk ? "on" : "MISSING",
+ 			s_rbDrawEx ? "left out" : "restored", [] { std::string p; for (auto& n : s_rbParkNames) p += (p.empty() ? "" : ", ") + n; return p.empty() ? std::string("none") : p; }(),
+ 			s_rbParkMs, s_rbParkAnyWait ? "" : ", only waits on the game's own objects count");
++		if (s_rbMode == RB_NET)
++			Log("[net] GekkoNet (0120, commit {}) drives the rollbacks: CEMU_SMASH4_NET={} (GekkoStressSession), check distance {} (CEMU_SMASH4_NET_CHECK), "
++				"window {} (CEMU_SMASH4_NET_WINDOW), desync detection on; corrections from frame {}, the first attribution at {}; player 1's input the tape's",
++				std::string(Smash4Net::GEKKONET_COMMIT).substr(0, 7), Smash4Net::KindName(s_netCfg.kind), s_netCfg.checkDistance, s_netCfg.window, s_rbFrom,
++				s_rbAttribFirst);
+ 	}
+ 
+ 	static bool Rb_GpuWanted() { return s_rbSession; }

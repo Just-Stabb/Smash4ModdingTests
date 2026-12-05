@@ -1,0 +1,720 @@
+Smash 4 rollback netplay, phase 3 stage 1 (1 of 2): GekkoNet in the build, and the mapping of its events onto the probe's saves,
+restores and re-runs (src/Cafe/Smash4/Smash4Net.h / .cpp, standard library and gekkonet.h only). GekkoNet (HeatXD/GekkoNet,
+BSD-2-Clause, with asio BSL-1.0 and zpp_bits MIT) is not in this patch: the workflow clones it at the commit Smash4Net.h pins
+(GEKKONET_COMMIT, 5d7b05cd8cc067e890b34d3c7757c707145fd408) into dependencies/GekkoNet; CMake adds its GekkoLib as a static library
+(the static CRT, as Cemu's) and links it into CemuCafe. Nothing calls it until 0121.
+Applied after 0119 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_net_mapping_test.sh (GekkoLib built on Linux).
+cemu/README.md "GekkoNet (0120 - 0121)", docs/rollback-phase3.md "Stage 1".
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 644032c..b327f33 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -268,4 +268,12 @@ if (NOT ZArchive_FOUND)
+ 	add_subdirectory("dependencies/ZArchive" EXCLUDE_FROM_ALL)
+ endif()
+ 
++# Smash 4 rollback netplay (patch 0120): GekkoNet (HeatXD/GekkoNet, BSD-2-Clause) as a static library. Not a submodule: the
++# Smash 4 workflow clones it at the commit src/Cafe/Smash4/Smash4Net.h pins (GEKKONET_COMMIT) into dependencies/GekkoNet
++if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/dependencies/GekkoNet/GekkoLib/CMakeLists.txt")
++	message(FATAL_ERROR "dependencies/GekkoNet is missing: clone https://github.com/HeatXD/GekkoNet there at the commit Smash4Net.h names (patch 0120)")
++endif()
++add_subdirectory("dependencies/GekkoNet/GekkoLib" EXCLUDE_FROM_ALL SYSTEM)
++set_property(TARGET GekkoNet PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
++
+ add_subdirectory(src)
+diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
+index 5191357..1a99fc2 100644
+--- a/src/Cafe/CMakeLists.txt
++++ b/src/Cafe/CMakeLists.txt
+@@ -26,6 +26,8 @@ add_library(CemuCafe
+   GamePatch.h
+   Smash4/Smash4Probe.cpp
+   Smash4/Smash4Probe.h
++  Smash4/Smash4Net.cpp
++  Smash4/Smash4Net.h
+   GameProfile/GameProfile.cpp
+   GameProfile/GameProfile.h
+   GraphicPack/GraphicPack2.cpp
+@@ -650,6 +652,7 @@ endif()
+ target_link_libraries(CemuCafe PRIVATE
+ 	CemuCommon
+   CemuGui
++  GekkoNet # patch 0120: Smash 4 rollback netplay
+   ZArchive::zarchive
+   imguiImpl
+   pugixml::pugixml
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+new file mode 100644
+index 0000000..1aab5a6
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -0,0 +1,482 @@
++// Smash 4 rollback netplay over GekkoNet (patch 0120, phase 3 stage 1): see Smash4Net.h and docs/rollback-phase3.md
++#include "Cafe/Smash4/Smash4Net.h"
++#include "gekkonet.h"
++
++#include <algorithm>
++#include <chrono>
++#include <cstdarg>
++#include <cstdio>
++#include <cstring>
++#include <thread>
++
++namespace Smash4Net
++{
++	void Token::Write(uint8_t* p) const
++	{
++		for (int i = 0; i < 4; i++)
++		{
++			p[i] = (uint8_t)(savePoint >> (8 * i));
++			p[4 + i] = (uint8_t)(gen >> (8 * i));
++		}
++	}
++
++	Token Token::Read(const uint8_t* p)
++	{
++		Token t;
++		for (int i = 0; i < 4; i++)
++		{
++			t.savePoint |= (uint32_t)p[i] << (8 * i);
++			t.gen |= (uint32_t)p[4 + i] << (8 * i);
++		}
++		return t;
++	}
++
++	const char* KindName(Kind k)
++	{
++		return k == Kind::Stress ? "stress" : "off";
++	}
++
++	static std::string Fmt(const char* f, ...)
++	{
++		char buf[512];
++		va_list a;
++		va_start(a, f);
++		vsnprintf(buf, sizeof(buf), f, a);
++		va_end(a);
++		return buf;
++	}
++
++	Plan MakePlan(int k, const std::vector<Event>& events)
++	{
++		Plan p;
++		std::vector<int> advanced;                 // frames advanced so far in this update (their saves come after them)
++		auto fail = [&](std::string why) {
++			if (p.error.empty())
++				p.error = std::move(why);
++		};
++		for (size_t i = 0; i < events.size() && p.error.empty(); i++)
++		{
++			const Event& e = events[i];
++			switch (e.type)
++			{
++			case Event::Load:
++				if (p.load || p.live || !p.rolling.empty())
++					fail(Fmt("a second load (frame %d) or a load after an advance", e.frame));
++				else if (e.frame > k)
++					fail(Fmt("a load of frame %d, which hasn't run (the last frame run is %d)", e.frame, k));
++				else
++				{
++					p.load = true;
++					p.loadFrame = e.frame;
++					p.tokenOk = e.loadState && e.loadLen >= TOKEN_SIZE;
++					if (p.tokenOk)
++						p.loadToken = Token::Read(e.loadState);
++				}
++				break;
++			case Event::Advance:
++				if (e.rolling)
++				{
++					const int want = p.rolling.empty() ? p.loadFrame + 1 : p.rolling.back().frame + 1;
++					if (!p.load)
++						fail(Fmt("a rolling advance (frame %d) without a load", e.frame));
++					else if (p.live)
++						fail(Fmt("a rolling advance (frame %d) after the live one", e.frame));
++					else if (e.frame != want)
++						fail(Fmt("a rolling advance of frame %d where %d was next", e.frame, want));
++					else
++					{
++						FrameInput in;
++						in.frame = e.frame;
++						in.bytes.assign(e.input, e.input + e.inputLen);
++						p.rolling.push_back(std::move(in));
++						advanced.push_back(e.frame);
++					}
++				}
++				else if (p.live)
++					fail(Fmt("a second live advance (frame %d)", e.frame));
++				else if (e.frame != k + 1)
++					fail(Fmt("a live advance of frame %d after frame %d ran", e.frame, k));
++				else
++				{
++					p.live = true;
++					p.liveIn.frame = e.frame;
++					p.liveIn.bytes.assign(e.input, e.input + e.inputLen);
++					advanced.push_back(e.frame);
++				}
++				break;
++			case Event::Save:
++			{
++				bool adv = false;
++				for (int f : advanced)
++					adv = adv || f == e.frame;
++				if (adv)
++					p.deferred.push_back(i);
++				else if (e.frame > k || (p.load && e.frame > p.loadFrame))
++					fail(Fmt("a save of frame %d, which this update didn't advance and the current timeline doesn't hold", e.frame));
++				else
++					p.held.push_back(i);
++				break;
++			}
++			}
++		}
++		if (p.error.empty() && p.load)
++		{
++			const int last = p.rolling.empty() ? p.loadFrame : p.rolling.back().frame;
++			if (last != k)
++				fail(Fmt("the correction from frame %d re-runs up to frame %d, not %d (the last frame run)", p.loadFrame, last, k));
++		}
++		return p;
++	}
++
++	// ---- GekkoNet ----
++	static Game* s_logGame = nullptr;               // GekkoNet's log callback has no context: the running session's game
++
++	static void GekkoLogToGame(GekkoLogLevel level, const char* message)
++	{
++		if (s_logGame)
++			s_logGame->Log(Fmt("[gekko] %s: %s", level == GekkoLogError ? "error" : level == GekkoLogWarning ? "warning" : "info", message));
++	}
++
++	class GekkoSource : public Source
++	{
++	public:
++		~GekkoSource() override
++		{
++			if (m_s)
++				gekko_destroy(&m_s);
++		}
++
++		bool Init(const Config& cfg, std::string& error)
++		{
++			m_cfg = cfg;
++			if (cfg.kind != Kind::Stress)
++			{
++				error = "only the stress session is built (stage 1)";
++				return false;
++			}
++			if (!gekko_create(&m_s, GekkoStressSession) || !m_s)
++			{
++				error = "gekko_create failed";
++				return false;
++			}
++			GekkoConfig gc{};
++			gc.num_players = (unsigned char)cfg.players;
++			gc.max_spectators = 0;
++			gc.max_input_prediction_window = (unsigned char)cfg.window;
++			gc.input_size = cfg.inputSize;
++			gc.state_size = TOKEN_SIZE;
++			gc.limited_saving = false;
++			gc.desync_detection = cfg.desyncDetection;
++			gc.check_distance = cfg.checkDistance;
++			gekko_start(m_s, &gc);
++			for (uint32_t i = 0; i < cfg.players; i++)
++			{
++				const int h = gekko_add_actor(m_s, GekkoLocalPlayer, nullptr);
++				if (h < 0)
++				{
++					error = "gekko_add_actor failed";
++					return false;
++				}
++				m_handles.push_back(h);
++			}
++			return true;
++		}
++
++		void AddLocalInput(const uint8_t* input) override
++		{
++			for (size_t i = 0; i < m_handles.size(); i++)
++				gekko_add_local_input(m_s, m_handles[i], (void*)(input + i * m_cfg.inputSize));
++		}
++
++		std::vector<Event> Update() override
++		{
++			int n = 0;
++			GekkoGameEvent** ev = gekko_update_session(m_s, &n);
++			std::vector<Event> out;
++			out.reserve(n);
++			for (int i = 0; i < n; i++)
++			{
++				const GekkoGameEvent& g = *ev[i];
++				Event e;
++				if (g.type == GekkoAdvanceEvent)
++				{
++					e.type = Event::Advance;
++					e.frame = g.data.adv.frame;
++					e.rolling = g.data.adv.rolling_back;
++					e.input = g.data.adv.inputs;
++					e.inputLen = g.data.adv.input_len;
++				}
++				else if (g.type == GekkoSaveEvent)
++				{
++					e.type = Event::Save;
++					e.frame = g.data.save.frame;
++					e.checksum = g.data.save.checksum;
++					e.stateLen = g.data.save.state_len;
++					e.state = g.data.save.state;
++				}
++				else if (g.type == GekkoLoadEvent)
++				{
++					e.type = Event::Load;
++					e.frame = g.data.load.frame;
++					e.loadState = g.data.load.state;
++					e.loadLen = g.data.load.state_len;
++				}
++				else
++					continue;
++				out.push_back(e);
++			}
++			return out;
++		}
++
++		std::vector<SessionEvent> SessionEvents() override
++		{
++			int n = 0;
++			GekkoSessionEvent** ev = gekko_session_events(m_s, &n);
++			std::vector<SessionEvent> out;
++			for (int i = 0; i < n; i++)
++			{
++				SessionEvent e;
++				switch (ev[i]->type)
++				{
++				case GekkoDesyncDetected:
++					e.type = SessionEvent::Desync;
++					e.frame = ev[i]->data.desynced.frame;
++					e.local = ev[i]->data.desynced.local_checksum;
++					e.remote = ev[i]->data.desynced.remote_checksum;
++					break;
++				case GekkoSessionStarted:
++					e.type = SessionEvent::Started;
++					break;
++				case GekkoPlayerDisconnected:
++					e.type = SessionEvent::Disconnected;
++					break;
++				default:
++					break;
++				}
++				out.push_back(e);
++			}
++			return out;
++		}
++
++		void Poll() override { gekko_network_poll(m_s); }
++		void SetWindow(uint32_t w) override { gekko_set_input_prediction_window(m_s, (unsigned char)w); }
++
++		std::string StatsText() override
++		{
++			GekkoRollbackStats rs{};
++			gekko_rollback_stats(m_s, &rs);
++			return Fmt("GekkoNet's rollback stats: %u rollbacks (%.2f frames avg, %u max), %u stalls%s", rs.total_count, rs.avg_frames, rs.max_frames,
++				rs.total_stalls, m_cfg.kind == Kind::Stress ? " (a game session's counters: a stress session leaves them 0)" : "");
++		}
++
++	private:
++		Config m_cfg;
++		GekkoSession* m_s = nullptr;
++		std::vector<int> m_handles;
++	};
++
++	std::unique_ptr<Source> MakeGekkoSource(const Config& cfg, std::string& error)
++	{
++		auto s = std::make_unique<GekkoSource>();
++		if (!s->Init(cfg, error))
++			return nullptr;
++		return s;
++	}
++
++	// ---- the session ----
++	bool Session::Start(const Config& cfg, Game* game, std::unique_ptr<Source> source)
++	{
++		m_cfg = cfg;
++		m_game = game;
++		m_pending.clear();
++		m_st = Stats();
++		m_endWhy.clear();
++		m_active = false;
++		m_window = cfg.window;
++		s_logGame = game;
++		gekko_set_log_callback(GekkoLogToGame);
++		if (!source)
++		{
++			std::string err;
++			source = MakeGekkoSource(cfg, err);
++			if (!source)
++			{
++				game->Log("[net] GekkoNet session not started: " + err);
++				return false;
++			}
++		}
++		m_src = std::move(source);
++		m_active = true;
++		return true;
++	}
++
++	bool Session::AnswerHeld(const Event& e)
++	{
++		Token t;
++		uint32_t cs = 0;
++		if (!m_game->HeldSave(e.frame, t, cs))
++			return false;
++		t.Write(e.state);
++		*e.stateLen = TOKEN_SIZE;
++		*e.checksum = cs;
++		return true;
++	}
++
++	Session::Result Session::AtBoundary(int k, const uint8_t* localInput)
++	{
++		if (!m_active)
++			return Result::Ended;
++		const auto t0 = std::chrono::steady_clock::now();
++		bool stalled = false;
++		while (true)
++		{
++			m_src->AddLocalInput(localInput);
++			const std::vector<Event> events = m_src->Update();
++			m_st.updates++;
++			for (const SessionEvent& se : m_src->SessionEvents())
++				if (se.type == SessionEvent::Desync)
++				{
++					m_game->Desync(se.frame, se.local, se.remote);
++					End(Fmt("GekkoNet found a desync at frame %d (checksum %08x here, %08x first)", se.frame, se.local, se.remote));
++					return Result::Ended;
++				}
++				else if (se.type == SessionEvent::Disconnected)
++				{
++					End("a player disconnected");
++					return Result::Ended;
++				}
++			Plan p = MakePlan(k, events);
++			if (!p.error.empty())
++			{
++				End("the events don't follow the mapping: " + p.error);
++				return Result::Ended;
++			}
++			for (size_t i : p.held)
++			{
++				if (!AnswerHeld(events[i]))
++				{
++					End(Fmt("a save of frame %d asked for, which the game doesn't hold", events[i].frame));
++					return Result::Ended;
++				}
++				m_st.heldSaves++;
++			}
++			for (size_t i : p.deferred)
++			{
++				const Event& e = events[i];
++				m_pending.push_back({ e.frame, e.checksum, e.stateLen, e.state });
++				m_st.deferredSaves++;
++			}
++			if (p.load)
++			{
++				if (!p.tokenOk)
++				{
++					End(Fmt("the load of frame %d has no token", p.loadFrame));
++					return Result::Ended;
++				}
++				m_st.loads++;
++				m_st.rollingFrames += p.rolling.size();
++				m_st.maxRolling = std::max<uint32_t>(m_st.maxRolling, (uint32_t)p.rolling.size());
++				const bool done = m_game->Correct(p.loadFrame, p.loadToken, p.rolling);
++				if (!m_active)
++					return Result::Ended;                  // the game ended it (a token that isn't its save)
++				if (!done)
++				{
++					// declined: the frames stay as they ran, their held saves answer
++					m_st.declined++;
++					m_st.declinedFrames += p.rolling.size();
++					for (const FrameInput& in : p.rolling)
++					{
++						Token t;
++						uint32_t cs = 0;
++						if (!m_game->HeldSave(in.frame, t, cs))
++						{
++							End(Fmt("a declined correction's frame %d isn't held", in.frame));
++							return Result::Ended;
++						}
++						FrameSaved(in.frame, t, cs);
++					}
++				}
++				else if (!p.live)
++					return Result::AfterBatch;             // the batch first; the boundary is asked again after it
++			}
++			if (p.live)
++			{
++				m_st.liveFrames++;
++				m_game->Live(p.liveIn);
++				if (stalled)
++					m_st.stallMs += (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
++				return Result::Live;
++			}
++			// a stall: no input for the next frame yet
++			if (!stalled)
++			{
++				stalled = true;
++				m_st.stalls++;
++			}
++			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
++			if (ms >= (long long)m_cfg.stallTimeoutMs)
++			{
++				m_st.stallMs += (uint64_t)ms;
++				End(Fmt("no input for frame %d in %u ms", k + 1, m_cfg.stallTimeoutMs));
++				return Result::Ended;
++			}
++			std::this_thread::sleep_for(std::chrono::milliseconds(1));
++			m_src->Poll();
++		}
++	}
++
++	void Session::FrameSaved(int f, const Token& token, uint32_t checksum)
++	{
++		for (size_t i = 0; i < m_pending.size();)
++		{
++			PendingSave& s = m_pending[i];
++			if (s.frame != f)
++			{
++				i++;
++				continue;
++			}
++			token.Write(s.state);
++			*s.stateLen = TOKEN_SIZE;
++			*s.checksum = checksum;
++			m_st.answeredLater++;
++			m_pending.erase(m_pending.begin() + i);
++		}
++	}
++
++	void Session::SetWindow(uint32_t w)
++	{
++		w = std::min(w, m_cfg.window);
++		if (!m_active || w == m_window)
++			return;
++		m_window = w;
++		m_st.windowChanges++;
++		m_src->SetWindow(w);
++	}
++
++	std::string Session::StatsText() const
++	{
++		std::string s = Fmt("%llu updates, %llu loads re-running %llu frames (%u at most), %llu declined (%llu frames), %llu live frames; saves: %llu held, "
++			"%llu answered at their frame's save (%llu waiting); %llu stalls (%llu ms); the window changed %llu times",
++			(unsigned long long)m_st.updates, (unsigned long long)m_st.loads, (unsigned long long)m_st.rollingFrames, m_st.maxRolling,
++			(unsigned long long)m_st.declined, (unsigned long long)m_st.declinedFrames, (unsigned long long)m_st.liveFrames,
++			(unsigned long long)m_st.heldSaves, (unsigned long long)m_st.answeredLater, (unsigned long long)m_pending.size(),
++			(unsigned long long)m_st.stalls, (unsigned long long)m_st.stallMs, (unsigned long long)m_st.windowChanges);
++		if (m_src)
++			s += "; " + m_src->StatsText();
++		return s;
++	}
++
++	void Session::End(const std::string& why)
++	{
++		if (!m_active)
++			return;
++		m_active = false;
++		m_endWhy = why;
++		if (m_game)
++			m_game->Log("[net] the GekkoNet session ends: " + why + "; " + StatsText());
++		m_src.reset();
++		m_pending.clear();
++		if (s_logGame == m_game)
++			s_logGame = nullptr;
++	}
++}
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+new file mode 100644
+index 0000000..684eb15
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -0,0 +1,181 @@
++#pragma once
++
++// Smash 4 rollback netplay, phase 3 (docs/rollback-phase3.md in the Smash4ModdingTests repository; patch 0120): GekkoNet's
++// sessions (HeatXD/GekkoNet, BSD-2-Clause) mapped onto the probe's frame-boundary saves, restores and re-runs (Smash4Probe.cpp).
++// Stage 1: GekkoStressSession (one Cemu, the input tape as the local player; GekkoNet loads and re-runs on purpose and compares
++// the checksums). Only the standard library and gekkonet.h here: cemu/tests builds it with GekkoNet on Linux, without Cemu.
++//
++// The mapping (docs/rollback-phase3.md, "How GekkoNet's events map onto what phase 2 built"):
++// - session frame f is battle frame F0 + f; GekkoNet's "state of frame f" is the state after frame f, the probe's save point
++//   F0 + f + 1 (the save made at frame F0 + f's step return); f = -1 is the state before frame 0 (a game session's first save)
++// - a Save event is answered with an 8-byte token (the save point and that save's generation) and the frame's checksum: at once
++//   when the frame has run already (the save is held), else when the frame's save is made (FrameSaved: a re-run frame of the
++//   batch the same update started, or the next live frame)
++// - a Load and the rolling Advances after it are one correction (Game::Correct): the restore, then the re-runs with GekkoNet's
++//   inputs; the Advance that isn't rolling back is the next live frame's input (Game::Live)
++// - no live Advance is a stall: the boundary waits (1 ms polls) up to Config::stallTimeoutMs, then the session ends
++// - GekkoDesyncDetected: Game::Desync, then the session ends
++#include <cstdint>
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++namespace Smash4Net
++{
++	// the GekkoNet commit the build pins (.github/workflows/cemu-smash4.yml clones it into dependencies/GekkoNet)
++	constexpr const char* GEKKONET_COMMIT = "5d7b05cd8cc067e890b34d3c7757c707145fd408";
++
++	// what a Save event's state holds: the probe keeps the state itself (state_size 8, not portable)
++	constexpr uint32_t TOKEN_SIZE = 8;
++	struct Token
++	{
++		uint32_t savePoint = 0;     // the probe's save point (a battle frame: the state at its start)
++		uint32_t gen = 0;           // that save's generation (every save of the point counts it up)
++		void Write(uint8_t* p) const;
++		static Token Read(const uint8_t* p);
++		bool operator==(const Token& o) const { return savePoint == o.savePoint && gen == o.gen; }
++	};
++
++	enum class Kind { Off, Stress };
++	const char* KindName(Kind k);
++
++	struct Config
++	{
++		Kind kind = Kind::Off;
++		uint32_t checkDistance = 4;     // GekkoStressSession: how far back each update loads, and the checksums it compares
++		uint32_t window = 4;            // max_input_prediction_window (a game session's; the stress session doesn't predict)
++		uint32_t inputSize = 8;         // bytes of one player's input
++		uint32_t players = 1;
++		bool desyncDetection = true;
++		uint32_t stallTimeoutMs = 5000; // GekkoNet's disconnect timeout
++	};
++
++	struct FrameInput
++	{
++		int frame = 0;
++		std::vector<uint8_t> bytes;     // every player's input, player by player
++	};
++
++	// the game side: the probe (Smash4Probe.cpp), or a test's fake game
++	class Game
++	{
++	public:
++		virtual ~Game() = default;
++		// the state after session frame f as the current timeline has it (its save is made): its token and checksum
++		virtual bool HeldSave(int f, Token& token, uint32_t& checksum) = 0;
++		// GekkoNet loads the state after frame f (saved with `token`) and re-runs `rolling` (f + 1, f + 2, ...): true when the game
++		// does (each re-run frame's save then comes back through Session::FrameSaved, now or later), false when it declines (the
++		// frames stay as they ran: their held saves answer GekkoNet)
++		virtual bool Correct(int f, const Token& token, const std::vector<FrameInput>& rolling) = 0;
++		// the next frame's inputs (an Advance not rolling back)
++		virtual void Live(const FrameInput& in) = 0;
++		// GekkoNet's desync check: the checksum of frame f differs (the session ends after this)
++		virtual void Desync(int f, uint32_t local, uint32_t remote) = 0;
++		virtual void Log(const std::string& line) = 0;
++	};
++
++	// one game event, as the mapping reads it (GekkoNet's, or a test's)
++	struct Event
++	{
++		enum Type { Advance, Save, Load } type = Advance;
++		int frame = 0;
++		bool rolling = false;                       // Advance
++		const uint8_t* input = nullptr;             // Advance: every player's input
++		uint32_t inputLen = 0;
++		uint32_t* checksum = nullptr;               // Save: where the answer goes
++		uint32_t* stateLen = nullptr;
++		uint8_t* state = nullptr;
++		const uint8_t* loadState = nullptr;         // Load: the state GekkoNet kept for the frame (our token)
++		uint32_t loadLen = 0;
++	};
++
++	struct SessionEvent
++	{
++		enum Type { Other, Desync, Started, Disconnected } type = Other;
++		int frame = 0;
++		uint32_t local = 0, remote = 0;
++	};
++
++	// one update's events in the probe's terms (MakePlan checks the order the mapping relies on)
++	struct Plan
++	{
++		std::vector<size_t> held;                   // Save events answered at once (frames already run): event indices
++		std::vector<size_t> deferred;               // Save events for frames advanced in this update: answered at their save
++		bool load = false;
++		int loadFrame = -1;
++		Token loadToken;
++		bool tokenOk = false;
++		std::vector<FrameInput> rolling;            // the correction's re-run frames, in order
++		bool live = false;
++		FrameInput liveIn;                          // the next live frame (k + 1)
++		std::string error;                          // empty: the events follow the mapping
++	};
++	// k: the session frame that ran last (the boundary is its step return)
++	Plan MakePlan(int k, const std::vector<Event>& events);
++
++	// where the events come from: GekkoNet, or a test's script
++	class Source
++	{
++	public:
++		virtual ~Source() = default;
++		virtual void AddLocalInput(const uint8_t* input) = 0;
++		virtual std::vector<Event> Update() = 0;
++		virtual std::vector<SessionEvent> SessionEvents() = 0;
++		virtual void Poll() {}
++		virtual void SetWindow(uint32_t) {}
++		virtual std::string StatsText() { return std::string(); }
++	};
++	// a GekkoNet session of the config's kind (nullptr and `error` when it can't be made)
++	std::unique_ptr<Source> MakeGekkoSource(const Config& cfg, std::string& error);
++
++	struct Stats
++	{
++		uint64_t updates = 0, loads = 0, rollingFrames = 0, declined = 0, declinedFrames = 0, liveFrames = 0;
++		uint64_t heldSaves = 0, deferredSaves = 0, answeredLater = 0, stalls = 0, stallMs = 0, windowChanges = 0;
++		uint32_t maxRolling = 0;
++	};
++
++	class Session
++	{
++	public:
++		enum class Result { Live, AfterBatch, Ended };
++
++		// a session of cfg.kind on `source` (MakeGekkoSource's unless a test gives one); false: not started (logged)
++		bool Start(const Config& cfg, Game* game, std::unique_ptr<Source> source = nullptr);
++		// the boundary after session frame k ran (k = -1: before frame 0): the local input for frame k + 1, then GekkoNet's update.
++		// Live: the next frame's input is set (Game::Live); AfterBatch: a correction started without it (call again after the
++		// batch's last re-run frame); Ended: the session is over (a desync, a stall, a mapping error)
++		Result AtBoundary(int k, const uint8_t* localInput);
++		// session frame f's state was just saved (a live frame or a re-run frame): answers GekkoNet's Save events waiting for it
++		void FrameSaved(int f, const Token& token, uint32_t checksum);
++		// 0 while a correction can't be made (the attribution, a frame saved with a render thread busy, before RB_FROM)
++		void SetWindow(uint32_t w);
++		void End(const std::string& why);
++		bool Active() const { return m_active; }
++		uint32_t Window() const { return m_window; }
++		const Stats& GetStats() const { return m_st; }
++		const Config& GetConfig() const { return m_cfg; }
++		size_t Pending() const { return m_pending.size(); }
++		std::string StatsText() const;
++		std::string EndReason() const { return m_endWhy; }
++
++	private:
++		struct PendingSave
++		{
++			int frame;
++			uint32_t* checksum;
++			uint32_t* stateLen;
++			uint8_t* state;
++		};
++		bool AnswerHeld(const Event& e);
++		Config m_cfg;
++		Game* m_game = nullptr;
++		std::unique_ptr<Source> m_src;
++		std::vector<PendingSave> m_pending;
++		Stats m_st;
++		bool m_active = false;
++		uint32_t m_window = 0;
++		std::string m_endWhy;
++	};
++}

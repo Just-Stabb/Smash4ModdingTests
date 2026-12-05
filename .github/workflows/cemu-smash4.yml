@@ -11,6 +11,7 @@ on:
 
 env:
   CEMU_COMMIT: 29f2f1fae4631e2317977debd9eacd55cc28dd7d   # keep in step with cemu/README.md
+  GEKKONET_COMMIT: 5d7b05cd8cc067e890b34d3c7757c707145fd408   # HeatXD/GekkoNet (BSD-2); patch 0120's Smash4Net.h pins the same one
 
 jobs:
   build-windows:
@@ -32,6 +33,19 @@ jobs:
           submodules: recursive
           path: Cemu
 
+      - name: "Clone GekkoNet (HeatXD/GekkoNet) at the pinned commit into Cemu/dependencies/GekkoNet (patch 0120 builds it)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          d=Cemu/dependencies/GekkoNet
+          git init -q "$d"
+          git -C "$d" remote add origin https://github.com/HeatXD/GekkoNet.git
+          git -C "$d" fetch -q --depth 1 origin "$GEKKONET_COMMIT"
+          git -C "$d" checkout -q FETCH_HEAD
+          test "$(git -C "$d" rev-parse HEAD)" = "$GEKKONET_COMMIT"
+          test -f "$d/GekkoLib/CMakeLists.txt"
+          echo "GekkoNet at $(git -C "$d" rev-parse HEAD)"
+
       - name: "Apply patches (every cemu/patches/0*.patch at the top level, in file-name order: 0101, 0102, ...; phase2-history/ is text only)"
         shell: bash
         run: |
@@ -45,6 +59,25 @@ jobs:
           done
           git status --short
           printf '%s\n' "${patches[@]##*/}" > ../patches-applied.txt
+
+      - name: "Check the GekkoNet pin and THIRD_PARTY_NOTICES.txt (the licences of what the build links)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -q "GEKKONET_COMMIT = \"$GEKKONET_COMMIT\"" Cemu/src/Cafe/Smash4/Smash4Net.h
+          python - <<'PY'
+          import re
+          n = open("mod/cemu/THIRD_PARTY_NOTICES.txt", encoding="utf-8").read()
+          norm = lambda t: re.sub(r"\s+", " ", t).strip()
+          g = "Cemu/dependencies/GekkoNet/GekkoLib"
+          for f in ("Cemu/dependencies/GekkoNet/LICENSE", g + "/thirdparty/zpp/LICENSE"):
+              assert norm(open(f, encoding="utf-8").read()) in norm(n), f + " isn't in THIRD_PARTY_NOTICES.txt"
+          a = open(g + "/thirdparty/asio/asio.hpp", encoding="utf-8").read()
+          c = re.search(r"Copyright \(c\) [^\n]*Christopher M\. Kohlhoff[^\n]*", a).group(0)
+          assert norm(c) in norm(n), "asio's copyright line isn't in THIRD_PARTY_NOTICES.txt: " + c
+          assert "Boost Software License - Version 1.0" in n
+          print("THIRD_PARTY_NOTICES.txt: GekkoNet, zpp_bits and asio as pinned")
+          PY
 
       - name: Setup cmake
         uses: jwlawson/actions-setup-cmake@v2
@@ -88,6 +121,7 @@ jobs:
           Copy-Item mod/cemu/phase2/*.bat out/
           Copy-Item mod/cemu/phase3/*.bat out/
           Copy-Item patches-applied.txt out/patches-applied.txt
+          Copy-Item mod/cemu/THIRD_PARTY_NOTICES.txt out/THIRD_PARTY_NOTICES.txt
           # which commit and bats this build carries (the newest session bats must be in the list)
           git -C mod rev-parse HEAD | Out-File -Encoding ascii out/built-from-commit.txt
           Get-ChildItem out/*.bat | Sort-Object Name | ForEach-Object { $_.Name } | Out-File -Encoding ascii out/bats-included.txt

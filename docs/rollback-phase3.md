@@ -194,6 +194,108 @@ in C8: only one input is sent), `GekkoStressSession` with `check_distance` 4 and
 on purpose; every frame's G checksum must equal P1's (the existing `CHECKSUM_REF` check), and GekkoNet must report no desync. This
 proves the event mapping with the truth we already have, without a network.
 
+### Stage 1 as built: 0120 - 0121
+
+`cemu/README.md`, "GekkoNet (0120 - 0121)", has the settings, the build and the tests. In short:
+- **The pin**: GekkoNet `5d7b05cd8cc067e890b34d3c7757c707145fd408` (upstream HEAD on 2026-12-02, "CI: build every variant in one
+  job per platform"; asio 1.38.1 and zpp_bits vendored in it). The workflow clones that commit into `dependencies/GekkoNet` and
+  checks it against `Smash4Net.h`'s `GEKKONET_COMMIT`; CMake adds `GekkoLib` with `add_subdirectory` (static, `GEKKONET_STATIC`,
+  the static CRT as Cemu's) and links it into `CemuCafe`. `THIRD_PARTY_NOTICES.txt` (GekkoNet's BSD-2 licence, asio's notice and
+  BSL-1.0 text from tag `asio-1-38-1`, zpp_bits' MIT licence, each verbatim) goes into the artifact; the workflow checks that the
+  pinned sources' licence texts are in it.
+- **0120** (`Smash4Net.h` / `.cpp`, the standard library and `gekkonet.h` only): the session and the mapping. `MakePlan` turns one
+  update's events into the probe's terms and checks the order the mapping relies on (a Load first, the rolling Advances contiguous
+  after it and ending at the boundary's frame, one live Advance for frame K + 1, every Save for a frame that has run or runs in this
+  update); anything else ends the session with the reason. Nothing calls it until 0121.
+- **0121** (`Smash4Probe.cpp`): the mode `net` (`CEMU_SMASH4_NET=stress`; `CEMU_SMASH4_RB` is then ignored, with a line). At each
+  live step return: the save's checksum (G folded to 32 bits) and generation, GekkoNet's Save events answered, the local input for
+  frame K + 1 given, the update's Load and rolling Advances run as one batch through `RbBegin` (the mispredict correction, the
+  inputs GekkoNet holds fed to the re-runs' pad reads), the live Advance's input fed to frame K + 1's pad reads.
+- **The mapping's frames**: session frame `f` is battle frame `F0 + f`, `F0` the frame after the first step return of the session;
+  GekkoNet's "state of frame `f`" is the probe's save point `F0 + f + 1` (made at frame `F0 + f`'s step return; `f` = -1, a game
+  session's first save, is save point `F0`). A Load of `f` restores save point `F0 + f + 1` and re-runs to the boundary's frame. The
+  token is the save point and the save's generation (every save of a point counts it up), so a Load of a state a later correction
+  replaced is refused (`tokens_refused`).
+- **The input** (8 bytes, player 1): the frame's number and a hash of the tape's pad reads for it. Stage 1 has one source of truth
+  (the tape), so the bytes name the tape's frame and are checked against it (`inputs_not_tape`); stage 2 sends the pad state itself.
+- **Window 0** (stage 2's prediction window; corrections declined in stage 1): before `RB_FROM`, while the attribution samples, after
+  the match's end, and for the reach's frames after a save made with a render thread busy (a "parked" frame can't be gone back to).
+  A declined correction is answered with the held saves (the frames stay as they ran: their checksums are the first run's, so GekkoNet
+  compares like with like). In net mode the first attribution moves to frame 120 (`RB_ATTRIB_AT=120` unless given) and corrections
+  start at 123 (`RB_FROM`, unless given), in the countdown.
+- **The reach** is `max(check distance, window)`; the save ring is that plus 3.
+- **The end**: the match's end (`s_matchOver`) ends the session (`NET ... end` line); so does a desync, a stall over 5 s, a refused
+  mapping, or the tape stopping.
+- **A desync** (`GekkoDesyncDetected`): a `[net] GekkoNet: DESYNC` line, `# GekkoNet desync` in the checksum log with the frame's V
+  lines from the latest run and VF lines from the first, the usual dump (`smash4_dump_...`), and the session ends.
+
+What differs from the plan above:
+- **`gekko_rollback_stats` stays 0 in a stress session**: GekkoNet fills it only in a game session (the stress session's class
+  doesn't override it). The `[net]` lines carry our own counts instead (loads, frames re-run, batches, declined); the stats line
+  says so.
+- **`gekko_set_input_prediction_window` does nothing in a stress session** (it doesn't predict). The window is still set (0 where a
+  correction would be declined, and counted) for stage 2, and in stage 1 the corrections inside it are declined instead.
+- **Rollbacks from frame 123**, in the countdown: phase 2 never rolled back there (its corrections started at 240).
+- **A stress session at check distance 4 loads and re-runs 3 frames on every frame** (each update loads `C - 4`, re-runs `C - 3` to
+  `C - 1` and advances `C`): about three times P188's re-run frames and four times its restores. 60 fps isn't sure (phase 2's 4-frame
+  batches took about 7.5 ms). P193 (check distance 2: one frame re-run a frame) is the lighter check. A deeper check distance isn't
+  worth a session (phase 2's 7-back batches took about 15 ms); a window of 4 is the default and does nothing here.
+
+Checked here (Linux, g++ 13; no Windows build, no game):
+- `cemu/tests/net_mapping_test.cpp` (`run_net_mapping_test.sh`, GekkoLib built from the pinned source): a real
+  `GekkoStressSession` against a fake game (a counter and its checksum) at check distances 4, 2 and 8: the loads (one an update from
+  the fifth, at 4), the rolling frames (3 a load at 4), every Save answered, the final state the straight run's; a corrupted re-run
+  found as GekkoNet's desync at its frame and the session ended; declined corrections without a desync; a real `GekkoGameSession`'s
+  first save (`f` = -1) answered with save point `F0` and generation 1; scripted stalls, a timeout, a correction without the live
+  input, a refused token, a mapping error.
+- `cemu/tests/rollback_store_test.cpp` (`TestNet0120`, `TestNetSettings`): the probe itself with a real stress session over its
+  saves, restores and re-runs: 55 loads as 55 batches re-running 165 frames, 118 pad reads fed, the state byte for byte the run
+  without the session; a desync found at its frame with its report and dump; a refused token; corrections declined while the window
+  is 0 (before `RB_FROM`, during the attribution). The settings: the defaults, stress's 120 / 123, overrides, an unknown kind off.
+- Both pass, also with AddressSanitizer and UBSan, against 0101 - 0121 applied to a clean `29f2f1f` (git tree `a3e49f9`).
+- **With `CEMU_SMASH4_NET` unset nothing changes**: the startup log built from 0119 and from 0121, for run 65's four sessions' settings,
+  the bare and empty environments and the removed settings, is the same byte for byte; only `NET=stress` adds the `[net]` line.
+
+## Run 66: P192 - P193, by hand (GekkoNet's stress session)
+
+On the build with 0101 - 0121 (`cemu/README.md`, "GekkoNet (0120 - 0121)"). It shows that GekkoNet's events drive the rollbacks
+without changing the game. The bats come in the Cemu build's artifact: get the newest green run on
+`claude/msc-c-moveset-code-rbda9p` (Actions); `patches-applied.txt` must list `0101-smash4-hooks-cpu-memory.patch` to
+`0121-smash4-net-stress.patch`, `bats-included.txt` the `P192_` and `P193_` bats, and `THIRD_PARTY_NOTICES.txt` must be there. Keep
+`tape_C8.bin` and `P1_smash4_checksums.log` in Cemu's log folder.
+
+Each session: double-click it, set up the same match as in C8 (Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+vs a level 9 CPU Mario), don't touch the controller once it starts, let it play through the results back to the main menu, wait
+about a minute, close Cemu. Run P192, then P193.
+
+| Session | Mode | What it tests | Watch for |
+|---|---|---|---|
+| P192 | `NET=stress`, `NET_CHECK=4` (4 back, 3 frames re-run on every frame), FXDRAWS as P188 (run 65's windows) | the event mapping at the planned depth; the draws against P191 | 60 fps above all; effects, sound, DK snapping; the countdown |
+| P193 | `NET=stress`, `NET_CHECK=2` (1 frame re-run on every frame) | the same, lighter | the same |
+
+Besides the mode, the bats set only the test's own settings (the seeds, the tape, the G checksum against P1, the dumps,
+`RB_ATTRIB_AT=120`, `RB_EFFECTS=rewind`) and, in P192, FXDRAWS. Send every `P192_` and `P193_` file, zipped.
+
+**What it decides** (passes when all hold):
+- the G checksum identical to P1's on every match frame in both (the first mismatch after the match only, as in run 65);
+- no `[net] GekkoNet: DESYNC` line, no `# GekkoNet desync` in the checksum log, no `[gekko] error` line;
+- GekkoNet loaded and we re-ran: the `NET ... end` line in the checksum log (and the last `[net] end of` line in the probe log) with
+  `why the match ended`; `loads` one a frame from the session's first few frames to the match's end (about 3,800), `declined` only the
+  loads before frame 123 and the attribution's (about 125; a few more near a save made with a render thread busy), `batches` the rest
+  (about 3,700); `rolling_frames` about 3 a load in P192 and 1 in P193; `tokens_refused 0`, `inputs_not_tape 0`,
+  `pads_differing 0`; no session ended early (no `NET ... ended` line). `gekko_rollback_stats` shows 0 in a stress session by
+  design (above): our counts stand in for it;
+- no `[rb] removed setting` line in either startup log;
+- the user sees no effect, sound or HUD problem, and 60 fps; the late presents (`LP`, over 20 / 25 / 41.7 ms) near run 65's
+  (P188 43 / 11 / 0).
+
+For the record, not pass / fail: P192's draws against P191's (`compare_fxdraws.py P192 P191`), the batch and checksum times in the
+`[net]` lines.
+
+If P192 misses 60 fps but P193 holds it and both keep the G checksum, the mapping is proven and the cost of a batch every frame is
+the open item (a game session only corrects on a wrong guess, as P189 / P190 do). A G mismatch or a desync points at the mapping
+(0121) first: the desync's V / VF lines and dump say which values differ between the runs.
+
 ## Stage 2: two Cemu instances on one PC (loopback)
 
 **Input path for two players.** Each side has one local player: the host is port 1, the guest port 2 (chosen in the session
