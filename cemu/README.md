@@ -3598,11 +3598,8 @@ and from 0121 is the same byte for byte for run 65's four sessions' settings, th
 settings. Run 66 (P192 - P193, `cemu/phase3/`) is the confirmation run (`docs/rollback-phase3.md`, "Run 66").
 
 Built with MSVC on Actions: run 47507534501 (commit bfa0845; every step passed, GekkoNet's `GekkoLib` and asio included). The
-artifact's `patches-applied.txt` lists 0101 - 0121. Run 66 on it crashed just after GO! in both sessions: 0122 below.
-
-Built with MSVC on Actions: run 47507534501 (commit bfa0845; every step passed, GekkoLib and asio included). The artifact's
-`patches-applied.txt` lists 0101 - 0121 only, `bats-included.txt` has P192 and P193, `built-from-commit.txt` says bfa0845, and
-`THIRD_PARTY_NOTICES.txt` (GekkoNet BSD-2, asio BSL-1.0, zpp_bits MIT) is in it.
+artifact's `patches-applied.txt` lists 0101 - 0121 only, `bats-included.txt` has P192 and P193, `built-from-commit.txt` says bfa0845,
+and `THIRD_PARTY_NOTICES.txt` (GekkoNet BSD-2, asio BSL-1.0, zpp_bits MIT) is in it. Run 66 on it crashed just after GO! in both sessions: 0122 below.
 
 ### 0122: the file resource heap guard (run 66's crash)
 
@@ -3628,6 +3625,10 @@ Checked here:
 - With NET unset the startup log is 0119's byte for byte.
 - Run 67 (P194 - P196) is the confirmation; P196 corrects in the countdown again on purpose (`RB_FROM=123`), to show the guard
   where run 66 crashed.
+
+Built with MSVC on Actions: run 47510496423 (commit ca12a80; every step passed). The artifact's `patches-applied.txt` lists
+0101 - 0122, `bats-included.txt` has P194 - P196 (the same bytes as `cemu/phase3/`), `built-from-commit.txt` says ca12a80, and
+`THIRD_PARTY_NOTICES.txt` is in it.
 
 ## Updating the base
 
