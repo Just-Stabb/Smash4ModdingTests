@@ -3316,8 +3316,6 @@ AddressSanitizer.
 
 Built with MSVC on Actions: run 47480066294 (commit f429579; every step passed; no warning in the changed files). The
 artifact's `bats-included.txt` lists P169 - P174 and `built-from-commit.txt` says f429579.
-Built with MSVC on Actions: run 47480066294 (commit f429579; every step passed; no warning in the changed files; the artifact's
-`bats-included.txt` lists P169 - P174).
 
 ## Where phase 2 stands (after run 57)
 
