@@ -3526,6 +3526,9 @@ once each and the kept values read back) passes against it, also with AddressSan
 `LatteBufferCache.cpp` (0119) change by removals only and aren't compiled here: the Actions build is their check. Run 65 (P188 -
 P191, `cemu/phase3/`) is the confirmation run (`docs/rollback-phase3.md`, "Run 65").
 
+Built with MSVC on Actions: run 47500471481 (commit 21276ec; every step passed; no warning in the changed files). The
+artifact's `patches-applied.txt` lists 0101 - 0119 only, `bats-included.txt` lists P188 - P191 and `built-from-commit.txt` says 21276ec.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0119), fix conflicts,
