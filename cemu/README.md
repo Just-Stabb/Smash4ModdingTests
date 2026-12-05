@@ -3427,6 +3427,9 @@ syntax check of `Smash4Probe.cpp` (`-Wall -Wextra -Wshadow`: no new warning); `c
 settings read with nothing set give `fresh`, the byte check, draw tracking and the refs file off; `copy`, `ring`, `fresh` and `=1`
 read back) passes, also with AddressSanitizer.
 
+Built with MSVC on Actions: run 47493246747 (commit 6e1cd6c; every step passed; no warning in the changed files). The
+artifact's `bats-included.txt` lists P185 - P187 and `built-from-commit.txt` says 6e1cd6c.
+
 ## Where phase 2 stands (after run 57)
 
 Run 47 (`docs/rollback-netplay.md`, "Phase 2 results: run 47" and "Phase 2 milestone"): with 0001 - 0053, sync rollbacks two
