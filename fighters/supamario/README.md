@@ -5196,3 +5196,140 @@ base); `msc_stack_check` 0 of 2558 (globals 127 of 128), the projectile's 0 of 4
 373648 bytes); v15's is 386384 bytes (sha1 73b60abfbd1a43d7ecfc9945f2dedab69fa0f77e), reproducible. Sm4shCommand /
 ModAnimNames unchanged (no new script, slot or command). The user's `KAME_VANISH_FIRST` 8 is `KM_FIRST` in
 `tools/supamario_ui15.py` (`UI_KM_FIRST` in the C).
+
+## Ultra Instinct v16 (`Supamario_v16.zip`; exe unchanged: `exe_v46z_ui10`; Sm4shCommand unchanged)
+Over v15. Changed: the MSC only (`fighters/supamario/supamario.c`; the new values in `tools/supamario_ui16.py`, which
+`supamario_ui_build.msc_values` now takes: v15's dict with v16's on top). The user: "Supamario's full charge kamehameha
+vanish gets stuck on slopes. Also please slightly reduce the amount of small vanishes that can be done during the
+charging by increasing the cooldown slightly. Please make the throw vanishes go into the buffered attack slightly later
+and make it so that the throw vanishes can be canceled into any attack after teleporting to the opponent and that the
+aerials allow Supamario to drift. Also please make it so the button pressed with no directional input does a vanish
+neutral air and make it so that back throw with a forward + attack input does forward air instead of back air and vice
+versa."
+
+**Build:** as v15's (the MSC compiled over v14's output with v14's build ids). First proven: the committed v15
+`supamario.c` rebuilt this way gives v15's `supamario.mscsb` byte for byte (sha1
+73b60abfbd1a43d7ecfc9945f2dedab69fa0f77e). `SS_ON` stays 0.
+
+### 1. The full-charge Kamehameha vanish on slopes (km_full / km_put / km_slope)
+**Root cause (three ways to end up stuck, one shared cause):** the game keeps a grounded fighter on the floor line it
+stands on, whatever its position says (`docs/runtime-collision.md` "A grounded fighter keeps its floor line": the
+GroundCollisionObject's floor-contact slot holds the line and the step puts the feet back on it). v15's `km_put`:
+- grounded, with the spot within 6 (`UI_GROUND_DY`) of his height, wrote **only his X**: on another line (a slope) the
+  game kept him at his old line's height there, inside the slope or over it, still "grounded" on a line he isn't on;
+- the spot's floor was found by a Line_Test from **30** over the opponent's height: a slope rising more than 30 over
+  the 35 to the spot (steeper than 40.6 degrees) was missed and he was put in the air at the opponent's height,
+  **inside** the slope;
+- a floor more than 4 under the spot (an opponent on a downhill slope steeper than 6.5 degrees: the spot is lower) was
+  missed too: he was put in the air at the opponent's height, over the slope, and the air charge holds his speed at 0
+  through the pose, so he **hung there** until the beam ended;
+- and a spot written exactly on a line, grounded or not, is at float error's mercy.
+
+**Fix:**
+- The spot's floor is found from **`KM_PROBE_UP` 50** over the opponent's height (was 30): a floor slope is at most
+  53.13 degrees (the game's floor test: normal Y >= 0.6, rise <= 4/3 of the run), 46.7 over 35.
+- Beside a **grounded** opponent, when nothing is found there, its floor is **walked** from its feet to the spot
+  (`km_slope`: **`KM_WALK_N` 7** steps of 5; each step's floor within `KM_SLOPE` 4/3 x the step + `KM_WALK_PAD` 0.5
+  over or under the last one's, the platforms counting): down (or up) a slope he lands on it; off a ledge or a
+  platform's edge (the floor ends, or a step too steep to be a floor) he is in the air at its height, as v15. Beside an
+  airborne opponent: in the air at its height, as v15.
+- On a floor he is **never** put by his X alone: he is put in the air **`KM_LAND_LIFT` 0.3** over it, falling at
+  **`KM_LAND_V` 0.6** (`KAME_N_FALL_MAX`, the air charge's float limit: kame_n_air allows that speed every air frame of
+  the charge), so the game's own landing puts him on that floor's line the same frame (the status's own situation change,
+  func_2258, gives him the ground motion / kinetics) and the contact line is the slope's.
+- The **taps** had the same cause: on the ground a sideways tap now walks his floor too (`km_slope`, steps of 2.1; v15's
+  move line at his knees met an uphill slope a few units ahead and stopped him short of it, and a downhill one left
+  him at the old height); any other grounded tap that isn't upward ends on the floor under its end (found
+  **`KM_TAP_DROP` 20** = 15 x 4/3 down) by the same landing; only a floor within **`KM_FLAT_DY` 0.5** of his height
+  (the flat ground he stands on) keeps v15's X-only move.
+
+### 2. The tap cooldown
+- **`KM_TAP_CD` 12 -> 14** frames. A direction held through a full charge (100 charge frames, the first vanish at the
+  charge's frame 8): **7 vanishes (frames 8, 22, 36, 50, 64, 78, 92), was 8** (8, 20, ..., 92). 13 would still give 8
+  (the 8th at frame 99); 14 is the smallest "slight" increase that takes one away (`supamario_ui16.py taps`).
+
+### 3-5. The throw vanish: later, cancellable, with drift (tv_go / tv_fall_main / tv_tick / tv_motion)
+- **v15:** at the vanish it asked the aerial status (0x34) straight from Wait (a ground status); the aerial's main put
+  him at the spot and **zeroed his speeds** (KineticModule 0x11 on energies 3 / 2 / 1). Nothing came between the
+  reappearance and the aerial, and the aerial was entered from the ground with his air control never turned on (the
+  ground kinetics): no drift (**the drift's cause is read from the code, not confirmed in game**).
+- **v16:** the vanish asks **Fall (0xE)** instead. Fall's main (func_501, `tv_fall_main`) puts him at the spot facing
+  as v15 decided, still (the prediction's fall from rest), turns his **air control on** (KineticModule 0xB on energy
+  2, as `ss_land` does) and shows him with the vanish lines. He is then in his normal air state: drift, every air
+  action. **`TV_AIR_WAIT` 4** frames later, if he is still in Fall, the queued aerial is asked (an air-to-air change,
+  as a normal aerial); func_311 gets its stick code (`tv_motion`: 1 neutral, 2 forward, 3 back, 4 up, 5 down air) so
+  the motion and its attack log are exactly the stick's. The aerial's main no longer touches his place or speeds.
+- **The cancel:** anything else in those 4 frames (any aerial by the stick / C-stick, a special, a double jump, an air
+  dodge, a hit, a landing) is his own and ends the vanish (the queued aerial never comes).
+- **The wait** (4, "slightly later": about 1/15 s) is counted in the prediction: the horizon is 1 + 4 + the aerial's
+  frame, and his own fall from rest through the wait and the aerial. The prediction's "lands on the way" test now steps
+  the fighter's path frame by frame (v15 drew one line from its place to the predicted end, which cut across the arc
+  over the longer horizon: forward air came out 5 off against Fox at knockback 110).
+
+### 6. Neutral air
+- Attack in the throw with the stick under 0.3 (`TV_DIR_MIN`, no direction) now queues **neutral air** (motion 0x68;
+  v15: nothing). Placed, like the others, behind the fighter, facing it, for its clean hit: **frame 3, ID 1 on LKneeJ
+  (X 0.8), radius 4** (his game script, `AttackAirN`), its centre **4.708 in front, 5.293 up** (measured by
+  `supamario_ui16.py measure` on Mario's skeleton with his `AttackAirN` animation, as v15's four). The C-stick paths
+  are unchanged (the C-stick has no neutral).
+
+### 7. The back throw's directions
+- v15 read the stick along his facing at the throw's start, so in the back throw (which turns him) toward the thrown
+  fighter was "back". Now, in the back throw (motion **0x79**, `TV_BACK_MOTION`), the stick is read along the way he
+  faces at its end (the way the fighter is thrown): **forward + attack -> forward air, back + attack -> back air**,
+  pressed before or after the turn. Forward / up throws: along his facing (they don't turn him), unchanged. The down
+  throw never vanishes.
+
+Kept from v15: always behind the fighter, forward air timed for its sweetspot (frame 17), the trajectory prediction,
+once per throw, once per airtime for the Kamehameha's vanishes.
+
+### Not confirmed in game / approximated
+- That the game lands him the same frame from 0.3 over a floor at 0.6 a frame down in the charge (the frame order of
+  the status's loop and the ground step); at worst a frame later.
+- The drift's cause (above) and that Fall's own pre (kinetic type 0x13) with energy 2 on gives his normal air drift
+  from the first frame.
+- The tests' stage is a model: flat floors, a 45-degree and a 25-degree slope, a passable platform, the grounded
+  contact line extended past its ends (the real game may hand him to the next line).
+- 4 frames of wait is my reading of "slightly later".
+- Neutral air's hitbox centre from Mario's skeleton (the clone's model), as v15's.
+- Everything in v15's list still holds (the fighter's flight, the gravity start, up air's floor limit).
+
+### Ultra Instinct v16, results
+`supamario_ui_test.py --exe --package --since` (since: v15's build) **612 ok, 1 known artifact, 3 skipped**: v15's
+567 checks (updated where v16 changed what they expect: the vanish asks Fall then the aerial, neutral attack gives
+neutral air, the back throw's stick along his facing at its end, the tap cooldown 14, a spot on a floor written 0.3
+over it and landed by the game) and v16's 45 (`v16_tests`). The throw sweep (50 throws per aerial, with the 4-frame
+wait): forward air's sweetspot **0.00** off (v15 2.10), back air 0.00 (0.51), up air 5.49 (4.62; radius 5.5; 20 of 50
+floor-limited, v15 18: the longer horizon lets more fighters fall to the floor first), down air 2.50 (2.50), neutral
+air 0.00 (radius 4); robust to the other gravity start (but the floor's limit, up air at knockback 110 on Fox).
+
+v16's checks on the slope model (`Game16`: a 45-degree and a 25-degree slope, flat floors, a passable platform; the
+grounded fighter kept on its contact line as the game does), the same cases run on the v15 build for the before:
+
+| case | v15 | v16 |
+|---|---|---|
+| full charge, the spot 5 up a 45-degree slope, he grounded on the flat (X only) | grounded at Y 0, 5 **inside** the slope | on the slope (Y 5), grounded |
+| full charge, the spot 33 up a 45-degree slope (rise 33 > 30) | in the air at Y 0, **inside** the slope | on the slope (Y 33) |
+| full charge, opponent on a 25-degree slope, the spot 16.3 lower | **hanging** in the air 16.3 over the slope | on the slope (Y 16.333) |
+| same, he in the air before | hanging, 16.3 over | on the slope |
+| full charge, the spot 7 up a 25-degree slope from his height | in the air on the slope's line, not landed (his speed held 0): **hanging** | landed on it |
+| full charge, an airborne opponent / a platform's edge | in the air at its height | the same (unchanged) |
+| tap right from the flat into a 45-degree slope | stopped at X -61, short of the slope | up it to (-55, 5) |
+| tap left from the top down the 45-degree slope | grounded at Y 42, **7 over** the slope | down it to (-25, 35) |
+| tap left up the 25-degree slope | stopped after 1.3 | up it to (75, 25.667) |
+| tap right off a ledge | grounded past the ledge (X only) | in the air past it |
+| a direction held through a full charge | 8 vanishes, every 12 | 7, every 14 |
+| the queued aerial after he reappears | at once (0 frames), from Wait | 4 frames, from Fall |
+| his own aerial / special / jump / air dodge in those frames | not possible | his, the queued one never comes |
+| air control at the reappearance; speeds set by the aerial's main | none; zeroed | on (KineticModule 0xB 2); left alone |
+| attack with no direction in the throw | nothing | neutral air |
+| back throw, toward the thrown fighter + attack | back air | forward air |
+| back throw, away + attack | forward air | back air |
+
+`supamario_godfist_test` 566 ok, `supamario_corebreaker_test` 104 ok (0 failures); `supamario_timeskip_test` 195 ok,
+3 failures, `supamario_sledgehammer_test` 140 / 1, `supamario_fakedeath_test` 46 / 1: the same known non-v16 failures
+as v15's run (effect-render energies; vanilla Mario standing in for the missing user base); `msc_stack_check` 0 of 2561
+(globals 127 of 128), the projectile's 0 of 48; `fighter_texture_ids.py check` 0 errors; `eft_vertex_test` 0 failures.
+The known artifact and the skips are v15's (v14's Hkn_Fir ring check against a `--since` build whose ptcl is the same;
+the base folder `cb/base/supamario` gone). v16's `supamario.mscsb`: 387520 bytes, sha1 1fa868c394c06d70ee161de297b80c05e6f44dc1, reproducible
+from the committed source. Sm4shCommand / ModAnimNames unchanged (no new script, slot or command).

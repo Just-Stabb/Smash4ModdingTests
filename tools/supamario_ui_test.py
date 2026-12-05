@@ -977,6 +977,7 @@ def ss_tests(r):
 # v15 (fighters/supamario/README.md "Ultra Instinct v15"): Secret Sensation's shape from its first frame under every
 # order of the hook and the status's main; the throw vanish (tv_*); the transformed Kamehameha's vanishes (km_*)
 import supamario_ui15 as U15  # noqa: E402
+import supamario_ui16 as U16  # noqa: E402
 
 V15_STAGE = [  # (x0, y0, x1, y1, normal x, normal y, passable): a block (floor y 0, x -80..80, sides, bottom y -40) and
     (-80.0, 0.0, 80.0, 0.0, 0.0, 1.0, False),            # a passable platform (y 30, x -30..0)
@@ -1019,6 +1020,21 @@ class Game15(Game):
         self.held = False
         self.stage = V15_STAGE
         self.vars[0x3000018], self.vars[0x3000019] = 0.08715, 1.5       # his gravity / max fall (Mario's)
+        self.vy = 0.0                     # v16: his gravity energy's speed as set (KineticModule(0x11, 1, v))
+        self.stick_code = 0               # v16: ControlModule(0x10), the stick's aerial (func_311)
+
+    def step(self):
+        """v16: the end of his frame, minimal: a downward speed set by the MSC (km_put's landing) moves him in the air;
+        a floor met on the way (the platforms too) lands him there (the game's own landing). Nothing else moves him
+        (v15's checks read the places the MSC wrote)"""
+        if not self.air or self.vy >= 0.0:
+            return
+        hit = v15_line(self.x, self.y, self.x, self.y + self.vy, False, self.stage)
+        if hit and hit[0] == 1:
+            self.y, self.air, self.vy = hit[2], False, 0.0
+            self.log.append((self.n, 'landed', round(self.x, 4), round(self.y, 4)))
+        else:
+            self.y += self.vy
 
     def fvar(self, v):
         if 0x0F000020 <= v < 0x0F000040:
@@ -1067,7 +1083,11 @@ class Game15(Game):
             return 0
         if sid == 0x10:
             self.log.append((self.n, 'kinetic', tuple(a)))
+            if a[0] == 0x11 and a[1] == 0x1:
+                self.vy = f(a[2]) if len(a) > 2 else 0.0
             return 0
+        if sid == 0xE and a[0] == 0x10:
+            return self.stick_code
         return Game.sys(self, sid, a)
 
 
@@ -1160,11 +1180,17 @@ class Victim:
 
 def tv_run(r, motion=0x78, press_at=5, stick=(1.0, 0.0), cstick=None, kb=80.0, angle=40.0, kind=3, side=1.0,
            form=2000.0, after=None, victim_event=None, hitlag=4, g0_first=True, turn_at=None, extra=40, x0=0.0,
-           skip_main=False):
+           skip_main=False, wait_event=None):
     """Supamario (slot 1, at x0 on the floor facing `side`) throws slot 2 (kind) with `motion`; attack pressed at
     throw frame press_at with the stick (x on screen, y) (cstick: {frame: (x, y)} instead); the victim released at the
     throw's frame, launched kb at angle (mirrored by `side`); after: {frame after the throw: status} (his own); the
-    aerial's main (func_310 -> func_311) run when the vanish asks 0x34. Returns g, vm, info"""
+    aerial's main (func_310 -> func_311) run when the vanish asks 0x34. Returns g, vm, info.
+    v16: the vanish asks Fall (0xE): its main (func_501 -> tv_fall_main) is run then (info: 'placed_at' that frame,
+    'placed' his place / facing / the aerial's motion, 'kin_fall' its kinetic calls); the queued aerial (0x34) is asked
+    from Fall later: its main run ('areq', 'entry' its first frame, 'kin_air'). A v15 build asks the aerial at once (its
+    main places him: placed_at = areq). wait_event: {frames after he reappeared: (status, stick code)}: the player's own
+    action in Fall that frame (after the hook, as Fall's loop): 0x34 with that stick code (his own aerial, its main run:
+    'own'), any other status (a special, a jump, ...) just taken"""
     g = Game15(status=0x3E, damage=150.0, x=x0, y=0.0, face=side)
     g.vars[C.V_FORM], g.vars[B.V_AURA] = form, 999.0
     g.iw[0x11000002] = motion
@@ -1211,34 +1237,66 @@ def tv_run(r, motion=0x78, press_at=5, stick=(1.0, 0.0), cstick=None, kb=80.0, a
         g.req = None
         r.call(vm, 'func_82')
         me['x'], me['y'] = g.x, g.y
-        if g.req == 0x34 and info['req'] is None and skip_main:
+        if wait_event and info.get('placed_at') is not None and g.status == 0xE and \
+                k - info['placed_at'] in wait_event:
+            st_, code_ = wait_event[k - info['placed_at']]      # the player's own action (Fall's loop: after the hook)
+            g.req = None
+            info['own_at'] = k
+            g.status = st_
+            if st_ == 0x34:
+                g.stick_code = code_
+                vm.g[18] = 2
+                r.call(vm, 'func_310')
+                info['own'] = g.motion
+        if (g.req == 0x34 and info['req'] is None or g.req == 0xE and info['req'] is None) and skip_main:
             info['req'] = k
             g.status = 0x46
-        elif g.req == 0x34 and info['req'] is None:
+        elif g.req == 0xE and info['req'] is None:                # v16: the vanish asks Fall
             info['req'] = k
-            g.status = 0x34
-            vm.g[18] = 2 if g.air else 0
-            r.call(vm, 'func_310')
-            info['placed'] = (g.x, g.y, g.face, g.motion)
-            info['entry'] = k + 1
-            me['x'], me['y'], me['face'], me['status'] = g.x, g.y, g.face, 0x34
+            g.status, g.air = 0xE, True
+            vm.g[18] = 2
+            r.call(vm, 'func_501')
+            info['placed'] = (g.x, g.y, g.face, None)
+            info['placed_at'] = k
+            info['kin_fall'] = [e[2] for e in g.log if e[0] == k and e[1] == 'kinetic']
+            me['x'], me['y'], me['face'], me['status'] = g.x, g.y, g.face, 0xE
             info['vanish_frame'] = k
+        elif g.req == 0x34 and info.get('areq') is None:
+            v15_ = info['req'] is None                            # a v15 build: the aerial at once, its main places him
+            if v15_:
+                info['req'] = k
+            info['areq'] = k
+            g.status, g.air = 0x34, True
+            g.stick_code = 0
+            vm.g[18] = 2
+            n_log = len(g.log)
+            r.call(vm, 'func_310')
+            info['kin_air'] = [e[2] for e in g.log[n_log:] if e[1] == 'kinetic']
+            info['entry'] = k + 1
+            if v15_:
+                info['placed_at'] = k
+                info['vanish_frame'] = k
+                info['placed'] = (g.x, g.y, g.face, g.motion)
+            else:
+                info['placed'] = info['placed'][:3] + (g.motion,)
+            me['x'], me['y'], me['face'], me['status'] = g.x, g.y, g.face, 0x34
     info['vis'] = [(e[0], e[2][1]) for e in g.ev('visibility')]
     return g, vm, info
 
 
 def tv_hitbox_check(info, kind_dir, gs=0.08715, fs=1.5):
     """his placement hitbox (AERIAL_AT) at its frame, his fall from rest, vs the victim's simulated middle then: the
-    distance, the far side, his facing, the side he started from"""
-    a = U15.AERIAL[kind_dir]
-    fwd, up = U15.AERIAL_AT[kind_dir]
+    distance, the far side, his facing, the side he started from. v16: his fall from his reappearing (the frame after
+    'placed_at') to the hitbox's frame (the wait in Fall and the aerial's frames; no drift); neutral air (5) too"""
+    a = U16.AERIAL[kind_dir]
+    fwd, up = U16.AERIAL_AT[kind_dir]
     x, y, face, mot = info['placed']
+    at = info['entry'] + a['frame']
     fall, vy = 0.0, 0.0
-    for _ in range(a['frame']):
+    for _ in range(at - info['placed_at'] - 1):
         vy = min(vy + gs, fs)
         fall += vy
     hx, hy = x + face * fwd, y - fall + up
-    at = info['entry'] + a['frame']
     ox, oy = info['path'][at][:2]
     oy += U15.TV_OPP_MID
     return math.hypot(hx - ox, hy - oy), a['r'], (x - ox), face, mot, (ox - info['me_end'])
@@ -1257,26 +1315,27 @@ def v15_throw_tests(r):
           ([e for e in g.ev('status') if e[0] < req], req - end + 1, info['vis'][:1]), ([], D, [(req, 0)]))
     check('  the press emptied his buffer every throw frame from it on and on the first frame after (BUFFER_CLEAR)',
           sorted({e[0] for e in g.ev('set') if e[2] == 0x0F0003C9}), list(range(5, end)) + [end])
-    check('  the vanish: lines and the vanish sound where he was, hidden; the aerial (0x34) asked; on its main shown '
-          'with the lines at the new spot',
+    check('  the vanish: lines and the vanish sound where he was, hidden; (v16) Fall (0xE) asked, on its main shown with '
+          'the lines at the new spot; then the aerial (0x34) asked from Fall',
           ([(e[0], e[2]) for e in g.ev('effect') if e[2] == 0x2710 and e[3] == B.fx_id('vanish')],
            [e[0] for e in g.ev('sound')], info['vis'], [e[2] for e in g.ev('status')]),
-          ([(req, 0x2710), (req, 0x2710)], [req], [(req, 0), (req, 1)], [0x34]))
+          ([(req, 0x2710), (req, 0x2710)], [req], [(req, 0), (req, 1)], [0xE, 0x34]))
     check('  its motion the queued aerial\'s: forward air (0x69); airborne', (info['placed'][3], g.air), (0x69, True))
     # the prediction against the simulated launch: every direction, several knockbacks / weights / throws / sides
     import fighter_param as FP
     kinds = [('Mario', 3), ('Fox (fast faller)', FP.KINDS.index('fox')), ('Jigglypuff (floaty)', FP.KINDS.index('purin')),
              ('Bowser (heavy)', FP.KINDS.index('koopa')), ('Sephiroth (extra kind 0x42)', 0x42)]
-    names = {1: 'forward air', 2: 'back air', 3: 'up air', 4: 'down air'}
-    sticks = {1: (1.0, 0.0), 2: (-1.0, 0.0), 3: (0.0, 1.0), 4: (0.0, -1.0)}
+    names = {1: 'forward air', 2: 'back air', 3: 'up air', 4: 'down air', 5: 'neutral air'}
+    sticks = {1: (1.0, 0.0), 2: (-1.0, 0.0), 3: (0.0, 1.0), 4: (0.0, -1.0), 5: (0.0, 0.0)}
     worst = {}
     cases = 0
-    for d in (1, 2, 3, 4):
+    for d in (1, 2, 3, 4, 5):
         for motion, kb, angle in ((0x78, 70.0, 45.0), (0x78, 110.0, 35.0), (0x7A, 90.0, 85.0), (0x79, 100.0, 40.0),
                                   (0x7A, 60.0, 90.0)):
             for kname, kind in kinds:
                 for side in (1.0, -1.0):
-                    st = (sticks[d][0] * side, sticks[d][1])
+                    # v16: along his facing at the throw's end (the back throw turns him: -side)
+                    st = (sticks[d][0] * side * (-1.0 if motion == 0x79 else 1.0), sticks[d][1])
                     g, vm, info = tv_run(r, motion=motion, stick=st, kb=kb, angle=angle, kind=kind, side=side,
                                          turn_at=THROW_REL[0x79] if motion == 0x79 else None)
                     if info['req'] is None:
@@ -1291,26 +1350,26 @@ def v15_throw_tests(r):
                         # under the stage: put on its floor (behind, facing it); up air's hitbox (17.8 over his feet)
                         # can't reach a fighter that low (the floor's limit)
                         worst.setdefault(('floor', d), []).append((motion, kb, kname))
-                    ok = (dist <= rad or floor) and far and face == want_face and mot == U15.AIR_MOTION[d]
+                    ok = (dist <= rad or floor) and far and face == want_face and mot == U16.AIR_MOTION[d]
                     cases += 1
                     if not ok:
-                        at = info['entry'] + U15.AERIAL[d]['frame']
+                        at = info['entry'] + U16.AERIAL[d]['frame']
                         worst.setdefault(d, []).append((motion, kb, angle, kname, side, round(dist, 2), far, face,
                                                         'landed' if info['path'][at][2] == 0 else 'air',
                                                         round(info['placed'][1], 2), round(info['path'][at][1], 2)))
                     worst.setdefault(('dist', d), []).append(dist)
                     worst.setdefault(('fl', d), []).append(floor)
-    for d in (1, 2, 3, 4):
-        a = U15.AERIAL[d]
+    for d in (1, 2, 3, 4, 5):
+        a = U16.AERIAL[d]
         dl = worst.get(('dist', d), [])
-        check('  %s (stick %s along his facing at the throw): over %d throws (forward / back / up, knockback 60-110, '
+        check('  %s (stick %s along his facing at the throw\'s end): over %d throws (forward / back / up, knockback 60-110, '
               'Mario / Fox / Jigglypuff / Bowser / Sephiroth, facing right and left): his %s hitbox (ID %d, frame %d, '
               'radius %g) on the simulated fighter\'s middle at that frame (at most %.2f off), he behind it (its far '
               'side from where he threw), %s, the motion 0x%X' % (
-                  names[d], {1: 'forward', 2: 'back', 3: 'up', 4: 'down'}[d], len(dl),
-                  'sweetspot' if d == 1 else 'clean' if d == 2 else 'first active', a['id'], a['frame'], a['r'],
+                  names[d], {1: 'forward', 2: 'back', 3: 'up', 4: 'down', 5: 'neutral (none)'}[d], len(dl),
+                  'sweetspot' if d == 1 else 'clean' if d in (2, 5) else 'first active', a['id'], a['frame'], a['r'],
                   max(d_ for d_, w_ in zip(dl, worst.get(('fl', d), [False] * len(dl))) if not w_) if dl else -1,
-                  'his back to it' if d == 2 else 'facing it', U15.AIR_MOTION[d]),
+                  'his back to it' if d == 2 else 'facing it', U16.AIR_MOTION[d]),
               worst.get(d, []), [])
         if worst.get(('floor', d)):
             print('     (%s: %d of them with the fighter too low for him to be under it: on the floor behind it, facing '
@@ -1326,21 +1385,23 @@ def v15_throw_tests(r):
         check('  %s: he starts %s the fighter\'s middle' % (names[d], rel),
               (info['placed'][1] < oy) if d == 3 else (info['placed'][1] > oy), True)
     # the other gravity convention (the first flight frame without gravity): still inside the hitbox
-    bad = []
-    for d in (1, 2, 3, 4):
+    bad, floored = [], []
+    for d in (1, 2, 3, 4, 5):
         for kb, kind in ((80.0, 3), (110.0, FP.KINDS.index('fox')), (70.0, FP.KINDS.index('purin'))):
             g, vm, info = tv_run(r, stick=sticks[d], kb=kb, kind=kind, g0_first=False)
             dist, rad, rel, face, mot, oside = tv_hitbox_check(info, d)
-            if dist > rad:
+            if dist > rad and info['placed'][1] == 0.0:
+                floored.append((d, kb, kind))           # (v16) the floor's limit, as in the sweep above
+            elif dist > rad:
                 bad.append((d, kb, kind, round(dist, 2)))
-    check('  robust to the game starting the fighter\'s gravity a frame later (unconfirmed): still inside every hitbox',
-          bad, [])
+    check('  robust to the game starting the fighter\'s gravity a frame later (unconfirmed): still inside every hitbox '
+          '(but the floor\'s limit: %s)' % (floored or 'none'), bad, [])
     # the input: neutral attack, the C-stick, the window, the down throw, untransformed
     g, vm, info = tv_run(r, stick=(0.0, 0.0))
-    check('  neutral attack in the throw: nothing (no vanish, nothing cleared)',
-          (info['req'], [e for e in g.ev('set') if e[2] == 0x0F0003C9]), (None, []))
+    check('  (v16) neutral attack in the throw: neutral air (0x68; the press cleared from the buffer as the others)',
+          (info.get('placed', (0,) * 4)[3], bool([e for e in g.ev('set') if e[2] == 0x0F0003C9])), (0x68, True))
     g, vm, info = tv_run(r, stick=(0.2, 0.1))
-    check('  attack with the stick under %g: nothing' % U15.TV_DIR_MIN, info['req'], None)
+    check('  (v16) attack with the stick under %g: neutral air' % U15.TV_DIR_MIN, info.get('placed', (0,) * 4)[3], 0x68)
     g, vm, info = tv_run(r, cstick={k: ((0.0, 0.0) if k < 8 else (0.0, 1.0)) for k in range(28)})
     check('  the C-stick flicked up (neutral first): up air', (info['req'] is not None, info.get('placed', (0,) * 4)[3]),
           (True, 0x6B))
@@ -1349,8 +1410,8 @@ def v15_throw_tests(r):
     g, vm, info = tv_run(r, cstick={k: ((0.0, 0.0) if k < 8 else (-1.0, 0.0)) for k in range(28)}, side=-1.0)
     check('  facing left, the C-stick flicked left (forward): forward air', info.get('placed', (0,) * 4)[3], 0x69)
     g, vm, info = tv_run(r, motion=0x79, stick=(-1.0, 0.0), turn_at=THROW_REL[0x79], press_at=50)
-    check('  back throw (he turns at its frame 44), the stick left (back, as he faced at the throw\'s start) pressed at '
-          'frame 50: back air', info.get('placed', (0,) * 4)[3], 0x6A)
+    check('  (v16) back throw (he turns at its frame 44), the stick left (the way he throws and faces at its end: '
+          'forward) pressed at frame 50: forward air', info.get('placed', (0,) * 4)[3], 0x69)
     g = Game15(status=0x3E, damage=150.0)
     g.vars[C.V_FORM], g.vars[B.V_AURA] = 2000.0, 999.0
     g.iw[0x11000002] = 0x7B
@@ -1432,6 +1493,7 @@ def km_run(r, frames=60, held=None, stick=None, air=False, y=0.0, x=0.0, opps=No
         r.call(vm, 'func_82')
         if g.status == 0x152:
             r.call(vm, 'kame_n_loop')
+        g.step()                                     # v16: his frame's movement (the model's)
         g.slots[1].update(x=g.x, y=g.y)
         trace.append((k, round(g.x, 4), round(g.y, 4), g.air))
         g.mframe += g.mrate
@@ -1441,8 +1503,9 @@ def km_run(r, frames=60, held=None, stick=None, air=False, y=0.0, x=0.0, opps=No
 def v15_kame_tests(r):
     HOLD = 6                                   # KAME_N_HOLD_FRAME: the charge's first frame (its count 1)
     FIRST = U15.KM_FIRST
-    CD = U15.KM_TAP_CD
+    CD = U16.KM_TAP_CD                         # v16: 14 (v15 12)
     DIST = U15.KM_TAP_DIST
+    LIFT = U16.KM_LAND_LIFT                    # v16: a spot on a floor: put this over it, falling: it lands him
     first_k = HOLD + FIRST - 1                 # the loop frame where the charge reaches FIRST
     # holding right from the start, special held 60 frames (no full charge), on the ground
     g, vm, tr = km_run(r, frames=60, held=lambda k: True, stick=lambda k: (1.0, 0.0))
@@ -1484,16 +1547,18 @@ def v15_kame_tests(r):
           '(0.3, 0.9) up), in the air', got8, {k: (round(v[0], 3), round(v[1], 3)) for k, v in want8.items()})
     # the floor: never into the ground
     g, vm, tr = km_run(r, frames=first_k + 2, held=lambda k: True, stick=lambda k: (0.0, -1.0), air=True, y=6.0)
-    check('  6 over the floor, down: put on the floor (Y 0), not %g under it' % (DIST - 6.0),
-          [round(e[3], 3) for e in g.ev('set') if e[2] == 0x0f000001], [0.0])
+    check('  6 over the floor, down: put on the floor (Y 0), not %g under it (v16: put %g over it falling, the game\'s '
+          'landing puts him on it)' % (DIST - 6.0, LIFT),
+          ([round(e[3], 3) for e in g.ev('set') if e[2] == 0x0f000001], round(g.y, 3), g.air), ([LIFT], 0.0, False))
     g, vm, tr = km_run(r, frames=first_k + 2, held=lambda k: True, stick=lambda k: (0.7, -0.7), air=True, y=4.0)
     yy = [round(e[3], 3) for e in g.ev('set') if e[2] == 0x0f000001]
-    check('  4 over the floor, down-right: on the floor (Y 0), short of its full reach', (yy, round(g.x, 3) < U15.KM_TAP_DIST / math.sqrt(2)), ([0.0], True))
+    check('  4 over the floor, down-right: on the floor (Y 0), short of its full reach',
+          (yy, round(g.y, 3), round(g.x, 3) < U15.KM_TAP_DIST / math.sqrt(2)), ([LIFT], 0.0, True))
     g, vm, tr = km_run(r, frames=first_k + 2, held=lambda k: True, stick=lambda k: (0.0, -1.0))
     check('  on the floor, down: stays on the floor (no vanish into the ground)', (round(g.y, 3), g.air), (0.0, False))
     g, vm, tr = km_run(r, frames=first_k + 2, held=lambda k: True, stick=lambda k: (0.0, -1.0), air=True, y=40.0, x=-15.0)
     check('  over the passable platform (Y 30), down from 40: on it (Y 30)',
-          [round(e[3], 3) for e in g.ev('set') if e[2] == 0x0f000001], [30.0])
+          ([round(e[3], 3) for e in g.ev('set') if e[2] == 0x0f000001], round(g.y, 3), g.air), ([30.0 + LIFT], 30.0, False))
     g, vm, tr = km_run(r, frames=first_k + 2, held=lambda k: True, stick=lambda k: (0.0, 1.0), air=False, y=0.0, x=-15.0)
     check('  under the passable platform, up from the floor: through it (Y %g), airborne' % DIST, (round(g.y, 3), g.air),
           (DIST, True))
@@ -1615,6 +1680,273 @@ def v15_tests(r):
     v15_ss_tests(r)
     v15_throw_tests(r)
     v15_kame_tests(r)
+
+
+# ===================================================================
+# v16 (fighters/supamario/README.md "Ultra Instinct v16"): the full-charge / tap vanishes on slopes, the tap cooldown,
+# the throw vanish through Fall (the wait, the cancel, the drift), neutral air, the back throw's directions
+def v16_floor(a, b):
+    """a floor line from a to b (left to right): its normal up"""
+    (ax, ay), (bx, by) = a, b
+    ln = math.hypot(bx - ax, by - ay)
+    return (ax, ay, bx, by, -(by - ay) / ln, (bx - ax) / ln, False)
+
+
+V16_FLOORS = [((-160.0, 0.0), (-60.0, 0.0)),        # F1
+              ((-60.0, 0.0), (-18.0, 42.0)),         # S1: 45 degrees up
+              ((-18.0, 42.0), (40.0, 42.0)),         # T: the top
+              ((40.0, 42.0), (100.0, 14.0)),         # S2: 25 degrees down
+              ((100.0, 14.0), (160.0, 14.0))]        # F2
+V16_STAGE = [v16_floor(a, b) for a, b in V16_FLOORS] + [
+    (160.0, 14.0, 160.0, -60.0, 1.0, 0.0, False),
+    (-160.0, -60.0, -160.0, 0.0, -1.0, 0.0, False),
+    (160.0, -60.0, -160.0, -60.0, 0.0, -1.0, False),
+    v16_floor((-150.0, 30.0), (-110.0, 30.0))[:6] + (True,)]      # a passable platform over F1
+V16_BLAST = (300.0, -300.0, 250.0, -200.0)
+
+
+def v16_surface(x):
+    """the stage's top at x (None off it)"""
+    for (ax, ay), (bx, by) in V16_FLOORS:
+        if ax <= x <= bx:
+            return ay + (by - ay) * (x - ax) / (bx - ax)
+    return None
+
+
+class Game16(Game15):
+    """Game15 on V16_STAGE (slopes) with his movement as the game does it (the model): in the air a downward speed set
+    by the MSC moves him and a floor crossed lands him on it (that line his contact line); on the ground the game keeps
+    him on his contact line (docs/runtime-collision.md "A grounded fighter keeps its floor line"): whatever X the MSC
+    sets, his Y is that line's (extended past its ends: the model's simplification) at the end of the frame"""
+    def __init__(self, **kw):
+        Game15.__init__(self, **kw)
+        self.stage = V16_STAGE
+        self.contact = None
+        if not self.air:
+            self.contact = self.line_at(self.x, self.y)
+
+    @staticmethod
+    def line_at(x, y):
+        for ln in V16_STAGE:
+            ax, ay, bx, by, nx, ny, _ = ln
+            if ny >= 0.6 and min(ax, bx) - 1e-6 <= x <= max(ax, bx) + 1e-6 and \
+                    abs(ay + (by - ay) * (x - ax) / (bx - ax) - y) < 1e-3:
+                return ln
+        return None
+
+    def step(self):
+        if self.air:
+            self.contact = None
+            if self.vy < 0.0:
+                hit = v15_line(self.x, self.y, self.x, self.y + self.vy, False, self.stage)
+                if hit and hit[0] == 1:
+                    self.y, self.air, self.vy = hit[2], False, 0.0
+                    self.contact = self.line_at(self.x, self.y)
+                    self.log.append((self.n, 'landed', round(self.x, 4), round(self.y, 4)))
+                else:
+                    self.y += self.vy
+            return
+        if self.contact is None:
+            self.contact = self.line_at(self.x, self.y)
+        if self.contact is not None:
+            ax, ay, bx, by = self.contact[:4]
+            self.y = ay + (by - ay) * (self.x - ax) / (bx - ax)        # kept on his line (extended)
+
+    def sys(self, sid, a):
+        if sid == 0x2C:
+            return R.f2i(V16_BLAST[a[0]])
+        return Game15.sys(self, sid, a)
+
+
+V16_HOLD, V16_FULL = 6, 100                   # KAME_N_HOLD_FRAME, KAME_N_FULL
+
+
+def v16_km(r, me, opp=None, me_air=False, opp_air=False, frames=None, stick=None, held=None):
+    """status 0x152 on V16_STAGE: him at me, one opponent (slot 2) at opp (its situation opp_air); a full charge held
+    (the auto fire) unless frames / held say otherwise. Returns g, trace"""
+    g = Game16(status=0x152, damage=150.0, air=me_air, x=me[0], y=me[1], face=1.0)
+    g.vars[C.V_FORM], g.vars[B.V_AURA] = 2000.0, 999.0
+    g.slots[1] = {'x': me[0], 'y': me[1], 'face': 1.0, 'status': 0x152, 'kind': 0x41, 'sit': 2 if me_air else 0}
+    if opp is not None:
+        g.slots[2] = {'x': opp[0], 'y': opp[1], 'face': -1.0, 'status': 0, 'kind': 3, 'sit': 2 if opp_air else 0}
+    vm = r.vm(g)
+    g, vm, tr = km_run(r, g=g, vm=vm, frames=frames or V16_HOLD + V16_FULL + 20, held=held or (lambda k: True),
+                       stick=stick)
+    return g, tr
+
+
+def v16_where(g, tr):
+    """(x, y, grounded, the surface's y at x, frames from his placement to the end that were not grounded on it)"""
+    sets = [e[0] for e in g.ev('set') if e[2] in (0x0f000000, 0x0f000001)]
+    s = v16_surface(g.x)
+    off = 0
+    if sets:
+        for k, x, y, air in tr:
+            if k >= sets[-1] + 1 - tr[0][0] and (air or v16_surface(x) is None or abs(y - v16_surface(x)) > 1e-3):
+                off += 1
+    return round(g.x, 3), round(g.y, 3), not g.air, None if s is None else round(s, 3), off
+
+
+V16_FULL_CASES = [
+    # (what, him, opponent, his situation air, opponent's air, the spot's surface: (x, y) or None = in the air at)
+    ('v15\'s X only: opponent on the flat (-90, 0), he on the flat (-70, 0), the spot (X -55) 5 up the 45-degree slope '
+     '(within 6 of his height)', (-70.0, 0.0), (-90.0, 0.0), False, False, (-55.0, 5.0)),
+    ('steep uphill: opponent on the flat at the slope\'s foot (-62, 0), the spot 33 up the 45-degree slope (X -27), he '
+     'on the top (0, 42)', (0.0, 42.0), (-62.0, 0.0), False, False, (-27.0, 33.0)),
+    ('downhill: opponent on the 25-degree slope (60, 32.667), the spot (X 95) down it at 16.333, he on the low flat '
+     '(130, 14)', (130.0, 14.0), (60.0, 42.0 - 28.0 * 20.0 / 60.0), False, False, (95.0, 42.0 - 28.0 * 55.0 / 60.0)),
+    ('downhill, he in the air over it (110, 60)', (110.0, 60.0), (60.0, 42.0 - 28.0 * 20.0 / 60.0), True, False,
+     (95.0, 42.0 - 28.0 * 55.0 / 60.0)),
+    ('uphill: opponent on the low flat (120, 14), the spot (X 85) up the 25-degree slope at 21, he on that slope '
+     '(60, 32.667)', (60.0, 42.0 - 28.0 * 20.0 / 60.0), (120.0, 14.0), False, False,
+     (85.0, 42.0 - 28.0 * 45.0 / 60.0)),
+]
+
+
+def v16_kame_tests(r, report=False):
+    """Change 1 (slopes) and 2 (the cooldown). report: return what happens (the before / after table) instead"""
+    got = {}
+    for what, me, opp, me_air, opp_air, spot in V16_FULL_CASES:
+        g, tr = v16_km(r, me, opp, me_air, opp_air)
+        got[what] = v16_where(g, tr) + (g.face,)
+        if not report:
+            want_face = 1.0 if opp[0] > spot[0] else -1.0
+            check('v16 full-charge vanish on slopes: %s: on the ground on the slope\'s surface at (%g, %.3f), facing it, '
+                  'every frame from his placement' % (what, spot[0], spot[1]), got[what],
+                  (spot[0], round(spot[1], 3), True, round(spot[1], 3), 0, want_face))
+    for what, me, opp, me_air, opp_air, at in (
+            ('an airborne opponent (0, 80) over the top, he in the air (60, 70): in the air at its height',
+             (60.0, 70.0), (0.0, 80.0), True, True, (35.0, 80.0)),
+            ('an opponent on the passable platform\'s right end (-115, 30), he in the air (-60, 60): the spot (X -80) '
+             'past its edge, in the air at its height (v15\'s)', (-60.0, 60.0), (-115.0, 30.0), True, False, (-80.0, 30.0))):
+        g, tr = v16_km(r, me, opp, me_air, opp_air)
+        got[what] = (round(g.x, 3), round(g.y, 3), g.air)
+        if not report:
+            check('  %s' % what, got[what], (at[0], at[1], True))
+    # the taps on slopes (grounded)
+    first_k = V16_HOLD + U15.KM_FIRST - 1
+    D = U15.KM_TAP_DIST
+    for what, me, st, want in (
+            ('he on the flat (-70, 0), right: up the 45-degree slope to (-55, 5)', (-70.0, 0.0), (1.0, 0.0), (-55.0, 5.0)),
+            ('he on the top (-10, 42), left: down the 45-degree slope to (-25, 35)', (-10.0, 42.0), (-1.0, 0.0),
+             (-25.0, 35.0)),
+            ('he on the 25-degree slope (60, 32.667), right: down it to (75, 25.667)', (60.0, 42.0 - 28.0 / 3.0),
+             (1.0, 0.0), (75.0, 42.0 - 28.0 * 35.0 / 60.0)),
+            ('he on the 25-degree slope (90, 18.667), left: up it to (75, 25.667)', (90.0, 42.0 - 28.0 * 50.0 / 60.0),
+             (-1.0, 0.0), (75.0, 42.0 - 28.0 * 35.0 / 60.0)),
+            ('he on the 25-degree slope (60, 32.667), down-right: on it', (60.0, 42.0 - 28.0 / 3.0), (0.7, -0.7), None),
+            ('he on the low flat (-100, 0), right: his X only (v15\'s flat ground)', (-100.0, 0.0), (1.0, 0.0),
+             (-100.0 + D, 0.0))):
+        g, tr = v16_km(r, me, None, frames=first_k + 4, stick=lambda k, s=st: s)
+        res = v16_where(g, tr)
+        got['tap: ' + what] = res
+        if report:
+            continue
+        if want is None:
+            check('v16 tap on a slope: %s' % what, (res[2], res[1] == res[3], res[4]), (True, True, 0))
+        else:
+            ok = (res[0], round(res[1], 3), res[2], res[4]) == (want[0], round(want[1], 3), True, 0)
+            check('v16 tap on a slope: %s, on the ground every frame after' % what, (res, ok), (res, True))
+            if 'X only' in what:
+                check('  his Y not set (X only, grounded throughout)', ([e for e in g.ev('set') if e[2] == 0x0f000001],
+                                                                        [e for e in g.log if e[1] == 'situation']),
+                      ([], []))
+    g, tr = v16_km(r, (150.0, 14.0), None, frames=first_k + 4, stick=lambda k: (1.0, 0.0))
+    got['tap: off the low flat\'s right end'] = (round(g.x, 3), round(g.y, 3), g.air)
+    if not report:
+        check('  he at the low flat\'s right end (150, 14), right: off it (X 165), in the air at his height',
+              got['tap: off the low flat\'s right end'], (165.0, 14.0, True))
+    # the cooldown: a direction held through a full charge, in the air, nobody to vanish to
+    g, tr = v16_km(r, (-200.0, 150.0), None, me_air=True, stick=lambda k: (1.0, 0.0))
+    art = [e[0] for e in g.ev('article')]
+    hides = [e[0] for e in g.ev('visibility') if e[2][1] == 0 and (not art or e[0] < art[0])]
+    got['cooldown'] = (len(hides), [b - a for a, b in zip(hides, hides[1:])])
+    if not report:
+        want = U16.taps(U16.KM_TAP_CD)
+        check('v16 tap cooldown %d (v15 %d): a direction held through a full charge: %d vanishes (v15 %d), one every %d '
+              'frames' % (U16.KM_TAP_CD, U15.KM_TAP_CD, len(want), len(U16.taps(U15.KM_TAP_CD)), U16.KM_TAP_CD),
+              got['cooldown'], (len(want), [U16.KM_TAP_CD] * (len(want) - 1)))
+    return got
+
+
+def v16_throw_tests(r, report=False):
+    """Changes 3-7: the wait in Fall, the cancel, the drift, neutral air, the back throw's directions"""
+    got = {}
+    g, vm, info = tv_run(r)
+    got['wait'] = (info.get('areq', 0) - info.get('placed_at', 0), [e[2] for e in g.ev('status')])
+    got['kin_fall'] = info.get('kin_fall')
+    got['kin_air'] = info.get('kin_air')
+    xy_sets = [e[0] for e in g.ev('set') if e[2] in (0x0f000000, 0x0f000001) and e[0] > info.get('placed_at', 0)]
+    got['held'] = xy_sets
+    if not report:
+        check('v16 throw vanish: he reappears in Fall (0xE), and the queued aerial (0x34) is asked from it %d frames later '
+              '(v15: the aerial asked at once, he reappeared in it)' % U16.TV_AIR_WAIT, got['wait'],
+              (U16.TV_AIR_WAIT, [0xE, 0x34]))
+        check('  his drift: Fall\'s main turns his air control on (KineticModule 0xB, 2; v15: none, his speeds zeroed in '
+              'the aerial\'s main), the aerial\'s main leaves his speeds alone (no KineticModule 0x11), nothing sets his '
+              'place after he reappears', ((0xB, 2) in (info.get('kin_fall') or []),
+                                           [k for k in info.get('kin_air') or [] if k[0] in (0x11, 0xC)], xy_sets),
+              (True, [], []))
+        check('  the queued aerial forward air (0x69) from Fall, its attack log the stick\'s (func_311: code 2)',
+              (info['placed'][3], g.stick_code == 0), (0x69, True))
+        dist, rad = tv_hitbox_check(info, 1)[:2]
+        check('  forward air still on its sweetspot with the wait (%.2f off, radius %g)' % (dist, rad), dist <= rad, True)
+    # the cancel
+    for what, ev, want_own in (
+            ('his own down air (attack + down) 2 frames after he reappears', {2: (0x34, 5)}, 0x6C),
+            ('his own neutral air 1 frame after', {1: (0x34, 1)}, 0x68),
+            ('his own up air 3 frames after (the last frame before the queued one)', {U16.TV_AIR_WAIT - 1: (0x34, 4)},
+             0x6B),
+            ('his neutral special (0x152) 2 frames after', {2: (0x152, 0)}, None),
+            ('a jump (JumpAerial 0xB) 1 frame after', {1: (0xB, 0)}, None),
+            ('an air dodge (EscapeAir 0x22) 2 frames after', {2: (0x22, 0)}, None)):
+        g, vm, info = tv_run(r, wait_event=ev, extra=60)
+        res = (info.get('own'), info.get('areq'), [e[2] for e in g.ev('status')], g.vars.get(U15.V_TV_Q, 0.0))
+        got['cancel: ' + what] = res
+        if not report:
+            check('v16 throw vanish cancel: %s: his (the input\'s), the queued aerial never asked, the state cleared'
+                  % what, res, (want_own, None, [0xE], 0.0))
+    g, vm, info = tv_run(r, extra=60)
+    g2 = [e for e in g.ev('status')]
+    if not report:
+        check('  nothing pressed: the queued aerial, once, then the state cleared', ([e[2] for e in g2],
+                                                                                     g.vars.get(U15.V_TV_Q, 0.0)),
+              ([0xE, 0x34], 0.0))
+    # neutral air
+    g, vm, info = tv_run(r, stick=(0.0, 0.0))
+    got['nair'] = info.get('placed', (0,) * 4)[3]
+    if not report:
+        dist, rad, rel, face, mot, oside = tv_hitbox_check(info, 5)
+        check('v16 neutral attack in the throw: neutral air (0x68), its clean hit (ID 1, frame 3, radius 4) on the '
+              'fighter (%.2f off), behind it, facing it' % dist, (mot, dist <= rad, rel * oside > 0, face == -(1.0 if oside > 0 else -1.0)),
+              (0x68, True, True, True))
+    # the back throw's directions
+    for side in (1.0, -1.0):
+        for when in (5, 50):
+            for what, sx, want in (('toward where the fighter is thrown (forward at its end)', -side, 0x69),
+                                   ('away from it (back)', side, 0x6A)):
+                g, vm, info = tv_run(r, motion=0x79, stick=(sx, 0.0), turn_at=THROW_REL[0x79], press_at=when, side=side,
+                                     kb=100.0, angle=40.0)
+                key = 'back throw: facing %s, frame %d, %s' % ('right' if side > 0 else 'left', when, what)
+                got[key] = info.get('placed', (0,) * 4)[3]
+                if not report:
+                    check('v16 %s + attack: %s' % (key, {0x69: 'forward air', 0x6A: 'back air'}[want]), got[key], want)
+        for motion in (0x78, 0x7A):
+            for what, sx, want in (('forward', side, 0x69), ('back', -side, 0x6A)):
+                g, vm, info = tv_run(r, motion=motion, stick=(sx, 0.0), side=side,
+                                     kb=90.0 if motion == 0x7A else 80.0, angle=85.0 if motion == 0x7A else 40.0)
+                key = '%s throw: facing %s, %s' % ('forward' if motion == 0x78 else 'up', 'right' if side > 0 else 'left',
+                                                   what)
+                got[key] = info.get('placed', (0,) * 4)[3]
+                if not report:
+                    check('  %s + attack: %s (unchanged)' % (key, {0x69: 'forward air', 0x6A: 'back air'}[want]),
+                          got[key], want)
+    return got
+
+
+def v16_tests(r):
+    v16_kame_tests(r)
+    v16_throw_tests(r)
 
 
 def script_tests(out, ts_out):
@@ -2724,6 +3056,7 @@ def main():
     reset_tests(r)
     ss_tests(r)
     v15_tests(r)                                         # v15: Secret Sensation from frame 0, the throw / Kamehameha vanishes
+    v16_tests(r)                                         # v16: the vanishes on slopes, the tap cooldown, the throw vanish's wait / cancel / drift / neutral air / back throw
     script_tests(out, ts_out)
     motion_tests(out, ts_out)
     effect_tests(out, ts_out)

@@ -7410,13 +7410,12 @@ int func_311()
 {
     int var0;
     int var1;
-    var0 = tv_motion();         // Ultra Instinct v15: the throw vanish's aerial (he is put behind the thrown fighter)
-    if (var0 != 0)
-    {
-        return var0;
-    }
     var0 = 0x68;
-    var1 = ControlModule(0x10);
+    var1 = tv_motion();         // Ultra Instinct v15 / v16: the throw vanish's queued aerial (asked from Fall), as the stick's
+    if (var1 == 0)
+    {
+        var1 = ControlModule(0x10);
+    }
     if (var1 == 0x1)
     {
         BattleObject(0xd, 0x2, 0xe);
@@ -10362,6 +10361,7 @@ void func_501()
 {
     func_502();
     rolloff_fall_speed(); // roll-off: speed carried off the ledge x rolloff_air_speed_mult() (universal mechanics)
+    tv_fall_main();       // Ultra Instinct v16: the throw vanish: he reappears here, behind the thrown fighter
     func_78(func_503);
 }
 
@@ -43537,12 +43537,18 @@ void ss_end()
 // frame from it on). The throw plays to its end; UI_TV_DELAY frames after it he vanishes (the lines and sound, hidden)
 // and his own aerial status (0x34, the queued motion: func_311) starts behind the thrown fighter where its predicted
 // path meets the aerial's placement hitbox on that hitbox's frame (tv_go / tv_place).
+// v16 (README "Ultra Instinct v16"; tools/supamario_ui16.py): attack with no direction queues neutral air (kind 5); the
+// back throw (UI_TV_BACK_MOTION) reads the stick along the way he faces at its end (the way he throws: forward + attack
+// -> forward air); the vanish asks Fall (0xE), whose main (tv_fall_main) puts him at his spot in his normal air state
+// (his drift, every air action: any attack / special by the input is his own and ends it), and UI_TV_AIR_WAIT frames
+// later, nothing else done, the queued aerial starts from Fall (air to air, as a normal aerial: his drift goes on).
 // State (TIMER_8-14; a timer counts down only above 0, so every value is kept negative):
-//   TIMER_8  UI_V_TV_Q    -(1 + kind + 8 phase + 64 csn): kind 0 none, 1-4 forward / back / up / down air; phase 0 in
-//                         the throw, 1 after it (the delay), 2 the vanish asked, 3 placed, 4 done (this throw); csn: the
-//                         C-stick seen in neutral in the throw. 0: nothing
+//   TIMER_8  UI_V_TV_Q    -(1 + kind + 8 phase + 64 csn): kind 0 none, 1-5 forward / back / up / down / neutral air;
+//                         phase 0 in the throw, 1 after it (the delay), 2 the vanish asked (Fall), 3 placed (in Fall,
+//                         waiting), 4 done (this throw), 5 the queued aerial asked, 6 it started; csn: the C-stick seen
+//                         in neutral in the throw. 0: nothing
 //   TIMER_9  UI_V_TV_SLOT -(slot + 16 launched): the thrown fighter (Thrown 0x44 nearest him) and whether it left 0x44
-//   TIMER_10 UI_V_TV_T    -frames since the throw's end (phase 2: since the vanish was asked)
+//   TIMER_10 UI_V_TV_T    -frames since the throw's end (phase 2: since the vanish was asked; 3: in Fall)
 //   TIMER_11 UI_V_TV_L    -the thrown fighter's frames in flight (frames it moved since leaving 0x44: hitlag left out)
 //   TIMER_12 / 13         its last place (phase 2: his spot), -(value + UI_TV_OFS)
 //   TIMER_14 UI_V_TV_AUX  phase 0: his facing at the throw's start; 1: his X at the throw's end; 2: the facing to take
@@ -43751,8 +43757,8 @@ UI_TV_FALL_TABLE
 }
 
 // the queued aerial's placement hitbox (tools/supamario_ui15.py AERIAL: forward air's sweetspot at frame 17, back air's
-// clean hit, up air's and down air's first active frame): its frame, its centre in his model space at it (forward along
-// his facing, up), its radius, the motion
+// clean hit, up air's and down air's first active frame; v16 tools/supamario_ui16.py: neutral air's clean hit, frame 3):
+// its frame, its centre in his model space at it (forward along his facing, up), its radius, the aerial
 int tv_frame(int kind)
 {
     if (kind == 0x1)
@@ -43766,6 +43772,10 @@ int tv_frame(int kind)
     if (kind == 0x3)
     {
         return UI_TV_A3;
+    }
+    if (kind == 0x5)
+    {
+        return UI_TV_A5;
     }
     return UI_TV_A4;
 }
@@ -43784,6 +43794,10 @@ float tv_fwd(int kind)
     {
         return UI_TV_F3;
     }
+    if (kind == 0x5)
+    {
+        return UI_TV_F5;
+    }
     return UI_TV_F4;
 }
 
@@ -43800,6 +43814,10 @@ float tv_up(int kind)
     if (kind == 0x3)
     {
         return UI_TV_U3;
+    }
+    if (kind == 0x5)
+    {
+        return UI_TV_U5;
     }
     return UI_TV_U4;
 }
@@ -43818,24 +43836,22 @@ float tv_r(int kind)
     {
         return UI_TV_R3;
     }
+    if (kind == 0x5)
+    {
+        return UI_TV_R5;
+    }
     return UI_TV_R4;
 }
 
-int tv_motion_of(int kind)
+// v16: the aerial as func_311's stick code (ControlModule(0x10): 1 neutral, 2 forward, 3 back, 4 up, 5 down air), so the
+// queued one comes out exactly as the stick's (its motion and its attack log, BattleObject 0xD)
+int tv_stick_code(int kind)
 {
-    if (kind == 0x1)
+    if (kind == 0x5)
     {
-        return UI_TV_M1;
+        return 0x1;
     }
-    if (kind == 0x2)
-    {
-        return UI_TV_M2;
-    }
-    if (kind == 0x3)
-    {
-        return UI_TV_M3;
-    }
-    return UI_TV_M4;
+    return kind + 0x1;
 }
 
 // the thrown fighter followed: its launch (the first frame out of 0x44), its frames in flight (it moved), its last place
@@ -43929,7 +43945,7 @@ float ui_inside_y(float y)
 // it (t), at least UI_TV_MIN_BEHIND but never more than half its radius past t (the point stays in the hitbox): forward
 // air at its sweetspot's reach, up air behind and under it, down air behind and over it. His height: the hitbox's on
 // that frame, his own fall over the aerial's frames taken off (his gravity from rest). Stored: TIMER_12 / 13 his spot,
-// TIMER_14 the facing
+// TIMER_14 the facing. v16: his fall counted from his reappearing (in Fall, UI_TV_AIR_WAIT frames) to the hitbox's frame
 void tv_place(int kind, float tx, float ty)
 {
     float side;
@@ -43977,7 +43993,7 @@ void tv_place(int kind, float tx, float ty)
     vy = 0.0f;
     fall = 0.0f;
     i = 0;
-    while (i < tv_frame(kind))
+    while (i < UI_TV_AIR_WAIT + tv_frame(kind))
     {
         vy = vy + g;
         if (vy > gf)
@@ -44002,8 +44018,9 @@ void tv_place(int kind, float tx, float ty)
 
 // the vanish (UI_TV_DELAY frames after the throw): the thrown fighter's path predicted to the placement hitbox's frame
 // (Smash 4's: its knockback speed less UI_TV_KB_DECAY a frame along its line; its gravity apart, from 0 at the launch,
-// its gravity more a frame up to its max fall; a solid floor met on the way: it lands there), he goes (lines, sound, hidden) and his aerial is asked (func_311 picks
-// the motion and puts him there)
+// its gravity more a frame up to its max fall; a solid floor met on the way: it lands there, v16: on the frame's step), he goes (lines, sound, hidden) and his aerial is asked (func_311 picks
+// the motion and puts him there). v16: Fall is asked (tv_fall_main puts him there; already in Fall: there at once) and the
+// path is predicted UI_TV_AIR_WAIT frames further (the aerial starts that much after he reappears)
 void tv_go(int kind, int s)
 {
     float x;
@@ -44018,6 +44035,8 @@ void tv_go(int kind, int s)
     float ky;
     float m;
     float k;
+    float px;
+    float py;
     int h;
     int i;
     x = tv_sx(s);
@@ -44045,7 +44064,7 @@ void tv_go(int kind, int s)
         gs = 0.0f;
         g = 0.0f;
     }
-    h = 0x1 + tv_frame(kind);
+    h = 0x1 + UI_TV_AIR_WAIT + tv_frame(kind);
     i = 0;
     while (i < h)
     {
@@ -44066,15 +44085,19 @@ void tv_go(int kind, int s)
         {
             gs = 0.0f - gf;
         }
+        px = x;
+        py = y;
         x = x + kx;
         y = y + ky + gs;
         i = i + 0x1;
-    }
-    // it lands on the way (the stage's floor between its place now and the predicted one): there, on the ground
-    if (ui_line(tv_sx(s), tv_sy(s) + 0.1f, x, y, 1.0f) == 1.0f)
-    {
-        x = WorkModuleF(0, 0x0f0003d6);
-        y = WorkModuleF(0, 0x0f0003d7);
+        // it lands on the way: there, on the ground (v16: met on each frame's step of the path; v15 tested one line
+        // from its place to the predicted end, off by the arc's bend, more over v16's longer prediction)
+        if (ky + gs < 0.0f && ui_line(px, py, x, y, 1.0f) == 1.0f)
+        {
+            x = WorkModuleF(0, 0x0f0003d6);
+            y = WorkModuleF(0, 0x0f0003d7);
+            i = h;
+        }
     }
     tv_place(kind, x, y + UI_TV_OPP_MID);
     EffectModule(0x2710, UI_FX_VANISH, UI_BONE_HIP, 0, 0, 0, 0, 0, 0, UI_VANISH_SIZE, 0, 0, 0, 0, 0, 0, 0x1);
@@ -44082,7 +44105,12 @@ void tv_go(int kind, int s)
     VisibilityModule(0x2710, 0);
     tv_set(kind, 0x2, 0);
     tv_cnt_put(UI_V_TV_T, 0);
-    func_16(0x34, 0);
+    if (WorkModuleF(0, 0x0F0000A2) == UI_TV_ST_FALL)
+    {
+        tv_fall_main();                                 // v16: in Fall already (asking it again would change nothing)
+        return;
+    }
+    func_16(0xe, 0);                                    // v16: Fall (v15: the aerial at once)
 }
 
 // every frame, transformed (ui_tick)
@@ -44123,18 +44151,36 @@ void tv_tick(float st)
         }
         return;
     }
+    if (ph >= 0x5)
+    {
+        tv_clear();                                     // v16: the queued aerial asked (started, or something else won): over
+        return;
+    }
     if (ph == 0x3)
     {
-        tv_clear();                                     // placed (func_311): over
+        // v16: placed, in Fall (his drift, every air action): anything else (his own attack / special by the input, a
+        // jump, an air dodge, a hit, a landing) ends it; UI_TV_AIR_WAIT frames of Fall -> the queued aerial
+        if (st != UI_TV_ST_FALL)
+        {
+            tv_clear();
+            return;
+        }
+        t = tv_cnt(UI_V_TV_T) + 0x1;
+        tv_cnt_put(UI_V_TV_T, t);
+        if (t >= UI_TV_AIR_WAIT)
+        {
+            tv_set(kind, 0x5, 0);
+            func_16(0x34, 0);
+        }
         return;
     }
     if (ph == 0x2)
     {
         t = tv_cnt(UI_V_TV_T) + 0x1;
         tv_cnt_put(UI_V_TV_T, t);
-        if (t > UI_TV_FAIL || st != 52.0f && tv_passive(st) == 0)
+        if (t > UI_TV_FAIL || tv_passive(st) == 0)
         {
-            tv_clear();                                 // the aerial never started (a hit on that frame): shown again
+            tv_clear();                                 // Fall never started (a hit on that frame): shown again
         }
         return;
     }
@@ -44165,11 +44211,19 @@ void tv_tick(float st)
             if (kind == 0)
             {
                 face0 = tv_get(UI_V_TV_AUX);
+                if (WorkModule(0x6, 0x11000002) == UI_TV_BACK_MOTION)
+                {
+                    face0 = 0.0f - face0;               // v16: the back throw: along the way he faces at its end
+                }
                 cx = WorkModuleF(0, 0x0f000261) * face0;
                 cy = WorkModuleF(0, 0x0f000113);
                 if (WorkModuleF(0, 0x0f000108) > 0.5f)
                 {
                     kind = tv_dir(WorkModuleF(0, 0x0f000260) * face0, WorkModuleF(0, 0x0f000111), UI_TV_DIR_MIN);
+                    if (kind == 0)
+                    {
+                        kind = 0x5;                     // v16: no direction: neutral air
+                    }
                 }
                 if (kind == 0 && csn != 0)
                 {
@@ -44219,27 +44273,41 @@ void tv_tick(float st)
     tv_track(s);
 }
 
-// the aerial's main (func_311, its motion): the vanish asked -> he is put at his spot, facing as tv_place said, still,
-// shown with the lines; the queued aerial's motion. 0: not a vanish (the stick's aerial as before)
-int tv_motion()
+// v16: Fall's main (func_501): the vanish asked -> he is put at his spot, facing as tv_place said, still (from rest: the
+// prediction's fall), his air drift on (energy 2: KineticModule 0xB, as ss_land), shown with the lines; then
+// UI_TV_AIR_WAIT frames of his normal air state (tv_tick)
+void tv_fall_main()
 {
-    int kind;
     if (tv_code() == 0 || tv_phase() != 0x2)
     {
-        return 0;
+        return;
     }
-    kind = tv_kind();
-    func_94();
     WorkModule(0, tv_get(UI_V_TV_PX), 0x0f000000);
     WorkModule(0, tv_get(UI_V_TV_PY), 0x0f000001);
     ui_face(tv_get(UI_V_TV_AUX));
     KineticModule(0x11, 0x3, 0.0f, 0.0f);
     KineticModule(0x11, 0x2, 0.0f, 0.0f);
     KineticModule(0x11, 0x1, 0.0f);
+    KineticModule(0xb, 0x2);
     VisibilityModule(0x2710, 0x1);
     EffectModule(0x2710, UI_FX_VANISH, UI_BONE_HIP, 0, 0, 0, 0, 0, 0, UI_VANISH_SIZE, 0, 0, 0, 0, 0, 0, 0x1);
-    tv_set(kind, 0x3, 0);
-    return tv_motion_of(kind);
+    tv_set(tv_kind(), 0x3, 0);
+    tv_cnt_put(UI_V_TV_T, 0);
+}
+
+// the aerial's main (func_311): the queued aerial asked from Fall (tv_tick) -> its stick code (func_311 picks its motion
+// and attack log as for the stick's); his place and speeds are left alone (his drift goes on). 0: not the vanish's (the
+// stick's aerial as before: his own attack during the wait)
+int tv_motion()
+{
+    int kind;
+    if (tv_code() == 0 || tv_phase() != 0x5)
+    {
+        return 0;
+    }
+    kind = tv_kind();
+    tv_set(kind, 0x6, 0);
+    return tv_stick_code(kind);
 }
 
 // ---- the Kamehameha's vanishes (km_*, status 0x152's loop; transformed only). Status floats: 0x01000010 the tap's
@@ -44271,14 +44339,24 @@ void km_lines()
     EffectModule(0x2710, UI_FX_VANISH, UI_BONE_HIP, 0, 0, 0, 0, 0, 0, UI_VANISH_SIZE, 0, 0, 0, 0, 0, 0, 0x1);
 }
 
-// he is put at (x, y): on the ground with it within UI_GROUND_DY of his height, the X only (the ground holds him); else
-// there in the air (his speeds stopped: the charge's float goes on, kame_n_air; a floor under it: he lands on it)
-void km_put(float x, float y, int onfloor)
+// he is put at (x, y), (x, y) on a floor (onfloor) or in the air. v16 (README "Ultra Instinct v16": v15 put only his X
+// while grounded with the spot within UI_GROUND_DY of his height, and the game keeps a grounded fighter on the floor
+// line he stands on whatever his position says: on a slope (another line) he stayed at his old line's height, in the
+// slope or over it, held there): a tap on the ground whose floor is at his height (within UI_KM_FLAT_DY: the floor he
+// stands on) his X only, as v15; any other spot on a floor (the full-charge vanish's always): in the air UI_KM_LAND_LIFT
+// over it falling at UI_KM_LAND_V, so the game's own landing puts him on that floor's line this frame (the status's
+// situation change gives him its ground motion / kinetics, func_2258); not on a floor: there in the air (his speeds
+// stopped: the charge's float goes on, kame_n_air)
+void km_put(float x, float y, int onfloor, int full)
 {
-    if (global18 == 0 && tv_abs(y - WorkModuleF(0, 0x0f000001)) <= UI_GROUND_DY)
+    if (onfloor != 0 && full == 0 && global18 == 0 && tv_abs(y - WorkModuleF(0, 0x0f000001)) <= UI_KM_FLAT_DY)
     {
         WorkModule(0, x, 0x0f000000);
         return;
+    }
+    if (onfloor != 0)
+    {
+        y = y + UI_KM_LAND_LIFT;
     }
     WorkModule(0, x, 0x0f000000);
     WorkModule(0, y, 0x0f000001);
@@ -44289,11 +44367,17 @@ void km_put(float x, float y, int onfloor)
     }
     cb_speed(0.0f, 0.0f);
     KineticModule(0x11, 0x2, 0.0f, 0.0f);
+    if (onfloor != 0)
+    {
+        KineticModule(0x11, 0x1, 0.0f - UI_KM_LAND_V);
+    }
 }
 
 // a tap vanish: (dx, dy) on screen, stopped short of the stage on the way (from UI_KM_LIFT over his feet: a floor -> on
 // it, a ceiling -> his feet UI_KM_HEAD under it, a wall -> UI_KM_MARGIN back; down, the platforms count too), never into
-// the ground, inside the blast zone
+// the ground, inside the blast zone. v16: on the ground sideways, along his floor (up / down a slope: km_slope; v15's
+// line at his knees met an uphill slope a few units ahead and stopped him there); a grounded tap not up ends on the floor
+// under its end (to UI_KM_TAP_DROP under it), else in the air
 void km_move(float dx, float dy)
 {
     float x0;
@@ -44306,6 +44390,16 @@ void km_move(float dx, float dy)
     int onfloor;
     x0 = WorkModuleF(0, 0x0f000000);
     y0 = WorkModuleF(0, 0x0f000001);
+    if (global18 == 0 && dy == 0.0f)
+    {
+        x1 = ui_inside_x(x0 + dx);
+        y1 = km_slope(x0, y0, x1);
+        if (y1 > UI_KM_NONE + 1.0f)
+        {
+            km_go(x1, y1, 0x1);                         // v16: walked along his floor
+            return;
+        }
+    }
     x1 = x0 + dx;
     y1 = y0 + dy;
     onfloor = 0;
@@ -44333,16 +44427,33 @@ void km_move(float dx, float dy)
         y1 = WorkModuleF(0, 0x0f0003d7) - UI_KM_LIFT - dy * back;
     }
     x1 = ui_inside_x(x1);
-    if (onfloor == 0 && ui_line(x1, y1 + UI_KM_LIFT, x1, y1, solid) == 1.0f)
+    if (global18 == 0 && dy <= 0.0f)
+    {
+        // v16: on the ground, not up: on the floor under the end (a slope down: to UI_KM_TAP_DROP under it; the
+        // platforms count), else in the air (off a ledge)
+        onfloor = 0;
+        if (ui_line(x1, y1 + UI_KM_LIFT, x1, y1 - UI_KM_TAP_DROP, 0.0f) == 1.0f)
+        {
+            y1 = WorkModuleF(0, 0x0f0003d7);
+            onfloor = 0x1;
+        }
+    }
+    else if (onfloor == 0 && ui_line(x1, y1 + UI_KM_LIFT, x1, y1, solid) == 1.0f)
     {
         y1 = WorkModuleF(0, 0x0f0003d7);        // the end under a floor (a slope): on it
         onfloor = 0x1;
     }
+    km_go(x1, y1, onfloor);
+}
+
+// a tap vanish's move: the lines and sound where he was, hidden UI_KM_HIDE frames, put there (km_put)
+void km_go(float x1, float y1, int onfloor)
+{
     y1 = ui_inside_y(y1);
     km_lines();
     SoundModule(0x2710, UI_SND_VANISH);
     VisibilityModule(0x2710, 0);
-    km_put(x1, y1, onfloor);
+    km_put(x1, y1, onfloor, 0);
     WorkModule(0, UI_KM_HIDE, 0x01000011);
 }
 
@@ -44457,9 +44568,42 @@ int km_nearest()
     return best;
 }
 
+// v16: the floor from feet at (ox, oy) followed to x in UI_KM_WALK_N steps, as walking it (each step's floor within
+// UI_KM_SLOPE x the step + UI_KM_WALK_PAD over or under the last one's: a floor slope is at most 53.1 degrees, normal Y
+// >= 0.6; the platforms count): its height at x; UI_KM_NONE when the floor ends or turns into a wall on the way (a
+// ledge, a platform's edge, a step up or down)
+float km_slope(float ox, float oy, float x)
+{
+    float cy;
+    float xi;
+    float step;
+    float lim;
+    int i;
+    cy = oy;
+    xi = ox;
+    step = (x - ox) / UI_KM_WALK_NF;
+    lim = tv_abs(step) * UI_KM_SLOPE + UI_KM_WALK_PAD;
+    i = 0;
+    while (i < UI_KM_WALK_N)
+    {
+        xi = xi + step;
+        if (ui_line(xi, cy + lim, xi, cy - lim, 0.0f) != 1.0f)
+        {
+            return UI_KM_NONE;
+        }
+        cy = WorkModuleF(0, 0x0f0003d7);
+        i = i + 0x1;
+    }
+    return cy;
+}
+
 // the full-charge vanish (state 1, the motion playing on to the beam): UI_KM_LEAD_HIDE frames before the beam he goes
 // (lines, sound, hidden); UI_KM_LEAD frames before it he is put UI_KM_DIST from the nearest live opponent on his own side
-// of it, at its height, facing it (on a floor there -> on the ground), shown with the lines
+// of it, at its height, facing it (on a floor there -> on the ground), shown with the lines. v16 (slopes): the floor
+// there found from UI_KM_PROBE_UP over its height (v15 30: a slope rising more than that over UI_KM_DIST left him in the
+// air inside it); beside a grounded opponent, a floor lower than that followed down from its feet (km_slope: a slope;
+// off a ledge / a platform's edge he stays in the air at its height, as v15); on a floor he lands on it (km_put, never
+// his X only)
 void km_full()
 {
     float ph;
@@ -44469,6 +44613,7 @@ void km_full()
     float d;
     float x;
     float y;
+    float fy;
     int s;
     int onfloor;
     ph = WorkModuleF(0, 0x01000013);
@@ -44508,8 +44653,17 @@ void km_full()
                 y = WorkModuleF(0, 0x0f0003d7);
                 onfloor = 0x1;
             }
+            else if (WorkModuleF(0, 0x0f000156 + 0x20 * s) < 0.5f)
+            {
+                fy = km_slope(ox, oy, x);               // v16: down the slope it stands on
+                if (fy > UI_KM_NONE + 1.0f)
+                {
+                    y = fy;
+                    onfloor = 0x1;
+                }
+            }
             y = ui_inside_y(y);
-            km_put(x, y, onfloor);
+            km_put(x, y, onfloor, 0x1);
             ui_face(0.0f - d);
             WorkModule(0, 1.0f, 0x01000012);
         }
