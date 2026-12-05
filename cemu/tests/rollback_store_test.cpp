@@ -3291,9 +3291,17 @@ static void NetTape(uint32 frames)
 }
 
 // one frame's pad reads (live: the tape's replay writes the buffer first, as Det_TapePad does) and writes that depend on them
+static sint64 g_resHeapBumpAt = -1;               // 0122: the frame whose live step allocates in the file resource heap
 static void NetStep(PPCInterpreter_t& cpu, uint64 k, bool rerun)
 {
 	s_frame = k;
+	if (!rerun && (sint64)k == g_resHeapBumpAt)
+	{
+		uint32 used;                                  // its used bytes (+0xB8) go up, as an allocation's would
+		memcpy(&used, memory_base + RB_RESHEAP + 0xB8, 4);
+		used = _swapEndianU32(_swapEndianU32(used) + 0x40);
+		memcpy(memory_base + RB_RESHEAP + 0xB8, &used, 4);
+	}
 	s_rbInStepNow = true;
 	auto it = s_tapeFrameFirst.find(((uint64)s_sessionIndex << 32) | k);
 	for (uint32 i = 0; it != s_tapeFrameFirst.end() && i < 2; i++)
@@ -3469,6 +3477,78 @@ static void TestNet0120()
 }
 
 // 0120: CEMU_SMASH4_NET: unset, the defaults stay; stress: the net mode, the first attribution at 120, corrections from 123
+// 0122: the file resource heap's control block (in .data, its blocks outside the snapshot): a correction back past a change of it
+// is declined (run 66's crash), the window is 0 near it, and without its fill words the guard is off
+static void TestResHeap0122()
+{
+	PPCInterpreter_t cpu{};
+	const uint64 N = 40;
+	auto block = [](bool fill) {
+		memset(memory_base + RB_RESHEAP, 0, RB_RESHEAP_SIZE);
+		for (uint32 i = 1; i <= 8 && fill; i++)
+		{
+			const uint32 w = _swapEndianU32(RB_RESHEAP_FILL);
+			memcpy(memory_base + RB_RESHEAP + i * 4, &w, 4);
+		}
+		const uint32 size = _swapEndianU32(0x1CC00000);
+		memcpy(memory_base + RB_RESHEAP + 0xB4, &size, 4);
+	};
+	// the run without the session (the same frames, the same allocation at frame 20)
+	block(true);
+	NetSetup(N);
+	s_rbMode = RB_SAVE;
+	g_resHeapBumpAt = 20;
+	for (uint64 k = 1; k <= N; k++)
+	{
+		NetStep(cpu, k, false);
+		RbSave(k + 1, true);
+	}
+	const std::vector<uint8> straight = Snap();
+	auto Same = [](const std::vector<uint8>& want) { // as TestNet0120's: the regions' bytes, the left-out ones aside
+		const std::vector<uint8> now = Snap();
+		uint64 bad = 0;
+		for (auto& r : s_rbRegions)
+			for (uint32 a = r.pstart; a < r.pend; a++)
+			{
+				const size_t i = (size_t)(r.firstPage + (a - r.pstart) / RB_PAGE) * RB_PAGE + (a & (RB_PAGE - 1));
+				if (!Excluded(a))
+					bad += now[i] != want[i];
+			}
+		return bad == 0;
+	};
+	// the stress session: the loads at the boundaries of frames 20 - 22 go back to save points 18 - 20, before the allocation
+	block(true);
+	NetSetup(N);
+	CHECK(RbResHeapArm() && s_rbResHeapOn && s_rbResHeapSkips == 0);
+	RbSave(1, true);                                  // the first save again, now with the block's hash
+	g_resHeapBumpAt = 20;
+	NetRun(cpu, 1, 19);
+	CHECK(s_net.Active() && s_rbResHeapSkips == 0 && s_net.Window() == 4);
+	NetRun(cpu, 20, 22);
+	CHECK(s_rbResHeapSkips == 3 && s_rbResHeapFirst == 20 && s_netSt.declinedRefused == 3 && s_netResHeapAt == 21 && s_net.Window() == 0);
+	NetRun(cpu, 23, N);
+	const auto& st = s_net.GetStats();
+	CHECK(s_net.Active() && s_netSt.desyncs == 0 && st.declined == 3 && s_netSt.batches == st.loads - 3 && s_net.Window() == 4);
+	CHECK(s_rbResHeapSkips == 3 && Same(straight));
+	printf("0122: the file resource heap changed at frame 20: %llu corrections declined (frames 20 - 22), the window 0 to 25, no desync, "
+		"the same state\n", (unsigned long long)s_rbResHeapSkips);
+	RbNetEnd("the test's end");
+	// no fill words (another executable): the guard is off, every correction made
+	block(false);
+	NetSetup(N);
+	CHECK(!RbResHeapArm() && !s_rbResHeapOn && RbResHeapHash() == 0);
+	NetRun(cpu, 1, N);
+	CHECK(s_rbResHeapSkips == 0 && s_net.GetStats().declined == 0 && s_netSt.batches == N - 5);
+	RbNetEnd("the test's end");
+	g_resHeapBumpAt = -1;
+	s_rbResHeapOn = false;
+	memset(memory_base + RB_RESHEAP, 0, RB_RESHEAP_SIZE);
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_frame = 0;
+}
 static void TestNetSettings()
 {
 	const char* names[] = { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_CHECK", "CEMU_SMASH4_NET_WINDOW", "CEMU_SMASH4_RB", "CEMU_SMASH4_RB_ATTRIB_AT",
@@ -3487,13 +3567,13 @@ static void TestNetSettings()
 	Rb_ReadSettings();
 	RbNetReadSettings();
 	CHECK(s_rbMode == RB_NET && s_netCfg.kind == Smash4Net::Kind::Stress && s_netCfg.checkDistance == 4 && s_netCfg.window == 4 && s_netReach == 4);
-	CHECK(s_rbAttribFirst == 120 && s_rbFrom == 123);
+	CHECK(s_rbAttribFirst == 120 && s_rbFrom == 240);  // 0122: corrections from RB_FROM's default, as in phase 2 (0121: 123)
 	setenv("CEMU_SMASH4_NET_CHECK", "40", 1);
 	setenv("CEMU_SMASH4_RB_ATTRIB_AT", "100", 1);
-	setenv("CEMU_SMASH4_RB_FROM", "240", 1);
+	setenv("CEMU_SMASH4_RB_FROM", "123", 1);
 	Rb_ReadSettings();
 	RbNetReadSettings();
-	CHECK(s_netCfg.checkDistance == 12 && s_netReach == 12 && s_rbAttribFirst == 100 && s_rbFrom == 240);
+	CHECK(s_netCfg.checkDistance == 12 && s_netReach == 12 && s_rbAttribFirst == 100 && s_rbFrom == 123);
 	setenv("CEMU_SMASH4_NET", "host", 1);             // stage 2's
 	Rb_ReadSettings();
 	RbNetReadSettings();
@@ -4016,6 +4096,7 @@ int main()
 	TestRemovedSettings();                               // 0107 -
 	TestNetSettings();                                   // 0120
 	TestNet0120();
+	TestResHeap0122();                                   // 0122
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

@@ -222,7 +222,8 @@ proves the event mapping with the truth we already have, without a network.
   the match's end, and for the reach's frames after a save made with a render thread busy (a "parked" frame can't be gone back to).
   A declined correction is answered with the held saves (the frames stay as they ran: their checksums are the first run's, so GekkoNet
   compares like with like). In net mode the first attribution moves to frame 120 (`RB_ATTRIB_AT=120` unless given) and corrections
-  start at 123 (`RB_FROM`, unless given), in the countdown.
+  start at 123 (`RB_FROM`, unless given), in the countdown. **0122 changed this** (run 66 crashed there, "Run 66 crash" below):
+  corrections start at `RB_FROM`'s own default, 240, as in phase 2.
 - **The reach** is `max(check distance, window)`; the save ring is that plus 3.
 - **The end**: the match's end (`s_matchOver`) ends the session (`NET ... end` line); so does a desync, a stall over 5 s, a refused
   mapping, or the tape stopping.
@@ -235,7 +236,8 @@ What differs from the plan above:
   says so.
 - **`gekko_set_input_prediction_window` does nothing in a stress session** (it doesn't predict). The window is still set (0 where a
   correction would be declined, and counted) for stage 2, and in stage 1 the corrections inside it are declined instead.
-- **Rollbacks from frame 123**, in the countdown: phase 2 never rolled back there (its corrections started at 240).
+- **Rollbacks from frame 123**, in the countdown: phase 2 never rolled back there (its corrections started at 240). Run 66 crashed
+  there; 0122 moved them back to 240 ("Run 66 crash").
 - **A stress session at check distance 4 loads and re-runs 3 frames on every frame** (each update loads `C - 4`, re-runs `C - 3` to
   `C - 1` and advances `C`): about three times P188's re-run frames and four times its restores. 60 fps isn't sure (phase 2's 4-frame
   batches took about 7.5 ms). P193 (check distance 2: one frame re-run a frame) is the lighter check. A deeper check distance isn't
@@ -295,6 +297,99 @@ For the record, not pass / fail: P192's draws against P191's (`compare_fxdraws.p
 If P192 misses 60 fps but P193 holds it and both keep the G checksum, the mapping is proven and the cost of a batch every frame is
 the open item (a game session only corrects on a wrong guess, as P189 / P190 do). A G mismatch or a desync points at the mapping
 (0121) first: the desync's V / VF lines and dump say which values differ between the runs.
+
+## Run 66 crash: the file resource heap (0122)
+
+**What happened.** The user: "Both tests crashed after GO!". P192 and P193 both crashed at session 1 frame 227, on the logic thread
+outside the step (the draw side), in the same guest function (entered at `0x032D2B18`):
+- P192 read guest `0x00000010` at `lwz r4, 0x10(r31)` (`0x032D2278`, r31 = 0) after the batch back to save point 225;
+- P193 wrote guest `0x01FFFFE8` from `0x032D23DC`'s callee while re-running frame 228 after a restore to 228.
+
+Before that, every frame from 123 on had been corrected: 4 (P192) or 2 (P193) frames back on every frame, through the countdown and
+GO!. Phase 2's corrections never started before 240 (`RB_FROM`'s default: "the match clock starts at about 220").
+
+**The cause.** The code at `0x032D2xxx` is the game's own heap allocator. In both crashes its object is r30 = `0x10577064`: the
+**file resource heap**. The boot code makes it at `0x033FA2A0` (`0x032D2DAC(0x10577064, start, size 0x1CC00000 from 0x02010AF8, ...)`;
+`docs/native-notes.md`'s "file resource heap"). The function at `0x032D2B18` is a free: it merges the block with its neighbours,
+updates the used bytes at `+0xB8` and unlinks blocks (`lwz r0, 0(r31)` / `stw r0, 0(r4)` ...). The heap is split across the
+snapshot's edge:
+- its control block, 0xC0 bytes at `0x10577064` (eight fill words `0xDEADBEA1` at `+0x04` - `+0x20`, the list pointers at `+0x9C` -
+  `+0xA8`, the size at `+0xB4`, the used bytes at `+0xB8`), is in `.data`, inside the snapshot (region `data`);
+- its blocks, their headers and its bin table (`+0x34`, the first 0x838 bytes of its memory) are in its own memory, past the
+  snapshot's regions ("the resource heap", left out; the crashing blocks were at `0x226420E8` / `0x1EC880E8`, the snapshot's
+  regions end at `0x1AA00000` below the effect heap).
+
+So a restore back past one of the heap's allocations or frees puts the control block back and leaves the blocks as they are. The
+next allocation or free then walks a list that doesn't match: a null `next` in P192, a block header with a garbage size in P193.
+Around GO! the game allocates or frees in this heap. Phase 2 never went back past those frames, so this never showed. It isn't
+GekkoNet's mapping, and nothing ran ahead of its frame: "the last restore: frame 228" is the K line's frame (the step return the
+batch started at), and the crash's "frame 227" is the frame the draw side was on, as the G lines number them (`G 1 226` comes after
+`K 1 227`).
+
+**The fix (0122).**
+- Every save keeps a hash of the heap's control block. A rollback whose save points, from its target to now, don't all match the
+  block now is skipped; in net mode the correction is declined, and its held saves answer GekkoNet. This holds in every mode, so a
+  mid-match load (a Final Smash's files, phase 5) can't do this either.
+- In net mode the window is 0 for the reach's frames after such a change (stage 2's game sessions then wait instead of predicting
+  past it).
+- The guard is armed only when the block's fill words are there; otherwise one session line says it isn't.
+- It logs the first skips as `[rb] rollback at frame N skipped: the file resource heap ... since save point P ... (0122)`, and at the
+  session's end `[rb] 0122: N rollbacks skipped (corrections declined) ..., the first at frame F`.
+- Net mode's corrections start at `RB_FROM`'s own default again, 240 as in phase 2 (0121 had made it the attribution's end, 123).
+  The plan only moved the attribution into the countdown, and that stays (120 - 122). Before 240 the window is 0: in a game session
+  GekkoNet waits for the inputs there instead of predicting, and in the countdown nobody moves.
+
+Checked here:
+- `rollback_store_test.cpp`'s `TestResHeap0122`: a real stress session with the heap's used bytes changed in frame 20's step. The
+  loads at frames 20 - 22 are declined (3, the first at frame 20), the window is 0 to frame 25, there is no desync, and the state is
+  byte for byte the run without the session. Without the fill words the guard is off and every correction is made.
+- `TestNetSettings`: stress's defaults are 120 / 240 and `RB_FROM=123` is taken.
+- All the tests pass, also with AddressSanitizer and UBSan, and `Smash4Probe.cpp` has no warning with `-Wall -Wextra`.
+- 0101 - 0122 apply at `29f2f1f` and give the tree they were made in (git tree `7350076`).
+- With `CEMU_SMASH4_NET` unset, the startup log is byte for byte 0119's for run 65's four sessions' settings, the bare and empty
+  environments and the removed settings.
+
+What this can't show here: whether the heap really changes in the frames around GO! (the logs carry no trace of it; the crash is in
+its code, with its object, after the first restores across those frames). P196 shows it: with corrections from 123 again, 0122's
+skips must appear around frames 220 - 228, and the game must not crash.
+
+## Run 67: P194 - P196, by hand (run 66 again, on 0122)
+
+On the build with 0101 - 0122 (`cemu/README.md`, "GekkoNet (0120 - 0121)" and its "0122" part). The newest green run on
+`claude/msc-c-moveset-code-rbda9p` (Actions):
+- `patches-applied.txt` lists `0101-smash4-hooks-cpu-memory.patch` to `0122-smash4-resource-heap-guard.patch`;
+- `bats-included.txt` lists the `P194_` to `P196_` bats;
+- `THIRD_PARTY_NOTICES.txt` is there.
+
+Keep `tape_C8.bin` and `P1_smash4_checksums.log` in Cemu's log folder. Each session: the same match as in C8 (Smash, 1 minute
+timed, items off, **Kongo Jungle 64**, DK vs a level 9 CPU Mario); don't touch the controller once it starts; let it play through
+the results back to the main menu, wait about a minute, close Cemu. Run P194, P195, then P196.
+
+| Session | Mode | What it tests | Watch for |
+|---|---|---|---|
+| P194 | `NET=stress`, `NET_CHECK=4`, corrections from 240, FXDRAWS as P188 | run 66's P192 on 0122: the event mapping at the planned depth | 60 fps above all; effects, sound, DK snapping |
+| P195 | `NET=stress`, `NET_CHECK=2`, corrections from 240 | run 66's P193 on 0122, lighter | the same |
+| P196 | `NET=stress`, `NET_CHECK=4`, `RB_FROM=123` (corrections in the countdown, as run 66) | 0122's guard where run 66 crashed | that it gets past GO!; the same |
+
+The bats set only the test's own settings: the seeds, the tape, the G checksum against P1, the dumps, `RB_ATTRIB_AT=120`,
+`RB_EFFECTS=rewind`, P194's FXDRAWS and P196's `RB_FROM`. Send every `P194_` to `P196_` file, zipped.
+
+**What it decides** (passes when all hold):
+- no crash in any of the three;
+- the G checksum identical to P1's on every match frame in all three (the first mismatch after the match only);
+- no `[net] GekkoNet: DESYNC` line, no `# GekkoNet desync` in the checksum logs, no `[gekko] error` line;
+- each checksum log's `NET ... end` line says `why the match ended`; there is no `NET ... ended` line; `tokens_refused 0`,
+  `inputs_not_tape 0`, `pads_differing 0`;
+- P194 / P195: `loads` about 3,800, `declined` about 240 (the loads before frame 240; a few more near a save made with a render
+  thread busy), `batches` the rest (about 3,580); `rolling_frames` about 3 a load in P194 and 1 in P195. No 0122 line is expected:
+  one would mean the heap changes during the match too (not a failure, but it's reported);
+- P196: 0122's skips around GO! (`[rb] rollback at frame N skipped: the file resource heap ...`, N about 220 - 230, and the
+  end-of-session `[rb] 0122: ...` count). The diagnosis stands only if they're there and P196 doesn't crash;
+- no `[rb] removed setting` line in any startup log;
+- the user sees no effect, sound or HUD problem, and 60 fps (P194 / P196 re-run 3 frames on every frame: "Stage 1 as built").
+
+If P196 still crashes at GO! with no 0122 line, the diagnosis is wrong: send its logs and dump. P194 / P195 then decide the event
+mapping on their own, since they no longer correct before 240.
 
 ## Stage 2: two Cemu instances on one PC (loopback)
 

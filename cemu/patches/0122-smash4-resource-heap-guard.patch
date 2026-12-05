@@ -1,0 +1,153 @@
+Smash 4 rollback netplay, phase 3 stage 1, run 66's crash: no rollback back past the file resource heap's allocations or frees,
+and net mode's corrections from frame 240. Run 66 (P192 / P193, GekkoNet's stress session with corrections from frame 123) crashed
+at frame 227 in the file resource heap's code (0x032D2xxx, a free walking a broken block list) after the first corrections across
+the countdown's end. That heap (made at boot by 0x032D2DAC, 0x1CC00000 bytes) has its control block in .data (0x10577064, 0xC0
+bytes: in the snapshot) and its blocks in its own memory (not in it): a restore back past one of its allocations or frees put the
+control block back and left the blocks. Now every save keeps the control block's hash and a rollback (a correction: declined)
+whose save points don't all match the block now is skipped, in every mode; net mode's window is 0 near such a change; armed only
+when the block's fill words (0xDEADBEA1 at +0x04 - +0x20) are there, else one session line. Net mode's RB_FROM is RB_FROM's own
+default again (240, phase 2's; 0121 made it the attribution's end, 123); the first attribution stays at 120. NET unset: the startup
+log as before.
+Applied after 0121 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_rollback_store_test.sh (TestResHeap0122).
+cemu/README.md "0122: the file resource heap guard", docs/rollback-phase3.md "Run 66 crash" and "Run 67".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 5248847..59888ec 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3210,6 +3210,7 @@ namespace Smash4Probe
+ 		uint64 foreignAtStart = 0;                   // the foreign heap op count at its start
+ 		uint64 workAtStart = 0;                      // 0032: the resource threads' slices at its start
+ 		uint64 streamAtStart = 0;                    // 0054: the sound stream's slices and file commands at its start
++		uint64 resHeapAtStart = 0;                   // 0122: the file resource heap's control block (its hash) at its start
+ 		bool deltaValid = false;                     // pages / pre: what the frame wrote, as pre-images (taken at the next save)
+ 		bool merged = false;                         // 0063: its re-run save was merged into an earlier one's: no state of its own
+ 		std::vector<uint32> pages;
+@@ -4354,6 +4355,38 @@ namespace Smash4Probe
+ 	static void RbTdOnSave(uint64 k);                 // 0020
+ 	static bool RbHeapsCheck(const char* where);      // 0023
+ 	static void RbStopAfterBatch(const std::string& why); // 0024
++	// 0122: the file resource heap. Run 66 (P192 / P193, GekkoNet's stress session with corrections from frame 123) crashed at
++	// frame 227, both times in this heap's code (0x032D2xxx: a free walking a broken block list) on the logic thread's draw side,
++	// after the first corrections across the countdown's end. The heap (made at boot by 0x032D2DAC from 0x033FA2A0, 0x1CC00000
++	// bytes, getter 0x02010AF8) keeps its control block in .data (0x10577064, 0xC0 bytes: the list pointers at +0x9C - +0xA8, the
++	// used bytes at +0xB8) - inside the snapshot - while its blocks, their headers and its bin table are in the heap's own memory,
++	// outside it. A restore back past one of its allocations or frees puts the control block back and leaves the blocks as they
++	// are: the next allocation or free walks a list that no longer matches. Phase 2's corrections started at 240 and never
++	// crossed one. Now a rollback (a correction in net mode) back past a change of the control block is skipped (declined): its
++	// hash is kept with every save, and every save point from the target to now, and the block now, must match. Armed only when
++	// the block is there (its eight fill words, 0xDEADBEA1, at +0x04 - +0x20).
++	constexpr uint32 RB_RESHEAP = 0x10577064, RB_RESHEAP_SIZE = 0xC0, RB_RESHEAP_FILL = 0xDEADBEA1;
++	static bool s_rbResHeapOn = false;
++	static uint64 s_rbResHeapSkips = 0, s_rbResHeapFirst = 0;
++	static bool RbResHeapArm()
++	{
++		s_rbResHeapSkips = s_rbResHeapFirst = 0;
++		const uint8* p = memory_base + RB_RESHEAP;
++		bool ok = true;
++		for (uint32 i = 1; i <= 8; i++)
++		{
++			uint32 w;
++			memcpy(&w, p + i * 4, 4);
++			ok = ok && _swapEndianU32(w) == RB_RESHEAP_FILL;
++		}
++		s_rbResHeapOn = ok;
++		return ok;
++	}
++	static uint64 RbResHeapHash()
++	{
++		return s_rbResHeapOn ? HashBytes(memory_base + RB_RESHEAP, RB_RESHEAP_SIZE, 0x0122) : 0;
++	}
++
+ 	static void RbSave(uint64 k, bool live)
+ 	{
+ 		RbStageSet(RBS_SAVE);                         // 0037
+@@ -4453,6 +4486,7 @@ namespace Smash4Probe
+ 			r.foreignAtStart = s_rbForeign.load();
+ 			r.workAtStart = s_rbWork.load();          // 0032
+ 			r.streamAtStart = s_rbStreamWork.load();  // 0054
++			r.resHeapAtStart = RbResHeapHash();       // 0122
+ 		}
+ 		const sint64 dt = NowNs() - t0;
+ 		RbPhAdd(live ? RBP_SV_COPY_LIVE : RBP_SV_COPY_RR, NowNs() - tHooks); // 0060
+@@ -11522,6 +11556,22 @@ namespace Smash4Probe
+ 			RbSkip("another thread allocated or freed in a restored heap since the target frame", s_rbSt.skipForeign);
+ 			return false;
+ 		}
++		if (s_rbResHeapOn)                            // 0122: no restore back past the file resource heap's allocations or frees
++		{
++			const uint64 h = RbResHeapHash();
++			uint64 changed = 0;
++			for (uint64 k = p0; k <= P && !changed; k++)
++				if (RbRec(k).resHeapAtStart != h)
++					changed = k;
++			if (changed)
++			{
++				if (!s_rbResHeapSkips)
++					s_rbResHeapFirst = K;
++				RbSkip(fmt::format("the file resource heap (control block 0x{:08x}, its blocks outside the snapshot) allocated or freed "
++					"since save point {} (its block at save point {} isn't the one now) (0122)", RB_RESHEAP, p0, changed).c_str(), s_rbResHeapSkips);
++				return false;
++			}
++		}
+ 		if (s_rbSkipLoading != RB_LOADSKIP_OFF && !s_rbLoadSkipOff && RbRec(p0).workAtStart != s_rbWork.load())
+ 		{
+ 			RbSkip(s_rbSkipLoading == RB_LOADSKIP_FILES ? "the game issued a file command since the target frame (0033)"
+@@ -11854,6 +11904,7 @@ namespace Smash4Probe
+ 	static uint32 s_netGenNext = 1;
+ 	static bool s_netNeedBoundary = false;            // a correction started without the next frame's input (the boundary again after it)
+ 	static uint64 s_netUnparkedAt = 0;                // the last save point taken with a render thread busy (the window is 0 near it)
++	static uint64 s_netResHeapAt = 0;                 // 0122: the last save point after a change of the file resource heap
+ 	static uint32 (*s_netChecksumFn)(std::vector<std::string>*) = nullptr; // the tests' state checksum (else the folded G)
+ 	struct RbNetStats
+ 	{
+@@ -12157,7 +12208,10 @@ namespace Smash4Probe
+ 		// the window (stage 2's game sessions; a stress session doesn't predict): 0 where a correction would be declined
+ 		if (!s_rbParkNames.empty() && RbHave(K + 1) && !RbRec(K + 1).parked)
+ 			s_netUnparkedAt = K + 1;
+-		const bool zero = RbNetWindowZeroWhy(K + 1) || (s_netUnparkedAt && K + 1 <= s_netUnparkedAt + s_netReach);
++		if (RbHave(K) && RbHave(K + 1) && RbRec(K).resHeapAtStart != RbRec(K + 1).resHeapAtStart)
++			s_netResHeapAt = K + 1;                   // 0122: the file resource heap changed in frame K: no correction back past it
++		const bool zero = RbNetWindowZeroWhy(K + 1) || (s_netUnparkedAt && K + 1 <= s_netUnparkedAt + s_netReach)
++			|| (s_netResHeapAt && K + 1 <= s_netResHeapAt + s_netReach);
+ 		s_net.SetWindow(zero ? 0 : s_netCfg.window);
+ 		uint8 in[8];
+ 		RbNetEncode(K + 1, in);
+@@ -12186,6 +12240,7 @@ namespace Smash4Probe
+ 		s_netGenNext = 1;
+ 		s_netNeedBoundary = false;
+ 		s_netUnparkedAt = 0;
++		s_netResHeapAt = 0;
+ 		s_netSt = RbNetStats();
+ 	}
+ 
+@@ -12214,8 +12269,8 @@ namespace Smash4Probe
+ 		s_rbMode = RB_NET;
+ 		if (!Setting("CEMU_SMASH4_RB_ATTRIB_AT"))
+ 			s_rbAttribFirst = 120;                    // in the countdown (docs/rollback-phase3.md, "Things phase 2 skips")
+-		if (!Setting("CEMU_SMASH4_RB_FROM"))
+-			s_rbFrom = s_rbAttribFirst + s_rbAttribFrames;
++		// 0122: corrections from RB_FROM's default (240) as in phase 2, not from the attribution's end (0121: 123): run 66's
++		// corrections across the countdown's end went back past the file resource heap's frees (above); the window is 0 before it
+ 	}
+ 
+ 	// the main loop's step call returned (0x033FA7E8): the frame's end
+@@ -12893,6 +12948,9 @@ namespace Smash4Probe
+ 			return;
+ 		RbNetEnd("the battle session ended");        // 0120
+ 		RbNetLog("end of");
++		if (s_rbResHeapSkips)                         // 0122
++			Log("[rb] 0122: {} rollbacks skipped (corrections declined) for the file resource heap's allocations or frees, the first at "
++				"frame {}", s_rbResHeapSkips, s_rbResHeapFirst);
+ 		RbLogStats("end of");
+ 		RbWorkLog("end of");                          // 0033
+ 		RbRenderWaitLog("end of");                    // 0035
+@@ -13053,6 +13111,9 @@ namespace Smash4Probe
+ 			s_rbMode = RB_SAVE;
+ 		}
+ 		RbNetSessionReset();                          // 0120
++		if (!RbResHeapArm())                          // 0122
++			Log("[rb] 0122: the file resource heap's control block isn't at 0x{:08x} (its fill words differ): rollbacks aren't kept "
++				"from going back past its allocations", RB_RESHEAP);
+ 		if (s_rbMode == RB_NET && (s_tapeMode != 2 || !s_replayOn))
+ 		{
+ 			Log("[net] the stress session needs a tape being replayed (it's player 1's input): snapshots only (save) this session");

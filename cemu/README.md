@@ -4,8 +4,8 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0121 (phase 3's fold, "The folded stack
-  (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below).
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0122 (phase 3's fold, "The folded stack
+  (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -21,6 +21,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0107-smash4-fold-present-wait.patch` - `patches/0119-smash4-fold-gpu-check.patch` | Dead code out, one family each, and a startup line for each removed setting given (the list below) |
 | `patches/0120-smash4-gekkonet-build.patch` | Phase 3 stage 1, 1 of 2: GekkoNet's `GekkoLib` in the build (static, linked into CemuCafe), and `src/Cafe/Smash4/Smash4Net.h` / `.cpp`: a GekkoNet session and the mapping of its events onto the probe's saves, restores and re-runs (nothing calls it yet) |
 | `patches/0121-smash4-net-stress.patch` | Phase 3 stage 1, 2 of 2: `CEMU_SMASH4_NET=stress`, a `GekkoStressSession` driving the rollbacks (the mode `net`); NET unset changes nothing |
+| `patches/0122-smash4-resource-heap-guard.patch` | Run 66's crash: no rollback back past the file resource heap's allocations or frees (its control block is in the snapshot, its blocks aren't), in every mode; net mode's corrections from 240 again |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -141,6 +142,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0118-smash4-fold-fxjump-detect
 git apply path\to\Smash4ModdingTests\cemu\patches\0119-smash4-fold-gpu-check.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0120-smash4-gekkonet-build.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0121-smash4-net-stress.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0122-smash4-resource-heap-guard.patch
 git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
 git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
@@ -3565,7 +3567,7 @@ dump, and ends the session; so does the match's end.
 | `CEMU_SMASH4_NET` | unset / `0` / `off` (default), `stress` | `stress`: a `GekkoStressSession` drives the rollbacks (`CEMU_SMASH4_RB` is then ignored, with a line; the tape must replay). Other values: a line, no session (stage 2 adds the game sessions) |
 | `CEMU_SMASH4_NET_CHECK` | 1 - 12, default 4 | the stress session's check distance: each update loads that many frames back and re-runs the frames between |
 | `CEMU_SMASH4_NET_WINDOW` | 0 - 8, default 4 | the prediction window (a game session's; a stress session doesn't predict). The reach and the save ring follow `max(check, window)` |
-| `CEMU_SMASH4_RB_ATTRIB_AT`, `CEMU_SMASH4_RB_FROM` | as before | in net mode their defaults are 120 and 123 (the countdown) instead of 230 and 240 |
+| `CEMU_SMASH4_RB_ATTRIB_AT`, `CEMU_SMASH4_RB_FROM` | as before | in net mode the attribution's default is 120 (the countdown) instead of 230; `RB_FROM` keeps its default, 240 (0121 made it 123: run 66 crashed, 0122 below) |
 
 The log: a `[net] GekkoNet (0120, commit 5d7b05c) drives the rollbacks: ...` startup line (net mode only), `[net] session N: ...`
 when it starts, `[net] frame N: ...` every 600 frames and `[net] end of frame N: ...` (loads, frames re-run, declined, batches,
@@ -3581,7 +3583,7 @@ bash cemu/tests/run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR
 bash cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE_DIR GEKKONET_DIR
 ```
 
-`CEMU_TREE` is Cemu at `29f2f1f` with 0101 - 0121 applied, `GEKKONET_DIR` a GekkoNet checkout at the pinned commit (both scripts
+`CEMU_TREE` is Cemu at `29f2f1f` with 0101 - 0122 applied, `GEKKONET_DIR` a GekkoNet checkout at the pinned commit (both scripts
 build `GekkoLib` from it); `RB_TEST_ASAN=1` adds AddressSanitizer and UBSan. `net_mapping_test.cpp` drives a real `GekkoStressSession`
 against a fake game (a counter and its checksum) at check distances 4, 2 and 8 (the Save / Load / Advance order, the token's round
 trip, the final state the straight run's), a desync (logged, the session ended), declined corrections, a real `GekkoGameSession`'s
@@ -3595,12 +3597,40 @@ AddressSanitizer and UBSan; `Smash4Probe.cpp` and `Smash4Net.cpp` have no warnin
 and from 0121 is the same byte for byte for run 65's four sessions' settings, the bare and empty environments and the removed
 settings. Run 66 (P192 - P193, `cemu/phase3/`) is the confirmation run (`docs/rollback-phase3.md`, "Run 66").
 
+Built with MSVC on Actions: run 47507534501 (commit bfa0845; every step passed, GekkoNet's `GekkoLib` and asio included). The
+artifact's `patches-applied.txt` lists 0101 - 0121. Run 66 on it crashed just after GO! in both sessions: 0122 below.
+
 Built with MSVC on Actions: run 47507534501 (commit bfa0845; every step passed, GekkoLib and asio included). The artifact's
 `patches-applied.txt` lists 0101 - 0121 only, `bats-included.txt` has P192 and P193, `built-from-commit.txt` says bfa0845, and
 `THIRD_PARTY_NOTICES.txt` (GekkoNet BSD-2, asio BSL-1.0, zpp_bits MIT) is in it.
 
+### 0122: the file resource heap guard (run 66's crash)
+
+Run 66's P192 and P193 crashed at frame 227, just after GO!, in the game's heap code (`0x032D2xxx`) freeing into the file resource
+heap (`docs/rollback-phase3.md`, "Run 66 crash"). That heap's control block is in `.data` (`0x10577064`, 0xC0 bytes, in the
+snapshot) and its blocks are in its own memory (not in it), so a restore back past one of its allocations or frees desynchronised
+the two. 0121's corrections from frame 123 went back past the countdown's end, where the game uses it; phase 2's from 240 never had.
+
+- Every save keeps the control block's hash. A rollback whose save points, from its target to now, don't all match the block now
+  is skipped (in net mode the correction is declined), in every mode.
+- In net mode the window is 0 for the reach's frames after such a change.
+- It logs `[rb] rollback at frame N skipped: the file resource heap ... (0122)` (the first 8 skips) and, at the session's end,
+  `[rb] 0122: N rollbacks skipped ...`.
+- It is armed only when the block's fill words (`0xDEADBEA1` at `+0x04` - `+0x20`) are there; otherwise one session line says so.
+- Net mode's `RB_FROM` is its default again (240); the first attribution stays at 120.
+
+Checked here:
+- `TestResHeap0122`: a real stress session with the heap changed in frame 20 declines the 3 loads back past it, the window is 0
+  to 25, there is no desync, and the state is the run without the session's. Without the fill words the guard is off.
+- `TestNetSettings`: 120 / 240.
+- Both test files pass, also with AddressSanitizer and UBSan; `Smash4Probe.cpp` has no warning; 0101 - 0122 apply at `29f2f1f`
+  (git tree `7350076`).
+- With NET unset the startup log is 0119's byte for byte.
+- Run 67 (P194 - P196) is the confirmation; P196 corrects in the countdown again on purpose (`RB_FROM=123`), to show the guard
+  where run 66 crashed.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0121), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0122), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
