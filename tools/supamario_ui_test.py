@@ -978,6 +978,7 @@ def ss_tests(r):
 # order of the hook and the status's main; the throw vanish (tv_*); the transformed Kamehameha's vanishes (km_*)
 import supamario_ui15 as U15  # noqa: E402
 import supamario_ui16 as U16  # noqa: E402
+import supamario_ui17 as U17  # noqa: E402
 
 V15_STAGE = [  # (x0, y0, x1, y1, normal x, normal y, passable): a block (floor y 0, x -80..80, sides, bottom y -40) and
     (-80.0, 0.0, 80.0, 0.0, 0.0, 1.0, False),            # a passable platform (y 30, x -30..0)
@@ -1180,7 +1181,7 @@ class Victim:
 
 def tv_run(r, motion=0x78, press_at=5, stick=(1.0, 0.0), cstick=None, kb=80.0, angle=40.0, kind=3, side=1.0,
            form=2000.0, after=None, victim_event=None, hitlag=4, g0_first=True, turn_at=None, extra=40, x0=0.0,
-           skip_main=False, wait_event=None):
+           skip_main=False, wait_event=None, hook_first=None, stick_now=1, stick_seq=None, press_cstick=None):
     """Supamario (slot 1, at x0 on the floor facing `side`) throws slot 2 (kind) with `motion`; attack pressed at
     throw frame press_at with the stick (x on screen, y) (cstick: {frame: (x, y)} instead); the victim released at the
     throw's frame, launched kb at angle (mirrored by `side`); after: {frame after the throw: status} (his own); the
@@ -1190,7 +1191,11 @@ def tv_run(r, motion=0x78, press_at=5, stick=(1.0, 0.0), cstick=None, kb=80.0, a
     from Fall later: its main run ('areq', 'entry' its first frame, 'kin_air'). A v15 build asks the aerial at once (its
     main places him: placed_at = areq). wait_event: {frames after he reappeared: (status, stick code)}: the player's own
     action in Fall that frame (after the hook, as Fall's loop): 0x34 with that stick code (his own aerial, its main run:
-    'own'), any other status (a special, a jump, ...) just taken"""
+    'own'), any other status (a special, a jump, ...) just taken.
+    v17: hook_first ('new' / 'old'): the game's other order: a status the vanish asks starts on the next frame, its main
+    after that frame's hook (which reads the new status, or still the old one); stick_now: ControlModule(0x10) at the
+    vanish's aerial main (the stick then: 1 = let go); stick_seq: {throw frame: (x, y)} the stick without a press;
+    press_cstick: the C-stick (x, y) on the press frame"""
     g = Game15(status=0x3E, damage=150.0, x=x0, y=0.0, face=side)
     g.vars[C.V_FORM], g.vars[B.V_AURA] = form, 999.0
     g.iw[0x11000002] = motion
@@ -1200,8 +1205,11 @@ def tv_run(r, motion=0x78, press_at=5, stick=(1.0, 0.0), cstick=None, kb=80.0, a
     v = None
     n = THROW_LEN[motion]
     info = {'throw_end': None, 'req': None, 'path': {}, 'vis': []}
+    pending = None
     for k in range(n + U15.TV_DELAY + extra):
         g.n = k
+        if pending is not None and hook_first == 'new':
+            g.status = pending                    # the asked status in place before this frame's hook
         vm.g[18] = 2 if g.air else 0
         if k == THROW_REL[motion] and op['status'] == 0x44:
             ang = angle if side > 0 else 180.0 - angle
@@ -1222,9 +1230,13 @@ def tv_run(r, motion=0x78, press_at=5, stick=(1.0, 0.0), cstick=None, kb=80.0, a
         info['path'][k] = (op['x'], op['y'], op['sit'])
         for key in (0x0F000108, 0x0F000260, 0x0F000111, 0x0F000261, 0x0F000113):
             g.vars[key] = 0.0
+        if g.status == 0x3E and stick_seq and k in stick_seq:
+            g.vars[0x0F000260], g.vars[0x0F000111] = stick_seq[k]
         if g.status == 0x3E and k == press_at and cstick is None:
             g.vars[0x0F000108] = 1.0
             g.vars[0x0F000260], g.vars[0x0F000111] = stick
+            if press_cstick is not None:
+                g.vars[0x0F000261], g.vars[0x0F000113] = press_cstick
         if g.status == 0x3E and cstick is not None and k in cstick:
             g.vars[0x0F000261], g.vars[0x0F000113] = cstick[k]
         if k == n:
@@ -1237,6 +1249,8 @@ def tv_run(r, motion=0x78, press_at=5, stick=(1.0, 0.0), cstick=None, kb=80.0, a
         g.req = None
         r.call(vm, 'func_82')
         me['x'], me['y'] = g.x, g.y
+        if pending is not None:                   # v17: hook_first: the asked status's main after the hook
+            g.req, pending = pending, None
         if wait_event and info.get('placed_at') is not None and g.status == 0xE and \
                 k - info['placed_at'] in wait_event:
             st_, code_ = wait_event[k - info['placed_at']]      # the player's own action (Fall's loop: after the hook)
@@ -1251,8 +1265,16 @@ def tv_run(r, motion=0x78, press_at=5, stick=(1.0, 0.0), cstick=None, kb=80.0, a
         if (g.req == 0x34 and info['req'] is None or g.req == 0xE and info['req'] is None) and skip_main:
             info['req'] = k
             g.status = 0x46
-        elif g.req == 0xE and info['req'] is None:                # v16: the vanish asks Fall
-            info['req'] = k
+        elif hook_first and g.req in (0xE, 0x34) and info.get('asked_%x' % g.req) is None and \
+                not (g.req == 0x34 and info.get('own_at') == k):
+            info['asked_%x' % g.req] = k          # v17: asked now, its main on the next frame after the hook
+            if info['req'] is None:
+                info['req'] = k
+            pending = g.req
+            g.req = None
+        elif g.req == 0xE and info.get('placed_at') is None:     # v16: the vanish asks Fall
+            if info['req'] is None:
+                info['req'] = k
             g.status, g.air = 0xE, True
             vm.g[18] = 2
             r.call(vm, 'func_501')
@@ -1262,12 +1284,12 @@ def tv_run(r, motion=0x78, press_at=5, stick=(1.0, 0.0), cstick=None, kb=80.0, a
             me['x'], me['y'], me['face'], me['status'] = g.x, g.y, g.face, 0xE
             info['vanish_frame'] = k
         elif g.req == 0x34 and info.get('areq') is None:
-            v15_ = info['req'] is None                            # a v15 build: the aerial at once, its main places him
-            if v15_:
+            v15_ = info.get('placed_at') is None                  # a v15 build: the aerial at once, its main places him
+            if info['req'] is None:
                 info['req'] = k
             info['areq'] = k
             g.status, g.air = 0x34, True
-            g.stick_code = 0
+            g.stick_code = stick_now              # v17: the stick now (1: let go)
             vm.g[18] = 2
             n_log = len(g.log)
             r.call(vm, 'func_310')
@@ -1293,9 +1315,12 @@ def tv_hitbox_check(info, kind_dir, gs=0.08715, fs=1.5):
     x, y, face, mot = info['placed']
     at = info['entry'] + a['frame']
     fall, vy = 0.0, 0.0
-    for _ in range(at - info['placed_at'] - 1):
+    lag = info['placed_at'] - info['req']     # v17: Fall's main a frame late (the hook first): put that much lower
+    for i in range(at - info['req'] - 1):
         vy = min(vy + gs, fs)
         fall += vy
+        if i == lag - 1:
+            y += fall                         # his spot (the fall model from the vanish)
     hx, hy = x + face * fwd, y - fall + up
     ox, oy = info['path'][at][:2]
     oy += U15.TV_OPP_MID
@@ -1315,11 +1340,11 @@ def v15_throw_tests(r):
           ([e for e in g.ev('status') if e[0] < req], req - end + 1, info['vis'][:1]), ([], D, [(req, 0)]))
     check('  the press emptied his buffer every throw frame from it on and on the first frame after (BUFFER_CLEAR)',
           sorted({e[0] for e in g.ev('set') if e[2] == 0x0F0003C9}), list(range(5, end)) + [end])
-    check('  the vanish: lines and the vanish sound where he was, hidden; (v16) Fall (0xE) asked, on its main shown with '
-          'the lines at the new spot; then the aerial (0x34) asked from Fall',
+    check('  the vanish: lines and the vanish sound where he was, hidden; (v16) Fall (0xE) asked; (v17) still hidden at '
+          'his spot %d frames, then the aerial (0x34) asked from Fall, its main shows him with the lines' % U17.TV_HIDE,
           ([(e[0], e[2]) for e in g.ev('effect') if e[2] == 0x2710 and e[3] == B.fx_id('vanish')],
            [e[0] for e in g.ev('sound')], info['vis'], [e[2] for e in g.ev('status')]),
-          ([(req, 0x2710), (req, 0x2710)], [req], [(req, 0), (req, 1)], [0xE, 0x34]))
+          ([(req, 0x2710), (req + U17.TV_HIDE, 0x2710)], [req], [(req, 0), (req + U17.TV_HIDE, 1)], [0xE, 0x34]))
     check('  its motion the queued aerial\'s: forward air (0x69); airborne', (info['placed'][3], g.air), (0x69, True))
     # the prediction against the simulated launch: every direction, several knockbacks / weights / throws / sides
     import fighter_param as FP
@@ -1879,23 +1904,23 @@ def v16_throw_tests(r, report=False):
     xy_sets = [e[0] for e in g.ev('set') if e[2] in (0x0f000000, 0x0f000001) and e[0] > info.get('placed_at', 0)]
     got['held'] = xy_sets
     if not report:
-        check('v16 throw vanish: he reappears in Fall (0xE), and the queued aerial (0x34) is asked from it %d frames later '
-              '(v15: the aerial asked at once, he reappeared in it)' % U16.TV_AIR_WAIT, got['wait'],
-              (U16.TV_AIR_WAIT, [0xE, 0x34]))
+        check('v16 throw vanish: he is placed in Fall (0xE), and the queued aerial (0x34) is asked from it %d frames later '
+              '(v15: the aerial asked at once; v17: hidden those frames, U17.TV_HIDE)' % U17.TV_HIDE, got['wait'],
+              (U17.TV_HIDE, [0xE, 0x34]))
         check('  his drift: Fall\'s main turns his air control on (KineticModule 0xB, 2; v15: none, his speeds zeroed in '
               'the aerial\'s main), the aerial\'s main leaves his speeds alone (no KineticModule 0x11), nothing sets his '
               'place after he reappears', ((0xB, 2) in (info.get('kin_fall') or []),
                                            [k for k in info.get('kin_air') or [] if k[0] in (0x11, 0xC)], xy_sets),
               (True, [], []))
-        check('  the queued aerial forward air (0x69) from Fall, its attack log the stick\'s (func_311: code 2)',
-              (info['placed'][3], g.stick_code == 0), (0x69, True))
+        check('  the queued aerial forward air (0x69) from Fall (func_311 given its code 2, not the stick\'s now)',
+              info['placed'][3], 0x69)
         dist, rad = tv_hitbox_check(info, 1)[:2]
         check('  forward air still on its sweetspot with the wait (%.2f off, radius %g)' % (dist, rad), dist <= rad, True)
     # the cancel
     for what, ev, want_own in (
             ('his own down air (attack + down) 2 frames after he reappears', {2: (0x34, 5)}, 0x6C),
             ('his own neutral air 1 frame after', {1: (0x34, 1)}, 0x68),
-            ('his own up air 3 frames after (the last frame before the queued one)', {U16.TV_AIR_WAIT - 1: (0x34, 4)},
+            ('his own up air 3 frames after (the last frame before the queued one)', {U17.TV_HIDE - 1: (0x34, 4)},
              0x6B),
             ('his neutral special (0x152) 2 frames after', {2: (0x152, 0)}, None),
             ('a jump (JumpAerial 0xB) 1 frame after', {1: (0xB, 0)}, None),
@@ -1947,6 +1972,148 @@ def v16_throw_tests(r, report=False):
 def v16_tests(r):
     v16_kame_tests(r)
     v16_throw_tests(r)
+
+
+# ===================================================================
+# v17 (fighters/supamario/README.md "Ultra Instinct v17"): the queued aerial kept for its main whatever the order of the
+# hook and the main (v16: neutral air every time in game), hidden longer, the press with no direction's grace
+V17_STICK = {1: (1.0, 0.0), 2: (-1.0, 0.0), 3: (0.0, 1.0), 4: (0.0, -1.0), 5: (0.0, 0.0)}
+V17_NAME = {1: 'forward air', 2: 'back air', 3: 'up air', 4: 'down air', 5: 'neutral air'}
+
+
+def v17_throw_tests(r, report=False):
+    got = {}
+    D, H, GR = U15.TV_DELAY, U17.TV_HIDE, U17.TV_NAIR_GRACE
+    # 1. the queued direction decides, the stick let go after the press, every order of the hook and the main
+    bad, n = [], 0
+    for order in (None, 'new', 'old'):
+        for motion in (0x78, 0x79, 0x7A):
+            for side in (1.0, -1.0):
+                for d in (1, 2, 3, 4, 5):
+                    sx, sy = V17_STICK[d]
+                    st = (sx * side * (-1.0 if motion == 0x79 else 1.0), sy)
+                    g, vm, info = tv_run(r, motion=motion, stick=st, side=side, hook_first=order,
+                                         turn_at=THROW_REL[0x79] if motion == 0x79 else None,
+                                         kb=90.0 if motion == 0x7A else 80.0, angle=85.0 if motion == 0x7A else 40.0)
+                    m = info.get('placed', (0,) * 4)[3]
+                    n += 1
+                    if m != U16.AIR_MOTION[d]:
+                        bad.append((order or 'main first', hex(motion), side, V17_NAME[d], hex(m or 0)))
+    got['queue'] = (n, bad)
+    if not report:
+        check('v17 throw vanish: the queued aerial (attack + forward / back / up / down / none, the stick let go after '
+              'the press) is the one that comes out in every order of the per-frame hook and the aerial\'s main (its main '
+              'the frame it is asked; the next frame after the hook, the hook reading the new status or still Fall: v16 '
+              'cleared the queue on that hook and func_311 read the let-go stick, neutral air), forward / back / up '
+              'throws, both facings (%d throws)' % n, bad, [])
+    bad = []
+    for order in (None, 'new', 'old'):
+        for d in (1, 2, 3, 4):
+            cs = V17_STICK[d]
+            g, vm, info = tv_run(r, cstick={k: ((0.0, 0.0) if k < 8 else cs) for k in range(28)}, hook_first=order)
+            m = info.get('placed', (0,) * 4)[3]
+            if m != U16.AIR_MOTION[d]:
+                bad.append((order or 'main first', V17_NAME[d], hex(m or 0)))
+    got['cstick'] = bad
+    if not report:
+        check('  the C-stick flicked each way (from neutral): that aerial, in every order', bad, [])
+    # 2. the stick's position never overrides it, only a new press
+    bad = []
+    for order in (None, 'new', 'old'):
+        for now in (1, 3, 5):                       # the stick at the aerial's main: let go / back / down
+            g, vm, info = tv_run(r, stick=(1.0, 0.0), stick_now=now, hook_first=order)
+            if info.get('placed', (0,) * 4)[3] != 0x69:
+                bad.append((order or 'main first', now, hex(info.get('placed', (0,) * 4)[3] or 0)))
+    got['stick_now'] = bad
+    if not report:
+        check('  forward air queued, the stick let go / held back / held down when it starts (no press): still forward '
+              'air', bad, [])
+    for what, ev, want in (('an attack press with down (his down air)', {2: (0x34, 5)}, 0x6C),
+                           ('an attack press with no direction (his neutral air)', {1: (0x34, 1)}, 0x68)):
+        g, vm, info = tv_run(r, wait_event=ev, extra=40)
+        shown = [f for f, v in info['vis'] if v == 1]
+        got['own: ' + what] = (info.get('own'), info.get('areq'), shown[:1] == [info.get('own_at')])
+        if not report:
+            check('  hidden, %s: his own aerial, shown at its start, the queued one never asked' % what,
+                  got['own: ' + what], (want, None, True))
+    for what, ev in (('hit (Damage 0x46)', {2: (0x46, 0)}), ('a special (0x152)', {1: (0x152, 0)}),
+                     ('a jump (0xB)', {3: (0xB, 0)})):
+        g, vm, info = tv_run(r, wait_event=ev, extra=40)
+        shown = [f for f, v in info['vis'] if v == 1]
+        got['other: ' + what] = (shown[:1], info.get('areq'), g.vars.get(U15.V_TV_Q, 0.0))
+        if not report:
+            check('  hidden, %s: shown (at most a frame later, with the lines), the queued aerial never asked, the state '
+                  'cleared' % what, (len(shown) == 1 and 0 <= shown[0] - info['own_at'] <= 1, info.get('areq'),
+                                     g.vars.get(U15.V_TV_Q, 0.0)), (True, None, 0.0))
+    # 3. the timing
+    for order in (None, 'new'):
+        g, vm, info = tv_run(r, hook_first=order)
+        hide = [f for f, v in info['vis'] if v == 0]
+        shown = [f for f, v in info['vis'] if v == 1]
+        got['timing %s' % (order or 'main first')] = (hide[0] - info['throw_end'] + 1, shown[0] - hide[0],
+                                                     info['areq'] - shown[0], info['entry'] - info['throw_end'])
+        if not report:
+            check('v17 timing (%s): he vanishes %d frames after the throw\'s end (v15\'s, unchanged), stays hidden %d '
+                  'frames (v15 / v16: shown the frame he was placed), reappears in the queued aerial (no idle frames: v16 '
+                  'stood %d in Fall, shown); the aerial\'s first frame %d after the throw\'s end in either order (Fall\'s '
+                  'main late by L: the aerial asked L sooner)' % (
+                      order and 'the main a frame after the ask' or 'the main the frame it is asked', D, H,
+                      U16.TV_AIR_WAIT, D + H), got['timing %s' % (order or 'main first')], (D, H, 0, D + H))
+    # the prediction in the other order: the 50-throw sweep per aerial, the mains a frame after the asks
+    import fighter_param as FP
+    kinds = [3, FP.KINDS.index('fox'), FP.KINDS.index('purin'), FP.KINDS.index('koopa'), 0x42]
+    for order in ('new', 'old'):
+        res = {}
+        for d in (1, 2, 3, 4, 5):
+            worst, floor, bad = 0.0, 0, []
+            for motion, kb, angle in ((0x78, 70.0, 45.0), (0x78, 110.0, 35.0), (0x7A, 90.0, 85.0), (0x79, 100.0, 40.0),
+                                      (0x7A, 60.0, 90.0)):
+                for kind in kinds:
+                    for side in (1.0, -1.0):
+                        sx, sy = V17_STICK[d]
+                        st = (sx * side * (-1.0 if motion == 0x79 else 1.0), sy)
+                        g, vm, info = tv_run(r, motion=motion, stick=st, kb=kb, angle=angle, kind=kind, side=side,
+                                             turn_at=THROW_REL[0x79] if motion == 0x79 else None, hook_first=order)
+                        if info.get('entry') is None:
+                            bad.append(('no aerial', hex(motion), kb, kind, side))
+                            continue
+                        dist, rad, rel, face, mot, oside = tv_hitbox_check(info, d)
+                        sgn = 1.0 if oside > 0 else -1.0
+                        on_floor = info['placed'][1] <= 0.0 + 1e-6 and dist > rad
+                        if on_floor:
+                            floor += 1
+                        elif dist > rad or rel * sgn <= 0 or face != (sgn if d == 2 else -sgn) or \
+                                mot != U16.AIR_MOTION[d]:
+                            bad.append((hex(motion), kb, kind, side, round(dist, 2), hex(mot or 0)))
+                        else:
+                            worst = max(worst, dist)
+            res[d] = (round(worst, 2), floor, bad)
+        got['sweep %s' % order] = res
+        if not report:
+            for d in (1, 2, 3, 4, 5):
+                check('  the sweep, the mains a frame after the asks (the hook %s): %s on the fighter over 50 throws, '
+                      'at most %.2f off (radius %g), behind it%s' % (
+                          'reading the new status' if order == 'new' else 'reading the old status', V17_NAME[d],
+                          res[d][0], U16.AERIAL[d]['r'], ', %d floor-limited' % res[d][1] if res[d][1] else ''),
+                      res[d][2], [])
+    # 4. a press with no direction: the stick arriving within the grace decides
+    for at, want in ((6, 0x69), (5 + GR, 0x69), (6 + GR, 0x68)):
+        g, vm, info = tv_run(r, stick=(0.0, 0.0), stick_seq={at: (1.0, 0.0)})
+        got['grace %d' % (at - 5)] = info.get('placed', (0,) * 4)[3]
+        if not report:
+            check('v17 attack with no direction at throw frame 5, the stick forward at frame %d (%d later): %s' % (
+                at, at - 5, {0x69: 'forward air', 0x68: 'neutral air (past the %d-frame grace)' % GR}[want]),
+                got['grace %d' % (at - 5)], want)
+    g, vm, info = tv_run(r, stick=(0.0, 0.0), press_cstick=(0.0, 1.0))
+    got['press cstick'] = info.get('placed', (0,) * 4)[3]
+    if not report:
+        check('  attack with the stick neutral and the C-stick up at the press: up air (the C-stick decides)',
+              got['press cstick'], 0x6B)
+    return got
+
+
+def v17_tests(r):
+    v17_throw_tests(r)
 
 
 def script_tests(out, ts_out):
@@ -3057,6 +3224,7 @@ def main():
     ss_tests(r)
     v15_tests(r)                                         # v15: Secret Sensation from frame 0, the throw / Kamehameha vanishes
     v16_tests(r)                                         # v16: the vanishes on slopes, the tap cooldown, the throw vanish's wait / cancel / drift / neutral air / back throw
+    v17_tests(r)                                         # v17: the queued aerial in every hook / main order, hidden longer, the no-direction grace
     script_tests(out, ts_out)
     motion_tests(out, ts_out)
     effect_tests(out, ts_out)

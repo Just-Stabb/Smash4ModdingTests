@@ -430,9 +430,9 @@ def msc_values():
     v['TS_AURA_SIZE'] = fl(U12.TS_AURA_SIZE)     # v12: Time Skip's aura bigger, following (ts_aura)
     v['UI_PIACE_Y'] = fl(FX11.PIACE_Y)   # v11: the sparkles on TransN at his hip's height (supamario_ui_fx11.piace)
     v.update(SF.msc_values())        # v11: Soaring Fist (tools/supamario_sf_build.py)
-    import supamario_ui16 as U16
-    v.update(U16.msc_values())       # v15: the throw vanish, the Kamehameha's vanishes (tools/supamario_ui15.py); v16's
-                                     # fixes on top (tools/supamario_ui16.py)
+    import supamario_ui17 as U17
+    v.update(U17.msc_values())       # v15: the throw vanish, the Kamehameha's vanishes (tools/supamario_ui15.py); v16's
+                                     # fixes on top (tools/supamario_ui16.py), v17's on those (tools/supamario_ui17.py)
     return v
 
 

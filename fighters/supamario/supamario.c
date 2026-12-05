@@ -43542,13 +43542,22 @@ void ss_end()
 // -> forward air); the vanish asks Fall (0xE), whose main (tv_fall_main) puts him at his spot in his normal air state
 // (his drift, every air action: any attack / special by the input is his own and ends it), and UI_TV_AIR_WAIT frames
 // later, nothing else done, the queued aerial starts from Fall (air to air, as a normal aerial: his drift goes on).
+// v17 (README "Ultra Instinct v17"; tools/supamario_ui17.py): v16's queue was dropped when the per-frame hook ran
+// between the aerial's ask and its main (v16's phase 5 cleared on the hook's next look), so func_311 read the stick, by
+// then let go (neutral air every time): the asked aerial is kept for its main (UI_TV_FAIL frames, Fall or the aerial).
+// He stays hidden in Fall UI_TV_HIDE frames at his spot (v16: shown at once, then UI_TV_AIR_WAIT frames before the
+// aerial) and reappears in the queued aerial (its main shows him, as v15); anything else in those frames (his own aerial
+// by an attack press, a special, a jump, an air dodge, a hit) shows him and ends it. A press with no direction waits
+// UI_TV_NAIR_GRACE frames for the stick to arrive (pressed together, the stick lags) before it is neutral air; the
+// C-stick out of neutral at the press decides instead.
 // State (TIMER_8-14; a timer counts down only above 0, so every value is kept negative):
 //   TIMER_8  UI_V_TV_Q    -(1 + kind + 8 phase + 64 csn): kind 0 none, 1-5 forward / back / up / down / neutral air;
 //                         phase 0 in the throw, 1 after it (the delay), 2 the vanish asked (Fall), 3 placed (in Fall,
-//                         waiting), 4 done (this throw), 5 the queued aerial asked, 6 it started; csn: the C-stick seen
+//                         waiting; v17: hidden), 4 done (this throw), 5 the queued aerial asked, 6 it started; csn: the C-stick seen
 //                         in neutral in the throw. 0: nothing
 //   TIMER_9  UI_V_TV_SLOT -(slot + 16 launched): the thrown fighter (Thrown 0x44 nearest him) and whether it left 0x44
-//   TIMER_10 UI_V_TV_T    -frames since the throw's end (phase 2: since the vanish was asked; 3: in Fall)
+//   TIMER_10 UI_V_TV_T    -frames since the throw's end (phase 2: since the vanish was asked; 3: in Fall; 5: since the
+//                         aerial was asked; v17 phase 0 kind 5: since the press with no direction)
 //   TIMER_11 UI_V_TV_L    -the thrown fighter's frames in flight (frames it moved since leaving 0x44: hitlag left out)
 //   TIMER_12 / 13         its last place (phase 2: his spot), -(value + UI_TV_OFS)
 //   TIMER_14 UI_V_TV_AUX  phase 0: his facing at the throw's start; 1: his X at the throw's end; 2: the facing to take
@@ -43629,6 +43638,10 @@ void tv_clear()
     {
         VisibilityModule(0x2710, 0x1);
     }
+    if (tv_code() != 0 && (tv_phase() == 0x3 || tv_phase() == 0x5))
+    {
+        tv_show();                                      // v17: hidden at his spot: shown there (his own action, a hit)
+    }
     WorkModule(0, 0.0f, UI_V_TV_Q);
     WorkModule(0, 0.0f, UI_V_TV_SLOT);
     WorkModule(0, 0.0f, UI_V_TV_T);
@@ -43636,6 +43649,13 @@ void tv_clear()
     WorkModule(0, 0.0f, UI_V_TV_PX);
     WorkModule(0, 0.0f, UI_V_TV_PY);
     WorkModule(0, 0.0f, UI_V_TV_AUX);
+}
+
+// v17: shown at his spot with the vanish lines
+void tv_show()
+{
+    VisibilityModule(0x2710, 0x1);
+    EffectModule(0x2710, UI_FX_VANISH, UI_BONE_HIP, 0, 0, 0, 0, 0, 0, UI_VANISH_SIZE, 0, 0, 0, 0, 0, 0, 0x1);
 }
 
 // slot s (1-8): its X / Y, its status, whether it is there and alive (not KO'd: Dead / Rebirth / Entry), not him
@@ -43945,7 +43965,8 @@ float ui_inside_y(float y)
 // it (t), at least UI_TV_MIN_BEHIND but never more than half its radius past t (the point stays in the hitbox): forward
 // air at its sweetspot's reach, up air behind and under it, down air behind and over it. His height: the hitbox's on
 // that frame, his own fall over the aerial's frames taken off (his gravity from rest). Stored: TIMER_12 / 13 his spot,
-// TIMER_14 the facing. v16: his fall counted from his reappearing (in Fall, UI_TV_AIR_WAIT frames) to the hitbox's frame
+// TIMER_14 the facing. v16: his fall counted from his placing (in Fall, UI_TV_HIDE frames: v17 hidden) to the hitbox's
+// frame
 void tv_place(int kind, float tx, float ty)
 {
     float side;
@@ -43993,7 +44014,7 @@ void tv_place(int kind, float tx, float ty)
     vy = 0.0f;
     fall = 0.0f;
     i = 0;
-    while (i < UI_TV_AIR_WAIT + tv_frame(kind))
+    while (i < UI_TV_HIDE + tv_frame(kind))
     {
         vy = vy + g;
         if (vy > gf)
@@ -44020,7 +44041,7 @@ void tv_place(int kind, float tx, float ty)
 // (Smash 4's: its knockback speed less UI_TV_KB_DECAY a frame along its line; its gravity apart, from 0 at the launch,
 // its gravity more a frame up to its max fall; a solid floor met on the way: it lands there, v16: on the frame's step), he goes (lines, sound, hidden) and his aerial is asked (func_311 picks
 // the motion and puts him there). v16: Fall is asked (tv_fall_main puts him there; already in Fall: there at once) and the
-// path is predicted UI_TV_AIR_WAIT frames further (the aerial starts that much after he reappears)
+// path is predicted UI_TV_HIDE frames further (the aerial starts that much after he is placed)
 void tv_go(int kind, int s)
 {
     float x;
@@ -44064,7 +44085,7 @@ void tv_go(int kind, int s)
         gs = 0.0f;
         g = 0.0f;
     }
-    h = 0x1 + UI_TV_AIR_WAIT + tv_frame(kind);
+    h = 0x1 + UI_TV_HIDE + tv_frame(kind);
     i = 0;
     while (i < h)
     {
@@ -44122,6 +44143,7 @@ void tv_tick(float st)
     int csn;
     int s;
     int t;
+    int d;
     float face0;
     float cx;
     float cy;
@@ -44151,25 +44173,39 @@ void tv_tick(float st)
         }
         return;
     }
-    if (ph >= 0x5)
+    if (ph >= 0x6)
     {
-        tv_clear();                                     // v16: the queued aerial asked (started, or something else won): over
+        tv_clear();                                     // the queued aerial started (its main showed him): over
+        return;
+    }
+    if (ph == 0x5)
+    {
+        // v17: the queued aerial asked: kept for its main (tv_motion), which can come after this hook (v16 cleared it
+        // here: the main read the let-go stick, neutral air); UI_TV_FAIL frames, in Fall or the aerial, else shown
+        t = tv_cnt(UI_V_TV_T) + 0x1;
+        tv_cnt_put(UI_V_TV_T, t);
+        if (t > UI_TV_FAIL || (st != UI_TV_ST_FALL && st != UI_TV_ST_AIR))
+        {
+            tv_clear();
+        }
         return;
     }
     if (ph == 0x3)
     {
-        // v16: placed, in Fall (his drift, every air action): anything else (his own attack / special by the input, a
-        // jump, an air dodge, a hit, a landing) ends it; UI_TV_AIR_WAIT frames of Fall -> the queued aerial
+        // v16: placed, in Fall (his drift, every air action; v17: hidden): anything else (his own attack by a press, a
+        // special, a jump, an air dodge, a hit, a landing) shows him and ends it; UI_TV_HIDE frames of Fall -> the
+        // queued aerial
         if (st != UI_TV_ST_FALL)
         {
             tv_clear();
             return;
         }
-        t = tv_cnt(UI_V_TV_T) + 0x1;
+        t = tv_cnt(UI_V_TV_T) + 0x1;                    // v17: frames since the vanish was asked
         tv_cnt_put(UI_V_TV_T, t);
-        if (t >= UI_TV_AIR_WAIT)
+        if ((float)t >= (float)UI_TV_HIDE - tv_get(UI_V_TV_PX))
         {
             tv_set(kind, 0x5, 0);
+            tv_cnt_put(UI_V_TV_T, 0);
             func_16(0x34, 0);
         }
         return;
@@ -44208,7 +44244,7 @@ void tv_tick(float st)
                 }
                 tv_track(s);
             }
-            if (kind == 0)
+            if (kind == 0 || (kind == 0x5 && tv_cnt(UI_V_TV_T) < UI_TV_NAIR_GRACE))
             {
                 face0 = tv_get(UI_V_TV_AUX);
                 if (WorkModule(0x6, 0x11000002) == UI_TV_BACK_MOTION)
@@ -44217,12 +44253,32 @@ void tv_tick(float st)
                 }
                 cx = WorkModuleF(0, 0x0f000261) * face0;
                 cy = WorkModuleF(0, 0x0f000113);
-                if (WorkModuleF(0, 0x0f000108) > 0.5f)
+                if (kind == 0x5)
+                {
+                    // v17: pressed with no direction: the stick (or a C-stick flick) arriving within UI_TV_NAIR_GRACE
+                    // frames decides
+                    tv_cnt_put(UI_V_TV_T, tv_cnt(UI_V_TV_T) + 0x1);
+                    d = tv_dir(WorkModuleF(0, 0x0f000260) * face0, WorkModuleF(0, 0x0f000111), UI_TV_DIR_MIN);
+                    if (d == 0 && csn != 0)
+                    {
+                        d = tv_dir(cx, cy, UI_TV_CS_HI);
+                    }
+                    if (d != 0)
+                    {
+                        kind = d;
+                    }
+                }
+                else if (WorkModuleF(0, 0x0f000108) > 0.5f)
                 {
                     kind = tv_dir(WorkModuleF(0, 0x0f000260) * face0, WorkModuleF(0, 0x0f000111), UI_TV_DIR_MIN);
                     if (kind == 0)
                     {
-                        kind = 0x5;                     // v16: no direction: neutral air
+                        kind = tv_dir(cx, cy, UI_TV_CS_HI);    // v17: the C-stick at the press
+                    }
+                    if (kind == 0 && tv_abs(cx) < UI_TV_CS_LO && tv_abs(cy) < UI_TV_CS_LO)
+                    {
+                        kind = 0x5;                     // v16: no direction: neutral air (v17: after the grace)
+                        tv_cnt_put(UI_V_TV_T, 0);
                     }
                 }
                 if (kind == 0 && csn != 0)
@@ -44274,39 +44330,73 @@ void tv_tick(float st)
 }
 
 // v16: Fall's main (func_501): the vanish asked -> he is put at his spot, facing as tv_place said, still (from rest: the
-// prediction's fall), his air drift on (energy 2: KineticModule 0xB, as ss_land), shown with the lines; then
-// UI_TV_AIR_WAIT frames of his normal air state (tv_tick)
+// prediction's fall), his air drift on (energy 2: KineticModule 0xB, as ss_land); v17: still hidden (v16 showed him
+// here), UI_TV_HIDE frames of his normal air state (tv_tick), shown by the aerial's main (tv_motion) or anything else
+// v17: the frames since the vanish was asked (TIMER_10: the hook counts them; 1 when the game ran the hook before this
+// main) are his lag L: put where his fall from rest would have taken him in L frames, at that speed, and the queued
+// aerial asked L frames sooner (tv_tick), so it starts UI_TV_HIDE frames after the vanish in either order
 void tv_fall_main()
 {
+    int lag;
+    int i;
+    float g;
+    float gf;
+    float vy;
+    float fall;
     if (tv_code() == 0 || tv_phase() != 0x2)
     {
         return;
     }
+    lag = tv_cnt(UI_V_TV_T);
+    g = WorkModuleF(0, 0x3000018);
+    gf = WorkModuleF(0, 0x3000019);
+    vy = 0.0f;
+    fall = 0.0f;
+    i = 0;
+    while (i < lag)
+    {
+        vy = vy + g;
+        if (vy > gf)
+        {
+            vy = gf;
+        }
+        fall = fall + vy;
+        i = i + 0x1;
+    }
     WorkModule(0, tv_get(UI_V_TV_PX), 0x0f000000);
-    WorkModule(0, tv_get(UI_V_TV_PY), 0x0f000001);
+    WorkModule(0, tv_get(UI_V_TV_PY) - fall, 0x0f000001);
     ui_face(tv_get(UI_V_TV_AUX));
     KineticModule(0x11, 0x3, 0.0f, 0.0f);
     KineticModule(0x11, 0x2, 0.0f, 0.0f);
-    KineticModule(0x11, 0x1, 0.0f);
+    KineticModule(0x11, 0x1, 0.0f - vy);
     KineticModule(0xb, 0x2);
-    VisibilityModule(0x2710, 0x1);
-    EffectModule(0x2710, UI_FX_VANISH, UI_BONE_HIP, 0, 0, 0, 0, 0, 0, UI_VANISH_SIZE, 0, 0, 0, 0, 0, 0, 0x1);
     tv_set(tv_kind(), 0x3, 0);
-    tv_cnt_put(UI_V_TV_T, 0);
+    tv_put(UI_V_TV_PX, (float)lag);                     // v17: kept for tv_tick (TIMER_12 is free from here)
 }
 
 // the aerial's main (func_311): the queued aerial asked from Fall (tv_tick) -> its stick code (func_311 picks its motion
-// and attack log as for the stick's); his place and speeds are left alone (his drift goes on). 0: not the vanish's (the
-// stick's aerial as before: his own attack during the wait)
+// and attack log as for the stick's: the QUEUED direction, never the stick now), shown with the lines (v17); his place
+// and speeds are left alone (his drift goes on). 0: not the vanish's (the stick's aerial as before: his own aerial by an
+// attack press while hidden, v17: shown, the vanish over)
 int tv_motion()
 {
     int kind;
-    if (tv_code() == 0 || tv_phase() != 0x5)
+    if (tv_code() == 0)
+    {
+        return 0;
+    }
+    if (tv_phase() == 0x3)
+    {
+        tv_clear();
+        return 0;
+    }
+    if (tv_phase() != 0x5)
     {
         return 0;
     }
     kind = tv_kind();
     tv_set(kind, 0x6, 0);
+    tv_show();
     return tv_stick_code(kind);
 }
 

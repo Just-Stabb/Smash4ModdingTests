@@ -5333,3 +5333,98 @@ as v15's run (effect-render energies; vanilla Mario standing in for the missing 
 The known artifact and the skips are v15's (v14's Hkn_Fir ring check against a `--since` build whose ptcl is the same;
 the base folder `cb/base/supamario` gone). v16's `supamario.mscsb`: 387520 bytes, sha1 1fa868c394c06d70ee161de297b80c05e6f44dc1, reproducible
 from the committed source. Sm4shCommand / ModAnimNames unchanged (no new script, slot or command).
+
+## Ultra Instinct v17 (`Supamario_v17.zip`; exe unchanged: `exe_v46z_ui10`; Sm4shCommand unchanged)
+Over v16. Changed: the MSC only (the throw vanish in `fighters/supamario/supamario.c`; the values in
+`tools/supamario_ui17.py`, on top of v16's in `supamario_ui_build.msc_values`). The user, testing v16 in game: "Can you
+make Ultra Instinct Supamario's delay before vanishing short like it was before, but have the time before he reappears
+with out of the vanishing attack take slightly longer? Also now all of the throw vanish attacks come out as neutral air,
+regardless of direction."
+
+**Build:** as v16's. First proven: the committed v16 source rebuilds v16's `supamario.mscsb` byte for byte (sha1
+1fa868c394c06d70ee161de297b80c05e6f44dc1). `SS_ON` stays 0.
+
+### 1. Every throw vanish came out as neutral air
+- **Cause (read from the code):** v16 asked the queued aerial (0x34) from Fall in the per-frame hook (`tv_tick`, phase 5)
+  and cleared the queue the **next time the hook looked** (`ph >= 5` -> `tv_clear`). The aerial's main (`func_310` ->
+  `func_311` -> `tv_motion`) is the only place the queue becomes the motion. When the game runs the hook between the ask
+  and the new status's main, the queue was already gone. `tv_motion` then returned 0, and `func_311` fell back to the
+  stick (`ControlModule(0x10)`). By then the stick has been let go (it was read at the press in the throw, 15+ frames
+  earlier), which is code 1: **neutral air, whatever was queued**. v16's tests ran the main in the same step as the ask
+  (the hook never in between), so they couldn't see it. Fall's main survived the same order only because phase 2
+  already waited for it (`UI_TV_FAIL`). The in-game result is the evidence that the game runs the hook first: with
+  the other order the queue reaches the main.
+- **Fix:** the asked aerial is kept for its main: phase 5 waits up to `UI_TV_FAIL` 3 frames in Fall or the aerial
+  status (`UI_TV_ST_AIR` 0x34); its main (`tv_motion`) takes it (phase 6), and only then does the hook clear it. The
+  queued direction decides: `func_311` gets the queued aerial's code, never the stick's position then. Only a new
+  attack press while he is hidden changes it: the game starts his own aerial from Fall, and `tv_motion` sees the
+  vanish still waiting (phase 3), shows him and gives `func_311` the stick's aerial.
+- **Also hardened (in case the press itself was neutral):** an attack press with the stick under 0.3 waits
+  **`TV_NAIR_GRACE` 3** frames for the stick (or a C-stick flick) to arrive. Pressed together, the stick crosses 0.3 a
+  frame or two after the button, and v16 locked neutral air on the press frame. Past the grace it is neutral air. A
+  press with the stick neutral and the C-stick out of neutral takes the C-stick's direction.
+- Kept: v16's back-throw mapping (the stick along the way he faces at its end), the C-stick flick path, the down throw
+  never.
+
+### 2. The timing
+- **The vanish (his disappearance):** the throw's end + `TV_DELAY` **8** frames in v15, v16 and v17 alike. Diffing v15
+  against v16, nothing moved it: `UI_TV_DELAY` 8, the delay counter and the vanish frame in `tv_go` are unchanged (the
+  tests measure 8 on all three builds). v16 changed what came **after** it: he was shown at once at his spot and then
+  stood visibly in Fall `TV_AIR_WAIT` **4** frames before the aerial. That visible pause is the "delay" v17 removes.
+- **Hidden longer:** v17 keeps him hidden at his spot in Fall **`TV_HIDE` 4** frames (v15 / v16: 0, shown the frame he
+  was placed). He **reappears in the queued aerial**: its main shows him with the vanish lines, as in v15. Frames after
+  the throw's end (`supamario_ui17.py timing`):
+
+| | vanish | shown | idle shown before the aerial | the aerial asked |
+|---|---|---|---|---|
+| v15 | 8 | 8 | 0 | 8 |
+| v16 | 8 | 8 | 4 | 12 |
+| v17 | 8 | 12 | 0 | 12 |
+
+  The aerial starts when v16's did, so the prediction's horizon (1 + `TV_HIDE` + the aerial's frame) and the attack's
+  timing are v16's; the 4 frames are now invisible instead of a visible stand. A separate wait after he reappears is no
+  longer needed: the cancel window is those hidden frames.
+- **Either order of the hook and the mains:** the hidden frames are counted from the vanish's ask (TIMER_10 not reset at
+  Fall's main). Fall's main reads how late it came (L: 0, or 1 when the hook ran first), puts him where his fall from
+  rest would have taken him in L frames, at that speed, and the aerial is asked L frames sooner. So he reappears
+  `TV_HIDE` frames after the vanish and the aerial's first frame is the throw's end + 12 in both orders, which the
+  tests check.
+- **The cancel window** (while hidden, in Fall: his drift on): an attack press (any aerial), a special, a jump or an
+  air dodge is his own and shows him at once; so does a hit. The queued aerial never comes.
+
+### Not confirmed in game / approximated
+- The hook-first order is inferred from the reported neutral airs, not traced; v17 is built and tested for both
+  orders.
+- That the aerial's ask is as late as Fall's (the same L); if they differ, the aerial is a frame off (not tested).
+- While hidden (4 frames) he can be hit (v15: 0-1 frame; v16: those frames shown). No invulnerability was added.
+- 4 frames is my reading of "slightly longer" (asked: about 3-5); the 3-frame grace is my choice.
+- Everything in v16's list still holds.
+
+### Ultra Instinct v17, results
+`supamario_ui_test.py --exe --package --since` (since: v16's build) **636 ok, 1 known artifact, 3 skipped** (v16's 612,
+updated where v17 changes them: he stays hidden through the wait and its main shows him; plus v17's 24, `v17_tests`).
+v17's checks: the queued aerial comes out for every direction (forward / back / up / down / none), every throw
+(forward / back / up), both facings and **every order of the hook and the mains** (the main the frame it is asked; the
+next frame, the hook reading the new status or still the old one) with the stick let go after the press (90 throws; on
+the v16 build 48 of them, every directed one in the two hook-first orders, came out as neutral air, the in-game bug);
+the C-stick flicks the same; the stick let go / held back / held down at the aerial's start (no press) never changes
+it; his own aerial by a press while hidden, a special, a jump, a hit: shown, the queued one never asked; the timing
+(vanish 8, hidden 4, no idle frames, the aerial's first frame at the throw's end + 12 in both orders); the grace (the
+stick 1 or 3 frames after a neutral press: forward air; 4 frames: neutral air); the C-stick at a neutral press. On
+the v16 build 13 of v17's 14 checks outside the sweep fail (all but the grace's neutral-air case).
+
+The 50-throw sweep per aerial (his hitbox on the simulated fighter at its frame), the same in all three orders:
+
+| aerial (radius) | v16 | v17 (main the frame asked) | v17 (hook first, new / old status) |
+|---|---|---|---|
+| forward air sweetspot (4.6) | 0.00 | 0.00 | 0.00 / 0.00 |
+| back air (5.9) | 0.00 | 0.00 | 0.00 / 0.00 |
+| up air (5.5) | 5.49, 20 floor-limited | 5.49, 20 | 5.49, 20 / 5.49, 20 |
+| down air (5.0) | 2.50 | 2.50 | 2.50 / 2.50 |
+| neutral air (4.0) | 0.00 | 0.00 | 0.00 / 0.00 |
+
+`supamario_godfist_test` 566 ok, `supamario_corebreaker_test` 104 ok; `supamario_timeskip_test` 195 / 3,
+`supamario_sledgehammer_test` 140 / 1, `supamario_fakedeath_test` 46 / 1 (the same known non-v17 failures as v15 /
+v16); `msc_stack_check` 0 of 2562 (globals 127 of 128), the projectile's 0 of 48; `fighter_texture_ids.py check` 0
+errors; `eft_vertex_test` 0 failures. v17's `supamario.mscsb`: 388448 bytes, sha1 723dadd40fa577643f937ea6bc6bd674020fd138, reproducible from the committed
+source. Sm4shCommand / ModAnimNames unchanged (no new script, slot or command).
