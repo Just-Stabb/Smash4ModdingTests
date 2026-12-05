@@ -3346,6 +3346,9 @@ syntax check of `Smash4Probe.cpp` (`-Wall -Wextra -Wshadow`: no new warning); `c
 keeps 0067's block, lead 1 moves the bind to the next kick count's block with the first move logged, a bind already in the target
 left) passes, also with AddressSanitizer.
 
+Built with MSVC on Actions: run 47484947878 (commit dc4aeba; every step passed; no warning in the changed files). The
+artifact's `bats-included.txt` lists P175 - P179 and `built-from-commit.txt` says dc4aeba.
+
 ## Where phase 2 stands (after run 57)
 
 Run 47 (`docs/rollback-netplay.md`, "Phase 2 results: run 47" and "Phase 2 milestone"): with 0001 - 0053, sync rollbacks two
