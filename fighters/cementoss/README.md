@@ -35,6 +35,227 @@ his builder clears his old place (docs/runtime-collision.md section 7).
   - The old pair, cem15 -> cem16 without his cave: 208 / 0 (the chain checks: no Mewtwo).
   - `mewtwo_chain_test.py`: the orders, re-runs and the moved region (fighters/mewtwo/README.md "Tests").
 
+## v3.4.5 (`scratchpad/cementoss_v3_4_5.zip`, sha1 511e2d55, over v3.4.4): the wall run, down air's sourspot, acting out of the bounce, blocks made where they're thrown, Cement Wall's hitbox (executable cem18)
+
+The user's v3.4.4 reports, in the order of the fixes below. The package carries:
+
+- the executable **cem18**: cem17 + CEM_HITID reading each hit record's own id, with Mewtwo's HUD layer and the Greninja
+  path still in it;
+- his MSC and the four articles' MSC.
+
+game.bin and the motion files are unchanged (v3.4.4's). There is no new script, motion slot or ACMD command, so
+ModAnimNames is unchanged. Sm4shCommand: CEM_HITID's help says what cem18 changed and has a new example; Events.cfg is
+regenerated and the alias comment updated. Both are in the package's `OPTIONAL_Sm4shCommand/`, with no Sm4shCommand exe
+change.
+
+### Wall run (`cementoss.c` `cem_wr_start`, `cem_wr_fits`, `cem_wr_lta`)
+
+The user: "running up walls is still broken and doesn't work". His clip shows a dash into his own pillar on Pokemon
+Stadium 2: he stops at its face and never goes up it.
+
+**Bisect.** `tools/cementoss_wallrun_test.py`, with its line test now acting as the game's (below), run on each
+version's own source:
+
+| Version | Commit | Failed |
+|---|---|---|
+| v3.3.6 | 19d5b65 (its wall run is v3.4.1's line for line) | 4 (v3.4.2's room checks, which it predates) |
+| v3.4.2 | 6f045d5 | 210 |
+| v3.4.3 | 773a13c | 210 |
+| v3.4.4 | (shipped) | 210 |
+| v3.4.5 | | 0 of 226 |
+
+It broke in v3.4.2, which added the room check `cem_wr_fits` (the wall run only where his body fits). Three causes,
+all from that change:
+
+1. **The surface point was read after the room check.** `cem_wr_start` read LINE_HIT_X / LINE_NX / LINE_NY after
+   `cem_wr_fits`, whose own line tests had overwritten them. When those rays meet nothing (there is room), the game's
+   Line_Test writes the last ray's end into HIT_X (19.4 back from the face) and 0 into NX / NY (the cave's `ltc_none`).
+   So every start put his feet 19.4 back from the wall, unturned, with no surface. The run's first frame met nothing
+   and dropped him (Fall, speed 0); holding on, he dashed back into the face and was put back again, over and over.
+   The point and normal are now taken before the check. The test harnesses left a miss's variables alone, which hid
+   this; `cementoss_wallrun_test.py` now writes a miss as the game does.
+2. **The room check's lowest ray met the floor behind him.** On a floor that rises even a hair away from the wall
+   (Pokemon Stadium 2's floor in the game's floats), that ray met the floor. A line whose normal faces along his run
+   (within 60 degrees) is now treated as behind him, and the test goes on past it.
+3. **The run's own probes were solid lines only.** v3.4.2 changed them to solid only (Line_Test mode 3). They are
+   every line again (mode 1, `cem_wr_lta`), as through v3.4.1, the last version the user ran up walls with. A
+   drop-through platform met first is a floor, so there is no run, as then.
+
+**New test group 8 (144 checks).** On Pokemon Stadium 2's own lvd, and on floors rising 0.002 and 0.5 over 100 away
+from a pillar, he starts from a dash, run, dash turn and run turn, 0, 3 or 6 from the face, facing either way, entered
+through `func_641` and through `cem_wr_frame`. The wall run must start and his feet must rise more than 1 every frame
+for 30 frames. All pass on v3.4.5; all fail on v3.4.4 (2 frames on it, feet 0 -> 0).
+
+### Down air's sourspot (executable cem18: `tools/cementoss_cave.c` `cem_hit_ids`)
+
+The user: "the down air bounce happens even when hitting the sourspot".
+
+**Cause.** CEM_HITID (cem11 - cem17) read the attack's hit-log entry n as hitbox id n. The game keeps one log per hitbox
+**Part**, not per id, and all of down air's hitboxes are Part 0. So every down air hit read 1 (id 0), the sourspot
+alone (ids 4 / 5, expected 16 / 32 / 48) was never a multiple of 16, and it bounced.
+
+**Fix.** Each log record (a node) keeps the id of the hitbox that made it at +0x27, with its type at +0x23 (1 =
+hurtbox). cem18 sums 2^(id & 15) over every Part's records of type 1 (at most 32 Parts). Remaking ids after
+Remove_All clears that Part's log, so the chop reads its own ids. `cementoss.c` is unchanged here: the bounce rule
+(v3.4.4) is already "any hurtbox hit bounces except the sourspot alone".
+
+**Byte diff, cem18 against cem17 (both over cem15).** 3618 of 8558 words differ. `cem_hit_ids` grew by 12 bytes, so
+everything after it moved:
+
+- Region 1: 3605 words.
+- Region 2: 7 words.
+- The four hook branches 0x02C0F2E4, 0x02D47B28, 0x02FF4F18 and 0x02FF5118, plus 0x04B97920, each re-pointed 12 on.
+- Mewtwo's header word 0x04C10008, the `cem_panel_hook` it chains, also 12 on.
+
+`cem_apply`, the chain (Mewtwo -> `cem_panel_hook` -> `gk_panel` -> the trait badge -> the game's) and the Greninja
+path are unchanged. Mewtwo and Greninja are kept.
+
+### Acting out of the bounce (`cementoss.c` `func_63`, `func_495`, `cem_bounce_dair`)
+
+The user: "down air's bounce doesn't allow Cementoss to act out of it except with a double jump. Please allow him to
+use anything aside from down air out of the bounce".
+
+v3.0 - v3.4.4 turned the aerial, special and footstool transition groups (0x1F00000A / E / F) off for the bounce.
+Now nothing is turned off. The aerial transition (`func_63`) leaves out only an aerial whose stick (or C-stick) is
+down (`ControlModule(0x10) == 5`), and only while he is in the bounce's own JumpAerial (`cem_v30` bit 4, status 0xC).
+A double jump out of it (a new JumpAerial) clears bit 4, and so does any other status or its end into Fall. The double
+jump is still not used up by the bounce.
+
+### Blocks made where they're thrown (`tools/cementoss_articles_msc.py` COMMON `cm_place_full`)
+
+The user: "the Cement block fix didn't seem to work for them teleporting vertically", "if there isn't room for a block,
+it should still be made but not warp", "it's ok if it 'traps fighters' as long as they get pushed out of it".
+
+**Cause.** v3.4.4 still moved a block in two cases:
+
+- Its base's middle was inside another block's full size: CEM_PLACE moved it onto that block's top, along the ball's
+  own way. That way can slant, so the move could also go sideways.
+- Only its body overlapped another block: it was slid along its surface as far as it took. Under a slab bridging off a
+  pillar (the clip's layout), both ways were blocked for a long way, so it went across, or wasn't made at all.
+
+**Now a block is always made where its ball met the surface:**
+
+- **Stacking, only on what the ball hit.** The ball's CEM_SWEEP contact was a block's face (new request flag 512:
+  `cm_rblk` / `cm_blk`, request = `type + 2 + 256 * (surf + 16 * way + 512 * blk)`), and its base's middle is inside
+  that block's full size (a block still growing: v3.3.4's stacking). CEM_PLACE is asked with the way straight into
+  that face (`cm_place_back`), and its answer is taken only if the move is straight out along its growth, 0.5 across
+  at most (`cm_place_straight`).
+- **A pillar with a block straight ahead** (`cm_place_trim`): its length is limited to that block's near face, and is
+  4 at the least, overlapping the block when there's less room (v3.4.4 didn't trim it then).
+- **Otherwise, as asked.** It overlaps the other block if it does, with no slide and no refusal: its full size is
+  registered as it is (CEM_FINAL).
+
+The cave's safety pass (unchanged) pushes fighters out. A fighter whose feet are over a footprint goes onto its top;
+one in a growing side or hanging under a body goes out of the nearer side + 4. The six new `cementoss_cave_test.py`
+push-out cases pass within 1 - 4 frames.
+
+**The rising top's corner (a choice).** A ball meeting the corner of a pillar's rising top, with its centre just past
+the pillar's side, has its base's middle outside the pillar's full size. It is made there, at the rising top's
+height, overlapping the pillar's side (v3.4.4 moved it across). I left the probe at the base's middle, because widening
+it would also catch a slab flush on the face the ball met (the clip's bridge) and move the block out past it. v3.3.4's
+check for that case (steeply down at frame 1) was changed to this rule.
+
+### Cement Wall's hitbox (`cemwall`)
+
+The user: "Cement Wall's hitbox is gone" (v3.4.2's worked).
+
+The wall section's MSC hitbox code and values are identical from v3.4.2 to v3.4.4: 16.67 %, angle 40, KBG 76, BKB 34,
+radius 8.073, from its base up. Every change in between is the shared placement path. A section is way 0, the same
+path the balls take, and the cave is unchanged for walls. In v3.4.2 and v3.4.4 alike, a section overlapping a block
+was lifted onto that block's top (its hitbox 47 higher) or refused (no hitbox at all). v3.4.4's slide left pillars
+flush beside each other, so those overlaps were more common. Sections are now made where they stand.
+
+New checks (`v345_place_tests`) take a section's hitbox values on every rising frame in five places: beside a pillar,
+over one, on a stack, after a ball's pillar, and on the open floor.
+
+- v3.4.5: all five pass.
+- v3.4.4: beside, over and after a ball's pillar fail; on a stack and the open floor pass.
+- v3.4.2 (an earlier run of the same cases on its build): beside, over and after a ball's pillar fail as on v3.4.4,
+  and on a stack passes.
+
+Not confirmed as the user's case (see below).
+
+### Build
+
+```
+python3 tools/cementoss_articles_msc.py                        # fighters/cementoss/weapons/*.c
+python3 tools/cementoss_articles_msc.py --compile OUT          # OUT/script/msc/<article>/<article>.mscsb
+python3 tools/cementoss_build.py msc OUT                       # OUT/script/msc/cementoss.mscsb
+python3 tools/cementoss_cave.py --rpx exe_v46z_gkb21_cem15.rpx --over cave15_args.txt --out a18.txt
+python3 tools/rpx_patch.py exe_v46z_gkb21_cem15.rpx exe_v46z_gkb21_cem18.rpx $(cat a18.txt)
+```
+
+The package's files (sha1):
+
+| File | sha1 |
+|---|---|
+| `cross_f.rpx` (cem18) | 6c41babe |
+| `cementoss.mscsb` | b17afbed |
+| `cemball.mscsb` | ca58740f |
+| `cempillar.mscsb` | 2e981e2f |
+| `cemslab.mscsb` | 4f24c04a |
+| `cemwall.mscsb` | 9f0c95ee |
+
+### Tests
+
+All are on v3.4.4's inputs (the jab params, his model.vbn, the stage root). The v3.4.4 runs use v3.4.4's shipped
+mscsb with `CEM_EXE=cem17`.
+
+- **`tools/cementoss_msc_test.py`, full run:** v3.4.5 997 ok, 0 failures; v3.4.4 936 ok, 61 failures.
+  v3.4.4's failures:
+  - 18 down air as played (a sourspot hit after link hits, or alone, bounced);
+  - 10 bounce act-out;
+  - 32 block placement (v3.4.4's checks updated to made-in-place, and the new ones);
+  - v3.3.5's beta floor probe (the harness artifact v3.4.3's README notes).
+
+  The v3.4.4 run predates the v3.3.4 corner-case change above, which it also fails.
+- **New checks in `cementoss_msc_test.py`:**
+  - `v345_dair_tests` (down air as played, CEM_HITID read as cem18 does or as cem11 - cem17 did, by `CEM_EXE`). No
+    bounce: link hit at 10 / 11 / 12 then the sourspot, or the sourspot alone (id 4, id 5, both). A bounce when its
+    hitstop ends: link hit then the sweetspot, or the sweetspot alone (ids 0 - 3). A bounce at 17: link hit only, the
+    chop missed.
+  - `bounce_tests`: the bounce's JumpAerial with nothing turned off, its jump count kept. In it: neutral / forward /
+    back / up air, every special, air dodge, double jump, footstool and ledge grab come out, and down air doesn't.
+    Down air comes out after the bounce (in Fall), after a double jump out of it, and from a plain JumpAerial.
+  - `v345_place_tests`:
+    - the clip's layout: balls at the floor under the bridge and beside P, and balls thrown at P's side under the
+      bridge;
+    - two pillars 18 apart (pillar and slab: made, overlapping both);
+    - steep balls at a pillar's top corner (-70 / -110 / -80 degrees);
+    - stacking kept (10 and 140 frames grown);
+    - the five wall-section cases.
+  - `v344_place_tests` updated (on the floor where the ball met it, overlapping as it is).
+- **`tools/cementoss_wallrun_test.py`:** 226 ok / 0 failed (v3.4.4: 210 failed; bisect above).
+- **`tools/cementoss_cave_test.py`** (cem15 -> cem18 `--over cave15_args.txt`): 230 / 0. New:
+  - `hitid_checks`, per-Part logs: id 4 -> 16, ids 4 + 5 -> 48, id 1 -> 2, a shield record ignored, Parts 0 / 3 / 20 ->
+    549, only a shield -> 0.
+  - `pushout_checks`, 6 cases.
+
+  cem17 with v3.4.4's cave sources: 5 failures (the hitid cases: 1, 1, 1, 1, 9).
+- **`tools/cementoss_kinetic_test.py`:** 68 / 0.
+- **`tools/mewtwo_chain_test.py`:** 23 / 0.
+- **`tools/mewtwo_cave_test.py`** (cem18): 27 / 0.
+- **`tools/trait_badge_test.py`** (cem18): the same one failure as on cem16 + Mewtwo and cem17. Its vtable check
+  expects the badge first, and Mewtwo's hook is first.
+- **`msc_stack_check.py`:** 0 problems: 0 of 2606 scripts (his), 0 of 144 / 147 / 165 / 141 (the articles); globals 128 / 128,
+  75, 64, 76, 65.
+- **Sm4shCommand (NvX):** 309 ok. CEM_HITID's new example and every Float_Var_Compare / SET_FLOAT example compile and
+  round-trip. Its one failure is effect.bin's 5 else-if chains, which is the body used, not the help.
+- **Byte for byte:** the articles' and his MSC rebuilt from the sources, and cem18 from cem15, all equal the
+  package's files.
+
+### Not confirmed
+
+- **Cement Wall's hitbox:** the cause above is my reading, not seen in game. Another candidate: v3.4.4's air side
+  special dive body hit (4 %, BKB 96, 60 degrees) launches opponents out of a wall's reach before it rises.
+- **Bounce act-out:** whether the game keeps the aerial / special / footstool groups on by default for a JumpAerial
+  entered from his MSC (the model enables them; nothing is turned off now).
+- **cem18's record layout:** the id at +0x27 and the type at +0x23 are read from the executable's code, not seen live.
+- **The ball's block-face test:** CEM_SWEEP's contact is taken as a block's face when it is within 0.02 of a step of the
+  line test's.
+- **Sideways pillars:** `cp_lift` can raise one out of the floor by up to half its width.
+- **The wall run:** checked on the game's kinetic code and line test and on PS2's lvd, not in Cemu.
+
 ## v3.4.4 (`scratchpad/cementoss_v3_4_4.zip`, sha1 cc67601e, over v3.4.3): down air's bounce, the jab hold, block placement, the up special's stairs, the stairs carry, the air side special's body hit (executable cem17)
 
 The user's v3.4.3 reports, in order of the fixes below. The package carries the executable **cem17** (cem16 + the

@@ -789,12 +789,21 @@ __attribute__((minsize)) static u32 cem_apply(cem_ent *e, u32 kind)
 // (0x174 bytes, one per hitbox id; +0x18 their count), an entry's hit log [entry +0x130] (a ring: +4 the first node,
 // a node +4 next, +0x23 what it hit: 1 a hurtbox, 2 a shield ...; the collision pass appends 0x02C10F40, a new Hitbox
 // command on the id frees its records: gekkouga_clone_cave.py's burn reads the same). The sum of 2^id, ids 0 - 15
+// (v3.4.5, cem18: the entries are per Part and the id is the record's: below)
 #define AM_OF 0x50
 #define AM_ENTS 0x14
 #define AM_COUNT 0x18
 #define AE_SIZE 0x174
 #define AE_LOG 0x130
 #define LOG_TYPE 0x23
+// v3.4.5 (cem18; the user: "the down air bounce happens even when hitting the sourspot"): the entries are one per hitbox
+// PART, not per id (a fighter's ids 0 - 9 share Part 0's entry unless their Hitbox command gives another Part: set_attack
+// files a hitbox's records under its Part, and remaking ids that aren't out clears that Part's record). cem11 - cem17 took
+// entry i as id i, so every down air hit (all its hitboxes Part 0) read 1 (id 0): the sourspot alone (ids 4 / 5: 48)
+// never read as a multiple of 16 and bounced. A record (node) keeps the id of the hitbox that made it at +0x27: the sum
+// of 2^id is now taken over every Part's log from those ids (a record's id & 15)
+#define LOG_ID 0x27
+#define AE_MAX 32
 static int cem_inram(u32 a)
 {
     return a >= 0x10000000u && a < 0x80000000u;
@@ -810,18 +819,16 @@ static u32 cem_hit_ids(u32 wm)
     n = W32(am + AM_COUNT);
     if (!cem_inram(ents))
         return 0;
-    if (n > 16)
-        n = 16;
+    if (n > AE_MAX)
+        n = AE_MAX;
     for (i = 0; i < n; i++) {
         log = W32(ents + AE_SIZE * i + AE_LOG);
         if (!cem_inram(log))
             continue;
         node = W32(log + 4);
         for (k = 0; k < 64 && cem_inram(node) && node != log; k++, node = W32(node + 4))
-            if (W8(node + LOG_TYPE) == 1) {
-                bits |= 1u << i;
-                break;
-            }
+            if (W8(node + LOG_TYPE) == 1)
+                bits |= 1u << (W8(node + LOG_ID) & 15);     // v3.4.5 (cem18): the record's hitbox id
     }
     return bits;
 }

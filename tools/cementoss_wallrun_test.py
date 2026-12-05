@@ -32,10 +32,10 @@ class World:
     def __init__(self):
         self.lines = []
 
-    def add_lvd(self, path):
+    def add_lvd(self, path, moving=False):
         for c in L.LVD(path).collisions:
-            if c.flags[1]:
-                continue                                    # a moving collision: left out
+            if c.flags[1] and not moving:
+                continue                                    # a moving collision: left out (unless asked for)
             for i in range(len(c.verts) - 1):
                 (x0, y0), (x1, y1) = c.verts[i], c.verts[i + 1]
                 nx, ny = c.normals[i]
@@ -84,8 +84,10 @@ class WallGame(V2Game):
                 t, x, y, nx, ny = hit
                 v.update({0x0F0003D4: 1.0, 0x0F0003D6: x, 0x0F0003D7: y, 0x0F0003D9: nx, 0x0F0003DA: ny,
                           0x0F0003D8: 1.0 if ny >= 0.6 else (3.0 if ny <= -0.6 else 2.0)})
-            else:
-                v[0x0F0003D4] = 0.0
+            else:                                           # v3.4.5: a miss as the game's Line_Test leaves it
+                x0, y0, x1, y1 = (v.get(0x0F0003D0 + i, 0.0) for i in range(4))   # (line_test_cave.py ltc_none):
+                v.update({0x0F0003D4: 0.0, 0x0F0003D5: math.hypot(x1 - x0, y1 - y0), 0x0F0003D6: x1,  # the end, the
+                          0x0F0003D7: y1, 0x0F0003D8: 0.0, 0x0F0003D9: 0.0, 0x0F0003DA: 0.0})       # length, 0s
             return 0
         if sid == 0x27 and a[:2] == [1, 0]:                  # ModelModule(1, joint 0, ...): v3.3.3 never used (it
             self.mops.append(('jrot', round(i2f(a[2]), 1)))  # turned him out of the stage plane in game)
@@ -295,6 +297,42 @@ def main():
         check(top == fits and (fits or not trail),
               'v3.4.2 a block %.0f behind him as he runs into the pillar: %s (%d frames, %s)'
               % (gap, 'up and onto the top' if fits else 'no wall run (no room for him on the wall)', len(trail), ch))
+    # 8. v3.4.5 (the user: "running up walls is still broken and doesn't work"; his clip on Pokemon Stadium 2: a dash
+    # into his own pillar standing on the main floor, stopped at its face, never up it). From a dash / run / its turns,
+    # started 0 - 6 from the face, the stick held: the wall run starts (status 0x158) and his feet rise every frame for
+    # 30 frames. On Pokemon Stadium 2's own floor (its lvd: every collision is a moving one, taken here as it stands
+    # in its first form) and on a floor that rises a hair away from the wall (0.002 over 100: the game's floats; any
+    # floor sloping up away from the face): v3.4.2 - v3.4.4's room check (cem_wr_fits) cast its middle ray along the
+    # floor at his feet, met the floor behind him and refused every start
+    ps2 = os.path.join(root, 'stage', 'lvd_only', 'melee', 'XStadium', 'param', 'XStadium_00.lvd')
+    floors = []
+    if os.path.exists(ps2):
+        wp = World()
+        wp.add_lvd(ps2, moving=True)
+        wp.add_box(20.0, 0.0, 51.0, 60.0)
+        floors.append(('Pokemon Stadium 2', wp, 0.0, lambda x: 0.0))
+    else:
+        check(False, 'v3.4.5: Pokemon Stadium 2\'s lvd (%s) missing' % ps2)
+    for rise in (0.002, 0.5):
+        wn = World()
+        k = rise / 100.0
+        wn.lines += [(-100.0, k * 120.0, 20.0, 0.0, k / math.hypot(k, 1), 1 / math.hypot(k, 1), False),
+                     (51.0, 0.0, 171.0, k * 120.0, -k / math.hypot(k, 1), 1 / math.hypot(k, 1), False)]
+        wn.add_box(20.0, 0.0, 51.0, 60.0)
+        floors.append(('a floor rising %.3f over 100 away from the pillar' % rise, wn, 0.0,
+                       (lambda k_: lambda x: k_ * (20.0 - x) if x < 20.0 else k_ * (x - 51.0))(k)))
+    for fname, wld, _y, fy in floors:
+        for st, sname in ((0x3, 'dash'), (0x4, 'run'), (0x7, 'dash turn'), (0x8, 'run turn')):
+            for d in (0.0, 3.0, 6.0):
+                for lr in (1.0, -1.0):
+                    for entry in ('func_641', 'cem_wr_frame'):
+                        x = 20.0 - d if lr > 0 else 51.0 + d
+                        trail, ch, g, vm = run(path, wld, x, fy(x), lr, status=st, entry=entry, frames=31)
+                        rising = len(trail) >= 31 and all(b[1] > a[1] + 1.0 for a, b in zip(trail[1:31], trail[2:31]))
+                        check(rising, 'v3.4.5 %s: a %s %.0f from the pillar, facing %+d (%s): the wall run, his feet '
+                              'up every frame for 30 frames (%d frames on it, feet %.2f -> %.2f, %s)'
+                              % (fname, sname, d, lr, entry, len(trail), trail[0][1] if trail else 0,
+                                 trail[-1][1] if trail else 0, ch))
     print('%d failed' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

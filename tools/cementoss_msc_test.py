@@ -2625,8 +2625,18 @@ class V30Game(V2Game):
         return super().sys(sid, a)
 
 
+def hitid_read(ids, exe=None):
+    """v3.4.5: what the executable's CEM_HITID reads for the down air's hurtbox records (every hitbox of it Part 0, the
+    ids those records keep): cem18 the sum of 2^id; cem11 - cem17 (CEM_EXE cem17 / cem16) read Part n's log as id n:
+    1 for any record of Part 0"""
+    exe = exe or os.environ.get('CEM_EXE', 'cem18')
+    if exe in ('cem11', 'cem12', 'cem13', 'cem14', 'cem15', 'cem16', 'cem17'):
+        return 1.0 if ids else 0.0
+    return float(ids)
+
+
 def run_dair(path, hit_at=None, hitstop=0, shield=False, frames=40, ids=0, link_at=None, link_stop=0,
-             link_shield=False):
+             link_shield=False, exe=None, link_ids=1):
     """frames 0 .. frames-1 of the down air (AttackAir 0x34, motion 0x6C): the chop hits at hit_at (its records from
     the next frame), his hitstop the hitstop frames after it; the AttackAir loop's check (cem_dair_frame) and the
     per-frame hook's (cem_v30_frame) each frame. v3.4.2: link_at: a link hit (frames 10 - 12) on that frame first, its
@@ -2645,7 +2655,8 @@ def run_dair(path, hit_at=None, hitstop=0, shield=False, frames=40, ids=0, link_
                 g.shield_on = True
             else:
                 g.hit_on = True
-                g.vars[0x0F0003E7] = 1.0                # (a link id in the logs until the Hit_Reset)
+                g.vars[0x0F0003E7] = hitid_read(link_ids, exe)  # (a link id in Part 0's log until the chop's set
+                                                                # clears it: v3.4.5)
         g.stop = link_at is not None and link_at < f <= link_at + link_stop
         if mf >= 14.0 and link_at is not None:
             g.vars[0x0F0003E7] = 0.0                    # the chop's Hit_Reset: the logs empty
@@ -2656,7 +2667,7 @@ def run_dair(path, hit_at=None, hitstop=0, shield=False, frames=40, ids=0, link_
                 else:
                     g.hit_on = True
             g.stop = f <= hit_at + hitstop
-            g.vars[0x0F0003E7] = float(ids)             # v3.3.1: cem11's CEM_HITID (the ids that hit a hurtbox)
+            g.vars[0x0F0003E7] = hitid_read(ids, exe)   # v3.3.1: cem11's CEM_HITID (v3.4.5: as the executable reads it)
         if not g.stop:
             mf += 1.0
         r = vm.call(vm.func(fns['cem_dair_frame']), [])
@@ -2787,19 +2798,8 @@ def v30_tests(path, check, game_bin=None):
     b, vm, g = run_dair(path, hit_at=14, hitstop=14, frames=60, ids=1)
     st = vm.g.get(gls['cem_v30'], 0)
     check(b is not None and (st & 2) and st // 8 == 63, 'once a bounce: owed to the JumpAerial (bit 2), the count done (%d)' % st)
-    # the bounce's JumpAerial (func_495): the back aerial jump's motion, his jump count kept, the terms off
-    g.mlog, g.terms = [], []
-    vm.g[4] = 0xC
-    vm.call(vm.func(fns['func_495']), [])
-    st2 = vm.g.get(gls['cem_v30'], 0)
-    check([m[1] for m in g.mlog if m[0] == 'change'][:1] == [0x1E] and not (st2 & 2) and (st2 & 4) and
-          sorted(t for k, t in g.terms if k == 0x1A) == [0x1F00000A, 0x1F00000E, 0x1F00000F],
-          'the bounce: JumpAerial with motion 0x1E, aerials / specials / footstool off (%s)' % g.terms)
-    g.terms = []
-    vm.g[4] = 0xE
-    vm.F('cem_v30_frame')
-    check(sorted(t for k, t in g.terms if k == 0x19) == [0x1F00000A, 0x1F00000E, 0x1F00000F] and
-          not (vm.g.get(gls['cem_v30'], 0) & 4), 'out of the bounce (Fall): the terms back on')
+    v345_dair_tests(path, check)
+    bounce_tests(path, check)
     vm, g = v2_vm(path)
     g.mlog = []
     vm.g[4] = 0xC
@@ -2810,6 +2810,150 @@ def v30_tests(path, check, game_bin=None):
     vm.game.motion = 0x69
     check(not vm.call(vm.func(fns['cem_dair_frame']), []), 'another aerial (forward air): never')
 
+
+
+def v345_dair_tests(path, check):
+    """v3.4.5 (the user: "the down air bounce happens even when hitting the sourspot"): down air as played, on the
+    executable's hit logs. Every down air hitbox is Part 0 (game.bin): the link hits (frames 10 - 12, ids 0 - 5) leave
+    their records in Part 0's log, the chop's Hitbox commands at 14 (after Remove_All at 13) clear that log, then the
+    chop's own records (sweetspot ids 0 - 3, sourspot 4 / 5). CEM_HITID as cem18 reads it (the records' ids) and as cem11
+    - cem17 did (CEM_EXE=cem17: Part 0's log as id 0, so any hit read 1: the sourspot bounced)"""
+    sw, so = (0, 1, 2, 3), (4, 5)
+    for link in (10, 11, 12):
+        for stop in (0, 5):
+            for i in so:
+                b, _vm, _g = run_dair(path, hit_at=14 + stop, hitstop=5, ids=1 << i, link_at=link, link_stop=stop,
+                                      link_ids=1 << (link - 10))
+                check(b is None, 'v3.4.5 down air as played: link hit at %d (%d frames of hitstop), then the sourspot alone '
+                      '(id %d, CEM_HITID %s): no bounce (%s)' % (link, stop, i, hitid_read(1 << i), b))
+            for i in sw:
+                b, vm, _g = run_dair(path, hit_at=14 + stop, hitstop=14, ids=1 << i, link_at=link, link_stop=stop,
+                                     link_ids=1 << (link - 10))
+                check(b == 14 + stop + 15 and vm.changes[-1:] == [[0xC, 0]],
+                      'v3.4.5 down air as played: link hit at %d (%d frames), then the sweetspot (id %d): bounces when '
+                      'its hitstop ends (%s)' % (link, stop, i, b))
+            b, vm, _g = run_dair(path, link_at=link, link_stop=stop, link_ids=1 << (link - 10))
+            check(b == 17 + stop and vm.changes[-1:] == [[0xC, 0]],
+                  'v3.4.5 down air as played: link hit at %d (%d frames), the chop missing: bounces at its frame 17 (%s)'
+                  % (link, stop, b))
+    for i in so:
+        b, _vm, _g = run_dair(path, hit_at=14, hitstop=5, ids=1 << i)
+        check(b is None, 'v3.4.5 down air as played: the sourspot alone (id %d, CEM_HITID %s): no bounce (%s)'
+              % (i, hitid_read(1 << i), b))
+    b, _vm, _g = run_dair(path, hit_at=14, hitstop=5, ids=48)
+    check(b is None, 'v3.4.5 down air as played: both sourspot ids (48): no bounce (%s)' % (b,))
+    for i in sw:
+        b, vm, _g = run_dair(path, hit_at=14, hitstop=14, ids=1 << i)
+        check(b == 29 and vm.changes[-1:] == [[0xC, 0]], 'v3.4.5 down air as played: the sweetspot alone (id %d): '
+              'bounces when its hitstop ends (%s)' % (i, b))
+
+
+class BounceGame(V30Game):
+    """v3.4.5: the bounce's JumpAerial and the air actions' checks: a term reads off while its group is off (0x1A group /
+    0x19 back on: the aerials 0x1F00000A, specials 0x1F00000E, footstool 0x1F00000F groups as v3.0 - v3.4.4 turned
+    them off), the aerial's direction (ControlModule 0x10: 1 - 4 neutral / forward / back / up, 5 down), jump counts"""
+    GROUPS = {0x1F00000A: (0x1E000061, 0x1E00008A), 0x1F00000E: (0x1E000062, 0x1E000063, 0x1E000064, 0x1E000065,
+                                                                0x1E000094),
+              0x1F00000F: (0x1E000040, 0x1E000041, 0x1E000042)}
+
+    def __init__(self):
+        super().__init__()
+        self.aerial = 0
+        self.ints = {0x10000001: 1, 0x10000002: 2, 0x1300010C: 1}
+        self.incs = []
+
+    def term_on(self, t):
+        off = set()
+        for k, grp in self.terms:
+            if grp in self.GROUPS:
+                (off.add if k == 0x1A else off.discard)(grp)
+        return not any(t in self.GROUPS[gr] for gr in off)
+
+    def sys(self, sid, a):
+        if sid == 0x16 and a[:1] == [0x15] and len(a) == 2:
+            return int(self.term_on(a[1]))
+        if sid == 0x16 and a[:1] == [0x6] and len(a) == 2 and a[1] in self.ints:
+            return self.ints[a[1]]
+        if sid == 0x16 and a[:1] == [0x9] and len(a) == 2:
+            self.incs.append(a[1])
+            self.ints[a[1]] = self.ints.get(a[1], 0) + 1
+            return 0
+        if sid == 0xE and a[:1] == [0x10]:
+            return self.aerial
+        if sid == 0xE and a[:1] == [0x271C]:
+            return 1
+        if sid == 0x21 and a[:2] == [0x18, 1]:
+            return 1
+        if sid == 0x1A and a[:1] in ([0x2724], [0x2725]):
+            return 1
+        return super().sys(sid, a)
+
+
+def bounce_tests(path, check):
+    """v3.4.5 (the user: "down air's bounce doesn't allow Cementoss to act out of it except with a double jump. Please
+    allow him to use anything aside from down air out of the bounce"): the bounce's JumpAerial (func_495) turns nothing
+    off (v3.0 - v3.4.4: the aerial, special and footstool groups), his double jump kept; in it every aerial but the down
+    air comes out (func_63), the specials (func_58), air dodge (func_62), a double jump (func_67), a footstool (func_65)
+    and a ledge grab (func_57); the down air (stick / C-stick down) is left out until he leaves that JumpAerial, then it
+    comes out again (in a Fall, and in a double jump out of the bounce)"""
+    fns, gls = names_of(SRC)
+
+    def bounced():
+        vm, g = v2_vm(path)
+        vm.game = g = BounceGame()
+        vm.g[4] = 0xC
+        vm.g[18] = 2
+        vm.g[gls['cem_v30']] = 2                        # a bounce owed (the down air's sweetspot / link hits)
+        vm.call(vm.func(fns['func_495']), [])
+        vm.changes = []
+        return vm, g
+
+    vm, g = bounced()
+    check([m[1] for m in g.mlog if m[0] == 'change'][:1] == [0x1E] and not g.incs and
+          not [t for k, t in g.terms if k == 0x1A] and vm.g.get(gls['cem_v30'], 0) & 4,
+          'v3.4.5 the bounce: JumpAerial with motion 0x1E, his jump count kept (no increment: %s), nothing turned off '
+          '(off: %s)' % (g.incs, [hex(t) for k, t in g.terms if k == 0x1A]))
+
+    def act(fn, what, want, aerial=0, pad=0, setup=None):
+        vm, g = bounced()
+        g.aerial = aerial
+        vm.g[24] = pad
+        if setup:
+            setup(vm, g)
+        r = vm.call(vm.func(fns[fn]), [])
+        got = vm.changes[-1][0] if vm.changes else None
+        check(got == want, 'v3.4.5 in the bounce: %s -> %s (%s, returned %s)' % (
+            what, 'status 0x%X' % want if want is not None else 'nothing', 'status 0x%X' % got if got else 'none', r))
+
+    for d, what in ((1, 'neutral air'), (2, 'forward air'), (3, 'back air'), (4, 'up air')):
+        act('func_63', what + ' (attack, aerial direction %d)' % d, 0x34, aerial=d, pad=0x1)
+    act('func_63', 'down air (attack with the stick / C-stick down)', None, aerial=5, pad=0x1)
+    for bit, st, what in ((0x1000, 0x152, 'neutral special'), (0x2000, 0x153, 'side special'),
+                          (0x4000, 0x154, 'up special'), (0x8000, 0x155, 'down special')):
+        act('func_58', what, st, pad=bit)
+    act('func_62', 'air dodge (shield)', 0x22, pad=0x400000)
+    act('func_67', 'double jump (jump button; jumps used 1 of 2)', 0xC, pad=0x200000)
+    act('func_65', 'footstool (an opponent under him)', 0xB3)
+    act('func_57', 'ledge grab (a ledge in reach)', 0x72)
+
+    def left_bounce(vm, g):                     # he left that JumpAerial: Fall, the per-frame hook
+        vm.g[4] = 0xE
+        vm.call(vm.func(fns['cem_v30_frame']), [])
+    act('func_63', 'after the bounce (in Fall): the down air', 0x34, aerial=5, pad=0x1, setup=left_bounce)
+
+    def jumped(vm, g):                          # a double jump out of the bounce: a new JumpAerial (not the bounce)
+        vm.call(vm.func(fns['func_495']), [])
+        vm.changes = []
+    act('func_63', 'after a double jump out of the bounce: the down air', 0x34, aerial=5, pad=0x1, setup=jumped)
+    vm, g = v2_vm(path)
+    vm.game = g = BounceGame()
+    vm.g[4] = 0xC
+    vm.g[18] = 2
+    g.aerial = 5
+    vm.g[24] = 0x1
+    vm.call(vm.func(fns['func_63']), [])
+    check(vm.changes[-1:][0][:1] == [0x34] if vm.changes else False,
+          'v3.4.5 a plain JumpAerial (no bounce): the down air comes out (%s)' % vm.changes)
 
 # ===================================================================================================== v3.1
 def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=False, stickx=None, track=False):
@@ -3847,7 +3991,8 @@ def v334_tests(arts, check):
             self.vm.changes = []
             self.fns, self.gls = names[art]
             for k, v in gl.items():
-                self.vm.g[self.gls[k]] = v if isinstance(v, int) else f2i(v)
+                if k in self.gls:           # (cm_blk: v3.4.5's; an older build has none)
+                    self.vm.g[self.gls[k]] = v if isinstance(v, int) else f2i(v)
             self.F('cm_start')
 
         def F(self, n, *a):
@@ -3947,8 +4092,8 @@ def v334_tests(arts, check):
                 if c > 0:
                     surf = c // 256
                     req = (ball.g.vars.get(0x0F000345, 0.0), ball.g.vars.get(0x0F000346, 0.0), surf)
-                    second = Art('cempillar', cave, w, 3, cm_type=3, cm_surf=surf % 16, cm_way=surf // 16,
-                                 cm_x=req[0], cm_y=req[1], cm_slot=0)
+                    second = Art('cempillar', cave, w, 3, cm_type=3, cm_surf=surf % 16, cm_way=(surf // 16) % 32,
+                                 cm_blk=surf // 512, cm_x=req[0], cm_y=req[1], cm_slot=0)
                     arts_.append(second)
                     ball.g.removed = True
                     fin3 = cave.ents[3]['fin'] if 3 in cave.ents else None
@@ -3967,8 +4112,16 @@ def v334_tests(arts, check):
             ok = fin is not None and apart(fin, fin1) and box is not None and apart(box, fin1)
             if way == 'above':
                 ok &= abs(fin[1] - fin1[3]) < 0.2                   # on its full top
-            check(ok, 'v3.3.4 a ball from %s into a pillar at frame %d of its rise: its pillar made (asked at %s) out of the '
-                  'first one\'s full size %s: %s (its collision, every frame: %s)' % (way, at, req, [round(x, 2) for x in fin1],
+            what = 'out of the first one\'s full size'
+            if req is not None and (req[2] % 16) == 1 and not (fin1[0] - 0.25 < req[0] < fin1[2] + 0.25):
+                # v3.4.5: its ball met the rising top's corner, its centre past the pillar's side (the request, the foot
+                # of its centre on that top's line, is outside the pillar's full size): made where its ball met it, not
+                # moved (the user: "if there isn't room for a block, it should still be made but not warp"); overlapping
+                # the first one's full size as it is (the cave's safety pass pushes fighters out)
+                what = 'where its ball met the rising top (its base\'s middle outside the first one\'s full size: not moved)'
+                ok = fin is not None and abs((fin[0] + fin[2]) * 0.5 - req[0]) < 0.2 and abs(fin[1] - req[1]) < 0.2
+            check(ok, 'v3.3.4 a ball from %s into a pillar at frame %d of its rise: its pillar made (asked at %s) %s '
+                  '%s: %s (its collision, every frame: %s)' % (way, at, req, what, [round(x, 2) for x in fin1],
                                                                  fin and [round(x, 2) for x in fin],
                                                                  box and [round(x, 2) for x in box]))
     # a ball the pillar has grown over (its start inside the rising box): meets the face it came in through
@@ -4025,7 +4178,7 @@ class UpSim:
         self.fns, self.gls = names_of(src)
         self.afns, self.agls = names_of(os.path.join(wsrc, 'cemslab.c'))
         self.arts_dir = arts_dir
-        self.lo = -8.5 if exe == 'cem17' else -3.0
+        self.lo = -8.5 if exe in ('cem17', 'cem18') else -3.0      # (cem18: cem17's ramps)
         self.ledge = ledge
         vm, g = self.vm, self.g
         vm.g[4] = 0x154
@@ -4375,7 +4528,8 @@ def v344_place_tests(arts, check):
             self.vm.changes = []
             self.fns, self.gls = names[art]
             for k, v in gl.items():
-                self.vm.g[self.gls[k]] = v if isinstance(v, int) else f2i(v)
+                if k in self.gls:           # (cm_blk: v3.4.5's; an older build has none)
+                    self.vm.g[self.gls[k]] = v if isinstance(v, int) else f2i(v)
             self.F('cm_start')
 
         def F(self, n, *a):
@@ -4411,8 +4565,8 @@ def v344_place_tests(arts, check):
                 break
         if req is None:
             return None, list(cave.ents[1]['fin']), None
-        Art(art, cave, w, 3, cm_type=typ, cm_surf=req[2] % 16, cm_way=req[2] // 16, cm_x=req[0], cm_y=req[1],
-            cm_slot=0)
+        Art(art, cave, w, 3, cm_type=typ, cm_surf=req[2] % 16, cm_way=(req[2] // 16) % 32, cm_blk=req[2] // 512,
+            cm_x=req[0], cm_y=req[1], cm_slot=0)
         fin = cave.ents[3]['fin'] if 3 in cave.ents and cave.ents[3]['fin'] and cave.ents[3]['fin'][0] > -9e4 else None
         return fin, list(cave.ents[1]['fin']), req
 
@@ -4429,17 +4583,18 @@ def v344_place_tests(arts, check):
                 # the ball straight down at the floor, its point `off` past the pillar's side (clear of its corner by
                 # more than the ball's size: closer, the ball meets the pillar's top corner and stacks on it)
                 cave = None
+                # v3.4.5: at the spot, overlapping the pillar as it is (v3.4.4 slid it flush with the pillar's side)
                 fin, fin1, req = throw(floor_p, grow, side * (fin_half(floor_p) + off), 30.0, -90)
-                ok = fin is not None and abs(fin[1]) < 0.2 and apart(fin, fin1) and \
-                    (fin[2] <= fin1[0] + 0.3 if side < 0 else fin[0] >= fin1[2] - 0.3) and \
-                    min(abs(fin[2] - fin1[0]), abs(fin[0] - fin1[2])) < 0.3
-                check(ok, 'v3.4.4 a ball straight down at the floor %.0f %s of a %s pillar %s: its pillar on that floor '
-                      '(bottom 0), flush with the pillar\'s side, not on its top: %s (request %s)'
-                      % (off, 'left' if side < 0 else 'right', what, r(fin1), r(fin), req and r(req[:2])))
+                ok = fin is not None and abs(fin[1]) < 0.2 and fin[3] < fin1[3] + 0.5 and \
+                    abs((fin[0] + fin[2]) / 2 - req[0]) < 0.5
+                check(ok, 'v3.4.4 / v3.4.5 a ball straight down at the floor %.0f %s of a %s pillar %s: its pillar on '
+                      'that floor (bottom 0) where the ball met it (overlapping the pillar as it is: v3.4.5), not on its '
+                      'top: %s (request %s)' % (off, 'left' if side < 0 else 'right', what, r(fin1), r(fin),
+                                                req and r(req[:2])))
                 fin, fin1, req = throw(floor_p, grow, side * (fin_half(floor_p) + off), 30.0, -90, 'cemslab', 4)
-                ok = fin is not None and fin[1] < 0.5 and fin[3] < 10.0 and apart(fin, fin1)
-                check(ok, 'v3.4.4 ... the down special\'s slab from the same ball (%.0f %s of the %s pillar): on that '
-                      'floor, beside the pillar: %s' % (off, 'left' if side < 0 else 'right', what, r(fin)))
+                ok = fin is not None and fin[1] < 0.5 and fin[3] < 10.0 and abs((fin[0] + fin[2]) / 2 - req[0]) < 0.5
+                check(ok, 'v3.4.4 / v3.4.5 ... the down special\'s slab from the same ball (%.0f %s of the %s pillar): on '
+                      'that floor where the ball met it: %s' % (off, 'left' if side < 0 else 'right', what, r(fin)))
     # under a block: a pillar hanging from a ceiling 70 up (its bottom 23 up); a ball straight down at the floor under it
     for grow in (140, 5):
         cave_kw = dict(cm_type=3, cm_surf=4, cm_x=0.0, cm_y=70.0, cm_slot=0)
@@ -4454,6 +4609,234 @@ def v344_place_tests(arts, check):
         check(fin is not None and abs(fin[1] - fin1[3]) < 0.2 and apart(fin, fin1),
               'v3.4.4 kept: a ball straight down onto a pillar (%d frames grown) stacks on its full top %s: %s'
               % (grow, r(fin1), r(fin)))
+
+
+
+def v345_place_tests(arts, check):
+    """v3.4.5 (the user: "the Cement block fix didn't seem to work for them teleporting vertically"; "if there isn't room
+    for a block, it should still be made but not warp"; "it's ok if it 'traps fighters' as long as they get pushed out of
+    it"): every block is made where its ball met the surface it hit, never moved to another block's top unless the ball
+    hit that top, never slid; with no room it is still made (overlapping); a pillar with a block straight ahead is limited
+    to it. The user's clip (blockvid2) as a layout: a pillar P on the floor, a pillar out of P's right side at head height
+    bridging over the floor beside it (the "slab"), him under it. Wall sections (side special) the same: made where they
+    stand with their v3.4.2 hitbox, beside / over another block and on a stack"""
+    from cementoss_wallrun_test import World
+    names = {n: names_of(os.path.join(WSRC, n + '.c')) for n in ('cemball', 'cempillar', 'cemslab', 'cemwall')}
+
+    class Art:
+        def __init__(self, art, cave, world, eid, **gl):
+            self.vm = TVM(os.path.join(arts, art, art + '.mscsb'))
+            self.g = CaveGame(cave, eid, world)
+            self.vm.game = self.g
+            self.vm.changes = []
+            self.fns, self.gls = names[art]
+            for k, v in gl.items():
+                if k in self.gls:
+                    self.vm.g[self.gls[k]] = v if isinstance(v, int) else f2i(v)
+            self.F('cm_start')
+
+        def F(self, n, *a):
+            return self.vm.call(self.vm.func(self.fns[n]), list(a))
+
+        def G(self, n):
+            return self.vm.g.get(self.gls[n], 0)
+
+        def step(self):
+            for n in ('cm_t', 'cm_pt'):
+                self.vm.g[self.gls[n]] = self.G(n) + 1
+            self.F('cm_run')
+
+    def r(b):
+        return b and [round(x, 2) for x in b]
+
+    def world():
+        w = World()
+        w.lines.append((-300.0, 0.0, 300.0, 0.0, 0.0, 1.0, False))
+        return w
+
+    def grow(blocks, n=140):
+        for _ in range(n):
+            for b in blocks:
+                b.step()
+
+    def throw(cave, w, blocks, sx, sy, aim, art='cempillar', typ=3, eid=20):
+        """a ball from (sx, sy) at `aim` degrees, the other blocks live: its block's full size and its request"""
+        ball = Art('cemball', cave, w, eid, cm_type=1, cm_surf=aim, cm_x=sx, cm_y=sy, cm_slot=0)
+        req = None
+        for _ in range(120):
+            for b in blocks:
+                b.step()
+            ball.step()
+            c = int(ball.g.vars.get(0x0F000340 + 4, 0.0) + 0.5)
+            if c > 0:
+                surf = c // 256
+                req = (ball.g.vars.get(0x0F000345, 0.0), ball.g.vars.get(0x0F000346, 0.0), surf)
+                break
+        if req is None:
+            return None, None, None
+        new = Art(art, cave, w, eid + 1, cm_type=typ, cm_surf=req[2] % 16, cm_way=(req[2] // 16) % 32,
+                  cm_blk=req[2] // 512, cm_x=req[0], cm_y=req[1], cm_slot=0)
+        e = cave.ents.get(eid + 1)
+        fin = e['fin'] if e and e['fin'] and e['fin'][0] > -9e4 else None
+        return fin, req, new
+
+    def on_top_of(fin, others):         # its base on another block's top (that block's id), else None
+        for i, f in others.items():
+            if f and abs(fin[1] - f[3]) < 0.5 and fin[0] < f[2] - 0.3 and fin[2] > f[0] + 0.3:
+                return i
+        return None
+
+    def at_spot(fin, req):              # its base on the surface its ball met, at the spot (a wall: lifted out of a floor
+        surf = req[2] % 16              # by half its width at most)
+        if surf == 1:
+            return abs(fin[1] - req[1]) < 0.5 and abs((fin[0] + fin[2]) / 2 - req[0]) < 0.5
+        if surf == 4:
+            return abs(fin[3] - req[1]) < 0.5 and abs((fin[0] + fin[2]) / 2 - req[0]) < 0.5
+        cy = (fin[1] + fin[3]) / 2
+        return min(abs(fin[0] - req[0]), abs(fin[2] - req[0])) < 0.5 and req[1] - 0.5 <= cy <= \
+            max(req[1], (fin[3] - fin[1]) / 2) + 0.6
+
+    def fins(cave, ids):
+        return {i: list(cave.ents[i]['fin']) for i in ids if i in cave.ents and cave.ents[i]['fin']}
+
+    def layout():
+        """P: a pillar on the floor (x -15.5 .. 15.5, 47 tall); S: a pillar out of P's right side at height 32, grown
+        (its underside 16.5 up: head height), bridging over the floor right of P"""
+        cave, w = PyCave(), world()
+        p = Art('cempillar', cave, w, 1, cm_type=3, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0)
+        grow([p])
+        sb = Art('cempillar', cave, w, 2, cm_type=3, cm_surf=2, cm_x=cave.ents[1]['fin'][2], cm_y=32.0, cm_slot=0)
+        grow([p, sb])
+        return cave, w, [p, sb]
+
+    # ---- 1. the clip's layout
+    cave, w, blocks = layout()
+    P, SB = fins(cave, (1, 2))[1], fins(cave, (1, 2))[2]
+    check(P[3] > 40 and SB[0] >= P[2] - 0.3 and 10 < SB[1] < 20 and SB[2] > 50,
+          'v3.4.5 the clip\'s layout: a pillar P %s and a pillar out of its right side at head height %s' % (r(P), r(SB)))
+    # a. a ball straight down at the floor under the bridge (him under it): on that floor, limited to the bridge
+    for x in (30.0, 40.0):
+        cave, w, blocks = layout()
+        fin, req, _n = throw(cave, w, blocks, x, 12.0, -90)
+        others = fins(cave, (1, 2))
+        ok = fin is not None and abs(fin[1]) < 0.5 and abs((fin[0] + fin[2]) / 2 - req[0]) < 0.5 and \
+            on_top_of(fin, others) is None and abs(fin[3] - max(others[2][1], fin[1] + 4.0)) < 0.5
+        check(ok, 'v3.4.5 clip: a ball straight down at the floor at x %.0f under the bridge %s: its pillar on that floor '
+              'where the ball met it (request %s), limited to the bridge\'s underside, on no block\'s top: %s'
+              % (x, r(others[2]), r(req[:2]), r(fin)))
+    # b. at the floor touching P's side (the ball against its face as it lands): on that floor, at the spot, overlapping P
+    for x in (P[2] + 6.0, P[2] + 10.0):
+        cave, w, blocks = layout()
+        fin, req, _n = throw(cave, w, blocks, x, 12.0, -90)
+        others = fins(cave, (1, 2))
+        ok = fin is not None and abs(fin[1]) < 0.5 and abs((fin[0] + fin[2]) / 2 - req[0]) < 0.5 and \
+            on_top_of(fin, others) is None and fin[3] < others[2][1] + 0.5
+        check(ok, 'v3.4.5 clip: a ball straight down at the floor %.0f from P\'s side (its body overlaps P): on that '
+              'floor at the spot (request %s), overlapping P as it is, not on P\'s or the bridge\'s top: %s'
+              % (x - P[2], r(req[:2]), r(fin)))
+    # c. against P's side under the bridge (the ball thrown left at it): out of P's side at that height, overlapping the
+    # bridge as it is (v3.4.4 slid it up / down along P's side past the bridge: the vertical warp)
+    for sx, y in ((45.0, 6.0), (30.0, 4.0)):
+        cave, w, blocks = layout()
+        fin, req, _n = throw(cave, w, blocks, sx, y, 180)
+        others = fins(cave, (1, 2))
+        ok = fin is not None and req[2] % 16 in (2, 3) and abs(fin[0] - P[2]) < 0.5 and \
+            (fin[1] + fin[3]) / 2 >= req[1] - 0.5 and (fin[1] + fin[3]) / 2 <= max(req[1], (fin[3] - fin[1]) / 2) + 0.6
+        check(ok, 'v3.4.5 clip: a ball thrown left at P\'s side %.0f up, under the bridge: its pillar out of P\'s side '
+              'at the ball\'s height (request %s; lifted out of the floor only), overlapping the bridge %s as it is: %s'
+              % (y, r(req[:2]), r(others[2]), r(fin)))
+    # ---- 2. two blocks overlapping the landing spot (18 apart: no room for a 31-wide pillar), and a steep ball
+    for kind_, art_, typ_ in (('pillar', 'cempillar', 3), ('slab', 'cemslab', 4)):
+        cave, w = PyCave(), world()
+        a = Art('cempillar', cave, w, 1, cm_type=3, cm_surf=1, cm_x=-24.5, cm_y=0.0, cm_slot=0)
+        b = Art('cempillar', cave, w, 2, cm_type=3, cm_surf=1, cm_x=24.5, cm_y=0.0, cm_slot=0)
+        grow([a, b])
+        fin, req, _n = throw(cave, w, [a, b], 0.0, 30.0, -90, art_, typ_)
+        others = fins(cave, (1, 2))
+        ok = fin is not None and abs(fin[1]) < 0.5 and abs((fin[0] + fin[2]) / 2 - req[0]) < 0.5 and \
+            on_top_of(fin, others) is None
+        check(ok, 'v3.4.5 no room: a ball straight down between two pillars 18 apart %s / %s: its %s made on the floor '
+              'at the spot, overlapping both (not skipped, not moved): %s' % (r(others[1]), r(others[2]), kind_, r(fin)))
+    for aim in (-70, -110, -80):
+        cave, w = PyCave(), world()
+        a = Art('cempillar', cave, w, 1, cm_type=3, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0)
+        grow([a])
+        sx = 20.0 if aim < -90 else -20.0
+        fin, req, _n = throw(cave, w, [a], sx + (8.0 if aim < -90 else -8.0), 75.0, aim)
+        others = fins(cave, (1,))
+        met = req and ('the pillar\'s top' if req[2] % 16 == 1 and req[1] > 1 else 'the floor' if req[2] % 16 == 1
+                       else 'the pillar\'s side' if req[2] % 16 in (2, 3) else 'surface %d' % (req[2] % 16))
+        ok = fin is not None and at_spot(fin, req) and (req[1] > 1 or on_top_of(fin, others) is None)
+        check(ok, 'v3.4.5 a steep ball (%d degrees) at a pillar\'s top corner %s: made where it met its surface '
+              '(request %s: %s), never moved across or onto the pillar: %s' % (aim, r(others[1]), req and r(req[:2]),
+                                                                              met, r(fin)))
+    # ---- 3. only what the ball hit is stacked on: onto a pillar's top (grown / growing), and a slab onto a slab
+    for g_ in (140, 10):
+        cave, w = PyCave(), world()
+        a = Art('cempillar', cave, w, 1, cm_type=3, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0)
+        grow([a], g_)
+        fin, req, _n = throw(cave, w, [a], 3.0, 120.0, -90)
+        f1 = list(cave.ents[1]['fin'])
+        check(fin is not None and abs(fin[1] - f1[3]) < 0.3 and req[2] // 512 == 1 and
+              abs((fin[0] + fin[2]) / 2 - req[0]) < 0.5,
+              'v3.4.5 kept: a ball onto a pillar\'s top (%d frames grown; the ball met it: request flag 512) stacks on its '
+              'full top %s, straight up from the spot: %s' % (g_, r(f1), r(fin)))
+    # ---- 4. wall sections (side special): made where they stand, their v3.4.2 hitbox (16.67, angle 40, KBG 76, BKB 34,
+    # radius half the section, base to top) every rising frame, beside / over another block, after a ball's pillar, and on
+    # a stack (on a pillar's top)
+    def wall_at(cave, w, blocks, x, y, eid=30):
+        sec = Art('cemwall', cave, w, eid, cm_type=5, cm_surf=1 + 8 + 512 * 200, cm_x=x, cm_y=y, cm_slot=0, cm_seq=1)
+        hits = []
+        for f in range(1, 9):
+            for b in blocks:
+                b.step()
+            sec.g.attacks, sec.g.posture = [], []
+            sec.step()
+            hb = [h for h in sec.g.attacks if h[0] == 0x272C]
+            pos = [p_ for p_ in sec.g.posture if p_[:1] == [3]]
+            if hb and pos:
+                h = hb[-1]
+                hits.append((round(i2f(h[4]), 2), h[5], h[6], h[8], round(i2f(h[9]), 3), round(i2f(pos[-1][1]), 2),
+                             round(i2f(pos[-1][2]) + i2f(h[11]), 2), round(i2f(pos[-1][2]) + i2f(h[42]), 2)))
+            else:
+                hits.append(None)
+        return sec, hits
+
+    half = 330.0 * 0.13048 * 0.625 * 0.6 * 0.5
+
+    def wall_ok(hits, x, y):
+        return len(hits) == 8 and all(h is not None and h[0] == 16.67 and h[1:4] == [40, 76, 34] or
+                                      h is not None and h[:4] == (16.67, 40, 76, 34) for h in hits) and \
+            all(abs(h[4] - half) < 0.05 and abs(h[5] - x) < 0.05 and abs(h[6] - y) < 1.0 and h[7] > h[6] for h in hits)
+
+    cases = []
+    cave, w = PyCave(), world()
+    a = Art('cempillar', cave, w, 1, cm_type=3, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0)
+    grow([a])
+    f1 = list(cave.ents[1]['fin'])
+    cases.append(('beside a pillar, overlapping its side', cave, w, [a], f1[2] + half * 0.5, 0.0))
+    cave, w = PyCave(), world()
+    a = Art('cempillar', cave, w, 1, cm_type=3, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0)
+    grow([a])
+    cases.append(('over a pillar (its middle)', cave, w, [a], 0.0, 0.0))
+    cave, w = PyCave(), world()
+    a = Art('cempillar', cave, w, 1, cm_type=3, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0)
+    grow([a])
+    cases.append(('on a stack (on a pillar\'s top)', cave, w, [a], 0.0, cave.ents[1]['fin'][3]))
+    cave, w = PyCave(), world()
+    a = Art('cempillar', cave, w, 1, cm_type=3, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0)
+    grow([a])
+    fin, req, nb = throw(cave, w, [a], 40.0, 30.0, -90)
+    blocks = [a] + ([nb] if nb else [])
+    grow(blocks, 20)
+    cases.append(('after a ball\'s pillar (thrown at the floor beside one), overlapping it', cave, w, blocks,
+                  (fin[0] if fin else 40.0) + 2.0, 0.0))
+    cases.append(('on the open floor', PyCave(), world(), [], 100.0, 0.0))
+    for what, cave, w, blocks, x, y in cases:
+        sec, hits = wall_at(cave, w, blocks, x, y)
+        check(wall_ok(hits, x, y), 'v3.4.5 a wall section %s at (%.1f, %.1f): made where it stands with its v3.4.2 '
+              'hitbox every rising frame (16.67 %%, 40, KBG 76, BKB 34, radius %.3f, from its base up): %s'
+              % (what, x, y, half, hits[:2] + ['...'] + hits[-1:] if hits else hits))
 
 
 def fin_half(kw):
@@ -5233,8 +5616,9 @@ def main():
         u344_tests(path, os.path.dirname(path), check, exe=os.environ.get('CEM_EXE', 'cem17'))
         print('%d failures' % len(fails))
         sys.exit(1 if fails else 0)
-    if os.environ.get('CEM_ONLY') == 'place':   # v3.4.4's block placement alone
+    if os.environ.get('CEM_ONLY') == 'place':   # v3.4.4's / v3.4.5's block placement alone
         v344_place_tests(os.path.dirname(path), check)
+        v345_place_tests(os.path.dirname(path), check)
         print('%d failures' % len(fails))
         sys.exit(1 if fails else 0)
     if os.environ.get('CEM_ONLY') == 'v335':    # v3.3.5's tests alone (the full run takes ~15 min)
@@ -5287,6 +5671,7 @@ def main():
     wall_hit_tests(path, check)
     v334_tests(os.path.dirname(path), check)
     v344_place_tests(os.path.dirname(path), check)
+    v345_place_tests(os.path.dirname(path), check)
     u344_tests(path, os.path.dirname(path), check, exe=os.environ.get("CEM_EXE", "cem17"))
     fair_aim_tests(path, check)
     v335_tests(path, check, sys.argv[4] if len(sys.argv) > 4 else None)

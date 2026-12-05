@@ -3720,6 +3720,13 @@ _CEM_VARS = [
     'frames after the hit (the hitstop frames are the safe place). To test one id, compare a value range: ids 0 - 3 '
     '(a sweetspot) hit when CEM_HITID mod 16 is not 0 (MSC); in a script, Float_Var_Compare against exact sums, or '
     'give the sweetspot the lowest id and test CEM_HITID >= 1 while only it can hit. A write does nothing.',
+    '- CEM_HITID (changed in exe_v46z_gkb21_cem18, Cementoss v3.4.5): the ids are now the hitboxes\' own. The game '
+    'keeps one hit log per hitbox PART, not per id (every hitbox of a move with Part=0 shares Part 0\'s log), and each '
+    'record keeps the id of the hitbox that made it: cem18 sums 2^id over every Part\'s records. cem11 - cem17 took '
+    'the n-th log as id n, so any hit by Part 0\'s hitboxes read 1 (id 0) whichever id hit, and Part 1\'s read 2: a '
+    'sourspot on ids 4 / 5 read 1, not 16 / 32 / 48. A log is emptied when a hitbox of its Part is set again after its '
+    'ids were removed (a new set of Hitbox commands after Remove_All_Hitboxes): a chop that follows link hits reads its '
+    'own ids only. Gotcha: two hitboxes with the same id in different Parts read as one bit.',
     '- CEM_OP (changed in cem11): a fighter standing (grounded) on the stage or a platform where a new box\'s top '
     'appears or rises (his feet from the box\'s bottom up to its top: a pillar fired at his feet, a slab made around '
     'him) is put ON its top and grounded on it, so it carries him up; the same for a ramp (CEM_OP 4) built from his '
@@ -3876,6 +3883,23 @@ VANILLA_EXAMPLES.update({
         'Float_Var_Compare(Variable=CEM_HITID, Method=5, Value=0)',
         'True(Offset=0){',
         '    SET_FLOAT(Value=1, Variable=VAR_6)',
+        '}',
+        '',
+        '// (cem18) Cementoss\'s down air: sweetspot ids 0 - 3 and sourspot ids 4 / 5, all Part 0. Only the sourspot hit:',
+        '// CEM_HITID reads 16, 32 or 48 (before cem18: 1, as if id 0 had hit). VAR_8 = 1 when it is 16 or more and',
+        '// none of ids 0 - 3 hit (under 64 and a multiple of 16: here 16 / 32 / 48 compared one by one)',
+        'FRAME(Frames=16)',
+        'Float_Var_Compare(Variable=CEM_HITID, Method=0, Value=16)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=1, Variable=VAR_8)',
+        '}',
+        'Float_Var_Compare(Variable=CEM_HITID, Method=0, Value=32)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=1, Variable=VAR_8)',
+        '}',
+        'Float_Var_Compare(Variable=CEM_HITID, Method=0, Value=48)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=1, Variable=VAR_8)',
         '}',
         '',
         '// (cem14) a block owned by slot 1, hit by anyone else this frame (CEM_DMG above 0): VAR_7 = 1 (a shake)',

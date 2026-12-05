@@ -655,6 +655,7 @@ def main():
     sweep_place_checks(e, var, syms, ent_of)
     platform_checks(e, var, syms, ent_of, mgr, ray)
     tilt_checks(e, var, syms, ent_of, mgr, ray, verts, lines)
+    pushout_checks(e, var)
     # ---- the reset per stage
     old_ent = ent_of(WM)
     check('reset: before, the first box\'s entry is there', old_ent != 0, True)
@@ -1028,37 +1029,121 @@ def ramp_carry_checks(e, var, walls, fighter, step, at, top_line, floor_line, c4
 
 
 
+def pushout_checks(e, var):
+    """v3.4.5 (the user: "it's ok if it 'traps fighters' as long as they get pushed out of it"): blocks are now made where
+    their ball met the surface, overlapping other blocks and fighters. The safety pass (cem_safety, each box's CEM_OP write:
+    every frame its article sends it) already takes any fighter whose feet are over a solid box's footprint from its
+    base - 2.5 up to its top onto its top, and pushes one a growing side or a hanging box's body meets out of its nearer
+    side; a fighter pushed into another block is taken out of that one by its own pass on its next write. Run here on
+    the cave's own code: each fighter is out (his feet and body, 14 up, in no box) within 2 frames and stays out"""
+    for slot in range(8):
+        e.mu.mem_write(e.ents + 0x76B0 * slot + 0x1E, bytes([0]))
+    HEAD = 14.0
+
+    def stuck(pm, boxes):
+        x, y = e.fl(pm + 0x10), e.fl(pm + 0x14)
+        return [b for b in boxes if b[0] + 0.05 < x < b[2] - 0.05 and y < b[3] - 0.05 and y + HEAD > b[1] + 0.05]
+
+    def box(wm, b, op=1):
+        for n, v in zip(('CEM_X0', 'CEM_Y0', 'CEM_X1', 'CEM_Y1'), b):
+            var(n, v, wm)
+        return var('CEM_OP', op, wm)
+
+    def run(what, pm, seq, frames=6, within=2):
+        """seq: per frame, the boxes written in order ([(wm, box)]); out: the first frame after which he is in no box"""
+        out, trail = None, []
+        for f in range(frames):
+            for wm, b in seq(f):
+                box(wm, b)
+            live = [b for _wm, b in seq(f)]
+            trail.append((round(e.fl(pm + 0x10), 2), round(e.fl(pm + 0x14), 2)))
+            if stuck(pm, live):
+                out = None
+            elif out is None:
+                out = f + 1
+        check('push-out v3.4.5: %s: out of every block within %d frames and kept out (frame %s): %s'
+              % (what, within, out, trail[:3] + ['...'] + trail[-1:]), out is not None and out <= within, True)
+        for wm, _b in seq(0):
+            var('CEM_OP', 0, wm)
+
+    # 1. a block made at once (its full size) where he stands / where he is airborne, over him
+    for feet, what in ((0.0, 'a grounded fighter inside a new block made at its full size over him'),
+                       (20.0, 'an airborne fighter (feet 20 up) inside a new block made at its full size')):
+        pm = e.fighter(7, 1015.0, feet)
+        w1 = e.alloc(0x40, b'\0')
+        run(what, pm, lambda f: [(w1, (1000.0, 0.0, 1031.0, 47.0))])
+    # 2. a growing block (a pillar from the floor) made where he stands: carried on its top every frame
+    pm = e.fighter(7, 1415.0, 0.0)
+    w1 = e.alloc(0x40, b'\0')
+    run('a fighter standing where a pillar is made in place (growing 0.3 -> 47 over 8 frames)', pm,
+        lambda f: [(w1, (1400.0, 0.0, 1431.0, min(47.0, 0.3 + 6.0 * f)))], frames=9, within=1)
+    # 3. between two blocks: A standing, B (a pillar out of a wall at his body height, 2 over his feet) growing left
+    # through him into A: pushed out of B's nearer side into A, then onto A's top
+    pm = e.fighter(7, 1122.0, 0.0)
+    wa, wb = e.alloc(0x40, b'\0'), e.alloc(0x40, b'\0')
+    run('a fighter between a standing block and one growing through him into it (made overlapping it)', pm,
+        lambda f: [(wb, (max(1110.0, 1140.0 - 8.0 * f), 2.0, 1170.0, 33.0)), (wa, (1100.0, 0.0, 1120.0, 40.0))],
+        frames=8, within=4)
+    # 4. a block made overlapping two others with him between them (no room: made as it is): onto its top
+    pm = e.fighter(7, 1250.0, 0.0)
+    wa, wb, wc = e.alloc(0x40, b'\0'), e.alloc(0x40, b'\0'), e.alloc(0x40, b'\0')
+    run('a fighter in the gap between two pillars where a third is made overlapping both', pm,
+        lambda f: [(wa, (1210.0, 0.0, 1241.0, 47.0)), (wb, (1259.0, 0.0, 1290.0, 47.0)),
+                   (wc, (1234.5, 0.0, 1265.5, min(47.0, 0.3 + 6.0 * f)))], frames=9, within=1)
+    # 5. airborne under a block made over his head (its body in his): out of its nearer side
+    pm = e.fighter(7, 1315.0, 20.0)
+    w1 = e.alloc(0x40, b'\0')
+    run('an airborne fighter whose body a block made over him (bottom 30, his feet 20) overlaps', pm,
+        lambda f: [(w1, (1300.0, 30.0, 1331.0, 60.0))])
+    e.mu.mem_write(e.ents + 0x76B0 * 7 + 0x1E, bytes([0]))
+
+
 def hitid_checks(e, var, acc_of):
     """v3.3.1 (cem11): CEM_HITID (0x3E7) reads which hitbox ids of the object's AttackModule hit a hurtbox, from the
     game's hit logs (entries 0x174 each at AttackModule +0x14, count +0x18; an entry's log [+0x130] a ring of nodes,
-    +0x23 what it hit: 1 a hurtbox, 2 a shield)"""
+    +0x23 what it hit: 1 a hurtbox, 2 a shield). v3.4.5 (cem18): the entries are one per hitbox PART (a fighter's
+    hitboxes are Part 0 unless their command says otherwise) and a record's +0x27 is the id of the hitbox that made it:
+    the sum of 2^(that id) over every Part's records. cem11 - cem17 read entry n as id n: Cementoss's down air (all Part
+    0) read 1 for any hit, its sourspot (ids 4 / 5) never 16 / 32 / 48"""
     wm = e.alloc(0x40, b'\0')
     acc = e.alloc(0x100, b'\0')
     am = e.alloc(0x40, b'\0')
-    ents = e.alloc(0x174 * 6, b'\0')
+    ents = e.alloc(0x174 * 22, b'\0')
     e.acc_map = {wm: acc}                       # (v3.3.2: one stub; hitgroup_checks adds its objects)
     e.stub(acc_of, lambda e_: e_.acc_map.get(e_.r(3), 0))
     e.setw(acc + 0x50, am)
     e.setw(am + 0x14, ents)
-    e.setw(am + 0x18, 6)
+    e.setw(am + 0x18, 21)                       # a fighter's 21 Parts
 
-    def ring(entry, types):
+    def ring(part, recs):
+        """Part's log: records (type, id)"""
         head = e.alloc(0x10, b'\0')
-        nodes = [e.alloc(0x30, b'\0') for _ in types]
+        nodes = [e.alloc(0x30, b'\0') for _ in recs]
         chain = [head] + nodes
         for a_, b_ in zip(chain, chain[1:] + [head]):
             e.setw(a_ + 4, b_)
-        for n_, t in zip(nodes, types):
+        for n_, (t, i) in zip(nodes, recs):
             e.mu.mem_write(n_ + 0x23, bytes([t]))
-        e.setw(ents + 0x174 * entry + 0x130, head)
+            e.mu.mem_write(n_ + 0x27, bytes([i]))
+        e.setw(ents + 0x174 * part + 0x130, head)
     check('hitid: no logs -> 0', var('CEM_HITID', None, wm), 0.0)
-    ring(0, [2])                                     # id 0 hit a shield only
-    ring(2, [1])                                     # id 2 hit a fighter
-    ring(3, [])                                      # id 3: an empty log
-    check('hitid: id 2 hit a hurtbox, id 0 only a shield -> 4', var('CEM_HITID', None, wm), 4.0)
-    ring(0, [2, 1])
-    ring(5, [1, 1])
-    check('hitid: ids 0, 2 and 5 -> 1 + 4 + 32 = 37', var('CEM_HITID', None, wm), 37.0)
+    ring(0, [(1, 4)])                           # the down air's sourspot (id 4, Part 0) hit a fighter
+    check('hitid v3.4.5 (cem18): Part 0\'s log, id 4 hit a hurtbox -> 16 (cem17: 1)', var('CEM_HITID', None, wm), 16.0)
+    ring(0, [(1, 4), (1, 5)])
+    check('hitid v3.4.5: ids 4 and 5 (both sourspots) -> 48', var('CEM_HITID', None, wm), 48.0)
+    ring(0, [(1, 1)])
+    check('hitid v3.4.5: id 1 (a sweetspot) -> 2', var('CEM_HITID', None, wm), 2.0)
+    ring(0, [(2, 0), (1, 2)])
+    check('hitid v3.4.5: id 0 only a shield, id 2 a fighter -> 4', var('CEM_HITID', None, wm), 4.0)
+    ring(0, [(2, 0), (1, 0), (1, 5)])
+    ring(3, [(1, 2)])                           # Part 3's log: id 2
+    ring(20, [(1, 9)])                          # the last Part (20): id 9
+    check('hitid v3.4.5: Part 0 ids 0 and 5, Part 3 id 2, Part 20 id 9 -> 1 + 32 + 4 + 512 = 549',
+          var('CEM_HITID', None, wm), 549.0)
+    ring(0, [])
+    ring(3, [])
+    ring(20, [(2, 3)])
+    check('hitid v3.4.5: only a shield record left -> 0', var('CEM_HITID', None, wm), 0.0)
     check('hitid: another object (no accessor) -> 0', var('CEM_HITID', None, e.alloc(0x40, b'\0')), 0.0)
 
 

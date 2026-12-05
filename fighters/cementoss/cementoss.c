@@ -1407,13 +1407,23 @@ int func_63()
             func_16(0xa1, 0x1);
             return 0x1;
         }
-        if (WorkModule(0x15, 0x1e000061))
+        if (WorkModule(0x15, 0x1e000061) && cem_bounce_dair() == 0)
         {
             func_16(0x34, 0x1);
             return 0x1;
         }
     }
     return 0;
+}
+
+// Cementoss v3.4.5 (the user: "down air's bounce doesn't allow Cementoss to act out of it except with a double jump.
+// Please allow him to use anything aside from down air out of the bounce"): in the bounce (its JumpAerial, cem_v30 bit
+// 4) every action is his (v3.0 - v3.4.4 turned the aerial / special / footstool groups off in it) but the down air:
+// an aerial whose stick (or C-stick) is down is left out until he leaves that JumpAerial (another action, or its end
+// into Fall)
+int cem_bounce_dair()
+{
+    return cem_v30_get(4) && global4 == 0xc && ControlModule(0x10) == 0x5;
 }
 
 int func_64()
@@ -10226,17 +10236,15 @@ void func_494()
 void func_495()
 {
     func_494();
-    if (cem_v30_get(2))     // Cementoss v3.0: the down air's bounce (Greninja's: his JumpAerial back motion, no
-    {                       // aerial / special / footstool in it), his double jump kept
+    if (cem_v30_get(2))     // Cementoss v3.0: the down air's bounce (Greninja's: his JumpAerial back motion), his
+    {                       // double jump kept. v3.4.5: everything but the down air out of it (cem_bounce_dair)
         cem_v30_set(2, 0);
         cem_v30_set(4, 1);
         func_496(0x1e, 0x1);
-        WorkModule(0x1a, 0x1f00000a);
-        WorkModule(0x1a, 0x1f00000e);
-        WorkModule(0x1a, 0x1f00000f);
     }
     else
     {
+        cem_v30_set(4, 0);  // v3.4.5: a jump out of the bounce (a new JumpAerial) is no longer the bounce
         func_496(0, 0);
     }
     func_78(func_497);
@@ -38551,6 +38559,21 @@ int cem_wr_lt(float x0, float y0, float x1, float y1)      // the stage's solid 
     return WorkModuleF(0, 0x0f0003d4) > 0.5f;
 }
 
+// v3.4.5 (the user: "running up walls is still broken and doesn't work"; his clip: dashing into his own pillar on
+// Pokemon Stadium 2, stopped at its face, never up it): the wall run's own probes (the wall ahead at the start, the
+// face along / round it each frame) are every line again (Line_Test mode 1), as through v3.4.1, the last version the
+// user ran up walls with; v3.4.2 made them solid only (mode 3, the game's 0x02D4E724 with mask 0x102000), the only
+// change to the start since. A drop-through platform met first is a floor (never a wall facing him): no run, as then
+int cem_wr_lta(float x0, float y0, float x1, float y1)
+{
+    WorkModule(0, x0, 0x0f0003d0);
+    WorkModule(0, y0, 0x0f0003d1);
+    WorkModule(0, x1, 0x0f0003d2);
+    WorkModule(0, y1, 0x0f0003d3);
+    WorkModule(0, 1.0f, 0x0f0003d4);
+    return WorkModuleF(0, 0x0f0003d4) > 0.5f;
+}
+
 int cem_fair_input()
 {
     if (ControlModule(0x2710, 0) == 0 || ControlModule(0x10) != 0x2)
@@ -38709,16 +38732,25 @@ int cem_wr_fits(float px, float py, float nx, float ny, float lr)
     float ty;
     int k;
     float u;
+    float d;
     tx = lr * ny;
     ty = -lr * nx;
     k = -1;
     while (k <= 1)
     {
         u = (float)k * cem_wr_body_w();
-        if (cem_wr_lt(px + tx * u + nx * 0.5f, py + ty * u + ny * 0.5f, px + tx * u + nx * cem_wr_body_h(),
-                      py + ty * u + ny * cem_wr_body_h()))
+        d = 0.5f;
+        while (d < cem_wr_body_h() && cem_wr_lt(px + tx * u + nx * d, py + ty * u + ny * d,
+                                                 px + tx * u + nx * cem_wr_body_h(), py + ty * u + ny * cem_wr_body_h()))
         {
-            return 0;
+            // v3.4.5: a line facing along his run (its normal within 60 degrees of T: the floor he runs off at the
+            // wall's foot, met by the ray at his feet when it rises a hair away from the wall, the ground behind him)
+            // is behind him, never in his way: the test goes on past it
+            if (WorkModuleF(0, 0x0f0003d9) * tx + WorkModuleF(0, 0x0f0003da) * ty < 0.5f)
+            {
+                return 0;
+            }
+            d = (WorkModuleF(0, 0x0f0003d6) - px - tx * u) * nx + (WorkModuleF(0, 0x0f0003d7) - py - ty * u) * ny + 0.1f;
         }
         k += 1;
     }
@@ -38788,7 +38820,7 @@ int cem_wr_try()
     }
     x = WorkModuleF(0, 0x0f000000);
     y = WorkModuleF(0, 0x0f000001);
-    if (cem_wr_lt(x - lr * 2.0f, y + 4.0f, x + lr * 8.0f, y + 4.0f) == 0)
+    if (cem_wr_lta(x - lr * 2.0f, y + 4.0f, x + lr * 8.0f, y + 4.0f) == 0)
     {
         return 0;                       // (from 2 behind his position: one touching the wall is caught too)
     }
@@ -38797,14 +38829,22 @@ int cem_wr_try()
     {
         return 0;                       // not a wall facing him (MHUR: within 30 degrees of upright)
     }
-    if (cem_wr_fits(WorkModuleF(0, 0x0f0003d6), y, WorkModuleF(0, 0x0f0003d9), WorkModuleF(0, 0x0f0003da), lr) == 0)
+    // v3.4.5: P and N taken BEFORE the room check. v3.4.2 - v3.4.4 read them after it, from cem_wr_fits' own line
+    // tests: with room (its three rays meeting nothing) the game's Line_Test leaves the last ray's end in LINE_HIT_X
+    // (19.4 back from the face) and 0 in LINE_NX / NY (tools/line_test_cave.py ltc_none), so every start put his feet
+    // 19.4 back from the wall, unturned, with no surface: the run's first frame met nothing and dropped him (Fall,
+    // speed 0) where he stood; holding on, he dashed back into the face and was put back again, over and over (the
+    // user's v3.4.3 "forces Cementoss down immediately", his v3.4.4 clip). The test harnesses' Line_Test left a miss's
+    // variables alone, which hid it (now as the game: tools/cementoss_wallrun_test.py)
+    x = WorkModuleF(0, 0x0f0003d6);
+    cem_tdx = WorkModuleF(0, 0x0f0003d9);
+    cem_tdy = WorkModuleF(0, 0x0f0003da);
+    if (cem_wr_fits(x, y, cem_tdx, cem_tdy, lr) == 0)
     {
         return 0;                       // v3.4.2: no room for him on it (a block closer behind him than his height)
     }
-    cem_wx = WorkModuleF(0, 0x0f0003d6);
+    cem_wx = x;
     cem_wy = y;
-    cem_tdx = WorkModuleF(0, 0x0f0003d9);
-    cem_tdy = WorkModuleF(0, 0x0f0003da);
     func_16(0x158, 0);
     return 1;
 }
@@ -38918,7 +38958,7 @@ int cem_wr_loop()
     sy = cem_wy;
     ox = cem_tdx;
     oy = cem_tdy;
-    if (cem_wr_lt(cem_wx + cem_tdx, cem_wy + cem_tdy, cem_wx + cem_tdx + tx * (v + 1.0f), cem_wy + cem_tdy + ty * (v + 1.0f)))
+    if (cem_wr_lta(cem_wx + cem_tdx, cem_wy + cem_tdy, cem_wx + cem_tdx + tx * (v + 1.0f), cem_wy + cem_tdy + ty * (v + 1.0f)))
     {
         cem_wr_take();                  // 1. a face ahead (a concave corner)
     }
@@ -38926,11 +38966,11 @@ int cem_wr_loop()
     {
         qx = cem_wx + tx * v;
         qy = cem_wy + ty * v;
-        if (cem_wr_lt(qx + cem_tdx * 3.0f, qy + cem_tdy * 3.0f, qx - cem_tdx * 3.0f, qy - cem_tdy * 3.0f))
+        if (cem_wr_lta(qx + cem_tdx * 3.0f, qy + cem_tdy * 3.0f, qx - cem_tdx * 3.0f, qy - cem_tdy * 3.0f))
         {
             cem_wr_take();              // 2. on along it
         }
-        else if (cem_wr_lt(qx - cem_tdx * 3.0f, qy - cem_tdy * 3.0f, qx - cem_tdx * 3.0f - tx * (v + 3.0f),
+        else if (cem_wr_lta(qx - cem_tdx * 3.0f, qy - cem_tdy * 3.0f, qx - cem_tdx * 3.0f - tx * (v + 3.0f),
                            qy - cem_tdy * 3.0f - ty * (v + 3.0f)))
         {
             cem_wr_take();              // 3. round a convex edge
@@ -41357,7 +41397,9 @@ void cem_tech_main()
 //   fighter (AttackModule 0x2727 kinds 2: a hurtbox, not a shield) the AttackAir loop (it runs in hitstop: Greninja's
 //   counts in it too) counts his hitstop frames, and when it ends, 7 or more = the sweetspot: Greninja's bounce
 //   (ControlModule 0x271F, JumpAerial with his back aerial jump's motion, aerials / specials / footstool off in it),
-//   his double jump not used up. A shield hit doesn't bounce.
+//   his double jump not used up. A shield hit doesn't bounce. (v3.4.5: nothing is turned off in it but the down air:
+//   cem_bounce_dair; the bounce is the sweetspot's / link hits' and never the sourspot's alone: cem11's CEM_HITID read
+//   per Part until cem18, so every chop hit read as id 0)
 int cem_v30;            // v3.0 (the 128-global limit): 1 the next pummel is jab 2's, 2 a bounce owed to the JumpAerial it
                         // goes into, 4 in the bounce's JumpAerial, 8 x n: the down air's bounce state (v3.3.1 - v3.4.4:
                         // 0 idle, 2 a link hit landed, 40 a bounce owed at the hitstop's end, 1 the sourspot alone,
@@ -41496,10 +41538,7 @@ void cem_v30_frame()
     }
     if (cem_v30_get(4) && global4 != 0xc)
     {
-        cem_v30_set(4, 0);                  // out of the bounce: its transition terms back (status work: already)
-        WorkModule(0x19, 0x1f00000a);
-        WorkModule(0x19, 0x1f00000e);
-        WorkModule(0x19, 0x1f00000f);
+        cem_v30_set(4, 0);                  // out of the bounce (v3.4.5: no terms were turned off: none to restore)
     }
 }
 

@@ -127,7 +127,8 @@ VARS = [
     (0x3E6, 'CEM_BELT', 'v3.1 (cem9): a ramp\'s belt speed, units a frame along it (+ toward X1, Y1): its riders carried '
                         'by the game\'s moving-ground carry'),
     (0x3E7, 'CEM_HITID', 'v3.3.1 (cem11): read: which of this object\'s hitbox ids hit a hurtbox (its AttackModule\'s '
-                         'hit logs): the sum of 2^id, ids 0 - 15'),
+                         'hit logs): the sum of 2^id, ids 0 - 15 (v3.4.5, cem18: each record\'s own id over every '
+                         'Part\'s log; cem11 - cem17 read the n-th Part\'s log as id n)'),
     (0x3E8, 'CEM_HITGROUP', 'v3.3.2 (cem12): write a key (1 or more) every frame: this object joins hit group key; a '
                             'fighter any member has hit (a hurtbox or shield record in its hit logs) is never hit by '
                             'another member (the group keeps its victims while it lives); write 0: leave'),
