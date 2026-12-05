@@ -2680,7 +2680,7 @@ SpecialN / SpecialAirN slots (`0x331` / `0x332`), 585 frames each: Cementoss's h
 deltas of the 26 shared bones, Kirby's bind translations). It also prints `cemk_hand_k` (the hand on the throw).
 
 **Hat** (`tools/kirby_cem_copy_hat.py`, `model/cementosscap/c00`-`c07`): the top of Cementoss's head block (his
-c00 head texture) on Kirby's crown, template Hero's `bravecap`; v6: a straight box 1.5 x stretched, narrowed to 7.46
-wide so its bottom corners stand 4.5 from the body sphere's axis, lowered 2.18 until they sit on Kirby's skin (the
-walls' middles hidden in his body), his topknot on the socket, the shadow behind it painted over (see its docstring
-for v1 - v6). Every costume uses his c00 textures.
+c00 head texture) on Kirby's crown, template Hero's `bravecap`; v7: a straight box 1.75 x stretched (4.28 tall),
+narrowed to 6.96 wide so its bottom corners stand 4.2 from the body sphere's axis, lowered 1.43 until they sit on
+Kirby's skin (the walls' middles hidden in his body), his topknot (0.55) lifted up the back until it clears his skin,
+the shadow behind it painted over (see its docstring for v1 - v7). Every costume uses his c00 textures.

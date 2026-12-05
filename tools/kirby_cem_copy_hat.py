@@ -45,6 +45,12 @@ alike, about the sphere's axis) until its bottom corners stand CORNER_D from the
 4.79 out, outside the sphere's 4.70 footprint: nothing to sit on), then the whole block (the topknot with it, its own
 size) is lowered (DROP) until those corners sit on the sphere's surface; the middle of each wall goes down into his
 head, hidden in his body. NARROW and DROP are worked out from the mesh (fit()); v5's shadow removal stays.
+v7 (the user picked the comparison's middle one, CORNER_D 4.0, and asked for it "slightly wider and taller"): CORNER_D
+4.2 (6.96 wide, lowered 1.43), STRETCH 1.75 (up from the bottom edge: 4.28 tall). Sunk that far, the socket (and so the
+topknot) sat inside his head (it did in v6 too), so the topknot is lifted up the block's back by the least that puts
+every vertex of it behind the wall outside the sphere, plus KNOT_CLEAR (knot_lift()), and is a little smaller
+(KNOT_SCALE 0.55, was 0.6) so, lifted, it stays below the block's top. The eye holes stand clear of his skin; the side
+holes' lowest tips are just inside it (logged).
 Placement (kirby_copy_hats.py): the hat's vertices are offsets in Kirby's world frame from the bone the game puts a hat
 on (BodyBN, y 5.17), Kirby's body sphere centre y 5.28, radius 4.70; the block is scaled about its top's centre. One
 texture set for every costume (the port's c00: his other costumes are colours of his suit, not of his head).
@@ -68,13 +74,15 @@ HEAD_CUT = 22.3         # his head block: y 18.7 - 23.4 (x +-1.6, z -1.5 - 1.1)
 SCALE = 2.2
 TOP = (0.0, 23.4, -0.2)     # the block top's centre (his model space): the scale's fixed point
 BOTTOM = 3.6            # the cut bottom's height above the anchor after scaling (the anchor: BodyBN, y 5.17)
-STRETCH = 1.5           # v3: the block stretched up (Y only) about its bottom: 2.4 -> 3.6 tall
+STRETCH = 1.75          # v3: the block stretched up (Y only) about its bottom: 2.4 -> 3.6 tall (1.5); v7: 1.75 (4.2)
 WIDEN = 8.0 / 7.0       # v4: the block widened (X only) about its middle: 7.0 -> 8.0
-KNOT_SCALE = 0.6        # the topknot: SCALE x this (at SCALE alone it reached twice Kirby's radius behind him: v1)
+KNOT_SCALE = 0.55       # the topknot: SCALE x this (at SCALE alone it reached twice Kirby's radius behind him: v1;
+                        # 0.6 to v6; v7 0.55: lifted clear of his skin it stays below the block's top)
+KNOT_CLEAR = 0.03       # v7: the topknot this far clear of his skin
 SOCKET_LUM = 80         # the head's back vertices darker than this: the socket the topknot plugs into
 SHADOW_LUM = 140        # v5: texels darker than this on the back wall / the socket tube: painted over (as v2's fill)
 EDGE = 0.15             # the walls' bottom edge: the vertices less than this above BOTTOM
-CORNER_D = 4.5          # v6: the bottom corners' distance from the sphere's axis after narrowing
+CORNER_D = 4.2          # v6: the bottom corners' distance from the sphere's axis after narrowing (4.5; v7: 4.2)
 TEX_BASE = 0x40C8F000
 SIZES = {HEAD_TEX: 512, NORMAL_TEX: 64, KNOT_TEX: 256}
 SPHERE = (np.array([0.0, 5.28 - 5.17, 0.07]), 4.70)     # Kirby's body sphere in the hat frame
@@ -142,6 +150,26 @@ def fit(parts):
     d *= narrow
     drop = (edge[:, 1] - c[1] - np.sqrt(np.maximum(r * r - d * d, 0.0))).max()
     return narrow, drop
+
+
+def knot_lift(parts):
+    """v7: the least lift (+ KNOT_CLEAR) that puts every topknot vertex behind the block's back wall outside the body
+    sphere; parts' topknot moved up by it, in place"""
+    c, r = SPHERE
+    back = np.concatenate([q[1] for q in parts if q[0] == HEAD_TEX])[:, 2].min()
+    knot = [q[1] for q in parts if q[0] == KNOT_TEX]
+    behind = np.concatenate([k[k[:, 2] < back] for k in knot])
+    lo, hi = 0.0, 10.0
+    for _ in range(50):
+        m = (lo + hi) / 2
+        if (np.linalg.norm(behind + [0.0, m, 0.0] - c, axis=1) >= r).all():
+            hi = m
+        else:
+            lo = m
+    lift = hi + KNOT_CLEAR if lo > 0 else 0.0
+    for k in knot:
+        k[:, 1] += lift
+    return lift
 
 
 def frames(p, used, st):
@@ -279,6 +307,7 @@ def build(cem_dir, tmpl_dir, out_dir, log=print):
     texs, metal = textures(cem_dir, tmpl_dir)
     narrow, drop = fit(pieces(cem_dir, texs[HEAD_TEX]))  # (the socket found on his own paint)
     parts = pieces(cem_dir, texs[HEAD_TEX], narrow, drop)
+    lift = knot_lift(parts)
     shadow, dark = back_shadow(cem_dir, texs[HEAD_TEX])
     texs[HEAD_TEX] = np.where(shadow[..., None], fill(texs[HEAD_TEX], dark), texs[HEAD_TEX])   # filled from cement only
     log('the shadow behind the topknot: %d texels painted over' % shadow.sum())
@@ -332,6 +361,9 @@ def build(cem_dir, tmpl_dir, out_dir, log=print):
         '%.3f .. %.3f off the skin (the corners 0 = on it, the middle in his head)' % (
             narrow, np.ptp(head[:, 0]), np.ptp(head[:, 2]), drop, edge[:, 1].min(), head[:, 1].max(), gap.min(),
             gap.max()))
+    knot = np.concatenate([q[1] for q in parts if q[0] == KNOT_TEX])
+    log('the topknot: lifted %.2f up the block\'s back (clear of his skin), y %.2f .. %.2f (the block\'s top %.2f)' % (
+        lift, knot[:, 1].min(), knot[:, 1].max(), head[:, 1].max()))
     return parts
 
 
