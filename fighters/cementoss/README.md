@@ -35,6 +35,211 @@ his builder clears his old place (docs/runtime-collision.md section 7).
   - The old pair, cem15 -> cem16 without his cave: 208 / 0 (the chain checks: no Mewtwo).
   - `mewtwo_chain_test.py`: the orders, re-runs and the moved region (fighters/mewtwo/README.md "Tests").
 
+## v3.4.4 (`scratchpad/cementoss_v3_4_4.zip`, sha1 cc67601e, over v3.4.3): down air's bounce, the jab hold, block placement, the up special's stairs, the stairs carry, the air side special's body hit (executable cem17)
+
+The user's v3.4.3 reports, in order of the fixes below. The package carries the executable **cem17** (cem16 + the
+stairs carry; Mewtwo's HUD layer and the Greninja path still in it), his MSC, the four articles' MSC and his game.bin.
+No new script, motion slot or ACMD command: ModAnimNames and Sm4shCommand are unchanged.
+
+### Down air: it bounces whenever it hits (`cementoss.c` `cem_dair_frame`)
+
+The user: "whenever his down air hits an opponent, he bounces. The one exception is when the chop's sourspot (ids 4/5)
+is what hit". v3.4.2 - v3.4.3 cleared the attack's "hit since" bits (AttackModule 0x2724) every frame before the chop
+(frame 14) without reading them, so a down air whose link hits (frames 10 - 12) hit and whose chop missed never
+bounced. Now (state in `cem_v30`'s count, no new global):
+
+- **Link hits (frames 0 - 13):** 0x2727 kind 2 (a hurtbox, not a shield) is read before the clear; a hit is remembered
+  (`cem_dair_linked()`, 2).
+- **The chop hits a hurtbox:** as v3.4.2: bounce when its hitstop ends, unless the ids that hit (cem11's CEM_HITID) are
+  the sourspot's alone (a multiple of 16, not 0). CEM_HITID 0 (no id read) still bounces.
+- **Link hits, chop missed:** the bounce at the chop window's end, its frame 17 (`cem_dair_late()`: the chop is out on
+  frames 14 - 15, its hit read by 16), so it never cuts the chop off.
+- **Link hits, then the sourspot alone:** no bounce. Read as "the chop's sourspot is what hit" = the chop's own hit
+  decides once it hits; the link hits only count when the chop missed.
+- Shields never count (kind 2 only). Once a down air (count 63 after the bounce). v3.4.2's stale-bit fix kept (the clear
+  each frame before the chop).
+
+### Jab / forward tilt: only a landed hit holds (`cem_jab_hold`)
+
+The user: "his forward tilt/jab forces opponents to stay in place even if the hit doesn't connect" (his forward tilt is
+jab 1). Two causes:
+
+1. The hold read target 2 (0x0F000050 -: "the last fighter hit"), which, when the attack has no hit record, falls back
+   to any fighter whose last attacker is him (the KO credit, never cleared). A jab that hit nobody pulled in and held
+   an opponent he had hit earlier with anything (a ball, a pillar, forward air) still tumbling in front of him.
+2. The band (up to 18 ahead) was v3.4.1's jab sphere; v3.4.2's hitboxes reach less, so a victim held at its far edge
+   sat out of jab 2's reach.
+
+Now the held fighter is target 12 (ATKHIT_*: 0x0F0002C8 hitstun, 2D2 status, 2CD / 2CE offsets: the current attack's
+own record, no fallback), only once this jab chain has landed a hit (`cem_jab_bits` 8, set by 0x2727 kind 2; let go
+when a jab's hitboxes end without one: `cem_jab_live_end()` 19 / 15 / 16); the band 4 - 12 up, 6 - 13 ahead. The
+hitboxes are v3.4.2's.
+
+### Blocks thrown beside / under another (`tools/cementoss_articles_msc.py` COMMON `cm_place_full`)
+
+The user: "blocks that are thrown under each other teleport to the top rather than growing where it's thrown"
+(neutral special thrown straight at the floor under him; "the same bug applies to down special too"). The cause:
+the cave's CEM_PLACE moves an overlapping block out "through the face its ball came from", taking the other block's
+face whose line is nearest back along the ball's way, whether or not that way crosses the block. A ball thrown
+straight down beside a pillar: back along its way is straight up, the only face met is the pillar's top, so the new
+pillar was put on that top. What decides now (MSC, shared by pillar, slab and wall section; the cave unchanged):
+
+- **The base's middle inside another block's full size** (`cm_place_in`: a 0.5 x 1 probe at the base's middle asked of
+  CEM_PLACE with no way): the ball met that block (stacking on a growing pillar, v3.3.4's on purpose): CEM_PLACE as
+  before, onto its full top.
+- **Outside every other block's full size:** the ball met the floor / wall / ceiling, only the new body overlaps: it
+  stays on that surface and is slid along it (`cm_place_slide`: both ways along the surface's tangent asked, the
+  smaller move taken), flush with the other block's side. No room either way: not made.
+- **A pillar with a block straight over it** (`cm_place_trim`: a 0.5 column along its growth): it grows from where its
+  ball met the floor, up to that block's near face (at least 4 long; `cm_cap` keeps it there).
+
+### Up special: the stairs follow him, every input walks him (`cementoss.c` `cem_u_loop`, cemslab `st_run` / `st_face`)
+
+The user: "This is what happens when holding up + forward. They should both cause Cementoss to walk up the stairs",
+"Holding no direction is also supposed to make Cementoss walk up the stairs", "The stairs also don't move with Cementoss
+unless odd inputs are used", "When holding down, the stairs are supposed to start spawning downward", "Holding
+special+up then down immediately causes the downward stairs to spawn right below the current stairs which forces
+Cementoss to fall in place", "Holding up then pressing backwards seems to move the stairs down but not keep Cementoss in
+the walking animation or make the stairs start spawning downwards".
+
+- **Causes.** (1) The stairs were built at his walk speed from where he was put on them, so their head stayed ~1.5
+  ahead of his feet the whole ride: he walked at their edge, and with the stick forward the native ground step walks a
+  ground status off a line's end. (2) Neutral was v3.4.2's stand (direction 3). (3) A down flight that met the floor
+  close under him kept cm_free's least length 4 (a pillar's) and went into the floor: he walked down into it and stood,
+  walking in place until let go. (4) On a turn the old flight stopped at once with its part ahead of him left: the new
+  flight's top sat inside it (he was held on the old one's steps), and new stairs that were never made (the article
+  cap, his code withdrawn) left him on stopped stairs.
+- **Inputs (choices):** up, forward, up + forward and neutral walk up; down, back and back + down walk down (a new
+  descending flight from the head under his feet when on rising stairs). Diagonals keep v3.3.3's rule (the horizontal
+  part decides: forward-down = up, back-up = down). Up on descending stairs makes a new rising flight from his feet.
+- **The head kept ahead:** while building, a flight's head is at least `st_lead()` (8) along past his feet (his x from
+  his slot), reached at `st_catch_up()` (3.3, three times his walk) a frame at most: built out, never popped out.
+- **The turn:** the old flight's part ahead of his feet is taken back at once (`cm_len` trimmed to his feet + 0.5) and
+  held (no belt, no building) while his new flight is made; it stops for good once his VAR_27 has carried the new
+  generation 9 frames, so a withdrawn ask leaves him walking the old one. The new flight starts at the head, under his
+  feet, the old one's foot and slope unchanged.
+- **The floor:** a descending flight that meets a floor ends ON it (its length to the floor point, at least 0.5; no
+  least 4).
+- **The end:** walking with his feet still 12 frames (the top of a finished flight, the floor at a descending one's
+  foot): the ride is over (his wait), not walking in place until let go.
+- New state bits in `cem_u` (2097152 refused, 4194304 the still counter); his last feet height in `cem_aim` (unused in
+  this move). His 128 globals stay 128.
+
+### Stairs carry (executable cem17: `tools/cementoss_cave.c` `cem_ground`)
+
+The coordinator's list: opponents on the ground (and in the air, feet inside a step) are lifted onto the stairs as they
+pass, never anyone whose feet are over the line. cem16's ramp hand-over put a grounded fighter on a ramp only from 3
+under its line; a step is 8.5 deep, so a fighter deeper in it stayed inside the stairs. cem17:
+
+- **Grounded:** the ramp hand-over's lower limit is 8.5 (`RAMP_DEPTH`; boxes keep -3).
+- **Airborne:** a fighter in the air (situation 2) whose feet are strictly inside a step (from 0.02 to 8.5 under the
+  line, within its ends less 0.5) is put on its tread (0.05 over the line) and lands there. Feet over the line are
+  never moved. Descending flights the same.
+- **Byte diff, cem17 against cem16 (both over cem15): 436 words.** Region 1 0x04BFBF74 - 0x04BFC634 (`cem_ground` at
+  0x04BFBF70 grown by 0x180; `cem_panel_hook` and the hook stubs after it moved); 5 hook branches re-pointed
+  (0x02C0F2E4, 0x02D47B28, 0x02FF4F18, 0x02FF5118, 0x04B97920); region 2 0x04C03014 (-3.0 -> -8.5); Mewtwo's header
+  0x04C10008 (04BFC3F4 -> 04BFC574: the moved `cem_panel_hook` it chains). `cem_apply` unchanged. The chain (Mewtwo ->
+  `cem_panel_hook` -> `gk_panel` -> the trait badge -> the game's) and the Greninja path unchanged; region 1 still has
+  2508 bytes free (`tools/exe_layout.py` REGIONS unchanged).
+
+### Air side special: a body hit in the fall loop (`tools/cementoss_v344.py`)
+
+The user: "add a body hit to Cementoss' air side special during the fall loop. The hitbox should be extremely weak with
+good base knockback and no growth. It should also be smaller than his hurtbox inside of his core and on his arms. The
+move should send up and away from him and send opponents into tumble without hitting them too hard. It should do 4%".
+
+- The fall loop is beta's dive (`cem_b_loop` phase 11: motion 0x21E SpecialAirSDive, restarted every 15 frames). Its
+  game script (empty before) makes six hitboxes at frame 0 (out from its first frame, again at each restart); the
+  landing (SpecialAirSLand) and air ending (SpecialAirSEnd) scripts start with Remove_All_Hitboxes; the flip has none.
+- 4 %, angle 60 (up and away), KBG 0, WKB 0, BKB 96: fixed knockback, 96 for every weight and percent, 81.6 on a
+  crouching victim (x 0.85): over tumble's 80 for everyone. Hitlag x 0.5, shield damage +0, small punch SFX, normal.
+- Spheres on his hurtboxes' axes (vl group 5), each radius under its capsule's: WaistN x 2 (2.0 in 2.408), each upper
+  arm (0.85 in 1.074) and forearm (1.05 in 1.295). The cement mark (x 2) set with them, cleared at the removal.
+
+### Wall run: not reproduced as a v3.4.3 change (no code change)
+
+The user: "Running up walls is bugged now and forces Cementoss down immediately rather than running up the wall". The
+coordinator's first suspect was v3.4.3's `cem_drop_launch()` (KineticModule(7, 4)) in `cem_set_speed`, which
+`cem_wr_main` calls. On the game's own kinetic code (`tools/cementoss_kinetic_test.py`, new `wall_run`: his MSC up a
+wall at x 30, main then loop each frame, the kinetic update after) v3.4.2, v3.4.3 and v3.4.4 run the same: 60 frames
+on the wall, every energy's sum 0 (his MSC places him), gravity off, energy 4 empty, his feet up 1.74 - 1.8 a frame,
+after no launch and after a (3, 2) one. v3.4.3's drop clears energy 4's speed, which the run doesn't use. The wall
+run's only other change since v3.4.1 is v3.4.2's (its line test solid lines only; the room check `cem_wr_fits`, which
+drops him off, pushed from the surface, when his body doesn't fit). `tools/cementoss_wallrun_test.py` (Battlefield,
+Yoshi's Island pipe, cement pillars) passes on v3.4.3 and v3.4.4. (An earlier reading of this work, that gravity stays
+on through the run, came from a harness with no wall: the run had already ended there.) Needed to go further: the
+stage and the wall (stage wall, pillar, wall section, a sloped one), or a clip.
+
+### Build
+
+```
+python3 tools/cementoss_articles_msc.py                        # fighters/cementoss/weapons/*.c
+python3 tools/cementoss_articles_msc.py --compile OUT          # OUT/script/msc/<article>/<article>.mscsb
+python3 tools/cementoss_build.py msc OUT                       # OUT/script/msc/cementoss.mscsb
+python3 -I tools/cementoss_v344.py scripts V342_GAME OUT/script/animcmd/body/game.bin
+python3 -I tools/cementoss_v344.py check OUT/script/animcmd/body/game.bin VL
+python3 tools/cementoss_cave.py --rpx exe_v46z_gkb21_cem15.rpx --over cave15_args.txt --out a17.txt
+python3 tools/rpx_patch.py exe_v46z_gkb21_cem15.rpx exe_v46z_gkb21_cem17.rpx $(cat a17.txt)
+```
+
+V342_GAME: v3.4.2's `script/animcmd/body/game.bin` (the last package that changed it). The executable is the same
+file over v3.4.3's shipped one (cem16 + Mewtwo, sha1 bc9394ef) with `--rpx cross_f.rpx --over a16.txt`.
+
+### Tests
+
+All on the v3.4.3 package's inputs (v3.4.2's install with v3.4.3's mscsb; the jab params 33.4 / 28.0, his model.vbn,
+the stage root): no optional input missing, so no failures of that kind.
+
+- **`tools/cementoss_msc_test.py`, full run: v3.4.4 914 ok, 0 failures; v3.4.3's build (`CEM_SRC` / `CEM_WEAPONS_SRC`:
+  its sources' names, `CEM_EXE=cem16`) 805 ok, 109 failures.** v3.4.3's failures: 41 up special as played, 33 older up
+  special / stairs checks updated to v3.4.4's design (neutral walks up, a turn back up makes rising stairs, the lead), 17
+  block placement, 11 jab hold, 6 down air, and v3.3.5's beta floor probe (a harness artifact: that check takes its
+  names from the repo's source, as v3.4.3's README notes).
+- New checks:
+  - `v30_tests`: link hit with the chop missing at 10 / 11 / 12 (with and without link hitstop): bounces at its frame 17,
+    once; link hits on a shield, the chop on a shield, nothing: no bounce; each sweetspot id alone; each sourspot id
+    alone (no bounce); sweet + sour together; CEM_HITID 0.
+  - `jab_hold_tests`: the v3.3.6 cases on the attack's record with the band 6 - 13; a jab that hit nobody moves no one,
+    neither its record nor target 2 (an earlier victim); a hit on the first frame holds to the jab's end; jab 1 landed,
+    jab 2 missed: held through jab 2's hitboxes, let go at its frame 15.
+  - `v344_place_tests` (the articles' MSC with the cave's CEM_PLACE modelled): balls straight down 8 / 14 left and right
+    of a grown and a growing pillar grow on the floor, flush; the slab the same; a ball onto a block stacks; a pillar
+    under a hanging block is trimmed to it.
+  - `u344_tests` (`UpSim`: his MSC, every stairs article's MSC, a floor, the ramps with their belts, the cave's hand-over
+    with cem17's 8.5 (`CEM_EXE=cem16`: 3)): up / forward / up + forward / neutral, ground and air: on the stairs every
+    frame, Y only rising, the head at least 4 ahead (8.7 seen; v3.4.3: 1.8), his walk motion; down / back / back + down
+    at his first walk frame, after 1 / 2 / 3 steps and mid-flight, ground and air: new stairs from the head under his
+    feet (within 1.6 / 1.0), the old foot kept, walking down (Y falling, X forward), never over a step, in the air or
+    inside the old stairs, his walk, the move over on the floor; up, down, up again. v3.4.4 47 / 0, v3.4.3 6 / 41.
+  - `stairs_tests` updated for the lead (`built()`: 8 ahead at 3.3 a frame), the turn (taken back to his feet + 0.5,
+    held, stopped after 9 frames).
+  - `run_u` feeds his feet a rising height while he rides (`feet_y`: the still-ride end needs moving feet).
+- **`tools/cementoss_cave_test.py`** (cem15 -> cem17 `--over cave15_args.txt`): 220 / 0. New `ramp_carry_checks`:
+  grounded fighters 2 / 5 / 8 ahead put on the line as the head passes and kept on it, 11 ahead left; airborne ones with
+  feet inside a step (5 / 2.0, 8 / 0.5, 5 / 4.1 under) put on the tread and landed; ones over the line never moved;
+  one just past the head left. On cem16: 4 failures (the 2 deeper grounded and the 2 deeper airborne cases).
+- **`tools/mewtwo_chain_test.py`** 29 / 0, **`tools/mewtwo_cave_test.py`** (cem17) 27 / 0, **`tools/trait_badge_test.py`**:
+  the same one failure on cem16 + Mewtwo and on cem17 (its vtable check expects the badge first; Mewtwo's hook is first
+  since his layer).
+- **`tools/cementoss_kinetic_test.py`** (the shipped executable): v3.4.4 68 / 0, v3.4.3 68 / 0 (the wall run checks pass on
+  both: not reproduced). **`tools/cementoss_wallrun_test.py`** 82 ok / 0 failed.
+- **`tools/cementoss_v344.py check`** 0 failures (frame 0, the removals, the values, every sphere inside its hurtbox,
+  knockback 96 / 81.6 for weights 62 - 135 at 0 / 150 / 999 %).
+- **`tools/msc_stack_check.py`**: 0 of 2604 scripts (his), 0 of 144 / 147 / 165 / 141 (the articles) with stack problems; globals
+  128 / 128, 73, 63, 75, 64.
+- **Byte for byte:** the MSC and articles rebuilt from the sources, game.bin from v3.4.2's, and cem17 from cem15 all
+  equal the packaged files.
+
+### Not confirmed in game
+
+- Down air: the link-only bounce's frame (17) against the chop's last hit read in game.
+- Up special: the native ground step walking him off a line's end with the stick forward (the cause read, not run);
+  the head lead of 8 and the 12-frame still end; the turn's hand-over to the new flight on cem17's ramp test.
+- The stairs carry: an airborne fighter put on the tread lands as the harness models it.
+- Air side special: whether the hit log survives the dive's 15-frame script restarts (an opponent hit once by a dive,
+  or again at a restart).
+- The wall run report: not reproduced.
+
 ## v3.4.3 (`scratchpad/cementoss_v3_4_3.zip`, sha1 75984362, over v3.4.2): speeds after a hit, the air tech once per airtime
 
 The user's v3.4.2 report: "Cementoss' air tech doesn't move him", "Most speed types out of hitstun don't work", and

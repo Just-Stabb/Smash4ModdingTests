@@ -897,10 +897,135 @@ def grounded_checks(e, syms, var, mgr, ent_of):
         trace.append((e.w(gco + 0x30) == top_line(down, 0), round(y - (30.0 - (x - 1099.5) * s40 / c40), 1)))
     check('grounded: descending stairs from his feet at a ledge (stood on it: %r): on their line, down the slope' %
           (on_ledge,), (on_ledge[0], trace[1:]), (True, [(True, 0.0)] * 9))
+    var('CEM_OP', 0, down)
+    var('CEM_OP', 0, ledge)
+    ramp_carry_checks(e, var, walls, fighter, step, at, top_line, floor_line, c40, s40)
     for w in walls:
         var('CEM_OP', 0, w)
     for slot in (5, 6, 7):
         e.mu.mem_write(e.ents + 0x76B0 * slot + 0x1E, b'\0')
+
+
+def ramp_carry_checks(e, var, walls, fighter, step, at, top_line, floor_line, c40, s40):
+    """v3.4.4 (cem17; the user: "opponents next to Cementoss don't get moved up the stairs if they are on the ground",
+    "Please make the grounded up special change also apply to airborne opponents"): his rising stairs (a ramp from
+    (1000, 0) at 40 degrees, built 1.1 a frame, its belt +1.1: walking up) take a fighter standing on the floor ahead of
+    their foot once the head passes him and his feet are in its steps (8.5 under the line: 2 / 5 / 8 ahead, the line
+    1.7 / 4.2 / 6.7 over his feet; cem16 took only 3 under), onto the line, carried up it after; 11 ahead (9.2 under:
+    under the stairs) is left on the floor. An airborne one whose feet are inside a step is put on its tread and lands;
+    one above the line is never moved (he lands on it himself, falling); one past the head is left alone"""
+    def put(pm, gco, x, y, air):
+        e.setf(pm + 0x10, x)
+        e.setf(pm + 0x14, y)
+        e.setf(gco + 0x1D0, x)
+        e.setf(gco + 0x1D4, y)
+        e.setw(gco + 0x238, 2)
+        e.setw(gco + 0x30, 0)
+        if not air:
+            for _ in range(10):
+                step(pm, gco, 0.0, -2.0)
+
+    def line_y(x):
+        return (x - 1000.0) * s40 / c40
+
+    for d, want in ((2.0, True), (5.0, True), (8.0, True), (11.0, False)):
+        st = e.alloc(0x40, b'\0')
+        walls.append(st)
+        pm, gco = fighter(6, 1000.0 + d, 5.0)
+        put(pm, gco, 1000.0 + d, 5.0, False)
+        on_floor = e.w(gco + 0x30) == floor_line
+        trace, ys = [], []
+        for k in range(24):
+            ln = 1.1 * (k + 1)
+            for n, v in (('CEM_X0', 1000.0), ('CEM_Y0', 0.0), ('CEM_X1', 1000.0 + ln * c40), ('CEM_Y1', ln * s40),
+                         ('CEM_BELT', 1.1)):
+                var(n, v, st)
+            var('CEM_OP', 4, st)
+            step(pm, gco)
+            x, y = at(gco)
+            trace.append(e.w(gco + 0x30) == top_line(st, 0))
+            ys.append((x, y))
+        x, y = ys[-1]
+        if want:
+            k0 = trace.index(True) if True in trace else None
+            ok = (on_floor and k0 is not None and all(trace[k0:]) and
+                  all(abs(b_ - line_y(a_)) < 0.1 for a_, b_ in ys[k0:]) and
+                  all(abs(a_ - (1000.0 + d)) < 0.6 or a_ > 1000.0 for a_, b_ in ys[:k0]) and
+                  k0 is not None and 1.1 * (k0 + 1) * c40 >= d - 0.5)
+            check('v3.4.4 ramp carry: a grounded fighter %.0f ahead of the stairs\' foot (the line %.1f over his feet) is '
+                  'put on their line once the head passes him (from frame %s), and stays on it, his feet on the slope '
+                  'every frame after (then the belt carries him as anyone on it: cem9, the game\'s ground carry, not '
+                  'in this step), end (%.2f, %.2f), line there %.2f' % (d, d * s40 / c40, k0, x, y, line_y(x)),
+                  ok, True)
+        else:
+            check('v3.4.4 ramp carry: a grounded fighter %.0f ahead (the line %.1f over his feet: under the stairs, '
+                  'past their 8.5 deep steps) is left on the floor' % (d, d * s40 / c40),
+                  (any(trace), e.w(gco + 0x30) == floor_line, round(y, 2)), (False, True, 0.01))
+        var('CEM_OP', 0, st)
+        put(pm, gco, -2000.0, 50.0, True)
+    # airborne: feet inside a step (5 ahead, 2.0 up: the line 4.2 there) once the head is past: put on its tread, lands
+    for d, fy, what in ((5.0, 2.0, 'inside a step (2.2 under the line)'), (8.0, 0.5, 'inside a step (6.2 under)'),
+                        (5.0, 4.1, 'just under the tread (0.1 under)')):
+        st = e.alloc(0x40, b'\0')
+        walls.append(st)
+        pm, gco = fighter(6, 1000.0 + d, fy)
+        put(pm, gco, 1000.0 + d, fy, True)
+        trace, ys = [], []
+        for k in range(24):
+            ln = min(1.1 * (k + 1), 20.0)
+            for n, v in (('CEM_X0', 1000.0), ('CEM_Y0', 0.0), ('CEM_X1', 1000.0 + ln * c40), ('CEM_Y1', ln * s40),
+                         ('CEM_BELT', 0.0)):
+                var(n, v, st)
+            var('CEM_OP', 4, st)
+            head = 1000.0 + ln * c40
+            step(pm, gco, 0.0, 0.0 if head < 1000.0 + d + 0.5 else -0.5)   # hovering until the head passes, then falling
+            x, y = at(gco)
+            trace.append(e.w(gco + 0x30) == top_line(st, 0))
+            ys.append(y)
+        x, y = at(gco)
+        check('v3.4.4 ramp carry: an airborne fighter %.0f ahead, feet %s, as the head passes: put on its tread and '
+              'lands on the line (contact the stairs, grounded, y on the slope): (%.2f, %.2f), line %.2f'
+              % (d, what, x, y, line_y(x)), (trace[-1], e.w(gco + 0x238), abs(y - line_y(x)) < 0.1), (True, 1, True))
+        var('CEM_OP', 0, st)
+        put(pm, gco, -2000.0, 50.0, True)
+    # airborne above the line: never moved up; falling, he lands on it by the game's own step
+    st = e.alloc(0x40, b'\0')
+    walls.append(st)
+    pm, gco = fighter(6, 1005.0, 10.0)
+    put(pm, gco, 1005.0, 10.0, True)
+    path = []
+    for k in range(24):
+        ln = min(1.1 * (k + 1), 20.0)
+        for n, v in (('CEM_X0', 1000.0), ('CEM_Y0', 0.0), ('CEM_X1', 1000.0 + ln * c40), ('CEM_Y1', ln * s40),
+                     ('CEM_BELT', 0.0)):
+            var(n, v, st)
+        var('CEM_OP', 4, st)
+        step(pm, gco)
+        path.append(at(gco))
+    check('v3.4.4 ramp carry: an airborne fighter above the line (feet 10 up, the line 4.2 under them) is never moved',
+          set(path), {(1005.0, 10.0)})
+    for _ in range(10):
+        var('CEM_OP', 4, st)
+        step(pm, gco, 0.0, -1.0)
+    x, y = at(gco)
+    check('v3.4.4 ramp carry: ... falling, he lands on the stairs himself (the game\'s step)',
+          (e.w(gco + 0x30) == top_line(st, 0), e.w(gco + 0x238), abs(y - line_y(x)) < 0.1), (True, 1, True))
+    var('CEM_OP', 0, st)
+    # airborne past the head (walked / fallen off its top end): left alone
+    st = e.alloc(0x40, b'\0')
+    walls.append(st)
+    pm, gco = fighter(6, 1000.0 + 20.0 * c40 + 0.3, 20.0 * s40 - 1.0)
+    put(pm, gco, 1000.0 + 20.0 * c40 + 0.3, 20.0 * s40 - 1.0, True)
+    for n, v in (('CEM_X0', 1000.0), ('CEM_Y0', 0.0), ('CEM_X1', 1000.0 + 20.0 * c40), ('CEM_Y1', 20.0 * s40),
+                 ('CEM_BELT', 0.0)):
+        var(n, v, st)
+    var('CEM_OP', 4, st)
+    check('v3.4.4 ramp carry: an airborne fighter just past the head, 1 under its top (falling off its end), is left '
+          'alone', round(e.fl(pm + 0x14), 2), round(20.0 * s40 - 1.0, 2))
+    var('CEM_OP', 0, st)
+    put(pm, gco, -2000.0, 50.0, True)
+    # boxes keep their range: a fighter on the floor beside a pillar's growth is still left there (the -3 / RIDE)
+
 
 
 def hitid_checks(e, var, acc_of):

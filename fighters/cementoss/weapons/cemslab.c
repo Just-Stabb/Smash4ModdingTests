@@ -920,24 +920,239 @@ void cm_box_write(float x0, float y0, float x1, float y1)
     WorkModule(0, y1, 0x0f0003de);
 }
 
-int cm_place_full(int base, int fam)
+// v3.4.4 (the user: "blocks that are thrown under each other teleport to the top rather than growing where it's
+// thrown"; "The neutral special in the clip was thrown directly at the floor under Cementoss"; "The same bug applies to
+// down special too"): CEM_PLACE moves an overlapping block out "through the face its ball came from", taking the other
+// block's face whose LINE is nearest back along the ball's way, whether or not that way back crosses the block. A ball
+// thrown straight down at the floor beside a standing pillar: back along its way is straight up, the only face line met
+// is the pillar's top, so the new pillar (its width over the old one's side) was put on that top: at its height, off
+// the floor the ball hit. The same for any block of his (pillar, slab: the down special, wall section) and any way
+// that doesn't cross the other block (a ball falling steeply away from a tall one was moved across to its far side).
+// Now the two cases are told apart by where the ball met its surface (its base's middle on it):
+// - inside another block's full size (cm_place_in): the ball met that block (a pillar still growing: its full top is
+//   above the ball's contact; the stacking v3.3.4 made on purpose): CEM_PLACE as before, out through the face its ball
+//   came from (onto its full top from above);
+// - outside every other block's full size: the ball met the floor / wall / ceiling it hit, beside or under the other
+//   block, and only the new block's body overlaps: it stays on that surface, moved along it (cm_place_slide: each way
+//   along the surface asked, the smaller move taken), flush with the other block's side. No room either way: not made
+// (as a placement that still overlaps after 6 moves). The executable is unchanged (cem16)
+float cm_px0;           // v3.4.4: the box as its ball asked for it
+float cm_py0;
+float cm_px1;
+float cm_py1;
+
+int cm_place_ask(int base, int k, int fam)  // CEM_PLACE for the box asked (cm_p*), way k: its answer, cm_b* as placed
 {
     int r;
     cm_tl_write();                      // v3.3.6: its tilt and base first
-    cm_box_write(cm_bx0, cm_by0, cm_bx1, cm_by1);
+    cm_box_write(cm_px0, cm_py0, cm_px1, cm_py1);
     WorkModule(0, (float)fam, 0x0f0003ed);         // its family (beta: its use; the others none)
-    WorkModule(0, (float)(base + 8 * cm_way), 0x0f0003ee);
+    WorkModule(0, (float)(base + 8 * k), 0x0f0003ee);
     r = (int)(WorkModuleF(0, 0x0f0003ee) + 0.5f);
-    if (r == 3)
-    {
-        return 0;
-    }
+    cm_bx0 = cm_px0;
+    cm_by0 = cm_py0;
+    cm_bx1 = cm_px1;
+    cm_by1 = cm_py1;
     if (r == 2)
     {
         cm_bx0 = WorkModuleF(0, 0x0f0003db);
         cm_by0 = WorkModuleF(0, 0x0f0003dc);
         cm_bx1 = WorkModuleF(0, 0x0f0003dd);
         cm_by1 = WorkModuleF(0, 0x0f0003de);
+    }
+    return r;
+}
+
+// 1: the middle of its base (on the surface its ball met) is inside another block's full size: a 0.5 wide, 1 deep box
+// there, into the block's growth, asked of CEM_PLACE with no way (its answer 1: nothing there). CEM_PLACE's overlap
+// test keeps 0.25 of slack on each side, so the 0.5 across overlaps just when the base's middle is within the other
+// block's side faces, and a base on (or less than 0.25 into) another block's face is outside it. The probe registers
+// itself as the full size; the ask that follows (cm_place_ask) replaces it
+int cm_place_in(int base, int fam)
+{
+    float cx;
+    float cy;
+    int r;
+    cx = (cm_px0 + cm_px1) * 0.5f;
+    cy = (cm_py0 + cm_py1) * 0.5f;
+    cm_tl_write();
+    if (base == 3)
+    {
+        cm_box_write(cx - 0.25f, cm_py0, cx + 0.25f, cm_py0 + 1.0f);
+    }
+    else if (base == 4)
+    {
+        cm_box_write(cx - 0.25f, cm_py1 - 1.0f, cx + 0.25f, cm_py1);
+    }
+    else if (base == 1)
+    {
+        cm_box_write(cm_px0, cy - 0.25f, cm_px0 + 1.0f, cy + 0.25f);
+    }
+    else
+    {
+        cm_box_write(cm_px1 - 1.0f, cy - 0.25f, cm_px1, cy + 0.25f);
+    }
+    WorkModule(0, (float)fam, 0x0f0003ed);
+    WorkModule(0, (float)base, 0x0f0003ee);
+    r = (int)(WorkModuleF(0, 0x0f0003ee) + 0.5f);
+    return r != 1;
+}
+
+int cm_way_of(float deg)                // CEM_PLACE's way (1 - 16: (k - 1) x 22.5 - 180 degrees) nearest deg
+{
+    int k;
+    while (deg < -180.0f)
+    {
+        deg += 360.0f;
+    }
+    while (deg >= 180.0f)
+    {
+        deg -= 360.0f;
+    }
+    k = (int)((deg + 180.0f) / 22.5f + 0.5f);
+    return k % 16 + 1;
+}
+
+// along its surface (its tilt's tangent: a floor / ceiling across, a wall up / down), both ways: the smaller move
+int cm_place_slide(int base, int fam)
+{
+    float t;
+    int k;
+    int best;
+    int i;
+    float d;
+    float bd;
+    t = cm_tilt;
+    if (base == 1 || base == 2)
+    {
+        t = cm_tilt + 90.0f;
+    }
+    best = 0;
+    bd = 1.0e9f;
+    i = 0;
+    while (i < 2)
+    {
+        k = cm_way_of(t + 180.0f * (float)i);
+        if (cm_place_ask(base, k, fam) != 3)
+        {
+            d = cm_abs(cm_bx0 + cm_bx1 - cm_px0 - cm_px1) + cm_abs(cm_by0 + cm_by1 - cm_py0 - cm_py1);
+            if (d < bd)
+            {
+                bd = d;
+                best = k;
+            }
+        }
+        i += 1;
+    }
+    if (best == 0)
+    {
+        cm_box_write(-100000.0f, -100000.0f, -99999.0f, -99999.0f);
+        WorkModule(0, (float)fam, 0x0f0003ed);         // not made: the probe's full size put out of the way
+        return 0;
+    }
+    cm_place_ask(base, best, fam);      // the one taken: its full size registered last
+    return 1;
+}
+
+// a pillar (upright) whose growth meets another block straight ahead (a 0.5 wide column along its middle, from its base
+// to its full length, overlaps one: a block over the floor it was thrown at): it grows from where its ball met the
+// surface, its length up to that block's near face (CEM_PLACE asked with the column and its growth's way: the column is
+// moved back until its far end is on that face), if that leaves it at least 4 long (cp_length's least); cm_cap keeps
+// its length there when cp_length sweeps it again. 1: trimmed (cm_p* the trimmed box)
+float cm_cap;           // v3.4.4: a pillar's longest (0: no limit)
+int cm_place_trim(int base, int fam)
+{
+    float cx;
+    float cy;
+    float cap;
+    int k;
+    if (cm_type != 3 || cm_tilt != 0)
+    {
+        return 0;
+    }
+    cx = (cm_px0 + cm_px1) * 0.5f;
+    cy = (cm_py0 + cm_py1) * 0.5f;
+    cm_tl_write();
+    k = 13;                             // its growth's way: base 3 up, 4 down, 1 right, 2 left
+    if (base == 3)
+    {
+        cm_box_write(cx - 0.25f, cm_py0, cx + 0.25f, cm_py1);
+    }
+    else if (base == 4)
+    {
+        cm_box_write(cx - 0.25f, cm_py0, cx + 0.25f, cm_py1);
+        k = 5;
+    }
+    else if (base == 1)
+    {
+        cm_box_write(cm_px0, cy - 0.25f, cm_px1, cy + 0.25f);
+        k = 9;
+    }
+    else
+    {
+        cm_box_write(cm_px0, cy - 0.25f, cm_px1, cy + 0.25f);
+        k = 1;
+    }
+    WorkModule(0, (float)fam, 0x0f0003ed);
+    WorkModule(0, (float)(base + 8 * k), 0x0f0003ee);
+    if ((int)(WorkModuleF(0, 0x0f0003ee) + 0.5f) != 2)
+    {
+        return 0;                       // nothing ahead (1), or no way out (3)
+    }
+    if (base == 3)
+    {
+        cap = WorkModuleF(0, 0x0f0003de) - cm_py0;
+    }
+    else if (base == 4)
+    {
+        cap = cm_py1 - WorkModuleF(0, 0x0f0003dc);
+    }
+    else if (base == 1)
+    {
+        cap = WorkModuleF(0, 0x0f0003dd) - cm_px0;
+    }
+    else
+    {
+        cap = cm_px1 - WorkModuleF(0, 0x0f0003db);
+    }
+    if (cap < 4.0f)
+    {
+        return 0;
+    }
+    if (base == 3)
+    {
+        cm_py1 = cm_py0 + cap;
+    }
+    else if (base == 4)
+    {
+        cm_py0 = cm_py1 - cap;
+    }
+    else if (base == 1)
+    {
+        cm_px1 = cm_px0 + cap;
+    }
+    else
+    {
+        cm_px0 = cm_px1 - cap;
+    }
+    cm_cap = cap;
+    return 1;
+}
+
+int cm_place_full(int base, int fam)
+{
+    cm_px0 = cm_bx0;
+    cm_py0 = cm_by0;
+    cm_px1 = cm_bx1;
+    cm_py1 = cm_by1;
+    if (cm_way != 0 && base >= 1 && base <= 4 && cm_place_in(base, fam) == 0)
+    {
+        cm_place_trim(base, fam);       // a pillar with a block straight ahead: shortened to it
+        return cm_place_slide(base, fam);
+    }
+    if (cm_place_ask(base, cm_way, fam) == 3)
+    {
+        return 0;
     }
     return 1;
 }
@@ -1694,6 +1909,27 @@ int st_turned;          // 1 once turned round
 float st_top_x;         // descending: the top (his feet when it was made)
 float st_top_y;
 float st_full;          // descending: its whole length (to the floor / st_max), the model's foot that far down
+int st_newer;           // v3.4.4: frames his VAR_27 has carried a newer generation (his new stairs asked for)
+
+// v3.4.4 (the user: "This is what happens when holding up + forward", "The stairs also don't move with Cementoss unless
+// odd inputs are used"): built at his walk speed from where he was put on them (1.5 along), the stairs' head stayed
+// just ahead of his feet the whole ride: he walked at their edge, and a stick forward (the native ground step: a
+// ground status steered off a line's end walks off it) took him off it. While building, the head is now kept at least
+// st_lead() ahead of his feet (along the line, his x read from his slot), the rest of the building as before
+float st_lead() { return 8.0f; }
+float st_catch_up() { return 3.3f; }     // the most a frame builds to reach the lead (3 x his walk's 1.1)
+int st_newer_wait() { return 9; }        // his new stairs' code taken, or withdrawn (cementoss.c cem_u_new_wait 6)
+
+float st_his_along()                    // his feet along the built part, from its start (descending: its top)
+{
+    float hx;
+    hx = cm_slot_pos(cm_slot, 0);
+    if (st_down)
+    {
+        return (st_top_x - hx) / (st_lr * st_cos());
+    }
+    return (hx - cm_x) * st_lr / st_cos();
+}
 
 int st_steps_for(float len)             // a step shows once 30 % of it is built
 {
@@ -1750,6 +1986,17 @@ void st_face()                          // its model turned the way it rises; de
         // v3.3.1: made on his stairs (down in the ride: + 8) the probe starts under his feet (above them it would
         // meet the stairs he stands on, rising ahead)
         st_full = cm_free(st_top_x, st_top_y + 0.5f - 1.0f * (float)st_on_stairs, -st_lr * st_cos(), -st_sin(), st_max());
+        if (WorkModuleF(0, 0x0f0003d4) > 0.5f)
+        {
+            // v3.4.4: a floor met: its foot ON that floor (the probe's start 1 along and 0.5 over / under his feet taken
+            // off). cm_free's least 4 (a pillar's) put a flight that met a floor close under him 4 long into it: he
+            // walked down into the floor, to its end there, and stood (v3.4.3: walking in place)
+            st_full = WorkModuleF(0, 0x0f0003d5) + 1.0f - (0.5f - (float)st_on_stairs) / st_sin();
+            if (st_full < 0.5f)
+            {
+                st_full = 0.5f;
+            }
+        }
         cm_full = st_full;
     }
 }
@@ -1810,6 +2057,7 @@ void st_start()
     st_down = (cm_surf / 4) % 2;
     st_on_stairs = (cm_surf / 8) % 2;
     st_turned = 0;
+    st_newer = 0;
     if (cm_seq % 8 != 0)
     {
         st_turned = 1;                  // v3.3.1: stairs made in the ride never take his start's turn
@@ -1869,13 +2117,40 @@ void st_run()
 {
     int v;
     float f;
+    float nl;
     v = (int)(cm_shared(3) + 0.5f);
     if (v >= 100 && cm_phase == 0)
     {
         st_state = v - 100;             // under 100: another article's parameter (a spawn of his): kept as it was
         if ((st_state / 32) % 8 != cm_seq % 8)
         {
-            st_state = 0;               // v3.3.1: newer stairs of his (down in the ride): these stop
+            // v3.3.1: newer stairs of his (a turn in the ride): these stop. v3.4.4 (the user: "Holding special+up then
+            // down immediately causes the downward stairs to spawn right below the current stairs which forces
+            // Cementoss to fall in place until the stairs disappears"; "Holding up then pressing backwards seems to
+            // move the stairs down"): their part ahead of his feet (the lead) taken back at once, so the new stairs
+            // start at their head, under his feet; held (no belt, no building) while his new stairs are made, and
+            // stopped for good only once his VAR_27 has carried the newer generation st_newer_wait() frames (v3.3.1:
+            // at once, so new stairs that were never made (the article cap; his code withdrawn, the generation put
+            // back) left him on stopped stairs, walking in place until they crumbled)
+            st_state = 0;
+            st_newer += 1;
+            f = st_his_along() + 0.5f;
+            if (f < cm_len)
+            {
+                cm_len = f;
+                if (cm_len < 0)
+                {
+                    cm_len = 0;
+                }
+            }
+            if (st_newer < st_newer_wait())
+            {
+                st_state = 32 * (cm_seq % 8) + 6;   // held: his, still (direction 3: no belt), not "stopped"
+            }
+        }
+        else
+        {
+            st_newer = 0;
         }
     }
     if (cm_slot_status(cm_slot) != 0x154 && cm_t > 2)
@@ -1900,13 +2175,22 @@ void st_run()
     {
         if (st_state % 2 && cm_len < cm_full)
         {
+            nl = cm_len + cs_belt() * (1.0f + (float)st_on_stairs);  // v3.3.1: made on his stairs (no start to build
+                                                             // in): twice as fast, ahead of him as he rides them down
+            if (nl < st_his_along() + st_lead() && cm_slot_status(cm_slot) == 0x154)
+            {
+                nl = st_his_along() + st_lead();        // v3.4.4: the head st_lead() ahead of his feet, reached at
+                if (nl > cm_len + st_catch_up())        // st_catch_up() a frame at most (built, not popped out)
+                {
+                    nl = cm_len + st_catch_up();
+                }
+            }
             f = cm_full;
             if (st_down == 0)
             {
-                f = cm_free(cm_x, cm_y + 0.5f, st_lr * st_cos(), st_sin(), cm_len + cs_belt());
+                f = cm_free(cm_x, cm_y + 0.5f, st_lr * st_cos(), st_sin(), nl);   // (v3.4.4: as far as it builds)
             }
-            cm_len += cs_belt() * (1.0f + (float)st_on_stairs);  // v3.3.1: made on his stairs (no start to build in):
-                                                             // twice as fast, ahead of him as he rides them down
+            cm_len = nl;
             if (cm_len > f)
             {
                 cm_len = f;

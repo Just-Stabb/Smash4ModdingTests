@@ -570,7 +570,17 @@ static cem_ent *cem_of_line(u32 line)
 // every grounded fighter whose feet are on / in the new surface (x in [x0, x1], his feet from lo to hi relative to the
 // line's height at his x, and not already at that height) is put on its line. Between two ramps (his stairs: new
 // descending stairs built from his feet on the old ones) only the newer one takes a fighter from the older, at its
-// foot as well (the same height there), and never the other way
+// foot as well (the same height there), and never the other way.
+// v3.4.4 (cem17; the user: "opponents next to Cementoss don't get moved up the stairs if they are on the ground",
+// then "Please make the grounded up special change also apply to airborne opponents"): a ramp's line reaches a fighter
+// standing ahead of the stairs' foot at its full height there as its head passes (the line extends, it doesn't rise),
+// 0.84 x his distance over his feet: cem11's 3 under the line took only those within 3.6 of the foot. A ramp now takes
+// grounded fighters whose feet are anywhere in its steps (RAMP_DEPTH under the line: the steps' slab, 6.5 thick at
+// 40 degrees), and an airborne one whose feet are strictly inside a step (from RAMP_DEPTH under the line to 0.02 under
+// it, his x within the built part: no margin past its ends, so one walking / falling off its head is left alone) is
+// put on its tread (0.05 over the line: he lands on it on the game's next step); feet on or above the line are never
+// moved (he lands on it himself). Boxes keep their range (their callers' lo)
+#define RAMP_DEPTH 8.5f
 static int cem_ground(cem_ent *e, float x0, float x1, float lo, float hi)
 {
     u32 tab, ents, cnt, i, ent, pm, g, line, cur, st;
@@ -593,9 +603,19 @@ static int cem_ground(cem_ent *e, float x0, float x1, float lo, float hi)
             continue;
         st = W32(g + 0x238);
         cur = W32(g + 0x30);
+        px = WF(pm + 0x10);
+        if (st == 2 && e->kind == K_RAMP) {             // v3.4.4 (cem17): airborne, feet inside a step: onto its tread
+            gy = WF(pm + 0x14);
+            if (px > x0 + 0.5f && px < x1 - 0.5f && cem_line_y(line, px, &ly) && gy < ly - 0.02f &&
+                gy >= ly - RAMP_DEPTH) {
+                WF(pm + 0x14) = ly + 0.05f;
+                cem_count[8]++;
+                n++;
+            }
+            continue;
+        }
         if ((st != 1 && st != 3) || !cur || cur == line)
             continue;                                   // airborne (he lands on it himself), or on it already
-        px = WF(pm + 0x10);
         gx = WF(g + 0x1D0);
         gy = WF(g + 0x1D4);                             // where the game has his feet (the posture may be moved)
         if (px < x0 || px > x1 || gx < x0 || gx > x1 || !cem_line_y(line, gx, &ly))
@@ -751,8 +771,8 @@ __attribute__((minsize)) static u32 cem_apply(cem_ent *e, u32 kind)
     // one who dropped into it later isn't put back); a ramp (the stairs): every frame, his feet from 1.5 above its line
     // (descending stairs from his feet) to 3 below it (rising stairs from his feet), up to 0.5 past either end (made at
     // his feet: he may be a hair behind their foot). The answer stays as before: a fighter put on it isn't "held"
-    if (kind == K_RAMP)
-        cem_ground(e, (b[0] < b[2] ? b[0] : b[2]) - 0.5f, (b[0] < b[2] ? b[2] : b[0]) + 0.5f, -3.0f, 1.5f);
+    if (kind == K_RAMP)                                 // v3.4.4 (cem17): its steps' depth (was 3)
+        cem_ground(e, (b[0] < b[2] ? b[0] : b[2]) - 0.5f, (b[0] < b[2] ? b[2] : b[0]) + 0.5f, -RAMP_DEPTH, 1.5f);
     else if (kind == K_SOLID || made) {
         float x0 = b[0], x1 = b[2], lo = b[1] - b[3] - RIDE;
         tl_range(e, b, &x0, &x1, &lo);                  // v3.3.6: a tilted box's top line

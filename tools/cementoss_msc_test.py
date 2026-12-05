@@ -147,7 +147,9 @@ def run_fair(path, opp, lr=1.0, motion=0x69, situation=2, frames=24, end_status=
 
 
 # ===================================================================================================== v2
-SRC = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'cementoss.c')
+SRC = os.environ.get('CEM_SRC') or os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'cementoss.c')
+# v3.4.4: CEM_SRC / CEM_WEAPONS_SRC: the sources an older build was made from (their function / global names)
+WSRC = os.environ.get('CEM_WEAPONS_SRC') or os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
 
 
 def names_of(src):
@@ -225,6 +227,8 @@ class V2Game:
             return 0
         if sid == 0x15 and a == [0]:
             return f2i(self.lr)
+        if sid == 0x15 and a == [2] and not getattr(self, 'track_pos', False) and getattr(self, 'feet_y', None) is not None:
+            return f2i(self.feet_y)                                # v3.4.4: run_u's feet moving on the stairs
         if sid == 0x15 and a in ([1], [2]) and getattr(self, 'track_pos', False):
             return f2i(self.vars[0x0F000000 + a[0] - 1])           # v3.4.2: where he is (a test that follows it)
         if sid == 0x13 and a == [0x1]:                             # v3.4.2: MotionModuleF(1): its frame (if a test
@@ -521,7 +525,7 @@ class MoveGame(ArtGame):
 def article_tests(arts_dir, check):
     """v2.2: the articles' hitboxes (their MSC, AttackModule 0x272C) and damage per level: MHUR's DamageValue / 7.5,
     the projectile and its structure never one value; alpha's ball no flinch, gamma's flinches"""
-    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+    src_dir = WSRC
 
     def avm(art):
         vm = TVM(os.path.join(arts_dir, art, art + '.mscsb'))
@@ -581,7 +585,7 @@ def self_damage_tests(path, check):
     check(abs(sets[0] - 5.4) < 1e-4 and sets[-1] == 0.0, 'v2.3 jab 1 writes 2.7 x 2 = 5.4 to cement while its hitbox is out, 0 '
           'after (%s)' % sets)
     arts = os.path.dirname(path)
-    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+    src_dir = WSRC
     vm = TVM(os.path.join(arts, 'cempillar', 'cempillar.mscsb'))
     vm.game = g = ArtGame()
     vm.changes = []
@@ -1677,7 +1681,7 @@ def ball_tests(arts, check, main_path, vbn=None):
     expand on the ground before the projectile can hit an opponent from below"): speeds x 0.25 (cem_ball_speed_mult),
     gravity x 0.0625; a ball drawn and hitting at its start point on its first frame; at his palm; gamma from above
     hits an opponent below him; with nobody there its slab is asked for where it really reaches the floor"""
-    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+    src_dir = WSRC
     bfns, bgls = names_of(os.path.join(src_dir, 'cemball.c'))
 
     def ball(typ, x, y, aim, opp=None, lv=1, frames=130, keep=False):
@@ -2303,7 +2307,7 @@ def support_tests(arts, check, stage_root=None):
     articles' MSC (cempillar / cemwall) run against a line-test world (tools/cementoss_wallrun_test.py World), every case
     with the line test one-sided (the game's, as modelled) and two-sided: the same results either way"""
     from cementoss_wallrun_test import World
-    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+    src_dir = WSRC
 
     class SupGame(MoveGame):
         def __init__(self, world, two):
@@ -2621,12 +2625,14 @@ class V30Game(V2Game):
         return super().sys(sid, a)
 
 
-def run_dair(path, hit_at=None, hitstop=0, shield=False, frames=40, ids=0, link_at=None, link_stop=0):
+def run_dair(path, hit_at=None, hitstop=0, shield=False, frames=40, ids=0, link_at=None, link_stop=0,
+             link_shield=False):
     """frames 0 .. frames-1 of the down air (AttackAir 0x34, motion 0x6C): the chop hits at hit_at (its records from
     the next frame), his hitstop the hitstop frames after it; the AttackAir loop's check (cem_dair_frame) and the
     per-frame hook's (cem_v30_frame) each frame. v3.4.2: link_at: a link hit (frames 10 - 12) on that frame first, its
     hitstop link_stop frames (the motion held); its "hit since" bit set as the game sets it (once, kept until 0x2724),
-    its ids gone from the logs at the chop's Hit_Reset. Returns (the frame it bounced or None, vm, game)"""
+    its ids gone from the logs at the chop's Hit_Reset. v3.4.4: link_shield: that link hit on a shield (its "hit since"
+    shield bit, 4). Returns (the frame it bounced or None, vm, game)"""
     vm, g = v2_vm(path)
     vm.game = g = V30Game()
     fns, _gls = names_of(SRC)
@@ -2635,8 +2641,11 @@ def run_dair(path, hit_at=None, hitstop=0, shield=False, frames=40, ids=0, link_
     for f in range(frames):
         g.frame = mf
         if link_at is not None and f == link_at + 1:
-            g.hit_on = True
-            g.vars[0x0F0003E7] = 1.0                    # (a link id in the logs until the Hit_Reset)
+            if link_shield:
+                g.shield_on = True
+            else:
+                g.hit_on = True
+                g.vars[0x0F0003E7] = 1.0                # (a link id in the logs until the Hit_Reset)
         g.stop = link_at is not None and link_at < f <= link_at + link_stop
         if mf >= 14.0 and link_at is not None:
             g.vars[0x0F0003E7] = 0.0                    # the chop's Hit_Reset: the logs empty
@@ -2741,8 +2750,38 @@ def v30_tests(path, check, game_bin=None):
                             link_stop=link_stop)
         check(b is None, 'v3.4.2 down air as played: a link hit at %d, then the sourspot alone (ids %s): no bounce (%s)'
               % (link, sorted(so), b))
+        # v3.4.4 (the user: "whenever his down air hits an opponent, he bounces. The one exception is when the chop's
+        # sourspot ... is what hit"): the link hits landed, the chop missed: the bounce at the chop window's end (its
+        # frame 17: cementoss.c cem_dair_late; v3.4.3: none)
         b, vm, g = run_dair(path, link_at=link, link_stop=link_stop, frames=40)
-        check(b is None, 'v3.4.2 down air: a link hit at %d, the chop missing: no bounce (%s)' % (link, b))
+        check(b == 17 + link_stop and vm.changes[-1:] == [[0xC, 0]],
+              'v3.4.4 down air: a link hit at %d (%d frames of hitstop), the chop missing: bounces at the chop window\'s '
+              'end (its frame 17: frame %d of the down air) (%s; JumpAerial %s)' % (link, link_stop, 17 + link_stop, b,
+                                                                                 vm.changes))
+        b, vm, g = run_dair(path, link_at=link, link_stop=link_stop, frames=40, link_shield=True)
+        check(b is None, 'v3.4.4 down air: a link hit on a shield at %d, the chop missing: no bounce (%s)' % (link, b))
+        b, vm, g = run_dair(path, hit_at=14 + link_stop, hitstop=5, shield=True, link_at=link, link_stop=link_stop,
+                            link_shield=True)
+        check(b is None, 'v3.4.4 down air: the link hits and the chop on a shield: no bounce (%s)' % (b,))
+        b, vm, g = run_dair(path, link_at=link, link_stop=link_stop, frames=80)
+        st = vm.g.get(names_of(SRC)[1]['cem_v30'], 0)
+        check(b == 17 + link_stop and st // 8 == 63, 'v3.4.4 down air: a link hit, the chop missing: one bounce, the '
+              'down air done after it (count %d)' % (st // 8))
+    for i in sorted(sw):
+        b, vm, g = run_dair(path, hit_at=14, hitstop=14, ids=1 << i)
+        check(b == 14 + 15 and vm.changes[-1:] == [[0xC, 0]], 'v3.4.4 down air: the chop\'s sweetspot alone (id %d): '
+              'bounces when its hitstop ends (%s)' % (i, b))
+    for i in sorted(so):
+        b, vm, g = run_dair(path, hit_at=14, hitstop=5, ids=1 << i)
+        check(b is None, 'v3.4.4 down air: the chop\'s sourspot alone (id %d): no bounce (%s)' % (i, b))
+    b, vm, g = run_dair(path, hit_at=14, hitstop=5, ids=sum(1 << i for i in sw) + sum(1 << i for i in so))
+    check(b == 14 + 6, 'v3.4.4 down air: the chop\'s sweetspot and sourspot together: bounces (%s)' % (b,))
+    b, vm, g = run_dair(path, hit_at=14, hitstop=5, ids=0)
+    check(b == 14 + 6, 'v3.4.4 down air: the chop on a hurtbox, no id read (CEM_HITID 0): bounces (%s)' % (b,))
+    b, vm, g = run_dair(path, hit_at=14, hitstop=5, shield=True, ids=1)
+    check(b is None, 'v3.4.4 down air: the chop on a shield: no bounce (%s)' % (b,))
+    b, vm, g = run_dair(path, frames=60)
+    check(b is None, 'v3.4.4 down air: nothing hit: no bounce (%s)' % (b,))
     b, vm, g = run_dair(path, hit_at=11, hitstop=14, frames=13)
     check(b is None, 'a hit before the chop (frame 11): nothing counted before frame 14')
     b, vm, g = run_dair(path, hit_at=14, hitstop=14, frames=60, ids=1)
@@ -2778,6 +2817,7 @@ def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=Fa
     stick: {frame: stick y}. Returns (vm, game, trace [(frame, VAR_27, motion, energy 3 x, lr)])"""
     vm, g = v2_vm(path)
     fns, gls = names_of(SRC)
+    g.feet_y = None
     vm.g[4] = 0x154
     vm.g[18] = 2 if air else 0
     vm.g[19] = vm.g[18]
@@ -2799,6 +2839,9 @@ def run_u(path, frames, held_until=10**9, stick=None, air=False, lr=1.0, land=Fa
         n = len(vm.changes)
         g.mframe = f * 24.0 / 38.0                      # the start's motion at its rate (cem_u_start_rate)
         vm.call(vm.func(fns['cem_u_loop']), [])
+        if not track and vm.g.get(gls['cem_ph'], 0) == 1:
+            g.feet_y = (g.feet_y or 0.0) + 0.5      # v3.4.4: on the stairs his feet move (their belt): cem_u_loop ends a
+            # ride whose feet stand still 12 frames (this harness has no stairs under him); PostureModuleF(2) reads it
         if land and getattr(g, 'situ', None) and g.situ[-1] == 0:
             vm.g[18] = vm.g[19] = 0                 # the game found the stairs under him: on the ground
         trace.append((f, g.vars.get(0x0F00031B), g.motion, g.energy[3][0], g.lr))
@@ -2921,7 +2964,7 @@ def wall_hit_tests(path, check):
     size), at his x"""
     from cementoss_wallrun_test import World
     arts = os.path.dirname(path)
-    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+    src_dir = WSRC
     vm, g = v2_vm(path)
     vm.F('cem_v2_frame')
     base = dict(vm.g)
@@ -3138,8 +3181,9 @@ def u333_tests(path, check):
     for what, stick, param, v27 in (('held down from the start', {0: -1.0}, 5.0, 105.0),
                                     ('down at frame 10 of the stance', {10: -1.0}, 5.0, 105.0),
                                     ('down then up again in the stance', {4: -1.0, 12: 1.0}, 1.0, 103.0),
-                                    # (v3.4.2: on the stairs from SP + 2, the stick neutral since: he stands, 107)
-                                    ('down only after the first step', {SP + 2: -1.0, SP + 3: 0.0}, 1.0, 107.0)):
+                                    # (v3.4.2: on the stairs from SP + 2, the stick neutral since: he stands, 107;
+                                    # v3.4.4: neutral walks him up, 103)
+                                    ('down only after the first step', {SP + 2: -1.0, SP + 3: 0.0}, 1.0, 103.0)):
         vm, g, tr = run_u(path, RIDE + 2, stick=stick)
         d = {f: v for f, v, _m, _e, _l in tr}
         check(g.spawns[:1] and g.spawns[0][4] == param and d.get(RIDE + 1) == v27,
@@ -3183,22 +3227,24 @@ def u333_tests(path, check):
     vm, g, tr = run_u(path, RIDE + 4)
     d = {f: (v, m) for f, v, m, _e, _l in tr}
     at = (round(1.5 * 0.766044, 3), round(1.5 * 0.642788 + 0.05, 3))
-    check(d[SP][0] == 107.0 and d[SP + 1][0] == 107.0 and getattr(g, 'setpos', [])[:1] == [at] and d[RIDE - 1][1] == 0x221 and
-          d[RIDE + 1] == (107.0, 0) and 0xC not in [m[1] for m in g.mlog if m[0] == 'change'],
+    # v3.4.4 (the user: "Holding no direction is also supposed to make Cementoss walk up the stairs"): on them, neutral
+    # walks him up (103, his walk) as up does (v3.4.2: he stood, 107, in his wait)
+    check(d[SP][0] == 107.0 and d[SP + 1][0] == 107.0 and getattr(g, 'setpos', [])[:1] == [at] and d[RIDE + 1] == (103.0, 0xC),
           'v3.4.2 held, stick neutral: building from frame %d, held still (107); on the stairs at frame %d at %s (1.5 '
-          'along from their start); the start\'s motion to frame %d, then his wait, no walk: %s / %s / %s / %s'
-          % (SP + 1, SP + 3, at, RIDE, d[SP], getattr(g, 'setpos', [])[:1], d[RIDE - 1], d[RIDE + 1]))
-    # the stick up / forward: his walk at once (0xC) and up the stairs (103: the belt carries him); let go: he stands
-    # (107) in his wait; down / back on descending stairs: his walk, down them (105)
-    for stick, stickx, v27 in (({SP + 4: 1.0, SP + 9: 0.0}, None, 103.0), (None, {SP + 4: 1.0, SP + 9: 0.0}, 103.0),
-                               ({0: -1.0, SP + 4: -1.0, SP + 9: 0.0}, None, 105.0)):
+          'along from their start); v3.4.4: walking up them (103, his walk): %s / %s / %s / %s'
+          % (SP + 1, SP + 3, at, d[SP], getattr(g, 'setpos', [])[:1], d[RIDE - 1], d[RIDE + 1]))
+    # the stick up / forward: his walk at once (0xC) and up the stairs (103: the belt carries him); down / back on
+    # descending stairs: his walk, down them (105). v3.4.4: the stick let go walks him up (v3.4.2: he stood, 107): up
+    # the same stairs (103), or, on descending ones, new rising stairs from his feet (100 + 1 + 2 + 32: 135)
+    for stick, stickx, v27, v27n in (({SP + 4: 1.0, SP + 9: 0.0}, None, 103.0, 103.0),
+                                     (None, {SP + 4: 1.0, SP + 9: 0.0}, 103.0, 103.0),
+                                     ({0: -1.0, SP + 4: -1.0, SP + 9: 0.0}, None, 105.0, 135.0)):
         vm, g, tr = run_u(path, SP + 12, stick=stick, stickx=stickx)
         d = {f: (v, m) for f, v, m, _e, _l in tr}
-        check(d[SP + 4] == (v27, 0xC) and d[SP + 8] == (v27, 0xC) and d[SP + 9][0] == 107.0 and d[SP + 9][1] != 0xC
-              and g.turns == 0,
-              'v3.4.2 on the stairs, stick %s: his walk and %s the stairs (%s) while held, standing (107, no walk) when '
-              'let go: %s / %s / %s' % ('up' if stick and v27 == 103 else 'forward' if stickx else 'down',
-                                        'up' if v27 == 103 else 'down', v27, d[SP + 4], d[SP + 8], d[SP + 9]))
+        check(d[SP + 4] == (v27, 0xC) and d[SP + 8] == (v27, 0xC) and d[SP + 9] == (v27n, 0xC) and g.turns == 0,
+              'v3.4.2 on the stairs, stick %s: his walk and %s the stairs (%s) while held; v3.4.4: let go, walking up '
+              '(%s, his walk): %s / %s / %s' % ('up' if stick and v27 == 103 else 'forward' if stickx else 'down',
+                                               'up' if v27 == 103 else 'down', v27, v27n, d[SP + 4], d[SP + 8], d[SP + 9]))
     vm, g, tr = run_u(path, SP + 6, stick={SP + 4: 1.0}, track=True)
     check(abs(g.energy[3][0]) < 1e-6, 'v3.4.2 put on the stairs 1.5 along them: the belt carries him (no own walk at '
           'their foot): energy 3 x %.3f' % g.energy[3][0])
@@ -3217,13 +3263,16 @@ def u333_tests(path, check):
           'parameter 1 + 4 + 8); no turn, no own walk: %s, spawns %s' % (d[P], new))
     vm, g, tr = run_u(path, P + 6, stick={P: -1.0, P + 3: 1.0})
     t = [x for x in tr if x[0] == P + 4][0]
-    check(t[1] == 135.0 and g.turns == 0, 'v3.3.3 stick up again (on the new descending stairs): up them (135), no '
-          'turn: %s, turns %d' % (t, g.turns))
+    # v3.4.4 (the coordinator: "Switching back to up turns the stairs up again"): up on the descending stairs makes new
+    # rising stairs from his feet (generation 2: 100 + 1 + 2 + 64 = 167; v3.3.3: up the descending ones, 135)
+    check(t[1] == 167.0 and g.turns == 0 and len([sp for sp in g.spawns if sp[0] == 8]) == 3,
+          'v3.3.3 / v3.4.4 stick up again (on the new descending stairs): new rising stairs from his feet (167), no '
+          'turn: %s, turns %d, stairs %d' % (t, g.turns, len([sp for sp in g.spawns if sp[0] == 8])))
     vm, g, tr = run_u(path, P + 8, stick={P: -1.0, P + 3: 1.0, P + 5: -1.0})
     t = [x for x in tr if x[0] == P + 6][0]
-    check(t[1] == 137.0 and g.turns == 0 and len([sp for sp in g.spawns if sp[0] == 8]) == 2,
-          'v3.3.3 down again on the descending stairs: down them (137), no turn, no third stairs: %s, turns %d'
-          % (t, g.turns))
+    check(t[1] == 201.0 and g.turns == 0 and len([sp for sp in g.spawns if sp[0] == 8]) == 4,
+          'v3.3.3 / v3.4.4 down again (on the third, rising stairs): new descending stairs (generation 3: 201), no '
+          'turn: %s, turns %d, stairs %d' % (t, g.turns, len([sp for sp in g.spawns if sp[0] == 8])))
     # every stick direction at several points of the ride, both facings: forward = up, back = down, a diagonal by its
     # horizontal part, never a turn, never a walk
     for lr in (1.0, -1.0):
@@ -3235,8 +3284,8 @@ def u333_tests(path, check):
                 want = WANT[name]
                 if want == 'down':
                     ok = t[1] == 137.0 and len(new) == 1 and new[0][4] == (13.0 if lr > 0 else 14.0)
-                else:                           # v3.4.2: neutral: he stands (107)
-                    ok = t[1] == (107.0 if want is None else 103.0) and not new
+                else:                           # v3.4.2: neutral: he stands (107); v3.4.4: neutral walks up (103)
+                    ok = t[1] == 103.0 and not new
                 ok &= g.turns == 0 and g.lr == lr
                 check(ok, 'v3.3.3 ride, facing %+d, frame %d, stick %s: %s (VAR_27 %s, new stairs %s, turns %d)'
                       % (lr, at, name, {'down': 'new descending stairs, down them', 'up': 'up (as it was)',
@@ -3244,8 +3293,9 @@ def u333_tests(path, check):
         # on the new descending stairs: forward = up them, back = down: never a turn
         vm, g, tr = run_u(path, P + 6, stickx={P: -lr, P + 3: lr}, lr=lr)
         t = [x for x in tr if x[0] == P + 4][0]
-        check(t[1] == 135.0 and g.turns == 0, 'v3.3.3 ride, facing %+d: on the new descending stairs the stick forward '
-              '= up them (135), no turn: %s, turns %d' % (lr, t, g.turns))
+        check(t[1] == 167.0 and g.turns == 0, 'v3.3.3 ride, facing %+d: on the new descending stairs the stick forward '
+              '= up: v3.4.4 new rising stairs (167; v3.3.3 up the descending ones, 135), no turn: %s, turns %d'
+              % (lr, t, g.turns))
         # the energy: once off the foot, forward held: energy 3 off every frame, its speed 0 (only the belt carries him)
         import types as _types
         ops = []
@@ -3263,10 +3313,12 @@ def u333_tests(path, check):
                 return f2i(30.0 * _lr)                  # his x: well up the stairs (off their foot)
             return _b(sid, a)
         g.sys = _types.MethodType(sys_, g)
+        g.feet_y = 0.0                                  # v3.4.4: his feet moving (the ride ends when they stand still)
         vm.call(vm.func(fns['cem_u_main']), [])
         for f in range(1, RIDE + 17):
             if f == RIDE + 2:
                 far.append(1)
+            g.feet_y += 0.5
             g.vars[0x0F000260] = lr
             del ops[:]
             vm.call(vm.func(fns['cem_u_loop']), [])
@@ -3361,7 +3413,7 @@ class StairsGame(MoveGame):
 
 
 def stairs_tests(arts_dir, check):
-    src = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons', 'cemslab.c')
+    src = os.path.join(WSRC, 'cemslab.c')
     fns, gls = names_of(src)
 
     def svm(surf=1, seq=0):
@@ -3400,18 +3452,30 @@ def stairs_tests(arts_dir, check):
             if m[0] == 0 and 0x7D0 + 13 <= m[1] < 0x7D0 + 13 + 24:
                 last[m[1]] = i2f(m[2])
         return sum(1 for v in last.values() if v > 0.5)
+    def built(n, rate=1.1, along=0.0):
+        """v3.4.4: its length after n building frames with his feet `along` it (cemslab st_lead 8 ahead of them,
+        reached at st_catch_up 3.3 a frame at most; else `rate` a frame)"""
+        ln = 0.0
+        for _ in range(n):
+            nl = ln + rate
+            if nl < along + 8.0:
+                nl = min(along + 8.0, ln + 3.3)
+            ln = nl
+        return ln
     vm, g = svm()
     check(g.motions[:1] == [1] and [0, f2i(1.0)] in g.posture,
           'stairs article: motion 1 (the steps), facing right: %s' % g.motions)
     r = frame(vm, g, 101)
     c, s_ = 0.76604444, 0.64278761
-    check(r == (10.0, 2.0, round(10 + 1.1 * c, 3), round(2 + 1.1 * s_, 3), 0.0, 1.0),
-          'first frame building (101): a ramp (CEM_OP 4) 1.1 along 40 degrees from the base, no belt: %s' % (r,))
+    check(r == (10.0, 2.0, round(10 + 3.3 * c, 3), round(2 + 3.3 * s_, 3), 0.0, 1.0),
+          'first frame building (101): a ramp (CEM_OP 4) 40 degrees from the base, no belt; v3.4.4: 3.3 along (its head '
+          'on its way to 8 ahead of his feet; v3.3: 1.1): %s' % (r,))
     for _ in range(9):
         r = frame(vm, g, 103)
-    check(r[2:] == (round(10 + 11 * c, 3), round(2 + 11 * s_, 3), 1.1, 1.0) and shown(g) == 2,
-          'building + up (103): 1.1 a frame (11 after 10), belt +1.1 (riders carried up), 2 steps shown: %s, %d'
-          % (r, shown(g)))
+    L = built(10)
+    check(r[2:] == (round(10 + L * c, 3), round(2 + L * s_, 3), 1.1, 1.0) and shown(g) >= 2,
+          'building + up (103): v3.4.4 %.1f along after 10 (8 ahead of his feet at 3.3 a frame, then 1.1 a frame; '
+          'v3.3: 11), belt +1.1 (riders carried up), %d steps shown: %s' % (L, shown(g), (r,)))
     r = frame(vm, g, 105)
     check(r[4] == -1.1, 'down (105): belt -1.1 (carried down): %s' % (r,))
     for _ in range(200):
@@ -3446,8 +3510,9 @@ def stairs_tests(arts_dir, check):
     for _ in range(3):
         frame(vm, g, 101)
     r = frame(vm, g, 101 + 16)
-    check([0, f2i(-1.0)] in g.posture and r[2] < 10.0 and abs(r[2] - (10 - 1.1 * c)) < 0.01,
-          'v3.3 stairs turned in the start (117): facing left, built afresh to the left: %s' % (r,))
+    check([0, f2i(-1.0)] in g.posture and r[2] < 10.0 and abs(r[2] - (10 - 3.3 * c)) < 0.01,
+          'v3.3 stairs turned in the start (117): facing left, built afresh to the left (v3.4.4: 3.3 its first frame): %s'
+          % (r,))
     # v3.3.1 (the user: turned with the stick back, no stairs his new way): the turn taken any time in his start (v3.3:
     # only under 12 built), its base mirrored about his x (in the air it starts 4 behind him: 4 ahead once turned)
     for surf, lr in ((1, 1.0), (2, -1.0)):
@@ -3462,7 +3527,8 @@ def stairs_tests(arts_dir, check):
                 for _ in range(3):
                     r = frame(vm, g, 117)
                 base = 2 * hx - 10.0
-                ok = abs(r[0] - base) < 0.01 and (r[2] - r[0]) * lr < 0 and abs(abs(r[2] - r[0]) - 4 * 1.1 * c) < 0.02
+                L = built(4, along=4.0 if air else 0.0)     # v3.4.4 (v3.3.1: 4 x 1.1)
+                ok = abs(r[0] - base) < 0.01 and (r[2] - r[0]) * lr < 0 and abs(abs(r[2] - r[0]) - L * c) < 0.02
                 ok &= abs(abs(base - hx) - (4.0 * c if air else 0.0)) < 0.01 and (base - hx) * lr >= -0.01
                 check(ok, 'v3.3.1 stairs turned at frame %d of the start (%s, facing %+d): rebuilt from %.2f (%s) the new '
                       'way: %s' % (at, 'air' if air else 'ground', lr, base, 'his x' if not air else '4 behind him now',
@@ -3472,23 +3538,26 @@ def stairs_tests(arts_dir, check):
     g.vars[0x0F0003D5] = 0.0
     for _ in range(10):
         r = frame(vm, g, 105)
-    lo = (round(10 + 11 * c, 3), round(2 - 11 * s_, 3))
+    L = built(10)
+    lo = (round(10 + L * c, 3), round(2 - L * s_, 3))
     check(vm.GI('st_down') == 1 and [0, f2i(-1.0)] in g.posture and (r[0], r[1]) == lo and (r[2], r[3]) == (10.0, 2.0)
-          and r[4] == -1.1 and shown(g) == 2,
-          'v3.3 descending stairs (code 5, held down): the model rises back toward him, its line from 11 down / ahead %s '
-          'up to his feet %s, belt -1.1 (carried down), the top 2 steps shown (%d): %s'
-          % (lo, (10.0, 2.0), shown(g), (r,)))
+          and r[4] == -1.1 and shown(g) >= 2,
+          'v3.3 descending stairs (code 5, held down): the model rises back toward him, its line from %.1f down / ahead '
+          '%s (v3.4.4: 8 ahead of his feet first; v3.3: 11) up to his feet %s, belt -1.1 (carried down), the top %d '
+          'steps shown: %s' % (L, lo, (10.0, 2.0), shown(g), (r,)))
     # v3.3.1: new descending stairs made on his stairs (down in the ride: code 6 + 256, parameter 13): the free length
     # probed from under his feet, built twice as fast down / ahead, its steps from his feet down
     vm, g = svm(surf=13, seq=1)
     probe = (round(g.vars.get(0x0F0003D0, 0), 3), round(g.vars.get(0x0F0003D1, 0), 3))
     for _ in range(10):
         r = frame(vm, g, 137)
-    lo = (round(10 + 22 * c, 3), round(2 - 22 * s_, 3))
+    L = built(10, rate=2.2)
+    lo = (round(10 + L * c, 3), round(2 - L * s_, 3))
     check(probe == (round(10 + c, 3), round(1.5 - s_, 3)) and vm.GI('st_on_stairs') == 1 and (r[0], r[1]) == lo and (r[2], r[3]) == (10.0, 2.0)
-          and r[4] == -1.1 and shown(g) == 4 and vm.GI('cm_phase') == 0,
+          and r[4] == -1.1 and shown(g) >= 4 and vm.GI('cm_phase') == 0,
           'v3.3.1 new descending stairs (down in the ride): probed from 0.5 under his feet (its first point 1 along: %s), 2.2 a frame: its line from '
-          '22 down / ahead %s up to his feet, belt -1.1, the top 4 steps (%d): %s' % (probe, lo, shown(g), (r,)))
+          '%.1f down / ahead %s (v3.4.4: 8 ahead of his feet first; v3.3.1: 22) up to his feet, belt -1.1, the top %d '
+          'steps: %s' % (probe, L, lo, shown(g), (r,)))
     # v3.3.2 (the user's clip: down in the ride, the new stairs drawn far ahead at his height): where the model is drawn.
     # An article is made facing its owner (his facing: code 1 right, 2 left); a set_lr (PostureModule 0) turns the
     # model only with the game's update_rot_y_lr after it (PostureModule 2). The model rises along its drawn facing from
@@ -3523,8 +3592,16 @@ def stairs_tests(arts_dir, check):
     frame(vm, g, 103)
     r = frame(vm, g, 137)
     r2 = frame(vm, g, 137)
-    check(vm.GI('cm_phase') == 1 and r2[4] == 0.0 and r2[2:4] == r[2:4], 'v3.3.1 the old stairs read the newer '
-          'generation (VAR_27 137): they stop growing and stand: %s' % (r2,))
+    held = vm.GI('cm_phase')
+    for _ in range(9):
+        r3 = frame(vm, g, 137)
+    # v3.4.4: their part ahead of his feet taken back at once (to his feet + 0.5), held (no belt, not stopped) while
+    # his new stairs are made, stopped once his VAR_27 has carried the newer generation 9 frames
+    check(held == 0 and r2[4] == 0.0 and r2[2:4] == r[2:4] == (round(10 + 0.5 * c, 3), round(2 + 0.5 * s_, 3)) and
+          vm.GI('cm_phase') == 1 and r3[2:4] == r2[2:4],
+          'v3.3.1 / v3.4.4 the old stairs read the newer generation (VAR_27 137): taken back to his feet + 0.5 at once, '
+          'held (phase %d, belt 0), stopped after 9 frames (phase %d), the line kept: %s %s' % (held, vm.GI('cm_phase'),
+                                                                                             (r2,), (r3,)))
     vm, g = svm()
     frame(vm, g, 103)
     frame(vm, g, 103)
@@ -3759,7 +3836,7 @@ def v334_tests(arts, check):
     from the side and from above, and a ball the pillar has grown over): its block never overlaps the first one's full
     size"""
     from cementoss_wallrun_test import World
-    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+    src_dir = WSRC
     names = {n: names_of(os.path.join(src_dir, n + '.c')) for n in ('cemball', 'cempillar', 'cemslab', 'cemwall')}
 
     class Art:
@@ -3926,6 +4003,463 @@ def v334_tests(arts, check):
 
 
 
+C40, S40 = 0.76604444, 0.64278761
+
+
+class UpSim:
+    """v3.4.4: his up special as played: his MSC (status 0x154's main and loop), every stairs article it makes (cemslab
+    code 6, its own MSC) and the world between them, frame by frame:
+    - the stage: a floor at y 0 (x -200 .. 200; none with ledge=x: it ends there) and the stairs' ramp lines (CEM_OP 4:
+      from (X0, Y0) to (X1, Y1), the belt + toward (X1, Y1), the newer made later);
+    - the cave's hand-over (cem_ground, cem11 / cem17): a grounded fighter whose feet are from `lo` (cem16 -3, cem17
+      -8.5) to 1.5 over a ramp's line within its ends + 0.5 is put on it (a newer ramp's only; not from a floor at that
+      height);
+    - on a line: the belt along it, his walk energy (3) X on top; past an end: onto a floor at that point (the ramp's
+      foot on the floor), else (NOT the game's code, a model of its ground step, unconfirmed) with the stick's X
+      pushing that way he walks off it (airborne), without it he stops at the end;
+    - in the air: gravity 0.09 a frame (energy 1 on), landing on a line crossed from above; StatusModule(2, 0) (his
+      attach) puts him on a line within 1 under his feet.
+    The article sees his VAR_27, his position, his status (0x154 while in the move) as the game passes them"""
+    def __init__(self, path, arts_dir, src, wsrc, exe='cem17', air=False, lr=1.0, ledge=None, y0=0.0):
+        self.vm, self.g = v2_vm(path)
+        self.fns, self.gls = names_of(src)
+        self.afns, self.agls = names_of(os.path.join(wsrc, 'cemslab.c'))
+        self.arts_dir = arts_dir
+        self.lo = -8.5 if exe == 'cem17' else -3.0
+        self.ledge = ledge
+        vm, g = self.vm, self.g
+        vm.g[4] = 0x154
+        g.lr = lr
+        g.held = True
+        g.track_pos = True
+        self.x, self.y = 0.0, y0
+        self.air = air
+        self.vy = 0.0
+        self.on = None if air else 'floor'
+        g.vars[0x0F000000], g.vars[0x0F000001] = self.x, self.y
+        self.sit()
+        self.arts = []          # [vm, game, born]
+        self.nsp = 0
+        self.f = 0
+        self.ended = None
+        self.trace = []
+
+    def sit(self):
+        a = 0 if self.on is not None else 2
+        self.vm.g[18] = self.vm.g[19] = a
+        self.g.sit = a
+
+    def floor_y(self, x):
+        if self.ledge is not None and x > self.ledge:
+            return None
+        return 0.0 if -200.0 <= x <= 200.0 else None
+
+    def ramps(self):
+        out = []
+        for i, (avm, ag, born) in enumerate(self.arts):
+            if ag.vars.get('_op') == 4:
+                v = ag.vars
+                out.append(dict(id=i, x0=v.get(0x0F0003DB, 0.0), y0=v.get(0x0F0003DC, 0.0), x1=v.get(0x0F0003DD, 0.0),
+                                y1=v.get(0x0F0003DE, 0.0), belt=v.get(0x0F0003E6, 0.0), born=born))
+        return out
+
+    @staticmethod
+    def ly(r, x):
+        if abs(r['x1'] - r['x0']) < 1e-6:
+            return None
+        return r['y0'] + (r['y1'] - r['y0']) * (x - r['x0']) / (r['x1'] - r['x0'])
+
+    @staticmethod
+    def inside(r, x, m=0.0):
+        return min(r['x0'], r['x1']) - m <= x <= max(r['x0'], r['x1']) + m
+
+    def main(self, stick=(0.0, 0.0)):
+        self.g.vars[0x0F000260], self.g.vars[0x0F000111] = stick
+        self.vm.call(self.vm.func(self.fns['cem_u_main']), [])
+        self.spawned()
+
+    def spawned(self):
+        g = self.g
+        while self.nsp < len(g.spawns):
+            sp = g.spawns[self.nsp]
+            self.nsp += 1
+            if sp[0] != 8 or int(sp[1]) % 256 != 6:
+                continue
+            avm = TVM(os.path.join(self.arts_dir, 'cemslab', 'cemslab.mscsb'))
+            ag = LineGame(self)
+            avm.game = ag
+            avm.changes = []
+            S = lambda n, v: avm.g.__setitem__(self.agls[n], v if isinstance(v, int) else f2i(v))   # noqa: E731
+            S('cm_type', 6)
+            S('cm_surf', int(sp[4] + 0.5))
+            S('cm_seq', int(sp[1]) // 256)
+            S('cm_x', sp[2])
+            S('cm_y', sp[3])
+            S('cm_slot', 0)
+            self.share(ag)
+            avm.call(avm.func(self.afns['cm_start']), [])
+            self.arts.append([avm, ag, len(self.arts)])
+
+    def share(self, ag):
+        ag.vars[0x0F000343] = self.g.vars.get(0x0F00031B, 0.0)
+        ag.vars[0x0F000020], ag.vars[0x0F000021] = self.x, self.y
+        ag.vars[0x0F0000A0 + 8 * 3 + 2] = float(0x154 if self.ended is None else 0)
+        ag.vars[0x0F0000A0 + 8 * 3 + 5] = float(0x48)
+
+    def step(self, stick=(0.0, 0.0), held=True):
+        vm, g = self.vm, self.g
+        self.f += 1
+        g.held = held
+        g.vars[0x0F000260], g.vars[0x0F000111] = stick
+        n = len(vm.changes)
+        if self.ended is None:
+            g.mframe = self.f * 24.0 / 38.0
+            nsit = len(getattr(g, 'situ', []))
+            vm.call(vm.func(self.fns['cem_u_loop']), [])
+            if len(getattr(g, 'situ', [])) > nsit and g.situ[-1] == 0 and self.on is None:
+                self.attach()
+            if len(vm.changes) > n:
+                self.ended = vm.changes[-1]
+            self.x, self.y = g.vars[0x0F000000], g.vars[0x0F000001]
+            self.spawned()
+        for avm, ag, _b in self.arts:
+            if ag.removed:
+                continue
+            self.share(ag)
+            ag.vars['_op'] = ag.vars.get('_op', 0)
+            for nm in ('cm_t', 'cm_pt'):
+                avm.g[self.agls[nm]] = avm.g.get(self.agls[nm], 0) + 1
+            avm.call(avm.func(self.afns['cm_run']), [])
+        self.physics(stick)
+        g.vars[0x0F000000], g.vars[0x0F000001] = self.x, self.y
+        self.sit()
+        rs = self.ramps()
+        under = None
+        if isinstance(self.on, int):
+            under = 0.0
+        else:
+            hs = [self.y - self.ly(r, self.x) for r in rs if self.inside(r, self.x) and self.ly(r, self.x) is not None
+                  and self.y - self.ly(r, self.x) >= -0.05]
+            under = min(hs) if hs else None
+        self.trace.append(dict(f=self.f, x=self.x, y=self.y, on=self.on, motion=g.motion, ramps=rs,
+                               v27=g.vars.get(0x0F00031B), under=under, ended=self.ended))
+        return self.trace[-1]
+
+    def attach(self):
+        best = None
+        for r in self.ramps():
+            if self.inside(r, self.x, 0.5):
+                ly = self.ly(r, min(max(self.x, min(r['x0'], r['x1'])), max(r['x0'], r['x1'])))
+                if ly is not None and -1.0 <= self.y - ly <= 1.0 and (best is None or r['born'] > best[0]['born']):
+                    best = (r, ly)
+        if best:
+            self.on, self.y, self.vy = best[0]['id'], best[1], 0.0
+
+    def physics(self, stick):
+        g = self.g
+        rs = {r['id']: r for r in self.ramps()}
+        # the cave's hand-over (each ramp's op)
+        for r in sorted(rs.values(), key=lambda r_: r_['born']):
+            if self.on is None or self.on == r['id'] or not self.inside(r, self.x, 0.5):
+                continue
+            ly = self.ly(r, self.x)
+            if ly is None or not (self.lo <= self.y - ly <= 1.5):
+                continue
+            if isinstance(self.on, int):
+                if self.on in rs and rs[self.on]['born'] > r['born']:
+                    continue
+            elif self.on == 'floor' and abs(ly - 0.0) < 0.2:
+                continue
+            self.on, self.y = r['id'], ly
+        if isinstance(self.on, int) and self.on not in rs:
+            self.on = None                                  # its line gone: he falls
+        e3 = g.energy[3][0] if g.enabled.get(3, True) else 0.0
+        if self.on is not None:
+            if self.on == 'floor':
+                nx = self.x + e3
+                fy = self.floor_y(nx)
+                if fy is None:
+                    self.on = None
+                    self.x = nx
+                else:
+                    self.x, self.y = nx, fy
+                return
+            r = rs[self.on]
+            L = math.hypot(r['x1'] - r['x0'], r['y1'] - r['y0'])
+            ux, uy = (r['x1'] - r['x0']) / L, (r['y1'] - r['y0']) / L
+            nx = self.x + ux * r['belt'] + e3
+            lo_x, hi_x = min(r['x0'], r['x1']), max(r['x0'], r['x1'])
+            if lo_x <= nx <= hi_x:
+                self.x, self.y = nx, self.ly(r, nx)
+                return
+            ex = hi_x if nx > hi_x else lo_x
+            ey = self.ly(r, ex)
+            fy = self.floor_y(ex)
+            if fy is not None and abs(fy - ey) < 0.3:
+                self.on, self.x, self.y = 'floor', nx, 0.0      # off its foot onto the floor it stands on
+                return
+            push = stick[0] * (1.0 if nx > hi_x else -1.0)
+            if push > 0.3:
+                self.on, self.x, self.y, self.vy = None, nx, ey, 0.0   # walked off its end
+            else:
+                self.x, self.y = ex, ey                         # stopped at its end
+            return
+        # airborne
+        px, py = self.x, self.y
+        if g.enabled.get(1, True):
+            self.vy = max(self.vy - 0.09, -2.0)
+        else:
+            self.vy = 0.0
+        self.y += self.vy
+        self.x += e3
+        cands = []
+        fy0, fy1 = self.floor_y(px), self.floor_y(self.x)
+        if fy0 is not None and fy1 is not None and py >= fy0 - 0.01 and self.y <= fy1:
+            cands.append(('floor', fy1))
+        for r in rs.values():
+            if self.inside(r, self.x):
+                a, b = self.ly(r, px), self.ly(r, self.x)
+                if a is not None and py >= a - 0.01 and self.y <= b:
+                    cands.append((r['id'], b))
+        if cands:
+            self.on, self.y = max(cands, key=lambda c: c[1])
+            self.vy = 0.0
+
+
+class LineGame(StairsGame):
+    """a stairs article in UpSim's world: its line tests against the floor, its CEM_OP kept (4 live, 0 off)"""
+    def __init__(self, sim):
+        StairsGame.__init__(self)
+        self.sim = sim
+
+    def sys(self, sid, a):
+        if sid == 0x16 and a[:1] == [0] and len(a) == 3 and a[2] == 0x0F0003DF:
+            self.vars['_op'] = int(i2f(a[1]) + 0.5)
+        if sid == 0x16 and a[:1] == [0] and len(a) == 3 and a[2] == 0x0F0003D4:
+            v = self.vars
+            x0, y0, x1, y1 = (v.get(0x0F0003D0 + k, 0.0) for k in range(4))
+            v[0x0F0003D4] = 0.0
+            if y0 > 0.0 >= y1 or y0 >= 0.0 > y1:
+                t = y0 / (y0 - y1)
+                x = x0 + (x1 - x0) * t
+                if self.sim.floor_y(x) is not None:
+                    v.update({0x0F0003D4: 1.0, 0x0F0003D5: t * math.hypot(x1 - x0, y1 - y0), 0x0F0003D6: x,
+                              0x0F0003D7: 0.0, 0x0F0003D8: 1.0, 0x0F0003D9: 0.0, 0x0F0003DA: 1.0})
+            return 0
+        return StairsGame.sys(self, sid, a)
+
+
+def u344_tests(path, arts_dir, check, src=None, wsrc=None, exe='cem17'):
+    """v3.4.4 up special as played (UpSim: his MSC, the stairs' MSC, the stage and the cave's hand-over). The user:
+    "This is what happens when holding up + forward. They should both cause Cementoss to walk up the stairs", "Holding
+    just up allows Cementoss to walk up the stairs", "Holding no direction is also supposed to make Cementoss walk up
+    the stairs", "The stairs also don't move with Cementoss unless odd inputs are used", "When holding down, the stairs
+    are supposed to start spawning downward", "Holding special+up then down immediately causes the downward stairs to
+    spawn right below the current stairs which forces Cementoss to fall in place until the stairs disappears", "Holding
+    up then pressing backwards seems to move the stairs down but not keep Cementoss in the walking animation or make
+    the stairs start spawning downwards"."""
+    src = src or SRC
+    wsrc = wsrc or WSRC
+    SP = 13
+    D = {'up': (0.0, 1.0), 'forward': (1.0, 0.0), 'up + forward': (0.71, 0.71), 'neutral': (0.0, 0.0),
+         'down': (0.0, -1.0), 'back': (-1.0, 0.0), 'back + down': (-0.71, -0.71)}
+
+    def run(seq, frames, air=False, y0=0.0, ledge=None):
+        sim = UpSim(path, arts_dir, src, wsrc, exe, air=air, ledge=ledge, y0=y0)
+        sim.main(seq(0))
+        for f in range(1, frames + 1):
+            sim.step(seq(f))
+        return sim
+
+    # ---- up / forward / up + forward / neutral: he walks up, the stairs building ahead of him under his feet
+    for air in (False, True):
+        for name in ('up', 'forward', 'up + forward', 'neutral'):
+            st = D[name]
+            sim = run(lambda f: (0.0, 1.0) if f <= SP else st, 110, air=air, y0=30.0 if air else 0.0)
+            tr = [t for t in sim.trace if t['f'] > SP + 3]
+            off = [t['f'] for t in tr if t['ended'] is None and (t['on'] is None or t['on'] == 'floor')]
+            ys = [t['y'] for t in tr]
+            lead = []
+            for t in tr[:80]:
+                r = [r_ for r_ in t['ramps'] if r_['born'] == 0]
+                if r and t['on'] == r[0]['id']:
+                    lead.append(round((r[0]['x1'] - t['x']) / C40, 2))
+            ok = sim.ended is None and not off and ys[-1] - ys[0] > 30.0 and all(
+                b >= a - 1e-6 for a, b in zip(ys, ys[1:])) and lead and min(lead) >= 4.0
+            check(ok, 'v3.4.4 up special (%s), %s held: he walks up the stairs (on them every frame from his attach: '
+                  'off them at %s; his Y up %.1f over %d frames, never down), their head ahead of his feet while they '
+                  'build (at least %s along; 4 wanted)%s'
+                  % ('air' if air else 'ground', name, off[:3], ys[-1] - ys[0], len(ys), min(lead) if lead else None,
+                     '' if sim.ended is None else ', the move ended: %s' % (sim.ended,)))
+            check(all(t['motion'] == 0xC for t in tr[2:60]), 'v3.4.4 up special (%s), %s held: his walk motion (0xC) '
+                  'while he walks: %s' % ('air' if air else 'ground', name, sorted({hex(t['motion']) for t in tr[2:60]})))
+    # ---- down / back / back + down after up, at the first walk frame, after 1, 2, 3 steps and mid-flight: the stairs
+    # turn downward from their head under his feet, he walks down them (Y down, X on his way), never left above a step
+    for air in (False, True):
+        for name in ('down', 'back', 'back + down'):
+            for at, what in ((SP + 4, 'at his first walk frame'), (SP + 9, 'after 1 step'), (SP + 14, 'after 2 steps'),
+                             (SP + 19, 'after 3 steps'), (SP + 50, 'mid-flight')):
+                st = D[name]
+                sim = run(lambda f: (0.0, 1.0) if f < at else st, at + (100 if at > SP + 30 else 60), air=air,
+                          y0=60.0 if air else 0.0)
+                pre = [t for t in sim.trace if t['f'] == at - 1][0]
+                old = [r for r in pre['ramps'] if r['born'] == 0]
+                news = [a for a in sim.arts if a[2] > 0]
+                ok = bool(news) and bool(old)
+                msg = []
+                if ok:
+                    top = (i2f(news[0][0].g.get(sim.agls['cm_x'], 0)), i2f(news[0][0].g.get(sim.agls['cm_y'], 0)))
+                    later = [t for t in sim.trace if t['f'] >= at]
+                    o_now = [r for r in sim.trace[-1]['ramps'] if r['born'] == 0]
+                    head = old[0]['y1']
+                    ok &= abs(top[0] - pre['x']) < 1.6 and top[1] <= head + 0.1 and abs(top[1] - pre['y']) < 1.0
+                    # the old flight: its foot and slope unchanged (its part ahead of him taken back)
+                    if o_now:
+                        ok &= abs(o_now[0]['x0'] - old[0]['x0']) < 1e-3 and abs(o_now[0]['y0'] - old[0]['y0']) < 1e-3
+                    walk = [t for t in later if t['ended'] is None and t['on'] != 'floor']
+                    down = [t for t in walk if isinstance(t['on'], int) and t['on'] != 0]
+                    floor = [t for t in later if t['on'] == 'floor']
+                    ok &= (len(down) >= 3 or bool(floor) and len(down) >= 1) and all(
+                        b['y'] < a['y'] - 0.3 and b['x'] > a['x'] for a, b in zip(down, down[1:]))
+                    hover = [t['f'] for t in walk if t['under'] is not None and t['under'] > 0.3]
+                    air_ = [t['f'] for t in walk if t['on'] is None]
+                    ok &= not hover and not air_
+                    # never inside the old stairs: their steps ahead of him (over the new ones' line) taken back
+                    # (v3.4.3 left them: his feet walked down into their body, which the game's collision holds him on)
+                    buried = [t['f'] for t in walk if any(
+                        r['id'] != t['on'] and sim.inside(r, t['x'], -0.05) and sim.ly(r, t['x']) is not None and
+                        0.3 < sim.ly(r, t['x']) - t['y'] < 6.0 for r in t['ramps'])]
+                    ok &= not buried
+                    ok &= all(t['motion'] == 0xC for t in walk)
+                    # down to the floor: the ride over there (his wait), not walking in place in the move until let go
+                    stuck = bool(floor) and (sim.ended is None or sim.ended and
+                                             [t['f'] for t in sim.trace if t['ended']][0] - floor[0]['f'] > 20)
+                    ok &= not stuck
+                    msg = ['new top %s (his feet %s, old head %.2f)' % (tuple(round(v, 2) for v in top),
+                                                                        (round(pre['x'], 2), round(pre['y'], 2)), head),
+                           'walked down %d frames' % len(down), 'above a step at %s' % hover[:3],
+                           'in the air at %s' % air_[:3],
+                           'inside the old stairs at %s' % buried[:3], 'walk motion %s' % sorted({hex(t['motion']) for t in walk}),
+                           'on the floor from %s' % (floor[0]['f'] if floor else None),
+                           'left walking in place on the floor' if stuck else 'end %s' % (sim.ended,)]
+                check(ok, 'v3.4.4 up special (%s), up then %s %s: new stairs down from the head under his feet, the old '
+                      'ones\' foot kept, he walks down them (Y down, X his way), his walk, never above a step, in the air or '
+                      'inside the old ones; reaching the floor, the move over (not walking in place): %s' % ('air' if air else 'ground', name, what,
+                                                                    '; '.join(msg) or 'no new stairs'))
+    # ---- down then up again: new stairs up from his feet, he walks up
+    sim = run(lambda f: (0.0, 1.0) if f < SP + 40 else (0.0, -1.0) if f < SP + 55 else (0.0, 1.0), SP + 90, air=True,
+              y0=60.0)
+    t1 = [t for t in sim.trace if t['f'] == SP + 54][0]
+    t2 = sim.trace[-1]
+    gens = [a[2] for a in sim.arts]
+    check(len(gens) >= 3 and t2['y'] > t1['y'] + 5.0 and isinstance(t2['on'], int) and sim.ended is None,
+          'v3.4.4 up special: up, down, then up again: new stairs up from his feet (flights %d), he walks up them '
+          '(Y %.1f -> %.1f)' % (len(gens), t1['y'], t2['y']))
+
+
+def v344_place_tests(arts, check):
+    """v3.4.4 (the user: "blocks that are thrown under each other teleport to the top rather than growing where it's
+    thrown"; "The neutral special in the clip was thrown directly at the floor under Cementoss"; "The same bug applies to
+    down special too"): a ball thrown at the floor beside a pillar (grown, or still growing) makes its pillar / slab on
+    that floor (flush with the pillar's side), not on the pillar's top; a ball at the floor under a block grows up to it;
+    a ball onto a pillar's top (or into a growing pillar's rise) still stacks on its full top"""
+    from cementoss_wallrun_test import World
+    src_dir = WSRC
+    names = {n: names_of(os.path.join(src_dir, n + '.c')) for n in ('cemball', 'cempillar', 'cemslab')}
+
+    class Art:
+        def __init__(self, art, cave, world, eid, **gl):
+            self.vm = TVM(os.path.join(arts, art, art + '.mscsb'))
+            self.g = CaveGame(cave, eid, world)
+            self.vm.game = self.g
+            self.vm.changes = []
+            self.fns, self.gls = names[art]
+            for k, v in gl.items():
+                self.vm.g[self.gls[k]] = v if isinstance(v, int) else f2i(v)
+            self.F('cm_start')
+
+        def F(self, n, *a):
+            return self.vm.call(self.vm.func(self.fns[n]), list(a))
+
+        def G(self, n):
+            return self.vm.g.get(self.gls[n], 0)
+
+        def step(self):
+            for n in ('cm_t', 'cm_pt'):
+                self.vm.g[self.gls[n]] = self.G(n) + 1
+            self.F('cm_run')
+
+    def throw(first_kw, grow, sx, sy, aim, art='cempillar', typ=3, ceiling=None):
+        """the first block (grown `grow` frames), then a ball from (sx, sy) at `aim` degrees: the second block's full
+        size (made from the ball's request), the first's, the request"""
+        cave, w = PyCave(), World()
+        w.lines.append((-200.0, 0.0, 200.0, 0.0, 0.0, 1.0, False))
+        if ceiling is not None:
+            w.lines.append((200.0, ceiling, -200.0, ceiling, 0.0, -1.0, False))
+        first = Art('cempillar', cave, w, 1, **first_kw)
+        for _ in range(grow):
+            first.step()
+        ball = Art('cemball', cave, w, 2, cm_type=1, cm_surf=aim, cm_x=sx, cm_y=sy, cm_slot=0)
+        req = None
+        for _ in range(120):
+            first.step()
+            ball.step()
+            c = int(ball.g.vars.get(0x0F000340 + 4, 0.0) + 0.5)
+            if c > 0:
+                surf = c // 256
+                req = (ball.g.vars.get(0x0F000345, 0.0), ball.g.vars.get(0x0F000346, 0.0), surf)
+                break
+        if req is None:
+            return None, list(cave.ents[1]['fin']), None
+        Art(art, cave, w, 3, cm_type=typ, cm_surf=req[2] % 16, cm_way=req[2] // 16, cm_x=req[0], cm_y=req[1],
+            cm_slot=0)
+        fin = cave.ents[3]['fin'] if 3 in cave.ents and cave.ents[3]['fin'] and cave.ents[3]['fin'][0] > -9e4 else None
+        return fin, list(cave.ents[1]['fin']), req
+
+    def r(b):
+        return b and [round(x, 2) for x in b]
+
+    def apart(a, b):
+        return a[2] <= b[0] + 0.3 or b[2] <= a[0] + 0.3 or a[3] <= b[1] + 0.3 or b[3] <= a[1] + 0.3
+
+    floor_p = dict(cm_type=3, cm_surf=1, cm_x=0.0, cm_y=0.0, cm_slot=0)
+    for grow, what in ((140, 'grown'), (10, 'growing (frame 10)')):
+        for side in (-1, 1):
+            for off in (8.0, 14.0):
+                # the ball straight down at the floor, its point `off` past the pillar's side (clear of its corner by
+                # more than the ball's size: closer, the ball meets the pillar's top corner and stacks on it)
+                cave = None
+                fin, fin1, req = throw(floor_p, grow, side * (fin_half(floor_p) + off), 30.0, -90)
+                ok = fin is not None and abs(fin[1]) < 0.2 and apart(fin, fin1) and \
+                    (fin[2] <= fin1[0] + 0.3 if side < 0 else fin[0] >= fin1[2] - 0.3) and \
+                    min(abs(fin[2] - fin1[0]), abs(fin[0] - fin1[2])) < 0.3
+                check(ok, 'v3.4.4 a ball straight down at the floor %.0f %s of a %s pillar %s: its pillar on that floor '
+                      '(bottom 0), flush with the pillar\'s side, not on its top: %s (request %s)'
+                      % (off, 'left' if side < 0 else 'right', what, r(fin1), r(fin), req and r(req[:2])))
+                fin, fin1, req = throw(floor_p, grow, side * (fin_half(floor_p) + off), 30.0, -90, 'cemslab', 4)
+                ok = fin is not None and fin[1] < 0.5 and fin[3] < 10.0 and apart(fin, fin1)
+                check(ok, 'v3.4.4 ... the down special\'s slab from the same ball (%.0f %s of the %s pillar): on that '
+                      'floor, beside the pillar: %s' % (off, 'left' if side < 0 else 'right', what, r(fin)))
+    # under a block: a pillar hanging from a ceiling 70 up (its bottom 23 up); a ball straight down at the floor under it
+    for grow in (140, 5):
+        cave_kw = dict(cm_type=3, cm_surf=4, cm_x=0.0, cm_y=70.0, cm_slot=0)
+        fin, fin1, req = throw(cave_kw, grow, 1.0, 10.0, -90, ceiling=70.0)
+        ok = fin is not None and fin1[1] > 10 and abs(fin[1]) < 0.2 and abs(fin[3] - fin1[1]) < 0.3 and \
+            abs((fin[0] + fin[2]) / 2 - 1.0) < 0.5
+        check(ok, 'v3.4.4 a ball at the floor under a pillar hanging from a ceiling (%s, %d frames): its pillar grows '
+              'from that floor up to the hanging one\'s bottom: %s' % (r(fin1), grow, r(fin)))
+    # kept: a ball straight down onto a pillar's top / into its rise stacks on its full top
+    for grow in (140, 10, 1):
+        fin, fin1, req = throw(floor_p, grow, 2.0, 120.0, -90)
+        check(fin is not None and abs(fin[1] - fin1[3]) < 0.2 and apart(fin, fin1),
+              'v3.4.4 kept: a ball straight down onto a pillar (%d frames grown) stacks on its full top %s: %s'
+              % (grow, r(fin1), r(fin)))
+
+
+def fin_half(kw):
+    return 30.99 * 0.5                  # half a pillar's width (its full size: 31 across)
+
+
 def v335_tests(path, check, stage_root=None):
     """v3.3.5 (the user: "make cement formable over platforms and follow the platform", "If the platform disappears,
     the block should break as if it wasn't on the ground", "The gamma slabs should still be the exception to the ground
@@ -3938,7 +4472,7 @@ def v335_tests(path, check, stage_root=None):
     floor probe: a drop-through platform under his base is a floor (cem_b_floor), one over his feet is not"""
     from cementoss_wallrun_test import World
     arts = os.path.dirname(path)
-    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+    src_dir = WSRC
 
     def ray(lines, ax, ay, bx, by):         # the nearest line met from its front (drop-through in): (index, x, y)
         best = None
@@ -4174,26 +4708,51 @@ def v335_tests(path, check, stage_root=None):
 
 def jab_hold_tests(path, check):
     """v3.3.6 (the user's list: "the jab holds airborne opponents like Supamario's sf_hold"): cem_jab_hold, every frame of
-    the jab: the last fighter hit (target 2) in airborne hitstun in front of him is kept in the jab's hit sphere (its
-    feet 4 - 12 over his, 6 - 18 ahead: put there when out of the band, never moved inside it); left alone: no hitstun,
-    grounded hitstun (0x45, the ground hold's), behind him, far away, from jab 3's launcher on"""
-    def run(n, f, hs, st, ox, oy, via_frame=False):
-        vm, g = v2_vm(path)
-        g.vars.update({0x0F000050: hs, 0x0F0000B2: float(st), 0x0F000055: ox, 0x0F000056: oy})
+    the jab: the fighter it hit in airborne hitstun in front of him is kept in the jab's hit sphere (its feet 4 - 12 over
+    his, 6 - 13 ahead: put there when out of the band, never moved inside it); left alone: no hitstun, grounded hitstun
+    (0x45, the ground hold's), behind him, far away, from jab 3's launcher on.
+    v3.4.4 (the user: "his forward tilt/jab forces opponents to stay in place even if the hit doesn't connect"): the
+    fighter is the current attack's own hit record (target 12, ATKHIT_*: 0x0F0002C8 hitstun, 2D2 status, 2CD / 2CE its
+    offsets), never target 2 (0x0F000050 -: the last fighter hit, which falls back to whoever he hit last with
+    anything), and only once this jab chain has landed a hit (AttackModule 0x2727 kind 2, a hurtbox); let go when a
+    jab's hitboxes end without one"""
+    class JabGame(V2Game):
+        def __init__(self):
+            super().__init__()
+            self.hit = False
+
+        def sys(self, sid, a):
+            if sid == 0x2E and a[:1] == [0x2727]:
+                return int(self.hit and (a[1] if len(a) > 1 else 0x7F) & 2 != 0)
+            return super().sys(sid, a)
+
+    def run(n, f, hs, st, ox, oy, via_frame=False, hit=True, old=None, frames=None):
+        vm, g0 = v2_vm(path)
+        g = JabGame()
+        g.__dict__.update({k: v for k, v in g0.__dict__.items() if k != 'hit'})
+        vm.game = g
+        g.hit = hit
+        g.vars.update({0x0F0002C8: hs, 0x0F0002D2: float(st), 0x0F0002CD: ox, 0x0F0002CE: oy})
+        if old:                         # target 2: the last fighter he hit with anything (the game's fallback)
+            g.vars.update({0x0F000050: old[0], 0x0F0000B2: float(old[1]), 0x0F000055: old[2], 0x0F000056: old[3]})
         if via_frame:
             vm.g[4] = 0x25
             g.motion = {1: 0x50, 2: 0x51, 3: 0x52}[n]
             vm.F('cem_jab_frame')
+        elif frames:
+            for k, fr in enumerate(frames):
+                g.hit = hit is True or (isinstance(hit, int) and not isinstance(hit, bool) and k == hit)
+                vm.F('cem_jab_hold', n, f2i(fr))
         else:
             vm.F('cem_jab_hold', n, f2i(f))
-        return round(g.vars[0x0F000055], 2), round(g.vars[0x0F000056], 2)
+        return (round(g.vars[0x0F0002CD], 2), round(g.vars[0x0F0002CE], 2)), g
     cases = [
-        ((1, 15.0, 10.0, 0x46, 30.0, -3.0), (18.0, 4.0), 'jab 1, falling under the band and pushed past its reach: '
+        ((1, 15.0, 10.0, 0x46, 30.0, -3.0), (13.0, 4.0), 'jab 1, falling under the band and pushed past its reach: '
          'back into the sphere'),
         ((2, 12.0, 10.0, 0x46, 10.0, 7.5), (10.0, 7.5), 'jab 2, inside the band: untouched'),
         ((2, 12.0, 10.0, 0x47, 2.0, 20.0), (6.0, 12.0), 'jab 2, tumbling (0x47) above the band, too close: held at its '
          'top, 6 ahead'),
-        ((3, 15.0, 10.0, 0x4C, 25.0, 1.0), (18.0, 4.0), 'jab 3\'s second hit (frame 15), DamageFall: held'),
+        ((3, 15.0, 10.0, 0x4C, 25.0, 1.0), (13.0, 4.0), 'jab 3\'s second hit (frame 15), DamageFall: held'),
         ((3, 22.0, 10.0, 0x46, 30.0, -3.0), (30.0, -3.0), 'jab 3 from its launcher (frame 22 on): let go'),
         ((1, 15.0, 0.0, 0x46, 30.0, -3.0), (30.0, -3.0), 'no hitstun left: let go'),
         ((1, 15.0, 10.0, 0x45, 30.0, -3.0), (30.0, -3.0), 'grounded hitstun (0x45): the ground hold\'s, untouched'),
@@ -4201,10 +4760,42 @@ def jab_hold_tests(path, check):
         ((1, 15.0, 10.0, 0x46, 80.0, 5.0), (80.0, 5.0), 'far out of the jab\'s reach: not his jab\'s'),
     ]
     for args, want, what in cases:
-        got = run(*args)
-        check(got == want, 'v3.3.6 jab hold: %s: offsets (ahead, up) %s -> %s (want %s)' % (what, args[4:], got, want))
-    got = run(1, 0.0, 10.0, 0x46, 30.0, -3.0, via_frame=True)
-    check(got == (18.0, 4.0), 'v3.3.6 jab hold: run by the jab\'s per-frame hook (cem_jab_frame in Attack 0x25): %s' % (got,))
+        got, _g = run(*args)
+        check(got == want, 'jab hold (v3.3.6, v3.4.4\'s band 6 - 13 ahead): %s, the jab\'s hit landed: offsets (ahead, up) '
+              '%s -> %s (want %s)' % (what, args[4:], got, want))
+    got, _g = run(1, 0.0, 10.0, 0x46, 30.0, -3.0, via_frame=True)
+    check(got == (13.0, 4.0), 'jab hold: run by the jab\'s per-frame hook (cem_jab_frame in Attack 0x25): %s' % (got,))
+    # v3.4.4: no landed hit, nothing held
+    for n, f in ((1, 8.0), (2, 6.0), (3, 10.0), (1, 25.0)):
+        got, g = run(n, f, 10.0, 0x46, 30.0, -3.0, hit=False, old=(20.0, 0x46, 30.0, -3.0))
+        check(got == (30.0, -3.0) and (round(g.vars[0x0F000055], 2), round(g.vars[0x0F000056], 2)) == (30.0, -3.0),
+              'v3.4.4 jab hold: jab %d at frame %.0f hit nobody (0x2727 kind 2 off): no fighter moved, neither the '
+              'attack\'s record (%s) nor the last fighter he hit with anything (target 2: %s)'
+              % (n, f, got, (g.vars[0x0F000055], g.vars[0x0F000056])))
+    got, g = run(1, 15.0, 0.0, 0x46, 30.0, -3.0, hit=True, old=(20.0, 0x46, 30.0, -3.0))
+    check((round(g.vars[0x0F000055], 2), round(g.vars[0x0F000056], 2)) == (30.0, -3.0),
+          'v3.4.4 jab hold: target 2 (an earlier victim still tumbling in front) is never the one held: %s'
+          % ((g.vars[0x0F000055], g.vars[0x0F000056]),))
+    # a hit on the jab's first active frame keeps the hold to the jab's end; a jab whose hitboxes end without one lets go
+    got, g = run(1, 0.0, 10.0, 0x46, 30.0, -3.0, hit=0, frames=[float(k) for k in range(3, 18)])
+    check(got == (13.0, 4.0), 'v3.4.4 jab hold: jab 1 hit on its first frame, then no new hit: held the rest of it '
+          '(%s)' % (got,))
+    vm, g0 = v2_vm(path)
+    g = JabGame()
+    g.__dict__.update({k: v for k, v in g0.__dict__.items() if k != 'hit'})
+    vm.game = g
+    g.hit = True
+    vm.F('cem_jab_hold', 1, f2i(5.0))                       # jab 1 landed
+    g.hit = False
+    g.vars.update({0x0F0002C8: 10.0, 0x0F0002D2: float(0x46), 0x0F0002CD: 30.0, 0x0F0002CE: -3.0})
+    for fr in (0.0, 4.0, 8.0, 14.0, 15.0):
+        vm.F('cem_jab_hold', 2, f2i(fr))                    # jab 2 (the bit kept from jab 1: func_269 clears 0x2727 only)
+    mid = (round(g.vars[0x0F0002CD], 2), round(g.vars[0x0F0002CE], 2))
+    g.vars.update({0x0F0002CD: 30.0, 0x0F0002CE: -3.0})
+    vm.F('cem_jab_hold', 2, f2i(16.0))
+    after = (round(g.vars[0x0F0002CD], 2), round(g.vars[0x0F0002CE], 2))
+    check(mid == (13.0, 4.0) and after == (30.0, -3.0), 'v3.4.4 jab hold: jab 1 landed, jab 2 missed: held through jab '
+          '2\'s hitboxes (%s), let go from frame 15 (its hitboxes over without a hit: %s)' % (mid, after))
 
 
 def throwb_hit_tests(path, check):
@@ -4256,7 +4847,7 @@ def v336_tests(path, check, stage_root=None):
     down is lifted out of the floor and stands, and one high up is held by the block it grew from"""
     from cementoss_wallrun_test import World
     arts = os.path.dirname(path)
-    src_dir = os.path.join(os.path.dirname(HERE), 'fighters', 'cementoss', 'weapons')
+    src_dir = WSRC
 
     def rot(deg, px, py, x, y):
         c, s_ = math.cos(math.radians(deg)), math.sin(math.radians(deg))
@@ -4638,6 +5229,14 @@ def main():
         if not ok:
             fails.append(what)
 
+    if os.environ.get('CEM_ONLY') == 'u344':    # v3.4.4's up special as played alone
+        u344_tests(path, os.path.dirname(path), check, exe=os.environ.get('CEM_EXE', 'cem17'))
+        print('%d failures' % len(fails))
+        sys.exit(1 if fails else 0)
+    if os.environ.get('CEM_ONLY') == 'place':   # v3.4.4's block placement alone
+        v344_place_tests(os.path.dirname(path), check)
+        print('%d failures' % len(fails))
+        sys.exit(1 if fails else 0)
     if os.environ.get('CEM_ONLY') == 'v335':    # v3.3.5's tests alone (the full run takes ~15 min)
         v335_tests(path, check, sys.argv[4] if len(sys.argv) > 4 else None)
         print('%d failures' % len(fails))
@@ -4687,6 +5286,8 @@ def main():
     beta_tests(path, check)
     wall_hit_tests(path, check)
     v334_tests(os.path.dirname(path), check)
+    v344_place_tests(os.path.dirname(path), check)
+    u344_tests(path, os.path.dirname(path), check, exe=os.environ.get("CEM_EXE", "cem17"))
     fair_aim_tests(path, check)
     v335_tests(path, check, sys.argv[4] if len(sys.argv) > 4 else None)
     v336_tests(path, check, sys.argv[4] if len(sys.argv) > 4 else None)

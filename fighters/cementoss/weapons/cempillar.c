@@ -920,24 +920,239 @@ void cm_box_write(float x0, float y0, float x1, float y1)
     WorkModule(0, y1, 0x0f0003de);
 }
 
-int cm_place_full(int base, int fam)
+// v3.4.4 (the user: "blocks that are thrown under each other teleport to the top rather than growing where it's
+// thrown"; "The neutral special in the clip was thrown directly at the floor under Cementoss"; "The same bug applies to
+// down special too"): CEM_PLACE moves an overlapping block out "through the face its ball came from", taking the other
+// block's face whose LINE is nearest back along the ball's way, whether or not that way back crosses the block. A ball
+// thrown straight down at the floor beside a standing pillar: back along its way is straight up, the only face line met
+// is the pillar's top, so the new pillar (its width over the old one's side) was put on that top: at its height, off
+// the floor the ball hit. The same for any block of his (pillar, slab: the down special, wall section) and any way
+// that doesn't cross the other block (a ball falling steeply away from a tall one was moved across to its far side).
+// Now the two cases are told apart by where the ball met its surface (its base's middle on it):
+// - inside another block's full size (cm_place_in): the ball met that block (a pillar still growing: its full top is
+//   above the ball's contact; the stacking v3.3.4 made on purpose): CEM_PLACE as before, out through the face its ball
+//   came from (onto its full top from above);
+// - outside every other block's full size: the ball met the floor / wall / ceiling it hit, beside or under the other
+//   block, and only the new block's body overlaps: it stays on that surface, moved along it (cm_place_slide: each way
+//   along the surface asked, the smaller move taken), flush with the other block's side. No room either way: not made
+// (as a placement that still overlaps after 6 moves). The executable is unchanged (cem16)
+float cm_px0;           // v3.4.4: the box as its ball asked for it
+float cm_py0;
+float cm_px1;
+float cm_py1;
+
+int cm_place_ask(int base, int k, int fam)  // CEM_PLACE for the box asked (cm_p*), way k: its answer, cm_b* as placed
 {
     int r;
     cm_tl_write();                      // v3.3.6: its tilt and base first
-    cm_box_write(cm_bx0, cm_by0, cm_bx1, cm_by1);
+    cm_box_write(cm_px0, cm_py0, cm_px1, cm_py1);
     WorkModule(0, (float)fam, 0x0f0003ed);         // its family (beta: its use; the others none)
-    WorkModule(0, (float)(base + 8 * cm_way), 0x0f0003ee);
+    WorkModule(0, (float)(base + 8 * k), 0x0f0003ee);
     r = (int)(WorkModuleF(0, 0x0f0003ee) + 0.5f);
-    if (r == 3)
-    {
-        return 0;
-    }
+    cm_bx0 = cm_px0;
+    cm_by0 = cm_py0;
+    cm_bx1 = cm_px1;
+    cm_by1 = cm_py1;
     if (r == 2)
     {
         cm_bx0 = WorkModuleF(0, 0x0f0003db);
         cm_by0 = WorkModuleF(0, 0x0f0003dc);
         cm_bx1 = WorkModuleF(0, 0x0f0003dd);
         cm_by1 = WorkModuleF(0, 0x0f0003de);
+    }
+    return r;
+}
+
+// 1: the middle of its base (on the surface its ball met) is inside another block's full size: a 0.5 wide, 1 deep box
+// there, into the block's growth, asked of CEM_PLACE with no way (its answer 1: nothing there). CEM_PLACE's overlap
+// test keeps 0.25 of slack on each side, so the 0.5 across overlaps just when the base's middle is within the other
+// block's side faces, and a base on (or less than 0.25 into) another block's face is outside it. The probe registers
+// itself as the full size; the ask that follows (cm_place_ask) replaces it
+int cm_place_in(int base, int fam)
+{
+    float cx;
+    float cy;
+    int r;
+    cx = (cm_px0 + cm_px1) * 0.5f;
+    cy = (cm_py0 + cm_py1) * 0.5f;
+    cm_tl_write();
+    if (base == 3)
+    {
+        cm_box_write(cx - 0.25f, cm_py0, cx + 0.25f, cm_py0 + 1.0f);
+    }
+    else if (base == 4)
+    {
+        cm_box_write(cx - 0.25f, cm_py1 - 1.0f, cx + 0.25f, cm_py1);
+    }
+    else if (base == 1)
+    {
+        cm_box_write(cm_px0, cy - 0.25f, cm_px0 + 1.0f, cy + 0.25f);
+    }
+    else
+    {
+        cm_box_write(cm_px1 - 1.0f, cy - 0.25f, cm_px1, cy + 0.25f);
+    }
+    WorkModule(0, (float)fam, 0x0f0003ed);
+    WorkModule(0, (float)base, 0x0f0003ee);
+    r = (int)(WorkModuleF(0, 0x0f0003ee) + 0.5f);
+    return r != 1;
+}
+
+int cm_way_of(float deg)                // CEM_PLACE's way (1 - 16: (k - 1) x 22.5 - 180 degrees) nearest deg
+{
+    int k;
+    while (deg < -180.0f)
+    {
+        deg += 360.0f;
+    }
+    while (deg >= 180.0f)
+    {
+        deg -= 360.0f;
+    }
+    k = (int)((deg + 180.0f) / 22.5f + 0.5f);
+    return k % 16 + 1;
+}
+
+// along its surface (its tilt's tangent: a floor / ceiling across, a wall up / down), both ways: the smaller move
+int cm_place_slide(int base, int fam)
+{
+    float t;
+    int k;
+    int best;
+    int i;
+    float d;
+    float bd;
+    t = cm_tilt;
+    if (base == 1 || base == 2)
+    {
+        t = cm_tilt + 90.0f;
+    }
+    best = 0;
+    bd = 1.0e9f;
+    i = 0;
+    while (i < 2)
+    {
+        k = cm_way_of(t + 180.0f * (float)i);
+        if (cm_place_ask(base, k, fam) != 3)
+        {
+            d = cm_abs(cm_bx0 + cm_bx1 - cm_px0 - cm_px1) + cm_abs(cm_by0 + cm_by1 - cm_py0 - cm_py1);
+            if (d < bd)
+            {
+                bd = d;
+                best = k;
+            }
+        }
+        i += 1;
+    }
+    if (best == 0)
+    {
+        cm_box_write(-100000.0f, -100000.0f, -99999.0f, -99999.0f);
+        WorkModule(0, (float)fam, 0x0f0003ed);         // not made: the probe's full size put out of the way
+        return 0;
+    }
+    cm_place_ask(base, best, fam);      // the one taken: its full size registered last
+    return 1;
+}
+
+// a pillar (upright) whose growth meets another block straight ahead (a 0.5 wide column along its middle, from its base
+// to its full length, overlaps one: a block over the floor it was thrown at): it grows from where its ball met the
+// surface, its length up to that block's near face (CEM_PLACE asked with the column and its growth's way: the column is
+// moved back until its far end is on that face), if that leaves it at least 4 long (cp_length's least); cm_cap keeps
+// its length there when cp_length sweeps it again. 1: trimmed (cm_p* the trimmed box)
+float cm_cap;           // v3.4.4: a pillar's longest (0: no limit)
+int cm_place_trim(int base, int fam)
+{
+    float cx;
+    float cy;
+    float cap;
+    int k;
+    if (cm_type != 3 || cm_tilt != 0)
+    {
+        return 0;
+    }
+    cx = (cm_px0 + cm_px1) * 0.5f;
+    cy = (cm_py0 + cm_py1) * 0.5f;
+    cm_tl_write();
+    k = 13;                             // its growth's way: base 3 up, 4 down, 1 right, 2 left
+    if (base == 3)
+    {
+        cm_box_write(cx - 0.25f, cm_py0, cx + 0.25f, cm_py1);
+    }
+    else if (base == 4)
+    {
+        cm_box_write(cx - 0.25f, cm_py0, cx + 0.25f, cm_py1);
+        k = 5;
+    }
+    else if (base == 1)
+    {
+        cm_box_write(cm_px0, cy - 0.25f, cm_px1, cy + 0.25f);
+        k = 9;
+    }
+    else
+    {
+        cm_box_write(cm_px0, cy - 0.25f, cm_px1, cy + 0.25f);
+        k = 1;
+    }
+    WorkModule(0, (float)fam, 0x0f0003ed);
+    WorkModule(0, (float)(base + 8 * k), 0x0f0003ee);
+    if ((int)(WorkModuleF(0, 0x0f0003ee) + 0.5f) != 2)
+    {
+        return 0;                       // nothing ahead (1), or no way out (3)
+    }
+    if (base == 3)
+    {
+        cap = WorkModuleF(0, 0x0f0003de) - cm_py0;
+    }
+    else if (base == 4)
+    {
+        cap = cm_py1 - WorkModuleF(0, 0x0f0003dc);
+    }
+    else if (base == 1)
+    {
+        cap = WorkModuleF(0, 0x0f0003dd) - cm_px0;
+    }
+    else
+    {
+        cap = cm_px1 - WorkModuleF(0, 0x0f0003db);
+    }
+    if (cap < 4.0f)
+    {
+        return 0;
+    }
+    if (base == 3)
+    {
+        cm_py1 = cm_py0 + cap;
+    }
+    else if (base == 4)
+    {
+        cm_py0 = cm_py1 - cap;
+    }
+    else if (base == 1)
+    {
+        cm_px1 = cm_px0 + cap;
+    }
+    else
+    {
+        cm_px0 = cm_px1 - cap;
+    }
+    cm_cap = cap;
+    return 1;
+}
+
+int cm_place_full(int base, int fam)
+{
+    cm_px0 = cm_bx0;
+    cm_py0 = cm_by0;
+    cm_px1 = cm_bx1;
+    cm_py1 = cm_by1;
+    if (cm_way != 0 && base >= 1 && base <= 4 && cm_place_in(base, fam) == 0)
+    {
+        cm_place_trim(base, fam);       // a pillar with a block straight ahead: shortened to it
+        return cm_place_slide(base, fam);
+    }
+    if (cm_place_ask(base, cm_way, fam) == 3)
+    {
+        return 0;
     }
     return 1;
 }
@@ -1608,6 +1823,10 @@ void cp_length()
         {
             cm_full = 4.0f;
         }
+    }
+    if (cm_cap > 0 && cm_full > cm_cap)
+    {
+        cm_full = cm_cap;               // v3.4.4: grown from where its ball met the floor, up to a block over it
     }
 }
 

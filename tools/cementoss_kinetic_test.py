@@ -23,6 +23,9 @@ tumble, then the status he acts in (its kinetic type), then his MSC:
   speed: above it gravity only slows him to it, while the neutral path accelerates), and still 5 past it at its end
   (down, gravity brings both paths to his fall speed, so the 0.435 kept that way fades); a launch the game puts
   back on energy 4 in the middle of the tech is dropped (v3.4.2 cleared it its first 8 frames only)
+- v3.4.4, the wall run (`wall_run`): his MSC up a wall (cementoss_wallrun_test's line test) on the game's kinetic
+  update, after no launch and after one: 60 frames on it, every energy's sum 0 (his MSC places him), gravity off,
+  energy 4 empty, his feet rising (the same on v3.4.2 / v3.4.3: the user's wall run report not reproduced here)
 Not modelled: energies 5 - 7 (their update needs modules faked here; mask 3: energies 0 - 4 updated), the post-update
 speed caps (0x0275FF54), the fighter's own setter's overrides (its vt +0x1C takes kinetic types > 0x63 only; the
 types used here are the common set-up's). Exits 1 on a failure.
@@ -350,6 +353,55 @@ def tech_run(a, launch, stick, regive=None):
     return tried, path, max(left)
 
 
+def wall_run(a, launch, frames=60, wall_x=30.0):
+    """the wall run (status 0x158) up a wall at wall_x (cementoss_wallrun_test's line test), its main then its loop each
+    frame with the game's kinetic update after: [(x, y, (speed x, y), energy 4 held, gravity on)], the status it left for"""
+    import cementoss_wallrun_test as W
+    S, vm, g = setup(a, launch, 20, 0x5A)
+    T = S.T
+    world = W.World()
+    world.lines.append((wall_x, 1000.0, wall_x, -100.0, -1.0, 0.0, False))
+    world.lines.append((-200.0, 0.0, 200.0, 0.0, 0.0, 1.0, False))
+
+    class KW(W.WallGame):
+        def sys(self, sid, args):
+            if sid == 0x10:
+                return S.msc(*args)
+            if sid == 0x11:
+                return S.mscf(*args)
+            return W.WallGame.sys(self, sid, args)
+    g2 = KW(world)
+    g2.__dict__.update({k: v for k, v in g.__dict__.items() if k not in ('world', 'pitch', 'mops', 'motion_end')})
+    vm.game = g2
+    S.situation = 0
+    vm.g[18] = 0
+    g2.sit = 0
+    g2.lr = 1.0
+    g2.vars[0x0F000000], g2.vars[0x0F000001] = wall_x - 1.0, 0.0
+    g2.vars[0x0F000260] = 1.0                       # the stick his way
+    vm.g[4] = 0x4                                   # Run
+    n0 = len(vm.changes)
+    vm.F('cem_wr_try')
+    if len(vm.changes) == n0 or vm.changes[-1][0] != 0x158:
+        return [], 'never started: %s' % vm.changes[n0:]
+    vm.g[4] = 0x158
+    S.settype(0x32)                                 # cem_wr_pre's kinetic
+    n0 = len(vm.changes)
+    vm.call(vm.func(T.names_of(a.src)[0]['cem_wr_main']), [])
+    out = []
+    why = None
+    for f in range(frames):
+        if f:
+            vm.F('cem_wr_loop')
+        if len(vm.changes) > n0:
+            why = 'left for 0x%X at frame %d' % (vm.changes[-1][0], f)
+            break
+        st = S.state(4)
+        sp = S.frame()
+        out.append((g2.vars[0x0F000000], g2.vars[0x0F000001], sp, abs(st['x']) + abs(st['y']), S.state(1)['on']))
+    return out, why
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('rpx')
@@ -416,6 +468,23 @@ def main():
         check(left < 1e-6 and abs(path[-1][0] - path0[-1][0]) < 1e-3,
               'air tech: a launch put back on energy 4 at its frame %d is dropped the same frame (moved %.1f, without '
               'it %.1f; v3.4.2: only its first 8 frames)' % (t, path[-1][0], path0[-1][0]))
+    # ---- v3.4.4: the wall run on the game's kinetic code (the user: "Running up walls is bugged now and forces
+    # Cementoss down immediately rather than running up the wall"; the coordinator's suspect: v3.4.3's cem_drop_launch,
+    # KineticModule(7, 4), in cem_set_speed, which cem_wr_main calls). Up a wall (a line at x 30, facing him), after no
+    # launch and after one: every frame of the run his MSC places him (cem_wr_place), no energy moves him (the sum of
+    # the energies 0 - 4 zero after each frame's update, gravity off, energy 4 empty), he stays in the run (0x158) and
+    # his feet rise by its speed. Both v3.4.2 and v3.4.3 pass it: v3.4.3's drop changes nothing the run uses
+    for launch in ((0.0, 0.0), (3.0, 2.0)):
+        tr, why = wall_run(a, launch)
+        sp = [t[2] for t in tr]
+        worst = max(abs(vx) + abs(vy) for vx, vy in sp) if sp else 9.0
+        ys = [t[1] for t in tr]
+        check(len(tr) == 60 and worst < 1e-4 and max(t[3] for t in tr) < 1e-6 and max(t[4] for t in tr) == 0 and
+              all(b_ > a_ + 1.5 for a_, b_ in zip(ys, ys[1:])),
+              'the wall run after %s: 60 frames up a wall, on it every frame (%s), no energy moving him (the most '
+              'speed %.4f), gravity off, energy 4 empty; his feet up %.1f (%.2f a frame at least)'
+              % ('a %s launch' % (launch,) if launch[0] else 'no launch', why or 'still running', worst,
+                 (ys[-1] - ys[0]) if ys else 0.0, min(b_ - a_ for a_, b_ in zip(ys, ys[1:])) if len(ys) > 1 else 0.0))
     print('%d failure(s)' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

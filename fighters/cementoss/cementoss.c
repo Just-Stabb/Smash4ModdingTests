@@ -37565,7 +37565,8 @@ void rolloff_hold_update()
 // does nothing until the IASA (44 / 36: Smash's own cancel, a new jab)
 int cem_jab_m;
 int cem_jab_bits;       // v2.6.1 (the 128-global limit): 1 a press kept, 2 the jab's first frame, 4 the button held last
-                        // frame (a press = held now, not then: whatever "trigger" means)
+                        // frame (a press = held now, not then: whatever "trigger" means); v3.4.4: 8 the chain has a
+                        // landed hit (cem_jab_hold)
 int cem_jab_get(int b)
 {
     return (cem_jab_bits / b) % 2;
@@ -38223,51 +38224,88 @@ void cem_jab_next(int n)                // jab n + 1 now
 // cem_jab_near() - cem_jab_far() ahead (the hits' own push kept inside that). sf_hold's SF_PULL 1: put there every
 // frame it is out of the band (a frame's fall at most), never moved inside it. Grounded hitstun (0x45) is the ground
 // hold's (Hitbox_Hold mode 1, v2.9); one behind him (a cross-up) is left alone. Stateless (his 128 globals)
+// v3.4.4 (the user: "his forward tilt/jab forces opponents to stay in place even if the hit doesn't connect"): two
+// causes. (1) Target 2 ("the last fighter hit": 0x0F000050 - 57) falls back, when the attack has no hit record, to
+// any fighter whose last attacker is him (the game's KO credit: never cleared), so a jab or forward tilt that hit
+// nobody pulled in and held an opponent he had hit earlier with anything (a ball, a pillar, the forward air) who was
+// still tumbling in front of him. (2) The band was sized for v3.4.1's jab sphere (reach 21 on his plane); v3.4.2's
+// hitboxes reach 19 at hand height and less higher up, so a victim held at the band's far edge (18 ahead) sat out of
+// jab 2's reach: held there while the next hit missed. Now: target 12 (ATKHIT_*, 0x0F0002C8 - 2FF: the current
+// attack's own hit records, no fallback) is the fighter held, only while his jab chain has a landed hit (cem_jab_bits
+// 8: set by AttackModule 0x2727 kind 2, a hurtbox hit of this jab: func_269 clears the bits at each jab's start; let
+// go when a jab's hitboxes end without a hit, cem_jab_live_end()), and the band is inside every jab hit's v3.4.2
+// hitboxes (a body 3.5 round from 3 to 13 over its feet: tools/cementoss_msc_test.py jab_hold_tests): 4 - 12 up, 6 - 13
+// ahead. The hitboxes themselves are v3.4.2's (unchanged)
 float cem_jab_lane_lo() { return 4.0f; }
 float cem_jab_lane_hi() { return 12.0f; }
 float cem_jab_near() { return 6.0f; }
-float cem_jab_far() { return 18.0f; }
+float cem_jab_far() { return 13.0f; }          // v3.4.4: was 18 (v3.4.1's sphere)
 float cem_jab_release() { return 22.0f; }      // jab 3's launcher (its frame 23): let go just before it
+
+float cem_jab_live_end(int n)                  // v3.4.4: a frame past each jab's hitboxes (Remove_All at 18 / 14 / 15:
+{                                              // jab 3's first hit), its hit read by then
+    if (n <= 1)
+    {
+        return 19.0f;
+    }
+    if (n == 2)
+    {
+        return 15.0f;
+    }
+    return 16.0f;
+}
 
 void cem_jab_hold(int n, float f)
 {
     int st;
     float oy;
     float ox;
+    if (AttackModule(0x2727, 0x2))
+    {
+        cem_jab_set(8, 1);              // v3.4.4: this jab hit a fighter (its hurtbox): the hold is live
+    }
+    else if (f >= cem_jab_live_end(n))
+    {
+        cem_jab_set(8, 0);              // its hitboxes are over and it hit nobody: let go
+    }
+    if (cem_jab_get(8) == 0)
+    {
+        return;
+    }
     if (n >= 3 && f >= cem_jab_release())
     {
         return;
     }
-    if (WorkModuleF(0, 0x0f000050) <= 0)
+    if (WorkModuleF(0, 0x0f0002c8) <= 0)
     {
-        return;                         // the last fighter hit: no hitstun left (or nobody)
+        return;                         // the fighter this attack hit: no hitstun left (or nobody: target 12)
     }
-    st = (int)(WorkModuleF(0, 0x0f0000b2) + 0.5f);
+    st = (int)(WorkModuleF(0, 0x0f0002d2) + 0.5f);
     if (st != 0x46 && st != 0x47 && st != 0x48 && st != 0x4c)
     {
         return;
     }
-    ox = WorkModuleF(0, 0x0f000055);
-    oy = WorkModuleF(0, 0x0f000056);
+    ox = WorkModuleF(0, 0x0f0002cd);
+    oy = WorkModuleF(0, 0x0f0002ce);
     if (ox < -2.0f || ox > cem_jab_far() + 30.0f || oy < -40.0f || oy > cem_jab_lane_hi() + 30.0f)
     {
         return;                         // behind him, or far out of the jab's reach: not his jab's
     }
     if (oy < cem_jab_lane_lo())
     {
-        WorkModule(0, cem_jab_lane_lo(), 0x0f000056);
+        WorkModule(0, cem_jab_lane_lo(), 0x0f0002ce);
     }
     else if (oy > cem_jab_lane_hi())
     {
-        WorkModule(0, cem_jab_lane_hi(), 0x0f000056);
+        WorkModule(0, cem_jab_lane_hi(), 0x0f0002ce);
     }
     if (ox < cem_jab_near())
     {
-        WorkModule(0, cem_jab_near(), 0x0f000055);
+        WorkModule(0, cem_jab_near(), 0x0f0002cd);
     }
     else if (ox > cem_jab_far())
     {
-        WorkModule(0, cem_jab_far(), 0x0f000055);
+        WorkModule(0, cem_jab_far(), 0x0f0002cd);
     }
 }
 
@@ -38282,6 +38320,7 @@ void cem_jab_frame()
     if (global4 != 0x25)
     {
         cem_jab_set(1, 0);
+        cem_jab_set(8, 0);              // v3.4.4: the hold's landed hit is this chain's only
         cem_jab_m = 0;
         return;
     }
@@ -41310,7 +41349,8 @@ void cem_tech_main()
 // - the pummel alternates Peach's jab 1 and jab 2: CatchAttack (0x3B) plays motion 0x76 (CatchAttack: jab 1) or 0x5B
 //   (Mario's angled-down forward tilt slot, which nothing of his plays: he has no forward tilt) in turn, from jab 1 at
 //   every new grab (CatchPull 0x36); each ends with its motion (38 frames, Peach's jab animation), back to CatchWait
-// - the down air (Sonic's up air turned head up) bounces him on its sweetspot only. The chop (Smash frame 14, after its
+// - the down air (Sonic's up air turned head up) bounces him on its sweetspot only (v3.4.4: on any hit of a fighter's
+//   hurtbox, the link hits too, except the chop's sourspot alone: cem_dair_frame). The chop (Smash frame 14, after its
 //   Hit_Reset) has the legs as the sweetspot (6 %, hitlag x1.3) and the feet the sourspot (4 %, x0.8); Smash 4's
 //   hitlag floor((damage x 0.3846 + 5) x multiplier) gives him 9 frames of hitstop on the sweetspot and 5 on the
 //   sourspot, so his own hitstop tells them apart (Smash 4 has no per-hitbox "did it hit"): once the chop has hit a
@@ -41319,8 +41359,9 @@ void cem_tech_main()
 //   (ControlModule 0x271F, JumpAerial with his back aerial jump's motion, aerials / specials / footstool off in it),
 //   his double jump not used up. A shield hit doesn't bounce.
 int cem_v30;            // v3.0 (the 128-global limit): 1 the next pummel is jab 2's, 2 a bounce owed to the JumpAerial it
-                        // goes into, 4 in the bounce's JumpAerial, 8 x n: the chop's hitstop count (0 idle, 1 + the
-                        // frames counted, 63 done); v3.1: 512 x the up special's cooldown frames left
+                        // goes into, 4 in the bounce's JumpAerial, 8 x n: the down air's bounce state (v3.3.1 - v3.4.4:
+                        // 0 idle, 2 a link hit landed, 40 a bounce owed at the hitstop's end, 1 the sourspot alone,
+                        // 63 done); v3.1: 512 x the up special's cooldown frames left
 int cem_v30_get(int b)
 {
     return (cem_v30 / b) % 2;
@@ -41358,6 +41399,21 @@ int cem_pummel_motion()
 }
 
 // the AttackAir loop (func_319), every frame, hitstop too: 1 when it bounced him
+// v3.4.4 (the user: "Cementoss' down air bounce seems to only happen when he only hits the sweetspot of down air rather
+// than only not happening if he hits the sourspot"): v3.4.2 threw the link hits' hit away (it cleared the "hit since"
+// bits up to the chop so that the chop's hit is its own), so a down air whose link hits connected and whose chop
+// missed never bounced. Now any hit on a fighter's hurtbox bounces him, once, except a chop hit that is the sourspot
+// alone. The state (cem_v30_n): 0 nothing yet, cem_dair_linked() a link hit has landed (frames 10 - 12, read before the
+// bits are cleared each frame up to the chop), cem_dair_sweet() a bounce owed when his hitstop ends, 1 the sourspot
+// alone (no bounce), 63 done. When it fires:
+// - the chop hits (frames 14 - 15): when its hitstop ends, as v3.0 - v3.4.3 (the chop decides: its sweetspot, or no id
+//   read, bounces; the sourspot alone doesn't, even after a link hit: the rule as the user wrote it);
+// - the link hits connected, the chop missed: at cem_dair_late(), the first frame after the chop's window (its
+//   Remove_All_Hitboxes at 16) with its hit read, so the chop always has its chance first.
+// A shield hit sets no hurtbox bit: never a bounce
+int cem_dair_linked() { return 2; }
+float cem_dair_late() { return 17.0f; }    // v3.4.4: the chop's window over (frames 14 - 15) and its last hit read
+
 int cem_dair_frame()
 {
     int n;
@@ -41371,7 +41427,7 @@ int cem_dair_frame()
     {
         return 0;
     }
-    if (n == 0)
+    if (n == 0 || n == cem_dair_linked())
     {
         // v3.4.2 (the user: "Down air still doesn't cause a bounce when hitting the opponent with the sweetspot"): the
         // cause. 0x2727 reads the attack's "hit since" kinds (AttackModule +0xC8: docs/native-notes.md), which only
@@ -41379,24 +41435,36 @@ int cem_dair_frame()
         // opponent first in every normal down air, so at the chop's first frame it was already set: the check ran on
         // the link hits (no sweetspot id in CEM_HITID after the Hit_Reset, or v3.3's link hitstop), marked the down air
         // done (63) and the chop's own hit was never looked at. Now the flag is cleared every frame up to the chop
-        // (frames 0 - 13: no hitbox is out on 13), so it is the chop's alone
+        // (frames 0 - 13: no hitbox is out on 13), so it is the chop's alone. v3.4.4: read first (a link hit on a
+        // hurtbox: remembered), then cleared
         if (MotionModuleF(0x1) < cem_dair_chop() - 0.5f)
         {
+            if (AttackModule(0x2727, 0x2))
+            {
+                cem_v30_setn(cem_dair_linked());
+            }
             AttackModule(0x2724);
             return 0;
         }
-        if (!AttackModule(0x2727, 0x2))
+        if (AttackModule(0x2727, 0x2))
+        {
+            // v3.3.1: which hitbox hit, from the game's hit logs (cem11's CEM_HITID: the sum of 2^id of the ids that
+            // hit a hurtbox). v3.4.2: the sourspot alone (ids 4 / 5 only: a multiple of 16, not 0) is the one hit that
+            // doesn't bounce; a sweetspot id, or no id read at all (0), bounces
+            n = cem_dair_sweet();
+            ids = (int)(WorkModuleF(0, 0x0f0003e7) + 0.5f);
+            if (ids != 0 && ids % cem_dair_sweet_ids() == 0)
+            {
+                n = 1;
+            }
+        }
+        else if (n == cem_dair_linked() && MotionModuleF(0x1) >= cem_dair_late() - 0.5f)
+        {
+            n = cem_dair_sweet();           // v3.4.4: the link hits landed, the chop missed: the bounce now
+        }
+        else
         {
             return 0;
-        }
-        // v3.3.1: which hitbox hit, from the game's hit logs (cem11's CEM_HITID: the sum of 2^id of the ids that hit a
-        // hurtbox). v3.4.2: the sourspot alone (ids 4 / 5 only: a multiple of 16, not 0) is the one hit that doesn't
-        // bounce; a sweetspot id, or no id read at all (0), bounces
-        n = cem_dair_sweet();
-        ids = (int)(WorkModuleF(0, 0x0f0003e7) + 0.5f);
-        if (ids != 0 && ids % cem_dair_sweet_ids() == 0)
-        {
-            n = 1;
         }
     }
     if (StopModule(0x1))
@@ -41460,6 +41528,9 @@ int cem_u;              // v3.1: frames of building + 256 x (1 released) + 512 x
                         // + 131072 x (frames the new stairs' code has waited, 0 - 7)
                         // + 1048576 x (1: v3.3.3, new stairs asked for: the old ones told to stop this frame, the
                         // new ones spawned the next)
+                        // + 2097152 x (1: v3.4.4, the last new stairs weren't made: not asked again until the stick
+                        // changes way) + 4194304 x (v3.4.4: frames his feet have stood still in the walk, 0 - 15; his
+                        // last feet height in cem_aim, the aim's float, unused in this move)
 int cem_u_start() { return 24; }        // AN_ReturnToNormal 0.778 s clip -> real 0.406 s (x2 from 0.033 s) -> 24
 // v3.3.3 (the user: "make the stairs spawn slightly slower and make up special slower so that there's more time to
 // pick the initial direction"; then: "I mean the frame that the stairs begin spawning initially, not the travel or
@@ -41554,29 +41625,31 @@ int cem_u_new_wait() { return 6; }
 // the hand-over is in two steps: the frame he asks, the new generation goes out at once (cem_u_new_ask: VAR_27, the old
 // stairs stop that frame, no belt), and the next frame the new stairs are spawned at his feet as they are then (he no
 // longer moves), their top at his feet: on them from their first frame
-void cem_u_new_ask()
+// v3.4.4: down: 1 new descending stairs (down / back on rising ones), 0 new rising stairs (up / forward / neutral on
+// descending ones: the user's "Holding no direction is also supposed to make Cementoss walk up the stairs" and "When
+// holding down, the stairs are supposed to start spawning downward")
+void cem_u_new_ask(int down)
 {
     int gen;
     gen = (cem_u_get(16384, 8) + 1) % 8;
     cem_u_set(16384, 8, gen);
-    cem_u_set(8192, 2, 1);
+    cem_u_set(8192, 2, down);
     cem_u_set(1048576, 2, 1);
 }
 
 void cem_u_new_stairs()
 {
     int gen;
+    int p;
     gen = cem_u_get(16384, 8);
     cem_u_set(1048576, 2, 0);
     cem_u_set(131072, 8, 1);
-    if (PostureModuleF(0) > 0)
+    p = 1 + 4 * cem_u_get(8192, 2) + 8;          // made on his stairs; his way (the first stairs' way, the ride's)
+    if (cem_u_slr() < 0)
     {
-        cem_spawn(8, 6 + 256 * gen, PostureModuleF(0x1), PostureModuleF(0x2), (float)(1 + 4 + 8));
+        p += 1;
     }
-    else
-    {
-        cem_spawn(8, 6 + 256 * gen, PostureModuleF(0x1), PostureModuleF(0x2), (float)(2 + 4 + 8));
-    }
+    cem_spawn(8, 6 + 256 * gen, PostureModuleF(0x1), PostureModuleF(0x2), (float)p);
 }
 
 void cem_u_new_check()                  // the new stairs' code taken, or withdrawn after cem_u_new_wait() frames
@@ -41597,8 +41670,9 @@ void cem_u_new_check()                  // the new stairs' code taken, or withdr
         cem_pend = 0;
         cem_set_var(24, 0);
         cem_u_set(131072, 8, 0);
-        cem_u_set(8192, 2, 0);
+        cem_u_set(8192, 2, 1 - cem_u_get(8192, 2));     // v3.4.4: back on the stairs he was on (either way)
         cem_u_set(16384, 8, (cem_u_get(16384, 8) + 7) % 8);
+        cem_u_set(2097152, 2, 1);       // v3.4.4: not made: he walks the old ones until the stick changes way
         return;
     }
     cem_u_set(131072, 8, w + 1);
@@ -41730,7 +41804,8 @@ float cem_u_slr()
 
 int cem_u_own_walk()
 {
-    return cem_u_get(512, 4) == 1 && (PostureModuleF(0x1) - cem_pend_x) * cem_u_slr() < 1.0f;
+    // (v3.4.4: his first stairs only: new stairs made in the ride start at his feet, the executable puts him on them)
+    return cem_u_get(512, 4) == 1 && cem_u_get(16384, 8) == 0 && (PostureModuleF(0x1) - cem_pend_x) * cem_u_slr() < 1.0f;
 }
 
 // v3.3.2 (the user: "holding forward makes Cementoss walk faster than the stairs are created"): his control energy (3:
@@ -41847,6 +41922,7 @@ int cem_u_loop()
 {
     int b;
     int dir;
+    int want;
     float sy;
     if (StopModule(0x1))
     {
@@ -41908,34 +41984,62 @@ int cem_u_loop()
         }
         sy = cem_u_ride_stick();
         cem_u_new_check();
+        // v3.4.4 (the user: "Holding no direction is also supposed to make Cementoss walk up the stairs", "When holding
+        // down, the stairs are supposed to start spawning downward", back as down): the stick's way (cem_u_ride_stick:
+        // forward = up, back = down, a diagonal by its horizontal part, v3.3.3's) is up unless it is down / back past
+        // 0.5. Up on rising stairs, down on descending ones: he walks them (the belt) as they build ahead of him. The
+        // other way: new stairs that way from his feet (the old ones stop there: their part ahead of him taken back,
+        // cemslab st_run; the new ones take him: the executable's hand-over), whenever the old ones' code is taken
+        // (else he keeps walking his way a frame). New stairs not made (the article cap): he walks the stairs he is on
+        // the stick's way, not asked again until the stick turns back. v3.4.2's stand (dir 3, neutral) is gone
+        want = 1;
+        if (sy < -0.5f)
+        {
+            want = 2;
+        }
         if (cem_u_get(1048576, 2))
         {
             cem_u_new_stairs();         // v3.3.3: the old stairs stopped last frame: the new ones at his feet now
         }
-        else if (sy < -0.5f && dir != 2 && cem_u_get(8192, 2) == 0 && cem_pend == 0 && cem_var(24) < 0.5f)
+        else if (cem_u_get(131072, 8) == 0 && want != 1 + cem_u_get(8192, 2) && cem_u_get(2097152, 2) == 0 &&
+                 cem_pend == 0 && cem_var(24) < 0.5f)
         {
-            dir = 2;                    // v3.3.1: new descending stairs ahead (he keeps his way)
+            dir = want;                 // new stairs his way: descending (down / back) or rising (else)
             cem_u_set(512, 4, dir);
-            cem_u_new_ask();
+            cem_u_new_ask(want - 1);
             b = 0;                      // built for cem_u_build_max() frames more
             cem_u_set(1, 256, b);
         }
         else
         {
-            // v3.4.2 (the user: "Up special's walking should be an animation that he's forced into based on input, not
-            // a state he transitions into"): the stick alone moves him: up / forward up the stairs, down / back down
-            // them (cem_u_ride_stick: v3.3.3's), neither: he stands where he is (3: the belt still, the stairs his)
-            dir = 3;
-            if (sy > 0.5f)
+            if (want == 1 + cem_u_get(8192, 2))
             {
-                dir = 1;
+                cem_u_set(2097152, 2, 0);       // the stick his stairs' way again: a new turn may be asked
             }
-            else if (sy < -0.5f)
+            dir = want;
+            if (cem_u_get(131072, 8) == 0 && cem_u_get(2097152, 2) == 0 && want != 1 + cem_u_get(8192, 2))
             {
-                dir = 2;
+                dir = 3 - want;                 // (the old stairs' code not taken yet: on his way a frame more)
             }
             cem_u_set(512, 4, dir);
         }
+        // v3.4.4: walking, his feet still for 12 frames (at the stairs' end: their top once built, their foot on the
+        // floor): the ride is over (his wait on the ground; v3.4.3 left him walking in place there until let go)
+        if ((dir == 1 || dir == 2) && cem_u_get(131072, 8) == 0 && cem_u_get(1048576, 2) == 0 &&
+            PostureModuleF(0x2) - cem_aim < 0.05f && cem_aim - PostureModuleF(0x2) < 0.05f)
+        {
+            if (cem_u_get(4194304, 16) >= 11)
+            {
+                cem_u_finish();
+                return 0x1;
+            }
+            cem_u_set(4194304, 16, cem_u_get(4194304, 16) + 1);
+        }
+        else
+        {
+            cem_u_set(4194304, 16, 0);
+        }
+        cem_aim = PostureModuleF(0x2);
         if (b < cem_u_build_max())
         {
             b += 1;
