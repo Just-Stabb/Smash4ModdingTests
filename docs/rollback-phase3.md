@@ -391,6 +391,123 @@ The bats set only the test's own settings: the seeds, the tape, the G checksum a
 If P196 still crashes at GO! with no 0122 line, the diagnosis is wrong: send its logs and dump. P194 / P195 then decide the event
 mapping on their own, since they no longer correct before 240.
 
+## Run 67 crash: NU's command buffer halves (0123)
+
+**What happened.** The user ran P194 only: "P194 crashed very late into the match. It reintroduced the garbled hud and laggy/choppy
+look for DK. Outside of that there were no effect or sound issues." The log (`P194_smash4_probe.log`) and the minidump
+(`smash4_crash_s1_f3581.dmp`):
+- an access violation reading guest `0x0000000C` on the `NU::CommandManager` thread (r1 `0x115D6DB0`) at session 1 frame 3581,
+  0.2 ms after the restore at the step return of frame 3585, while the logic thread ran the first re-run draw side (frame 3581;
+  frames 3582 - 3584 to re-run);
+- no desync, no 0122 line, no G mismatch in the 600-frame lines (the last at 3000); every update had been a batch since 240 (2,994 loads by frame
+  3000, 236 declined before 240), 3 frames re-run each;
+- the clip (83 frames, 0:45.46 - 0:44.11 on the timer): in consecutive frames DK holds a pose for two frames and then jumps (the clip's
+  frames 54 - 55 and 57 - 59) while Mario, the stage's moving platform and the timer move every frame. The clip is too short to show the HUD
+  problem (the dark bar at the top is the moving platform; the damage digits flash as they do on a hit).
+
+**The crash.** The guest pc in the report (`0x0372C67C`) is where the recompiled function was entered; the fault is at `0x03731408`
+in the function at `0x037313BC`, the execute method (vt `+0xC`) of NU's group node (vtable `0x1020ACA0`, made by `0x03731460` from
+`0x03718514`: 0xC bytes, `+0` next, `+4` vtable, `+8` its first child). It calls the render context's vt `+0x124` (`r30 =
+0x36621E40`, the thunk `0x036F45EC`: `[obj + 0x1CC] = 0`), then for each child `lwz r10, 4(child)` / `lwz r11, 0xC(r10)` /
+`bctrl`. Its first child was `0x3A040EC0` (r31), whose vtable word was 0. The command manager (object `0x39E40840`: its thread
+`0x036ED4B4` takes it as its argument and waits on its condition at `+0x120`, `0x39E40960`; every one of P194's restores found it
+waiting there) gives the command nodes out of a 4 MiB buffer in two halves (`0x39E40D80` / `0x3A040D80`, 0x200000 each: `+0x30` /
+`+0x34`; the half in use at `+0x38`, its write pointer at `+0x3C`, its end at `+0x40`). The draw side builds its lists into one half
+(`+0x44` / `+0x50` / `+0x5C` / `+0x68`), hands them over (`0x036ED08C`: the lists the command manager runs are `+0x48` / `+0x54` /
+`+0x60` / `+0x6C`) and kicks it; the command manager runs them (`0x036ED3AC`) while the next draw side builds the other half. The
+dump: the command manager was running half 0's lists (`+0x48 = 0x39E40DA0`), the logic thread building half 1 (`+0x38 = 1`, `+0x3C
+= 0x3A040EC0`, 0x140 bytes in). The child the command manager followed was half 1's write pointer itself: memory the re-run draw side
+had just started to reuse.
+
+**Why.** The command manager's object and its buffer are in the rendering area (`0x36600000 - 0x42220000`), outside the snapshot
+(0018 / 0020): a restore leaves the half in use as it is. The game's state (in the snapshot) goes back to the save point, taken d
+draw passes earlier: the frames re-run, each one's draw side from p0 - 1 to K - 1. With d even the half in use after the restore is
+the save point's; with d odd it is the other one, and whatever the restored state holds of the command buffer (nodes or lists built
+before the save point, chains not yet handed over) points into the half the re-run pass rebuilds, or into the one the command
+manager is running. Most of the time those nodes are still there, from another frame: wrong draws (the garbled HUD, DK's pose from
+another frame: choppy). Rarely the command manager reaches one just as the re-run pass has reset that memory: the crash. That is a
+race at every odd batch, about once in 3,300 here, not a leak: nothing grew in P194 (0057's copies ring, too big 0; 0069's fresh
+copies, no room 0; 0058's copies the same size at every restore; the command buffer's write pointer 0x140 bytes into its half).
+
+Against the earlier runs: P188 (sync, 4 frames, a rollback every 4th frame) and every 2- or 4-frame session (P113, P122, P125, P129)
+ran with d even and had no garbled HUD; phase 2's P131, 7 frames back (d odd), had "DK jittery, the HUD garbled" (run 53), never
+explained until now. P194 is the first session with d odd at every update (3 frames). The display-list fixes (0055 / 0057) assume
+nothing about how often a rollback comes; 0055's redirect, used for batches under 4 frames, ran at every update in P194 (3,861
+lists built in the scratch buffer in the 600 frames to 3000) and never in P188 (in place), and with 0123 the batches are 4 frames, built in place, as
+P188's.
+
+**The fix (0123).**
+- The half in use is read at every save (the command manager is parked then) and before each restore. The object is found from the
+  command manager's thread, waiting on its condition (`+0x120`), and checked before use (the halves' sizes and bases, the half 0 or
+  1, the write pointer inside it).
+- A batch whose restore would leave the other half from its save point's goes back one frame further. That frame re-runs with the
+  input it ran with, so the save point asked for comes out the same; in net mode it keeps its GekkoNet token when its checksum does.
+  Where the half can't be read, the frame count decides (odd: one more).
+- One frame can't be added where the ring holds no earlier save point, or it was taken with a render thread busy, or across a heap,
+  file or loading change the batch's own checks wouldn't see: the batch then runs as asked (counted; the first 8 logged).
+- The ring holds one more frame, and the merged saves' reach is one more. `CEMU_SMASH4_RB_EVEN`: `on` (default), `count` (read and
+  compared, no frame added), `off`.
+- Log: `[rb] 0123: NU::CommandManager's object at 0x...` once; a startup line; every 600 frames `[rb] every 600 frames: ... 0123:
+  NU's command buffer (...): at the batches asked for, the half in use the save point's A, the other B, not known C (the frame
+  count's parity agreeing D, not E); one frame added F (the extra frame's save the same as before G, not H), left as asked I; after
+  the restores the half the save point's J, the other L`.
+
+Checked here:
+- `rollback_store_test.cpp`'s `TestEven0123`, the per-frame soak: a real GekkoNet stress session as long as a match (3,700 frames, a
+  correction at every update: 3,695 batches) with the command manager modelled outside the snapshot (a draw pass after every step
+  return, as the game's main loop runs it, the halves used in turn, the game's state holding the node its last draw built). With
+  0123, by the halves read or by the frame count: every batch 4 frames, no draw pass finds a stale node, every added frame remakes
+  its save point with the same checksum, no token refused, no desync, the state byte for byte the run without the session's. With
+  `count` or `off`: 3 frames a batch, a stale node at every batch's first draw pass, the state parts from the run without it. At
+  check distance 2 (P198's): 2 frames a batch, no stale node. Then the pick's rules one by one, the object found from a fake waiting
+  thread and refused when malformed, and the setting.
+- `TestNet0120`: 55 batches of 4 frames (220 re-run), the same state.
+- All the tests pass, also with AddressSanitizer and UBSan; `Smash4Probe.cpp` has no warning with `-Wall -Wextra`.
+- 0101 - 0123 apply at `29f2f1f` and give the tree they were made in (git tree `8e42f8f`).
+- With `CEMU_SMASH4_NET` unset, the startup log for run 65's four sessions' settings, the bare and empty environments and the removed
+  settings is 0122's plus the one `0123:` line.
+
+What this can't show here: the holder of the stale pointer in the game's state (the minidump has the command manager's object, not
+the game's), and the real cost of the fourth frame (a re-run pass took 1.6 ms in P194: updates should go from 9.2 ms to about 11 ms
+on average). Run 68 shows both: the 0123 line must say the half after every restore was the save point's (`the other 0`), and the
+HUD and DK must look right.
+
+**P195 / P196 on run 67's build.** Not worth running: P195 (2 frames back) re-runs 1 frame at every update and P196 3 frames, both
+odd, so both would show the same garbled draws and could crash the same way. P198 and P199 are the same sessions on 0123.
+
+## Run 68: P197 - P199, by hand (run 67 again, on 0123)
+
+On the build with 0101 - 0123 (`cemu/README.md`, its "0123" part). The newest green run on `claude/msc-c-moveset-code-rbda9p`
+(Actions): `patches-applied.txt` lists `0101-smash4-hooks-cpu-memory.patch` to `0123-smash4-even-rerun-passes.patch`,
+`bats-included.txt` the `P197_` to `P199_` bats, and `THIRD_PARTY_NOTICES.txt` is there.
+
+As run 67: `tape_C8.bin` and `P1_smash4_checksums.log` in Cemu's log folder; the same match as in C8 (Smash, 1 minute timed, items
+off, **Kongo Jungle 64**, DK vs a level 9 CPU Mario); don't touch the controller; let it play through the results back to the main
+menu, wait about a minute, close Cemu. Run P197, P198, then P199.
+
+| Session | Mode | What it tests | Watch for |
+|---|---|---|---|
+| P197 | `NET=stress`, `NET_CHECK=4`, corrections from 240, FXDRAWS as P188 | P194 on 0123: 4 frames re-run at every update | the HUD, DK choppy, a crash late in the match, 60 fps; effects, sound |
+| P198 | `NET=stress`, `NET_CHECK=2`, corrections from 240 | run 67's P195: 2 frames re-run at every update | the same |
+| P199 | `NET=stress`, `NET_CHECK=4`, `RB_FROM=123` | run 67's P196: 0122's guard in the countdown | that it gets past GO!; the same |
+
+Send every `P197_` to `P199_` file, zipped (a clip of anything odd helps).
+
+**What it decides** (passes when all hold):
+- no crash in any of the three, the whole match;
+- the HUD right and DK smooth (the user's eye), no effect or sound problem;
+- the G checksum identical to P1's on every match frame; no `[net] GekkoNet: DESYNC`, no `# GekkoNet desync`, no `[gekko] error`;
+  `tokens_refused 0`, `inputs_not_tape 0`, `pads_differing 0`; the `NET ... end` line says the match ended;
+- the `0123` lines: the command manager's object found once; at the batches asked for nearly all "the other" in P197 / P199 (3
+  frames asked) and P198 (1 frame asked), the frame count's parity agreeing with all of them; one frame added to each of those;
+  `not 0` for the added frame's checksum; after the restores `the other 0`; batches left as asked 0 or a handful (each logged);
+- `rolling_frames` as before (3 a load in P197 / P199, 1 in P198: GekkoNet's count; the probe re-runs one more), updates' average
+  under 16.7 ms;
+- P199: 0122's skips around GO!, as run 67's P196 was to show.
+
+If the HUD or DK still look wrong with `after the restores ... the other 0`, the command buffer's halves aren't the whole story: send
+the logs and a clip.
+
 ## Stage 2: two Cemu instances on one PC (loopback)
 
 **Input path for two players.** Each side has one local player: the host is port 1, the guest port 2 (chosen in the session

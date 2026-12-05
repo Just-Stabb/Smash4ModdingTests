@@ -1,0 +1,331 @@
+Smash 4 rollback netplay, phase 3 stage 1, run 67's crash and draws: a batch re-runs an even number of draw passes. Run 67's P194
+(GekkoNet's stress session, a correction at every update, 3 frames re-run) garbled the HUD, drew DK choppy and crashed after 3581
+frames on NU::CommandManager's thread (a group node's child, 0x3A040EC0, with a null vtable: the read of guest 0xC). The command
+manager (its object 0x39E40840) allocates the draw sides' command nodes from two halves of a 4 MiB buffer used in turn (+0x30 / +0x34,
+the half in use at +0x38, its write pointer at +0x3C): one draw side builds a half while the command manager runs the other. Both
+are in the rendering area, outside the snapshot, so a restore leaves the half in use as it is while the game's state goes back d
+draw passes (d = the frames re-run). With d odd the half is the other one from the save point's: what the restored state holds of the
+command buffer then points into the half the re-run pass rebuilds or the one being run (wrong draws, and the crash where the pointer
+met memory just reset). P188 (4 frames) and every 2 / 4-frame session ran with d even; phase 2's P131 (7 frames) had the same garbled
+HUD and jittery DK. Now the half is read at every save and before a restore (the object found from the command manager's thread,
+waiting on its condition at +0x120; checked before use), and a batch that would end on the other half goes back one frame further
+(that frame re-runs with the input it ran with; in net mode the save point GekkoNet asked for keeps its token when its checksum comes
+out the same); where the half can't be read the frame count decides; where no earlier save point can be used the batch runs as asked
+(counted, the first logged). CEMU_SMASH4_RB_EVEN: on (default), count, off. The ring holds one more frame and the merged saves' reach
+one more. Logged: the object once, a startup line, a 600-frame line (the halves at the batches asked for and after the restores, the
+frame count's parity against them, frames added, the extra frame's checksum, batches left odd).
+Applied after 0122 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_rollback_store_test.sh (TestEven0123:
+a 3700-frame stress session with a correction at every update and the command manager modelled; TestNet0120 now 4 frames a batch).
+cemu/README.md "0123: an even number of re-run draw passes", docs/rollback-phase3.md "Run 67 crash".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 59888ec..3dafc78 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3211,6 +3211,7 @@ namespace Smash4Probe
+ 		uint64 workAtStart = 0;                      // 0032: the resource threads' slices at its start
+ 		uint64 streamAtStart = 0;                    // 0054: the sound stream's slices and file commands at its start
+ 		uint64 resHeapAtStart = 0;                   // 0122: the file resource heap's control block (its hash) at its start
++		sint8 cmHalf = -1;                           // 0123: the half of NU's command buffer in use at its start (-1: not known)
+ 		bool deltaValid = false;                     // pages / pre: what the frame wrote, as pre-images (taken at the next save)
+ 		bool merged = false;                         // 0063: its re-run save was merged into an earlier one's: no state of its own
+ 		std::vector<uint32> pages;
+@@ -4386,6 +4387,7 @@ namespace Smash4Probe
+ 	{
+ 		return s_rbResHeapOn ? HashBytes(memory_base + RB_RESHEAP, RB_RESHEAP_SIZE, 0x0122) : 0;
+ 	}
++	static int RbNuCmHalf();                          // 0123: the half of NU's command buffer in use (-1: not known); with 0051's look below
+ 
+ 	static void RbSave(uint64 k, bool live)
+ 	{
+@@ -4487,6 +4489,7 @@ namespace Smash4Probe
+ 			r.workAtStart = s_rbWork.load();          // 0032
+ 			r.streamAtStart = s_rbStreamWork.load();  // 0054
+ 			r.resHeapAtStart = RbResHeapHash();       // 0122
++			r.cmHalf = (sint8)RbNuCmHalf();           // 0123
+ 		}
+ 		const sint64 dt = NowNs() - t0;
+ 		RbPhAdd(live ? RBP_SV_COPY_LIVE : RBP_SV_COPY_RR, NowNs() - tHooks); // 0060
+@@ -10302,6 +10305,162 @@ namespace Smash4Probe
+ 			}
+ 		}
+ 	}
++	// ---- 0123: an even number of re-run draw passes (NU's command buffer halves) ----
++	// Run 67's P194 (GekkoNet's stress session: a correction at every update, 3 frames re-run) crashed after 3581 frames on
++	// NU::CommandManager's thread 0.2 ms after a restore, while the logic thread ran the first re-run draw side: a group node's
++	// execution (0x037313BC, vt +0xC of 0x1020ACA0: its children at +8, each child's next at +0 and vtable at +4) followed its first
++	// child to 0x3A040EC0, whose vtable word was 0 (the read of guest 0xC). The command manager (its object 0x39E40840, the thread's
++	// argument; its condition at +0x120) allocates the nodes from a 4 MiB buffer in two halves of 0x200000 (+0x30 / +0x34; the half in
++	// use at +0x38, its write pointer at +0x3C, its end at +0x40; the lists at +0x44 - +0x70: the ones being built, the ones it runs):
++	// each draw side builds into one half and hands it over (0x036ED08C) while the command manager runs the other. The dump has it
++	// running half 0's lists, the logic thread building half 1 (0x140 bytes in) - and the child it followed was half 1's write pointer
++	// itself, memory the re-run pass had just begun to reuse. The object and both halves are in the rendering area, outside the
++	// snapshot, so a restore leaves the half in use as it is, while the game's own state (in the snapshot) goes back to a point taken
++	// d draw passes earlier (d: the frames re-run, each one's draw side p0 - 1 .. K - 1). With d even the half is the one the save point
++	// was taken with; with d odd it's the other one, and what the restored state holds of the command buffer then points into the half
++	// the re-run pass rebuilds, or into the one the command manager is running: wrong draws (P194's garbled HUD and choppy DK, and phase
++	// 2's P131: 7 frames back, the HUD garbled, DK jittery, never explained; 2 and 4 frames back never had it), and once in a few thousand
++	// batches a pointer into memory just reset: the crash. P188 (4 frames, a rollback every 4th frame) and the other 2 / 4-frame sessions
++	// ran with d even. Not a leak or a wrap: nothing grew in P194 (0057's ring, 0069's copies, the command buffer's write pointer).
++	// Now a batch whose re-run would end on the other half goes back one frame further (that frame re-runs with the input it ran with:
++	// the same state at the save point asked for, its GekkoNet token kept). The half is read at every save (the command manager is
++	// parked then) and before the restore; where it can't be read, the frame count decides (d odd: one more). One more frame can't be
++	// added where the ring has no earlier save point, or it was taken with a render thread busy or across a heap / file change the
++	// batch's own checks don't cover: the batch then runs as asked (counted, the first logged). CEMU_SMASH4_RB_EVEN: on (default),
++	// count (the halves compared, no frame added), off.
++	enum { RB_EVEN_OFF = 0, RB_EVEN_ON = 1, RB_EVEN_COUNT = 2 };
++	static int s_rbEvenMode = RB_EVEN_ON;
++	static uint32 s_rbNuCm = 0;                       // the command manager's object (0: not found yet)
++	static bool s_rbNuCmFixed = false;                // the tests' own object: no thread lookup
++	static uint64 s_rbEvenP0 = 0;                     // this batch's save point as asked when one frame was added (0: none)
++	static uint64 s_rbEvSame = 0, s_rbEvOther = 0, s_rbEvUnknown = 0, s_rbEvMade = 0, s_rbEvOdd = 0, s_rbEvAgree = 0, s_rbEvDisagree = 0;
++	static uint64 s_rbEvCsSame = 0, s_rbEvCsDiffer = 0, s_rbEvOddFirst = 0, s_rbEvAfterSame = 0, s_rbEvAfterOther = 0;
++	static uint32 s_rbEvLogged = 0;
++	static bool s_rbNuCmLogged = false;
++
++	static bool RbNuCmValid(uint32 cm, int* half = nullptr)
++	{
++		if (cm < 0x10000000 || !memory_isAddressRangeAccessible(cm, 0x130))
++			return false;
++		const uint32 size = memory_readU32(cm + 0x2C), b0 = memory_readU32(cm + 0x30), b1 = memory_readU32(cm + 0x34), h = memory_readU32(cm + 0x38),
++			cur = memory_readU32(cm + 0x3C), end = memory_readU32(cm + 0x40);
++		if (size < 0x10000 || size > 0x1000000 || (uint64)b0 + size != b1 || h > 1)
++			return false;
++		const uint32 base = h ? b1 : b0;
++		if ((uint64)base + size != end || cur < base || cur > end)
++			return false;
++		if (half)
++			*half = (int)h;
++		return true;
++	}
++
++	static int RbNuCmHalf()
++	{
++		if (s_rbEvenMode == RB_EVEN_OFF)
++			return -1;
++		int h = -1;
++		if (s_rbNuCm && RbNuCmValid(s_rbNuCm, &h))
++			return h;
++		if (s_rbNuCmFixed)
++			return -1;
++		s_rbNuCm = 0;
++		if (!s_rbCmThread)
++		{
++			srwlock_activeThreadList.LockRead();
++			for (sint32 i = 0; i < activeThreadCount; i++)
++				if (RbThreadNameOf(activeThread[i]) == "NU::CommandManager")
++					s_rbCmThread = activeThread[i];
++			srwlock_activeThreadList.UnlockRead();
++		}
++		if (!s_rbCmThread || !memory_isAddressRangeAccessible(s_rbCmThread, sizeof(OSThread_t)))
++			return -1;
++		auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(s_rbCmThread);
++		if (o->state != OSThread_t::THREAD_STATE::STATE_WAITING)
++			return -1;
++		const uint32 q = o->currentWaitQueue.GetMPTR();  // its condition (0x120 into the object; the queue at +0xC)
++		if (q < 0x10000000 + 0x12C || !memory_isAddressRangeAccessible(q - 0xC, 0x1C) || memory_readU32(q - 0xC) != 0x634E6456)
++			return -1;
++		const uint32 cm = q - 0xC - 0x120;
++		if (!RbNuCmValid(cm, &h))
++			return -1;
++		s_rbNuCm = cm;
++		if (!s_rbNuCmLogged)
++		{
++			s_rbNuCmLogged = true;
++			Log("[rb] 0123: NU::CommandManager's object at 0x{:08x}: its command buffer's halves 0x{:08x} / 0x{:08x} (0x{:x} bytes each), half {} in use "
++				"at frame {}", cm, memory_readU32(cm + 0x30), memory_readU32(cm + 0x34), memory_readU32(cm + 0x2C), h, s_frame);
++		}
++		return h;
++	}
++
++	// the save point a batch goes back to: one frame further back when its re-run passes would leave the other half in use
++	static uint64 RbEvenPick(uint64 p0, uint64 K)
++	{
++		s_rbEvenP0 = 0;
++		if (s_rbEvenMode == RB_EVEN_OFF || p0 > K || !RbHave(p0))
++			return p0;
++		const int h = RbNuCmHalf(), hs = RbRec(p0).cmHalf;
++		const bool passesOdd = ((K - p0 + 1) & 1) != 0;   // the re-run draw sides: p0 - 1 .. K - 1
++		bool odd = passesOdd;
++		if (h >= 0 && hs >= 0)
++		{
++			odd = hs != h;
++			(odd ? s_rbEvOther : s_rbEvSame)++;
++			(odd == passesOdd ? s_rbEvAgree : s_rbEvDisagree)++;
++		}
++		else
++			s_rbEvUnknown++;
++		if (!odd || s_rbEvenMode != RB_EVEN_ON)
++			return p0;
++		const uint64 e = p0 - 1, P = K + 1;
++		const char* why = nullptr;
++		if (p0 == 0 || e < s_rbFirstFrame || !RbHave(e))
++			why = "no save point before it";
++		else if (P - e >= s_rbRingSize)
++			why = "the ring holds no earlier one";
++		else
++		{
++			const RbFrame &a = RbRec(e), &b = RbRec(p0);
++			if (a.merged || !a.deltaValid || !a.haveStart)
++				why = "the earlier save point isn't whole (merged or not taken)";
++			else if (!s_rbParkNames.empty() && !a.parked)
++				why = "the earlier save point was taken with a render thread busy";
++			else if (a.foreignAtStart != b.foreignAtStart || a.workAtStart != b.workAtStart || a.resHeapAtStart != b.resHeapAtStart)
++				why = "a heap, file or loading change in that frame";
++			else if (h >= 0 && a.cmHalf >= 0 && a.cmHalf != h)
++				why = "the earlier save point's half isn't the one in use either";
++		}
++		if (why)
++		{
++			s_rbEvOdd++;
++			if (!s_rbEvOddFirst)
++				s_rbEvOddFirst = K;
++			if (s_rbEvLogged < 8)
++			{
++				s_rbEvLogged++;
++				Log("[rb] 0123: the batch at frame {} back to save point {} ({} frames) re-runs as asked, on the other half of NU's command buffer: {}",
++					K, p0, K - p0 + 1, why);
++			}
++			return p0;
++		}
++		s_rbEvenP0 = p0;
++		return e;
++	}
++
++	static void RbEvenLog(const char* when)
++	{
++		if (s_rbEvenMode == RB_EVEN_OFF || (!s_rbEvSame && !s_rbEvOther && !s_rbEvUnknown))
++			return;
++		Log("[rb] {} session {} frame {}: 0123: NU's command buffer (CEMU_SMASH4_RB_EVEN={}{}): at the batches asked for, the half in use the save "
++			"point's {}, the other {}, not known {} (the frame count's parity agreeing {}, not {}); one frame added {} (the extra frame's save the "
++			"same as before {}, not {}), left as asked {}{}; after the restores the half the save point's {}, the other {}", when, s_sessionIndex, s_frame,
++			s_rbEvenMode == RB_EVEN_ON ? "on" : "count", s_rbNuCm ? fmt::format(", its object 0x{:08x}", s_rbNuCm) : std::string(", its object not found"),
++			s_rbEvSame, s_rbEvOther, s_rbEvUnknown, s_rbEvAgree, s_rbEvDisagree, s_rbEvMade, s_rbEvCsSame, s_rbEvCsDiffer, s_rbEvOdd,
++			s_rbEvOddFirst ? fmt::format(" (the first at frame {})", s_rbEvOddFirst) : std::string(), s_rbEvAfterSame, s_rbEvAfterOther);
++		s_rbEvSame = s_rbEvOther = s_rbEvUnknown = s_rbEvAgree = s_rbEvDisagree = s_rbEvMade = s_rbEvCsSame = s_rbEvCsDiffer = s_rbEvOdd = 0;
++		s_rbEvAfterSame = s_rbEvAfterOther = 0;
++	}
++
+ 	static void RbEfLog(const char* when)
+ 	{
+ 		std::vector<std::pair<uint64, std::pair<uint32, uint32>>> w;
+@@ -11534,6 +11693,7 @@ namespace Smash4Probe
+ 			RbSkip("the sound stream's read wasn't done in time (0054)", s_rbSt.skipLoading);
+ 			return false;
+ 		}
++		p0 = RbEvenPick(p0, K);                       // 0123: one frame further back where the re-run would end on the other half
+ 		if (p0 > K || p0 < s_rbFirstFrame || P - p0 >= s_rbRingSize)
+ 		{
+ 			RbSkip("not enough saved frames", s_rbSt.skipRecords);
+@@ -11649,6 +11809,12 @@ namespace Smash4Probe
+ 		pm(RBP_DK);
+ 		RbRestore(p0, P, pages);
+ 		pm(RBP_RESTORE);
++		if (s_rbEvenMode != RB_EVEN_OFF && RbRec(p0).cmHalf >= 0)   // 0123: the half in use now against the save point's
++		{
++			const int h = RbNuCmHalf();
++			if (h >= 0)
++				(h == RbRec(p0).cmHalf ? s_rbEvAfterSame : s_rbEvAfterOther)++;
++		}
+ 		if (!s_rbEfBlocks.empty())
+ 			s_rbEfRestores++;                         // 0051
+ 		s_gcRestores.fetch_add(1, std::memory_order_relaxed); // 0049
+@@ -11725,6 +11891,8 @@ namespace Smash4Probe
+ 			// 0120 (net): GekkoNet may load any frame inside its reach (the stress session: check distance frames back)
+ 			s_rbSaveReachMin = s_rbMode == RB_MISPREDICT ? L + s_rbGap : s_rbMode == RB_NET ? (L > s_netReach ? L - s_netReach : 0)
+ 				: (Ln > depth ? Ln - depth : 0);
++			if (s_rbEvenMode == RB_EVEN_ON && s_rbSaveReachMin)
++				s_rbSaveReachMin--;                   // 0123: the next batch may go back one frame further
+ 		}
+ 		s_rbCorrecting = corrected;
+ 		s_rbRbStartNs = t0;
+@@ -11737,6 +11905,8 @@ namespace Smash4Probe
+ 		s_rbRbGMis = 0;
+ 		if (s_vclock)
+ 			s_fixStopwatch = true;                    // the frame time that ends next spans the jump back
++		if (s_rbEvenP0)
++			s_rbEvMade++;                             // 0123
+ 		return true;
+ 	}
+ 
+@@ -11751,6 +11921,7 @@ namespace Smash4Probe
+ 		pm(RBP_HC_BATCH);
+ 		s_rbPhBatches++;
+ 		s_rbRerun = false;
++		s_rbEvenP0 = 0;                               // 0123
+ 		RbDkAtBatchEnd();                             // 0055
+ 		RbRcAtBatchEnd();                             // 0058
+ 		RbSndEndBatch(K);                             // 0018
+@@ -12145,6 +12316,16 @@ namespace Smash4Probe
+ 		RbFrame& r = RbRec(k + 1);
+ 		std::vector<std::string> v;
+ 		const uint32 cs = RbNetChecksum(&v);
++		if (s_rbEvenP0 && s_rbRerun && k + 1 == s_rbEvenP0 && r.netCsOk)
++		{
++			// 0123: the save point GekkoNet asked for, made again by the frame added before it: the same state, its token kept (a
++			// different checksum gets a new generation as any save: a later load of it with the old token then ends the session)
++			(cs == r.netCs ? s_rbEvCsSame : s_rbEvCsDiffer)++;
++			if (cs == r.netCs)
++				return;
++			if (s_rbEvCsDiffer <= 4)
++				Log("[net] 0123: the frame added before save point {} made it again with checksum {:08x}, not {:08x}", k + 1, cs, r.netCs);
++		}
+ 		r.netGen = s_netGenNext++;
+ 		if (!r.netCsOk)
+ 		{
+@@ -12948,6 +13129,7 @@ namespace Smash4Probe
+ 			return;
+ 		RbNetEnd("the battle session ended");        // 0120
+ 		RbNetLog("end of");
++		RbEvenLog("end of");                          // 0123
+ 		if (s_rbResHeapSkips)                         // 0122
+ 			Log("[rb] 0122: {} rollbacks skipped (corrections declined) for the file resource heap's allocations or frees, the first at "
+ 				"frame {}", s_rbResHeapSkips, s_rbResHeapFirst);
+@@ -13111,6 +13293,11 @@ namespace Smash4Probe
+ 			s_rbMode = RB_SAVE;
+ 		}
+ 		RbNetSessionReset();                          // 0120
++		if (!s_rbNuCmFixed)                           // 0123: the command manager's object found again this session
++			s_rbNuCm = 0;
++		s_rbNuCmLogged = false;
++		s_rbEvenP0 = s_rbEvOddFirst = 0;
++		s_rbEvLogged = 0;
+ 		if (!RbResHeapArm())                          // 0122
+ 			Log("[rb] 0122: the file resource heap's control block isn't at 0x{:08x} (its fill words differ): rollbacks aren't kept "
+ 				"from going back past its allocations", RB_RESHEAP);
+@@ -13123,6 +13310,8 @@ namespace Smash4Probe
+ 		RbBuildRegions();
+ 		s_rbRingSize = s_rbMode == RB_NET ? (uint32)s_netReach + 3                    // 0120: every frame GekkoNet may load, and the batch's end
+ 			: std::max<uint32>(s_rbMode == RB_MISPREDICT ? s_rbDelay : s_rbDepth, 1) + 3;
++		if (s_rbEvenMode == RB_EVEN_ON)
++			s_rbRingSize++;                           // 0123: a batch may go back one frame further
+ 		s_rbRingBuf.assign(s_rbRingSize, RbFrame());
+ 		s_rbStamp.assign(s_rbPages, 0);
+ 		s_rbStampGen = 1;
+@@ -13235,6 +13424,7 @@ namespace Smash4Probe
+ 			RbTagLog("every 600 frames:");           // 0043
+ 			RbDvLog("every 600 frames:");            // 0045
+ 			RbNetLog("every 600 frames:");           // 0120
++			RbEvenLog("every 600 frames:");          // 0123
+ 			RbStageSet(RBS_NONE);
+ 		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_NET)
+@@ -13498,6 +13688,9 @@ namespace Smash4Probe
+ 		s_rbDrOn = !(Setting("CEMU_SMASH4_RB_DL_REDIRECT") && (!strcmp(Setting("CEMU_SMASH4_RB_DL_REDIRECT"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_DL_REDIRECT"), "off")));   // 0055
+ 		s_rbDrAuto = !Setting("CEMU_SMASH4_RB_DL_REDIRECT") || IEq(Setting("CEMU_SMASH4_RB_DL_REDIRECT"), "auto");   // 0057
++		s_rbEvenMode = RB_EVEN_ON;                    // 0123
++		if (const char* ev = Setting("CEMU_SMASH4_RB_EVEN"))
++			s_rbEvenMode = IEq(ev, "count") ? RB_EVEN_COUNT : (!strcmp(ev, "0") || IEq(ev, "off")) ? RB_EVEN_OFF : RB_EVEN_ON;
+ 		s_rbDcOn = !(Setting("CEMU_SMASH4_RB_DL_CALL") && (!strcmp(Setting("CEMU_SMASH4_RB_DL_CALL"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_DL_CALL"), "off")));       // 0057
+ 		s_rbRcMode = 2;                               // 0058
+@@ -13652,6 +13845,9 @@ namespace Smash4Probe
+ 				"the command manager's calls into them during a batch {}, placeholder words counted", !s_rbDrOn ? "built in place (off: CEMU_SMASH4_RB_DL_REDIRECT=0)" :
+ 				s_rbDrAuto ? "built in a scratch buffer in batches of fewer than 4 frames, in place from 4 (auto, 0057's default)" : "built in a scratch buffer (on)", s_rbDkMode == RB_DK_COUNT ? "compared, not written back (count, 0056's default)" : "not copied (CEMU_SMASH4_RB_DL_KEEP=0)",
+ 				s_rbDcOn ? "given a copy of the list as it was before the restore (on)" : "made into the arena (off: CEMU_SMASH4_RB_DL_CALL=0)");
++			Log("[rb] 0123: a batch whose re-run draw passes would leave NU's command buffer (outside the snapshot) on the other half from its "
++				"save point's {}", s_rbEvenMode == RB_EVEN_ON ? "goes back one frame further (on, the default)" : s_rbEvenMode == RB_EVEN_COUNT ?
++				"is counted, not changed (CEMU_SMASH4_RB_EVEN=count)" : "runs as asked, the halves not read (off: CEMU_SMASH4_RB_EVEN=0)");
+ 			Log("[rb] 0069: other threads' view-ring binds during a batch {}", s_rbVbMode == 1 ?
+ 				"given a copy of the bytes as the bind finds them (CEMU_SMASH4_RB_EFT_VIEWBIND=fresh, 0070's default)" : s_rbVbMode == 2 ?
+ 				"left on the ring (CEMU_SMASH4_RB_EFT_VIEWBIND=ring)" : "as 0058 sets (CEMU_SMASH4_RB_EFT_VIEWBIND=copy)");

@@ -4,8 +4,8 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0122 (phase 3's fold, "The folded stack
-  (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122).
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0123 (phase 3's fold, "The folded stack
+  (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122 and run 67's 0123).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -22,6 +22,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0120-smash4-gekkonet-build.patch` | Phase 3 stage 1, 1 of 2: GekkoNet's `GekkoLib` in the build (static, linked into CemuCafe), and `src/Cafe/Smash4/Smash4Net.h` / `.cpp`: a GekkoNet session and the mapping of its events onto the probe's saves, restores and re-runs (nothing calls it yet) |
 | `patches/0121-smash4-net-stress.patch` | Phase 3 stage 1, 2 of 2: `CEMU_SMASH4_NET=stress`, a `GekkoStressSession` driving the rollbacks (the mode `net`); NET unset changes nothing |
 | `patches/0122-smash4-resource-heap-guard.patch` | Run 66's crash: no rollback back past the file resource heap's allocations or frees (its control block is in the snapshot, its blocks aren't), in every mode; net mode's corrections from 240 again |
+| `patches/0123-smash4-even-rerun-passes.patch` | Run 67's crash, garbled HUD and choppy DK: a batch re-runs an even number of draw passes (one frame further back where needed), so NU's command buffer half (outside the snapshot) is the save point's after a restore |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -143,6 +144,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0119-smash4-fold-gpu-check.pat
 git apply path\to\Smash4ModdingTests\cemu\patches\0120-smash4-gekkonet-build.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0121-smash4-net-stress.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0122-smash4-resource-heap-guard.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0123-smash4-even-rerun-passes.patch
 git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
 git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
@@ -3583,7 +3585,7 @@ bash cemu/tests/run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR
 bash cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE_DIR GEKKONET_DIR
 ```
 
-`CEMU_TREE` is Cemu at `29f2f1f` with 0101 - 0122 applied, `GEKKONET_DIR` a GekkoNet checkout at the pinned commit (both scripts
+`CEMU_TREE` is Cemu at `29f2f1f` with 0101 - 0123 applied, `GEKKONET_DIR` a GekkoNet checkout at the pinned commit (both scripts
 build `GekkoLib` from it); `RB_TEST_ASAN=1` adds AddressSanitizer and UBSan. `net_mapping_test.cpp` drives a real `GekkoStressSession`
 against a fake game (a counter and its checksum) at check distances 4, 2 and 8 (the Save / Load / Advance order, the token's round
 trip, the final state the straight run's), a desync (logged, the session ended), declined corrections, a real `GekkoGameSession`'s
@@ -3628,10 +3630,49 @@ Checked here:
 
 Built with MSVC on Actions: run 47510496423 (commit ca12a80; every step passed). The artifact's `patches-applied.txt` lists
 0101 - 0122, `bats-included.txt` has P194 - P196 (the same bytes as `cemu/phase3/`), `built-from-commit.txt` says ca12a80, and
-`THIRD_PARTY_NOTICES.txt` is in it.
+`THIRD_PARTY_NOTICES.txt` is in it. Run 67 on it: P194 played to frame 3581 with the HUD garbled and DK choppy, then crashed: 0123 below.
+
+### 0123: an even number of re-run draw passes (run 67's crash and draws)
+
+Run 67's P194 (a correction at every update, 3 frames re-run) garbled the HUD, drew DK choppy and crashed at frame 3581 on
+`NU::CommandManager`'s thread: a group node's child (`0x3A040EC0`) had a null vtable (`docs/rollback-phase3.md`, "Run 67 crash").
+The command manager (object `0x39E40840`) gives the draw sides' command nodes out of two halves of a 4 MiB buffer used in turn (the
+half in use at `+0x38`); both are in the rendering area, outside the snapshot. A restore leaves the half in use as it is while the
+game's state goes back d draw passes (d: the frames re-run), so with d odd the restored state's pointers into the command buffer
+point into the half the re-run rebuilds or the one being run. Every 2 / 4-frame session had d even; phase 2's P131 (7 frames) had the
+same garbled HUD and jittery DK.
+
+- The half is read at every save and before each restore (the object found from the command manager's thread, waiting on its
+  condition at `+0x120`, and checked before use). A batch that would end on the other half goes back one frame further; that frame
+  re-runs with the input it ran with. Where the half can't be read, the frame count decides (odd: one more).
+- In net mode the save point GekkoNet asked for keeps its token when the added frame makes it again with the same checksum.
+- One frame can't be added where the ring has no earlier save point, or it was taken with a render thread busy or across a heap,
+  file or loading change: the batch then runs as asked (counted; the first 8 logged).
+- The ring holds one more frame, and the merged saves' reach is one more.
+- Log: `[rb] 0123: NU::CommandManager's object at ...` once, a startup line, and every 600 frames `[rb] ... 0123: NU's command
+  buffer ...` (the half at the batches asked for: the save point's or the other; the frame count's parity against it; frames added;
+  the added frame's checksum the same; batches left as asked; the half after the restores: the save point's or the other).
+
+| setting | values | what |
+|---|---|---|
+| `CEMU_SMASH4_RB_EVEN` | `on` (default), `count`, `off` / `0` | `count`: the halves read and compared, no frame added; `off`: not read |
+
+Checked here:
+- `TestEven0123`: a stress session as long as a match (3700 frames, a correction at every update, 3695 batches) with the command
+  manager modelled outside the snapshot (a draw pass after every step return, the halves used in turn, the game's state holding the
+  node its last draw built). With 0123, by the halves or by the frame count: every batch 4 frames, no draw pass finds a stale node,
+  every added frame remakes its save point with the same checksum, no token refused or desync, the state byte for byte the run
+  without the session's. With `count` or `off`: 3 frames, a stale node at every batch's first draw pass, the state parts. At check
+  distance 2 (P198's): 2 frames a batch, no stale node. Then the pick's rules one by one, the object found from a fake thread and
+  checked, and the setting.
+- `TestNet0120`: 55 batches of 4 frames (220 re-run), the same state.
+- Both test files pass, also with AddressSanitizer and UBSan; `Smash4Probe.cpp` has no warning; 0101 - 0123 apply at `29f2f1f`
+  (git tree `8e42f8f`).
+- With NET unset the startup log is 0122's but for the new `0123:` line.
+- Run 68 (P197 - P199, `cemu/phase3/`) is the confirmation.
 
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0122), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0123), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

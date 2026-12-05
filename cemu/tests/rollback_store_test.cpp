@@ -152,6 +152,7 @@ static void Setup()
 	RbCopyAll(s_rbMirror.data());
 	s_rbFirstFrame = 1;
 	s_rbSession = true;
+	s_rbEvenMode = RB_EVEN_OFF;                             // 0123: the tests before it choose their batches' lengths; the net ones turn it on
 }
 
 static std::vector<uint8> Snap()
@@ -3250,12 +3251,22 @@ static void TestRemovedSettings()
 // every load's token is the held save's, the inputs fed are the tape's; a re-run that changes a checksum is GekkoNet's desync (the
 // session ends); a token that isn't the held save's ends it; corrections declined while the window is 0 (before RB_FROM, the attribution)
 static sint64 g_netCorruptAt = -1;
+static bool g_netDraw = false;                    // 0123: the draw sides modelled (NetDraw)
+constexpr uint32 NET_CM = 0x40004000, NET_CMBUF = 0x40100000, NET_CMHALF = 0x10000, NET_GW = A + 0x3800;
 static uint32 NetTestChecksum(std::vector<std::string>* v)
 {
 	uint64 h = 0x4E4554;
+	uint8 gw[8];
+	if (g_netDraw)
+	{
+		memcpy(gw, memory_base + NET_GW, 8);          // 0123: the draw side's node pointer isn't in the game's checksum (G's isn't either)
+		memset(memory_base + NET_GW, 0, 8);
+	}
 	for (auto& r : s_rbRegions)
 		for (uint32 p = r.pstart; p < r.pend; p += RB_PAGE)
 			RbSpans(p, [&](uint32 o, uint32 l) { h = HashBytes(memory_base + p + o, l, h); });
+	if (g_netDraw)
+		memcpy(memory_base + NET_GW, gw, 8);
 	if (v)
 		*v = { fmt::format("test frame={} h={:016x}", s_frame, h) };
 	uint32 cs = (uint32)(h ^ (h >> 32));
@@ -3326,7 +3337,42 @@ static void NetStep(PPCInterpreter_t& cpu, uint64 k, bool rerun)
 	s_rbInStepNow = false;
 }
 
-// frames first .. last the way Rb_OnStepEnd's net branches run them (batches re-run at once)
+// 0123: a draw side after each step return (with g_netDraw): NU's command manager modelled outside the snapshot, its two halves
+// used in turn by the draw passes, and the game's state (in the snapshot) holding the node its last draw pass built (twice: the
+// value and its complement, so a step's random write over it is told apart). A draw pass that finds the node it holds in the half
+// it is about to rebuild is a stale one (run 67's garbled draws and crash)
+static uint64 g_cmStale = 0, g_cmDraws = 0, g_cmClobbered = 0;
+static void NetCmInit(uint32 half)
+{
+	memset(memory_base + NET_CM, 0, 0x130);
+	memory_writeU32(NET_CM + 0x2C, NET_CMHALF);
+	memory_writeU32(NET_CM + 0x30, NET_CMBUF);
+	memory_writeU32(NET_CM + 0x34, NET_CMBUF + NET_CMHALF);
+	memory_writeU32(NET_CM + 0x38, half);
+	memory_writeU32(NET_CM + 0x3C, NET_CMBUF + half * NET_CMHALF);
+	memory_writeU32(NET_CM + 0x40, NET_CMBUF + (half + 1) * NET_CMHALF);
+	g_cmStale = g_cmDraws = g_cmClobbered = 0;
+}
+static void NetDraw(uint64 k)
+{
+	if (!g_netDraw)
+		return;
+	g_cmDraws++;
+	const uint32 h = memory_readU32(NET_CM + 0x38), held = memory_readU32(NET_GW), base = NET_CMBUF + h * NET_CMHALF;
+	if (held && memory_readU32(NET_GW + 4) != ~held)
+		g_cmClobbered++;
+	else if (held && (held < base || held >= base + NET_CMHALF))
+		g_cmStale++;                                  // what it holds is in the half this pass rebuilds
+	const uint32 nh = h ^ 1, nb = NET_CMBUF + nh * NET_CMHALF, node = nb + (uint32)((k * 0x40) % (NET_CMHALF / 2));
+	memory_writeU32(NET_CM + 0x38, nh);
+	memory_writeU32(NET_CM + 0x3C, node + 0x40);
+	memory_writeU32(NET_CM + 0x40, nb + NET_CMHALF);
+	memory_writeU32(NET_GW, node);
+	memory_writeU32(NET_GW + 4, ~node);
+}
+
+// frames first .. last the way Rb_OnStepEnd's net branches run them (batches re-run at once); 0123: each step return's draw side
+// after it (a restore resumes before the draw side of the frame before its save point)
 static void NetRun(PPCInterpreter_t& cpu, uint64 first, uint64 last)
 {
 	for (uint64 k = first; k <= last; k++)
@@ -3338,8 +3384,12 @@ static void NetRun(PPCInterpreter_t& cpu, uint64 first, uint64 last)
 		RbNetAfterSave(k);
 		RbNetBoundary(k);
 		if (!s_rbRerun)
+		{
+			NetDraw(k);
 			continue;
+		}
 		CHECK(s_rbToFrame == k && s_rbCorrecting);
+		NetDraw(s_rbFromFrame - 1);
 		for (uint64 j = s_rbFromFrame; j <= s_rbToFrame; j++)
 		{
 			RbRec(j).kind = RBK_CORRECTED;
@@ -3349,6 +3399,7 @@ static void NetRun(PPCInterpreter_t& cpu, uint64 first, uint64 last)
 			RbNetAfterSave(j);
 			if (j == s_rbToFrame)
 				RbFinish(&cpu);
+			NetDraw(j);
 		}
 		CHECK(!s_rbRerun);
 	}
@@ -3377,6 +3428,12 @@ static void NetSetup(uint64 frames)
 	RbNetSessionReset();
 	s_netChecksumFn = NetTestChecksum;
 	g_netCorruptAt = -1;
+	s_rbEvenMode = RB_EVEN_ON;                        // 0123: the default (no command manager found: the frame count decides)
+	s_rbNuCm = 0;
+	s_rbNuCmFixed = true;
+	s_rbEvenP0 = 0;
+	s_rbEvSame = s_rbEvOther = s_rbEvUnknown = s_rbEvMade = s_rbEvOdd = s_rbEvAgree = s_rbEvDisagree = 0;
+	s_rbEvCsSame = s_rbEvCsDiffer = s_rbEvOddFirst = s_rbEvAfterSame = s_rbEvAfterOther = 0;
 	s_sessionIndex = 3;
 	NetTape((uint32)frames + 2);
 	s_tapeMode = 2;
@@ -3411,13 +3468,14 @@ static void TestNet0120()
 			}
 		return bad == 0;
 	};
-	// the stress session: a load every frame from its fifth, three frames re-run, the same game
+	// the stress session: a load every frame from its fifth, three frames re-run (0123: four, one more before each), the same game
 	NetSetup(N);
 	NetRun(cpu, 1, N);
 	CHECK(s_net.Active() && s_netF0 == 2);
 	const auto& st = s_net.GetStats();
 	CHECK(st.loads == N - 5 && s_netSt.batches == st.loads && st.declined == 0 && st.rollingFrames == 3 * st.loads);
-	CHECK(s_rbSt.rollbacks == st.loads && s_rbSt.rerunFrames == 3 * st.loads && s_rbSt.byteDiffs == 0 && s_rbMergedRefused == 0);
+	CHECK(s_rbSt.rollbacks == st.loads && s_rbSt.rerunFrames == 4 * st.loads && s_rbSt.byteDiffs == 0 && s_rbMergedRefused == 0);
+	CHECK(s_rbEvMade == st.loads && s_rbEvUnknown == st.loads && s_rbEvCsSame == st.loads && s_rbEvCsDiffer == 0 && s_rbEvOdd == 0);
 	CHECK(s_netSt.tokenBad == 0 && s_netSt.inputBad == 0 && s_netSt.desyncs == 0 && s_netSt.padDiffer == 0 && s_netSt.padMissing == 0);
 	CHECK(s_netSt.padFed == 2 * (N - 1) && s_net.Pending() == 1 && st.answeredLater + 1 == st.deferredSaves); // frame N + 1's save waits
 	CHECK(same(straight));
@@ -3543,6 +3601,199 @@ static void TestResHeap0122()
 	g_resHeapBumpAt = -1;
 	s_rbResHeapOn = false;
 	memset(memory_base + RB_RESHEAP, 0, RB_RESHEAP_SIZE);
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_frame = 0;
+}
+// 0123: run 67's P194 (a correction at every update, three frames re-run) garbled draws and crashed after 3581 frames: the re-run
+// draw passes left NU's command manager (outside the snapshot) on the other half of its buffer from the one the restored state was
+// built with. The soak: a stress session as long as a match (3700 frames, a correction at every update), with the command
+// manager modelled (NetDraw): with 0123 every batch goes back one frame further, no draw pass finds a stale node, GekkoNet's tokens
+// stay good, the state ends as the run without the session's; with it off every batch leaves a stale node and the state parts.
+// Then its pick's rules one by one, the command manager found from its thread, and its setting.
+static void TestEven0123()
+{
+	PPCInterpreter_t cpu{};
+	const uint64 N = 3700;
+	auto Same = [](const std::vector<uint8>& want) { // as TestNet0120's: the regions' bytes, the left-out ones aside
+		const std::vector<uint8> now = Snap();
+		uint64 bad = 0;
+		for (auto& r : s_rbRegions)
+			for (uint32 a = r.pstart; a < r.pend; a++)
+			{
+				const size_t i = (size_t)(r.firstPage + (a - r.pstart) / RB_PAGE) * RB_PAGE + (a & (RB_PAGE - 1));
+				if (!Excluded(a))
+					bad += now[i] != want[i];
+			}
+		return bad == 0;
+	};
+	g_netDraw = true;
+	// the run without the session: a draw pass after every step
+	NetSetup(N);
+	NetCmInit(0);
+	s_rbMode = RB_SAVE;
+	for (uint64 k = 1; k <= N; k++)
+	{
+		NetStep(cpu, k, false);
+		RbSave(k + 1, true);
+		NetDraw(k);
+	}
+	CHECK(g_cmStale == 0 && g_cmDraws == N);
+	const std::vector<uint8> straight = Snap();
+	const uint32 straightHalf = memory_readU32(NET_CM + 0x38);
+	// the soak: the halves read from the command manager's object (as at every save in the game)
+	auto soak = [&](int mode, bool measured, const char* what) {
+		NetSetup(N);
+		NetCmInit(0);
+		s_rbEvenMode = mode;
+		s_rbNuCm = measured ? NET_CM : 0;
+		RbSave(1, true);                              // the first save again, with the half
+		NetRun(cpu, 1, N);
+		const auto& st = s_net.GetStats();
+		CHECK(s_net.Active() && st.loads == N - 5 && s_netSt.batches == st.loads && st.declined == 0 && s_netSt.desyncs == 0 && s_netSt.tokenBad == 0);
+		printf("0123 (%s): %llu batches, %llu frames re-run, %llu draw passes, stale nodes found %llu (clobbered %llu); halves the save point's / "
+			"other / not known %llu / %llu / %llu, frames added %llu\n", what, (unsigned long long)s_netSt.batches, (unsigned long long)s_rbSt.rerunFrames,
+			(unsigned long long)g_cmDraws, (unsigned long long)g_cmStale, (unsigned long long)g_cmClobbered, (unsigned long long)s_rbEvSame,
+			(unsigned long long)s_rbEvOther, (unsigned long long)s_rbEvUnknown, (unsigned long long)s_rbEvMade);
+		return st.loads;
+	};
+	{
+		const uint64 loads = soak(RB_EVEN_ON, true, "on, the halves read");
+		CHECK(s_rbSt.rollbacks == loads && s_rbSt.rerunFrames == 4 * loads && s_rbSt.byteDiffs == 0);
+		CHECK(s_rbEvOther == loads && s_rbEvSame == 0 && s_rbEvUnknown == 0 && s_rbEvAgree == loads && s_rbEvDisagree == 0);
+		CHECK(s_rbEvMade == loads && s_rbEvOdd == 0 && s_rbEvAfterSame == loads && s_rbEvAfterOther == 0);
+		CHECK(s_rbEvCsSame == loads && s_rbEvCsDiffer == 0);
+		CHECK(g_cmStale == 0 && g_cmDraws == N + 4 * loads);
+		CHECK(Same(straight) && memory_readU32(NET_CM + 0x38) == straightHalf);
+		RbNetEnd("the test's end");
+	}
+	{
+		const uint64 loads = soak(RB_EVEN_ON, false, "on, the frame count");
+		CHECK(s_rbSt.rerunFrames == 4 * loads && s_rbEvUnknown == loads && s_rbEvMade == loads && s_rbEvCsSame == loads);
+		CHECK(g_cmStale == 0 && Same(straight));
+		RbNetEnd("the test's end");
+	}
+	{
+		const uint64 loads = soak(RB_EVEN_COUNT, true, "count");
+		CHECK(s_rbSt.rerunFrames == 3 * loads && s_rbEvOther == loads && s_rbEvMade == 0 && s_rbEvAfterOther == loads);
+		// every batch's first draw pass finds a stale node (but where a step's write hit the pointer: not looked at), the state parts
+		CHECK(g_cmStale <= loads && g_cmStale + g_cmClobbered >= loads && !Same(straight));
+		RbNetEnd("the test's end");
+	}
+	{
+		const uint64 loads = soak(RB_EVEN_OFF, true, "off");
+		CHECK(s_rbSt.rerunFrames == 3 * loads && s_rbEvOther == 0 && s_rbEvMade == 0 && s_rbEvAfterSame + s_rbEvAfterOther == 0);
+		CHECK(g_cmStale <= loads && g_cmStale + g_cmClobbered >= loads && !Same(straight));
+		RbNetEnd("the test's end");
+	}
+	{
+		// CEMU_SMASH4_NET_CHECK=2 (P195's): one frame re-run at each load, two with 0123
+		NetSetup(400);
+		NetCmInit(0);
+		s_netCfg.checkDistance = 2;
+		s_netReach = 2;
+		s_rbNuCm = NET_CM;
+		RbSave(1, true);
+		NetRun(cpu, 1, 400);
+		const auto& st = s_net.GetStats();
+		CHECK(st.loads > 300 && st.rollingFrames == st.loads && s_netSt.batches == st.loads && s_rbSt.rerunFrames == 2 * st.loads);
+		CHECK(s_rbEvMade == st.loads && g_cmStale == 0 && s_netSt.desyncs == 0 && s_netSt.tokenBad == 0);
+		printf("0123 (check distance 2): %llu loads of one frame, %llu frames re-run, stale nodes %llu\n", (unsigned long long)st.loads,
+			(unsigned long long)s_rbSt.rerunFrames, (unsigned long long)g_cmStale);
+		RbNetEnd("the test's end");
+	}
+	g_netDraw = false;
+	// the pick's rules (the ring as the last soak left it: save points 396 .. 401 held, all whole and parked)
+	{
+		const uint64 K = 400, p0 = 398;                   // three frames re-run
+		const uint32 h = memory_readU32(NET_CM + 0x38);
+		for (uint64 f = 396; f <= 401; f++)
+			RbRec(f).cmHalf = (sint8)(((f & 1) ? 1 : 0) ^ h ^ (401 & 1)); // the half alternating, save point 401's the one in use
+		s_rbEvenMode = RB_EVEN_ON;
+		CHECK(RbRec(398).cmHalf != (sint8)h && RbRec(397).cmHalf == (sint8)h);
+		CHECK(RbEvenPick(p0, K) == p0 - 1 && s_rbEvenP0 == p0);
+		CHECK(RbEvenPick(p0 + 1, K) == p0 + 1 && s_rbEvenP0 == 0);  // two frames: the same half, as asked
+		s_rbParkNames = { "core0_scene_render" };
+		RbRec(397).parked = false;
+		const uint64 odd = s_rbEvOdd;
+		CHECK(RbEvenPick(p0, K) == p0 && s_rbEvOdd == odd + 1);       // the earlier save point taken with a render thread busy
+		RbRec(397).parked = true;
+		RbRec(397).foreignAtStart = RbRec(398).foreignAtStart + 1;
+		CHECK(RbEvenPick(p0, K) == p0 && s_rbEvOdd == odd + 2);       // a heap change in frame 397 the batch's checks wouldn't see
+		RbRec(397).foreignAtStart = RbRec(398).foreignAtStart;
+		RbRec(397).cmHalf = (sint8)(h ^ 1);
+		CHECK(RbEvenPick(p0, K) == p0 && s_rbEvOdd == odd + 3);       // its half isn't the one in use either
+		RbRec(397).cmHalf = (sint8)h;
+		s_rbParkNames.clear();
+		s_rbEvenMode = RB_EVEN_COUNT;
+		CHECK(RbEvenPick(p0, K) == p0 && s_rbEvenP0 == 0);
+		s_rbEvenMode = RB_EVEN_ON;
+		s_rbNuCm = 0;                                     // not known: the frame count (3: one more; 2: as asked)
+		CHECK(RbEvenPick(p0, K) == p0 - 1 && RbEvenPick(p0 + 1, K) == p0 + 1);
+		CHECK(RbEvenPick(K - s_rbRingSize + 3, K) == K - s_rbRingSize + 3); // the ring holds no earlier save point
+	}
+	// the command manager's object: checked before use, found from its thread waiting on its condition (0x120 into it)
+	{
+		NetCmInit(1);
+		int hh = -1;
+		CHECK(RbNuCmValid(NET_CM, &hh) && hh == 1);
+		memory_writeU32(NET_CM + 0x38, 2);
+		CHECK(!RbNuCmValid(NET_CM));
+		memory_writeU32(NET_CM + 0x38, 1);
+		memory_writeU32(NET_CM + 0x3C, NET_CMBUF);        // the write pointer in the other half
+		CHECK(!RbNuCmValid(NET_CM));
+		NetCmInit(1);
+		memory_writeU32(NET_CM + 0x34, NET_CMBUF + 0x20000);
+		CHECK(!RbNuCmValid(NET_CM) && !RbNuCmValid(0x100));
+		NetCmInit(1);
+		s_rbNuCmFixed = false;
+		s_rbNuCm = 0;
+		s_rbCmThread = 0;
+		CHECK(RbNuCmHalf() == -1);                        // no such thread
+		const uint32 t = 0x40200000, name = 0x40201000, cond = NET_CM + 0x120;
+		memset(memory_base + t, 0, sizeof(OSThread_t));
+		strcpy((char*)memory_base + name, "NU::CommandManager");
+		auto* o = (OSThread_t*)(memory_base + t);
+		o->threadName = (const char*)(memory_base + name);
+		o->state = OSThread_t::THREAD_STATE::STATE_WAITING;
+		memory_writeU32(cond, 0x634E6456);                // 'cNdV'
+		o->currentWaitQueue = (coreinit::OSThreadQueueInternal*)(memory_base + cond + 0xC);
+		activeThread[0] = t;
+		activeThreadCount = 1;
+		CHECK(RbNuCmHalf() == 1 && s_rbNuCm == NET_CM);
+		memory_writeU32(cond, 0);                         // once found it's read directly
+		CHECK(RbNuCmHalf() == 1);
+		s_rbNuCm = 0;
+		CHECK(RbNuCmHalf() == -1);                        // not a condition: not taken
+		activeThreadCount = 0;
+		s_rbCmThread = 0;
+		s_rbNuCmFixed = false;
+		s_rbNuCm = 0;
+		s_rbEvenMode = RB_EVEN_OFF;
+		CHECK(RbNuCmHalf() == -1);                        // off: not read
+	}
+	// CEMU_SMASH4_RB_EVEN
+	{
+		unsetenv("CEMU_SMASH4_RB_EVEN");
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbEvenMode == RB_EVEN_ON);
+		setenv("CEMU_SMASH4_RB_EVEN", "count", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbEvenMode == RB_EVEN_COUNT);
+		setenv("CEMU_SMASH4_RB_EVEN", "0", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbEvenMode == RB_EVEN_OFF);
+		unsetenv("CEMU_SMASH4_RB_EVEN");
+		s_settings.clear();
+		Rb_ReadSettings();
+	}
+	s_rbEvenMode = RB_EVEN_OFF;
+	memset(memory_base + NET_CM, 0, 0x130);
 	s_netChecksumFn = nullptr;
 	s_rbMode = RB_OFF;
 	s_tapeMode = 0;
@@ -4097,6 +4348,7 @@ int main()
 	TestNetSettings();                                   // 0120
 	TestNet0120();
 	TestResHeap0122();                                   // 0122
+	TestEven0123();                                      // 0123
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
