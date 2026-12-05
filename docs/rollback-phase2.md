@@ -2823,3 +2823,20 @@ P185, FXDRAWS. Send every `P185_` to `P187_` file, zipped.
 **What it decides:** the G checksum identical to P1's through the match in all three; P185's batch-frame views equal to P181's (41 of
 41 in run 63); the startup log's `0069: ... (CEMU_SMASH4_RB_EFT_VIEWBIND=fresh, 0070's default)`, byte check, draw tracking and the
 refs file off; the late presents as in run 63.
+
+### Run 64's results
+
+The user: "P185: No issues whatsoever. P186: No issues whatsoever. P187: No issues whatsoever." **0070's defaults alone give run
+63's result.**
+
+- **Gameplay**: the G checksum matched P1's on every match frame in all three (first mismatch 3950, 3949 in P187: after the match,
+  as in every run since P155). P186 `RB 1 totals`: 421 rollbacks, 1,684 frames rerun, g_mismatches 0, byte_diffs 0, skipped 0;
+  P187: 701 rollbacks, 1,402 frames rerun, 0 / 0 / 0. Saves 0.34 ms, restores 1.8 - 2.1 ms, reruns 0.68 - 0.70 ms a frame.
+- **The defaults**: each startup log shows `0069: ... (CEMU_SMASH4_RB_EFT_VIEWBIND=fresh, 0070's default)` with no bat setting it.
+  Fresh copies: P185 81 / reused 81, P186 81 / 81, P187 92 / 92; no room 0 and left on the ring 0 in all three.
+- **Draws** (`compare_fxdraws.py P185 P181`): 1,321 of 13,823 differ from P181, spread evenly over GPU frames 0 - 3 after a
+  restore (318 / 345 / 320 / 338), none extra in the frame drawn during a batch: the same picture as P180 in run 63 (1,260; the
+  particles' random course and the shaders that differ between runs without rollbacks too).
+- **Speed**: frame time average 16.6 - 16.7 ms in all three; no late presents logged in the probe.
+
+**Phase 2 is complete.** Next: phase 3 (`docs/rollback-phase3.md`), stage 0 (the fold) first.
