@@ -32,6 +32,18 @@ SOCKET_LUM, his y 22.31 - 22.93, x +-0.71), taken through the block's transform 
 widening), so it sits on the block's back where the paint shows it, moved up with the stretch. (On his head the
 knot's own middle is at y 22.32, the bottom of the socket and of the kept block: taken as it was it hung half below
 the block.)
+v5 (the user: "remove the dark shadow from the topknot", "make the edges of the block reach Kirby's skin"):
+- the shadow: the dark paint behind the topknot (the socket's black patch on the back wall, its dark-grey surround and
+  the socket tube inside the block) is painted over from the cement around it (v2's fill), only there: the texels
+  darker than SHADOW_LUM that only the block's back half uses (its triangles behind the middle, z < 0, not the top
+  face; rasterised in UV, less the texels any other kept triangle uses). The top face, the eye sockets, the side
+  holes and the topknot's own texture are his.
+- the skin: each vertex of the walls' bottom edge (the cut, less than EDGE above BOTTOM) goes straight down onto
+  Kirby's body sphere (SPHERE) at its own x / z, SINK into it (where the sphere is already above the edge - the middle
+  of the front and back walls - it stays); the corners, which stand just outside the sphere's footprint (no skin
+  under them), are first pulled in to REACH_D from its axis (0.34 at most, the bottom edge only). Only the bottom row
+  of triangles stretches; everything above the edge (the sockets, the holes, the top, the width 8.0, the topknot)
+  stays.
 Placement (kirby_copy_hats.py): the hat's vertices are offsets in Kirby's world frame from the bone the game puts a hat
 on (BodyBN, y 5.17), Kirby's body sphere centre y 5.28, radius 4.70; the block is scaled about its top's centre. One
 texture set for every costume (the port's c00: his other costumes are colours of his suit, not of his head).
@@ -59,6 +71,10 @@ STRETCH = 1.5           # v3: the block stretched up (Y only) about its bottom: 
 WIDEN = 8.0 / 7.0       # v4: the block widened (X only) about its middle: 7.0 -> 8.0
 KNOT_SCALE = 0.6        # the topknot: SCALE x this (at SCALE alone it reached twice Kirby's radius behind him: v1)
 SOCKET_LUM = 80         # the head's back vertices darker than this: the socket the topknot plugs into
+SHADOW_LUM = 140        # v5: texels darker than this on the back wall / the socket tube: painted over (as v2's fill)
+EDGE = 0.15             # v5: the walls' bottom edge: the vertices less than this above BOTTOM
+REACH_D = 4.45          # v5: the bottom edge's corners pulled in to this far from the sphere's axis (else no skin under)
+SINK = 0.05             # v5: the bottom edge this far into the skin
 TEX_BASE = 0x40C8F000
 SIZES = {HEAD_TEX: 512, NORMAL_TEX: 64, KNOT_TEX: 256}
 SPHERE = (np.array([0.0, 5.28 - 5.17, 0.07]), 4.70)     # Kirby's body sphere in the hat frame
@@ -113,6 +129,20 @@ def place(v):
     return q
 
 
+def to_skin(q):
+    """v5: the walls' bottom edge onto Kirby's body sphere (straight down; the corners pulled in to REACH_D first)"""
+    c, r = SPHERE
+    out = q.copy()
+    edge = q[:, 1] < BOTTOM + EDGE
+    h = q[edge][:, [0, 2]] - c[[0, 2]]
+    d = np.linalg.norm(h, axis=1)
+    h *= np.minimum(1.0, REACH_D / np.maximum(d, 1e-6))[:, None]
+    skin = c[1] + np.sqrt(np.maximum(r * r - (h ** 2).sum(1), 0.0)) - SINK
+    out[edge, 0], out[edge, 2] = c[0] + h[:, 0], c[2] + h[:, 1]
+    out[edge, 1] = np.minimum(q[edge, 1], skin)
+    return out
+
+
 def frames(p, used, st):
     """normals / tangents / bitangents under a per-axis stretch st"""
     nrm = unit(p.rnrm[used] / st)           # a normal takes the inverse stretch, a tangent the stretch
@@ -165,7 +195,7 @@ def pieces(cem_dir, head):
         remap = {v: i for i, v in enumerate(used)}
         src = p.rpos[used]
         if tex == HEAD_TEX:
-            pos = place(src)
+            pos = to_skin(place(src))
             nrm, tan, bit = frames(p, used, np.array([WIDEN, STRETCH, 1.0]))
         else:                           # the topknot: its own shape, on the block's back
             front = src[:, 2].max()
@@ -177,6 +207,52 @@ def pieces(cem_dir, head):
         out.append((tex, pos, nrm, tan, bit, p.uvs[0][used], col,
                     np.array([[remap[v] for v in t] for t in tris], np.int64).ravel()))
     return out
+
+
+def back_shadow(cem_dir, img):
+    """v5: (the head texture's texels to paint over: darker than SHADOW_LUM, used only by the block's back half; every
+    texel darker than SHADOW_LUM: the fill takes none of them, so no dark paint nearby bleeds back in)"""
+    from PIL import Image, ImageDraw
+    h, w = img.shape[:2]
+    back, rest = Image.new('L', (w, h)), Image.new('L', (w, h))
+    db, dr = ImageDraw.Draw(back), ImageDraw.Draw(rest)
+    for p, tex in kept(cem_dir):
+        if tex != HEAD_TEX:
+            continue
+        for t in triangles(p.idx, p.strip):
+            t = list(t)
+            if p.rpos[t, 1].min() < HEAD_CUT:
+                continue
+            uv = [(u * w, v * h) for u, v in p.uvs[0][t]]
+            behind = p.rpos[t, 2].max() < 0.0 and p.rpos[t, 1].max() < TOP[1]
+            (db if behind else dr).polygon(uv, fill=255)
+    lum = img[..., :3].astype(np.float64) @ [0.299, 0.587, 0.114]
+    return (np.asarray(back) > 0) & ~(np.asarray(rest) > 0) & (lum < SHADOW_LUM), lum < SHADOW_LUM
+
+
+def fill(img, hole, rounds=400):
+    """img with the hole's texels filled in from the texels around them (neighbour averaging, then smoothed)"""
+    out = img.astype(np.float64).copy()
+    known = ~hole
+    rgb = out[..., :3]
+    rgb[hole] = 0
+    for _ in range(rounds):
+        if known.all():
+            break
+        s = np.zeros_like(rgb)
+        n = np.zeros(known.shape)
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+            k = np.roll(np.roll(known, dy, 0), dx, 1)
+            s += np.roll(np.roll(rgb, dy, 0), dx, 1) * k[..., None]
+            n += k
+        grow = ~known & (n > 0)
+        rgb[grow] = s[grow] / n[grow][:, None]
+        known = known | grow
+    for _ in range(20):
+        s = sum(np.roll(np.roll(rgb, dy, 0), dx, 1) for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)))
+        rgb[hole] = s[hole] / 4.0
+    out[..., :3] = rgb
+    return np.clip(np.round(out), 0, 255).astype(np.uint8)
 
 
 def textures(cem_dir, tmpl_dir):
@@ -200,7 +276,10 @@ def textures(cem_dir, tmpl_dir):
 
 def build(cem_dir, tmpl_dir, out_dir, log=print):
     texs, metal = textures(cem_dir, tmpl_dir)
-    parts = pieces(cem_dir, texs[HEAD_TEX])
+    parts = pieces(cem_dir, texs[HEAD_TEX])         # (the socket found on his own paint)
+    shadow, dark = back_shadow(cem_dir, texs[HEAD_TEX])
+    texs[HEAD_TEX] = np.where(shadow[..., None], fill(texs[HEAD_TEX], dark), texs[HEAD_TEX])   # filled from cement only
+    log('the shadow behind the topknot: %d texels painted over' % shadow.sum())
     mat = nud.read(os.path.join(tmpl_dir, 'model.nud'))[0].polygons[0].materials[0]
     mmat = nud.read(os.path.join(tmpl_dir, 'metal.nud'))[0].polygons[0].materials[0]
     assert len(mat.textures) == 3 and len(mmat.textures) == 4
@@ -244,6 +323,10 @@ def build(cem_dir, tmpl_dir, out_dir, log=print):
         'Kirby\'s body sphere; half width %.2f; textures 0x%08X + 0x80 x NN' % (
             len(parts), len(allp), np.round(allp.min(0), 2).tolist(), np.round(allp.max(0), 2).tolist(),
             100 * inside, half, TEX_BASE))
+    head = np.concatenate([q[1] for q in parts if q[0] == HEAD_TEX])
+    gap = [np.linalg.norm(v - c) - r for v in head if v[1] < BOTTOM + EDGE]
+    log('the bottom edge: lowest y %.2f (the old bottom %.1f), its distance off the skin %.3f .. %.3f' % (
+        head[:, 1].min(), BOTTOM, min(gap), max(gap)))
     return parts
 
 
