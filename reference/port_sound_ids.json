@@ -152,6 +152,21 @@
     "snd_vc_Cementoss": 46225,
     "snd_vc_Cementoss_ouen": 46226
    }
+  },
+  "gigamac": {
+   "kind": "0x49",
+   "cap": "Gigamac",
+   "base": "littlemac",
+   "alias": {
+    "se": 2062,
+    "vc": 6057,
+    "ouen": 6093
+   },
+   "banks": {
+    "snd_se_Gigamac": 46256,
+    "snd_vc_Gigamac": 46257,
+    "snd_vc_Gigamac_ouen": 46258
+   }
   }
  }
 }

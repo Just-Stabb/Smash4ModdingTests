@@ -113,13 +113,24 @@ def common(tmp, rpx):
 
     size = 0x10 + 4 * nval
     i44 = K.sound_record('csb', 0x47)
+    _cap, kinds = K.load_spec(K.SPEC)
+    last = max(K.sound_record('csb', r['kind']) for r in kinds)     # the default run adds every extra kind's record
     for args in ((), ('--only', 'master')):
         r, new = run(*args)
         ok = r.returncode == 0 and new is not None
         n2 = struct.unpack_from('<H', new, 10)[0] if ok else 0
-        check(ok and n2 == len(allr) + 1 and new[0xC:len(d)] == d[0xC:] and new[0xC + size * i44:] == bytes(zss),
+        check(ok and n2 == (last + 1 if not args else len(allr) + 1) and new[0xC:len(d)] == d[0xC:]
+              and new[0xC + size * i44:0xC + size * (i44 + 1)] == bytes(zss),
               'common %s: Byleth\'s record 0x%X added (ZSS\'s), Squirtle\'s own 0x43 and every other byte kept'
               % (' '.join(args) or '(default)', i44))
+    gm = [r for r in kinds if r['name'] == 'gigamac']
+    if gm:
+        r, new = run('--only', 'gigamac', '--voices', 'Gigamac=82C0018,82C0019,82C0012')
+        i = K.sound_record('csb', gm[0]['kind'])
+        lm = recs[names.index('Littlemac')]
+        want = bytes(lm[:0x10]) + struct.pack('<3I', 0x082C0018, 0x082C0019, 0x082C0012) + bytes(lm[0x1C:])
+        check(r.returncode == 0 and new[0xC + size * i:0xC + size * (i + 1)] == want and new[0xC:len(d)] == d[0xC:],
+              'common --only gigamac --voices: Little Mac\'s record with the three voices given (his chant kept)')
     r, new = run('--replace')
     check(r.returncode != 0 and new is None, 'common --replace without --only: refused')
     r, new = run('--only', 'pzenigame', '--replace')

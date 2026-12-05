@@ -2641,6 +2641,15 @@ copy animations, hat, effects and sounds; no KO punch; trait Juggernaut (`newcop
 Giga Mac's when the match has him and no Little Mac (`gmcopy_guess()`). Tests: `tools/kirby_newcopy_test.py`
 gigamac_tests (MSC), `tools/gigamac_css_test.py` (executable). Details: `fighters/littlemacg/README.md` "Kirby's copy".
 
+**GigaMac v3:** Giga Mac is his own kind `0x49` (fighter/gigamac, `fighters/gigamac/README.md`); `0x3C` is vanilla
+again. The executable's copy list is `tools/gigamac_copy_cave.py` (v2's list with the one row `0x49` -> Little Mac's
+copy, marker `0x49`; v2's cave and its test retired, git history), and `kirby.c` follows: `gmcopy_guess()` /
+`gmcopy_kind()` / `newcopy_real_kind()` / `kirby_copy_trait()` take `0x49`, `gmcopy_motion()` is the identity (kind
+`0x49` plays Little Mac's motion table, so his game scripts sit at Little Mac's slots), and the KO punch is allowed
+again (Giga Mac has Little Mac's KO meter and KO Uppercut now): Kirby's KO Uppercut with the Giga Mac copy runs
+Giga Mac's own KO Uppercut script (his hitboxes). A `0x3C` marker (an old save) maps to Little Mac's copy. Tests:
+`tools/kirby_newcopy_test.py` gigamac_tests, `tools/gigamac_test.py` (executable).
+
 ## Added: Cementoss copy (Kirby_Cementoss_copy_v1)
 
 User: "Kirby should be able to take Cementoss's copy ability." Cementoss (kind `0x48`, on Mario's base, trait Shooter).

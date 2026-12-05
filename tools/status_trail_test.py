@@ -98,7 +98,7 @@ SM = lambda acc: acc + 0x200                                 # noqa: E731
 WM = lambda acc: acc + 0x400                                 # noqa: E731
 EM, EVT = HEAP + 0x8000, HEAP + 0x9000                       # an EffectModule, its vtable (a copy of a real one)
 LOG = HEAP + 0xA000                                          # +0 status calls (+4 n: kind), +0x100 trails made,
-STUBS = 0x04C18000              # (in b's reach of the game's code)  # +0x104 trails ended (+0x108 n: r4, r5), +0x200 action ends
+STUBS = 0x04C20000              # (in b's reach of the game's code; past a text grown to 0x04C1C000 + the test's 0x4000)  # +0x104 trails ended (+0x108 n: r4, r5), +0x200 action ends
 SCRIPT, STATE, CTX, TABLE, PARAMS = HEAP + 0x10000, HEAP + 0x11000, HEAP + 0x11100, HEAP + 0x11200, HEAP + 0x11300
 
 

@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""GigaMac v3's executable, reproducibly: kind 0x49 (Giga Mac, fighter/gigamac, base Little Mac) and the caves that
+go with it, laid on the user's gkb23_cem18 + status trail (sha1 0dd953f0...). One command, every step's arguments kept:
+
+  python3 tools/gigamac_exe_build.py BASE.rpx WORKDIR      -> WORKDIR/cross_f.rpx (+ WORKDIR/stepN_*.args, .rpx)
+
+Steps (fighters/gigamac/README.md "Executable"):
+1. kind_expand.py / base_effects_cave.py / base_customs_cave.py with the "gigamac" record of tools/extra_kinds.json, run
+   on BASE as on a virtual base (tools/kind_expand_incremental.py build; the old spec = extra_kinds.json without it;
+   --list: Byleth's and Cementoss's article lists where tools/weapon_expand_append.py put them). Adding a kind re-lays
+   kind_expand's whole cave (0x04BA0000 - 0x04BAD6FC with nine kinds: below costume_group_cave's 0x04BAD800), which
+   natively gives character id 67 its name ("Gigamac"), its save record and the random scan's entry; base_customs maps
+   id 67 to Little Mac's custom moves; base_effects loads Little Mac's effect banks with kind 0x49.
+2. the words other caves wrote into kind_expand's region, at the new places (the incremental build lists them as the
+   words the old spec doesn't reproduce): Greninja's descriptor case (tools/gekkouga_clone_cave.py DESC_TABLE + 4 x
+   0x30 = his case) and kirby_copy_pool_cave.py's two hooks on Sephiroth's vl load / unload cases (the same stubs; the
+   tool itself can't run on this chain any more: the reserved weapon kinds 0x1A1 - 0x1A4 break its owner scan).
+3. tools/sound_alias_cave.py's table row for 0x49 (reference/port_sound_ids.json "gigamac": se 2062 / vc 6057 Giga Mac's
+   transformation banks' rows, cheer 6093 Little Mac's): only that row's words differ.
+4. tools/gigamac_copy_cave.py (Kirby copies Giga Mac as Little Mac's copy, marker 0x49).
+5. tools/kirby_cem_copy_cave.py (Kirby copies Cementoss).
+The status trail (status_trail_cave.py) and Mewtwo's cave are BASE's and untouched (no step hooks the panel chain).
+"""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import kind_expand as K  # noqa: E402
+
+BASE_SHA1 = '0dd953f0207edf111293bfadfbbbe73e01226414'
+LISTS = ['0x47=0x04B9C728', '0x48=0x04BFE1B0']      # Byleth's / Cementoss's article lists (weapon_expand_append.py)
+NEW = 'gigamac'
+GK_KIND, GK_DESC_CASE = 0x30, 0x04BF49E0             # Greninja's descriptor case (gekkouga_clone_cave.py)
+POOL_LO, POOL_HI = 0x04BAFA00, 0x04BB0000            # kirby_copy_pool_cave.py's region
+DESC_SWITCH = 0x02E43150                             # lis r0, hi / ... / addic r0, r0, lo (+8): the descriptor table
+VL_LOAD_SWITCH, VL_UNLOAD_SWITCH = 0x02EA6C9C, 0x02EA5DAC
+VL_UNLOAD_TAIL = 0x02EA6AF4
+
+
+def sha1(p):
+    return hashlib.sha1(open(p, 'rb').read()).hexdigest()
+
+
+def sx(v):
+    v &= 0xFFFF
+    return v - 0x10000 if v & 0x8000 else v
+
+
+def table(img, at):
+    return (((img.w(at) & 0xFFFF) << 16) + sx(img.w(at + 8))) & 0xFFFFFFFF
+
+
+def target(at, x):
+    off = x & 0x03FFFFFC
+    return at + (off - 0x04000000 if off & 0x02000000 else off)
+
+
+def branch(at, to, link):
+    return (18 << 26) | ((to - at) & 0x03FFFFFC) | (1 if link else 0)
+
+
+def vl_cases(img, kind):
+    """(load case, the unload case's ending branch address) of a new kind"""
+    load = img.w(table(img, VL_LOAD_SWITCH) + 4 * kind)
+    a = img.w(table(img, VL_UNLOAD_SWITCH) + 4 * kind)
+    for _i in range(64):
+        x = img.w(a)
+        if x >> 26 == 18 and x & 3 == 0 and (target(a, x) == VL_UNLOAD_TAIL or POOL_LO <= target(a, x) < POOL_HI):
+            return load, a
+        a += 4
+    raise AssertionError('kind 0x%X: no end in its vl unload case' % kind)
+
+
+def patch(src, dst, args, argfile):
+    open(argfile, 'w').write(' '.join(args) + '\n')
+    subprocess.run([sys.executable, os.path.join(HERE, 'rpx_patch.py'), src, dst] + args, check=True,
+                   stdout=subprocess.DEVNULL)
+    print('  %s: %d args -> %s (sha1 %s)' % (os.path.basename(argfile), len(args), os.path.basename(dst), sha1(dst)[:8]))
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    base, work = sys.argv[1:]
+    os.makedirs(work, exist_ok=True)
+    if sha1(base) != BASE_SHA1:
+        print('warning: %s is not 0dd953f0 (sha1 %s)' % (base, sha1(base)))
+    spec = json.load(open(K.SPEC))
+    old = dict(spec, kinds=[r for r in spec['kinds'] if r['name'] != NEW])
+    assert len(old['kinds']) == len(spec['kinds']) - 1, 'no "%s" record in %s' % (NEW, K.SPEC)
+    old_path = os.path.join(work, 'kinds_without_%s.json' % NEW)
+    json.dump(old, open(old_path, 'w'), indent=1)
+    kind = int([r for r in spec['kinds'] if r['name'] == NEW][0]['kind'], 0)
+
+    # 1. kind_expand / base_effects / base_customs
+    a1 = os.path.join(work, 'step1_kind_expand.args')
+    out = subprocess.run([sys.executable, os.path.join(HERE, 'kind_expand_incremental.py'), 'build', base, old_path,
+                          K.SPEC, a1, '--list'] + LISTS, check=True, capture_output=True, text=True).stdout
+    print(out.strip())
+    s1 = os.path.join(work, 'step1.rpx')
+    patch(base, s1, open(a1).read().split(), a1)
+
+    # 2. Greninja's descriptor case; kirby_copy_pool's hooks on the moved vl cases
+    b, n = K.Image(base), K.Image(s1)
+    args = []
+    old_desc, new_desc = table(b, DESC_SWITCH), table(n, DESC_SWITCH)
+    assert b.w(old_desc + 4 * GK_KIND) == GK_DESC_CASE, 'Greninja\'s case not in BASE\'s descriptor table'
+    args.append('0x%08X=0x%08X' % (new_desc + 4 * GK_KIND, GK_DESC_CASE))
+    for k in range(0x41, kind):
+        ol, ou = vl_cases(b, k)
+        nl, nu = vl_cases(n, k)
+        x = b.w(ol)
+        if x >> 26 == 18 and x & 3 == 1 and POOL_LO <= target(ol, x) < POOL_HI:
+            args.append('0x%08X=0x%08X' % (nl, branch(nl, target(ol, x), True)))
+        x = b.w(ou)
+        if POOL_LO <= target(ou, x) < POOL_HI:
+            args.append('0x%08X=0x%08X' % (nu, branch(nu, target(ou, x), False)))
+    print('step 2: descriptor table 0x%08X -> 0x%08X; %d words' % (old_desc, new_desc, len(args)))
+    assert len(args) == 3, args
+    s2 = os.path.join(work, 'step2.rpx')
+    patch(s1, s2, args, os.path.join(work, 'step2_moved_words.args'))
+
+    # 3. sound alias row
+    import sound_alias_cave as SA
+    img = K.Image(s2)
+    words, hooks, labels = SA.build()
+    args = ['0x%08X=0x%08X' % (SA.CAVE + 4 * i, x) for i, x in enumerate(words) if img.w(SA.CAVE + 4 * i) != x]
+    args += ['0x%08X=0x%08X' % (at, x) for at, x in sorted(hooks.items()) if img.w(at) != x]
+    row = labels['table'] + 16 * (kind - SA.FIRST_KIND)
+    assert all(row <= int(x.split('=')[0], 16) < row + 16 for x in args), 'sound alias: more than the 0x%X row' % kind
+    s3 = os.path.join(work, 'step3.rpx')
+    patch(s2, s3, args, os.path.join(work, 'step3_sound_alias.args'))
+
+    # 4. Kirby's copy of Giga Mac
+    import gigamac_copy_cave as GC
+    args = GC.args(K.Image(s3).w)
+    s4 = os.path.join(work, 'step4.rpx')
+    patch(s3, s4, args, os.path.join(work, 'step4_gigamac_copy.args'))
+
+    # 5. Kirby's copy of Cementoss
+    import kirby_cem_copy_cave as KC
+    args = KC.args(K.Image(s4).w)
+    final = os.path.join(work, 'cross_f.rpx')
+    patch(s4, final, args, os.path.join(work, 'step5_kirby_cem_copy.args'))
+    print('cross_f.rpx sha1 %s' % sha1(final))
+
+
+if __name__ == '__main__':
+    main()

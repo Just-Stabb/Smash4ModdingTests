@@ -164,7 +164,10 @@ Giga Mac (`0x3C`, a vanilla transformation kind), GigaMac_playable_v2 (`tools/gi
 Mac's copy (`0x29`, marker `0x3C`) through a general copy list `{kind, granted kind, marker, flags}` whose hooks
 (copy_grant's map / store, the three copy-resource stubs, the voice bank's bound `0x030C0FF8`) chain to
 kirby_copy_new_cave.py's stubs; his vl load case loads Little Mac's vl too. Another kind is one more row.
-fighters/littlemacg/README.md "Kirby's copy".
+fighters/littlemacg/README.md "Kirby's copy". GigaMac v3 makes Giga Mac his own kind `0x49` (fighter/gigamac, Little
+Mac's base, kind_expand.py's ninth new kind): `tools/gigamac_copy_cave.py` (region `gigamac_copy` `0x04C13000`) is v2's
+copy list for him alone, `{0x49, 0x29, 0x49, voice}`, and `0x3C` is vanilla again (only Little Mac's Final Smash);
+v2's `gigamac_css_cave.py` is retired (git history). fighters/gigamac/README.md.
 
 ### 1.8 IDs that encode the kind
 

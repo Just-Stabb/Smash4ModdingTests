@@ -39,6 +39,12 @@ with Mario's by the old every-kind rewrite). --only NAME (repeatable: name, Capi
 to those kinds; --replace rewrites their existing records too (never without --only).
 
   python3 tools/fighter_extras.py common COMMONSOUNDTABLE_CSB OUT [--only master] [--set Pzenigame=Mario ...] [--replace]
+      [--voices Gigamac=82C0018,82C0019,82C0012]
+
+--voices CAP=ID,ID,ID sets a kind's three voices to its own sound IDs (row << 16 | label) when its voice bank is not
+its base's under the base's labels (Giga Mac: his own vc bank, row 0x82C, played through the sound alias; Little
+Mac's record names row 0x76E, Little Mac's bank, which a Giga Mac without Little Mac doesn't load); the chant stays
+the copied record's.
 
 fanfare writes only the kinds given with --set (and appends Mario's entry for missing kinds below them); it says
 when a --set kind's entry already existed and what it was. Tests: tools/fighter_extras_test.py."""
@@ -171,7 +177,7 @@ def common(a):
     d = open(a.csb, 'rb').read()
     nval, recs = csb_parse(d)
     n = len(recs)
-    img = K.Image(K.RPX)
+    img = K.Image(a.rpx or K.RPX)
     addr, _hi, _lo, _cmp, old = K.SOUND_NAME_TABLES['csb']
     names = [img.cstr(img.w(addr + 4 * i)) for i in range(old)]
     cap, kinds = K.load_spec(a.kinds)
@@ -179,12 +185,17 @@ def common(a):
     like = {r['cap']: caps[r['bkind']] if 'bkind' in r else caps[K.kind_index(
         [img.cstr(img.w(K.TABLES['lower'][0] + 4 * k)) for k in range(K.OLD_N)], r['base'])] for r in kinds}
     like.update(dict(s.split('=') for s in a.set or []))
+    voices = {c: [int(x, 16) for x in v.split(',')] for c, v in (s.split('=') for s in a.voices or [])}
     want, src_of = {}, {}
     for r in pick_kinds(kinds, a.only):
         src = like[r['cap']]
         i = K.sound_record('csb', r['kind'])
-        want[i] = recs[names.index(src) if src in names else caps.index(src)]
-        src_of[i] = (r['cap'], src)
+        want[i] = bytearray(recs[names.index(src) if src in names else caps.index(src)])
+        src_of[i] = (r['cap'], src + "'s")
+        if r['cap'] in voices:                  # its own KO voices: sound IDs in its own voice bank's row
+            for k, v in enumerate(voices[r['cap']]):
+                struct.pack_into('<I', want[i], 0x10 + 4 * k, v)
+            src_of[i] = (r['cap'], src + "'s, with its own voices")
     new, done = csb_merge(recs, nval, want, a.replace)
     blob = csb_build(d, nval, new)
     p = os.path.join(a.out, 'sound/config/commonsoundtable.csb')
@@ -194,7 +205,7 @@ def common(a):
     for i, what in done:
         v = struct.unpack_from('<%dH' % (2 * nval), new[i], 0x10)
         print('  %s (record 0x%X) %s%s: %s' % (src_of[i][0], i, what,
-                                              ' = %s\'s' % src_of[i][1] if what in ('added', 'replaced') else '',
+                                              ' = %s' % src_of[i][1] if what in ('added', 'replaced') else '',
                                               ' '.join('%X/%X' % (v[2 * k], v[2 * k + 1]) for k in range(nval))))
 
 
@@ -221,7 +232,11 @@ def main():
     p.add_argument('out')
     p.add_argument('--kinds', default=os.path.join(HERE, 'extra_kinds.json'))
     p.add_argument('--set', action='append', help='CAP=LIKE_CAP (Capitalised names; default: the base)')
+    p.add_argument('--voices', action='append', help='CAP=ID,ID,ID: its three voices (the KO screams) as sound IDs '
+                   '(row << 16 | label, hex), the chant kept from the copied record (Giga Mac: his own MissFoot01 / 02 '
+                   '/ Damage_hoshikie, row 0x82C, where Little Mac\'s record names Little Mac\'s bank)')
     p.add_argument('--only', action='append', help='only this kind (name, Capitalised name or 0xKIND); repeatable')
+    p.add_argument('--rpx', help='the executable whose tables name the records (default build/cross_f.rpx)')
     p.add_argument('--replace', action='store_true', help='with --only: rewrite those kinds\' existing records '
                    '(default: an existing record is an earlier port\'s own and is kept)')
     p.set_defaults(fn=common)

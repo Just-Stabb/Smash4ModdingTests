@@ -1,5 +1,11 @@
 # Giga Mac (littlemacg)
 
+> **Superseded by GigaMac v3** (`fighters/gigamac/README.md`): Giga Mac is now his own fighter, kind `0x49`
+> (fighter/gigamac, on Little Mac's base), and kind `0x3C` is vanilla again (only Little Mac's Final Smash). This file
+> documents v1 / v2 (fighter/littlemacg, kind `0x3C`); v2's `tools/gigamac_css_cave.py` / `gigamac_css_test.py` are
+> retired (git history). Much of it still holds for v3: the retargeted animations, the scripts' conversion
+> (`tools/gigamac_acmd.py`), the results screen, the portraits.
+
 Kind `0x3C` (vanilla: only Little Mac's Final Smash). Trait: **Juggernaut** (`docs/character-traits.md`; Kirby's copy
 of him: below). GigaMac_playable_v1 made him a normal fighter in data: the victory crash fixed, every animation a
 fighter needs, the results screen's panel and cameras. GigaMac_playable_v2 puts him on the character select screen

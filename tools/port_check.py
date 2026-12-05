@@ -6,7 +6,7 @@ fixes, Squirtle v1-v5, Sephiroth's tests, Steve's, Incineroar's).
   python3 tools/port_check.py NAME PKG [PKG ...] [--vanilla DIR] [--ult-param PRC] [--labels CSV]
                               [--motion-list BIN] [--rpx RPX] [--strict]
   python3 tools/port_check.py --results NAME PKG [PKG ...] [--vanilla DIR] [--rpx RPX]
-      only the results-screen, select-screen and Kirby-copy checks (R1 / R2 / R3 / R4 / R5), for any fighter put on
+      only the results-screen, select-screen and Kirby-copy checks (R1 / R2 / R3 / R4 / R6 / R5), for any fighter put on
       the character select screen (a vanilla kind such as littlemacg as well as a port)
 
 NAME: the port (an extra_kinds.json record: brave, pzenigame, ...). PKG: zips or folders, in the
@@ -4028,9 +4028,9 @@ def check_result_motions(inst, name, kind, src, rep, rpx=None):
 
 
 def check_css_id(inst, name, kind, src, rep, rpx=None):
-    """R4 css-id (Giga Mac on the select screen, gigamac_css_cave.py): a fighter on the character select screen (a
-    ui_character_db.bin row that is a fighter, shown, of its kind) is listed by character id U, and the executable has to
-    know U: its id -> UI name table (0x0293DCCC: no name, not listed; the name builds the portrait files and the
+    """R4 css-id (Giga Mac on the select screen: v2's gigamac_css_cave.py, kind_expand.py since v3): a fighter on the
+    character select screen (a ui_character_db.bin row that is a fighter, shown, of its kind) is listed by character
+    id U, and the executable has to know U: its id -> UI name table (0x0293DCCC: no name, not listed; the name builds the portrait files and the
     MmelChara labels), the random-select scan (0x02FFB644, li r23: database positions 0 .. N - 1) and the save's
     per-character records (kind_expand.py's hook: positions 59 .. END - 1 get records of their own, the vanilla entries
     after them move down by the new ids' count; a U the hook doesn't cover reads another fighter's record, or the null
@@ -4084,7 +4084,7 @@ def check_css_id(inst, name, kind, src, rep, rpx=None):
     nm = names.get(uid)
     if nm is None:
         rep.add('ERROR', 'R4 css-id', 'id %d (%s) has no name in the executable\'s character-name table (%d rows): not '
-                'listed on the select screen (tools/gigamac_css_cave.py for Giga Mac, kind_expand.py for new kinds)'
+                'listed on the select screen (tools/kind_expand.py gives a new kind\'s id its name)'
                 % (uid, name, cnt & 0xFFFF))
         return
     if 59 <= uid < 200 and (end is None or uid >= end):
@@ -4106,14 +4106,55 @@ def check_css_id(inst, name, kind, src, rep, rpx=None):
             '0-%d' % (name, uid, pos, nm, (end or 59) - 1, scan - 1))
 
 
+def check_css_grid(inst, src, rep):
+    """R6 css-grid (GigaMac v3, user: the last row of the select screen with gaps, random at the far end): the select
+    screen shows ui/lumen/chara/chara.lm's frame num_<count>, count = the entries ui_character_db.bin lists (shown,
+    non-Mii rows sorted, DLC after, the Mii tile, random: tools/chara_layout.py css_entries), binding face_001 ..
+    face_<count> in list order, at that frame's keyframe placements (what the game's goto shows). ERROR: no num_<count>
+    frame, a face missing, two faces overlapping, an empty slot inside a row; WARN: random (the last entry) not right
+    after the entry before it. The installed chara.lm (the packages', else the vanilla game's) and database."""
+    import chara_layout as CL
+    db = inst.get('param/ui/ui_character_db.bin')
+    lm_data = inst.get('ui/lumen/chara/chara.lm')
+    for rel, have in (('param/ui/ui_character_db.bin', db), ('ui/lumen/chara/chara.lm', lm_data)):
+        if have is None and src.get('vanilla') and os.path.exists(os.path.join(src['vanilla'], rel)):
+            if rel.endswith('.bin'):
+                db = open(os.path.join(src['vanilla'], rel), 'rb').read()
+            else:
+                lm_data = open(os.path.join(src['vanilla'], rel), 'rb').read()
+    if db is None or lm_data is None:
+        rep.add('INFO', 'R6 css-grid', 'no %s in the packages or the vanilla game: the select screen\'s grid not checked'
+                % ('ui_character_db.bin' if db is None else 'chara.lm'))
+        return
+    order = CL.css_entries(db)
+    count = len(order)
+    faces = CL.grid(CL.Lm(lm_data), count)
+    if faces is None:
+        rep.add('ERROR', 'R6 css-grid', 'chara.lm has no frame num_%03d for the select screen\'s %d entries: the grid is '
+                'drawn wrong (tools/chara_layout.py)' % (count, count))
+        return
+    err, warn = CL.grid_problems(faces, count)
+    for e in err:
+        rep.add('ERROR', 'R6 css-grid', 'num_%03d: %s (tools/chara_layout.py)' % (count, e))
+    for w in warn:
+        rep.add('WARN', 'R6 css-grid', 'num_%03d: %s' % (count, w))
+    rows = {}
+    for k in range(1, count + 1):
+        if k in faces:
+            rows.setdefault(round(faces[k][1]), []).append(k)
+    rep.add('INFO', 'R6 css-grid', '%d select-screen entries -> num_%03d: rows of %s, the last %s .. %s'
+            % (count, count, '/'.join(str(len(r)) for _y, r in sorted(rows.items())), order[-3], order[-1]))
+
+
 def check_kirby_copy(inst, name, kind, rep, rpx=None):
-    """R5 kirby-copy (Giga Mac, user: "allow Kirby to take Giga Mac's copy ability"): tools/gigamac_css_cave.py's copy
-    list (the executable's region at LIST_AT: {kind, granted kind, marker, flags}) lets Kirby copy a kind >= 0x3A as an
-    old kind's copy; a row with COPY_VOICE makes the game load the kind's own Kirby-copy voice bank,
-    fighter/NAME/sound/snd_se_vc_Kirby_copy_<Cap>.nus3bank (Cap: the executable's table 0x102FF588), which a vanilla
-    transformation kind doesn't have: ERROR when the install lacks it (the bank's load would fail with him in a match);
-    INFO: how Kirby copies the kind, or that he can't (a transformation kind, 0x3A-0x3D, without a row; the new kinds
-    have copy caves of their own: kirby_copy_new_cave.py, kirby_cem_copy_cave.py)."""
+    """R5 kirby-copy (Giga Mac, user: "allow Kirby to take Giga Mac's copy ability"): tools/gigamac_copy_cave.py's copy
+    list (the executable's region at LIST_AT: {kind, granted kind, marker, flags}; v2's gigamac_css_cave.py had it for
+    kind 0x3C, v3's for kind 0x49) lets Kirby copy a kind >= 0x3A as an old kind's copy; a row with COPY_VOICE makes the
+    game load the kind's own Kirby-copy voice bank, fighter/NAME/sound/snd_se_vc_Kirby_copy_<Cap>.nus3bank (Cap: the
+    executable's Capitalised name, the game's table 0x102FF588 or kind_expand.py's record), which a transformation or new
+    kind doesn't have unless the package ships it: ERROR when the install lacks it (the bank's load would fail with
+    him in a match); INFO: how Kirby copies the kind, or that he can't (a transformation kind, 0x3A-0x3D, without a row;
+    the other new kinds have copy caves of their own: kirby_copy_new_cave.py, kirby_cem_copy_cave.py)."""
     if kind is None:
         return
     exe = _install_rpx(inst, rpx)
@@ -4121,20 +4162,19 @@ def check_kirby_copy(inst, name, kind, rep, rpx=None):
         return
     try:
         import kind_expand as K
-        import gigamac_css_cave as G
+        import gigamac_copy_cave as G
         img = K.Image(exe)
         w = img.w
-        rows = []
         try:
-            x = w(G.HOOK_GRANT)
-            if x >> 26 == 18 and G.bl_target(G.HOOK_GRANT, x) == G.CODE_AT:
-                a = G.LIST_AT
-                while w(a) != 0xFFFFFFFF and a < G.COPY_KIND_AT:
-                    rows.append(tuple(w(a + 4 * i) for i in range(4)))
-                    a += 16
+            rows = G.rows(w)
         except KeyError:
-            pass
-        cap = img.cstr(w(0x102FF588 + 4 * kind)) if kind < 0x41 else None
+            rows = []
+        if kind < 0x41:
+            cap = img.cstr(w(0x102FF588 + 4 * kind))
+        else:
+            rec = [r for r in json.load(open(os.path.join(HERE, 'extra_kinds.json')))['kinds']
+                   if int(r['kind'], 0) == kind]
+            cap = (rec[0].get('cap') or rec[0]['name'].capitalize()) if rec else None
     finally:
         if exe != rpx:
             os.unlink(exe)
@@ -4196,7 +4236,7 @@ def main():
     ap.add_argument('--motion-list')
     ap.add_argument('--strict', action='store_true')
     ap.add_argument('--results', action='store_true', help='only the results-screen checks (R1 win cameras, R2 '
-                    'result_param, R3 result motions, R4 select-screen id, R5 Kirby copy), for any fighter made playable (a vanilla kind too: littlemacg)')
+                    'result_param, R3 result motions, R4 select-screen id, R6 select-screen grid, R5 Kirby copy), for any fighter made playable (a vanilla kind too: littlemacg)')
     ap.add_argument('--rpx', help='the executable (motion tables) when the packages hold none (code/cross_f.rpx)')
     a = ap.parse_args()
     import port_sources
@@ -4216,6 +4256,7 @@ def main():
         check_result_param(inst, a.name, src, rep)
         check_result_motions(inst, a.name, kind, src, rep, a.rpx)
         check_css_id(inst, a.name, kind, src, rep, a.rpx)
+        check_css_grid(inst, src, rep)
         check_kirby_copy(inst, a.name, kind, rep, a.rpx)
         n = rep.show()
         sys.exit(1 if n['ERROR'] or (a.strict and n['WARN']) else 0)
@@ -4303,6 +4344,7 @@ def main():
     check_result_param(inst, a.name, src, rep)
     check_result_motions(inst, a.name, kind, src, rep, a.rpx)
     check_css_id(inst, a.name, kind, src, rep, a.rpx)
+    check_css_grid(inst, src, rep)
     check_kirby_copy(inst, a.name, kind, rep, a.rpx)
     check_rapid_slide(inst, a.name, rep)
     check_camera_effect_exe(inst, a.name, rep)

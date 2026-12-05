@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Kirby copies Cementoss (kind 0x48): prints rpx_patch.py arguments for an executable of the release chain
-(gkb23_cem18 and on, with or without tools/gigamac_css_cave.py's cave); on an executable that has it, prints nothing.
+(gkb23_cem18 and on, with or without GigaMac v2's select-screen cave or tools/gigamac_copy_cave.py's: GigaMac v3 lays
+it last, tools/gigamac_exe_build.py); on an executable that has it, prints nothing.
 
   python3 tools/kirby_cem_copy_cave.py --rpx IN.rpx [--out ARGS.txt]
   python3 tools/rpx_patch.py IN.rpx OUT.rpx $(cat ARGS.txt)
@@ -16,7 +17,8 @@ list; Kirby's int 0x100000A0 (the copy marker) = 0x48 tells his MSC which it rea
 kind, as Giga Mac's 0x3C).
 
 Every hook is on a vanilla word next to an older cave's (none of kirby_copy_new_cave.py's, kirby_copy_pool_cave.py's
-or gigamac_css_cave.py's words), so the caves don't chain; were one of these words already hooked (a `bl`), the stub
+or the Giga Mac caves' words: v2's gigamac_css_cave.py, retired, and v3's gigamac_copy_cave.py), so the caves
+don't chain; were one of these words already hooked (a `bl`), the stub
 calls it last in place of the replayed word (a tail `b`, the same return address):
 1. copy_grant, 0x02EFCDAC `mr r29, r7` (after kirby_copy_new_cave.py's map at 0x02EFCDA4; r6 = the copied kind
    still, r12 loaded at 0x02EFCDB0, cr0 set at 0x02EFCDB4): the kind kept in GRANT_KIND, 0x48 -> r28 = 3;

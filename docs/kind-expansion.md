@@ -215,6 +215,15 @@ descriptor case (`gekkouga_clone_cave.py` `DESC_TABLE` + 4 x 0x30: the descripto
 0x04BAB614; its entry 0x30 set to his case 0x04BF49E0 again). The incremental build's "N differ from the executable" list
 names these words. sound_alias_cave.py's cave (0x04BAE000) doesn't move; a new kind's alias row is three words in it.
 
+**Kind 0x49 (Giga Mac, gkb23_cem18 + status trail -> GigaMac v3, fighters/gigamac/README.md):** the same again, on
+Little Mac's base, by one script (`tools/gigamac_exe_build.py BASE WORKDIR`, every step's arguments kept): the
+incremental build with nine kinds (the cave 0x04BA0000 - 0x04BAD6FC, below costume_group_cave's 0x04BAD800; the new
+id 67 gets its name "Gigamac", its save record and the random scan natively), then the three moved words (Greninja's
+descriptor case: the switch table 0x04BAB614 -> 0x04BACC88, entry 0x30 at 0x04BACD48; kirby_copy_pool_cave.py's two
+hooks on Sephiroth's moved vl load / unload cases, written as the same `bl` / `b` to its stubs: the tool itself no
+longer runs on this chain, the reserved weapon kinds 0x1A1 - 0x1A4 break its owner scan), the 0x49 row of
+sound_alias_cave.py's table, then `gigamac_copy_cave.py` and `kirby_cem_copy_cave.py`.
+
 ### Adding a fighter to a pack that already has one
 
 How Sephiroth v1 (`build/sephiroth_v1_test.zip`) was built on top of Supamario (v5 data, test 18

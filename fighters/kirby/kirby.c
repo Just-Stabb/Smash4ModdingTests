@@ -61686,7 +61686,7 @@ void func_3653(int arg0, int arg1, int arg2)
 {
     int var3;
     int var4;
-    var3 = gmcopy_kind(); // 0x29, or 0x3C: Giga Mac's copy runs his own game scripts (end of the file)
+    var3 = gmcopy_kind(); // 0x29, or 0x49: Giga Mac's copy runs his own game scripts (end of the file)
     var4 = func_3652(arg0);
     func_28(var4, arg1, arg2);
     MotionAnimcmdModule(0, 0, copy_custom_motion(gmcopy_motion(arg0), var3), var3); // the custom's ACMD (added)
@@ -61700,7 +61700,7 @@ void func_3654(int arg0)
     int var2;
     float var3;
     float var4;
-    var1 = gmcopy_kind(); // 0x29, or 0x3C: Giga Mac's copy (end of the file)
+    var1 = gmcopy_kind(); // 0x29, or 0x49: Giga Mac's copy (end of the file)
     var2 = func_3652(arg0);
     var3 = MotionModuleF(0x1);
     var4 = MotionModuleF(0x9);
@@ -61733,7 +61733,7 @@ int func_3656()
     {
         KineticModule(0xe, 0, 0x4, 0, 0, 0, 0, 0);
     }
-    if (WorkModuleF(0, 0x2f) >= 100.0f && gmcopy() == 0) // Giga Mac has no KO punch (end of the file)
+    if (WorkModuleF(0, 0x2f) >= 100.0f) // the KO punch (Giga Mac's too since v3: his own, fighter/gigamac)
     {
         func_16(0x219, 0);
     }
@@ -72888,7 +72888,7 @@ int kirby_copy_trait(int kind)
     if (kind == 0x33) { return trait_technical(); } // Mewtwo
     if (kind == 0x1c) { return trait_strike(); }    // King Dedede
     if (kind == 0x2d) { return trait_shooter(); }   // Duck Hunt
-    if (kind == 0x3c) { return trait_juggernaut(); } // Giga Mac (littlemacg: granted as Little Mac's copy, "Giga Mac copy" at the end)
+    if (kind == 0x49) { return trait_juggernaut(); } // Giga Mac (gigamac, new kind, Little Mac base; granted as Little Mac's copy, "Giga Mac copy" at the end)
     return trait_normal();                       // not listed yet
 }
 
@@ -74951,7 +74951,7 @@ int newcopy_real_kind()
     int m;
     if (gmcopy())
     {
-        return 0x3c;        // Giga Mac: granted as Little Mac's copy (end of the file)
+        return 0x49;        // Giga Mac: granted as Little Mac's copy (end of the file)
     }
     m = WorkModule(0x6, 0x100000a0);
     if (m == 0 && WorkModule(0x6, 0x100000a4) == 0x2c)
@@ -77708,14 +77708,16 @@ void khm_sw_timers()
 }
 
 // ===================================================================
-// Giga Mac copy (added; fighters/littlemacg/README.md "Kirby's copy"). The executable (tools/gigamac_css_cave.py, its
-// copy list) grants Giga Mac (kind 0x3C) as Little Mac's copy (0x29) with the marker int 0x100000A0 = 0x3C (a new
-// copy's marker is its own kind), and loads Little Mac's params, copy hat / motions and Kirby-copy voices for him. So
-// Kirby has Little Mac's copy statuses (0x212-0x219) and animations, and Straight Lunge's game scripts are Giga Mac's
-// own (his motion numbers are Little Mac's - 0x18; his hitboxes: twice Little Mac's damage, bigger), the effect /
-// sound scripts Kirby's own Little Mac copy's. No KO punch (Giga Mac has none). Trait: Juggernaut (kirby_copy_trait
-// 0x3C). Without the marker (a Kirby who had it swallowed by another Kirby passes the copy kind only) it is Giga Mac's
-// copy when the match has a Giga Mac and no Little Mac (gmcopy_guess), as the Hero / Sephiroth copies' guess.
+// Giga Mac copy (added; fighters/gigamac/README.md "Kirby's copy"). GigaMac v3: Giga Mac is his own fighter, kind
+// 0x49 (fighter/gigamac, base Little Mac: Little Mac's motion table and MSC). The executable (tools/gigamac_copy_cave.py,
+// its copy list) grants him as Little Mac's copy (0x29) with the marker int 0x100000A0 = 0x49 (a new copy's marker is
+// its own kind), and loads Little Mac's params, copy hat / motions and his Kirby-copy voices (fighter/gigamac's). So
+// Kirby has Little Mac's copy statuses (0x212-0x219) and animations, and the neutral special's game scripts are Giga
+// Mac's own (kind 0x49: Little Mac's motion numbers; his hitboxes: the lunge twice Little Mac's damage, bigger; the KO
+// punch Little Mac's, bigger), the effect / sound scripts Kirby's own Little Mac copy's. Trait: Juggernaut
+// (kirby_copy_trait 0x49). Without the marker (a Kirby who had it swallowed by another Kirby passes the copy kind only)
+// it is Giga Mac's copy when the match has a Giga Mac and no Little Mac (gmcopy_guess), as the Hero / Sephiroth
+// copies' guess. (v2: Giga Mac was the transformation kind 0x3C, whose motion numbers were Little Mac's - 0x18.)
 // ===================================================================
 int gmcopy_guess()
 {
@@ -77730,7 +77732,7 @@ int gmcopy_guess()
     {
         k = (int)WorkModuleF(0, 0x0f0000bd + 0x8 * s);
         if (k == 0x29) { lm = 0x1; }
-        if (k == 0x3c) { gm = 0x1; }
+        if (k == 0x49) { gm = 0x1; }
         s += 1;
     }
     return gm && lm == 0;
@@ -77742,7 +77744,7 @@ int gmcopy()
     {
         return 0;
     }
-    if (WorkModule(0x6, 0x100000a0) == 0x3c)
+    if (WorkModule(0x6, 0x100000a0) == 0x49)
     {
         return 0x1;
     }
@@ -77758,17 +77760,13 @@ int gmcopy_kind()
 {
     if (gmcopy())
     {
-        return 0x3c;
+        return 0x49;
     }
     return 0x29;
 }
 
-// Little Mac's neutral special motion -> Giga Mac's (0x22D-0x258 -> 0x215-0x240: SpecialNStart ... SpecialAirN2)
+// Little Mac's neutral special motion -> Giga Mac's: the same number since v3 (kind 0x49 plays Little Mac's table)
 int gmcopy_motion(int motion)
 {
-    if (gmcopy() && motion >= 0x22d && motion <= 0x258)
-    {
-        return motion - 0x18;
-    }
     return motion;
 }

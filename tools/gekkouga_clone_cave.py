@@ -2856,7 +2856,9 @@ PLYC_BLK = 0x2B00                 # a player's block (the HUD + player x 0x2B00;
 PLYC_SHOW = 0x2B75                # the show byte (0: the cursor fades out)
 PLYC_ALPHA = 0xC0 + 0x2AB8        # its alpha now (float)
 PLYC_ID = 0xC0                    # its player id (lha; -1 none)
-DESC_TABLE = 0x04BAA208           # kind_expand.py's fighter descriptor cases (a pointer each)
+DESC_TABLE = 0x04BAA208           # kind_expand.py's fighter descriptor cases (a pointer each); it moves with every kind
+                                  # added (0x04BAB614 with Cementoss, 0x04BACC88 with Giga Mac 0x49: tools/
+                                  # gigamac_exe_build.py rewrites his entry there, docs/kind-expansion.md)
 GK_DESC = 0x10378FC8              # his fighter descriptor (0x38 bytes: +4 motion info, +8 article list)
 GK_DESC_CASE = 0x02E4362C         # its case (bl getter; epilogue)
 # skeleton v1.6 (feature skdist; the user: "make it so that the Skeleton always spawns from this distance, regardless of if

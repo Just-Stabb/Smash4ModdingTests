@@ -311,6 +311,18 @@
                     "anims": ["FitCementossCemslabL1", "FitCementossCemslabL2", "FitCementossCemslabL3",
                               "FitCementossCemslabL1"]}
       }
+    },
+    {
+      "kind": "0x49",
+      "name": "gigamac",
+      "cap": "Gigamac",
+      "base": "littlemac",
+      "ai": "base",
+      "ui": {"id": 67, "name": "Gigamac", "title": "Giga Mac", "subtitle": "Bruiser from the Bronx"},
+      "motions": {
+        "0x295": {"anim": "FitLittlemacBodyMainD00SpecialN2", "flags": "0x4", "motion": "final: the Giga KO Uppercut, Little Mac's KO punch animation (Giga Mac's retarget; moves him, as SpecialN2's 0x4)"},
+        "0x297": {"anim": "FitLittlemacBodyMainD00SpecialAirN2", "flags": "0x4", "motion": "finalair: the uppercut in the air (SpecialAirN2)"}
+      }
     }
   ],
   "reserved_weapon_kinds": ["0x1A1", "0x1A2", "0x1A3", "0x1A4"],

@@ -1,26 +1,30 @@
 #!/usr/bin/env python3
-"""Giga Mac (littlemacg, kind 0x3C) on the character select screen: the data side (the executable side is
-tools/gigamac_css_cave.py). Builds his rows on top of the UI databases given, his melee.msbt names and his portraits,
-rendered from his model and framed as Little Mac's.
+"""Giga Mac (fighter/gigamac, kind 0x49; GigaMac v3) on the character select screen: the data side (the executable
+gives character id 67 its name "Gigamac", save record and random entry natively: tools/kind_expand.py's "gigamac"
+record). Builds his rows on top of the UI databases given, his melee.msbt names and his portraits, rendered from his
+model and framed as Little Mac's.
 
   python3 -I tools/gigamac_css_data.py --param-ui DIR [--param-ui DIR ...] --msbt melee.msbt --chr CHR_DIR
           --model MODEL_DIR --pac main.pac --out OUT [--rpx RPX] [--fits FITS.json] [--preview PNG]
 
 --param-ui  folders holding ui_character_db.bin, ui_layout_db.bin, ui_skill_db.bin, ui_sound_call_voice_db.bin (the
-            user's own first: each file is read from the first folder that has it)
---msbt      ui/message/melee.msbt (the user's)
+            user's own first: each file is read from the first folder that has it). Their files from before
+            GigaMac_playable_v2 (no id 67): v2's own row 67 (kind 0x3C) is not built on
+--msbt      ui/message/melee.msbt (the user's, from before v2: v2's MmelChara*_01_Littlemacg labels are not kept)
 --chr       the UI's ui/replace/chr folder as the game shows it (Little Mac's portraits and every fighter's name
             plates: the user's): its sets decide his (the ones Little Mac has an _01 of)
---model     fighter/littlemacg/model/body/c00 (his only costume), --pac his motion/body/main.pac (the pose: Wait1)
---rpx       the executable he goes with: his id there (gigamac_css_cave.py, applied or not) must be the database's
-OUT         param/ui/<the four databases>, ui/message/melee.msbt, ui/replace/chr/<set>/<set>_Littlemacg_01.nut and
+--model     the vanilla fighter/littlemacg/model/body/c00 (his only costume; fighter/gigamac's model is a copy),
+            --pac its motion/body/main.pac (the pose: Wait1)
+--rpx       the executable he goes with: its id -> UI name function (0x0293DCCC, run in unicorn) must give the
+            database's id his UI name
+OUT         param/ui/<the four databases>, ui/message/melee.msbt, ui/replace/chr/<set>/<set>_Gigamac_01.nut and
             gigamac_css.json (what was built and from what); every file a complete replacement of the input's.
 Untrusted data in, so run it with -I; it only reads them.
 
 The rows (tools/add_fighter.py's, for a fighter kind the game already has; his id U = the database's next: the first
 position holding a special id >= 200, which must be the executable's):
 - ui_character_db.bin: Little Mac's entry (id 39, kind 0x29) copied to position U (ids <= 0xC7 are found by position):
-  id U, kind 0x3C, shown, a fighter (kind -> id finds it), not Mii / DLC, 1 costume (only c00 exists), the sort keys
+  id U, kind 0x49, shown, a fighter (kind -> id finds it), not Mii / DLC, 1 costume (only c00 exists), the sort keys
   after every fighter; the series, name / voice indices, everything else Little Mac's;
 - ui_layout_db.bin: Little Mac's rows (the portraits' framing) with id U, after the last fighter row;
 - ui_skill_db.bin: Little Mac's row with id U at position U (no custom moves: tools/base_customs_cave.py maps only
@@ -30,7 +34,7 @@ position holding a special id >= 200, which must be the executable's):
   with ui_sound_db.bin into the sound database, 0x02948538: a narration id per costume); ui_sound_voice_chara_db.bin
   (0x0294A568, 128 rows: ids 0-62 then 500+, the Vault's voice lists) is not keyed by the select screen's ids (none of
   the added fighters has a row) and is left as it is;
-- melee.msbt: MmelChara{N,C,R,A}_01_Littlemacg next to Little Mac's: "Giga Mac", "GIGA MAC", "GIGA MAC", and Little
+- melee.msbt: MmelChara{N,C,R,A}_01_Gigamac next to Little Mac's: "Giga Mac", "GIGA MAC", "GIGA MAC", and Little
   Mac's title (MmelCharaA).
 The portraits (each _01, the format, size and tiling of Little Mac's _01 of the set, texture ids from 0x28010000 +
 0x100 * (U - 59) not used in --chr): his c00 model posed in Wait1 frame 0 (his select pose: the hunched guard),
@@ -41,6 +45,10 @@ proportion), hexagons, backgrounds, the stock icon's outline and the name plates
 included; chr_10 by a fit set by hand (SET_FITS); the stock icon (stock_90) is his head alone with Little Mac's icon's
 outline and shadow (--stock-icon: Little Mac's stock_90 isn't a crop of his chr_90). The art is a model render, not
 Nintendo's CG: an approximation until there is real art.
+chr_10 (the select screen's grid icon) from the render brightened (CHR10_GAMMA / CHR10_GAIN on its luminance, the
+colour scaled by the same ratio, so hue and saturation stay:
+v2's icon read darker than every other one, its face mean 54 / 255 against Little Mac's 75 and 100-160 for the rest);
+every other set from the render as it is.
 """
 import argparse
 import copy
@@ -61,8 +69,8 @@ import add_fighter as AF  # noqa: E402
 import s4param  # noqa: E402
 from add_stage import texture_ids, used_texture_ids  # noqa: E402
 
-KIND, BASE_KIND, BASE_ID = 0x3C, 0x29, 39
-UI_NAME, BASE_UI, TITLE = 'Littlemacg', 'Littlemac', 'Giga Mac'
+KIND, BASE_KIND, BASE_ID = 0x49, 0x29, 39
+UI_NAME, BASE_UI, TITLE = 'Gigamac', 'Littlemac', 'Giga Mac'
 DBS = ['ui_character_db.bin', 'ui_layout_db.bin', 'ui_skill_db.bin', 'ui_sound_call_voice_db.bin']
 NEW_TEXTURE_IDS = 0x28010000
 # Little Mac's face square in his chr_90_Littlemac_01 (2048 x 1024): x0, y0, side; his hair top (y 15) to his chin
@@ -77,6 +85,7 @@ POSE = ('Wait1', 0)
 YAW, PITCH = 48.0, -6.0
 RENDER = 1800                  # the render's side (px); his head ends up ~330 px, as Little Mac's in chr_90
 SS = 2
+CHR10_GAMMA, CHR10_GAIN = 0.65, 1.12     # chr_10 only: luminance L -> min(1, GAIN x L ^ GAMMA), the colour scaled with it
 VISIBLE = ('Gamemodel', 'FaceN', 'Eye', 'openblink')      # the meshes shown in Wait1 (the other faces: expressions)
 KEY = np.array([-0.45, 0.55, 0.70])
 FILL = np.array([0.75, 0.05, 0.45])
@@ -377,31 +386,48 @@ class FakeUI:
         return self.pics.get((n, name, c))
 
 
+def brighten(art, gamma=CHR10_GAMMA, gain=CHR10_GAIN):
+    """premultiplied RGBA art lifted: luminance L -> min(1, gain x L ^ gamma), the straight colour scaled by L' / L"""
+    a = art[..., 3:4]
+    rgb = np.where(a > 1e-4, art[..., :3] / np.maximum(a, 1e-4), 0)
+    lum = rgb @ np.array([0.299, 0.587, 0.114], np.float32)
+    ratio = np.clip(np.clip(gain * lum ** gamma, 0, 1) / np.maximum(lum, 1e-3), 1.0, 3.0)[..., None]
+    rgb = np.clip(rgb * ratio, 0, 1)
+    return np.concatenate([rgb * a, a], -1).astype(np.float32)
+
+
 def build_portraits(chr_dir, uid, art, head, sq, out, fits, log, contact=None):
     import ultimate_portraits as P
     tmp = tempfile.mkdtemp(prefix='gigamac_tpl_')
     try:
         sets = templates(chr_dir, uid, tmp, log)
-        ui = FakeUI(P, chr_dir, art, head, sq)
-        P.UltUI = lambda _path: ui
+        made = [s for s in sets if s in P.SETS]
         x0, y0, side = LM_FACE
         sc = side / 256.0
-        argv = ['ultimate_portraits.py', '--ult-ui', '-', '--s4-chr', chr_dir, '--templates', tmp, '--ult', 'littlemacg',
-                '--ult-base', 'littlemac', '--ui-name', UI_NAME, '--s4-base', BASE_UI, '--name-text', TITLE,
-                '--out', out, '--costumes', '1-1', '--sets', ','.join(s for s in sets if s in P.SETS),
-                '--cross', '%.6f,%.3f,%.3f' % (sc, x0 + 0.5 * sc - 0.5, y0 + 0.5 * sc - 0.5), '--no-tone', '--stock-icon']
-        for st, fit in SET_FITS.items():
-            argv += ['--set-fit', '%s=%s' % (st, fit)]
-        if fits:
-            argv += ['--fits', fits]
-        if contact:
-            argv += ['--contact', contact]
-        old = sys.argv
-        sys.argv = argv
-        try:
-            P.main()
-        finally:
-            sys.argv = old
+        # chr_10 (the grid icon) from the brightened render, every other set from the render
+        for group, pic in (([s for s in made if s != 'chr_10'], art), ([s for s in made if s == 'chr_10'], brighten(art))):
+            if not group:
+                continue
+            ui = FakeUI(P, chr_dir, pic, head, sq)
+            P.UltUI = lambda _path, ui=ui: ui
+            argv = ['ultimate_portraits.py', '--ult-ui', '-', '--s4-chr', chr_dir, '--templates', tmp, '--ult',
+                    'littlemacg', '--ult-base', 'littlemac', '--ui-name', UI_NAME, '--s4-base', BASE_UI, '--name-text',
+                    TITLE, '--out', out, '--costumes', '1-1', '--sets', ','.join(group),
+                    '--cross', '%.6f,%.3f,%.3f' % (sc, x0 + 0.5 * sc - 0.5, y0 + 0.5 * sc - 0.5), '--no-tone',
+                    '--stock-icon']
+            for st, fit in SET_FITS.items():
+                argv += ['--set-fit', '%s=%s' % (st, fit)]
+            if fits:
+                argv += ['--fits', fits]
+            if contact and pic is art:
+                argv += ['--contact', contact]
+            old = sys.argv
+            sys.argv = argv
+            try:
+                P.main()
+            finally:
+                sys.argv = old
+        log.append('chr_10 from the render brightened (gamma %.2f, gain %.2f)' % (CHR10_GAMMA, CHR10_GAIN))
         missing = [s for s in sets if s not in P.SETS]
         if missing:
             log.append('sets Little Mac has that the framing doesn\'t make: %s (left out)' % missing)
@@ -426,14 +452,13 @@ def main():
     log = []
     uid, files = build_dbs(a.param_ui, a.out, log)
     if a.rpx:
-        import kind_expand as K
-        import gigamac_css_cave as C
-        w = K.Image(a.rpx).w
-        have = C.ui_id(w) if C.read_state(w)['patched'] else C.next_id(w)
-        if have != uid:
-            raise SystemExit('the executable gives Giga Mac id %d, the database %d: they must match' % (have, uid))
-        log.append('%s: id %d (%s)' % (a.rpx, have, 'the cave applied' if C.read_state(w)['patched'] else 'the cave '
-                                       'would give it'))
+        from kind_expand_test import Emu
+        E = Emu(a.rpx)
+        have = E.cstr(E.call(0x0293DCCC, uid)) if E.call(0x0293DCCC, uid) else None
+        if have != UI_NAME:
+            raise SystemExit('the executable names id %d %r, not %r (its kind_expand "gigamac" record\'s id must be the '
+                             'database\'s)' % (uid, have, UI_NAME))
+        log.append('%s: id %d -> %r (0x0293DCCC)' % (a.rpx, uid, have))
     build_msbt(a.msbt, a.out, uid, log)
     sets = []
     if not a.no_portraits:

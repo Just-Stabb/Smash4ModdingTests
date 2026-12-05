@@ -4,7 +4,8 @@ hook and every older cave's stub it meets on the way run as they are).
 
   python3 tools/kirby_cem_copy_test.py PATCHED.rpx ORIGINAL.rpx
 
-ORIGINAL is the executable the cave was laid on (gkb23_cem18, or it with gigamac_css_cave.py's cave). Run with
+ORIGINAL is the executable the cave was laid on (gkb23_cem18, or it with GigaMac v2's cave, or GigaMac v3's step 4:
+tools/gigamac_exe_build.py). Run with
 ORIGINAL twice, it fails (the old executable refuses Cementoss); with the patched one it passes:
 - the region free in ORIGINAL, the hooked words vanilla (or another cave's bl), no branch into them;
 - the only words that differ: the region, the eight hooks, Mario's copy header (no word rewritten by a relocation);

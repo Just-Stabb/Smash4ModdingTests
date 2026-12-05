@@ -35,7 +35,7 @@ Traits: **Rush**, **Shooter**, **Strike**, **Juggernaut**, **Normal**, **Technic
 | Mewtwo | `0x33` | Technical |
 | King Dedede | `0x1C` | Strike |
 | Duck Hunt | `0x2D` | Shooter |
-| Giga Mac (`littlemacg`; Kirby copies him as Little Mac's copy with his own hitboxes, GigaMac_playable_v2's executable: `fighters/littlemacg/README.md`) | `0x3C` | Juggernaut |
+| Giga Mac (`gigamac`, kind `0x49`, Little Mac base, GigaMac v3; Kirby copies him as Little Mac's copy with his own hitboxes: `fighters/gigamac/README.md`. The transformation kind `0x3C` is Little Mac's Final Smash again, not copyable) | `0x49` | Juggernaut |
 
 Kirby himself (no copy) has no trait. A copied character that isn't listed counts as Normal.
 Kind IDs: `reference/fighter_param_attributes.csv` (CharID column) or the copy kind int `0x100000A4`.

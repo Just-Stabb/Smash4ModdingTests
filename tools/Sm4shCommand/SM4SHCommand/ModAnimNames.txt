@@ -714,3 +714,10 @@ ShootLegsMiddleB
 // DamageN1-3, DamageLw1-3, DownAttackU / D, DownBoundU / D, DownDamageU / U3 / D / D3, EntryR / L, EscapeB, FuraFura,
 // FuraSleepEnd, GenesisGet / Fire / Loop / End, ItemGrassPull, ItemHeavyGet, ItemHeavyThrowF4 / B4 / Hi4 / Lw4, Screw,
 // ScrewAir, SlipAttack
+
+// ---- Giga Mac (gigamac)
+// GigaMac v3: Giga Mac his own fighter (kind 0x49, fighter/gigamac) on Little Mac's motion table: no new script
+// names. His scripts are Little Mac's (AnimNames.txt names them); Final / FinalAir (motion slots 0x295 / 0x297) are
+// the Giga KO Uppercut, playing Little Mac's KO Uppercut animations (SpecialN2 / SpecialAirN2) from fighter/gigamac's
+// own body pack (tools/extra_kinds.json "gigamac" motions; tools/gigamac_build.py). No "->" line: "Final" is every
+// fighter's script name, and the Hitbox Viewer's arrow lines aren't per fighter.

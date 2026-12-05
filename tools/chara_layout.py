@@ -24,6 +24,14 @@ grid gets more columns and is scaled down to the same width (transform matrices)
 Style user5 (Squirtle on, `--first 63`): 5 rows in the 4 rows' height, icons at 0.75, rows of c / c - 1
 (c >= 13) centred on the 4-row grid's centre, the last two entries at the right ends of rows 4 and 5;
 past 19 columns (93 entries) narrower again to the 4-row grid's width.
+
+Style user5c (GigaMac v3, `--first 66 --last 66`: the user's own 5-row file): user5's rows and spacing, filled in
+order, the rows full but the last, which is centred and contiguous (on the honeycomb when its free slots are even,
+else half a slot over): the select list's last two entries (the Mii tile, then random) right after the last
+fighter instead of at the row ends.
+
+A keyframe that already differs from its frame in the input (the user's num_073) is left as it is; only the
+rewritten frames' must match.
 """
 import math
 import struct
@@ -210,6 +218,80 @@ def faces(st):
     return {int(e['name'][5:]): (d, e) for d, e in st.items() if e['name'].startswith('face_0')}
 
 
+# ---------------------------------------------------------------- the select list
+def css_entries(db_data):
+    """the character select's entries in list order, from ui_character_db.bin's bytes (the list builder 0x028BF6AC,
+    docs/new-fighter-slot.md): the shown (+0x05), non-Mii (+0x1C) rows but random (id 0), sorted by the first sort key
+    (+0x20), the DLC ones (+0x1D) after them sorted the same, then the one Mii tile (when a Mii row is shown) and random
+    -> [character id, 'mii', 'random']; the layout frame shown is num_<len>"""
+    import s4param
+    items = s4param.parse(db_data)
+    g = [x for x in items if isinstance(x, list) and x[0] == 'group'][0][2]
+    rows = [(e[0][1], e[2][1], e[9][1], e[10][1], e[13][1]) for e in g]
+    shown = [r for r in rows if r[1] == 1 and r[2] == 0 and r[0] != 0]
+    main = sorted((r for r in shown if not r[3]), key=lambda r: r[4])
+    dlc = sorted((r for r in shown if r[3]), key=lambda r: r[4])
+    miis = any(r[1] == 1 and r[2] == 1 for r in rows)
+    return [r[0] for r in main + dlc] + (['mii'] if miis else []) + ['random']
+
+
+def grid(lm, count):
+    """{face number: (x, y, scale)} of frame num_<count>'s keyframe (what the game's goto shows), or None"""
+    fr, labels = lm.frames()
+    f = {v: k for k, v in labels.items()}.get('num_%03d' % count)
+    if f is None:
+        return None
+    pos = table(lm.tags[lm.ti[T_POSITIONS]][1], 2)
+    xf = table(lm.tags[lm.ti[T_TRANSFORMS]][1], 6)
+    st = lm.simulate()[f]
+    key = lm.keyframe_state(f)
+    out = {}
+    for d, e in st.items():
+        if e['name'].startswith('face_0') and d in key and key[d] != NONE:
+            r = key[d]
+            m = (1.0, 0.0, 0.0, 1.0) + pos[r & 0xFFFF] if r & POS_FLAG else xf[r]
+            out[int(e['name'][5:])] = (m[4], m[5], m[0])
+    return out
+
+
+def grid_problems(faces, count):
+    """(errors, warnings) of a face grid for `count` entries: faces missing / overlapping, a gap inside a row, random
+    (the last entry) not right after the one before it"""
+    err, warn = [], []
+    missing = [k for k in range(1, count + 1) if k not in faces]
+    if missing:
+        err.append('faces missing: %s' % missing)
+    ks = [k for k in range(1, count + 1) if k in faces]
+    if not ks:
+        return err, warn
+    rows = {}
+    for k in ks:
+        rows.setdefault(round(faces[k][1]), []).append(k)
+    gaps = []
+    for r in rows.values():
+        xs = sorted(faces[k][0] for k in r)
+        gaps += [b - a for a, b in zip(xs, xs[1:]) if b - a > 1]
+    gaps.sort()
+    step = gaps[len(gaps) // 2] if gaps else DX * min(faces[k][2] for k in ks)     # the usual spacing in a row
+    for i, a in enumerate(ks):
+        for b in ks[i + 1:]:
+            (xa, ya, _), (xb, yb, _) = faces[a], faces[b]
+            if math.hypot(xa - xb, ya - yb) < 0.7 * step:
+                err.append('faces %d and %d overlap (%.0f, %.0f) / (%.0f, %.0f)' % (a, b, xa, ya, xb, yb))
+    for y, r in sorted(rows.items()):
+        r.sort(key=lambda k: faces[k][0])
+        for a, b in zip(r, r[1:]):
+            if faces[b][0] - faces[a][0] > 1.5 * step:
+                err.append('row y %d: an empty slot between faces %d and %d (x %.0f -> %.0f, a step is %.0f)'
+                           % (y, a, b, faces[a][0], faces[b][0], step))
+    if count >= 2 and count in faces and count - 1 in faces:
+        (xa, ya, _), (xb, yb, _) = faces[count - 1], faces[count]
+        if abs(ya - yb) > 1 or not 0.5 * step < xb - xa < 1.5 * step:
+            warn.append('random (face %d) is not right after face %d: (%.0f, %.0f) / (%.0f, %.0f)'
+                        % (count, count - 1, xb, yb, xa, ya))
+    return err, warn
+
+
 # ---------------------------------------------------------------- layouts
 ROWS_Y = [-156.5, -51.0, 54.5, 160.0]
 ODD_X0, EVEN_X0, DX = -869.5, -807.5, 124.5
@@ -264,7 +346,24 @@ def user5(n):
     return [(x, y, s) for x, y in out + ends]
 
 
-STYLES = {'user4': user4, 'user5': user5}
+def user5c(n):
+    """[(x, y, scale)] for faces 1..n: user5's grid filled row by row in list order, the last row centred"""
+    c = max(13, math.ceil((n + 2) / 5))
+    s = min(0.75, 14.0 / (c - 1))
+    cx, cy = (ODD_X0 + ODD_X0 + 14 * DX) / 2, (ROWS_Y[0] + ROWS_Y[3]) / 2
+    dx, dy = DX * s, (ROWS_Y[3] - ROWS_Y[0]) / 4
+    caps = [c, c - 1, c, c - 1, c]
+    out, left = [], n
+    for r in range(5):
+        m = min(left, caps[r])
+        x0 = cx - (m - 1) * dx / 2          # centred: a full row is user5's
+        out += [(x0 + k * dx, cy + (r - 2) * dy) for k in range(m)]
+        left -= m
+    assert left == 0, (n, 'more entries than 5 rows hold')
+    return [(round(x, 4), round(y, 4), s) for x, y in out]
+
+
+STYLES = {'user4': user4, 'user5': user5, 'user5c': user5c}
 
 
 def relayout(lm, first, style, last=None):
@@ -366,7 +465,13 @@ def main():
     lm = Lm(data)
     assert lm.data() == data, 'round trip'
     lm0 = Lm(data)
-    assert keyframes_match(lm0, lm0.simulate()), 'the input: a keyframe differs from its frame'
+    fr0, labels0 = lm0.frames()
+    todo = [fi for fi in range(len(fr0))
+            if first <= int(labels0[fi][4:]) and (last is None or int(labels0[fi][4:]) <= last)]
+    assert keyframes_match(lm0, lm0.simulate(), todo), 'the input: a rewritten frame\'s keyframe differs from it'
+    odd = [labels0[fi] for fi in range(len(fr0)) if not keyframes_match(lm0, lm0.simulate(), [fi])]
+    if odd:
+        print('input: keyframe != frame already (left as they are): %s' % ', '.join(odd))
     before = lm.simulate()
     changed = relayout(lm, first, style, last)
     out = lm.data()
@@ -382,7 +487,7 @@ def main():
     same = sum(1 for fi in range(len(before)) if kept(fi) and before[fi] == after[fi])
     below = [fi for fi in range(len(before)) if int(labels[fi][4:]) < first]
     assert all(before[fi] == after[fi] for fi in below), 'a frame below the range changed'
-    upto = [fi for fi in range(len(after)) if last is None or int(labels[fi][4:]) <= last]
+    upto = [fi for fi in range(len(after)) if (last is None or int(labels[fi][4:]) <= last) and labels[fi] not in odd]
     assert keyframes_match(Lm(out), after, upto), 'a keyframe differs from its frame'
     assert all(Lm(out).keyframe_state(f) == lm0.keyframe_state(f) for f in range(len(before))
                if kept(f)), 'a keyframe outside the range changed'
