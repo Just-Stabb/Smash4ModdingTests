@@ -45,6 +45,9 @@ REGIONS = [
     ('gigamac_css', 0x04C13000, 0x04C14000, 'tools/gigamac_css_cave.py',
      'Giga Mac on the character select (id 67): the character id -> UI name table with his row, the save records '
      'of ids 59-67 (RAM); laid over every executable of the chain and the cem15 base, so the text grows to here'),
+    ('kirby_cem_copy', 0x04C14000, 0x04C15000, 'tools/kirby_cem_copy_cave.py',
+     'Kirby copies Cementoss (kind 0x48 granted as Mario\'s copy, marker 0x48): its hooks\' stubs, the names, Mario\'s '
+     'copy list with his ball / pillar; on gkb23_cem18 on, with or without gigamac_css, so the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

@@ -675,7 +675,21 @@ float cm_abs(float x)
     return x;
 }
 
-// its owner: the nearest Cementoss (kind 0x48) with a spawn code waiting (the article is made at his body)
+// an owner: a Cementoss (kind 0x48), or a Kirby (kind 8) with Cementoss's copy, who marks it in his VAR_31 with
+// 8388608 (2^23, above every field cm_newest reads: fighters/kirby/kirby.c "Copy: Cementoss"); 0 while he has it no more
+int cm_owner_ok(int s)
+{
+    int k;
+    k = cm_slot_kind(s);
+    if (k == 0x48)
+    {
+        return 1;
+    }
+    return k == 0x8 && WorkModuleF(0, 0x0f000340 + 8 * s + 7) >= 8388608.0f;
+}
+
+// its owner: the nearest Cementoss (kind 0x48, or a Kirby with his copy) with a spawn code waiting (the article is made
+// at his body)
 int cm_find_owner()
 {
     int s;
@@ -689,7 +703,7 @@ int cm_find_owner()
     s = 0;
     while (s < 8)
     {
-        if (cm_slot_kind(s) == 0x48 && WorkModuleF(0, 0x0f000340 + 8 * s) > 0.5f)
+        if (cm_owner_ok(s) && WorkModuleF(0, 0x0f000340 + 8 * s) > 0.5f)
         {
             dx = cm_slot_pos(s, 0) - PostureModuleF(0x1);
             dy = cm_slot_pos(s, 1) - PostureModuleF(0x2);
@@ -736,12 +750,12 @@ float cm_size()                         // v2.3: one size at every level (MHUR's
     return 1.0f;
 }
 
-// the owner gone (KO / respawn) or no longer a Cementoss
+// the owner gone (KO / respawn) or no longer a Cementoss (a Kirby: his copy lost)
 int cm_owner_gone()
 {
     int st;
     st = cm_slot_status(cm_slot);
-    return cm_slot_kind(cm_slot) != 0x48 || st == 0xb1 || st == 0xb2;
+    return cm_owner_ok(cm_slot) == 0 || st == 0xb1 || st == 0xb2;
 }
 
 // the newest of its type in his VAR_31 (128 x wall + 8192 x pillar + 524288 x slab): older than its cap -> crumbles
