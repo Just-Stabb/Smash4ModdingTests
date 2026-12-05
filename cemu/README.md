@@ -3382,6 +3382,9 @@ bytes, copies again when they change, maps the copy back for fxdraws, leaves a b
 copy, counts the copies changed after the bind and logs the hashes; ring leaves the bind on the ring; copy as before) passes, also
 with AddressSanitizer.
 
+Built with MSVC on Actions: run 47488117281 (commit 4600281; every step passed; no warning in the changed files). The
+artifact's `bats-included.txt` lists P180 - P184 and `built-from-commit.txt` says 4600281.
+
 ## Where phase 2 stands (after run 57)
 
 Run 47 (`docs/rollback-netplay.md`, "Phase 2 results: run 47" and "Phase 2 milestone"): with 0001 - 0053, sync rollbacks two
