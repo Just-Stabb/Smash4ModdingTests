@@ -7,6 +7,10 @@ on:
   push:
     paths:
       - "cemu/patches/**"
+      - "cemu/phase1/**"            # the session bats ship in the artifact: a new run's bats get a build of their own
+      - "cemu/phase2/**"
+      - "cemu/README.md"
+      - "docs/rollback-phase2.md"
       - ".github/workflows/cemu-smash4.yml"
 
 env:
@@ -86,6 +90,9 @@ jobs:
           Copy-Item mod/cemu/phase1/*.bat out/
           Copy-Item mod/cemu/phase2/*.bat out/
           Copy-Item patches-applied.txt out/patches-applied.txt
+          # which commit and bats this build carries (the newest session bats must be in the list)
+          git -C mod rev-parse HEAD | Out-File -Encoding ascii out/built-from-commit.txt
+          Get-ChildItem out/*.bat | Sort-Object Name | ForEach-Object { $_.Name } | Out-File -Encoding ascii out/bats-included.txt
 
       - name: Upload
         uses: actions/upload-artifact@v4
