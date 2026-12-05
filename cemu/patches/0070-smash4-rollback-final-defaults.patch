@@ -1,0 +1,77 @@
+Smash 4 rollback phase 2, the final defaults (run 64 on); applied after 0001-0069 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d.
+Run 63 (P180 against P181): with CEMU_SMASH4_RB_EFT_VIEWBIND=fresh every view buffer of every frame drawn during a batch (41 in 12
+frames, 149 draws) had the reference's bytes for the same frame, no copy was rewritten after its bind and none lacked room; the user
+saw no misplaced first frame in P180, P182 (mispredict 4) or P183 (mispredict 2), at 60 fps. fresh is now the default
+(CEMU_SMASH4_RB_EFT_VIEWBIND=copy: as before); the ring shift (0066 - 0068) stays off, not needed with it. Three diagnostics every
+phase 2 test since run 54 set off are off by default now: CEMU_SMASH4_RB_CHECK, CEMU_SMASH4_DRAWTRACK, CEMU_SMASH4_DRAWREFS (=1 to have
+them back).
+cemu/README.md "The final defaults (0070)", docs/rollback-phase2.md "Run 64".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index ffb981a..8305139 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -12596,7 +12596,13 @@ namespace Smash4Probe
+ 	// and bytes; the ring's own address when there's no room); ring: the bind left on the ring itself (no shift, no copy); copy (the
+ 	// default): 0058 / 0066 - 0068 as before. The first 12 batches log their first such bind's hashes (fxdraws' hash: the ring's bytes,
+ 	// 0058's copy of that address, the shifted block's copy) and the fresh copies whose ring bytes changed after the bind.
+-	static int s_rbVbMode = 0;                         // 0: copy, 1: fresh, 2: ring
++	// 0070: run 63 (P180 against P181): with fresh every view buffer of every frame drawn during a batch (41 in 12 frames, 149 draws)
++	// had P181's bytes for the same frame, the copies were never rewritten after the bind (0 of 1,339 in P180) and never short of room;
++	// the user saw no misplaced first frame in P180, P182 (mispredict 4) or P183 (mispredict 2), 60 fps throughout. fresh is now the
++	// default (CEMU_SMASH4_RB_EFT_VIEWBIND=copy: 0058 / 0066 - 0068's way). With it the ring shift (0066 - 0068) isn't needed and stays
++	// off. 0070 also turns three diagnostics off by default that every phase 2 test since run 54 set off (=1 / on to have them back):
++	// CEMU_SMASH4_RB_CHECK (the sync test's byte check), CEMU_SMASH4_DRAWTRACK (0045's draw hashing), CEMU_SMASH4_DRAWREFS (0047).
++	static int s_rbVbMode = 1;                         // 0: copy, 1: fresh (0070: the default), 2: ring
+ 	constexpr uint32 RB_RC_FRESH = 0x10000;
+ 	struct RbVbCopy { uint32 a, n, to; };
+ 	static std::vector<RbVbCopy> s_rbVbCopies;         // this batch's fresh copies (under s_rbRcMutex)
+@@ -14888,7 +14894,7 @@ namespace Smash4Probe
+ 		s_rbVerifyEvery = 0;
+ 		if (ParseEnv("CEMU_SMASH4_RB_VERIFY", v))
+ 			s_rbVerifyEvery = v;
+-		s_rbCheck = !Setting("CEMU_SMASH4_RB_CHECK") || SettingOn("CEMU_SMASH4_RB_CHECK");
++		s_rbCheck = SettingOn("CEMU_SMASH4_RB_CHECK");   // 0070: off by default
+ 		// 0010: rewind (default): effects are in the snapshot, re-runs make them again and are checked against the first run;
+ 		// dedupe: 0007-0009's way (the manager and eft's heap left out, re-run requests de-duplicated); duplicate: left out, made again
+ 		{
+@@ -14950,7 +14956,7 @@ namespace Smash4Probe
+ 		s_rbTdRemakeOn = !Setting("CEMU_SMASH4_RB_TD_REMAKE") || SettingOn("CEMU_SMASH4_RB_TD_REMAKE"); // 0044
+ 		s_rbRdOn = !Setting("CEMU_SMASH4_RB_ORPHANS") || SettingOn("CEMU_SMASH4_RB_ORPHANS"); // 0046
+ 		s_rbScOn = !Setting("CEMU_SMASH4_RB_UNSCENE") || SettingOn("CEMU_SMASH4_RB_UNSCENE"); // 0048
+-		s_refOn = !Setting("CEMU_SMASH4_DRAWREFS") || SettingOn("CEMU_SMASH4_DRAWREFS"); // 0047
++		s_refOn = SettingOn("CEMU_SMASH4_DRAWREFS");  // 0047; 0070: off by default
+ 		s_rbGpuDrainOn = !Setting("CEMU_SMASH4_RB_GPU_DRAIN") || SettingOn("CEMU_SMASH4_RB_GPU_DRAIN");
+ 		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");
+ 		s_rbGpuFlushAll = Setting("CEMU_SMASH4_RB_GPU_FLUSH") && IEq(Setting("CEMU_SMASH4_RB_GPU_FLUSH"), "all"); // 0045
+@@ -14969,7 +14975,7 @@ namespace Smash4Probe
+ 				s_gcSeqTo = b;
+ 			}
+ 		}
+-		s_dvTrack = 1;                                // 0045
++		s_dvTrack = 0;                                // 0045; 0070: off by default
+ 		if (const char* tv = Setting("CEMU_SMASH4_DRAWTRACK"))
+ 			s_dvTrack = IEq(tv, "all") ? 2 : SettingOn("CEMU_SMASH4_DRAWTRACK") ? 1 : 0;
+ 		s_dvRecAt.clear();
+@@ -15087,9 +15093,9 @@ namespace Smash4Probe
+ 		s_rbRsLead = 1;                               // 0068
+ 		if (const char* ld = Setting("CEMU_SMASH4_RB_EFT_RINGSHIFT_LEAD"))
+ 			s_rbRsLead = (uint32)strtoul(ld, nullptr, 10) % 3;
+-		s_rbVbMode = 0;                               // 0069
++		s_rbVbMode = 1;                               // 0069; 0070: fresh by default
+ 		if (const char* vb = Setting("CEMU_SMASH4_RB_EFT_VIEWBIND"))
+-			s_rbVbMode = IEq(vb, "fresh") ? 1 : IEq(vb, "ring") ? 2 : 0;
++			s_rbVbMode = IEq(vb, "ring") ? 2 : (IEq(vb, "copy") || !strcmp(vb, "0") || IEq(vb, "off")) ? 0 : 1;
+ 		s_rbVbLogged = 0;
+ 		s_rbVbFirstDone = true;
+ 		for (int i = 0; i < 8; i++)
+@@ -15302,8 +15308,8 @@ namespace Smash4Probe
+ 				fmt::format("moved to each ring's block other threads bind at the live kick count {} after the restore's (0068; CEMU_SMASH4_RB_EFT_RINGSHIFT=all)", s_rbRsLead),
+ 				s_rbKiOn ? "with their bytes as the live draw side built them (CEMU_SMASH4_RB_EFT_RANGES_AT=kick)" : "with their bytes at the restore");
+ 			Log("[rb] 0069: other threads' view-ring binds during a batch {}", s_rbVbMode == 1 ?
+-				"given a copy of the bytes as the bind finds them (CEMU_SMASH4_RB_EFT_VIEWBIND=fresh)" : s_rbVbMode == 2 ?
+-				"left on the ring (CEMU_SMASH4_RB_EFT_VIEWBIND=ring)" : "as 0058 / 0066 - 0068 set (CEMU_SMASH4_RB_EFT_VIEWBIND unset: copy)");
++				"given a copy of the bytes as the bind finds them (CEMU_SMASH4_RB_EFT_VIEWBIND=fresh, 0070's default)" : s_rbVbMode == 2 ?
++				"left on the ring (CEMU_SMASH4_RB_EFT_VIEWBIND=ring)" : "as 0058 / 0066 - 0068 set (CEMU_SMASH4_RB_EFT_VIEWBIND=copy)");
+ 			Log("[rb] 0058: the effect library's rings {}", s_rbRcMode == 0 ? "not copied (CEMU_SMASH4_RB_EFT_RINGCOPY=0)" : s_rbRcMode == 1 ?
+ 				"copied at every restore, the batch's other-thread binds and the pending lists' copies moved to them (CEMU_SMASH4_RB_EFT_RINGCOPY=1)" :
+ 				"copied at restores 3 frames back or more and in corrections (0059), with the pending frames' effect-heap ranges, the batch's "

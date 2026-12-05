@@ -20,9 +20,10 @@
 // 0066: the heap check sampled, LP lines, the ring shift and the kick images; 0067: the ring shift's target learned from other
 // threads' binds by the live kick count, the first attribution over the regions only, no repeats, the heap check before restores by default; 0068: the ring shift's lead (the block bound at the next live kick count).
 // 0069: the view binds of other threads during a batch copied as the bind finds them (fresh) or left on the ring (ring).
+// 0070: the final defaults (fresh; the byte check, draw tracking and the refs file off).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0001-0069 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0001-0070 applied: cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -3515,6 +3516,31 @@ static void TestEft66()
 	}
 }
 
+// 0070: the final defaults: the view copied at the bind; the byte check, draw tracking and the refs file off (each back with its setting)
+static void TestDefaults70()
+{
+	const char* names[] = { "CEMU_SMASH4_RB_EFT_VIEWBIND", "CEMU_SMASH4_RB_CHECK", "CEMU_SMASH4_DRAWTRACK", "CEMU_SMASH4_DRAWREFS", "CEMU_SMASH4_RB" };
+	for (const char* n : names)
+		unsetenv(n);
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_rbVbMode == 1 && !s_rbCheck && s_dvTrack == 0 && !s_refOn && s_rbRsMode == 0);
+	setenv("CEMU_SMASH4_RB_EFT_VIEWBIND", "copy", 1);
+	setenv("CEMU_SMASH4_RB_CHECK", "1", 1);
+	setenv("CEMU_SMASH4_DRAWTRACK", "1", 1);
+	setenv("CEMU_SMASH4_DRAWREFS", "1", 1);
+	Rb_ReadSettings();
+	CHECK(s_rbVbMode == 0 && s_rbCheck && s_dvTrack == 1 && s_refOn);
+	setenv("CEMU_SMASH4_RB_EFT_VIEWBIND", "ring", 1);
+	Rb_ReadSettings();
+	CHECK(s_rbVbMode == 2);
+	setenv("CEMU_SMASH4_RB_EFT_VIEWBIND", "fresh", 1);
+	Rb_ReadSettings();
+	CHECK(s_rbVbMode == 1);
+	for (const char* n : names)
+		unsetenv(n);
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -4360,6 +4386,7 @@ int main()
 	TestMenuTape64();                                    // 0064
 	TestPassSplit65();                                   // 0065
 	TestEft66();                                         // 0066
+	TestDefaults70();                                    // 0070 (last: it reads the settings again)
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

@@ -2745,3 +2745,81 @@ every frame. Send every `P180_` to `P184_` file, zipped.
   the view is written after the bind and `ring` is the one to keep).
 - P184 the same with the ring itself; the session end's `0069:` line counts fresh copies, reuses, no room, binds left on the ring.
 - Whether P182 and P183 lose the occasional first-frame distance and keep 60.
+
+## Results: run 63 (P180 - P184), 2026-12-05
+
+The user: "P180 fixed the trail and seemingly fixed the first frame effect issue altogether. P181 was normal. P182 had no
+incorrect effects and was at 60fps the entire time. P183 was exactly like P182. P184 seemed about the same as P180 but with very
+slight 1 frame drops occasionally." **0069's `RB_EFT_VIEWBIND=fresh` fixes the first-frame effects.**
+
+- **Gameplay**: the G checksum matched P1's on every match frame in all five (first mismatch 3950, 3949 in P184, after the match;
+  P181, without rollbacks, mismatches P1 at 3950 with the same hashes, so it's the tape's end against P1's post-match frames, not the
+  rollback; P183's count keeps rising in the menus after the match, the others' stop: menus only).
+- **The view, exact** (the view buffers of each frame drawn during a batch, P180 against P181, 2290 - 2310 and 3560 - 3600): 12 such
+  frames, 41 view buffers, 149 draws: **41 of 41 have P181's bytes for the same frame** (run 62: 0 of 13 frames, all K - 3's), every one
+  read from a fresh copy. P184 (`ring`): 41 of 41 the same, read from the ring. The draws that still differ from P181 (1,260 of 13,823
+  in P180, 709 in P184) are spread evenly over GPU frames 0 - 3 after a restore (303 / 329 / 305 / 323), none extra in the frame drawn
+  during the batch: the particles' random course and the shaders that differ between runs without rollbacks too (run 60).
+- **0069's counts** (the session's sums): P180 fresh copies 1,339, reused 1,339, no room 0, changed after the bind 0; P182 576 / 576 /
+  0 / 0; P183 950 / 950 / 0 / 0; P184 binds left on the ring 2,678, nothing copied. No batch log ever showed a copy changed after its
+  bind: the render thread writes the view, then binds it. 0059's range copies never lacked room with the 64 KiB kept (P180 13,147
+  ranges, no room 0).
+- **Speed**: late presents in the match P180 7, P181 2, P182 4, P183 2, P184 13, all single (25 - 44 ms), the first at 232 (the first
+  attribution, 47 - 54 ms) in all. Batches (median / p99): P180 7.60 / 10.6 ms, P184 7.47 / 10.7, P182 7.67 / 10.3, P183 5.11 / 7.3.
+  P184's drops are its 13 late presents (pairs 3 frames apart: 1537 / 1540, 2745 / 2748, 2785 / 2788, 3601 / 3604 ...); its batches
+  were no slower than P180's, so the logs don't show `ring` costing more on the CPU side: its count is inside the range of earlier
+  sessions with the same settings (P169 11, P175 16). Not chased further: `fresh` is the one kept (it doesn't rely on the ring staying
+  unwritten until the GPU reads it, and it measured the same).
+
+## Phase 2 status (after run 63)
+
+Phase 2's goal (every effect bug and frame-rate problem fixed before netplay) is met on the test that has been run all along (Kongo
+Jungle 64, DK vs a level 9 Mario, the C8 tape): sync 4 back every 4th frame and mispredict 2 and 4 keep the gameplay identical to the
+run without rollbacks, at 60 fps, with no effect, sound or HUD problem the user can see.
+
+| Problem | Fixed by | Shown in |
+|---|---|---|
+| crashes, flashes, HUD garbage at 4 frames back | 0057 (the pending lists' copies), 0058 (the rings' copies) | runs 52, 53 |
+| choppy effects | 0058 | run 53 |
+| a sound played twice in a correction | 0059 | run 54 on |
+| the black dust | 0060 (`RB_RD_DEFER=4`) | run 56 (back with it off: P144); none since |
+| the stutter every 600 frames | 0067 (no attribution repeats) | runs 60, 61 |
+| the 55 fps at the match's start | 0067 (the first attribution over the regions only) | run 61 |
+| misplaced effects on their first frame | 0069 (`RB_EFT_VIEWBIND=fresh`), default in 0070 | run 63 |
+
+Still open, none of them blocking phase 3:
+- **One present of 26 - 44 ms at frame 232** (the first attribution, about 50 ms over three frames). The user doesn't see it.
+  `RB_ATTRIB_AT=120` moves it into the countdown. In netplay a correction can't be skipped while the attribution samples (phase 3
+  keeps GekkoNet from predicting then).
+- **A handful of single late presents** (2 - 13 a match, 25 - 44 ms), with and without rollbacks (P181 2). Not felt in P180 - P183.
+- **Draws that differ between any two runs** (the particles' random course; shaders `268bd7ee...` / `ccfaf3fd...` in some runs): the
+  same with and without rollbacks, never in the G checksum. Two PCs will show slightly different particles; gameplay is unaffected.
+- **The mismatch at 3949 / 3950**: after the match, in the run without rollbacks too: P1's post-match frames, not a rollback problem.
+  Rollbacks stop at the match's end.
+- **Coverage**: one stage, two fighters, items off, no Final Smash. A load mid-match (a Final Smash, an item's model) parks a frame
+  (0055) and a correction can't go back past it. Phase 3's netplay sessions and phase 5's hardening cover the rest.
+- **Depth**: 4 at most (7 frames back takes ~15 ms a batch and garbles the HUD).
+
+## Run 64: P185 - P187, by hand (the defaults, confirmed)
+
+On the build with 0070 (`cemu/README.md`, "The final defaults (0070)"). Optional: it confirms that the defaults alone give run 63's
+result. The bats come in the Cemu build's artifact: get the newest green run on `claude/msc-c-moveset-code-rbda9p` (Actions);
+`patches-applied.txt` must list `0070-smash4-rollback-final-defaults.patch` and `bats-included.txt` the three `P185_` to `P187_` bats.
+Keep `tape_C8.bin` and `P1_smash4_checksums.log` in Cemu's log folder; keep run 63's `P181_` files (the reference for P185's draws).
+
+Each session: double-click it, set up the same match as in C8 (Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+vs a level 9 CPU Mario), don't touch the controller once it starts, let it play through the results back to the main menu, wait
+about a minute, close Cemu.
+
+| Session | Mode | What it tests | Watch for |
+|---|---|---|---|
+| P185 | sync, 4 back every 4th frame, nothing else set, FXDRAWS 2290 - 2310 and 3560 - 3600 | the defaults: the view exact (against run 63's P181) | any effect off for a frame; 60 fps |
+| P186 | mispredict, `RB_DELAY=4`, `RB_GAP=0`, nothing else set | the realistic case on the defaults | effects, sound, DK snapping, 60 fps |
+| P187 | mispredict, `RB_DELAY=2`, `RB_GAP=0`, nothing else set | the shallow realistic case on the defaults | the same |
+
+Besides the mode, the bats set only the test's own settings (the seeds, the tape, the G checksum against P1, the dumps) and, in
+P185, FXDRAWS. Send every `P185_` to `P187_` file, zipped.
+
+**What it decides:** the G checksum identical to P1's through the match in all three; P185's batch-frame views equal to P181's (41 of
+41 in run 63); the startup log's `0069: ... (CEMU_SMASH4_RB_EFT_VIEWBIND=fresh, 0070's default)`, byte check, draw tracking and the
+refs file off; the late presents as in run 63.

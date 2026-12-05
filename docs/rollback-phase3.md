@@ -1,0 +1,208 @@
+# Rollback netplay, phase 3: GekkoNet (plan, 2026-12-05)
+
+Phase 2 ended with run 63 (`docs/rollback-phase2.md`, "Phase 2 status"): on the C8 test, sync 4 back every 4th frame and
+mispredict 2 and 4 keep the gameplay identical to the run without rollbacks, at 60 fps, with no effect, sound or HUD problem the
+user can see. Phase 3 puts a real network under it. The plan below is staged so that every stage ends with something the user can
+run by double-clicking and a pass / fail that the logs decide, as in phases 1 and 2.
+
+Stages:
+
+| Stage | What | Proves | The user tests |
+|---|---|---|---|
+| 0 | The fold: 0001 - 0070 into a few patches with the final defaults | the folded stack is the same program | 3 sessions on the C8 tape (as run 64) |
+| 1 | GekkoNet in the build; a stress session drives our rollbacks | the event mapping (Load / Advance / Save onto our restore / re-run / save) | 1 - 2 sessions on the C8 tape |
+| 2 | Two Cemu instances on one PC over loopback, with simulated latency | the input exchange, prediction and corrections over a socket; the desync check | two windows, one tape each, then one played by hand |
+| 3 | Two PCs on a LAN, then over the internet (direct IP) | real latency, jitter, pacing, frame advantage | matches with a second player |
+| 4 | Usability: a connect dialog, delay setting, stats, replays | it can be used without bats | normal play |
+
+## Stage 0: the fold
+
+The stack is 70 patches (1.6 MB of patch text, 16,000 lines in `Smash4Probe.cpp`), each one a step of the investigation with its
+own explanation. Phase 3 needs a base that is easy to rebase on Cemu and to read. The fold is done **before** GekkoNet goes in, so
+that a desync in stage 2 is never blamed on a fold mistake.
+
+**Plan.**
+1. **A pure squash first, no code change.** The tree after 0001 - 0070 at `29f2f1f`, split by area into about six patches:
+   - `0101-smash4-hooks` (every file outside `src/Cafe/Smash4`: the GX2, coreinit, Latte, AX, FS, MMU, MemMapper, recompiler and
+     interpreter hooks);
+   - `0102-smash4-probe-determinism` (the probe, the seeds, the virtual clock, the tape, the G checksum: 0001 - 0006);
+   - `0103-smash4-rollback-core` (snapshot, restore, whole passes, parking, the region set and the attribution: 0007 - 0033);
+   - `0104-smash4-rollback-render` (effects, display lists, rings, the view, teardowns, sound starts: 0034 - 0069's render and
+     sound parts);
+   - `0105-smash4-rollback-harness` (sync / mispredict modes, the menu tape, auto exit, the logs);
+   - `0106-smash4-rollback-defaults` (0070).
+   Because `Smash4Probe.cpp` is one file, the split above is by hunk ranges only where the file allows it; if a clean split by area
+   isn't possible, `Smash4Probe.cpp` goes in one patch and the others are split by file. The test of this step: **the tree after the
+   new patches is byte-identical to the tree after 0001 - 0070** (`git diff --stat` empty, `cmp` of every file), and the Actions
+   build's artifact is then the same program. No user run is needed for this step.
+2. **Dead code out, in separate small patches**, one family each, so a regression points at one removal. Candidates (each a switch
+   no run since 57 set, or one whose result was "changed nothing"):
+   - the ring shift (0066 - 0068: `RB_EFT_RINGSHIFT`, its votes, `_LEAD`) and `RB_EFT_RANGES_AT=kick` (0066's kick images);
+   - 0050's present wait (`RB_PRESENT_WAIT`), 0061's detector (`FXJUMP=1` / `2`; `watch` stays), 0066's `HEAP_CHECK=sample`;
+   - the phase 2 bisect switches: `RB_STORE=full`, `RB_EFFECTS=dedupe` / `duplicate`, `RB_TD_*` off paths, `DL_KEEP=on`, `RB_GPU_FLUSH=all`;
+   - the investigation tools that found their bug and are off by default: the traced passes (0013 - 0015), `GPUCHECK` / `GPUSEQ`
+     (0049), `DRAWREC`, `FXDUMP` / `FXWORDS`, 0036's call measurements.
+   Each removal: the unit tests pass (normal and ASan), no new compiler warning, and the build's startup log lists the same
+   settings for the defaults.
+3. **The diagnostics kept** for phase 3 debugging, all off by default and behind their current names: the G checksum (it is the
+   desync digest) with its V lines and dumps; `FXDRAWS`; the `LP` / `K` / `KT` lines; the attribution log; `RB_CHECK`, `DRAWTRACK`,
+   `FXJUMP=watch`; the 0069 hashes. The sync and mispredict modes stay: they are the regression tests for every later change.
+4. **The old patches move to `cemu/patches/phase2-history/`** (text only), with the README's per-patch sections, so the history
+   stays readable. The workflow applies only `cemu/patches/0*.patch`.
+
+**How we prove the folded stack is the same.**
+- Step 1: byte-identical source (above). Nothing to run.
+- Step 2: a confirmation run on the C8 tape, the same sessions as run 64 (sync 4 every 4th frame with FXDRAWS, mispredict 4,
+  mispredict 2) plus a reference without rollbacks:
+  - the G checksum identical to P1 on every match frame (the first mismatch after the match only, as now);
+  - the views of the frames drawn during a batch equal to the reference's (`vbytes.py`-style check: 41 of 41 in run 63);
+  - the unmatched draws spread evenly over GPU frames 0 - 3 after a restore (none extra in the batch frame);
+  - the counters in the same range as run 63: 0058's copies, 0059's ranges (no room 0), 0069's fresh copies (changed after the bind 0),
+    0060's deferred releases, batch medians within 0.3 ms, the late presents within run 63's range;
+  - the user sees no effect, sound or HUD problem and 60 fps.
+
+**Risks.**
+- A "diagnostic" with a side effect the play path depends on (a hook that also feeds a list, a static that a later patch reads). The
+  per-family removals and the unit tests catch most; the confirmation run catches the rest.
+- Settings names: the bats name settings explicitly; removed settings are ignored silently, so the startup log must say which
+  removed setting was given (one line), or an old bat looks valid and isn't.
+- Losing the per-patch history: kept in `phase2-history/` and the docs.
+- Rebasing on a newer Cemu later is easier after the fold, but must be its own step with its own confirmation run, never in the same
+  build as a fold step.
+
+## Stage 1: GekkoNet in the build, a stress session
+
+**GekkoNet** ([HeatXD/GekkoNet](https://github.com/HeatXD/GekkoNet), BSD-2-Clause; read at `5d7b05c`, 2026-12-02): a C API
+(`gekkonet.h`) over a C++20 static library, with a UDP adapter (asio, Boost Software License 1.0) that can be replaced, and zpp_bits
+(MIT). Sessions: `GekkoGameSession` (players), `GekkoStressSession` (a local session that rolls back on purpose to find desyncs),
+`GekkoSpectateSession`, `GekkoReplaySession`. Per update it returns game events in order: `GekkoSaveEvent` (frame, a state buffer, a
+checksum to fill), `GekkoLoadEvent` (frame, the state saved for it), `GekkoAdvanceEvent` (frame, every player's input,
+`rolling_back`). Session events: syncing, connected, disconnected, started, `GekkoDesyncDetected` (frame, local and remote checksum).
+Config: players, `max_input_prediction_window`, `input_size`, `state_size`, `limited_saving`, `desync_detection`, `check_distance`.
+`gekko_frames_ahead` gives the frame advantage, `gekko_set_local_delay` the input delay, `gekko_network_stats` ping and jitter,
+`gekko_rollback_stats` rollbacks and stalls, `gekko_start_recording` a replay of the confirmed inputs (with checksums).
+
+**In the build.** The workflow clones GekkoNet at a pinned commit into `dependencies/GekkoNet` and adds `GekkoLib` with
+`add_subdirectory` (static, `GEKKONET_STATIC`); one new Cemu file `src/Cafe/Smash4/Smash4Net.cpp` holds the session, and
+`Smash4Probe.cpp` gets a small interface (below). GekkoNet's, asio's and zpp_bits' licence texts go into the artifact
+(`THIRD_PARTY_NOTICES.txt`): BSD-2 requires the notice in binary distributions.
+
+**How GekkoNet's events map onto what phase 2 built.**
+
+| GekkoNet | Ours |
+|---|---|
+| a session frame `f` | battle frame `F0 + f`, `F0` the first simulation frame (phase 1's barrier) |
+| `GekkoSaveEvent` for `f` | the save we make anyway at the frame boundary (the step return): we write an 8-byte token (the battle frame and the save's generation) as the state (`state_size` 8, not portable) and fold the frame's G checksum (64 bits, xor of the halves) into `checksum` |
+| `GekkoLoadEvent` for `f` | a correction from frame `F0 + f`: the restore the mispredict mode does at the end of a window (the save of the frame before, found by the token) |
+| `GekkoAdvanceEvent` with `rolling_back` | a re-run frame of that correction: its inputs go into the frame's `truth` record, which the re-run's pad reads feed (`Rb_PadRerun`) |
+| `GekkoAdvanceEvent`, not rolling back | the next live frame: its inputs go into the frame's `used` record, which the live pad reads feed |
+| no `GekkoAdvanceEvent` (a stall) | the frame boundary waits: poll the network 1 ms at a time, the screen keeps the last frame; after 5 s (GekkoNet's timeout) the session ends |
+| `max_input_prediction_window` | 4 (phase 2's depth cap) |
+| `GekkoDesyncDetected` | the desync report (below) |
+
+The order inside one frame boundary (the step return of battle frame K, where the mispredict mode starts its batches today):
+1. the local input for frame K + 1 + delay goes to `gekko_add_local_input` (stage 1 takes it from what step K's own pad read got,
+   which costs one frame of latency; stage 3 reads Cemu's controller state at the boundary to win it back);
+2. `gekko_update_session` returns the events; they are taken in order: Save events answered at once (the save exists); a Load and
+   the rolling Advances after it are collected, then run as one batch (restore, re-run with their inputs, the batch's end), which is
+   exactly the mispredict mode's correction with the inputs from GekkoNet instead of the tape's `truth`;
+3. the last Advance (not rolling back) sets frame K + 1's inputs; step K + 1 runs.
+
+The save we keep must reach every frame GekkoNet may load: 0063's `reach` keeps the re-run saves later rollbacks can land on; in a
+session that's every frame inside the prediction window, so the reach becomes "the last 4 + delay frames".
+
+**Things phase 2 skips that netplay can't**:
+- The first attribution samples three frames (230 - 232) and rollbacks are skipped meanwhile. In a session: run it in the countdown
+  (`RB_ATTRIB_AT=120`, P172 showed it costs one short stutter there) and set the prediction window to 0 while it samples
+  (`gekko_set_input_prediction_window`: GekkoNet then waits for inputs instead of predicting; in the countdown nobody moves, so it
+  costs nothing).
+- A parked frame (0055: a load mid-frame, e.g. a Final Smash's model) can't be rolled back to. When one is parked, the window goes to
+  0 until that frame is confirmed: a stall of a few frames at worst, instead of a desync.
+- The match's end: rollbacks stop (`s_matchOver`); the session runs until both sides confirmed the last match frame, then closes;
+  the results screens are local.
+
+**The stage 1 test**: `CEMU_SMASH4_NET=stress`, one Cemu, the C8 tape as the local input of player 1 (player 2 the level 9 CPU, as
+in C8: only one input is sent), `GekkoStressSession` with `check_distance` 4 and desync detection on. GekkoNet then loads and re-runs
+on purpose; every frame's G checksum must equal P1's (the existing `CHECKSUM_REF` check), and GekkoNet must report no desync. This
+proves the event mapping with the truth we already have, without a network.
+
+## Stage 2: two Cemu instances on one PC (loopback)
+
+**Input path for two players.** Each side has one local player: the host is port 1, the guest port 2 (chosen in the session
+settings, not by the controller). The input sent is a compact record of what the game's pad read returns for that player
+(`input_size` 32: the pad kind, buttons, both sticks, the triggers): `KPADReadEx` (Pro Controller / Wii Remote) or `VPADRead` (the
+GamePad); `HPADRead` (the GameCube adapter) returns 0 in Cemu and stays out. At the frame's pad reads (0003's frame-anchored hooks),
+port 1's read gets player 1's input and port 2's read player 2's, on both PCs, so both games read the same bytes.
+Unused ports read "no controller".
+
+**Session setup (direct IP first).** Settings, from a bat at first:
+- `CEMU_SMASH4_NET=host` / `join` (`stress` for stage 1);
+- `CEMU_SMASH4_NET_PORT` (local UDP port, default 7000), `CEMU_SMASH4_NET_PEER` (the other side's `ip:port`);
+- `CEMU_SMASH4_NET_DELAY` (input delay frames, default 2 at first; later from the measured ping: one-way time in frames minus 2,
+  at least 1).
+Before the match:
+- both sides exchange a hello: the build id (the list of patches applied), the RPX hash and the gameplay files' hash, and refuse a
+  mismatch;
+- each side sets up the match in its menus; at the first simulation frame (phase 1's barrier) they exchange a match descriptor
+  (stage, fighters, colours, rules, the seeds) and refuse a difference;
+- the frame-0 hold is the barrier: neither side runs frame 1 until `GekkoSessionStarted`.
+
+**Loopback has no latency**, so without help nothing would ever be predicted wrong. The adapter is wrapped with a simulated link
+(`CEMU_SMASH4_NET_SIM=latency_ms,jitter_ms,loss_percent`, e.g. `50,10,1`) that holds packets back; that produces corrections of 2 - 4
+frames, the case phase 2 tested.
+
+**Pacing and frame advantage.** Cemu paces the game by the vsync / swap; the side that runs ahead (`gekko_frames_ahead` above 0.5)
+sleeps a little at the frame boundary (GekkoNet's example stretches the frame by 1.6 %), so the two sides converge without stalls.
+Logged every 600 frames: frames ahead, ping, jitter, rollbacks (count, average and max frames), stalls (`gekko_rollback_stats`),
+next to phase 2's batch times and `LP` lines.
+
+**Desync detection.** GekkoNet's own check (`desync_detection`, `check_distance` 4..8) compares the folded G checksum of confirmed
+frames. On `GekkoDesyncDetected`: log the frame and both checksums; write that frame's V lines (the gameplay values) and the
+gameplay dump (0004's), the same files phase 1 compared; end the session with a message. Every session also records a replay of the
+confirmed inputs with checksums (`gekko_start_recording` with `gekko_record_checksums(1)`), saved next to the logs: a
+`GekkoReplaySession` replays it on one PC and stops at the first differing checksum (`GekkoReplayDesync`), which makes any desync
+reproducible offline.
+
+**The stage 2 tests (the user)**:
+- N1: two Cemu folders (two portable copies, one game), `N1_host.bat` and `N1_join.bat`; the host replays the C8 tape as player 1,
+  player 2 the level 9 CPU (as C8), no simulated latency. Pass: both G logs identical to P1's.
+- N2: N1 with `NET_SIM=50,10,1`. Pass: the same, with corrections in the logs; no effect or sound problem in either window.
+- N3: both ports human: the host replays C8 for player 1, the guest a second tape for player 2 (recorded once by the user with
+  `C9_record.bat`), `NET_SIM=50,10,1`. Pass: the two windows' G logs identical to each other on every frame; no desync event.
+- N4: N3 with the guest played by hand (the user plays player 2 in the guest window, the host replays the tape). Pass: no desync, 60
+  fps in both windows (two Cemus on one PC is a heavy load: if the PC can't hold both at 60, this test moves to stage 3).
+
+## Stage 3: two PCs
+
+- LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching
+  and a relay come later (they need a small server).
+- Input delay from the measured ping; rollbacks capped at 4 frames: with 2 frames of delay that covers about 100 ms one way.
+- The local input read at the boundary from Cemu's controller state (one frame less latency than stage 1's).
+- The user tests: matches with a second player, reporting desync messages, effects, sound, stutter; every session keeps its logs and
+  replay. Pass: full matches with no desync on a LAN and over the internet.
+
+## Stage 4: usability
+
+A connect dialog in Cemu's menu (host / join, address, port, delay), a stats overlay (ping, frames ahead, rollback frames), the
+desync message with "save the report", replays saved and replayable, settings remembered. Pause and the GamePad's own screen are
+off in a session.
+
+## The licence
+
+- Cemu is MPL-2.0; our patches are under it.
+- GekkoNet is BSD-2-Clause, asio BSL-1.0, zpp_bits MIT: all compatible with MPL-2.0 and with GPL; their notices go into the artifact.
+- Brawlback (GPL-2.0-or-later) is a reference, not a source, in stages 1 - 3: we write our own pacing and desync handling on
+  GekkoNet's API. If we later port Brawlback code (its pacing after rollback bursts, its two-level desync check), MPL-2.0 section 3.3
+  lets the combination ship, and the build is then distributed under GPL-2.0-or-later as a whole, with its source, the ported files
+  keeping their copyright lines and naming their origin (`docs/rollback-netplay.md`, "Brawlback lessons"). That decision is made when
+  the first ported line goes in, not before.
+
+## Risks
+
+- **Two Cemus on one PC** may not hold 60 fps together; the logs' `LP` lines tell. If not, N4 waits for two PCs.
+- **Stalls at the frame boundary** block the guest's main thread: the render threads and the sound must not be starved (phase 2's
+  parking already holds them during a batch; a stall is the same situation without a batch).
+- **Corrections deeper than 4** (a lag spike): GekkoNet stalls instead of predicting past the window; a long spike is a freeze, not
+  a desync.
+- **Coverage**: every phase 2 result is from one stage and two fighters. Stage 3 sessions on other stages and fighters (and Final
+  Smashes, items) are where phase 5's hardening starts.
