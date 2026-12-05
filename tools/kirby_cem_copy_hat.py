@@ -20,6 +20,8 @@ own show), each triangle whole. v2 (the user: "not reach all the way on the side
   deep (v1 5.0: cut at 22.3, v1 21.6), the bottom BOTTOM 3.6 above the anchor (v1 2.0), where Kirby's body sphere is
   3.1 across from its axis (its front and back walls meet it, the sides stand just clear): a block on the crown of
   his head, nothing down his sides.
+v3 (the user: "make the hat taller"): the block stretched up 1.5 x (STRETCH, Y only, about its bottom: 2.4 -> 3.6
+tall, the eye sockets and side holes with it); its bottom (3.6) and width (7.0) as v2.
 Placement (kirby_copy_hats.py): the hat's vertices are offsets in Kirby's world frame from the bone the game puts a hat
 on (BodyBN, y 5.17), Kirby's body sphere centre y 5.28, radius 4.70; the block is scaled about its top's centre. One
 texture set for every costume (the port's c00: his other costumes are colours of his suit, not of his head).
@@ -43,6 +45,7 @@ HEAD_CUT = 22.3         # his head block: y 18.7 - 23.4 (x +-1.6, z -1.5 - 1.1)
 SCALE = 2.2
 TOP = (0.0, 23.4, -0.2)     # the block top's centre (his model space): the scale's fixed point
 BOTTOM = 3.6            # the cut bottom's height above the anchor after scaling (the anchor: BodyBN, y 5.17)
+STRETCH = 1.5           # v3: the block stretched up (Y only) about its bottom: 2.4 -> 3.6 tall
 HAIR_LUM = 140          # head texels darker than this are painted hair (the cement is 175 - 235)
 TEX_BASE = 0x40C8F000
 SIZES = {HEAD_TEX: 512, NORMAL_TEX: 64}
@@ -108,9 +111,16 @@ def pieces(cem_dir):
             used = sorted({v for t in tris for v in t})
             remap = {v: i for i, v in enumerate(used)}
             pos = (p.rpos[used] - top) * SCALE + shift
-            nrm = unit(p.rnrm[used])
-            tan = unit(p.rtan[used]) if p.rtan is not None else unit(np.cross(nrm, [0, 1, 0]))
-            bit = unit(p.rbit[used]) if p.rbit is not None else np.cross(nrm, tan)
+            pos[:, 1] = BOTTOM + (pos[:, 1] - BOTTOM) * STRETCH
+            st = np.array([1.0, STRETCH, 1.0])
+            nrm = unit(p.rnrm[used] / st)           # a normal takes the inverse stretch, a tangent the stretch
+            tan = unit(p.rtan[used] * st) if p.rtan is not None else unit(np.cross(nrm, [0, 1, 0]))
+            tan = unit(tan - nrm * (tan * nrm).sum(1, keepdims=True))
+            if p.rbit is not None:
+                bit = unit(p.rbit[used] * st)
+                bit = unit(bit - nrm * (bit * nrm).sum(1, keepdims=True))
+            else:
+                bit = np.cross(nrm, tan)
             col = p.col[used] if p.col is not None else np.full((len(used), 4), 127.0)
             out.append((tex, pos, nrm, tan, bit, p.uvs[0][used], col,
                         np.array([[remap[v] for v in t] for t in tris], np.int64).ravel()))
