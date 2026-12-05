@@ -5,12 +5,8 @@ name: Cemu (Smash 4 patches)
 on:
   workflow_dispatch:
   push:
-    paths:
-      - "cemu/patches/**"
-      - "cemu/phase1/**"            # the session bats ship in the artifact: a new run's bats get a build of their own
-      - "cemu/phase2/**"
-      - "cemu/README.md"
-      - "docs/rollback-phase2.md"
+    paths:                          # the artifact carries the bats as committed at the built commit: a run's new bats go in
+      - "cemu/patches/**"           # the same push as its patch (or before it), never after
       - ".github/workflows/cemu-smash4.yml"
 
 env:
