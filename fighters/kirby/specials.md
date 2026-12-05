@@ -2640,3 +2640,46 @@ motion - `0x18`) in `func_3653` / `func_3654`, so the hitboxes are his (twice Li
 copy animations, hat, effects and sounds; no KO punch; trait Juggernaut (`newcopy_real_kind()`); without the marker,
 Giga Mac's when the match has him and no Little Mac (`gmcopy_guess()`). Tests: `tools/kirby_newcopy_test.py`
 gigamac_tests (MSC), `tools/gigamac_css_test.py` (executable). Details: `fighters/littlemacg/README.md` "Kirby's copy".
+
+## Added: Cementoss copy (Kirby_Cementoss_copy_v1)
+
+User: "Kirby should be able to take Cementoss's copy ability." Cementoss (kind `0x48`, on Mario's base, trait Shooter).
+
+**Why Kirby refused it** (gkb23_cem18): copy_grant (`0x02EFCD8C`) refuses kinds >= `0x3A` (`0x02EFCDC8`) and
+kirby_copy_new_cave's map has no `0x48` row; the copy-resource loader refuses at the same bound (`0x030C46C8`,
+`0x030C526C`, `0x030C5BDC`: no hat, no motions); the copy pool's owner table (kirby_copy_pool_cave, `0x02EFDC74`) stops
+at weapon kind `0x1A0`, so his ball / pillar kinds (`0x1A5`, `0x1A6`) would keep their full count with Kirby holding
+them; his articles' MSC took only a kind-`0x48` owner; `kirby.c` had no Cementoss code.
+
+**Executable** (`tools/kirby_cem_copy_cave.py`, region `kirby_cem_copy` `0x04C14000`-`0x04C15000`, after `gigamac_css`):
+Cementoss is granted as **Mario's copy** (`3`) with the marker int `0x100000A0` = `0x48`. Every hook is on a vanilla word
+next to the older caves' hooks (none of kirby_copy_new's, kirby_copy_pool's or gigamac_css's words; if a word is already
+another cave's `bl`, the stub ends with a tail branch to it): the grant `0x02EFCDAC` (`0x48` -> r28 = 3), the store
+`0x02EFCEE4` (the marker), the resource loader `0x030C46AC` / `0x030C5258` / `0x030C5BD4` (Mario's slot for a
+Cementoss player), the names `0x030C4714` (`motion/cementossbody` for `mariobody`) / `0x030C4834` (`model/cementosscap`
+for the Mario hat), the pool `0x02EFDC80` (weapon kinds `0x1A1` to the last: owner = Kirby, refcount by owner), and
+Mario's copy article list (header `0x101355A4` -> a copy in the region with two more records: article 6 = his ball
+`0x1A5`, article 7 = his pillar `0x1A6`). The special params read are Mario's (loaded by Cementoss's vl, his base).
+No voice hook (Cementoss has no Kirby-copy voices). Test: `tools/kirby_cem_copy_test.py PATCHED ORIGINAL` (unicorn,
+the real code ranges: the old executable refuses Cementoss, the new one grants / loads / pools him, nothing else
+changes; with and without gigamac_css, in either order).
+
+**MSC** (`kirby.c` "Copy: Cementoss", `cemk_*`): `cemk_copy()` = Mario's copy with the marker `0x48` (without it:
+a Cementoss in the match and no Mario / Supamario). Mario's neutral special (`func_2593`) runs `cemk_main` / `cemk_loop`:
+his alpha (Pillar Split) as Cementoss's own `cem_a_loop` does it: the hold strip (frame = the stick's aim index, 15
+degrees a step), let go: the throw strip (13 + 13 t + aim), the cement ball (article 6, code 1) from Kirby's hand on the
+throw's frame 1, aimed on screen; the wait / fall status at 43. The magazine: 5 shots, one back 2.5 s after a 1 s delay,
+an empty magazine refills after 2 + 8.5 s (`func_2349` refuses the special meanwhile). The ball's pillar request
+(VAR_28) makes the pillar (article 7). Kirby owns the articles through `VAR_31` = 8388608 + 8192 x the pillar count
+(`tools/cementoss_articles_msc.py` `cm_owner_ok`: kind 8 with that bit); losing the copy clears it, so his cement goes.
+Sounds: Kirby's own `0xA006E` (throw), `0xA005A` (pillar); no voices, no HUD (the executable draws Cementoss's only for
+kind `0x48`). `newcopy_real_kind()` = `0x48` (Shooter). Test: `tools/kirby_cem_copy_msc_test.py KIRBY.mscsb`.
+
+**Motions** (`tools/kirby_cem_copy_motions.py`): `motion/cementossbody/{main,kirbypt1,kirbypt2}.pac`, Mario copy's
+SpecialN / SpecialAirN slots (`0x331` / `0x332`), 585 frames each: Cementoss's hold + shot strips retargeted (world turn
+deltas of the 26 shared bones, Kirby's bind translations). It also prints `cemk_hand_k` (the hand on the throw).
+
+**Hat** (`tools/kirby_cem_copy_hat.py`, `model/cementosscap/c00`-`c07`): the top of Cementoss's head block (his
+c00 head texture) on Kirby's crown, template Hero's `bravecap`; v5: 8.0 wide, 3.6 above BodyBN, 1.5 x stretched, his
+topknot on the socket, the shadow behind it painted over, the walls' bottom edge down onto Kirby's skin (see its
+docstring for v1 - v5). Every costume uses his c00 textures.

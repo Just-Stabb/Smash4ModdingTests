@@ -7,6 +7,13 @@ block `0x40C80000`. Trait: **Shooter** (the user's; `docs/character-traits.md`, 
 default 2.2 / 1.0 with Hero's momentum. The design (every later part too): `design.md`. Not an Ultimate port: the
 Ultimate-port rules apply only where they make sense (below).
 
+## Kirby's copy (`Kirby_Cementoss_copy_v1`; fighters/kirby/specials.md "Added: Cementoss copy")
+
+Kirby takes Cementoss's alpha (Pillar Split) as Mario's copy with the marker `0x48` (`tools/kirby_cem_copy_cave.py`).
+His ball and pillar articles accept a Kirby owner now: `tools/cementoss_articles_msc.py` `cm_owner_ok` (owner kind
+`0x48`, or kind 8 with the bit 8388608 in the owner's VAR_31, which Kirby's `cemk_frame` sets while he has the copy and
+clears when he loses it, so `cm_owner_gone` removes his cement). All four article mscsb are rebuilt with it.
+
 ## Executable builds: Mewtwo's cave laid over (builder change, no new package)
 
 The user: "Can you make it so Mewtwo's hud is along with their executables". From now on every executable
