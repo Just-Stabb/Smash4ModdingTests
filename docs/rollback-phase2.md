@@ -2490,3 +2490,69 @@ frame. Send every `P155_` to `P161_` file, zipped.
 - The misplaced first frames: `compare_fxdraws.py P159_smash4_fxdraws_s1.txt P155_smash4_fxdraws_s1.txt` (the three candidates
   above).
 - The dust's path: P160's FR lines one frame before each teardown.
+
+## Results: run 59 (P155 - P161), 2026-12-05
+
+The user: P156 59 - 60 fps (mostly 60), P157 52 - 59 (mostly 55), P158 58 - 60 (mostly 60), P159 had the misplaced effect as
+expected, P160 the black dust (expected: `RB_RD_DEFER=0`), P161 55 - 60 (mostly 60).
+
+- **Gameplay**: the G checksum matched P1's on every match frame in every session. The first mismatches are after the match (frame
+  3949 / 3950 in P155, P156, P157, P159 and P161, the post-match scene; 4505 in P158); P160 (stopped at 0:20) has none.
+- **0063's cuts work**: depth 4 every 4th frame, batch median 9.97 ms with run 57's costs (P157) against 7.69 ms with the cuts
+  (P156); the re-run saves 1.23 against 0.36 ms. Batches by wall time mostly 8 - 12 ms in P157, 6 - 10 ms in P156; late presents
+  (over 20 ms) 11 - 40 per 600 frames in P157, 4 - 22 in P156.
+- **0065's split**: a re-run pass is its draw side 0.63 - 0.73 ms, the step 0.59 - 0.64 ms and the save 0.10 ms. Run 57's
+  unexplained 0.8 ms is the re-run draw side's own guest work (state the next step reads: it can't be skipped). A live pass's draw
+  wait is 9.1 - 9.4 ms (the logic thread waiting for the render: room the batch uses).
+- **Why P156 dips to 59**: its late presents follow the batches of 10 ms and more, which cluster in frames 348 - 784, where every
+  part of the batch is slower at once (the host busy, not one part of the batch).
+- **The 600-frame hitch**: every session, P155 (no rollback) included, has a 30 - 61 ms present at frames 830, 1430, 2030, 2630 and
+  3230: 0033's attribution sampling again every 600 frames (`RB_ATTRIB_EVERY`, first at 230). About one present over 41.7 ms
+  per 600 frames.
+- **Why P161 (mispredict 2) reads 55 while P158 holds 58 - 60**: P161's batches are 5.14 ms every 2 frames, and its late-present
+  counts are the same as P155's: the dips the user saw are most likely the attribution hitches above. There was no per-present
+  frame log to prove it: 0066 adds one (`LP` lines). P158 had few long batches (15).
+- **The misplaced first frames** (`compare_fxdraws.py P159_smash4_fxdraws_s1.txt P155_smash4_fxdraws_s1.txt`, windows 2290 - 2310
+  and 3560 - 3600): 13,828 draws compared, 294 differ; by GPU frames since the last restore 37 / 48 / 32 / **177** (0 / 1 / 2 / 3).
+  Outside the third GPU frame after a restore the effect draws match byte for byte, so the particles' random course isn't it (no
+  reseed needed). The third frame is the one the command manager draws from draw side K during the batch: its effect draws bind
+  the view ring's block (K - 4) mod 3, K - 1's, through the restored state's block pointer (other threads' binds during the batch,
+  then 0058's copy of that block), and 0059's ranges hold the bytes as they were at the restore rather than as the draw side built
+  them. Of the three candidates it's **the stale ring slot** (not a pre-rollback transform, not the pending frame's matrix).
+  Not effect-related and still open: a few draws differ on every frame (vs `107013fd...` / ps `7627c6...`, attribute buffer +0x480).
+- **The black dust** (P160's FR lines): the GPU reads a released instance's vertex uniform block at restore + 0 to + 2 GPU frames,
+  its bytes overwritten after the release (`4.601e-41 0 0 0`): freed memory reused before the frames on their way to the screen
+  were drawn. 0060's deferral (`RB_RD_DEFER=4`, the default) is the fix; nothing new needed.
+
+## Run 60: P162 - P168, by hand (the effect fix, the hitch test)
+
+On the build with 0066 (`cemu/README.md`, "Effects from draw side K's block, late presents named (0066)"). Get the newest build
+(Actions, newest green run on `claude/msc-c-moveset-code-rbda9p`); `patches-applied.txt` must list
+`0066-smash4-rollback-ring-shift-late-presents.patch`. Unzip `Phase2_run60_bat_files.zip` (the bats only) into the folder with the
+new `Cemu.exe`. Keep `tape_C8.bin` and `P1_smash4_checksums.log` in Cemu's log folder.
+
+Each session: double-click it, set up the same match as in C8 (Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+vs a level 9 CPU Mario), don't touch the controller once it starts, let it play through the results back to the main menu, wait
+about a minute, close Cemu. The window renames the logs to `P16x_...`.
+
+| Session | Mode | What it tests | Watch for |
+|---|---|---|---|
+| P162 | no rollback (`RB=save`), FXDRAWS 2290 - 2310 and 3560 - 3600 | the reference for P163's and P168's draws | nothing should be off |
+| P163 | sync, 4 back every 4th frame, 0063's cuts, FXDRAWS, `FXJUMP=watch`, `RB_EFT_RINGSHIFT=view`, `RB_EFT_RANGES_AT=kick` | the effect fix against P162 (P159 without it) | an effect in the wrong place or black for a frame (0:04 is the back air) |
+| P164 | sync, 4 back every 4th frame, `RERUN_SAVES=reach`, `HEAP_CHECK=sample`, the fix on | the speed with the fix and the sampled heap check | fps under 60 (with the timer) |
+| P165 | P164 with `RB_ATTRIB_EVERY=0` | the hitch test: no attribution repeat every 600 frames | the same; the dips should be fewer |
+| P166 | mispredict, `RB_DELAY=4`, `RB_GAP=0`, P165's settings | the realistic case | dips, DK snapping, a sound twice, an effect off |
+| P167 | mispredict, `RB_DELAY=2`, `RB_GAP=0`, P165's settings | the shallow realistic case (P161 read 55) | dips |
+| P168 | P163 with `RB_EFT_RINGSHIFT=all` | whether the emitter rings need the shift too | as P163 |
+
+All of them: `RB_EFFECTS=rewind`, `DL_CALL=1`, `DL_REDIRECT=auto`, `DL_KEEP=count`, `EFT_RINGCOPY=auto`, `SND_WINDOW=1`,
+`RB_SKIP_STREAM=wait`, `RB_RD_DEFER=4`, `DRAWTRACK=0`, `DRAWREFS=0`, `RB_CHECK=0`; the G checksum against P1 on every frame.
+Send every `P162_` to `P168_` file, zipped.
+
+**What it decides:**
+- The effect fix: `compare_fxdraws.py P163_smash4_fxdraws_s1.txt P162_smash4_fxdraws_s1.txt` (and P168's): the unmatched draws in
+  the third GPU frame after a restore (177 in P159) should be gone; the `0066:` line counts the binds moved, and the ranges taken
+  from a kick image and how many differed from the restore's bytes.
+- The frame rate: the `LP` lines (frame, ms, frames since a restore, attribution) in P164 against P165: if the hitches are the
+  attribution's, P165 has none at 830, 1430, ...; `0063: presents` and the `0060:` line's `sample:8, skipped N` for the heap check.
+- Whether mispredict 2 and 4 hold 60 with the hitch gone (P166, P167).
