@@ -24,6 +24,9 @@ nibble). Before, the stub kept ints and floats in two maps, so an int write read
 motion change and every frame of the copy statuses; Kirby's copy voices and Sephiroth's sounds (tools/
 kirby_copy_sound.py ids); the marker-less Robin copy's guess from the match's fighters; the A build (no sword
 spells).
+
+Giga Mac's copy (gigamac_tests): Little Mac's copy statuses with Giga Mac's game scripts (marker 0x3C, or the guess),
+no KO punch, Juggernaut.
 """
 import os
 import re
@@ -1170,6 +1173,69 @@ def fix_v4_tests(path, src):
         check('...the Sizz made after it (frame 6)', [a[0] for a in g.articles], [8])
 
 
+def lm_copy_func(src, status, part):
+    """the name of the Little Mac copy's status function ('// [Copy: Little Mac 0x213] main' over it)"""
+    m = re.search(r'^// \[Copy: Little Mac 0x%X\] %s\n\w+ (\w+)\(' % (status, part), open(src).read(), re.M)
+    return m.group(1)
+
+
+def gigamac_tests(path, src):
+    """Giga Mac's copy (kirby.c "Giga Mac copy"): granted as Little Mac's (0x29) with the marker 0x100000A0 = 0x3C
+    (tools/gigamac_css_cave.py's copy list); Little Mac's copy statuses run Giga Mac's own game scripts (his motion
+    numbers, kind 0x3C), no KO punch, trait Juggernaut. Without the marker, Giga Mac's when the match has a Giga Mac and
+    no Little Mac."""
+    def run(marker, kinds=(8,), situation=0, meter=0.0):
+        r = Run(path, src, marker, situation)
+        r.game.ints[0x100000A4] = 0x29
+        for s_ in range(8):
+            r.game.fvars[0x0F0000BD + 8 * s_] = float(kinds[s_]) if s_ < len(kinds) else -1.0
+        r.game.fvars[0x2F] = meter
+        sys_ = r.game.sys
+
+        def spy(sid, a):                    # MotionModule(0x2B, motion, frame, rate): func_28's change
+            if sid == 0x12 and a and a[0] == 0x2B:
+                r.game.motions.append(a[1])
+            return sys_(sid, a)
+        r.game.sys = spy
+        return r
+    start, start_main = lm_copy_func(src, 0x212, 'main'), lm_copy_func(src, 0x213, 'main')
+    loop = lm_copy_func(src, 0x213, 'loop')
+    for tag, marker, kinds, want in (('Giga Mac copy (marker 0x3C)', 0x3C, (8, 0x3C), (0x3C, 0x215, 0x3C)),
+                                     ('Little Mac copy', 0, (8, 0x29), (0x29, 0x22D, 0x29)),
+                                     ('no marker, Kirby vs Giga Mac (the guess)', 0, (8, 0x3C), (0x3C, 0x215, 0x3C)),
+                                     ('no marker, Giga Mac and Little Mac: Little Mac\'s', 0, (8, 0x3C, 0x29),
+                                      (0x29, 0x22D, 0x29))):
+        r = run(marker, kinds)
+        r.vm.call(r.fn[start_main])
+        got = [x[1:] for x in r.game.animcmd if x[1] == 0]
+        check('%s: the charge plays Kirby\'s Little Mac copy motion 0x42B with kind 0x%X\'s game script %s' % (
+            tag, want[2], hex(want[1])), (r.vm.call(r.fn['newcopy_real_kind']), r.game.motions[:1], got[:1]),
+              (want[0], [0x42B], [(0, want[1], want[2])]))
+    r = run(0x3C, (8, 0x3C), situation=2)
+    r.vm.call(r.fn[start_main])
+    check('Giga Mac copy in the air: motion 0x430 with his SpecialAirNStart (0x229)',
+          (r.game.motions[:1], [x[1:] for x in r.game.animcmd if x[1] == 0][:1]), ([0x430], [(0, 0x229, 0x3C)]))
+    r = run(0x3C, (8, 0x3C))
+    r.vm.call(r.fn[start_main])
+    r.vm.g[r.gi['global19']] = 2                    # landed / took off: the loop swaps the motion
+    r.vm.call(r.fn[loop])
+    check('Giga Mac copy: the ground / air swap keeps his scripts (0x22D -> 0x215)',
+          [x[1:] for x in r.game.animcmd if x[1] == 0][-1:], [(0, 0x215, 0x3C)])
+    for tag, marker, kinds, want in (('Giga Mac copy', 0x3C, (8, 0x3C), 0x213), ('Little Mac copy', 0, (8, 0x29), 0x219)):
+        r = run(marker, kinds, meter=100.0)
+        r.vm.call(r.fn[start])
+        check('%s with the KO meter full: status 0x%X (Giga Mac has no KO punch)' % (tag, want), r.game.statuses[-1:],
+              [want])
+    for tag, marker, kinds, want in (('Giga Mac', 0x3C, (8, 0x3C), 'trait_juggernaut'),
+                                     ('Little Mac', 0, (8, 0x29), 'trait_rush')):
+        r = run(marker, kinds)
+        r.vm.call(r.fn['kirby_trait_update'])
+        check('%s copy\'s trait: %s (marker 0x1000008E bits 8-11)' % (tag, want[6:]),
+              (r.game.ints[0x1000008E] >> 8) & 0xF, r.vm.call(r.fn[want]))
+    check('Giga Mac copy: the Hero / Sephiroth marker stays 0', run(0x3C, (8, 0x3C)).vm.call(
+        run(0x3C, (8, 0x3C)).fn['newcopy_marker']), 0)
+
+
 def main():
     path = sys.argv[1]
     src = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, '..', 'fighters', 'kirby', 'kirby.c')
@@ -1274,6 +1340,8 @@ def main():
         fix_v6_tests(path, src)
     if 'khm_sw_shown' in names(src)[0]:
         fix_v8_tests(path, src)
+    if 'gmcopy' in names(src)[0]:
+        gigamac_tests(path, src)
     # the plain Robin copy
     r = Run(path, src, 0)
     check('Robin copy (no marker): newcopy_marker 0', r.vm.call(r.fn['newcopy_marker']), 0)

@@ -17,7 +17,15 @@ What it checks (U = his id: 67 on the Cementoss executables, 66 before him; N = 
 - the random-select set (0x02FFB610, the game's own loop; its callees stubbed from the database): positions 0 - 81 + N
   (+ 1 with the cave: his row moves the last special entry down one);
 - the save records (0x02A53C54): positions < 59 their own, 59 .. 58 + N the new characters' (now the region's records),
-  U his own (new), the vanilla entries after him their old records (position - N - 1), past them the null record.
+  U his own (new), the vanilla entries after him their old records (position - N - 1), past them the null record;
+- Kirby's copy (the game's own code from each hook to the branch that decides, every kind 0x00-0x5F, on both
+  executables): copy_grant's map and bound (0x02EFCDA4 -> 0x02EFCDCC: granted, or refused at 0x02EFD0E8) and its
+  store (int 0x100000A4 / the marker 0x100000A0); the three copy-resource checks (0x030C46A8 / 0x030C5254 / 0x030C5BD0:
+  loaded or skipped, the kind they load by, the loader's kept real kind); the Kirby-copy voice bank bound (0x030C0FF8);
+  his vl load / unload cases loading / releasing Little Mac's vl (the loader stubbed). Kind 0x3C: granted as 0x29 with
+  marker 0x3C, Little Mac's resources, his voice bank, Little Mac's vl with his, on the patched one, refused / skipped /
+  nothing on the original; every other kind (Giga Bowser 0x3A, Wario-Man 0x3B, Mega Lucario 0x3D, the new kinds, the
+  vanilla ones, Supamario / Hero / Sephiroth's map) the same on both.
 """
 import argparse
 import os
@@ -29,7 +37,9 @@ sys.path.insert(0, HERE)
 import rpx_patch as R  # noqa: E402
 import kind_expand as K  # noqa: E402
 import gigamac_css_cave as C  # noqa: E402
-from kind_expand_test import Emu, stale_relocs, MD  # noqa: E402
+from kind_expand_test import Emu, stale_relocs, MD, REGS  # noqa: E402
+from unicorn import UC_HOOK_CODE  # noqa: E402
+from unicorn.ppc_const import UC_PPC_REG_1, UC_PPC_REG_LR  # noqa: E402
 
 fails = 0
 
@@ -118,6 +128,120 @@ def records(path, count, idx):
     return [E.call(K.SAVE_RECORD_GET, arr, i) for i in idx]
 
 
+class Runner:
+    """an executable in unicorn, run from an address until one of `stops` (each stop hooked once)"""
+
+    def __init__(self, path):
+        self.E = Emu(path)
+        self.stops = set()
+        self.hooked = set()
+        self.hit = None
+        self.calls = []
+        for fn in (C.VL_LOAD, C.VL_UNLOAD):
+            self.E.stub(fn, lambda E_, fn=fn: self.calls.append((fn, E_.r(3), E_.r(4))))
+        self.obj = self.E.alloc(0x8000, b'\0')
+        self.ints = self.E.alloc(0x400, b'\0')
+
+    def run(self, at, regs, stops):
+        for x in stops:
+            if x not in self.hooked:
+                self.hooked.add(x)
+
+                def cb(mu, addr, size, ud):
+                    if addr in self.stops:
+                        self.hit = addr
+                        mu.emu_stop()
+                self.E.mu.hook_add(UC_HOOK_CODE, cb, None, x, x)
+        self.stops, self.hit = set(stops), None
+        self.E.mu.reg_write(UC_PPC_REG_1, 0x70000000 + 0xF0000)
+        self.E.mu.reg_write(UC_PPC_REG_LR, 0x01000000)
+        for r, v in regs.items():
+            self.E.mu.reg_write(REGS[r], v & 0xFFFFFFFF)
+        self.E.mu.emu_start(at, 0x01000000, count=400)
+        return self.hit
+
+    def grant(self, kind):
+        """copy_grant from its map to its bound: (granted?, r28), then its store: (+0x290, +0x280)"""
+        hit = self.run(C.HOOK_GRANT, {6: kind, 26: self.obj, 28: 0xDEAD, 7: self.ints, 0: 0x1234}, (0x02EFCDD0, 0x02EFD0E8))
+        r28 = self.E.r(28)
+        assert self.E.w(0x70000000 + 0xF0000 + 0x6C) == 0x1234, 'copy_grant\'s saved LR (r0) lost'
+        self.E.setw(0x70000000 + 0xF0000 + 0x6C, 0)
+        if hit != 0x02EFCDD0:
+            return False, r28, None
+        self.E.setw(self.ints + 0x280, 0x5555)
+        self.E.setw(self.ints + 0x290, 0x6666)
+        assert self.run(C.HOOK_STORE, {7: self.ints, 28: r28, 6: self.obj}, (C.HOOK_STORE + 4,)) == C.HOOK_STORE + 4
+        return True, r28, (self.E.w(self.ints + 0x290), self.E.w(self.ints + 0x280))
+
+    RES = ((0x030C46A8, 28, 0x030C46D0, 0x030C4D14), (0x030C5254, 16, 0x030C5274, 0x030C5BA8),
+           (0x030C5BD0, 23, 0x030C5BE4, 0x030C5ECC))
+
+    def res(self, hook, kind):
+        h, reg, ok, skip = [x for x in self.RES if x[0] == hook][0]
+        hit = self.run(hook, {4: kind, reg: 0xDEAD, 5: 0, 6: 0, 7: 0}, (ok, skip))
+        return (hit == ok, self.E.r(reg) if hit == ok else None)
+
+    def voice(self, kind):
+        return self.run(0x030C0FF0, {29: kind}, (0x030C1000, 0x030C104C)) == 0x030C1000
+
+
+def kirby_copy(patched, original, oimg):
+    """Kirby's copy of Giga Mac: the game's code from each hook to its decision, on both executables"""
+    print('# Kirby\'s copy (copy_grant, the copy resources, the voice bank, the vl)')
+    cs = C.copy_state(oimg.w)
+    P, O = Runner(patched), Runner(original)
+    rows = {k: (g, m, f) for k, g, m, f in C.COPY_ROWS}
+    kinds = range(0x60)
+    gp, go = {k: P.grant(k) for k in kinds}, {k: O.grant(k) for k in kinds}
+    check('copy_grant: kind 0x3C granted as Little Mac\'s 0x29, int 0x100000A4 = 0x29, the marker 0x100000A0 = 0x3C',
+          gp[0x3C], (True, 0x29, (0x29, 0x3C)))
+    check('before: kind 0x3C refused (the bound 0x3A)', go[0x3C][0], False)
+    check('every other kind 0x00-0x5F: the same on both (granted / refused, the kind granted, the store, the marker)',
+          [hex(k) for k in kinds if k not in rows and gp[k] != go[k]], [])
+    check('Giga Bowser 0x3A, Wario-Man 0x3B, Mega Lucario 0x3D: still refused', [gp[k][0] for k in (0x3A, 0x3B, 0x3D)],
+          [False] * 3)
+    check('Supamario / Hero / Sephiroth (kirby_copy_new_cave.py, chained): 0x41 -> 3 marker 1, 0x45 / 0x42 -> 0x2C '
+          'markers 2 / 3', [gp[k] for k in (0x41, 0x45, 0x42)],
+          [(True, 3, (3, 1)), (True, 0x2C, (0x2C, 2)), (True, 0x2C, (0x2C, 3))])
+    check('a vanilla copy after them: Little Mac 0x29 -> 0x29, marker 0', gp[0x29], (True, 0x29, (0x29, 0)))
+    check('Kirby himself (8): refused', gp[8][0], False)
+    for hook, reg, _ok, _sk in Runner.RES:
+        rp, ro = {k: P.res(hook, k) for k in kinds}, {k: O.res(hook, k) for k in kinds}
+        check('copy resources 0x%08X (r%d): kind 0x3C loads by Little Mac\'s row (0x29); skipped before' % (hook, reg),
+              (rp[0x3C], ro[0x3C]), ((True, 0x29), (False, None)))
+        check('copy resources 0x%08X: every other kind the same on both' % hook,
+              [hex(k) for k in kinds if k not in rows and rp[k] != ro[k]], [])
+        if hook == 0x030C46A8:
+            P.res(hook, 0x3C)
+            check('the loader keeps the real kind (0x3C) for kirby_copy_new_cave.py\'s name swaps (0x%08X)' % cs['res_kind'],
+                  P.E.w(cs['res_kind']), 0x3C)
+            P.res(hook, 0x45)
+            check('... and Hero\'s (0x45) still', P.E.w(cs['res_kind']), 0x45)
+    vp, vo = {k: P.voice(k) for k in kinds}, {k: O.voice(k) for k in kinds}
+    check('Kirby-copy voice bank: kind 0x3C\'s loads (snd_se_vc_Kirby_copy_LittlemacG); not before', (vp[0x3C], vo[0x3C]),
+          (True, False))
+    check('Kirby-copy voice bank: every other kind the same on both (0-0x39 but Kirby, none past)',
+          [hex(k) for k in kinds if k not in rows and vp[k] != vo[k]], [])
+    for k, g, load, ub in cs['vl']:
+        for tag, R_ in (('patched', P), ('original', O)):
+            R_.calls = []
+            mgr = R_.obj
+            hit = R_.run(load, {29: mgr, 26: 0x26, 27: 0x27}, (load + 4,))
+            sp = R_.E.r(1)
+            check('%s: kind 0x%X\'s vl load case %s' % (tag, k, 'loads 0x%X\'s vl first, then runs its own first word '
+                                                       '(r3 = r1 + 8)' % g if tag == 'patched' else 'loads nothing else'),
+                  (hit, R_.calls, R_.E.r(3) == sp + 8, sp, R_.E.r(26), R_.E.r(27), R_.E.r(29)),
+                  (load + 4, [(C.VL_LOAD, mgr, g)] if tag == 'patched' else [], True, 0x70000000 + 0xF0000, 0x26, 0x27,
+                   mgr))
+            R_.calls = []
+            hit = R_.run(ub, {30: mgr}, (C.VL_UNLOAD_TAIL,))
+            check('%s: kind 0x%X\'s vl unload case\'s end (0x%08X) %s, then the tail' % (
+                tag, k, ub, 'releases 0x%X\'s vl' % g if tag == 'patched' else 'releases nothing else'),
+                  (hit, R_.calls), (C.VL_UNLOAD_TAIL, [(C.VL_UNLOAD, mgr, g)] if tag == 'patched' else []))
+    check('the copy list: %d row(s), then the end' % len(C.COPY_ROWS),
+          [P.E.w(C.LIST_AT + 4 * i) for i in range(4 * len(C.COPY_ROWS) + 1)], C.copy_list_words())
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('patched')
@@ -146,9 +270,14 @@ def main():
     for x in inplace:
         print('     0x%08X: %-26s -> %s' % (x, dis(exp[x][0], x), dis(exp[x][1], x)))
     check('in-place words: no relocation left on them', stale_relocs(pimg, inplace), [])
-    check('in-place words: 3 in the name stub, the random-select count, 4 in kind_expand.py\'s save hook',
-          [x for x in inplace if not C.CHR_STUB < x < C.CHR_STUB + 16 and x != C.RANDOM_SELECT],
+    cs = C.copy_state(oimg.w)
+    copy_hooks = sorted([C.HOOK_GRANT, C.HOOK_STORE, C.HOOK_VOICE] + [h for h, _r, _k in C.RES_HOOKS] +
+                        [x for _k, _g, ld, ub in cs['vl'] for x in (ld, ub)])
+    check('in-place words: 3 in the name stub, the random-select count, 4 in kind_expand.py\'s save hook, the %d copy '
+          'hooks' % len(copy_hooks),
+          [x for x in inplace if not C.CHR_STUB < x < C.CHR_STUB + 16 and x != C.RANDOM_SELECT and x not in copy_hooks],
           [x for x in inplace if C.read_state(oimg.w)['hook'] <= x < C.read_state(oimg.w)['hook'] + 0x70])
+    check('the copy hooks all changed', [x for x in copy_hooks if x not in inplace], [])
 
     P, O = Emu(a.patched), Emu(a.original)
 
@@ -212,6 +341,8 @@ def main():
           bytes(C.SAVE_RECORD_SIZE * (n + 1)))
     check('another count (not the 82 character records): as the game', records(a.patched, 40, [10, 39, 40, 60]),
           records(a.original, 40, [10, 39, 40, 60]))
+
+    kirby_copy(a.patched, a.original, oimg)
 
     print('FAILS', fails)
     sys.exit(1 if fails else 0)

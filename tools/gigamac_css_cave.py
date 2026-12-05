@@ -25,7 +25,7 @@ tools/kind_expand.py 5 / 5b, which gave ids 59-66 the same three things):
    words change: the new ids' end (cmplwi r4, 67 -> 68), the move (addi r4, r4, -8 -> -9) and its records' address
    (lis / addi: N x 0x50 in kind_expand.py's cave -> N + 1 x 0x50 here; RAM only, zero at boot, as theirs were: their
    records start empty again either way).
-The words (gkb23_cem18 0dd953f0 -> 17586da6): 0x0293DCD0 lis r3, 0x4BA -> 0x4C1, 0x0293DCD4 li r4, 0x5B -> 0x5C,
+The CSS words (gkb23_cem18 0dd953f0 -> 9489a098 with the copy part): 0x0293DCD0 lis r3, 0x4BA -> 0x4C1, 0x0293DCD4 li r4, 0x5B -> 0x5C,
 0x0293DCD8 addi r3, r3, 0x9B8 -> 0x3000, 0x02FFB644 li r23, 0x59 -> 0x5A, 0x04BA0F24 cmplwi r4, 0x43 -> 0x44,
 0x04BA0F34 / 38 lis r12, 0x4BA / addi 0xC90 -> 0x4C1 / 0x3300, 0x04BA0F44 addi r4, r4, -8 -> -9; 0x04C13000-0x04C132EB
 the table and the name (187 words); the text grown to 0x04C14000.
@@ -33,8 +33,41 @@ What it doesn't need: kind -> character id (0x0309FE50) is the first database en
 (bound cmpwi r4, capacity - 1: 0x3C passes), so his ui_character_db row alone makes it return 67, on any executable
 (gigamac_css_test.py shows it on the old ones too); character id -> kind (0x0309FDC8) is the row's +0x10.
 
+Kirby's copy of Giga Mac (the same cave; fighters/littlemacg/README.md "Kirby's copy"). copy_grant (0x02EFCD8C) refuses
+kinds >= 0x3A (0x02EFCDC8) and every copy table (hat, motions, params, the ~22 switches on the copy kind) has rows for
+kinds 0-0x39, so, as tools/kirby_copy_new_cave.py's Hero / Sephiroth, Giga Mac is granted as another kind's copy:
+Little Mac's (0x29: the same Straight Lunge; Kirby's MSC then runs Giga Mac's own game scripts, kirby.c "Giga Mac
+copy"). It is a **list** (COPY_ROWS at +0x600: {kind, granted kind, marker, flags}, 16 bytes a row, 0xFFFFFFFF ends
+it, room for COPY_MAX rows), so another kind is one more row (no new hook): every hook below looks the kind up in it
+and, when it isn't there, goes on to the stub it replaced (kirby_copy_new_cave.py's: Supamario / Hero / Sephiroth):
+1. copy_grant's map (0x02EFCDA4, bl kirby_copy_new_cave's grant_map -> copy_map): a listed kind -> r28 = its granted
+   kind (the bound 0x3A then passes), the real kind kept in COPY_KIND; its store (0x02EFCEE0, bl grant_store ->
+   copy_store): the granted kind in int 0x100000A4 (+0x290) and the row's marker in 0x100000A0 (+0x280). The marker is
+   the kind itself (0x3C), so no new copy's marker can be another's (1-3 are Supamario / Hero / Sephiroth's).
+2. the copy resources (hat model, motion packs; per player slot of the copied fighter) map the kind the same way:
+   the loader 0x030C46A8 (r28; the real kind kept in kirby_copy_new_cave's res_kind, so its name swaps see it), its
+   other user 0x030C5254 (r16) and the release 0x030C5BD0 (r23): a Giga Mac player's slot loads Little Mac's
+   fighter/kirby/model/littlemaccap and motion/littlemacbody (the hat is Little Mac's).
+3. the Kirby-copy voice bank (0x030C0FF8 cmplwi r29, 0x39: snd_se_vc_Kirby_copy_<Cap>, kind x 0x11 + 0xF): a row with
+   COPY_VOICE loads the kind's own: fighter/littlemacg/sound/snd_se_vc_Kirby_copy_LittlemacG.nus3bank (the package
+   ships Little Mac's file under that name: Kirby's Little Mac copy scripts play his copy voices from it).
+4. the granted kind's params with the fighter (kirby_copy_pool_cave.py fix 1: the copy's code reads the granted kind's
+   vl, [mgr + 0x111C + 4 x 0x29], the special-param loader 0x02F1B8B0): Giga Mac's own vl load case (0x02EA8AE8, the
+   game's, not kind_expand.py's) first loads Little Mac's (refcounted: `mr r3, r29; li r4, 0x29; bl 0x02EA6BC4`, then
+   its replaced `addi r3, r1, 8`), and his unload case's last `b 0x02EA6AF4` (0x02EA6A34) releases it first.
+   (VL_GRANTS; his case's early exit when his vl wasn't loaded, 0x02EA6A14, skips the release, as it skips his own.)
+Giga Mac's copy words (gkb23_cem18): 0x02EFCDA4 / 0x02EFCEE0, 0x030C46A8 / 0x030C5254 / 0x030C5BD0, 0x030C0FF8,
+0x02EA8AE8 (bl) and 0x02EA6A34 (b) into the region's code (0x04C13700-0x04C1385C), the list at 0x04C13600 (5 words);
+none carries a relocation (the test checks). In all: 295 words on the Cementoss executables (16 in place, 187 + 92 in
+the region), 293 on ui12 / gkb23 (one name-table row fewer).
+Another kind for Kirby to copy: a COPY_ROWS row {kind, the old kind it is granted as, marker (its own kind), flags}
+(+ VL_GRANTS when its vl load case doesn't load the granted kind's, + its Kirby-copy voice bank file with COPY_VOICE),
+then rebuild from the executable before this cave. Giga Bowser (0x3A), Wario-Man (0x3B) and Mega Lucario (0x3D) are
+not listed: still refused.
+
 Space: tools/exe_layout.py region 'gigamac_css' (0x04C13000-0x04C14000, after status_trail's; the text grows to it).
-  +0x000 the name table (92 x 8), +0x2E0 "Littlemacg", +0x300 the 9 save records (0x2D0, zero in the RPX).
+  +0x000 the name table (92 x 8), +0x2E0 "Littlemacg", +0x300 the 9 save records (0x2D0, zero in the RPX),
+  +0x600 the copy list (COPY_MAX rows + the end), +0x6A0 COPY_KIND (RAM), +0x700 the copy code.
 No relocation is involved (the reader's were moved to the dead word by kind_expand.py; checked by the test).
 """
 import argparse
@@ -61,6 +94,23 @@ SAVE_HOOK = 0x02A53C60           # lis r12, hook@ha / addi r12, hook@l / mtctr r
 SAVE_RECORDS, SAVE_RECORD_SIZE, FIRST_UI = 82, 0x50, 59
 CEMENTOSS_N = 8                  # the user's executables (Cementoss's, kind 0x48 = id 66): Giga Mac is id 67
 SAVE_RECORD_MAKE, SAVE_RECORD_NONE = 0x02A53C7C, 0x02A53C94
+
+# Kirby's copy (see the docstring)
+COPY_VOICE = 1                   # flag: the kind's own Kirby-copy voice bank loads
+COPY_ROWS = [                    # (kind, granted kind, marker in int 0x100000A0, flags)
+    (0x3C, 0x29, 0x3C, COPY_VOICE),     # Giga Mac as Little Mac's copy (Straight Lunge)
+]
+COPY_MAX = 8
+VL_GRANTS = [(0x3C, 0x29)]       # (kind, granted kind): the granted kind's vl loads with the kind's (the game's case)
+LIST_AT = CAVE + 0x600
+COPY_KIND_AT = CAVE + 0x6A0
+CODE_AT = CAVE + 0x700
+HOOK_GRANT, HOOK_STORE = 0x02EFCDA4, 0x02EFCEE0
+RES_HOOKS = ((0x030C46A8, 28, True), (0x030C5254, 16, False), (0x030C5BD0, 23, False))   # bl old stub
+HOOK_VOICE = 0x030C0FF8          # cmplwi r29, 0x39 (bgt: no Kirby-copy voice bank)
+VL_LOAD, VL_UNLOAD, VL_UNLOAD_TAIL = 0x02EA6BC4, 0x02EA5D64, 0x02EA6AF4
+LOAD_SWITCH, UNLOAD_SWITCH = 0x02EA6C9C, 0x02EA5DAC      # lis r0, hi; ...; addic r0, r0, lo: the vl case tables
+VL_CASE_FIRST = 0x38610008       # addi r3, r1, 8: Giga Mac's load case's first word (the game's)
 
 
 def slo(v):
@@ -181,6 +231,7 @@ def words(w):
         if x != old_hook[i]:
             new[s['hook'] + 4 * i] = x
     assert len([a for a in new if a < CAVE]) == 3 + 1 + 4, 'expected 8 words outside the region'
+    new.update(copy_words(w))
 
     def old(a):
         try:
@@ -196,6 +247,143 @@ def words(w):
     for a in range(RECS_AT, RECS_AT + SAVE_RECORD_SIZE * (n + 1), 4):
         assert old(a) == 0, 'the records\' space at 0x%08X is not free' % a
     return out
+
+
+def bl_target(at, x):
+    off = x & 0x03FFFFFC
+    return at + (off - 0x04000000 if off & 0x02000000 else off)
+
+
+def is_branch(x, link):
+    return x >> 26 == 18 and x & 3 == (1 if link else 0)
+
+
+def case_table(w, at):
+    """a vl switch's case table: `lis r0, hi` at `at`, `addic r0, r0, lo` two words on"""
+    w1, w2 = w(at), w(at + 8)
+    assert w1 >> 16 == 0x3C00 and w2 >> 16 == 0x3000, 'vl switch at 0x%08X' % at
+    return (((w1 & 0xFFFF) << 16) + slo(w2)) & 0xFFFFFFFF
+
+
+def copy_state(w):
+    """the words the copy part hooks, read and asserted: {'grant', 'store', 'res': {hook: stub}, 'res_kind', 'vl':
+    [(kind, granted, load word address, unload b address)]}"""
+    s = {}
+    x = w(HOOK_GRANT)
+    assert is_branch(x, True), '0x%08X: 0x%08X, not kirby_copy_new_cave.py\'s bl' % (HOOK_GRANT, x)
+    s['grant'] = bl_target(HOOK_GRANT, x)
+    g = s['grant']
+    assert w(g) >> 16 == 0x3D80 and w(g + 4) >> 16 == 0x90CC and w(g + 8) == one('mr r28, r6'), \
+        '0x%08X: not kirby_copy_new_cave.py\'s grant_map' % g
+    x = w(HOOK_STORE)
+    assert is_branch(x, True), '0x%08X: 0x%08X, not kirby_copy_new_cave.py\'s bl' % (HOOK_STORE, x)
+    s['store'] = bl_target(HOOK_STORE, x)
+    assert w(s['store']) == one('stw r28, 0x290(r7)'), '0x%08X: not grant_store' % s['store']
+    s['res'] = {}
+    for hook, reg, keep in RES_HOOKS:
+        x = w(hook)
+        assert is_branch(x, True), '0x%08X: 0x%08X, not weapon_expand / kirby_copy_new_cave\'s bl' % (hook, x)
+        t = bl_target(hook, x)
+        s['res'][hook] = t
+        if keep:
+            assert w(t) >> 16 == 0x3D80 and w(t + 4) >> 16 == 0x908C and w(t + 8) == one('mr r%d, r4' % reg), \
+                '0x%08X: not kirby_copy_new_cave.py\'s res stub' % t
+            s['res_kind'] = hi_lo(w(t), w(t + 4))
+        else:
+            assert w(t) == one('mr r%d, r4' % reg), '0x%08X: not kirby_copy_new_cave.py\'s res stub' % t
+    assert w(HOOK_VOICE) == one('cmplwi r29, 0x39') and w(HOOK_VOICE + 4) >> 16 == 0x4181, \
+        '0x%08X: not the Kirby-copy voice bank bound' % HOOK_VOICE
+    lt, ut = case_table(w, LOAD_SWITCH), case_table(w, UNLOAD_SWITCH)
+    s['vl'] = []
+    for k, granted in VL_GRANTS:
+        load = w(lt + 4 * k)
+        assert w(load) == VL_CASE_FIRST, 'kind 0x%X: load case 0x%08X starts 0x%08X' % (k, load, w(load))
+        a = w(ut + 4 * k)
+        for _i in range(64):            # the case's own end: its first unconditional b to the tail
+            if is_branch(w(a), False) and bl_target(a, w(a)) == VL_UNLOAD_TAIL:
+                break
+            a += 4
+        else:
+            raise AssertionError('kind 0x%X: no end in its unload case' % k)
+        s['vl'].append((k, granted, load, a))
+    return s
+
+
+def copy_source(s):
+    """the copy code (at CODE_AT) for copy_state s"""
+    lst = LIST_AT - 16
+    src = ['copy_map:',                         # copy_grant's mr r28, r6 (r6 = the kind); r12 / r28 / cr0 free
+           'lis r12, 0x%X' % ha(COPY_KIND_AT), 'stw r6, %d(r12)' % slo(COPY_KIND_AT),
+           'lis r28, 0x%X' % ha(lst), 'addi r28, r28, %d' % slo(lst),
+           'cm_loop:', 'lwzu r12, 16(r28)', 'cmpwi r12, -1', 'beq cm_old', 'cmplw r12, r6', 'bne cm_loop',
+           'lwz r28, 4(r28)', 'blr',
+           'cm_old:', 'b 0x%08X' % s['grant'],
+           'copy_store:',                       # stw r28, 0x290(r7) and the marker; r0 / r11 / r12 free
+           'lis r12, 0x%X' % ha(COPY_KIND_AT), 'lwz r12, %d(r12)' % slo(COPY_KIND_AT),
+           'lis r11, 0x%X' % ha(lst), 'addi r11, r11, %d' % slo(lst),
+           'cs_loop:', 'lwzu r0, 16(r11)', 'cmpwi r0, -1', 'beq cs_old', 'cmplw r0, r12', 'bne cs_loop',
+           'stw r28, 0x290(r7)', 'lwz r0, 8(r11)', 'stw r0, 0x280(r7)', 'blr',
+           'cs_old:', 'b 0x%08X' % s['store']]
+    for hook, reg, keep in RES_HOOKS:           # mr rR, r4 and the map; rR / r12 / cr0 free
+        t = 'r%X' % hook
+        src += ['res_%X:' % hook, 'lis r%d, 0x%X' % (reg, ha(lst)), 'addi r%d, r%d, %d' % (reg, reg, slo(lst)),
+                '%s_loop:' % t, 'lwzu r12, 16(r%d)' % reg, 'cmpwi r12, -1', 'beq %s_old' % t, 'cmplw r12, r4',
+                'bne %s_loop' % t]
+        if keep:
+            src += ['lis r12, 0x%X' % ha(s['res_kind']), 'stw r4, %d(r12)' % slo(s['res_kind'])]
+        src += ['lwz r%d, 4(r%d)' % (reg, reg), 'blr', '%s_old:' % t, 'b 0x%08X' % s['res'][hook]]
+    src += ['voice:',                           # cmplwi r29, 0x39; a listed kind with COPY_VOICE: eq (not gt)
+            'lis r12, 0x%X' % ha(lst), 'addi r12, r12, %d' % slo(lst),
+            'v_loop:', 'lwzu r11, 16(r12)', 'cmpwi r11, -1', 'beq v_old', 'cmplw r11, r29', 'bne v_loop',
+            'lwz r11, 12(r12)', 'andi. r11, r11, %d' % COPY_VOICE, 'beq v_old', 'cmplw r29, r29', 'blr',
+            'v_old:', 'cmplwi r29, 0x39', 'blr']
+    for k, granted, _load, _ub in s['vl']:
+        src += ['vl_load_%x:' % k,              # bl from the load case's first word; r29 = the manager
+                'mflr r0', 'stwu r1, -0x10(r1)', 'stw r0, 0x14(r1)',
+                'mr r3, r29', 'li r4, 0x%X' % granted, 'bl 0x%08X' % VL_LOAD,
+                'lwz r0, 0x14(r1)', 'mtlr r0', 'addi r1, r1, 0x10',
+                'addi r3, r1, 8', 'blr',        # the replaced word
+                'vl_unload_%x:' % k,            # b from the unload case's end; r30 = the manager
+                'mr r3, r30', 'li r4, 0x%X' % granted, 'bl 0x%08X' % VL_UNLOAD, 'b 0x%08X' % VL_UNLOAD_TAIL]
+    return '\n'.join(src)
+
+
+def copy_list_words():
+    assert len(COPY_ROWS) <= COPY_MAX and LIST_AT + 16 * COPY_MAX + 4 <= COPY_KIND_AT
+    out = []
+    for k, granted, marker, flags in COPY_ROWS:
+        assert 0x3A <= k < 0x60 and granted < 0x3A and granted != 8, 'copy row 0x%X -> 0x%X' % (k, granted)
+        out += [k, granted, marker, flags]
+    return out + [0xFFFFFFFF]
+
+
+def copy_words(w):
+    """{address: new word}: the Kirby copy part (list, code, hooks)"""
+    s = copy_state(w)
+    a = Asm(CODE_AT)
+    a.asm(copy_source(s))
+    code = a.words()
+    assert CODE_AT + 4 * len(code) <= LIMIT, 'copy code too big'
+    lab = a.labels
+    new = {CODE_AT + 4 * i: x for i, x in enumerate(code)}
+    for i, x in enumerate(copy_list_words()):
+        new[LIST_AT + 4 * i] = x
+    new[HOOK_GRANT] = one('bl 0x%08X' % lab['copy_map'], HOOK_GRANT)
+    new[HOOK_STORE] = one('bl 0x%08X' % lab['copy_store'], HOOK_STORE)
+    for hook, _r, _k in RES_HOOKS:
+        new[hook] = one('bl 0x%08X' % lab['res_%X' % hook], hook)
+    new[HOOK_VOICE] = one('bl 0x%08X' % lab['voice'], HOOK_VOICE)
+    for k, _g, load, ub in s['vl']:
+        new[load] = one('bl 0x%08X' % lab['vl_load_%x' % k], load)
+        new[ub] = one('b 0x%08X' % lab['vl_unload_%x' % k], ub)
+    return new
+
+
+def copy_labels(w):
+    """the copy code's labels (w = the executable before the cave: its hooks still go to the stubs the code chains)"""
+    a = Asm(CODE_AT)
+    a.asm(copy_source(copy_state(w)))
+    return a.labels
 
 
 def ui_id(w):
