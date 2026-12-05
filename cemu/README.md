@@ -3671,6 +3671,10 @@ Checked here:
 - With NET unset the startup log is 0122's but for the new `0123:` line.
 - Run 68 (P197 - P199, `cemu/phase3/`) is the confirmation.
 
+Built with MSVC on Actions: run 47514669099 (commit f3dbfcd; every step passed). The artifact's `patches-applied.txt` lists
+0101 - 0123, `bats-included.txt` has P197 - P199 (the same bytes as `cemu/phase3/`), `built-from-commit.txt` says f3dbfcd, and
+`THIRD_PARTY_NOTICES.txt` is in it.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0123), fix conflicts,
