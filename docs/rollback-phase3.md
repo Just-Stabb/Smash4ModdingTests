@@ -121,6 +121,23 @@ Besides the mode, the bats set only the test's own settings (the seeds, the tape
 A failure points at one removal (0107 - 0119, each its own patch) or, if P188 - P190 differ from run 64 where the removals can't
 reach, at the squash (which is byte-identical, so that would be the build).
 
+### Run 65's results: the folded stack confirmed
+
+The user: "P188: No issues. P189: No issues. P190: No issues. P191: Nothing odd noticed, no issues."
+
+- **Gameplay**: the G checksum matched P1's on every match frame in all four (first mismatch 3950, after the match, as in every run
+  since P155). `RB 1 totals`: P188 896 rollbacks / 3,584 frames rerun, P189 421 / 1,684, P190 701 / 1,402 (the same counts as P186 /
+  P187 in run 64), P191 none; g_mismatches 0, byte_diffs 0, skipped 0 in all four. Saves 0.34 - 0.37 ms, restores 1.8 - 2.0 ms,
+  reruns 0.61 - 0.69 ms a frame.
+- **No `[rb] removed setting` line** in any of the four logs.
+- **0069's fresh copies** (to frame 4200): P188 81 / reused 81, P189 40 / 40, P190 60 / 60; no room 0, left on the ring 0.
+- **Draws** (`compare_fxdraws.py P188 P191`): 896 of 13,823 differ from P191 (run 64's P185 against P181: 1,321), by GPU frames
+  since a restore 185 / 205 / 183 / 323: the frame drawn during a batch (0) the lowest, so nothing extra there.
+- **Late presents** (over 20 / 25 / 41.7 ms, to frame 4200): P188 43 / 11 / 0, P189 21 / 2 / 0, P190 18 / 2 / 0, P191 10 / 1 / 0;
+  inside run 63 / 64's range.
+
+**Stage 0 is complete.** Next: stage 1 (GekkoNet in the build, a stress session).
+
 ## Stage 1: GekkoNet in the build, a stress session
 
 **GekkoNet** ([HeatXD/GekkoNet](https://github.com/HeatXD/GekkoNet), BSD-2-Clause; read at `5d7b05c`, 2026-12-02): a C API
