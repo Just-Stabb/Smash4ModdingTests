@@ -2556,3 +2556,72 @@ Send every `P162_` to `P168_` file, zipped.
 - The frame rate: the `LP` lines (frame, ms, frames since a restore, attribution) in P164 against P165: if the hitches are the
   attribution's, P165 has none at 830, 1430, ...; `0063: presents` and the `0060:` line's `sample:8, skipped N` for the heap check.
 - Whether mispredict 2 and 4 hold 60 with the hitch gone (P166, P167).
+
+## Results: run 60 (P163 - P168), 2026-12-05
+
+P162 (the reference) wasn't sent; run 59's P155 (no rollback, the same tape, 0065's build) is the reference below. The user: P163
+still had the misplaced back-air trail at 0:04; P164 59 - 60 fps with a 55 fps stutter at the match's start; P165 a steady 60 but
+55 in the first moments of the match; P166 and P167 the same as P165; P168 59 - 60; the first-frame effect bug in every session.
+
+- **Gameplay**: the G checksum matched P1's on every match frame in every session (first mismatch 3950 in P163, P165, P167 and P168,
+  4508 in P164 and P166: both after the match).
+- **The ring shift (0066) never ran.** `0066: ... moved to draw side K's block 0, in it already 0, no live block known 248 - 528`
+  a window in P163, `rings known 0` at every restore (148 a window); P168 (`all`) knew the emitter rings (77 - 146 a window) but not
+  the view ring, and moved nothing either. It took the target from the logic thread's live binds, and the logic thread never binds
+  the view ring.
+- **What the misplaced draws read** (`compare_fxdraws.py` P168 against P155, 3555 - 3600: 9,021 draws, 325 differ). The effect
+  draws of frame 3576 (sync: the rollback at 3576 restores the save of 3572 and re-runs 3573 - 3576) bind the view ring's block
+  `0x47E45F00`, the one frame 3572 (and 3575) used, read from 0058's copy (109 uniform blocks with the bytes of the frame before);
+  P155 binds `0x47EA9C00` there. Their emitter-ring buffers (`0x47F71880`, `0x47F72xxx`) are 3576's own, the bytes the same (they
+  show as different only because 0058's copy moves their address). So the stale data is the view ring's block: the other thread
+  that binds the view ring draws frame K after K's step return, during the batch, through the effect library's pointer, which the
+  restore has rewound to the saved frame's block. The view ring is the right ring, K the right frame, the copy holds the right bytes;
+  0066 had no target because it learned it from the wrong thread. 0067 learns it from the other threads' own live binds.
+- **The kick images (`RANGES_AT=kick`) changed nothing**: no range's bytes at the kick differed from the restore's (0 of 615 - 3224 a
+  window).
+- **The 600-frame stutter was the attribution's repeat**: `LP` lines at 832 - 834, 1431 - 1434, 2034, 2634, 3232 - 3234 (attribution 1,
+  or 4 - 5 GPU frames after the restore next to it) in P163, P164 and P168; none in P165 - P167 (`RB_ATTRIB_EVERY=0`).
+- **The dip at the match's start is the first attribution**: in every session four presents of 41 - 88 ms at frames 230 - 232 with
+  the attribution sampling (`LP 230 41.3 99 1`, `LP 232 83.9 99 1` ...): 198 ms of write-watch reads over MEM2, MEM1 and the
+  foreground bucket (`attribution done (399 thread switches, 333 write watch reads, 198 ms)`). The first rollback (frame 240) adds one
+  present of 25 - 33 ms; the first batches (frames 240 - 400) take 8.2 - 8.5 ms (median) against 7.4 - 7.6 after (5.7 against 5.1 in
+  mispredict 2), the snapshot and the caches warming up. Not shader compiles (no LP lines without a rollback or attribution near) and
+  not the game: the LP lines after the match (4492 - 4521, no restore near) are the results screen's loading, in every session.
+- **The heap check sampled (`sample`) saved nothing**: heap check before 0.11 ms but 0025's ranges 1.06 ms (it walks the heaps itself
+  when 0023's walk is left out) against 0.83 + 0.37 ms with `restore` (P163).
+- Batches: sync depth 4 7.4 - 7.6 ms median (P163 - P165, P168), mispredict 4 7.4 (P166), mispredict 2 5.1 (P167).
+- P163's draws also differ from P168's and P155's on every frame (shaders `268bd7ee...`, `ccfaf3fd...`, the same in GPU frames 0 - 3
+  after a restore): not the rollback; P168 doesn't have them.
+
+## Run 61: P169 - P174, by hand (the ring shift learned, the start hitch)
+
+On the build with 0067 (`cemu/README.md`, "The ring shift learned, the start-of-match hitch (0067)"). The bats come in the Cemu
+build's artifact: get the newest green run on `claude/msc-c-moveset-code-rbda9p` (Actions); `patches-applied.txt` must list
+`0067-smash4-rollback-ring-shift-learned-start-hitch.patch` and `bats-included.txt` the six `P169_` to `P174_` bats. Keep
+`tape_C8.bin` and `P1_smash4_checksums.log` in Cemu's log folder.
+
+Each session: double-click it, set up the same match as in C8 (Smash, 1 minute timed, items off, **Kongo Jungle 64**, you as DK
+vs a level 9 CPU Mario), don't touch the controller once it starts, let it play through the results back to the main menu, wait
+about a minute, close Cemu. The window renames the logs to `P1xx_...`.
+
+| Session | Mode | What it tests | Watch for |
+|---|---|---|---|
+| P169 | sync, 4 back every 4th frame, 0067's defaults, `RB_EFT_RINGSHIFT=view`, FXDRAWS 2290 - 2310 and 3560 - 3600, `FXJUMP=watch` | the effect fix (the diagnostic: `0067:` lines, the draws against P170) | DK's back-air trail at 0:04 in the right place on its first frame; any effect off for a frame |
+| P170 | no rollback (`RB=save`), FXDRAWS as P169 | the same build's reference for P169's draws | nothing should be off |
+| P171 | sync, 4 back every 4th frame, 0067's defaults, the ring shift | the speed with the first attribution over the regions only | 60 from the match's start (the 55 dip should be shorter or gone) |
+| P172 | P171 with `RB_ATTRIB_AT=120` | the first attribution in the countdown instead of at the match's start | a stutter in the countdown is expected; 60 from the GO |
+| P173 | mispredict, `RB_DELAY=4`, `RB_GAP=0`, P171's settings | the realistic case | dips, DK snapping, a sound twice, an effect off |
+| P174 | mispredict, `RB_DELAY=2`, `RB_GAP=0`, P171's settings | the shallow realistic case | dips |
+
+0067's defaults, written out in the bats: `RB_RERUN_SAVES=reach`, `RB_HEAP_CHECK=restore`, `RB_ATTRIB_FIRST=regions`,
+`RB_ATTRIB_EVERY=0`. All of them also: `RB_EFFECTS=rewind`, `DL_CALL=1`, `DL_REDIRECT=auto`, `DL_KEEP=count`, `EFT_RINGCOPY=auto`,
+`SND_WINDOW=1`, `RB_SKIP_STREAM=wait`, `RB_RD_DEFER=4`, `DRAWTRACK=0`, `DRAWREFS=0`, `RB_CHECK=0`; the G checksum against P1 on
+every frame. Send every `P169_` to `P174_` file, zipped.
+
+**What it decides:**
+- The effect fix: `compare_fxdraws.py P169_smash4_fxdraws_s1.txt P170_smash4_fxdraws_s1.txt`: the view blocks of the frame drawn
+  during each batch (`0x47E45F00` against `0x47EA9C00` at 3576 in run 60) should now match; `0067: ring shift at the restore of
+  frame ...` lines show each ring's votes and the block chosen, `0067: ring shift, the batch's other-thread ring binds: moved N`.
+- The start: the `LP` lines at 230 - 232 (and at 120 - 122 in P172) against run 60's four of 41 - 88 ms; `attribution done (...)`
+  for its time; the G checksum for P172 (an earlier attribution must leave out the same ranges).
+- Whether all four rollback sessions hold 60 with 0067's defaults.
