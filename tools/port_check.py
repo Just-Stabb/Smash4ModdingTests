@@ -6,8 +6,8 @@ fixes, Squirtle v1-v5, Sephiroth's tests, Steve's, Incineroar's).
   python3 tools/port_check.py NAME PKG [PKG ...] [--vanilla DIR] [--ult-param PRC] [--labels CSV]
                               [--motion-list BIN] [--rpx RPX] [--strict]
   python3 tools/port_check.py --results NAME PKG [PKG ...] [--vanilla DIR] [--rpx RPX]
-      only the results-screen checks (R1 / R2 / R3), for any fighter put on the character select screen (a vanilla
-      kind such as littlemacg as well as a port)
+      only the results-screen and select-screen checks (R1 / R2 / R3 / R4), for any fighter put on the character
+      select screen (a vanilla kind such as littlemacg as well as a port)
 
 NAME: the port (an extra_kinds.json record: brave, pzenigame, ...). PKG: zips or folders, in the
 order they were installed (later ones win, as when copied over each other: a fix package over the
@@ -4027,6 +4027,85 @@ def check_result_motions(inst, name, kind, src, rep, rpx=None):
                 'match\'s start)' % name)
 
 
+def check_css_id(inst, name, kind, src, rep, rpx=None):
+    """R4 css-id (Giga Mac on the select screen, gigamac_css_cave.py): a fighter on the character select screen (a
+    ui_character_db.bin row that is a fighter, shown, of its kind) is listed by character id U, and the executable has to
+    know U: its id -> UI name table (0x0293DCCC: no name, not listed; the name builds the portrait files and the
+    MmelChara labels), the random-select scan (0x02FFB644, li r23: database positions 0 .. N - 1) and the save's
+    per-character records (kind_expand.py's hook: positions 59 .. END - 1 get records of their own, the vanilla entries
+    after them move down by the new ids' count; a U the hook doesn't cover reads another fighter's record, or the null
+    one Classic crashed on). Kind -> id (0x0309FE50) is the database's first fighter row of the kind (no executable
+    change). ERROR: U not at position U (ids <= 0xC7 are found by position), no name for U in the executable, U past
+    the save hook's new ids; WARN: no executable to check (--rpx or code/cross_f.rpx), U past the random-select scan,
+    no chr_00 portrait / MmelCharaN label for the name, an earlier fighter row of the kind (kind -> id answers that)."""
+    rel = 'param/ui/ui_character_db.bin'
+    data = inst.get(rel)
+    if data is None and src.get('vanilla') and os.path.exists(os.path.join(src['vanilla'], rel)):
+        data = open(os.path.join(src['vanilla'], rel), 'rb').read()
+    if data is None or kind is None:
+        return
+    import s4param
+    items = s4param.parse(data)
+    ents = [it for it in items if isinstance(it, list) and it[0] == 'group'][0][2]
+    rows = [(i, e[0][1]) for i, e in enumerate(ents) if e[5][1] == 1 and e[6][1] == kind and e[2][1]]
+    if not rows:
+        rep.add('INFO', 'R4 css-id', '%s (kind 0x%X) has no shown fighter row in ui_character_db.bin: not on the select '
+                'screen' % (name, kind))
+        return
+    pos, uid = rows[-1]
+    first = [i for i, e in enumerate(ents) if e[5][1] == 1 and e[6][1] == kind][0]
+    if first != pos:
+        rep.add('WARN', 'R4 css-id', 'an earlier fighter row of kind 0x%X (position %d) answers kind -> character id, not '
+                'id %d' % (kind, first, uid))
+    if uid <= 0xC7 and pos != uid:
+        rep.add('ERROR', 'R4 css-id', 'id %d is at position %d of ui_character_db.bin: ids <= 0xC7 are found by position'
+                % (uid, pos))
+    exe = _install_rpx(inst, rpx)
+    if not exe:
+        rep.add('WARN', 'R4 css-id', '%s is id %d on the select screen; no executable to check it in (--rpx, or '
+                'code/cross_f.rpx in a package)' % (name, uid))
+        return
+    try:
+        import kind_expand as K
+        img = K.Image(exe)
+        w = img.w
+        hi, cnt, lo = w(0x0293DCD0), w(0x0293DCD4), w(0x0293DCD8)
+        table = ((hi & 0xFFFF) << 16) + (lo & 0xFFFF) - (0x10000 if lo & 0x8000 else 0)
+        names = {w(table + 8 * i): img.cstr(w(table + 8 * i + 4)) for i in range(cnt & 0xFFFF)}
+        scan = w(0x02FFB644) & 0xFFFF
+        hk = [w(0x02A53C60 + 4 * i) for i in range(2)]
+        hook = ((hk[0] & 0xFFFF) << 16) + (hk[1] & 0xFFFF) - (0x10000 if hk[1] & 0x8000 else 0)
+        end = None
+        if hk[0] >> 16 == 0x3D80 and w(hook + 4 * 5) >> 16 == 0x2804:          # cmplwi r4, END
+            end = w(hook + 4 * 5) & 0xFFFF
+    finally:
+        if exe != rpx:
+            os.unlink(exe)
+    nm = names.get(uid)
+    if nm is None:
+        rep.add('ERROR', 'R4 css-id', 'id %d (%s) has no name in the executable\'s character-name table (%d rows): not '
+                'listed on the select screen (tools/gigamac_css_cave.py for Giga Mac, kind_expand.py for new kinds)'
+                % (uid, name, cnt & 0xFFFF))
+        return
+    if 59 <= uid < 200 and (end is None or uid >= end):
+        rep.add('ERROR', 'R4 css-id', 'id %d is past the save-record hook\'s new ids (%s): it reads another fighter\'s '
+                'record' % (uid, 'no hook' if end is None else '59-%d' % (end - 1)))
+    if pos >= scan:
+        rep.add('WARN', 'R4 css-id', 'position %d is past the random-select scan (positions 0-%d): never a random pick'
+                % (pos, scan - 1))
+    if not inst.glob(r'ui/replace/chr/chr_00/chr_00_%s_\d\d\.nut' % re.escape(nm)):
+        rep.add('WARN', 'R4 css-id', 'no ui/replace/chr/chr_00/chr_00_%s_NN.nut in the packages (the select screen\'s '
+                'portrait)' % nm)
+    msbt_data = inst.get('ui/message/melee.msbt')
+    if msbt_data is not None:
+        import msbt
+        m = msbt.Msbt(msbt_data)
+        if not any(re.match(r'MmelCharaN_\d\d_%s$' % re.escape(nm), lab) for lab in m.labels):
+            rep.add('WARN', 'R4 css-id', 'melee.msbt has no MmelCharaN_NN_%s (his name on the select screen)' % nm)
+    rep.add('INFO', 'R4 css-id', '%s: id %d at position %d, named %r in the executable, save records 59-%d, random scan '
+            '0-%d' % (name, uid, pos, nm, (end or 59) - 1, scan - 1))
+
+
 def check_turn_rot(src, name, ult, rep):
     """S26 turn-rot: an Ultimate *Turn status whose game script turns the fighter (REVERSE_LR) and then goes back to the
     move it came from (Byleth's SpecialLwTurn -> SpecialLw at the frame it left). Smash 4's Reverse_Direction (ACMD
@@ -4078,13 +4157,17 @@ def main():
         src['vanilla'] = a.vanilla
     if a.results:
         inst = Install(a.pkgs)
-        kind = port_sources.kind_of(a.name)
+        try:
+            kind = int(record(a.name)['kind'], 0)          # a new kind (extra_kinds.json)
+        except (Exception, SystemExit):                    # noqa: BLE001  a game kind
+            kind = port_sources.kind_of(a.name)
         print('%s (kind %s): results-screen checks, %d files from %d packages\n' % (
             a.name, '0x%X' % kind if kind is not None else '?', len(inst.files), len(a.pkgs)))
         rep = Report()
         check_lod_and_camera(inst, a.name, src, None, rep)
         check_result_param(inst, a.name, src, rep)
         check_result_motions(inst, a.name, kind, src, rep, a.rpx)
+        check_css_id(inst, a.name, kind, src, rep, a.rpx)
         n = rep.show()
         sys.exit(1 if n['ERROR'] or (a.strict and n['WARN']) else 0)
     rec = record(a.name)
@@ -4170,6 +4253,7 @@ def main():
     check_weapon_twice(inst, a.name, rep)
     check_result_param(inst, a.name, src, rep)
     check_result_motions(inst, a.name, kind, src, rep, a.rpx)
+    check_css_id(inst, a.name, kind, src, rep, a.rpx)
     check_rapid_slide(inst, a.name, rep)
     check_camera_effect_exe(inst, a.name, rep)
     check_screen_invert_exe(inst, a.name, rep)

@@ -42,6 +42,9 @@ REGIONS = [
     ('status_trail', 0x04C11000, 0x04C13000, 'tools/status_trail_cave.py',
      'the Status_Set / Hitstun_Set hold and Effect_Loop (exe_v46z_ui12 on: code, then its tables; in every executable '
      'of the chain, so the text grows to here from the base on)'),
+    ('gigamac_css', 0x04C13000, 0x04C14000, 'tools/gigamac_css_cave.py',
+     'Giga Mac on the character select (id 67): the character id -> UI name table with his row, the save records '
+     'of ids 59-67 (RAM); laid over every executable of the chain and the cem15 base, so the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)
