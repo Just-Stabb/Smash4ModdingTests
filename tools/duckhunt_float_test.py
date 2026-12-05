@@ -4,18 +4,20 @@ tools/rolloff_hold_test.py's small MSC interpreter, the game's modules stubbed a
 (the per-frame hook func_82, then global16, then the status loop; a status change runs its pre's kinetic set-up and
 its main).
 
-  python3 tools/duckhunt_float_test.py duckhunt.mscsb [fighters/duckhunt/duckhunt.c]
+  python3 tools/duckhunt_float_test.py duckhunt.mscsb [fighters/duckhunt/duckhunt.c] [--data FIGHTER_DIR]
 
-Checks: the first float of an airtime holds his height (vertical speed 0, gravity acceleration 0) for
-dhf_hold_frames() frames, then falls at dhf_fall_speed() a frame; it ends at dhf_time() frames or when jump is let go
-(gravity and max fall back to his own); several floats in one airtime, the hold only on the first; no new float
-while jump is still held after one timed out; the hold back after landing, a hit, a ledge, a KO and the respawn
-platform (not after a special); the down + jump start (before the double jump) and the tap-jump start; an aerial in
-a float keeps the float (vertical speed and timer), returns to the hover at its cancel frame or end, chains while A
-is held, and goes on as a normal aerial (gravity back, fast fall back) when jump is let go; landing in a float
-aerial; the double jump motion looped, the feathers every 21 frames, the air jump ring killed; no air control
-(energy 2) or other energies written (his drift is Fall's / AttackAir's air control, as Peach's float's is hers);
-Fall's and AttackAir's pres set kinetic type 0x13. Exits 1 on a failure.
+Checks (v2): the first float of an airtime holds his height (vertical speed 0, gravity acceleration 0) for
+dhf_hold_frames() frames, then falls at dhf_fall_speed() a frame; no time-out (only letting go of jump ends it, then
+gravity and max fall are back); the float clock (dhf_elapsed) carries across floats in one airtime, and past
+dhf_ramp_start() the descent ramps evenly over dhf_ramp_frames() to dhf_cap_ratio() x his max fall and holds it; a
+float started past 150 starts at the ramp's speed; several floats in one airtime, the hold only on the first; the hold
+and the clock reset after landing, a hit, a grab, a ledge, a KO, the respawn platform and limbo (not after a special or
+a double jump); the down + jump start (before the double jump) and the tap-jump start; aerials in a float keep it
+(vertical speed and clock), return to the hover at their cancel frame or end, chain while A is held, go on as normal
+aerials when jump is let go; the float motion (0x13) whatever the stick does, feathers every 7 frames, no other effect
+call, the double jump sound once a float (not from the double jump); no air control (energy 2) or other energies
+written; Fall's and AttackAir's pres set kinetic type 0x13. --data (the install's fighter/duckhunt): motion.mtable
+0x13 is DuckhuntFloat with no ACMD script, JumpAerialFront and its effect unchanged. Exits 1 on a failure.
 """
 import os
 import sys
@@ -33,7 +35,7 @@ PARAMS = {0x200001A: -0.66, 0x200001F: 0.6625, 0x3000018: GRAV, 0x3000019: MAXF,
 JUMP, ATTACK = 2, 0
 FALL, AIR, DJUMP, LANDING, LANDING_AIR = 0xE, 0x34, 0xD, 0x16, 0x18
 FF_FLAG = 0x21000001
-FEATHER, RING, MOTION, MOTION_LEN = 0x32D000A, 0x100001D, 0x1D, 52
+FEATHER, MOTION, MOTION_LEN = 0x32D000A, 0x13, 52
 
 fails = []
 
@@ -58,6 +60,7 @@ class Game:
         self.fx = []                                    # (frame, args) of every EffectModule call
         self.kin = []                                   # (frame, op, energy) of every KineticModule write
         self.pre = []
+        self.sounds = []
         self.mem = {}
         self.t = 0
 
@@ -123,6 +126,9 @@ class Game:
             return int(self.cancel)
         if sid == 0x1C:
             self.fx.append((self.t, list(a)))
+            return 0
+        if sid == 0x1E and a[:1] == [0x2710]:          # SoundModule(0x2710, id): played
+            self.sounds.append(a[1])
             return 0
         return 0
 
@@ -283,12 +289,21 @@ def start(s, **kw):
     return s.on() and s.status() == FALL
 
 
-def run(path, src):
-    hold_n = 10
-    speed = 0.3
-    time = 150
+CAP_RATIO, RAMP_START, RAMP_FRAMES, SPEED, HOLD_N, FX_PERIOD = 0.6, 150, 75, 0.3, 10, 7
+CAP = CAP_RATIO * MAXF
+SOUND = 0x7650015
 
-    # ------------------------------------------------------------ the first float: hold, descent, time out
+
+def descent(e):
+    """the descent at float clock e (frames of float this airtime before this frame's tick)"""
+    t = e - RAMP_START
+    if t <= 0:
+        return SPEED
+    return min(CAP, SPEED + (CAP - SPEED) * t / RAMP_FRAMES)
+
+
+def run(path, src, data=None):
+    # ------------------------------------------------------------ the first float: hold, descent, no time limit, ramp
     s = new(path, src)
     check(s.game.mem.get((1, FALL)) == s.addr['dhf_fall_main'] and s.game.mem.get((1, AIR)) == s.addr['dhf_air_main'],
           "dhf_init registers the wrapped Fall / AttackAir mains")
@@ -298,65 +313,89 @@ def run(path, src):
     check(not s.on(), "falling with jump not held: no float")
     y0 = s.game.y
     check(start(s), "jump held while falling: the float starts (Fall, on)")
-    check(s.game.motion == MOTION, "the hover plays JumpAerialFront (0x1D)")
+    check(s.game.motion == MOTION, "the hover plays the float motion (0x13 DuckhuntFloat, not JumpAerialFront 0x1D)")
     check(s.gl_('dhf_hold') == 1 and s.gl_('dhf_count') == 1, "the first float of the airtime has the hold")
-    # the start frame (the main undoes its pre's gravity), then dhf_hold_frames() frames of the loop
+    check(s.game.sounds == [SOUND], "the double jump's sound once at the float's start (%s)" % s.game.sounds)
     ys = [s.game.y] + [r[0] for r in float_frames(s, 40, held={JUMP})]
-    hold_ys = ys[:hold_n + 1]
-    check(all(abs(y - y0) < 1e-4 for y in hold_ys) and abs(ys[hold_n + 1] - y0 + speed) < 1e-4,
+    hold_ys = ys[:HOLD_N + 1]
+    check(all(abs(y - y0) < 1e-4 for y in hold_ys) and abs(ys[HOLD_N + 1] - y0 + SPEED) < 1e-4,
           "the hold: no fall on the start frame and its %d loop frames (y %s), the descent after" % (
-              hold_n, ', '.join('%.2f' % y for y in ys[:hold_n + 2])))
-    d = [round(ys[i] - ys[i + 1], 4) for i in range(hold_n, 40)]
-    check(all(abs(x - speed) < 1e-4 for x in d), "then a constant %.1f a frame (got %s)" % (speed, sorted(set(d))))
+              HOLD_N, ', '.join('%.2f' % y for y in ys[:HOLD_N + 2])))
+    d = [round(ys[i] - ys[i + 1], 4) for i in range(HOLD_N, 40)]
+    check(all(abs(x - SPEED) < 1e-4 for x in d), "then a constant %.1f a frame (got %s)" % (SPEED, sorted(set(d))))
     check(abs(s.game.acc) < 1e-6, "gravity acceleration 0 in the float")
-    # the fast fall is off during the float
+    check(s.gl_('dhf_elapsed') == 40, "the float clock counts the hold frames too (40 loop frames: %d)"
+          % s.gl_('dhf_elapsed'))
     s.game.ff = True
     s.frame(held={JUMP}, stick=-1.0)
-    check(not s.game.ff and abs(s.game.vy + speed) < 1e-4, "fast fall cleared in the float (stick down)")
-    # to the time limit
-    n_on = 0
-    while s.on() and n_on < 400:
-        s.frame(held={JUMP})
-        n_on += 1
-    loop_frames = 40 + 1 + n_on - 1                     # 40, the fast-fall frame, on to the end (not the end frame)
-    check(loop_frames == time, "the float lasts %d frames of its loop (Peach's count), after its start frame (got %d)"
-          % (time, loop_frames))
-    check(s.status() == FALL and not s.on(), "time out: Fall")
-    check(abs(s.game.acc + GRAV) < 1e-6 and abs(s.game.maxf - MAXF) < 1e-6, "gravity / max fall back to his own")
-    check(s.gl_('dhf_rel') == 1, "it ended with jump held: dhf_rel set")
-    float_frames(s, 5, held={JUMP})
-    check(not s.on(), "no new float while jump is still held after a time out")
+    check(not s.game.ff and abs(s.game.vy + SPEED) < 1e-4, "fast fall cleared in the float (stick down)")
+    # no time limit: on through the ramp to the cap
+    vys, model, ons, es = [], [], [], []
+    for _ in range(400):
+        e = s.gl_('dhf_elapsed')
+        s.frame(held={JUMP}, stick=(-1.0 if _ % 50 < 25 else 1.0) * 0.5)
+        vys.append(-s.game.vy)
+        model.append(descent(e))
+        ons.append(s.on() and s.status() == FALL)
+        es.append(e)
+    check(all(ons), "no time-out: on for 441 frames with jump held (v1 ended at 150)")
+    check(all(abs(a - b) < 1e-4 for a, b in zip(vys, model)), "the descent follows the ramp frame by frame")
+    first = next(i for i, v in enumerate(vys) if v > SPEED + 1e-6)
+    check(es[first] == RAMP_START + 1, "the ramp starts once the clock passes %d (clock %d)" % (RAMP_START, es[first]))
+    check(all(abs(v - SPEED) < 1e-4 for v, e in zip(vys, es) if e <= RAMP_START), "0.3 up to it")
+    full = next(i for i, v in enumerate(vys) if abs(v - CAP) < 1e-4)
+    check(es[full] == RAMP_START + RAMP_FRAMES, "the cap is reached %d frames into the ramp" % (es[full] - RAMP_START))
+    check(max(vys) <= CAP + 1e-4 and all(abs(v - CAP) < 1e-4 for v in vys[full:]),
+          "capped at %.3f (= %.2f x his max fall %.2f), below his max fall" % (CAP, CAP_RATIO, MAXF))
+    check(CAP < MAXF * 0.66 and CAP > MAXF * 0.54, "the cap is 55-65%% of his max fall (%.0f%%)" % (100 * CAP / MAXF))
+    steps = [round(vys[i + 1] - vys[i], 5) for i in range(first, full)]
+    check(max(steps) < 0.0095, "slow: the descent grows %.4f a frame at most" % max(steps))
+    check(s.game.motion == MOTION, "the stick back / forward does not change the motion")
+    check(s.game.sounds == [SOUND], "no sound on the motion's loops (%d sounds)" % len(s.game.sounds))
     s.frame()
-    check(s.gl_('dhf_rel') == 0, "jump let go: dhf_rel cleared")
-
-    # ------------------------------------------------------------ several floats in one airtime, no hold after the first
-    y1 = s.game.y
-    check(start(s), "the second float of the airtime starts (jump held again)")
-    check(s.gl_('dhf_hold') == 0 and s.gl_('dhf_count') == 2, "the second float has no hold")
-    r = float_frames(s, 12, held={JUMP})
-    check(all(abs(x[1] + speed) < 1e-4 for x in r), "the second float descends at once (vy -%.1f from its first frame)"
-          % speed)
-    s.frame()                                            # let go
     check(not s.on() and s.status() == FALL, "jump let go: the float ends (Fall)")
-    check(abs(s.game.acc + GRAV) < 1e-6, "gravity back after the let go")
-    check(s.gl_('dhf_rel') == 0, "ended by the let go: no dhf_rel")
-    s.frame()
-    check(start(s), "a third float straight after")
-    check(s.gl_('dhf_hold') == 0 and s.gl_('dhf_count') == 3, "the third float has no hold")
-    s.frame(held={JUMP})
-    check(abs(s.game.vy + speed) < 1e-4, "the third float descends at once")
-    s.frame(held={JUMP}, stick=0.9)
-    check(s.on(), "jump let go with the stick held up (tap jump): the float goes on (Peach's end check)")
-    s.frame(stick=0.0)
-    check(not s.on(), "stick back: it ends")
+    check(abs(s.game.acc + GRAV) < 1e-6 and abs(s.game.maxf - MAXF) < 1e-6, "gravity / max fall back to his own")
 
-    # ------------------------------------------------------------ the resets
+    # ------------------------------------------------------------ the float clock carries over between floats
+    s = new(path, src)
+    start(s)
+    float_frames(s, 100, held={JUMP})
+    check(s.gl_('dhf_elapsed') == 100, "100 float frames")
+    s.frame()
+    s.frame()
+    check(not s.on() and s.gl_('dhf_elapsed') == 100, "let go: the clock keeps its 100")
+    check(start(s) and s.gl_('dhf_hold') == 0 and s.gl_('dhf_count') == 2, "the second float: no hold")
+    check(len(s.game.sounds) == 2, "its own start sound")
+    r, es = [], []
+    for _ in range(60):
+        es.append(s.gl_('dhf_elapsed'))
+        s.frame(held={JUMP})
+        r.append(-s.game.vy)
+    check(abs(r[0] - SPEED) < 1e-4, "it descends at once at 0.3")
+    n03 = sum(1 for v in r if abs(v - SPEED) < 1e-4)
+    check(n03 == 51, "50 more frames at 0.3 (clock 100 -> 150), then the ramp (%d frames at 0.3)" % n03)
+    check(all(abs(a - descent(e)) < 1e-4 for a, e in zip(r, es)), "the ramp from the carried clock")
+    s.frame()
+    check(start(s), "a third float")
+    e = s.gl_('dhf_elapsed')
+    s.frame(held={JUMP})
+    check(e > RAMP_START and abs(-s.game.vy - descent(e)) < 1e-4 and -s.game.vy > SPEED + 0.05,
+          "past %d: a new float starts at the ramp's speed for its clock (%d: %.3f)" % (RAMP_START, e, -s.game.vy))
+    # past the cap
+    float_frames(s, 100, held={JUMP})
+    s.frame()
+    s.frame()
+    start(s)
+    s.frame(held={JUMP})
+    check(abs(-s.game.vy - CAP) < 1e-4, "past the ramp: a new float starts at the cap")
+
+    # ------------------------------------------------------------ the resets (the hold and the clock)
     def reset_case(name, enter_status, sit, back_air=True):
         s = new(path, src)
         start(s)
-        float_frames(s, 3, held={JUMP})
+        float_frames(s, 160, held={JUMP})
         s.frame()
-        check(s.gl_('dhf_used') == 1, "%s: a float used" % name)
+        check(s.gl_('dhf_used') == 1 and s.gl_('dhf_elapsed') == 160, "%s: a float used, clock 160" % name)
         s.game.sit = sit
         s.pending.append(enter_status)
         s.frame()
@@ -366,16 +405,20 @@ def run(path, src):
             s.game.vy = -0.5
             s.change(FALL)
             s.frame()
-        check(s.gl_('dhf_used') == 0, "%s (status 0x%X): the next float's hold is back" % (name, enter_status))
+        check(s.gl_('dhf_used') == 0 and s.gl_('dhf_elapsed') == 0,
+              "%s (status 0x%X): the hold and the clock are reset" % (name, enter_status))
         check(start(s) and s.gl_('dhf_hold') == 1, "%s: the next float has the hold" % name)
-        r = float_frames(s, hold_n - 1, held={JUMP})
+        r = float_frames(s, HOLD_N - 1, held={JUMP})
         check(all(abs(x[1]) < 1e-6 for x in r), "%s: the hold holds" % name)
+        r = float_frames(s, 5, held={JUMP})
+        check(abs(r[-1][1] + SPEED) < 1e-4, "%s: then 0.3 (the clock from 0)" % name)
     reset_case('landing', LANDING, 0)
     reset_case('hit (damage fly)', 0x46, 2)
     reset_case('grabbed (capture)', 0x3F, 2)
     reset_case('ledge (cliff catch)', 0x73, 1)
     reset_case('KO (dead)', 0xB1, 2)
     reset_case('respawn platform (rebirth)', 0xB2, 2)
+    reset_case('limbo', 0x14C, 2)
 
     # a special in the float: the float ends, no reset
     s = new(path, src)
@@ -390,15 +433,15 @@ def run(path, src):
     s.game.vy = -0.5
     s.change(FALL)
     s.frame()
-    check(start(s) and s.gl_('dhf_hold') == 0, "after a special the next float has no hold (no reset)")
-    # landing from the hover
+    check(start(s) and s.gl_('dhf_hold') == 0 and s.gl_('dhf_elapsed') == 4,
+          "after a special the next float has no hold and the clock carries on (no reset)")
     s.game.sit = 0
     s.frame(held={JUMP})
     check(s.status() == LANDING, "landing from the hover: Landing")
     s.frame(held={JUMP})
     check(not s.on() and s.gl_('dhf_used') == 0, "... the float off (dhf_frame), the hold back")
 
-    # a double jump does not reset the hold (the same airtime)
+    # a double jump does not reset; a float started from the double jump has no sound of its own
     s = new(path, src)
     s.game.jumps = 1
     start(s)
@@ -407,14 +450,16 @@ def run(path, src):
     check(s.status() == DJUMP, "jump pressed (stick neutral) with a double jump left: the double jump")
     s.frame(held={JUMP})
     check(not s.on(), "rising after the double jump: no float")
+    n = len(s.game.sounds)
     s.game.vy = -0.2
-    s.change(FALL)
-    check(start(s) and s.gl_('dhf_hold') == 0, "after the double jump, falling: a float without the hold")
+    s.frame(held={JUMP})
+    check(s.on() and s.gl_('dhf_hold') == 0, "falling in the double jump: a float without the hold")
+    check(len(s.game.sounds) == n, "started from the double jump: no second double jump sound")
 
     # ------------------------------------------------------------ the starts
     s = new(path, src)
     s.game.jumps = 1
-    s.game.vy = 1.0                                       # still rising
+    s.game.vy = 1.0
     s.frame(held={JUMP}, press={JUMP}, stick=-1.0)
     check(s.on() and s.status() == FALL, "jump with the stick down (rising, a double jump left): the float, "
           "not the double jump (Peach's func_2310 first)")
@@ -429,6 +474,11 @@ def run(path, src):
     s = new(path, src)
     s.frame(stick=0.8)
     check(s.on(), "tap jump: the stick held up while falling starts it (Peach's 0x1E00003E branch)")
+    s.frame(held={JUMP}, stick=0.9)
+    s.frame(stick=0.9)
+    check(s.on(), "jump let go with the stick held up: the float goes on (Peach's end check)")
+    s.frame(stick=0.0)
+    check(not s.on(), "stick back: it ends")
     s = new(path, src)
     s.game.wm15.discard(0x1E00003F)
     s.game.wm15.discard(0x1E00003E)
@@ -439,7 +489,7 @@ def run(path, src):
     s = new(path, src)
     start(s)
     float_frames(s, 4, held={JUMP})
-    left0 = s.gl_('dhf_left')
+    e0 = s.gl_('dhf_elapsed')
     ya = s.game.y
     s.frame(held={JUMP}, press={ATTACK})
     check(s.status() == AIR and s.on(), "A in the hover: AttackAir, the float on")
@@ -450,13 +500,14 @@ def run(path, src):
     ff_calls = sum(1 for _, n in s.calls if n == 'func_316')
     r = float_frames(s, 8, held={JUMP})
     check(all(x[3] == AIR and x[4] for x in r), "the aerial goes on in the float")
-    check(all(abs(x[1] + 0) < 1e-6 for x in r[:hold_n - 6]) and abs(r[-1][1] + speed) < 1e-4,
+    check(all(abs(x[1]) < 1e-6 for x in r[:HOLD_N - 6]) and abs(r[-1][1] + SPEED) < 1e-4,
           "the aerial keeps the float's vertical (the hold, then the descent)")
-    check(s.gl_('dhf_left') == left0 - 9, "the timer runs on through the aerial (%d -> %d)" % (left0, s.gl_('dhf_left')))
+    check(s.gl_('dhf_elapsed') == e0 + 9, "the float clock runs on through the aerial (%d -> %d)"
+          % (e0, s.gl_('dhf_elapsed')))
     check(sum(1 for _, n in s.calls if n == 'func_316') == ff_calls, "no vanilla AttackAir per-frame (fast fall) in it")
     s.frame(held={JUMP}, cancel=True)
     check(s.status() == FALL and s.on(), "its cancel frame: back to the hover")
-    check(s.game.motion == MOTION, "... the double jump motion again")
+    check(s.game.motion == MOTION, "... the float motion again")
     s.frame(held={JUMP}, press={ATTACK})
     check(s.status() == AIR, "another aerial")
     s.game.mframe = s.game.mlen
@@ -472,7 +523,6 @@ def run(path, src):
     s.game.mframe = s.game.mlen
     s.frame()
     check(s.status() == FALL and not s.on(), "the aerial's end: Fall (no float)")
-    # landing in a float aerial
     s = new(path, src)
     start(s)
     s.frame(held={JUMP}, press={ATTACK})
@@ -482,49 +532,70 @@ def run(path, src):
     check(s.status() == LANDING_AIR, "landing in a float aerial: LandingAir (its landing lag)")
     s.frame(held={JUMP})
     check(not s.on() and s.gl_('dhf_used') == 0, "... the float off, the hold back")
-    # the time limit in an aerial
+    # the ramp in an aerial
     s = new(path, src)
     start(s)
-    float_frames(s, time - 3, held={JUMP})
+    float_frames(s, RAMP_START + 20, held={JUMP})
     s.frame(held={JUMP}, press={ATTACK})
-    float_frames(s, 3, held={JUMP})
-    check(s.status() == AIR and not s.on() and abs(s.game.acc + GRAV) < 1e-6,
-          "the time limit in an aerial: the aerial goes on as a normal one, gravity back")
+    e = s.gl_('dhf_elapsed')
+    s.frame(held={JUMP})
+    check(s.status() == AIR and s.on() and abs(-s.game.vy - descent(e)) < 1e-4,
+          "the ramp goes on in an aerial (%.3f)" % -s.game.vy)
 
-    # ------------------------------------------------------------ the look
+    # ------------------------------------------------------------ the look: the motion, feathers, no double jump effect
     s = new(path, src)
     start(s)
     t0 = s.game.t - 1
     float_frames(s, 120, held={JUMP})
     feathers = [t - t0 for t, a in s.game.fx if a[0] == 0x2712 and a[1] == FEATHER]
-    check(feathers == list(range(1, 121, 21)), "feathers every 21 frames of the hover (%s)" % feathers)
+    check(feathers == list(range(1, 121, FX_PERIOD)), "feathers every %d frames of the hover (%s)" % (FX_PERIOD, feathers))
     fa = next(a for t, a in s.game.fx if a[0] == 0x2712 and a[1] == FEATHER)
     check(fa[2] == 0x3EB and i2f(fa[4]) == 4.0 and i2f(fa[6]) == 20.0 and abs(i2f(fa[9]) - 0.9) < 1e-6,
           "the feathers as his up special's (bone 0x3EB, Y 4, X rot 20, size 0.9)")
-    restarts = [t - t0 for t, a in s.game.fx if a[:2] == [0x2723, RING]]
-    check(restarts[:3] == [1, 2, 3] and len(restarts) >= 6, "the air jump ring killed after each motion start (%s)"
-          % restarts)
-    motions = sum(1 for t, n in s.calls if n == 'func_78')
-    check(s.game.motion == MOTION and s.game.mframe < MOTION_LEN, "JumpAerialFront looped (frame %d)" % s.game.mframe)
+    other = [a for t, a in s.game.fx if t >= t0 and a[1] != FEATHER]
+    check(not other, "no other effect call in the float (no air jump ring or its kill: %s)" % other[:3])
+    check(s.game.motion == MOTION and s.game.mframe < MOTION_LEN, "the float motion looped (frame %d)" % s.game.mframe)
     other = sorted({(op, e) for t, op, e in s.game.kin if t >= t0 and e != 1})
     check(not other, "no energy but gravity (1) written in the float: his drift is the statuses' air control %s" % other)
+    # in an aerial too
+    n = len(s.game.fx)
+    s.frame(held={JUMP}, press={ATTACK})
+    float_frames(s, 14, held={JUMP})
+    check(sum(1 for t, a in s.game.fx[n:] if a[1] == FEATHER) == 2, "feathers in a float aerial too")
 
     # ------------------------------------------------------------ the pres' kinetic type
     for name, st in (('func_476', 'Fall'), ('func_261', 'AttackAir')):
         s = new(path, src)
         s.game.pre = []
-        R.VM.call(s, s.m.scripts[s.fn[name]]) if name != 'func_476' else s.call(s.m.scripts[s.fn[name]])
+        s.call(s.m.scripts[s.fn[name]])
         check(s.game.pre and s.game.pre[0][1:3] == [2, 0x13], "%s's pre (%s): air, kinetic type 0x13 %s" % (
             st, name, s.game.pre[0][:3] if s.game.pre else None))
-    return motions
+
+    # ------------------------------------------------------------ the data: the slot's scripts
+    if data:
+        import zlib
+        import acmd
+        mt = open(os.path.join(data, 'script', 'animcmd', 'body', 'motion.mtable'), 'rb').read()
+        h = int.from_bytes(mt[4 * MOTION:4 * MOTION + 4], 'big')
+        check(h == zlib.crc32(b'duckhuntfloat'), "motion.mtable 0x13 = DuckhuntFloat (%08X)" % h)
+        check(int.from_bytes(mt[4 * 0x1D:4 * 0x1D + 4], 'big') == zlib.crc32(b'jumpaerialfront'),
+              "JumpAerialFront (0x1D) unchanged: the real double jump keeps its effect and sound")
+        for f in ('game', 'effect', 'sound', 'expression'):
+            a = acmd.ACMDFile.load(os.path.join(data, 'script', 'animcmd', 'body', f + '.bin'))
+            check(a.script(h) is None, "%s.bin: no DuckhuntFloat script (no effect / sound / ring in the float)" % f)
+        check(acmd.ACMDFile.load(os.path.join(data, 'script', 'animcmd', 'body', 'effect.bin')).script(
+            'jumpaerialfront') is not None, "effect.bin: the double jump's own effect script is still there")
 
 
 def main():
-    if len(sys.argv) < 2:
+    a = sys.argv[1:]
+    if not a:
         print(__doc__)
         sys.exit(2)
-    src = sys.argv[2] if len(sys.argv) > 2 else SRC
-    run(sys.argv[1], src)
+    data = a[a.index('--data') + 1] if '--data' in a else None
+    rest = [x for i, x in enumerate(a) if x != '--data' and (i == 0 or a[i - 1] != '--data')]
+    src = rest[1] if len(rest) > 1 else SRC
+    run(rest[0], src, data)
     print('%d failure(s)' % len(fails))
     sys.exit(1 if fails else 0)
 

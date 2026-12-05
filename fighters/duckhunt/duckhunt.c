@@ -37879,45 +37879,65 @@ void func_2352()
 
 
 // ===================================================================
-// Duck Hunt's float (fighters/duckhunt/README.md "Float")
+// Duck Hunt's float (fighters/duckhunt/README.md "Float"), v2
 //
 // Peach's Smash 4 float (her MSC, peach.mscsb: status 0x15E's scripts func_2291-2296, the entry hooks func_2310 /
-// func_2311 in global43 / global44), on Duck Hunt, with the user's changes: a few frames with no gravity at the
-// start of the first float of an airtime, then a slow descent; as many floats as he wants in one airtime.
+// func_2311 in global43 / global44), on Duck Hunt, with the user's changes:
+// - The first float of an airtime starts with a few frames with no gravity; then, and on every later float, a slow
+//   descent (dhf_fall_speed()).
+// - As many floats as he wants in one airtime.
+// - No time limit (v2). Instead, a float clock (dhf_elapsed) counts float frames over the airtime and carries
+//   across his floats. Once it passes dhf_ramp_start() (Peach's 150, v1's end), the descent speeds up evenly over
+//   dhf_ramp_frames() to dhf_cap_ratio() of his max fall speed, and stays there.
 //
 // - Start (Peach's two hooks, the common air-jump check func_67 calls them; transition 0x1E00003F / 0x1E00003E,
-//   which the common statuses set as Peach's): jump held with the stick down (<= the crouch threshold, common
-//   0x0200001A) at once, checked before the double jump; jump held while falling (vertical speed < 0), or the
-//   stick held up past the tap-jump threshold (common 0x0200001F) while falling, after it. Peach's once-per-airtime
-//   flag (0x20000079) is replaced by dhf_rel: a float that ended with jump still held needs it let go first.
-// - The float lives in Fall (0xE, the hover: JumpAerialFront looped, his up special's feathers every 21 frames) and
-//   in AttackAir (0x34, an aerial in the float): no new status (Duck Hunt's statuses end at 0x160). Their mains are
-//   wrapped (dhf_fall_main / dhf_air_main); off the float they run the vanilla ones (func_501 / func_315).
-// - Every float frame: gravity energy 1's acceleration 0 and its speed set (0 for the hold, then -dhf_fall_speed()),
-//   fast fall off. Air control is the statuses' kinetic type 0x13's energy 2 (reset type 0), the same energy and
-//   type Peach's float kinetic 0x6E sets up (exe 0x02F48950): his own air speed / acceleration, as hers are.
-// - Ends (Peach's): jump let go with the stick not held up (ControlModule(0x2713, 2) and stick Y <= 0x0200001F),
-//   or dhf_time() frames (Peach's vl 0x14000000). The hover goes to Fall; an aerial goes on as a normal one.
-// - In the hover (Peach's func_2293): ledge, landing, specials, an aerial on A (the float goes on through it; at
-//   the aerial's cancel frame or end back to the hover, or the next aerial while A is held). No air dodge, double
-//   jump or fast fall in a float (Peach's has none).
-// - The hold comes back (dhf_used 0) on the ground, on a ledge, when hit or grabbed, at a KO and on the respawn
-//   platform (dhf_frame, every frame).
+//   which the common statuses set as Peach's):
+//   - jump held with the stick down (<= the crouch threshold, common 0x0200001A) starts it at once, checked before
+//     the double jump;
+//   - jump held while falling (vertical speed < 0), or the stick held up past the tap-jump threshold (common
+//     0x0200001F) while falling, starts it after the double jump.
+// - The float lives in Fall (0xE, the hover) and in AttackAir (0x34, an aerial in the float). There is no new
+//   status (Duck Hunt's statuses end at 0x160). Their mains are wrapped (dhf_fall_main / dhf_air_main); off the
+//   float they run the vanilla ones (func_501 / func_315).
+// - The hover plays motion dhf_motion() (0x13, the unused fallback slot "runbrake", renamed DuckhuntFloat in
+//   motion.mtable). It has no ACMD scripts, so no double jump effect or sound. Its animation is the dog's on-its-back
+//   part of JumpAerialBack (frames 6-10, ping-ponged) with the duck's JumpAerialFront flaps
+//   (tools/duckhunt_float_anim.py).
+// - Every float frame:
+//   - gravity energy 1's acceleration is 0 and its speed is set: 0 for the hold, then -dhf_descent();
+//   - fast fall is off.
+//   Air control is the statuses' kinetic type 0x13's energy 2 (reset type 0): the same energy and type Peach's
+//   float kinetic 0x6E sets up (exe 0x02F48950), with his own air speed / acceleration, as hers are.
+// - It ends (Peach's) when jump is let go with the stick not held up: ControlModule(0x2713, 2) and stick Y <=
+//   0x0200001F. The hover goes to Fall; an aerial goes on as a normal one.
+// - In the hover (Peach's func_2293): ledge, landing, specials, an aerial on A. The float goes on through the
+//   aerial; at its cancel frame or end he goes back to the hover, or the next aerial starts while A is held. No air
+//   dodge, double jump or fast fall in a float (Peach's has none).
+// - The hold and the float clock come back (dhf_used / dhf_elapsed 0) on the ground, on a ledge, when hit or
+//   grabbed, at a KO, on the respawn platform and in limbo (dhf_frame, every frame).
 // ===================================================================
 int dhf_on;       // a float is on (the hover in Fall, or an aerial in AttackAir)
-int dhf_left;     // its frames left (dhf_time() at the start, one less a frame)
-int dhf_age;      // its frames so far (0 on its first frame)
+int dhf_age;      // this float's frames so far (0 on its first frame): the hold
 int dhf_hold;     // this float starts with the hold (the first float of the airtime)
 int dhf_used;     // a float has started this airtime (the next one has no hold)
-int dhf_rel;      // a float ended with jump held: no new one until it is let go
 int dhf_req;      // frames a float status change may take (the float isn't ended meanwhile)
-int dhf_mf;       // frames since the hover's motion (re)started
 int dhf_fx;       // frames to the next feather burst
 int dhf_count;    // floats started this airtime (for the tests; not read by the game)
+int dhf_elapsed;  // float frames this airtime, over all its floats (the hold frames count): the ramp's clock
 
-int dhf_time()
+int dhf_ramp_start()
 {
-    return 150; // Peach's float time: her fighter_param_vl_peach.bin 0x14000000 (150 frames)
+    return 150; // float frames before the descent speeds up: Peach's float time (her vl 0x14000000), v1's end
+}
+
+int dhf_ramp_frames()
+{
+    return 75; // frames the descent takes to go from dhf_fall_speed() to the cap (picked: "slowly")
+}
+
+float dhf_cap_ratio()
+{
+    return 0.6f; // the descent's cap, as a share of his max fall speed (0x03000019: 1.65, so 0.99)
 }
 
 int dhf_hold_frames()
@@ -37932,21 +37952,26 @@ float dhf_fall_speed()
 
 int dhf_motion()
 {
-    return 0x1d; // JumpAerialFront (anim JumpAerialF, 52 frames): his double jump
+    return 0x13; // DuckhuntFloat: the dog's back-fall loop with the duck's flaps (slot 0x13, "runbrake" before)
 }
 
 int dhf_fx_period()
 {
-    return 21; // his up special's feather loop (effect.bin SpecialHi: External_Graphic, WAIT 21)
+    return 7; // frames between feather bursts (v1: 21, his up special's loop)
+}
+
+int dhf_sound()
+{
+    return 0x7650015; // the double jump's sound (sound.bin JumpAerialFront / Back): once at a float's start
 }
 
 void dhf_init()
 {
     dhf_on = 0;
     dhf_used = 0;
-    dhf_rel = 0;
     dhf_req = 0;
     dhf_count = 0;
+    dhf_elapsed = 0;
     global43 = dhf_enter_down;              // Peach's global43 = func_2310
     global44 = dhf_enter_hold;              // Peach's global44 = func_2311
     sv_set_mem(0x1, 0x1, 0xe, dhf_fall_main);
@@ -37961,7 +37986,7 @@ int dhf_released()
 
 int dhf_can()
 {
-    return global18 == 0x2 && !dhf_on && !dhf_rel;
+    return global18 == 0x2 && !dhf_on;
 }
 
 // Peach's func_2310: jump held with the stick down, before the double jump
@@ -38000,7 +38025,6 @@ int dhf_enter_hold()
 int dhf_start()
 {
     dhf_on = 0x1;
-    dhf_left = dhf_time();
     dhf_age = 0;
     dhf_hold = 0;
     if (!dhf_used)
@@ -38010,6 +38034,10 @@ int dhf_start()
     dhf_used = 0x1;
     dhf_count++;
     dhf_req = 0x2;
+    if (global4 != 0xc && global4 != 0xd)
+    {
+        SoundModule(0x2710, dhf_sound()); // once a float (not from a double jump, which just played it)
+    }
     func_16(0xe, 0x1);
     return 0x1;
 }
@@ -38018,20 +38046,37 @@ int dhf_start()
 void dhf_stop()
 {
     dhf_on = 0;
-    dhf_rel = 0;
-    if (!dhf_released())
-    {
-        dhf_rel = 0x1;
-    }
     KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
     KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+}
+
+// the descent (units a frame) at float clock dhf_elapsed: dhf_fall_speed(), then from dhf_ramp_start() frames up
+// evenly over dhf_ramp_frames() to dhf_cap_ratio() x his max fall speed
+float dhf_descent()
+{
+    float cap;
+    float v;
+    int t;
+    v = dhf_fall_speed();
+    t = dhf_elapsed - dhf_ramp_start();
+    if (t <= 0)
+    {
+        return v;
+    }
+    cap = dhf_cap_ratio() * WorkModuleF(0, 0x3000019);
+    v = v + (cap - v) * (float)t / (float)dhf_ramp_frames();
+    if (v > cap)
+    {
+        v = cap;
+    }
+    return v;
 }
 
 // the float's vertical: gravity off, the speed held (0 for the hold, then the descent); no fast fall
 void dhf_kinetics()
 {
     float vy;
-    vy = -dhf_fall_speed();
+    vy = -dhf_descent();
     if (dhf_hold && dhf_age < dhf_hold_frames())
     {
         vy = 0;
@@ -38041,17 +38086,17 @@ void dhf_kinetics()
     KineticModule(0x11, 0x1, vy);
 }
 
-// a float frame (the hover's and the float aerial's loops): 1 = it ended this frame (let go, or time)
+// a float frame (the hover's and the float aerial's loops): 1 = it ended this frame (let go)
 int dhf_tick()
 {
-    if (dhf_released() || dhf_left <= 0)
+    if (dhf_released())
     {
         dhf_stop();
         return 0x1;
     }
     dhf_kinetics();
     dhf_age++;
-    dhf_left--;
+    dhf_elapsed++;
     return 0;
 }
 
@@ -38061,12 +38106,8 @@ void dhf_frame()
     if (global18 == 0 || global18 == 0x1 || global4 >= 0x3f && global4 <= 0x4c || global4 >= 0x72 && global4 <= 0x7a || global4 == 0xb1 || global4 == 0xb2 || global4 == 0x14c)
     {
         dhf_used = 0;       // landing, a ledge, hit / grabbed, KO, the respawn platform: the next float has the hold
-        dhf_rel = 0;
+        dhf_elapsed = 0;    // and the float clock starts again
         dhf_count = 0;
-    }
-    if (dhf_rel && dhf_released())
-    {
-        dhf_rel = 0;
     }
     if (dhf_on)
     {
@@ -38094,8 +38135,6 @@ void dhf_fall_main()
     func_2345();                            // the roll-off's carried speed, as Fall's main
     func_40();
     func_22(dhf_motion(), 0, 1.0f);
-    dhf_mf = 0;
-    dhf_fx = 0;
     func_78(dhf_hover_loop);
 }
 
@@ -38103,6 +38142,17 @@ void dhf_feathers()
 {
     // his up special's feathers (SpecialHi: External_Graphic(0x32D000A, bone 0x3EB DuckRotN, Y 4, X rot 20, size 0.9))
     EffectModule(0x2712, 0x32d000a, 0x3eb, 0, 4.0f, 0, 20.0f, 0, 0, 0.9f, 0);
+}
+
+// a feather burst every dhf_fx_period() float frames (the hover and the float's aerials)
+void dhf_fx_tick()
+{
+    if (dhf_fx <= 0)
+    {
+        dhf_feathers();
+        dhf_fx = dhf_fx_period();
+    }
+    dhf_fx--;
 }
 
 // Peach's func_2293 (the hover part)
@@ -38118,7 +38168,7 @@ void dhf_hover_loop()
     }
     if (dhf_tick())
     {
-        func_16(0xe, 0);                    // let go / time: Fall
+        func_16(0xe, 0);                    // let go: Fall
         return;
     }
     if (func_58())
@@ -38133,20 +38183,9 @@ void dhf_hover_loop()
     }
     if (MotionModule(0x2712))
     {
-        func_22(dhf_motion(), 0, 1.0f);     // the double jump looped
-        dhf_mf = 0;
+        func_22(dhf_motion(), 0, 1.0f);     // the loop (its last frame leads into its first)
     }
-    if (dhf_mf < 0x3)
-    {
-        EffectModule(0x2723, 0x100001d, 0x1, 0x1); // its frame-0 air jump ring (effect.bin JumpAerialFront) off
-    }
-    dhf_mf++;
-    if (dhf_fx <= 0)
-    {
-        dhf_feathers();
-        dhf_fx = dhf_fx_period();
-    }
-    dhf_fx--;
+    dhf_fx_tick();
 }
 
 // AttackAir's main (status 0x34): the aerial in a float, else AttackAir's own (func_315)
@@ -38214,6 +38253,7 @@ void dhf_air_loop()
         }
         return;
     }
+    dhf_fx_tick();
     if (!global3)
     {
         func_341();

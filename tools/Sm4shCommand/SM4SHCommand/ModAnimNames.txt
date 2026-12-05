@@ -682,3 +682,11 @@ FireTrailIceBoom -> firetrail/FitPacmanFirehydrantMainD03SpecialLw.omo
 ParabeetleWait -> parabeetle/FitGekkougaParabeetleMainA00Wait.omo
 ParabeetleRise -> parabeetle/FitGekkougaParabeetleMainA01Rise.omo
 ParabeetleRidden -> parabeetle/FitGekkougaParabeetleMainA02Ridden.omo
+
+// ---- Duck Hunt (duckhunt)
+// Float v2 (fighters/duckhunt/README.md "Float"): motion slot 0x13 (the run brake's fallback "runbrake", never played
+// by Duck Hunt) renamed DuckhuntFloat in motion.mtable. It has no scripts (no effect or sound plays with it). It plays
+// the float's own animation: the dog on its back from JumpAerialBack, looped, with the duck's JumpAerialFront flaps
+// (tools/duckhunt_float_anim.py). The file is named for the slot's hash in the executable's motion table.
+DuckhuntFloat
+DuckhuntFloat -> body/FitDuckhuntBodyMainA02RunBrake.omo
