@@ -4356,6 +4356,10 @@ Checked here:
 - Both test files pass, also with AddressSanitizer and UBSan; `Smash4Probe.cpp` has no warning with `-Wall -Wextra`; 0101 - 0135 apply at
   `29f2f1f` and give the patched tree (git tree `1d9f137`).
 
+Built with MSVC on Actions: run 47677167173 (commit f46cbc0; every step passed), artifact 16000197278 (`cemu-smash4-windows-x64`,
+sha256 `5864d95d2c6a25edd83ada95f381b9f29fc12e2afa86c1edd7b92fde26f7a211`). Its `patches-applied.txt` should end with
+`0135-smash4-redirect-every-depth.patch` and `built-from-commit.txt` say f46cbc0.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0135), fix conflicts,
