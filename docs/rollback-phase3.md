@@ -650,6 +650,28 @@ If P200 still shows the garbled HUD or laggy DK with `slips` recovered and `the 
 whole story for the countdown's corrections: send the logs and a clip. If its slips stay open (`one open since`), send the logs: the
 lines say which save points the pick couldn't use.
 
+### Run 69's results: P200 and P201 (stage 1 done)
+
+The user: "No issues noticed for either" (the HUD right, DK smooth, no effect or sound problem, no crash). The logs agree:
+- **No crash**: no `CRASH REPORT` in either; both sessions ended with the match (`[net] end of frame 8091: the session ended (the
+  match ended)`).
+- **GekkoNet**: P200 3,687 batches (119 declined before 123 + 9 refused, as P199), P201 3,579 (236 declined before 240, as P197);
+  `tokens refused 0`, `desyncs 0`, inputs differing 0, missing 0, not the tape's 0.
+- **Gameplay**: `G mismatches 0, byte-check differences 0` in both totals (P200 skipped 9: 0122's 8 around GO! from frame 220, as
+  P199, and frame 125's busy save point); the first G mismatch with P1 at 3950 (P200) / 3949 (P201), after the match (it ends at
+  3820; the post-match scene, as in every run since phase 2).
+- **0124 (P200)**: three slips, each recovered after 2 restores on the other half: at frame 126 (save point 123 taken with a render
+  thread busy), at 223 (220 across 0122's heap change) and at 233 (230 the same); each next batch re-anchored and the one after back
+  on the save point's half. First 600 frames: one frame added 460, re-anchored 3, left as asked 5, after the restores the save
+  point's 460 / the other 6, `slips 3, recovered 3 (the longest 2)`. From frame 1200 to the end: one frame added at every batch,
+  `the other 0`, `slips 0`; no slip open at the end.
+- **P201** as P197: one frame added at every batch, `two frames added 0`, `re-anchored 0`, `left as asked 0`, `the other 0`,
+  `slips 0`.
+- **Speed**: updates 8.0 ms average (20.3 max) in P200, 8.0 ms (20.1 max) in P201; both under 16.7 ms.
+
+So corrections on every frame now hold through the countdown, GO! and the whole match with the HUD and drawing right: stage 1
+(GekkoNet's stress session in one Cemu) passes. Next: stage 2.
+
 ## Stage 2: two Cemu instances on one PC (loopback)
 
 **Input path for two players.** Each side has one local player: the host is port 1, the guest port 2 (chosen in the session
