@@ -4137,6 +4137,10 @@ What this can't show here: that the render's nodes are the only words the live r
 has it so; the logs' first difference, a list head at +0xa8 pointing at +0x1e20, fits), and how often the step part shrinks across a
 batch in a real match (each one a frame's scene dropped, as 0131): run 74's `0132:` line counts both.
 
+Built with MSVC on Actions: run 47632087922 (commit 95edeab; every step passed), artifact 15980388024 (`cemu-smash4-windows-x64`,
+sha256 `d53ab448c1bf390f6eafb3bc19a7fbdfb32e93176dcf68e5f33e2c695fe12b4c`). Its `patches-applied.txt` ends with
+`0132-smash4-cm-merge-render-nodes.patch`, `built-from-commit.txt` says 95edeab, and `THIRD_PARTY_NOTICES.txt` is in it.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0132), fix conflicts,
