@@ -13855,7 +13855,7 @@ int func_699()
 
 int func_700()
 {
-    StatusModule(0x5, 0, 0x1b, 0x3, 0, 0x1, 0, 0, 0, 0);
+    StatusModule(0x5, 0, 0x6, 0x3, 0, 0x1, 0, 0, 0, 0); // kinetic 0x6 (was 0x1b): the dash build-up's speed is energy 3's (v6)
     StatusModule(0x2713, 0x1, 0, 0x1, 0, 0, 0, 0x1000010, 0, 0x10000000);
     return 0;
 }
@@ -14156,6 +14156,7 @@ void func_712()
 void func_713()
 {
     func_22(0x11, 0, 1.0f);
+    gm_dash_begin(); // every dash starts slow (v6)
     WorkModule(0x19, 0x1f000006);
     WorkModule(0x16, 0x1e000063);
     WorkModule(0x16, 0x1e000074);
@@ -15219,6 +15220,7 @@ void func_743()
 void func_744()
 {
     int var0;
+    gm_dash_step(); // the dash build-up (v6)
     var0 = WorkModule(0x6, 0x11000002);
     var0++;
     WorkModule(0x7, var0, 0x11000002);
@@ -15265,6 +15267,7 @@ void func_745()
     {
         var1 = KineticModuleF(0xb, 0x2);
         KineticModule(0x11, 0x2, 0, var1);
+        gm_dash_exit(0); // the build-up's speed (energy 3) too (v6)
     }
     else if (global18 == 0)
     {
@@ -15275,6 +15278,7 @@ void func_745()
             var2 += (1.0f - var2) * (1.0f - var3);
         }
         KineticModule(0x8, 0x2, var2, 1.0f, 1.0f);
+        gm_dash_exit(var2); // the build-up's speed (energy 3) too (v6)
     }
     CameraModule(0x1);
 }
@@ -15374,24 +15378,10 @@ void func_750()
     }
     var0 = WorkModuleF(0, 0x300000b);
     var1 = WorkModule(0x10, 0x2000000a);
-    if (var1)
-    {
-        KineticModule(0, 0x46);
-    }
-    else
-    {
-        KineticModule(0, 0xe);
-    }
-    func_762(var0, 0x12, 0x1000007, 1.0f, 0x1000008, 0);
-    if (var1)
-    {
-        var2 = WorkModuleF(0, 0x1000007);
-        if (func_13(var2) < 1.0f)
-        {
-            var3 = WorkModuleF(0, 0x200021d);
-            WorkModule(0, PostureModuleF(0) * var3 + 0, 0x1000007);
-        }
-    }
+    var2 = 0;
+    var3 = 0;
+    func_762(var0, 0x12, 0x1000007, 1.0f, 0x1000008, 0); // the animation factor (0x1000008)
+    gm_run_begin(); // the dash build-up goes on (v6): kinetic 0x6 (was 0xe, or 0x46 with the curry), the speed
     func_749();
     CameraModule(0);
 }
@@ -15406,8 +15396,8 @@ void func_751()
         func_762(var0, 0x12, 0x1000007, 1.0f, 0x1000008, 0);
         WorkModule(0x2711, 0x2100000d);
     }
-    var1 = WorkModuleF(0, 0x1000007);
-    func_774(var1, var0, WorkModuleF(0, 0x3000009), WorkModuleF(0, 0x300000a), WorkModuleF(0, 0x200000f), 0x1000007, 1.0f, 0);
+    var1 = 0;
+    gm_dash_step(); // the dash build-up, no cap (v6; was func_774: run_accel_mul / add to run_speed_max)
     func_749();
     if (WorkModuleF(0, 0x1000006) > 0)
     {
@@ -38255,7 +38245,7 @@ float gm_ar_dir;       // the way he runs: 1 right, -1 left
 int   gm_ar_out;       // frames in a row the stick hasn't held forward
 int   gm_ar_jump;      // the ground jump out of the air run (Jump's main sets the jump count)
 
-float gm_ar_speed()      { return WorkModuleF(0, 0x300000b); } // air-run X speed a frame: his run_speed_max (2.8)
+float gm_ar_speed()      { return gm_dash_v; } // air-run X speed a frame: the dash build-up's (v6; v5: run_speed_max, 2.8)
 float gm_ar_grav_start() { return 0.004f; } // gravity while he barely sinks
 int   gm_ar_hover()      { return 20; }     // frames at gm_ar_grav_start()
 int   gm_ar_ramp()       { return 120; }    // frames for the gravity to rise to his own after that
@@ -38399,6 +38389,10 @@ void gm_ar_leave()
         gm_ar_on = 0x1;
         gm_ar_t = 0;
         gm_ar_out = 0;
+        if (gm_dash_v > WorkModuleF(0, 0x2000289)) // the speed he had: the game holds ground speed to 0x2000289 (17)
+        {
+            gm_dash_v = WorkModuleF(0, 0x2000289);
+        }
     }
 }
 
@@ -38430,6 +38424,10 @@ void gm_ar_update()
         if (StopModule(0x1) == 0)
         {
             gm_ar_t++;
+            if (s == 0xe)
+            {
+                gm_dash_v += gm_dash_accel(); // the air run keeps speeding up (v6), not during moves
+            }
         }
         gm_ar_apply();
         return;
@@ -38573,7 +38571,8 @@ int gm_ar_fall_update()
         if (gm_ar_fwd())
         {
             gm_ar_stop(0);
-            func_16(0x4, 0); // Run (its init takes the air-run speed)
+            gm_dash_keep = 0x1; // Run's init keeps the speed and the build-up goes on (v6)
+            func_16(0x4, 0); // Run
             return 0x1;
         }
         gm_ar_stop(0);
@@ -38675,4 +38674,78 @@ int gm_ar_motion(int m)
     if (m == 0x28d) { return 0x285; } // Slip Counter
     if (m == 0x291) { return 0x289; } // Slip Counter's hit
     return m;
+}
+
+// ===================================================================
+// Dash build-up (Giga Mac v6, fighters/gigamac/README.md "Dash build-up"): every dash (the first one, a
+// dash-dance re-dash, one out of the walk) starts at gm_dash_start() a frame and speeds up by gm_dash_accel()
+// a frame through Dash and into Run, with no cap of his own (run_speed_max is no longer his top speed). The
+// speed is kinetic energy 3's (kinetic type 0x6 in Dash and Run, the roll's: no stick acceleration), set every
+// frame with the energy's limit lifted; energy 2 (the game's dash speed) is held at 0. Run's animation rate
+// follows the speed the game's way (func_749: the speed / the Run motion's translation a frame, at most
+// 0x2000019 = 5x). Only Dash -> Run and an air-run landing into Run carry the speed; anything else (a turn, a
+// dash-dance turn, RunBrake, an attack / jump / shield) ends the build-up, so the next Dash / Run starts slow.
+// The air run takes the speed he had when he left the ground and keeps speeding up by gm_dash_accel() a frame
+// in Fall (not during the moves out of it, which keep the speed they start with).
+// ===================================================================
+float gm_dash_v;     // the build-up's speed a frame, along his facing (the air run: along gm_ar_dir)
+int   gm_dash_keep;  // Run's init keeps gm_dash_v (an air-run landing into Run)
+
+float gm_dash_start() { return 0.18f; } // a dash's first speed (his walk is 0.6275 at most)
+float gm_dash_accel() { return 0.03f; } // added a frame, Dash and Run (and the air run's Fall)
+
+// energy 3's X = the speed along his facing (its Y kept) with no limit, energy 2's X 0, Run's speed ratio
+// (0x1000007, the animation rate's and the game's own reads of it)
+void gm_dash_set()
+{
+    float lr;
+    lr = PostureModuleF(0);
+    KineticModule(0x15, 0x3, -1.0f, -1.0f);
+    KineticModule(0x11, 0x3, gm_dash_v * lr, KineticModuleF(0xb, 0x3));
+    KineticModule(0x11, 0x2, 0, KineticModuleF(0xb, 0x2));
+    WorkModule(0, gm_dash_v / WorkModuleF(0, 0x300000b), 0x1000007);
+}
+
+void gm_dash_kinetic()
+{
+    if (KineticModule(0x18) != 0x6)
+    {
+        KineticModule(0, 0x6);
+    }
+}
+
+// Dash's main: a new dash starts slow
+void gm_dash_begin()
+{
+    gm_dash_keep = 0;
+    gm_dash_v = gm_dash_start();
+    gm_dash_kinetic();
+    gm_dash_set();
+}
+
+// Dash's / Run's exec: this frame's speed, then the build-up
+void gm_dash_step()
+{
+    gm_dash_set();
+    gm_dash_v += gm_dash_accel();
+}
+
+// Run's init: out of Dash or an air-run landing the speed goes on; out of anything else (TurnRun, RunBrake...)
+// it starts slow
+void gm_run_begin()
+{
+    if (global5 != 0x3 && gm_dash_keep == 0)
+    {
+        gm_dash_v = gm_dash_start();
+    }
+    gm_dash_keep = 0;
+    gm_dash_kinetic();
+    gm_dash_set();
+}
+
+// leaving Dash (func_745): the game scales (dash exit multiplier) or zeroes energy 2, the dash speed; the
+// build-up's speed is energy 3's, so the same is done to it
+void gm_dash_exit(float mul)
+{
+    KineticModule(0x11, 0x3, KineticModuleF(0xa, 0x3) * mul, KineticModuleF(0xb, 0x3));
 }

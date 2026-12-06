@@ -264,6 +264,75 @@ Fall) or jump first.
   energies; the jump count write in Jump's main; the C-stick's command flags in the air.
 - Fast fall / platform drop while air running (the game's own) and Smashville's moving platform (the same code path).
 
+## GigaMac v6: the dash build-up (slow start, no cap)
+
+Built on v5 (v3's executable unchanged and still the one to use); MSC only (`fighters/gigamac/gigamac.c`, the
+`gm_dash_*` block at its end; no data, script slot or executable change; his `fighter_param.bin` stats are unchanged:
+`run_speed_max` 2.8 is still read, only as the scale of Run's animation ratio). Kind 0x3C (Little Mac's Final Smash),
+Kirby and the long walk (v4) are untouched. Test: `python3 tools/gigamac_dash_msc_test.py gigamac.mscsb` (26 checks),
+and the air-run test (87 checks) with its X speed checks changed to the carried, accelerating speed.
+
+### The build-up
+
+- **Every dash starts slow:** Dash's main (`gm_dash_begin`) sets the speed to `gm_dash_start()` **0.18** a frame (his
+  walk: 0.6275 at most), for the first dash, a dash-dance re-dash (Dash -> Dash, TurnDash -> Dash) and a dash out of
+  the walk.
+- **Constant acceleration, no cap:** Dash's and Run's exec (`gm_dash_step`) add `gm_dash_accel()` **0.03** a frame,
+  through Dash and on into Run (Run's init keeps the speed when it comes from Dash). Frame n's speed is
+  0.18 + 0.03 (n - 1): walk speed at frame 16, 1.0 at frame 28, the old top speed 2.8 at frame 88 (1.47 s),
+  **5.55 at 3 s, 9.15 at 5 s, 18.15 at 10 s** (MSC numbers; but see the ground cap below). Distance: 64 units in
+  1 s, 516 in 3 s, 1400 in 5 s.
+- **How:** Dash's kinetic type is 0x6 (the roll's: energy 3 only, no stick acceleration; was 0x1b, energy 2's dash
+  speed) and Run's init keeps it (was 0xe, Run's motion-driven speed, or 0x46 with the Super Spicy Curry). Every frame
+  `gm_dash_set` sets energy 3's X to the speed along his facing, lifts its limit (`KineticModule(0x15, 3, -1, -1)`,
+  the game's own pattern), holds energy 2's X at 0 and writes Run's speed ratio (`0x1000007` = speed / 2.8) for the
+  animation and the game's reads. Run's `func_774` (run_accel_mul / add up to run_speed_max) is no longer called.
+- **The game's ground speed cap:** every kinetic energy's update holds a grounded speed to common param
+  `0x2000289` "Ground H speed cap" = **17** (exe `0x0275FF54`, called from the energies' updates; read from the
+  disassembly, not tested in game), for every fighter. So on the ground he should stop speeding up at 17, from
+  9.35 s. Lifting it would need an executable change (the param is shared by all fighters); not done. In the air the
+  cap is 100 (`0x200028a`).
+- **Resets:** only Dash -> Run and an air-run landing into Run carry the speed. Anything else ends the build-up and
+  the next Dash / Run starts at 0.18: a dash-dance re-dash, TurnDash, a run's turn (TurnRun -> Run), stopping
+  (RunBrake -> Run), and any attack, jump or shield out of the dash or run.
+- **Leaving Dash:** the game multiplies energy 2 (the dash speed) by the dash exit multiplier (0.67, `0x200000d`) when
+  Dash ends into anything but Run / dash attack / jump squat / forward smash / side special, and zeroes it into
+  forward smash and side special (`func_745`); the same is now done to energy 3 (`gm_dash_exit`).
+- **Animation:** Run's rate is the game's own rule (`func_749`): the speed / the Run motion's translation a frame,
+  at most `0x2000019` = **5x**. It follows the speed up to 5x its normal rate and stays there. Dash's motion plays at
+  1.0 (Dash -> Run and Dash's end hang on its frames).
+
+### The ledge run (air run) with the build-up
+
+- Running off with the stick forward, the air run takes the speed he had on leaving the ground (the build-up's, held
+  to the ground cap 17 if above it) instead of the fixed 2.8 of v5, and keeps adding 0.03 a frame in Fall, uncapped.
+  The user can ask for v5's fixed speed (2.8, his run_speed_max) back: `gm_ar_speed()` returned it.
+- Moves out of the air run keep the speed they start with (no acceleration during a move); back in the air run it
+  speeds up again from there. Landing into Run keeps the speed and the build-up goes on (`gm_dash_keep`).
+- Everything else of the air run is v5's: the slow-fall ramp, the moves and their input table, the air dodge.
+
+### Momentum out of a fast run (the game's, not changed)
+
+- **Jumps:** the jump kinetic takes his ground X speed x `jump_speed_x_mul` 0.8, at most `jump_speed_x_max` **2.1**
+  (his fighter_param; read from the param names, not traced in the exe). So any jump out of a run faster than 2.6
+  leaves at 2.1: a very fast run does not carry into a jump.
+- **RunBrake / TurnRun:** the game brakes from the speed he has with his ground_brake 0.07 a frame (x the common
+  RunBrake multiplier 1.0): from 5.5 (3 s) about 80 frames and 220 units of slide, from 9.2 (5 s) about 130 frames and
+  600 units, from 17 about 240 frames and 2000 units, before a turn finishes. Not changed (ask for a quicker stop).
+- **Dash attack / moves out of the run** keep the game's handling of the speed he has (the faster the run, the further
+  they slide).
+
+### Not confirmed in game (v6)
+
+- The order of the status exec and the kinetic update: if energy 3's ground friction (0.07) is applied after the
+  MSC sets the speed, he moves 0.07 a frame less than the numbers above (0.11 on the first frame); the acceleration is
+  the same either way.
+- That kinetic type 0x6 in Dash / Run brings nothing else of the roll's along (the game's own reads of Dash's type),
+  and that the energy limit lifted by op 0x15 is the one that would stop him.
+- High speeds on the ground: ledges should turn into the air run (Dash / Run's ground correction lets him leave
+  the ground at any speed); walls, slopes (a convex slope at speed may launch him like an edge) and thin platforms at
+  up to 17 units a frame (tunnelling) are not tested; the ground cap 17 is read from the code, not seen in game.
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Giga Mac's air run (v5; fighters/gigamac/README.md "Air run") in his compiled MSC, run frame by frame in the MSC
+"""Giga Mac's air run (v5, its X speed v6's; fighters/gigamac/README.md "Air run") in his compiled MSC, run frame by frame in the MSC
 interpreter of tools/rolloff_hold_test.py with the game's modules mocked:
 
   python3 tools/gigamac_airrun_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c]
@@ -29,6 +29,7 @@ LEN = {0x18: 6, 0x4e: 34, 0x12: 40}
 CANCEL = {0x4e: 30}
 LOOPED = (0x12,)                # the Run motion loops
 GROUND_KINETICS = (0x6, 0x7, 0xE, 0xF, 0x1B, 0x46)   # (mock: no gravity in these)
+ACC = 0.03                      # gm_dash_accel(): the build-up a frame (v6)
 NONE = 0xFFFFFFFF
 
 
@@ -109,7 +110,7 @@ class Sim:
             if v in self.floats:
                 return f2i(self.floats[v])
             return f2i({0x3000018: GRAV, 0x3000019: MAXF, 0x1: 1.0, 0x0f000000: self.x, 0x0f000260: self.stick[0],
-                        0x30000e1: 1.0, 0x2000289: 10.0, 0x300000b: 2.8, 0x5000016: 1.0}.get(v, 0.0))
+                        0x30000e1: 1.0, 0x2000289: 17.0, 0x300000b: 2.8, 0x5000016: 1.0}.get(v, 0.0))
         if sid == 0x16:                                                   # WorkModule
             if op == 0:
                 self.floats[a[2]] = f(a[1])
@@ -365,7 +366,10 @@ def main():
     check('A: Fall plays the Run motion (0x12) from the Run frame', s.motion == 0x12, 'motion 0x%x' % (s.motion or 0))
     base = frames(s, N, stick=FWD)
     check('A: stays in the air run (Fall, on) for %d frames' % N, all(r['st'] == 0xE and r['on'] for r in base))
-    check('A: X speed = 2.8 a frame', all(abs(r['vx'] - 2.8) < 1e-5 for r in base))
+    v0 = base[0]['vx']
+    check('A: X speed (v6): the speed he ran off with (%.2f), then %.2f more every Fall frame, no cap' % (v0, ACC),
+          all(abs(r['vx'] - (v0 + ACC * i)) < 1e-4 for i, r in enumerate(base)),
+          '%.3f, %.3f, ... %.3f' % (base[0]['vx'], base[1]['vx'], base[-1]['vx']))
     fall = [-r['vy'] for r in base]
     tmax = next((i for i, v in enumerate(fall) if v >= MAXF - 1e-6), None)
     print('     fall speed per frame (frame: speed), first 120 frames:')
@@ -474,8 +478,9 @@ def main():
         s, tr, n, mm, mid = same_curve(name, inp)
         check('E: %s: same vertical speed every frame as the uninterrupted air run (through the move and back)' % name,
               not mm, 'first difference at +%s' % (mm[:1]))
-        check('E: %s: back into the air run (counter kept, X 2.8 during the move)' % name,
-              n is not None and tr[n]['t'] == base[30 + n]['t'] and all(abs(r['vx'] - 2.8) < 1e-5 for r in mid),
+        check('E: %s: back into the air run (counter kept; X during the move: the speed it started with, v6)' % name,
+              n is not None and tr[n]['t'] == base[30 + n]['t'] and all(abs(r['vx'] - mid[0]['vx']) < 1e-5 for r in mid)
+              and abs(mid[0]['vx'] - base[30]['vx']) < 1e-5 and abs(tr[n + 1]['vx'] - tr[n]['vx'] - ACC) < 1e-5,
               'back at +%s, t %s / %s' % (n, tr[n]['t'] if n else '-', base[30 + n]['t'] if n else '-'))
         check('E: %s: played in the air (situation 2, FALL kinetics, air correction)' % name,
               all(r['sit'] == 2 for r in mid))
