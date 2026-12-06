@@ -990,15 +990,32 @@ The ranked theories (none proven: no log names the draw):
   same frames back to the same save points, the re-runs on the same mispredicted inputs), every frame still checked against the
   recording once its real inputs ran.
 
-## Run 72: run 71's N3 on one Cemu, then N3 / N4 again (on 0129)
+## Run 72: run 71's N3 on one Cemu, then N3 / N4 again (on 0129, then 0130)
 
-On the build with 0101 - 0129: `patches-applied.txt` lists up to `0129-smash4-gpu-guard-device-lost.patch`, `bats-included.txt` has
-`N3_repro.bat` with the `N1_` - `N4_` bats and `N_replay.bat`. Unzip it over both folders (the first Cemu's and `Cemu_guest`, keeping
+**The repro refused N3's recording on 0129 (fixed in 0130).** `N3_repro.bat` on the 0129 build stopped before the match with
+"Netplay: not started: [net] the replay isn't played: the recording's build or setup differs: build: here ..., there ...". A replay
+compares the recording's hello with this build's and refuses any difference (`Session::Start`, 0125), and the hello's `build=` is
+the compile date and time: N3's recording was made on run 71's build (0101 - 0128), so 0129 refused it every time. Nothing else
+differed (`patches=` was the constant `0101-0127` on both builds; the protocol, GekkoNet's commit, the game's hashes, the window, the
+input size, the seeds and the match are the same). The tests had only replayed recordings of the same build. **0130**
+(`cemu/README.md`, "0130") adds `CEMU_SMASH4_NET_REPLAY_BUILD=any`: a replay of a recording of another build of this series, its
+`patches` / `build` let through and said loudly (the probe log's `[net] 0130: WARNING: the recording is from ANOTHER BUILD ...`,
+`smash4_net_result.txt` and the on-screen message, a `# 0130:` line in the checksum log); the game's files, GekkoNet, the settings and
+the match still have to agree, and every frame is still checked against the recording, so a gameplay difference between the builds
+shows as "the replay differs from its recording at frame N". `N3_repro.bat` sets it for A - D; the default (`N_replay.bat`) stays
+strict. Whether 0128's and 0130's builds play N3 frame for frame the same is itself what the replay checks (not proven here):
+0129's changes are on the GPU side (the draw guard, robust pipelines, the index data kept and moved like the binds) and 0130's on the
+replay's check, none meant to change the game's simulation, so a difference would point at the index data's handling (theory 2's
+change) or a determinism bug, not at the setting.
+
+Use the build with 0101 - 0130: `patches-applied.txt` lists up to `0130-smash4-net-replay-any-build.patch`, `bats-included.txt` has
+`N3_repro.bat` (0130's, with the setting) with the `N1_` - `N4_` bats and `N_replay.bat`. Unzip it over both folders (the first Cemu's and `Cemu_guest`, keeping
 `Cemu_guest\portable`). The first start compiles the pipelines again (robust now): let the title screen settle.
 
 **1. The repro** (in `Cemu_guest`, the Cemu that crashed):
 1. Copy `N3H_smash4_net_replay.bin` and `N3H_smash4_checksums.log` from the first Cemu's log folder into `Cemu_guest\portable`
-   (where `N3J_smash4_checksums.log` already is).
+   (where `N3J_smash4_checksums.log` already is). The result's first line should say "replaying N3H_smash4_net_replay.bin ...; the
+   recording is from ANOTHER BUILD, let through (CEMU_SMASH4_NET_REPLAY_BUILD=any): build: here ..., there ...".
 2. Double-click `N3_repro.bat` in `Cemu_guest`, answer **A** (the guest's 274 corrections, the GPU protections off: as run 71,
    checkpoints before every draw), set up N3's match (Smash, 1 minute timed, items off, Kongo Jungle 64, DK and Mario in the same
    slots with the same controllers as in the host's window), start it, don't touch the controllers. If Cemu stops with a Vulkan
@@ -1018,6 +1035,9 @@ and the robust pipelines on and a checkpoint at each command buffer's end. Send 
   draw's numbers say which: a count, instances, a range that wraps) or only the robust pipelines did it (no such line: an
   out-of-range fetch inside the 32-bit range). B crashing too: the fault isn't a vertex fetch or a draw size (a texture, a shader on
   bad uniforms, the driver): the report says where.
+- "the replay differs from its recording at frame N" (0130 lets run 71's build's recording through): the two builds play N3
+  differently from frame N; the frame's V lines and dump say where (the G lines against `N3H_smash4_checksums.log` too). A crash
+  after N says little about run 71's (the match had already parted).
 - A, C and D don't crash: not reproduced by the corrections alone (theory 4, or something only two Cemus at once bring: timing,
   pacing, load); N3 / N4 then tell with the protections on.
 - N3 / N4: run 70's list (no crash, no desync, the G lines the same on both sides); the 600-frame `0129:` lines' "not made 0" (else

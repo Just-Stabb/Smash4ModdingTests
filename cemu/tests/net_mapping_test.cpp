@@ -18,6 +18,10 @@
 // 0128: a window of 0 asked for before the agreement (the probe's first boundary, before RB_FROM) is GekkoNet's from its first
 // frame: no frame before "RB_FROM" runs on a prediction, no correction before it, none declined, the same states; the window back
 // to 6 at "RB_FROM" reaches GekkoNet (frames run on a prediction after it)
+// 0129: the replay mispredicting (a port's records late: corrections as a game session makes them, every frame still compared)
+// 0130 (run 72): a recording of another build (its hello's patches / build differ) refused by default, played with
+// replayAnyBuild (the keys let through logged, every frame still checked against the recording's checksums), still refused when
+// the game's hashes, GekkoNet's commit, the protocol, the window, the input size, the seeds or the match differ
 // Build and run: cemu/tests/run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR (RB_TEST_ASAN=1: AddressSanitizer and UBSan)
 #include "Cafe/Smash4/Smash4Net.h"
 #include "gekkonet.h"
@@ -1022,6 +1026,117 @@ static void TestReplayPredict(int n)
 	remove("net_test_join.rec");
 }
 
+// 0130 (run 72: the repro on 0129 refused N3's recording, made on 0128: "the recording's build or setup differs: build: here ..., there
+// ..."): a hello as the probe writes it (RbNetHello), with keys replaced
+static std::string ProbeHello(const char* role, const char* pad, const std::map<std::string, std::string>& over = {})
+{
+	const std::pair<const char*, const char*> keys[] = { { "proto", "s4net2" }, { "patches", "0101-0127" }, { "build", "Dec  5 2026 23:10:41" },
+		{ "gekkonet", "5d7b05cd8cc0" }, { "rpx", "8a1f00c3d2e4b597" }, { "files", "41c0ffee12345678" }, { "~code_files", "3" },
+		{ "~patch_files", "2051" }, { "window", "6" }, { "input", "32" }, { "seed", "0x12345678" }, { "clockseed", "0x9abcdef0" },
+		{ "role", role }, { "pad", pad }, { "~padtype", "0,0" }, { "~delay", "2" }, { "~local", "tape" }, { "~sim", "off" } };
+	std::string h;
+	for (auto& [k, v] : keys)
+	{
+		const auto o = over.find(k);
+		h += std::string(k) + "=" + (o == over.end() ? std::string(v) : o->second) + "\n";
+	}
+	return h;
+}
+
+static void TestReplayOtherBuild(int n)
+{
+	const std::string desc = "g=00112233\ng.rng=5a5a\ng.f0=aa\ng.f1=bb\n~f0=kind=1\n~f1=kind=0\n";
+	const std::string rec = "net_test_oldbuild.rec";
+	{
+		// N3 as run 71 made it: both sides on the old build (0101 - 0128's: patches=0101-0127, its compile time)
+		PeerRun r;
+		SimLink sim;
+		sim.latencyMs = 20;
+		sim.jitterMs = 6;
+		sim.lossPct = 1;
+		RunPeers(r, n, PeerConfig(Kind::Host, ProbeHello("host", "vpad0"), desc, sim, rec),
+			PeerConfig(Kind::Join, ProbeHello("join", "kpad0", { { "~local", "tape" } }), desc, sim, ""));
+		CHECK(r.started[0] && r.started[1] && r.ran[0] == n && r.g[0].desyncFrame == -99);
+	}
+	// this build: another compile time, the patch list 0101-0130
+	const std::map<std::string, std::string> now = { { "patches", "0101-0130" }, { "build", "Dec  6 2026 07:31:02" } };
+	struct Case { const char* what; bool any; std::map<std::string, std::string> over; std::string descr; uint32_t predict; int corrupt; const char* want; };
+	auto with = [&](std::map<std::string, std::string> m, const char* k, const char* v) { m[k] = v; return m; };
+	const std::string desc2 = "g=00112299\ng.rng=5a5a\ng.f0=aa\ng.f1=bb\n~f0=kind=1\n~f1=kind=0\n";
+	const Case cases[] = {
+		{ "the default (strict)", false, now, desc, 0, -1, "only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any" },
+		{ "any build", true, now, desc, 0, -1, nullptr },
+		{ "any build, mispredicting port 1", true, now, desc, 1, -1, nullptr },
+		{ "any build, frame 120 parting", true, now, desc, 0, 120, nullptr },
+		{ "any build, the same build", true, {}, desc, 0, -1, nullptr },
+		{ "any build, /vol/code differs", true, with(now, "rpx", "8a1f00c3d2e4b598"), desc, 0, -1, "rpx: here 8a1f00c3d2e4b598, there 8a1f00c3d2e4b597" },
+		{ "any build, /vol/content/patch differs", true, with(now, "files", "41c0ffee00000000"), desc, 0, -1, "files: here 41c0ffee00000000" },
+		{ "any build, GekkoNet's commit differs", true, with(now, "gekkonet", "0123456789ab"), desc, 0, -1, "gekkonet: here 0123456789ab, there 5d7b05cd8cc0" },
+		{ "any build, the protocol differs", true, with(now, "proto", "s4net3"), desc, 0, -1, "proto: here s4net3" },
+		{ "any build, the window differs", true, with(now, "window", "4"), desc, 0, -1, "window: here 4, there 6" },
+		{ "any build, the input size differs", true, with(now, "input", "16"), desc, 0, -1, "input: here 16, there 32" },
+		{ "any build, the seed differs", true, with(now, "seed", "none"), desc, 0, -1, "seed: here none, there 0x12345678" },
+		{ "any build, the clock seed differs", true, with(now, "clockseed", "0x00000001"), desc, 0, -1, "clockseed: here 0x00000001" },
+		{ "any build, the match differs", true, now, desc2, 0, -1, "the recording's match differs from this one: g: here 00112299, there 00112233" },
+		{ "the default, the same build", false, {}, desc, 0, -1, nullptr },
+	};
+	for (const Case& cs : cases)
+	{
+		PredictGame g;
+		Session s;
+		g.s = &s;
+		g.corruptFrame = cs.corrupt;
+		Config c;
+		c.kind = Kind::Replay;
+		c.window = 6;
+		c.hello = ProbeHello("replay", "none", cs.over);
+		c.descriptor = cs.descr;
+		c.replay = ReadFile(rec);
+		c.replayAnyBuild = cs.any;
+		c.replayPredict = cs.predict;
+		c.replaySeed = 3;
+		CHECK(!c.replay.empty());
+		const bool started = s.Start(c, &g);
+		const bool otherBuild = !cs.over.empty();
+		if (cs.want)
+		{
+			// refused before it plays, with the keys that differ; the build's keys named as let through (any) or as the only difference
+			CHECK(!started && !s.Active() && g.Logged("[net] the replay isn't played: ") && g.Logged(cs.want));
+			if (cs.any)
+				CHECK(g.Logged("CEMU_SMASH4_NET_REPLAY_BUILD=any lets the build through (build: here Dec  6 2026 07:31:02, there Dec  5 2026 23:10:41; "
+					"patches: here 0101-0130, there 0101-0127), not these") && !g.Logged("0130: WARNING"));
+			else
+				CHECK(g.Logged("build: here Dec  6 2026 07:31:02, there Dec  5 2026 23:10:41; patches: here 0101-0130, there 0101-0127"));
+			printf("replay of another build's recording (%s): refused: %s\n", cs.what, g.logs.empty() ? "" : g.logs.back().c_str());
+			continue;
+		}
+		CHECK(started && s.Active());
+		CHECK(s.ReplayLetThrough() == (otherBuild ? "build: here Dec  6 2026 07:31:02, there Dec  5 2026 23:10:41; patches: here 0101-0130, there 0101-0127" : ""));
+		CHECK(g.Logged("0130: WARNING: the recording is from ANOTHER BUILD") == otherBuild);
+		CHECK(g.Logged("nothing let through") == (cs.any && !otherBuild));
+		CHECK(g.hello1.find("role=host") != std::string::npos && g.hello1.find("build=Dec  5 2026 23:10:41") != std::string::npos);
+		g.Play(n + 50);
+		const Stats& st = s.GetStats();
+		CHECK(!s.Active() && g.inputsBad == 0 && g.tokensBad == 0);
+		if (cs.corrupt < 0)
+		{
+			// every frame checked against the recording's checksum: the same states
+			CHECK(s.EndReason().find("the replay finished") == 0 && g.desyncFrame == -99);
+			CHECK(g.liveFrames >= n - 8 && g.Final(g.liveFrames - 8));
+			if (cs.predict)
+				CHECK(st.loads > 0 && g.predicted > 0 && g.corrections == st.loads);
+		}
+		else
+			// a gameplay difference still caught at its frame
+			CHECK(g.desyncFrame == cs.corrupt && s.EndReason().find(Fmt0("differs from its recording at frame %d", cs.corrupt)) != std::string::npos);
+		printf("replay of another build's recording (%s): %d frames, %llu loads; %s%s\n", cs.what, g.liveFrames, (unsigned long long)st.loads,
+			s.EndReason().c_str(), s.ReplayLetThrough().empty() ? "" : (" [let through: " + s.ReplayLetThrough() + "]").c_str());
+	}
+	// OnlyKeys: the build's keys alone
+	CHECK(OnlyKeys(ProbeHello("host", "vpad0"), ReplayBuildKeys()) == "build=Dec  5 2026 23:10:41\npatches=0101-0127\n");
+	remove(rec.c_str());
+}
+
 // the agreement refuses: another build, another match, two hosts, the same pad on both sides; nobody there (the barrier's timeout)
 static void TestRefusals()
 {
@@ -1185,6 +1300,7 @@ int main()
 	TestPeers(sim, 400, "simulated link 20 ms +- 8, 3 % lost");
 	TestReplay(400);
 	TestReplayPredict(400);                          // 0129
+	TestReplayOtherBuild(300);                       // 0130
 	TestRefusals();
 	TestPeerDesync();
 	TestPeerLeaves();

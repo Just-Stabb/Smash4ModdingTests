@@ -6,6 +6,8 @@ rem same save points, the re-runs on the same mispredicted inputs), or late by a
 rem against the recording once its real inputs ran. Put this file in the SECOND Cemu folder (the guest's, where N3_join.bat ran: its
 rem portable folder has N3J_smash4_checksums.log) and double-click it. It asks which variant, starts Cemu, waits for you to close it,
 rem then renames the logs to R72A_... (B, C, D). Full steps: rollback-phase3.md, "Run 72".
+rem Needs the build with 0130 (patches-applied.txt up to 0130): N3's recording was made on run 71's build (0101 - 0128), and 0129 alone
+rem refused it ("the recording's build or setup differs: build: ...").
 setlocal
 cd /d "%~dp0"
 if not exist "Cemu.exe" (
@@ -62,6 +64,10 @@ if exist "%LOGDIR%\N3H_smash4_checksums.log" set "CEMU_SMASH4_CHECKSUM_REF=N3H_s
 rem 0127: N3's recording played back (both players' pads from it; no tape, no other Cemu); 0129: mispredicting, as a game session does
 set CEMU_SMASH4_NET=replay
 set "CEMU_SMASH4_NET_REPLAY=N3H_smash4_net_replay.bin"
+rem 0130: the recording comes from run 71's build (0101 - 0128): its patch list and build time are let through (logged, and named in
+rem smash4_net_result.txt); the game's files, GekkoNet, the settings and the match still have to agree, and every frame is still checked
+rem against the recording ("the replay differs from its recording at frame N" if this build plays it differently)
+set CEMU_SMASH4_NET_REPLAY_BUILD=any
 set CEMU_SMASH4_NET_REPLAY_PREDICT=port1
 if "%V%"=="A" set "CEMU_SMASH4_NET_REPLAY_SCHEDULE=N3J_smash4_checksums.log"
 if "%V%"=="B" set "CEMU_SMASH4_NET_REPLAY_SCHEDULE=N3J_smash4_checksums.log"
@@ -79,6 +85,8 @@ if "%V%"=="B" set CEMU_SMASH4_GPU_GUARD=1
 if "%V%"=="B" set CEMU_SMASH4_GPU_ROBUST=1
 echo.
 echo Session %S%: N3's recording played back on this Cemu alone, variant %V%
+echo N3's recording is from run 71's build: this build plays it anyway ^(CEMU_SMASH4_NET_REPLAY_BUILD=any^); smash4_net_result.txt
+echo names what was let through.
 echo Set up the same match as in N3 (Smash, 1 minute timed, items off, Kongo Jungle 64, DK and Mario in the same slots with the
 echo same controllers as in the host's window) and start it. Don't touch the controllers.
 echo What to look for: whether this Cemu stops with a Vulkan error around 28 frames after DK's KO (about 10 seconds into the match),

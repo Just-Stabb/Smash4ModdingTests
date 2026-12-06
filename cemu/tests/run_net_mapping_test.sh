@@ -2,7 +2,7 @@
 # Builds GekkoNet's GekkoLib from source and runs net_mapping_test.cpp (patch 0120's mapping, src/Cafe/Smash4/Smash4Net.cpp) against it.
 # RB_TEST_ASAN=1: built with AddressSanitizer and UBSan
 #   run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR
-# CEMU_TREE: a Cemu checkout with cemu/patches/0*.patch (0101 - 0129) applied; GEKKONET_DIR: HeatXD/GekkoNet at the commit
+# CEMU_TREE: a Cemu checkout with cemu/patches/0*.patch (0101 - 0130) applied; GEKKONET_DIR: HeatXD/GekkoNet at the commit
 # Smash4Net.h pins (GEKKONET_COMMIT; the workflow clones the same one).
 set -euo pipefail
 C=$(cd "$1" && pwd)

@@ -1,0 +1,284 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 72: the repro (N3_repro.bat on 0129) said "Netplay: not started: [net] the replay
+isn't played: the recording's build or setup differs: build: here ..., there ...". A replay compares the recording's hello (port 1's,
+in GekkoNet's replay user data) with this build's (Session::Start, the Replay branch: Compare(cfg.hello, m_hello[0], { role, pad,
+padtype, ~delay, ~sim, ~pace, ~local })), and the hello's build key is __DATE__ __TIME__: N3's recording was made on run 71's build
+(0101 - 0128), so every replay of it on 0129 was refused (the patches key, a constant "0101-0127" since 0127, was the same on both;
+the protocol, GekkoNet's commit, the game's hashes, the window, the input size, the seeds and the match descriptor too). The tests
+only replayed recordings of the same build. Now CEMU_SMASH4_NET_REPLAY_BUILD=any (Config::replayAnyBuild; same / strict / off, the
+default: as before) lets the hello's build keys through (Smash4Net::ReplayBuildKeys: patches and build): the ones that differ are
+logged ("[net] 0130: WARNING: the recording is from ANOTHER BUILD, played anyway ...; let through: build: here X, there Y; ..."),
+kept (Session::ReplayLetThrough) and named in smash4_net_result.txt (when it starts and when it ends), on screen and as a "# 0130:"
+line in the checksum log. Every other hello key (proto, gekkonet, rpx, files, window, input, seed, clockseed) and the match
+descriptor still have to agree (the refusal then also names what was let through), and every frame is still checked against the
+recording's checksum, so a gameplay difference between the builds ends it as "differs from its recording at frame N". Without the
+setting a refusal where only the build differs says so and names the setting. The hello's patch list is now 0101-0130, and the
+build keys are variables (s_netHelloPatches / s_netHelloBuild) so the tests can make another build's recording. Applied after 0129
+at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_net_mapping_test.sh (TestReplayOtherBuild: a recording
+whose hello has other patches / build refused by default, played with replayAnyBuild plainly and mispredicting port 1 with every
+frame the recording's, a corrupt frame 120 still caught, the same build with the setting; refused with it when rpx, files, gekkonet,
+proto, window, input, seed, clockseed or the match differ) and cemu/tests/run_rollback_store_test.sh (TestGame0130: the probe's
+replay of a recording made by two processes with run 71's patch list and another compile time: refused by default, played with the
+setting, plain and mispredicting, the host's checksums on all compared frames, the result naming what was let through; refused with
+it when a gameplay file differs; TestNetSettings: the setting's values). cemu/README.md "0130", docs/rollback-phase3.md "Run 72",
+cemu/phase3/N3_repro.bat.
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index c52d1b9..a83e129 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -197,6 +197,15 @@ namespace Smash4Net
+ 		return m;
+ 	}
+ 
++	std::string OnlyKeys(const std::string& text, const std::vector<std::string>& keys)
++	{
++		std::string out;
++		for (auto& [k, v] : ParseKeys(text))
++			if (std::find(keys.begin(), keys.end(), k) != keys.end())
++				out += k + "=" + v + "\n";
++		return out;
++	}
++
+ 	std::string Compare(const std::string& mine, const std::string& theirs, const std::vector<std::string>& skip)
+ 	{
+ 		const auto a = ParseKeys(mine), b = ParseKeys(theirs);
+@@ -1479,6 +1488,7 @@ namespace Smash4Net
+ 		m_hello[0].clear();
+ 		m_hello[1].clear();
+ 		m_recorded.clear();
++		m_letThrough.clear();
+ 		m_aheadFrames = 0;
+ 		m_window = cfg.window;
+ 		s_logGame = game;
+@@ -1516,14 +1526,37 @@ namespace Smash4Net
+ 				game->Log("[net] the replay isn't played: the recording has no hellos or match (not one of this build's)");
+ 				return false;
+ 			}
+-			const std::string hd = Compare(cfg.hello, m_hello[0], { "role", "pad", "padtype", "~delay", "~sim", "~pace", "~local" });
++			// 0130: the build's own keys (the patch list, the compile time) apart: with replayAnyBuild they're let through (logged),
++			// everything else still has to agree
++			std::vector<std::string> skip = { "role", "pad", "padtype", "~delay", "~sim", "~pace", "~local" };
++			const std::string bd = Compare(OnlyKeys(cfg.hello, ReplayBuildKeys()), OnlyKeys(m_hello[0], ReplayBuildKeys()));
++			const std::string hd = Compare(cfg.hello, m_hello[0], skip);
++			skip.insert(skip.end(), ReplayBuildKeys().begin(), ReplayBuildKeys().end());
++			const std::string rest = Compare(cfg.hello, m_hello[0], skip);   // the hello without the build's keys
+ 			const std::string dd = Compare(cfg.descriptor, recDesc);
+-			if (!hd.empty() || !dd.empty())
++			const std::string& hr = cfg.replayAnyBuild ? rest : hd;
++			if (!hr.empty() || !dd.empty())
+ 			{
+-				game->Log("[net] the replay isn't played: " + (hd.empty() ? "" : "the recording's build or setup differs: " + hd) +
+-					(hd.empty() || dd.empty() ? "" : "; ") + (dd.empty() ? "" : "the recording's match differs from this one: " + dd));
++				std::string why = "[net] the replay isn't played: " + (hr.empty() ? "" : "the recording's build or setup differs: " + hr) +
++					(hr.empty() || dd.empty() ? "" : "; ") + (dd.empty() ? "" : "the recording's match differs from this one: " + dd);
++				if (cfg.replayAnyBuild && !bd.empty())
++					why += " (CEMU_SMASH4_NET_REPLAY_BUILD=any lets the build through (" + bd + "), not these)";
++				else if (!cfg.replayAnyBuild && !bd.empty() && rest.empty() && dd.empty())
++					why += " (only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any plays a recording of another build of this series, "
++						"the game's files, GekkoNet, the settings and the match still compared, every frame still checked against the recording)";
++				game->Log(why);
+ 				return false;
+ 			}
++			if (cfg.replayAnyBuild && !bd.empty())
++			{
++				m_letThrough = bd;
++				game->Log("[net] 0130: WARNING: the recording is from ANOTHER BUILD, played anyway (CEMU_SMASH4_NET_REPLAY_BUILD=any); let through: " +
++					bd + ". Everything else agrees: the protocol, GekkoNet's commit, the game's code and files (their hashes), the window, the "
++					"input size, the seeds and the match; every frame is still checked against the recording's checksum (a gameplay difference "
++					"between the builds ends it as \"differs from its recording at frame N\")");
++			}
++			else if (cfg.replayAnyBuild)
++				game->Log("[net] 0130: CEMU_SMASH4_NET_REPLAY_BUILD=any: the recording is from this build (patches and build the same): nothing let through");
+ 			m_src = std::move(source);
+ 			m_active = true;
+ 			game->Agreed(m_hello[0], m_hello[1]);
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index f98f174..c01b08e 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -28,6 +28,10 @@
+ // mispredict (Config::replayPredict): the ports named get their records late, so their frames run on GekkoNet's prediction and are
+ // corrected, as on a game session's side; on one Cemu, from the host's recording, with the guest's own corrections when its checksum
+ // log is given (replaySchedule).
++// 0130 (run 72: the repro refused N3's recording, made on run 71's build): a Replay compares the recording's hello with this build's
++// and refuses any difference; Config::replayAnyBuild (CEMU_SMASH4_NET_REPLAY_BUILD=any) lets the build's own keys through
++// (REPLAY_BUILD_KEYS: the patch list and the compile time), logged; the protocol, GekkoNet's commit, the game's hashes, the window,
++// the input size, the seeds and the match still have to agree, and every frame is still checked against the recording.
+ #include <chrono>
+ #include <cstdint>
+ #include <functional>
+@@ -102,6 +106,11 @@ namespace Smash4Net
+ 		uint32_t replayPredict = 0;
+ 		uint32_t replayLagMin = 1, replayLagMax = 3, replaySeed = 1;
+ 		std::vector<std::pair<int, int>> replaySchedule;
++		// 0130 (run 72): a Replay of a recording made by another build of this series (CEMU_SMASH4_NET_REPLAY_BUILD=any): the
++		// hello's REPLAY_BUILD_KEYS aren't compared (the ones that differ are logged and kept: Session::ReplayLetThrough); every
++		// other key and the match descriptor still are, and every frame's checksum is still the recording's. false: any difference
++		// refuses it (the default)
++		bool replayAnyBuild = false;
+ 		uint32_t lingerMs = 300;        // End(.., linger): GekkoNet polled that long before leaving (the other side's last inputs)
+ 	};
+ 
+@@ -114,6 +123,14 @@ namespace Smash4Net
+ 	// f0: the first session the log has KB lines of (`session` set to it; 0: none)
+ 	std::vector<std::pair<int, int>> ScheduleFromChecksumLog(const std::string& text, long long f0, int* session = nullptr);
+ 	std::map<std::string, std::string> ParseKeys(const std::string& text);
++	// 0130: the hello's keys that only name the build (the patch list, the compile date and time): what replayAnyBuild lets through
++	inline const std::vector<std::string>& ReplayBuildKeys()
++	{
++		static const std::vector<std::string> k = { "patches", "build" };
++		return k;
++	}
++	// 0130: `text`'s "key=value" lines whose key is in `keys` (the rest left out)
++	std::string OnlyKeys(const std::string& text, const std::vector<std::string>& keys);
+ 
+ 	// ---- the pad record (stage 2): one player's input, 32 bytes, from the frame's read of its pad ----
+ 	// [0] kind (0 filler: GekkoNet's delay frames; 1 VPADRead, 2 KPADReadEx, 3 a side without a pad) [1] flags
+@@ -321,6 +338,9 @@ namespace Smash4Net
+ 		size_t Pending() const { return m_pending.size(); }
+ 		std::string StatsText() const;
+ 		std::string EndReason() const { return m_endWhy; }
++		// 0130: a Replay with replayAnyBuild: the build's keys that differ from the recording's and were let through ("patches: here X,
++		// there Y; build: ..."); empty: none (the same build, or not a replay)
++		const std::string& ReplayLetThrough() const { return m_letThrough; }
+ 
+ 	private:
+ 		struct PendingSave
+@@ -340,6 +360,7 @@ namespace Smash4Net
+ 		bool m_agreeing = false, m_started = false;
+ 		std::string m_hello[2];
+ 		std::string m_recorded;
++		std::string m_letThrough;                       // 0130
+ 		uint32_t m_aheadFrames = 0;                     // frames in a row 1.5 or more ahead (a whole frame held after 60)
+ 		Game* m_game = nullptr;
+ 		std::unique_ptr<Source> m_src;
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index b19d27d..64593c9 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -12706,6 +12706,10 @@ namespace Smash4Probe
+ 	static std::string s_netResult;                   // the result written to smash4_net_result.txt
+ 	static fs::path s_netReplayPath;                  // CEMU_SMASH4_NET_REPLAY (a replay's recording)
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
++	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
++	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
++	static std::string s_netHelloPatches = "0101-0130";
++	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+ 		uint64 reads = 0, portReads = 0, restReads = 0, noCtrlReads = 0, noSample = 0, unknownReads = 0, rawReads = 0, predicted = 0;
+@@ -12751,6 +12755,13 @@ namespace Smash4Probe
+ 			LatteOverlay_pushNotification("Netplay: " + text, 12000);
+ 	}
+ 
++	// 0130: a replay of another build's recording (CEMU_SMASH4_NET_REPLAY_BUILD=any): what was let through, for the result's lines
++	static std::string RbNetLetThroughNote()
++	{
++		const std::string& let = s_net.ReplayLetThrough();
++		return let.empty() ? std::string() : "; the recording is from ANOTHER BUILD, let through (CEMU_SMASH4_NET_REPLAY_BUILD=any): " + let;
++	}
++
+ 	static bool RbNetVirtualOn()
+ 	{
+ 		return RbNetGameKind() && s_session && !s_netGameOver;
+@@ -13092,13 +13103,11 @@ namespace Smash4Probe
+ 		return s_netHashes;
+ 	}
+ 
+-	static const char* RbNetPatches() { return "0101-0127"; }
+-
+ 	static std::string RbNetHello()
+ 	{
+ 		std::string role = s_netCfg.kind == Smash4Net::Kind::Host ? "host" : s_netCfg.kind == Smash4Net::Kind::Join ? "join" : "replay";
+-		return fmt::format("proto=s4net2\npatches={}\nbuild={} {}\ngekkonet={}\n{}window={}\ninput={}\nseed={}\nclockseed={}\nrole={}\npad={}\n"
+-			"~padtype={},{}\n~delay={}\n~local={}\n~sim={}\n", RbNetPatches(), __DATE__, __TIME__, std::string(Smash4Net::GEKKONET_COMMIT).substr(0, 12),
++		return fmt::format("proto=s4net2\npatches={}\nbuild={}\ngekkonet={}\n{}window={}\ninput={}\nseed={}\nclockseed={}\nrole={}\npad={}\n"
++			"~padtype={},{}\n~delay={}\n~local={}\n~sim={}\n", s_netHelloPatches, s_netHelloBuild, std::string(Smash4Net::GEKKONET_COMMIT).substr(0, 12),
+ 			RbNetHashes(), s_netCfg.window, s_netCfg.inputSize, s_haveSeedOverride ? fmt::format("0x{:08x}", s_seedOverride) : std::string("none"),
+ 			s_haveClockOverride ? fmt::format("0x{:08x}", s_clockOverride) : std::string("none"), role, s_netLocal.Name(), s_netLocalDev, s_netLocalFmt,
+ 			s_netCfg.delay, !s_netLocal.kind ? "none" : s_netLocalTape ? "tape" : "live", s_netCfg.sim.Text());
+@@ -13328,7 +13337,18 @@ namespace Smash4Probe
+ 						why && s_netK + 1 < s_rbFrom ? fmt::format(": until frame {} (RB_FROM)", s_rbFrom) : std::string(), s_netCfg.window);
+ 			}
+ 			if (s_netCfg.kind == Smash4Net::Kind::Replay)
+-				RbNetResult(fmt::format("replaying {} (port 1 {}, port 2 {})", s_netReplayPath.filename().string(), s_netPort[0].Name(), s_netPort[1].Name()), true);
++			{
++				// 0130: a recording of another build let through (CEMU_SMASH4_NET_REPLAY_BUILD=any): said in the result, the checksum log and
++				// on screen (Session::Start logged it)
++				const std::string& let = s_net.ReplayLetThrough();
++				if (!let.empty() && s_csLog.is_open())
++				{
++					s_csLog << "# 0130: this replay's recording is from another build, let through (CEMU_SMASH4_NET_REPLAY_BUILD=any): " << let << "\n";
++					s_csLog.flush();
++				}
++				RbNetResult(fmt::format("replaying {} (port 1 {}, port 2 {}){}", s_netReplayPath.filename().string(), s_netPort[0].Name(), s_netPort[1].Name(),
++					RbNetLetThroughNote()), true);
++			}
+ 			else
+ 				RbNetResult(fmt::format("connected to {}: this side is port {} on {}, the other side's pad {}", s_netCfg.peer,
+ 					s_netCfg.kind == Smash4Net::Kind::Host ? 1 : 2, s_netLocal.Name(), s_netPort[s_netCfg.kind == Smash4Net::Kind::Host ? 1 : 0].Name()), true);
+@@ -13411,11 +13431,11 @@ namespace Smash4Probe
+ 		{
+ 			s_netGameOver = true;
+ 			if (s_netResult.compare(0, 6, "DESYNC") == 0)
+-				RbNetResult(s_netResult + "\n" + s_net.EndReason(), false);
++				RbNetResult(s_netResult + "\n" + s_net.EndReason() + RbNetLetThroughNote(), false);
+ 			else
+-				RbNetResult(fmt::format("{} at battle frame {}{}: {}{}", started ? "ended" : "never started", s_frame,
++				RbNetResult(fmt::format("{} at battle frame {}{}: {}{}{}", started ? "ended" : "never started", s_frame,
+ 					s_netSt.desyncs ? "" : started ? " with no desync" : "", s_net.EndReason(), s_net.RecordingPath().empty() ? std::string() :
+-					"; recorded to " + fs::path(s_net.RecordingPath()).filename().string()), true);
++					"; recorded to " + fs::path(s_net.RecordingPath()).filename().string(), RbNetLetThroughNote()), true);
+ 		}
+ 		if (s_csLog.is_open())
+ 		{
+@@ -13539,11 +13559,11 @@ namespace Smash4Probe
+ 			{
+ 				s_netGameOver = true;                 // 0127: the pads are live again (the sides have parted)
+ 				if (s_netResult.compare(0, 6, "DESYNC") == 0)
+-					RbNetResult(s_netResult + "\n" + s_net.EndReason(), false);
++					RbNetResult(s_netResult + "\n" + s_net.EndReason() + RbNetLetThroughNote(), false);
+ 				else
+-					RbNetResult(fmt::format("{} at battle frame {}: {}{}", s_net.Started() ? "ended" : "not started", K, s_net.EndReason(),
++					RbNetResult(fmt::format("{} at battle frame {}: {}{}{}", s_net.Started() ? "ended" : "not started", K, s_net.EndReason(),
+ 						s_net.RecordingPath().empty() ? std::string() :
+-						"; recorded to " + fs::path(s_net.RecordingPath()).filename().string()), true);
++						"; recorded to " + fs::path(s_net.RecordingPath()).filename().string(), RbNetLetThroughNote()), true);
+ 				RbNetLog("the session ended:");
+ 			}
+ 		}
+@@ -13650,6 +13670,16 @@ namespace Smash4Probe
+ 				}
+ 				if (const char* sc = Setting("CEMU_SMASH4_NET_REPLAY_SCHEDULE"); sc && *sc && s_netCfg.replayPredict)
+ 					s_netReplaySchedPath = UserFile(sc, "smash4_checksums.log");
++				// 0130 (run 72: N3's recording, made on run 71's build, refused by the repro): CEMU_SMASH4_NET_REPLAY_BUILD=any plays a
++				// recording of another build of this series (its patch list and compile time let through, logged; the rest of the hello,
++				// the match and every frame's checksum still compared); same / strict / off (the default): any difference refuses it
++				if (const char* rb = Setting("CEMU_SMASH4_NET_REPLAY_BUILD"); rb && *rb)
++				{
++					if (IEq(rb, "any"))
++						s_netCfg.replayAnyBuild = true;
++					else if (!IEq(rb, "same") && !IEq(rb, "strict") && !IEq(rb, "off") && !IEq(rb, "0"))
++						Log("[net] CEMU_SMASH4_NET_REPLAY_BUILD={}: not any or same; the recording has to be this build's", rb);
++				}
+ 			}
+ 			else
+ 			{
+@@ -15195,7 +15225,7 @@ namespace Smash4Probe
+ 			s_rbDrawEx ? "left out" : "restored", [] { std::string p; for (auto& n : s_rbParkNames) p += (p.empty() ? "" : ", ") + n; return p.empty() ? std::string("none") : p; }(),
+ 			s_rbParkMs, s_rbParkAnyWait ? "" : ", only waits on the game's own objects count");
+ 		if (s_rbMode == RB_NET && Smash4Net::IsGame(s_netCfg.kind))
+-			Log("[net] GekkoNet (0120 - 0129, commit {}) drives the rollbacks: CEMU_SMASH4_NET={} ({}), {}; window {} (CEMU_SMASH4_NET_WINDOW), "
++			Log("[net] GekkoNet (0120 - 0130, commit {}) drives the rollbacks: CEMU_SMASH4_NET={} ({}), {}; window {} (CEMU_SMASH4_NET_WINDOW), "
+ 				"input delay {} (CEMU_SMASH4_NET_DELAY), desync detection on, pacing {}, the simulated link {}; corrections from frame {}, the first "
+ 				"attribution at {}; this side's pad {} (CEMU_SMASH4_NET_LOCAL_PAD); the barrier waits {} s (CEMU_SMASH4_NET_WAIT)",
+ 				std::string(Smash4Net::GEKKONET_COMMIT).substr(0, 7), Smash4Net::KindName(s_netCfg.kind),
+@@ -15204,7 +15234,8 @@ namespace Smash4Probe
+ 					"the recording's checksum once its real inputs ran", s_netCfg.replayPredict == 3 ? "1 and 2" : s_netCfg.replayPredict == 1 ? "1" : "2",
+ 					s_netReplaySchedPath.empty() ? fmt::format("{} - {} frames late (seed {})", s_netCfg.replayLagMin, s_netCfg.replayLagMax, s_netCfg.replaySeed) :
+ 					"late as " + s_netReplaySchedPath.string() + "'s corrections"),
+-				s_netCfg.kind == Smash4Net::Kind::Replay ? "the recording " + s_netReplayPath.string() :
++				s_netCfg.kind == Smash4Net::Kind::Replay ? "the recording " + s_netReplayPath.string() + (s_netCfg.replayAnyBuild ?
++					" (0130: CEMU_SMASH4_NET_REPLAY_BUILD=any: from another build too, its patch list and build let through, logged)" : "") :
+ 				fmt::format("port {} here, the other side at {}, the recording to {}", s_netCfg.localPort, s_netCfg.peer, s_netCfg.recordPath),
+ 				s_netCfg.window, s_netCfg.delay, s_netCfg.pace ? "on" : "off", s_netCfg.sim.Text(), s_rbFrom, s_rbAttribFirst,
+ 				s_netLocalAuto ? std::string("chosen at the barrier") : s_netLocal.Name(), s_netCfg.barrierTimeoutMs / 1000);

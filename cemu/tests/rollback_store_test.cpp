@@ -34,9 +34,13 @@
 // game files the hello hashes and the overlay's messages are stubs here) and their settings (TestNetSettings). 0128: the window 0
 // the first boundary asks for before the agreement is GekkoNet's from its first frame (TestGame0128: RB_FROM 60, no correction
 // before it, none declined, the same checksums; run 70's N1).
+// 0129: the GPU guard and the device-lost report (TestGpu0129), the replay mispredicting (TestGame0127, TestNetSettings).
+// 0130 (run 72): a recording made by another build (the hello's patches / build differ) played back through the probe: refused by
+// default, played with CEMU_SMASH4_NET_REPLAY_BUILD=any (the same checksums as the host's, the result naming what was let through),
+// still refused with it when a game file differs (TestGame0130; the setting in TestNetSettings).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0128 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0130 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -4569,6 +4573,94 @@ static void TestGame0128()
 	s_netCfg = Smash4Net::Config();
 }
 
+// 0130 (run 72: the repro on 0129 refused N3's recording, made on 0128: "Netplay: not started: [net] the replay isn't played: the
+// recording's build or setup differs: build: here ..., there ..."): the recording made by "another build" (the two sides' hellos with
+// run 71's patch list and another compile time), played back on this one
+static void TestGame0130()
+{
+	using Smash4Net::Kind;
+	g_gamePort = (uint16)(30000 + (getpid() % 2000) * 8 + 6);
+	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
+	s_netHashes.clear();
+	PPCInterpreter_t cpu{};
+	const uint64 N = 160, M = N - 30;
+	const std::string rec = ActiveSettings::GetUserDataPath("rbtest_0130_replay.bin").string();
+	std::error_code ec;
+	fs::remove(rec, ec);
+	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
+	CHECK(patches == "0101-0130" && build.size() >= 20);
+	// 1. run 71's build plays the match (both sides) and records it
+	Smash4Net::SimLink sim;
+	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
+	GameSide g[2];
+	ForkSides([&](bool host) {
+		s_netHelloBuild = "Dec  5 2026 23:10:41";
+		s_netHelloPatches = "0101-0127";
+		GameSetup(host ? Kind::Host : Kind::Join, N, sim, rec);
+		GameRun(cpu, 1, N, 2);
+		RbNetEnd("the match ended");
+	}, g);
+	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
+	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0130, there 0101-0127";
+	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
+	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
+	GameRun(cpu, 1, 30);
+	GameSide r0 = ParseGameSide(GameSideText());
+	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
+	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + let) == 0);
+	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
+	printf("game (0130): another build's recording, the default: \"%s\"\n", s_netResult.c_str());
+	// 3. CEMU_SMASH4_NET_REPLAY_BUILD=any: played, plain and mispredicting port 1; every frame the host's checksum (each checked against the
+	// recording's on the way); the result says what was let through
+	for (int v = 0; v < 2; v++)
+	{
+		GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
+		s_netCfg.replayAnyBuild = true;
+		s_netCfg.replayPredict = v ? 1 : 0;
+		GameRun(cpu, 1, N);
+		RbNetEnd("the match ended");
+		GameSide rp = ParseGameSide(GameSideText());
+		const uint64 same = SameFrames(g[0], rp, 3, M);
+		CHECK(same == M - 2 && s_netSt.desyncs == 0 && rp.k["started"] == 1 && (v == 0 || rp.k["loads"] > 0));
+		CHECK(s_netResult.find("ended at battle frame 160 with no desync: ") == 0 && s_netResult.find("differs") == std::string::npos);
+		CHECK(s_netResult.find("; the recording is from ANOTHER BUILD, let through (CEMU_SMASH4_NET_REPLAY_BUILD=any): " + let) != std::string::npos);
+		CHECK(s_net.ReplayLetThrough() == let);
+		// on screen when it starts (and when it ends)
+		bool noted = false;
+		for (auto& n : g_notes)
+			noted = noted || (n.find("Netplay: replaying rbtest_0130_replay.bin") == 0 && n.find("ANOTHER BUILD, let through") != std::string::npos);
+		CHECK(noted);
+		printf("game (0130): another build's recording, CEMU_SMASH4_NET_REPLAY_BUILD=any%s: %llu frames the same as the host's, loads %lld; \"%s\"\n",
+			v ? ", mispredicting port 1" : "", (unsigned long long)same, (long long)rp.k["loads"], s_netResult.c_str());
+	}
+	// 4. with the setting, a gameplay file that differs: still refused (the build let through, not the game's files)
+	g_fakeFiles["/vol/content/patch/data/stage.bin"] = "stage2";
+	s_netHashes.clear();
+	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
+	s_netCfg.replayAnyBuild = true;
+	GameRun(cpu, 1, 30);
+	CHECK(!s_net.Started() && !RbNetVirtualOn());
+	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: files: here ") == 0);
+	CHECK(s_netResult.find("CEMU_SMASH4_NET_REPLAY_BUILD=any lets the build through (" + let + "), not these") != std::string::npos);
+	printf("game (0130): another build's recording with a gameplay file that differs, CEMU_SMASH4_NET_REPLAY_BUILD=any: \"%s\"\n", s_netResult.c_str());
+	s_netHashes.clear();
+	fs::remove(rec, ec);
+	for (int si = 1; si <= 9; si++)
+		for (uint64 f = 0; f <= N; f++)
+			fs::remove(ActiveSettings::GetUserDataPath(fmt::format("smash4_dump_s{}_f{}.bin", si, f)), ec);
+	fs::remove(ActiveSettings::GetUserDataPath("smash4_net_result.txt"), ec);
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_active = false;
+	s_session = false;
+	s_frame = 0;
+	s_netCfg = Smash4Net::Config();
+}
+
 static void TestNetSettings()
 {
 	const char* names[] = { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_CHECK", "CEMU_SMASH4_NET_WINDOW", "CEMU_SMASH4_RB", "CEMU_SMASH4_RB_ATTRIB_AT",
@@ -4628,6 +4720,28 @@ static void TestNetSettings()
 	RbNetReadSettings();
 	CHECK(s_netCfg.kind == Smash4Net::Kind::Replay && s_netReplayPath.filename() == "N1H_smash4_net_replay.bin" && s_netCfg.peer.empty() && s_netLocalAuto);
 	CHECK(s_netCfg.replayPredict == 0 && s_netReplaySchedPath.empty());
+	CHECK(!s_netCfg.replayAnyBuild);                  // 0130: the recording has to be this build's by default
+	setenv("CEMU_SMASH4_NET_REPLAY_BUILD", "any", 1);
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	CHECK(s_netCfg.replayAnyBuild);
+	setenv("CEMU_SMASH4_NET_REPLAY_BUILD", "ANY", 1);
+	RbNetReadSettings();
+	CHECK(s_netCfg.replayAnyBuild);
+	setenv("CEMU_SMASH4_NET_REPLAY_BUILD", "same", 1);
+	RbNetReadSettings();
+	CHECK(!s_netCfg.replayAnyBuild);
+	setenv("CEMU_SMASH4_NET_REPLAY_BUILD", "yes", 1);    // not a choice: this build's only
+	RbNetReadSettings();
+	CHECK(!s_netCfg.replayAnyBuild);
+	setenv("CEMU_SMASH4_NET_REPLAY_BUILD", "any", 1);
+	setenv("CEMU_SMASH4_NET", "host", 1);                // a replay's setting only
+	RbNetReadSettings();
+	CHECK(!s_netCfg.replayAnyBuild && s_netCfg.kind == Smash4Net::Kind::Host);
+	setenv("CEMU_SMASH4_NET", "replay", 1);
+	unsetenv("CEMU_SMASH4_NET_REPLAY_BUILD");
+	RbNetReadSettings();
+	CHECK(!s_netCfg.replayAnyBuild && s_netCfg.kind == Smash4Net::Kind::Replay);
 	// 0129: the replay mispredicting a port: late by a lag (min,max[,seed]) or by a checksum log's corrections
 	setenv("CEMU_SMASH4_NET_REPLAY_PREDICT", "port1", 1);
 	setenv("CEMU_SMASH4_NET_REPLAY_LAG", "2,5,7", 1);
@@ -5183,6 +5297,7 @@ int main()
 	TestGame0127();                                      // 0125 - 0127
 	TestGpu0129();
 	TestGame0128();                                      // 0128
+	TestGame0130();                                      // 0130
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

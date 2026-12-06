@@ -4,9 +4,9 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0129 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0130 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
-  two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128 and run 71's diagnostics 0129).
+  two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129 and run 72's replay fix 0130).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -30,6 +30,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0127-smash4-net-host-join.patch` | Phase 3 stage 2, 3 of 3: `CEMU_SMASH4_NET=host` / `join` / `replay` in the probe: virtual pad reads from both ports' records, predicted frames re-run, the hello's hashes, a desync's V lines and dump, `smash4_net_result.txt` |
 | `patches/0128-smash4-net-window-before-agree.patch` | Run 70's N1 (a desync at GO): the prediction window the probe asks for before the agreement (0 before `RB_FROM`) is handed to GekkoNet when the agreement makes its session, so it waits instead of predicting from its first frame; the agreed line and a `[net] 0128:` line say the window at the start |
 | `patches/0129-smash4-gpu-guard-device-lost.patch` | Run 71's N3 (the guest's Vulkan device lost 9 ms after a restore, 28 frames after a KO): diagnostics with protection. Latte's draws checked before Vulkan gets them (garbage counts, instances, ranges and Cemu's 32-bit sums that wrap: not drawn, logged); every pipeline with robust vertex inputs; GX2DrawIndexedEx's index data kept and moved like the binds; VK_EXT_device_fault, VK_NV_device_diagnostic_checkpoints and the probe's `[rb] 0129: GPU FATAL` report (the frame, the last restore, the last command buffers and draws); the replay mispredicting (`CEMU_SMASH4_NET_REPLAY_PREDICT` / `_LAG` / `_SCHEDULE`): a game session's corrections on one Cemu |
+| `patches/0130-smash4-net-replay-any-build.patch` | Run 72's repro (N3's recording, made on 0128, refused on 0129: "the recording's build or setup differs: build: ..."): `CEMU_SMASH4_NET_REPLAY_BUILD=any` plays a recording of another build of this series, its hello's `patches` and `build` let through and logged (the result file, the screen, the checksum log); the protocol, GekkoNet's commit, the game's hashes, the window, the input size, the seeds and the match still compared, every frame still checked against the recording; the default stays strict; the hello's patch list 0101-0130 |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -158,6 +159,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0126-smash4-pad-calls.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0127-smash4-net-host-join.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0128-smash4-net-window-before-agree.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0129-smash4-gpu-guard-device-lost.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0130-smash4-net-replay-any-build.patch
 git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
 git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
@@ -3929,8 +3931,55 @@ Built with MSVC on Actions: run 47619848322 (commit 584f467; every step passed; 
 `patches-applied.txt` lists 0101 - 0129, `bats-included.txt` has `N3_repro` with `N1_host` - `N4_join` and `N_replay` (the same
 bytes as `cemu/phase3/`), `built-from-commit.txt` says 584f467, and `THIRD_PARTY_NOTICES.txt` is in it.
 
+### 0130: a replay of another build's recording (run 72's repro)
+
+Run 72's first step, `N3_repro.bat` on the 0129 build, stopped before the match: "Netplay: not started: [net] the replay isn't played:
+the recording's build or setup differs: build: here ..., there ...". The cause, in 0125 / 0127: a replay compares the recording's
+hello (port 1's, kept in GekkoNet's replay user data with port 2's and the match descriptor) with this build's (`Session::Start`'s
+Replay branch: `Compare(cfg.hello, m_hello[0], { "role", "pad", "padtype", "~delay", "~sim", "~pace", "~local" })`) and refuses
+any difference. The hello (`RbNetHello`) has `build=__DATE__ __TIME__`: N3's recording was made on run 71's build (0101 - 0128), so
+every replay of it on 0129 was refused. Nothing else would have refused it: `patches=` was the constant `0101-0127` on both builds
+(`RbNetPatches`, unchanged since 0127), `proto`, `gekkonet`, the game's hashes (`rpx` = `/vol/code`, `files` =
+`/vol/content/patch`: N3's agreement already found the two Cemus' the same), `window` (6), `input` (32), `seed` / `clockseed` (the
+bat's) are the same, the `~` keys are information only, and the match descriptor (the G checksum and fields at the first frame, the
+fighters' kinds) didn't change in 0129. The tests had only replayed recordings of the same build.
+
+- **`CEMU_SMASH4_NET_REPLAY_BUILD=any`** (`Config::replayAnyBuild`; `same` / `strict` / `off` or unset: the default, as before; another
+  value is logged and strict): the hello's build keys (`Smash4Net::ReplayBuildKeys`: `patches`, `build`) aren't compared. Everything
+  else still is: `proto`, `gekkonet`, `rpx`, `files`, `window`, `input`, `seed`, `clockseed` and the match descriptor; a difference
+  there refuses the replay as before, the message also naming what the setting let through. Every frame's checksum is still the
+  recording's (the plain replay's GekkoReplaySession, the mispredicting replay's verifier): a gameplay difference between the two
+  builds ends it as "the replay differs from its recording at frame N".
+- **Loud**: the probe log has `[net] 0130: WARNING: the recording is from ANOTHER BUILD, played anyway
+  (CEMU_SMASH4_NET_REPLAY_BUILD=any); let through: build: here X, there Y; patches: here ..., there ...` and what still agreed; the
+  start line names the setting; `smash4_net_result.txt` (and the on-screen message) carries "the recording is from ANOTHER BUILD, let
+  through (CEMU_SMASH4_NET_REPLAY_BUILD=any): ..." when the replay starts and when it ends; the checksum log has a `# 0130:` line. With
+  the setting and the same build: "nothing let through". Without it, a refusal where only the build differs says so and names the
+  setting.
+- The hello's patch list is now `0101-0130` (it had stayed `0101-0127`); the build keys are variables (`s_netHelloPatches`,
+  `s_netHelloBuild`) so the tests can make another build's recording.
+- `cemu/phase3/N3_repro.bat` sets `CEMU_SMASH4_NET_REPLAY_BUILD=any` for all four variants (A - D). `N_replay.bat` stays strict (it
+  plays a session's recording on the build that made it); a recording of an earlier run on it is refused with the message naming the
+  setting.
+
+Checked here:
+- `net_mapping_test.cpp`'s `TestReplayOtherBuild`: a recording made by two real game sessions whose hellos are the probe's with run
+  71's `patches` / `build`, replayed with this build's: refused by default ("build: here ..., there ...; patches: here 0101-0130,
+  there 0101-0127 (only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any ...)"); with `replayAnyBuild` played to its end (302
+  frames, every one compared with the recording's checksum, the same states), also mispredicting port 1 (189 loads), the keys let
+  through logged and kept; frame 120 corrupted: "differs from its recording at frame 120"; the same build with the setting: nothing
+  let through. With the setting still refused when `rpx`, `files`, `gekkonet`, `proto`, `window`, `input`, `seed`, `clockseed` or the
+  match differ. `OnlyKeys`.
+- `rollback_store_test.cpp`'s `TestGame0130`: the probe in two processes records a match with run 71's patch list and another compile
+  time; this build's replay of it is refused by default (the result "not started: ... only the build differs ..."), played with the
+  setting, plain and mispredicting port 1 (103 loads): the host's checksums on all 128 compared frames, no desync, the result and the
+  on-screen message naming what was let through; with the setting and a gameplay file that differs: refused ("files: here ...").
+  `TestNetSettings`: `any` / `ANY` / `same` / a bad value, a replay's setting only.
+- Both test files pass, also with AddressSanitizer and UBSan; `Smash4Probe.cpp` and `Smash4Net.cpp` have no warning with `-Wall
+  -Wextra`; 0101 - 0130 apply at `29f2f1f` with the workflow's loop (git tree `2ef7863`).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0129), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0130), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
