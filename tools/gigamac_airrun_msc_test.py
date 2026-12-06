@@ -1,0 +1,680 @@
+#!/usr/bin/env python3
+"""Giga Mac's air run (v5; fighters/gigamac/README.md "Air run") in his compiled MSC, run frame by frame in the MSC
+interpreter of tools/rolloff_hold_test.py with the game's modules mocked:
+
+  python3 tools/gigamac_airrun_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c]
+
+The status flow is the game's: a request (func_16 -> func_79 -> StatusModule(3)) is shifted at the next frame (the
+shift's gm_ar_shift as func_6 calls it, the status's pre, its main; func_78's loop registered, not run), then every
+frame func_11 (global14 = func_82: the per-frame hook; global2 = the status's init once; global16), the status's
+loop, its exec (sv_set_mem(1, 4, ..)), then the mock's kinetics (gravity energy: v += accel, clamped at -max fall;
+the X speed of energy 3) and the motion's frame. What is the exe's and only mocked: the kinetics themselves, the
+jump take-off speed (kinetic type 1: FULL / SHORT by the jump button), the motion lengths / cancel frames (LEN /
+CANCEL below) and the ACMD flags of the smash charge (frame 8). Each check prints ok / FAIL; exit 1 on a failure.
+"""
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import rolloff_hold_test as rh  # noqa: E402
+
+f2i, i2f = rh.f2i, rh.i2f
+FAILS = []
+GRAV, MAXF = 0.12, 2.2          # his air_accel_y / air_speed_y_stable (kind 0x49's fighter_param)
+FULL, SHORT = 3.0, 1.9          # mock take-off speeds of the jump kinetic (type 1)
+DFLT_LEN, DFLT_CANCEL = 34, 30  # mock motion length / cancel frame
+LEN = {0x18: 6, 0x4e: 34, 0x12: 40}
+CANCEL = {0x4e: 30}
+LOOPED = (0x12,)                # the Run motion loops
+GROUND_KINETICS = (0x6, 0x7, 0xE, 0xF, 0x1B, 0x46)   # (mock: no gravity in these)
+NONE = 0xFFFFFFFF
+
+
+def check(what, good, detail=''):
+    print('%s %s%s' % ('ok  ' if good else 'FAIL', what, (': ' + detail) if detail else ''))
+    if not good:
+        FAILS.append(what)
+
+
+def names(cpath):
+    src = open(cpath).read()
+    fns, gls = [], []
+    for m in re.finditer(r'^(?:(int|void|float)\s+(\w+)\s*\([^;{]*\)\s*\{|(int|float)\s+(\w+)\s*;)', src, re.M):
+        if m.group(2):
+            fns.append(m.group(2))
+        else:
+            gls.append(m.group(4))
+    return fns, gls
+
+
+class VM(rh.VM):
+    """func_78 registers the loop (callFunc3) instead of running it; gm_ar_apply still runs"""
+    def call(self, script, args=()):
+        if script is self.f78:
+            self.sim.loop = self.at.get(args[0]) if args and args[0] else None
+            return rh.VM.call(self, self.apply)
+        return rh.VM.call(self, script, args)
+
+
+class Sim:
+    def __init__(self, path, cpath, floor=-1e9):
+        fns, gls = names(cpath)
+        self.vm = vm = VM(path)
+        if len(fns) != len(vm.m.scripts):
+            raise SystemExit('%d functions in the source, %d scripts' % (len(fns), len(vm.m.scripts)))
+        self.fn = {n: vm.m.scripts[i] for i, n in enumerate(fns)}
+        self.gi = {n: i for i, n in enumerate(gls)}
+        vm.f78, vm.apply, vm.sim, vm.game = self.fn['func_78'], self.fn['gm_ar_apply'], self, self
+        self.reg = {}
+        for s in vm.m.scripts:
+            cmds = s.cmds
+            for k, c in enumerate(cmds):
+                if c.command == 0x2D and c.parameters[1] == 3 and c.parameters[0] == 4 and k >= 4:
+                    v = [cmds[j].parameters[0] if cmds[j].command in (0xA, 0xD) else None for j in range(k - 4, k)]
+                    if v[0] == 1:
+                        self.reg.setdefault((v[1], v[2]), vm.at.get(v[3]))
+        g = vm.g
+        g[self.gi['global11']] = self.fn['func_79'].bounds[0]
+        g[self.gi['global14']] = self.fn['func_82'].bounds[0]
+        g[self.gi['global21']] = self.fn['func_107'].bounds[0]
+        for n in ('global51', 'global52', 'global53', 'global54', 'global55'):
+            g[self.gi[n]] = NONE
+        g[self.gi['global4']] = NONE
+        self.sit, self.kin, self.corr, self.cliff = 0, 0, 0, 0
+        self.accel, self.maxf, self.vy, self.vx, self.grav_on = -GRAV, MAXF, 0.0, 0.0, True
+        self.x, self.y, self.floor, self.lr = 0.0, 0.0, floor, 1.0
+        self.motion, self.mframe, self.rate = None, 0.0, 1.0
+        self.flags, self.groups_off, self.ints, self.floats = set(), set(), {}, {}
+        self.requests, self.redirect, self.loop, self.exec_fn, self.first = [], None, None, None, False
+        self.stick, self.held, self.pressed, self.cmd0, self.buttons, self.flick = (0.0, 0.0), set(), set(), 0, 0, 0xFE
+        self.tapjump, self.trace, self.calls, self.status_log = 1, [], [], []
+        self.ints[0x10000002] = 2          # jumps max
+        self.ints[0x10000001] = 1          # one used once he's off the ground
+
+    # ----- the game's modules
+    def G(self, n):
+        return self.vm.g.get(self.gi[n], 0)
+
+    def gset(self, n, v):
+        self.vm.g[self.gi[n]] = v
+
+    def sys(self, sid, a):
+        self.calls.append((sid, tuple(a)))
+        f = i2f
+        op = a[0] if a else None
+        if sid == 0x17:                                                   # WorkModuleF
+            v = a[1]
+            if v in self.floats:
+                return f2i(self.floats[v])
+            return f2i({0x3000018: GRAV, 0x3000019: MAXF, 0x1: 1.0, 0x0f000000: self.x, 0x0f000260: self.stick[0],
+                        0x30000e1: 1.0, 0x2000289: 10.0, 0x300000b: 2.8, 0x5000016: 1.0}.get(v, 0.0))
+        if sid == 0x16:                                                   # WorkModule
+            if op == 0:
+                self.floats[a[2]] = f(a[1])
+            elif op == 0x6:
+                return self.ints.get(a[1], {0x1300005b: 60, 0x1300005c: 60, 0x1300005d: 60, 0x15000001: 40,
+                                            0x15000000: 6, 0x12000027: 3, 0x1300000c: 6}.get(a[1], 0))
+            elif op == 0x7:
+                self.ints[a[2]] = a[1]
+            elif op == 0x9:
+                self.ints[a[1]] = self.ints.get(a[1], 0) + 1
+            elif op == 0xA:
+                self.ints[a[1]] = self.ints.get(a[1], 0) - 1
+            elif op in (0x10, 0x2712):
+                return int(a[1] in self.flags)
+            elif op in (0x11, 0x2710) or op == 0x13:
+                self.flags.add(a[-1])
+            elif op in (0x12, 0x2711, 0x14):
+                self.flags.discard(a[-1])
+            elif op == 0x15:
+                return int(a[1] not in self.groups_off)
+            elif op in (0x16, 0x19):
+                self.groups_off.discard(a[1])
+            elif op in (0x17, 0x1b):
+                self.groups_off.add(a[1])
+            return 0
+        if sid == 0x18:                                                   # StatusModule
+            if op == 0x1:
+                return self.sit
+            if op == 0x2:
+                self.sit = a[1]
+            elif op == 0x3:
+                self.requests.append(a[1])
+            elif op == 0x5:
+                self.pre = tuple(a)
+            elif op == 0x6:
+                return int(self.first)
+            elif op == 0x2711:
+                self.redirect = a[1]
+            elif op == 0x7:
+                return self.redirect or 0
+            elif op == 0xC:
+                self.requests = []
+            return 0
+        if sid == 0x10:                                                   # KineticModule
+            if op == 0:
+                self.kinetic(a[1])
+            elif op == 0xB and a[1] == 1:
+                self.grav_on = True
+            elif op == 0xC and a[1] == 1:
+                self.grav_on = False
+            elif op == 0xE and a[1] == 1:
+                self.accel, self.maxf = -GRAV, MAXF
+            elif op == 0xF and a[1] == 1:
+                self.accel = f(a[2])
+            elif op == 0x15 and a[1] == 1:
+                self.maxf = f(a[2])
+            elif op == 0x11 and a[1] == 1:
+                self.vy = f(a[2])
+            elif op == 0x11 and a[1] == 3:
+                self.vx = f(a[2])
+            elif op == 0x18:
+                return self.kin
+            elif op == 0x4:
+                return int(self.grav_on)
+            return 0
+        if sid == 0x11:                                                   # KineticModuleF
+            return f2i({(0, 1): self.vx, (1, 1): self.vy, (0xA, 3): self.vx}.get(tuple(a[:2]), 0.0))
+        if sid == 0x12:                                                   # MotionModule
+            if op == 0x1 or op == 0x26:
+                self.motion, self.mframe, self.rate = a[1], f(a[2]), (f(a[3]) if op == 0x1 else 1.0)
+            elif op in (0x3, 0x25):
+                self.motion = a[1]
+            elif op == 0x7:
+                return self.motion or 0
+            elif op == 0x2712:
+                return int(self.motion not in LOOPED and self.mframe >= LEN.get(self.motion, DFLT_LEN) - 1)
+            elif op == 0:
+                return LEN.get(a[1], DFLT_LEN)
+            elif op == 0x4:
+                self.rate = f(a[1])
+            return 0
+        if sid == 0x13:                                                   # MotionModuleF
+            if op == 0x1:
+                return f2i(self.mframe)
+            if op == 0xA:
+                return f2i(self.rate)
+            if op == 0:
+                return f2i(float(LEN.get(a[1], DFLT_LEN)))
+            return f2i(0.0)
+        if sid == 0x26:                                                   # ComboModule: the first hit of a combo
+            return 1 if op == 0 else 0
+        if sid == 0x23 and op == 0x2713:                                  # CancelModule: the window open
+            return int(self.mframe >= CANCEL.get(self.motion, DFLT_CANCEL))
+        if sid == 0x15:                                                   # PostureModuleF
+            return f2i(self.lr if op == 0 else 0.0)
+        if sid == 0x14 and op == 0x2710:                                  # PostureModule: turn round
+            self.lr = -self.lr
+            return 0
+        if sid == 0xE:                                                    # ControlModule
+            if op == 0x2712:
+                return int(a[1] in self.held)
+            if op == 0x2710:
+                return int(a[1] in self.pressed)
+            if op == 0x271C:
+                return self.tapjump
+            if op == 0x9:
+                return self.buttons
+            if op == 0xA:
+                return self.cmd0 if a[1] == 0 else 0
+            if op == 0x3:
+                return self.flick
+            return 0
+        if sid == 0xF:                                                    # ControlModuleF
+            return f2i(self.stick[op] if op in (0, 1) else 0.0)
+        if sid == 0x1A and op == 0x2710:                                  # GroundModule: correction
+            self.corr = a[1]
+            return 0
+        return 0
+
+    def kinetic(self, t):
+        if t == self.kin:
+            return
+        self.kin = t
+        self.accel, self.maxf = -GRAV, MAXF
+        self.grav_on = t not in GROUND_KINETICS
+        if t == 0x1:                                     # the jump kinetic (exe): the ground jump's take-off
+            self.vy = FULL if 'jump' in self.held else SHORT
+
+    # ----- the status flow
+    def shift(self, new):
+        vm = self.vm
+        old = self.G('global4')
+        end = self.reg.get((2, old))
+        if end is not None:
+            self.gset('global6', new)
+            vm.call(end)
+        self.gset('global5', old)
+        self.gset('global4', new)
+        vm.call(self.fn['gm_ar_shift'])
+        self.gset('global9', f2i(0.0))
+        self.gset('global10', f2i(0.0))
+        self.gset('global16', 0)
+        self.loop, self.first, self.redirect, self.pre = None, True, None, None
+        pre = self.reg.get((0, new))
+        r = vm.call(pre) if pre is not None else 0
+        if r and self.redirect is not None:
+            new = self.redirect
+            self.gset('global4', new)
+            pre = self.reg.get((0, new))
+            self.pre = None
+            if pre is not None:
+                vm.call(pre)
+        if self.pre:
+            sit, kin, corr, cliff = self.pre[1:5]
+            if sit != NONE:
+                self.sit = sit
+            if kin != 0x32:
+                self.kinetic(kin)
+            self.corr, self.cliff = corr, cliff
+        self.status_log.append(new)
+        main = self.reg.get((1, new))
+        if main is not None:
+            vm.call(main)
+        init = self.reg.get((3, new))
+        self.gset('global2', init.bounds[0] if init is not None else 0)
+        self.exec_fn = self.reg.get((4, new))
+
+    def step(self, stick=None, cmd=0, buttons=0, held=None, pressed=(), flick=0xFE):
+        if stick is not None:
+            self.stick = stick
+        if held is not None:
+            self.held = set(held)
+        self.cmd0, self.buttons, self.pressed, self.flick = cmd, buttons, set(pressed), flick
+        for n, v in (('global24', cmd), ('global38', buttons), ('global31', 0), ('global29', 0), ('global45', 0),
+                     ('global48', f2i(self.stick[0])), ('global32', f2i(self.stick[1])), ('global47', flick)):
+            self.gset(n, v)
+        self.gset('global19', self.G('global18'))
+        self.vm.call(self.fn['func_11'])
+        if self.loop is not None:
+            self.vm.call(self.loop)
+        if self.exec_fn is not None:
+            self.vm.call(self.exec_fn)
+        self.first = False
+        if self.sit == 0:
+            self.vy = 0.0
+        elif self.grav_on:
+            if 0x21000001 in self.flags:
+                self.vy = -3.52
+            else:
+                self.vy += self.accel
+                if self.vy < -self.maxf:
+                    self.vy = -self.maxf
+        self.x += self.vx
+        self.y += self.vy
+        if self.sit == 2 and self.y <= self.floor:
+            self.y, self.vy, self.sit = self.floor, 0.0, 0
+        self.mframe += self.rate
+        if self.motion in LOOPED and self.mframe >= LEN[self.motion]:
+            self.mframe -= LEN[self.motion]
+        rec = dict(st=self.G('global4'), vy=self.vy, vx=self.vx, y=self.y, x=self.x, t=self.G('gm_ar_t'),
+                   on=self.G('gm_ar_on'), mot=self.motion, sit=self.sit, acc=self.accel)
+        self.trace.append(rec)
+        if self.requests:
+            r, self.requests = self.requests[-1], []
+            self.shift(r)
+        return rec
+
+    def run_off(self, stick=(1.0, 0.0), from_status=0x4):
+        """Run on the ground, then the ground goes (off an edge or a platform's end)"""
+        self.shift(from_status)
+        self.kinetic(0xE)
+        self.motion, self.mframe = 0x12, 11.0
+        self.step(stick=stick)
+        self.sit = 2
+        self.step(stick=stick)          # Run's loop: global18 == 2 -> gm_ar_leave, Fall requested
+
+
+def gpy(t):
+    """gm_ar_g(): the ramp's gravity at frame t"""
+    k = t - 20
+    if k <= 0:
+        return 0.004
+    return GRAV if k >= 120 else 0.004 + (GRAV - 0.004) * k / 120.0
+
+
+def frames(sim, n, **kw):
+    return [sim.step(**kw) for _ in range(n)]
+
+
+def fresh(c, floor=-1e9, **kw):
+    s = Sim(MSC, c, floor=floor)
+    s.run_off(**kw)
+    return s
+
+
+def vys(tr):
+    return [round(r['vy'], 6) for r in tr]
+
+
+def main():
+    global MSC
+    if len(sys.argv) not in (2, 3):
+        sys.exit(__doc__)
+    MSC = sys.argv[1]
+    c = sys.argv[2] if len(sys.argv) == 3 else os.path.join(os.path.dirname(HERE), 'fighters/gigamac/gigamac.c')
+    FWD = (1.0, 0.0)
+    N = 150
+
+    # ---- A: uninterrupted air run
+    s = fresh(c)
+    check('A: Run off the ground with the stick forward -> Fall in the air run',
+          s.G('global4') == 0xE and s.G('gm_ar_on') == 1)
+    check('A: Fall plays the Run motion (0x12) from the Run frame', s.motion == 0x12, 'motion 0x%x' % (s.motion or 0))
+    base = frames(s, N, stick=FWD)
+    check('A: stays in the air run (Fall, on) for %d frames' % N, all(r['st'] == 0xE and r['on'] for r in base))
+    check('A: X speed = 2.8 a frame', all(abs(r['vx'] - 2.8) < 1e-5 for r in base))
+    fall = [-r['vy'] for r in base]
+    tmax = next((i for i, v in enumerate(fall) if v >= MAXF - 1e-6), None)
+    print('     fall speed per frame (frame: speed), first 120 frames:')
+    for i in range(0, 120, 10):
+        print('       ' + '  '.join('%3d:%.3f' % (j + 1, fall[j]) for j in range(i, i + 10)))
+    print('     max fall %.1f reached at frame %s' % (MAXF, tmax + 1 if tmax is not None else 'never'))
+    y0, x0 = 0.0, 0.0
+    d10 = next(r['x'] for r in base if r['y'] <= -10)
+    d30 = next(r['x'] for r in base if r['y'] <= -30)
+    print('     horizontal distance before falling 10 units: %.1f, 30 units: %.1f' % (d10, d30))
+    check('A: barely sinks the first 20 frames (fall speed <= 0.1)', max(fall[:20]) <= 0.1, '%.3f' % max(fall[:20]))
+    check('A: reaches max fall between frames 60 and 110', tmax is not None and 60 <= tmax + 1 <= 110)
+
+    # ---- B: let go / pull back -> Fall with its speeds, own gravity, Fall motion
+    for name, st in (('let go', (0.0, 0.0)), ('pulled back', (-1.0, 0.0))):
+        s = fresh(c)
+        frames(s, 40, stick=FWD)
+        tr = frames(s, 5, stick=st)
+        ended = next((i for i, r in enumerate(tr) if not r['on']), None)
+        check('B: %s -> plain Fall after the release frames (3), own gravity, Fall motion' % name,
+              ended == 3 and tr[-1]['st'] == 0xE and abs(s.accel + GRAV) < 1e-6 and s.motion == 0x24,
+              'ended at %s, accel %.3f, motion 0x%x' % (ended, s.accel, s.motion or 0))
+    s = fresh(c)
+    frames(s, 40, stick=FWD)
+    tr = frames(s, 3, stick=(0.0, 0.0)) + frames(s, 3, stick=FWD)
+    check('B: a flick back to neutral (3 frames) keeps the air run', all(r['on'] for r in tr))
+
+    # ---- not from Dash / Run (a drop through a platform: Squat's pass, a walk-off is Walk): no air run
+    s = Sim(MSC, c)
+    s.shift(0x1)
+    s.sit = 2
+    s.shift(0xE)
+    frames(s, 3, stick=FWD)
+    check('Fall entered from another status (a platform drop, a walk-off): no air run', s.G('gm_ar_on') == 0)
+    s = Sim(MSC, c)
+    s.run_off(stick=(0.2, 0.0))
+    check('Run off with the stick not forward: plain Fall', s.G('gm_ar_on') == 0 and s.G('global4') == 0xE)
+    s = Sim(MSC, c)
+    s.run_off(from_status=0x3)
+    check('Dash off the ground with the stick forward: the air run too', s.G('gm_ar_on') == 1)
+
+    # ---- C: landing
+    s = fresh(c, floor=-20.0)
+    tr = frames(s, 90, stick=FWD)
+    check('C: landing (a platform or the stage) with the stick forward -> Run', 0x4 in s.status_log[-3:] and
+          s.G('gm_ar_on') == 0, str([hex(v) for v in s.status_log[-4:]]))
+    s = fresh(c, floor=-20.0)
+    frames(s, 50, stick=FWD)
+    frames(s, 20, stick=(0.0, -0.4))
+    check('C: stick slightly down: stays on (no pass-through in the MSC; GroundModule is the exe\'s)',
+          s.trace[-1]['sit'] == 0 or s.G('gm_ar_on') == 1)
+    s = fresh(c, floor=-20.0)
+    frames(s, 30, stick=FWD)
+    frames(s, 4, stick=(0.0, 0.0))
+    frames(s, 60, stick=(0.0, 0.0))
+    check('C: landing without the stick (air run ended) -> the normal landing (0x16 / 0x17)',
+          any(v in (0x16, 0x17) for v in s.status_log), str([hex(v) for v in s.status_log[-3:]]))
+
+    # ---- D: the input table, from the air run (frame 30)
+    table = [
+        ('A, stick up', dict(buttons=1, stick=(0.0, 0.8)), 0x29),
+        ('A, stick down', dict(buttons=1, stick=(0.0, -0.8)), 0x2A),
+        ('A, stick down flicked', dict(buttons=1, stick=(0.0, -0.8), flick=1), 0x2E),
+        ('A, stick fully forward', dict(buttons=1, stick=(1.0, 0.0)), 0x27),
+        ('A, stick half forward', dict(buttons=1, stick=(0.5, 0.0)), 0x28),
+        ('A, stick neutral (in the release frames)', dict(buttons=1, stick=(0.0, 0.0)), 0x34),
+        ('smash forward (flick + A / C-stick smash)', dict(cmd=0x10, buttons=1, stick=(1.0, 0.0)), 0x2B),
+        ('smash up', dict(cmd=0x20, buttons=1, stick=(0.0, 1.0)), 0x31),
+        ('smash down', dict(cmd=0x40, buttons=1, stick=(0.0, -1.0)), 0x2E),
+        ('C-stick tilt setting: forward', dict(cmd=0x2, stick=(1.0, 0.0)), 0x28),
+        ('C-stick tilt setting: up', dict(cmd=0x4, stick=(1.0, 0.0)), 0x29),
+        ('C-stick tilt setting: down', dict(cmd=0x8, stick=(1.0, 0.0)), 0x2A),
+        ('B neutral', dict(cmd=0x1000, stick=(1.0, 0.0)), 0x157),
+        ('B side', dict(cmd=0x2000, stick=(1.0, 0.0)), 0x15E),
+        ('B down', dict(cmd=0x8000, stick=(1.0, 0.0)), 0x155),
+        ('B up', dict(cmd=0x4000, stick=(1.0, 0.0)), 0x162),
+        ('jump button', dict(cmd=0x200000, stick=(1.0, 0.0), held=('jump',)), 0xA),
+        ('tap jump (stick up flick)', dict(cmd=0x100000, stick=(1.0, 0.0)), 0xA),
+        ('shield', dict(cmd=0x400000, stick=(1.0, 0.0)), 0x22),
+    ]
+    for name, inp, want in table:
+        s = fresh(c)
+        frames(s, 30, stick=FWD)
+        s.step(**inp)
+        s.step(stick=FWD, held=inp.get('held'))
+        got = s.status_log[-2:]
+        check('D: %-42s -> 0x%x' % (name, want), want in got, 'got %s' % [hex(v) for v in got])
+
+    # ---- E: moves keep the ramp; return to the air run keeps the counter; landing mid-move
+    def same_curve(label, inp, hold=None, hold_frames=0, then=FWD, total=80, cmp_from=None):
+        s = fresh(c)
+        frames(s, 30, stick=FWD)
+        tr = [s.step(**inp)]
+        for k in range(hold_frames):
+            tr.append(s.step(stick=then, held=hold))
+        tr += frames(s, total, stick=then, held=())
+        ref = base[30:30 + len(tr)]
+        n = next((i for i, r in enumerate(tr) if r['st'] == 0xE and r['mot'] == 0x12 and i > 0), None)
+        mid = [r for r in tr[:n]] if n else tr
+        mismatch = [i for i, (a, b) in enumerate(zip(vys(tr), vys(ref))) if abs(a - b) > 1e-5]
+        return s, tr, n, mismatch, mid
+
+    moves = [('forward tilt', dict(buttons=1, stick=(0.5, 0.0))), ('up tilt', dict(buttons=1, stick=(0.0, 0.8))),
+             ('down tilt', dict(buttons=1, stick=(0.0, -0.8))), ('dash attack', dict(buttons=1, stick=(1.0, 0.0)))]
+    for name, inp in moves:
+        s, tr, n, mm, mid = same_curve(name, inp)
+        check('E: %s: same vertical speed every frame as the uninterrupted air run (through the move and back)' % name,
+              not mm, 'first difference at +%s' % (mm[:1]))
+        check('E: %s: back into the air run (counter kept, X 2.8 during the move)' % name,
+              n is not None and tr[n]['t'] == base[30 + n]['t'] and all(abs(r['vx'] - 2.8) < 1e-5 for r in mid),
+              'back at +%s, t %s / %s' % (n, tr[n]['t'] if n else '-', base[30 + n]['t'] if n else '-'))
+        check('E: %s: played in the air (situation 2, FALL kinetics, air correction)' % name,
+              all(r['sit'] == 2 for r in mid))
+    for name, cmd, start, hold_st in (('forward smash', 0x10, 0x2B, 0x2C), ('up smash', 0x20, 0x31, 0x32),
+                                      ('down smash', 0x40, 0x2E, 0x2F)):
+        for charge in (0, 25):
+            s = fresh(c)
+            frames(s, 30, stick=FWD)
+            tr = [s.step(cmd=cmd, buttons=1, stick=FWD, held=(0,))]
+            k = 0
+            while k < 120:
+                k += 1
+                if s.G('global4') == start and s.mframe >= 8:
+                    s.flags.add(0x2100001B)                         # the ACMD's charge flag
+                held = (0,) if (s.G('global4') in (start, hold_st) and k <= (charge + 9 if charge else 5)) else ()
+                tr.append(s.step(stick=FWD, held=held))
+                if s.G('global4') == 0xE:
+                    break
+            tr += frames(s, 10, stick=FWD)
+            ref = base[30:30 + len(tr)]
+            mm = [i for i, (a, b) in enumerate(zip(vys(tr), vys(ref))) if abs(a - b) > 1e-5]
+            sts = sorted(set(r['st'] for r in tr))
+            check('E: %s%s: same vertical speed as the air run (statuses %s)' % (
+                name, ' charged %d frames' % charge if charge else '', ','.join('0x%x' % v for v in sts)),
+                not mm and (hold_st in sts) == bool(charge), 'first difference at +%s' % mm[:1])
+            check('E: %s%s: back into the air run with the counter' % (name, ' (charged)' if charge else ''),
+                  tr[-1]['on'] and tr[-1]['t'] == base[30 + len(tr) - 1]['t'] and tr[-1]['mot'] == 0x12)
+
+    # landing mid-move: the move goes on on the ground
+    for name, inp, st, kin, corr in (('forward tilt', dict(buttons=1, stick=(0.5, 0.0)), 0x28, 0xF, 2),
+                                     ('down tilt', dict(buttons=1, stick=(0.0, -0.8)), 0x2A, 0xF, 9),
+                                     ('up smash', dict(cmd=0x20, buttons=1, stick=FWD), 0x31, 0x6, 2),
+                                     ('dash attack', dict(buttons=1, stick=FWD), 0x27, 0xF, 2)):
+        s = fresh(c, floor=-1.3)
+        frames(s, 20, stick=FWD)
+        s.step(**inp)
+        tr = frames(s, 12, stick=FWD)
+        landed = next((i for i, r in enumerate(tr) if r['sit'] == 0), None)
+        after = tr[landed + 2:] if landed is not None else []
+        check('E: landing mid-%s: the move goes on on the ground (status kept, kinetic 0x%x, correction %d)' % (
+            name, kin, corr), landed is not None and all(r['st'] == st for r in after) and s.kin == kin and
+            s.corr == corr and s.G('gm_ar_on') == 0, 'landed +%s, kin 0x%x corr %d' % (landed, s.kin, s.corr))
+        s.flags.add(0x2100001B)                             # (the smash's start: on into the attack, no charge)
+        frames(s, 60, stick=FWD)
+        k = len(s.status_log) - 1 - s.status_log[::-1].index(st)
+        nxt = s.status_log[k + 1:k + 2]
+        check('E: landing mid-%s: then its own end on the ground (no Fall)' % name, nxt and nxt[0] != 0xE and
+              s.sit == 0, 'then %s' % [hex(v) for v in nxt])
+
+    # ---- F: specials
+    s, tr, n, mm, mid = same_curve('down special', dict(cmd=0x8000, stick=FWD))
+    check('F: down special (Slip Counter, ground motion 0x285): same vertical speed, back into the air run',
+          not mm and n is not None and any(r['mot'] == 0x285 for r in tr), 'diff %s back %s' % (mm[:1], n))
+    # neutral uncharged: released at frame 8
+    for name, rel in (('uncharged', 8), ('charged', None)):
+        s = fresh(c)
+        frames(s, 30, stick=FWD)
+        tr = [s.step(cmd=0x1000, stick=FWD)]
+        for k in range(110):
+            pr = (1,) if rel is not None and k == rel else ()
+            tr.append(s.step(stick=FWD, pressed=pr))
+            if s.G('global4') == 0xE and s.motion == 0x12:
+                break
+        tr += frames(s, 5, stick=FWD)
+        sts = [r['st'] for r in tr]
+        ref = base[30:30 + len(tr)]
+        own = [i for i, r in enumerate(tr) if r['st'] == 0x158]
+        if own:   # after the lunge (its own movement), the ramp at the counter's frame
+            mm = [i for i, (a, b) in enumerate(zip(vys(tr), vys(ref))) if abs(a - b) > 1e-5 and i < own[0]]
+            mm += [i for i, r in enumerate(tr) if i > own[-1] and r['sit'] == 2 and abs(r['acc'] + gpy(r['t'])) > 1e-5]
+        else:
+            mm = [i for i, (a, b) in enumerate(zip(vys(tr), vys(ref))) if abs(a - b) > 1e-5]
+        mots = sorted(set(r['mot'] for r in tr if r['mot'] is not None))
+        check('F: neutral special %s (statuses %s, motions %s): same vertical speed%s, back into the air run' % (
+            name, ','.join('0x%x' % v for v in sorted(set(sts))), ','.join('0x%x' % v for v in mots),
+            '' if not own else ' (the full-charge lunge 0x158: its own movement, %d frames)' % len(own)),
+            not mm and tr[-1]['on'] and tr[-1]['mot'] == 0x12 and 0x241 not in mots and 0x22D in mots,
+            'diff at %s' % mm[:3])
+        if own:
+            print('     full lunge (0x158): the counter keeps counting: t %d -> %d over its %d frames' % (
+                tr[own[0]]['t'], tr[own[-1]]['t'], len(own)))
+    s = fresh(c)
+    frames(s, 30, stick=FWD)
+    tr = [s.step(cmd=0x2000, stick=FWD)] + frames(s, 40, stick=FWD)
+    check('F: side special (Jolting Haymaker): ground motion 0x25d, its own movement (no X / ramp from the air run), '
+          'the counter counting', any(r['mot'] == 0x25D for r in tr) and all(r['on'] for r in tr[:20]),
+          str(sorted(set('0x%x' % r['st'] for r in tr))))
+    s = fresh(c)
+    frames(s, 30, stick=FWD)
+    s.step(cmd=0x4000, stick=FWD)
+    check('F: up special: his own recovery (0x162, the air motion), the air run off, own gravity',
+          s.G('global4') == 0x162 and s.G('gm_ar_on') == 0 and abs(s.accel + GRAV) < 1e-6 and s.motion == 0x281,
+          'st 0x%x motion 0x%x' % (s.G('global4'), s.motion or 0))
+    tr = frames(s, 80, stick=FWD)
+    check('F: up special ends in its special fall (0x10)', 0x10 in s.status_log, str([hex(v) for v in s.status_log]))
+    s = fresh(c, floor=-1.3)
+    frames(s, 20, stick=FWD)
+    s.step(cmd=0x8000, stick=FWD)
+    frames(s, 10, stick=FWD)
+    check('F: landing mid down special: it goes on on the ground (ground motion, its own code)',
+          s.G('global4') == 0x155 and s.sit == 0 and s.motion == 0x285 and s.G('gm_ar_on') == 0)
+
+    # ---- G: ground jump
+    for name, held, want in (('full hop', ('jump',), FULL), ('short hop', (), SHORT)):
+        s = fresh(c)
+        frames(s, 30, stick=FWD)
+        tr = [s.step(cmd=0x200000, stick=FWD, held=held)]
+        tr += frames(s, 10, stick=FWD, held=held)
+        sq = [i for i, r in enumerate(tr) if r['st'] == 0xA]
+        ref = base[30:30 + len(tr)]
+        up = next(i for i, r in enumerate(tr) if r['vy'] > 0)                  # the take-off frame
+        sq = [i for i in sq if i < up]
+        mm = [i for i in sq if abs(tr[i]['vy'] - ref[i]['vy']) > 1e-5]
+        j = next((i for i, r in enumerate(tr) if r['st'] == 0xB), None)
+        check('G: %s: JumpSquat in the air (%d frames) with the ramp\'s vertical speed' % (name, len(sq)),
+              sq and not mm and all(tr[i]['sit'] == 2 for i in sq))
+        took = any(abs(r['vy'] - (want - GRAV)) < 1e-5 for r in tr)
+        check('G: %s: the ground jump\'s take-off (the jump kinetic, mock %.1f) -> Jump, the air run over, jump '
+              'count 1 (his double jump left)' % (name, want), j is not None and took and s.G('gm_ar_on') == 0 and
+              s.ints.get(0x10000001) == 1, 'Jump at +%s, count %s' % (j, s.ints.get(0x10000001)))
+        s.step(cmd=0x200000, stick=FWD)
+        check('G: %s: the next jump is his double jump (0xc / 0xd), not a second ground jump' % name,
+              s.G('global4') in (0xC, 0xD), 'st 0x%x' % s.G('global4'))
+
+    # ---- H: air dodge: his normal one; chained; back into the air run continuous
+    s = fresh(c)
+    frames(s, 30, stick=FWD)
+    tr = [s.step(cmd=0x400000, stick=FWD)] + frames(s, 45, stick=FWD)
+    vy0, vx0 = tr[0]['vy'], tr[0]['vx']            # the speeds the dodge starts from
+    dodge = [r for r in tr if r['st'] == 0x22]
+    r2 = Sim(MSC, c)
+    r2.shift(0x2)
+    r2.sit, r2.vy, r2.vx = 2, vy0 + GRAV, vx0     # plain Fall: its input frame (own gravity) leaves vy0
+    r2.shift(0xE)
+    r2.calls = []
+    ref = [r2.step(cmd=0x400000, stick=FWD)] + frames(r2, 45, stick=FWD)
+    rdodge = [r for r in ref if r['st'] == 0x22]
+    check('H: the dodge from the air run: the same vertical speed every frame as one from plain Fall (own gravity)',
+          vys(dodge) == vys(rdodge) and dodge and abs(dodge[0]['acc'] + GRAV) < 1e-6,
+          '%d / %d frames' % (len(dodge), len(rdodge)))
+    s2 = fresh(c)
+    frames(s2, 30, stick=FWD)
+    s2.step(cmd=0x400000, stick=FWD)
+    s2.calls = []
+    frames(s2, 33, stick=FWD)
+    a1 = [cl for cl in s2.calls if cl[0] in (0x2D, 0x29, 0x24)]
+    r3 = Sim(MSC, c)
+    r3.shift(0x2)
+    r3.sit, r3.vy, r3.vx = 2, vy0, vx0
+    r3.shift(0xE)
+    r3.step(cmd=0x400000, stick=FWD)
+    r3.calls = []
+    frames(r3, 33, stick=FWD)
+    a2 = [cl for cl in r3.calls if cl[0] in (0x2D, 0x29, 0x24)]
+    check('H: the dodge\'s intangibility / hurtbox / damage calls are the same as a dodge from plain Fall '
+          '(its motion 0x4e\'s ACMD gives the frames)', a1 == a2, '%d / %d calls' % (len(a1), len(a2)))
+    back = next((i for i, r in enumerate(tr) if r['st'] == 0xE and r['mot'] == 0x12 and i > 2), None)
+    if back is not None:
+        jump = abs(tr[back]['vy'] - tr[back - 1]['vy'])
+        check('H: back into the air run after it, continuous (fall speed step %.4f, the ramp at t %d: %.4f)' % (
+            jump, tr[back]['t'], -tr[back]['acc']), jump <= -tr[back]['acc'] + 1e-6 and tr[back]['on'])
+    else:
+        check('H: back into the air run after it', False)
+    # chained dodges
+    s = fresh(c)
+    frames(s, 20, stick=FWD)
+    n_dodges, ok = 0, True
+    for k in range(3):
+        s.step(cmd=0x400000, stick=FWD)
+        n_dodges += s.G('global4') == 0x22
+        tr = frames(s, 36, stick=FWD)
+        ok = ok and tr[-1]['on'] and tr[-1]['mot'] == 0x12
+    check('H: three dodges chained from the air run: each a normal EscapeAir (no limit), each back into the run',
+          n_dodges == 3 and ok, '%d dodges' % n_dodges)
+    s = fresh(c, floor=-1.5)
+    frames(s, 20, stick=FWD)
+    s.step(cmd=0x400000, stick=FWD)
+    frames(s, 10, stick=FWD)
+    check('H: landing mid-dodge: the game\'s own landing (0x16 / 0x17), the air run off',
+          any(v in (0x16, 0x17) for v in s.status_log[-3:]) and s.G('gm_ar_on') == 0,
+          str([hex(v) for v in s.status_log[-3:]]))
+
+    # ---- I: interrupts end it / ledge
+    s = fresh(c)
+    frames(s, 20, stick=FWD)
+    s.shift(0x72)                                    # the exe's ledge catch (a status outside the air run)
+    check('I: ledge grab (a status outside the air run): the air run off, own gravity',
+          s.G('gm_ar_on') == 0 and abs(s.accel + GRAV) < 1e-6)
+    s = fresh(c)
+    check('I: the air run\'s Fall keeps Fall\'s ledge check (pre cliff kind 4)', s.cliff == 4, str(s.cliff))
+    s = fresh(c)
+    frames(s, 20, stick=FWD)
+    s.flags.add(0x21000001)
+    s.step(stick=(1.0, -1.0))
+    check('I: a fast fall ends the air run (plain Fall)', s.G('gm_ar_on') == 0)
+
+    print('%d failed' % len(FAILS))
+    return 1 if FAILS else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

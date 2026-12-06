@@ -161,6 +161,109 @@ three tiers' ground_frame pairs). Dash / run unchanged.
   volume / group in Giga Mac's bank; v3's jog sounds are Little Mac's (0x763) as before.
 - The walk: TransN x scale 1.09 on the MOTION kinetic type, at ledges and on slopes; the brake from the wide stance.
 
+## GigaMac v5: the air run (running off ledges and platforms)
+
+Built on v4 (v3's executable unchanged and still the one to use); MSC only (`fighters/gigamac/gigamac.c`, kind 0x49's
+`gigamac.mscsb`): no new script or motion slot, no data or executable change. Kind 0x3C (Little Mac's Final Smash)
+and Kirby are untouched. Test: `python3 tools/gigamac_airrun_msc_test.py gigamac.mscsb` (the compiled MSC run frame by
+frame with the game's modules mocked; 87 checks).
+
+### The air run
+
+- **Start:** Dash or Run leaving the ground (`global18 == 2` in their loops, `gm_ar_leave`) with the stick forward
+  (stick X x facing >= 0.3). Nothing looks at the floor: the stage's edge, a pass-through platform's end and a moving
+  platform (Smashville's) are the same. It can only start there: a drop through a platform (Squat's pass), a walk-off
+  or any other way into Fall is a plain Fall.
+- **In the air:** Fall plays the Run motion (looped, from the frame Run was at); X speed his run_speed_max (2.8, param
+  0x0B, `gm_ar_speed()`) every frame, the air speed cap off (flag 0x20000044); the fall: gravity 0.004
+  (`gm_ar_grav_start()`) for 20 frames (`gm_ar_hover()`), then rising linearly to his own gravity (0.12, param 0x18)
+  over 120 frames (`gm_ar_ramp()`), max fall his own (2.2, param 0x19). One constant each. `gm_ar_t` counts the frames
+  (paused in hitlag).
+- **Numbers** (the test, from the frame he leaves): fall speed 0.004 / 0.080 / 0.173 / 0.363 / 0.650 / 1.033 / 1.512 /
+  2.089 at frames 1 / 20 / 30 / 40 / 50 / 60 / 70 / 80; max fall (2.2) at frame 82. Horizontal distance before he has
+  fallen 10 units: 142.8; 30 units: 196.0.
+- **Ending:** the stick out of forward (released or pulled back) for more than 3 frames (`gm_ar_release()`, so a flick
+  back to neutral for a smash input doesn't end it): plain Fall with the speeds he has (own gravity back, the cap
+  back, Fall motion). A fast fall ends it too. Any status outside the air run ends it before that status's pre
+  (`gm_ar_shift` in `func_6`), with his own gravity back: double jump, aerials, up special, items, ledge grab, damage.
+- **Landing:** with the stick forward, Run (Run's init takes the 2.8 as its speed: no landing lag); without, Fall's
+  normal landing. On a platform he lands normally: the MSC never passes through floors (holding the stick down hard
+  in the air drops through as in every Smash 4 fall; that's the game's own).
+- **Roll-off** (`docs/universal-mechanics.md`) doesn't meet it: roll-off comes only out of the rolls, the air run only
+  out of Dash / Run. The two share the cap flag; the air run never clears it while the roll-off holds it (`global64`).
+
+### Moves out of the air run
+
+A ground move started from the air run plays its ground animation and hitboxes in the air (`gm_ar_pre`: situation
+air, FALL kinetics 0x13 as an aerial, air ground correction; the tilts' / smashes' / dash attack's / JumpSquat's
+loops skip their `global18 == 2 -> Fall`). Through it the counter keeps counting and every frame the ramp's gravity
+for that frame is set (`gm_ar_apply`, also at the end of every status main, after its kinetic reset), so his vertical
+speed is the same frame for frame as uninterrupted air running. Horizontal: the air run's 2.8 is kept (the dash
+attack's own forward movement is the animation's, which the air kinetics don't use: it keeps the air-run speed). In
+its cancel window (its own, from its ACMD) the air run's inputs below start the next move; at its end, the stick
+forward resumes the air run (counter intact), else Fall. Landing mid-move: the move goes on on the ground (its own
+kinetic type and ground correction back), no landing lag; the air run is over.
+
+- **Tilts / smashes / dash attack:** as above; a smash's charge works as normal (his max charge frames and
+  multiplier: the game's own hold status) and the fall ramp keeps going while he charges.
+- **Specials** (the B button): neutral, side and down are his ground specials: their statuses keep the situation, so
+  in the air they run their air branches with the ground motions (`gm_ar_motion`, through `func_107`, the motion
+  remap every `func_22 / 23 / 24` calls: 0x241->0x22D, 0x245->0x231, 0x249->0x235, 0x24D->0x239, 0x255->0x251,
+  0x265->0x25D, 0x28D->0x285, 0x291->0x289). Straight Lunge's charge (0x157) and the uncharged / KO punch (0x15B /
+  0x15D) and its end (0x15A) keep the ramp; the charge keeps the 2.8, the punches their own forward movement. The
+  full-charge lunge (0x158) flies on its own movement both ways (the game stops the energies for it; the counter keeps
+  counting and the ramp is back for 0x15A). Jolting Haymaker (0x153 / 0x15E / 0x15F / 0x160) moves him itself both
+  ways (its own arc and gravity) and ends as in the game (special fall when it misses; after a hit, Fall / the air run
+  again). Slip Counter (0x155) keeps the ramp and the 2.8; its counter hit (0x164) keeps the game's own movement. Up
+  special: his normal recovery (the air run ends, his own gravity, the air version, special fall after it). None of
+  the ground specials needed the aerial fallback. Landing mid-special: the specials' own ground switch (the ground
+  motion, ground kinetics).
+- **Ground jump:** jump (or tap jump) does his JumpSquat in the air (the ramp through the squat frames), then the
+  game's ground jump take-off (the jump kinetic, full / short hop by the jump button as on the ground) and Jump; the
+  air run is over. Jump's main sets the jump count to 1, as a ground jump leaves it: his double jump is still there.
+  Once per air run: the Jump ends it and only Dash / Run on the ground starts another.
+- **Air dodge:** his normal one, all of it: EscapeAir from the air run's Fall with its speeds, his own gravity and max
+  fall during it (`gm_ar_family` 4), the X cap back, his intangibility (the motion's ACMD) and duration, his landing
+  lag. No limit (Smash 4 has none; nothing in his MSC counts dodges: `func_62` checks only the shield command and
+  group 0x1E00003D): he can dodge again in its cancel window or after it. After it, the stick forward resumes the air
+  run with the ramp at the frame whose summed fall speed first reaches his speed then (`gm_ar_remap`): his fall speed
+  goes on from where it is.
+
+### Inputs during the air run (`gm_ar_actions`, the game's command flags as on the ground)
+
+| Input | Move |
+|---|---|
+| A, stick fully forward (>= 0.7, as running) | dash attack (as out of Run) |
+| A, stick half forward (0.3 - 0.7, the walk range) | forward tilt |
+| A, stick up (>= 0.5) | up tilt (reverse with the stick up-back: universal reverse tilts) |
+| A, stick down (<= -0.5) | down tilt |
+| A, stick flicked down (within 4 frames) | down smash (as out of Run) |
+| A, stick neutral or back | his aerial (neutral / back air); the air run ends |
+| Smash input (flick + A), or the C-stick with the smash setting: forward / up / down | forward / up / down smash |
+| C-stick with the tilt setting | that tilt |
+| B / side B / down B | ground Straight Lunge / Jolting Haymaker / Slip Counter |
+| up B | his normal up special (the air run ends) |
+| jump / tap jump | ground jump (JumpSquat), once |
+| shield | his normal air dodge, any number of times |
+| stick back to neutral / back > 3 frames, or a fast fall | plain Fall |
+| a ledge | ledge grab (Fall's own ledge check, kept) |
+| land, stick forward / not | Run / normal landing |
+
+A forward flick for a forward smash goes through neutral, which the 3 release frames allow. Aerials: from the air
+run itself only neutral / back air (A with the stick neutral / back); for the others, let go of the stick (plain
+Fall) or jump first.
+
+### Not confirmed in game (v5)
+
+- The order in a frame of the status shift, the MSC's per-frame code and the kinetic update: if the kinetic update
+  comes before the per-frame code on the frame a move starts, that frame falls at his own gravity (one frame).
+- Ground statuses running in the air on FALL kinetics 0x13: the game's air control may brake the 2.8 toward his
+  air_speed_x_stable (1.7) between the MSC's frames; their ACMD's ground-only commands; that the exe lands them with
+  the air correction (5) and that Run's init takes the air speed on landing.
+- The specials' air branches with their ground motions (the hitboxes are the ground scripts'); the full lunge's
+  energies; the jump count write in Jump's main; the C-stick's command flags in the air.
+- Fast fall / platform drop while air running (the game's own) and Smashville's moving platform (the same code path).
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

@@ -163,6 +163,7 @@ void func_6()
         global8 = 0x1;
         global5 = global4;
         global4 = global6;
+        gm_ar_shift(); // the air run ends before a status outside it (v5)
         if (func_7(global4))
         {
             global4 = StatusModule(0x7);
@@ -1706,6 +1707,7 @@ void func_78(int arg0)
         global29 = ControlModule(0xa, 0x2);
         global45 = ControlModule(0xa, 0x3);
     }
+    gm_ar_apply(); // the air run's ramp after the status's kinetic reset (v5)
     if (arg0)
     {
         callFunc3(arg0);
@@ -1782,6 +1784,7 @@ void func_82()
         global29 = ControlModule(0xa, 0x2);
         global45 = ControlModule(0xa, 0x3);
     }
+    gm_ar_update(); // the air run's counter / ramp (v5)
     rolloff_hold_update(); // roll-off: the air speed cap off while the stick holds the way he moves (universal mechanics)
 }
 
@@ -2149,7 +2152,7 @@ void func_106()
 int func_107(int arg0)
 {
     int var1;
-    var1 = arg0;
+    var1 = gm_ar_motion(arg0); // the air run's specials: ground motions (v5)
     if (global51 != 0xffffffff)
     {
         if (var1 >= global51 && var1 < global52)
@@ -6256,7 +6259,10 @@ int func_244()
 
 int func_245()
 {
-    StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0, 0);
+    if (gm_ar_pre(0x1, 0, 0, 0, 0) == 0) // in the air run: in the air (v5)
+    {
+        StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0, 0);
+    }
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x52, 0, 0x4, 0x80);
     return 0;
 }
@@ -6269,7 +6275,10 @@ int func_246()
     {
         var0 = 0x62;
     }
-    StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0, 0);
+    if (gm_ar_pre(0x1, 0, 0, 0, 0) == 0) // in the air run: in the air (v5)
+    {
+        StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0, 0);
+    }
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, var0, 0, 0x2, 0x40);
     return 0;
 }
@@ -6282,7 +6291,10 @@ int func_247()
     {
         var0 = 0x92;
     }
-    StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0, 0);
+    if (gm_ar_pre(0x1, 0, 0, 0, 0) == 0) // in the air run: in the air (v5)
+    {
+        StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0, 0);
+    }
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, var0, 0, 0x2, 0x40);
     if (global48 < -0.12f && PostureModuleF(0) == 1.0f || global48 > 0.12f && PostureModuleF(0) == -1.0f)
     {
@@ -6293,7 +6305,10 @@ int func_247()
 
 int func_248()
 {
-    StatusModule(0x5, 0, 0xf, 0x9, 0, 0x1, 0, 0, 0, 0);
+    if (gm_ar_pre(0x1, 0, 0, 0, 0) == 0) // in the air run: in the air (v5)
+    {
+        StatusModule(0x5, 0, 0xf, 0x9, 0, 0x1, 0, 0, 0, 0);
+    }
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x10a2, 0, 0x2, 0x40);
     if (global48 < -0.12f && PostureModuleF(0) == 1.0f || global48 > 0.12f && PostureModuleF(0) == -1.0f)
     {
@@ -6304,7 +6319,10 @@ int func_248()
 
 int func_249()
 {
-    StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0x180, 0);
+    if (gm_ar_pre(0x1, 0, 0, 0x180, 0) == 0) // in the air run: in the air (v5)
+    {
+        StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0x180, 0);
+    }
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x210b2, 0, 0, 0x800);
     return 0;
 }
@@ -6317,20 +6335,29 @@ int func_250()
 
 void func_251(int arg0, int arg1, int arg2)
 {
-    StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, arg0, arg1, arg2, 0x9c0);
+    if (gm_ar_pre(0x1, arg0, arg1, arg2, 0x9c0) == 0) // in the air run: in the air (v5)
+    {
+        StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, arg0, arg1, arg2, 0x9c0);
+    }
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x200b2, 0, 0, 0);
 }
 
 int func_252()
 {
-    StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0x4, 0x4, 0x1c1, 0x860);
+    if (gm_ar_pre(0x1, 0x4, 0x4, 0x1c1, 0x860) == 0) // in the air run: in the air (v5)
+    {
+        StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0x4, 0x4, 0x1c1, 0x860);
+    }
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x200b2, 0, 0x40, 0);
     return 0;
 }
 
 int func_253()
 {
-    StatusModule(0x5, 0, 0x6, 0x2, 0, 0x1, 0, 0, 0, 0);
+    if (gm_ar_pre(0x1, 0, 0, 0, 0) == 0) // in the air run: in the air (v5)
+    {
+        StatusModule(0x5, 0, 0x6, 0x2, 0, 0x1, 0, 0, 0, 0);
+    }
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x210c2, 0, 0, 0x800);
     return 0;
 }
@@ -6343,21 +6370,30 @@ int func_254()
 
 int func_255(int arg0, int arg1, int arg2)
 {
-    StatusModule(0x5, 0, 0x6, 0x2, 0, 0x1, arg0, arg1, arg2, 0x9c0);
+    if (gm_ar_pre(0x1, arg0, arg1, arg2, 0x9c0) == 0) // in the air run: in the air (v5)
+    {
+        StatusModule(0x5, 0, 0x6, 0x2, 0, 0x1, arg0, arg1, arg2, 0x9c0);
+    }
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x200c2, 0, 0, 0);
     return 0;
 }
 
 int func_256()
 {
-    StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0x4, 0x4, 0x1c1, 0x860);
+    if (gm_ar_pre(0x1, 0x4, 0x4, 0x1c1, 0x860) == 0) // in the air run: in the air (v5)
+    {
+        StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0x4, 0x4, 0x1c1, 0x860);
+    }
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x200c2, 0, 0x40, 0);
     return 0;
 }
 
 int func_257()
 {
-    StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0, 0);
+    if (gm_ar_pre(0x1, 0, 0, 0, 0) == 0) // in the air run: in the air (v5)
+    {
+        StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0, 0);
+    }
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x210d2, 0, 0, 0x800);
     return 0;
 }
@@ -6370,14 +6406,20 @@ int func_258()
 
 int func_259(int arg0, int arg1, int arg2)
 {
-    StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, arg0, arg1, arg2, 0x9c0);
+    if (gm_ar_pre(0x1, arg0, arg1, arg2, 0x9c0) == 0) // in the air run: in the air (v5)
+    {
+        StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, arg0, arg1, arg2, 0x9c0);
+    }
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x200d2, 0, 0, 0);
     return 0;
 }
 
 int func_260()
 {
-    StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0x4, 0x4, 0x1c1, 0x860);
+    if (gm_ar_pre(0x1, 0x4, 0x4, 0x1c1, 0x860) == 0) // in the air run: in the air (v5)
+    {
+        StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0x4, 0x4, 0x1c1, 0x860);
+    }
     StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x200d2, 0, 0x40, 0);
     return 0;
 }
@@ -6732,11 +6774,15 @@ void func_272()
 void func_273()
 {
     int var0;
+    if (gm_ar_move_update(1)) // out of the air run (v5)
+    {
+        return 0x1;
+    }
     if (CancelModule(0x2713) == 0x1 && func_39() != 0)
     {
         return;
     }
-    if (global18 == 0x2)
+    if (global18 == 0x2 && gm_ar_on == 0)
     {
         func_16(0xe, 0);
         return;
@@ -6840,6 +6886,10 @@ void func_276()
 
 void func_277()
 {
+    if (gm_ar_move_update(1)) // out of the air run (v5)
+    {
+        return 0x1;
+    }
     if (CancelModule(0x2713) == 0x1 && func_39() != 0)
     {
         return;
@@ -6848,7 +6898,7 @@ void func_277()
     {
         func_276();
     }
-    if (global18 == 0x2)
+    if (global18 == 0x2 && gm_ar_on == 0)
     {
         func_16(0xe, 0);
         return;
@@ -6873,6 +6923,10 @@ void func_278()
 
 void func_279()
 {
+    if (gm_ar_move_update(1)) // out of the air run (v5)
+    {
+        return 0x1;
+    }
     if (CancelModule(0x2713) == 0x1 && func_39() != 0)
     {
         return;
@@ -6884,7 +6938,7 @@ void func_279()
             func_276();
         }
     }
-    if (global18 == 0x2)
+    if (global18 == 0x2 && gm_ar_on == 0)
     {
         func_16(0xe, 0);
         return;
@@ -6916,6 +6970,10 @@ void func_281()
 
 int func_282()
 {
+    if (gm_ar_move_update(1)) // out of the air run (v5)
+    {
+        return 0x1;
+    }
     if (CancelModule(0x2713) == 0x1 && func_39() != 0)
     {
         return 0x1;
@@ -6927,7 +6985,7 @@ int func_282()
             func_276();
         }
     }
-    if (global18 == 0x2)
+    if (global18 == 0x2 && gm_ar_on == 0)
     {
         func_16(0xe, 0);
         return 0x1;
@@ -6999,8 +7057,12 @@ void func_286()
 void func_287()
 {
     int var0;
+    if (gm_ar_move_update(0)) // out of the air run (v5)
+    {
+        return 0x1;
+    }
     var0 = WorkModule(0x10, 0x2100001b);
-    if (global18 == 0x2)
+    if (global18 == 0x2 && gm_ar_on == 0)
     {
         func_16(0xe, 0);
         return;
@@ -7046,12 +7108,16 @@ void func_288()
 
 void func_289()
 {
-    if (global18 == 0x2)
+    if (gm_ar_move_update(0)) // out of the air run (v5)
+    {
+        return 0x1;
+    }
+    if (global18 == 0x2 && gm_ar_on == 0)
     {
         func_16(0xe, 0);
         return 0x1;
     }
-    else if (global18 == 0)
+    else if (global18 == 0 || gm_ar_on) // the charge ends in the air too (air run, v5)
     {
         if (WorkModule(0x6, 0x11000005) <= 0 || !ControlModule(0x2712, 0))
         {
@@ -7118,6 +7184,10 @@ void func_292()
 
 void func_293()
 {
+    if (gm_ar_move_update(1)) // out of the air run (v5)
+    {
+        return 0x1;
+    }
     if (StatusModule(0x6) == 0x1 || ComboModule(0) < WorkModule(0x6, 0x1300010a) && global38 & 0x1 && WorkModule(0x10, 0x2100000d) == 0x1)
     {
         func_292();
@@ -7126,7 +7196,7 @@ void func_293()
     {
         return;
     }
-    if (global18 == 0x2)
+    if (global18 == 0x2 && gm_ar_on == 0)
     {
         func_16(0xe, 0);
         return;
@@ -7154,8 +7224,12 @@ void func_295()
 int func_296()
 {
     int var0;
+    if (gm_ar_move_update(0)) // out of the air run (v5)
+    {
+        return 0x1;
+    }
     var0 = WorkModule(0x10, 0x2100001b);
-    if (global18 == 0x2)
+    if (global18 == 0x2 && gm_ar_on == 0)
     {
         func_16(0xe, 0);
         return 0x1;
@@ -7207,12 +7281,16 @@ void func_298()
 
 int func_299()
 {
-    if (global18 == 0x2)
+    if (gm_ar_move_update(0)) // out of the air run (v5)
+    {
+        return 0x1;
+    }
+    if (global18 == 0x2 && gm_ar_on == 0)
     {
         func_16(0xe, 0);
         return 0x1;
     }
-    else if (global18 == 0)
+    else if (global18 == 0 || gm_ar_on) // the charge ends in the air too (air run, v5)
     {
         if (WorkModule(0x6, 0x11000005) <= 0 || !ControlModule(0x2712, 0))
         {
@@ -7239,11 +7317,15 @@ void func_301()
 
 void func_302()
 {
+    if (gm_ar_move_update(1)) // out of the air run (v5)
+    {
+        return 0x1;
+    }
     if (CancelModule(0x2713) == 0x1 && func_39() != 0)
     {
         return;
     }
-    if (global18 == 0x2)
+    if (global18 == 0x2 && gm_ar_on == 0)
     {
         func_16(0xe, 0);
         return;
@@ -7266,8 +7348,12 @@ void func_303()
 void func_304()
 {
     int var0;
+    if (gm_ar_move_update(0)) // out of the air run (v5)
+    {
+        return 0x1;
+    }
     var0 = WorkModule(0x10, 0x2100001b);
-    if (global18 == 0x2)
+    if (global18 == 0x2 && gm_ar_on == 0)
     {
         func_16(0xe, 0);
         return;
@@ -7313,12 +7399,16 @@ void func_305()
 
 int func_306()
 {
-    if (global18 == 0x2)
+    if (gm_ar_move_update(0)) // out of the air run (v5)
+    {
+        return 0x1;
+    }
+    if (global18 == 0x2 && gm_ar_on == 0)
     {
         func_16(0xe, 0);
         return 0x1;
     }
-    else if (global18 == 0)
+    else if (global18 == 0 || gm_ar_on) // the charge ends in the air too (air run, v5)
     {
         if (WorkModule(0x6, 0x11000005) <= 0 || !ControlModule(0x2712, 0))
         {
@@ -7360,6 +7450,10 @@ void func_308()
 
 void func_309()
 {
+    if (gm_ar_move_update(1)) // out of the air run (v5)
+    {
+        return 0x1;
+    }
     if (StatusModule(0x6) == 0x1 || ComboModule(0) < WorkModule(0x6, 0x1300010b) && global38 & 0x1 && WorkModule(0x10, 0x2100000d) == 0x1)
     {
         func_308();
@@ -7368,7 +7462,7 @@ void func_309()
     {
         return;
     }
-    if (global18 == 0x2)
+    if (global18 == 0x2 && gm_ar_on == 0)
     {
         func_16(0xe, 0);
         return;
@@ -9757,7 +9851,10 @@ void func_468()
 
 int func_469()
 {
-    StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0, 0);
+    if (gm_ar_pre(0x1, 0, 0, 0, 0) == 0) // in the air run: in the air (v5)
+    {
+        StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0, 0);
+    }
     StatusModule(0x2713, 0x1, 0, 0, 0, 0, 0, 0x10, 0, 0);
     return 0;
 }
@@ -9985,6 +10082,10 @@ void func_488()
     {
         return 0x1;
     }
+    if (gm_ar_move_update(0)) // the air run's ground jump (v5)
+    {
+        return 0x1;
+    }
     if (WorkModule(0x15, 0x1e000099))
     {
         func_16(0xb, 0);
@@ -9992,7 +10093,7 @@ void func_488()
     }
     if (WorkModule(0x15, 0x1e000002))
     {
-        if (global18 == 0x2)
+        if (global18 == 0x2 && gm_ar_on == 0) // (air run's jump squat: in the air, v5)
         {
             func_16(0xe, 0);
             return;
@@ -10109,6 +10210,11 @@ void func_491()
 
 void func_492()
 {
+    if (gm_ar_jump) // the ground jump out of the air run leaves his double jump (v5)
+    {
+        gm_ar_jump = 0;
+        WorkModule(0x7, 0x1, 0x10000001);
+    }
     func_491();
     func_490(0xffffffff);
     func_78(func_493);
@@ -10334,8 +10440,11 @@ void func_500()
 
 void func_501()
 {
+    float var0;
+    var0 = MotionModuleF(0x1); // the Run motion's frame (air run, v5)
     func_502();
     rolloff_fall_speed(); // roll-off: speed carried off the ledge x rolloff_air_speed_mult() (universal mechanics)
+    gm_ar_fall_main(var0); // the air run: Run motion, X cap off (v5)
     func_78(func_503);
 }
 
@@ -10427,6 +10536,10 @@ void func_502()
 
 void func_503()
 {
+    if (gm_ar_fall_update()) // the air run (v5)
+    {
+        return 0x1;
+    }
     if (func_56())
     {
         return 0x1;
@@ -11628,7 +11741,7 @@ void func_582()
     int var4;
     float var5;
     int var6;
-    if (WorkModule(0x10, 0x2100000e) == 0)
+    if (WorkModule(0x10, 0x2100000e) == 0 && gm_ar_on == 0) // (air run: the Run motion, v5)
     {
         if (WorkModule(0x10, 0x2000004e) == 0)
         {
@@ -14097,6 +14210,7 @@ void func_715()
     }
     if (global18 == 0x2)
     {
+        gm_ar_leave(); // the air run when the stick holds forward, off any floor (v5)
         func_16(0xe, 0);
         return;
     }
@@ -14316,6 +14430,7 @@ void func_717()
     }
     if (global18 == 0x2)
     {
+        gm_ar_leave(); // the air run when the stick holds forward, off any floor (v5)
         func_16(0xe, 0);
         return;
     }
@@ -38117,4 +38232,447 @@ void rolloff_hold_update()
             global63 = 0;
         }
     }
+}
+
+// ===================================================================
+// Air run (Giga Mac v5, fighters/gigamac/README.md "Air run"): running off an edge (the stage's or a
+// platform's: the trigger is only "Dash / Run left the ground", whatever the floor) with the stick held
+// forward keeps him running in the air (Fall, playing the Run motion) at gm_ar_speed() a frame, while his
+// fall speeds up slowly: gravity gm_ar_grav_start() for gm_ar_hover() frames, then rising linearly to his
+// own gravity (param 0x3000018) over gm_ar_ramp() frames, max fall his own (0x3000019). gm_ar_t counts
+// the frames (paused in hitlag) and keeps counting through the moves started from the air run (ground
+// tilts / smashes / dash attack / jump squat / specials / air dodge, played in the air), so their fall
+// matches uninterrupted air running; when one ends, the stick forward resumes the air run, else Fall.
+// Moves (gm_ar_family): 1 ramp + air-run X speed, 2 ramp (the special moves him sideways itself),
+// 3 counted only (the special's own movement both ways), 4 the air dodge: his normal one (own gravity,
+// max fall and X cap; after it the ramp resumes at the frame whose fall speed is his: gm_ar_remap). Anything else ends the air run (gm_ar_shift,
+// before that status's pre). Landing: from Fall, Run with the stick forward, else the normal landing;
+// in a ground move, it goes on on the ground (kinetic / ground correction back to the move's own).
+// ===================================================================
+int   gm_ar_on;        // the air run (or a move out of it) is on
+int   gm_ar_t;         // frames since he ran off
+float gm_ar_dir;       // the way he runs: 1 right, -1 left
+int   gm_ar_out;       // frames in a row the stick hasn't held forward
+int   gm_ar_jump;      // the ground jump out of the air run (Jump's main sets the jump count)
+
+float gm_ar_speed()      { return WorkModuleF(0, 0x300000b); } // air-run X speed a frame: his run_speed_max (2.8)
+float gm_ar_grav_start() { return 0.004f; } // gravity while he barely sinks
+int   gm_ar_hover()      { return 20; }     // frames at gm_ar_grav_start()
+int   gm_ar_ramp()       { return 120; }    // frames for the gravity to rise to his own after that
+float gm_ar_hold_x()     { return 0.3f; }   // stick forward past this keeps the run
+float gm_ar_dash_x()     { return 0.7f; }   // A with the stick forward past this: dash attack; under it: forward tilt
+int   gm_ar_release()    { return 3; }      // frames the stick may leave forward before the run ends (a flick)
+
+int gm_ar_air()
+{
+    if (gm_ar_on && StatusModule(0x1) == 0x2)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+int gm_ar_fwd()
+{
+    if (global48 * gm_ar_dir >= gm_ar_hold_x())
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+int gm_ar_family(int s)
+{
+    if (s == 0xe || s == 0xa || s >= 0x27 && s <= 0x33 || s == 0x152 || s == 0x157 || s == 0x155)
+    {
+        return 0x1;
+    }
+    if (s == 0x22)
+    {
+        return 0x4; // the air dodge: his own, whole (own gravity / max fall, the X cap)
+    }
+    if (s == 0x15a || s == 0x15b || s == 0x15d)
+    {
+        return 0x2;
+    }
+    if (s == 0x3 || s == 0x4 || s == 0x153 || s == 0x15e || s == 0x15f || s == 0x160 || s == 0x158 || s == 0x164)
+    {
+        return 0x3;
+    }
+    return 0;
+}
+
+float gm_ar_g()
+{
+    float g;
+    int k;
+    g = gm_ar_grav_start();
+    k = gm_ar_t - gm_ar_hover();
+    if (k > 0)
+    {
+        if (k >= gm_ar_ramp())
+        {
+            return WorkModuleF(0, 0x3000018);
+        }
+        g += (WorkModuleF(0, 0x3000018) - g) * (float)k / (float)gm_ar_ramp();
+    }
+    return g;
+}
+
+// the ramp's gravity / the air-run X speed, for this frame (idempotent: every main calls it after its kinetic reset)
+void gm_ar_apply()
+{
+    int k;
+    if (!gm_ar_air())
+    {
+        return;
+    }
+    k = gm_ar_family(global4);
+    if (k == 0x1 || k == 0x2)
+    {
+        KineticModule(0xf, 0x1, -gm_ar_g());
+        KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+    }
+    if (k == 0x1)
+    {
+        // world X: gm_ar_dir is his facing when he ran off (PostureModuleF(0) in gm_ar_leave), the way he runs
+        KineticModule(0x11, 0x3, gm_ar_speed() * gm_ar_dir, KineticModuleF(0xb, 0x3));
+    }
+    if (k == 0x4)
+    {
+        KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
+        KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+        if (global64 == 0)
+        {
+            WorkModule(0x2711, 0x20000044);
+        }
+    }
+}
+
+// back into the air run after the air dodge: the ramp's frame whose fall speed (the ramp summed from frame 1)
+// first reaches his fall speed now, so the fall speed goes on from where it is
+void gm_ar_remap()
+{
+    float v;
+    float s;
+    int t;
+    v = -KineticModuleF(0x1, 0x1); // his vertical speed now (as the specials read it)
+    s = 0;
+    t = 0;
+    gm_ar_t = 0;
+    while (s < v && t < gm_ar_hover() + gm_ar_ramp() + 0x3c)
+    {
+        t++;
+        gm_ar_t = t;
+        s += gm_ar_g();
+    }
+    gm_ar_t = t;
+}
+
+void gm_ar_stop(int restore)
+{
+    if (!gm_ar_on)
+    {
+        return;
+    }
+    gm_ar_on = 0;
+    gm_ar_out = 0;
+    if (global64 == 0) // the roll-off's own lift stays its own
+    {
+        WorkModule(0x2711, 0x20000044);
+    }
+    if (restore && StatusModule(0x1) == 0x2)
+    {
+        KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
+        KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+    }
+}
+
+// Dash / Run left the ground (any floor): the air run when the stick holds forward
+void gm_ar_leave()
+{
+    gm_ar_on = 0;
+    gm_ar_jump = 0;
+    gm_ar_dir = PostureModuleF(0);
+    if (gm_ar_fwd())
+    {
+        gm_ar_on = 0x1;
+        gm_ar_t = 0;
+        gm_ar_out = 0;
+    }
+}
+
+// the status shift (func_6), before the new status's pre: a status outside the air run ends it (own gravity back)
+void gm_ar_shift()
+{
+    if (gm_ar_on && gm_ar_family(global4) == 0)
+    {
+        gm_ar_stop(0x1);
+    }
+}
+
+// per frame (func_82)
+void gm_ar_update()
+{
+    int s;
+    if (!gm_ar_on)
+    {
+        return;
+    }
+    s = global4;
+    if (gm_ar_family(s) == 0)
+    {
+        gm_ar_stop(0x1);
+        return;
+    }
+    if (StatusModule(0x1) == 0x2)
+    {
+        if (StopModule(0x1) == 0)
+        {
+            gm_ar_t++;
+        }
+        gm_ar_apply();
+        return;
+    }
+    if (s == 0xe || s == 0xa || s == 0x3 || s == 0x4 || s >= 0x27 && s <= 0x33)
+    {
+        return; // their loops land them (gm_ar_fall_update / gm_ar_move_update)
+    }
+    gm_ar_stop(0); // a special / the air dodge landed: the game's own landing
+}
+
+// Fall's main: resume the air run (Run motion, X cap off) when the stick holds forward, else plain Fall
+void gm_ar_fall_main(float run_frame)
+{
+    if (!gm_ar_air())
+    {
+        return;
+    }
+    if (global5 != 0x3 && global5 != 0x4 && !gm_ar_fwd())
+    {
+        gm_ar_stop(0x1);
+        return;
+    }
+    if (global5 != 0x4)
+    {
+        run_frame = 0;
+    }
+    if (global5 == 0x22)
+    {
+        gm_ar_remap();
+    }
+    if (PostureModuleF(0) * gm_ar_dir < 0) // a reverse tilt turned him: run the way he moves
+    {
+        PostureModule(0x2710);
+    }
+    func_22(0x12, run_frame, 1.0f);
+    WorkModule(0x2711, 0x2100000e);
+    WorkModule(0x2710, 0x20000044);
+    gm_ar_out = 0;
+    gm_ar_apply();
+}
+
+int gm_ar_go(int s)
+{
+    func_16(s, 0x1);
+    return 0x1;
+}
+
+// the air run's inputs (Fall, and the moves' cancel windows): see fighters/gigamac/README.md "Air run" for the table
+int gm_ar_actions()
+{
+    float x;
+    if (global24 & 0x1000 && func_72(global28))
+    {
+        return gm_ar_go(0x152); // neutral special (ground Straight Lunge)
+    }
+    if (global24 & 0x2000 && func_72(global25))
+    {
+        return gm_ar_go(0x153); // side special (ground Jolting Haymaker)
+    }
+    if (global24 & 0x8000 && func_72(global27))
+    {
+        return gm_ar_go(0x155); // down special (ground Slip Counter)
+    }
+    if (global24 & 0x4000 && func_72(global26))
+    {
+        gm_ar_stop(0x1);
+        return gm_ar_go(0x154); // up special: his own recovery, the air run ends
+    }
+    if (global24 & 0x400000)
+    {
+        return gm_ar_go(0x22); // his normal air dodge (no limit, as in Smash 4)
+    }
+    if (global24 & 0x20)
+    {
+        return gm_ar_go(0x31); // up smash
+    }
+    if (global24 & 0x40)
+    {
+        return gm_ar_go(0x2e); // down smash
+    }
+    if (global24 & 0x10)
+    {
+        return gm_ar_go(0x2b); // forward smash
+    }
+    if (global38 & 0x1)
+    {
+        if (global32 <= -run_tilt_y() && global47 < run_smash_flick())
+        {
+            return gm_ar_go(0x2e); // down smash by a down flick, as out of Run
+        }
+        if (global32 >= run_tilt_y())
+        {
+            return gm_ar_go(0x29); // up tilt
+        }
+        if (global32 <= -run_tilt_y())
+        {
+            return gm_ar_go(0x2a); // down tilt
+        }
+        x = global48 * gm_ar_dir;
+        if (x >= gm_ar_dash_x())
+        {
+            return gm_ar_go(0x27); // dash attack, as out of Run
+        }
+        if (x >= gm_ar_hold_x())
+        {
+            return gm_ar_go(0x28); // forward tilt (the stick half forward, as out of a walk)
+        }
+        gm_ar_stop(0x1);
+        return gm_ar_go(0x34); // stick neutral / back: his aerial, the air run ends
+    }
+    if (global24 & 0x4)
+    {
+        return gm_ar_go(0x29); // C-stick, tilt setting
+    }
+    if (global24 & 0x8)
+    {
+        return gm_ar_go(0x2a);
+    }
+    if (global24 & 0x2)
+    {
+        return gm_ar_go(0x28);
+    }
+    if (global24 & 0x200000 || global24 & 0x100000 && ControlModule(0x271c))
+    {
+        gm_ar_jump = 0x1;
+        return gm_ar_go(0xa); // his ground jump (JumpSquat); the Jump ends the air run, so once per air run
+    }
+    return 0;
+}
+
+// Fall's loop, first
+int gm_ar_fall_update()
+{
+    if (!gm_ar_on)
+    {
+        return 0;
+    }
+    if (global18 != 0x2) // landed
+    {
+        if (gm_ar_fwd())
+        {
+            gm_ar_stop(0);
+            func_16(0x4, 0); // Run (its init takes the air-run speed)
+            return 0x1;
+        }
+        gm_ar_stop(0);
+        return 0; // Fall's own landing
+    }
+    if (WorkModule(0x10, 0x21000001)) // fast fall: plain Fall
+    {
+        gm_ar_stop(0x1);
+        func_22(0x24, 0, 1.0f);
+        return 0;
+    }
+    if (gm_ar_actions())
+    {
+        return 0x1;
+    }
+    if (gm_ar_fwd())
+    {
+        gm_ar_out = 0;
+    }
+    else
+    {
+        gm_ar_out++;
+        if (gm_ar_out > gm_ar_release())
+        {
+            gm_ar_stop(0x1); // let go / pulled back: Fall with the speeds he has
+            func_22(0x24, 0, 1.0f);
+        }
+    }
+    return 0;
+}
+
+// a ground move out of the air run, first in its loop: landing (on the ground from here: the move's own kinetic
+// type / ground correction), the air run's inputs in its cancel window, its end (ends != 0) into Fall
+int gm_ar_move_update(int ends)
+{
+    if (!gm_ar_on)
+    {
+        return 0;
+    }
+    if (global18 != 0x2)
+    {
+        gm_ar_stop(0);
+        gm_ar_jump = 0;
+        if (global4 == 0x31)
+        {
+            KineticModule(0, 0x6);
+        }
+        else
+        {
+            KineticModule(0, 0xf);
+        }
+        if (global4 == 0x2a)
+        {
+            GroundModule(0x2710, 0x9);
+        }
+        else
+        {
+            GroundModule(0x2710, 0x2);
+        }
+        return 0;
+    }
+    gm_ar_apply();
+    if (CancelModule(0x2713) == 0x1 && gm_ar_actions())
+    {
+        return 0x1;
+    }
+    if (ends && MotionModule(0x2712) == 0x1)
+    {
+        func_16(0xe, 0);
+        return 0x1;
+    }
+    return 0;
+}
+
+// the ground moves' pre in the air run: air, FALL kinetics (gravity + air control, as an aerial), air correction
+int gm_ar_pre(int a5, int a6, int a7, int a8, int a9)
+{
+    if (gm_ar_air())
+    {
+        StatusModule(0x5, 0x2, 0x13, 0x5, 0, a5, a6, a7, a8, a9);
+        return 0x1;
+    }
+    return 0;
+}
+
+// the specials' air motions -> their ground ones while in the air run (func_107, global21: every func_22 / 23 / 24)
+int gm_ar_motion(int m)
+{
+    if (!gm_ar_air())
+    {
+        return m;
+    }
+    if (m == 0x241) { return 0x22d; } // N special charge
+    if (m == 0x245) { return 0x231; } // full-charge lunge
+    if (m == 0x249) { return 0x235; } // N special end
+    if (m == 0x24d) { return 0x239; } // uncharged punch
+    if (m == 0x255) { return 0x251; } // KO punch
+    if (m == 0x265) { return 0x25d; } // Jolting Haymaker
+    if (m == 0x28d) { return 0x285; } // Slip Counter
+    if (m == 0x291) { return 0x289; } // Slip Counter's hit
+    return m;
 }
