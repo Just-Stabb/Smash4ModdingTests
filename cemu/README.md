@@ -3718,6 +3718,10 @@ Checked here:
 - With NET unset the startup log is 0123's but for the 0123 line's added words (on, the default).
 - Run 69 (P200 - P201, `cemu/phase3/`) is the confirmation.
 
+Built with MSVC on Actions: run 47596082707 (commit 69a9cd9; every step passed). The artifact's `patches-applied.txt` lists
+0101 - 0124, `bats-included.txt` has P200 - P201 (the same bytes as `cemu/phase3/`), `built-from-commit.txt` says 69a9cd9, and
+`THIRD_PARTY_NOTICES.txt` is in it.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0124), fix conflicts,
