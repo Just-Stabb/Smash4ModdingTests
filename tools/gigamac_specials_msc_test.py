@@ -28,14 +28,19 @@ floor). Checked:
   0.8 in 0x1000006, the victim id in 0x11000005), Jostle off for the victim; the flag with nobody seen: still
   caught (the throw's link event goes to the linked fighter); no flag (a fighter in the capture by someone else's grab,
   a fighter in another status): no catch; a flag left from the leap: cleared by the punch's start; the catch window;
-- T: the throw: motion 0x26D at 0.8 (his ThrowLw: 45 frames -> 57 game frames); in the air his fall speed clamped to
+- T: the throw: motion 0x26D (his ThrowLw; v16: the wind-up to motion frame 9 at 0.8 / 3, held 9 frames, the slam to the
+  release (17) at 0.8 / 3, then 0.8: 107 game frames, the release on the 72nd; v15: 0.8 throughout, 56 / 23; the
+  victim's rate in the link event the one that meets him at the release; the quake kind 7 + rumble 0x12 at the release
+  and every 12 frames, 5 in all, none after; a KO after the release stops them, a hit before it starts none); in the air his fall speed clamped to
   -0.6 within a few frames (from the punch's dive), no drift; HIGH: stays in the air through the release frame,
   FallSpecial (0x10) at the end; LOW: lands mid-throw before the release, the status stays 0x15F through the
   release and to the motion's end (no landing status), its kinetics the ground's (MOTION 0xF, correction 2), Wait at
   the end; EDGE: lands, then the ground goes (a platform's edge) mid-throw: still 0x15F, the air kinetics back,
   FallSpecial at the end; interrupted (a hit: Damage 0x45 / a KO) mid-throw: the end lets the catch go
   (CatchModule 0x2711) and puts Jostle back;
-- W: the whiff: no catch -> the punch to its end -> FallSpecial; landing mid-punch -> 0x161; no catch hold, no link;
+- v16: no FallSpecial: the whiff, the throw in the air end in Fall (0xE), and he can act from it (jump, aerial, side /
+  up special, air dodge); no func_16(0x10) left in the side special's loops;
+- W: the whiff: no catch -> the punch to its end -> Fall (v16); landing mid-punch -> 0x161; no catch hold, no link;
 - shapes (with --pac / --vbn: his SpecialAirSBlow, frames 0 - 11, the shapes on their joints): the extended fist and
   forearm inside shape 2, the upper arm inside shape 1, his chest's front inside shape 0 (a projectile at chest height
   in front meets it); the back arm (RArmJ / RHandN), his back and his hips' back outside every shape.
@@ -52,8 +57,13 @@ import gigamac_airrun_msc_test as ar  # noqa: E402
 f2i, i2f = ar.f2i, ar.i2f
 FAILS = []
 APEX = {}
+THROWN = {}
 LEN = {0x25d: 30, 0x265: 30, 0x269: 47, 0x26d: 45, 0x271: 52}
 JUMP_RATE, BLOW_RATE, THROW_RATE = 0.625, 1.25, 0.8
+WIND_RATE = SLAM_RATE = 0.8 / 3.0  # v16: gm_ss_windup_rate / gm_ss_slam_rate
+PEAK, PAUSE = 9, 9                 # v16: gm_ss_peak (his hands' highest in ThrowLw) / gm_ss_pause
+QUAKE_KIND, QUAKE_EVERY, QUAKE_N, RUMBLE = 7, 12, 5, 0x12
+VICTIM_RATE = 17.0 / (PEAK / WIND_RATE + PAUSE + (17.0 - PEAK) / SLAM_RATE)
 RELEASE = 17                    # the throw's Throw_Applier / quake motion frame (tools/gigamac_side_special.py)
 PARAMS_F = {0x6000000: 1.2, 0x6000001: 1.5692, 0x6000002: 3.8, 0x6000003: 4.4308, 0x6000008: 0.015, 0x31: 0.12}
 PARAMS_I = {0x16000006: 0, 0x16000007: 16, 0x1600000a: 20, 0x1600000b: 8, 0x13000074: 0}
@@ -77,6 +87,7 @@ class Sim(ar.Sim):
         self.shapes = {0: 0, 1: 0, 2: 0}
         self.shield_log, self.stops, self.catch, self.links, self.jostle = [], [], [], [], []
         self.victim = None            # dict(x, y, st) in slot 1
+        self.quakes, self.rumbles = [], []   # (record count, kind)
         self.asked = []
         self.ints.update(PARAMS_I)
         self.floats_f = dict(PARAMS_F)
@@ -120,6 +131,12 @@ class Sim(ar.Sim):
                     self.victim['st'] = 0x44
             if op == 1:
                 return VICTIM_ID
+            return 0
+        if sid == 0xD and a and a[0] == 0x3:                             # CameraModule: QUAKE
+            self.quakes.append((len(self.trace), a[1]))
+            return 0
+        if sid == 0xE and a and a[0] == 0x2714:                          # ControlModule: Rumble
+            self.rumbles.append((len(self.trace), a[1]))
             return 0
         if sid == 0x47:                                                  # JostleModule
             self.jostle.append((len(self.trace), tuple(a)))
@@ -304,8 +321,8 @@ def guard_checks(c):
         run(s, 1)
         check('G: no more hitstop without the flag (%g)' % dmg, len(s.stops) == 1)
     s = start(c, air=True, height=200.0, floor=-1e9)
-    run(s, 200, until=lambda s, r: r['st'] == 0x10)
-    check('G: the whiff to FallSpecial: the guard point off', s.guard_off())
+    run(s, 200, until=lambda s, r: r['st'] in (0x10, 0xE))
+    check('G: the whiff to Fall (v16): the guard point off', s.guard_off())
 
 
 def catch_at(c, punch_frame, air=True, height=200.0, floor=-1e9, victim_dx=8.0, victim_dy=2.0, st=0x3f, flag=True):
@@ -332,8 +349,10 @@ def catch_checks(c):
     run(s, 2)
     ok = len(s.links) == 1 and s.links[0][1][:3] == (0x271b, 0xb, 0x7f)
     check('C: the link event once on the throw\'s first main frame: ThrownLw (0x7f)', ok, str(s.links))
-    check('C: the thrown rate 0.8 in 0x1000006, the victim id in 0x11000005',
-          abs(s.floats.get(0x1000006, 0) - 0.8) < 1e-6 and s.ints.get(0x11000005) == VICTIM_ID)
+    check('C: v16: the thrown rate %.4f in 0x1000006 (the victim\'s ThrownLw reaches the release with him), the victim '
+          'id in 0x11000005' % VICTIM_RATE,
+          abs(s.floats.get(0x1000006, 0) - VICTIM_RATE) < 1e-5 and s.ints.get(0x11000005) == VICTIM_ID,
+          '%.5f' % s.floats.get(0x1000006, 0))
     check('C: pushing off between him and the victim', any(a[:2] == (0, VICTIM_ID) for _t, a in s.jostle))
     s, tr = catch_at(c, 3, victim_dx=60.0)
     check('C: the flag with nobody seen near (60 away): still caught (the link event goes to the linked fighter), '
@@ -365,8 +384,28 @@ def throw_checks(c):
     s.vy = -7.477                                   # the punch's dive (its game script's Add/Set_Momentum)
     tt = run(s, 120, until=lambda s, r: r['st'] != 0x15f)
     th = [r for r in tt if r['st'] == 0x15f]
-    check('T: the throw\'s motion 0x26D at 0.8', s.trace[t0]['mot'] == 0x26d or th[0]['rate'] == THROW_RATE,
-          'rate %.2f' % th[0]['rate'])
+    check('T: the throw\'s motion 0x26D, v16: the wind-up at %.4f (0.8 / 3)' % WIND_RATE,
+          s.trace[t0]['mot'] == 0x26d and abs(th[0]['rate'] - WIND_RATE) < 1e-5, 'rate %.4f' % th[0]['rate'])
+    # v16: the phases (a record's rate is the one the frame advanced by)
+    rates = [round(r['rate'], 4) for r in th]
+    k_pause = first(th, lambda r: r['rate'] == 0.0)
+    n_pause = sum(1 for r in th if r['rate'] == 0.0)
+    k_slam = k_pause + n_pause if k_pause is not None else None
+    k_rel = first(th, lambda r: r['mf'] >= RELEASE)
+    pk = th[k_pause - 1]['mf'] if k_pause else None
+    check('T: v16: the wind-up to motion frame %d (his hands\' highest) at 0.8 / 3, then held %d frames (rate 0) at %.2f'
+          % (PEAK, PAUSE, pk or -1), k_pause is not None and n_pause == PAUSE and
+          all(abs(x - WIND_RATE) < 1e-4 for x in rates[:k_pause]) and PEAK <= th[k_pause]['mf'] < PEAK + WIND_RATE + 1e-4
+          and len(set(round(r['mf'], 5) for r in th[k_pause:k_slam])) == 1, str(rates[:4]))
+    check('T: v16: the slam at 0.8 / 3 to the release (motion %d), then 0.8 to the end' % RELEASE,
+          k_rel is not None and all(abs(x - SLAM_RATE) < 1e-4 for x in rates[k_slam:k_rel]) and
+          all(abs(x - THROW_RATE) < 1e-4 for x in rates[k_rel + 1:-1]), str(rates[k_slam - 1:k_slam + 2]) + ' ... ' +
+          str(rates[k_rel - 1:k_rel + 3]))
+    old_rel, old_len = math.ceil(RELEASE / THROW_RATE), math.ceil((LEN[0x26d] - 1) / THROW_RATE)
+    THROWN['release'], THROWN['len'], THROWN['old'] = k_rel + 1, len(th), (old_rel + 1, old_len + 1)
+    vic = VICTIM_RATE * (k_rel + 1)
+    check('T: v16: the victim\'s ThrownLw at %.4f reaches the release frame with him (motion %.2f at his release, game '
+          'frame %d of the throw)' % (VICTIM_RATE, vic, k_rel + 1), abs(vic - RELEASE) <= VICTIM_RATE + 0.1)
     k = first(th, lambda r: r['vy'] >= -0.6 - 0.05)
     check('T: in the air the fall speed clamped to -0.6 within 6 frames (from -7.5)', k is not None and k <= 6,
           'frame %s, vy %s' % (k, [round(r['vy'], 2) for r in th[:8]]))
@@ -374,9 +413,22 @@ def throw_checks(c):
     rel = first(th, lambda r: r['mf'] >= RELEASE)
     check('T: HIGH: in the air on the release frame (motion %d, %d frames in)' % (RELEASE, rel),
           rel is not None and th[rel]['sit'] == 2)
-    want = math.ceil((LEN[0x26d] - 1) / THROW_RATE)
-    check('T: HIGH: the throw lasts its motion (%d frames) then FallSpecial' % want,
-          abs(len(th) - want) <= 1 and tt[-1]['st'] == 0x10, '%d frames, then 0x%x' % (len(th), tt[-1]['st']))
+    want = (math.ceil(PEAK / WIND_RATE) + PAUSE + math.ceil((RELEASE - PEAK) / SLAM_RATE) +
+            math.ceil((LEN[0x26d] - 1 - RELEASE) / THROW_RATE))
+    check('T: HIGH: the throw lasts its motion (%d frames, v16) then Fall (0xE, v16: not FallSpecial)' % want,
+          abs(len(th) - want) <= 1 and tt[-1]['st'] == 0xE, '%d frames, then 0x%x' % (len(th), tt[-1]['st']))
+    check('T: HIGH: the gentle fall through the whole longer throw (never below -0.6)',
+          all(r['vy'] >= -0.6 - 1e-6 for r in th[k + 1:]) and th[-1]['sit'] == 2)
+    check('T: the guard point off through the whole throw', all(not r['guard'] for r in th))
+    # v16: the quake / rumble from the release: kind 7 every 12 frames, 5 times, nothing after
+    run(s, 80)
+    q = [(t - (t0 + k_rel), kd) for t, kd in s.quakes if kd == QUAKE_KIND]
+    rb = [(t - (t0 + k_rel), kd) for t, kd in s.rumbles if kd == RUMBLE]
+    wantq = [(1 + QUAKE_EVERY * i, QUAKE_KIND) for i in range(QUAKE_N)]
+    check('T: v16: the quake: kind %d at the release then every %d frames, %d in all (to %d frames after), nothing after '
+          '(80 frames on, in Fall / landed): %s' % (QUAKE_KIND, QUAKE_EVERY, QUAKE_N, QUAKE_EVERY * (QUAKE_N - 1), q),
+          q == wantq)
+    check('T: v16: the rumble 0x12 with each quake', rb == [(t, RUMBLE) for t, _k in wantq], str(rb))
     check('T: HIGH: no drift (X slows)', all(abs(th[i + 1]['vx']) <= abs(th[i]['vx']) + 1e-6 for i in range(len(th) - 1)))
     # LOW: lands mid-throw, before the release
     s, tr = catch_at(c, 3, floor=0.0)
@@ -387,9 +439,10 @@ def throw_checks(c):
     rel = first(th, lambda r: r['mf'] >= RELEASE)
     check('T: LOW: lands mid-throw before the release (frame %s, release %s)' % (land, rel),
           land is not None and rel is not None and land < rel)
-    check('T: LOW: no status change at the landing: 0x15F through the release to the motion\'s end',
+    check('T: LOW: no status change at the landing: 0x15F through the release to the motion\'s end (v16\'s length)',
           [hex(x) for x in sorted(set(r['st'] for r in tt[:-1]))] == ['0x15f'] and abs(len(th) - want) <= 1,
           '%d frames' % len(th))
+    check('T: LOW: the quake at the release on the ground too', [kd for _t, kd in s.quakes][:1] == [QUAKE_KIND])
     check('T: LOW: the ground\'s kinetics after the landing (MOTION 0xF, correction 2), Wait at the end',
           s.kin == 0xf and s.corr == 0x2 and s.asked[-1] == 0x0, 'kin 0x%x corr %d end 0x%x' % (s.kin, s.corr,
                                                                                                    s.asked[-1]))
@@ -401,9 +454,9 @@ def throw_checks(c):
     s.floor, s.sit = -1e9, 2                         # walked off: the platform's edge
     tt += run(s, 120, until=lambda s, r: r['st'] != 0x15f)
     th = [r for r in tt if r['st'] == 0x15f]
-    check('T: EDGE: landed, then off the edge: still 0x15F to the motion\'s end, FallSpecial after',
-          landed and abs(len(th) - want) <= 1 and tt[-1]['st'] == 0x10, '%d frames, end 0x%x' % (len(th), tt[-1]['st']))
-    check('T: EDGE: the air kinetics back (correction 5, gentle gravity)', s.corr == 0x5 or tt[-1]['st'] == 0x10)
+    check('T: EDGE: landed, then off the edge: still 0x15F to the motion\'s end, Fall (v16) after',
+          landed and abs(len(th) - want) <= 1 and tt[-1]['st'] == 0xE, '%d frames, end 0x%x' % (len(th), tt[-1]['st']))
+    check('T: EDGE: the air kinetics back (correction 5, gentle gravity)', s.corr == 0x5 or tt[-1]['st'] == 0xE)
     # interrupted: a hit on him / a KO mid-throw
     for label, st in (('a hit (Damage 0x45)', 0x45), ('a KO (Dead 0xB1)', 0xB1)):
         s, tr = catch_at(c, 3)
@@ -414,12 +467,36 @@ def throw_checks(c):
         check('T: interrupted by %s: the catch let go (0x2711), pushing back on' % label,
               [o for _t, o in s.catch] == [0x2711] and any(a[:2] == (0, 0x50000000) for _t, a in s.jostle),
               str(s.catch))
+        run(s, 150)
+        check('T: interrupted by %s before the release: no release quake (kind 7) at all' % label,
+              not [k for _t, k in s.quakes if k == QUAKE_KIND], str(s.quakes))
+    # v16: interrupted after the release: a KO stops the re-issues at once; a hit lets them finish (5 in all, then none)
+    for label, st, n_want in (('a KO (Dead 0xB1)', 0xB1, 1), ('a hit (Damage 0x45)', 0x45, QUAKE_N),
+                              ('respawning (Rebirth 0xB2)', 0xB2, 1)):
+        s, tr = catch_at(c, 3)
+        run(s, 200, until=lambda s, r: s.quakes)
+        run(s, 3)
+        s.shift(st)
+        run(s, 120)
+        q7 = [x for x in s.quakes if x[1] == QUAKE_KIND]
+        check('T: v16: %s after the release: %d release quake(s) in all, none after (%s)' % (label, n_want, s.quakes),
+              len(q7) == n_want)
 
 
 def whiff_checks(c):
     s = start(c, air=True, height=300.0, floor=-1e9)
-    tt = run(s, 200, until=lambda s, r: r['st'] == 0x10)
-    check('W: no catch: the punch to its end -> FallSpecial (0x10)', tt[-1]['st'] == 0x10)
+    tt = run(s, 200, until=lambda s, r: r['st'] in (0x10, 0xE))
+    check('W: no catch: the punch to its end -> Fall (0xE; v16: not FallSpecial 0x10)', tt[-1]['st'] == 0xE)
+    # v16: from that Fall he can act (Fall's own loop: a jump with a jump left, an aerial, a special, an air dodge)
+    for label, kw in (('a jump (the jump button)', dict(cmd=0x200000, held=('jump',))), ('an aerial (A)', dict(cmd=0x1)),
+                      ('side special again', dict(cmd=0x2000)), ('up special', dict(cmd=0x4000)),
+                      ('an air dodge', dict(cmd=0x400000))):
+        s2 = start(c, air=True, height=300.0, floor=-1e9)
+        run(s2, 200, until=lambda s, r: r['st'] == 0xE)
+        r2 = run(s2, 2, **kw)
+        got = [r['st'] for r in r2]
+        check('W: v16: out of that Fall %s comes out: %s' % (label, [hex(x) for x in got]),
+              any(x not in (0xE, 0x10) for x in got))
     check('W: no catch hold, no link event', not s.catch and not s.links)
     s = start(c, air=True, height=40.0, floor=0.0)
     run(s, 120, until=lambda s, r: r['st'] == 0x160)
@@ -506,6 +583,17 @@ def main():
     whiff_checks(c)
     if pac and vbn:
         shapes_checks(pac, vbn)
+    import re
+    src = open(c).read()
+    body = {}
+    for fn in ('func_2283', 'func_2292', 'func_2296', 'gm_ss_throw_loop'):
+        m = re.search(r'\n[a-z]+ %s\(\)\n\{(.*?)\n\}' % fn, src, re.S)
+        body[fn] = m.group(1) if m else ''
+    check('v16: no side special status goes to FallSpecial (no func_16(0x10) in the leap / punch / landing / throw '
+          'loops)', all(b and 'func_16(0x10' not in b for b in body.values()), str({k: bool(v) for k, v in body.items()}))
+    if THROWN:
+        print('     the throw (from its first frame): the release on game frame %d (v15: %d), %d frames in all (v15: %d)'
+              % (THROWN['release'], THROWN['old'][0], THROWN['len'], THROWN['old'][1]))
     print('%d failure(s)' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

@@ -1787,6 +1787,7 @@ void func_82()
     gm_ar_update(); // the air run's counter / ramp (v5)
     gm_bomb_update(); // the step explosion's charge (v8)
     gm_solid_update(); // solid while walking (v15)
+    gm_ss_quake_update(); // the side special throw's long quake (v16)
     rolloff_hold_update(); // roll-off: the air speed cap off while the stick holds the way he moves (universal mechanics)
 }
 
@@ -15743,6 +15744,18 @@ int gm_walk_delay()
 // 0 a footstool with its reaction (vanilla), 1 a footstool with none, 2 no footstool at all
 int gm_walk_tread() { return 2; }
 
+// v16 (the user: "make it so that Giga Mac's walk only uses the most forward walk speed, rather than having different
+// speeds"): the stick's X as Little Mac's walk code (func_774) reads it, for a tilt in the walk range (at least the
+// walk threshold, common 0x2000001): full (1.0) its way. Under the threshold (let go) it is as it was
+float gm_walk_full(float x)
+{
+    if (x < 0.0f)
+    {
+        return -1.0f;
+    }
+    return 1.0f;
+}
+
 // The walk's exec: Little Mac's (func_767: the stick's walk speed, the animation's rate proportional to it), then in
 // a delay the rate 1.0 whatever the tilt (he stands still: TransN is flat there), and in the last delay's last frame
 // the motion restarted at frame 0, so the loop never jumps TransN back (the walk moves by the MOTION kinetic type).
@@ -15967,6 +15980,12 @@ void func_774(float arg0, float arg1, float arg2, float arg3, float arg4, int ar
     float var16;
     float var17;
     var8 = ControlModuleF(0);
+    if (arg7 == 0x1 && func_13(var8) >= WorkModuleF(0, 0x2000001))
+    {
+        // v16 (Giga Mac's walk, the only arg7 1 caller): any tilt in the walk range walks as at full tilt (the speed,
+        // its build-up and the animation's rate are the full tilt's)
+        var8 = gm_walk_full(var8);
+    }
     var9 = arg2 / arg1;
     var10 = arg3 / arg1;
     var11 = var8 * var9 * arg6;
@@ -37495,7 +37514,7 @@ void func_2292()
     }
     if (MotionModule(0x2712))
     {
-        func_16(0x10, 0);
+        func_16(0xe, 0); // v16: Fall (was FallSpecial 0x10): he can act after the side special
         return 0x1;
     }
 }
@@ -37548,7 +37567,7 @@ void func_2296()
         }
         else
         {
-            func_16(0x10, 0);
+            func_16(0xe, 0); // v16: Fall (was FallSpecial 0x10)
         }
         return 0x1;
     }
@@ -38994,7 +39013,7 @@ int gm_bomb_live;     // the explosion's hitboxes: Walk frames they have left (0
 float gm_bomb_prev;   // Walk's motion frame at its last exec (-1: a new walk)
 int gm_bomb_armor;    // 1 once this walk's first stride has moved him: the 18 % armor is on until he leaves Walk
 int gm_bomb_cue_s;    // the status the full-charge glow was last requested in (-1: off)
-int gm_bomb_ss;       // v15: 1 from his side special's start to its end (FallSpecial after it included): kept in the air
+int gm_bomb_ss;       // v15: 1 from his side special's start to its end (v16: the Fall after it included): kept in the air
 
 int gm_bomb_max() { return 1200; }          // 20 s: the full explosion
 int gm_bomb_cue() { return 1; }             // 1: the full-charge glow (the smash-charge flicker, 0x19); 0: none
@@ -39416,12 +39435,13 @@ void gm_bomb_update()
     int sit;
     s = global4;
     sit = StatusModule(0x1);
-    // v15: kept through the side special (and the FallSpecial it ends in) in the air: not built there, not dropped
+    // v15: kept through the side special (and the FallSpecial it ends in) in the air: not built there, not dropped;
+    // v16: it ends in Fall (0xE): kept through that Fall to the landing (any other air status after it: reset)
     if (gm_bomb_ss_status(s))
     {
         gm_bomb_ss = 0x1;
     }
-    else if (s != 0x10)
+    else if (s != 0x10 && s != 0xe)
     {
         gm_bomb_ss = 0;
     }
@@ -39770,6 +39790,9 @@ int gm_ss_link;     // 0x15F: the thrown link event sent
 int gm_ss_sit;      // 0x15F: the situation it last set his kinetics for (a landing / the ground going, in place)
 int gm_ss_guard;    // the guard point's shapes on
 int gm_ss_target;   // the slot caught (-1: none)
+int gm_ss_ph;       // v16: 0x15F's phase: -1 the wind-up, > 0 the pause (frames left), 0 the slam, -2 after the release
+int gm_ss_qk;       // v16: the release's quake: re-issues left (0: none)
+int gm_ss_qn;       // v16: frames to its next re-issue
 
 float gm_ss_slow() { return 2.0f; }           // the startup's slow-down: the jump takes twice as long, the same arc
 float gm_ss_jump_rate() { return 0.625f; }     // the jump's motion rate: the custom's 1 / 0.8 (1.25), / gm_ss_slow()
@@ -39779,7 +39802,25 @@ float gm_ss_guard_end() { return 12.0f; }      // the punch's motion frame its g
 float gm_ss_find() { return 36.0f; }           // the slot caught: the nearest in the capture within |dx| + |dy| of
 float gm_ss_grab_x() { return 8.0f; }          // his grab point: forward of him
 float gm_ss_grab_y() { return 6.0f; }          // and up
-float gm_ss_throw_rate() { return 0.8f; }      // the command throw: his ThrowLw animation at 0.8
+float gm_ss_throw_rate() { return 0.8f; }      // the command throw: his ThrowLw animation at 0.8 (v16: after the release)
+// v16 (the user: "add a small pause and increase the startup of the throw from side special, maybe around 3x slower
+// with his arms up"): ThrowLw's motion frames 0 - gm_ss_peak() (the wind-up to his hands' highest, frame 9: LHandN
+// 25.2, RHandN 23.8 up in main.pac's animation) at gm_ss_windup_rate(), held there gm_ss_pause() frames (rate 0), the
+// slam on to the release (Throw_Applier, gm_ss_release()) at gm_ss_slam_rate(), then gm_ss_throw_rate()
+float gm_ss_windup_rate() { return 0.26666667f; } // 0.8 / 3
+float gm_ss_slam_rate() { return 0.26666667f; }   // 0.8 / 3 (the whole startup to the release 3x slower)
+float gm_ss_peak() { return 9.0f; }
+int gm_ss_pause() { return 9; }
+float gm_ss_release() { return 17.0f; }            // tools/gigamac_side_special.py THROW_RELEASE
+// v16 ("make the spike's screen shake stronger and last longer"): at the release the POW Block's quake (kind 7: the
+// highest kind, which the camera shows over any other; ACMD's XL kind 6 is below it) and the strong rumble (0x12),
+// both again every gm_ss_quake_every() frames (a one-shot restarts from its start; kind 7 can't restart for 11
+// frames), gm_ss_quake_n() times in all (the release, then 12, 24, 36, 48 frames after it); nothing after the last
+// (a one-shot ends by itself), nothing more once he is KO'd
+int gm_ss_quake_kind() { return 7; }
+int gm_ss_quake_every() { return 12; }
+int gm_ss_quake_n() { return 5; }
+int gm_ss_rumble() { return 0x12; }
 float gm_ss_fall() { return 0.6f; }            // the gentle fall while throwing in the air (max fall speed)
 float gm_ss_fall_acc() { return 0.025f; }      // its gravity
 float gm_ss_clamp() { return 0.5f; }           // a frame: his fall speed moves this much of the way to -gm_ss_fall()
@@ -39962,8 +40003,9 @@ void gm_ss_throw_start()
     func_2248();
     gm_ss_link = 0;
     gm_ss_sit = global18;
-    WorkModule(0, gm_ss_throw_rate(), 0x1000006);    // the thrown motion's rate (the Throw status's 0x1000006)
-    func_22(0x26d, 0, gm_ss_throw_rate());
+    gm_ss_ph = -1;
+    WorkModule(0, gm_ss_victim_rate(), 0x1000006);   // the thrown motion's rate (the Throw status's 0x1000006)
+    func_22(0x26d, 0, gm_ss_windup_rate());          // v16: the slow wind-up
     if (global18 == 0)
     {
         gm_ss_throw_ground();
@@ -39973,6 +40015,76 @@ void gm_ss_throw_start()
         gm_ss_throw_air();
     }
     func_78(gm_ss_throw_loop);
+}
+
+// v16: the rate sent with the link event (the victim's ThrownLw): the one that brings its motion to the release frame
+// with his (the wind-up, the pause, the slam: release / their game frames), so they meet at the release
+float gm_ss_victim_rate()
+{
+    return gm_ss_release() / (gm_ss_peak() / gm_ss_windup_rate() + (float)gm_ss_pause()
+        + (gm_ss_release() - gm_ss_peak()) / gm_ss_slam_rate());
+}
+
+// v16: 0x15F every frame (its loop): the wind-up, the pause at its peak, the slam, the release's rate and quake
+void gm_ss_throw_phase()
+{
+    float f;
+    f = MotionModuleF(0x1);
+    if (gm_ss_ph == -1)
+    {
+        if (f >= gm_ss_peak())
+        {
+            MotionModule(0x4, 0);
+            gm_ss_ph = gm_ss_pause();
+        }
+    }
+    else if (gm_ss_ph > 0)
+    {
+        gm_ss_ph -= 1;
+        if (gm_ss_ph == 0)
+        {
+            MotionModule(0x4, gm_ss_slam_rate());
+        }
+    }
+    else if (gm_ss_ph == 0 && f >= gm_ss_release())
+    {
+        MotionModule(0x4, gm_ss_throw_rate());
+        gm_ss_ph = -2;
+        gm_ss_quake_start();
+    }
+}
+
+void gm_ss_quake_hit()
+{
+    CameraModule(0x3, gm_ss_quake_kind());
+    ControlModule(0x2714, gm_ss_rumble(), 0);
+    gm_ss_qn = gm_ss_quake_every();
+}
+
+void gm_ss_quake_start()
+{
+    gm_ss_quake_hit();
+    gm_ss_qk = gm_ss_quake_n() - 1;
+}
+
+// every frame (func_82), any status: the release's quake re-issued (gm_ss_quake_n() in all); off at a KO / respawn
+void gm_ss_quake_update()
+{
+    if (gm_ss_qk <= 0)
+    {
+        return;
+    }
+    if (global4 == 0xb1 || global4 == 0xb2 || global4 == 0x14c || global4 == 0x14f)
+    {
+        gm_ss_qk = 0;
+        return;
+    }
+    gm_ss_qn -= 1;
+    if (gm_ss_qn <= 0)
+    {
+        gm_ss_quake_hit();
+        gm_ss_qk -= 1;
+    }
 }
 
 // the thrown link event (the Throw status's func_1081, ThrownLw): the victim -> Thrown, held at his ThrowN until the
@@ -40018,6 +40130,7 @@ int gm_ss_throw_loop()
     {
         gm_ss_send();
     }
+    gm_ss_throw_phase(); // v16
     if (MotionModule(0x2712))
     {
         if (global18 == 0)
@@ -40026,7 +40139,7 @@ int gm_ss_throw_loop()
         }
         else
         {
-            func_16(0x10, 0);
+            func_16(0xe, 0); // v16: Fall (was FallSpecial 0x10)
         }
         return 0x1;
     }

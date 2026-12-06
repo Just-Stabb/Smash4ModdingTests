@@ -4285,3 +4285,19 @@ docs/acmd-extra-commands.md "Notes" (Status_Set / Hitstun_Set) and "Effect_Loop"
 - **Not read**: whether items' own ACMD runs with an AttackModule at accessor +0x50 (the commands' handlers check the
   pointers and do nothing otherwise); the launch rate (a match setting) is applied after this function (the Hitbox
   Viewer's calculator follows Sm4sh-Calculator there, not a reading).
+
+## Camera quakes (QUAKE / CameraModule(3)), read for GigaMac v16
+
+- ACMD `QUAKE(kind)` (hash 0x5BE12AD0, index 0x1BA, handler `0x02BD9E64`) and MSC `CameraModule(3, kind)` /
+  `CameraModule(0x2710, kind)` (MSC sys 0xD -> `0x030B2930`, accessor `+0x30`, handler vt `+0x1E4` = `0x02C160EC`) call
+  the CameraModule's vt `+0x1C4` (`0x02C16D98`; the fighters' vtable `0x101040A8`) with the kind only. MSC
+  `CameraModule(3, kind, x, y, z)` (5 values) is vt `+0x1CC` (the positional request). `QUAKE_STOP(kind)` (0x65F38512,
+  index 0x1BB, `0x02BD9EE0`) is vt `+0x1D4` (`0x02C16E9C`); the MSC handler has no stop.
+- Kind 1 sets the module's byte `+0xD` (the continuous loop; QUAKE_STOP(1) clears it). Kinds 2 - 7 go to the global quake
+  manager (`0x02D29634()` vt `+0x94`) `0x02D39248(mgr, kind, pos)`: per kind a bit in `+0x294`, a start count and an
+  elapsed time (`+0x274` ...), the kind's camera animation (`+0x2B4` + 4 x (kind - 1)) restarted from 0. A kind asked again
+  less than 6 (2, 3), 7 (4) or 11 (5 - 7) frames after its start is ignored. Animations: `motion/camera/quake_camera/`
+  `s_loop`, `s`, `s`, `m`, `l`, `xl`, `pow_block` for kinds 1 - 7 (table `0x1011EF20`).
+- The update (`0x02D38F8C` on) plays only the highest active kind (kind 2 scaled by 0.5): quakes don't add up.
+- ACMD `Rumble(Kind, StartFrame)` (0x406D24BC, `0x02BD9664`) is `ControlModule(0x2714, kind, frame)` (ControlModule's MSC
+  handler vt `+0x2F4`).

@@ -1081,6 +1081,32 @@ def v15_checks(s):
             got = s.update(0x19 if last[0] == 0x10 else last[0], 0, n=5)
             check('side special, %s: on the ground after it, the charge builds again (%d -> %d)' % (name, base, got),
                   got == base + 5)
+    # v16: the side special ends in Fall (0xE): kept through that Fall to the landing, then it builds; another air status
+    # out of that Fall: reset as any air status; a Fall not straight after the side special: reset as before
+    for name, seq, want in (
+            ('whiff, then Fall, then landing', [(0x153, 0, 1), (0x15E, 2, 38), (0x160, 2, 30), (0xE, 2, 40)], 701),
+            ('the throw in the air, then Fall', [(0x153, 0, 1), (0x15E, 2, 20), (0x160, 2, 4), (0x15F, 2, 107),
+                                                 (0xE, 2, 30)], 701)):
+        s.gset('gm_bomb_t', 0)
+        s.update(0x0, 0, n=700)
+        got = [s.update(st, sit, n) for st, sit, n in seq]
+        land = s.update(0x16, 0, n=5)
+        check('v16: side special, %s: kept (%s), builds after the landing (%d)' % (name, got, land),
+              all(v == want for v in got) and land == want + 5)
+    for name, nxt in (('a double jump (JumpAerial 0xB)', 0xB), ('an aerial (AttackAir 0x33)', 0x33),
+                      ('an air dodge (EscapeAir 0x22)', 0x22), ('up special (0x162)', 0x162)):
+        s.gset('gm_bomb_t', 0)
+        s.update(0x0, 0, n=700)
+        for st, sit, n in [(0x153, 0, 1), (0x15E, 2, 38), (0x160, 2, 30), (0xE, 2, 5)]:
+            s.update(st, sit, n)
+        got = s.update(nxt, 2, n=1)
+        got2 = s.update(0xE, 2, n=10)
+        check('v16: out of the side special\'s Fall, %s: reset as any air status (%d), and the Fall after it too (%d)'
+              % (name, got, got2), got == 0 and got2 == 0)
+    s.gset('gm_bomb_t', 0)
+    s.update(0x0, 0, n=700)
+    got = s.update(0xE, 2, n=3)
+    check('v16: a Fall not straight after the side special (walked off): reset as before (%d)' % got, got == 0)
     s.gset('gm_bomb_t', 0)
     s.update(0x0, 0, n=700)
     s.update(0x154, 2, n=20)

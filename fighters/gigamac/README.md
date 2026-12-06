@@ -1647,6 +1647,117 @@ reach `gm_bomb_shield_start(rb)` and the windbox's shield cap); a shield 100 in 
   assumed put back by its own collision; a fighter pushed by set_pos keeps its own speed.
 - The explosion's visual: the fit is Nintendo's crate pairing (9.6 per unit of size); the particle run says about 11.
 
+## GigaMac v16: the command throw's slow wind-up and pause; a longer, stronger spike quake; no special fall; full-tilt walk
+
+The user's words: "Can add a small pause and increase the startup of the throw from side special, maybe around 3x slower
+with his arms up?"; "Also make the spike's screen shake stronger and last longer"; "And please remove the special fall
+from side special and remove it after the throw"; then, asked about a limit: "There doesn't need to be a side special
+limit because it sends him down extremely fast with high recovery if it whiffs"; "Also please make it so that Giga Mac's
+walk only uses the most forward walk speed, rather than having different speeds". MSC only (no exe, ACMD or param change).
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/gigamac/gigamac.c -o gigamac.mscsb
+    python3 tools/gigamac_specials_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c --pac main.pac --vbn model.vbn
+    python3 tools/gigamac_walk_msc_test.py gigamac.mscsb fighter_param.bin
+    python3 tools/gigamac_bomb_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c fighter_param.bin
+
+### The throw's wind-up and pause (`gm_ss_throw_phase`, 0x15F's loop)
+
+- **The arms-up peak:** ThrowLw's (slot 0x26D in v8's main.pac) hands are highest at **motion frame 9** (LHandN 25.2,
+  RHandN 23.8 above his feet; 24.9 / 23.1 at 8, 24.8 / 23.9 at 10), then come down for the slam (20.4 at 12, -2.8 at 14).
+  Measured with `omo.world` on his skeleton (model.vbn), frames 0 - 44.
+- **Phases** (motion frames): 0 - 9 at **0.8 / 3 = 0.2667** (`gm_ss_windup_rate()`), held at 9 for **9 game frames**
+  (`gm_ss_pause()`, rate 0), 9 - 17 (the slam to the release, Throw_Applier) at **0.2667** (`gm_ss_slam_rate()`: the
+  whole startup to the release is 3x slower, as asked), then **0.8** (`gm_ss_throw_rate()`, as v14) to the end. Each is
+  one constant.
+- **Timing** (game frames from the throw's first frame, the specials test's run): **the release on frame 72 (v15: 23)**;
+  **107 frames in all (v15: 56)**. The spike (Throw_Applier) and the ACMD's XL quake still come on the release's motion
+  frame, whatever the rate.
+- **The victim:** the link event sends the victim's ThrownLw rate in work float 0x1000006 (the common Throw status does
+  the same with its own rate). v16 sends **0.2337** = 17 / (9 / 0.2667 + 9 + 8 / 0.2667) = the rate that brings the
+  victim's motion to the release frame on his release frame (the test: motion 16.8 - 17.0 at his release). Its position
+  follows his ThrowN joint (the capture's link) through the whole wind-up and pause in any case. If the game instead
+  links the victim's motion to his frame by frame, it is exactly in sync. Which of the two happens isn't traced.
+- In the air the gentle fall (-0.6 max) runs through the whole longer throw (up to about 64 units fallen). Landing
+  mid-throw still doesn't stop it. The guard point stays off through it.
+
+### The spike's screen shake (the exe, read in v7's / the KB exe)
+
+- `QUAKE(kind)` (ACMD, handler `0x02BD9E64`) and MSC `CameraModule(3, kind)` / `CameraModule(0x2710, kind)` (handler
+  `0x02C160EC`) both call the fighter CameraModule's vt `+0x1C4` (`0x02C16D98`, vtable `0x101040A8`). It takes only the
+  kind: no strength or length argument. `QUAKE_STOP` is vt `+0x1D4` (`0x02C16E9C`, ACMD only; MSC has no stop).
+- Kind 1 only sets a flag on his module (`+0xD`): the continuous loop that needs QUAKE_STOP(1). Kinds 2 - 7 go to the
+  global quake manager `0x02D39248`, which plays a camera animation per kind from `motion/camera/quake_camera/` (string
+  table `0x1011EF20`): 1 `s_loop`, 2 and 3 `s` (2 at half strength: the update scales it by 0.5), 4 `m`, 5 `l`, 6 `xl`,
+  7 `pow_block`.
+- **No stacking:** the update (`0x02D38F8C` on) shows only the highest active kind; others running at the same time aren't
+  added. Asking a kind again restarts its animation from frame 0, unless it started less than 6 (kinds 2 / 3), 7 (4) or
+  11 (5 - 7) frames ago (then it is ignored; `0x1011EF14` - `0x1011EF1C`).
+- **The amplitude and length of each kind are its camera animation's** (the `quake_camera/<kind>` files): they aren't
+  in the exe or in this repository's files, so they aren't measured here. By the game's own order kind 7 (the POW Block's)
+  is above XL (6).
+- **v16:** at the release (the throw's loop, the frame after the ACMD's XL) **kind 7 + the strong rumble 0x12**
+  (`ControlModule(0x2714, 0x12, 0)` = ACMD `Rumble(Kind=0x12)`, handler `0x02BD9664`). Both again **every 12 frames**
+  (past kind 7's 11-frame lockout), **5 times in all** (release + 0, 12, 24, 36, 48). So the shake runs 48 frames plus one
+  POW Block animation, against v15's one XL animation, with five rumbles against one. Constants: `gm_ss_quake_kind()`,
+  `gm_ss_quake_every()`, `gm_ss_quake_n()`, `gm_ss_rumble()`.
+- **It always stops:** only one-shot kinds are used (each animation ends by itself). The re-issues run in the per-frame
+  hook (`gm_ss_quake_update`) whatever status he is in, stop after the 5th, and stop at once at a KO / respawn (Dead,
+  Rebirth, the wait, Entry). A hit or KO before the release starts none.
+
+### No special fall after the side special
+
+- Every way the side special ended in FallSpecial (0x10) now goes to **Fall (0xE)**: the whiffed punch's end
+  (`func_2292`), the throw's end in the air (`gm_ss_throw_loop`), and the punch landing (0x161) when its end comes in the
+  air (`func_2296`). From that Fall everything comes out as from any Fall (tested: double jump, aerial, side special
+  again, up special, air dodge), and he lands with the normal landing (no LandingFallSpecial lag).
+- Kept as they are: the whiffed punch's dive (its game script's Set_Momentum -7.477 down) and its own landing (0x161, the
+  move's landing animation from the punch's frame less 10; at least 20 frames, `0x1600000A`), and the leap's landing before
+  the punch (0x15E on the ground -> LandingFallSpecial 0x19 with the move's landing lag 8, `0x1600000B`). That is the move's
+  own landing, not a landing after special fall. Nothing in the vl row or the status flags puts him in special fall
+  otherwise.
+- **No limit** on side specials per airtime (the user's decision): he can chain them in the air. Each one's whiff dives
+  him down fast with its endlag, so it doesn't stall or recover upwards.
+- **The charge:** v15 kept it through the FallSpecial after the side special. Now it is kept through the **Fall right
+  after it**, to the landing (then it builds). Any other air action out of that Fall (jump, aerial, air dodge, another
+  special but the side special) resets it as any air status. A Fall not straight after the side special resets it as
+  before.
+
+### The walk: full tilt only (`gm_walk_full`, in Little Mac's walk speed code `func_774`)
+
+- Before: Little Mac's walk took the walk speed target as stick x `walk_speed_max` (with its build-up per frame) and the
+  animation's rate from that speed (`func_772`), so a half tilt walked at half speed and half rate. v11's stride lock then
+  held each stride at its highest rate since lift-off.
+- Now any tilt in the walk range (at least the walk threshold, common `0x2000001`) counts as a full tilt in that code (its
+  only arg7 = 1 caller is Walk). Speed, build-up and rate are the full tilt's, for the whole stride and pause cycle (the
+  delays were 1.0 at every tilt already). Letting go (under the threshold) is as before: the stride lock's rate held to the
+  plant (at least 0.5), then WalkBrake. Everything keyed to the walk's motion frames (the step explosions, the charge, the
+  armor, the footstool block, the solidity, the edge stop) is unchanged and now always runs at full tilt's timing.
+- The walk test: every tilt (1.0, 0.5, 0.3, 0.2) gives the full tilt's step rate 1.0 and the same 143-frame cycle. A
+  stride whose tilt drops to half runs exactly as at full tilt.
+
+### Tests
+
+- `gigamac_specials_msc_test.py` (84 checks): the phases, the victim's rate, the release / length, the gentle fall and
+  guard off through the longer throw, the quake / rumble (kind 7 at the release and every 12 frames, 5 in all, none
+  after; none when the throw is interrupted before the release; one when he is KO'd or respawns after it; 5 when hit after
+  it), Fall at every end and acting from it, no `func_16(0x10)` left in the side special's loops.
+- `gigamac_walk_msc_test.py`: the full-tilt rates and cycle at every tilt. `gigamac_bomb_msc_test.py`: the charge kept
+  through the side special's Fall, reset by an air action out of it or a Fall from elsewhere.
+- The bomb / solid / air-run / dash / tread tests and `msc_stack_check`: 0 failures.
+
+### Not confirmed in game (v16)
+
+- Whether the victim's ThrownLw follows the event's rate (0.2337, meeting him at the release) or his motion frame by frame.
+- The quake: the POW Block animation's own strength and length (not in our files); that 12-frame restarts read as one long
+  shake.
+- The rumble 0x12 re-issued: whether a new rumble restarts the pattern or is ignored while one runs.
+
+### Package
+
+`GigaMac_v16.zip`: only `fighter/gigamac/script/msc/gigamac.mscsb` (sha1 `8155d6caa89759f0560befd7b795f917558e7d4e`),
+installed over v15 (keep v15's `cross_f.rpx` `1ed84190`, v14's ACMD / main.pac / vl, fighter_param, v1's littlemacg).
+`port_check.py` over v3 - v16: 0 errors, 16 warnings (as v15).
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

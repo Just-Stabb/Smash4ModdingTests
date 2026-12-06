@@ -10,6 +10,9 @@ MSC interpreter of tools/rolloff_hold_test.py:
   normalised walk speed x work float 0x1000007), so at full tilt 1.0 once it has accelerated (2 frames) and at
   half tilt 0.5; in a delay 1.0 at every tilt; at the last delay's last frame (2 x (step + delay) - 1) the motion is
   restarted at frame 0 (MotionModule(1, the motion, 0, ...)), never before;
+- v16 (README "GigaMac v16"): every tilt in the walk range (at least the walk threshold, common 0x2000001) walks as at
+  full tilt: the step rate is full tilt's at 1.0 / 0.5 / 0.3 / 0.2 tilt, the cycle the same length (the half / 0.3 tilt
+  rates above are v4 - v15's);
 - the frames a whole cycle takes at each tilt (the animation advanced by the rate the exec leaves): a step takes
   STEP / tilt frames, a delay DELAY_FRAMES.
 - v11 (README "GigaMac v11"), the stride lock: Walk's loop (func_710) frame by frame over a whole cycle with the stick let
@@ -174,6 +177,7 @@ def stride_checks(path, cpath, p):
                 break
         return out
 
+    full = [r for f, r in walk(1.0, 1.0, 100.0) if 10.0 <= f < 44.0][-1]   # full tilt's stride rate
     for start, then, at, what in ((1.0, 0.0, 10.0, 'full tilt, let go at frame 10'),
                                   (1.0, 0.0, 30.0, 'full tilt, let go at frame 30'),
                                   (1.0, 0.5, 10.0, 'full tilt, half tilt from frame 10'),
@@ -187,6 +191,14 @@ def stride_checks(path, cpath, p):
         if then > start:
             check('stride %s: speeds up as before (rate %.2f -> %.2f)' % (what, last, mid[-1]),
                   abs(mid[-1] - then) < 0.03 and mid == sorted(mid))
+            continue
+        if then > 0.0:
+            ref = walk(start, start, at)
+            check('stride %s: v16: a smaller tilt is still full tilt: the same rates as full tilt held, through the '
+                  'plant and after (%s / %s)' % (what, ' '.join('%.2f' % r for r in mid[::8]),
+                                                 ' '.join('%.2f' % r for r in after[:4])),
+                  len(ref) == len(tr) and all(abs(x[1] - y[1]) < 1e-6 for x, y in zip(tr, ref)) and
+                  abs(after[0] - full) < 1e-3)
             continue
         want = max(last, 0.5) if then == 0.0 else last
         check('stride %s: never slower than its rate then (%.2f%s) to the plant (%s), then slows past it (%s)' % (
@@ -212,7 +224,8 @@ def main():
     check('pre: MOTION kinetic type 0xF', any(s[:3] == (5, 0, 0xF) for s in g.status), str(g.status))
     step, delay, cyc = GW.STEP_FRAMES, GW.DELAY_FRAMES, GW.cycle()
     end = GW.n_frames()
-    for tilt in (1.0, 0.5, 0.3):
+    cyc_frames = {}
+    for tilt in (1.0, 0.5, 0.3, 0.2):
         g = G(p, tilt)
         vm.game = g
         frames, restart_at, t, rate_by = 0, None, 0, {}
@@ -230,8 +243,9 @@ def main():
             frames += 1
         steps = [r for fr, r in rate_by.items() if (fr % cyc) < step and fr > 3]
         delays = [r for fr, r in rate_by.items() if (fr % cyc) >= step]
-        check('tilt %.1f: step rate %.3f (want %.1f)' % (tilt, steps[-1] if steps else -1, tilt),
-              steps and abs(steps[-1] - tilt) < 0.02)
+        check('tilt %.1f: step rate %.3f (want 1.0: v16, any walk tilt is full tilt)' % (tilt, steps[-1] if steps else -1),
+              steps and abs(steps[-1] - 1.0) < 0.02)
+        cyc_frames[tilt] = frames
         check('tilt %.1f: delay rate 1.0 in every delay frame' % tilt, delays and all(abs(r - 1.0) < 1e-6
                                                                                        for r in delays),
               '%d frames' % len(delays))
@@ -239,7 +253,9 @@ def main():
             tilt, restart_at if restart_at is not None else -1, end - 1),
             restart_at is not None and end - 1 <= restart_at < end and g.changes[-1] == (0xC, 0.0))
         print('     tilt %.1f: a cycle (2 steps + 2 delays) in %d frames (steps ~%.0f frames each, delays %d)' % (
-            tilt, frames + 1, step / tilt, delay))
+            tilt, frames + 1, step, delay))
+    check('v16: the cycle as long at every walk tilt as at full tilt (%s)' % cyc_frames,
+          len(set(cyc_frames.values())) == 1)
     stride_checks(path, cpath, p)
     return 1 if FAILS else 0
 
