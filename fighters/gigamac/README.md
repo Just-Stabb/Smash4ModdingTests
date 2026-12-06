@@ -702,10 +702,179 @@ with his walk the way the shield case does, and it isn't meant to.
 - **"Next to" = centres 12** is an estimate from the bone sizes. Mario-size fighters were the target.
 - **A wall, a ledge or a slope in the push.** A shield that stops short is held where it stops, and its stun is
   counted to that spot. Whether guard-damage pushback can carry it off a ledge hasn't been checked; if it can, it
-  falls out of guard damage and is no longer tracked.
+  falls out of guard damage and is no longer tracked. (It could: v9's slide went up to 3 a frame. v10 below.)
 - **The damage the victim is handed** (+0x7568) may include the 1v1 multiplier; the natural stun (only used when he
   stops walking) assumes the hitbox's own value.
 - **Two Giga Macs** share these globals (as v8's charge does: the MSC's globals are per script file).
+
+## GigaMac v10: no shield is pushed off an edge
+
+Built on v9 (its executable, `main.pac` and `fighter_param.bin` unchanged). Only `gigamac.mscsb` changes. The user's
+words: "Please make it so the shieldstun from the explosions don't allow opponents to be pushed off of edges
+(Sephiroth's pushes opponents off in the edge slip animation, as does any move with shield push)".
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/gigamac/gigamac.c -o gigamac.mscsb
+    python3 tools/gigamac_bomb_msc_test.py gigamac.mscsb      (162 checks: v9's, the edge table, the windbox)
+
+### How a shield goes off an edge (base exe 0dd953f0, read in GigaMac v7's `cross_f.rpx`)
+
+- **Every guard status stops at the end of its floor.** The pre scripts of GuardOn / Guard / GuardOff / GuardDamage
+  (`func_388` - `func_391`, `StatusModule(0x5, 0, 0xF, 0x2, ...)`) all use ground correction 2, the cliff stop
+  (every dash attack's, and his Walk's since v8).
+- **The MSC's correction is the GroundModule's.** `GroundModule(0x2710, k)` (fighter GroundModule handler
+  `0x02C3A454`, case `0x02C3A604`) calls the module's set_correct (vt +0x6C = `0x02C36458`) with the same k. The
+  status's own (StatusModule +0x78, native-notes "Leave_Ground_Cancel") uses the same kinds. Kind 2 stores 2 at the
+  ground collision's +0x200 (both directions, as read from kind 3's use of it).
+- **The correction update runs every frame.** `0x02C3443C`, called from the ground pre-step at `0x02C35CF4`,
+  switches on the kind (GroundModule +0x28):
+  - 1: no stop.
+  - 2: the cliff stop is on (+0x248 bit 0x40 set) unless vt +0x5E4 says otherwise.
+  - 3: on, one direction, by the speed's sign (+0x200 = 1 / 0 / 2 at +-0.75).
+  - 4: the +0x238 = 3 variant. 5 / 6: air.
+- **The fighter's vt +0x5E4 is `0x02E780F0`.** Unless work flag 0x20000073 is set, it reads energy 4 (KineticModule
+  vt +0x54(4): the damage energy, which DI turns and the guard pushback uses). While that energy is on, and its speed
+  (x^2 + y^2) is over a limit squared, it returns 1: **the cliff stop is off**. The limit is common float 0x200030F
+  (2.0) in statuses 0x1B - 0x1E (`0x02E78178`: status - 0x1B < 4), and 0x2000125 (0.9) in any other. Otherwise it
+  falls back to `0x02C3D0FC` (an energy chosen at GroundModule +0xBC, else the AreaModule's: a stage's wind or
+  conveyor zone).
+- **The edge stop itself** is `0x02D622E4` (from `0x02D62B9C`), run only while +0x248 bit 0x40 is set. It follows the
+  floor line to its end vertex: the next line is followed only if it is a floor (line attribute 0x800), and a wall
+  (0x200) or nothing stops it. The passable bit (0x2000) isn't tested, so a soft platform's end stops it the same.
+- **Off the floor, it is the edge slip.** The situation turns to air, and GuardDamage's loop (`func_414`:
+  `global18 == 2`) goes to MissFoot 0x7D when `GroundModule(0x2727)`, else DamageFall 0x4C. Guard / GuardOn /
+  GuardOff do the same (native-notes "Leave_Ground_Cancel").
+
+So a shield is pushed off an edge exactly when its energy 4 is faster than 2.0. The game's own guard pushback never
+is: func_460 caps it at 1.3 (common 0x20000D1). Sephiroth's forward smash push (fighters/edge, test 153) and v9's
+slide are faster: both are 0.15 x the distance left, up to 3. That is the edge slip the user saw.
+
+### The fix (MSC only; no exe change)
+
+Every push these explosions can give a shield stays under 2.0. The game's own cliff stop then holds it at the end of
+whatever floor it is on: a stage edge, a platform's end, a soft platform's end.
+
+| push source | v10 |
+|---|---|
+| v9's controlled slide (q7 < 1000) | 0.15 x the distance left, from 0.8 up to `gm_bomb_vmax()` = 0.9 x common 0x200030F = **1.8** (v9: 3). The 2.0 is read from the game (`gm_bomb_vguard()`; 2.0 if it reads 0). |
+| the game's own pushback from the explosion: before his takeover (the hitlag, the first frame out of it), on a shield he doesn't track (behind him, on a platform), and after he stops walking | unchanged: func_460's at most 1.3 (0x20000D1). When he stops (or is stuck, below), the energy still holds his last write, 1.8 at most, braking. |
+| the windbox (unblockable, flinchless: it reaches the body of a fighter in a guard status, and its set knockback goes to energy 4 as speed KB x 0.03, battle_object 21) | its set knockback (design 30 -> 100 with the charge: 0.90 - 2.68 a frame on weight 100) is capped at `gm_bomb_wind_safe()` = **37** for that explosion when another fighter whose body it can reach is in a guard status (0x1B - 0x1E) or holds shield on the ground (`gm_bomb_guard_near`: within the windbox's radius + 14 of its centre, from that fighter's middle 8 above its feet; on any level, a platform too). It is checked when the explosion is made, and again on the windbox's second frame (made again at 37 if a shield came into reach). 37 gives ((37 / 2 + 1) x 1.4 x 200 / 160 + 18) x 1.15 = 59.9 knockback on a weight-60 fighter at full rage: 1.80 a frame. With no shield in reach the windbox is v8's. |
+
+### The stun when an edge stops it short (`gm_bomb_track`)
+
+- **v9 already counts it to where it stops.** It notices the stop (the slot's X still for a frame while sliding),
+  writes speed 0, and from then on counts his frames to centres 12 from where it actually is. So the shield can still
+  act 3 - 4 frames before he arrives.
+- **He can always get there on the same floor.** His Walk stops at the same floor's end (v8). The shield's centre is
+  at most at that end, so the spot 12 short of it is before the end. He steps in place only past it.
+- **"He is there first."** When an edge stops it so near him that he gets within 12 before the game's own stun would
+  end, it keeps the game's own stun (what's left of it, `gm_bomb_nat - gm_bomb_el`) and acts when that ends: the stun
+  written is never under it now. In the table this is x0 + E up to about 13.6: he is still 1.6 from his plant's end,
+  then pauses 20 frames.
+  - This is a choice. The lead rule there would be 0 frames: the explosion on a shield at an edge would give no
+    shield stun at all.
+- **He can't get there.** His own floor ends before the spot (another floor, a gap), or a wall or a body stops him.
+  A step frame that should move him over 0.3 doesn't move him a tenth of that, 3 frames in a row (`gm_bomb_stk`,
+  `gm_bomb_stuck()`). Then the shield gets the game's own stun left (0 by then) and the tracking ends, as when he stops
+  walking (`gm_bomb_release`, v9's release made a function). So the stun always ends.
+
+### Edge timing (`tools/gigamac_bomb_msc_test.py`, mock shielder, both update orders)
+
+The shielder's floor ends E past where it stood when hit (his too: the same floor). The model's edge rule: held at the
+end at 2.0 a frame or slower, off the floor (MissFoot) faster. The test checks that rule both ways (3.0 and 2.05 go
+off; 1.8 and 1.3 are held).
+
+Columns:
+- frames count from the walk's start: the explosion is at 48 at full tilt, 90 at half tilt;
+- **own end**: when the game's own stun would end;
+- **arrives**: the first frame he is 12 from it while it is held;
+- **rule**: "lead" (it acts 3 - 4 frames before he arrives) or "own" (he is there first: the game's own stun).
+
+Charge 300 (main hitbox, hitlag 11, the game's stun 14):
+
+| tilt | x0 | E | held at (past where hit) | top speed | off? | acts | own end | arrives | arrive - act (gm / victim first) | rule |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1.0 | 1 | 0 | 0 | 1.80 | no | 73 | 73 | 60 | -13 / -14 | own |
+| 1.0 | 1 | 6 | 6 | 1.80 | no | 73 | 73 | 64 | -9 / -10 | own |
+| 1.0 | 1 | 20 | 20 | 1.80 | no | 94 | 73 | 98 | 4 / 3 | lead |
+| 1.0 | 1 | 40 | 40 | 1.80 | no | 109 | 73 | 113 | 4 / 3 | lead |
+| 1.0 | 12 | 0 | 0 | 1.80 | no | 73 | 73 | 60 | -13 / -14 | own |
+| 1.0 | 12 | 6 | 6 | 1.80 | no | 91 | 73 | 95 | 4 / 3 | lead |
+| 1.0 | 12 | 20 | 20 | 1.80 | no | 103 | 73 | 107 | 4 / 3 | lead |
+| 1.0 | 12 | 40 | 40 | 1.80 | no | 117 | 73 | 121 | 4 / 3 | lead |
+| 1.0 | 20 | 0 | 0 | 1.80 | no | 93 | 73 | 97 | 4 / 3 | lead |
+| 1.0 | 20 | 6 | 6 | 1.80 | no | 98 | 73 | 102 | 4 / 3 | lead |
+| 1.0 | 20 | 20 | 20 | 1.80 | no | 108 | 73 | 112 | 4 / 3 | lead |
+| 1.0 | 20 | 40 | 38.2 (the push's end) | 1.80 | no | 125 | 73 | 129 | 4 / 3 | lead |
+| 0.5 | 1 | 0 | 0 | 1.80 | no | 115 | 115 | 102 | -13 / -14 | own |
+| 0.5 | 1 | 6 | 6 | 1.80 | no | 115 | 115 | 106 | -9 / -10 | own |
+| 0.5 | 1 | 20 | 20 | 1.80 | no | 155 | 115 | 159 | 4 / 3 | lead |
+| 0.5 | 1 | 40 | 40 | 1.80 | no | 185 | 115 | 189 | 4 / 3 | lead |
+| 0.5 | 12 | 0 | 0 | 1.80 | no | 115 | 115 | 102 | -13 / -14 | own |
+| 0.5 | 12 | 6 | 6 | 1.80 | no | 149 | 115 | 153 | 4 / 3 | lead |
+| 0.5 | 12 | 20 | 20 | 1.80 | no | 173 | 115 | 177 | 4 / 3 | lead |
+| 0.5 | 12 | 40 | 40 | 1.80 | no | 202 | 115 | 206 | 4 / 3 | lead |
+| 0.5 | 20 | 0 | 0 | 1.80 | no | 154 | 115 | 158 | 4 / 3 | lead |
+| 0.5 | 20 | 6 | 6 | 1.80 | no | 164 | 115 | 168 | 4 / 3 | lead |
+| 0.5 | 20 | 20 | 20 | 1.80 | no | 184 | 115 | 188 | 4 / 3 | lead |
+| 0.5 | 20 | 40 | 38.2 (the push's end) | 1.80 | no | 217 | 115 | 221 | 4 / 3 | lead |
+
+Charges 0 (stun 7) and 600 (stun 21) give the same picture: 64 cases in all (3 charges x 3 x0 x 4 E x 2 tilts), each in
+both orders.
+- No shield leaves its floor; the top speed is 1.80.
+- Every case with x0 + E over 14 keeps v9's lead: 46 of the 64 cases, all 4 / 3.
+- The other 18 are "own" (x0 1 / E 0, x0 1 / E 6, x0 12 / E 0 at each charge and tilt). At charge 600 they act at
+  its stun's end (85 at full tilt, 127 at half).
+- The gap when it acts is 13 - 17.4 in "lead" rows.
+
+Also in the test:
+- **The game's own pushback alone** (1.3, a shield 0.5 from the end): held.
+- **He stops walking mid-slide** (3 frames after the hitlag, its floor ending 6 / 20 on): it slides on alone at
+  the speed left (1.8 at most, braking), is held at the end, and acts with the game's stun.
+- **A platform** (both on it, 30 up, its end 6 on): held there, it acts 3 - 4 frames before he arrives.
+- **His floor ends first** (8 past where it was hit; its own floor goes on): he steps in place, the stuck check
+  releases it 3 frames later, and it acts the frame after (the game's stun was over).
+- **The windbox** is capped (37) with a shield 40 in front, 40 behind, in guard damage, on a platform 30 up, or the
+  shield button held on the ground. It is not capped (100) for the button held in the air, a shield out of reach
+  (100 on), nobody shielding, or no other fighter. At charge 0 it stays 30 (under the cap). A shield that appears on
+  the windbox's second frame gets the windbox alone made again at 37, then cleared the frame after.
+
+**v9's open-stage table, rerun:** every case still has the shield acting 4 / 3 frames before he arrives (38 cases).
+The frames move by -1 to +2 (the slower slide). At his next plant the centres are 11.6 - 12.2 apart.
+
+### Platforms and slopes
+
+- **His level** (tracked: he walks on the same platform). Its end stops the slide the same as a stage edge, and he
+  stops at the same end.
+- **Above or below him** (not tracked; e.g. a shield on a platform the explosion reaches). It gets only the game's own
+  pushback (1.3 at most), and the windbox cap if the windbox can reach it, so its cliff stop holds at the platform's
+  end.
+- **A soft (drop-through) platform.** Its end stops it the same way: the edge stop doesn't test the passable bit.
+  (Pressing down drops through a soft platform from shield anyway; that's the player's choice, not a push.)
+- **A slope.** The edge stop follows a floor line into the next one while that is a floor, so a slope that continues
+  isn't an edge: the shield slides on down (or up) it on the ground. The end of a sloped floor stops it like a flat
+  one. The slide's speed is written as world X (q7); on a slope the ground correction keeps it on the line, and the
+  2.0 limit is on the energy's speed, which is X only. The slope-specific parts of `0x02D622E4` (its +0x278 /
+  +0x270 tests) weren't read in detail.
+
+### Not confirmed in game (v10)
+
+- **Read from the exe, not seen in game:** the 2.0 guard limit and its use. The user's report fits it: Sephiroth's
+  push up to 3 goes off, and v9's slide is the same.
+- **The windbox's push on a fighter in a guard status.** That an unblockable flinchless hit puts its knockback on
+  energy 4 (at KB x 0.03) wasn't traced to the store. The cap is a safe bound either way.
+- **Its side effects:**
+  - with a shield in reach, everyone else in that explosion's windbox gets the weaker push too;
+  - making the windbox again on its second frame is assumed to keep the part's hit list (one hit per target).
+- **Weight 60 and full rage** are the bound. Ported fighters lighter than 60 could get a little over 1.8 (still under
+  2.0 down to weight ~37).
+- **The order of updates.** Whether his write lands before the shield's correction update in the same frame isn't
+  modelled (both orders are in the table). Each speed written is under the limit, so the order doesn't matter for the
+  edge.
+- **Bodies.** Fighters pushing each other apart isn't modelled: in the "own" rows his centre walks onto the shield's
+  at the end in the mock. In game the bodies push apart, and the shield's cliff stop holds it at the end against that
+  push too (a push is a speed under 0.9 / 2.0, assumed).
+- **The release with nothing left.** When he is stuck after the game's own stun would have ended, the shield acts the
+  frame after: it was only still in guard damage because of his hold.
 
 ## Select screen
 

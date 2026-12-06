@@ -33,6 +33,15 @@ him, both update orders) giving, per charge and start distance, the frames betwe
   per-frame update never touches the armor;
 - the pre scripts: Walk (and WalkBrake) ground correction 2 (cliff stop), Walk's attack log (StatusModule(0x2713)'s
   6th value) 0 (the game's power 1.0: never staled), Dash / Run unchanged (3).
+
+v10 (README "GigaMac v10"): no shield pushed off an edge. The shielder's floor ends E past where it was hit (the model:
+the guard statuses' cliff stop holds it at the end while its energy 4 is 2.0 or slower, common 0x200030F, the exe's
+0x02E780F0; faster, it leaves the floor: MissFoot), his own floor the same (his Walk's cliff stop): the edge table at
+E 0 / 6 / 20 / 40, x0 1 / 12 / 20, charges 0 / 300 / 600, full and half tilt, both update orders (never off; the
+slide's speeds 1.8 at most; it acts 3 - 5 frames before he arrives, or when the game's own stun ends if an edge left it
+next to him); the game's own pushback (1.3 at most) held; he stops walking mid-slide (held, the game's stun); a platform;
+his own floor ending first (stuck: the stun still ends); the windbox's set knockback capped at 37 while a fighter in a
+guard status (or holding shield on the ground) is in its reach, on its first frame or its second.
 Exit 1 on a failure.
 """
 import math
@@ -96,7 +105,7 @@ class Game:
     def __init__(self, params):
         self.p = params
         self.stick, self.frame, self.kind, self.sit = 1.0, 0.0, 0xC, 0
-        self.w = {0x1000006: 0.0, 0x1000007: 1.0}
+        self.w = {0x1000006: 0.0, 0x1000007: 1.0, 0x200030F: 2.0}   # common 0x30F: the guard statuses' cliff-stop speed
         self.rates, self.changes, self.status5, self.status2713 = [], [], [], []
         self.attacks, self.effects, self.sounds, self.camera, self.damage = [], [], [], [], []
         self.armor = (0, 0.0)
@@ -448,6 +457,9 @@ def pre_checks(s):
 # 1.3) (0x20000D0 / 0x20000D1) the way the side function gives (-(0x100000C)), energy 4 type 0xB (0x02E83EFC: brake =
 # its ground_brake (fighter_param 7) x common 0x2000121 (1.0)); shield damage (damage + ShieldDamage) x 1.19 against 50.
 NEAR, LEAD, CAP = 12.0, 4, 120
+VGUARD = 2.0                    # common 0x200030F: a guard status's cliff stop is off while energy 4 is faster (0x02E780F0)
+VMAX = VGUARD * 0.9             # v10: gm_bomb_vmax(), v9's slide at most (v9: 3.0)
+WIND_SAFE = 37                  # v10: gm_bomb_wind_safe(), the windbox's set knockback while a shield is in its reach
 MARIO_BRAKE, MARIO_SHIELD = 0.045, 9.24 * (0.15 + 1.05 * 0.85)   # fighter_param 7 / 0x2D (x full-HP size, func_456)
 LOW_BRAKE = 0.024                                                 # the lowest ground_brake (fighter_param 7)
 
@@ -478,9 +490,11 @@ class World(Game):
         Game.__init__(self, params)
         self.w[0x20000CC], self.w[0x20000CD] = 0.58, 4.0
         self.x, self.y, self.lr, self.hs = 0.0, 0.0, 1.0, False
-        self.v = dict(x=30.0, y=0.0, lr=-1.0, status=0x1C, hs=0, stun=0, vx=0.0, brake=MARIO_BRAKE, here=True)
+        self.v = dict(x=30.0, y=0.0, lr=-1.0, status=0x1C, hs=0, stun=0, vx=0.0, brake=MARIO_BRAKE, here=True,
+                      edge=None, fell=None, vmax=0.0, btn=0.0, sit=0.0)
         self.writes = []          # (frame, 'stun' / 'speed', value) of q 7 on slot 1
         self.t = 0
+        self.his_edge = None      # v10: his own floor's end (his Walk's cliff stop holds him there), along his facing
 
     def sys(self, sid, a):
         f = i2f
@@ -512,6 +526,10 @@ class World(Game):
                 return f2i(float(v['status']))
             if i == 0x0F0000A0 + 8 * 3 + 2:                        # slot 0 (him): Walk
                 return f2i(1.0)
+            if i == 0x0F000100 + 0x20 * 4 + 3:                     # slot 1: shield button held
+                return f2i(v['btn'])
+            if i == 0x0F000100 + 0x20 * 4 + 0x16:                  # slot 1: situation
+                return f2i(v['sit'])
             return f2i(0.0)
         if sid == 0x16 and len(a) == 3 and a[0] == 0 and 0x0F000000 <= a[2] < 0x0F000400:
             i, val = a[2], f(a[1])
@@ -530,7 +548,10 @@ class World(Game):
         return Game.sys(self, sid, a)
 
     def victim_frame(self):
-        """the shielder's update: hitstop, else func_415's count down, its energy 4 (speed, then the brake), func_414"""
+        """the shielder's update: hitstop, else func_415's count down, its energy 4 (speed, then the brake), func_414.
+        v10: its floor ends at v['edge'] (None: no end): the guard statuses' cliff stop (ground correction 2) holds it there
+        unless its energy 4 is faster than common 0x200030F (2.0: GroundModule vt +0x5E4 0x02E780F0, asked each frame by
+        the correction update 0x02C3443C); then it leaves the floor: GuardDamage's func_414 -> MissFoot 0x7D (fell)"""
         v = self.v
         if v['status'] != 0x1E:
             return
@@ -539,17 +560,28 @@ class World(Game):
             return
         if v['stun'] > 0:
             v['stun'] -= 1
-        v['x'] += v['vx']
+        v['vmax'] = max(v['vmax'], abs(v['vx']))
+        nx = v['x'] + v['vx']
+        e = v['edge']
+        if e is not None and (nx - e) * math.copysign(1.0, v['vx'] or 1.0) > 0 and (v['x'] - e) * (nx - e) <= 0:
+            if abs(v['vx']) > self.w[0x200030F]:
+                v['fell'], v['status'], v['x'] = self.t, 0x7D, nx     # off the edge: MissFoot (the edge slip)
+                return
+            nx = e                                                     # the cliff stop: held at the floor's end
+        v['x'] = nx
         sp = abs(v['vx']) - v['brake']
         v['vx'] = math.copysign(sp, v['vx']) if sp > 0 else 0.0
         if v['stun'] == 0:
             v['status'] = 0x1C        # Guard (shield held): it can act from the next frame
 
 
-def shield_run(path, cpath, p, charge, x0, stick=1.0, order='gm', brake=MARIO_BRAKE, stop_at=None, frames=420):
+def shield_run(path, cpath, p, charge, x0, stick=1.0, order='gm', brake=MARIO_BRAKE, stop_at=None, frames=420,
+               edge=None, his_edge=None):
     """Giga Mac walks from motion frame 0 with this charge; the opponent shields x0 in front (centre to centre). Returns
     a dict: the hitbox that hit its shield (or None), hitlag, the game's stun / push, the q 7 writes, the frame it can act
-    (first frame out of guard damage), his arrival (first frame his centre is NEAR or less from theirs), the gaps."""
+    (first frame out of guard damage), his arrival (first frame his centre is NEAR or less from theirs), the gaps.
+    v10: edge = how far past where it stood when hit its floor ends (None: none), his_edge = where his own floor ends,
+    from where it stood when hit (default: the same floor, the same end); 'fell' the frame it left the floor."""
     s = Sim(path, cpath, p)
     g = World(p)
     s.vm.game = s.g = g
@@ -563,11 +595,16 @@ def shield_run(path, cpath, p, charge, x0, stick=1.0, order='gm', brake=MARIO_BR
     while t < frames:
         g.t = t
         g.x = x_start + walk_dist(unw)
+        if g.his_edge is not None and g.x > g.his_edge:
+            g.x = g.his_edge                            # his Walk's cliff stop (v8): he steps in place there
         gap = v['x'] - g.x
         if out['hit'] is not None and gap > NEAR + 1.0:
             out['away'] = True                          # pushed away from him (a shield hit close starts nearer)
         if out['arr'] is None and out.get('away') and gap <= NEAR:
             out['arr'] = t
+        if out['arr'] is None and out['hit'] is not None and edge is not None and gap <= NEAR and v['hs'] == 0 and \
+                t > out['t_hit'] and (v['x'] == v['edge'] or v['vx'] == 0.0):
+            out['arr'] = t                              # v10: held at its edge (or stopped) and he is next to it
         if v['status'] != 0x1E and out['hit'] is not None and out['act'] is None and v['hs'] == 0 and v.get('was') == 0x1E:
             out['act'], out['gap_act'] = t, gap
         v['was'] = v['status']
@@ -583,6 +620,8 @@ def shield_run(path, cpath, p, charge, x0, stick=1.0, order='gm', brake=MARIO_BR
             f0 = g.frame
             s.call('gm_walk_exec')
             new = [a for _f, a in g.attacks[na:] if a[0] == 0x272C]
+            if not any(a[1] == 0 for a in new):
+                new = []                                # v10: the windbox made again alone (capped) isn't a plant
             rate = g.rates[-1] if len(g.rates) > before else 1.0
             g.frame = g.changes[-1][1] if len(g.changes) > nch else g.frame + rate
             unw += g.frame - f0 if g.frame >= f0 else GW.n_frames() - f0 + g.frame
@@ -608,10 +647,22 @@ def shield_run(path, cpath, p, charge, x0, stick=1.0, order='gm', brake=MARIO_BR
                         return out
                     v.update(status=0x1E, hs=hitlag(dmg), stun=nat_stun(dmg), vx=nat_push(dmg) * g.lr)
                     gm_hs = hitlag(dmg)
+                    out['nat'] = s.G('gm_bomb_nat')     # the MSC's own stun (the main hitbox's) for this explosion
+                    if edge is not None:
+                        v['edge'] = v['x'] + edge * g.lr
+                    if edge is not None or his_edge is not None:
+                        g.his_edge = v['edge'] if his_edge is None else v['x'] + his_edge * g.lr
         if stop_at is not None and t == stop_at:
             out['stop_writes'] = len(g.writes)
             s.update(0x2)                               # he leaves Walk (WalkBrake): the tracker lets go
             out['released'] = g.writes[out['stop_writes']:]
+            for _k in range(60):                        # v10: the shield goes on alone (the game's stun, its speed left)
+                t += 1
+                g.t = t
+                g.victim_frame()
+                if v['status'] != 0x1E and out['act'] is None and v['fell'] is None:
+                    out['act'] = t + 1
+            out['fell'], out['vmax'], out['x_end'] = v['fell'], v['vmax'], v['x']
             return out
         t += 1
         if out['arr'] is not None and out['act'] is not None and out['plant2'] is not None:
@@ -619,6 +670,8 @@ def shield_run(path, cpath, p, charge, x0, stick=1.0, order='gm', brake=MARIO_BR
     out['writes'] = g.writes
     out['x_end'] = v['x']
     out['mask'] = s.G('gm_bomb_mask')
+    out['fell'], out['vmax'] = v['fell'], v['vmax']
+    out['el'] = s.G('gm_bomb_el')
     return out
 
 
@@ -746,8 +799,156 @@ def shield_checks(path, cpath, p):
         st = [w for w in o['writes'] if w[1] == 'stun']
         sp = [w for w in o['writes'] if w[1] == 'speed']
         print('     %4d | %s | %s' % (charge, st[0][2] if st else '-', '%.2f' % sp[0][2] if sp else '-'))
-        check('charge %d: the stun set never above %d, the push speeds 0 - 3 forward' % (charge, CAP),
-              st and all(0 <= w[2] <= CAP for w in st) and sp and all(0.0 <= w[2] <= 3.0 for w in sp))
+        check('charge %d: the stun set never above %d, the push speeds 0 - %.1f forward (v10: under the guard cliff '
+              'stop\'s %.1f)' % (charge, CAP, VMAX, VGUARD),
+              st and all(0 <= w[2] <= CAP for w in st) and sp and all(0.0 <= w[2] <= VMAX + 1e-4 for w in sp))
+
+
+# ---------------------------------------------------------------- v10: no shield pushed off an edge
+def set_kb(wbkb, weight, kbg=100, bkb=0, rage=1.0):
+    """Smash 4's set knockback (weight-based: the damage term is wbkb), x rage"""
+    return ((((wbkb * 10.0 / 20.0) + 1.0) * 1.4 * 200.0 / (weight + 100.0) + 18.0) * kbg / 100.0 + bkb) * rage
+
+
+def edge_checks(path, cpath, p):
+    print('== v10: no shield pushed off an edge (its floor ends E past where it stood when hit; the guard statuses\' cliff '
+          'stop holds it while its energy 4 is %.1f or slower, common 0x200030F: 0x02E780F0)' % VGUARD)
+    s = Sim(path, cpath, p)
+    s.vm.game = s.g = World(p)
+    check('gm_bomb_vmax() = %.2f (0.9 x the game\'s %.1f), gm_bomb_wind_safe() = %d' % (VMAX, VGUARD, WIND_SAFE),
+          abs(i2f(s.call('gm_bomb_vmax')) - VMAX) < 1e-4 and s.call('gm_bomb_wind_safe') == WIND_SAFE)
+    # the model's edge rule (the test's own, against the exe's): 3.0 (v9's and Sephiroth's top speed) goes off, 1.8 holds
+    for sp, want in ((3.0, True), (2.05, True), (VMAX, False), (1.3, False)):
+        g = World(p)
+        g.v.update(x=0.0, edge=1.0, status=0x1E, stun=20, vx=sp)
+        for _k in range(5):
+            g.victim_frame()
+        check('the model: a shield 1 from its floor\'s end at speed %.2f %s' % (sp, 'goes off (MissFoot)' if want else
+              'is held at the end'), (g.v['fell'] is not None) == want and (want or g.v['x'] == 1.0))
+    # the table
+    print('     edge table (Mario shielding x0 in front; its floor ends E past where it was hit (his too: the same floor); '
+          'frames from the walk\'s start, the explosion at 48; "own end": when the game\'s own stun would end)')
+    print('     tilt | charge | x0 | E | hitbox | held at | top speed | fell | acts | own end | arrives | arrive - act '
+          '(gm / victim first) | gap when it acts | rule')
+    rows = []
+    for stick in (1.0, 0.5):
+        for charge in (0, 300, 600):
+            for x0 in (1.0, 12.0, 20.0):
+                for e in (0.0, 6.0, 20.0, 40.0):
+                    res = [shield_run(path, cpath, p, charge, x0, stick, order, edge=e) for order in ('gm', 'victim')]
+                    o = res[0]
+                    if o['hit'] is None or o.get('breaks'):
+                        continue
+                    own = o['t_hit'] + o['hl'] + o['nat']
+                    d = [r['arr'] - r['act'] if r['arr'] is not None and r['act'] is not None else None for r in res]
+                    floor = [r['act'] is not None and r['arr'] is not None and r['act'] >= r['t_hit'] + r['hl'] +
+                             r['nat'] - 1 and r['arr'] - r['act'] < 3 for r in res]
+                    rule = 'own stun (he is there first)' if all(floor) else 'lead' if all(
+                        x is not None and LEAD - 1 <= x <= LEAD + 1 for x in d) else '?'
+                    print('     %.1f | %4d | %4.1f | %4.1f | %s | %6.1f | %.2f | %s | %3s | %3d | %3s | %s | %5.1f | %s' % (
+                        stick, charge, x0, e, 'main' if o['hit'] == 0 else 'sour', o['x_end'] - o['x_hit'],
+                        max(r['vmax'] for r in res), 'no' if all(r['fell'] is None for r in res) else 'YES', o['act'],
+                        own, o['arr'], '/'.join(str(x) for x in d),
+                        o['gap_act'] if o['gap_act'] is not None else float('nan'), rule))
+                    rows.append((stick, charge, x0, e, res, rule, d))
+    check('no shield leaves its floor (%d cases x 2 orders): its top speed %.2f at most, held at the end (or at the '
+          'push\'s end before it)' % (len(rows), VMAX),
+          rows and all(r['fell'] is None and r['vmax'] <= VMAX + 1e-4 and r['x_end'] - r['x_hit'] <= e + 1e-3 and
+                       (abs(r['x_end'] - r['x_hit'] - e) < 1e-3 or r['x_end'] >= walk_dist(44.0) + GW.STEP_DIST + NEAR - 1.0) for (_s, _c, _x, e, res, _r, _d) in rows for r in res))
+    check('every case: he gets to centres %g from it, and it can act' % NEAR,
+          all(r['arr'] is not None and r['act'] is not None for row in rows for r in row[4]))
+    check('it acts %d - %d frames before he arrives, or (he is there before the game\'s own stun ends) when that ends' % (
+          LEAD - 1, LEAD + 1), all(r[5] != '?' for r in rows),
+          str([(r[0], r[1], r[2], r[3], r[6]) for r in rows if r[5] == '?']))
+    lead = [r for r in rows if r[5] == 'lead']
+    check('  edges past %g in front of him keep v9\'s lead (%d of %d cases)' % (NEAR + 2, len(lead), len(rows)),
+          all(r[5] == 'lead' for r in rows if r[2] + r[3] > NEAR + 2.0))
+    # the game's own pushback alone (before his takeover, and when it isn't tracked): 1.3 at most, held
+    g = World(p)
+    g.v.update(x=0.0, edge=0.5, status=0x1E, stun=30, vx=nat_push(54.0))
+    for _k in range(30):
+        g.victim_frame()
+    check('the game\'s own pushback (at most %.1f, func_460\'s cap 0x20000D1) is held at the end' % nat_push(54.0),
+          g.v['fell'] is None and g.v['x'] == 0.5)
+    # he stops walking (WalkBrake) while it slides to an edge: the game's stun back, its speed left under the limit
+    for e in (6.0, 20.0):
+        o = shield_run(path, cpath, p, 300, 12.0, 1.0, 'gm', stop_at=48 + 11 + 3, edge=e)
+        check('he stops walking 3 frames after the hitlag, its floor ending %g on: it slides on alone, held at the end, '
+              'acts' % e, o['fell'] is None and o['vmax'] <= VMAX + 1e-4 and abs(o['x_end'] - o['x_hit'] - e) < 1e-3
+              and o['act'] is not None, 'x %.2f, act %s' % (o['x_end'] - o['x_hit'], o['act']))
+    # a platform (both on it, 30 up): the same (the edge stop is any floor's end; a soft one's too: 0x02D622E4 doesn't
+    # test the passable bit 0x2000)
+    o = shield_run_y(path, cpath, p, 300, 12.0, 6.0, 30.0)
+    check('on a platform (both 30 up), its end 6 on: held there, acts %d - %d frames before he arrives' % (LEAD - 1, LEAD + 1),
+          o['fell'] is None and abs(o['x_end'] - o['x_hit'] - 6.0) < 1e-3 and o['arr'] is not None and
+          o['act'] is not None and LEAD - 1 <= o['arr'] - o['act'] <= LEAD + 1, '%s %s' % (o['act'], o['arr']))
+    # he can't get there: his own floor ends first (another floor, or a wall): stuck, they get the game's stun back
+    o = shield_run(path, cpath, p, 300, 12.0, 1.0, 'gm', his_edge=8.0, frames=200)
+    rel = [w for w in o['writes'] if w[1] == 'stun']
+    check('his floor ends before he can reach it (he steps in place at his edge): the stun still ends (acts at %s, '
+          'last stun written %s)' % (o['act'], rel[-1] if rel else None),
+          o['act'] is not None and o['mask'] == 0 and o['arr'] is None and o['act'] < 48 + 11 + 60)
+    # the windbox
+    print('     the windbox: its set knockback (design 30 -> 100 with the charge) while a shield is in its reach: %d; '
+          'push speed (KB x 0.03) on weight 60 at full rage: %.2f (design 100 on weight 100: %.2f; the guard limit %.1f)' % (
+              WIND_SAFE, set_kb(WIND_SAFE, 60, rage=1.15) * 0.03, set_kb(100, 100) * 0.03, VGUARD))
+    check('the capped windbox\'s push stays under gm_bomb_vmax() (weight 60, rage 1.15); the design\'s full one does not',
+          set_kb(WIND_SAFE, 60, rage=1.15) * 0.03 <= VMAX and set_kb(100, 100) * 0.03 > VGUARD)
+    for what, setup, charge, want in (
+            ('a shield (Guard 0x1C) 40 in front', dict(x=40.0, status=0x1C), 1200, WIND_SAFE),
+            ('a shield 40 behind', dict(x=-40.0, status=0x1C), 1200, WIND_SAFE),
+            ('a shield in guard damage 0x1E', dict(x=30.0, status=0x1E), 900, WIND_SAFE),
+            ('a shield on a platform 30 up', dict(x=20.0, y=30.0, status=0x1C), 1200, WIND_SAFE),
+            ('the shield button held on the ground (Wait)', dict(x=40.0, status=0x0, btn=1.0, sit=0.0), 1200, WIND_SAFE),
+            ('the shield button held in the air', dict(x=40.0, status=0xE, btn=1.0, sit=2.0), 1200, 100),
+            ('a shield out of reach (100 on)', dict(x=100.0, status=0x1C), 1200, 100),
+            ('nobody shielding (Wait 40 on)', dict(x=40.0, status=0x0), 1200, 100),
+            ('a shield, charge 0 (30: under the cap)', dict(x=8.0, status=0x1C), 0, 30),
+            ('no other fighter', dict(here=False, status=0x1C), 1200, 100)):
+        s2 = Sim(path, cpath, p)
+        g = World(p)
+        s2.vm.game = s2.g = g
+        g.v.update(setup)
+        if not g.v['here']:
+            g.v.update(x=0.0, y=0.0)
+        s2.gset('gm_bomb_t', charge)
+        s2.enter_walk(1.0)
+        s2.call('gm_bomb_go')
+        b = boxes(g.attacks)
+        check('the windbox with %s: set knockback %d' % (what, want), b[2]['fkb'] == want and b[2]['kbg'] == 100 and
+              b[2]['bkb'] == 0, str(b[2]['fkb']))
+    # a shield that comes into its reach on its second frame: the windbox made again, capped, nothing else
+    s2 = Sim(path, cpath, p)
+    g = World(p)
+    s2.vm.game = s2.g = g
+    g.v.update(x=40.0, status=0x0)
+    s2.gset('gm_bomb_t', 1200)
+    s2.enter_walk(1.0)
+    s2.call('gm_bomb_go')
+    n0 = len(g.attacks)
+    g.v['status'] = 0x1B                                 # GuardOn
+    s2.call('gm_bomb_walk', [f2i(45.0)])
+    new = [a for _f, a in g.attacks[n0:]]
+    b = boxes([(0, a) for a in new])
+    check('a shield in its reach on the windbox\'s second frame: the windbox alone made again at %d' % WIND_SAFE,
+          list(b) == [2] and b[2]['fkb'] == WIND_SAFE and len(new) == 1, str(new))
+    s2.call('gm_bomb_walk', [f2i(46.0)])
+    check('  and all cleared the frame after (AttackModule(0x2719))', g.attacks[-1][1] == (0x2719,))
+
+
+def shield_run_y(path, cpath, p, charge, x0, e, y):
+    """shield_run on a platform y up (both on it)"""
+    orig = World.__init__
+
+    def init(self, params):
+        orig(self, params)
+        self.y = y
+        self.v['y'] = y
+    World.__init__ = init
+    try:
+        return shield_run(path, cpath, p, charge, x0, 1.0, 'gm', edge=e)
+    finally:
+        World.__init__ = orig
 
 
 def main():
@@ -766,6 +967,7 @@ def main():
         armor_checks(Sim(path, cpath, p), stick)
     pre_checks(Sim(path, cpath, p))
     shield_checks(path, cpath, p)
+    edge_checks(path, cpath, p)
     print('%d failed' % len(FAILS))
     return 1 if FAILS else 0
 
