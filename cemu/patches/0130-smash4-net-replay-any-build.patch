@@ -20,7 +20,8 @@ proto, window, input, seed, clockseed or the match differ) and cemu/tests/run_ro
 replay of a recording made by two processes with run 71's patch list and another compile time: refused by default, played with the
 setting, plain and mispredicting, the host's checksums on all compared frames, the result naming what was let through; refused with
 it when a gameplay file differs; TestNetSettings: the setting's values). cemu/README.md "0130", docs/rollback-phase3.md "Run 72",
-cemu/phase3/N3_repro.bat.
+cemu/phase3/N3_repro.bat. Shipped with it (bats only, no code): cemu/phase3/N4_join.bat plays on the C16 tape's pad (kpad1, Cemu's
+controller 3, read from N3J_smash4_probe.log), not kpad0, the host's C8 tape's (run 72's N4: "pad: both sides play on kpad0").
 diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
 index c52d1b9..a83e129 100644
 --- a/src/Cafe/Smash4/Smash4Net.cpp

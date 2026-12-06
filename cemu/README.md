@@ -3961,6 +3961,10 @@ fighters' kinds) didn't change in 0129. The tests had only replayed recordings o
 - `cemu/phase3/N3_repro.bat` sets `CEMU_SMASH4_NET_REPLAY_BUILD=any` for all four variants (A - D). `N_replay.bat` stays strict (it
   plays a session's recording on the build that made it); a recording of an earlier run on it is refused with the message naming the
   setting.
+- Shipped with it (bats only): run 72's N4 refused at the barrier ("pad: both sides play on kpad0 ... (also: local: here tape, there
+  live)"): `N4_join.bat` set `CEMU_SMASH4_NET_LOCAL_PAD=kpad0`, the host's C8 tape's pad. It now plays on the pad the C16 tape used in
+  N3 (`kpad1`, Cemu's controller 3), read from `N3J_smash4_probe.log`'s "[net] this side's pad: ... (the tape's reads" line (`kpad1`
+  without it), and names the controller; `N4_host.bat`'s text says the same.
 
 Checked here:
 - `net_mapping_test.cpp`'s `TestReplayOtherBuild`: a recording made by two real game sessions whose hellos are the probe's with run

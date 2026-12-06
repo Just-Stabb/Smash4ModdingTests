@@ -60,7 +60,8 @@ echo    C8 with, Mario as a second human player with the controller you played C
 echo    other one (up to 10 minutes; the window doesn't move).
 echo 2. Double-click N4_join.bat in the second Cemu folder and set up the same match there (the same controllers in the same
 echo    slots); once its battle starts, both play. Don't touch the controllers during the match.
-echo    In the guest's window you play Mario by hand (Cemu's controller 2, kpad0; set in N4_join.bat).
+echo    In the guest's window you play Mario by hand with the controller you played C16 with (Cemu's controller 3, kpad1: N3's
+echo    guest log says the C16 tape is on it; N4_join.bat reads it from N3J_smash4_probe.log). DK's C8 tape is on Cemu's controller 2 (kpad0).
 echo 3. Let it play through the victory screen and the results (press A to go on if a results screen stays) back to the main
 echo    menu in both windows, wait about a minute, then close both Cemus.
 echo What to look for: as N3, and how Mario feels to play (input delay 2 frames plus the simulated 50 ms): does he answer at once, snap after a correction, stutter? Both windows at 60?

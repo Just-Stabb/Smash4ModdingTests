@@ -860,7 +860,7 @@ guest's.
 | N1 | C8 tape as DK (port 1) | nobody (`LOCAL_PAD=none`); Mario the level 9 CPU | loopback | the barrier, the input path, both games the same as P1 |
 | N2 | the same | the same | `NET_SIM=50,10,1` both sides | predictions and corrections with real pads |
 | N3 | C8 tape as DK | C16 tape as Mario (port 2, a human slot) | `50,10,1` | two players' inputs, both corrected |
-| N4 | C8 tape as DK | you play Mario (`LOCAL_PAD=kpad0`, Cemu's controller 2) | `50,10,1` | a real player, feel, 60 fps |
+| N4 | C8 tape as DK | you play Mario with the controller you played C16 with (`LOCAL_PAD=kpad1`, Cemu's controller 3: the C16 tape's pad in N3; until run 72 the bat said `kpad0`, the C8 tape's) | `50,10,1` | a real player, feel, 60 fps |
 
 Then `N_replay.bat` in the first folder (it asks which: N1 - N4) plays that session's host recording back on one Cemu, the same
 match set up by hand.
@@ -872,7 +872,7 @@ Send every `N1H_` - `N4H_`, `NxR_` and `C16_` file from the first folder and eve
 - no crash; both bat windows print "ended at battle frame ... with no desync: the match ended" (the host's adds "recorded to
   smash4_net_replay.bin"); no "Netplay: DESYNC" on screen; no `[net] DESYNC` line or `# GekkoNet desync` in either log;
 - the `[net] agreed with the other side` line on both, its `this side's pad` lines: the host the C8 tape's pad, the guest `none`
-  (N1, N2), the C16 tape's pad (N3), `kpad0` (N4);
+  (N1, N2), the C16 tape's pad (N3), the same pad, `kpad1` (N4);
 - N1 / N2: the G checksum identical to P1's on every match frame on both sides (the checksum log's compare, as in run 69; the
   guest's when P1's log was copied there). N3 / N4: the two sides' G lines identical to each other on every frame (checked here
   from the two logs); GekkoNet's check compares them anyway;
@@ -1025,7 +1025,12 @@ Use the build with 0101 - 0130: `patches-applied.txt` lists up to `0130-smash4-n
 Send every `R72A_` - `R72D_` file (with the Event Viewer entries).
 
 **2. N3 and N4 again** (`N3_host.bat` / `N3_join.bat`, `N4_host.bat` / `N4_join.bat`, as in run 70): the defaults have the guard
-and the robust pipelines on and a checkpoint at each command buffer's end. Send the `N3H_` / `N3J_` / `N4H_` / `N4J_` files.
+and the robust pipelines on and a checkpoint at each command buffer's end. **N4's pad (fixed with 0130's push):** `N4_join.bat` set
+`CEMU_SMASH4_NET_LOCAL_PAD=kpad0`, the host's pad (the C8 tape plays DK on `kpad0`, Cemu's controller 2), so the barrier refused
+("this side refused the other's: the builds or setups differ: pad: both sides play on kpad0 ... (also: local: here tape, there
+live)"). In N3 the guest's C16 tape played Mario on `kpad1` (Cemu's controller 3; `N3J_smash4_probe.log`: "[net] this side's pad:
+kpad1 (the tape's reads press it in 2515 frames ...)"). `N4_join.bat` now takes that pad from `N3J_smash4_probe.log` in its log
+folder (`kpad1` when the log isn't there) and says which controller to play with: the one you played C16 with. Send the `N3H_` / `N3J_` / `N4H_` / `N4J_` files.
 
 **What it decides:**
 - A crashes: run 71's crash is reproduced on one Cemu by the corrections; the `[rb] 0129: GPU FATAL` lines (the checkpoints: the
