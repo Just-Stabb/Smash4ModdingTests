@@ -3925,6 +3925,10 @@ Checked here:
   `g++ -fsyntax-only` here (no error in the changed code; the platform and imgui headers stubbed); MSVC builds them on Actions.
   0101 - 0129 apply at `29f2f1f` with the workflow's loop (git tree `0ebf05e`).
 
+Built with MSVC on Actions: run 47619848322 (commit 584f467; every step passed; no warning in the changed files). The artifact's
+`patches-applied.txt` lists 0101 - 0129, `bats-included.txt` has `N3_repro` with `N1_host` - `N4_join` and `N_replay` (the same
+bytes as `cemu/phase3/`), `built-from-commit.txt` says 584f467, and `THIRD_PARTY_NOTICES.txt` is in it.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0129), fix conflicts,
