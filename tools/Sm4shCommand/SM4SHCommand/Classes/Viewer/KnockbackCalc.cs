@@ -65,6 +65,8 @@ namespace Sm4shCommand.Viewer
     public class KnockbackResult
     {
         public float Damage, StaleMultiplier, TargetPercentAfter, KB, Angle, LaunchSpeed, LaunchSpeedX, LaunchSpeedY;
+        public float KBUnlimited;           // the knockback without the hitbox's KBMin / KBMax (x the launch rate)
+        public string KBLimit;              // null, "raised to KBMin" or "capped at KBMax
         public int Hitstun, Faf, AttackerHitlag, TargetHitlag, ShieldStun, ShieldHitlag, AirdodgeCancel, AerialCancel;
         public bool Tumble, Spike;
         // after the script's own changes (ScriptModifiers.Apply); the same as above when it has none
@@ -145,6 +147,12 @@ namespace Sm4shCommand.Viewer
             }
             else
                 kb = ((((1 + h.WBKB / 2.0) * (200.0 / (t.Weight + 100)) * 1.4) + 18) * (h.KBG / 100.0) + h.BKB) * r * Rage(inp.AttackerPercent);
+            // knockback limits (Hitbox_KB_Limit, the Extra commands' KBMin / KBMax; tools/hitbox_kb_cave.py): the game
+            // holds its final knockback (after rage, crouch cancel, weight) to them, before launch speed and hitstun
+            res.KBUnlimited = (float)(kb * inp.LaunchRate);
+            if (h.KBMin > 0 && kb < h.KBMin) { kb = h.KBMin; res.KBLimit = "raised to KBMin"; }
+            if (h.KBMax > 0 && kb > h.KBMax) { kb = h.KBMax; res.KBLimit = "capped at KBMax"; }
+            kb = Math.Max(0, Math.Min(kb, 2500));
             res.StaleMultiplier = (float)s;
             res.Damage = (float)(damage * s);
             res.TargetPercentAfter = (float)(inp.TargetPercent + damage * s);

@@ -172,7 +172,8 @@ namespace Sm4shCommand
             var words = search.Text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)
                 .Select(w => w.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? w.Substring(2) : w).ToArray();
             // top-level group -> subgroup (null: directly in the group) -> commands
-            var groups = ACMD_INFO.CMD_NAMES.Keys.Where(c => Matches(c, words))
+            // (a longer form of a command, e.g. Extra_Special_Hitbox with KBMin / KBMax: listed once, as the original)
+            var groups = ACMD_INFO.CMD_NAMES.Keys.Where(c => !ACMD_INFO.IsLongerForm(c) && Matches(c, words))
                 .Select(c => { string g, sub; SplitGroup(ACMD_INFO.GetCategory(c), out g, out sub); return new { c, g, sub }; })
                 .GroupBy(x => x.g, StringComparer.OrdinalIgnoreCase)
                 .OrderBy(g => GroupRank(g.Key)).ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase);

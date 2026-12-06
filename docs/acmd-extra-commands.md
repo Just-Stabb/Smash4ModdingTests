@@ -4,12 +4,12 @@ These are new commands for game, effect, sound and expression scripts. They need
 `cross_f.rpx` (`tools/acmd_ext_cave.py`, part of the standard build). Without it, a script that uses
 them won't load properly, so ship the executable with any script that uses them.
 
-Sm4shCommand knows them, with tooltips for every parameter. View > Commands (v1.4.7; Leave_Ground_Cancel from v1.4.8, New_Var from v1.4.9, Gravity_Set from v1.4.10, variables in Extra hitboxes from v1.4.11, Position_Place / Position_Offset_Get and Target 12 from v1.4.12, Buffer_Clear / Buffer_Set from v1.4.13, Time_Scale / Target_Time_Scale / Stage_Freeze from v1.7.0 (Stage_Freeze's On 2 / 3 and the flash-free On 1 from v1.7.8), Var_Reset_Set and New_Var's Reset from v1.7.4, Hitbox_Hold from v1.7.5, Effect_Camera from v1.7.6, its v5 squash fix from v1.7.10, Screen_Invert from v1.7.12, Effect_Loop from v1.7.35) lists all of them in one
+Sm4shCommand knows them, with tooltips for every parameter. View > Commands (v1.4.7; Leave_Ground_Cancel from v1.4.8, New_Var from v1.4.9, Gravity_Set from v1.4.10, variables in Extra hitboxes from v1.4.11, Position_Place / Position_Offset_Get and Target 12 from v1.4.12, Buffer_Clear / Buffer_Set from v1.4.13, Time_Scale / Target_Time_Scale / Stage_Freeze from v1.7.0 (Stage_Freeze's On 2 / 3 and the flash-free On 1 from v1.7.8), Var_Reset_Set and New_Var's Reset from v1.7.4, Hitbox_Hold from v1.7.5, Effect_Camera from v1.7.6, its v5 squash fix from v1.7.10, Screen_Invert from v1.7.12, Effect_Loop from v1.7.35, Hitbox_KB_Limit and the Extra commands' KBMin / KBMax from v1.7.36) lists all of them in one
 group, **New Commands**, at the top of the list (vanilla commands stay in their own groups), in subgroups:
 
 | Subgroup | Commands |
 |---|---|
-| Hitboxes & hits | Extra_Special_Hitbox, Extra_Extended_Special_Hitbox, Hit_Check, Hit_Get, Hit_Reset, Hit_Log_Clear, Hitbox_Hold |
+| Hitboxes & hits | Extra_Special_Hitbox, Extra_Extended_Special_Hitbox, Hit_Check, Hit_Get, Hit_Reset, Hit_Log_Clear, Hitbox_Hold, Hitbox_KB_Limit |
 | Fighter state | Status_Get / _Set, Hitstun_Get / _Set, Hitstop_Set, Damage_Get / _Set, Body_State_Set, Armor_Set, Item_State_Set, Stage_Collision_Set, Leave_Ground_Cancel, Gravity_Set |
 | Inputs | Input_Compare, Input_Get, Input_Set, Buffer_Clear, Buffer_Set |
 | Position & rotation | Position_Get / _Set, Position_Place, Position_Offset_Get, Rotation_Get / _Set, Joint_Position_Get, Line_Test |
@@ -31,6 +31,7 @@ them too.
 |---|---|
 | `Extra_Special_Hitbox` / `Extra_Extended_Special_Hitbox` | hitboxes with hitstun / hitstop / DI extras; Damage / Angle / KBG / FKB / BKB / Size from variables (exe_v43, Sm4shCommand v1.4.11: below) |
 | `Hitbox_Hold` | a hitbox whose hits keep the victim in place (no knockback travel; damage, hitstun, hitlag kept): the rapid-jab setting the port pipeline gives Ultimate's setoff-off rapid-jab hits (exe_v46y_hold, Sm4shCommand v1.7.5: "Hitbox_Hold" below) |
+| `Hitbox_KB_Limit` | a knockback minimum and cap for any hitbox (KBMin / KBMax; the Extra commands take the same two at their end): exe_v46z_ui13 / gkb24, Sm4shCommand v1.7.36: "Knockback limits" below |
 | `Track_Target` | homing on the nearest fighter |
 | `Thread_Start` / `Thread_Stop` | a block that runs on its own |
 | `Effect_Loop` | a thread made an effect loop: its block runs again each time it ends until the move's effects end; Mode 2 holds the one sword trail it starts unbroken (exe_v46z_ui12, Sm4shCommand v1.7.35: "Effect_Loop" below) |
@@ -57,6 +58,9 @@ them too.
 - **Extra_Special_Hitbox** takes `Special_Hitbox`'s 41 parameters, then six more.
 - **Extra_Extended_Special_Hitbox** takes `Extended_Special_Hitbox`'s 43 parameters (the capsule, with
   X2 / Y2 / Z2), then the same six.
+- **Changed in exe_v46z_ui13 / gkb24 (Sm4shCommand v1.7.36):** both take two more, optional, at the very end: **KBMin,
+  KBMax** (floats; 0 = no limit), the hit's knockback held between them ("Knockback limits" below). Without them the
+  command is byte for byte what it was (47 / 49 parameters) and runs on every executable.
 
 The hitbox itself is made exactly as the original command makes it.
 
@@ -1385,6 +1389,86 @@ Remove_All_Hitboxes()
 
 Sm4shCommand has four complete examples (a rapid-jab loop hit, a holding drill, the same hit without it, every hitbox
 at once). How it works in the executable: docs/native-notes.md "Hitbox hold"; test `tools/hitbox_hold_test.py`.
+
+## Knockback limits: Hitbox_KB_Limit, KBMin / KBMax (exe_v46z_ui13 / gkb24, Sm4shCommand v1.7.36: `tools/hitbox_kb_cave.py`)
+
+A knockback minimum and cap for a hitbox: each of its hits gives at least **KBMin** and at most **KBMax** knockback
+(each 0 or less = no limit; KBMin first, then KBMax, so KBMin > KBMax gives KBMax). Two ways to give them:
+
+- **`Hitbox_KB_Limit(ID, KBMin, KBMax)`** (new command, CRC `0xE7993974`, index 2800, 4 words), after any hitbox
+  command (Hitbox / Special_Hitbox / Extended_... / Collateral / Extra_...), the same frame or later: that hitbox ID's
+  limits; ID -1: every hitbox the object has out. KBMin = KBMax = 0 clears them.
+- **KBMin, KBMax at the end of `Extra_Special_Hitbox` / `Extra_Extended_Special_Hitbox`** (49 / 51 parameters). The
+  script loader steps a command by its index's size, so a parameter count is part of a command: the long form is its
+  own command in the file (internally `Extra_Special_Hitbox_KB`, CRC `0x9E2AF15B`, index 2801, 50 words;
+  `Extra_Extended_Special_Hitbox_KB`, `0xAA513C20`, index 2802, 52 words). Sm4shCommand shows it under the same name
+  and compiles a line to the form its parameter count asks for (47 / 49: the old CRC, the old words, every old script
+  and executable unchanged; 49 / 51: the new one; anything else: "takes 47 or 49 parameters"). The command list shows
+  the command once. Its handler is the old command's handler (variables, the hitbox, the six extras), then the two
+  words stepped over, then the limits as Hitbox_KB_Limit sets them.
+
+| | |
+|---|---|
+| Units | the game's knockback, what the Hitbox Viewer's calculator shows: hitstun = knockback x 0.4 frames, launch speed = knockback x 0.03 a frame, tumble from 80 |
+| Where it applies | to the final knockback of the hit: after the damage (stale moves, charge), the victim's percent and weight, rage, the victim's multipliers (crouch cancel, the Metal Box, its own), for set-knockback (FKB) hits too; before the game's 0 - 2500 hold and the match's launch rate |
+| What follows it | hitstun (then an Extra hitbox's HitstunMul), tumble / the reaction, the launch speed and angle (361 reads the limited value), Hitbox_Hold |
+| Variables | KBMin / KBMax can be variables (VAR_0, a New_Var, `\|NEG`), read once when the command runs (no `\|FOLLOW` / `\|WORLD`); a value below 0 is 0 |
+| Lifetime | the hitbox's, as an Extra hitbox's extras: the next hitbox command with that ID starts without it, removing the hitbox removes it, Change_Hitbox_Damage / _Size keep it; held however long the hitbox is out |
+| Attackers | anyone: the limit is applied in the victim's knockback code from the hitbox data, so fighters', projectiles' (articles') and items' hitboxes all honour it; the commands work in fighters' and articles' scripts (items' ACMD: not checked) |
+
+```
+FRAME(Frames=5)
+Special_Hitbox(ID=0, ..., Damage=6, Angle=75, KBG=80, FKB=0, BKB=35, ...)
+Hitbox_KB_Limit(ID=0, KBMin=30, KBMax=75)
+FRAME(Frames=6)
+Extra_Special_Hitbox(ID=1, ..., DIMul=0, KBMin=60, KBMax=110)
+```
+
+Sm4shCommand has complete examples (Hitbox_KB_Limit: a combo starter, ID -1 lifted late, with Hitbox_Hold, from a
+variable; Extra_Special_Hitbox 9 - 10, Extra_Extended_Special_Hitbox 4: the KB forms). The Hitbox Viewer reads both
+(the Extras column, "Knockback ... (capped at KBMax: N without it)" in the calculator, hitstun from the held value).
+
+### In the executable
+
+All in region `kb_limit` 0x04C16000 - 0x04C17000 (`tools/exe_layout.py`; the text grows to it): code from 0x04C16000,
+`kb_dbg` (4 counters: commands run, plain hitboxes given an entry, hits raised, hits capped), `KBX` at 0x04C16800
+(128 x 16 bytes: {slot, KBMin, KBMax, 0}, one per acmd_ext extras entry).
+
+| Address | Was | Now |
+|---|---|---|
+| `0x02C218EC` | `fmr f31, f1` (the knockback function 0x02C216D8: its result before the 0 - 2500 hold) | `b kb_hook`: f31 = f1; acmd_ext's `find_copy` on the hitbox data (r29); if it is an Extra hitbox whose entry n has `KBX[n].slot` = the entry's slot: `f31 = max(f31, KBMin)` if KBMin > 0, then `f31 = min(f31, KBMax)` if KBMax > 0; back to 0x02C218F0 with r12 = 0x10100000 |
+| ext_record + 0x64 / + 0x68 (`0x04B90244` / `0x04B90248`) | `mtlr r7` / `nop` after `bl ext_alloc` | `bl kb_clr` / `mtlr r7`: an extras entry handed out again has its limits cleared |
+| the command tables (LOOKUP / SIZE1 / SIZE2 / FETCH fallbacks, as `tools/line_test_cave.py`) | the earlier caves' fallbacks | chained in front of them: CRCs 0xE7993974 / 0x9E2AF15B / 0xAA513C20 -> indices 2800 - 2802, sizes 4 / 50 / 52, handlers `h_kblimit` / `h_kbx` / `h_kbx_ext` |
+
+- **Why there.** Every hit's knockback comes from the victim DamageModule's 0x02C216D8 (r3 the module, r4 the hitbox
+  data: the attacker's slot, or a copy of it). Set knockback (data +0x28 FKB != 0) takes the same function (its branch
+  at 0x02C217D8), then both paths go through the same multipliers: the module's 0xD8 / 0xDC / 0xE0 / 0xE4, the
+  victim's vt +0x11C (weight), +0x114, +0x104 (subtracted: the Metal Box), and its vt +0x12C on the final value
+  (0x02C218E4); the attacker's multiplier (f3: the caller at 0x02C22ADC gets it from the attacker's vt +0x14C, rage)
+  and f4 (1.0 from that caller) are applied before it. Its callers store the result as the hit's
+  knockback: the hit info +0x10 (0x02C22AF0, from 0x02C22ADC), the damage record (add_damage, 0x02C21B9C) and
+  0x02C24470 / 0x02C2454C. The victim handler 0x02C25318 reads the hit info +0x10 (vt +0x19C = 0x02C274E0) into f27
+  and works out the hitstun (x 0.4: f28, at 0x02C25470), the reaction and the launch speed (0x02C25208, x 0.03) from
+  it. So limiting f31 at 0x02C218EC changes all of them at once, after every multiplier, and the game's own hold to
+  0 .. common params +0x20 (2500) still runs last.
+- **Where the limits live.** acmd_ext's extras entry of the hitbox (the slot's tag 0xEC00 | n at data +0x66) owns
+  `KBX[n]`. Hitbox_KB_Limit on a plain hitbox (tag 0, or Hitbox_Hold's 0xED00 | mode) first makes it an Extra hitbox
+  with neutral extras (acmd_ext's own `ext_record` with six zeros: every extra x1 / computed), so it gets an entry and
+  the same pinning (`tools/ext_pin_cave.py`'s ext_alloc keeps an entry while its hitbox is out); a Hitbox_Hold mode it
+  had moves to hitbox_hold's `HH_EXT[n]`, as Hitbox_Hold does for Extra hitboxes. A slot no hitbox was ever set in
+  (size 0) is left alone (ID -1 takes no entry for it).
+- **Clearing.** The entry handed out again (any Extra command, another plain hitbox limited): `kb_clr` zeroes
+  `KBX[n].slot`. A new hitbox in the slot has its tag cleared by acmd_ext's slot_set, so the old entry no longer
+  matches. At hit time the data's tag, its check words (angle, KBG, FKB, BKB, bone: `find_copy`) and the entry's slot
+  must all match `KBX[n]`, so a stale or reused entry never limits another hitbox.
+- **Variables.** `kb_value`: a word whose top byte is 0x01 - 0x1F is a variable, read through acmd_ext's `hv_value`
+  (field 0: a float >= 0, |NEG applied: WorkModule get_float, get_int for 0x1xxxxxxx IDs); other words are the float.
+- **Tests:** `tools/hitbox_kb_test.py PATCHED BASE` (unicorn, the game's own code: 82 checks: the command tables for
+  every CRC the base knows, the handlers on fighter and article AttackModules, variables, the long forms around the old
+  handler, ext_record's reallocation, and the knockback function 0x02C216D8 run against the unpatched executable:
+  bit-identical without a limit, KBMin / KBMax / both / NaN, set knockback, rage, crouch cancel, weight, Metal Box, the
+  victim's multiplier, the 2500 hold); `tools/Sm4shCommand/hitbox_var_test.cs` (the compiler, the viewer, the
+  calculator).
 
 ## Effect_Camera (exe_v46z_camfx, Sm4shCommand v1.7.6)
 

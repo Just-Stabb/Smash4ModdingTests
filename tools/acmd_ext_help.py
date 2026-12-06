@@ -83,12 +83,14 @@ def _hitbox(cmd='Hitbox', **kw):
         keys += special + ['X2', 'Y2', 'Z2']
     if cmd.startswith('Extra_'):
         keys += extras
+        if 'KBMin' in kw or 'KBMax' in kw:     # the knockback limits after the extras (exe_v46z_ui13 / gkb24)
+            keys += ['KBMin', 'KBMax']
     d = dict(ID=0, Part=0, Bone=0, Damage=12, Angle=361, KBG=100, FKB=0, BKB=40, Size=5, X=0, Y=8, Z=6, Effect=0,
              Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, SFXType=1, Ground_Air=3,
              Direct_Indirect=1, Type=1, HitBits='0x3F', Unk41=0, CollisionPart='0xF', NoScale=0, Shieldable=1,
              Reflectable=0, Absorbable=0, Rehit=0, IgnoreInvuln=0, HitAllStates=0, FacingRestrict=3, NoGrabRelease=0,
              TeamDamage=0, DisableHitlag=0, NoGFX=0, Flinchless=0, Shape=0, X2=0, Y2=8, Z2=14, HitstunMul=0,
-             HitstopMul=0, HitstopFrames=0, SelfHitstopMul=0, SelfHitstopFrames=0, DIMul=0)
+             HitstopMul=0, HitstopFrames=0, SelfHitstopMul=0, SelfHitstopFrames=0, DIMul=0, KBMin=0, KBMax=0)
     d.update(kw)
     return '%s(%s)' % (cmd, ', '.join('%s=%s' % (k, d[k.replace('/', '_')]) for k in keys))
 
@@ -175,7 +177,8 @@ GROUP_HELP = {
         'Angle=STICK_ANGLE, Damage=VAR_0, |FOLLOW to follow them every frame). Hit_Check / Hit_Get tell what an attack connected with (a hurtbox, a shield, ...). '
         'Hit_Reset clears the "has hit" flag (SELF_HIT); Hit_Log_Clear the record of who a hitbox Part has hit, so '
         'the same hitboxes can hit again. Hitbox_Hold (exe_v46y_hold) makes a hitbox\'s hits keep the victim in place '
-        '(no knockback travel: rapid jabs, drills).',
+        '(no knockback travel: rapid jabs, drills). Hitbox_KB_Limit (exe_v46z_ui13 / gkb24) gives any hitbox a '
+        'knockback minimum and cap; the Extra commands take the same two values (KBMin, KBMax) at their end.',
     ],
     NEW_GROUP + ' / Fighter state': [
         'Read or change a fighter\'s status, hitstun, hitstop, damage, intangibility / invincibility, armor, item '
@@ -303,6 +306,27 @@ _EXTRA_RULES = [
     'Angle 0, KBG 100, FKB 0, BKB 40, Size 4), and lists it in the Extras column.',
     '- Needs exe_v43 or later: an older executable reads the variable\'s ID as a number (a hitbox of size 0 and '
     'an angle in the millions).',
+    '',
+    '## KBMin, KBMax: knockback limits (new in exe_v46z_ui13 / gkb24: changed command)',
+    'Changed: the command takes two more parameters at its very end, after DIMul: KBMin and KBMax (floats). Leave '
+    'them out and it is the command as before, the same words in the file, working on every executable; write them '
+    'and its hits\' knockback is held between the two (each 0 = no limit). Sm4shCommand picks the form by the '
+    'parameter count (written with them it is a separate command in the file, which only exe_v46z_ui13 / gkb24 '
+    'and later know).',
+    '- KBMin: a hit gives at least this much knockback. KBMax: at most this much. 0 (or less) = no limit; KBMin '
+    'is applied first, then KBMax (a KBMin above KBMax gives KBMax).',
+    '- Units: the game\'s knockback (what the Hitbox Viewer\'s calculator shows): hitstun = knockback x 0.4 '
+    'frames, launch speed = knockback x 0.03, tumble from 80 (hitstun 32).',
+    '- Applied to the final knockback of the hit: after the damage (staleness, charge), the victim\'s percent and '
+    'weight, rage, the victim\'s multipliers (crouch cancel, Metal Box, its own), for a set knockback (FKB) hit as '
+    'for any other; the game\'s own 0 - 2500 hold comes after. Hitstun, tumble and the launch follow the limited '
+    'value (HitstunMul then multiplies that hitstun). The launch rate (match setting) is applied after it.',
+    '- A variable works in KBMin / KBMax too (VAR_0, a New_Var, |NEG): read once, when the command runs (|FOLLOW '
+    'and |WORLD aren\'t accepted there); its value below 0 is 0 (no limit).',
+    '- The limits last as the extras do (the whole time the hitbox is out); Hitbox_KB_Limit changes or clears them '
+    'later on.',
+    '- Hitbox Viewer: the calculator holds the knockback to them ("raised to KBMin" / "capped at KBMax", with the '
+    'value without it), and the list\'s Extras column shows them.',
 ]
 HELP = {
     'Extra_Special_Hitbox': [
@@ -311,6 +335,8 @@ HELP = {
         'hitbox itself is made exactly as Special_Hitbox makes it; the extras are remembered for that hitbox and '
         'applied when it connects (the victim\'s hitstun and hitstop, the attacker\'s hitstop, the victim\'s DI). To '
         'turn an existing Special_Hitbox into one, rename it and add the six values at the end.',
+        'Optional since exe_v46z_ui13 / gkb24: KBMin, KBMax after the six (49 parameters): the hit\'s knockback held '
+        'between them (see "KBMin, KBMax" below). Without them: 47 parameters, as before.',
         '',
     ] + _EXTRA_RULES + ['', NEEDS],
     'Extra_Extended_Special_Hitbox': [
@@ -318,6 +344,8 @@ HELP = {
         'Extended_Special_Hitbox\'s 43 parameters (a capsule from X/Y/Z to X2/Y2/Z2, the same order), then the same '
         'six extras as Extra_Special_Hitbox. The hitbox is made exactly as Extended_Special_Hitbox makes it; the '
         'extras apply when it connects. Use it for long hitboxes (a sword, a beam) that need the extras.',
+        'Optional since exe_v46z_ui13 / gkb24: KBMin, KBMax after the six (51 parameters): the hit\'s knockback held '
+        'between them (see "KBMin, KBMax" below). Without them: 49 parameters, as before.',
         '',
     ] + _EXTRA_RULES + ['', NEEDS],
     'Hit_Check': [
@@ -1217,6 +1245,25 @@ EXAMPLES = {
         '    Goto(Offset=0)',
         '}',
         'Remove_All_Hitboxes()',
+        '',
+        '// Example 9 (changed in exe_v46z_ui13 / gkb24: KBMin, KBMax at the end): a launcher whose knockback stays',
+        '// between 60 and 110 whatever the percent, weight or rage: at 0% it still pops the victim into tumble range',
+        '// for a follow-up, at 150% it doesn\'t KO. The six extras stay 0 (x1); the two limits come last',
+        'FRAME(Frames=6)',
+        _hitbox('Extra_Special_Hitbox', Damage=9, Angle=85, KBG=90, BKB=45, Size=6, Y=10, Z=4, KBMin=60, KBMax=110),
+        'WAIT(Frames=3)',
+        'Remove_All_Hitboxes()',
+        '',
+        '// Example 10: a KBMax from a variable: the cap rises with a charge kept in a New_Var (read when the hitbox',
+        '// is made), and the same hit without the limits for comparison (47 parameters, as in older executables)',
+        'New_Var(Name=kbcap, Type=float, Initial=70, Scope=move)',
+        'FRAME(Frames=12)',
+        _hitbox('Extra_Special_Hitbox', ID=0, Damage=14, Angle=40, KBG=100, BKB=50, Size=7, Z=9, HitstunMul=1.1,
+                KBMin=0, KBMax='kbcap'),
+        'WAIT(Frames=2)',
+        _hitbox('Extra_Special_Hitbox', ID=0, Damage=14, Angle=40, KBG=100, BKB=50, Size=7, Z=9, HitstunMul=1.1),
+        'WAIT(Frames=2)',
+        'Remove_All_Hitboxes()',
     ],
     'Extra_Extended_Special_Hitbox': [
         '// Example 1: a sword swing as a capsule from (0, 8, 6) to (0, 8, 14): half the hitstun, a 20-frame freeze',
@@ -1244,6 +1291,17 @@ EXAMPLES = {
         _hitbox('Extra_Extended_Special_Hitbox', Damage=11, Angle='CSTICK_ANGLE_RAW|WORLD|FOLLOW', KBG=85, BKB=45,
                 Size=4, Z=4, Z2=18),
         'WAIT(Frames=6)',
+        'Remove_All_Hitboxes()',
+        '',
+        '// Example 4 (changed in exe_v46z_ui13 / gkb24: KBMin, KBMax at the end): a sword whose sweet tip never',
+        '// sends past 140 knockback (a reliable combo starter at any percent) and whose sour base always gives at',
+        '// least 50 (it never leaves the victim in front of the attacker)',
+        'FRAME(Frames=8)',
+        _hitbox('Extra_Extended_Special_Hitbox', ID=0, Damage=7, Angle=70, KBG=70, BKB=45, Size=3.5, Z=3, Z2=10,
+                KBMin=50, KBMax=0),
+        _hitbox('Extra_Extended_Special_Hitbox', ID=1, Damage=13, Angle=50, KBG=95, BKB=50, Size=4, Z=10, Z2=16,
+                SFXLevel=2, HitstunMul=1.2, KBMin=0, KBMax=140),
+        'WAIT(Frames=3)',
         'Remove_All_Hitboxes()',
     ],
     'Hit_Check': [
@@ -4272,3 +4330,104 @@ _ov[_ov.index('## More'):_ov.index('## More')] = [
     'works). See their help.',
     '',
 ]
+
+# --- kb_limit v1: Hitbox_KB_Limit, the Extra commands' KBMin / KBMax (tools/hitbox_kb_cave.py, exe_v46z_ui13) -----------
+GROUP['Hitbox_KB_Limit'] = 'Hitboxes & hits'
+HELP['Hitbox_KB_Limit'] = [
+    '## How it works',
+    'Gives a hitbox that is out (made earlier in the script by Hitbox / Special_Hitbox / Extended_Special_Hitbox / '
+    'Collateral / Extra_... with the same ID, this frame or before) a knockback minimum and cap: each of its hits '
+    'gives at least KBMin and at most KBMax knockback. The hitbox itself is not changed (damage, angle, KBG / BKB, '
+    'the hit\'s effect and sound): only how far and how long the victim is sent. The same as writing KBMin, KBMax at '
+    'the end of an Extra command, for any hitbox command.',
+    '',
+    '## Parameters',
+    '- ID: the hitbox\'s ID (Part doesn\'t matter: one hitbox per ID). -1: every hitbox this object has out (fighters '
+    'have IDs 0-9, a projectile its own count). An ID the object doesn\'t have: nothing.',
+    '- KBMin (float): the least knockback a hit gives. 0 (or less) = no minimum.',
+    '- KBMax (float): the most knockback a hit gives. 0 (or less) = no cap. Applied after KBMin (KBMin above KBMax: '
+    'KBMax).',
+    '- KBMin = KBMax = 0: the hitbox\'s limits cleared (its hits are the game\'s again).',
+    '- Either may be a variable (VAR_0, a New_Var, |NEG): its value when the command runs (not followed later; '
+    '|FOLLOW / |WORLD aren\'t accepted); below 0: 0.',
+    '',
+    '## The values',
+    '- The game\'s knockback units, what the Hitbox Viewer\'s calculator shows: hitstun = knockback x 0.4 frames, '
+    'launch speed = knockback x 0.03 a frame, tumble from 80 knockback (32 frames of hitstun). E.g. KBMax 80 keeps '
+    'every hit out of tumble; KBMin 80 makes every hit tumble.',
+    '- Applied to the final knockback of each hit: after the damage (staleness, charge), the victim\'s percent and '
+    'weight, the attacker\'s rage and the victim\'s multipliers (crouch cancel, Metal Box, its own), a set '
+    'knockback (FKB) hit as any other. The game\'s 0 - 2500 hold comes after it, and the match\'s launch rate. '
+    'Hitstun, tumble and the launch all follow the limited value; an Extra hitbox\'s HitstunMul multiplies that '
+    'hitstun.',
+    '',
+    '## When it ends',
+    '- It belongs to that hitbox: the next hitbox command with the same ID (a new hitbox, plain or Extra) starts '
+    'without it; Remove_All_Hitboxes / Remove_Hitbox take it away with the hitbox. Change_Hitbox_Damage / '
+    'Change_Hitbox_Size keep it. So in a loop that makes the hitbox again, give Hitbox_KB_Limit again after each '
+    'hitbox command.',
+    '- A later Hitbox_KB_Limit on the same hitbox replaces its limits (0, 0 removes them).',
+    '',
+    '## Gotchas',
+    '- Order: the hitbox command first, then Hitbox_KB_Limit (the same frame or later). Before its hitbox it limits '
+    'the old one, which the new hitbox then replaces.',
+    '- On a plain hitbox it takes one of the Extra hitboxes\' 128 shared records (with neutral extras: its hits are '
+    'otherwise exactly the plain hitbox\'s), held as long as that hitbox is out, as an Extra command\'s is. ID -1 '
+    'takes one for each hitbox the object has set since it was set up (an ID never used is left alone): prefer '
+    'explicit IDs in moves that run often.',
+    '- Hitbox_Hold works with it on the same hitbox, in either order.',
+    '- Hits only: shield damage and shield push are the game\'s.',
+    '- Projectiles (articles) use it in their own scripts, on their own hitbox IDs (an item\'s own ACMD too, as long '
+    'as its object has the fighters\' AttackModule layout: not checked in game). At hit time the limit is the '
+    'victim\'s knockback code\'s, so it works whoever the attacker is: fighter, projectile or item.',
+    '',
+    'Hitbox Viewer: the calculator holds the knockback to the limits ("raised to KBMin" / "capped at KBMax", with '
+    'the value without them) and the list\'s Extras column shows them.',
+    'Needs exe_v46z_ui13 / gkb24 or later (tools/hitbox_kb_cave.py). Without it a script that uses this command '
+    'won\'t load properly: ship the executable with any script that uses it.',
+]
+EXAMPLES['Hitbox_KB_Limit'] = [
+    '// Example 1: a vanilla Special_Hitbox made a combo starter: never more than 75 knockback (no tumble at any',
+    '// percent), never less than 30 (it always pushes the opponent out of the jab range)',
+    'FRAME(Frames=5)',
+    _hitbox('Special_Hitbox', ID=0, Damage=6, Angle=75, KBG=80, BKB=35, Size=5, Y=8, Z=7),
+    'Hitbox_KB_Limit(ID=0, KBMin=30, KBMax=75)',
+    'WAIT(Frames=3)',
+    'Remove_All_Hitboxes()',
+    '',
+    '// Example 2: every hitbox of a multi-part smash capped at 180 knockback (ID -1), and the cap lifted for its',
+    '// last active frames (0, 0), when the late hit should kill',
+    'FRAME(Frames=14)',
+    _hitbox('Hitbox', ID=0, Damage=16, Angle=361, KBG=98, BKB=40, Size=5, Z=8),
+    _hitbox('Hitbox', ID=1, Damage=14, Angle=361, KBG=98, BKB=40, Size=4, Z=14),
+    'Hitbox_KB_Limit(ID=-1, KBMin=0, KBMax=180)',
+    'FRAME(Frames=17)',
+    'Hitbox_KB_Limit(ID=-1, KBMin=0, KBMax=0)',
+    'FRAME(Frames=19)',
+    'Remove_All_Hitboxes()',
+    '',
+    '// Example 3: a rapid jab loop that holds the victim (Hitbox_Hold) with a minimum, so each hit gives at least',
+    '// 20 knockback (8 frames of hitstun) at 0%: the loop can\'t be escaped between hits. Each loop makes the hitbox',
+    '// again, so each gets both again',
+    'FRAME(Frames=2)',
+    _hitbox('Special_Hitbox', ID=0, Damage=0.5, Angle=361, KBG=10, BKB=10, Size=5, Y=7, Z=9, Hitlag=0.4, SDI=0.5,
+            Rebound=0, SFXLevel=0, Type=10),
+    'Hitbox_Hold(ID=0, Mode=1)',
+    'Hitbox_KB_Limit(ID=0, KBMin=20, KBMax=0)',
+    'WAIT(Frames=1)',
+    'Remove_All_Hitboxes()',
+    '',
+    '// Example 4: the cap from a variable set earlier (VAR_4 = 120 here; anything the script works out, e.g. from',
+    '// a charge), read when Hitbox_KB_Limit runs',
+    'SET_FLOAT(Value=120, Variable=VAR_4)',
+    'FRAME(Frames=9)',
+    _hitbox('Special_Hitbox', ID=2, Damage=12, Angle=45, KBG=100, BKB=50, Size=6, Z=10),
+    'Hitbox_KB_Limit(ID=2, KBMin=0, KBMax=VAR_4)',
+    'WAIT(Frames=2)',
+    'Remove_All_Hitboxes()',
+]
+# the longer forms of the Extra commands (KBMin, KBMax at the end; their own CRCs, shown under the same names): the
+# same help (the command list shows the original only)
+for _short in ('Extra_Special_Hitbox', 'Extra_Extended_Special_Hitbox'):
+    GROUP[_short + '_KB'] = GROUP[_short]
+    HELP[_short + '_KB'] = HELP[_short]

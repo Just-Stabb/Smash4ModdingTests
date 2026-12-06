@@ -147,7 +147,9 @@ namespace SALT.Moveset.AnimCMD
             }
 
             uint crc;
-            if (!ACMD_INFO.TryGetIdent(name, out crc))
+            // a name several forms share (Extra_Special_Hitbox: 47 parameters, or 49 with KBMin / KBMax): the form
+            // with this many parameters
+            if (!ACMD_INFO.TryGetIdent(name, parameters.Length, out crc))
             {
                 // unk_XXXXXXXX also works for a known command written by its identifier
                 if (!(name.StartsWith("unk_", StringComparison.OrdinalIgnoreCase) &&
@@ -164,7 +166,12 @@ namespace SALT.Moveset.AnimCMD
             ACMDCommand cmd = new ACMDCommand(crc);
             var specs = cmd.ParamSpecifiers;
             if (parameters.Length != specs.Length)
-                throw new ACMDCompileException(line, $"{cmd.Name} takes {specs.Length} parameter{(specs.Length == 1 ? "" : "s")} but {parameters.Length} {(parameters.Length == 1 ? "was" : "were")} given");
+            {
+                var forms = ACMD_INFO.CMD_NAMES.Where(x => x.Value == cmd.Name && ACMD_INFO.CMD_SIZES.ContainsKey(x.Key))
+                    .Select(x => ACMD_INFO.CMD_SIZES[x.Key] - 1).Distinct().OrderBy(x => x).ToList();
+                string takes = forms.Count > 1 ? string.Join(" or ", forms) : specs.Length.ToString();
+                throw new ACMDCompileException(line, $"{cmd.Name} takes {takes} parameter{(specs.Length == 1 && forms.Count < 2 ? "" : "s")} but {parameters.Length} {(parameters.Length == 1 ? "was" : "were")} given");
+            }
 
             for (int i = 0; i < specs.Length; i++)
             {
@@ -175,6 +182,8 @@ namespace SALT.Moveset.AnimCMD
                     if (ACMDCommand.IsHitboxVarField(crc, i) && (specs[i] == 0 || specs[i] == 1) &&
                         ACMDCommand.TryParseHitboxVar(p, out hv))
                     {
+                        if (ACMDCommand.IsKBLimitField(crc, i) && (hv & 0x00300000) != 0)
+                            throw new ACMDCompileException(line, $"{cmd.Name} parameter {(i < cmd.ParamSyntax.Length ? cmd.ParamSyntax[i] : "")}: a knockback limit's variable is read once, when the command runs: |NEG only (no |FOLLOW or |WORLD)");
                         // a variable in an Extra hitbox's Damage ... Size: the word as it is (a float holds its bits)
                         if (specs[i] == 0)
                             cmd.Parameters.Add(unchecked((int)hv));

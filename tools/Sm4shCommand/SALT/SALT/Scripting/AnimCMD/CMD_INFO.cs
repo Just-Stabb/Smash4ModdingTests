@@ -181,7 +181,10 @@ namespace SALT.Moveset.AnimCMD
             {0xD627E02A,5},
             {0xDB280FCF,11},
             {0xFFC60785,12},
-            {0x17940AFE,4}
+            {0x17940AFE,4},
+            {0x9E2AF15B,50},
+            {0xAA513C20,52},
+            {0xE7993974,4}
         };
         #endregion
         #region Names
@@ -823,6 +826,9 @@ namespace SALT.Moveset.AnimCMD
             {0xDB280FCF,"Outline_Set"},
             {0xFFC60785,"Outline_Shell"},
             {0x17940AFE,"Effect_Loop"},
+            {0x9E2AF15B,"Extra_Special_Hitbox"},
+            {0xAA513C20,"Extra_Extended_Special_Hitbox"},
+            {0xE7993974,"Hitbox_KB_Limit"},
         };
         #endregion
         #region Params
@@ -1466,6 +1472,9 @@ namespace SALT.Moveset.AnimCMD
             {0xDB280FCF,"0,1,1,1,1,1,0,0,0,0"},
             {0xFFC60785,"0,1,1,1,1,1,0,0,0,0,0"},
             {0x17940AFE,"0,0,0"},
+            {0x9E2AF15B,"0,0,0,1,0,0,0,0,1,1,1,1,0,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,1,0,1,1,1"},
+            {0xAA513C20,"0,0,0,1,0,0,0,0,1,1,1,1,0,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,0,1,0,1,1,1"},
+            {0xE7993974,"0,1,1"},
         };
         #endregion
         #region syntax
@@ -2107,6 +2116,9 @@ namespace SALT.Moveset.AnimCMD
             {0xDB280FCF,"Target,Red,Green,Blue,Alpha,Tint,Frames,FadeIn,FadeOut,Flash"},
             {0xFFC60785,"Target,Red,Green,Blue,Alpha,Width,Frames,FadeIn,FadeOut,Flash,Blend"},
             {0x17940AFE,"ID,Mode,FadeTime"},
+            {0x9E2AF15B,"ID,Part,Bone,Damage,Angle,KBG,FKB,BKB,Size,X,Y,Z,Effect,Trip,Hitlag,SDI,Clang,Rebound,ShieldDamage,SFXLevel,SFXType,Ground/Air,Direct/Indirect,Type,HitBits,Unk41,CollisionPart,NoScale,Shieldable,Reflectable,Absorbable,Rehit,IgnoreInvuln,HitAllStates,FacingRestrict,NoGrabRelease,TeamDamage,DisableHitlag,NoGFX,Flinchless,Shape,HitstunMul,HitstopMul,HitstopFrames,SelfHitstopMul,SelfHitstopFrames,DIMul,KBMin,KBMax"},
+            {0xAA513C20,"ID,Part,Bone,Damage,Angle,KBG,FKB,BKB,Size,X,Y,Z,Effect,Trip,Hitlag,SDI,Clang,Rebound,ShieldDamage,SFXLevel,SFXType,Ground/Air,Direct/Indirect,Type,HitBits,Unk41,CollisionPart,NoScale,Shieldable,Reflectable,Absorbable,Rehit,IgnoreInvuln,HitAllStates,FacingRestrict,NoGrabRelease,TeamDamage,DisableHitlag,NoGFX,Flinchless,X2,Y2,Z2,HitstunMul,HitstopMul,HitstopFrames,SelfHitstopMul,SelfHitstopFrames,DIMul,KBMin,KBMax"},
+            {0xE7993974,"ID,KBMin,KBMax"},
         };
         #endregion
 
@@ -2750,6 +2762,9 @@ namespace SALT.Moveset.AnimCMD
             {0xDB280FCF,"A coloured glow on an object's silhouette edges (a rim light), optionally with a body tint, faded in and out and pulsing: the fighter shaders' own fresnel rim, coloured per object. One per object; ends with Alpha 0, its Frames, a KO, the match end or a training reset. New command: needs the patched cross_f.rpx (tools/outline_cave.py, exe_v46z_outline)."},
             {0xFFC60785,"A band of colour round an object's silhouette, outside it (a real outline): its meshes drawn again, pushed out along their normals with their front faces culled, in a flat colour behind the body; grown in and out and pulsing. One per object; ends with Alpha 0, its Frames, a KO, the match end or a training reset. New command: needs the patched cross_f.rpx (tools/outline_shell_cave.py, exe_v46z_outline2)."},
             {0x17940AFE,"Makes a thread an effect loop: its block (sword trails, glows: Sword_Glow, EFFECT_FOLLOW, ...) runs again each time it ends, until the move's effects end, Effect_Loop(ID, 0) or Thread_Stop; Mode 2 also holds the trail its block starts unbroken. New command: needs the patched cross_f.rpx (tools/status_trail_cave.py, exe_v46z_ui12)."},
+            {0x9E2AF15B,"Extra_Special_Hitbox with KBMin, KBMax at the end (49 parameters): its hits' knockback held between KBMin and KBMax (0 = no limit). Needs exe_v46z_ui13 / gkb24 or later (tools/hitbox_kb_cave.py); the 47-parameter form is unchanged."},
+            {0xAA513C20,"Extra_Extended_Special_Hitbox with KBMin, KBMax at the end (51 parameters): its hits' knockback held between KBMin and KBMax (0 = no limit). Needs exe_v46z_ui13 / gkb24 or later (tools/hitbox_kb_cave.py); the 49-parameter form is unchanged."},
+            {0xE7993974,"Sets a knockback minimum and cap for an existing hitbox (any hitbox command's, Extra or not): its hits give between KBMin and KBMax knockback (0 = no limit; 0, 0 clears them). Hitstun and the launch follow. Lasts while that hitbox is out. New command: needs the patched cross_f.rpx (tools/hitbox_kb_cave.py, exe_v46z_ui13 / gkb24)."},
         };
         #endregion
         /// <summary>
@@ -2808,27 +2823,77 @@ namespace SALT.Moveset.AnimCMD
         /// <summary>
         /// Looks a command up by name. An exact match wins (some names differ only by case, e.g. Else and
         /// ELSE are different commands); otherwise a case-insensitive match is used if there's only one.
-        /// Returns false if there's no such command.
+        /// Returns false if there's no such command. A name several commands share (a longer form of a command:
+        /// Extra_Special_Hitbox with KBMin / KBMax, v1.7.36) gives the shortest of them (the original).
         /// </summary>
         public static bool TryGetIdent(string name, out uint ident)
         {
+            return TryGetIdent(name, -1, out ident);
+        }
+
+        /// <summary>
+        /// As <see cref="TryGetIdent(string, out uint)"/>, and when several commands share the name (forms of one
+        /// command with more parameters at the end, e.g. Extra_Special_Hitbox's 47 and 49), the one taking
+        /// paramCount parameters (-1, or none of them: the shortest).
+        /// </summary>
+        public static bool TryGetIdent(string name, int paramCount, out uint ident)
+        {
             uint found = 0;
             int matches = 0;
+            var exact = new List<uint>();
             foreach (var pair in CMD_NAMES)
             {
                 if (pair.Value.Equals(name, StringComparison.Ordinal))
-                {
-                    ident = pair.Key;
-                    return true;
-                }
-                if (pair.Value.Equals(name, StringComparison.OrdinalIgnoreCase))
+                    exact.Add(pair.Key);
+                else if (pair.Value.Equals(name, StringComparison.OrdinalIgnoreCase))
                 {
                     found = pair.Key;
                     matches++;
                 }
             }
+            if (exact.Count == 1)
+            {
+                ident = exact[0];
+                return true;
+            }
+            if (exact.Count > 1)
+            {
+                Func<uint, int> size = c => CMD_SIZES.ContainsKey(c) ? CMD_SIZES[c] : int.MaxValue;
+                uint pick = exact.OrderBy(size).ThenBy(c => c).First();
+                foreach (var c in exact)
+                    if (size(c) - 1 == paramCount)
+                        pick = c;
+                ident = pick;
+                return true;
+            }
             ident = found;
             return matches == 1;
+        }
+
+        /// <summary>A longer form of another command (the same name, more parameters): the command list shows
+        /// the original only, and its help covers both.</summary>
+        public static bool IsLongerForm(uint crc)
+        {
+            string name;
+            if (!CMD_NAMES.TryGetValue(crc, out name) || !CMD_SIZES.ContainsKey(crc))
+                return false;
+            uint first;
+            return TryGetIdent(name, -1, out first) && first != crc;
+        }
+
+        /// <summary>The parameters written between a command's parentheses (top-level commas; 0 for none).</summary>
+        public static int CountParams(string inner)
+        {
+            if (inner == null || inner.Trim().Length == 0)
+                return 0;
+            int n = 1, depth = 0;
+            foreach (char ch in inner)
+            {
+                if (ch == '(') depth++;
+                else if (ch == ')') depth--;
+                else if (ch == ',' && depth == 0) n++;
+            }
+            return n;
         }
 
         public static string GetDescription(uint crc)

@@ -144,6 +144,10 @@ namespace SALT.Moveset.AnimCMD
         // as it is (a float parameter holds its bits).
 
         public const uint ExtraHitboxIdent = 0x974EA5BE, ExtraExtHitboxIdent = 0x5C8A67C9;
+        // v1.7.36 (exe_v46z_ui13 / gkb24, tools/hitbox_kb_cave.py): the same two with KBMin, KBMax at the end (their
+        // own CRCs, shown under the same names: the compiler picks the form by the parameter count), and
+        // Hitbox_KB_Limit(ID, KBMin, KBMax). KBMin / KBMax take a variable too (read when the command runs: |NEG only).
+        public const uint ExtraHitboxKBIdent = 0x9E2AF15B, ExtraExtHitboxKBIdent = 0xAA513C20, HitboxKBLimitIdent = 0xE7993974;
         public const int HitboxVarFirst = 3, HitboxVarCount = 6;
         public const uint HitboxVarFlagMask = 0x00F00000;
         public static readonly string[] HitboxVarFlags = { "FOLLOW", "WORLD", "NEG" };   // 0x00100000 << i
@@ -152,8 +156,18 @@ namespace SALT.Moveset.AnimCMD
         /// <summary>Parameter index of a command that takes a variable (the Extra hitboxes' Damage ... Size).</summary>
         public static bool IsHitboxVarField(uint ident, int index)
         {
-            return (ident == ExtraHitboxIdent || ident == ExtraExtHitboxIdent) &&
-                   index >= HitboxVarFirst && index < HitboxVarFirst + HitboxVarCount;
+            return (ident == ExtraHitboxIdent || ident == ExtraExtHitboxIdent || ident == ExtraHitboxKBIdent ||
+                    ident == ExtraExtHitboxKBIdent) && index >= HitboxVarFirst && index < HitboxVarFirst + HitboxVarCount ||
+                   IsKBLimitField(ident, index);
+        }
+
+        /// <summary>A knockback limit parameter (KBMin / KBMax: the KB forms' last two, Hitbox_KB_Limit's 2nd and
+        /// 3rd): a float, or a variable.</summary>
+        public static bool IsKBLimitField(uint ident, int index)
+        {
+            return ident == ExtraHitboxKBIdent && (index == 47 || index == 48) ||
+                   ident == ExtraExtHitboxKBIdent && (index == 49 || index == 50) ||
+                   ident == HitboxKBLimitIdent && (index == 1 || index == 2);
         }
 
         /// <summary>A word such a parameter reads as a variable (with its flags).</summary>

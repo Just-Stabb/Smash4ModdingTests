@@ -371,7 +371,9 @@ namespace Sm4shCommand
                 }
             }
             uint crc;
-            if (!ACMD_INFO.TryGetIdent(name, out crc))
+            int closeAt = line.LastIndexOf(')');      // (a name several forms share: the one with this many parameters)
+            if (!ACMD_INFO.TryGetIdent(name, ACMD_INFO.CountParams(closeAt > open ? line.Substring(open + 1, closeAt - open - 1)
+                                                                                  : line.Substring(open + 1)), out crc))
                 return spot;
             spot.Crc = crc;
             spot.HasCommand = true;
@@ -720,7 +722,9 @@ namespace Sm4shCommand
                 if (open < 0)
                     return null;
                 uint crc;
-                if (!ACMD_INFO.TryGetIdent(line.Substring(0, open).Trim(), out crc))
+                int shut = line.LastIndexOf(')');
+                if (!ACMD_INFO.TryGetIdent(line.Substring(0, open).Trim(), ACMD_INFO.CountParams(shut > open
+                        ? line.Substring(open + 1, shut - open - 1) : line.Substring(open + 1)), out crc))
                     return null;
                 var idx = Indexes(crc);
                 if (idx == null)

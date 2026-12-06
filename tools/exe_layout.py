@@ -50,6 +50,9 @@ REGIONS = [
      'copy list with his ball / pillar; on gkb23_cem18 on, with or without gigamac_copy, so the text grows to here'),
     ('gigamac_ground_cap', 0x04C15000, 0x04C16000, 'tools/gigamac_ground_cap_cave.py',
      'GigaMac v7: no ground H speed cap (common param 0x2000289, 17) for kind 0x49; the text grows to here'),
+    ('kb_limit', 0x04C16000, 0x04C17000, 'tools/hitbox_kb_cave.py',
+     'knockback limits (exe_v46z_ui13 / gkb24 on): Hitbox_KB_Limit and the Extra commands\' KBMin / KBMax: code, then '
+     'KBX (128 x 0x10) at 0x04C16800; the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

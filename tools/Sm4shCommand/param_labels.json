@@ -9922,12 +9922,22 @@
    "FRAME(Frames=10)",
    "Extra_Extended_Special_Hitbox(ID=0, Part=0, Bone=0, Damage=11, Angle=CSTICK_ANGLE_RAW|WORLD|FOLLOW, KBG=85, FKB=0, BKB=45, Size=4, X=0, Y=8, Z=4, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1, HitBits=0x3F, Unk41=0, CollisionPart=0xF, NoScale=0, Shieldable=1, Reflectable=0, Absorbable=0, Rehit=0, IgnoreInvuln=0, HitAllStates=0, FacingRestrict=3, NoGrabRelease=0, TeamDamage=0, DisableHitlag=0, NoGFX=0, Flinchless=0, X2=0, Y2=8, Z2=18, HitstunMul=0, HitstopMul=0, HitstopFrames=0, SelfHitstopMul=0, SelfHitstopFrames=0, DIMul=0)",
    "WAIT(Frames=6)",
+   "Remove_All_Hitboxes()",
+   "",
+   "// Example 4 (changed in exe_v46z_ui13 / gkb24: KBMin, KBMax at the end): a sword whose sweet tip never",
+   "// sends past 140 knockback (a reliable combo starter at any percent) and whose sour base always gives at",
+   "// least 50 (it never leaves the victim in front of the attacker)",
+   "FRAME(Frames=8)",
+   "Extra_Extended_Special_Hitbox(ID=0, Part=0, Bone=0, Damage=7, Angle=70, KBG=70, FKB=0, BKB=45, Size=3.5, X=0, Y=8, Z=3, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1, HitBits=0x3F, Unk41=0, CollisionPart=0xF, NoScale=0, Shieldable=1, Reflectable=0, Absorbable=0, Rehit=0, IgnoreInvuln=0, HitAllStates=0, FacingRestrict=3, NoGrabRelease=0, TeamDamage=0, DisableHitlag=0, NoGFX=0, Flinchless=0, X2=0, Y2=8, Z2=10, HitstunMul=0, HitstopMul=0, HitstopFrames=0, SelfHitstopMul=0, SelfHitstopFrames=0, DIMul=0, KBMin=50, KBMax=0)",
+   "Extra_Extended_Special_Hitbox(ID=1, Part=0, Bone=0, Damage=13, Angle=50, KBG=95, FKB=0, BKB=50, Size=4, X=0, Y=8, Z=10, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1, HitBits=0x3F, Unk41=0, CollisionPart=0xF, NoScale=0, Shieldable=1, Reflectable=0, Absorbable=0, Rehit=0, IgnoreInvuln=0, HitAllStates=0, FacingRestrict=3, NoGrabRelease=0, TeamDamage=0, DisableHitlag=0, NoGFX=0, Flinchless=0, X2=0, Y2=8, Z2=16, HitstunMul=1.2, HitstopMul=0, HitstopFrames=0, SelfHitstopMul=0, SelfHitstopFrames=0, DIMul=0, KBMin=0, KBMax=140)",
+   "WAIT(Frames=3)",
    "Remove_All_Hitboxes()"
   ],
   "_group": "Hitboxes & hits",
   "_help": [
    "## How it works",
    "Extended_Special_Hitbox's 43 parameters (a capsule from X/Y/Z to X2/Y2/Z2, the same order), then the same six extras as Extra_Special_Hitbox. The hitbox is made exactly as Extended_Special_Hitbox makes it; the extras apply when it connects. Use it for long hitboxes (a sword, a beam) that need the extras.",
+   "Optional since exe_v46z_ui13 / gkb24: KBMin, KBMax after the six (51 parameters): the hit's knockback held between them (see \"KBMin, KBMax\" below). Without them: 49 parameters, as before.",
    "",
    "## The six extras",
    "- HitstunMul (float): multiplies the hitstun this hit gives (the game's knockback x 0.4). A negative value adds that many frames instead: -2 = 2 frames more (Ultimate's set_add_reaction_frame).",
@@ -9964,6 +9974,15 @@
    "- FOLLOW lasts until another hitbox is made with the same ID (Extra or plain), the object is reset (KO / a projectile's next use), or 16 FOLLOW hitboxes later (the oldest goes). It doesn't update during hitlag (the object is frozen). Damage and Size change through the same calls as Change_Hitbox_Damage / Change_Hitbox_Size, so the hitbox really resizes; Damage keeps whatever the game did to the first value (Strike Kirby's x1.15, ...).",
    "- The Hitbox Viewer draws a variable with the script's last SET_FLOAT of it, else a stand-in (Damage 10, Angle 0, KBG 100, FKB 0, BKB 40, Size 4), and lists it in the Extras column.",
    "- Needs exe_v43 or later: an older executable reads the variable's ID as a number (a hitbox of size 0 and an angle in the millions).",
+   "",
+   "## KBMin, KBMax: knockback limits (new in exe_v46z_ui13 / gkb24: changed command)",
+   "Changed: the command takes two more parameters at its very end, after DIMul: KBMin and KBMax (floats). Leave them out and it is the command as before, the same words in the file, working on every executable; write them and its hits' knockback is held between the two (each 0 = no limit). Sm4shCommand picks the form by the parameter count (written with them it is a separate command in the file, which only exe_v46z_ui13 / gkb24 and later know).",
+   "- KBMin: a hit gives at least this much knockback. KBMax: at most this much. 0 (or less) = no limit; KBMin is applied first, then KBMax (a KBMin above KBMax gives KBMax).",
+   "- Units: the game's knockback (what the Hitbox Viewer's calculator shows): hitstun = knockback x 0.4 frames, launch speed = knockback x 0.03, tumble from 80 (hitstun 32).",
+   "- Applied to the final knockback of the hit: after the damage (staleness, charge), the victim's percent and weight, rage, the victim's multipliers (crouch cancel, Metal Box, its own), for a set knockback (FKB) hit as for any other; the game's own 0 - 2500 hold comes after. Hitstun, tumble and the launch follow the limited value (HitstunMul then multiplies that hitstun). The launch rate (match setting) is applied after it.",
+   "- A variable works in KBMin / KBMax too (VAR_0, a New_Var, |NEG): read once, when the command runs (|FOLLOW and |WORLD aren't accepted there); its value below 0 is 0 (no limit).",
+   "- The limits last as the extras do (the whole time the hitbox is out); Hitbox_KB_Limit changes or clears them later on.",
+   "- Hitbox Viewer: the calculator holds the knockback to them (\"raised to KBMin\" / \"capped at KBMax\", with the value without it), and the list's Extras column shows them.",
    "",
    "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
   ]
@@ -14938,12 +14957,31 @@
    "    Hit_Log_Clear(Part=0)",
    "    Goto(Offset=0)",
    "}",
+   "Remove_All_Hitboxes()",
+   "",
+   "// Example 9 (changed in exe_v46z_ui13 / gkb24: KBMin, KBMax at the end): a launcher whose knockback stays",
+   "// between 60 and 110 whatever the percent, weight or rage: at 0% it still pops the victim into tumble range",
+   "// for a follow-up, at 150% it doesn't KO. The six extras stay 0 (x1); the two limits come last",
+   "FRAME(Frames=6)",
+   "Extra_Special_Hitbox(ID=0, Part=0, Bone=0, Damage=9, Angle=85, KBG=90, FKB=0, BKB=45, Size=6, X=0, Y=10, Z=4, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1, HitBits=0x3F, Unk41=0, CollisionPart=0xF, NoScale=0, Shieldable=1, Reflectable=0, Absorbable=0, Rehit=0, IgnoreInvuln=0, HitAllStates=0, FacingRestrict=3, NoGrabRelease=0, TeamDamage=0, DisableHitlag=0, NoGFX=0, Flinchless=0, Shape=0, HitstunMul=0, HitstopMul=0, HitstopFrames=0, SelfHitstopMul=0, SelfHitstopFrames=0, DIMul=0, KBMin=60, KBMax=110)",
+   "WAIT(Frames=3)",
+   "Remove_All_Hitboxes()",
+   "",
+   "// Example 10: a KBMax from a variable: the cap rises with a charge kept in a New_Var (read when the hitbox",
+   "// is made), and the same hit without the limits for comparison (47 parameters, as in older executables)",
+   "New_Var(Name=kbcap, Type=float, Initial=70, Scope=move)",
+   "FRAME(Frames=12)",
+   "Extra_Special_Hitbox(ID=0, Part=0, Bone=0, Damage=14, Angle=40, KBG=100, FKB=0, BKB=50, Size=7, X=0, Y=8, Z=9, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1, HitBits=0x3F, Unk41=0, CollisionPart=0xF, NoScale=0, Shieldable=1, Reflectable=0, Absorbable=0, Rehit=0, IgnoreInvuln=0, HitAllStates=0, FacingRestrict=3, NoGrabRelease=0, TeamDamage=0, DisableHitlag=0, NoGFX=0, Flinchless=0, Shape=0, HitstunMul=1.1, HitstopMul=0, HitstopFrames=0, SelfHitstopMul=0, SelfHitstopFrames=0, DIMul=0, KBMin=0, KBMax=kbcap)",
+   "WAIT(Frames=2)",
+   "Extra_Special_Hitbox(ID=0, Part=0, Bone=0, Damage=14, Angle=40, KBG=100, FKB=0, BKB=50, Size=7, X=0, Y=8, Z=9, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1, HitBits=0x3F, Unk41=0, CollisionPart=0xF, NoScale=0, Shieldable=1, Reflectable=0, Absorbable=0, Rehit=0, IgnoreInvuln=0, HitAllStates=0, FacingRestrict=3, NoGrabRelease=0, TeamDamage=0, DisableHitlag=0, NoGFX=0, Flinchless=0, Shape=0, HitstunMul=1.1, HitstopMul=0, HitstopFrames=0, SelfHitstopMul=0, SelfHitstopFrames=0, DIMul=0)",
+   "WAIT(Frames=2)",
    "Remove_All_Hitboxes()"
   ],
   "_group": "Hitboxes & hits",
   "_help": [
    "## How it works",
    "Special_Hitbox's 41 parameters (the same, in the same order, ending with Shape), then six extras. The hitbox itself is made exactly as Special_Hitbox makes it; the extras are remembered for that hitbox and applied when it connects (the victim's hitstun and hitstop, the attacker's hitstop, the victim's DI). To turn an existing Special_Hitbox into one, rename it and add the six values at the end.",
+   "Optional since exe_v46z_ui13 / gkb24: KBMin, KBMax after the six (49 parameters): the hit's knockback held between them (see \"KBMin, KBMax\" below). Without them: 47 parameters, as before.",
    "",
    "## The six extras",
    "- HitstunMul (float): multiplies the hitstun this hit gives (the game's knockback x 0.4). A negative value adds that many frames instead: -2 = 2 frames more (Ultimate's set_add_reaction_frame).",
@@ -14980,6 +15018,15 @@
    "- FOLLOW lasts until another hitbox is made with the same ID (Extra or plain), the object is reset (KO / a projectile's next use), or 16 FOLLOW hitboxes later (the oldest goes). It doesn't update during hitlag (the object is frozen). Damage and Size change through the same calls as Change_Hitbox_Damage / Change_Hitbox_Size, so the hitbox really resizes; Damage keeps whatever the game did to the first value (Strike Kirby's x1.15, ...).",
    "- The Hitbox Viewer draws a variable with the script's last SET_FLOAT of it, else a stand-in (Damage 10, Angle 0, KBG 100, FKB 0, BKB 40, Size 4), and lists it in the Extras column.",
    "- Needs exe_v43 or later: an older executable reads the variable's ID as a number (a hitbox of size 0 and an angle in the millions).",
+   "",
+   "## KBMin, KBMax: knockback limits (new in exe_v46z_ui13 / gkb24: changed command)",
+   "Changed: the command takes two more parameters at its very end, after DIMul: KBMin and KBMax (floats). Leave them out and it is the command as before, the same words in the file, working on every executable; write them and its hits' knockback is held between the two (each 0 = no limit). Sm4shCommand picks the form by the parameter count (written with them it is a separate command in the file, which only exe_v46z_ui13 / gkb24 and later know).",
+   "- KBMin: a hit gives at least this much knockback. KBMax: at most this much. 0 (or less) = no limit; KBMin is applied first, then KBMax (a KBMin above KBMax gives KBMax).",
+   "- Units: the game's knockback (what the Hitbox Viewer's calculator shows): hitstun = knockback x 0.4 frames, launch speed = knockback x 0.03, tumble from 80 (hitstun 32).",
+   "- Applied to the final knockback of the hit: after the damage (staleness, charge), the victim's percent and weight, rage, the victim's multipliers (crouch cancel, Metal Box, its own), for a set knockback (FKB) hit as for any other; the game's own 0 - 2500 hold comes after. Hitstun, tumble and the launch follow the limited value (HitstunMul then multiplies that hitstun). The launch rate (match setting) is applied after it.",
+   "- A variable works in KBMin / KBMax too (VAR_0, a New_Var, |NEG): read once, when the command runs (|FOLLOW and |WORLD aren't accepted there); its value below 0 is 0 (no limit).",
+   "- The limits last as the extras do (the whole time the hitbox is out); Hitbox_KB_Limit changes or clears them later on.",
+   "- Hitbox Viewer: the calculator holds the knockback to them (\"raised to KBMin\" / \"capped at KBMax\", with the value without it), and the list's Extras column shows them.",
    "",
    "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
   ]
@@ -15716,6 +15763,445 @@
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
    "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
   ]
+ },
+ "9E2AF15B": {
+  "_command": "Extra_Special_Hitbox_KB",
+  "_new": true,
+  "_name": "Extra_Special_Hitbox",
+  "_size": 50,
+  "_desc": "Extra_Special_Hitbox with KBMin, KBMax at the end (49 parameters): its hits' knockback held between KBMin and KBMax (0 = no limit). Needs exe_v46z_ui13 / gkb24 or later (tools/hitbox_kb_cave.py); the 47-parameter form is unchanged.",
+  "_format": [
+   0,
+   0,
+   0,
+   1,
+   0,
+   0,
+   0,
+   0,
+   1,
+   1,
+   1,
+   1,
+   0,
+   1,
+   1,
+   1,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   1,
+   1,
+   0,
+   1,
+   0,
+   1,
+   1,
+   1
+  ],
+  "_example": [],
+  "_group": "Hitboxes & hits",
+  "_help": [
+   "## How it works",
+   "Special_Hitbox's 41 parameters (the same, in the same order, ending with Shape), then six extras. The hitbox itself is made exactly as Special_Hitbox makes it; the extras are remembered for that hitbox and applied when it connects (the victim's hitstun and hitstop, the attacker's hitstop, the victim's DI). To turn an existing Special_Hitbox into one, rename it and add the six values at the end.",
+   "Optional since exe_v46z_ui13 / gkb24: KBMin, KBMax after the six (49 parameters): the hit's knockback held between them (see \"KBMin, KBMax\" below). Without them: 47 parameters, as before.",
+   "",
+   "## The six extras",
+   "- HitstunMul (float): multiplies the hitstun this hit gives (the game's knockback x 0.4). A negative value adds that many frames instead: -2 = 2 frames more (Ultimate's set_add_reaction_frame).",
+   "- HitstopMul (float): multiplies the opponent's hitstop (hitlag), on top of the hitbox's own Hitlag parameter.",
+   "- HitstopFrames (int): the opponent's hitstop in frames, replacing the computed one (HitstopMul is then ignored).",
+   "- SelfHitstopMul (float): multiplies the attacker's own hitstop from this hit.",
+   "- SelfHitstopFrames (int): the attacker's own hitstop in frames, replacing the computed one.",
+   "- DIMul (float): multiplies how far DI can turn this hit's launch angle (0.5 half, 2 double).",
+   "",
+   "## Rules",
+   "- A multiplier of 0 or less means x1 (unchanged), so all six at 0 make exactly the plain command's hitbox.",
+   "- Frames 0 means \"computed\"; above 0 replaces it. Frame values aren't capped at 30 like the computed hitstop.",
+   "- No DI at all: DIMul=0.001 (a tiny value; 0 would mean x1). No hitstop at all: the hitbox's DisableHitlag=1 (HitstopFrames=0 means computed, not none).",
+   "- The extras stack with everything else: LASTHIT_HITSTUN_MUL (0x0F000052), Set_Frame_Duration slowdowns, Strike Kirby's hitstop, ... Hitstop frame values are applied after the game's slowdown rate, so they are exact.",
+   "",
+   "## Gotchas",
+   "- Each Extra command takes its own extras record, so re-issuing the same ID every frame (a multi-hit, a moving hitbox) keeps each hit's own extras.",
+   "- How long the extras last (changed in exe_v46z_ui11, and gkb22 / gkb22_cem16 / gkb22_cem18 built on it): as long as the hitbox stays out, however long that is and whatever else runs meanwhile. A hitbox put out once and left out (a long active window, a lingering trap, a beam, a held drill) hits with its extras on its last frame as on its first. The records are shared by every fighter and article in the match (128 of them); one a hitbox still holds is never handed out again until that hitbox is gone (replaced by another command with its ID, or removed and its ID reused). Only with more than 128 Extra hitboxes out at once does the oldest lose its extras.",
+   "- Before that (exe_v46y - exe_v46z_ui10, gkb21, cem16, cem18): the records were handed out in turn whether a hitbox still held one or not, so a hitbox left out lost its extras once 128 other Extra commands had run (anyone's: another fighter's multi-hit, a projectile's) and then hit as its plain command (no extra hitstun, hitstop or DI change). On those executables re-issue a long hitbox every few frames, as a multi-hit does.",
+   "- A later plain hitbox command with the same ID replaces the hitbox and drops the extras. Change_Hitbox_Damage / Change_Hitbox_Size keep them.",
+   "- DIMul scales the max DI angle (fighter_param 0x0200011A) the fighter that was hit reads, until its next hit. It doesn't touch LSI or SDI (SDI is the hitbox's own SDI parameter). Not yet checked in game for every fighter's damage code.",
+   "- IDs: fighters have hitbox IDs 0-9 and Parts 0-19; Din's Fire and the articles copied from it only IDs 0-6 and Parts 0-1. The game doesn't check: a hitbox past them crashes the game when it connects.",
+   "- ShieldDamage is read unsigned: never negative (a negative value breaks a shield in one hit).",
+   "- Works in articles' (projectiles') scripts too.",
+   "- Hitbox Viewer: drawn like the plain command, with the six extras in the list's Extras column; the knockback / hitstun calculator uses them.",
+   "",
+   "## Variables in Damage, Angle, KBG, FKB, BKB and Size (exe_v43 and later)",
+   "Any of these six can be a variable instead of a number: Damage=VAR_0, Angle=STICK_ANGLE, Size=charge (a New_Var), or an ID (0x0F000300). The variable is read when the command runs, and the hitbox is made from its value exactly as from a number (the game's own hitbox code). Fields left as numbers work as before, and a command with no variable is the same as in older executables.",
+   "- Which variables: VAR_0-VAR_31, New_Var names (int or float), the mod's other variables (STICK_ANGLE, ROT_X, POS_..., SELF_DAMAGE, ...), and the game's own floats / ints (0x1000xxxx ints are read as ints). Not flags (0x2xxxxxxx).",
+   "- How the value is used: Damage and Size as they are (below 0: 0). KBG, FKB and BKB rounded to a whole number (halves away from 0; below 0: 0). Angle rounded, then any value works: -30 is 330, 725 is 5, 360 is 0; 361-368 stay as they are (361 = the Sakurai angle).",
+   "- The angle is along the facing, as every hitbox angle is (0 forward, 90 up, 180 backward, 270 down): the game mirrors it for a fighter facing left. STICK_ANGLE / CSTICK_ANGLE are measured that way, so Angle=STICK_ANGLE launches the way the stick points whichever way the fighter faces.",
+   "- Flags after the variable, with |: |FOLLOW: the field is read again every frame while the hitbox is out (a stick-aimed hitbox that follows the stick, damage that grows with a charge); |WORLD (Angle): the value is an angle on screen (0 right, 90 up, 180 left), turned into the hitbox's angle for the facing (facing left: 180 - value), e.g. Angle=STICK_ANGLE_RAW|WORLD; |NEG: minus the value (Angle=ROT_X|NEG). Several: Angle=STICK_ANGLE|FOLLOW.",
+   "- Variables for it: STICK_ANGLE (0x0F0003C0: the control stick's angle along the facing, 0-360; 0 in neutral), STICK_ANGLE_RAW (0x0F0003C1, on screen: 0 right), STICK_LEN (0x0F0003C2: how far it is pushed, 0-1), the same for the C-stick (CSTICK_ANGLE, CSTICK_ANGLE_RAW, CSTICK_LEN: 0x0F0003C3-3C5), ROT_X / ROT_Y / ROT_Z (0x0F0003C6-3C8: this object's rotation in degrees, what Rotation_Get stores). All read only, this object's own.",
+   "- FOLLOW lasts until another hitbox is made with the same ID (Extra or plain), the object is reset (KO / a projectile's next use), or 16 FOLLOW hitboxes later (the oldest goes). It doesn't update during hitlag (the object is frozen). Damage and Size change through the same calls as Change_Hitbox_Damage / Change_Hitbox_Size, so the hitbox really resizes; Damage keeps whatever the game did to the first value (Strike Kirby's x1.15, ...).",
+   "- The Hitbox Viewer draws a variable with the script's last SET_FLOAT of it, else a stand-in (Damage 10, Angle 0, KBG 100, FKB 0, BKB 40, Size 4), and lists it in the Extras column.",
+   "- Needs exe_v43 or later: an older executable reads the variable's ID as a number (a hitbox of size 0 and an angle in the millions).",
+   "",
+   "## KBMin, KBMax: knockback limits (new in exe_v46z_ui13 / gkb24: changed command)",
+   "Changed: the command takes two more parameters at its very end, after DIMul: KBMin and KBMax (floats). Leave them out and it is the command as before, the same words in the file, working on every executable; write them and its hits' knockback is held between the two (each 0 = no limit). Sm4shCommand picks the form by the parameter count (written with them it is a separate command in the file, which only exe_v46z_ui13 / gkb24 and later know).",
+   "- KBMin: a hit gives at least this much knockback. KBMax: at most this much. 0 (or less) = no limit; KBMin is applied first, then KBMax (a KBMin above KBMax gives KBMax).",
+   "- Units: the game's knockback (what the Hitbox Viewer's calculator shows): hitstun = knockback x 0.4 frames, launch speed = knockback x 0.03, tumble from 80 (hitstun 32).",
+   "- Applied to the final knockback of the hit: after the damage (staleness, charge), the victim's percent and weight, rage, the victim's multipliers (crouch cancel, Metal Box, its own), for a set knockback (FKB) hit as for any other; the game's own 0 - 2500 hold comes after. Hitstun, tumble and the launch follow the limited value (HitstunMul then multiplies that hitstun). The launch rate (match setting) is applied after it.",
+   "- A variable works in KBMin / KBMax too (VAR_0, a New_Var, |NEG): read once, when the command runs (|FOLLOW and |WORLD aren't accepted there); its value below 0 is 0 (no limit).",
+   "- The limits last as the extras do (the whole time the hitbox is out); Hitbox_KB_Limit changes or clears them later on.",
+   "- Hitbox Viewer: the calculator holds the knockback to them (\"raised to KBMin\" / \"capped at KBMax\", with the value without it), and the list's Extras column shows them.",
+   "",
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+  ],
+  "0": {
+   "name": "ID",
+   "desc": "Hitbox slot 0-7 (AttackModule slot [this+0x40] + id*0x84).",
+   "values": "0-7",
+   "evidence": "set_attack 0x02C086A8 r4",
+   "confidence": "high"
+  },
+  "1": {
+   "name": "Part",
+   "desc": "Hit group: hitboxes of one part share one already-hit list (a victim is hit once per part).",
+   "values": "0-3",
+   "evidence": "set_attack r5; IGNORE lists are per part (0x02C0A560 r6)",
+   "confidence": "high"
+  },
+  "2": {
+   "name": "Bone",
+   "desc": "Bone ID the hitbox follows.",
+   "values": "bone id",
+   "evidence": "data +0x3C (u16)",
+   "confidence": "high"
+  },
+  "3": {
+   "name": "Damage",
+   "desc": "Damage %. Damage=VAR_0, Damage=charge (a New_Var): below 0 is 0. Or a variable (exe_v43): its value when the command runs; |FOLLOW: every frame; |NEG: minus it (Extra hitboxes help: \"Variables in ...\").",
+   "values": "float",
+   "evidence": "data +0x18",
+   "confidence": "high"
+  },
+  "4": {
+   "name": "Angle",
+   "desc": "Launch angle (361 = Sakurai angle). Angle=STICK_ANGLE (the stick, along the facing), Angle=VAR_1: rounded, wrapped into 0-359 (361-368 kept); |WORLD: a screen angle (0 right), mirrored when facing left. Or a variable (exe_v43): its value when the command runs; |FOLLOW: every frame; |NEG: minus it (Extra hitboxes help: \"Variables in ...\").",
+   "values": "int",
+   "evidence": "data +0x20",
+   "confidence": "high"
+  },
+  "5": {
+   "name": "KBG",
+   "desc": "Knockback growth. KBG=VAR_0: rounded, below 0 is 0. Or a variable (exe_v43): its value when the command runs; |FOLLOW: every frame; |NEG: minus it (Extra hitboxes help: \"Variables in ...\").",
+   "values": "int",
+   "evidence": "data +0x24",
+   "confidence": "high"
+  },
+  "6": {
+   "name": "FKB",
+   "desc": "Fixed (weight-based / set) knockback; 0 = off. Same thing as \"WBKB\". FKB=VAR_0: rounded, below 0 is 0. Or a variable (exe_v43): its value when the command runs; |FOLLOW: every frame; |NEG: minus it (Extra hitboxes help: \"Variables in ...\").",
+   "values": "int",
+   "evidence": "data +0x28; Ultimate ATTACK arg fkb",
+   "confidence": "high"
+  },
+  "7": {
+   "name": "BKB",
+   "desc": "Base knockback. BKB=VAR_0: rounded, below 0 is 0. Or a variable (exe_v43): its value when the command runs; |FOLLOW: every frame; |NEG: minus it (Extra hitboxes help: \"Variables in ...\").",
+   "values": "int",
+   "evidence": "data +0x2C",
+   "confidence": "high"
+  },
+  "8": {
+   "name": "Size",
+   "desc": "Radius. Size=VAR_0: below 0 is 0. Or a variable (exe_v43): its value when the command runs; |FOLLOW: every frame; |NEG: minus it (Extra hitboxes help: \"Variables in ...\").",
+   "values": "float",
+   "evidence": "data +0x1C",
+   "confidence": "high"
+  },
+  "9": {
+   "name": "X",
+   "desc": "Offset X from the bone.",
+   "values": "float",
+   "evidence": "data +0x00",
+   "confidence": "high"
+  },
+  "10": {
+   "name": "Y",
+   "desc": "Offset Y.",
+   "values": "float",
+   "evidence": "data +0x04",
+   "confidence": "high"
+  },
+  "11": {
+   "name": "Z",
+   "desc": "Offset Z.",
+   "values": "float",
+   "evidence": "data +0x08",
+   "confidence": "high"
+  },
+  "12": {
+   "name": "Effect",
+   "desc": "Hit attribute (normal 0, slash 2, electric 3, fire 5, ...); drives the hit effect and special reactions (hurt code 0x02C24DF4 branches on 7, 0xE, 0x18).",
+   "values": "0,2,5,3,25,21,36,...",
+   "evidence": "data +0x43; hit info +0x87",
+   "confidence": "high"
+  },
+  "13": {
+   "name": "Trip",
+   "desc": "Trip chance.",
+   "values": "float",
+   "evidence": "data +0x30",
+   "confidence": "high"
+  },
+  "14": {
+   "name": "Hitlag",
+   "desc": "Hitlag multiplier.",
+   "values": "float",
+   "evidence": "data +0x34",
+   "confidence": "high"
+  },
+  "15": {
+   "name": "SDI",
+   "desc": "SDI multiplier.",
+   "values": "float",
+   "evidence": "data +0x38",
+   "confidence": "high"
+  },
+  "16": {
+   "name": "Clang",
+   "desc": "Can clang with other hitboxes (filter flag 0x01).",
+   "values": "0/1",
+   "evidence": "filter builder 0x02C0E77C",
+   "confidence": "high"
+  },
+  "17": {
+   "name": "Rebound",
+   "desc": "Clang causes rebound.",
+   "values": "0/1",
+   "evidence": "data +0x47",
+   "confidence": "high"
+  },
+  "18": {
+   "name": "ShieldDamage",
+   "desc": "Extra shield damage.",
+   "values": "int",
+   "evidence": "data +0x58 (u16)",
+   "confidence": "high"
+  },
+  "19": {
+   "name": "SFXLevel",
+   "desc": "Hit sound strength (0-3).",
+   "values": "0-3",
+   "evidence": "data +0x44",
+   "confidence": "high"
+  },
+  "20": {
+   "name": "SFXType",
+   "desc": "Hit sound kind.",
+   "values": "int",
+   "evidence": "data +0x45",
+   "confidence": "high"
+  },
+  "21": {
+   "name": "Ground/Air",
+   "desc": "Victim situation mask: 1 ground, 2 air, 3 both. Bit 31 (0x80000000) sets data +0x56, which drops victim class 2 from the accept mask (accept-word bits 3-4 = 1 instead of 3); used by inhales, Bowser/Koopa command grab, Little Mac smashes/dash attack, Greninja Shadow Sneak.",
+   "values": "1,2,3 (+0x80000000)",
+   "evidence": "data +0x40, +0x56; 0x02C0E77C",
+   "confidence": "high"
+  },
+  "22": {
+   "name": "Direct/Indirect",
+   "desc": "Direct hit (1) vs indirect/projectile (0).",
+   "values": "0/1",
+   "evidence": "data +0x4C",
+   "confidence": "high"
+  },
+  "23": {
+   "name": "Type",
+   "desc": "Attack region / kind (punch, kick, sword, body, head, object, ...; Ultimate ATTACK_REGION_*).",
+   "values": "0-25+",
+   "evidence": "data +0x55; Ultimate last ATTACK arg",
+   "confidence": "medium"
+  },
+  "24": {
+   "name": "HitBits",
+   "desc": "Target category mask (6 bits; 63 = everything, 31 / 1 / 43 seen). Goes into the collision filter word.",
+   "values": "63,31,1,43,2,3",
+   "evidence": "0x02C0E77C word1 bits 19+",
+   "confidence": "high"
+  },
+  "25": {
+   "name": "Unk41",
+   "desc": "Unknown flag at data +0x41. Only Shulk Back Slash front-facing hitboxes (FacingRestrict 3, part 0) set it; the back-hit set (FacingRestrict 6, part 1) leaves it 0. No direct reader found in the battle code; likely \"don't hit a victim from behind\" (lets the back set take that case).",
+   "values": "0 (28 uses of 1)",
+   "evidence": "corpus; data +0x41",
+   "confidence": "low"
+  },
+  "26": {
+   "name": "CollisionPart",
+   "desc": "Victim hurtbox-part mask (4 bits, 15 = all parts); Ultimate collision_part (COLLISION_PART_MASK_ALL).",
+   "values": "15 always",
+   "evidence": "0x02C0E77C word1 bits 12-15; default 0xF in Hitbox",
+   "confidence": "high"
+  },
+  "27": {
+   "name": "NoScale",
+   "desc": "Hitbox size/offset not multiplied by the owner's scale (scale argument replaced by 1.0).",
+   "values": "0 (never set in vanilla)",
+   "evidence": "0x02C0E8D4 / 0x02C0E918: if +0x48 then f2 = 1.0 (0x10103A1C) before the shape update 0x02C14F14 / 0x02C13360",
+   "confidence": "medium"
+  },
+  "28": {
+   "name": "Shieldable",
+   "desc": "Can hit shields (0 = unblockable, goes through shield).",
+   "values": "0/1",
+   "evidence": "filter flag 0x04 in 0x02C0E77C",
+   "confidence": "high"
+  },
+  "29": {
+   "name": "Reflectable",
+   "desc": "Can be reflected (filter flag 0x08, self type 2).",
+   "values": "0/1",
+   "evidence": "0x02C0E77C",
+   "confidence": "high"
+  },
+  "30": {
+   "name": "Absorbable",
+   "desc": "Can be absorbed (filter flag 0x10, self type 4).",
+   "values": "0/1",
+   "evidence": "0x02C0E77C",
+   "confidence": "high"
+  },
+  "31": {
+   "name": "Rehit",
+   "desc": "Rehit rate in frames (0 = once).",
+   "values": "int",
+   "evidence": "data +0x5C",
+   "confidence": "high"
+  },
+  "32": {
+   "name": "IgnoreInvuln",
+   "desc": "Flag at data +0x4D (getter 0x02C09090). Only vanilla use: Wii Fit Trainer d-tilt push box; label kept, not verified.",
+   "values": "0 (1 use of 1)",
+   "evidence": "getter at 0x02C09090",
+   "confidence": "low"
+  },
+  "33": {
+   "name": "HitAllStates",
+   "desc": "Widens the victim-state accept field (accept word bits 8-10) from 3 to 7, letting the hitbox hit a 3rd target class normal hitboxes skip. Only Jigglypuff's Puff Up FS uses it.",
+   "values": "0 (13 uses of 1)",
+   "evidence": "0x02C0E77C: lbz 0x4E -> r31 = 7; getter 0x02C090A4",
+   "confidence": "medium"
+  },
+  "34": {
+   "name": "FacingRestrict",
+   "desc": "Facing / side check (LR check). 3 most common, 0, 1, 4, 6, 5, 2. Shulk Back Slash: 3 front set, 6 back-hit set. Hitbox (24-param) takes the module default (AttackModule +0x11A).",
+   "values": "0-6",
+   "evidence": "data +0x4F",
+   "confidence": "medium"
+  },
+  "35": {
+   "name": "NoGrabRelease",
+   "desc": "A hit from the fighter currently holding the victim doesn't count as a release hit (the captured victim's damage check 0x02C233C0 skips hits whose attacker is its link parent and that have this set). Set on every pummel and throw; also on most ledge attacks and many b-airs, where it has no effect.",
+   "values": "0/1 (509 uses)",
+   "evidence": "0x02C233C0 (callers 0x02DAC0C4 / 0x02E5ED70 set the release flag)",
+   "confidence": "medium"
+  },
+  "36": {
+   "name": "TeamDamage",
+   "desc": "Hits teammates (friendly fire).",
+   "values": "0/1",
+   "evidence": "data +0x51, AttackModule +0x2E",
+   "confidence": "high"
+  },
+  "37": {
+   "name": "DisableHitlag",
+   "desc": "No hitstop for this hit.",
+   "values": "0/1",
+   "evidence": "0x02C2678C skips the hitstop",
+   "confidence": "high"
+  },
+  "38": {
+   "name": "NoGFX",
+   "desc": "No hit effect graphic.",
+   "values": "0/1",
+   "evidence": "data +0x53",
+   "confidence": "medium"
+  },
+  "39": {
+   "name": "Flinchless",
+   "desc": "Victim doesn't flinch (no damage reaction); hurt code 0x02C24DF4 takes a separate path when set.",
+   "values": "0/1",
+   "evidence": "hit info +0x98",
+   "confidence": "medium"
+  },
+  "40": {
+   "name": "Shape",
+   "desc": "Collision shape kind: 0 sphere, 2 capsule (X2/Y2/Z2; X2 = X if no end point is given). Extended_* commands force 2. Shapes are pooled per kind (0x02C108C4 / 0x02C118E4).",
+   "values": "0 / 2",
+   "evidence": "0x02C0AA64; 0x02C108C4",
+   "confidence": "medium"
+  },
+  "41": {
+   "name": "HitstunMul",
+   "desc": "Multiplies the hitstun this hit gives the opponent (the game's own: knockback x 0.4). 0 = x1 (normal); a negative value adds that many frames instead (-2: 2 frames more, as Ultimate's set_add_reaction_frame).",
+   "confidence": "high"
+  },
+  "42": {
+   "name": "HitstopMul",
+   "desc": "Multiplies the opponent's hitstop (hitlag) from this hit, on top of the Hitlag parameter. 0 or less = x1.",
+   "confidence": "high"
+  },
+  "43": {
+   "name": "HitstopFrames",
+   "desc": "The opponent's hitstop in frames, replacing the computed one (HitstopMul is then ignored). 0 = computed.",
+   "confidence": "high"
+  },
+  "44": {
+   "name": "SelfHitstopMul",
+   "desc": "Multiplies the attacker's own hitstop from this hit. 0 or less = x1.",
+   "confidence": "high"
+  },
+  "45": {
+   "name": "SelfHitstopFrames",
+   "desc": "The attacker's own hitstop in frames, replacing the computed one. 0 = computed.",
+   "confidence": "high"
+  },
+  "46": {
+   "name": "DIMul",
+   "desc": "Multiplies how far DI can turn this hit's launch angle (0.5 = half, 2 = double). 0 or less = x1; for no DI use a tiny value (0.001).",
+   "confidence": "high"
+  },
+  "47": {
+   "name": "KBMin",
+   "desc": "Knockback minimum: a hit of this hitbox gives at least this much knockback (the game's knockback units: hitstun = knockback x 0.4, launch speed = knockback x 0.03). 0 = no minimum. Or a variable (VAR_0, a New_Var, |NEG): its value when the command runs. Applied on the final knockback (after weight, rage, stale moves, crouch cancel and the victim's multipliers), so hitstun and the launch follow it.",
+   "confidence": "high"
+  },
+  "48": {
+   "name": "KBMax",
+   "desc": "Knockback cap: a hit of this hitbox gives at most this much knockback. 0 = no cap. Applied after KBMin (a KBMin above KBMax gives KBMax). Or a variable, read when the command runs.",
+   "confidence": "high"
+  }
  },
  "9E3105F2": {
   "_command": "unk_9E3105F2",
@@ -16475,6 +16961,461 @@
    "desc": "parameter 9",
    "values": "float | no vanilla fighter use",
    "confidence": "low"
+  }
+ },
+ "AA513C20": {
+  "_command": "Extra_Extended_Special_Hitbox_KB",
+  "_new": true,
+  "_name": "Extra_Extended_Special_Hitbox",
+  "_size": 52,
+  "_desc": "Extra_Extended_Special_Hitbox with KBMin, KBMax at the end (51 parameters): its hits' knockback held between KBMin and KBMax (0 = no limit). Needs exe_v46z_ui13 / gkb24 or later (tools/hitbox_kb_cave.py); the 49-parameter form is unchanged.",
+  "_format": [
+   0,
+   0,
+   0,
+   1,
+   0,
+   0,
+   0,
+   0,
+   1,
+   1,
+   1,
+   1,
+   0,
+   1,
+   1,
+   1,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   1,
+   1,
+   1,
+   1,
+   1,
+   0,
+   1,
+   0,
+   1,
+   1,
+   1
+  ],
+  "_example": [],
+  "_group": "Hitboxes & hits",
+  "_help": [
+   "## How it works",
+   "Extended_Special_Hitbox's 43 parameters (a capsule from X/Y/Z to X2/Y2/Z2, the same order), then the same six extras as Extra_Special_Hitbox. The hitbox is made exactly as Extended_Special_Hitbox makes it; the extras apply when it connects. Use it for long hitboxes (a sword, a beam) that need the extras.",
+   "Optional since exe_v46z_ui13 / gkb24: KBMin, KBMax after the six (51 parameters): the hit's knockback held between them (see \"KBMin, KBMax\" below). Without them: 49 parameters, as before.",
+   "",
+   "## The six extras",
+   "- HitstunMul (float): multiplies the hitstun this hit gives (the game's knockback x 0.4). A negative value adds that many frames instead: -2 = 2 frames more (Ultimate's set_add_reaction_frame).",
+   "- HitstopMul (float): multiplies the opponent's hitstop (hitlag), on top of the hitbox's own Hitlag parameter.",
+   "- HitstopFrames (int): the opponent's hitstop in frames, replacing the computed one (HitstopMul is then ignored).",
+   "- SelfHitstopMul (float): multiplies the attacker's own hitstop from this hit.",
+   "- SelfHitstopFrames (int): the attacker's own hitstop in frames, replacing the computed one.",
+   "- DIMul (float): multiplies how far DI can turn this hit's launch angle (0.5 half, 2 double).",
+   "",
+   "## Rules",
+   "- A multiplier of 0 or less means x1 (unchanged), so all six at 0 make exactly the plain command's hitbox.",
+   "- Frames 0 means \"computed\"; above 0 replaces it. Frame values aren't capped at 30 like the computed hitstop.",
+   "- No DI at all: DIMul=0.001 (a tiny value; 0 would mean x1). No hitstop at all: the hitbox's DisableHitlag=1 (HitstopFrames=0 means computed, not none).",
+   "- The extras stack with everything else: LASTHIT_HITSTUN_MUL (0x0F000052), Set_Frame_Duration slowdowns, Strike Kirby's hitstop, ... Hitstop frame values are applied after the game's slowdown rate, so they are exact.",
+   "",
+   "## Gotchas",
+   "- Each Extra command takes its own extras record, so re-issuing the same ID every frame (a multi-hit, a moving hitbox) keeps each hit's own extras.",
+   "- How long the extras last (changed in exe_v46z_ui11, and gkb22 / gkb22_cem16 / gkb22_cem18 built on it): as long as the hitbox stays out, however long that is and whatever else runs meanwhile. A hitbox put out once and left out (a long active window, a lingering trap, a beam, a held drill) hits with its extras on its last frame as on its first. The records are shared by every fighter and article in the match (128 of them); one a hitbox still holds is never handed out again until that hitbox is gone (replaced by another command with its ID, or removed and its ID reused). Only with more than 128 Extra hitboxes out at once does the oldest lose its extras.",
+   "- Before that (exe_v46y - exe_v46z_ui10, gkb21, cem16, cem18): the records were handed out in turn whether a hitbox still held one or not, so a hitbox left out lost its extras once 128 other Extra commands had run (anyone's: another fighter's multi-hit, a projectile's) and then hit as its plain command (no extra hitstun, hitstop or DI change). On those executables re-issue a long hitbox every few frames, as a multi-hit does.",
+   "- A later plain hitbox command with the same ID replaces the hitbox and drops the extras. Change_Hitbox_Damage / Change_Hitbox_Size keep them.",
+   "- DIMul scales the max DI angle (fighter_param 0x0200011A) the fighter that was hit reads, until its next hit. It doesn't touch LSI or SDI (SDI is the hitbox's own SDI parameter). Not yet checked in game for every fighter's damage code.",
+   "- IDs: fighters have hitbox IDs 0-9 and Parts 0-19; Din's Fire and the articles copied from it only IDs 0-6 and Parts 0-1. The game doesn't check: a hitbox past them crashes the game when it connects.",
+   "- ShieldDamage is read unsigned: never negative (a negative value breaks a shield in one hit).",
+   "- Works in articles' (projectiles') scripts too.",
+   "- Hitbox Viewer: drawn like the plain command, with the six extras in the list's Extras column; the knockback / hitstun calculator uses them.",
+   "",
+   "## Variables in Damage, Angle, KBG, FKB, BKB and Size (exe_v43 and later)",
+   "Any of these six can be a variable instead of a number: Damage=VAR_0, Angle=STICK_ANGLE, Size=charge (a New_Var), or an ID (0x0F000300). The variable is read when the command runs, and the hitbox is made from its value exactly as from a number (the game's own hitbox code). Fields left as numbers work as before, and a command with no variable is the same as in older executables.",
+   "- Which variables: VAR_0-VAR_31, New_Var names (int or float), the mod's other variables (STICK_ANGLE, ROT_X, POS_..., SELF_DAMAGE, ...), and the game's own floats / ints (0x1000xxxx ints are read as ints). Not flags (0x2xxxxxxx).",
+   "- How the value is used: Damage and Size as they are (below 0: 0). KBG, FKB and BKB rounded to a whole number (halves away from 0; below 0: 0). Angle rounded, then any value works: -30 is 330, 725 is 5, 360 is 0; 361-368 stay as they are (361 = the Sakurai angle).",
+   "- The angle is along the facing, as every hitbox angle is (0 forward, 90 up, 180 backward, 270 down): the game mirrors it for a fighter facing left. STICK_ANGLE / CSTICK_ANGLE are measured that way, so Angle=STICK_ANGLE launches the way the stick points whichever way the fighter faces.",
+   "- Flags after the variable, with |: |FOLLOW: the field is read again every frame while the hitbox is out (a stick-aimed hitbox that follows the stick, damage that grows with a charge); |WORLD (Angle): the value is an angle on screen (0 right, 90 up, 180 left), turned into the hitbox's angle for the facing (facing left: 180 - value), e.g. Angle=STICK_ANGLE_RAW|WORLD; |NEG: minus the value (Angle=ROT_X|NEG). Several: Angle=STICK_ANGLE|FOLLOW.",
+   "- Variables for it: STICK_ANGLE (0x0F0003C0: the control stick's angle along the facing, 0-360; 0 in neutral), STICK_ANGLE_RAW (0x0F0003C1, on screen: 0 right), STICK_LEN (0x0F0003C2: how far it is pushed, 0-1), the same for the C-stick (CSTICK_ANGLE, CSTICK_ANGLE_RAW, CSTICK_LEN: 0x0F0003C3-3C5), ROT_X / ROT_Y / ROT_Z (0x0F0003C6-3C8: this object's rotation in degrees, what Rotation_Get stores). All read only, this object's own.",
+   "- FOLLOW lasts until another hitbox is made with the same ID (Extra or plain), the object is reset (KO / a projectile's next use), or 16 FOLLOW hitboxes later (the oldest goes). It doesn't update during hitlag (the object is frozen). Damage and Size change through the same calls as Change_Hitbox_Damage / Change_Hitbox_Size, so the hitbox really resizes; Damage keeps whatever the game did to the first value (Strike Kirby's x1.15, ...).",
+   "- The Hitbox Viewer draws a variable with the script's last SET_FLOAT of it, else a stand-in (Damage 10, Angle 0, KBG 100, FKB 0, BKB 40, Size 4), and lists it in the Extras column.",
+   "- Needs exe_v43 or later: an older executable reads the variable's ID as a number (a hitbox of size 0 and an angle in the millions).",
+   "",
+   "## KBMin, KBMax: knockback limits (new in exe_v46z_ui13 / gkb24: changed command)",
+   "Changed: the command takes two more parameters at its very end, after DIMul: KBMin and KBMax (floats). Leave them out and it is the command as before, the same words in the file, working on every executable; write them and its hits' knockback is held between the two (each 0 = no limit). Sm4shCommand picks the form by the parameter count (written with them it is a separate command in the file, which only exe_v46z_ui13 / gkb24 and later know).",
+   "- KBMin: a hit gives at least this much knockback. KBMax: at most this much. 0 (or less) = no limit; KBMin is applied first, then KBMax (a KBMin above KBMax gives KBMax).",
+   "- Units: the game's knockback (what the Hitbox Viewer's calculator shows): hitstun = knockback x 0.4 frames, launch speed = knockback x 0.03, tumble from 80 (hitstun 32).",
+   "- Applied to the final knockback of the hit: after the damage (staleness, charge), the victim's percent and weight, rage, the victim's multipliers (crouch cancel, Metal Box, its own), for a set knockback (FKB) hit as for any other; the game's own 0 - 2500 hold comes after. Hitstun, tumble and the launch follow the limited value (HitstunMul then multiplies that hitstun). The launch rate (match setting) is applied after it.",
+   "- A variable works in KBMin / KBMax too (VAR_0, a New_Var, |NEG): read once, when the command runs (|FOLLOW and |WORLD aren't accepted there); its value below 0 is 0 (no limit).",
+   "- The limits last as the extras do (the whole time the hitbox is out); Hitbox_KB_Limit changes or clears them later on.",
+   "- Hitbox Viewer: the calculator holds the knockback to them (\"raised to KBMin\" / \"capped at KBMax\", with the value without it), and the list's Extras column shows them.",
+   "",
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+  ],
+  "0": {
+   "name": "ID",
+   "desc": "Hitbox slot 0-7 (AttackModule slot [this+0x40] + id*0x84).",
+   "values": "0-7",
+   "evidence": "set_attack 0x02C086A8 r4",
+   "confidence": "high"
+  },
+  "1": {
+   "name": "Part",
+   "desc": "Hit group: hitboxes of one part share one already-hit list (a victim is hit once per part).",
+   "values": "0-3",
+   "evidence": "set_attack r5; IGNORE lists are per part (0x02C0A560 r6)",
+   "confidence": "high"
+  },
+  "2": {
+   "name": "Bone",
+   "desc": "Bone ID the hitbox follows.",
+   "values": "bone id",
+   "evidence": "data +0x3C (u16)",
+   "confidence": "high"
+  },
+  "3": {
+   "name": "Damage",
+   "desc": "Damage %. Damage=VAR_0, Damage=charge (a New_Var): below 0 is 0. Or a variable (exe_v43): its value when the command runs; |FOLLOW: every frame; |NEG: minus it (Extra hitboxes help: \"Variables in ...\").",
+   "values": "float",
+   "evidence": "data +0x18",
+   "confidence": "high"
+  },
+  "4": {
+   "name": "Angle",
+   "desc": "Launch angle (361 = Sakurai angle). Angle=STICK_ANGLE (the stick, along the facing), Angle=VAR_1: rounded, wrapped into 0-359 (361-368 kept); |WORLD: a screen angle (0 right), mirrored when facing left. Or a variable (exe_v43): its value when the command runs; |FOLLOW: every frame; |NEG: minus it (Extra hitboxes help: \"Variables in ...\").",
+   "values": "int",
+   "evidence": "data +0x20",
+   "confidence": "high"
+  },
+  "5": {
+   "name": "KBG",
+   "desc": "Knockback growth. KBG=VAR_0: rounded, below 0 is 0. Or a variable (exe_v43): its value when the command runs; |FOLLOW: every frame; |NEG: minus it (Extra hitboxes help: \"Variables in ...\").",
+   "values": "int",
+   "evidence": "data +0x24",
+   "confidence": "high"
+  },
+  "6": {
+   "name": "FKB",
+   "desc": "Fixed (weight-based / set) knockback; 0 = off. Same thing as \"WBKB\". FKB=VAR_0: rounded, below 0 is 0. Or a variable (exe_v43): its value when the command runs; |FOLLOW: every frame; |NEG: minus it (Extra hitboxes help: \"Variables in ...\").",
+   "values": "int",
+   "evidence": "data +0x28; Ultimate ATTACK arg fkb",
+   "confidence": "high"
+  },
+  "7": {
+   "name": "BKB",
+   "desc": "Base knockback. BKB=VAR_0: rounded, below 0 is 0. Or a variable (exe_v43): its value when the command runs; |FOLLOW: every frame; |NEG: minus it (Extra hitboxes help: \"Variables in ...\").",
+   "values": "int",
+   "evidence": "data +0x2C",
+   "confidence": "high"
+  },
+  "8": {
+   "name": "Size",
+   "desc": "Radius. Size=VAR_0: below 0 is 0. Or a variable (exe_v43): its value when the command runs; |FOLLOW: every frame; |NEG: minus it (Extra hitboxes help: \"Variables in ...\").",
+   "values": "float",
+   "evidence": "data +0x1C",
+   "confidence": "high"
+  },
+  "9": {
+   "name": "X",
+   "desc": "Offset X from the bone.",
+   "values": "float",
+   "evidence": "data +0x00",
+   "confidence": "high"
+  },
+  "10": {
+   "name": "Y",
+   "desc": "Offset Y.",
+   "values": "float",
+   "evidence": "data +0x04",
+   "confidence": "high"
+  },
+  "11": {
+   "name": "Z",
+   "desc": "Offset Z.",
+   "values": "float",
+   "evidence": "data +0x08",
+   "confidence": "high"
+  },
+  "12": {
+   "name": "Effect",
+   "desc": "Hit attribute (normal 0, slash 2, electric 3, fire 5, ...); drives the hit effect and special reactions (hurt code 0x02C24DF4 branches on 7, 0xE, 0x18).",
+   "values": "0,2,5,3,25,21,36,...",
+   "evidence": "data +0x43; hit info +0x87",
+   "confidence": "high"
+  },
+  "13": {
+   "name": "Trip",
+   "desc": "Trip chance.",
+   "values": "float",
+   "evidence": "data +0x30",
+   "confidence": "high"
+  },
+  "14": {
+   "name": "Hitlag",
+   "desc": "Hitlag multiplier.",
+   "values": "float",
+   "evidence": "data +0x34",
+   "confidence": "high"
+  },
+  "15": {
+   "name": "SDI",
+   "desc": "SDI multiplier.",
+   "values": "float",
+   "evidence": "data +0x38",
+   "confidence": "high"
+  },
+  "16": {
+   "name": "Clang",
+   "desc": "Can clang with other hitboxes (filter flag 0x01).",
+   "values": "0/1",
+   "evidence": "filter builder 0x02C0E77C",
+   "confidence": "high"
+  },
+  "17": {
+   "name": "Rebound",
+   "desc": "Clang causes rebound.",
+   "values": "0/1",
+   "evidence": "data +0x47",
+   "confidence": "high"
+  },
+  "18": {
+   "name": "ShieldDamage",
+   "desc": "Extra shield damage.",
+   "values": "int",
+   "evidence": "data +0x58 (u16)",
+   "confidence": "high"
+  },
+  "19": {
+   "name": "SFXLevel",
+   "desc": "Hit sound strength (0-3).",
+   "values": "0-3",
+   "evidence": "data +0x44",
+   "confidence": "high"
+  },
+  "20": {
+   "name": "SFXType",
+   "desc": "Hit sound kind.",
+   "values": "int",
+   "evidence": "data +0x45",
+   "confidence": "high"
+  },
+  "21": {
+   "name": "Ground/Air",
+   "desc": "Victim situation mask: 1 ground, 2 air, 3 both. Bit 31 (0x80000000) sets data +0x56, which drops victim class 2 from the accept mask (accept-word bits 3-4 = 1 instead of 3); used by inhales, Bowser/Koopa command grab, Little Mac smashes/dash attack, Greninja Shadow Sneak.",
+   "values": "1,2,3 (+0x80000000)",
+   "evidence": "data +0x40, +0x56; 0x02C0E77C",
+   "confidence": "high"
+  },
+  "22": {
+   "name": "Direct/Indirect",
+   "desc": "Direct hit (1) vs indirect/projectile (0).",
+   "values": "0/1",
+   "evidence": "data +0x4C",
+   "confidence": "high"
+  },
+  "23": {
+   "name": "Type",
+   "desc": "Attack region / kind (punch, kick, sword, body, head, object, ...; Ultimate ATTACK_REGION_*).",
+   "values": "0-25+",
+   "evidence": "data +0x55; Ultimate last ATTACK arg",
+   "confidence": "medium"
+  },
+  "24": {
+   "name": "HitBits",
+   "desc": "Target category mask (6 bits; 63 = everything, 31 / 1 / 43 seen). Goes into the collision filter word.",
+   "values": "63,31,1,43,2,3",
+   "evidence": "0x02C0E77C word1 bits 19+",
+   "confidence": "high"
+  },
+  "25": {
+   "name": "Unk41",
+   "desc": "Unknown flag at data +0x41. Only Shulk Back Slash front-facing hitboxes (FacingRestrict 3, part 0) set it; the back-hit set (FacingRestrict 6, part 1) leaves it 0. No direct reader found in the battle code; likely \"don't hit a victim from behind\" (lets the back set take that case).",
+   "values": "0 (28 uses of 1)",
+   "evidence": "corpus; data +0x41",
+   "confidence": "low"
+  },
+  "26": {
+   "name": "CollisionPart",
+   "desc": "Victim hurtbox-part mask (4 bits, 15 = all parts); Ultimate collision_part (COLLISION_PART_MASK_ALL).",
+   "values": "15 always",
+   "evidence": "0x02C0E77C word1 bits 12-15; default 0xF in Hitbox",
+   "confidence": "high"
+  },
+  "27": {
+   "name": "NoScale",
+   "desc": "Hitbox size/offset not multiplied by the owner's scale (scale argument replaced by 1.0).",
+   "values": "0 (never set in vanilla)",
+   "evidence": "0x02C0E8D4 / 0x02C0E918: if +0x48 then f2 = 1.0 (0x10103A1C) before the shape update 0x02C14F14 / 0x02C13360",
+   "confidence": "medium"
+  },
+  "28": {
+   "name": "Shieldable",
+   "desc": "Can hit shields (0 = unblockable, goes through shield).",
+   "values": "0/1",
+   "evidence": "filter flag 0x04 in 0x02C0E77C",
+   "confidence": "high"
+  },
+  "29": {
+   "name": "Reflectable",
+   "desc": "Can be reflected (filter flag 0x08, self type 2).",
+   "values": "0/1",
+   "evidence": "0x02C0E77C",
+   "confidence": "high"
+  },
+  "30": {
+   "name": "Absorbable",
+   "desc": "Can be absorbed (filter flag 0x10, self type 4).",
+   "values": "0/1",
+   "evidence": "0x02C0E77C",
+   "confidence": "high"
+  },
+  "31": {
+   "name": "Rehit",
+   "desc": "Rehit rate in frames (0 = once).",
+   "values": "int",
+   "evidence": "data +0x5C",
+   "confidence": "high"
+  },
+  "32": {
+   "name": "IgnoreInvuln",
+   "desc": "Flag at data +0x4D (getter 0x02C09090). Only vanilla use: Wii Fit Trainer d-tilt push box; label kept, not verified.",
+   "values": "0 (1 use of 1)",
+   "evidence": "getter at 0x02C09090",
+   "confidence": "low"
+  },
+  "33": {
+   "name": "HitAllStates",
+   "desc": "Widens the victim-state accept field (accept word bits 8-10) from 3 to 7, letting the hitbox hit a 3rd target class normal hitboxes skip. Only Jigglypuff's Puff Up FS uses it.",
+   "values": "0 (13 uses of 1)",
+   "evidence": "0x02C0E77C: lbz 0x4E -> r31 = 7; getter 0x02C090A4",
+   "confidence": "medium"
+  },
+  "34": {
+   "name": "FacingRestrict",
+   "desc": "Facing / side check (LR check). 3 most common, 0, 1, 4, 6, 5, 2. Shulk Back Slash: 3 front set, 6 back-hit set. Hitbox (24-param) takes the module default (AttackModule +0x11A).",
+   "values": "0-6",
+   "evidence": "data +0x4F",
+   "confidence": "medium"
+  },
+  "35": {
+   "name": "NoGrabRelease",
+   "desc": "A hit from the fighter currently holding the victim doesn't count as a release hit (the captured victim's damage check 0x02C233C0 skips hits whose attacker is its link parent and that have this set). Set on every pummel and throw; also on most ledge attacks and many b-airs, where it has no effect.",
+   "values": "0/1 (509 uses)",
+   "evidence": "0x02C233C0 (callers 0x02DAC0C4 / 0x02E5ED70 set the release flag)",
+   "confidence": "medium"
+  },
+  "36": {
+   "name": "TeamDamage",
+   "desc": "Hits teammates (friendly fire).",
+   "values": "0/1",
+   "evidence": "data +0x51, AttackModule +0x2E",
+   "confidence": "high"
+  },
+  "37": {
+   "name": "DisableHitlag",
+   "desc": "No hitstop for this hit.",
+   "values": "0/1",
+   "evidence": "0x02C2678C skips the hitstop",
+   "confidence": "high"
+  },
+  "38": {
+   "name": "NoGFX",
+   "desc": "No hit effect graphic.",
+   "values": "0/1",
+   "evidence": "data +0x53",
+   "confidence": "medium"
+  },
+  "39": {
+   "name": "Flinchless",
+   "desc": "Victim doesn't flinch (no damage reaction); hurt code 0x02C24DF4 takes a separate path when set.",
+   "values": "0/1",
+   "evidence": "hit info +0x98",
+   "confidence": "medium"
+  },
+  "40": {
+   "name": "X2",
+   "desc": "Capsule end point X (Shape 2).",
+   "values": "float",
+   "evidence": "data +0x0C",
+   "confidence": "high"
+  },
+  "41": {
+   "name": "Y2",
+   "desc": "Capsule end point Y.",
+   "values": "float",
+   "evidence": "data +0x10",
+   "confidence": "high"
+  },
+  "42": {
+   "name": "Z2",
+   "desc": "Capsule end point Z.",
+   "values": "float",
+   "evidence": "data +0x14",
+   "confidence": "high"
+  },
+  "43": {
+   "name": "HitstunMul",
+   "desc": "Multiplies the hitstun this hit gives the opponent (the game's own: knockback x 0.4). 0 = x1 (normal); a negative value adds that many frames instead (-2: 2 frames more, as Ultimate's set_add_reaction_frame).",
+   "confidence": "high"
+  },
+  "44": {
+   "name": "HitstopMul",
+   "desc": "Multiplies the opponent's hitstop (hitlag) from this hit, on top of the Hitlag parameter. 0 or less = x1.",
+   "confidence": "high"
+  },
+  "45": {
+   "name": "HitstopFrames",
+   "desc": "The opponent's hitstop in frames, replacing the computed one (HitstopMul is then ignored). 0 = computed.",
+   "confidence": "high"
+  },
+  "46": {
+   "name": "SelfHitstopMul",
+   "desc": "Multiplies the attacker's own hitstop from this hit. 0 or less = x1.",
+   "confidence": "high"
+  },
+  "47": {
+   "name": "SelfHitstopFrames",
+   "desc": "The attacker's own hitstop in frames, replacing the computed one. 0 = computed.",
+   "confidence": "high"
+  },
+  "48": {
+   "name": "DIMul",
+   "desc": "Multiplies how far DI can turn this hit's launch angle (0.5 = half, 2 = double). 0 or less = x1; for no DI use a tiny value (0.001).",
+   "confidence": "high"
+  },
+  "49": {
+   "name": "KBMin",
+   "desc": "Knockback minimum: a hit of this hitbox gives at least this much knockback (the game's knockback units: hitstun = knockback x 0.4, launch speed = knockback x 0.03). 0 = no minimum. Or a variable (VAR_0, a New_Var, |NEG): its value when the command runs. Applied on the final knockback (after weight, rage, stale moves, crouch cancel and the victim's multipliers), so hitstun and the launch follow it.",
+   "confidence": "high"
+  },
+  "50": {
+   "name": "KBMax",
+   "desc": "Knockback cap: a hit of this hitbox gives at most this much knockback. 0 = no cap. Applied after KBMin (a KBMin above KBMax gives KBMax). Or a variable, read when the command runs.",
+   "confidence": "high"
   }
  },
  "AA8826A7": {
@@ -21739,6 +22680,102 @@
    "values": "float | no vanilla fighter use",
    "confidence": "medium"
   }
+ },
+ "E7993974": {
+  "_command": "Hitbox_KB_Limit",
+  "_new": true,
+  "_name": "Hitbox_KB_Limit",
+  "_size": 4,
+  "_desc": "Sets a knockback minimum and cap for an existing hitbox (any hitbox command's, Extra or not): its hits give between KBMin and KBMax knockback (0 = no limit; 0, 0 clears them). Hitstun and the launch follow. Lasts while that hitbox is out. New command: needs the patched cross_f.rpx (tools/hitbox_kb_cave.py, exe_v46z_ui13 / gkb24).",
+  "_format": [
+   0,
+   1,
+   1
+  ],
+  "0": {
+   "name": "ID",
+   "desc": "The hitbox ID to limit (the ID of the Hitbox / Special_Hitbox / Extra_... command that made it, issued before this one, the same frame). -1: every hitbox ID of this object.",
+   "confidence": "high"
+  },
+  "1": {
+   "name": "KBMin",
+   "desc": "Knockback minimum: a hit of this hitbox gives at least this much knockback (the game's knockback units: hitstun = knockback x 0.4, launch speed = knockback x 0.03). 0 = no minimum. Or a variable (VAR_0, a New_Var, |NEG): its value when the command runs. Applied on the final knockback (after weight, rage, stale moves, crouch cancel and the victim's multipliers), so hitstun and the launch follow it.",
+   "confidence": "high"
+  },
+  "2": {
+   "name": "KBMax",
+   "desc": "Knockback cap: a hit of this hitbox gives at most this much knockback. 0 = no cap. Applied after KBMin (a KBMin above KBMax gives KBMax). Or a variable, read when the command runs.",
+   "confidence": "high"
+  },
+  "_example": [
+   "// Example 1: a vanilla Special_Hitbox made a combo starter: never more than 75 knockback (no tumble at any",
+   "// percent), never less than 30 (it always pushes the opponent out of the jab range)",
+   "FRAME(Frames=5)",
+   "Special_Hitbox(ID=0, Part=0, Bone=0, Damage=6, Angle=75, KBG=80, FKB=0, BKB=35, Size=5, X=0, Y=8, Z=7, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1, HitBits=0x3F, Unk41=0, CollisionPart=0xF, NoScale=0, Shieldable=1, Reflectable=0, Absorbable=0, Rehit=0, IgnoreInvuln=0, HitAllStates=0, FacingRestrict=3, NoGrabRelease=0, TeamDamage=0, DisableHitlag=0, NoGFX=0, Flinchless=0, Shape=0)",
+   "Hitbox_KB_Limit(ID=0, KBMin=30, KBMax=75)",
+   "WAIT(Frames=3)",
+   "Remove_All_Hitboxes()",
+   "",
+   "// Example 2: every hitbox of a multi-part smash capped at 180 knockback (ID -1), and the cap lifted for its",
+   "// last active frames (0, 0), when the late hit should kill",
+   "FRAME(Frames=14)",
+   "Hitbox(ID=0, Part=0, Bone=0, Damage=16, Angle=361, KBG=98, FKB=0, BKB=40, Size=5, X=0, Y=8, Z=8, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1)",
+   "Hitbox(ID=1, Part=0, Bone=0, Damage=14, Angle=361, KBG=98, FKB=0, BKB=40, Size=4, X=0, Y=8, Z=14, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1)",
+   "Hitbox_KB_Limit(ID=-1, KBMin=0, KBMax=180)",
+   "FRAME(Frames=17)",
+   "Hitbox_KB_Limit(ID=-1, KBMin=0, KBMax=0)",
+   "FRAME(Frames=19)",
+   "Remove_All_Hitboxes()",
+   "",
+   "// Example 3: a rapid jab loop that holds the victim (Hitbox_Hold) with a minimum, so each hit gives at least",
+   "// 20 knockback (8 frames of hitstun) at 0%: the loop can't be escaped between hits. Each loop makes the hitbox",
+   "// again, so each gets both again",
+   "FRAME(Frames=2)",
+   "Special_Hitbox(ID=0, Part=0, Bone=0, Damage=0.5, Angle=361, KBG=10, FKB=0, BKB=10, Size=5, X=0, Y=7, Z=9, Effect=0, Trip=0, Hitlag=0.4, SDI=0.5, Clang=1, Rebound=0, ShieldDamage=0, SFXLevel=0, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=10, HitBits=0x3F, Unk41=0, CollisionPart=0xF, NoScale=0, Shieldable=1, Reflectable=0, Absorbable=0, Rehit=0, IgnoreInvuln=0, HitAllStates=0, FacingRestrict=3, NoGrabRelease=0, TeamDamage=0, DisableHitlag=0, NoGFX=0, Flinchless=0, Shape=0)",
+   "Hitbox_Hold(ID=0, Mode=1)",
+   "Hitbox_KB_Limit(ID=0, KBMin=20, KBMax=0)",
+   "WAIT(Frames=1)",
+   "Remove_All_Hitboxes()",
+   "",
+   "// Example 4: the cap from a variable set earlier (VAR_4 = 120 here; anything the script works out, e.g. from",
+   "// a charge), read when Hitbox_KB_Limit runs",
+   "SET_FLOAT(Value=120, Variable=VAR_4)",
+   "FRAME(Frames=9)",
+   "Special_Hitbox(ID=2, Part=0, Bone=0, Damage=12, Angle=45, KBG=100, FKB=0, BKB=50, Size=6, X=0, Y=8, Z=10, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1, HitBits=0x3F, Unk41=0, CollisionPart=0xF, NoScale=0, Shieldable=1, Reflectable=0, Absorbable=0, Rehit=0, IgnoreInvuln=0, HitAllStates=0, FacingRestrict=3, NoGrabRelease=0, TeamDamage=0, DisableHitlag=0, NoGFX=0, Flinchless=0, Shape=0)",
+   "Hitbox_KB_Limit(ID=2, KBMin=0, KBMax=VAR_4)",
+   "WAIT(Frames=2)",
+   "Remove_All_Hitboxes()"
+  ],
+  "_group": "Hitboxes & hits",
+  "_help": [
+   "## How it works",
+   "Gives a hitbox that is out (made earlier in the script by Hitbox / Special_Hitbox / Extended_Special_Hitbox / Collateral / Extra_... with the same ID, this frame or before) a knockback minimum and cap: each of its hits gives at least KBMin and at most KBMax knockback. The hitbox itself is not changed (damage, angle, KBG / BKB, the hit's effect and sound): only how far and how long the victim is sent. The same as writing KBMin, KBMax at the end of an Extra command, for any hitbox command.",
+   "",
+   "## Parameters",
+   "- ID: the hitbox's ID (Part doesn't matter: one hitbox per ID). -1: every hitbox this object has out (fighters have IDs 0-9, a projectile its own count). An ID the object doesn't have: nothing.",
+   "- KBMin (float): the least knockback a hit gives. 0 (or less) = no minimum.",
+   "- KBMax (float): the most knockback a hit gives. 0 (or less) = no cap. Applied after KBMin (KBMin above KBMax: KBMax).",
+   "- KBMin = KBMax = 0: the hitbox's limits cleared (its hits are the game's again).",
+   "- Either may be a variable (VAR_0, a New_Var, |NEG): its value when the command runs (not followed later; |FOLLOW / |WORLD aren't accepted); below 0: 0.",
+   "",
+   "## The values",
+   "- The game's knockback units, what the Hitbox Viewer's calculator shows: hitstun = knockback x 0.4 frames, launch speed = knockback x 0.03 a frame, tumble from 80 knockback (32 frames of hitstun). E.g. KBMax 80 keeps every hit out of tumble; KBMin 80 makes every hit tumble.",
+   "- Applied to the final knockback of each hit: after the damage (staleness, charge), the victim's percent and weight, the attacker's rage and the victim's multipliers (crouch cancel, Metal Box, its own), a set knockback (FKB) hit as any other. The game's 0 - 2500 hold comes after it, and the match's launch rate. Hitstun, tumble and the launch all follow the limited value; an Extra hitbox's HitstunMul multiplies that hitstun.",
+   "",
+   "## When it ends",
+   "- It belongs to that hitbox: the next hitbox command with the same ID (a new hitbox, plain or Extra) starts without it; Remove_All_Hitboxes / Remove_Hitbox take it away with the hitbox. Change_Hitbox_Damage / Change_Hitbox_Size keep it. So in a loop that makes the hitbox again, give Hitbox_KB_Limit again after each hitbox command.",
+   "- A later Hitbox_KB_Limit on the same hitbox replaces its limits (0, 0 removes them).",
+   "",
+   "## Gotchas",
+   "- Order: the hitbox command first, then Hitbox_KB_Limit (the same frame or later). Before its hitbox it limits the old one, which the new hitbox then replaces.",
+   "- On a plain hitbox it takes one of the Extra hitboxes' 128 shared records (with neutral extras: its hits are otherwise exactly the plain hitbox's), held as long as that hitbox is out, as an Extra command's is. ID -1 takes one for each hitbox the object has set since it was set up (an ID never used is left alone): prefer explicit IDs in moves that run often.",
+   "- Hitbox_Hold works with it on the same hitbox, in either order.",
+   "- Hits only: shield damage and shield push are the game's.",
+   "- Projectiles (articles) use it in their own scripts, on their own hitbox IDs (an item's own ACMD too, as long as its object has the fighters' AttackModule layout: not checked in game). At hit time the limit is the victim's knockback code's, so it works whoever the attacker is: fighter, projectile or item.",
+   "",
+   "Hitbox Viewer: the calculator holds the knockback to the limits (\"raised to KBMin\" / \"capped at KBMax\", with the value without them) and the list's Extras column shows them.",
+   "Needs exe_v46z_ui13 / gkb24 or later (tools/hitbox_kb_cave.py). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+  ]
  },
  "E8C8E371": {
   "_command": "IT_GET_NODE_ROT",

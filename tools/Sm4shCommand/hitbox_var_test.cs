@@ -36,6 +36,12 @@ class HvTest
         return s;
     }
 
+    // hitbox ID i on frame f of a viewer run (null: none)
+    static Sm4shCommand.Viewer.HitboxData run2(List<Sm4shCommand.Viewer.FrameState> r, int f, int i)
+    {
+        return r[f].Hitboxes.FirstOrDefault(h => h.Id == i);
+    }
+
     static string Error(string text)
     {
         try { Compile(text); return null; }
@@ -61,14 +67,16 @@ class HvTest
     }
 
     // an Extra_Special_Hitbox line with Damage ... Size given (the rest fixed)
-    static string Hb(string dmg, string ang, string kbg, string fkb, string bkb, string size, string cmd = "Extra_Special_Hitbox")
+    static string Hb(string dmg, string ang, string kbg, string fkb, string bkb, string size, string cmd = "Extra_Special_Hitbox",
+                     string kb = null)
     {
         string rest = "X=0, Y=8, Z=6, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, " +
                       "SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1, HitBits=0x3F, Unk41=0, CollisionPart=0xF, NoScale=0, " +
                       "Shieldable=1, Reflectable=0, Absorbable=0, Rehit=0, IgnoreInvuln=0, HitAllStates=0, FacingRestrict=3, " +
                       "NoGrabRelease=0, TeamDamage=0, DisableHitlag=0, NoGFX=0, Flinchless=0, " +
                       (cmd == "Extra_Special_Hitbox" ? "Shape=0, " : "X2=0, Y2=8, Z2=14, ") +
-                      "HitstunMul=0, HitstopMul=0, HitstopFrames=0, SelfHitstopMul=0, SelfHitstopFrames=0, DIMul=0";
+                      "HitstunMul=0, HitstopMul=0, HitstopFrames=0, SelfHitstopMul=0, SelfHitstopFrames=0, DIMul=0" +
+                      (kb != null ? ", " + kb : "");     // v1.7.36: KBMin, KBMax (the longer form)
         return $"{cmd}(ID=0, Part=0, Bone=0, Damage={dmg}, Angle={ang}, KBG={kbg}, FKB={fkb}, BKB={bkb}, Size={size}, {rest})";
     }
 
@@ -252,6 +260,87 @@ class HvTest
             Func<int, int, int> red = (x, y) => (pix[y * vw + x] >> 16) & 255;
             Check("viewer: the band 2 pixels outside the model (red at 1 and 2 pixels out, not at 4), the model's pixels kept",
                   red(7, 10) + " " + red(6, 10) + " " + red(4, 10) + " " + red(9, 9), "255 255 0 128");
+        }
+        // ---- v1.7.36: knockback limits (exe_v46z_ui13 / gkb24, tools/hitbox_kb_cave.py): the Extra commands' longer
+        //      forms (KBMin, KBMax at the end: their own CRCs, the same names, picked by the parameter count) and
+        //      Hitbox_KB_Limit(ID, KBMin, KBMax); the viewer and the calculator hold the knockback to them
+        {
+            var ic = System.Globalization.CultureInfo.InvariantCulture;
+            var shortX = Compile(Hb("12", "361", "100", "0", "40", "5"));
+            var longX = Compile(Hb("12", "361", "100", "0", "40", "5", kb: "KBMin=60, KBMax=110"));
+            var c0 = (ACMDCommand)shortX.Commands[0];
+            var c1 = (ACMDCommand)longX.Commands[0];
+            Check("Extra_Special_Hitbox with 47 parameters: the old command (0x974EA5BE, 48 words), unchanged",
+                  c0.Ident.ToString("X8") + " " + Bytes(shortX).Length / 4, "974EA5BE 49");
+            Check("... with 49 (KBMin, KBMax): the KB form (0x9E2AF15B, 50 words), the same 47 words, then 60.0 and 110.0",
+                  c1.Ident.ToString("X8") + " " + (Bytes(longX).Length / 4) + " " +
+                  (Hex(Bytes(longX).Skip(4).Take(4 * 47).ToArray()) == Hex(Bytes(shortX).Skip(4).Take(4 * 47).ToArray())) + " " +
+                  Hex(Bytes(longX).Skip(4 + 4 * 47).Take(8).ToArray()), "9E2AF15B 51 True 4270000042DC0000");
+            Check("... shown under the same name, KBMin / KBMax last", c1.Name + " " + c1.ToString().Substring(c1.ToString().IndexOf(", KBMin")),
+                  "Extra_Special_Hitbox , KBMin=60, KBMax=110)");
+            Check("... round-trips (both forms)", Hex(Bytes(Compile(longX.Deserialize()))) + Hex(Bytes(Compile(shortX.Deserialize()))),
+                  Hex(Bytes(longX)) + Hex(Bytes(shortX)));
+            var longXX = Compile(Hb("12", "361", "100", "0", "40", "5", "Extra_Extended_Special_Hitbox", "KBMin=0, KBMax=75.5"));
+            var c2 = (ACMDCommand)longXX.Commands[0];
+            Check("Extra_Extended_Special_Hitbox with 51: 0xAA513C20, 52 words, KBMax 75.5; round-trips",
+                  c2.Ident.ToString("X8") + " " + (Bytes(longXX).Length / 4) + " " + Hex(Bytes(longXX).Skip(4 + 4 * 50).Take(4).ToArray()) + " " +
+                  (Hex(Bytes(Compile(longXX.Deserialize()))) == Hex(Bytes(longXX))), "AA513C20 53 42970000 True");
+            Check("... 49: the old one (0x5C8A67C9)", ((ACMDCommand)Compile(Hb("1", "2", "3", "4", "5", "6", "Extra_Extended_Special_Hitbox")).Commands[0]).Ident.ToString("X8"),
+                  "5C8A67C9");
+            Check("48 parameters: an error naming both counts", Error(Hb("12", "361", "100", "0", "40", "5", kb: "KBMin=60")),
+                  "Extra_Special_Hitbox takes 47 or 49 parameters but 48 were given");
+            Check("TryGetIdent(name): the original; IsLongerForm", (ACMD_INFO.TryGetIdent("Extra_Special_Hitbox", out uint id0) ? id0.ToString("X8") : "-") + " " +
+                  ACMD_INFO.IsLongerForm(0x9E2AF15B) + " " + ACMD_INFO.IsLongerForm(0xAA513C20) + " " + ACMD_INFO.IsLongerForm(0x974EA5BE) + " " +
+                  ACMD_INFO.IsLongerForm(0xE7993974), "974EA5BE True True False False");
+            // variables in KBMin / KBMax: the word (|NEG kept); |FOLLOW / |WORLD refused
+            var vx = Compile("New_Var(Name=kbcap, Type=float, Initial=70, Scope=move)\n" + Hb("12", "361", "100", "0", "40", "5", kb: "KBMin=VAR_2|NEG, KBMax=kbcap"));
+            var vc = vx.Commands.Cast<ACMDCommand>().First(c => c.Ident == ACMDCommand.ExtraHitboxKBIdent);
+            Check("KBMin=VAR_2|NEG, KBMax=kbcap (a New_Var): the variables' words; shown by name; round-trips",
+                  ACMDCommand.ParamWord(vc.Parameters[47]).ToString("X8") + " " + (ACMDCommand.ParamWord(vc.Parameters[48]) == (FighterVariable.TryParseAlias("kbcap", out uint kbw) ? kbw : 0)) + " " +
+                  vc.ToString().Substring(vc.ToString().IndexOf("KBMin")) + " " + (Hex(Bytes(Compile(vx.Deserialize()))) == Hex(Bytes(vx))),
+                  "0F400302 True KBMin=VAR_2|NEG, KBMax=kbcap) True");
+            Check("KBMax=VAR_0|FOLLOW refused", Error(Hb("1", "2", "3", "4", "5", "6", kb: "KBMin=0, KBMax=VAR_0|FOLLOW")),
+                  "Extra_Special_Hitbox parameter KBMax: a knockback limit's variable is read once, when the command runs: |NEG only (no |FOLLOW or |WORLD)");
+            var kl = Compile("Hitbox_KB_Limit(ID=-1, KBMin=30, KBMax=VAR_4)");
+            Check("Hitbox_KB_Limit(ID=-1, KBMin=30, KBMax=VAR_4): 4 words; shown; round-trips",
+                  Hex(Bytes(kl)) + " " + kl.Commands[0].ToString() + " " + (Hex(Bytes(Compile(kl.Deserialize()))) == Hex(Bytes(kl))),
+                  "E7993974FFFFFFFF41F000000F0003045766F889 Hitbox_KB_Limit(ID=0xFFFFFFFF, KBMin=30, KBMax=VAR_4) True");
+            Check("Hitbox_KB_Limit: New Commands / Hitboxes & hits", ACMD_INFO.GetCategory(0xE7993974), "New Commands / Hitboxes & hits");
+            // the viewer: the KB form's limits; Hitbox_KB_Limit on a plain hitbox (one ID; -1), cleared by 0, 0 and by a
+            // new hitbox in the slot
+            var vr = new Sm4shCommand.Viewer.HitboxRunner().Run(Compile(
+                "SET_FLOAT(Value=95, Variable=VAR_4)\n" +
+                Hb("12", "361", "100", "0", "40", "5", kb: "KBMin=60, KBMax=110") + "\n" +
+                "Special_Hitbox(ID=1, Part=0, Bone=0, Damage=8, Angle=45, KBG=90, FKB=0, BKB=30, Size=4, X=0, Y=8, Z=12, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=1, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1, HitBits=0x3F, Unk41=0, CollisionPart=0xF, NoScale=0, Shieldable=1, Reflectable=0, Absorbable=0, Rehit=0, IgnoreInvuln=0, HitAllStates=0, FacingRestrict=3, NoGrabRelease=0, TeamDamage=0, DisableHitlag=0, NoGFX=0, Flinchless=0, Shape=0)\n" +
+                "Hitbox_KB_Limit(ID=1, KBMin=0, KBMax=VAR_4)\nFRAME(Frames=3)\nHitbox_KB_Limit(ID=-1, KBMin=20, KBMax=0)\nFRAME(Frames=5)\n" +
+                "Hitbox_KB_Limit(ID=1, KBMin=0, KBMax=0)\nFRAME(Frames=7)\n" + Hb("12", "361", "100", "0", "40", "5")).Commands, 9);
+            Func<int, int, string> lim = (f, i) => { var h = run2(vr, f, i); return h == null ? "none" : h.KBMin.ToString(ic) + "/" + h.KBMax.ToString(ic); };
+            Check("viewer: KB form 60 / 110; Hitbox_KB_Limit on the plain one: KBMax = VAR_4 (95)", lim(0, 0) + " " + lim(0, 1), "60/110 0/95");
+            Check("viewer: ID -1 (FRAME 3): both 20 / 0; earlier frames keep theirs", lim(3, 0) + " " + lim(3, 1) + " " + lim(1, 1), "20/0 20/0 0/95");
+            Check("viewer: 0, 0 clears (frame 5); a new hitbox in slot 0 (frame 7) has none", lim(5, 1) + " " + lim(7, 0) + " " + lim(7, 1),
+                  "0/0 0/0 0/0");
+            Check("viewer: Extras column shows them", run2(vr, 0, 0).ExtrasText + " | " + run2(vr, 0, 1).ExtrasText, "KB min 60, KB max 110 | KB max 95");
+            // the calculator: the knockback held to KBMin / KBMax (after rage, crouch cancel), hitstun from the held value
+            var hb = run2(vr, 0, 1).Clone();
+            Func<float, float, bool, float, Sm4shCommand.Viewer.KnockbackResult> calc = (min, max, crouch, pct) =>
+            {
+                hb.KBMin = min; hb.KBMax = max;
+                return Sm4shCommand.Viewer.KnockbackCalc.Calculate(new Sm4shCommand.Viewer.KnockbackInput
+                    { Hitbox = hb, TargetPercent = pct, AttackerPercent = 150, Crouching = crouch });
+            };
+            var free = calc(0, 0, false, 120);
+            var capped = calc(0, 50, false, 120);
+            var raised = calc(free.KB + 30, 0, false, 120);
+            Check("calc: no limit: the formula's (" + free.KB.ToString("0.##", ic) + "), KBLimit none", free.KBLimit == null && free.KBUnlimited == free.KB, true);
+            Check("calc: KBMax 50: knockback 50, hitstun 19 (50 x 0.4 - 1), noted with the value without it",
+                  capped.KB + " " + capped.Hitstun + " " + capped.KBLimit + " " + (capped.KBUnlimited == free.KB), "50 19 capped at KBMax True");
+            Check("calc: KBMin above it: raised, launch speed from the raised value",
+                  (raised.KB == (float)(free.KB + 30)) + " " + raised.KBLimit + " " + Math.Abs(raised.LaunchSpeed - (free.KB + 30) * 0.03) .ToString("0.000", ic),
+                  "True raised to KBMin 0.000");
+            var cc = calc(0, 50, true, 300);
+            Check("calc: after crouch cancel (x0.85) and rage: still 50 when the unlimited value is above", cc.KB + " " + (cc.KBUnlimited > 50), "50 True");
+            var low = calc(0, 80, false, 0);
+            Check("calc: a cap above the knockback (80): unchanged", (low.KB < 80) + " " + (low.KBLimit == null), "True True");
         }
         Console.WriteLine($"{exampleBlocks} example blocks");
         Console.WriteLine($"{oks} ok, {fails} failures");

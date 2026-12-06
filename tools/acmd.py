@@ -45,7 +45,13 @@ def _new_commands():
 
 
 _new_commands()
-BY_NAME = {v["name"].lower(): k for k, v in INFO.items()}
+# (a name several commands share, a longer form of one: Extra_Special_Hitbox with KBMin / KBMax, its own CRC: the
+# shortest form, the original; BY_NAME_SIZE picks a form by its size, parameters + 1)
+BY_NAME = {}
+BY_NAME_SIZE = {}
+for _k, _v in sorted(INFO.items(), key=lambda kv: (-kv[1].get("size", 0), kv[0])):
+    BY_NAME[_v["name"].lower()] = _k
+    BY_NAME_SIZE[(_v["name"].lower(), _v.get("size"))] = _k
 NEW_VAR = zlib.crc32(b"New_Var") & 0xFFFFFFFF
 NEW_VAR_BASE, NEW_VAR_SLOTS, NEW_VAR_NAME_WORDS = 0x0F000380, 64, 6
 VAR_NAMES = {}                  # variable ID -> New_Var name, shown by Command.__str__ (ACMDFile.load fills it)

@@ -907,7 +907,8 @@ namespace Sm4shCommand.GUI
                 string.Format(ic, "Hitbox {0}: {1:0.##}% , angle {2}, BKB {3}, KBG {4}{5}", hb.Id, hb.Damage, hb.Angle, hb.BKB, hb.KBG, hb.WBKB != 0 ? ", WBKB " + hb.WBKB : ""),
                 string.Format(ic, "Damage dealt       {0:0.###}% (stale x{1:0.###})", r.Damage, r.StaleMultiplier),
                 string.Format(ic, "Target's % after   {0:0.###}%", r.TargetPercentAfter),
-                string.Format(ic, "Knockback          {0:0.###}{1}", r.KB, r.Tumble ? "  (tumble)" : ""),
+                string.Format(ic, "Knockback          {0:0.###}{1}{2}", r.KB, r.Tumble ? "  (tumble)" : "",
+                    r.KBLimit != null ? string.Format(ic, "  ({0}: {1:0.###} without it)", r.KBLimit, r.KBUnlimited) : ""),
                 string.Format(ic, "Launch angle       {0:0.##} deg{1}", r.Angle, r.Spike ? "  (spike)" : ""),
                 string.Format(ic, "Launch speed       {0:0.###}  (x {1:0.###}, y {2:0.###})", r.LaunchSpeed, r.LaunchSpeedX, r.LaunchSpeedY),
                 string.Format(ic, "Hitstun            {0} frames  (target acts on frame {1}{2})", r.FinalHitstun,
@@ -922,6 +923,8 @@ namespace Sm4shCommand.GUI
             };
             if (hb.HasExtras)
                 lines.Add(string.Format(ic, "{0} extras     {1}", hb.Command, hb.ExtrasText.Length > 0 ? hb.ExtrasText : "none (all x1 / computed)"));
+            else if (hb.KBMin > 0 || hb.KBMax > 0)
+                lines.Add(string.Format(ic, "Knockback limits   {0}  (Hitbox_KB_Limit)", hb.ExtrasText));
             float diTotal = (float)diMul.Value * hb.DIMultiplier;
             if (diTotal != 1)
                 lines.Add(string.Format(ic, "DI                 x{0:0.###}{1}", diTotal, useDI.Checked ? "" : "  (tick \"DI at\" to use it)"));

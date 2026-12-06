@@ -85,10 +85,10 @@ class NvTest
         var errors = new List<string>();
         int n = ACMD_INFO.OverrideInfo(args[0], errors);
         Check("Events.cfg loads with no errors", string.Join("; ", errors), "");
-        Check("commands", ACMD_INFO.CMD_NAMES.Count, 636);   // v1.7.35: + Effect_Loop; v1.7.14: + Outline_Shell; v1.7.13: + Outline_Set, Mesh_Visibility; v1.7.12: + Screen_Invert; v1.4.12: + Position_Place, Position_Offset_Get; v1.4.13: + Buffer_Clear, Buffer_Set; v1.7.0: + Time_Scale, Target_Time_Scale, Stage_Freeze; v1.7.3: + Line_Test; v1.7.4: + Var_Reset_Set; v1.7.5: + Hitbox_Hold; v1.7.6: + Effect_Camera
+        Check("commands", ACMD_INFO.CMD_NAMES.Count, 639);   // v1.7.36: + Hitbox_KB_Limit and the Extra commands' two KB forms; v1.7.35: + Effect_Loop; v1.7.14: + Outline_Shell; v1.7.13: + Outline_Set, Mesh_Visibility; v1.7.12: + Screen_Invert; v1.4.12: + Position_Place, Position_Offset_Get; v1.4.13: + Buffer_Clear, Buffer_Set; v1.7.0: + Time_Scale, Target_Time_Scale, Stage_Freeze; v1.7.3: + Line_Test; v1.7.4: + Var_Reset_Set; v1.7.5: + Hitbox_Hold; v1.7.6: + Effect_Camera
         Check("New_Var known: size 11, group", ACMD_INFO.CMD_SIZES[FighterVariable.NewVarIdent] + " " +
               ACMD_INFO.GetCategory(FighterVariable.NewVarIdent), "11 New Commands / Variables");
-        Check("commands with help", ACMD_INFO.CMD_HELP.Count, 59);       // v1.7.35: + Effect_Loop; Cementoss v2: + Float_Var_Compare, SET_FLOAT (the CEM_* variables); v1.7.32: + Sound_Effect, Transient_Sound_Effect, Stop_Sound_Effect (sound ids); v1.7.31: + Sword_Glow, Sword_Glow2 (their new trail texture ids); v1.7.14: + Outline_Shell; v1.7.13: + Outline_Set, Mesh_Visibility; v1.7.12: + Screen_Invert; v1.7.0: + Time_Scale, Target_Time_Scale, Stage_Freeze; v1.7.3: + Line_Test; v1.7.4: + Var_Reset_Set; v1.7.5: + Hitbox_Hold; v1.7.6: + Effect_Camera
+        Check("commands with help", ACMD_INFO.CMD_HELP.Count, 62);       // v1.7.36: + Hitbox_KB_Limit, the two KB forms (the Extra commands' help); v1.7.35: + Effect_Loop; Cementoss v2: + Float_Var_Compare, SET_FLOAT (the CEM_* variables); v1.7.32: + Sound_Effect, Transient_Sound_Effect, Stop_Sound_Effect (sound ids); v1.7.31: + Sword_Glow, Sword_Glow2 (their new trail texture ids); v1.7.14: + Outline_Shell; v1.7.13: + Outline_Set, Mesh_Visibility; v1.7.12: + Screen_Invert; v1.7.0: + Time_Scale, Target_Time_Scale, Stage_Freeze; v1.7.3: + Line_Test; v1.7.4: + Var_Reset_Set; v1.7.5: + Hitbox_Hold; v1.7.6: + Effect_Camera
         Check("group help blocks", ACMD_INFO.GROUP_HELP.Count, 11);      // v1.7.0: + New Commands / Time & stage; v1.7.6: + New Commands / Effects
         LoadAliases(args[1]);
         Check("aliases loaded", FighterVariable.AliasCount > 500, true);
@@ -165,6 +165,14 @@ class NvTest
               "AB0FC57C0000000100000001AB0FC57CFFFFFFFF000000025766F889");
         Check("Hitbox_Hold round-trips", Hex(Bytes(Compile(s.Deserialize()))), Hex(Bytes(s)));
         Check("Hitbox_Hold: New Commands / Hitboxes & hits", ACMD_INFO.GetCategory(0xAB0FC57C), "New Commands / Hitboxes & hits");
+        // ---- v1.7.36: Hitbox_KB_Limit(ID, KBMin, KBMax) (exe_v46z_ui13 / gkb24); the Extra commands' KB forms are
+        //      checked in hitbox_var_test.cs
+        s = Compile("Hitbox_KB_Limit(ID=0, KBMin=30, KBMax=75)\nHitbox_KB_Limit(ID=-1, KBMin=0, KBMax=0)");
+        Check("Hitbox_KB_Limit: 4 words, its CRC, ID, two floats; ID -1, 0, 0 (then the end marker)", Hex(Bytes(s)),
+              "E79939740000000041F0000042960000E7993974FFFFFFFF00000000000000005766F889");
+        Check("Hitbox_KB_Limit round-trips", Hex(Bytes(Compile(s.Deserialize()))), Hex(Bytes(s)));
+        Check("Hitbox_KB_Limit shown", s.Deserialize().Split('\n')[0].Trim(), "Hitbox_KB_Limit(ID=0x0, KBMin=30, KBMax=75)");
+        Check("Hitbox_KB_Limit: New Commands / Hitboxes & hits", ACMD_INFO.GetCategory(0xE7993974), "New Commands / Hitboxes & hits");
         // ---- v1.7.6: Effect_Camera(Graphic, X, Y, Z, XRot, YRot, ZRot, Size, Mode, Frames, Flags) (exe_v46z_camfx)
         s = Compile("Effect_Camera(Graphic=0x3410012, X=0, Y=0.5, Z=20, XRot=0, YRot=0, ZRot=90, Size=1.9, Mode=1, Frames=90, Flags=1)");
         Check("Effect_Camera: 12 words, its CRC, Graphic, 7 floats, Mode, Frames, Flags (then the end marker)", Hex(Bytes(s)),

@@ -4257,3 +4257,31 @@ docs/acmd-extra-commands.md "Notes" (Status_Set / Hitstun_Set) and "Effect_Loop"
   (both orders are covered); that no rescale of the hitstun comes after the window in a damage status that the
   window let through (only Hitstun_Set without Status_Set); `+0xA1` deferring vt `+0x33C`; every caller of vt `+0xF4`;
   whether Sword_Glow's Graphic flare is made inside vt `+0xEC` (held with the trail).
+
+## Knockback limits (kb_limit v1: `tools/hitbox_kb_cave.py`, exe_v46z_ui13 / gkb24)
+
+- **The knockback function** `0x02C216D8` (a DamageModule method: r3 the victim's DamageModule, r4 the hitbox data,
+  kept in r29; f1 / f2 the damage, f3 the attacker's multiplier (0x02C22ADC's caller: vt +0x14C of the attacker side, rage), f4 a
+  multiplier on the final value (1.0 from that caller)). It reads common
+  params `[0x102FDC70]` (+0x8 .. +0x1C the formula's constants, +0x20 the 2500 hold). Weight-based set knockback (data
+  +0x28 FKB != 0) is a branch inside it (0x02C217D8 - 0x02C21818), so set-knockback hits take the same multipliers and
+  the same end. After the formula: DamageModule +0xD8 (x), the victim's vt +0x11C (the weight factor, through
+  0x02C21668 when data +0x63 is 0 and the effect table says so), vt +0x114 (0x02C21688), DamageModule +0xDC, +0xE0,
+  +0xE4, vt +0x104 (0x02C216B0, subtracted: the Metal Box's resistance), x f4, then the victim's vt +0x12C on the value
+  (0x02C218E4 `bctrl`). `0x02C218EC fmr f31, f1` takes the result; `0x02C218F0 - 0x02C21914` hold it to 0 .. 2500;
+  `0x02C21918 fmr f1, f31` returns it. The prologue also saves the paired-single halves (opcode-4 words, which capstone
+  shows as `vmhaddshs`): the unicorn test runs from 0x02C21760, after it.
+- **Its callers** store the result as the hit's knockback: `0x02C22ADC` -> hit info +0x10 (`0x02C22AF0`; r4 the slot
+  itself), add_damage `0x02C21B9C` (its own copy of the data) -> the damage record +0x10, and `0x02C24470` /
+  `0x02C2454C`. The victim handler `0x02C25318` reads hit info +0x10 through vt +0x19C (`0x02C274E0`: `lfs f1,
+  0x10(r5)`) into f27: hitstun f28 = f27 x common +0x2C (0.4) at `0x02C25470` (acmd_ext's HIT_STUN hook then applies
+  HitstunMul), the reaction / tumble (vt +0x1A4 / +0x1AC), the launch speed (`0x02C25208`, x 0.03).
+- **The hook**: `0x02C218EC` -> `kb_hook` (f31 = f1; acmd_ext's `find_copy` on r29; `KBX[n]` = {slot, KBMin, KBMax}
+  valid when its slot is the extras entry's; min then max; `lis r12, 0x1010`; back to 0x02C218F0). ext_record's alloc
+  word after `bl ext_alloc` (`0x04B90244`) -> `bl kb_clr` (the reallocated entry's KBX cleared), `mtlr r7` moved to the
+  next (former nop) word. Commands: `Hitbox_KB_Limit` 0xE7993974 (2800, 4 words), the Extra commands' long forms
+  0x9E2AF15B / 0xAA513C20 (2801 / 2802, 50 / 52 words) through the command tables' fallbacks. docs/acmd-extra-commands.md
+  "Knockback limits" has the rest; test `tools/hitbox_kb_test.py`.
+- **Not read**: whether items' own ACMD runs with an AttackModule at accessor +0x50 (the commands' handlers check the
+  pointers and do nothing otherwise); the launch rate (a match setting) is applied after this function (the Hitbox
+  Viewer's calculator follows Sm4sh-Calculator there, not a reading).

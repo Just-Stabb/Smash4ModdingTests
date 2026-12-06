@@ -19,6 +19,9 @@ namespace Sm4shCommand.Viewer
         public bool HasExtras;
         public float HitstunMul, HitstopMul, SelfHitstopMul, DIMul;
         public int HitstopFrames, SelfHitstopFrames;
+        // knockback limits (exe_v46z_ui13 / gkb24: Hitbox_KB_Limit, or KBMin / KBMax at the end of an Extra command):
+        // 0 = none; the calculator holds the knockback to them (KnockbackCalc)
+        public float KBMin, KBMax;
         // fields that take a variable (exe_v43): "Angle=STICK_ANGLE|FOLLOW = 0" (the value used here: the script's
         // last SET_FLOAT of it, else a stand-in)
         public string VarsText = "";
@@ -39,7 +42,7 @@ namespace Sm4shCommand.Viewer
         {
             get
             {
-                if (!HasExtras) return "";
+                if (!HasExtras && KBMin <= 0 && KBMax <= 0) return "";
                 var ic = System.Globalization.CultureInfo.InvariantCulture;
                 var o = new List<string>();
                 if (HitstunMultiplier != 1) o.Add("hitstun x" + HitstunMultiplier.ToString("0.###", ic));
@@ -48,6 +51,8 @@ namespace Sm4shCommand.Viewer
                 if (SelfHitstopFrames > 0) o.Add("self hitstop " + SelfHitstopFrames + "f");
                 else if (SelfHitstopMultiplier != 1) o.Add("self hitstop x" + SelfHitstopMultiplier.ToString("0.###", ic));
                 if (DIMultiplier != 1) o.Add("DI x" + DIMultiplier.ToString("0.###", ic));
+                if (KBMin > 0) o.Add("KB min " + KBMin.ToString("0.###", ic));
+                if (KBMax > 0) o.Add("KB max " + KBMax.ToString("0.###", ic));
                 if (VarsText.Length > 0) o.Add(VarsText);
                 return string.Join(", ", o.ToArray());
             }
@@ -289,6 +294,7 @@ namespace Sm4shCommand.Viewer
             FRAME_MUL = 0xA546845C, CALL1 = 0x9126EBA2, CALL2 = 0xFA1BC28A, HITBOX = 0xB738EABD,
             EXT_HITBOX = 0x2988D50F, SPECIAL = 0x14FCC7E4, EXT_SPECIAL = 0x7075DC5A, COLLATERAL = 0xCC7CC705,
             EXTRA_SPECIAL = 0x974EA5BE, EXTRA_EXT_SPECIAL = 0x5C8A67C9,
+            EXTRA_SPECIAL_KB = 0x9E2AF15B, EXTRA_EXT_SPECIAL_KB = 0xAA513C20, KB_LIMIT = 0xE7993974,
             EXT_COLLATERAL = 0xED67D5DA, CLEAR = 0x9245E1A8, DELETE = 0xFF379EB6, DEACTIVATE_LAST = 0x7698BB42,
             SIZE = 0x684264C9, DAMAGE = 0xDFA4517A, MOVE = 0x1AFDA8E6, SET_LOOP = 0x0EB375E3, GOTO = 0x38A3EC78,
             BODY = 0xF0D25BDA, SET_FLOAT = 0x1E3AB92A, ANIM_RATE = 0x0F000098, ARMOR = 0x2A25155D, TRUE = 0xA5BD4F32, ELSE = 0x895B9275, FALSE = 0x870CF021, END = 0x5766F889,
@@ -579,6 +585,26 @@ namespace Sm4shCommand.Viewer
             h.VarsText = string.Join(", ", o.ToArray());
         }
 
+        /// <summary>KBMin / KBMax from their parameters: a number (0 or less: none), or a variable (its value: the
+        /// script's last SET_FLOAT of it, else none), read as the executable does (hv_value field 0: NEG, at least 0).</summary>
+        void KBLimits(HitboxData h, object min, object max)
+        {
+            Func<object, float> val = o =>
+            {
+                uint w = ACMDCommand.ParamWord(o);
+                if (!ACMDCommand.IsHitboxVarWord(w))
+                {
+                    float f = F(o);
+                    return f > 0 ? f : 0;
+                }
+                float v;
+                if (!varValues.TryGetValue((w & ~ACMDCommand.HitboxVarFlagMask) & 0x0FFFFFFF, out v)) return 0;
+                return ACMDCommand.HitboxVarValue(0, w, v);
+            };
+            h.KBMin = val(min);
+            h.KBMax = val(max);
+        }
+
         static int I(object o)
         {
             if (o is FighterVariable) return (int)((FighterVariable)o).Raw;
@@ -656,13 +682,15 @@ namespace Sm4shCommand.Viewer
                         break;
                     }
                 case HITBOX: case EXT_HITBOX: case SPECIAL: case EXT_SPECIAL: case COLLATERAL: case EXT_COLLATERAL:
-                case EXTRA_SPECIAL: case EXTRA_EXT_SPECIAL:
+                case EXTRA_SPECIAL: case EXTRA_EXT_SPECIAL: case EXTRA_SPECIAL_KB: case EXTRA_EXT_SPECIAL_KB:
                     {
                         if (p.Count < 12) break;
-                        bool extra = cmd.Ident == EXTRA_SPECIAL || cmd.Ident == EXTRA_EXT_SPECIAL;
+                        bool kbForm = cmd.Ident == EXTRA_SPECIAL_KB || cmd.Ident == EXTRA_EXT_SPECIAL_KB;
+                        bool extExtra = cmd.Ident == EXTRA_EXT_SPECIAL || cmd.Ident == EXTRA_EXT_SPECIAL_KB;
+                        bool extra = cmd.Ident == EXTRA_SPECIAL || extExtra || kbForm;
                         bool special = extra || cmd.Ident == SPECIAL || cmd.Ident == EXT_SPECIAL;
                         bool extended = cmd.Ident == EXT_HITBOX || cmd.Ident == EXT_COLLATERAL || cmd.Ident == EXT_SPECIAL ||
-                                        cmd.Ident == EXTRA_EXT_SPECIAL;
+                                        extExtra;
                         var h = new HitboxData
                         {
                             Command = cmd.Name, Script = Kind, Id = I(p[0]), Part = I(p[1]), Bone = I(p[2]), Damage = F(p[3]),
@@ -679,7 +707,7 @@ namespace Sm4shCommand.Viewer
                         if (special && flinchless < p.Count && I(p[flinchless]) == 1) h.Windbox = true;
                         if (extended)
                         {
-                            int x2 = ParamIndex(cmd, "X2", cmd.Ident == EXT_SPECIAL || cmd.Ident == EXTRA_EXT_SPECIAL ? 40 : 24);
+                            int x2 = ParamIndex(cmd, "X2", cmd.Ident == EXT_SPECIAL || extExtra ? 40 : 24);
                             if (p.Count > x2 + 2)
                             {
                                 h.Extended = true;
@@ -689,7 +717,7 @@ namespace Sm4shCommand.Viewer
                         if (extra)
                         {
                             // the six extras end the command (Special_Hitbox's 41 / Extended_Special_Hitbox's 43, then these)
-                            int first = cmd.Ident == EXTRA_EXT_SPECIAL ? 43 : 41;
+                            int first = extExtra ? 43 : 41;
                             Func<string, int, int> at = (n, k) => ParamIndex(cmd, n, first + k);
                             int a = at("HitstunMul", 0), b = at("HitstopMul", 1), c = at("HitstopFrames", 2), d = at("SelfHitstopMul", 3),
                                 f = at("SelfHitstopFrames", 4), g = at("DIMul", 5);
@@ -702,7 +730,26 @@ namespace Sm4shCommand.Viewer
                         }
                         if (extra)
                             HitboxVars(cmd, p, h);
+                        if (kbForm)
+                        {
+                            // KBMin, KBMax after the six extras (exe_v46z_ui13 / gkb24)
+                            int kmin = ParamIndex(cmd, "KBMin", extExtra ? 49 : 47);
+                            if (kmin + 1 < p.Count)
+                                KBLimits(h, p[kmin], p[kmin + 1]);
+                        }
                         hitboxes[h.Id] = h;
+                        break;
+                    }
+                case KB_LIMIT:      // Hitbox_KB_Limit(ID, KBMin, KBMax): an existing hitbox's knockback limits (-1: all)
+                    {
+                        if (p.Count < 3) break;
+                        int id = I(p[0]);
+                        foreach (var kv in hitboxes.Where(x => id == -1 || x.Key == id).ToList())
+                        {
+                            var h = kv.Value.Clone();       // (earlier frames keep the hitbox as it was)
+                            KBLimits(h, p[1], p[2]);
+                            hitboxes[kv.Key] = h;
+                        }
                         break;
                     }
                 case CLEAR:
