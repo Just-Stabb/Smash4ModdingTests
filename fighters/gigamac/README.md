@@ -35,7 +35,8 @@ On the user's gkb23_cem18 + status trail (sha1 `0dd953f0207edf111293bfadfbbbe73e
    be919098 (`step5.rpx`); step 6 gives v7's `1adb66a1712155195a1ea478755d90558b134c88`.
 7. (v14) `hitbox_kb_cave.py`: the knockback limits (commit d6f40fd), giving `90be328cba5b6b7a18e130633cfd9482773ee6de`.
 8. (v14) `gigamac_guard_cave.py`: the side special's guard point ("GigaMac v14" below), giving
-   `d2219851b74c36e0021b2322e1b351c4edd00b48`.
+   `d2219851b74c36e0021b2322e1b351c4edd00b48`; (v15) the same cave grown (guard hits in the leap too, slot 38 answers the
+   punch's capture event: "GigaMac v15" below), on step 7's exe, giving `1ed84190c12cda314f18f88ad7f27dc32ffd297b`.
 
 Result: sha1 `be919098576bf1943422ce1d5f11a8a4f717771d` (steps: `726ffd77`, `57fe4512`, `de3a0873`, `5c1f84b1`). Tests
 (each against the right original, `kind_expand_incremental.py test` for the kind_expand family): `gigamac_test.py` 0
@@ -1493,6 +1494,158 @@ writes 0x04C16000 - 0x04C17000 and 0x02C218EC, 0x04B90034 / 64 / 90 / B4, 0x04B9
 - The victim's ThrownLw at 0.8 lining up with his ThrowLw at 0.8 (both his own rate's links, as his throws); the spike's
   knockback on landing mid-throw (the victim is released on the ground: a spike there bounces).
 - The XL quake's strength (kind 6, Arceus's) against what "strong" means to the user.
+
+## GigaMac v15: the side special's catch (executable), its guard point from the apex; the charge rules; solid while walking; bigger explosion
+
+The user's words: "Side special's punch doesn't grab or catch opponents"; "make it so using side special doesn't remove
+his explosion charge"; "give side special guard point at the apex of the jump"; "make it so Giga Mac is solid while
+walking, from the start of his stride. This means fighters can't pass through him"; "Rolls should be able to pass
+through him though"; "make sure that grabbing ledge resets the explosion charge"; "make the explosion charge reset when
+he gets KO'd"; "make sure Giga Mac doesn't charge his explosion on the respawn platform"; "make his explosion hitboxes
+slightly larger to match the visual better".
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/gigamac/gigamac.c -o gigamac.mscsb
+    python3 tools/gigamac_guard_cave.py --rpx KB.rpx --out guard.args; python3 tools/rpx_patch.py KB.rpx cross_f.rpx $(cat guard.args)
+        (KB.rpx: the knockback-limits exe 90be328c, gigamac_exe_build.py step 7; v14's d2219851 is refused: build from
+        the one before it)
+    python3 tools/gigamac_guard_cave_test.py cross_f.rpx KB.rpx; python3 tools/hitbox_kb_test.py cross_f.rpx v7.rpx
+    python3 tools/gigamac_specials_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c --pac main.pac --vbn model.vbn
+    python3 tools/gigamac_solid_msc_test.py gigamac.mscsb
+    python3 tools/gigamac_bomb_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c fighter_param.bin
+
+### Why the punch never caught (exe, read in v7's `cross_f.rpx`)
+
+v14 waited in the punch (0x160) for a grab box's victim to be in the capture (0x3F) and then went to the throw. The
+victim never got there. A grab box doesn't capture on its own: the capturer's CatchModule (vt +0x8C, `0x02C18DC8` ->
+`0x02BEFC9C`) calls the victim's CaptureModule (vt +0xBC, `0x02E5E37C`), which links the two (`0x02C55614`), builds link
+event 8 (+0x20 the grab box's TargetStatus, +0x18 "accepted" = 0, +0x1C joint = -1, +0x36 = 1) and sends it to the
+capturer (`0x02C55A14`). If the capturer leaves +0x18 at 0 the victim unlinks (`0x02E5E794` -> `0x02C5579C`) and returns
+0: no status change, no hit, nothing seen by either side. Accepted, the victim's status is set to the TargetStatus
+(StatusModule +0x54) and it is held at joint +0x1C (`0x02C57730`).
+
+The capturer's answer: its event handler `0x02E31A90` first asks the specializer's slot 38 (vt +0x13C; 0 = handled,
+the rest skipped), and otherwise answers event 8 only in Catch / CatchDash / CatchTurn (0x35 / 0x37 / 0x39,
+`0x02E31F68`: +0x1C = 0x1A, +0x18 = 1). Command grabs answer it in their own slot 38: Ganondorf's `0x02EEBB30` (status
+0x154, TargetStatus 0xB8; it then goes to 0x15C) and Bowser's `0x02F06314` (0x15C - 0x15D, 0xBE, +0x1C = 0x1A). Little
+Mac's slot 38 is `0x02F0CF04` `li r3, 1; blr` (only his vtable 0x10138058 names it, entry 0x10138194): Giga Mac runs it,
+so nobody answered his punch's event and the capture was dropped every time. The same thing made Byleth's
+special-status grab boxes never catch (fighters/master/README.md).
+
+**The fix** (the game's own mechanism, `tools/gigamac_guard_cave.py` item 4): Little Mac's slot 38 now branches to the
+cave. For kind 0x49 in 0x160, event 8 with TargetStatus 0x3F: +0x1C = 0x1A (his ThrowN, as the common Catch's answer),
++0x18 = 1, flag 0x21000011 on, return 0. Anything else (any other kind, Little Mac included; another event, status or
+TargetStatus) returns 1 as the stub did. The victim's own code then puts it in CapturePulled (0x3F) at his hand, as it
+does for any grab. His MSC (`gm_ss_catch`) goes to the command throw (0x15F) when it sees the flag (cleared at the
+punch's start and when read); the slot scan that v14 relied on only records which fighter it is (`gm_ss_target`).
+v14's "caught by someone else next to his grab point" problem is gone with it: only his own capture sets the flag.
+
+The cave: 181 words, magic 'GMG2' (v14's 'GMGP' is refused: rebuild from the KB-limits exe). On `90be328c` (step 7):
+**`1ed84190c12cda314f18f88ad7f27dc32ffd297b`**. Hooks: slot 0 `0x02F0AF70`, slot 42 `0x02F0C274`, slot 43 `0x02F0C534`,
+slot 38 `0x02F0CF04`.
+
+### The guard point from the apex
+
+- On from the leap's apex or the punch's first frame, whichever comes first, to the punch's last active frame (motion
+  frame 11; off when it reaches 12, as v14). The apex: in the leap's loop (`gm_ss_leap`), his summed vertical speed
+  (`KineticModuleF(1, 1)`, read before the frame's gravity) less the leap's gravity (his / 4) <= 0, i.e. the first frame
+  he doesn't rise. The jump scripts' Add_Momentum is part of that speed.
+- **The apex** (the tests' kinetics: take-off 3.8 / 2 ground, 4.4308 / 2 air, gravity 0.12 / 4, the jump scripts'
+  Add_Momentum / 2): **jump frame 38 from the ground, 44 in the air.** With no input the punch comes on frame 48, so the
+  guard point is on 10 frames (ground) / 4 (air) before it. **With the early input** the punch comes on frame 27, before
+  the apex: the guard point starts with the punch, as in v14.
+- A hit on it in the leap: the same as in the punch (slot 42's flag, the attacker's shield hitstop for him); slot 43 also
+  takes 0x15E (no shield damage). The leap's end turns it off (the punch's main turns it back on the same frame).
+
+### The explosion charge
+
+`gm_bomb_update` (every frame) now:
+
+| what | the charge |
+|---|---|
+| on the ground, not walking (Wait, crouch, landing, attacks, ...) | builds (+1 a frame, to 1200) |
+| Walk | kept (each lead-foot plant spends it, as before) |
+| JumpSquat / Jump, any air status, tumble (0x47 - 0x5B), techs (0x64 - 0x68) | 0 (as before) |
+| **the side special** (0x153 SpecialS, 0x15E leap, 0x160 punch, 0x15F command throw, 0x161 landing) and the FallSpecial after it | **kept** (`gm_bomb_ss`: no reset in the air from its start to its end; a ground frame of it builds as any ground status) |
+| FallSpecial after any other special | 0 (as before) |
+| **a ledge grab** (0x72 CliffCatchMove, 0x73 CliffCatch, from any status, the side special included) | **0, the glow cleared** (`gm_bomb_clear`) |
+| **a KO** (0xB1 Dead: blast zone, star / screen KO, stamina, sudden death all use it, in any situation) | **0, the glow cleared** |
+| **the respawn wait / platform** (0x14C, 0xB2 Rebirth) and Entry (0x14F) | **0 every frame** (no build on the platform, whatever its situation reads) |
+
+KO today (before v15): only `situation != ground` reset it. Dead keeps the situation it starts in (its pre `StatusModule(5, 5, ...)`),
+so a KO standing on the ground (stamina, sudden death) kept and even built the charge during Dead; Rebirth's pre sets the
+air, but the user saw it build on the platform, so it reads as ground there. Now `gm_bomb_clear()` (charge 0,
+`gm_bomb_ss` 0, the full-charge glow off: `EffectModule(0x20, 0x19)`, `gm_bomb_cue_s` -1) runs every frame of those
+statuses and at the inits of CliffCatchMove (`func_203`), Dead (`func_220`) and Rebirth (`func_234`). After the platform
+(Fall, then a landing) it builds again from 0.
+
+### Solid while walking (`gm_solid_update`, every frame from `func_82`)
+
+- In Walk (0x1) and WalkBrake (0x2), from their first frame: every other fighter in his column (its feet from 6 under his
+  to 30 over them: `gm_sl_below` / `gm_sl_h`) is kept **12** (`gm_sl_w`: his half width 7.5 + 4.5) from his centre on the
+  side it was on before it touched him, through the position variables (writing a slot's X is the game's set_pos). It
+  remembers each fighter's side, so even a fighter launched past him in one frame is put back on its side. Walking,
+  dashing, running, launched, tumbling and airborne fighters stop at him; a standing fighter he walks into is pushed
+  ahead at his speed. His own X is never moved back past last frame's.
+- **He holds** (doesn't advance that frame) when a fighter can't be pushed: one pushed last frame that is now more than
+  0.5 (`gm_sl_stuck`) deeper than his own advance (a wall, or a fighter pressing into him: both stop, neither is pushed
+  back), or **a ledge**: a fighter in front on his floor (feet within 2) whose floor ends within the push is placed at
+  most 4 (`gm_sl_foot`) short of the end (found with Wait's teeter check `GroundModule(0x2726, d)`, halved 8 times) and
+  never pulled towards him (one already nearer the end stays). Nobody is pushed off a ledge (v10's rule).
+- **Passes through** (`gm_sl_passes`): **rolls**: EscapeF / EscapeB (0x20 / 0x21) and also the getup roll (0x55), the
+  tech roll (0x65), the trip rolls (0x88 / 0x89) and the ledge roll (0x77): every roll, as a roll is meant to pass; held /
+  thrown fighters (0x3F - 0x44); the ledge (0x72 - 0x7A); KO / respawn / entry and the game's scene statuses (0xB1 -
+  0x151, taunts 0x14D / 0x14E excepted). A fighter that ends a roll overlapping him is put out on the side it rolled to.
+- The one-frame order: his update comes before his own move, so the centres are 12 less his step (10.9 at 1.1 a frame)
+  for a fighter blocked in front; against a wall up to two steps and 0.5 (9.5 in the test) as the wall is found by
+  the fighter not staying where it was put.
+
+### The explosion's size: matched to the effect
+
+The visual is common effect 0x1000017 (ptcl set 22, "PtcCommonBombA"), at size r x 1.35 / 8 (r: the charge's base,
+4.5 - 47). Its radius per unit of size: Nintendo's own item scripts pair it with their hitboxes: the barrel / box /
+carrier box at size 1.0 with radius 9.6, the capsule / party ball 0.9 with 9.6, the Bob-omb 2 with 16 (1 with 8),
+Bombchu 1 with 15, Link's bomb 1 with 12 (vanilla animcmd/item, read with `python3 -I`). A particle run of the effect (fx_render's
+emitters) gives the fireball's edge at about 11 per unit in its first frames. v8 - v14 had the Bob-omb's 8 per unit
+(the sourspot's edge = 8 x size); v15 takes the crates' 9.6: **all three radii x 1.2** (`gm_bomb_fit()`), the centres,
+the effect's size and the windbox's angle / knockback unchanged:
+
+| charge | main (before -> v15) | sourspot | windbox |
+|---|---|---|---|
+| 0 | 4.5 -> **5.4** | 6.08 -> **7.29** | 6.75 -> **8.1** |
+| 600 | 25.75 -> **30.9** | 34.76 -> **41.72** | 38.63 -> **46.35** |
+| 1200 (full) | 47 -> **56.4** | 63.45 -> **76.14** | 70.5 -> **84.6** |
+
+The sourspot's edge is now 9.6 x the effect's size (11 would be x 1.375). The v11 shield logic uses the new radius (its
+reach `gm_bomb_shield_start(rb)` and the windbox's shield cap); a shield 100 in front is now in the full windbox's reach
+(98.6 + the foot offset).
+
+### Tests
+
+- `gigamac_guard_cave_test.py cross_f.rpx KB.rpx`: 0 failures (slot 38: the accepted case (+0x18 1, +0x1C 0x1A, the flag,
+  nothing called) and every rejection (events 4 / 0xF, TargetStatus 0xBD, status 0x15E / 0x35, kinds 0x29 / 0x3C: 1,
+  the record untouched); slot 43 on 0x15E). `hitbox_kb_test.py cross_f.rpx v7.rpx`: 82 ok.
+- `gigamac_specials_msc_test.py` (65 checks): the apex (ground 38, air 44), the guard off while rising, on from the apex
+  through the punch, a guard hit in the leap, the early punch before the apex; the flag catch (with the target seen, with
+  nobody seen), no flag: no catch (someone else's capture, another status, past the window), a leftover flag cleared.
+- `gigamac_solid_msc_test.py` (new, 38 checks): blocked walk / dash / run / launched (6 and 25 a frame) / airborne /
+  tumbling fighters, both facings, WalkBrake, head on; a standing fighter pushed at his speed; overlapping on the first
+  frame; nothing in other statuses; every roll passes; over / under his column; held, ledge, KO'd, respawning not moved,
+  taunting solid; the wall; ledges at 30 and 21; three fighters at once.
+- `gigamac_bomb_msc_test.py` (+v15: the side special's paths (whiff, catch and throw, landing mid-throw, 0x161, landing
+  from the leap), FallSpecial after another special, a ledge grab from three states, every KO path, the platform for 400
+  frames in both situations, then building again; the new sizes in every size check), the walk / air-run / dash / tread
+  tests and `msc_stack_check` (0 of 2467 scripts, globals 107 / 128): 0 failures.
+
+### Not confirmed in game (v15)
+
+- The catch: that the victim's CapturePulled -> CaptureWait at his ThrowN (joint 0x1A) and the throw's link event (v14's
+  Thrown 0x7F) play as with his own grab; the capture event's timing against his status loop (the flag is read on the
+  next loop).
+- The apex frame: Add_Momentum's timing inside the frame (a frame either way).
+- Solid: `GroundModule(0x2726, d)` read as "his floor ends within d ahead" (Wait's teeter check; not traced natively);
+  the game's own push between fighters (Jostle) is left on (12 is wider than its reach); a fighter set inside a wall is
+  assumed put back by its own collision; a fighter pushed by set_pos keeps its own speed.
+- The explosion's visual: the fit is Nintendo's crate pairing (9.6 per unit of size); the particle run says about 11.
 
 ## Select screen
 

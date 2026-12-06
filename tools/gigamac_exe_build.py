@@ -22,7 +22,8 @@ Steps (fighters/gigamac/README.md "Executable"):
    (steps 1-5: GigaMac v3's executable, sha1 be919098...; step5.rpx)
 6. tools/gigamac_ground_cap_cave.py (GigaMac v7: no ground H speed cap, 17, for kind 0x49).
 7. tools/hitbox_kb_cave.py (knockback limits: Hitbox_KB_Limit, the Extra commands' KBMin / KBMax; sha1 90be328c...).
-8. tools/gigamac_guard_cave.py (GigaMac v14: the side special punch's guard point, shield group 2, for kind 0x49).
+8. tools/gigamac_guard_cave.py (GigaMac v14: the side special punch's guard point, shield group 2, for kind 0x49;
+   v15: the guard point from the leap's apex too, and the punch's catch: his specializer's slot 38 answers event 8).
 The status trail (status_trail_cave.py) and Mewtwo's cave are BASE's and untouched (no step hooks the panel chain).
 """
 import hashlib
@@ -166,7 +167,7 @@ def main():
     patch(s6, s7, args, os.path.join(work, 'step7_kb_limit.args'))
     print('step7.rpx (knockback limits) sha1 %s' % sha1(s7))
 
-    # 8. the side special punch's guard point (v14; region gigamac_guard, after kb_limit)
+    # 8. the side special's guard point and the punch's catch (v14 / v15; region gigamac_guard, after kb_limit)
     import gigamac_guard_cave as GP
     args = GP.args(K.Image(s7).w)
     final = os.path.join(work, 'cross_f.rpx')

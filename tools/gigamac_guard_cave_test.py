@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GigaMac v14's guard point cave (tools/gigamac_guard_cave.py) in unicorn, on fake fighters in the patched executable.
+"""GigaMac v14 / v15's guard point and catch cave (tools/gigamac_guard_cave.py) in unicorn, on fake fighters in the patched executable.
 
   python3 tools/gigamac_guard_cave_test.py PATCHED.rpx [BEFORE.rpx]
 
@@ -19,8 +19,13 @@ Checked:
   with no hit data / no AttackModule), flag 0x21000010 on, the other floats / flags untouched, registers kept, Little
   Mac's code not reached; group 1 / group 0 / kind 0x29: Little Mac's code reached with r1 - 0x40 (the replaced stwu)
   and nothing written;
-- slot 43 (0x02F0C534): kind 0x49 in 0x160 with 0x21000010 on: 0 and message +8 |= 1, Little Mac's code not reached;
-  without the flag, in another status, or kind 0x29: Little Mac's code reached with r1 - 0x70, the message untouched.
+- slot 43 (0x02F0C534): kind 0x49 in 0x160 or (v15) 0x15E with 0x21000010 on: 0 and message +8 |= 1, Little Mac's
+  code not reached; without the flag, in another status (0x15F, 0x153), or kind 0x29: Little Mac's code reached with
+  r1 - 0x70, the message untouched;
+- slot 38 (v15, 0x02F0CF04): kind 0x49 in 0x160, event 8 with TargetStatus 0x3F: 0, the event's +0x18 = 1 (accepted),
+  +0x1C = 0x1A (ThrowN), flag 0x21000011 on (the other flags kept), registers and stack kept; another event (4, 0xF),
+  TargetStatus (0xBD), status (0x15E, 0x35: the common handler's own), or kind (0x29, 0x3C): 1 (the stub's), the event
+  and the flags untouched.
 Exit 1 on a failure.
 """
 import os
@@ -137,9 +142,9 @@ def words_checks(patched, before):
     p = C.patches()
     pimg = K.Image(patched)
     check('the patched executable has every word', [hex(a) for a, w in sorted(p.items()) if pimg.w(a) != w][:4], [])
-    check('its vtable slots 0 / 42 / 43 name the hooked words',
-          [hex(pimg.w(C.VTABLE + 0xC + 8 * s)) for s in (0, 42, 43)],
-          [hex(C.SETUP_HOOK), hex(C.SLOT42_HOOK), hex(C.SLOT43_HOOK)])
+    check('its vtable slots 0 / 42 / 43 / 38 name the hooked words',
+          [hex(pimg.w(C.VTABLE + 0xC + 8 * s)) for s in (0, 42, 43, 38)],
+          [hex(C.SETUP_HOOK), hex(C.SLOT42_HOOK), hex(C.SLOT43_HOOK), hex(C.SLOT38_HOOK)])
     if before:
         img = K.Image(before)
         check('the hooks\' words in BEFORE are Little Mac\'s', [hex(img.w(a)) for a in sorted(C.ORIGINAL)],
@@ -228,8 +233,16 @@ def slot43_checks(e):
     r, kept, sp = e.run(C.SLOT43_HOOK, 0, fk['f'], msg)
     check('slot 43, 0x49 in 0x160 with the flag: 0, handled bit, not Little Mac\'s code',
           (r, bytes(e.mu.mem_read(msg + 8, 1))[0], [c[0] for c in e.calls], kept, sp), (0, b8 | 1, [], True, 0))
-    for kind, status, flag, what in ((C.KIND, C.STATUS, 0x0000C00F, 'no flag'), (C.KIND, 0x15E, 0x0001C00F,
-                                                                                  'status 0x15E'),
+    fk = e.fighter(C.KIND, status=C.LEAP)
+    e.setw(fk['flags'], 0x0001C00F)
+    msg = e.message()
+    b8 = bytes(e.mu.mem_read(msg + 8, 1))[0]
+    r, kept, sp = e.run(C.SLOT43_HOOK, 0, fk['f'], msg)
+    check('slot 43, 0x49 in 0x15E (the leap, v15) with the flag: 0, handled bit, not Little Mac\'s code',
+          (r, bytes(e.mu.mem_read(msg + 8, 1))[0], [c[0] for c in e.calls], kept, sp), (0, b8 | 1, [], True, 0))
+    for kind, status, flag, what in ((C.KIND, C.STATUS, 0x0000C00F, 'no flag'), (C.KIND, 0x15F, 0x0001C00F,
+                                                                                  'status 0x15F'),
+                                     (C.KIND, 0x153, 0x0001C00F, 'status 0x153'),
                                      (0x29, C.STATUS, 0x0001C00F, 'Little Mac')):
         fk = e.fighter(kind, status=status)
         e.setw(fk['flags'], flag)
@@ -239,6 +252,40 @@ def slot43_checks(e):
         check('slot 43, %s: Little Mac\'s code (r1 - 0x70), message untouched' % what,
               ([c[0] for c in e.calls], e.calls[0][1] - SP0 if e.calls else None, e.w(msg + 8) == word, r),
               (['lm43'], -0x70, True, 0x77))
+
+
+def event(e, kind=8, target=0x3F):
+    ev = e.alloc(0x40, b'\0')
+    e.setw(ev + 8, kind)
+    e.setw(ev + 0x10, 0x10000123)
+    e.setw(ev + 0x1C, 0xFFFFFFFF)
+    e.setw(ev + 0x20, target)
+    return ev
+
+
+def slot38_checks(e):
+    fk = e.fighter(C.KIND)
+    ev = event(e)
+    r, kept, sp = e.run(C.SLOT38_HOOK, 0, fk['f'], ev)
+    check('slot 38, 0x49 in 0x160, event 8, TargetStatus 0x3F: 0 (handled), accepted, held at ThrowN',
+          (r, bytes(e.mu.mem_read(ev + 0x18, 1))[0], e.w(ev + 0x1C), e.w(ev + 8), e.w(ev + 0x20)),
+          (0, 1, 0x1A, 8, 0x3F))
+    check('slot 38, accepted: flag 0x21000011 on, the rest kept', e.flagw(fk), (0x0002C00F, 0x12345678))
+    check('slot 38, accepted: registers and stack kept, nothing called', (kept, sp, e.calls), (True, 0, []))
+    for kind, status, evk, target, what in ((C.KIND, C.STATUS, 4, 0x3F, 'event 4'),
+                                            (C.KIND, C.STATUS, 0xF, 0x3F, 'event 0xF'),
+                                            (C.KIND, C.STATUS, 8, 0xBD, 'TargetStatus 0xBD'),
+                                            (C.KIND, C.LEAP, 8, 0x3F, 'status 0x15E'),
+                                            (C.KIND, 0x35, 8, 0x3F, 'status 0x35 (Catch: the common handler)'),
+                                            (0x29, C.STATUS, 8, 0x3F, 'Little Mac'),
+                                            (0x3C, C.STATUS, 8, 0x3F, 'Giga Mac (Final Smash)')):
+        fk = e.fighter(kind, status=status)
+        ev = event(e, evk, target)
+        before = bytes(e.mu.mem_read(ev, 0x40))
+        r, kept, sp = e.run(C.SLOT38_HOOK, 0, fk['f'], ev)
+        check('slot 38, %s: 1 (the stub\'s), the event and the flags untouched' % what,
+              (r, bytes(e.mu.mem_read(ev, 0x40)) == before, e.flagw(fk), kept, sp),
+              (1, True, (0x0000C00F, 0x12345678), True, 0))
 
 
 def main():
@@ -251,6 +298,7 @@ def main():
     setup_checks(e)
     slot42_checks(e)
     slot43_checks(e)
+    slot38_checks(e)
     print('%d failure(s)' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

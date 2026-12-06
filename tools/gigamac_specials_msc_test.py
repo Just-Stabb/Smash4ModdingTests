@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Giga Mac v14's side special (fighters/gigamac/README.md "GigaMac v14") in his compiled MSC, frame by frame in the air
+"""Giga Mac v14 / v15's side special (fighters/gigamac/README.md "GigaMac v14", "GigaMac v15") in his compiled MSC, frame by frame in the air
 run test's simulator (tools/gigamac_airrun_msc_test.py: the game's status flow, the MSC interpreter, the kinetics
 mocked), with the modules the move uses mocked too: position variables (the fighter table: him in slot 0, the victim
 in slot 1, its status), ShieldModule / StopModule / CatchModule / LinkModule / JostleModule calls recorded.
 
   python3 tools/gigamac_specials_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] [--pac MAIN.pac --vbn MODEL.vbn]
 
-What is the game's and only mocked here: the ACMD (the grab boxes catch: the test puts the victim in the capture, 0x3F,
-on a punch frame; Throw_Applier / the quake are the game script's, at the throw's motion frame RELEASE), the catch hold
+What is the game's and only mocked here: the ACMD (the jump scripts' Add_Momentum: added to the vertical speed on
+the motion frame they're on, tools/gigamac_side_special.py's values; the grab boxes catch: v15, the exe cave's slot 38
+answers the capture's link event and sets flag 0x21000011, so the test sets the flag and puts the victim in the
+capture, 0x3F, on a punch frame; Throw_Applier / the quake are the game script's, at the throw's motion frame RELEASE), the catch hold
 and the link event's effect on the victim (the test moves it to Thrown, 0x44, when the link event is sent), the guard
 point's hits (the cave's slot 42 sets flag 0x21000010 and floats 6 / 7: the test sets them), the landing (the mock's
 floor). Checked:
@@ -15,14 +17,17 @@ floor). Checked:
   on the jump's end (motion frame 29), JUMP_AUTO frames in (the custom's: half); the take-off speeds / 2 and the
   gravity / 4 (the same arc, slowed); an early input (frame 1) or one at the earliest frame: the punch on the first
   frame the motion reaches 16 (JUMP_EARLY), not before; an input after it: the punch on its frame;
-- G: the guard point: its three shapes (group 2) off through the jump, on from the punch's first frame (both paths),
-  off when the punch's motion reaches 12 (its last active frame 11); a guard hit (flag 0x21000010, damage 13, x1.0 /
+- G: the guard point (v15: from the leap's apex): its three shapes (group 2) off while he rises, on from the first
+  frame his vertical speed is <= 0 (no input: the apex comes before the jump's end) or the punch's first frame (an early
+  input: the punch before the apex), whichever is first, on through the punch, off when the punch's motion reaches 12 (its last active frame 11); a guard hit (flag 0x21000010, damage 13, x1.0 /
   damage 20, x1.5): StopModule(2, the game's hitstop: 10 / 19 frames), the flag cleared; none without the flag;
   left at once when the punch ends (FallSpecial / landing / a catch), the end turning them off;
-- C: the catch: a fighter in the capture near his grab point on a punch frame -> 0x15F next frame (the guard point
+- C: the catch (v15: flag 0x21000011, the cave's answer to the capture): the flag and a fighter in the capture near
+  his grab point on a punch frame -> 0x15F next frame (the guard point
   off), the catch hold (CatchModule 0x2710, slot 3), on its first main frame the link event (ThrownLw 0x7f, rate
-  0.8 in 0x1000006, the victim id in 0x11000005), Jostle off for the victim; a fighter in the capture far away, a
-  fighter in another status, his own slot: no catch; the catch window (motion frames <= 13);
+  0.8 in 0x1000006, the victim id in 0x11000005), Jostle off for the victim; the flag with nobody seen: still
+  caught (the throw's link event goes to the linked fighter); no flag (a fighter in the capture by someone else's grab,
+  a fighter in another status): no catch; a flag left from the leap: cleared by the punch's start; the catch window;
 - T: the throw: motion 0x26D at 0.8 (his ThrowLw: 45 frames -> 57 game frames); in the air his fall speed clamped to
   -0.6 within a few frames (from the punch's dive), no drift; HIGH: stays in the air through the release frame,
   FallSpecial (0x10) at the end; LOW: lands mid-throw before the release, the status stays 0x15F through the
@@ -46,12 +51,17 @@ import gigamac_airrun_msc_test as ar  # noqa: E402
 
 f2i, i2f = ar.f2i, ar.i2f
 FAILS = []
+APEX = {}
 LEN = {0x25d: 30, 0x265: 30, 0x269: 47, 0x26d: 45, 0x271: 52}
 JUMP_RATE, BLOW_RATE, THROW_RATE = 0.625, 1.25, 0.8
 RELEASE = 17                    # the throw's Throw_Applier / quake motion frame (tools/gigamac_side_special.py)
 PARAMS_F = {0x6000000: 1.2, 0x6000001: 1.5692, 0x6000002: 3.8, 0x6000003: 4.4308, 0x6000008: 0.015, 0x31: 0.12}
 PARAMS_I = {0x16000006: 0, 0x16000007: 16, 0x1600000a: 20, 0x1600000b: 8, 0x13000074: 0}
 VICTIM_ID = 0x10000123
+CAUGHT = 0x21000011             # v15: the cave's slot 38 sets it when it answers the capture's link event in 0x160
+# the jump scripts' Add_Momentum (tools/gigamac_side_special.py: the custom's x the V ratio / the slow-down 2), by motion
+MOMENTUM = {0x25d: [(f, round(v * (1.9 / 1.4) / 2.0, 3)) for f, v in ((20, -0.7), (23, -0.7), (26, -0.7), (28, -1.0))],
+            0x265: [(f, round(v * (1.8 / 1.3) / 2.0, 3)) for f, v in ((18, -0.8), (24, -0.5))]}
 
 
 def check(what, good, detail=''):
@@ -116,6 +126,15 @@ class Sim(ar.Sim):
             return 0
         return ar.Sim.sys(self, sid, a)
 
+    def step(self, *a, **kw):
+        mot, m0 = self.motion, self.mframe
+        rec = ar.Sim.step(self, *a, **kw)
+        if self.motion == mot and self.sit == 2:          # the game script's Add_Momentum on its frame (the next move)
+            for f, v in MOMENTUM.get(mot, ()):
+                if m0 < f <= self.mframe:
+                    self.vy += v
+        return rec
+
     def shift(self, new):
         self.asked.append(new)      # (the status asked for: the mock's Wait pre turns 0 into 0xA6, its item check)
         ar.Sim.shift(self, new)
@@ -148,6 +167,14 @@ def run(s, n, until=None, **kw):
     return out
 
 
+def apex_of(tr):
+    """the first leap record whose move didn't rise (his height <= the record before's), in the air"""
+    for k in range(1, len(tr)):
+        if tr[k]['st'] == 0x15e and tr[k]['sit'] == 2 and tr[k - 1]['sit'] == 2 and tr[k]['y'] <= tr[k - 1]['y']:
+            return k
+    return None
+
+
 def first(tr, cond):
     for i, r in enumerate(tr):
         if cond(r):
@@ -165,6 +192,15 @@ def jump_checks(c):
     check('S: the jump plays at rate %.3f (the custom\'s 1.25 / 2)' % JUMP_RATE,
           s.motion == 0x269 or abs(tr[i15e]['rate'] - JUMP_RATE) < 1e-6, 'rate %.4f' % tr[i15e]['rate'])
     n_auto = first(tr, lambda r: r['st'] == 0x160)
+    # the apex: the first jump frame his move doesn't rise. The loop reads his summed vertical speed before that frame's
+    # gravity (the game's order: status, then the kinetics): the guard point comes on that frame or the one before
+    apex = apex_of(tr)
+    on = first(tr, lambda r: r['guard'])
+    APEX['ground'] = (apex - i15e + 1, on - i15e + 1)
+    check('S: no input: the apex (jump frame %d) before the jump\'s end (%d): the guard point on from jump frame %d, '
+          'off while he rises, on to the punch' % (APEX['ground'][0], n_auto - i15e, APEX['ground'][1]),
+          apex is not None and apex < n_auto - 1 and apex - 1 <= on <= apex + 1 and all(r['guard'] for r in tr[on:]) and
+          all(tr[k]['y'] > tr[k - 1]['y'] for k in range(i15e + 1, on)))
     want = i15e + math.ceil((LEN[0x25d] - 1) / JUMP_RATE) + 1
     check('S: no input: the punch at the jump\'s end, %d jump frames (custom: %d)'
           % (want - i15e, math.ceil(29 / 1.25) + 1), n_auto == want, 'frame %s' % n_auto)
@@ -190,8 +226,10 @@ def jump_checks(c):
     for label, (n, tr3) in res.items():
         check('S: input at %s: the punch on the first frame the jump reaches 16 (jump frame %d; custom: %d)'
               % (label, want_e - i15e, math.ceil(16 / 1.25) + 1), n == want_e, 'frame %s' % n)
-        check('S: input at %s: guard point off through the jump, on from the punch\'s start' % label,
-              n is not None and not any(r['guard'] for r in tr3[:n - 1]) and tr3[n - 1]['guard'] and tr3[n]['guard'])
+        check('S: input at %s: the punch before the apex (jump frame %s): guard point off through the jump, on from the '
+              'punch\'s start (the custom\'s early punch unchanged)' % (label, APEX['ground'][0]),
+              n is not None and n - i15e < APEX['ground'][0] and not any(r['guard'] for r in tr3[:n - 1]) and
+              tr3[n - 1]['guard'] and tr3[n]['guard'])
     s4 = start(c)
     tr4 = []
     late = want_e + 6
@@ -202,9 +240,13 @@ def jump_checks(c):
         if rec['st'] == 0x160:
             break
     n = first(tr4, lambda r: r['st'] == 0x160)
-    check('S: input after the earliest frame (%d): the punch on its frame (the guard point with it)' % late,
-          n == late + 1 and tr4[late]['guard'] and tr4[n]['guard'] and not any(r['guard'] for r in tr4[:late]),
-          'frame %s' % n)
+    check('S: input after the earliest frame (%d): the punch on its frame' % late, n == late + 1, 'frame %s' % n)
+    a4 = apex_of(tr4)
+    on = first(tr4, lambda r: r['guard'])
+    want_on = min(a4 if a4 is not None else late, late)
+    check('S: input after the earliest frame: the guard point from min(the apex, the punch: jump frame %s; the apex '
+          '%s)' % (n - i15e + 1, 'after it' if a4 is None else a4 - i15e + 1), on is not None and want_on - 1 <= on <= want_on + 1 and
+        all(r['guard'] for r in tr4[on:]), 'on at %s' % on)
     return n_auto - i15e, want_e - i15e
 
 
@@ -212,8 +254,36 @@ def guard_checks(c):
     s = start(c, air=True, height=200.0, floor=-1e9)
     tr = run(s, 120, until=lambda s, r: r['st'] == 0x160)
     n = len(tr) - 1                 # the punch's first record: calls logged at n were made from its start on
-    check('G: the jump: no guard point call', not [x for x in s.shield_log if x[0] < n and x[1][3]],
-          str([x for x in s.shield_log if x[0] < n][:3]))
+    i15e = first(tr, lambda r: r['st'] == 0x15e)
+    apex = apex_of(tr)
+    on = [x for x in s.shield_log if x[1][3] and x[0] < n]
+    k = on[0][0] if on else None     # the record whose loop turned them on (shield_log holds the record count then)
+    APEX['air'] = (apex - i15e + 1, (k - i15e + 1) if k is not None else None)
+    check('G: the air leap: no guard point call while he rises; the three shapes on at the apex (jump frame %d, on '
+          'from %s; the punch at %d)' % (APEX['air'] + (n - i15e + 1,)),
+          apex is not None and apex < n and k is not None and apex - 1 <= k <= apex + 1 and
+          [x[0] for x in on] == [k] * 3 and sorted(x[1][2] for x in on) == [0, 1, 2] and
+          all(tr[j]['y'] > tr[j - 1]['y'] for j in range(i15e + 1, k)), str(on[:3]))
+    check('G: on from the apex to the punch', all(r['guard'] for r in tr[k:]) and not any(r['guard'] for r in tr[:k]))
+    # a hit on the guard point during the leap (after the apex): its hitstop too
+    s = start(c, air=True, height=200.0, floor=-1e9)
+    tr = run(s, 120, until=lambda s, r: s.guard_on())
+    s.flags.add(0x21000010)
+    s.floats[0x1000006], s.floats[0x1000007] = 13.0, 1.0
+    run(s, 1)
+    check('G: a guard hit in the leap (after the apex): StopModule(2, 10), the flag cleared',
+          tr[-1]['st'] == 0x15e and [x[1] for x in s.stops] == [10] and 0x21000010 not in s.flags, str(s.stops))
+    s.flags.add(0x21000010)
+    s.shift(0x10)
+    check('G: the leap left another way (FallSpecial): the guard point off', s.guard_off())
+    s = start(c, air=True, height=200.0, floor=-1e9)
+    run(s, 3)
+    s.flags.add(0x21000010)
+    run(s, 1)
+    check('G: no guard point before the apex: a flag there is ignored by the leap (no hitstop)', not s.stops and
+          s.guard_off())
+    s = start(c, air=True, height=200.0, floor=-1e9)
+    tr = run(s, 120, until=lambda s, r: r['st'] == 0x160)
     check('G: the punch\'s first frame: shapes 0 / 1 / 2 of group 2 on', s.guard_on())
     on_at = len(s.trace)
     tr = run(s, 40, until=lambda s, r: s.guard_off())
@@ -238,20 +308,24 @@ def guard_checks(c):
     check('G: the whiff to FallSpecial: the guard point off', s.guard_off())
 
 
-def catch_at(c, punch_frame, air=True, height=200.0, floor=-1e9, victim_dx=8.0, victim_dy=2.0, st=0x3f):
-    """the punch; on its frame punch_frame a fighter appears in status st near his grab point"""
+def catch_at(c, punch_frame, air=True, height=200.0, floor=-1e9, victim_dx=8.0, victim_dy=2.0, st=0x3f, flag=True):
+    """the punch; on its frame punch_frame a fighter appears in status st near his grab point, and (flag) the cave's
+    answer to its capture event sets flag 0x21000011"""
     s = start(c, air=air, height=height, floor=floor)
     run(s, 120, until=lambda s, r: r['st'] == 0x160)
     tr = run(s, punch_frame)
     s.victim = dict(x=s.x + victim_dx * s.lr, y=s.y + victim_dy, st=st)
+    if flag:
+        s.flags.add(CAUGHT)
     tr += run(s, 2)
     return s, tr
 
 
 def catch_checks(c):
     s, tr = catch_at(c, 3)
-    check('C: a fighter in the capture near his grab point on punch frame 3 -> 0x15F next frame',
-          tr[-2]['st'] == 0x160 and tr[-1]['st'] == 0x15f, '%s' % [hex(r['st']) for r in tr[-3:]])
+    check('C: the catch flag (0x21000011) and a fighter in the capture near his grab point on punch frame 3 -> 0x15F '
+          'next frame, the flag cleared, that fighter the target', tr[-2]['st'] == 0x160 and tr[-1]['st'] == 0x15f and
+          CAUGHT not in s.flags and s.G('gm_ss_target') == 1, '%s' % [hex(r['st']) for r in tr[-3:]])
     check('C: the guard point off for the throw', s.guard_off())
     check('C: the catch hold (CatchModule 0x2710) at the throw\'s init', [o for _t, o in s.catch] == [0x2710],
           str(s.catch))
@@ -261,13 +335,24 @@ def catch_checks(c):
     check('C: the thrown rate 0.8 in 0x1000006, the victim id in 0x11000005',
           abs(s.floats.get(0x1000006, 0) - 0.8) < 1e-6 and s.ints.get(0x11000005) == VICTIM_ID)
     check('C: pushing off between him and the victim', any(a[:2] == (0, VICTIM_ID) for _t, a in s.jostle))
-    for label, kw in (('far away', dict(victim_dx=60.0)), ('in another status (Wait)', dict(st=0x0)),
-                      ('in hitstun', dict(st=0x45))):
+    s, tr = catch_at(c, 3, victim_dx=60.0)
+    check('C: the flag with nobody seen near (60 away): still caught (the link event goes to the linked fighter), '
+          'target -1', tr[-1]['st'] == 0x15f and s.G('gm_ss_target') & 0xFFFFFFFF == 0xFFFFFFFF)
+    for label, kw in (('in the capture near (someone else\'s grab), no flag', dict(flag=False)),
+                      ('in another status (Wait), no flag', dict(st=0x0, flag=False)),
+                      ('in hitstun, no flag', dict(st=0x45, flag=False))):
         s, tr = catch_at(c, 3, **kw)
         check('C: a fighter %s: no catch' % label, tr[-1]['st'] == 0x160 and not s.catch)
-    s, tr = catch_at(c, 15)
-    check('C: past the catch window (punch motion > 13): no catch', tr[-1]['st'] == 0x160 and not s.catch,
-          'motion %.2f' % tr[-1]['mf'])
+    s, tr = catch_at(c, 15, flag=False)
+    check('C: past the catch window (punch motion > 13; the grab boxes gone, the cave never sets the flag): no catch',
+          tr[-1]['st'] == 0x160 and not s.catch, 'motion %.2f' % tr[-1]['mf'])
+    s = start(c, air=True, height=200.0, floor=-1e9)
+    run(s, 5)
+    s.flags.add(CAUGHT)
+    tr = run(s, 120, until=lambda s, r: r['st'] == 0x160)
+    tr += run(s, 3)
+    check('C: a flag left over in the leap: the punch\'s start clears it (no catch)', tr[-1]['st'] == 0x160 and
+          not s.catch and CAUGHT not in s.flags)
     s, tr = catch_at(c, 9)
     check('C: on the last grab-box frames (the punch\'s motion %.2f): caught' % (tr[-3]['mf'] - BLOW_RATE),
           tr[-1]['st'] == 0x15f)
@@ -414,6 +499,8 @@ def main():
     c = a[1] if len(a) == 2 else os.path.join(os.path.dirname(HERE), 'fighters/gigamac/gigamac.c')
     jump_checks(c)
     guard_checks(c)
+    print('     the apex (jump frame: the first he doesn\'t rise, the guard point on from): ground %s, air %s; the '
+          'punch: no input 48, an early input 27' % (APEX['ground'], APEX['air']))
     catch_checks(c)
     throw_checks(c)
     whiff_checks(c)

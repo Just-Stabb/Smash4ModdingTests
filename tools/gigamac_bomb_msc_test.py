@@ -52,6 +52,14 @@ frames after it can act); other kinds' slides; nothing written once out of hitla
 (stopped at the edge, the same stun); the explosion centred at the lead toe's front (6.175 / 6.42: Z of all three
 hitboxes, the effect's X, the windbox's reach); the quakes (one-shot kinds 3 - 7, one per explosion, nothing else over
 walks, a KO and rebirth) and the full-charge glow's stop.
+
+v15 (README "GigaMac v15"): the hitboxes' radii x FIT (1.2, gm_bomb_fit(): the effect's size x 9.6 at the sourspot's
+edge, Nintendo's crate pairing) in every size check (the centres, the effect unchanged; a shield 100 on now in the full
+windbox's reach); v15_checks: the side special keeps the charge (whiff, catch and throw, landing mid-throw, 0x161, the
+leap's landing; FallSpecial after it), FallSpecial after another special and a hit out of it still reset; a ledge grab
+(0x72 / 0x73, from its FallSpecial, the leap, a fall) empties it and turns the glow off; every KO path (Dead in the air /
+on the ground / from the side special, 0x14C, Entry) empties it; Rebirth 400 frames in either situation stays 0, then
+it builds again after landing; the inits of CliffCatchMove / Dead / Rebirth call gm_bomb_clear().
 Exit 1 on a failure.
 """
 import math
@@ -68,6 +76,7 @@ from gigamac_airrun_msc_test import names  # noqa: E402
 f2i, i2f = rh.f2i, rh.i2f
 FAILS = []
 SCALE = 1.09
+FIT = 1.2           # v15: the hitboxes' radii over v8 - v14's (gm_bomb_fit(): the sourspot's edge 9.6 x the effect's size)
 NONE = 0xFFFFFFFF
 
 
@@ -86,18 +95,19 @@ def design(t):
     k = t / 1200.0
     mix = lambda a, b: a + (b - a) * k  # noqa: E731
     rnd = lambda v: int(v + 0.5)  # noqa: E731
-    r = mix(4.5, 47.0)
+    r = mix(4.5, 47.0)                  # the effect's base (its size, its centre's height)
     y = min(r, 14.0)
+    rb = r * FIT                        # v15: the hitboxes' main radius
     dmg = mix(6.0, 54.0)
     low = t < 300
     sd = rnd(30.0 * k * k)
     lvl = 1 if t < 300 else (2 if t < 900 else 3)
     return {
-        0: dict(dmg=dmg, ang=361 if low else 45, kbg=rnd(mix(80, 65)), fkb=0, bkb=rnd(mix(40, 80)), r=r, y=y, sd=sd,
+        0: dict(dmg=dmg, ang=361 if low else 45, kbg=rnd(mix(80, 65)), fkb=0, bkb=rnd(mix(40, 80)), r=rb, y=y, sd=sd,
                 lvl=lvl),
-        1: dict(dmg=dmg * 0.6, ang=361 if low else 40, kbg=rnd(mix(70, 60)), fkb=0, bkb=rnd(mix(30, 60)), r=r * 1.35,
+        1: dict(dmg=dmg * 0.6, ang=361 if low else 40, kbg=rnd(mix(70, 60)), fkb=0, bkb=rnd(mix(30, 60)), r=rb * 1.35,
                 y=y, sd=sd, lvl=lvl),
-        2: dict(dmg=0.0, ang=20, kbg=100, fkb=rnd(mix(30, 100)), bkb=0, r=r * 1.5, y=y, sd=0, lvl=0),
+        2: dict(dmg=0.0, ang=20, kbg=100, fkb=rnd(mix(30, 100)), bkb=0, r=rb * 1.5, y=y, sd=0, lvl=0),
         'sound': 0x51 if t < 400 else (0x50 if t < 900 else 0x52),
         'quake': 3 if t < 300 else 4 if t < 600 else 5 if t < 900 else 6 if t < 1200 else 7,   # v11: one-shots
         'fx': r * 1.35 / 8.0,
@@ -205,6 +215,7 @@ class Sim:
         self.vm.g[self.gi[n]] = v & 0xFFFFFFFF
 
     def call(self, name, args=()):
+        self.vm.steps = 0           # the runaway guard counts one call's steps, not the whole run's
         return self.vm.call(self.fn[name], list(args))
 
     def update(self, status, sit=0, n=1):
@@ -833,7 +844,7 @@ def shield_checks(path, cpath, p, fpath):
     table = []
     for stick in (1.0, 0.5):
         for charge in (0, 300, 600, 660, 899):
-            r_sour = (4.5 + (47.0 - 4.5) * charge / 1200.0) * 1.35
+            r_sour = (4.5 + (47.0 - 4.5) * charge / 1200.0) * 1.35 * FIT
             for x0 in sorted({1.0, 6.0, NEAR, 20.0, 30.0, 45.0, round(FOOT1 + r_sour + MARIO_SHIELD - 0.5, 1)}):
                 if abs(x0 - FOOT1) > r_sour + MARIO_SHIELD:
                     continue
@@ -992,7 +1003,7 @@ def edge_checks(path, cpath, p):
               WIND_SAFE, set_kb(WIND_SAFE, 60, rage=1.15) * 0.03, set_kb(100, 100) * 0.03, VGUARD))
     check('the capped windbox\'s push stays under gm_bomb_vmax() (weight 60, rage 1.15); the design\'s full one does not',
           set_kb(WIND_SAFE, 60, rage=1.15) * 0.03 <= VMAX and set_kb(100, 100) * 0.03 > VGUARD)
-    rw = 47.0 * 1.5 + 14.0          # the full windbox's reach to a body's middle, from the explosion's centre
+    rw = 47.0 * FIT * 1.5 + 14.0    # the full windbox's reach to a body's middle, from the explosion's centre
     for what, setup, charge, want in (
             ('a shield (Guard 0x1C) 40 in front', dict(x=40.0, status=0x1C), 1200, WIND_SAFE),
             ('a shield 40 behind', dict(x=-40.0, status=0x1C), 1200, WIND_SAFE),
@@ -1004,7 +1015,7 @@ def edge_checks(path, cpath, p):
              dict(x=FOOT1 + rw - 0.5, y=14.0 - 8.0, status=0x1C), 1200, WIND_SAFE),
             ('a shield as far behind him (%.1f): out of reach (the centre is the foot\'s)' % -(rw - 0.5),
              dict(x=-(rw - 0.5), y=14.0 - 8.0, status=0x1C), 1200, 100),
-            ('a shield out of reach (100 on)', dict(x=100.0, status=0x1C), 1200, 100),
+            ('a shield out of reach (120 on; v15: 100 on is in the grown windbox'"'"'s reach)', dict(x=120.0, status=0x1C), 1200, 100),
             ('nobody shielding (Wait 40 on)', dict(x=40.0, status=0x0), 1200, 100),
             ('a shield, charge 0 (30: under the cap)', dict(x=8.0, status=0x1C), 0, 30),
             ('no other fighter', dict(here=False, status=0x1C), 1200, 100)):
@@ -1040,6 +1051,114 @@ def edge_checks(path, cpath, p):
           'a fighter once per part: the lowest id that reaches it); a shield only the windbox reaches gets its capped push')
 
 
+def v15_checks(s):
+    """v15: the charge kept through the side special, emptied by a ledge grab / a KO / the respawn platform; the
+    hitboxes' fit"""
+    print('== v15: the side special keeps the charge; a ledge grab, a KO, the respawn platform empty it')
+    check('gm_bomb_fit() = %.2f (the sourspot\'s edge 9.6 x the effect\'s size r x 1.35 / 8)' % FIT,
+          abs(i2f(s.call('gm_bomb_fit')) - FIT) < 1e-6 and abs(FIT * 1.35 / (1.35 / 8.0) - 9.6) < 1e-6)
+    paths = {
+        'whiff (leap, punch, FallSpecial)': [(0x153, 0, 1), (0x15E, 2, 38), (0x160, 2, 30), (0x10, 2, 40)],
+        'whiff from the air': [(0xE, 2, 0), (0x153, 2, 1), (0x15E, 2, 38), (0x160, 2, 30), (0x10, 2, 40)],
+        'catch and throw in the air': [(0x153, 0, 1), (0x15E, 2, 20), (0x160, 2, 4), (0x15F, 2, 56)],
+        'catch, throw, landing mid-throw': [(0x153, 0, 1), (0x15E, 2, 20), (0x160, 2, 4), (0x15F, 2, 10),
+                                            (0x15F, 0, 0)],
+        'the punch landing (0x161)': [(0x153, 0, 1), (0x15E, 2, 20), (0x160, 2, 6), (0x161, 0, 0)],
+        'the leap landing (LandingFallSpecial)': [(0x153, 0, 1), (0x15E, 2, 10), (0x19, 0, 0)],
+    }
+    for name, seq in paths.items():
+        s.gset('gm_bomb_t', 0)
+        s.update(0x0, 0, n=700)
+        seen = []
+        for st, sit, n in seq:
+            if n:
+                seen.append(s.update(st, sit, n))
+        last = seq[-1]
+        base = 701 if seq[0][1] == 0 else 700     # a ground side special's first frame still builds (situation 0)
+        check('side special, %s: the charge kept (%d) through it in the air (%s)' % (name, base, seen),
+              all(v == base for v in seen))
+        if last[1] == 0 or name == 'whiff (leap, punch, FallSpecial)':
+            got = s.update(0x19 if last[0] == 0x10 else last[0], 0, n=5)
+            check('side special, %s: on the ground after it, the charge builds again (%d -> %d)' % (name, base, got),
+                  got == base + 5)
+    s.gset('gm_bomb_t', 0)
+    s.update(0x0, 0, n=700)
+    s.update(0x154, 2, n=20)
+    got = s.update(0x10, 2, n=5)
+    check('not the side special: FallSpecial after the up special (0x154) in the air: reset as before (%d)' % got,
+          got == 0)
+    s.gset('gm_bomb_t', 0)
+    s.update(0x0, 0, n=700)
+    for st, sit, n in [(0x153, 0, 1), (0x15E, 2, 20), (0x160, 2, 4)]:
+        s.update(st, sit, n)
+    got = s.update(0x46, 2, n=1)
+    check('the side special hit out of: Damage in the air: reset as any air status (%d)' % got, got == 0)
+    # the ledge grab: from the side special, from a fall; the glow cleared
+    for name, seq in (('from the side special\'s FallSpecial', [(0x153, 0, 1), (0x15E, 2, 38), (0x160, 2, 30),
+                                                                 (0x10, 2, 5)]),
+                      ('from the leap', [(0x153, 0, 1), (0x15E, 2, 10)]),
+                      ('from a fall', [(0xE, 2, 0)])):
+        for st0 in (0x72, 0x73):
+            s.g.effects.clear()
+            s.gset('gm_bomb_t', 0)
+            s.update(0x0, 0, n=1300)
+            glow = [e for _f, e in s.g.effects if e[:2] == (0x1F, 0x19)]
+            for st, sit, n in seq:
+                if n:
+                    s.update(st, sit, n)
+            kept = s.G('gm_bomb_t')
+            s.g.effects.clear()
+            got = s.update(st0, 1)
+            off = [e for _f, e in s.g.effects if e[:2] == (0x20, 0x19)]
+            check('a ledge grab %s (0x%X, situation 1): the charge (%d) emptied, the full-charge glow off' % (
+                name, st0, kept), got == 0 and len(glow) == 1 and len(off) == 1 and s.G('gm_bomb_cue_s') == -1,
+                'got %d, glow %d, off %d' % (got, len(glow), len(off)))
+            got = s.update(0x74, 1, n=30)
+            check('  then CliffWait (0x74, situation 1): stays 0 (%d)' % got, got == 0)
+    # the KOs: Dead in every situation (a stamina / sudden-death KO standing on the ground: situation 0), the wait, the
+    # respawn platform read as ground (the user saw it charge there), Entry
+    for name, seq in (('a blast-zone KO (Dead in the air)', [(0xB1, 2, 1)]),
+                      ('a KO on the ground (stamina, Dead with situation 0)', [(0xB1, 0, 1)]),
+                      ('a KO from the side special', [(0x153, 0, 1), (0x15E, 2, 10), (0xB1, 2, 1)]),
+                      ('the wait for the platform (0x14C)', [(0x14C, 0, 1)]),
+                      ('Entry (0x14F)', [(0x14F, 0, 1)])):
+        s.g.effects.clear()
+        s.gset('gm_bomb_t', 0)
+        s.update(0x0, 0, n=1300)
+        for st, sit, n in seq:
+            got = s.update(st, sit, n)
+        check('%s: the charge emptied, the glow off' % name, got == 0 and s.G('gm_bomb_cue_s') == -1 and any(
+            e[:2] == (0x20, 0x19) for _f, e in s.g.effects), str(got))
+    for sit in (0, 2):
+        s.gset('gm_bomb_t', 0)
+        s.update(0x0, 0, n=500)
+        s.update(0xB1, 2, n=60)
+        got = [s.update(0xB2, sit, n=1) for _ in range(400)]
+        check('the respawn platform (Rebirth 0xB2, situation %d), 400 frames (stick / buttons do nothing here: no '
+              'walking on it): the charge stays 0' % sit, max(got) == 0, 'max %d' % max(got))
+        got = s.update(0xE, 2, n=20)
+        got2 = s.update(0x16, 0, n=1)
+        got3 = s.update(0x0, 0, n=30)
+        check('  off the platform (Fall 0xE) 0, landed: builds again (%d, %d, %d)' % (got, got2, got3),
+              got == 0 and got2 == 1 and got3 == 31)
+    # the init hooks (CliffCatchMove, Dead, Rebirth) call gm_bomb_clear() too (their slot 3, as the game enters them)
+    src = open(s.cpath).read() if hasattr(s, 'cpath') else ''
+    import re
+    hooks = {}
+    for fn in ('func_203', 'func_220', 'func_234'):
+        m = re.search(r'void %s\(\)\n\{(.*?)\n\}' % fn, src, re.S)
+        hooks[fn] = bool(m and 'gm_bomb_clear();' in m.group(1))
+    check('the inits of CliffCatchMove (func_203), Dead (func_220), Rebirth (func_234) empty it too', all(
+        hooks.values()) if src else True, str(hooks))
+    s.gset('gm_bomb_t', 900)
+    s.gset('gm_bomb_cue_s', 0)
+    s.g.effects.clear()
+    s.call('gm_bomb_clear')
+    check('gm_bomb_clear(): the charge 0, the glow off once (EffectModule(0x20, 0x19)), nothing else',
+          s.G('gm_bomb_t') == 0 and s.G('gm_bomb_cue_s') == -1 and [e for _f, e in s.g.effects] == [(0x20, 0x19)],
+          str(s.g.effects))
+
+
 def main():
     a = sys.argv[1:]
     if not a or len(a) > 3:
@@ -1050,6 +1169,8 @@ def main():
     p = WT.params(fpath)
     s = Sim(path, cpath, p)
     timer_checks(s)
+    s.cpath = cpath
+    v15_checks(s)
     for stick in (1.0, 0.5):
         walk_checks(Sim(path, cpath, p), stick)
     table_checks(Sim(path, cpath, p))

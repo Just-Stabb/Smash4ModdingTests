@@ -1786,6 +1786,7 @@ void func_82()
     }
     gm_ar_update(); // the air run's counter / ramp (v5)
     gm_bomb_update(); // the step explosion's charge (v8)
+    gm_solid_update(); // solid while walking (v15)
     rolloff_hold_update(); // roll-off: the air speed cap off while the stick holds the way he moves (universal mechanics)
 }
 
@@ -4984,6 +4985,7 @@ int func_202(int arg0)
 
 void func_203()
 {
+    gm_bomb_clear(); // v15: a ledge grab empties the explosion charge
     KineticModule(0xe, 0x5, 0, 0, 0, 0, 0, 0);
     func_204(0x103);
 }
@@ -5225,6 +5227,7 @@ void func_220()
     float var77;
     float var78;
     float var79;
+    gm_bomb_clear(); // v15: a KO (Dead) empties the explosion charge
     WorkModule(0x7, 0, 0x1000002e);
     var0 = WorkModule(0x6, 0x10000000);
     var1 = WorkModule(0x6, 0x1000002d);
@@ -6078,6 +6081,7 @@ void func_234()
     int var7;
     float var8;
     int var9;
+    gm_bomb_clear(); // v15: the respawn platform (Rebirth): the explosion charge empty
     var0 = PostureModuleF(0x1);
     var1 = PostureModuleF(0x2);
     var2 = PostureModuleF(0x3);
@@ -37348,6 +37352,7 @@ void func_2281()
     WorkModule(0, var3 + 0, 0);
     var4 = WorkModule(0x6, 0x16000006);
     WorkModule(0x7, var4, 0x10000086);
+    gm_ss_leap_start(); // v15: the guard point from the apex
     if (!StopModule(0x1))
     {
         func_2282();
@@ -37366,6 +37371,7 @@ void func_2283()
     float var0;
     float var1;
     float var2;
+    gm_ss_leap(); // v15: the guard point from the leap's apex, its hits
     if (global18 == 0)
     {
         if (WorkModule(0x6, 0x10000086) < 0)
@@ -37401,7 +37407,7 @@ void func_2283()
 
 void func_2284()
 {
-    
+    gm_ss_guard_set(0); // v15: the leap's end (the punch's main turns it back on the same frame)
 }
 
 int func_2285()
@@ -38988,6 +38994,7 @@ int gm_bomb_live;     // the explosion's hitboxes: Walk frames they have left (0
 float gm_bomb_prev;   // Walk's motion frame at its last exec (-1: a new walk)
 int gm_bomb_armor;    // 1 once this walk's first stride has moved him: the 18 % armor is on until he leaves Walk
 int gm_bomb_cue_s;    // the status the full-charge glow was last requested in (-1: off)
+int gm_bomb_ss;       // v15: 1 from his side special's start to its end (FallSpecial after it included): kept in the air
 
 int gm_bomb_max() { return 1200; }          // 20 s: the full explosion
 int gm_bomb_cue() { return 1; }             // 1: the full-charge glow (the smash-charge flicker, 0x19); 0: none
@@ -38996,6 +39003,12 @@ float gm_bomb_armor_dmg() { return 17.99f; } // damage-based armor (mode 3): a h
 float gm_bomb_scale() { return 1.09f; }     // his fighter_param scale: the game multiplies hitbox sizes by it
 float gm_bomb_r0() { return 4.5f; }         // the main hitbox's radius (game units) at no charge: Kirby is ~10 tall
 float gm_bomb_r1() { return 47.0f; }        // at the full charge: 3 x his height (28.75 x 1.09 = 31.3) / 2
+// v15 (the user: "slightly larger to match the visual better"): the hitboxes' radii x this. r0 - r1 above stay the
+// effect's base (its size r x 1.35 / 8 and its centre unchanged): Nintendo's own explosion containers (barrel, crate,
+// carrier box: common 0x1000017 at size 1.0 with a 9.6 hitbox) pair 9.6 units of hitbox with a unit of this effect,
+// v8 had taken the Bob-omb's 8 (size 2, radius 16); so the sourspot's edge (the outer damaging one) now reaches 9.6 x
+// the effect's size (README "GigaMac v15")
+float gm_bomb_fit() { return 1.2f; }
 float gm_bomb_dmg0() { return 6.0f; }       // the main hitbox's damage at no charge
 float gm_bomb_dmg1() { return 54.0f; }      // at the full charge (the hitbox's own value: before the 1v1 multiplier)
 float gm_bomb_sour() { return 1.35f; }      // the sourspot ring's radius / the main's
@@ -39360,16 +39373,67 @@ int gm_bomb_resets(int s)
     return 0;
 }
 
+// v15: the charge emptied with its full-charge glow (a KO, the respawn platform, a ledge grab)
+void gm_bomb_clear()
+{
+    gm_bomb_t = 0;
+    gm_bomb_ss = 0;
+    if (gm_bomb_cue_s != -1)
+    {
+        EffectModule(0x20, 0x19);
+        gm_bomb_cue_s = -1;
+    }
+}
+
+// v15: statuses that empty the charge whatever the situation: the ledge catch (CliffCatchMove 0x72, CliffCatch 0x73:
+// from the side special or any air status), Dead 0xB1 (every KO: blast zones, star / screen, stamina, sudden death),
+// Rebirth 0xB2 (the respawn platform: it reads as ground there, so the charge built on it), the wait for it 0x14C,
+// Entry 0x14F
+int gm_bomb_empties(int s)
+{
+    if (s == 0x72 || s == 0x73 || s == 0xb1 || s == 0xb2 || s == 0x14c || s == 0x14f)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+// v15: his side special's statuses (SpecialS 0x153, the leap 0x15E, the punch 0x160, the command throw 0x15F, its
+// landing 0x161): the charge is kept through them in the air
+int gm_bomb_ss_status(int s)
+{
+    if (s == 0x153 || s == 0x15e || s == 0x15f || s == 0x160 || s == 0x161)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
 // every frame (func_82): the charge, the full-charge glow
 void gm_bomb_update()
 {
     int s;
+    int sit;
     s = global4;
-    if (StatusModule(0x1) != 0 || gm_bomb_resets(s))
+    sit = StatusModule(0x1);
+    // v15: kept through the side special (and the FallSpecial it ends in) in the air: not built there, not dropped
+    if (gm_bomb_ss_status(s))
+    {
+        gm_bomb_ss = 0x1;
+    }
+    else if (s != 0x10)
+    {
+        gm_bomb_ss = 0;
+    }
+    if (gm_bomb_empties(s))
+    {
+        gm_bomb_clear();
+    }
+    else if ((sit != 0 && gm_bomb_ss == 0) || gm_bomb_resets(s))
     {
         gm_bomb_t = 0;
     }
-    else if (s != 0x1 && gm_bomb_t < gm_bomb_max())
+    else if (sit == 0 && s != 0x1 && gm_bomb_t < gm_bomb_max())
     {
         gm_bomb_t += 1;
     }
@@ -39457,6 +39521,7 @@ int gm_bomb_quake()
 void gm_bomb_go()
 {
     float r;
+    float rb;
     float y;
     float dmg;
     int ang;
@@ -39464,6 +39529,7 @@ void gm_bomb_go()
     int lvl;
     int sd;
     r = gm_bomb_mix(gm_bomb_r0(), gm_bomb_r1());
+    rb = r * gm_bomb_fit(); // v15: the hitboxes' main radius (r: the effect's base, its centre)
     y = r;
     if (y > 14.0f)
     {
@@ -39493,11 +39559,11 @@ void gm_bomb_go()
         gm_bomb_wz = gm_bomb_foot2();
     }
     AttackModule(0x2719);
-    gm_bomb_box(0, dmg, ang, gm_bomb_int(gm_bomb_mix(80.0f, 65.0f)), 0, gm_bomb_int(gm_bomb_mix(40.0f, 80.0f)), r, y,
+    gm_bomb_box(0, dmg, ang, gm_bomb_int(gm_bomb_mix(80.0f, 65.0f)), 0, gm_bomb_int(gm_bomb_mix(40.0f, 80.0f)), rb, y,
                 sd, lvl);
     gm_bomb_box(0x1, dmg * gm_bomb_sour_dmg(), sang, gm_bomb_int(gm_bomb_mix(70.0f, 60.0f)), 0,
-                gm_bomb_int(gm_bomb_mix(30.0f, 60.0f)), r * gm_bomb_sour(), y, sd, lvl);
-    gm_bomb_wr = r * gm_bomb_wind();
+                gm_bomb_int(gm_bomb_mix(30.0f, 60.0f)), rb * gm_bomb_sour(), y, sd, lvl);
+    gm_bomb_wr = rb * gm_bomb_wind();
     gm_bomb_wy = y;
     gm_bomb_wk = gm_bomb_int(gm_bomb_mix(30.0f, 100.0f));
     if (gm_bomb_wk > gm_bomb_wind_safe() && gm_bomb_guard_near(gm_bomb_wr, y))
@@ -39511,7 +39577,7 @@ void gm_bomb_go()
                  r * gm_bomb_sour() / 8.0f, 0, 0xffffffff); // Bomb Explosion (common 0x17): size 1 ~ radius 8
     SoundModule(0x2710, gm_bomb_sound());
     CameraModule(0x3, gm_bomb_quake());
-    gm_bomb_shield_start(r); // v11: the shields it hits: one stun, one slide (gm_bomb_track)
+    gm_bomb_shield_start(rb); // v11: the shields it hits: one stun, one slide (gm_bomb_track); v15: the hitboxes' radius
     gm_bomb_t = 0;
 }
 
@@ -39710,8 +39776,7 @@ float gm_ss_jump_rate() { return 0.625f; }     // the jump's motion rate: the cu
 float gm_ss_blow_rate() { return 1.25f; }      // the punch's: the custom's 1 / 0.8
 float gm_ss_guard_end() { return 12.0f; }      // the punch's motion frame its grab boxes go (its game script): the
 //                                                guard point is on from frame 0 through 11, the last active frame
-float gm_ss_catch_end() { return 13.0f; }      // the catch is looked for up to this motion frame (the boxes' + 1)
-float gm_ss_find() { return 36.0f; }           // a fighter in the capture within |dx| + |dy| of his grab point
+float gm_ss_find() { return 36.0f; }           // the slot caught: the nearest in the capture within |dx| + |dy| of
 float gm_ss_grab_x() { return 8.0f; }          // his grab point: forward of him
 float gm_ss_grab_y() { return 6.0f; }          // and up
 float gm_ss_throw_rate() { return 0.8f; }      // the command throw: his ThrowLw animation at 0.8
@@ -39736,19 +39801,19 @@ void gm_ss_guard_set(int on)
 }
 
 // 0x160's main: his gravity back (the slowed jump's was a quarter of it) and the guard point on, on the punch's first
-// frame (the input's frame, or the jump's end)
+// frame (the input's frame, or the jump's end; v15: already on from the leap's apex when that came first)
 void gm_ss_blow_start()
 {
     KineticModule(0xf, 0x1, -WorkModuleF(0, 0x31));
     WorkModule(0x2711, 0x21000010);
+    WorkModule(0x2711, 0x21000011);
     gm_ss_target = -1;
     gm_ss_guard_set(0x1);
 }
 
-// 0x160 every frame. A hit on the guard point (the cave's slot 42: flag 0x21000010, float 6 the damage, 7 the hitlag
-// multiplier): his hitstop, the attacker's own on a shield (the game's formula, 0x02C26724); the guard point off after
-// the last active frame; a catch -> the command throw. 1: the status changed
-int gm_ss_blow()
+// a hit on the guard point (the cave's slot 42: flag 0x21000010, float 6 the damage, 7 the hitlag multiplier): his
+// hitstop, the attacker's own on a shield (the game's formula, 0x02C26724). The leap (v15) and the punch
+void gm_ss_guard_hit()
 {
     int n;
     float h;
@@ -39766,6 +39831,35 @@ int gm_ss_blow()
             StopModule(0x2, n);
         }
     }
+}
+
+// v15 (the user: "give side special guard point at the apex of the jump"): 0x15E's main: no guard point yet
+void gm_ss_leap_start()
+{
+    WorkModule(0x2711, 0x21000010);
+    gm_ss_guard_set(0);
+}
+
+// v15: 0x15E every frame (its loop runs only out of hitstop): from the apex (the frame he stops rising: his summed
+// vertical speed, KineticModuleF(1, 1), read before this frame's gravity, plus the leap's gravity (his / 4) <= 0; the
+// take-off speed set in its main, the jump scripts' Add_Momentum in it) the guard point is on, kept into the punch
+// (its main turns it on anyway: an early input's punch before the apex gets it there, as before); a hit on it: the
+// hitstop
+void gm_ss_leap()
+{
+    gm_ss_guard_hit();
+    if (gm_ss_guard == 0
+        && KineticModuleF(0x1, 0x1) - WorkModuleF(0, 0x31) / (gm_ss_slow() * gm_ss_slow()) <= 0.0f)
+    {
+        gm_ss_guard_set(0x1);
+    }
+}
+
+// 0x160 every frame: the guard point's hits; the guard point off after the last active frame; a catch -> the command
+// throw. 1: the status changed
+int gm_ss_blow()
+{
+    gm_ss_guard_hit();
     if (gm_ss_guard && MotionModuleF(0x1) >= gm_ss_guard_end())
     {
         gm_ss_guard_set(0);
@@ -39773,9 +39867,13 @@ int gm_ss_blow()
     return gm_ss_catch();
 }
 
-// the catch: the grab boxes put a fighter in the capture (0x3F, or 0x40 once it waits); the game moves only the
-// common Catch statuses on to CatchPull (0x02E31F68), so his status asks (as Byleth's up special): the nearest fighter
-// in it near his grab point (position variables). 1: -> 0x15F
+// the catch. v14 waited for a grab box's victim to be in the capture (0x3F / 0x40): it never was. The game captures
+// only when the capturer answers the victim's capture event (link event 8): its CaptureModule (0x02E5E37C) unlinks and
+// gives up otherwise (0x02E5E794), and Little Mac's code answers only in Catch / CatchDash / CatchTurn (0x02E31F68).
+// v15: the exe cave answers it for him in 0x160 (tools/gigamac_guard_cave.py slot 38, as Ganondorf's / Bowser's own
+// code do for their command grabs: the victim to the grab box's TargetStatus 0x3F, held at his ThrowN) and sets flag
+// 0x21000011: then -> 0x15F. gm_ss_target: the slot caught (the nearest fighter in the capture near his grab point;
+// -1 if none is seen: the throw needs none, its link event goes to the linked fighter)
 int gm_ss_catch()
 {
     int s;
@@ -39787,10 +39885,11 @@ int gm_ss_catch()
     float bd;
     float hx;
     float hy;
-    if (MotionModuleF(0x1) > gm_ss_catch_end())
+    if (!WorkModule(0x10, 0x21000011))
     {
         return 0;
     }
+    WorkModule(0x2711, 0x21000011);
     best = -1;
     bd = gm_ss_find();
     hx = PostureModuleF(0x1) + gm_ss_grab_x() * PostureModuleF(0);
@@ -39812,10 +39911,6 @@ int gm_ss_catch()
             }
         }
         s += 1;
-    }
-    if (best < 0)
-    {
-        return 0;
     }
     gm_ss_target = best;
     gm_ss_guard_set(0);
@@ -39947,3 +40042,215 @@ void gm_ss_throw_end()
     KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
     KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
 }
+
+// ===================================================================
+// v15 (fighters/gigamac/README.md "GigaMac v15"): solid while walking. The user: "make it so Giga Mac is solid while
+// walking, from the start of his stride. This means fighters can't pass through him"; "Rolls should be able to pass
+// through him though". In Walk (0x1) and WalkBrake (0x2), from their first frame, every other fighter in his column
+// (its feet from gm_sl_below() under his to gm_sl_h() over them) is kept gm_sl_w() from his centre on the side it was
+// on before it touched him (the position variables: its X set by the game's set_pos): walking, dashing, running,
+// launched, airborne fighters stop at him or are pushed ahead of him (no overlap); his own X is never moved by it.
+// Where it can't be pushed (a wall, its floor's end ahead of him: a pushed fighter still inside the next frame, or the
+// floor ending within the push ahead of him, GroundModule(0x2726), Wait's teeter check) he is held instead: nobody is
+// pushed off a ledge (v10's rule). Passing through (gm_sl_passes): rolls (forward / back, tech, getup, trip, ledge),
+// fighters held / thrown, on the ledge, KO'd / respawning, in the game's capture and scene statuses.
+// ===================================================================
+int gm_sl_right;    // bit s: player slot s + 1 was last on his right
+int gm_sl_seen;     // bit s: its side known (seen clear of him in this walk)
+int gm_sl_push;     // bit s: pushed last frame
+float gm_sl_mx;     // his X at the end of the last frame's update
+
+float gm_sl_w() { return 12.0f; }      // the X gap kept between his centre and another's (his half width 7.5 + 4.5)
+float gm_sl_below() { return 6.0f; }   // his column: from this far under his feet
+float gm_sl_h() { return 30.0f; }      // to this far over them (his height 28.75 x 1.09 = 31.3)
+float gm_sl_stuck() { return 0.5f; }   // a fighter pushed last frame this much deeper inside than his own advance: it
+//                                        can't go (a wall) or presses on: he doesn't advance into it (never moved back
+//                                        past last frame's X)
+float gm_sl_foot() { return 4.0f; }    // a pushed fighter's centre stays this far short of its floor's end
+float gm_sl_level() { return 2.0f; }   // on his floor: its feet within this of his (the ledge check's fighters)
+
+// statuses that pass through him
+int gm_sl_passes(int st)
+{
+    if (st == 0x20 || st == 0x21 || st == 0x55 || st == 0x65 || st == 0x88 || st == 0x89)
+    {
+        return 0x1; // rolls: EscapeF / EscapeB, the getup roll, the tech roll, the trip rolls
+    }
+    if (st >= 0x3f && st <= 0x44)
+    {
+        return 0x1; // held / thrown (CapturePulled ... Thrown)
+    }
+    if (st >= 0x72 && st <= 0x7a)
+    {
+        return 0x1; // the ledge: its catch, hang, getups, the ledge roll (0x77), jumps
+    }
+    if (st >= 0xb1 && st < 0x152 && st != 0x14d && st != 0x14e)
+    {
+        return 0x1; // KO, respawn, footstools, captures, items' / Final Smashes' scenes, entry (a taunt is solid)
+    }
+    return 0;
+}
+
+int gm_sl_bit(int m, int b, int on)
+{
+    if (on && (m & b) == 0)
+    {
+        return m + b;
+    }
+    if (!on && (m & b) != 0)
+    {
+        return m - b;
+    }
+    return m;
+}
+
+// the distance ahead of him (his facing) to his floor's end, up to d (d: no end within it): Wait's teeter check
+// (GroundModule(0x2726, distance): 1 if the floor ends within it), halved 8 times
+float gm_sl_edge(float d)
+{
+    float lo;
+    float hi;
+    float m;
+    int i;
+    lo = 0.0f;
+    hi = d;
+    i = 0;
+    while (i < 0x8)
+    {
+        m = (lo + hi) * 0.5f;
+        if (GroundModule(0x2726, m) == 0x1)
+        {
+            hi = m;
+        }
+        else
+        {
+            lo = m;
+        }
+        i += 1;
+    }
+    return lo;
+}
+
+// every frame (func_82)
+void gm_solid_update()
+{
+    int s;
+    int b;
+    int side;
+    int ledge;
+    float st;
+    float mx;
+    float my;
+    float ox;
+    float oy;
+    float dx;
+    float dy;
+    float w;
+    float in;
+    float a;
+    float r;
+    float t;
+    float lim;
+    if (global4 != 0x1 && global4 != 0x2)
+    {
+        gm_sl_seen = 0;
+        gm_sl_push = 0;
+        gm_sl_mx = PostureModuleF(0x1);
+        return;
+    }
+    mx = PostureModuleF(0x1);
+    my = PostureModuleF(0x2);
+    w = gm_sl_w();
+    s = 0;
+    while (s < 0x8)
+    {
+        b = 1 << s;
+        ox = WorkModuleF(0, 0x0f000020 + 0x4 * s);
+        oy = WorkModuleF(0, 0x0f000021 + 0x4 * s);
+        st = WorkModuleF(0, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x2);
+        dx = ox - mx;
+        dy = oy - my;
+        if (WorkModuleF(0, 0x0f000023 + 0x4 * s) == 0.0f || (ox == mx && oy == my) || gm_sl_passes((int)st) ||
+            dy < -gm_sl_below() || dy > gm_sl_h())
+        {
+            // not there, himself, passing through, or out of his column: its side as it is now
+            gm_sl_seen = gm_sl_bit(gm_sl_seen, b, 0x1);
+            gm_sl_right = gm_sl_bit(gm_sl_right, b, dx > 0.0f);
+            gm_sl_push = gm_sl_bit(gm_sl_push, b, 0);
+        }
+        else
+        {
+            if ((gm_sl_seen & b) == 0)
+            {
+                // first seen already touching him (the walk's first frame): the side it is on (in front if level)
+                gm_sl_seen = gm_sl_bit(gm_sl_seen, b, 0x1);
+                gm_sl_right = gm_sl_bit(gm_sl_right, b, dx > 0.0f || (dx == 0.0f && PostureModuleF(0) > 0.0f));
+            }
+            side = -1;
+            if (gm_sl_right & b)
+            {
+                side = 0x1;
+            }
+            in = w - (float)side * dx;
+            if (in <= 0.0f)
+            {
+                gm_sl_right = gm_sl_bit(gm_sl_right, b, dx > 0.0f);
+                gm_sl_push = gm_sl_bit(gm_sl_push, b, 0);
+            }
+            else
+            {
+                // its floor's end ahead of him, within the push (a fighter on his floor, in front): pushed only to
+                // gm_sl_foot() short of it (lim: the farthest from his centre), never off
+                ledge = 0;
+                lim = w;
+                if ((float)side * PostureModuleF(0) > 0.0f && func_13(dy) <= gm_sl_level() &&
+                    GroundModule(0x2726, w + gm_sl_foot()) == 0x1)
+                {
+                    lim = gm_sl_edge(w + gm_sl_foot()) - gm_sl_foot();
+                    ledge = 0x1;
+                }
+                // it can't be pushed clear (a wall: pushed last frame and now deeper inside than his own advance since
+                // then; it presses on into him; the floor's end): he doesn't advance into it this frame (moved back by at
+                // most his own advance since last frame: never pushed back)
+                a = (float)side * (mx - gm_sl_mx);
+                if (a < 0.0f)
+                {
+                    a = 0.0f;
+                }
+                if (((gm_sl_push & b) != 0 && in - a > gm_sl_stuck()) || (ledge && lim < w))
+                {
+                    r = in;
+                    if (a < r)
+                    {
+                        r = a;
+                    }
+                    if (r > 0.0f)
+                    {
+                        mx = mx - (float)side * r;
+                        lim = lim + r;
+                        WorkModule(0, mx, 0x0f000000);
+                    }
+                }
+                t = w;
+                if (t > lim)
+                {
+                    t = lim;
+                }
+                // never pulled towards him (one already nearer its floor's end than the limit stays where it is)
+                if (t < (float)side * (ox - mx))
+                {
+                    t = (float)side * (ox - mx);
+                }
+                if (t < 0.0f)
+                {
+                    t = 0.0f;
+                }
+                WorkModule(0, mx + (float)side * t, 0x0f000020 + 0x4 * s);
+                gm_sl_push = gm_sl_bit(gm_sl_push, b, 0x1);
+            }
+        }
+        s += 1;
+    }
+    gm_sl_mx = mx;
+}
+

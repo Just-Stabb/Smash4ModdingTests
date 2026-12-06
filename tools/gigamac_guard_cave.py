@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""GigaMac v14: the guard point of his side special's punch (fighters/gigamac/README.md "GigaMac v14"), the native part.
+"""GigaMac v14 / v15: the guard point of his side special (fighters/gigamac/README.md "GigaMac v14", "GigaMac v15"),
+the native part, and (v15) the punch's catch.
 Giga Mac (kind 0x49) runs Little Mac's native code (specializer vtable 0x10138058). For kind 0x49 ONLY (the fighter's
 kind, [fighter + 4]; Little Mac (0x29), his Final Smash Giga Mac (0x3C) and every other kind run the game's words as
 before) this adds a third group of shield shapes and reports hits on it to his MSC. Prints rpx_patch.py arguments for
@@ -38,11 +39,20 @@ group, not a reflector).
    gives him the hitstop the attacker gets: StopModule(2, n), n = floor(min((damage x 0.3846154 + 5) x mult, 30)),
    then clears the flag). Anything else: the replaced `stwu`, back to 0x02F0C278 (Little Mac's code).
 3. SLOT43 (0x02F0C534 `stwu r1, -0x70(r1)`, event 0x12's call): kind 0x49 in status 0x160 (SpecialAirSBlow, the
-   punch) with flag 0x21000010 on: message +8 |= 1 (the handled bit, Marth's) and 0: no shield damage, no reaction.
-   Anything else: the replaced `stwu`, back to 0x02F0C538.
+   punch) or (v15) 0x15E (the leap: the guard point from its apex) with flag 0x21000010 on: message +8 |= 1 (the
+   handled bit, Marth's) and 0: no shield damage, no reaction. Anything else: the replaced `stwu`, back to 0x02F0C538.
+4. SLOT38 (v15, 0x02F0CF04 `li r3, 1`, Little Mac's own slot 38: a stub, only his vtable names it): the catch. A
+   grab box's capture asks the capturer first: the victim's CaptureModule (vt +0xBC, 0x02E5E37C) links to him and
+   sends him link event 8 (0x02C55A14) with the grab box's TargetStatus at +0x20; it is captured (its status set to
+   it) only if he answers with +0x18 = 1, else it unlinks (0x02E5E794) and nothing happens. His event handler
+   (0x02E31A90) asks his specializer's slot 38 first (0 = handled), then answers event 8 only in Catch / CatchDash /
+   CatchTurn (0x02E31F68: +0x1C = 0x1A, the ThrowN joint, +0x18 = 1, CatchPull). Ganondorf's (0x02EEBB30: 0x154 and
+   0xB8) and Bowser's (0x02F06314: 0x15C / 0x15D and 0xBE) slot 38 answer for their command grabs; Little Mac's
+   returns 1. Here: kind 0x49 in 0x160 with TargetStatus 0x3F (the punch's grab boxes): +0x1C = 0x1A, +0x18 = 1,
+   flag 0x21000011 on (his MSC goes to the command throw, 0x15F) and 0 (handled). Anything else: 1, as the stub.
 
 Space: tools/exe_layout.py region 'gigamac_guard' (0x04C17000 - 0x04C18000; the text grows to it):
-  +0x000 'GMGP', +0x010 the code, then the shapes and the desc.
+  +0x000 'GMG2' (v14: 'GMGP'), +0x010 the code, then the shapes and the desc.
 """
 import argparse
 import os
@@ -58,17 +68,24 @@ try:
 except (ImportError, KeyError):  # an exe_layout.py without the region (it is 0x04C17000 - 0x04C18000 there)
     XL = None
     CAVE, LIMIT = 0x04C17000, 0x04C18000
-MAGIC = 0x474D4750               # 'GMGP'
+MAGIC = 0x474D4732               # 'GMG2' (v15; v14's cave was 'GMGP')
+OLD_MAGIC = 0x474D4750           # 'GMGP': v14's (no slot 38, slot 43 in 0x160 only)
 CODE_AT = CAVE + 0x10
 KIND = 0x49
 STATUS = 0x160                   # SpecialAirSBlow: the punch
+LEAP = 0x15E                     # the leap (v15: the guard point from its apex)
+CAPTURE = 0x3F                   # the punch's grab boxes' TargetStatus (CapturePulled)
+THROWN_JOINT = 0x1A              # the joint the victim is held at (ThrowN: the common Catch's, Bowser's)
+CATCH_EVENT = 8
+F_CATCH = 0x11                   # status flag 0x21000011: a fighter caught (v15)
 GROUP = 2
 
 # the hooks: address -> the game's word there (Little Mac's specializer, vtable 0x10138058)
 SETUP_HOOK = 0x02F0AF70          # slot 0 (entry 0x10138064): mflr r0
 SLOT42_HOOK = 0x02F0C274         # slot 42 (entry 0x101381B4): stwu r1, -0x40(r1)
 SLOT43_HOOK = 0x02F0C534         # slot 43 (entry 0x101381BC): stwu r1, -0x70(r1)
-ORIGINAL = {SETUP_HOOK: 0x7C0802A6, SLOT42_HOOK: 0x9421FFC0, SLOT43_HOOK: 0x9421FF90}
+SLOT38_HOOK = 0x02F0CF04         # slot 38 (entry 0x10138194): li r3, 1 (v15)
+ORIGINAL = {SETUP_HOOK: 0x7C0802A6, SLOT42_HOOK: 0x9421FFC0, SLOT43_HOOK: 0x9421FF90, SLOT38_HOOK: 0x38600001}
 VTABLE = 0x10138058
 
 GROUP_INIT = 0x0200C858          # ShieldModule: (M, desc, group) -> builds the group's shapes
@@ -112,7 +129,8 @@ def call(fn):
 def build():
     """(words from CODE_AT, labels)"""
     p = dict(kind=KIND, kind_at=KIND_AT, acc=ACC, shield=SHIELD, st=STATUS_MOD, work=WORK, group=GROUP,
-             status=STATUS, nshapes=len(SHAPES), setup_back=SETUP_HOOK + 4, s42_back=SLOT42_HOOK + 4,
+             status=STATUS, leap=LEAP, capture=CAPTURE, joint=THROWN_JOINT, ev=CATCH_EVENT,
+             fcatch_hi=(1 << F_CATCH) >> 16, nshapes=len(SHAPES), setup_back=SETUP_HOOK + 4, s42_back=SLOT42_HOOK + 4,
              s43_back=SLOT43_HOOK + 4, fdmg=4 * F_DAMAGE, fmult=4 * F_MULT,
              init=call(GROUP_INIT), state=call(GROUP_STATE))
     a = Asm(CODE_AT)
@@ -220,8 +238,10 @@ slot43: lwz r12, %(kind_at)d(r4)        # (spec, fighter, message) -> 0: no shie
         lwz r11, %(st)d(r12)
         lwz r11, 0x48(r11)
         cmpwi r11, %(status)d
+        beq s43_st
+        cmpwi r11, %(leap)d
         bne s43_lm
-        lwz r11, %(work)d(r12)
+s43_st: lwz r11, %(work)d(r12)
         lwz r11, 8(r11)
         lwz r11, 4(r11)
         lwz r11, 0x14(r11)
@@ -235,6 +255,37 @@ slot43: lwz r12, %(kind_at)d(r4)        # (spec, fighter, message) -> 0: no shie
         blr
 s43_lm: stwu r1, -0x70(r1)              # the replaced instruction
         b 0x%(s43_back)08X
+
+slot38: lwz r12, %(kind_at)d(r4)        # (spec, fighter, event) -> 0 handled, 1 not (the stub's)
+        cmpwi r12, %(kind)d
+        bne s38_one
+        lwz r12, 8(r5)                  # the event: 8, a capture asked
+        cmpwi r12, %(ev)d
+        bne s38_one
+        lwz r12, 0x20(r5)               # the grab box's TargetStatus
+        cmpwi r12, %(capture)d
+        bne s38_one
+        lwz r12, %(acc)d(r4)
+        lwz r11, %(st)d(r12)
+        lwz r11, 0x48(r11)
+        cmpwi r11, %(status)d           # the punch
+        bne s38_one
+        lwz r11, %(work)d(r12)
+        lwz r11, 8(r11)
+        lwz r11, 4(r11)
+        lwz r11, 0x14(r11)
+        lwz r0, 0(r11)
+        oris r0, r0, %(fcatch_hi)d      # 0x21000011 on: caught
+        stw r0, 0(r11)
+        li r0, %(joint)d                # held at his ThrowN
+        stw r0, 0x1C(r5)
+        li r0, 1                        # accepted: the victim goes to the TargetStatus
+        stb r0, 0x18(r5)
+        li r3, 0
+        blr
+s38_one:
+        li r3, 1
+        blr
 
 """ % p)
     lines = ['one: .float 1.0', 'shapes:']
@@ -250,20 +301,23 @@ s43_lm: stwu r1, -0x70(r1)              # the replaced instruction
 
 
 def patches():
-    """{address: word}: the magic, the cave and the three hooks"""
+    """{address: word}: the magic, the cave and the four hooks"""
     words, labels = build()
     out = {CAVE: MAGIC}
     out.update({CODE_AT + 4 * i: w for i, w in enumerate(words)})
-    for hook, label in ((SETUP_HOOK, 'setup'), (SLOT42_HOOK, 'slot42'), (SLOT43_HOOK, 'slot43')):
+    for hook, label in ((SETUP_HOOK, 'setup'), (SLOT42_HOOK, 'slot42'), (SLOT43_HOOK, 'slot43'),
+                        (SLOT38_HOOK, 'slot38')):
         out[hook] = branch(hook, labels[label])
     return out
 
 
 def patched(w):
     try:
-        return w(CAVE) == MAGIC
+        m = w(CAVE)
     except KeyError:
         return False
+    assert m != OLD_MAGIC, 'v14\'s guard cave (GMGP) is in this executable: build from the one before it (step 7)'
+    return m == MAGIC
 
 
 def words(w):
