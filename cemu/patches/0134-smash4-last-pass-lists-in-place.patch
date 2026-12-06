@@ -1,0 +1,372 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 75's N4 (0101 - 0133): "DK and Mario and their effects look choppy now as opposed to
+the entire game", "the tags looked choppy too"; then the guest crashed on the GPU thread at frame 1786, 90 ms after a restore
+(Cemu.exe+0x36a2e4 in Latte's command processor, RDI 0x00000000EFBEFECA = 0xCAFEBEEF as read, R14 0x40024: run 50's P116 and run 51's
+P120 exactly, a placeholder word indexing a table; all Cemu.exe frames, no capture hook), with 0057's "placeholder words in a pending
+list just before the restore at 1786: 0x13650f00+0x1d60 of frame 1784". The clip (measured frame by frame): the stage scrolls smoothly
+and Mario's body with it, but the P2 tag above him jumps back and forth relative to both by about two frames of the camera's motion,
+along it (not across), in runs, where rollbacks happen; none with the camera still. The logs: 0039's "calls of lists last built in a
+re-run pass" 336 / 559 per 600 frames (host 334 / 502 / 624) against 5 - 18 in run 71 (no last render), about 1.3 a batch. The cause
+(the mechanism established from the code and the logs, the per-frame link inferred): the logic thread's draw side builds its display
+lists (effects and the tags, ~6 draws a live frame) into NU's arena of its frame (f % 3: 0x135D0EE0 / 0x13650F00 / 0x136D0F20) and the
+list at 0x0E206260; at a restore the live lists of K - 2 and K - 1 are pending, and in batches of under 4 frames (0057's auto) a re-run
+pass's list over a pending one goes to 0055's scratch buffer. 0133 made the batch's last re-run render and presents it; its nodes call
+the lists of the draw side before its kick (frame K - 1, always over the pending K - 1 list, so always redirected) at their arena
+addresses, which still hold the live K - 1 list built on the predicted inputs (the camera following the predicted DK), plus the re-run
+passes' own writes past the redirect (0057's H2: placeholder blocks, filled only by renders that are made). So the corrected scene was
+shown with the predicted frame's effects and tags, and a list with placeholders no render filled could reach the GPU (the crash). Now
+(CEMU_SMASH4_RB_LAST_LISTS, on by default; needs 0133's last render) the lists the batch's last re-run pass begins (its draw side:
+s_frame + 1 >= the batch's last frame outside the step; and its step) are built in place, as a live pass's, over the pending list; the
+command manager's calls into pending lists during the batch keep 0057's copies; 0131's put-back and 0133's last render (no merge) are
+unchanged. Counted every 600 frames ("0134:"): lists built in place over a pending one, left in the scratch buffer; after the batches,
+the command manager's calls into a list the last pass built in place and into a list a re-run pass left in the scratch buffer (its
+arena holding another frame's list; with placeholder words), presents after a batch calling the last pass's own lists / another
+frame's, later presents calling another frame's; the first 8 such calls logged ("[rb] 0134: a display list a re-run pass built in the
+scratch buffer called after its batch"); the crash report notes a host register holding 0xCAFEBEEF (as read or swapped).
+CEMU_SMASH4_RB_LAST_LISTS=0 / off: 0133's redirect, counted. Startup line "[rb] 0134: ...". Patch list 0101-0134. Applied after 0133 at
+Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_rollback_store_test.sh (TestLastLists0134: the draw sides'
+lists in the arenas by frame and a fixed list, each with a header (frame, build, version: predicted live, corrected re-run) and a
+placeholder block the game writes through its own pointer and the made render fills, the redirect, pending lists, kicks, renders and
+presents decided by the probe's own functions, 3000 frames with 1 - 4 frame rollbacks: with 0134 no presented render calls another
+pass's list or a placeholder; with LAST_LISTS=0 (0133) 1497 of 2004 batches' first presents call the predicted frame's lists, 1025
+with placeholders, and the probe's counts match the model's; no last render: none; the crash note, the setting; ASAN clean) and
+cemu/tests/run_net_mapping_test.sh. cemu/README.md "0134", docs/rollback-phase3.md "Run 75: the stage smooth, the fighters choppy
+(0134)".
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index e60925f..242e231 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3312,6 +3312,11 @@ namespace Smash4Probe
+ 	static uint32 RbDcMap(uint32 addr, uint32 size);       // 0057: a call into a pending list during a batch: its copy
+ 	static void RbCbCall(uint32 addr, uint32 at, uint32 size); // 0057: placeholder words in what a call hands the GPU
+ 	static void RbCbEnded(uint32 a, uint32 n);             // 0057: placeholder words in a list as it ends
++	static void RbLlCall(uint32 addr, uint32 at, uint32 size); // 0134: a list called after a batch: the batch's own or another frame's
++	static void RbLlBegun(uint32 a, uint32 n);             // 0134: a live pass's list begun takes its range back
++	static void RbLlEnded(uint32 a, uint32 n);             // 0134: a list the batch's last pass built in place ended
++	static void RbLlAtRestore();                           // 0134: at a restore (under s_rbDkMutex)
++	static void RbLlAtBatchEnd(const std::vector<std::pair<uint32, uint32>>& redirected); // 0134: at the batch's end (under s_rbDkMutex)
+ 	static thread_local std::pair<uint32, uint32> t_rbDcCall{ 0, 0 }; // 0057: this thread's last call: the game's address, the one used
+ 	static void RbStreamNoteFs(uint32 client, uint32 block, uint32 queue); // 0054: the stream's FS objects
+ 	static std::atomic<uint32> s_rbEftLo{ 0 }, s_rbEftHi{ 0 }; // 0039: the effect heap (region eft), for the GPU writes' count
+@@ -3877,7 +3882,10 @@ namespace Smash4Probe
+ 			RbCheckDlCall(at, size);                  // 0019
+ 			RbDrCall(addr, size, t_rbDlLastBad);      // 0055
+ 			RbCbCall(addr, at, size);                 // 0057
++			RbLlCall(addr, at, size);                 // 0134
+ 		}
++		if (kind == 1 && s_rbSession)
++			RbLlBegun(addr, size);                    // 0134
+ 		if (kind == 1 && s_rbSession && CurThreadDet() == s_logicThread)
+ 			(s_rbInStepNow ? s_rbSt.dlStep : s_rbSt.dlOutside)++;
+ 		std::unique_lock _l(s_rbGpuCmdMutex);
+@@ -3894,6 +3902,7 @@ namespace Smash4Probe
+ 			_l.unlock();
+ 			RbCbEnded(addr, size);                    // 0057: before RbDrEnded closes the redirect
+ 			RbDrEnded(addr, size);                    // 0055
++			RbLlEnded(addr, size);                    // 0134
+ 			RbDkEnded(addr, size);                    // 0054: copied with its frame
+ 			_l.lock();
+ 		}
+@@ -4414,6 +4423,7 @@ namespace Smash4Probe
+ 	static int RbNuCmHalf();                          // 0123: the half of NU's command buffer in use (-1: not known); with 0051's look below
+ 	static void RbCmKeepAtSave(RbFrame& r);           // 0131: the half's step part kept with the save point (below, with 0123)
+ 	static std::string RbCgCrashNote(const PPCInterpreter_t* h); // 0131: a crash report's note on a call into data (below); 0133: the item walk
++	[[maybe_unused]] static std::string RbLlCrashNote(const uint64* regs, const char* const* names, int n); // 0134: 0xCAFEBEEF in a host register
+ 
+ 	static void RbSave(uint64 k, bool live)
+ 	{
+@@ -5672,6 +5682,14 @@ namespace Smash4Probe
+ 			}
+ 			const uint64 at = rec->NumberParameters >= 2 ? (uint64)rec->ExceptionInformation[1] : 0;
+ 			const uint64 base = (uint64)(uintptr_t)memory_base;
++#if defined(_M_X64)
++			if (const CONTEXT* x = e->ContextRecord)
++			{
++				const uint64 r[14] = { x->Rax, x->Rbx, x->Rcx, x->Rdx, x->Rsi, x->Rdi, x->R8, x->R9, x->R10, x->R11, x->R12, x->R13, x->R14, x->R15 };
++				static const char* const rn[14] = { "RAX", "RBX", "RCX", "RDX", "RSI", "RDI", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15" };
++				guest += RbLlCrashNote(r, rn, 14);    // 0134: 0xCAFEBEEF in a register (run 50's, 51's and 75's GPU crash)
++			}
++#endif
+ 			RbCrashWrite(fmt::format("an access violation (first chance) at {} on {}: {} 0x{:x}{}{}; host stack{}", RbHostAddr(rec->ExceptionAddress), RbHostThread(),
+ 				rec->NumberParameters >= 1 && rec->ExceptionInformation[0] == 1 ? "writing" : rec->NumberParameters >= 1 && rec->ExceptionInformation[0] == 8 ? "executing" : "reading",
+ 				at, at >= base && at < base + 0x100000000ull ? fmt::format(" (guest 0x{:08x})", (uint32)(at - base)) : std::string(" (not guest memory)"), guest, RbBacktrace()));
+@@ -6395,6 +6413,8 @@ namespace Smash4Probe
+ 	static std::atomic<uint64> s_rbLrKicks{ 0 }, s_rbLrMade{ 0 }, s_rbLrGiven{ 0 }, s_rbLrTaken{ 0 }, s_rbLrTakenOwed{ 0 }, s_rbLrNone{ 0 },
+ 		s_rbLrBatchShown{ 0 };
+ 	static void RbPresentOwedGive();
++	static void RbLlLog(const char* when);              // 0134
++	static void RbLlPresent();                        // 0134: a present shown, counted by the display lists it called
+ 	static void HLE_RbRenderKick(PPCInterpreter_t* h)
+ 	{
+ 		const bool rerun = s_rbRerun && RbActive();
+@@ -6508,6 +6528,7 @@ namespace Smash4Probe
+ 		{
+ 			s_rbPrIdle.fetch_add(1, std::memory_order_relaxed); // no rollbacks running: shown, as always
+ 			s_rbFpsPresents++;
++			RbLlPresent();                            // 0134
+ 			return false;
+ 		}
+ 		if (made == s_rbKickRerun)                   // 0031 would have skipped a shown one, or shown a skipped one
+@@ -6522,6 +6543,7 @@ namespace Smash4Probe
+ 		if (s_rbRerun)
+ 			s_rbLrBatchShown.fetch_add(1, std::memory_order_relaxed); // 0133: shown while a batch ran (an earlier hand-over's present)
+ 		s_rbFpsPresents++;
++		RbLlPresent();                                // 0134
+ 		return false;
+ 	}
+ 	static void RbPresentLog(const char* when)
+@@ -6536,6 +6558,7 @@ namespace Smash4Probe
+ 			"take back {}); presents shown while a batch ran {}", when, s_sessionIndex, s_frame, s_rbLastRenderOn ? "made, CEMU_SMASH4_RB_LAST_RENDER=on" :
+ 			"off", s_rbLrKicks.exchange(0), s_rbLrMade.exchange(0), s_rbLrGiven.exchange(0), s_rbLrTaken.exchange(0), s_rbLrTakenOwed.exchange(0),
+ 			s_rbLrNone.exchange(0), s_rbLrBatchShown.exchange(0));
++		RbLlLog(when);                                // 0134
+ 	}
+ 
+ 	bool SkipPresent(uint32 kind)
+@@ -12437,6 +12460,7 @@ namespace Smash4Probe
+ 	{
+ 		std::unique_lock _l(s_rbDkMutex);
+ 		s_rbDrPend.clear();
++		RbLlAtRestore();                              // 0134
+ 		s_rbDrRollbacks++;
+ 		s_rbDrInPlace = s_rbDrAuto && p0 && K >= p0 + 3;      // 0057: 4 frames or more (K - p0 + 1)
+ 		if (s_rbDrInPlace)
+@@ -12514,6 +12538,172 @@ namespace Smash4Probe
+ 		return false;
+ 	}
+ 
++	// ---- 0134: the display lists of a batch's last re-run pass built in place ----
++	// Run 75's N4 (0101 - 0133): "DK and Mario and their effects look choppy now as opposed to the entire game", "the tags looked choppy
++	// too"; then the guest crashed on the GPU thread (Cemu.exe+0x36a2e4, Latte's command processor, RDI 0xEFBEFECA = 0xCAFEBEEF as read,
++	// R14 0x40024: run 50's P116 and run 51's P120 exactly, a SET_RESOURCE packet's placeholder word indexing a table), 90 ms after a
++	// restore, with 0057's "placeholder words in a pending list just before the restore at 1786: 0x13650f00+0x1d60 of frame 1784". The clip:
++	// the stage moves smoothly, the fighters' bodies with it, but the P2 tag above Mario jumps back and forth by about two frames of the
++	// camera's motion (along it, not across), in runs, on the stretches with rollbacks. The logs: 0039's "calls of lists last built in a
++	// re-run pass" 336 / 559 per 600 frames (host 334 / 502 / 624) against 5 - 18 in run 71 (0129, no last render), about 1.3 a batch.
++	// The cause: the logic thread's draw side builds its display lists (effects, the tags: ~6 draws a live frame) into NU's three arenas by
++	// frame (0x135D0EE0 / 0x13650F00 / 0x136D0F20, the draw side of frame f in f % 3's) and the list at 0x0E206260; at a restore the live
++	// lists of K - 2 and K - 1 are pending, and in batches of under 4 frames (0057's auto) a re-run pass's list over a pending one is
++	// built in 0055's scratch buffer ("nothing reads a re-run pass's lists: the passes present nothing"). 0133 made the batch's last re-run
++	// render and presents it: its nodes call the lists of the draw side before its kick (frame K - 1, over the pending K - 1 list, so
++	// always redirected), at their arena addresses, which still hold the live K - 1 list, built on the predicted inputs (DK where he was
++	// guessed to be, the camera that follows him), with the re-runs' own writes past the redirect (0057's H2: the placeholder blocks and
++	// their fills) on top. So the corrected frame's stage and bodies were shown with the predicted frame's effects and tags, Mario's tag
++	// placed by the predicted camera, and a list whose placeholders no render filled could reach the GPU (run 75's crash). Now
++	// (CEMU_SMASH4_RB_LAST_LISTS, on; needs 0133's last render) the lists the batch's last re-run pass begins (its draw side, s_frame + 1
++	// >= the batch's last frame outside the step, and its step) are built in place, as a live pass's: the arena holds what the presented
++	// render calls, filled by that render. The command manager's calls into the pending lists during the batch keep 0057's copies. The
++	// presents are counted by the lists they call: after a batch, a call into a list a re-run pass built in the scratch buffer (its arena
++	// holding another frame's list) until a live pass begins a list there, a call into one the last pass built in place, and the presents
++	// shown with such a call (the batch's first present, the later ones). CEMU_SMASH4_RB_LAST_LISTS=0 / off: 0133's redirect, counted
++	static bool s_rbLlOn = true;                       // CEMU_SMASH4_RB_LAST_LISTS
++	static uint32 s_rbLlOpen = 0;                      // the list the last pass is building in place (the game's address)
++	static std::vector<std::pair<uint32, uint32>> s_rbLlStale; // (under s_rbDkMutex) the last batch's lists left in the scratch buffer
++	static std::vector<std::pair<uint32, uint32>> s_rbLlOwn;   // (under s_rbDkMutex) the lists its last pass built in place
++	static std::atomic<bool> s_rbLlStaleHit{ false }, s_rbLlOwnHit{ false }, s_rbLlAfterBatch{ false };
++	static std::atomic<uint32> s_rbLlLastStale{ 0 };   // the last call into another frame's list (for the crash note)
++	static std::atomic<uint64> s_rbLlInPlace{ 0 }, s_rbLlRedirLast{ 0 }, s_rbLlBatches{ 0 }, s_rbLlCallsStale{ 0 }, s_rbLlCallsStaleBeef{ 0 },
++		s_rbLlCallsOwn{ 0 }, s_rbLlPresents{ 0 }, s_rbLlPresentsStale{ 0 }, s_rbLlPresentsOwn{ 0 }, s_rbLlPresentsLater{ 0 }, s_rbLlCallsStaleAll{ 0 };
++	static uint32 s_rbLlLogged = 0;
++	// the logic thread in the batch's last re-run pass: its draw side (before the kick 0133 makes a render of; s_frame is the frame before)
++	// or its step
++	static bool RbLlLastPass()
++	{
++		return s_rbRerun && ((!s_rbInStepNow && s_frame + 1 >= s_rbToFrame) || s_frame >= s_rbToFrame);
++	}
++	static bool RbLlIn(const std::vector<std::pair<uint32, uint32>>& v, uint32 a, uint32 n)
++	{
++		for (auto& r : v)
++			if (a < r.first + std::max<uint32>(r.second, 4) && r.first < a + std::max<uint32>(n, 4))
++				return true;
++		return false;
++	}
++	// a display list begun on the logic thread (OnGpuCommandMemory kind 1): a live pass's takes its range back from the last batch's
++	static void RbLlBegun(uint32 a, uint32 n)
++	{
++		if (s_rbRerun || CurThreadDet() != s_logicThread)
++			return;
++		std::unique_lock _l(s_rbDkMutex);
++		auto drop = [&](std::vector<std::pair<uint32, uint32>>& v) {
++			v.erase(std::remove_if(v.begin(), v.end(), [&](const std::pair<uint32, uint32>& r) {
++				return a < r.first + std::max<uint32>(r.second, 4) && r.first < a + std::max<uint32>(n, 4); }), v.end());
++		};
++		drop(s_rbLlStale);
++		drop(s_rbLlOwn);
++	}
++	// a list the last pass built in place ended (OnGpuCommandMemory kind 3)
++	static void RbLlEnded(uint32 a, uint32 n)
++	{
++		if (!s_rbLlOpen || a != s_rbLlOpen || CurThreadDet() != s_logicThread)
++			return;
++		s_rbLlOpen = 0;
++		std::unique_lock _l(s_rbDkMutex);
++		if (s_rbLlOwn.size() < 256)
++			s_rbLlOwn.push_back({ a, n });
++	}
++	// at the batch's end (RbDkAtBatchEnd, under s_rbDkMutex): the lists its re-run passes left in the scratch buffer are what a call into
++	// their arena addresses doesn't find there
++	static void RbLlAtBatchEnd(const std::vector<std::pair<uint32, uint32>>& redirected)
++	{
++		s_rbLlStale = redirected;
++		s_rbLlOpen = 0;
++		if (!s_rbLastRenderOn)
++			return;
++		s_rbLlBatches.fetch_add(1, std::memory_order_relaxed);
++		s_rbLlAfterBatch.store(true);
++		s_rbLlStaleHit.store(false);
++		s_rbLlOwnHit.store(false);
++	}
++	// at a restore: the previous batch's lists are the live ones' business again
++	static void RbLlAtRestore()
++	{
++		s_rbLlOwn.clear();
++		s_rbLlOpen = 0;
++	}
++	// a display list called off the logic thread outside a batch (OnGpuCommandMemory kind 2): its arena holds what?
++	static void RbLlCall(uint32 addr, uint32 at, uint32 size)
++	{
++		if (s_rbDrBatch || CurThreadDet() == s_logicThread)
++			return;
++		bool stale, own;
++		{
++			std::unique_lock _l(s_rbDkMutex);
++			if (s_rbLlStale.empty() && s_rbLlOwn.empty())
++				return;
++			own = RbLlIn(s_rbLlOwn, addr, size);          // first: a list an earlier re-run pass redirected and the last pass built again
++			stale = !own && RbLlIn(s_rbLlStale, addr, size);
++		}
++		if (own)
++		{
++			s_rbLlCallsOwn.fetch_add(1, std::memory_order_relaxed);
++			s_rbLlOwnHit.store(true);
++		}
++		if (!stale)
++			return;
++		s_rbLlCallsStale.fetch_add(1, std::memory_order_relaxed);
++		s_rbLlCallsStaleAll.fetch_add(1, std::memory_order_relaxed);
++		s_rbLlStaleHit.store(true);
++		s_rbLlLastStale.store(addr);
++		const uint32 beef = RbBeefAt(at, size, nullptr);
++		if (beef)
++			s_rbLlCallsStaleBeef.fetch_add(1, std::memory_order_relaxed);
++		if (s_rbLlLogged < 8)
++		{
++			s_rbLlLogged++;
++			Log("[rb] 0134: a display list a re-run pass built in the scratch buffer called after its batch: 0x{:08x} (0x{:x} bytes) by thread 0x{:08x} {}, "
++				"frame {}: its arena holds another frame's list{} (CEMU_SMASH4_RB_LAST_LISTS={})", addr, size, CurThreadDet(), RbThreadName(CurThreadDet()),
++				s_frame, beef ? fmt::format(", {} placeholder words (0xCAFEBEEF)", beef) : std::string(), s_rbLlOn ? "on" : "off");
++		}
++	}
++	// a present shown (0040's rule): the display lists it called since the one before
++	static void RbLlPresent()
++	{
++		const bool stale = s_rbLlStaleHit.exchange(false), own = s_rbLlOwnHit.exchange(false);
++		if (s_rbLlAfterBatch.exchange(false))
++		{
++			s_rbLlPresents.fetch_add(1, std::memory_order_relaxed);
++			if (stale)
++				s_rbLlPresentsStale.fetch_add(1, std::memory_order_relaxed);
++			if (own)
++				s_rbLlPresentsOwn.fetch_add(1, std::memory_order_relaxed);
++		}
++		else if (stale)
++			s_rbLlPresentsLater.fetch_add(1, std::memory_order_relaxed);
++	}
++	static void RbLlLog(const char* when)
++	{
++		Log("[rb] {} session {} frame {}: 0134: the display lists of a batch's last re-run pass (CEMU_SMASH4_RB_LAST_LISTS={}): built in place over a "
++			"pending list {}, left in the scratch buffer {}; after the batches ({}): the command manager's calls into a list the last pass built in place "
++			"{}, into a list a re-run pass left in the scratch buffer (its arena holding another frame's list) {} (with placeholder words {}); presents "
++			"after a batch {}: calling the last pass's own lists {}, calling another frame's {}; later presents calling another frame's {}", when,
++			s_sessionIndex, s_frame, !s_rbLastRenderOn ? "off: no last render (0133)" : s_rbLlOn ? "on" : "off", s_rbLlInPlace.exchange(0),
++			s_rbLlRedirLast.exchange(0), s_rbLlBatches.exchange(0), s_rbLlCallsOwn.exchange(0), s_rbLlCallsStale.exchange(0),
++			s_rbLlCallsStaleBeef.exchange(0), s_rbLlPresents.exchange(0), s_rbLlPresentsOwn.exchange(0), s_rbLlPresentsStale.exchange(0),
++			s_rbLlPresentsLater.exchange(0));
++	}
++	// the crash report's note (any thread): a register holding 0xCAFEBEEF, as read (0xEFBEFECA) or swapped (run 50's, 51's and 75's GPU crash)
++	[[maybe_unused]] static std::string RbLlCrashNote(const uint64* regs, const char* const* names, int n)
++	{
++		std::string s;
++		for (int i = 0; i < n; i++)
++		{
++			const uint32 lo = (uint32)regs[i];
++			if (lo == 0xEFBEFECAu || lo == 0xCAFEBEEFu)
++				s += fmt::format("{}{} 0x{:x}", s.empty() ? "" : ", ", names[i], regs[i]);
++		}
++		if (s.empty())
++			return s;
++		const uint32 last = s_rbLlLastStale.load();
++		return fmt::format("; 0134: {} holds 0xCAFEBEEF{}: a display list's placeholder word (0057), executed by the GPU; calls after a batch into a "
++			"list a re-run pass left in the scratch buffer in the session {}{} (CEMU_SMASH4_RB_LAST_LISTS={})", s, s.find("0xefbefeca") != std::string::npos ?
++			" as read (byte-swapped)" : "", s_rbLlCallsStaleAll.load(), last ? fmt::format(", the last at 0x{:08x}", last) : std::string(), s_rbLlOn ? "on" : "off");
++	}
++
+ 	uint32 RedirectDisplayList(uint32 addr, uint32 size)
+ 	{
+ 		if (!s_rbDrOn || !s_rbSession || !s_rbRerun || !addr || CurThreadDet() != s_logicThread)
+@@ -12526,6 +12716,16 @@ namespace Smash4Probe
+ 			if (!RbDrInPend(addr, std::max<uint32>(size, 4)))
+ 				return addr;
+ 		}
++		if (s_rbLastRenderOn && RbLlLastPass())
++		{
++			if (s_rbLlOn)
++			{
++				s_rbLlInPlace.fetch_add(1, std::memory_order_relaxed);   // 0134: what the batch's last render calls, built where it calls it
++				s_rbLlOpen = addr;
++				return addr;
++			}
++			s_rbLlRedirLast.fetch_add(1, std::memory_order_relaxed);     // 0134 off: 0133's (the arena keeps the predicted frame's list)
++		}
+ 		if (size > RB_DR_SCRATCH)
+ 		{
+ 			s_rbDrTooBig++;
+@@ -12742,6 +12942,7 @@ namespace Smash4Probe
+ 					z.beefAtRestore, beefNew, s_rbCbCallsIn.load() - z.beefCalls, s_rbLkBytes.load() - z.leakBytes);
+ 			}
+ 		}
++		RbLlAtBatchEnd(s_rbDrDone);                   // 0134
+ 		s_rbDrPend.clear();
+ 		s_rbDrDone.clear();
+ 		s_rbDrOpen = 0;
+@@ -12763,6 +12964,11 @@ namespace Smash4Probe
+ 		s_rbDrInPlace = false;
+ 		s_rbCbLogged = 0;
+ 		s_rbLkLogged = 0;
++		s_rbLlStale.clear();                          // 0134
++		s_rbLlOwn.clear();
++		s_rbLlOpen = 0;
++		s_rbLlLogged = 0;
++		s_rbLlAfterBatch = false;
+ 	}
+ 
+ 	// ---- 0054: the sound stream's reads waited for, not skipped ----
+@@ -13514,7 +13720,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0133";
++	static std::string s_netHelloPatches = "0101-0134";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -15775,6 +15981,8 @@ namespace Smash4Probe
+ 			IEq(Setting("CEMU_SMASH4_RB_CM_MERGE"), "on"));       // 0132; 0133: off unless asked for
+ 		s_rbLastRenderOn = !s_rbCmMergeOn && !(Setting("CEMU_SMASH4_RB_LAST_RENDER") && (!strcmp(Setting("CEMU_SMASH4_RB_LAST_RENDER"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_LAST_RENDER"), "off")));  // 0133
++		s_rbLlOn = !(Setting("CEMU_SMASH4_RB_LAST_LISTS") && (!strcmp(Setting("CEMU_SMASH4_RB_LAST_LISTS"), "0") ||
++			IEq(Setting("CEMU_SMASH4_RB_LAST_LISTS"), "off")));   // 0134
+ 		s_rbDcOn = !(Setting("CEMU_SMASH4_RB_DL_CALL") && (!strcmp(Setting("CEMU_SMASH4_RB_DL_CALL"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_DL_CALL"), "off")));       // 0057
+ 		s_rbRcMode = 2;                               // 0058
+@@ -15909,6 +16117,10 @@ namespace Smash4Probe
+ 			s_rbCmMergeOn ? "merged with the live render's nodes (CEMU_SMASH4_RB_CM_MERGE=1: 0132's merge, which crashed run 74)" :
+ 			"put back whole as 0131 (the merge off, the default)", !s_rbCgOn ? "not checked (CEMU_SMASH4_RB_CM_GUARD=0)" : s_rbDiHooked ?
+ 			"checked before it draws them (0x036DED68): an item whose object isn't one ends its list (on)" : "not checked (the code isn't the expected code)");
++		Log("[rb] 0134: the display lists of a batch's last re-run pass {}; presents counted by the display lists they call after a batch",
++			!s_rbLastRenderOn ? "built as 0057 decides (no last render made)" : !s_rbDrOn ? "built in place (0055's redirect off: CEMU_SMASH4_RB_DL_REDIRECT=0)" :
++			s_rbLlOn ? "built in place: the render 0133 makes calls them after the batch, so its arenas hold that frame's lists (on, the default)" :
++			"built in 0055's scratch buffer over a pending list (off: CEMU_SMASH4_RB_LAST_LISTS=0; the presented render calls the predicted frame's)");
+ 		Log("[rb] 0040: the command manager's presents during rollbacks {}; draws from the effect heap's free blocks {}",
+ 			s_rbPresentRule == RB_PRESENTS_RENDERS ? "shown once per scene render made" : Setting("CEMU_SMASH4_RB_PRESENTS") ?
+ 			"follow the kicking pass (CEMU_SMASH4_RB_PRESENTS=kick)" : "follow the kicking pass (0023's render hook isn't installed)",

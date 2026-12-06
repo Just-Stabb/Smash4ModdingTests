@@ -1236,6 +1236,81 @@ logs:
 If it crashes, the report's 0133 note lists the command buffer registers with their words: send both logs and dumps. If it is choppy
 with "right after a restore" drawing in full, send the clip: the cause is elsewhere.
 
+## Run 75: the stage smooth, the fighters choppy (0134)
+
+Run 75: N4 on 0101 - 0133 (two Cemus over loopback). The user: "DK and Mario and their effects look choppy now as opposed to the entire
+game", and "the tags looked choppy too". Then the guest crashed at battle frame 1786 (the host saw "the other side left" at 1795 and
+didn't crash).
+
+**The clip** (Medal, 488 frames once its duplicates are dropped: 451 gaps of 16.7 ms, 36 of 33.3 ms where the recorder dropped one),
+measured frame by frame with template matching (the P2 tag, the stage beside it, Mario's red pixels):
+- The stage scrolls smoothly: its shift from frame to frame is steady (e.g. 6.0 / 6.6 / 6.4 / 7.1 / 7.3 px). Mario's body moves with it
+  (frames 22 - 43: his screen x +2 - 3 px a frame, about (-4, -7) px a frame against the stage), no jumps.
+- The P2 tag above Mario jumps against both. In frames 22 - 43 its x offset from Mario switches between about -22 .. -27 and about
+  -38 .. -40 px (16 px), in runs (25 - 27, 29 - 31 and 39 - 43 against 22 - 24, 28 and 32 - 38). In frames 181 - 195 (Mario standing on a
+  moving platform, the camera panning (-7, +5) .. (-9, +9) px a frame) the tag's error lies along the camera's motion (across it ~0): the
+  tag is drawn with the camera of about 1.5 frames away on most frames and -1 on others, so the jumps are about two frames of the camera's
+  motion. With Mario still and the camera still (frames 144 - 180): no jumps. The jumps come where rollbacks happen.
+- Mario is the local fighter (his inputs are never predicted), but the camera follows DK, whose inputs are. So a tag drawn by a predicted
+  frame's camera, in a corrected frame's picture, jumps exactly like this.
+
+**The logs** (guest r75j, host r75h; 600-frame lines):
+- 265 restores by the crash, 1.94 frames a batch, 4 at most. 0133: kicked = made = given = the restores; "presents shown while a batch
+  ran" 0; no bad draw item. 0132: right after a restore 242 - 245 draws a present, the others 203 - 220 (presents with a scene, as meant).
+- 0039's "calls of lists last built in a re-run pass": 336 by frame 600 and 559 by 1200 (host 334 / 502 / 624), about 1.3 a batch; run 71
+  (0129, no last render) had 5 - 18, then 0. 0055: 878 of 1344 lists begun in re-run passes built in the scratch buffer.
+- 0057: placeholder words (0xCAFEBEEF) in a display list called at 0x136d0f20 (frame 739, during a batch) and 0x13652ae0 (1227); "placeholder
+  words in a pending list just before the restore" at 1626 and at 1786: 0x13650f00+0x1d60 of frame 1784. Host: the list at 0x0E206260
+  changing at +0xb9 (12 bytes of position-like floats) in every redirected re-run build; a call with placeholders at 1100.
+- 0131: "not run 2" on the guest (a node at the half's +0x140 with the write pointer at +0x140 / +0x160, 0.3 ms after a restore: the guard
+  doing its job, one frame's draws lost); host "not run" at 1143 / 1586 / 1604.
+
+**The crash**: an access violation on the GPU thread at Cemu.exe+0x36a2e4 reading 0x7ffa0b03d858, then one reading 0x48 on another
+thread and abort(). RDI 0x00000000EFBEFECA (0xCAFEBEEF as read) and R14 0x40024: run 50's P116 and run 51's P120 register for register
+(`cemu/README.md`), Latte's command processor indexing a table with a placeholder word of a display list. Every frame of the stack is
+Cemu.exe: not Medal's capture hook. 90 ms after a restore, with 0057's pending list holding placeholders just before it.
+
+**The cause** (the mechanism from the code and these counts; the link to each jump in the clip inferred): the logic thread's draw side
+of frame f builds its display lists (the effects and the tags: ~6 GX2 draws a live frame) into NU's arena f % 3 (0x135D0EE0 / 0x13650F00
+/ 0x136D0F20) and into the list at 0x0E206260. At a restore the live lists of K - 2 and K - 1 are pending; in batches under 4 frames
+(0057's auto) a re-run pass's list over a pending one is built in 0055's scratch buffer, on the rule "nothing reads a re-run pass's
+lists". 0133 broke that rule: the batch's last re-run render is made and presented, and its nodes call the lists of the draw side before
+its kick (frame K - 1, always over the pending K - 1 list, so always redirected) at their arena addresses. Those still hold the live
+K - 1 list, built on the predicted inputs (the camera following the predicted DK), with the re-run passes' own writes past the redirect
+on top (0057's H2: the game's placeholder blocks, filled only by renders that are made). So the corrected frame's stage and bodies were
+shown with the predicted frame's effects and tags (0039's ~1.3 such calls a batch), and a list whose placeholders no render filled could
+reach the GPU (the crash). Not ruled out: something else on the render side read from another frame; 0134's counters say which.
+
+**0134** (`cemu/README.md`, "0134"): **`CEMU_SMASH4_RB_LAST_LISTS`** (on by default; needs 0133's last render): the lists the batch's last
+re-run pass begins (its draw side and its step) are built in place, as a live pass's, over the pending list: what the presented render
+calls is that pass's own list, filled by that render. The command manager's calls into pending lists during the batch keep 0057's
+copies; 0131's put-back and 0133's last render (no merge) unchanged. A 600-frame "0134:" line counts, after each batch, the calls into a
+list the last pass built in place and into a list a re-run pass left in the scratch buffer (its arena holding another frame's list), and
+the presents with each; the first 8 such calls are logged; the crash note flags a host register holding 0xCAFEBEEF. `=0` / `off`: 0133's
+redirect, counted the same way.
+
+Tests: `TestLastLists0134` (draw sides' lists in the arenas by frame and in a fixed list, each with a header (frame, build, version:
+predicted live, corrected re-run) and a placeholder block the game writes through its own pointer and the made render fills; the
+probe's redirect, pending lists, kick, render and present; 3000 frames, rollbacks of 1 - 4 frames, 2004 batches): with 0134 no presented
+render calls another pass's list or a placeholder; with `LAST_LISTS=0` (0133) 1497 of the 2004 batches' first presents call the predicted
+frame's lists (the batches under 4 frames), 1025 with placeholders, and the probe's counts match the model's; no last render: none. Both
+test files pass, also with AddressSanitizer and UBSan.
+
+**Run 76: what to look for.** N4 again on 0101 - 0134 (`patches-applied.txt` up to `0134-smash4-last-pass-lists-in-place.patch`; no bat
+changed). The picture should be run 73's smoothness with run 74's scene every frame: the tags and effects moving with the fighters, no
+crash. In both probe logs:
+- the startup line "[rb] 0134: the display lists of a batch's last re-run pass built in place: the render 0133 makes calls them after
+  the batch, ... (on, the default)" (if it says "scratch buffer", "0055's redirect off" or "no last render made", send the log);
+- the 600-frame "0134:" line: "built in place over a pending list" > 0 (about 2 a batch of under 4 frames), "left in the scratch buffer"
+  0; after the batches, calls into "a list the last pass built in place" > 0 and into "a list a re-run pass left in the scratch buffer"
+  0 (or near it), presents after a batch "calling another frame's" 0 and "later presents calling another frame's" 0; no "[rb] 0134: a
+  display list a re-run pass built in the scratch buffer called after its batch" lines;
+- 0039's "calls of lists last built in a re-run pass": now the last pass's own (expected about one a batch: not a fault any more; the
+  0134 line says which they are);
+- 0057's "placeholder words in a display list called" none; 0133's and 0132's lines as in run 75; 0131's "not run" rare.
+If the tags still jump: the 0134 line says whether the presents called another frame's lists; if they didn't, the cause is elsewhere on
+the render side (send the clip and both logs). If it crashes, the crash note says whether a register held 0xCAFEBEEF.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching

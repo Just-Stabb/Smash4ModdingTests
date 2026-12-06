@@ -43,7 +43,7 @@
 // update; the restore's conditions; the guard; the crash report's note; the settings).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0133 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0134 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -5399,6 +5399,258 @@ static void TestLastRender0133()
 	s_replayOn = false;
 	s_frame = 0;
 }
+
+// 0134: run 75's choppy tags and effects and its GPU crash. The logic thread's draw side (frame f) builds its display lists into NU's
+// arena f % 3 and into one list at a fixed address (0x0E206260's), each with a placeholder block the game writes through its own pointer
+// (0057's H2: into the arena even while GX2's writes go to 0055's scratch buffer) and the scene render the next kick starts fills (a
+// render made; a skipped one leaves it); a render's nodes call the lists of the draw side before its kick, at the game's addresses, and
+// the present shows that render's scene with what those calls read. Live frames run on predicted inputs (the version 1), a batch re-runs
+// them corrected (0) and the list's layout (where its block is) follows the version. The redirect (0055 / 0057's auto), the pending lists
+// (RbDkAtRestore / RbDkAtBatchEnd), the last render (HLE_RbRenderKick / HLE_RbSceneRender) and 0134's counters are the probe's own code.
+// Checked: every presented render's lists are its own pass's (the version and the build), no placeholder in them; 0133 (the last pass's
+// lists in the scratch buffer): the batches' first presents call the predicted frame's lists (run 75's tags and effects)
+struct LlRun { uint64 presents = 0, unshown = 0, wrong = 0, beef = 0, afterBatch = 0, wrongAfterBatch = 0, batches = 0; };
+static LlRun LlSoak(bool lastRender, bool lastLists, uint64 N)
+{
+	Setup();
+	s_rbMode = RB_SYNC;
+	s_rbSession = true;
+	s_rbStopped = false;
+	s_rbDkMode = RB_DK_COUNT;
+	s_rbDcOn = s_rbDrOn = s_rbDrAuto = true;
+	s_rbSkipRenderOn = true;
+	s_rbLastRenderOn = lastRender;
+	s_rbLlOn = lastLists;
+	s_logicThread = 0;
+	s_rbPresentCredit.store(0);                       // 0040 / 0133's present credits from nothing
+	s_rbPresentOwed.store(0);
+	s_rbOwedHalf.store(-1);
+	s_rbLastMadeCredited.store(false);
+	s_rbKickLast.store(false);
+	RbDkReset();
+	s_rbDk.clear();
+	s_rbDkHeld = 0;
+	RbDkLog("test:");
+	RbLlLog("test:");
+	const uint32 AR[3] = { A + 0x20000, A + 0x24000, A + 0x28000 }, FX = A + 0x2C000, LIST = 0x4C495354, CAP = 0x4000, USED = 0x200;
+	struct Built { uint32 seq = 0, ver = 0; uint64 f = 0; };
+	std::map<uint32, Built> built;                    // what each game address is meant to hold, by the pass that built it
+	uint32 seq = 0;
+	auto block = [](uint64 f, uint32 ver) { return 0x40 + 0x40 * (uint32)((f + ver) % 3); };
+	auto beef = [](uint32 a) {
+		for (uint32 i = 0; i < 16; i++)
+			memory_writeU32(a + i * 4, 0xCAFEBEEF);
+	};
+	// the draw side of frame f: its lists (the arena's and the fixed one), as the game builds them
+	auto drawSide = [&](uint64 f, uint32 ver, std::vector<std::pair<uint32, Built>>& out) {
+		s_frame = f;
+		s_rbInStepNow = false;
+		out.clear();
+		for (uint32 L : { AR[f % 3], FX })
+		{
+			OnGpuCommandMemory(L, CAP, 1);
+			const uint32 w = RedirectDisplayList(L, CAP);
+			const Built b{ ++seq, ver, f };
+			memory_writeU32(w, LIST);
+			memory_writeU32(w + 4, (uint32)f);
+			memory_writeU32(w + 8, b.seq);
+			memory_writeU32(w + 0xC, ver);
+			for (uint32 o = 0x10; o < USED; o += 4)
+				memory_writeU32(w + o, 0x11000000 | b.seq);
+			beef(L + block(f, ver));                  // H2: the game's own pointer, into the arena
+			OnGpuCommandMemory(L, USED, 3);
+			out.push_back({ L, b });
+		}
+	};
+	struct Render { bool have = false; std::vector<std::pair<uint32, Built>> lists; };
+	Render pend;                                      // the render whose nodes the next hand-over runs
+	LlRun r;
+	bool afterBatch = false;
+	// the hand-over (the draw side's start): the command manager runs the render's nodes (its lists' calls); its present follows the
+	// pass's kick (0133: the owed present given there)
+	struct Shown { bool have = false, wrong = false, beef = false; } show;
+	auto handOver = [&]() {
+		if (!pend.have)
+			return;
+		pend.have = false;
+		s_logicThread = 1;                            // this thread is the command manager now
+		show = Shown{ true, false, false };
+		for (auto& [L, b] : pend.lists)
+		{
+			OnGpuCommandMemory(L, USED, 2);
+			const uint32 at = CalledDisplayListAddress(L);
+			SkipDisplayListCall();
+			show.wrong |= memory_readU32(at) != LIST || memory_readU32(at + 8) != b.seq || memory_readU32(at + 0xC) != b.ver;
+			show.beef |= RbBeefAt(at, USED) != 0;
+		}
+		s_logicThread = 0;
+	};
+	auto present = [&]() {
+		if (!show.have)
+			return;
+		show.have = false;
+		s_logicThread = 1;
+		const bool shown = !RbPresentByRenders();     // 0040's rule (0134's count in it)
+		s_logicThread = 0;
+		if (!shown)
+		{
+			r.unshown++;
+			return;
+		}
+		r.presents++;
+		r.wrong += show.wrong;
+		r.beef += show.beef;
+		if (afterBatch)
+		{
+			r.afterBatch++;
+			r.wrongAfterBatch += show.wrong;
+		}
+		afterBatch = false;
+	};
+	// a pass: the hand-over, its draw side, the kick, the present, the step, the render (made or skipped as the probe decides)
+	std::vector<std::pair<uint32, Built>> ds;
+	auto pass = [&](uint64 k, uint32 ver) {
+		handOver();
+		drawSide(k - 1, ver, ds);
+		s_frame = k - 1;
+		PPCInterpreter_t kc{}, rc{};
+		kc.gpr[3] = 0x10490000;
+		HLE_RbRenderKick(&kc);
+		present();
+		s_frame = k;
+		s_rbInStepNow = true;
+		s_rbInStepNow = false;
+		HLE_RbSceneRender(&rc);
+		if (rc.instructionPointer == RB_RENDER_FN)
+		{
+			for (auto& [L, b] : ds)
+				for (uint32 i = 0; i < 16; i++)       // the render fills its draw side's blocks (through the game's pointer)
+					memory_writeU32(L + block(b.f, b.ver) + i * 4, 0x22000000 | b.seq);
+			pend.have = true;
+			pend.lists = ds;
+		}
+	};
+	uint64 rng = 0x134;
+	for (uint64 K = 2; K <= N; K++)
+	{
+		s_rbRerun = false;
+		pass(K, 1);                                   // live: on the predicted inputs
+		rng = rng * 6364136223846793005ull + 1442695040888963407ull;
+		const uint32 d = (uint32)((rng >> 33) % 6);   // 0 / 5: no rollback; 1 .. 4 frames re-run
+		if (d == 0 || d == 5 || K < 8)
+		{
+			// confirmed as predicted: the version the corrected run would have too
+			continue;
+		}
+		const uint64 P = K - d + 1;
+		pend.have = false;                            // 0131: the live render's nodes go with the put-back
+		RbPresentAtRestore();
+		RbDkAtRestore(K, P);
+		s_rbRerun = true;
+		s_rbFromFrame = P;
+		s_rbToFrame = K;
+		for (uint64 j = P; j <= K; j++)
+			pass(j, 0);
+		s_rbRerun = false;
+		RbDkAtBatchEnd();
+		r.batches++;
+		afterBatch = true;
+	}
+	s_rbRerun = false;
+	pass(N + 1, 1);                                   // the last render's present
+	s_rbRerun = false;
+	s_rbInStepNow = false;
+	return r;
+}
+static void TestLastLists0134()
+{
+	const int mode0 = s_rbMode;
+	const bool sess0 = s_rbSession, stopped0 = s_rbStopped, skip0 = s_rbSkipRenderOn;
+	const int credit0 = s_rbPresentCredit.load();
+	const auto gcmd0 = s_rbGpuCmd, gcmdNew0 = s_rbGpuCmdNew, dlBlocks0 = s_rbDlBlocks;   // the lists' memory left out of the snapshot
+	const auto gcmdPool0 = s_rbGpuCmdPool;
+	const uint64 N = 3000;
+	const LlRun on = LlSoak(true, true, N);
+	printf("0134 (the default: the last pass's lists in place): %llu batches, %llu presents (%llu the batches' first): another frame's lists %llu (after a "
+		"batch %llu), placeholder words %llu; the probe: built in place %llu, left in the scratch buffer %llu, calls own %llu, another frame's %llu, presents "
+		"after a batch %llu (own %llu, another frame's %llu), later %llu\n", (unsigned long long)on.batches, (unsigned long long)on.presents,
+		(unsigned long long)on.afterBatch, (unsigned long long)on.wrong, (unsigned long long)on.wrongAfterBatch, (unsigned long long)on.beef,
+		(unsigned long long)s_rbLlInPlace.load(), (unsigned long long)s_rbLlRedirLast.load(), (unsigned long long)s_rbLlCallsOwn.load(),
+		(unsigned long long)s_rbLlCallsStale.load(), (unsigned long long)s_rbLlPresents.load(), (unsigned long long)s_rbLlPresentsOwn.load(),
+		(unsigned long long)s_rbLlPresentsStale.load(), (unsigned long long)s_rbLlPresentsLater.load());
+	CHECK(on.batches > 1000 && on.afterBatch == on.batches && on.wrong == 0 && on.beef == 0);
+	CHECK(s_rbLlInPlace > 0 && s_rbLlRedirLast == 0 && s_rbLlCallsStale == 0 && s_rbLlPresentsStale == 0 && s_rbLlPresentsLater == 0);
+	CHECK(s_rbLlPresents == on.batches && s_rbLlPresentsOwn > 0 && s_rbLlCallsOwn > 0);
+	const LlRun off = LlSoak(true, false, N);
+	printf("0134 off (0133: the last pass's lists in the scratch buffer): %llu batches, %llu presents (%llu the batches' first): another frame's lists "
+		"%llu (after a batch %llu), placeholder words %llu; the probe: left in the scratch buffer %llu, calls into another frame's %llu (placeholder words %llu), "
+		"presents after a batch %llu calling another frame's %llu, later %llu\n", (unsigned long long)off.batches, (unsigned long long)off.presents,
+		(unsigned long long)off.afterBatch, (unsigned long long)off.wrong, (unsigned long long)off.wrongAfterBatch, (unsigned long long)off.beef,
+		(unsigned long long)s_rbLlRedirLast.load(), (unsigned long long)s_rbLlCallsStale.load(), (unsigned long long)s_rbLlCallsStaleBeef.load(),
+		(unsigned long long)s_rbLlPresents.load(), (unsigned long long)s_rbLlPresentsStale.load(), (unsigned long long)s_rbLlPresentsLater.load());
+	CHECK(off.wrong > 0 && off.wrong == off.wrongAfterBatch && s_rbLlRedirLast > 0 && s_rbLlInPlace == 0);
+	CHECK(s_rbLlPresentsStale == off.wrongAfterBatch && s_rbLlCallsStale > 0);   // the probe's count is the model's
+	const LlRun none = LlSoak(false, true, N);
+	printf("0134 with no last render (0131's put-back alone): %llu batches, %llu presents, another frame's lists %llu; the probe's counts %llu / %llu\n",
+		(unsigned long long)none.batches, (unsigned long long)none.presents, (unsigned long long)none.wrong, (unsigned long long)s_rbLlInPlace.load(),
+		(unsigned long long)s_rbLlPresents.load());
+	CHECK(none.wrong == 0 && s_rbLlInPlace == 0 && s_rbLlPresents == 0);
+	RbLlLog("test:");
+	// the crash note: run 75's registers (RDI 0xEFBEFECA, R14 0x40024)
+	{
+		const uint64 regs[3] = { 0x2181e2b15e4ull, 0xefbefecaull, 0x40024ull };
+		const char* const names[3] = { "RBX", "RDI", "R14" };
+		const std::string note = RbLlCrashNote(regs, names, 3);
+		printf("0134: the crash note: %s\n", note.c_str());
+		CHECK(note.find("RDI 0xefbefeca holds 0xCAFEBEEF as read (byte-swapped)") != std::string::npos && note.find("RBX") == std::string::npos);
+		const uint64 none2[2] = { 1, 2 };
+		CHECK(RbLlCrashNote(none2, names, 2).empty());
+	}
+	// the setting
+	unsetenv("CEMU_SMASH4_RB_LAST_LISTS");
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_rbLlOn);
+	setenv("CEMU_SMASH4_RB_LAST_LISTS", "0", 1);
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(!s_rbLlOn);
+	setenv("CEMU_SMASH4_RB_LAST_LISTS", "off", 1);
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(!s_rbLlOn);
+	unsetenv("CEMU_SMASH4_RB_LAST_LISTS");
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_rbLlOn);
+	RbDkReset();
+	s_rbDk.clear();
+	s_rbDkHeld = 0;
+	s_rbLastRenderOn = false;
+	s_rbMode = mode0;
+	s_rbSession = sess0;
+	s_rbStopped = stopped0;
+	s_rbSkipRenderOn = skip0;
+	s_rbKickRerun = false;
+	s_rbKickLast.store(false);
+	s_rbPresentOwed.store(0);                           // the probe's present credits as the tests before left them
+	s_rbPresentCredit.store(credit0);
+	s_rbGpuCmd = gcmd0;
+	s_rbGpuCmdNew = gcmdNew0;
+	s_rbDlBlocks = dlBlocks0;
+	s_rbGpuCmdPool = gcmdPool0;
+	s_rbDlBuilding.clear();
+	s_rbLastMadeCredited.store(false);
+	s_rbOwedHalf.store(-1);
+	s_rbEvenMode = RB_EVEN_OFF;                         // as TestLastRender0133 leaves them (the settings read again)
+	s_netChecksumFn = nullptr;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_rbRerun = false;
+	s_rbFromFrame = s_rbToFrame = 0;
+	s_frame = 0;
+	s_logicThread = 0;
+}
 static void TestGpu0129()
 {
 	unsetenv("CEMU_SMASH4_GPU_GUARD");
@@ -5687,7 +5939,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0133" && build.size() >= 20);
+	CHECK(patches == "0101-0134" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -5701,7 +5953,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0133, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0134, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -6395,6 +6647,7 @@ int main()
 	TestCmKeep0131();                                    // 0131
 	TestCmMerge0132();                                   // 0132
 	TestLastRender0133();                                // 0133
+	TestLastLists0134();                                 // 0134
 	TestGame0127();                                      // 0125 - 0127
 	TestGpu0129();
 	TestGame0128();                                      // 0128

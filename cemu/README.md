@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0133 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0134 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -35,6 +35,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0131-smash4-cm-half-keep-guard.patch` | Run 72's N4 retry (both Cemus crashed at frame 2812, 0.2 ms after a restore, after DK's KO: NU's command manager called a node at its buffer half's +0x140 whose vtable word was an address): `CEMU_SMASH4_RB_CM_KEEP` (on by default; `count`; `0` / `off`) keeps the command buffer's half in use (to its write pointer, the lists being built, the small allocator) with each save point and puts it back at a restore on that half with the command manager idle; `CEMU_SMASH4_RB_CM_GUARD` (on; `0` / `off`) checks each node's vtable before the command manager calls it (a bad one is not run, with the rest of its list); the crash report names a ctr that isn't code; the hello's patch list 0101-0131 |
 | `patches/0132-smash4-cm-merge-render-nodes.patch` | Run 73's N4 (0131: no crash, but a choppy picture at full speed; 0129's draws a third of run 72's): 0131's put-back dropped the scene nodes the live frame's render added to the command buffer's half after the live save, so the present after every restore drew no scene. `CEMU_SMASH4_RB_CM_MERGE` (on by default in 0132; 0133 turns it off by default: it crashed run 74) merges the save point's half with the live save at the step return and the half now: the save point's part put back, the render's later links and nodes kept (put back whole where they can't be merged, counted); a 600-frame `0132:` line with the merges, the keep's copy times and the presents' GPU draw counts (none right after a restore: a stale picture); the hello's patch list 0101-0132 |
 | `patches/0133-smash4-last-render-merge-off.patch` | Run 74's N4 (0132): both games crashed after GO at the same frame, NU's command manager's draw-item walk (0x036DECC4) reading an item whose object word was 0: 0132's merge kept the render's nodes over the save point's step part, whose draw items they point at. `CEMU_SMASH4_RB_CM_MERGE` off by default (the half put back whole, as 0131); instead the batch's last re-run pass's scene render is made (`CEMU_SMASH4_RB_LAST_RENDER`, on by default) and its present is the first after the batch, the live render's present taken back at the restore: one present a frame, each with a scene. The walk's items checked at 0x036DED68 (a bad one ends the list, logged; `CEMU_SMASH4_RB_CM_GUARD`); the crash note names the walk and lists the registers pointing into the command buffer; 600-frame `0133:` lines; the hello's patch list 0101-0133 |
+| `patches/0134-smash4-last-pass-lists-in-place.patch` | Run 75's N4 (0133): the stage smooth but the fighters' effects and tags choppy, then a GPU crash on a display list's placeholder word (0xCAFEBEEF, run 50's / 51's registers): 0133's last re-run render called the lists of the frame before its kick at their arena addresses, while the re-run pass had built them in 0055's scratch buffer, so the arena still held the predicted frame's lists (and placeholders no render filled). `CEMU_SMASH4_RB_LAST_LISTS` (on by default): the batch's last re-run pass builds its lists in place; a 600-frame `0134:` line counts the calls and presents after a batch by whose lists they call; the crash note flags 0xCAFEBEEF in a host register; the hello's patch list 0101-0134 |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -167,6 +168,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0130-smash4-net-replay-any-bui
 git apply path\to\Smash4ModdingTests\cemu\patches\0131-smash4-cm-half-keep-guard.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0132-smash4-cm-merge-render-nodes.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0133-smash4-last-render-merge-off.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0134-smash4-last-pass-lists-in-place.patch
 git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
 git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
@@ -4227,8 +4229,75 @@ Built with MSVC on Actions: run 47638704041 (commit 903c005; every step passed),
 sha256 `8c017eefc0a9a94bf3a625aec68535effa0127561645cd06c28bffde3f7298c0`). Its `patches-applied.txt` should end with
 `0133-smash4-last-render-merge-off.patch` and `built-from-commit.txt` say 903c005.
 
+### 0134: the batch's last re-run pass's display lists built in place (run 75's choppy tags and effects, its GPU crash)
+
+Run 75's N4 (two Cemus over loopback, 0101 - 0133): "DK and Mario and their effects look choppy now as opposed to the entire game", "the
+tags looked choppy too"; then the guest crashed on the GPU thread at frame 1786 (`docs/rollback-phase3.md`, "Run 75: the stage smooth,
+the fighters choppy (0134)").
+- The clip, measured frame by frame: the stage scrolls smoothly and Mario's body with it; the P2 tag above him jumps against both by about
+  two frames of the camera's motion (along it, not across), in runs, where rollbacks happen, none with the camera still. Mario is local;
+  the camera follows DK, whose inputs are predicted.
+- The logs: 0039's "calls of lists last built in a re-run pass" 336 / 559 per 600 frames (host 334 / 502 / 624) against 5 - 18 in run 71
+  (no last render): about 1.3 a batch; 0057's placeholder words in lists called and in a pending list just before the restore at 1786.
+- The crash: Cemu.exe+0x36a2e4 (Latte's command processor), RDI `0x00000000EFBEFECA` (0xCAFEBEEF as read), R14 `0x40024`: run 50's P116
+  and run 51's P120 exactly (a placeholder word of a display list indexing a table), then a read of 0x48 on another thread and abort().
+  All Cemu.exe frames: not the capture tool's hook.
+- The cause (mechanism from the code and the counts; each jump's link inferred): the logic thread's draw side of frame f builds its lists
+  (the effects and the tags, ~6 GX2 draws a live frame) into NU's arena f % 3 (`0x135D0EE0` / `0x13650F00` / `0x136D0F20`) and the list at
+  `0x0E206260`. At a restore the live lists of K - 2 and K - 1 are pending, and in batches under 4 frames (0057's auto) a re-run pass's list
+  over a pending one goes to 0055's scratch buffer. 0133's last render calls the lists of the draw side before its kick (frame K - 1,
+  always over the pending K - 1 list, so always redirected) at their arena addresses, which still hold the live K - 1 list built on the
+  predicted inputs, with the re-runs' writes past the redirect on top (0057's H2: placeholder blocks, filled only by made renders). The
+  corrected scene was shown with the predicted frame's effects and tags; a list with placeholders no render filled could reach the GPU.
+
+The fix:
+- **`CEMU_SMASH4_RB_LAST_LISTS`** (on, the default; `0` / `off`: 0133's redirect, counted): the lists the batch's last re-run pass begins
+  (its draw side, `s_frame + 1 >=` the batch's last frame outside the step, and its step) are built in place over the pending list, as a
+  live pass's: what the presented render calls is that pass's own list, filled by that render. Needs 0133's last render (else as 0057
+  decides) and 0055's redirect. The command manager's calls into pending lists during the batch keep 0057's copies; 0131's put-back and
+  0133's last render (the merge off) are unchanged.
+- **Counted by the lists the presents call**: at the batch's end the lists its re-run passes left in the scratch buffer are noted (a live
+  pass beginning a list there takes its range back); the command manager's calls after the batch into a list the last pass built in place
+  and into one left in the scratch buffer (its arena holding another frame's list; with placeholder words), and the presents shown with
+  such calls (the batch's first present, later ones). The first 8 calls into another frame's list are logged.
+- **The crash note** flags a host register holding 0xCAFEBEEF (as read or swapped), with the session's count of calls into another
+  frame's list and the last one's address.
+- The hello's patch list is `0101-0134`.
+
+| setting | values | what |
+|---|---|---|
+| `CEMU_SMASH4_RB_LAST_LISTS` | on (default), `0` / `off` | `off`: the last re-run pass's lists over a pending one go to the scratch buffer as 0133 (run 75's choppy tags and effects) |
+
+Lines: at start `[rb] 0134: the display lists of a batch's last re-run pass built in place: the render 0133 makes calls them after the
+batch, so its arenas hold that frame's lists (on, the default); presents counted by the display lists they call after a batch`; a call
+into another frame's list `[rb] 0134: a display list a re-run pass built in the scratch buffer called after its batch: 0x... (0x... bytes)
+by thread ..., frame F: its arena holds another frame's list[, N placeholder words (0xCAFEBEEF)] (CEMU_SMASH4_RB_LAST_LISTS=...)` (8 at
+most); every 600 frames and at the end, after 0133's line, `[rb] ... 0134: the display lists of a batch's last re-run pass
+(CEMU_SMASH4_RB_LAST_LISTS=on): built in place over a pending list N, left in the scratch buffer N; after the batches (N): the command
+manager's calls into a list the last pass built in place N, into a list a re-run pass left in the scratch buffer (its arena holding
+another frame's list) N (with placeholder words N); presents after a batch N: calling the last pass's own lists N, calling another
+frame's N; later presents calling another frame's N`.
+
+Checked here:
+- `rollback_store_test.cpp`'s `TestLastLists0134`: the draw side of each frame builds a list in its arena (frame % 3) and one at a fixed
+  address, each with a header (frame, build, version: the predicted inputs live, the corrected ones in a re-run) and a placeholder block
+  the game writes through its own pointer (past the redirect) and the made render fills; the redirect (`RedirectDisplayList`), the
+  pending lists (`RbDkAtRestore` / `RbDkAtBatchEnd`), the kick, the render and the present (`HLE_RbRenderKick`, `HLE_RbSceneRender`,
+  `RbPresentByRenders`) and the calls (`OnGpuCommandMemory`, `CalledDisplayListAddress`) are the probe's own code. 3000 frames,
+  rollbacks of 1 - 4 frames (2004 batches): with 0134 no presented render calls another pass's list or a placeholder, every batch's first
+  present shown with its own lists; with `LAST_LISTS=0` (0133) 1497 of the 2004 batches' first presents (those under 4 frames) call the
+  predicted frame's lists, 1025 with placeholder words, and the probe's counts match the model's; no last render: none. Then the crash
+  note on run 75's registers and the setting.
+- `TestGame0130`'s patch list `0101-0134`; `run_net_mapping_test.sh` passes.
+- Both test files pass, also with AddressSanitizer and UBSan; `Smash4Probe.cpp` has no warning with `-Wall -Wextra`; 0101 - 0134 apply at
+  `29f2f1f` and give the patched tree (git tree `adab528`).
+
+What this can't show here: that the tags' jumps in the clip are these calls frame by frame (the model shows the mechanism and the logs
+the count; run 76's 0134 line says whether any present still calls another frame's list), and whether anything else on the render side
+reads from another frame. Batches of 4 frames were already built in place (0057's auto) and aren't counted as the last pass's own.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0133), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0134), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
