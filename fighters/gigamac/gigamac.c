@@ -38781,6 +38781,32 @@ float gm_bomb_sour() { return 1.35f; }      // the sourspot ring's radius / the 
 float gm_bomb_wind() { return 1.5f; }       // the windbox's radius / the main's
 float gm_bomb_sour_dmg() { return 0.6f; }   // the sourspot's damage / the main's
 
+// v9 (fighters/gigamac/README.md "GigaMac v9"): an explosion on a shield pushes it the way he walks and holds its shield
+// stun until he is about to arrive. Every fighter whose shield it hit (guard damage, status 0x1E, in its hitlag, in
+// front of him, on his level) is slid by its own guard-damage pushback energy (the position variables' q 7, < 1000:
+// energy 4 made again with that speed, as func_460 makes it) to gm_bomb_far() in front of where he stood: one step +
+// gm_bomb_near(), so his next foot-plant puts him right next to it; every frame its shield stun left (q 7, 1000 + n:
+// work int 0x11000009, which the guard-damage status counts down and leaves at 0) is set to the frames until his walk
+// (the step's measured rate, the pauses 1.0) brings him to gm_bomb_near() from it, minus gm_bomb_lead(): it can act
+// that many frames before he gets there. If he stops walking it gets the game's own stun back (gm_bomb_nat).
+int gm_bomb_mask;     // the slots (bit s = slot s) the last explosion's shield hits are tracked for
+int gm_bomb_mwin;     // his frames (out of hitstop) left to find them after an explosion
+float gm_bomb_ex;     // the push's end: his X at the explosion + gm_bomb_far() along his facing
+float gm_bomb_lr;     // his facing at the explosion
+float gm_bomb_ey;     // his Y at the explosion
+float gm_bomb_reach;  // how far in front of him a hit shield's owner can be (the windbox's radius + a shield)
+float gm_bomb_rate;   // the walk animation's rate in a step (motion frames a frame), measured; the pauses run at 1.0
+int gm_bomb_nat;      // the game's own shield stun for the explosion (func_460 with the main hitbox's damage)
+int gm_bomb_el;       // his frames (out of hitstop) since the explosion
+
+float gm_bomb_stepd() { return 46.4333f; }  // a step's distance (tools/gigamac_walk.py STEP_DIST = 139.30 / 3)
+float gm_bomb_near() { return 12.0f; }      // "right next to": his centre this far from theirs (his chest's front,
+                                            // 4.7 x 1.09 + 0.9, ~6, against a mid-size fighter's half body, ~6)
+float gm_bomb_far() { return gm_bomb_stepd() + gm_bomb_near(); } // the push's end, from where he stood
+int gm_bomb_lead() { return 4; }            // they can act this many frames before he arrives
+int gm_bomb_cap() { return 120; }           // the shield stun is never set above this (2 s: half tilt's 116 fits)
+float gm_bomb_pi() { return 3.1415927f; }
+
 float gm_bomb_k()
 {
     return (float)gm_bomb_t / (float)gm_bomb_max();
@@ -38840,10 +38866,14 @@ void gm_bomb_update()
         EffectModule(0x20, 0x19);
         gm_bomb_cue_s = -1;
     }
+    gm_bomb_track(s); // v9: the shields the last explosion hit
 }
 
-// one explosion hitbox: bone 0 (TransN), centred y above his feet, a sphere of radius r (game units); launched away
-// from its centre (facing restriction 5)
+// one explosion hitbox: bone 0 (TransN), centred y above his feet, a sphere of radius r (game units); launched (and a
+// shield pushed) the way he faces, whichever side of him the opponent is on (facing restriction 3, v9; v8 had 5: away
+// from the centre). The game's side function 0x02C22684 (DamageModule vt +0x54, also called by the shield hit
+// 0x02E35AC4) switches on attack data +0x4F: 3 returns -(the attacker AttackModule's facing, +0xB0); the launch's x
+// is -that (0x02C257A0) and the shield pushback's -(work float 0x100000C = that) (func_460)
 void gm_bomb_box(int id, float dmg, int ang, int kbg, int fkb, int bkb, float r, float y, int sd, int lvl)
 {
     float sc;
@@ -38852,13 +38882,13 @@ void gm_bomb_box(int id, float dmg, int ang, int kbg, int fkb, int bkb, float r,
     {
         // the windbox: no damage, set knockback, flinchless, no hitlag / hit graphic, through shields
         AttackModule(0x272c, id, 0, 0, 0.0f, ang, kbg, fkb, bkb, r / sc, 0.0f, y / sc, 0.0f, 0, 0.0f, 1.0f, 0.0f,
-                     0, 0, 0, 0, 0, 0x3, 0, 0xd, 0x3f, 0, 0xf, 0, 0, 0, 0, 0, 0, 0, 0x5, 0, 0, 0x1, 0x1, 0x1,
+                     0, 0, 0, 0, 0, 0x3, 0, 0xd, 0x3f, 0, 0xf, 0, 0, 0, 0, 0, 0, 0, 0x3, 0, 0, 0x1, 0x1, 0x1,
                      0.0f, y / sc + 0.01f, 0.0f);
         return;
     }
     // fire, explosion hit sound, explosive type, no clang / rebound
     AttackModule(0x272c, id, 0, 0, dmg, ang, kbg, fkb, bkb, r / sc, 0.0f, y / sc, 0.0f, 0x5, 0.0f, 1.0f, 1.0f,
-                 0, 0, sd, lvl, 0xb, 0x3, 0x1, 0xc, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0x5, 0, 0, 0, 0, 0,
+                 0, 0, sd, lvl, 0xb, 0x3, 0x1, 0xc, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0x3, 0, 0, 0, 0, 0,
                  0.0f, y / sc + 0.01f, 0.0f);
 }
 
@@ -38942,6 +38972,7 @@ void gm_bomb_go()
                  r * gm_bomb_sour() / 8.0f, 0, 0xffffffff); // Bomb Explosion (common 0x17): size 1 ~ radius 8
     SoundModule(0x2710, gm_bomb_sound());
     CameraModule(0x3, gm_bomb_quake());
+    gm_bomb_shield_start(r, dmg); // v9: the shields it hits: pushed one step on, stunned until he arrives
     gm_bomb_t = 0;
 }
 
@@ -38973,6 +39004,10 @@ void gm_bomb_walk(float f)
     }
     p1 = gm_bomb_plant();
     p2 = (float)(gm_walk_step() + gm_walk_delay()) + p1;
+    if (gm_bomb_prev >= 0 && f > gm_bomb_prev && gm_bomb_phase(gm_bomb_prev) < (float)gm_walk_step())
+    {
+        gm_bomb_rate = f - gm_bomb_prev; // v9: a step's rate (the stick's), for the shield stun's count
+    }
     if (gm_bomb_prev >= 0)
     {
         if (gm_bomb_prev < p1 && f >= p1 || gm_bomb_prev < p2 && f >= p2)
@@ -38997,4 +39032,293 @@ void gm_bomb_walk_end()
         gm_bomb_live = 0;
     }
     gm_bomb_prev = -1.0f;
+}
+
+// ===================================================================
+// GigaMac v9: the shields an explosion hits (fighters/gigamac/README.md "GigaMac v9"; the constants above, with v8's).
+// ===================================================================
+
+// a motion frame's place in its step + pause (0 - 70: the step below gm_walk_step(), then the pause)
+float gm_bomb_phase(float f)
+{
+    float c;
+    c = (float)(gm_walk_step() + gm_walk_delay());
+    return f - c * (float)(int)(f / c);
+}
+
+// how far his walk has moved him from motion frame 0 to f (f may run past the loop's end: each step + pause moves him
+// one step): a step eases in and out ((1 - cos(pi u)) / 2, tools/gigamac_walk.py), a pause doesn't move him
+float gm_bomb_dist(float f)
+{
+    float c;
+    float u;
+    int k;
+    c = (float)(gm_walk_step() + gm_walk_delay());
+    k = (int)(f / c);
+    u = (f - c * (float)k) / (float)gm_walk_step();
+    if (u >= 1.0f)
+    {
+        return gm_bomb_stepd() * (float)(k + 0x1);
+    }
+    return gm_bomb_stepd() * ((float)k + (1.0f - MathF(0x4, gm_bomb_pi() * u)) * 0.5f);
+}
+
+// the first motion frame at which his walk has moved him d from frame 0 (u = acos(1 - 2p) / pi in the step)
+float gm_bomb_frame(float d)
+{
+    float c;
+    float p;
+    float x;
+    int k;
+    c = (float)(gm_walk_step() + gm_walk_delay());
+    k = (int)(d / gm_bomb_stepd());
+    p = d / gm_bomb_stepd() - (float)k;
+    if (p <= 0.0001f)
+    {
+        if (k == 0)
+        {
+            return 0.0f;
+        }
+        return c * (float)(k - 0x1) + (float)gm_walk_step();
+    }
+    x = 1.0f - 2.0f * p;
+    return c * (float)k + (float)gm_walk_step() * MathF(0x1, MathF(0, 1.0f - x * x), x) / gm_bomb_pi();
+}
+
+int gm_bomb_ceil(float v)
+{
+    int k;
+    k = (int)v;
+    if ((float)k < v)
+    {
+        k += 1;
+    }
+    return k;
+}
+
+// frames until his walk, from motion frame f, has moved him d further: a step's frames at the measured rate, a
+// pause's at 1.0 (Walk's exec, gm_walk_exec), frame by frame as the motion advances (a frame that crosses into the
+// pause runs at the step's rate)
+int gm_bomb_eta(float f, float d)
+{
+    float ft;
+    float x;
+    float base;
+    float end;
+    float rate;
+    float c;
+    int n;
+    int k;
+    int i;
+    if (d <= 0)
+    {
+        return 0;
+    }
+    c = (float)(gm_walk_step() + gm_walk_delay());
+    ft = gm_bomb_frame(gm_bomb_dist(f) + d);
+    rate = gm_bomb_rate;
+    if (rate < 0.05f)
+    {
+        rate = 0.05f;
+    }
+    n = 0;
+    x = f;
+    i = 0;
+    while (x < ft && i < 0xc)
+    {
+        base = x - gm_bomb_phase(x);
+        if (x - base < (float)gm_walk_step())
+        {
+            end = base + (float)gm_walk_step();
+            if (ft < end)
+            {
+                end = ft;
+            }
+            k = gm_bomb_ceil((end - x) / rate);
+            if (k < 0x1)
+            {
+                k = 0x1;
+            }
+            x += (float)k * rate;
+        }
+        else
+        {
+            end = base + c;
+            if (ft < end)
+            {
+                end = ft;
+            }
+            k = gm_bomb_ceil(end - x);
+            if (k < 0x1)
+            {
+                k = 0x1;
+            }
+            x += (float)k;
+        }
+        n += k;
+        i += 1;
+    }
+    return n;
+}
+
+// an explosion (gm_bomb_go): where the shields it hits are pushed to, and the window to find them
+void gm_bomb_shield_start(float r, float dmg)
+{
+    gm_bomb_mask = 0;
+    gm_bomb_mwin = 0x4;
+    gm_bomb_el = 0;
+    gm_bomb_lr = PostureModuleF(0);
+    gm_bomb_ex = PostureModuleF(0x1) + gm_bomb_far() * gm_bomb_lr;
+    gm_bomb_ey = PostureModuleF(0x2);
+    gm_bomb_reach = r * gm_bomb_wind() + 20.0f;
+    gm_bomb_nat = (int)(dmg * WorkModuleF(0, 0x20000cc) + WorkModuleF(0, 0x20000cd)); // func_460: damage x 0.58 + 4
+}
+
+// slot s's shield stun left (q 7: 1000 + frames, work int 0x11000009) or pushback speed (q 7 under 1000: energy 4)
+void gm_bomb_push(int s, float v)
+{
+    WorkModule(0, v, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x7);
+}
+
+// every frame (gm_bomb_update), st his status: find the fighters whose shield the explosion hit (guard damage 0x1E and
+// in hitlag: hit just now; in front of him within gm_bomb_reach, on his level), then each frame while it is in guard
+// damage: slide it to gm_bomb_ex (0.15 x the distance left, 0.8 - 3 a frame, Sephiroth's forward smash push; stopped
+// there, or where it stops moving: a ledge) and set its stun to his frames to arrive - gm_bomb_lead(). Slot state in
+// his own variables (0x0F000380 + n, docs/acmd-extra-commands.md New_Var): 0x0F0003A0 + s its X last frame,
+// 0x0F0003A8 + s 0 found / 1 sliding / 2 stopped
+void gm_bomb_track(int st)
+{
+    int s;
+    int bit;
+    int ps;
+    int n;
+    float x;
+    float y;
+    float hs;
+    float rem;
+    float v;
+    float tx;
+    float f;
+    if (gm_bomb_mask == 0 && gm_bomb_mwin <= 0)
+    {
+        return;
+    }
+    if (st != 0x1)
+    {
+        // he stopped walking (or was hit, jumped ...): they get the game's own stun back, what is left of it
+        n = gm_bomb_nat - gm_bomb_el;
+        if (n < 0)
+        {
+            n = 0;
+        }
+        s = 0;
+        bit = 0x1;
+        while (s < 0x8)
+        {
+            if (gm_bomb_mask & bit)
+            {
+                if (WorkModuleF(0, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x2) == 30.0f)
+                {
+                    gm_bomb_push(s, 1000.0f + (float)n);
+                }
+            }
+            s += 1;
+            bit = bit * 0x2;
+        }
+        gm_bomb_mask = 0;
+        gm_bomb_mwin = 0;
+        return;
+    }
+    s = 0;
+    bit = 0x1;
+    while (s < 0x8 && gm_bomb_mwin > 0)
+    {
+        x = WorkModuleF(0, 0x0f000020 + 0x4 * s);
+        y = WorkModuleF(0, 0x0f000021 + 0x4 * s);
+        if ((gm_bomb_mask & bit) == 0 && WorkModuleF(0, 0x0f000023 + 0x4 * s) != 0.0f
+            && (x != PostureModuleF(0x1) || y != PostureModuleF(0x2))
+            && WorkModuleF(0, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x2) == 30.0f && WorkModuleF(0, 0x0f00005b + 0x8 * s) != 0.0f
+            && (x - PostureModuleF(0x1)) * gm_bomb_lr >= 0.0f && (x - PostureModuleF(0x1)) * gm_bomb_lr < gm_bomb_reach
+            && func_13(y - gm_bomb_ey) < 8.0f)
+        {
+            gm_bomb_mask = gm_bomb_mask + bit;
+            WorkModule(0, x, 0x0f0003a0 + s);
+            WorkModule(0, 0.0f, 0x0f0003a8 + s);
+        }
+        s += 1;
+        bit = bit * 0x2;
+    }
+    if (WorkModuleF(0, 0x0f000043) == 0.0f)
+    {
+        if (gm_bomb_mwin > 0)
+        {
+            gm_bomb_mwin -= 1;
+        }
+        gm_bomb_el += 1;
+    }
+    if (gm_bomb_mask == 0)
+    {
+        return;
+    }
+    f = MotionModuleF(0x1);
+    s = 0;
+    bit = 0x1;
+    while (s < 0x8)
+    {
+        if (gm_bomb_mask & bit)
+        {
+            if (WorkModuleF(0, 0x0f000023 + 0x4 * s) == 0.0f || WorkModuleF(0, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x2) != 30.0f)
+            {
+                gm_bomb_mask = gm_bomb_mask - bit; // out of guard damage (it can act), or gone
+            }
+            else
+            {
+                x = WorkModuleF(0, 0x0f000020 + 0x4 * s);
+                hs = WorkModuleF(0, 0x0f00005b + 0x8 * s);
+                ps = (int)WorkModuleF(0, 0x0f0003a8 + s);
+                rem = (gm_bomb_ex - x) * gm_bomb_lr;
+                if (ps != 0x2 && hs == 0.0f)
+                {
+                    if (rem <= 0.5f || ps == 0x1 && func_13(x - WorkModuleF(0, 0x0f0003a0 + s)) < 0.05f)
+                    {
+                        ps = 0x2; // there, or it stopped short (a ledge, a wall): held where it is
+                        gm_bomb_push(s, 0.0f);
+                    }
+                    else
+                    {
+                        v = rem * 0.15f;
+                        if (v > 3.0f)
+                        {
+                            v = 3.0f;
+                        }
+                        if (v < 0.8f)
+                        {
+                            v = 0.8f;
+                        }
+                        ps = 0x1;
+                        gm_bomb_push(s, v * gm_bomb_lr);
+                    }
+                    WorkModule(0, (float)ps, 0x0f0003a8 + s);
+                    WorkModule(0, x, 0x0f0003a0 + s);
+                }
+                tx = x;
+                if (ps != 0x2 && rem > 0.0f)
+                {
+                    tx = gm_bomb_ex; // still sliding: where it will stop
+                }
+                n = gm_bomb_eta(f, (tx - PostureModuleF(0x1)) * gm_bomb_lr - gm_bomb_near()) - gm_bomb_lead();
+                if (n < 0)
+                {
+                    n = 0;
+                }
+                if (n > gm_bomb_cap())
+                {
+                    n = gm_bomb_cap();
+                }
+                gm_bomb_push(s, 1000.0f + (float)n);
+            }
+        }
+        s += 1;
+        bit = bit * 0x2;
+    }
 }

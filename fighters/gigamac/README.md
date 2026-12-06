@@ -511,6 +511,202 @@ final one).
 - Ground correction 2 on the MOTION-kinetic walk (that he stops cleanly at the edge, how the blocked step looks).
 - The sound ids' tiers by ear; the full-charge flicker in every status.
 
+## GigaMac v9: explosions push the way he walks; a shield is held until he arrives
+
+Built on v8 (its executable, `main.pac` and `fighter_param.bin` unchanged). Only `gigamac.mscsb` changes. The user's
+words: "Giga Mac's explosions should also have high shieldstun and push toward the direction that he's walking in so
+that if he continues walking, he'll end up right next to the opponent a few frames after they can act".
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/gigamac/gigamac.c -o gigamac.mscsb
+    python3 tools/gigamac_bomb_msc_test.py gigamac.mscsb      (135 checks: v8's, the facing, the v9 timing table)
+
+### The push direction: facing restriction 3
+
+All three hitboxes (main, sourspot, windbox) now use facing restriction 3 (v8 used 5: away from the centre). The
+angles are kept: 361 / 45 for the main hitbox, 361 / 40 for the sourspot, 20 for the windbox. They now count from his
+facing, so a hit or a shield is pushed the way he walks, whichever side of him the opponent is on.
+
+From the exe (base 0dd953f0):
+- **The side function.** It is `0x02C22684` (DamageModule vt +0x54, vtable `0x1012B71C`). The shield-hit handler
+  also calls it directly (`0x02E35AC4`). It switches on the attack data's facing restriction (+0x4F) and returns the
+  victim's LR:
+  - 0: by position (the attacker's AttackModule vt +0x15C x against the victim's x).
+  - 1: by the attack's speed (vt +0x17C -> +0x5C); falls back to 0 when that is about 0.
+  - 2: the victim's own LR.
+  - **3: minus the attacker's LR** (AttackModule vt +0x29C = `0x02C09870` -> +0xB0).
+  - 4 and 6: plus the attacker's LR.
+  - 5: the hitbox's centre (vt +0x174) against the victim's x.
+  - 7: -1. 8: +1.
+- **Where the attacker's LR comes from.** AttackModule +0xB0 is his facing. It is written every frame at
+  `0x02C09A94` by `0x02C09908`, which the fighter's update calls at `0x02E40D74`. Its source is the update record
+  +0xC, filled at `0x02E40CC8` from the fighter's vt +0x244 (facing).
+- **The launch.** The hit info keeps that LR at +0xAC (`0x02C22B9C`). The launch's vx = speed x cos(angle) x -LR
+  (`0x02C257A0`, `fneg`). With restriction 3 that is +his facing.
+- **On a shield.** The handler stores the LR at fighter +0x756C (negated for restriction 6, `0x02E35AC8` -
+  `0x02E35ADC`). It is copied to WorkModule float 0x100000C at `0x02E362A0`, and func_460 pushes along -(that).
+  That is again his facing.
+- **The spreadsheet.** `Sm4sh_params__Facing_Restriction.csv` describes the victim's resulting facing: 3 is "opposite
+  to the attacker's facing", so the victim faces him and is launched away from him the way he faces. 4 ("same", as
+  back airs) would face them away from him. This matches the code.
+
+### Shield stun, pushback and hitlag: the game's formulas
+
+| what | formula | where |
+|---|---|---|
+| hitlag | int((damage x 0.3846154 + 5) x mul), max 30 (battle_object +0x90 / +0x94 / +0x8C at `[0x102FDC70]`); 0 for a no-hitlag hitbox (data +0x52) | `0x02C26724` via `0x02C2678C` (r6 = 1) |
+| hitlag on a shield | if mul > 1: max(0.8 x mul, 1) (fighter_param_common 0xD34) | shield handler `0x02E35794` |
+| what the victim's MSC is handed | the frame's highest damage at fighter +0x7568 (`0x02E35AA0`) -> WorkModule float 0x100000B (`0x02E36290`); the LR as above (0x100000C) | `0x02E35794` |
+| projectile flag | 0x20000075 is set only for weapon / item records (category 1 / 4); a fighter's hitbox (his) is not a projectile | `0x02E35900` - `0x02E35A64` |
+| shield stun | int(damage x 0.58 (0x20000CC) [x 0.5 projectile, 0x20000CE] [x 0.66 power shield, 0x20000D7] + 4 (0x20000CD)) -> work int 0x11000009 | the victim's func_460 |
+| the stun's count | func_415 takes 1 a frame out of hitstop; func_414 leaves guard damage at 0 (to Guard 0x1C if the shield is held, else GuardOff 0x1D) | func_414 / func_415 |
+| pushback | min(unrounded stun part x 0.09 (0x20000D0) [x 0.15 power shield], 1.3 (0x20000D1)) x -(0x100000C): energy 4 type 0xB (`KineticModule(0xe, 4, 0xb, v, ...)`) | func_460 |
+| pushback's brake | ground_brake (fighter_param 7) x common 0x2000121 (1.0) a frame; reset `0x02E83AA8` (type 0xB case `0x02E83EFC`), update `0x02E84348` -> `0x02C4E030` | energy vtable `0x1012C4D0` |
+| attacker side | the same hitlag (with the shield rule when record +0x23 == 2) -> fighter +0x7550; his own pushback (+0x755C = damage): energy 4 at -(damage x 0.04 + 0.025) x +0x7560, under status-flag conditions (`0x02E371A0` - `0x02E37208`) | `0x02E36860` - `0x02E36B90` |
+
+The game's own values for the explosion (Mario, ground_brake 0.045):
+
+| charge | hitbox | damage | shield damage (x1.19) | hitlag | stun | pushback speed (distance) |
+|---|---|---|---|---|---|---|
+| 0 | main | 6.0 | 7.1 | 7 | 7 | 0.67 (5.4) |
+| 0 | sourspot | 3.6 | 4.3 | 6 | 6 | 0.55 (3.6) |
+| 300 | main | 18.0 | 23.8 | 11 | 14 | 1.30 (19.4) |
+| 300 | sourspot | 10.8 | 15.2 | 9 | 10 | 0.92 (9.9) |
+| 600 | main | 30.0 | 45.2 | 16 | 21 | 1.30 (19.4) |
+| 600 | sourspot | 18.0 | 30.9 | 11 | 14 | 1.30 (19.4) |
+| 900 | main | 42.0 | 70.2 (breaks) | 21 | 28 | 1.30 (19.4) |
+| 900 | sourspot | 25.2 | 50.2 (breaks) | 14 | 18 | 1.30 (19.4) |
+
+These are far too short for him to reach them: a step is 50 frames, plus a 20-frame pause. So v9 sets both from MSC.
+
+### The mechanism (`gm_bomb_shield_start` / `gm_bomb_track`; no exe change)
+
+The tool is the base exe's position variables (docs/position-variables.md, `tools/position_vars_cave.py`;
+`position_vars_test` passes on base 0dd953f0). Every fighter slot's x / y / facing, hitstop and status can be read, and
+its q7 can be written (`0x0F0000A0 + 8 x (slot + 3) + 7`):
+- **1000 + n** sets its shield stun left (work int 0x11000009) to n. Sephiroth's `edge_s4_push` uses this, and it
+  worked in game (fighters/edge/README.md, test 153).
+- **A value under 1000** makes its energy 4 again with that speed: the guard-damage pushback, as func_460 makes it.
+
+**At the explosion** (`gm_bomb_go` -> `gm_bomb_shield_start`):
+- It records his facing, his y, and the push's end: ex = his x + `gm_bomb_far()` along his facing.
+- `gm_bomb_far()` = one step (46.4333, `tools/gigamac_walk.py` STEP_DIST) + `gm_bomb_near()` (12).
+- It records the reach: 1.5 x the radius (the windbox) + 20.
+- It records the game's own stun for the main hitbox: `gm_bomb_nat`.
+
+**Finding the shields** (`gm_bomb_track`, from the per-frame hook `func_82`, which runs during hitlag too). For his
+first 4 frames out of hitstop after the explosion, a slot is tracked when all of these hold:
+- It is present and is not him.
+- It is in guard damage (status 0x1E = 30) and in its hitlag.
+- It is in front of him, within the reach.
+- It is within 8 of his y.
+
+So only this explosion's shield hits are tracked. Fighters behind him, on a platform, or already in guard damage from
+something else are left to the game.
+
+**Every frame**, for each tracked slot:
+- **The push.** Out of its hitlag, its pushback energy is rewritten to clamp(0.15 x the distance left, 0.8, 3) along
+  his facing, until it is within 0.5 of ex. It is also held (speed 0) if it stopped short: a ledge or a wall.
+- **The stun.** Its stun left is set to (his frames until his centre is `gm_bomb_near()` from theirs) - `gm_bomb_lead()`
+  (4), clamped to [0, 120]. While it is still sliding, the target is ex; after that it is where it actually is.
+- **His frames until arrival.** `gm_bomb_eta` walks his motion forward:
+  - The step's eased displacement is d(u) = (1 - cos πu) / 2 x 46.4333.
+  - Its inverse is `gm_bomb_frame`, via atan2(sqrt(1 - x^2), x).
+  - Steps run at the step rate he is actually walking at (`gm_bomb_rate`, measured from the motion frame each step
+    frame), and pauses at 1.0.
+  - So it follows the stick: full tilt, half tilt, or a change mid-way.
+- **When it ends.** It stops tracking a slot that leaves guard damage (it can act) or is gone.
+
+**If he stops walking** (WalkBrake, a turn, a jump, getting hit ...), every tracked shield still in guard damage
+gets the game's own stun back, minus what has passed: max(0, nat - elapsed). Then it can act as it normally would.
+
+**"Right next to"** = centres 12 apart. That is his chest's front (~6: 4.7 x 1.09 + 0.9) plus a mid-size fighter's
+half body (~6). Bigger or smaller fighters end up a little closer or further apart, body to body.
+
+With his walk, an explosion at a foot plant puts the shield one step + 12 ahead. His next foot plant (the next
+explosion's) is one step on, so it comes 12 from it. The stun set at full tilt is 66 (70 frames to the plant - 4).
+At half tilt it is 115. Both are far above the game's 6 - 28.
+
+### Timing (`tools/gigamac_bomb_msc_test.py`: the MSC run with a mock shielder, both update orders)
+
+Mario shields x0 in front of him (centre to centre) when his foot plants. Frames count from the start of the walk:
+the explosion is at frame 48.
+- **acts**: Mario's first frame out of guard damage.
+- **arrives**: the first frame Giga Mac's centre is 12 or less from Mario's.
+- **arrive - act**: the "gm first" / "victim first" update orders.
+
+| tilt | charge | x0 | hitbox | hitlag | pushed to (x) | stun set | acts | arrives | arrive - act | gap when it acts | gap at his next plant (frame) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1.0 | 0 | 1 | main | 7 | 103.4 | 66 | 121 | 125 | 4 / 3 | 14.4 | 11.8 (125) |
+| 1.0 | 0 | 12 | main | 7 | 103.1 | 66 | 121 | 125 | 4 / 3 | 14.1 | 11.5 (125) |
+| 1.0 | 0 | 15.2 | sour | 6 | 103.1 | 66 | 120 | 124 | 4 / 3 | 14.1 | 11.6 (124) |
+| 1.0 | 300 | 1 | main | 11 | 103.4 | 66 | 125 | 129 | 4 / 3 | 14.4 | 11.8 (129) |
+| 1.0 | 300 | 20 | main | 11 | 103.6 | 66 | 126 | 130 | 4 / 3 | 13.9 | 12.0 (129) |
+| 1.0 | 300 | 30 | sour | 9 | 103.1 | 66 | 123 | 127 | 4 / 3 | 14.1 | 11.5 (127) |
+| 1.0 | 600 | 1 | main | 16 | 103.4 | 66 | 130 | 134 | 4 / 3 | 14.4 | 11.8 (134) |
+| 1.0 | 600 | 30 | main | 16 | 103.1 | 66 | 130 | 134 | 4 / 3 | 14.1 | 11.5 (134) |
+| 1.0 | 600 | 43.9 | sour | 11 | 103.7 | 66 | 126 | 130 | 4 / 3 | 14.0 | 12.1 (129) |
+| 1.0 | 660 | 20 | main | 17 | 103.6 | 66 | 132 | 136 | 4 / 3 | 13.9 | 12.0 (135) |
+| 1.0 | 660 | 46.8 | sour | 12 | 103.2 | 66 | 126 | 130 | 4 / 3 | 14.2 | 11.6 (130) |
+| 0.5 | 0 | 12 | main | 7 | 102.8 | 115 | 212 | 216 | 4 / 3 | 13.1 | 11.5 (217) |
+| 0.5 | 300 | 20 | main | 11 | 103.3 | 115 | 218 | 222 | 4 / 3 | 12.9 | 12.0 (221) |
+| 0.5 | 600 | 30 | main | 16 | 102.8 | 115 | 221 | 225 | 4 / 3 | 13.1 | 11.5 (226) |
+| 0.5 | 660 | 45 | sour | 12 | 103.0 | 115 | 218 | 222 | 4 / 3 | 13.0 | 11.7 (222) |
+
+Over all 38 cases in the test (5 charges x up to 6 distances x 2 tilts x 2 orders), he arrives 3 - 4 frames after
+it can act. When it acts he is 12.9 - 14.4 away, and at his next plant he is 11.5 - 12.2 away. The same holds for a
+low-traction shielder (ground_brake 0.024).
+
+From charge ~670 the main hitbox breaks a full shield; from ~900 the sourspot does too. A broken shield isn't in
+guard damage, so it isn't tracked.
+
+Everything counts from his hitlag: the explosion's hitlag (6 - 17 frames) holds both of them, so a bigger charge only
+shifts the table later.
+
+### The next explosion (his next foot plant)
+
+- **The charge.** Walking neither builds the charge nor drops it, and the explosion reset it, so the next one is
+  always the minimum: main 4.5, sourspot 6.08, windbox 6.75.
+- **His arrival.** At full tilt he arrives at that plant, or 1 frame after it, with centres 11.5 - 12.2 apart.
+- **If it is still shielding** (it may have held shield through its 3 - 4 free frames), the sourspot reaches Mario's
+  full shield (9.6). It is hit again, tracked again, pushed one more step on, and stunned until his next arrival. A
+  held shield is walked across the stage this way. It gets 3 - 4 frames between explosions to act: jump, roll, an
+  out-of-shield option, or dropping shield. Each hit is 4.3 shield damage, so a full shield takes ~11 of them.
+- **If it dropped its shield and stays there**, its body (half width ~4 for Mario) is 7.5 - 8.2 from his centre.
+  That is past the sourspot (6.08) and the windbox (6.75), so the minimum explosion misses it. A fighter whose half
+  width is over ~6 (Bowser, DK, Ganondorf ...) gets hit by the sourspot (3.6 %, launched forward).
+
+### Hit, not shielded (not redesigned; formulas from battle_object, not run in game)
+
+Launched along his facing. Take charge 0 at 0 % (main hitbox, 6 %, knockback ~57, weight 100):
+- A grounded 361 under 60 knockback gives angle 0, so it slides along the ground.
+- Hitstun is int(57 x 0.4) - 1 = 22. Launch speed is 57 x 0.03 = 1.71, slowing by 0.051 a frame.
+- Hitlag is 7 frames, then 22 frames of hitstun. Over that time it slides ~25.8 further ahead (still moving at ~0.59).
+- Meanwhile he has finished his step and is 4 frames from the end of his pause.
+- So when it can act, its centre is ~30 ahead of his (from ~6 at the explosion). He comes within 12 about 29 frames
+  later, if it doesn't move.
+
+From about charge 300 the angle is 45, and the higher knockbacks send it much further. So the hit case doesn't line up
+with his walk the way the shield case does, and it isn't meant to.
+
+### Not confirmed in game (v9)
+
+- **Facing restriction 3 in game**: a hit and a shield pushed the way he faces, from either side. The code and the
+  spreadsheet agree.
+- **The q7 speed write (< 1000)** has not been used in game yet: the position-vars cave's pushback remake. The stun
+  write (>= 1000) is the one Sephiroth's test 153 confirmed.
+- **The timing is the MSC's own, run against a mock shielder.** Not modelled:
+  - the frame order between his hook and their status (±1 frame, both orders are in the table);
+  - the game's shield decay during a long stun (the shield shrinks while held; the test uses a full shield);
+  - his own pushback on a shield, if any applies in Walk (MOTION kinetic). It would shift him back a little and make
+    him arrive later, not earlier.
+- **"Next to" = centres 12** is an estimate from the bone sizes. Mario-size fighters were the target.
+- **A wall, a ledge or a slope in the push.** A shield that stops short is held where it stops, and its stun is
+  counted to that spot. Whether guard-damage pushback can carry it off a ledge hasn't been checked; if it can, it
+  falls out of guard damage and is no longer tracked.
+- **The damage the victim is handed** (+0x7568) may include the 1v1 multiplier; the natural stun (only used when he
+  stops walking) assumes the hitbox's own value.
+- **Two Giga Macs** share these globals (as v8's charge does: the MSC's globals are per script file).
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

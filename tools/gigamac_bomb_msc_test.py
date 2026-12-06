@@ -5,6 +5,13 @@ modules mocked:
 
   python3 tools/gigamac_bomb_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] [FIGHTER_PARAM.bin]
 
+v9 (README "GigaMac v9"): every hitbox facing restriction 3 (launched / a shield pushed the way he faces); the shields an
+explosion hits: found (guard damage 0x1E, in hitlag, in front, on his level), slid one step + gm_bomb_near() on from
+where he stood (the position variables' q 7 speed writes) and their shield stun held (q 7, 1000 + n) until he is
+gm_bomb_lead() frames from arriving; the release (the game's own stun back) when he stops walking; and the timing table:
+a world run frame by frame (the game's hitlag / shield stun / pushback formulas for the opponent, his compiled MSC for
+him, both update orders) giving, per charge and start distance, the frames between their stun's end and his arrival.
+
 - the charge (gm_bomb_update, every frame from func_82): +1 a frame in every grounded status but Walk (Wait, Dash,
   Run, TurnDash, TurnRun, RunBrake, rolls / spot dodge, attacks and their charge, specials, grabs, shield, landing,
   a non-tumble ground flinch), capped at 1200 (20 s); Walk neither builds nor drops it; set to 0 by any air status
@@ -28,6 +35,7 @@ modules mocked:
   6th value) 0 (the game's power 1.0: never staled), Dash / Run unchanged (3).
 Exit 1 on a failure.
 """
+import math
 import os
 import sys
 
@@ -342,7 +350,7 @@ def table_checks(s):
             good = v is not None and abs(v['dmg'] - w['dmg']) < 1e-3 and v['ang'] == w['ang'] and \
                 v['kbg'] == w['kbg'] and v['fkb'] == w['fkb'] and v['bkb'] == w['bkb'] and \
                 abs(v['r'] - w['r']) < 1e-3 and abs(v['y'] - w['y']) < 1e-3 and v['sd'] == w['sd'] and \
-                v['lvl'] == w['lvl'] and v['sd'] >= 0 and v['part'] == 0 and v['bone'] == 0 and v['facing'] == 5 and \
+                v['lvl'] == w['lvl'] and v['sd'] >= 0 and v['part'] == 0 and v['bone'] == 0 and v['facing'] == 3 and \
                 v['team'] == 0 and abs(v['y2'] - v['y'] - 0.01 * SCALE) < 1e-3
             if i == 2:
                 good = good and v['flinchless'] == 1 and v['nohitlag'] == 1 and v['nogfx'] == 1 and \
@@ -432,6 +440,316 @@ def pre_checks(s):
                   d is not None and d[6] == 0, str(d))
 
 
+# ---------------------------------------------------------------- v9: the shields an explosion hits
+# The game's formulas (README "GigaMac v9", addresses there): hitlag on a shield (0x02C2678C via 0x02E358E0 / the
+# attacker's 0x02E3691C): int((damage x 0.3846154 + 5) x hitlag mul), at most 30 (battle_object 35 - 37); the shield
+# stun (the shielder's func_460): int(damage x 0.58 + 4) (common 0x20000CC / 0x20000CD), counted down by func_415 in
+# frames out of hitstop, func_414 leaving guard damage when it is 0; the pushback (func_460): min(that unrounded x 0.09,
+# 1.3) (0x20000D0 / 0x20000D1) the way the side function gives (-(0x100000C)), energy 4 type 0xB (0x02E83EFC: brake =
+# its ground_brake (fighter_param 7) x common 0x2000121 (1.0)); shield damage (damage + ShieldDamage) x 1.19 against 50.
+NEAR, LEAD, CAP = 12.0, 4, 120
+MARIO_BRAKE, MARIO_SHIELD = 0.045, 9.24 * (0.15 + 1.05 * 0.85)   # fighter_param 7 / 0x2D (x full-HP size, func_456)
+LOW_BRAKE = 0.024                                                 # the lowest ground_brake (fighter_param 7)
+
+
+def hitlag(dmg):
+    return min(30, int(dmg * 0.3846154 + 5.0))
+
+
+def nat_stun(dmg):
+    return int(dmg * 0.58 + 4.0)
+
+
+def nat_push(dmg):
+    return min((dmg * 0.58 + 4.0) * 0.09, 1.3)
+
+
+def walk_dist(f):
+    """his displacement from motion frame 0 to f (unwrapped): tools/gigamac_walk.py body_z x scale"""
+    c = GW.cycle()
+    k = int(f // c)
+    u = (f - c * k) / GW.STEP_FRAMES
+    return GW.STEP_DIST * (k + 1 if u >= 1 else k + GW.ease(u))
+
+
+class World(Game):
+    """Game + another fighter (slot 1; Giga Mac is slot 0) for the position variables, MathF, PostureModuleF"""
+    def __init__(self, params):
+        Game.__init__(self, params)
+        self.w[0x20000CC], self.w[0x20000CD] = 0.58, 4.0
+        self.x, self.y, self.lr, self.hs = 0.0, 0.0, 1.0, False
+        self.v = dict(x=30.0, y=0.0, lr=-1.0, status=0x1C, hs=0, stun=0, vx=0.0, brake=MARIO_BRAKE, here=True)
+        self.writes = []          # (frame, 'stun' / 'speed', value) of q 7 on slot 1
+        self.t = 0
+
+    def sys(self, sid, a):
+        f = i2f
+        v = self.v
+        if sid == 0xA:                                             # MathF
+            if a[0] == 0:
+                return f2i(math.sqrt(max(0.0, f(a[1]))))
+            if a[0] == 1:
+                return f2i(math.atan2(f(a[1]), f(a[2])))
+            if a[0] == 4:
+                return f2i(math.cos(f(a[1])))
+            if a[0] == 5:
+                return f2i(math.sin(f(a[1])))
+        if sid == 0x15 and len(a) == 1:                            # PostureModuleF(0 lr / 1 x / 2 y / 3 z)
+            return f2i({0: self.lr, 1: self.x, 2: self.y, 3: 0.0}[a[0]])
+        if sid == 0x17 and len(a) == 2 and a[0] == 0 and 0x0F000000 <= a[1] < 0x0F000400:
+            i = a[1]
+            if 0x0F000380 <= i < 0x0F0003C0:
+                return f2i(self.w.get(i, 0.0))
+            slots = {0: (self.x, self.y, 0.0, self.lr), 1: (v['x'], v['y'], 0.0, v['lr'] if v['here'] else 0.0)}
+            if 0x0F000020 <= i < 0x0F000040:
+                sl, n = divmod(i - 0x0F000020, 4)
+                return f2i(slots[sl][n] if sl in slots else 0.0)
+            if i == 0x0F000043:
+                return f2i(1.0 if self.hs else 0.0)
+            if i == 0x0F00005B + 8:                                # slot 1 (target 4): hitstop
+                return f2i(1.0 if v['hs'] > 0 else 0.0)
+            if i == 0x0F0000A0 + 8 * 4 + 2:                        # slot 1: status
+                return f2i(float(v['status']))
+            if i == 0x0F0000A0 + 8 * 3 + 2:                        # slot 0 (him): Walk
+                return f2i(1.0)
+            return f2i(0.0)
+        if sid == 0x16 and len(a) == 3 and a[0] == 0 and 0x0F000000 <= a[2] < 0x0F000400:
+            i, val = a[2], f(a[1])
+            if 0x0F000380 <= i < 0x0F0003C0:
+                self.w[i] = val
+            elif i == 0x0F0000A0 + 8 * 4 + 7:                      # slot 1: q 7
+                if val >= 1000.0:
+                    v['stun'] = int(val - 1000.0)
+                    self.writes.append((self.t, 'stun', v['stun']))
+                else:
+                    v['vx'] = val
+                    self.writes.append((self.t, 'speed', val))
+            elif 0x0F0000A0 <= i < 0x0F000100 and (i - 0x0F0000A0) % 8 == 7:
+                self.writes.append((self.t, 'other', i))
+            return 0
+        return Game.sys(self, sid, a)
+
+    def victim_frame(self):
+        """the shielder's update: hitstop, else func_415's count down, its energy 4 (speed, then the brake), func_414"""
+        v = self.v
+        if v['status'] != 0x1E:
+            return
+        if v['hs'] > 0:
+            v['hs'] -= 1
+            return
+        if v['stun'] > 0:
+            v['stun'] -= 1
+        v['x'] += v['vx']
+        sp = abs(v['vx']) - v['brake']
+        v['vx'] = math.copysign(sp, v['vx']) if sp > 0 else 0.0
+        if v['stun'] == 0:
+            v['status'] = 0x1C        # Guard (shield held): it can act from the next frame
+
+
+def shield_run(path, cpath, p, charge, x0, stick=1.0, order='gm', brake=MARIO_BRAKE, stop_at=None, frames=420):
+    """Giga Mac walks from motion frame 0 with this charge; the opponent shields x0 in front (centre to centre). Returns
+    a dict: the hitbox that hit its shield (or None), hitlag, the game's stun / push, the q 7 writes, the frame it can act
+    (first frame out of guard damage), his arrival (first frame his centre is NEAR or less from theirs), the gaps."""
+    s = Sim(path, cpath, p)
+    g = World(p)
+    s.vm.game = s.g = g
+    v = g.v
+    v['x'], v['brake'] = x0, brake
+    s.gset('gm_bomb_t', charge)
+    s.enter_walk(stick)
+    out = dict(hit=None, act=None, arr=None, plant2=None, gap_act=None, gap_plant2=None, writes=None)
+    unw, gm_hs, t, plants = 0.0, 0, 0, 0
+    x_start = 0.0
+    while t < frames:
+        g.t = t
+        g.x = x_start + walk_dist(unw)
+        gap = v['x'] - g.x
+        if out['hit'] is not None and gap > NEAR + 1.0:
+            out['away'] = True                          # pushed away from him (a shield hit close starts nearer)
+        if out['arr'] is None and out.get('away') and gap <= NEAR:
+            out['arr'] = t
+        if v['status'] != 0x1E and out['hit'] is not None and out['act'] is None and v['hs'] == 0 and v.get('was') == 0x1E:
+            out['act'], out['gap_act'] = t, gap
+        v['was'] = v['status']
+        g.hs = gm_hs > 0
+        if order == 'victim':
+            g.victim_frame()
+        s.update(0x1)                                   # his per-frame hook (charge, glow, the shield tracker)
+        new = []
+        if gm_hs > 0:
+            gm_hs -= 1
+        else:
+            na, before, nch = len(g.attacks), len(g.rates), len(g.changes)
+            f0 = g.frame
+            s.call('gm_walk_exec')
+            new = [a for _f, a in g.attacks[na:] if a[0] == 0x272C]
+            rate = g.rates[-1] if len(g.rates) > before else 1.0
+            g.frame = g.changes[-1][1] if len(g.changes) > nch else g.frame + rate
+            unw += g.frame - f0 if g.frame >= f0 else GW.n_frames() - f0 + g.frame
+        if order == 'gm':
+            g.victim_frame()
+        if new:
+            plants += 1
+            b = boxes([(0, a) for a in new])
+            if plants == 2:
+                out['plant2'], out['gap_plant2'] = t, v['x'] - g.x
+                out['plant2_status'] = v['status']
+                out['plant2_reach'] = (b[0]['r'], b[1]['r'], b[2]['r'])
+            if plants == 1:
+                v['x'] = g.x + x0 * g.lr                    # it shields x0 in front of him when his foot plants
+                d = abs(v['x'] - g.x)
+                hit = 0 if d <= b[0]['r'] + MARIO_SHIELD else 1 if d <= b[1]['r'] + MARIO_SHIELD else None
+                if hit is not None:
+                    dmg, sd = b[hit]['dmg'], b[hit]['sd']
+                    out.update(hit=hit, dmg=dmg, sd=sd, shield=(dmg + sd) * 1.19, hl=hitlag(dmg),
+                               stun=nat_stun(dmg), push=nat_push(dmg), x_hit=v['x'], t_hit=t)
+                    if (dmg + sd) * 1.19 >= 50.0:
+                        out['breaks'] = True
+                        return out
+                    v.update(status=0x1E, hs=hitlag(dmg), stun=nat_stun(dmg), vx=nat_push(dmg) * g.lr)
+                    gm_hs = hitlag(dmg)
+        if stop_at is not None and t == stop_at:
+            out['stop_writes'] = len(g.writes)
+            s.update(0x2)                               # he leaves Walk (WalkBrake): the tracker lets go
+            out['released'] = g.writes[out['stop_writes']:]
+            return out
+        t += 1
+        if out['arr'] is not None and out['act'] is not None and out['plant2'] is not None:
+            break
+    out['writes'] = g.writes
+    out['x_end'] = v['x']
+    out['mask'] = s.G('gm_bomb_mask')
+    return out
+
+
+def shield_checks(path, cpath, p):
+    print('== v9: an explosion on a shield (Mario: ground_brake %.3f, shield %.2f at full HP; "next to" = centres %g '
+          'apart; lead %d)' % (MARIO_BRAKE, MARIO_SHIELD, NEAR, LEAD))
+    s = Sim(path, cpath, p)
+    for name, want in (('gm_bomb_near', NEAR), ('gm_bomb_stepd', GW.STEP_DIST)):
+        got = s.vm.call(s.fn[name])
+        check('%s() = %g' % (name, want), abs(i2f(got) - want) < 1e-3, '%g' % i2f(got))
+    check('gm_bomb_lead() = %d, gm_bomb_cap() = %d' % (LEAD, CAP),
+          s.vm.call(s.fn['gm_bomb_lead']) == LEAD and s.vm.call(s.fn['gm_bomb_cap']) == CAP)
+    # the MSC's walk model against tools/gigamac_walk.py
+    s.vm.game = s.g = World(p)
+    bad = []
+    for f in (0.0, 10.0, 25.0, 44.0, 49.9, 50.0, 60.0, 70.0, 95.0, 114.0, 125.0, 139.0, 150.0, 184.0, 260.0):
+        got = i2f(s.vm.call(s.fn['gm_bomb_dist'], [f2i(f)]))
+        if abs(got - walk_dist(f)) > 1e-3:
+            bad.append((f, got, walk_dist(f)))
+        back = i2f(s.vm.call(s.fn['gm_bomb_frame'], [f2i(walk_dist(f))]))
+        if abs(walk_dist(back) - walk_dist(f)) > 2e-3 or back > f + 1e-3 and walk_dist(back - 0.05) >= walk_dist(f) - 1e-5:
+            bad.append(('inverse', f, back))
+    check('gm_bomb_dist / gm_bomb_frame: his walk\'s displacement and its inverse (the first frame it is reached)',
+          not bad, str(bad))
+    print('     the game\'s own values per charge (no v9): hitbox | damage | shield dmg (x1.19) | hitlag | stun | '
+          'pushback speed (distance at Mario\'s brake)')
+    for t in (0, 300, 600, 660, 900):
+        s.gset('gm_bomb_t', t)
+        s.g.attacks.clear()
+        s.call('gm_bomb_go')
+        b = boxes(s.g.attacks)
+        for i, nm in ((0, 'main'), (1, 'sourspot')):
+            d, sd = b[i]['dmg'], b[i]['sd']
+            sh = (d + sd) * 1.19
+            pv = nat_push(d)
+            print('     %4d | %-8s | %5.1f | %5.1f %-8s | %2d | %2d | %.2f (%.1f)' % (
+                t, nm, d, sh, '(breaks)' if sh >= 50 else '', hitlag(d), nat_stun(d), pv,
+                sum(max(0.0, pv - MARIO_BRAKE * k) for k in range(60))))
+    # the timing table
+    print('     the timing table (Mario shielding x0 in front; "acts": its first frame out of guard damage; "arrives": his '
+          'first frame %g from it; frames after the explosion, both update orders)' % NEAR)
+    print('     tilt | charge | x0 | hitbox | hitlag | push to | stun set | acts | arrives | arrive - act | gap when it '
+          'acts | gap at his next plant (frame) | next explosion')
+    rows = []
+    for stick in (1.0, 0.5):
+        for charge in (0, 300, 600, 660, 899):
+            r_sour = (4.5 + (47.0 - 4.5) * charge / 1200.0) * 1.35
+            for x0 in sorted({1.0, NEAR, 20.0, 30.0, 45.0, round(r_sour + MARIO_SHIELD - 0.5, 1)}):
+                if x0 > r_sour + MARIO_SHIELD:
+                    continue
+                res = [shield_run(path, cpath, p, charge, x0, stick, order) for order in ('gm', 'victim')]
+                o = res[0]
+                if o['hit'] is None:
+                    continue
+                if o.get('breaks'):
+                    print('     %.1f | %4d | %4.1f | %s | shield breaks ((%.1f + %d) x 1.19 = %.1f)' % (
+                        stick, charge, x0, 'main' if o['hit'] == 0 else 'sour', o['dmg'], o['sd'], o['shield']))
+                    continue
+                d = [r['arr'] - r['act'] if r['arr'] is not None and r['act'] is not None else None for r in res]
+                stun = [w[2] for w in o['writes'] if w[1] == 'stun']
+                nxt = o.get('plant2_reach')
+                reach = ''
+                if nxt and o['gap_plant2'] is not None:
+                    gp = o['gap_plant2']
+                    reach = 'sourspot reaches a held shield: %s, the body (half width 4): %s; windbox the body: %s' % (
+                        'yes' if gp - MARIO_SHIELD <= nxt[1] else 'no', 'yes' if gp - 4.0 <= nxt[1] else 'no',
+                        'yes' if gp - 4.0 <= nxt[2] else 'no')
+                print('     %.1f | %4d | %4.1f | %s | %2d | %5.1f | %3s | %3s | %3s | %s | %5.1f | %5.1f (%s) | %s' % (
+                    stick, charge, x0, 'main' if o['hit'] == 0 else 'sour', o['hl'], o['x_end'],
+                    stun[0] if stun else '-', o['act'], o['arr'], '/'.join(str(x) for x in d),
+                    o['gap_act'] if o['gap_act'] is not None else float('nan'),
+                    o['gap_plant2'] if o['gap_plant2'] is not None else float('nan'), o['plant2'], reach))
+                rows.append((stick, charge, x0, d, o))
+    good = [r for r in rows if all(x is not None and 3 <= x <= 6 for x in r[3])]
+    check('every shield in front (no break, half and full tilt, both orders): he arrives 3 - 6 frames after it can act',
+          len(good) == len(rows) and rows, '%d of %d' % (len(good), len(rows)))
+    check('  and they are within the lead +- 1 (%d - %d; the update order is worth 1)' % (LEAD - 1, LEAD + 1),
+          all(x is not None and LEAD - 1 <= x <= LEAD + 1 for r in rows for x in r[3]))
+    full = [r for r in rows if r[0] == 1.0 and r[4]['plant2'] is not None]
+    check('  at full tilt he arrives at his next foot plant (the explosion\'s), next to it (centres %g +- 1.5 apart)' % NEAR,
+          full and all(abs(r[4]['gap_plant2'] - NEAR) <= 1.5 for r in full if r[2] < GW.STEP_DIST),
+          str([(r[1], r[2], round(r[4]['gap_plant2'], 2)) for r in full]))
+    # a low-traction shielder (ground_brake 0.024) and one that started past the push's end
+    lo = [shield_run(path, cpath, p, 300, x0, 1.0, 'gm', brake=LOW_BRAKE) for x0 in (5.0, 30.0)]
+    check('a low-traction shielder (ground_brake %.3f): the same timing (%s)' % (
+        LOW_BRAKE, ', '.join(str(r['arr'] - r['act']) for r in lo)), all(3 <= r['arr'] - r['act'] <= 6 for r in lo))
+    # what isn't tracked
+    for what, setup in (('behind him', dict(x=-15.0)), ('on a platform above (12 up)', dict(x=20.0, y=12.0))):
+        s2 = Sim(path, cpath, p)
+        g = World(p)
+        s2.vm.game = s2.g = g
+        g.v.update(setup)
+        g.v.update(status=0x1E, hs=10)
+        s2.gset('gm_bomb_t', 300)
+        s2.enter_walk(1.0)
+        s2.call('gm_bomb_go')
+        for _k in range(4):
+            s2.update(0x1)
+        check('a shield %s is not tracked (the game\'s own stun / pushback)' % what, s2.G('gm_bomb_mask') == 0 and
+              not any(w[1] in ('stun', 'speed') for w in g.writes))
+    s2 = Sim(path, cpath, p)
+    g = World(p)
+    s2.vm.game = s2.g = g
+    g.v.update(x=20.0, status=0x1E, hs=0)
+    s2.gset('gm_bomb_t', 300)
+    s2.enter_walk(1.0)
+    s2.call('gm_bomb_go')
+    for _k in range(6):
+        s2.update(0x1)
+    check('a fighter already in guard damage, out of hitlag (not this explosion\'s hit), is not tracked',
+          s2.G('gm_bomb_mask') == 0)
+    # he stops walking: the game's own stun, what is left of it
+    o = shield_run(path, cpath, p, 300, 20.0, 1.0, 'gm', stop_at=48 + 11 + 5)
+    rel = [w for w in o.get('released', []) if w[1] == 'stun']
+    el = 48 + 11 + 5 - o['t_hit'] - o['hl']
+    want = max(0, o['stun'] - el)
+    check('he stops walking 5 frames after the hitlag: it gets the game\'s stun back, what is left (%d - ~%d)' % (o['stun'], el),
+          len(rel) == 1 and abs(rel[0][2] - want) <= 1, str(rel))
+    # the stun / push values written, per charge, at its first written frame
+    print('     written at the first tracked frame (full tilt, x0 20 or the sourspot\'s edge): charge | stun set | '
+          'push speed')
+    for charge in (0, 300, 600):
+        o = shield_run(path, cpath, p, charge, min(20.0, (4.5 + 42.5 * charge / 1200.0) * 1.35 + MARIO_SHIELD - 0.5),
+                       1.0, 'gm')
+        st = [w for w in o['writes'] if w[1] == 'stun']
+        sp = [w for w in o['writes'] if w[1] == 'speed']
+        print('     %4d | %s | %s' % (charge, st[0][2] if st else '-', '%.2f' % sp[0][2] if sp else '-'))
+        check('charge %d: the stun set never above %d, the push speeds 0 - 3 forward' % (charge, CAP),
+              st and all(0 <= w[2] <= CAP for w in st) and sp and all(0.0 <= w[2] <= 3.0 for w in sp))
+
+
 def main():
     a = sys.argv[1:]
     if not a or len(a) > 3:
@@ -447,6 +765,7 @@ def main():
     for stick in (1.0, 0.5):
         armor_checks(Sim(path, cpath, p), stick)
     pre_checks(Sim(path, cpath, p))
+    shield_checks(path, cpath, p)
     print('%d failed' % len(FAILS))
     return 1 if FAILS else 0
 
