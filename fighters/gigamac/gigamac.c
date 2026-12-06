@@ -13845,14 +13845,18 @@ int func_698(int arg0, int arg1, int arg2)
     // v8: ground correction 2 ("cliff stop", every dash attack's): he stops at the edge of the ground he's on (was 3:
     // walks off). The status data's 6th value (the attack log) stays 0: the step explosion is never staled
     StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, arg0, arg1, arg2, 0);
-    StatusModule(0x2713, 0x1, 0, 0x1, 0, 0, 0, 0x1000010, 0, 0x8000000);
+    // v12: the status data's 2nd value (the treaded kind, bits 0x6000 of the data word, handler 0x02E882AC) 0 -> 2:
+    // he can't be footstooled while he walks. The game's can-be-treaded check (fighter vtable 0x10126ED4 ->
+    // 0x02E1D3D4) returns 0 for kind 2 (0x02E1D40C); 1 is a footstool with no reaction (the treaded event 0x02E33420).
+    // Each status's pre writes its own, so it ends with Walk (gm_walk_tread())
+    StatusModule(0x2713, 0x1, gm_walk_tread(), 0x1, 0, 0, 0, 0x1000010, 0, 0x8000000);
     return 0;
 }
 
 int func_699()
 {
     StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0, 0); // WalkBrake: v8 cliff stop too (was 3: slides off)
-    StatusModule(0x2713, 0, 0, 0x1, 0, 0, 0, 0x1000010, 0, 0);
+    StatusModule(0x2713, 0, gm_walk_tread(), 0x1, 0, 0, 0, 0x1000010, 0, 0); // v12: no footstool (the walk's stop)
     return 0;
 }
 
@@ -15729,6 +15733,10 @@ int gm_walk_delay()
 {
     return 20; // v8: 24 -> 20
 }
+
+// v12: Walk's / WalkBrake's treaded kind (StatusModule(0x2713)'s 2nd value, fighters/gigamac/README.md "GigaMac v12"):
+// 0 a footstool with its reaction (vanilla), 1 a footstool with none, 2 no footstool at all
+int gm_walk_tread() { return 2; }
 
 // The walk's exec: Little Mac's (func_767: the stick's walk speed, the animation's rate proportional to it), then in
 // a delay the rate 1.0 whatever the tilt (he stands still: TransN is flat there), and in the last delay's last frame
@@ -38306,6 +38314,8 @@ int   gm_ar_t;         // frames since he ran off
 float gm_ar_dir;       // the way he runs: 1 right, -1 left
 int   gm_ar_out;       // frames in a row the stick hasn't held forward
 int   gm_ar_jump;      // the ground jump out of the air run (Jump's main sets the jump count)
+int   gm_ar_e0;        // v12: 1 while gm_ar_apply holds energy 0 (the motion's own movement) off in Fall's air run
+int   gm_ar_e3;        // v12: 1 while his X is energy 3's air-run speed (family 1: Fall and the moves that keep it)
 
 float gm_ar_speed()      { return gm_dash_v; } // air-run X speed a frame: the dash build-up's (v6; v5: run_speed_max, 2.8)
 float gm_ar_grav_start() { return 0.004f; } // gravity while he barely sinks
@@ -38328,8 +38338,12 @@ void gm_ar_carry_set()
 {
     if (StatusModule(0x1) == 0x2)
     {
-        // world X already: the air run's speed x gm_ar_dir (his facing when he ran off), as gm_ar_apply sets it
-        KineticModule(0x11, 0x3, gm_ar_cv, KineticModuleF(0xb, 0x3));
+        // world X already: the air run's speed x gm_ar_dir (his facing when he ran off), as gm_ar_apply sets it.
+        // v12: on energy 2, the air control (v11 put it on energy 3, which the air kinetic types leave out of his
+        // movement: the jump's set-up gives the X to energy 2 (0x02E7A41C), an aerial's (FALL) the summed speed
+        // (0x02E7B5D0), as the game carries the roll-off's), energy 3's X 0
+        KineticModule(0x11, 0x2, gm_ar_cv, KineticModuleF(0xb, 0x2));
+        KineticModule(0x11, 0x3, 0, KineticModuleF(0xb, 0x3));
     }
     gm_ar_cpend = 0;
 }
@@ -38414,6 +38428,11 @@ void gm_ar_apply()
         return;
     }
     k = gm_ar_family(global4);
+    gm_ar_e3 = 0;
+    if (k == 0x1)
+    {
+        gm_ar_e3 = 0x1;
+    }
     if (k == 0x1 || k == 0x2)
     {
         KineticModule(0xf, 0x1, -gm_ar_g());
@@ -38423,11 +38442,26 @@ void gm_ar_apply()
     {
         // world X: gm_ar_dir is his facing when he ran off (PostureModuleF(0) in gm_ar_leave), the way he runs
         KineticModule(0x11, 0x3, gm_ar_speed() * gm_ar_dir, KineticModuleF(0xb, 0x3));
+        // v12: energy 3 on. The air kinetic types (Fall's FALL 0x13: 0x02E7B5D0) reset energies 0 / 1 / 2 only
+        // (0x02C5474C turns each one it resets on), not 3, and his movement is the sum of the energies that are on
+        // (0x02C508EC): v6 - v11's air-run speed on energy 3 is only his X with it on, as on the ground (Dash / Run's
+        // type 0x6 resets energy 3 alone, 0x02E7AE40)
+        KineticModule(0xb, 0x3);
         // v11: energy 2 (the air control: the stick's drift, up to air_speed_x_stable 1.7) at 0 and off, as Dash /
         // Run hold it at 0 on the ground (gm_dash_set): his X is energy 3's alone, the ground speed (v5 - v10 added
         // the stick's drift on top: the ledge run was up to 1.7 a frame faster than the run)
         KineticModule(0x11, 0x2, 0, KineticModuleF(0xb, 0x2));
         KineticModule(0xc, 0x2);
+        if (global4 == 0xe)
+        {
+            // v12: energy 0 (the motion's movement) off in Fall's air run. FALL resets it on (type 4) and its update
+            // (0x02E823F0) moves him by the playing motion's TransN: the air run plays the Run motion, whose TransN
+            // moves 2.68 a frame (x his 1.09 scale: 2.92), so v5 - v11 ran off ledges at a fixed 2.92 a frame
+            // whatever the dash, the build-up or the stick (the user's "set speed")
+            KineticModule(0x11, 0, 0, 0);
+            KineticModule(0xc, 0);
+            gm_ar_e0 = 0x1;
+        }
     }
     if (k == 0x4)
     {
@@ -38467,7 +38501,17 @@ void gm_ar_stop(int restore)
     }
     gm_ar_on = 0;
     gm_ar_out = 0;
+    if (StatusModule(0x1) == 0x2 && gm_ar_e3)
+    {
+        // v12: the air run's X (energy 3's, as set this frame) handed to energy 2, the air control (as the game's own
+        // Run -> Fall does: FALL's set-up puts the summed X there), energy 3's X 0: from here the air's own friction /
+        // cap / stick act on it (not after a special that moves him itself: family 2 / 3)
+        KineticModule(0x11, 0x2, KineticModuleF(0xa, 0x3), KineticModuleF(0xb, 0x2));
+        KineticModule(0x11, 0x3, 0, KineticModuleF(0xb, 0x3));
+    }
+    gm_ar_e3 = 0;
     KineticModule(0xb, 0x2); // v11: the air control back on (gm_ar_apply turns it off in the air run)
+    gm_ar_e0_back();
     if (global64 == 0) // the roll-off's own lift stays its own (and the momentum carried out of the air run, v11)
     {
         WorkModule(0x2711, 0x20000044);
@@ -38476,6 +38520,19 @@ void gm_ar_stop(int restore)
     {
         KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
         KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+    }
+}
+
+// v12: energy 0 (the motion's movement) back on once the air run has ended and the Run motion is no longer playing (the
+// let-go / fast fall's Fall motion doesn't move him; with the Run motion on it would move him its 2.92 a frame). A status
+// change drops the mark (gm_ar_shift): the new status's kinetic set-up decides
+void gm_ar_e0_back()
+{
+    if (gm_ar_e0 && !gm_ar_on && MotionModule(0x7) != 0x12)
+    {
+        KineticModule(0x11, 0, 0, 0);
+        KineticModule(0xb, 0);
+        gm_ar_e0 = 0;
     }
 }
 
@@ -38496,6 +38553,7 @@ void gm_ar_leave()
 // the status shift (func_6), before the new status's pre: a status outside the air run ends it (own gravity back)
 void gm_ar_shift()
 {
+    gm_ar_e0 = 0; // v12: the new status's kinetic set-up turns energy 0 on or off itself
     if (gm_ar_on && gm_ar_family(global4) == 0)
     {
         if (StatusModule(0x1) == 0x2 && (global4 == 0xb || global4 == 0x34))
@@ -38511,6 +38569,7 @@ void gm_ar_shift()
 void gm_ar_update()
 {
     int s;
+    gm_ar_e0_back(); // v12
     if (!gm_ar_on)
     {
         return;

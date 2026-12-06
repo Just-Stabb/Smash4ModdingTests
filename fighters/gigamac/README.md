@@ -1149,6 +1149,132 @@ Which moves out of the air run keep it:
   for the rest of his stride.
 - **Quake kinds 3 - 7's look.** Read from the vanilla items' ACMD, not watched side by side.
 
+## GigaMac v12: no footstool while he walks; the ledge run's speed (fixed)
+
+Built on v11 (its executable, `main.pac` and `fighter_param.bin` unchanged). Only `gigamac.mscsb` changes. The user's
+words: "Can you make it so Giga Mac can't be footstooled during his walk"; and, on v11: "the ledge dash still moves at
+what seems to be a set speed which is much faster than normal" (still fast after a short dash), "It keeps the same
+speed when I let go".
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/gigamac/gigamac.c -o gigamac.mscsb
+    python3 tools/gigamac_tread_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c --v11 V11.mscsb V11.c \
+        --param fighter_param.bin
+    python3 tools/gigamac_dash_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c --v11 V11.mscsb V11.c
+    (and the bomb / walk / air-run tests as in v11)
+
+(`V11.c` / `V11.mscsb`: `git show adad9ab:fighters/gigamac/gigamac.c`, compiled: byte for byte v11's package.)
+
+### No footstool in Walk and WalkBrake
+
+**The game's mechanism** (read in the base executable, sha1 `0dd953f0`; no exe change): the status data's second value.
+- MSC `StatusModule(0x2713, a, b, ...)` (handler `0x02E882AC`), called once by every status's pre, packs `b` with
+  `a` into bits `0xE000` of the status data word (StatusModule `+0xA0`, `rlwimi` at `0x02E88378`): `b`, bits
+  `0x6000`, is the **treaded kind** (Ultimate's `set_fighter_status_data(..., treaded_kind, ...)`; the MSC note
+  sheet's "Footstooled (0), Phantom Footstooled (1), Can't be Footstooled (2)").
+- The victim side: the fighter's can-be-treaded method (fighter vtable entry `0x10126ED4` -> `0x02E1D3D4`) returns 0
+  when the situation (StatusModule `+0x84`) is above 2, when the treaded kind is **2** (`rlwinm r10, r0, 19, 30, 31;
+  cmpwi r10, 2` at `0x02E1D40C`), or when `0x02C43254(HitModule, 0)` says so; else 1.
+- The treaded event (the fighter's event handler `0x02E31A90`, event 6 -> `0x02E33420`, `0x02E3343C`): kind **1** is a
+  footstool with no reaction (the jumper still jumps; "phantom"), anything else the normal StepPose reaction.
+- Those are the only two readers of the field in the fighter code (a scan of every `rlwinm ..., 19, 30, 31` /
+  `andi. 0x6000`). Nothing else (CPU AI included) reads it, and the jumper's own side (his footstools of others: the
+  `CONT_TREAD_JUMP` transition terms `0x1E000040`-`42`, the "within footstool range" check `sys 0x1, 0x21`) reads the
+  *victim's* kind. So his own footstools are unchanged, and a CPU trying to footstool him simply gets none.
+
+**Applied:** Walk's pre (`func_698`) and WalkBrake's (`func_699`) pass `gm_walk_tread()` = **2** (both were 0, the
+vanilla "footstool with its reaction"). The whole walk is covered: Walk's strides and pauses (one status), and
+WalkBrake, his stop out of the walk, which v8 / v11 treat as part of the walk (its cliff stop) and which still moves
+him by the walk's animation. It is per status: the next status's pre writes its own kind (every pre makes the call),
+so it can't leak into Wait, Dash, a turn, a jump, an attack, a hit (Damage / DamageFly), a KO (Dead 0xB1), Rebirth
+(0xB2) or anything else. Nothing to clear in an exit, and an exit can't call `0x2713` (that would overwrite the next
+status's data). His hurtbox, intangibility and being hit are untouched (HitModule isn't called; the 18 % walking armor
+stays). Other statuses that were already un-treadable in vanilla Little Mac's MSC keep their 2.
+
+`tools/gigamac_tread_msc_test.py` runs every status's pre on its own (only Walk / WalkBrake differ from v11: 0 -> 2);
+then, in the bomb test's walk simulator (Walk's init / exec and the per-frame hook, the walk animation at the exec's
+rate), walks three whole cycles (two strides and two pauses each) at full and half tilt: un-treadable on every frame,
+no status-data write after Walk's pre; lets go (WalkBrake un-treadable, then Wait treadable); and, 30 frames into a
+walk, runs Walk's end / exit scripts into Dash, Turn, JumpSquat, Attack11, Damage, DamageFly, Dead, Rebirth, Fall,
+WalkBrake and Wait (each one's own kind: the same sequence on v11 gives the same, WalkBrake 2), with the game's check
+modelled (situation <= 2 and kind != 2; HitModule's part isn't).
+
+### The ledge run: the cause, and the fix
+
+v11 put his air-run speed on kinetic energy 3 and turned off energy 2 (the air control). The tests summed energy 3 +
+energy 2 and passed, but the game moves him by different energies:
+- **A kinetic type's set-up resets only the energies it uses**, with the summed speed (`0x02E7A4DC`, jump table by type;
+  `0x02C5474C` resets one energy and turns it **on**, byte `+0x18`). FALL (0x13, Fall's and the aerials' / air dodge's /
+  the air run's ground moves'): `0x02E7B5D0` resets energy 1 (gravity, the summed Y), **energy 2 with the summed X**,
+  and **energy 0, the motion, type 4**. It doesn't touch energy 3. Dash / Run's 0x6 (`0x02E7AE40`) resets energy 3
+  alone. The jump's 0x1 (`0x02E7A41C`) energies 1 and 2.
+- **His movement is the sum of the energies that are on** (`0x02C508EC`, KineticModule vt `+0xA4`). The update skips
+  energies that are off (`0x02C50058`). MSC `KineticModule(0xB / 0xC, id)` turns one on / off (`0x02C51C64` /
+  `0x02C51CE8`), `(0x11, id, x, y)` sets energies 0-3's speed (`0x02E792AC`).
+- **Energy 0 under FALL moves him by the playing motion's TransN** (its update `0x02E823F0` takes MotionModule's
+  translation; the note sheet's "MOTION_FALL"). The air run plays the **Run motion**, and its TransN moves 160.6 over
+  60 frames: **2.68 a frame, x his 1.09 scale = 2.92 a frame** (main.pac's `FitLittlemacBodyMainA02Run.omo`). On the
+  ground Run is type 0x6, which doesn't use energy 0, so it never showed there.
+
+So in game, from v5 on, his X off a ledge was 2.92 a frame from the first air frame, whatever the dash's length or the
+stick (v5 - v10 added energy 2's carried speed and drift on top). v11 turned energy 2 off, which left exactly 2.92:
+"a set speed", the same with the stick let go (for the air run's 3 grace frames). Energy 3, where v6 - v11 put the
+build-up's speed, isn't reset by FALL. Its speed sits on top only while it's on. The test reproduces the report from
+v11's own mscsb (`--v11`): after a 10- or 60-frame dash, 2.918 every air frame, also with the stick let go.
+
+It is most likely off too: a type change seems to turn off what it doesn't reset. Rolls under 0x6 don't move by their
+animation, and Byleth's energy-3 speeds under AIR_STOP never moved him (port guide S21). The fix doesn't depend on it.
+
+**The fix** (`gm_ar_apply`, every air-run frame of Fall and the ground moves out of it):
+- energy 3 **on** (`KineticModule(0xB, 3)`) with the build-up's speed, as on the ground;
+- energy 2 at 0 and off (v11);
+- in Fall's air run, energy 0 at 0 and **off** (`KineticModule(0x11, 0, 0, 0)`, `(0xC, 0)`): the Run motion plays but
+  doesn't move him.
+
+His X is then energy 3's alone. That is his ground speed on the frame he left, + 0.01 a frame (`gm_dash_accel()`).
+After a 10-frame dash: 0.27 on the ground, then 0.28, 0.29 ... in the air (0.87 by the 60th air frame). After 3 s:
+1.97, then 1.98 ...
+
+**When the air run ends in the air** (the stick let go for 4 frames, fast fall, up special, a status outside it), the
+X is handed over the game's way: energy 2 gets energy 3's X (as FALL's own set-up does on a run-off), and energy 3 goes
+to 0. Then the air's own friction, cap and stick act on it. Let go after 10 air frames at 0.61: 0.595, 0.58 ... (air
+friction 0.015 a frame). It isn't done after a special that moves him itself (`gm_ar_e3`). Energy 0 goes back on once
+the Run motion has stopped (`gm_ar_e0_back`: the let-go's Fall motion doesn't move him). A status change leaves it
+to the new status's kinetic set-up.
+
+**Momentum into a jump / an aerial (v11) uses the corrected speed.** `gm_ar_carry_set` now puts the carried X on
+energy 2, the energy the jump's and FALL's set-ups give the X to (as the game carries a roll-off's). Energy 3's X is
+set to 0. The cap stays off with the roll-off's mark, as in v11. Run 1 s, then 20 air frames: the last air-run frame
+is 0.97, JumpSquat 0.98 / 0.99, Jump 0.99, 1.04, 1.09 ... (the stick's drift). This is the same frame by frame as the
+roll-off reference in the same model. An aerial: 0.98 on the press frame, then 0.99, 0.975 ... with the stick neutral.
+
+**The moves out of the air run** (tilts, smashes, dash attack, JumpSquat, the neutral / down special's ground
+versions: family 1) now get the air run's speed on energy 3 as well. v5's design always said so, but energy 3 was
+off. Their own animation still moves them too (energy 0, as on the ground). Specials that move him themselves (family
+2 / 3) and the air dodge are as before.
+
+**Tests:** `gigamac_dash_msc_test.py` sections 9 - 11 now run with the exe's set-up (the air-run test's `Sim.exe`):
+- type changes turn energies on and off, FALL gives the summed X to energy 2 and turns energy 0 on;
+- the Run motion's TransN (2.92 a frame) is modelled;
+- the X is the sum of the energies that are on.
+
+Section 11 checks:
+- Fall is the status he's in off a ledge (Dash -> Fall: 0xE);
+- Fall's main runs after FALL's set-up (energy 3 on, 2 and 0 off);
+- after dashes of 5 / 10 / 30 / 60 / 180 frames, the X goes on from the ground's + 0.01 a frame for 60 frames;
+- the let-go hand-over (no jump in speed, then friction);
+- with `--v11`, v11's mscsb reproduces the report (2.918 a frame).
+
+### Not confirmed in game (v12)
+
+- That the footstool attempt then does nothing visible (the jumper just doesn't footstool; no other effect read).
+- **The order within a frame** of the energies' update against the MSC's per-frame hook (`func_82`, where the air
+  run sets energy 3). The mock moves after the MSC. The other order shifts the build-up by at most a frame. That
+  energy 3's own update (type 0 from Dash / Run's set-up) does the same in the air as on the ground. That a type change
+  turns off the energies it doesn't reset (inferred; the fix holds either way).
+- Energy 2 above the air cap with the cap off and the stick held (the mock: air friction only). This decides how the
+  carried momentum of a jump / aerial out of a fast ledge run fades.
+- The Run motion's animation rate in the air run stays 1.0 (the legs run at full rate while he moves slowly).
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

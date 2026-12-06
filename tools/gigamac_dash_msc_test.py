@@ -3,7 +3,7 @@
 frame with the air-run test's simulator (tools/gigamac_airrun_msc_test.py: the game's status flow in the MSC
 interpreter, the modules mocked):
 
-  python3 tools/gigamac_dash_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c]
+  python3 tools/gigamac_dash_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] [--v11 V11.mscsb V11.c]
 
 Checked: the speed curve of a standing dash through Dash into Run (start, the same acceleration every frame, no
 cap), the kinetic set-up (type 0x6, energy 3's limit lifted, energy 2 at 0), Run's animation rate, the resets (a
@@ -14,6 +14,11 @@ the ledge run's X speed summed over the energies the game sums (energy 3 + energ
 friction and X cap: the air-run test's Sim.full) equal to the ground's on the frame he leaves and growing by the same
 step; an aerial / the jump out of the air run keep that speed as the roll-off's momentum (compared with a roll-off's
 carried speed in plain Fall, Hero's mechanism: the cap held off while the stick holds the way, air friction).
+v12: sections 9 - 11 run with the exe's kinetic set-up as read (the air-run test's Sim.exe, RUN_TR there): the kinetic
+type change turns the energies on / off, FALL gives the summed X to energy 2 and turns energy 0 (the motion's TransN) on,
+his X is the sum of the energies that are on. 11: what Fall's air run sets (energy 3 on, 2 and 0 off; Fall's main
+after the type's set-up), the X after a short dash, the end of the air run (the X handed to energy 2); with --v11, v11's
+mscsb in the same model: the fixed Run-motion speed the user saw (RUN_TR a frame whatever the dash or the stick).
 
 Mocked (the exe's, not the MSC's): the kinetics (energy 3's X is the speed, no friction; no ground cap: the game's
 ground cap 0x2000289 = 17 is lifted for kind 0x49 by v7's executable, tools/gigamac_ground_cap_cave.py; the air cap
@@ -92,10 +97,16 @@ def dash(c, n, floor=-1e9, stick=FWD):
 
 def main():
     global MSC
-    if len(sys.argv) not in (2, 3):
+    argv = sys.argv[1:]
+    v11 = None
+    if '--v11' in argv:
+        k = argv.index('--v11')
+        v11 = argv[k + 1:k + 3]
+        argv = argv[:k] + argv[k + 3:]
+    if len(argv) not in (1, 2):
         sys.exit(__doc__)
-    MSC = sys.argv[1]
-    c = sys.argv[2] if len(sys.argv) == 3 else os.path.join(os.path.dirname(HERE), 'fighters/gigamac/gigamac.c')
+    MSC = argv[0]
+    c = argv[1] if len(argv) == 2 else os.path.join(os.path.dirname(HERE), 'fighters/gigamac/gigamac.c')
     ar.MSC = MSC
 
     # ---- 1: a standing dash: the curve
@@ -246,13 +257,15 @@ def main():
           ', '.join('%.3f' % v for v in fall))
 
     v11_checks(c)
+    v12_checks(c, v11)
     print('%d failed' % len(FAILS))
     return 1 if FAILS else 0
 
 
-def full(c, floor=-1e9):
-    s = new(c, floor)
-    s.full, s.e2x = True, 0.0
+def full(c, floor=-1e9, msc=None):
+    s = Dash(msc or MSC, c, floor=floor)
+    s.full, s.e2x, s.exe = True, 0.0, True       # v12: the exe's kinetic set-up (ar.RUN_TR)
+    s.e3_on, s.e2_on = True, False
     return s
 
 
@@ -272,8 +285,8 @@ def v11_checks(c):
         abs(tr[59]['vx'] - (START + ACC * 59)) < 1e-3 and abs(tr[299]['vx'] - (START + ACC * 299)) < 1e-3)
 
     # ---- 9: off a ledge: the X speed summed over the energies, the ground's and the air run's
-    print('     the ledge run (stick forward): his X a frame summed over energy 3 + energy 2 (the air control), the last '
-          '3 ground frames | the first 6 air frames')
+    print('     the ledge run (stick forward): his X a frame summed over the energies that are on (0: the motion, 2: the '
+          'air control, 3), the last 3 ground frames | the first 6 air frames')
     for secs in (0.5, 1, 3, 5):
         s = full(c)
         s.shift(0x0)
@@ -302,9 +315,11 @@ def v11_checks(c):
         return s, tr
 
     def rolloff_ref(v, vy, stick, n, flags_from):
-        # a roll-off's carried speed in plain Fall (Hero's: energy 3's X, the cap off, the mark, the way he moves)
+        # a roll-off's carried speed in plain Fall (Hero's: the roll's energy 3 X, which FALL's set-up gives to energy 2,
+        # the cap off, the mark, the way he moves)
         r = full(c)
         r.shift(0x2)
+        r.kinetic(0x6)
         r.sit, r.vy, r.vx, r.e2x = 2, vy, v, 0.0
         r.shift(0xE)
         r.flags.add(0x20000044)
@@ -360,6 +375,65 @@ def v11_checks(c):
     dg = [s.step(stick=FWD) for _ in range(5)]
     check('10: the air dodge out of the air run keeps its X with the cap off (%.3f)' % dg[0]['vx'],
           all(r['st'] == 0x22 for r in dg) and 0x20000044 in s.flags and dg[0]['vx'] > ar.AIR_STABLE)
+
+
+def v12_checks(c, v11):
+    # ---- 11: the ledge run's X in the exe's set-up (v12; the user on v11: "the ledge dash still moves at what seems to be
+    # a set speed which is much faster than normal", "It keeps the same speed when I let go")
+    def off(n_ground, msc=None, cc=None):
+        s = full(cc or c, msc=msc)
+        s.shift(0x0)
+        s.shift(0x3)
+        g = [s.step(stick=FWD) for _ in range(n_ground)]
+        s.sit = 2
+        return s, g
+
+    s, g = off(10)
+    a = [s.step(stick=FWD)]
+    check('11: off a ledge Dash -> Fall (the status the air run is in: 0xE)', s.G('global4') == 0xE and
+          s.G('gm_ar_on') == 1, hex(s.G('global4')))
+    sets = [cl[1][:2] for cl in s.calls if cl[0] == 0x10]
+    check('11: Fall\'s main ran after FALL\'s set-up (its kinetic 0x13): energy 3 on, energy 2 off at X 0, energy 0 (the '
+          'Run motion\'s TransN) off at 0', s.kin == 0x13 and s.e3_on and not s.e2_on and s.e2x == 0.0
+          and not s.e0_on and s.e0x == 0.0 and (0xb, 3) in sets and (0xc, 0) in sets and (0xc, 2) in sets,
+          'kin 0x%x e0 %s e2 %s e3 %s' % (s.kin, s.e0_on, s.e2_on, s.e3_on))
+    for n_ground in (5, 10, 30, 60, 180):
+        s, g = off(n_ground)
+        a = [s.step(stick=FWD) for _ in range(60)]
+        tx = [r['tx'] for r in g[-2:] + a]
+        steps = [round(y - x, 4) for x, y in zip(tx, tx[1:])]
+        print('       dash %3d frames: ground %s | air %s ... frame 60 %.3f' % (
+            n_ground, ' '.join('%.3f' % v for v in tx[:2]), ' '.join('%.3f' % v for v in tx[2:7]), tx[-1]))
+        check('11: dash %d frames (ground speed %.2f): off the ledge his X goes on from it + %.2f a frame for 60 frames '
+              '(energy 3 alone: energy 0 and 2 off)' % (n_ground, g[-1]['tx'], ACC),
+              all(abs(d - ACC) < 1e-4 for d in steps) and all(r['e0'] == 0.0 and r['e2'] == 0.0 for r in a),
+              str(steps[:6]))
+    # letting go: the air run ends after gm_ar_release() frames, its X goes to energy 2, the air's own friction
+    s, g = off(30)
+    a = [s.step(stick=FWD) for _ in range(10)]
+    v_end = a[-1]['tx']
+    rel = [s.step(stick=NEUTRAL) for _ in range(12)]
+    k = next((i for i, r in enumerate(rel) if r['on'] == 0), None)
+    after = rel[k:] if k is not None else []
+    print('       let go after 10 air frames (X %.3f): %s' % (v_end, ' '.join('%.3f' % r['tx'] for r in rel)))
+    check('11: let go: the air run ends (Fall with his speed): X handed to energy 2 (energy 3 at 0, energies 0 / 2 on), then '
+          'the air friction %.3f a frame, no jump in speed' % ar.AIR_BRAKE,
+          k is not None and s.e2_on and s.e0_on and s.vx == 0.0 and all(r['e3'] == 0.0 for r in after)
+          and all(abs(y['tx'] - x['tx'] + ar.AIR_BRAKE) < 1e-4 for x, y in zip(after, after[1:]))
+          and abs(after[0]['tx'] - v_end) < 4 * ACC + ar.AIR_BRAKE + 1e-4,
+          'k %s' % k)
+    if v11:
+        print('     v11 (%s) in the same set-up:' % v11[0])
+        for n_ground in (10, 60):
+            s, g = off(n_ground, msc=v11[0], cc=v11[1])
+            a = [s.step(stick=FWD) for _ in range(30)] + [s.step(stick=NEUTRAL) for _ in range(3)]
+            print('       v11 dash %d frames: ground %.3f | air %s | stick let go %s' % (
+                n_ground, g[-1]['tx'], ' '.join('%.3f' % r['tx'] for r in a[:5]),
+                ' '.join('%.3f' % r['tx'] for r in a[-3:])))
+            check('11: v11 reproduces the report: dash %d frames (ground %.2f), off the ledge a fixed %.3f a frame (the Run '
+                  'motion\'s TransN, energy 0) whatever the dash, with the stick let go too' % (
+                      n_ground, g[-1]['tx'], ar.RUN_TR),
+                  all(abs(r['tx'] - ar.RUN_TR) < 1e-4 for r in a[1:]), str([round(r['tx'], 3) for r in a[:4]]))
 
 
 if __name__ == '__main__':

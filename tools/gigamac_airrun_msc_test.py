@@ -36,6 +36,17 @@ ACC = 0.01                      # gm_dash_accel(): the build-up a frame (v6; v11
 # on), energy 3's air friction (air_brake_x a frame toward 0, after it moves him), the air X cap while flag 0x20000044
 # is clear (energy 3's X held to air_speed_x_stable: the speed the cap applies to, docs/universal-mechanics.md 4)
 AIR_ACC_ADD, AIR_ACC_MUL, AIR_STABLE, AIR_BRAKE = 0.01, 0.04, 1.7, 0.015
+# v12 (Sim.exe, the exe's kinetic set-up as read; fighters/gigamac/README.md "GigaMac v12"): a kinetic type change turns the
+# energies off and resets (and turns on) the ones the type uses with the summed X (0x02E7A4DC; 0x02C5474C turns each reset
+# energy on): FALL 0x13 (0x02E7B5D0) gravity, energy 2 = the summed X, energy 0 (the motion, type 4: moves him by the
+# playing motion's TransN, 0x02E823F0); the jump 0x1 (0x02E7A41C) gravity and energy 2; Dash / Run's 0x6 (0x02E7AE40)
+# energy 3 = the summed X; MOTION 0xF energy 0. His X a frame is the sum of the energies that are on (0x02C508EC).
+# KineticModule(0xB / 0xC, id) on / off (+0x18), (0x11, id 0 - 3, x, y) an energy's speed. The Run motion's TransN:
+# 160.6 over its 60 frames (main.pac's FitLittlemacBodyMainA02Run.omo) x his scale 1.09 = RUN_TR a frame at rate 1.
+# Mocked: that the change turns the energies it doesn't reset off (inferred: kinetic 0x6 rolls don't move by their
+# animation), the order of the energies' update against the MSC within a frame, energy 3's own update (none), energy
+# 2's above the air cap (air friction only, with flag 0x20000044 on; at once to the cap with it off).
+RUN_TR = 2.6767 * 1.09
 NONE = 0xFFFFFFFF
 
 
@@ -98,6 +109,7 @@ class Sim:
         self.stick, self.held, self.pressed, self.cmd0, self.buttons, self.flick = (0.0, 0.0), set(), set(), 0, 0, 0xFE
         self.tapjump, self.trace, self.calls, self.status_log = 1, [], [], []
         self.full, self.e2x, self.e2_on = False, 0.0, True   # v11: energy 2 and the air friction / cap (see AIR_*)
+        self.exe, self.e0x, self.e0_on, self.e3_on = False, 0.0, False, True   # v12: the exe's set-up (RUN_TR)
         self.ints[0x10000002] = 2          # jumps max
         self.ints[0x10000001] = 1          # one used once he's off the ground
 
@@ -186,14 +198,18 @@ class Sim:
                 self.e2_on = True
             elif op == 0xC and a[1] == 2:
                 self.e2_on = False
+            elif op in (0xB, 0xC) and a[1] in (0, 3):
+                setattr(self, 'e%d_on' % a[1], op == 0xB)
+            elif op == 0x11 and a[1] == 0:
+                self.e0x = f(a[2])
             elif op == 0x18:
                 return self.kin
             elif op == 0x4:
                 return int(self.grav_on)
             return 0
         if sid == 0x11:                                                   # KineticModuleF
-            return f2i({(0, 1): self.vx + (self.e2x if self.e2_on and self.full else 0.0), (1, 1): self.vy,
-                        (0xA, 3): self.vx, (0xA, 2): self.e2x or 0.0}.get(tuple(a[:2]), 0.0))
+            return f2i({(0, 1): self.sumx(), (1, 1): self.vy,
+                        (0xA, 3): self.vx, (0xA, 2): self.e2x or 0.0, (0xA, 0): self.e0x}.get(tuple(a[:2]), 0.0))
         if sid == 0x12:                                                   # MotionModule
             if op == 0x1 or op == 0x26:
                 self.motion, self.mframe, self.rate = a[1], f(a[2]), (f(a[3]) if op == 0x1 else 1.0)
@@ -246,7 +262,30 @@ class Sim:
             return 0
         return 0
 
+    def sumx(self):
+        if self.exe:
+            return ((self.e0x if self.e0_on else 0.0) + ((self.e2x or 0.0) if self.e2_on else 0.0)
+                    + (self.vx if self.e3_on else 0.0))
+        return self.vx + ((self.e2x or 0.0) if self.e2_on and self.full else 0.0)
+
     def kinetic(self, t):
+        if self.exe:                                     # v12: the exe's set-up (see RUN_TR)
+            sx = self.sumx()
+            self.kin = t
+            self.e0_on = self.e2_on = self.e3_on = False
+            self.accel, self.maxf = -GRAV, MAXF
+            self.grav_on = t not in GROUND_KINETICS
+            if t == 0x6:
+                self.vx, self.e3_on = sx, True
+            elif t in (0xE, 0xF):
+                self.e0x, self.e0_on = 0.0, True
+            else:                                        # FALL 0x13, the jump 0x1, the others: energy 2
+                self.e2x, self.e2_on = sx, True
+                if t == 0x13:
+                    self.e0x, self.e0_on = 0.0, True
+            if t == 0x1:
+                self.vy = FULL if 'jump' in self.held else SHORT
+            return
         if t == self.kin:
             return
         self.kin = t
@@ -320,9 +359,29 @@ class Sim:
                 self.vy += self.accel
                 if self.vy < -self.maxf:
                     self.vy = -self.maxf
-        tx = self.vx + (self.e2x if self.e2_on and self.full else 0.0)
+        if self.exe:                                     # energy 0's update: the motion's TransN this frame
+            self.e0x = RUN_TR * self.rate * self.lr if self.motion == 0x12 else 0.0
+        tx = self.sumx()
         self.x += tx
-        if self.full and self.sit == 2:
+        if self.exe and self.sit == 2:
+            if self.e2_on:                               # energy 2, the air control (see RUN_TR)
+                sx, v = self.stick[0], self.e2x or 0.0
+                cap = 0x20000044 not in self.flags
+                if abs(sx) > 0.2:
+                    tgt, acc = sx * AIR_STABLE, AIR_ACC_ADD + AIR_ACC_MUL * abs(sx)
+                    d = 1.0 if sx > 0 else -1.0
+                    if v * d < abs(tgt):
+                        v = min(v * d + acc, abs(tgt)) * d
+                    elif cap:
+                        v = AIR_STABLE * d if abs(v) > AIR_STABLE else v
+                    else:
+                        v = (abs(v) - AIR_BRAKE) * d
+                else:
+                    v = max(0.0, abs(v) - AIR_BRAKE) * (1 if v >= 0 else -1)
+                    if cap and abs(v) > AIR_STABLE:
+                        v = AIR_STABLE * (1 if v > 0 else -1)
+                self.e2x = v
+        elif self.full and self.sit == 2:
             if self.e2_on:
                 sx = self.stick[0]
                 if abs(sx) > 0.2:
@@ -340,6 +399,7 @@ class Sim:
         if self.motion in LOOPED and self.mframe >= LEN[self.motion]:
             self.mframe -= LEN[self.motion]
         rec = dict(st=self.G('global4'), vy=self.vy, vx=self.vx, tx=tx, e2=(self.e2x or 0.0) if self.e2_on else 0.0,
+                   e0=self.e0x if self.e0_on else 0.0, e3=self.vx if self.e3_on else 0.0,
                    y=self.y, x=self.x, t=self.G('gm_ar_t'),
                    on=self.G('gm_ar_on'), mot=self.motion, sit=self.sit, acc=self.accel)
         self.trace.append(rec)
