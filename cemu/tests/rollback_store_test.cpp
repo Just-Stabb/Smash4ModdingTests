@@ -27,6 +27,8 @@
 // (TestNetSettings) and a real GekkoNet stress session (GekkoLib linked) over the probe's saves, restores and re-runs (TestNet0120: the loads
 // as batches with the session's inputs, the state the same as the run without it, a desync's report and dump, a refused token,
 // corrections declined while the window is 0). cemu/tests/net_mapping_test.cpp tests Smash4Net.cpp's mapping alone.
+// 0122: the file resource heap guard (TestResHeap0122); 0123: an even number of re-run draw passes, NU's command manager modelled
+// (TestEven0123); 0124: past the seam a batch left odd leaves, re-anchored where no save point has the half in use (TestEven0124).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
 // Build and run against a Cemu tree with patches 0101-0119 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
@@ -3371,6 +3373,15 @@ static void NetDraw(uint64 k)
 	memory_writeU32(NET_GW + 4, ~node);
 }
 
+// 0124: the live save points taken with a render thread busy (as the attribution's, at the countdown's start in run 68's P199); a
+// save point's parked flag as Rb_OnStepEnd sets it after the save (a re-run's save points parked)
+static std::set<uint64> g_netBusy;
+static void NetParked(uint64 f, bool live)
+{
+	if (RbHave(f))
+		RbRec(f).parked = !(live && g_netBusy.count(f));
+}
+
 // frames first .. last the way Rb_OnStepEnd's net branches run them (batches re-run at once); 0123: each step return's draw side
 // after it (a restore resumes before the draw side of the frame before its save point)
 static void NetRun(PPCInterpreter_t& cpu, uint64 first, uint64 last)
@@ -3381,6 +3392,7 @@ static void NetRun(PPCInterpreter_t& cpu, uint64 first, uint64 last)
 			RbRec(k).kind = RBK_LIVE;
 		NetStep(cpu, k, false);
 		RbSave(k + 1, true);
+		NetParked(k + 1, true);                       // 0124
 		RbNetAfterSave(k);
 		RbNetBoundary(k);
 		if (!s_rbRerun)
@@ -3396,6 +3408,7 @@ static void NetRun(PPCInterpreter_t& cpu, uint64 first, uint64 last)
 			NetStep(cpu, j, true);
 			RbRec(j).used = RbRec(j).truth;
 			RbSave(j + 1, false);
+			NetParked(j + 1, false);                  // 0124
 			RbNetAfterSave(j);
 			if (j == s_rbToFrame)
 				RbFinish(&cpu);
@@ -3434,6 +3447,12 @@ static void NetSetup(uint64 frames)
 	s_rbEvenP0 = 0;
 	s_rbEvSame = s_rbEvOther = s_rbEvUnknown = s_rbEvMade = s_rbEvOdd = s_rbEvAgree = s_rbEvDisagree = 0;
 	s_rbEvCsSame = s_rbEvCsDiffer = s_rbEvOddFirst = s_rbEvAfterSame = s_rbEvAfterOther = 0;
+	s_rbEvMade2 = s_rbEvAnchor = s_rbEvSlips = s_rbEvRecovered = s_rbEvSlipLongest = 0;   // 0124
+	s_rbEvSlipOpen = false;
+	s_rbEvSlipAt = s_rbEvSlipRun = 0;
+	s_rbEvenKind = RB_EVEN_ASKED;
+	s_rbEvLogged = s_rbEv24Logged = 0;
+	g_netBusy.clear();
 	s_sessionIndex = 3;
 	NetTape((uint32)frames + 2);
 	s_tapeMode = 2;
@@ -3716,23 +3735,36 @@ static void TestEven0123()
 		CHECK(RbEvenPick(p0, K) == p0 - 1 && s_rbEvenP0 == p0);
 		CHECK(RbEvenPick(p0 + 1, K) == p0 + 1 && s_rbEvenP0 == 0);  // two frames: the same half, as asked
 		s_rbParkNames = { "core0_scene_render" };
+		for (uint64 f = 395; f <= 401; f++)
+			RbRec(f).parked = true;
 		RbRec(397).parked = false;
 		const uint64 odd = s_rbEvOdd;
-		CHECK(RbEvenPick(p0, K) == p0 && s_rbEvOdd == odd + 1);       // the earlier save point taken with a render thread busy
-		RbRec(397).parked = true;
+		// the earlier save point taken with a render thread busy: 0123 ran it as asked; 0124 goes back to 396 (the other half too,
+		// re-anchored: its re-run's save points then have the halves the next batch needs)
+		CHECK(RbEvenPick(p0, K) == p0 - 2 && s_rbEvenKind == RB_EVEN_ANCHOR && s_rbEvenP0 == p0 && s_rbEvOdd == odd);
+		RbRec(396).parked = false;
+		CHECK(RbEvenPick(p0, K) == p0 && s_rbEvenKind == RB_EVEN_ASKED && s_rbEvOdd == odd + 1); // neither before it can be restored
+		RbRec(396).parked = RbRec(397).parked = true;
 		RbRec(397).foreignAtStart = RbRec(398).foreignAtStart + 1;
 		CHECK(RbEvenPick(p0, K) == p0 && s_rbEvOdd == odd + 2);       // a heap change in frame 397 the batch's checks wouldn't see
 		RbRec(397).foreignAtStart = RbRec(398).foreignAtStart;
 		RbRec(397).cmHalf = (sint8)(h ^ 1);
-		CHECK(RbEvenPick(p0, K) == p0 && s_rbEvOdd == odd + 3);       // its half isn't the one in use either
+		// its half isn't the one in use either (0123: as asked): 0124 re-anchors on 397, or takes 396 where that one has the half in use
+		CHECK(RbEvenPick(p0, K) == p0 - 1 && s_rbEvenKind == RB_EVEN_ANCHOR && s_rbEvOdd == odd + 2);
+		RbRec(396).cmHalf = (sint8)h;
+		CHECK(RbEvenPick(p0, K) == p0 - 2 && s_rbEvenKind == RB_EVEN_TWO && s_rbEvenP0 == p0);
+		RbRec(396).cmHalf = (sint8)(h ^ 1);
 		RbRec(397).cmHalf = (sint8)h;
-		s_rbParkNames.clear();
 		s_rbEvenMode = RB_EVEN_COUNT;
 		CHECK(RbEvenPick(p0, K) == p0 && s_rbEvenP0 == 0);
 		s_rbEvenMode = RB_EVEN_ON;
+		const uint64 oldest = K + 2 - s_rbRingSize;       // the ring holds no earlier save point (0124: nor two back)
+		RbRec(oldest).cmHalf = (sint8)(h ^ 1);
+		const uint64 odd2 = s_rbEvOdd;
+		CHECK(RbEvenPick(oldest, K) == oldest && s_rbEvenKind == RB_EVEN_ASKED && s_rbEvOdd == odd2 + 1);
 		s_rbNuCm = 0;                                     // not known: the frame count (3: one more; 2: as asked)
 		CHECK(RbEvenPick(p0, K) == p0 - 1 && RbEvenPick(p0 + 1, K) == p0 + 1);
-		CHECK(RbEvenPick(K - s_rbRingSize + 3, K) == K - s_rbRingSize + 3); // the ring holds no earlier save point
+		s_rbParkNames.clear();
 	}
 	// the command manager's object: checked before use, found from its thread waiting on its condition (0x120 into it)
 	{
@@ -3792,6 +3824,111 @@ static void TestEven0123()
 		s_settings.clear();
 		Rb_ReadSettings();
 	}
+	s_rbEvenMode = RB_EVEN_OFF;
+	memset(memory_base + NET_CM, 0, 0x130);
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_frame = 0;
+}
+// 0124: run 68's P199 (corrections from frame 123, in the countdown) had 0123 on and every batch of the match on the other half of
+// NU's command buffer: its first batch that re-ran couldn't go one frame further back (the save point before it taken with a render
+// thread busy, the attribution's) and re-ran 3 frames; the save points it remade then had the other half from the ones before them,
+// and every later batch found its save point and the one before it both on the other half (the seam moving one frame on with each).
+// The soak: P199's start in the model, a match long (save points 28 - 30 taken with a render thread busy, corrections from 30): the
+// first correction declined (its save point busy), the second run as asked (the slip), the third re-anchored (one frame further back
+// on the other half too), and from the fourth every batch 4 frames on the save point's half again, no stale node after it. Then a
+// batch left odd in mid-match (count for one batch): the next one goes two frames back, onto the save point with the half in use.
+static void TestEven0124()
+{
+	PPCInterpreter_t cpu{};
+	const uint64 N = 3700;
+	auto SameButNode = [](const std::vector<uint8>& want) { // as TestNet0120's, but for the draw side's node pointer (its half may be the other)
+		const std::vector<uint8> now = Snap();
+		uint64 bad = 0;
+		for (auto& r : s_rbRegions)
+			for (uint32 a = r.pstart; a < r.pend; a++)
+			{
+				const size_t i = (size_t)(r.firstPage + (a - r.pstart) / RB_PAGE) * RB_PAGE + (a & (RB_PAGE - 1));
+				if (!Excluded(a) && (a < NET_GW || a >= NET_GW + 8))
+					bad += now[i] != want[i];
+			}
+		return bad == 0;
+	};
+	g_netDraw = true;
+	NetSetup(N);
+	NetCmInit(0);
+	s_rbMode = RB_SAVE;
+	for (uint64 k = 1; k <= N; k++)
+	{
+		NetStep(cpu, k, false);
+		RbSave(k + 1, true);
+		NetDraw(k);
+	}
+	const std::vector<uint8> straight = Snap();
+	// P199's start
+	NetSetup(N);
+	NetCmInit(0);
+	s_rbNuCm = NET_CM;
+	s_rbParkNames = { "core0_scene_render" };
+	s_rbFrom = 30;
+	g_netBusy = { 28, 29, 30 };
+	RbSave(1, true);
+	NetParked(1, true);
+	NetRun(cpu, 1, 34);
+	// the load at frame 32 back to 30: 29 and 28 busy too: as asked, then refused (30 busy); at 33 back to 31: as asked (30, 29
+	// busy), on the other half (the slip); at 34 back to 32: 32 and 31 on the other half, 30 busy: back to 31 anyway (re-anchored)
+	CHECK(s_net.GetStats().declined == 27 && s_netSt.declinedRefused == 1 && s_netSt.batches == 2);
+	CHECK(s_rbEvOdd == 2 && s_rbEvOddFirst == 32 && s_rbEvAnchor == 1 && s_rbEvMade == 0 && s_rbEvMade2 == 0);
+	CHECK(s_rbEvAfterOther == 2 && s_rbEvAfterSame == 0 && s_rbEvSlips == 1 && s_rbEvSlipOpen && s_rbEvSlipAt == 33 && s_rbEvSlipRun == 2);
+	CHECK(s_rbSt.rerunFrames == 3 + 4 && g_cmStale + g_cmClobbered == 2);  // both restores' first draw passes (a step's write may hide one)
+	const uint64 stale = g_cmStale;
+	NetRun(cpu, 35, 35);                              // at 35 back to 33: 32 has the half in use (0123's one frame): the slip recovered
+	CHECK(s_rbEvMade == 1 && s_rbEvRecovered == 1 && !s_rbEvSlipOpen && s_rbEvSlipLongest == 2 && s_rbEvAfterSame == 1);
+	NetRun(cpu, 36, N);
+	{
+		const auto& st = s_net.GetStats();
+		const uint64 b = s_netSt.batches;
+		printf("0124 (P199's start): %llu loads, %llu batches, %llu declined; left as asked %llu (the first at %llu), re-anchored %llu, one frame "
+			"added %llu; after the restores the save point's half %llu, the other %llu; slips %llu, recovered %llu (the longest %llu); stale "
+			"nodes %llu (clobbered %llu)\n", (unsigned long long)st.loads, (unsigned long long)b, (unsigned long long)st.declined, (unsigned long long)s_rbEvOdd,
+			(unsigned long long)s_rbEvOddFirst, (unsigned long long)s_rbEvAnchor, (unsigned long long)s_rbEvMade, (unsigned long long)s_rbEvAfterSame,
+			(unsigned long long)s_rbEvAfterOther, (unsigned long long)s_rbEvSlips, (unsigned long long)s_rbEvRecovered,
+			(unsigned long long)s_rbEvSlipLongest, (unsigned long long)g_cmStale, (unsigned long long)g_cmClobbered);
+		CHECK(s_net.Active() && st.loads == N - 5 && st.declined == 27 && b == st.loads - 27 && s_netSt.desyncs == 0 && s_netSt.tokenBad == 0);
+		CHECK(s_rbEvMade == b - 2 && s_rbEvAnchor == 1 && s_rbEvOdd == 2 && s_rbEvMade2 == 0 && s_rbSt.rerunFrames == 4 * b - 1);
+		CHECK(s_rbEvAfterSame == b - 2 && s_rbEvAfterOther == 2 && s_rbEvSlips == 1 && s_rbEvRecovered == 1 && !s_rbEvSlipOpen);
+		CHECK(s_rbEvCsSame == b - 1 && s_rbEvCsDiffer == 0 && s_rbSt.byteDiffs == 0);
+		CHECK(g_cmStale == stale);                    // no stale node after the slip's two restores
+		CHECK(SameButNode(straight));                 // the game's state the run without the session's (the node: 7 extra passes, the other half)
+	}
+	RbNetEnd("the test's end");
+	// a batch left odd in mid-match (count for one batch): its save points before the seam and after it on the same half; the next
+	// batch's save point and the one before it on the other half, two back on the half in use: two frames added, the slip recovered
+	NetSetup(400);
+	NetCmInit(0);
+	s_rbNuCm = NET_CM;
+	RbSave(1, true);
+	NetRun(cpu, 1, 199);
+	CHECK(s_rbEvMade == s_netSt.batches && s_rbEvSlips == 0 && s_rbEvAfterOther == 0);
+	s_rbEvenMode = RB_EVEN_COUNT;
+	NetRun(cpu, 200, 200);                            // back to 198, 3 frames: the slip
+	s_rbEvenMode = RB_EVEN_ON;
+	CHECK(s_rbEvSlips == 1 && s_rbEvSlipOpen && s_rbEvSlipAt == 200);
+	const uint64 rr = s_rbSt.rerunFrames;
+	NetRun(cpu, 201, 201);                            // back to 199: 199 and 198 on the other half, 197 on the half in use
+	CHECK(s_rbEvMade2 == 1 && s_rbSt.rerunFrames == rr + 5 && s_rbEvRecovered == 1 && !s_rbEvSlipOpen && s_rbEvSlipLongest == 1);
+	NetRun(cpu, 202, 400);
+	CHECK(s_rbEvMade2 == 1 && s_rbEvAnchor == 0 && s_rbEvOdd == 0 && s_rbEvAfterOther == 1 && s_rbEvSlips == 1 && s_netSt.desyncs == 0 &&
+		s_netSt.tokenBad == 0 && s_rbEvCsDiffer == 0);
+	printf("0124 (a batch left odd at frame 200): the next two frames further back, slips %llu, recovered %llu, stale nodes %llu\n",
+		(unsigned long long)s_rbEvSlips, (unsigned long long)s_rbEvRecovered, (unsigned long long)g_cmStale);
+	CHECK(g_cmStale <= 1 && g_cmStale + g_cmClobbered >= 1);  // the slip's restore only
+	RbNetEnd("the test's end");
+	g_netDraw = false;
+	g_netBusy.clear();
+	s_rbParkNames.clear();
 	s_rbEvenMode = RB_EVEN_OFF;
 	memset(memory_base + NET_CM, 0, 0x130);
 	s_netChecksumFn = nullptr;
@@ -4349,6 +4486,7 @@ int main()
 	TestNet0120();
 	TestResHeap0122();                                   // 0122
 	TestEven0123();                                      // 0123
+	TestEven0124();                                      // 0124
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

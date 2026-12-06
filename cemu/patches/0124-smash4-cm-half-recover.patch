@@ -1,0 +1,320 @@
+Smash 4 rollback netplay, phase 3 stage 1, run 68's P199: NU's command buffer half recovers after a batch left odd. P199 (GekkoNet's
+stress session, corrections from frame 123 in the countdown) had the garbled HUD and choppy DK back with 0123 on: its first batch that
+re-ran (frame 126 back to save point 124) couldn't go one frame further back (save point 123, the attribution's, was taken with a render
+thread busy) and re-ran 3 passes, so its restore was on the other half. A save point's half is what the command manager held when the
+save was made, so the save points that batch made again (125 - 127) have the half as it then was and the ones before it (124 and
+earlier) the half as it was before: 124 and 125 on the same half, a seam. The next batch (back to 125) found its save point and the one
+before it both on the other half, ran 3 frames again and moved the seam one frame on, and so on: all 3,687 batches of the match were
+left as asked and every restore was on the other half ("the earlier save point's half isn't the one in use either"). 0123 never had a
+way past the seam. Now a batch whose save point and the one before it both have the other half goes back to the save point two back
+when that one has the half in use (the seam a batch left odd makes), and where no save point it can go back to has it (the next batch
+after a slip like P199's, or a save point before it that can't be restored), goes back one frame further anyway (two where the one
+before can't be restored): that restore is on the other half once more, but the save points its re-run makes reach back far enough for
+the next batch's own save point or the one before it to have the half in use. The command manager's own half isn't written: its object
+is another thread's, outside the snapshot, and what the game does with +0x3C / +0x40 when it switches halves isn't known here. In net
+mode the save points the added frames make again keep their GekkoNet tokens when their checksums come out the same (0123's rule, now for
+both). The ring holds two more frames than without 0123 (was one) and the merged saves' reach two more. CEMU_SMASH4_RB_EVEN as 0123's.
+The 600-frame 0123 line adds two frames added, re-anchored, and 0124's slips (a restore on the other half after one on its save point's
+half), recovered (the next restore on its save point's half) and the longest; the first slips, recoveries and picks are logged.
+Applied after 0123 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_rollback_store_test.sh (TestEven0124: P199's
+start in the model, a match long, recovered after two restores on the other half; a batch left odd in mid-match, the next two frames
+further back; TestEven0123's pick rules under 0124). cemu/README.md "0124", docs/rollback-phase3.md "Run 68's results: P199".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 3dafc78..dce8778 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -10337,6 +10337,25 @@ namespace Smash4Probe
+ 	static uint64 s_rbEvCsSame = 0, s_rbEvCsDiffer = 0, s_rbEvOddFirst = 0, s_rbEvAfterSame = 0, s_rbEvAfterOther = 0;
+ 	static uint32 s_rbEvLogged = 0;
+ 	static bool s_rbNuCmLogged = false;
++	// 0124: run 68's P199 (corrections from frame 123, in the countdown) had the garbled HUD and choppy DK back, with 0123 on: its
++	// batch at frame 126 couldn't go one frame further back (save point 123, the attribution's, was taken with a render thread busy)
++	// and re-ran 3 passes. The save points that batch remade (125 - 127) recorded the half as it then was, the ones before it (124 and
++	// earlier) as it was before: two save points in a row (124, 125) on the same half. Every later batch then found both its save
++	// point and the one before it on the other half from the one in use, ran 3 frames again and remade the same seam one frame on:
++	// all 3,687 batches of the match left as asked, every restore on the other half. A save point's half is what the command manager
++	// held when it was taken, so comparing it with the half in use is right; what 0123 lacked is a way past the seam. Now a batch
++	// whose save point and the one before it both have the other half takes the save point two back when that one has the half in
++	// use (the seam right after a batch left odd), and where none has it (a run of odd batches), goes back one frame further (two
++	// where the one before can't be restored) anyway: that restore is on the other half once more, but the save points its re-run
++	// makes reach back far enough for the next batch's own save point or the one before it to have the half in use. Counted: the two
++	// frames added, the re-anchored batches, the slips (a restore on the other half after one on the save point's) and the slips
++	// recovered (the next restore on the save point's half again).
++	enum { RB_EVEN_ASKED = 0, RB_EVEN_ONE = 1, RB_EVEN_TWO = 2, RB_EVEN_ANCHOR = 3 };
++	static int s_rbEvenKind = RB_EVEN_ASKED;          // this batch's pick
++	static uint64 s_rbEvMade2 = 0, s_rbEvAnchor = 0, s_rbEvSlips = 0, s_rbEvRecovered = 0, s_rbEvSlipLongest = 0;
++	static bool s_rbEvSlipOpen = false;               // the last restore was on the other half (since s_rbEvSlipAt, s_rbEvSlipRun restores)
++	static uint64 s_rbEvSlipAt = 0, s_rbEvSlipRun = 0;
++	static uint32 s_rbEv24Logged = 0;
+ 
+ 	static bool RbNuCmValid(uint32 cm, int* half = nullptr)
+ 	{
+@@ -10393,16 +10412,43 @@ namespace Smash4Probe
+ 		return h;
+ 	}
+ 
+-	// the save point a batch goes back to: one frame further back when its re-run passes would leave the other half in use
++	// 0124: why save point e can't be restored to in place of p0 (nullptr: it can): every save point from e to p0 whole, no heap, file
++	// or loading change between them that the batch's own checks (made against the save point restored to) wouldn't see, e parked
++	static const char* RbEvenUnusable(uint64 e, uint64 p0, uint64 P)
++	{
++		if (e < s_rbFirstFrame || !RbHave(e))
++			return "no save point before it";
++		if (P - e >= s_rbRingSize)
++			return "the ring holds no earlier one";
++		for (uint64 j = e; j < p0; j++)
++			if (!RbHave(j) || RbRec(j).merged || !RbRec(j).deltaValid || !RbRec(j).haveStart)
++				return "the earlier save point isn't whole (merged or not taken)";
++		if (!s_rbParkNames.empty() && !RbRec(e).parked)
++			return "the earlier save point was taken with a render thread busy";
++		const RbFrame& b = RbRec(p0);
++		for (uint64 j = e; j < p0; j++)
++		{
++			const RbFrame& a = RbRec(j);
++			if (a.foreignAtStart != b.foreignAtStart || a.workAtStart != b.workAtStart || a.resHeapAtStart != b.resHeapAtStart)
++				return "a heap, file or loading change in that frame";
++		}
++		return nullptr;
++	}
++
++	// the save point a batch goes back to: one frame further back when its re-run passes would leave the other half in use (0123);
++	// 0124: two where a batch left odd put a seam between the two save points before it, and one or two anyway where no save point
++	// has the half in use, so the next batch's has it again
+ 	static uint64 RbEvenPick(uint64 p0, uint64 K)
+ 	{
+ 		s_rbEvenP0 = 0;
++		s_rbEvenKind = RB_EVEN_ASKED;
+ 		if (s_rbEvenMode == RB_EVEN_OFF || p0 > K || !RbHave(p0))
+ 			return p0;
+ 		const int h = RbNuCmHalf(), hs = RbRec(p0).cmHalf;
+ 		const bool passesOdd = ((K - p0 + 1) & 1) != 0;   // the re-run draw sides: p0 - 1 .. K - 1
++		const bool known = h >= 0 && hs >= 0;
+ 		bool odd = passesOdd;
+-		if (h >= 0 && hs >= 0)
++		if (known)
+ 		{
+ 			odd = hs != h;
+ 			(odd ? s_rbEvOther : s_rbEvSame)++;
+@@ -10412,39 +10458,91 @@ namespace Smash4Probe
+ 			s_rbEvUnknown++;
+ 		if (!odd || s_rbEvenMode != RB_EVEN_ON)
+ 			return p0;
+-		const uint64 e = p0 - 1, P = K + 1;
+-		const char* why = nullptr;
+-		if (p0 == 0 || e < s_rbFirstFrame || !RbHave(e))
+-			why = "no save point before it";
+-		else if (P - e >= s_rbRingSize)
+-			why = "the ring holds no earlier one";
+-		else
++		const uint64 P = K + 1;
++		const char* why1 = p0 >= 1 ? RbEvenUnusable(p0 - 1, p0, P) : "no save point before it";
++		const char* why2 = p0 >= 2 ? RbEvenUnusable(p0 - 2, p0, P) : "no save point before it";
++		const int h1 = why1 ? -1 : RbRec(p0 - 1).cmHalf, h2 = why2 ? -1 : RbRec(p0 - 2).cmHalf;
++		uint64 e = p0;
++		if (!why1 && (!known || h1 < 0 || h1 == h))
+ 		{
+-			const RbFrame &a = RbRec(e), &b = RbRec(p0);
+-			if (a.merged || !a.deltaValid || !a.haveStart)
+-				why = "the earlier save point isn't whole (merged or not taken)";
+-			else if (!s_rbParkNames.empty() && !a.parked)
+-				why = "the earlier save point was taken with a render thread busy";
+-			else if (a.foreignAtStart != b.foreignAtStart || a.workAtStart != b.workAtStart || a.resHeapAtStart != b.resHeapAtStart)
+-				why = "a heap, file or loading change in that frame";
+-			else if (h >= 0 && a.cmHalf >= 0 && a.cmHalf != h)
+-				why = "the earlier save point's half isn't the one in use either";
++			e = p0 - 1;                               // 0123: the save point before it has the half in use (or the frame count says so)
++			s_rbEvenKind = RB_EVEN_ONE;
+ 		}
+-		if (why)
++		else if (known && !why2 && h2 == h)
+ 		{
+-			s_rbEvOdd++;
+-			if (!s_rbEvOddFirst)
+-				s_rbEvOddFirst = K;
+-			if (s_rbEvLogged < 8)
++			e = p0 - 2;                               // 0124: past the seam a batch left odd made: two back has the half in use
++			s_rbEvenKind = RB_EVEN_TWO;
++		}
++		else if (known && (!why1 || !why2))
++		{
++			e = !why1 ? p0 - 1 : p0 - 2;              // 0124: none has it: further back anyway, the next batch's save points then have it
++			s_rbEvenKind = RB_EVEN_ANCHOR;
++		}
++		if (s_rbEvenKind != RB_EVEN_ASKED)
++		{
++			if (s_rbEvenKind != RB_EVEN_ONE && s_rbEv24Logged < 16)
+ 			{
+-				s_rbEvLogged++;
+-				Log("[rb] 0123: the batch at frame {} back to save point {} ({} frames) re-runs as asked, on the other half of NU's command buffer: {}",
+-					K, p0, K - p0 + 1, why);
++				s_rbEv24Logged++;
++				if (s_rbEvenKind == RB_EVEN_TWO)
++					Log("[rb] 0124: the batch at frame {} back to save point {} goes back to save point {} ({} frames): {} has the half of NU's "
++						"command buffer in use, {} and {} the other one{}", K, p0, e, K - e + 1, e, p0 - 1, p0,
++						s_rbEvSlipOpen ? fmt::format(" (the restores on the other half since the batch at frame {})", s_rbEvSlipAt) : std::string());
++				else
++					Log("[rb] 0124: the batch at frame {} back to save point {}: no save point it can go back to has the half of NU's command buffer "
++						"in use ({}: the other half; {}: {}; {}: {}); back to save point {} anyway ({} frames), so the save points its re-run makes "
++						"have the halves the next batch needs", K, p0, p0, p0 - 1, why1 ? why1 : "the other half", p0 - 2, why2 ? why2 : h2 < 0 ?
++						"its half not known" : "the other half", e, K - e + 1);
+ 			}
+-			return p0;
++			s_rbEvenP0 = p0;
++			return e;
++		}
++		const char* why = why1 ? why1 : "the earlier save point's half isn't the one in use either";
++		s_rbEvOdd++;
++		if (!s_rbEvOddFirst)
++			s_rbEvOddFirst = K;
++		if (s_rbEvLogged < 8)
++		{
++			s_rbEvLogged++;
++			Log("[rb] 0123: the batch at frame {} back to save point {} ({} frames) re-runs as asked, on the other half of NU's command buffer: {}{}",
++				K, p0, K - p0 + 1, why, known ? fmt::format(" (0124: two back: {})", why2 ? why2 :
++				h2 < 0 ? "its half not known" : "the other half") : std::string());
++		}
++		return p0;
++	}
++
++	// 0124: after a restore, the half in use against the save point's: a slip opens at a restore on the other half after one on the
++	// save point's, and is recovered at the next restore on the save point's half
++	static void RbEvenAfterRestore(uint64 K, uint64 p0, bool same)
++	{
++		(same ? s_rbEvAfterSame : s_rbEvAfterOther)++;
++		if (!same)
++		{
++			if (!s_rbEvSlipOpen)
++			{
++				s_rbEvSlipOpen = true;
++				s_rbEvSlipAt = K;
++				s_rbEvSlipRun = 0;
++				s_rbEvSlips++;
++				if (s_rbEv24Logged < 16)
++				{
++					s_rbEv24Logged++;
++					Log("[rb] 0124: the batch at frame {} restored save point {} on the other half of NU's command buffer (a slip)", K, p0);
++				}
++			}
++			s_rbEvSlipRun++;
++			return;
++		}
++		if (!s_rbEvSlipOpen)
++			return;
++		s_rbEvSlipOpen = false;
++		s_rbEvRecovered++;
++		s_rbEvSlipLongest = std::max(s_rbEvSlipLongest, s_rbEvSlipRun);
++		if (s_rbEv24Logged < 16)
++		{
++			s_rbEv24Logged++;
++			Log("[rb] 0124: the batch at frame {} restored save point {} on its own half of NU's command buffer again: the slip from frame {} "
++				"recovered after {} restore{} on the other half", K, p0, s_rbEvSlipAt, s_rbEvSlipRun, s_rbEvSlipRun == 1 ? "" : "s");
+ 		}
+-		s_rbEvenP0 = p0;
+-		return e;
+ 	}
+ 
+ 	static void RbEvenLog(const char* when)
+@@ -10452,13 +10550,18 @@ namespace Smash4Probe
+ 		if (s_rbEvenMode == RB_EVEN_OFF || (!s_rbEvSame && !s_rbEvOther && !s_rbEvUnknown))
+ 			return;
+ 		Log("[rb] {} session {} frame {}: 0123: NU's command buffer (CEMU_SMASH4_RB_EVEN={}{}): at the batches asked for, the half in use the save "
+-			"point's {}, the other {}, not known {} (the frame count's parity agreeing {}, not {}); one frame added {} (the extra frame's save the "
+-			"same as before {}, not {}), left as asked {}{}; after the restores the half the save point's {}, the other {}", when, s_sessionIndex, s_frame,
++			"point's {}, the other {}, not known {} (the frame count's parity agreeing {}, not {}); one frame added {}, two frames added {} (0124: "
++			"past a seam), re-anchored {} (0124: no save point with the half in use, further back anyway) (the added frames' saves the same as "
++			"before {}, not {}), left as asked {}{}; after the restores the half the save point's {}, the other {}; 0124: slips {}, recovered {} (the "
++			"longest {} restores on the other half){}", when, s_sessionIndex, s_frame,
+ 			s_rbEvenMode == RB_EVEN_ON ? "on" : "count", s_rbNuCm ? fmt::format(", its object 0x{:08x}", s_rbNuCm) : std::string(", its object not found"),
+-			s_rbEvSame, s_rbEvOther, s_rbEvUnknown, s_rbEvAgree, s_rbEvDisagree, s_rbEvMade, s_rbEvCsSame, s_rbEvCsDiffer, s_rbEvOdd,
+-			s_rbEvOddFirst ? fmt::format(" (the first at frame {})", s_rbEvOddFirst) : std::string(), s_rbEvAfterSame, s_rbEvAfterOther);
++			s_rbEvSame, s_rbEvOther, s_rbEvUnknown, s_rbEvAgree, s_rbEvDisagree, s_rbEvMade, s_rbEvMade2, s_rbEvAnchor, s_rbEvCsSame, s_rbEvCsDiffer,
++			s_rbEvOdd, s_rbEvOddFirst ? fmt::format(" (the first at frame {})", s_rbEvOddFirst) : std::string(), s_rbEvAfterSame, s_rbEvAfterOther,
++			s_rbEvSlips, s_rbEvRecovered, s_rbEvSlipLongest, s_rbEvSlipOpen ? fmt::format(", one open since frame {} ({} restores)", s_rbEvSlipAt,
++			s_rbEvSlipRun) : std::string());
+ 		s_rbEvSame = s_rbEvOther = s_rbEvUnknown = s_rbEvAgree = s_rbEvDisagree = s_rbEvMade = s_rbEvCsSame = s_rbEvCsDiffer = s_rbEvOdd = 0;
+ 		s_rbEvAfterSame = s_rbEvAfterOther = 0;
++		s_rbEvMade2 = s_rbEvAnchor = s_rbEvSlips = s_rbEvRecovered = s_rbEvSlipLongest = 0;
+ 	}
+ 
+ 	static void RbEfLog(const char* when)
+@@ -11813,7 +11916,7 @@ namespace Smash4Probe
+ 		{
+ 			const int h = RbNuCmHalf();
+ 			if (h >= 0)
+-				(h == RbRec(p0).cmHalf ? s_rbEvAfterSame : s_rbEvAfterOther)++;
++				RbEvenAfterRestore(K, p0, h == RbRec(p0).cmHalf); // 0124: and the slips
+ 		}
+ 		if (!s_rbEfBlocks.empty())
+ 			s_rbEfRestores++;                         // 0051
+@@ -11891,8 +11994,8 @@ namespace Smash4Probe
+ 			// 0120 (net): GekkoNet may load any frame inside its reach (the stress session: check distance frames back)
+ 			s_rbSaveReachMin = s_rbMode == RB_MISPREDICT ? L + s_rbGap : s_rbMode == RB_NET ? (L > s_netReach ? L - s_netReach : 0)
+ 				: (Ln > depth ? Ln - depth : 0);
+-			if (s_rbEvenMode == RB_EVEN_ON && s_rbSaveReachMin)
+-				s_rbSaveReachMin--;                   // 0123: the next batch may go back one frame further
++			if (s_rbEvenMode == RB_EVEN_ON)           // 0123: the next batch may go back one frame further (0124: two)
++				s_rbSaveReachMin = s_rbSaveReachMin > 2 ? s_rbSaveReachMin - 2 : 0;
+ 		}
+ 		s_rbCorrecting = corrected;
+ 		s_rbRbStartNs = t0;
+@@ -11905,8 +12008,8 @@ namespace Smash4Probe
+ 		s_rbRbGMis = 0;
+ 		if (s_vclock)
+ 			s_fixStopwatch = true;                    // the frame time that ends next spans the jump back
+-		if (s_rbEvenP0)
+-			s_rbEvMade++;                             // 0123
++		if (s_rbEvenP0)                               // 0123 (0124: two frames, re-anchored)
++			(s_rbEvenKind == RB_EVEN_TWO ? s_rbEvMade2 : s_rbEvenKind == RB_EVEN_ANCHOR ? s_rbEvAnchor : s_rbEvMade)++;
+ 		return true;
+ 	}
+ 
+@@ -12316,15 +12419,16 @@ namespace Smash4Probe
+ 		RbFrame& r = RbRec(k + 1);
+ 		std::vector<std::string> v;
+ 		const uint32 cs = RbNetChecksum(&v);
+-		if (s_rbEvenP0 && s_rbRerun && k + 1 == s_rbEvenP0 && r.netCsOk)
++		if (s_rbEvenP0 && s_rbRerun && k + 1 <= s_rbEvenP0 && k + 1 > s_rbFromFrame && r.netCsOk)
+ 		{
+ 			// 0123: the save point GekkoNet asked for, made again by the frame added before it: the same state, its token kept (a
+-			// different checksum gets a new generation as any save: a later load of it with the old token then ends the session)
++			// different checksum gets a new generation as any save: a later load of it with the old token then ends the session).
++			// 0124: with two frames added, the one between too
+ 			(cs == r.netCs ? s_rbEvCsSame : s_rbEvCsDiffer)++;
+ 			if (cs == r.netCs)
+ 				return;
+ 			if (s_rbEvCsDiffer <= 4)
+-				Log("[net] 0123: the frame added before save point {} made it again with checksum {:08x}, not {:08x}", k + 1, cs, r.netCs);
++				Log("[net] 0123: a frame added before save point {} made save point {} again with checksum {:08x}, not {:08x}", s_rbEvenP0, k + 1, cs, r.netCs);
+ 		}
+ 		r.netGen = s_netGenNext++;
+ 		if (!r.netCsOk)
+@@ -13298,6 +13402,10 @@ namespace Smash4Probe
+ 		s_rbNuCmLogged = false;
+ 		s_rbEvenP0 = s_rbEvOddFirst = 0;
+ 		s_rbEvLogged = 0;
++		s_rbEvenKind = RB_EVEN_ASKED;                 // 0124
++		s_rbEvSlipOpen = false;
++		s_rbEvSlipAt = s_rbEvSlipRun = 0;
++		s_rbEv24Logged = 0;
+ 		if (!RbResHeapArm())                          // 0122
+ 			Log("[rb] 0122: the file resource heap's control block isn't at 0x{:08x} (its fill words differ): rollbacks aren't kept "
+ 				"from going back past its allocations", RB_RESHEAP);
+@@ -13311,7 +13419,7 @@ namespace Smash4Probe
+ 		s_rbRingSize = s_rbMode == RB_NET ? (uint32)s_netReach + 3                    // 0120: every frame GekkoNet may load, and the batch's end
+ 			: std::max<uint32>(s_rbMode == RB_MISPREDICT ? s_rbDelay : s_rbDepth, 1) + 3;
+ 		if (s_rbEvenMode == RB_EVEN_ON)
+-			s_rbRingSize++;                           // 0123: a batch may go back one frame further
++			s_rbRingSize += 2;                        // 0123: a batch may go back one frame further (0124: two)
+ 		s_rbRingBuf.assign(s_rbRingSize, RbFrame());
+ 		s_rbStamp.assign(s_rbPages, 0);
+ 		s_rbStampGen = 1;
+@@ -13846,7 +13954,8 @@ namespace Smash4Probe
+ 				s_rbDrAuto ? "built in a scratch buffer in batches of fewer than 4 frames, in place from 4 (auto, 0057's default)" : "built in a scratch buffer (on)", s_rbDkMode == RB_DK_COUNT ? "compared, not written back (count, 0056's default)" : "not copied (CEMU_SMASH4_RB_DL_KEEP=0)",
+ 				s_rbDcOn ? "given a copy of the list as it was before the restore (on)" : "made into the arena (off: CEMU_SMASH4_RB_DL_CALL=0)");
+ 			Log("[rb] 0123: a batch whose re-run draw passes would leave NU's command buffer (outside the snapshot) on the other half from its "
+-				"save point's {}", s_rbEvenMode == RB_EVEN_ON ? "goes back one frame further (on, the default)" : s_rbEvenMode == RB_EVEN_COUNT ?
++				"save point's {}", s_rbEvenMode == RB_EVEN_ON ? "goes back one frame further (on, the default; 0124: two past a seam a batch left odd "
++				"made, and one or two anyway where no save point has the half in use)" : s_rbEvenMode == RB_EVEN_COUNT ?
+ 				"is counted, not changed (CEMU_SMASH4_RB_EVEN=count)" : "runs as asked, the halves not read (off: CEMU_SMASH4_RB_EVEN=0)");
+ 			Log("[rb] 0069: other threads' view-ring binds during a batch {}", s_rbVbMode == 1 ?
+ 				"given a copy of the bytes as the bind finds them (CEMU_SMASH4_RB_EFT_VIEWBIND=fresh, 0070's default)" : s_rbVbMode == 2 ?

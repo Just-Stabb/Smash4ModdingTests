@@ -526,6 +526,130 @@ The user: "P197 and P198 had no issues" (the HUD right, DK smooth, no effect or 
 So the garbled HUD, DK's choppy look and run 67's crash were the command buffer's halves (0123), and a correction at every frame
 holds for a whole match. P199 (0122's guard through GO!) is still to run.
 
+### Run 68's results: P199
+
+The user: "P199 had the garbled hud and laggy DK movement". The logs (`P199_smash4_probe.log`, `P199_smash4_checksums.log`,
+`P199_log.txt`, the dump `P199_smash4_dump_s1_f3950.bin`):
+- **No crash**: the match ended and the session with it (`[net] end of frame 8091: the session ended (the match ended)`).
+- **0122 did its job**: 8 rollbacks skipped for the file resource heap at frames 220 - 231 (`[rb] 0122: 8 rollbacks skipped ...,
+  the first at frame 220`), as P196 was to show.
+- **GekkoNet**: 3,687 batches, declined 119 (window 0) + 9 (refused: the 8 skips and frame 125's), `tokens refused 0`, `desyncs 0`,
+  inputs differing 0, missing 0, not the tape's 0; `RB 1 totals ... g_mismatches 0 byte_diffs 0 skipped 9`. Updates 9.0 ms average
+  (20.2 max).
+- **0123 never added a frame.** Every 600-frame line: at the batches asked for the half in use the other one (the frame count's
+  parity agreeing), `one frame added 0`, left as asked (the first at frame 125), and after the restores `the half the save point's 0,
+  the other N`: all 3,687 restores on the other half, the state P194 was in (garbled HUD, DK choppy), for the whole match.
+- **The sequence** (probe log lines 357 - 392): frame 125's batch (to save point 123) and frame 126's (to 124) were left as asked
+  because "the earlier save point was taken with a render thread busy" (save point 123, made right after the attribution at 120 -
+  122); frame 125's rollback was then skipped (save point 123 busy) and frame 126's ran with 3 frames, on the other half. From frame
+  127 on every batch says "the earlier save point's half isn't the one in use either".
+- The dump is the gameplay dump of the first G mismatch with P1 (3950, after the match, as in every run): it holds the gameplay
+  objects, not the rendering area, so it says nothing about the command buffer.
+
+## Run 68's P199: the seam (0124)
+
+**The cause.** A save point's half (0123's `cmHalf`) is read from the command manager's object when the save is made, live or in a
+re-run (`RbSave`): it is the half in use at that moment, a real reading, not a count. The command manager switches halves at every
+draw pass, live or re-run, so a restore is on the save point's half when the passes made since that save point was taken are even.
+In a match with no slip, consecutive save points alternate and one of the save point asked for and the one before it always has
+the half in use: 0123's pick. Frame 126's batch (back to 124, 3 passes) couldn't take 123 and ran odd. The save points its re-run made
+(125 - 127) then hold the half as it was after that restore, and the ones it didn't (124 and earlier) the half from before: 124 and 125
+on the same half, a seam. At frame 127's batch (back to 125) both 125 (3 passes since its re-run save) and 124 (7 since its live save:
+4 live, 3 re-run) are on the other half, so 0123 left it as asked; its re-run remade 126 - 128, and the seam moved to 125 / 126, the
+same place relative to the next batch. Every batch from there was left as asked, for the whole match.
+
+The logs show it: the watch list's fifth word (`0x39E400A4`, in the rendering area, not restored) grows by one at every draw pass
+(`d124: 1831`, `d125: 1832`, ...). Frame 126's batch restored at 1830 and made save point 125 at 1831; frame 127's batch restored at
+1834 (3 after 125's 1831: odd) and save point 124 was made live at 1827 (1830 less the 3 live passes since; 7: odd); frame 128's batch restored at 1838 against 126's 1835
+and 125's 1831 (3 and 7). The model shows it too: P199's start built against 0123 (`TestEven0124`'s scenario on the 0123 tree) leaves
+every batch as asked, every restore on the other half and a stale node at nearly every batch; P197 and P198 never had a batch left
+odd, so they never had a seam.
+
+Not the cause: the halves recorded at the saves (they're right); the comparison (the half the live run would have at the batch's end
+is the same information: a count of the passes since the save point, which the recorded half already is); 0122 (its skips add live
+passes without a batch, they don't make a seam; but a heap change can block 0123's extra frame and leave a batch odd, as it did near
+GO!: by the pass counts the batch at frame 223 had the half in use one frame back, at save point 220, across the heap's change in
+frame 220; the pick's reasons aren't logged past the first 8).
+
+**The fix (0124).** The options weighed:
+- *Write the command manager's half back* (its `+0x38`, and `+0x3C` / `+0x40` with it) after a batch: rejected. The object belongs to
+  `NU::CommandManager`'s thread, outside the snapshot and running during a batch's re-run (run 67's crash was that thread 0.2 ms after a
+  restore); writing it races with that thread, and what the game does with the write pointer and the end when it switches halves (at
+  the draw side's start or at the hand-over) isn't known here. A wrong guess is a crash, not a garbled frame.
+- *Compare against the half the live run expects at the batch's end*: the same information as the recorded halves, so it would pick
+  the same save points; the missing piece was a save point to pick.
+- *Decline the correction where even is impossible* (0122's way): in a stress session harmless, but in a game session a correction
+  carries a real input change, and declining it is a desync unless the window was 0 there (0122 can make it 0 because the heap's
+  change is seen at the save; nothing at the save says a batch will be left odd). A restore on the other half costs one frame's draws.
+- *Re-anchor* (taken): a batch that can't be even goes back far enough that the save points its re-run makes cover the next batch.
+
+So 0124's pick, when the save point asked for has the other half:
+- the save point before it with the half in use (or, the halves not known, the frame count odd): one frame further back (0123);
+- else the save point two back with the half in use: two frames further back, on the save point's half (the seam right after a batch
+  left odd);
+- else, where the save point before it (or two back) can be restored, back to it anyway: this restore is on the other half again, but
+  every save point after it is made again, on the halves the next batch finds: that one's save point or the one before it has the half
+  in use, and it's even again;
+- else as asked (counted; the first 8 logged): no save point before it in the ring, or a heap, file or loading change in those frames.
+
+Each save point an added frame makes again keeps its GekkoNet token when its checksum is the same (0123's rule, now for up to two).
+The ring holds two more frames than without 0123, and the merged saves' reach is two more. With P199's start, the expected course:
+frame 125's correction declined as before, 126's run as asked (the slip), 127's back one frame further on the other half (re-anchored,
+save point 123 being busy), and from 128 on every batch 4 frames on the save point's half; near GO! a heap change can leave one batch
+odd again (the batch at 223, as P199's), and the next one or two recover it.
+
+The log: the 600-frame `0123:` line keeps its counts and adds `two frames added`, `re-anchored`, and `0124: slips S, recovered R (the
+longest N restores on the other half)` (a slip: a restore on the other half after one on its save point's half; recovered: the next
+restore on its save point's half), with `one open since frame F (N restores)` while one is; the first picks, slips and recoveries as
+`[rb] 0124: ...` lines (16 at most). `CEMU_SMASH4_RB_EVEN` as 0123's.
+
+Checked here (`cemu/README.md`, "0124"):
+- `TestEven0124`: P199's start in the model, a match long (the live save points 28 - 30 taken with a render thread busy, corrections
+  from 30): the first correction declined, the second left as asked (the slip), the third re-anchored, from the fourth every batch
+  4 frames on the save point's half: 3,668 batches, 2 restores on the other half, 1 slip, recovered, no stale node after it, no desync,
+  no refused token, the game's state the run without the session's. A batch left odd in mid-match (`count` for one batch): the next
+  goes two frames back on the half in use, recovered at once. `TestEven0123`'s pick rules updated to 0124's.
+- `TestEven0123` (P197's and P198's soaks) and `TestNet0120` give the same counts as on 0123.
+- All the tests pass, also with AddressSanitizer and UBSan; `Smash4Probe.cpp` has no warning with `-Wall -Wextra`; 0101 - 0124 apply at
+  `29f2f1f` and give the tree they were made in (git tree `6fad500`).
+
+What this can't show here: that the game's command buffer behaves as the model (the halves switching once per draw pass, nothing
+else holding a half): run 69 shows it, by the slips recovering and the HUD and DK looking right in P200.
+
+## Run 69: P200 - P201, by hand (run 68's P199 and P197 again, on 0124)
+
+On the build with 0101 - 0124 (`cemu/README.md`, its "0124" part). The newest green run on `claude/msc-c-moveset-code-rbda9p`
+(Actions): `patches-applied.txt` lists `0101-smash4-hooks-cpu-memory.patch` to `0124-smash4-cm-half-recover.patch`,
+`bats-included.txt` the `P200_` and `P201_` bats, and `THIRD_PARTY_NOTICES.txt` is there.
+
+As run 68: `tape_C8.bin` and `P1_smash4_checksums.log` in Cemu's log folder; the same match as in C8 (Smash, 1 minute timed, items
+off, **Kongo Jungle 64**, DK vs a level 9 CPU Mario); don't touch the controller; let it play through the results back to the main
+menu, wait about a minute, close Cemu. Run P200, then P201.
+
+| Session | Mode | What it tests | Watch for |
+|---|---|---|---|
+| P200 | `NET=stress`, `NET_CHECK=4`, `RB_FROM=123` (P199's settings) | 0124: the half recovered after the countdown's odd batches | the HUD and DK (garbled / laggy in P199), getting past GO!, 60 fps; effects, sound |
+| P201 | `NET=stress`, `NET_CHECK=4`, corrections from 240, FXDRAWS as P188 (P197's settings) | that 0124 changes nothing where 0123 was right | the same |
+
+Send every `P200_` and `P201_` file, zipped (a clip of anything odd helps).
+
+**What it decides** (passes when all hold):
+- no crash in either, the whole match;
+- the HUD right and DK smooth (the user's eye), no effect or sound problem;
+- the G checksum identical to P1's on every match frame; no `[net] GekkoNet: DESYNC`, no `# GekkoNet desync`, no `[gekko] error`;
+  `tokens refused 0`, `inputs_not_tape 0`, `pads_differing 0`; the `NET ... end` line says the match ended;
+- P200's `0123` lines: `one frame added` at nearly every batch; a few `[rb] 0124:` lines in the countdown (frames 125 - 128) and
+  near GO! (about 220 - 235): a slip, a re-anchored or two-frames-back batch, and the slip recovered after 1 - 2 restores; `left as
+  asked` a handful; in the 600-frame lines from frame 1200 on `after the restores ... the other 0` and `slips 0`; at the end no slip
+  open (`one open since` absent from the last line); 0122's skips around GO! as in P199;
+- P201's `0123` lines as P197's: one frame added at every batch, `two frames added 0`, `re-anchored 0`, `left as asked 0`, `the other
+  0` after the restores, `slips 0`;
+- updates' average under 16.7 ms in both.
+
+If P200 still shows the garbled HUD or laggy DK with `slips` recovered and `the other 0` after the countdown, the halves aren't the
+whole story for the countdown's corrections: send the logs and a clip. If its slips stay open (`one open since`), send the logs: the
+lines say which save points the pick couldn't use.
+
 ## Stage 2: two Cemu instances on one PC (loopback)
 
 **Input path for two players.** Each side has one local player: the host is port 1, the guest port 2 (chosen in the session
