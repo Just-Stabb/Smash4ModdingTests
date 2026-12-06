@@ -714,9 +714,174 @@ reproducible offline.
   player 2 the level 9 CPU (as C8), no simulated latency. Pass: both G logs identical to P1's.
 - N2: N1 with `NET_SIM=50,10,1`. Pass: the same, with corrections in the logs; no effect or sound problem in either window.
 - N3: both ports human: the host replays C8 for player 1, the guest a second tape for player 2 (recorded once by the user with
-  `C9_record.bat`), `NET_SIM=50,10,1`. Pass: the two windows' G logs identical to each other on every frame; no desync event.
+  `C9_record.bat`; built as `C16_record_p2.bat`, C9 being phase 1's replay), `NET_SIM=50,10,1`. Pass: the two windows' G logs identical to each other on every frame; no desync event.
 - N4: N3 with the guest played by hand (the user plays player 2 in the guest window, the host replays the tape). Pass: no desync, 60
   fps in both windows (two Cemus on one PC is a heavy load: if the PC can't hold both at 60, this test moves to stage 3).
+
+### Stage 2 as built: 0125 - 0127
+
+`cemu/README.md`, "Two Cemus (0125 - 0127)", has the settings and the tests. In short:
+- **0125** (`Smash4Net.h` / `.cpp`): the game session over UDP. A `Link` (non-blocking UDP; on Windows `SIO_UDP_CONNRESET` off, so an
+  ICMP "port unreachable" before the other side is up doesn't break the socket; bound to loopback when the peer is `127.x`) carries
+  GekkoNet's datagrams through its network adapter, and our own control messages ("S4NC": the hello, the match descriptor, their
+  acks, a refusal), resent every 100 ms until acknowledged. Datagrams from any other address are dropped.
+  - **The simulated link** (`CEMU_SMASH4_NET_SIM=latency_ms,jitter_ms,loss_percent`): on a sender thread, every datagram this side
+    sends is held back (and dropped at the given rate); set on both sides for the delay each way.
+  - **The barrier**: the first boundary blocks until both sides have each other's hello and descriptor and agree on both. A
+    difference ends the session before GekkoNet starts, with every key that differs ("this side refused the other's: ..." / "the
+    other side refused this one's: ..."). Then GekkoNet's game session starts (the host is port 1, the guest port 2), and the
+    boundary waits for `GekkoSessionStarted`. The barrier waits up to `CEMU_SMASH4_NET_WAIT` seconds (600), with a progress line
+    every 5 s.
+  - **GekkoNet's events are read after every poll**: GekkoNet clears its session events at the start of each update, so a
+    disconnect or a desync raised during a poll would be lost by the next update.
+  - **A desync** ends the session after a linger (300 ms of polling, so the other side gets the last inputs and finds it too).
+  - **Pacing**: a frame is stretched by 1.6 % while this side is more than half a frame ahead (`gekko_frames_ahead`); after 60
+    frames in a row 1.5 or more ahead, one whole frame is held (Cemu's frame limiter may absorb the small stretch).
+  - **The recording**: the confirmed inputs with every frame's checksum (`gekko_start_recording`, `gekko_record_checksums`), with
+    both hellos and the descriptor as its user data, written when the session ends. `NET=replay` plays one back
+    (`GekkoReplaySession`): the hello (role, pad and link settings aside) and the descriptor are compared first, and it ends at the
+    first checksum that differs ("the replay differs from its recording at frame N").
+- **The input record** (32 bytes a player): `[0]` kind (0 a filler, 1 VPAD, 2 KPAD, 3 a side without a pad), `[1]` flags (a sample,
+  no controller, and the session frame's low 6 bits), `[2..3]` battery and volume (VPAD) or device type and data format (KPAD),
+  `[4..15]` hold / trig / release, `[16..31]` four stick floats. Decoding rebuilds the buffer Cemu's `VPADRead` / `KPADReadEx` writes:
+  the rest as Cemu writes it for a pad at rest (motion, touch and the pointer aren't carried). GekkoNet predicts by repeating the
+  last record it got, so **the frame tag tells a prediction**: a record whose tag isn't its frame's is one, and the frame is re-run
+  when the real record comes (a correction).
+- **0126** (`vpad.cpp`, `padscore.cpp`): `VPADRead` and `KPADRead(Ex)` tell the probe the channel, the buffers and whether Cemu
+  has a controller there (`OnPadCall`). The game's own reads don't say which pad they read.
+- **0127** (`Smash4Probe.cpp`): `CEMU_SMASH4_NET=host` / `join` / `replay`. In a battle session every `VPADRead` / `KPADReadEx` of
+  the logic step is virtual:
+  - the pad each port plays on (named in that side's hello) gets that port's record of the frame;
+  - every other pad reads as a GamePad at rest or a KPAD channel with no controller (its buffer left as it was);
+  - a second KPAD read of a channel in a frame has no sample (Cemu's own answer when it's read twice within 1 ms);
+  - frames before the session's frame 0, and GekkoNet's delay frames, read every pad at rest;
+  - re-run frames read their records again. `HPADRead` stays out (Cemu has none).
+
+  Each side's input at the boundary after frame K is its pad's record for frame K + 1 + delay: the tape's read of that frame when
+  a tape is replayed, else the latest live read. A frame run on a prediction is `RBK_PREDICTED` and closes no G line; its correction
+  re-runs it with the real records, and it closes then. So every G line in the checksum log is of the frame's real inputs.
+- **The hello**: `proto`, the patch list (`0101-0127`), the build's date and time, the GekkoNet commit, the hash of `/vol/code` (the
+  RPX and every file there) and of `/vol/content/patch` (every path and size, and the bytes of every file up to 1 MiB), the window,
+  the input size, both seeds, the role and the pad. Information only (shown, never refused): the pad's device type, the delay, the
+  link settings, the input's source.
+- **The match descriptor**: the G checksum at save point F0 and every field it folds (stage, fighters, stocks / time, the RNG, the
+  positions, ...), and the fighters' kinds.
+- **This side's pad**: `CEMU_SMASH4_NET_LOCAL_PAD` (`none`, `vpad0`, `kpad0` - `kpad6`). Else, replaying a tape, the pad the tape's
+  reads press in the most frames; else the first pad Cemu has a controller on. The two sides' pads must differ (unless one is
+  `none`): the hello refuses two sides on one pad.
+- **A desync**: GekkoNet's `[net] DESYNC at session frame N (battle frame F)` line with both checksums. The checksum log gets
+  `# GekkoNet desync ...` and the frame's V lines, kept 240 frames back (GekkoNet checks frames the ring has already let go). The
+  gameplay dump is written, the session ends, the pads are live again and a "Netplay: DESYNC" message shows.
+- **`smash4_net_result.txt`** (the log folder) and a message on screen say how it went: connected, not started (refused and why,
+  the barrier timed out), `DESYNC at battle frame F (...)`, `ended at battle frame F with no desync: the match ended; recorded to
+  smash4_net_replay.bin`, or the other side left.
+- **The 600-frame line** adds the pad reads (a port's, at rest, no controller, no sample, not named by Cemu), the frames run on a
+  prediction, this side's inputs by source, and the declined corrections that brought other inputs. A declined correction parts
+  the sides; GekkoNet's check then reports the desync.
+- **Defaults**: window 6, delay 2, ports 7000 (host) / 7001 (guest), peer `127.0.0.1` at the other's port, pacing on, the recording
+  `smash4_net_replay.bin` in the log folder (`CEMU_SMASH4_NET_RECORD`, `off` for none). Rollbacks as stage 1's: the first attribution
+  at 120, corrections from 240 (`RB_FROM`); before 240 the window is 0, so GekkoNet waits for the other side's input instead of
+  predicting (lockstep through the countdown: with the simulated link it runs slower there).
+
+What differs from the plan above, and what isn't sure:
+- **The colours and the controller slots aren't in the descriptor**: the colours only show where they change the G fields, and
+  which controller plays which slot is set in each window's menus. Set up both windows with the same controllers in the same slots.
+  The pads each side's hello names are what both games read during the battle.
+- **The first frames of the battle** (before F0 + delay) read at rest on both sides, where P1 read the tape. A press in those frames
+  of C8 (at the battle's very start) would show as a G difference with P1 from there. N1 tells.
+- **The last frames before the match's end** can stay predictions: the session closes at the match's end and those frames close
+  no G line. The `NET ... end` line counts them.
+- **A correction the probe declines** (back past a save point taken with a render thread busy, past a resource-heap change, during
+  the attribution) can't be undone in stage 2: the sides part, and GekkoNet's check says so. The window is 0 for the reach after
+  such a point, so this needs a prediction made just before one. The 600-frame line counts them (`corrections declined that brought
+  other inputs`).
+- **Two Cemus on one PC at 60 fps each** isn't sure; the pacing keeps the sides together, not at 60.
+- **The rebuilt reads** carry the buttons and sticks, not the motion sensors, the touch screen or the pointer
+  (`rebuilt reads like the tape's / differing`). Smash 4's battles aren't known to read those.
+
+Checked here (Linux, g++ 13; no Windows build, no game):
+- `cemu/tests/net_mapping_test.cpp` (Smash4Net alone, real GekkoNet sessions over loopback UDP, two threads):
+  - two sides with no simulated link and with 20 ms (+- 8, 3 % lost) each way: every frame last run with its real inputs, in the
+    straight run's state, on both sides (with the link: about 180 loads a side and about 900 frames run on a prediction);
+  - the host's recording played back: 402 frames, no difference; a corrupted recorded checksum is caught at its frame;
+  - refusals: another build, another match, two hosts, two sides on one pad, the barrier's timeout, a port taken;
+  - a desync found on both sides at its frame; a side that leaves ends the other's session;
+  - the pad record's encode / decode.
+- `cemu/tests/rollback_store_test.cpp` (`TestGame0127`, `TestNetSettings`): the probe itself, with the two sides as two processes
+  (fork) over loopback UDP, each with its own memory, saves, restores, re-runs and virtual pad reads. The host replays a tape (its
+  pad the tape's most pressed, the GamePad); the guest plays a Pro Controller on KPAD channel 0 live.
+  - With the simulated link 20 ms (+- 6, 3 %) each way: about 100 loads a side, about 500 frames run on a prediction, and the
+    checksum of every save point (the regions' bytes, the rebuilt reads mixed in) the same on both sides for the 168 frames
+    compared. Both results say "ended at battle frame 200 with no desync".
+  - The host's recording played back on one side (`NET=replay`): the same 168 checksums.
+  - A gameplay file that differs on the guest: refused at the hello on both sides ("not started ...: files: here ..., there ..."),
+    the pads live.
+  - The guest's state changed at frame 60: "DESYNC at battle frame 60" on both sides.
+  - The settings: host / join / replay's defaults, every stage-2 setting given, an unknown kind off.
+- Both pass three times in a row, and with AddressSanitizer and UBSan. `Smash4Probe.cpp` has no warning with `-Wall -Wextra`;
+  `vpad.cpp` and `padscore.cpp` compile against Cemu's headers. 0101 - 0127 apply at `29f2f1f` with the workflow's loop.
+
+## Run 70: N1 - N4, by hand (two Cemus on one PC)
+
+On the build with 0101 - 0127 (`cemu/README.md`, its "0125 - 0127" part): `patches-applied.txt` lists up to
+`0127-smash4-net-host-join.patch`, `bats-included.txt` the `N1_` - `N4_` bats, `N_replay.bat` and `C16_record_p2.bat`.
+
+**Two Cemu folders, once** (the first is the one runs 65 - 69 used, with `tape_C8.bin` and `P1_smash4_checksums.log`):
+1. Unzip the build into the first folder as before (the bats with it).
+2. Make a second folder next to it (e.g. `Cemu_guest`), unzip the same build into it, and make an empty folder named `portable`
+   inside it (next to `Cemu.exe`): that Cemu then keeps its settings and logs there.
+3. Copy into `Cemu_guest\portable`, from the first Cemu's settings folder (its `portable` folder, or `%APPDATA%\Cemu`):
+   `settings.xml`, `keys.txt` if it's there, and the folders `controllerProfiles` and `graphicPacks`. Not the logs, tapes or caches.
+4. Start the second Cemu once (double-click its `Cemu.exe`). If Smash 4 isn't in its game list with its update and DLC, set
+   Options > General settings > MLC path to the first Cemu's `mlc01` folder (in its settings folder, unless you moved it) and the
+   game paths as the first one's. Check its input settings show the same controllers as the first one's. Close it.
+5. Copy `P1_smash4_checksums.log` from the first Cemu's log folder into `Cemu_guest\portable` (N1 / N2's guest compares with it too).
+   Both Cemus then read the same game, the same update and mods, and the same controller setup. The hello checks the game's code
+   and gameplay files.
+
+**C16 (once, before N3)**: `C16_record_p2.bat` in the first folder records a tape where you play Mario as player 2, with a
+different controller from C8's DK. Smash, 1 minute timed, items off, Kongo Jungle 64; player 1 DK (a human player you leave
+alone), player 2 Mario (human). Then copy `tape_C16.bin` into `Cemu_guest\portable`.
+
+**Each session**: double-click `Nx_host.bat` in the first folder and set up the match there. When the battle starts, that window
+holds at its first frame. Then double-click `Nx_join.bat` in `Cemu_guest`, click into its window and set up the same match, with
+the same controllers in the same slots. When its battle starts, both run. Don't touch the controllers (but in N4, where you play
+Mario in the guest's window). Let both play through the results back to the main menu, wait about a minute, close both Cemus. Each
+bat window renames its logs (`NxH_` in the first folder, `NxJ_` in the second) and prints `smash4_net_result.txt`. A physical
+controller may reach both windows at once: set up the host's match first (its window then holds and ignores it), then the
+guest's.
+
+| Session | Host (first folder) | Guest (`Cemu_guest`) | Link | What it tests |
+|---|---|---|---|---|
+| N1 | C8 tape as DK (port 1) | nobody (`LOCAL_PAD=none`); Mario the level 9 CPU | loopback | the barrier, the input path, both games the same as P1 |
+| N2 | the same | the same | `NET_SIM=50,10,1` both sides | predictions and corrections with real pads |
+| N3 | C8 tape as DK | C16 tape as Mario (port 2, a human slot) | `50,10,1` | two players' inputs, both corrected |
+| N4 | C8 tape as DK | you play Mario (`LOCAL_PAD=kpad0`, Cemu's controller 2) | `50,10,1` | a real player, feel, 60 fps |
+
+Then `N_replay.bat` in the first folder (it asks which: N1 - N4) plays that session's host recording back on one Cemu, the same
+match set up by hand.
+
+Send every `N1H_` - `N4H_`, `NxR_` and `C16_` file from the first folder and every `N1J_` - `N4J_` file from `Cemu_guest`, zipped
+(a clip of anything odd helps).
+
+**What it decides** (passes when all hold):
+- no crash; both bat windows print "ended at battle frame ... with no desync: the match ended" (the host's adds "recorded to
+  smash4_net_replay.bin"); no "Netplay: DESYNC" on screen; no `[net] DESYNC` line or `# GekkoNet desync` in either log;
+- the `[net] agreed with the other side` line on both, its `this side's pad` lines: the host the C8 tape's pad, the guest `none`
+  (N1, N2), the C16 tape's pad (N3), `kpad0` (N4);
+- N1 / N2: the G checksum identical to P1's on every match frame on both sides (the checksum log's compare, as in run 69; the
+  guest's when P1's log was copied there). N3 / N4: the two sides' G lines identical to each other on every frame (checked here
+  from the two logs); GekkoNet's check compares them anyway;
+- N2 - N4: loads in the 600-frame lines (corrections), `corrections declined that brought other inputs 0`, `tokens refused 0`;
+  effects, sound and the fighters right in both windows;
+- `N_replay.bat`: "the replay finished" or "ended ... with no desync", no "differs from its recording", its G lines the host's;
+- the frame rate in both windows (the `LP` lines and the eye): 60 is hoped for, not required in N1 - N3; N4 tells whether two Cemus
+  on one PC can be played (if not, stage 3 on two PCs).
+
+If the barrier refuses ("not started: ... refused ..."), the result line says which key: `files` or `rpx` (the two Cemus don't
+read the same game: check the MLC path), `seed` (a bat edited), `pad` (both sides on one pad: N4's `LOCAL_PAD`), the match
+(`g.` keys: the menus' setups differ). If it times out ("no agreement with the other side in 600 s"), the guest's battle wasn't
+started within 10 minutes, or a firewall holds UDP on 127.0.0.1 ports 7000 / 7001.
 
 ## Stage 3: two PCs
 

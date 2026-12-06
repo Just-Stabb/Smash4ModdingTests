@@ -11,15 +11,23 @@
 // - declined corrections answered from the held saves (no desync); a local game session's first save (frame -1, held)
 // - a scripted event source: stalls (waited, timed out), a correction without the live input (AfterBatch), the order errors the
 //   mapping refuses, the window
+// 0125 (stage 2): two real GekkoGameSessions over loopback UDP (two threads, Smash4Net's Link), with and without the simulated
+// link: every frame last run with its real inputs in the straight run's state (the pad records' frame tags tell the predictions);
+// the recording played back (and a corrupted one caught); the hello / descriptor refusals, the barrier's timeout, a port taken; a
+// desync found on both sides; a side that leaves; the pad record's codec
 // Build and run: cemu/tests/run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR (RB_TEST_ASAN=1: AddressSanitizer and UBSan)
 #include "Cafe/Smash4/Smash4Net.h"
 #include "gekkonet.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <unistd.h>
 #include <vector>
 
 using namespace Smash4Net;
@@ -488,6 +496,514 @@ static void TestScripted()
 	printf("scripted: stall, timeout, a correction without the live input, a refused token, a mapping error\n");
 }
 
+// ---- 0125 (stage 2): two sides over a real loopback UDP socket ----
+// Each side a PeerGame in its own thread: its state folds both players' 32-byte records frame by frame, its checksum the state's;
+// its local input at the boundary after frame k is its player's record for frame k + 1 + delay (the probe looks ahead in its tape
+// the same way). Both sides must end in the same state as a straight run of both players' records (GekkoNet's delay frames:
+// zeros), through the simulated link's latency, jitter and losses (corrections), with no desync.
+static std::vector<uint8_t> RecordOf(int port, int f)
+{
+	std::vector<uint8_t> r(PAD_RECORD_SIZE, 0);
+	if (f < 0)
+		return r;
+	const uint64_t v = Mix(0x504F5254ull * (uint64_t)(port + 1) + (uint64_t)(f / 3) * 104729);  // changes every 3 frames
+	r[0] = PAD_VPAD + (uint8_t)port;
+	r[1] = PADF_SAMPLE;
+	for (int i = 0; i < 8; i++)
+		r[4 + i] = (uint8_t)(v >> (8 * i));
+	TagRecord(r.data(), f);
+	return r;
+}
+
+static bool Predicted(const FrameInput& in)
+{
+	return InputPredicted(in.bytes.data(), in.frame, 2) || InputPredicted(in.bytes.data() + PAD_RECORD_SIZE, in.frame, 2);
+}
+
+static uint64_t StepBoth(uint64_t st, const uint8_t* both)
+{
+	for (uint32_t i = 0; i < 2 * PAD_RECORD_SIZE; i++)
+		st = st * 1099511628211ull ^ both[i];
+	return Mix(st + 1);
+}
+
+static std::vector<uint8_t> BothOf(int f, uint32_t delay)
+{
+	std::vector<uint8_t> b(2 * PAD_RECORD_SIZE, 0);
+	if (f >= (int)delay)
+		for (int p = 0; p < 2; p++)
+		{
+			const auto r = RecordOf(p, f);
+			memcpy(b.data() + p * PAD_RECORD_SIZE, r.data(), PAD_RECORD_SIZE);
+		}
+	return b;
+}
+
+struct PeerGame : Game
+{
+	static constexpr int F0 = 3;
+	struct Save
+	{
+		uint64_t state;
+		uint32_t gen, cs;
+	};
+	Session* s = nullptr;
+	int port = 0;                                    // 0 host, 1 guest
+	uint32_t delay = 2;
+	uint64_t state = 0x5EED;
+	std::map<uint32_t, Save> saves;
+	uint32_t genNext = 1;
+	bool haveLive = false;
+	FrameInput live;
+	int corruptFrame = -1;                           // this side's checksum of this frame differs (a desync)
+	uint64_t corrections = 0, rerunFrames = 0, tokensBad = 0, inputsOk = 0, inputsBad = 0, waits = 0, predicted = 0;
+	std::map<int, std::pair<uint64_t, bool>> runs;   // frame -> the state after its latest run, and whether its inputs were real
+	int desyncFrame = -99;
+	std::string hello1, hello2;
+	std::mutex logMu;
+	std::vector<std::string> logs;
+	int msPerFrame = 2;
+
+	static uint32_t Cs(uint64_t st) { return (uint32_t)(st ^ (st >> 32)); }
+
+	void SaveNow(int f)
+	{
+		const uint32_t sp = (uint32_t)(F0 + f + 1);
+		Save r{ state, genNext++, Cs(state) };
+		if (f == corruptFrame)
+			r.cs ^= 0x100;
+		saves[sp] = r;
+		s->FrameSaved(f, Token{ sp, r.gen }, r.cs);
+	}
+	bool HeldSave(int f, Token& token, uint32_t& checksum) override
+	{
+		auto it = saves.find((uint32_t)(F0 + f + 1));
+		if (it == saves.end())
+			return false;
+		token = Token{ it->first, it->second.gen };
+		checksum = it->second.cs;
+		return true;
+	}
+	bool Correct(int f, const Token& token, const std::vector<FrameInput>& rolling) override
+	{
+		auto it = saves.find((uint32_t)(F0 + f + 1));
+		if (it == saves.end() || !(Token{ it->first, it->second.gen } == token))
+		{
+			tokensBad++;
+			return false;
+		}
+		corrections++;
+		state = it->second.state;
+		for (auto& in : rolling)
+		{
+			Ran(in);
+			rerunFrames++;
+			SaveNow(in.frame);
+		}
+		return true;
+	}
+	// a frame run: its inputs are the real ones unless its records are predictions (their frame tags)
+	void Ran(const FrameInput& in)
+	{
+		const bool pred = Predicted(in);
+		if (pred)
+			predicted++;
+		else
+			(in.bytes == BothOf(in.frame, delay) ? inputsOk : inputsBad)++;
+		state = StepBoth(state, in.bytes.data());
+		runs[in.frame] = { state, !pred };
+	}
+	// every frame up to `last`: run last with its real inputs, in the straight run's state
+	bool Final(int last)
+	{
+		uint64_t st = 0x5EED;
+		for (int f = 0; f <= last; f++)
+		{
+			st = StepBoth(st, BothOf(f, delay).data());
+			auto it = runs.find(f);
+			if (it == runs.end() || !it->second.second || it->second.first != st)
+			{
+				printf("port %d: frame %d %s\n", port, f, it == runs.end() ? "not run" : !it->second.second ? "predicted" : "in another state");
+				return false;
+			}
+		}
+		return true;
+	}
+	void Live(const FrameInput& in) override
+	{
+		haveLive = true;
+		live = in;
+	}
+	void Desync(int f, uint32_t, uint32_t) override { desyncFrame = f; }
+	void Log(const std::string& line) override
+	{
+		std::lock_guard<std::mutex> l(logMu);
+		logs.push_back(line);
+	}
+	void Agreed(const std::string& h1, const std::string& h2) override
+	{
+		hello1 = h1;
+		hello2 = h2;
+	}
+	void Waiting(uint32_t) override { waits++; }
+	bool Logged(const std::string& part)
+	{
+		std::lock_guard<std::mutex> l(logMu);
+		for (auto& s : logs)
+			if (s.find(part) != std::string::npos)
+				return true;
+		return false;
+	}
+
+	// n frames the way the probe's boundaries go; the match's end: End with the linger
+	int Run(int n)
+	{
+		SaveNow(-1);
+		int k = -1;
+		for (; k < n - 1; k++)
+		{
+			const std::vector<uint8_t> in = RecordOf(port, k + 1 + (int)delay);
+			haveLive = false;
+			const Session::Result r = s->AtBoundary(k, in.data());
+			if (r == Session::Result::Ended)
+				break;
+			if (r != Session::Result::Live || !haveLive || live.frame != k + 1)
+			{
+				CHECK(false);
+				break;
+			}
+			Ran(live);
+			SaveNow(k + 1);
+			if (msPerFrame)
+				std::this_thread::sleep_for(std::chrono::milliseconds(msPerFrame));
+		}
+		if (s->Active())
+			s->End("the test's match end", 300);
+		return k + 1;
+	}
+};
+
+static uint16_t s_portBase = 0;
+
+static Config PeerConfig(Kind kind, const std::string& hello, const std::string& desc, const SimLink& sim, const std::string& rec)
+{
+	Config c;
+	c.kind = kind;
+	c.window = 6;
+	c.inputSize = PAD_RECORD_SIZE;
+	c.delay = 2;
+	c.localPort = (uint16_t)(s_portBase + (kind == Kind::Host ? 0 : 1));
+	c.peer = "127.0.0.1:" + std::to_string(s_portBase + (kind == Kind::Host ? 1 : 0));
+	c.sim = sim;
+	c.simSeed = kind == Kind::Host ? 11 : 22;
+	c.barrierTimeoutMs = 5000;
+	c.stallTimeoutMs = 3000;
+	c.pace = true;
+	c.hello = hello;
+	c.descriptor = desc;
+	c.recordPath = rec;
+	return c;
+}
+
+static std::string Hello(const char* role, const char* pad, const char* build = "b1")
+{
+	return std::string("proto=s4net2\nbuild=") + build + "\nrpx=1234\nfiles=abcd\nrole=" + role + "\npad=" + pad + "\n~delay=2\n";
+}
+
+struct PeerRun
+{
+	PeerGame g[2];
+	Session s[2];
+	int ran[2] = { 0, 0 };
+	bool started[2] = { false, false };
+};
+
+// both sides at once: the host starts first, the guest `guestLateMs` later (the barrier waits for it)
+static void RunPeers(PeerRun& r, int n, const Config& c0, const Config& c1, int guestLateMs = 0)
+{
+	for (int p = 0; p < 2; p++)
+	{
+		r.g[p].s = &r.s[p];
+		r.g[p].port = p;
+		r.g[p].delay = (p ? c1 : c0).delay;
+	}
+	std::thread t[2];
+	for (int p = 0; p < 2; p++)
+		t[p] = std::thread([&r, p, n, &c0, &c1, guestLateMs] {
+			if (p == 1 && guestLateMs)
+				std::this_thread::sleep_for(std::chrono::milliseconds(guestLateMs));
+			r.started[p] = r.s[p].Start(p ? c1 : c0, &r.g[p]);
+			if (r.started[p])
+				r.ran[p] = r.g[p].Run(n);
+		});
+	for (auto& x : t)
+		x.join();
+	s_portBase += 2;
+}
+
+static void TestPeers(const SimLink& sim, int n, const char* what)
+{
+	PeerRun r;
+	const std::string desc = "g=00112233\nf0=aa\nf1=bb\n~v0=f0 kind=1\n";
+	const std::string rec0 = "net_test_host.rec", rec1 = "net_test_join.rec";
+	RunPeers(r, n, PeerConfig(Kind::Host, Hello("host", "vpad0"), desc, sim, rec0), PeerConfig(Kind::Join, Hello("join", "kpad0"), desc, sim, rec1), 600);
+	for (int p = 0; p < 2; p++)
+	{
+		CHECK(r.started[p] && r.ran[p] == n && !r.s[p].Active());
+		// both sides: every frame (but the last few, whose real inputs may come after the end) last run with its real inputs, in the
+		// straight run's state
+		CHECK(r.g[p].Final(n - 10));
+		CHECK(r.g[p].inputsBad == 0 && r.g[p].tokensBad == 0 && r.g[p].desyncFrame == -99);
+		CHECK(r.s[p].EndReason() == "the test's match end");
+		CHECK(r.g[p].hello1.find("role=host") != std::string::npos && r.g[p].hello2.find("role=join") != std::string::npos);
+		CHECK(r.s[p].RecordingPath() == (p ? rec1 : rec0));
+		CHECK(r.g[p].waits > 0 || p == 1);           // the host waited at the barrier
+	}
+	const Stats& a = r.s[0].GetStats();
+	const Stats& b = r.s[1].GetStats();
+	if (sim.On())
+		CHECK(a.loads + b.loads > 0 && r.g[0].corrections + r.g[1].corrections == a.loads + b.loads && r.g[0].predicted + r.g[1].predicted > 0);
+	printf("peers (%s): %d frames on both sides, the same states; host: %llu loads re-running %llu frames, %llu frames run on a prediction, %llu stalls; "
+		"guest: %llu loads re-running %llu frames, %llu on a prediction, %llu stalls; agreed in %llu ms\n  host: %s\n", what, n, (unsigned long long)a.loads,
+		(unsigned long long)a.rollingFrames, (unsigned long long)r.g[0].predicted, (unsigned long long)a.stalls, (unsigned long long)b.loads,
+		(unsigned long long)b.rollingFrames, (unsigned long long)r.g[1].predicted, (unsigned long long)b.stalls, (unsigned long long)a.agreeMs,
+		r.s[0].StatsText().c_str());
+}
+
+// the recording played back (GekkoReplaySession): the same frames, no difference; a game that parts at a frame is stopped there
+struct ReplayGame : PeerGame
+{
+	int liveFrames = 0;
+	int Play(int max)
+	{
+		SaveNow(-1);
+		std::vector<uint8_t> none(PAD_RECORD_SIZE, 0);
+		int k = -1;
+		for (; k < max; k++)
+		{
+			haveLive = false;
+			const Session::Result r = s->AtBoundary(k, none.data());
+			if (r == Session::Result::Ended)
+				break;
+			CHECK(r == Session::Result::Live && haveLive && live.frame == k + 1 && !Predicted(live));
+			Ran(live);
+			liveFrames++;
+			SaveNow(k + 1);
+		}
+		return k;
+	}
+};
+
+static std::vector<uint8_t> ReadFile(const std::string& p)
+{
+	FILE* f = fopen(p.c_str(), "rb");
+	std::vector<uint8_t> d;
+	if (!f)
+		return d;
+	uint8_t buf[4096];
+	size_t n;
+	while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+		d.insert(d.end(), buf, buf + n);
+	fclose(f);
+	return d;
+}
+
+static void TestReplay(int n)
+{
+	const std::string desc = "g=00112233\nf0=aa\nf1=bb\n~v0=f0 kind=1\n";
+	for (int side = 0; side < 2; side++)
+		for (int corrupt = 0; corrupt < 2; corrupt++)
+		{
+			ReplayGame g;
+			Session s;
+			g.s = &s;
+			Config c;
+			c.kind = Kind::Replay;
+			c.hello = Hello("replay", "none");
+			c.descriptor = desc;
+			c.replay = ReadFile(side ? "net_test_join.rec" : "net_test_host.rec");
+			CHECK(!c.replay.empty());
+			if (corrupt)
+				g.corruptFrame = 77;
+			CHECK(s.Start(c, &g));
+			CHECK(g.hello1.find("role=host") != std::string::npos && g.hello2.find("pad=kpad0") != std::string::npos);
+			g.Play(n + 50);
+			CHECK(!s.Active() && g.inputsBad == 0);
+			if (!corrupt)
+			{
+				// every confirmed frame played back, the same state as the run (the last frames may not be confirmed yet at the end)
+				CHECK(s.EndReason().find("the replay finished") == 0 && g.desyncFrame == -99);
+				CHECK(g.liveFrames >= n - 8 && g.liveFrames <= n + 2 && g.Final(g.liveFrames - 1));
+				printf("replay of the %s's recording: %d frames played back, no difference; %s\n", side ? "guest" : "host", g.liveFrames, s.EndReason().c_str());
+			}
+			else
+			{
+				CHECK(g.desyncFrame == 77 && s.EndReason().find("differs from its recording at frame 77") != std::string::npos);
+				CHECK(g.liveFrames <= 80);
+				printf("replay with frame 77 parting: stopped at it (%s)\n", s.EndReason().c_str());
+			}
+		}
+	// another match: refused before it plays
+	ReplayGame g;
+	Session s;
+	g.s = &s;
+	Config c;
+	c.kind = Kind::Replay;
+	c.hello = Hello("replay", "none");
+	c.descriptor = "g=99999999\nf0=aa\nf1=bb\n";
+	c.replay = ReadFile("net_test_host.rec");
+	CHECK(!s.Start(c, &g) && g.Logged("the recording's match differs from this one: g: here 99999999, there 00112233"));
+	c.replay.resize(c.replay.size() / 2);
+	ReplayGame g2;
+	Session s2;
+	g2.s = &s2;
+	CHECK(!s2.Start(c, &g2) && g2.Logged("the replay isn't played"));
+	remove("net_test_host.rec");
+	remove("net_test_join.rec");
+}
+
+// the agreement refuses: another build, another match, two hosts, the same pad on both sides; nobody there (the barrier's timeout)
+static void TestRefusals()
+{
+	const std::string desc = "g=00112233\nf0=aa\n", desc2 = "g=00112299\nf0=aa\n";
+	SimLink none;
+	struct Case { std::string h0, h1, d0, d1, want; };
+	const Case cases[] = {
+		{ Hello("host", "vpad0", "b1"), Hello("join", "kpad0", "b2"), desc, desc, "build: here b" },
+		{ Hello("host", "vpad0"), Hello("join", "kpad0"), desc, desc2, "the matches differ: g: here 001122" },
+		{ Hello("host", "vpad0"), Hello("host", "kpad0"), desc, desc, "role: both sides are host" },
+		{ Hello("host", "kpad1"), Hello("join", "kpad1"), desc, desc, "pad: both sides play on kpad1" },
+	};
+	for (const Case& cs : cases)
+	{
+		PeerRun r;
+		RunPeers(r, 50, PeerConfig(Kind::Host, cs.h0, cs.d0, none, ""), PeerConfig(Kind::Join, cs.h1, cs.d1, none, ""));
+		for (int p = 0; p < 2; p++)
+		{
+			CHECK(r.started[p] && r.ran[p] == 0 && !r.s[p].Active());
+			CHECK(r.s[p].EndReason().find("refused") != std::string::npos);
+		}
+		const bool here = r.s[0].EndReason().find(cs.want) != std::string::npos || r.s[1].EndReason().find(cs.want) != std::string::npos;
+		CHECK(here);
+		printf("refused: %s | %s\n", r.s[0].EndReason().c_str(), r.s[1].EndReason().c_str());
+	}
+	// nobody on the other side: the barrier's timeout
+	PeerGame g;
+	Session s;
+	g.s = &s;
+	Config c = PeerConfig(Kind::Host, Hello("host", "vpad0"), desc, none, "");
+	c.barrierTimeoutMs = 400;
+	s_portBase += 2;
+	CHECK(s.Start(c, &g) && g.Run(10) == 0 && s.EndReason().find("no agreement with the other side in 0 s: nothing from 127.0.0.1:") == 0);
+	// the port taken: not started
+	Session s2;
+	PeerGame g2;
+	g2.s = &s2;
+	Config c2 = c;
+	Link hold;
+	std::string err;
+	CHECK(hold.Open(c.localPort, c.peer, none, 1, err));
+	CHECK(!s2.Start(c2, &g2) && g2.Logged("is taken"));
+	printf("barrier: %s\n", s.EndReason().c_str());
+}
+
+// a side whose checksum parts at frame 60: GekkoNet's desync check finds it on both sides, both sessions end
+static void TestPeerDesync()
+{
+	PeerRun r;
+	const std::string desc = "g=1\n";
+	SimLink none;
+	r.g[1].corruptFrame = 60;
+	RunPeers(r, 200, PeerConfig(Kind::Host, Hello("host", "vpad0"), desc, none, ""), PeerConfig(Kind::Join, Hello("join", "none"), desc, none, ""));
+	for (int p = 0; p < 2; p++)
+	{
+		CHECK(r.g[p].desyncFrame == 60 && r.ran[p] < 200 && r.s[p].EndReason().find("desync at frame 60") != std::string::npos);
+	}
+	printf("peers desync: %s | %s\n", r.s[0].EndReason().c_str(), r.s[1].EndReason().c_str());
+}
+
+// the other side leaves mid-match: this one ends (GekkoNet's disconnect)
+static void TestPeerLeaves()
+{
+	PeerRun r;
+	const std::string desc = "g=1\n";
+	SimLink none;
+	Config c0 = PeerConfig(Kind::Host, Hello("host", "vpad0"), desc, none, ""), c1 = PeerConfig(Kind::Join, Hello("join", "none"), desc, none, "");
+	for (int p = 0; p < 2; p++)
+	{
+		r.g[p].s = &r.s[p];
+		r.g[p].port = p;
+	}
+	std::thread t0([&] { r.started[0] = r.s[0].Start(c0, &r.g[0]); r.ran[0] = r.g[0].Run(300); });
+	std::thread t1([&] { r.started[1] = r.s[1].Start(c1, &r.g[1]); r.ran[1] = r.g[1].Run(100); });
+	t0.join();
+	t1.join();
+	s_portBase += 2;
+	CHECK(r.ran[1] == 100 && r.ran[0] < 300 && r.ran[0] >= 100);
+	CHECK(r.s[0].EndReason().find("the other side left") == 0);
+	printf("the guest left at frame 100: the host's session ended at frame %d (%s)\n", r.ran[0], r.s[0].EndReason().c_str());
+}
+
+static void TestCodec()
+{
+	// Compare's rules
+	CHECK(Compare("a=1\nb=2\n", "b=2\na=1\n").empty());
+	CHECK(Compare("a=1\n~i=x\n", "a=1\n~i=y\n").empty());
+	CHECK(Compare("a=1\n~i=x\n", "a=2\n~i=y\n") == "a: here 1, there 2 (also: i: here x, there y)");
+	CHECK(Compare("a=1\n", "") == "a: here 1, there (none)");
+	CHECK(Compare("pad=none\n", "pad=none\n").empty() && !Compare("pad=vpad0\n", "pad=vpad0\n").empty());
+	CHECK(Compare("a=1\nrole=host\n", "a=2\nrole=host\n", { "a", "role" }).empty());
+	SimLink l;
+	CHECK(SimLink::Parse("50,10,1", l) && l.latencyMs == 50 && l.jitterMs == 10 && l.lossPct == 1 && l.On());
+	CHECK(SimLink::Parse("30", l) && l.latencyMs == 30 && l.jitterMs == 0 && !SimLink::Parse("x", l) && !SimLink::Parse("1,2,200", l));
+	PadId id;
+	CHECK(PadId::Parse("kpad3", id) && id.kind == PAD_KPAD && id.channel == 3 && id.Name() == "kpad3");
+	CHECK(PadId::Parse("vpad0", id) && id.kind == PAD_VPAD && PadId::Parse("none", id) && id.kind == 0 && !PadId::Parse("kpad7", id) && !PadId::Parse("vpad", id));
+	// VPAD: a read's buffer as Cemu writes it, encoded and decoded: the same bytes (motion and touch at rest)
+	uint8_t v[VPAD_SIZE] = {}, back[VPAD_SIZE] = {}, rec[PAD_RECORD_SIZE];
+	v[0] = 0x80; v[3] = 0x10; v[7] = 0x10;                       // hold A | R, trig R
+	const float sticks[4] = { 0.5f, -0.25f, 0.0f, 1.0f };
+	for (int i = 0; i < 4; i++)
+	{
+		uint32_t b;
+		memcpy(&b, &sticks[i], 4);
+		for (int j = 0; j < 4; j++)
+			v[0x0C + 4 * i + j] = (uint8_t)(b >> (24 - 8 * j));
+	}
+	v[0xA0] = v[0xA3] = 0xFF;
+	v[0xA1] = 0xC0;
+	v[0x59] = v[0x61] = v[0x69] = 3;
+	v[0x30] = 0x3F; v[0x31] = 0x80;                              // accXY.x 1.0
+	v[0x6C] = 0x3F; v[0x6D] = 0x80; v[0x7C] = 0x3F; v[0x7D] = 0x80; v[0x8C] = 0x3F; v[0x8D] = 0x80;
+	EncodeVpad(v, 1, 0, rec);
+	CHECK(rec[0] == PAD_VPAD && rec[1] == PADF_SAMPLE && RecordActive(rec));
+	int32_t ret = 9;
+	uint32_t err = 9;
+	CHECK(DecodeVpad(rec, back, ret, err) && ret == 1 && err == 0 && FirstDiff(v, back, VPAD_SIZE) == -1);
+	uint8_t restRec[PAD_RECORD_SIZE];
+	RestRecord(PAD_VPAD, 0, 0, restRec);
+	CHECK(!RecordActive(restRec) && DecodeVpad(restRec, back, ret, err) && ret == 1 && back[0] == 0 && back[0xA1] == 0xC0);
+	// KPAD Pro: the same; no controller: no sample (the buffer left as it was)
+	uint8_t k[KPAD_SIZE] = {}, kb[KPAD_SIZE];
+	k[0x5C] = KPAD_DEV_PRO; k[0x5F] = 22;
+	k[0x63] = 0x10; k[0x67] = 0x10;                              // hold A, trig A
+	k[0x6C] = 0x3F; k[0x6D] = 0x40;                              // left stick x 0.75
+	k[0x83] = 1;                                                 // cable
+	EncodeKpad(k, 1, rec);
+	bool sample = false;
+	CHECK(rec[0] == PAD_KPAD && rec[2] == KPAD_DEV_PRO && rec[3] == 22 && DecodeKpad(rec, kb, sample) && sample && FirstDiff(k, kb, KPAD_SIZE) == -1);
+	EncodeKpad(k, 0, rec);
+	memset(kb, 0x77, sizeof(kb));
+	CHECK(DecodeKpad(rec, kb, sample) && !sample && kb[0] == 0x77 && !RecordActive(rec));
+	CHECK(!DecodeVpad(rec, back, ret, err));                     // a KPAD record on a VPAD read: refused
+	// a Wii remote with a Nunchuk: the core buttons and the stick
+	uint8_t w[KPAD_SIZE] = {};
+	w[0x5C] = 1; w[0x5F] = 1; w[2] = 0x08; w[0x60] = 0xBF; w[0x61] = 0x80;  // hold 0x0800, stick x -1
+	EncodeKpad(w, 1, rec);
+	CHECK(DecodeKpad(rec, kb, sample) && sample && FirstDiff(w, kb, KPAD_SIZE) == -1 && RecordActive(rec));
+	printf("pad records: VPAD, KPAD (Pro, no controller, Nunchuk) round trips; Compare's rules\n");
+}
+
 int main()
 {
 	TestPlans();
@@ -498,6 +1014,19 @@ int main()
 	TestDeclined();
 	TestGameSessionFirstSave();
 	TestScripted();
+	// 0125 (stage 2)
+	s_portBase = (uint16_t)(42000 + (getpid() % 2000) * 8);
+	TestCodec();
+	TestPeers(SimLink(), 300, "no simulated link");
+	SimLink sim;
+	sim.latencyMs = 20;
+	sim.jitterMs = 8;
+	sim.lossPct = 3;
+	TestPeers(sim, 400, "simulated link 20 ms +- 8, 3 % lost");
+	TestReplay(400);
+	TestRefusals();
+	TestPeerDesync();
+	TestPeerLeaves();
 	printf(s_fail ? "%d FAILED\n" : "net mapping test: all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

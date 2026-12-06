@@ -1,0 +1,1608 @@
+Smash 4 rollback netplay, phase 3 stage 2 (docs/rollback-phase3.md "Stage 2 as built"): Smash4Net.cpp's game sessions, two Cemus over
+UDP. Config gains the stage-2 settings (the local port, the other side's address, the input delay, a simulated link, the frame-0
+barrier's timeout, the pacing, the hello and the match descriptor, the recording's path, a replay's bytes, the linger at the end).
+A Link (non-blocking UDP; Windows: SIO_UDP_CONNRESET off, bound to loopback when the other side is 127.x) carries GekkoNet's
+datagrams through its network adapter and its own control messages ("S4NC": the hello and its ack, the match descriptor and its ack,
+a refusal), resent every 100 ms until acknowledged; datagrams from any other address are dropped. CEMU_SMASH4_NET_SIM's simulated
+link (latency, jitter, loss, each way) runs on a sender thread. Compare() compares two "key=value" texts (keys starting with '~' are
+information, "role" must differ, "pad" must differ unless one is "none"). Session::Start opens the link; the first AtBoundary is the
+barrier: both hellos and both descriptors agreed (else the session ends with "this side refused the other's: ..." / "the other side
+refused this one's: ..." and every key that differs), then GekkoNet's game session (the host is port 1, the guest port 2; each
+side's input delay), held until GekkoSessionStarted; Game::Waiting every 250 ms, a progress line every 5 s, a timeout. GekkoNet's
+session events are read after every poll (it resets them at the next update): a desync (the folded G checksums, GekkoNet's health
+check) ends the session after a linger (the other side's last inputs, so both find it), a disconnect ends it. Frame-advantage
+pacing: a frame held 1.6 % longer while more than half a frame ahead, a whole frame after 60 frames 1.5 or more ahead. The confirmed
+inputs and every frame's checksum are recorded (GekkoNet's recording, the hellos and the descriptor as its user data) and written
+when the session ends; Kind::Replay plays one back (GekkoReplaySession, its hellos and descriptor compared first) and ends at the
+first checksum that differs ("the replay differs from its recording at frame N") or at its end. The pad record (32 bytes a player:
+kind, flags with the session frame's low 6 bits as a tag, VPAD / KPAD fields, four stick floats): EncodeVpad / EncodeKpad,
+DecodeVpad / DecodeKpad (the buffer Cemu writes, the rest as for a pad at rest), RestRecord, TagRecord, InputPredicted (a record
+whose tag isn't its frame's is GekkoNet's prediction: it repeats the last record). Stats: the agreement's and the start's times,
+pacing holds, the most frames ahead. Applied after 0124 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d (GekkoNet 5d7b05c as 0120).
+Tests: cemu/tests/run_net_mapping_test.sh (TestPeers: two sessions over loopback UDP, with and without the simulated link, every
+frame last run with its real inputs in the straight run's state; TestReplay; TestRefusals: the build, the match, the roles, the pads,
+the barrier's timeout, a port taken; TestPeerDesync; TestPeerLeaves; TestCodec). cemu/README.md "0125 - 0127".
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 1aab5a6..cec462b 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -4,11 +4,33 @@
+ 
+ #include <algorithm>
+ #include <chrono>
++#include <condition_variable>
+ #include <cstdarg>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
++#include <fstream>
++#include <mutex>
++#include <random>
+ #include <thread>
+ 
++// 0125: the link's UDP socket
++#ifdef _WIN32
++#include <WinSock2.h>
++#include <ws2tcpip.h>
++#ifndef SIO_UDP_CONNRESET
++#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
++#endif
++#else
++#include <arpa/inet.h>
++#include <cerrno>
++#include <fcntl.h>
++#include <netdb.h>
++#include <netinet/in.h>
++#include <sys/socket.h>
++#include <unistd.h>
++#endif
++
+ namespace Smash4Net
+ {
+ 	void Token::Write(uint8_t* p) const
+@@ -33,12 +55,19 @@ namespace Smash4Net
+ 
+ 	const char* KindName(Kind k)
+ 	{
+-		return k == Kind::Stress ? "stress" : "off";
++		switch (k)
++		{
++		case Kind::Stress: return "stress";
++		case Kind::Host: return "host";
++		case Kind::Join: return "join";
++		case Kind::Replay: return "replay";
++		default: return "off";
++		}
+ 	}
+ 
+ 	static std::string Fmt(const char* f, ...)
+ 	{
+-		char buf[512];
++		char buf[1024];
+ 		va_list a;
+ 		va_start(a, f);
+ 		vsnprintf(buf, sizeof(buf), f, a);
+@@ -128,6 +157,636 @@ namespace Smash4Net
+ 		return p;
+ 	}
+ 
++	// ---- stage 2 (0125): settings, the agreement's texts, the pad record ----
++	bool SimLink::Parse(const std::string& text, SimLink& out)
++	{
++		SimLink l;
++		unsigned a = 0, b = 0;
++		double c = 0;
++		const int n = sscanf(text.c_str(), "%u,%u,%lf", &a, &b, &c);
++		if (n < 1 || a > 5000 || b > 5000 || c < 0 || c > 100)
++			return false;
++		l.latencyMs = a;
++		l.jitterMs = n >= 2 ? b : 0;
++		l.lossPct = n >= 3 ? c : 0;
++		out = l;
++		return true;
++	}
++
++	std::string SimLink::Text() const
++	{
++		return On() ? Fmt("%u ms +- %u ms, %.1f%% lost (each way)", latencyMs, jitterMs, lossPct) : std::string("off");
++	}
++
++	std::map<std::string, std::string> ParseKeys(const std::string& text)
++	{
++		std::map<std::string, std::string> m;
++		size_t at = 0;
++		while (at < text.size())
++		{
++			size_t e = text.find('\n', at);
++			if (e == std::string::npos)
++				e = text.size();
++			const std::string line = text.substr(at, e - at);
++			at = e + 1;
++			const size_t eq = line.find('=');
++			if (eq == std::string::npos || eq == 0)
++				continue;
++			m[line.substr(0, eq)] = line.substr(eq + 1);
++		}
++		return m;
++	}
++
++	std::string Compare(const std::string& mine, const std::string& theirs, const std::vector<std::string>& skip)
++	{
++		const auto a = ParseKeys(mine), b = ParseKeys(theirs);
++		std::vector<std::string> keys;
++		for (auto& [k, v] : a)
++			keys.push_back(k);
++		for (auto& [k, v] : b)
++			if (!a.count(k))
++				keys.push_back(k);
++		std::sort(keys.begin(), keys.end());
++		std::string out, info;
++		for (const std::string& k : keys)
++		{
++			if (std::find(skip.begin(), skip.end(), k) != skip.end())
++				continue;
++			const auto ia = a.find(k), ib = b.find(k);
++			const std::string va = ia == a.end() ? "(none)" : ia->second, vb = ib == b.end() ? "(none)" : ib->second;
++			std::string why;
++			if (k == "role")
++			{
++				if (va == vb)
++					why = "both sides are " + va + " (one hosts, the other joins)";
++			}
++			else if (k == "pad")
++			{
++				if (va == vb && va != "none")
++					why = "both sides play on " + va + " (the two players need two different pads: set CEMU_SMASH4_NET_LOCAL_PAD on one side)";
++			}
++			else if (va != vb)
++				why = "here " + va + ", there " + vb;
++			if (why.empty())
++				continue;
++			std::string& to = k[0] == '~' ? info : out;
++			to += (to.empty() ? "" : "; ") + (k[0] == '~' ? k.substr(1) : k) + ": " + why;
++		}
++		if (!out.empty() && !info.empty())
++			out += " (also: " + info + ")";
++		return out;
++	}
++
++	std::string PadId::Name() const
++	{
++		return kind == PAD_VPAD ? Fmt("vpad%u", channel) : kind == PAD_KPAD ? Fmt("kpad%u", channel) : std::string("none");
++	}
++
++	bool PadId::Parse(const std::string& text, PadId& out)
++	{
++		if (text == "none")
++		{
++			out = PadId();
++			return true;
++		}
++		unsigned c = 0;
++		char extra = 0;
++		if (text.size() == 5 && sscanf(text.c_str() + 4, "%u%c", &c, &extra) == 1)
++		{
++			if (text.compare(0, 4, "vpad") == 0 && c < 2)
++			{
++				out = PadId{ PAD_VPAD, (uint8_t)c };
++				return true;
++			}
++			if (text.compare(0, 4, "kpad") == 0 && c < 7)
++			{
++				out = PadId{ PAD_KPAD, (uint8_t)c };
++				return true;
++			}
++		}
++		return false;
++	}
++
++	static uint32_t BeU32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
++	static void PutBeU32(uint8_t* p, uint32_t v)
++	{
++		p[0] = (uint8_t)(v >> 24);
++		p[1] = (uint8_t)(v >> 16);
++		p[2] = (uint8_t)(v >> 8);
++		p[3] = (uint8_t)v;
++	}
++	static void PutBeF32(uint8_t* p, float f)
++	{
++		uint32_t v;
++		memcpy(&v, &f, 4);
++		PutBeU32(p, v);
++	}
++	static float BeF32(const uint8_t* p)
++	{
++		const uint32_t v = BeU32(p);
++		float f;
++		memcpy(&f, &v, 4);
++		return f;
++	}
++
++	// where a KPAD's buttons and sticks are (Cemu's WPADController::KPADRead): Pro / Classic in ex_status (+0x60), else the core
++	// buttons (+0x00) and a Nunchuk's stick (+0x60)
++	static bool KpadEx(uint8_t devType) { return devType == KPAD_DEV_PRO || devType == KPAD_DEV_CLASSIC; }
++
++	void EncodeVpad(const uint8_t* buf, int32_t ret, uint32_t vpadErr, uint8_t* rec)
++	{
++		memset(rec, 0, PAD_RECORD_SIZE);
++		rec[0] = PAD_VPAD;
++		rec[1] = (uint8_t)((ret > 0 ? PADF_SAMPLE : 0) | ((int32_t)vpadErr == -2 ? PADF_NOCTRL : 0));
++		rec[2] = buf[0xA1];
++		rec[3] = buf[0xA0];
++		memcpy(rec + 4, buf, 12);                  // hold, trig, release
++		memcpy(rec + 16, buf + 0x0C, 16);          // left stick, right stick
++	}
++
++	void EncodeKpad(const uint8_t* buf, int32_t ret, uint8_t* rec)
++	{
++		memset(rec, 0, PAD_RECORD_SIZE);
++		rec[0] = PAD_KPAD;
++		rec[1] = ret > 0 ? PADF_SAMPLE : PADF_NOCTRL;
++		if (ret <= 0)
++			return;                                // no sample: the buffer isn't the read's
++		const uint8_t dev = buf[0x5C];
++		rec[2] = dev;
++		rec[3] = buf[0x5F];
++		if (KpadEx(dev))
++		{
++			memcpy(rec + 4, buf + 0x60, 12);
++			memcpy(rec + 16, buf + 0x6C, 16);
++		}
++		else
++		{
++			memcpy(rec + 4, buf, 12);
++			memcpy(rec + 16, buf + 0x60, 8);       // a Nunchuk's stick (0 without one)
++		}
++	}
++
++	bool DecodeVpad(const uint8_t* rec, uint8_t* buf, int32_t& ret, uint32_t& err)
++	{
++		if (rec[0] != PAD_VPAD)
++			return false;
++		// as Cemu's VPADRead: zeros, a full battery, the volume, no touch (validity 3); a pad also writes accXY and dir
++		memset(buf, 0, VPAD_SIZE);
++		buf[0xA1] = rec[2];
++		buf[0xA0] = buf[0xA3] = rec[3];
++		for (uint32_t tp : { 0x58u, 0x60u, 0x68u })
++			buf[tp + 1] = 3;
++		if (rec[1] & PADF_NOCTRL)
++		{
++			buf[0x50] = 0xFF;                      // vpadErr -1
++			ret = 0;
++			err = (uint32_t)-2;
++			return true;
++		}
++		ret = (rec[1] & PADF_SAMPLE) ? 1 : 0;
++		err = 0;
++		if (!ret)
++			return true;
++		memcpy(buf, rec + 4, 12);
++		memcpy(buf + 0x0C, rec + 16, 16);
++		PutBeF32(buf + 0x30, 1.0f);                // accXY {1, 0}
++		PutBeF32(buf + 0x6C, 1.0f);                // dir: x {1,0,0}, y {0,1,0}, z {0,0,1}
++		PutBeF32(buf + 0x6C + 16, 1.0f);
++		PutBeF32(buf + 0x6C + 32, 1.0f);
++		return true;
++	}
++
++	bool DecodeKpad(const uint8_t* rec, uint8_t* buf, bool& sample)
++	{
++		if (rec[0] != PAD_KPAD)
++			return false;
++		sample = (rec[1] & PADF_SAMPLE) != 0;
++		if (!sample)
++			return true;
++		// as Cemu's _KPADRead / WPADController::KPADRead: zeros, wpadErr 0, the device type and data format, then the pad's fields
++		memset(buf, 0, KPAD_SIZE);
++		const uint8_t dev = rec[2];
++		buf[0x5C] = dev;
++		buf[0x5F] = rec[3];
++		if (KpadEx(dev))
++		{
++			memcpy(buf + 0x60, rec + 4, 12);
++			memcpy(buf + 0x6C, rec + 16, 16);
++			if (dev == KPAD_DEV_PRO)
++				PutBeU32(buf + 0x80, 1);           // charge FALSE, cable TRUE
++			else
++			{
++				const uint32_t hold = BeU32(rec + 4);
++				if (hold & 0x80)
++					PutBeF32(buf + 0x7C, 1.0f);    // ZL, ZR: the analog triggers full
++				if (hold & 0x04)
++					PutBeF32(buf + 0x80, 1.0f);
++			}
++		}
++		else
++		{
++			memcpy(buf, rec + 4, 12);
++			memcpy(buf + 0x60, rec + 16, 8);
++		}
++		return true;
++	}
++
++	void RestRecord(uint8_t kind, uint8_t devType, uint8_t format, uint8_t* rec)
++	{
++		memset(rec, 0, PAD_RECORD_SIZE);
++		rec[0] = kind;
++		if (kind == PAD_VPAD)
++		{
++			rec[1] = PADF_SAMPLE;
++			rec[2] = 0xC0;
++			rec[3] = 0xFF;
++		}
++		else if (kind == PAD_KPAD)
++		{
++			rec[1] = PADF_SAMPLE;
++			rec[2] = devType;
++			rec[3] = format;
++		}
++	}
++
++	void TagRecord(uint8_t* rec, int f)
++	{
++		if (rec[0] != PAD_FILLER)
++			rec[1] = (uint8_t)((rec[1] & 3) | ((f & 63) << 2));
++	}
++
++	bool RecordPredicted(const uint8_t* rec, int f)
++	{
++		return rec[0] != PAD_FILLER && (rec[1] >> 2) != (f & 63);
++	}
++
++	bool RecordActive(const uint8_t* rec, float dead)
++	{
++		if (rec[0] == PAD_FILLER || !(rec[1] & PADF_SAMPLE))
++			return false;
++		if (BeU32(rec + 4))
++			return true;
++		for (int i = 0; i < 4; i++)
++		{
++			const float f = BeF32(rec + 16 + 4 * i);
++			if (f > dead || f < -dead)
++				return true;
++		}
++		return false;
++	}
++
++	int FirstDiff(const uint8_t* a, const uint8_t* b, uint32_t n)
++	{
++		for (uint32_t i = 0; i < n; i++)
++			if (a[i] != b[i])
++				return (int)i;
++		return -1;
++	}
++
++	// ---- the link (0125) ----
++#ifdef _WIN32
++	typedef SOCKET SockT;
++	static const SockT BAD_SOCK = INVALID_SOCKET;
++	static void CloseSock(SockT s) { closesocket(s); }
++	static bool WouldBlock() { return WSAGetLastError() == WSAEWOULDBLOCK; }
++#else
++	typedef int SockT;
++	static const SockT BAD_SOCK = -1;
++	static void CloseSock(SockT s) { close(s); }
++	static bool WouldBlock() { return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR; }
++#endif
++
++	static const char CTL_MAGIC[4] = { 'S', '4', 'N', 'C' };
++
++	struct Link::Impl
++	{
++		SockT sock = BAD_SOCK;
++		sockaddr_in peer{};
++		std::string peerText;
++		bool wsa = false;
++		LinkStats st;
++		// the simulated link: datagrams waiting for their time (a thread sends them)
++		SimLink sim;
++		std::mt19937 rng;
++		std::mutex mu;
++		std::condition_variable cv;
++		std::multimap<std::chrono::steady_clock::time_point, std::vector<uint8_t>> due;
++		bool stop = false;
++		std::thread sender;
++		// the agreement
++		std::string hello, desc, peerHello, peerDesc, refused, peerRefused;
++		bool helloAcked = false, descAcked = false, peerHelloOk = false, peerDescOk = false;
++		uint64_t helloSent = 0, descSent = 0;
++		std::chrono::steady_clock::time_point lastHello{}, lastDesc{};
++		std::vector<Packet> queue;                  // GekkoNet's datagrams not taken yet
++
++		void RawSend(const uint8_t* d, size_t n)
++		{
++			sendto(sock, (const char*)d, (int)n, 0, (const sockaddr*)&peer, sizeof(peer));
++		}
++
++		void SendNow(const uint8_t* d, size_t n)
++		{
++			if (!sim.On())
++			{
++				RawSend(d, n);
++				return;
++			}
++			std::unique_lock<std::mutex> l(mu);
++			if (sim.lossPct > 0 && std::uniform_real_distribution<double>(0, 100)(rng) < sim.lossPct)
++			{
++				st.simDropped++;
++				return;
++			}
++			int64_t ms = sim.latencyMs;
++			if (sim.jitterMs)
++				ms += std::uniform_int_distribution<int64_t>(-(int64_t)sim.jitterMs, (int64_t)sim.jitterMs)(rng);
++			const auto t = std::chrono::steady_clock::now() + std::chrono::microseconds(std::max<int64_t>(ms, 0) * 1000);
++			due.emplace(t, std::vector<uint8_t>(d, d + n));
++			cv.notify_one();
++		}
++
++		void SenderLoop()
++		{
++			std::unique_lock<std::mutex> l(mu);
++			while (true)
++			{
++				if (due.empty())
++				{
++					if (stop)
++						return;
++					cv.wait(l);
++					continue;
++				}
++				const auto t = due.begin()->first;
++				if (std::chrono::steady_clock::now() < t)
++				{
++					cv.wait_until(l, t);
++					continue;
++				}
++				std::vector<uint8_t> d = std::move(due.begin()->second);
++				due.erase(due.begin());
++				l.unlock();
++				RawSend(d.data(), d.size());
++				l.lock();
++			}
++		}
++
++		void Control(char type, const std::string& text)
++		{
++			std::vector<uint8_t> d(CTL_MAGIC, CTL_MAGIC + 4);
++			d.push_back((uint8_t)type);
++			d.insert(d.end(), text.begin(), text.end());
++			st.controlSent++;
++			SendNow(d.data(), d.size());
++		}
++
++		void OnControl(char type, const std::string& text)
++		{
++			st.controlReceived++;
++			switch (type)
++			{
++			case 'H':
++			case 'D':
++			{
++				const bool isHello = type == 'H';
++				std::string& theirs = isHello ? peerHello : peerDesc;
++				theirs = text;
++				const std::string& ours = isHello ? hello : desc;
++				if (ours.empty())
++					return;                            // not ready (the other side sends it again)
++				const std::string diff = Compare(ours, text);
++				if (!diff.empty())
++				{
++					if (refused.empty())
++						refused = std::string(isHello ? "the builds or setups differ: " : "the matches differ: ") + diff;
++					Control('X', refused);
++					return;
++				}
++				(isHello ? peerHelloOk : peerDescOk) = true;
++				Control(isHello ? 'h' : 'd', "ok");
++				break;
++			}
++			case 'h':
++				helloAcked = true;
++				break;
++			case 'd':
++				descAcked = true;
++				break;
++			case 'X':
++				if (peerRefused.empty())
++					peerRefused = text;
++				break;
++			default:
++				break;
++			}
++		}
++
++		void Drain()
++		{
++			if (sock == BAD_SOCK)
++				return;
++			uint8_t buf[65536];
++			for (int n = 0; n < 1024; n++)
++			{
++				sockaddr_in from{};
++				socklen_t fl = sizeof(from);
++				const int got = (int)recvfrom(sock, (char*)buf, sizeof(buf), 0, (sockaddr*)&from, &fl);
++				if (got < 0)
++				{
++					if (WouldBlock())
++						break;
++					continue;                          // (Windows: an ICMP "port unreachable" from an earlier send)
++				}
++				if (from.sin_addr.s_addr != peer.sin_addr.s_addr || from.sin_port != peer.sin_port)
++				{
++					st.strangers++;
++					continue;
++				}
++				if (got >= 5 && memcmp(buf, CTL_MAGIC, 4) == 0)
++				{
++					OnControl((char)buf[4], std::string((const char*)buf + 5, (size_t)got - 5));
++					continue;
++				}
++				st.received++;
++				if (queue.size() >= 1024)
++				{
++					queue.erase(queue.begin());
++					st.queuedDropped++;
++				}
++				queue.push_back({ peerText, std::vector<uint8_t>(buf, buf + got) });
++			}
++		}
++
++		void StopSender(bool flush)
++		{
++			{
++				std::unique_lock<std::mutex> l(mu);
++				stop = true;
++				if (!flush)
++					due.clear();
++				else
++				{
++					// what the simulated link still holds goes out at its time (a second at most)
++					const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(1);
++					std::multimap<std::chrono::steady_clock::time_point, std::vector<uint8_t>> kept;
++					for (auto& [t, d] : due)
++						kept.emplace(std::min(t, limit), std::move(d));
++					due.swap(kept);
++				}
++				cv.notify_one();
++			}
++			if (sender.joinable())
++				sender.join();
++		}
++	};
++
++	Link::Link() : m(std::make_unique<Impl>()) {}
++	Link::~Link() { Close(); }
++
++	bool Link::Open(uint16_t localPort, const std::string& peer, const SimLink& sim, uint32_t simSeed, std::string& error)
++	{
++		Close();
++#ifdef _WIN32
++		WSADATA wd;
++		if (WSAStartup(MAKEWORD(2, 2), &wd) != 0)
++		{
++			error = "WSAStartup failed";
++			return false;
++		}
++		m->wsa = true;
++#endif
++		const size_t colon = peer.rfind(':');
++		if (colon == std::string::npos || colon == 0)
++		{
++			error = "the peer \"" + peer + "\" isn't ip:port";
++			return false;
++		}
++		const std::string host = peer.substr(0, colon), port = peer.substr(colon + 1);
++		addrinfo hints{}, *res = nullptr;
++		hints.ai_family = AF_INET;
++		hints.ai_socktype = SOCK_DGRAM;
++		if (getaddrinfo(host.c_str(), port.c_str(), &hints, &res) != 0 || !res)
++		{
++			error = "the peer \"" + peer + "\" doesn't resolve (an IPv4 address and a port)";
++			return false;
++		}
++		memcpy(&m->peer, res->ai_addr, sizeof(sockaddr_in));
++		freeaddrinfo(res);
++		char ip[64] = {};
++		inet_ntop(AF_INET, &m->peer.sin_addr, ip, sizeof(ip));
++		m->peerText = Fmt("%s:%u", ip, (unsigned)ntohs(m->peer.sin_port));
++		m->sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
++		if (m->sock == BAD_SOCK)
++		{
++			error = "no UDP socket";
++			return false;
++		}
++		sockaddr_in me{};
++		me.sin_family = AF_INET;
++		me.sin_port = htons(localPort);
++		// a loopback peer: bound to loopback only (no firewall prompt); else every interface
++		const bool loop = (ntohl(m->peer.sin_addr.s_addr) >> 24) == 127;
++		me.sin_addr.s_addr = htonl(loop ? INADDR_LOOPBACK : INADDR_ANY);
++		if (bind(m->sock, (const sockaddr*)&me, sizeof(me)) != 0)
++		{
++			error = Fmt("UDP port %u is taken (another Cemu with the same CEMU_SMASH4_NET_PORT?)", (unsigned)localPort);
++			CloseSock(m->sock);
++			m->sock = BAD_SOCK;
++			return false;
++		}
++#ifdef _WIN32
++		u_long nb = 1;
++		ioctlsocket(m->sock, FIONBIO, &nb);
++		BOOL no = FALSE;
++		DWORD got = 0;
++		WSAIoctl(m->sock, SIO_UDP_CONNRESET, &no, sizeof(no), nullptr, 0, &got, nullptr, nullptr); // no WSAECONNRESET from ICMP
++#else
++		fcntl(m->sock, F_SETFL, fcntl(m->sock, F_GETFL, 0) | O_NONBLOCK);
++#endif
++		m->sim = sim;
++		m->rng.seed(simSeed * 2654435761u + localPort);
++		m->stop = false;
++		if (sim.On())
++			m->sender = std::thread([this] { m->SenderLoop(); });
++		return true;
++	}
++
++	void Link::Close()
++	{
++		if (!m)
++			return;
++		m->StopSender(true);
++		if (m->sock != BAD_SOCK)
++			CloseSock(m->sock);
++		m->sock = BAD_SOCK;
++#ifdef _WIN32
++		if (m->wsa)
++			WSACleanup();
++#endif
++		m->wsa = false;
++	}
++
++	bool Link::IsOpen() const { return m->sock != BAD_SOCK; }
++	const std::string& Link::PeerAddr() const { return m->peerText; }
++
++	void Link::SetTexts(const std::string& hello, const std::string& descriptor)
++	{
++		m->hello = hello;
++		m->desc = descriptor;
++	}
++
++	void Link::Pump()
++	{
++		m->Drain();
++		const auto now = std::chrono::steady_clock::now();
++		const auto every = std::chrono::milliseconds(100);
++		if (!m->helloAcked && now - m->lastHello >= every)
++		{
++			m->lastHello = now;
++			m->helloSent++;
++			m->Control('H', m->hello);
++		}
++		if (!m->descAcked && !m->desc.empty() && now - m->lastDesc >= every)
++		{
++			m->lastDesc = now;
++			m->descSent++;
++			m->Control('D', m->desc);
++		}
++	}
++
++	bool Link::Agreed() const { return m->helloAcked && m->descAcked && m->peerHelloOk && m->peerDescOk; }
++	std::string Link::Refused() const { return m->refused; }
++	std::string Link::PeerRefused() const { return m->peerRefused; }
++	const std::string& Link::PeerHello() const { return m->peerHello; }
++
++	std::string Link::Progress() const
++	{
++		if (m->peerHello.empty())
++			return Fmt("nothing from %s yet (the hello sent %llu times): is the other Cemu running, in a match, with the right ports?", m->peerText.c_str(),
++				(unsigned long long)m->helloSent);
++		return Fmt("the hello %s, its hello %s; the match %s, its match %s", m->helloAcked ? "agreed" : "not answered", m->peerHelloOk ? "agreed" : "not yet",
++			m->descAcked ? "agreed" : "not answered", m->peerDescOk ? "agreed" : m->peerDesc.empty() ? "not received (not in its match yet?)" : "not yet");
++	}
++
++	void Link::Send(const uint8_t* data, size_t len)
++	{
++		if (m->sock == BAD_SOCK)
++			return;
++		m->st.sent++;
++		m->SendNow(data, len);
++	}
++
++	std::vector<Link::Packet> Link::Receive()
++	{
++		m->Drain();
++		std::vector<Packet> out;
++		out.swap(m->queue);
++		return out;
++	}
++
++	const LinkStats& Link::Stats() const { return m->st; }
++
+ 	// ---- GekkoNet ----
+ 	static Game* s_logGame = nullptr;               // GekkoNet's log callback has no context: the running session's game
+ 
+@@ -137,59 +796,157 @@ namespace Smash4Net
+ 			s_logGame->Log(Fmt("[gekko] %s: %s", level == GekkoLogError ? "error" : level == GekkoLogWarning ? "warning" : "info", message));
+ 	}
+ 
++	// 0125: GekkoNet's adapter calls have no context either: the link of the session being updated, set around each call
++	static thread_local Link* t_link = nullptr;
++	struct LinkScope
++	{
++		Link* prev;
++		explicit LinkScope(Link* l) : prev(t_link) { t_link = l; }
++		~LinkScope() { t_link = prev; }
++	};
++
++	static void AdapterSend(GekkoNetAddress* addr, const char* data, int length)
++	{
++		(void)addr;                                 // one remote: the link's peer
++		if (t_link && length > 0)
++			t_link->Send((const uint8_t*)data, (size_t)length);
++	}
++
++	static GekkoNetResult** AdapterReceive(int* length)
++	{
++		static thread_local std::vector<GekkoNetResult*> results;
++		results.clear();
++		if (t_link)
++			for (Link::Packet& p : t_link->Receive())
++			{
++				auto* r = (GekkoNetResult*)malloc(sizeof(GekkoNetResult));
++				r->addr.size = (unsigned)p.from.size();
++				r->addr.data = malloc(std::max<size_t>(p.from.size(), 1));
++				memcpy(r->addr.data, p.from.data(), p.from.size());
++				r->data_len = (unsigned)p.data.size();
++				r->data = malloc(std::max<size_t>(p.data.size(), 1));
++				memcpy(r->data, p.data.data(), p.data.size());
++				results.push_back(r);
++			}
++		*length = (int)results.size();
++		return results.data();
++	}
++
++	static void AdapterFree(void* p) { free(p); }
++
++	static GekkoNetAdapter s_adapter = { AdapterSend, AdapterReceive, AdapterFree };
++
+ 	class GekkoSource : public Source
+ 	{
+ 	public:
+ 		~GekkoSource() override
+ 		{
++			LinkScope ls(m_link);
+ 			if (m_s)
+ 				gekko_destroy(&m_s);
+ 		}
+ 
+-		bool Init(const Config& cfg, std::string& error)
++		bool Init(const Config& cfg, std::string& error, Link* link, const std::string& userData, std::string* replayUserData)
+ 		{
+ 			m_cfg = cfg;
+-			if (cfg.kind != Kind::Stress)
++			m_link = link;
++			LinkScope ls(m_link);
++			if (cfg.kind == Kind::Replay)
++			{
++				if (!gekko_create(&m_s, GekkoReplaySession) || !m_s)
++				{
++					error = "gekko_create failed";
++					return false;
++				}
++				if (cfg.replay.empty() || !gekko_load_replay(m_s, cfg.replay.data(), (unsigned)cfg.replay.size()))
++				{
++					error = "the recording doesn't load (not a GekkoNet replay, or cut short)";
++					return false;
++				}
++				unsigned n = 0;
++				const unsigned char* ud = gekko_replay_user_data(m_s, &n);
++				if (replayUserData)
++					*replayUserData = ud ? std::string((const char*)ud, n) : std::string();
++				return true;
++			}
++			const bool peer = IsPeer(cfg.kind);
++			if (cfg.kind != Kind::Stress && !peer)
++			{
++				error = "no GekkoNet session for this kind";
++				return false;
++			}
++			if (peer && !link)
+ 			{
+-				error = "only the stress session is built (stage 1)";
++				error = "a game session needs the link";
+ 				return false;
+ 			}
+-			if (!gekko_create(&m_s, GekkoStressSession) || !m_s)
++			if (!gekko_create(&m_s, peer ? GekkoGameSession : GekkoStressSession) || !m_s)
+ 			{
+ 				error = "gekko_create failed";
+ 				return false;
+ 			}
+ 			GekkoConfig gc{};
+-			gc.num_players = (unsigned char)cfg.players;
++			gc.num_players = (unsigned char)(peer ? 2 : cfg.players);
+ 			gc.max_spectators = 0;
+ 			gc.max_input_prediction_window = (unsigned char)cfg.window;
+ 			gc.input_size = cfg.inputSize;
+ 			gc.state_size = TOKEN_SIZE;
+ 			gc.limited_saving = false;
+ 			gc.desync_detection = cfg.desyncDetection;
+-			gc.check_distance = cfg.checkDistance;
++			gc.check_distance = peer ? 0 : cfg.checkDistance;
+ 			gekko_start(m_s, &gc);
+-			for (uint32_t i = 0; i < cfg.players; i++)
++			if (!peer)
+ 			{
+-				const int h = gekko_add_actor(m_s, GekkoLocalPlayer, nullptr);
+-				if (h < 0)
++				for (uint32_t i = 0; i < cfg.players; i++)
+ 				{
+-					error = "gekko_add_actor failed";
+-					return false;
++					const int h = gekko_add_actor(m_s, GekkoLocalPlayer, nullptr);
++					if (h < 0)
++					{
++						error = "gekko_add_actor failed";
++						return false;
++					}
++					m_handles.push_back(h);
+ 				}
+-				m_handles.push_back(h);
++				return true;
++			}
++			gekko_net_adapter_set(m_s, &s_adapter);
++			// handles in the order added: the host's player is handle 0 (port 1), the guest's handle 1 (port 2)
++			std::string addrText = link->PeerAddr();
++			GekkoNetAddress addr{ (void*)addrText.data(), (unsigned)addrText.size() };
++			const bool host = cfg.kind == Kind::Host;
++			const int h0 = host ? gekko_add_actor(m_s, GekkoLocalPlayer, nullptr) : gekko_add_actor(m_s, GekkoRemotePlayer, &addr);
++			const int h1 = host ? gekko_add_actor(m_s, GekkoRemotePlayer, &addr) : gekko_add_actor(m_s, GekkoLocalPlayer, nullptr);
++			if (h0 != 0 || h1 != 1)
++			{
++				error = "gekko_add_actor failed";
++				return false;
+ 			}
++			m_local = host ? 0 : 1;
++			m_remote = host ? 1 : 0;
++			gekko_set_local_delay(m_s, m_local, (unsigned char)cfg.delay);
++			gekko_set_disconnect_timeout(m_s, cfg.stallTimeoutMs);
++			m_recording = gekko_start_recording(m_s, false, false) && gekko_record_checksums(m_s, 1);
++			if (m_recording && !userData.empty())
++				gekko_set_replay_user_data(m_s, userData.data(), (unsigned)userData.size());
+ 			return true;
+ 		}
+ 
+ 		void AddLocalInput(const uint8_t* input) override
+ 		{
++			if (m_cfg.kind == Kind::Replay)
++				return;
++			if (IsPeer(m_cfg.kind))
++			{
++				gekko_add_local_input(m_s, m_local, (void*)input);
++				return;
++			}
+ 			for (size_t i = 0; i < m_handles.size(); i++)
+ 				gekko_add_local_input(m_s, m_handles[i], (void*)(input + i * m_cfg.inputSize));
+ 		}
+ 
+ 		std::vector<Event> Update() override
+ 		{
++			LinkScope ls(m_link);
+ 			int n = 0;
+ 			GekkoGameEvent** ev = gekko_update_session(m_s, &n);
+ 			std::vector<Event> out;
+@@ -250,6 +1007,15 @@ namespace Smash4Net
+ 				case GekkoPlayerDisconnected:
+ 					e.type = SessionEvent::Disconnected;
+ 					break;
++				case GekkoReplayDesync:
++					e.type = SessionEvent::ReplayDesync;
++					e.frame = ev[i]->data.replay_desynced.frame;
++					e.local = ev[i]->data.replay_desynced.checksum;
++					e.remote = ev[i]->data.replay_desynced.recorded_checksum;
++					break;
++				case GekkoReplayFinished:
++					e.type = SessionEvent::ReplayFinished;
++					break;
+ 				default:
+ 					break;
+ 				}
+@@ -258,32 +1024,96 @@ namespace Smash4Net
+ 			return out;
+ 		}
+ 
+-		void Poll() override { gekko_network_poll(m_s); }
+-		void SetWindow(uint32_t w) override { gekko_set_input_prediction_window(m_s, (unsigned char)w); }
++		void Poll() override
++		{
++			if (m_cfg.kind == Kind::Replay)
++				return;
++			LinkScope ls(m_link);
++			gekko_network_poll(m_s);
++		}
++
++		void SetWindow(uint32_t w) override
++		{
++			if (m_cfg.kind != Kind::Replay)
++				gekko_set_input_prediction_window(m_s, (unsigned char)w);
++		}
++
++		float FramesAhead() override { return IsPeer(m_cfg.kind) ? gekko_frames_ahead(m_s) : 0.f; }
++
++		std::vector<uint8_t> StopRecording() override
++		{
++			if (!m_recording)
++				return {};
++			m_recording = false;
++			unsigned n = 0;
++			const unsigned char* d = gekko_stop_recording(m_s, &n);
++			return d ? std::vector<uint8_t>(d, d + n) : std::vector<uint8_t>();
++		}
++
++		void Leave() override
++		{
++			if (!IsPeer(m_cfg.kind) || m_left)
++				return;
++			m_left = true;
++			LinkScope ls(m_link);
++			gekko_disconnect_actor(m_s, m_local);
++		}
+ 
+ 		std::string StatsText() override
+ 		{
+ 			GekkoRollbackStats rs{};
+ 			gekko_rollback_stats(m_s, &rs);
+-			return Fmt("GekkoNet's rollback stats: %u rollbacks (%.2f frames avg, %u max), %u stalls%s", rs.total_count, rs.avg_frames, rs.max_frames,
+-				rs.total_stalls, m_cfg.kind == Kind::Stress ? " (a game session's counters: a stress session leaves them 0)" : "");
++			if (!IsPeer(m_cfg.kind))
++				return Fmt("GekkoNet's rollback stats: %u rollbacks (%.2f frames avg, %u max), %u stalls%s", rs.total_count, rs.avg_frames, rs.max_frames,
++					rs.total_stalls, m_cfg.kind == Kind::Stress ? " (a game session's counters: a stress session leaves them 0)" : "");
++			GekkoNetworkStats ns{};
++			gekko_network_stats(m_s, m_remote, &ns);
++			std::string s = Fmt("GekkoNet: frames ahead %.2f; ping %u ms (%.1f avg), jitter %.1f ms; %.2f kB/s out, %.2f in; rollbacks %u (%.2f frames avg, "
++				"%u max, %u the last), stalled updates %u", gekko_frames_ahead(m_s), (unsigned)ns.last_ping, ns.avg_ping, ns.jitter, ns.kb_sent, ns.kb_received,
++				rs.total_count, rs.avg_frames, rs.max_frames, rs.last_frames, rs.total_stalls);
++			if (m_link)
++			{
++				const LinkStats& l = m_link->Stats();
++				s += Fmt("; link: %llu datagrams out, %llu in, %llu dropped by the simulated link, %llu from strangers", (unsigned long long)l.sent,
++					(unsigned long long)l.received, (unsigned long long)l.simDropped, (unsigned long long)l.strangers);
++			}
++			return s;
+ 		}
+ 
+ 	private:
+ 		Config m_cfg;
+ 		GekkoSession* m_s = nullptr;
++		Link* m_link = nullptr;
+ 		std::vector<int> m_handles;
++		int m_local = 0, m_remote = 1;
++		bool m_recording = false, m_left = false;
+ 	};
+ 
+-	std::unique_ptr<Source> MakeGekkoSource(const Config& cfg, std::string& error)
++	std::unique_ptr<Source> MakeGekkoSource(const Config& cfg, std::string& error, Link* link, const std::string& userData, std::string* replayUserData)
+ 	{
+ 		auto s = std::make_unique<GekkoSource>();
+-		if (!s->Init(cfg, error))
++		if (!s->Init(cfg, error, link, userData, replayUserData))
+ 			return nullptr;
+ 		return s;
+ 	}
+ 
+ 	// ---- the session ----
++	// a recording's application data (0125): both sides' hellos and the match
++	static std::string UserData(const std::string& port1, const std::string& port2, const std::string& desc)
++	{
++		return "[port1]\n" + port1 + "\n[port2]\n" + port2 + "\n[descriptor]\n" + desc + "\n";
++	}
++
++	static std::string Section(const std::string& ud, const std::string& name)
++	{
++		const std::string head = "[" + name + "]\n";
++		const size_t a = ud.find(head);
++		if (a == std::string::npos)
++			return std::string();
++		const size_t b = ud.find("\n[", a + head.size());
++		return ud.substr(a + head.size(), b == std::string::npos ? std::string::npos : b - (a + head.size()));
++	}
++
+ 	bool Session::Start(const Config& cfg, Game* game, std::unique_ptr<Source> source)
+ 	{
+ 		m_cfg = cfg;
+@@ -292,9 +1122,61 @@ namespace Smash4Net
+ 		m_st = Stats();
+ 		m_endWhy.clear();
+ 		m_active = false;
++		m_agreeing = false;
++		m_started = !IsGame(cfg.kind);              // a stress session runs at once
++		m_hello[0].clear();
++		m_hello[1].clear();
++		m_recorded.clear();
++		m_aheadFrames = 0;
+ 		m_window = cfg.window;
+ 		s_logGame = game;
+ 		gekko_set_log_callback(GekkoLogToGame);
++		if (IsPeer(cfg.kind) && !source)
++		{
++			// stage 2: the link first; GekkoNet's session once both sides agree (AtBoundary)
++			m_link = std::make_unique<Link>();
++			std::string err;
++			if (!m_link->Open(cfg.localPort, cfg.peer, cfg.sim, cfg.simSeed, err))
++			{
++				game->Log("[net] the link isn't open: " + err);
++				m_link.reset();
++				return false;
++			}
++			m_link->SetTexts(cfg.hello, cfg.descriptor);
++			m_agreeing = true;
++			m_active = true;
++			return true;
++		}
++		if (cfg.kind == Kind::Replay && !source)
++		{
++			std::string err, ud;
++			source = MakeGekkoSource(cfg, err, nullptr, std::string(), &ud);
++			if (!source)
++			{
++				game->Log("[net] the replay isn't played: " + err);
++				return false;
++			}
++			m_hello[0] = Section(ud, "port1");
++			m_hello[1] = Section(ud, "port2");
++			const std::string recDesc = Section(ud, "descriptor");
++			if (m_hello[0].empty() || recDesc.empty())
++			{
++				game->Log("[net] the replay isn't played: the recording has no hellos or match (not one of this build's)");
++				return false;
++			}
++			const std::string hd = Compare(cfg.hello, m_hello[0], { "role", "pad", "padtype", "~delay", "~sim", "~pace", "~local" });
++			const std::string dd = Compare(cfg.descriptor, recDesc);
++			if (!hd.empty() || !dd.empty())
++			{
++				game->Log("[net] the replay isn't played: " + (hd.empty() ? "" : "the recording's build or setup differs: " + hd) +
++					(hd.empty() || dd.empty() ? "" : "; ") + (dd.empty() ? "" : "the recording's match differs from this one: " + dd));
++				return false;
++			}
++			m_src = std::move(source);
++			m_active = true;
++			game->Agreed(m_hello[0], m_hello[1]);
++			return true;
++		}
+ 		if (!source)
+ 		{
+ 			std::string err;
+@@ -307,9 +1189,67 @@ namespace Smash4Net
+ 		}
+ 		m_src = std::move(source);
+ 		m_active = true;
++		if (IsGame(cfg.kind))
++			game->Agreed(cfg.hello, cfg.hello);     // a test's source
+ 		return true;
+ 	}
+ 
++	Session::Result Session::Agree()
++	{
++		const auto t0 = std::chrono::steady_clock::now();
++		auto lastLog = t0, lastWait = t0;
++		while (true)
++		{
++			m_link->Pump();
++			if (!m_link->Refused().empty())
++			{
++				End("this side refused the other's: " + m_link->Refused());
++				return Result::Ended;
++			}
++			if (!m_link->PeerRefused().empty())
++			{
++				End("the other side refused this one's: " + m_link->PeerRefused());
++				return Result::Ended;
++			}
++			if (m_link->Agreed())
++				break;
++			const auto now = std::chrono::steady_clock::now();
++			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count();
++			if (ms >= (long long)m_cfg.barrierTimeoutMs)
++			{
++				End(Fmt("no agreement with the other side in %u s: ", m_cfg.barrierTimeoutMs / 1000) + m_link->Progress());
++				return Result::Ended;
++			}
++			if (now - lastLog >= std::chrono::seconds(5))
++			{
++				lastLog = now;
++				m_game->Log(Fmt("[net] waiting for the other side (%s), %lld s: ", m_link->PeerAddr().c_str(), (long long)(ms / 1000)) + m_link->Progress());
++			}
++			if (now - lastWait >= std::chrono::milliseconds(250))
++			{
++				lastWait = now;
++				m_game->Waiting((uint32_t)ms);
++			}
++			std::this_thread::sleep_for(std::chrono::milliseconds(1));
++		}
++		m_st.agreeMs = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
++		const bool host = m_cfg.kind == Kind::Host;
++		m_hello[host ? 0 : 1] = m_cfg.hello;
++		m_hello[host ? 1 : 0] = m_link->PeerHello();
++		std::string err;
++		m_src = MakeGekkoSource(m_cfg, err, m_link.get(), UserData(m_hello[0], m_hello[1], m_cfg.descriptor));
++		if (!m_src)
++		{
++			End("GekkoNet's game session isn't made: " + err);
++			return Result::Ended;
++		}
++		m_agreeing = false;
++		m_game->Log(Fmt("[net] agreed with the other side (%s) in %llu ms: GekkoNet's game session, this side port %d of 2, input delay %u, window %u; "
++			"the simulated link %s", m_link->PeerAddr().c_str(), (unsigned long long)m_st.agreeMs, host ? 1 : 2, m_cfg.delay, m_cfg.window, m_cfg.sim.Text().c_str()));
++		m_game->Agreed(m_hello[0], m_hello[1]);
++		return Result::Live;
++	}
++
+ 	bool Session::AnswerHeld(const Event& e)
+ 	{
+ 		Token t;
+@@ -322,29 +1262,59 @@ namespace Smash4Net
+ 		return true;
+ 	}
+ 
++	// 0125: frame-advantage pacing (GekkoNet's examples): the side ahead stretches its frame by 1.6 %; 60 frames in a row a frame
++	// and a half ahead or more (a frame limiter's vsync may swallow the stretch): one frame held whole
++	void Session::Pace()
++	{
++		if (!IsPeer(m_cfg.kind) || !m_cfg.pace || !m_started)
++			return;
++		const float ahead = m_src->FramesAhead();
++		m_st.aheadMax = std::max(m_st.aheadMax, ahead);
++		m_aheadFrames = ahead >= 1.5f ? m_aheadFrames + 1 : 0;
++		double us = 0;
++		if (m_aheadFrames >= 60)
++		{
++			us = m_cfg.frameMs * 1000.0;
++			m_aheadFrames = 0;
++			m_st.paceHolds++;
++		}
++		else if (ahead > 0.5f)
++		{
++			us = m_cfg.frameMs * 1000.0 * 0.016;
++			m_st.paced++;
++		}
++		if (us <= 0)
++			return;
++		m_st.paceUs += (uint64_t)us;
++		const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds((int64_t)us);
++		while (true)
++		{
++			const auto now = std::chrono::steady_clock::now();
++			if (now >= end)
++				break;
++			if (end - now > std::chrono::milliseconds(2))
++				std::this_thread::sleep_for(std::chrono::milliseconds(1));
++			else
++				std::this_thread::yield();
++		}
++	}
++
+ 	Session::Result Session::AtBoundary(int k, const uint8_t* localInput)
+ 	{
+ 		if (!m_active)
+ 			return Result::Ended;
++		if (m_agreeing && Agree() == Result::Ended)
++			return Result::Ended;
+ 		const auto t0 = std::chrono::steady_clock::now();
++		auto lastWait = t0, lastLog = t0;
+ 		bool stalled = false;
+ 		while (true)
+ 		{
+ 			m_src->AddLocalInput(localInput);
+ 			const std::vector<Event> events = m_src->Update();
+ 			m_st.updates++;
+-			for (const SessionEvent& se : m_src->SessionEvents())
+-				if (se.type == SessionEvent::Desync)
+-				{
+-					m_game->Desync(se.frame, se.local, se.remote);
+-					End(Fmt("GekkoNet found a desync at frame %d (checksum %08x here, %08x first)", se.frame, se.local, se.remote));
+-					return Result::Ended;
+-				}
+-				else if (se.type == SessionEvent::Disconnected)
+-				{
+-					End("a player disconnected");
+-					return Result::Ended;
+-				}
++			if (!SessionEvents(k, t0))
++				return Result::Ended;
+ 			Plan p = MakePlan(k, events);
+ 			if (!p.error.empty())
+ 			{
+@@ -405,26 +1375,80 @@ namespace Smash4Net
+ 				m_game->Live(p.liveIn);
+ 				if (stalled)
+ 					m_st.stallMs += (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
++				Pace();
+ 				return Result::Live;
+ 			}
+-			// a stall: no input for the next frame yet
+-			if (!stalled)
++			// a stall: no input for the next frame yet (before GekkoNet's start: the frame-0 barrier)
++			if (!stalled && m_started)
+ 			{
+ 				stalled = true;
+ 				m_st.stalls++;
+ 			}
+-			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+-			if (ms >= (long long)m_cfg.stallTimeoutMs)
++			const auto now = std::chrono::steady_clock::now();
++			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count();
++			const uint32_t limit = m_started ? m_cfg.stallTimeoutMs : m_cfg.barrierTimeoutMs;
++			if (ms >= (long long)limit)
+ 			{
+-				m_st.stallMs += (uint64_t)ms;
+-				End(Fmt("no input for frame %d in %u ms", k + 1, m_cfg.stallTimeoutMs));
++				if (stalled)
++					m_st.stallMs += (uint64_t)ms;
++				End(m_started ? Fmt("no input for frame %d in %u ms", k + 1, limit) : Fmt("GekkoNet's session didn't start in %u s", limit / 1000));
+ 				return Result::Ended;
+ 			}
++			if (now - lastWait >= std::chrono::milliseconds(250))
++			{
++				lastWait = now;
++				m_game->Waiting((uint32_t)ms);
++			}
++			if (!m_started && now - lastLog >= std::chrono::seconds(5))
++			{
++				lastLog = now;
++				m_game->Log(Fmt("[net] waiting for GekkoNet's session to start (%lld s)", (long long)(ms / 1000)));
++			}
+ 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+ 			m_src->Poll();
++			if (!SessionEvents(k, t0))                 // (GekkoNet clears them at its next update: a poll's are read now)
++				return Result::Ended;
+ 		}
+ 	}
+ 
++	// GekkoNet's session events since the last update or poll; false: the session ended
++	bool Session::SessionEvents(int k, std::chrono::steady_clock::time_point t0)
++	{
++		for (const SessionEvent& se : m_src->SessionEvents())
++			if (se.type == SessionEvent::Desync)
++			{
++				m_game->Desync(se.frame, se.local, se.remote);
++				// the other side finds it too once it has this side's checksum and inputs (sent until acknowledged): linger
++				End(Fmt("GekkoNet found a desync at frame %d (checksum %08x here, %08x %s)", se.frame, se.local, se.remote,
++					IsPeer(m_cfg.kind) ? "on the other side" : "first"), IsPeer(m_cfg.kind) ? m_cfg.lingerMs : 0);
++				return false;
++			}
++			else if (se.type == SessionEvent::ReplayDesync)
++			{
++				m_game->Desync(se.frame, se.local, se.remote);
++				End(Fmt("the replay differs from its recording at frame %d (checksum %08x now, %08x recorded)", se.frame, se.local, se.remote));
++				return false;
++			}
++			else if (se.type == SessionEvent::ReplayFinished)
++			{
++				End(Fmt("the replay finished (its last frame %d)", k));
++				return false;
++			}
++			else if (se.type == SessionEvent::Disconnected)
++			{
++				End(IsPeer(m_cfg.kind) ? Fmt("the other side left (or sent nothing for %u ms)", m_cfg.stallTimeoutMs) : std::string("a player disconnected"));
++				return false;
++			}
++			else if (se.type == SessionEvent::Started && !m_started)
++			{
++				m_started = true;
++				m_st.startMs = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
++				if (IsPeer(m_cfg.kind))
++					m_game->Log(Fmt("[net] GekkoNet's session started (%llu ms after the agreement)", (unsigned long long)m_st.startMs));
++			}
++		return true;
++	}
++
+ 	void Session::FrameSaved(int f, const Token& token, uint32_t checksum)
+ 	{
+ 		for (size_t i = 0; i < m_pending.size();)
+@@ -450,7 +1474,8 @@ namespace Smash4Net
+ 			return;
+ 		m_window = w;
+ 		m_st.windowChanges++;
+-		m_src->SetWindow(w);
++		if (m_src)
++			m_src->SetWindow(w);
+ 	}
+ 
+ 	std::string Session::StatsText() const
+@@ -461,20 +1486,56 @@ namespace Smash4Net
+ 			(unsigned long long)m_st.declined, (unsigned long long)m_st.declinedFrames, (unsigned long long)m_st.liveFrames,
+ 			(unsigned long long)m_st.heldSaves, (unsigned long long)m_st.answeredLater, (unsigned long long)m_pending.size(),
+ 			(unsigned long long)m_st.stalls, (unsigned long long)m_st.stallMs, (unsigned long long)m_st.windowChanges);
++		if (IsPeer(m_cfg.kind))
++			s += Fmt("; pacing: %llu frames stretched (%.1f ms in all), %llu held whole, frames ahead %.2f at most", (unsigned long long)m_st.paced,
++				m_st.paceUs / 1000.0, (unsigned long long)m_st.paceHolds, m_st.aheadMax);
+ 		if (m_src)
+ 			s += "; " + m_src->StatsText();
+ 		return s;
+ 	}
+ 
+-	void Session::End(const std::string& why)
++	void Session::SaveRecording()
++	{
++		if (!m_src || !IsPeer(m_cfg.kind))
++			return;
++		const std::vector<uint8_t> rec = m_src->StopRecording();
++		if (rec.empty() || m_cfg.recordPath.empty())
++			return;
++		std::ofstream f(m_cfg.recordPath, std::ios::binary | std::ios::trunc);
++		if (!f.is_open())
++		{
++			m_game->Log("[net] the recording isn't written: can't write " + m_cfg.recordPath);
++			return;
++		}
++		f.write((const char*)rec.data(), (std::streamsize)rec.size());
++		m_recorded = m_cfg.recordPath;
++		m_game->Log(Fmt("[net] the recording (the confirmed inputs, every frame's checksum): %s, %zu bytes", m_cfg.recordPath.c_str(), rec.size()));
++	}
++
++	void Session::End(const std::string& why, uint32_t lingerMs)
+ 	{
+ 		if (!m_active)
+ 			return;
+ 		m_active = false;
++		m_agreeing = false;
+ 		m_endWhy = why;
++		if (m_src && IsPeer(m_cfg.kind) && m_started && lingerMs)
++		{
++			// the other side may still need this side's last inputs (resent until acknowledged)
++			const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(lingerMs);
++			while (std::chrono::steady_clock::now() < end)
++			{
++				m_src->Poll();
++				std::this_thread::sleep_for(std::chrono::milliseconds(1));
++			}
++		}
++		SaveRecording();
++		if (m_src)
++			m_src->Leave();
+ 		if (m_game)
+ 			m_game->Log("[net] the GekkoNet session ends: " + why + "; " + StatsText());
+ 		m_src.reset();
++		m_link.reset();
+ 		m_pending.clear();
+ 		if (s_logGame == m_game)
+ 			s_logGame = nullptr;
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 684eb15..39e8df8 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -15,7 +15,19 @@
+ //   inputs; the Advance that isn't rolling back is the next live frame's input (Game::Live)
+ // - no live Advance is a stall: the boundary waits (1 ms polls) up to Config::stallTimeoutMs, then the session ends
+ // - GekkoDesyncDetected: Game::Desync, then the session ends
++//
++// Stage 2 (patch 0125; docs/rollback-phase3.md "Stage 2 as built"): two Cemus over UDP. Kind::Host / Join: a GekkoGameSession of
++// two players (the host is port 1, handle 0; the guest port 2, handle 1), each player's input a 32-byte pad record (PadRecord
++// below). Before it starts the two sides agree (Link): a hello (the build, GekkoNet's commit, the RPX's and the gameplay files'
++// hashes, the pads) and a match descriptor (the state at the first simulation frame), each "key=value" lines; a difference is
++// refused on both sides with the keys that differ. The frame-0 barrier (the first boundary) waits for the agreement and
++// GekkoSessionStarted. CEMU_SMASH4_NET_SIM's simulated link (latency, jitter, loss) wraps the UDP socket. Frame-advantage pacing:
++// the side ahead stretches its frames a little. GekkoNet records the confirmed inputs with every frame's checksum (a file next to
++// the logs); Kind::Replay plays one back (GekkoReplaySession) and stops at the first checksum that differs.
++#include <chrono>
+ #include <cstdint>
++#include <functional>
++#include <map>
+ #include <memory>
+ #include <string>
+ #include <utility>
+@@ -37,19 +49,98 @@ namespace Smash4Net
+ 		bool operator==(const Token& o) const { return savePoint == o.savePoint && gen == o.gen; }
+ 	};
+ 
+-	enum class Kind { Off, Stress };
++	enum class Kind { Off, Stress, Host, Join, Replay };
+ 	const char* KindName(Kind k);
++	inline bool IsPeer(Kind k) { return k == Kind::Host || k == Kind::Join; }          // stage 2: two Cemus
++	inline bool IsGame(Kind k) { return IsPeer(k) || k == Kind::Replay; }               // the 32-byte pad records
++
++	// CEMU_SMASH4_NET_SIM=latency_ms,jitter_ms,loss_percent: every datagram this side sends waits latency +- jitter (uniform; so
++	// they can pass each other) and loss_percent of them are dropped. Both sides apply theirs: the ping goes up by about twice
++	// the latency
++	struct SimLink
++	{
++		uint32_t latencyMs = 0, jitterMs = 0;
++		double lossPct = 0;
++		bool On() const { return latencyMs || jitterMs || lossPct > 0; }
++		static bool Parse(const std::string& text, SimLink& out);
++		std::string Text() const;
++	};
+ 
+ 	struct Config
+ 	{
+ 		Kind kind = Kind::Off;
+ 		uint32_t checkDistance = 4;     // GekkoStressSession: how far back each update loads, and the checksums it compares
+ 		uint32_t window = 4;            // max_input_prediction_window (a game session's; the stress session doesn't predict)
+-		uint32_t inputSize = 8;         // bytes of one player's input
++		uint32_t inputSize = 8;         // bytes of one player's input (stage 2: PAD_RECORD_SIZE)
+ 		uint32_t players = 1;
+ 		bool desyncDetection = true;
+ 		uint32_t stallTimeoutMs = 5000; // GekkoNet's disconnect timeout
++		// stage 2 (Host / Join)
++		uint16_t localPort = 0;         // the UDP port this side binds (CEMU_SMASH4_NET_PORT; 7000 host, 7001 guest)
++		std::string peer;               // the other side, "ip:port" (CEMU_SMASH4_NET_PEER; 127.0.0.1:7001 / :7000)
++		uint32_t delay = 2;             // the local input delay in frames (CEMU_SMASH4_NET_DELAY)
++		SimLink sim;
++		uint32_t simSeed = 1;
++		uint32_t barrierTimeoutMs = 600000; // the frame-0 barrier: the agreement and GekkoNet's start (CEMU_SMASH4_NET_WAIT)
++		bool pace = true;               // frame-advantage pacing (CEMU_SMASH4_NET_PACE)
++		double frameMs = 1000.0 / 60.0; // a frame's time (the pacing's unit)
++		std::string hello;              // this side's hello: "key=value" lines (Compare's rules)
++		std::string descriptor;         // the match at the first simulation frame: "key=value" lines
++		std::string recordPath;         // Host / Join: the recording (written when the session ends); empty: none
++		std::vector<uint8_t> replay;    // Replay: the recording played back
++		uint32_t lingerMs = 300;        // End(.., linger): GekkoNet polled that long before leaving (the other side's last inputs)
++	};
++
++	// two "key=value" texts: "" when they agree, else every key that differs ("key: here X, there Y; ..."). Keys starting with
++	// '~' are information (shown when they differ, never refused); "role" must differ; "pad" must differ unless one is "none";
++	// keys in `skip` aren't compared
++	std::string Compare(const std::string& mine, const std::string& theirs, const std::vector<std::string>& skip = {});
++	std::map<std::string, std::string> ParseKeys(const std::string& text);
++
++	// ---- the pad record (stage 2): one player's input, 32 bytes, from the frame's read of its pad ----
++	// [0] kind (0 filler: GekkoNet's delay frames; 1 VPADRead, 2 KPADReadEx, 3 a side without a pad) [1] flags
++	// (bit 0 a sample (the read returned one), bit 1 no controller; bits 2 - 7 the session frame's low 6 bits: GekkoNet predicts
++	// by repeating the last record it got, so a record whose frame isn't the frame it's used in is a prediction, and the frame is
++	// re-run when the real one comes (every frame's checksum line is then of its real inputs)) [2] [3] VPAD: battery, slide volume; KPAD: devType, data_format [4..15] hold,
++	// trig, release as read (big-endian) [16..31] four stick floats as read (VPAD: left x y, right x y; KPAD Pro / Classic: the
++	// same; a Nunchuk's stick: the first two). Decoding rebuilds the buffer Cemu's VPADRead / KPADReadEx writes from these (the
++	// rest as Cemu writes it for a pad at rest: the motion sensors, the touch screen and the pointer aren't carried)
++	constexpr uint32_t PAD_RECORD_SIZE = 32;
++	constexpr uint32_t VPAD_SIZE = 0xAC, KPAD_SIZE = 0xF0;
++	enum : uint8_t { PAD_FILLER = 0, PAD_VPAD = 1, PAD_KPAD = 2, PAD_NONE = 3 };   // PAD_NONE: a side without a pad (tagged)
++	enum : uint8_t { PADF_SAMPLE = 1, PADF_NOCTRL = 2 };
++	constexpr uint8_t KPAD_DEV_CLASSIC = 2, KPAD_DEV_PRO = 31;
++	struct PadId
++	{
++		uint8_t kind = 0;               // 0 none, PAD_VPAD, PAD_KPAD
++		uint8_t channel = 0;
++		std::string Name() const;       // none, vpad0, kpad3
++		static bool Parse(const std::string& text, PadId& out);
++		bool operator==(const PadId& o) const { return kind == o.kind && channel == o.channel; }
++		bool operator!=(const PadId& o) const { return !(*this == o); }
+ 	};
++	// the record of a read (its buffer as the game got it, big-endian; ret the call's return value; vpadErr the error word)
++	void EncodeVpad(const uint8_t* buf, int32_t ret, uint32_t vpadErr, uint8_t* rec);
++	void EncodeKpad(const uint8_t* buf, int32_t ret, uint8_t* rec);
++	// the buffer, return value and error word a record gives; false: the record isn't of that kind (nothing written)
++	bool DecodeVpad(const uint8_t* rec, uint8_t* buf, int32_t& ret, uint32_t& err);
++	// KPAD: true with the buffer for a sample; `sample` false: no controller (the caller leaves the buffer as it was)
++	bool DecodeKpad(const uint8_t* rec, uint8_t* buf, bool& sample);
++	// a pad at rest (the filler's stand-in on a port): kind and, for a KPAD, its devType and data_format
++	void RestRecord(uint8_t kind, uint8_t devType, uint8_t format, uint8_t* rec);
++	// the frame tag (flags bits 2 - 7): set on a record for session frame f; a filler (kind 0) carries none (it never changes)
++	void TagRecord(uint8_t* rec, int f);
++	bool RecordPredicted(const uint8_t* rec, int f);
++	// a frame's record from a side whose input delay is `sideDelay`: a prediction (its own frames before the delay are fillers;
++	// from there every record it sends is tagged, so a filler there is GekkoNet's prediction before anything came)
++	inline bool InputPredicted(const uint8_t* rec, int f, uint32_t sideDelay)
++	{
++		return rec[0] == PAD_FILLER ? f >= (int)sideDelay : RecordPredicted(rec, f);
++	}
++	// pressed buttons or a stick off centre (more than `dead`)
++	bool RecordActive(const uint8_t* rec, float dead = 0.25f);
++	// the first byte where `a` and `b` differ (n bytes), or -1
++	int FirstDiff(const uint8_t* a, const uint8_t* b, uint32_t n);
+ 
+ 	struct FrameInput
+ 	{
+@@ -73,6 +164,10 @@ namespace Smash4Net
+ 		// GekkoNet's desync check: the checksum of frame f differs (the session ends after this)
+ 		virtual void Desync(int f, uint32_t local, uint32_t remote) = 0;
+ 		virtual void Log(const std::string& line) = 0;
++		// stage 2: both sides agreed (port 1's hello, port 2's: a replay's from its recording); before the first Live
++		virtual void Agreed(const std::string& port1Hello, const std::string& port2Hello) { (void)port1Hello; (void)port2Hello; }
++		// stage 2: the boundary is waiting (the barrier, a stall): every ~250 ms
++		virtual void Waiting(uint32_t ms) { (void)ms; }
+ 	};
+ 
+ 	// one game event, as the mapping reads it (GekkoNet's, or a test's)
+@@ -92,9 +187,9 @@ namespace Smash4Net
+ 
+ 	struct SessionEvent
+ 	{
+-		enum Type { Other, Desync, Started, Disconnected } type = Other;
++		enum Type { Other, Desync, Started, Disconnected, ReplayDesync, ReplayFinished } type = Other;
+ 		int frame = 0;
+-		uint32_t local = 0, remote = 0;
++		uint32_t local = 0, remote = 0;             // ReplayDesync: the checksum now, the recorded one
+ 	};
+ 
+ 	// one update's events in the probe's terms (MakePlan checks the order the mapping relies on)
+@@ -125,15 +220,57 @@ namespace Smash4Net
+ 		virtual void Poll() {}
+ 		virtual void SetWindow(uint32_t) {}
+ 		virtual std::string StatsText() { return std::string(); }
++		virtual float FramesAhead() { return 0; }
++		virtual std::vector<uint8_t> StopRecording() { return {}; }
++		virtual void Leave() {}                     // a game session: the local actor leaves (the other side is told)
++	};
++	class Link;
++	// a GekkoNet session of the config's kind (nullptr and `error` when it can't be made); Host / Join send through `link`;
++	// a Replay's recording is cfg.replay (`userData` then holds the recording's application data)
++	std::unique_ptr<Source> MakeGekkoSource(const Config& cfg, std::string& error, Link* link = nullptr, const std::string& userData = std::string(),
++		std::string* replayUserData = nullptr);
++
++	// ---- the link (stage 2): one UDP socket to the other side, the agreement's messages, the simulated link ----
++	struct LinkStats
++	{
++		uint64_t sent = 0, received = 0, simDropped = 0, controlSent = 0, controlReceived = 0, strangers = 0, queuedDropped = 0;
++	};
++	class Link
++	{
++	public:
++		Link();
++		~Link();
++		bool Open(uint16_t localPort, const std::string& peer, const SimLink& sim, uint32_t simSeed, std::string& error);
++		void Close();
++		bool IsOpen() const;
++		const std::string& PeerAddr() const;        // the peer as "a.b.c.d:port" (GekkoNet's remote address)
++		// the agreement: this side's texts (the descriptor may come later); Pump receives (control messages answered, GekkoNet's
++		// datagrams queued) and resends what isn't acknowledged (every 100 ms)
++		void SetTexts(const std::string& hello, const std::string& descriptor);
++		void Pump();
++		bool Agreed() const;
++		std::string Refused() const;                // why this side refused (empty: it didn't)
++		std::string PeerRefused() const;            // why the other side did
++		const std::string& PeerHello() const;
++		std::string Progress() const;               // what the agreement waits for
++		// GekkoNet's datagrams: sent to the peer (through the simulated link), received from it
++		void Send(const uint8_t* data, size_t len);
++		struct Packet { std::string from; std::vector<uint8_t> data; };
++		std::vector<Packet> Receive();
++		const LinkStats& Stats() const;
++	private:
++		struct Impl;
++		std::unique_ptr<Impl> m;
+ 	};
+-	// a GekkoNet session of the config's kind (nullptr and `error` when it can't be made)
+-	std::unique_ptr<Source> MakeGekkoSource(const Config& cfg, std::string& error);
+ 
+ 	struct Stats
+ 	{
+ 		uint64_t updates = 0, loads = 0, rollingFrames = 0, declined = 0, declinedFrames = 0, liveFrames = 0;
+ 		uint64_t heldSaves = 0, deferredSaves = 0, answeredLater = 0, stalls = 0, stallMs = 0, windowChanges = 0;
+ 		uint32_t maxRolling = 0;
++		// stage 2
++		uint64_t paced = 0, paceHolds = 0, paceUs = 0, agreeMs = 0, startMs = 0;
++		float aheadMax = 0;
+ 	};
+ 
+ 	class Session
+@@ -151,8 +288,14 @@ namespace Smash4Net
+ 		void FrameSaved(int f, const Token& token, uint32_t checksum);
+ 		// 0 while a correction can't be made (the attribution, a frame saved with a render thread busy, before RB_FROM)
+ 		void SetWindow(uint32_t w);
+-		void End(const std::string& why);
++		// lingerMs: GekkoNet polled that long first (the other side's last inputs; the match's end)
++		void End(const std::string& why, uint32_t lingerMs = 0);
+ 		bool Active() const { return m_active; }
++		bool Started() const { return m_started; }      // GekkoSessionStarted (stage 2; a stress session: at once)
++		const std::string& Port1Hello() const { return m_hello[0]; }
++		const std::string& Port2Hello() const { return m_hello[1]; }
++		std::string RecordingPath() const { return m_recorded; }  // the recording written at the end (empty: none)
++		Link* GetLink() { return m_link.get(); }
+ 		uint32_t Window() const { return m_window; }
+ 		const Stats& GetStats() const { return m_st; }
+ 		const Config& GetConfig() const { return m_cfg; }
+@@ -169,7 +312,16 @@ namespace Smash4Net
+ 			uint8_t* state;
+ 		};
+ 		bool AnswerHeld(const Event& e);
++		Result Agree();
++		bool SessionEvents(int k, std::chrono::steady_clock::time_point t0);
++		void Pace();
++		void SaveRecording();
+ 		Config m_cfg;
++		std::unique_ptr<Link> m_link;
++		bool m_agreeing = false, m_started = false;
++		std::string m_hello[2];
++		std::string m_recorded;
++		uint32_t m_aheadFrames = 0;                     // frames in a row 1.5 or more ahead (a whole frame held after 60)
+ 		Game* m_game = nullptr;
+ 		std::unique_ptr<Source> m_src;
+ 		std::vector<PendingSave> m_pending;

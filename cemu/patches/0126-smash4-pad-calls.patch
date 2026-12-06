@@ -1,0 +1,98 @@
+Smash 4 rollback netplay, phase 3 stage 2: Cemu's pad calls named for the probe. VPADRead (after its controller lookup) and
+KPADRead / KPADReadEx (before the read) call Smash4Probe::OnPadCall with the channel, the guest addresses of the status buffer and
+the error word (0: none) and whether Cemu has a controller on that channel; the probe keeps the last call of each kind and, for a
+KPAD read, the buffer's bytes before the read (what Cemu leaves there when there is no controller). 0127's virtual reads use them to
+know which pad a read is (the game's own reads don't say). Nothing else changes: outside a stage-2 session the calls are only kept.
+Applied after 0125 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. cemu/README.md "0125 - 0127".
+diff --git a/src/Cafe/OS/libs/padscore/padscore.cpp b/src/Cafe/OS/libs/padscore/padscore.cpp
+index 3faa5fb..6d83118 100644
+--- a/src/Cafe/OS/libs/padscore/padscore.cpp
++++ b/src/Cafe/OS/libs/padscore/padscore.cpp
+@@ -6,6 +6,7 @@
+ #include "Cafe/OS/libs/coreinit/coreinit_SystemInfo.h"
+ #include "WindowSystem.h"
+ #include "input/InputManager.h"
++#include "Cafe/Smash4/Smash4Probe.h"
+ 
+ // KPAD
+ 
+@@ -489,6 +490,8 @@ void padscoreExport_KPADReadEx(PPCInterpreter_t* hCPU)
+ 	ppcDefineParamU32(length, 2);
+ 	ppcDefineParamPtr(errResult, betype<KPAD_ERROR>, 3);
+ 	cemuLog_log(LogType::InputAPI, "KPADReadEx({}, 0x{:x})", channel, length);
++	Smash4Probe::OnPadCall(1, channel, hCPU->gpr[4], hCPU->gpr[6], channel < InputManager::kMaxWPADControllers &&
++		InputManager::instance().get_wpad_controller(channel) != nullptr); // 0126
+ 
+ 	sint32 samplesRead = _KPADRead(channel, kpadStatus, length, errResult);
+ 	osLib_returnFromFunction(hCPU, samplesRead);
+@@ -500,6 +503,8 @@ void padscoreExport_KPADRead(PPCInterpreter_t* hCPU)
+ 	ppcDefineParamPtr(kpadStatus, KPADStatus_t, 1);
+ 	ppcDefineParamU32(length, 2);
+ 	cemuLog_log(LogType::InputAPI, "KPADRead({}, 0x{:x})", channel, length);
++	Smash4Probe::OnPadCall(1, channel, hCPU->gpr[4], 0, channel < InputManager::kMaxWPADControllers &&
++		InputManager::instance().get_wpad_controller(channel) != nullptr); // 0126
+ 
+ 	sint32 samplesRead = _KPADRead(channel, kpadStatus, length, nullptr);
+ 	osLib_returnFromFunction(hCPU, samplesRead);
+diff --git a/src/Cafe/OS/libs/vpad/vpad.cpp b/src/Cafe/OS/libs/vpad/vpad.cpp
+index e0a9333..33408c2 100644
+--- a/src/Cafe/OS/libs/vpad/vpad.cpp
++++ b/src/Cafe/OS/libs/vpad/vpad.cpp
+@@ -241,6 +241,8 @@ namespace vpad
+ 		status->tpProcessed2.validity = VPAD_TP_VALIDITY_INVALID_XY;
+ 
+ 		const auto controller = InputManager::instance().get_vpad_controller(channel);
++		Smash4Probe::OnPadCall(0, (uint32)channel, memory_getVirtualOffsetFromPointer(status), error ? memory_getVirtualOffsetFromPointer(error) : 0,
++			controller != nullptr); // 0126
+ 		if (!controller)
+ 		{
+ 			// most games expect the Wii U GamePad to be connected, so even if the user has not set it up we should still return empty samples for channel 0
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index dce8778..4589c46 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -12313,6 +12313,30 @@ namespace Smash4Probe
+ 		return nullptr;
+ 	}
+ 
++	struct RbPadCall
++	{
++		uint32 channel = 0, buf = 0, err = 0;
++		bool connected = false, valid = false;
++		uint8 snap[KPAD_STATUS_SIZE];
++	};
++	static RbPadCall s_padCall[2];                    // Cemu's last VPADRead / KPADReadEx call (OnPadCall)
++
++	// patch 0126: Cemu's VPADRead (after its controller lookup) and KPADReadEx (before the read): which channel a read is, its
++	// buffers, whether a controller is there; a KPAD buffer's bytes before the read (no controller leaves them)
++	void OnPadCall(uint32 kind, uint32 channel, uint32 bufAddr, uint32 errAddr, bool connected)
++	{
++		if (!s_active || kind > 1)
++			return;
++		RbPadCall& c = s_padCall[kind];
++		c.channel = channel;
++		c.buf = bufAddr;
++		c.err = errAddr;
++		c.connected = connected;
++		c.valid = bufAddr != 0;
++		if (kind == 1 && c.valid)
++			memcpy(c.snap, memory_base + bufAddr, KPAD_STATUS_SIZE);
++	}
++
+ 	class RbNetGame : public Smash4Net::Game
+ 	{
+ 	public:
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 9ca0de6..bf9dc32 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -10,6 +10,9 @@ namespace Smash4Probe
+ 	void Install();                   // from GamePatch_scan(), after the game's code is loaded
+ 	bool IsActive();
+ 	void OnPadRead(uint32 channel);   // VPADRead entry: the game's per-frame input read
++	// patch 0126: VPADRead after its controller lookup (kind 0) and KPADRead(Ex) before the read (kind 1): the channel, the guest
++	// buffers (the status, the error word; 0: none), whether Cemu has a controller there (netplay's virtual reads)
++	void OnPadCall(uint32 kind, uint32 channel, uint32 bufAddr, uint32 errAddr, bool connected);
+ 	void OnTimeRead(uint32 kind);     // OSGetTime / OSGetSystemTime / OSGetTick / OSGetSystemTick
+ 	void OnHeapCreate(uint32 kind, uint32 start, uint32 size); // kind 0 expanded heap (0001); 0002: 1 frame, 2 unit, 3 user heap, 4 default-heap block >= 512 KiB
+ 

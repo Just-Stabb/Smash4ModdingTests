@@ -3722,8 +3722,71 @@ Built with MSVC on Actions: run 47596082707 (commit 69a9cd9; every step passed).
 0101 - 0124, `bats-included.txt` has P200 - P201 (the same bytes as `cemu/phase3/`), `built-from-commit.txt` says 69a9cd9, and
 `THIRD_PARTY_NOTICES.txt` is in it.
 
+## Two Cemus (0125 - 0127)
+
+Phase 3, stage 2 (`docs/rollback-phase3.md`, "Stage 2: two Cemu instances on one PC" and "Stage 2 as built"): two Cemus play one
+match over UDP through GekkoNet's game session, each sending its own player's pad; a session's recording plays back on one Cemu.
+
+**0125** (`Smash4Net.h` / `.cpp`): the game session. A `Link` (non-blocking UDP; Windows: `SIO_UDP_CONNRESET` off) carries
+GekkoNet's datagrams and our own control messages (the hello, the match descriptor, their acks, a refusal; resent until
+acknowledged). The barrier (the first boundary) waits until both sides agree on both, or ends the session with every key that
+differs; then GekkoNet's game session starts (host port 1, guest port 2) and the boundary waits for `GekkoSessionStarted`. Also:
+a simulated link (latency, jitter, loss) on a sender thread; frame-advantage pacing; GekkoNet's events read after every poll; a
+desync ends the session after a 300 ms linger; the recording (confirmed inputs, every frame's checksum, the hellos and the
+descriptor) written at the end; `Kind::Replay` plays one back (`GekkoReplaySession`) and stops at the first checksum that differs.
+The 32-byte pad record (the read's kind, flags with the frame's low 6 bits as a tag, buttons, sticks) and its codec: a record
+whose tag isn't its frame's is GekkoNet's prediction.
+
+**0126** (`vpad.cpp`, `padscore.cpp`, `Smash4Probe.h`): `VPADRead` and `KPADRead(Ex)` call `Smash4Probe::OnPadCall` with the
+channel, the buffers and whether Cemu has a controller there (the game's reads don't say which pad they read).
+
+**0127** (`Smash4Probe.cpp`): `CEMU_SMASH4_NET=host` / `join` / `replay`. In a battle session every `VPADRead` / `KPADReadEx` of the
+logic step is virtual:
+- the pad each port plays on gets that port's record of the frame (the rest of the buffer as Cemu writes it at rest);
+- every other pad reads as a GamePad at rest or a KPAD channel with no controller;
+- before the session's frame 0, and in the delay frames, every pad reads at rest.
+
+Each side's input is its pad's read: the tape's, when one is replayed, else the latest live one. A frame run on a prediction closes
+no G line; it is re-run when the real record comes. The hello (the patches, the build, the hashes of `/vol/code` and
+`/vol/content/patch`, the seeds, the window, the role, the pad) and the match descriptor (the G checksum and its fields at the first
+simulation frame) are agreed at the barrier. A desync writes both checksums, the frame's V lines and the dump.
+`smash4_net_result.txt` (the log folder) and a message on screen say how it went.
+
+| setting | values | what |
+|---|---|---|
+| `CEMU_SMASH4_NET` | `host`, `join`, `replay` (and stage 1's `stress`) | a game session as port 1 / port 2; a recording played back. Other values: a line, no session |
+| `CEMU_SMASH4_NET_PORT` | default 7000 (host), 7001 (join) | this side's UDP port |
+| `CEMU_SMASH4_NET_PEER` | `ip[:port]`, default `127.0.0.1` | the other side (its port defaults to the other role's) |
+| `CEMU_SMASH4_NET_DELAY` | 0 - 8, default 2 | this side's input delay in frames |
+| `CEMU_SMASH4_NET_WINDOW` | 0 - 8, default 6 for a game session | GekkoNet's prediction window; the save ring follows it (0 before `RB_FROM`, during the attribution and near a busy save point: GekkoNet waits instead) |
+| `CEMU_SMASH4_NET_SIM` | `latency_ms,jitter_ms,loss_percent`, unset | the simulated link for what this side sends (set on both for each way) |
+| `CEMU_SMASH4_NET_PACE` | on (default), `off` / `0` | frame-advantage pacing |
+| `CEMU_SMASH4_NET_LOCAL_PAD` | `auto` (default), `none`, `vpad0`, `kpad0` - `kpad6` | this side's pad; auto: the replayed tape's most pressed pad, else the first pad Cemu has a controller on |
+| `CEMU_SMASH4_NET_WAIT` | seconds, default 600 | the barrier's timeout |
+| `CEMU_SMASH4_NET_RECORD` | a file name, default `smash4_net_replay.bin`; `off` | the recording (host / join), in the log folder |
+| `CEMU_SMASH4_NET_REPLAY` | a file name, default `smash4_net_replay.bin` | `replay`: the recording to play back |
+
+The log: the startup `[net] GekkoNet (0120 - 0127, ...) drives the rollbacks: ...` line, `[net] this side's pad: ...`, the hello's
+hashes, `[net] waiting for the other side ...` every 5 s at the barrier, `[net] agreed with the other side ... in N ms` (or the
+refusal), `[net] port 1 plays on ..., port 2 on ...`, the 600-frame `[net]` lines with GekkoNet's stats (frames ahead, ping, jitter,
+rollbacks, stalls, pacing) and the pad reads' counts, and at the end the recording's line and `[net] the GekkoNet session ends: ...`.
+
+**Tests** (Linux, g++ 13; the commands above). `net_mapping_test.cpp`: two real game sessions over loopback UDP (two threads), with
+no simulated link and with 20 ms (+- 8, 3 % lost) each way; every frame last run with its real inputs, in the straight run's state.
+Also: the replay round trip, a corrupted recording caught, the refusals (build, match, roles, pads, the barrier's timeout, a port
+taken), a desync found on both sides, a side that leaves, the codec. `rollback_store_test.cpp`'s `TestGame0127`: the probe itself, two
+sides as two processes over loopback UDP (each its own memory, saves, re-runs and virtual pad reads; the host replays a tape, the
+guest plays a Pro Controller live). With the simulated link 20 ms (+- 6, 3 %): about 100 loads and 500 predicted frames a side, and
+every compared save point's checksum the same on both sides; the host's recording played back gives the same checksums; a gameplay
+file that differs is refused at the hello; a side whose state differs is a desync on both. `TestNetSettings`: the stage-2 settings.
+
+Checked here: 0101 - 0127 apply at `29f2f1f` with the workflow's loop (git tree `bea5bdf`); both tests pass three times in a row and
+with AddressSanitizer and UBSan; `Smash4Probe.cpp` has no warning with `-Wall -Wextra`; `vpad.cpp` and `padscore.cpp` compile
+against Cemu's headers. With `CEMU_SMASH4_NET` unset or `stress` the pad reads aren't touched (the virtual reads need a game session).
+Run 70 (N1 - N4, `cemu/phase3/`, and `C16_record_p2.bat` in `cemu/phase1/`) is the confirmation (`docs/rollback-phase3.md`, "Run 70").
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0124), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0127), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

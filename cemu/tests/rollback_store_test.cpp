@@ -29,15 +29,21 @@
 // corrections declined while the window is 0). cemu/tests/net_mapping_test.cpp tests Smash4Net.cpp's mapping alone.
 // 0122: the file resource heap guard (TestResHeap0122); 0123: an even number of re-run draw passes, NU's command manager modelled
 // (TestEven0123); 0124: past the seam a batch left odd leaves, re-anchored where no save point has the half in use (TestEven0124).
+// Phase 3, stage 2: 0125 - 0127's game sessions (TestGame0127: two processes over loopback UDP, the probe's virtual pad reads, the
+// same checksums on both sides with the simulated link, the recording played back, a refused hello, a desync on both sides; the
+// game files the hello hashes and the overlay's messages are stubs here) and their settings (TestNetSettings).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0119 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0127 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
 #include <random>
 #include <cstdio>
 #include <unistd.h>
+#include <sys/wait.h>
+#include <thread>
+#include <functional>
 
 // ---- stubs ----
 uint8* memory_base = nullptr;
@@ -58,6 +64,66 @@ namespace MemMapper
 	bool WriteWatchAvailable() { return false; }
 }
 PPCInterpreter_t* PPCCore_executeCallbackInternal(uint32) { return nullptr; }
+// 0127: the game's files as the hello hashes them (a fake title: path -> bytes; directories are the paths' prefixes) and the
+// overlay's notifications
+static std::map<std::string, std::string> g_fakeFiles;
+static std::vector<std::string> g_notes;
+struct FakeDir { std::vector<std::tuple<std::string, bool, uint32>> names; size_t at = 0; std::string file; };
+FSCVirtualFile* fsc_openDirIterator(const char* path, sint32* st)
+{
+	const std::string d = std::string(path) + "/";
+	auto* it = new FakeDir();
+	std::set<std::string> seen;
+	for (auto& [p, data] : g_fakeFiles)
+		if (p.compare(0, d.size(), d) == 0)
+		{
+			const std::string rest = p.substr(d.size());
+			const size_t sl = rest.find('/');
+			const std::string n = rest.substr(0, sl);
+			if (seen.insert(n).second)
+				it->names.push_back({ n, sl != std::string::npos, sl != std::string::npos ? 0u : (uint32)data.size() });
+		}
+	if (it->names.empty())
+	{
+		delete it;
+		*st = -1;
+		return nullptr;
+	}
+	*st = 0;
+	return (FSCVirtualFile*)it;
+}
+bool fsc_nextDir(FSCVirtualFile* f, FSCDirEntry* e)
+{
+	auto* it = (FakeDir*)f;
+	if (it->at >= it->names.size())
+		return false;
+	memset(e, 0, sizeof(*e));
+	strncpy(e->path, std::get<0>(it->names[it->at]).c_str(), sizeof(e->path) - 1);
+	e->isDirectory = std::get<1>(it->names[it->at]);
+	e->isFile = !e->isDirectory;
+	e->fileSize = std::get<2>(it->names[it->at]);
+	it->at++;
+	return true;
+}
+void fsc_close(FSCVirtualFile* f) { delete (FakeDir*)f; }
+FSCVirtualFile* fsc_open(const char* path, FSC_ACCESS_FLAG, sint32* st, sint32)
+{
+	auto i = g_fakeFiles.find(path);
+	*st = i == g_fakeFiles.end() ? -1 : 0;
+	if (i == g_fakeFiles.end())
+		return nullptr;
+	auto* it = new FakeDir();
+	it->file = i->second;
+	return (FSCVirtualFile*)it;
+}
+uint32 fsc_readFile(FSCVirtualFile* f, void* buf, uint32 size)
+{
+	auto* it = (FakeDir*)f;
+	const uint32 n = std::min<uint32>(size, (uint32)it->file.size());
+	memcpy(buf, it->file.data(), n);
+	return n;
+}
+void LatteOverlay_pushNotification(const std::string& text, sint32) { g_notes.push_back(text); }
 PPCInterpreter_t* PPCInterpreter_getCurrentInstance() { return nullptr; }
 void PPCInterpreter_relinquishTimeslice() {}
 void PPCRecompiler_attemptEnter(PPCInterpreter_t*, uint32) {}
@@ -3253,6 +3319,7 @@ static void TestRemovedSettings()
 // every load's token is the held save's, the inputs fed are the tape's; a re-run that changes a checksum is GekkoNet's desync (the
 // session ends); a token that isn't the held save's ends it; corrections declined while the window is 0 (before RB_FROM, the attribution)
 static sint64 g_netCorruptAt = -1;
+static sint64 g_netCorruptAny = -1;               // 0127: every run of the frame (live and re-run)
 static bool g_netDraw = false;                    // 0123: the draw sides modelled (NetDraw)
 constexpr uint32 NET_CM = 0x40004000, NET_CMBUF = 0x40100000, NET_CMHALF = 0x10000, NET_GW = A + 0x3800;
 static uint32 NetTestChecksum(std::vector<std::string>* v)
@@ -3274,6 +3341,9 @@ static uint32 NetTestChecksum(std::vector<std::string>* v)
 	uint32 cs = (uint32)(h ^ (h >> 32));
 	if (s_rbRerun && (sint64)s_frame == g_netCorruptAt)
 		cs ^= 1;
+	if ((sint64)s_frame == g_netCorruptAny)
+		cs ^= 1;                                      // 0127: this side's state differs from the other's from here
+
 	return cs;
 }
 
@@ -3937,6 +4007,366 @@ static void TestEven0124()
 	s_replayOn = false;
 	s_frame = 0;
 }
+
+// 0125 - 0127: stage 2's game sessions over the probe: two sides as two processes (fork) over real loopback UDP, each with its
+// own memory, the probe's virtual pad reads (OnPadCall, RbNetVirtualPad as Det_OnPadResult calls them) and GekkoNet's game
+// session; the host replays the tape (its pad: the tape's most pressed one, vpad0), the guest plays a Pro Controller on KPAD
+// channel 0 (live). Both sides end with the same checksum on every frame (the regions' bytes; the pads' rebuilt reads mixed in),
+// with the simulated link's corrections; the host's recording played back (GekkoReplaySession) gives the same checksums; a
+// gameplay file that differs is refused at the hello; a side whose state differs is GekkoNet's desync on both sides
+static uint16 g_gamePort = 0;
+static bool g_gameHost = true;
+static void GuestKpad(uint64 k, uint8* buf)
+{
+	memset(buf, 0, KPAD_STATUS_SIZE);
+	buf[0x5C] = 31;                                   // a Pro Controller (Cemu's KPAD_DEV_PRO), its data format
+	buf[0x5F] = 1;
+	const uint32 hold = (k / 9) % 4 ? 1u << ((k / 9) % 4 + 3) : 0;
+	auto be32 = [&](uint32 at, uint32 v) { buf[at] = (uint8)(v >> 24); buf[at + 1] = (uint8)(v >> 16); buf[at + 2] = (uint8)(v >> 8); buf[at + 3] = (uint8)v; };
+	be32(0x60, hold);
+	be32(0x64, k % 9 == 0 ? hold : 0);
+	const float x = ((sint32)((k / 11) % 3) - 1) * 0.5f;
+	uint32 xb;
+	memcpy(&xb, &x, 4);
+	be32(0x6C, xb);
+	be32(0x80, 1);                                    // the cable word Cemu writes for a Pro Controller
+}
+
+// one frame's two reads (VPADRead and KPADReadEx, channel 0) the way Cemu and Det_OnPadResult make them
+static void NetGameStep(PPCInterpreter_t& cpu, uint64 k, bool rerun)
+{
+	s_frame = k;
+	s_rbInStepNow = true;
+	auto it = s_tapeFrameFirst.find(((uint64)s_sessionIndex << 32) | k);
+	for (uint32 i = 0; i < 2; i++)
+	{
+		const uint32 addr = i == 0 ? NET_VBUF : NET_KBUF, len = i == 0 ? VPAD_STATUS_SIZE : KPAD_STATUS_SIZE;
+		memset(memory_base + addr, 0x11, len);        // the game's buffer before the call (the same on both sides)
+		Smash4Probe::OnPadCall(i, 0, addr, 0, true);
+		if (rerun)
+		{
+			memset(memory_base + addr, 0xEE, len);    // Cemu's read in the re-run: the records replace it
+			cpu.gpr[3] = 1;
+		}
+		else if (g_gameHost && it != s_tapeFrameFirst.end() && s_replayOn)
+		{
+			const TapeRecord r = TapeAt(it->second + i);
+			memcpy(memory_base + addr, s_tapeIn.data() + s_tapeRecs[it->second + i] + sizeof(TapeRecord), r.len);
+			cpu.gpr[3] = (uint32)r.ret;               // Det_TapePad's replay
+		}
+		else if (!g_gameHost && i == 1)
+		{
+			GuestKpad(k, memory_base + addr);
+			cpu.gpr[3] = 1;
+		}
+		else
+		{
+			memset(memory_base + addr, (uint8)(0x33 + k), len); // a controller this side has and nobody plays: its noise
+			cpu.gpr[3] = 1;
+		}
+		if (RbNetVirtualOn())
+			RbNetVirtualPad(&cpu, i, i, addr, len, 0, rerun);
+		const uint64 h = HashBytes(memory_base + addr, len, cpu.gpr[3]);
+		for (uint32 b = 0; b < 8; b++)
+			memory_base[A + 0x3000 + i * 8 + b] += (uint8)(h >> (8 * b));
+	}
+	Frame(9, k);
+	s_rbInStepNow = false;
+}
+
+// frames first .. last as Rb_OnStepEnd runs them in the net mode (a batch at once; the boundary again after a batch that came
+// without the next frame's input)
+static void GameRun(PPCInterpreter_t& cpu, uint64 first, uint64 last, uint32 msPerFrame = 0)
+{
+	for (uint64 k = first; k <= last; k++)
+	{
+		if (RbHave(k))
+			RbRec(k).kind = RBK_LIVE;
+		NetGameStep(cpu, k, false);
+		RbSave(k + 1, true);
+		NetParked(k + 1, true);
+		RbNetAfterSave(k);
+		RbNetBoundary(k);
+		while (s_rbRerun)
+		{
+			const uint64 from = s_rbFromFrame, to = s_rbToFrame;
+			CHECK(to == k && s_rbCorrecting);
+			for (uint64 j = from; j <= to; j++)
+			{
+				RbRec(j).kind = RBK_CORRECTED;
+				NetGameStep(cpu, j, true);
+				RbSave(j + 1, false);
+				NetParked(j + 1, false);
+				RbNetAfterSave(j);
+				if (j == to)
+				{
+					RbFinish(&cpu);
+					if (s_netNeedBoundary && RbActive())
+						RbNetBoundary(j);
+				}
+			}
+		}
+		if (msPerFrame)
+			std::this_thread::sleep_for(std::chrono::milliseconds(msPerFrame));
+	}
+}
+
+static void GameSetup(Smash4Net::Kind kind, uint64 frames, const Smash4Net::SimLink& sim, const std::string& rec)
+{
+	using Smash4Net::Kind;
+	NetSetup(frames + 4);
+	s_netCfg = Smash4Net::Config();
+	s_netCfg.kind = kind;
+	s_netCfg.players = 2;
+	s_netCfg.inputSize = Smash4Net::PAD_RECORD_SIZE;
+	s_netCfg.window = 6;
+	s_netCfg.delay = 2;
+	s_netCfg.localPort = kind == Kind::Replay ? 0 : (uint16)(g_gamePort + (kind == Kind::Host ? 0 : 1));
+	s_netCfg.peer = kind == Kind::Replay ? "" : "127.0.0.1:" + std::to_string(g_gamePort + (kind == Kind::Host ? 1 : 0));
+	s_netCfg.sim = sim;
+	s_netCfg.simSeed = kind == Kind::Join ? 2 : 1;
+	s_netCfg.barrierTimeoutMs = 8000;
+	s_netCfg.stallTimeoutMs = 3000;
+	s_netCfg.recordPath = kind == Kind::Host ? rec : "";
+	s_netReplayPath = rec;
+	s_netReach = 6;
+	s_active = true;
+	s_session = true;
+	s_netLocalAuto = kind != Kind::Join;
+	s_netLocal = kind == Kind::Join ? Smash4Net::PadId{ Smash4Net::PAD_KPAD, 0 } : Smash4Net::PadId();
+	if (kind != Kind::Host)
+	{
+		s_tapeMode = 0;
+		s_replayOn = false;
+	}
+	g_notes.clear();
+	RbNetBattleStart();
+}
+
+static std::string GameSideText()
+{
+	std::string t;
+	for (auto& [sp, e] : s_netHist)
+		t += fmt::format("H {} {:08x}\n", sp, e.first);
+	const auto& st = s_net.GetStats();
+	t += fmt::format("K loads {}\nK batches {}\nK desyncs {}\nK tokenBad {}\nK declinedNeeded {}\nK predicted {}\nK portReads {}\nK localTape {}\n"
+		"K localLive {}\nK tapeMissing {}\nK unknownReads {}\nK fails {}\nK over {}\nK f0 {}\nK started {}\nK declined {}\n", st.loads, s_netSt.batches,
+		s_netSt.desyncs, s_netSt.tokenBad, s_netGs.declinedNeeded, s_netGs.predicted, s_netGs.portReads, s_netGs.localTape, s_netGs.localLive,
+		s_netGs.tapeMissing, s_netGs.unknownReads, s_fail, s_netGameOver ? 1 : 0, s_netF0, s_net.Started() ? 1 : 0, s_netSt.declinedWindow + s_netSt.declinedRefused);
+	std::string r = s_netResult;
+	std::replace(r.begin(), r.end(), '\n', '|');
+	t += "R " + r + "\n";
+	for (auto& n : g_notes)
+		t += "N " + n + "\n";
+	return t;
+}
+
+struct GameSide
+{
+	std::map<uint64, uint32> cs;
+	std::map<std::string, sint64> k;
+	std::string result, notes;
+};
+
+static GameSide ParseGameSide(const std::string& t)
+{
+	GameSide g;
+	size_t at = 0;
+	while (at < t.size())
+	{
+		size_t e = t.find('\n', at);
+		if (e == std::string::npos)
+			e = t.size();
+		const std::string line = t.substr(at, e - at);
+		at = e + 1;
+		if (line.size() < 2)
+			continue;
+		if (line[0] == 'H')
+		{
+			unsigned long long sp = 0;
+			unsigned cs = 0;
+			if (sscanf(line.c_str(), "H %llu %x", &sp, &cs) == 2)
+				g.cs[sp] = cs;
+		}
+		else if (line[0] == 'K')
+		{
+			char name[64];
+			long long v = 0;
+			if (sscanf(line.c_str(), "K %63s %lld", name, &v) == 2)
+				g.k[name] = v;
+		}
+		else if (line[0] == 'R')
+			g.result = line.substr(2);
+		else if (line[0] == 'N')
+			g.notes += line.substr(2) + "\n";
+	}
+	return g;
+}
+
+// both sides at once, each in its own process: side(host) runs it; its GameSideText comes back through a pipe
+static void ForkSides(const std::function<void(bool)>& side, GameSide out[2])
+{
+	int fds[2][2];
+	pid_t pid[2];
+	fflush(stdout);
+	for (int p = 0; p < 2; p++)
+	{
+		if (pipe(fds[p]) != 0)
+		{
+			CHECK(false);
+			return;
+		}
+		pid[p] = fork();
+		if (pid[p] == 0)
+		{
+			close(fds[p][0]);
+			g_gameHost = p == 0;
+			if (p == 1)
+				std::this_thread::sleep_for(std::chrono::milliseconds(300)); // the guest late: the host's barrier waits
+			side(p == 0);
+			const std::string t = GameSideText();
+			size_t w = 0;
+			while (w < t.size())
+			{
+				const ssize_t n = write(fds[p][1], t.data() + w, t.size() - w);
+				if (n <= 0)
+					break;
+				w += (size_t)n;
+			}
+			close(fds[p][1]);
+			fflush(stdout);
+			_exit(0);
+		}
+		close(fds[p][1]);
+	}
+	for (int p = 0; p < 2; p++)
+	{
+		std::string t;
+		char buf[4096];
+		ssize_t n;
+		while ((n = read(fds[p][0], buf, sizeof(buf))) > 0)
+			t.append(buf, (size_t)n);
+		close(fds[p][0]);
+		int status = 0;
+		waitpid(pid[p], &status, 0);
+		CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+		out[p] = ParseGameSide(t);
+		s_fail += (int)out[p].k["fails"];
+	}
+	g_gamePort += 2;
+}
+
+static uint64 SameFrames(const GameSide& a, const GameSide& b, uint64 from, uint64 to, uint64* firstDiff = nullptr)
+{
+	uint64 same = 0;
+	for (uint64 sp = from; sp <= to; sp++)
+	{
+		auto ia = a.cs.find(sp), ib = b.cs.find(sp);
+		if (ia == a.cs.end() || ib == b.cs.end() || ia->second != ib->second)
+		{
+			if (firstDiff && !*firstDiff)
+				*firstDiff = sp;
+			continue;
+		}
+		same++;
+	}
+	return same;
+}
+
+static void TestGame0127()
+{
+	using Smash4Net::Kind;
+	g_gamePort = (uint16)(30000 + (getpid() % 2000) * 8);
+	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
+	s_netHashes.clear();
+	PPCInterpreter_t cpu{};
+	const uint64 N = 200, M = N - 30;               // frames run; frames compared (their inputs confirmed on both sides by then)
+	const std::string rec = ActiveSettings::GetUserDataPath("rbtest_net_replay.bin").string();
+	std::error_code ec;
+	fs::remove(rec, ec);
+	// 1. the simulated link (20 ms each way +- 6, 3 % lost): predictions, corrections, the same checksums
+	Smash4Net::SimLink sim;
+	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
+	GameSide g[2];
+	ForkSides([&](bool host) {
+		GameSetup(host ? Kind::Host : Kind::Join, N, sim, rec);
+		GameRun(cpu, 1, N, 2);
+		RbNetEnd("the match ended");
+	}, g);
+	uint64 diff = 0;
+	const uint64 same = SameFrames(g[0], g[1], 3, M, &diff);
+	CHECK(same == M - 2);
+	if (same != M - 2)
+		printf("  host and guest differ first at save point %llu\n", (unsigned long long)diff);
+	for (int p = 0; p < 2; p++)
+	{
+		CHECK(g[p].k["started"] == 1 && g[p].k["f0"] == 2 && g[p].k["desyncs"] == 0 && g[p].k["tokenBad"] == 0 && g[p].k["declinedNeeded"] == 0);
+		CHECK(g[p].k["unknownReads"] == 0 && g[p].k["portReads"] > 0 && g[p].k["over"] == 1);
+		CHECK(g[p].result.find("with no desync") != std::string::npos && g[p].notes.find("Netplay: connected") != std::string::npos);
+	}
+	CHECK(g[0].k["localTape"] > 0 && g[0].k["tapeMissing"] == 0 && g[1].k["localLive"] > 0);
+	CHECK(g[0].k["loads"] + g[1].k["loads"] > 0 && g[0].k["predicted"] + g[1].k["predicted"] > 0);
+	CHECK(g[0].result.find("recorded to rbtest_net_replay.bin") != std::string::npos);
+	printf("game (0127): two processes over loopback UDP, the simulated link %s: %llu frames the same on both sides; loads %lld / %lld, "
+		"frames run on a prediction %lld / %lld; host: \"%s\"\n", sim.Text().c_str(), (unsigned long long)same, (long long)g[0].k["loads"],
+		(long long)g[1].k["loads"], (long long)g[0].k["predicted"], (long long)g[1].k["predicted"], g[0].result.c_str());
+	// 2. the host's recording played back on one side: the same checksums (its own checked on the way), no difference
+	CHECK(fs::exists(rec));
+	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
+	GameRun(cpu, 1, N);
+	RbNetEnd("the match ended");
+	GameSide rp = ParseGameSide(GameSideText());
+	const uint64 rsame = SameFrames(g[0], rp, 3, M);
+	CHECK(rsame == M - 2 && s_netSt.desyncs == 0 && rp.k["started"] == 1);
+	CHECK(s_netResult.find("differs") == std::string::npos && s_netResult.find("ended") == 0);
+	printf("game (0127): the recording played back (GekkoReplaySession): %llu frames the same as the host's; \"%s\"\n", (unsigned long long)rsame,
+		s_netResult.c_str());
+	fs::remove(rec, ec);
+	// 3. a gameplay file that differs on the guest: refused at the hello on both sides, no session, the pads live
+	ForkSides([&](bool host) {
+		if (!host)
+		{
+			g_fakeFiles["/vol/content/patch/data/stage.bin"] = "stage2";
+			s_netHashes.clear();
+		}
+		GameSetup(host ? Kind::Host : Kind::Join, 30, Smash4Net::SimLink(), "");
+		GameRun(cpu, 1, 30, 1);
+		CHECK(!RbNetVirtualOn());
+	}, g);
+	for (int p = 0; p < 2; p++)
+	{
+		CHECK(g[p].k["started"] == 0 && g[p].k["over"] == 1 && g[p].result.find("not started at battle frame 1: ") == 0 && g[p].result.find("refused") != std::string::npos);
+		CHECK(g[p].result.find("files") != std::string::npos);
+	}
+	printf("game (0127): a gameplay file that differs: host \"%s\"; guest \"%s\"\n", g[0].result.c_str(), g[1].result.c_str());
+	// 4. the guest's state differs from frame 60: GekkoNet's desync on both sides, the session ends, the result says so
+	ForkSides([&](bool host) {
+		GameSetup(host ? Kind::Host : Kind::Join, 140, Smash4Net::SimLink(), "");
+		if (!host)
+			g_netCorruptAny = 60;
+		GameRun(cpu, 1, 140, 1);
+		RbNetEnd("the match ended");
+	}, g);
+	for (int p = 0; p < 2; p++)
+	{
+		CHECK(g[p].k["desyncs"] >= 1 && g[p].k["over"] == 1 && g[p].result.compare(0, 6, "DESYNC") == 0);
+		CHECK(g[p].result.find("battle frame 60") != std::string::npos);
+	}
+	printf("game (0127): a side whose state differs at frame 60: host \"%s\"; guest \"%s\"\n", g[0].result.c_str(), g[1].result.c_str());
+	for (uint64 f = 55; f <= 140; f++)
+		fs::remove(ActiveSettings::GetUserDataPath(fmt::format("smash4_dump_s3_f{}.bin", f)), ec);
+	fs::remove(ActiveSettings::GetUserDataPath("smash4_net_result.txt"), ec);
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_active = false;
+	s_session = false;
+	s_frame = 0;
+	s_netCfg = Smash4Net::Config();
+}
+
 static void TestNetSettings()
 {
 	const char* names[] = { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_CHECK", "CEMU_SMASH4_NET_WINDOW", "CEMU_SMASH4_RB", "CEMU_SMASH4_RB_ATTRIB_AT",
@@ -3962,10 +4392,45 @@ static void TestNetSettings()
 	Rb_ReadSettings();
 	RbNetReadSettings();
 	CHECK(s_netCfg.checkDistance == 12 && s_netReach == 12 && s_rbAttribFirst == 100 && s_rbFrom == 123);
-	setenv("CEMU_SMASH4_NET", "host", 1);             // stage 2's
+	// 0127: stage 2's game sessions: the defaults, then every setting given
+	unsetenv("CEMU_SMASH4_NET_CHECK");
+	unsetenv("CEMU_SMASH4_RB_FROM");
+	setenv("CEMU_SMASH4_NET", "host", 1);
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	CHECK(s_rbMode == RB_NET && s_netCfg.kind == Smash4Net::Kind::Host && s_netCfg.localPort == 7000 && s_netCfg.peer == "127.0.0.1:7001");
+	CHECK(s_netCfg.delay == 2 && s_netCfg.window == 6 && s_netReach == 6 && s_netCfg.inputSize == 32 && s_netCfg.players == 2 && s_netCfg.pace);
+	CHECK(!s_netCfg.sim.On() && s_netLocalAuto && s_netCfg.barrierTimeoutMs == 600000 && s_netCfg.recordPath.find("smash4_net_replay.bin") != std::string::npos);
+	CHECK(s_rbAttribFirst == 100 && s_rbFrom == 240);
+	const char* more[] = { "CEMU_SMASH4_NET_PORT", "CEMU_SMASH4_NET_PEER", "CEMU_SMASH4_NET_DELAY", "CEMU_SMASH4_NET_SIM", "CEMU_SMASH4_NET_PACE",
+		"CEMU_SMASH4_NET_LOCAL_PAD", "CEMU_SMASH4_NET_WAIT", "CEMU_SMASH4_NET_RECORD", "CEMU_SMASH4_NET_REPLAY" };
+	setenv("CEMU_SMASH4_NET", "join", 1);
+	setenv("CEMU_SMASH4_NET_PORT", "7005", 1);
+	setenv("CEMU_SMASH4_NET_PEER", "192.168.1.5", 1);
+	setenv("CEMU_SMASH4_NET_DELAY", "30", 1);
+	setenv("CEMU_SMASH4_NET_WINDOW", "4", 1);
+	setenv("CEMU_SMASH4_NET_SIM", "30,5,1.5", 1);
+	setenv("CEMU_SMASH4_NET_PACE", "off", 1);
+	setenv("CEMU_SMASH4_NET_LOCAL_PAD", "kpad2", 1);
+	setenv("CEMU_SMASH4_NET_WAIT", "30", 1);
+	setenv("CEMU_SMASH4_NET_RECORD", "off", 1);
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	CHECK(s_netCfg.kind == Smash4Net::Kind::Join && s_netCfg.localPort == 7005 && s_netCfg.peer == "192.168.1.5:7000" && s_netCfg.delay == 8);
+	CHECK(s_netCfg.window == 4 && s_netReach == 4 && s_netCfg.sim.latencyMs == 30 && s_netCfg.sim.jitterMs == 5 && s_netCfg.sim.lossPct == 1.5);
+	CHECK(!s_netCfg.pace && !s_netLocalAuto && s_netLocal.Name() == "kpad2" && s_netCfg.barrierTimeoutMs == 30000 && s_netCfg.recordPath.empty());
+	setenv("CEMU_SMASH4_NET", "replay", 1);
+	setenv("CEMU_SMASH4_NET_REPLAY", "N1H_smash4_net_replay.bin", 1);
+	setenv("CEMU_SMASH4_NET_LOCAL_PAD", "pad9", 1);   // not a pad: chosen at the barrier
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	CHECK(s_netCfg.kind == Smash4Net::Kind::Replay && s_netReplayPath.filename() == "N1H_smash4_net_replay.bin" && s_netCfg.peer.empty() && s_netLocalAuto);
+	setenv("CEMU_SMASH4_NET", "lan", 1);              // not a kind: no session
 	Rb_ReadSettings();
 	RbNetReadSettings();
 	CHECK(s_rbMode == RB_SYNC && s_netCfg.kind == Smash4Net::Kind::Off);
+	for (const char* n : more)
+		unsetenv(n);
 	for (const char* n : names)
 		unsetenv(n);
 	s_settings.clear();
@@ -4487,6 +4952,7 @@ int main()
 	TestResHeap0122();                                   // 0122
 	TestEven0123();                                      // 0123
 	TestEven0124();                                      // 0124
+	TestGame0127();                                      // 0125 - 0127
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
