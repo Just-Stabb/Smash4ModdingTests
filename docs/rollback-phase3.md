@@ -1048,6 +1048,55 @@ folder (`kpad1` when the log isn't there) and says which controller to play with
 - N3 / N4: run 70's list (no crash, no desync, the G lines the same on both sides); the 600-frame `0129:` lines' "not made 0" (else
   their logged draws say what the guard caught) and "past the limits" counts.
 
+## Run 72's N4 retry: the crash after DK's KO (0131)
+
+**What happened.** N4 again on 0130 (two Cemus over loopback, the host on the C8 tape, the guest played live): both processes
+crashed at the same game frame, session 1 frame 2812 while re-running 2813 .. 2814, 0.2 ms after the restore of frame 2815 (556
+pages), two to three frames after DK's KO (the checksum log's `RD 2813` / `RT 2813`: the respawn's render data made and torn down).
+No desync before it. Both crash reports say the same: an access violation executing 0x0, guest lr
+`0x0373141c`, ctr a word read from data (host `0x36622640`, guest `0x36626940`), r3 the command buffer's half + 0x140 (host
+`0x3a040ec0`, half 1; guest `0x39e40ec0`, half 0: each side on its own save point's half, 0123), r10 that node's "vtable word"
+(`0x368df040` / `0x3662ef40`: addresses in the rendering area, not vtables).
+
+**The mechanism (from the two minidumps and the RPX).** `0x037313BC` is NU::CommandManager's group node: it walks its children and
+calls each one through `[[child + 4] + 0xC]` (`0x03731404 lwz r10,4(r31)`, `lwz r11,0xC(r10)`, `mtctr r11`, `0x0373141c bctrl`), on
+the command manager's thread (`0x115c6e20`, object `0x39e40840`, its double buffer at +0x24: 2 MiB halves `0x39e40d80` /
+`0x3a040d80`, the half in use at +0x38, its write pointer at +0x3C; the lists being built at +0x44 .. +0x70; a small allocator at
++0x74). The child was the half's +0x140: the first node queued after the hand-over (the half starts with the list heads). The game's
+draw side holds a pointer to it in the snapshot; the command buffer is in the rendering area, outside the snapshot (0018 / 0020).
+0123 keeps every restore on its save point's half, so the pointer is in the right half, but the live passes after the save point
+rebuilt that half: as long as each frame lays the half out the same way, +0x140 is still a node; DK's KO changed the layout (the
+respawn's allocations), so after this restore +0x140 held the last live pass's raw data. The re-run's draw side wrapped it in a group,
+handed it over and kicked, and the command manager called the data. Run 67's crash (a vtable word 0, after a restore) fits the same
+mechanism; run 71's device loss might (not shown: it died in the driver, not in guest code).
+
+**Not proven.** Which object in the snapshot holds the pointer: the dumps don't hold the memory around it, so the holder is
+inferred from the chain (the node the re-run handed over is what the restored state pointed at), not read. Everything the dumps do
+hold fits: the command manager's allocator, its lists, both halves' heads, the call chain, the restore 0.2 ms before, no 0123 slip.
+
+**0131** (`cemu/README.md`, "0131"):
+- `CEMU_SMASH4_RB_CM_KEEP` (on by default; `count`; `0` / `off`): each save point keeps the half in use from its start to its write
+  pointer, the lists being built and the small allocator (at most 1 MiB); a restore whose half in use
+  is the save point's and whose command manager is idle (waiting on its condition) puts them back where they differ. The re-run then
+  finds the save point's nodes where the restored state points.
+- `CEMU_SMASH4_RB_CM_GUARD` (on; `0` / `off`): the command manager's three node calls (`0x03731404` in the group node, `0x036ED2A8`
+  / `0x036ED318` in its run loops) are hooked (only when their code is the expected code): a node whose vtable isn't in the game's
+  data or whose function isn't code is not called and its list is left. A stale node the keep misses costs one frame's draws, not
+  the process; it is logged (the first 16, and a `# 0131:` checksum-log line).
+- The crash report names a ctr that isn't code, with r3's words, the vtable's and where r3 is in the command buffer.
+- Tests: `rollback_store_test.cpp`'s `TestCmKeep0131` (0123's draw model with draw passes whose layout changes by frame: with 0131
+  no node run after a restore is the wrong one in 1495 batches; counted only or off, 597 run raw data, the crash), the guard at its
+  three sites, the settings; both test files pass (the store test also with AddressSanitizer and UBSan).
+
+**Run 73: what to look for.** N4 again on the build with 0101 - 0131 (`patches-applied.txt` up to
+`0131-smash4-cm-half-keep-guard.patch`; no bat changed). In both probe logs: the startup line "[rb] 0131: NU's command buffer's half
+in use at each save ... kept with the save point and put back ...; the command manager's nodes checked before it runs them ...";
+the 600-frame "0131:" lines: "different" counts restores whose half had been rebuilt, "put back" should equal it, "on the other half"
+and "the command manager not idle" should stay 0 (else that restore wasn't covered), and "not run 0". A "not run" line names the node,
+its place in the buffer, the frame and the restore: a stale node the keep didn't cover (the match goes on without that frame's draws).
+No crash past DK's KOs and no desync: 0131 was it. A crash with "0131: ctr ... isn't code" in its report: a call the guard doesn't
+cover, the note says where its node is.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching

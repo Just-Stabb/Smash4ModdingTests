@@ -38,9 +38,12 @@
 // 0130 (run 72): a recording made by another build (the hello's patches / build differ) played back through the probe: refused by
 // default, played with CEMU_SMASH4_NET_REPLAY_BUILD=any (the same checksums as the host's, the result naming what was let through),
 // still refused with it when a game file differs (TestGame0130; the setting in TestNetSettings).
+// 0131 (run 72's N4 crash): NU's command buffer's half in use kept with each save point and put back by a restore on that half, the
+// command manager's nodes checked before it runs them (TestCmKeep0131: the draw passes' layouts changing by frame, a correction at every
+// update; the restore's conditions; the guard; the crash report's note; the settings).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0130 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0131 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -3437,6 +3440,13 @@ static void NetStep(PPCInterpreter_t& cpu, uint64 k, bool rerun)
 // value and its complement, so a step's random write over it is told apart). A draw pass that finds the node it holds in the half
 // it is about to rebuild is a stale one (run 67's garbled draws and crash)
 static uint64 g_cmStale = 0, g_cmDraws = 0, g_cmClobbered = 0;
+// 0131 (g_cm131): each draw pass lays out raw data from the new half's start before its node (as the step's other allocations come before
+// the node a chain holds), its length changing from frame to frame (DK's KO and respawn changed run 72's), the node tagged with its frame
+// (the state holds the tag with the pointer); the draw pass that wraps the node the state holds checks it: a node of the frame the
+// state expects, a node of another frame (wrong draws), or the raw data (run 72's crash: a vtable word that is an address)
+static bool g_cm131 = false;
+static uint64 g_cmGarbage = 0, g_cmWrongFrame = 0, g_cmChecked = 0;
+constexpr uint32 NET_CM_NODE = 0x4E4F4445, NET_CM_RAW = 0x368DF040;
 static void NetCmInit(uint32 half)
 {
 	memset(memory_base + NET_CM, 0, 0x130);
@@ -3447,6 +3457,7 @@ static void NetCmInit(uint32 half)
 	memory_writeU32(NET_CM + 0x3C, NET_CMBUF + half * NET_CMHALF);
 	memory_writeU32(NET_CM + 0x40, NET_CMBUF + (half + 1) * NET_CMHALF);
 	g_cmStale = g_cmDraws = g_cmClobbered = 0;
+	g_cmGarbage = g_cmWrongFrame = g_cmChecked = 0;
 }
 static void NetDraw(uint64 k)
 {
@@ -3458,7 +3469,25 @@ static void NetDraw(uint64 k)
 		g_cmClobbered++;
 	else if (held && (held < base || held >= base + NET_CMHALF))
 		g_cmStale++;                                  // what it holds is in the half this pass rebuilds
-	const uint32 nh = h ^ 1, nb = NET_CMBUF + nh * NET_CMHALF, node = nb + (uint32)((k * 0x40) % (NET_CMHALF / 2));
+	else if (held && g_cm131)
+	{
+		g_cmChecked++;                                // 0131: the node the command manager then runs
+		if (memory_readU32(held) != NET_CM_NODE)
+			g_cmGarbage++;
+		else if (memory_readU32(held + 4) != memory_readU32(NET_GW + 8))
+			g_cmWrongFrame++;
+	}
+	const uint32 nh = h ^ 1, nb = NET_CMBUF + nh * NET_CMHALF;
+	const uint32 raw = g_cm131 ? (uint32)(((k * 7) % 5) * 0x40) : 0;
+	const uint32 node = g_cm131 ? nb + raw : nb + (uint32)((k * 0x40) % (NET_CMHALF / 2));
+	for (uint32 o = 0; o < raw; o += 4)
+		memory_writeU32(nb + o, NET_CM_RAW + o);
+	if (g_cm131)
+	{
+		memory_writeU32(node, NET_CM_NODE);
+		memory_writeU32(node + 4, (uint32)k);
+		memory_writeU32(NET_GW + 8, (uint32)k);
+	}
 	memory_writeU32(NET_CM + 0x38, nh);
 	memory_writeU32(NET_CM + 0x3C, node + 0x40);
 	memory_writeU32(NET_CM + 0x40, nb + NET_CMHALF);
@@ -4301,6 +4330,261 @@ static uint64 SameFrames(const GameSide& a, const GameSide& b, uint64 from, uint
 // 0129 (run 71's N3: the guest's Vulkan device lost 9 ms after a restore): the draw guard's verdicts (garbage counts, instances, ranges
 // and Cemu's 32-bit sums that wrap skip a draw; past the game's size is counted only; stream-out draws are made), the records and the
 // report when the device is lost (the last command buffers and draws, the frame and the last restore)
+// 0131: run 72's N4 crashed both Cemus 0.2 ms after a restore, 2 - 3 frames after DK's respawn render data, in NU::CommandManager's
+// group node (0x037313BC) calling its first child, the half's +0x140 (the first node queued after the hand-over), through a vtable word
+// that was an address. The restored state's pointer into the command buffer (0123 keeps it in the half in use) found the last live
+// pass's bytes there, not the save point's node: the half is outside the snapshot and was rebuilt since, and its layout had changed.
+// The soak: the draw passes lay out raw data of a length changing by frame before their node (g_cm131), a correction at every update
+// (0123: 4 frames a batch, every restore on the save point's half): with 0131 every restore puts the save point's half back, and every
+// node the command manager then runs is the one of the frame the restored state expects; counted only or off, the wrapped node is the raw
+// data (the crash) or another frame's. A batch on the other half (0123 counted only) isn't put back. Then the restore's conditions (the
+// command manager not idle, the small allocator at +0x74), the node guard (a vtable word that isn't the game's: the node not called, its
+// loop left), the crash report's note, the settings.
+static void ResetCmk()
+{
+	s_rbCmkSaves = s_rbCmkBytes = s_rbCmkMaxBytes = s_rbCmkTooBig = s_rbCmkNone = 0;
+	s_rbCmkRestores = s_rbCmkSame = s_rbCmkDiffer = s_rbCmkDiffWords = s_rbCmkWpDiffer = s_rbCmkWritten = 0;
+	s_rbCmkOther = s_rbCmkBusy = s_rbCmkNotKept = 0;
+	s_rbCmkLogged = 0;
+}
+static void TestCmKeep0131()
+{
+	PPCInterpreter_t cpu{};
+	const uint64 N = 1500;
+	g_netDraw = true;
+	g_cm131 = true;
+	NetSetup(N);
+	NetCmInit(0);
+	s_rbMode = RB_SAVE;
+	for (uint64 k = 1; k <= N; k++)
+	{
+		NetStep(cpu, k, false);
+		RbSave(k + 1, true);
+		NetDraw(k);
+	}
+	CHECK(g_cmChecked + g_cmClobbered == N - 1 && g_cmChecked > N - 10 && g_cmGarbage == 0 && g_cmWrongFrame == 0 && g_cmStale == 0);  // a step's random write may hide one
+	const std::vector<uint8> straight = Snap();
+	auto Same = [](const std::vector<uint8>& want) {
+		const std::vector<uint8> now = Snap();
+		uint64 bad = 0;
+		for (auto& r : s_rbRegions)
+			for (uint32 a = r.pstart; a < r.pend; a++)
+			{
+				const size_t i = (size_t)(r.firstPage + (a - r.pstart) / RB_PAGE) * RB_PAGE + (a & (RB_PAGE - 1));
+				if (!Excluded(a))
+					bad += now[i] != want[i];
+			}
+		return bad == 0;
+	};
+	auto soak = [&](int keep, int even, const char* what) {
+		NetSetup(N);
+		NetCmInit(0);
+		ResetCmk();
+		s_rbCmKeepMode = keep;
+		s_rbEvenMode = even;
+		s_rbNuCm = NET_CM;
+		RbSave(1, true);
+		NetRun(cpu, 1, N);
+		const auto& st = s_net.GetStats();
+		CHECK(s_net.Active() && st.loads == N - 5 && s_netSt.batches == st.loads && s_netSt.desyncs == 0 && s_netSt.tokenBad == 0);
+		printf("0131 (%s): %llu batches, %llu frames re-run; the nodes run after a restore: checked %llu, raw data (a crash) %llu, another frame's %llu, "
+			"in the other half %llu; saves kept %llu (%llu bytes max), restores %llu: as saved %llu, different %llu (%llu words), put back %llu, "
+			"the other half %llu\n", what, (unsigned long long)s_netSt.batches, (unsigned long long)s_rbSt.rerunFrames, (unsigned long long)g_cmChecked,
+			(unsigned long long)g_cmGarbage, (unsigned long long)g_cmWrongFrame, (unsigned long long)g_cmStale, (unsigned long long)s_rbCmkSaves,
+			(unsigned long long)s_rbCmkMaxBytes, (unsigned long long)s_rbCmkRestores, (unsigned long long)s_rbCmkSame, (unsigned long long)s_rbCmkDiffer,
+			(unsigned long long)s_rbCmkDiffWords, (unsigned long long)s_rbCmkWritten, (unsigned long long)s_rbCmkOther);
+		return st.loads;
+	};
+	{
+		const uint64 loads = soak(RB_CMK_ON, RB_EVEN_ON, "on");
+		CHECK(s_rbSt.rerunFrames == 4 * loads && s_rbCmkRestores == loads && s_rbCmkOther == 0 && s_rbCmkBusy == 0 && s_rbCmkNotKept == 0);
+		CHECK(s_rbCmkDiffer > loads / 2 && s_rbCmkWritten == s_rbCmkDiffer && s_rbCmkSame + s_rbCmkDiffer == loads && s_rbCmkTooBig == 0);
+		CHECK(g_cmGarbage == 0 && g_cmWrongFrame == 0 && g_cmStale == 0 && g_cmChecked + g_cmClobbered == g_cmDraws - 1);
+		CHECK(Same(straight));
+		RbNetEnd("the test's end");
+	}
+	{
+		const uint64 loads = soak(RB_CMK_COUNT, RB_EVEN_ON, "count");
+		CHECK(s_rbCmkRestores == loads && s_rbCmkDiffer > loads / 2 && s_rbCmkWritten == 0);
+		CHECK(g_cmGarbage > loads / 4 && g_cmGarbage + g_cmWrongFrame >= s_rbCmkDiffer - s_rbCmkWpDiffer && g_cmStale == 0);
+		RbNetEnd("the test's end");
+	}
+	{
+		const uint64 loads = soak(RB_CMK_OFF, RB_EVEN_ON, "off");
+		CHECK(s_rbCmkSaves == 0 && s_rbCmkRestores == 0 && g_cmGarbage > loads / 4 && g_cmStale == 0);
+		RbNetEnd("the test's end");
+	}
+	{
+		const uint64 loads = soak(RB_CMK_ON, RB_EVEN_COUNT, "on, 0123 counted only: 3 frames a batch");
+		CHECK(s_rbSt.rerunFrames == 3 * loads && s_rbCmkOther == loads && s_rbCmkWritten == 0 && g_cmStale > 0);
+		RbNetEnd("the test's end");
+	}
+	g_netDraw = false;
+	g_cm131 = false;
+	// one restore by hand: the save point's half (its step part, the lists being built, the small allocator) against what the half holds
+	{
+		NetSetup(40);
+		NetCmInit(1);
+		ResetCmk();
+		s_rbEvenMode = RB_EVEN_ON;
+		s_rbCmKeepMode = RB_CMK_ON;
+		s_rbNuCm = NET_CM;
+		const uint32 base = NET_CMBUF + NET_CMHALF, sb0 = NET_CMBUF + 2 * NET_CMHALF;
+		memory_writeU32(NET_CM + 0x3C, base + 0x180);
+		for (uint32 o = 0; o < 0x180; o += 4)
+			memory_writeU32(base + o, 0xA0000000 + o);
+		memory_writeU32(NET_CM + 0x44, base + 0x20);
+		memory_writeU32(NET_CM + 0x4C, base + 0x140);
+		memory_writeU32(NET_CM + 0x74 + 0x8, 0x200);  // the small allocator: 0x200 a half, half 0 in use, 0x20 bytes in
+		memory_writeU32(NET_CM + 0x74 + 0xC, sb0);
+		memory_writeU32(NET_CM + 0x74 + 0x10, sb0 + 0x200);
+		memory_writeU32(NET_CM + 0x74 + 0x14, 0);
+		memory_writeU32(NET_CM + 0x74 + 0x18, sb0 + 0x20);
+		memory_writeU32(NET_CM + 0x74 + 0x1C, sb0 + 0x200);
+		for (uint32 o = 0; o < 0x20; o += 4)
+			memory_writeU32(sb0 + o, 0xB0000000 + o);
+		RbFrame& r = RbRec(30);
+		r.frame = 30;
+		r.cmHalf = 1;
+		RbCmKeepAtSave(r);
+		CHECK(r.cmkOk && r.cmk2Ok && r.cmkBytes.size() == 0x180 && r.cmk2Bytes.size() == 0x20 && r.cmkHalf == 1 && r.cmkWp == base + 0x180);
+		auto later = [&]() {                          // the last live pass's step: another layout, further in
+			for (uint32 o = 0x140; o < 0x300; o += 4)
+				memory_writeU32(base + o, NET_CM_RAW + o);
+			memory_writeU32(NET_CM + 0x3C, base + 0x300);
+			memory_writeU32(NET_CM + 0x4C, base + 0x2C0);
+			memory_writeU32(sb0 + 8, 0xDEAD);
+			memory_writeU32(NET_CM + 0x74 + 0x18, sb0 + 0x40);
+		};
+		later();
+		s_rbNuCmFixed = false;                        // the command manager running: not put back
+		const uint32 t = 0x40200000;
+		memset(memory_base + t, 0, sizeof(OSThread_t));
+		auto* o = (OSThread_t*)(memory_base + t);
+		o->state = OSThread_t::THREAD_STATE::STATE_RUNNING;
+		s_rbCmThread = t;
+		RbCmKeepAfterRestore(33, 30);
+		CHECK(s_rbCmkBusy == 1 && s_rbCmkWritten == 0 && memory_readU32(base + 0x140) == NET_CM_RAW + 0x140);
+		o->state = OSThread_t::THREAD_STATE::STATE_WAITING;
+		o->currentWaitQueue = (coreinit::OSThreadQueueInternal*)(memory_base + NET_CM + 0x200); // another queue: not its own condition
+		RbCmKeepAfterRestore(33, 30);
+		CHECK(s_rbCmkBusy == 2 && s_rbCmkWritten == 0);
+		o->currentWaitQueue = (coreinit::OSThreadQueueInternal*)(memory_base + NET_CM + 0x12C);
+		RbCmKeepAfterRestore(33, 30);
+		CHECK(s_rbCmkDiffer == 1 && s_rbCmkWritten == 1 && s_rbCmkWpDiffer == 1 && s_rbCmkDiffWords == (0x180 - 0x140) / 4);
+		CHECK(memory_readU32(base + 0x140) == 0xA0000140 && memory_readU32(base + 0x17C) == 0xA000017C && memory_readU32(NET_CM + 0x3C) == base + 0x180);
+		CHECK(memory_readU32(NET_CM + 0x4C) == base + 0x140 && memory_readU32(NET_CM + 0x44) == base + 0x20 && memory_readU32(NET_CM + 0x38) == 1);
+		CHECK(memory_readU32(sb0 + 8) == 0xB0000008 && memory_readU32(NET_CM + 0x74 + 0x18) == sb0 + 0x20);
+		RbCmKeepAfterRestore(33, 30);                 // as the save left it now
+		CHECK(s_rbCmkSame == 1 && s_rbCmkWritten == 1);
+		later();
+		s_rbCmKeepMode = RB_CMK_COUNT;
+		RbCmKeepAfterRestore(33, 30);
+		CHECK(s_rbCmkDiffer == 2 && s_rbCmkWritten == 1 && memory_readU32(base + 0x140) == NET_CM_RAW + 0x140);
+		s_rbCmKeepMode = RB_CMK_ON;
+		memory_writeU32(NET_CM + 0x38, 0);            // the other half in use (a batch left odd): not put back
+		memory_writeU32(NET_CM + 0x3C, NET_CMBUF + 0x40);
+		memory_writeU32(NET_CM + 0x40, NET_CMBUF + NET_CMHALF);
+		RbCmKeepAfterRestore(33, 30);
+		CHECK(s_rbCmkOther == 1 && s_rbCmkWritten == 1);
+		r.cmkOk = false;
+		RbCmKeepAfterRestore(33, 30);
+		CHECK(s_rbCmkNotKept == 1);
+		s_rbCmThread = 0;
+		s_rbNuCmFixed = true;
+		r.cmHalf = -1;                                // 0123's object not found at the save: nothing kept
+		RbCmKeepAtSave(r);
+		CHECK(!r.cmkOk && s_rbCmkNone == 1);
+		RbCmKeepLog("every 600 frames:");
+		CHECK(s_rbCmkRestores == 0 && s_rbCmkSaves == 0);
+		memset(memory_base + NET_CM, 0, 0x130);
+	}
+	// the node guard at the command manager's three node calls
+	{
+		PPCInterpreter_t h{};
+		const uint32 node = NET_CMBUF + NET_CMHALF + 0x140, vt = 0x10200000;
+		NetCmInit(0);
+		s_rbNuCm = NET_CM;
+		memory_writeU32(NET_CM + 0x3C, NET_CMBUF + 0x140);
+		memory_writeU32(vt + 0xC, 0x037313BC);
+		memory_writeU32(node + 4, vt);
+		const uint64 skipped = s_rbCgSkippedAll;
+		h.gpr[31] = node;
+		HLE_RbCmGuard<0>(&h);
+		CHECK(h.instructionPointer == 0x03731408 && h.gpr[10] == vt);
+		HLE_RbCmGuard<1>(&h);
+		CHECK(h.instructionPointer == 0x036ED2AC && h.gpr[12] == vt);
+		HLE_RbCmGuard<2>(&h);
+		CHECK(h.instructionPointer == 0x036ED31C && s_rbCgSkippedAll == skipped);
+		memory_writeU32(node + 4, NET_CM_RAW);        // run 72's: a vtable word that is an address in the rendering area
+		h.gpr[10] = 0;
+		HLE_RbCmGuard<0>(&h);
+		CHECK(h.instructionPointer == 0x0373142C && h.gpr[10] == 0 && s_rbCgSkippedAll == skipped + 1);
+		memory_writeU32(node + 4, 0);                 // run 67's: 0
+		HLE_RbCmGuard<1>(&h);
+		CHECK(h.instructionPointer == 0x036ED2DC && s_rbCgSkippedAll == skipped + 2);
+		memory_writeU32(node + 4, vt);
+		memory_writeU32(vt + 0xC, 0x36622640);        // a vtable whose function isn't code
+		HLE_RbCmGuard<2>(&h);
+		CHECK(h.instructionPointer == 0x036ED340 && s_rbCgSkippedAll == skipped + 3);
+		h.gpr[31] = 0;                                // no node
+		HLE_RbCmGuard<0>(&h);
+		CHECK(h.instructionPointer == 0x0373142C && s_rbCgSkippedAll == skipped + 4);
+		CHECK(RbCgCrashNote(0x037313BC, node).empty());
+		const std::string note = RbCgCrashNote(0x36622640, node);
+		printf("0131: the crash report's note: %s\n", note.c_str());
+		CHECK(note.find("ctr 0x36622640 isn't code") != std::string::npos && note.find("NU's command buffer's half 1 +0x140 (the half being built: 0, "
+			"its write pointer +0x140)") != std::string::npos && note.find("[r3 + 4] 0x10200000") != std::string::npos);
+		CHECK(RbCgWhere(0x50000000).empty());
+		// installed only where the code is the expected code
+		s_rbCgOn = true;
+		RbCgInstall();
+		CHECK(!s_rbCgHooked);
+		for (auto& c : RB_CG_SITES)
+			memory_writeU32(c.site, c.word);
+		RbCgInstall();
+		CHECK(s_rbCgHooked && memory_readU32(RB_CG_SITES[0].site) == (1u << 26));
+		for (auto& c : RB_CG_SITES)
+			memory_writeU32(c.site, 0);
+		s_rbCgOn = false;
+		RbCgInstall();
+		CHECK(!s_rbCgHooked);
+		s_rbCgOn = true;
+		memset(memory_base + NET_CM, 0, 0x130);
+		memory_writeU32(vt + 0xC, 0);
+		memory_writeU32(node + 4, 0);
+		s_rbNuCm = 0;
+	}
+	// CEMU_SMASH4_RB_CM_KEEP, CEMU_SMASH4_RB_CM_GUARD
+	{
+		unsetenv("CEMU_SMASH4_RB_CM_KEEP");
+		unsetenv("CEMU_SMASH4_RB_CM_GUARD");
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbCmKeepMode == RB_CMK_ON && s_rbCgOn);
+		setenv("CEMU_SMASH4_RB_CM_KEEP", "count", 1);
+		setenv("CEMU_SMASH4_RB_CM_GUARD", "off", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbCmKeepMode == RB_CMK_COUNT && !s_rbCgOn);
+		setenv("CEMU_SMASH4_RB_CM_KEEP", "0", 1);
+		setenv("CEMU_SMASH4_RB_CM_GUARD", "0", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbCmKeepMode == RB_CMK_OFF && !s_rbCgOn);
+		unsetenv("CEMU_SMASH4_RB_CM_KEEP");
+		unsetenv("CEMU_SMASH4_RB_CM_GUARD");
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbCmKeepMode == RB_CMK_ON && s_rbCgOn);
+	}
+	s_rbEvenMode = RB_EVEN_OFF;
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_frame = 0;
+}
 static void TestGpu0129()
 {
 	unsetenv("CEMU_SMASH4_GPU_GUARD");
@@ -4589,7 +4873,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0130" && build.size() >= 20);
+	CHECK(patches == "0101-0131" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -4603,7 +4887,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0130, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0131, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -5294,6 +5578,7 @@ int main()
 	TestResHeap0122();                                   // 0122
 	TestEven0123();                                      // 0123
 	TestEven0124();                                      // 0124
+	TestCmKeep0131();                                    // 0131
 	TestGame0127();                                      // 0125 - 0127
 	TestGpu0129();
 	TestGame0128();                                      // 0128

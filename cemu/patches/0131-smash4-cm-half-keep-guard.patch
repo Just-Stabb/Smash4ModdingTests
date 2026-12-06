@@ -1,0 +1,481 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 72's N4 retry: both Cemus crashed at the same game frame (session 1, frame 2812,
+re-running 2813 .. 2814), 0.2 ms after a restore of frame 2815, 2 - 3 frames after DK's KO (RD 2813 in the checksum log), with no
+desync. The minidumps: guest lr 0x0373141c, in NU::CommandManager's group node function (0x037313BC, the CM thread 0x115c6e20 at
+r1 0x115D6DB0, the CM object 0x39e40840), which calls each child of its list through [[node + 4] + 0xC] (lwz r10,4(r31); lwz r11,0xC(r10);
+mtctr r11; bctrl at 0x03731414 - 0x0373141c). The child was the command buffer half's +0x140 (host r3 0x3a040ec0, half 1; guest
+0x39e40ec0, half 0: 0123 keeps each side on its save point's half), its "vtable word" 0x368df040 / 0x3662ef40 an address in the
+rendering area, so ctr was a data word (0x36622640 / 0x36626940) and the call went to non-code memory. The half's +0x140 is the first
+node queued after the hand-over; the restored state's pointer to it (in the snapshot) found there the last live pass's bytes, not the
+save point's node: the command buffer (0x39e40d80 / 0x3a040d80, 2 MiB each) is outside the snapshot and the live passes since the
+save point rebuilt it, and with the layout changed by the KO (the respawn's render data) the bytes there weren't a node. Run 67's crash
+(a vtable word 0, the same parity) looks like the same thing; whether run 71's device loss was is not known. Not proven: which object
+in the snapshot holds the pointer (the dumps don't hold it). Now (CEMU_SMASH4_RB_CM_KEEP, on by default; count; 0 / off) each save
+point keeps the half in use from its start to the write pointer (+0x3C), the lists being built (+0x44 .. +0x70) and the small
+allocator at +0x74 (its half to its write pointer; at most 1 MiB), and a restore whose half in use is the save point's (0123) and
+whose command manager is idle (waiting on its condition at +0x12C) puts them back when they differ ("[rb] 0131: the restore at frame
+K to save point P: NU's command buffer's half H (...) as the save left it differs: ..., put back", the first 8; LatteBufferCache told);
+a 600-frame / end line counts saves, restores, differences, put back, other half, not idle, not kept and the guard's checks. The guard
+(CEMU_SMASH4_RB_CM_GUARD, on; 0 / off): the command manager's three node calls (0x03731404 lwz r10,4(r31) in the group node; 0x036ED2A8
+and 0x036ED318 lwz r12,4(r31) in its run loops) are hooked (only when the words are the expected ones): a node whose vtable word isn't
+in the game's data or whose function isn't code is not called and its loop is left (the rest of the list skipped; "[rb] 0131: the
+command manager's node 0x... not run at ...", the first 16, and a "# 0131:" checksum-log line), so a stale node costs a frame's draws,
+not the process. The crash report names a ctr that isn't code ("0131: ctr ... isn't code ...: r3's words, the vtable's words", the
+command buffer's half and offset). Patch list 0101-0131. Applied after 0130 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests:
+cemu/tests/run_rollback_store_test.sh (TestCmKeep0131: draw passes whose raw data before the node changes length by frame, a correction
+at every update: with 0131 every node run after a restore is the one the restored state expects and the state is the straight run's;
+counted only or off, the nodes run after a restore are the raw data (597 of 1495 batches); a batch on the other half not put back;
+the restore's conditions (the command manager running, waiting on another queue), the small allocator, the guard at all three sites
+(valid, run 72's address, run 67's 0, a function that isn't code, no node; installed only on the expected words), the crash note,
+the settings; TestGame0130's patch list) and cemu/tests/run_net_mapping_test.sh. cemu/README.md "0131", docs/rollback-phase3.md
+"Run 72's N4 retry: the crash after DK's KO (0131)".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 64593c9..0e7f24e 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3224,6 +3224,14 @@ namespace Smash4Probe
+ 		uint64 streamAtStart = 0;                    // 0054: the sound stream's slices and file commands at its start
+ 		uint64 resHeapAtStart = 0;                   // 0122: the file resource heap's control block (its hash) at its start
+ 		sint8 cmHalf = -1;                           // 0123: the half of NU's command buffer in use at its start (-1: not known)
++		// 0131: that half as the save found it: the allocator's write pointer, the lists being built (heads and tails) and the bytes from
++		// the half's start to the write pointer (the list heads the hand-over made and the nodes the step queued); the small allocator
++		// at +0x74 the same
++		bool cmkOk = false, cmk2Ok = false;
++		uint8 cmkHalf = 0, cmk2Half = 0;
++		uint32 cmkWp = 0, cmk2Wp = 0;
++		uint32 cmkWords[8] = {};
++		std::vector<uint8> cmkBytes, cmk2Bytes;
+ 		bool deltaValid = false;                     // pages / pre: what the frame wrote, as pre-images (taken at the next save)
+ 		bool merged = false;                         // 0063: its re-run save was merged into an earlier one's: no state of its own
+ 		std::vector<uint32> pages;
+@@ -4403,6 +4411,8 @@ namespace Smash4Probe
+ 		return s_rbResHeapOn ? HashBytes(memory_base + RB_RESHEAP, RB_RESHEAP_SIZE, 0x0122) : 0;
+ 	}
+ 	static int RbNuCmHalf();                          // 0123: the half of NU's command buffer in use (-1: not known); with 0051's look below
++	static void RbCmKeepAtSave(RbFrame& r);           // 0131: the half's step part kept with the save point (below, with 0123)
++	static std::string RbCgCrashNote(uint32 ctr, uint32 r3); // 0131: a crash report's note on a call into data (below)
+ 
+ 	static void RbSave(uint64 k, bool live)
+ 	{
+@@ -4506,6 +4516,7 @@ namespace Smash4Probe
+ 			r.streamAtStart = s_rbStreamWork.load();  // 0054
+ 			r.resHeapAtStart = RbResHeapHash();       // 0122
+ 			r.cmHalf = (sint8)RbNuCmHalf();           // 0123
++			RbCmKeepAtSave(r);                        // 0131
+ 		}
+ 		const sint64 dt = NowNs() - t0;
+ 		RbPhAdd(live ? RBP_SV_COPY_LIVE : RBP_SV_COPY_RR, NowNs() - tHooks); // 0060
+@@ -5656,6 +5667,7 @@ namespace Smash4Probe
+ 					h->spr.CTR);
+ 				for (int i = 0; i < 32; i++)
+ 					guest += fmt::format(" {:x}", h->gpr[i]);
++				guest += RbCgCrashNote(h->spr.CTR, h->gpr[3]); // 0131: a call through a pointer into data, the object it was read from
+ 			}
+ 			const uint64 at = rec->NumberParameters >= 2 ? (uint64)rec->ExceptionInformation[1] : 0;
+ 			const uint64 base = (uint64)(uintptr_t)memory_base;
+@@ -10580,6 +10592,330 @@ namespace Smash4Probe
+ 		s_rbEvMade2 = s_rbEvAnchor = s_rbEvSlips = s_rbEvRecovered = s_rbEvSlipLongest = 0;
+ 	}
+ 
++	// ---- 0131: NU's command buffer's half in use kept with each save point; the command manager's nodes checked before it runs them ----
++	// Run 72's N4 (two Cemus over loopback, DK on the host's C8 tape, Mario live on the guest) crashed on both sides at the same game
++	// frame (2812 / 2813, no desync), 0.2 / 0.3 ms after a restore, 2 - 3 frames after DK's new render data (RD 2813), at run 67's place:
++	// NU::CommandManager (r1 0x115D6DB0) in a group node's execution (0x037313BC, vt +0xC of 0x1020ACA0: its children at +8, each
++	// child's next at +0, vtable at +4) called its first child 0x3A040EC0 (the guest's: 0x39E40EC0) through a vtable word that is a
++	// rendering-area address (0x368DF040 / 0x3662EF40), so the bctrl went to data (ctr 0x36622640 / 0x36626940: "executing 0x0").
++	// The dumps' command manager (0x39E40840): the half being built 0 (the guest's 1) with its write pointer 0x140 bytes in (the hand-
++	// over 0x036ED08C had just flipped the halves and made the new half's list heads, +0x00 - +0x13F), the lists it runs (+0x48 / +0x54
++	// / +0x60 / +0x6C) in the other half, and its handshake word (0x39E409AC) 1: kicked. So the logic thread's first re-run draw side
++	// had built the half the restore left in use, handed it over and kicked it, and the child the command manager followed was that
++	// half's +0x140: the first node allocated after the hand-over before it, i.e. one the step queues (0x036E970C appends the nodes it
++	// allocates from the command manager, 0x037185C0 / 0x0371865C, to a chain at +0x14; the draw side's 0x036E981C wraps the chain in a
++	// group node, its first child the chain's head, 0x03718514 / 0x03731460, and appends it to a list being built). The pointer came
++	// from the restored state (the snapshot): run 67's 0123 sees to it that it points into the half in use; but that half's bytes are
++	// outside the snapshot, and between the save point and the restore the half was rebuilt (d / 2 times, d even): at the restore it
++	// holds the last live pass's step nodes, at the last pass's offsets. Where every step queues the same nodes in the same order the
++	// node there is the same kind of node (another frame's: harmless); where the layout changed between the save point's step and the
++	// last one (DK's KO, the respawn's render data), the pointer lands on something else: the crash (here a vtable word that is an
++	// address; run 67's 0). Run 71's N3 device loss came 28 frames after the KO in the same stretch: possibly the same thing, its garbage
++	// reaching the GPU instead of the CPU (not proven).
++	// Now each save (live and re-run) keeps that half as the save found it: the allocator's write pointer (+0x3C), the lists being built
++	// (+0x44 / +0x4C, +0x50 / +0x58, +0x5C / +0x64, +0x68 / +0x70: heads and tails) and the bytes from the half's start to the write
++	// pointer (the list heads and the step's nodes; the small allocator at +0x74 the same); a restore whose half in use is the save
++	// point's (0123 / 0124) puts them back while the command manager waits on its own condition (it runs the other half; nothing else
++	// writes this one), so every pointer the restored state holds into it finds the save point's node again, and the re-run allocates
++	// after it as the first run did. CEMU_SMASH4_RB_CM_KEEP: on (default), count (compared at the restores, not put back), off.
++	// And the command manager's three node calls (the group's children 0x03731404, its lists 0x036ED2A8 / 0x036ED318) check the node
++	// first: a vtable outside the executable's read-only data or a function outside the code is not called; the node and the rest of
++	// its list are skipped and logged (a frame's draws lost instead of a crash). CEMU_SMASH4_RB_CM_GUARD: on (default), off.
++	enum { RB_CMK_OFF = 0, RB_CMK_ON = 1, RB_CMK_COUNT = 2 };
++	static int s_rbCmKeepMode = RB_CMK_ON;
++	constexpr uint32 RB_CMK_MAX = 0x100000;           // a step part over 1 MiB isn't kept (counted)
++	constexpr uint32 RB_CMK_WORDS[8] = { 0x44, 0x4C, 0x50, 0x58, 0x5C, 0x64, 0x68, 0x70 }; // the lists being built: heads and tails
++	static uint64 s_rbCmkSaves = 0, s_rbCmkBytes = 0, s_rbCmkMaxBytes = 0, s_rbCmkTooBig = 0, s_rbCmkNone = 0;
++	static uint64 s_rbCmkRestores = 0, s_rbCmkSame = 0, s_rbCmkDiffer = 0, s_rbCmkDiffWords = 0, s_rbCmkWpDiffer = 0, s_rbCmkWritten = 0;
++	static uint64 s_rbCmkOther = 0, s_rbCmkBusy = 0, s_rbCmkNotKept = 0;
++	static uint32 s_rbCmkLogged = 0;
++
++	struct RbCmAlloc { uint32 base = 0, size = 0, wp = 0; uint8 half = 0; };
++	// NU's double-buffer allocator at cm + o (+8 the half's size, +0xC / +0x10 the halves, +0x14 the half in use, +0x18 its write
++	// pointer, +0x1C its end; 0x03717C9C flips it), checked as RbNuCmValid checks the main one
++	static bool RbCmAllocRead(uint32 cm, uint32 o, RbCmAlloc& a)
++	{
++		if (cm < 0x10000000 || !memory_isAddressRangeAccessible(cm + o, 0x20))
++			return false;
++		const uint32 size = memory_readU32(cm + o + 8), b0 = memory_readU32(cm + o + 0xC), b1 = memory_readU32(cm + o + 0x10),
++			h = memory_readU32(cm + o + 0x14), wp = memory_readU32(cm + o + 0x18), end = memory_readU32(cm + o + 0x1C);
++		if (size < 0x100 || size > 0x1000000 || b0 < 0x10000000 || (uint64)b0 + size != b1 || h > 1)
++			return false;
++		const uint32 base = h ? b1 : b0;
++		if ((uint64)base + size != end || wp < base || wp > end || !memory_isAddressRangeAccessible(base, size))
++			return false;
++		a.base = base;
++		a.size = size;
++		a.wp = wp;
++		a.half = (uint8)h;
++		return true;
++	}
++
++	static void RbCmKeepAtSave(RbFrame& r)
++	{
++		r.cmkOk = r.cmk2Ok = false;
++		if (s_rbCmKeepMode == RB_CMK_OFF)
++			return;
++		RbCmAlloc a;
++		if (r.cmHalf < 0 || !RbCmAllocRead(s_rbNuCm, 0x24, a))
++		{
++			s_rbCmkNone++;                            // 0123's object not found (or 0123 off): nothing to keep
++			return;
++		}
++		const uint32 n = a.wp - a.base;
++		if (n > RB_CMK_MAX)
++		{
++			s_rbCmkTooBig++;
++			return;
++		}
++		r.cmkBytes.resize(n);
++		if (n)
++			memcpy(r.cmkBytes.data(), memory_base + a.base, n);
++		r.cmkHalf = a.half;
++		r.cmkWp = a.wp;
++		for (int i = 0; i < 8; i++)
++			r.cmkWords[i] = memory_readU32(s_rbNuCm + RB_CMK_WORDS[i]);
++		r.cmkOk = true;
++		RbCmAlloc b;
++		if (RbCmAllocRead(s_rbNuCm, 0x74, b) && b.wp - b.base <= RB_CMK_MAX)
++		{
++			r.cmk2Bytes.resize(b.wp - b.base);
++			if (b.wp > b.base)
++				memcpy(r.cmk2Bytes.data(), memory_base + b.base, b.wp - b.base);
++			r.cmk2Half = b.half;
++			r.cmk2Wp = b.wp;
++			r.cmk2Ok = true;
++		}
++		s_rbCmkSaves++;
++		s_rbCmkBytes += n;
++		s_rbCmkMaxBytes = std::max<uint64>(s_rbCmkMaxBytes, n);
++	}
++
++	// the command manager idle: waiting on its own condition (+0x120; its queue at +0x12C), where 0051 finds it before every restore
++	static bool RbCmIdle()
++	{
++		if (s_rbNuCmFixed)
++			return true;                              // the tests' object: no thread
++		if (!s_rbCmThread || !memory_isAddressRangeAccessible(s_rbCmThread, sizeof(OSThread_t)))
++			return false;
++		auto* o = (OSThread_t*)memory_getPointerFromVirtualOffset(s_rbCmThread);
++		return o->state == OSThread_t::THREAD_STATE::STATE_WAITING && o->currentWaitQueue.GetMPTR() == s_rbNuCm + 0x12C;
++	}
++
++	// after a restore to save point p0: its half put back where the half in use is the save point's (0123 / 0124 see to it)
++	static void RbCmKeepAfterRestore(uint64 K, uint64 p0)
++	{
++		if (s_rbCmKeepMode == RB_CMK_OFF)
++			return;
++		s_rbCmkRestores++;
++		const RbFrame& r = RbRec(p0);
++		RbCmAlloc a;
++		if (!r.cmkOk || !RbCmAllocRead(s_rbNuCm, 0x24, a))
++		{
++			s_rbCmkNotKept++;
++			return;
++		}
++		if (a.half != r.cmkHalf)
++		{
++			s_rbCmkOther++;                           // a batch 0123 / 0124 left on the other half: the save point's nodes aren't in this one
++			return;
++		}
++		if (!RbCmIdle())
++		{
++			s_rbCmkBusy++;
++			return;
++		}
++		const uint32 n = (uint32)r.cmkBytes.size();
++		const uint8* live = memory_base + a.base;
++		uint64 diffWords = 0;
++		uint32 first = 0xFFFFFFFF;
++		if (n && memcmp(live, r.cmkBytes.data(), n) != 0)
++			for (uint32 o = 0; o < n; o += 4)
++				if (memcmp(live + o, r.cmkBytes.data() + o, std::min<uint32>(4, n - o)) != 0)
++				{
++					diffWords++;
++					if (first == 0xFFFFFFFF)
++						first = o;
++				}
++		bool wordsSame = true;
++		for (int i = 0; i < 8; i++)
++			wordsSame = wordsSame && memory_readU32(s_rbNuCm + RB_CMK_WORDS[i]) == r.cmkWords[i];
++		RbCmAlloc b;
++		const bool second = r.cmk2Ok && RbCmAllocRead(s_rbNuCm, 0x74, b) && b.half == r.cmk2Half;
++		const bool secondSame = !second || (b.wp == r.cmk2Wp && (r.cmk2Bytes.empty() ||
++			memcmp(memory_base + b.base, r.cmk2Bytes.data(), r.cmk2Bytes.size()) == 0));
++		if (!diffWords && a.wp == r.cmkWp && wordsSame && secondSame)
++		{
++			s_rbCmkSame++;
++			return;
++		}
++		s_rbCmkDiffer++;
++		s_rbCmkDiffWords += diffWords;
++		if (a.wp != r.cmkWp)
++			s_rbCmkWpDiffer++;
++		if (s_rbCmkLogged < 8)
++		{
++			s_rbCmkLogged++;
++			std::string at;
++			if (first != 0xFFFFFFFF)
++			{
++				uint32 there = 0;
++				memcpy(&there, r.cmkBytes.data() + first, std::min<uint32>(4, n - first));
++				at = fmt::format(" (the first at +0x{:x}: 0x{:08x} now, 0x{:08x} at the save)", first, memory_readU32(a.base + first),
++					_swapEndianU32(there));
++			}
++			Log("[rb] 0131: the restore at frame {} to save point {}: NU's command buffer's half {} (0x{:08x}) as the save left it differs: {} of its "
++				"{} words{}, the write pointer +0x{:x} now, +0x{:x} at the save, the lists being built {}{}: {}", K, p0, a.half, a.base, diffWords,
++				(n + 3) / 4, at, a.wp - a.base, r.cmkWp - a.base, wordsSame ? "the same" : "different", secondSame ? "" : ", the small allocator's different",
++				s_rbCmKeepMode == RB_CMK_ON ? "put back" : "counted only (CEMU_SMASH4_RB_CM_KEEP=count)");
++		}
++		if (s_rbCmKeepMode != RB_CMK_ON)
++			return;
++		if (n)
++			memcpy(memory_base + a.base, r.cmkBytes.data(), n);
++		memory_writeU32(s_rbNuCm + 0x3C, r.cmkWp);
++		for (int i = 0; i < 8; i++)
++			memory_writeU32(s_rbNuCm + RB_CMK_WORDS[i], r.cmkWords[i]);
++		const uint32 touched = std::max(n, a.wp - a.base);
++		if (touched)
++			LatteBufferCache_notifyDCFlush(a.base, (touched + 0x3F) & ~0x3Fu);
++		if (second && !secondSame)
++		{
++			if (!r.cmk2Bytes.empty())
++				memcpy(memory_base + b.base, r.cmk2Bytes.data(), r.cmk2Bytes.size());
++			memory_writeU32(s_rbNuCm + 0x74 + 0x18, r.cmk2Wp);
++			const uint32 t2 = std::max<uint32>((uint32)r.cmk2Bytes.size(), b.wp - b.base);
++			if (t2)
++				LatteBufferCache_notifyDCFlush(b.base, (t2 + 0x3F) & ~0x3Fu);
++		}
++		s_rbCmkWritten++;
++	}
++
++	// the command manager's node calls: lwz rV, 4(r31) (the vtable) at the site, the call through [vtable + 0xC] after it; a node
++	// that isn't one ends its loop (the exit: the code after the loop, its own epilogue or the group's end call)
++	static bool s_rbCgOn = true, s_rbCgHooked = false;
++	struct RbCgSite { uint32 site, word, exit; uint8 vreg; const char* hle; const char* what; };
++	static const RbCgSite RB_CG_SITES[3] = {
++		{ 0x03731404, 0x815F0004, 0x0373142C, 10, "rbCmGuard0", "a group node's children (0x037313BC)" },
++		{ 0x036ED2A8, 0x819F0004, 0x036ED2DC, 12, "rbCmGuard1", "a list the command manager runs (0x036ED280)" },
++		{ 0x036ED318, 0x819F0004, 0x036ED340, 12, "rbCmGuard2", "the command manager's first list (0x036ED2F8)" },
++	};
++	static uint64 s_rbCgChecked = 0, s_rbCgSkipped = 0, s_rbCgSkippedAll = 0;
++	static uint32 s_rbCgLogged = 0;
++
++	static bool RbCgCode(uint32 a) { return a >= 0x01000000 && a < 0x10000000 && !(a & 3); }
++	static bool RbCgNodeOk(uint32 node, uint32& vt, uint32& fn)
++	{
++		vt = fn = 0;
++		if (node < 0x10000000 || !memory_isAddressRangeAccessible(node, 8))
++			return false;
++		vt = memory_readU32(node + 4);
++		if (vt < 0x10000000 || vt >= RB_DATA_START || (vt & 3) || !memory_isAddressRangeAccessible(vt + 0xC, 4))
++			return false;
++		fn = memory_readU32(vt + 0xC);
++		return RbCgCode(fn);
++	}
++
++	// where an address is in NU's command buffer ("" if not)
++	static std::string RbCgWhere(uint32 a)
++	{
++		RbCmAlloc m;
++		if (!s_rbNuCm || !RbCmAllocRead(s_rbNuCm, 0x24, m))
++			return "";
++		const uint32 b0 = memory_readU32(s_rbNuCm + 0x30), b1 = memory_readU32(s_rbNuCm + 0x34);
++		const int h = a >= b0 && a < b0 + m.size ? 0 : a >= b1 && a < b1 + m.size ? 1 : -1;
++		if (h < 0)
++			return "";
++		return fmt::format("NU's command buffer's half {} +0x{:x} (the half being built: {}, its write pointer +0x{:x})", h, a - (h ? b1 : b0),
++			m.half, m.wp - m.base);
++	}
++
++	template<int I>
++	static void HLE_RbCmGuard(PPCInterpreter_t* h)
++	{
++		const RbCgSite& c = RB_CG_SITES[I];
++		const uint32 node = h->gpr[31];
++		uint32 vt = 0, fn = 0;
++		s_rbCgChecked++;
++		if (RbCgNodeOk(node, vt, fn))
++		{
++			h->gpr[c.vreg] = vt;                      // the displaced lwz rV, 4(r31)
++			h->instructionPointer = c.site + 4;
++			return;
++		}
++		s_rbCgSkipped++;
++		s_rbCgSkippedAll++;
++		if (s_rbCgLogged < 16)
++		{
++			s_rbCgLogged++;
++			const std::string where = RbCgWhere(node);
++			Log("[rb] 0131: the command manager's node 0x{:08x}{} not run at 0x{:08x} ({}): its vtable word 0x{:08x}{} isn't the game's; it and the "
++				"rest of its list skipped; frame {}{}, {:.1f} ms after the restore of frame {}", node, where.empty() ? "" : " (" + where + ")", c.site, c.what,
++				vt, fn ? fmt::format(" (function 0x{:08x})", fn) : std::string(), s_frame, s_rbRerun ? fmt::format(", re-running {} .. {}", s_rbFromFrame,
++				s_rbToFrame) : std::string(), s_rbLastRestoreNs ? (NowNs() - s_rbLastRestoreNs) / 1e6 : 0.0, s_rbLastRestoreFrame);
++			if (s_csLog.is_open())
++				s_csLog << fmt::format("# 0131: node 0x{:08x} not run at 0x{:08x}: vtable word 0x{:08x}{}, frame {}\n", node, c.site, vt,
++					where.empty() ? "" : " (" + where + ")", s_frame);
++		}
++		h->instructionPointer = c.exit;
++	}
++
++	static void RbCgInstall()
++	{
++		s_rbCgHooked = false;
++		if (!s_rbCgOn)
++			return;
++		bool all = true;
++		for (auto& c : RB_CG_SITES)
++			all = all && memory_readU32(c.site) == c.word;
++		if (!all)
++		{
++			Log("[rb] 0131: the command manager's node calls aren't the expected code: not checked");
++			return;
++		}
++		uint32 n = 0;
++		for (auto& c : RB_CG_SITES)
++			n += HookExact(c.site, c.word, c.hle, "rollback: the command manager's node call (0131)") ? 1 : 0;
++		s_rbCgHooked = n == 3;
++	}
++
++	// 0131: the crash report's note on a call through a pointer into data (ctr not code) and the object r3 it was made for
++	static std::string RbCgCrashNote(uint32 ctr, uint32 r3)
++	{
++		if (RbCgCode(ctr))
++			return "";
++		std::string s = fmt::format("; 0131: ctr 0x{:08x} isn't code (a call through a word read from data", ctr);
++		const std::string where = RbCgWhere(r3);
++		if (r3 >= 0x10000000 && memory_isAddressRangeAccessible(r3, 0x20))
++		{
++			s += fmt::format("; r3 0x{:08x}{}:", r3, where.empty() ? "" : " (" + where + ")");
++			for (uint32 o = 0; o < 0x20; o += 4)
++				s += fmt::format(" {:08x}", memory_readU32(r3 + o));
++			const uint32 vt = memory_readU32(r3 + 4);
++			if (vt >= 0x10000000 && memory_isAddressRangeAccessible(vt, 0x10))
++				s += fmt::format("; [r3 + 4] 0x{:08x}: {:08x} {:08x} {:08x} {:08x}", vt, memory_readU32(vt), memory_readU32(vt + 4),
++					memory_readU32(vt + 8), memory_readU32(vt + 0xC));
++		}
++		return s + ")";
++	}
++
++	static void RbCmKeepLog(const char* when)
++	{
++		if ((s_rbCmKeepMode == RB_CMK_OFF || (!s_rbCmkSaves && !s_rbCmkRestores && !s_rbCmkNone)) && !s_rbCgSkipped && !s_rbCgChecked)
++			return;
++		Log("[rb] {} session {} frame {}: 0131: NU's command buffer's half in use kept with the save points (CEMU_SMASH4_RB_CM_KEEP={}): saves {} "
++			"({} bytes avg, {} max; over 1 MiB {}; no object {}); restores {}: as the save point left it {}, different {} ({} words; the write pointer "
++			"{}), put back {}; on the other half {}, the command manager not idle {}, not kept {}; the nodes it runs (CEMU_SMASH4_RB_CM_GUARD={}): "
++			"checked {}, not run {} ({} in the session)", when, s_sessionIndex, s_frame, s_rbCmKeepMode == RB_CMK_ON ? "on" : s_rbCmKeepMode == RB_CMK_COUNT ?
++			"count" : "off", s_rbCmkSaves, s_rbCmkSaves ? s_rbCmkBytes / s_rbCmkSaves : 0, s_rbCmkMaxBytes, s_rbCmkTooBig, s_rbCmkNone, s_rbCmkRestores,
++			s_rbCmkSame, s_rbCmkDiffer, s_rbCmkDiffWords, s_rbCmkWpDiffer, s_rbCmkWritten, s_rbCmkOther, s_rbCmkBusy, s_rbCmkNotKept,
++			!s_rbCgOn ? "off" : s_rbCgHooked ? "on" : "not hooked", s_rbCgChecked, s_rbCgSkipped, s_rbCgSkippedAll);
++		s_rbCmkSaves = s_rbCmkBytes = s_rbCmkMaxBytes = s_rbCmkTooBig = s_rbCmkNone = 0;
++		s_rbCmkRestores = s_rbCmkSame = s_rbCmkDiffer = s_rbCmkDiffWords = s_rbCmkWpDiffer = s_rbCmkWritten = 0;
++		s_rbCmkOther = s_rbCmkBusy = s_rbCmkNotKept = 0;
++		s_rbCgChecked = s_rbCgSkipped = 0;
++	}
++
+ 	static void RbEfLog(const char* when)
+ 	{
+ 		std::vector<std::pair<uint64, std::pair<uint32, uint32>>> w;
+@@ -12254,6 +12590,7 @@ namespace Smash4Probe
+ 			if (h >= 0)
+ 				RbEvenAfterRestore(K, p0, h == RbRec(p0).cmHalf); // 0124: and the slips
+ 		}
++		RbCmKeepAfterRestore(K, p0);                  // 0131: the half's step part (the nodes the restored state points at) the save point's
+ 		if (!s_rbEfBlocks.empty())
+ 			s_rbEfRestores++;                         // 0051
+ 		s_gcRestores.fetch_add(1, std::memory_order_relaxed); // 0049
+@@ -12708,7 +13045,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0130";
++	static std::string s_netHelloPatches = "0101-0131";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -14389,6 +14726,7 @@ namespace Smash4Probe
+ 		RbNetEnd("the battle session ended");        // 0120
+ 		RbNetLog("end of");
+ 		RbEvenLog("end of");                          // 0123
++		RbCmKeepLog("end of");                        // 0131
+ 		if (s_rbResHeapSkips)                         // 0122
+ 			Log("[rb] 0122: {} rollbacks skipped (corrections declined) for the file resource heap's allocations or frees, the first at "
+ 				"frame {}", s_rbResHeapSkips, s_rbResHeapFirst);
+@@ -14692,6 +15030,7 @@ namespace Smash4Probe
+ 			RbDvLog("every 600 frames:");            // 0045
+ 			RbNetLog("every 600 frames:");           // 0120
+ 			RbEvenLog("every 600 frames:");          // 0123
++			RbCmKeepLog("every 600 frames:");        // 0131
+ 			RbStageSet(RBS_NONE);
+ 		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_NET && s_netCfg.kind == Smash4Net::Kind::Stress)
+@@ -14958,6 +15297,11 @@ namespace Smash4Probe
+ 		s_rbEvenMode = RB_EVEN_ON;                    // 0123
+ 		if (const char* ev = Setting("CEMU_SMASH4_RB_EVEN"))
+ 			s_rbEvenMode = IEq(ev, "count") ? RB_EVEN_COUNT : (!strcmp(ev, "0") || IEq(ev, "off")) ? RB_EVEN_OFF : RB_EVEN_ON;
++		s_rbCmKeepMode = RB_CMK_ON;                   // 0131
++		if (const char* ck = Setting("CEMU_SMASH4_RB_CM_KEEP"))
++			s_rbCmKeepMode = IEq(ck, "count") ? RB_CMK_COUNT : (!strcmp(ck, "0") || IEq(ck, "off")) ? RB_CMK_OFF : RB_CMK_ON;
++		s_rbCgOn = !(Setting("CEMU_SMASH4_RB_CM_GUARD") && (!strcmp(Setting("CEMU_SMASH4_RB_CM_GUARD"), "0") ||
++			IEq(Setting("CEMU_SMASH4_RB_CM_GUARD"), "off")));     // 0131
+ 		s_rbDcOn = !(Setting("CEMU_SMASH4_RB_DL_CALL") && (!strcmp(Setting("CEMU_SMASH4_RB_DL_CALL"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_DL_CALL"), "off")));       // 0057
+ 		s_rbRcMode = 2;                               // 0058
+@@ -15062,6 +15406,7 @@ namespace Smash4Probe
+ 		// 0023: the scene render thread's draw, skipped in re-run passes
+ 		s_rbSkipRenderHooked = s_rbSkipRenderOn && HookExact(RB_RENDER_CALL_SITE, RB_RENDER_CALL_WORD, "rbSceneRender", "rollback: the scene render thread's draw");
+ 		const bool kickHooked = HookExact(RB_KICK_SITE, RB_KICK_WORD, "rbRenderKick", "rollback: the main loop kicks the scene render"); // 0030
++		RbCgInstall();                                // 0131: the command manager's nodes checked before it runs them
+ 		s_rbNusHooked = HookExact(RB_NUS_CMD_ALLOC, RB_NUS_CMD_ALLOC_WORD, "rbNusCmdAlloc", "rollback: the sound engine's command allocator"); // 0036
+ 		Log("[rb] 0036: the sound engine's command allocator {}{}; HLE calls counted during sessions", s_rbNusHooked ? "hooked" : "NOT hooked (the code isn't the expected code)",
+ 			s_rbSndDropOn ? " (CEMU_SMASH4_RB_SND_DROP=1: it fails in re-run passes)" : "");
+@@ -15116,6 +15461,12 @@ namespace Smash4Probe
+ 				"save point's {}", s_rbEvenMode == RB_EVEN_ON ? "goes back one frame further (on, the default; 0124: two past a seam a batch left odd "
+ 				"made, and one or two anyway where no save point has the half in use)" : s_rbEvenMode == RB_EVEN_COUNT ?
+ 				"is counted, not changed (CEMU_SMASH4_RB_EVEN=count)" : "runs as asked, the halves not read (off: CEMU_SMASH4_RB_EVEN=0)");
++			Log("[rb] 0131: NU's command buffer's half in use at each save (the list heads and the step's nodes, to its write pointer) {}; the "
++				"command manager's nodes {}", s_rbCmKeepMode == RB_CMK_ON ? "kept with the save point and put back by a restore on that half "
++				"(on, the default)" : s_rbCmKeepMode == RB_CMK_COUNT ? "kept and compared at the restores, not put back (CEMU_SMASH4_RB_CM_KEEP=count)" :
++				"not kept (off: CEMU_SMASH4_RB_CM_KEEP=0)", !s_rbCgOn ? "not checked (off: CEMU_SMASH4_RB_CM_GUARD=0)" : s_rbCgHooked ?
++				"checked before it runs them: one whose vtable isn't the game's is not run, with the rest of its list (on)" :
++				"not checked (the code isn't the expected code)");
+ 			Log("[rb] 0069: other threads' view-ring binds during a batch {}", s_rbVbMode == 1 ?
+ 				"given a copy of the bytes as the bind finds them (CEMU_SMASH4_RB_EFT_VIEWBIND=fresh, 0070's default)" : s_rbVbMode == 2 ?
+ 				"left on the ring (CEMU_SMASH4_RB_EFT_VIEWBIND=ring)" : "as 0058 sets (CEMU_SMASH4_RB_EFT_VIEWBIND=copy)");
+@@ -15770,6 +16121,9 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbDrawWait", HLE_RbDrawWait);       // 0024
+ 		osLib_addFunction("smash4probe", "rbDrawWaitRet", HLE_RbDrawWaitRet); // 0039
+ 		osLib_addFunction("smash4probe", "rbRenderKick", HLE_RbRenderKick);   // 0030
++		osLib_addFunction("smash4probe", RB_CG_SITES[0].hle, HLE_RbCmGuard<0>); // 0131
++		osLib_addFunction("smash4probe", RB_CG_SITES[1].hle, HLE_RbCmGuard<1>);
++		osLib_addFunction("smash4probe", RB_CG_SITES[2].hle, HLE_RbCmGuard<2>);
+ 		osLib_addFunction("smash4probe", "rbRenderBegin0", HLE_RbRenderBegin<0>); // 0035
+ 		osLib_addFunction("smash4probe", "rbRenderBegin1", HLE_RbRenderBegin<1>);
+ 		osLib_addFunction("smash4probe", "rbNusCmdAlloc", HLE_RbNusCmdAlloc); // 0036

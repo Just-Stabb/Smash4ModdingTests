@@ -4,9 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0130 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0131 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
-  two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129 and run 72's replay fix 0130).
+  two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
+  N4 crash fix 0131).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -31,6 +32,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0128-smash4-net-window-before-agree.patch` | Run 70's N1 (a desync at GO): the prediction window the probe asks for before the agreement (0 before `RB_FROM`) is handed to GekkoNet when the agreement makes its session, so it waits instead of predicting from its first frame; the agreed line and a `[net] 0128:` line say the window at the start |
 | `patches/0129-smash4-gpu-guard-device-lost.patch` | Run 71's N3 (the guest's Vulkan device lost 9 ms after a restore, 28 frames after a KO): diagnostics with protection. Latte's draws checked before Vulkan gets them (garbage counts, instances, ranges and Cemu's 32-bit sums that wrap: not drawn, logged); every pipeline with robust vertex inputs; GX2DrawIndexedEx's index data kept and moved like the binds; VK_EXT_device_fault, VK_NV_device_diagnostic_checkpoints and the probe's `[rb] 0129: GPU FATAL` report (the frame, the last restore, the last command buffers and draws); the replay mispredicting (`CEMU_SMASH4_NET_REPLAY_PREDICT` / `_LAG` / `_SCHEDULE`): a game session's corrections on one Cemu |
 | `patches/0130-smash4-net-replay-any-build.patch` | Run 72's repro (N3's recording, made on 0128, refused on 0129: "the recording's build or setup differs: build: ..."): `CEMU_SMASH4_NET_REPLAY_BUILD=any` plays a recording of another build of this series, its hello's `patches` and `build` let through and logged (the result file, the screen, the checksum log); the protocol, GekkoNet's commit, the game's hashes, the window, the input size, the seeds and the match still compared, every frame still checked against the recording; the default stays strict; the hello's patch list 0101-0130 |
+| `patches/0131-smash4-cm-half-keep-guard.patch` | Run 72's N4 retry (both Cemus crashed at frame 2812, 0.2 ms after a restore, after DK's KO: NU's command manager called a node at its buffer half's +0x140 whose vtable word was an address): `CEMU_SMASH4_RB_CM_KEEP` (on by default; `count`; `0` / `off`) keeps the command buffer's half in use (to its write pointer, the lists being built, the small allocator) with each save point and puts it back at a restore on that half with the command manager idle; `CEMU_SMASH4_RB_CM_GUARD` (on; `0` / `off`) checks each node's vtable before the command manager calls it (a bad one is not run, with the rest of its list); the crash report names a ctr that isn't code; the hello's patch list 0101-0131 |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -160,6 +162,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0127-smash4-net-host-join.patc
 git apply path\to\Smash4ModdingTests\cemu\patches\0128-smash4-net-window-before-agree.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0129-smash4-gpu-guard-device-lost.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0130-smash4-net-replay-any-build.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0131-smash4-cm-half-keep-guard.patch
 git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
 git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
@@ -3987,8 +3990,72 @@ Built with MSVC on Actions: run 47624139783 (commit ee1f063; every step passed).
 `N1_host` - `N4_join` and `N_replay` (the same bytes as `cemu/phase3/`), `built-from-commit.txt` says ee1f063, and
 `THIRD_PARTY_NOTICES.txt` is in it. (Run 47623425595, commit 3a06d0b, was cancelled: it lacked the N4 bats.)
 
+### 0131: NU's command buffer kept with the save points, its nodes checked (run 72's N4 crash)
+
+Run 72's N4 retry (two Cemus over loopback, 0130) crashed both processes at the same game frame: session 1 frame 2812, re-running
+2813 .. 2814, 0.2 ms after the restore of frame 2815 (556 pages), 2 - 3 frames after DK's KO (the checksum log's `RD 2813` /
+`RT 2813` lines: the respawn's render data), with no desync before it. Both crash reports: an access violation executing 0x0, guest
+lr `0x0373141c`, ctr a data word (host `0x36622640`, guest `0x36626940`), r3 the command buffer's half + 0x140 (host `0x3a040ec0`,
+half 1; guest `0x39e40ec0`, half 0: each side on its own save point's half, 0123), r10 its "vtable word" (`0x368df040` /
+`0x3662ef40`, addresses in the rendering area). From the minidumps and the RPX:
+
+- `0x037313BC` is NU::CommandManager's group node: it walks its children and calls each through `[[child + 4] + 0xC]`
+  (`0x03731404 lwz r10,4(r31)` .. `0x0373141c bctrl`); the command manager (object `0x39e40840`, thread `0x115c6e20`) runs its
+  lists the same way at `0x036ED2A8` / `0x036ED318` (`lwz r12,4(r31)`).
+- The child was the half's +0x140, the first node queued after the hand-over (the half starts with the list heads): what the restored
+  game state's pointer (in the snapshot) pointed at. The command buffer (2 MiB halves at `0x39e40d80` / `0x3a040d80`) is in the
+  rendering area, outside the snapshot (0018 / 0020); the live passes after the save point rebuilt the half, and with the layout
+  changed by the KO, +0x140 held the last live pass's raw data, not a node. The re-run's draw side wrapped it in a group, handed it
+  over and kicked; the command manager called the garbage.
+- Run 67's crash (a vtable word 0, the same parity rules) looks like the same thing; run 71's device loss may be (not shown).
+- Not proven: which object of the snapshot holds the pointer (the dumps don't hold that memory); the mechanism above fits every word
+  the dumps do hold (the command manager's allocator, its lists, the halves, the nodes, the call chain) and 0123's parity held (no slip).
+
+The fix:
+- **`CEMU_SMASH4_RB_CM_KEEP`** (`on`, the default): each save point keeps the half in use from its start to its write pointer (+0x3C:
+  the list heads and the step's nodes), the lists being built (+0x44 .. +0x70) and the small allocator at +0x74 (its half to its write
+  pointer); at most 1 MiB. A restore whose half in use is the save point's (0123 keeps it so) and whose command manager is idle (waiting
+  on its condition, queue +0x12C) puts them back when they differ, and tells the buffer cache. `count`: compared and counted, not put
+  back; `0` / `off`: not kept.
+- **`CEMU_SMASH4_RB_CM_GUARD`** (on; `0` / `off`): the command manager's three node calls (`0x03731404`, `0x036ED2A8`, `0x036ED318`) are
+  hooked, only when their words are the expected ones: a node whose vtable word isn't in the game's data or whose function isn't code
+  is not called and its loop is left (the rest of that list skipped): a stale node costs one frame's draws, not the process.
+- The crash report names a ctr that isn't code: `; 0131: ctr ... isn't code (a call through a word read from data; r3 ... (NU's
+  command buffer's half H +0x..): r3's words; [r3 + 4] ...: the vtable's words)`.
+- The hello's patch list is `0101-0131`.
+
+| setting | values | what |
+|---|---|---|
+| `CEMU_SMASH4_RB_CM_KEEP` | `on` (default), `count`, `off` / `0` | `count`: kept and compared at the restores, not put back; `off`: not kept |
+| `CEMU_SMASH4_RB_CM_GUARD` | on (default), `off` / `0` | `off`: the command manager's node calls not hooked |
+
+Lines: at start `[rb] 0131: NU's command buffer's half in use at each save ... kept with the save point and put back by a restore on
+that half (on, the default); the command manager's nodes checked before it runs them ...`; the first 8 restores that differ `[rb]
+0131: the restore at frame K to save point P: NU's command buffer's half H (0x...) as the save left it differs: N of its M words (the
+first at +0x..: ... now, ... at the save), the write pointer +0x.. now, +0x.. at the save, the lists being built the same /
+different: put back`; the first 16 skipped nodes `[rb] 0131: the command manager's node 0x... (NU's command buffer's half ...) not
+run at 0x... (...): its vtable word 0x... isn't the game's; it and the rest of its list skipped; frame F, re-running A .. B, T ms after
+the restore of frame R` (and a `# 0131:` line in the checksum log); every 600 frames and at the end `[rb] ... 0131: NU's command
+buffer's half in use kept with the save points (CEMU_SMASH4_RB_CM_KEEP=on): saves ..., restores ...: as the save point left it ...,
+different ... , put back ...; on the other half ..., the command manager not idle ..., not kept ...; the nodes it runs
+(CEMU_SMASH4_RB_CM_GUARD=on): checked ..., not run ...`. Run 73: "put back" should follow "different" and "not run" stay 0; a "not
+run" means a stale node the keep didn't cover (its line names where).
+
+Checked here:
+- `rollback_store_test.cpp`'s `TestCmKeep0131`: 0123's draw-side model with each draw pass laying out raw data of a length changing by
+  frame before its node (tagged with its frame): a straight run (every node checked the right one); stress sessions of 1500 frames, a
+  correction at every update (1495 batches, 4 frames each with 0123): on, every node run after a restore is the one the restored state
+  expects (7464 checked, 0 raw, 0 another frame's; 1495 restores different, 1495 put back) and the state ends as the straight run's;
+  `count` and `off`, 597 batches run the raw data (the crash); 0123 counted only (the other half), nothing put back. One restore by
+  hand: not put back with the command manager running or waiting on another queue; put back (bytes, write pointer, lists, the small
+  allocator); `count`; the other half; not kept; no object. The guard at all three sites (a valid node; run 72's address; run 67's 0;
+  a function that isn't code; no node), installed only on the expected words, and off. The crash report's note. The settings.
+- `TestGame0130`'s patch list `0101-0131`; `run_net_mapping_test.sh` passes.
+- Both test files pass, the store test also with AddressSanitizer and UBSan; no new warning; 0101 - 0131 apply at `29f2f1f` and give
+  the patched tree (git tree `643ffd4`).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0130), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0131), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
